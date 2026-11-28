@@ -266,6 +266,11 @@ export const FILE_REFERENCES_LIST_ENDPOINT: string = 'fileReferences/list';
 /** 可 `@` 提及的会话候选（与文件候选是两个不同端点，不能互相替代） */
 export const SESSION_REFERENCE_CANDIDATES_ENDPOINT: string = 'sessionReferenceResolver/candidates';
 
+export const JOB_LIST_ENDPOINT: string = 'job/list';
+export const JOB_FOLLOW_ENDPOINT: string = 'job/follow';
+export const JOB_KILL_ENDPOINT: string = 'job/kill';
+export const REMOTE_ACCESS_FOLLOW_ENDPOINT: string = 'remoteAccess/follow';
+
 /** 只读探测端点（用于连通性与能力探测；均为无副作用调用） */
 export const READONLY_PROBE_ENDPOINTS: string[] = [
   MODEL_CATALOG_ENDPOINT,

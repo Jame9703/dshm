@@ -1,11 +1,21 @@
+import { resourceManager } from '@kit.LocalizationKit';
 import { JobDot, jobDotState, jobDurationText, jobElapsedMs, jobIsLive, jobStatusLabel, orderedJobs, SessionJob } from 'appstate';
 import { getArray, getBoolean, getNumber, getRecord, getString } from 'connection';
+import { JOB_FOLLOW_ENDPOINT, JOB_KILL_ENDPOINT, JOB_LIST_ENDPOINT, REMOTE_ACCESS_FOLLOW_ENDPOINT } from 'dshcompat';
+import { copyText } from 'platform';
 import { DesktopHostActions } from './DesktopHostActions';
 import { desktopMenuOptions } from './DesktopMenuOptions';
 
 interface DesktopJob extends SessionJob {
   outputTotal: number;
   exitCode?: number;
+}
+
+interface DesktopJobsSectionState {
+  cleared: string[];
+  settledFold: number;
+  liveMore: boolean;
+  settledMore: boolean;
 }
 
 const OUTPUT_LIMIT: number = 65536;
@@ -27,10 +37,13 @@ function readJob(raw: Object): DesktopJob | undefined {
 export struct DesktopJobsControl {
   host?: DesktopHostActions;
   @Prop @Watch('resetSession') sessionId: string = '';
-  @State private show: boolean = false;
+  @Prop @Watch('panelChanged') panelVisible: boolean = false;
+  @Prop showDivider: boolean = true;
+  @Prop appearance: string = 'system';
+  onRunningCount: (count: number) => void = (_count: number): void => {};
+  onRowsChanged: (hasRows: boolean) => void = (_hasRows: boolean): void => {};
   @State private jobs: DesktopJob[] = [];
   @State private rosterError: string = '';
-  @State private ready: boolean = false;
   @State private observed: string = '';
   @State private output: string = '';
   @State private outputGap: boolean = false;
@@ -43,7 +56,13 @@ export struct DesktopJobsControl {
   @State private settledMore: boolean = false;
   @State private killId: string = '';
   @State private killPhase: string = '';
+  @State private mayKill: boolean = false;
   private mounted: boolean = false;
+  private sourceHost?: DesktopHostActions;
+  private sourceSession: string = '';
+  private readonly sectionState = new Map<string, DesktopJobsSectionState>();
+  private runningReported: number = -1;
+  private rowsReported?: boolean;
   private rosterVersion: number = 0;
   private rosterFailures: number = 0;
   private rosterTimer: number = -1;
@@ -51,36 +70,151 @@ export struct DesktopJobsControl {
   private observeTimer: number = -1;
   private tickTimer: number = -1;
   private killTimer: number = -1;
+  private killVersion: number = 0;
   private outputCursor: number = -1;
+  private expandedJob: string = '';
+  private accessVersion: number = 0;
+  private accessTimer: number = -1;
+  private accessBaseline: boolean = false;
+  private ownerAccess: boolean = false;
   private stopRoster?: () => void;
   private stopOutput?: () => void;
+  private stopAccess?: () => void;
 
   aboutToAppear(): void { this.mounted = true; this.resetSession(); }
   aboutToDisappear(): void { this.mounted = false; this.resetSession(); }
 
   private resetSession(): void {
+    const host = this.mounted ? this.host : undefined;
+    const changedHost = host !== this.sourceHost;
+    if (changedHost) {
+      this.sourceHost = host;
+      this.sectionState.clear();
+    }
+    this.resetAccess();
+    this.sourceSession = this.mounted ? this.sessionId : '';
     this.rosterVersion++;
     this.stopRoster?.();
     this.stopRoster = undefined;
     clearTimeout(this.rosterTimer);
     this.rosterFailures = 0;
-    this.ready = false;
     this.jobs = [];
     this.rosterError = '';
-    this.cleared = [];
-    this.settledFold = -1;
-    this.liveMore = false;
-    this.settledMore = false;
-    this.setPopup(false);
-    if (this.mounted && this.sessionId) {
+    const state = this.sectionState.get(this.sourceSession);
+    this.cleared = state?.cleared ?? [];
+    this.settledFold = state?.settledFold ?? -1;
+    this.liveMore = state?.liveMore ?? false;
+    this.settledMore = state?.settledMore ?? false;
+    this.clearKill();
+    this.closeOutput();
+    this.updateClock();
+    this.reportRows();
+    if (host !== undefined && this.sourceSession) {
       this.watchRoster();
     }
   }
 
+  private rememberSection(): void {
+    if (this.sourceSession) {
+      this.sectionState.set(this.sourceSession, {
+        cleared: this.cleared, settledFold: this.settledFold, liveMore: this.liveMore, settledMore: this.settledMore
+      });
+    }
+  }
+
+  private reportRows(): void {
+    const count = this.live().length;
+    const hasRows = count > 0 || this.settled().length > 0;
+    if (count !== this.runningReported) {
+      this.runningReported = count;
+      this.onRunningCount(count);
+    }
+    if (hasRows !== this.rowsReported) {
+      this.rowsReported = hasRows;
+      this.onRowsChanged(hasRows);
+    }
+  }
+
+  private resetAccess(): void {
+    this.accessVersion++;
+    this.stopAccess?.();
+    this.stopAccess = undefined;
+    clearTimeout(this.accessTimer);
+    this.accessTimer = -1;
+    this.accessBaseline = false;
+    this.ownerAccess = false;
+    this.mayKill = false;
+  }
+
+  private setKillAccess(allowed: boolean): void {
+    this.mayKill = allowed;
+    if (!allowed) { this.clearKill(); }
+  }
+
+  private acceptAccess(frame: Object): void {
+    const type = getString(frame, 'type');
+    if (type === 'baseline') {
+      const owner = getBoolean(frame, 'owner');
+      if (owner === undefined) { return; }
+      this.accessBaseline = true;
+      this.ownerAccess = owner;
+      const global = getArray(frame, 'grants')?.find((grant: Object): boolean =>
+        getString(getRecord(grant, 'resource'), 'kind') === 'global');
+      this.setKillAccess(owner || getArray(global, 'actions')?.includes(JOB_KILL_ENDPOINT) === true);
+    } else if (this.accessBaseline && !this.ownerAccess) {
+      const grant = getRecord(frame, 'grant');
+      if (type === 'upsert' && getString(getRecord(grant, 'resource'), 'kind') === 'global') {
+        this.setKillAccess(getArray(grant, 'actions')?.includes(JOB_KILL_ENDPOINT) === true);
+      } else if (type === 'remove' && getString(getRecord(frame, 'resource'), 'kind') === 'global') {
+        this.setKillAccess(false);
+      }
+    }
+  }
+
+  private needsKillAccess(): boolean {
+    return this.mounted && this.panelVisible && this.sourceSession.length > 0 &&
+      this.jobs.some((job: DesktopJob): boolean => job.status === 'running');
+  }
+
+  private syncAccess(): void {
+    if (!this.needsKillAccess()) {
+      this.resetAccess();
+    } else if (this.stopAccess === undefined && this.accessTimer < 0) {
+      this.watchAccess();
+    }
+  }
+
+  private watchAccess(): void {
+    const host = this.sourceHost;
+    if (host === undefined || !this.needsKillAccess() || this.stopAccess !== undefined) { return; }
+    const version = ++this.accessVersion;
+    this.accessBaseline = false;
+    const ended = (): void => {
+      if (version !== this.accessVersion) { return; }
+      this.accessVersion++;
+      this.stopAccess = undefined;
+      this.accessBaseline = false;
+      if (!this.ownerAccess) { this.setKillAccess(false); }
+      this.accessTimer = setTimeout((): void => {
+        this.accessTimer = -1;
+        this.watchAccess();
+      }, 2000);
+    };
+    const stop = host.watch(REMOTE_ACCESS_FOLLOW_ENDPOINT, {}, {
+      onItem: (frame: Object): void => { if (version === this.accessVersion) { this.acceptAccess(frame); } },
+      onError: ended, onEnd: ended
+    });
+    if (version !== this.accessVersion) { stop?.(); return; }
+    this.stopAccess = stop;
+    if (stop === undefined) { ended(); }
+  }
+
   private watchRoster(): void {
+    const host = this.sourceHost;
+    if (!this.mounted || host === undefined || !this.sourceSession || this.stopRoster !== undefined) { return; }
     const version = ++this.rosterVersion;
     clearTimeout(this.rosterTimer);
-    this.stopRoster = this.host?.watch('job/list', { 'sessionId': this.sessionId }, {
+    const stop = host.watch(JOB_LIST_ENDPOINT, { 'sessionId': this.sourceSession }, {
       onItem: (value: Object): void => {
         if (version !== this.rosterVersion || getString(value, 'type') !== 'rows') { return; }
         const rows: DesktopJob[] = [];
@@ -97,25 +231,30 @@ export struct DesktopJobsControl {
           if (job !== undefined) { ordered.push(job); }
         });
         this.jobs = ordered;
-        this.ready = true;
         this.rosterError = '';
         this.rosterFailures = 0;
         if (this.killId && !this.jobs.some((job: DesktopJob): boolean => job.id === this.killId && job.status === 'running')) {
           this.clearKill();
         }
-        if (this.observed && !this.jobs.some((job: DesktopJob): boolean => job.id === this.observed)) {
+        if (this.expandedJob && !this.jobs.some((job: DesktopJob): boolean => job.id === this.expandedJob)) {
           this.closeOutput();
         }
+        this.syncAccess();
+        this.syncOutput();
         this.updateClock();
+        this.reportRows();
       },
       onError: (code: string, message: string): void => { this.rosterEnded(version, message || code); },
       onEnd: (): void => { this.rosterEnded(version, '任务列表已断开'); }
     });
-    if (this.stopRoster === undefined) { this.rosterEnded(version, '暂时无法读取后台任务'); }
+    if (version !== this.rosterVersion) { stop?.(); return; }
+    this.stopRoster = stop;
+    if (stop === undefined) { this.rosterEnded(version, '暂时无法读取后台任务'); }
   }
 
   private rosterEnded(version: number, message: string): void {
     if (version !== this.rosterVersion || !this.mounted) { return; }
+    this.rosterVersion++;
     this.stopRoster = undefined;
     this.rosterError = message;
     this.rosterFailures++;
@@ -123,7 +262,7 @@ export struct DesktopJobsControl {
   }
 
   private updateClock(): void {
-    const needsClock = this.show && this.jobs.some((job: DesktopJob): boolean => jobIsLive(job));
+    const needsClock = this.mounted && this.panelVisible && this.jobs.some((job: DesktopJob): boolean => jobIsLive(job));
     if (needsClock && this.tickTimer < 0) {
       this.now = Date.now();
       this.tickTimer = setInterval((): void => { this.now = Date.now(); }, 1000);
@@ -133,21 +272,26 @@ export struct DesktopJobsControl {
     }
   }
 
-  private setPopup(show: boolean): void {
-    this.show = show;
+  private panelChanged(): void {
+    this.syncAccess();
     this.updateClock();
-    if (!show) {
-      this.clearKill();
+    if (!this.panelVisible) {
+      if (this.killPhase !== 'pending') { this.clearKill(); }
       this.closeOutput();
     }
   }
 
-  private closeOutput(): void {
+  private suspendOutput(): void {
     this.observeVersion++;
     this.stopOutput?.();
     this.stopOutput = undefined;
     clearTimeout(this.observeTimer);
     this.observed = '';
+  }
+
+  private closeOutput(): void {
+    this.suspendOutput();
+    this.expandedJob = '';
     this.output = '';
     this.outputGap = false;
     this.outputError = '';
@@ -156,21 +300,44 @@ export struct DesktopJobsControl {
   }
 
   private toggleOutput(job: DesktopJob): void {
-    const open = this.observed !== job.id;
+    if (!this.panelVisible || !this.observable(job)) { return; }
+    const open = this.expandedJob !== job.id;
     this.closeOutput();
-    if (open) { this.observed = job.id; this.followOutput(job.id); }
+    if (open) { this.expandedJob = job.id; }
+    this.syncOutput();
+  }
+
+  private observable(job: DesktopJob): boolean { return jobIsLive(job) || job.outputTotal > 0; }
+
+  private syncOutput(): void {
+    const selected = this.expandedJob;
+    if (!this.mounted || !this.panelVisible || !selected) { return; }
+    const visible = this.visible(true).some((job: DesktopJob): boolean => job.id === selected && this.observable(job)) ||
+      (this.settledExpanded() &&
+        this.visible(false).some((job: DesktopJob): boolean => job.id === selected && this.observable(job)));
+    if (!visible) {
+      if (this.observed) { this.suspendOutput(); }
+      return;
+    }
+    if (this.observed !== selected) {
+      this.observed = selected;
+      if (!this.outputEnded) { this.followOutput(selected); }
+    }
   }
 
   private followOutput(id: string): void {
+    const host = this.sourceHost;
+    if (!this.mounted || !this.panelVisible || this.observed !== id || host === undefined) { return; }
     const version = ++this.observeVersion;
-    const body: Record<string, Object> = { 'sessionId': this.sessionId, 'jobId': id };
+    const body: Record<string, Object> = { 'sessionId': this.sourceSession, 'jobId': id };
     if (this.outputCursor >= 0) { body['from'] = this.outputCursor; }
-    this.stopOutput = this.host?.watch('job/follow', body, {
+    const stop = host.watch(JOB_FOLLOW_ENDPOINT, body, {
       onItem: (frame: Object): void => {
         if (version !== this.observeVersion) { return; }
         const type = getString(frame, 'type');
         if (type === 'opened') {
-          const from = getNumber(frame, 'from') ?? 0;
+          const from = getNumber(frame, 'from');
+          if (from === undefined || !Number.isSafeInteger(from) || from < 0) { return; }
           this.outputGap = this.outputGap || (this.output.length === 0 && from > 0) ||
             from > this.outputCursor && this.outputCursor >= 0;
           this.outputCursor = from;
@@ -185,12 +352,14 @@ export struct DesktopJobsControl {
       onError: (code: string, message: string): void => { this.outputInterrupted(version, id, message || code); },
       onEnd: (): void => { this.outputInterrupted(version, id, '输出连接已断开'); }
     });
-    if (this.stopOutput === undefined) { this.outputInterrupted(version, id, '暂时无法连接'); }
+    if (version !== this.observeVersion) { stop?.(); return; }
+    this.stopOutput = stop;
+    if (stop === undefined) { this.outputInterrupted(version, id, '暂时无法连接'); }
   }
 
   private appendOutput(frame: Object): void {
     const next = getNumber(frame, 'next');
-    if (next === undefined || next <= this.outputCursor) { return; }
+    if (next === undefined || !Number.isSafeInteger(next) || next < 0 || next <= this.outputCursor) { return; }
     let text = this.output;
     this.outputGap = this.outputGap || getBoolean(frame, 'lossy') === true;
     for (const chunk of getArray(frame, 'chunks') ?? []) {
@@ -210,19 +379,30 @@ export struct DesktopJobsControl {
 
   private outputInterrupted(version: number, id: string, message: string): void {
     if (version !== this.observeVersion) { return; }
+    this.observeVersion++;
     this.stopOutput = undefined;
     if (this.outputEnded) { return; }
     this.outputError = message;
-    this.observeTimer = setTimeout((): void => { if (this.show && this.observed === id) { this.followOutput(id); } }, 2000);
+    this.observeTimer = setTimeout((): void => { this.followOutput(id); }, 2000);
   }
 
   private clearKill(): void {
+    this.killVersion++;
     clearTimeout(this.killTimer);
     this.killId = '';
     this.killPhase = '';
   }
 
+  private canKill(job: DesktopJob): boolean {
+    return this.mayKill && job.status === 'running';
+  }
+
   private async kill(job: DesktopJob): Promise<void> {
+    const host = this.sourceHost;
+    if (!this.mounted || !this.panelVisible || host === undefined || !this.sourceSession || !this.canKill(job) ||
+      !this.jobs.some((candidate: DesktopJob): boolean => candidate.id === job.id && candidate.status === 'running')) {
+      return;
+    }
     if (this.killId === job.id && this.killPhase === 'pending') { return; }
     if (this.killId !== job.id || this.killPhase !== 'armed') {
       this.clearKill();
@@ -233,11 +413,17 @@ export struct DesktopJobsControl {
     }
     clearTimeout(this.killTimer);
     this.killPhase = 'pending';
-    const session = this.sessionId;
-    const result = await this.host?.call('job/kill', { 'sessionId': session, 'jobId': job.id });
-    if (session !== this.sessionId || this.killId !== job.id || this.killPhase !== 'pending') { return; }
-    const outcome = getString(result?.value, 'outcome');
-    if (!result?.ok || (outcome !== 'requested' && outcome !== 'already-finished')) {
+    const version = ++this.killVersion;
+    try {
+      const result = await host.call(JOB_KILL_ENDPOINT, { 'sessionId': this.sourceSession, 'jobId': job.id });
+      const outcome = getString(result.value, 'outcome');
+      if (result.ok && (outcome === 'requested' || outcome === 'already-finished')) {
+        // The roster can arrive before or after the unary reply. Keep pending until it changes.
+        return;
+      }
+    } catch (_) {
+    }
+    if (version === this.killVersion && this.killId === job.id && this.killPhase === 'pending') {
       this.killPhase = 'failed';
       this.killTimer = setTimeout((): void => { this.clearKill(); }, 4000);
     }
@@ -254,113 +440,357 @@ export struct DesktopJobsControl {
     return !expanded && rows.length > FOLD_ROWS + 1 ? rows.slice(0, FOLD_ROWS) : rows;
   }
 
+  private settledExpanded(): boolean {
+    return this.settledFold === 1 || (this.settledFold < 0 && this.live().length === 0);
+  }
+
+  private toggleSettled(): void {
+    this.settledFold = this.settledExpanded() ? 0 : 1;
+    this.rememberSection();
+    this.syncOutput();
+  }
+
+  private toggleJobGroup(active: boolean): void {
+    if (active) { this.liveMore = !this.liveMore; }
+    else { this.settledMore = !this.settledMore; }
+    this.rememberSection();
+    this.syncOutput();
+  }
+
   private clearSettled(): void {
     this.cleared = [...this.cleared, ...this.settled().map((job: DesktopJob): string => job.id)];
-    if (this.cleared.includes(this.observed)) { this.closeOutput(); }
+    this.settledMore = false;
+    if (this.cleared.includes(this.expandedJob)) { this.closeOutput(); }
+    this.rememberSection();
+    this.reportRows();
   }
 
   private dot(job: DesktopJob): ResourceColor {
     const state = jobDotState(job.status);
     if (state === JobDot.ONGOING) { return $r('sys.color.brand'); }
-    if (state === JobDot.ERROR || state === JobDot.WARNING || (job.exitCode ?? 0) !== 0) { return $r('sys.color.warning'); }
+    if (state === JobDot.ERROR) { return $r('app.color.workspace_status_error'); }
+    if (state === JobDot.WARNING || (job.exitCode ?? 0) !== 0) { return $r('sys.color.warning'); }
     return $r('app.color.desktop_diff_add_count');
   }
 
   @Builder
   private JobRow(job: DesktopJob) {
-    Column({ space: 4 }) {
-      Row({ space: 5 }) {
-        Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
-          Row({ space: 7 }) {
-            Circle().width(7).height(7).fill(this.dot(job))
-            Column({ space: 2 }) {
-              Text(job.label).fontSize(13).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-              Text([jobStatusLabel(job.status), job.detail ?? '', jobDurationText(jobElapsedMs(job, this.now))]
-                .filter((text: string): boolean => text.length > 0).join(' · '))
-                .fontSize(11).fontColor($r('sys.color.font_secondary')).maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-            }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-          }.width('100%')
-        }
-        .layoutWeight(1).padding(6).borderRadius(8).stateEffect(jobIsLive(job) || job.outputTotal > 0)
-        .onClick((): void => { if (jobIsLive(job) || job.outputTotal > 0) { this.toggleOutput(job); } })
-        if (job.status === 'running') {
-          Button(this.killId !== job.id ? '停止任务' : this.killPhase === 'armed' ? '确认停止' :
-            this.killPhase === 'pending' ? '正在停止' : '停止失败', { buttonStyle: ButtonStyleMode.TEXTUAL })
-            .height(30).padding({ left: 7, right: 7 }).enabled(this.killId !== job.id || this.killPhase !== 'pending')
-            .onClick((): void => { this.kill(job); })
-        }
-      }.width('100%')
-      if (this.observed === job.id) {
-        Scroll() {
-          Column({ space: 4 }) {
-            if (this.outputGap) { Text('……较早的输出已丢弃……').fontSize(12) }
-            Text(this.output || '（无输出）').fontFamily('monospace').fontSize(12).width('100%')
-              .copyOption(CopyOptions.LocalDevice)
-            if (this.outputError) { Text('实时输出流中断：' + this.outputError).fontSize(11) }
-          }.alignItems(HorizontalAlign.Start).width('100%').padding(8)
-        }.align(Alignment.TopStart).width('100%').constraintSize({ maxHeight: 186 })
-        .backgroundColor($r('app.color.workspace_panel')).borderRadius(8)
-      }
-    }.width('100%')
+    DesktopJobPanelRow({
+      job: job,
+      durationMs: jobElapsedMs(job, this.now),
+      dotColor: this.dot(job),
+      appearance: this.appearance,
+      expanded: this.observed === job.id,
+      killable: this.canKill(job),
+      stopState: this.killId === job.id ? this.killPhase : '',
+      output: this.observed === job.id ? this.output : '',
+      outputGap: this.observed === job.id && this.outputGap,
+      outputError: this.observed === job.id ? this.outputError : '',
+      onToggle: (): void => { this.toggleOutput(job); },
+      onStop: (): void => { this.kill(job); }
+    })
+  }
+
+  private foldText(count: number, expanded: boolean, active: boolean): Resource {
+    if (expanded) { return $r('app.string.desktop_jobs_fold_less'); }
+    return active ? $r('app.string.desktop_jobs_live_more', String(count - FOLD_ROWS)) :
+      $r('app.string.desktop_jobs_settled_more', String(count - FOLD_ROWS));
+  }
+
+  private foldName(count: number, expanded: boolean, active: boolean): Resource {
+    const resources = this.getUIContext().getHostContext()?.resourceManager;
+    const label = this.foldText(count, expanded, active);
+    const copy = (expanded ? resources?.getStringSync(label) : resources?.getStringSync(label, String(count - FOLD_ROWS))) ?? '';
+    return active ? $r('app.string.desktop_jobs_live_fold_name', copy) : $r('app.string.desktop_jobs_settled_fold_name', copy);
   }
 
   @Builder
   private FoldJobs(count: number, expanded: boolean, active: boolean) {
-    Button(expanded ? '收起' : `显示其余 ${count - FOLD_ROWS} 个${active ? '运行中' : '已结束'}`,
-      { buttonStyle: ButtonStyleMode.TEXTUAL }).onClick((): void => {
-        if (active) { this.liveMore = !this.liveMore; } else { this.settledMore = !this.settledMore; }
-      })
+    Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+      Row({ space: 8 }) {
+        Row() {
+          Image(expanded ? $r('app.media.dsh_queue_chevron_up_outline') :
+            $r('app.media.dsh_queue_chevron_down_outline')).width(14).height(14).supportSvg2(true)
+            .draggable(false).accessibilityLevel('no')
+        }.width(16)
+        Text(this.foldText(count, expanded, active)).fontSize(12).fontColor($r('sys.color.font_tertiary'))
+        Blank().layoutWeight(1)
+      }.width('100%')
+    }.key(active ? 'desktopJobsFoldLive' : 'desktopJobsFoldSettled').width('100%').height(28).borderRadius(8)
+      .padding({ left: 6, right: 6 }).accessibilityText(this.foldName(count, expanded, active))
+      .accessibilitySelected(expanded).onClick((): void => { this.toggleJobGroup(active); })
   }
 
   @Builder
-  private Panel() {
-    Scroll() {
-      Column({ space: 6 }) {
-        Text('后台任务').fontSize(15).fontWeight(FontWeight.Medium).padding({ left: 6, bottom: 3 })
-        if (this.rosterError) { Text(this.rosterError).fontSize(12).padding(5) }
-        if (!this.ready && !this.rosterError) { LoadingProgress().width(22).height(22).margin(8) }
-        ForEach(this.visible(true), (job: DesktopJob): void => { this.JobRow(job) },
-          (job: DesktopJob): string => `${job.id}:${job.status}:${job.outputTotal}:${job.detail ?? ''}`)
-        if (this.live().length > FOLD_ROWS + 1) { this.FoldJobs(this.live().length, this.liveMore, true) }
-        if (this.settled().length > 0) {
-          Row() {
-            Button(`已结束 ${this.settled().length}`, { buttonStyle: ButtonStyleMode.TEXTUAL })
-              .onClick((): void => {
-                const wasOpen = this.settledFold === 1 || (this.settledFold < 0 && this.live().length === 0);
-                this.settledFold = wasOpen ? 0 : 1;
-                if (wasOpen && this.settled().some((job: DesktopJob): boolean => job.id === this.observed)) {
-                  this.closeOutput();
-                }
-              })
-            Blank()
-            Button('清空', { buttonStyle: ButtonStyleMode.TEXTUAL }).onClick((): void => { this.clearSettled(); })
-          }.width('100%')
-          if (this.settledFold === 1 || (this.settledFold < 0 && this.live().length === 0)) {
-            ForEach(this.visible(false), (job: DesktopJob): void => { this.JobRow(job) },
-              (job: DesktopJob): string => `${job.id}:${job.status}:${job.outputTotal}:${job.detail ?? ''}`)
-            if (this.settled().length > FOLD_ROWS + 1) { this.FoldJobs(this.settled().length, this.settledMore, false) }
-          }
+  private SettledHeader() {
+    if (this.live().length > 0) {
+      Divider().strokeWidth(0.5).color($r('app.color.workspace_border')).margin({ top: 4 })
+    }
+    Row() {
+      Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+        Row({ space: 2 }) {
+          Text($r('app.string.desktop_jobs_settled_count', String(this.settled().length))).fontSize(12)
+            .fontColor($r('sys.color.font_tertiary'))
+          Image(this.settledExpanded() ? $r('app.media.dsh_queue_chevron_down_outline') :
+            $r('app.media.dsh_browser_chevron_right_outline')).width(14).height(14).supportSvg2(true)
+            .draggable(false).accessibilityLevel('no')
         }
-        if (this.ready && this.live().length === 0 && this.settled().length === 0) {
-          Text('没有后台任务').fontSize(13).fontColor($r('sys.color.font_secondary')).padding(6)
-        }
-      }.alignItems(HorizontalAlign.Start).width('100%').padding(12)
-    }.width(328).constraintSize({ maxHeight: 426 }).align(Alignment.TopStart)
+      }.key('desktopJobsSettledToggle').height(24).padding(0).borderRadius(6)
+        .accessibilitySelected(this.settledExpanded()).onClick((): void => { this.toggleSettled(); })
+      Blank().layoutWeight(1)
+      Button($r('app.string.desktop_jobs_settled_clear'), { type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL })
+        .key('desktopJobsSettledClear').height(24).padding(0).borderRadius(6)
+        .fontSize(12).fontColor($r('sys.color.font_tertiary')).onClick((): void => { this.clearSettled(); })
+    }.width('100%').height(24).padding({ left: 6, right: 6 })
   }
 
   build() {
-    Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
-      Row({ space: 4 }) {
-        SymbolGlyph($r('sys.symbol.list_bullet')).fontSize(16)
-        if (this.live().length > 0) { Circle().width(7).height(7).fill($r('sys.color.brand')) }
-      }
+    if (this.panelVisible && this.live().length + this.settled().length > 0) {
+      Column() {
+        if (this.showDivider) { Divider().strokeWidth(0.5).color($r('app.color.workspace_border')) }
+        Column() {
+          Row() {
+            Text($r('app.string.desktop_jobs_section')).fontSize(12).lineHeight(18)
+              .fontWeight(FontWeight.Medium).fontColor($r('sys.color.font_secondary'))
+          }.width('100%').height(24).padding({ left: 6, right: 6 })
+          if (this.rosterError) {
+            Text(this.rosterError).fontSize(11).fontColor($r('app.color.workspace_status_error'))
+              .width('100%').padding({ left: 6, right: 6 })
+          }
+          ForEach(this.visible(true), (job: DesktopJob): void => { this.JobRow(job) },
+            (job: DesktopJob): string => `${job.id}:${job.status}:${job.outputTotal > 0}:${job.detail ?? ''}`)
+          if (this.live().length > FOLD_ROWS + 1) { this.FoldJobs(this.live().length, this.liveMore, true) }
+          if (this.settled().length > 0) {
+            this.SettledHeader()
+            if (this.settledExpanded()) {
+              ForEach(this.visible(false), (job: DesktopJob): void => { this.JobRow(job) },
+                (job: DesktopJob): string => `${job.id}:${job.status}:${job.outputTotal > 0}:${job.detail ?? ''}`)
+              if (this.settled().length > FOLD_ROWS + 1) { this.FoldJobs(this.settled().length, this.settledMore, false) }
+            }
+          }
+        }.width('100%').alignItems(HorizontalAlign.Start).padding({ top: this.showDivider ? 8 : 4, bottom: 6 })
+      }.key('desktopJobsSection').width('100%').margin({ top: this.showDivider ? 2 : 0 })
     }
-    .width(38).height(34).padding(0).focusOnTouch(false).key('desktopJobsToggle')
-    .accessibilityText(this.live().length > 0 ? `后台任务，${this.live().length} 个运行中` : '后台任务')
-    .onClick((): void => { this.setPopup(!this.show); })
-    .bindPopup(this.show, { builder: this.Panel(), placement: Placement.BottomRight, enableArrow: false,
-      systemMaterial: desktopMenuOptions(Placement.BottomRight).systemMaterial,
-      onStateChange: (event): void => { if (!event.isVisible && this.show) { this.setPopup(false); } } })
+  }
+}
+
+@Component
+struct DesktopJobPanelRow {
+  @Prop job: DesktopJob;
+  @Prop durationMs: number = 0;
+  @Prop dotColor: ResourceColor = Color.Transparent;
+  @Prop appearance: string = 'system';
+  @Prop expanded: boolean = false;
+  @Prop killable: boolean = false;
+  @Prop stopState: string = '';
+  @Prop output: string = '';
+  @Prop outputGap: boolean = false;
+  @Prop outputError: string = '';
+  onToggle: () => void = (): void => {};
+  onStop: () => void = (): void => {};
+  @State private hover: boolean = false;
+  @State private pressing: boolean = false;
+  @State private stopHover: boolean = false;
+  @State private showDetails: boolean = false;
+  @State private showStopTip: boolean = false;
+  @State private copied: boolean = false;
+  private detailTimer: number = -1;
+  private stopTipTimer: number = -1;
+  private copyTimer: number = -1;
+  private mounted: boolean = false;
+
+  aboutToAppear(): void { this.mounted = true; }
+
+  aboutToDisappear(): void {
+    this.mounted = false;
+    clearTimeout(this.detailTimer);
+    clearTimeout(this.stopTipTimer);
+    clearTimeout(this.copyTimer);
+  }
+
+  private dark(): boolean {
+    return this.appearance === 'dark' || (this.appearance === 'system' &&
+      this.getUIContext().getHostContext()?.resourceManager.getConfigurationSync().colorMode ===
+      resourceManager.ColorMode.DARK);
+  }
+
+  private observable(): boolean { return jobIsLive(this.job) || this.job.outputTotal > 0; }
+
+  private status(): Resource {
+    switch (this.job.status) {
+      case 'running': return $r('app.string.desktop_jobs_status_running');
+      case 'stopping': return $r('app.string.desktop_jobs_status_stopping');
+      case 'completed': return $r('app.string.desktop_jobs_status_completed');
+      case 'killed': return $r('app.string.desktop_jobs_status_killed');
+      default: return $r('app.string.desktop_jobs_status_failed');
+    }
+  }
+
+  private summary(): string {
+    const status = this.job.detail || this.getUIContext().getHostContext()?.resourceManager.getStringSync(this.status()) || '';
+    return [this.job.kind, status].filter((part: string): boolean => part.length > 0).join(' · ');
+  }
+
+  private duration(): Resource {
+    const total = Math.max(0, Math.floor(this.durationMs / 1000));
+    const seconds = total % 60;
+    const minutes = Math.floor(total / 60) % 60;
+    const hours = Math.floor(total / 3600);
+    if (hours > 0) { return $r('app.string.desktop_jobs_hours', String(hours), String(minutes)); }
+    if (minutes > 0) { return $r('app.string.desktop_jobs_minutes', String(minutes), String(seconds)); }
+    return $r('app.string.desktop_jobs_seconds', String(seconds));
+  }
+
+  private stopTitle(): Resource {
+    if (this.stopState === 'armed') { return $r('app.string.desktop_jobs_kill_confirm'); }
+    if (this.stopState === 'failed') { return $r('app.string.desktop_jobs_kill_failed'); }
+    return $r('app.string.desktop_jobs_kill_stop');
+  }
+
+  private updateTips(): void {
+    clearTimeout(this.detailTimer);
+    clearTimeout(this.stopTipTimer);
+    this.showDetails = false;
+    this.showStopTip = false;
+    if (this.stopHover) {
+      this.stopTipTimer = setTimeout((): void => { this.showStopTip = true; }, 500);
+    } else if (this.hover) {
+      this.detailTimer = setTimeout((): void => { this.showDetails = true; }, 500);
+    }
+  }
+
+  private async copyCommand(): Promise<void> {
+    const copied = await copyText(this.job.label);
+    if (!this.mounted || !copied) { return; }
+    this.copied = true;
+    clearTimeout(this.copyTimer);
+    this.copyTimer = setTimeout((): void => { this.copied = false; }, 2000);
+  }
+
+  @Builder
+  private CardDetails() {
+    Column({ space: 8 }) {
+      Text(this.job.kind).fontSize(12).lineHeight(16).fontColor('#CFD3D6').maxLines(6)
+      Row({ space: 8 }) {
+        Circle().width(7).height(7).fill(this.dotColor).accessibilityLevel('no')
+        Text(this.job.detail || this.status()).fontSize(12).fontColor('#ADB2B8')
+      }
+      Row({ space: 4 }) {
+        Image($r('app.media.dsh_trace_duration_outline')).width(14).height(14).supportSvg2(true).draggable(false)
+          .fillColor('#ADB2B8').accessibilityLevel('no')
+        Text(this.duration()).fontSize(12).fontColor('#ADB2B8')
+      }
+    }.alignItems(HorizontalAlign.Start).padding(10).constraintSize({ maxWidth: 240 })
+  }
+
+  @Builder
+  private StopTip() {
+    Text(this.stopTitle()).fontSize(12).fontColor('#F9FAFB').padding({ left: 8, right: 8, top: 4, bottom: 4 })
+  }
+
+  @Builder
+  private Body() {
+    Row({ space: 8 }) {
+      Row() { Circle().width(7).height(7).fill(this.dotColor).accessibilityLevel('no') }
+        .width(16).height(20).justifyContent(FlexAlign.Center)
+      Text(this.job.label).fontSize(13).lineHeight(20).layoutWeight(1).maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor($r('sys.color.font_primary'))
+      Text(this.duration()).fontSize(12).lineHeight(20).fontColor($r('sys.color.font_tertiary'))
+    }.width('100%')
+  }
+
+  @Builder
+  private StopButton() {
+    Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+      Row({ space: 4 }) {
+        Image($r('app.media.dsh_cordis_stop_fill')).width(12).height(12).supportSvg2(true).draggable(false)
+          .fillColor(this.stopState === 'armed' || this.stopState === 'failed' || this.stopHover ?
+            $r('app.color.workspace_status_error') : $r('sys.color.font_tertiary')).accessibilityLevel('no')
+        if (this.stopState === 'armed') {
+          Text($r('app.string.desktop_jobs_kill_confirm_action')).fontSize(11).lineHeight(18)
+            .fontColor($r('app.color.workspace_status_error'))
+        }
+      }
+    }.key('desktopJobsStop-' + this.job.id).height(this.stopState === 'armed' ? 20 : 24)
+      .constraintSize({ minWidth: 24 }).borderRadius(this.stopState === 'armed' ? 8 : 4)
+      .padding({ left: this.stopState === 'armed' ? 6 : 0, right: this.stopState === 'armed' ? 6 : 0 })
+      .backgroundColor(this.stopState === 'armed' ? '#1FCF2D2D' : Color.Transparent)
+      .enabled(this.stopState !== 'pending')
+      .accessibilityText(this.stopState === 'armed' || this.stopState === 'failed' ? this.stopTitle() :
+        $r('app.string.desktop_jobs_kill_stop_aria', this.job.label))
+      .onClick((): void => { if (this.killable && this.stopState !== 'pending') { this.onStop(); } })
+      .onHover((hover: boolean): void => { this.stopHover = hover; this.updateTips(); })
+      .bindPopup(this.showStopTip, { builder: this.StopTip(), placement: Placement.BottomRight, targetSpace: 4,
+        popupColor: '#29292A', enableArrow: false, focusable: false, mask: false, autoCancel: false,
+        onStateChange: (event): void => { if (!event.isVisible) { this.showStopTip = false; } } })
+  }
+
+  @Builder
+  private OutputPanel() {
+    Column({ space: 6 }) {
+      if (this.outputGap) {
+        Text($r('app.string.desktop_jobs_output_gap')).fontSize(11).lineHeight(16).width('100%')
+          .fontColor($r('sys.color.font_tertiary')).padding({ left: 8, right: 8 })
+      }
+      if (this.outputError) {
+        Text($r('app.string.desktop_jobs_output_error', this.outputError)).fontSize(11).lineHeight(16).width('100%')
+          .fontColor($r('app.color.workspace_status_error')).padding({ left: 8, right: 8 })
+      }
+      Column() {
+        Row({ space: 4 }) {
+          Text(this.job.label).fontFamily('monospace').fontSize(12).lineHeight(18).layoutWeight(1)
+            .copyOption(CopyOptions.LocalDevice)
+          Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+            Image(this.copied ? $r('app.media.dsh_dock_check') : $r('app.media.dsh_session_copy'))
+              .width(14).height(14).supportSvg2(true).draggable(false).accessibilityLevel('no')
+          }.key('desktopJobsOutputCopy-' + this.job.id).width(24).height(24).padding(0).borderRadius(4)
+            .accessibilityText(this.copied ? $r('app.string.desktop_jobs_copied') : $r('app.string.desktop_jobs_copy'))
+            .onClick((): void => { this.copyCommand(); })
+        }.width('100%').padding({ left: 12, right: 6, top: 4, bottom: 4 }).alignItems(VerticalAlign.Top)
+        Divider().strokeWidth(0.5).color($r('app.color.workspace_border'))
+        Scroll() {
+          Text(this.output || $r('app.string.desktop_jobs_output_empty')).fontFamily('monospace')
+            .fontSize(12).lineHeight(18).width('100%').copyOption(CopyOptions.LocalDevice).padding(12)
+        }.width('100%').constraintSize({ maxHeight: 288 }).align(Alignment.TopStart).scrollBar(BarState.Auto)
+      }.width('100%').borderRadius(8).border({ width: 0.5, color: $r('app.color.workspace_border') })
+        .backgroundColor($r('app.color.workspace_panel')).clip(true)
+    }.key('desktopJobsOutput-' + this.job.id).width('100%').padding({ left: 6, right: 6, top: 2, bottom: 6 })
+  }
+
+  build() {
+    Column() {
+      Row({ space: 8 }) {
+        if (this.observable()) {
+          Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+            this.Body()
+          }.key('desktopJobsRow-' + this.job.id).height(28).padding(0).borderRadius(8).layoutWeight(1)
+            .stateEffect(false).accessibilitySelected(this.expanded).accessibilityDescription(this.summary())
+            .accessibilityText(this.expanded ? $r('app.string.desktop_jobs_row_collapse', this.job.label) :
+              $r('app.string.desktop_jobs_row_expand', this.job.label))
+            .onClick(this.onToggle)
+        } else {
+          Row() { this.Body() }.key('desktopJobsRow-' + this.job.id).height(28).layoutWeight(1).accessibilityGroup(true)
+            .accessibilityDescription(this.summary())
+        }
+        if (this.killable) { this.StopButton() }
+        Row() {
+          if (this.observable()) {
+            Image(this.expanded ? $r('app.media.dsh_queue_chevron_up_outline') : $r('app.media.dsh_queue_chevron_down_outline'))
+              .width(14).height(14).supportSvg2(true).draggable(false).accessibilityLevel('no')
+          }
+        }.width(16).height(28).justifyContent(FlexAlign.Center).accessibilityLevel('no')
+          .onClick((): void => { if (this.observable()) { this.onToggle(); } })
+      }.width('100%').height(28).borderRadius(8).padding({ left: 6, right: 6 })
+        .backgroundColor((this.hover || this.pressing) && this.observable() ?
+          (this.dark() ? '#14FFFFFF' : '#0F263148') : Color.Transparent)
+        .onHover((hover: boolean): void => { this.hover = hover; this.updateTips(); })
+        .onTouch((event: TouchEvent): void => {
+          this.pressing = event.type === TouchType.Down || event.type === TouchType.Move;
+        })
+        .bindPopup(this.showDetails, { builder: this.CardDetails(), placement: Placement.Left, targetSpace: 8,
+          popupColor: '#29292A', enableArrow: false, focusable: false, mask: false, autoCancel: false,
+          onStateChange: (event): void => { if (!event.isVisible) { this.showDetails = false; } } })
+      if (this.expanded) { this.OutputPanel() }
+    }.width('100%')
   }
 }

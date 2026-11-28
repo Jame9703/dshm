@@ -122,6 +122,7 @@ export class RemoteMux {
   /** 上游接口面（路径等事实由兼容面注入，不在本类硬编码） */
   private surface: ProtocolSurface;
   private socket?: webSocket.WebSocket;
+  private sendTail: Promise<void> = Promise.resolve();
   private state: MuxState = MuxState.CLOSED;
   private streams: Map<string, LogicalStream> = new Map<string, LogicalStream>();
   private disposed: boolean = false;
@@ -552,6 +553,7 @@ export class RemoteMux {
     }
     const wasOpen: boolean = this.state === MuxState.OPEN;
     this.state = MuxState.CLOSED;
+    this.sendTail = Promise.resolve();
     this.lastError = reason;
     // 连接已死：停掉探活，否则计时器会在 CLOSED 之后继续跑并重复收尾
     this.stopLivenessProbe();
@@ -624,6 +626,16 @@ export class RemoteMux {
     // 未知帧类型：忽略（前向兼容）
   }
 
+  /** ArkWebSocket 的异步发送可能乱序。逻辑流按调用顺序交给同一物理连接。 */
+  private sendFrame(socket: webSocket.WebSocket, text: string): Promise<boolean> {
+    const pending = this.sendTail.then(async (): Promise<boolean> => {
+      if (this.socket !== socket || !this.isOpen()) { return false; }
+      return await socket.send(text);
+    });
+    this.sendTail = pending.then((): void => {}, (): void => {});
+    return pending;
+  }
+
   /**
    * 打开一条逻辑流。
    * @returns streamId；未连接时返回 undefined（调用方应先 await connectOnce）
@@ -650,7 +662,8 @@ export class RemoteMux {
       this.streams.delete(streamId);
       return undefined;
     }
-    socket.send(text).catch((error: BusinessError) => {
+    this.sendFrame(socket, text).catch((error: BusinessError) => {
+      if (this.socket !== socket) { return; }
       const stream: LogicalStream | undefined = this.streams.get(streamId);
       this.streams.delete(streamId);
       if (stream !== undefined && !stream.settled) {
@@ -680,7 +693,7 @@ export class RemoteMux {
       return false;
     }
     try {
-      if (await socket.send(text)) {
+      if (await this.sendFrame(socket, text)) {
         return true;
       }
     } catch (_) {
@@ -704,7 +717,7 @@ export class RemoteMux {
       const frame: Record<string, Object> = { 'type': 'cancel', 'streamId': streamId };
       const text: string | undefined = stringifyJson(frame as Object);
       if (text !== undefined) {
-        socket.send(text).catch((_error: BusinessError) => {
+        this.sendFrame(socket, text).catch((_error: BusinessError) => {
           // 取消失败无副作用：连接已被上层视为失效
         });
       }

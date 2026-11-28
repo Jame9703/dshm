@@ -1,6 +1,10 @@
 {
   "string": [
     {
+      "name": "desktop_session_jobs_running_indicator",
+      "value": "%d 个后台任务运行中"
+    },
+    {
       "name": "desktop_session_environment_panel",
       "value": "会话面板"
     },

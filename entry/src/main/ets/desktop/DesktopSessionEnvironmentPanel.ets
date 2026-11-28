@@ -219,20 +219,12 @@ export struct DesktopSessionEnvironmentPanel {
   build() {
     if (this.directoryPath) {
       Column() {
-        Column() {
-          Row() {
-            Text($r('app.string.desktop_session_environment_heading')).fontSize(12).fontWeight(FontWeight.Medium)
-              .lineHeight(18).fontColor(this.dark() ? '#CFD3D6' : '#61666B')
-          }.height(24).width('100%').padding({ left: 6, right: 6 })
-          this.DirectoryRow()
-        }.width('100%').padding({ top: 4, bottom: 6 })
-      }.key('desktopSessionEnvironmentPanel').width('100%')
-        .padding({ top: 6, bottom: 6, left: 8, right: 8 }).borderRadius(16)
-        .backgroundColor(this.dark() ? '#232324' : '#FFFFFF')
-        .border({ width: 0.5, color: $r('app.color.workspace_border') })
-        .shadow({ radius: this.floatingPanel ? 20 : 16, offsetX: 0, offsetY: 3,
-          color: this.floatingPanel ? '#17000000' : '#0D000000' })
-        .accessibilityDescription($r('app.string.desktop_session_environment_panel'))
+        Row() {
+          Text($r('app.string.desktop_session_environment_heading')).fontSize(12).fontWeight(FontWeight.Medium)
+            .lineHeight(18).fontColor(this.dark() ? '#CFD3D6' : '#61666B')
+        }.height(24).width('100%').padding({ left: 6, right: 6 })
+        this.DirectoryRow()
+      }.key('desktopSessionEnvironmentPanel').width('100%').padding({ top: 4, bottom: 6 })
     }
   }
 }

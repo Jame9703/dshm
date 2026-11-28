@@ -1,6 +1,10 @@
 {
   "string": [
     {
+      "name": "desktop_session_jobs_running_indicator",
+      "value": "Background jobs running: %d"
+    },
+    {
       "name": "desktop_session_environment_panel",
       "value": "Session panel"
     },

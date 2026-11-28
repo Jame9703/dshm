@@ -1,5 +1,5 @@
 /**
- * 后台任务（P2 §"jobs"：会话头部的后台任务列表）。
+ * 后台任务（P2 §"jobs"：会话面板的后台任务列表）。
  *
  * ## 要解决的问题
  *
@@ -11,7 +11,7 @@
  *
  * ## 判定基准（不靠猜）
  *
- * 逐条对齐官方 `dsh-client-ui-jobs/lib/client.js`：
+ * 逐条对齐官方 `dsh-client-ui-jobs/src/client/JobsSection.tsx`：
  *
  * | 项 | 官方事实（原文） |
  * |---|---|
@@ -20,7 +20,7 @@
  * | 状态文案 | 运行中 / 正在停止 / 已完成 / 已取消 / 已失败 |
  * | 时长 | `formatDuration`：最多**两个相邻单位**，**小时是最大单位**（官方注释：后台任务活过一小时已经算异常，再往上不再长出天/月的词汇） |
  * | 时长算法 | 进行中 = `now - startedAt`；已结束 = `(finishedAt ?? startedAt) - startedAt` |
- * | 排序 | `ordered`：**进行中的在前、按开始时间升序**；然后已结束的**按结束时间倒序**；同一毫秒结束的退回开始时间升序（官方注释：这样排序不依赖宿主的 map 迭代顺序） |
+ * | 排序 | `ordered`：**进行中的在前、按开始时间倒序**；然后已结束的**按结束时间倒序**；同一毫秒结束的退回开始时间升序（官方注释：这样排序不依赖宿主的 map 迭代顺序） |
  * | 计数文案 | 有进行中 → `{count} 个后台任务运行中`；否则 → `{count} 个后台任务` |
  * | 行的状态文字 | `job.detail ?? statusLabel`（有 detail 就显示 detail） |
  * | 无任务时 | **整个控件不渲染**（官方注释：一段普通对话不该为一个它没用到的能力长出控件） |
@@ -139,7 +139,7 @@ export function jobElapsedMs(job: SessionJob, nowMs: number): number {
 }
 
 /**
- * 官方 `ordered`：进行中在前（按开始时间升序），已结束按结束时间倒序。
+ * 官方 `ordered`：进行中在前（按开始时间倒序），已结束按结束时间倒序。
  *
  * 同毫秒结束的退回开始时间升序——**这一条是官方为了"排序不依赖宿主 map 的迭代顺序"**，
  * 缺少它会让同一批任务在不同设备/不同次刷新下顺序不定。
@@ -153,7 +153,7 @@ export function orderedJobs(jobs: SessionJob[]): SessionJob[] {
       return liveLeft ? -1 : 1;
     }
     if (liveLeft) {
-      return left.startedAt - right.startedAt;
+      return right.startedAt - left.startedAt;
     }
     const leftEnd: number = left.finishedAt === undefined ? left.startedAt : left.finishedAt;
     const rightEnd: number = right.finishedAt === undefined ? right.startedAt : right.finishedAt;

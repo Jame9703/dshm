@@ -257,6 +257,8 @@ export struct DesktopConversationPane {
   @State private sessionPanelLayout: DesktopSessionPanelLayout = desktopSessionPanelLayout(0, 0);
   @State private sessionPanelPinned: boolean = true;
   @State private sessionPanelOverlay: boolean = false;
+  @State private sessionPanelJobCount: number = 0;
+  @State private sessionPanelHasJobs: boolean = false;
   @State private transcriptTop: number = 0;
   private sessionPanelFocusTimer: number = -1;
   @State private historyProcessing: boolean = false;
@@ -612,24 +614,75 @@ export struct DesktopConversationPane {
     this.getUIContext().getPromptAction().showToast({ message: $r('app.string.desktop_file_context_reveal_failed') });
   }
 
+  private sessionPanelFloating(): boolean {
+    return this.sessionPanelOverlay && this.canShowSessionPanel() && !this.sessionPanelLayout.dockable;
+  }
+
+  private sessionPanelShown(): boolean {
+    return this.outlineHeight > 2 * SESSION_PANEL_TOP && (this.sessionPanelDocked() || this.sessionPanelFloating());
+  }
+
+  private sessionPanelWidth(): number {
+    return this.sessionPanelFloating() ? this.sessionPanelLayout.overlayWidth : this.sessionPanelLayout.dockedWidth;
+  }
+
+  private sessionPanelDark(): boolean {
+    return this.appearance === 'dark' || (this.appearance === 'system' &&
+      this.getUIContext().getHostContext()?.resourceManager.getConfigurationSync().colorMode === resourceManager.ColorMode.DARK);
+  }
+
   @Builder
-  private SessionPanel(overlay: boolean) {
-    Column() {
-      ForEach([this.snapshot?.sessionId ?? ''], (_owner: string): void => {
-        DesktopSessionEnvironmentPanel({ directoryPath: this.workingDirectory().path,
-          directoryLabel: this.workingDirectory().shown, directoryName: this.workingDirectory().name,
-          directoryParent: this.workingDirectory().parent, canReveal: this.canRevealWorkingDirectory(this.workingDirectory().path),
-          appearance: this.appearance, floatingPanel: overlay,
-          onCopy: (path: string): void => { this.copyWorkingDirectory(path); },
-          onReveal: (path: string): void => { this.revealWorkingDirectory(path); },
-          onClose: (): void => { this.closeSessionPanelOverlay(); } })
-      }, (owner: string): string => owner)
-    }.key(overlay ? 'desktopSessionEnvironmentOverlay' : 'desktopSessionEnvironmentDocked')
-      .width(overlay ? this.sessionPanelLayout.overlayWidth : this.sessionPanelLayout.dockedWidth)
-      .constraintSize({ maxHeight: Math.max(0, this.outlineHeight - 2 * SESSION_PANEL_TOP) })
-      .position({ x: Math.max(0, this.transcriptWidth - SESSION_PANEL_END - (overlay ?
-        this.sessionPanelLayout.overlayWidth : this.sessionPanelLayout.dockedWidth)),
-        y: overlay ? this.transcriptTop + SESSION_PANEL_TOP : SESSION_PANEL_TOP })
+  private SessionPanel() {
+    Scroll() {
+      Column() {
+        if (this.sessionPanelShown()) {
+          ForEach([this.snapshot?.sessionId ?? ''], (_owner: string): void => {
+            DesktopSessionEnvironmentPanel({ directoryPath: this.workingDirectory().path,
+              directoryLabel: this.workingDirectory().shown, directoryName: this.workingDirectory().name,
+              directoryParent: this.workingDirectory().parent, canReveal: this.canRevealWorkingDirectory(this.workingDirectory().path),
+              appearance: this.appearance, floatingPanel: this.sessionPanelFloating(),
+              onCopy: (path: string): void => { this.copyWorkingDirectory(path); },
+              onReveal: (path: string): void => { this.revealWorkingDirectory(path); },
+              onClose: (): void => { this.closeSessionPanelOverlay(); } })
+          }, (owner: string): string => owner)
+        }
+        DesktopJobsControl({ host: this.host, sessionId: this.snapshot?.sessionId ?? '',
+          panelVisible: this.sessionPanelShown(), appearance: this.appearance, showDivider: !!this.workingDirectory().path,
+          onRunningCount: (count: number): void => { this.sessionPanelJobCount = count; },
+          onRowsChanged: (hasRows: boolean): void => { this.sessionPanelHasJobs = hasRows; } })
+      }.width('100%').padding({ top: 6, bottom: 6, left: 8, right: 8 })
+    }.key(this.sessionPanelFloating() ? 'desktopSessionEnvironmentOverlay' : 'desktopSessionEnvironmentDocked')
+      .width(this.sessionPanelWidth()).constraintSize({ maxHeight: Math.max(0, this.outlineHeight - 2 * SESSION_PANEL_TOP) })
+      .align(Alignment.TopStart).scrollBar(BarState.Auto).edgeEffect(EdgeEffect.None).borderRadius(16)
+      .backgroundColor(this.sessionPanelDark() ? '#232324' : '#FFFFFF')
+      .border({ width: 0.5, color: $r('app.color.workspace_border') })
+      .shadow({ radius: this.sessionPanelFloating() ? 20 : 16, offsetX: 0, offsetY: 3,
+        color: this.sessionPanelFloating() ? '#17000000' : '#0D000000' })
+      .accessibilityDescription($r('app.string.desktop_session_environment_panel'))
+      .visibility(this.sessionPanelShown() && (!!this.workingDirectory().path || this.sessionPanelHasJobs) ?
+        Visibility.Visible : Visibility.None)
+      .position({ x: Math.max(0, this.transcriptWidth - SESSION_PANEL_END - this.sessionPanelWidth()),
+        y: this.transcriptTop + SESSION_PANEL_TOP })
+  }
+
+  private sessionPanelJobDescription(): string {
+    if (this.sessionPanelShown() || this.sessionPanelJobCount === 0) { return ''; }
+    const description = $r('app.string.desktop_session_jobs_running_indicator', this.sessionPanelJobCount);
+    return this.getUIContext().getHostContext()?.resourceManager.getStringSync(description, this.sessionPanelJobCount) ?? '';
+  }
+
+  @Builder
+  private SessionPanelGlyph() {
+    Stack({ alignContent: Alignment.Center }) {
+      Image($r('app.media.dsh_session_environment_outline')).width(16).height(16)
+        .fillColor($r('sys.color.font_primary')).supportSvg2(true).accessibilityLevel('no')
+      if (!this.sessionPanelShown() && this.sessionPanelJobCount > 0) {
+        Circle().width(8).height(8).fill($r('sys.color.brand'))
+          .stroke(this.sessionPanelDark() ? '#232324' : '#FFFFFF').strokeWidth(1.5)
+          .key('desktopSessionJobsRunningIndicator').accessibilityLevel('no')
+          .position({ top: 0, right: 0 }).hitTestBehavior(HitTestMode.None)
+      }
+    }.width(24).height(24)
   }
 
   @Builder
@@ -2228,21 +2281,18 @@ export struct DesktopConversationPane {
             child: this.snapshot?.subagent, entries: this.snapshot?.subagents ?? [], team: this.snapshot?.team,
             summaries: this.sessionSummaries, onOpen: this.onSubagent, onOpenAside: this.onSubagentAside })
         }
-        if (this.snapshot?.sessionId) {
-          DesktopJobsControl({ host: this.host, sessionId: this.snapshot?.sessionId ?? '' })
-        }
         if (this.embedded) {
           Button('主区域', { buttonStyle: ButtonStyleMode.TEXTUAL }).fontSize(12).height(34).focusOnTouch(false)
             .key('desktopDockChatPromote').accessibilityText('在主区域打开').onClick(this.onOpenMain)
         } else {
           if (this.snapshot?.sessionId) {
             Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-              Image($r('app.media.dsh_session_environment_outline')).width(16).height(16)
-                .fillColor($r('sys.color.font_primary')).supportSvg2(true).accessibilityLevel('no')
+              this.SessionPanelGlyph()
             }.key(SESSION_PANEL_TOGGLE_ID).id(SESSION_PANEL_TOGGLE_ID).width(34).height(34).padding(0).focusOnTouch(false)
-              .enabled(this.canShowSessionPanel()).accessibilitySelected(this.sessionPanelDocked() || this.sessionPanelOverlay)
+              .enabled(this.canShowSessionPanel()).accessibilitySelected(this.sessionPanelShown())
+              .accessibilityDescription(this.sessionPanelJobDescription())
               .accessibilityText(!this.canShowSessionPanel() ? $r('app.string.desktop_session_environment_unavailable') :
-                this.sessionPanelDocked() || this.sessionPanelOverlay ? $r('app.string.desktop_session_environment_hide') :
+                this.sessionPanelShown() ? $r('app.string.desktop_session_environment_hide') :
                   $r('app.string.desktop_session_environment_show'))
               .onClick((): void => { this.toggleSessionPanel(); })
           }
@@ -2405,9 +2455,6 @@ export struct DesktopConversationPane {
               this.transcriptWidth - this.widthGeometry.contentRight : (this.transcriptWidth - this.transcriptContentWidth()) / 2),
               bottom: 16 })
         }
-        if (this.sessionPanelDocked() && this.outlineHeight > 2 * SESSION_PANEL_TOP) {
-          this.SessionPanel(false)
-        }
       }.width('100%').layoutWeight(1)
         .visibility(this.showTrajectory ? Visibility.None : Visibility.Visible)
         .onAreaChange((_old: Area, area: Area): void => {
@@ -2542,11 +2589,13 @@ export struct DesktopConversationPane {
   build() {
     Stack({ alignContent: Alignment.TopStart }) {
       this.ConversationContents()
-      if (this.sessionPanelOverlay && this.canShowSessionPanel() && !this.sessionPanelLayout.dockable) {
+      if (this.sessionPanelFloating()) {
         Blank().key('desktopSessionEnvironmentOutside').width('100%').height('100%')
           .backgroundColor(Color.Transparent).hitTestBehavior(HitTestMode.Block)
           .onClick((): void => { this.closeSessionPanelOverlay(); })
-        this.SessionPanel(true)
+      }
+      if (!this.embedded) {
+        this.SessionPanel()
       }
     }.width('100%').height('100%').onKeyEvent((event: KeyEvent): boolean => {
       if (this.sessionPanelOverlay && event.type === KeyType.Down && event.keyCode === KeyCode.KEYCODE_ESCAPE) {

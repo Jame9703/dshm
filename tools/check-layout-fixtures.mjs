@@ -1120,7 +1120,7 @@ console.log('\n## 后台任务（P2：会话头部的任务注册表；官方 ds
   t.eq('已结束但缺 finishedAt ⇒ 算 0（不拿"现在"去算已结束的任务）', jobElapsedMs(job('c', 'completed', 1000), 999999), 0);
   t.eq('时钟回退也不出负时长', jobElapsedMs(job('d', 'running', 5000), 1000), 0);
 
-  // ── 排序（官方 ordered）：进行中在前按开始升序，已结束按结束倒序 ──
+  // ── 排序（官方 ordered）：进行中在前按开始倒序，已结束按结束倒序 ──
   const jobs = [
     job('done-old', 'completed', 100, 1000),
     job('live-late', 'running', 500),
@@ -1129,8 +1129,8 @@ console.log('\n## 后台任务（P2：会话头部的任务注册表；官方 ds
     job('killed', 'killed', 150, 3000),
   ];
   const order = orderedJobs(jobs).map((j) => j.id).join(',');
-  t.eq('进行中在前（按开始时间升序），已结束按结束时间倒序',
-    order, 'live-early,live-late,done-new,killed,done-old');
+  t.eq('进行中在前（按开始时间倒序），已结束按结束时间倒序',
+    order, 'live-late,live-early,done-new,killed,done-old');
   t.eq('原数组不被就地改动（返回副本）', jobs[0].id, 'done-old');
   // 同毫秒结束的两条退回开始时间升序 —— 官方为了"不依赖宿主 map 迭代顺序"
   const tie = orderedJobs([
