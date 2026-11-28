@@ -3,6 +3,7 @@ import type { DesktopTranscriptFailure, DesktopTranscriptNotice } from './Deskto
 
 @Component
 export struct DesktopTranscriptNoticeRow {
+  @Prop contentMaxWidth: number = 712;
   @Prop @Watch('updateCountdown') notice: DesktopTranscriptNotice | undefined = undefined;
   @Prop fontSize: number = 13;
   @State private detailsOpen: boolean = false;
@@ -146,6 +147,6 @@ export struct DesktopTranscriptNoticeRow {
       } else if (this.notice !== undefined) {
         this.TerminalStatus()
       }
-    }.width('100%').constraintSize({ maxWidth: 712 }).alignItems(HorizontalAlign.Start)
+    }.width('100%').constraintSize({ maxWidth: this.contentMaxWidth }).alignItems(HorizontalAlign.Start)
   }
 }

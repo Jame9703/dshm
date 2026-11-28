@@ -12,6 +12,7 @@ let nextQuestionFocusInstance: number = 0;
 
 @Component
 export struct DesktopInteractionPane {
+  @Prop contentMaxWidth: number = 712;
   @Prop @Watch('syncClock') request?: DesktopInteraction = undefined;
   @Prop busy: boolean = false;
   @Prop approvalCommand: string = '';
@@ -560,6 +561,7 @@ export struct DesktopInteractionPane {
     Column() {
       if (this.request?.kind === 'approval') {
         DesktopApprovalCard({
+          contentMaxWidth: this.contentMaxWidth,
           requestId: this.request.id, tool: this.request.tool, reason: this.request.reason,
           commandText: this.approvalCommand, codeFamily: this.typography?.codeFamily ?? 'monospace',
           submitting: this.request.approvalSubmitting === true, onDecision: this.onDecision
@@ -577,6 +579,6 @@ export struct DesktopInteractionPane {
           .borderRadius(16).backgroundColor($r('app.color.workspace_panel'))
           .border({ width: 1, color: $r('app.color.workspace_border') })
       }
-    }.width('100%').constraintSize({ maxWidth: 712 })
+    }.width('100%').constraintSize({ maxWidth: this.contentMaxWidth })
   }
 }

@@ -91,6 +91,19 @@ import { desktopDraftEditorOffset, desktopDraftTriggerText, desktopDraftWireOffs
   replaceDesktopDraftRange, sameDesktopDraft } from './DesktopDraftReferences';
 import type { DesktopComposerDraft, DesktopDraftReference } from './DesktopDraftReferences';
 import { desktopPromptHistoryStep } from './DesktopPromptHistory';
+import { DesktopConversationWidthHandle } from './DesktopConversationWidthHandle';
+import { advanceDesktopConversationWidthDrag, beginDesktopConversationWidthDrag, commitDesktopConversationWidthDrag,
+  desktopConversationWidthGeometry, desktopConversationWidthPreference } from './DesktopConversationWidth';
+import type { DesktopConversationWidthDrag, DesktopConversationWidthGeometry,
+  DesktopConversationWidthSide } from './DesktopConversationWidth';
+import { readDesktopConversationWidth, saveDesktopConversationWidth } from './DesktopWorkspacePreference';
+
+const TRANSCRIPT_SIDE_INSET: number = 20;
+const COMPOSER_SIDE_INSET: number = 16;
+const COMPOSER_FRAME_EXTRA: number = 32;
+const COMPOSER_DOCK_INSET: number = 8;
+const EMBEDDED_CONTENT_MAX: number = 712;
+const EMBEDDED_DOCK_MAX: number = 688;
 
 @Component
 export struct DesktopConversationPane {
@@ -224,6 +237,10 @@ export struct DesktopConversationPane {
   private visibleItemIndices: number[] = [];
   @State private following: boolean = true;
   @State private transcriptWidth: number = 0;
+  @State private widthGeometry: DesktopConversationWidthGeometry = desktopConversationWidthGeometry(0);
+  @State private widthDragSide: DesktopConversationWidthSide | '' = '';
+  private savedContentWidth?: number;
+  private widthDrag?: DesktopConversationWidthDrag;
   @State private historyProcessing: boolean = false;
   private historyPaging: boolean = false;
   private historyCommitTimer: number = -1;
@@ -325,9 +342,19 @@ export struct DesktopConversationPane {
       (this.canSelectAgentPreset() || this.agentPresetSummary()?.blank === false);
   }
 
-  aboutToAppear(): void { this.onSnapshotChanged(); }
+  aboutToAppear(): void {
+    if (!this.embedded) {
+      const context = this.getUIContext().getHostContext();
+      if (context !== undefined) {
+        this.savedContentWidth = desktopConversationWidthPreference(readDesktopConversationWidth(context) ?? 0);
+      }
+      this.updateConversationWidth();
+    }
+    this.onSnapshotChanged();
+  }
 
   aboutToDisappear(): void {
+    this.cancelConversationWidth();
     this.outlineJumpGeneration++;
     this.compactionRequest++;
     clearTimeout(this.historyCommitTimer);
@@ -351,6 +378,7 @@ export struct DesktopConversationPane {
     const preparing = this.snapshot?.preparingTool ?? '';
     this.updateWorkflowViews();
     if (id !== this.sessionId) {
+      this.cancelConversationWidth();
       this.teamActionVersion++;
       this.closeTeamDialog();
       this.teamSaving = false;
@@ -410,6 +438,83 @@ export struct DesktopConversationPane {
           this.scroller.scrollEdge(Edge.Bottom);
         }
       }, 30);
+    }
+  }
+
+  private hasConversationWidthAxis(): boolean {
+    const snapshot = this.snapshot;
+    if (this.embedded || snapshot === undefined || !snapshot.sessionId || this.transcriptWidth <= 0) { return false; }
+    return snapshot.running || snapshot.runningHolding || snapshot.transcript.length > 0 || snapshot.partial.length > 0 ||
+      snapshot.submissionEchoes.length > 0 || (snapshot.historyLoaded && this.agentPresetSummary()?.blank === false);
+  }
+
+  private transcriptContentWidth(): number {
+    return this.hasConversationWidthAxis() ? this.widthGeometry.renderedWidth : EMBEDDED_CONTENT_MAX;
+  }
+
+  private composerContentWidth(): number {
+    return this.hasConversationWidthAxis() ? Math.min(this.widthGeometry.idealWidth + COMPOSER_FRAME_EXTRA,
+      Math.max(0, this.transcriptWidth - 2 * COMPOSER_SIDE_INSET)) : EMBEDDED_CONTENT_MAX;
+  }
+
+  private dockContentWidth(inset: number): number {
+    return this.hasConversationWidthAxis() ? Math.max(0, this.composerContentWidth() - inset) : EMBEDDED_DOCK_MAX;
+  }
+
+  private updateConversationWidth(): void {
+    if (this.embedded) { return; }
+    // The native dock is a neighboring layout column. Its width is already excluded from transcriptWidth.
+    this.widthGeometry = desktopConversationWidthGeometry(this.transcriptWidth, this.widthDrag?.width ?? this.savedContentWidth,
+      0, TRANSCRIPT_SIDE_INSET);
+  }
+
+  private beginConversationWidth(side: DesktopConversationWidthSide): boolean {
+    if (!this.hasConversationWidthAxis() || this.showTrajectory || this.widthDrag !== undefined) { return false; }
+    this.widthDrag = beginDesktopConversationWidthDrag(this.transcriptWidth, this.savedContentWidth, side, 0);
+    this.widthDragSide = side;
+    return true;
+  }
+
+  private moveConversationWidth(side: DesktopConversationWidthSide, offset: number): void {
+    const drag = this.widthDrag;
+    if (drag?.side !== side || !Number.isFinite(offset) || offset === drag.appliedX) { return; }
+    this.widthDrag = advanceDesktopConversationWidthDrag(drag, offset);
+    this.updateConversationWidth();
+  }
+
+  private finishConversationWidth(side: DesktopConversationWidthSide, offset: number): void {
+    const drag = this.widthDrag;
+    if (drag?.side !== side) { return; }
+    const width = Number.isFinite(offset) ? commitDesktopConversationWidthDrag(drag, offset, this.transcriptWidth) : undefined;
+    if (width !== undefined && width !== this.savedContentWidth) {
+      this.savedContentWidth = width;
+      const context = this.getUIContext().getHostContext();
+      if (context !== undefined) { saveDesktopConversationWidth(context, width); }
+    }
+    this.cancelConversationWidth();
+  }
+
+  private cancelConversationWidth(side?: DesktopConversationWidthSide): void {
+    if (this.widthDrag === undefined || (side !== undefined && side !== this.widthDrag.side)) { return; }
+    this.widthDrag = undefined;
+    this.widthDragSide = '';
+    this.updateConversationWidth();
+  }
+
+  @Builder
+  private ConversationWidthHandle(side: DesktopConversationWidthSide) {
+    if ((side === 'left' ? this.widthGeometry.leftHandleWidth : this.widthGeometry.rightHandleWidth) > 0 ||
+      this.widthDragSide === side) {
+      DesktopConversationWidthHandle({ leftSide: side === 'left', appearance: this.appearance,
+        hitWidth: Math.max(this.widthDragSide === side ? 1 : 0,
+          side === 'left' ? this.widthGeometry.leftHandleWidth : this.widthGeometry.rightHandleWidth),
+        dragActive: this.widthDragSide === side,
+        onBegin: (): boolean => this.beginConversationWidth(side),
+        onMove: (offset: number): void => { this.moveConversationWidth(side, offset); },
+        onEnd: (offset: number): void => { this.finishConversationWidth(side, offset); },
+        onCancel: (): void => { this.cancelConversationWidth(side); },
+        onWheel: (delta: number): void => { this.scroller.scrollBy(0, delta); } })
+        .position({ x: side === 'left' ? this.widthGeometry.leftHandleX : this.widthGeometry.rightHandleX, y: 0 })
     }
   }
 
@@ -486,7 +591,8 @@ export struct DesktopConversationPane {
 
   private codingToolsChanged(): void {
     this.showTrajectory = this.developerTools && this.preferredTrajectory(this.sessionId);
-    if (!this.showTrajectory) { this.inspectTrajectoryCall = ''; }
+    if (this.showTrajectory) { this.cancelConversationWidth(); }
+    else { this.inspectTrajectoryCall = ''; }
     this.refreshTranscript(true);
     this.messageCount = this.transcriptRowCount();
     this.refreshTurnOutline();
@@ -1282,7 +1388,7 @@ export struct DesktopConversationPane {
         Text(row.text).fontSize(13).width('100%').copyOption(CopyOptions.LocalDevice)
           .fontColor(row.outcome === 'error' ? $r('sys.color.warning') : $r('sys.color.font_secondary'))
       }
-    }.width('100%').constraintSize({ maxWidth: 712 }).alignItems(HorizontalAlign.Start)
+    }.width('100%').constraintSize({ maxWidth: this.transcriptContentWidth() }).alignItems(HorizontalAlign.Start)
   }
 
   @Builder
@@ -1295,7 +1401,7 @@ export struct DesktopConversationPane {
           .fontSize(12).fontColor($r('sys.color.font_secondary'))
       }.width('100%')
       if (row.text) { MarkdownRenderer({ text: row.text, onLink: this.onLink, typography: this.typography }) }
-    }.width('100%').constraintSize({ maxWidth: 712 }).alignItems(HorizontalAlign.Start).padding(12)
+    }.width('100%').constraintSize({ maxWidth: this.transcriptContentWidth() }).alignItems(HorizontalAlign.Start).padding(12)
       .borderRadius(12).backgroundColor($r('app.color.workspace_panel'))
   }
 
@@ -1380,7 +1486,7 @@ export struct DesktopConversationPane {
         Text('打开').fontSize(13).fontColor($r('sys.color.brand'))
       }.width('100%')
     }
-    .width('100%').constraintSize({ maxWidth: 712 }).padding(12).borderRadius(12)
+    .width('100%').constraintSize({ maxWidth: this.transcriptContentWidth() }).padding(12).borderRadius(12)
     .backgroundColor($r('app.color.workspace_panel')).onClick((): void => { this.onPlanPreview(plan); })
   }
 
@@ -1507,6 +1613,7 @@ export struct DesktopConversationPane {
 
   private selectView(trajectory: boolean): void {
     if (!this.developerTools) { return; }
+    if (trajectory) { this.cancelConversationWidth(); }
     this.showTrajectory = trajectory;
     this.rememberTrajectory(this.sessionId, trajectory);
     if (!trajectory) { this.inspectTrajectoryCall = ''; }
@@ -1577,12 +1684,13 @@ export struct DesktopConversationPane {
   private TranscriptContent(item: DesktopTranscriptItem, row: DesktopTranscriptRow) {
     if (item.questionReply !== undefined) {
       DesktopQuestionHistoryView({ row: this.transcriptStatusRows.get(item.id)?.questionReply ?? item.questionReply,
-        bodySize: this.typography.textSize, bodyFamily: this.typography.textFamily })
+        contentMaxWidth: this.transcriptContentWidth(), bodySize: this.typography.textSize,
+        bodyFamily: this.typography.textFamily })
     } else if (item.contextMessage !== undefined) {
       this.ContextMessage(this.transcriptStatusRows.get(item.id)?.contextMessage ?? item.contextMessage)
     } else if (item.notice !== undefined) {
       DesktopTranscriptNoticeRow({ notice: this.transcriptStatusRows.get(item.id)?.notice ?? item.notice,
-        fontSize: this.typography.textSize })
+        contentMaxWidth: this.transcriptContentWidth(), fontSize: this.typography.textSize })
     } else if (item.compaction !== undefined) {
       DesktopCompactionRow({ row: this.transcriptStatusRows.get(item.id)?.compaction ?? item.compaction,
         previewAvailable: true, bodySize: this.typography.textSize, fontFamily: this.typography.textFamily,
@@ -1599,7 +1707,7 @@ export struct DesktopConversationPane {
       }
       else { this.CommandCard(item.command) }
     } else if (item.workflow !== undefined) {
-      DesktopWorkflowPane({ runId: item.workflow.id,
+      DesktopWorkflowPane({ runId: item.workflow.id, contentMaxWidth: this.transcriptContentWidth(),
         view: this.workflowViews.get(item.id) ?? item.workflow.view, sessionId: this.snapshot?.sessionId ?? '',
         summaries: this.sessionSummaries, onOpen: (child: DesktopSubagentEntry): void => {
           const parent = this.snapshot?.subagent;
@@ -1608,7 +1716,8 @@ export struct DesktopConversationPane {
     } else if (item.replyTail !== undefined) {
       Column({ space: 10 }) {
         DesktopReplyActions({ messageId: item.replyTail.messageId, scopeId: this.snapshot?.sessionId ?? '',
-          replyMedia: this.replyMedia, text: desktopHideActionCardFences(item.replyTail.text),
+          contentMaxWidth: this.transcriptContentWidth(), replyMedia: this.replyMedia,
+          text: desktopHideActionCardFences(item.replyTail.text),
           timestamp: item.replyTail.responseTime, feedbackRows: this.snapshot?.feedbackRows ?? [],
           turnUsage: item.turnUsage, compactUsage: this.snapshot?.compactUsage === true,
           availableWidth: this.transcriptWidth,
@@ -1625,7 +1734,7 @@ export struct DesktopConversationPane {
               onPlugin: this.onPluginDetails, onWeb: this.onWeb })
           }, (card: DesktopActionCard): string => card.id)
         }
-      }.width('100%').constraintSize({ maxWidth: 712 })
+      }.width('100%').constraintSize({ maxWidth: this.transcriptContentWidth() })
     } else if (item.inheritedHistory === true) {
       Row({ space: 8 }) {
         Divider().layoutWeight(1).color($r('app.color.workspace_border'))
@@ -1634,24 +1743,25 @@ export struct DesktopConversationPane {
         Text('以上为继承的历史消息').key('desktopInheritedHistory')
           .fontSize(12).fontColor($r('sys.color.font_tertiary'))
         Divider().layoutWeight(1).color($r('app.color.workspace_border'))
-      }.width('100%').constraintSize({ maxWidth: 712 })
+      }.width('100%').constraintSize({ maxWidth: this.transcriptContentWidth() })
     } else if (item.message !== undefined) {
       this.Message(item.message, item.attachments ?? [], item.referenceLabels ?? [],
         row.showReasoning, row.previewReasoning, item.userCopyText ?? '', item.interrupted === true)
     } else if (item.artifacts !== undefined) {
       DesktopArtifactsPane({ host: this.host, sessionId: this.snapshot?.sessionId ?? '',
-        artifacts: item.artifacts, showCodeDiff: this.developerTools,
+        contentMaxWidth: this.transcriptContentWidth(), artifacts: item.artifacts, showCodeDiff: this.developerTools,
         onFile: this.onArtifactFile, onFileAction: this.onArtifactAction,
         onReview: this.onChanges })
     } else if (item.cordis !== undefined) {
       DesktopCordisCardView({ runtime: this.cordis, card: item.cordis,
-        sessionId: this.snapshot?.sessionId ?? '', codeSize: this.typography.codeSize,
+        contentMaxWidth: this.transcriptContentWidth(), sessionId: this.snapshot?.sessionId ?? '',
+        codeSize: this.typography.codeSize,
         codeFamily: this.typography.codeFamily, inspectAvailable: this.developerTools,
         onInspect: (call: string): void => { this.inspectToolInTrajectory(call); },
         onWeb: this.onCordisWeb })
     } else if (item.process !== undefined) {
       DesktopProcessPane({ group: item.process, grouped: row.groupProcess, liveProcessDetail: row.liveProcessDetail,
-        expanded: this.expandedProcesses.includes(item.id),
+        contentMaxWidth: this.transcriptContentWidth(), expanded: this.expandedProcesses.includes(item.id),
         expandedSkills: this.expandedSkills, skillInspection: this.developerTools,
         bodySize: this.typography.textSize, bodyFamily: this.typography.textFamily,
         codeSize: this.typography.codeSize, codeFamily: this.typography.codeFamily, timelineDecimals: this.timelineDecimals,
@@ -1676,7 +1786,7 @@ export struct DesktopConversationPane {
   @Builder
   private ContextMessage(context: DesktopContextMessage) {
     if (context.kind === 'turn-trigger') {
-      DesktopTurnTriggerRow({ row: context, typography: this.typography })
+      DesktopTurnTriggerRow({ row: context, typography: this.typography, contentMaxWidth: this.transcriptContentWidth() })
     } else {
       DesktopContextMessageRow({ row: context, bodySize: this.typography.textSize, textFamily: this.typography.textFamily,
         codeSize: this.typography.codeSize, codeFamily: this.typography.codeFamily,
@@ -1776,7 +1886,7 @@ export struct DesktopConversationPane {
         }
       }
     }
-    .width('100%').constraintSize({ maxWidth: 712 })
+    .width('100%').constraintSize({ maxWidth: this.transcriptContentWidth() })
     .alignItems(item.speaker === Speaker.USER ? HorizontalAlign.End : HorizontalAlign.Start)
     .onHover((active: boolean): void => {
       if (item.speaker !== Speaker.USER) { return; }
@@ -1932,7 +2042,8 @@ export struct DesktopConversationPane {
       }
       .width('100%').padding({ left: 8, right: 8, bottom: 7 })
     }
-    .width('100%').constraintSize({ maxWidth: 712 })
+    .key(this.hasConversationWidthAxis() ? 'desktopConversationWidthComposer' : 'desktopConversationComposerCard')
+    .width('100%').constraintSize({ maxWidth: this.composerContentWidth() })
     .visibility(this.visibleInteraction().length === 0 && this.questionReview() === undefined ? Visibility.Visible : Visibility.None)
     .enabled(this.visibleInteraction().length === 0 && this.questionReview() === undefined)
     .border({ width: 1, radius: 20, color: this.attachmentOver ? $r('sys.color.brand') : Color.Transparent })
@@ -2060,13 +2171,16 @@ export struct DesktopConversationPane {
               Row() {
                 if (cell.row.process !== undefined) {
                   DesktopTranscriptDisclosureRow({ disclosure: this.transcriptDisclosure(cell.row.process.turn),
-                    fontSize: this.typography.textSize, onToggle: (): void => {
+                    contentMaxWidth: this.transcriptContentWidth(), fontSize: this.typography.textSize,
+                    onToggle: (): void => {
                       this.toggleTranscriptDisclosure(cell.row.process?.turn ?? -1);
                     } })
                 } else if (cell.row.item !== undefined) {
                   this.TranscriptContent(cell.row.item, cell.row)
                 }
-              }.width('100%').justifyContent(FlexAlign.Center)
+              }.width('100%').constraintSize({ maxWidth: this.transcriptContentWidth() })
+                .key((this.embedded ? 'desktopEmbeddedConversationBody-' : 'desktopConversationWidthBody-') + cell.key)
+                .justifyContent(FlexAlign.Center)
             }
           }, (cell: DesktopTranscriptListItem): string => cell.key)
           this.SubmissionRows('transcript')
@@ -2075,7 +2189,7 @@ export struct DesktopConversationPane {
               Row() {
                 Text(this.snapshot?.partial ?? '').fontSize(this.typography.textSize).fontFamily(this.typography.textFamily)
                   .fontColor($r('sys.color.font_primary'))
-                  .width('100%').constraintSize({ maxWidth: 712 })
+                  .width('100%').constraintSize({ maxWidth: this.transcriptContentWidth() })
               }
               .width('100%').justifyContent(FlexAlign.Center)
             }
@@ -2097,7 +2211,7 @@ export struct DesktopConversationPane {
                   LoadingProgress().width(16).height(16)
                   Text(`正在准备 ${this.snapshot?.preparingTool ?? ''}`).fontSize(13)
                 }
-              }.width('100%').constraintSize({ maxWidth: 712 }).padding({ left: 7 })
+              }.width('100%').constraintSize({ maxWidth: this.transcriptContentWidth() }).padding({ left: 7 })
             }
           }
           if (this.snapshot?.running || this.snapshot?.runningHolding) {
@@ -2107,12 +2221,13 @@ export struct DesktopConversationPane {
                   paused: this.snapshot?.runningPaused === true, holding: this.snapshot?.runningHolding === true,
                   showDivider: this.runningDivider(), bodySize: this.typography.textSize,
                   textFamily: this.typography.textFamily })
-              }.width('100%').justifyContent(FlexAlign.Center)
+              }.width('100%').constraintSize({ maxWidth: this.transcriptContentWidth() }).justifyContent(FlexAlign.Center)
             }
           }
           this.SubmissionRows('steering')
         }
-        .height('100%').width('100%').padding({ left: 20, right: 20, top: 12, bottom: 12 })
+        .height('100%').width('100%').padding({ left: TRANSCRIPT_SIDE_INSET, right: TRANSCRIPT_SIDE_INSET, top: 12, bottom: 12 })
+        .alignListItem(ListItemAlign.Center)
         .contentEndOffset(this.outlineEndOffset)
         .cachedCount(2)
         .maintainVisibleContentPosition(true)
@@ -2128,6 +2243,10 @@ export struct DesktopConversationPane {
             this.outlineActiveTurn = desktopTurnOutlineActiveTurn(this.outlineItems, this.outlineFirstVisible);
           }
         })
+        if (!this.showTrajectory && this.hasConversationWidthAxis()) {
+          this.ConversationWidthHandle('left')
+          this.ConversationWidthHandle('right')
+        }
         if (!this.showTrajectory && this.outlineWide && this.snapshot?.loading === false && this.outlineItems.length >= 2) {
           DesktopTurnOutline({ items: this.outlineItems, activeTurn: this.outlineActiveTurn,
             busyTurn: this.outlineBusyTurn, transcriptHeight: this.outlineHeight,
@@ -2135,12 +2254,17 @@ export struct DesktopConversationPane {
         }
         if (!this.showTrajectory && this.snapshot?.historyLoaded && !this.following && this.messageCount > 0) {
           DesktopChatReturnToTail({ onReturn: (): void => { this.returnToTail(); } })
-            .position({ right: Math.max(this.embedded ? 24 : 32, (this.transcriptWidth - 712) / 2), bottom: 16 })
+            .position({ right: Math.max(this.embedded ? 24 : 32, (this.transcriptWidth - this.transcriptContentWidth()) / 2),
+              bottom: 16 })
         }
       }.width('100%').layoutWeight(1)
         .visibility(this.showTrajectory ? Visibility.None : Visibility.Visible)
         .onAreaChange((_old: Area, area: Area): void => {
-          this.transcriptWidth = Number(area.width);
+          const width = Number(area.width);
+          if (width > 0 && width !== this.transcriptWidth) {
+            this.transcriptWidth = width;
+            this.updateConversationWidth();
+          }
           this.outlineWide = this.transcriptWidth > 900;
           this.outlineHeight = Number(area.height);
           this.refreshTurnOutline();
@@ -2166,14 +2290,15 @@ export struct DesktopConversationPane {
                 .key('desktopHistoryRepairRetry').fontSize(13)
                 .onClick((): void => { this.snapshot?.retryHistoryRepair?.(); })
             }
-          }.width('100%').constraintSize({ maxWidth: 712 })
+          }.width('100%').constraintSize({ maxWidth: this.transcriptContentWidth() })
         }.key('desktopHistoryRepair').width('100%').padding({ left: 24, right: 24, bottom: 6 })
           .justifyContent(FlexAlign.Center)
       }
       if (this.questionReview() !== undefined) {
         Row() {
           DesktopQuestionHistoryView({ row: this.questionReview(), review: true,
-            bodySize: this.typography.textSize, bodyFamily: this.typography.textFamily, typography: this.typography,
+            contentMaxWidth: this.transcriptContentWidth(), bodySize: this.typography.textSize,
+            bodyFamily: this.typography.textFamily, typography: this.typography,
             onLink: this.onLink,
             onClose: (): void => { this.reviewedQuestionCall = ''; } })
         }.width('100%').padding({ left: 20, right: 20, bottom: 8 }).justifyContent(FlexAlign.Center)
@@ -2182,6 +2307,7 @@ export struct DesktopConversationPane {
           ForEach(this.visibleInteraction(), (row: DesktopInteraction) => {
             DesktopInteractionPane({
               request: this.liveInteraction(row.id),
+              contentMaxWidth: this.transcriptContentWidth(),
               approvalCommand: row.kind === 'approval' ? this.approvalCommand(row.id) : '',
               busy: this.busy, onAnswer: this.onAnswer,
               onDecision: (id: string, allow: boolean): void => { this.decideApproval(id, allow); },
@@ -2218,11 +2344,13 @@ export struct DesktopConversationPane {
       Column({ space: 6 }) {
         if (this.subagentCanSend()) {
           if (this.snapshot?.goal !== undefined && this.snapshot.goal.phase !== 'complete') {
-            DesktopGoalBar({ goal: this.snapshot.goal, busy: this.busy, onAction: this.onGoalAction })
+            DesktopGoalBar({ goal: this.snapshot.goal, busy: this.busy, contentMaxWidth: this.dockContentWidth(4 * COMPOSER_DOCK_INSET),
+              onAction: this.onGoalAction })
           }
           if (this.snapshot?.timelineTree !== undefined) {
             ForEach([this.snapshot?.sessionId ?? ''], (_owner: string): void => {
               DesktopTimelineDock({ owner: this.snapshot?.sessionId ?? '', tree: this.snapshot?.timelineTree,
+                contentMaxWidth: this.dockContentWidth(2 * COMPOSER_DOCK_INSET),
                 showing: this.timelineRoot === this.snapshot?.timelineTree?.id, removable: this.canRemoveTimelineDraft(),
                 decimals: this.timelineDecimals, segmented: this.timelineSegmented,
                 onToggle: this.onTimelineDockToggle, onRemove: this.onTimelineDockRemove })
@@ -2231,6 +2359,7 @@ export struct DesktopConversationPane {
         }
         if ((this.snapshot?.queue.length ?? 0) > 0) {
           DesktopQueueDock({ sessionId: this.sessionId, rows: this.snapshot?.queue ?? [],
+            contentMaxWidth: this.dockContentWidth(2 * COMPOSER_DOCK_INSET),
             running: this.snapshot?.running === true, mutable: this.subagentCanSend(), host: this.host,
             attached: this.subagentCanSend() && this.visibleInteraction().length === 0 && this.questionReview() === undefined,
             skills: this.snapshot?.skills, skillLookupEnabled: this.snapshot?.subagent === undefined,
@@ -2244,10 +2373,13 @@ export struct DesktopConversationPane {
               .fontSize(14).fontWeight(FontWeight.Medium)
             Text(this.snapshot?.subagent?.mode === 'one-shot' ? '可以阅读此会话的记录。一次性子智能体无法继续对话。' :
               '读取子会话记录后可确定是否能继续对话。').fontSize(12).fontColor($r('sys.color.font_secondary'))
-          }.key('desktopSubagentReadOnly').width('100%').constraintSize({ maxWidth: 712 }).padding(12)
+          }.key('desktopSubagentReadOnly').width('100%').constraintSize({ maxWidth: this.composerContentWidth() }).padding(12)
             .alignItems(HorizontalAlign.Start).borderRadius(12).backgroundColor($r('app.color.workspace_panel'))
         }
-      }.width('100%').padding({ left: 20, right: 20, bottom: 16 }).alignItems(HorizontalAlign.Center)
+      }.width('100%').padding({
+        left: this.hasConversationWidthAxis() ? COMPOSER_SIDE_INSET : TRANSCRIPT_SIDE_INSET,
+        right: this.hasConversationWidthAxis() ? COMPOSER_SIDE_INSET : TRANSCRIPT_SIDE_INSET, bottom: 16
+      }).alignItems(HorizontalAlign.Center)
     }
     .width('100%').height('100%')
   }

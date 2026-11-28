@@ -7,6 +7,7 @@ import type { DesktopCordisWebLocation } from './DesktopWorkspaceHandoff';
 
 @Component
 export struct DesktopCordisCardView {
+  @Prop contentMaxWidth: number = 712;
   runtime?: DesktopCordisRuntime;
   @Prop @Watch('updateCard') card: DesktopCordisCard | undefined = undefined;
   @Prop @Watch('updateReading') sessionId: string = '';
@@ -248,6 +249,6 @@ export struct DesktopCordisCardView {
       if (this.card?.action === 'define') { this.Definition() }
       else { this.ActionCard() }
     }.key('desktopCordisCard-' + this.card?.id).alignItems(HorizontalAlign.Start)
-      .width('100%').constraintSize({ maxWidth: 712 })
+      .width('100%').constraintSize({ maxWidth: this.contentMaxWidth })
   }
 }

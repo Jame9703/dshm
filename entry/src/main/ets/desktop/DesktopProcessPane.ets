@@ -12,6 +12,7 @@ import { DesktopSkillToolRow } from './DesktopSkillToolRow';
 
 @Component
 export struct DesktopProcessPane {
+  @Prop contentMaxWidth: number = 712;
   @Prop group: DesktopProcessGroup | undefined = undefined;
   @Prop expanded: boolean = false;
   @Prop grouped: boolean = true;
@@ -357,6 +358,6 @@ export struct DesktopProcessPane {
             (row.diffRevision === undefined ? '' : ':diff:' + row.diffRevision) +
             (row.skillRevision === undefined ? '' : ':skill:' + row.skillRevision))
       }
-    }.width('100%').constraintSize({ maxWidth: 712 }).alignItems(HorizontalAlign.Start)
+    }.width('100%').constraintSize({ maxWidth: this.contentMaxWidth }).alignItems(HorizontalAlign.Start)
   }
 }

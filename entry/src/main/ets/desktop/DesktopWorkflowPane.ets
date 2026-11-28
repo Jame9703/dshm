@@ -115,6 +115,7 @@ struct WorkflowMemberRow {
 
 @Component
 export struct DesktopWorkflowPane {
+  @Prop contentMaxWidth: number = 712;
   @Prop @Watch('updateDisclosures') view: DesktopWorkflowView;
   runId: string = '';
   @Prop sessionId: string = '';
@@ -285,6 +286,6 @@ export struct DesktopWorkflowPane {
           }.width('100%').padding({ left: 18 })
         }
       }
-    }.width('100%').constraintSize({ maxWidth: 712 })
+    }.width('100%').constraintSize({ maxWidth: this.contentMaxWidth })
   }
 }

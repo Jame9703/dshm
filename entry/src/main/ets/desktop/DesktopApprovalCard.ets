@@ -4,6 +4,7 @@ type DesktopApprovalFocus = 'detail' | 'reject' | 'allow';
 
 @Component
 export struct DesktopApprovalCard {
+  @Prop contentMaxWidth: number = 712;
   @Prop @Watch('invalidateKey') requestId: string = '';
   @Prop tool: string = '';
   @Prop reason: string = '';
@@ -135,7 +136,7 @@ export struct DesktopApprovalCard {
       this.Status()
       this.Details()
       this.Actions()
-    }.key('desktopApprovalCard').width('100%').constraintSize({ maxWidth: 712 })
+    }.key('desktopApprovalCard').width('100%').constraintSize({ maxWidth: this.contentMaxWidth })
       .alignItems(HorizontalAlign.Start).backgroundColor($r('app.color.workspace_panel'))
       .border({ width: 1, radius: 16, color: $r('app.color.desktop_approval_warning_border') }).clip(true)
   }

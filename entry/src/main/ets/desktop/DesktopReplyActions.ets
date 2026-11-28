@@ -8,6 +8,7 @@ import type { DesktopChatTurnUsage } from './DesktopChatUsageModel';
 
 @Component
 export struct DesktopReplyActions {
+  @Prop contentMaxWidth: number = 712;
   @Prop @Watch('observeMedia') messageId: string = '';
   @Prop @Watch('observeMedia') scopeId: string = '';
   @Prop @Watch('updateMediaText') text: string = '';
@@ -183,6 +184,6 @@ export struct DesktopReplyActions {
       if (this.timestamp > 0) {
         Text(this.clock()).fontSize(12).fontColor($r('sys.color.font_tertiary')).margin({ left: 4 })
       }
-    }.width('100%').constraintSize({ maxWidth: 712 })
+    }.width('100%').constraintSize({ maxWidth: this.contentMaxWidth })
   }
 }

@@ -9,6 +9,7 @@ import type { DesktopQuestionHistoryAnswer, DesktopQuestionHistoryOption, Deskto
 
 @Component
 export struct DesktopQuestionHistoryView {
+  @Prop contentMaxWidth: number = 712;
   @Prop @Watch('rowChanged') row?: DesktopQuestionHistoryRow = undefined;
   @Prop review: boolean = false;
   @Prop bodySize: number = 14;
@@ -257,7 +258,7 @@ export struct DesktopQuestionHistoryView {
               }.alignItems(HorizontalAlign.Start)
             }, (question: DesktopQuestionHistoryQuestion): string => question.id + ':' + question.question)
           }
-        }.constraintSize({ maxWidth: this.review ? 712 : '82%' })
+        }.constraintSize({ maxWidth: this.review ? this.contentMaxWidth : '82%' })
           .alignItems(HorizontalAlign.Start).padding({ left: 14, right: 14, top: 10, bottom: 10 })
           .borderRadius(16).backgroundColor($r('app.color.workspace_panel'))
         if (!this.review) {
@@ -267,7 +268,7 @@ export struct DesktopQuestionHistoryView {
       }
     }.key(this.review ? 'desktopQuestionHistoryReview' : 'desktopQuestionReply-' + (this.row?.callId ?? ''))
       .accessibilityDescription($r('app.string.desktop_question_reply_label'))
-      .width('100%').constraintSize({ maxWidth: 712 })
+      .width('100%').constraintSize({ maxWidth: this.contentMaxWidth })
       .alignItems(this.review ? HorizontalAlign.Start : HorizontalAlign.End)
   }
 }

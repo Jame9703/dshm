@@ -13,6 +13,7 @@ import { DesktopSkill, desktopMayHaveSkillReference } from './DesktopSkills';
 
 @Component
 export struct DesktopQueueDock {
+  @Prop contentMaxWidth: number = 688;
   @Prop @Watch('sessionChanged') sessionId: string = '';
   @Prop @Watch('rowsChanged') rows: DesktopQueuedPrompt[] = [];
   @Prop @Watch('rowsChanged') mutable: boolean = true;
@@ -256,7 +257,7 @@ export struct DesktopQueueDock {
           }.width('100%')
         }.width('100%').constraintSize({ maxHeight: 180 }).scrollBar(BarState.Auto)
       }
-    }.key('desktopQueueDock').width('100%').constraintSize({ maxWidth: 688 })
+    }.key('desktopQueueDock').width('100%').constraintSize({ maxWidth: this.contentMaxWidth })
       .padding({ top: 2, bottom: 2 }).margin({ bottom: this.attached ? -9 : 0 }).clip(true)
       .borderRadius({ topLeft: 12, topRight: 12, bottomLeft: this.attached ? 0 : 12, bottomRight: this.attached ? 0 : 12 })
       .borderWidth({ top: 0.5, right: 0.5, bottom: this.attached ? 0 : 0.5, left: 0.5 })

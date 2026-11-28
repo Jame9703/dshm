@@ -3,6 +3,7 @@ import { DesktopGoal, DesktopGoalAction, DesktopGoalRef } from './DesktopGoal';
 
 @Component
 export struct DesktopGoalBar {
+  @Prop contentMaxWidth: number = 688;
   @Prop @Watch('goalChanged') goal: DesktopGoal = {
     id: '', revision: 0, objective: '', phase: '', blocker: '', activation: ''
   };
@@ -125,7 +126,7 @@ export struct DesktopGoalBar {
           .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
       }
     }
-    .width('100%').constraintSize({ maxWidth: 688 }).alignItems(HorizontalAlign.Start)
+    .width('100%').constraintSize({ maxWidth: this.contentMaxWidth }).alignItems(HorizontalAlign.Start)
     .padding({ left: 12, right: 5, top: 3, bottom: 3 }).borderRadius(12)
     .backgroundColor($r('app.color.workspace_panel')).border({ width: 1, color: $r('app.color.workspace_border') })
   }

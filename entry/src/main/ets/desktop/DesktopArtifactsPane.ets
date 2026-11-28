@@ -9,6 +9,7 @@ const COLLAPSED_FILES: number = 4;
 
 @Component
 export struct DesktopArtifactsPane {
+  @Prop contentMaxWidth: number = 712;
   host?: DesktopHostActions;
   @Prop sessionId: string = '';
   @Prop @Watch('reload') artifacts: DesktopTurnArtifacts | undefined = undefined;
@@ -145,6 +146,6 @@ export struct DesktopArtifactsPane {
           { buttonStyle: ButtonStyleMode.TEXTUAL }).onClick((): void => { this.expandedFiles = !this.expandedFiles; })
       }
     }
-    .width('100%').constraintSize({ maxWidth: 712 }).alignItems(HorizontalAlign.Start)
+    .width('100%').constraintSize({ maxWidth: this.contentMaxWidth }).alignItems(HorizontalAlign.Start)
   }
 }

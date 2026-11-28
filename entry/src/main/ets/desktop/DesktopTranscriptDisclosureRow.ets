@@ -2,6 +2,7 @@ import type { DesktopTranscriptDisclosure } from './DesktopTranscriptPresentatio
 
 @Component
 export struct DesktopTranscriptDisclosureRow {
+  @Prop contentMaxWidth: number = 712;
   @Prop disclosure: DesktopTranscriptDisclosure | undefined = undefined;
   @Prop fontSize: number = 14;
   onToggle: () => void = (): void => {};
@@ -47,6 +48,6 @@ export struct DesktopTranscriptDisclosureRow {
           .height(this.fontSize + 19).padding({ bottom: 6 })
       }
       Divider().width('100%').strokeWidth(0.5).color($r('sys.color.comp_divider'))
-    }.width('100%').constraintSize({ maxWidth: 712 }).alignItems(HorizontalAlign.Start)
+    }.width('100%').constraintSize({ maxWidth: this.contentMaxWidth }).alignItems(HorizontalAlign.Start)
   }
 }

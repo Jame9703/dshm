@@ -5,6 +5,7 @@ import { DesktopTimelineProgressBar } from './DesktopTimelineProgressBar';
 
 @Component
 export struct DesktopTimelineDock {
+  @Prop contentMaxWidth: number = 688;
   @Prop owner: string = '';
   @Prop @Watch('targetChanged') tree?: DesktopTimelineTree = undefined;
   @Prop showing: boolean = false;
@@ -91,6 +92,6 @@ export struct DesktopTimelineDock {
         Text($r('app.string.desktop_timeline_dock_remove_failed')).fontSize(12).key('desktopTimelineDockRemoveError')
           .fontColor($r('app.color.workspace_status_error')).padding({ left: 12 })
       }
-    }.width('100%').constraintSize({ maxWidth: 688 }).key('desktopTimelineDock').alignItems(HorizontalAlign.Start)
+    }.width('100%').constraintSize({ maxWidth: this.contentMaxWidth }).key('desktopTimelineDock').alignItems(HorizontalAlign.Start)
   }
 }

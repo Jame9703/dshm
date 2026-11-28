@@ -8,6 +8,7 @@ export const WEB_WORKSPACE_PAGE: string = 'pages/WebApp';
 const PREFERENCES: string = 'dshm_desktop_workspace';
 const KEY_ENABLED: string = 'enabled';
 const KEY_APPEARANCE: string = 'appearance';
+const KEY_CONVERSATION_WIDTH: string = 'conversationContentWidth';
 
 export interface DesktopSavedChildSelection {
   workspaceId: string;
@@ -51,6 +52,23 @@ export function desktopWorkspaceAppearance(context: common.Context): string {
   } catch (_) {
     return 'system';
   }
+}
+
+export function readDesktopConversationWidth(context: common.Context): number | undefined {
+  try {
+    const width = preferences.getPreferencesSync(context, { name: PREFERENCES }).getSync(KEY_CONVERSATION_WIDTH, 0);
+    return typeof width === 'number' ? width : undefined;
+  } catch (_) {
+    return undefined;
+  }
+}
+
+export function saveDesktopConversationWidth(context: common.Context, width: number): void {
+  try {
+    const prefs = preferences.getPreferencesSync(context, { name: PREFERENCES });
+    prefs.putSync(KEY_CONVERSATION_WIDTH, width);
+    prefs.flush().catch((): void => {});
+  } catch (_) {}
 }
 
 export async function setDesktopWorkspaceEnabled(context: common.Context, enabled: boolean,

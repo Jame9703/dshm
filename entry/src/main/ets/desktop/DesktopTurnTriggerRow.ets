@@ -7,6 +7,7 @@ import { desktopUserMessageClockParts } from './DesktopUserMessageActionsModel';
 
 @Component
 export struct DesktopTurnTriggerRow {
+  @Prop contentMaxWidth: number = 712;
   @Prop row: DesktopContextMessage | undefined = undefined;
   @Prop typography: DesktopTypography = DEFAULT_DESKTOP_TYPOGRAPHY;
   @State private expanded: boolean = false;
@@ -109,6 +110,6 @@ export struct DesktopTurnTriggerRow {
         }.width('100%').borderRadius(12).border({ width: 0.5, color: $r('app.color.workspace_border') })
           .backgroundColor($r('app.color.workspace_panel'))
       }
-    }.width('100%').constraintSize({ maxWidth: 712 }).alignItems(HorizontalAlign.Start)
+    }.width('100%').constraintSize({ maxWidth: this.contentMaxWidth }).alignItems(HorizontalAlign.Start)
   }
 }
