@@ -13,6 +13,7 @@ import { Connection, ConnectionState, getArray, getBoolean, getField, getNumber,
 import type { RpcResult, StreamSink } from 'connection';
 import {
   argsFor, COMMANDS_EXECUTE_ENDPOINT, EVENT_TURN_END, mayChangeSessionTitle, SESSION_CANCEL_ENDPOINT, SESSION_FOLLOW_ENDPOINT,
+  SESSION_OBSERVE_PROJECTIONS_ENDPOINT,
   SESSION_PAGE_ENDPOINT, SESSION_PROMPT_ENDPOINT, SESSION_SELECT_MODEL_ENDPOINT, SESSION_UPDATE_QUEUE_ENDPOINT
 } from 'dshcompat';
 
@@ -38,6 +39,7 @@ import { DesktopCompactionTimeline } from './DesktopCompactionModel';
 import type { DesktopCompactionRow } from './DesktopCompactionModel';
 import { DesktopContextMessageTimeline } from './DesktopContextMessageModel';
 import type { DesktopContextMessage } from './DesktopContextMessageModel';
+import { DesktopSessionDirectoryProjection } from './DesktopSessionDirectory';
 import { DesktopQuestionHistory } from './DesktopQuestionHistory';
 import type { DesktopQuestionHistoryRow } from './DesktopQuestionHistory';
 import type { DesktopChatTurnUsage, DesktopChatUsageSnapshot } from './DesktopChatUsageModel';
@@ -104,6 +106,8 @@ export interface DesktopTranscriptItem {
 
 export interface DesktopConversationSnapshot {
   sessionId: string;
+  workingDirectory?: string;
+  hostHome?: string;
   transcript: DesktopTranscriptItem[];
   turnOutline: DesktopTurnOutlineEntry[];
   chatUsage: DesktopChatUsageSnapshot;
@@ -197,6 +201,8 @@ export class DesktopConversation {
   private readonly refreshSessions: () => void;
   private readonly onLiveTurnEnd: (sessionId: string, frame: Object) => void;
   private sessionId: string = '';
+  private readonly sessionDirectory = new DesktopSessionDirectoryProjection();
+  private hostHome?: string;
   private subagent?: DesktopSubagentEntry;
   private subagents: DesktopSubagentEntry[] = [];
   private subagentCatalogSequence: number = -1;
@@ -292,10 +298,10 @@ export class DesktopConversation {
   private timelineSequence: number = -2;
   private timelineTree?: DesktopTimelineTree;
   private timelineLinkLost: boolean = false;
-  private stopTimeline?: () => void;
-  private timelineRetryTimer: number = -1;
-  private timelineRetries: number = 0;
-  private timelineWatchVersion: number = 0;
+  private stopProjectionStream?: () => void;
+  private projectionRetryTimer: number = -1;
+  private projectionRetries: number = 0;
+  private projectionWatchVersion: number = 0;
   private timelineCommandOpen: number = 0;
   private receivedTurn: number = 0;
   private waitingForInput: boolean = false;
@@ -306,11 +312,13 @@ export class DesktopConversation {
   private permission: string = '';
   private permissionsRequested: boolean = false;
   private readonly pendingRequests: Map<string, DraftRequest> = new Map<string, DraftRequest>();
+  private readonly observeWorkingDirectory: boolean;
 
   constructor(connection: Connection, listener: (snapshot: DesktopConversationSnapshot) => void,
     refreshSessions: () => void, interactions: DesktopInteractions, host: DesktopHostActions,
     cordis?: DesktopCordisRuntime,
-    onLiveTurnEnd: (sessionId: string, frame: Object) => void = (_sessionId: string, _frame: Object): void => {}) {
+    onLiveTurnEnd: (sessionId: string, frame: Object) => void = (_sessionId: string, _frame: Object): void => {},
+    observeWorkingDirectory: boolean = false) {
     this.connection = connection;
     this.host = host;
     this.cordis = cordis;
@@ -318,6 +326,7 @@ export class DesktopConversation {
     this.listener = listener;
     this.refreshSessions = refreshSessions;
     this.onLiveTurnEnd = onLiveTurnEnd;
+    this.observeWorkingDirectory = observeWorkingDirectory;
     this.feedback = new DesktopFeedback(host, (): void => this.publish());
     this.stopModelCatalogWatch = host.watchModelCatalog((): void => {
       if (this.sessionId && !this.closed) { this.loadModels(); }
@@ -354,6 +363,7 @@ export class DesktopConversation {
       this.current(generation) ? this.questionHistory.detail(callId) : undefined;
     this.stopWatching();
     this.sessionId = sessionId;
+    this.sessionDirectory.clear();
     this.subagent = subagent;
     this.subagents = [];
     this.subagentCatalogSequence = -1;
@@ -419,7 +429,7 @@ export class DesktopConversation {
     this.timeline = undefined;
     this.timelineTree = undefined;
     this.timelineLinkLost = false;
-    this.timelineRetries = 0;
+    this.projectionRetries = 0;
     this.timelineSequence = -2;
     this.timelineCommandOpen = 0;
     this.receivedTurn = 0;
@@ -440,7 +450,10 @@ export class DesktopConversation {
     if (!this.closed && this.sessionId && this.stopFollow === undefined) {
       this.openFollow(this.generation);
     }
-    if (!this.closed && this.timeline !== undefined && this.stopTimeline === undefined) { this.retryTimeline(); }
+    if (!this.closed && (this.observeWorkingDirectory || this.timeline !== undefined) && this.stopProjectionStream === undefined) {
+      this.retryTimeline();
+    }
+    if (!this.closed && this.sessionId && this.hostHome !== this.connection.getHostHome()) { this.publish(); }
   }
 
   private openFollow(generation: number): void {
@@ -500,6 +513,7 @@ export class DesktopConversation {
     this.stopModelCatalogWatch();
     this.feedback.select('');
     this.stopWatching();
+    this.sessionDirectory.clear();
     this.pendingRequests.clear();
     this.echoes.clear();
   }
@@ -961,7 +975,7 @@ export class DesktopConversation {
   }
 
   private stopWatching(): void {
-    this.stopTimelineWatch();
+    this.stopSessionProjectionWatch();
     this.stopFollow?.();
     this.stopFollow = undefined;
     this.clearOpeningTimer();
@@ -1333,10 +1347,11 @@ export class DesktopConversation {
   }
 
   private async loadSelection(generation: number): Promise<void> {
+    const followVersion = this.followVersion;
     const request: Record<string, Object> = { 'sessionId': this.sessionId };
     const args = argsFor(PROJECTIONS_ENDPOINT, request);
     const result = args === undefined ? undefined : await this.connection.call(PROJECTIONS_ENDPOINT, args);
-    if (result?.ok && this.current(generation)) {
+    if (result?.ok && this.current(generation) && followVersion === this.followVersion) {
       const projectionCursor = getNumber(result.value, 'asOfSeq');
       if (projectionCursor !== undefined && projectionCursor < this.fullProjectionCursor) { return; }
       if (this.model === undefined) {
@@ -1346,7 +1361,9 @@ export class DesktopConversation {
         const values = getRecord(result.value, 'values');
         const sequence = projectionCursor ?? -1;
         if (values !== undefined) { this.fullProjectionCursor = Math.max(this.fullProjectionCursor, sequence); }
+        const directoryChanged = projectionCursor !== undefined && this.sessionDirectory.observe(values, projectionCursor);
         const timelineChanged = this.readTimeline(values, sequence);
+        if (this.observeWorkingDirectory) { this.watchSessionProjections(generation); }
         const continuationChanged = this.readContinuation(values, sequence);
         const subagentsChanged = this.readSubagents(values, sequence);
         const questionsChanged = this.readQuestions(values, sequence);
@@ -1359,7 +1376,7 @@ export class DesktopConversation {
         const outlineChanged = this.readTurnOutline(getRecord(result.value, 'values'), getNumber(result.value, 'asOfSeq') ?? -1);
         const usageChanged = this.chatUsage.readProjection(getRecord(result.value, 'values'), getNumber(result.value, 'asOfSeq') ?? -1);
         if (this.readPlan(result.value) || goalChanged || queueChanged || questionsChanged || subagentsChanged || cardsChanged || teamChanged ||
-          modelChanged || outlineChanged || usageChanged || continuationChanged || timelineChanged) {
+          modelChanged || outlineChanged || usageChanged || continuationChanged || timelineChanged || directoryChanged) {
           this.publish();
         }
       }
@@ -1497,8 +1514,8 @@ export class DesktopConversation {
     if (this.timeline?.value === view) { return false; }
     this.timeline = view === undefined ? undefined : { sequence: sequence, value: view };
     this.timelineTree = readDesktopTimelineActiveTree(view);
-    if (view === undefined) { this.stopTimelineWatch(); }
-    else { this.watchTimeline(this.generation); }
+    if (view === undefined && !this.observeWorkingDirectory) { this.stopSessionProjectionWatch(); }
+    else { this.watchSessionProjections(this.generation); }
     return true;
   }
 
@@ -1515,57 +1532,60 @@ export class DesktopConversation {
   }
 
   retryTimeline(): void {
-    this.stopTimelineWatch();
-    this.timelineRetries = 0;
-    this.watchTimeline(this.generation);
+    this.stopSessionProjectionWatch();
+    this.projectionRetries = 0;
+    this.watchSessionProjections(this.generation);
   }
 
-  private stopTimelineWatch(): void {
-    this.timelineWatchVersion++;
-    const stop = this.stopTimeline;
-    this.stopTimeline = undefined;
+  private stopSessionProjectionWatch(): void {
+    this.projectionWatchVersion++;
+    const stop = this.stopProjectionStream;
+    this.stopProjectionStream = undefined;
     stop?.();
-    if (this.timelineRetryTimer >= 0) { clearTimeout(this.timelineRetryTimer); this.timelineRetryTimer = -1; }
+    if (this.projectionRetryTimer >= 0) { clearTimeout(this.projectionRetryTimer); this.projectionRetryTimer = -1; }
   }
 
-  private watchTimeline(generation: number): void {
-    if (!this.current(generation) || this.timeline === undefined || this.stopTimeline !== undefined ||
-        this.timelineRetryTimer >= 0 || this.timelineRetries > 3) { return; }
+  private watchSessionProjections(generation: number): void {
+    if (!this.sessionId || !this.current(generation) || (!this.observeWorkingDirectory && this.timeline === undefined) ||
+        this.stopProjectionStream !== undefined ||
+        this.projectionRetryTimer >= 0 || this.projectionRetries > 3) { return; }
     const owner = this.sessionId;
-    const version = ++this.timelineWatchVersion;
-    const current = (): boolean => this.current(generation) && version === this.timelineWatchVersion;
+    const version = ++this.projectionWatchVersion;
+    const current = (): boolean => this.current(generation) && version === this.projectionWatchVersion;
     const ended = (): void => {
       if (!current()) { return; }
-      this.stopTimelineWatch();
-      this.timelineLinkLost = true;
-      this.timelineRetries++;
-      if (this.timelineRetries <= 3) {
-        this.timelineRetryTimer = setTimeout((): void => {
-          this.timelineRetryTimer = -1;
-          this.watchTimeline(generation);
-        }, 1200 * this.timelineRetries);
+      this.stopSessionProjectionWatch();
+      this.timelineLinkLost = this.timeline !== undefined;
+      this.projectionRetries++;
+      if (this.projectionRetries <= 3) {
+        this.projectionRetryTimer = setTimeout((): void => {
+          this.projectionRetryTimer = -1;
+          this.watchSessionProjections(generation);
+        }, 1200 * this.projectionRetries);
       }
-      this.publish();
+      if (this.timelineLinkLost) { this.publish(); }
     };
     const address: Record<string, Object> = { 'sessionId': owner };
     const sink: StreamSink = {
       onItem: (frame: Object): void => {
         if (!current()) { return; }
         if (getString(frame, 'type') === 'ready') {
-          this.timelineRetries = 0;
+          this.projectionRetries = 0;
           if (this.timelineLinkLost) { this.timelineLinkLost = false; this.publish(); }
           // The projection stream starts after the opening snapshot. This read covers the intervening events.
           this.loadSelection(generation);
         } else {
+          const directoryChanged = this.observeWorkingDirectory && this.sessionDirectory.observeDelta(frame);
           const update = desktopTimelineValue(frame);
-          if (update !== undefined && this.acceptTimeline(update.value, update.sequence)) { this.publish(); }
+          const timelineChanged = update !== undefined && this.acceptTimeline(update.value, update.sequence);
+          if (directoryChanged || timelineChanged) { this.publish(); }
         }
       },
       onError: ended,
       onEnd: ended
     };
-    this.stopTimeline = this.host.watch('session/observeProjections', address, sink);
-    if (this.stopTimeline === undefined) { ended(); }
+    this.stopProjectionStream = this.host.watch(SESSION_OBSERVE_PROJECTIONS_ENDPOINT, address, sink);
+    if (this.stopProjectionStream === undefined) { ended(); }
   }
 
   private readProjection(projection: Object | undefined): void {
@@ -1575,7 +1595,9 @@ export class DesktopConversation {
     if (values !== undefined && sequence !== undefined) {
       this.fullProjectionCursor = Math.max(this.fullProjectionCursor, sequence);
     }
+    if (sequence !== undefined) { this.sessionDirectory.observe(values, sequence); }
     if (sequence !== undefined) { this.readTimeline(values, sequence); }
+    if (this.observeWorkingDirectory) { this.watchSessionProjections(this.generation); }
     this.readQuestions(values, getNumber(projection, 'asOfSeq') ?? -1);
     this.readTurnOutline(values, getNumber(projection, 'asOfSeq') ?? -1);
     this.chatUsage.readProjection(values, getNumber(projection, 'asOfSeq') ?? -1);
@@ -1661,6 +1683,7 @@ export class DesktopConversation {
     } else if (type === 'projection') {
       const goalChanged = this.goals.observeDelta(frame);
       const changes = getRecord(frame, 'changes');
+      const directoryChanged = this.sessionDirectory.observe(changes, getNumber(frame, 'seq') ?? -2);
       const continuationChanged = this.readContinuation(changes, getNumber(frame, 'seq') ?? -1);
       const questionsChanged = this.readQuestions(changes, getNumber(frame, 'seq') ?? -1);
       this.readImageLimit(changes);
@@ -1672,7 +1695,7 @@ export class DesktopConversation {
       const outlineChanged = this.readTurnOutline(changes, getNumber(frame, 'seq') ?? -1);
       const usageChanged = this.chatUsage.readProjection(changes, getNumber(frame, 'seq') ?? -1);
       if (!goalChanged && !queueChanged && !questionsChanged && !subagentsChanged && !cardsChanged && !teamChanged && !modelChanged &&
-        !outlineChanged && !usageChanged && !continuationChanged) { return; }
+        !outlineChanged && !usageChanged && !continuationChanged && !directoryChanged) { return; }
       if (goalChanged && !this.goals.goal?.activation) { this.readGoalActivation(); }
     } else if (type === 'event') {
       const event = getRecord(frame, 'event');
@@ -1821,8 +1844,10 @@ export class DesktopConversation {
     const latestTurn = transcriptTurns[transcriptTurns.length - 1];
     const openTurn = latestTurn !== undefined && latestTurn.startSequence >= 0 && latestTurn.endSequence < 0;
     const connectionState = this.connection.getState();
+    this.hostHome = this.connection.getHostHome();
     this.listener({
-      sessionId: this.sessionId, transcript: this.transcript, partial: desktopHideActionCardFences(this.partial),
+      sessionId: this.sessionId, workingDirectory: this.sessionDirectory.value(), hostHome: this.hostHome,
+      transcript: this.transcript, partial: desktopHideActionCardFences(this.partial),
       turnOutline: this.turnOutline, loadTurnHistory: this.loadTurnHistory,
       chatUsage: this.chatUsage.stats(), compactUsage: this.compactUsage,
       transcriptPolicy: this.transcriptPolicy, transcriptTurns: transcriptTurns,

@@ -9,6 +9,7 @@ const PREFERENCES: string = 'dshm_desktop_workspace';
 const KEY_ENABLED: string = 'enabled';
 const KEY_APPEARANCE: string = 'appearance';
 const KEY_CONVERSATION_WIDTH: string = 'conversationContentWidth';
+const KEY_SESSION_PANEL_PINNED: string = 'sessionPanelPinned';
 
 export interface DesktopSavedChildSelection {
   workspaceId: string;
@@ -67,6 +68,22 @@ export function saveDesktopConversationWidth(context: common.Context, width: num
   try {
     const prefs = preferences.getPreferencesSync(context, { name: PREFERENCES });
     prefs.putSync(KEY_CONVERSATION_WIDTH, width);
+    prefs.flush().catch((): void => {});
+  } catch (_) {}
+}
+
+export function readDesktopSessionPanelPinned(context: common.Context): boolean {
+  try {
+    return preferences.getPreferencesSync(context, { name: PREFERENCES }).getSync(KEY_SESSION_PANEL_PINNED, true) !== false;
+  } catch (_) {
+    return true;
+  }
+}
+
+export function saveDesktopSessionPanelPinned(context: common.Context, pinned: boolean): void {
+  try {
+    const prefs = preferences.getPreferencesSync(context, { name: PREFERENCES });
+    prefs.putSync(KEY_SESSION_PANEL_PINNED, pinned);
     prefs.flush().catch((): void => {});
   } catch (_) {}
 }

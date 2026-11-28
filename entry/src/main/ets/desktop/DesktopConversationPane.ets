@@ -1,10 +1,11 @@
 import { Speaker, TrajectoryItem } from 'appstate';
 import { KeyCode } from '@kit.InputKit';
+import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { resourceManager } from '@kit.LocalizationKit';
 import { getRecord, getString } from 'connection';
-import { dialogMaterial } from 'platform';
+import { copyText, dialogMaterial, openFileLocation } from 'platform';
 import { DESKTOP_ATTACHMENT_DROP_TYPES, desktopClipboardHasAttachments, desktopClipboardHasText,
   desktopDroppedFiles } from './DesktopAttachmentIntake';
 import type { DesktopDroppedFiles } from './DesktopAttachmentIntake';
@@ -93,10 +94,16 @@ import type { DesktopComposerDraft, DesktopDraftReference } from './DesktopDraft
 import { desktopPromptHistoryStep } from './DesktopPromptHistory';
 import { DesktopConversationWidthHandle } from './DesktopConversationWidthHandle';
 import { advanceDesktopConversationWidthDrag, beginDesktopConversationWidthDrag, commitDesktopConversationWidthDrag,
-  desktopConversationWidthGeometry, desktopConversationWidthPreference } from './DesktopConversationWidth';
+  desktopConversationIdealWidth, desktopConversationWidthGeometry, desktopConversationWidthPreference } from './DesktopConversationWidth';
 import type { DesktopConversationWidthDrag, DesktopConversationWidthGeometry,
   DesktopConversationWidthSide } from './DesktopConversationWidth';
-import { readDesktopConversationWidth, saveDesktopConversationWidth } from './DesktopWorkspacePreference';
+import { readDesktopConversationWidth, readDesktopSessionPanelPinned, saveDesktopConversationWidth,
+  saveDesktopSessionPanelPinned } from './DesktopWorkspacePreference';
+import { desktopSessionPanelLayout } from './DesktopSessionPanelLayout';
+import type { DesktopSessionPanelLayout } from './DesktopSessionPanelLayout';
+import { desktopSessionDirectory } from './DesktopSessionDirectory';
+import type { DesktopSessionDirectory } from './DesktopSessionDirectory';
+import { DesktopSessionEnvironmentPanel } from './DesktopSessionEnvironmentPanel';
 
 const TRANSCRIPT_SIDE_INSET: number = 20;
 const COMPOSER_SIDE_INSET: number = 16;
@@ -104,6 +111,9 @@ const COMPOSER_FRAME_EXTRA: number = 32;
 const COMPOSER_DOCK_INSET: number = 8;
 const EMBEDDED_CONTENT_MAX: number = 712;
 const EMBEDDED_DOCK_MAX: number = 688;
+const SESSION_PANEL_END: number = 8;
+const SESSION_PANEL_TOP: number = 12;
+const SESSION_PANEL_TOGGLE_ID: string = 'desktopSessionEnvironmentToggle';
 
 @Component
 export struct DesktopConversationPane {
@@ -122,6 +132,8 @@ export struct DesktopConversationPane {
   @Prop title: ResourceStr = '';
   @Prop workspaceTitle: ResourceStr = '';
   @Prop sessionDirectory: string = '';
+  @Prop workspaceDirectory: string = '';
+  @Prop localSessionHost: boolean = false;
   @Prop @Watch('scheduleComposerSync') draft: DesktopComposerDraft = EMPTY_DESKTOP_DRAFT;
   @Prop @Watch('scheduleComposerSync') appearance: string = 'system';
   @Prop @Watch('scheduleComposerSync') typography: DesktopTypography = DEFAULT_DESKTOP_TYPOGRAPHY;
@@ -183,6 +195,7 @@ export struct DesktopConversationPane {
   onTerminal: () => void = () => {};
   onFiles: () => void = () => {};
   onRightDock: () => void = () => {};
+  onSessionPanelBackChanged?: (dismiss: (() => void) | undefined) => void;
   onPermission: (preset: string) => void = () => {};
   onDecision: (id: string, allow: boolean) => void = (_id: string, _allow: boolean): void => {};
   onAnswer: (id: string, answers: DesktopQuestionAnswer[]) => void =
@@ -241,6 +254,11 @@ export struct DesktopConversationPane {
   @State private widthDragSide: DesktopConversationWidthSide | '' = '';
   private savedContentWidth?: number;
   private widthDrag?: DesktopConversationWidthDrag;
+  @State private sessionPanelLayout: DesktopSessionPanelLayout = desktopSessionPanelLayout(0, 0);
+  @State private sessionPanelPinned: boolean = true;
+  @State private sessionPanelOverlay: boolean = false;
+  @State private transcriptTop: number = 0;
+  private sessionPanelFocusTimer: number = -1;
   @State private historyProcessing: boolean = false;
   private historyPaging: boolean = false;
   private historyCommitTimer: number = -1;
@@ -347,6 +365,7 @@ export struct DesktopConversationPane {
       const context = this.getUIContext().getHostContext();
       if (context !== undefined) {
         this.savedContentWidth = desktopConversationWidthPreference(readDesktopConversationWidth(context) ?? 0);
+        this.sessionPanelPinned = readDesktopSessionPanelPinned(context);
       }
       this.updateConversationWidth();
     }
@@ -355,6 +374,7 @@ export struct DesktopConversationPane {
 
   aboutToDisappear(): void {
     this.cancelConversationWidth();
+    this.closeSessionPanelOverlay(false);
     this.outlineJumpGeneration++;
     this.compactionRequest++;
     clearTimeout(this.historyCommitTimer);
@@ -379,6 +399,7 @@ export struct DesktopConversationPane {
     this.updateWorkflowViews();
     if (id !== this.sessionId) {
       this.cancelConversationWidth();
+      this.closeSessionPanelOverlay(false);
       this.teamActionVersion++;
       this.closeTeamDialog();
       this.teamSaving = false;
@@ -421,6 +442,7 @@ export struct DesktopConversationPane {
         !this.submissionEchoes?.some((previous: DesktopSubmissionEcho): boolean => previous.requestId === echo.requestId)) ?? false);
     this.submissionEchoes = echoes;
     this.refreshTranscript(!sameSession);
+    this.updateConversationWidth();
     this.refreshTurnOutline();
     this.updateHistoryPaging();
     const count = this.transcriptRowCount();
@@ -454,7 +476,7 @@ export struct DesktopConversationPane {
 
   private composerContentWidth(): number {
     return this.hasConversationWidthAxis() ? Math.min(this.widthGeometry.idealWidth + COMPOSER_FRAME_EXTRA,
-      Math.max(0, this.transcriptWidth - 2 * COMPOSER_SIDE_INSET)) : EMBEDDED_CONTENT_MAX;
+      Math.max(0, this.transcriptWidth - this.sessionPanelInset() - 2 * COMPOSER_SIDE_INSET)) : EMBEDDED_CONTENT_MAX;
   }
 
   private dockContentWidth(inset: number): number {
@@ -463,9 +485,21 @@ export struct DesktopConversationPane {
 
   private updateConversationWidth(): void {
     if (this.embedded) { return; }
-    // The native dock is a neighboring layout column. Its width is already excluded from transcriptWidth.
-    this.widthGeometry = desktopConversationWidthGeometry(this.transcriptWidth, this.widthDrag?.width ?? this.savedContentWidth,
-      0, TRANSCRIPT_SIDE_INSET);
+    const preference = this.widthDrag?.width ?? this.savedContentWidth;
+    const layout = desktopSessionPanelLayout(this.transcriptWidth, desktopConversationIdealWidth(this.transcriptWidth, preference));
+    const previous = this.sessionPanelLayout;
+    if (layout.dockable !== previous.dockable || layout.endInset !== previous.endInset ||
+        layout.dockedWidth !== previous.dockedWidth || layout.overlayWidth !== previous.overlayWidth) {
+      this.sessionPanelLayout = layout;
+    }
+    if (layout.dockable && this.sessionPanelOverlay) { this.closeSessionPanelOverlay(false); }
+    const next = desktopConversationWidthGeometry(this.transcriptWidth, preference, this.sessionPanelInset(), TRANSCRIPT_SIDE_INSET);
+    const width = this.widthGeometry;
+    if (width.idealWidth !== next.idealWidth || width.renderedWidth !== next.renderedWidth ||
+        width.contentLeft !== next.contentLeft || width.rightHandleX !== next.rightHandleX ||
+        width.leftHandleWidth !== next.leftHandleWidth || width.rightHandleWidth !== next.rightHandleWidth) {
+      this.widthGeometry = next;
+    }
   }
 
   private beginConversationWidth(side: DesktopConversationWidthSide): boolean {
@@ -478,14 +512,15 @@ export struct DesktopConversationPane {
   private moveConversationWidth(side: DesktopConversationWidthSide, offset: number): void {
     const drag = this.widthDrag;
     if (drag?.side !== side || !Number.isFinite(offset) || offset === drag.appliedX) { return; }
-    this.widthDrag = advanceDesktopConversationWidthDrag(drag, offset);
+    this.widthDrag = advanceDesktopConversationWidthDrag(drag, offset, this.sessionPanelInset());
     this.updateConversationWidth();
   }
 
   private finishConversationWidth(side: DesktopConversationWidthSide, offset: number): void {
     const drag = this.widthDrag;
     if (drag?.side !== side) { return; }
-    const width = Number.isFinite(offset) ? commitDesktopConversationWidthDrag(drag, offset, this.transcriptWidth) : undefined;
+    const width = Number.isFinite(offset) ?
+      commitDesktopConversationWidthDrag(drag, offset, this.transcriptWidth, this.sessionPanelInset()) : undefined;
     if (width !== undefined && width !== this.savedContentWidth) {
       this.savedContentWidth = width;
       const context = this.getUIContext().getHostContext();
@@ -499,6 +534,102 @@ export struct DesktopConversationPane {
     this.widthDrag = undefined;
     this.widthDragSide = '';
     this.updateConversationWidth();
+  }
+
+  private canShowSessionPanel(): boolean { return !this.showTrajectory && this.hasConversationWidthAxis(); }
+
+  private sessionPanelDocked(): boolean {
+    return this.canShowSessionPanel() && this.sessionPanelLayout.dockable && this.sessionPanelPinned;
+  }
+
+  private sessionPanelInset(): number { return this.sessionPanelDocked() ? this.sessionPanelLayout.endInset : 0; }
+
+  private sessionPanelFocus(key: string): void {
+    clearTimeout(this.sessionPanelFocusTimer);
+    const owner = this.sessionId;
+    this.sessionPanelFocusTimer = setTimeout((): void => {
+      this.sessionPanelFocusTimer = -1;
+      if (this.sessionId !== owner || !this.canShowSessionPanel()) { return; }
+      try { this.getUIContext().getFocusController().requestFocus(key); } catch (_) {}
+    }, 16);
+  }
+
+  private closeSessionPanelOverlay(restoreFocus: boolean = true): void {
+    clearTimeout(this.sessionPanelFocusTimer);
+    this.sessionPanelFocusTimer = -1;
+    if (!this.sessionPanelOverlay) { return; }
+    this.sessionPanelOverlay = false;
+    this.onSessionPanelBackChanged?.(undefined);
+    if (restoreFocus) { this.sessionPanelFocus(SESSION_PANEL_TOGGLE_ID); }
+  }
+
+  private toggleSessionPanel(): void {
+    if (!this.canShowSessionPanel()) { return; }
+    if (this.sessionPanelLayout.dockable) {
+      this.closeSessionPanelOverlay(false);
+      this.sessionPanelPinned = !this.sessionPanelPinned;
+      const context = this.getUIContext().getHostContext();
+      if (context !== undefined) { saveDesktopSessionPanelPinned(context, this.sessionPanelPinned); }
+      this.updateConversationWidth();
+    } else if (this.sessionPanelOverlay) {
+      this.closeSessionPanelOverlay();
+    } else {
+      this.sessionPanelOverlay = true;
+      this.onSessionPanelBackChanged?.((): void => { this.closeSessionPanelOverlay(); });
+      const focus = this.workingDirectory().path ? 'desktopSessionWorkingDirectoryMenu' : SESSION_PANEL_TOGGLE_ID;
+      this.sessionPanelFocus(focus);
+    }
+  }
+
+  private workingDirectory(): DesktopSessionDirectory {
+    return desktopSessionDirectory(this.snapshot?.workingDirectory ?? '', this.sessionDirectory,
+      this.workspaceDirectory, this.snapshot?.hostHome ?? '');
+  }
+
+  private workingDirectoryAbility(): common.UIAbilityContext | undefined {
+    return this.getUIContext().getSharedLocalStorage()?.get<common.UIAbilityContext>('dshDesktopPreviewContext');
+  }
+
+  private canRevealWorkingDirectory(path: string): boolean {
+    return this.localSessionHost && path.startsWith('/') && this.workingDirectoryAbility() !== undefined;
+  }
+
+  private async copyWorkingDirectory(path: string): Promise<void> {
+    if (!path || path !== this.workingDirectory().path) { return; }
+    const owner = this.sessionId;
+    this.closeSessionPanelOverlay();
+    const copied = await copyText(path);
+    if (this.sessionId !== owner) { return; }
+    this.getUIContext().getPromptAction().showToast({ message: copied ? $r('app.string.desktop_file_context_copied') :
+      $r('app.string.desktop_file_context_copy_failed') });
+  }
+
+  private revealWorkingDirectory(path: string): void {
+    if (path !== this.workingDirectory().path || !this.canRevealWorkingDirectory(path)) { return; }
+    const ability = this.workingDirectoryAbility();
+    this.closeSessionPanelOverlay();
+    if (ability !== undefined && openFileLocation(ability, path) === 'ok') { return; }
+    this.getUIContext().getPromptAction().showToast({ message: $r('app.string.desktop_file_context_reveal_failed') });
+  }
+
+  @Builder
+  private SessionPanel(overlay: boolean) {
+    Column() {
+      ForEach([this.snapshot?.sessionId ?? ''], (_owner: string): void => {
+        DesktopSessionEnvironmentPanel({ directoryPath: this.workingDirectory().path,
+          directoryLabel: this.workingDirectory().shown, directoryName: this.workingDirectory().name,
+          directoryParent: this.workingDirectory().parent, canReveal: this.canRevealWorkingDirectory(this.workingDirectory().path),
+          appearance: this.appearance, floatingPanel: overlay,
+          onCopy: (path: string): void => { this.copyWorkingDirectory(path); },
+          onReveal: (path: string): void => { this.revealWorkingDirectory(path); },
+          onClose: (): void => { this.closeSessionPanelOverlay(); } })
+      }, (owner: string): string => owner)
+    }.key(overlay ? 'desktopSessionEnvironmentOverlay' : 'desktopSessionEnvironmentDocked')
+      .width(overlay ? this.sessionPanelLayout.overlayWidth : this.sessionPanelLayout.dockedWidth)
+      .constraintSize({ maxHeight: Math.max(0, this.outlineHeight - 2 * SESSION_PANEL_TOP) })
+      .position({ x: Math.max(0, this.transcriptWidth - SESSION_PANEL_END - (overlay ?
+        this.sessionPanelLayout.overlayWidth : this.sessionPanelLayout.dockedWidth)),
+        y: overlay ? this.transcriptTop + SESSION_PANEL_TOP : SESSION_PANEL_TOP })
   }
 
   @Builder
@@ -591,8 +722,9 @@ export struct DesktopConversationPane {
 
   private codingToolsChanged(): void {
     this.showTrajectory = this.developerTools && this.preferredTrajectory(this.sessionId);
-    if (this.showTrajectory) { this.cancelConversationWidth(); }
+    if (this.showTrajectory) { this.cancelConversationWidth(); this.closeSessionPanelOverlay(false); }
     else { this.inspectTrajectoryCall = ''; }
+    this.updateConversationWidth();
     this.refreshTranscript(true);
     this.messageCount = this.transcriptRowCount();
     this.refreshTurnOutline();
@@ -1613,8 +1745,9 @@ export struct DesktopConversationPane {
 
   private selectView(trajectory: boolean): void {
     if (!this.developerTools) { return; }
-    if (trajectory) { this.cancelConversationWidth(); }
+    if (trajectory) { this.cancelConversationWidth(); this.closeSessionPanelOverlay(false); }
     this.showTrajectory = trajectory;
+    this.updateConversationWidth();
     this.rememberTrajectory(this.sessionId, trajectory);
     if (!trajectory) { this.inspectTrajectoryCall = ''; }
     this.closePalette();
@@ -2057,7 +2190,8 @@ export struct DesktopConversationPane {
     .onDrop((event: DragEvent): void => { this.dropAttachments(event); })
   }
 
-  build() {
+  @Builder
+  private ConversationContents() {
     Column() {
       Row({ space: this.compactHeader ? 4 : 8 }) {
         if (this.snapshot?.subagent !== undefined) {
@@ -2101,6 +2235,17 @@ export struct DesktopConversationPane {
           Button('主区域', { buttonStyle: ButtonStyleMode.TEXTUAL }).fontSize(12).height(34).focusOnTouch(false)
             .key('desktopDockChatPromote').accessibilityText('在主区域打开').onClick(this.onOpenMain)
         } else {
+          if (this.snapshot?.sessionId) {
+            Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+              Image($r('app.media.dsh_session_environment_outline')).width(16).height(16)
+                .fillColor($r('sys.color.font_primary')).supportSvg2(true).accessibilityLevel('no')
+            }.key(SESSION_PANEL_TOGGLE_ID).id(SESSION_PANEL_TOGGLE_ID).width(34).height(34).padding(0).focusOnTouch(false)
+              .enabled(this.canShowSessionPanel()).accessibilitySelected(this.sessionPanelDocked() || this.sessionPanelOverlay)
+              .accessibilityText(!this.canShowSessionPanel() ? $r('app.string.desktop_session_environment_unavailable') :
+                this.sessionPanelDocked() || this.sessionPanelOverlay ? $r('app.string.desktop_session_environment_hide') :
+                  $r('app.string.desktop_session_environment_show'))
+              .onClick((): void => { this.toggleSessionPanel(); })
+          }
           Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
             SymbolGlyph($r('sys.symbol.folder')).fontSize(18).fontColor([$r('sys.color.font_primary')])
           }
@@ -2226,7 +2371,8 @@ export struct DesktopConversationPane {
           }
           this.SubmissionRows('steering')
         }
-        .height('100%').width('100%').padding({ left: TRANSCRIPT_SIDE_INSET, right: TRANSCRIPT_SIDE_INSET, top: 12, bottom: 12 })
+        .height('100%').width('100%').padding({ left: TRANSCRIPT_SIDE_INSET,
+          right: TRANSCRIPT_SIDE_INSET + this.sessionPanelInset(), top: 12, bottom: 12 })
         .alignListItem(ListItemAlign.Center)
         .contentEndOffset(this.outlineEndOffset)
         .cachedCount(2)
@@ -2250,17 +2396,23 @@ export struct DesktopConversationPane {
         if (!this.showTrajectory && this.outlineWide && this.snapshot?.loading === false && this.outlineItems.length >= 2) {
           DesktopTurnOutline({ items: this.outlineItems, activeTurn: this.outlineActiveTurn,
             busyTurn: this.outlineBusyTurn, transcriptHeight: this.outlineHeight,
-            onNavigate: (item: DesktopTurnOutlineItem): void => { this.navigateTurn(item); } }).margin({ left: 12 })
+            onNavigate: (item: DesktopTurnOutlineItem): void => { this.navigateTurn(item); } })
+            .margin({ left: this.sessionPanelDocked() ? Math.max(0, Math.min(12, this.widthGeometry.contentLeft - 32)) : 12 })
         }
         if (!this.showTrajectory && this.snapshot?.historyLoaded && !this.following && this.messageCount > 0) {
           DesktopChatReturnToTail({ onReturn: (): void => { this.returnToTail(); } })
-            .position({ right: Math.max(this.embedded ? 24 : 32, (this.transcriptWidth - this.transcriptContentWidth()) / 2),
+            .position({ right: Math.max(this.embedded ? 24 : 32, this.hasConversationWidthAxis() ?
+              this.transcriptWidth - this.widthGeometry.contentRight : (this.transcriptWidth - this.transcriptContentWidth()) / 2),
               bottom: 16 })
+        }
+        if (this.sessionPanelDocked() && this.outlineHeight > 2 * SESSION_PANEL_TOP) {
+          this.SessionPanel(false)
         }
       }.width('100%').layoutWeight(1)
         .visibility(this.showTrajectory ? Visibility.None : Visibility.Visible)
         .onAreaChange((_old: Area, area: Area): void => {
           const width = Number(area.width);
+          this.transcriptTop = Number(area.position.y);
           if (width > 0 && width !== this.transcriptWidth) {
             this.transcriptWidth = width;
             this.updateConversationWidth();
@@ -2291,7 +2443,7 @@ export struct DesktopConversationPane {
                 .onClick((): void => { this.snapshot?.retryHistoryRepair?.(); })
             }
           }.width('100%').constraintSize({ maxWidth: this.transcriptContentWidth() })
-        }.key('desktopHistoryRepair').width('100%').padding({ left: 24, right: 24, bottom: 6 })
+        }.key('desktopHistoryRepair').width('100%').padding({ left: 24, right: 24 + this.sessionPanelInset(), bottom: 6 })
           .justifyContent(FlexAlign.Center)
       }
       if (this.questionReview() !== undefined) {
@@ -2301,7 +2453,8 @@ export struct DesktopConversationPane {
             bodyFamily: this.typography.textFamily, typography: this.typography,
             onLink: this.onLink,
             onClose: (): void => { this.reviewedQuestionCall = ''; } })
-        }.width('100%').padding({ left: 20, right: 20, bottom: 8 }).justifyContent(FlexAlign.Center)
+        }.width('100%').padding({ left: TRANSCRIPT_SIDE_INSET, right: TRANSCRIPT_SIDE_INSET + this.sessionPanelInset(), bottom: 8 })
+          .justifyContent(FlexAlign.Center)
       } else if (this.visibleInteraction().length > 0) {
         Row() {
           ForEach(this.visibleInteraction(), (row: DesktopInteraction) => {
@@ -2319,7 +2472,8 @@ export struct DesktopConversationPane {
             })
           }, (row: DesktopInteraction): string => row.sessionId + ':' + row.id)
         }
-        .width('100%').padding({ left: 20, right: 20, bottom: 8 }).justifyContent(FlexAlign.Center)
+        .width('100%').padding({ left: TRANSCRIPT_SIDE_INSET, right: TRANSCRIPT_SIDE_INSET + this.sessionPanelInset(), bottom: 8 })
+        .justifyContent(FlexAlign.Center)
       } else if (this.interactions.some((row: DesktopInteraction): boolean => row.reviewHidden === true)) {
         Button('继续审阅计划', { buttonStyle: ButtonStyleMode.TEXTUAL }).onClick((): void => {
           const review = this.interactions.find((row: DesktopInteraction): boolean => row.reviewHidden === true);
@@ -2378,9 +2532,29 @@ export struct DesktopConversationPane {
         }
       }.width('100%').padding({
         left: this.hasConversationWidthAxis() ? COMPOSER_SIDE_INSET : TRANSCRIPT_SIDE_INSET,
-        right: this.hasConversationWidthAxis() ? COMPOSER_SIDE_INSET : TRANSCRIPT_SIDE_INSET, bottom: 16
+        right: (this.hasConversationWidthAxis() ? COMPOSER_SIDE_INSET : TRANSCRIPT_SIDE_INSET) + this.sessionPanelInset(),
+        bottom: 16
       }).alignItems(HorizontalAlign.Center)
     }
     .width('100%').height('100%')
+  }
+
+  build() {
+    Stack({ alignContent: Alignment.TopStart }) {
+      this.ConversationContents()
+      if (this.sessionPanelOverlay && this.canShowSessionPanel() && !this.sessionPanelLayout.dockable) {
+        Blank().key('desktopSessionEnvironmentOutside').width('100%').height('100%')
+          .backgroundColor(Color.Transparent).hitTestBehavior(HitTestMode.Block)
+          .onClick((): void => { this.closeSessionPanelOverlay(); })
+        this.SessionPanel(true)
+      }
+    }.width('100%').height('100%').onKeyEvent((event: KeyEvent): boolean => {
+      if (this.sessionPanelOverlay && event.type === KeyType.Down && event.keyCode === KeyCode.KEYCODE_ESCAPE) {
+        this.closeSessionPanelOverlay();
+        event.stopPropagation();
+        return true;
+      }
+      return false;
+    })
   }
 }

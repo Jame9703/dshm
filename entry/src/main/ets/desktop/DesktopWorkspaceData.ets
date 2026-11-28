@@ -196,7 +196,7 @@ export class DesktopWorkspaceData {
       if (this.active && status !== ConnectionState.CONNECTED) { this.remoteEventsEnded(); }
     });
     this.conversation = new DesktopConversation(this.connection, onConversation,
-      (): void => { this.refreshSessions(); }, this.interactions, this.actions, this.cordis, this.onLiveTurnEnd);
+      (): void => { this.refreshSessions(); }, this.interactions, this.actions, this.cordis, this.onLiveTurnEnd, true);
   }
 
   holdQuota(token: number): () => void { return this.quota.hold(token); }

@@ -85,6 +85,8 @@ export const SESSION_UPDATE_QUEUE_ENDPOINT: string = 'session/updateQueue';
 export const SESSION_PAGE_ENDPOINT: string = 'session/page';
 /** 会话轨迹流（**流式**，必须走 mux 载体） */
 export const SESSION_FOLLOW_ENDPOINT: string = 'session/follow';
+/** Observe live projections for one session after its history baseline. */
+export const SESSION_OBSERVE_PROJECTIONS_ENDPOINT: string = 'session/observeProjections';
 /** 审批/提问控制流（**流式**） */
 export const SESSION_CONTROL_ENDPOINT: string = 'session/control';
 /** 设置描述（无参数） */

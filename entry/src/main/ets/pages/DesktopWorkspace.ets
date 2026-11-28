@@ -390,6 +390,7 @@ struct DesktopWorkspace {
   private readonly agentTerminals = new DesktopAgentTerminalInventory();
   private agentTerminalSession: string = '';
   private stopAgentTerminals?: () => void;
+  private sessionPanelBack?: () => void;
   private readonly replyMedia = new DesktopReplyMedia();
   @State private workbenchWidth: number = 440;
   @State private workbenchHeight: number = 640;
@@ -590,11 +591,19 @@ struct DesktopWorkspace {
     });
   }
 
+  private dismissSessionEnvironment(): boolean {
+    const dismiss = this.sessionPanelBack;
+    if (dismiss === undefined) { return false; }
+    dismiss();
+    return true;
+  }
+
   onBackPress(): boolean {
     if (this.accountDialog >= 0) { this.accountDismissRequest++; return true; }
     if (this.terminalRename !== undefined) { this.terminalRename = undefined; return true; }
     if (this.quotaDialogToken >= 0) { this.data?.dismissQuota(this.quotaDialogToken); return true; }
     if (this.settingsOpen) { this.closeSettings(); return true; }
+    if (this.dismissSessionEnvironment()) { return true; }
     if (this.panel === 'session' && this.rightDock.focusedFloat) {
       const id = this.rightDock.focusedFloat;
       if (this.floatingPanel(id)?.tab.kind === DesktopDockKind.TERMINAL) { this.collapseFloatingTerminal(id); }
@@ -4163,6 +4172,7 @@ struct DesktopWorkspace {
     Row() {
       if (this.sessionId.length > 0) {
         DesktopConversationPane({
+          onSessionPanelBackChanged: (dismiss: (() => void) | undefined): void => { this.sessionPanelBack = dismiss; },
           developerTools: this.codingTools.enabled,
           host: this.data?.actions, replyMedia: this.replyMedia,
           cordis: this.data?.cordis,
@@ -4238,6 +4248,8 @@ struct DesktopWorkspace {
           title: this.selectedTitle,
           workspaceTitle: this.selectedWorkspaceTitle,
           sessionDirectory: this.selectedSessionDirectory,
+          workspaceDirectory: this.data?.workspacePath(this.workspaceId) ?? '',
+          localSessionHost: parseTarget(this.hostUrl)?.address.isLoopback === true,
           draft: this.draft,
           appearance: this.appearance, typography: this.typography,
           referenceOffer: this.referenceOffer,
@@ -5456,7 +5468,15 @@ struct DesktopWorkspace {
           })
         }
       }.width('100%').height('100%')
-      .onKeyEvent((event: KeyEvent): void => { this.updateTimelineWheelModifier(event); })
+      .onKeyEvent((event: KeyEvent): boolean => {
+        if (!this.settingsOpen && this.accountDialog < 0 && event.type === KeyType.Down &&
+            event.keyCode === KeyCode.KEYCODE_ESCAPE && this.dismissSessionEnvironment()) {
+          event.stopPropagation();
+          return true;
+        }
+        this.updateTimelineWheelModifier(event);
+        return false;
+      })
       .onAreaChange((_, area: Area): void => {
         this.workbenchBounds = area;
         this.workbenchWidth = Number(area.width);
