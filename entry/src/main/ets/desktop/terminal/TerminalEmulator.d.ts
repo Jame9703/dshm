@@ -18,6 +18,8 @@ export interface TerminalPaintFrame {
   cursorVisible: boolean;
   cursorStyle: TerminalCursorStyle;
   cursorBlink: boolean;
+  foregroundOverride: string;
+  backgroundOverride: string;
   cursorColor: string;
   selection: TerminalSelectionBuffer;
 }
@@ -75,7 +77,10 @@ export interface TerminalMouseInput {
 }
 
 export interface TerminalEmulator {
-  write(text: string, done: () => void): void;
+  write(text: string, done: () => void, initialReplay?: boolean): void;
+  setDefaultColors(foreground: string, background: string): void;
+  readColorOverrides(): Map<number, string>;
+  restoreColorOverrides(overrides: Map<number, string>): void;
   resize(cols: number, rows: number): void;
   scroll(lines: number): void;
   scrollToBottom(): boolean;

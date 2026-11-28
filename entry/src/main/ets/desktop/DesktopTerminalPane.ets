@@ -207,6 +207,7 @@ export struct DesktopTerminalPane {
       this.draw();
     }, this.observeRetention, this.openInNewTab, this.observeRoster, this.replaceInPlace,
     new DesktopTerminalShellPreference(this.getUIContext().getHostContext(), this.origin));
+    this.updateDefaultColors(this.usesDarkColors());
     this.client.setFocused(this.inputFocused);
     this.fit();
     this.client.start(this.preferredTerminal, this.pendingOccurrence);
@@ -787,7 +788,19 @@ export struct DesktopTerminalPane {
     this.applyFont();
   }
 
+  private usesDarkColors(): boolean {
+    const systemDark = this.getUIContext().getHostContext()?.resourceManager.getConfigurationSync().colorMode ===
+      resourceManager.ColorMode.DARK;
+    return this.appearance === 'dark' || (this.appearance === 'system' && systemDark);
+  }
+
+  private updateDefaultColors(dark: boolean): void {
+    this.client?.setDefaultColors(dark ? '#e1e2e5' : '#202124', dark ? '#151517' : '#ffffff');
+  }
+
   private draw(): void {
+    const dark = this.usesDarkColors();
+    this.updateDefaultColors(dark);
     if (!this.measured) {
       return;
     }
@@ -798,11 +811,9 @@ export struct DesktopTerminalPane {
       this.setCursorPaint(undefined);
       return;
     }
-    const systemDark = this.getUIContext().getHostContext()?.resourceManager.getConfigurationSync().colorMode ===
-      resourceManager.ColorMode.DARK;
-    const dark = this.appearance === 'dark' || (this.appearance === 'system' && systemDark);
-    const ink = dark ? '#e1e2e5' : '#202124';
-    const paper = dark ? '#151517' : '#ffffff';
+    const themeInk = dark ? '#e1e2e5' : '#202124';
+    const ink = frame.foregroundOverride || themeInk;
+    const paper = frame.backgroundOverride || (dark ? '#151517' : '#ffffff');
     canvas.fillStyle = paper;
     canvas.fillRect(0, 0, this.canvasWidth, this.canvasHeight);
     canvas.textBaseline = 'top';
@@ -862,11 +873,11 @@ export struct DesktopTerminalPane {
         }
       }
     }
-    this.updateCursorPaint(frame, ranges, ink, paper, highlight, lineHeight);
+    this.updateCursorPaint(frame, ranges, ink, paper, themeInk, highlight, lineHeight);
   }
 
   private updateCursorPaint(frame: TerminalPaintFrame, ranges: DesktopTerminalSelectionSpan[],
-    ink: string, paper: string, highlight: string, lineHeight: number): void {
+    ink: string, paper: string, themeInk: string, highlight: string, lineHeight: number): void {
     if (!this.active || !this.shown || !frame.cursorVisible || this.state?.outcome !== undefined ||
       frame.cursorRow < 0 || frame.cursorRow >= frame.rows.length) {
       this.setCursorPaint(undefined);
@@ -878,7 +889,7 @@ export struct DesktopTerminalPane {
     const selected = ranges.some((range: DesktopTerminalSelectionSpan): boolean =>
       range.row === frame.cursorRow && frame.cursorColumn >= range.start && frame.cursorColumn < range.end);
     const background = selected ? highlight : cell?.background === 'foreground' ? ink : (cell?.background || paper);
-    const colors = desktopTerminalCursorColors(background, frame.cursorColor || ink);
+    const colors = desktopTerminalCursorColors(background, frame.cursorColor || themeInk);
     const focused = this.inputFocused && this.state?.writable === true;
     this.setCursorPaint({
       x: INSET + column * this.charWidth, y: INSET + frame.cursorRow * lineHeight,

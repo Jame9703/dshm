@@ -57,6 +57,11 @@ interface ClosingTerminalFocus {
   timer: number;
 }
 
+interface RetainedTerminalColors {
+  terminalId: string;
+  overrides: Map<number, string>;
+}
+
 export type DesktopTerminalRetentionObserver = (id: string, listener: (problem: string, code?: string) => void) => () => void;
 export type DesktopTerminalRosterObserver = (sink: DesktopTerminalRosterSink) => () => void;
 export type DesktopTerminalReplacement = (sessionId: string, oldId: string, row: DesktopTerminalRow) => boolean;
@@ -99,6 +104,9 @@ export class DesktopTerminalClient {
   private exited?: DesktopTerminalRow;
   private missing: string = '';
   private writable: boolean = false;
+  private defaultForeground: string = '#202124';
+  private defaultBackground: string = '#ffffff';
+  private retainedColors?: RetainedTerminalColors;
   private focused: boolean = false;
   private loading: boolean = true;
   private busy: boolean = false;
@@ -370,6 +378,7 @@ export class DesktopTerminalClient {
     this.detach(same && (force || this.selectedRow()?.state === 'exited'), !same);
     this.selected = id;
     if (!same) {
+      this.retainedColors = undefined;
       this.missing = '';
       this.exited = undefined;
       this.recordExit(this.selectedRow());
@@ -421,6 +430,13 @@ export class DesktopTerminalClient {
     this.desiredCols = cols;
     this.desiredRows = rows;
     this.requestResize();
+  }
+
+  setDefaultColors(foreground: string, background: string): void {
+    if (this.defaultForeground === foreground && this.defaultBackground === background) { return; }
+    this.defaultForeground = foreground;
+    this.defaultBackground = background;
+    this.emulator?.setDefaultColors(foreground, background);
   }
 
   write(text: string, typed: boolean = true): void {
@@ -499,6 +515,7 @@ export class DesktopTerminalClient {
 
   dispose(): void {
     this.live = false;
+    this.retainedColors = undefined;
     this.stopObservingRetention();
     this.stopWatch?.();
     this.detach(false, true);
@@ -583,6 +600,7 @@ export class DesktopTerminalClient {
   private forgetSelection(): void {
     this.stopObservingRetention();
     this.selected = '';
+    this.retainedColors = undefined;
     this.exited = undefined;
     this.missing = '';
     this.detach(false, true);
@@ -602,10 +620,16 @@ export class DesktopTerminalClient {
   private receive(value: Object): void {
     const kind = getString(value, 'type');
     if (kind === 'snapshot') {
-      this.updateTerminalInfo(getRecord(value, 'info'));
+      const info = getRecord(value, 'info');
+      const id = getString(info, 'id');
+      if (id && id !== this.selected) { return; }
+      this.updateTerminalInfo(info);
       this.writable = getBoolean(value, 'writable') === true && this.selectedRow()?.state !== 'exited';
       this.maxFrameBytes = getNumber(getRecord(value, 'inputWindow'), 'maxFrameBytes') ?? this.maxFrameBytes;
       this.lastOutput = getNumber(value, 'sequence') ?? 0;
+      const retained = this.retainedColors;
+      const overrides = this.emulator?.readColorOverrides() ??
+        (retained !== undefined && retained.terminalId === this.selected ? retained.overrides : undefined);
       this.emulator?.dispose();
       const generation = this.generation;
       this.emulator = this.createEmulator?.(this.cols, this.rows, this.scrollback, (reply: string): void => {
@@ -614,6 +638,9 @@ export class DesktopTerminalClient {
         // The Web client sends onData only, and this Host protocol carries UTF-8 text.
         if (!binary && this.generation === generation) { this.write(report, pressed); }
       });
+      this.emulator?.setDefaultColors(this.defaultForeground, this.defaultBackground);
+      if (overrides !== undefined) { this.emulator?.restoreColorOverrides(overrides); }
+      this.retainedColors = undefined;
       this.emulator?.setFocused(this.focused && this.shown);
       this.paintText(getString(value, 'screen') ?? '', true);
       this.publish();
@@ -723,7 +750,7 @@ export class DesktopTerminalClient {
         }
         this.draw();
       }
-    });
+    }, initial);
   }
 
   private draw(): void {
@@ -741,6 +768,7 @@ export class DesktopTerminalClient {
     if (this.live && this.generation === generation) {
       if (code === 'terminal/unavailable') { this.missing = this.selected; }
       const missing = this.missing.length > 0 && this.missing === this.selected;
+      if (missing) { this.retainedColors = undefined; }
       const exited = this.selectedRow()?.state === 'exited';
       this.detach(!missing);
       if (exited && !missing) { this.draw(); }
@@ -798,6 +826,11 @@ export class DesktopTerminalClient {
     this.stream = undefined;
     if (stream !== undefined && (!reportBlur || !this.holdStreamForFocus(stream, generation))) { stream.close(); }
     if (!keepScreen) {
+      const emulator = this.emulator;
+      if (this.live && this.selected && this.missing !== this.selected && emulator !== undefined) {
+        // A serialized buffer has no OSC colors. Keep the last colors seen for this live client and terminal.
+        this.retainedColors = { terminalId: this.selected, overrides: emulator.readColorOverrides() };
+      }
       this.emulator?.dispose();
       this.emulator = undefined;
       this.onDraw(undefined);

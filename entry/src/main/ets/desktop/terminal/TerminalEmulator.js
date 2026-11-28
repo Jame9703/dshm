@@ -6,11 +6,16 @@ export async function loadTerminalEmulator() {
     new TerminalEmulator(Terminal, cols, rows, scrollback, onReply, onMouseReport);
 }
 
+// DEFAULT_ANSI_COLORS in the bundled sidebar terminal's browser xterm chunk.
 const ANSI = [
-  '#24272b', '#d2474d', '#2a9a61', '#ad801f', '#457ada', '#a85ebf', '#1d8c9a', '#d5d8dd',
-  '#6e7681', '#f16568', '#45bd79', '#d2a548', '#72a5ff', '#cc83e4', '#4bb8c1', '#f6f7f8',
+  '#2e3436', '#cc0000', '#4e9a06', '#c4a000', '#3465a4', '#75507b', '#06989a', '#d3d7cf',
+  '#555753', '#ef2929', '#8ae234', '#fce94f', '#729fcf', '#ad7fa8', '#34e2e2', '#eeeeec',
 ];
 const CUBE = [0, 95, 135, 175, 215, 255];
+const FOREGROUND = 256;
+const BACKGROUND = 257;
+const CURSOR = 258;
+const HEX_COLOR = /^#[\da-f]{6}$/i;
 
 function rgb(value) {
   return '#' + value.toString(16).padStart(6, '0');
@@ -27,15 +32,21 @@ function palette(index) {
     CUBE[Math.floor(cube / 6) % 6] * 0x0100 + CUBE[cube % 6]);
 }
 
-function colors(cell) {
+function colors(cell, overrides) {
   let foreground = cell.isFgRGB() ? rgb(cell.getFgColor()) :
-    cell.isFgPalette() ? palette(cell.getFgColor()) : '';
+    cell.isFgPalette() ? overrides.get(cell.getFgColor()) ?? palette(cell.getFgColor()) : '';
   let background = cell.isBgRGB() ? rgb(cell.getBgColor()) :
-    cell.isBgPalette() ? palette(cell.getBgColor()) : '';
+    cell.isBgPalette() ? overrides.get(cell.getBgColor()) ?? palette(cell.getBgColor()) : '';
   if (cell.isInverse()) {
     [foreground, background] = [background || 'background', foreground || 'foreground'];
   }
   return [foreground, background];
+}
+
+function reportOscColor(index, color) {
+  const command = index < FOREGROUND ? '4;' + index : String(10 + index - FOREGROUND);
+  const channels = [color.slice(1, 3), color.slice(3, 5), color.slice(5, 7)];
+  return '\x1b]' + command + ';rgb:' + channels.map(channel => channel + channel).join('/') + '\x1b\\';
 }
 
 class TerminalEmulator {
@@ -46,13 +57,14 @@ class TerminalEmulator {
     this.reportingMouse = undefined;
     this.partialWheel = 0;
     this.focused = false;
+    this.replaying = false;
     this.reportFocus = () => onReply(this.focused ? '\x1b[I' : '\x1b[O');
     // Browser xterm also answers the parser's immediate focus request on DECSET 1004.
-    this.terminal._core._inputHandler.onRequestSendFocus(this.reportFocus);
+    this.terminal._core._inputHandler.onRequestSendFocus(() => { if (!this.replaying) this.reportFocus(); });
     this.terminal.onData(data => {
       if (this.reportingMouse) onMouseReport?.(data, false,
         this.reportingMouse.button < 4 && this.reportingMouse.action === 1);
-      else onReply(data);
+      else if (!this.replaying) onReply(data);
     });
     this.terminal.onBinary(data => {
       if (this.reportingMouse) onMouseReport?.(data, true,
@@ -63,22 +75,55 @@ class TerminalEmulator {
     this.terminal.buffer.onBufferChange(() => {
       this.selectionEpoch = ++selectionEpoch;
     });
-    this.cursorColor = '';
+    this.colorOverrides = new Map();
+    this.defaultForeground = '#202124';
+    this.defaultBackground = '#ffffff';
     this.terminal._core._inputHandler.onColor(changes => {
       for (const change of changes) {
-        if (change.index !== 258) continue;
-        if (change.type === 1) {
+        if (change.type === 2 && change.index === undefined) {
+          // OSC 104 without parameters resets ANSI entries, leaving OSC 10/11/12 alone.
+          for (const index of this.colorOverrides.keys()) {
+            if (index < FOREGROUND) this.colorOverrides.delete(index);
+          }
+          continue;
+        }
+        const index = change.index;
+        if (!Number.isInteger(index) || index < 0 || index > CURSOR) continue;
+        if (change.type === 0 && !this.replaying) {
+          onReply(reportOscColor(index, this.colorAt(index)));
+        } else if (change.type === 1) {
           const [red, green, blue] = change.color;
-          this.cursorColor = rgb(red * 0x10000 + green * 0x100 + blue);
+          this.colorOverrides.set(index, rgb(red * 0x10000 + green * 0x100 + blue));
         } else if (change.type === 2) {
-          this.cursorColor = '';
+          this.colorOverrides.delete(index);
         }
       }
     });
   }
 
-  write(data, done) {
+  colorAt(index) {
+    return this.colorOverrides.get(index) ??
+      (index < FOREGROUND ? palette(index) : index === BACKGROUND ? this.defaultBackground : this.defaultForeground);
+  }
+
+  setDefaultColors(foreground, background) {
+    if (HEX_COLOR.test(foreground)) this.defaultForeground = foreground.toLowerCase();
+    if (HEX_COLOR.test(background)) this.defaultBackground = background.toLowerCase();
+  }
+
+  readColorOverrides() {
+    return new Map(this.colorOverrides);
+  }
+
+  restoreColorOverrides(overrides) {
+    this.colorOverrides = new Map(overrides);
+  }
+
+  write(data, done, initialReplay = false) {
+    // Parse the snapshot into the screen, but do not turn its restored state into PTY input.
+    if (initialReplay) this.replaying = true;
     this.terminal.write(data, () => {
+      if (initialReplay) this.replaying = false;
       // xterm only registers stable markers on its normal buffer.
       if (this.terminal.buffer.active.type === 'alternate') this.selectionEpoch = ++selectionEpoch;
       done();
@@ -189,7 +234,7 @@ class TerminalEmulator {
       if (line) {
         for (let column = 0; column < terminal.cols; column++) {
           if (!line.getCell(column, cell) || cell.getWidth() === 0) continue;
-          const [foreground, background] = colors(cell);
+          const [foreground, background] = colors(cell, this.colorOverrides);
           const text = cell.isInvisible() ? '' : cell.getChars();
           const cells = cell.getWidth();
           const underline = cell.isUnderline() !== 0;
@@ -208,7 +253,9 @@ class TerminalEmulator {
       cursorVisible: !cursor.isCursorHidden && buffer.viewportY === buffer.baseY,
       cursorStyle: cursor.decPrivateModes.cursorStyle ?? terminal.options.cursorStyle,
       cursorBlink: cursor.decPrivateModes.cursorBlink ?? terminal.options.cursorBlink,
-      cursorColor: this.cursorColor,
+      foregroundOverride: this.colorOverrides.get(FOREGROUND) ?? '',
+      backgroundOverride: this.colorOverrides.get(BACKGROUND) ?? '',
+      cursorColor: this.colorOverrides.get(CURSOR) ?? '',
       selection: this.selectionBuffer(buffer),
     };
   }

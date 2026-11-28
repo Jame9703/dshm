@@ -1,3 +1,4 @@
+import { LengthMetrics } from '@kit.ArkUI';
 import { DesktopPluginInstall } from './DesktopPluginInstall';
 import { desktopMenuOptions } from './DesktopMenuOptions';
 
@@ -86,6 +87,40 @@ export struct DesktopPluginInstallDialog {
   }
 
   @Builder
+  private BuildApproval() {
+    Column({ space: 8 }) {
+      Text($r('app.string.desktop_plugin_install_build_approval_title'))
+        .width('100%').fontSize(13).fontWeight(FontWeight.Medium)
+      Text($r('app.string.desktop_plugin_install_build_approval_description'))
+        .width('100%').fontSize(12.5).lineHeight(18).fontColor($r('sys.color.font_secondary'))
+      Scroll() {
+        Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(6), cross: LengthMetrics.vp(6) } }) {
+          ForEach(this.installer.pendingBuilds, (name: string, index: number): void => {
+            Text(name).key('desktopPluginInstallPendingBuild-' + index).fontFamily('monospace').fontSize(12)
+              .padding({ left: 8, right: 8, top: 2, bottom: 2 }).borderRadius(8)
+              .backgroundColor($r('app.color.workspace_panel')).constraintSize({ maxWidth: '100%' })
+          }, (name: string, index: number): string => index + ':' + name)
+        }.width('100%')
+      }.width('100%').constraintSize({ maxHeight: 144 }).align(Alignment.TopStart).scrollBar(BarState.Auto)
+      Text($r('app.string.desktop_plugin_install_build_approval_consequence'))
+        .key('desktopPluginInstallBuildApprovalWarning').width('100%').fontSize(12.5).lineHeight(18)
+        .fontColor($r('sys.color.font_secondary'))
+      Text($r('app.string.desktop_plugin_install_build_approval_caution'))
+        .width('100%').fontSize(12.5).lineHeight(18).fontWeight(FontWeight.Medium).fontColor($r('sys.color.font_secondary'))
+      Button($r('app.string.desktop_plugin_install_build_approval_retry'),
+        { type: ButtonType.Normal, buttonStyle: ButtonStyleMode.EMPHASIZED })
+        .key('desktopPluginInstallApproveBuilds').width('100%').height(36).borderRadius(8)
+        .enabled(this.installer.canApproveBuilds()).onClick((): void => {
+          this.detailsOpen = false;
+          this.installer.approveBuildsAndRetry();
+        })
+    }.key('desktopPluginInstallBuildApproval').width('100%').alignItems(HorizontalAlign.Start)
+      .padding({ left: 14, right: 14, top: 12, bottom: 12 }).borderRadius(16)
+      .border({ width: 0.5, color: $r('sys.color.warning') })
+      .backgroundColor($r('app.color.desktop_approval_warning_background'))
+  }
+
+  @Builder
   private Output() {
     if (this.installer.output || this.installer.logPath) {
       Button(this.detailsOpen ? $r('app.string.desktop_plugin_install_hide_logs') :
@@ -137,7 +172,7 @@ export struct DesktopPluginInstallDialog {
           Button($r('app.string.desktop_plugin_install_another'), { buttonStyle: ButtonStyleMode.TEXTUAL })
             .key('desktopPluginInstallAnother').enabled(!this.installer.enabling)
             .onClick((): void => { this.detailsOpen = false; this.installer.reset(); })
-        } else {
+        } else if (!this.installer.canApproveBuilds()) {
           Button($r('app.string.desktop_plugin_install_retry'), { buttonStyle: ButtonStyleMode.TEXTUAL })
             .key('desktopPluginInstallRetry').onClick((): void => { this.detailsOpen = false; this.installer.retry(); })
         }
@@ -167,10 +202,18 @@ export struct DesktopPluginInstallDialog {
       } else {
         this.Identity()
         if (this.installer.phase !== 'review') { this.Status() }
+        if (this.installer.canApproveBuilds()) { this.BuildApproval() }
+        if (this.installer.phase === 'done' && this.installer.approvedBuilds.length > 0) {
+          Text($r('app.string.desktop_plugin_install_build_approval_receipt', this.installer.approvedBuilds.join(', ')))
+            .key('desktopPluginInstallBuildApprovalReceipt').width('100%').fontSize(13)
+            .fontColor($r('sys.color.font_secondary')).copyOption(CopyOptions.InApp)
+        }
         this.Output()
       }
       if (this.installer.problem) {
-        Text(this.installer.problem).key('desktopPluginInstallProblem').fontSize(13)
+        Text(this.installer.problem === 'stale-approval' ?
+          $r('app.string.desktop_plugin_install_build_approval_stale') : this.installer.problem)
+          .key('desktopPluginInstallProblem').fontSize(13)
           .fontColor($r('app.color.workspace_status_error')).width('100%').copyOption(CopyOptions.InApp)
       }
       this.Buttons()
