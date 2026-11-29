@@ -340,14 +340,17 @@ export class DesktopWorkspaceData {
         }
         if (event === EVENT_SESSION_STATUS) { this.observeSessionStatus(frame); }
         if (event === EVENT_SETTINGS_DOCUMENT_UPDATED) {
-          const namespace = getArray(frame, 'args')?.[0];
-          if (namespace === DESKTOP_CODING_TOOLS_NS || namespace === DESKTOP_PRESET_SETTINGS_NS) {
+          const change = getArray(frame, 'args');
+          const namespace = change?.[0];
+          if (namespace === DESKTOP_PRESET_SETTINGS_NS) {
+            this.presetRegistryChanged(change?.[1]);
+          }
+          if (namespace === DESKTOP_CODING_TOOLS_NS) {
             this.codingTools.invalidatePresetDecision();
           }
           if (namespace === 'ui-conversation' || namespace === 'ui-chat' || namespace === 'locale' ||
             namespace === DESKTOP_STOP_SHORTCUTS_NS ||
             namespace === DESKTOP_THEME_NS || namespace === DESKTOP_TIMELINE_NS || namespace === DESKTOP_CODING_TOOLS_NS ||
-            namespace === DESKTOP_PRESET_SETTINGS_NS ||
             namespace === DESKTOP_ACCOUNT_ONBOARDING_NS) {
             this.readConversationPreferences();
           }
@@ -384,6 +387,9 @@ export class DesktopWorkspaceData {
   private remoteEventsEnded(): void {
     this.interactions.resetEvents();
     this.conversationPreferencesVersion++;
+    this.readingConversationPreferences = false;
+    this.presetRegistryRevision = -1;
+    this.pendingPresetRegistryRevision = undefined;
     this.codingTools.connectionLost();
     if (this.unlistedRunning.size > 0) {
       this.unlistedRunning.clear();
@@ -392,17 +398,44 @@ export class DesktopWorkspaceData {
   }
 
   private conversationPreferencesVersion: number = 0;
+  private readingConversationPreferences: boolean = false;
+  private presetRegistryRevision: number = -1;
+  private pendingPresetRegistryRevision?: number;
 
-  private async readConversationPreferences(): Promise<void> {
+  private presetRegistryChanged(value?: Object): void {
+    const revision = typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+    if (revision !== undefined && revision <= this.presetRegistryRevision) { return; }
+    this.codingTools.invalidatePresetDecision();
+    // A describe can emit this event while it is building the response for the same revision.
+    if (this.readingConversationPreferences && revision !== undefined) {
+      this.pendingPresetRegistryRevision = Math.max(this.pendingPresetRegistryRevision ?? -1, revision);
+      return;
+    }
+    this.readConversationPreferences(revision);
+  }
+
+  private async readConversationPreferences(checkedPresetRevision: number = -1): Promise<void> {
     const version = ++this.conversationPreferencesVersion;
+    this.readingConversationPreferences = true;
     const result = await this.actions.call(SETTINGS_DESCRIBE_ENDPOINT, {});
     if (!this.active || version !== this.conversationPreferencesVersion) { return; }
+    this.readingConversationPreferences = false;
+    const pending = this.pendingPresetRegistryRevision;
+    this.pendingPresetRegistryRevision = undefined;
+    const namespaces = result.ok ? getArray(result.value, 'namespaces') : undefined;
+    const presetRegistry = namespaces?.find((row: Object): boolean =>
+      getString(row, 'ns') === DESKTOP_PRESET_SETTINGS_NS);
+    const registryRevision = getNumber(presetRegistry, 'revision') ?? -1;
+    if (pending !== undefined && pending > Math.max(registryRevision, checkedPresetRevision)) {
+      await this.readConversationPreferences(pending);
+      return;
+    }
     if (!result.ok) {
       this.onboarding.observeSettings();
       if (this.timelinePreferences === undefined) { this.applyTimelinePreferences(DEFAULT_DESKTOP_TIMELINE_PREFERENCES); }
       return;
     }
-    const namespaces = getArray(result.value, 'namespaces');
+    this.presetRegistryRevision = registryRevision < 0 ? checkedPresetRevision : registryRevision;
     const settings = namespaces?.find((row: Object): boolean =>
       getString(row, 'ns') === 'ui-conversation');
     const chat = namespaces?.find((row: Object): boolean => getString(row, 'ns') === 'ui-chat');
