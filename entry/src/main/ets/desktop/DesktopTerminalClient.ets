@@ -499,6 +499,11 @@ export class DesktopTerminalClient {
     return this.emulator?.linkAt(row, column, frame.selection.viewportTop, frame.linkRevision, frame.selection.epoch);
   }
 
+  cursorKeysAt(frame: TerminalPaintFrame, row: number, column: number): string {
+    if (!this.writable) { return ''; }
+    return this.emulator?.cursorKeysAt(row, column, frame.linkRevision, frame.selection.epoch) ?? '';
+  }
+
   applicationCursor(): boolean {
     return this.emulator?.isApplicationCursor() === true;
   }

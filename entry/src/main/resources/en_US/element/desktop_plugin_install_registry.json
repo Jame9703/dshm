@@ -6,6 +6,7 @@
     { "name": "desktop_plugin_registry_mirror", "value": "Mainland China mirror" },
     { "name": "desktop_plugin_registry_custom", "value": "Custom address" },
     { "name": "desktop_plugin_registry_placeholder", "value": "https://npm.example.com/" },
-    { "name": "desktop_plugin_registry_invalid", "value": "Enter an address starting with http:// or https://" }
+    { "name": "desktop_plugin_registry_invalid", "value": "Enter an address starting with http:// or https://" },
+    { "name": "desktop_plugin_registry_change", "value": "Change registry" }
   ]
 }

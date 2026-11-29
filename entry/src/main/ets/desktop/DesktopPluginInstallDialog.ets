@@ -1,5 +1,6 @@
 import { LengthMetrics } from '@kit.ArkUI';
 import { preferences } from '@kit.ArkData';
+import { StartupFrameCallback } from '../common/DesktopStartup';
 import { DesktopPluginInstall } from './DesktopPluginInstall';
 import { desktopMenuOptions } from './DesktopMenuOptions';
 
@@ -12,6 +13,9 @@ export struct DesktopPluginInstallDialog {
   onClose: () => void = (): void => {};
   onEnable: () => void = (): void => {};
   @State private detailsOpen: boolean = false;
+  @State private registryMenuOpen: boolean = false;
+  private openRegistryAfterEdit: boolean = false;
+  private registryAnchorEpoch: number = 0;
 
   aboutToAppear(): void {
     const context = this.getUIContext().getHostContext();
@@ -61,12 +65,27 @@ export struct DesktopPluginInstallDialog {
     for (const registry of this.installer.registries) {
       options.push({ value: this.registryLabel(registry),
         icon: this.installer.registryIsSelected(registry) ? $r('app.media.dsh_dock_check') : undefined,
-        action: (): void => { this.installer.chooseRegistry(registry); } });
+        action: (): void => { this.registryMenuOpen = false; this.installer.chooseRegistry(registry); } });
     }
     options.push({ value: $r('app.string.desktop_plugin_registry_custom'),
       icon: this.installer.registryCustom ? $r('app.media.dsh_dock_check') : undefined,
-      action: (): void => { this.installer.chooseCustomRegistry(); } });
+      action: (): void => { this.registryMenuOpen = false; this.installer.chooseCustomRegistry(); } });
     return options;
+  }
+
+  private registryMenuOptions(): MenuOptions {
+    const options = desktopMenuOptions(Placement.BottomRight);
+    options.onDisappear = (): void => { this.registryMenuOpen = false; };
+    return options;
+  }
+
+  private registryAnchorAppeared(): void {
+    if (!this.openRegistryAfterEdit) { return; }
+    this.openRegistryAfterEdit = false;
+    const epoch = ++this.registryAnchorEpoch;
+    this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
+      if (this.registryAnchorEpoch === epoch && this.installer.phase === 'idle') { this.registryMenuOpen = true; }
+    }));
   }
 
   private registryLabel(registry: string | null): ResourceStr {
@@ -105,7 +124,10 @@ export struct DesktopPluginInstallDialog {
       }.height(36).constraintSize({ maxWidth: '46%' }).padding({ left: 8, right: 8 }).borderRadius(8)
       .key('desktopPluginInstallRegistryOptions')
       .accessibilityText($r('app.string.desktop_plugin_registry_label')).enabled(this.installer.phase !== 'checking')
-      .bindMenu(this.registryActions(), desktopMenuOptions(Placement.BottomRight))
+      .onClick((): void => { this.registryMenuOpen = !this.registryMenuOpen; })
+      .onAppear((): void => { this.registryAnchorAppeared(); })
+      .onDisAppear((): void => { this.registryAnchorEpoch++; this.registryMenuOpen = false; })
+      .bindMenu(this.registryMenuOpen, this.registryActions(), this.registryMenuOptions())
     }.width('100%')
     if (this.installer.registryInvalid) {
       Text($r('app.string.desktop_plugin_registry_invalid')).key('desktopPluginInstallInvalidRegistry')
@@ -312,6 +334,14 @@ export struct DesktopPluginInstallDialog {
             .key('desktopPluginInstallAnother').enabled(!this.installer.enabling)
             .onClick((): void => { this.detailsOpen = false; this.installer.reset(); })
         } else if (!this.installer.canApproveBuilds()) {
+          if (this.installer.canChangeFailedRegistry()) {
+            Button($r('app.string.desktop_plugin_registry_change'), { buttonStyle: ButtonStyleMode.TEXTUAL })
+              .key('desktopPluginInstallChangeRegistry').onClick((): void => {
+                this.openRegistryAfterEdit = true;
+                if (this.installer.changeFailedRegistry()) { this.detailsOpen = false; }
+                else { this.openRegistryAfterEdit = false; }
+              })
+          }
           Button($r('app.string.desktop_plugin_install_retry'), { buttonStyle: ButtonStyleMode.TEXTUAL })
             .key('desktopPluginInstallRetry').onClick((): void => { this.detailsOpen = false; this.installer.retry(); })
         }

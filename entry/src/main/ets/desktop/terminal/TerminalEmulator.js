@@ -74,6 +74,76 @@ function reportOscColor(index, color) {
   return '\x1b]' + command + ';rgb:' + channels.map(channel => channel + channel).join('/') + '\x1b\\';
 }
 
+function repeatCursorKey(direction, count, application) {
+  return ('\x1b' + (application ? 'O' : '[') + direction).repeat(Math.max(0, Math.floor(count)));
+}
+
+function continuationRows(buffer, row, rows) {
+  let count = 0;
+  while (row >= 0 && row < rows && buffer.lines.get(row)?.isWrapped) {
+    count++;
+    row--;
+  }
+  return count;
+}
+
+function verticalCursorSteps(buffer, fromRow, toRow, rows) {
+  const from = fromRow - continuationRows(buffer, fromRow, rows);
+  const to = toRow - continuationRows(buffer, toRow, rows);
+  const distance = Math.abs(from - to);
+  const direction = fromRow > toRow ? -1 : 1;
+  let count = distance;
+  for (let step = 0; step < distance; step++) {
+    if (buffer.lines.get(from + direction * step)?.isWrapped) count--;
+  }
+  return count;
+}
+
+function cursorTextDistance(buffer, cols, fromColumn, fromRow, toColumn, toRow, forward) {
+  let column = fromColumn;
+  let row = fromRow;
+  let start = fromColumn;
+  let distance = 0;
+  const step = forward ? 1 : -1;
+  while ((column !== toColumn || row !== toRow) && row >= 0 && row < buffer.lines.length) {
+    column += step;
+    if (forward && column >= cols) {
+      distance += buffer.translateBufferLineToString(row, false, start, column).length;
+      row++;
+      start = column = 0;
+    } else if (!forward && column < 0) {
+      distance += buffer.translateBufferLineToString(row, false, 0, start + 1).length;
+      row--;
+      start = column = cols - 1;
+    }
+  }
+  return distance + buffer.translateBufferLineToString(row, false, start, column).length;
+}
+
+function cursorMoveKeys(buffer, cols, rows, column, row, application) {
+  const fromColumn = buffer.x;
+  const fromRow = buffer.y;
+  if (buffer.hasScrollback) {
+    const from = fromRow * cols + fromColumn;
+    const to = row * cols + column;
+    return repeatCursorKey(from > to ? 'D' : 'C', Math.abs(from - to), application);
+  }
+
+  // Alternate-screen xterm first walks logical rows, then counts text cells
+  // across the wrapped rows. Keep the packaged xterm's direction heuristic.
+  const vertical = verticalCursorSteps(buffer, fromRow, row, rows);
+  const firstTargetRow = row - continuationRows(buffer, row, rows);
+  const returnLeft = vertical > 0 ? cursorTextDistance(buffer, cols, fromColumn, fromRow,
+    fromColumn, fromRow - continuationRows(buffer, fromRow, rows), false) : 0;
+  const horizontalStart = vertical > 0 ? firstTargetRow : fromRow;
+  const directionStart = verticalCursorSteps(buffer, column, row, rows) > 0 ? firstTargetRow : fromRow;
+  const forward = fromColumn < column && directionStart <= row || fromColumn >= column && directionStart < row;
+  const horizontal = cursorTextDistance(buffer, cols, fromColumn, horizontalStart, column, row, forward);
+  return repeatCursorKey('D', returnLeft, application) +
+    repeatCursorKey(fromRow > row ? 'A' : 'B', vertical, application) +
+    repeatCursorKey(forward ? 'C' : 'D', horizontal, application);
+}
+
 class TerminalEmulator {
   constructor(Terminal, cols, rows, scrollback, onReply, onMouseReport) {
     this.terminal = new Terminal({ cols, rows, scrollback, cursorBlink: true, allowProposedApi: true });
@@ -300,6 +370,15 @@ class TerminalEmulator {
       lines.push(buffer.getLine(buffer.viewportY + y)?.translateToString(true) ?? '');
     }
     return lines.join('\n').trimEnd();
+  }
+
+  cursorKeysAt(row, column, revision, epoch) {
+    if (this.pendingWrites || revision !== this.linkRevision || epoch !== this.selectionEpoch ||
+      !Number.isInteger(row) || row < 0 || row >= this.terminal.rows ||
+      !Number.isInteger(column) || column < 0 || column >= this.terminal.cols) return '';
+    const buffer = this.terminal._core._bufferService.buffer;
+    if (buffer.ydisp !== buffer.ybase) return '';
+    return cursorMoveKeys(buffer, this.terminal.cols, this.terminal.rows, column, row, this.isApplicationCursor());
   }
 
   linkAt(screenRow, column, viewportTop, revision, epoch) {

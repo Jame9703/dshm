@@ -1,5 +1,6 @@
 import { MdImage } from 'appstate';
 import { getBoolean, getField, getNumber, getRecord } from 'connection';
+import { PromptAction } from '@kit.ArkUI';
 import { image } from '@kit.ImageKit';
 import { dialogMaterial, openExternalUrl } from 'platform';
 import { DesktopHostActions } from './DesktopHostActions';
@@ -8,7 +9,7 @@ import { desktopMarkdownImageSource } from './DesktopMarkdownImageModel';
 const IMAGE_BYTES: number = 16 * 1024 * 1024;
 const PREVIEW_EDGE: number = 2048;
 
-async function readMarkdownImage(host: DesktopHostActions, owner: string, path: string): Promise<image.PixelMap | undefined> {
+export async function readMarkdownImage(host: DesktopHostActions, owner: string, path: string): Promise<image.PixelMap | undefined> {
   const response = await host.readWorkspaceBytes(owner, path, IMAGE_BYTES);
   const metadata = response.ok ? getRecord(response.value, 'metadata') : undefined;
   const attachment = response.ok ? getField(response.value, 'data') : undefined;
@@ -31,6 +32,51 @@ async function readMarkdownImage(host: DesktopHostActions, owner: string, path: 
 
 type MarkdownImagePhase = 'idle' | 'loading' | 'ready' | 'failed' | 'unsupported';
 
+export class DesktopMarkdownImageDialog {
+  private version: number = 0;
+  private opening: boolean = false;
+  private dialogId: number = -1;
+
+  close(prompt: PromptAction): void {
+    const id = this.dialogId;
+    this.version++;
+    this.opening = false;
+    this.dialogId = -1;
+    if (id >= 0) { prompt.closeCustomDialog(id); }
+  }
+
+  async open(prompt: PromptAction, builder: CustomBuilder): Promise<void> {
+    if (this.opening) { return; }
+    const version = ++this.version;
+    this.opening = true;
+    const material = dialogMaterial();
+    try {
+      const id = await prompt.openCustomDialog({ builder: builder,
+        width: '88%', height: '82%', alignment: DialogAlignment.Center, cornerRadius: 16, isModal: true, autoCancel: true,
+        systemMaterial: material, backgroundColor: material === undefined ? $r('app.color.workspace_panel') : undefined,
+        onDidDisappear: (): void => {
+          if (version === this.version) { this.opening = false; this.dialogId = -1; }
+        } });
+      if (version === this.version && this.opening) { this.dialogId = id; }
+      else { prompt.closeCustomDialog(id); }
+    } catch (_) {
+      if (version === this.version) { this.opening = false; }
+    }
+  }
+}
+
+@Builder
+export function desktopMarkdownImagePreview(source: string | image.PixelMap, alt: string, key: string, close: () => void) {
+  Column({ space: 12 }) {
+    Row() {
+      Text($r('app.string.desktop_markdown_image_dialog')).fontSize(16).fontWeight(FontWeight.Medium).layoutWeight(1)
+      Button($r('app.string.desktop_markdown_image_close'), { buttonStyle: ButtonStyleMode.TEXTUAL })
+        .key(key + '-close').onClick(close)
+    }.width('100%')
+    Image(source).width('100%').layoutWeight(1).objectFit(ImageFit.Contain).draggable(false).accessibilityText(alt)
+  }.key(key + '-preview').width('100%').height('100%').padding(16)
+}
+
 @Component
 export struct DesktopMarkdownImage {
   @Prop @Watch('sourceChanged') image?: MdImage = undefined;
@@ -47,9 +93,7 @@ export struct DesktopMarkdownImage {
   private mounted: boolean = false;
   private visible: boolean = false;
   private generation: number = 0;
-  private previewGeneration: number = 0;
-  private previewOpen: boolean = false;
-  private previewId: number = -1;
+  private readonly preview: DesktopMarkdownImageDialog = new DesktopMarkdownImageDialog();
 
   aboutToAppear(): void {
     this.mounted = true;
@@ -63,7 +107,7 @@ export struct DesktopMarkdownImage {
 
   private sourceChanged(): void {
     this.generation++;
-    this.closePreview();
+    this.preview.close(this.getUIContext().getPromptAction());
     this.picture?.release().catch((): void => {});
     this.picture = undefined;
     this.remote = '';
@@ -103,14 +147,6 @@ export struct DesktopMarkdownImage {
     return this.getUIContext().getHostContext()?.resourceManager.getStringSync(resource.id) ?? '';
   }
 
-  private closePreview(): void {
-    const id = this.previewId;
-    this.previewId = -1;
-    this.previewOpen = false;
-    this.previewGeneration++;
-    if (id >= 0) { this.getUIContext().getPromptAction().closeCustomDialog(id); }
-  }
-
   private async activate(): Promise<void> {
     if (!this.mounted || this.phase !== 'ready') { return; }
     if (this.href) {
@@ -118,37 +154,15 @@ export struct DesktopMarkdownImage {
       else { await openExternalUrl(this.href); }
       return;
     }
-    if (this.previewOpen) { return; }
     const source = this.picture ?? this.remote;
-    const version = ++this.previewGeneration;
-    this.previewOpen = true;
     const prompt = this.getUIContext().getPromptAction();
-    try {
-      const material = dialogMaterial();
-      const id = await prompt.openCustomDialog({ builder: (): void => { this.Preview(source); },
-        width: '88%', height: '82%', alignment: DialogAlignment.Center, cornerRadius: 16, isModal: true, autoCancel: true,
-        systemMaterial: material, backgroundColor: material === undefined ? $r('app.color.workspace_panel') : undefined,
-        onDidDisappear: (): void => {
-          if (version === this.previewGeneration) { this.previewOpen = false; this.previewId = -1; }
-        } });
-      if (this.mounted && this.previewOpen && version === this.previewGeneration) { this.previewId = id; }
-      else { prompt.closeCustomDialog(id); }
-    } catch (_) {
-      if (version === this.previewGeneration) { this.previewOpen = false; }
-    }
+    await this.preview.open(prompt, (): void => { this.Preview(source); });
   }
 
   @Builder
   private Preview(source: string | image.PixelMap) {
-    Column({ space: 12 }) {
-      Row() {
-        Text($r('app.string.desktop_markdown_image_dialog')).fontSize(16).fontWeight(FontWeight.Medium).layoutWeight(1)
-        Button($r('app.string.desktop_markdown_image_close'), { buttonStyle: ButtonStyleMode.TEXTUAL })
-          .key(this.nodeKey + '-close').onClick((): void => { this.closePreview(); })
-      }.width('100%')
-      Image(source).width('100%').layoutWeight(1).objectFit(ImageFit.Contain).draggable(false)
-        .accessibilityText(this.image?.alt ?? '')
-    }.key(this.nodeKey + '-preview').width('100%').height('100%').padding(16)
+    desktopMarkdownImagePreview(source, this.image?.alt ?? '', this.nodeKey,
+      (): void => { this.preview.close(this.getUIContext().getPromptAction()); })
   }
 
   @Builder

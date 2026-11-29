@@ -16,12 +16,15 @@
  */
 
 import { Border, Fs, Lh, MdBlock, MdBlockKind, MdSpan, Radius, SemanticColor, Sp, parseMarkdown, plainTextOf } from 'appstate';
-import type { MdImage, MdTable, MdTableAlignment, MdTableCell } from 'appstate';
+import type { MdTable, MdTableAlignment, MdTableCell } from 'appstate';
 import lazy { SelectionContainer, SelectionContainerController, SelectionContainerEditMenuOptions,
   SelectionContainerOptions, SelectionContainerAttribute } from '@kit.ArkUI';
 import { deviceInfo } from '@kit.BasicServicesKit';
+import { image } from '@kit.ImageKit';
 import { copyText, openExternalUrl } from 'platform';
-import { DesktopMarkdownImage } from '../desktop/DesktopMarkdownImage';
+import { DesktopMarkdownImage, DesktopMarkdownImageDialog, desktopMarkdownImagePreview,
+  readMarkdownImage } from '../desktop/DesktopMarkdownImage';
+import { desktopMarkdownImageSource } from '../desktop/DesktopMarkdownImageModel';
 import type { DesktopHostActions } from '../desktop/DesktopHostActions';
 import type { DesktopTypography } from '../desktop/DesktopTheme';
 import { clearDesktopTranscriptTextSelection, desktopTranscriptQuoteMenu, desktopTranscriptQuoteMenuItems,
@@ -35,10 +38,12 @@ const TABLE_COLUMN_MAX: number = 320;
 const TABLE_PAD_X: number = 16;
 const TABLE_PAD_Y: number = 10;
 
-interface MarkdownMediaRun {
-  spans: MdSpan[];
-  image?: MdImage;
-  href: string;
+interface MarkdownInlineImage {
+  version: number;
+  uri?: string;
+  picture?: image.PixelMap;
+  width: number;
+  height: number;
 }
 
 @Component
@@ -60,8 +65,8 @@ export struct MarkdownRenderer {
   @Prop typography: DesktopTypography | undefined = undefined;
   @Prop @Watch('onQuoteOwnerChanged') quoteOwner: string = '';
   @Prop quoteSourceKey: string = '';
-  @Prop assetSessionId: string = '';
-  @Prop assetDirectory: string = '';
+  @Prop @Watch('resetInlineImages') assetSessionId: string = '';
+  @Prop @Watch('resetInlineImages') assetDirectory: string = '';
   assetHost?: DesktopHostActions;
   onLink?: (href: string) => void;
   canQuote?: (sessionId: string) => boolean;
@@ -72,8 +77,12 @@ export struct MarkdownRenderer {
   @State private crossBlockSelection: boolean = false;
   @State private unwrappedCode: Set<string> = new Set();
   @State private copiedCode: Set<string> = new Set();
+  @State private inlineImages?: Map<string, MarkdownInlineImage> = undefined;
+  @State private inlineWidths?: Map<string, number> = undefined;
   private readonly codeCopyTimers: Map<string, number> = new Map();
   private codeOwnerVersion: number = 0;
+  private inlineImageVersion: number = 0;
+  private inlineImageDialog?: DesktopMarkdownImageDialog;
   private selectionController?: SelectionContainerController;
   private readonly quoteTextOptions: Map<string, TextOptions> = new Map();
   private readonly tablePreferred: Map<MdTable, number[]> = new Map();
@@ -90,6 +99,7 @@ export struct MarkdownRenderer {
     this.mounted = false;
     this.quoteTextOptions.clear();
     this.resetCodeFeedback();
+    this.resetInlineImages();
   }
 
   private resetCodeFeedback(): void {
@@ -102,6 +112,7 @@ export struct MarkdownRenderer {
   onTextChanged(): void {
     this.tablePreferred.clear();
     this.blocks = parseMarkdown(this.text);
+    this.pruneInlineImages();
     this.refreshQuoteSelection();
   }
 
@@ -189,9 +200,36 @@ export struct MarkdownRenderer {
   private contentBlocks(blocks: MdBlock[], containerPath: string, inQuote: boolean) {
     ForEach(blocks, (b: MdBlock, index: number) => {
       this.blockView(b, this.blockPath(containerPath, index), inQuote)
-    }, (b: MdBlock, index: number) => index + ':' + b.kind + ':' +
-      (b.kind === MdBlockKind.TABLE || b.children !== undefined || this.hasMarkdownImages(b.spans) ?
-        b.text : String(b.text.length)))
+    }, (b: MdBlock, index: number): string => this.blockKey(b, index))
+  }
+
+  private blockKey(block: MdBlock, index: number): string {
+    const prefix = index + ':' + block.kind + ':';
+    if (block.table === undefined && block.children === undefined && !this.hasMarkdownImages(block.spans)) {
+      return prefix + block.text.length;
+    }
+    const images: string[] = [];
+    this.imageIdentity(block, images);
+    const assetKey = images.length === 0 ? '' : ':' + JSON.stringify([this.assetSessionId, this.assetDirectory, ...images]);
+    return prefix + block.text + assetKey;
+  }
+
+  private imageIdentity(block: MdBlock, images: string[]): void {
+    this.appendImageIdentity(block.spans, images);
+    block.children?.forEach((child: MdBlock): void => { this.imageIdentity(child, images); });
+    const table = block.table;
+    if (table === undefined) { return; }
+    for (const cell of table.header) { this.appendImageIdentity(cell.spans, images); }
+    for (const row of table.rows) {
+      for (const cell of row) { this.appendImageIdentity(cell.spans, images); }
+    }
+  }
+
+  private appendImageIdentity(spans: MdSpan[], images: string[]): void {
+    for (const span of spans) {
+      const content = span.image;
+      if (content !== undefined) { images.push(content.destination, content.alt, span.href); }
+    }
   }
 
   @Builder
@@ -228,19 +266,142 @@ export struct MarkdownRenderer {
     return spans.some((span: MdSpan): boolean => span.image !== undefined);
   }
 
-  private mediaRuns(spans: MdSpan[]): MarkdownMediaRun[] {
-    const runs: MarkdownMediaRun[] = [];
-    let text: MdSpan[] = [];
-    for (const span of spans) {
-      const image = span.image;
-      if (image === undefined) { text.push(span); }
-      else {
-        if (text.length > 0) { runs.push({ spans: text, href: '' }); text = []; }
-        runs.push({ image: image, spans: [], href: span.href });
+  private resetInlineImages(): void {
+    if (this.inlineImageDialog !== undefined) { this.inlineImageDialog.close(this.getUIContext().getPromptAction()); }
+    this.inlineImages?.forEach((asset: MarkdownInlineImage): void => { asset.picture?.release().catch((): void => {}); });
+    this.inlineImages = undefined;
+  }
+
+  private collectImageDestinations(blocks: MdBlock[], destinations: Set<string>): void {
+    for (const block of blocks) {
+      this.recordImageDestinations(block.spans, destinations);
+      if (block.children !== undefined) { this.collectImageDestinations(block.children, destinations); }
+      if (block.table !== undefined) {
+        for (const cell of block.table.header) { this.recordImageDestinations(cell.spans, destinations); }
+        for (const row of block.table.rows) {
+          for (const cell of row) { this.recordImageDestinations(cell.spans, destinations); }
+        }
       }
     }
-    if (text.length > 0) { runs.push({ spans: text, href: '' }); }
-    return runs;
+  }
+
+  private recordImageDestinations(spans: MdSpan[], destinations: Set<string>): void {
+    for (const span of spans) {
+      if (span.image !== undefined) { destinations.add(span.image.destination); }
+    }
+  }
+
+  private pruneInlineImages(): void {
+    if (this.inlineImages === undefined) { return; }
+    const destinations = new Set<string>();
+    this.collectImageDestinations(this.blocks, destinations);
+    const retained = new Map<string, MarkdownInlineImage>();
+    this.inlineImages.forEach((asset: MarkdownInlineImage, target: string): void => {
+      if (destinations.has(target)) { retained.set(target, asset); }
+      else { asset.picture?.release().catch((): void => {}); }
+    });
+    if (retained.size !== this.inlineImages.size) {
+      this.inlineImageDialog?.close(this.getUIContext().getPromptAction());
+      this.inlineImages = retained;
+    }
+  }
+
+  private setInlineImage(target: string, asset: MarkdownInlineImage): void {
+    const assets = new Map<string, MarkdownInlineImage>(this.inlineImages);
+    assets.set(target, asset);
+    this.inlineImages = assets;
+  }
+
+  private loadInlineImages(spans: MdSpan[]): void {
+    if (!this.mounted) { return; }
+    for (const span of spans) {
+      if (span.image !== undefined) { this.loadInlineImage(span.image.destination); }
+    }
+  }
+
+  private async loadInlineImage(target: string): Promise<void> {
+    if (this.inlineImages?.has(target)) { return; }
+    const version = ++this.inlineImageVersion;
+    const path = desktopMarkdownImageSource(target, this.assetDirectory);
+    this.setInlineImage(target, { version: version, uri: path?.remote, width: 0, height: 0 });
+    const host = this.assetHost;
+    if (path === undefined || path.remote || host === undefined || !this.assetSessionId) { return; }
+    let picture: image.PixelMap | undefined;
+    try {
+      picture = await readMarkdownImage(host, this.assetSessionId, path.path);
+      if (picture === undefined) { return; }
+      const info = await picture.getImageInfo();
+      if (this.mounted && this.inlineImages?.get(target)?.version === version) {
+        this.setInlineImage(target, { version: version, picture: picture, width: info.size.width, height: info.size.height });
+        return;
+      }
+    } catch (_) {}
+    picture?.release().catch((): void => {});
+  }
+
+  private inlineRemoteSize(target: string, version: number, width: number, height: number): void {
+    const active = this.inlineImages?.get(target);
+    if (!this.mounted || active === undefined || active.version !== version || !active.uri ||
+      (width > 0 && active.width === width && active.height === height)) { return; }
+    this.setInlineImage(target, { version: version, uri: width > 0 && height > 0 ? active.uri : undefined,
+      width: width, height: height });
+  }
+
+  private measureInlineWidth(index: string, width: number): void {
+    const rounded = Math.floor(width);
+    if (rounded > 0 && rounded !== this.inlineWidths?.get(index)) {
+      const widths = new Map<string, number>(this.inlineWidths);
+      widths.set(index, rounded);
+      this.inlineWidths = widths;
+    }
+  }
+
+  private inlineImageAsset(span: MdSpan): MarkdownInlineImage | undefined {
+    return this.inlineImages?.get(span.image?.destination ?? '');
+  }
+
+  private inlineImageSource(span: MdSpan): string | image.PixelMap | undefined {
+    const asset = this.inlineImageAsset(span);
+    return asset?.picture ?? asset?.uri;
+  }
+
+  private inlineImageSize(span: MdSpan, index: string, fontSize: number): SizeOptions {
+    const asset = this.inlineImageAsset(span);
+    if (asset === undefined || asset.width <= 0 || asset.height <= 0) { return { width: fontSize, height: fontSize }; }
+    const width = this.getUIContext().px2vp(asset.width);
+    const height = this.getUIContext().px2vp(asset.height);
+    const available = this.inlineWidths?.get(index) ?? width;
+    const scale = Math.min(1, available / width, 420 / height);
+    return { width: Math.max(1, width * scale), height: Math.max(1, height * scale) };
+  }
+
+  private openInlineImage(span: MdSpan, key: string): void {
+    const asset = this.inlineImageAsset(span);
+    const source = asset?.picture ?? asset?.uri;
+    if (asset === undefined || !source || asset.width <= 0) { return; }
+    if (span.href) { this.openLink(span.href); return; }
+    if (this.inlineImageDialog === undefined) { this.inlineImageDialog = new DesktopMarkdownImageDialog(); }
+    this.inlineImageDialog.open(this.getUIContext().getPromptAction(), (): void => {
+      this.inlinePreview(source, span.image?.alt ?? '', key);
+    });
+  }
+
+  private inlineImageLoadCallback(span: MdSpan): ImageCompleteCallback {
+    const target = span.image?.destination ?? '';
+    const version = this.inlineImageAsset(span)?.version ?? 0;
+    return (info: ImageLoadResult): void => { this.inlineRemoteSize(target, version, info.width, info.height); };
+  }
+
+  private inlineImageErrorCallback(span: MdSpan): ImageErrorCallback {
+    const target = span.image?.destination ?? '';
+    const version = this.inlineImageAsset(span)?.version ?? 0;
+    return (): void => { this.inlineRemoteSize(target, version, 0, 0); };
+  }
+
+  @Builder
+  private inlinePreview(source: string | image.PixelMap, alt: string, key: string) {
+    desktopMarkdownImagePreview(source, alt, key,
+      (): void => { this.inlineImageDialog?.close(this.getUIContext().getPromptAction()); })
   }
 
   @Builder
@@ -253,19 +414,73 @@ export struct MarkdownRenderer {
   }
 
   @Builder
-  private markdownMedia(spans: MdSpan[], weight: FontWeight, size: number, index: string, alignment: TextAlign) {
-    Column({ space: Sp.XS }) {
-      ForEach(this.mediaRuns(spans), (run: MarkdownMediaRun, item: number): void => {
-        if (run.image !== undefined) {
-          DesktopMarkdownImage({ image: run.image, href: run.href, nodeKey: 'desktopMarkdownImage-' + index + '-' + item,
-            host: this.assetHost, sessionId: this.assetSessionId, directory: this.assetDirectory,
-            onLink: (href: string): void => { this.openLink(href); } })
-        } else {
-          this.proseRun(run.spans, weight, size, index + '-text-' + item, alignment)
-        }
-      }, (run: MarkdownMediaRun, item: number): string => item + ':' +
-        (run.image === undefined ? this.spansText(run.spans) : run.image.destination + ':' + run.image.alt + ':' + run.href))
-    }.width('100%').alignItems(HorizontalAlign.Start)
+  private markdownMedia(spans: MdSpan[], weight: FontWeight, size: number, index: string, alignment: TextAlign,
+    tableCell: boolean = false) {
+    if (spans.length === 1 && spans[0].image !== undefined) {
+      DesktopMarkdownImage({ image: spans[0].image, href: spans[0].href, nodeKey: 'desktopMarkdownImage-' + index + '-0',
+        host: this.assetHost, sessionId: this.assetSessionId, directory: this.assetDirectory,
+        onLink: (href: string): void => { this.openLink(href); } })
+    } else {
+      Text(undefined, this.blockTextOptions(index)) {
+        ForEach(spans, (span: MdSpan, item: number): void => {
+          if (span.image !== undefined) {
+            this.inlineImage(span, index, item, size)
+          } else {
+            this.inlineSpan(span, weight, size, tableCell)
+          }
+        }, (span: MdSpan, item: number): string => item + ':' + JSON.stringify(span))
+      }.key('desktopMarkdownMixedMedia-' + index).fontSize(size).width('100%').textAlign(alignment)
+        .lineHeight(tableCell ? size + 6 : this.typography === undefined ? size * Lh.BODY : size + 10)
+        .copyOption(CopyOptions.LocalDevice)
+        .editMenuOptions(this.inlineImageQuoteMenu(spans, index))
+        .onAreaChange((_previous: Area, area: Area): void => { this.measureInlineWidth(index, Number(area.width)); })
+        .onVisibleAreaChange([0.01], (visible: boolean): void => { if (visible) { this.loadInlineImages(spans); } })
+    }
+  }
+
+  @Builder
+  private inlineImage(span: MdSpan, index: string, item: number, size: number) {
+    if (this.inlineImageSource(span)) {
+      ImageSpan(this.inlineImageSource(span) ?? '')
+        .size(this.inlineImageSize(span, index, size)).objectFit(ImageFit.Contain)
+        .verticalAlign(ImageSpanAlignment.CENTER)
+        .borderRadius(8)
+        .onComplete(this.inlineImageLoadCallback(span))
+        .onError(this.inlineImageErrorCallback(span))
+        .onClick((): void => { this.openInlineImage(span, 'desktopMarkdownImage-' + index + '-' + item); })
+    } else {
+      Span(span.image?.alt ?? '').fontSize(size).fontStyle(FontStyle.Italic).fontColor(SemanticColor.TEXT_SECONDARY)
+        .onClick((): void => { if (span.href) { this.openLink(span.href); } })
+    }
+  }
+
+  private inlineImageExcerpt(spans: MdSpan[], range: TextRange): string {
+    const start = range.start;
+    const end = range.end;
+    if (start === undefined || end === undefined || !Number.isInteger(start) || !Number.isInteger(end) ||
+      start < 0 || end < 0 || start === end) { return ''; }
+    const first = Math.min(start, end);
+    const last = Math.max(start, end);
+    let offset = 0;
+    let excerpt = '';
+    for (const span of spans) {
+      const picture = span.image;
+      const asset = picture === undefined ? undefined : this.inlineImages?.get(picture.destination);
+      const attached = asset !== undefined && (asset.picture !== undefined || !!asset.uri);
+      const value = picture?.alt ?? span.text;
+      const next = offset + (attached ? 1 : value.length);
+      if (first < next && last > offset) {
+        excerpt += attached ? value : value.slice(Math.max(0, first - offset), Math.min(value.length, last - offset));
+      }
+      offset = next;
+      if (offset >= last) { break; }
+    }
+    return excerpt.trim();
+  }
+
+  private inlineImageQuoteMenu(spans: MdSpan[], index: string): EditMenuOptions {
+    return this.textQuoteMenu((): string => this.spansText(spans), this.quoteOwner, index,
+      (range: TextRange): string => this.inlineImageExcerpt(spans, range));
   }
 
   @Builder
@@ -283,21 +498,26 @@ export struct MarkdownRenderer {
 
   @Builder
   private inlineSpans(spans: MdSpan[], weight: FontWeight, size: number, tableCell: boolean) {
-    ForEach(spans, (sp: MdSpan) => {
-      Span(sp.text)
-        .fontSize(sp.code ? (tableCell ? this.typography?.codeSize ?? 11 : this.typography === undefined ?
-          size : this.typography.codeSize + 1) : size)
-        .fontWeight(sp.bold ? FontWeight.Bold : weight)
-        .fontStyle(sp.italic ? FontStyle.Italic : FontStyle.Normal)
-        .fontColor(sp.code || sp.href.length > 0 ? SemanticColor.BRAND : this.bodyColor())
-        .decoration({
-          type: sp.strike ? TextDecorationType.LineThrough :
-            (sp.href.length > 0 ? TextDecorationType.Underline : TextDecorationType.None),
-          color: sp.href.length > 0 ? SemanticColor.BRAND : this.bodyColor()
-        })
-        .fontFamily(sp.code ? this.typography?.codeFamily ?? 'monospace' : this.typography?.textFamily ?? '')
-        .onClick((): void => { if (sp.href.length > 0) { this.openLink(sp.href); } })
+    ForEach(spans, (span: MdSpan): void => {
+      this.inlineSpan(span, weight, size, tableCell)
     })
+  }
+
+  @Builder
+  private inlineSpan(span: MdSpan, weight: FontWeight, size: number, tableCell: boolean) {
+    Span(span.text)
+      .fontSize(span.code ? (tableCell ? this.typography?.codeSize ?? 11 : this.typography === undefined ?
+        size : this.typography.codeSize + 1) : size)
+      .fontWeight(span.bold ? FontWeight.Bold : weight)
+      .fontStyle(span.italic ? FontStyle.Italic : FontStyle.Normal)
+      .fontColor(span.code || span.href.length > 0 ? SemanticColor.BRAND : this.bodyColor())
+      .decoration({
+        type: span.strike ? TextDecorationType.LineThrough :
+          (span.href.length > 0 ? TextDecorationType.Underline : TextDecorationType.None),
+        color: span.href.length > 0 ? SemanticColor.BRAND : this.bodyColor()
+      })
+      .fontFamily(span.code ? this.typography?.codeFamily ?? 'monospace' : this.typography?.textFamily ?? '')
+      .onClick((): void => { if (span.href.length > 0) { this.openLink(span.href); } })
   }
 
   private tableFontSize(): number {
@@ -394,7 +614,7 @@ export struct MarkdownRenderer {
     if (this.hasMarkdownImages(cell.spans)) {
       Column() {
         this.markdownMedia(cell.spans, header ? FontWeight.Medium : FontWeight.Normal, this.tableFontSize(), key,
-          this.tableAlignment(alignment))
+          this.tableAlignment(alignment), true)
       }.key(key).width(width).padding({ left: left, right: right, top: TABLE_PAD_Y, bottom: TABLE_PAD_Y })
     } else {
       Text(undefined, this.quoteOptions(key)) {
@@ -590,12 +810,13 @@ export struct MarkdownRenderer {
       owner, index);
   }
 
-  private textQuoteMenu(readText: () => string, owner: string, key: string): EditMenuOptions {
+  private textQuoteMenu(readText: () => string, owner: string, key: string,
+    projectRange?: (range: TextRange) => string): EditMenuOptions {
     const controller = this.quoteOptions(key)?.controller;
     return desktopTranscriptQuoteMenu(readText,
       (): boolean => this.mayQuote(owner),
       (excerpt: string): boolean => this.onQuote?.(owner, excerpt) ?? false,
-      (): void => { if (controller !== undefined) { clearDesktopTranscriptTextSelection(controller); } });
+      (): void => { if (controller !== undefined) { clearDesktopTranscriptTextSelection(controller); } }, projectRange);
   }
 
   private mayQuote(owner: string): boolean {

@@ -115,6 +115,7 @@ export interface TerminalEmulator {
   scrollHistoryWheel(deltaY: number, deltaMode: number, lineHeight: number, alt: boolean): boolean;
   paste(text: string): string;
   visibleText(): string;
+  cursorKeysAt(row: number, column: number, revision: number, epoch: number): string;
   linkAt(screenRow: number, column: number, viewportTop: number, revision: number,
     epoch: number): TerminalLinkRange | undefined;
   frame(): TerminalPaintFrame;

@@ -27,13 +27,14 @@ export function clearDesktopTranscriptTextSelection(controller: TextController):
 
 /** Add the quote action while preserving the platform Text selection and copy commands. */
 export function desktopTranscriptQuoteMenu(readText: () => string, canQuote: () => boolean,
-  onQuote: (excerpt: string) => boolean, afterQuote?: () => void): EditMenuOptions {
+  onQuote: (excerpt: string) => boolean, afterQuote?: () => void,
+  projectRange?: (range: TextRange) => string): EditMenuOptions {
   return {
     onCreateMenu: (items: TextMenuItem[]): TextMenuItem[] => desktopTranscriptQuoteMenuItems(items, canQuote()),
     onMenuItemClick: (item: TextMenuItem, range: TextRange): boolean => {
       if (!isDesktopTranscriptQuoteMenuItem(item)) { return false; }
       if (canQuote()) {
-        const excerpt = desktopTranscriptQuoteExcerpt(readText(), range);
+        const excerpt = projectRange === undefined ? desktopTranscriptQuoteExcerpt(readText(), range) : projectRange(range);
         if (excerpt.length > 0 && onQuote(excerpt)) { afterQuote?.(); }
       }
       return true;

@@ -147,9 +147,18 @@ interface MdImageToken {
   link: string;
 }
 
+interface MdReferenceDefinition {
+  key: string;
+  destination: string;
+  end: number;
+}
+
 const IMAGE_PUNCTUATION: RegExp = new RegExp('[!"#$%&\'()*+,\\-./:;<=>?@\\[\\\\\\]^`_{|}~]');
 const LOCAL_IMAGE_WITH_SPACES: RegExp = new RegExp('^!\\[([^\\]\\n]*)\\]\\(((?:/(?!/)|\\.{1,2}/|[a-z]:[/\\\\])' +
   '[^\\n<>()[\\]"\']+\\.(?:avif|bmp|gif|heic|heif|ico|jpe?g|png|svg|tiff?|webp))\\)$', 'i');
+const REFERENCE_WHITESPACE: RegExp = new RegExp('[ \\t\\r\\n]+', 'g');
+const REFERENCE_EDGE_SPACE: RegExp = new RegExp('^ | $', 'g');
+const MAX_REFERENCE_LABEL: number = 999;
 
 function imageUnescape(value: string): string {
   let out = '';
@@ -165,8 +174,7 @@ function inlineSpaces(line: string, index: number): number {
   return index;
 }
 
-function inlineDestination(line: string, opening: number): MdDestination | undefined {
-  let index = inlineSpaces(line, opening + 1);
+function destinationValue(line: string, index: number): MdDestination | undefined {
   let raw = '';
   if (line.charAt(index) === '<') {
     const start = ++index;
@@ -194,24 +202,69 @@ function inlineDestination(line: string, opening: number): MdDestination | undef
     if (depth !== 0) { return undefined; }
     raw = line.slice(start, index);
   }
-  const gap = inlineSpaces(line, index);
-  if (line.charAt(gap) === ')') { return { text: imageUnescape(raw), end: gap + 1 }; }
-  if (index === gap) { return undefined; }
-  const opener = line.charAt(gap);
-  if (opener !== '"' && opener !== '\'' && opener !== '(') { return undefined; }
+  return { text: imageUnescape(raw), end: index };
+}
+
+function inlineTitleEnd(line: string, start: number): number {
+  const opener = line.charAt(start);
+  if (opener !== '"' && opener !== '\'' && opener !== '(') { return -1; }
   const closer = opener === '(' ? ')' : opener;
-  index = gap + 1;
+  let index = start + 1;
   while (index < line.length && (line.charAt(index) !== closer || escapedAt(line, index))) {
-    if (line.charAt(index) === '\n' || (opener === '(' && line.charAt(index) === '(' && !escapedAt(line, index))) {
-      return undefined;
+    if (line.charAt(index) === '\n' ||
+      (opener === '(' && line.charAt(index) === '(' && !escapedAt(line, index))) {
+      return -1;
     }
     index++;
   }
-  const close = inlineSpaces(line, index + 1);
-  return line.charAt(close) === ')' ? { text: imageUnescape(raw), end: close + 1 } : undefined;
+  return index < line.length ? index + 1 : -1;
 }
 
-function inlineImage(line: string, start: number): MdImageToken | undefined {
+function inlineDestination(line: string, opening: number): MdDestination | undefined {
+  const value = destinationValue(line, inlineSpaces(line, opening + 1));
+  if (value === undefined) { return undefined; }
+  const gap = inlineSpaces(line, value.end);
+  if (line.charAt(gap) === ')') { return { text: value.text, end: gap + 1 }; }
+  if (value.end === gap) { return undefined; }
+  const title = inlineTitleEnd(line, gap);
+  if (title < 0) { return undefined; }
+  const close = inlineSpaces(line, title);
+  return line.charAt(close) === ')' ? { text: value.text, end: close + 1 } : undefined;
+}
+
+function referenceLabelEnd(line: string, opening: number): number {
+  const limit = Math.min(line.length, opening + MAX_REFERENCE_LABEL + 2);
+  for (let index = opening + 1; index < limit; index++) {
+    const character = line.charAt(index);
+    if ((character === '[' || character === ']') && !escapedAt(line, index)) {
+      return character === ']' ? index : -1;
+    }
+  }
+  return -1;
+}
+
+function referenceKey(raw: string): string {
+  return raw.length <= MAX_REFERENCE_LABEL ?
+    raw.replace(REFERENCE_WHITESPACE, ' ').replace(REFERENCE_EDGE_SPACE, '').toLowerCase().toUpperCase() : '';
+}
+
+function imageReferenceDestination(line: string, suffix: number, rawLabel: string,
+  definitions?: Map<string, string>): MdDestination | undefined {
+  if (definitions === undefined) { return undefined; }
+  let end = suffix;
+  let label = rawLabel;
+  if (line.charAt(suffix) === '[') {
+    const close = referenceLabelEnd(line, suffix);
+    if (close < 0) { return undefined; }
+    end = close + 1;
+    if (close !== suffix + 1) { label = line.slice(suffix + 1, close); }
+  }
+  const key = referenceKey(label);
+  const destination = key ? definitions.get(key) : undefined;
+  return destination === undefined ? undefined : { text: destination, end: end };
+}
+
+function inlineImage(line: string, start: number, definitions?: Map<string, string>): MdImageToken | undefined {
   const linked = line.startsWith('[![', start);
   const imageStart = linked ? start + 1 : start;
   if (!line.startsWith('![', imageStart)) { return undefined; }
@@ -225,14 +278,18 @@ function inlineImage(line: string, start: number): MdImageToken | undefined {
     }
     if (level > 0) { index++; }
   }
-  if (level !== 0 || line.charAt(index + 1) !== '(') { return undefined; }
-  const src = inlineDestination(line, index + 1);
+  if (level !== 0) { return undefined; }
+  const rawAlt = line.slice(imageStart + 2, index);
+  const direct = line.charAt(index + 1) === '(' ? inlineDestination(line, index + 1) : undefined;
+  const src = direct ?? imageReferenceDestination(line, index + 1, rawAlt, definitions);
   if (src === undefined) { return undefined; }
-  const image: MdImage = { alt: plainInlineOf(parseInline(line.slice(imageStart + 2, index), '', false)),
+  const image: MdImage = { alt: plainInlineOf(parseInline(rawAlt, '', false)),
     destination: src.text };
   if (!linked) { return { image: image, end: src.end, link: '' }; }
-  if (!line.startsWith('](', src.end)) { return undefined; }
-  const outer = inlineDestination(line, src.end + 1);
+  if (line.charAt(src.end) !== ']') { return undefined; }
+  const afterOuter = src.end + 1;
+  const outerDirect = line.charAt(afterOuter) === '(' ? inlineDestination(line, afterOuter) : undefined;
+  const outer = outerDirect ?? imageReferenceDestination(line, afterOuter, line.slice(start + 1, src.end), definitions);
   return outer === undefined ? undefined : { image: image, end: outer.end, link: outer.text };
 }
 
@@ -243,6 +300,10 @@ function inlineImage(line: string, start: number): MdImageToken | undefined {
  * （且回溯代价不可控）；逐字符扫描的规则只有"看到标记就找它的闭括号"这一条。
  */
 export function parseInline(line: string, href: string = '', allowImages: boolean = true): MdSpan[] {
+  return parseInlineMedia(line, href, allowImages);
+}
+
+function parseInlineMedia(line: string, href: string, allowImages: boolean, definitions?: Map<string, string>): MdSpan[] {
   const out: MdSpan[] = [];
   if (allowImages && line.startsWith('![') && line.includes(' ')) {
     const recovered = LOCAL_IMAGE_WITH_SPACES.exec(line);
@@ -276,7 +337,7 @@ export function parseInline(line: string, href: string = '', allowImages: boolea
       }
     }
     if (allowImages && (c === '!' || c === '[')) {
-      const candidate = inlineImage(line, i);
+      const candidate = inlineImage(line, i, definitions);
       if (candidate !== undefined) {
         push(out, span(plain));
         plain = '';
@@ -288,15 +349,15 @@ export function parseInline(line: string, href: string = '', allowImages: boolea
       }
     }
     // 链接：[文字](目标)
-    if (c === '[') {
+    if (c === '[' && (definitions === undefined || !allowImages || !line.startsWith('[![', i))) {
       const mid: number = line.indexOf('](', i + 1);
       const close: number = mid > 0 ? line.indexOf(')', mid + 2) : -1;
       if (mid > 0 && close > mid) {
         push(out, span(plain));
         plain = '';
         // 链接文字本身可以带强调（不做递归，只取纯文本 —— 一层足够）
-        push(out, spanOf(line.substring(i + 1, mid), false, false, false, false,
-          line.substring(mid + 2, close)));
+        pushInlineStyled(out, line.substring(i + 1, mid), false, false, false,
+          line.substring(mid + 2, close), definitions);
         i = close + 1;
         continue;
       }
@@ -308,7 +369,7 @@ export function parseInline(line: string, href: string = '', allowImages: boolea
       if (close > i + 1) {
         push(out, span(plain));
         plain = '';
-        push(out, spanOf(line.substring(i + 2, close), true, false, false, false, href));
+        pushInlineStyled(out, line.substring(i + 2, close), true, false, false, href, definitions);
         i = close + 2;
         continue;
       }
@@ -319,7 +380,7 @@ export function parseInline(line: string, href: string = '', allowImages: boolea
       if (close > i + 1) {
         push(out, span(plain));
         plain = '';
-        push(out, spanOf(line.substring(i + 2, close), false, false, false, true, href));
+        pushInlineStyled(out, line.substring(i + 2, close), false, false, true, href, definitions);
         i = close + 2;
         continue;
       }
@@ -331,7 +392,7 @@ export function parseInline(line: string, href: string = '', allowImages: boolea
       if (inner.length > 0 && inner.trim().length > 0 && inner.indexOf(' ') !== 0) {
         push(out, span(plain));
         plain = '';
-        push(out, spanOf(inner, false, true, false, false, href));
+        pushInlineStyled(out, inner, false, true, false, href, definitions);
         i = close + 1;
         continue;
       }
@@ -344,6 +405,24 @@ export function parseInline(line: string, href: string = '', allowImages: boolea
     out.push(span(''));   // 空行也返回一个空片段：视图不必为"空数组"写特例
   }
   return out;
+}
+
+function pushInlineStyled(out: MdSpan[], text: string, bold: boolean, italic: boolean, strike: boolean, href: string,
+  definitions?: Map<string, string>): void {
+  if (definitions !== undefined && text.includes('![')) {
+    const nested = parseInlineMedia(text, href, true, definitions);
+    if (nested.some((part: MdSpan): boolean => part.image !== undefined)) {
+      for (const part of nested) {
+        part.bold = part.bold || bold;
+        part.italic = part.italic || italic;
+        part.strike = part.strike || strike;
+        part.href = part.href || href;
+        push(out, part);
+      }
+      return;
+    }
+  }
+  push(out, spanOf(text, bold, italic, false, strike, href));
 }
 
 function trimmedOf(line: string): string {
@@ -461,6 +540,67 @@ const QUOTE_PREFIX: RegExp = new RegExp('^ {0,3}>');
 const LIST_PREFIX: RegExp = new RegExp('^( {0,3})([-+*]|[0-9]{1,9}[.)])(?:[ \\t]|$)');
 const TABLE_DELIMITER_HINT: RegExp = new RegExp('^[ \\t>|:\\-]+$');
 const MAX_CONTAINER_DEPTH: number = 64;
+
+function referenceTitleLine(lines: string[], lineIndex: number, title: string, lazy?: Set<number>): number {
+  const opener = title.charAt(0);
+  if (opener !== '"' && opener !== '\'' && opener !== '(') { return -1; }
+  const closer = opener === '(' ? ')' : opener;
+  let index = lineIndex;
+  let cursor = 1;
+  while (index < lines.length) {
+    for (; cursor < title.length; cursor++) {
+      const character = title.charAt(cursor);
+      if (character === closer && !escapedAt(title, cursor)) {
+        return inlineSpaces(title, cursor + 1) === title.length ? index + 1 : -1;
+      }
+      if (opener === '(' && character === '(' && !escapedAt(title, cursor)) { return -1; }
+    }
+    index++;
+    if (index >= lines.length || lazy?.has(index) === true || lines[index].replace(TABLE_SPACE, '').length === 0) { break; }
+    title = lines[index];
+    cursor = 0;
+  }
+  return -1;
+}
+
+function referenceDefinitionAt(lines: string[], start: number, lazy?: Set<number>): MdReferenceDefinition | undefined {
+  if (lazy?.has(start) === true || TABLE_INDENT.test(lines[start])) { return undefined; }
+  const head = inlineSpaces(lines[start], 0);
+  if (lines[start].charAt(head) !== '[' || lines[start].charAt(head + 1) === '^') { return undefined; }
+  let index = start;
+  let declaration = lines[start].slice(head);
+  let labelEnd = referenceLabelEnd(declaration, 0);
+  while (labelEnd < 0 && declaration.length <= MAX_REFERENCE_LABEL + 1) {
+    index++;
+    if (index >= lines.length || lazy?.has(index) === true || lines[index].replace(TABLE_SPACE, '').length === 0) {
+      return undefined;
+    }
+    declaration += '\n' + lines[index];
+    labelEnd = referenceLabelEnd(declaration, 0);
+  }
+  if (labelEnd < 0 || declaration.charAt(labelEnd + 1) !== ':') { return undefined; }
+  const key = referenceKey(declaration.slice(1, labelEnd));
+  if (!key) { return undefined; }
+  let remainder = declaration.slice(labelEnd + 2);
+  if (inlineSpaces(remainder, 0) === remainder.length) {
+    index++;
+    if (index >= lines.length || lazy?.has(index) === true) { return undefined; }
+    remainder = lines[index];
+  }
+  const destinationStart = inlineSpaces(remainder, 0);
+  const destination = destinationValue(remainder, destinationStart);
+  if (destination === undefined || destination.end <= destinationStart) { return undefined; }
+  const after = inlineSpaces(remainder, destination.end);
+  if (after < remainder.length) {
+    if (after === destination.end) { return undefined; }
+    const titleEnd = referenceTitleLine(lines, index, remainder.slice(after), lazy);
+    return titleEnd < 0 ? undefined : { key: key, destination: destination.text, end: titleEnd };
+  }
+  const next = index + 1;
+  const titleEnd = next < lines.length && lazy?.has(next) !== true ?
+    referenceTitleLine(lines, next, lines[next].slice(inlineSpaces(lines[next], 0)), lazy) : -1;
+  return { key: key, destination: destination.text, end: titleEnd < 0 ? index + 1 : titleEnd };
+}
 
 interface MdTableRun {
   table: MdTable;
@@ -642,7 +782,7 @@ function lastBlockIsParagraph(blocks: MdBlock[]): boolean {
 
 /** A lazy line can continue a paragraph, but a table delimiter and body require explicit container membership. */
 function containerRunOf(lines: string[], start: number, first: string, listIndent: number, depth: number,
-  inheritedLazy?: Set<number>): MdContainerRun {
+  inheritedLazy?: Set<number>, definitions?: Map<string, string>): MdContainerRun {
   const body: string[] = [first];
   const lazy = new Set<number>();
   let end = start + 1;
@@ -659,7 +799,7 @@ function containerRunOf(lines: string[], start: number, first: string, listInden
     } else {
       if (!canBeLazyParagraphLine(line) || body[body.length - 1].replace(TABLE_SPACE, '').length === 0) { break; }
       if (openLazyTail === undefined) {
-        openLazyTail = lastBlockIsParagraph(markdownBlocks(body, depth + 1, lazy, true));
+        openLazyTail = lastBlockIsParagraph(markdownBlocks(body, depth + 1, lazy, true, definitions));
       }
       if (!openLazyTail) { break; }
       lazy.add(body.length);
@@ -686,12 +826,22 @@ function hasTableBlock(blocks: MdBlock[]): boolean {
  */
 export function parseMarkdown(src: string): MdBlock[] {
   if (src.length === 0) { return []; }
-  return markdownBlocks(src.split('\r\n').join('\n').split('\r').join('\n').split('\n'), 0);
+  const definitions = src.includes('![') && src.includes(']:') ? new Map<string, string>() : undefined;
+  const blocks = markdownBlocks(src.split('\r\n').join('\n').split('\r').join('\n').split('\n'), 0,
+    undefined, false, definitions);
+  if (definitions !== undefined && definitions.size > 0) { resolveImageReferences(blocks, definitions); }
+  return blocks;
 }
 
-function markdownBlocks(lines: string[], depth: number, lazy?: Set<number>, inspect: boolean = false): MdBlock[] {
+function hasImageReferenceSyntax(line: string): boolean {
+  return line.includes('![') || line.includes(']:');
+}
+
+function markdownBlocks(lines: string[], depth: number, lazy?: Set<number>, inspect: boolean = false,
+  definitions?: Map<string, string>): MdBlock[] {
   const out: MdBlock[] = [];
-  const inspectContainers = depth < MAX_CONTAINER_DEPTH && (inspect || lines.some(hasTableDelimiterHint));
+  const inspectContainers = depth < MAX_CONTAINER_DEPTH &&
+    (inspect || definitions !== undefined || lines.some(hasTableDelimiterHint));
   let paragraph: string[] = [];
   let i: number = 0;
 
@@ -709,6 +859,14 @@ function markdownBlocks(lines: string[], depth: number, lazy?: Set<number>, insp
 
   while (i < lines.length) {
     const line: string = lines[i];
+    if (definitions !== undefined && paragraph.length === 0) {
+      const definition = referenceDefinitionAt(lines, i, lazy);
+      if (definition !== undefined) {
+        if (!inspect && !definitions.has(definition.key)) { definitions.set(definition.key, definition.destination); }
+        i = definition.end;
+        continue;
+      }
+    }
     const table = tableAt(lines, i, paragraph.length > 0, lazy);
     if (table !== undefined) {
       flush();
@@ -807,17 +965,18 @@ function markdownBlocks(lines: string[], depth: number, lazy?: Set<number>, insp
       const quote = quoteBodyOf(line);
       const list = quote === undefined ? listPrefixOf(line) : undefined;
       if (quote !== undefined || (list !== undefined && (paragraph.length === 0 || interruptsListParagraph(line)))) {
-        const run = containerRunOf(lines, i, quote ?? list?.text ?? '', list?.indent ?? 0, depth, lazy);
-        if (inspect || run.lines.some((bodyLine: string, index: number): boolean =>
+        const run = containerRunOf(lines, i, quote ?? list?.text ?? '', list?.indent ?? 0, depth, lazy, definitions);
+        const containsReference = definitions !== undefined && run.lines.some(hasImageReferenceSyntax);
+        if (inspect || containsReference || run.lines.some((bodyLine: string, index: number): boolean =>
           hasTableDelimiterHint(bodyLine) || (run.lazy.has(index) && TABLE_HTML_TAG.test(bodyLine)))) {
-          const children = markdownBlocks(run.lines, depth + 1, run.lazy, inspect);
+          const children = markdownBlocks(run.lines, depth + 1, run.lazy, inspect, definitions);
           const text = run.lines.join('\n');
           flush();
           out.push({
             kind: quote !== undefined ? MdBlockKind.QUOTE : MdBlockKind.LIST_ITEM, level: 0,
             ordered: list?.ordered ?? false, marker: list === undefined ? '' : list.ordered ? list.marker : '·', lang: '',
             closed: true, spans: parseInline(text), text: text,
-            children: inspect || hasTableBlock(children) ? children : undefined,
+            children: inspect || containsReference || hasTableBlock(children) ? children : undefined,
           });
           i = run.end;
           continue;
@@ -850,6 +1009,33 @@ function markdownBlocks(lines: string[], depth: number, lazy?: Set<number>, insp
   }
   flush();
   return out;
+}
+
+function resolveImageReferences(blocks: MdBlock[], definitions: Map<string, string>): void {
+  for (const block of blocks) {
+    const children = block.children;
+    const table = block.table;
+    if (children !== undefined) {
+      resolveImageReferences(children, definitions);
+    } else if (table !== undefined) {
+      resolveTableImageReferences(table.header, definitions);
+      for (const row of table.rows) { resolveTableImageReferences(row, definitions); }
+    } else if (block.kind !== MdBlockKind.CODE && block.text.includes('![') && !isLiteralHtmlText(block.text)) {
+      block.spans = parseInlineMedia(block.text, '', true, definitions);
+    }
+  }
+}
+
+function isLiteralHtmlText(text: string): boolean {
+  const end = text.indexOf('\n');
+  const first = (end < 0 ? text : text.slice(0, end)).replace(TABLE_SPACE, '');
+  return first.startsWith('<') && (TABLE_HTML_BLOCK.test(first) || TABLE_HTML_TAG.test(first));
+}
+
+function resolveTableImageReferences(cells: MdTableCell[], definitions: Map<string, string>): void {
+  for (const cell of cells) {
+    if (cell.text.includes('![')) { cell.spans = parseInlineMedia(cell.text, '', true, definitions); }
+  }
 }
 
 function plainInlineOf(spans: MdSpan[]): string {

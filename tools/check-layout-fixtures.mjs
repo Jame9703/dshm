@@ -1640,7 +1640,20 @@ console.log('\n## P0 页面框架：面板注册表 + 导航状态（页面 ≠ 
   t.eq('行内：相邻纯文本合并为一个片段', parseInline('甲乙丙').length, 1);
   t.eq('纯文本去标记：用于无障碍/降级', plainTextOf(parseMarkdown('**粗**与`码`')), '粗与码');
 
-  console.log('  ok    24 条断言：标题 / 围栏（含未闭合） / 列表 / 引用 / 分隔线 / 段落 / 行内五标记 / 未配对原样 / 转义 / 边界');
+  const referenceImages = parseMarkdown('前 ![图][ PHOTO   ID ] 后 [![badge][]][details] ![photo id]\n\n' +
+    '[photo id]: <./first image.png>\n[PHOTO ID]: ./second.png\n[badge]: ./badge.png\n[details]: https://example.invalid/item');
+  const images = referenceImages[0].spans.filter(span => span.image !== undefined);
+  t.eq('图片引用：定义行从正文移除', referenceImages.length, 1);
+  t.eq('图片引用：完整、折叠和简写均解析', images.length, 3);
+  t.eq('图片引用：大小写、空白和重复定义', images[0]?.image?.destination, './first image.png');
+  t.eq('图片引用：折叠标签与外层链接', images[1]?.image?.destination, './badge.png');
+  t.eq('图片引用：外层链接保留目标', images[1]?.href, 'https://example.invalid/item');
+  t.eq('图片引用：简写可使用后置定义', images[2]?.image?.destination, './first image.png');
+  t.eq('图片引用：未解析引用保留原文', plainTextOf(parseMarkdown('前 ![未知][bad] 后\n\n[else]: ./a.png')),
+    '前 ![未知][bad] 后');
+  t.eq('图片引用：围栏内定义不生效', plainTextOf(parseMarkdown('![图][id]\n\n```md\n[id]: ./hidden.png\n```')).startsWith('![图][id]'), true);
+
+  console.log('  ok    Markdown 块、行内标记、图片引用、转义与边界');
 
   // ── P3-4：按种类筛选（右栏「交付物」等面板的判据）──
   {

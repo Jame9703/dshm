@@ -50,6 +50,7 @@ interface DesktopPluginRegistryChoice {
 
 interface DesktopPluginInstallSubject {
   readonly kind: string;
+  readonly preselected: boolean;
   readonly spec: string;
   readonly inputRegistry: string;
   readonly inputPnpmDefault: boolean;
@@ -135,6 +136,8 @@ export class DesktopPluginInstall {
   private resolvedRegistry: string = '';
   private mirrorOffer: string | null | undefined = undefined;
   private githubFailure: string = '';
+  private registryFailure: boolean = false;
+  private preselectedSpec: boolean = false;
   private catalogSelection: boolean = false;
   private catalogActivation: string = '';
   private requestSubject?: DesktopPluginInstallSubject;
@@ -171,6 +174,7 @@ export class DesktopPluginInstall {
     if (spec && !this.busy() && this.phase !== 'checking' && !this.enabling) {
       this.reset();
       this.spec = spec;
+      this.preselectedSpec = true;
     }
     if (!this.active || this.phase !== 'idle') { return; }
     this.registryChoicesPending = true;
@@ -282,6 +286,7 @@ export class DesktopPluginInstall {
     if (this.phase === 'failed') {
       this.clearBuildApproval();
       this.githubFailure = '';
+      this.registryFailure = false;
     }
     if (this.bundledOffer !== undefined) { this.revokeBundledOffer(); }
   }
@@ -291,6 +296,7 @@ export class DesktopPluginInstall {
       this.clearBuildApproval();
       this.clearBundledOffer();
       this.clearGithubRecovery();
+      this.registryFailure = false;
       this.catalogSelection = false;
       this.receipt = undefined;
       this.phase = 'idle';
@@ -305,6 +311,19 @@ export class DesktopPluginInstall {
     } else { this.edit(); }
   }
 
+  canChangeFailedRegistry(): boolean {
+    return this.active && this.phase === 'failed' && this.registryFailure && this.pendingBuilds.length === 0;
+  }
+
+  changeFailedRegistry(): boolean {
+    if (!this.canChangeFailedRegistry()) { return false; }
+    this.edit();
+    this.output = '';
+    this.logPath = '';
+    this.tried = '';
+    return true;
+  }
+
   reset(): void {
     if (this.busy() || this.enabling) { return; }
     this.inspection++;
@@ -312,6 +331,8 @@ export class DesktopPluginInstall {
     this.clearBuildApproval();
     this.clearBundledOffer();
     this.clearGithubRecovery();
+    this.registryFailure = false;
+    this.preselectedSpec = false;
     this.phase = 'idle';
     this.spec = '';
     this.registry = '';
@@ -542,7 +563,8 @@ export class DesktopPluginInstall {
 
   async start(): Promise<void> {
     if (!this.active || this.phase !== 'review') { return; }
-    const subject: DesktopPluginInstallSubject = { kind: this.inspectedKind, spec: this.spec, inputRegistry: this.registry,
+    const subject: DesktopPluginInstallSubject = { kind: this.inspectedKind, preselected: this.preselectedSpec,
+      spec: this.spec, inputRegistry: this.registry,
       inputPnpmDefault: this.pnpmDefault, registry: this.inspectedRegistry, pnpmDefault: this.inspectedPnpmDefault,
       host: this.inspectedHost, name: this.name, version: this.version, catalogSelection: this.catalogSelection };
     await this.installSubject(subject);
@@ -552,6 +574,7 @@ export class DesktopPluginInstall {
     this.clearBuildApproval();
     this.requestSubject = subject;
     this.clearGithubRecovery();
+    this.registryFailure = false;
     const id = util.generateRandomUUID();
     this.requested = id;
     this.accepted = false;
@@ -708,6 +731,7 @@ export class DesktopPluginInstall {
       if (result.ok && application === 'failed' && errorCode !== 'stale-approval' && subject !== undefined) {
         this.pendingBuilds = buildNames(value, 'pendingBuilds');
         if (this.pendingBuilds.length > 0) { this.requestSubject = subject; }
+        this.registryFailure = !subject.catalogSelection && !subject.preselected && getString(value, 'failedAt') === 'registry';
         const host = subject.host.toLowerCase().split(':')[0];
         const kind = getString(output, 'kind');
         if (!subject.catalogSelection && getString(value, 'failedAt') === 'spec-host' &&

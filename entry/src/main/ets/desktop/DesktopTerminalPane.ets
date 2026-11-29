@@ -76,6 +76,15 @@ interface TerminalLinkPress {
   target: DesktopTerminalLinkTarget;
 }
 
+interface TerminalAltCursorPress {
+  client: DesktopTerminalClient;
+  terminalId: string;
+  revision: number;
+  epoch: number;
+  startedAt: number;
+  point: TerminalPointer;
+}
+
 interface TerminalCursorPaint {
   x: number;
   y: number;
@@ -191,6 +200,7 @@ export struct DesktopTerminalPane {
   private hoveredLink?: TerminalLinkRange;
   private linkCursor: boolean = false;
   private linkPress?: TerminalLinkPress;
+  private altCursorPress?: TerminalAltCursorPress;
   private linkDialog?: TerminalLinkPress;
   private linkDialogId: number = -1;
 
@@ -648,6 +658,7 @@ export struct DesktopTerminalPane {
     this.localButton = NO_BUTTON;
     this.scrollbackGridPressed = false;
     this.linkPress = undefined;
+    this.altCursorPress = undefined;
     this.endSelectionDrag();
   }
 
@@ -691,6 +702,7 @@ export struct DesktopTerminalPane {
   private terminalLinkMouseLeave(): void {
     this.linkPointer = undefined;
     this.linkPress = undefined;
+    this.altCursorPress = undefined;
     this.setTerminalLinkHover(undefined, true);
   }
 
@@ -722,9 +734,9 @@ export struct DesktopTerminalPane {
       this.frame?.selection.epoch === request.epoch;
   }
 
-  private terminalLinkDragged(request: TerminalLinkPress, point: TerminalPointer): boolean {
-    const x = point.x - request.point.x;
-    const y = point.y - request.point.y;
+  private terminalPointerDragged(origin: TerminalPointer, point: TerminalPointer): boolean {
+    const x = point.x - origin.x;
+    const y = point.y - origin.y;
     return x * x + y * y >= 9;
   }
 
@@ -732,7 +744,7 @@ export struct DesktopTerminalPane {
     const request = this.linkPress;
     this.linkPress = undefined;
     if (request === undefined || this.selectionActive || !this.terminalLinkLocal(point) ||
-      !this.linkOwnerCurrent(request) || this.terminalLinkDragged(request, point) ||
+      !this.linkOwnerCurrent(request) || this.terminalPointerDragged(request.point, point) ||
       !sameDesktopTerminalLink(request.range, this.terminalLinkAt(point))) { return; }
     this.requestTerminalLink(request);
   }
@@ -809,6 +821,36 @@ export struct DesktopTerminalPane {
     }
   }
 
+  private bareAltPointer(point: TerminalPointer): boolean {
+    return point.alt && !point.shift && !point.ctrl;
+  }
+
+  private armAltCursor(point: TerminalPointer): void {
+    const client = this.client;
+    const frame = this.frame;
+    const terminalId = this.state?.selected;
+    if (!this.bareAltPointer(point) || this.state?.writable !== true || client === undefined ||
+      frame === undefined || !terminalId || this.clickCount !== 1 || this.selectionActive) { return; }
+    this.altCursorPress = { client: client, terminalId: terminalId, revision: frame.linkRevision,
+      epoch: frame.selection.epoch, startedAt: Date.now(), point: point };
+  }
+
+  private releaseAltCursor(point: TerminalPointer): void {
+    const press = this.altCursorPress;
+    this.altCursorPress = undefined;
+    const frame = this.frame;
+    if (press === undefined || frame === undefined || !this.bareAltPointer(point) ||
+      this.state?.writable !== true || this.client !== press.client || this.state.selected !== press.terminalId ||
+      this.mouseTracking() !== 'none' || this.selectionActive || frame.linkRevision !== press.revision ||
+      frame.selection.epoch !== press.epoch || Date.now() - press.startedAt >= 500 ||
+      this.terminalPointerDragged(press.point, point) || point.x < INSET || point.y < INSET ||
+      point.x >= INSET + frame.selection.columns * this.charWidth ||
+      point.y >= INSET + frame.rows.length * this.lineHeight()) { return; }
+    const cell = this.hit(point.x, point.y);
+    const keys = press.client.cursorKeysAt(frame, cell.row, cell.column);
+    if (keys) { this.writeInput(keys); }
+  }
+
   private terminalMouse(event: MouseEvent): void {
     if (!this.active || !this.shown) { return; }
     if (event.action === MouseAction.Move && !this.scrollbackScreenHover &&
@@ -822,6 +864,7 @@ export struct DesktopTerminalPane {
     if (event.action === MouseAction.Press && button !== NO_BUTTON) {
       this.scrollbackGridPressed = true;
       this.linkPress = undefined;
+      this.altCursorPress = undefined;
       if (!point.shift && this.mouseTracking() !== 'none') {
         this.clearSelection();
         this.localButton = NO_BUTTON;
@@ -834,11 +877,14 @@ export struct DesktopTerminalPane {
         if (button === MOUSE_LEFT) {
           this.startMouseSelection(point);
           this.armTerminalLink(point);
+          this.armAltCursor(point);
         }
       }
     } else if (event.action === MouseAction.Move) {
       const request = this.linkPress;
-      if (request !== undefined && this.terminalLinkDragged(request, point)) { this.linkPress = undefined; }
+      if (request !== undefined && this.terminalPointerDragged(request.point, point)) { this.linkPress = undefined; }
+      const alt = this.altCursorPress;
+      if (alt !== undefined && this.terminalPointerDragged(alt.point, point)) { this.altCursorPress = undefined; }
       if (this.reportedButton !== NO_BUTTON) {
         this.lastPointer = point;
         this.sendPointer(point, this.reportedButton, MOUSE_MOVE);
@@ -856,6 +902,7 @@ export struct DesktopTerminalPane {
           this.moveMouseSelection(event.x, event.y);
           this.endSelectionDrag();
           this.releaseTerminalLink(point);
+          this.releaseAltCursor(point);
         } else if (button === MOUSE_RIGHT) {
           this.openSelectionMenu(event.x, event.y);
         }
@@ -869,6 +916,7 @@ export struct DesktopTerminalPane {
     const point = event.fingerList[0];
     if (point === undefined) { return; }
     this.linkPress = undefined;
+    this.altCursorPress = undefined;
     if (this.reportedButton === NO_BUTTON) {
       this.moveMouseSelection(point.localX, point.localY);
       return;
