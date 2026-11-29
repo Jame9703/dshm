@@ -22,6 +22,7 @@ const INVALID_CONTROL: RegExp = new RegExp('[\\u0000-\\u001f\\u007f]');
 const HTTP_LENGTH: RegExp = new RegExp('^[0-9]+$');
 const HTTP_CONTENT_RANGE: RegExp = new RegExp('^bytes ([0-9]+)-([0-9]+)/([0-9]+)$', 'i');
 const HTTP_STRONG_ETAG: RegExp = new RegExp('^"[\\x21\\x23-\\x7e\\x80-\\xff]*"$');
+let remoteInitialImageWork: Promise<void> = Promise.resolve();
 
 interface DesktopMarkdownImageHop {
   redirect?: string;
@@ -236,7 +237,7 @@ function remoteFileName(address: string): string {
 
 async function readImageHop(address: string, deadline: number,
   current: () => boolean, range?: DesktopMarkdownHttpImageRange,
-  followRedirects: boolean = true): Promise<DesktopMarkdownImageHop | undefined> {
+  followRedirects: boolean = true, byteLimit: number = IMAGE_BYTE_LIMIT): Promise<DesktopMarkdownImageHop | undefined> {
   const remaining = deadline - Date.now();
   if (remaining <= 0 || !current()) { return undefined; }
   const request = http.createHttp();
@@ -260,7 +261,7 @@ async function readImageHop(address: string, deadline: number,
       headers['range'] = `bytes=${range.offset}-${range.offset + range.length - 1}`;
       if (range.etag !== undefined) { headers['if-match'] = range.etag; }
     }
-    const maxLimit = range !== undefined && range.etag !== undefined ? range.length : IMAGE_BYTE_LIMIT;
+    const maxLimit = range !== undefined && range.etag !== undefined ? range.length : byteLimit;
     const options: http.HttpRequestOptions = { method: http.RequestMethod.GET, header: headers,
       expectDataType: http.HttpDataType.ARRAY_BUFFER, maxLimit: maxLimit,
       maxRedirects: HTTP_REDIRECT_LIMIT,
@@ -276,13 +277,14 @@ async function readImageHop(address: string, deadline: number,
 }
 
 async function readFollowingImage(address: string, deadline: number, current: () => boolean,
-  range?: DesktopMarkdownHttpImageRange): Promise<DesktopMarkdownImageResponse | undefined> {
+  range?: DesktopMarkdownHttpImageRange, byteLimit: number = IMAGE_BYTE_LIMIT):
+  Promise<DesktopMarkdownImageResponse | undefined> {
   let target = canonicalImageUrl(address);
   const seen = new Set<string>();
   for (let hop = 0; hop <= HTTP_REDIRECT_LIMIT; hop++) {
     if (!target || seen.has(target) || !current()) { return undefined; }
     seen.add(target);
-    const result = await readImageHop(target, deadline, current, range);
+    const result = await readImageHop(target, deadline, current, range, true, byteLimit);
     if (result === undefined || !current()) { return undefined; }
     if (result.redirect !== undefined) { target = result.redirect; continue; }
     return result.response === undefined ? undefined : { address: target, response: result.response };
@@ -299,18 +301,21 @@ function remoteImageLabel(source: string, target: string, contentType: string): 
 }
 
 function completeRemoteImage(address: string, target: string, reply: http.HttpResponse,
-  strictHeaders: boolean = false): DesktopImageOriginal | undefined {
+  staged: boolean = false): DesktopImageOriginal | undefined {
+  const byteLimit = staged ? ORIGINAL_IMAGE_BYTE_LIMIT : IMAGE_BYTE_LIMIT;
   if (reply.responseCode !== 200 || !(reply.result instanceof ArrayBuffer) ||
-    reply.result.byteLength <= 0 || reply.result.byteLength > IMAGE_BYTE_LIMIT) { return undefined; }
+    reply.result.byteLength <= 0 || reply.result.byteLength > byteLimit) { return undefined; }
   const contentEncoding = singleResponseHeader(reply.header, 'content-encoding');
   const contentLength = singleResponseHeader(reply.header, 'content-length');
   const contentType = singleResponseHeader(reply.header, 'content-type');
-  if (strictHeaders && (contentEncoding === undefined || contentLength === undefined || contentType === undefined ||
-    imageMediaType(contentType).includes(',') || (contentLength && !HTTP_LENGTH.test(contentLength)))) { return undefined; }
-  const encoding = (contentEncoding ?? '').toLowerCase();
   const length = contentLength ?? '';
-  if ((!encoding || encoding === 'identity') && length &&
-    (!HTTP_LENGTH.test(length) || Number(length) !== reply.result.byteLength)) { return undefined; }
+  const declaredBytes = length ? Number(length) : undefined;
+  if (staged && (contentEncoding === undefined || contentLength === undefined || contentType === undefined ||
+    imageMediaType(contentType).includes(',') || (declaredBytes !== undefined &&
+    (!HTTP_LENGTH.test(length) || declaredBytes <= 0 || declaredBytes > byteLimit)))) { return undefined; }
+  const encoding = (contentEncoding ?? '').toLowerCase();
+  if ((!encoding || encoding === 'identity') && declaredBytes !== undefined &&
+    (!HTTP_LENGTH.test(length) || declaredBytes !== reply.result.byteLength)) { return undefined; }
   const original = remoteImageLabel(address, target, contentType ?? '');
   return original === undefined ? undefined : { bytes: reply.result, name: original.name, mediaType: original.mediaType };
 }
@@ -362,34 +367,36 @@ async function stageCompleteRemoteImage(address: string, target: string, reply: 
 async function stageFirstRemoteImage(address: string, deadline: number, active: () => boolean,
   destinationFd: number): Promise<DesktopMarkdownHttpImageStage | undefined> {
   const range: DesktopMarkdownHttpImageRange = { offset: 0, length: ORIGINAL_IMAGE_WINDOW };
-  const result = await readFollowingImage(address, deadline, active, range);
+  const result = await readFollowingImage(address, deadline, active, range, ORIGINAL_IMAGE_BYTE_LIMIT);
   if (result === undefined || !active()) { return undefined; }
+  const target = result.address;
   if (result.response.responseCode === 200) {
-    // Servers may ignore Range. Keep the existing one-response validation for small originals.
-    return stageCompleteRemoteImage(address, result.address, result.response, active, destinationFd);
+    // An origin may ignore Range and return the complete image in this response.
+    return stageCompleteRemoteImage(address, target, result.response, active, destinationFd);
   }
-  const page = remoteImagePage(address, result.address, result.response, range);
-  if (page === undefined) { return undefined; }
-  if (!page.etag && page.end < page.total) {
-    // Without a strong validator, only an entirely new bounded response is admissible.
-    return page.total <= IMAGE_BYTE_LIMIT ? { address: result.address, offset: 0, total: page.total,
-      etag: '', original: page.original } : undefined;
+  const page = remoteImagePage(address, target, result.response, range);
+  if (result.response.responseCode === 416 || (page !== undefined && !page.etag && page.end < page.total)) {
+    // Start from a complete bounded response at the resolved URL before writing any bytes.
+    const whole = await readImageHop(target, deadline, active, undefined, false, ORIGINAL_IMAGE_BYTE_LIMIT);
+    return whole?.response === undefined ? undefined :
+      stageCompleteRemoteImage(address, target, whole.response, active, destinationFd);
   }
-  if (await fileIo.write(destinationFd, page.bytes) !== page.bytes.byteLength || !active()) { return undefined; }
-  return { address: result.address, offset: page.end, total: page.total, etag: page.etag, original: page.original };
+  if (page === undefined || await fileIo.write(destinationFd, page.bytes) !== page.bytes.byteLength || !active()) {
+    return undefined;
+  }
+  return { address: target, offset: page.end, total: page.total, etag: page.etag, original: page.original };
 }
 
 async function writeRemoteImageOriginal(address: string, current: () => boolean,
   destinationFd: number): Promise<DesktopStagedImageOriginal | undefined> {
   const deadline = Date.now() + ORIGINAL_IMAGE_TRANSFER_TIME_MS;
   const active = (): boolean => current() && Date.now() < deadline;
-  const stage = await stageFirstRemoteImage(address, deadline, active, destinationFd);
+  // Only the initial request and its fallback can buffer a complete original.
+  const initial = remoteInitialImageWork.then((): Promise<DesktopMarkdownHttpImageStage | undefined> =>
+    stageFirstRemoteImage(address, deadline, active, destinationFd));
+  remoteInitialImageWork = initial.then((): void => {}, (): void => {});
+  const stage = await initial;
   if (stage === undefined || !active()) { return undefined; }
-  if (stage.offset === 0) {
-    const whole = await readImageHop(stage.address, deadline, active, undefined, false);
-    if (whole?.response === undefined || !active()) { return undefined; }
-    return (await stageCompleteRemoteImage(address, stage.address, whole.response, active, destinationFd))?.original;
-  }
   let offset = stage.offset;
   while (offset < stage.total) {
     if (!active()) { return undefined; }
