@@ -75,6 +75,8 @@ export const SESSION_RENAME_ENDPOINT: string = 'session/rename';
 export const SESSION_FORK_ENDPOINT: string = 'session/fork';
 /** 修改待发队列中的某一项（编辑 / 移除 / 转为插话） */
 export const SESSION_UPDATE_QUEUE_ENDPOINT: string = 'session/updateQueue';
+/** 已授权会话附件的原始数据。 */
+export const SESSION_ATTACHMENT_ENDPOINT: string = 'session/attachment';
 /**
  * 按游标读取会话记录（**一元**）。
  *

@@ -109,10 +109,15 @@ export async function copyDesktopReferenceImage(source: DesktopReferenceSource):
   }
 }
 
-async function copyReferenceImageSource(source: image.ImageSource): Promise<void> {
+export async function copyDesktopImageBytes(bytes: ArrayBuffer, current: () => boolean): Promise<void> {
+  await copyReferenceImageSource(image.createImageSource(bytes), current);
+}
+
+async function copyReferenceImageSource(source: image.ImageSource, current?: () => boolean): Promise<void> {
   try {
     const bitmap = await source.createPixelMap();
     try {
+      if (current !== undefined && !current()) { return; }
       const payload = pasteboard.createData(pasteboard.MIMETYPE_PIXELMAP, bitmap);
       await pasteboard.getSystemPasteboard().setData(payload);
     } finally {

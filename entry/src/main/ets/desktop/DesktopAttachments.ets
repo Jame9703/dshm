@@ -5,6 +5,9 @@ import type { PendingAttachment } from 'appstate';
 import { getArray, getNumber, getRecord, getString } from 'connection';
 import { DesktopHostActions } from './DesktopHostActions';
 import { desktopFileTypeIcon } from './DesktopFileType';
+import { DesktopAttachmentContextMenu, DesktopAttachmentMenuState } from './DesktopAttachmentMenu';
+import { readDesktopAttachmentBytes, startDesktopAttachmentDrag } from './DesktopAttachmentTransfer';
+import type { DesktopAttachmentOwner } from './DesktopAttachmentTransfer';
 
 export interface DesktopMediaAttachment {
   id: string;
@@ -22,6 +25,42 @@ export interface DesktopDraftAttachment extends PendingAttachment {
 }
 
 type DesktopAttachmentGalleryVariant = 'none' | 'single' | 'tile';
+
+export type DesktopAttachmentCropAnchor = 'center' | 'top' | 'left';
+
+export interface DesktopSingleAttachmentGeometry {
+  width: number;
+  height: number;
+  anchor: DesktopAttachmentCropAnchor;
+  source: image.Region;
+}
+
+function desktopAttachmentCoverRegion(width: number, height: number, boxWidth: number, boxHeight: number,
+  anchor: DesktopAttachmentCropAnchor): image.Region {
+  const zoom = Math.max(boxWidth / width, boxHeight / height);
+  const visibleWidth = Math.max(1, Math.min(Math.round(width), Math.round(boxWidth / zoom)));
+  const visibleHeight = Math.max(1, Math.min(Math.round(height), Math.round(boxHeight / zoom)));
+  return { size: { width: visibleWidth, height: visibleHeight },
+    x: anchor === 'left' ? 0 : Math.max(0, Math.floor((width - visibleWidth) / 2)),
+    y: anchor === 'top' ? 0 : Math.max(0, Math.floor((height - visibleHeight) / 2)) };
+}
+
+/** The stock single-message frame clamps its ratio and keeps the leading edge of extreme crops. */
+export function desktopSingleAttachmentGeometry(width: number, height: number, fallbackEdge: number):
+  DesktopSingleAttachmentGeometry {
+  const w = Number.isFinite(width) && width > 0 ? width : fallbackEdge;
+  const h = Number.isFinite(height) && height > 0 ? height : fallbackEdge;
+  const natural = w / h;
+  const ratio = Math.min(4, Math.max(0.25, natural));
+  const boxWidth = ratio >= 1 ? 240 : 240 * ratio;
+  const boxHeight = ratio >= 1 ? 240 / ratio : 240;
+  const scale = Math.min(1, w / boxWidth, h / boxHeight);
+  const frameWidth = Math.max(44, Math.round(boxWidth * scale));
+  const frameHeight = Math.max(44, Math.round(boxHeight * scale));
+  const anchor: DesktopAttachmentCropAnchor = natural < 0.25 ? 'top' : natural > 4 ? 'left' : 'center';
+  return { width: frameWidth, height: frameHeight, anchor: anchor,
+    source: desktopAttachmentCoverRegion(w, h, frameWidth, frameHeight, anchor) };
+}
 
 export async function desktopDraftGif(bytes: ArrayBuffer): Promise<string> {
   return 'data:image/gif;base64,' + await new util.Base64Helper().encodeToString(new Uint8Array(bytes));
@@ -50,26 +89,50 @@ export function desktopMessageAttachments(message?: Object): DesktopMediaAttachm
   return result;
 }
 
-async function readImage(host: DesktopHostActions | undefined, sessionId: string, row: DesktopMediaAttachment,
-  edge: number): Promise<image.PixelMap | undefined> {
-  if (host === undefined || row.reference === undefined) { return undefined; }
-  const responseLimit = row.bytes > 0 ? Math.min(100 * 1024 * 1024, Math.ceil(row.bytes / 3) * 4 + 4096) : undefined;
-  const result = await host.call('session/attachment', { 'sessionId': sessionId, 'attachment': row.reference },
-    30000, responseLimit);
-  const data = result.ok ? getString(result.value, 'data') : undefined;
-  if (!data) { return undefined; }
+function attachmentDecodeSize(width: number, height: number, edge: number): image.Size {
+  const scale = Math.min(1, edge / Math.max(width, height));
+  return { width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)) };
+}
+
+async function decodeAttachmentPicture(source: image.ImageSource, edge: number,
+  frame?: DesktopSingleAttachmentGeometry): Promise<image.PixelMap> {
+  const info = await source.getImageInfo();
+  const width = info.size.width;
+  const height = info.size.height;
+  const whole = attachmentDecodeSize(width, height, edge);
+  if (frame === undefined || frame.anchor === 'center') {
+    return source.createPixelMap({ desiredSize: whole });
+  }
+  const region = desktopAttachmentCoverRegion(width, height, frame.width, frame.height, frame.anchor);
   try {
-    const bytes = await new util.Base64Helper().decode(data);
-    const array = new ArrayBuffer(bytes.byteLength);
-    new Uint8Array(array).set(bytes);
-    const source = image.createImageSource(array);
+    return await source.createPixelMap({
+      desiredRegion: region,
+      desiredSize: attachmentDecodeSize(region.size.width, region.size.height, edge),
+      cropAndScaleStrategy: image.CropAndScaleStrategy.CROP_FIRST
+    });
+  } catch (_) {
+    // A codec may reject regional decoding. Crop the bounded, fully decoded thumbnail instead.
+    const picture = await source.createPixelMap({ desiredSize: whole, editable: true });
     try {
-      const info = await source.getImageInfo();
-      const ratio = Math.min(1, edge / Math.max(info.size.width, info.size.height));
-      return await source.createPixelMap({ desiredSize: {
-        width: Math.max(1, Math.round(info.size.width * ratio)),
-        height: Math.max(1, Math.round(info.size.height * ratio))
-      } });
+      const decoded = await picture.getImageInfo();
+      await picture.crop(desktopAttachmentCoverRegion(decoded.size.width, decoded.size.height,
+        frame.width, frame.height, frame.anchor));
+      return picture;
+    } catch (_) {
+      await picture.release().catch((): void => {});
+      throw new Error('Could not crop decoded image');
+    }
+  }
+}
+
+async function readImage(host: DesktopHostActions | undefined, sessionId: string, row: DesktopMediaAttachment,
+  edge: number, frame?: DesktopSingleAttachmentGeometry): Promise<image.PixelMap | undefined> {
+  try {
+    const bytes = await readDesktopAttachmentBytes(host, sessionId, row);
+    if (bytes === undefined) { return undefined; }
+    const source = image.createImageSource(bytes);
+    try {
+      return await decodeAttachmentPicture(source, edge, frame);
     } finally {
       await source.release();
     }
@@ -88,8 +151,10 @@ export struct DesktopAttachmentThumbnail {
   @Prop messageGallery: DesktopAttachmentGalleryVariant = 'none';
   host?: DesktopHostActions;
   onOpen: (attachment: DesktopMediaAttachment) => void = (_attachment: DesktopMediaAttachment): void => {};
+  retainsDragOwner?: (sessionId: string) => boolean;
   @State private picture: image.PixelMap | undefined = undefined;
   @State private galleryFailed: boolean = false;
+  @State private imageMenu: DesktopAttachmentMenuState = new DesktopAttachmentMenuState();
   private active: boolean = false;
   private requested: boolean = false;
 
@@ -97,6 +162,7 @@ export struct DesktopAttachmentThumbnail {
 
   aboutToDisappear(): void {
     this.active = false;
+    this.imageMenu.clear();
     this.picture?.release().catch((): void => {});
   }
 
@@ -105,7 +171,8 @@ export struct DesktopAttachmentThumbnail {
     if (!this.active || this.requested || row === undefined) { return; }
     this.requested = true;
     if (row.draftImageSource) { return; }
-    const picture = await readImage(this.host, this.sessionId, row, this.maxEdge * 3)
+    const frame = !this.compactPreview && this.messageGallery === 'single' ? this.singleGeometry() : undefined;
+    const picture = await readImage(this.host, this.sessionId, row, this.maxEdge * 3, frame)
       .catch((): undefined => undefined);
     if (this.active) {
       this.picture = picture;
@@ -114,18 +181,32 @@ export struct DesktopAttachmentThumbnail {
     else { picture?.release().catch((): void => {}); }
   }
 
+  private singleGeometry(): DesktopSingleAttachmentGeometry {
+    return desktopSingleAttachmentGeometry(this.attachment?.width ?? 0, this.attachment?.height ?? 0, this.maxEdge);
+  }
+
   private extent(width: boolean): number {
     if (this.messageGallery === 'tile') { return 64; }
+    if (this.messageGallery === 'single') {
+      const frame = this.singleGeometry();
+      return width ? frame.width : frame.height;
+    }
     const w = this.attachment?.width || this.maxEdge;
     const h = this.attachment?.height || this.maxEdge;
-    if (this.messageGallery === 'single') {
-      const ratio = Math.min(4, Math.max(0.25, w / h));
-      const boxWidth = ratio >= 1 ? 240 : 240 * ratio;
-      const boxHeight = ratio >= 1 ? 240 / ratio : 240;
-      const scale = Math.min(1, w / boxWidth, h / boxHeight);
-      return Math.max(44, Math.round((width ? boxWidth : boxHeight) * scale));
-    }
     return Math.max(24, Math.round((width ? w : h) * Math.min(1, this.maxEdge / Math.max(w, h))));
+  }
+
+  private draftCrop(): ScaleOptions | undefined {
+    const row = this.attachment;
+    const width = row?.width ?? 0;
+    const height = row?.height ?? 0;
+    if (this.compactPreview || this.messageGallery !== 'single' || !row?.draftImageSource ||
+      !Number.isFinite(width) || width <= 0 || !Number.isFinite(height) || height <= 0) { return undefined; }
+    const frame = this.singleGeometry();
+    if (frame.anchor === 'center') { return undefined; }
+    const zoom = Math.max(frame.width / width, frame.height / height);
+    return { x: width * zoom / frame.width, y: height * zoom / frame.height,
+      centerX: frame.anchor === 'left' ? '0%' : '50%', centerY: frame.anchor === 'top' ? '0%' : '50%' };
   }
 
   private activate(): void {
@@ -139,13 +220,39 @@ export struct DesktopAttachmentThumbnail {
     }
   }
 
+  private imageOwner(): DesktopAttachmentOwner | undefined {
+    const row = this.attachment;
+    const host = this.host;
+    const sessionId = this.sessionId;
+    if (!this.active || row?.reference === undefined || host === undefined || !sessionId || this.picture === undefined) {
+      return undefined;
+    }
+    return { host: host, sessionId: sessionId, row: row,
+      current: (): boolean => this.active && this.host === host && this.sessionId === sessionId && this.attachment?.id === row.id };
+  }
+
+  private dragImage(event: DragEvent): void {
+    this.imageMenu.clear();
+    const source = this.imageOwner();
+    const context = this.getUIContext().getHostContext();
+    if (source !== undefined && context !== undefined) {
+      const retainsOwner = this.retainsDragOwner;
+      if (retainsOwner !== undefined) { source.current = (): boolean => retainsOwner(source.sessionId); }
+      startDesktopAttachmentDrag(event, context, source);
+    }
+  }
+
   @Builder
   private Picture() {
-    if (this.attachment?.draftImageSource || this.picture !== undefined) {
+    if (this.draftCrop() !== undefined) {
+      Image(this.attachment?.draftImageSource).key(this.nodeKey + '-image').width('100%').height('100%')
+        .objectFit(ImageFit.Fill).scale(this.draftCrop()).draggable(false).accessibilityLevel('no')
+    } else if (this.attachment?.draftImageSource || this.picture !== undefined) {
       Image(this.attachment?.draftImageSource ?? this.picture).key(this.nodeKey + '-image').width('100%').height('100%')
         .objectFit(this.compactPreview || this.messageGallery !== 'none' ? ImageFit.Cover : ImageFit.Contain)
         .borderRadius(this.messageGallery === 'none' ? 0 : 12)
-        .draggable(false).accessibilityLevel('no')
+        .draggable(!this.compactPreview && this.picture !== undefined && this.attachment?.reference !== undefined)
+        .onDragStart((event: DragEvent): void => { this.dragImage(event); }).accessibilityLevel('no')
     }
   }
 
@@ -178,6 +285,10 @@ export struct DesktopAttachmentThumbnail {
         .backgroundColor($r('app.color.workspace_panel')).clip(true).focusOnTouch(false)
         .accessibilityText((this.attachment?.name ?? '图片') + '，点击查看原图')
         .onVisibleAreaChange([0.01], (visible: boolean): void => { if (visible) { this.load(); } })
+        .onMouse((event: MouseEvent): void => { this.imageMenu.mouse(event, this.imageOwner(), this.extent(false)); })
+        .onKeyEvent((event: KeyEvent): boolean => this.imageMenu.keyboard(event, this.imageOwner()))
+        .bindContextMenu(this.imageMenu.anchor !== undefined, DesktopAttachmentContextMenu(this.imageMenu),
+          this.imageMenu.options(this.getUIContext()))
         .onClick((): void => { this.activate(); })
     }
   }
@@ -211,6 +322,7 @@ export struct DesktopAttachmentViewer {
   @State private zoom: number = 1;
   @State private offsetX: number = 0;
   @State private offsetY: number = 0;
+  @State private imageMenu: DesktopAttachmentMenuState = new DesktopAttachmentMenuState();
   private startZoom: number = 1;
   private startX: number = 0;
   private startY: number = 0;
@@ -223,6 +335,7 @@ export struct DesktopAttachmentViewer {
 
   aboutToDisappear(): void {
     this.active = false;
+    this.imageMenu.clear();
     this.picture?.release().catch((): void => {});
   }
 
@@ -237,6 +350,17 @@ export struct DesktopAttachmentViewer {
   private adjustZoom(zoom: number): void {
     this.zoom = Math.max(1, Math.min(4, zoom));
     if (this.zoom === 1) { this.offsetX = 0; this.offsetY = 0; }
+  }
+
+  private imageOwner(): DesktopAttachmentOwner | undefined {
+    const row = this.attachment;
+    const host = this.host;
+    const sessionId = this.sessionId;
+    if (!this.active || row?.reference === undefined || host === undefined || !sessionId || this.picture === undefined) {
+      return undefined;
+    }
+    return { host: host, sessionId: sessionId, row: row,
+      current: (): boolean => this.active && this.host === host && this.sessionId === sessionId && this.attachment?.id === row.id };
   }
 
   build() {
@@ -261,6 +385,13 @@ export struct DesktopAttachmentViewer {
         if (this.attachment?.draftImageSource || this.picture !== undefined) {
           Image(this.attachment?.draftImageSource ?? this.picture).key('desktopImageViewerPicture').width('100%').height('100%')
             .objectFit(ImageFit.Contain).draggable(false)
+            .focusable(true).focusOnTouch(false)
+            .onMouse((event: MouseEvent): void => { this.imageMenu.mouse(event, this.imageOwner(), this.viewportHeight); })
+            .onKeyEvent((event: KeyEvent): boolean => this.imageMenu.keyboard(event, this.imageOwner()))
+            .parallelGesture(LongPressGesture({ duration: 420 }).allowedTypes([SourceTool.Finger, SourceTool.Pen])
+              .onAction((event: GestureEvent): void => { this.imageMenu.touch(event, this.imageOwner(), this.viewportHeight); }))
+            .bindContextMenu(this.imageMenu.anchor !== undefined, DesktopAttachmentContextMenu(this.imageMenu),
+              this.imageMenu.options(this.getUIContext()))
             .scale({ x: this.zoom, y: this.zoom }).translate({ x: this.offsetX, y: this.offsetY })
             .gesture(GestureGroup(GestureMode.Parallel,
               PinchGesture().onActionStart((): void => { this.startZoom = this.zoom; })

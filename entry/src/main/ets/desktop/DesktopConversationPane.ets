@@ -1,6 +1,7 @@
 import { Speaker, TrajectoryItem } from 'appstate';
 import { KeyCode } from '@kit.InputKit';
 import { LengthMetrics } from '@kit.ArkUI';
+import { unifiedDataChannel } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import { pasteboard } from '@kit.BasicServicesKit';
@@ -40,7 +41,7 @@ import { DesktopQuestionHistoryView } from './DesktopQuestionHistoryView';
 import type { DesktopQuestionHistoryRow } from './DesktopQuestionHistory';
 import { DesktopTurnTriggerRow } from './DesktopTurnTriggerRow';
 import { DesktopChatRunningStatus } from './DesktopChatRunningStatus';
-import { DesktopReasoningHeader } from './DesktopReasoningHeader';
+import { DesktopReasoningStickyHeader, DesktopReasoningStickyScroll } from './DesktopReasoningStickyHeader';
 import type { DesktopCompactionRow as DesktopCompactionInfo } from './DesktopCompactionModel';
 import { DesktopUserMessageActions } from './DesktopUserMessageActions';
 import { desktopTranscriptRows } from './DesktopTranscriptPresentation';
@@ -121,6 +122,7 @@ import type { DesktopSessionDirectory } from './DesktopSessionDirectory';
 import { DesktopSessionEnvironmentPanel } from './DesktopSessionEnvironmentPanel';
 
 const TRANSCRIPT_SIDE_INSET: number = 20;
+const TRANSCRIPT_VERTICAL_INSET: number = 12;
 const COMPOSER_SIDE_INSET: number = 16;
 const COMPOSER_FRAME_EXTRA: number = 32;
 const COMPOSER_DOCK_INSET: number = 8;
@@ -238,6 +240,7 @@ export struct DesktopConversationPane {
   onChanges: (target: DesktopChangeTarget) => void = (_target: DesktopChangeTarget): void => {};
 
   private readonly scroller: Scroller = new Scroller();
+  private readonly reasoningStickyScroll: DesktopReasoningStickyScroll = new DesktopReasoningStickyScroll(TRANSCRIPT_VERTICAL_INSET);
   private readonly transcriptList = new DesktopTranscriptListSource();
   private transcriptListSession: string = '';
   @State private outlineWide: boolean = false;
@@ -1899,18 +1902,30 @@ export struct DesktopConversationPane {
     this.attachmentOver = false;
     if (this.acceptsAttachments()) {
       try {
-        const files = desktopDroppedFiles(event.getData());
-        if (files.uris.length > 0 || files.hasFolder) {
-          this.onDropAttachments(files);
+        if (this.deliverAttachmentDrop(event.getData(), this.sessionId)) {
           event.setResult(DragResult.DRAG_SUCCESSFUL);
           return;
         }
-      } catch (_) {
-        event.setResult(DragResult.DRAG_FAILED);
+      } catch (_) {}
+      const owner = this.sessionId;
+      try {
+        event.startDataLoading({ progressIndicator: unifiedDataChannel.ProgressIndicator.NONE,
+          dataProgressListener: (progress: unifiedDataChannel.ProgressInfo, data: unifiedDataChannel.UnifiedData | null): void => {
+            if (progress.progress === 100 && data !== null) { this.deliverAttachmentDrop(data, owner); }
+          } });
+        event.setResult(DragResult.DRAG_SUCCESSFUL);
         return;
-      }
+      } catch (_) {}
     }
     event.setResult(DragResult.DRAG_FAILED);
+  }
+
+  private deliverAttachmentDrop(data: unifiedDataChannel.UnifiedData, owner: string): boolean {
+    if (owner !== this.sessionId || this.snapshot?.sessionId !== owner || !this.acceptsAttachments()) { return false; }
+    const files = desktopDroppedFiles(data);
+    if (files.uris.length === 0 && !files.hasFolder) { return false; }
+    this.onDropAttachments(files);
+    return true;
   }
 
   private scrollToReference(rows: DesktopPaletteRow[]): void {
@@ -2487,23 +2502,31 @@ export struct DesktopConversationPane {
   @Builder
   private SettledReasoning(item: TrajectoryItem, text: string, index: number, preview: boolean) {
     if (text.trim()) {
-      DesktopReasoningHeader({ rowKey: 'desktopReasoning-' + this.assistantBlockKey(item.id, index),
-        previewKey: 'desktopReasoningPreview-' + this.assistantBlockKey(item.id, index),
-        preview: (index < 0 ? preview : ((this.assistantReasoningFlags.get(item.id) ?? 0) & 2) !== 0) ?
-          this.reasoningPreview(text, false) : '', expanded: this.expandedReasoning.get(item.id)?.includes(index) ?? false,
-        running: false, bodySize: this.typography.textSize, bodyFamily: this.typography.textFamily,
-        onToggle: (): void => this.toggleReasoning(item.id, index) })
-      if (this.expandedReasoning.get(item.id)?.includes(index)) {
-        Column() {
-          MarkdownRenderer({ text: text, muted: true, onLink: this.onLink, typography: this.typography,
-            assetHost: this.host, assetSessionId: this.sessionId, assetDirectory: this.sessionDirectory,
-            quoteOwner: this.assistantQuoteOwner(item),
-            quoteSourceKey: 'desktopAssistantQuoteReasoning-' + this.assistantBlockKey(item.id, index),
-            canQuote: (owner: string): boolean => this.canInsertTranscriptQuote(owner),
-            onQuote: (owner: string, excerpt: string): boolean => this.insertTranscriptQuote(owner, excerpt) })
-        }.key('desktopAssistantReasoningBody-' + this.assistantBlockKey(item.id, index)).width('100%')
-          .padding({ left: this.reasoningIndent(), top: 4, bottom: 4 })
-      }
+      Column() {
+        DesktopReasoningStickyHeader({ rowKey: 'desktopReasoning-' + this.assistantBlockKey(item.id, index),
+          previewKey: 'desktopReasoningPreview-' + this.assistantBlockKey(item.id, index),
+          preview: (index < 0 ? preview : ((this.assistantReasoningFlags.get(item.id) ?? 0) & 2) !== 0) ?
+            this.reasoningPreview(text, false) : '', expanded: this.expandedReasoning.get(item.id)?.includes(index) ?? false,
+          bodySize: this.typography.textSize, bodyFamily: this.typography.textFamily,
+          groupId: this.reasoningStickyScroll.groupId('desktopReasoning-' + this.assistantBlockKey(item.id, index)),
+          observeScroll: this.reasoningStickyScroll.observe, onToggle: (): void => this.toggleReasoning(item.id, index) })
+        if (this.expandedReasoning.get(item.id)?.includes(index)) {
+          Column() {
+            MarkdownRenderer({ text: text, muted: true, onLink: this.onLink, typography: this.typography,
+              assetHost: this.host, assetSessionId: this.sessionId, assetDirectory: this.sessionDirectory,
+              quoteOwner: this.assistantQuoteOwner(item),
+              quoteSourceKey: 'desktopAssistantQuoteReasoning-' + this.assistantBlockKey(item.id, index),
+              canQuote: (owner: string): boolean => this.canInsertTranscriptQuote(owner),
+              onQuote: (owner: string, excerpt: string): boolean => this.insertTranscriptQuote(owner, excerpt) })
+          }.key('desktopAssistantReasoningBody-' + this.assistantBlockKey(item.id, index)).width('100%')
+            .padding({ left: this.reasoningIndent(), top: 4, bottom: 4 })
+        }
+      }.id(this.reasoningStickyScroll.groupId('desktopReasoning-' + this.assistantBlockKey(item.id, index)))
+        .width('100%').alignItems(HorizontalAlign.Start)
+        .onSizeChange((): void => this.refreshReasoningGeometry('desktopReasoning-' + this.assistantBlockKey(item.id, index)))
+        .onVisibleAreaChange([0], (visible: boolean, ratio: number): void => {
+          this.reasoningGeometryVisible('desktopReasoning-' + this.assistantBlockKey(item.id, index), visible && ratio > 0);
+        })
     }
   }
 
@@ -2550,7 +2573,8 @@ export struct DesktopConversationPane {
           DesktopAttachmentThumbnail({ attachment: picture.attachment, sessionId: this.sessionId, host: this.host,
             maxEdge: (block.images?.length ?? 0) > 1 ? 64 : 240,
             messageGallery: (block.images?.length ?? 0) > 1 ? 'tile' : 'single',
-            nodeKey: 'desktopAssistantImage-' + this.assistantBlockKey(item.id, picture.index), onOpen: this.onOpenImage })
+            nodeKey: 'desktopAssistantImage-' + this.assistantBlockKey(item.id, picture.index), onOpen: this.onOpenImage,
+            retainsDragOwner: (id: string): boolean => this.sessionId === id && this.snapshot?.sessionId === id })
         }, (picture: DesktopSettledAssistantImage): string => String(picture.index))
       }.key('desktopAssistantImages-' + this.assistantBlockKey(item.id, block.index)).width('100%')
     } else if (block.kind === 'other') {
@@ -2562,10 +2586,12 @@ export struct DesktopConversationPane {
   @Builder
   private LiveReasoning(index: number) {
     Column() {
-      DesktopReasoningHeader({ rowKey: 'desktopConversationLiveReasoningToggle-' + index,
+      DesktopReasoningStickyHeader({ rowKey: 'desktopConversationLiveReasoningToggle-' + index,
         previewKey: 'desktopConversationLiveReasoningPreview-' + index, preview: this.liveReasoningPreview(index),
         expanded: this.expandedLiveReasoning.includes(index), running: this.liveBlockRunning(index),
-        bodySize: this.typography.textSize, bodyFamily: this.typography.textFamily, onToggle: (): void => {
+        bodySize: this.typography.textSize, bodyFamily: this.typography.textFamily,
+        groupId: this.reasoningStickyScroll.groupId('desktopConversationLiveReasoningToggle-' + index),
+        observeScroll: this.reasoningStickyScroll.observe, onToggle: (): void => {
           this.expandedLiveReasoning = this.expandedLiveReasoning.includes(index) ?
             this.expandedLiveReasoning.filter((value: number): boolean => value !== index) :
             [...this.expandedLiveReasoning, index];
@@ -2578,7 +2604,21 @@ export struct DesktopConversationPane {
         }.key('desktopConversationLiveReasoningBody-' + index).width('100%')
           .padding({ left: this.reasoningIndent(), top: 4, bottom: 4 })
       }
-    }.key('desktopConversationLiveReasoning-' + index).width('100%').alignItems(HorizontalAlign.Start)
+    }.key('desktopConversationLiveReasoning-' + index)
+      .id(this.reasoningStickyScroll.groupId('desktopConversationLiveReasoningToggle-' + index))
+      .width('100%').alignItems(HorizontalAlign.Start)
+      .onSizeChange((): void => this.refreshReasoningGeometry('desktopConversationLiveReasoningToggle-' + index))
+      .onVisibleAreaChange([0], (visible: boolean, ratio: number): void => {
+        this.reasoningGeometryVisible('desktopConversationLiveReasoningToggle-' + index, visible && ratio > 0);
+      })
+  }
+
+  private refreshReasoningGeometry(rowKey: string): void {
+    this.reasoningStickyScroll.refreshGroup(this.getUIContext(), this.reasoningStickyScroll.groupId(rowKey));
+  }
+
+  private reasoningGeometryVisible(rowKey: string, visible: boolean): void {
+    this.reasoningStickyScroll.setVisible(this.getUIContext(), this.reasoningStickyScroll.groupId(rowKey), visible);
   }
 
   @Builder
@@ -2593,7 +2633,8 @@ export struct DesktopConversationPane {
               Row() {
                 if (row.image) {
                   DesktopAttachmentThumbnail({ attachment: row, sessionId: this.sessionId, host: this.host,
-                    maxEdge: 150, nodeKey: 'desktopHistoryImage-' + item.id + '-' + index, onOpen: this.onOpenImage })
+                    maxEdge: 150, nodeKey: 'desktopHistoryImage-' + item.id + '-' + index, onOpen: this.onOpenImage,
+                    retainsDragOwner: (id: string): boolean => this.sessionId === id && this.snapshot?.sessionId === id })
                 } else {
                   DesktopAttachmentFile({ filename: row.name, bytes: row.bytes })
                 }
@@ -2777,7 +2818,13 @@ export struct DesktopConversationPane {
         .key('desktopSlashComposer').enterKeyType(EnterKeyType.Send)
         .width('100%').height(66).borderRadius(16).padding({ left: 12, right: 12, top: 10 })
         .backgroundColor(Color.Transparent)
-        .allowDrop(null)
+        .allowDrop(DESKTOP_ATTACHMENT_DROP_TYPES)
+        .onDragEnter((): void => { this.attachmentOver = this.acceptsAttachments(); })
+        .onDragMove((event: DragEvent): void => {
+          event.setResult(this.acceptsAttachments() ? DragResult.DROP_ENABLED : DragResult.DROP_DISABLED);
+        })
+        .onDragLeave((): void => { this.attachmentOver = false; })
+        .onDrop((event: DragEvent): void => { this.dropAttachments(event); })
         .accessibilityDescription(this.draft.references.map((item: DesktopDraftReference): string => item.label).join('、'))
         .onReady((): void => this.prepareComposer())
         .onAreaChange((_previous: Area, area: Area): void => {
@@ -3074,8 +3121,8 @@ export struct DesktopConversationPane {
           }
           this.SubmissionRows('steering')
         }
-        .height('100%').width('100%').padding({ left: TRANSCRIPT_SIDE_INSET,
-          right: TRANSCRIPT_SIDE_INSET + this.sessionPanelInset(), top: 12, bottom: 12 })
+        .id(this.reasoningStickyScroll.viewportId).height('100%').width('100%').padding({ left: TRANSCRIPT_SIDE_INSET,
+          right: TRANSCRIPT_SIDE_INSET + this.sessionPanelInset(), top: TRANSCRIPT_VERTICAL_INSET, bottom: TRANSCRIPT_VERTICAL_INSET })
         .alignListItem(ListItemAlign.Center)
         .contentEndOffset(this.outlineEndOffset)
         .cachedCount(2)
@@ -3084,7 +3131,13 @@ export struct DesktopConversationPane {
         .onWillScroll((offset: number, _state: ScrollState, source: ScrollSource): void => {
           this.yieldTailToReader(offset, source);
         })
-        .onDidScroll((_offset: number, _state: ScrollState): void => { this.trackChatScroll(); })
+        .onDidScroll((_offset: number, _state: ScrollState): void => {
+          this.reasoningStickyScroll.refresh(this.getUIContext());
+          this.trackChatScroll();
+        })
+        .onAreaChange((_previous: Area, _current: Area): void => {
+          this.reasoningStickyScroll.refresh(this.getUIContext());
+        })
         .onScrollIndex((first: number, last: number): void => {
           if (this.showTrajectory) { return; }
           const offset = this.historyRowOffset();
