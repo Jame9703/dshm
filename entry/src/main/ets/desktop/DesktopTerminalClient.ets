@@ -4,7 +4,7 @@ import { DesktopHostActions, desktopHostItems, desktopHostProblem } from './Desk
 import { desktopTerminalLaunchShell, readDesktopTerminalShells } from './DesktopTerminalShells';
 import type { DesktopShellCatalog, DesktopTerminalShellPreference } from './DesktopTerminalShells';
 import { loadTerminalEmulator } from './terminal/TerminalEmulator';
-import type { TerminalEmulator, TerminalEmulatorFactory, TerminalPaintFrame } from './terminal/TerminalEmulator';
+import type { TerminalEmulator, TerminalEmulatorFactory, TerminalLinkRange, TerminalPaintFrame } from './terminal/TerminalEmulator';
 import type { TerminalMouseInput, TerminalMouseModes } from './terminal/TerminalEmulator';
 import type { DesktopTerminalRosterSink } from './DesktopTerminalRosters';
 
@@ -488,6 +488,10 @@ export class DesktopTerminalClient {
 
   visibleText(): string {
     return this.emulator?.visibleText() ?? '';
+  }
+
+  linkAt(frame: TerminalPaintFrame, row: number, column: number): TerminalLinkRange | undefined {
+    return this.emulator?.linkAt(row, column, frame.selection.viewportTop, frame.linkRevision, frame.selection.epoch);
   }
 
   applicationCursor(): boolean {

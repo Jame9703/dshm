@@ -89,6 +89,8 @@ class TerminalEmulator {
     });
     this.selectionEpoch = ++selectionEpoch;
     this.selectionActive = true;
+    this.linkRevision = 0;
+    this.pendingWrites = 0;
     this.terminal.buffer.onBufferChange(() => {
       this.selectionEpoch = ++selectionEpoch;
     });
@@ -142,7 +144,10 @@ class TerminalEmulator {
   write(data, done, initialReplay = false) {
     // Parse the snapshot into the screen, but do not turn its restored state into PTY input.
     if (initialReplay) this.replaying = true;
+    this.pendingWrites++;
     this.terminal.write(data, () => {
+      this.pendingWrites--;
+      this.linkRevision++;
       if (initialReplay) this.replaying = false;
       // xterm only registers stable markers on its normal buffer.
       if (this.terminal.buffer.active.type === 'alternate') this.selectionEpoch = ++selectionEpoch;
@@ -151,6 +156,7 @@ class TerminalEmulator {
   }
 
   resize(cols, rows) {
+    if (cols !== this.terminal.cols || rows !== this.terminal.rows) this.linkRevision++;
     if (cols !== this.terminal.cols ||
         (rows !== this.terminal.rows && this.terminal.buffer.active.type === 'alternate')) {
       this.selectionEpoch = ++selectionEpoch;
@@ -242,6 +248,43 @@ class TerminalEmulator {
     return lines.join('\n').trimEnd();
   }
 
+  linkAt(screenRow, column, viewportTop, revision, epoch) {
+    const terminal = this.terminal;
+    const buffer = terminal.buffer.active;
+    if (!this.selectionActive || this.pendingWrites || epoch !== this.selectionEpoch ||
+        revision !== this.linkRevision || viewportTop !== buffer.viewportY ||
+        screenRow < 0 || screenRow >= terminal.rows || column < 0 || column >= terminal.cols) return undefined;
+    const row = viewportTop + screenRow;
+    const line = terminal._core.buffer.lines.get(row);
+    if (!line) return undefined;
+    const cell = buffer.getNullCell();
+    let start = -1;
+    let id = 0;
+    const end = line.getTrimmedLength();
+    for (let index = 0; index < end; index++) {
+      if (start < 0 && !line.hasContent(index)) continue;
+      line.loadCell(index, cell);
+      const nextId = cell.hasExtendedAttrs() ? cell.extended.urlId : 0;
+      if (start < 0 && nextId) {
+        start = index;
+        id = nextId;
+        continue;
+      }
+      const changed = start >= 0 && id !== nextId;
+      if (changed || (start >= 0 && index === end - 1)) {
+        // Match the delivered OSC provider's one-physical-row range and trimmed boundary.
+        const stop = changed ? index : index + 1;
+        if (column >= start && column < stop) {
+          const uri = terminal._core._oscLinkService.getLinkData(id)?.uri;
+          return uri ? { uri, row, start, end: stop } : undefined;
+        }
+        start = nextId ? index : -1;
+        id = nextId;
+      }
+    }
+    return undefined;
+  }
+
   frame() {
     const terminal = this.terminal;
     const cursor = terminal._core.coreService;
@@ -277,6 +320,7 @@ class TerminalEmulator {
       foregroundOverride: this.colorOverrides.get(FOREGROUND)?.css ?? '',
       backgroundOverride: this.colorOverrides.get(BACKGROUND)?.css ?? '',
       cursorColor: this.colorOverrides.get(CURSOR)?.css ?? '',
+      linkRevision: this.linkRevision,
       selection: this.selectionBuffer(buffer),
     };
   }

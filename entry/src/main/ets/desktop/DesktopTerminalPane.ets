@@ -1,13 +1,14 @@
 import { pasteboard } from '@kit.BasicServicesKit';
 import { window } from '@kit.ArkUI';
-import { KeyCode } from '@kit.InputKit';
+import { KeyCode, pointer } from '@kit.InputKit';
 import { resourceManager } from '@kit.LocalizationKit';
-import { dialogMaterial } from 'platform';
+import { dialogMaterial, openExternalUrl } from 'platform';
 import { DesktopHostActions } from './DesktopHostActions';
 import { desktopMenuOptions } from './DesktopMenuOptions';
 import { DesktopTerminalCloseConfirmation, DesktopTerminalGuide, DesktopTerminalShellPicker, DesktopTerminalTitle } from './DesktopTerminalChrome';
 import { DesktopTerminalClient } from './DesktopTerminalClient';
 import { desktopTerminalCursorColors } from './DesktopTerminalCursor';
+import { DesktopTerminalLinkTarget, desktopTerminalLinkTarget, sameDesktopTerminalLink } from './DesktopTerminalLink';
 import { desktopTerminalKeySequence, DesktopTerminalKey } from './DesktopTerminalKeys';
 import { DesktopTerminalSelection } from './DesktopTerminalSelection';
 import { DesktopTerminalShellPreference } from './DesktopTerminalShells';
@@ -16,7 +17,7 @@ import type { DesktopTerminalSelectionSpan } from './DesktopTerminalSelection';
 import type { DesktopTerminalReplacement, DesktopTerminalRetentionObserver, DesktopTerminalRosterObserver, DesktopTerminalRow,
   DesktopTerminalState } from './DesktopTerminalClient';
 import type { DesktopTerminalLaunchRequest } from './DesktopTerminalShells';
-import type { TerminalCellPaint, TerminalCursorStyle, TerminalMouseInput, TerminalMouseTracking,
+import type { TerminalCellPaint, TerminalCursorStyle, TerminalLinkRange, TerminalMouseInput, TerminalMouseTracking,
   TerminalPaintFrame } from './terminal/TerminalEmulator';
 
 const INSET: number = 10;
@@ -48,6 +49,15 @@ interface TerminalPointer {
   ctrl: boolean;
   alt: boolean;
   shift: boolean;
+}
+
+interface TerminalLinkPress {
+  client: DesktopTerminalClient;
+  terminalId: string;
+  epoch: number;
+  point: TerminalPointer;
+  range: TerminalLinkRange;
+  target: DesktopTerminalLinkTarget;
 }
 
 interface TerminalCursorPaint {
@@ -149,6 +159,12 @@ export struct DesktopTerminalPane {
   private closeDialogId: number = -1;
   private closeDialogOpening: boolean = false;
   private closeDialogVersion: number = 0;
+  private linkPointer?: TerminalPointer;
+  private hoveredLink?: TerminalLinkRange;
+  private linkCursor: boolean = false;
+  private linkPress?: TerminalLinkPress;
+  private linkDialog?: TerminalLinkPress;
+  private linkDialogId: number = -1;
 
   aboutToAppear(): void {
     this.active = true;
@@ -158,6 +174,7 @@ export struct DesktopTerminalPane {
 
   aboutToDisappear(): void {
     this.resetMouse(true);
+    this.resetTerminalLinks();
     this.inputFocusChanged(false);
     clearTimeout(this.focusTimer);
     this.active = false;
@@ -171,6 +188,7 @@ export struct DesktopTerminalPane {
   private reloadSession(): void {
     clearTimeout(this.focusTimer);
     this.resetMouse(true);
+    this.resetTerminalLinks();
     this.clearSelection();
     this.dismissCloseDialog();
     this.client?.dispose();
@@ -191,7 +209,12 @@ export struct DesktopTerminalPane {
       const wasWritable = this.state?.writable === true;
       const previousTitle = this.selected()?.title ?? '';
       this.state = state;
-      if (state.selected !== previous) { this.resetMouse(false); this.clearSelection(); this.resetInputKeys(); }
+      if (state.selected !== previous) {
+        this.resetMouse(false);
+        this.resetTerminalLinks();
+        this.clearSelection();
+        this.resetInputKeys();
+      }
       else if (!state.writable && this.reportedButton !== NO_BUTTON) { this.resetMouse(false); }
       const title = this.selected()?.title ?? '';
       if (state.selected !== previous || title !== previousTitle) {
@@ -206,6 +229,7 @@ export struct DesktopTerminalPane {
       this.frame = frame;
       this.selectionActive = frame !== undefined && this.selection.hasSelection(frame);
       this.visibleScreen = this.client?.visibleText() ?? '';
+      this.refreshTerminalLinkHover(false);
       this.draw();
     }, this.observeRetention, this.openInNewTab, this.observeRoster, this.replaceInPlace,
     new DesktopTerminalShellPreference(this.getUIContext().getHostContext(), this.origin));
@@ -219,6 +243,7 @@ export struct DesktopTerminalPane {
     if (!this.active) { return; }
     if (!this.shown) {
       this.resetMouse(true);
+      this.resetTerminalLinks();
       this.clearSelection();
       this.inputFocusChanged(false);
       clearTimeout(this.focusTimer);
@@ -579,14 +604,175 @@ export struct DesktopTerminalPane {
       this.lastPointer = undefined;
     }
     this.localButton = NO_BUTTON;
+    this.linkPress = undefined;
     this.endSelectionDrag();
+  }
+
+  private terminalLinkAt(point: TerminalPointer): TerminalLinkRange | undefined {
+    const frame = this.frame;
+    if (frame === undefined || point.x < INSET || point.y < INSET ||
+      point.x >= INSET + frame.selection.columns * this.charWidth ||
+      point.y >= INSET + frame.rows.length * this.lineHeight()) { return undefined; }
+    const hit = this.hit(point.x, point.y);
+    return this.client?.linkAt(frame, hit.row, hit.column);
+  }
+
+  private terminalLinkLocal(point: TerminalPointer): boolean {
+    return this.active && this.shown && !point.ctrl && !point.alt && !point.shift && this.mouseTracking() === 'none';
+  }
+
+  private setTerminalLinkHover(next: TerminalLinkRange | undefined, redraw: boolean): void {
+    if (sameDesktopTerminalLink(this.hoveredLink, next)) { return; }
+    this.hoveredLink = next;
+    const show = next !== undefined;
+    if (show !== this.linkCursor) {
+      try {
+        const cursor = this.getUIContext().getCursorController();
+        if (show) { cursor.setCursor(pointer.PointerStyle.HAND_POINTING); }
+        else { cursor.restoreDefault(); }
+        this.linkCursor = show;
+      } catch (_) {}
+    }
+    if (redraw) { this.draw(); }
+  }
+
+  private refreshTerminalLinkHover(redraw: boolean): void {
+    const point = this.linkPointer;
+    const range = point !== undefined && this.terminalLinkLocal(point) && this.reportedButton === NO_BUTTON &&
+      this.localButton === NO_BUTTON && this.linkDialog === undefined ? this.terminalLinkAt(point) : undefined;
+    if (sameDesktopTerminalLink(this.hoveredLink, range)) { return; }
+    this.setTerminalLinkHover(range !== undefined && desktopTerminalLinkTarget(range.uri) !== undefined ?
+      range : undefined, redraw);
+  }
+
+  private terminalLinkMouseLeave(): void {
+    this.linkPointer = undefined;
+    this.linkPress = undefined;
+    this.setTerminalLinkHover(undefined, true);
+  }
+
+  private resetTerminalLinks(): void {
+    this.linkPointer = undefined;
+    this.linkPress = undefined;
+    this.setTerminalLinkHover(undefined, false);
+    this.dismissTerminalLink();
+  }
+
+  private armTerminalLink(point: TerminalPointer): void {
+    this.linkPress = undefined;
+    const client = this.client;
+    const frame = this.frame;
+    const terminalId = this.state?.selected;
+    if (client === undefined || frame === undefined || !terminalId || this.linkDialog !== undefined ||
+      this.clickCount !== 1 || !this.terminalLinkLocal(point)) { return; }
+    const range = this.terminalLinkAt(point);
+    if (range === undefined) { return; }
+    const target = desktopTerminalLinkTarget(range.uri);
+    if (target !== undefined) {
+      this.linkPress = { client: client, terminalId: terminalId, epoch: frame.selection.epoch,
+        point: point, range: range, target: target };
+    }
+  }
+
+  private linkOwnerCurrent(request: TerminalLinkPress): boolean {
+    return this.active && this.shown && this.client === request.client && this.state?.selected === request.terminalId &&
+      this.frame?.selection.epoch === request.epoch;
+  }
+
+  private terminalLinkDragged(request: TerminalLinkPress, point: TerminalPointer): boolean {
+    const x = point.x - request.point.x;
+    const y = point.y - request.point.y;
+    return x * x + y * y >= 9;
+  }
+
+  private releaseTerminalLink(point: TerminalPointer): void {
+    const request = this.linkPress;
+    this.linkPress = undefined;
+    if (request === undefined || this.selectionActive || !this.terminalLinkLocal(point) ||
+      !this.linkOwnerCurrent(request) || this.terminalLinkDragged(request, point) ||
+      !sameDesktopTerminalLink(request.range, this.terminalLinkAt(point))) { return; }
+    this.requestTerminalLink(request);
+  }
+
+  @Builder
+  private TerminalLinkDialog(request: TerminalLinkPress) {
+    Column({ space: 12 }) {
+      Text($r('app.string.desktop_terminal_link_title')).fontSize(17).fontWeight(FontWeight.Medium)
+        .fontColor($r('sys.color.font_primary')).width('100%')
+      Text($r('app.string.desktop_terminal_link_warning')).fontSize(14).lineHeight(22)
+        .fontColor($r('sys.color.font_secondary')).width('100%')
+      Text(request.target.host).key('desktopTerminalLinkHost').fontWeight(FontWeight.Medium)
+        .fontSize(14).wordBreak(WordBreak.BREAK_ALL).width('100%')
+      Scroll() {
+        Text(request.target.href).key('desktopTerminalLinkTarget').fontSize(13).lineHeight(20)
+          .fontColor($r('sys.color.font_secondary')).wordBreak(WordBreak.BREAK_ALL).width('100%')
+      }.width('100%').constraintSize({ maxHeight: 160 }).scrollBar(BarState.Auto)
+      Row({ space: 8 }) {
+        Button($r('app.string.desktop_terminal_link_cancel'), { buttonStyle: ButtonStyleMode.NORMAL })
+          .key('desktopTerminalLinkCancel').height(36).borderRadius(8).defaultFocus(true)
+          .onClick((): void => { this.dismissTerminalLink(); })
+        Button($r('app.string.desktop_terminal_link_open'), { buttonStyle: ButtonStyleMode.EMPHASIZED })
+          .key('desktopTerminalLinkOpen').height(36).borderRadius(8)
+          .onClick((): void => { this.confirmTerminalLink(request); })
+      }.width('100%').justifyContent(FlexAlign.End)
+    }.key('desktopTerminalLinkConfirmDialog').width('100%').padding(24).alignItems(HorizontalAlign.Start)
+  }
+
+  private async requestTerminalLink(request: TerminalLinkPress): Promise<void> {
+    if (this.linkDialog !== undefined || !this.linkOwnerCurrent(request) ||
+      this.closeDialogOpening || this.closeDialogId >= 0) { return; }
+    this.linkDialog = request;
+    this.setTerminalLinkHover(undefined, true);
+    const prompt = this.getUIContext().getPromptAction();
+    try {
+      const material = dialogMaterial();
+      const id = await prompt.openCustomDialog({ builder: (): void => { this.TerminalLinkDialog(request); },
+        width: 440, alignment: DialogAlignment.Center, cornerRadius: 16, isModal: true, autoCancel: true,
+        systemMaterial: material, backgroundColor: material === undefined ? $r('app.color.workspace_panel') : undefined,
+        onDidDisappear: (): void => {
+          if (this.linkDialog === request) { this.linkDialog = undefined; this.linkDialogId = -1; }
+        }
+      });
+      if (this.linkDialog === request && this.linkOwnerCurrent(request)) { this.linkDialogId = id; }
+      else {
+        if (this.linkDialog === request) { this.linkDialog = undefined; }
+        prompt.closeCustomDialog(id);
+      }
+    } catch (_) {
+      if (this.linkDialog === request) {
+        this.linkDialog = undefined;
+        prompt.showToast({ message: $r('app.string.desktop_terminal_dialog_unavailable') });
+      }
+    }
+  }
+
+  private dismissTerminalLink(): void {
+    const id = this.linkDialogId;
+    this.linkDialog = undefined;
+    this.linkDialogId = -1;
+    if (id >= 0) { this.getUIContext().getPromptAction().closeCustomDialog(id); }
+  }
+
+  private async confirmTerminalLink(request: TerminalLinkPress): Promise<void> {
+    if (this.linkDialog !== request) { return; }
+    const current = this.linkOwnerCurrent(request) &&
+      sameDesktopTerminalLink(request.range, this.terminalLinkAt(request.point));
+    this.dismissTerminalLink();
+    if (!current) { return; }
+    const href = request.target.href;
+    const opened = await openExternalUrl(href);
+    if (!opened && this.linkOwnerCurrent(request)) {
+      this.getUIContext().getPromptAction().showToast({ message: $r('app.string.desktop_terminal_link_failed') });
+    }
   }
 
   private terminalMouse(event: MouseEvent): void {
     if (!this.active || !this.shown) { return; }
     const button = this.terminalMouseButton(event.button);
+    const point = this.pointer(event.x, event.y, event);
+    this.linkPointer = point;
     if (event.action === MouseAction.Press && button !== NO_BUTTON) {
-      const point = this.pointer(event.x, event.y, event);
+      this.linkPress = undefined;
       if (!point.shift && this.mouseTracking() !== 'none') {
         this.clearSelection();
         this.localButton = NO_BUTTON;
@@ -596,36 +782,43 @@ export struct DesktopTerminalPane {
         this.sendPointer(point, button, MOUSE_PRESS);
       } else {
         this.localButton = button;
-        if (button === MOUSE_LEFT) { this.startMouseSelection(event, point.shift); }
+        if (button === MOUSE_LEFT) {
+          this.startMouseSelection(event, point.shift);
+          this.armTerminalLink(point);
+        }
       }
     } else if (event.action === MouseAction.Move) {
+      const request = this.linkPress;
+      if (request !== undefined && this.terminalLinkDragged(request, point)) { this.linkPress = undefined; }
       if (this.reportedButton !== NO_BUTTON) {
-        const point = this.pointer(event.x, event.y, event);
         this.lastPointer = point;
         this.sendPointer(point, this.reportedButton, MOUSE_MOVE);
       } else if (this.localButton === MOUSE_LEFT) {
         this.moveMouseSelection(event.x, event.y);
       } else if (this.localButton === NO_BUTTON && this.mouseTracking() === 'any') {
-        this.sendPointer(this.pointer(event.x, event.y, event), MOUSE_HOVER, MOUSE_MOVE);
+        this.sendPointer(point, MOUSE_HOVER, MOUSE_MOVE);
       }
     } else if (event.action === MouseAction.Release) {
       if (this.reportedButton !== NO_BUTTON && (button === this.reportedButton || button === NO_BUTTON)) {
-        this.finishReportedMouse(this.pointer(event.x, event.y, event));
+        this.finishReportedMouse(point);
       } else if (button === this.localButton) {
         this.localButton = NO_BUTTON;
         if (button === MOUSE_LEFT) {
           this.moveMouseSelection(event.x, event.y);
           this.endSelectionDrag();
+          this.releaseTerminalLink(point);
         } else if (button === MOUSE_RIGHT) {
           this.openSelectionMenu(event.x, event.y);
         }
       }
     }
+    this.refreshTerminalLinkHover(true);
   }
 
   private terminalMousePan(event: GestureEvent): void {
     const point = event.fingerList[0];
     if (point === undefined) { return; }
+    this.linkPress = undefined;
     if (this.reportedButton === NO_BUTTON) {
       this.moveMouseSelection(point.localX, point.localY);
       return;
@@ -829,6 +1022,7 @@ export struct DesktopTerminalPane {
     const lineHeight = this.lineHeight();
     const baseFont = this.fontSpec();
     const ranges: DesktopTerminalSelectionSpan[] = this.selectionActive ? this.selection.spans(frame) : [];
+    const hoveredLink = this.hoveredLink;
     let rangeIndex = 0;
     let font = '';
     let foreground = '';
@@ -838,6 +1032,7 @@ export struct DesktopTerminalPane {
         break;
       }
       const range = ranges[rangeIndex]?.row === row ? ranges[rangeIndex++] : undefined;
+      const rowLink = hoveredLink?.row === row + frame.selection.viewportTop ? hoveredLink : undefined;
       if (range !== undefined) {
         canvas.fillStyle = highlight;
         canvas.fillRect(INSET + range.start * this.charWidth, y, (range.end - range.start) * this.charWidth, lineHeight);
@@ -859,7 +1054,8 @@ export struct DesktopTerminalPane {
           }
           foreground = '';
         }
-        const decorated = cell.underline || cell.strike;
+        const hovered = rowLink !== undefined && cell.column < rowLink.end && cell.column + cell.cells > rowLink.start;
+        const decorated = cell.underline || cell.strike || hovered;
         if (!cell.text && !decorated) { continue; }
         const selected = range !== undefined && cell.column >= range.start && cell.column < range.end;
         const backgroundRgb = selected ? highlightRgb : cell.backgroundRgb >= 0 ? cell.backgroundRgb :
@@ -883,9 +1079,10 @@ export struct DesktopTerminalPane {
           }
           canvas.fillText(cell.text, x, y + 2);
         }
-        if (decorated) {
+        if (cell.underline || cell.strike) {
           canvas.fillRect(x, y + (cell.underline ? lineHeight - 3 : lineHeight / 2), width, 1);
         }
+        if (hovered && !cell.underline) { canvas.fillRect(x, y + lineHeight - 3, width, 1); }
         if (dimmed) { canvas.globalAlpha = 1.0; }
       }
     }
@@ -998,11 +1195,12 @@ export struct DesktopTerminalPane {
           this.fit();
           this.draw();
         })
-        .accessibilityText('终端屏幕')
+        .key('desktopTerminalScreen').accessibilityText('终端屏幕')
         .accessibilityDescription(this.visibleScreen)
         .accessibilitySelected(this.selectionActive)
         .onClick((): void => { this.focusInput(); })
         .onMouse((event: MouseEvent): void => { this.terminalMouse(event); })
+        .onHover((entered: boolean): void => { if (!entered) { this.terminalLinkMouseLeave(); } })
         .onAxisEvent((event: AxisEvent): void => { this.terminalWheel(event); })
         .gesture(PanGesture({ direction: PanDirection.Vertical }).allowedTypes([SourceTool.Finger, SourceTool.Pen])
           .onActionStart((): void => { this.scrollY = 0; })

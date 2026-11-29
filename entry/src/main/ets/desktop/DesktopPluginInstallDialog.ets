@@ -10,6 +10,7 @@ export struct DesktopPluginInstallDialog {
   @State private detailsOpen: boolean = false;
 
   private phaseTitle(): Resource {
+    if (this.installer.bundled) { return $r('app.string.desktop_plugin_install_bundled_title'); }
     switch (this.installer.phase) {
       case 'starting': return $r('app.string.desktop_plugin_install_starting');
       case 'running': return $r('app.string.desktop_plugin_install_running');
@@ -20,6 +21,15 @@ export struct DesktopPluginInstallDialog {
       case 'failed': return $r('app.string.desktop_plugin_install_failed');
       case 'cancelled': return $r('app.string.desktop_plugin_install_cancelled');
       default: return $r('app.string.desktop_plugin_install_done');
+    }
+  }
+
+  private bundleMessage(): Resource {
+    switch (this.installer.bundleNotice) {
+      case 'shipped': return $r('app.string.desktop_plugin_install_bundled_locked');
+      case 'installed': return $r('app.string.desktop_plugin_install_installed_locked');
+      case 'refresh-failed': return $r('app.string.desktop_plugin_install_bundled_refresh_failed');
+      default: return $r('app.string.desktop_plugin_install_bundled_changed');
     }
   }
 
@@ -77,6 +87,10 @@ export struct DesktopPluginInstallDialog {
     Row({ space: 8 }) {
       if (this.installer.busy() && this.installer.phase !== 'unconfirmed') { LoadingProgress().width(16).height(16) }
       Text(this.phaseTitle()).key('desktopPluginInstallPhase').fontSize(15).fontWeight(FontWeight.Medium)
+    }
+    if (this.installer.bundled) {
+      Text($r('app.string.desktop_plugin_install_bundled_description')).key('desktopPluginInstallBundled')
+        .fontSize(13).fontColor($r('sys.color.font_secondary')).width('100%')
     }
     if (this.installer.tried) {
       Text(this.installer.tried).fontSize(13).fontColor($r('sys.color.font_secondary'))
@@ -176,8 +190,9 @@ export struct DesktopPluginInstallDialog {
           Button($r('app.string.desktop_plugin_install_retry'), { buttonStyle: ButtonStyleMode.TEXTUAL })
             .key('desktopPluginInstallRetry').onClick((): void => { this.detailsOpen = false; this.installer.retry(); })
         }
-        if (this.installer.phase === 'done' && this.installer.installedName && !this.installer.enabled) {
-          Button($r('app.string.desktop_plugin_install_enable')).key('desktopPluginInstallEnable')
+        if (this.installer.offersEnable()) {
+          Button(this.installer.bundled ? $r('app.string.desktop_plugin_install_bundled_enable') :
+            $r('app.string.desktop_plugin_install_enable')).key('desktopPluginInstallEnable')
             .enabled(!this.installer.enabling).onClick(this.onEnable)
         } else {
           Button($r('app.string.desktop_plugin_install_close')).onClick(this.onClose)
@@ -210,7 +225,10 @@ export struct DesktopPluginInstallDialog {
         }
         this.Output()
       }
-      if (this.installer.problem) {
+      if (this.installer.bundleNotice) {
+        Text(this.bundleMessage()).key('desktopPluginInstallProblem').fontSize(13)
+          .fontColor($r('app.color.workspace_status_error')).width('100%')
+      } else if (this.installer.problem) {
         Text(this.installer.problem === 'stale-approval' ?
           $r('app.string.desktop_plugin_install_build_approval_stale') : this.installer.problem)
           .key('desktopPluginInstallProblem').fontSize(13)

@@ -26,7 +26,16 @@ export interface TerminalPaintFrame {
   foregroundOverride: string;
   backgroundOverride: string;
   cursorColor: string;
+  linkRevision: number;
   selection: TerminalSelectionBuffer;
+}
+
+/** Absolute buffer row and zero-based, half-open columns. */
+export interface TerminalLinkRange {
+  uri: string;
+  row: number;
+  start: number;
+  end: number;
 }
 
 export type TerminalCursorStyle = 'block' | 'underline' | 'bar';
@@ -98,6 +107,8 @@ export interface TerminalEmulator {
   wheelSteps(deltaY: number, deltaMode: number, lineHeight: number, ctrl: boolean, alt: boolean, shift: boolean): number;
   paste(text: string): string;
   visibleText(): string;
+  linkAt(screenRow: number, column: number, viewportTop: number, revision: number,
+    epoch: number): TerminalLinkRange | undefined;
   frame(): TerminalPaintFrame;
   dispose(): void;
 }

@@ -1,5 +1,5 @@
 import { util } from '@kit.ArkTS';
-import { getArray, getNumber, getRecord, getString, isStringArray, toStringArray } from 'connection';
+import { getArray, getBoolean, getField, getNumber, getRecord, getString, isStringArray, toStringArray } from 'connection';
 import type { RpcResult } from 'connection';
 import { EVENT_PLUGIN_INSTALL_LOG, EVENT_PLUGIN_INSTALL_STATE, EVENT_PLUGIN_MANAGER_CHANGED } from 'dshcompat';
 import { DesktopHostActions, desktopHostProblem } from './DesktopHostActions';
@@ -12,6 +12,18 @@ export interface DesktopPluginCatalogTarget {
   version: string;
   spec: string;
   description: string;
+}
+
+interface DesktopBundledPluginOffer {
+  readonly name: string;
+  readonly version: string;
+  readonly source: string;
+}
+
+function eligibleShippedBundle(row?: Object): boolean {
+  return getString(row, 'availability') === 'installation' && getBoolean(row, 'optional') === true &&
+    getBoolean(row, 'listedByDefault') === false && getBoolean(row, 'enabled') === false &&
+    getField(row, 'error') === undefined && getField(row, 'readOnlyReason') === undefined;
 }
 
 interface DesktopPluginInstallSubject {
@@ -50,6 +62,8 @@ export class DesktopPluginInstall {
   enabling: boolean = false;
   pendingBuilds: string[] = [];
   approvedBuilds: string[] = [];
+  bundled: boolean = false;
+  bundleNotice: string = '';
 
   private readonly host: DesktopHostActions;
   private readonly listeners: Set<() => void> = new Set();
@@ -64,12 +78,14 @@ export class DesktopPluginInstall {
   private catalogSelection: boolean = false;
   private catalogActivation: string = '';
   private requestSubject?: DesktopPluginInstallSubject;
+  private bundledOffer?: DesktopBundledPluginOffer;
 
   constructor(host: DesktopHostActions) { this.host = host; }
 
   dispose(): void {
     this.active = false;
     this.clearBuildApproval();
+    this.clearBundledOffer();
     this.listeners.clear();
   }
 
@@ -134,11 +150,13 @@ export class DesktopPluginInstall {
       this.phase = 'idle';
     }
     if (this.phase === 'failed') { this.clearBuildApproval(); }
+    if (this.bundledOffer !== undefined) { this.revokeBundledOffer(); }
   }
 
   edit(): void {
     if (!this.busy() && !this.enabling) {
       this.clearBuildApproval();
+      this.clearBundledOffer();
       this.catalogSelection = false;
       this.phase = 'idle';
       this.problem = '';
@@ -156,6 +174,7 @@ export class DesktopPluginInstall {
     if (this.busy() || this.enabling) { return; }
     this.inspection++;
     this.clearBuildApproval();
+    this.clearBundledOffer();
     this.phase = 'idle';
     this.spec = '';
     this.registry = '';
@@ -171,21 +190,78 @@ export class DesktopPluginInstall {
     this.enabled = false;
   }
 
+  private clearBundledOffer(): void {
+    this.bundledOffer = undefined;
+    this.bundled = false;
+    this.bundleNotice = '';
+  }
+
+  private revokeBundledOffer(): void {
+    this.inspection++;
+    this.clearBundledOffer();
+    this.installedName = '';
+    this.enabling = false;
+    this.phase = 'idle';
+  }
+
+  private async readBundleRows(): Promise<Object[] | undefined> {
+    const result = await this.host.call('pluginManager/listBundles').catch((): undefined => undefined);
+    if (result?.ok !== true || result.value === undefined) { return undefined; }
+    const response: Record<string, Object> = { 'items': result.value };
+    return getArray(response, 'items');
+  }
+
+  private applyListedBundle(spec: string, row?: Object): boolean {
+    if (eligibleShippedBundle(row)) {
+      this.name = spec;
+      this.version = getString(row, 'version') ?? '';
+      this.description = getString(row, 'description') ?? '';
+      this.source = getString(row, 'source') ?? '';
+      this.installedName = spec;
+      this.catalogSelection = false;
+      this.restartRequired = false;
+      this.enabled = false;
+      this.output = '';
+      this.logPath = '';
+      this.tried = '';
+      this.bundledOffer = { name: spec, version: this.version, source: this.source };
+      this.bundled = true;
+      this.phase = 'done';
+      return true;
+    }
+    const availability = getString(row, 'availability');
+    if (availability === 'installation' || availability === 'profile') {
+      this.bundleNotice = availability === 'installation' ? 'shipped' : 'installed';
+      this.phase = 'idle';
+      return true;
+    }
+    return false;
+  }
+
   async inspect(): Promise<void> {
-    if (this.phase !== 'idle' || !this.spec.trim()) { return; }
+    if (!this.active || this.phase !== 'idle' || !this.spec.trim()) { return; }
     const version = ++this.inspection;
     this.clearBuildApproval();
-    this.spec = this.spec.trim();
-    this.registry = this.registry.trim();
-    if (this.registry && !new RegExp('^https?://[^\\s/]+', 'i').test(this.registry)) {
+    this.clearBundledOffer();
+    const spec = this.spec.trim();
+    const registry = this.registry.trim();
+    this.spec = spec;
+    this.registry = registry;
+    this.problem = '';
+    this.phase = 'checking';
+    const rows = await this.readBundleRows();
+    if (!this.active || this.inspection !== version) { return; }
+    if (this.spec !== spec || this.registry !== registry) { this.phase = 'idle'; return; }
+    const listed = rows?.find((row: Object): boolean => getString(row, 'name') === spec);
+    if (this.applyListedBundle(spec, listed)) { return; }
+    if (registry && !new RegExp('^https?://[^\\s/]+', 'i').test(registry)) {
       this.problem = '请输入 HTTP 或 HTTPS 仓库地址';
+      this.phase = 'idle';
       return;
     }
     const opts: Record<string, Object> = {};
-    if (this.registry) { opts['registry'] = this.registry; }
-    this.problem = '';
-    this.phase = 'checking';
-    const result = await this.host.call('pluginManager/inspect', { 'spec': this.spec, 'options': opts });
+    if (registry) { opts['registry'] = registry; }
+    const result = await this.host.call('pluginManager/inspect', { 'spec': spec, 'options': opts });
     if (!this.active || this.inspection !== version) { return; }
     if (!result.ok || getString(result.value, 'status') !== 'accepted') {
       this.problem = desktopHostProblem(result) || getString(result.value, 'reason') || '宿主无法识别插件';
@@ -380,10 +456,43 @@ export class DesktopPluginInstall {
     this.catalogChanged();
   }
 
+  offersEnable(): boolean {
+    return this.phase === 'done' && this.installedName.length > 0 && !this.enabled &&
+      (!this.bundled || this.bundledOffer !== undefined || this.enabling);
+  }
+
+  private async confirmBundledOffer(offer: DesktopBundledPluginOffer, inspection: number): Promise<boolean> {
+    const rows = await this.readBundleRows();
+    if (!this.active || this.inspection !== inspection) { return false; }
+    if (rows === undefined) {
+      this.bundleNotice = 'refresh-failed';
+      return false;
+    }
+    const current = rows.find((row: Object): boolean => getString(row, 'name') === offer.name);
+    if (!eligibleShippedBundle(current) || (getString(current, 'version') ?? '') !== offer.version ||
+      (getString(current, 'source') ?? '') !== offer.source || this.spec !== offer.name || this.installedName !== offer.name) {
+      this.revokeBundledOffer();
+      this.bundleNotice = 'changed';
+      return false;
+    }
+    return true;
+  }
+
   async enable(): Promise<string> {
-    if (this.phase !== 'done' || !this.installedName || this.enabling || this.enabled) { return ''; }
+    if (!this.active || this.enabling || !this.offersEnable()) { return ''; }
     const name = this.installedName;
     this.enabling = true;
+    if (this.bundled) {
+      const offer = this.bundledOffer;
+      const inspection = this.inspection;
+      this.bundleNotice = '';
+      if (offer === undefined || !(await this.confirmBundledOffer(offer, inspection)) ||
+        !this.active || this.inspection !== inspection) {
+        if (this.active && this.inspection === inspection) { this.enabling = false; }
+        return '';
+      }
+      this.bundledOffer = undefined;
+    }
     const result = await this.host.call('pluginManager/setBundleEnabled', { 'name': name, 'enabled': true });
     if (!this.active) { return ''; }
     this.enabling = false;
