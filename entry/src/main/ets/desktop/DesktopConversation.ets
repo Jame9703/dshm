@@ -247,6 +247,7 @@ export interface DesktopConversationSnapshot {
   transcriptPolicy: DesktopTranscriptPolicy;
   transcriptTurns: DesktopTranscriptTurn[];
   submissionEchoes: DesktopSubmissionEcho[];
+  promptSending?: boolean;
   loadTurnHistory: (sequence: number, requested: () => boolean) => Promise<boolean>;
   readTrajectory: () => DesktopTraceRow[];
   readApprovalCommand?: (callId: string) => string | undefined;
@@ -392,6 +393,7 @@ export class DesktopConversation {
   private readonly goals: DesktopGoalState = new DesktopGoalState();
   private readonly queue: DesktopPromptQueue = new DesktopPromptQueue();
   private readonly sending: Map<string, DesktopQueuedPrompt> = new Map<string, DesktopQueuedPrompt>();
+  private readonly pendingPromptSubmissions: Map<string, string> = new Map<string, string>();
   private readonly echoes = new DesktopSubmissionEchoes();
   private busyEnterSteers: boolean = false;
   private imageBytesLimit?: number;
@@ -671,6 +673,7 @@ export class DesktopConversation {
     this.composerProjection.clear();
     this.pendingRequests.clear();
     this.echoes.clear();
+    this.pendingPromptSubmissions.clear();
   }
 
   loadEarlier(): void {
@@ -793,10 +796,12 @@ export class DesktopConversation {
       this.pendingRequests.set(sessionId, request);
     }
     const args = promptPayload(request.id, sessionId, mode, parts, '');
+    if (args === undefined && child === undefined) { return this.failure(undefined, '宿主未确认发送'); }
     const requestId = request.id;
+    this.pendingPromptSubmissions.set(sessionId, requestId);
     const files = attachments.map((attachment: DesktopDraftAttachment): DesktopMediaAttachment =>
       attachment.picture ?? { id: attachment.receiptId, name: attachment.name, bytes: attachment.bytes, image: false });
-    if ((args !== undefined || child !== undefined) && (!busy || mode === PromptMode.STEER)) {
+    if (!busy || mode === PromptMode.STEER) {
       const message = makeItem('submit-' + requestId, TrajectoryKind.MESSAGE, Date.now());
       message.speaker = Speaker.USER;
       message.body = text;
@@ -804,11 +809,11 @@ export class DesktopConversation {
         placement: busy ? 'steering' : 'transcript', message: message, attachments: files });
     }
     const generation = this.generation;
-    if ((args !== undefined || child !== undefined) && busy && mode === PromptMode.QUEUE) {
+    if (busy && mode === PromptMode.QUEUE) {
       this.sending.set(sessionId, { id: requestId, requestId: requestId, text: text, preview: desktopQueuedPromptPreview(text),
         editable: false, attachments: files, sending: true });
-      this.publish();
     }
+    this.publish();
     if (child !== undefined) {
       let accepted = false;
       try {
@@ -858,8 +863,10 @@ export class DesktopConversation {
   }
 
   private settleSubmission(sessionId: string, requestId: string, accepted: boolean): void {
+    const sending = this.pendingPromptSubmissions.get(sessionId) === requestId;
+    if (sending) { this.pendingPromptSubmissions.delete(sessionId); }
     const changed = accepted ? this.echoes.accept(requestId) : this.echoes.retire(requestId);
-    if (changed && sessionId === this.sessionId && !this.closed) { this.publish(); }
+    if ((sending || changed) && sessionId === this.sessionId && !this.closed) { this.publish(); }
   }
 
   async updateQueue(sessionId: string, itemId: string, action: QueueActionBody): Promise<string> {
@@ -2301,7 +2308,7 @@ export class DesktopConversation {
       turnOutline: this.turnOutline, loadTurnHistory: this.loadTurnHistory,
       chatUsage: this.chatUsage.stats(), compactUsage: this.compactUsage, stopSequenceMs: this.stopSequenceMs,
       transcriptPolicy: this.transcriptPolicy, transcriptTurns: transcriptTurns,
-      submissionEchoes: submissionEchoes,
+      submissionEchoes: submissionEchoes, promptSending: this.pendingPromptSubmissions.has(this.sessionId),
       readTrajectory: this.readTrajectory, trajectoryRevision: this.trajectory.version(),
       readApprovalCommand: this.readApprovalCommand,
       readQuestionHistory: this.readQuestionHistory,

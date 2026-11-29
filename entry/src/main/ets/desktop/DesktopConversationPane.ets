@@ -1896,8 +1896,12 @@ export struct DesktopConversationPane {
     return this.draft.text.trim().length > 0 || this.attachments.length > 0;
   }
 
+  private promptSending(): boolean {
+    return this.snapshot?.sessionId === this.sessionId && this.snapshot?.promptSending === true;
+  }
+
   private primaryStops(): boolean {
-    return this.snapshot?.running === true && this.snapshot.subagent === undefined && !this.busy &&
+    return this.snapshot?.running === true && this.snapshot.subagent === undefined && !this.promptSending() &&
       (!this.hasDraft() || this.visibleInteraction().length > 0);
   }
 
@@ -1909,7 +1913,7 @@ export struct DesktopConversationPane {
   private stopAlongsideSend(): boolean {
     const snapshot = this.snapshot;
     return snapshot?.running === true && (snapshot.subagent?.mode === 'continuable' ||
-      (snapshot.subagent === undefined && this.busy));
+      (snapshot.subagent === undefined && this.promptSending()));
   }
 
   private stopShortcutTurn(): number {
@@ -2036,7 +2040,7 @@ export struct DesktopConversationPane {
   }
 
   private handleSend(alternateDelivery: boolean = false): void {
-    if (this.busy || this.stopping || this.snapshot?.loading !== false) { return; }
+    if (this.busy || this.promptSending() || this.stopping || this.snapshot?.loading !== false) { return; }
     const command = commandInvocation(this.draft.text);
     if (command !== undefined && !command.suffix) {
       const choices = commandCandidates(this.snapshot.commands ?? [], '', true);
@@ -3184,7 +3188,9 @@ export struct DesktopConversationPane {
             .enabled(!this.stopping).accessibilityText($r('app.string.desktop_chat_stop')).onClick(this.onStop)
         }
         Button({ type: ButtonType.Circle }) {
-          if (this.canContinue()) {
+          if (this.promptSending()) {
+            LoadingProgress().width(16).height(16).color(Color.White).accessibilityLevel('no')
+          } else if (this.canContinue()) {
             Image($r('app.media.dsh_composer_continue')).width(24).height(24).draggable(false).accessibilityLevel('no')
           } else {
             Image(this.primaryStops() ? $r('app.media.dsh_composer_stop') : $r('app.media.dsh_composer_send'))
@@ -3194,12 +3200,13 @@ export struct DesktopConversationPane {
         .key('desktopComposerSubmit').width(32).height(32)
         .backgroundColor($r('sys.color.brand')).focusOnTouch(false)
         .accessibilityText(this.primaryStops() ? $r('app.string.desktop_chat_stop') :
-          this.canContinue() ? $r('app.string.desktop_chat_continue') :
+          this.promptSending() ? $r('app.string.desktop_composer_sending') :
+            this.canContinue() ? $r('app.string.desktop_chat_continue') :
           (this.snapshot?.running && this.hasDraft() ? (this.snapshot.busyEnterSteers ? $r('app.string.desktop_chat_steer') :
             $r('app.string.desktop_chat_queue')) :
             $r('app.string.desktop_chat_send')))
-        .enabled(!this.stopping && !this.busy && (this.primaryStops() || this.canContinue() ||
-          (this.hasDraft() && this.snapshot?.loading === false)))
+        .enabled(!this.stopping && (this.primaryStops() || (!this.busy && !this.promptSending() &&
+          (this.canContinue() || (this.hasDraft() && this.snapshot?.loading === false)))))
         .onClick((): void => {
           if (this.primaryStops()) {
             this.onStop();

@@ -15,6 +15,10 @@
     {
       "name": "desktop_composer_goal_active_hint",
       "value": "goal active — edit / pause / resume / clear"
+    },
+    {
+      "name": "desktop_composer_sending",
+      "value": "Sending message"
     }
   ]
 }

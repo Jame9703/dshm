@@ -860,8 +860,7 @@ export class DesktopInteractions {
     if (this.owner !== undefined) { this.owner.publish(); return; }
     const all = Array.from(this.events.values());
     this.retainedClaims.forEach((claim: DesktopQuestionWaitClaim, id: string): void => {
-      const receipt = this.events.get(id) === claim.row ? this.pendingReceipt(claim.row) : undefined;
-      if (receipt === undefined || receipt.carrierEnded || receipt.claimEnded) {
+      if (!this.keepRetainedClaim(claim.row)) {
         this.retainedClaims.delete(id);
         claim.stop?.();
       }
@@ -929,6 +928,8 @@ export class DesktopInteractions {
 
   private foregroundClaim(row: DesktopInteraction): DesktopQuestionWaitClaim | undefined {
     const owner = this.owner ?? this;
+    const retained = owner.retainedClaims.get(row.id);
+    if (retained?.row === row) { return retained; }
     const root = owner.waitClaims.get(row.id);
     if (root?.row === row) { return root; }
     if (owner.views === undefined) { return undefined; }
@@ -940,6 +941,11 @@ export class DesktopInteractions {
   private canKeepClaim(row: DesktopInteraction): boolean {
     const receipt = this.pendingReceipt(row);
     return receipt === undefined || (!receipt.carrierEnded && !receipt.claimEnded);
+  }
+
+  private keepRetainedClaim(row: DesktopInteraction): boolean {
+    return this.events.get(row.id) === row && this.canKeepClaim(row) &&
+      (this.pendingReceipt(row) !== undefined || this.readQuestionState(row)?.held === true);
   }
 
   private publishView(all: DesktopInteraction[], claims: Map<string, DesktopQuestionWaitClaim>): void {
@@ -956,7 +962,7 @@ export class DesktopInteractions {
       }
       if (row.kind !== 'question') { return row; }
       const state = this.readQuestionState(row);
-      const claim = claims.get(row.id);
+      const claim = claims.get(row.id) ?? this.retainedClaims.get(row.id);
       const receipt = this.questionReceipts.get(this.questionKey(row));
       const phase = this.answeringContinued(row) ? 'sending' :
         row.continued ? (receipt?.phase === 'resubmit' ? receipt.phase : undefined) : this.pendingReceipt(row)?.phase;
@@ -984,12 +990,11 @@ export class DesktopInteractions {
     this.waitClaims.forEach((claim: DesktopQuestionWaitClaim): void => { this.releaseClaim(claim, true); });
   }
 
-  private releaseClaim(claim: DesktopQuestionWaitClaim, retainReceipt: boolean = false): void {
+  private releaseClaim(claim: DesktopQuestionWaitClaim, retainWait: boolean = false): void {
     this.clearCountdown(claim);
     const row = claim.row;
     this.waitClaims.delete(row.id);
-    if (retainReceipt && claim.stop !== undefined && this.events.get(row.id) === row &&
-      this.pendingReceipt(row) !== undefined && this.canKeepClaim(row)) {
+    if (retainWait && claim.stop !== undefined && this.keepRetainedClaim(row)) {
       this.retainedClaims.set(row.id, claim);
     } else {
       claim.stop?.();
@@ -1036,7 +1041,8 @@ export class DesktopInteractions {
     claim.stop = this.actions.watch('userQuestions/attachWait', { 'agentId': row.sessionId, 'callId': row.callId }, {
       onItem: (frame: Object): void => {
         const remaining = getNumber(frame, 'remainingMs');
-        if (this.waitClaims.get(row.id) !== claim || this.events.get(row.id) !== row ||
+        if ((this.waitClaims.get(row.id) !== claim && this.retainedClaims.get(row.id) !== claim) ||
+          this.events.get(row.id) !== row ||
           claim.phase !== 'opening' || remaining === undefined || !Number.isFinite(remaining)) { return; }
         claim.phase = 'ready';
         if (this.readQuestionState(row)?.held !== true) { this.setCountdown(claim, Math.max(0, remaining)); }
@@ -1050,7 +1056,6 @@ export class DesktopInteractions {
   private endCountdown(claim: DesktopQuestionWaitClaim): void {
     const row = claim.row;
     const retained = this.retainedClaims.get(row.id) === claim;
-    if (retained) { this.retainedClaims.delete(row.id); }
     if (this.waitClaims.get(row.id) !== claim && !retained) { return; }
     const receipt = this.pendingReceipt(row);
     if (receipt !== undefined) { receipt.claimEnded = true; }
