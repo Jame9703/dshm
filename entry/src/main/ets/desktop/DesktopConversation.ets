@@ -86,6 +86,39 @@ interface DesktopAssistantAttempt {
   nextIndex: number;
 }
 
+export type DesktopLiveAssistantKind = 'text' | 'reasoning';
+
+interface DesktopAssistantBlockState {
+  kind: DesktopLiveAssistantKind;
+  text: string;
+}
+
+export interface DesktopLiveAssistantBlock extends DesktopAssistantBlockState {
+  index: number;
+  running: boolean;
+}
+
+export interface DesktopLiveAssistantAttempt {
+  attemptId: string;
+  blocks: DesktopLiveAssistantBlock[];
+}
+
+export interface DesktopLiveAssistantCommit {
+  attemptId: string;
+  sequence: number;
+}
+
+/** The WebUI reasoning row omits the provider's leading signature metadata. */
+export function desktopAssistantReasoningText(text: string): string {
+  const opening = '<signature>';
+  if (text[0] !== '<') { return text; }
+  if (opening.startsWith(text)) { return ''; }
+  if (!text.startsWith(opening)) { return text; }
+  const closing = '</signature>';
+  const end = text.indexOf(closing, opening.length);
+  return end < 0 ? '' : text.slice(end + closing.length).replace(/^(?:\r?\n)+/, '');
+}
+
 export interface DesktopPermissionOption {
   value: string;
   title: string;
@@ -144,6 +177,8 @@ export interface DesktopConversationSnapshot {
   historyRepair?: 'loading' | 'failed';
   retryHistoryRepair?: () => void;
   partial: string;
+  liveAttempt?: DesktopLiveAssistantAttempt;
+  liveAssistantCommit?: DesktopLiveAssistantCommit;
   preparingTool: string;
   loading: boolean;
   hasEarlier: boolean;
@@ -326,6 +361,12 @@ export class DesktopConversation {
   private waitingForInput: boolean = false;
   private assistantAttempt?: DesktopAssistantAttempt;
   private retainedAssistantAttempt?: DesktopAssistantAttempt;
+  private liveAssistantOwner: string = '';
+  private liveAssistantLastBlock: number = -1;
+  private readonly liveAssistantBlocks = new Map<number, DesktopAssistantBlockState>();
+  private liveAssistantDirty: boolean = false;
+  private liveAssistantView?: DesktopLiveAssistantAttempt;
+  private liveAssistantCommit?: DesktopLiveAssistantCommit;
   private readonly pendingAssistantSettlements = new Map<number, Object>();
   private readonly publishedAssistantSettlements = new Map<number, string>();
   private partial: string = '';
@@ -458,6 +499,7 @@ export class DesktopConversation {
     this.receivedTurn = 0;
     this.waitingForInput = false;
     this.clearAssistantAttempt();
+    this.liveAssistantCommit = undefined;
     this.publishedAssistantSettlements.clear();
     this.publish();
     if (sessionId.length === 0) {
@@ -1053,13 +1095,14 @@ export class DesktopConversation {
       this.historyLoaded = true;
       const cursor = getNumber(result.value, 'cursor') ?? -1;
       if (earlier || cursor >= this.cursor) {
-        if (!earlier && this.stopFollow === undefined && this.partial && page.records.some((record: Object): boolean => {
+        if (!earlier && this.stopFollow === undefined && (this.partial || this.liveAssistantBlocks.size > 0) &&
+          page.records.some((record: Object): boolean => {
           const event = getRecord(record, 'event');
           const type = getString(event, 'type');
           return (getNumber(event, 'seq') ?? -1) > this.cursor &&
             (type === EVENT_ASSISTANT_MESSAGE || type === 'turn/start' || type === EVENT_TURN_END);
         })) {
-          this.partial = '';
+          this.clearAssistantPresentation();
         }
         if (earlier) {
           this.addRecords(page.records, true, page.hasMore);
@@ -1824,7 +1867,7 @@ export class DesktopConversation {
     } else if (eventType === EVENT_STEP_END && this.assistantEventOwner(event, this.retainedAssistantAttempt)) {
       this.retainedAssistantAttempt = undefined;
     } else if (eventType === EVENT_ASSISTANT_MESSAGE && this.assistantAttempt === undefined) {
-      this.partial = '';
+      this.clearAssistantPresentation();
     }
   }
 
@@ -1864,8 +1907,8 @@ export class DesktopConversation {
       this.runningPaused = false;
       this.running = true;
       this.assistantAttempt = attempt;
-      this.partial = '';
-      this.preparingTool = '';
+      this.clearAssistantPresentation();
+      this.liveAssistantOwner = attempt.id;
       this.publish();
       return;
     }
@@ -1876,19 +1919,83 @@ export class DesktopConversation {
     }
     if (kind === 'chunk') {
       active.nextIndex++;
-      const chunk = getRecord(frame, 'chunk');
-      const type = getString(chunk, 'type');
-      const delta = getString(chunk, 'text') ?? '';
-      const name = getString(chunk, 'name') ?? '';
-      if (type === 'text-delta' && delta) { this.partial += delta; }
-      else if (type === 'tool-call-delta' && name && name !== this.preparingTool) { this.preparingTool = name; }
-      else { return; }
-      if (this.streamPresentationTimer < 0) {
+      if (this.foldAssistantChunk(getRecord(frame, 'chunk')) && this.streamPresentationTimer < 0) {
         this.streamPresentationTimer = setTimeout((): void => { this.publish(); }, STREAM_PRESENTATION_INTERVAL_MS);
       }
       return;
     }
     this.finishAssistantAttempt(active, getRecord(frame, 'outcome'));
+  }
+
+  private foldAssistantChunk(chunk: Object | undefined): boolean {
+    const index = getNumber(chunk, 'index') ?? -1;
+    const type = getString(chunk, 'type');
+    const text = getString(chunk, 'text') ?? '';
+    switch (type) {
+      case 'block-start':
+        return this.updateLiveAssistantBlock(index);
+      case 'block-end': {
+        const block = getRecord(chunk, 'block');
+        const kind = getString(block, 'type');
+        const body = getString(block, 'text') ?? '';
+        return kind === 'text' || kind === 'reasoning'
+          ? this.updateLiveAssistantBlock(index, kind, body) : this.updateLiveAssistantBlock(index);
+      }
+      case 'text-delta': {
+        this.partial += text;
+        const changed = this.updateLiveAssistantBlock(index, 'text', text, true);
+        return changed || !!text;
+      }
+      case 'reasoning-delta':
+        return this.updateLiveAssistantBlock(index, 'reasoning', text, true);
+      case 'tool-call-delta': {
+        const changed = this.updateLiveAssistantBlock(index);
+        const name = getString(chunk, 'name');
+        if (!name || name === this.preparingTool) { return changed; }
+        this.preparingTool = name;
+        return true;
+      }
+      default:
+        return false;
+    }
+  }
+
+  private updateLiveAssistantBlock(index: number, kind?: DesktopLiveAssistantKind,
+    text: string = '', append: boolean = false): boolean {
+    if (!Number.isSafeInteger(index) || index < 0) { return false; }
+    const advanced = index > this.liveAssistantLastBlock;
+    if (advanced) { this.liveAssistantLastBlock = index; }
+    let changed = advanced && this.liveAssistantBlocks.size > 0;
+    if (kind === undefined) {
+      changed = this.liveAssistantBlocks.delete(index) || changed;
+    } else {
+      const previous = this.liveAssistantBlocks.get(index);
+      const next = append && previous?.kind === kind ? previous.text + text : text;
+      if (previous?.kind !== kind || previous?.text !== next) {
+        this.liveAssistantBlocks.set(index, { kind: kind, text: next });
+        changed = true;
+      }
+    }
+    this.liveAssistantDirty = this.liveAssistantDirty || changed;
+    return changed;
+  }
+
+  private activeAssistantPresentation(): DesktopLiveAssistantAttempt | undefined {
+    if (!this.liveAssistantDirty) { return this.liveAssistantView; }
+    this.liveAssistantDirty = false;
+    const blocks: DesktopLiveAssistantBlock[] = [];
+    const indices = Array.from(this.liveAssistantBlocks.keys()).sort((left: number, right: number): number => left - right);
+    const active = this.assistantAttempt?.id === this.liveAssistantOwner;
+    for (const index of indices) {
+      const block = this.liveAssistantBlocks.get(index);
+      if (block === undefined) { continue; }
+      const text = block.kind === 'reasoning' ? desktopAssistantReasoningText(block.text) : desktopHideActionCardFences(block.text);
+      if (text.trim() !== '') {
+        blocks.push({ index: index, kind: block.kind, text: text, running: active && index === this.liveAssistantLastBlock });
+      }
+    }
+    this.liveAssistantView = blocks.length > 0 ? { attemptId: this.liveAssistantOwner, blocks: blocks } : undefined;
+    return this.liveAssistantView;
   }
 
   private finishAssistantAttempt(attempt: DesktopAssistantAttempt, outcome: Object | undefined): void {
@@ -1909,10 +2016,12 @@ export class DesktopConversation {
     if (record !== undefined && eventType === getString(event, 'type')) {
       this.pendingAssistantSettlements.delete(sequence);
       this.assistantAttempt = undefined;
-      this.partial = '';
-      this.preparingTool = '';
-      if (eventType === EVENT_ASSISTANT_MESSAGE && getBoolean(getRecord(event, 'data'), 'interrupted') !== true) {
-        this.retainedAssistantAttempt = attempt;
+      this.clearAssistantPresentation();
+      if (eventType === EVENT_ASSISTANT_MESSAGE) {
+        this.liveAssistantCommit = { attemptId: attempt.id, sequence: sequence };
+        if (getBoolean(getRecord(event, 'data'), 'interrupted') !== true) {
+          this.retainedAssistantAttempt = attempt;
+        }
       }
       this.applyFollowEvent(record);
       this.publish();
@@ -1946,7 +2055,18 @@ export class DesktopConversation {
     this.retainedAssistantAttempt = undefined;
     this.pendingAssistantSettlements.clear();
     this.preparingTool = '';
-    if (clearText) { this.partial = ''; }
+    if (clearText) { this.clearAssistantPresentation(); }
+    else if (this.liveAssistantBlocks.size > 0) { this.liveAssistantDirty = true; }
+  }
+
+  private clearAssistantPresentation(): void {
+    this.partial = '';
+    this.preparingTool = '';
+    this.liveAssistantOwner = '';
+    this.liveAssistantLastBlock = -1;
+    this.liveAssistantBlocks.clear();
+    this.liveAssistantDirty = false;
+    this.liveAssistantView = undefined;
   }
 
   private readFollowSnapshot(frame: Object): boolean {
@@ -2001,14 +2121,24 @@ export class DesktopConversation {
   private readAssistantBaseline(stream: Object | undefined): void {
     this.clearAssistantAttempt();
     const pending = getRecord(stream, 'activeAttempt');
-    this.assistantAttempt = this.readAssistantAttempt(pending, getNumber(pending, 'nextIndex') ?? -1);
-    if (this.assistantAttempt === undefined) { return; }
+    const attempt = this.readAssistantAttempt(pending, getNumber(pending, 'nextIndex') ?? -1);
+    if (attempt === undefined) { return; }
+    this.assistantAttempt = attempt;
+    this.liveAssistantOwner = attempt.id;
     for (const entry of getArray(pending, 'stream') ?? []) {
       const kind = getString(entry, 'type');
+      const index = getNumber(entry, 'index') ?? -1;
       if (kind === 'text-chunks') {
-        this.partial += toStringArray(getArray(entry, 'texts') ?? []).join('');
+        const text = toStringArray(getArray(entry, 'texts') ?? []).join('');
+        this.partial += text;
+        this.updateLiveAssistantBlock(index, 'text', text, true);
+      } else if (kind === 'reasoning-chunks') {
+        this.updateLiveAssistantBlock(index, 'reasoning', toStringArray(getArray(entry, 'texts') ?? []).join(''), true);
       } else if (kind === 'tool-call-chunks') {
+        this.updateLiveAssistantBlock(index);
         this.preparingTool = getString(entry, 'name') || this.preparingTool;
+      } else if (kind === 'chunk') {
+        this.foldAssistantChunk(getRecord(entry, 'chunk'));
       }
     }
     this.running = true;
@@ -2034,6 +2164,7 @@ export class DesktopConversation {
       todos: this.composerProjection.todos, contextPressure: this.composerProjection.pressure,
       contextBreakdown: this.composerProjection.breakdown,
       transcript: this.transcript, partial: desktopHideActionCardFences(this.partial),
+      liveAttempt: this.activeAssistantPresentation(), liveAssistantCommit: this.liveAssistantCommit,
       turnOutline: this.turnOutline, loadTurnHistory: this.loadTurnHistory,
       chatUsage: this.chatUsage.stats(), compactUsage: this.compactUsage,
       transcriptPolicy: this.transcriptPolicy, transcriptTurns: transcriptTurns,

@@ -10,7 +10,9 @@ import { DESKTOP_ATTACHMENT_DROP_TYPES, desktopClipboardHasAttachments, desktopC
   desktopDroppedFiles } from './DesktopAttachmentIntake';
 import type { DesktopDroppedFiles } from './DesktopAttachmentIntake';
 import type { ModelOption, ModelSelection } from 'appstate';
-import type { DesktopConversationSnapshot, DesktopPermissionOption, DesktopTranscriptItem } from './DesktopConversation';
+import { desktopAssistantReasoningText } from './DesktopConversation';
+import type { DesktopConversationSnapshot, DesktopLiveAssistantBlock, DesktopPermissionOption, DesktopTranscriptItem }
+  from './DesktopConversation';
 import { DesktopInteractionPane } from './DesktopInteractionPane';
 import type { DesktopInteraction, DesktopQuestionAnswer } from './DesktopInteractions';
 import type { DesktopQuestionProgress } from './DesktopQuestionDrafts';
@@ -48,7 +50,7 @@ import type { DesktopSubmissionEcho } from './DesktopSubmissionEcho';
 import { DesktopTrajectoryPane } from './DesktopTrajectoryPane';
 import { DesktopChatHistoryEdge, DesktopChatReturnToTail, desktopChatHistoryState } from './DesktopChatScrollControls';
 import { DesktopTurnOutline } from './DesktopTurnOutline';
-import { desktopTurnOutlineActiveTurn, desktopTurnOutlineItems, desktopTurnOutlinePreview } from './DesktopTurnOutlineModel';
+import { desktopTurnOutlineActiveTurn, desktopTurnOutlineItems } from './DesktopTurnOutlineModel';
 import type { DesktopTurnOutlineEntry, DesktopTurnOutlineItem } from './DesktopTurnOutlineModel';
 import { DesktopCordisCardView } from './DesktopCordisCardView';
 import { desktopCordisAction, desktopCordisCardIcon, desktopCordisCardTitle } from './DesktopCordisCards';
@@ -295,6 +297,10 @@ export struct DesktopConversationPane {
   private readonly trajectorySessions: Set<string> = new Set();
   private messageCount: number = 0;
   @State private partial: string = '';
+  @State private liveBlocks: DesktopLiveAssistantBlock[] = [];
+  @State private expandedLiveReasoning: number[] = [];
+  private liveBlockSource?: DesktopLiveAssistantBlock[];
+  private liveAttemptId: string = '';
   private scrollTimer: number = -1;
   @State private attachmentOver: boolean = false;
   @State private compactHeader: boolean = true;
@@ -435,6 +441,8 @@ export struct DesktopConversationPane {
     const sameSession = id === this.sessionId;
     this.refreshSessionPanelSubagents();
     const partial = this.snapshot?.partial ?? '';
+    const live = this.snapshot?.liveAttempt;
+    const liveChanged = this.liveBlockSource !== live?.blocks;
     const preparing = this.snapshot?.preparingTool ?? '';
     this.updateWorkflowViews();
     if (id !== this.sessionId) {
@@ -479,6 +487,23 @@ export struct DesktopConversationPane {
       this.dismissedDraft = undefined;
       this.closePalette();
     }
+    if (!sameSession || this.liveAttemptId !== (live?.attemptId ?? '')) {
+      const commit = this.snapshot?.liveAssistantCommit;
+      if (sameSession && commit !== undefined && commit.attemptId === this.liveAttemptId &&
+        this.expandedLiveReasoning.length > 0) {
+        const settled = this.snapshot?.transcript.find((item: DesktopTranscriptItem): boolean =>
+          item.sequence === commit.sequence && item.message?.speaker === Speaker.ASSISTANT);
+        if (settled !== undefined && !this.expandedReasoning.includes(settled.id)) {
+          this.expandedReasoning = [...this.expandedReasoning, settled.id];
+        }
+      }
+      this.expandedLiveReasoning = [];
+      this.liveAttemptId = live?.attemptId ?? '';
+    }
+    if (liveChanged || !sameSession) {
+      this.liveBlockSource = live?.blocks;
+      this.liveBlocks = live?.blocks ?? [];
+    }
     const echoes = this.snapshot?.submissionEchoes;
     const newSubmission = sameSession && this.submissionEchoes !== echoes &&
       (echoes?.some((echo: DesktopSubmissionEcho): boolean =>
@@ -490,7 +515,8 @@ export struct DesktopConversationPane {
     this.updateHistoryPaging();
     const count = this.transcriptRowCount();
     if (newSubmission && !this.showTrajectory) { this.returnToTail(); }
-    if (sameSession && count === this.messageCount && partial === this.partial && preparing === this.preparing) {
+    if (sameSession && !liveChanged && count === this.messageCount && partial === this.partial &&
+      preparing === this.preparing) {
       return;
     }
     this.messageCount = count;
@@ -1738,7 +1764,7 @@ export struct DesktopConversationPane {
   }
 
   private runningDivider(): boolean {
-    if (this.snapshot?.partial || this.snapshot?.preparingTool) { return true; }
+    if (this.liveBlocks.length > 0 || this.snapshot?.partial || this.snapshot?.preparingTool) { return true; }
     if (this.pendingTranscriptInput) { return false; }
     const last = this.transcriptRows[this.transcriptRows.length - 1];
     return last !== undefined && last.item?.message?.speaker !== Speaker.USER &&
@@ -2381,6 +2407,80 @@ export struct DesktopConversationPane {
       }, (echo: DesktopSubmissionEcho): string => echo.requestId)
   }
 
+  private reasoningPreview(text: string, running: boolean): string {
+    if (!running) { return text.split('\n', 1)[0].replaceAll('**', ''); }
+    const separator = /\r?\n(?:[\t ]*\r?\n)+/g;
+    let start = 0;
+    let summary = '';
+    for (let next = separator.exec(text); ; next = separator.exec(text)) {
+      const newline = text.indexOf('\n', start);
+      if (newline !== -1 && (next === null || newline <= next.index + next[0].indexOf('\n'))) {
+        const candidate = text.slice(start, newline).trim();
+        if (candidate.length > 0) { summary = candidate; }
+      }
+      if (next === null) { return summary.replaceAll('**', ''); }
+      start = next.index + next[0].length;
+    }
+  }
+
+  private liveBlockText(index: number): string {
+    return this.liveBlocks.find((block: DesktopLiveAssistantBlock): boolean => block.index === index)?.text ?? '';
+  }
+
+  private liveBlockRunning(index: number): boolean {
+    return this.liveBlocks.find((block: DesktopLiveAssistantBlock): boolean => block.index === index)?.running ?? false;
+  }
+
+  private liveReasoningPreview(index: number): string {
+    const running = this.liveBlockRunning(index);
+    return running || this.snapshot?.transcriptPolicy.settledReasoningPreview ?
+      this.reasoningPreview(this.liveBlockText(index), running) : '';
+  }
+
+  @Builder
+  private ReasoningToggle(key: string, previewKey: string, preview: string, expanded: boolean,
+    running: boolean, toggle: () => void) {
+    Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+      Row({ space: 6 }) {
+        Image($r('app.media.dsh_chat_think_outline')).width(14).height(14).supportSvg2(true)
+          .fillColor($r('sys.color.font_secondary')).accessibilityLevel('no')
+        Text($r('app.string.desktop_transcript_reasoning')).fontSize(13).fontColor($r('sys.color.font_secondary'))
+        if (!expanded && preview) {
+          Circle({ width: 3, height: 3 }).fill($r('sys.color.font_tertiary')).accessibilityLevel('no')
+          Text(preview).key(previewKey).fontSize(13).maxLines(1).layoutWeight(1)
+            .fontColor($r('sys.color.font_tertiary')).textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
+        Image(expanded ? $r('app.media.dsh_queue_chevron_up_outline') :
+          $r('app.media.dsh_queue_chevron_down_outline')).width(14).height(14)
+          .fillColor($r('sys.color.font_secondary')).accessibilityLevel('no')
+      }.width('100%')
+    }.height(28).width('100%').padding({ left: 0, right: 2 }).borderRadius(6).key(key)
+      .accessibilitySelected(expanded)
+      .accessibilityDescription(running ?
+        this.getUIContext().getHostContext()?.resourceManager.getStringSync($r('app.string.desktop_chat_running').id) ?? '' : '')
+      .onClick(toggle)
+  }
+
+  @Builder
+  private LiveReasoning(index: number) {
+    Column() {
+      this.ReasoningToggle('desktopConversationLiveReasoningToggle-' + index,
+        'desktopConversationLiveReasoningPreview-' + index, this.liveReasoningPreview(index),
+        this.expandedLiveReasoning.includes(index), this.liveBlockRunning(index), (): void => {
+          this.expandedLiveReasoning = this.expandedLiveReasoning.includes(index) ?
+            this.expandedLiveReasoning.filter((value: number): boolean => value !== index) :
+            [...this.expandedLiveReasoning, index];
+        })
+      if (this.expandedLiveReasoning.includes(index)) {
+        Column() {
+          MarkdownRenderer({ text: this.liveBlockText(index), streaming: this.liveBlockRunning(index), muted: true,
+            typography: this.typography, assetHost: this.host, assetSessionId: this.sessionId,
+            assetDirectory: this.sessionDirectory, onLink: this.onLink })
+        }.key('desktopConversationLiveReasoningBody-' + index).width('100%').padding({ left: 22 })
+      }
+    }.key('desktopConversationLiveReasoning-' + index).width('100%').alignItems(HorizontalAlign.Start)
+  }
+
   @Builder
   private Message(item: TrajectoryItem, attachments: DesktopMediaAttachment[], referenceLabels: string[],
     showReasoning: boolean, previewReasoning: boolean, userCopyText: string, interrupted: boolean,
@@ -2423,32 +2523,22 @@ export struct DesktopConversationPane {
           bodySize: this.typography.textSize, revealOnHover: this.messageActionsHover,
           messageHovered: this.hoveredMessage === item.id })
       } else {
-        if (showReasoning && item.reasoning) {
-          Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-            Row({ space: 6 }) {
-              Text($r('app.string.desktop_transcript_reasoning')).fontSize(13)
-              if (previewReasoning && !this.expandedReasoning.includes(item.id)) {
-                Text(desktopTurnOutlinePreview(item.reasoning.split('\n', 1)[0].replaceAll('**', ''), false, false))
-                  .key('desktopReasoningPreview-' + item.id).fontSize(13).maxLines(1)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis })
-              }
-              Image(this.expandedReasoning.includes(item.id) ? $r('app.media.dsh_queue_chevron_up_outline') :
-                $r('app.media.dsh_queue_chevron_down_outline')).width(14).height(14)
-                .fillColor($r('sys.color.font_secondary')).accessibilityLevel('no')
-            }
-          }
-            .height(30).borderRadius(6).key('desktopReasoning-' + item.id)
-            .accessibilitySelected(this.expandedReasoning.includes(item.id)).onClick((): void => {
+        if (showReasoning && desktopAssistantReasoningText(item.reasoning).trim()) {
+          this.ReasoningToggle('desktopReasoning-' + item.id, 'desktopReasoningPreview-' + item.id,
+            previewReasoning ? this.reasoningPreview(desktopAssistantReasoningText(item.reasoning), false) : '',
+            this.expandedReasoning.includes(item.id), false, (): void => {
               this.expandedReasoning = this.expandedReasoning.includes(item.id) ?
                 this.expandedReasoning.filter((id: string): boolean => id !== item.id) : [...this.expandedReasoning, item.id];
             })
           if (this.expandedReasoning.includes(item.id)) {
-            MarkdownRenderer({ text: item.reasoning, onLink: this.onLink, typography: this.typography,
-              assetHost: this.host, assetSessionId: this.sessionId, assetDirectory: this.sessionDirectory,
-              quoteOwner: this.assistantQuoteOwner(item),
-              quoteSourceKey: 'desktopAssistantQuoteReasoning-' + item.id,
-              canQuote: (owner: string): boolean => this.canInsertTranscriptQuote(owner),
-              onQuote: (owner: string, excerpt: string): boolean => this.insertTranscriptQuote(owner, excerpt) })
+            Column() {
+              MarkdownRenderer({ text: desktopAssistantReasoningText(item.reasoning), muted: true, onLink: this.onLink,
+                typography: this.typography, assetHost: this.host, assetSessionId: this.sessionId,
+                assetDirectory: this.sessionDirectory, quoteOwner: this.assistantQuoteOwner(item),
+                quoteSourceKey: 'desktopAssistantQuoteReasoning-' + item.id,
+                canQuote: (owner: string): boolean => this.canInsertTranscriptQuote(owner),
+                onQuote: (owner: string, excerpt: string): boolean => this.insertTranscriptQuote(owner, excerpt) })
+            }.width('100%').padding({ left: 22 })
           }
         }
         if (item.body) {
@@ -2848,14 +2938,26 @@ export struct DesktopConversationPane {
             }
           }, (cell: DesktopTranscriptListItem): string => cell.key)
           this.SubmissionRows('transcript')
-          if (this.partial.length > 0) {
+          if (this.liveBlocks.length > 0 || this.partial.length > 0) {
             ListItem() {
-              Row() {
-                MarkdownRenderer({ text: this.partial, streaming: true, typography: this.typography,
-                  assetSessionId: this.sessionId, onLink: this.onLink })
+              Column({ space: 6 }) {
+                if (this.liveBlocks.length > 0) {
+                  ForEach(this.liveBlocks, (block: DesktopLiveAssistantBlock): void => {
+                    if (block.kind === 'reasoning') {
+                      this.LiveReasoning(block.index)
+                    } else {
+                      MarkdownRenderer({ text: this.liveBlockText(block.index), streaming: this.liveBlockRunning(block.index),
+                        typography: this.typography, assetHost: this.host, assetSessionId: this.sessionId,
+                        assetDirectory: this.sessionDirectory, onLink: this.onLink })
+                    }
+                  }, (block: DesktopLiveAssistantBlock): string => `${this.liveAttemptId}:${block.index}:${block.kind}`)
+                } else {
+                  MarkdownRenderer({ text: this.partial, streaming: true, typography: this.typography,
+                    assetSessionId: this.sessionId, onLink: this.onLink })
+                }
               }
               .key('desktopConversationLiveMarkdown').width('100%')
-              .constraintSize({ maxWidth: this.transcriptContentWidth() }).justifyContent(FlexAlign.Center)
+              .constraintSize({ maxWidth: this.transcriptContentWidth() }).alignItems(HorizontalAlign.Start)
               .onAreaChange((previous: Area, current: Area): void => {
                 if (previous.height !== current.height) { this.scheduleTailFollow(); }
               })

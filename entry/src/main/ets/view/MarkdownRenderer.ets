@@ -33,6 +33,9 @@ import { DesktopMarkdownImage, DesktopMarkdownImageDialog, desktopMarkdownImageP
 import { desktopMarkdownImageSource } from '../desktop/DesktopMarkdownImageModel';
 import { loadDesktopMarkdownMath } from '../desktop/DesktopMarkdownMathEngine';
 import { decodeDesktopMarkdownMath } from '../desktop/DesktopMarkdownMathImage';
+import { supportsDesktopMarkdownCodeLanguage } from '../desktop/DesktopMarkdownCodeEngine';
+import lazy { createDesktopMarkdownCodeHighlighter } from '../desktop/DesktopMarkdownCodeClient';
+import type { DesktopMarkdownCodeHighlighter, DesktopMarkdownCodeToken } from '../desktop/DesktopMarkdownCodeEngine';
 import { desktopInlineCodeHttpUrl, DesktopReplyFileVocabulary } from '../desktop/DesktopReplyFileMentions';
 import { desktopFileContextCopyPath, desktopFileContextPathItems, desktopFileContextTransferItems,
   DesktopFileContextAction, DesktopFileContextItem } from '../desktop/DesktopFileContextModel';
@@ -98,6 +101,18 @@ interface MarkdownFormulaRequest {
   version: number;
 }
 
+interface MarkdownCodeRequest {
+  source: string;
+  language: string;
+  highlighter: DesktopMarkdownCodeHighlighter;
+}
+
+interface MarkdownCodeHighlight {
+  source: string;
+  language: string;
+  lines: DesktopMarkdownCodeToken[][];
+}
+
 @Component
 export struct MarkdownRenderer {
   /**
@@ -147,6 +162,10 @@ export struct MarkdownRenderer {
   private readonly mentionSelections: Map<string, MarkdownInlineProjection> = new Map();
   private selectedMentionRows: string[] = [];
   private readonly codeCopyTimers: Map<string, number> = new Map();
+  private readonly codeRequests: Map<string, MarkdownCodeRequest> = new Map();
+  @State private codeHighlights?: Map<string, MarkdownCodeHighlight> = undefined;
+  @State private darkCode: boolean = false;
+  private highlightedMarkdown: string = '';
   private codeOwnerVersion: number = 0;
   private inlineImageVersion: number = 0;
   private inlineImageDialog?: DesktopMarkdownImageDialog;
@@ -169,6 +188,7 @@ export struct MarkdownRenderer {
     this.cancelMentionMenu();
     this.quoteTextOptions.clear();
     this.resetCodeFeedback();
+    this.resetCodeHighlights();
     this.resetInlineImages();
     this.releaseFormulas();
     this.streamParser = undefined;
@@ -184,6 +204,10 @@ export struct MarkdownRenderer {
 
   onTextChanged(): void {
     this.cancelMentionMenu();
+    if ((this.codeRequests.size > 0 || this.codeHighlights !== undefined) &&
+      !this.text.startsWith(this.highlightedMarkdown)) {
+      this.resetCodeHighlights();
+    }
     this.blocks = this.readMarkdownBlocks();
     this.pruneInlineImages();
     this.releaseFormulas();
@@ -211,7 +235,7 @@ export struct MarkdownRenderer {
 
   onWillApplyTheme(_theme: Theme): void {
     // System theme callbacks can precede the corresponding ResourceManager update.
-    if (this.formulaLoads.size > 0) {
+    if (this.formulaLoads.size > 0 || this.codeRequests.size > 0 || this.codeHighlights !== undefined) {
       Promise.resolve().then((): void => { this.onFormulaAppearanceChanged(); });
     }
   }
@@ -456,6 +480,9 @@ export struct MarkdownRenderer {
   }
 
   private onFormulaAppearanceChanged(): void {
+    if (this.mounted && (this.codeRequests.size > 0 || this.codeHighlights !== undefined)) {
+      this.darkCode = this.readDarkCode();
+    }
     if (!this.mounted || this.formulaLoads.size === 0) {
       this.formulaForeground = undefined;
       return;
@@ -1268,10 +1295,85 @@ export struct MarkdownRenderer {
     .backgroundColor(SemanticColor.BG_SECONDARY)
     .borderWidth(Border.HAIRLINE)
     .borderColor(SemanticColor.DIVIDER)
+    .onVisibleAreaChange([0], (visible: boolean): void => {
+      if (visible) { this.highlightCode(b, index); }
+    })
   }
 
   private codeSource(block: MdBlock): string {
     return block.text.endsWith('\n') ? block.text.slice(0, -1) : block.text;
+  }
+
+  private readDarkCode(): boolean {
+    if (this.formulaAppearance === 'dark') { return true; }
+    if (this.formulaAppearance === 'light') { return false; }
+    try {
+      return this.getUIContext().getHostContext()?.resourceManager.getConfigurationSync().colorMode ===
+        resourceManager.ColorMode.DARK;
+    } catch (_) { return false; }
+  }
+
+  private resetCodeHighlights(): void {
+    this.codeRequests.forEach((request: MarkdownCodeRequest): void => { request.highlighter.reset(); });
+    this.codeRequests.clear();
+    this.codeHighlights = undefined;
+    this.highlightedMarkdown = '';
+  }
+
+  private highlightCode(block: MdBlock, index: string): void {
+    const language = block.lang;
+    const source = this.codeSource(block);
+    if (!this.mounted || !source || !supportsDesktopMarkdownCodeLanguage(language)) { return; }
+    const previous = this.codeRequests.get(index);
+    if (previous?.source === source && previous.language === language) { return; }
+    const manager = this.getUIContext().getHostContext()?.resourceManager;
+    if (manager === undefined) { return; }
+    if (this.codeRequests.size === 0) { this.darkCode = this.readDarkCode(); }
+    const request: MarkdownCodeRequest = { source: source, language: language,
+      highlighter: previous?.highlighter ?? createDesktopMarkdownCodeHighlighter(
+        (path: string): Promise<Uint8Array> => manager.getRawFileContent(path)) };
+    this.codeRequests.set(index, request);
+    this.highlightedMarkdown = this.text;
+    request.highlighter.update(source, language).then((lines: DesktopMarkdownCodeToken[][] | undefined): void => {
+      if (!this.mounted || this.codeRequests.get(index) !== request) { return; }
+      if (lines === undefined) {
+        this.codeRequests.delete(index);
+        request.highlighter.reset();
+        return;
+      }
+      const highlights = new Map<string, MarkdownCodeHighlight>(this.codeHighlights);
+      highlights.set(index, { source: source, language: language, lines: lines });
+      this.codeHighlights = highlights;
+    }).catch((): void => {});
+  }
+
+  private plainCodeToken(text: string): DesktopMarkdownCodeToken {
+    return { text: text, light: '', dark: '', fontStyle: 0 };
+  }
+
+  private codeSpans(block: MdBlock, index: string): DesktopMarkdownCodeToken[] {
+    const source = this.codeSource(block);
+    const stored = this.codeHighlights?.get(index);
+    const spans: DesktopMarkdownCodeToken[] = [];
+    let plainFrom = 0;
+    if (stored !== undefined && stored.language === block.lang && source.startsWith(stored.source)) {
+      // An unfinished line can change scope on the next delta. Keep colors only for completed lines while waiting.
+      const full = source === stored.source;
+      const count = full ? stored.lines.length : stored.lines.length - 1;
+      for (let line = 0; line < count; line++) {
+        for (const token of stored.lines[line]) { spans.push(token); }
+        if (!full || line + 1 < count) { spans.push(this.plainCodeToken('\n')); }
+      }
+      plainFrom = full ? source.length : stored.source.lastIndexOf('\n') + 1;
+    }
+    if (plainFrom < source.length) { spans.push(this.plainCodeToken(source.slice(plainFrom))); }
+    if (!block.closed) { spans.push(this.plainCodeToken(' ▌')); }
+    return spans;
+  }
+
+  private codeTokenColor(token: DesktopMarkdownCodeToken): ResourceColor {
+    const color = this.darkCode ? token.dark : token.light;
+    return color || this.bodyColor();
   }
 
   private toggleCodeWrap(index: string): void {
@@ -1330,8 +1432,16 @@ export struct MarkdownRenderer {
 
   @Builder
   private codeText(block: MdBlock, index: string, wrapped: boolean) {
-    Text(block.closed ? this.codeSource(block) : this.codeSource(block) + ' ▌', this.blockTextOptions(index))
-      .fontSize(this.typography?.codeSize ?? Fs.SECONDARY)
+    Text(undefined, this.blockTextOptions(index)) {
+      ForEach(this.codeSpans(block, index), (token: DesktopMarkdownCodeToken): void => {
+        Span(token.text).fontColor(this.codeTokenColor(token))
+          .fontStyle((token.fontStyle & 1) !== 0 ? FontStyle.Italic : FontStyle.Normal)
+          .fontWeight((token.fontStyle & 2) !== 0 ? FontWeight.Bold : FontWeight.Normal)
+          .decoration({ type: (token.fontStyle & 4) !== 0 ? TextDecorationType.Underline :
+            (token.fontStyle & 8) !== 0 ? TextDecorationType.LineThrough : TextDecorationType.None })
+      }, (token: DesktopMarkdownCodeToken, position: number): string =>
+        `${position}:${token.light}:${token.dark}:${token.fontStyle}:${token.text}`)
+    }.fontSize(this.typography?.codeSize ?? Fs.SECONDARY)
       .fontFamily(this.typography?.codeFamily ?? 'monospace')
       .fontColor(this.bodyColor()).width(wrapped ? '100%' : undefined)
       .textAlign(TextAlign.Start).copyOption(CopyOptions.LocalDevice)
