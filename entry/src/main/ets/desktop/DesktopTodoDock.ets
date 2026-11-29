@@ -63,10 +63,10 @@ export struct DesktopTodoDock {
       if (item.status === 'in_progress') {
         LoadingProgress().width(14).height(14).color($r('sys.color.font_tertiary')).accessibilityLevel('no')
       } else {
-        Circle({ width: 6, height: 6 }).fill(item.status === 'completed' ?
+        Circle({ width: 10, height: 10 }).fill(item.status === 'completed' ?
           $r('app.color.desktop_diff_add_count') : $r('sys.color.font_tertiary')).accessibilityLevel('no')
       }
-    }.key('desktopTodoStatus-' + index).width(16).height(16).margin({ top: 2 })
+    }.key('desktopTodoStatus-' + index).width(16).height(16)
       .accessibilityText(this.statusLabel(item.status)).accessibilityLevel('yes')
   }
 
@@ -78,8 +78,8 @@ export struct DesktopTodoDock {
           Row({ space: 10 }) {
             this.Status(item, index)
             Text(item.content).layoutWeight(1).fontSize(13).lineHeight(20)
-              .fontColor($r('sys.color.font_secondary')).wordBreak(WordBreak.BREAK_WORD)
-          }.key('desktopTodoRow-' + index).width('100%').alignItems(VerticalAlign.Top)
+              .fontColor($r('sys.color.font_secondary')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          }.key('desktopTodoRow-' + index).width('100%').alignItems(VerticalAlign.Center)
         }, (item: DesktopTodoItem, index: number): string => index + ':' + item.status + ':' + item.content)
       }.width('100%')
     }.key('desktopTodoRows').width('100%').constraintSize({ maxHeight: 180 })

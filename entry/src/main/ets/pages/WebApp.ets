@@ -32,9 +32,9 @@
 
 import { DESKTOP_WORKSPACE_PAGE, setDesktopWorkspaceEnabled } from '../desktop/DesktopWorkspacePreference';
 import { buildDesktopCordisPanelScript, buildDesktopPluginDetailScript, buildDesktopPluginViewScript, buildDesktopScheduleViewScript,
-  buildDesktopSettingsViewScript, buildDesktopWebContextScript,
+  buildDesktopSettingsViewScript, buildDesktopTerminalShellScript, buildDesktopWebContextScript,
   buildDesktopWorkspaceSessionScript, readDesktopWebContext, readDesktopWebDestination } from '../desktop/DesktopWorkspaceHandoff';
-import type { DesktopWebContext } from '../desktop/DesktopWorkspaceHandoff';
+import type { DesktopWebContext, DesktopWebDestination } from '../desktop/DesktopWorkspaceHandoff';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { webview } from '@kit.ArkWeb';
 import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
@@ -5916,6 +5916,14 @@ struct WebApp {
     const document = this.desktopWebDocument;
     if (!this.currentDesktopWebDocument(target.host, document)) { return; }
     this.desktopWebHandoff = '';
+    if (target.terminalShell !== undefined) {
+      this.runDesktopWorkspaceScript(buildDesktopTerminalShellScript(target.terminalShell), target.host, document,
+        (_saved: boolean): void => { this.openDesktopWorkspaceDestination(target, document); }, 0);
+    } else { this.openDesktopWorkspaceDestination(target, document); }
+  }
+
+  private openDesktopWorkspaceDestination(target: DesktopWebDestination, document: number): void {
+    if (!this.currentDesktopWebDocument(target.host, document)) { return; }
     const openAction = (): void => {
       if (target.action !== 'new-session' && target.action !== 'plugins' &&
         target.action !== 'schedule' && target.action !== 'add-workspace' && target.action !== 'cordis' &&

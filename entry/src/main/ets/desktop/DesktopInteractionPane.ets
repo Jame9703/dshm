@@ -483,7 +483,9 @@ export struct DesktopInteractionPane {
       .backgroundColor(!question.multi && this.selected(option.label) ? $r('app.color.workspace_selection') : Color.Transparent)
       .border({ width: 0.5, color: !question.multi && this.selected(option.label) ?
         $r('app.color.workspace_border') : Color.Transparent })
-      .accessibilityText(option.caption).accessibilitySelected(this.selected(option.label)).enabled(!this.questionLocked())
+      .accessibilityText(option.caption).accessibilityDescription(option.detail.trim() ? option.detail : '')
+      .accessibilityRole(question.multi ? AccessibilityRoleType.CHECKBOX : AccessibilityRoleType.RADIO)
+      .accessibilityChecked(this.selected(option.label)).enabled(!this.questionLocked())
       .onBlur((): void => { this.resetOptionKey(); })
       .onKeyEvent((event: KeyEvent): boolean => this.optionKey(question, option, index, event))
       .onClick((event: ClickEvent): void => {

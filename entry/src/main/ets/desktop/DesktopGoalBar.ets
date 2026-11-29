@@ -11,11 +11,13 @@ export struct DesktopGoalBar {
   onAction: (action: DesktopGoalAction, ref: DesktopGoalRef, objective: string) => Promise<string> =
     (_action: DesktopGoalAction, _ref: DesktopGoalRef, _objective: string): Promise<string> => Promise.resolve('');
   @State private editing: boolean = false;
+  @State private composing: boolean = false;
   @State private draft: string = '';
   @State private notice: string = '';
   private editingRef?: DesktopGoalRef;
   private seenId: string = '';
   private inFlight: boolean = false;
+  private preeditEnterKey: number = 0;
 
   aboutToAppear(): void {
     this.seenId = this.goal.id;
@@ -30,6 +32,8 @@ export struct DesktopGoalBar {
 
   private cancel(): void {
     this.editing = false;
+    this.composing = false;
+    this.preeditEnterKey = 0;
     this.editingRef = undefined;
     this.notice = '';
   }
@@ -39,6 +43,23 @@ export struct DesktopGoalBar {
     this.draft = this.goal.objective;
     this.notice = '';
     this.editing = true;
+  }
+
+  private goalDraftChanged(value: string, preview?: PreviewText): void {
+    if (!this.editing) { return; }
+    this.composing = (preview?.value.length ?? 0) > 0;
+    if (!this.composing) { this.draft = value; }
+  }
+
+  private editKey(event: KeyEvent): boolean {
+    if (event.type === KeyType.Up && event.keyCode === this.preeditEnterKey) { this.preeditEnterKey = 0; }
+    if (event.type !== KeyType.Down || !this.editing || this.busy || this.inFlight) { return false; }
+    if (event.keyCode === KeyCode.KEYCODE_ESCAPE) { this.cancel(); return true; }
+    if (event.keyCode !== KeyCode.KEYCODE_ENTER && event.keyCode !== KeyCode.KEYCODE_NUMPAD_ENTER) { return false; }
+    if (this.composing) { this.preeditEnterKey = event.keyCode; }
+    if (this.preeditEnterKey === event.keyCode || event.getModifierKeyState?.(['Shift']) === true) { return false; }
+    this.run(DesktopGoalAction.EDIT);
+    return true;
   }
 
   private canResume(): boolean {
@@ -53,7 +74,7 @@ export struct DesktopGoalBar {
 
   private async run(action: DesktopGoalAction): Promise<void> {
     const edit = action === DesktopGoalAction.EDIT;
-    if (this.busy || this.inFlight || (edit && !this.draft.trim())) { return; }
+    if (this.busy || this.inFlight || (edit && (!this.editing || this.composing || !this.draft.trim()))) { return; }
     const ref: DesktopGoalRef = edit && this.editingRef !== undefined ? this.editingRef :
       { id: this.goal.id, revision: this.goal.revision };
     this.inFlight = true;
@@ -88,19 +109,12 @@ export struct DesktopGoalBar {
           TextArea({ text: this.draft, placeholder: '目标内容' }).key('desktopGoalDraft')
             .accessibilityText('目标内容').layoutWeight(1).fontSize(13).lineHeight(20)
             .constraintSize({ minHeight: 36, maxHeight: 116 }).padding({ left: 4, right: 4, top: 7, bottom: 5 })
-            .backgroundColor(Color.Transparent).enabled(!this.busy).defaultFocus(true).enterKeyType(EnterKeyType.Done)
-            .onChange((value: string): void => { this.draft = value; })
-            .onSubmit((): void => { this.run(DesktopGoalAction.EDIT); })
-            .onKeyPreIme((event: KeyEvent): boolean => {
-              if (event.type !== KeyType.Down || this.busy) { return false; }
-              if (event.keyCode === KeyCode.KEYCODE_ESCAPE) { this.cancel(); return true; }
-              if (event.keyCode === KeyCode.KEYCODE_ENTER && !event.getModifierKeyState?.(['Shift'])) {
-                this.run(DesktopGoalAction.EDIT);
-                return true;
-              }
-              return false;
-            })
-          this.IconButton($r('app.media.dsh_dock_check'), '保存目标', 'desktopGoalSave', this.draft.trim().length > 0,
+            .backgroundColor(Color.Transparent).enabled(!this.busy).defaultFocus(true)
+            .enterKeyType(EnterKeyType.NEW_LINE)
+            .onChange((value: string, preview?: PreviewText): void => { this.goalDraftChanged(value, preview); })
+            .onKeyPreIme((event: KeyEvent): boolean => this.editKey(event))
+          this.IconButton($r('app.media.dsh_dock_check'), '保存目标', 'desktopGoalSave',
+            !this.composing && this.draft.trim().length > 0,
             (): void => { this.run(DesktopGoalAction.EDIT); })
           this.IconButton($r('app.media.dsh_dock_close'), '取消编辑', 'desktopGoalCancel', true,
             (): void => { this.cancel(); })

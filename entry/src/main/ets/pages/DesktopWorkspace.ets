@@ -16,6 +16,7 @@ import { DesktopTerminalPane } from '../desktop/DesktopTerminalPane';
 import { DesktopTerminalGuide, DesktopTerminalTitle } from '../desktop/DesktopTerminalChrome';
 import type { DesktopTerminalRow } from '../desktop/DesktopTerminalClient';
 import type { DesktopTerminalLaunchRequest } from '../desktop/DesktopTerminalShells';
+import { DesktopTerminalShellPreference } from '../desktop/DesktopTerminalShells';
 import { DesktopAgentTerminalInventory } from '../desktop/DesktopTerminalRosters';
 import type { DesktopTerminalRosterSink } from '../desktop/DesktopTerminalRosters';
 import { DesktopBrowserPane } from '../desktop/DesktopBrowserPane';
@@ -111,7 +112,7 @@ import type { DesktopConversation, DesktopConversationSnapshot } from '../deskto
 import { DesktopAccountSessionNotice, DesktopWorkspaceData } from '../desktop/DesktopWorkspaceData';
 import { DesktopWorkspacePicker } from '../desktop/DesktopWorkspacePicker';
 import type { DesktopWorkspacePickerRow } from '../desktop/DesktopWorkspacePickerModel';
-import { desktopWebSettingsSection, readDesktopNativeDestination } from '../desktop/DesktopWorkspaceHandoff';
+import { desktopTerminalShellHint, desktopWebSettingsSection, readDesktopNativeDestination } from '../desktop/DesktopWorkspaceHandoff';
 import type { DesktopCordisWebLocation, DesktopHandoffSubagent, DesktopNativeDestination, DesktopPluginLocation,
   DesktopScheduleLocation, DesktopWebDestination } from '../desktop/DesktopWorkspaceHandoff';
 import { DesktopCordisControl } from '../desktop/DesktopCordisControl';
@@ -838,6 +839,10 @@ struct DesktopWorkspace {
     const returned = readDesktopNativeDestination(this.nativeHandoff);
     this.nativeHandoff = '';
     const destination = returned?.host === this.hostUrl ? returned : undefined;
+    if (destination?.terminalShell !== undefined) {
+      const preference = new DesktopTerminalShellPreference(this.getUIContext().getHostContext(), this.browserOrigin());
+      preference.remember(destination.terminalShell);
+    }
     const selection = destination?.preserveSession === true ? undefined : destination;
     const schedule = destination?.schedule;
     const plugin = schedule === undefined ? destination?.plugin : undefined;
@@ -3658,17 +3663,19 @@ struct DesktopWorkspace {
       const workspaceId = !sessionId ? '' : session === this.sessionId ? this.workspaceId :
         this.groups.find((group: DesktopWorkspaceGroup): boolean =>
           group.sessions.some((row: SessionListItem): boolean => row.id === session))?.id ?? '';
+      const shell = new DesktopTerminalShellPreference(ui.getHostContext(), this.browserOrigin());
+      const terminalShell = desktopTerminalShellHint(shell.read());
       const target: DesktopWebDestination = {
         host: this.hostUrl, sessionId: sessionId, workspaceId: workspaceId, action: action,
         bundle: plugin?.kind === 'package' ? plugin.name : '', plugin: plugin, cordis: cordis, settings: settings,
-        schedule: schedule
+        schedule: schedule, terminalShell: terminalShell
       };
       const subagent = child ?? this.subagentAddresses.get(sessionId) ??
         (sessionId === this.sessionId ? this.selectedSubagent : undefined);
       if (subagent !== undefined && subagent.id === sessionId && subagent.mode !== 'external') {
         target.subagent = { parentSessionId: subagent.parentId, childSessionId: subagent.id, mode: subagent.mode };
       }
-      this.webHandoff = leaveExperiment ? '' : JSON.stringify(target);
+      this.webHandoff = leaveExperiment && terminalShell === undefined ? '' : JSON.stringify(target);
       hilog.warn(DOMAIN, TAG, 'DSHM-TRACE 从 ArkUI 打开 WebUI');
       await ui.getRouter().replaceUrl({ url: WEB_WORKSPACE_PAGE });
     } catch (_) {

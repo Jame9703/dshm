@@ -40,6 +40,22 @@ export interface DesktopScheduleLocation {
 }
 
 const SCHEDULE_FILTERS: string[] = ['active', 'paused', 'ended', 'all'];
+const TERMINAL_SHELL_KEY: string = 'dsh.terminal.shell';
+const TERMINAL_SHELL_CONTROL: RegExp = new RegExp('[\\x00-\\x1f\\x7f]');
+
+export function desktopTerminalShellHint(path?: string): string | undefined {
+  return path !== undefined && path.length <= 4096 && path.trim().length > 0 &&
+    !TERMINAL_SHELL_CONTROL.test(path) ? path : undefined;
+}
+
+export function buildDesktopTerminalShellScript(path: string): string {
+  const shell = desktopTerminalShellHint(path);
+  if (shell === undefined) { return 'false'; }
+  const key = JSON.stringify(TERMINAL_SHELL_KEY);
+  const value = JSON.stringify(shell);
+  return '(function () { try { if (localStorage.getItem(' + key + ') !== ' + value +
+    ') localStorage.setItem(' + key + ', ' + value + '); return true; } catch (_) { return false; } })()';
+}
 
 function readScheduleLocation(value?: Object): DesktopScheduleLocation | undefined {
   if (value === undefined) { return undefined; }
@@ -56,6 +72,7 @@ export interface DesktopWebDestination {
   workspaceId: string;
   action: string;
   bundle: string;
+  terminalShell?: string;
   plugin?: DesktopPluginLocation;
   cordis?: DesktopCordisWebLocation;
   settings?: string;
@@ -68,6 +85,7 @@ export interface DesktopNativeDestination {
   sessionId: string;
   parentId: string;
   mode: string;
+  terminalShell?: string;
   plugin?: DesktopPluginLocation;
   cordis?: DesktopCordisNativeLocation;
   settings?: string;
@@ -160,6 +178,8 @@ export function readDesktopWebDestination(value: string): DesktopWebDestination 
   const destination: DesktopWebDestination = { host: host, sessionId: getString(raw, 'sessionId') ?? '',
     workspaceId: getString(raw, 'workspaceId') ?? '', action: getString(raw, 'action') ?? '',
     bundle: getString(raw, 'bundle') ?? '' };
+  const terminalShell = desktopTerminalShellHint(getString(raw, 'terminalShell'));
+  if (terminalShell !== undefined) { destination.terminalShell = terminalShell; }
   const plugin = readPluginLocation(getRecord(raw, 'plugin'));
   if (plugin !== undefined) { destination.plugin = plugin; }
   if (destination.action === 'settings') {
@@ -201,6 +221,8 @@ export function readDesktopNativeDestination(value: string): DesktopNativeDestin
   if (!host || sessionId === undefined) { return undefined; }
   const destination: DesktopNativeDestination = { host: host, sessionId: sessionId,
     parentId: getString(raw, 'parentId') ?? '', mode: getString(raw, 'mode') ?? '' };
+  const terminalShell = desktopTerminalShellHint(getString(raw, 'terminalShell'));
+  if (terminalShell !== undefined) { destination.terminalShell = terminalShell; }
   const plugin = readPluginLocation(getRecord(raw, 'plugin'));
   if (plugin !== undefined) { destination.plugin = plugin; }
   const cordis = readCordisLocation(getRecord(raw, 'cordis'));
@@ -231,9 +253,11 @@ export function readDesktopWebContext(value: string, host: string): DesktopWebCo
   const settings = desktopNativeSettingsSection(getString(raw, 'settings') ?? '');
   const schedule = readScheduleLocation(getRecord(raw, 'schedule'));
   const fallback: DesktopWebContext = { appearance: appearance };
-  if (plugin !== undefined || cordis !== undefined || settings || schedule !== undefined) {
+  const terminalShell = desktopTerminalShellHint(getString(raw, 'terminalShell'));
+  if (plugin !== undefined || cordis !== undefined || settings || schedule !== undefined || terminalShell !== undefined) {
     fallback.destination = { host: host, sessionId: '', parentId: '', mode: '', plugin: plugin, cordis: cordis,
       settings: settings || undefined, schedule: schedule, preserveSession: true };
+    if (terminalShell !== undefined) { fallback.destination.terminalShell = terminalShell; }
   }
   const selection = getRecord(raw, 'selection');
   if (selection === undefined) { return fallback; }
@@ -244,6 +268,7 @@ export function readDesktopWebContext(value: string, host: string): DesktopWebCo
     return fallback;
   }
   const destination: DesktopNativeDestination = { host: host, sessionId: sessionId, parentId: '', mode: '' };
+  if (terminalShell !== undefined) { destination.terminalShell = terminalShell; }
   if (child !== undefined) {
     const address = readHandoffSubagent(child, sessionId);
     if (address === undefined) { return fallback; }
@@ -263,6 +288,8 @@ export function buildDesktopWebContextScript(page: string): string {
   return "(function () {\n" +
     "  if (window !== window.top || location.origin + location.pathname !== " + JSON.stringify(page) + ") return null;\n" +
     "  var selection = null;\n" +
+    "  var terminalShell;\n" +
+    "  try { terminalShell = localStorage.getItem(" + JSON.stringify(TERMINAL_SHELL_KEY) + "); } catch (_) {}\n" +
     "  try { selection = JSON.parse(localStorage.getItem('dsh.sessions.current')); } catch (_) {}\n" +
     "  var plugin, panel = document.querySelector('[data-plugin-panel]');\n" +
     "  if (panel && panel.getClientRects().length) {\n" +
@@ -305,7 +332,8 @@ export function buildDesktopWebContextScript(page: string): string {
     "  }\n" +
     "  var settings = " + desktopWebSettingsMarkerScript() + ";\n" +
     "  var schedule = " + desktopWebScheduleLocationScript() + ";\n" +
-    "  return JSON.stringify({ appearance: document.documentElement.getAttribute('data-ds-theme-source'), selection, plugin, cordis, ancestors, settings, schedule });\n" +
+    "  return JSON.stringify({ appearance: document.documentElement.getAttribute('data-ds-theme-source'), " +
+    "selection, plugin, cordis, ancestors, settings, schedule, terminalShell });\n" +
     "})()";
 }
 
