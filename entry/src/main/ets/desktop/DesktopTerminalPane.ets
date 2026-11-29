@@ -27,6 +27,7 @@ const INSET: number = 10;
 const INPUT_ID: string = 'desktopNativeTerminalInput';
 const MULTI_CLICK_MS: number = 400;
 const SCROLL_INTERVAL_MS: number = 70;
+const DEFAULT_MOUSE_WHEEL_STEP: number = 3;
 const CURSOR_BLINK_HALF_MS: number = 500;
 const NO_BUTTON: number = -1;
 const MOUSE_LEFT: number = 0;
@@ -52,6 +53,18 @@ interface TerminalPointer {
   ctrl: boolean;
   alt: boolean;
   shift: boolean;
+}
+
+interface TerminalAxisDelivery {
+  timestamp: number;
+  deviceId?: number;
+  source: SourceType;
+  tool: SourceTool;
+  vertical: number;
+  horizontal: number;
+  scrollStep?: number;
+  historyOnly: boolean;
+  point: TerminalPointer;
 }
 
 interface TerminalLinkPress {
@@ -148,6 +161,7 @@ export struct DesktopTerminalPane {
   private charWidth: number = 8;
   private canvasFontFamily: string = 'monospace';
   private scrollY: number = 0;
+  private lastWheelDelivery?: TerminalAxisDelivery;
   private inputFocused: boolean = false;
   private inputHasFocus: boolean = false;
   private inputWindowActive: boolean = true;
@@ -617,6 +631,7 @@ export struct DesktopTerminalPane {
   }
 
   private resetMouse(release: boolean): void {
+    this.lastWheelDelivery = undefined;
     if (release) { this.finishReportedMouse(); }
     else {
       this.reportedButton = NO_BUTTON;
@@ -860,30 +875,60 @@ export struct DesktopTerminalPane {
     }
   }
 
-  private terminalWheel(event: AxisEvent): void {
-    const client = this.client;
-    if (client === undefined || !this.shown) { return; }
+  private terminalWheel(event: AxisEvent, historyOnly: boolean = false): void {
+    if (event.action !== AxisAction.UPDATE) { this.lastWheelDelivery = undefined; }
+    if (event.action !== AxisAction.BEGIN && event.action !== AxisAction.UPDATE) { return; }
+    if (!this.active || !this.shown || this.client === undefined) { return; }
     const vertical = event.getVerticalAxisValue();
     const horizontal = event.getHorizontalAxisValue();
-    const delta = vertical === 0 ? horizontal : vertical;
+    if (!Number.isFinite(vertical) || vertical === 0) { return; }
     const point = this.pointer(event.x, event.y, event);
-    if (delta === 0 || point.shift) { return; }
+    const previous = this.lastWheelDelivery;
+    if (Number.isFinite(event.timestamp) && event.timestamp > 0) {
+      // A physical detent can carry movement on BEGIN. Suppress only a repeated delivery of the same input.
+      if (previous !== undefined && previous.timestamp === event.timestamp && previous.deviceId === event.deviceId &&
+        previous.source === event.source && previous.tool === event.sourceTool && previous.vertical === vertical &&
+        previous.horizontal === horizontal && previous.scrollStep === event.scrollStep &&
+        previous.historyOnly === historyOnly && previous.point.x === point.x && previous.point.y === point.y &&
+        previous.point.ctrl === point.ctrl && previous.point.alt === point.alt && previous.point.shift === point.shift) {
+        return;
+      }
+      this.lastWheelDelivery = { timestamp: event.timestamp, deviceId: event.deviceId, source: event.source,
+        tool: event.sourceTool, vertical: vertical, horizontal: horizontal, scrollStep: event.scrollStep,
+        historyOnly: historyOnly, point: point };
+    } else {
+      this.lastWheelDelivery = undefined;
+    }
+    const discrete = event.sourceTool === SourceTool.MOUSE ||
+      (event.sourceTool !== SourceTool.TOUCHPAD && (event.scrollStep ?? 0) > 0);
+    const mouseStep = discrete ? Math.max(1, Math.min(40, event.scrollStep || DEFAULT_MOUSE_WHEEL_STEP)) : 0;
+    this.routeTerminalWheel(vertical, horizontal, mouseStep, point, historyOnly);
+  }
+
+  private routeTerminalWheel(vertical: number, horizontal: number, mouseStep: number, point: TerminalPointer,
+    historyOnly: boolean): void {
+    const client = this.client;
+    if (client === undefined || !this.shown || !Number.isFinite(vertical) || vertical === 0 || point.shift) { return; }
     const modes = client.mouseModes();
-    const hasWheelReport = this.state?.writable === true && modes !== undefined &&
-      modes.tracking !== 'none' && modes.tracking !== 'x10';
-    const discrete = event.sourceTool === SourceTool.MOUSE || (event.scrollStep ?? 0) > 0;
-    const units = discrete ? Math.sign(delta) * Math.max(1, Math.min(40, event.scrollStep || 3)) : delta;
-    const steps = client.wheelSteps(units, discrete ? 1 : 0, this.lineHeight(), point.ctrl, point.alt, false);
-    if (steps === 0) { return; }
-    if (hasWheelReport) {
-      this.sendPointer(point, MOUSE_WHEEL, (vertical === 0 ? 2 : 0) + (steps > 0 ? 1 : 0));
-    } else if (vertical !== 0) {
-      if (modes?.alternateWheel && this.state?.writable) {
+    const reportsMouse = modes !== undefined && modes.tracking !== 'none' && modes.tracking !== 'x10';
+    const units = mouseStep > 0 ? Math.sign(vertical) * mouseStep : vertical;
+    const mode = mouseStep > 0 ? 1 : 0;
+    if (!historyOnly && (reportsMouse || modes?.alternateWheel === true)) {
+      if (this.state?.writable !== true) { return; }
+      const steps = client.wheelSteps(units, mode, this.lineHeight(), point.ctrl, point.alt, false);
+      if (steps === 0) { return; }
+      if (reportsMouse) {
+        this.sendPointer(point, MOUSE_WHEEL, steps > 0 ? 1 : 0);
+      } else {
         const prefix = client.applicationCursor() ? 'O' : '[';
         client.write(ESC + prefix + (steps > 0 ? 'B' : 'A'), false);
-      } else {
-        client.scroll(steps);
       }
+      return;
+    }
+    if (Math.abs(horizontal) <= Math.abs(vertical)) {
+      // A default Harmony scroll step is one 120-unit xterm mouse wheel detent.
+      const historyUnits = mode === 1 ? units / DEFAULT_MOUSE_WHEEL_STEP : units;
+      client.scrollHistoryWheel(historyUnits, mode, this.lineHeight(), point.alt);
     }
   }
 
@@ -1330,15 +1375,7 @@ export struct DesktopTerminalPane {
       this.delayScrollbackHide();
     })
     .onMouse((event: MouseEvent): void => { this.scrollbackMouse(event); })
-    .onAxisEvent((event: AxisEvent): void => {
-      const delta = event.getVerticalAxisValue();
-      if (delta === 0) { return; }
-      const discrete = event.sourceTool === SourceTool.MOUSE || (event.scrollStep ?? 0) > 0;
-      const units = discrete ? Math.sign(delta) * Math.max(1, Math.min(40, event.scrollStep || 3)) : delta;
-      const client = this.client;
-      const lines = client?.wheelSteps(units, discrete ? 1 : 0, this.lineHeight(), false, false, false) ?? 0;
-      if (lines !== 0) { client?.scroll(lines); }
-    })
+    .onAxisEvent((event: AxisEvent): void => { this.terminalWheel(event, true); })
     .priorityGesture(GestureGroup(GestureMode.Exclusive,
       PanGesture({ direction: PanDirection.All, distance: 1 })
         .allowedTypes([SourceTool.MOUSE, SourceTool.TOUCHPAD, SourceTool.Finger, SourceTool.Pen])

@@ -137,7 +137,7 @@ function questionsOf(value: Object): DesktopQuestion[] {
       header: getString(item, 'header') ?? '',
       options: options,
       multi: getBoolean(item, 'multiSelect') === true,
-      custom: getString(intent, 'kind') !== 'plan-review'
+      custom: true
     });
   }
   return result;
@@ -290,6 +290,8 @@ export class DesktopInteractions {
       this.send(id, 'next');
       return;
     }
+    const planReview = approval ? undefined : planReviewOf(request, questions);
+    if (planReview !== undefined) { questions[0].custom = false; }
     const wait = getRecord(request, 'wait');
     const displayReason = getRecord(request, 'displayReason');
     const row: DesktopInteraction = {
@@ -303,7 +305,7 @@ export class DesktopInteractions {
       questions: questions,
       continued: false,
       timed: getBoolean(wait, 'timed') === true,
-      planReview: approval ? undefined : planReviewOf(request, questions)
+      planReview: planReview
     };
     const projection = this.questionProjections.get(sessionId);
     if (!approval && row.callId && (projection?.settled.has(row.callId) || projection?.queued.has(row.callId))) { return; }

@@ -522,6 +522,10 @@ export class DesktopTerminalClient {
     return this.emulator?.wheelSteps(delta, mode, lineHeight, ctrl, alt, shift) ?? 0;
   }
 
+  scrollHistoryWheel(delta: number, mode: number, lineHeight: number, alt: boolean): void {
+    if (this.emulator?.scrollHistoryWheel(delta, mode, lineHeight, alt)) { this.draw(); }
+  }
+
   dispose(): void {
     this.live = false;
     this.retainedColors = undefined;

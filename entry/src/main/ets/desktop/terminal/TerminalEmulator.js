@@ -73,6 +73,7 @@ class TerminalEmulator {
     this.mouseService = this.terminal._core.coreMouseService;
     this.reportingMouse = undefined;
     this.partialWheel = 0;
+    this.historyWheel = undefined;
     this.focused = false;
     this.replaying = false;
     this.reportFocus = () => onReply(this.focused ? '\x1b[I' : '\x1b[O');
@@ -93,6 +94,12 @@ class TerminalEmulator {
     this.pendingWrites = 0;
     this.terminal.buffer.onBufferChange(() => {
       this.selectionEpoch = ++selectionEpoch;
+      this.historyWheel = undefined;
+    });
+    this.terminal.parser.registerEscHandler({ final: 'c' }, () => {
+      this.partialWheel = 0;
+      this.historyWheel = undefined;
+      return false;
     });
     this.colorOverrides = new Map();
     this.defaultForeground = '#202124';
@@ -149,6 +156,10 @@ class TerminalEmulator {
       this.pendingWrites--;
       this.linkRevision++;
       if (initialReplay) this.replaying = false;
+      if (this.historyWheel !== undefined) {
+        const buffer = this.terminal.buffer.active;
+        if (buffer.baseY === 0 || buffer.viewportY !== this.historyWheel.row) this.historyWheel = undefined;
+      }
       // xterm only registers stable markers on its normal buffer.
       if (this.terminal.buffer.active.type === 'alternate') this.selectionEpoch = ++selectionEpoch;
       done();
@@ -156,7 +167,10 @@ class TerminalEmulator {
   }
 
   resize(cols, rows) {
-    if (cols !== this.terminal.cols || rows !== this.terminal.rows) this.linkRevision++;
+    if (cols !== this.terminal.cols || rows !== this.terminal.rows) {
+      this.linkRevision++;
+      this.historyWheel = undefined;
+    }
     if (cols !== this.terminal.cols ||
         (rows !== this.terminal.rows && this.terminal.buffer.active.type === 'alternate')) {
       this.selectionEpoch = ++selectionEpoch;
@@ -165,10 +179,12 @@ class TerminalEmulator {
   }
 
   scroll(lines) {
+    this.historyWheel = undefined;
     this.terminal.scrollLines(lines);
   }
 
   scrollToLine(line) {
+    this.historyWheel = undefined;
     const buffer = this.terminal.buffer.active;
     const top = Math.max(0, Math.min(buffer.baseY, Math.round(line)));
     if (!Number.isFinite(top) || top === buffer.viewportY) return false;
@@ -177,6 +193,7 @@ class TerminalEmulator {
   }
 
   scrollToBottom() {
+    this.historyWheel = undefined;
     const buffer = this.terminal.buffer.active;
     if (buffer.viewportY === buffer.baseY) return false;
     this.terminal.scrollToBottom();
@@ -240,6 +257,27 @@ class TerminalEmulator {
     const steps = Math.trunc(this.partialWheel);
     this.partialWheel %= 1;
     return steps;
+  }
+
+  scrollHistoryWheel(deltaY, deltaMode, lineHeight, alt) {
+    const buffer = this.terminal.buffer.active;
+    if (buffer.baseY === 0 || (deltaMode !== 0 && deltaMode !== 1) || !Number.isFinite(deltaY) || deltaY === 0 ||
+        !Number.isFinite(lineHeight) || lineHeight <= 0) return false;
+
+    // The bundled browser viewport scales StandardWheelEvent units by 50 CSS px.
+    // Retain that pixel position separately from the row displayed by the headless buffer.
+    const options = this.terminal.options;
+    const normalized = deltaMode === 1 ? deltaY : deltaY / 40;
+    const delta = normalized * 50 * options.scrollSensitivity * (alt ? options.fastScrollSensitivity : 1);
+    const previous = this.historyWheel;
+    const start = previous?.row === buffer.viewportY && previous.lineHeight === lineHeight ?
+      previous.offset : buffer.viewportY * lineHeight;
+    const offset = Math.max(0, Math.min(buffer.baseY * lineHeight, start + Math.sign(delta) * Math.ceil(Math.abs(delta))));
+    const row = Math.round(offset / lineHeight);
+    const changed = row !== buffer.viewportY;
+    if (changed) this.terminal.scrollToLine(row);
+    this.historyWheel = { row, lineHeight, offset };
+    return changed;
   }
 
   paste(value) {

@@ -107,6 +107,8 @@ export interface TerminalEmulator {
   mouse(event: TerminalMouseInput): boolean;
   /** Signed wheel units. Delta mode 0 is pixels, 1 is lines, 2 is pages. */
   wheelSteps(deltaY: number, deltaMode: number, lineHeight: number, ctrl: boolean, alt: boolean, shift: boolean): number;
+  /** Local history wheel. Delta mode 0 is pixels, 1 is normalized mouse wheel units. */
+  scrollHistoryWheel(deltaY: number, deltaMode: number, lineHeight: number, alt: boolean): boolean;
   paste(text: string): string;
   visibleText(): string;
   linkAt(screenRow: number, column: number, viewportTop: number, revision: number,
