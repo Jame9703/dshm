@@ -1834,7 +1834,7 @@ export struct DesktopConversationPane {
       event.getModifierKeyState?.(['Shift']) !== true;
     const target: DesktopStopTarget | undefined = eligible ?
       { sessionId: this.sessionId, turnSequence: turn, region: region } : undefined;
-    const stop = this.stopSequence.press(target, event.timestamp, event.deviceId);
+    const stop = this.stopSequence.press(target, event.timestamp, event.deviceId, this.snapshot?.stopSequenceMs);
     if (target === undefined) { return false; }
     event.stopPropagation();
     if (stop) { this.onStop(); }

@@ -146,6 +146,7 @@ function officialSettingHint(ns: string, key: string): string {
 export struct SettingRow {
   /** 要显示（并可能被修改）的设置项 */
   @Prop item: SettingItem;
+  @Prop desktopBusySend: boolean = false;
 
   onToggleSetting: (key: string, value: boolean) => void = () => {
   };
@@ -167,7 +168,72 @@ export struct SettingRow {
     });
   }
 
+  private busySendValue(): string {
+    return this.item.textValue === 'steer' ? 'steer' : 'queue';
+  }
+
+  private busySendLabel(value: string): Resource {
+    return value === 'steer' ? $r('app.string.desktop_busy_send_steer') : $r('app.string.desktop_busy_send_queue');
+  }
+
+  private busySendChoices(): string[] {
+    return ['queue', 'steer'].filter((value: string): boolean =>
+      this.item.choices.some((choice: SettingChoice): boolean => choice.value === value));
+  }
+
+  @Builder
+  private BusySendMenu() {
+    Menu() {
+      ForEach(this.busySendChoices(), (value: string): void => {
+        MenuItem({ content: this.busySendLabel(value) })
+          .key('desktopBusySendBehavior-' + value)
+          .selectIcon(true)
+          .selected(this.busySendValue() === value)
+          .onChange((): void => {
+            const current: string = this.busySendValue();
+            if (this.item.hostWritable && !this.item.readOnly && current !== value) {
+              this.onPickChoice(this.item.key, current, value);
+            }
+          })
+      }, (value: string): string => value)
+    }
+  }
+
+  @Builder
+  private BusySendSetting() {
+    Row({ space: 8 }) {
+      Column({ space: 4 }) {
+        Text($r('app.string.desktop_busy_send_title')).fontSize(14).fontColor($r('sys.color.font_primary')).width('100%')
+        Text($r('app.string.desktop_busy_send_description')).fontSize(12)
+          .fontColor($r('sys.color.font_tertiary')).width('100%')
+      }.layoutWeight(1)
+      Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.NORMAL }) {
+        Row({ space: 12 }) {
+          Text(this.busySendLabel(this.busySendValue())).fontSize(14)
+            .fontColor($r('sys.color.font_primary')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          Image($r('app.media.dsh_queue_chevron_down_outline')).width(12).height(12)
+            .supportSvg2(true).draggable(false).accessibilityLevel('no')
+        }
+      }.key('desktopBusySendBehavior').height(36).padding({ left: 14, right: 14 }).borderRadius(8)
+        .constraintSize({ maxWidth: '48%' })
+        .accessibilityText($r('app.string.desktop_busy_send_title'))
+        .accessibilityDescription(this.busySendLabel(this.busySendValue()))
+        .enabled(this.item.hostWritable && !this.item.readOnly && this.busySendChoices().length > 0)
+        .bindMenu(this.BusySendMenu, desktopMenuOptions(Placement.BottomRight))
+    }.key('desktopBusySendPreference').width('100%').padding({ top: 16, bottom: 16 })
+      .borderWidth({ bottom: 0.5 }).borderColor($r('sys.color.comp_divider'))
+  }
+
   build() {
+    if (this.desktopBusySend && this.item.key === 'ui-conversation.busyEnter' && this.item.kind === SettingKind.CHOICE) {
+      this.BusySendSetting()
+    } else {
+      this.GeneralSetting()
+    }
+  }
+
+  @Builder
+  private GeneralSetting() {
     Row({ space: Sp.M }) {
       Column({ space: 2 }) {
         Row({ space: Sp.XS }) {

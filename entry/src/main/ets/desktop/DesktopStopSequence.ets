@@ -9,9 +9,17 @@ export interface DesktopStopTarget {
 interface DesktopStopPress {
   target: DesktopStopTarget;
   timestamp: number;
+  intervalNs: number;
 }
 
-const STOP_INTERVAL_NS: number = 500_000_000;
+export const DESKTOP_STOP_SHORTCUTS_NS: string = 'shortcuts';
+export const DEFAULT_DESKTOP_STOP_SEQUENCE_MS: number = 500;
+const MAX_STOP_SEQUENCE_MS: number = 2_147_483_646;
+
+export function desktopStopSequenceMs(value: number | undefined): number {
+  return value !== undefined && Number.isInteger(value) && value >= 1 && value <= MAX_STOP_SEQUENCE_MS ?
+    value : DEFAULT_DESKTOP_STOP_SEQUENCE_MS;
+}
 
 /** ArkUI repeat events have no repeat flag. A second press requires an intervening key-up. */
 export class DesktopStopSequence {
@@ -46,17 +54,18 @@ export class DesktopStopSequence {
     }
   }
 
-  press(target: DesktopStopTarget | undefined, timestamp: number, device: number): boolean {
+  press(target: DesktopStopTarget | undefined, timestamp: number, device: number,
+    intervalMs: number = DEFAULT_DESKTOP_STOP_SEQUENCE_MS): boolean {
     const repeated = this.heldDevice === device;
     this.heldDevice = device;
     const first = this.first;
     this.disarm();
     if (target === undefined || repeated || !Number.isFinite(timestamp)) { return false; }
     const age = first === undefined ? -1 : timestamp - first.timestamp;
-    if (first !== undefined && age >= 0 && age <= STOP_INTERVAL_NS &&
+    if (first !== undefined && age >= 0 && age <= first.intervalNs &&
       first.target.sessionId === target.sessionId && first.target.turnSequence === target.turnSequence &&
       first.target.region === target.region) { return true; }
-    this.first = { target: target, timestamp: timestamp };
+    this.first = { target: target, timestamp: timestamp, intervalNs: intervalMs * 1_000_000 };
     return false;
   }
 }

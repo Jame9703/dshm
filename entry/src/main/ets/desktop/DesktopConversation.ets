@@ -31,6 +31,7 @@ import type { DesktopCordisCard } from './DesktopCordisCards';
 import type { DesktopCordisRuntime } from './DesktopCordisRuntime';
 import { DesktopTrajectoryLog } from './DesktopTrajectoryLog';
 import { DesktopChatUsageState } from './DesktopChatUsageModel';
+import { DEFAULT_DESKTOP_STOP_SEQUENCE_MS } from './DesktopStopSequence';
 import { DEFAULT_DESKTOP_TRANSCRIPT_POLICY, DesktopTranscriptTurnTimeline } from './DesktopTranscriptPresentation';
 import type { DesktopTranscriptPolicy, DesktopTranscriptTurn } from './DesktopTranscriptPresentation';
 import { desktopTranscriptNoticeSequence, DesktopTranscriptNoticeTimeline } from './DesktopTranscriptNoticesModel';
@@ -242,6 +243,7 @@ export interface DesktopConversationSnapshot {
   turnOutline: DesktopTurnOutlineEntry[];
   chatUsage: DesktopChatUsageSnapshot;
   compactUsage: boolean;
+  stopSequenceMs: number;
   transcriptPolicy: DesktopTranscriptPolicy;
   transcriptTurns: DesktopTranscriptTurn[];
   submissionEchoes: DesktopSubmissionEcho[];
@@ -360,6 +362,7 @@ export class DesktopConversation {
   private readonly trajectory: DesktopTrajectoryLog = new DesktopTrajectoryLog();
   private readonly chatUsage = new DesktopChatUsageState();
   private compactUsage: boolean = false;
+  private stopSequenceMs: number = DEFAULT_DESKTOP_STOP_SEQUENCE_MS;
   private transcriptPolicy: DesktopTranscriptPolicy = DEFAULT_DESKTOP_TRANSCRIPT_POLICY;
   private readonly transcriptTimeline = new DesktopTranscriptTurnTimeline();
   private readonly transcriptNotices = new DesktopTranscriptNoticeTimeline();
@@ -883,13 +886,15 @@ export class DesktopConversation {
     return '';
   }
 
-  setPreferences(steers: boolean, compactUsage: boolean, transcriptPolicy: DesktopTranscriptPolicy): void {
+  setPreferences(steers: boolean, compactUsage: boolean, transcriptPolicy: DesktopTranscriptPolicy,
+    stopSequenceMs: number): void {
     const previous = this.transcriptPolicy;
-    if (this.busyEnterSteers === steers && this.compactUsage === compactUsage &&
+    if (this.busyEnterSteers === steers && this.compactUsage === compactUsage && this.stopSequenceMs === stopSequenceMs &&
       previous.displayMode === transcriptPolicy.displayMode && previous.collapseTiming === transcriptPolicy.collapseTiming &&
       previous.foldedReplies === transcriptPolicy.foldedReplies) { return; }
     this.busyEnterSteers = steers;
     this.compactUsage = compactUsage;
+    this.stopSequenceMs = stopSequenceMs;
     this.transcriptPolicy = transcriptPolicy;
     this.publish();
   }
@@ -2250,7 +2255,7 @@ export class DesktopConversation {
       transcript: this.transcript, partial: desktopHideActionCardFences(this.partial),
       liveAttempt: this.activeAssistantPresentation(), liveAssistantCommit: this.liveAssistantCommit,
       turnOutline: this.turnOutline, loadTurnHistory: this.loadTurnHistory,
-      chatUsage: this.chatUsage.stats(), compactUsage: this.compactUsage,
+      chatUsage: this.chatUsage.stats(), compactUsage: this.compactUsage, stopSequenceMs: this.stopSequenceMs,
       transcriptPolicy: this.transcriptPolicy, transcriptTurns: transcriptTurns,
       submissionEchoes: submissionEchoes,
       readTrajectory: this.readTrajectory, trajectoryRevision: this.trajectory.version(),

@@ -40,6 +40,10 @@ import { decodeDesktopMarkdownMath } from '../desktop/DesktopMarkdownMathImage';
 import { supportsDesktopMarkdownCodeLanguage } from '../desktop/DesktopMarkdownCodeEngine';
 import lazy { createDesktopMarkdownCodeHighlighter } from '../desktop/DesktopMarkdownCodeClient';
 import type { DesktopMarkdownCodeHighlighter, DesktopMarkdownCodeToken } from '../desktop/DesktopMarkdownCodeEngine';
+import { desktopMarkdownDiffFence, desktopMarkdownDiffGroups, DesktopMarkdownDiffKind,
+  parseDesktopMarkdownDiff } from '../desktop/DesktopMarkdownDiffModel';
+import type { DesktopMarkdownDiff, DesktopMarkdownDiffGroup, DesktopMarkdownDiffRow } from '../desktop/DesktopMarkdownDiffModel';
+import { StartupFrameCallback } from '../common/DesktopStartup';
 import { desktopInlineCodeHttpUrl, DesktopReplyFileVocabulary } from '../desktop/DesktopReplyFileMentions';
 import { desktopFileContextCopyPath, desktopFileContextPathItems, desktopFileContextTransferItems,
   DesktopFileContextAction, DesktopFileContextItem } from '../desktop/DesktopFileContextModel';
@@ -127,6 +131,29 @@ interface MarkdownCodeHighlight {
   lines: DesktopMarkdownCodeToken[][];
 }
 
+interface MarkdownDiffRequest {
+  source: string;
+  sides: Map<string, DesktopMarkdownCodeHighlighter>;
+}
+
+interface MarkdownDiffHighlight {
+  group: DesktopMarkdownDiffGroup;
+  lines?: DesktopMarkdownCodeToken[][];
+}
+
+interface MarkdownDiffBand {
+  row: number;
+  kind: DesktopMarkdownDiffKind;
+  top: number;
+  height: number;
+}
+
+interface MarkdownDiffLayout {
+  source: string;
+  wrapped: boolean;
+  bands: MarkdownDiffBand[];
+}
+
 @Component
 export struct MarkdownRenderer {
   /**
@@ -177,6 +204,9 @@ export struct MarkdownRenderer {
   private selectedMentionRows: string[] = [];
   private readonly codeCopyTimers: Map<string, number> = new Map();
   private readonly codeRequests: Map<string, MarkdownCodeRequest> = new Map();
+  private readonly diffRequests: Map<string, MarkdownDiffRequest> = new Map();
+  private readonly diffModels: WeakMap<MdBlock, DesktopMarkdownDiff> = new WeakMap();
+  @State private diffLayouts?: Map<string, MarkdownDiffLayout> = undefined;
   @State private codeHighlights?: Map<string, MarkdownCodeHighlight> = undefined;
   @State private darkCode: boolean = false;
   private highlightedMarkdown: string = '';
@@ -224,7 +254,8 @@ export struct MarkdownRenderer {
   onTextChanged(): void {
     this.cancelMentionMenu();
     this.clearInlineImageGeometry();
-    if ((this.codeRequests.size > 0 || this.codeHighlights !== undefined) &&
+    if ((this.codeRequests.size > 0 || this.diffRequests.size > 0 || this.codeHighlights !== undefined ||
+      this.diffLayouts !== undefined) &&
       !this.text.startsWith(this.highlightedMarkdown)) {
       this.resetCodeHighlights();
     }
@@ -1474,15 +1505,16 @@ export struct MarkdownRenderer {
       if (b.text.length > 0) { this.codeToolbar(b, index) }
       if (this.unwrappedCode.has(index)) {
         Scroll() {
-          this.codeText(b, index, false)
+          this.codeContent(b, index, false)
         }.key('desktopMarkdownCodeUnwrapped-' + index).width('100%')
           .scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Auto).align(Alignment.TopStart)
       } else {
-        this.codeText(b, index, true)
+        this.codeContent(b, index, true)
       }
     }
     .key('desktopMarkdownCodeBlock-' + index).width('100%').alignItems(HorizontalAlign.Start)
-    .padding(Sp.S)
+    .padding({ top: Sp.S, bottom: Sp.S, left: desktopMarkdownDiffFence(b.lang) ? 0 : Sp.S,
+      right: desktopMarkdownDiffFence(b.lang) ? 0 : Sp.S })
     .borderRadius(Radius.S)
     .backgroundColor(SemanticColor.BG_SECONDARY)
     .borderWidth(Border.HAIRLINE)
@@ -1508,13 +1540,19 @@ export struct MarkdownRenderer {
   private resetCodeHighlights(): void {
     this.codeRequests.forEach((request: MarkdownCodeRequest): void => { request.highlighter.reset(); });
     this.codeRequests.clear();
+    this.diffRequests.forEach((request: MarkdownDiffRequest): void => {
+      request.sides.forEach((side: DesktopMarkdownCodeHighlighter): void => { side.reset(); });
+    });
+    this.diffRequests.clear();
     this.codeHighlights = undefined;
+    if (this.diffLayouts !== undefined) { this.diffLayouts = undefined; }
     this.highlightedMarkdown = '';
   }
 
   private highlightCode(block: MdBlock, index: string): void {
     const language = block.lang;
     const source = this.codeSource(block);
+    if (desktopMarkdownDiffFence(language)) { this.highlightDiff(block, index, source); return; }
     if (!this.mounted || !source || !supportsDesktopMarkdownCodeLanguage(language)) { return; }
     const previous = this.codeRequests.get(index);
     if (previous?.source === source && previous.language === language) { return; }
@@ -1535,6 +1573,56 @@ export struct MarkdownRenderer {
       }
       const highlights = new Map<string, MarkdownCodeHighlight>(this.codeHighlights);
       highlights.set(index, { source: source, language: language, lines: lines });
+      this.codeHighlights = highlights;
+    }).catch((): void => {});
+  }
+
+  private diffModel(block: MdBlock): DesktopMarkdownDiff {
+    const cached = this.diffModels.get(block);
+    if (cached !== undefined) { return cached; }
+    const parsed = parseDesktopMarkdownDiff(this.codeSource(block));
+    this.diffModels.set(block, parsed);
+    return parsed;
+  }
+
+  private highlightDiff(block: MdBlock, index: string, source: string): void {
+    const previous = this.diffRequests.get(index);
+    if (!this.mounted || !source || previous?.source === source) { return; }
+    const model = this.diffModel(block);
+    const groups = desktopMarkdownDiffGroups(model);
+    if (groups.length === 0) { return; }
+    const manager = this.getUIContext().getHostContext()?.resourceManager;
+    if (manager === undefined) { return; }
+    if (this.codeRequests.size === 0 && this.diffRequests.size === 0) { this.darkCode = this.readDarkCode(); }
+    const request: MarkdownDiffRequest = { source: source, sides: new Map<string, DesktopMarkdownCodeHighlighter>() };
+    const waiting: Promise<MarkdownDiffHighlight>[] = [];
+    for (const group of groups) {
+      const side = previous?.sides.get(group.key) ?? createDesktopMarkdownCodeHighlighter(
+        (path: string): Promise<Uint8Array> => manager.getRawFileContent(path));
+      request.sides.set(group.key, side);
+      waiting.push(side.update(group.source, group.language).then((lines: DesktopMarkdownCodeToken[][] | undefined): MarkdownDiffHighlight => {
+        return { group: group, lines: lines };
+      }).catch((): MarkdownDiffHighlight => { return { group: group }; }));
+    }
+    previous?.sides.forEach((side: DesktopMarkdownCodeHighlighter, key: string): void => {
+      if (!request.sides.has(key)) { side.reset(); }
+    });
+    this.diffRequests.set(index, request);
+    this.highlightedMarkdown = this.text;
+    Promise.all(waiting).then((results: MarkdownDiffHighlight[]): void => {
+      if (!this.mounted || this.diffRequests.get(index) !== request) { return; }
+      const lines: DesktopMarkdownCodeToken[][] = model.rows.map((): DesktopMarkdownCodeToken[] => []);
+      for (const result of results) {
+        if (result.lines === undefined) { continue; }
+        for (let position = 0; position < result.group.rows.length; position++) {
+          const row = result.group.rows[position];
+          if (result.group.old || model.rows[row].kind === DesktopMarkdownDiffKind.ADD) {
+            lines[row] = result.lines[position] ?? [];
+          }
+        }
+      }
+      const highlights = new Map<string, MarkdownCodeHighlight>(this.codeHighlights);
+      highlights.set(index, { source: source, language: block.lang, lines: lines });
       this.codeHighlights = highlights;
     }).catch((): void => {});
   }
@@ -1619,7 +1707,106 @@ export struct MarkdownRenderer {
         .accessibilityText(this.copyCodeLabel(index)).focusOnTouch(false)
         .bindTips(this.copyCodeLabel(index), { appearingTime: 480, enableArrow: false })
         .onClick((): void => { this.copyCode(block, index); })
-    }.width('100%')
+    }.width('100%').padding({ left: desktopMarkdownDiffFence(block.lang) ? 16 : 0,
+      right: desktopMarkdownDiffFence(block.lang) ? 16 : 0 })
+  }
+
+  private diffColor(kind: DesktopMarkdownDiffKind): Resource {
+    switch (kind) {
+      case DesktopMarkdownDiffKind.ADD: return $r('app.color.desktop_markdown_diff_add_marker');
+      case DesktopMarkdownDiffKind.DELETE: return $r('app.color.desktop_markdown_diff_delete_marker');
+      case DesktopMarkdownDiffKind.META: return $r('app.color.desktop_markdown_diff_meta');
+      default: return $r('app.color.desktop_markdown_diff_secondary');
+    }
+  }
+
+  private diffTokens(block: MdBlock, index: string, row: number): DesktopMarkdownCodeToken[] {
+    const highlight = this.codeHighlights?.get(index);
+    if (highlight === undefined || highlight.language !== block.lang || highlight.source !== this.codeSource(block)) { return []; }
+    return highlight.lines[row] ?? [];
+  }
+
+  private diffBands(block: MdBlock, index: string, wrapped: boolean): MarkdownDiffBand[] {
+    const layout = this.diffLayouts?.get(index);
+    return layout?.source === this.codeSource(block) && layout.wrapped === wrapped ? layout.bands : [];
+  }
+
+  private measureDiff(block: MdBlock, index: string, wrapped: boolean): void {
+    const controller = this.quoteOptions(index, true)?.controller;
+    if (!this.mounted || controller === undefined) { return; }
+    const source = this.codeSource(block);
+    const bands: MarkdownDiffBand[] = [];
+    try {
+      const ui = this.getUIContext();
+      const layout = controller.getLayoutManager();
+      const rows = this.diffModel(block).rows;
+      for (let row = 0; row < rows.length; row++) {
+        const item = rows[row];
+        if (item.kind !== DesktopMarkdownDiffKind.ADD && item.kind !== DesktopMarkdownDiffKind.DELETE) { continue; }
+        const rects = layout.getRectsForRange({ start: item.start, end: item.start + item.raw.length },
+          text.RectWidthStyle.TIGHT, text.RectHeightStyle.MAX);
+        let top = Number.POSITIVE_INFINITY;
+        let bottom = 0;
+        for (const box of rects) { top = Math.min(top, box.rect.top); bottom = Math.max(bottom, box.rect.bottom); }
+        if (bottom > top) {
+          bands.push({ row: row, kind: item.kind, top: ui.px2vp(top), height: ui.px2vp(bottom - top) });
+        }
+      }
+    } catch (_) { return; }
+    const old = this.diffLayouts?.get(index);
+    if (old?.source === source && old.wrapped === wrapped && JSON.stringify(old.bands) === JSON.stringify(bands)) { return; }
+    const views = new Map<string, MarkdownDiffLayout>(this.diffLayouts);
+    views.set(index, { source: source, wrapped: wrapped, bands: bands });
+    this.diffLayouts = views;
+    this.highlightedMarkdown = this.text;
+  }
+
+  @Builder
+  private codeContent(block: MdBlock, index: string, wrapped: boolean) {
+    if (desktopMarkdownDiffFence(block.lang)) { this.diffCodeBody(block, index, wrapped) }
+    else { this.codeText(block, index, wrapped) }
+  }
+
+  @Builder
+  private diffCodeBody(block: MdBlock, index: string, wrapped: boolean) {
+    Stack({ alignContent: Alignment.TopStart }) {
+      ForEach(this.diffBands(block, index, wrapped), (band: MarkdownDiffBand): void => {
+        Row() {
+          Row().width(3).height('100%').backgroundColor(this.diffColor(band.kind))
+        }.width('100%').height(band.height).position({ x: 0, y: band.top })
+          .backgroundColor(band.kind === DesktopMarkdownDiffKind.ADD ?
+            $r('app.color.desktop_markdown_diff_add_background') : $r('app.color.desktop_markdown_diff_delete_background'))
+          .key('desktopMarkdownDiffRow-' + index + '-' + band.row)
+          .hitTestBehavior(HitTestMode.None).accessibilityLevel('no')
+      }, (band: MarkdownDiffBand): string => `${band.row}:${band.kind}:${band.top}:${band.height}`)
+      Text(undefined, this.quoteOptions(index, true)) {
+        ForEach(this.diffModel(block).rows, (row: DesktopMarkdownDiffRow, position: number): void => {
+          if (position > 0) { Span('\n') }
+          if (row.kind === DesktopMarkdownDiffKind.META || row.kind === DesktopMarkdownDiffKind.HUNK) {
+            Span(row.raw).fontColor(this.diffColor(row.kind))
+          } else {
+            if (row.marker) {
+              Span(row.marker).fontColor(this.diffColor(row.kind)).letterSpacing((this.typography?.codeSize ?? Fs.SECONDARY) * 0.60)
+            }
+            if (this.diffTokens(block, index, position).length > 0) {
+              ForEach(this.diffTokens(block, index, position), (token: DesktopMarkdownCodeToken): void => {
+                Span(token.text).fontColor(this.codeTokenColor(token))
+              }, (token: DesktopMarkdownCodeToken, part: number): string => `${part}:${token.light}:${token.dark}:${token.text}`)
+            } else {
+              Span(row.body).fontColor(row.kind === DesktopMarkdownDiffKind.CONTEXT ? this.diffColor(row.kind) : this.bodyColor())
+            }
+          }
+        }, (row: DesktopMarkdownDiffRow, position: number): string => `${position}:${row.kind}:${row.raw}`)
+        if (this.streaming && !block.closed) { Span(' ▌') }
+      }.key('desktopMarkdownDiffBody-' + index).fontSize(this.typography?.codeSize ?? Fs.SECONDARY)
+        .fontFamily(this.typography?.codeFamily ?? 'monospace').fontColor(this.bodyColor())
+        .width(wrapped ? '100%' : undefined).padding({ left: 16, right: 16 })
+        .textAlign(TextAlign.Start).copyOption(CopyOptions.LocalDevice).editMenuOptions(this.quoteMenu(block, this.quoteOwner, index))
+        .onAreaChange((_old: Area, _next: Area): void => { this.measureDiff(block, index, wrapped); })
+        .onAppear((): void => {
+          this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => { this.measureDiff(block, index, wrapped); }));
+        })
+    }.width(wrapped ? '100%' : undefined)
   }
 
   @Builder

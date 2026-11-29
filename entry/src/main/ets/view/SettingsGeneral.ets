@@ -325,6 +325,7 @@ export struct SettingsGeneral {
                     !isDesktopTranscriptPreference(item.key)) {
                   SettingRow({
                       item: item,
+                      desktopBusySend: this.desktopShortcuts,
                       onToggleSetting: (key: string, value: boolean) => {
                         this.onToggleSetting(key, value);
                       },

@@ -4,7 +4,8 @@ import type { DesktopTranscriptPolicy } from './DesktopTranscriptPresentation';
 import { projectSessionCreate, projectSessionList, projectSessionPrompt, PromptMode, promptPayload, sessionCreatePayload,
   sessionListEndpoint, sessionListPayload, textPart } from 'appstate';
 import type { SessionListItem } from 'appstate';
-import { Connection, ConnectionState, getArray, getBoolean, getRecord, getString, randomUuid, toStringArray } from 'connection';
+import { Connection, ConnectionState, getArray, getBoolean, getNumber, getRecord, getString, randomUuid, toStringArray
+} from 'connection';
 import type { EventSink, HostFacts, RpcResult, StreamSink } from 'connection';
 import { AGENT_PRESETS_SELECT_ENDPOINT, argsFor, EVENT_COMMANDS_CHANGE, EVENT_CREDENTIALS_RECORD_UPDATED,
   EVENT_CREDENTIALS_REFERENCE_UPDATED, EVENT_GOAL_ACTIVATION_CHANGED, EVENT_LLM_ADAPTERS_UPDATED,
@@ -13,6 +14,7 @@ import { AGENT_PRESETS_SELECT_ENDPOINT, argsFor, EVENT_COMMANDS_CHANGE, EVENT_CR
   PROJECTION_AGENT_PRESET, SESSION_CREATE_ENDPOINT, SESSION_FORK_ENDPOINT, SESSION_PROMPT_ENDPOINT, SETTINGS_DESCRIBE_ENDPOINT,
   WORKSPACE_FOLLOW_ENDPOINT } from 'dshcompat';
 import { DesktopHostActions, desktopHostProblem } from './DesktopHostActions';
+import { DEFAULT_DESKTOP_STOP_SEQUENCE_MS, DESKTOP_STOP_SHORTCUTS_NS, desktopStopSequenceMs } from './DesktopStopSequence';
 import { DesktopPluginInstall } from './DesktopPluginInstall';
 import { DesktopPluginMaintenance } from './DesktopPluginMaintenance';
 import { DesktopConnectorAccounts } from './DesktopConnectorAccounts';
@@ -153,6 +155,7 @@ export class DesktopWorkspaceData {
   private dockConversations?: Set<DesktopDockConversation>;
   private busyEnterSteers: boolean = false;
   private compactUsage: boolean = false;
+  private stopSequenceMs: number = DEFAULT_DESKTOP_STOP_SEQUENCE_MS;
   private transcriptPolicy: DesktopTranscriptPolicy = DEFAULT_DESKTOP_TRANSCRIPT_POLICY;
   private browserInDock: boolean = true;
 
@@ -259,7 +262,7 @@ export class DesktopWorkspaceData {
         interactions.closeView();
       } };
     conversations.add(binding);
-    conversation.setPreferences(this.busyEnterSteers, this.compactUsage, this.transcriptPolicy);
+    conversation.setPreferences(this.busyEnterSteers, this.compactUsage, this.transcriptPolicy, this.stopSequenceMs);
     return binding;
   }
 
@@ -338,6 +341,7 @@ export class DesktopWorkspaceData {
         if (event === EVENT_SETTINGS_DOCUMENT_UPDATED) {
           const namespace = getArray(frame, 'args')?.[0];
           if (namespace === 'ui-conversation' || namespace === 'ui-chat' || namespace === 'locale' ||
+            namespace === DESKTOP_STOP_SHORTCUTS_NS ||
             namespace === DESKTOP_THEME_NS || namespace === DESKTOP_TIMELINE_NS || namespace === DESKTOP_CODING_TOOLS_NS ||
             namespace === DESKTOP_ACCOUNT_ONBOARDING_NS) {
             this.readConversationPreferences();
@@ -398,6 +402,8 @@ export class DesktopWorkspaceData {
       getString(row, 'ns') === 'ui-conversation');
     const chat = namespaces?.find((row: Object): boolean => getString(row, 'ns') === 'ui-chat');
     const chatValue = getRecord(chat, 'value');
+    const shortcuts = namespaces?.find((row: Object): boolean => getString(row, 'ns') === DESKTOP_STOP_SHORTCUTS_NS);
+    this.stopSequenceMs = desktopStopSequenceMs(getNumber(getRecord(shortcuts, 'value'), 'stopSequenceMs'));
     this.browserInDock = getString(chatValue, 'linkOpening') !== 'new-tab';
     this.compactUsage = getString(chatValue, 'performanceUsage') === 'compact';
     this.transcriptPolicy = readDesktopTranscriptPolicy(chatValue);
@@ -416,9 +422,10 @@ export class DesktopWorkspaceData {
     this.accountNotices.setLocale(language);
     this.connectorAccounts.setLocale(language);
     this.busyEnterSteers = getString(getRecord(settings, 'value'), 'busyEnter') === 'steer';
-    this.conversation.setPreferences(this.busyEnterSteers, this.compactUsage, this.transcriptPolicy);
+    this.conversation.setPreferences(this.busyEnterSteers, this.compactUsage, this.transcriptPolicy, this.stopSequenceMs);
     this.dockConversations?.forEach((binding: DesktopDockConversation): void => {
-      binding.conversation.setPreferences(this.busyEnterSteers, this.compactUsage, this.transcriptPolicy);
+      binding.conversation.setPreferences(this.busyEnterSteers, this.compactUsage, this.transcriptPolicy,
+        this.stopSequenceMs);
     });
   }
 
