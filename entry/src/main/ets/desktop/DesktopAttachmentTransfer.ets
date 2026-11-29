@@ -7,7 +7,7 @@ import { SESSION_ATTACHMENT_ENDPOINT } from 'dshcompat';
 import { mimeTypeForName, safeDownloadName, saveCachedDownload, uriFromPath } from 'platform';
 import type { DesktopMediaAttachment } from './DesktopAttachments';
 import type { DesktopHostActions } from './DesktopHostActions';
-import { copyDesktopImageBytes } from './DesktopReferenceActions';
+import { copyDesktopImageBytes, copyDesktopStagedImage } from './DesktopReferenceActions';
 
 const DRAG_FILE_LIFETIME: number = 5 * 60 * 1000;
 const DRAG_RECEIVER_GRACE: number = 15000;
@@ -36,8 +36,8 @@ export type DesktopImageReveal = (context: common.Context) => boolean;
 export interface DesktopImageTransferSource {
   current: () => boolean;
   read: () => Promise<DesktopImageOriginal | undefined>;
-  writeOriginal?: (destinationFd: number) => Promise<DesktopStagedImageOriginal | undefined>;
-  canCopy?: boolean;
+  writeOriginal?: (destinationFd: number, active: () => boolean) => Promise<DesktopStagedImageOriginal | undefined>;
+  copyFromStagedFile?: boolean;
   prepareDrag?: (ui: UIContext) => Promise<void>;
   resolveReveal?: () => Promise<DesktopImageReveal | undefined>;
 }
@@ -81,7 +81,7 @@ async function stageAttachment(path: string, source: DesktopImageTransferSource)
   const file = await fileIo.open(path, fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
   try {
     if (!source.current()) { return undefined; }
-    if (source.writeOriginal !== undefined) { return await source.writeOriginal(file.fd); }
+    if (source.writeOriginal !== undefined) { return await source.writeOriginal(file.fd, source.current); }
     const original = await source.read();
     if (original === undefined || !source.current()) { return undefined; }
     if (await fileIo.write(file.fd, original.bytes) !== original.bytes.byteLength) {
@@ -93,6 +93,25 @@ async function stageAttachment(path: string, source: DesktopImageTransferSource)
   }
 }
 
+/** Expose the verified staged original to the native decoder for the duration of a read. */
+export async function withDesktopStagedImage<T>(context: common.Context, source: DesktopImageTransferSource,
+  read: (fd: number) => Promise<T | undefined>): Promise<T | undefined> {
+  if (source.writeOriginal === undefined || !source.current()) { return undefined; }
+  const path = context.cacheDir + '/assistant-image-read-' + randomUuid();
+  try {
+    const original = await stageAttachment(path, source);
+    if (original === undefined || !source.current()) { return undefined; }
+    const file = await fileIo.open(path, fileIo.OpenMode.READ_ONLY);
+    try {
+      return source.current() ? await read(file.fd) : undefined;
+    } finally {
+      await fileIo.close(file);
+    }
+  } finally {
+    await fileIo.unlink(path).catch((): void => {});
+  }
+}
+
 export async function runDesktopAttachmentAction(context: common.Context, source: DesktopImageTransferSource,
   action: DesktopAttachmentAction, reveal?: DesktopImageReveal): Promise<boolean> {
   if (!source.current()) { return false; }
@@ -101,7 +120,13 @@ export async function runDesktopAttachmentAction(context: common.Context, source
     return true;
   }
   if (action === DesktopAttachmentAction.COPY) {
-    if (source.canCopy === false) { return false; }
+    if (source.copyFromStagedFile === true) {
+      const copied = await withDesktopStagedImage<boolean>(context, source, (fd: number): Promise<boolean> =>
+        copyDesktopStagedImage(fd, source.current));
+      if (!source.current()) { return false; }
+      if (copied !== true) { throw new Error('Original image unavailable'); }
+      return true;
+    }
     const original = await source.read();
     if (!source.current()) { return false; }
     if (original === undefined) { throw new Error('Original image unavailable'); }

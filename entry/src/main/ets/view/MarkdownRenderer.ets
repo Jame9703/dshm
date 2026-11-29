@@ -29,7 +29,8 @@ import { copyText, mimeTypeForName, openExternalUrl } from 'platform';
 import { getString } from 'connection';
 import { WORKSPACE_FILES_STAT_ENDPOINT } from 'dshcompat';
 import { DesktopMarkdownImage, DesktopMarkdownImageDialog, DesktopMarkdownImagePreviewContent,
-  downloadDesktopMarkdownOriginal, prepareDesktopMarkdownOriginalDrag, readMarkdownImage } from '../desktop/DesktopMarkdownImage';
+  downloadDesktopMarkdownOriginal, prepareDesktopMarkdownOriginalDrag,
+  readLargeMarkdownThumbnail, readMarkdownImage } from '../desktop/DesktopMarkdownImage';
 import { desktopMarkdownImageSource } from '../desktop/DesktopMarkdownImageModel';
 import { desktopMarkdownImageTransfer } from '../desktop/DesktopMarkdownImageTransfer';
 import { DesktopAttachmentContextMenu, DesktopAttachmentMenuState } from '../desktop/DesktopAttachmentMenu';
@@ -93,6 +94,7 @@ interface MarkdownInlineImage {
   oversized?: boolean;
   workspaceStaging?: boolean;
   preparedDrag?: DesktopPreparedAttachmentDrag;
+  thumbnailAttempted?: boolean;
   width: number;
   height: number;
 }
@@ -222,6 +224,8 @@ export struct MarkdownRenderer {
   @State private inlineImageMenuRow: string = '';
   @State private inlineDragAreas?: Map<string, MarkdownInlineImageArea[]> = undefined;
   private readonly inlineGeometryTimers: Map<string, number> = new Map();
+  private readonly visibleInlineImageRows: Map<string, MdSpan[]> = new Map();
+  private readonly inlineThumbnailJobs: Set<number> = new Set();
   private inlineGeometryGeneration: number = 0;
   private selectionController?: SelectionContainerController;
   private readonly quoteTextOptions: Map<string, TextOptions> = new Map();
@@ -495,7 +499,8 @@ export struct MarkdownRenderer {
   }
 
   private inlinePlainRenderText(span: MdSpan): string {
-    const value = this.inlineImageAsset(span)?.oversized ? this.inlineOversizedImageText(span) : (span.image?.alt ?? span.text);
+    const value = this.inlineImageAsset(span)?.oversized && !this.inlineImageAttached(span) ?
+      this.inlineOversizedImageText(span) : (span.image?.alt ?? span.text);
     return span.footnoteReturn === true ? value.slice(0, -1) + ' ' : value;
   }
 
@@ -671,6 +676,8 @@ export struct MarkdownRenderer {
     this.inlineImageMenu.clear();
     this.inlineImageMenuRow = '';
     this.clearInlineImageGeometry();
+    this.visibleInlineImageRows.clear();
+    this.inlineThumbnailJobs.clear();
     if (this.inlineImageDialog !== undefined) { this.inlineImageDialog.close(this.getUIContext().getPromptAction()); }
     this.inlineImages?.forEach((asset: MarkdownInlineImage): void => {
       asset.picture?.release().catch((): void => {});
@@ -734,8 +741,12 @@ export struct MarkdownRenderer {
     const generation = this.inlineGeometryGeneration;
     for (const span of spans) {
       if (span.image !== undefined) {
-        this.loadInlineImage(span.image.destination).then((): void => {
-          if (generation === this.inlineGeometryGeneration) { this.scheduleInlineImageGeometry(spans, key); }
+        const destination = span.image.destination;
+        this.loadInlineImage(destination).then((): void => {
+          if (generation === this.inlineGeometryGeneration) {
+            this.scheduleInlineImageGeometry(spans, key);
+            this.loadInlineLargeThumbnail(destination);
+          }
         });
       }
     }
@@ -770,6 +781,55 @@ export struct MarkdownRenderer {
       }
     } catch (_) {}
     picture?.release().catch((): void => {});
+  }
+
+  private inlineThumbnailVisible(target: string): boolean {
+    for (const spans of this.visibleInlineImageRows.values()) {
+      if (spans.some((span: MdSpan): boolean => span.image?.destination === target)) { return true; }
+    }
+    return false;
+  }
+
+  private async loadInlineLargeThumbnail(target: string): Promise<void> {
+    const asset = this.inlineImages?.get(target);
+    if (asset === undefined || !asset.oversized || asset.picture !== undefined || asset.thumbnailAttempted ||
+      this.inlineThumbnailJobs.has(asset.version) || !this.inlineThumbnailVisible(target)) { return; }
+    const context = this.getUIContext().getHostContext();
+    const transfer = this.inlineAssetTransfer(target);
+    if (context === undefined || transfer === undefined) { return; }
+    this.inlineThumbnailJobs.add(asset.version);
+    const result = await readLargeMarkdownThumbnail(context, transfer, (): boolean => this.inlineThumbnailVisible(target));
+    let picture = result.picture;
+    let width = 0;
+    let height = 0;
+    if (picture !== undefined && transfer.current()) {
+      try {
+        const info = await picture.getImageInfo();
+        width = info.size.width;
+        height = info.size.height;
+      } catch (_) {
+        picture.release().catch((): void => {});
+        picture = undefined;
+      }
+    }
+    this.inlineThumbnailJobs.delete(asset.version);
+    if (!transfer.current()) {
+      picture?.release().catch((): void => {});
+      return;
+    }
+    asset.thumbnailAttempted = result.attempted;
+    if (picture !== undefined && width > 0 && height > 0) {
+      this.setInlineImage(target, { version: asset.version, picture: picture, width: width, height: height,
+        oversized: true, workspaceStaging: true, preparedDrag: asset.preparedDrag, thumbnailAttempted: true });
+      this.visibleInlineImageRows.forEach((spans: MdSpan[], key: string): void => {
+        if (spans.some((span: MdSpan): boolean => span.image?.destination === target)) {
+          this.scheduleInlineImageGeometry(spans, key);
+        }
+      });
+    } else {
+      picture?.release().catch((): void => {});
+      if (!result.attempted && this.inlineThumbnailVisible(target)) { this.loadInlineLargeThumbnail(target); }
+    }
   }
 
   private inlineRemoteSize(target: string, version: number, width: number, height: number): void {
@@ -823,12 +883,11 @@ export struct MarkdownRenderer {
     if (!this.inlineImageActionAvailable(asset)) { return; }
     if (span.href) { this.openLink(span.href); return; }
     const transfer = this.inlineImageTransfer(span);
-    if (asset?.oversized) {
-      await downloadDesktopMarkdownOriginal(this.getUIContext(), transfer);
+    const source = asset?.picture ?? asset?.uri;
+    if (!source) {
+      if (asset?.oversized) { await downloadDesktopMarkdownOriginal(this.getUIContext(), transfer); }
       return;
     }
-    const source = asset?.picture ?? asset?.uri;
-    if (!source) { return; }
     if (this.inlineImageDialog === undefined) { this.inlineImageDialog = new DesktopMarkdownImageDialog(); }
     await this.inlineImageDialog.open(this.getUIContext().getPromptAction(), (): void => {
       this.inlinePreview(source, span.image?.alt ?? '', key, transfer);
@@ -862,7 +921,10 @@ export struct MarkdownRenderer {
   }
 
   private inlineImageTransfer(span: MdSpan): DesktopImageTransferSource | undefined {
-    const target = span.image?.destination ?? '';
+    return this.inlineAssetTransfer(span.image?.destination ?? '');
+  }
+
+  private inlineAssetTransfer(target: string): DesktopImageTransferSource | undefined {
     const asset = this.inlineImages?.get(target);
     if (!this.mounted || asset === undefined || !this.inlineImageActionAvailable(asset)) { return undefined; }
     const session = this.assetSessionId;
@@ -873,7 +935,7 @@ export struct MarkdownRenderer {
       this.inlineImages?.get(target)?.version === asset.version);
     if (transfer !== undefined) {
       if (asset.oversized) {
-        transfer.canCopy = false;
+        transfer.copyFromStagedFile = true;
         const prepared = asset.preparedDrag;
         if (prepared !== undefined) {
           transfer.prepareDrag = (ui: UIContext): Promise<void> => prepareDesktopMarkdownOriginalDrag(ui, prepared, transfer);
@@ -938,7 +1000,7 @@ export struct MarkdownRenderer {
         if (asset !== undefined && (!span.href || asset.oversized) && this.inlineImageActionAvailable(asset)) {
           const boxes = layout.getRectsForRange({ start: start, end: end }, text.RectWidthStyle.TIGHT,
             text.RectHeightStyle.TIGHT);
-          const fragments = asset.oversized ? boxes.length : Math.min(1, boxes.length);
+          const fragments = asset.oversized && asset.picture === undefined ? boxes.length : Math.min(1, boxes.length);
           for (let fragment = 0; fragment < fragments; fragment++) {
             const box = boxes[fragment].rect;
             if (box.right > box.left && box.bottom > box.top) {
@@ -1028,7 +1090,8 @@ export struct MarkdownRenderer {
             DesktopMarkdownInlineImageTarget({
               nodeKey: (this.inlineImageAsset(area.span)?.oversized ? 'desktopMarkdownInlineImageOversizedAction-' :
                 'desktopMarkdownInlineImageDrag-') + index + '-' + area.index + (area.fragment ? '-' + area.fragment : ''),
-              label: this.inlineImageAsset(area.span)?.oversized ? this.inlineOversizedImageText(area.span) :
+              label: this.inlineImageAsset(area.span)?.oversized && !this.inlineImageSource(area.span) ?
+                this.inlineOversizedImageText(area.span) :
                 (area.span.image?.alt ?? ''),
               oversized: this.inlineImageAsset(area.span)?.oversized === true, picture: this.inlineImageSource(area.span) ?? '',
               boxWidth: area.width, boxHeight: area.height, transfer: this.inlineImageTransfer(area.span),
@@ -1070,9 +1133,16 @@ export struct MarkdownRenderer {
         .onAreaChange((_previous: Area, area: Area): void => {
           this.measureInlineWidth(index, Number(area.width));
           this.scheduleInlineImageGeometry(spans, index);
+          if (this.visibleInlineImageRows.has(index)) { this.visibleInlineImageRows.set(index, spans); }
         })
         .onVisibleAreaChange([0.01], (visible: boolean): void => {
-          if (visible) { this.loadInlineImages(spans, index); this.loadMathSpans(spans, size); }
+          if (visible) {
+            this.visibleInlineImageRows.set(index, spans);
+            this.loadInlineImages(spans, index);
+            this.loadMathSpans(spans, size);
+          } else {
+            this.visibleInlineImageRows.delete(index);
+          }
         })
   }
 

@@ -7,7 +7,7 @@ import type { DesktopImageTransferSource, DesktopPreparedAttachmentDrag } from '
 @Component
 export struct DesktopMarkdownInlineImageTarget {
   @Prop nodeKey: string = '';
-  @Prop picture: string | image.PixelMap = '';
+  picture: string | image.PixelMap = '';
   @Prop label: string = '';
   @Prop oversized: boolean = false;
   @Prop boxWidth: number = 0;

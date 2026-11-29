@@ -280,8 +280,8 @@ export function desktopMarkdownImageTransfer(destination: string, directory: str
     if (!current()) { return undefined; }
     const original = await readDesktopMarkdownWorkspaceImage(scopedHost, sessionId, target.path);
     return current() ? original : undefined;
-  }, writeOriginal: (destinationFd: number): Promise<DesktopStagedImageOriginal | undefined> =>
-    writeWorkspaceImageOriginal(scopedHost, sessionId, target.path, current, destinationFd) };
+  }, writeOriginal: (destinationFd: number, active: () => boolean): Promise<DesktopStagedImageOriginal | undefined> =>
+    writeWorkspaceImageOriginal(scopedHost, sessionId, target.path, (): boolean => current() && active(), destinationFd) };
   if (scopedHost.isLoopbackHost()) {
     source.resolveReveal = (): Promise<DesktopImageReveal | undefined> =>
       resolveWorkspaceImageReveal(scopedHost, sessionId, target.path, current);

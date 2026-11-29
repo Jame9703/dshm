@@ -31,6 +31,8 @@ export interface DesktopReferenceSource {
 
 // The bundled workspaceFiles service defaults to a 32 MiB complete-file reply.
 const WORKSPACE_COMPLETE_BYTES: number = 32 * 1024 * 1024;
+const STAGED_CLIPBOARD_PIXELS: number = 16 * 1024 * 1024;
+let stagedClipboardWork: Promise<void> = Promise.resolve();
 
 export async function openDesktopReferenceFile(context: common.UIAbilityContext, path: string,
   name: string): Promise<boolean> {
@@ -113,13 +115,30 @@ export async function copyDesktopImageBytes(bytes: ArrayBuffer, current: () => b
   await copyReferenceImageSource(image.createImageSource(bytes), current);
 }
 
-async function copyReferenceImageSource(source: image.ImageSource, current?: () => boolean): Promise<void> {
+export function copyDesktopStagedImage(fd: number, current: () => boolean): Promise<boolean> {
+  const result = stagedClipboardWork.then((): Promise<boolean> => {
+    if (!current()) { return Promise.resolve(false); }
+    return copyReferenceImageSource(image.createImageSource(fd), current, STAGED_CLIPBOARD_PIXELS);
+  });
+  stagedClipboardWork = result.then((): void => {}, (): void => {});
+  return result;
+}
+
+async function copyReferenceImageSource(source: image.ImageSource, current?: () => boolean,
+  pixelLimit?: number): Promise<boolean> {
   try {
+    if (pixelLimit !== undefined) {
+      const size = (await source.getImageInfo()).size;
+      if (!Number.isSafeInteger(size.width) || !Number.isSafeInteger(size.height) || size.width <= 0 || size.height <= 0 ||
+        size.width > pixelLimit / size.height) { return false; }
+    }
+    if (current?.() === false) { return false; }
     const bitmap = await source.createPixelMap();
     try {
-      if (current !== undefined && !current()) { return; }
+      if (current?.() === false) { return false; }
       const payload = pasteboard.createData(pasteboard.MIMETYPE_PIXELMAP, bitmap);
       await pasteboard.getSystemPasteboard().setData(payload);
+      return true;
     } finally {
       await bitmap.release();
     }

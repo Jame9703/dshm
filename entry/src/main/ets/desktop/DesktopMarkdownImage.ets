@@ -1,5 +1,6 @@
 import { MdImage } from 'appstate';
 import { PromptAction } from '@kit.ArkUI';
+import type { common } from '@kit.AbilityKit';
 import { image } from '@kit.ImageKit';
 import { dialogMaterial, openExternalUrl } from 'platform';
 import { DesktopHostActions } from './DesktopHostActions';
@@ -9,7 +10,7 @@ import {
 } from './DesktopMarkdownImageTransfer';
 import { DesktopAttachmentContextMenu, DesktopAttachmentMenuState } from './DesktopAttachmentMenu';
 import { DesktopAttachmentAction, DesktopPreparedAttachmentDrag, runDesktopAttachmentAction,
-  startDesktopAttachmentDrag } from './DesktopAttachmentTransfer';
+  startDesktopAttachmentDrag, withDesktopStagedImage } from './DesktopAttachmentTransfer';
 import type { DesktopImageTransferSource } from './DesktopAttachmentTransfer';
 
 const PREVIEW_EDGE: number = 2048;
@@ -35,8 +36,8 @@ export async function readMarkdownImage(host: DesktopHostActions, owner: string,
   return { picture: picture, oversized: false, workspaceStaging: probe !== undefined };
 }
 
-async function decodeMarkdownImage(bytes: ArrayBuffer): Promise<image.PixelMap | undefined> {
-  const source = image.createImageSource(bytes);
+async function decodeMarkdownImage(bytes: ArrayBuffer | number): Promise<image.PixelMap | undefined> {
+  const source = typeof bytes === 'number' ? image.createImageSource(bytes) : image.createImageSource(bytes);
   try {
     const info = await source.getImageInfo();
     const width = info.size.width;
@@ -47,8 +48,35 @@ async function decodeMarkdownImage(bytes: ArrayBuffer): Promise<image.PixelMap |
       width: Math.max(1, Math.round(width * ratio)), height: Math.max(1, Math.round(height * ratio))
     } });
   } finally {
-    await source.release();
+    await source.release().catch((): void => {});
   }
+}
+
+export interface DesktopLargeMarkdownThumbnail {
+  attempted: boolean;
+  picture?: image.PixelMap;
+}
+
+let largeMarkdownThumbnailQueue: Promise<void> = Promise.resolve();
+
+export function readLargeMarkdownThumbnail(context: common.Context, source: DesktopImageTransferSource,
+  visible: () => boolean): Promise<DesktopLargeMarkdownThumbnail> {
+  const next = largeMarkdownThumbnailQueue.then(async (): Promise<DesktopLargeMarkdownThumbnail> => {
+    if (!source.current() || !visible()) { return { attempted: false }; }
+    let captured: image.PixelMap | undefined;
+    const picture = await withDesktopStagedImage<image.PixelMap>(context, source,
+      async (fd: number): Promise<image.PixelMap | undefined> => {
+        captured = await decodeMarkdownImage(fd);
+        return captured;
+      }).catch((): undefined => undefined);
+    if (picture === undefined || !source.current()) {
+      captured?.release().catch((): void => {});
+      return { attempted: true };
+    }
+    return { attempted: true, picture: picture };
+  });
+  largeMarkdownThumbnailQueue = next.then((): void => {}, (): void => {});
+  return next;
 }
 
 export async function downloadDesktopMarkdownOriginal(ui: UIContext, source?: DesktopImageTransferSource): Promise<void> {
@@ -129,7 +157,8 @@ export class DesktopMarkdownImageDialog {
 
 @Component
 export struct DesktopMarkdownImagePreviewContent {
-  @Prop source: string | image.PixelMap = '';
+  // ArkUI clones @Prop values and cannot copy a PixelMap's native backing data.
+  source: string | image.PixelMap = '';
   @Prop alt: string = '';
   @Prop nodeKey: string = '';
   transfer?: DesktopImageTransferSource;
@@ -179,6 +208,8 @@ export struct DesktopMarkdownImage {
   private visible: boolean = false;
   private workspaceStaging: boolean = false;
   private preparedDrag?: DesktopPreparedAttachmentDrag;
+  private pendingThumbnail: number = -1;
+  private thumbnailAttempted: boolean = false;
   private generation: number = 0;
   private readonly preview: DesktopMarkdownImageDialog = new DesktopMarkdownImageDialog();
 
@@ -205,6 +236,8 @@ export struct DesktopMarkdownImage {
     this.preparedDrag?.clear();
     this.preparedDrag = undefined;
     this.dragReady = false;
+    this.pendingThumbnail = -1;
+    this.thumbnailAttempted = false;
     if (this.mounted && this.visible) { this.load(); }
   }
 
@@ -226,9 +259,29 @@ export struct DesktopMarkdownImage {
       this.workspaceStaging = result.workspaceStaging;
       this.preparedDrag = result.oversized ? new DesktopPreparedAttachmentDrag() : undefined;
       this.phase = result.oversized ? 'oversized' : result.picture === undefined ? 'failed' : 'ready';
+      if (result.oversized) { this.loadLargeThumbnail(); }
     } else {
       result.picture?.release().catch((): void => {});
     }
+  }
+
+  private async loadLargeThumbnail(): Promise<void> {
+    const version = this.generation;
+    if (!this.visible || this.phase !== 'oversized' || this.picture !== undefined || this.thumbnailAttempted ||
+      this.pendingThumbnail === version) { return; }
+    const context = this.getUIContext().getHostContext();
+    const source = this.imageTransfer();
+    if (context === undefined || source === undefined) { return; }
+    this.pendingThumbnail = version;
+    const result = await readLargeMarkdownThumbnail(context, source, (): boolean => this.visible);
+    if (this.pendingThumbnail === version) { this.pendingThumbnail = -1; }
+    if (!source.current()) {
+      result.picture?.release().catch((): void => {});
+      return;
+    }
+    this.thumbnailAttempted = result.attempted;
+    this.picture = result.picture;
+    if (!result.attempted && this.visible) { this.loadLargeThumbnail(); }
   }
 
   private nativeLoadFinished(version: number, success: boolean): void {
@@ -256,7 +309,7 @@ export struct DesktopMarkdownImage {
       else { await openExternalUrl(this.href); }
       return;
     }
-    if (this.phase !== 'ready') { return; }
+    if (this.phase !== 'ready' && (this.phase !== 'oversized' || this.picture === undefined)) { return; }
     const source = this.picture ?? this.remote;
     const transfer = this.imageTransfer();
     const prompt = this.getUIContext().getPromptAction();
@@ -272,7 +325,7 @@ export struct DesktopMarkdownImage {
       (): boolean => this.mounted && this.host === host && this.generation === generation && this.phase === phase);
     if (transfer !== undefined) {
       if (phase === 'oversized') {
-        transfer.canCopy = false;
+        transfer.copyFromStagedFile = true;
         const prepared = this.preparedDrag;
         if (prepared !== undefined) {
           transfer.prepareDrag = (ui: UIContext): Promise<void> => prepareDesktopMarkdownOriginalDrag(ui, prepared, transfer,
@@ -320,7 +373,8 @@ export struct DesktopMarkdownImage {
       return {};
     }
     this.dragReady = prepared.ready();
-    return { builder: (): void => { this.OriginalDragPreview(); } };
+    return this.picture === undefined ?
+      { builder: (): void => { this.OriginalDragPreview(); } } : { pixelMap: this.picture };
   }
 
   @Builder
@@ -380,12 +434,19 @@ export struct DesktopMarkdownImage {
       Image(this.picture ?? this.remote)
         .key(this.nodeKey + '-image')
         .fitOriginalSize(true).objectFit(ImageFit.Contain)
-        .constraintSize({ maxWidth: '100%', maxHeight: 420 }).draggable(this.phase === 'ready' && !this.href)
-        .onDragStart((event: DragEvent): void => { this.dragImage(event); })
+        .constraintSize({ maxWidth: '100%', maxHeight: 420 })
+        .draggable((this.phase === 'ready' && !this.href) || this.phase === 'oversized')
+        .onDragStart((event: DragEvent): DragItemInfo => {
+          if (this.phase === 'oversized') { return this.beginOriginalDrag(event); }
+          this.dragImage(event);
+          return {};
+        })
         .accessibilityText(this.image?.alt ?? '')
         .onComplete((): void => { this.nativeLoadFinished(version, true); })
         .onError((): void => { this.nativeLoadFinished(version, false); })
-    }.key(this.nodeKey).padding(0).borderRadius(8).focusOnTouch(false).enabled(this.phase === 'ready' || !!this.href)
+    }.key(this.phase === 'oversized' ? this.nodeKey + '-oversized' : this.nodeKey)
+      .padding(0).borderRadius(8).focusOnTouch(false)
+      .enabled(this.phase === 'ready' || this.phase === 'oversized' || !!this.href)
       .accessibilityText(this.imageActionLabel())
       .onMouse((event: MouseEvent): void => { this.imageMenu.mouse(event, this.imageTransfer(), Number(event.target.area.height)); })
       .onKeyEvent((event: KeyEvent): boolean => this.imageMenu.keyboard(event, this.imageTransfer()))
@@ -396,7 +457,7 @@ export struct DesktopMarkdownImage {
 
   build() {
     Column() {
-      if (this.phase === 'oversized') {
+      if (this.phase === 'oversized' && this.picture === undefined) {
         this.OversizedImage()
       } else if (this.phase === 'failed' || this.phase === 'unsupported') {
         Text(this.phase === 'failed' && !this.image?.alt ?
@@ -405,6 +466,10 @@ export struct DesktopMarkdownImage {
           .onClick((): void => { if (this.href) { this.activate(); } })
       } else if (this.picture !== undefined || this.remote) {
         this.Figure(this.generation)
+        if (this.phase === 'oversized' && this.dragReady && this.preparedDrag?.ready()) {
+          Text($r('app.string.desktop_markdown_image_drag_ready')).key(this.nodeKey + '-drag-ready')
+            .fontSize(12).fontColor($r('sys.color.brand')).maxLines(2)
+        }
       } else {
         Text($r('app.string.desktop_markdown_image_loading'))
           .key(this.nodeKey + '-loading').fontSize(13).fontColor($r('sys.color.font_secondary'))
@@ -413,7 +478,10 @@ export struct DesktopMarkdownImage {
     }.width('100%').alignItems(HorizontalAlign.Start)
       .onVisibleAreaChange([0.01], (visible: boolean): void => {
         this.visible = visible;
-        if (visible) { this.load(); }
+        if (visible) {
+          this.load();
+          this.loadLargeThumbnail();
+        }
       })
   }
 }

@@ -61,8 +61,6 @@ export class DesktopAttachmentMenuState {
 
   canReveal(): boolean { return this.reveal !== undefined; }
 
-  canCopy(): boolean { return this.source?.canCopy !== false; }
-
   canPrepareDrag(): boolean { return this.source?.prepareDrag !== undefined; }
 
   clear(): void {
@@ -102,8 +100,7 @@ export class DesktopAttachmentMenuState {
 export function DesktopAttachmentContextMenu(state: DesktopAttachmentMenuState) {
   Menu() {
     MenuItem({ content: $r('app.string.desktop_file_preview_copy_image'), startIcon: $r('app.media.dsh_session_copy') })
-      .key('desktopImageContext-copy').enabled(state.canCopy())
-      .onChange((_selected: boolean): void => { state.select(DesktopAttachmentAction.COPY); })
+      .key('desktopImageContext-copy').onChange((_selected: boolean): void => { state.select(DesktopAttachmentAction.COPY); })
     MenuItem({ content: $r('app.string.desktop_file_context_download'), startIcon: $r('app.media.dsh_session_download') })
       .key('desktopImageContext-download').onChange((_selected: boolean): void => {
         state.select(DesktopAttachmentAction.DOWNLOAD);
