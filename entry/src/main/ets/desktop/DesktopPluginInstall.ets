@@ -36,6 +36,7 @@ function asksNpmMirror(value: string): boolean {
 }
 
 interface DesktopPluginInstallSubject {
+  readonly kind: string;
   readonly spec: string;
   readonly inputRegistry: string;
   readonly inputPnpmDefault: boolean;
@@ -45,6 +46,18 @@ interface DesktopPluginInstallSubject {
   readonly name: string;
   readonly version: string;
   readonly catalogSelection: boolean;
+}
+
+interface DesktopPluginInstallVersionNotice {
+  installed: string;
+  inspected: string;
+  exact: string;
+}
+
+export interface DesktopPluginInstallReceipt {
+  noDependency: boolean;
+  restartReason: string;
+  versionNotice?: DesktopPluginInstallVersionNotice;
 }
 
 function buildNames(value: Object | undefined, key: string): string[] {
@@ -69,6 +82,7 @@ export class DesktopPluginInstall {
   tried: string = '';
   logPath: string = '';
   installedName: string = '';
+  receipt?: DesktopPluginInstallReceipt;
   restartRequired: boolean = false;
   enabled: boolean = false;
   enabling: boolean = false;
@@ -91,6 +105,8 @@ export class DesktopPluginInstall {
   private inspectedRegistry: string = '';
   private inspectedPnpmDefault: boolean = false;
   private inspectedHost: string = '';
+  private inspectedKind: string = '';
+  private registryAttemptCount: number = 0;
   private pnpmDefault: boolean = false;
   private configuredRegistry: string = '';
   private resolvedRegistry: string = '';
@@ -142,6 +158,7 @@ export class DesktopPluginInstall {
     this.name = target.name;
     this.spec = target.spec;
     this.version = target.version;
+    this.inspectedKind = target.spec.startsWith('link:') ? 'path' : 'registry';
     this.description = target.description;
     this.source = target.spec;
     this.catalogSelection = true;
@@ -203,6 +220,7 @@ export class DesktopPluginInstall {
       this.clearBundledOffer();
       this.clearGithubRecovery();
       this.catalogSelection = false;
+      this.receipt = undefined;
       this.phase = 'idle';
       this.problem = '';
     }
@@ -227,6 +245,7 @@ export class DesktopPluginInstall {
     this.inspectedRegistry = '';
     this.inspectedPnpmDefault = false;
     this.inspectedHost = '';
+    this.inspectedKind = '';
     this.pnpmDefault = false;
     this.catalogSelection = false;
     this.catalogActivation = '';
@@ -235,6 +254,7 @@ export class DesktopPluginInstall {
     this.tried = '';
     this.logPath = '';
     this.installedName = '';
+    this.receipt = undefined;
     this.restartRequired = false;
     this.enabled = false;
   }
@@ -330,6 +350,7 @@ export class DesktopPluginInstall {
     const version = ++this.inspection;
     this.clearBuildApproval();
     this.clearBundledOffer();
+    this.receipt = undefined;
     const spec = this.spec.trim();
     const registry = this.registry.trim();
     const pnpmDefault = this.pnpmDefault;
@@ -364,6 +385,7 @@ export class DesktopPluginInstall {
     this.name = getString(result.value, 'name') ?? '';
     this.version = getString(result.value, 'version') ?? '';
     this.description = getString(result.value, 'description') ?? '';
+    this.inspectedKind = getString(result.value, 'kind') ?? '';
     const inspectedRegistry = getString(result.value, 'registry');
     this.inspectedRegistry = inspectedRegistry ?? registry;
     this.inspectedPnpmDefault = pnpmDefault && inspectedRegistry === undefined;
@@ -394,7 +416,7 @@ export class DesktopPluginInstall {
 
   async start(): Promise<void> {
     if (!this.active || this.phase !== 'review') { return; }
-    const subject: DesktopPluginInstallSubject = { spec: this.spec, inputRegistry: this.registry,
+    const subject: DesktopPluginInstallSubject = { kind: this.inspectedKind, spec: this.spec, inputRegistry: this.registry,
       inputPnpmDefault: this.pnpmDefault, registry: this.inspectedRegistry, pnpmDefault: this.inspectedPnpmDefault,
       host: this.inspectedHost, name: this.name, version: this.version, catalogSelection: this.catalogSelection };
     await this.installSubject(subject);
@@ -413,6 +435,8 @@ export class DesktopPluginInstall {
     this.tried = '';
     this.problem = '';
     this.installedName = '';
+    this.receipt = undefined;
+    this.registryAttemptCount = 0;
     this.enabled = false;
     this.restartRequired = false;
     this.phase = 'starting';
@@ -514,6 +538,7 @@ export class DesktopPluginInstall {
         const index = getNumber(attempt, 'index');
         const total = getNumber(attempt, 'total');
         const registry = getString(attempt, 'registry') ?? '';
+        if (index !== undefined) { this.registryAttemptCount = Math.max(this.registryAttemptCount, index); }
         this.tried = index !== undefined && total !== undefined ? `${index} / ${total}  ${registry}` : registry;
       }
       if (phase === 'installing' || this.phase === 'starting') {
@@ -540,7 +565,15 @@ export class DesktopPluginInstall {
       this.problem = '';
       this.approvedBuilds = buildNames(value, 'approvedBuilds');
       this.installedName = getString(value, 'bundle') ?? '';
-      this.version = getString(value, 'version') ?? this.version;
+      const installedVersion = getString(value, 'version');
+      const registryCount = getArray(value, 'registries')?.length ?? (this.registryAttemptCount || 1);
+      const versionNotice: DesktopPluginInstallVersionNotice | undefined = subject !== undefined &&
+        subject.kind === 'registry' && subject.name.length > 0 && subject.version.length > 0 && installedVersion !== undefined &&
+        installedVersion !== subject.version && registryCount === 1 ?
+        { installed: installedVersion, inspected: subject.version, exact: `${subject.name}@${subject.version}` } : undefined;
+      this.receipt = { noDependency: this.installedName.length === 0, restartReason: getString(value, 'restartReason') ?? '',
+        versionNotice: versionNotice };
+      this.version = installedVersion ?? this.version;
       this.restartRequired = application === 'restart-required';
       this.enabled = subject?.catalogSelection ?? this.catalogSelection;
       if (this.enabled && !this.restartRequired) { this.catalogActivation = this.installedName; }

@@ -60,6 +60,14 @@ function colors(cell, overrides) {
     backgroundIsRgb ? backgroundValue : backgroundEntry?.packed ?? -1, foregroundIsRgb];
 }
 
+function underlineColor(cell, overrides) {
+  if (cell.isUnderlineColorDefault()) return '';
+  let value = cell.getUnderlineColor();
+  if (cell.isUnderlineColorRGB()) return rgb(value);
+  if (value < 8 && cell.isBold()) value += 8;
+  return (overrides.get(value) ?? PALETTE[value])?.css ?? '';
+}
+
 function reportOscColor(index, color) {
   const command = index < FOREGROUND ? '4;' + index : String(10 + index - FOREGROUND);
   const channels = [color.slice(1, 3), color.slice(3, 5), color.slice(5, 7)];
@@ -346,11 +354,13 @@ class TerminalEmulator {
           const [foreground, background, foregroundRgb, backgroundRgb, foregroundIsRgb] = colors(cell, this.colorOverrides);
           const text = cell.isInvisible() ? '' : cell.getChars();
           const cells = cell.getWidth();
-          const underline = cell.isUnderline() !== 0;
+          const underlineStyle = cell.getUnderlineStyle() || (cell.isUnderline() ? 1 : 0);
+          const overline = cell.isOverline() !== 0;
           const strike = cell.isStrikethrough() !== 0;
-          if (!text && !background && !underline && !strike) continue;
+          if (!text && !background && !underlineStyle && !overline && !strike) continue;
           runs.push({ column, cells, text, foreground, background, foregroundRgb, backgroundRgb,
-            foregroundIsRgb, glyph: cell.getCode(), underline, strike,
+            foregroundIsRgb, glyph: cell.getCode(), underlineStyle, overline, strike,
+            underlineColor: underlineStyle ? underlineColor(cell, this.colorOverrides) : '',
             bold: cell.isBold() !== 0, italic: cell.isItalic() !== 0, dim: cell.isDim() !== 0 });
         }
       }

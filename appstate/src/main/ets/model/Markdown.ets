@@ -20,7 +20,7 @@
  *    半截围栏会把它后面的所有内容吞进一个代码块——那是更糟的失败模式。
  * 2. **不认识的行内标记原样保留**：`**` 只有一个、`` ` `` 没配对的，一律当普通字符。
  *    宁可少强调一次，也不能把用户的原文吃掉。
- * 3. HTML 和嵌套列表保留原文。GFM 表格单独投影表头、对齐方式及行内样式。
+ * 3. HTML 保留原文。GFM 表格可保留所在引用或列表项的结构。
  */
 
 /** 块类型（视图按它分派画法） */
@@ -81,6 +81,8 @@ export interface MdBlock {
   /** 原文（代码块用；其它块用于无障碍文案与降级） */
   text: string;
   table?: MdTable;
+  /** Structured body for a quote or list item containing a table. */
+  children?: MdBlock[];
 }
 
 function span(text: string): MdSpan {
@@ -326,9 +328,27 @@ const TABLE_HTML_BLOCK: RegExp = new RegExp('^<(?:!--|\\?|!\\[CDATA\\[|![a-z]|/?
   'td|textarea|tfoot|th|thead|title|tr|track|ul)(?:[ \\t/>]|$))', 'i');
 const TABLE_HTML_TAG: RegExp = new RegExp('^(?:</[a-z][a-z0-9-]*[ \\t]*>|<[a-z][a-z0-9-]*' +
   '([ \\t]+[a-z_:][a-z0-9_.:-]*(?:[ \\t]*=[ \\t]*(?:"[^"]*"|\'[^\']*\'|[^ \\t"\'=<>\\x60]+))?)*[ \\t]*/?>)$', 'i');
+const RAW_HTML_TAG: RegExp = new RegExp('^<(pre|script|style|textarea)(?:[ \\t/>]|$)', 'i');
+const QUOTE_PREFIX: RegExp = new RegExp('^ {0,3}>');
+const LIST_PREFIX: RegExp = new RegExp('^( {0,3})([-+*]|[0-9]{1,9}[.)])(?:[ \\t]|$)');
+const TABLE_DELIMITER_HINT: RegExp = new RegExp('^[ \\t>|:\\-]+$');
+const MAX_CONTAINER_DEPTH: number = 64;
 
 interface MdTableRun {
   table: MdTable;
+  end: number;
+}
+
+interface MdListPrefix {
+  marker: string;
+  ordered: boolean;
+  indent: number;
+  text: string;
+}
+
+interface MdContainerRun {
+  lines: string[];
+  lazy: Set<number>;
   end: number;
 }
 
@@ -370,9 +390,10 @@ function tableAlignmentsOf(line: string): MdTableAlignment[] | undefined {
   return alignments;
 }
 
-function endsTable(line: string): boolean {
+function endsTable(line: string, inParagraph: boolean = false): boolean {
   const text = line.replace(TABLE_SPACE, '');
-  return text.length === 0 || TABLE_INDENT.test(line) || text.startsWith('>') || TABLE_LIST.test(text) ||
+  return text.length === 0 || TABLE_INDENT.test(line) || text.startsWith('>') ||
+    (TABLE_LIST.test(text) && (!inParagraph || interruptsListParagraph(text))) ||
     TABLE_HEADING.test(text) || TABLE_FENCE.test(text) || TABLE_RULE.test(text) ||
     TABLE_HTML_BLOCK.test(text) || TABLE_HTML_TAG.test(text);
 }
@@ -386,16 +407,16 @@ function tableRowOf(cells: string[], columns: number): MdTableCell[] {
   return row;
 }
 
-function tableAt(lines: string[], start: number): MdTableRun | undefined {
-  if (start + 1 >= lines.length) { return undefined; }
+function tableAt(lines: string[], start: number, inParagraph: boolean, lazy?: Set<number>): MdTableRun | undefined {
+  if (start + 1 >= lines.length || lazy?.has(start + 1) === true) { return undefined; }
   const alignments = tableAlignmentsOf(lines[start + 1]);
-  if (alignments === undefined || endsTable(lines[start]) ||
+  if (alignments === undefined || endsTable(lines[start], inParagraph && lazy?.has(start) !== true) ||
     lines[start].replace(TABLE_SPACE, '') === '|') { return undefined; }
   const cells = tableCellsOf(lines[start]);
   if (cells.length !== alignments.length) { return undefined; }
   const rows: MdTableCell[][] = [];
   let end = start + 2;
-  while (end < lines.length && !endsTable(lines[end])) {
+  while (end < lines.length && lazy?.has(end) !== true && !endsTable(lines[end])) {
     rows.push(tableRowOf(tableCellsOf(lines[end]), alignments.length));
     end++;
   }
@@ -403,15 +424,146 @@ function tableAt(lines: string[], start: number): MdTableRun | undefined {
   return { table: table, end: end };
 }
 
+function hasTableDelimiterHint(line: string): boolean {
+  return line.includes('-') && (line.includes('|') || line.includes(':')) && TABLE_DELIMITER_HINT.test(line);
+}
+
+function indentationAfter(column: number, character: string): number {
+  return character === '\t' ? column + 4 - column % 4 : column + 1;
+}
+
+function withoutIndent(line: string, count: number, startColumn: number = 0): string | undefined {
+  let column = startColumn;
+  let index = 0;
+  const target = startColumn + count;
+  while (column < target) {
+    const ch = line.charAt(index);
+    if (ch !== ' ' && ch !== '\t') { return undefined; }
+    column = indentationAfter(column, ch);
+    index++;
+  }
+  return ' '.repeat(column - target) + line.slice(index);
+}
+
+function quoteBodyOf(line: string): string | undefined {
+  const prefix = QUOTE_PREFIX.exec(line);
+  if (prefix === null) { return undefined; }
+  const width = prefix[0].length;
+  const body = line.slice(width);
+  return withoutIndent(body, 1, width) ?? body;
+}
+
+function listPrefixOf(line: string): MdListPrefix | undefined {
+  const prefix = LIST_PREFIX.exec(line);
+  if (prefix === null) { return undefined; }
+  const marker = prefix[2];
+  const end = prefix[1].length + marker.length;
+  let index = end;
+  let column = end;
+  while (line.charAt(index) === ' ' || line.charAt(index) === '\t') {
+    column = indentationAfter(column, line.charAt(index));
+    index++;
+  }
+  const ordered = marker.length > 1;
+  const remainder = line.slice(end);
+  if (index === line.length) { return { marker: marker, ordered: ordered, indent: end + 1, text: '' }; }
+  if (column - end > 4) {
+    return { marker: marker, ordered: ordered, indent: end + 1, text: withoutIndent(remainder, 1, end) ?? remainder };
+  }
+  return { marker: marker, ordered: ordered, indent: column, text: line.slice(index) };
+}
+
+function interruptsListParagraph(line: string): boolean {
+  const prefix = listPrefixOf(line);
+  return prefix !== undefined && prefix.text.length > 0 && (!prefix.ordered || Number(prefix.marker.slice(0, -1)) === 1);
+}
+
+function canBeLazyParagraphLine(line: string): boolean {
+  const text = line.replace(TABLE_SPACE, '');
+  return text.length > 0 && !text.startsWith('>') && !interruptsListParagraph(text) && !TABLE_RULE.test(text) &&
+    !TABLE_HEADING.test(text) && !TABLE_FENCE.test(text) && !TABLE_HTML_BLOCK.test(text);
+}
+
+/** Preserve unsupported HTML as literal text without recognizing table syntax inside the HTML block. */
+function htmlRunEnd(lines: string[], start: number, inParagraph: boolean, lazy?: Set<number>): number {
+  const text = lines[start].replace(TABLE_SPACE, '');
+  if (!text.startsWith('<') || TABLE_INDENT.test(lines[start]) ||
+    (!TABLE_HTML_BLOCK.test(text) && (inParagraph || !TABLE_HTML_TAG.test(text)))) { return start; }
+  const rawTag = RAW_HTML_TAG.exec(text);
+  let close = rawTag !== null ? '</' + rawTag[1].toLowerCase() + '>' : '';
+  if (text.startsWith('<!--')) { close = '-->'; }
+  else if (text.startsWith('<?')) { close = '?>'; }
+  else if (text.startsWith('<![CDATA[')) { close = ']]>'; }
+  else if (text.startsWith('<!')) { close = '>'; }
+  let end = start;
+  while (end < lines.length && (end === start || lazy?.has(end) !== true)) {
+    const line = lines[end];
+    if (!close && line.replace(TABLE_SPACE, '').length === 0) { break; }
+    end++;
+    if (close && line.toLowerCase().includes(close)) { break; }
+  }
+  return end;
+}
+
+function lastBlockIsParagraph(blocks: MdBlock[]): boolean {
+  if (blocks.length === 0) { return false; }
+  const last = blocks[blocks.length - 1];
+  return last.kind === MdBlockKind.PARAGRAPH ||
+    (last.children !== undefined && lastBlockIsParagraph(last.children));
+}
+
+/** A lazy line can continue a paragraph, but a table delimiter and body require explicit container membership. */
+function containerRunOf(lines: string[], start: number, first: string, listIndent: number, depth: number,
+  inheritedLazy?: Set<number>): MdContainerRun {
+  const body: string[] = [first];
+  const lazy = new Set<number>();
+  let end = start + 1;
+  let openLazyTail: boolean | undefined;
+  while (end < lines.length) {
+    const line = lines[end];
+    const inherited = inheritedLazy?.has(end) === true;
+    const blank = line.replace(TABLE_SPACE, '').length === 0;
+    const explicit = inherited ? undefined : listIndent === 0 ? quoteBodyOf(line) :
+      (blank ? '' : withoutIndent(line, listIndent));
+    if (explicit !== undefined) {
+      if (openLazyTail !== true || endsTable(explicit) || hasTableDelimiterHint(explicit)) { openLazyTail = undefined; }
+      body.push(explicit);
+    } else {
+      if (!canBeLazyParagraphLine(line) || body[body.length - 1].replace(TABLE_SPACE, '').length === 0) { break; }
+      if (openLazyTail === undefined) {
+        openLazyTail = lastBlockIsParagraph(markdownBlocks(body, depth + 1, lazy, true));
+      }
+      if (!openLazyTail) { break; }
+      lazy.add(body.length);
+      const text = line.replace(TABLE_SPACE, '');
+      body.push(text);
+      if (TABLE_HTML_TAG.test(text)) { openLazyTail = undefined; }
+    }
+    end++;
+  }
+  while (body.length > 1 && body[body.length - 1].replace(TABLE_SPACE, '').length === 0 && listIndent > 0) {
+    body.pop();
+    end--;
+  }
+  return { lines: body, lazy: lazy, end: end };
+}
+
+function hasTableBlock(blocks: MdBlock[]): boolean {
+  return blocks.some((block: MdBlock): boolean => block.kind === MdBlockKind.TABLE ||
+    (block.children !== undefined && hasTableBlock(block.children)));
+}
+
 /**
  * 把一段文本切成块。**不抛异常、不吃字符**：任何"看不懂"的行都会原样落在段落里。
  */
 export function parseMarkdown(src: string): MdBlock[] {
+  if (src.length === 0) { return []; }
+  return markdownBlocks(src.split('\r\n').join('\n').split('\r').join('\n').split('\n'), 0);
+}
+
+function markdownBlocks(lines: string[], depth: number, lazy?: Set<number>, inspect: boolean = false): MdBlock[] {
   const out: MdBlock[] = [];
-  if (src.length === 0) {
-    return out;
-  }
-  const lines: string[] = src.split('\r\n').join('\n').split('\r').join('\n').split('\n');
+  const inspectContainers = depth < MAX_CONTAINER_DEPTH && (inspect || lines.some(hasTableDelimiterHint));
   let paragraph: string[] = [];
   let i: number = 0;
 
@@ -429,7 +581,7 @@ export function parseMarkdown(src: string): MdBlock[] {
 
   while (i < lines.length) {
     const line: string = lines[i];
-    const table = tableAt(lines, i);
+    const table = tableAt(lines, i, paragraph.length > 0, lazy);
     if (table !== undefined) {
       flush();
       out.push({
@@ -437,6 +589,40 @@ export function parseMarkdown(src: string): MdBlock[] {
         closed: true, spans: [], text: lines.slice(i, table.end).join('\n'), table: table.table,
       });
       i = table.end;
+      continue;
+    }
+    const isLazy = lazy?.has(i) === true;
+    if (inspectContainers && line.replace(TABLE_SPACE, '').startsWith('<')) {
+      const htmlEnd = htmlRunEnd(lines, i, paragraph.length > 0 && !isLazy, lazy);
+      if (htmlEnd > i) {
+        flush();
+        const text = lines.slice(i, htmlEnd).join('\n');
+        out.push({
+          kind: inspect ? MdBlockKind.CODE : MdBlockKind.PARAGRAPH, level: 0, ordered: false, marker: '', lang: '',
+          closed: true, spans: inspect ? [] : parseInline(text), text: text,
+        });
+        i = htmlEnd;
+        continue;
+      }
+    }
+    if (isLazy) {
+      paragraph.push(line);
+      i++;
+      continue;
+    }
+    if (depth > 0 && paragraph.length === 0 && TABLE_INDENT.test(line)) {
+      const body: string[] = [];
+      while (i < lines.length && lazy?.has(i) !== true) {
+        const code = withoutIndent(lines[i], 4);
+        if (code === undefined && lines[i].replace(TABLE_SPACE, '').length > 0) { break; }
+        body.push(code ?? '');
+        i++;
+      }
+      while (body.length > 0 && body[body.length - 1].length === 0) { body.pop(); }
+      out.push({
+        kind: MdBlockKind.CODE, level: 0, ordered: false, marker: '', lang: '',
+        closed: true, spans: [], text: body.join('\n'),
+      });
       continue;
     }
     const fence: string = fenceCharOf(line);
@@ -488,6 +674,27 @@ export function parseMarkdown(src: string): MdBlock[] {
       });
       i++;
       continue;
+    }
+    if (inspectContainers) {
+      const quote = quoteBodyOf(line);
+      const list = quote === undefined ? listPrefixOf(line) : undefined;
+      if (quote !== undefined || (list !== undefined && (paragraph.length === 0 || interruptsListParagraph(line)))) {
+        const run = containerRunOf(lines, i, quote ?? list?.text ?? '', list?.indent ?? 0, depth, lazy);
+        if (inspect || run.lines.some((bodyLine: string, index: number): boolean =>
+          hasTableDelimiterHint(bodyLine) || (run.lazy.has(index) && TABLE_HTML_TAG.test(bodyLine)))) {
+          const children = markdownBlocks(run.lines, depth + 1, run.lazy, inspect);
+          const text = run.lines.join('\n');
+          flush();
+          out.push({
+            kind: quote !== undefined ? MdBlockKind.QUOTE : MdBlockKind.LIST_ITEM, level: 0,
+            ordered: list?.ordered ?? false, marker: list === undefined ? '' : list.ordered ? list.marker : '·', lang: '',
+            closed: true, spans: parseInline(text), text: text,
+            children: inspect || hasTableBlock(children) ? children : undefined,
+          });
+          i = run.end;
+          continue;
+        }
+      }
     }
     if (trimmedOf(line).charAt(0) === '>') {
       flush();
@@ -546,6 +753,10 @@ export function plainTextOf(blocks: MdBlock[]): string {
       for (const row of table.rows) {
         parts.push(row.map((cell: MdTableCell): string => plainInlineOf(cell.spans)).join('\t'));
       }
+      continue;
+    }
+    if (b.children !== undefined) {
+      parts.push(plainTextOf(b.children));
       continue;
     }
     parts.push(plainInlineOf(b.spans));

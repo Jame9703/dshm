@@ -117,7 +117,7 @@ export struct DesktopPluginInstallDialog {
       Text(this.installer.name || this.installer.spec).fontSize(17).fontWeight(FontWeight.Medium)
         .key('desktopPluginInstallName').copyOption(CopyOptions.InApp)
       if (this.installer.version) {
-        Text(this.installer.version).fontSize(13).fontColor($r('sys.color.font_secondary'))
+        Text(this.installer.version).key('desktopPluginInstallVersion').fontSize(13).fontColor($r('sys.color.font_secondary'))
       }
       if (this.installer.description && this.installer.phase === 'review') {
         Text(this.installer.description).fontSize(14).maxLines(5).textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -128,6 +128,25 @@ export struct DesktopPluginInstallDialog {
       }
     }.width('100%').alignItems(HorizontalAlign.Start).padding(10).borderRadius(9)
     .backgroundColor($r('app.color.workspace_selection'))
+  }
+
+  private restartReason(): Resource | undefined {
+    switch (this.installer.receipt?.restartReason) {
+      case 'no-hmr': return $r('app.string.desktop_plugin_install_receipt_no_hmr');
+      case 'package-moved': return $r('app.string.desktop_plugin_install_receipt_package_moved');
+      case 'host-module': return $r('app.string.desktop_plugin_install_receipt_host_module');
+      case 'unmanaged-plugin': return $r('app.string.desktop_plugin_install_receipt_unmanaged');
+      case 'module-comparison': return $r('app.string.desktop_plugin_install_receipt_comparison');
+      default: return undefined;
+    }
+  }
+
+  private restartReceipt(): ResourceStr {
+    const resources = this.getUIContext().getHostContext()?.resourceManager;
+    if (resources === undefined) { return $r('app.string.desktop_plugin_install_receipt_restart', ''); }
+    const reason = this.restartReason();
+    return resources.getStringSync($r('app.string.desktop_plugin_install_receipt_restart'),
+      reason === undefined ? '' : resources.getStringSync(reason)).trimEnd();
   }
 
   @Builder
@@ -143,8 +162,20 @@ export struct DesktopPluginInstallDialog {
     if (this.installer.tried) {
       Text(this.installer.tried).fontSize(13).fontColor($r('sys.color.font_secondary'))
     }
-    if (this.installer.phase === 'done' && this.installer.restartRequired) {
-      Text($r('app.string.desktop_plugin_install_restart')).fontSize(13).fontColor($r('sys.color.font_secondary'))
+    if (this.installer.phase === 'done') {
+      if (this.installer.receipt?.noDependency) {
+        Text($r('app.string.desktop_plugin_install_receipt_no_dependency')).key('desktopPluginInstallNoDependency')
+          .fontSize(13).fontColor($r('sys.color.font_secondary')).width('100%')
+      }
+      if (this.installer.restartRequired) {
+        Text(this.installer.receipt === undefined ? $r('app.string.desktop_plugin_install_restart') : this.restartReceipt())
+          .key('desktopPluginInstallRestartReceipt').fontSize(13).fontColor($r('sys.color.font_secondary')).width('100%')
+      }
+      if (this.installer.receipt?.versionNotice !== undefined) {
+        Text($r('app.string.desktop_plugin_install_receipt_other_version', this.installer.receipt.versionNotice.installed,
+          this.installer.receipt.versionNotice.inspected, this.installer.receipt.versionNotice.exact))
+          .key('desktopPluginInstallOtherVersion').fontSize(13).fontColor($r('sys.color.font_secondary')).width('100%')
+      }
     }
   }
 

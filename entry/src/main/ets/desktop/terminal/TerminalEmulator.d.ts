@@ -12,7 +12,11 @@ export interface TerminalCellPaint {
   bold: boolean;
   italic: boolean;
   dim: boolean;
-  underline: boolean;
+  /** SGR underline style from xterm: none, single, double, curly, dotted or dashed. */
+  underlineStyle: number;
+  /** Independent SGR underline color, or empty to use the rendered foreground. */
+  underlineColor: string;
+  overline: boolean;
   strike: boolean;
 }
 

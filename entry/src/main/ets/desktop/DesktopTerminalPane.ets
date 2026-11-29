@@ -1130,7 +1130,7 @@ export struct DesktopTerminalPane {
           foreground = '';
         }
         const hovered = rowLink !== undefined && cell.column < rowLink.end && cell.column + cell.cells > rowLink.start;
-        const decorated = cell.underline || cell.strike || hovered;
+        const decorated = cell.underlineStyle !== 0 || cell.overline || cell.strike || hovered;
         if (!cell.text && !decorated) { continue; }
         const selected = range !== undefined && cell.column >= range.start && cell.column < range.end;
         const backgroundRgb = selected ? highlightRgb : cell.backgroundRgb >= 0 ? cell.backgroundRgb :
@@ -1154,10 +1154,7 @@ export struct DesktopTerminalPane {
           }
           canvas.fillText(cell.text, x, y + 2);
         }
-        if (cell.underline || cell.strike) {
-          canvas.fillRect(x, y + (cell.underline ? lineHeight - 3 : lineHeight / 2), width, 1);
-        }
-        if (hovered && !cell.underline) { canvas.fillRect(x, y + lineHeight - 3, width, 1); }
+        if (decorated) { this.paintCellDecorations(canvas, cell, x, y, width, lineHeight, next, hovered); }
         if (dimmed) { canvas.globalAlpha = 1.0; }
       }
     }
@@ -1242,11 +1239,52 @@ export struct DesktopTerminalPane {
         canvas.textBaseline = 'top';
         canvas.font = this.fontFor(cell, this.fontSpec());
         if (cell.text) { canvas.fillText(cell.text, paint.x, paint.y + 2); }
-        if (cell.underline || cell.strike) {
-          canvas.fillRect(paint.x, paint.y + (cell.underline ? paint.height - 3 : paint.height / 2), paint.width, 1);
-        }
+        this.paintCellDecorations(canvas, cell, paint.x, paint.y, paint.width, paint.height, paint.accent);
       }
     }
+  }
+
+  private paintCellDecorations(canvas: CanvasRenderingContext2D, cell: TerminalCellPaint, x: number, y: number,
+    width: number, height: number, foreground: string, hovered: boolean = false): void {
+    if (cell.overline) { canvas.fillRect(x, y + 2, width, 1); }
+    if (cell.strike) { canvas.fillRect(x, y + Math.floor(height / 2), width, 1); }
+    const style = cell.underlineStyle;
+    if (style === 0 && !hovered) { return; }
+
+    const baseline = y + height - 3;
+    const underline = style === 0 ? '' : cell.underlineColor;
+    if (underline) { canvas.fillStyle = underline; }
+    if (style === 3) {
+      this.paintCurlyUnderline(canvas, x, baseline, width, underline || foreground);
+    } else if (style === 4 || style === 5) {
+      const dash = style === 4 ? 1 : 3;
+      const period = dash + 2;
+      const end = x + width;
+      for (let offset = INSET + Math.floor((x - INSET) / period) * period; offset < end; offset += period) {
+        const start = Math.max(x, offset);
+        const stop = Math.min(end, offset + dash);
+        if (stop > start) { canvas.fillRect(start, baseline, stop - start, 1); }
+      }
+    } else {
+      canvas.fillRect(x, baseline, width, 1);
+      if (style === 2) { canvas.fillRect(x, baseline + 2, width, 1); }
+    }
+    if (underline) { canvas.fillStyle = foreground; }
+  }
+
+  private paintCurlyUnderline(canvas: CanvasRenderingContext2D, x: number, y: number, width: number, color: string): void {
+    // Keep the wave phase tied to the terminal grid so neighboring cells join.
+    const scale = Math.PI / 3;
+    const start = x - INSET;
+    canvas.strokeStyle = color;
+    canvas.lineWidth = 1;
+    canvas.beginPath();
+    canvas.moveTo(x, y + Math.sin(start * scale));
+    for (let offset = 1; offset < width; offset++) {
+      canvas.lineTo(x + offset, y + Math.sin((start + offset) * scale));
+    }
+    canvas.lineTo(x + width, y + Math.sin((start + width) * scale));
+    canvas.stroke();
   }
 
   private fontFor(cell: TerminalCellPaint, baseFont: string): string {

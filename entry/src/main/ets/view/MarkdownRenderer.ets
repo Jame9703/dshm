@@ -57,7 +57,7 @@ export struct MarkdownRenderer {
   onQuote?: (sessionId: string, excerpt: string) => boolean;
 
   @State blocks: MdBlock[] = [];
-  @State private tableViewport: number = 0;
+  @State private tableViewports: Map<string, number> = new Map();
   @State private crossBlockSelection: boolean = false;
   private selectionController?: SelectionContainerController;
   private readonly quoteTextOptions: Map<string, TextOptions> = new Map();
@@ -90,8 +90,8 @@ export struct MarkdownRenderer {
     if (!this.mounted) { return; }
     this.selectionController?.clearTextSelection();
     const eligible = deviceInfo.sdkApiVersion >= 26 && this.quoteOwner.length > 0 &&
-      (this.blocks.length > 1 || this.blocks.some((block: MdBlock): boolean => block.kind === MdBlockKind.TABLE)) &&
-      !this.blocks.some((block: MdBlock): boolean => block.kind === MdBlockKind.CODE && !block.closed);
+      (this.blocks.length > 1 || this.hasBlock(this.blocks, (block: MdBlock): boolean => block.kind === MdBlockKind.TABLE)) &&
+      !this.hasBlock(this.blocks, (block: MdBlock): boolean => block.kind === MdBlockKind.CODE && !block.closed);
     if (eligible && this.selectionController === undefined) {
       try {
         this.selectionController = new SelectionContainerController();
@@ -100,6 +100,11 @@ export struct MarkdownRenderer {
       }
     }
     this.crossBlockSelection = eligible && this.selectionController !== undefined;
+  }
+
+  private hasBlock(blocks: MdBlock[], matches: (block: MdBlock) => boolean): boolean {
+    return blocks.some((block: MdBlock): boolean =>
+      matches(block) || (block.children !== undefined && this.hasBlock(block.children, matches)));
   }
 
   private selectionOptions(): SelectionContainerOptions | undefined {
@@ -149,24 +154,33 @@ export struct MarkdownRenderer {
 
   @Builder
   private Blocks() {
-    ForEach(this.blocks, (b: MdBlock, index: number) => {
-      this.blockView(b, index)
-    }, (b: MdBlock, index: number) => b.kind === MdBlockKind.TABLE ? index + ':table:' + b.text :
-      `${index}:${b.kind}:${b.text.length}`)
+    this.contentBlocks(this.blocks, '', false)
+  }
+
+  private blockPath(containerPath: string, index: number): string {
+    return containerPath ? containerPath + '-' + index : String(index);
   }
 
   @Builder
-  blockView(b: MdBlock, index: number) {
+  private contentBlocks(blocks: MdBlock[], containerPath: string, inQuote: boolean) {
+    ForEach(blocks, (b: MdBlock, index: number) => {
+      this.blockView(b, this.blockPath(containerPath, index), inQuote)
+    }, (b: MdBlock, index: number) => index + ':' + b.kind + ':' +
+      (b.kind === MdBlockKind.TABLE || b.children !== undefined ? b.text : String(b.text.length)))
+  }
+
+  @Builder
+  blockView(b: MdBlock, index: string, inQuote: boolean) {
     if (b.kind === MdBlockKind.HEADING) {
       this.inlineText(b, FontWeight.Bold, index)
     } else if (b.kind === MdBlockKind.CODE) {
       this.codeBlock(b, index)
     } else if (b.kind === MdBlockKind.LIST_ITEM) {
-      this.listRow(b, index)
+      this.listRow(b, index, inQuote)
     } else if (b.kind === MdBlockKind.QUOTE) {
       this.quoteBlock(b, index)
     } else if (b.kind === MdBlockKind.TABLE && b.table !== undefined) {
-      this.markdownTable(b.table, index, this.tableColumnWidths(b.table))
+      this.markdownTable(b.table, index, this.tableColumnWidths(b.table, index, inQuote))
     } else if (b.kind === MdBlockKind.RULE) {
       Divider().color(SemanticColor.DIVIDER).width('100%')
     } else {
@@ -181,7 +195,7 @@ export struct MarkdownRenderer {
    * 段落级的行高与宽度在 `Text` 上。这样换行由文字流自己决定，不需要任何布局技巧。
    */
   @Builder
-  inlineText(b: MdBlock, weight: FontWeight, index: number) {
+  inlineText(b: MdBlock, weight: FontWeight, index: string) {
     Text(undefined, this.blockTextOptions(index)) {
       this.inlineSpans(b.spans, weight, this.inlineSize(b), false)
     }
@@ -246,12 +260,12 @@ export struct MarkdownRenderer {
     return widths;
   }
 
-  private tableColumnWidths(table: MdTable): number[] {
+  private tableColumnWidths(table: MdTable, index: string, inQuote: boolean): number[] {
     const widths = this.preferredTableWidths(table);
     const columns = widths.length;
-    const viewport = this.tableViewport;
+    const viewport = this.tableViewports.get(index) ?? 0;
     const total = widths.reduce((sum: number, width: number): number => sum + width, 0);
-    if (columns >= 4 || columns === 0 || viewport <= 0) { return widths; }
+    if ((columns >= 4 && !inQuote) || columns === 0 || viewport <= 0) { return widths; }
     if (viewport >= total) {
       return widths.map((width: number): number => width + (viewport - total) / columns);
     }
@@ -268,7 +282,7 @@ export struct MarkdownRenderer {
   }
 
   @Builder
-  private markdownTable(table: MdTable, index: number, widths: number[]) {
+  private markdownTable(table: MdTable, index: string, widths: number[]) {
     Scroll() {
       Column() {
         this.markdownTableRow(table.header, table.alignments, widths, 'desktopMarkdownTableHeader-' + index, true)
@@ -281,7 +295,11 @@ export struct MarkdownRenderer {
       .key('desktopMarkdownTable-' + index)
       .onAreaChange((_previous: Area, area: Area): void => {
         const width = Math.round(Number(area.width));
-        if (width > 0 && width !== this.tableViewport) { this.tableViewport = width; }
+        if (width > 0 && width !== this.tableViewports.get(index)) {
+          const next = new Map<string, number>(this.tableViewports);
+          next.set(index, width);
+          this.tableViewports = next;
+        }
       })
   }
 
@@ -317,7 +335,7 @@ export struct MarkdownRenderer {
    * 与正文的流式光标是同一个约定。
    */
   @Builder
-  codeBlock(b: MdBlock, index: number) {
+  codeBlock(b: MdBlock, index: string) {
     Column({ space: Sp.XS }) {
       if (b.lang.length > 0) {
         Text(b.lang)
@@ -344,7 +362,7 @@ export struct MarkdownRenderer {
 
   /** 列表项：标记 + 内容（标记固定宽度，多行内容左对齐成一列） */
   @Builder
-  listRow(b: MdBlock, index: number) {
+  listRow(b: MdBlock, index: string, inQuote: boolean) {
     Row({ space: Sp.S }) {
       Text(b.marker)
         .fontSize(this.typography?.textSize ?? Fs.BODY)
@@ -353,38 +371,48 @@ export struct MarkdownRenderer {
         .textAlign(TextAlign.End)
         .width(Sp.XL)
         .copyOption(CopyOptions.None)
-      Column() {
-        this.inlineText(b, FontWeight.Normal, index)
+      Column({ space: Sp.S }) {
+        if (b.children !== undefined) { this.contentBlocks(b.children, index, inQuote) }
+        else { this.inlineText(b, FontWeight.Normal, index) }
       }
       .layoutWeight(1)
     }
+    .key('desktopMarkdownList-' + index)
     .width('100%')
     .alignItems(VerticalAlign.Top)
   }
 
   /** 引用：左侧一条品牌色竖条 + 内容降一级语气 */
   @Builder
-  quoteBlock(b: MdBlock, index: number) {
-    Row({ space: Sp.S }) {
-      Column()
-        .width(Border.HAIRLINE * 3)
-        .height('100%')
-        .backgroundColor(SemanticColor.BRAND)
-      Column() {
-        Text(this.spansText(b.spans), this.blockTextOptions(index))
-          .fontSize(this.typography?.textSize ?? Fs.SECONDARY)
-          .fontFamily(this.typography?.textFamily ?? '')
-          .fontColor(SemanticColor.TEXT_SECONDARY)
-          .width('100%')
-          .textAlign(TextAlign.Start)
-          .copyOption(CopyOptions.LocalDevice)
-          .editMenuOptions(this.quoteMenu(b, this.quoteOwner, index))
+  quoteBlock(b: MdBlock, index: string) {
+    if (b.children !== undefined) {
+      Column({ space: Sp.S }) {
+        this.contentBlocks(b.children, index, true)
+      }.key('desktopMarkdownQuote-' + index).width('100%').alignItems(HorizontalAlign.Start)
+        .padding({ left: Sp.S * 2 }).border({ width: { left: Border.HAIRLINE * 3 }, color: SemanticColor.BRAND })
+    } else {
+      Row({ space: Sp.S }) {
+        Column()
+          .width(Border.HAIRLINE * 3)
+          .height('100%')
+          .backgroundColor(SemanticColor.BRAND)
+        Column() {
+          Text(this.spansText(b.spans), this.blockTextOptions(index))
+            .fontSize(this.typography?.textSize ?? Fs.SECONDARY)
+            .fontFamily(this.typography?.textFamily ?? '')
+            .fontColor(SemanticColor.TEXT_SECONDARY)
+            .width('100%')
+            .textAlign(TextAlign.Start)
+            .copyOption(CopyOptions.LocalDevice)
+            .editMenuOptions(this.quoteMenu(b, this.quoteOwner, index))
+        }
+        .layoutWeight(1)
       }
-      .layoutWeight(1)
+      .key('desktopMarkdownQuote-' + index)
+      .width('100%')
+      .alignItems(VerticalAlign.Top)
+      .padding({ left: Sp.S })
     }
-    .width('100%')
-    .alignItems(VerticalAlign.Top)
-    .padding({ left: Sp.S })
   }
 
   /** 片段拼成纯文本（引用块按整段渲染：引用里再分行会显得碎） */
@@ -396,8 +424,8 @@ export struct MarkdownRenderer {
     return out;
   }
 
-  private blockTextOptions(index: number): TextOptions | undefined {
-    return this.quoteOptions(String(index));
+  private blockTextOptions(index: string): TextOptions | undefined {
+    return this.quoteOptions(index);
   }
 
   private quoteOptions(key: string): TextOptions | undefined {
@@ -409,9 +437,9 @@ export struct MarkdownRenderer {
     return options;
   }
 
-  private quoteMenu(block: MdBlock, owner: string, index: number): EditMenuOptions {
+  private quoteMenu(block: MdBlock, owner: string, index: string): EditMenuOptions {
     return this.textQuoteMenu((): string => block.kind === MdBlockKind.CODE ? block.text : this.spansText(block.spans),
-      owner, String(index));
+      owner, index);
   }
 
   private textQuoteMenu(readText: () => string, owner: string, key: string): EditMenuOptions {
