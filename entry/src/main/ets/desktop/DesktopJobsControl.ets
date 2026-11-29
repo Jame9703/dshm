@@ -4,6 +4,7 @@ import { getArray, getBoolean, getNumber, getRecord, getString } from 'connectio
 import { JOB_FOLLOW_ENDPOINT, JOB_KILL_ENDPOINT, JOB_LIST_ENDPOINT, REMOTE_ACCESS_FOLLOW_ENDPOINT } from 'dshcompat';
 import { copyText } from 'platform';
 import { DesktopHostActions } from './DesktopHostActions';
+import { formatDesktopJobOutput } from './DesktopJobOutputText';
 import { desktopMenuOptions } from './DesktopMenuOptions';
 
 interface DesktopJob extends SessionJob {
@@ -571,11 +572,11 @@ struct DesktopJobPanelRow {
   @Prop job: DesktopJob;
   @Prop durationMs: number = 0;
   @Prop dotColor: ResourceColor = Color.Transparent;
-  @Prop appearance: string = 'system';
-  @Prop expanded: boolean = false;
+  @Prop @Watch('scheduleOutputRender') appearance: string = 'system';
+  @Prop @Watch('scheduleOutputRender') expanded: boolean = false;
   @Prop killable: boolean = false;
   @Prop stopState: string = '';
-  @Prop output: string = '';
+  @Prop @Watch('scheduleOutputRender') output: string = '';
   @Prop outputGap: boolean = false;
   @Prop outputError: string = '';
   onToggle: () => void = (): void => {};
@@ -586,18 +587,70 @@ struct DesktopJobPanelRow {
   @State private showDetails: boolean = false;
   @State private showStopTip: boolean = false;
   @State private copied: boolean = false;
+  @State private outputHasText: boolean = false;
+  @State private outputReady: boolean = false;
   private detailTimer: number = -1;
   private stopTipTimer: number = -1;
   private copyTimer: number = -1;
+  private outputTimer: number = -1;
+  private outputGeneration: number = 0;
+  private formattedOutput: StyledString = new StyledString('');
+  private readonly outputController: TextController = new TextController();
   private mounted: boolean = false;
 
-  aboutToAppear(): void { this.mounted = true; }
+  aboutToAppear(): void { this.mounted = true; this.scheduleOutputRender(); }
 
   aboutToDisappear(): void {
     this.mounted = false;
     clearTimeout(this.detailTimer);
     clearTimeout(this.stopTipTimer);
     clearTimeout(this.copyTimer);
+    this.resetOutputRender();
+  }
+
+  private resetOutputRender(): void {
+    clearTimeout(this.outputTimer);
+    this.outputTimer = -1;
+    this.outputGeneration++;
+    this.outputReady = false;
+    this.outputHasText = false;
+    this.formattedOutput = new StyledString('');
+  }
+
+  private scheduleOutputRender(): void {
+    if (!this.mounted || !this.expanded) { this.resetOutputRender(); return; }
+    if (this.outputTimer >= 0) { return; }
+    this.outputTimer = setTimeout((): void => {
+      this.outputTimer = -1;
+      this.renderOutput();
+    }, 40);
+  }
+
+  private presentOutput(text: string, styles: StyleOptions[] = []): void {
+    this.formattedOutput = new StyledString(text, styles);
+    this.outputHasText = text.trim().length > 0;
+    this.outputReady = true;
+    this.outputController.setStyledString(this.formattedOutput);
+  }
+
+  private async renderOutput(): Promise<void> {
+    if (!this.mounted || !this.expanded) { return; }
+    const generation = ++this.outputGeneration;
+    if (!this.output) { this.presentOutput(''); return; }
+    try {
+      const parser = await import('./terminal/DesktopJobAnsiOutput');
+      if (!this.mounted || !this.expanded || generation !== this.outputGeneration) { return; }
+      const view = formatDesktopJobOutput(this.getUIContext(), parser.desktopJobAnsiLines(this.output),
+        parser.desktopJobAnsiHiddenText);
+      this.presentOutput(view.text, view.styles);
+    } catch (_) {
+      if (this.mounted && this.expanded && generation === this.outputGeneration) { this.presentOutput(''); }
+    }
+  }
+
+  private outputCommand(): string {
+    const command = this.job.label.endsWith('\n') ? this.job.label.slice(0, -1) : this.job.label;
+    return '$ ' + command.replace(new RegExp('\n', 'g'), '\n$ ');
   }
 
   private dark(): boolean {
@@ -730,7 +783,7 @@ struct DesktopJobPanelRow {
       }
       Column() {
         Row({ space: 4 }) {
-          Text(this.job.label).fontFamily('monospace').fontSize(12).lineHeight(18).layoutWeight(1)
+          Text(this.outputCommand()).fontFamily('monospace').fontSize(12).lineHeight(18).layoutWeight(1)
             .copyOption(CopyOptions.LocalDevice)
           Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
             Image(this.copied ? $r('app.media.dsh_dock_check') : $r('app.media.dsh_session_copy'))
@@ -739,11 +792,20 @@ struct DesktopJobPanelRow {
             .accessibilityText(this.copied ? $r('app.string.desktop_jobs_copied') : $r('app.string.desktop_jobs_copy'))
             .onClick((): void => { this.copyCommand(); })
         }.width('100%').padding({ left: 12, right: 6, top: 4, bottom: 4 }).alignItems(VerticalAlign.Top)
-        Divider().strokeWidth(0.5).color($r('app.color.workspace_border'))
-        Scroll() {
-          Text(this.output || $r('app.string.desktop_jobs_output_empty')).fontFamily('monospace')
-            .fontSize(12).lineHeight(18).width('100%').copyOption(CopyOptions.LocalDevice).padding(12)
-        }.width('100%').constraintSize({ maxHeight: 288 }).align(Alignment.TopStart).scrollBar(BarState.Auto)
+        if (this.outputReady && (this.outputHasText || !jobIsLive(this.job))) {
+          Divider().strokeWidth(0.5).color($r('app.color.workspace_border'))
+          Scroll() {
+            if (this.outputHasText) {
+              Text(undefined, { controller: this.outputController }).key('desktopJobsOutputText-' + this.job.id)
+                .fontFamily('monospace').fontSize(12).lineHeight(18).width('100%')
+                .copyOption(CopyOptions.LocalDevice).padding(12)
+                .onAppear((): void => { this.outputController.setStyledString(this.formattedOutput); })
+            } else {
+              Text($r('app.string.desktop_jobs_output_empty')).fontFamily('monospace')
+                .fontSize(12).lineHeight(18).width('100%').padding(12)
+            }
+          }.width('100%').constraintSize({ maxHeight: 288 }).align(Alignment.TopStart).scrollBar(BarState.Auto)
+        }
       }.width('100%').borderRadius(8).border({ width: 0.5, color: $r('app.color.workspace_border') })
         .backgroundColor($r('app.color.workspace_panel')).clip(true)
     }.key('desktopJobsOutput-' + this.job.id).width('100%').padding({ left: 6, right: 6, top: 2, bottom: 6 })

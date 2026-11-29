@@ -58,6 +58,9 @@ The ArkUI terminal also includes the xterm.js headless engine
 (@xterm/headless 6.0.0, MIT). Its license ships in the entry module
 under `licenses/xterm-headless.txt`.
 
+The ArkUI background-job output uses the same Anser 2.3.5 ANSI parser as the
+bundled WebUI. Its MIT license ships in the entry module as `licenses/anser.txt`.
+
 The ArkUI plugin component filter includes @deepseek-ai/dsh-util-text-search
 0.2.3-alpha.2 and fuzzysort 4.0.2, both under MIT. Their full notices ship in
 the entry module under `licenses/dsh-util-text-search.txt` and

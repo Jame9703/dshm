@@ -73,6 +73,15 @@ struct DesktopShortcutReference {
     return rows.filter((row: FixedShortcut): boolean => this.match(row.label, row.keys));
   }
 
+  private approvalShortcuts(): FixedShortcut[] {
+    const resources = this.getUIContext().getHostContext()?.resourceManager;
+    if (resources === undefined) { return []; }
+    return this.fixed([
+      { label: resources.getStringSync($r('app.string.desktop_shortcut_approval_allow').id), keys: ['Enter'] },
+      { label: resources.getStringSync($r('app.string.desktop_approval_reject').id), keys: ['Esc'] }
+    ]);
+  }
+
   private startRecording(id: string): void {
     this.editing = id;
     this.pending = EMPTY_DESKTOP_SHORTCUT;
@@ -228,7 +237,7 @@ struct DesktopShortcutReference {
   }
 
   @Builder
-  private FixedGroup(label: string, rows: FixedShortcut[]) {
+  private FixedGroup(label: ResourceStr, rows: FixedShortcut[]) {
     if (rows.length > 0) {
       Text(label).fontSize(12).fontColor($r('sys.color.font_secondary')).padding({ top: 12, bottom: 4 })
       ForEach(rows, (row: FixedShortcut): void => {
@@ -282,7 +291,9 @@ struct DesktopShortcutReference {
               (row: DesktopShortcutRow): string => row.id + JSON.stringify(row.binding) + row.occupiedBy + row.modified)
             this.FixedGroup('消息输入', this.fixed(FIXED_INPUT))
             this.FixedGroup('菜单与弹层', this.fixed(FIXED_MENUS))
-            if (this.editable().length === 0 && this.fixed(FIXED_INPUT).length === 0 && this.fixed(FIXED_MENUS).length === 0) {
+            this.FixedGroup($r('app.string.desktop_shortcut_approval_group'), this.approvalShortcuts())
+            if (this.editable().length === 0 && this.fixed(FIXED_INPUT).length === 0 &&
+              this.fixed(FIXED_MENUS).length === 0 && this.approvalShortcuts().length === 0) {
               Text('没有匹配的快捷键').fontSize(13).fontColor($r('sys.color.font_secondary')).padding({ top: 14 })
             }
           }.width('100%').alignItems(HorizontalAlign.Start)

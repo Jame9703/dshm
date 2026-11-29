@@ -8,8 +8,10 @@ import { StartupFrameCallback } from '../common/DesktopStartup';
 import { desktopDockTabRevealDelta } from '../desktop/DesktopDockTabScroll';
 import { getArray, getRecord, getString, parseTarget, randomUuid } from 'connection';
 import type { RpcResult } from 'connection';
-import { SESSION_PAGE_ENDPOINT, WORKSPACE_ARCHIVE_SESSION_ENDPOINT } from 'dshcompat';
+import { REMOTE_ACCESS_FOLLOW_ENDPOINT, SESSION_FORK_ENDPOINT, SESSION_PAGE_ENDPOINT, SESSION_RENAME_ENDPOINT,
+  WORKSPACE_ARCHIVE_SESSION_ENDPOINT } from 'dshcompat';
 import type { DesktopInteraction, DesktopQuestionAnswer } from '../desktop/DesktopInteractions';
+import { observeDesktopApprovalKeyRelease } from '../desktop/DesktopApprovalKeyFence';
 import { localDesktopQuestionDrafts } from '../desktop/DesktopQuestionDrafts';
 import type { DesktopQuestionProgress } from '../desktop/DesktopQuestionDrafts';
 import { DesktopTerminalPane } from '../desktop/DesktopTerminalPane';
@@ -108,6 +110,7 @@ import { DesktopAttachmentViewer, desktopDraftGif } from '../desktop/DesktopAtta
 import type { DesktopDraftAttachment, DesktopMediaAttachment } from '../desktop/DesktopAttachments';
 import type { DesktopUnreadSession } from '../desktop/DesktopSessionReading';
 import { DesktopArchiveDialog, DesktopArchiveFilter, desktopArchiveActivity } from '../desktop/DesktopSessionArchive';
+import { DesktopArchivedSessionAccess } from '../desktop/DesktopArchivedSessionAccess';
 import type { DesktopArchiveNotice, DesktopArchiveRequest } from '../desktop/DesktopSessionArchive';
 import type { DesktopConversation, DesktopConversationSnapshot } from '../desktop/DesktopConversation';
 import { DesktopAccountSessionNotice, DesktopWorkspaceData } from '../desktop/DesktopWorkspaceData';
@@ -333,6 +336,11 @@ struct DesktopWorkspace {
   private pendingNewSession?: DesktopNewSessionNavigation;
   @State private archivedIds: string[] = [];
   @State private archiveFilter: DesktopArchiveFilter = DesktopArchiveFilter.HIDE;
+  @State private archivedAccessRevision: number = 0;
+  private readonly archivedSessionAccess = new DesktopArchivedSessionAccess();
+  private archivedAccessGeneration: number = 0;
+  private archivedAccessTimer: number = -1;
+  private stopArchivedAccess?: () => void;
   @State private archiveRequest: DesktopArchiveRequest | undefined = undefined;
   @State private archiveNotice: DesktopArchiveNotice | undefined = undefined;
   @State private archiveProblem: string = '';
@@ -353,6 +361,7 @@ struct DesktopWorkspace {
   private renameDialogVersion: number = 0;
   private renameId: string = '';
   private renameWorkspace: boolean = false;
+  private archivedRenameOwner?: DesktopWorkspaceData;
   @State private chat: DesktopConversationSnapshot | undefined = undefined;
   @State private timelineLocation?: DesktopTimelineLocation = undefined;
   @State private timelineLocationTab: string = '';
@@ -528,6 +537,7 @@ struct DesktopWorkspace {
     this.closeFeedback();
     this.closeImagePreview();
     this.closeRename();
+    this.clearArchivedAccess();
     this.closeArchiveConfirmation();
     this.dismissArchiveNotice();
     this.terminalRename = undefined;
@@ -547,10 +557,12 @@ struct DesktopWorkspace {
     this.reloadShortcutBindings();
     this.attachReadingWindow();
     this.syncReading();
+    this.syncArchivedAccess();
   }
 
   onPageHide(): void {
     this.pageVisible = false;
+    this.clearArchivedAccess();
     this.resetTimelineWheelModifier();
     this.noteQuotaBrowserFocus(false);
     this.noteOnboardingBrowserFocus(false);
@@ -675,6 +687,7 @@ struct DesktopWorkspace {
     this.closeFeedback();
     this.closeImagePreview();
     this.closeArchiveConfirmation();
+    this.clearArchivedAccess();
     this.dismissArchiveNotice();
     this.resetQuota();
     this.clearAgentTerminalWatch();
@@ -753,6 +766,9 @@ struct DesktopWorkspace {
       this.updateGroups(snapshot.workspaces, snapshot.sessions, newPins);
       if (!this.ready && this.data !== undefined) { this.restoreTerminalHolds(this.data, host, snapshot); }
       this.ready = true;
+      if (this.archiveFilter !== DesktopArchiveFilter.HIDE) {
+        this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => { this.syncArchivedAccess(); }));
+      }
     }, (snapshot: DesktopConversationSnapshot): void => {
       const previous = this.chat?.sessionId === snapshot.sessionId ? this.chat?.timelineCommandOpen ?? 0 : 0;
       this.chat = snapshot;
@@ -1099,10 +1115,11 @@ struct DesktopWorkspace {
     return ancestors;
   }
 
-  private showRename(id: string, workspace: boolean, title: ResourceStr): void {
+  private showRename(id: string, workspace: boolean, title: ResourceStr, archivedOwner?: DesktopWorkspaceData): void {
     if (this.renameOpen || this.workspaceBusy) { return; }
     this.renameId = id;
     this.renameWorkspace = workspace;
+    this.archivedRenameOwner = archivedOwner;
     this.renameDraft = this.accessibilityLabel(title);
     this.renameOpen = true;
     this.openRename();
@@ -1136,6 +1153,7 @@ struct DesktopWorkspace {
     this.renameDialogVersion++;
     this.renameDialog = -1;
     this.renameOpen = false;
+    this.archivedRenameOwner = undefined;
     if (id >= 0) { this.getUIContext().getPromptAction().closeCustomDialog(id); }
   }
 
@@ -1147,7 +1165,10 @@ struct DesktopWorkspace {
     const id = this.renameId;
     const workspace = this.renameWorkspace;
     const version = this.renameDialogVersion;
-    if (await this.manage(workspace ? 'workspace/rename' : 'session/rename', workspace ?
+    const archivedOwner = this.archivedRenameOwner;
+    if (archivedOwner !== undefined && (!this.renameOpen || archivedOwner !== this.data ||
+      !this.pageActive || !this.pageVisible || !this.canEditArchivedSession(id, SESSION_RENAME_ENDPOINT))) { return; }
+    if (await this.manage(workspace ? 'workspace/rename' : SESSION_RENAME_ENDPOINT, workspace ?
       { 'workspaceId': id, 'title': title } : { 'sessionId': id, 'title': title })) {
       if (version === this.renameDialogVersion) { this.closeRename(); }
     }
@@ -1190,12 +1211,26 @@ struct DesktopWorkspace {
 
   private sessionActions(session: SessionListItem): MenuElement[] {
     if (this.archivedIds.includes(session.id)) {
-      return [
+      const actions: MenuElement[] = [];
+      const owner = this.data;
+      if (this.canEditArchivedSession(session.id, SESSION_RENAME_ENDPOINT)) {
+        actions.push({ value: '重命名会话', icon: $r('app.media.dsh_dock_edit'), action: (): void => {
+          if (this.archivedActionCurrent(owner, session.id, SESSION_RENAME_ENDPOINT)) {
+            this.showRename(session.id, false, this.sessionLabel(session), owner);
+          }
+        } });
+      }
+      if (this.canEditArchivedSession(session.id, SESSION_FORK_ENDPOINT)) {
+        actions.push({ value: '分叉会话', icon: $r('app.media.dsh_session_branch_outline'), action: (): void => {
+          if (this.archivedActionCurrent(owner, session.id, SESSION_FORK_ENDPOINT)) { this.forkFrom(session.id); }
+        } });
+      }
+      actions.push(
         { value: '复制 Session ID', icon: $r('app.media.dsh_session_copy'),
           action: (): void => { this.copySessionId(session.id); } },
         { value: '取消归档', icon: $r('app.media.dsh_session_unarchive_outline'),
-          action: (): void => { this.restoreSession(session.id); } }
-      ];
+          action: (): void => { this.restoreSession(session.id); } });
+      return actions;
     }
     const pinned = this.pinned.includes(session.id);
     const unread = this.unreadSession(session.id) !== undefined;
@@ -1305,7 +1340,58 @@ struct DesktopWorkspace {
       item.sessions.some((row: SessionListItem): boolean => row.id === sessionId)) : undefined;
     if (group !== undefined) { this.revealWorkspace(group.id); }
     this.filterGroups();
+    this.syncArchivedAccess();
     this.saveSidebarView();
+  }
+
+  private canEditArchivedSession(id: string, endpoint: string): boolean {
+    return this.archivedAccessRevision > 0 && this.archivedSessionAccess.allows(id, endpoint);
+  }
+
+  private archivedActionCurrent(data: DesktopWorkspaceData | undefined, id: string, endpoint: string): boolean {
+    return data !== undefined && data === this.data && this.pageActive && this.pageVisible &&
+      this.archivedIds.includes(id) && this.canEditArchivedSession(id, endpoint);
+  }
+
+  private clearArchivedAccess(): void {
+    this.archivedAccessGeneration++;
+    const stop = this.stopArchivedAccess;
+    this.stopArchivedAccess = undefined;
+    stop?.();
+    if (this.archivedAccessTimer >= 0) { clearTimeout(this.archivedAccessTimer); this.archivedAccessTimer = -1; }
+    if (this.archivedSessionAccess.reset()) { this.archivedAccessRevision++; }
+  }
+
+  private syncArchivedAccess(): void {
+    const data = this.data;
+    if (!this.pageActive || !this.pageVisible || !this.ready || data === undefined ||
+      this.archiveFilter === DesktopArchiveFilter.HIDE || this.archivedIds.length === 0) {
+      this.clearArchivedAccess();
+      return;
+    }
+    if (this.stopArchivedAccess !== undefined || this.archivedAccessTimer >= 0) { return; }
+    const generation = ++this.archivedAccessGeneration;
+    const current = (): boolean => generation === this.archivedAccessGeneration && this.data === data &&
+      this.pageActive && this.pageVisible;
+    const ended = (): void => {
+      if (!current()) { return; }
+      this.archivedAccessGeneration++;
+      this.stopArchivedAccess = undefined;
+      if (this.archivedSessionAccess.unavailable()) { this.archivedAccessRevision++; }
+      this.archivedAccessTimer = setTimeout((): void => {
+        this.archivedAccessTimer = -1;
+        this.syncArchivedAccess();
+      }, 2000);
+    };
+    const stop = data.actions.watch(REMOTE_ACCESS_FOLLOW_ENDPOINT, {}, {
+      onItem: (frame: Object): void => {
+        if (current() && this.archivedSessionAccess.observe(frame)) { this.archivedAccessRevision++; }
+      },
+      onError: ended, onEnd: ended
+    });
+    if (!current()) { stop?.(); return; }
+    this.stopArchivedAccess = stop;
+    if (stop === undefined) { ended(); }
   }
 
   private saveSidebarView(): void {
@@ -4376,7 +4462,9 @@ struct DesktopWorkspace {
     }
     if (this.ready && this.query.trim().length > 0) {
       DesktopWorkspaceSearchResults({ host: this.data?.actions, query: this.query, sessions: this.sessionSummaries,
-        groups: this.groups, archiveFilter: this.archiveFilter, archivedIds: this.archivedIds, selectedId: this.sessionId,
+        groups: this.groups, archiveFilter: this.archiveFilter, archivedIds: this.archivedIds,
+        selectedId: this.panel === 'session' ? this.sessionId : '',
+        pendingStates: this.sidebarPending, runningChildren: this.runningSidebarChildren, unreadStates: this.unreadSessions,
         restoreEnabled: !this.workspaceBusy,
         onOpen: (id: string): void => { this.openSearchResult(id); },
         onRestore: (id: string): void => { this.restoreSession(id); } })
@@ -5913,6 +6001,7 @@ struct DesktopWorkspace {
         }
       }.width('100%').height('100%')
       .onKeyEvent((event: KeyEvent): boolean => {
+        if (event.type === KeyType.Up) { observeDesktopApprovalKeyRelease(this.getUIContext(), event); }
         if (this.dockOccurrenceShortcut(event)) { return true; }
         if (this.workspaceEnterShortcut(event)) {
           event.stopPropagation();

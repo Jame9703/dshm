@@ -1,5 +1,7 @@
 import { KeyCode } from '@kit.InputKit';
 import { desktopMenuOptions } from './DesktopMenuOptions';
+import { desktopApprovalKeyFenced, desktopApprovalKeyWindow, fenceDesktopApprovalKey,
+  observeDesktopApprovalKeyRelease } from './DesktopApprovalKeyFence';
 import type { DesktopApplicationApproval } from './DesktopInteractions';
 
 type DesktopApprovalFocus = 'detail' | 'reject' | 'allow' | 'always';
@@ -7,7 +9,7 @@ type DesktopApprovalFocus = 'detail' | 'reject' | 'allow' | 'always';
 @Component
 export struct DesktopApprovalCard {
   @Prop contentMaxWidth: number = 712;
-  @Prop @Watch('invalidateKey') requestId: string = '';
+  @Prop @Watch('cancelApprovalKey') requestId: string = '';
   @Prop tool: string = '';
   @Prop reason: string = '';
   @Prop commandText: string = '';
@@ -15,19 +17,24 @@ export struct DesktopApprovalCard {
   @Prop application?: DesktopApplicationApproval = undefined;
   @Prop applicationDetail: string = '';
   @Prop applicationAllowLabel: string = '';
-  @Prop @Watch('invalidateKey') submitting: boolean = false;
+  @Prop @Watch('cancelApprovalKey') submitting: boolean = false;
   onDecision: (id: string, allow: boolean) => void = (_id: string, _allow: boolean): void => {};
   onAlways: (id: string) => void = (_id: string): void => {};
   @State private riskVisible: boolean = false;
   @State private riskPinned: boolean = false;
 
   private armedKey: number = -1;
+  private armedDevice: number = -1;
+  private armedWindow: number = -1;
   private armedRequest: string = '';
   private armedFocus?: DesktopApprovalFocus;
   private riskDismissTimer: number = -1;
   private riskFocused: boolean = false;
 
-  aboutToDisappear(): void { clearTimeout(this.riskDismissTimer); }
+  aboutToDisappear(): void {
+    this.cancelApprovalKey();
+    clearTimeout(this.riskDismissTimer);
+  }
 
   private canAnswer(): boolean {
     return this.requestId.length > 0 && !this.submitting;
@@ -54,39 +61,67 @@ export struct DesktopApprovalCard {
     }
   }
 
-  private invalidateKey(): void {
+  private resetApprovalKey(): void {
+    this.armedKey = -1;
+    this.armedDevice = -1;
+    this.armedWindow = -1;
     this.armedRequest = '';
     this.armedFocus = undefined;
+  }
+
+  private cancelApprovalKey(): void {
+    if (this.armedKey >= 0) { fenceDesktopApprovalKey(this.armedWindow, this.armedDevice, this.armedKey); }
+    this.resetApprovalKey();
   }
 
   private handleApprovalKey(event: KeyEvent, focus: DesktopApprovalFocus): boolean {
     const code: number = event.keyCode;
     const escape: boolean = code === KeyCode.KEYCODE_ESCAPE;
     const enter: boolean = code === KeyCode.KEYCODE_ENTER || code === KeyCode.KEYCODE_NUMPAD_ENTER;
-    const buttonSpace: boolean = code === KeyCode.KEYCODE_SPACE && focus !== 'detail';
-    if (!escape && !enter && !buttonSpace) { return false; }
+    const space: boolean = code === KeyCode.KEYCODE_SPACE;
+    if (!escape && !enter && !space) { return false; }
+    const context = this.getUIContext();
+    const windowId = desktopApprovalKeyWindow(context);
+    const sameKey = this.armedKey === code && this.armedDevice === event.deviceId;
+    if (desktopApprovalKeyFenced(windowId, event.deviceId, code)) {
+      observeDesktopApprovalKeyRelease(context, event);
+      if (sameKey && event.type === KeyType.Up) { this.resetApprovalKey(); }
+      return true;
+    }
+    if (event.type === KeyType.CANCEL) {
+      if (sameKey) { this.cancelApprovalKey(); }
+      return true;
+    }
+    if (space && focus === 'detail' && !sameKey) { return false; }
     if (escape && this.riskVisible && this.plainKey(event)) {
       this.closeRisk();
-      this.armedKey = event.type === KeyType.Down ? code : -1;
-      this.invalidateKey();
+      if (sameKey && event.type === KeyType.Up) { this.resetApprovalKey(); }
+      if (event.type === KeyType.Down) {
+        this.cancelApprovalKey();
+        fenceDesktopApprovalKey(windowId, event.deviceId, code);
+      }
       return true;
     }
 
     if (event.type === KeyType.Down) {
       if (this.armedKey === -1) {
-        this.armedKey = code;
         if (this.canAnswer() && this.plainKey(event)) {
+          this.armedKey = code;
+          this.armedDevice = event.deviceId;
+          this.armedWindow = windowId;
           this.armedRequest = this.requestId;
           this.armedFocus = focus;
+        } else {
+          fenceDesktopApprovalKey(windowId, event.deviceId, code);
         }
-      } else if (this.armedKey !== code || !this.plainKey(event)) {
-        this.invalidateKey();
+      } else if (!sameKey || !this.plainKey(event)) {
+        this.cancelApprovalKey();
+        fenceDesktopApprovalKey(windowId, event.deviceId, code);
       }
-    } else if (event.type === KeyType.Up && this.armedKey === code) {
-      const accepted: boolean = this.armedFocus === focus && this.armedRequest === this.requestId &&
-        this.canAnswer() && this.plainKey(event);
-      this.armedKey = -1;
-      this.invalidateKey();
+    } else if (event.type === KeyType.Up && sameKey) {
+      const accepted: boolean = this.armedWindow === windowId && this.armedFocus === focus &&
+        this.armedRequest === this.requestId && this.canAnswer() && this.plainKey(event);
+      this.resetApprovalKey();
       if (accepted) { this.decide(escape ? 'reject' : focus); }
     }
     return true;
@@ -117,9 +152,17 @@ export struct DesktopApprovalCard {
     const code = event.keyCode;
     if (code !== KeyCode.KEYCODE_ENTER && code !== KeyCode.KEYCODE_NUMPAD_ENTER && code !== KeyCode.KEYCODE_SPACE &&
       code !== KeyCode.KEYCODE_ESCAPE) { return false; }
-    if (event.type === KeyType.Down && this.plainKey(event)) {
-      if (code === KeyCode.KEYCODE_ESCAPE) { this.closeRisk(); }
-      else { this.pinRisk(); }
+    const context = this.getUIContext();
+    const windowId = desktopApprovalKeyWindow(context);
+    if (event.type === KeyType.Up) {
+      observeDesktopApprovalKeyRelease(context, event);
+    } else if (event.type === KeyType.Down) {
+      const alreadyHeld = desktopApprovalKeyFenced(windowId, event.deviceId, code);
+      fenceDesktopApprovalKey(windowId, event.deviceId, code);
+      if (!alreadyHeld && this.plainKey(event)) {
+        if (code === KeyCode.KEYCODE_ESCAPE) { this.closeRisk(); }
+        else { this.pinRisk(); }
+      }
     }
     event.stopPropagation();
     return true;
@@ -215,7 +258,7 @@ export struct DesktopApprovalCard {
     }.key('desktopApprovalDetails').width('100%').constraintSize({ maxHeight: 180 })
       .padding({ left: 16, right: 16, top: 12 }).align(Alignment.TopStart)
       .focusable(true).accessibilityDescription($r('app.string.desktop_approval_details'))
-      .onBlur((): void => { this.invalidateKey(); })
+      .onBlur((): void => { this.cancelApprovalKey(); })
       .onKeyEvent((event: KeyEvent): boolean => this.handleApprovalKey(event, 'detail'))
   }
 
@@ -228,7 +271,7 @@ export struct DesktopApprovalCard {
         .fontColor($r('sys.color.font_primary'))
         .border({ width: 0.5, radius: 8, color: $r('app.color.workspace_border') })
         .enabled(this.canAnswer()).focusOnTouch(false)
-        .onBlur((): void => { this.invalidateKey(); })
+        .onBlur((): void => { this.cancelApprovalKey(); })
         .onKeyEvent((event: KeyEvent): boolean => this.handleApprovalKey(event, 'reject'))
         .onClick((event: ClickEvent): void => { this.handleApprovalClick(event, 'reject'); })
       Button(this.applicationAllowLabel || $r('app.string.desktop_approval_allow'), {
@@ -236,7 +279,7 @@ export struct DesktopApprovalCard {
       }).key(this.application === undefined ? 'desktopApprovalAllow' : 'desktopCuaApprovalAllow')
         .height(36).padding({ left: 14, right: 14 }).fontSize(14).borderRadius(8)
         .enabled(this.canAnswer()).focusOnTouch(false)
-        .onBlur((): void => { this.invalidateKey(); })
+        .onBlur((): void => { this.cancelApprovalKey(); })
         .onKeyEvent((event: KeyEvent): boolean => this.handleApprovalKey(event, 'allow'))
         .onClick((event: ClickEvent): void => { this.handleApprovalClick(event, 'allow'); })
       if (this.application?.always) {
@@ -244,7 +287,7 @@ export struct DesktopApprovalCard {
           type: ButtonType.Normal, buttonStyle: ButtonStyleMode.EMPHASIZED
         }).key('desktopCuaApprovalAlways').height(36).padding({ left: 14, right: 14 }).fontSize(14).borderRadius(8)
           .enabled(this.canAnswer()).focusOnTouch(false)
-          .onBlur((): void => { this.invalidateKey(); })
+          .onBlur((): void => { this.cancelApprovalKey(); })
           .onKeyEvent((event: KeyEvent): boolean => this.handleApprovalKey(event, 'always'))
           .onClick((event: ClickEvent): void => { this.handleApprovalClick(event, 'always'); })
       }

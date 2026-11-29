@@ -1,12 +1,14 @@
 import type { SessionListItem } from 'appstate';
 import type { DesktopHostActions } from './DesktopHostActions';
 import { DesktopArchiveFilter } from './DesktopSessionArchive';
+import { DesktopSidebarPending } from './DesktopSidebarStatus';
+import type { DesktopUnreadSession } from './DesktopSessionReading';
 import type { DesktopWorkspaceGroup } from './DesktopSessionOrder';
 import {
   DESKTOP_WORKSPACE_SEARCH_LIMIT, DesktopWorkspaceSearchIndex, DesktopWorkspaceSearchRequest,
-  desktopWorkspaceSearchQuery
+  desktopWorkspaceSearchMarker, desktopWorkspaceSearchQuery
 } from './DesktopWorkspaceSearchModel';
-import type { DesktopWorkspaceSearchPage, DesktopWorkspaceSearchRow } from './DesktopWorkspaceSearchModel';
+import type { DesktopWorkspaceSearchMarker, DesktopWorkspaceSearchPage, DesktopWorkspaceSearchRow } from './DesktopWorkspaceSearchModel';
 
 @Component
 struct DesktopWorkspaceSearchResult {
@@ -15,8 +17,50 @@ struct DesktopWorkspaceSearchResult {
   };
   @Prop selected: boolean = false;
   @Prop restoreEnabled: boolean = true;
+  @Prop pendingKind: DesktopSidebarPending | undefined = undefined;
+  @Prop runningChildren: number = 0;
+  @Prop unread: DesktopUnreadSession | undefined = undefined;
   onOpen: (id: string) => void = (_id: string): void => {};
   onRestore: (id: string) => void = (_id: string): void => {};
+
+  private marker(): DesktopWorkspaceSearchMarker {
+    return desktopWorkspaceSearchMarker(this.row.archived, this.pendingKind !== undefined, this.row.running,
+      this.runningChildren, this.unread?.failed);
+  }
+
+  private pendingLabel(): Resource | undefined {
+    switch (this.pendingKind) {
+      case DesktopSidebarPending.APPROVAL: return $r('app.string.desktop_workspace_search_waiting_approval');
+      case DesktopSidebarPending.QUESTION: return $r('app.string.desktop_workspace_search_waiting_answer');
+      case DesktopSidebarPending.PLAN_REVIEW: return $r('app.string.desktop_workspace_search_waiting_plan');
+      default: return undefined;
+    }
+  }
+
+  private stateDescription(): string {
+    const manager = this.getUIContext().getHostContext()?.resourceManager;
+    if (manager === undefined) { return ''; }
+    if (this.row.archived) { return manager.getStringSync($r('app.string.desktop_workspace_search_archived_hint')); }
+    const labels: string[] = [];
+    const pending = this.pendingLabel();
+    if (pending !== undefined) { labels.push(manager.getStringSync(pending)); }
+    else if (this.row.running) { labels.push(manager.getStringSync($r('app.string.desktop_sidebar_session_running'))); }
+    if (this.runningChildren > 0) {
+      labels.push(manager.getStringSync(this.runningChildren === 1 ? $r('app.string.desktop_workspace_search_one_child') :
+        $r('app.string.desktop_sidebar_children_running'), this.runningChildren));
+    }
+    if (this.unread !== undefined) {
+      labels.push(manager.getStringSync(this.unread.failed ? $r('app.string.desktop_sidebar_session_failed') :
+        $r('app.string.desktop_sidebar_session_unread')));
+    }
+    return labels.join(' · ');
+  }
+
+  private markerColor(): Resource {
+    if (this.marker() === 'pending') { return $r('sys.color.warning'); }
+    if (this.marker() === 'failed') { return $r('app.color.workspace_status_error'); }
+    return $r('sys.color.brand');
+  }
 
   build() {
     Row({ space: 2 }) {
@@ -24,9 +68,12 @@ struct DesktopWorkspaceSearchResult {
         Column({ space: 2 }) {
           Row({ space: 6 }) {
             Row() {
-              if (!this.row.archived && this.row.running) {
+              if (this.marker() === 'running') {
                 LoadingProgress().width(11).height(11).color($r('sys.color.brand'))
-                  .accessibilityLevel('no')
+                  .key('desktopWorkspaceSearchState-running-' + this.row.id).accessibilityLevel('no')
+              } else if (this.marker()) {
+                Circle().width(7).height(7).fill(this.markerColor())
+                  .key('desktopWorkspaceSearchState-' + this.marker() + '-' + this.row.id).accessibilityLevel('no')
               }
             }.width(16).height(18).justifyContent(FlexAlign.Center)
             Text(this.row.title || $r('app.string.desktop_experiment_unnamed'))
@@ -53,7 +100,7 @@ struct DesktopWorkspaceSearchResult {
       .key('desktopWorkspaceSearchResult-' + this.row.id)
       .layoutWeight(1).height(48).padding({ left: 8, right: 4 }).borderRadius(8)
       .backgroundColor(this.selected ? $r('app.color.workspace_selection') : Color.Transparent)
-      .focusOnTouch(false).accessibilitySelected(this.selected)
+      .focusOnTouch(false).accessibilitySelected(this.selected).accessibilityDescription(this.stateDescription())
       .onClick((): void => { this.onOpen(this.row.id); })
       if (this.row.archived) {
         Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
@@ -81,6 +128,9 @@ export struct DesktopWorkspaceSearchResults {
   @Prop @Watch('metadataChanged') archiveFilter: DesktopArchiveFilter = DesktopArchiveFilter.HIDE;
   @Prop selectedId: string = '';
   @Prop restoreEnabled: boolean = true;
+  @Prop pendingStates: Map<string, DesktopSidebarPending> = new Map<string, DesktopSidebarPending>();
+  @Prop runningChildren: Map<string, number> = new Map<string, number>();
+  @Prop unreadStates: Map<string, DesktopUnreadSession> = new Map<string, DesktopUnreadSession>();
   onOpen: (id: string) => void = (_id: string): void => {};
   onRestore: (id: string) => void = (_id: string): void => {};
 
@@ -179,6 +229,9 @@ export struct DesktopWorkspaceSearchResults {
             row: this.rowById(entry.id) ?? entry,
             selected: this.selectedId === entry.id,
             restoreEnabled: this.restoreEnabled,
+            pendingKind: this.pendingStates.get(entry.id),
+            runningChildren: this.runningChildren.get(entry.id) ?? 0,
+            unread: this.unreadStates.get(entry.id),
             onOpen: this.onOpen,
             onRestore: this.onRestore
           })

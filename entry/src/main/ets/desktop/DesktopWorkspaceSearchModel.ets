@@ -49,6 +49,17 @@ export interface DesktopWorkspaceSearchResult {
   hasMore: boolean;
 }
 
+export type DesktopWorkspaceSearchMarker = '' | 'pending' | 'running' | 'failed' | 'unread';
+
+export function desktopWorkspaceSearchMarker(archived: boolean, pending: boolean, running: boolean,
+  runningChildren: number, unreadFailed?: boolean): DesktopWorkspaceSearchMarker {
+  if (archived) { return ''; }
+  if (pending) { return 'pending'; }
+  if (running || runningChildren > 0) { return 'running'; }
+  if (unreadFailed === undefined) { return ''; }
+  return unreadFailed ? 'failed' : 'unread';
+}
+
 interface SearchName {
   folded: string;
   starts: number[];
