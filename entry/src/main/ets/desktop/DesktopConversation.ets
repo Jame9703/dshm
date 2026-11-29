@@ -1578,7 +1578,8 @@ export class DesktopConversation {
           const directoryChanged = this.observeWorkingDirectory && this.sessionDirectory.observeDelta(frame);
           const update = desktopTimelineValue(frame);
           const timelineChanged = update !== undefined && this.acceptTimeline(update.value, update.sequence);
-          if (directoryChanged || timelineChanged) { this.publish(); }
+          const panelChanged = this.observeWorkingDirectory && this.readSessionPanelChanges(frame);
+          if (directoryChanged || timelineChanged || panelChanged) { this.publish(); }
         }
       },
       onError: ended,
@@ -1586,6 +1587,30 @@ export class DesktopConversation {
     };
     this.stopProjectionStream = this.host.watch(SESSION_OBSERVE_PROJECTIONS_ENDPOINT, address, sink);
     if (this.stopProjectionStream === undefined) { ended(); }
+  }
+
+  private readSessionPanelChanges(frame: Object): boolean {
+    const sequence = getNumber(frame, 'seq') ?? -1;
+    const changes = getArray(frame, 'changes');
+    if (!Number.isSafeInteger(sequence) || sequence < 0 || changes === undefined) { return false; }
+    let values: Record<string, Object> | undefined;
+    for (const change of changes) {
+      const key = getString(change, 'key');
+      if (key !== 'agentTeam' && key !== 'subagentCatalog') { continue; }
+      const value = getField(change, 'val');
+      if (value === undefined) { continue; }
+      if (values === undefined) { values = {}; }
+      if (value === null) {
+        const emptyCatalog: Object[] = [];
+        const disabledTeam: Record<string, Object> = { 'enabled': false };
+        values[key] = key === 'agentTeam' ? disabledTeam : emptyCatalog;
+      } else {
+        values[key] = value;
+      }
+    }
+    if (values === undefined) { return false; }
+    const catalogChanged = this.readSubagents(values, sequence);
+    return this.team.observe(values, sequence) || catalogChanged;
   }
 
   private readProjection(projection: Object | undefined): void {

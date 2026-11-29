@@ -21,7 +21,9 @@ import { DesktopAgentPresetPicker } from './DesktopAgentPresetPicker';
 import { DesktopChangeTarget } from './DesktopArtifacts';
 import { DesktopHostActions } from './DesktopHostActions';
 import { DesktopJobsControl } from './DesktopJobsControl';
-import { DesktopSubagentsControl } from './DesktopSubagentsControl';
+import { DesktopSharedTasksSection, DesktopSubagentsControl, desktopSubagentPanelCounts, desktopTeamPanelCounts }
+  from './DesktopSubagentsControl';
+import type { DesktopSubagentPanelCounts } from './DesktopSubagentsControl';
 import type { DesktopSubagentEntry } from './DesktopSubagents';
 import type { SessionListItem } from 'appstate';
 import { DesktopProcessPane } from './DesktopProcessPane';
@@ -97,8 +99,11 @@ import { advanceDesktopConversationWidthDrag, beginDesktopConversationWidthDrag,
   desktopConversationIdealWidth, desktopConversationWidthGeometry, desktopConversationWidthPreference } from './DesktopConversationWidth';
 import type { DesktopConversationWidthDrag, DesktopConversationWidthGeometry,
   DesktopConversationWidthSide } from './DesktopConversationWidth';
-import { readDesktopConversationWidth, readDesktopSessionPanelPinned, saveDesktopConversationWidth,
-  saveDesktopSessionPanelPinned } from './DesktopWorkspacePreference';
+import { readDesktopConversationWidth, readDesktopSessionPanelPinned, readDesktopSessionPanelSections,
+  saveDesktopConversationWidth, saveDesktopSessionPanelPinned, saveDesktopSessionPanelSections } from './DesktopWorkspacePreference';
+import { desktopSessionPanelDropAt, desktopSessionPanelSections, moveDesktopSessionPanelSection } from './DesktopSessionPanelSections';
+import type { DesktopSessionPanelDrop, DesktopSessionPanelSectionBounds, DesktopSessionPanelSectionId }
+  from './DesktopSessionPanelSections';
 import { desktopSessionPanelLayout } from './DesktopSessionPanelLayout';
 import type { DesktopSessionPanelLayout } from './DesktopSessionPanelLayout';
 import { desktopSessionDirectory } from './DesktopSessionDirectory';
@@ -121,7 +126,7 @@ export struct DesktopConversationPane {
   cordis?: DesktopCordisRuntime;
   replyMedia?: DesktopReplyMedia;
   @Prop @Watch('onSnapshotChanged') snapshot: DesktopConversationSnapshot | undefined = undefined;
-  @Prop sessionSummaries: SessionListItem[] = [];
+  @Prop @Watch('refreshSessionPanelSubagents') sessionSummaries: SessionListItem[] = [];
   @Prop embedded: boolean = false;
   @Prop @Watch('codingToolsChanged') developerTools: boolean = true;
   onTimelineReceipt: (session: string, tree: string, task: string) => void = (): void => {};
@@ -259,6 +264,18 @@ export struct DesktopConversationPane {
   @State private sessionPanelOverlay: boolean = false;
   @State private sessionPanelJobCount: number = 0;
   @State private sessionPanelHasJobs: boolean = false;
+  @State private sessionPanelOrder: DesktopSessionPanelSectionId[] = desktopSessionPanelSections();
+  @State private sessionPanelSubagentCounts: DesktopSubagentPanelCounts = { completed: 0, active: 0, inactive: 0, external: 0 };
+  @State private sessionPanelDragSection: DesktopSessionPanelSectionId | undefined = undefined;
+  @State private sessionPanelDrop: DesktopSessionPanelDrop | undefined = undefined;
+  private lastPanelSubagents?: DesktopSubagentEntry[];
+  private lastPanelSummaries?: SessionListItem[];
+  private readonly sessionPanelSectionBounds: Map<DesktopSessionPanelSectionId, DesktopSessionPanelSectionBounds> = new Map();
+  private readonly sessionPanelScroller: Scroller = new Scroller();
+  private sessionPanelViewport?: Area;
+  private sessionPanelPointerY: number = 0;
+  private sessionPanelScrollDirection: number = 0;
+  private sessionPanelScrollTimer: number = -1;
   @State private transcriptTop: number = 0;
   private sessionPanelFocusTimer: number = -1;
   @State private historyProcessing: boolean = false;
@@ -368,6 +385,7 @@ export struct DesktopConversationPane {
       if (context !== undefined) {
         this.savedContentWidth = desktopConversationWidthPreference(readDesktopConversationWidth(context) ?? 0);
         this.sessionPanelPinned = readDesktopSessionPanelPinned(context);
+        this.sessionPanelOrder = desktopSessionPanelSections(readDesktopSessionPanelSections(context));
       }
       this.updateConversationWidth();
     }
@@ -396,12 +414,15 @@ export struct DesktopConversationPane {
   private onSnapshotChanged(): void {
     const id = this.snapshot?.sessionId ?? '';
     const sameSession = id === this.sessionId;
+    this.refreshSessionPanelSubagents();
     const partial = this.snapshot?.partial ?? '';
     const preparing = this.snapshot?.preparingTool ?? '';
     this.updateWorkflowViews();
     if (id !== this.sessionId) {
       this.cancelConversationWidth();
       this.closeSessionPanelOverlay(false);
+      this.sessionPanelJobCount = 0;
+      this.sessionPanelHasJobs = false;
       this.teamActionVersion++;
       this.closeTeamDialog();
       this.teamSaving = false;
@@ -557,6 +578,7 @@ export struct DesktopConversationPane {
   }
 
   private closeSessionPanelOverlay(restoreFocus: boolean = true): void {
+    this.cancelSessionPanelDrag();
     clearTimeout(this.sessionPanelFocusTimer);
     this.sessionPanelFocusTimer = -1;
     if (!this.sessionPanelOverlay) { return; }
@@ -631,9 +653,251 @@ export struct DesktopConversationPane {
       this.getUIContext().getHostContext()?.resourceManager.getConfigurationSync().colorMode === resourceManager.ColorMode.DARK);
   }
 
+  private refreshSessionPanelSubagents(): void {
+    if (this.embedded) { return; }
+    const entries = this.snapshot?.subagents;
+    if (this.lastPanelSubagents === entries && this.lastPanelSummaries === this.sessionSummaries) { return; }
+    this.lastPanelSubagents = entries;
+    this.lastPanelSummaries = this.sessionSummaries;
+    this.sessionPanelSubagentCounts = desktopSubagentPanelCounts(entries ?? [], this.sessionSummaries);
+  }
+
+  private sessionPanelHasSection(id: DesktopSessionPanelSectionId): boolean {
+    if (id === 'subagents') { return (this.snapshot?.subagents.length ?? 0) > 0; }
+    if (id === 'shared-tasks') { return desktopTeamBoardVisible(this.snapshot?.team); }
+    return this.sessionPanelHasJobs;
+  }
+
+  private sessionPanelVisibleSections(): DesktopSessionPanelSectionId[] {
+    return this.sessionPanelOrder.filter((section: DesktopSessionPanelSectionId): boolean => this.sessionPanelHasSection(section));
+  }
+
+  private sessionPanelDivider(id: DesktopSessionPanelSectionId): boolean {
+    if (this.workingDirectory().path) { return true; }
+    return this.sessionPanelVisibleSections().indexOf(id) > 0;
+  }
+
+  private sessionPanelSectionLabel(id: DesktopSessionPanelSectionId): Resource {
+    if (id === 'subagents') { return $r('app.string.desktop_subagent_panel_title'); }
+    if (id === 'shared-tasks') { return $r('app.string.desktop_team_panel_title'); }
+    return $r('app.string.desktop_jobs_section');
+  }
+
+  private sessionPanelCountLabel(label: Resource, count: number, numeric: boolean = false): string {
+    if (count === 0) { return ''; }
+    return this.getUIContext().getHostContext()?.resourceManager.getStringSync(label, numeric ? count : String(count)) ?? '';
+  }
+
+  private sessionPanelProgress(id: DesktopSessionPanelSectionId): string {
+    if (id === 'subagents') {
+      const counts = this.sessionPanelSubagentCounts;
+      return [
+        this.sessionPanelCountLabel($r('app.string.desktop_subagent_panel_progress_completed'), counts.completed),
+        this.sessionPanelCountLabel($r('app.string.desktop_subagent_panel_progress_active'), counts.active),
+        this.sessionPanelCountLabel($r('app.string.desktop_subagent_panel_progress_inactive'), counts.inactive),
+        this.sessionPanelCountLabel($r('app.string.desktop_subagent_panel_progress_external'), counts.external)
+      ].filter((label: string): boolean => !!label).join('\u2002·\u2002');
+    }
+    if (id === 'shared-tasks') {
+      const counts = desktopTeamPanelCounts(this.snapshot?.team);
+      return [
+        this.sessionPanelCountLabel($r('app.string.desktop_team_panel_progress_completed'), counts.completed),
+        this.sessionPanelCountLabel($r('app.string.desktop_team_panel_progress_active'), counts.active),
+        this.sessionPanelCountLabel($r('app.string.desktop_team_panel_progress_pending'), counts.pending)
+      ].filter((label: string): boolean => !!label).join('\u2002·\u2002');
+    }
+    return '';
+  }
+
+  private sessionPanelGripDescription(id: DesktopSessionPanelSectionId): Resource {
+    const label = this.getUIContext().getHostContext()?.resourceManager.getStringSync(this.sessionPanelSectionLabel(id)) ?? '';
+    return $r('app.string.desktop_session_panel_reorder_section', label);
+  }
+
+  private applySessionPanelOrder(id: DesktopSessionPanelSectionId, drop: DesktopSessionPanelDrop): void {
+    if (!this.sessionPanelHasSection(id) || !this.sessionPanelHasSection(drop.section)) { return; }
+    const next = moveDesktopSessionPanelSection(this.sessionPanelOrder, id, drop);
+    if (next === this.sessionPanelOrder) { return; }
+    this.sessionPanelOrder = next;
+    const context = this.getUIContext().getHostContext();
+    if (context !== undefined) { saveDesktopSessionPanelSections(context, next); }
+  }
+
+  private sessionPanelGripKey(id: DesktopSessionPanelSectionId, event: KeyEvent): boolean {
+    const up = event.keyCode === KeyCode.KEYCODE_DPAD_UP;
+    if (event.type !== KeyType.Down || (!up && event.keyCode !== KeyCode.KEYCODE_DPAD_DOWN)) { return false; }
+    const rows = this.sessionPanelVisibleSections();
+    const index = rows.indexOf(id);
+    const target = rows[index + (up ? -1 : 1)];
+    if (index >= 0 && target !== undefined) {
+      this.applySessionPanelOrder(id, { section: target, after: !up });
+      this.sessionPanelFocus('desktopSessionPanelSectionGrip-' + id);
+    }
+    event.stopPropagation();
+    return true;
+  }
+
+  private sessionPanelScroll(direction: number): void {
+    this.sessionPanelScrollDirection = direction;
+    if (direction === 0) {
+      if (this.sessionPanelScrollTimer >= 0) { clearInterval(this.sessionPanelScrollTimer); }
+      this.sessionPanelScrollTimer = -1;
+    } else if (this.sessionPanelScrollTimer < 0) {
+      this.sessionPanelScrollTimer = setInterval((): void => {
+        if (!this.sessionPanelShown()) { this.cancelSessionPanelDrag(); return; }
+        this.sessionPanelScroller.scrollBy(0, this.sessionPanelScrollDirection * 10);
+        this.updateSessionPanelDrop(this.sessionPanelPointerY);
+      }, 45);
+    }
+  }
+
+  private updateSessionPanelDrop(position: number): void {
+    const id = this.sessionPanelDragSection;
+    if (id === undefined) { return; }
+    const drop = desktopSessionPanelDropAt(this.sessionPanelVisibleSections(), id, this.sessionPanelSectionBounds, position);
+    if (drop?.section !== this.sessionPanelDrop?.section || drop?.after !== this.sessionPanelDrop?.after) {
+      this.sessionPanelDrop = drop;
+    }
+  }
+
+  private updateSessionPanelDrag(event: GestureEvent): void {
+    if (this.sessionPanelDragSection === undefined) { return; }
+    const point = event.fingerList[0];
+    const viewport = this.sessionPanelViewport;
+    if (point === undefined || viewport === undefined) { return; }
+    const left = Number(viewport.globalPosition.x);
+    const top = Number(viewport.globalPosition.y);
+    const bottom = top + Number(viewport.height);
+    const x = point.globalX;
+    const y = point.globalY;
+    if (x < left - 12 || x > left + Number(viewport.width) + 12 || y < top - 20 || y > bottom + 20) {
+      this.sessionPanelDrop = undefined;
+      this.sessionPanelScroll(0);
+      return;
+    }
+    this.sessionPanelPointerY = y;
+    this.updateSessionPanelDrop(y);
+    this.sessionPanelScroll(y < top + 24 ? -1 : (y > bottom - 24 ? 1 : 0));
+  }
+
+  private beginSessionPanelDrag(id: DesktopSessionPanelSectionId, event: GestureEvent): void {
+    if (!this.sessionPanelShown() || !this.sessionPanelHasSection(id) || this.sessionPanelVisibleSections().length < 2) { return; }
+    this.cancelSessionPanelDrag();
+    this.sessionPanelDragSection = id;
+    this.updateSessionPanelDrag(event);
+  }
+
+  private finishSessionPanelDrag(event: GestureEvent): void {
+    this.updateSessionPanelDrag(event);
+    const id = this.sessionPanelDragSection;
+    const drop = this.sessionPanelDrop;
+    this.cancelSessionPanelDrag();
+    if (id !== undefined && drop !== undefined) { this.applySessionPanelOrder(id, drop); }
+  }
+
+  private cancelSessionPanelDrag(): void {
+    this.sessionPanelScroll(0);
+    this.sessionPanelDragSection = undefined;
+    this.sessionPanelDrop = undefined;
+  }
+
+  @Builder
+  private SessionPanelSectionGrip(id: DesktopSessionPanelSectionId) {
+    Button('', { type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL })
+      .key('desktopSessionPanelSectionGrip-' + id).id('desktopSessionPanelSectionGrip-' + id)
+      .width(24).height(24).padding(0).borderRadius(6).focusOnTouch(true)
+      .backgroundImage($r('app.media.dsh_model_drag_handle'), ImageRepeat.NoRepeat)
+      .backgroundImageSize({ width: 14, height: 14 }).backgroundImagePosition(Alignment.Center)
+      .accessibilityText(this.sessionPanelGripDescription(id))
+      .accessibilityDescription($r('app.string.desktop_session_panel_reorder_hint'))
+      .onKeyPreIme((event: KeyEvent): boolean => this.sessionPanelGripKey(id, event))
+      .priorityGesture(GestureGroup(GestureMode.Exclusive,
+        PanGesture({ direction: PanDirection.Vertical, distance: 5 }).allowedTypes([SourceTool.MOUSE, SourceTool.TOUCHPAD])
+          .onActionStart((event: GestureEvent): void => { this.beginSessionPanelDrag(id, event); })
+          .onActionUpdate((event: GestureEvent): void => { this.updateSessionPanelDrag(event); })
+          .onActionEnd((event: GestureEvent): void => { this.finishSessionPanelDrag(event); })
+          .onActionCancel((): void => { this.cancelSessionPanelDrag(); }),
+        GestureGroup(GestureMode.Sequence,
+          LongPressGesture({ duration: 280 }).allowedTypes([SourceTool.Finger, SourceTool.Pen]),
+          PanGesture({ direction: PanDirection.Vertical, distance: 5 }).allowedTypes([SourceTool.Finger, SourceTool.Pen])
+            .onActionStart((event: GestureEvent): void => { this.beginSessionPanelDrag(id, event); })
+            .onActionUpdate((event: GestureEvent): void => { this.updateSessionPanelDrag(event); })
+            .onActionEnd((event: GestureEvent): void => { this.finishSessionPanelDrag(event); })
+            .onActionCancel((): void => { this.cancelSessionPanelDrag(); }))))
+  }
+
+  @Builder
+  private SessionPanelSectionHeader(id: DesktopSessionPanelSectionId) {
+    Row({ space: 6 }) {
+      Text(this.sessionPanelSectionLabel(id)).fontSize(12).fontWeight(FontWeight.Medium)
+        .lineHeight(18).fontColor($r('sys.color.font_secondary')).maxLines(1)
+      if (id !== 'background-jobs') {
+        Text(this.sessionPanelProgress(id)).key('desktopSessionPanelSectionProgress-' + id)
+          .layoutWeight(1).textAlign(TextAlign.End)
+          .fontSize(12).fontColor($r('sys.color.font_tertiary')).maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+      } else {
+        Blank().layoutWeight(1)
+      }
+      if (this.sessionPanelVisibleSections().length > 1) { this.SessionPanelSectionGrip(id) }
+    }.key('desktopSessionPanelSectionHeader-' + id).width('100%').height(24).padding({ left: 6, right: 6 })
+  }
+
+  @Builder
+  private SessionPanelSectionBody(id: DesktopSessionPanelSectionId) {
+    if (id === 'subagents') {
+      DesktopSubagentsControl({ host: this.host, sessionId: this.snapshot?.sessionId ?? '',
+        entries: this.snapshot?.subagents ?? [], summaries: this.sessionSummaries, panelVisible: this.sessionPanelShown(),
+        onOpen: (item: DesktopSubagentEntry, parents: DesktopSubagentEntry[]): void => {
+          this.closeSessionPanelOverlay(false);
+          this.onSubagent(item, parents);
+        },
+        onOpenAside: (item: DesktopSubagentEntry, parents: DesktopSubagentEntry[]): void => {
+          this.closeSessionPanelOverlay(false);
+          this.onSubagentAside(item, parents);
+        } })
+    } else if (id === 'shared-tasks') {
+      DesktopSharedTasksSection({ sessionId: this.snapshot?.sessionId ?? '', team: this.snapshot?.team,
+        panelVisible: this.sessionPanelShown() })
+    } else {
+      DesktopJobsControl({ host: this.host, sessionId: this.snapshot?.sessionId ?? '',
+        panelVisible: this.sessionPanelShown(), appearance: this.appearance,
+        onRunningCount: (count: number): void => { this.sessionPanelJobCount = count; },
+        onRowsChanged: (hasRows: boolean): void => { this.sessionPanelHasJobs = hasRows; } })
+    }
+  }
+
+  @Builder
+  private SessionPanelSection(id: DesktopSessionPanelSectionId) {
+    Stack({ alignContent: Alignment.TopStart }) {
+      Column() {
+        if (this.sessionPanelShown() && this.sessionPanelHasSection(id)) {
+          this.SessionPanelSectionHeader(id)
+        }
+        this.SessionPanelSectionBody(id)
+      }.width('100%')
+        .padding({ top: this.sessionPanelDivider(id) ? 8 : 4, bottom: 6 })
+        .border({ width: { top: this.sessionPanelDivider(id) ? 0.5 : 0 }, color: $r('app.color.workspace_border') })
+        .opacity(this.sessionPanelDragSection === id ? 0.5 : 1)
+      if (this.sessionPanelDrop?.section === id && this.sessionPanelDrop?.after) {
+        Row().height(2).position({ left: 6, right: 6, bottom: 0 }).borderRadius(1)
+          .backgroundColor($r('sys.color.brand')).hitTestBehavior(HitTestMode.None)
+      } else if (this.sessionPanelDrop?.section === id) {
+        Row().height(2).position({ left: 6, right: 6, top: 0 }).borderRadius(1)
+          .backgroundColor($r('sys.color.brand')).hitTestBehavior(HitTestMode.None)
+      }
+    }.key('desktopSessionPanelSection-' + id).width('100%')
+      .margin({ top: this.sessionPanelDivider(id) ? 2 : 0 })
+      .visibility(this.sessionPanelShown() && this.sessionPanelHasSection(id) ? Visibility.Visible : Visibility.None)
+      .onAreaChange((_previous: Area, area: Area): void => {
+        const top = Number(area.globalPosition.y);
+        this.sessionPanelSectionBounds.set(id, { top: top, bottom: top + Number(area.height) });
+      })
+  }
+
   @Builder
   private SessionPanel() {
-    Scroll() {
+    Scroll(this.sessionPanelScroller) {
       Column() {
         if (this.sessionPanelShown()) {
           ForEach([this.snapshot?.sessionId ?? ''], (_owner: string): void => {
@@ -646,10 +910,9 @@ export struct DesktopConversationPane {
               onClose: (): void => { this.closeSessionPanelOverlay(); } })
           }, (owner: string): string => owner)
         }
-        DesktopJobsControl({ host: this.host, sessionId: this.snapshot?.sessionId ?? '',
-          panelVisible: this.sessionPanelShown(), appearance: this.appearance, showDivider: !!this.workingDirectory().path,
-          onRunningCount: (count: number): void => { this.sessionPanelJobCount = count; },
-          onRowsChanged: (hasRows: boolean): void => { this.sessionPanelHasJobs = hasRows; } })
+        ForEach(this.sessionPanelOrder, (section: DesktopSessionPanelSectionId): void => {
+          this.SessionPanelSection(section)
+        }, (section: DesktopSessionPanelSectionId): string => section)
       }.width('100%').padding({ top: 6, bottom: 6, left: 8, right: 8 })
     }.key(this.sessionPanelFloating() ? 'desktopSessionEnvironmentOverlay' : 'desktopSessionEnvironmentDocked')
       .width(this.sessionPanelWidth()).constraintSize({ maxHeight: Math.max(0, this.outlineHeight - 2 * SESSION_PANEL_TOP) })
@@ -659,16 +922,18 @@ export struct DesktopConversationPane {
       .shadow({ radius: this.sessionPanelFloating() ? 20 : 16, offsetX: 0, offsetY: 3,
         color: this.sessionPanelFloating() ? '#17000000' : '#0D000000' })
       .accessibilityDescription($r('app.string.desktop_session_environment_panel'))
-      .visibility(this.sessionPanelShown() && (!!this.workingDirectory().path || this.sessionPanelHasJobs) ?
+      .onAreaChange((_previous: Area, area: Area): void => { this.sessionPanelViewport = area; })
+      .visibility(this.sessionPanelShown() && (!!this.workingDirectory().path || this.sessionPanelVisibleSections().length > 0) ?
         Visibility.Visible : Visibility.None)
       .position({ x: Math.max(0, this.transcriptWidth - SESSION_PANEL_END - this.sessionPanelWidth()),
         y: this.transcriptTop + SESSION_PANEL_TOP })
   }
 
-  private sessionPanelJobDescription(): string {
-    if (this.sessionPanelShown() || this.sessionPanelJobCount === 0) { return ''; }
-    const description = $r('app.string.desktop_session_jobs_running_indicator', this.sessionPanelJobCount);
-    return this.getUIContext().getHostContext()?.resourceManager.getStringSync(description, this.sessionPanelJobCount) ?? '';
+  private sessionPanelRunningDescription(): string {
+    if (this.sessionPanelShown()) { return ''; }
+    const subagents = this.sessionPanelCountLabel($r('app.string.desktop_subagent_panel_running'), this.sessionPanelSubagentCounts.active);
+    const jobs = this.sessionPanelCountLabel($r('app.string.desktop_session_jobs_running_indicator'), this.sessionPanelJobCount, true);
+    return [subagents, jobs].filter((label: string): boolean => !!label).join(' ');
   }
 
   @Builder
@@ -676,10 +941,11 @@ export struct DesktopConversationPane {
     Stack({ alignContent: Alignment.Center }) {
       Image($r('app.media.dsh_session_environment_outline')).width(16).height(16)
         .fillColor($r('sys.color.font_primary')).supportSvg2(true).accessibilityLevel('no')
-      if (!this.sessionPanelShown() && this.sessionPanelJobCount > 0) {
+      if (!this.sessionPanelShown() && (this.sessionPanelJobCount > 0 || this.sessionPanelSubagentCounts.active > 0)) {
         Circle().width(8).height(8).fill($r('sys.color.brand'))
           .stroke(this.sessionPanelDark() ? '#232324' : '#FFFFFF').strokeWidth(1.5)
-          .key('desktopSessionJobsRunningIndicator').accessibilityLevel('no')
+          .key(this.sessionPanelSubagentCounts.active > 0 ? 'desktopSessionSubagentsRunningIndicator' :
+            'desktopSessionJobsRunningIndicator').accessibilityLevel('no')
           .position({ top: 0, right: 0 }).hitTestBehavior(HitTestMode.None)
       }
     }.width(24).height(24)
@@ -2275,12 +2541,6 @@ export struct DesktopConversationPane {
             presetId: this.agentPresetId(), editable: this.canSelectAgentPreset(), developerTools: this.developerTools })
             .constraintSize({ maxWidth: this.compactHeader ? 85 : 180 })
         }
-        if ((this.snapshot?.subagents.length ?? 0) > 0 || this.snapshot?.subagent !== undefined ||
-          desktopTeamBoardVisible(this.snapshot?.team)) {
-          DesktopSubagentsControl({ host: this.host, sessionId: this.snapshot?.sessionId ?? '',
-            child: this.snapshot?.subagent, entries: this.snapshot?.subagents ?? [], team: this.snapshot?.team,
-            summaries: this.sessionSummaries, onOpen: this.onSubagent, onOpenAside: this.onSubagentAside })
-        }
         if (this.embedded) {
           Button('主区域', { buttonStyle: ButtonStyleMode.TEXTUAL }).fontSize(12).height(34).focusOnTouch(false)
             .key('desktopDockChatPromote').accessibilityText('在主区域打开').onClick(this.onOpenMain)
@@ -2290,7 +2550,7 @@ export struct DesktopConversationPane {
               this.SessionPanelGlyph()
             }.key(SESSION_PANEL_TOGGLE_ID).id(SESSION_PANEL_TOGGLE_ID).width(34).height(34).padding(0).focusOnTouch(false)
               .enabled(this.canShowSessionPanel()).accessibilitySelected(this.sessionPanelShown())
-              .accessibilityDescription(this.sessionPanelJobDescription())
+              .accessibilityDescription(this.sessionPanelRunningDescription())
               .accessibilityText(!this.canShowSessionPanel() ? $r('app.string.desktop_session_environment_unavailable') :
                 this.sessionPanelShown() ? $r('app.string.desktop_session_environment_hide') :
                   $r('app.string.desktop_session_environment_show'))
@@ -2598,6 +2858,11 @@ export struct DesktopConversationPane {
         this.SessionPanel()
       }
     }.width('100%').height('100%').onKeyEvent((event: KeyEvent): boolean => {
+      if (this.sessionPanelDragSection !== undefined && event.type === KeyType.Down && event.keyCode === KeyCode.KEYCODE_ESCAPE) {
+        this.cancelSessionPanelDrag();
+        event.stopPropagation();
+        return true;
+      }
       if (this.sessionPanelOverlay && event.type === KeyType.Down && event.keyCode === KeyCode.KEYCODE_ESCAPE) {
         this.closeSessionPanelOverlay();
         event.stopPropagation();

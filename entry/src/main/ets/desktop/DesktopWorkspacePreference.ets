@@ -10,6 +10,7 @@ const KEY_ENABLED: string = 'enabled';
 const KEY_APPEARANCE: string = 'appearance';
 const KEY_CONVERSATION_WIDTH: string = 'conversationContentWidth';
 const KEY_SESSION_PANEL_PINNED: string = 'sessionPanelPinned';
+const KEY_SESSION_PANEL_SECTIONS: string = 'sessionPanelSectionOrder';
 
 export interface DesktopSavedChildSelection {
   workspaceId: string;
@@ -84,6 +85,23 @@ export function saveDesktopSessionPanelPinned(context: common.Context, pinned: b
   try {
     const prefs = preferences.getPreferencesSync(context, { name: PREFERENCES });
     prefs.putSync(KEY_SESSION_PANEL_PINNED, pinned);
+    prefs.flush().catch((): void => {});
+  } catch (_) {}
+}
+
+export function readDesktopSessionPanelSections(context: common.Context): string[] {
+  try {
+    const value = preferences.getPreferencesSync(context, { name: PREFERENCES }).getSync(KEY_SESSION_PANEL_SECTIONS, '');
+    return typeof value === 'string' && value ? value.split(',') : [];
+  } catch (_) {
+    return [];
+  }
+}
+
+export function saveDesktopSessionPanelSections(context: common.Context, sections: string[]): void {
+  try {
+    const prefs = preferences.getPreferencesSync(context, { name: PREFERENCES });
+    prefs.putSync(KEY_SESSION_PANEL_SECTIONS, sections.join(','));
     prefs.flush().catch((): void => {});
   } catch (_) {}
 }

@@ -11,6 +11,7 @@ import { desktopTerminalCursorColors } from './DesktopTerminalCursor';
 import { desktopTerminalKeySequence, DesktopTerminalKey } from './DesktopTerminalKeys';
 import { DesktopTerminalSelection } from './DesktopTerminalSelection';
 import { DesktopTerminalShellPreference } from './DesktopTerminalShells';
+import { DesktopTerminalTextContrast } from './DesktopTerminalTextContrast';
 import type { DesktopTerminalSelectionSpan } from './DesktopTerminalSelection';
 import type { DesktopTerminalReplacement, DesktopTerminalRetentionObserver, DesktopTerminalRosterObserver, DesktopTerminalRow,
   DesktopTerminalState } from './DesktopTerminalClient';
@@ -108,6 +109,7 @@ export struct DesktopTerminalPane {
   private lastClickColumn: number = -1;
   private clickCount: number = 0;
   private canvas: CanvasRenderingContext2D = new CanvasRenderingContext2D(new RenderingContextSettings(true));
+  private readonly textContrast = new DesktopTerminalTextContrast();
   private readonly cursorCanvas: CanvasRenderingContext2D = new CanvasRenderingContext2D(new RenderingContextSettings(true));
   private cursorSurfaceReady: boolean = false;
   private cursorPaint?: TerminalCursorPaint;
@@ -812,15 +814,21 @@ export struct DesktopTerminalPane {
       return;
     }
     const themeInk = dark ? '#e1e2e5' : '#202124';
+    const themePaper = dark ? '#151517' : '#ffffff';
     const ink = frame.foregroundOverride || themeInk;
-    const paper = frame.backgroundOverride || (dark ? '#151517' : '#ffffff');
+    const paper = frame.backgroundOverride || themePaper;
+    const inkRgb = Number.parseInt(ink.slice(1), 16);
+    const paperRgb = Number.parseInt(paper.slice(1), 16);
+    // DSH keeps the selection colors from the host theme even when OSC changes the screen defaults.
+    const highlight = themeInk;
+    const highlightRgb = Number.parseInt(highlight.slice(1), 16);
+    const selectionTextRgb = Number.parseInt(themePaper.slice(1), 16);
     canvas.fillStyle = paper;
     canvas.fillRect(0, 0, this.canvasWidth, this.canvasHeight);
     canvas.textBaseline = 'top';
     const lineHeight = this.lineHeight();
     const baseFont = this.fontSpec();
     const ranges: DesktopTerminalSelectionSpan[] = this.selectionActive ? this.selection.spans(frame) : [];
-    const highlight = dark ? '#365584' : '#c6defc';
     let rangeIndex = 0;
     let font = '';
     let foreground = '';
@@ -851,26 +859,34 @@ export struct DesktopTerminalPane {
           }
           foreground = '';
         }
-        const next = cell.foreground === 'background' ? paper : cell.foreground || ink;
+        const decorated = cell.underline || cell.strike;
+        if (!cell.text && !decorated) { continue; }
+        const selected = range !== undefined && cell.column >= range.start && cell.column < range.end;
+        const backgroundRgb = selected ? highlightRgb : cell.backgroundRgb >= 0 ? cell.backgroundRgb :
+          cell.background === 'foreground' ? inkRgb : paperRgb;
+        // The browser's default-foreground contrast input is ink even for a default inverse cell.
+        const foregroundRgb = selected ? selectionTextRgb : cell.foregroundRgb >= 0 ? cell.foregroundRgb : inkRgb;
+        const contrast = this.textContrast.resolve(backgroundRgb, foregroundRgb, cell.dim, cell.glyph);
+        const next = contrast || (selected ? themePaper : cell.foreground === 'background' ? paper : cell.foreground || ink);
         if (next !== foreground) {
           canvas.fillStyle = next;
           foreground = next;
         }
+        // Default/palette dim styles use a half-alpha foreground only without an opaque inline color.
+        const dimmed = cell.dim && !selected && !cell.foregroundIsRgb && !contrast;
+        if (dimmed) { canvas.globalAlpha = 128 / 255; }
         if (cell.text) {
           const nextFont = this.fontFor(cell, baseFont);
           if (nextFont !== font) {
             canvas.font = nextFont;
             font = nextFont;
           }
-          if (cell.dim) {
-            canvas.globalAlpha = 0.65;
-          }
           canvas.fillText(cell.text, x, y + 2);
-          canvas.globalAlpha = 1.0;
         }
-        if (cell.underline || cell.strike) {
+        if (decorated) {
           canvas.fillRect(x, y + (cell.underline ? lineHeight - 3 : lineHeight / 2), width, 1);
         }
+        if (dimmed) { canvas.globalAlpha = 1.0; }
       }
     }
     this.updateCursorPaint(frame, ranges, ink, paper, themeInk, highlight, lineHeight);

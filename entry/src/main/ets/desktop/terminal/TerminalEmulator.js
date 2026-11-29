@@ -8,10 +8,11 @@ export async function loadTerminalEmulator() {
 
 // DEFAULT_ANSI_COLORS in the bundled sidebar terminal's browser xterm chunk.
 const ANSI = [
-  '#2e3436', '#cc0000', '#4e9a06', '#c4a000', '#3465a4', '#75507b', '#06989a', '#d3d7cf',
-  '#555753', '#ef2929', '#8ae234', '#fce94f', '#729fcf', '#ad7fa8', '#34e2e2', '#eeeeec',
+  0x2e3436, 0xcc0000, 0x4e9a06, 0xc4a000, 0x3465a4, 0x75507b, 0x06989a, 0xd3d7cf,
+  0x555753, 0xef2929, 0x8ae234, 0xfce94f, 0x729fcf, 0xad7fa8, 0x34e2e2, 0xeeeeec,
 ];
 const CUBE = [0, 95, 135, 175, 215, 255];
+const TRUECOLOR = 3 << 24;
 const FOREGROUND = 256;
 const BACKGROUND = 257;
 const CURSOR = 258;
@@ -21,26 +22,42 @@ function rgb(value) {
   return '#' + value.toString(16).padStart(6, '0');
 }
 
-function palette(index) {
+function paletteRgb(index) {
   if (index < ANSI.length) return ANSI[index];
   if (index >= 232) {
     const shade = 8 + (index - 232) * 10;
-    return rgb(shade * 0x010101);
+    return shade * 0x010101;
   }
   const cube = index - 16;
-  return rgb(CUBE[Math.floor(cube / 36)] * 0x010000 +
-    CUBE[Math.floor(cube / 6) % 6] * 0x0100 + CUBE[cube % 6]);
+  return CUBE[Math.floor(cube / 36)] * 0x010000 + CUBE[Math.floor(cube / 6) % 6] * 0x0100 + CUBE[cube % 6];
 }
 
+function paintColor(value) {
+  return { css: rgb(value), packed: value };
+}
+
+const PALETTE = Array.from({ length: 256 }, (_entry, index) => paintColor(paletteRgb(index)));
+
 function colors(cell, overrides) {
-  let foreground = cell.isFgRGB() ? rgb(cell.getFgColor()) :
-    cell.isFgPalette() ? overrides.get(cell.getFgColor()) ?? palette(cell.getFgColor()) : '';
-  let background = cell.isBgRGB() ? rgb(cell.getBgColor()) :
-    cell.isBgPalette() ? overrides.get(cell.getBgColor()) ?? palette(cell.getBgColor()) : '';
-  if (cell.isInverse()) {
-    [foreground, background] = [background || 'background', foreground || 'foreground'];
+  const inverse = cell.isInverse();
+  const foregroundMode = inverse ? cell.getBgColorMode() : cell.getFgColorMode();
+  const backgroundMode = inverse ? cell.getFgColorMode() : cell.getBgColorMode();
+  const foregroundIsRgb = foregroundMode === TRUECOLOR;
+  const backgroundIsRgb = backgroundMode === TRUECOLOR;
+  let foregroundValue = inverse ? cell.getBgColor() : cell.getFgColor();
+  const backgroundValue = inverse ? cell.getFgColor() : cell.getBgColor();
+  const foregroundIndexed = foregroundMode !== 0 && !foregroundIsRgb;
+  if (foregroundIndexed && foregroundValue < 8 && cell.isBold()) {
+    // The browser promotes the final foreground index, after swapping inverse attributes.
+    foregroundValue += 8;
   }
-  return [foreground, background];
+  const foregroundEntry = foregroundIndexed ? overrides.get(foregroundValue) ?? PALETTE[foregroundValue] : undefined;
+  const backgroundEntry = backgroundMode !== 0 && !backgroundIsRgb ?
+    overrides.get(backgroundValue) ?? PALETTE[backgroundValue] : undefined;
+  const foreground = foregroundIsRgb ? rgb(foregroundValue) : foregroundEntry?.css ?? (inverse ? 'background' : '');
+  const background = backgroundIsRgb ? rgb(backgroundValue) : backgroundEntry?.css ?? (inverse ? 'foreground' : '');
+  return [foreground, background, foregroundIsRgb ? foregroundValue : foregroundEntry?.packed ?? -1,
+    backgroundIsRgb ? backgroundValue : backgroundEntry?.packed ?? -1, foregroundIsRgb];
 }
 
 function reportOscColor(index, color) {
@@ -93,7 +110,7 @@ class TerminalEmulator {
           onReply(reportOscColor(index, this.colorAt(index)));
         } else if (change.type === 1) {
           const [red, green, blue] = change.color;
-          this.colorOverrides.set(index, rgb(red * 0x10000 + green * 0x100 + blue));
+          this.colorOverrides.set(index, paintColor(red * 0x10000 + green * 0x100 + blue));
         } else if (change.type === 2) {
           this.colorOverrides.delete(index);
         }
@@ -102,8 +119,8 @@ class TerminalEmulator {
   }
 
   colorAt(index) {
-    return this.colorOverrides.get(index) ??
-      (index < FOREGROUND ? palette(index) : index === BACKGROUND ? this.defaultBackground : this.defaultForeground);
+    return this.colorOverrides.get(index)?.css ??
+      (index < FOREGROUND ? PALETTE[index].css : index === BACKGROUND ? this.defaultBackground : this.defaultForeground);
   }
 
   setDefaultColors(foreground, background) {
@@ -112,11 +129,14 @@ class TerminalEmulator {
   }
 
   readColorOverrides() {
-    return new Map(this.colorOverrides);
+    return new Map(Array.from(this.colorOverrides, ([index, color]) => [index, color.css]));
   }
 
   restoreColorOverrides(overrides) {
-    this.colorOverrides = new Map(overrides);
+    this.colorOverrides.clear();
+    for (const [index, value] of overrides) {
+      this.colorOverrides.set(index, paintColor(Number.parseInt(value.slice(1), 16)));
+    }
   }
 
   write(data, done, initialReplay = false) {
@@ -234,13 +254,14 @@ class TerminalEmulator {
       if (line) {
         for (let column = 0; column < terminal.cols; column++) {
           if (!line.getCell(column, cell) || cell.getWidth() === 0) continue;
-          const [foreground, background] = colors(cell, this.colorOverrides);
+          const [foreground, background, foregroundRgb, backgroundRgb, foregroundIsRgb] = colors(cell, this.colorOverrides);
           const text = cell.isInvisible() ? '' : cell.getChars();
           const cells = cell.getWidth();
           const underline = cell.isUnderline() !== 0;
           const strike = cell.isStrikethrough() !== 0;
           if (!text && !background && !underline && !strike) continue;
-          runs.push({ column, cells, text, foreground, background, underline, strike,
+          runs.push({ column, cells, text, foreground, background, foregroundRgb, backgroundRgb,
+            foregroundIsRgb, glyph: cell.getCode(), underline, strike,
             bold: cell.isBold() !== 0, italic: cell.isItalic() !== 0, dim: cell.isDim() !== 0 });
         }
       }
@@ -253,9 +274,9 @@ class TerminalEmulator {
       cursorVisible: !cursor.isCursorHidden && buffer.viewportY === buffer.baseY,
       cursorStyle: cursor.decPrivateModes.cursorStyle ?? terminal.options.cursorStyle,
       cursorBlink: cursor.decPrivateModes.cursorBlink ?? terminal.options.cursorBlink,
-      foregroundOverride: this.colorOverrides.get(FOREGROUND) ?? '',
-      backgroundOverride: this.colorOverrides.get(BACKGROUND) ?? '',
-      cursorColor: this.colorOverrides.get(CURSOR) ?? '',
+      foregroundOverride: this.colorOverrides.get(FOREGROUND)?.css ?? '',
+      backgroundOverride: this.colorOverrides.get(BACKGROUND)?.css ?? '',
+      cursorColor: this.colorOverrides.get(CURSOR)?.css ?? '',
       selection: this.selectionBuffer(buffer),
     };
   }

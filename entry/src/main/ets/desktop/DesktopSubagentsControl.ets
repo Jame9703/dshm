@@ -1,100 +1,195 @@
+import { KeyCode } from '@kit.InputKit';
 import type { SessionListItem } from 'appstate';
-import { getRecord, getString } from 'connection';
+import { getNumber, getRecord, getString } from 'connection';
 import { DesktopHostActions } from './DesktopHostActions';
-import { desktopMenuOptions } from './DesktopMenuOptions';
-import { desktopSubagentCatalog, desktopSubagentDurationLabel, desktopSubagentModeLabel, desktopSubagentRows,
-  desktopSubagentTokenLabel } from './DesktopSubagents';
+import { desktopSubagentCatalog, desktopSubagentRows, desktopSubagentTokenLabel } from './DesktopSubagents';
 import type { DesktopSubagentEntry, DesktopSubagentRow } from './DesktopSubagents';
 import { desktopTeamBoardVisible } from './DesktopTeam';
 import type { DesktopTeam, DesktopTeamTask } from './DesktopTeam';
+
+const FOLD_LIMIT: number = 5;
+const HOVER_DELAY_MS: number = 500;
+const HOVER_COLOR: string = '#2C2C2E';
+const HOVER_SECONDARY: string = '#CFD3D6';
+const HOVER_TERTIARY: string = '#ADB2B8';
+
+export interface DesktopSubagentPanelCounts {
+  completed: number;
+  active: number;
+  inactive: number;
+  external: number;
+}
+
+export interface DesktopTeamPanelCounts {
+  completed: number;
+  active: number;
+  pending: number;
+}
+
+export function desktopSubagentPanelCounts(entries: DesktopSubagentEntry[],
+  summaries: SessionListItem[]): DesktopSubagentPanelCounts {
+  const counts: DesktopSubagentPanelCounts = { completed: 0, active: 0, inactive: 0, external: 0 };
+  for (const row of desktopSubagentRows(entries, summaries)) {
+    if (row.status === 'running') { counts.active++; }
+    else if (row.status === 'completed') { counts.completed++; }
+    else if (row.status === 'external') { counts.external++; }
+    else { counts.inactive++; }
+  }
+  return counts;
+}
+
+export function desktopTeamPanelCounts(team?: DesktopTeam): DesktopTeamPanelCounts {
+  const counts: DesktopTeamPanelCounts = { completed: 0, active: 0, pending: 0 };
+  if (team?.enabled !== true) { return counts; }
+  for (const task of team.tasks) {
+    if (task.status === 'completed') { counts.completed++; }
+    else if (task.status === 'in_progress') { counts.active++; }
+    else if (task.status === 'pending') { counts.pending++; }
+  }
+  return counts;
+}
 
 interface DesktopSubagentBranch {
   id: string;
   state: string;
   entries: DesktopSubagentEntry[];
   projection?: Object;
+  error?: string;
 }
 
 interface DesktopSubagentTreeRow {
   row: DesktopSubagentRow;
   parents: DesktopSubagentEntry[];
+  reserveDisclosure: boolean;
+}
+
+function subagentPanelDuration(row: DesktopSubagentRow, now: number, exact: boolean): ResourceStr {
+  if (row.settledMs === undefined) { return ''; }
+  const end = row.status === 'running' ? now : row.turnThrough;
+  const active = row.turnSince === undefined || end === undefined ? 0 : Math.max(0, end - row.turnSince);
+  const total = Math.floor(Math.max(0, row.settledMs + active) / 1000);
+  const minutes = String(Math.floor(total / 60) % 60).padStart(2, '0');
+  const seconds = String(total % 60).padStart(2, '0');
+  const hours = Math.floor(total / 3600) % 24;
+  const days = Math.floor(total / 86400);
+  if (days > 0 && exact) {
+    return $r('app.string.desktop_subagent_panel_duration_exact_days',
+      String(days), String(hours).padStart(2, '0'), minutes, seconds);
+  }
+  if (days >= 365) {
+    const years = String(Math.floor(days / 365));
+    const months = Math.floor((days % 365) / 30);
+    return months === 0 ? $r('app.string.desktop_subagent_panel_duration_years', years) :
+      $r('app.string.desktop_subagent_panel_duration_years_months', years, String(months));
+  }
+  if (days >= 30) {
+    const months = String(Math.floor(days / 30));
+    return days % 30 === 0 ? $r('app.string.desktop_subagent_panel_duration_months', months) :
+      $r('app.string.desktop_subagent_panel_duration_months_days', months, String(days % 30));
+  }
+  if (days > 0) {
+    return hours === 0 ? $r('app.string.desktop_subagent_panel_duration_days', String(days)) :
+      $r('app.string.desktop_subagent_panel_duration_days_hours', String(days), String(hours));
+  }
+  if (hours > 0) { return $r('app.string.desktop_subagent_panel_duration_hours', String(hours), minutes, seconds); }
+  if (total >= 60) { return $r('app.string.desktop_subagent_panel_duration_minutes', String(Math.floor(total / 60)), seconds); }
+  return $r('app.string.desktop_subagent_panel_duration_seconds', String(total));
+}
+
+@Component
+struct DesktopSessionPanelListFold {
+  @Prop rowKey: string = '';
+  @Prop label: ResourceStr = '';
+  @Prop accessibleLabel: Resource = $r('app.string.desktop_subagent_panel_title');
+  @Prop unfolded: boolean = false;
+  onToggle: () => void = (): void => {};
+
+  build() {
+    Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+      Row({ space: 8 }) {
+        Row() {
+          Image(this.unfolded ? $r('app.media.dsh_queue_chevron_up_outline') :
+            $r('app.media.dsh_queue_chevron_down_outline')).width(14).height(14).supportSvg2(true)
+            .draggable(false).accessibilityLevel('no')
+        }.width(16)
+        Text(this.label).fontSize(12).fontColor($r('sys.color.font_tertiary'))
+        Blank().layoutWeight(1)
+      }.width('100%')
+    }.key(this.rowKey).height(28).width('100%').borderRadius(8).padding({ left: 6, right: 6 })
+      .accessibilityText(this.accessibleLabel).accessibilitySelected(this.unfolded).onClick(this.onToggle)
+  }
 }
 
 @Component
 export struct DesktopSubagentsControl {
   host?: DesktopHostActions;
   @Prop @Watch('ownerChanged') sessionId: string = '';
-  @Prop child?: DesktopSubagentEntry = undefined;
-  @Prop @Watch('catalogChanged') entries: DesktopSubagentEntry[] = [];
-  @Prop team?: DesktopTeam = undefined;
+  @Prop @Watch('syncMetricClock') entries: DesktopSubagentEntry[] = [];
   @Prop @Watch('syncMetricClock') summaries: SessionListItem[] = [];
+  @Prop @Watch('panelChanged') panelVisible: boolean = false;
   onOpen: (item: DesktopSubagentEntry, parents: DesktopSubagentEntry[]) => void = (): void => {};
   onOpenAside: (item: DesktopSubagentEntry, parents: DesktopSubagentEntry[]) => void = (): void => {};
-  @State @Watch('syncMetricClock') private shown: boolean = false;
   @State private clockMs: number = 0;
-  private clockTimer: number = -1;
   @State private unfolded: boolean = false;
   @State private expanded: string[] = [];
   @State private branches: DesktopSubagentBranch[] = [];
-  @State private teamUnfolded: boolean = false;
-  @State private taskExpanded: string = '';
-  @State private taskHovered: string = '';
-  private taskHoverTimer: number = -1;
-  private readonly teamFolds: Map<string, boolean> = new Map<string, boolean>();
-  private readonly folds: Map<string, boolean> = new Map<string, boolean>();
-  private readonly branchLoads: Map<string, Promise<void>> = new Map<string, Promise<void>>();
+  private clockTimer: number = -1;
+  private mounted: boolean = false;
   private generation: number = 0;
-  private metricLoadGeneration: number = 0;
+  private readonly folds: Map<string, boolean> = new Map();
+  private readonly branchLoads: Map<string, Promise<void>> = new Map();
+
+  aboutToAppear(): void {
+    this.mounted = true;
+    this.ownerChanged();
+  }
 
   aboutToDisappear(): void {
+    this.mounted = false;
     this.generation++;
     this.branchLoads.clear();
     this.stopMetricClock();
-    this.hoverTask('');
   }
 
   private stopMetricClock(): void {
-    if (this.clockTimer < 0) { return; }
     clearInterval(this.clockTimer);
     this.clockTimer = -1;
   }
 
   private syncMetricClock(): void {
-    if (!this.shown) {
+    if (!this.mounted || !this.panelVisible ||
+      !this.visibleRows().some((node: DesktopSubagentTreeRow): boolean => node.row.status === 'running')) {
       this.stopMetricClock();
-      this.hoverTask('');
       return;
     }
-    this.clockMs = Date.now();
-    if (this.summaries.some((summary: SessionListItem): boolean => summary.running)) {
-      if (this.clockTimer < 0) {
-        this.clockTimer = setInterval((): void => { this.clockMs = Date.now(); }, 1000);
-      }
-    } else {
-      this.stopMetricClock();
+    if (this.clockTimer < 0) {
+      this.clockMs = Date.now();
+      this.clockTimer = setInterval((): void => { this.clockMs = Date.now(); }, 1000);
     }
   }
 
   private ownerChanged(): void {
     this.generation++;
-    this.shown = false;
     this.expanded = [];
     this.branchLoads.clear();
     this.branches = [];
     this.unfolded = this.folds.get(this.sessionId) === true;
-    this.teamUnfolded = this.teamFolds.get(this.sessionId) === true;
-    this.taskExpanded = '';
+    this.stopMetricClock();
+    this.syncMetricClock();
   }
 
-  private rootId(): string { return this.child?.parentId ?? this.sessionId; }
+  private panelChanged(): void {
+    if (!this.panelVisible) { this.expanded = []; }
+    this.syncMetricClock();
+  }
 
   private branch(id: string): DesktopSubagentBranch | undefined {
     return this.branches.find((branch: DesktopSubagentBranch): boolean => branch.id === id);
   }
 
-  private listedChildren(id: string): DesktopSubagentEntry[] | undefined {
+  private listedProjection(id: string): Object | undefined {
     const item = this.summaries.find((row: SessionListItem): boolean => row.id === id);
-    return desktopSubagentCatalog(id, getRecord(getRecord(item?.raw, 'projections'), 'values'));
+    return getRecord(item?.raw, 'projections');
   }
 
   private loadedProjections(): Map<string, Object> {
@@ -105,328 +200,485 @@ export struct DesktopSubagentsControl {
     return projections;
   }
 
+  private children(id: string): DesktopSubagentEntry[] {
+    const loaded = this.branch(id);
+    const listed = this.listedProjection(id);
+    const fromList = desktopSubagentCatalog(id, getRecord(listed, 'values'));
+    if (fromList !== undefined && (loaded === undefined ||
+      (getNumber(listed, 'asOfSeq') ?? -1) > (getNumber(loaded.projection, 'asOfSeq') ?? -1))) {
+      return fromList;
+    }
+    return loaded?.entries ?? fromList ?? [];
+  }
+
+  private canExpand(row: DesktopSubagentRow): boolean {
+    if (row.status === 'external' || row.entry.id === this.sessionId) { return false; }
+    const summary = this.summaries.find((item: SessionListItem): boolean => item.id === row.entry.id);
+    return getString(summary?.raw, 'formatStatus') !== 'migration-required' && this.children(row.entry.id).length > 0;
+  }
+
   private rootRows(projections: Map<string, Object> = this.loadedProjections()): DesktopSubagentRow[] {
-    const root = this.rootId();
-    const children = root === this.sessionId ? this.entries : this.branch(root)?.entries ?? this.listedChildren(root) ?? [];
-    return desktopSubagentRows(children, this.summaries, projections);
+    return desktopSubagentRows(this.entries.filter((entry: DesktopSubagentEntry): boolean => entry.parentId === this.sessionId),
+      this.summaries, projections);
   }
 
   private expandRows(rows: DesktopSubagentRow[], parents: DesktopSubagentEntry[], out: DesktopSubagentTreeRow[],
     projections: Map<string, Object>): void {
+    const reserveDisclosure = rows.some((row: DesktopSubagentRow): boolean => this.canExpand(row));
     for (const row of rows) {
-      if (row.entry.id === this.rootId() || parents.some((parent: DesktopSubagentEntry): boolean => parent.id === row.entry.id)) {
-        continue;
-      }
-      out.push({ row: row, parents: parents });
-      if (this.expanded.includes(row.entry.id)) {
-        const entries = row.entry.id === this.sessionId ? this.entries : this.branch(row.entry.id)?.entries ?? [];
-        this.expandRows(desktopSubagentRows(entries, this.summaries, projections), parents.concat([row.entry]), out, projections);
+      const id = row.entry.id;
+      if (id === this.sessionId || parents.some((entry: DesktopSubagentEntry): boolean => entry.id === id)) { continue; }
+      out.push({ row: row, parents: parents, reserveDisclosure: reserveDisclosure });
+      if (this.expanded.includes(id) && this.canExpand(row)) {
+        this.expandRows(desktopSubagentRows(this.children(id), this.summaries, projections), parents.concat([row.entry]),
+          out, projections);
       }
     }
   }
 
   private visibleRows(): DesktopSubagentTreeRow[] {
     const projections = this.loadedProjections();
-    const root = this.rootRows(projections);
+    const rows = this.rootRows(projections);
     const result: DesktopSubagentTreeRow[] = [];
-    this.expandRows(root.length > 6 && !this.unfolded ? root.slice(0, 5) : root, [], result, projections);
+    this.expandRows(rows.length > FOLD_LIMIT + 1 && !this.unfolded ? rows.slice(0, FOLD_LIMIT) : rows, [], result, projections);
     return result;
   }
 
   private setBranch(branch: DesktopSubagentBranch): void {
     this.branches = this.branches.filter((old: DesktopSubagentBranch): boolean => old.id !== branch.id).concat([branch]);
-  }
-
-  private catalogChanged(): void {
-    if (this.shown) { this.prepareMetrics(); }
+    this.syncMetricClock();
   }
 
   private loadBranch(id: string): Promise<void> {
-    if (!id || id === this.sessionId) { return Promise.resolve(); }
+    const host = this.host;
+    if (!this.mounted || !this.panelVisible || host === undefined || !id || id === this.sessionId) { return Promise.resolve(); }
     const pending = this.branchLoads.get(id);
     if (pending !== undefined) { return pending; }
-    const read = this.readBranch(id, this.generation);
+    const read = this.readBranch(host, id, this.generation);
     this.branchLoads.set(id, read);
     return read;
   }
 
-  private async readBranch(id: string, generation: number): Promise<void> {
+  private async readBranch(host: DesktopHostActions, id: string, generation: number): Promise<void> {
     const previous = this.branch(id);
-    const entries = previous?.entries ?? this.listedChildren(id) ?? [];
+    const entries = this.children(id);
     this.setBranch({ id: id, state: 'loading', entries: entries, projection: previous?.projection });
-    const result = await this.host?.call('session/projections', { 'sessionId': id });
-    if (generation !== this.generation) { return; }
+    const result = await host.call('session/projections', { 'sessionId': id }).catch((): undefined => undefined);
+    if (!this.mounted || generation !== this.generation) { return; }
+    this.branchLoads.delete(id);
+    if (host !== this.host) { return; }
     const projection = result?.ok === true ? result.value : undefined;
     const rows = desktopSubagentCatalog(id, getRecord(projection, 'values'));
     this.setBranch({ id: id, state: projection !== undefined ? 'ready' : 'error',
-      entries: rows ?? entries, projection: projection ?? previous?.projection });
-    this.branchLoads.delete(id);
+      entries: rows ?? entries, projection: projection ?? previous?.projection, error: result?.error?.message });
   }
 
-  private async prepareMetrics(parentId?: string): Promise<void> {
-    const generation = this.generation;
-    const request = ++this.metricLoadGeneration;
-    if (parentId !== undefined && this.branch(parentId)?.state !== 'ready') { await this.loadBranch(parentId); }
-    for (const node of this.visibleRows()) {
-      if (!this.shown || generation !== this.generation || request !== this.metricLoadGeneration) { return; }
-      const row = node.row;
-      const id = row.entry.id;
-      if (row.status === 'external' || (row.tokens !== undefined && row.settledMs !== undefined) ||
-        this.branch(id) !== undefined || this.summaries.some((summary: SessionListItem): boolean =>
-          summary.id === id && getString(summary.raw, 'formatStatus') === 'migration-required')) { continue; }
-      await this.loadBranch(id);
-    }
+  private owns(node: DesktopSubagentTreeRow): boolean {
+    return this.panelVisible && (node.parents[0]?.parentId ?? node.row.entry.parentId) === this.sessionId;
   }
 
-  private canExpand(row: DesktopSubagentRow): boolean {
-    if (row.status === 'external') { return false; }
-    const id = row.entry.id;
-    if (id === this.sessionId) { return this.entries.length > 0; }
-    const branch = this.branch(id);
-    if (branch?.state === 'ready') { return branch.entries.length > 0; }
-    const item = this.summaries.find((summary: SessionListItem): boolean => summary.id === id);
-    if (getString(item?.raw, 'formatStatus') === 'migration-required') { return false; }
-    return (this.listedChildren(id)?.length ?? 1) > 0;
-  }
-
-  private toggleBranch(id: string): void {
+  private toggleBranch(node: DesktopSubagentTreeRow): void {
+    if (!this.owns(node) || !this.canExpand(node.row)) { return; }
+    const id = node.row.entry.id;
     if (this.expanded.includes(id)) {
-      this.expanded = this.expanded.filter((item: string): boolean => item !== id);
+      this.expanded = this.expanded.filter((value: string): boolean => value !== id);
     } else {
       this.expanded = this.expanded.concat([id]);
-      this.prepareMetrics(id);
+      if (this.branch(id)?.state !== 'ready') { this.loadBranch(id); }
     }
+    this.syncMetricClock();
   }
 
-  private open(node: DesktopSubagentTreeRow): void {
-    if (node.row.status === 'external') { return; }
-    this.shown = false;
-    this.onOpen(node.row.entry, node.parents);
+  private open(node: DesktopSubagentTreeRow, aside: boolean): void {
+    if (!this.owns(node) || node.row.status === 'external') { return; }
+    if (aside) { this.onOpenAside(node.row.entry, node.parents); }
+    else { this.onOpen(node.row.entry, node.parents); }
   }
 
-  private progress(): string {
-    const rows = this.rootRows();
-    const labels: string[] = [];
-    const completed = rows.filter((row: DesktopSubagentRow): boolean => row.status === 'completed').length;
-    const running = rows.filter((row: DesktopSubagentRow): boolean => row.status === 'running').length;
-    const inactive = rows.filter((row: DesktopSubagentRow): boolean => row.status === 'inactive').length;
-    const external = rows.length - completed - running - inactive;
-    if (completed > 0) { labels.push(`${completed} 已完成`); }
-    if (running > 0) { labels.push(`${running} 运行中`); }
-    if (inactive > 0) { labels.push(`${inactive} 未运行`); }
-    if (external > 0) { labels.push(`${external} 外部`); }
-    return labels.join(' · ');
+  private foldLabel(): Resource {
+    return this.unfolded ? $r('app.string.desktop_subagent_panel_less') :
+      $r('app.string.desktop_subagent_panel_more', String(this.rootRows().length - FOLD_LIMIT));
+  }
+
+  private foldName(): Resource {
+    const resources = this.getUIContext().getHostContext()?.resourceManager;
+    const copy = this.foldLabel();
+    const label = (this.unfolded ? resources?.getStringSync(copy) :
+      resources?.getStringSync(copy, String(this.rootRows().length - FOLD_LIMIT))) ?? '';
+    return $r('app.string.desktop_subagent_panel_fold_name', label);
   }
 
   @Builder
-  private BranchState(id: string) {
-    if (this.branch(id)?.state === 'loading') {
-      Text('正在加载子智能体…').fontSize(12).fontColor($r('sys.color.font_secondary'))
+  private BranchNotice(node: DesktopSubagentTreeRow, id: string) {
+    if (this.expanded.includes(id) && this.branch(id)?.state === 'loading' && this.children(id).length === 0) {
+      Text($r('app.string.desktop_subagent_panel_loading')).fontSize(12).fontColor($r('sys.color.font_tertiary'))
+        .padding({ left: 6, right: 6, top: 4, bottom: 4 })
     } else if (this.branch(id)?.state === 'error') {
       Row({ space: 8 }) {
-        Text('无法加载子智能体').fontSize(12).fontColor($r('sys.color.font_secondary'))
-        Button('重试', { buttonStyle: ButtonStyleMode.TEXTUAL }).onClick((): void => { this.loadBranch(id); })
-      }
-    }
-  }
-
-  @Builder
-  private Metrics(row: DesktopSubagentRow) {
-    if (row.tokens !== undefined || row.settledMs !== undefined) {
-      Column({ space: 2 }) {
-        if (row.tokens !== undefined) {
-          Text(desktopSubagentTokenLabel(row.tokens)).fontSize(11).maxLines(1)
-            .fontColor($r('sys.color.font_secondary'))
-        }
-        if (row.settledMs !== undefined) {
-          Text(desktopSubagentDurationLabel(row, this.clockMs)).fontSize(11).maxLines(1)
-            .fontColor($r('sys.color.font_secondary'))
-            .accessibilityText(desktopSubagentDurationLabel(row, this.clockMs, true))
-        }
-      }.alignItems(HorizontalAlign.End).constraintSize({ maxWidth: 84 })
+        Text(this.branch(id)?.error || $r('app.string.desktop_subagent_panel_load_error')).layoutWeight(1).fontSize(12)
+          .fontColor($r('app.color.workspace_status_error'))
+        Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+          Row({ space: 4 }) {
+            Image($r('app.media.dsh_browser_refresh_outline')).width(14).height(14).supportSvg2(true)
+              .draggable(false).accessibilityLevel('no')
+            Text($r('app.string.desktop_subagent_panel_retry')).fontSize(12)
+          }
+        }.key('desktopSubagentRetry-' + id).height(24).padding({ left: 4, right: 4 }).borderRadius(4)
+          .onClick((): void => { if (this.owns(node)) { this.loadBranch(id); } })
+      }.width('100%').padding({ left: 6, right: 6, top: 4, bottom: 4 })
     }
   }
 
   @Builder
   private TreeRow(node: DesktopSubagentTreeRow) {
-    Column({ space: 4 }) {
-      Row({ space: 4 }) {
-        if (this.canExpand(node.row)) {
-          Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
-            SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(10).fontColor([$r('sys.color.font_secondary')])
-              .rotate({ angle: this.expanded.includes(node.row.entry.id) ? 90 : 0 })
-          }.key('desktopSubagentExpand-' + node.row.entry.id).width(26).height(30).padding(0).focusOnTouch(false)
-            .accessibilityText((this.expanded.includes(node.row.entry.id) ? '收起 ' : '展开 ') + node.row.title)
-            .onClick((): void => { this.toggleBranch(node.row.entry.id); })
-        } else { Blank().width(26) }
-        Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-          Row({ space: 8 }) {
-            Circle().width(7).height(7).fill(node.row.status === 'running' ? $r('sys.color.brand') :
-              node.row.status === 'completed' ? $r('sys.color.font_primary') : $r('sys.color.font_tertiary'))
-            Column({ space: 2 }) {
-              Text(node.row.title).fontSize(13).fontColor($r('sys.color.font_primary'))
-                .fontWeight(node.row.entry.id === this.sessionId ? FontWeight.Medium : FontWeight.Regular)
-                .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-              Text(desktopSubagentModeLabel(node.row.entry.mode) +
-                (node.row.status === 'running' ? ' · 运行中' : node.row.status === 'completed' ? ' · 已完成' :
-                  node.row.status === 'inactive' ? ' · 未运行' : ''))
-                .fontSize(11).fontColor($r('sys.color.font_secondary'))
-            }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-            this.Metrics(node.row)
-            if (node.row.entry.id === this.sessionId) {
-              Image($r('app.media.dsh_dock_check')).width(16).height(16).supportSvg2(true)
-                .draggable(false).accessibilityLevel('no')
-            }
-          }.width('100%')
-        }.key('desktopSubagentOpen-' + node.row.entry.id).layoutWeight(1).height(48).padding({ left: 6, right: 8 })
-          .enabled(node.row.status !== 'external').focusOnTouch(false).onClick((): void => { this.open(node); })
-        if (node.row.status !== 'external' && node.row.entry.id !== this.sessionId) {
-          Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
-            Image($r('app.media.dsh_sidebar_panel_outline')).width(14).height(14).rotate({ angle: 180 })
-              .supportSvg2(true).draggable(false)
-              .fillColor($r('sys.color.font_secondary')).accessibilityLevel('no')
-          }.key('desktopSubagentAside-' + node.row.entry.id).width(30).height(34).padding(0).focusOnTouch(false)
-            .accessibilityText('在右侧打开 ' + node.row.title).onClick((): void => {
-              this.shown = false;
-              this.onOpenAside(node.row.entry, node.parents);
-            })
+    Column() {
+      DesktopPanelSubagentRow({ row: node.row, nowMs: this.clockMs, canExpandBranch: this.canExpand(node.row),
+        branchExpanded: this.expanded.includes(node.row.entry.id), reserveDisclosure: node.reserveDisclosure,
+        onExpand: (): void => { this.toggleBranch(node); }, onOpen: (): void => { this.open(node, false); },
+        onAside: (): void => { this.open(node, true); } })
+      this.BranchNotice(node, node.row.entry.id)
+    }.width('100%').padding({ left: Math.min(8, node.parents.length) * 10 })
+  }
+
+  build() {
+    if (this.panelVisible && this.rootRows().length > 0) {
+      Column() {
+        ForEach(this.visibleRows(), (node: DesktopSubagentTreeRow): void => { this.TreeRow(node); },
+          (node: DesktopSubagentTreeRow): string => JSON.stringify([node.row, node.parents.length, node.reserveDisclosure]))
+        if (this.rootRows().length > FOLD_LIMIT + 1) {
+          DesktopSessionPanelListFold({ rowKey: 'desktopSubagentFold', label: this.foldLabel(), accessibleLabel: this.foldName(),
+            unfolded: this.unfolded, onToggle: (): void => {
+              this.unfolded = !this.unfolded;
+              if (this.sessionId) { this.folds.set(this.sessionId, this.unfolded); }
+              this.syncMetricClock();
+            } })
         }
-      }.width('100%')
-      if (this.expanded.includes(node.row.entry.id)) { this.BranchState(node.row.entry.id) }
-    }.width('100%').alignItems(HorizontalAlign.Start).padding({ left: Math.min(8, node.parents.length) * 14 })
+      }.key('desktopSubagentsSection').width('100%').alignItems(HorizontalAlign.Start)
+    }
+  }
+}
+
+@Component
+struct DesktopPanelSubagentRow {
+  @Prop row: DesktopSubagentRow;
+  @Prop nowMs: number = 0;
+  @Prop canExpandBranch: boolean = false;
+  @Prop branchExpanded: boolean = false;
+  @Prop reserveDisclosure: boolean = false;
+  onOpen: () => void = (): void => {};
+  onExpand: () => void = (): void => {};
+  onAside: () => void = (): void => {};
+  @State private showDetails: boolean = false;
+  @State private showAsideTip: boolean = false;
+  private hovering: boolean = false;
+  private asideHovering: boolean = false;
+  private hoverTimer: number = -1;
+
+  aboutToDisappear(): void { clearTimeout(this.hoverTimer); }
+
+  private resolve(label: ResourceStr): string {
+    return typeof label === 'string' ? label :
+      this.getUIContext().getHostContext()?.resourceManager.getStringSync(label) ?? '';
   }
 
-  private hasTree(): boolean { return this.child !== undefined || this.entries.length > 0; }
-
-  private hoverTask(id: string): void {
-    clearTimeout(this.taskHoverTimer);
-    this.taskHoverTimer = -1;
-    if (!id || this.taskExpanded === id) { this.taskHovered = ''; return; }
-    this.taskHoverTimer = setTimeout((): void => { this.taskHovered = id; }, this.taskHovered ? 0 : 350);
+  private entryName(): string {
+    return (this.row.entry.mode === 'continuable' || this.row.entry.mode === 'external') ?
+      this.row.entry.name || this.row.entry.id : this.row.entry.id;
   }
 
-  private taskStatus(task: DesktopTeamTask): string {
-    return task.blocked ? '被依赖阻塞' : task.status === 'in_progress' ? '进行中' :
-      task.status === 'completed' ? '已完成' : '待处理';
+  private modeLabel(): Resource {
+    const mode = this.row.entry.mode;
+    if (mode === 'external') { return $r('app.string.desktop_subagent_panel_mode_external'); }
+    if (mode === 'continuable') { return $r('app.string.desktop_subagent_panel_mode_continuable'); }
+    if (mode === 'one-shot') { return $r('app.string.desktop_subagent_panel_mode_one_shot'); }
+    return $r('app.string.desktop_subagent_panel_mode_unknown');
+  }
+
+  private activity(): string {
+    const mode = this.resolve(this.modeLabel());
+    if (this.row.status === 'external') { return mode; }
+    const label = this.row.status === 'running' ? $r('app.string.desktop_subagent_panel_activity_running') :
+      this.row.status === 'completed' ? $r('app.string.desktop_subagent_panel_activity_completed') :
+      $r('app.string.desktop_subagent_panel_activity_inactive');
+    return this.resolve(label) + ' · ' + mode;
+  }
+
+  private namedOwner(): string { return this.row.title === this.entryName() ? '' : this.entryName(); }
+
+  private accessibleRow(): string {
+    return [this.row.title, this.namedOwner(), this.activity(), desktopSubagentTokenLabel(this.row.tokens),
+      this.resolve(subagentPanelDuration(this.row, this.nowMs, true))]
+      .filter((item: string): boolean => item.length > 0).join(' ');
+  }
+
+  private dot(): ResourceColor {
+    return this.row.status === 'running' ? $r('sys.color.brand') :
+      this.row.status === 'completed' ? $r('sys.color.font_primary') : $r('sys.color.font_tertiary');
+  }
+
+  private updateHover(): void {
+    clearTimeout(this.hoverTimer);
+    this.showAsideTip = false;
+    this.showDetails = false;
+    if (this.hovering || this.asideHovering) {
+      this.hoverTimer = setTimeout((): void => {
+        this.showAsideTip = this.asideHovering;
+        this.showDetails = !this.asideHovering && this.hovering;
+      }, HOVER_DELAY_MS);
+    }
+  }
+
+  private onBranchKey(event: KeyEvent): boolean {
+    if (event.type !== KeyType.Down || !this.canExpandBranch) { return false; }
+    const expand = event.keyCode === KeyCode.KEYCODE_DPAD_RIGHT && !this.branchExpanded;
+    const collapse = event.keyCode === KeyCode.KEYCODE_DPAD_LEFT && this.branchExpanded;
+    if (!expand && !collapse) { return false; }
+    event.stopPropagation();
+    this.onExpand();
+    return true;
   }
 
   @Builder
-  private TaskPreview(task: DesktopTeamTask) {
-    Column({ space: 5 }) {
-      Text(task.subject).fontSize(14).fontWeight(FontWeight.Medium)
-      Text(this.taskStatus(task)).fontSize(12).fontColor($r('sys.color.font_secondary'))
-      Text('负责人：' + task.owner).fontSize(12)
-      if (task.description) { Text(task.description).fontSize(12).maxLines(8).textOverflow({ overflow: TextOverflow.Ellipsis }) }
-    }.width(240).padding(12).alignItems(HorizontalAlign.Start)
+  private Details() {
+    Column({ space: 8 }) {
+      Text(this.row.title).fontSize(14).lineHeight(20).fontColor('#FFFFFF')
+      if (this.namedOwner()) {
+        Text($r('app.string.desktop_subagent_panel_owner', this.namedOwner())).fontSize(12).lineHeight(16)
+          .fontColor(HOVER_SECONDARY).maxLines(6)
+      }
+      Row({ space: 8 }) {
+        Circle().width(7).height(7).fill(this.dot()).accessibilityLevel('no')
+        Text(this.activity()).fontSize(12).lineHeight(20).fontColor(HOVER_TERTIARY)
+      }
+      if (this.row.tokens !== undefined || this.row.settledMs !== undefined) {
+        Row({ space: 12 }) {
+          if (this.row.tokens !== undefined) {
+            Text(desktopSubagentTokenLabel(this.row.tokens)).fontSize(12).lineHeight(20).fontColor(HOVER_TERTIARY)
+          }
+          if (this.row.settledMs !== undefined) {
+            Row({ space: 4 }) {
+              Image($r('app.media.dsh_trace_duration_outline')).width(14).height(14).supportSvg2(true)
+                .fillColor(HOVER_TERTIARY).draggable(false).accessibilityLevel('no')
+              Text(subagentPanelDuration(this.row, this.nowMs, true)).fontSize(12).fontColor(HOVER_TERTIARY)
+            }
+          }
+        }
+      }
+    }.padding(10).constraintSize({ maxWidth: 260 }).alignItems(HorizontalAlign.Start)
   }
 
   @Builder
-  private TaskRow(task: DesktopTeamTask) {
-    Column({ space: 4 }) {
-      Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-        Row({ space: 8 }) {
-          Circle().width(7).height(7).fill(task.blocked ? $r('sys.color.warning') : task.status === 'in_progress' ?
-            $r('sys.color.brand') : task.status === 'completed' ? $r('sys.color.font_primary') : $r('sys.color.font_tertiary'))
-          Text(task.subject).fontSize(13).layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-          Image($r('app.media.dsh_queue_chevron_down_outline')).width(14).height(14).supportSvg2(true)
-            .rotate({ angle: this.taskExpanded === task.id ? 180 : 0 }).accessibilityLevel('no')
-        }.width('100%')
-      }.key('desktopTeamTask-' + task.id).width('100%').height(34).padding({ left: 8, right: 8 }).focusOnTouch(false)
-        .accessibilityText(task.subject + ' · ' + this.taskStatus(task)).accessibilitySelected(this.taskExpanded === task.id)
-        .onClick((): void => {
-          this.hoverTask('');
-          this.taskExpanded = this.taskExpanded === task.id ? '' : task.id;
-        })
-        .onHover((hovered: boolean): void => { this.hoverTask(hovered ? task.id : ''); })
-        .bindPopup(this.taskHovered === task.id, { builder: this.TaskPreview(task), placement: Placement.Right,
-          enableArrow: false, systemMaterial: desktopMenuOptions(Placement.Right).systemMaterial })
-      if (this.taskExpanded === task.id) {
-        Column({ space: 4 }) {
-          if (task.description) { Text(task.description).fontSize(13) }
-          Text('负责人：' + task.owner).fontSize(12).fontColor($r('sys.color.font_secondary'))
-        }.width('100%').alignItems(HorizontalAlign.Start).padding({ left: 22, right: 8, bottom: 4 })
+  private AsideTip() {
+    Text($r('app.string.desktop_subagent_panel_open_sidebar')).fontSize(12).fontColor('#FFFFFF').padding(6)
+  }
+
+  @Builder
+  private Identity() {
+    Row({ space: 8 }) {
+      Row() { Circle().width(7).height(7).fill(this.dot()).accessibilityLevel('no') }
+        .width(16).height(20).justifyContent(FlexAlign.Center)
+      Text(this.row.title).fontSize(13).lineHeight(20).layoutWeight(1).maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor($r('sys.color.font_primary'))
+      if (this.row.settledMs !== undefined) {
+        Text(subagentPanelDuration(this.row, this.nowMs, false)).fontSize(12)
+          .lineHeight(20).fontColor($r('sys.color.font_tertiary'))
       }
     }.width('100%')
   }
 
-  @Builder
-  private SharedTasks() {
+  build() {
     Row({ space: 8 }) {
-      Text('共享任务').fontSize(16).fontWeight(FontWeight.Medium)
-      Text(this.team?.progress ?? '').key('desktopTeamProgress').fontSize(12).layoutWeight(1)
-        .fontColor($r('sys.color.font_secondary')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-    }.width('100%').padding({ left: 8, right: 8 })
-    if (this.team?.failure) {
-      Text('任务记录无效：' + this.team.failure).fontSize(12).padding({ left: 8, right: 8 })
-        .fontColor($r('sys.color.warning'))
-    }
-    ForEach((this.team?.tasks.length ?? 0) > 6 && !this.teamUnfolded ? this.team?.tasks.slice(0, 5) ?? [] :
-      this.team?.tasks ?? [], (task: DesktopTeamTask): void => { this.TaskRow(task) },
-      (task: DesktopTeamTask): string => JSON.stringify(task))
-    if ((this.team?.tasks.length ?? 0) > 6) {
-      Button(this.teamUnfolded ? '收起' : `显示其余 ${(this.team?.tasks.length ?? 5) - 5} 个`,
-        { buttonStyle: ButtonStyleMode.TEXTUAL }).key('desktopTeamFold').onClick((): void => {
-        this.teamUnfolded = !this.teamUnfolded;
-        this.teamFolds.set(this.sessionId, this.teamUnfolded);
-      })
-    }
+      if (this.canExpandBranch) {
+        Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+          Image($r('app.media.dsh_browser_chevron_right_outline')).width(14).height(14).supportSvg2(true)
+            .rotate({ angle: this.branchExpanded ? 90 : 0 }).draggable(false).accessibilityLevel('no')
+        }.key('desktopSubagentExpand-' + this.row.entry.id).width(16).height(20).padding(0).borderRadius(4)
+          .focusable(false).accessibilitySelected(this.branchExpanded)
+          .accessibilityText(this.branchExpanded ? $r('app.string.desktop_subagent_panel_collapse', this.row.title) :
+            $r('app.string.desktop_subagent_panel_expand', this.row.title)).onClick(this.onExpand)
+      } else if (this.reserveDisclosure) { Blank().width(16) }
+      if (this.row.status === 'external') {
+        Row() { this.Identity() }.key('desktopSubagentOpen-' + this.row.entry.id).layoutWeight(1).height(28)
+          .accessibilityGroup(true).accessibilityDescription(this.accessibleRow())
+        Blank().width(16)
+      } else {
+        Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+          this.Identity()
+        }.key('desktopSubagentOpen-' + this.row.entry.id).layoutWeight(1).height(28).padding(0).borderRadius(8)
+          .accessibilityText(this.accessibleRow()).onClick(this.onOpen)
+          .onKeyPreIme((event: KeyEvent): boolean => this.onBranchKey(event))
+        Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+          Image($r('app.media.dsh_browser_chevron_right_outline')).width(14).height(14).supportSvg2(true)
+            .draggable(false).accessibilityLevel('no')
+        }.key('desktopSubagentAside-' + this.row.entry.id).width(16).height(24).padding(0).borderRadius(4)
+          .accessibilityText($r('app.string.desktop_subagent_panel_open_sidebar_aria', this.row.title)).onClick(this.onAside)
+          .onHover((value: boolean): void => { this.asideHovering = value; this.updateHover(); })
+          .bindPopup(this.showAsideTip, { builder: this.AsideTip(), placement: Placement.BottomRight, targetSpace: 4,
+            popupColor: HOVER_COLOR, enableArrow: false, focusable: false, mask: false, autoCancel: false })
+      }
+    }.width('100%').height(28).padding({ left: 6, right: 6 }).borderRadius(8)
+      .onHover((value: boolean): void => { this.hovering = value; this.updateHover(); })
+      .bindPopup(this.showDetails, { builder: this.Details(), placement: Placement.Left, targetSpace: 8,
+        popupColor: HOVER_COLOR, enableArrow: false, focusable: false, mask: false, autoCancel: false })
+  }
+}
+
+@Component
+export struct DesktopSharedTasksSection {
+  @Prop @Watch('ownerChanged') sessionId: string = '';
+  @Prop team?: DesktopTeam = undefined;
+  @Prop @Watch('panelChanged') panelVisible: boolean = false;
+  @State private unfolded: boolean = false;
+  @State private expandedTask: string = '';
+  private readonly folds: Map<string, boolean> = new Map();
+
+  aboutToAppear(): void { this.ownerChanged(); }
+
+  private ownerChanged(): void {
+    this.unfolded = this.folds.get(this.sessionId) === true;
+    this.expandedTask = '';
   }
 
-  @Builder
-  private MemberTree() {
-    Row({ space: 8 }) {
-      Text('子智能体').fontSize(16).fontWeight(FontWeight.Medium)
-      Text(this.progress()).fontSize(12).fontColor($r('sys.color.font_secondary')).layoutWeight(1)
-    }.width('100%').padding({ left: 8, right: 8 })
-    this.BranchState(this.rootId())
-    if (this.rootRows().length === 0 && this.branch(this.rootId())?.state === 'ready') {
-      Text('没有子智能体').fontSize(13).fontColor($r('sys.color.font_secondary'))
-    }
-    ForEach(this.visibleRows(), (node: DesktopSubagentTreeRow): void => { this.TreeRow(node) },
-      (node: DesktopSubagentTreeRow): string => JSON.stringify([node.row.entry.parentId, node.row.entry.id,
-        node.row.entry.mode, node.row.title, node.row.status, node.parents.length, node.row.tokens,
-        node.row.settledMs, node.row.turnSince, node.row.turnThrough]))
-    if (this.rootRows().length > 6) {
-      Button(this.unfolded ? '收起' : `再显示 ${this.rootRows().length - 5} 个`, { buttonStyle: ButtonStyleMode.TEXTUAL })
-        .onClick((): void => {
-          this.unfolded = !this.unfolded;
-          this.folds.set(this.sessionId, this.unfolded);
-          if (this.unfolded) { this.prepareMetrics(); }
-        })
-    }
+  private panelChanged(): void { if (!this.panelVisible) { this.expandedTask = ''; } }
+
+  private tasks(): DesktopTeamTask[] { return this.team?.enabled === true ? this.team.tasks : []; }
+
+  private foldLabel(): Resource {
+    return this.unfolded ? $r('app.string.desktop_team_panel_less') :
+      $r('app.string.desktop_team_panel_more', String(this.tasks().length - FOLD_LIMIT));
   }
 
-  @Builder
-  private Panel() {
-    Scroll() {
-      Column({ space: 6 }) {
-        if (this.hasTree()) { this.MemberTree() }
-        if (desktopTeamBoardVisible(this.team)) { this.SharedTasks() }
-      }.width('100%').alignItems(HorizontalAlign.Start).padding(12)
-    }.width(344).constraintSize({ maxHeight: 420 }).align(Alignment.TopStart)
+  private foldName(): Resource {
+    const resources = this.getUIContext().getHostContext()?.resourceManager;
+    const copy = this.foldLabel();
+    const label = (this.unfolded ? resources?.getStringSync(copy) :
+      resources?.getStringSync(copy, String(this.tasks().length - FOLD_LIMIT))) ?? '';
+    return $r('app.string.desktop_team_panel_fold_name', label);
+  }
+
+  private toggleTask(id: string): void {
+    if (this.panelVisible && this.tasks().some((task: DesktopTeamTask): boolean => task.id === id)) {
+      this.expandedTask = this.expandedTask === id ? '' : id;
+    }
   }
 
   build() {
-    Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-      Row({ space: 3 }) {
-        if (this.hasTree()) {
-          SymbolGlyph($r('sys.symbol.person_2')).fontSize(16).fontColor([$r('sys.color.font_primary')]).accessibilityLevel('no')
-        } else {
-          Image($r('app.media.dsh_team_users_outline')).width(16).height(16).supportSvg2(true).accessibilityLevel('no')
+    if (this.panelVisible && desktopTeamBoardVisible(this.team)) {
+      Column() {
+        if (this.team?.failure) {
+          Row({ space: 8 }) {
+            Circle().width(7).height(7).fill($r('app.color.workspace_status_error')).accessibilityLevel('no')
+            Text($r('app.string.desktop_team_panel_failure', this.team?.failure ?? ''))
+              .fontSize(12).lineHeight(18).fontColor($r('app.color.workspace_status_error')).layoutWeight(1)
+          }.key('desktopTeamFailure').width('100%').padding({ left: 6, right: 6, top: 5, bottom: 5 })
         }
-        if (!this.shown && this.entries.some((entry: DesktopSubagentEntry): boolean => entry.mode !== 'external' &&
-          this.summaries.some((summary: SessionListItem): boolean => summary.id === entry.id && summary.running))) {
-          Circle().width(6).height(6).fill($r('sys.color.brand'))
+        ForEach(this.tasks().length > FOLD_LIMIT + 1 && !this.unfolded ?
+          this.tasks().slice(0, FOLD_LIMIT) : this.tasks(), (task: DesktopTeamTask): void => {
+          DesktopPanelTeamTaskRow({ task: task, expanded: this.expandedTask === task.id,
+            onToggle: (): void => { this.toggleTask(task.id); } })
+        }, (task: DesktopTeamTask): string => this.sessionId + ':' + JSON.stringify(task))
+        if (this.tasks().length > FOLD_LIMIT + 1) {
+          DesktopSessionPanelListFold({ rowKey: 'desktopTeamFold', label: this.foldLabel(), accessibleLabel: this.foldName(),
+            unfolded: this.unfolded, onToggle: (): void => {
+              this.unfolded = !this.unfolded;
+              if (this.sessionId) { this.folds.set(this.sessionId, this.unfolded); }
+            } })
         }
+      }.key('desktopSharedTasksSection').width('100%').alignItems(HorizontalAlign.Start)
+    }
+  }
+}
+
+@Component
+struct DesktopPanelTeamTaskRow {
+  @Prop task: DesktopTeamTask;
+  @Prop @Watch('expansionChanged') expanded: boolean = false;
+  onToggle: () => void = (): void => {};
+  @State private showDetails: boolean = false;
+  private hoverTimer: number = -1;
+
+  aboutToDisappear(): void { clearTimeout(this.hoverTimer); }
+
+  private expansionChanged(): void { this.hover(false); }
+
+  private hover(value: boolean): void {
+    clearTimeout(this.hoverTimer);
+    this.showDetails = false;
+    if (value && !this.expanded) { this.hoverTimer = setTimeout((): void => { this.showDetails = true; }, HOVER_DELAY_MS); }
+  }
+
+  private ownerName(): string {
+    return this.task.owner || this.getUIContext().getHostContext()?.resourceManager
+      .getStringSync($r('app.string.desktop_team_panel_unowned')) || '';
+  }
+
+  private status(): Resource {
+    if (this.task.blocked) { return $r('app.string.desktop_team_panel_blocked'); }
+    if (this.task.status === 'in_progress') { return $r('app.string.desktop_team_panel_status_active'); }
+    if (this.task.status === 'completed') { return $r('app.string.desktop_team_panel_status_completed'); }
+    return $r('app.string.desktop_team_panel_status_pending');
+  }
+
+  private dot(): ResourceColor {
+    if (this.task.blocked) { return $r('sys.color.warning'); }
+    if (this.task.status === 'in_progress') { return $r('sys.color.brand'); }
+    if (this.task.status === 'completed') { return $r('sys.color.font_primary'); }
+    return $r('sys.color.font_tertiary');
+  }
+
+  @Builder
+  private Details() {
+    Column({ space: 8 }) {
+      Text(this.task.subject).fontSize(14).lineHeight(20).fontColor('#FFFFFF')
+      Text($r('app.string.desktop_team_panel_hover_owner', this.ownerName())).fontSize(12).lineHeight(16)
+        .fontColor(HOVER_SECONDARY).maxLines(6)
+      if (this.task.description) {
+        Text(this.task.description).fontSize(12).lineHeight(16).fontColor(HOVER_SECONDARY)
+          .maxLines(6).textOverflow({ overflow: TextOverflow.Ellipsis })
       }
-    }.width(36).height(34).padding(0).focusOnTouch(false).key('desktopSubagentsToggle')
-      .accessibilityText(this.hasTree() ? '子智能体' : '共享任务')
-      .onClick((): void => {
-        this.shown = !this.shown;
-        if (this.shown) { this.prepareMetrics(this.rootId()); }
-      })
-      .bindPopup(this.shown, { builder: this.Panel(), placement: Placement.BottomRight, enableArrow: false,
-        systemMaterial: desktopMenuOptions(Placement.BottomRight).systemMaterial,
-        onStateChange: (event): void => { if (!event.isVisible) { this.shown = false; } } })
+      Row({ space: 8 }) {
+        Circle().width(7).height(7).fill(this.dot()).accessibilityLevel('no')
+        Text(this.status()).fontSize(12).lineHeight(20).fontColor(HOVER_TERTIARY)
+      }
+    }.padding(10).constraintSize({ maxWidth: 260 }).alignItems(HorizontalAlign.Start)
+  }
+
+  build() {
+    Column() {
+      Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+        Row({ space: 8 }) {
+          Row() { Circle().width(7).height(7).fill(this.dot()).accessibilityLevel('no') }
+            .width(16).height(20).justifyContent(FlexAlign.Center)
+          if (this.expanded) {
+            Text(this.task.subject).fontSize(13).lineHeight(20).layoutWeight(1)
+              .fontColor($r('sys.color.font_primary'))
+          } else {
+            Text(this.task.subject).fontSize(13).lineHeight(20).layoutWeight(1).maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor($r('sys.color.font_primary'))
+          }
+          Row() {
+            Image(this.expanded ? $r('app.media.dsh_queue_chevron_up_outline') :
+              $r('app.media.dsh_queue_chevron_down_outline')).width(14).height(14).supportSvg2(true)
+              .draggable(false).accessibilityLevel('no')
+          }.width(16).height(20).justifyContent(FlexAlign.Center)
+        }.width('100%').alignItems(this.expanded ? VerticalAlign.Top : VerticalAlign.Center)
+      }.key('desktopTeamTask-' + this.task.id).width('100%').constraintSize({ minHeight: 28 })
+        .padding({ left: 6, right: 6, top: 4, bottom: 4 }).borderRadius(8)
+        .accessibilityText(this.task.subject).accessibilityDescription(this.status()).accessibilitySelected(this.expanded)
+        .onClick(this.onToggle).onHover((value: boolean): void => { this.hover(value); })
+        .bindPopup(this.showDetails, { builder: this.Details(), placement: Placement.Left, targetSpace: 8,
+          popupColor: HOVER_COLOR, enableArrow: false, focusable: false, mask: false, autoCancel: false })
+      if (this.expanded) {
+        Column({ space: 6 }) {
+          if (this.task.description) {
+            Text(this.task.description).fontSize(12).lineHeight(18).fontColor($r('sys.color.font_secondary')).width('100%')
+          }
+          Text($r('app.string.desktop_team_panel_hover_owner', this.ownerName())).key('desktopTeamTaskOwner-' + this.task.id)
+            .fontSize(12).lineHeight(18).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+            .fontColor($r('sys.color.font_secondary')).width('100%')
+        }.key('desktopTeamTaskDetail-' + this.task.id).width('100%').alignItems(HorizontalAlign.Start)
+          .padding({ left: 30, right: 6, bottom: 8 })
+      }
+    }.width('100%')
   }
 }

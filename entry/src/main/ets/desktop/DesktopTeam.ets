@@ -29,7 +29,7 @@ export function desktopReadTeam(value: Object | undefined): DesktopTeam | undefi
       if (!id || (status !== 'pending' && status !== 'in_progress' && status !== 'completed')) { continue; }
       const row: DesktopTeamTask = { id: id, subject: getString(raw, 'subject') || id,
         description: getString(raw, 'description') ?? '', status: status,
-        owner: getString(raw, 'ownerName') || getString(raw, 'ownerId') || '未分配',
+        owner: getString(raw, 'ownerName') || getString(raw, 'ownerId') || '',
         blocked: status === 'pending' && getBoolean(raw, 'ready') === false };
       (status === 'in_progress' ? active : status === 'pending' ? pending : completed).push(row);
     }

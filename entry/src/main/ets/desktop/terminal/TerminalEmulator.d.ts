@@ -4,6 +4,11 @@ export interface TerminalCellPaint {
   text: string;
   foreground: string;
   background: string;
+  /** Packed RGB, or -1 when the renderer should use the terminal default. */
+  foregroundRgb: number;
+  backgroundRgb: number;
+  foregroundIsRgb: boolean;
+  glyph: number;
   bold: boolean;
   italic: boolean;
   dim: boolean;

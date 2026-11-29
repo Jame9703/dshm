@@ -38,7 +38,6 @@ export struct DesktopJobsControl {
   host?: DesktopHostActions;
   @Prop @Watch('resetSession') sessionId: string = '';
   @Prop @Watch('panelChanged') panelVisible: boolean = false;
-  @Prop showDivider: boolean = true;
   @Prop appearance: string = 'system';
   onRunningCount: (count: number) => void = (_count: number): void => {};
   onRowsChanged: (hasRows: boolean) => void = (_hasRows: boolean): void => {};
@@ -547,29 +546,22 @@ export struct DesktopJobsControl {
   build() {
     if (this.panelVisible && this.live().length + this.settled().length > 0) {
       Column() {
-        if (this.showDivider) { Divider().strokeWidth(0.5).color($r('app.color.workspace_border')) }
-        Column() {
-          Row() {
-            Text($r('app.string.desktop_jobs_section')).fontSize(12).lineHeight(18)
-              .fontWeight(FontWeight.Medium).fontColor($r('sys.color.font_secondary'))
-          }.width('100%').height(24).padding({ left: 6, right: 6 })
-          if (this.rosterError) {
-            Text(this.rosterError).fontSize(11).fontColor($r('app.color.workspace_status_error'))
-              .width('100%').padding({ left: 6, right: 6 })
+        if (this.rosterError) {
+          Text(this.rosterError).fontSize(11).fontColor($r('app.color.workspace_status_error'))
+            .width('100%').padding({ left: 6, right: 6 })
+        }
+        ForEach(this.visible(true), (job: DesktopJob): void => { this.JobRow(job) },
+          (job: DesktopJob): string => `${job.id}:${job.status}:${job.outputTotal > 0}:${job.detail ?? ''}`)
+        if (this.live().length > FOLD_ROWS + 1) { this.FoldJobs(this.live().length, this.liveMore, true) }
+        if (this.settled().length > 0) {
+          this.SettledHeader()
+          if (this.settledExpanded()) {
+            ForEach(this.visible(false), (job: DesktopJob): void => { this.JobRow(job) },
+              (job: DesktopJob): string => `${job.id}:${job.status}:${job.outputTotal > 0}:${job.detail ?? ''}`)
+            if (this.settled().length > FOLD_ROWS + 1) { this.FoldJobs(this.settled().length, this.settledMore, false) }
           }
-          ForEach(this.visible(true), (job: DesktopJob): void => { this.JobRow(job) },
-            (job: DesktopJob): string => `${job.id}:${job.status}:${job.outputTotal > 0}:${job.detail ?? ''}`)
-          if (this.live().length > FOLD_ROWS + 1) { this.FoldJobs(this.live().length, this.liveMore, true) }
-          if (this.settled().length > 0) {
-            this.SettledHeader()
-            if (this.settledExpanded()) {
-              ForEach(this.visible(false), (job: DesktopJob): void => { this.JobRow(job) },
-                (job: DesktopJob): string => `${job.id}:${job.status}:${job.outputTotal > 0}:${job.detail ?? ''}`)
-              if (this.settled().length > FOLD_ROWS + 1) { this.FoldJobs(this.settled().length, this.settledMore, false) }
-            }
-          }
-        }.width('100%').alignItems(HorizontalAlign.Start).padding({ top: this.showDivider ? 8 : 4, bottom: 6 })
-      }.key('desktopJobsSection').width('100%').margin({ top: this.showDivider ? 2 : 0 })
+        }
+      }.key('desktopJobsSection').width('100%').alignItems(HorizontalAlign.Start)
     }
   }
 }
