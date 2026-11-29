@@ -226,6 +226,7 @@ export struct DesktopPluginsPane {
   private installClosing: boolean = false;
   private connectorDialog: number = -1;
   private connectorOpening: boolean = false;
+  private connectorClosing: boolean = false;
   private activationBundle: string = '';
   private activationShowing: string = '';
   private cuaActivationGeneration: number = 0;
@@ -966,6 +967,11 @@ export struct DesktopPluginsPane {
     if (!this.active) { return; }
     const catalog = this.installer.takeCatalogActivation();
     if (catalog) { this.activationBundle = catalog; }
+    if (this.activationShowing && (this.activationShowing !== this.activationBundle ||
+      (this.connectorAccounts.linked &&
+        this.connectorAccounts.byBundle(this.activationShowing)?.phase !== 'disconnected'))) {
+      this.closeConnectorDialog();
+    }
     if (this.installOpening) { return; }
     if (this.activationBundle === DESKTOP_VOICE_BUNDLE) {
       if (!this.bundles.some((row: DesktopPluginRow): boolean => row.id === DESKTOP_VOICE_BUNDLE && row.enabled)) { return; }
@@ -982,18 +988,15 @@ export struct DesktopPluginsPane {
       return;
     }
     if (!this.connectorAccounts.linked) { return; }
-    if (this.activationShowing && this.connectorAccounts.byBundle(this.activationShowing)?.phase !== 'disconnected') {
-      this.closeConnectorDialog();
-    }
-    if (!this.activationBundle || this.connectorOpening || this.connectorDialog >= 0 ||
+    if (!this.activationBundle ||
       !this.bundles.some((row: DesktopPluginRow): boolean => row.id === this.activationBundle && row.enabled)) { return; }
     const account = this.connectorAccounts.byBundle(this.activationBundle);
     if (account === undefined) { return; }
     if (account.phase === 'connected' || account.phase === 'unavailable') { this.activationBundle = ''; return; }
     const prompt = account.activation;
-    if (account.phase !== 'disconnected' || prompt === undefined) { return; }
+    if (this.connectorOpening || this.connectorDialog >= 0 ||
+      account.phase !== 'disconnected' || prompt === undefined) { return; }
     if (this.installDialog >= 0) { this.closeInstall(); return; }
-    this.activationBundle = '';
     this.showConnectorDialog(account, prompt, true, (): void => {
       const latest = this.connectorAccounts.byBundle(account.packageName);
       if (latest?.key !== account.key || latest.phase !== 'disconnected') { return; }
@@ -1013,8 +1016,9 @@ export struct DesktopPluginsPane {
   @Builder
   private ConnectorDialog(accountKey: string, data: DesktopConnectorPrompt, activation: boolean, action: () => void) {
     DesktopConnectorDialog({ accounts: this.connectorAccounts, prompt: data, accountKey: accountKey, activation: activation,
-      onDismiss: (): void => { this.closeConnectorDialog(); },
-      onConfirm: (): void => { this.closeConnectorDialog(); if (this.active) { action(); } } })
+      onDismiss: (): void => { this.dismissConnectorDialog(); },
+      onConfirm: (): void => { if (this.active && this.connectorAccounts.linked && !this.connectorClosing &&
+        this.connectorDialog >= 0) { this.dismissConnectorDialog(); action(); } } })
   }
 
   private async showConnectorDialog(account: DesktopConnectorAccount, data: DesktopConnectorPrompt, activation: boolean,
@@ -1023,6 +1027,7 @@ export struct DesktopPluginsPane {
     this.connectorOpening = true;
     this.activationShowing = activation ? account.packageName : '';
     const prompt = this.getUIContext().getPromptAction();
+    let disappeared = false;
     try {
       const material = dialogMaterial();
       const id = await prompt.openCustomDialog({
@@ -1030,24 +1035,48 @@ export struct DesktopPluginsPane {
         alignment: DialogAlignment.Center, width: Math.max(240, Math.min(442, this.paneWidth - 28)),
         isModal: true, autoCancel: true, cornerRadius: 22, systemMaterial: material,
         backgroundColor: material === undefined ? $r('app.color.workspace_panel') : undefined,
+        onWillDismiss: (dismiss): void => {
+          if (!this.connectorClosing) { this.forgetConnectorActivation(); }
+          this.connectorClosing = true;
+          dismiss.dismiss();
+        },
         onDidDisappear: (): void => {
+          disappeared = true;
+          if (!this.connectorClosing) { this.forgetConnectorActivation(); }
           this.connectorDialog = -1;
+          this.connectorClosing = false;
           this.activationShowing = '';
           this.updateActivation();
         }
       });
-      if (this.active) { this.connectorDialog = id; this.updateActivation(); }
-      else { prompt.closeCustomDialog(id); }
+      if (!disappeared) {
+        this.connectorDialog = id;
+        if (!this.active) { this.closeConnectorDialog(); }
+      }
     } catch (_) {
+      this.forgetConnectorActivation();
       this.activationShowing = '';
       if (this.active) { prompt.showToast({ message: $r('app.string.desktop_connector_failed') }); }
     } finally {
       this.connectorOpening = false;
+      this.updateActivation();
     }
   }
 
+  private forgetConnectorActivation(): void {
+    if (this.activationShowing === this.activationBundle) { this.activationBundle = ''; }
+  }
+
+  private dismissConnectorDialog(): void {
+    if (this.connectorDialog < 0 || this.connectorClosing) { return; }
+    this.forgetConnectorActivation();
+    this.closeConnectorDialog();
+  }
+
   private closeConnectorDialog(): void {
-    if (this.connectorDialog >= 0) { this.getUIContext().getPromptAction().closeCustomDialog(this.connectorDialog); }
+    if (this.connectorDialog < 0 || this.connectorClosing) { return; }
+    this.connectorClosing = true;
+    this.getUIContext().getPromptAction().closeCustomDialog(this.connectorDialog);
   }
 
   private resetVersions(): void {

@@ -117,6 +117,7 @@ import type { DesktopUnreadSession } from '../desktop/DesktopSessionReading';
 import { DesktopArchiveDialog, DesktopArchiveFilter, desktopArchiveActivity } from '../desktop/DesktopSessionArchive';
 import { DesktopWorkspaceRemovalDialog } from '../desktop/DesktopWorkspaceRemovalDialog';
 import { DesktopRenameDialog } from '../desktop/DesktopRenameDialog';
+import { DesktopWorkspaceFolderDialog } from '../desktop/DesktopWorkspaceFolderDialog';
 import { DesktopArchivedSessionAccess } from '../desktop/DesktopArchivedSessionAccess';
 import type { DesktopArchiveNotice, DesktopArchiveRequest } from '../desktop/DesktopSessionArchive';
 import type { DesktopConversation, DesktopConversationSnapshot } from '../desktop/DesktopConversation';
@@ -245,6 +246,12 @@ interface DesktopDockDrop {
   side: string;
 }
 
+interface DesktopWorkspaceFolderScope {
+  owner: DesktopWorkspaceData;
+  selection: number;
+  panel: string;
+}
+
 @Entry({ useSharedStorage: true })
 @Component
 struct DesktopWorkspace {
@@ -345,7 +352,8 @@ struct DesktopWorkspace {
   private pluginTitle: string = '';
   private pluginDescription: string = '';
   @State private workspaceBusy: boolean = false;
-  private workspaceFolderErrorOpen: boolean = false;
+  private workspaceFolderErrorScope?: DesktopWorkspaceFolderScope;
+  private workspaceFolderErrorDialog: number = -1;
   @State private forking: boolean = false;
   private pendingForkId: string = '';
   private pendingForkSource: string = '';
@@ -573,6 +581,7 @@ struct DesktopWorkspace {
     this.closeImagePreview();
     this.closeRename();
     this.closeWorkspaceRemoval();
+    this.closeWorkspaceFolderError();
     this.clearArchivedAccess();
     this.closeArchiveConfirmation();
     this.dismissArchiveNotice();
@@ -633,6 +642,9 @@ struct DesktopWorkspace {
   }
 
   private onPanelChanged(): void {
+    if (this.workspaceFolderErrorScope !== undefined && this.workspaceFolderErrorScope.panel !== this.panel) {
+      this.closeWorkspaceFolderError();
+    }
     if (this.panel !== 'session') {
       this.resetSessionFeedbackNotices();
       this.terminalRename = undefined;
@@ -733,6 +745,7 @@ struct DesktopWorkspace {
     this.closeImagePreview();
     if (this.renameOpen) { this.closeRename(); }
     this.closeWorkspaceRemoval();
+    this.closeWorkspaceFolderError();
     this.closeArchiveConfirmation();
     this.clearArchivedAccess();
     this.dismissArchiveNotice();
@@ -1667,6 +1680,7 @@ struct DesktopWorkspace {
     return this.pageActive && this.pageVisible && !this.settingsOpen && !this.shortcutsOpen && !this.renameOpen &&
       !this.accountOpening && this.accountDialog < 0 && !this.openingFeedback && this.feedbackDialog < 0 &&
       this.logDialog < 0 && this.archiveRequest === undefined && this.workspaceRemoval === undefined &&
+      this.workspaceFolderErrorScope === undefined &&
       this.imageDialog < 0 && !this.imageDialogOpening &&
       this.terminalRename === undefined;
   }
@@ -3294,39 +3308,37 @@ struct DesktopWorkspace {
     const data = this.data;
     const ui = this.getUIContext();
     const context = ui.getHostContext();
-    if (data === undefined || !this.ready || context === undefined || this.workspaceBusy || this.workspaceFolderErrorOpen) {
+    if (!this.pageActive || data === undefined || !this.ready || context === undefined ||
+      this.workspaceBusy || this.workspaceFolderErrorScope !== undefined) {
       return;
     }
-    const selection = this.nativeSelectionVersion;
-    const panel = this.panel;
+    const scope: DesktopWorkspaceFolderScope = { owner: data, selection: this.nativeSelectionVersion, panel: this.panel };
     this.workspaceBusy = true;
     try {
       const picked = await pickFolder(context);
-      if (picked.outcome === PickOutcome.CANCELLED || this.data !== data) {
+      if (picked.outcome === PickOutcome.CANCELLED || !this.workspaceFolderScopeCurrent(scope)) {
         return;
       }
       if (picked.outcome !== PickOutcome.PICKED || picked.path.length === 0) {
-        this.showWorkspaceFolderError(data, picked.reason || $r('app.string.desktop_experiment_action_failed'));
+        this.showWorkspaceFolderError(scope, picked.reason || $r('app.string.desktop_experiment_action_failed'));
         return;
       }
       const created = await data.createWorkspace(picked.path);
-      if (this.data !== data) {
+      if (!this.workspaceFolderScopeCurrent(scope)) {
         return;
       }
       const id = created.id;
       if (!id) {
-        this.showWorkspaceFolderError(data, created.problem || $r('app.string.desktop_experiment_action_failed'));
+        this.showWorkspaceFolderError(scope, created.problem || $r('app.string.desktop_experiment_action_failed'));
         return;
       }
       if (picked.reason.length > 0) {
         ui.getPromptAction().showToast({ message: picked.reason });
       }
-      if (this.pageActive && this.nativeSelectionVersion === selection && this.panel === panel) {
-        this.revealWorkspace(id);
-        await this.newSession(id);
-      }
+      this.revealWorkspace(id);
+      await this.newSession(id);
     } catch (_) {
-      this.showWorkspaceFolderError(data, $r('app.string.desktop_experiment_action_failed'));
+      this.showWorkspaceFolderError(scope, $r('app.string.desktop_experiment_action_failed'));
     } finally {
       if (this.data === data) {
         this.workspaceBusy = false;
@@ -3334,21 +3346,54 @@ struct DesktopWorkspace {
     }
   }
 
-  private showWorkspaceFolderError(owner: DesktopWorkspaceData, message: ResourceStr): void {
-    if (!this.pageActive || this.data !== owner || this.workspaceFolderErrorOpen) { return; }
-    this.workspaceFolderErrorOpen = true;
-    this.getUIContext().getPromptAction().showDialog({
-      title: $r('app.string.desktop_workspace_picker_folder_error'),
-      message: message,
-      buttons: [
-        { text: $r('app.string.desktop_workspace_picker_cancel'), color: '#777777' },
-        { text: $r('app.string.desktop_workspace_picker_retry'), color: '#4176E6' }
-      ],
-      systemMaterial: desktopMenuOptions(Placement.BottomLeft).systemMaterial
-    }).then((result): void => {
-      this.workspaceFolderErrorOpen = false;
-      if (result.index === 1 && this.pageActive && this.data === owner) { this.addWorkspace(); }
-    }).catch((): void => { this.workspaceFolderErrorOpen = false; });
+  private workspaceFolderScopeCurrent(scope: DesktopWorkspaceFolderScope): boolean {
+    return this.pageActive && this.data === scope.owner && this.nativeSelectionVersion === scope.selection &&
+      this.panel === scope.panel;
+  }
+
+  @Builder
+  private WorkspaceFolderErrorContent(scope: DesktopWorkspaceFolderScope, message: ResourceStr) {
+    DesktopWorkspaceFolderDialog({ message: message,
+      onClose: (): void => { if (this.workspaceFolderErrorScope === scope) { this.closeWorkspaceFolderError(); } },
+      onRetry: (): void => {
+        if (this.workspaceFolderErrorScope !== scope) { return; }
+        this.closeWorkspaceFolderError();
+        if (this.workspaceFolderScopeCurrent(scope)) { this.addWorkspace(); }
+      } })
+  }
+
+  private async showWorkspaceFolderError(scope: DesktopWorkspaceFolderScope, message: ResourceStr): Promise<void> {
+    if (!this.workspaceFolderScopeCurrent(scope) || this.workspaceFolderErrorScope !== undefined) { return; }
+    this.workspaceFolderErrorScope = scope;
+    const prompt = this.getUIContext().getPromptAction();
+    const material = dialogMaterial();
+    try {
+      const dialog = await prompt.openCustomDialog({
+        builder: (): void => { this.WorkspaceFolderErrorContent(scope, message); },
+        alignment: DialogAlignment.Center,
+        width: Math.max(220, Math.min(440, this.workbenchWidth - 32)),
+        isModal: true, autoCancel: true, cornerRadius: 22, systemMaterial: material,
+        backgroundColor: material === undefined ? $r('app.color.workspace_panel') : undefined,
+        onDidDisappear: (): void => {
+          if (this.workspaceFolderErrorScope === scope) {
+            this.workspaceFolderErrorScope = undefined;
+            this.workspaceFolderErrorDialog = -1;
+          }
+        }
+      });
+      if (this.workspaceFolderErrorScope === scope && this.workspaceFolderScopeCurrent(scope)) {
+        this.workspaceFolderErrorDialog = dialog;
+      } else { prompt.closeCustomDialog(dialog); }
+    } catch (_) {
+      if (this.workspaceFolderErrorScope === scope) { this.closeWorkspaceFolderError(); }
+    }
+  }
+
+  private closeWorkspaceFolderError(): void {
+    const dialog = this.workspaceFolderErrorDialog;
+    this.workspaceFolderErrorScope = undefined;
+    this.workspaceFolderErrorDialog = -1;
+    if (dialog >= 0) { this.getUIContext().getPromptAction().closeCustomDialog(dialog); }
   }
 
   private openPlugins(name: string = '', title: string = '', description: string = '', location?: DesktopPluginLocation): void {

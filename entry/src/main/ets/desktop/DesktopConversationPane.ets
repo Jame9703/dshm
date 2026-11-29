@@ -339,6 +339,8 @@ export struct DesktopConversationPane {
   private composerQuoteLayoutVersion: number = 0;
   private composerEditorWidth: number = 0;
   private composerReady: boolean = false;
+  private composerPreeditEnterKey: number = 0;
+  private composerPreeditEnterDevice: number = -1;
   @State private composerVoiceExpanded: boolean = false;
   private composerVoiceTimer: number = -1;
   private composerSession: string = '';
@@ -435,6 +437,7 @@ export struct DesktopConversationPane {
 
   aboutToDisappear(): void {
     this.stopSequence.reset();
+    this.resetComposerPreeditEnter();
     this.cancelConversationWidth();
     this.closeSessionPanelOverlay(false);
     this.outlineJumpGeneration++;
@@ -1725,6 +1728,7 @@ export struct DesktopConversationPane {
       return;
     }
     const caret = sampleCaret ? this.composerCaret() : this.draft.text.length;
+    if (this.composerSession !== this.sessionId) { this.resetComposerPreeditEnter(); }
     this.composerSession = this.sessionId;
     this.composerDark = dark;
     this.composerTextSize = this.typography.textSize;
@@ -1938,6 +1942,35 @@ export struct DesktopConversationPane {
     return this.composerReady && !!this.composer.controller.getPreviewText()?.value;
   }
 
+  private resetComposerPreeditEnter(): void {
+    this.composerPreeditEnterKey = 0;
+    this.composerPreeditEnterDevice = -1;
+  }
+
+  private releaseComposerPreeditEnter(event: KeyEvent): void {
+    if (event.type === KeyType.Up && event.keyCode === this.composerPreeditEnterKey &&
+      event.deviceId === this.composerPreeditEnterDevice) { this.resetComposerPreeditEnter(); }
+  }
+
+  private composerEnterInPreedit(event: KeyEvent): boolean | undefined {
+    this.releaseComposerPreeditEnter(event);
+    if (event.type !== KeyType.Down ||
+      (event.keyCode !== KeyCode.KEYCODE_ENTER && event.keyCode !== KeyCode.KEYCODE_NUMPAD_ENTER)) { return undefined; }
+    if (this.composerComposing()) {
+      this.composerPreeditEnterKey = event.keyCode;
+      this.composerPreeditEnterDevice = event.deviceId;
+      // Let the IME commit its candidate. Ignore repeats of this press after preedit ends.
+      return false;
+    }
+    return event.keyCode === this.composerPreeditEnterKey && event.deviceId === this.composerPreeditEnterDevice ?
+      true : undefined;
+  }
+
+  private composerSubmitted(event: SubmitEvent): void {
+    event.keepEditableState();
+    if (!this.composerComposing() && this.composerPreeditEnterKey === 0 && this.hasDraft()) { this.handleSend(); }
+  }
+
   private observeStopKey(event: KeyEvent): void {
     if (event.type === KeyType.Down) { this.stopSequence.disarm(); }
     if (STOP_MODIFIER_KEYS.includes(event.keyCode) && (event.type === KeyType.Down || event.type === KeyType.Up)) {
@@ -1996,6 +2029,8 @@ export struct DesktopConversationPane {
 
   private composerKey(event: KeyEvent): boolean {
     this.composeEscapePreIme(event);
+    const preeditEnter = this.composerEnterInPreedit(event);
+    if (preeditEnter !== undefined) { return preeditEnter; }
     if (this.deleteComposerQuote(event)) { return true; }
     if (event.type === KeyType.Down && event.keyCode === KeyCode.KEYCODE_ENTER &&
       event.getModifierKeyState?.(['Shift']) === true) {
@@ -2998,12 +3033,12 @@ export struct DesktopConversationPane {
         .onCopy((event: CopyEvent): void => this.copyComposerSelection(event, false))
         .onCut((event: CutEvent): void => this.copyComposerSelection(event, true))
         .onKeyPreIme((event: KeyEvent): boolean => this.composerKey(event))
-        .onKeyEvent((event: KeyEvent): boolean => this.stopShortcutKey(event, 'composer'))
-        .onBlur((): void => { this.stopSequence.reset(); })
-        .onSubmit((_key: EnterKeyType, event: SubmitEvent): void => {
-          event.keepEditableState();
-          if (this.hasDraft()) { this.handleSend(); }
+        .onKeyEvent((event: KeyEvent): boolean => {
+          this.releaseComposerPreeditEnter(event);
+          return this.stopShortcutKey(event, 'composer');
         })
+        .onBlur((): void => { this.stopSequence.reset(); this.resetComposerPreeditEnter(); })
+        .onSubmit((_key: EnterKeyType, event: SubmitEvent): void => this.composerSubmitted(event))
         .bindPopup(this.palette !== '', { builder: this.CommandPopup(), placement: Placement.TopLeft,
           enableArrow: false, mask: false, focusable: this.palette === 'model' || this.palette === 'permission',
           systemMaterial: desktopMenuOptions(Placement.TopLeft).systemMaterial,

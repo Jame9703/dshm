@@ -231,7 +231,7 @@ export class DesktopInteractions {
   private readonly questionProjections: Map<string, DesktopQuestionProjection>;
   private readonly questionReceipts: Map<string, DesktopQuestionReceipt>;
   private readonly retainedClaims: Map<string, () => void>;
-  private readonly settling: Set<DesktopInteraction>;
+  private readonly settling: Map<DesktopInteraction, () => void>;
   private readonly owner?: DesktopInteractions;
   private views?: Set<DesktopInteractions>;
   private drafts?: DesktopQuestionDrafts;
@@ -261,7 +261,7 @@ export class DesktopInteractions {
     this.questionProjections = owner?.questionProjections ?? new Map<string, DesktopQuestionProjection>();
     this.questionReceipts = owner?.questionReceipts ?? new Map<string, DesktopQuestionReceipt>();
     this.retainedClaims = owner?.retainedClaims ?? new Map<string, () => void>();
-    this.settling = owner?.settling ?? new Set<DesktopInteraction>();
+    this.settling = owner?.settling ?? new Map<DesktopInteraction, () => void>();
   }
 
   observeSidebarPending(listener: (pending: Map<string, DesktopSidebarPending>) => void): void {
@@ -318,6 +318,8 @@ export class DesktopInteractions {
     this.eventClientId = '';
     this.questionFocus = '';
     this.views?.forEach((view: DesktopInteractions): void => { view.questionFocus = ''; });
+    this.settling.forEach((release: () => void): void => { release(); });
+    this.settling.clear();
     if (this.events.size === 0) { return; }
     this.questionReceipts.forEach((receipt: DesktopQuestionReceipt): void => {
       receipt.phase = 'resubmit';
@@ -345,6 +347,7 @@ export class DesktopInteractions {
       if (row?.kind === 'question' && !row.callId) {
         this.forgetQuestion(this.questionKey(row), false);
       }
+      if (row !== undefined) { this.releaseSettlement(row); }
       if (this.events.delete(id)) {
         this.publish();
       }
@@ -563,7 +566,10 @@ export class DesktopInteractions {
       receipt.releaseSender();
     }
     this.events.forEach((row: DesktopInteraction, id: string): void => {
-      if (row.kind === 'question' && row.sessionId === sessionId && row.callId === callId) { this.events.delete(id); }
+      if (row.kind === 'question' && row.sessionId === sessionId && row.callId === callId) {
+        this.releaseSettlement(row);
+        this.events.delete(id);
+      }
     });
   }
 
@@ -768,9 +774,14 @@ export class DesktopInteractions {
     const event = this.events.get(id);
     if (event === undefined) { return '这项请求已结束'; }
     if (this.settling.has(event)) { return '正在提交这项请求'; }
-    this.settling.add(event);
+    let releaseSender: () => void = (): void => {};
+    const withdrawn = new Promise<string>((resolve: (value: string) => void): void => {
+      releaseSender = (): void => { resolve(''); };
+    });
+    this.settling.set(event, releaseSender);
     if (event.kind === 'approval' || event.applicationApproval !== undefined) { this.publish(); }
-    const error = await this.send(id, kind, value);
+    const error = await Promise.race<Promise<string>[]>([this.send(id, kind, value), withdrawn]);
+    if (this.settling.get(event) !== releaseSender) { return ''; }
     this.settling.delete(event);
     if (error.length === 0 && this.events.get(id) === event && this.events.delete(id)) {
       if (clearDraft) { this.forgetQuestion(this.questionKey(event), false); }
@@ -779,6 +790,14 @@ export class DesktopInteractions {
       this.publish();
     }
     return error;
+  }
+
+  private releaseSettlement(event: DesktopInteraction): void {
+    const release = this.settling.get(event);
+    if (release !== undefined) {
+      this.settling.delete(event);
+      release();
+    }
   }
 
   private async send(id: string, kind: string, value?: Object): Promise<string> {
