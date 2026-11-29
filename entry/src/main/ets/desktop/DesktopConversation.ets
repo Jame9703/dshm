@@ -13,7 +13,7 @@ import { Connection, ConnectionState, getArray, getBoolean, getField, getNumber,
 import type { RpcResult, StreamSink } from 'connection';
 import {
   argsFor, COMMANDS_EXECUTE_ENDPOINT, EVENT_ASSISTANT_ATTEMPT, EVENT_ASSISTANT_MESSAGE, EVENT_STEP_END, EVENT_TURN_END,
-  mayChangeSessionTitle, SESSION_CANCEL_ENDPOINT, SESSION_FOLLOW_ENDPOINT,
+  mayChangeSessionTitle, PROJECTION_PERMISSIONS, SESSION_CANCEL_ENDPOINT, SESSION_FOLLOW_ENDPOINT,
   SESSION_OBSERVE_PROJECTIONS_ENDPOINT,
   SESSION_PAGE_ENDPOINT, SESSION_PROMPT_ENDPOINT, SESSION_SELECT_MODEL_ENDPOINT, SESSION_UPDATE_QUEUE_ENDPOINT
 } from 'dshcompat';
@@ -282,6 +282,7 @@ export interface DesktopConversationSnapshot {
   modelError: string;
   permissions: DesktopPermissionOption[];
   permission: string;
+  permissionCatalogVersion: number;
   planMode?: boolean;
   goal?: DesktopGoal;
   selection?: ModelSelection;
@@ -456,7 +457,10 @@ export class DesktopConversation {
   private preparingTool: string = '';
   private permissions: DesktopPermissionOption[] = [];
   private permission: string = '';
+  private permissionSequence: number = -1;
+  private permissionCatalogVersion: number = 0;
   private permissionsRequested: boolean = false;
+  private permissionSettingGeneration: number = -1;
   private readonly pendingRequests: Map<string, DraftRequest> = new Map<string, DraftRequest>();
   private readonly observeWorkingDirectory: boolean;
 
@@ -551,6 +555,7 @@ export class DesktopConversation {
     this.model = undefined;
     this.modelSequence = -1;
     this.permission = '';
+    this.permissionSequence = -1;
     this.cursor = -1;
     this.followCursor = -1;
     this.earliest = -1;
@@ -594,6 +599,7 @@ export class DesktopConversation {
   }
 
   reconnect(): void {
+    this.invalidatePermissions();
     if (!this.closed && this.sessionId && this.stopFollow === undefined) {
       this.openFollow(this.generation);
     }
@@ -1585,20 +1591,40 @@ export class DesktopConversation {
   }
 
   async selectPermission(sessionId: string, preset: string): Promise<string> {
+    if (this.closed || sessionId !== this.sessionId || preset === this.permission ||
+      this.permissionSettingGeneration === this.generation ||
+      !this.permissions.some((option: DesktopPermissionOption): boolean => option.value === preset)) { return ''; }
+    const generation = this.generation;
+    const version = this.permissionCatalogVersion;
+    const sequence = this.permissionSequence;
     const body: Record<string, Object> = { 'sessionId': sessionId, 'preset': preset };
     const args = argsFor('permissionPresets/set', body);
     if (args === undefined) {
       return '当前宿主不支持切换访问模式';
     }
-    const result = await this.connection.call('permissionPresets/set', args);
+    this.permissionSettingGeneration = generation;
+    const result = await this.connection.call('permissionPresets/set', args).finally((): void => {
+      if (this.permissionSettingGeneration === generation) { this.permissionSettingGeneration = -1; }
+    });
+    if (!this.current(generation) || version !== this.permissionCatalogVersion) { return ''; }
     if (!result.ok) {
       return result.error?.message ?? '无法切换访问模式';
     }
-    if (!this.closed && sessionId === this.sessionId) {
+    if (sequence === this.permissionSequence) {
       this.permission = getString(result.value, 'currentValue') ?? preset;
       this.publish();
     }
     return '';
+  }
+
+  invalidatePermissions(): void {
+    if (this.closed) { return; }
+    this.permissionCatalogVersion++;
+    this.permissionsRequested = false;
+    this.permissions = [];
+    if (this.sessionId.length === 0) { return; }
+    this.publish();
+    if (this.permission.length > 0) { this.loadPermissions(); }
   }
 
   private async loadPermissions(): Promise<void> {
@@ -1608,7 +1634,9 @@ export class DesktopConversation {
       return;
     }
     this.permissionsRequested = true;
+    const version = this.permissionCatalogVersion;
     const result = await this.connection.call('permissionPresets/catalog', args);
+    if (version !== this.permissionCatalogVersion) { return; }
     if (this.closed || !result.ok) {
       this.permissionsRequested = false;
       return;
@@ -1622,6 +1650,18 @@ export class DesktopConversation {
     }
     this.permissions = options;
     this.publish();
+  }
+
+  private observePermission(values: Object | undefined, sequence: number): boolean {
+    const projection = getField(values, PROJECTION_PERMISSIONS);
+    if (projection === undefined ||
+      sequence < this.permissionSequence) { return false; }
+    this.permissionSequence = sequence;
+    const permission = getString(projection, 'currentValue') ?? '';
+    const changed = permission !== this.permission;
+    this.permission = permission;
+    if (permission.length > 0) { this.loadPermissions(); }
+    return changed;
   }
 
   private readPlan(projection?: Object): boolean {
@@ -1803,10 +1843,7 @@ export class DesktopConversation {
     this.readSubagents(values, getNumber(projection, 'asOfSeq') ?? -1);
     this.readImageLimit(values);
     this.observeModel(values, getNumber(projection, 'asOfSeq') ?? 0);
-    this.permission = getString(getRecord(values, 'permissions'), 'currentValue') ?? '';
-    if (this.permission.length > 0) {
-      this.loadPermissions();
-    }
+    this.observePermission(values, sequence ?? -1);
   }
 
   private observeModel(values: Object | undefined, sequence: number): boolean {
@@ -1886,10 +1923,12 @@ export class DesktopConversation {
       const cardsChanged = this.actionCards.observe(changes, getNumber(frame, 'seq') ?? 0);
       const teamChanged = this.team.observe(changes, getNumber(frame, 'seq') ?? 0);
       const modelChanged = this.observeModel(changes, getNumber(frame, 'seq') ?? 0);
+      const permissionChanged = this.observePermission(changes, getNumber(frame, 'seq') ?? -1);
       const outlineChanged = this.readTurnOutline(changes, getNumber(frame, 'seq') ?? -1);
       const usageChanged = this.chatUsage.readProjection(changes, getNumber(frame, 'seq') ?? -1);
-      if (!goalChanged && !queueChanged && !questionsChanged && !subagentsChanged && !cardsChanged && !teamChanged && !modelChanged &&
-        !outlineChanged && !usageChanged && !continuationChanged && !directoryChanged && !composerChanged) { return; }
+      if (!goalChanged && !queueChanged && !questionsChanged && !subagentsChanged && !cardsChanged && !teamChanged &&
+        !modelChanged && !outlineChanged && !usageChanged && !continuationChanged && !directoryChanged &&
+        !composerChanged && !permissionChanged) { return; }
       if (goalChanged && !this.goals.goal?.activation) { this.readGoalActivation(); }
     } else if (type === 'event') {
       const event = getRecord(frame, 'event');
@@ -2279,6 +2318,7 @@ export class DesktopConversation {
       models: this.modelCatalog?.models ?? [], modelsLoading: this.modelsLoading, modelCatalog: this.modelCatalog,
       modelError: this.modelError, selection: selection, error: this.error,
       permissions: this.permission.length > 0 ? this.permissions : [], permission: this.permission,
+      permissionCatalogVersion: this.permissionCatalogVersion,
       planMode: this.planMode,
       goal: this.goals.goal,
       commands: this.commands, commandLoading: this.commandTask !== undefined, commandError: this.commandError,

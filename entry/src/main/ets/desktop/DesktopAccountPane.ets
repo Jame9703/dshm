@@ -9,6 +9,16 @@ import { DesktopHostActions, desktopHostProblem } from './DesktopHostActions';
 const FALLBACK_DELAY_MS: number = 600;
 const POLL_INTERVAL_MS: number = 2000;
 
+export type DesktopAccountSignOutImpact = 'idle' | 'running' | 'unknown';
+
+export async function readDesktopAccountSignOutImpact(host: DesktopHostActions): Promise<DesktopAccountSignOutImpact> {
+  try {
+    const result = await host.call('account/hasRunningAccountTasks');
+    if (result.ok && typeof result.value === 'boolean') { return result.value === true ? 'running' : 'idle'; }
+  } catch (_) {}
+  return 'unknown';
+}
+
 @Component
 struct DesktopAccountSpinner {
   @State private angle: number = 0;
@@ -57,6 +67,7 @@ struct DesktopAccountSpinner {
 export struct DesktopAccountPane {
   host?: DesktopHostActions;
   @Prop signOutMode: boolean = false;
+  @Prop initialSignOutImpact: DesktopAccountSignOutImpact | '' = '';
   @Prop callbackOrigin: string = '';
   @Prop appearance: string = 'system';
   @Prop localePreference: string = 'system';
@@ -76,8 +87,10 @@ export struct DesktopAccountPane {
   @State private fallbackFailed: boolean = false;
   @State private browserFailure: boolean = false;
   @State private copyResult: string = '';
-  @State private signOutImpact: string = '';
+  @State private signOutImpact: DesktopAccountSignOutImpact | '' = '';
+  @State private signOutFailed: boolean = false;
 
+  private signOutImpactChecking: boolean = false;
   private active: boolean = false;
   private successClosed: boolean = false;
   private actionStarted: boolean = false;
@@ -94,6 +107,7 @@ export struct DesktopAccountPane {
 
   aboutToAppear(): void {
     this.active = true;
+    if (this.signOutMode) { this.signOutImpact = this.initialSignOutImpact; }
     this.connectWatch();
     this.schedulePoll(FALLBACK_DELAY_MS);
   }
@@ -153,7 +167,7 @@ export struct DesktopAccountPane {
     if (!this.active || this.watchReady) { return; }
     if (revision === this.stateRevision && !this.busy) {
       if (result.ok) { this.accept(result.value); }
-      else if (!this.status) { this.failure = desktopHostProblem(result); }
+      else if (!this.status && !this.signOutMode) { this.failure = desktopHostProblem(result); }
       else if (!this.signOutMode && this.status === 'signed-out') { this.fallbackFailed = true; }
     }
     this.schedulePoll();
@@ -183,7 +197,10 @@ export struct DesktopAccountPane {
     this.onState(value);
     if (credentialsChanged || previous !== status) {
       this.accountRevision++;
-      this.signOutImpact = '';
+      if (credentialsChanged || previous.length > 0) {
+        this.signOutImpact = '';
+        this.signOutFailed = false;
+      }
     }
     if (this.signOutMode !== (status === 'credential-stored')) {
       this.finish();
@@ -298,31 +315,36 @@ export struct DesktopAccountPane {
       (endpoint === 'account/signOut' && (!this.signOutImpact || this.status !== 'credential-stored'))) { return; }
     this.busy = true;
     this.failure = '';
+    this.signOutFailed = false;
     this.launchAttempt = '';
     const revision = this.stateRevision;
-    const result = await host.call(endpoint, body);
+    const result = await host.call(endpoint, body).catch((): undefined => undefined);
     if (!this.active) { return; }
     this.busy = false;
-    if (result.ok) {
+    if (result?.ok) {
       if (revision === this.stateRevision) { this.accept(result.value); }
       this.finish();
     } else {
-      this.failure = desktopHostProblem(result);
+      if (endpoint === 'account/signOut') {
+        this.signOutFailed = true;
+        if (!this.signOutImpact) { this.prepareSignOut(); }
+      } else if (result !== undefined) { this.failure = desktopHostProblem(result); }
+      else { this.fallbackFailed = true; }
       this.schedulePoll(0);
     }
   }
 
   private async prepareSignOut(): Promise<void> {
-    if (this.busy || this.status !== 'credential-stored' || this.host === undefined) { return; }
+    if (this.busy || this.signOutImpactChecking || this.status !== 'credential-stored' || this.host === undefined) { return; }
     const revision = this.accountRevision;
-    this.busy = true;
-    const result = await this.host.call('account/hasRunningAccountTasks');
+    this.signOutImpactChecking = true;
+    const impact = await readDesktopAccountSignOutImpact(this.host);
     if (!this.active) { return; }
-    this.busy = false;
+    this.signOutImpactChecking = false;
     if (this.status !== 'credential-stored') { return; }
     if (revision !== this.accountRevision) { this.prepareSignOut(); return; }
     this.failure = '';
-    this.signOutImpact = result.ok && typeof result.value === 'boolean' ? (result.value === true ? 'running' : 'idle') : 'unknown';
+    this.signOutImpact = impact;
   }
 
   private dismiss(): void {
@@ -368,13 +390,23 @@ export struct DesktopAccountPane {
   private ConfirmSignOut() {
     Text(this.signOutImpact === 'running' ? $r('app.string.desktop_account_sign_out_running') :
       this.signOutImpact === 'idle' ? $r('app.string.desktop_account_sign_out_idle') : $r('app.string.desktop_account_sign_out_unknown'))
-      .fontSize(14).lineHeight(22).width('100%')
+      .key('desktopAccountSignOutImpact').fontSize(14).lineHeight(22).width('100%')
+    if (this.signOutFailed) {
+      Text($r('app.string.desktop_account_sign_out_failed')).key('desktopAccountSignOutError')
+        .fontSize(14).lineHeight(22).width('100%')
+    }
+    this.SignOutActions()
+  }
+
+  @Builder
+  private SignOutActions() {
     Row({ space: 8 }) {
       Blank()
       this.Outlined($r('app.string.desktop_account_quota_cancel'), 'desktopAccountCancelSignOut', (): boolean => !this.busy,
         (): void => { this.dismiss(); })
       Button($r('app.string.desktop_account_sign_out')).key('desktopAccountConfirmSignOut')
-        .fontSize(14).height(36).borderRadius(8).enabled(!this.busy).onClick((): void => {
+        .fontSize(14).height(36).borderRadius(8)
+        .enabled(!this.busy && this.status === 'credential-stored' && !!this.signOutImpact).onClick((): void => {
           this.changeAccount('account/signOut', { 'client': this.clientMetadata() });
         })
     }.width('100%')
@@ -452,6 +484,7 @@ export struct DesktopAccountPane {
         if (this.signOutImpact) { this.ConfirmSignOut() }
         else {
           Text($r('app.string.desktop_account_settings_loading')).fontSize(14).lineHeight(22)
+          this.SignOutActions()
         }
       } else { this.Login() }
       if (this.failure) { Text(this.failure).fontSize(13).fontColor($r('sys.color.warning')) }

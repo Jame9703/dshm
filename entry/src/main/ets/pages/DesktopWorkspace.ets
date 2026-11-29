@@ -43,7 +43,8 @@ import { DesktopWorkspaceSearchResults } from '../desktop/DesktopWorkspaceSearch
 import { desktopWorkspaceSearchQuery } from '../desktop/DesktopWorkspaceSearchModel';
 import { desktopSubagentCatalog, desktopSubagentFromSummary } from '../desktop/DesktopSubagents';
 import type { DesktopSubagentEntry } from '../desktop/DesktopSubagents';
-import { DesktopAccountPane } from '../desktop/DesktopAccountPane';
+import { DesktopAccountPane, readDesktopAccountSignOutImpact } from '../desktop/DesktopAccountPane';
+import type { DesktopAccountSignOutImpact } from '../desktop/DesktopAccountPane';
 import { DesktopDeepSeekKeyDialog } from '../desktop/DesktopDeepSeekKeyDialog';
 import { readDesktopDeepSeekKeyTarget } from '../desktop/DesktopDeepSeekKeySetup';
 import type { DesktopDeepSeekKeyTarget } from '../desktop/DesktopDeepSeekKeySetup';
@@ -98,7 +99,7 @@ import { desktopDockCloseFloat, desktopDockCloseTab, desktopDockFloat, desktopDo
   desktopDockTerminalTab, desktopDockProjectTerminals,
   DesktopDockKind, emptyDesktopDock } from '../desktop/DesktopRightDock';
 import type { DesktopDockChatTarget, DesktopDockFloat, DesktopDockLayout, DesktopDockPane, DesktopDockRect, DesktopDockTab } from '../desktop/DesktopRightDock';
-import { readDesktopDock, readDesktopDockTerminalIds, saveDesktopDock } from '../desktop/DesktopRightDockPreference';
+import { readDesktopDock, readDesktopDockTerminals, saveDesktopDock } from '../desktop/DesktopRightDockPreference';
 import { copyDesktopReferenceImage, DesktopReferenceAction, openDesktopReferenceFile, saveDesktopReferenceFile } from '../desktop/DesktopReferenceActions';
 import { DesktopReferenceSource } from '../desktop/DesktopReferenceActions';
 import type { DesktopFileReferenceOffer } from '../desktop/DesktopReferenceActions';
@@ -414,6 +415,9 @@ struct DesktopWorkspace {
   @State private workbenchHeight: number = 640;
   private accountOpening: boolean = false;
   private accountClosePending: boolean = false;
+  private accountSignOutRequest: number = 0;
+  private accountLauncherIdentityRevision: number = -1;
+  @State private accountSignOutChecking: boolean = false;
   private accountKeyHandoff?: DesktopWorkspaceData;
   @State private accountDialog: number = -1;
   @State private accountDismissRequest: number = 0;
@@ -603,7 +607,9 @@ struct DesktopWorkspace {
     this.stopAgentTerminals = data.terminalRosters.watch(session, {
       items: (items: Object[]): void => {
         if (this.data !== data || this.agentTerminalSession !== session || this.sessionId !== session) { return; }
-        const changes = this.agentTerminals.apply(session, items, desktopDockTerminalIds(this.rightDock));
+        const visible = items.filter((item: Object): boolean =>
+          !data.terminalClosures.hides(session, getString(item, 'id') ?? ''));
+        const changes = this.agentTerminals.apply(session, visible, desktopDockTerminalIds(this.rightDock));
         let layout = desktopDockProjectTerminals(this.rightDock, changes.metadata, changes.ended);
         for (const opened of changes.opened) {
           layout = desktopDockOpen(layout, desktopDockTerminalTab(opened.id, opened.title || '终端',
@@ -795,6 +801,9 @@ struct DesktopWorkspace {
      },
     localDesktopQuestionDrafts(this.getUIContext().getHostContext()?.filesDir));
     const data = this.data;
+    data.terminalClosures.bind(this.getUIContext().getHostContext(), host, (message: string): void => {
+      if (this.pageActive && this.data === data && message) { this.getUIContext().getPromptAction().showToast({ message: message }); }
+    });
     data.accountNotices.details.observe((snapshot: DesktopAccountDetailsSnapshot): void => {
       this.updateAccountLauncher(data, snapshot);
     });
@@ -810,9 +819,10 @@ struct DesktopWorkspace {
     snapshot.workspaces.forEach((workspace: DesktopWorkspaceRow): void => {
       workspace.sessionIds.forEach((id: string): void => { known.add(id); });
     });
-    const holds = await readDesktopDockTerminalIds(this.getUIContext().getHostContext(), host, known);
+    const terminals = await readDesktopDockTerminals(this.getUIContext().getHostContext(), host, known);
     if (!this.pageActive || this.data !== data) { return; }
-    holds.forEach((ids: string[], sessionId: string): void => {
+    data.terminalClosures.recover(terminals.closes);
+    terminals.holds.forEach((ids: string[], sessionId: string): void => {
       if (!this.docks.has(sessionId)) { data.terminalRetentions.setTabs(sessionId, ids); }
     });
   }
@@ -2573,28 +2583,33 @@ struct DesktopWorkspace {
   }
 
   private async closeDockTerminal(sessionId: string, tabId: string, terminalId: string): Promise<void> {
-    const host = this.data?.actions;
+    const data = this.data;
+    const initial = this.docks.get(sessionId);
     const key = JSON.stringify([sessionId, terminalId]);
-    if (host === undefined || this.closingDockTerminals.has(key)) { return; }
+    if (data === undefined || initial === undefined || this.closingDockTerminals.has(key) ||
+      !desktopDockTerminalIds(initial).includes(terminalId)) { return; }
     this.closingDockTerminals.add(key);
-    const result = await host.call('terminal/close', { 'agentId': sessionId, 'id': terminalId });
-    if (!this.pageActive || this.data?.actions !== host) { return; }
+    const staged = await data.terminalClosures.stage(sessionId, terminalId, initial);
+    if (!this.pageActive || this.data !== data) { return; }
     this.closingDockTerminals.delete(key);
-    if (!result.ok && result.error?.code !== 'terminal/unavailable') {
-      this.getUIContext().getPromptAction().showToast({ message: desktopHostProblem(result) });
+    if (!staged) {
+      this.getUIContext().getPromptAction().showToast({ message: $r('app.string.desktop_terminal_close_save_failed') });
       return;
     }
     const layout = this.docks.get(sessionId);
-    if (layout === undefined) { return; }
-    const index = layout.panes.findIndex((pane: DesktopDockPane): boolean => pane.tabs.some(
-      (tab: DesktopDockTab): boolean => tab.id === tabId && tab.terminalId === terminalId));
-    if (index < 0 && !layout.floats.some((panel: DesktopDockFloat): boolean =>
-      panel.tab.id === tabId && panel.tab.terminalId === terminalId)) { return; }
-    if (sessionId === this.sessionId) { this.removeDockTab(index, tabId); return; }
-    const next = index < 0 ? desktopDockCloseFloat(layout, tabId) : desktopDockCloseTab(layout, index, tabId);
-    this.docks.set(sessionId, next);
-    this.data?.terminalRetentions.setTabs(sessionId, desktopDockTerminalIds(next));
-    saveDesktopDock(this.getUIContext().getHostContext(), this.selectionHost, sessionId, next);
+    const index = layout?.panes.findIndex((pane: DesktopDockPane): boolean => pane.tabs.some(
+      (tab: DesktopDockTab): boolean => tab.id === tabId && tab.terminalId === terminalId)) ?? -1;
+    if (layout !== undefined && (index >= 0 || layout.floats.some((panel: DesktopDockFloat): boolean =>
+      panel.tab.id === tabId && panel.tab.terminalId === terminalId))) {
+      if (sessionId === this.sessionId) { this.removeDockTab(index, tabId); }
+      else {
+        const next = index < 0 ? desktopDockCloseFloat(layout, tabId) : desktopDockCloseTab(layout, index, tabId);
+        this.docks.set(sessionId, next);
+        data.terminalRetentions.setTabs(sessionId, desktopDockTerminalIds(next));
+        saveDesktopDock(this.getUIContext().getHostContext(), this.selectionHost, sessionId, next);
+      }
+    }
+    data.terminalClosures.cleanup(sessionId, terminalId);
   }
 
   private removeDockTab(index: number, id: string): void {
@@ -2742,7 +2757,8 @@ struct DesktopWorkspace {
 
   private openDockTerminal(index: number, tabId: string, row: DesktopTerminalRow): boolean {
     const current = this.dockStoredTab(index, tabId);
-    if (!current?.terminalId || current.terminalId === row.id) { return false; }
+    if (!current?.terminalId || current.terminalId === row.id ||
+      this.data?.terminalClosures.hides(this.sessionId, row.id) === true) { return false; }
     const prior = this.rightDock.panes.flatMap((pane: DesktopDockPane): DesktopDockTab[] => pane.tabs).find(
       (tab: DesktopDockTab): boolean => tab.kind === DesktopDockKind.TERMINAL && tab.terminalId === row.id) ??
       this.rightDock.floats.find((panel: DesktopDockFloat): boolean => panel.tab.kind === DesktopDockKind.TERMINAL &&
@@ -3208,10 +3224,12 @@ struct DesktopWorkspace {
   }
 
   @Builder
-  private AccountDialog(owner: DesktopWorkspaceData, callbackOrigin: string, signOutMode: boolean) {
+  private AccountDialog(owner: DesktopWorkspaceData, callbackOrigin: string, signOutMode: boolean,
+    signOutImpact: DesktopAccountSignOutImpact | '') {
     DesktopAccountPane({
       host: owner.actions,
       signOutMode: signOutMode,
+      initialSignOutImpact: signOutImpact,
       callbackOrigin: callbackOrigin,
       appearance: this.appearance,
       localePreference: owner.accountLanguagePreference(),
@@ -3227,7 +3245,7 @@ struct DesktopWorkspace {
     })
   }
 
-  private async openAccount(signOutMode: boolean): Promise<void> {
+  private async openAccount(signOutMode: boolean, signOutImpact: DesktopAccountSignOutImpact | '' = ''): Promise<void> {
     const owner = this.data;
     if (owner === undefined || this.accountOpening || this.accountDialog >= 0 || this.accountOnboarding.visible) {
       return;
@@ -3240,7 +3258,7 @@ struct DesktopWorkspace {
     try {
       const material = dialogMaterial();
       const id = await prompt.openCustomDialog({
-        builder: (): void => { this.AccountDialog(owner, callbackOrigin, signOutMode); },
+        builder: (): void => { this.AccountDialog(owner, callbackOrigin, signOutMode, signOutImpact); },
         alignment: DialogAlignment.Center,
         width: Math.max(220, Math.min(440, this.workbenchWidth - 32)),
         autoCancel: false,
@@ -3308,6 +3326,11 @@ struct DesktopWorkspace {
 
   private updateAccountLauncher(owner: DesktopWorkspaceData, snapshot: DesktopAccountDetailsSnapshot): void {
     if (!snapshot.identity.ready || !this.pageActive || this.data !== owner) { return; }
+    if (this.accountLauncherIdentityRevision !== snapshot.identity.revision ||
+      this.accountLauncherSignedIn !== snapshot.identity.signedIn) {
+      this.accountLauncherIdentityRevision = snapshot.identity.revision;
+      this.invalidateAccountSignOut();
+    }
     this.accountLauncherSignedIn = snapshot.identity.signedIn;
     if (this.accountLauncherProfileRevision === snapshot.profileRevision) { return; }
     this.accountLauncherProfileRevision = snapshot.profileRevision;
@@ -3315,6 +3338,26 @@ struct DesktopWorkspace {
       this.accessibilityLabel($r('app.string.desktop_account_settings_signed_in')) : '';
     this.accountLauncherAvatar = snapshot.profile?.avatarUrl ?? '';
     this.accountLauncherUid = snapshot.profileId;
+  }
+
+  private invalidateAccountSignOut(): void {
+    this.accountSignOutRequest++;
+    this.accountSignOutChecking = false;
+  }
+
+  private async requestAccountSignOut(): Promise<void> {
+    const owner = this.data;
+    if (!this.pageActive || !this.ready || owner === undefined || !this.accountLauncherSignedIn ||
+      this.accountSignOutChecking || this.accountOpening || this.accountDialog >= 0 || this.accountOnboarding.visible) { return; }
+    const request = ++this.accountSignOutRequest;
+    const identity = this.accountLauncherIdentityRevision;
+    this.accountSignOutChecking = true;
+    const impact = await readDesktopAccountSignOutImpact(owner.actions);
+    if (request !== this.accountSignOutRequest) { return; }
+    this.accountSignOutChecking = false;
+    if (!this.pageActive || this.data !== owner || !this.accountLauncherSignedIn ||
+      identity !== this.accountLauncherIdentityRevision) { return; }
+    await this.openAccount(true, impact);
   }
 
   private async openAccountFeedback(): Promise<void> {
@@ -3333,6 +3376,7 @@ struct DesktopWorkspace {
   }
 
   private closeAccount(preserveKeyHandoff: boolean = false): void {
+    this.invalidateAccountSignOut();
     if (!preserveKeyHandoff) { this.accountKeyHandoff = undefined; }
     this.accountClosePending = true;
     if (this.accountDialog >= 0) {
@@ -3604,7 +3648,10 @@ struct DesktopWorkspace {
           enabled: this.ready, action: (): void => { this.openAccountFeedback(); } },
         { value: signedIn ? $r('app.string.desktop_account_sign_out') : $r('app.string.desktop_account_sign_in'),
           icon: signedIn ? $r('app.media.dsh_account_menu_sign_out') : $r('app.media.dsh_account_menu_sign_in'),
-          enabled: this.ready, action: (): void => { this.openAccount(signedIn); } },
+          enabled: this.ready && (!signedIn || !this.accountSignOutChecking), action: (): void => {
+            if (signedIn) { this.requestAccountSignOut(); }
+            else { this.openAccount(false); }
+          } },
         { value: $r('app.string.desktop_experiment_open_web_home'), action: (): void => { this.openWeb(false); } },
         { value: $r('app.string.desktop_experiment_exit'), action: (): void => { this.openWeb(true); } }
       ];
@@ -5338,6 +5385,12 @@ struct DesktopWorkspace {
           if (this.terminalCreateRequest?.tabId === tab.id) { this.terminalCreateRequest = undefined; }
         },
         onRename: (): void => { this.startTerminalRename(index, tab.id); },
+        onCloseTerminal: (sessionId: string, id: string): void => {
+          if (sessionId === this.sessionId && this.dockStoredTab(index, tab.id)?.terminalId === id) {
+            this.closeDockTerminal(sessionId, tab.id, id);
+          }
+        },
+        hiddenTerminal: (sessionId: string, id: string): boolean => this.data?.terminalClosures.hides(sessionId, id) === true,
         openInNewTab: (row: DesktopTerminalRow): boolean => this.openDockTerminal(index, tab.id, row),
         replaceInPlace: (sessionId: string, oldId: string, row: DesktopTerminalRow): boolean => {
           return this.replaceDockTerminal(sessionId, tab.id, oldId, row);

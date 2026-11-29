@@ -134,6 +134,8 @@ export struct DesktopTerminalPane {
   onHidePanel: () => void = (): void => {};
   onCreateShortcut: () => void = () => {};
   onRename: () => void = () => {};
+  onCloseTerminal: (sessionId: string, id: string) => void = (_session: string, _id: string): void => {};
+  hiddenTerminal: (sessionId: string, id: string) => boolean = (_session: string, _id: string): boolean => false;
   onTerminalSelected: (sessionId: string, terminalId: string, title: string) => void =
     (_sessionId: string, _terminalId: string, _title: string): void => {};
   onShortcut: (event: KeyEvent) => boolean = (_event: KeyEvent): boolean => false;
@@ -300,7 +302,8 @@ export struct DesktopTerminalPane {
       this.refreshTerminalLinkHover(false);
       this.draw();
     }, this.observeRetention, this.openInNewTab, this.observeRoster, this.replaceInPlace,
-    new DesktopTerminalShellPreference(this.getUIContext().getHostContext(), this.origin));
+    new DesktopTerminalShellPreference(this.getUIContext().getHostContext(), this.origin),
+    (terminalId: string): boolean => this.hiddenTerminal(id, terminalId));
     this.updateDefaultColors(this.usesDarkColors());
     this.client.setFocused(this.inputFocused);
     this.fit();
@@ -441,7 +444,7 @@ export struct DesktopTerminalPane {
       onCancel: (): void => { this.dismissCloseDialog(); },
       onConfirm: (): void => {
         this.dismissCloseDialog();
-        if (this.active && this.client === client) { client.closeTerminal(row.id); }
+        if (this.active && this.client === client) { this.onCloseTerminal(this.sessionId, row.id); }
       } })
   }
 

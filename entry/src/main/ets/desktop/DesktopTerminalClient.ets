@@ -144,12 +144,13 @@ export class DesktopTerminalClient {
   private readonly closingFocus: Map<number, ClosingTerminalFocus> = new Map();
   private emulator?: TerminalEmulator;
   private createEmulator?: TerminalEmulatorFactory;
+  private readonly hiddenTerminal: (id: string) => boolean;
 
   constructor(host: DesktopHostActions, sessionId: string,
     onState: (view: DesktopTerminalState) => void, onDraw: (frame: TerminalPaintFrame | undefined) => void,
     observeRetention?: DesktopTerminalRetentionObserver, openInNewTab?: (row: DesktopTerminalRow) => boolean,
     observeRoster?: DesktopTerminalRosterObserver, replaceInPlace?: DesktopTerminalReplacement,
-    shellPreference?: DesktopTerminalShellPreference) {
+    shellPreference?: DesktopTerminalShellPreference, hiddenTerminal: (id: string) => boolean = (_id: string): boolean => false) {
     this.host = host;
     this.sessionId = sessionId;
     this.onState = onState;
@@ -159,6 +160,7 @@ export class DesktopTerminalClient {
     this.observeRoster = observeRoster;
     this.replaceInPlace = replaceInPlace;
     this.shellPreference = shellPreference;
+    this.hiddenTerminal = hiddenTerminal;
   }
 
   async start(preferredId: string, pendingOccurrence: boolean = false): Promise<void> {
@@ -201,7 +203,7 @@ export class DesktopTerminalClient {
     this.maxInputBytes = getNumber(replies[1].value, 'maxInputBytes') ?? this.maxInputBytes;
     this.setTerminals(desktopHostItems(replies[0]));
     const preferred = this.terminals.find((row: DesktopTerminalRow): boolean => row.id === preferredId);
-    if (preferred !== undefined || (preferredId && this.openInNewTab !== undefined)) {
+    if (preferred !== undefined || (preferredId && !this.hiddenTerminal(preferredId) && this.openInNewTab !== undefined)) {
       this.select(preferredId);
     } else if (!pendingOccurrence && this.terminals.length > 0 && (!preferredId || this.openInNewTab === undefined)) {
       this.select(this.terminals[0].id);
@@ -348,29 +350,8 @@ export class DesktopTerminalClient {
     else { this.select(row.id); }
   }
 
-  async closeTerminal(id: string): Promise<void> {
-    if (this.busy || !id) {
-      return;
-    }
-    this.busy = true;
-    this.publish();
-    const result = await this.host.call('terminal/close', { 'agentId': this.sessionId, 'id': id });
-    if (!this.live) {
-      return;
-    }
-    this.busy = false;
-    this.error = desktopHostProblem(result);
-    if (result.ok) {
-      if (this.unseenCreation?.id === id) { this.unseenCreation = undefined; }
-      this.terminals = this.terminals.filter((row: DesktopTerminalRow): boolean => row.id !== id);
-      if (this.selected === id && this.openInNewTab !== undefined) { this.forgetSelection(); }
-      this.chooseRemaining();
-    }
-    this.publish();
-  }
-
   select(id: string, force: boolean = false): void {
-    if (!this.live || !id || (!force && id === this.selected && this.stream !== undefined)) {
+    if (!this.live || !id || this.hiddenTerminal(id) || (!force && id === this.selected && this.stream !== undefined)) {
       return;
     }
     const same = id === this.selected;
@@ -573,7 +554,7 @@ export class DesktopTerminalClient {
       return;
     }
     const rows = items.map((item: Object): DesktopTerminalRow => this.project(item))
-      .filter((row: DesktopTerminalRow): boolean => row.id.length > 0);
+      .filter((row: DesktopTerminalRow): boolean => row.id.length > 0 && !this.hiddenTerminal(row.id));
     const created = this.unseenCreation;
     if (created !== undefined && !rows.some((row: DesktopTerminalRow): boolean => row.id === created.id)) {
       this.terminals = [...rows, created];

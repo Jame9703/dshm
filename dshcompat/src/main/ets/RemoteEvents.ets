@@ -68,6 +68,7 @@ export const FORWARDED_EVENTS: ForwardedEvent[] = [
   { event: 'cordis/inspect-query', mode: ForwardedEventMode.EMIT, purpose: '插件检视查询 → 插件页（当前未接入）' },
   { event: 'cordis/inspect-query-resolved', mode: ForwardedEventMode.EMIT, purpose: '插件检视已决 → 插件页（当前未接入）' },
   { event: 'llm/adapters-updated', mode: ForwardedEventMode.EMIT, purpose: '模型适配器变化 → 模型页刷新' },
+  { event: 'permission-presets/catalog-changed', mode: ForwardedEventMode.EMIT, purpose: '访问模式变化 → 会话权限选择刷新' },
   { event: 'plugin-manager/changed', mode: ForwardedEventMode.EMIT, purpose: '插件清单变化 → 管理页刷新' },
   { event: 'plugin-manager/install-state', mode: ForwardedEventMode.EMIT, purpose: '插件安装进度 → 安装任务' },
   { event: 'plugin-manager/install-log', mode: ForwardedEventMode.EMIT, purpose: '插件安装输出 → 安装任务' },
@@ -107,6 +108,7 @@ export const EVENT_CREDENTIALS_RECORD_UPDATED: string = 'credentials/record-upda
 export const EVENT_LLM_ADAPTERS_UPDATED: string = 'llm/adapters-updated';
 /** 斜杠命令集变化 */
 export const EVENT_COMMANDS_CHANGE: string = 'commands/change';
+export const EVENT_PERMISSION_CATALOG_CHANGED: string = 'permission-presets/catalog-changed';
 /** 目标激活状态变化 */
 export const EVENT_GOAL_ACTIVATION_CHANGED: string = 'goal/activation-changed';
 export const EVENT_PLUGIN_MANAGER_CHANGED: string = 'plugin-manager/changed';

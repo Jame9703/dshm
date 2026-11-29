@@ -1293,6 +1293,7 @@
     { "name": "desktop_terminal_chrome_cancel", "value": "Cancel" },
     { "name": "desktop_terminal_chrome_dismiss", "value": "Close" },
     { "name": "desktop_terminal_dialog_unavailable", "value": "Unable to open the terminal close dialog" },
+    { "name": "desktop_terminal_close_save_failed", "value": "Could not save the request to close the terminal. Try again." },
     { "name": "desktop_file_preview_system", "value": "Open in system viewer" },
     { "name": "desktop_file_preview_save", "value": "Save file" },
     { "name": "desktop_file_preview_copy_image", "value": "Copy image" },
@@ -1400,6 +1401,7 @@
     { "name": "desktop_account_sign_out_running", "value": "Tasks are currently running. Signing out will interrupt them. Sign out now?" },
     { "name": "desktop_account_sign_out_unknown", "value": "Could not check running tasks. Signing out may interrupt tasks using this account. Sign out now?" },
     { "name": "desktop_account_sign_out_idle", "value": "Signing out will not delete any data. You can sign in to this account again." },
+    { "name": "desktop_account_sign_out_failed", "value": "Could not complete the operation. Try again." },
     { "name": "desktop_account_settings_loading", "value": "Loading…" },
     { "name": "desktop_account_settings_profile_unavailable", "value": "Account details are not available yet." },
     { "name": "desktop_account_settings_balance", "value": "Topped-up balance" },
@@ -1447,6 +1449,14 @@
     { "name": "desktop_workspace_search_has_more", "value": "Showing the first %d results. Narrow your search." },
     { "name": "desktop_workspace_search_ungrouped", "value": "Ungrouped" },
     { "name": "desktop_workspace_search_restore", "value": "Unarchive session" },
-    { "name": "desktop_workspace_search_unavailable", "value": "Session history search is unavailable." }
+    { "name": "desktop_workspace_search_unavailable", "value": "Session history search is unavailable." },
+    { "name": "desktop_permission_full_title", "value": "Enable Full access?" },
+    { "name": "desktop_permission_full_risk", "value": "Full access reduces confirmation steps and lets the agent perform more actions directly, including sensitive operations, file changes, or external commands. Only use it when you trust the current task." },
+    { "name": "desktop_permission_full_enable", "value": "Enable Full access" },
+    { "name": "desktop_permission_auto_title", "value": "Enable Auto review (experimental)?" },
+    { "name": "desktop_permission_auto_risk", "value": "Auto review runs without a sandbox. Before every native tool call and PTC inner call, the same model as the current agent reviews whether to allow it; you approve or reject each call it denies. This feature is experimental, can falsely allow or deny actions, and uses additional tokens." },
+    { "name": "desktop_permission_auto_enable", "value": "Enable Auto review" },
+    { "name": "desktop_permission_risk_ack", "value": "I understand the risks and want to continue" },
+    { "name": "desktop_permission_risk_cancel", "value": "Cancel" }
   ]
 }

@@ -21,7 +21,7 @@ export struct DesktopCommandPalette {
   @Prop loading: boolean = false;
   @Prop error: string = '';
   @Prop skillError: boolean = false;
-  @Prop riskName: string = '';
+  @Prop riskPreset: string = '';
   @Prop agreed: boolean = false;
   scroller: Scroller = new Scroller();
   onPick: (id: string) => void = (_id: string): void => {};
@@ -69,18 +69,23 @@ export struct DesktopCommandPalette {
 
   build() {
     Column({ space: 4 }) {
-      if (this.riskName) {
-        Text(`确认启用${this.riskName}？`).fontSize(15).fontWeight(FontWeight.Medium)
-        Text('启用此预设后，某些操作可以在较少的确认步骤下执行。').fontSize(13)
+      if (this.riskPreset) {
+        Text(this.riskPreset === 'auto' ? $r('app.string.desktop_permission_auto_title') :
+          $r('app.string.desktop_permission_full_title')).fontSize(15).fontWeight(FontWeight.Medium)
+        Text(this.riskPreset === 'auto' ? $r('app.string.desktop_permission_auto_risk') :
+          $r('app.string.desktop_permission_full_risk')).fontSize(13)
           .fontColor($r('sys.color.font_secondary')).width('100%')
         Row({ space: 5 }) {
-          Checkbox().select(this.agreed).onChange(this.onAgree)
-          Text('我已了解风险，并愿意继续').fontSize(13)
+          Checkbox().key('desktopPermissionRiskAck').select(this.agreed).onChange(this.onAgree)
+          Text($r('app.string.desktop_permission_risk_ack')).fontSize(13)
         }.width('100%')
         Row({ space: 6 }) {
           Blank()
-          Button('取消', { buttonStyle: ButtonStyleMode.TEXTUAL }).onClick(this.onBack)
-          Button('启用').enabled(this.agreed).onClick((): void => { this.onPick('confirm'); })
+          Button($r('app.string.desktop_permission_risk_cancel'), { buttonStyle: ButtonStyleMode.TEXTUAL })
+            .key('desktopPermissionRiskCancel').onClick(this.onBack)
+          Button(this.riskPreset === 'auto' ? $r('app.string.desktop_permission_auto_enable') :
+            $r('app.string.desktop_permission_full_enable')).key('desktopPermissionRiskConfirm').enabled(this.agreed)
+            .onClick((): void => { this.onPick('confirm'); })
         }.width('100%')
       } else {
         if (this.viewMode === 'reference' && this.crumbs.length > 0) {

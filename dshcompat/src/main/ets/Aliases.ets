@@ -63,6 +63,8 @@ export const FIELD_ALIASES: FieldAliasTable = {
 
 /** 会话列表（可取消；参数为 `_request`） */
 export const SESSION_LIST_ENDPOINT: string = 'session/list';
+/** 会话已不存在（dsh-api-session-controller 的 Agent 查询错误） */
+export const SESSION_NOT_FOUND: string = 'session/not-found';
 /** 会话创建 */
 export const SESSION_CREATE_ENDPOINT: string = 'session/create';
 /** 发送提示词 */

@@ -1334,6 +1334,7 @@
     { "name": "desktop_terminal_chrome_cancel", "value": "取消" },
     { "name": "desktop_terminal_chrome_dismiss", "value": "关闭" },
     { "name": "desktop_terminal_dialog_unavailable", "value": "无法打开终端关闭确认" },
+    { "name": "desktop_terminal_close_save_failed", "value": "无法保存终端关闭请求，请重试" },
     { "name": "desktop_file_preview_system", "value": "系统预览" },
     { "name": "desktop_file_preview_save", "value": "保存文件" },
     { "name": "desktop_file_preview_copy_image", "value": "复制图片" },
@@ -1441,6 +1442,7 @@
     { "name": "desktop_account_sign_out_running", "value": "当前有进程正在执行中，点击“退出登录”，将会打断进程，是否即刻退出登录？" },
     { "name": "desktop_account_sign_out_unknown", "value": "暂时无法确认任务状态。退出登录可能会中断使用此账号的任务，是否继续？" },
     { "name": "desktop_account_sign_out_idle", "value": "退出登录不会丢失任何数据，你仍可以登录此账号。" },
+    { "name": "desktop_account_sign_out_failed", "value": "操作未完成，请重试。" },
     { "name": "desktop_account_settings_loading", "value": "加载中…" },
     { "name": "desktop_account_settings_profile_unavailable", "value": "账号资料暂不可用" },
     { "name": "desktop_account_settings_balance", "value": "充值余额" },
@@ -1488,6 +1490,14 @@
     { "name": "desktop_workspace_search_has_more", "value": "仅显示前 %d 条结果，请缩小搜索范围。" },
     { "name": "desktop_workspace_search_ungrouped", "value": "未分组" },
     { "name": "desktop_workspace_search_restore", "value": "取消归档" },
-    { "name": "desktop_workspace_search_unavailable", "value": "暂时无法搜索会话历史。" }
+    { "name": "desktop_workspace_search_unavailable", "value": "暂时无法搜索会话历史。" },
+    { "name": "desktop_permission_full_title", "value": "确认启用完全权限？" },
+    { "name": "desktop_permission_full_risk", "value": "启用完全权限后，智能体将减少确认步骤，并且可以直接执行更多操作，包括敏感操作、文件修改或外部命令。仅建议在你信任当前任务时使用。" },
+    { "name": "desktop_permission_full_enable", "value": "启用完全权限" },
+    { "name": "desktop_permission_auto_title", "value": "确认启用自动审查（实验）？" },
+    { "name": "desktop_permission_auto_risk", "value": "自动审查不使用沙箱。每次原生工具调用和 PTC 内层调用前，都会由与当前智能体相同的模型进行审查；审查拒绝的调用由你批准或拒绝。此功能仍属实验性，可能误放行或误拒绝，并会消耗额外 token。" },
+    { "name": "desktop_permission_auto_enable", "value": "启用自动审查" },
+    { "name": "desktop_permission_risk_ack", "value": "我已了解风险，并愿意继续" },
+    { "name": "desktop_permission_risk_cancel", "value": "取消" }
   ]
 }

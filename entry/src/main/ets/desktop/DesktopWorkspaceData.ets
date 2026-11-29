@@ -9,7 +9,7 @@ import { Connection, ConnectionState, getArray, getBoolean, getNumber, getRecord
 import type { EventSink, HostFacts, RpcResult, StreamSink } from 'connection';
 import { AGENT_PRESETS_SELECT_ENDPOINT, argsFor, EVENT_COMMANDS_CHANGE, EVENT_CREDENTIALS_RECORD_UPDATED,
   EVENT_CREDENTIALS_REFERENCE_UPDATED, EVENT_GOAL_ACTIVATION_CHANGED, EVENT_LLM_ADAPTERS_UPDATED,
-  EVENT_PLUGIN_MANAGER_CHANGED, EVENT_SESSION_STATUS,
+  EVENT_PERMISSION_CATALOG_CHANGED, EVENT_PLUGIN_MANAGER_CHANGED, EVENT_SESSION_STATUS,
   EVENT_SETTINGS_DOCUMENT_UPDATED,
   PROJECTION_AGENT_PRESET, SESSION_CREATE_ENDPOINT, SESSION_FORK_ENDPOINT, SESSION_PROMPT_ENDPOINT, SETTINGS_DESCRIBE_ENDPOINT,
   WORKSPACE_FOLLOW_ENDPOINT } from 'dshcompat';
@@ -41,6 +41,7 @@ import type { DesktopSidebarPending } from './DesktopSidebarStatus';
 import { DesktopQuotaNoticeModel } from './DesktopQuotaNoticeModel';
 import type { DesktopQuotaNotice } from './DesktopQuotaNoticeModel';
 import { DesktopTerminalRetentions } from './DesktopTerminalRetentions';
+import { DesktopTerminalClosures } from './DesktopTerminalClosures';
 import { DesktopTerminalRosters } from './DesktopTerminalRosters';
 import { DEFAULT_DESKTOP_TIMELINE_PREFERENCES, DESKTOP_TIMELINE_NS, desktopTimelinePreferences } from './DesktopTimelinePreferences';
 import type { DesktopTimelinePreferences } from './DesktopTimelinePreferences';
@@ -114,6 +115,7 @@ export class DesktopWorkspaceData {
   readonly interactions: DesktopInteractions;
   readonly actions: DesktopHostActions = new DesktopHostActions(this.connection);
   readonly terminalRetentions: DesktopTerminalRetentions = new DesktopTerminalRetentions(this.actions);
+  readonly terminalClosures: DesktopTerminalClosures = new DesktopTerminalClosures(this.actions);
   readonly terminalRosters: DesktopTerminalRosters = new DesktopTerminalRosters(this.actions);
   readonly timelineDrafts = new DesktopTimelineDiscussionDrafts();
   readonly scheduleCatalog = new DesktopScheduleCatalog(this.actions);
@@ -282,6 +284,7 @@ export class DesktopWorkspaceData {
       onReady: (facts: HostFacts): void => {
         this.interactions.startEvents(facts.clientId);
         this.terminalRetentions.connect();
+        this.terminalClosures.connect();
         this.terminalRosters.connect();
         this.openWorkspaceStream();
         this.reading.connect();
@@ -311,7 +314,12 @@ export class DesktopWorkspaceData {
         const event = getString(frame, 'event');
         if (this.active) { this.cordis.observe(frame); }
         if (this.active && getString(frame, 'type') === 'emit') {
-          if (event === 'deepseek-account/session-expired') {
+          if (event === EVENT_PERMISSION_CATALOG_CHANGED) {
+            this.conversation.invalidatePermissions();
+            this.dockConversations?.forEach((binding: DesktopDockConversation): void => {
+              binding.conversation.invalidatePermissions();
+            });
+          } else if (event === 'deepseek-account/session-expired') {
             this.onAccountSessionNotice(this, DesktopAccountSessionNotice.SESSION_EXPIRED);
           } else if (event === 'deepseek-account/model-sign-in-required') {
             this.onAccountSessionNotice(this, DesktopAccountSessionNotice.MODEL_SIGN_IN_REQUIRED);
@@ -386,6 +394,7 @@ export class DesktopWorkspaceData {
 
   private remoteEventsEnded(): void {
     this.interactions.resetEvents();
+    this.terminalClosures.disconnect();
     this.conversationPreferencesVersion++;
     this.readingConversationPreferences = false;
     this.presetRegistryRevision = -1;
@@ -675,6 +684,7 @@ export class DesktopWorkspaceData {
     this.active = false;
     this.terminalRosters.dispose();
     this.terminalRetentions.dispose();
+    this.terminalClosures.dispose();
     this.quota.clear();
     this.pluginInstall.dispose();
     this.pluginMaintenance.dispose();

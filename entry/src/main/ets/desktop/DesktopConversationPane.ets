@@ -167,7 +167,7 @@ export struct DesktopConversationPane {
   @Prop @Watch('insertFileReference') referenceOffer: DesktopFileReferenceOffer | undefined = undefined;
   @Prop @Watch('pendingInteractionChanged') interactions: DesktopInteraction[] = [];
   @Prop attachments: DesktopDraftAttachment[] = [];
-  @Prop busy: boolean = false;
+  @Prop @Watch('onPermissionBusyChanged') busy: boolean = false;
   @Prop stopping: boolean = false;
   @Prop terminalOpen: boolean = false;
   @Prop filesOpen: boolean = false;
@@ -365,6 +365,10 @@ export struct DesktopConversationPane {
   @State private paletteFilter: string = '';
   @State private highlight: number = 0;
   @State private riskPreset: string = '';
+  @State private permissionMenuOpen: boolean = false;
+  private permissionCatalogVersion: number = -1;
+  private footerPermissionOwner: string = '';
+  private footerPermissionVersion: number = -1;
   @State private agreed: boolean = false;
   @State private paletteNotice: string = '';
   @State private teamSaving: boolean = false;
@@ -457,6 +461,14 @@ export struct DesktopConversationPane {
   private onSnapshotChanged(): void {
     const id = this.snapshot?.sessionId ?? '';
     const sameSession = id === this.sessionId;
+    const catalogVersion = this.snapshot?.permissionCatalogVersion ?? -1;
+    if (!sameSession || catalogVersion !== this.permissionCatalogVersion) {
+      this.permissionCatalogVersion = catalogVersion;
+      this.closePermissionChoices();
+    } else if (this.riskPreset && (this.riskPreset === this.snapshot?.permission ||
+      !this.snapshot?.permissions.some((row: DesktopPermissionOption): boolean => row.value === this.riskPreset))) {
+      this.closePermissionChoices();
+    }
     if (sameSession) { this.stopSequence.retain(id, this.stopShortcutTurn()); }
     else { this.stopSequence.reset(); }
     this.refreshSessionPanelSubagents();
@@ -1312,6 +1324,64 @@ export struct DesktopConversationPane {
     this.closeReferences();
     this.riskPreset = '';
     this.agreed = false;
+    this.footerPermissionOwner = '';
+    this.footerPermissionVersion = -1;
+  }
+
+  private closePermissionChoices(): void {
+    this.permissionMenuOpen = false;
+    if (this.palette === 'permission') {
+      if (this.slashToken !== undefined) { this.dismissedDraft = this.draft.text; }
+      this.closePalette();
+    }
+  }
+
+  private onPermissionBusyChanged(): void {
+    if (this.busy) { this.closePermissionChoices(); }
+  }
+
+  private requiresPermissionConsent(preset: string): boolean {
+    return preset === 'danger-full-access' || preset === 'auto';
+  }
+
+  private canChoosePermission(owner: string, version: number, preset: string): boolean {
+    return !this.busy && owner.length > 0 && owner === this.snapshot?.sessionId && owner === this.sessionId &&
+      version === this.snapshot?.permissionCatalogVersion && preset !== this.snapshot?.permission &&
+      this.snapshot?.permissions.some((row: DesktopPermissionOption): boolean => row.value === preset) === true;
+  }
+
+  private permissionMenuItems(): MenuElement[] {
+    const snapshot = this.snapshot;
+    if (snapshot === undefined) { return []; }
+    const owner = snapshot.sessionId;
+    const version = snapshot.permissionCatalogVersion;
+    return snapshot.permissions.map((row: DesktopPermissionOption): MenuElement => ({
+      value: (row.value === snapshot.permission ? '✓ ' : '') + row.title,
+      action: (): void => { this.chooseFooterPermission(owner, version, row.value); }
+    }));
+  }
+
+  private permissionMenuOptions(): MenuOptions {
+    const options = desktopMenuOptions(this.menuOptions?.placement ?? Placement.TopLeft);
+    options.onDisappear = (): void => { this.permissionMenuOpen = false; };
+    return options;
+  }
+
+  private chooseFooterPermission(owner: string, version: number, preset: string): void {
+    this.permissionMenuOpen = false;
+    if (!this.canChoosePermission(owner, version, preset)) { return; }
+    if (!this.requiresPermissionConsent(preset)) { this.onPermission(preset); return; }
+    this.closePalette();
+    this.footerPermissionOwner = owner;
+    this.footerPermissionVersion = version;
+    this.riskPreset = preset;
+    this.palette = 'permission';
+  }
+
+  private dismissPermissionConsent(): void {
+    if (this.footerPermissionOwner.length > 0) { this.closePalette(); return; }
+    this.riskPreset = '';
+    this.agreed = false;
   }
 
   private cancelReferenceLookup(): void {
@@ -1729,6 +1799,15 @@ export struct DesktopConversationPane {
 
   private async pickPalette(id: string): Promise<void> {
     if (this.palette === 'reference') { this.pickReference(id); return; }
+    if (this.footerPermissionOwner.length > 0) {
+      const preset = this.riskPreset;
+      if (id === 'confirm' && this.agreed &&
+        this.canChoosePermission(this.footerPermissionOwner, this.footerPermissionVersion, preset)) {
+        this.closePalette();
+        this.onPermission(preset);
+      }
+      return;
+    }
     const token = this.slashToken;
     const original = this.paletteDraft;
     if (token === undefined || original !== this.draft.text || this.busy) { return; }
@@ -1782,8 +1861,8 @@ export struct DesktopConversationPane {
     } else if (view === 'permission') {
       const preset = this.riskPreset || id;
       if (id === 'confirm' && (!this.riskPreset || !this.agreed)) { return; }
-      if (id !== 'confirm' && this.snapshot?.permission !== preset &&
-        (preset === 'danger-full-access' || preset === 'auto')) {
+      if (!this.snapshot?.permissions.some((row: DesktopPermissionOption): boolean => row.value === preset)) { return; }
+      if (id !== 'confirm' && this.snapshot?.permission !== preset && this.requiresPermissionConsent(preset)) {
         this.riskPreset = preset;
         this.agreed = false;
         return;
@@ -2009,7 +2088,7 @@ export struct DesktopConversationPane {
   private paletteKey(event: KeyEvent): boolean {
     if (event.type !== KeyType.Down) { return false; }
     if (this.palette && event.keyCode === KeyCode.KEYCODE_ESCAPE) {
-      if (this.riskPreset) { this.riskPreset = ''; this.agreed = false; }
+      if (this.riskPreset) { this.dismissPermissionConsent(); }
       else { this.dismissedDraft = this.draft.text; this.closePalette(); }
       return true;
     }
@@ -2049,8 +2128,7 @@ export struct DesktopConversationPane {
   private CommandPopup() {
     DesktopCommandPalette({ rows: this.paletteRows(), viewMode: this.palette, filter: this.paletteFilter,
       highlight: this.highlight, scroller: this.paletteScroller, agreed: this.agreed,
-      riskName: this.snapshot?.permissions.find((row: DesktopPermissionOption): boolean =>
-        row.value === this.riskPreset)?.title ?? '', loading: this.palette === 'reference' ? this.referenceLoading :
+      riskPreset: this.riskPreset, loading: this.palette === 'reference' ? this.referenceLoading :
         this.palette === 'commands' ? this.snapshot?.commandLoading === true || this.snapshot?.skillsLoading === true :
           (this.palette === 'model' && this.snapshot?.modelsLoading === true),
       error: this.palette === 'reference' ? this.referenceError : this.palette === 'commands' ?
@@ -2070,7 +2148,7 @@ export struct DesktopConversationPane {
         }
       },
       onModelsSettings: (): void => { this.closePalette(); this.onModelsSettings(); },
-      onBack: (): void => { this.riskPreset = ''; this.agreed = false; },
+      onBack: (): void => { this.dismissPermissionConsent(); },
       onKey: (event: KeyEvent): boolean => this.paletteKey(event) })
   }
 
@@ -2840,10 +2918,9 @@ export struct DesktopConversationPane {
           Button(this.snapshot?.permissions.find((row: DesktopPermissionOption): boolean =>
             row.value === this.snapshot?.permission)?.title || '访问模式', { buttonStyle: ButtonStyleMode.TEXTUAL })
             .height(31).borderRadius(8).enabled(!this.busy).focusOnTouch(false)
-            .bindMenu(this.snapshot?.permissions.map((row: DesktopPermissionOption): MenuElement => {
-              return { value: (row.value === this.snapshot?.permission ? '✓ ' : '') + row.title,
-                action: (): void => { this.onPermission(row.value); } };
-            }) ?? [], this.menuOptions)
+            .key('desktopComposerPermission')
+            .onClick((): void => { this.permissionMenuOpen = !this.permissionMenuOpen; })
+            .bindMenu(this.permissionMenuOpen, this.permissionMenuItems(), this.permissionMenuOptions())
         }
         DesktopModelPicker({ sessionId: this.snapshot?.sessionId ?? '', catalog: this.snapshot?.modelCatalog,
           selection: this.snapshot?.selection, loading: this.snapshot?.modelsLoading === true,

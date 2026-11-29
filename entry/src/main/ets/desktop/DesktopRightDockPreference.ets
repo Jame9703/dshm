@@ -50,6 +50,21 @@ interface SavedDock {
   fullscreen: boolean;
   width: number;
   fraction: number;
+  pendingTerminalCloses?: string[];
+}
+
+export interface DesktopSavedDockTerminals {
+  holds: Map<string, string[]>;
+  closes: Map<string, string[]>;
+}
+
+const TERMINAL_ID: RegExp = new RegExp('^[a-zA-Z0-9_-]{1,128}$');
+
+function pendingTerminalCloses(state?: Object): string[] {
+  if (getNumber(state, 'version') !== 1) { return []; }
+  return (getArray(state, 'pendingTerminalCloses') ?? [])
+    .filter((id: Object): boolean => typeof id === 'string' && TERMINAL_ID.test(String(id)))
+    .map((id: Object): string => String(id));
 }
 
 function restorable(tab: DesktopDockTab): boolean {
@@ -80,23 +95,26 @@ function savedTabId(tab: DesktopDockTab | undefined): string {
   return tab?.id ?? '';
 }
 
-export function encodeDesktopDock(layout: DesktopDockLayout): string {
+export function encodeDesktopDock(layout: DesktopDockLayout, closes: string[] = []): string {
   const panes: SavedDockPane[] = [];
   let focus = 0;
   layout.panes.forEach((pane: DesktopDockPane, index: number): void => {
-    const saved = pane.tabs.filter(restorable);
+    const saved = pane.tabs.filter((tab: DesktopDockTab): boolean =>
+      restorable(tab) && !closes.includes(tab.terminalId ?? ''));
     if (saved.length === 0 && pane.tabs.length > 0) { return; }
     if (index === layout.focus) { focus = panes.length; }
     panes.push({ tabs: saved.map(saveTab),
       active: savedTabId(saved.find((tab: DesktopDockTab): boolean => tab.id === pane.active) ?? saved[0]) });
   });
   const layoutSurvives = panes.length > 0;
-  const floats = layout.floats.filter((panel: DesktopDockFloat): boolean => restorable(panel.tab))
+  const floats = layout.floats.filter((panel: DesktopDockFloat): boolean =>
+    restorable(panel.tab) && !closes.includes(panel.tab.terminalId ?? ''))
     .map((panel: DesktopDockFloat): SavedDockFloat => ({ tab: saveTab(panel.tab), rect: panel.rect }));
   const focused = layout.floats.find((panel: DesktopDockFloat): boolean => panel.tab.id === layout.focusedFloat);
   const stored: SavedDock = { version: 1, panes: panes, focus: focus, floats: floats, focusedFloat: savedTabId(focused?.tab),
     expanded: layoutSurvives && layout.expanded,
-    fullscreen: layoutSurvives && layout.fullscreen, width: layout.width, fraction: panes.length === 2 ? layout.fraction : 0.5 };
+    fullscreen: layoutSurvives && layout.fullscreen, width: layout.width, fraction: panes.length === 2 ? layout.fraction : 0.5,
+    pendingTerminalCloses: closes.length > 0 ? closes : undefined };
   return JSON.stringify(stored);
 }
 
@@ -188,6 +206,7 @@ function restoreFloat(row: Object): DesktopDockFloat | undefined {
 export function decodeDesktopDock(text: string): DesktopDockLayout {
   const state = parseJson(text);
   if (getNumber(state, 'version') !== 1) { return emptyDesktopDock(); }
+  const closes = pendingTerminalCloses(state);
   const rows = getArray(state, 'panes') ?? [];
   const seen = new Set<string>();
   const layout = emptyDesktopDock();
@@ -197,7 +216,7 @@ export function decodeDesktopDock(text: string): DesktopDockLayout {
       const tabs: DesktopDockTab[] = [];
       for (const saved of getArray(row, 'tabs') ?? []) {
         const tab = restoreTab(saved);
-        if (tab !== undefined && !seen.has(tab.id) &&
+        if (tab !== undefined && !seen.has(tab.id) && !closes.includes(tab.terminalId ?? '') &&
           (!desktopDockUniquePage(tab.kind) ||
             !tabs.some((other: DesktopDockTab): boolean => other.kind === tab.kind))) {
           tabs.push(tab);
@@ -215,7 +234,7 @@ export function decodeDesktopDock(text: string): DesktopDockLayout {
   }
   for (const row of getArray(state, 'floats') ?? []) {
     const panel = restoreFloat(row);
-    if (panel !== undefined && !seen.has(panel.tab.id)) {
+    if (panel !== undefined && !seen.has(panel.tab.id) && !closes.includes(panel.tab.terminalId ?? '')) {
       seen.add(panel.tab.id);
       layout.floats.push(panel);
     }
@@ -245,9 +264,10 @@ export function readDesktopDock(context: common.Context | undefined, host: strin
   return emptyDesktopDock();
 }
 
-export async function readDesktopDockTerminalIds(context: common.Context | undefined, host: string,
-  legacySessions: Set<string>): Promise<Map<string, string[]>> {
+export async function readDesktopDockTerminals(context: common.Context | undefined, host: string,
+  legacySessions: Set<string>): Promise<DesktopSavedDockTerminals> {
   const retained = new Map<string, string[]>();
+  const closes = new Map<string, string[]>();
   if (context !== undefined && host) {
     try {
       const prefs = await preferences.getPreferences(context, { name: PREFS });
@@ -259,13 +279,58 @@ export async function readDesktopDockTerminalIds(context: common.Context | undef
         const session = scoped ? key.slice(prefix.length) : key;
         if (!session) { continue; }
         const raw = getString(all, key);
+        if (scoped && raw?.includes('"pendingTerminalCloses"')) {
+          const pending = pendingTerminalCloses(parseJson(raw));
+          if (pending.length > 0) { closes.set(session, pending); }
+        }
         if (!raw?.includes('"terminalId"')) { continue; }
         const ids = desktopDockTerminalIds(decodeDesktopDock(raw));
         if (ids.length > 0) { retained.set(session, ids); }
       }
     } catch (_) {}
   }
-  return retained;
+  return { holds: retained, closes: closes };
+}
+
+/** Save the close intent and dock as one record so a removed tab cannot return after a restart. */
+export async function stageDesktopDockTerminalClose(context: common.Context | undefined, host: string, session: string,
+  id: string, layout: DesktopDockLayout): Promise<boolean> {
+  if (context === undefined || !host || !session || !TERMINAL_ID.test(id)) { return false; }
+  try {
+    const prefs = preferences.getPreferencesSync(context, { name: PREFS });
+    const key = hostDockPrefix(host) + session;
+    const raw = prefs.getSync(key, '');
+    const closes = typeof raw === 'string' && raw.includes('"pendingTerminalCloses"') ? pendingTerminalCloses(parseJson(raw)) : [];
+    const next = closes.includes(id) ? closes : [...closes, id];
+    const staged = encodeDesktopDock(layout, next);
+    prefs.putSync(key, staged);
+    try {
+      await prefs.flush();
+      return true;
+    } catch (_) {
+      if (prefs.getSync(key, '') === staged) {
+        if (typeof raw === 'string' && raw) { prefs.putSync(key, raw); }
+        else { prefs.deleteSync(key); }
+      }
+      return false;
+    }
+  } catch (_) { return false; }
+}
+
+export async function finishDesktopDockTerminalClose(context: common.Context | undefined, host: string, session: string,
+  id: string): Promise<boolean> {
+  if (context === undefined || !host || !session) { return false; }
+  try {
+    const prefs = preferences.getPreferencesSync(context, { name: PREFS });
+    const key = hostDockPrefix(host) + session;
+    const raw = prefs.getSync(key, '');
+    if (typeof raw !== 'string' || !raw) { return true; }
+    const closes = pendingTerminalCloses(parseJson(raw));
+    if (!closes.includes(id)) { return true; }
+    prefs.putSync(key, encodeDesktopDock(decodeDesktopDock(raw), closes.filter((pending: string): boolean => pending !== id)));
+    await prefs.flush();
+    return true;
+  } catch (_) { return false; }
 }
 
 export async function saveDesktopDock(context: common.Context | undefined, host: string, session: string,
@@ -274,8 +339,10 @@ export async function saveDesktopDock(context: common.Context | undefined, host:
   try {
     const prefs = preferences.getPreferencesSync(context, { name: PREFS });
     const key = hostDockPrefix(host) + session;
-    const saved = encodeDesktopDock(layout);
-    if (prefs.getSync(key, '') !== saved) {
+    const raw = prefs.getSync(key, '');
+    const closes = typeof raw === 'string' && raw.includes('"pendingTerminalCloses"') ? pendingTerminalCloses(parseJson(raw)) : [];
+    const saved = encodeDesktopDock(layout, closes);
+    if (raw !== saved) {
       prefs.putSync(key, saved);
       await prefs.flush();
     }
