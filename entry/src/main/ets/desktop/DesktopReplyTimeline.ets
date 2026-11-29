@@ -1,4 +1,5 @@
 import { getNumber, getRecord, getString } from 'connection';
+import { DesktopReplyFileMentions, DesktopReplyFileVocabulary } from './DesktopReplyFileMentions';
 
 export interface DesktopReplyTail {
   turn: number;
@@ -13,12 +14,15 @@ export interface DesktopReplyTail {
 /** Pair the last durable text reply with its completed turn, including paged history. */
 export class DesktopReplyTimeline {
   private readonly tails: Map<number, DesktopReplyTail> = new Map<number, DesktopReplyTail>();
+  private readonly files: DesktopReplyFileMentions = new DesktopReplyFileMentions();
 
   clear(): void {
     this.tails.clear();
+    this.files.clear();
   }
 
   observe(event: Object | undefined, assistantText: string = ''): void {
+    this.files.observe(event);
     const type = getString(event, 'type');
     const data = getRecord(event, 'data');
     const append = getString(event, 'surfaceOp') === 'append';
@@ -50,6 +54,12 @@ export class DesktopReplyTimeline {
   canFork(endSeq: number): boolean {
     return this.completed().some((row: DesktopReplyTail): boolean =>
       row.endSeq === endSeq && row.lastContentSeq === row.messageSeq);
+  }
+
+  fileMentionsForClosing(turn: number, messageSeq: number): DesktopReplyFileVocabulary | undefined {
+    const tail = this.tails.get(turn);
+    return tail !== undefined && tail.messageSeq === messageSeq && tail.endSeq > messageSeq ?
+      this.files.forTurn(turn) : undefined;
   }
 
   completed(): DesktopReplyTail[] {

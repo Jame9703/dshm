@@ -130,6 +130,9 @@ export const EVENT_PREFIX_TURN: string = 'turn/';
  * `turn/end {turn, reason:{kind:'error', error:{message}}}`。
  */
 export const EVENT_TURN_END: string = 'turn/end';
+export const EVENT_TOOL_CALL: string = 'tool/call';
+export const EVENT_TOOL_RESULT: string = 'tool/result';
+export const EVENT_DELIVERABLES_PRESENTED: string = 'deliverables/presented';
 /** 会话标题事件前缀（标题变化需要刷新列表） */
 export const EVENT_PREFIX_SESSION_TITLE: string = 'session/title';
 

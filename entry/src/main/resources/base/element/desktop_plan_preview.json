@@ -1,0 +1,40 @@
+{
+  "string": [
+    {
+      "name": "desktop_plan_review_heading",
+      "value": "计划待审"
+    },
+    {
+      "name": "desktop_plan_review_preview",
+      "value": "查看完整计划"
+    },
+    {
+      "name": "desktop_plan_review_discuss",
+      "value": "要求修改"
+    },
+    {
+      "name": "desktop_plan_review_approve",
+      "value": "同意执行"
+    },
+    {
+      "name": "desktop_plan_preview_title",
+      "value": "计划预览"
+    },
+    {
+      "name": "desktop_plan_preview_close",
+      "value": "关闭计划预览"
+    },
+    {
+      "name": "desktop_plan_preview_loading",
+      "value": "正在读取计划"
+    },
+    {
+      "name": "desktop_plan_preview_failed",
+      "value": "无法读取计划"
+    },
+    {
+      "name": "desktop_plan_preview_retry",
+      "value": "重试"
+    }
+  ]
+}

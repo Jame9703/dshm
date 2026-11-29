@@ -89,7 +89,7 @@ export function desktopQuestionOption(label: string, detail: string): DesktopQue
     recommended: RECOMMENDED.test(label), detail: detail };
 }
 
-function planReviewOf(raw: Object, questions: DesktopQuestion[]): DesktopPlanReview | undefined {
+function planReviewOf(raw: Object, questions: DesktopQuestion[], requestId: string): DesktopPlanReview | undefined {
   const entry = getArray(raw, 'questions')?.[0];
   const intent = getRecord(entry, 'intent');
   const question = questions[0];
@@ -101,9 +101,10 @@ function planReviewOf(raw: Object, questions: DesktopQuestion[]): DesktopPlanRev
     !question.options.some((option: DesktopQuestionOption): boolean => option.label === approve)) {
     return undefined;
   }
+  const callId = getString(intent, 'callId') ?? '';
   return {
-    document: { callId: getString(intent, 'callId') ?? '', title: desktopPlanTitle(markdown),
-      markdown: markdown, sequence: -1 },
+    document: { callId: callId, title: desktopPlanTitle(markdown),
+      markdown: callId ? '' : markdown, reviewKey: callId ? undefined : requestId },
     questionId: question.id,
     approve: approve,
     summary: (markdown.trim().split('\n').slice(1).join('\n').trim()
@@ -290,7 +291,7 @@ export class DesktopInteractions {
       this.send(id, 'next');
       return;
     }
-    const planReview = approval ? undefined : planReviewOf(request, questions);
+    const planReview = approval ? undefined : planReviewOf(request, questions, id);
     if (planReview !== undefined) { questions[0].custom = false; }
     const wait = getRecord(request, 'wait');
     const displayReason = getRecord(request, 'displayReason');

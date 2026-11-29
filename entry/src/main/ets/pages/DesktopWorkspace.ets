@@ -2448,10 +2448,20 @@ struct DesktopWorkspace {
   }
 
   private showPlan(document: DesktopPlanDocument, sessionId: string = this.sessionId): void {
+    const resource = document.callId || document.reviewKey;
+    if (!sessionId || !resource) { return; }
     const source = sessionId === this.sessionId ? undefined : sessionId;
-    const tab: DesktopDockTab = { id: desktopDockResourceId('plan', document.callId, source), kind: DesktopDockKind.PLAN,
+    const kind = document.callId ? 'plan' : 'plan-review';
+    const tab: DesktopDockTab = { id: desktopDockResourceId(kind, resource, source), kind: DesktopDockKind.PLAN,
       title: document.title || '计划预览', plan: document, sourceSessionId: source };
-    this.setDock(desktopDockOpen(this.rightDock, tab));
+    this.setDock(desktopDockOpen(this.rightDock, tab, document.sequence !== undefined));
+  }
+
+  private planSourceChild(sessionId: string): DesktopSubagentEntry | undefined {
+    const known = this.subagentAddresses.get(sessionId);
+    if (known !== undefined) { return known; }
+    const summary = this.sessionSummaries.find((item: SessionListItem): boolean => item.id === sessionId);
+    return summary === undefined ? undefined : desktopSubagentFromSummary(summary);
   }
 
   private async openCompaction(target: DesktopDockChatTarget, sequence: number,
@@ -5023,6 +5033,7 @@ struct DesktopWorkspace {
         } })
     } else if (tab.kind === DesktopDockKind.PLAN) {
       DesktopPlanPreviewPane({ host: this.data?.actions, sessionId: tab.sourceSessionId ?? this.sessionId,
+        child: this.planSourceChild(tab.sourceSessionId ?? this.sessionId),
         document: this.dockStoredTab(index, tab.id)?.plan, shown: this.dockTabShown(index, tab.id),
         onClosePreview: (): void => this.closeDockTab(index, tab.id) })
     } else if (tab.kind === DesktopDockKind.COMPACTION) {

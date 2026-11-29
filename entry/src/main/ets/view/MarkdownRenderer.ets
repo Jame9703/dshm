@@ -25,6 +25,7 @@ import { copyText, openExternalUrl } from 'platform';
 import { DesktopMarkdownImage, DesktopMarkdownImageDialog, desktopMarkdownImagePreview,
   readMarkdownImage } from '../desktop/DesktopMarkdownImage';
 import { desktopMarkdownImageSource } from '../desktop/DesktopMarkdownImageModel';
+import { desktopInlineCodeHttpUrl, DesktopReplyFileVocabulary } from '../desktop/DesktopReplyFileMentions';
 import type { DesktopHostActions } from '../desktop/DesktopHostActions';
 import type { DesktopTypography } from '../desktop/DesktopTheme';
 import { clearDesktopTranscriptTextSelection, desktopTranscriptQuoteMenu, desktopTranscriptQuoteMenuItems,
@@ -32,6 +33,7 @@ import { clearDesktopTranscriptTextSelection, desktopTranscriptQuoteMenu, deskto
 import hilog from '@ohos.hilog';
 
 const DOMAIN: number = 0xD5A2;
+const INLINE_CODE_LINE_BREAK: RegExp = new RegExp('\\r\\n?|\\n', 'g');
 const TAG: string = 'dshm/markdown';
 const TABLE_COLUMN_MIN: number = 100;
 const TABLE_COLUMN_MAX: number = 320;
@@ -68,7 +70,9 @@ export struct MarkdownRenderer {
   @Prop @Watch('resetInlineImages') assetSessionId: string = '';
   @Prop @Watch('resetInlineImages') assetDirectory: string = '';
   assetHost?: DesktopHostActions;
+  replyFileMentions?: DesktopReplyFileVocabulary;
   onLink?: (href: string) => void;
+  onFileMention?: (owner: string, path: string) => void;
   canQuote?: (sessionId: string) => boolean;
   onQuote?: (sessionId: string, excerpt: string) => boolean;
 
@@ -426,7 +430,7 @@ export struct MarkdownRenderer {
           if (span.image !== undefined) {
             this.inlineImage(span, index, item, size)
           } else {
-            this.inlineSpan(span, weight, size, tableCell)
+            this.inlineSpan(span, weight, size, tableCell, index + '-' + item, this.inlineLink(span))
           }
         }, (span: MdSpan, item: number): string => item + ':' + JSON.stringify(span))
       }.key('desktopMarkdownMixedMedia-' + index).fontSize(size).width('100%').textAlign(alignment)
@@ -486,7 +490,7 @@ export struct MarkdownRenderer {
   @Builder
   private proseRun(spans: MdSpan[], weight: FontWeight, size: number, index: string, alignment: TextAlign) {
     Text(undefined, this.blockTextOptions(index)) {
-      this.inlineSpans(spans, weight, size, false)
+      this.inlineSpans(spans, weight, size, false, index)
     }
     .fontSize(size)
     .lineHeight(this.typography === undefined ? size * Lh.BODY : size + 10)
@@ -497,27 +501,63 @@ export struct MarkdownRenderer {
   }
 
   @Builder
-  private inlineSpans(spans: MdSpan[], weight: FontWeight, size: number, tableCell: boolean) {
-    ForEach(spans, (span: MdSpan): void => {
-      this.inlineSpan(span, weight, size, tableCell)
-    })
+  private inlineSpans(spans: MdSpan[], weight: FontWeight, size: number, tableCell: boolean, index: string) {
+    ForEach(spans, (span: MdSpan, item: number): void => {
+      this.inlineSpan(span, weight, size, tableCell, index + '-' + item, this.inlineLink(span))
+    }, (span: MdSpan, item: number): string => item + ':' + JSON.stringify(span))
+  }
+
+  private inlineLink(span: MdSpan): string {
+    return span.href || (span.code ? desktopInlineCodeHttpUrl(span.text.replace(INLINE_CODE_LINE_BREAK, ' ')) : '');
+  }
+
+  private inlinePreviewPath(span: MdSpan, href: string): string {
+    return span.code && !href && this.onFileMention !== undefined ?
+      this.replyFileMentions?.resolve(span.text.replace(INLINE_CODE_LINE_BREAK, ' ')) ?? '' : '';
   }
 
   @Builder
-  private inlineSpan(span: MdSpan, weight: FontWeight, size: number, tableCell: boolean) {
+  private inlineSpan(span: MdSpan, weight: FontWeight, size: number, tableCell: boolean, key: string, href: string) {
+    if (this.inlinePreviewPath(span, href)) {
+      this.inlineFileMention(span, weight, size, tableCell, key, this.inlinePreviewPath(span, href))
+    } else {
+      this.standardSpan(span, weight, size, tableCell, href)
+    }
+  }
+
+  @Builder
+  private inlineFileMention(span: MdSpan, weight: FontWeight, size: number, tableCell: boolean, key: string, path: string) {
+    Span(span.text).key('desktopMarkdownFileMention-' + key)
+      .fontSize(tableCell ? this.typography?.codeSize ?? 11 : this.typography === undefined ? size : this.typography.codeSize + 1)
+      .fontWeight(span.bold ? FontWeight.Bold : weight)
+      .fontStyle(span.italic ? FontStyle.Italic : FontStyle.Normal)
+      .fontColor(SemanticColor.BRAND)
+      .fontFamily(this.typography?.codeFamily ?? 'monospace')
+      .decoration({ type: span.strike ? TextDecorationType.LineThrough : TextDecorationType.Underline,
+        color: SemanticColor.BRAND })
+      .accessibilityText($r('app.string.desktop_reply_file_mention_open', path))
+      .onClick((): void => {
+        if (this.mounted && this.inlinePreviewPath(span, this.inlineLink(span)) === path) {
+          this.onFileMention?.(this.assetSessionId, path);
+        }
+      })
+  }
+
+  @Builder
+  private standardSpan(span: MdSpan, weight: FontWeight, size: number, tableCell: boolean, href: string) {
     Span(span.text)
       .fontSize(span.code ? (tableCell ? this.typography?.codeSize ?? 11 : this.typography === undefined ?
         size : this.typography.codeSize + 1) : size)
       .fontWeight(span.bold ? FontWeight.Bold : weight)
       .fontStyle(span.italic ? FontStyle.Italic : FontStyle.Normal)
-      .fontColor(span.code || span.href.length > 0 ? SemanticColor.BRAND : this.bodyColor())
+      .fontColor(span.code || href.length > 0 ? SemanticColor.BRAND : this.bodyColor())
       .decoration({
         type: span.strike ? TextDecorationType.LineThrough :
-          (span.href.length > 0 ? TextDecorationType.Underline : TextDecorationType.None),
-        color: span.href.length > 0 ? SemanticColor.BRAND : this.bodyColor()
+          (href.length > 0 ? TextDecorationType.Underline : TextDecorationType.None),
+        color: href.length > 0 ? SemanticColor.BRAND : this.bodyColor()
       })
       .fontFamily(span.code ? this.typography?.codeFamily ?? 'monospace' : this.typography?.textFamily ?? '')
-      .onClick((): void => { if (span.href.length > 0) { this.openLink(span.href); } })
+      .onClick((): void => { if (href.length > 0) { this.openLink(href); } })
   }
 
   private tableFontSize(): number {
@@ -618,7 +658,7 @@ export struct MarkdownRenderer {
       }.key(key).width(width).padding({ left: left, right: right, top: TABLE_PAD_Y, bottom: TABLE_PAD_Y })
     } else {
       Text(undefined, this.quoteOptions(key)) {
-        this.inlineSpans(cell.spans, header ? FontWeight.Medium : FontWeight.Normal, this.tableFontSize(), true)
+        this.inlineSpans(cell.spans, header ? FontWeight.Medium : FontWeight.Normal, this.tableFontSize(), true, key)
       }.key(key).width(width).constraintSize({ minHeight: this.tableFontSize() + TABLE_PAD_Y * 2 })
         .padding({ left: left, right: right, top: TABLE_PAD_Y, bottom: TABLE_PAD_Y })
         .textAlign(this.tableAlignment(alignment)).fontSize(this.tableFontSize())
@@ -763,6 +803,9 @@ export struct MarkdownRenderer {
         Column() {
           if (this.hasMarkdownImages(b.spans)) {
             this.markdownMedia(b.spans, FontWeight.Normal, this.typography?.textSize ?? Fs.SECONDARY, index, TextAlign.Start)
+          } else if (b.spans.some((span: MdSpan): boolean =>
+            span.code && (this.inlineLink(span).length > 0 || this.inlinePreviewPath(span, '').length > 0))) {
+            this.proseRun(b.spans, FontWeight.Normal, this.typography?.textSize ?? Fs.SECONDARY, index, TextAlign.Start)
           } else {
             Text(this.spansText(b.spans), this.blockTextOptions(index))
               .fontSize(this.typography?.textSize ?? Fs.SECONDARY)

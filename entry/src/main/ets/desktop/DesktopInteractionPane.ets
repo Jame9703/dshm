@@ -126,9 +126,9 @@ export struct DesktopInteractionPane {
   private PlanReview() {
     Row({ space: 7 }) {
       Circle().width(7).height(7).fill($r('sys.color.warning'))
-      Text('计划待审').fontSize(13).fontColor($r('sys.color.font_secondary'))
+      Text($r('app.string.desktop_plan_review_heading')).fontSize(13).fontColor($r('sys.color.font_secondary'))
       Blank()
-      Button('查看完整计划', { buttonStyle: ButtonStyleMode.TEXTUAL })
+      Button($r('app.string.desktop_plan_review_preview'), { buttonStyle: ButtonStyleMode.TEXTUAL })
         .onClick((): void => {
           const review = this.request?.planReview;
           if (review !== undefined) {
@@ -145,9 +145,9 @@ export struct DesktopInteractionPane {
     }
     Row({ space: 8 }) {
       Blank()
-      Button('要求修改', { buttonStyle: ButtonStyleMode.TEXTUAL }).enabled(!this.questionLocked())
+      Button($r('app.string.desktop_plan_review_discuss'), { buttonStyle: ButtonStyleMode.TEXTUAL }).enabled(!this.questionLocked())
         .onClick((): void => { this.onPlanDecision(this.request?.id ?? '', false); })
-      Button('同意执行').enabled(!this.questionLocked())
+      Button($r('app.string.desktop_plan_review_approve')).enabled(!this.questionLocked())
         .onClick((): void => { this.onPlanDecision(this.request?.id ?? '', true); })
     }
     .width('100%')

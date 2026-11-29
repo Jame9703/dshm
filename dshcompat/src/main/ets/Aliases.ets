@@ -83,6 +83,8 @@ export const SESSION_UPDATE_QUEUE_ENDPOINT: string = 'session/updateQueue';
  * （D2 §8.7.23），因此它给"读会话内容"提供了一条不依赖长连接的兜底通路。
  */
 export const SESSION_PAGE_ENDPOINT: string = 'session/page';
+/** 近期会话事件及其一致性游标。需要更早记录时，从该游标继续调用 session/page。 */
+export const SESSION_EVENTS_ENDPOINT: string = 'session/events';
 /** 会话轨迹流（**流式**，必须走 mux 载体） */
 export const SESSION_FOLLOW_ENDPOINT: string = 'session/follow';
 /** Observe live projections for one session after its history baseline. */

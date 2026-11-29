@@ -18,7 +18,8 @@ import type { DesktopPlanDocument } from './DesktopPlan';
 import { MarkdownRenderer } from '../view/MarkdownRenderer';
 import { DesktopArtifactsPane } from './DesktopArtifactsPane';
 import { DesktopAgentPresetPicker } from './DesktopAgentPresetPicker';
-import { DesktopChangeTarget } from './DesktopArtifacts';
+import { desktopFileName, DesktopChangeTarget } from './DesktopArtifacts';
+import { DesktopReplyFileVocabulary } from './DesktopReplyFileMentions';
 import { DesktopHostActions } from './DesktopHostActions';
 import { DesktopJobsControl } from './DesktopJobsControl';
 import { DesktopSharedTasksSection, DesktopSubagentsControl, desktopSubagentPanelCounts, desktopTeamPanelCounts }
@@ -2216,7 +2217,8 @@ export struct DesktopConversationPane {
       item.process !== undefined ? `:${row.groupProcess}:${row.liveProcessDetail}` : '';
     return this.sessionId + ':' + row.key + flags + (item.process?.version ?? '') + (item.command?.completed ?? '') +
       (item.cordis === undefined ? '' : `:${item.cordis.resultSequence}:${item.cordis.state}:${item.cordis.superseded}`) +
-      (item.referenceLabels === undefined ? '' : JSON.stringify(item.referenceLabels));
+      (item.referenceLabels === undefined ? '' : JSON.stringify(item.referenceLabels)) +
+      (item.fileMentions === undefined ? '' : ':' + item.fileMentions.key);
   }
 
   private toggleTranscriptDetails(key: string): void {
@@ -2296,7 +2298,7 @@ export struct DesktopConversationPane {
       }.width('100%').constraintSize({ maxWidth: this.transcriptContentWidth() })
     } else if (item.message !== undefined) {
       this.Message(item.message, item.attachments ?? [], item.referenceLabels ?? [],
-        row.showReasoning, row.previewReasoning, item.userCopyText ?? '', item.interrupted === true)
+        row.showReasoning, row.previewReasoning, item.userCopyText ?? '', item.interrupted === true, item.fileMentions)
     } else if (item.artifacts !== undefined) {
       DesktopArtifactsPane({ host: this.host, sessionId: this.snapshot?.sessionId ?? '',
         contentMaxWidth: this.transcriptContentWidth(), artifacts: item.artifacts, showCodeDiff: this.developerTools,
@@ -2366,7 +2368,8 @@ export struct DesktopConversationPane {
 
   @Builder
   private Message(item: TrajectoryItem, attachments: DesktopMediaAttachment[], referenceLabels: string[],
-    showReasoning: boolean, previewReasoning: boolean, userCopyText: string, interrupted: boolean) {
+    showReasoning: boolean, previewReasoning: boolean, userCopyText: string, interrupted: boolean,
+    fileMentions?: DesktopReplyFileVocabulary) {
     Column({ space: 7 }) {
       if (item.speaker === Speaker.USER) {
         if (attachments.length > 0) {
@@ -2436,6 +2439,12 @@ export struct DesktopConversationPane {
         if (item.body) {
           MarkdownRenderer({ text: item.body, onLink: this.onLink, typography: this.typography,
             assetHost: this.host, assetSessionId: this.sessionId, assetDirectory: this.sessionDirectory,
+            replyFileMentions: fileMentions,
+            onFileMention: (owner: string, path: string): void => {
+              if (owner && owner === this.sessionId && this.snapshot?.sessionId === owner) {
+                this.onArtifactFile(path, desktopFileName(path));
+              }
+            },
             quoteOwner: this.assistantQuoteOwner(item),
             quoteSourceKey: 'desktopAssistantQuoteSource-' + item.id,
             canQuote: (owner: string): boolean => this.canInsertTranscriptQuote(owner),

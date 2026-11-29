@@ -51,7 +51,7 @@ interface SavedDock {
 function restorable(tab: DesktopDockTab): boolean {
   return tab.kind === DesktopDockKind.FILES || (tab.kind === DesktopDockKind.TERMINAL && tab.terminalLaunch !== true) ||
     tab.file !== undefined ||
-    (tab.plan?.sequence ?? -1) >= 0 || tab.changeLocation !== undefined || tab.chat !== undefined ||
+    (tab.kind === DesktopDockKind.PLAN && !!tab.plan?.callId) || tab.changeLocation !== undefined || tab.chat !== undefined ||
     tab.kind === DesktopDockKind.BROWSER || tab.kind === DesktopDockKind.COMPACTION || tab.kind === DesktopDockKind.TIMELINE;
 }
 
@@ -134,14 +134,15 @@ function restoreTab(row: Object | undefined): DesktopDockTab | undefined {
     return { id: desktopDockResourceId('file', path, source), kind: kind, title: name,
       file: { path: path, name: name }, sourceSessionId: source };
   }
-  const sequence = getNumber(row, 'sequence') ?? -1;
-  if (!Number.isSafeInteger(sequence) || sequence < 0) { return undefined; }
+  const sequence = getNumber(row, 'sequence');
   if (kind === DesktopDockKind.PLAN) {
     const callId = getString(row, 'callId') ?? '';
+    if (!callId || (sequence !== undefined && (!Number.isSafeInteger(sequence) || sequence < 0))) { return undefined; }
     const title = getString(row, 'title') || '计划预览';
-    return callId ? { id: desktopDockResourceId('plan', callId, source), kind: kind, title: title,
-      plan: { sequence: sequence, callId: callId, title: title, markdown: '' }, sourceSessionId: source } : undefined;
+    return { id: desktopDockResourceId('plan', callId, source), kind: kind, title: title,
+      plan: { sequence: sequence, callId: callId, title: title, markdown: '' }, sourceSessionId: source };
   }
+  if (sequence === undefined || !Number.isSafeInteger(sequence) || sequence < 0) { return undefined; }
   if (kind === DesktopDockKind.CHANGES) {
     const index = getNumber(row, 'index') ?? 0;
     return { id: desktopDockResourceId('changes', String(sequence), source), kind: kind, title: '改动审阅', sourceSessionId: source,

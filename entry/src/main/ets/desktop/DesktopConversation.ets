@@ -60,6 +60,7 @@ import { DesktopTeamState } from './DesktopTeam';
 import type { DesktopTeam } from './DesktopTeam';
 import type { DesktopModelCatalog, DesktopModelCatalogResult } from './DesktopModelCatalog';
 import { DesktopReplyTail, DesktopReplyTimeline } from './DesktopReplyTimeline';
+import { DesktopReplyFileVocabulary } from './DesktopReplyFileMentions';
 import { DesktopWorkflowTimeline } from './DesktopWorkflowTimeline';
 import type { DesktopWorkflowRun } from './DesktopWorkflowTimeline';
 import { DesktopPromptQueue, DesktopQueuedPrompt, desktopQueuedPromptPreview, desktopVisiblePromptQueue } from './DesktopPromptQueue';
@@ -96,6 +97,7 @@ export interface DesktopTranscriptItem {
   questionReply?: DesktopQuestionHistoryRow;
   attachments?: DesktopMediaAttachment[];
   referenceLabels?: string[];
+  fileMentions?: DesktopReplyFileVocabulary;
   plan?: DesktopPlanDocument;
   artifacts?: DesktopTurnArtifacts;
   process?: DesktopProcessGroup;
@@ -1333,6 +1335,9 @@ export class DesktopConversation {
         for (const step of process.steps) { previous.steps.push(step); }
       } else {
         current.referenceLabels = current.message?.speaker === Speaker.USER ? this.recallLabels.get(current.sequence) : undefined;
+        current.fileMentions = current.turn !== undefined && current.message?.speaker === Speaker.ASSISTANT &&
+          current.message.body.includes('`') ?
+          this.replyTimeline.fileMentionsForClosing(current.turn, current.sequence) : undefined;
         transcript.push(current);
       }
     }

@@ -1,0 +1,40 @@
+{
+  "string": [
+    {
+      "name": "desktop_plan_review_heading",
+      "value": "Plan review"
+    },
+    {
+      "name": "desktop_plan_review_preview",
+      "value": "View full plan"
+    },
+    {
+      "name": "desktop_plan_review_discuss",
+      "value": "Request changes"
+    },
+    {
+      "name": "desktop_plan_review_approve",
+      "value": "Approve"
+    },
+    {
+      "name": "desktop_plan_preview_title",
+      "value": "Plan preview"
+    },
+    {
+      "name": "desktop_plan_preview_close",
+      "value": "Close plan preview"
+    },
+    {
+      "name": "desktop_plan_preview_loading",
+      "value": "Loading plan"
+    },
+    {
+      "name": "desktop_plan_preview_failed",
+      "value": "Could not load the plan"
+    },
+    {
+      "name": "desktop_plan_preview_retry",
+      "value": "Retry"
+    }
+  ]
+}

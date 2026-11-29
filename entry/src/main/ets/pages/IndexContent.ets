@@ -24,6 +24,7 @@ import type { DesktopGeneralHostAccess } from '../desktop/DesktopGeneralHostPref
 import type { DesktopModelProviderAccess } from '../desktop/DesktopModelProviderReadiness';
 import { desktopPiAiAdoptedKeys, desktopPiAiModelInsertionIndex } from '../desktop/DesktopPiAiModelOrder';
 import type { DesktopHostActions } from '../desktop/DesktopHostActions';
+import { DESKTOP_REMOTE_CONNECTION } from '../desktop/DesktopRemoteConnectionModel';
 import { emptyDesktopAccountSettingsIdentity } from '../desktop/DesktopAccountSettingsModel';
 import type { DesktopAccountSettingsIdentity } from '../desktop/DesktopAccountSettingsModel';
 import type { DesktopPresetDefaultSync } from '../desktop/DesktopPresetDefaults';
@@ -1085,6 +1086,8 @@ export struct IndexContent {
       this.desktopSettingsVisible = true;
       this.panelRegistry.register({ id: 'account', location: PanelLocation.SETTINGS, owner: 'settings',
         label: '账号与余额', order: -10, available: (): boolean => this.desktopAccountIdentity.signedIn });
+      this.panelRegistry.register({ id: DESKTOP_REMOTE_CONNECTION, location: PanelLocation.SETTINGS, owner: 'settings',
+        label: '远程连接', order: 25, available: (): boolean => this.desktopAccountHost !== undefined });
       this.stopDesktopAccount = this.desktopAccountNotices?.observeAccount((identity: DesktopAccountSettingsIdentity): void => {
         this.desktopAccountIdentity = identity;
         if (!identity.signedIn && this.nav.settingsSection === 'account') {
