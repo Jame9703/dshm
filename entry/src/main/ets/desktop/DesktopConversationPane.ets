@@ -1993,7 +1993,16 @@ export struct DesktopConversationPane {
   }
 
   private canSteerQueue(): boolean {
-    return this.primaryStops() && !this.busy && (this.snapshot?.queue.length ?? 0) > 0;
+    const snapshot = this.snapshot;
+    return snapshot !== undefined && snapshot.sessionId === this.sessionId && !snapshot.loading && snapshot.running &&
+      snapshot.queue.length > 0 && this.subagentCanSend() && !this.hasDraft() && !this.busy && !this.stopping &&
+      !this.palette && this.composerControlsVisible();
+  }
+
+  private composerPlaceholder(): Resource {
+    if (this.canSteerQueue()) { return $r('app.string.desktop_composer_steer_queue'); }
+    return this.snapshot?.planMode === true ? $r('app.string.desktop_composer_plan_placeholder') :
+      $r('app.string.desktop_chat_placeholder');
   }
 
   private handleSend(alternateDelivery: boolean = false): void {
@@ -2153,9 +2162,12 @@ export struct DesktopConversationPane {
       return false;
     }
     if (this.palette === 'reference' && this.referenceLoading) { return true; }
-    const accelerated = event.getModifierKeyState?.(['Ctrl']) === true;
+    const control = event.getModifierKeyState?.(['Ctrl']) === true;
+    const meta = event.metaKey === 1;
+    if ((control && meta) || event.getModifierKeyState?.(['Alt']) === true) { return true; }
+    const accelerated = control || meta;
     if (item !== undefined) { this.pickPalette(item.id); }
-    else if (accelerated && this.canSteerQueue() && !this.palette) { this.onSteerQueue(); }
+    else if (accelerated && this.canSteerQueue()) { this.onSteerQueue(); }
     else if (this.hasDraft()) { this.handleSend(accelerated); }
     return true;
   }
@@ -3009,10 +3021,7 @@ export struct DesktopConversationPane {
       }
       Stack({ alignContent: Alignment.TopStart }) {
         RichEditor({ controller: this.composer.controller })
-        .placeholder(this.snapshot?.planMode === true ?
-        '描述你的任务以生成计划' : (this.canSteerQueue() ? '按 Ctrl+Enter 插话发送排队消息' :
-          $r('app.string.desktop_chat_placeholder')),
-        { font: { size: this.typography.textSize, family: this.typography.textFamily } })
+        .placeholder(this.composerPlaceholder(), { font: { size: this.typography.textSize, family: this.typography.textFamily } })
         .key('desktopSlashComposer').enterKeyType(EnterKeyType.Send)
         .width('100%').height(66).borderRadius(16).padding({ left: 12, right: 12, top: 10 })
         .backgroundColor(Color.Transparent)

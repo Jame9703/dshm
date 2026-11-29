@@ -9,7 +9,8 @@ import { desktopDockTabRevealDelta } from '../desktop/DesktopDockTabScroll';
 import { getArray, getRecord, getString, parseTarget, randomUuid } from 'connection';
 import type { RpcResult } from 'connection';
 import { REMOTE_ACCESS_FOLLOW_ENDPOINT, SESSION_FORK_ENDPOINT, SESSION_PAGE_ENDPOINT, SESSION_RENAME_ENDPOINT,
-  WORKSPACE_ARCHIVE_SESSION_ENDPOINT, WORKSPACE_DELETE_ENDPOINT, WORKSPACE_RENAME_ENDPOINT } from 'dshcompat';
+  WORKSPACE_ARCHIVE_SESSION_ENDPOINT, WORKSPACE_DELETE_ENDPOINT, WORKSPACE_PIN_SESSION_ENDPOINT,
+  WORKSPACE_RENAME_ENDPOINT, WORKSPACE_UNPIN_SESSION_ENDPOINT } from 'dshcompat';
 import type { DesktopInteraction, DesktopQuestionAnswer } from '../desktop/DesktopInteractions';
 import { observeDesktopApprovalKeyRelease } from '../desktop/DesktopApprovalKeyFence';
 import { localDesktopQuestionDrafts } from '../desktop/DesktopQuestionDrafts';
@@ -118,7 +119,7 @@ import { DesktopArchiveDialog, DesktopArchiveFilter, desktopArchiveActivity } fr
 import { DesktopWorkspaceRemovalDialog } from '../desktop/DesktopWorkspaceRemovalDialog';
 import { DesktopRenameDialog } from '../desktop/DesktopRenameDialog';
 import { DesktopWorkspaceFolderDialog } from '../desktop/DesktopWorkspaceFolderDialog';
-import { DesktopArchivedSessionAccess } from '../desktop/DesktopArchivedSessionAccess';
+import { DesktopSessionRowAccess } from '../desktop/DesktopSessionRowAccess';
 import type { DesktopArchiveNotice, DesktopArchiveRequest } from '../desktop/DesktopSessionArchive';
 import type { DesktopConversation, DesktopConversationSnapshot } from '../desktop/DesktopConversation';
 import { DesktopAccountSessionNotice, DesktopWorkspaceData } from '../desktop/DesktopWorkspaceData';
@@ -361,7 +362,12 @@ struct DesktopWorkspace {
   @State private archivedIds: string[] = [];
   @State private archiveFilter: DesktopArchiveFilter = DesktopArchiveFilter.HIDE;
   @State private archivedAccessRevision: number = 0;
-  private readonly archivedSessionAccess = new DesktopArchivedSessionAccess();
+  private readonly sessionRowAccess = new DesktopSessionRowAccess();
+  @State private hoveredSessionRow: string = '';
+  @State private focusedSessionRow: string = '';
+  @State private menuSessionRow: string = '';
+  private sessionRowFocusRevision: number = 0;
+  private sessionRowAccessRequested: boolean = false;
   private archivedAccessGeneration: number = 0;
   private archivedAccessTimer: number = -1;
   private stopArchivedAccess?: () => void;
@@ -827,7 +833,8 @@ struct DesktopWorkspace {
       this.settleWorkspaceRemoval();
       if (!this.ready && this.data !== undefined) { this.restoreTerminalHolds(this.data, host, snapshot); }
       this.ready = true;
-      if (this.archiveFilter !== DesktopArchiveFilter.HIDE) {
+      if (this.stopArchivedAccess === undefined &&
+        (this.pinned.length > 0 || this.archiveFilter !== DesktopArchiveFilter.HIDE)) {
         this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => { this.syncArchivedAccess(); }));
       }
     }, (snapshot: DesktopConversationSnapshot): void => {
@@ -1405,7 +1412,7 @@ struct DesktopWorkspace {
         action: (): void => { this.showDockChat({ id: session.id, subagent: desktopSubagentFromSummary(session) }, session.title); } },
       { value: pinned ? '取消置顶' : '置顶会话',
         icon: pinned ? $r('app.media.dsh_session_pin_fill') : $r('app.media.dsh_session_pin_outline'), action: (): void => {
-        this.manage(pinned ? 'workspace/unpinSession' : 'workspace/pinSession', { 'sessionId': session.id });
+        this.manage(pinned ? WORKSPACE_UNPIN_SESSION_ENDPOINT : WORKSPACE_PIN_SESSION_ENDPOINT, { 'sessionId': session.id });
       } },
       { value: '重命名会话', icon: $r('app.media.dsh_dock_edit'),
         action: (): void => { this.showRename(session.id, false, sessionListStoredTitle(session)); } },
@@ -1511,7 +1518,7 @@ struct DesktopWorkspace {
   }
 
   private canEditArchivedSession(id: string, endpoint: string): boolean {
-    return this.archivedAccessRevision > 0 && this.archivedSessionAccess.allows(id, endpoint);
+    return this.sessionRowActionAllowed(id, endpoint);
   }
 
   private archivedActionCurrent(data: DesktopWorkspaceData | undefined, id: string, endpoint: string): boolean {
@@ -1525,13 +1532,19 @@ struct DesktopWorkspace {
     this.stopArchivedAccess = undefined;
     stop?.();
     if (this.archivedAccessTimer >= 0) { clearTimeout(this.archivedAccessTimer); this.archivedAccessTimer = -1; }
-    if (this.archivedSessionAccess.reset()) { this.archivedAccessRevision++; }
+    this.sessionRowAccessRequested = false;
+    this.sessionRowFocusRevision++;
+    if (this.hoveredSessionRow) { this.hoveredSessionRow = ''; }
+    if (this.focusedSessionRow) { this.focusedSessionRow = ''; }
+    if (this.menuSessionRow) { this.menuSessionRow = ''; }
+    if (this.sessionRowAccess.reset()) { this.archivedAccessRevision++; }
   }
 
   private syncArchivedAccess(): void {
     const data = this.data;
+    const viewingArchive = this.archiveFilter !== DesktopArchiveFilter.HIDE && this.archivedIds.length > 0;
     if (!this.pageActive || !this.pageVisible || !this.ready || data === undefined ||
-      this.archiveFilter === DesktopArchiveFilter.HIDE || this.archivedIds.length === 0) {
+      (!viewingArchive && !this.sessionRowAccessRequested && this.pinned.length === 0)) {
       this.clearArchivedAccess();
       return;
     }
@@ -1543,7 +1556,7 @@ struct DesktopWorkspace {
       if (!current()) { return; }
       this.archivedAccessGeneration++;
       this.stopArchivedAccess = undefined;
-      if (this.archivedSessionAccess.unavailable()) { this.archivedAccessRevision++; }
+      if (this.sessionRowAccess.unavailable()) { this.archivedAccessRevision++; }
       this.archivedAccessTimer = setTimeout((): void => {
         this.archivedAccessTimer = -1;
         this.syncArchivedAccess();
@@ -1551,13 +1564,69 @@ struct DesktopWorkspace {
     };
     const stop = data.actions.watch(REMOTE_ACCESS_FOLLOW_ENDPOINT, {}, {
       onItem: (frame: Object): void => {
-        if (current() && this.archivedSessionAccess.observe(frame)) { this.archivedAccessRevision++; }
+        if (current() && this.sessionRowAccess.observe(frame)) { this.archivedAccessRevision++; }
       },
       onError: ended, onEnd: ended
     });
     if (!current()) { stop?.(); return; }
     this.stopArchivedAccess = stop;
     if (stop === undefined) { ended(); }
+  }
+
+  private requestSessionRowAccess(): void {
+    if (this.sessionRowAccessRequested) { return; }
+    this.sessionRowAccessRequested = true;
+    this.syncArchivedAccess();
+  }
+
+  private sessionRowActionAllowed(id: string, endpoint: string): boolean {
+    return this.archivedAccessRevision > 0 && this.sessionRowAccess.allows(id, endpoint);
+  }
+
+  private sessionRowHasActions(id: string): boolean {
+    return this.hoveredSessionRow === id || this.focusedSessionRow === id || this.menuSessionRow === id;
+  }
+
+  private sessionRowHover(id: string, hovered: boolean): void {
+    if (hovered) {
+      this.hoveredSessionRow = id;
+      this.requestSessionRowAccess();
+    } else if (this.hoveredSessionRow === id) { this.hoveredSessionRow = ''; }
+  }
+
+  private sessionRowFocus(id: string, focused: boolean): void {
+    if (!focused && this.focusedSessionRow !== id) { return; }
+    const revision = ++this.sessionRowFocusRevision;
+    if (focused) {
+      this.focusedSessionRow = id;
+      this.requestSessionRowAccess();
+      return;
+    }
+    // Let focus move between the title, menu and quick buttons before removing the controls.
+    this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
+      if (revision === this.sessionRowFocusRevision) { this.focusedSessionRow = ''; }
+    }));
+  }
+
+  private sessionRowMenuOptions(id: string): MenuOptions {
+    const options = desktopMenuOptions(Placement.BottomRight);
+    options.onAppear = (): void => { this.menuSessionRow = id; this.requestSessionRowAccess(); };
+    options.onDisappear = (): void => { if (this.menuSessionRow === id) { this.menuSessionRow = ''; } };
+    return options;
+  }
+
+  private sessionRowPinEndpoint(id: string): string {
+    return this.pinned.includes(id) ? WORKSPACE_UNPIN_SESSION_ENDPOINT : WORKSPACE_PIN_SESSION_ENDPOINT;
+  }
+
+  private activateSessionRowAction(session: SessionListItem, endpoint: string): void {
+    if (!this.pageActive || !this.pageVisible || this.workspaceBusy || this.archivedIds.includes(session.id) ||
+      !this.sessionRowActionAllowed(session.id, endpoint)) { return; }
+    if (endpoint === WORKSPACE_ARCHIVE_SESSION_ENDPOINT) {
+      this.archiveSession(session.id, this.accessibilityLabel(this.sessionLabel(session)));
+    } else if (endpoint === this.sessionRowPinEndpoint(session.id)) {
+      this.manage(endpoint, { 'sessionId': session.id });
+    }
   }
 
   private saveSidebarView(): void {
@@ -4584,6 +4653,18 @@ struct DesktopWorkspace {
   }
 
   @Builder
+  private SessionRowQuickAction(session: SessionListItem, endpoint: string, key: string, icon: Resource, label: Resource) {
+    Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+      Image(icon).width(14).height(14).supportSvg2(true).draggable(false).accessibilityLevel('no')
+    }.key(key + session.id).width(30).height(30).padding(0).borderRadius(7)
+      .backgroundColor(Color.Transparent).focusOnTouch(false).enabled(!this.workspaceBusy)
+      .accessibilityText(label)
+      .onFocus((): void => { this.sessionRowFocus(session.id, true); })
+      .onBlur((): void => { this.sessionRowFocus(session.id, false); })
+      .onClick((): void => { this.activateSessionRowAction(session, endpoint); })
+  }
+
+  @Builder
   private SessionRow(groupId: string, depth: number, session: SessionListItem, archived: boolean) {
     Row() {
       Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
@@ -4598,13 +4679,14 @@ struct DesktopWorkspace {
                 this.showRename(session.id, false, sessionListStoredTitle(session), archived ? owner : undefined);
               }
             }))
-          if (!session.blank) {
+          if (!session.blank && !this.sessionRowHasActions(session.id)) {
             Text(this.sidebarSessionLabel(session, archived)).key('desktopSessionTrailing-' + session.id)
               .fontSize(11).fontColor(!archived && this.sidebarPending.has(session.id) ?
                 $r('sys.color.font_secondary') : $r('sys.color.font_tertiary')).maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ maxWidth: 76 }).accessibilityLevel('no')
           }
-          if (!archived && this.pinned.includes(session.id)) {
+          if (!archived && this.pinned.includes(session.id) &&
+            !this.sessionRowActionAllowed(session.id, WORKSPACE_UNPIN_SESSION_ENDPOINT)) {
             Image($r('app.media.dsh_session_pin_fill')).width(14).height(14).supportSvg2(true)
               .draggable(false).accessibilityText('已置顶')
           }
@@ -4616,6 +4698,8 @@ struct DesktopWorkspace {
       .accessibilityText(this.accessibilityLabel(this.sessionLabel(session)))
       .accessibilityDescription(this.sidebarSessionDescription(session, archived))
       .accessibilitySelected(this.sessionId === session.id)
+      .onFocus((): void => { if (!session.blank) { this.sessionRowFocus(session.id, true); } })
+      .onBlur((): void => { this.sessionRowFocus(session.id, false); })
       .priorityGesture(GestureGroup(GestureMode.Exclusive,
         PanGesture({ direction: PanDirection.All, distance: 8 }).allowedTypes([SourceTool.MOUSE, SourceTool.TOUCHPAD])
           .onActionStart((event: GestureEvent): void => { this.beginSessionDrag(event, groupId, session, archived); })
@@ -4646,16 +4730,36 @@ struct DesktopWorkspace {
         .key('desktopSessionMenu-' + session.id).width(32).height(32).borderRadius(7)
         .backgroundColor(Color.Transparent).focusOnTouch(false).enabled(!this.workspaceBusy)
         .accessibilityText('管理会话 ' + this.accessibilityLabel(this.sessionLabel(session)))
-        .bindMenu(this.sessionActions(session), desktopMenuOptions(Placement.BottomRight))
+        .onFocus((): void => { this.sessionRowFocus(session.id, true); })
+        .onBlur((): void => { this.sessionRowFocus(session.id, false); })
+        .bindMenu(this.sessionActions(session), this.sessionRowMenuOptions(session.id))
+        if (!archived && this.sessionRowHasActions(session.id) &&
+          this.sessionRowActionAllowed(session.id, WORKSPACE_ARCHIVE_SESSION_ENDPOINT)) {
+          this.SessionRowQuickAction(session, WORKSPACE_ARCHIVE_SESSION_ENDPOINT, 'desktopSessionQuickArchive-',
+            $r('app.media.dsh_session_archive_outline'), $r('app.string.desktop_session_row_archive'))
+        }
+        if (!archived && (this.sessionRowHasActions(session.id) || this.pinned.includes(session.id)) &&
+          this.sessionRowActionAllowed(session.id, this.sessionRowPinEndpoint(session.id))) {
+          this.SessionRowQuickAction(session, this.sessionRowPinEndpoint(session.id), 'desktopSessionQuickPin-',
+            this.pinned.includes(session.id) ? $r('app.media.dsh_session_pin_fill') : $r('app.media.dsh_session_pin_outline'),
+            this.pinned.includes(session.id) ? $r('app.string.desktop_session_row_unpin') : $r('app.string.desktop_session_row_pin'))
+        }
       }
     }
     .width('100%').borderRadius(8).padding({ left: Math.min(7, depth) * 12 })
     .border({ width: { top: this.sessionInsertion?.id === session.id && !this.sessionInsertion?.after ? 2 : 0,
       bottom: this.sessionInsertion?.id === session.id && this.sessionInsertion?.after ? 2 : 0 },
       color: $r('sys.color.ohos_id_color_activated') })
-    .backgroundColor(this.sessionId === session.id ? $r('app.color.workspace_selection') : Color.Transparent)
+    .backgroundColor(this.sessionId === session.id || this.sessionRowHasActions(session.id) ?
+      $r('app.color.workspace_selection') : Color.Transparent)
+    .onHover((hovered: boolean): void => { if (!session.blank) { this.sessionRowHover(session.id, hovered); } })
     .onAreaChange((_, area: Area): void => { this.sessionRowBounds.set(session.id, area); })
-    .onDisAppear((): void => { this.sessionRowBounds.delete(session.id); })
+    .onDisAppear((): void => {
+      this.sessionRowBounds.delete(session.id);
+      this.sessionRowHover(session.id, false);
+      this.sessionRowFocus(session.id, false);
+      if (this.menuSessionRow === session.id) { this.menuSessionRow = ''; }
+    })
   }
 
   @Builder

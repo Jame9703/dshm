@@ -52,6 +52,7 @@ interface DesktopQuestionState {
   progress?: DesktopQuestionProgress;
   held: boolean;
   hidden: boolean;
+  submitted?: boolean;
 }
 
 interface DesktopContinuedAnswer {
@@ -495,6 +496,14 @@ export class DesktopInteractions {
         }
       }
     }
+    for (const callId of state.queued) {
+      if (queued.has(callId)) { continue; }
+      const row = state.continued.find((question: DesktopInteraction): boolean => question.callId === callId);
+      if (row === undefined) { continue; }
+      const local = this.readQuestionState(row);
+      if (local !== undefined) { local.submitted = false; }
+      if (local?.hidden !== true) { row.presentationOrder = this.nextPresentationOrder(); }
+    }
     state.queued = queued;
     state.inboxSequence = sequence;
   }
@@ -617,7 +626,7 @@ export class DesktopInteractions {
   }
 
   private hideSubmittedQuestion(row: DesktopInteraction): void {
-    this.questionState(row).hidden = true;
+    this.questionState(row).submitted = true;
     const key = this.questionKey(row);
     if (this.questionReceipts.get(key)?.phase === 'resubmit') { this.questionReceipts.delete(key); }
   }
@@ -683,7 +692,9 @@ export class DesktopInteractions {
     const row = this.questionRow(id);
     if (row === undefined) { return; }
     if (this.pendingReceipt(row) === undefined && !this.answeringContinued(row)) {
-      this.questionState(row).hidden = false;
+      const state = this.questionState(row);
+      state.hidden = false;
+      state.submitted = false;
       row.reviewHidden = false;
     }
     // Equal-ranked cards share the composer. A tool-row reveal republishes that card last.
@@ -718,7 +729,8 @@ export class DesktopInteractions {
   private async sendContinuedAnswer(event: DesktopInteraction, encoded: Object): Promise<string> {
     const state = this.questionProjections.get(event.sessionId);
     if (state === undefined || state.submissions.has(event.callId)) { return '正在提交这项回答'; }
-    if (this.readQuestionState(event)?.hidden === true) { return '请先重新打开这项提问'; }
+    const local = this.readQuestionState(event);
+    if (local?.hidden === true || local?.submitted === true) { return '请先重新打开这项提问'; }
     let releaseSender: () => void = (): void => {};
     const projected = new Promise<string>((resolve: (value: string) => void): void => {
       releaseSender = (): void => { resolve(''); };
@@ -910,7 +922,8 @@ export class DesktopInteractions {
         applicationApproval: row.applicationApproval, approvalSubmitting: this.settling.has(row),
         applicationApprovalCopy: row.applicationApproval === undefined ? undefined :
           applicationApprovalCopy(row.applicationApproval, (this.owner ?? this).locale),
-        questionProgress: state?.progress, questionHidden: state?.hidden, questionHeld: state?.held,
+        questionProgress: state?.progress, questionHidden: state?.hidden === true || state?.submitted === true,
+        questionHeld: state?.held,
         waitDeadline: claim?.claimDeadline,
         waitPausedMs: claim?.claimPausedMs };
     }));

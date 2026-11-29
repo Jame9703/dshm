@@ -201,26 +201,37 @@ interface StoredShortcuts {
   overrides: StoredShortcut[];
 }
 
+export enum DesktopShortcutSaveStatus { SAVED, STALE, FAILED }
+
+export interface DesktopShortcutSaveResult {
+  status: DesktopShortcutSaveStatus;
+  problem: string;
+}
+
 export async function saveDesktopShortcuts(context: common.Context | undefined, previous: DesktopShortcutSettings,
-  overrides: DesktopShortcutOverride[]): Promise<string> {
-  if (context === undefined || previous.problem) { return '快捷键尚未准备好，请稍后重试。'; }
-  if (saving) { return '快捷键配置正在保存，请稍后重试。'; }
+  overrides: DesktopShortcutOverride[]): Promise<DesktopShortcutSaveResult> {
+  if (context === undefined || previous.problem) {
+    return { status: DesktopShortcutSaveStatus.FAILED, problem: '快捷键尚未准备好，请稍后重试。' };
+  }
+  if (saving) {
+    return { status: DesktopShortcutSaveStatus.FAILED, problem: '快捷键配置正在保存，请稍后重试。' };
+  }
   const data: StoredShortcuts = { version: 1, overrides: overrides.map((entry: DesktopShortcutOverride): StoredShortcut =>
     ({ id: entry.id, code: entry.binding.code, ctrl: entry.binding.ctrl, alt: entry.binding.alt, shift: entry.binding.shift })) };
   saving = true;
   try {
     const prefs = store(context);
-    if (prefs.getSync(BINDINGS, '') !== previous.raw) { return '快捷键配置已更新。请核对最新键位后再保存。'; }
+    if (prefs.getSync(BINDINGS, '') !== previous.raw) { return { status: DesktopShortcutSaveStatus.STALE, problem: '' }; }
     try {
       await prefs.put(BINDINGS, JSON.stringify(data));
       await prefs.flush();
     } catch (_) {
       prefs.putSync(BINDINGS, previous.raw);
-      return '保存失败。原快捷键已保留，请重试。';
+      return { status: DesktopShortcutSaveStatus.FAILED, problem: '保存失败。原快捷键已保留，请重试。' };
     }
-    return '';
+    return { status: DesktopShortcutSaveStatus.SAVED, problem: '' };
   } catch (_) {
-    return '无法保存快捷键配置，请重试。';
+    return { status: DesktopShortcutSaveStatus.FAILED, problem: '无法保存快捷键配置，请重试。' };
   } finally {
     saving = false;
   }

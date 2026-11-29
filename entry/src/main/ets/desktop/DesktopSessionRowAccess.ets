@@ -1,11 +1,22 @@
 import { getArray, getBoolean, getRecord, getString } from 'connection';
-import { SESSION_FORK_ENDPOINT, SESSION_RENAME_ENDPOINT } from 'dshcompat';
+import { SESSION_FORK_ENDPOINT, SESSION_RENAME_ENDPOINT, WORKSPACE_ARCHIVE_SESSION_ENDPOINT,
+  WORKSPACE_PIN_SESSION_ENDPOINT, WORKSPACE_UNPIN_SESSION_ENDPOINT } from 'dshcompat';
 
 const RENAME: number = 1;
 const FORK: number = 2;
+const ARCHIVE: number = 4;
+const PIN: number = 8;
+const UNPIN: number = 16;
 
-function archivedActionBit(endpoint: string): number {
-  return endpoint === SESSION_RENAME_ENDPOINT ? RENAME : endpoint === SESSION_FORK_ENDPOINT ? FORK : 0;
+function rowActionBit(endpoint: string): number {
+  switch (endpoint) {
+    case SESSION_RENAME_ENDPOINT: return RENAME;
+    case SESSION_FORK_ENDPOINT: return FORK;
+    case WORKSPACE_ARCHIVE_SESSION_ENDPOINT: return ARCHIVE;
+    case WORKSPACE_PIN_SESSION_ENDPOINT: return PIN;
+    case WORKSPACE_UNPIN_SESSION_ENDPOINT: return UNPIN;
+    default: return 0;
+  }
 }
 
 function validGrant(grant: Object): boolean {
@@ -16,14 +27,14 @@ function validGrant(grant: Object): boolean {
     actions !== undefined && actions.every((action: Object): boolean => typeof action === 'string');
 }
 
-/** Session-only projection of the Host's remote access stream for archived row actions. */
-export class DesktopArchivedSessionAccess {
+/** Session-specific grants for the sidebar actions. Global grants use a distinct resource. */
+export class DesktopSessionRowAccess {
   private owner: boolean = false;
   private ready: boolean = false;
   private readonly sessions = new Map<string, number>();
 
   allows(session: string, endpoint: string): boolean {
-    const bit = archivedActionBit(endpoint);
+    const bit = rowActionBit(endpoint);
     return !!session && bit !== 0 && this.ready && (this.owner || ((this.sessions.get(session) ?? 0) & bit) !== 0);
   }
 
@@ -71,8 +82,9 @@ export class DesktopArchivedSessionAccess {
     const actions = getArray(grant, 'actions');
     let bits = 0;
     if (actions !== undefined && actions.every((action: Object): boolean => typeof action === 'string')) {
-      if (actions.includes(SESSION_RENAME_ENDPOINT)) { bits |= RENAME; }
-      if (actions.includes(SESSION_FORK_ENDPOINT)) { bits |= FORK; }
+      for (const action of actions) {
+        if (typeof action === 'string') { bits |= rowActionBit(action); }
+      }
     }
     if (bits === 0) { return this.sessions.delete(id); }
     if (this.sessions.get(id) === bits) { return false; }

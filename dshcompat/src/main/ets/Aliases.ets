@@ -171,6 +171,8 @@ export const WORKSPACE_RENAME_ENDPOINT: string = 'workspace/rename';
  * 官方语义是"注册表全局归档集"：客户端按它把会话从常规列表里过滤掉。
  */
 export const WORKSPACE_ARCHIVE_SESSION_ENDPOINT: string = 'workspace/archiveSession';
+export const WORKSPACE_PIN_SESSION_ENDPOINT: string = 'workspace/pinSession';
+export const WORKSPACE_UNPIN_SESSION_ENDPOINT: string = 'workspace/unpinSession';
 
 /**
  * 技能清单（E135）。请求 `{request:{scope?}}`（REQUEST 形态），回复为技能摘要列表。

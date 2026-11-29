@@ -1,7 +1,7 @@
 import { KeyCode } from '@kit.InputKit';
 import { dialogMaterial } from 'platform';
 import { DesktopShortcut, desktopShortcutEqual, desktopShortcutFromEvent, desktopShortcutIssue, desktopShortcutLabels,
-  desktopShortcutRows, EMPTY_DESKTOP_SHORTCUT, readDesktopShortcuts,
+  desktopShortcutRows, DesktopShortcutSaveStatus, EMPTY_DESKTOP_SHORTCUT, readDesktopShortcuts,
   saveDesktopShortcuts } from './DesktopShortcuts';
 import type { DesktopShortcutKey, DesktopShortcutOverride, DesktopShortcutRow, DesktopShortcutSettings } from './DesktopShortcuts';
 
@@ -27,13 +27,15 @@ struct DesktopShortcutReference {
   @State private rows: DesktopShortcutRow[] = [];
   @State private query: string = '';
   @State private editing: string = '';
-  @State private feedback: string = '';
+  @State private feedback: ResourceStr = '';
   @State private failed: boolean = false;
   @State private busy: boolean = false;
   @State private confirmReset: boolean = false;
   @State private count: number = 0;
   @State private readable: boolean = true;
   @State private preview: string[] = [];
+  @State private needsReview: boolean = false;
+  @State private retryBinding?: DesktopShortcutKey = undefined;
   private prefs: DesktopShortcutSettings = { overrides: [], raw: '', problem: '' };
   private pending: DesktopShortcutKey = EMPTY_DESKTOP_SHORTCUT;
   private active: boolean = false;
@@ -53,7 +55,7 @@ struct DesktopShortcutReference {
     this.count = this.prefs.overrides.length;
   }
 
-  private report(message: string, error: boolean): void {
+  private report(message: ResourceStr, error: boolean): void {
     this.feedback = message;
     this.failed = error;
   }
@@ -83,9 +85,8 @@ struct DesktopShortcutReference {
   }
 
   private startRecording(id: string): void {
+    this.stopRecording();
     this.editing = id;
-    this.pending = EMPTY_DESKTOP_SHORTCUT;
-    this.preview = [];
     this.feedback = '';
   }
 
@@ -93,16 +94,19 @@ struct DesktopShortcutReference {
     this.editing = '';
     this.pending = EMPTY_DESKTOP_SHORTCUT;
     this.preview = [];
+    this.needsReview = false;
+    this.retryBinding = undefined;
   }
 
   private recorderKey(event: KeyEvent, row: DesktopShortcutRow): boolean {
     if (event.keyCode === KeyCode.KEYCODE_TAB) { return false; }
+    if (this.busy || this.editing !== row.id) { return true; }
     if (event.keyCode === KeyCode.KEYCODE_ESCAPE && event.type === KeyType.Down) {
       this.stopRecording();
       this.feedback = '';
       return true;
     }
-    if (this.busy || this.editing !== row.id) { return true; }
+    if (this.needsReview || !this.readable) { return true; }
     const code = event.keyCode;
     if (event.type === KeyType.Down) {
       if ([KeyCode.KEYCODE_CTRL_LEFT, KeyCode.KEYCODE_CTRL_RIGHT, KeyCode.KEYCODE_ALT_LEFT,
@@ -116,6 +120,7 @@ struct DesktopShortcutReference {
         return true;
       }
       if (this.pending.code === code) { return true; }
+      this.retryBinding = undefined;
       const binding = desktopShortcutFromEvent(event);
       const issue = event.metaKey === 1 ? '系统键无法用于 ArkUI 快捷键。' :
         desktopShortcutIssue(binding);
@@ -129,38 +134,64 @@ struct DesktopShortcutReference {
     } else if (event.type === KeyType.Up && this.pending.code === code) {
       const value = this.pending;
       this.pending = EMPTY_DESKTOP_SHORTCUT;
-      const conflicts = this.rows.filter((other: DesktopShortcutRow): boolean =>
-        other.id !== row.id && !other.occupiedBy && desktopShortcutEqual(other.binding, value));
-      if (conflicts.length > 0) {
-        const labels = conflicts.map((other: DesktopShortcutRow): string => other.label).join(', ');
-        const message = this.getUIContext().getHostContext()?.resourceManager
-          .getStringSync($r('app.string.desktop_shortcut_conflict'), labels);
-        this.report(message ?? `已被「${labels}」占用`, true);
-      } else { this.saveRow(row.id, value); }
+      this.saveRecordedBinding(row.id, value);
     }
     return true;
   }
 
   private saveRow(id: string, key?: DesktopShortcutKey): void {
+    if (this.busy || this.needsReview || this.editing !== id || !this.readable) { return; }
     const next = this.prefs.overrides.filter((item: DesktopShortcutOverride): boolean => item.id !== id);
     if (key !== undefined) { next.push({ id: id, binding: key }); }
-    this.persist(next);
+    this.persist(next, false, key !== undefined && key.code !== 0 ? key : undefined);
   }
 
-  private async persist(next: DesktopShortcutOverride[], reset: boolean = false): Promise<void> {
+  private saveRecordedBinding(id: string, value: DesktopShortcutKey): void {
+    if (this.busy || this.needsReview || !this.readable || this.editing !== id) { return; }
+    this.retryBinding = undefined;
+    this.preview = desktopShortcutLabels(value);
+    const conflicts = this.rows.filter((other: DesktopShortcutRow): boolean =>
+      other.id !== id && !other.occupiedBy && desktopShortcutEqual(other.binding, value));
+    if (conflicts.length > 0) {
+      const labels = conflicts.map((other: DesktopShortcutRow): string => other.label).join(', ');
+      const message = this.getUIContext().getHostContext()?.resourceManager
+        .getStringSync($r('app.string.desktop_shortcut_conflict'), labels);
+      this.report(message ?? `已被「${labels}」占用`, true);
+    } else { this.saveRow(id, value); }
+  }
+
+  private reviewLatest(): void {
+    if (this.needsReview && this.readable && !this.busy) {
+      this.needsReview = false;
+      this.feedback = '';
+    }
+  }
+
+  private retrySave(id: string): void {
+    const binding = this.retryBinding;
+    if (binding !== undefined) { this.saveRecordedBinding(id, binding); }
+  }
+
+  private async persist(next: DesktopShortcutOverride[], reset: boolean = false,
+    recorded?: DesktopShortcutKey): Promise<void> {
     if (this.busy || this.prefs.problem) { return; }
     this.busy = true;
-    const problem = await saveDesktopShortcuts(this.getUIContext().getHostContext(), this.prefs, next);
-    if (!problem) { this.onChanged(); }
+    if (recorded === undefined) { this.preview = []; }
+    const reviewed = this.prefs.raw;
+    const result = await saveDesktopShortcuts(this.getUIContext().getHostContext(), this.prefs, next);
+    if (result.status === DesktopShortcutSaveStatus.SAVED) { this.onChanged(); }
     if (!this.active) { return; }
     this.reload();
     this.busy = false;
-    if (problem) {
-      this.report(problem, true);
-    } else {
+    if (result.status === DesktopShortcutSaveStatus.SAVED) {
       this.stopRecording();
       this.confirmReset = false;
       this.report(reset ? '已恢复默认快捷键' : '已修改', false);
+    } else {
+      this.retryBinding = recorded;
+      const stale = result.status === DesktopShortcutSaveStatus.STALE || (this.readable && this.prefs.raw !== reviewed);
+      this.needsReview = stale && this.editing.length > 0;
+      this.report(stale ? $r('app.string.desktop_shortcut_stale') : result.problem, true);
     }
   }
 
@@ -231,11 +262,22 @@ struct DesktopShortcutReference {
       if (this.editing === row.id) {
         Row({ space: 3 }) {
           Text('松开组合键即保存').fontSize(11).fontColor($r('sys.color.font_secondary')).layoutWeight(1)
-          Button('移除', { buttonStyle: ButtonStyleMode.TEXTUAL }).fontSize(12).enabled(!this.busy && row.binding.code !== 0)
+          Button('移除', { buttonStyle: ButtonStyleMode.TEXTUAL }).fontSize(12)
+            .enabled(!this.busy && !this.needsReview && this.readable && row.binding.code !== 0)
             .key('desktopShortcutRemove').onClick((): void => this.saveRow(row.id, EMPTY_DESKTOP_SHORTCUT))
-          Button('恢复默认', { buttonStyle: ButtonStyleMode.TEXTUAL }).fontSize(12).enabled(!this.busy && row.modified)
+          Button('恢复默认', { buttonStyle: ButtonStyleMode.TEXTUAL }).fontSize(12)
+            .enabled(!this.busy && !this.needsReview && this.readable && row.modified)
             .key('desktopShortcutRestore').onClick((): void => this.saveRow(row.id))
         }.width('100%')
+        if (this.needsReview) {
+          Button($r('app.string.desktop_shortcut_review_latest'), { buttonStyle: ButtonStyleMode.TEXTUAL })
+            .key('desktopShortcutReviewLatest').fontSize(12).enabled(!this.busy && this.readable)
+            .onClick((): void => this.reviewLatest())
+        } else if (this.retryBinding !== undefined) {
+          Button($r('app.string.desktop_shortcut_retry_save'), { buttonStyle: ButtonStyleMode.TEXTUAL })
+            .key('desktopShortcutRetrySave').fontSize(12).enabled(!this.busy && this.readable)
+            .onClick((): void => this.retrySave(row.id))
+        }
       }
     }.width('100%')
   }
