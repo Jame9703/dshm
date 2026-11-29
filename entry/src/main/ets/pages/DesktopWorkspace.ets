@@ -90,7 +90,7 @@ import { DesktopShortcut, desktopShortcutEqual, desktopShortcutFromEvent, deskto
 import type { DesktopShortcutRow } from '../desktop/DesktopShortcuts';
 import { desktopDockCloseFloat, desktopDockCloseTab, desktopDockFloat, desktopDockFloatPosition, desktopDockFloatRect,
   desktopDockFocusFloat, desktopDockMerge, desktopDockMoveTab, desktopDockOpen, desktopDockSeatFloat, desktopDockSelect,
-  desktopDockPresentation, desktopDockResize, desktopDockSplit, desktopDockSplitFraction, desktopDockTab,
+  desktopDockPresentation, desktopDockReplaceGuide, desktopDockResize, desktopDockSplit, desktopDockSplitFraction, desktopDockTab,
   desktopDockBindTerminal, desktopDockBrowserAddress, desktopDockChatTab, desktopDockNavigatePreview, desktopDockOpenPreviewIn,
   desktopDockResolvePlanTitle, desktopDockResourceId,
   desktopDockTerminalIds,
@@ -111,7 +111,7 @@ import type { DesktopConversation, DesktopConversationSnapshot } from '../deskto
 import { DesktopAccountSessionNotice, DesktopWorkspaceData } from '../desktop/DesktopWorkspaceData';
 import { DesktopWorkspacePicker } from '../desktop/DesktopWorkspacePicker';
 import type { DesktopWorkspacePickerRow } from '../desktop/DesktopWorkspacePickerModel';
-import { readDesktopNativeDestination } from '../desktop/DesktopWorkspaceHandoff';
+import { desktopWebSettingsSection, readDesktopNativeDestination } from '../desktop/DesktopWorkspaceHandoff';
 import type { DesktopCordisWebLocation, DesktopHandoffSubagent, DesktopNativeDestination, DesktopPluginLocation,
   DesktopWebDestination } from '../desktop/DesktopWorkspaceHandoff';
 import { DesktopCordisControl } from '../desktop/DesktopCordisControl';
@@ -316,6 +316,7 @@ struct DesktopWorkspace {
   private settingsClosing: boolean = false;
   private settingsSection: string = 'settings.general';
   private settingsOpeningPlugins: boolean = false;
+  private settingsWebSection: string = '';
   @State @Watch('onPanelChanged') private panel: string = 'session';
   @State private pluginName: string = '';
   @State private pluginLocation: DesktopPluginLocation = { kind: 'list', name: '', rowId: '' };
@@ -644,6 +645,7 @@ struct DesktopWorkspace {
     if (!this.pageActive) {
       return;
     }
+    this.settingsWebSection = '';
     const host = desktopWorkspaceSelectionHost(this.hostUrl);
     this.dockTabContext = undefined;
     if (host && host !== this.selectionHost) {
@@ -864,7 +866,9 @@ struct DesktopWorkspace {
         this.groups.find((group: DesktopWorkspaceGroup): boolean => group.id === this.workspaceId)?.title ?? '';
     }
     if (!this.ready && selection === undefined && !this.sessionId) {
-      this.restoreSavedSessionAfterFrame(destination?.plugin);
+      this.restoreSavedSessionAfterFrame(destination?.plugin, destination?.settings);
+    } else if (destination?.settings) {
+      this.openSettingsAfterFrame(destination.settings);
     }
     if (!this.ready && !this.sidebarExpansionLoaded) {
       const first = this.groups.find((group: DesktopWorkspaceGroup): boolean => group.id === this.workspaceId) ??
@@ -910,38 +914,59 @@ struct DesktopWorkspace {
     this.rememberSession(JSON.stringify(selection));
   }
 
-  private restoreSavedSessionAfterFrame(plugin?: DesktopPluginLocation): void {
+  private restoreSavedSessionAfterFrame(plugin?: DesktopPluginLocation, settings?: string): void {
     const owner = this.data;
     const host = this.selectionHost;
     const version = this.nativeSelectionVersion;
-    if (owner === undefined || !host) { return; }
+    if (owner === undefined) { return; }
+    if (!host) {
+      if (settings) { this.openSettingsAfterFrame(settings); }
+      return;
+    }
     const stillSelected = (): boolean => this.pageActive && this.ready && this.data === owner &&
       this.selectionHost === host && !this.sessionId && this.nativeSelectionVersion === version &&
       (plugin === undefined ? this.panel === 'session' : this.isRestoringWebPlugin(plugin)) &&
       !this.switching && !this.creating && !this.workspaceBusy &&
       !this.searchOpen && !this.settingsOpen && this.accountDialog < 0;
+    const finish = (): void => { if (settings) { this.openSettings(settings); } };
     this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
       if (!stillSelected()) { return; }
       const context = this.getUIContext().getHostContext();
-      if (context === undefined) { return; }
+      if (context === undefined) { finish(); return; }
       const saved = readDesktopWorkspaceSelection(context, host);
       this.savedSessionId = saved;
-      if (!saved) { return; }
+      if (!saved) { finish(); return; }
       const child = readDesktopSavedChildSelection(saved);
       if (child !== undefined) {
         if (!this.restoreSavedChild(child)) { this.rememberSession(''); }
+        finish();
         return;
       }
       const row = this.sessionSummaries.find((session: SessionListItem): boolean => session.id === saved);
-      if (row === undefined || this.archivedIds.includes(saved)) { this.rememberSession(''); return; }
+      if (row === undefined || this.archivedIds.includes(saved)) { this.rememberSession(''); finish(); return; }
       const blankWorkspace = row.blank ? owner.savedBlankWorkspace(row.id, row.cwd) : '';
       if (blankWorkspace) {
         owner.restoreBlankSession(blankWorkspace, saved, stillSelected).then((result: DesktopSessionCreation): void => {
           if (!stillSelected()) { return; }
           if (result.id) { this.openSessionById(result.id, false, plugin === undefined); }
           else if (result.problem) { this.getUIContext().getPromptAction().showToast({ message: result.problem }); }
-        }).catch((): void => {});
-      } else if (!this.openSessionById(saved, false, plugin === undefined)) { this.rememberSession(''); }
+          finish();
+        }).catch((): void => { if (stillSelected()) { finish(); } });
+      } else {
+        if (!this.openSessionById(saved, false, plugin === undefined)) { this.rememberSession(''); }
+        finish();
+      }
+    }));
+  }
+
+  private openSettingsAfterFrame(section: string): void {
+    const owner = this.data;
+    const version = this.nativeSelectionVersion;
+    this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
+      if (this.pageActive && this.ready && owner !== undefined && this.data === owner &&
+        version === this.nativeSelectionVersion && !this.searchOpen && this.accountDialog < 0) {
+        this.openSettings(section);
+      }
     }));
   }
 
@@ -1396,7 +1421,11 @@ struct DesktopWorkspace {
     }
     if (key === DesktopShortcut.CLOSE_DOCK_TAB && this.rightDock.expanded) {
       const tab = desktopDockTab(this.rightDock);
-      if (tab !== undefined) { this.closeDockTab(this.rightDock.focus, tab.id); return true; }
+      if (tab !== undefined) {
+        if (this.dockTabMayClose(this.rightDock.focus, tab)) { this.closeDockTab(this.rightDock.focus, tab.id); }
+        else { this.toggleRightDock(); }
+        return true;
+      }
     }
     if (key === DesktopShortcut.FILES) { this.showWorkspaceFiles(); return true; }
     if (key === DesktopShortcut.NEW_BROWSER) { this.openBrowser(this.rightDock.focus); return true; }
@@ -1472,8 +1501,12 @@ struct DesktopWorkspace {
     if (shortcut.id === DesktopShortcut.DOCK_FULLSCREEN && (pane === undefined || pane < 0)) { return false; }
     if (!this.pressedDockShortcuts.has(key.code)) {
       if (newTerminal) {
-        // Floating occurrences keep their terminal and place the new tab in the last active dock pane.
-        this.launchDockTerminal(pane !== undefined && pane >= 0 ? pane : this.rightDock.focus);
+        if (pane !== undefined && target?.kind === DesktopDockKind.GUIDE) {
+          this.launchDockTerminal(pane, '', target.id);
+        } else {
+          // A floating terminal keeps its occurrence; a new one goes to the last active dock pane.
+          this.launchDockTerminal(pane !== undefined && pane >= 0 ? pane : this.rightDock.focus);
+        }
       } else if (shortcut.id === DesktopShortcut.REFRESH_DOCK_PAGE && pane !== undefined) {
         if (!this.refreshDockPage(pane, target)) { return false; }
       } else if (this.dockAutoFullscreen()) {
@@ -2370,7 +2403,9 @@ struct DesktopWorkspace {
   }
 
   private toggleRightDock(): void {
-    this.setDock(desktopDockPresentation(this.rightDock, this.rightDock.focus, !this.rightDock.expanded, false));
+    const next = desktopDockPresentation(this.rightDock, this.rightDock.focus, !this.rightDock.expanded, false);
+    this.setDock(next.expanded && next.panes[next.focus]?.tabs.length === 0 ?
+      this.dockWithGuide(next, next.focus) : next);
   }
 
   private toggleDockFullscreen(pane: number = this.rightDock.focus): void {
@@ -2379,7 +2414,8 @@ struct DesktopWorkspace {
 
   private splitDock(): void {
     if (!this.canSplitDock()) { return; }
-    this.setDock(desktopDockSplit(this.rightDock));
+    const split = desktopDockSplit(this.rightDock);
+    this.setDock(this.dockWithGuide(split, split.focus));
   }
 
   private canSplitDock(): boolean {
@@ -2452,8 +2488,15 @@ struct DesktopWorkspace {
     this.finishFloatResize(false);
   }
 
+  private dockTabMayClose(index: number, tab: DesktopDockTab): boolean {
+    return tab.kind !== DesktopDockKind.GUIDE || index < 0 || this.rightDock.panes.length > 1 ||
+      (this.rightDock.panes[index]?.tabs.length ?? 0) > 1;
+  }
+
   private closeDockTab(index: number, id: string): void {
-    const terminalId = this.dockStoredTab(index, id)?.terminalId;
+    const tab = this.dockStoredTab(index, id);
+    if (tab === undefined || !this.dockTabMayClose(index, tab)) { return; }
+    const terminalId = tab.terminalId;
     if (terminalId) { this.closeDockTerminal(this.sessionId, id, terminalId); }
     else { this.removeDockTab(index, id); }
   }
@@ -2912,6 +2955,7 @@ struct DesktopWorkspace {
       startCreator: (): void => { this.startPresetCreator(); },
       capturePresetDefaultSync: (): DesktopPresetDefaultSync | undefined => this.capturePresetDefaultSync(),
       selectSection: (section: string): void => { this.settingsSection = section; },
+      openWebSection: (section: string): void => { this.openSettingsWebSection(section); },
       openPlugins: (): void => { this.settingsOpeningPlugins = true; } };
   }
 
@@ -3009,9 +3053,20 @@ struct DesktopWorkspace {
     if (this.settingsSurfaceReady) { this.dismissSettingsSurface(content); }
   }
 
+  private openSettingsWebSection(section: string): void {
+    if (!this.pageActive || this.switching || this.settingsClosing || this.settingsSurface === undefined) { return; }
+    const webSection = desktopWebSettingsSection(section);
+    if (!webSection) { return; }
+    this.settingsWebSection = webSection;
+    this.closeSettings();
+  }
+
   private dismissSettingsSurface(content: ComponentContent<DesktopSettingsSurfaceParams>): void {
     this.getUIContext().closeBindSheet(content).catch((): void => {
-      if (this.settingsSurface === content) { this.settingsClosing = false; }
+      if (this.settingsSurface === content) {
+        this.settingsClosing = false;
+        this.settingsWebSection = '';
+      }
     });
   }
 
@@ -3025,11 +3080,14 @@ struct DesktopWorkspace {
     if (content !== undefined) { disposeOverlayContent(content); }
     this.settingsOpen = false;
     const showPlugins = this.settingsOpeningPlugins;
+    const webSection = this.settingsWebSection;
     this.settingsOpeningPlugins = false;
+    this.settingsWebSection = '';
     if (this.pageActive) {
-      if (showPlugins) { this.openPlugins(); }
+      if (!webSection && showPlugins) { this.openPlugins(); }
       this.reloadShortcutBindings();
       this.syncReading();
+      if (webSection) { this.openWeb(false, 'settings', this.sessionId, undefined, undefined, undefined, webSection); }
     }
   }
 
@@ -3517,7 +3575,8 @@ struct DesktopWorkspace {
   }
 
   private async openWeb(leaveExperiment: boolean, action: string = '', session: string = this.sessionId,
-    plugin?: DesktopPluginLocation, child?: DesktopSubagentEntry, cordis?: DesktopCordisWebLocation): Promise<void> {
+    plugin?: DesktopPluginLocation, child?: DesktopSubagentEntry, cordis?: DesktopCordisWebLocation,
+    settings?: string): Promise<void> {
     if (this.switching) {
       return;
     }
@@ -3537,7 +3596,7 @@ struct DesktopWorkspace {
           group.sessions.some((row: SessionListItem): boolean => row.id === session))?.id ?? '';
       const target: DesktopWebDestination = {
         host: this.hostUrl, sessionId: sessionId, workspaceId: workspaceId, action: action,
-        bundle: plugin?.kind === 'package' ? plugin.name : '', plugin: plugin, cordis: cordis
+        bundle: plugin?.kind === 'package' ? plugin.name : '', plugin: plugin, cordis: cordis, settings: settings
       };
       const subagent = child ?? this.subagentAddresses.get(sessionId) ??
         (sessionId === this.sessionId ? this.selectedSubagent : undefined);
@@ -4606,44 +4665,47 @@ struct DesktopWorkspace {
     this.setDock(desktopDockOpen(this.rightDock, tab));
   }
 
-  private dockMenu(index: number): MenuElement[] {
-    const items: MenuElement[] = [
-      { value: '工作区文件', action: (): void => this.openDockTool(index, DesktopDockKind.FILES) },
-      { value: '新建终端', action: (): void => this.openDockTool(index, DesktopDockKind.TERMINAL) },
-      { value: $r('app.string.desktop_browser_title'), action: (): void => { this.openBrowser(index); } }
-    ];
-    if (this.hasTimeline()) {
-      items.push({ value: $r('app.string.desktop_timeline_title'),
-        action: (): void => { this.openDockTool(index, DesktopDockKind.TIMELINE); } });
-    }
-    if (this.canSplitDock()) {
-      items.push({ value: '向右分屏', action: (): void => { this.splitDock(); } });
-    } else if (this.rightDock.panes.length === 2) {
-      items.push({ value: '合并分屏', action: (): void => { this.setDock(desktopDockMerge(this.rightDock, index)); } });
-    }
-    return items;
+  private dockWithGuide(layout: DesktopDockLayout, index: number): DesktopDockLayout {
+    const pane = layout.panes[index];
+    if (pane === undefined) { return layout; }
+    const existing = pane.tabs.find((tab: DesktopDockTab): boolean => tab.kind === DesktopDockKind.GUIDE);
+    if (existing !== undefined) { return desktopDockSelect(layout, index, existing.id); }
+    const guide: DesktopDockTab = {
+      id: desktopDockResourceId(DesktopDockKind.GUIDE, randomUuid()), kind: DesktopDockKind.GUIDE,
+      title: this.accessibilityLabel($r('app.string.desktop_dock_guide_title'))
+    };
+    return desktopDockOpen(layout, guide, false, index);
   }
 
-  private openDockTool(index: number, kind: DesktopDockKind): void {
-    if (!this.rightDock.panes[index]) { return; }
+  private openDockTool(index: number, kind: DesktopDockKind, guideId: string = ''): void {
+    if (guideId && (!this.dockTabShown(index, guideId) ||
+      this.dockStoredTab(index, guideId)?.kind !== DesktopDockKind.GUIDE)) { return; }
+    const destination = index < 0 ? this.rightDock.focus : index;
+    if (!this.rightDock.panes[destination]) { return; }
     const owner = this.rightDock.panes.findIndex((pane: DesktopDockPane): boolean =>
       pane.tabs.some((tab: DesktopDockTab): boolean => tab.kind === kind));
-    if (owner >= 0 && owner !== index) {
+    if (owner >= 0 && owner !== destination) {
       this.setDock(desktopDockMoveTab(this.rightDock, owner, kind));
     }
-    this.focusDockPane(index);
+    this.focusDockPane(destination);
     if (kind === DesktopDockKind.FILES) { this.showWorkspaceFiles(); }
-    else if (kind === DesktopDockKind.TERMINAL) { this.showTerminal(true); }
     else if (kind === DesktopDockKind.TIMELINE) { this.showTimeline(); }
+    if (guideId && this.dockShows(kind)) { this.removeDockTab(index, guideId); }
   }
 
-  private launchDockTerminal(index: number, shellPath: string = ''): void {
-    if (!this.sessionId || this.data === undefined || this.terminalCreateRequest !== undefined ||
-      this.rightDock.panes[index] === undefined) { return; }
+  private launchDockTerminal(index: number, shellPath: string = '', guideId: string = ''): void {
+    if (!this.pageActive || this.panel !== 'session' || !this.sessionId || this.data === undefined ||
+      this.terminalCreateRequest !== undefined) { return; }
+    const active = index < 0 ? undefined : desktopDockTab(this.rightDock, index);
+    const guide = guideId || (active?.kind === DesktopDockKind.GUIDE ? active.id : '');
+    if ((guideId && !this.dockTabShown(index, guideId)) || (!guide && this.rightDock.panes[index] === undefined)) { return; }
     const id = desktopDockResourceId(DesktopDockKind.TERMINAL, 'launch-' + randomUuid());
     const tab: DesktopDockTab = { id: id, kind: DesktopDockKind.TERMINAL,
       title: this.accessibilityLabel($r('app.string.desktop_terminal_chrome_title')), terminalLaunch: true };
-    this.setDock(desktopDockOpen(this.rightDock, tab, false, index));
+    const next = guide ? desktopDockReplaceGuide(this.rightDock, index, guide, tab) :
+      desktopDockOpen(this.rightDock, tab, false, index);
+    if (next === this.rightDock) { return; }
+    this.setDock(next);
     this.terminalCreateRequest = { sessionId: this.sessionId, tabId: id, shellPath: shellPath };
   }
 
@@ -4672,11 +4734,12 @@ struct DesktopWorkspace {
     }
   }
 
-  private openBrowser(index: number, address: string = '', title: string = '浏览器'): void {
-    if (!this.rightDock.panes[index] || !this.sessionId) { return; }
+  private openBrowser(index: number, address: string = '', title: string = '浏览器', guideId: string = ''): void {
+    if (!this.sessionId || (guideId ? !this.dockTabShown(index, guideId) : !this.rightDock.panes[index])) { return; }
     const id = 'browser:' + Date.now() + ':' + ++this.browserTabCount;
     const tab: DesktopDockTab = { id: id, kind: DesktopDockKind.BROWSER, title: title, browserAddress: address };
-    this.setDock(desktopDockOpen(this.rightDock, tab, true, index));
+    this.setDock(guideId ? desktopDockReplaceGuide(this.rightDock, index, guideId, tab) :
+      desktopDockOpen(this.rightDock, tab, true, index));
   }
 
   private dockTabMenu(index: number, tab: DesktopDockTab): MenuElement[] {
@@ -5108,7 +5171,9 @@ struct DesktopWorkspace {
 
   @Builder
   private DockBody(index: number, tab: DesktopDockTab) {
-    if (tab.kind === DesktopDockKind.TIMELINE) {
+    if (tab.kind === DesktopDockKind.GUIDE) {
+      this.DockGuide(index, tab.id)
+    } else if (tab.kind === DesktopDockKind.TIMELINE) {
       DesktopTimelinePane({ host: this.data?.actions, sessionId: this.sessionId, location: this.timelineLocation,
         wheelModifierHeld: this.timelineWheelModifier,
         savedBrowse: this.timelineBrowse, draftBook: this.data?.timelineDrafts, viewportMemory: this.timelineViewport,
@@ -5252,7 +5317,10 @@ struct DesktopWorkspace {
 
   @Builder
   private DockTitleIcon(kind: DesktopDockKind, key: string, title: string) {
-    if (kind === DesktopDockKind.FILES) {
+    if (kind === DesktopDockKind.GUIDE) {
+      Image($r('app.media.dsh_right_guide_compass')).key(key).width(16).height(16).supportSvg2(true)
+        .fillColor($r('sys.color.font_primary')).draggable(false).accessibilityLevel('no')
+    } else if (kind === DesktopDockKind.FILES) {
       Image($r('app.media.dsh_file_folder')).key(key).width(16).height(16).supportSvg2(true).accessibilityLevel('no')
     } else if (kind === DesktopDockKind.BROWSER) {
       Image($r('app.media.dsh_browser_globe_outline')).key(key).width(14).height(14).accessibilityLevel('no')
@@ -5268,6 +5336,7 @@ struct DesktopWorkspace {
   }
 
   private dockTabTitle(tab: DesktopDockTab): ResourceStr {
+    if (tab.kind === DesktopDockKind.GUIDE) { return $r('app.string.desktop_dock_guide_title'); }
     if (tab.kind === DesktopDockKind.PLAN && tab.plan?.callId && tab.planTitleResolved !== true) {
       return $r('app.string.desktop_plan_preview_title');
     }
@@ -5317,10 +5386,12 @@ struct DesktopWorkspace {
               if (tab.kind === DesktopDockKind.TERMINAL) { this.startTerminalRename(index, tab.id); }
             })))
       }
-      Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
-        Image($r('app.media.dsh_dock_close')).width(11).height(11).accessibilityLevel('no')
-      }.key('desktopDockClose-' + index + '-' + tab.id).width(21).height(24).padding(0)
-        .accessibilityText('关闭标签 ' + tab.title).onClick((): void => this.closeDockTab(index, tab.id))
+      if (this.dockTabMayClose(index, tab)) {
+        Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
+          Image($r('app.media.dsh_dock_close')).width(11).height(11).accessibilityLevel('no')
+        }.key('desktopDockClose-' + index + '-' + tab.id).width(21).height(24).padding(0)
+          .accessibilityText('关闭标签 ' + tab.title).onClick((): void => this.closeDockTab(index, tab.id))
+      }
       if (this.rightDock.panes[index]?.active === tab.id) {
         Button('···', { buttonStyle: ButtonStyleMode.TEXTUAL }).width(22).height(24).padding(0)
           .key('desktopDockTabMenu-' + index + '-' + tab.id).accessibilityText('标签操作 ' + tab.title)
@@ -5333,16 +5404,16 @@ struct DesktopWorkspace {
   }
 
   @Builder
-  private DockGuide(index: number) {
+  private DockGuide(index: number, guideId: string = '') {
     Column({ space: 8 }) {
       Button('工作区文件', { buttonStyle: ButtonStyleMode.TEXTUAL }).key('desktopDockGuideFiles-' + index)
-        .onClick((): void => this.openDockTool(index, DesktopDockKind.FILES))
+        .onClick((): void => this.openDockTool(index, DesktopDockKind.FILES, guideId))
       Column() {
         DesktopTerminalGuide({ host: this.data?.actions, sessionId: this.sessionId, origin: this.browserOrigin(),
           createKey: 'desktopDockGuideTerminal-' + index, shellKey: 'desktopDockGuideTerminalShell-' + index,
           canCreate: this.data !== undefined && this.sessionId.length > 0, shortcutText: this.terminalGuideShortcut(),
-          onCreate: (): void => { this.launchDockTerminal(index); },
-          onShellCreate: (shellPath: string): void => { this.launchDockTerminal(index, shellPath); } })
+           onCreate: (): void => { this.launchDockTerminal(index, '', guideId); },
+           onShellCreate: (shellPath: string): void => { this.launchDockTerminal(index, shellPath, guideId); } })
       }.width('90%').constraintSize({ maxWidth: 360 })
       if (this.hasTimeline()) {
         Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
@@ -5351,10 +5422,10 @@ struct DesktopWorkspace {
             Text($r('app.string.desktop_timeline_title')).fontSize(14)
           }
         }.key('desktopDockGuideTimeline').accessibilityText($r('app.string.desktop_timeline_title'))
-          .onClick((): void => { this.openDockTool(index, DesktopDockKind.TIMELINE); })
+          .onClick((): void => { this.openDockTool(index, DesktopDockKind.TIMELINE, guideId); })
       }
       Button($r('app.string.desktop_browser_title'), { buttonStyle: ButtonStyleMode.TEXTUAL }).key('desktopDockGuideBrowser-' + index)
-        .onClick((): void => this.openBrowser(index))
+        .onClick((): void => this.openBrowser(index, '', '浏览器', guideId))
       Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
         Row({ space: 8 }) {
           Image($r('app.media.dsh_right_more_tools')).width(22).height(22).supportSvg2(true)
@@ -5383,9 +5454,24 @@ struct DesktopWorkspace {
           .align(Alignment.Start)
           .onAreaChange((previous: Area, area: Area): void => { this.observeDockTabViewport(index, previous, area); })
           .enableScrollInteraction(!this.dockDragTitle).layoutWeight(1)
-        Button('＋', { buttonStyle: ButtonStyleMode.TEXTUAL }).key('desktopDockAdd-' + index)
-          .height(30).width(28).padding(0).accessibilityText('新建标签页')
-          .bindMenu(this.dockMenu(index), desktopMenuOptions(Placement.BottomRight))
+        if (!this.rightDock.panes[index]?.tabs.some((tab: DesktopDockTab): boolean => tab.kind === DesktopDockKind.GUIDE)) {
+          Button('＋', { buttonStyle: ButtonStyleMode.TEXTUAL }).key('desktopDockAdd-' + index)
+            .height(30).width(28).padding(0).accessibilityText($r('app.string.desktop_dock_guide_add_tab'))
+            .onClick((): void => { this.setDock(this.dockWithGuide(this.rightDock, index)); })
+        }
+        if (this.canSplitDock() || this.rightDock.panes.length === 2) {
+          Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
+            Image($r('app.media.dsh_right_split_pane')).width(16).height(16).supportSvg2(true)
+              .fillColor($r('sys.color.font_primary')).draggable(false).accessibilityLevel('no')
+          }.key((this.rightDock.panes.length === 2 ? 'desktopDockMerge-' : 'desktopDockSplit-') + index)
+            .height(30).width(28).padding(0)
+            .accessibilityText(this.rightDock.panes.length === 2 ? $r('app.string.desktop_dock_guide_merge') :
+              $r('app.string.desktop_dock_guide_split'))
+            .onClick((): void => {
+              if (this.rightDock.panes.length === 2) { this.setDock(desktopDockMerge(this.rightDock, index)); }
+              else { this.splitDock(); }
+            })
+        }
         if (index === this.rightDock.panes.length - 1) {
           Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
             Image(this.dockFullscreen() ? $r('app.media.dsh_right_restore') : $r('app.media.dsh_right_fullscreen'))

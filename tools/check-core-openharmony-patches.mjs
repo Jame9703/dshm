@@ -146,6 +146,9 @@ import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import assert from 'node:assert/strict';
+import { runInNewContext } from 'node:vm';
+import { settingsHandoffFile, settingsHandoffSource } from './lib/settings-handoff.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, '..');
@@ -1716,7 +1719,116 @@ const INJECTED_PATCHES = [
       reverse: [],
     }],
   },
+  {
+    key: 'WebUI 设置分区交接',
+    fn: 'patchSettingsHandoff(STAGE)',
+    note: '使用随包设置真实渲染的分区 ID，跳转仅在宿主授权且分区仍注册时发生。',
+    sites: [{
+      rel: settingsHandoffFile,
+      markers: [['DSHM_SETTINGS_HANDOFF', 1]],
+      forward: [
+        ['"data-dsh-settings-section":row.id,', '真实激活按钮输出分区 ID'],
+        ['shellInstance.actions.openSection(sectionId);', '复用设置当前实例跳转'],
+      ],
+      reverse: [],
+      structural: auditSettingsHandoff,
+    }],
+  },
 ];
+
+function auditSettingsHandoff(text) {
+  try {
+    if (settingsHandoffSource(text) !== text) return ['随包设置缺少交接补丁'];
+    const start = text.indexOf('function SettingsPanel(');
+    const end = text.indexOf('function SettingsRoot(', start);
+    assert(start >= 0 && end > start, '找不到随包 SettingsPanel');
+    const jsx = (type, props) => ({ type, props });
+    const renderPanel = runInNewContext('(' + text.slice(start, end) + ')', {
+      react_jsx_runtime: { jsx, jsxs: jsx },
+      react: { useId: () => 'title', useRef: () => ({ current: null }) },
+      react_dom: { createPortal: (value) => value },
+      _deepseek_ai_dsh_client_ui_primitives: { useModalLayer: () => {} },
+      SettingsRoot_module_css_default: {}, clsx: () => '', navIcon: () => null, document: { body: {} },
+    });
+    const activeSections = (node) => {
+      if (Array.isArray(node)) return node.flatMap(activeSections);
+      if (!node?.props) return [];
+      if (node.type === 'button' && node.props['aria-current'] === 'true') {
+        return [node.props['data-dsh-settings-section']];
+      }
+      return activeSections(node.props.children);
+    };
+    const render = (locale, id) => renderPanel({
+      rows: [{ id: 'general', label: locale[0] }, { id: 'models', label: locale[1] }],
+      activeId: id, renderSlot: () => null, renderFactorySlot: () => null,
+    });
+    assert.equal(activeSections(render(['通用', '模型'], 'models')).join(), 'models');
+    assert.equal(activeSections(render(['一般', 'モデル'], 'models')).join(), 'models');
+    assert.equal(activeSections(render(['Geral', 'Modelos'], 'removed')).join(), 'general');
+    const begin = text.indexOf('ctx.remoteAccess.whenAccess(`settings/describe`,()=>ctx.slots.inject(`sidebar.settings`');
+    const finish = text.indexOf('ctx.slots.inject(`settings.trigger`', begin);
+    assert(begin >= 0 && finish > begin, '找不到随包设置注册生命周期');
+    const window = {};
+    window.top = window;
+    const world = { window };
+    const install = runInNewContext('(function(ctx,createSettingsShellStore,NS,shellInjected,SettingsRoot){' +
+      text.slice(begin, finish) + '})', world);
+    const hook = '__DSHM_OPEN_WORKSPACE_SETTINGS__';
+    const selected = [];
+    const enabled = new Set(['general', 'models']);
+    let disposed = 0;
+    const settingsContext = (allowed) => ({
+      remoteAccess: { whenAccess: (endpoint, create) => {
+        assert.equal(endpoint, 'settings/describe');
+        return allowed ? create() : undefined;
+      } },
+      slots: {
+        inject: (_slot, create) => create(),
+        entries: (slot) => {
+          assert.equal(slot, 'settings.section');
+          return [...enabled].map(id => ({ options: { id } }));
+        },
+        register: () => () => { disposed++; },
+      },
+      shortcuts: { register: () => () => { disposed++; } },
+    });
+    const open = (allowed) => {
+      let cleanup;
+      const ctx = settingsContext(allowed);
+      const whenAccess = ctx.remoteAccess.whenAccess;
+      ctx.remoteAccess.whenAccess = (...args) => { cleanup = whenAccess(...args); };
+      install(ctx, () => ({ create: () => ({ actions: { openSection: (id) => selected.push(id) } }) }),
+        'settings', () => ({}), () => null);
+      return cleanup;
+    };
+    open(false);
+    assert.equal(world[hook], undefined);
+    const firstCleanup = open(true);
+    const first = world[hook];
+    assert.equal(first(''), false);
+    assert.equal(first('Models'), false);
+    assert.equal(first('models'), true);
+    enabled.delete('models');
+    assert.equal(first('models'), false);
+    const secondCleanup = open(true);
+    const second = world[hook];
+    assert.equal(first('general'), false);
+    firstCleanup();
+    assert.equal(world[hook], second);
+    assert.equal(second('general'), true);
+    secondCleanup();
+    assert.equal(world[hook], undefined);
+    assert.equal(second('general'), false);
+    assert.equal(disposed, 4);
+    assert.deepEqual(selected, ['models', 'general']);
+    window.top = {};
+    open(true)();
+    assert.equal(world[hook], undefined);
+    return [];
+  } catch (error) {
+    return [error.message];
+  }
+}
 
 /**
  * 递归列出目录下所有文件的**相对路径**（POSIX 分隔符、排序）。

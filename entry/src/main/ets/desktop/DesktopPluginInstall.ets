@@ -116,6 +116,7 @@ export class DesktopPluginInstall {
   private requested: string = '';
   private accepted: boolean = false;
   private cancelWhenAccepted: boolean = false;
+  private cancellingRequest: string = '';
   private recovering: boolean = false;
   private registryGeneration: number = 0;
   private registryChoiceRevision: number = 0;
@@ -157,6 +158,11 @@ export class DesktopPluginInstall {
   busy(): boolean {
     return this.phase === 'starting' || this.phase === 'running' || this.phase === 'applying' ||
       this.phase === 'cancelling' || this.phase === 'unconfirmed';
+  }
+
+  canCancel(): boolean {
+    return this.active && this.requested.length > 0 && this.cancellingRequest !== this.requested &&
+      (this.phase === 'starting' || this.phase === 'running' || this.phase === 'unconfirmed');
   }
 
   private applying(): boolean { return this.phase === 'applying'; }
@@ -635,14 +641,18 @@ export class DesktopPluginInstall {
   }
 
   async cancel(): Promise<void> {
+    if (!this.canCancel()) { return; }
     const id = this.requested;
-    if (!id || !this.busy() || this.phase === 'applying' || this.phase === 'cancelling') { return; }
     const acceptedBefore = this.accepted;
+    this.cancellingRequest = id;
+    this.cancelWhenAccepted = false;
     this.phase = 'cancelling';
     this.problem = '';
-    const result = await this.host.call('pluginManager/cancelInstall', { 'requestId': id }, 180000);
+    const result = await this.host.call('pluginManager/cancelInstall', { 'requestId': id }, 180000).finally((): void => {
+      if (this.cancellingRequest === id) { this.cancellingRequest = ''; }
+    });
     if (!this.current(id)) { return; }
-    const status = getString(result.value, 'status');
+    const status = result.ok ? getString(result.value, 'status') : undefined;
     if (status === 'cancelled') {
       this.requested = '';
       this.cancelWhenAccepted = false;
@@ -651,14 +661,16 @@ export class DesktopPluginInstall {
       this.catalogChanged();
     } else if (status === 'too-late' || this.applying()) {
       this.phase = 'applying';
+      this.cancelWhenAccepted = false;
+      if (status === 'too-late') { this.recover(); }
     } else if (status === 'not-running' && !acceptedBefore && this.accepted) {
       this.phase = 'running';
       this.cancel();
     } else {
-      const retryOnAcceptance = status === 'not-running' && !acceptedBefore;
-      this.cancelWhenAccepted = retryOnAcceptance;
-      this.phase = retryOnAcceptance ? 'starting' : 'unconfirmed';
-      if (!retryOnAcceptance) { this.problem = desktopHostProblem(result) || '宿主未确认取消'; }
+      const awaitingAcceptance = !this.accepted && (!result.ok || (status === 'not-running' && !acceptedBefore));
+      this.cancelWhenAccepted = awaitingAcceptance;
+      this.phase = awaitingAcceptance && result.ok ? 'starting' : 'unconfirmed';
+      if (!awaitingAcceptance || !result.ok) { this.problem = desktopHostProblem(result) || '宿主未确认取消'; }
     }
   }
 

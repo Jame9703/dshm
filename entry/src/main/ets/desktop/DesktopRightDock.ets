@@ -7,7 +7,7 @@ import type { DesktopAgentTerminalBinding } from './DesktopTerminalRosters';
 
 export enum DesktopDockKind {
   FILES = 'files', TERMINAL = 'terminal', PREVIEW = 'preview', PLAN = 'plan', CHANGES = 'changes', CHAT = 'chat',
-  BROWSER = 'browser', COMPACTION = 'compaction', TIMELINE = 'timeline'
+  BROWSER = 'browser', COMPACTION = 'compaction', TIMELINE = 'timeline', GUIDE = 'guide'
 }
 
 export interface DesktopDockChatTarget {
@@ -223,6 +223,24 @@ export function desktopDockOpen(layout: DesktopDockLayout, tab: DesktopDockTab, 
   return next;
 }
 
+export function desktopDockReplaceGuide(layout: DesktopDockLayout, pane: number, guide: string,
+  tab: DesktopDockTab): DesktopDockLayout {
+  const matches = (candidate: DesktopDockTab): boolean => candidate.id === guide && candidate.kind === DesktopDockKind.GUIDE;
+  const index = pane < 0 ? layout.floats.findIndex((panel: DesktopDockFloat): boolean => matches(panel.tab)) :
+    layout.panes[pane]?.tabs.findIndex(matches) ?? -1;
+  if (index < 0 || tab.kind === DesktopDockKind.GUIDE ||
+    layout.panes.some((owner: DesktopDockPane): boolean => owner.tabs.some((item: DesktopDockTab): boolean => item.id === tab.id)) ||
+    layout.floats.some((panel: DesktopDockFloat): boolean => panel.tab.id === tab.id)) { return layout; }
+  const next = copyDock(layout);
+  if (pane < 0) {
+    next.floats[index] = { tab: tab, rect: next.floats[index].rect };
+    return desktopDockFocusFloat(next, tab.id);
+  }
+  next.panes[pane].tabs[index] = tab;
+  next.panes[pane].active = tab.id;
+  return desktopDockPresentation(next, pane, true, next.fullscreen, '');
+}
+
 export function desktopDockResolvePlanTitle(layout: DesktopDockLayout, tabId: string, activeSession: string,
   planOwner: string, document: DesktopPlanDocument, title: string): DesktopDockLayout {
   if (!activeSession || !planOwner || !document.callId || !title) { return layout; }
@@ -370,7 +388,9 @@ export function desktopDockMerge(layout: DesktopDockLayout, target: number): Des
   const next = copyDock(layout);
   const keep = next.panes[target];
   const from = next.panes[1 - target];
-  keep.tabs.push(...from.tabs);
+  const guide = keep.tabs.find((tab: DesktopDockTab): boolean => tab.kind === DesktopDockKind.GUIDE);
+  keep.tabs.push(...from.tabs.filter((tab: DesktopDockTab): boolean => guide === undefined ||
+    tab.kind !== DesktopDockKind.GUIDE));
   if (!keep.active) { keep.active = from.active; }
   next.panes = [keep];
   next.focus = 0;
@@ -383,6 +403,10 @@ export function desktopDockMoveTab(layout: DesktopDockLayout, from: number, id: 
   before: string = ''): DesktopDockLayout {
   const index = layout.panes[from]?.tabs.findIndex((tab: DesktopDockTab): boolean => tab.id === id) ?? -1;
   if (index < 0 || layout.panes[to] === undefined || id === before) { return layout; }
+  if (from !== to && layout.panes[from].tabs[index].kind === DesktopDockKind.GUIDE) {
+    const existing = layout.panes[to].tabs.find((tab: DesktopDockTab): boolean => tab.kind === DesktopDockKind.GUIDE);
+    if (existing !== undefined) { return desktopDockSelect(layout, to, existing.id); }
+  }
   const next = copyDock(layout);
   const tab = removeTab(next.panes[from], index);
   const target = next.panes[to];
@@ -443,6 +467,10 @@ export function desktopDockSeatFloat(layout: DesktopDockLayout, id: string, pane
   before: string = ''): DesktopDockLayout {
   const index = layout.floats.findIndex((item: DesktopDockFloat): boolean => item.tab.id === id);
   if (index < 0 || layout.panes[pane] === undefined) { return layout; }
+  if (layout.floats[index].tab.kind === DesktopDockKind.GUIDE) {
+    const existing = layout.panes[pane].tabs.find((tab: DesktopDockTab): boolean => tab.kind === DesktopDockKind.GUIDE);
+    if (existing !== undefined) { return desktopDockSelect(layout, pane, existing.id); }
+  }
   const next = copyDock(layout);
   const tab = next.floats.splice(index, 1)[0].tab;
   const target = next.panes[pane];

@@ -211,6 +211,7 @@ export struct DesktopPluginsPane {
   private stopAccounts?: () => void;
   private installDialog: number = -1;
   private installOpening: boolean = false;
+  private installClosing: boolean = false;
   private connectorDialog: number = -1;
   private connectorOpening: boolean = false;
   private activationBundle: string = '';
@@ -743,7 +744,8 @@ export struct DesktopPluginsPane {
 
   @Builder
   private InstallDialog() {
-    DesktopPluginInstallDialog({ installer: this.installer, onClose: (): void => { this.closeInstall(); },
+    DesktopPluginInstallDialog({ installer: this.installer, onClose: (): void => { this.dismissInstall(); },
+      onHide: (): void => { this.closeInstall(); },
       onEnable: (): void => { this.enableInstalled(); } })
   }
 
@@ -753,20 +755,30 @@ export struct DesktopPluginsPane {
     if (target === undefined) { this.installer.offer(spec, registry); }
     else { this.installer.installCatalogTarget(target); }
     const prompt = this.getUIContext().getPromptAction();
+    let disappeared = false;
     try {
       const material = dialogMaterial();
       const id = await prompt.openCustomDialog({ builder: (): void => { this.InstallDialog(); },
         alignment: DialogAlignment.Center, width: Math.max(240, Math.min(496, this.paneWidth - 28)),
         isModal: true, autoCancel: true, cornerRadius: 22, systemMaterial: material,
         backgroundColor: material === undefined ? $r('app.color.workspace_panel') : undefined,
+        onWillDismiss: (action): void => {
+          if (this.active && !this.installClosing) { this.installer.cancel(); }
+          this.installClosing = true;
+          action.dismiss();
+        },
         onDidDisappear: (): void => {
+          disappeared = true;
           this.installDialog = -1;
+          this.installClosing = false;
           this.installer.closeInspection();
           this.updateActivation();
         }
       });
-      if (this.active) { this.installDialog = id; }
-      else { prompt.closeCustomDialog(id); }
+      if (!disappeared) {
+        if (this.active) { this.installDialog = id; }
+        else { prompt.closeCustomDialog(id); }
+      }
     } catch (_) {
       if (this.active) { prompt.showToast({ message: $r('app.string.desktop_plugin_install_open_failed') }); }
     } finally {
@@ -776,7 +788,15 @@ export struct DesktopPluginsPane {
   }
 
   private closeInstall(): void {
-    if (this.installDialog >= 0) { this.getUIContext().getPromptAction().closeCustomDialog(this.installDialog); }
+    if (this.installDialog < 0 || this.installClosing) { return; }
+    this.installClosing = true;
+    this.getUIContext().getPromptAction().closeCustomDialog(this.installDialog);
+  }
+
+  private dismissInstall(): void {
+    if (!this.active || this.installDialog < 0 || this.installClosing) { return; }
+    this.installer.cancel();
+    this.closeInstall();
   }
 
   private async enableInstalled(): Promise<void> {

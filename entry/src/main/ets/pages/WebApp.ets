@@ -31,7 +31,8 @@
  */
 
 import { DESKTOP_WORKSPACE_PAGE, setDesktopWorkspaceEnabled } from '../desktop/DesktopWorkspacePreference';
-import { buildDesktopCordisPanelScript, buildDesktopPluginDetailScript, buildDesktopPluginViewScript, buildDesktopWebContextScript,
+import { buildDesktopCordisPanelScript, buildDesktopPluginDetailScript, buildDesktopPluginViewScript,
+  buildDesktopSettingsViewScript, buildDesktopWebContextScript,
   buildDesktopWorkspaceSessionScript, readDesktopWebContext, readDesktopWebDestination } from '../desktop/DesktopWorkspaceHandoff';
 import type { DesktopWebContext } from '../desktop/DesktopWorkspaceHandoff';
 import { hilog } from '@kit.PerformanceAnalysisKit';
@@ -5903,11 +5904,13 @@ struct WebApp {
     this.desktopWebHandoff = '';
     const openAction = (): void => {
       if (target.action !== 'new-session' && target.action !== 'plugins' &&
-        target.action !== 'schedule' && target.action !== 'add-workspace' && target.action !== 'cordis') { return; }
+        target.action !== 'schedule' && target.action !== 'add-workspace' && target.action !== 'cordis' &&
+        target.action !== 'settings') { return; }
       const script = target.action === 'plugins' && target.plugin !== undefined ? buildDesktopPluginViewScript(target.plugin) :
         target.action === 'plugins' && target.bundle ? buildDesktopPluginDetailScript(target.bundle) :
         target.action === 'cordis' && target.cordis !== undefined ?
           buildDesktopCordisPanelScript(target.cordis, target.sessionId) :
+        target.action === 'settings' && target.settings !== undefined ? buildDesktopSettingsViewScript(target.settings) :
           buildDesktopWorkspaceActionScript(target.action);
       this.runDesktopWorkspaceScript(script, target.host, document, (opened: boolean): void => {
         if (!opened) {

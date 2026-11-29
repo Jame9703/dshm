@@ -40,6 +40,7 @@ export interface DesktopWebDestination {
   bundle: string;
   plugin?: DesktopPluginLocation;
   cordis?: DesktopCordisWebLocation;
+  settings?: string;
   subagent?: DesktopHandoffSubagent;
 }
 
@@ -50,8 +51,32 @@ export interface DesktopNativeDestination {
   mode: string;
   plugin?: DesktopPluginLocation;
   cordis?: DesktopCordisNativeLocation;
+  settings?: string;
   preserveSession?: boolean;
   ancestors?: DesktopHandoffSubagent[];
+}
+
+interface DesktopSettingsSectionPair {
+  web: string;
+  native: string;
+}
+
+const DESKTOP_SETTINGS_SECTIONS: DesktopSettingsSectionPair[] = [
+  { web: 'general', native: 'settings.general' },
+  { web: 'models', native: 'settings.models' },
+  { web: 'agent-presets', native: 'settings.presets' },
+  { web: 'plugins', native: 'settings.plugins' },
+  { web: 'account', native: 'account' },
+  { web: 'remote-connection', native: 'remote-connection' },
+  { web: 'dshm-cloud-sync', native: 'dshm-cloud-sync' }
+];
+
+export function desktopWebSettingsSection(section: string): string {
+  return DESKTOP_SETTINGS_SECTIONS.find((pair: DesktopSettingsSectionPair): boolean => pair.native === section)?.web ?? '';
+}
+
+function desktopNativeSettingsSection(section: string): string {
+  return DESKTOP_SETTINGS_SECTIONS.find((pair: DesktopSettingsSectionPair): boolean => pair.web === section)?.native ?? '';
 }
 
 function readCordisLocation(value?: Object): DesktopCordisNativeLocation | undefined {
@@ -117,6 +142,11 @@ export function readDesktopWebDestination(value: string): DesktopWebDestination 
     bundle: getString(raw, 'bundle') ?? '' };
   const plugin = readPluginLocation(getRecord(raw, 'plugin'));
   if (plugin !== undefined) { destination.plugin = plugin; }
+  if (destination.action === 'settings') {
+    const settings = getString(raw, 'settings') ?? '';
+    if (!desktopNativeSettingsSection(settings)) { return undefined; }
+    destination.settings = settings;
+  }
   if (destination.action === 'cordis') {
     const cordis = getRecord(raw, 'cordis');
     const pluginId = getString(cordis, 'pluginId');
@@ -152,6 +182,8 @@ export function readDesktopNativeDestination(value: string): DesktopNativeDestin
   if (plugin !== undefined) { destination.plugin = plugin; }
   const cordis = readCordisLocation(getRecord(raw, 'cordis'));
   if (cordis !== undefined) { destination.cordis = cordis; }
+  const settings = getString(raw, 'settings') ?? '';
+  if (desktopWebSettingsSection(settings)) { destination.settings = settings; }
   if (getBoolean(raw, 'preserveSession') === true) { destination.preserveSession = true; }
   if (destination.parentId) {
     if (!sessionId || destination.parentId === sessionId ||
@@ -171,10 +203,11 @@ export function readDesktopWebContext(value: string, host: string): DesktopWebCo
   const appearance = preference === 'light' || preference === 'dark' ? preference : 'system';
   const plugin = readPluginLocation(getRecord(raw, 'plugin'));
   const cordis = readCordisLocation(getRecord(raw, 'cordis'));
+  const settings = desktopNativeSettingsSection(getString(raw, 'settings') ?? '');
   const fallback: DesktopWebContext = { appearance: appearance };
-  if (plugin !== undefined || cordis !== undefined) {
+  if (plugin !== undefined || cordis !== undefined || settings) {
     fallback.destination = { host: host, sessionId: '', parentId: '', mode: '', plugin: plugin, cordis: cordis,
-      preserveSession: true };
+      settings: settings || undefined, preserveSession: true };
   }
   const selection = getRecord(raw, 'selection');
   if (selection === undefined) { return fallback; }
@@ -195,6 +228,7 @@ export function readDesktopWebContext(value: string, host: string): DesktopWebCo
   }
   if (plugin !== undefined) { destination.plugin = plugin; }
   if (cordis !== undefined) { destination.cordis = cordis; }
+  if (settings) { destination.settings = settings; }
   return { appearance: appearance, destination: destination };
 }
 
@@ -242,8 +276,29 @@ export function buildDesktopWebContextScript(page: string): string {
     "  if (selection?.subagentAddress && typeof readAncestors === 'function') {\n" +
     "    try { ancestors = readAncestors(selection.subagentAddress); } catch (_) {}\n" +
     "  }\n" +
-    "  return JSON.stringify({ appearance: document.documentElement.getAttribute('data-ds-theme-source'), selection, plugin, cordis, ancestors });\n" +
+    "  var settings = " + desktopWebSettingsMarkerScript() + ";\n" +
+    "  return JSON.stringify({ appearance: document.documentElement.getAttribute('data-ds-theme-source'), selection, plugin, cordis, ancestors, settings });\n" +
     "})()";
+}
+
+function desktopWebSettingsMarkerScript(): string {
+  return `(function () {
+    var panel = document.querySelector('[data-shortcut-modal="settings"]');
+    if (!panel || !panel.getClientRects().length) return undefined;
+    var active = panel.querySelectorAll(':scope > nav button[data-dsh-settings-section][aria-current="true"]');
+    return active.length === 1 && active[0].getClientRects().length ?
+      active[0].getAttribute('data-dsh-settings-section') : undefined;
+  })()`;
+}
+
+export function buildDesktopSettingsViewScript(section: string): string {
+  return `(function () {
+    var id = ${JSON.stringify(section)};
+    if (${desktopWebSettingsMarkerScript()} === id) return true;
+    var open = globalThis.__DSHM_OPEN_WORKSPACE_SETTINGS__;
+    if (typeof open === 'function') open(id);
+    return false;
+  })()`;
 }
 
 export function buildDesktopWorkspaceSessionScript(target: DesktopWebDestination): string {

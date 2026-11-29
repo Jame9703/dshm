@@ -1,0 +1,8 @@
+{
+  "string": [
+    { "name": "desktop_dock_guide_title", "value": "Start" },
+    { "name": "desktop_dock_guide_add_tab", "value": "New tab" },
+    { "name": "desktop_dock_guide_split", "value": "Split" },
+    { "name": "desktop_dock_guide_merge", "value": "Merge panes" }
+  ]
+}

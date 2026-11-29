@@ -37,6 +37,7 @@ export interface DesktopSettingsSurfaceParams {
   startCreator: () => void;
   capturePresetDefaultSync: () => DesktopPresetDefaultSync | undefined;
   selectSection: (section: string) => void;
+  openWebSection: (section: string) => void;
   openPlugins: () => void;
 }
 
@@ -50,7 +51,8 @@ export function buildDesktopSettingsSurface(params: DesktopSettingsSurfaceParams
         desktopRemoteFeedback: params.remoteFeedback, desktopCodingTools: params.codingTools,
         onDesktopCodingToolsChange: params.changeCodingTools, onCloseSettings: params.close, onStartPresetCreator: params.startCreator,
         capturePresetDefaultSync: params.capturePresetDefaultSync,
-        onSettingsSection: params.selectSection, onOpenPlugins: params.openPlugins })
+        onSettingsSection: params.selectSection, onOpenWebSettingsSection: params.openWebSection,
+        onOpenPlugins: params.openPlugins })
       if (params.remoteFeedback !== undefined) {
         DesktopRemoteFeedbackSheetToast({ feedback: params.remoteFeedback })
       }

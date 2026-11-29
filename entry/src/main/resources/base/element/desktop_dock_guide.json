@@ -1,0 +1,8 @@
+{
+  "string": [
+    { "name": "desktop_dock_guide_title", "value": "开始" },
+    { "name": "desktop_dock_guide_add_tab", "value": "新标签页" },
+    { "name": "desktop_dock_guide_split", "value": "分栏" },
+    { "name": "desktop_dock_guide_merge", "value": "合并分屏" }
+  ]
+}

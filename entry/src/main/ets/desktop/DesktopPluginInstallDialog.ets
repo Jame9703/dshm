@@ -11,6 +11,7 @@ const LAST_REGISTRY: string = 'lastRegistry';
 export struct DesktopPluginInstallDialog {
   @ObjectLink installer: DesktopPluginInstall;
   onClose: () => void = (): void => {};
+  onHide: () => void = (): void => {};
   onEnable: () => void = (): void => {};
   @State private detailsOpen: boolean = false;
   @State private registryMenuOpen: boolean = false;
@@ -324,10 +325,10 @@ export struct DesktopPluginInstallDialog {
         }
         if (this.installer.phase !== 'applying') {
           Button($r('app.string.desktop_plugin_install_cancel'), { buttonStyle: ButtonStyleMode.TEXTUAL })
-            .key('desktopPluginInstallCancel').enabled(this.installer.phase !== 'cancelling')
+            .key('desktopPluginInstallCancel').enabled(this.installer.canCancel())
             .onClick((): void => { this.installer.cancel(); })
         }
-        Button($r('app.string.desktop_plugin_install_hide')).key('desktopPluginInstallHide').onClick(this.onClose)
+        Button($r('app.string.desktop_plugin_install_hide')).key('desktopPluginInstallHide').onClick(this.onHide)
       } else {
         if (this.installer.phase === 'done' || this.installer.phase === 'unknown') {
           Button($r('app.string.desktop_plugin_install_another'), { buttonStyle: ButtonStyleMode.TEXTUAL })
@@ -371,7 +372,8 @@ export struct DesktopPluginInstallDialog {
           Image($r('app.media.dsh_dock_close')).width(14).height(14).supportSvg2(true)
             .draggable(false).accessibilityLevel('no')
         }.width(34).height(34).padding(0).borderRadius(8).key('desktopPluginInstallClose')
-        .accessibilityText($r('app.string.desktop_plugin_install_close')).onClick(this.onClose)
+        .accessibilityText(this.installer.canCancel() ? $r('app.string.desktop_plugin_install_cancel') :
+          $r('app.string.desktop_plugin_install_close')).onClick(this.onClose)
       }.width('100%')
       if (this.installer.canRecoverGithub()) {
         this.GithubRecovery()

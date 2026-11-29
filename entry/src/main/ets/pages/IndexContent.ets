@@ -25,6 +25,7 @@ import type { DesktopModelProviderAccess } from '../desktop/DesktopModelProvider
 import { desktopPiAiAdoptedKeys, desktopPiAiModelInsertionIndex } from '../desktop/DesktopPiAiModelOrder';
 import type { DesktopHostActions } from '../desktop/DesktopHostActions';
 import { DESKTOP_REMOTE_CONNECTION } from '../desktop/DesktopRemoteConnectionModel';
+import { desktopWebSettingsSection } from '../desktop/DesktopWorkspaceHandoff';
 import type { DesktopRemoteFeedbackAccess } from '../desktop/DesktopRemoteFeedback';
 import { emptyDesktopAccountSettingsIdentity } from '../desktop/DesktopAccountSettingsModel';
 import type { DesktopAccountSettingsIdentity } from '../desktop/DesktopAccountSettingsModel';
@@ -392,6 +393,7 @@ export struct IndexContent {
   onStartPresetCreator?: () => void;
   capturePresetDefaultSync?: () => DesktopPresetDefaultSync | undefined;
   onSettingsSection: (section: string) => void = (_section: string): void => {};
+  onOpenWebSettingsSection?: (section: string) => void;
   onOpenPlugins: () => void = (): void => {};
   // ── 形态 ──
   @State mode: LayoutMode = LayoutMode.SINGLE;
@@ -2628,6 +2630,15 @@ export struct IndexContent {
               .fontColor($r('sys.color.font_primary')).margin({ top: 22 }).maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
             Blank()
+            if (this.onOpenWebSettingsSection !== undefined && desktopWebSettingsSection(this.nav.settingsSection)) {
+              Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+                Image($r('app.media.dsh_browser_globe_outline')).width(14).height(14).supportSvg2(true)
+                  .draggable(false).accessibilityLevel('no')
+              }.width(28).height(28).margin({ top: 20, right: 4 }).padding(0).borderRadius(8)
+                .focusOnTouch(false).key('desktopSettingsOpenWeb')
+                .accessibilityText($r('app.string.desktop_settings_open_web_section'))
+                .onClick((): void => { this.onOpenWebSettingsSection?.(this.nav.settingsSection); })
+            }
             Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
               Image($r('app.media.dsh_settings_close')).width(14).height(14).supportSvg2(true)
                 .draggable(false).accessibilityLevel('no')
