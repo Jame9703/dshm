@@ -1,3 +1,5 @@
+import { desktopMessageQuotes, desktopQuoteLabel, desktopQuoteWire } from './DesktopMessageQuotes';
+
 export interface DesktopDraftReference {
   start: number;
   end: number;
@@ -67,4 +69,31 @@ export function replaceDesktopDraftRange(draft: DesktopComposerDraft, start: num
     }
   }
   return { text: draft.text.slice(0, start) + text + draft.text.slice(end), references: references };
+}
+
+export function desktopDraftQuoteReplacement(position: number, excerpt: string): DesktopDraftReference {
+  return { start: position, end: position + desktopQuoteWire(excerpt).length, kind: 'quote',
+    label: desktopQuoteLabel(excerpt) };
+}
+
+export function desktopRecalledQuoteReferences(wire: string): DesktopDraftReference[] {
+  return desktopMessageQuotes(wire).map((block): DesktopDraftReference => ({
+    start: block.start, end: block.end, kind: 'quote', label: desktopQuoteLabel(block.text)
+  }));
+}
+
+export function serializeDesktopDraftPrompt(draft: DesktopComposerDraft): string {
+  const quotes = draft.references.filter((reference: DesktopDraftReference): boolean => reference.kind === 'quote');
+  if (quotes.length === 0) { return draft.text; }
+  const segments: string[] = [];
+  let cursor = 0;
+  for (const quote of quotes) {
+    const plain = draft.text.slice(cursor, quote.start).trim();
+    if (plain) { segments.push(plain); }
+    segments.push(draft.text.slice(quote.start, quote.end));
+    cursor = quote.end;
+  }
+  const rest = draft.text.slice(cursor).trim();
+  if (rest) { segments.push(rest); }
+  return segments.join('\n\n');
 }

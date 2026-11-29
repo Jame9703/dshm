@@ -90,10 +90,12 @@ import { DesktopAttachmentFile, DesktopAttachmentThumbnail } from './DesktopAtta
 import type { DesktopDraftAttachment, DesktopMediaAttachment } from './DesktopAttachments';
 import type { QueueActionBody } from 'appstate';
 import { DesktopDraftEditor } from './DesktopDraftEditor';
+import { desktopMessageQuotes, desktopQuoteWire } from './DesktopMessageQuotes';
+import { desktopTranscriptQuoteMenu } from '../view/DesktopTranscriptQuoteSelection';
 import { DEFAULT_DESKTOP_TYPOGRAPHY } from './DesktopTheme';
 import type { DesktopTypography } from './DesktopTheme';
 import { desktopDraftEditorOffset, desktopDraftTriggerText, desktopDraftWireOffset, EMPTY_DESKTOP_DRAFT,
-  replaceDesktopDraftRange, sameDesktopDraft } from './DesktopDraftReferences';
+  desktopDraftQuoteReplacement, desktopRecalledQuoteReferences, replaceDesktopDraftRange, sameDesktopDraft } from './DesktopDraftReferences';
 import type { DesktopComposerDraft, DesktopDraftReference } from './DesktopDraftReferences';
 import { desktopPromptHistoryStep } from './DesktopPromptHistory';
 import { DesktopConversationWidthHandle } from './DesktopConversationWidthHandle';
@@ -305,6 +307,7 @@ export struct DesktopConversationPane {
   @State private inspectedTool: string = '';
   @State private reviewedQuestionCall: string = '';
   private readonly composer = new DesktopDraftEditor();
+  private pressedComposerQuote?: DesktopDraftReference;
   private composerReady: boolean = false;
   @State private composerVoiceExpanded: boolean = false;
   private composerVoiceTimer: number = -1;
@@ -1403,6 +1406,67 @@ export struct DesktopConversationPane {
     }, 0);
   }
 
+  private canInsertTranscriptQuote(owner: string): boolean {
+    return !!owner && owner === this.sessionId && owner === this.snapshot?.sessionId &&
+      this.composerReady && this.composerSession === owner && this.subagentCanSend() &&
+      this.acceptsAttachments() && this.composerControlsVisible();
+  }
+
+  private insertTranscriptQuote(owner: string, excerpt: string): boolean {
+    if (!this.canInsertTranscriptQuote(owner) || !excerpt.trim()) { return false; }
+    const draft = this.composerDraft;
+    let position = Math.max(0, Math.min(draft.text.length, this.composerSelectionEnd));
+    const token = draft.references.find((part: DesktopDraftReference): boolean => position > part.start && position < part.end);
+    if (token !== undefined) { position = token.end; }
+    const quote = desktopDraftQuoteReplacement(position, excerpt);
+    this.closePalette();
+    this.replaceComposerRange(draft.text, position, position, desktopQuoteWire(excerpt) + ' ', true, false, quote);
+    return true;
+  }
+
+  private deleteComposerQuote(event: KeyEvent): boolean {
+    if (event.type !== KeyType.Down || (event.keyCode !== KeyCode.KEYCODE_DEL && event.keyCode !== KeyCode.KEYCODE_FORWARD_DEL) ||
+      !this.composerReady || this.composerSession !== this.sessionId || this.composer.controller.getPreviewText()?.value) {
+      return false;
+    }
+    const selection = this.composer.controller.getSelection();
+    if (selection?.start !== selection?.end) { return false; }
+    const draft = this.composerDraft;
+    const offset = this.composerCaret();
+    const quote = draft.references.find((part: DesktopDraftReference): boolean => part.kind === 'quote' &&
+      (event.keyCode === KeyCode.KEYCODE_FORWARD_DEL ? part.start === offset :
+        part.end === offset || (part.end + 1 === offset && draft.text.charAt(part.end) === ' ')));
+    if (quote === undefined) { return false; }
+    this.removeComposerQuote(quote);
+    return true;
+  }
+
+  private removeComposerQuote(quote: DesktopDraftReference): void {
+    const draft = this.composerDraft;
+    const end = quote.end + (draft.text.charAt(quote.end) === ' ' ? 1 : 0);
+    this.closePalette();
+    this.replaceComposerRange(draft.text, quote.start, end, '', true);
+  }
+
+  private clickComposerQuote(x: number, y: number, pressed: boolean): boolean {
+    const previous = this.pressedComposerQuote;
+    this.pressedComposerQuote = undefined;
+    const quote = this.composerQuoteAt(x, y);
+    if (quote === undefined) { return false; }
+    if (pressed) { this.pressedComposerQuote = quote; }
+    else if (quote === previous) { this.removeComposerQuote(quote); }
+    return pressed || quote === previous;
+  }
+
+  private composerQuoteAt(x: number, y: number): DesktopDraftReference | undefined {
+    if (!this.composerReady || this.composerSession !== this.sessionId || this.busy) { return undefined; }
+    const marker = this.composer.quoteMarkerAt(x, y, this.getUIContext());
+    if (marker < 0) { return undefined; }
+    const offset = desktopDraftWireOffset(this.composerDraft, marker);
+    return this.composerDraft.references.find((part: DesktopDraftReference): boolean =>
+      part.kind === 'quote' && part.start === offset);
+  }
+
   private replaceSlash(original: string, token: DesktopSlashToken, replacement: string, refocus: boolean = true): void {
     this.replaceComposerRange(original, token.start, token.end, replacement, refocus);
   }
@@ -1675,6 +1739,7 @@ export struct DesktopConversationPane {
   }
 
   private composerKey(event: KeyEvent): boolean {
+    if (this.deleteComposerQuote(event)) { return true; }
     if (event.type === KeyType.Down && event.keyCode === KeyCode.KEYCODE_ENTER &&
       event.getModifierKeyState?.(['Shift']) === true) {
       const range = this.composer.controller.getSelection();
@@ -1710,7 +1775,8 @@ export struct DesktopConversationPane {
       (draft.recalledSequence === undefined && draft.text !== '')) { return false; }
     const next = desktopPromptHistoryStep(this.snapshot.transcript, draft.recalledSequence, older);
     if (next === undefined) { return false; }
-    const recalled: DesktopComposerDraft = { text: next.text, references: [], recalledSequence: next.sequence };
+    const recalled: DesktopComposerDraft = { text: next.text, references: desktopRecalledQuoteReferences(next.text),
+      recalledSequence: next.sequence };
     this.dismissedDraft = undefined;
     this.paletteNotice = '';
     this.renderComposer(recalled);
@@ -2292,6 +2358,7 @@ export struct DesktopConversationPane {
           }.width('100%').constraintSize({ maxWidth: '82%' })
         }
         if (item.body.includes('@') || referenceLabels.length > 0 || desktopSecretRanges(item.body).length > 0 ||
+          desktopMessageQuotes(item.body).length > 0 ||
           (this.snapshot?.subagent === undefined && desktopMayHaveSkillReference(item.body))) {
           DesktopReferenceMessage({ text: item.body, referenceLabels: referenceLabels,
             skills: this.snapshot?.skills, skillLookupEnabled: this.snapshot?.subagent === undefined,
@@ -2301,14 +2368,12 @@ export struct DesktopConversationPane {
             sessionId: this.sessionId, host: this.host,
             nodeKey: (item.body.includes('@') || referenceLabels.length > 0 ?
               'desktopInlineReferences-' : 'desktopUserMessage-') + item.id,
+            quoteOwner: this.snapshot?.sessionId ?? '',
+            canQuote: (owner: string): boolean => this.canInsertTranscriptQuote(owner),
+            onQuote: (owner: string, excerpt: string): boolean => this.insertTranscriptQuote(owner, excerpt),
             canAddReference: this.acceptsAttachments(), onFile: this.onArtifactFile, onAction: this.onReferenceFileAction })
         } else if (item.body) {
-          Text(item.body).key('desktopUserMessage-' + item.id)
-            .fontSize(this.typography.textSize).fontFamily(this.typography.textFamily)
-            .fontColor($r('sys.color.font_primary')).copyOption(CopyOptions.LocalDevice)
-            .padding({ left: 14, right: 14, top: 10, bottom: 10 })
-            .constraintSize({ maxWidth: '82%' }).borderRadius(16)
-            .backgroundColor($r('app.color.workspace_panel'))
+          this.PlainUserMessage(item, this.snapshot?.sessionId ?? '')
         }
         DesktopUserMessageActions({ messageId: item.id, timestamp: item.at, text: userCopyText,
           bodySize: this.typography.textSize, revealOnHover: this.messageActionsHover,
@@ -2334,10 +2399,20 @@ export struct DesktopConversationPane {
                 this.expandedReasoning.filter((id: string): boolean => id !== item.id) : [...this.expandedReasoning, item.id];
             })
           if (this.expandedReasoning.includes(item.id)) {
-            MarkdownRenderer({ text: item.reasoning, onLink: this.onLink, typography: this.typography })
+            MarkdownRenderer({ text: item.reasoning, onLink: this.onLink, typography: this.typography,
+              quoteOwner: this.assistantQuoteOwner(item),
+              quoteSourceKey: 'desktopAssistantQuoteReasoning-' + item.id,
+              canQuote: (owner: string): boolean => this.canInsertTranscriptQuote(owner),
+              onQuote: (owner: string, excerpt: string): boolean => this.insertTranscriptQuote(owner, excerpt) })
           }
         }
-        if (item.body) { MarkdownRenderer({ text: item.body, onLink: this.onLink, typography: this.typography }) }
+        if (item.body) {
+          MarkdownRenderer({ text: item.body, onLink: this.onLink, typography: this.typography,
+            quoteOwner: this.assistantQuoteOwner(item),
+            quoteSourceKey: 'desktopAssistantQuoteSource-' + item.id,
+            canQuote: (owner: string): boolean => this.canInsertTranscriptQuote(owner),
+            onQuote: (owner: string, excerpt: string): boolean => this.insertTranscriptQuote(owner, excerpt) })
+        }
         if (interrupted) {
           Text($r('app.string.desktop_transcript_process_stopped')).key('desktopInterruptedReply-' + item.id)
             .fontSize(this.typography.textSize - 1).fontColor($r('sys.color.font_tertiary'))
@@ -2360,6 +2435,25 @@ export struct DesktopConversationPane {
         this.messageActionsHover = false;
       }
     })
+  }
+
+  @Builder
+  private PlainUserMessage(item: TrajectoryItem, owner: string) {
+    Text(item.body).key('desktopUserMessage-' + item.id)
+      .fontSize(this.typography.textSize).fontFamily(this.typography.textFamily)
+      .fontColor($r('sys.color.font_primary')).copyOption(CopyOptions.LocalDevice)
+      .editMenuOptions(desktopTranscriptQuoteMenu((): string => item.body,
+        (): boolean => this.canInsertTranscriptQuote(owner),
+        (excerpt: string): boolean => this.insertTranscriptQuote(owner, excerpt)))
+      .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+      .constraintSize({ maxWidth: '82%' }).borderRadius(16)
+      .backgroundColor($r('app.color.workspace_panel'))
+  }
+
+  private assistantQuoteOwner(item: TrajectoryItem): string {
+    const owner = this.snapshot?.sessionId ?? '';
+    return item.speaker === Speaker.ASSISTANT && item.id.length > 0 &&
+      owner === this.sessionId && this.subagentCanSend() ? owner : '';
   }
 
   private composerControlsVisible(): boolean {
@@ -2457,6 +2551,10 @@ export struct DesktopConversationPane {
         .allowDrop(null)
         .accessibilityDescription(this.draft.references.map((item: DesktopDraftReference): string => item.label).join('、'))
         .onReady((): void => this.prepareComposer())
+        .onMouse((event: MouseEvent): void => {
+          if (event.button === MouseButton.Left && (event.action === MouseAction.Press || event.action === MouseAction.Release) &&
+            this.clickComposerQuote(event.x, event.y, event.action === MouseAction.Press)) { event.stopPropagation(); }
+        })
         .onSelectionChange((range: RichEditorRange): void => this.composerSelectionChanged(range))
         .onCopy((event: CopyEvent): void => this.copyComposerSelection(event, false))
         .onCut((event: CutEvent): void => this.copyComposerSelection(event, true))

@@ -25,23 +25,33 @@ class DraftReferenceSpan extends CustomSpan {
   private readonly iconSize: number;
   private readonly labelStart: number;
   private readonly contentHeight: number;
+  private readonly quoteFill?: drawing.Brush;
+  private quoteMark?: common2D.Rect;
   private layoutWidth: number = -1;
+  private measuredWidth: number = 0;
 
   constructor(wire: string, reference: DesktopDraftReference, icon: ReferenceIconPath[], density: number,
-    fontSize: number, fontFamily: string, color: common2D.Color) {
+    fontSize: number, fontFamily: string, color: common2D.Color, dark: boolean) {
     super();
     this.wire = wire;
     this.reference = reference;
     this.icon = icon;
     this.density = density;
     this.iconSize = 16 * density;
-    this.labelStart = (icon.length > 0 ? 19 : 0) * density;
+    const isQuote = reference.kind === 'quote';
+    this.labelStart = (isQuote ? 20 : (icon.length > 0 ? 19 : 0)) * density;
     this.contentHeight = Math.max(16, Math.ceil(fontSize / density));
     this.brush.setAntiAlias(true);
     this.brush.setColor(color);
     this.pen.setAntiAlias(true);
     this.pen.setColor(color);
     this.pen.setStrokeWidth(1);
+    if (isQuote) {
+      this.quoteFill = new drawing.Brush();
+      this.quoteFill.setAntiAlias(true);
+      this.quoteFill.setColor(dark ? { alpha: 255, red: 51, green: 52, blue: 58 } :
+        { alpha: 255, red: 236, green: 237, blue: 240 });
+    }
     const style: text.TextStyle = { fontSize: fontSize, color: color, ellipsis: '…',
       fontFamilies: fontFamily ? fontFamily.split(',').map((name: string): string => name.trim()) : undefined };
     const layout: text.ParagraphStyle = { maxLines: 1, textStyle: style, wordBreak: text.WordBreak.BREAK_ALL };
@@ -53,20 +63,31 @@ class DraftReferenceSpan extends CustomSpan {
 
   onMeasure(info: CustomSpanMeasureInfo): CustomSpanMetrics {
     const limit = Math.min(info.maxWidth ?? Infinity, 240 * this.density);
+    const padding = this.quoteFill === undefined ? 0 : 5 * this.density;
     if (limit !== this.layoutWidth) {
       this.layoutWidth = limit;
-      this.label.layoutSync(Math.max(0, limit - this.labelStart));
+      this.label.layoutSync(Math.max(0, limit - this.labelStart - padding));
     }
-    return { width: Math.min(limit, this.labelStart + Math.ceil(this.label.getMaxIntrinsicWidth())) / this.density,
+    this.measuredWidth = Math.min(limit, this.labelStart + Math.ceil(this.label.getMaxIntrinsicWidth()) + padding);
+    return { width: this.measuredWidth / this.density,
       height: this.contentHeight };
   }
 
   onDraw(context: DrawContext, info: CustomSpanDrawInfo): void {
     const canvas = context.canvas;
+    if (this.quoteFill !== undefined) {
+      const rect: common2D.Rect = { left: info.x, top: info.lineTop, right: info.x + this.measuredWidth, bottom: info.lineBottom };
+      const radius = 5 * this.density;
+      canvas.attachBrush(this.quoteFill);
+      canvas.drawRoundRect(new drawing.RoundRect(rect, radius, radius));
+      canvas.detachBrush();
+      this.quoteMark = { left: rect.left, top: rect.top, right: rect.left + this.labelStart, bottom: rect.bottom };
+    }
     if (this.icon.length > 0) {
       canvas.save();
       canvas.translate(info.x, (info.lineTop + info.lineBottom - this.iconSize) / 2);
       canvas.scale(this.density, this.density);
+      if (this.quoteFill !== undefined) { canvas.translate(4, 4.8); }
       for (const path of this.icon) {
         if (path.filled) { canvas.attachBrush(this.brush); }
         else { canvas.attachPen(this.pen); }
@@ -77,6 +98,11 @@ class DraftReferenceSpan extends CustomSpan {
       canvas.restore();
     }
     this.label.paint(canvas, info.x + this.labelStart, info.baseline - this.label.getAlphabeticBaseline());
+  }
+
+  hitsQuoteMarker(x: number, y: number): boolean {
+    const box = this.quoteMark;
+    return box !== undefined && x >= box.left && x < box.right && y >= box.top && y < box.bottom;
   }
 }
 
@@ -90,7 +116,8 @@ export class DesktopDraftEditor {
     const cached = this.icons.get(kind);
     if (cached !== undefined) { return cached; }
     const paths: ReferenceIconPath[] = [];
-    const resource = kind === 'session' ? $r('app.media.dsh_inline_reference_session') :
+    const resource = kind === 'quote' ? $r('app.media.dsh_message_quote') :
+      kind === 'session' ? $r('app.media.dsh_inline_reference_session') :
       (kind === 'directory' ? $r('app.media.dsh_inline_reference_folder') : $r('app.media.dsh_inline_reference_file'));
     try {
       const bytes = ui.getHostContext()?.resourceManager.getMediaContentSync(resource.id);
@@ -145,12 +172,26 @@ export class DesktopDraftEditor {
         value.appendStyledString(new StyledString(draft.text.slice(start, reference.start), [style]));
       }
       const wire = draft.text.slice(reference.start, reference.end);
+      const ink: common2D.Color = reference.kind === 'quote' ? (dark ? { alpha: 255, red: 188, green: 190, blue: 197 } :
+        { alpha: 255, red: 87, green: 90, blue: 99 }) : color;
       value.appendStyledString(new StyledString(new DraftReferenceSpan(wire, reference, this.icon(ui, reference.kind),
-        density, fontSize, family, color)));
+        density, fontSize, family, ink, dark)));
       start = reference.end;
     }
     if (start < draft.text.length) { value.appendStyledString(new StyledString(draft.text.slice(start), [style])); }
     return value;
+  }
+
+  quoteMarkerAt(x: number, y: number, ui: UIContext): number {
+    const value = this.controller.getStyledString();
+    if (value.length === 0) { return -1; }
+    const pxX = ui.vp2px(x);
+    const pxY = ui.vp2px(y);
+    for (const style of value.getStyles(0, value.length, StyledStringKey.CUSTOM_SPAN)) {
+      const span = style.styledValue;
+      if (span instanceof DraftReferenceSpan && span.hitsQuoteMarker(pxX, pxY)) { return style.start; }
+    }
+    return -1;
   }
 
   read(): DesktopComposerDraft {

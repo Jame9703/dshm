@@ -3,6 +3,8 @@ import { mimeTypeForName } from 'platform';
 import { DesktopHostActions } from './DesktopHostActions';
 import { DesktopReferenceAction } from './DesktopReferenceActions';
 import { desktopMenuOptions } from './DesktopMenuOptions';
+import { desktopMessageQuotes, desktopQuoteDisplay, desktopQuoteLabel } from './DesktopMessageQuotes';
+import { desktopTranscriptQuoteMenu } from '../view/DesktopTranscriptQuoteSelection';
 import { DesktopSecretRange, desktopSecretRanges } from './DesktopSecretMask';
 import { DesktopSkill, desktopMayHaveSkillReference, desktopSkillReferences } from './DesktopSkills';
 import { desktopQueueCollapseWhitespace } from './DesktopPromptQueue';
@@ -14,13 +16,48 @@ export interface DesktopReferenceRun {
   path: string;
   start: number;
   masked?: string;
+  display?: string;
 }
 
 function textRun(raw: string, start: number): DesktopReferenceRun {
   return { kind: 'text', raw: raw, label: '', path: '', start: start };
 }
 
+function quoteSeparatorRun(start: number): DesktopReferenceRun {
+  return { kind: 'text', raw: '\n\n', label: '', path: '', start: start, display: ' ' };
+}
+
 export function desktopReferenceRuns(text: string, sessionLabels: string[], skills: DesktopSkill[] = []): DesktopReferenceRun[] {
+  const quotes = desktopMessageQuotes(text);
+  if (quotes.length === 0) { return ordinaryReferenceRuns(text, sessionLabels, skills); }
+  const runs: DesktopReferenceRun[] = [];
+  let cursor = 0;
+  for (const quote of quotes) {
+    let start = quote.start;
+    if (start >= cursor + 2 && text.slice(start - 2, start) === '\n\n') { start -= 2; }
+    appendOrdinaryRuns(runs, text.slice(cursor, start), cursor, sessionLabels, skills);
+    if (start !== quote.start) { runs.push(quoteSeparatorRun(start)); }
+    runs.push({ kind: 'quote', raw: text.slice(quote.start, quote.end), label: desktopQuoteLabel(quote.text),
+      path: '', start: quote.start, display: desktopQuoteDisplay(quote.text) });
+    cursor = quote.end;
+    if (text.slice(cursor, cursor + 2) === '\n\n') {
+      runs.push(quoteSeparatorRun(cursor));
+      cursor += 2;
+    }
+  }
+  appendOrdinaryRuns(runs, text.slice(cursor), cursor, sessionLabels, skills);
+  return runs;
+}
+
+function appendOrdinaryRuns(runs: DesktopReferenceRun[], value: string, offset: number, labels: string[],
+  skills: DesktopSkill[]): void {
+  for (const run of ordinaryReferenceRuns(value, labels, skills)) {
+    run.start += offset;
+    runs.push(run);
+  }
+}
+
+function ordinaryReferenceRuns(text: string, sessionLabels: string[], skills: DesktopSkill[]): DesktopReferenceRun[] {
   const runs: DesktopReferenceRun[] = [];
   const wire = /@\[((?:\\.|[^\\\]\r\n])+)\]\(dsh-session:[A-Za-z0-9_-]+\)/uy;
   const pathToken = /@"[^"\r\n]+"|@[^\s"]+/uy;
@@ -110,6 +147,9 @@ export struct DesktopReferenceMessage {
   host?: DesktopHostActions;
   onSkillsNeeded: () => void = (): void => {};
   onFile: (path: string, name: string) => void = (_path: string, _name: string): void => {};
+  @Prop quoteOwner: string = '';
+  canQuote: (owner: string) => boolean = (_owner: string): boolean => false;
+  onQuote: (owner: string, excerpt: string) => boolean = (_owner: string, _excerpt: string): boolean => false;
   @Prop canAddReference: boolean = false;
   onAction: (action: DesktopReferenceAction, path: string, name: string) => void =
     (_action: DesktopReferenceAction, _path: string, _name: string): void => {};
@@ -118,6 +158,9 @@ export struct DesktopReferenceMessage {
   @State private menuTarget: DesktopReferenceRun | undefined = undefined;
   @State private menuShown: boolean = false;
   @State private menuAnchor: Position = { x: 0, y: 0 };
+  @State private quoteOpen: boolean = false;
+  @State private quoteText: string = '';
+  @State private quoteAnchor: Position = { x: 0, y: 0 };
   private readonly controller: TextController = new TextController();
   private readonly referenceGesture: string = 'fileReferenceContext';
   private pendingMenuAction?: DesktopReferenceAction;
@@ -140,12 +183,16 @@ export struct DesktopReferenceMessage {
     this.pendingMenuAction = undefined;
     this.menuTarget = undefined;
     this.revealed = [];
+    this.quoteOpen = false;
+    this.quoteText = '';
     this.revision++;
   }
 
   private resetMessage(): void {
     this.messageRevision++;
     this.revealed = [];
+    this.quoteOpen = false;
+    this.quoteText = '';
     this.refresh();
   }
 
@@ -194,10 +241,47 @@ export struct DesktopReferenceMessage {
   }
 
   private passiveText(run: DesktopReferenceRun): string {
-    let value = desktopQueueCollapseWhitespace(run.kind === 'secret' ? run.masked ?? '' : run.raw);
+    let value = desktopQueueCollapseWhitespace(run.kind === 'secret' ? run.masked ?? '' : run.display ?? run.raw);
     if (run.start === 0) { value = value.trimStart(); }
     if (run.start + run.raw.length === this.text.length) { value = value.trimEnd(); }
     return value;
+  }
+
+  private quotePreviewLabel(run: DesktopReferenceRun): string {
+    const characters = Array.from(run.label);
+    return characters.length > 32 ? characters.slice(0, 32).join('') + '…' : run.label;
+  }
+
+  private quoteSelection(): EditMenuOptions {
+    const owner = this.quoteOwner;
+    const revision = this.messageRevision;
+    return desktopTranscriptQuoteMenu((): string => this.renderedText(),
+      (): boolean => this.active && owner === this.quoteOwner && revision === this.messageRevision && this.canQuote(owner),
+      (excerpt: string): boolean => this.onQuote(owner, excerpt));
+  }
+
+  private renderedText(): string {
+    return this.runs.map((run: DesktopReferenceRun): string => {
+      if (run.kind === 'secret') { return this.displaySecret(run) + ' '; }
+      if (run.kind === 'quote') { return ' ' + this.quotePreviewLabel(run); }
+      if (this.showsChip(run) && run.kind !== 'skill') { return ' \u00a0' + run.label; }
+      return run.display ?? run.raw;
+    }).join('');
+  }
+
+  private showQuote(run: DesktopReferenceRun, event: ClickEvent): void {
+    this.controller.closeSelectionMenu();
+    this.quoteText = run.display ?? run.label;
+    this.quoteAnchor = { x: event.x, y: event.y };
+    this.quoteOpen = true;
+  }
+
+  @Builder
+  private QuoteDetail() {
+    Scroll() {
+      Text(this.quoteText).fontSize(this.bodySize).fontFamily(this.bodyFamily)
+        .fontColor($r('sys.color.font_primary')).copyOption(CopyOptions.LocalDevice).width('100%')
+    }.key('desktopQuotePreview').width(360).constraintSize({ maxHeight: 260 }).padding(14)
   }
 
   private open(run: DesktopReferenceRun): void {
@@ -245,7 +329,8 @@ export struct DesktopReferenceMessage {
       }
       const chip = this.showsChip(run);
       // The inline image occupies one text position, followed by the label's leading space.
-      const end = start + (chip && run.kind !== 'skill' ? run.label.length + 2 : run.raw.length);
+      const end = start + (run.kind === 'quote' ? this.quotePreviewLabel(run).length + 1 :
+        (chip && run.kind !== 'skill' ? run.label.length + 2 : (run.display ?? run.raw).length));
       if (run.kind === 'file' && chip) {
         const boxes = layout.getRectsForRange({ start: start, end: end }, text.RectWidthStyle.TIGHT, text.RectHeightStyle.MAX);
         if (boxes.some((box: TextBox): boolean => pxX >= box.rect.left && pxX <= box.rect.right &&
@@ -337,6 +422,9 @@ export struct DesktopReferenceMessage {
       ForEach(this.runs, (run: DesktopReferenceRun): void => {
         if (run.kind === 'secret') {
           Span(this.passiveText(run)).fontSize(this.bodySize * 0.875).fontFamily(this.codeFamily)
+        } else if (run.kind === 'quote') {
+          ImageSpan($r('app.media.dsh_message_quote')).size({ width: 15, height: 15 }).verticalAlign(ImageSpanAlignment.CENTER)
+          Span(this.quotePreviewLabel(run)).fontColor($r('sys.color.font_secondary'))
         } else if (this.showsChip(run)) {
           if (run.kind === 'skill') {
             Span(run.label).fontColor($r('app.color.desktop_reference_text'))
@@ -372,14 +460,21 @@ export struct DesktopReferenceMessage {
                 .accessibilityText(this.isRevealed(run) ? $r('app.string.desktop_secret_hide') :
                   $r('app.string.desktop_secret_reveal'))
                 .onClick((): void => { this.toggleSecret(run); })
+            } else if (run.kind === 'quote') {
+              ImageSpan($r('app.media.dsh_message_quote')).size({ width: 16, height: 16 }).verticalAlign(ImageSpanAlignment.CENTER)
+                .onClick((event: ClickEvent): void => { this.showQuote(run, event); })
+              Span(this.quotePreviewLabel(run)).key('desktopUserQuote-' + run.start)
+                .fontColor($r('sys.color.font_secondary')).textBackgroundStyle({ color: $r('app.color.workspace_selection'), radius: 5 })
+                .onClick((event: ClickEvent): void => { this.showQuote(run, event); })
             } else if (this.showsChip(run)) {
               this.Chip(run)
             } else {
-              Span(run.raw)
+              Span(run.display ?? run.raw)
             }
           }, (run: DesktopReferenceRun): string => this.runKey(run))
         }.key(this.nodeKey).fontSize(this.bodySize).fontFamily(this.bodyFamily)
         .fontColor($r('sys.color.font_primary')).copyOption(CopyOptions.LocalDevice)
+          .editMenuOptions(this.quoteSelection())
           .onMouse((event: MouseEvent): void => {
             if (event.button !== MouseButton.Right) { return; }
             if (event.action === MouseAction.Press && this.fileAt(event.x, event.y) !== undefined) {
@@ -405,6 +500,13 @@ export struct DesktopReferenceMessage {
             systemMaterial: desktopMenuOptions(Placement.BottomLeft).systemMaterial,
             onDisappear: (): void => { this.closeFileMenu(); }
           })
+        Row().width(1).height(1).position(this.quoteAnchor).hitTestBehavior(HitTestMode.None)
+          .bindPopup(this.quoteOpen, { builder: this.QuoteDetail(), placement: Placement.TopLeft, targetSpace: 8,
+            enableArrow: false, focusable: true, mask: false, autoCancel: true,
+            systemMaterial: desktopMenuOptions(Placement.TopLeft).systemMaterial,
+            popupColor: desktopMenuOptions(Placement.TopLeft).systemMaterial === undefined ?
+              $r('app.color.workspace_panel') : undefined,
+            onStateChange: (event): void => { if (!event.isVisible) { this.quoteOpen = false; } } })
       }.padding({ left: 14, right: 14, top: 10, bottom: 10 }).borderRadius(16)
         .backgroundColor($r('app.color.workspace_panel'))
       if (this.referenceLabels.length > 0) {

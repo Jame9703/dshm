@@ -18,6 +18,7 @@
 import { Border, Fs, Lh, MdBlock, MdBlockKind, MdSpan, Radius, SemanticColor, Sp, parseMarkdown, plainTextOf } from 'appstate';
 import { openExternalUrl } from 'platform';
 import type { DesktopTypography } from '../desktop/DesktopTheme';
+import { desktopTranscriptQuoteMenu } from './DesktopTranscriptQuoteSelection';
 import hilog from '@ohos.hilog';
 
 const DOMAIN: number = 0xD5A2;
@@ -40,12 +41,22 @@ export struct MarkdownRenderer {
    */
   @Prop muted: boolean = false;
   @Prop typography: DesktopTypography | undefined = undefined;
+  @Prop quoteOwner: string = '';
+  @Prop quoteSourceKey: string = '';
   onLink?: (href: string) => void;
+  canQuote?: (sessionId: string) => boolean;
+  onQuote?: (sessionId: string, excerpt: string) => boolean;
 
   @State blocks: MdBlock[] = [];
+  private mounted: boolean = false;
 
   aboutToAppear(): void {
+    this.mounted = true;
     this.blocks = parseMarkdown(this.text);
+  }
+
+  aboutToDisappear(): void {
+    this.mounted = false;
   }
 
   onTextChanged(): void {
@@ -79,6 +90,7 @@ export struct MarkdownRenderer {
         this.blockView(b)
       }, (b: MdBlock, index: number) => `${index}:${b.kind}:${b.text.length}`)
     }
+    .key(this.quoteSourceKey)
     .width('100%')
     .alignItems(HorizontalAlign.Start)
   }
@@ -134,6 +146,7 @@ export struct MarkdownRenderer {
     .width('100%')
     .textAlign(TextAlign.Start)
     .copyOption(CopyOptions.LocalDevice)
+    .editMenuOptions(this.quoteMenu(b, this.quoteOwner))
   }
 
   /**
@@ -158,6 +171,7 @@ export struct MarkdownRenderer {
         .width('100%')
         .textAlign(TextAlign.Start)
         .copyOption(CopyOptions.LocalDevice)
+        .editMenuOptions(this.quoteMenu(b, this.quoteOwner))
     }
     .width('100%')
     .padding(Sp.S)
@@ -202,6 +216,7 @@ export struct MarkdownRenderer {
           .width('100%')
           .textAlign(TextAlign.Start)
           .copyOption(CopyOptions.LocalDevice)
+          .editMenuOptions(this.quoteMenu(b, this.quoteOwner))
       }
       .layoutWeight(1)
     }
@@ -217,6 +232,14 @@ export struct MarkdownRenderer {
       out += spans[i].text;
     }
     return out;
+  }
+
+  private quoteMenu(block: MdBlock, owner: string): EditMenuOptions {
+    return desktopTranscriptQuoteMenu(
+      (): string => block.kind === MdBlockKind.CODE ? block.text : this.spansText(block.spans),
+      (): boolean => this.mounted && owner.length > 0 && owner === this.quoteOwner &&
+        this.onQuote !== undefined && this.canQuote?.(owner) === true,
+      (excerpt: string): boolean => this.onQuote?.(owner, excerpt) ?? false);
   }
 
   /**

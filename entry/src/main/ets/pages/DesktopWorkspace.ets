@@ -81,7 +81,7 @@ import type { DesktopTimelinePreferences } from '../desktop/DesktopTimelinePrefe
 import { DesktopDockChatPane } from '../desktop/DesktopDockChatPane';
 import { DesktopReplyMedia } from '../desktop/DesktopReplyMedia';
 import type { DesktopDockChatActions } from '../desktop/DesktopDockChatPane';
-import { EMPTY_DESKTOP_DRAFT } from '../desktop/DesktopDraftReferences';
+import { EMPTY_DESKTOP_DRAFT, sameDesktopDraft, serializeDesktopDraftPrompt } from '../desktop/DesktopDraftReferences';
 import type { DesktopComposerDraft } from '../desktop/DesktopDraftReferences';
 import { DesktopShortcutDialog } from '../desktop/DesktopShortcutDialog';
 import { DesktopShortcut, desktopShortcutEqual, desktopShortcutFromEvent, desktopShortcutLabels, desktopShortcutModifiers, desktopShortcutRows,
@@ -1784,7 +1784,7 @@ struct DesktopWorkspace {
     this.landingPreset = 'cordis';
   }
 
-  private async chatAction(run: (id: string) => Promise<string>, sentDraft?: string,
+  private async chatAction(run: (id: string) => Promise<string>, sentDraft?: DesktopComposerDraft,
     id: string = this.sessionId): Promise<string> {
     const data = this.data;
     if (id.length === 0 || data === undefined || this.busySessions.includes(id)) {
@@ -1798,7 +1798,8 @@ struct DesktopWorkspace {
       return error;
     }
     this.busySessions = this.busySessions.filter((other: string): boolean => other !== id);
-    if (error.length === 0 && sentDraft !== undefined && this.drafts.get(id)?.text === sentDraft) {
+    const currentDraft = this.drafts.get(id);
+    if (error.length === 0 && sentDraft !== undefined && currentDraft !== undefined && sameDesktopDraft(currentDraft, sentDraft)) {
       this.drafts.delete(id);
       if (this.sessionId === id) {
         this.draft = EMPTY_DESKTOP_DRAFT;
@@ -1992,7 +1993,8 @@ struct DesktopWorkspace {
 
   private sendMessage(alternateDelivery: boolean): void {
     const conversation = this.data?.conversation;
-    const text = this.draft.text;
+    const draft = this.draft;
+    const text = serializeDesktopDraftPrompt(draft);
     const files = this.attachments;
     if (conversation !== undefined && (text.trim().length > 0 || files.length > 0)) {
       this.chatAction(async (id: string): Promise<string> => {
@@ -2003,7 +2005,7 @@ struct DesktopWorkspace {
           this.setAttachments(id, []);
         }
         return result;
-      }, text);
+      }, draft);
     }
   }
 

@@ -2,7 +2,7 @@ import type { ModelSelection, QueueActionBody, SessionListItem } from 'appstate'
 import { DesktopConversationPane } from './DesktopConversationPane';
 import type { DesktopReplyMedia } from './DesktopReplyMedia';
 import { getString } from 'connection';
-import { EMPTY_DESKTOP_DRAFT, sameDesktopDraft } from './DesktopDraftReferences';
+import { EMPTY_DESKTOP_DRAFT, sameDesktopDraft, serializeDesktopDraftPrompt } from './DesktopDraftReferences';
 import { desktopMenuOptions } from './DesktopMenuOptions';
 import { DesktopReferenceAction } from './DesktopReferenceActions';
 import { desktopReferenceText } from './DesktopReferences';
@@ -153,7 +153,7 @@ export struct DesktopDockChatPane {
     if (actions === undefined || (!sent.text.trim() && files.length === 0)) { return; }
     this.run(async (binding: DesktopDockConversation, id: string): Promise<string> => {
       const generation = this.generation;
-      const result = await binding.conversation.send(id, sent.text, files, actions.exportLog,
+      const result = await binding.conversation.send(id, serializeDesktopDraftPrompt(sent), files, actions.exportLog,
         (session: string): Promise<string> => actions.feedback(session, binding.conversation), alternate);
       if (!result) {
         if (sameDesktopDraft(actions.readDraft(id), sent)) {

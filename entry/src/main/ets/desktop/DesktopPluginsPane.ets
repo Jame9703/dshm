@@ -10,6 +10,8 @@ import { AGENT_LOOP_SETTINGS, DESKTOP_FORGE_BUNDLE, desktopPluginConfigurationSc
   SUBAGENT_SETTINGS, WEB_PLUGIN_SETTINGS, WORKTREE_SETTINGS } from './DesktopPluginSettingsModel';
 import { DesktopPluginBundleComponents, desktopPluginComponents } from './DesktopPluginBundleComponents';
 import type { DesktopPluginComponent, DesktopPluginComponentView } from './DesktopPluginBundleComponents';
+import { DesktopPluginBundleSource, desktopPluginSourceFacts } from './DesktopPluginBundleSource';
+import type { DesktopPluginSourceFacts } from './DesktopPluginBundleSource';
 import { DESKTOP_VOICE_BUNDLE, DesktopVoiceSettings } from './DesktopVoiceSettings';
 import { desktopVoiceNeedsInstallation, desktopVoiceSelectedProvider, readDesktopVoiceCatalog } from './DesktopVoiceSettingsModel';
 import { showDesktopVoiceSetup } from './DesktopVoiceSettingsPrompt';
@@ -58,6 +60,7 @@ interface DesktopPluginRow {
   unsupportedPlatform: boolean;
   version: string;
   source: string;
+  sourceFacts?: DesktopPluginSourceFacts;
   update: string;
   installSpec: string;
   installVersion: string;
@@ -102,6 +105,7 @@ function pluginRows(result: RpcResult, bundle: boolean, locale: string = ''): De
           getString(value, 'fiberPhase') ?? getString(value, 'phase') ?? '',
         version: getString(value, 'version') ?? '',
         source: bundle ? getString(value, 'source') ?? '' : '',
+        sourceFacts: bundle ? desktopPluginSourceFacts(value) : undefined,
         installed: installed,
         official: bundle && getBoolean(value, 'official') === true,
         listedByDefault: bundle ? getBoolean(value, 'listedByDefault') : undefined,
@@ -1430,6 +1434,8 @@ export struct DesktopPluginsPane {
       } else if (this.detailText) {
         MarkdownRenderer({ text: this.detailText })
       }
+      DesktopPluginBundleSource({ facts: this.bundles.find((row: DesktopPluginRow): boolean =>
+        row.id === this.detailName)?.sourceFacts })
     }.width('100%').alignItems(HorizontalAlign.Start)
   }
 
