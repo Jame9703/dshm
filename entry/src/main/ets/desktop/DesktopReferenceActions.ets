@@ -7,6 +7,8 @@ import { mimeTypeForName, openSystemPreview, saveCachedDownload, uriFromPath } f
 import { DesktopHostActions } from './DesktopHostActions';
 
 export enum DesktopReferenceAction {
+  SIDEBAR = 'sidebar',
+  FLOAT = 'float',
   REVEAL = 'reveal',
   OPEN = 'open',
   COPY_PATH = 'copyPath',

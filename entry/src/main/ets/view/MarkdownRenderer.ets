@@ -17,15 +17,28 @@
 
 import { Border, Fs, Lh, MdBlock, MdBlockKind, MdSpan, Radius, SemanticColor, Sp, parseMarkdown, plainTextOf } from 'appstate';
 import type { MdTable, MdTableAlignment, MdTableCell } from 'appstate';
+import { LengthMetrics } from '@kit.ArkUI';
 import lazy { SelectionContainer, SelectionContainerController, SelectionContainerEditMenuOptions,
   SelectionContainerOptions, SelectionContainerAttribute } from '@kit.ArkUI';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { image } from '@kit.ImageKit';
-import { copyText, openExternalUrl } from 'platform';
+import { text } from '@kit.ArkGraphics2D';
+import { copyText, mimeTypeForName, openExternalUrl } from 'platform';
+import { getString } from 'connection';
+import { WORKSPACE_FILES_STAT_ENDPOINT } from 'dshcompat';
 import { DesktopMarkdownImage, DesktopMarkdownImageDialog, desktopMarkdownImagePreview,
   readMarkdownImage } from '../desktop/DesktopMarkdownImage';
 import { desktopMarkdownImageSource } from '../desktop/DesktopMarkdownImageModel';
+import { loadDesktopMarkdownMath } from '../desktop/DesktopMarkdownMathEngine';
+import { decodeDesktopMarkdownMath } from '../desktop/DesktopMarkdownMathImage';
 import { desktopInlineCodeHttpUrl, DesktopReplyFileVocabulary } from '../desktop/DesktopReplyFileMentions';
+import { desktopFileContextCopyPath, desktopFileContextPathItems, desktopFileContextTransferItems,
+  DesktopFileContextAction, DesktopFileContextItem } from '../desktop/DesktopFileContextModel';
+import { desktopFileName } from '../desktop/DesktopArtifacts';
+import { desktopMarkdownFileGlyph, desktopMarkdownFileMenuTitle, desktopMarkdownFileMenuIcon,
+  desktopMarkdownReferenceAction } from '../desktop/DesktopMarkdownFileMenu';
+import { desktopMenuOptions } from '../desktop/DesktopMenuOptions';
+import { DesktopReferenceAction } from '../desktop/DesktopReferenceActions';
 import type { DesktopHostActions } from '../desktop/DesktopHostActions';
 import type { DesktopTypography } from '../desktop/DesktopTheme';
 import { clearDesktopTranscriptTextSelection, desktopTranscriptQuoteMenu, desktopTranscriptQuoteMenuItems,
@@ -34,6 +47,25 @@ import hilog from '@ohos.hilog';
 
 const DOMAIN: number = 0xD5A2;
 const INLINE_CODE_LINE_BREAK: RegExp = new RegExp('\\r\\n?|\\n', 'g');
+const FILE_MENTION_GESTURE: string = 'markdownFileMentionMenu';
+
+interface MarkdownMentionMenu {
+  serial: number;
+  key: string;
+  owner: string;
+  path: string;
+  absolute: string;
+  copyPath: string;
+  offset: Position;
+}
+
+interface MarkdownInlineProjection {
+  raw: string;
+  plain: string;
+  quote: string;
+  decoration: boolean;
+  image: boolean;
+}
 const TAG: string = 'dshm/markdown';
 const TABLE_COLUMN_MIN: number = 100;
 const TABLE_COLUMN_MAX: number = 320;
@@ -46,6 +78,13 @@ interface MarkdownInlineImage {
   picture?: image.PixelMap;
   width: number;
   height: number;
+}
+
+interface MarkdownRenderedFormula {
+  picture: image.PixelMap;
+  width: number;
+  height: number;
+  baseline: number;
 }
 
 @Component
@@ -71,8 +110,10 @@ export struct MarkdownRenderer {
   @Prop @Watch('resetInlineImages') assetDirectory: string = '';
   assetHost?: DesktopHostActions;
   replyFileMentions?: DesktopReplyFileVocabulary;
+  @Prop canAddFileMention: boolean = false;
   onLink?: (href: string) => void;
   onFileMention?: (owner: string, path: string) => void;
+  onFileMentionAction?: (owner: string, action: DesktopReferenceAction, path: string) => void;
   canQuote?: (sessionId: string) => boolean;
   onQuote?: (sessionId: string, excerpt: string) => boolean;
 
@@ -83,6 +124,14 @@ export struct MarkdownRenderer {
   @State private copiedCode: Set<string> = new Set();
   @State private inlineImages?: Map<string, MarkdownInlineImage> = undefined;
   @State private inlineWidths?: Map<string, number> = undefined;
+  @State private formulas?: Map<string, MarkdownRenderedFormula> = undefined;
+  private readonly formulaLoads: Map<string, number> = new Map();
+  private formulaVersion: number = 0;
+  @State private mentionMenu?: MarkdownMentionMenu = undefined;
+  private mentionMenuSerial: number = 0;
+  private pendingMentionAction?: DesktopFileContextAction;
+  private readonly mentionSelections: Map<string, MarkdownInlineProjection> = new Map();
+  private selectedMentionRows: string[] = [];
   private readonly codeCopyTimers: Map<string, number> = new Map();
   private codeOwnerVersion: number = 0;
   private inlineImageVersion: number = 0;
@@ -101,9 +150,11 @@ export struct MarkdownRenderer {
 
   aboutToDisappear(): void {
     this.mounted = false;
+    this.cancelMentionMenu();
     this.quoteTextOptions.clear();
     this.resetCodeFeedback();
     this.resetInlineImages();
+    this.releaseFormulas();
   }
 
   private resetCodeFeedback(): void {
@@ -114,9 +165,11 @@ export struct MarkdownRenderer {
   }
 
   onTextChanged(): void {
+    this.cancelMentionMenu();
     this.tablePreferred.clear();
     this.blocks = parseMarkdown(this.text);
     this.pruneInlineImages();
+    this.releaseFormulas();
     this.refreshQuoteSelection();
   }
 
@@ -128,6 +181,8 @@ export struct MarkdownRenderer {
   private refreshQuoteSelection(): void {
     if (!this.mounted) { return; }
     this.selectionController?.clearTextSelection();
+    this.mentionSelections.clear();
+    this.selectedMentionRows = [];
     const eligible = deviceInfo.sdkApiVersion >= 26 && this.quoteOwner.length > 0 &&
       (this.blocks.length > 1 || this.hasBlock(this.blocks, (block: MdBlock): boolean => block.kind === MdBlockKind.TABLE)) &&
       !this.hasBlock(this.blocks, (block: MdBlock): boolean => block.kind === MdBlockKind.CODE && !block.closed);
@@ -182,6 +237,8 @@ export struct MarkdownRenderer {
         }
         .key(this.quoteSourceKey + '-selection').width('100%').copyOption(CopyOptions.LocalDevice)
         .editMenuOptions(this.crossBlockQuoteMenu(this.quoteOwner))
+        .onTextSelectionChange((parts: string[]): void => { this.selectedMentionRows = parts; })
+        .onWillCopy((selected: string): boolean => { return this.copyWithoutMentionGlyphs(selected); })
       } else {
         this.Blocks()
       }
@@ -209,30 +266,37 @@ export struct MarkdownRenderer {
 
   private blockKey(block: MdBlock, index: number): string {
     const prefix = index + ':' + block.kind + ':';
-    if (block.table === undefined && block.children === undefined && !this.hasMarkdownImages(block.spans)) {
+    if (block.math !== undefined) { return prefix + block.text; }
+    if (block.table === undefined && block.children === undefined &&
+      !block.spans.some((span: MdSpan): boolean =>
+        span.image !== undefined || span.footnote !== undefined || span.math !== undefined)) {
       return prefix + block.text.length;
     }
-    const images: string[] = [];
-    this.imageIdentity(block, images);
-    const assetKey = images.length === 0 ? '' : ':' + JSON.stringify([this.assetSessionId, this.assetDirectory, ...images]);
+    const inlineKeys: string[] = [];
+    this.inlineIdentity(block, inlineKeys);
+    const assetKey = inlineKeys.length === 0 ? '' :
+      ':' + JSON.stringify([this.assetSessionId, this.assetDirectory, ...inlineKeys]);
     return prefix + block.text + assetKey;
   }
 
-  private imageIdentity(block: MdBlock, images: string[]): void {
-    this.appendImageIdentity(block.spans, images);
-    block.children?.forEach((child: MdBlock): void => { this.imageIdentity(child, images); });
+  private inlineIdentity(block: MdBlock, keys: string[]): void {
+    this.appendInlineIdentity(block.spans, keys);
+    block.children?.forEach((child: MdBlock): void => { this.inlineIdentity(child, keys); });
     const table = block.table;
     if (table === undefined) { return; }
-    for (const cell of table.header) { this.appendImageIdentity(cell.spans, images); }
+    for (const cell of table.header) { this.appendInlineIdentity(cell.spans, keys); }
     for (const row of table.rows) {
-      for (const cell of row) { this.appendImageIdentity(cell.spans, images); }
+      for (const cell of row) { this.appendInlineIdentity(cell.spans, keys); }
     }
   }
 
-  private appendImageIdentity(spans: MdSpan[], images: string[]): void {
-    for (const span of spans) {
+  private appendInlineIdentity(spans: MdSpan[], keys: string[]): void {
+    for (let index = 0; index < spans.length; index++) {
+      const span = spans[index];
       const content = span.image;
-      if (content !== undefined) { images.push(content.destination, content.alt, span.href); }
+      if (content !== undefined) { keys.push('image-' + index, content.destination, content.alt, span.href); }
+      if (span.footnote !== undefined) { keys.push('footnote-' + index, String(span.footnote)); }
+      if (span.math !== undefined) { keys.push('math-' + index, span.math); }
     }
   }
 
@@ -248,11 +312,38 @@ export struct MarkdownRenderer {
       this.quoteBlock(b, index)
     } else if (b.kind === MdBlockKind.TABLE && b.table !== undefined) {
       this.markdownTable(b.table, index, this.tableColumnWidths(b.table, index, inQuote))
+    } else if (b.kind === MdBlockKind.MATH) {
+      this.displayMath(b, index, this.typography?.textSize ?? Fs.BODY)
+    } else if (b.kind === MdBlockKind.FOOTNOTES && b.children !== undefined) {
+      this.footnoteSection(b.children, index)
     } else if (b.kind === MdBlockKind.RULE) {
       Divider().color(SemanticColor.DIVIDER).width('100%')
     } else {
       this.inlineOrMedia(b, FontWeight.Normal, index)
     }
+  }
+
+  @Builder
+  private footnoteSection(notes: MdBlock[], index: string) {
+    Column({ space: Sp.S }) {
+      ForEach(notes, (note: MdBlock, row: number): void => {
+        this.footnoteItem(note, this.blockPath(index, row), this.typography?.textSize ?? Fs.BODY)
+      }, (note: MdBlock, row: number): string => this.blockKey(note, row))
+    }.key('desktopMarkdownFootnotes-' + index).width('100%').alignItems(HorizontalAlign.Start)
+      .accessibilityDescription($r('app.string.desktop_markdown_footnote_section'))
+  }
+
+  @Builder
+  private footnoteItem(note: MdBlock, index: string, size: number) {
+    Row({ space: Sp.S }) {
+      Text(note.marker).fontSize(size).fontColor(this.bodyColor())
+        .lineHeight(this.typography === undefined ? size * Lh.BODY : size + 10)
+        .fontFamily(this.typography?.textFamily ?? '').textAlign(TextAlign.End)
+        .width(Sp.XL).copyOption(CopyOptions.None)
+      Column({ space: Sp.S }) {
+        this.contentBlocks(note.children ?? [], index, false)
+      }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+    }.key('desktopMarkdownFootnoteItem-' + index).width('100%').alignItems(VerticalAlign.Top)
   }
 
   /**
@@ -268,6 +359,132 @@ export struct MarkdownRenderer {
 
   private hasMarkdownImages(spans: MdSpan[]): boolean {
     return spans.some((span: MdSpan): boolean => span.image !== undefined);
+  }
+
+  private hasMath(spans: MdSpan[]): boolean {
+    return spans.some((span: MdSpan): boolean => span.math !== undefined);
+  }
+
+  private hasProjectedSpans(spans: MdSpan[]): boolean {
+    return this.replyFileMentions !== undefined ||
+      spans.some((span: MdSpan): boolean => span.math !== undefined || span.footnoteReturn === true);
+  }
+
+  private inlinePlainRenderText(span: MdSpan): string {
+    const value = span.image?.alt ?? span.text;
+    return span.footnoteReturn === true ? value.slice(0, -1) + ' ' : value;
+  }
+
+  private formulaKey(source: string, display: boolean): string {
+    return (display ? 'display:' : 'inline:') + source;
+  }
+
+  private mathAsset(source: string, display: boolean): MarkdownRenderedFormula | undefined {
+    return this.formulas?.get(this.formulaKey(source, display));
+  }
+
+  private formulaColor(): string {
+    try {
+      const resource = this.bodyColor();
+      const color = this.getUIContext().getHostContext()?.resourceManager.getColorSync(resource.id);
+      if (color !== undefined) { return '#' + ('000000' + (color >>> 0).toString(16)).slice(-6); }
+    } catch (_) {}
+    return '#202124';
+  }
+
+  private releaseFormulas(): void {
+    this.formulaLoads.clear();
+    this.formulas?.forEach((formula: MarkdownRenderedFormula): void => {
+      formula.picture.release().catch((): void => {});
+    });
+    this.formulas = undefined;
+  }
+
+  private loadMathSpans(spans: MdSpan[], size: number): void {
+    for (const span of spans) {
+      if (span.math !== undefined) { this.loadMath(span.math, false, size); }
+    }
+  }
+
+  private async loadMath(source: string, display: boolean, size: number): Promise<void> {
+    const key = this.formulaKey(source, display);
+    if (!this.mounted || this.formulaLoads.has(key)) { return; }
+    const version = ++this.formulaVersion;
+    this.formulaLoads.set(key, version);
+    const fontPixels = Math.max(64, this.getUIContext().vp2px(size * 2));
+    const color = this.formulaColor();
+    try {
+      const render = await loadDesktopMarkdownMath();
+      if (this.formulaLoads.get(key) !== version) { return; }
+      const drawing = render(source, display, color);
+      if (drawing === undefined) { return; }
+      const picture = await decodeDesktopMarkdownMath(drawing, fontPixels);
+      if (picture === undefined) { return; }
+      if (this.mounted && this.formulaLoads.get(key) === version) {
+        const rows = new Map<string, MarkdownRenderedFormula>(this.formulas);
+        rows.set(key, { picture: picture, width: drawing.width, height: drawing.height, baseline: drawing.baseline });
+        this.formulas = rows;
+      } else {
+        picture.release().catch((): void => {});
+      }
+    } catch (_) {}
+  }
+
+  private mathSize(source: string, display: boolean, size: number): SizeOptions {
+    const formula = this.mathAsset(source, display);
+    return { width: Math.max(1, (formula?.width ?? 1) * size), height: Math.max(1, (formula?.height ?? 1) * size) };
+  }
+
+  private mathBaseline(source: string, size: number): LengthMetrics {
+    const formula = this.mathAsset(source, false);
+    return LengthMetrics.vp(((formula?.baseline ?? 0) - (formula?.height ?? 0)) * size);
+  }
+
+  @Builder
+  private displayMath(block: MdBlock, index: string, size: number) {
+    if (this.mathAsset(block.math ?? '', true) !== undefined) {
+      Scroll() {
+        Text(undefined, this.blockTextOptions(index)) {
+          ImageSpan(this.mathAsset(block.math ?? '', true)?.picture ?? '')
+            .size(this.mathSize(block.math ?? '', true, size)).objectFit(ImageFit.Contain)
+        }.constraintSize({ minWidth: '100%' }).textAlign(TextAlign.Center)
+          .key('desktopMarkdownDisplayMath-' + index).copyOption(CopyOptions.LocalDevice)
+          .editMenuOptions(this.displayMathMenu(block, index))
+          .onTextSelectionChange((start: number, end: number): void => {
+            this.rememberDisplaySelection(block, index, start, end);
+          })
+      }.width('100%').scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Auto).edgeEffect(EdgeEffect.None)
+    } else {
+      Text(block.text, this.blockTextOptions(index))
+        .key('desktopMarkdownMathSource-' + index).fontSize(size).width('100%')
+        .fontFamily(this.typography?.codeFamily ?? 'monospace').copyOption(CopyOptions.LocalDevice)
+        .editMenuOptions(this.textQuoteMenu((): string => block.text, this.quoteOwner, index))
+        .onVisibleAreaChange([0.01], (visible: boolean): void => {
+          if (visible) { this.loadMath(block.math ?? '', true, size); }
+        })
+    }
+  }
+
+  private displayMathMenu(block: MdBlock, index: string): EditMenuOptions {
+    const source = '$$' + (block.math ?? '').trim() + '$$';
+    const base = this.textQuoteMenu((): string => source, this.quoteOwner, index, (): string => source);
+    return {
+      onCreateMenu: base.onCreateMenu,
+      onMenuItemClick: (item: TextMenuItem, range: TextRange): boolean => {
+        if (item.id.equals(TextMenuItemId.COPY)) { copyText(source); return true; }
+        return base.onMenuItemClick(item, range);
+      }
+    };
+  }
+
+  private rememberDisplaySelection(block: MdBlock, index: string, start: number, end: number): void {
+    if (!this.crossBlockSelection) { return; }
+    if (start >= 0 && end >= 0 && Math.min(start, end) === 0 && Math.max(start, end) === 1) {
+      const source = '$$' + (block.math ?? '').trim() + '$$';
+      this.mentionSelections.set(index, { raw: ' ', plain: source, quote: source, decoration: true, image: false });
+    } else {
+      this.mentionSelections.delete(index);
+    }
   }
 
   private resetInlineImages(): void {
@@ -410,7 +627,7 @@ export struct MarkdownRenderer {
 
   @Builder
   private inlineOrMedia(block: MdBlock, weight: FontWeight, index: string) {
-    if (this.hasMarkdownImages(block.spans)) {
+    if (this.hasMarkdownImages(block.spans) || this.hasMath(block.spans)) {
       this.markdownMedia(block.spans, weight, this.inlineSize(block), index, TextAlign.Start)
     } else {
       this.inlineText(block, weight, index)
@@ -425,7 +642,7 @@ export struct MarkdownRenderer {
         host: this.assetHost, sessionId: this.assetSessionId, directory: this.assetDirectory,
         onLink: (href: string): void => { this.openLink(href); } })
     } else {
-      Text(undefined, this.blockTextOptions(index)) {
+      Text(undefined, this.blockTextOptions(index, spans)) {
         ForEach(spans, (span: MdSpan, item: number): void => {
           if (span.image !== undefined) {
             this.inlineImage(span, index, item, size)
@@ -433,12 +650,22 @@ export struct MarkdownRenderer {
             this.inlineSpan(span, weight, size, tableCell, index + '-' + item, this.inlineLink(span))
           }
         }, (span: MdSpan, item: number): string => item + ':' + JSON.stringify(span))
-      }.key('desktopMarkdownMixedMedia-' + index).fontSize(size).width('100%').textAlign(alignment)
+      }.key((this.hasMath(spans) ? 'desktopMarkdownFormulaProse-' : 'desktopMarkdownMixedMedia-') + index)
+        .fontSize(size).width('100%').textAlign(alignment)
         .lineHeight(tableCell ? size + 6 : this.typography === undefined ? size * Lh.BODY : size + 10)
         .copyOption(CopyOptions.LocalDevice)
-        .editMenuOptions(this.inlineImageQuoteMenu(spans, index))
+        .editMenuOptions(this.richInlineMenu(spans, index))
+        .onTextSelectionChange((start: number, end: number): void => this.rememberMentionSelection(index, spans, start, end))
+        .onMouse((event: MouseEvent): void => this.fileMentionMouse(event, spans, index))
+        .priorityGesture(LongPressGesture({ duration: 420 }).tag(FILE_MENTION_GESTURE)
+          .onAction((event: GestureEvent): void => this.fileMentionTouch(event, spans, index)))
+        .onGestureJudgeBegin((info: GestureInfo, event: BaseGestureEvent): GestureJudgeResult =>
+          this.mentionGesture(info, event, spans, index))
+        .bindContextMenu(this.mentionMenu?.key === index, this.MentionMenu(), this.mentionMenuOptions(index))
         .onAreaChange((_previous: Area, area: Area): void => { this.measureInlineWidth(index, Number(area.width)); })
-        .onVisibleAreaChange([0.01], (visible: boolean): void => { if (visible) { this.loadInlineImages(spans); } })
+        .onVisibleAreaChange([0.01], (visible: boolean): void => {
+          if (visible) { this.loadInlineImages(spans); this.loadMathSpans(spans, size); }
+        })
     }
   }
 
@@ -458,38 +685,110 @@ export struct MarkdownRenderer {
     }
   }
 
-  private inlineImageExcerpt(spans: MdSpan[], range: TextRange): string {
+  private inlineProjection(spans: MdSpan[], range: TextRange): MarkdownInlineProjection {
     const start = range.start;
     const end = range.end;
+    const projection: MarkdownInlineProjection = { raw: '', plain: '', quote: '', decoration: false, image: false };
     if (start === undefined || end === undefined || !Number.isInteger(start) || !Number.isInteger(end) ||
-      start < 0 || end < 0 || start === end) { return ''; }
+      start < 0 || end < 0 || start === end) { return projection; }
     const first = Math.min(start, end);
     const last = Math.max(start, end);
     let offset = 0;
-    let excerpt = '';
     for (const span of spans) {
-      const picture = span.image;
-      const asset = picture === undefined ? undefined : this.inlineImages?.get(picture.destination);
-      const attached = asset !== undefined && (asset.picture !== undefined || !!asset.uri);
-      const value = picture?.alt ?? span.text;
+      if (this.inlinePreviewPath(span, this.inlineLink(span))) {
+        if (first <= offset && offset < last) {
+          projection.raw += ' ';
+          projection.decoration = true;
+        }
+        offset++;
+      }
+      const renderedMath = span.math !== undefined && this.mathAsset(span.math, false) !== undefined;
+      const image = this.inlineImageAttached(span);
+      const attached = image || renderedMath;
+      const value = this.inlinePlainRenderText(span);
       const next = offset + (attached ? 1 : value.length);
       if (first < next && last > offset) {
-        excerpt += attached ? value : value.slice(Math.max(0, first - offset), Math.min(value.length, last - offset));
+        const begin = Math.max(0, first - offset);
+        const end = Math.min(value.length, last - offset);
+        const piece = attached ? ' ' : value.slice(begin, end);
+        const plainPiece = span.footnoteReturn === true ? span.text.slice(begin, end) : piece;
+        projection.raw += piece;
+        const formula = '$' + (span.math ?? '').trim() + '$';
+        projection.plain += renderedMath ? formula : plainPiece;
+        projection.quote += renderedMath ? formula : attached ? value : plainPiece;
+        projection.decoration = projection.decoration || renderedMath || plainPiece !== piece;
+        projection.image = projection.image || image;
       }
       offset = next;
       if (offset >= last) { break; }
     }
-    return excerpt.trim();
+    return projection;
   }
 
-  private inlineImageQuoteMenu(spans: MdSpan[], index: string): EditMenuOptions {
-    return this.textQuoteMenu((): string => this.spansText(spans), this.quoteOwner, index,
-      (range: TextRange): string => this.inlineImageExcerpt(spans, range));
+  private inlineImageAttached(span: MdSpan): boolean {
+    const asset = span.image === undefined ? undefined : this.inlineImages?.get(span.image.destination);
+    return asset !== undefined && (asset.picture !== undefined || !!asset.uri);
+  }
+
+  private inlineMathAttached(span: MdSpan): boolean {
+    return span.math !== undefined && this.mathAsset(span.math, false) !== undefined;
+  }
+
+  private richInlineMenu(spans: MdSpan[], index: string): EditMenuOptions {
+    const base = this.textQuoteMenu((): string => this.spansText(spans), this.quoteOwner, index,
+      (range: TextRange): string => this.inlineProjection(spans, range).quote.trim());
+    if (!this.hasProjectedSpans(spans)) { return base; }
+    return {
+      onCreateMenu: base.onCreateMenu,
+      onMenuItemClick: (item: TextMenuItem, range: TextRange): boolean => {
+        if (item.id.equals(TextMenuItemId.COPY)) {
+          const projection = this.inlineProjection(spans, range);
+          if (projection.decoration && !projection.image) {
+            if (projection.plain) { copyText(projection.plain); }
+            return true;
+          }
+        }
+        return base.onMenuItemClick(item, range);
+      }
+    };
+  }
+
+  private rememberMentionSelection(key: string, spans: MdSpan[], start: number, end: number): void {
+    if (!this.crossBlockSelection || !this.hasProjectedSpans(spans)) { return; }
+    const projection = this.inlineProjection(spans, { start: start, end: end });
+    if (projection.decoration) { this.mentionSelections.set(key, projection); }
+    else { this.mentionSelections.delete(key); }
+  }
+
+  private selectedWithoutMentionGlyphs(text: string): string {
+    if (this.mentionSelections.size === 0 || this.selectedMentionRows.join('\n') !== text) { return text; }
+    const corrections = new Map<string, string>();
+    const repeated = new Set<string>();
+    const rowCounts = new Map<string, number>();
+    for (const row of this.selectedMentionRows) { rowCounts.set(row, (rowCounts.get(row) ?? 0) + 1); }
+    for (const projection of this.mentionSelections.values()) {
+      if (corrections.has(projection.raw)) { repeated.add(projection.raw); }
+      corrections.set(projection.raw, projection.plain);
+    }
+    return this.selectedMentionRows.map((row: string): string =>
+      rowCounts.get(row) === 1 && !repeated.has(row) ? corrections.get(row) ?? row : row).join('\n');
+  }
+
+  private copyWithoutMentionGlyphs(selected: string): boolean {
+    if (this.mentionSelections.size === 0 || this.hasBlock(this.blocks, (block: MdBlock): boolean =>
+      this.hasMarkdownImages(block.spans) || (block.table !== undefined &&
+        (block.table.header.some((cell: MdTableCell): boolean => this.hasMarkdownImages(cell.spans)) ||
+          block.table.rows.some((row: MdTableCell[]): boolean =>
+            row.some((cell: MdTableCell): boolean => this.hasMarkdownImages(cell.spans))))))) { return true; }
+    const corrected = this.selectedWithoutMentionGlyphs(selected);
+    if (corrected === selected) { return true; }
+    if (corrected) { copyText(corrected); }
+    return false;
   }
 
   @Builder
   private proseRun(spans: MdSpan[], weight: FontWeight, size: number, index: string, alignment: TextAlign) {
-    Text(undefined, this.blockTextOptions(index)) {
+    Text(undefined, this.blockTextOptions(index, spans)) {
       this.inlineSpans(spans, weight, size, false, index)
     }
     .fontSize(size)
@@ -497,7 +796,14 @@ export struct MarkdownRenderer {
     .width('100%')
     .textAlign(alignment)
     .copyOption(CopyOptions.LocalDevice)
-    .editMenuOptions(this.textQuoteMenu((): string => this.spansText(spans), this.quoteOwner, index))
+    .editMenuOptions(this.richInlineMenu(spans, index))
+    .onTextSelectionChange((start: number, end: number): void => this.rememberMentionSelection(index, spans, start, end))
+    .onMouse((event: MouseEvent): void => this.fileMentionMouse(event, spans, index))
+    .priorityGesture(LongPressGesture({ duration: 420 }).tag(FILE_MENTION_GESTURE)
+      .onAction((event: GestureEvent): void => this.fileMentionTouch(event, spans, index)))
+    .onGestureJudgeBegin((info: GestureInfo, event: BaseGestureEvent): GestureJudgeResult =>
+      this.mentionGesture(info, event, spans, index))
+    .bindContextMenu(this.mentionMenu?.key === index, this.MentionMenu(), this.mentionMenuOptions(index))
   }
 
   @Builder
@@ -518,7 +824,27 @@ export struct MarkdownRenderer {
 
   @Builder
   private inlineSpan(span: MdSpan, weight: FontWeight, size: number, tableCell: boolean, key: string, href: string) {
-    if (this.inlinePreviewPath(span, href)) {
+    if (span.math !== undefined && this.mathAsset(span.math, false) !== undefined) {
+      ImageSpan(this.mathAsset(span.math, false)?.picture ?? '')
+        .key('desktopMarkdownInlineMath-' + key).size(this.mathSize(span.math, false, size))
+        .verticalAlign(ImageSpanAlignment.BASELINE).baselineOffset(this.mathBaseline(span.math, size))
+        .objectFit(ImageFit.Contain).accessibilityText(span.math)
+        .onClick((): void => { if (href.length > 0) { this.openLink(href); } })
+    } else if (span.footnoteReturn === true) {
+      if (span.text.length > 1) { Span(span.text.slice(0, -1)).fontSize(size) }
+      ImageSpan($r('app.media.dsh_markdown_footnote_backref'))
+        .size({ width: size * 1.126, height: size }).verticalAlign(ImageSpanAlignment.BASELINE)
+        .baselineOffset(LengthMetrics.vp(-size * 0.3)).objectFit(ImageFit.Contain).accessibilityText('↩')
+    } else if (span.footnote !== undefined) {
+      Span(span.text).key('desktopMarkdownFootnoteReference-' + key)
+        .fontSize(size * 0.8).baselineOffset(LengthMetrics.vp(size * 0.28))
+        .fontWeight(span.bold ? FontWeight.Bold : weight)
+        .fontStyle(span.italic ? FontStyle.Italic : FontStyle.Normal)
+        .fontColor(href ? SemanticColor.BRAND : this.bodyColor())
+        .fontFamily(this.typography?.textFamily ?? '')
+        .decoration({ type: span.strike ? TextDecorationType.LineThrough : TextDecorationType.None })
+        .onClick((): void => { if (href.length > 0) { this.openLink(href); } })
+    } else if (this.inlinePreviewPath(span, href)) {
       this.inlineFileMention(span, weight, size, tableCell, key, this.inlinePreviewPath(span, href))
     } else {
       this.standardSpan(span, weight, size, tableCell, href)
@@ -527,6 +853,9 @@ export struct MarkdownRenderer {
 
   @Builder
   private inlineFileMention(span: MdSpan, weight: FontWeight, size: number, tableCell: boolean, key: string, path: string) {
+    ImageSpan(desktopMarkdownFileGlyph(path)).key('desktopMarkdownFileGlyph-' + key)
+      .size({ width: 14, height: 14 }).margin({ right: 4 }).verticalAlign(ImageSpanAlignment.CENTER)
+      .accessibilityLevel('no').onClick((): void => { this.activateMention(span, path); })
     Span(span.text).key('desktopMarkdownFileMention-' + key)
       .fontSize(tableCell ? this.typography?.codeSize ?? 11 : this.typography === undefined ? size : this.typography.codeSize + 1)
       .fontWeight(span.bold ? FontWeight.Bold : weight)
@@ -536,11 +865,150 @@ export struct MarkdownRenderer {
       .decoration({ type: span.strike ? TextDecorationType.LineThrough : TextDecorationType.Underline,
         color: SemanticColor.BRAND })
       .accessibilityText($r('app.string.desktop_reply_file_mention_open', path))
-      .onClick((): void => {
-        if (this.mounted && this.inlinePreviewPath(span, this.inlineLink(span)) === path) {
-          this.onFileMention?.(this.assetSessionId, path);
-        }
-      })
+      .onClick((): void => { this.activateMention(span, path); })
+  }
+
+  private activateMention(span: MdSpan, path: string): void {
+    if (this.mounted && this.inlinePreviewPath(span, this.inlineLink(span)) === path) {
+      this.onFileMention?.(this.assetSessionId, path);
+    }
+  }
+
+  private mentionAt(spans: MdSpan[], key: string, x: number, y: number, left: number, top: number): string {
+    if (!this.mounted || !this.replyFileMentions || this.onFileMentionAction === undefined || x < left || y < top) {
+      return '';
+    }
+    const controller = this.quoteTextOptions.get(key)?.controller;
+    if (controller === undefined) { return ''; }
+    try {
+      const context = this.getUIContext();
+      const px = context.vp2px(x - left);
+      const py = context.vp2px(y - top);
+      const layout = controller.getLayoutManager();
+      let start = 0;
+      for (const span of spans) {
+        const path = this.inlinePreviewPath(span, this.inlineLink(span));
+        const length = this.inlineImageAttached(span) || this.inlineMathAttached(span) ? 1 :
+          this.inlinePlainRenderText(span).length;
+        const end = start + length + (path ? 1 : 0);
+        if (path && !path.includes('\0') &&
+          layout.getRectsForRange({ start: start, end: end }, text.RectWidthStyle.TIGHT, text.RectHeightStyle.MAX)
+            .some((box: TextBox): boolean => px >= box.rect.left && px <= box.rect.right &&
+              py >= box.rect.top && py <= box.rect.bottom)) { return path; }
+        start = end;
+      }
+    } catch (_) {}
+    return '';
+  }
+
+  private fileMentionMouse(event: MouseEvent, spans: MdSpan[], key: string, left: number = 0, top: number = 0): void {
+    if (event.button !== MouseButton.Right || (event.action !== MouseAction.Press && event.action !== MouseAction.Release)) {
+      return;
+    }
+    const path = this.mentionAt(spans, key, event.x, event.y, left, top);
+    if (!path) { return; }
+    event.stopPropagation();
+    if (event.action === MouseAction.Release) {
+      this.showMentionMenu(key, path, { x: event.x, y: event.y - Number(event.target.area.height) });
+    }
+  }
+
+  private mentionGesture(info: GestureInfo, event: BaseGestureEvent, spans: MdSpan[], key: string,
+    left: number = 0, top: number = 0): GestureJudgeResult {
+    if (info.tag !== FILE_MENTION_GESTURE) { return GestureJudgeResult.CONTINUE; }
+    const point = event.fingerList[0];
+    return point !== undefined && this.mentionAt(spans, key, point.localX, point.localY, left, top).length > 0 ?
+      GestureJudgeResult.CONTINUE : GestureJudgeResult.REJECT;
+  }
+
+  private fileMentionTouch(event: GestureEvent, spans: MdSpan[], key: string, left: number = 0, top: number = 0): void {
+    const point = event.fingerList[0];
+    if (point === undefined) { return; }
+    const path = this.mentionAt(spans, key, point.localX, point.localY, left, top);
+    if (path) { this.showMentionMenu(key, path, { x: point.localX, y: point.localY - Number(event.target.area.height) }); }
+  }
+
+  private cancelMentionMenu(): void {
+    this.mentionMenuSerial++;
+    this.mentionMenu = undefined;
+    this.pendingMentionAction = undefined;
+  }
+
+  private async showMentionMenu(key: string, path: string, offset: Position): Promise<void> {
+    const host = this.assetHost;
+    const owner = this.assetSessionId;
+    if (!this.mounted || host === undefined || !owner) { return; }
+    this.cancelMentionMenu();
+    const serial = this.mentionMenuSerial;
+    if (this.crossBlockSelection) { this.selectionController?.clearTextSelection(); }
+    else { this.quoteTextOptions.get(key)?.controller.closeSelectionMenu(); }
+    const result = await host.call(WORKSPACE_FILES_STAT_ENDPOINT,
+      { 'workspaceFileScopeId': owner, 'path': path }).catch((): undefined => undefined);
+    if (serial !== this.mentionMenuSerial || !this.mounted || host !== this.assetHost || owner !== this.assetSessionId) {
+      return;
+    }
+    const absolute = result?.ok === true ? getString(result.value, 'absolutePath') ?? '' : '';
+    const verified = absolute.includes('\0') ? '' : absolute;
+    const copyPath = verified || desktopFileContextCopyPath(this.assetDirectory, path) || path;
+    this.mentionMenu = { serial: serial, key: key, owner: owner, path: path, absolute: verified,
+      copyPath: copyPath, offset: offset };
+  }
+
+  private mentionMenuOptions(key: string): ContextMenuOptions {
+    const material = desktopMenuOptions(Placement.BottomLeft).systemMaterial;
+    const menu = this.mentionMenu;
+    if (menu === undefined || menu.key !== key) { return { placement: Placement.BottomLeft, systemMaterial: material }; }
+    const serial = menu.serial;
+    return { placement: Placement.BottomLeft, systemMaterial: material, offset: menu.offset,
+      onDisappear: (): void => { this.finishMentionMenu(serial); } };
+  }
+
+  private async finishMentionMenu(serial: number): Promise<void> {
+    const menu = this.mentionMenu;
+    if (menu === undefined || menu.serial !== serial) { return; }
+    const action = this.pendingMentionAction;
+    this.cancelMentionMenu();
+    if (action === undefined || !this.mounted || menu.owner !== this.assetSessionId) { return; }
+    if (action === DesktopFileContextAction.COPY_PATH) {
+      if (await copyText(menu.copyPath) && this.mounted && menu.owner === this.assetSessionId) {
+        this.getUIContext().getPromptAction().showToast({ message: $r('app.string.desktop_file_context_copied') });
+      }
+      return;
+    }
+    this.onFileMentionAction?.(menu.owner, desktopMarkdownReferenceAction(action), menu.path);
+  }
+
+  private mentionNativeAvailable(): boolean {
+    return this.mentionMenu?.absolute.startsWith('/') === true &&
+      this.getUIContext().getSharedLocalStorage()?.get<Object>('dshDesktopPreviewContext') !== undefined;
+  }
+
+  @Builder
+  private MentionMenuItem(action: DesktopFileContextAction, enabled: boolean) {
+    MenuItem({ content: desktopMarkdownFileMenuTitle(action), startIcon: desktopMarkdownFileMenuIcon(action) })
+      .key('desktopMarkdownFileContext-' + action).enabled(enabled)
+      .onChange((): void => { this.pendingMentionAction = action; })
+  }
+
+  @Builder
+  private MentionMenu() {
+    Menu() {
+      MenuItemGroup() {
+        ForEach(desktopFileContextPathItems(false, this.mentionNativeAvailable(), !!this.mentionMenu?.absolute,
+          !!this.mentionMenu?.copyPath), (item: DesktopFileContextItem): void => {
+          this.MentionMenuItem(item.action, item.enabled)
+        }, (item: DesktopFileContextItem): string => item.action)
+      }
+      MenuItemGroup() {
+        ForEach(desktopFileContextTransferItems(mimeTypeForName(this.mentionMenu?.path ?? '').startsWith('image/'),
+          this.mentionNativeAvailable(), this.mentionNativeAvailable()), (item: DesktopFileContextItem): void => {
+          this.MentionMenuItem(item.action, item.enabled)
+        }, (item: DesktopFileContextItem): string => item.action)
+      }
+      MenuItemGroup() {
+        this.MentionMenuItem(DesktopFileContextAction.ADD_TO_CHAT, this.canAddFileMention && !!this.mentionMenu?.absolute)
+      }
+    }.width(216)
   }
 
   @Builder
@@ -651,20 +1119,28 @@ export struct MarkdownRenderer {
   @Builder
   private markdownTableCell(cell: MdTableCell, alignment: MdTableAlignment, width: number, key: string, header: boolean,
     left: number, right: number) {
-    if (this.hasMarkdownImages(cell.spans)) {
+    if (this.hasMarkdownImages(cell.spans) || this.hasMath(cell.spans)) {
       Column() {
         this.markdownMedia(cell.spans, header ? FontWeight.Medium : FontWeight.Normal, this.tableFontSize(), key,
           this.tableAlignment(alignment), true)
       }.key(key).width(width).padding({ left: left, right: right, top: TABLE_PAD_Y, bottom: TABLE_PAD_Y })
     } else {
-      Text(undefined, this.quoteOptions(key)) {
+      Text(undefined, this.blockTextOptions(key, cell.spans)) {
         this.inlineSpans(cell.spans, header ? FontWeight.Medium : FontWeight.Normal, this.tableFontSize(), true, key)
       }.key(key).width(width).constraintSize({ minHeight: this.tableFontSize() + TABLE_PAD_Y * 2 })
         .padding({ left: left, right: right, top: TABLE_PAD_Y, bottom: TABLE_PAD_Y })
         .textAlign(this.tableAlignment(alignment)).fontSize(this.tableFontSize())
         .lineHeight(this.tableFontSize() + 6).fontColor(this.bodyColor())
         .copyOption(cell.spans.length === 0 ? CopyOptions.None : CopyOptions.LocalDevice)
-        .editMenuOptions(this.textQuoteMenu((): string => this.spansText(cell.spans), this.quoteOwner, key))
+        .editMenuOptions(this.richInlineMenu(cell.spans, key))
+        .onTextSelectionChange((start: number, end: number): void =>
+          this.rememberMentionSelection(key, cell.spans, start, end))
+        .onMouse((event: MouseEvent): void => this.fileMentionMouse(event, cell.spans, key, left, TABLE_PAD_Y))
+        .priorityGesture(LongPressGesture({ duration: 420 }).tag(FILE_MENTION_GESTURE)
+          .onAction((event: GestureEvent): void => this.fileMentionTouch(event, cell.spans, key, left, TABLE_PAD_Y)))
+        .onGestureJudgeBegin((info: GestureInfo, event: BaseGestureEvent): GestureJudgeResult =>
+          this.mentionGesture(info, event, cell.spans, key, left, TABLE_PAD_Y))
+        .bindContextMenu(this.mentionMenu?.key === key, this.MentionMenu(), this.mentionMenuOptions(key))
     }
   }
 
@@ -801,7 +1277,7 @@ export struct MarkdownRenderer {
           .height('100%')
           .backgroundColor(SemanticColor.BRAND)
         Column() {
-          if (this.hasMarkdownImages(b.spans)) {
+          if (this.hasMarkdownImages(b.spans) || this.hasMath(b.spans)) {
             this.markdownMedia(b.spans, FontWeight.Normal, this.typography?.textSize ?? Fs.SECONDARY, index, TextAlign.Start)
           } else if (b.spans.some((span: MdSpan): boolean =>
             span.code && (this.inlineLink(span).length > 0 || this.inlinePreviewPath(span, '').length > 0))) {
@@ -835,12 +1311,13 @@ export struct MarkdownRenderer {
     return out;
   }
 
-  private blockTextOptions(index: string): TextOptions | undefined {
-    return this.quoteOptions(index);
+  private blockTextOptions(index: string, spans?: MdSpan[]): TextOptions | undefined {
+    return this.quoteOptions(index, this.replyFileMentions !== undefined && spans?.some((span: MdSpan): boolean =>
+      this.inlinePreviewPath(span, this.inlineLink(span)).length > 0) === true);
   }
 
-  private quoteOptions(key: string): TextOptions | undefined {
-    if (this.crossBlockSelection || this.quoteSourceKey.length === 0) { return undefined; }
+  private quoteOptions(key: string, mention: boolean = false): TextOptions | undefined {
+    if (!mention && (this.crossBlockSelection || this.quoteSourceKey.length === 0)) { return undefined; }
     const existing = this.quoteTextOptions.get(key);
     if (existing !== undefined) { return existing; }
     const options: TextOptions = { controller: new TextController() };
@@ -873,7 +1350,7 @@ export struct MarkdownRenderer {
         desktopTranscriptQuoteMenuItems(items, this.crossBlockSelection && this.mayQuote(owner)),
       onMenuItemClick: (item: TextMenuItem, selected: string): boolean => {
         if (!isDesktopTranscriptQuoteMenuItem(item)) { return false; }
-        const excerpt = selected.trim();
+        const excerpt = this.selectedWithoutMentionGlyphs(selected).trim();
         if (this.crossBlockSelection && this.mayQuote(owner) && excerpt.length > 0 &&
           this.onQuote?.(owner, excerpt) === true) {
           this.selectionController?.clearTextSelection();

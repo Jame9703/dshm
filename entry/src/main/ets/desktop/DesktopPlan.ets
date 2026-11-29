@@ -18,7 +18,9 @@ export interface DesktopSubmittedPlanDocument extends DesktopPlanDocument {
 export interface DesktopPlanReview {
   document: DesktopPlanDocument;
   questionId: string;
+  question: string;
   approve: string;
+  approveDescription: string;
   summary: string;
 }
 

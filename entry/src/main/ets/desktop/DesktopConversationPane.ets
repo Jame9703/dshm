@@ -2445,6 +2445,12 @@ export struct DesktopConversationPane {
                 this.onArtifactFile(path, desktopFileName(path));
               }
             },
+            canAddFileMention: this.acceptsAttachments(),
+            onFileMentionAction: (owner: string, action: DesktopReferenceAction, path: string): void => {
+              if (owner && owner === this.sessionId && this.snapshot?.sessionId === owner) {
+                this.onReferenceFileAction(action, path, desktopFileName(path));
+              }
+            },
             quoteOwner: this.assistantQuoteOwner(item),
             quoteSourceKey: 'desktopAssistantQuoteSource-' + item.id,
             canQuote: (owner: string): boolean => this.canInsertTranscriptQuote(owner),

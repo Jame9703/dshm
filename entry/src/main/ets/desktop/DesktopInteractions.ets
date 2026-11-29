@@ -97,16 +97,19 @@ function planReviewOf(raw: Object, questions: DesktopQuestion[], requestId: stri
   const approve = getString(intent, 'approve') ?? '';
   if (questions.length !== 1 || getArray(raw, 'questions')?.length !== 1 ||
     getString(intent, 'kind') !== 'plan-review' || markdown === undefined || question.multi ||
-    question.options.length > 2 || !approve ||
-    !question.options.some((option: DesktopQuestionOption): boolean => option.label === approve)) {
+    question.options.length > 2 || !approve) {
     return undefined;
   }
+  const approvalOption = question.options.find((option: DesktopQuestionOption): boolean => option.label === approve);
+  if (approvalOption === undefined) { return undefined; }
   const callId = getString(intent, 'callId') ?? '';
   return {
     document: { callId: callId, title: desktopPlanTitle(markdown),
       markdown: callId ? '' : markdown, reviewKey: callId ? undefined : requestId },
     questionId: question.id,
+    question: question.prompt,
     approve: approve,
+    approveDescription: approvalOption.detail,
     summary: (markdown.trim().split('\n').slice(1).join('\n').trim()
       .split(new RegExp('\\r?\\n\\s*\\r?\\n'), 1)[0] ?? '').replace(new RegExp('\\s+', 'g'), ' ')
   };

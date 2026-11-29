@@ -3,6 +3,7 @@ import { window } from '@kit.ArkUI';
 import { StartupFrameCallback } from '../common/DesktopStartup';
 import { MarkdownRenderer } from '../view/MarkdownRenderer';
 import { DesktopApprovalCard } from './DesktopApprovalCard';
+import { desktopMenuOptions } from './DesktopMenuOptions';
 import type { DesktopInteraction, DesktopQuestion, DesktopQuestionAnswer, DesktopQuestionOption } from './DesktopInteractions';
 import type { DesktopQuestionDraft, DesktopQuestionProgress } from './DesktopQuestionDrafts';
 import type { DesktopPlanDocument } from './DesktopPlan';
@@ -35,6 +36,7 @@ export struct DesktopInteractionPane {
   @State private incomplete: boolean = false;
   @State private customFocused: boolean = false;
   @State private now: number = 0;
+  @State private planApprovalHovered: boolean = false;
   private clock: number = -1;
   private mounted: boolean = false;
   private composingCustom: boolean = false;
@@ -123,35 +125,51 @@ export struct DesktopInteractionPane {
   }
 
   @Builder
+  private PlanApprovalTooltip() {
+    Text(this.request?.planReview?.approveDescription ?? '').fontSize(12).fontColor($r('sys.color.font_primary'))
+      .constraintSize({ maxWidth: 320 }).padding({ left: 8, right: 8, top: 5, bottom: 5 })
+      .key('desktopPlanApprovalConsequence').accessibilityLevel('no').hitTestBehavior(HitTestMode.None)
+  }
+
+  @Builder
   private PlanReview() {
-    Row({ space: 7 }) {
-      Circle().width(7).height(7).fill($r('sys.color.warning'))
-      Text($r('app.string.desktop_plan_review_heading')).fontSize(13).fontColor($r('sys.color.font_secondary'))
-      Blank()
-      Button($r('app.string.desktop_plan_review_preview'), { buttonStyle: ButtonStyleMode.TEXTUAL })
-        .onClick((): void => {
-          const review = this.request?.planReview;
-          if (review !== undefined) {
-            this.onPlanPreview(review.document);
-          }
-        })
-    }
-    .width('100%')
-    Text(this.request?.planReview?.document.title ?? '').fontSize(17).fontWeight(FontWeight.Medium)
-      .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-    if (this.request?.planReview?.summary) {
-      Text(this.request?.planReview?.summary ?? '').fontSize(14).fontColor($r('sys.color.font_secondary'))
-        .maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis })
-    }
-    Row({ space: 8 }) {
-      Blank()
-      Button($r('app.string.desktop_plan_review_discuss'), { buttonStyle: ButtonStyleMode.TEXTUAL }).enabled(!this.questionLocked())
-        .onClick((): void => { this.onPlanDecision(this.request?.id ?? '', false); })
-      Button($r('app.string.desktop_plan_review_approve')).enabled(!this.questionLocked())
-        .onClick((): void => { this.onPlanDecision(this.request?.id ?? '', true); })
-    }
-    .width('100%')
-    this.QuestionReceipt()
+    Column({ space: 10 }) {
+      Row({ space: 7 }) {
+        Circle().width(7).height(7).fill(this.questionLocked() ? $r('sys.color.ohos_id_color_activated') : $r('sys.color.warning'))
+        Text($r('app.string.desktop_plan_review_heading')).fontSize(13).fontColor($r('sys.color.font_secondary'))
+        Blank()
+        Button($r('app.string.desktop_plan_review_preview'), { buttonStyle: ButtonStyleMode.TEXTUAL })
+          .key('desktopPlanReviewPreview').onClick((): void => {
+            const review = this.request?.planReview;
+            if (review !== undefined) { this.onPlanPreview(review.document); }
+          })
+      }.width('100%')
+      Text(this.request?.planReview?.document.title ?? '').fontSize(17).fontWeight(FontWeight.Medium)
+        .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+      if (this.request?.planReview?.summary) {
+        Text(this.request?.planReview?.summary ?? '').fontSize(14).fontColor($r('sys.color.font_secondary'))
+          .maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis })
+      }
+      Row({ space: 8 }) {
+        Blank()
+        Button($r('app.string.desktop_plan_review_discuss'), { buttonStyle: ButtonStyleMode.TEXTUAL })
+          .key('desktopPlanReviewDiscuss').enabled(!this.questionLocked())
+          .onClick((): void => { this.onPlanDecision(this.request?.id ?? '', false); })
+        Button($r('app.string.desktop_plan_review_approve')).key('desktopPlanReviewApprove').enabled(!this.questionLocked())
+          .accessibilityDescription(this.request?.planReview?.approveDescription ?? '')
+          .onHover((hovered: boolean): void => { this.planApprovalHovered = hovered; })
+          .onClick((): void => {
+            this.planApprovalHovered = false;
+            this.onPlanDecision(this.request?.id ?? '', true);
+          })
+          .bindPopup(this.planApprovalHovered && !this.questionLocked() && !!this.request?.planReview?.approveDescription,
+            { builder: this.PlanApprovalTooltip(), placement: Placement.Top, targetSpace: 6, enableArrow: false,
+              focusable: false, mask: false, autoCancel: false,
+              systemMaterial: desktopMenuOptions(Placement.Top).systemMaterial })
+      }.width('100%')
+      this.QuestionReceipt()
+    }.width('100%').alignItems(HorizontalAlign.Start).key('desktopPlanReviewCard')
+      .accessibilityDescription(this.request?.planReview?.question ?? '')
   }
 
   private questionLocked(): boolean {

@@ -1,3 +1,5 @@
+import { hasMarkdownMathSyntax, markdownMathBlockAt, markdownMathInlineAt } from './MarkdownMath';
+
 /**
  * Markdown 解析（P2：会话正文的呈现）。
  *
@@ -32,6 +34,8 @@ export enum MdBlockKind {
   QUOTE = 'quote',
   RULE = 'rule',
   TABLE = 'table',
+  FOOTNOTES = 'footnotes',
+  MATH = 'math',
 }
 
 /**
@@ -50,6 +54,9 @@ export interface MdSpan {
   /** 空串 = 不是链接 */
   href: string;
   image?: MdImage;
+  footnote?: number;
+  footnoteReturn?: boolean;
+  math?: string;
 }
 
 export interface MdImage {
@@ -86,6 +93,7 @@ export interface MdBlock {
   spans: MdSpan[];
   /** 原文（代码块用；其它块用于无障碍文案与降级） */
   text: string;
+  math?: string;
   table?: MdTable;
   /** Structured body for a quote or list item containing a table. */
   children?: MdBlock[];
@@ -103,7 +111,8 @@ function push(out: MdSpan[], next: MdSpan): void {
   }
   if (out.length > 0) {
     const last: MdSpan = out[out.length - 1];
-    if (last.image === undefined && next.image === undefined &&
+    if (last.image === undefined && next.image === undefined && last.footnote === undefined && next.footnote === undefined &&
+      last.math === undefined && next.math === undefined &&
       last.bold === next.bold && last.italic === next.italic && last.code === next.code
       && last.strike === next.strike && last.href === next.href) {
       const merged: MdSpan = {
@@ -153,11 +162,29 @@ interface MdReferenceDefinition {
   end: number;
 }
 
+interface MdFootnoteUse {
+  number: number;
+  count: number;
+}
+
+interface MdFootnotes {
+  definitions: Map<string, MdBlock[]>;
+  uses: Map<string, MdFootnoteUse>;
+  order: string[];
+}
+
+interface MdFootnoteLabel {
+  key: string;
+  end: number;
+}
+
 const IMAGE_PUNCTUATION: RegExp = new RegExp('[!"#$%&\'()*+,\\-./:;<=>?@\\[\\\\\\]^`_{|}~]');
 const LOCAL_IMAGE_WITH_SPACES: RegExp = new RegExp('^!\\[([^\\]\\n]*)\\]\\(((?:/(?!/)|\\.{1,2}/|[a-z]:[/\\\\])' +
   '[^\\n<>()[\\]"\']+\\.(?:avif|bmp|gif|heic|heif|ico|jpe?g|png|svg|tiff?|webp))\\)$', 'i');
 const REFERENCE_WHITESPACE: RegExp = new RegExp('[ \\t\\r\\n]+', 'g');
 const REFERENCE_EDGE_SPACE: RegExp = new RegExp('^ | $', 'g');
+const FOOTNOTE_WHITESPACE: RegExp = new RegExp('[ \\t\\r\\n]');
+const MATH_FENCE: RegExp = new RegExp('^math(?:\\s|$)');
 const MAX_REFERENCE_LABEL: number = 999;
 
 function imageUnescape(value: string): string {
@@ -248,6 +275,22 @@ function referenceKey(raw: string): string {
     raw.replace(REFERENCE_WHITESPACE, ' ').replace(REFERENCE_EDGE_SPACE, '').toLowerCase().toUpperCase() : '';
 }
 
+function footnoteLabelOf(line: string, start: number): MdFootnoteLabel | undefined {
+  if (!line.startsWith('[^', start)) { return undefined; }
+  const end = referenceLabelEnd(line, start);
+  if (end <= start + 2) { return undefined; }
+  const label = line.slice(start + 2, end);
+  return FOOTNOTE_WHITESPACE.test(label) ? undefined : { key: referenceKey(label), end: end + 1 };
+}
+
+function numberedFootnote(label: MdFootnoteLabel, notes: MdFootnotes): number {
+  const current = notes.uses.get(label.key);
+  if (current !== undefined) { current.count++; return current.number; }
+  notes.order.push(label.key);
+  notes.uses.set(label.key, { number: notes.order.length, count: 1 });
+  return notes.order.length;
+}
+
 function imageReferenceDestination(line: string, suffix: number, rawLabel: string,
   definitions?: Map<string, string>): MdDestination | undefined {
   if (definitions === undefined) { return undefined; }
@@ -303,7 +346,26 @@ export function parseInline(line: string, href: string = '', allowImages: boolea
   return parseInlineMedia(line, href, allowImages);
 }
 
-function parseInlineMedia(line: string, href: string, allowImages: boolean, definitions?: Map<string, string>): MdSpan[] {
+function codeRunSize(line: string, start: number): number {
+  let end = start;
+  while (line.charAt(end) === '`') { end++; }
+  return end - start;
+}
+
+function matchingCodeFence(line: string, start: number, size: number): number {
+  let cursor = start;
+  while (cursor < line.length) {
+    const found = line.indexOf('`', cursor);
+    if (found < 0) { break; }
+    const run = codeRunSize(line, found);
+    if (run === size) { return found; }
+    cursor = found + run;
+  }
+  return -1;
+}
+
+function parseInlineMedia(line: string, href: string, allowImages: boolean, definitions?: Map<string, string>,
+  footnotes?: MdFootnotes, renderMath: boolean = false): MdSpan[] {
   const out: MdSpan[] = [];
   if (allowImages && line.startsWith('![') && line.includes(' ')) {
     const recovered = LOCAL_IMAGE_WITH_SPACES.exec(line);
@@ -319,6 +381,19 @@ function parseInlineMedia(line: string, href: string, allowImages: boolean, defi
   const n: number = line.length;
   while (i < n) {
     const c: string = line.charAt(i);
+    if (renderMath && (c === '$' || c === '\\')) {
+      const math = markdownMathInlineAt(line, i);
+      if (math !== undefined) {
+        push(out, span(plain));
+        plain = '';
+        const piece = span(line.slice(i, math.end));
+        piece.math = math.source;
+        piece.href = href;
+        out.push(piece);
+        i = math.end;
+        continue;
+      }
+    }
     // 转义：`\*` ⇒ 字面 `*`（吃掉反斜杠）
     if (c === '\\' && i + 1 < n) {
       plain += line.charAt(i + 1);
@@ -327,12 +402,18 @@ function parseInlineMedia(line: string, href: string, allowImages: boolean, defi
     }
     // 行内代码：反引号必须配对，且内部不再解析任何标记
     if (c === '`') {
-      const close: number = line.indexOf('`', i + 1);
+      const size = renderMath ? codeRunSize(line, i) : 1;
+      const close: number = renderMath ? matchingCodeFence(line, i + size, size) : line.indexOf('`', i + 1);
       if (close > i) {
         push(out, span(plain));
         plain = '';
-        push(out, spanOf(line.substring(i + 1, close), false, false, true, false, ''));
-        i = close + 1;
+        push(out, spanOf(line.substring(i + size, close), false, false, true, false, ''));
+        i = close + size;
+        continue;
+      }
+      if (size > 1) {
+        plain += line.slice(i, i + size);
+        i += size;
         continue;
       }
     }
@@ -348,6 +429,20 @@ function parseInlineMedia(line: string, href: string, allowImages: boolean, defi
         continue;
       }
     }
+    if (footnotes !== undefined && c === '[' && line.charAt(i + 1) === '^') {
+      const label = footnoteLabelOf(line, i);
+      if (label !== undefined && footnotes.definitions.has(label.key)) {
+        push(out, span(plain));
+        plain = '';
+        const number = numberedFootnote(label, footnotes);
+        const piece = span(String(number));
+        piece.footnote = number;
+        piece.href = href;
+        out.push(piece);
+        i = label.end;
+        continue;
+      }
+    }
     // 链接：[文字](目标)
     if (c === '[' && (definitions === undefined || !allowImages || !line.startsWith('[![', i))) {
       const mid: number = line.indexOf('](', i + 1);
@@ -357,7 +452,7 @@ function parseInlineMedia(line: string, href: string, allowImages: boolean, defi
         plain = '';
         // 链接文字本身可以带强调（不做递归，只取纯文本 —— 一层足够）
         pushInlineStyled(out, line.substring(i + 1, mid), false, false, false,
-          line.substring(mid + 2, close), definitions);
+          line.substring(mid + 2, close), definitions, footnotes, renderMath);
         i = close + 1;
         continue;
       }
@@ -369,7 +464,7 @@ function parseInlineMedia(line: string, href: string, allowImages: boolean, defi
       if (close > i + 1) {
         push(out, span(plain));
         plain = '';
-        pushInlineStyled(out, line.substring(i + 2, close), true, false, false, href, definitions);
+        pushInlineStyled(out, line.substring(i + 2, close), true, false, false, href, definitions, footnotes, renderMath);
         i = close + 2;
         continue;
       }
@@ -380,7 +475,7 @@ function parseInlineMedia(line: string, href: string, allowImages: boolean, defi
       if (close > i + 1) {
         push(out, span(plain));
         plain = '';
-        pushInlineStyled(out, line.substring(i + 2, close), false, false, true, href, definitions);
+        pushInlineStyled(out, line.substring(i + 2, close), false, false, true, href, definitions, footnotes, renderMath);
         i = close + 2;
         continue;
       }
@@ -392,7 +487,7 @@ function parseInlineMedia(line: string, href: string, allowImages: boolean, defi
       if (inner.length > 0 && inner.trim().length > 0 && inner.indexOf(' ') !== 0) {
         push(out, span(plain));
         plain = '';
-        pushInlineStyled(out, inner, false, true, false, href, definitions);
+        pushInlineStyled(out, inner, false, true, false, href, definitions, footnotes, renderMath);
         i = close + 1;
         continue;
       }
@@ -408,10 +503,11 @@ function parseInlineMedia(line: string, href: string, allowImages: boolean, defi
 }
 
 function pushInlineStyled(out: MdSpan[], text: string, bold: boolean, italic: boolean, strike: boolean, href: string,
-  definitions?: Map<string, string>): void {
-  if (definitions !== undefined && text.includes('![')) {
-    const nested = parseInlineMedia(text, href, true, definitions);
-    if (nested.some((part: MdSpan): boolean => part.image !== undefined)) {
+  definitions?: Map<string, string>, footnotes?: MdFootnotes, renderMath: boolean = false): void {
+  if (hasRichInlineSyntax(text, definitions, footnotes, renderMath)) {
+    const nested = parseInlineMedia(text, href, true, definitions, footnotes, renderMath);
+    if (nested.some((part: MdSpan): boolean =>
+      part.image !== undefined || part.footnote !== undefined || part.math !== undefined)) {
       for (const part of nested) {
         part.bold = part.bold || bold;
         part.italic = part.italic || italic;
@@ -780,9 +876,18 @@ function lastBlockIsParagraph(blocks: MdBlock[]): boolean {
     (last.children !== undefined && lastBlockIsParagraph(last.children));
 }
 
+function footnoteDefinitionLabelOf(line: string): MdFootnoteLabel | undefined {
+  if (!line.includes('[^')) { return undefined; }
+  let start = 0;
+  while (start < 4 && line.charAt(start) === ' ') { start++; }
+  const label = start < 4 ? footnoteLabelOf(line, start) : undefined;
+  return label !== undefined && line.charAt(label.end) === ':' ? label : undefined;
+}
+
 /** A lazy line can continue a paragraph, but a table delimiter and body require explicit container membership. */
 function containerRunOf(lines: string[], start: number, first: string, listIndent: number, depth: number,
-  inheritedLazy?: Set<number>, definitions?: Map<string, string>): MdContainerRun {
+  inheritedLazy?: Set<number>, definitions?: Map<string, string>, footnotes?: MdFootnotes,
+  renderMath: boolean = false): MdContainerRun {
   const body: string[] = [first];
   const lazy = new Set<number>();
   let end = start + 1;
@@ -797,9 +902,10 @@ function containerRunOf(lines: string[], start: number, first: string, listInden
       if (openLazyTail !== true || endsTable(explicit) || hasTableDelimiterHint(explicit)) { openLazyTail = undefined; }
       body.push(explicit);
     } else {
+      if (footnotes !== undefined && footnoteDefinitionLabelOf(line) !== undefined) { break; }
       if (!canBeLazyParagraphLine(line) || body[body.length - 1].replace(TABLE_SPACE, '').length === 0) { break; }
       if (openLazyTail === undefined) {
-        openLazyTail = lastBlockIsParagraph(markdownBlocks(body, depth + 1, lazy, true, definitions));
+        openLazyTail = lastBlockIsParagraph(markdownBlocks(body, depth + 1, lazy, true, definitions, footnotes, renderMath));
       }
       if (!openLazyTail) { break; }
       lazy.add(body.length);
@@ -824,12 +930,18 @@ function hasTableBlock(blocks: MdBlock[]): boolean {
 /**
  * 把一段文本切成块。**不抛异常、不吃字符**：任何"看不懂"的行都会原样落在段落里。
  */
-export function parseMarkdown(src: string): MdBlock[] {
+export function parseMarkdown(src: string, renderMath: boolean = true): MdBlock[] {
   if (src.length === 0) { return []; }
   const definitions = src.includes('![') && src.includes(']:') ? new Map<string, string>() : undefined;
+  const footnotes: MdFootnotes | undefined = src.includes('[^') && src.includes(']:') ?
+    { definitions: new Map<string, MdBlock[]>(), uses: new Map<string, MdFootnoteUse>(), order: [] } : undefined;
+  const math = renderMath && (hasMarkdownMathSyntax(src) || (src.includes('math') && (src.includes('~') || src.includes(String.fromCharCode(96)))));
   const blocks = markdownBlocks(src.split('\r\n').join('\n').split('\r').join('\n').split('\n'), 0,
-    undefined, false, definitions);
-  if (definitions !== undefined && definitions.size > 0) { resolveImageReferences(blocks, definitions); }
+    undefined, false, definitions, footnotes, math);
+  if ((definitions?.size ?? 0) > 0 || (footnotes?.definitions.size ?? 0) > 0 || math) {
+    resolveMarkdownReferences(blocks, definitions, footnotes, math);
+  }
+  if (footnotes !== undefined && footnotes.order.length > 0) { blocks.push(footnoteSection(footnotes, definitions, math)); }
   return blocks;
 }
 
@@ -838,10 +950,10 @@ function hasImageReferenceSyntax(line: string): boolean {
 }
 
 function markdownBlocks(lines: string[], depth: number, lazy?: Set<number>, inspect: boolean = false,
-  definitions?: Map<string, string>): MdBlock[] {
+  definitions?: Map<string, string>, footnotes?: MdFootnotes, renderMath: boolean = false): MdBlock[] {
   const out: MdBlock[] = [];
   const inspectContainers = depth < MAX_CONTAINER_DEPTH &&
-    (inspect || definitions !== undefined || lines.some(hasTableDelimiterHint));
+    (inspect || definitions !== undefined || footnotes !== undefined || renderMath || lines.some(hasTableDelimiterHint));
   let paragraph: string[] = [];
   let i: number = 0;
 
@@ -859,11 +971,37 @@ function markdownBlocks(lines: string[], depth: number, lazy?: Set<number>, insp
 
   while (i < lines.length) {
     const line: string = lines[i];
+    if (footnotes !== undefined && depth < MAX_CONTAINER_DEPTH && lazy?.has(i) !== true) {
+      const label = footnoteDefinitionLabelOf(line);
+      if (label !== undefined) {
+        const body = containerRunOf(lines, i, line.slice(label.end + 1).trimStart(), 4, depth,
+          lazy, definitions, footnotes, renderMath);
+        flush();
+        if (!inspect) {
+          const first = !footnotes.definitions.has(label.key);
+          if (first) { footnotes.definitions.set(label.key, []); }
+          const children = markdownBlocks(body.lines, depth + 1, body.lazy, false, definitions, footnotes, renderMath);
+          if (first) { footnotes.definitions.set(label.key, children); }
+        }
+        i = body.end;
+        continue;
+      }
+    }
     if (definitions !== undefined && paragraph.length === 0) {
       const definition = referenceDefinitionAt(lines, i, lazy);
       if (definition !== undefined) {
         if (!inspect && !definitions.has(definition.key)) { definitions.set(definition.key, definition.destination); }
         i = definition.end;
+        continue;
+      }
+    }
+    if (renderMath && hasMarkdownMathSyntax(line)) {
+      const formula = markdownMathBlockAt(lines, i, lazy);
+      if (formula !== undefined) {
+        flush();
+        out.push({ kind: MdBlockKind.MATH, level: 0, ordered: false, marker: '', lang: '',
+          closed: formula.closed, spans: [], text: formula.raw, math: formula.source });
+        i = formula.end;
         continue;
       }
     }
@@ -896,7 +1034,8 @@ function markdownBlocks(lines: string[], depth: number, lazy?: Set<number>, insp
       i++;
       continue;
     }
-    if (depth > 0 && paragraph.length === 0 && TABLE_INDENT.test(line)) {
+    if ((depth > 0 || (renderMath && hasMarkdownMathSyntax(line))) &&
+      paragraph.length === 0 && TABLE_INDENT.test(line)) {
       const body: string[] = [];
       while (i < lines.length && lazy?.has(i) !== true) {
         const code = withoutIndent(lines[i], 4);
@@ -930,9 +1069,11 @@ function markdownBlocks(lines: string[], depth: number, lazy?: Set<number>, insp
         body.push(lines[i]);
         i++;
       }
+      const text = body.join('\n');
+      const formula = renderMath && MATH_FENCE.test(lang);
       out.push({
-        kind: MdBlockKind.CODE, level: 0, ordered: false, marker: '', lang: lang,
-        closed: closed, spans: [], text: body.join('\n'),
+        kind: formula ? MdBlockKind.MATH : MdBlockKind.CODE, level: 0, ordered: false, marker: '', lang: lang,
+        closed: closed, spans: [], text: text, math: formula ? text : undefined,
       });
       continue;
     }
@@ -965,11 +1106,14 @@ function markdownBlocks(lines: string[], depth: number, lazy?: Set<number>, insp
       const quote = quoteBodyOf(line);
       const list = quote === undefined ? listPrefixOf(line) : undefined;
       if (quote !== undefined || (list !== undefined && (paragraph.length === 0 || interruptsListParagraph(line)))) {
-        const run = containerRunOf(lines, i, quote ?? list?.text ?? '', list?.indent ?? 0, depth, lazy, definitions);
-        const containsReference = definitions !== undefined && run.lines.some(hasImageReferenceSyntax);
+        const run = containerRunOf(lines, i, quote ?? list?.text ?? '', list?.indent ?? 0, depth, lazy,
+          definitions, footnotes, renderMath);
+        const containsReference = (definitions !== undefined && run.lines.some(hasImageReferenceSyntax)) ||
+          (footnotes !== undefined && run.lines.some((body: string): boolean => body.includes('[^'))) ||
+          (renderMath && run.lines.some(hasMarkdownMathSyntax));
         if (inspect || containsReference || run.lines.some((bodyLine: string, index: number): boolean =>
           hasTableDelimiterHint(bodyLine) || (run.lazy.has(index) && TABLE_HTML_TAG.test(bodyLine)))) {
-          const children = markdownBlocks(run.lines, depth + 1, run.lazy, inspect, definitions);
+          const children = markdownBlocks(run.lines, depth + 1, run.lazy, inspect, definitions, footnotes, renderMath);
           const text = run.lines.join('\n');
           flush();
           out.push({
@@ -1011,17 +1155,25 @@ function markdownBlocks(lines: string[], depth: number, lazy?: Set<number>, insp
   return out;
 }
 
-function resolveImageReferences(blocks: MdBlock[], definitions: Map<string, string>): void {
+function hasRichInlineSyntax(text: string, definitions?: Map<string, string>, notes?: MdFootnotes,
+  renderMath: boolean = false): boolean {
+  return ((definitions?.size ?? 0) > 0 && text.includes('![')) ||
+    ((notes?.definitions.size ?? 0) > 0 && text.includes('[^')) || (renderMath && hasMarkdownMathSyntax(text));
+}
+
+function resolveMarkdownReferences(blocks: MdBlock[], definitions?: Map<string, string>, notes?: MdFootnotes,
+  renderMath: boolean = false): void {
   for (const block of blocks) {
     const children = block.children;
     const table = block.table;
     if (children !== undefined) {
-      resolveImageReferences(children, definitions);
+      resolveMarkdownReferences(children, definitions, notes, renderMath);
     } else if (table !== undefined) {
-      resolveTableImageReferences(table.header, definitions);
-      for (const row of table.rows) { resolveTableImageReferences(row, definitions); }
-    } else if (block.kind !== MdBlockKind.CODE && block.text.includes('![') && !isLiteralHtmlText(block.text)) {
-      block.spans = parseInlineMedia(block.text, '', true, definitions);
+      resolveTableReferences(table.header, definitions, notes, renderMath);
+      for (const row of table.rows) { resolveTableReferences(row, definitions, notes, renderMath); }
+    } else if (block.kind !== MdBlockKind.CODE && block.kind !== MdBlockKind.MATH &&
+      hasRichInlineSyntax(block.text, definitions, notes, renderMath) && !isLiteralHtmlText(block.text)) {
+      block.spans = parseInlineMedia(block.text, '', true, definitions, notes, renderMath);
     }
   }
 }
@@ -1032,15 +1184,54 @@ function isLiteralHtmlText(text: string): boolean {
   return first.startsWith('<') && (TABLE_HTML_BLOCK.test(first) || TABLE_HTML_TAG.test(first));
 }
 
-function resolveTableImageReferences(cells: MdTableCell[], definitions: Map<string, string>): void {
+function resolveTableReferences(cells: MdTableCell[], definitions?: Map<string, string>, notes?: MdFootnotes,
+  renderMath: boolean = false): void {
   for (const cell of cells) {
-    if (cell.text.includes('![')) { cell.spans = parseInlineMedia(cell.text, '', true, definitions); }
+    if (hasRichInlineSyntax(cell.text, definitions, notes, renderMath)) {
+      cell.spans = parseInlineMedia(cell.text, '', true, definitions, notes, renderMath);
+    }
   }
+}
+
+function footnoteSection(notes: MdFootnotes, imageDefinitions?: Map<string, string>, renderMath: boolean = false): MdBlock {
+  const items: MdBlock[] = [];
+  for (const key of notes.order) {
+    const children = notes.definitions.get(key);
+    const item = notes.uses.get(key);
+    if (children === undefined || item === undefined) { continue; }
+    const backrefs: MdSpan[] = [];
+    for (let index = 1; index <= item.count; index++) {
+      const marker = span(index === 1 ? '↩' : ' ↩');
+      marker.footnoteReturn = true;
+      backrefs.push(marker);
+      if (index > 1) {
+        const count = span(String(index));
+        count.footnote = index;
+        backrefs.push(count);
+      }
+    }
+    resolveMarkdownReferences(children, imageDefinitions, notes, renderMath);
+    const tail = children.length > 0 ? children[children.length - 1] : undefined;
+    if (tail?.kind === MdBlockKind.PARAGRAPH) {
+      tail.spans.push(span(' '), ...backrefs);
+      tail.text += ' ' + backrefs.map((part: MdSpan): string => part.text).join('');
+    } else {
+      children.push({ kind: MdBlockKind.PARAGRAPH, level: 0, ordered: false, marker: '', lang: '',
+        closed: true, spans: backrefs, text: backrefs.map((part: MdSpan): string => part.text).join('') });
+    }
+    items.push({ kind: MdBlockKind.LIST_ITEM, level: 0, ordered: true, marker: item.number + '.', lang: '',
+      closed: true, spans: [], text: children.map((part: MdBlock): string => part.text).join('\n'), children: children });
+  }
+  return { kind: MdBlockKind.FOOTNOTES, level: 0, ordered: false, marker: '', lang: '',
+    closed: true, spans: [], text: items.map((item: MdBlock): string => item.text).join('\n'), children: items };
 }
 
 function plainInlineOf(spans: MdSpan[]): string {
   let line: string = '';
-  for (const span of spans) { line += span.text; }
+  for (const span of spans) {
+    if (span.footnote !== undefined) { continue; }
+    line += span.math === undefined ? span.text : '$' + span.math.trim() + '$';
+  }
   return line;
 }
 
@@ -1054,11 +1245,15 @@ export function plainTextOf(blocks: MdBlock[]): string {
   const parts: string[] = [];
   for (let i = 0; i < blocks.length; i++) {
     const b: MdBlock = blocks[i];
-    if (b.kind === MdBlockKind.RULE) {
+    if (b.kind === MdBlockKind.RULE || b.kind === MdBlockKind.FOOTNOTES) {
       continue;
     }
     if (b.kind === MdBlockKind.CODE) {
       parts.push(b.text);
+      continue;
+    }
+    if (b.kind === MdBlockKind.MATH && b.math !== undefined) {
+      parts.push('$$' + b.math.trim() + '$$');
       continue;
     }
     const table = b.table;

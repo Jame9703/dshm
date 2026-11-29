@@ -561,6 +561,7 @@ struct DesktopWorkspace {
     }
     this.syncReading();
     this.syncAgentTerminalWatch();
+    this.autoOpenPlanReview();
   }
 
   private clearAgentTerminalWatch(): void {
@@ -729,12 +730,7 @@ struct DesktopWorkspace {
       this.syncReading();
     }, (items: DesktopInteraction[]): void => {
       this.interactions = items;
-      const review = items.find((row: DesktopInteraction): boolean =>
-        row.sessionId === this.sessionId && row.planReview !== undefined && row.reviewHidden !== true);
-      if (review?.planReview !== undefined && this.panel === 'session' && !this.shownPlanReviews.has(review.id)) {
-        this.shownPlanReviews.add(review.id);
-        this.showPlan(review.planReview.document);
-      }
+      this.autoOpenPlanReview();
     }, (items: DesktopUnreadSession[], ready: boolean): void => {
       const unread = new Map<string, DesktopUnreadSession>();
       items.forEach((item: DesktopUnreadSession): void => { unread.set(item.id, item); });
@@ -2447,6 +2443,28 @@ struct DesktopWorkspace {
     this.setDock(desktopDockPresentation(layout, layout.focus, false, false));
   }
 
+  private autoOpenPlanReview(): void {
+    const owner = this.sessionId;
+    if (!this.pageActive || this.panel !== 'session' || !owner || owner !== this.dockSessionId) { return; }
+    for (let index = this.interactions.length - 1; index >= 0; index--) {
+      const row = this.interactions[index];
+      const document = row.planReview?.document;
+      if (row.sessionId !== owner || row.reviewHidden || row.questionHidden || document === undefined) { continue; }
+      const resource = document.callId || document.reviewKey;
+      if (!resource) { return; }
+      const kind = document.callId ? 'plan' : 'plan-review';
+      const key = desktopDockResourceId(kind, resource, owner);
+      if (this.shownPlanReviews.has(key)) { return; }
+      this.shownPlanReviews.add(key);
+      const id = desktopDockResourceId(kind, resource);
+      const active = (this.rightDock.expanded &&
+        this.rightDock.panes.some((pane: DesktopDockPane): boolean => pane.active === id)) ||
+        this.rightDock.floats.some((panel: DesktopDockFloat): boolean => panel.tab.id === id);
+      if (!active) { this.showPlan(document); }
+      return;
+    }
+  }
+
   private showPlan(document: DesktopPlanDocument, sessionId: string = this.sessionId): void {
     const resource = document.callId || document.reviewKey;
     if (!sessionId || !resource) { return; }
@@ -2571,6 +2589,15 @@ struct DesktopWorkspace {
     const result = await host.call('workspaceFiles/stat', { 'workspaceFileScopeId': sessionId, 'path': path });
     if (!this.pageActive || this.sessionId !== owner || this.data?.actions !== host) { return; }
     const absolute = getString(result.value, 'absolutePath') ?? '';
+    if (action === DesktopReferenceAction.SIDEBAR || action === DesktopReferenceAction.FLOAT) {
+      if (result.ok && absolute && !absolute.includes('\0')) {
+        const sourceSession = sessionId === owner ? undefined : sessionId;
+        const next = desktopDockOpenPreviewIn(this.rightDock, absolute, name, sourceSession,
+          action === DesktopReferenceAction.FLOAT, this.defaultFloatRect());
+        if (next !== this.rightDock) { this.setDock(next); }
+      }
+      return;
+    }
     const ability = this.getUIContext().getSharedLocalStorage()?.get<common.UIAbilityContext>('dshDesktopPreviewContext');
     const toast = this.getUIContext().getPromptAction();
     if (!result.ok || !absolute.startsWith('/')) {

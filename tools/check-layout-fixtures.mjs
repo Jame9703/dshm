@@ -46,6 +46,7 @@ const PURE_FILES = [
   'appstate/src/main/ets/model/Turns.ets',
   'appstate/src/main/ets/model/Search.ets',
   'appstate/src/main/ets/model/Markdown.ets',
+  'appstate/src/main/ets/model/MarkdownMath.ets',
   // 设置域判定（P4-6）：零依赖，故可以被本 fixture 直接执行
   'appstate/src/main/ets/model/SettingsDomains.ets',
   // 会话头上下文行（P2-7）：零依赖，故可以被本 fixture 直接执行
@@ -1653,7 +1654,27 @@ console.log('\n## P0 页面框架：面板注册表 + 导航状态（页面 ≠ 
     '前 ![未知][bad] 后');
   t.eq('图片引用：围栏内定义不生效', plainTextOf(parseMarkdown('![图][id]\n\n```md\n[id]: ./hidden.png\n```')).startsWith('![图][id]'), true);
 
-  console.log('  ok    Markdown 块、行内标记、图片引用、转义与边界');
+  const notes = parseMarkdown('A[^second], B[^FIRST], C[^second].\n\n[^first]: 乙\n[^SECOND]: 甲\n[^unused]: 不显示');
+  t.eq('脚注：重复引用沿用首个编号', notes[0]?.spans.filter(span => span.footnote !== undefined)
+    .map(span => span.footnote).join(','), '1,2,1');
+  t.eq('脚注：末尾按首次出现排列', notes[1]?.kind, MdBlockKind.FOOTNOTES);
+  t.eq('脚注：忽略未引用的定义', notes[1]?.children?.length, 2);
+  t.eq('脚注：重复回返符保留在脚注内容后',
+    notes[1]?.children?.[0]?.children?.[0]?.spans.map(span => span.text).join(''), '甲 ↩ ↩2');
+  t.eq('脚注：纯文本省略编号及尾注', plainTextOf(notes), 'A, B, C.');
+  t.eq('脚注：未解析引用保留原文', plainTextOf(parseMarkdown('A[^missing]')), 'A[^missing]');
+
+  const math = parseMarkdown('行内 $a^2$ 与 \\(\\frac{1}{2}\\)。\n\n$$\\sqrt{x}$$');
+  t.eq('公式：行内 TeX', math[0]?.spans.find(span => span.math === '\\frac{1}{2}')?.math, '\\frac{1}{2}');
+  t.eq('公式：块级 TeX', math[1]?.kind, MdBlockKind.MATH);
+  t.eq('公式：块级原始内容', math[1]?.math, '\\sqrt{x}');
+  t.eq('公式：流式禁用公式识别', parseMarkdown('$$x^2$$', false)[0]?.kind, MdBlockKind.PARAGRAPH);
+  t.eq('公式：匹配多反引号代码隔离公式',
+    parseMarkdown('普通 ' + String.fromCharCode(96).repeat(2) + '$x$' + String.fromCharCode(96).repeat(2))
+      [0]?.spans.some(span => span.math !== undefined), false);
+  t.eq('公式：四格缩进的公式源码是代码', parseMarkdown('    $$x$$')[0]?.kind, MdBlockKind.CODE);
+
+  console.log('  ok    Markdown 块、行内标记、图片引用、脚注、公式与边界');
 
   // ── P3-4：按种类筛选（右栏「交付物」等面板的判据）──
   {
