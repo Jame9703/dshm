@@ -20,6 +20,15 @@ export interface DesktopCordisWebLocation {
   requestId: string;
 }
 
+export interface DesktopCordisNativeRow {
+  pluginId: string;
+  packageId?: string;
+}
+
+export interface DesktopCordisNativeLocation {
+  rows: DesktopCordisNativeRow[];
+}
+
 export interface DesktopWebDestination {
   host: string;
   sessionId: string;
@@ -37,8 +46,18 @@ export interface DesktopNativeDestination {
   parentId: string;
   mode: string;
   plugin?: DesktopPluginLocation;
+  cordis?: DesktopCordisNativeLocation;
   preserveSession?: boolean;
   ancestors?: DesktopHandoffSubagent[];
+}
+
+function readCordisLocation(value?: Object): DesktopCordisNativeLocation | undefined {
+  const rows: DesktopCordisNativeRow[] = [];
+  for (const raw of getArray(value, 'rows') ?? []) {
+    const pluginId = getString(raw, 'pluginId');
+    if (pluginId) { rows.push({ pluginId: pluginId, packageId: getString(raw, 'packageId') || undefined }); }
+  }
+  return rows.length > 0 ? { rows: rows } : undefined;
 }
 
 export interface DesktopWebContext {
@@ -120,6 +139,8 @@ export function readDesktopNativeDestination(value: string): DesktopNativeDestin
     parentId: getString(raw, 'parentId') ?? '', mode: getString(raw, 'mode') ?? '' };
   const plugin = readPluginLocation(getRecord(raw, 'plugin'));
   if (plugin !== undefined) { destination.plugin = plugin; }
+  const cordis = readCordisLocation(getRecord(raw, 'cordis'));
+  if (cordis !== undefined) { destination.cordis = cordis; }
   if (getBoolean(raw, 'preserveSession') === true) { destination.preserveSession = true; }
   if (destination.parentId) {
     if (!sessionId || destination.parentId === sessionId ||
@@ -138,9 +159,11 @@ export function readDesktopWebContext(value: string, host: string): DesktopWebCo
   const preference = getString(raw, 'appearance');
   const appearance = preference === 'light' || preference === 'dark' ? preference : 'system';
   const plugin = readPluginLocation(getRecord(raw, 'plugin'));
+  const cordis = readCordisLocation(getRecord(raw, 'cordis'));
   const fallback: DesktopWebContext = { appearance: appearance };
-  if (plugin !== undefined) {
-    fallback.destination = { host: host, sessionId: '', parentId: '', mode: '', plugin: plugin, preserveSession: true };
+  if (plugin !== undefined || cordis !== undefined) {
+    fallback.destination = { host: host, sessionId: '', parentId: '', mode: '', plugin: plugin, cordis: cordis,
+      preserveSession: true };
   }
   const selection = getRecord(raw, 'selection');
   if (selection === undefined) { return fallback; }
@@ -160,6 +183,7 @@ export function readDesktopWebContext(value: string, host: string): DesktopWebCo
     if (ancestors.length > 0) { destination.ancestors = ancestors; }
   }
   if (plugin !== undefined) { destination.plugin = plugin; }
+  if (cordis !== undefined) { destination.cordis = cordis; }
   return { appearance: appearance, destination: destination };
 }
 
@@ -186,12 +210,28 @@ export function buildDesktopWebContextScript(page: string): string {
     "    else if (name) plugin = {kind:'package',name};\n" +
     "    else plugin = {kind:panel.querySelector('[data-plugin-group=more]') ? 'more' : 'list'};\n" +
     "  }\n" +
+    "  var cordis, cordisPanel = document.querySelector('[data-cordis-panel]');\n" +
+    "  if (cordisPanel && cordisPanel.getClientRects().length) {\n" +
+    "    var rows = [];\n" +
+    "    for (var el of cordisPanel.querySelectorAll('[data-cordis-row]')) {\n" +
+    "      var pluginId = el.getAttribute('data-cordis-row');\n" +
+    "      if (!pluginId || !el.getClientRects().length) continue;\n" +
+    "      var rowHint = { pluginId: pluginId };\n" +
+    "      var versions = el.querySelector('select');\n" +
+    "      var option = versions?.selectedOptions[0];\n" +
+    "      if (versions && versions.getClientRects().length && option?.value && !option.disabled) {\n" +
+    "        rowHint.packageId = option.value;\n" +
+    "      }\n" +
+    "      rows.push(rowHint);\n" +
+    "    }\n" +
+    "    if (rows.length) cordis = { rows: rows };\n" +
+    "  }\n" +
     "  var readAncestors = globalThis.__DSHM_READ_WORKSPACE_SUBAGENT_ANCESTORS__;\n" +
     "  var ancestors;\n" +
     "  if (selection?.subagentAddress && typeof readAncestors === 'function') {\n" +
     "    try { ancestors = readAncestors(selection.subagentAddress); } catch (_) {}\n" +
     "  }\n" +
-    "  return JSON.stringify({ appearance: document.documentElement.getAttribute('data-ds-theme-source'), selection, plugin, ancestors });\n" +
+    "  return JSON.stringify({ appearance: document.documentElement.getAttribute('data-ds-theme-source'), selection, plugin, cordis, ancestors });\n" +
     "})()";
 }
 

@@ -115,6 +115,7 @@ import { readDesktopNativeDestination } from '../desktop/DesktopWorkspaceHandoff
 import type { DesktopCordisWebLocation, DesktopHandoffSubagent, DesktopNativeDestination, DesktopPluginLocation,
   DesktopWebDestination } from '../desktop/DesktopWorkspaceHandoff';
 import { DesktopCordisControl } from '../desktop/DesktopCordisControl';
+import type { DesktopCordisRestoreRequest } from '../desktop/DesktopCordisControl';
 import type { DesktopSessionCreation, DesktopWorkspaceRow, DesktopWorkspaceSnapshot } from '../desktop/DesktopWorkspaceData';
 import { desktopWorkspaceAppearance, saveDesktopWorkspaceAppearance, setDesktopWorkspaceEnabled,
   desktopWorkspaceSelectionHost, readDesktopSavedChildSelection, readDesktopWorkspaceSelection, saveDesktopWorkspaceSelection,
@@ -236,6 +237,8 @@ struct DesktopWorkspace {
   @LocalStorageLink('dshDesktopWebHandoff') private webHandoff: string = '';
   @LocalStorageLink('dshDesktopNativeHandoff') private nativeHandoff: string = '';
   private nativeSelectionVersion: number = 0;
+  @State private cordisRestore?: DesktopCordisRestoreRequest = undefined;
+  private cordisRestoreId: number = 0;
 
   @State private visibleGroups: DesktopWorkspaceGroup[] = [];
   @State private expandedIds: string[] = [];
@@ -521,6 +524,7 @@ struct DesktopWorkspace {
     this.terminalRename = undefined;
     this.dockTabContext = undefined;
     this.clearAgentTerminalWatch();
+    this.cordisRestore = undefined;
     this.data?.stop();
     this.data = undefined;
   }
@@ -662,6 +666,7 @@ struct DesktopWorkspace {
     this.resetQuota();
     this.clearAgentTerminalWatch();
     this.agentTerminals.clear();
+    this.cordisRestore = undefined;
     this.data?.stop();
     this.data = undefined;
     this.selectedSubagent = undefined;
@@ -875,6 +880,9 @@ struct DesktopWorkspace {
     }
     this.openPendingNewSession();
     if (destination?.plugin !== undefined) { this.openPlugins('', '', '', destination.plugin); }
+    if (destination?.cordis !== undefined) {
+      this.cordisRestore = { id: ++this.cordisRestoreId, location: destination.cordis };
+    }
   }
 
   private rememberSession(selection: string): void {
@@ -4305,6 +4313,10 @@ struct DesktopWorkspace {
       if (this.ready && this.data !== undefined) {
         DesktopCordisControl({
           runtime: this.data.cordis, sessionId: this.sessionId, collapsed: this.sidebarCollapsed,
+          requestedRestore: this.cordisRestore,
+          onRestoreConsumed: (id: number): void => {
+            if (this.cordisRestore?.id === id) { this.cordisRestore = undefined; }
+          },
           onWeb: (session: string, location: DesktopCordisWebLocation): void => {
             this.openWeb(false, 'cordis', session, undefined, undefined, location);
           }

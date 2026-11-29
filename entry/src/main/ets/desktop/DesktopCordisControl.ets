@@ -1,13 +1,20 @@
 import { DesktopCordisRuntime } from './DesktopCordisRuntime';
 import type { DesktopCordisPackage, DesktopCordisRow, DesktopCordisSnapshot } from './DesktopCordisRuntime';
 import { desktopMenuOptions } from './DesktopMenuOptions';
-import type { DesktopCordisWebLocation } from './DesktopWorkspaceHandoff';
+import type { DesktopCordisNativeLocation, DesktopCordisNativeRow, DesktopCordisWebLocation } from './DesktopWorkspaceHandoff';
+
+export interface DesktopCordisRestoreRequest {
+  id: number;
+  location: DesktopCordisNativeLocation;
+}
 
 @Component
 export struct DesktopCordisControl {
   runtime?: DesktopCordisRuntime;
   @Prop sessionId: string = '';
   @Prop collapsed: boolean = false;
+  @Prop @Watch('restoreRequested') requestedRestore?: DesktopCordisRestoreRequest = undefined;
+  onRestoreConsumed: (id: number) => void = (): void => {};
   onWeb: (session: string, location: DesktopCordisWebLocation) => void = (): void => {};
   @State private rows: DesktopCordisRow[] = [];
   @State private problem: string = '';
@@ -18,9 +25,17 @@ export struct DesktopCordisControl {
   private approvals: Set<string> = new Set();
   private stopWatch?: () => void;
   private dismissedAt: number = 0;
+  private active: boolean = false;
+  private inventoryReady: boolean = false;
+  private consumedRestore?: number;
 
   aboutToAppear(): void {
-    this.stopWatch = this.runtime?.watch((snapshot: DesktopCordisSnapshot): void => {
+    this.active = true;
+    this.inventoryReady = false;
+    const runtime = this.runtime;
+    const stopWatch = runtime?.watch((snapshot: DesktopCordisSnapshot): void => {
+      if (!this.active || this.runtime !== runtime) { return; }
+      this.inventoryReady = snapshot.inventoryReady === true;
       const approvals = new Set<string>();
       snapshot.rows.forEach((row: DesktopCordisRow): void => {
         if (row.approval) { approvals.add(row.approval); }
@@ -31,10 +46,46 @@ export struct DesktopCordisControl {
       this.rows = snapshot.rows;
       if (this.rows.length === 0) { this.opened = false; }
       if (Array.from(approvals).some((id: string): boolean => !previous.has(id))) { this.opened = true; }
+      this.restoreRequested();
     });
+    if (this.active) { this.stopWatch = stopWatch; }
+    else { stopWatch?.(); }
   }
 
-  aboutToDisappear(): void { this.stopWatch?.(); }
+  aboutToDisappear(): void {
+    this.active = false;
+    this.inventoryReady = false;
+    this.stopWatch?.();
+    this.stopWatch = undefined;
+  }
+
+  private restoreRequested(): void {
+    const request = this.requestedRestore;
+    if (!this.active || !this.inventoryReady || request === undefined || request.id === this.consumedRestore) { return; }
+    this.consumedRestore = request.id;
+    let matched = false;
+    const versions = new Map(this.versions);
+    for (const requested of request.location.rows) {
+      if (request.location.rows.filter((other: DesktopCordisNativeRow): boolean =>
+        other.pluginId === requested.pluginId).length !== 1) { continue; }
+      const live = this.rows.filter((row: DesktopCordisRow): boolean => row.id === requested.pluginId);
+      if (live.length !== 1) { continue; }
+      const row = live[0];
+      matched = true;
+      if (row.approval) {
+        versions.delete(row.id);
+      } else if (requested.packageId !== undefined &&
+        row.packages.filter((pkg: DesktopCordisPackage): boolean => pkg.id === requested.packageId).length === 1) {
+        versions.set(row.id, requested.packageId);
+      }
+    }
+    if (matched) {
+      this.versions = versions;
+      this.opened = true;
+    }
+    this.onRestoreConsumed(request.id);
+  }
+
 
   private group(current: boolean): DesktopCordisRow[] {
     const rows = this.rows.filter((row: DesktopCordisRow): boolean => (row.session === this.sessionId) === current);

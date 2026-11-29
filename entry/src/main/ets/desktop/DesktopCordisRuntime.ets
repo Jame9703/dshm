@@ -31,6 +31,7 @@ export interface DesktopCordisSnapshot {
   rows: DesktopCordisRow[];
   problem: string;
   removed: Set<string>;
+  inventoryReady: boolean;
 }
 
 function readRow(raw: Object): DesktopCordisRow | undefined {
@@ -62,7 +63,7 @@ function readRow(raw: Object): DesktopCordisRow | undefined {
 export class DesktopCordisRuntime {
   private readonly host: DesktopHostActions;
   private readonly listeners: Set<(snapshot: DesktopCordisSnapshot) => void> = new Set();
-  private snapshot: DesktopCordisSnapshot = { rows: [], problem: '', removed: new Set() };
+  private snapshot: DesktopCordisSnapshot = { rows: [], problem: '', removed: new Set(), inventoryReady: false };
   private enabled: boolean = false;
   private generation: number = 0;
   private reading: boolean = false;
@@ -78,7 +79,9 @@ export class DesktopCordisRuntime {
 
   private publish(snapshot: DesktopCordisSnapshot): void {
     this.snapshot = snapshot;
-    this.listeners.forEach((listener: (value: DesktopCordisSnapshot) => void): void => listener(snapshot));
+    this.listeners.forEach((listener: (value: DesktopCordisSnapshot) => void): void => {
+      if (this.snapshot === snapshot) { listener(snapshot); }
+    });
   }
 
   start(): void {
@@ -88,15 +91,20 @@ export class DesktopCordisRuntime {
 
   reconnect(): void {
     this.generation++;
+    const generation = this.generation;
     this.reading = false;
     this.queued = false;
-    this.refresh();
+    if (this.snapshot.inventoryReady) {
+      this.publish({ rows: this.snapshot.rows, problem: this.snapshot.problem, removed: this.snapshot.removed,
+        inventoryReady: false });
+    }
+    if (generation === this.generation) { this.refresh(); }
   }
 
   dispose(): void {
     this.enabled = false;
-    this.reconnect();
     this.listeners.clear();
+    this.reconnect();
   }
 
   observe(event: string | undefined): void {
@@ -114,22 +122,26 @@ export class DesktopCordisRuntime {
     const result = await this.host.call(RUNNER + 'inventory');
     if (generation !== this.generation) { return; }
 
-    if (result.ok) {
-      const rows: DesktopCordisRow[] = [];
-      for (const item of desktopHostItems(result)) {
-        const row = readRow(item);
-        if (row !== undefined) { rows.push(row); }
-      }
+    // A void or malformed response must not look like an authoritative empty inventory.
+    const items = result.ok && Array.isArray(result.value) ? desktopHostItems(result) : undefined;
+    const rows: DesktopCordisRow[] = [];
+    for (const item of items ?? []) {
+      const row = readRow(item);
+      if (row !== undefined) { rows.push(row); }
+    }
+    if (items !== undefined && rows.length === items.length) {
       const live = new Set(rows.map((row: DesktopCordisRow): string => row.id));
       const removed = new Set(this.snapshot.removed);
       this.snapshot.rows.forEach((row: DesktopCordisRow): void => {
         if (!live.has(row.id)) { removed.add(row.id); }
       });
       live.forEach((id: string): void => { removed.delete(id); });
-      this.publish({ rows: rows, problem: '', removed: removed });
+      this.publish({ rows: rows, problem: '', removed: removed, inventoryReady: true });
     } else {
-      this.publish({ rows: this.snapshot.rows, problem: result.error?.message ?? '', removed: this.snapshot.removed });
+      this.publish({ rows: this.snapshot.rows, problem: result.error?.message ?? '', removed: this.snapshot.removed,
+        inventoryReady: false });
     }
+    if (generation !== this.generation) { return; }
     this.reading = false;
     if (this.queued) {
       this.queued = false;
