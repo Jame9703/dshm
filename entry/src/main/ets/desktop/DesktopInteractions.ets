@@ -886,6 +886,7 @@ export class DesktopInteractions {
         row.continued ? (receipt?.phase === 'resubmit' ? receipt.phase : undefined) : this.pendingReceipt(row)?.phase;
       return { id: row.id, sessionId: row.sessionId, callId: row.callId, tool: row.tool, reason: row.reason,
         kind: row.kind, questions: row.questions, continued: row.continued, timed: row.timed,
+        presentationOrder: row.presentationOrder,
         planReview: row.planReview, reviewHidden: row.reviewHidden, questionReceipt: phase,
         applicationApproval: row.applicationApproval, approvalSubmitting: this.settling.has(row),
         applicationApprovalCopy: row.applicationApproval === undefined ? undefined :

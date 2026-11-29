@@ -1399,7 +1399,6 @@ struct DesktopWorkspace {
       if (tab !== undefined) { this.closeDockTab(this.rightDock.focus, tab.id); return true; }
     }
     if (key === DesktopShortcut.FILES) { this.showWorkspaceFiles(); return true; }
-    if (key === DesktopShortcut.NEW_TERMINAL) { this.showTerminal(true); return true; }
     if (key === DesktopShortcut.NEW_BROWSER) { this.openBrowser(this.rightDock.focus); return true; }
     const session = this.groups.find((group: DesktopWorkspaceGroup): boolean =>
       group.id === this.workspaceId)?.sessions.find((row: SessionListItem): boolean => row.id === this.sessionId);
@@ -1448,27 +1447,38 @@ struct DesktopWorkspace {
     return true;
   }
 
-  private dockOccurrenceShortcut(event: KeyEvent, pane: number, explicitTab: string = ''): boolean {
+  private dockOccurrenceShortcut(event: KeyEvent, pane?: number, explicitTab: string = '',
+    fromPaneContainer: boolean = false): boolean {
     if (event.type === KeyType.Up) { this.pressedDockShortcuts.delete(event.keyCode); return false; }
     if (event.type !== KeyType.Down || event.metaKey === 1 || !this.workspaceShortcutsAvailable() ||
       this.accountOnboarding.visible || this.sessionPanelBack !== undefined || this.dockTabContext !== undefined ||
       this.panel !== 'session' || !this.sessionId || this.sessionId !== this.dockSessionId) { return false; }
     const key = desktopShortcutFromEvent(event);
     const shortcut = this.shortcutBindings.find((row: DesktopShortcutRow): boolean =>
-      desktopShortcutIsDockCommand(row.id) && !row.occupiedBy && desktopShortcutEqual(row.binding, key));
+      (row.id === DesktopShortcut.NEW_TERMINAL || (pane !== undefined && desktopShortcutIsDockCommand(row.id))) &&
+      !row.occupiedBy && desktopShortcutEqual(row.binding, key));
     if (shortcut === undefined) { return false; }
-    const dock = this.rightDock.panes[pane];
-    if (pane >= 0 && (dock === undefined || !this.rightDock.expanded)) { return false; }
+    const newTerminal = shortcut.id === DesktopShortcut.NEW_TERMINAL;
+    const dock = pane === undefined ? undefined : this.rightDock.panes[pane];
     const tabId = explicitTab || dock?.active || '';
-    const target = tabId ? this.dockStoredTab(pane, tabId) : undefined;
-    if ((tabId && target === undefined) || (pane < 0 && target === undefined)) { return false; }
-    if (shortcut.id === DesktopShortcut.DOCK_FULLSCREEN && pane < 0) { return false; }
+    const target = pane !== undefined && tabId ? this.dockStoredTab(pane, tabId) : undefined;
+    const stale = pane !== undefined && ((pane >= 0 && (dock === undefined || !this.rightDock.expanded)) ||
+      ((tabId || pane < 0) && target === undefined));
+    // A key left unhandled by the terminal input during IME must not be handled by the enclosing pane.
+    if (stale || (newTerminal && fromPaneContainer && target?.kind === DesktopDockKind.TERMINAL)) {
+      if (newTerminal) { event.stopPropagation(); }
+      return newTerminal;
+    }
+    if (shortcut.id === DesktopShortcut.DOCK_FULLSCREEN && (pane === undefined || pane < 0)) { return false; }
     if (!this.pressedDockShortcuts.has(key.code)) {
-      if (shortcut.id === DesktopShortcut.REFRESH_DOCK_PAGE) {
+      if (newTerminal) {
+        // Floating occurrences keep their terminal and place the new tab in the last active dock pane.
+        this.launchDockTerminal(pane !== undefined && pane >= 0 ? pane : this.rightDock.focus);
+      } else if (shortcut.id === DesktopShortcut.REFRESH_DOCK_PAGE && pane !== undefined) {
         if (!this.refreshDockPage(pane, target)) { return false; }
       } else if (this.dockAutoFullscreen()) {
         this.toggleRightDock();
-      } else {
+      } else if (pane !== undefined) {
         this.toggleDockFullscreen(pane);
       }
       this.pressedDockShortcuts.add(key.code);
@@ -1482,7 +1492,8 @@ struct DesktopWorkspace {
     const key = desktopShortcutFromEvent(event);
     if (!key.ctrl && !key.alt) { return false; }
     const row = this.shortcutBindings.find((item: DesktopShortcutRow): boolean =>
-      !desktopShortcutIsDockCommand(item.id) && !item.occupiedBy && desktopShortcutEqual(item.binding, key));
+      item.id !== DesktopShortcut.NEW_TERMINAL && !desktopShortcutIsDockCommand(item.id) &&
+      !item.occupiedBy && desktopShortcutEqual(item.binding, key));
     return row !== undefined && this.workspaceShortcut(row.id);
   }
 
@@ -1493,7 +1504,7 @@ struct DesktopWorkspace {
     const row = this.shortcutBindings.find((item: DesktopShortcutRow): boolean => !item.occupiedBy &&
       desktopShortcutEqual(item.binding, key));
     return row !== undefined && [DesktopShortcut.REFERENCE, DesktopShortcut.SETTINGS, DesktopShortcut.FILES,
-      DesktopShortcut.NEW_TERMINAL, DesktopShortcut.NEW_BROWSER, DesktopShortcut.RIGHT_SIDEBAR, DesktopShortcut.SPLIT_DOCK,
+      DesktopShortcut.NEW_BROWSER, DesktopShortcut.RIGHT_SIDEBAR, DesktopShortcut.SPLIT_DOCK,
       DesktopShortcut.CLOSE_DOCK_TAB].includes(row.id) && this.workspaceShortcut(row.id);
   }
 
@@ -5409,7 +5420,7 @@ struct DesktopWorkspace {
         }
       }.width('100%').layoutWeight(1)
     }.key('desktopDockPane-' + index).layoutWeight(this.dockPaneWeight(index)).height('100%')
-      .onKeyEvent((event: KeyEvent): boolean => this.dockOccurrenceShortcut(event, index))
+      .onKeyEvent((event: KeyEvent): boolean => this.dockOccurrenceShortcut(event, index, '', true))
       .onAreaChange((_, area: Area): void => { this.dockPaneBounds.set(index, area); })
       .onTouch((event: TouchEvent): void => { if (event.type === TouchType.Down) { this.focusDockPane(index); } })
   }
@@ -5487,7 +5498,7 @@ struct DesktopWorkspace {
           .onActionEnd((): void => { this.finishFloatResize(true); })
           .onActionCancel((): void => { this.finishFloatResize(false); }))
     }.key('desktopDockFloat-' + panel.tab.id)
-      .onKeyEvent((event: KeyEvent): boolean => this.dockOccurrenceShortcut(event, -1, panel.tab.id))
+      .onKeyEvent((event: KeyEvent): boolean => this.dockOccurrenceShortcut(event, -1, panel.tab.id, true))
       .width(this.floatDisplayRect(panel.tab.id).width).height(this.floatDisplayRect(panel.tab.id).height)
       .position({ x: this.floatDisplayRect(panel.tab.id).x, y: this.floatDisplayRect(panel.tab.id).y })
       .zIndex(this.floatZOrder(panel.tab.id)).clip(true).borderRadius(12)
@@ -5606,7 +5617,7 @@ struct DesktopWorkspace {
           Row() {
             ForEach(this.shortcutBindings, (row: DesktopShortcutRow): void => {
               if (!row.occupiedBy && row.binding.code !== 0 && row.binding.code !== KeyCode.KEYCODE_ENTER &&
-                !desktopShortcutIsDockCommand(row.id)) {
+                row.id !== DesktopShortcut.NEW_TERMINAL && !desktopShortcutIsDockCommand(row.id)) {
                 Button().width(0).height(0).focusable(false).accessibilityLevel('no')
                   .keyboardShortcut(desktopShortcutValue(row.binding), desktopShortcutModifiers(row.binding),
                     (): void => { this.workspaceShortcut(row.id); })
@@ -5663,7 +5674,7 @@ struct DesktopWorkspace {
         }
       }.width('100%').height('100%')
       .onKeyEvent((event: KeyEvent): boolean => {
-        if (event.type === KeyType.Up) { this.pressedDockShortcuts.delete(event.keyCode); }
+        if (this.dockOccurrenceShortcut(event)) { return true; }
         if (this.workspaceEnterShortcut(event)) {
           event.stopPropagation();
           return true;

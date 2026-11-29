@@ -34,6 +34,8 @@ import { desktopPluginList } from './DesktopPluginListModel';
 import type { DesktopPluginListInput } from './DesktopPluginListModel';
 import { DesktopPluginArtwork, desktopPluginIcon } from './DesktopPluginArtwork';
 import { DesktopTimelineSettings } from './DesktopTimelineSettings';
+import { DesktopCuaPermissionSettings } from './DesktopCuaPermissionSettings';
+import { DESKTOP_CUA_BUNDLE, readDesktopCuaPtc, readDesktopCuaSystem } from './DesktopCuaPermissionModel';
 import { DESKTOP_TIMELINE_BUNDLE, DESKTOP_TIMELINE_NS } from './DesktopTimelineSettingsModel';
 import { DesktopConnectorAccounts } from './DesktopConnectorAccounts';
 import type { DesktopConnectorAccount, DesktopConnectorAction, DesktopConnectorPrompt } from './DesktopConnectorAccounts';
@@ -213,6 +215,7 @@ export struct DesktopPluginsPane {
   private connectorOpening: boolean = false;
   private activationBundle: string = '';
   private activationShowing: string = '';
+  private cuaActivationGeneration: number = 0;
   private voiceSetupGeneration: number = 0;
   private stopVoiceSetupFollow?: () => void;
   private voiceSetupTimer: number = -1;
@@ -235,6 +238,7 @@ export struct DesktopPluginsPane {
 
   aboutToDisappear(): void {
     this.active = false;
+    this.cuaActivationGeneration++;
     this.bundleDetails?.dispose();
     this.bundleDetails = undefined;
     this.bundleDetailHost = undefined;
@@ -315,6 +319,7 @@ export struct DesktopPluginsPane {
   }
 
   private openBundle(name: string): void {
+    this.cuaActivationGeneration++;
     this.tab = 'bundles';
     this.settingsDetail = '';
     this.marketDetail = undefined;
@@ -815,6 +820,39 @@ export struct DesktopPluginsPane {
     else { stop?.(); }
   }
 
+  private async openCuaActivation(): Promise<void> {
+    const host = this.host;
+    if (host === undefined || this.tab !== 'bundles') { return; }
+    const generation = ++this.cuaActivationGeneration;
+    const current = (): boolean => this.active && this.host === host && this.cuaActivationGeneration === generation &&
+      this.tab === 'bundles' && this.bundles.some((row: DesktopPluginRow): boolean => row.id === DESKTOP_CUA_BUNDLE && row.enabled);
+    const replies = await Promise.all([
+      host.call('cuaAccess/systemStatus', {}, 15000, undefined, true),
+      host.call('cuaAccess/ptcConfiguration', {}, 15000, undefined, true)
+    ]);
+    if (!current()) { return; }
+    const system = replies[0].ok ? readDesktopCuaSystem(replies[0].value) : undefined;
+    const runtime = replies[1].ok ? readDesktopCuaPtc(replies[1].value) : undefined;
+    if ((system === undefined && runtime === undefined) ||
+      (system?.platform === 'darwin' && system.accessibility && system.screenRecording) ||
+      (system?.platform === 'windows' && system.sessionLocked === false && system.captureAvailable)) { return; }
+    let message: Resource = $r('app.string.desktop_cua_setup_mac_body');
+    if (system === undefined) { message = $r('app.string.desktop_cua_setup_query_failed'); }
+    else if (system.platform === 'windows') {
+      message = system.sessionLocked === undefined ? $r('app.string.desktop_cua_setup_windows_unknown') :
+        (system.sessionLocked ? $r('app.string.desktop_cua_setup_windows_locked') :
+          $r('app.string.desktop_cua_setup_windows_capture'));
+    }
+    this.getUIContext().showAlertDialog({
+      title: system?.platform === 'windows' ? $r('app.string.desktop_cua_setup_windows_title') :
+        $r('app.string.desktop_cua_setup_mac_title'),
+      message: message, systemMaterial: dialogMaterial(), autoCancel: true,
+      primaryButton: { value: $r('app.string.desktop_cua_setup_later'), action: (): void => {} },
+      secondaryButton: { value: $r('app.string.desktop_cua_setup_open'),
+        action: (): void => { if (current()) { this.openBundle(DESKTOP_CUA_BUNDLE); } } }
+    });
+  }
+
   private updateActivation(): void {
     if (!this.active) { return; }
     const catalog = this.installer.takeCatalogActivation();
@@ -825,6 +863,13 @@ export struct DesktopPluginsPane {
       if (this.installDialog >= 0) { this.closeInstall(); return; }
       this.activationBundle = '';
       this.openVoiceActivation();
+      return;
+    }
+    if (this.activationBundle === DESKTOP_CUA_BUNDLE) {
+      if (!this.bundles.some((row: DesktopPluginRow): boolean => row.id === DESKTOP_CUA_BUNDLE && row.enabled)) { return; }
+      if (this.installDialog >= 0) { this.closeInstall(); return; }
+      this.activationBundle = '';
+      this.openCuaActivation().catch((): void => {});
       return;
     }
     if (!this.connectorAccounts.linked) { return; }
@@ -1068,6 +1113,7 @@ export struct DesktopPluginsPane {
       return;
     }
     if (!enabled && this.activationBundle === row.id) { this.activationBundle = ''; }
+    if (!enabled && row.id === DESKTOP_CUA_BUNDLE) { this.cuaActivationGeneration++; }
     if (!enabled && row.id === DESKTOP_VOICE_BUNDLE) { this.stopVoiceSetup(); }
     this.mutate('pluginManager/setBundleEnabled', { 'name': row.id, 'enabled': enabled }, enabled ? row.id : '');
   }
@@ -1550,6 +1596,12 @@ export struct DesktopPluginsPane {
       if (this.detailName === DESKTOP_TIMELINE_BUNDLE && this.optionalNamespaces.includes(DESKTOP_TIMELINE_NS) &&
         this.bundles.some((bundle: DesktopPluginRow): boolean => bundle.id === this.detailName && bundle.enabled)) {
         DesktopTimelineSettings({ host: this.host })
+      }
+      if (this.detailName === DESKTOP_CUA_BUNDLE &&
+        this.bundles.some((bundle: DesktopPluginRow): boolean => bundle.id === this.detailName && bundle.enabled)) {
+        DesktopCuaPermissionSettings({ host: this.host, bundleId: this.detailName, bundleEnabled: true,
+          managing: this.busy || this.catalogBusy || this.installer.busy() || this.maintenance.phase === 'running',
+          localePreference: this.localePreference })
       }
       DesktopPluginBundleSource({ facts: this.bundles.find((row: DesktopPluginRow): boolean =>
         row.id === this.detailName)?.sourceFacts })

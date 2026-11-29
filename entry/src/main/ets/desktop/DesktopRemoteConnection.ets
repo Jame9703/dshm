@@ -105,11 +105,39 @@ export struct DesktopRemoteConnection {
   }
 
   @Builder
+  private InvitationPreview() {
+    Column({ space: 10 }) {
+      Row() {
+        Stack({ alignContent: Alignment.Center }) {
+          if (this.view.ticketAddress) {
+            QRCode(this.view.ticketAddress).width('100%').height('100%').color(Color.Black).backgroundColor(Color.White)
+              .borderRadius(8).key('desktopRemoteConnectionQr')
+              .accessibilityText($r('app.string.desktop_remote_connection_qr'))
+          } else {
+            LoadingProgress().width(20).height(20).key('desktopRemoteConnectionQrBusy')
+              .accessibilityText(this.view.phase === 'cancelling' ? $r('app.string.desktop_remote_connection_cancelling') :
+                (this.view.phase === 'creating' ? $r('app.string.desktop_remote_connection_creating') :
+                  $r('app.string.desktop_remote_connection_loading')))
+          }
+        }.key('desktopRemoteConnectionQrFrame').width('100%').constraintSize({ maxWidth: 240 }).aspectRatio(1)
+      }.width('100%').justifyContent(FlexAlign.Center)
+      Column({ space: 10 }) {
+        Text($r('app.string.desktop_remote_connection_expires', String(this.view.seconds)))
+          .key('desktopRemoteConnectionExpiry').fontSize(13).fontColor($r('sys.color.font_secondary'))
+        this.CredentialWarning(false)
+      }.key('desktopRemoteConnectionQrDetails').width('100%').alignItems(HorizontalAlign.Start)
+        .visibility(this.view.ticketAddress || this.view.retainDetails ? Visibility.Visible : Visibility.Hidden)
+        .accessibilityLevel(this.view.ticketAddress || this.view.retainDetails ? 'auto' : 'no-hide-descendants')
+    }.width('100%').alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
   private Invitation() {
     Column({ space: 10 }) {
       Row({ space: 8 }) {
         Text($r('app.string.desktop_remote_connection_qr_title')).fontSize(15).fontWeight(FontWeight.Medium).layoutWeight(1)
-        Button(this.view.hasTicket || this.view.phase === 'used' || this.view.phase === 'expired' || this.view.phase === 'replaced' ?
+        Button(this.view.hasTicket || this.view.retainDetails || this.view.phase === 'used' ||
+          this.view.phase === 'expired' || this.view.phase === 'replaced' ?
           $r('app.string.desktop_remote_connection_regenerate') : $r('app.string.desktop_remote_connection_generate'),
           { buttonStyle: ButtonStyleMode.EMPHASIZED }).key('desktopRemoteConnectionGenerate').enabled(!this.waiting())
           .onClick((): void => { this.model?.create(); })
@@ -119,19 +147,8 @@ export struct DesktopRemoteConnection {
             .onClick((): void => { this.model?.cancel(); })
         }
       }.width('100%')
-      if (this.view.ticketAddress) {
-        Row() {
-          QRCode(this.view.ticketAddress).width(220).height(220).color(Color.Black).backgroundColor(Color.White)
-            .key('desktopRemoteConnectionQr').accessibilityText($r('app.string.desktop_remote_connection_qr'))
-        }.width('100%').justifyContent(FlexAlign.Center)
-        Text($r('app.string.desktop_remote_connection_expires', String(this.view.seconds)))
-          .key('desktopRemoteConnectionExpiry').fontSize(13).fontColor($r('sys.color.font_secondary'))
-        this.CredentialWarning(false)
-      } else if (this.waiting()) {
-        LoadingProgress().width(20).height(20).key('desktopRemoteConnectionQrBusy')
-          .accessibilityText(this.view.phase === 'cancelling' ? $r('app.string.desktop_remote_connection_cancelling') :
-            (this.view.phase === 'creating' ? $r('app.string.desktop_remote_connection_creating') :
-              $r('app.string.desktop_remote_connection_loading')))
+      if (this.view.ticketAddress || this.waiting()) {
+        this.InvitationPreview()
       } else if (this.view.phase === 'expired' || this.view.phase === 'used' || this.view.phase === 'replaced') {
         Text(this.view.phase === 'expired' ? $r('app.string.desktop_remote_connection_expired') :
           (this.view.phase === 'used' ? $r('app.string.desktop_remote_connection_used') : $r('app.string.desktop_remote_connection_replaced')))

@@ -1,0 +1,361 @@
+import { desktopAccountLocale } from './DesktopAccountClient';
+import { DESKTOP_CUA_BUNDLE, DesktopCuaPermissionModel, emptyDesktopCuaPermissionView } from './DesktopCuaPermissionModel';
+import type { DesktopCuaGrant, DesktopCuaPermissionView, DesktopCuaPrivilege, DesktopCuaResult } from './DesktopCuaPermissionModel';
+import type { DesktopHostActions } from './DesktopHostActions';
+
+@Component
+export struct DesktopCuaPermissionSettings {
+  host?: DesktopHostActions;
+  @Prop @Watch('scopeChanged') bundleId: string = '';
+  @Prop @Watch('scopeChanged') bundleEnabled: boolean = false;
+  @Prop @Watch('scopeChanged') managing: boolean = false;
+  @Prop localePreference: string = 'system';
+  @StorageProp('dshDesktopVoiceForeground') @Watch('foregroundChanged') private foreground: boolean = true;
+  @State private view: DesktopCuaPermissionView = emptyDesktopCuaPermissionView();
+  @State private defaultError: ResourceStr = '';
+  @State private persistentError: ResourceStr = '';
+  private active: boolean = false;
+  private model?: DesktopCuaPermissionModel;
+  private owner?: DesktopHostActions;
+
+  aboutToAppear(): void {
+    this.active = true;
+    this.scopeChanged();
+  }
+
+  aboutToDisappear(): void {
+    this.active = false;
+    this.clearScope();
+  }
+
+  private clearScope(): void {
+    this.model?.dispose();
+    this.model = undefined;
+    this.owner = undefined;
+    this.view = emptyDesktopCuaPermissionView();
+    this.defaultError = '';
+    this.persistentError = '';
+  }
+
+  private scopeChanged(): void {
+    if (!this.active) { return; }
+    const host = this.host;
+    if (host === undefined || this.bundleId !== DESKTOP_CUA_BUNDLE || !this.bundleEnabled) {
+      if (this.model !== undefined) { this.clearScope(); }
+      return;
+    }
+    if (this.model !== undefined && this.owner === host) {
+      this.model.setManaging(this.managing);
+      return;
+    }
+    this.clearScope();
+    const model = new DesktopCuaPermissionModel(host, (view: DesktopCuaPermissionView): void => {
+      if (this.active && this.model === model && this.host === host) { this.view = view; }
+    });
+    this.owner = host;
+    this.model = model;
+    if (this.managing) { model.setManaging(true); }
+    else { model.refresh(); }
+  }
+
+  private foregroundChanged(): void {
+    if (this.active && this.foreground) { this.model?.refresh(); }
+  }
+
+  private busy(): boolean {
+    return this.managing || this.view.reading || this.view.acting;
+  }
+
+  private configured(defaultPreset: boolean): boolean {
+    return defaultPreset ? this.view.preset?.current === 'ptc' : this.view.runtime?.persistent === true;
+  }
+
+  private configurationAvailable(defaultPreset: boolean): boolean {
+    return defaultPreset ? this.view.preset !== undefined && !this.view.presetError :
+      this.view.runtime !== undefined && !this.view.runtimeError;
+  }
+
+  private configurationWritable(defaultPreset: boolean): boolean {
+    return (defaultPreset ? this.view.preset?.writable : this.view.runtime?.writable) === true;
+  }
+
+  private async configure(defaultPreset: boolean): Promise<void> {
+    const model = this.model;
+    if (model === undefined || this.busy() || this.configured(defaultPreset) ||
+      !this.configurationAvailable(defaultPreset) || !this.configurationWritable(defaultPreset)) { return; }
+    if (defaultPreset) { this.defaultError = ''; }
+    else { this.persistentError = ''; }
+    const reply = await (defaultPreset ? model.setDefaultPtc() : model.enablePersistentPtc());
+    if (!this.active || model !== this.model || reply === undefined || reply.ok) { return; }
+    if (defaultPreset) {
+      this.defaultError = reply.error ? $r('app.string.desktop_cua_perm_default_failed', reply.error) :
+        $r('app.string.desktop_cua_perm_default_not_saved');
+    } else {
+      this.persistentError = reply.error ? $r('app.string.desktop_cua_perm_persistent_failed', reply.error) :
+        $r('app.string.desktop_cua_perm_persistent_not_saved');
+    }
+  }
+
+  private grant(permission: DesktopCuaPrivilege): boolean | undefined {
+    if (this.view.system?.platform !== 'darwin' || this.view.systemError) { return undefined; }
+    return permission === 'accessibility' ? this.view.system.accessibility : this.view.system.screenRecording;
+  }
+
+  private resultToast(reply: DesktopCuaResult | undefined, model: DesktopCuaPermissionModel, success: Resource): void {
+    if (!this.active || model !== this.model || reply === undefined) { return; }
+    this.getUIContext().getPromptAction().showToast({
+      message: reply.ok ? success : $r('app.string.desktop_cua_perm_failed', reply.error || '—')
+    });
+  }
+
+  private async changePermission(permission: DesktopCuaPrivilege): Promise<void> {
+    const model = this.model;
+    if (model === undefined || this.busy()) { return; }
+    const request = this.grant(permission) === false;
+    const result = await model.changePrivilege(permission, request, desktopAccountLocale(this.localePreference));
+    this.resultToast(result, model, request ? $r('app.string.desktop_cua_perm_requested') :
+      $r('app.string.desktop_cua_perm_opened'));
+  }
+
+  private async changeApplication(id: string, revoke: boolean): Promise<void> {
+    const model = this.model;
+    if (model === undefined || this.busy()) { return; }
+    const result = await model.changeApplication(id, revoke);
+    this.resultToast(result, model, revoke ? $r('app.string.desktop_cua_perm_revoked') :
+      $r('app.string.desktop_cua_perm_retry_allowed'));
+  }
+
+  private windowsStatus(desktop: boolean): Resource {
+    const system = this.view.system;
+    if (this.view.systemError || system?.sessionLocked === undefined) { return $r('app.string.desktop_cua_perm_unknown'); }
+    if (desktop) {
+      return system.sessionLocked ? $r('app.string.desktop_cua_perm_locked') : $r('app.string.desktop_cua_perm_available');
+    }
+    return !system.sessionLocked && system.captureAvailable ? $r('app.string.desktop_cua_perm_available') :
+      $r('app.string.desktop_cua_perm_unavailable');
+  }
+
+  @Builder
+  private BodyText(label: ResourceStr) {
+    Text(label).fontSize(13).lineHeight(18).fontColor($r('sys.color.font_secondary'))
+  }
+
+  @Builder
+  private Problem(label: ResourceStr) {
+    Row({ space: 12 }) {
+      Text(label).fontSize(13).fontColor($r('app.color.workspace_status_error')).layoutWeight(1)
+      Button({ buttonStyle: ButtonStyleMode.NORMAL }) {
+        Text($r('app.string.desktop_cua_perm_retry')).fontSize(13)
+      }.height(28).backgroundColor(Color.Transparent).border({ width: 0.5, color: $r('app.color.workspace_border') })
+        .enabled(!this.busy()).onClick((): void => { this.model?.refresh(); })
+    }.width('100%')
+  }
+
+  @Builder
+  private Configuration(defaultPreset: boolean) {
+    Column({ space: 6 }) {
+      Row({ space: 12 }) {
+        Column({ space: 4 }) {
+          Text(defaultPreset ? $r('app.string.desktop_cua_perm_default_title') :
+            $r('app.string.desktop_cua_perm_persistent_title')).fontSize(14).fontWeight(FontWeight.Medium)
+          this.BodyText(defaultPreset ? $r('app.string.desktop_cua_perm_default_body') :
+            $r('app.string.desktop_cua_perm_persistent_body'))
+        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+        Button({
+          buttonStyle: this.configured(defaultPreset) ? ButtonStyleMode.NORMAL : ButtonStyleMode.EMPHASIZED
+        }) {
+          Text(defaultPreset
+            ? (this.configured(true) ? $r('app.string.desktop_cua_perm_default_set') :
+              $r('app.string.desktop_cua_perm_default_confirm'))
+            : (this.configured(false) ? $r('app.string.desktop_cua_perm_persistent_set') :
+              $r('app.string.desktop_cua_perm_persistent_confirm')))
+            .fontSize(13).fontColor(this.configured(defaultPreset) ? $r('sys.color.font_secondary') : Color.White)
+        }.key(defaultPreset ? 'desktopCuaDefaultPtc' : 'desktopCuaPersistentPtc')
+          .height(32).constraintSize({ minWidth: 168 })
+          .enabled(!this.busy() && !this.configured(defaultPreset) &&
+            this.configurationAvailable(defaultPreset) && this.configurationWritable(defaultPreset))
+          .onClick((): void => { this.configure(defaultPreset); })
+      }.width('100%').constraintSize({ minHeight: 60 })
+      if (!this.configured(defaultPreset) && (!this.configurationAvailable(defaultPreset) ||
+        !this.configurationWritable(defaultPreset))) {
+        Text(defaultPreset
+          ? (this.configurationAvailable(true) ? $r('app.string.desktop_cua_perm_default_read_only') :
+            $r('app.string.desktop_cua_perm_default_unavailable'))
+          : (this.configurationAvailable(false) ? $r('app.string.desktop_cua_perm_persistent_read_only') :
+            $r('app.string.desktop_cua_perm_persistent_unavailable')))
+          .fontSize(13).fontColor($r('app.color.workspace_status_error'))
+      }
+      if (defaultPreset ? this.defaultError !== '' : this.persistentError !== '') {
+        Text(defaultPreset ? this.defaultError : this.persistentError).fontSize(13)
+          .fontColor($r('app.color.workspace_status_error'))
+      }
+    }.width('100%').alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  private MacDescription(permission: DesktopCuaPrivilege) {
+    if (!this.view.systemError && this.view.system?.launchName) {
+      Row({ space: 6 }) {
+        if (this.view.system?.launchIcon) {
+          Image(this.view.system?.launchIcon).width(20).height(20).objectFit(ImageFit.Contain)
+        }
+        this.BodyText(permission === 'accessibility' ?
+          $r('app.string.desktop_cua_perm_accessibility_permission', this.view.system?.launchName ?? '') :
+          $r('app.string.desktop_cua_perm_screen_recording_permission', this.view.system?.launchName ?? ''))
+      }
+    } else {
+      this.BodyText(permission === 'accessibility' ? $r('app.string.desktop_cua_perm_accessibility_use') :
+        $r('app.string.desktop_cua_perm_screen_recording_use'))
+    }
+  }
+
+  @Builder
+  private MacPermission(permission: DesktopCuaPrivilege) {
+    Row({ space: 12 }) {
+      Column({ space: 4 }) {
+        Text(permission === 'accessibility' ? $r('app.string.desktop_cua_perm_accessibility') :
+          $r('app.string.desktop_cua_perm_screen_recording')).fontSize(14).fontWeight(FontWeight.Medium)
+        this.MacDescription(permission)
+      }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+      Button({ buttonStyle: this.grant(permission) === false ? ButtonStyleMode.EMPHASIZED : ButtonStyleMode.NORMAL }) {
+        Row({ space: 6 }) {
+          Text(this.grant(permission) === false ? $r('app.string.desktop_cua_perm_request') :
+            (this.grant(permission) === true ? $r('app.string.desktop_cua_perm_granted') :
+              $r('app.string.desktop_cua_perm_unknown')))
+            .fontSize(13).fontColor(this.grant(permission) === false ? Color.White : $r('sys.color.font_primary'))
+          if (this.grant(permission) !== false) {
+            Image($r('app.media.dsh_account_menu_settings')).width(14).height(14)
+              .fillColor($r('sys.color.font_secondary')).accessibilityLevel('no')
+          }
+        }
+      }.key('desktopCuaPermission-' + permission).height(32).constraintSize({ minWidth: 168 })
+        .accessibilityDescription(this.grant(permission) === false ? $r('app.string.desktop_cua_perm_request') :
+          $r('app.string.desktop_cua_perm_settings'))
+        .enabled(!this.busy()).onClick((): void => { this.changePermission(permission); })
+    }.width('100%').constraintSize({ minHeight: 60 }).key('desktopCuaSystem-' + permission)
+  }
+
+  @Builder
+  private StatusOnly(title: Resource, key: string, state: Resource, detail?: Resource) {
+    Row({ space: 12 }) {
+      Column({ space: 4 }) {
+        Text(title).fontSize(14).fontWeight(FontWeight.Medium)
+        if (detail !== undefined) { this.BodyText(detail); }
+      }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+      this.BodyText(state)
+    }.width('100%').constraintSize({ minHeight: 52 }).key(key)
+  }
+
+  @Builder
+  private Authorizations() {
+    Column({ space: 10 }) {
+      Text($r('app.string.desktop_cua_perm_title')).fontSize(16).fontWeight(FontWeight.Medium)
+      Column({ space: 8 }) {
+        this.Configuration(true)
+        this.Configuration(false)
+        if (this.view.system === undefined && this.view.providerError) {
+          Text($r('app.string.desktop_cua_perm_provider_lookup_failed', this.view.providerError)).fontSize(13)
+            .fontColor($r('app.color.workspace_status_error'))
+        }
+        if (this.view.systemError) {
+          this.Problem($r('app.string.desktop_cua_perm_query_failed', this.view.systemError))
+        }
+        if (this.view.system?.platform === 'darwin') {
+          this.MacPermission('accessibility')
+          this.MacPermission('screenRecording')
+        } else if (this.view.system?.platform === 'windows') {
+          this.StatusOnly($r('app.string.desktop_cua_perm_windows_desktop'), 'desktopCuaWindowsDesktop',
+            this.windowsStatus(true), $r('app.string.desktop_cua_perm_windows_desktop_use'))
+          this.StatusOnly($r('app.string.desktop_cua_perm_windows_capture'), 'desktopCuaWindowsCapture',
+            this.windowsStatus(false), $r('app.string.desktop_cua_perm_screen_recording_use'))
+        } else {
+          this.StatusOnly($r('app.string.desktop_cua_perm_accessibility_use'), 'desktopCuaSystemUnknownInteraction',
+            $r('app.string.desktop_cua_perm_unknown'))
+          this.StatusOnly($r('app.string.desktop_cua_perm_screen_recording_use'), 'desktopCuaSystemUnknownCapture',
+            $r('app.string.desktop_cua_perm_unknown'))
+        }
+      }.width('100%').alignItems(HorizontalAlign.Start).padding(16).borderRadius(8)
+        .border({ width: 0.5, color: $r('app.color.workspace_border') })
+      if (this.view.system?.platform === 'windows') {
+        this.BodyText($r('app.string.desktop_cua_perm_windows_instructions'))
+        this.BodyText(this.view.system.elevated ? $r('app.string.desktop_cua_perm_elevated') :
+          $r('app.string.desktop_cua_perm_standard_privileges'))
+      } else if (this.view.system?.platform === 'darwin') {
+        this.BodyText($r('app.string.desktop_cua_perm_permission_hint'))
+      }
+    }.width('100%').alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  private Application(row: DesktopCuaGrant, allowed: boolean) {
+    Row({ space: 12 }) {
+      Row({ space: 8 }) {
+        if (this.view.icons.has(row.path)) {
+          Image(this.view.icons.get(row.path)).width(32).height(32).objectFit(ImageFit.Contain)
+            .accessibilityLevel('no')
+        } else { Blank().width(32).height(32); }
+        Text(row.name).fontSize(14).fontWeight(FontWeight.Medium).maxLines(2)
+          .textOverflow({ overflow: TextOverflow.Ellipsis }).accessibilityDescription(row.path)
+      }.layoutWeight(1)
+      Button({ buttonStyle: ButtonStyleMode.NORMAL }) {
+        Text(allowed ? $r('app.string.desktop_cua_perm_revoke') : $r('app.string.desktop_cua_perm_retry_approval'))
+          .fontSize(13)
+      }.height(28).backgroundColor(Color.Transparent).border({ width: 0.5, color: $r('app.color.workspace_border') })
+        .key((allowed ? 'desktopCuaRevoke-' : 'desktopCuaRetryApproval-') + row.id)
+        .enabled(!this.busy() && (!allowed || this.view.applications?.persistentAvailable === true))
+        .onClick((): void => { this.changeApplication(row.id, allowed); })
+    }.width('100%').constraintSize({ minHeight: 38 }).key((allowed ? 'desktopCuaAllowed-' : 'desktopCuaBlocked-') + row.id)
+  }
+
+  @Builder
+  private ApplicationGroup(allowed: boolean) {
+    Column({ space: 8 }) {
+      Text(allowed ? $r('app.string.desktop_cua_perm_allowed_apps') : $r('app.string.desktop_cua_perm_blocked_apps'))
+        .fontSize(14).fontWeight(FontWeight.Medium)
+      ForEach((allowed ? this.view.applications?.allowed : this.view.applications?.blocked) ?? [],
+        (row: DesktopCuaGrant): void => { this.Application(row, allowed); },
+        (row: DesktopCuaGrant): string => row.id)
+    }.width('100%').alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  private Applications() {
+    Column({ space: 10 }) {
+      Text($r('app.string.desktop_cua_perm_applications_title')).fontSize(16).fontWeight(FontWeight.Medium)
+      Column({ space: 12 }) {
+        if (this.view.applicationsError) {
+          this.Problem($r('app.string.desktop_cua_perm_applications_failed', this.view.applicationsError))
+        }
+        if (this.view.iconsError) { this.Problem($r('app.string.desktop_cua_perm_icons_failed', this.view.iconsError)); }
+        if (this.view.applications !== undefined) {
+          if (this.view.applications.allowed.length === 0 && this.view.applications.blocked.length === 0) {
+            this.BodyText($r('app.string.desktop_cua_perm_no_apps'))
+          } else {
+            if (this.view.applications.allowed.length > 0) { this.ApplicationGroup(true); }
+            if (this.view.applications.allowed.length > 0 && this.view.applications.blocked.length > 0) {
+              Divider().color($r('app.color.workspace_border')).strokeWidth(0.5)
+            }
+            if (this.view.applications.blocked.length > 0) { this.ApplicationGroup(false); }
+          }
+        }
+      }.width('100%').alignItems(HorizontalAlign.Start).padding(16).borderRadius(8)
+        .border({ width: 0.5, color: $r('app.color.workspace_border') })
+    }.width('100%').alignItems(HorizontalAlign.Start)
+  }
+
+  build() {
+    if (this.bundleEnabled && this.view.supported) {
+      Column({ space: 18 }) {
+        Column({ space: 6 }) {
+          this.BodyText($r('app.string.desktop_cua_perm_preview_notice'))
+          if (this.view.windowsProvider) {
+            this.BodyText($r('app.string.desktop_cua_perm_windows_helper_build'))
+            this.BodyText($r('app.string.desktop_cua_perm_windows_helper_path'))
+          }
+        }.width('100%').alignItems(HorizontalAlign.Start)
+        this.Authorizations()
+        this.Applications()
+      }.width('100%').alignItems(HorizontalAlign.Start).key('desktopCuaPermissionSettings')
+    }
+  }
+}

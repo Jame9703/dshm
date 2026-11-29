@@ -136,6 +136,11 @@ const SESSION_PANEL_TOGGLE_ID: string = 'desktopSessionEnvironmentToggle';
 const STOP_MODIFIER_KEYS: number[] = [KeyCode.KEYCODE_SHIFT_LEFT, KeyCode.KEYCODE_SHIFT_RIGHT,
   KeyCode.KEYCODE_CTRL_LEFT, KeyCode.KEYCODE_CTRL_RIGHT, KeyCode.KEYCODE_ALT_LEFT, KeyCode.KEYCODE_ALT_RIGHT];
 
+interface DesktopQuestionReviewSelection {
+  callId: string;
+  openedAfter: number;
+}
+
 @Component
 export struct DesktopConversationPane {
   private readonly stopSequence = new DesktopStopSequence();
@@ -325,7 +330,7 @@ export struct DesktopConversationPane {
   private compactionRequest: number = 0;
   @State private expandedTeamCommands: string[] = [];
   @State private inspectedTool: string = '';
-  @State private reviewedQuestionCall: string = '';
+  @State private reviewedQuestion?: DesktopQuestionReviewSelection = undefined;
   private readonly composer = new DesktopDraftEditor();
   @State private composerQuoteMarkers: DesktopDraftQuoteMarker[] = [];
   @State private hoveredComposerQuote: number = -1;
@@ -498,7 +503,7 @@ export struct DesktopConversationPane {
       this.hoveredMessage = '';
       this.expandedTeamCommands = [];
       this.inspectedTool = '';
-      this.reviewedQuestionCall = '';
+      this.reviewedQuestion = undefined;
       this.dismissedDraft = undefined;
       this.closePalette();
     }
@@ -2142,7 +2147,8 @@ export struct DesktopConversationPane {
 
   private decideApproval(id: string, allow: boolean): void {
     const approval: DesktopInteraction | undefined = this.liveApproval(id);
-    if (approval === undefined || approval.approvalSubmitting === true || this.visibleInteraction()[0]?.id !== id) {
+    if (approval === undefined || approval.approvalSubmitting === true || this.visibleInteraction()[0]?.id !== id ||
+      this.questionReview() !== undefined) {
       return;
     }
     this.onDecision(id, allow);
@@ -2153,8 +2159,14 @@ export struct DesktopConversationPane {
   }
 
   private questionReview(): DesktopQuestionHistoryRow | undefined {
-    if (!this.reviewedQuestionCall || this.visibleInteraction()[0]?.planReview !== undefined) { return undefined; }
-    return this.snapshot?.readQuestionHistory?.(this.reviewedQuestionCall);
+    const review = this.reviewedQuestion;
+    if (review === undefined) { return undefined; }
+    const pending = this.visibleInteraction()[0];
+    if (pending?.planReview !== undefined ||
+      (pending?.kind === 'question' && (pending.presentationOrder ?? 0) > review.openedAfter)) {
+      return undefined;
+    }
+    return this.snapshot?.readQuestionHistory?.(review.callId);
   }
 
   private openToolQuestion(callId: string): boolean {
@@ -2163,15 +2175,15 @@ export struct DesktopConversationPane {
       (row.timed || row.continued || row.questionHidden === true || row.reviewHidden === true));
     if (live !== undefined) {
       this.closePalette();
-      this.reviewedQuestionCall = '';
       this.onQuestionResume(live.id);
       return true;
     }
-    if (this.snapshot?.readQuestionHistory?.(callId) === undefined || this.visibleInteraction()[0]?.planReview !== undefined) {
-      return false;
-    }
+    if (this.snapshot?.readQuestionHistory?.(callId) === undefined) { return false; }
     this.closePalette();
-    this.reviewedQuestionCall = callId;
+    // History joins the same priority as ordinary pending questions. Publishing one later takes the seat.
+    const openedAfter = this.interactions.reduce((last: number, row: DesktopInteraction): number =>
+      Math.max(last, row.presentationOrder ?? 0), 0);
+    this.reviewedQuestion = { callId: callId, openedAfter: openedAfter };
     return true;
   }
 
@@ -3276,7 +3288,7 @@ export struct DesktopConversationPane {
             contentMaxWidth: this.transcriptContentWidth(), bodySize: this.typography.textSize,
             bodyFamily: this.typography.textFamily, typography: this.typography,
             onLink: this.onLink,
-            onClose: (): void => { this.reviewedQuestionCall = ''; } })
+            onClose: (): void => { this.reviewedQuestion = undefined; } })
         }.width('100%').padding({ left: TRANSCRIPT_SIDE_INSET, right: TRANSCRIPT_SIDE_INSET + this.sessionPanelInset(), bottom: 8 })
           .justifyContent(FlexAlign.Center)
       } else if (this.visibleInteraction().length > 0) {

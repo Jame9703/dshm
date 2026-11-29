@@ -36,6 +36,7 @@ export interface DesktopRemoteConnectionView {
   ticketAddress: string;
   hasTicket: boolean;
   seconds: number;
+  retainDetails: boolean;
   pairingVisible: boolean;
   pairingLoading: boolean;
   pairingError: boolean;
@@ -50,7 +51,7 @@ type DesktopRemoteListener = (view: DesktopRemoteConnectionView) => void;
 
 export function emptyDesktopRemoteConnection(): DesktopRemoteConnectionView {
   return { phase: 'loading', statusError: '', address: '', availability: '', http: false, linkBusy: false,
-    linkWarning: false, ticketAddress: '', hasTicket: false, seconds: 0, pairingVisible: false,
+    linkWarning: false, ticketAddress: '', hasTicket: false, seconds: 0, retainDetails: false, pairingVisible: false,
     pairingLoading: false, pairingError: false, pairingBusy: false, pairing: [] };
 }
 
@@ -99,6 +100,7 @@ export class DesktopRemoteConnectionModel {
   private ticket?: DesktopRemoteTicket;
   private phase: string = 'loading';
   private statusError: string = '';
+  private retainDetails: boolean = false;
   private deadline: number = 0;
   private qrRead: number = 0;
   private qrTimer: number = -1;
@@ -140,9 +142,7 @@ export class DesktopRemoteConnectionModel {
 
   reload(): void {
     if (!this.active || this.phase === 'creating' || this.phase === 'cancelling') { return; }
-    const read = this.clearQrPolling();
-    this.phase = 'loading';
-    this.statusError = '';
+    const read = this.beginQrOperation('loading');
     const id = this.ticket?.id ?? null;
     if (id !== null) { this.scheduleExpiry(read); }
     this.publish();
@@ -170,6 +170,7 @@ export class DesktopRemoteConnectionModel {
     if (!this.pairingVisible && !this.pairingLoading && !this.pairingError) { this.readPairing(); }
     const state = getString(result.value, 'ticket') ?? 'none';
     this.statusError = '';
+    this.retainDetails = false;
     if (id !== null && state === 'pending' && deployment.availability === 'available' && this.ticket !== undefined) {
       this.phase = 'pending';
       this.scheduleQr(read, deployment.pollMs);
@@ -184,9 +185,7 @@ export class DesktopRemoteConnectionModel {
   async create(): Promise<void> {
     const deployment = this.deployment;
     if (!this.active || this.qrBusy() || deployment?.availability !== 'available') { return; }
-    const read = this.clearQrPolling();
-    this.phase = 'creating';
-    this.statusError = '';
+    const read = this.beginQrOperation('creating');
     this.ticket = undefined;
     this.publish();
     const result = await this.call('remoteConnection/create', {});
@@ -201,6 +200,7 @@ export class DesktopRemoteConnectionModel {
     }
     this.deadline = this.clock() + lifetime;
     this.ticket = { id: id, address: address };
+    this.retainDetails = false;
     this.phase = 'pending';
     this.scheduleQr(read, deployment.pollMs);
     this.publish();
@@ -209,9 +209,7 @@ export class DesktopRemoteConnectionModel {
   async cancel(): Promise<void> {
     if (!this.active || this.qrBusy() || this.ticket === undefined) { return; }
     const id = this.ticket.id;
-    const read = this.clearQrPolling();
-    this.phase = 'cancelling';
-    this.statusError = '';
+    const read = this.beginQrOperation('cancelling');
     this.scheduleExpiry(read);
     this.publish();
     const result = await this.call('remoteConnection/cancel', { 'id': id });
@@ -223,6 +221,7 @@ export class DesktopRemoteConnectionModel {
     }
     this.clearQrPolling();
     this.ticket = undefined;
+    this.retainDetails = false;
     this.phase = outcome(typeof result.value === 'string' ? result.value : '');
     this.publish();
   }
@@ -230,6 +229,14 @@ export class DesktopRemoteConnectionModel {
   private currentQr(read: number): boolean { return this.active && this.qrRead === read; }
 
   private qrBusy(): boolean { return this.phase === 'loading' || this.phase === 'creating' || this.phase === 'cancelling'; }
+
+  private beginQrOperation(phase: string): number {
+    const read = this.clearQrPolling();
+    this.retainDetails = this.phase === 'pending';
+    this.phase = phase;
+    this.statusError = '';
+    return read;
+  }
 
   private clearQrPolling(): number {
     clearTimeout(this.qrTimer);
@@ -257,6 +264,7 @@ export class DesktopRemoteConnectionModel {
       if (!this.currentQr(read)) { return; }
       this.clearQrPolling();
       this.ticket = undefined;
+      this.retainDetails = false;
       this.phase = 'expired';
       this.statusError = '';
       this.publish();
@@ -266,6 +274,7 @@ export class DesktopRemoteConnectionModel {
   private failQr(error: string): void {
     this.phase = 'error';
     this.statusError = error;
+    this.retainDetails = false;
     clearInterval(this.clockTimer);
     this.clockTimer = -1;
     this.publish();
@@ -387,12 +396,14 @@ export class DesktopRemoteConnectionModel {
 
   private publish(): void {
     if (!this.active) { return; }
-    const seconds = this.ticket === undefined ? 0 : Math.max(0, Math.ceil((this.deadline - this.clock()) / 1000));
+    const seconds = this.ticket === undefined && !this.retainDetails ? 0 :
+      Math.max(0, Math.ceil((this.deadline - this.clock()) / 1000));
     this.onChange({ phase: this.phase, statusError: this.statusError, address: this.loginAddress || this.deployment?.address || '',
       availability: this.deployment?.availability ?? '', http: this.deployment?.address.startsWith('http:') ?? false,
       linkBusy: this.feedback.busy(DesktopRemoteFeedbackLane.Link), linkWarning: this.linkWarning,
       ticketAddress: this.phase === 'pending' && seconds > 0 ? this.ticket?.address ?? '' : '', hasTicket: this.ticket !== undefined,
-      seconds: seconds, pairingVisible: this.pairingVisible, pairingLoading: this.pairingLoading, pairingError: this.pairingError,
+      seconds: seconds, retainDetails: this.retainDetails, pairingVisible: this.pairingVisible,
+      pairingLoading: this.pairingLoading, pairingError: this.pairingError,
       pairingBusy: this.feedback.busy(DesktopRemoteFeedbackLane.Pairing), pairing: this.pairing });
   }
 }
