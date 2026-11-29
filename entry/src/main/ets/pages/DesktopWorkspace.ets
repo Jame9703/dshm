@@ -3667,7 +3667,8 @@ struct DesktopWorkspace {
     const data = this.data;
     const owner = this.sessionId;
     if (data === undefined || this.forking ||
-      (atSeq !== undefined && (!conversation?.canForkAt(atSeq) || (conversation === data.conversation && source !== owner)))) {
+      (atSeq !== undefined && (!this.sessionRowActionAllowed(source, SESSION_FORK_ENDPOINT) ||
+        !conversation?.canForkAt(atSeq) || (conversation === data.conversation && source !== owner)))) {
       return;
     }
     this.forking = true;
@@ -5198,6 +5199,7 @@ struct DesktopWorkspace {
           exportingLog: this.activeLogExports.includes(this.sessionId),
           choosingFeedback: this.choosingFeedback,
           forking: this.forking,
+          replyForkAllowed: this.sessionRowActionAllowed(this.sessionId, SESSION_FORK_ENDPOINT),
           onFork: (id: string, atSeq: number): void => { this.forkFrom(id, atSeq); },
           onSessionFeedback: (sessionId: string): Promise<string> => this.openSessionFeedback(sessionId),
           onWarmFeedback: (sessionId: string): void => { this.data?.conversation.feedback.ensure(sessionId); },
@@ -5959,6 +5961,7 @@ struct DesktopWorkspace {
         target: tab.chat,
         title: tab.title, directory: this.dockChatDirectory(tab), shown: this.dockTabShown(index, tab.id),
         busy: this.busySessions.includes(tab.chat?.id ?? ''), forking: this.forking,
+        replyForkAllowed: this.sessionRowActionAllowed(tab.chat?.id ?? '', SESSION_FORK_ENDPOINT),
         exportingLog: this.activeLogExports.includes(tab.chat?.id ?? ''),
         stopping: this.stoppingSessions.includes(tab.chat?.id ?? ''),
         appearance: this.appearance, typography: this.typography, summaries: this.sessionSummaries,

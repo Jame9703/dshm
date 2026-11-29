@@ -22,6 +22,7 @@ export struct DesktopReplyActions {
   @Prop feedbackRows: FeedbackRow[] = [];
   @Prop feedbackLoadFailed: boolean = false;
   @Prop choosing: boolean = false;
+  @Prop @Watch('hideForkHint') forkAllowed: boolean = false;
   @Prop @Watch('hideForkHint') canFork: boolean = false;
   @Prop @Watch('hideForkHint') forking: boolean = false;
   onFork: () => void = (): void => {};
@@ -179,13 +180,13 @@ export struct DesktopReplyActions {
   }
 
   private forkHintInteraction(show: boolean): void {
-    if (this.forking) { return; }
+    if (!this.forkAllowed || this.forking) { return; }
     if (show) { this.forkHintOpen = true; }
     else if (!this.forkHintPinned) { this.hideForkHint(); }
   }
 
   private selectForkAction(): void {
-    if (!this.mounted || this.forking) { return; }
+    if (!this.mounted || !this.forkAllowed || this.forking) { return; }
     if (this.canFork) {
       this.hideForkHint();
       this.onFork();
@@ -250,21 +251,23 @@ export struct DesktopReplyActions {
         Text(this.ratingNotice()).key('desktopReplyRatingNotice-' + this.messageId)
           .fontSize(12).fontColor($r('app.color.workspace_status_error')).maxLines(2)
       }
-      Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-        this.Icon($r('app.media.dsh_session_branch_outline'))
-      }.width(28).height(28).padding(0).borderRadius(7).focusOnTouch(false)
-        .enabled(!this.forking).key('desktopReplyFork-' + this.messageId)
-        .opacity(this.canFork && !this.forking ? 1 : 0.45)
-        .accessibilityText(this.forkHintText())
-        .onHover((hovered: boolean): void => { this.forkHintInteraction(hovered); })
-        .onFocus((): void => { this.forkHintInteraction(true); })
-        .onBlur((): void => { this.forkHintInteraction(false); })
-        .onKeyEvent((event: KeyEvent): boolean => this.forkHintKey(event))
-        .onClick((): void => { this.selectForkAction(); })
-        .bindPopup(this.forkHintOpen, { builder: this.ForkHint(), placement: Placement.Bottom,
-          targetSpace: 8, enableArrow: false, focusable: false, mask: false, autoCancel: true,
-          systemMaterial: desktopMenuOptions(Placement.Bottom).systemMaterial,
-          onStateChange: (event): void => { if (!event.isVisible) { this.hideForkHint(); } } })
+      if (this.forkAllowed) {
+        Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+          this.Icon($r('app.media.dsh_session_branch_outline'))
+        }.width(28).height(28).padding(0).borderRadius(7).focusOnTouch(false)
+          .enabled(!this.forking).key('desktopReplyFork-' + this.messageId)
+          .opacity(this.canFork && !this.forking ? 1 : 0.45)
+          .accessibilityText(this.forkHintText())
+          .onHover((hovered: boolean): void => { this.forkHintInteraction(hovered); })
+          .onFocus((): void => { this.forkHintInteraction(true); })
+          .onBlur((): void => { this.forkHintInteraction(false); })
+          .onKeyEvent((event: KeyEvent): boolean => this.forkHintKey(event))
+          .onClick((): void => { this.selectForkAction(); })
+          .bindPopup(this.forkHintOpen, { builder: this.ForkHint(), placement: Placement.Bottom,
+            targetSpace: 8, enableArrow: false, focusable: false, mask: false, autoCancel: true,
+            systemMaterial: desktopMenuOptions(Placement.Bottom).systemMaterial,
+            onStateChange: (event): void => { if (!event.isVisible) { this.hideForkHint(); } } })
+      }
       Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
         this.Icon(this.reading ? $r('app.media.dsh_cordis_stop_fill') : $r('app.media.dsh_reply_read_aloud'))
       }.width(24).height(24).padding(0).borderRadius(6).focusOnTouch(false)

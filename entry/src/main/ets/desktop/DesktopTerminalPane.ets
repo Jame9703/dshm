@@ -1124,7 +1124,7 @@ export struct DesktopTerminalPane {
     const key: DesktopTerminalKey = {
       code: code, unicode: event.unicode ?? 0, meta: event.metaKey === 1,
       ctrl: this.ctrlLeft || this.ctrlRight || event.getModifierKeyState?.(['Ctrl']) === true,
-      alt: this.altRight || event.getModifierKeyState?.(['Alt']) === true,
+      alt: this.altLeft || this.altRight || event.getModifierKeyState?.(['Alt']) === true,
       shift: this.shiftLeft || this.shiftRight || event.getModifierKeyState?.(['Shift']) === true
     };
     // AltGr can arrive as right Alt with Ctrl. Let the editor commit the platform's printable character.

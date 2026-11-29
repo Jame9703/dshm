@@ -121,8 +121,13 @@ export function desktopPluginPathOps(edits: DesktopPluginEdit[], namespace: stri
     });
 }
 
+export function desktopPluginBillingOverrides(document: DesktopPluginDocument | undefined, capability: string): string[] {
+  return [capability + 'BaseURL', capability + 'ApiKeyEnv']
+    .filter((field: string): boolean => desktopPluginField(document, field) !== '');
+}
+
 export function desktopPluginBillingLocked(document: DesktopPluginDocument | undefined, capability: string): boolean {
-  return !!(desktopPluginField(document, capability + 'BaseURL') || desktopPluginField(document, capability + 'ApiKeyEnv'));
+  return desktopPluginBillingOverrides(document, capability).length > 0;
 }
 
 export function desktopPluginInteger(text: string, maximum: number = Number.MAX_SAFE_INTEGER,

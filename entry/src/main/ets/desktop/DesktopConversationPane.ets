@@ -191,6 +191,7 @@ export struct DesktopConversationPane {
   @Prop exportingLog: boolean = false;
   @Prop choosingFeedback: boolean = false;
   @Prop forking: boolean = false;
+  @Prop replyForkAllowed: boolean = false;
   onFork: (sessionId: string, atSeq: number) => void = (_sessionId: string, _atSeq: number): void => {};
   onDraft: (session: string, value: DesktopComposerDraft) => void = () => {};
   onAddAttachment: () => void = () => {};
@@ -1904,6 +1905,12 @@ export struct DesktopConversationPane {
     this.agreed = false;
     this.palette = kind;
     if (kind === 'model') { this.onLoadModels(false); }
+    if (kind === 'permission') { this.snapshot?.loadPermissionCatalog?.(); }
+  }
+
+  private canOpenPermissionPicker(): boolean {
+    const snapshot = this.snapshot;
+    return snapshot !== undefined && snapshot.sessionId === this.sessionId && snapshot.permission.length > 0;
   }
 
   private async pickPalette(id: string): Promise<void> {
@@ -1946,7 +1953,7 @@ export struct DesktopConversationPane {
         this.onAddAttachment();
         return;
       }
-      if (row.kind === 'model' || (row.kind === 'permission' && (this.snapshot?.permissions.length ?? 0) > 0)) {
+      if (row.kind === 'model' || (row.kind === 'permission' && this.canOpenPermissionPicker())) {
         this.openChoice(row.kind);
         return;
       }
@@ -2140,7 +2147,7 @@ export struct DesktopConversationPane {
       const choices = commandCandidates(this.snapshot.commands ?? [], '', true);
       const row = resolveDesktopCommand(choices, command.token);
       if (row?.kind === 'file' || row?.kind === 'model' ||
-        (row?.kind === 'permission' && this.snapshot.permissions.length > 0)) {
+        (row?.kind === 'permission' && this.canOpenPermissionPicker())) {
         if (row.kind !== 'file' && this.attachments.length > 0) {
           this.paletteNotice = `/${command.token} 不接受附件，请先移除附件`;
           return;
@@ -2327,9 +2334,10 @@ export struct DesktopConversationPane {
         this.palette === 'commands' ? this.snapshot?.commandLoading === true ||
           (this.query.length > 0 && this.commandSearchLoading) ||
           (this.commandLauncherDraft === undefined && this.snapshot?.skillsLoading === true) :
-          (this.palette === 'model' && this.snapshot?.modelsLoading === true),
+          this.palette === 'permission' ? this.snapshot?.permissionCatalogLoading === true :
+            (this.palette === 'model' && this.snapshot?.modelsLoading === true),
       error: this.palette === 'reference' ? this.referenceError : this.palette === 'commands' ?
-        this.snapshot?.commandError ?? '' : '',
+        this.snapshot?.commandError ?? '' : this.palette === 'permission' ? this.snapshot?.permissionCatalogError ?? '' : '',
       skillError: this.palette === 'commands' && this.commandLauncherDraft === undefined && this.snapshot?.skillError === true,
       crumbs: this.referenceTrail,
       onPick: (id: string): void => { this.pickPalette(id); },
@@ -2338,7 +2346,8 @@ export struct DesktopConversationPane {
       onAgree: (value: boolean): void => { this.agreed = value; },
       onFilter: (value: string): void => { this.paletteFilter = value; this.highlight = 0; },
       onRetry: (): void => {
-        if (this.palette === 'reference' && this.referenceToken !== undefined) { this.queryReferences(this.referenceToken); }
+        if (this.palette === 'permission') { this.snapshot?.loadPermissionCatalog?.(); }
+        else if (this.palette === 'reference' && this.referenceToken !== undefined) { this.queryReferences(this.referenceToken); }
         else {
           if (this.snapshot?.commandError) { this.onLoadCommands(); }
           if (this.commandLauncherDraft === undefined && this.snapshot?.skillError) { this.onLoadSkills(); }
@@ -2732,6 +2741,7 @@ export struct DesktopConversationPane {
           feedbackLoadFailed: this.snapshot?.feedbackLoadFailed === true,
           turnUsage: item.turnUsage, compactUsage: this.snapshot?.compactUsage === true,
           availableWidth: this.transcriptWidth,
+          forkAllowed: this.replyForkAllowed,
           canFork: item.replyTail.lastContentSeq === item.replyTail.messageSeq, forking: this.forking,
           onFork: (): void => { this.onFork(this.sessionId, item.replyTail?.endSeq ?? -1); },
           choosing: this.choosingFeedback, onWarm: (): void => { this.onWarmFeedback(this.sessionId); },

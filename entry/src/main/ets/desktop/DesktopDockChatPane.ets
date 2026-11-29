@@ -76,6 +76,7 @@ export struct DesktopDockChatPane {
   @Prop exportingLog: boolean = false;
   @Prop stopping: boolean = false;
   @Prop forking: boolean = false;
+  @Prop replyForkAllowed: boolean = false;
   @Prop summaries: SessionListItem[] = [];
   @State private snapshot?: DesktopConversationSnapshot = undefined;
   @State private interactions: DesktopInteraction[] = [];
@@ -208,7 +209,7 @@ export struct DesktopDockChatPane {
           },
           title: this.title, sessionDirectory: this.directory, appearance: this.appearance, typography: this.typography,
           sessionSummaries: this.summaries, interactions: this.interactions, busy: this.busy, stopping: this.stopping,
-          forking: this.forking,
+          forking: this.forking, replyForkAllowed: this.replyForkAllowed,
           referenceOffer: this.referenceOffer,
           draft: this.draft, attachments: this.attachments, commandError: this.problem,
           menuOptions: desktopMenuOptions(Placement.BottomLeft),
@@ -321,7 +322,9 @@ export struct DesktopDockChatPane {
               this.actions?.rate(id, messageId, rating, this.binding.conversation) ?? Promise.resolve(DesktopRatingFailure.NONE) :
               Promise.resolve(DesktopRatingFailure.NONE),
           onFork: (id: string, sequence: number): void => {
-            if (this.binding !== undefined) { this.actions?.fork(id, sequence, this.binding.conversation); }
+            if (this.replyForkAllowed && this.target?.id === id && this.binding !== undefined) {
+              this.actions?.fork(id, sequence, this.binding.conversation);
+            }
           }
         })
       } else if (this.shown) {

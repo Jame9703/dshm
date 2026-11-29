@@ -284,6 +284,9 @@ export interface DesktopConversationSnapshot {
   permissions: DesktopPermissionOption[];
   permission: string;
   permissionCatalogVersion: number;
+  permissionCatalogLoading: boolean;
+  permissionCatalogError: string;
+  loadPermissionCatalog?: () => void;
   planMode?: boolean;
   goal?: DesktopGoal;
   selection?: ModelSelection;
@@ -462,6 +465,9 @@ export class DesktopConversation {
   private permission: string = '';
   private permissionSequence: number = -1;
   private permissionCatalogVersion: number = 0;
+  private permissionCatalogLoading: boolean = false;
+  private permissionCatalogError: string = '';
+  private loadPermissionCatalog?: () => void;
   private permissionsRequested: boolean = false;
   private permissionSettingGeneration: number = -1;
   private readonly pendingRequests: Map<string, DraftRequest> = new Map<string, DraftRequest>();
@@ -508,6 +514,9 @@ export class DesktopConversation {
       return;
     }
     const generation = ++this.generation;
+    this.loadPermissionCatalog = (): void => {
+      if (this.current(generation) && this.permission) { this.loadPermissions(true); }
+    };
     this.readApprovalCommand = (callId: string): string | undefined =>
       this.current(generation) ? this.toolLog.approvalCommand(callId) : undefined;
     this.questionHistory.clear();
@@ -1633,24 +1642,35 @@ export class DesktopConversation {
     if (this.closed) { return; }
     this.permissionCatalogVersion++;
     this.permissionsRequested = false;
+    this.permissionCatalogLoading = false;
+    this.permissionCatalogError = '';
     this.permissions = [];
     if (this.sessionId.length === 0) { return; }
-    this.publish();
-    if (this.permission.length > 0) { this.loadPermissions(); }
+    if (this.permission.length > 0) { this.loadPermissions(true); }
+    else { this.publish(); }
   }
 
-  private async loadPermissions(): Promise<void> {
+  private async loadPermissions(reportPending: boolean = false): Promise<void> {
+    if (this.closed || this.permissionsRequested) { return; }
     const body: Record<string, Object> = {};
     const args = argsFor('permissionPresets/catalog', body);
-    if (this.permissionsRequested || args === undefined) {
+    if (args === undefined) {
+      this.permissionCatalogError = '当前宿主不支持读取权限预设';
+      if (reportPending) { this.publish(); }
       return;
     }
     this.permissionsRequested = true;
+    this.permissionCatalogLoading = true;
+    this.permissionCatalogError = '';
     const version = this.permissionCatalogVersion;
+    if (reportPending) { this.publish(); }
     const result = await this.connection.call('permissionPresets/catalog', args);
-    if (version !== this.permissionCatalogVersion) { return; }
-    if (this.closed || !result.ok) {
+    if (this.closed || version !== this.permissionCatalogVersion) { return; }
+    this.permissionCatalogLoading = false;
+    if (!result.ok) {
       this.permissionsRequested = false;
+      this.permissionCatalogError = this.failure(result, '无法读取权限预设');
+      this.publish();
       return;
     }
     const options: DesktopPermissionOption[] = [];
@@ -1672,7 +1692,7 @@ export class DesktopConversation {
     const permission = getString(projection, 'currentValue') ?? '';
     const changed = permission !== this.permission;
     this.permission = permission;
-    if (permission.length > 0) { this.loadPermissions(); }
+    if (permission.length > 0 && !this.permissionCatalogError) { this.loadPermissions(); }
     return changed;
   }
 
@@ -2331,6 +2351,8 @@ export class DesktopConversation {
       modelError: this.modelError, selection: selection, error: this.error,
       permissions: this.permission.length > 0 ? this.permissions : [], permission: this.permission,
       permissionCatalogVersion: this.permissionCatalogVersion,
+      permissionCatalogLoading: this.permissionCatalogLoading, permissionCatalogError: this.permissionCatalogError,
+      loadPermissionCatalog: this.loadPermissionCatalog,
       planMode: this.planMode,
       goal: this.goals.goal,
       commands: this.commands, commandLoading: this.commandTask !== undefined, commandError: this.commandError,

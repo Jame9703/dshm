@@ -108,13 +108,17 @@ export struct DesktopCommandPalette {
             .onChange(this.onFilter).onKeyPreIme(this.onKey)
         }
         if (this.loading) {
-          LoadingProgress().width(20).height(20).margin(4)
+          LoadingProgress().key(this.viewMode === 'permission' ? 'desktopPermissionCatalogLoading' : 'desktopSlashLoading')
+            .width(20).height(20).margin(4)
         }
         if (this.error || this.skillError) {
           Row({ space: 5 }) {
             Text(this.error || $r('app.string.desktop_skills_failed'))
+              .key(this.viewMode === 'permission' ? 'desktopPermissionCatalogError' : 'desktopSlashLoadError')
               .fontSize(12).fontColor($r('sys.color.warning')).layoutWeight(1)
-            Button('重试', { buttonStyle: ButtonStyleMode.TEXTUAL }).onClick(this.onRetry)
+            Button('重试', { buttonStyle: ButtonStyleMode.TEXTUAL })
+              .key(this.viewMode === 'permission' ? 'desktopPermissionCatalogRetry' : 'desktopSlashRetry')
+              .onClick(this.onRetry)
           }.width('100%')
         } else if (!this.loading && this.rows.length === 0) {
           if (this.viewMode === 'model' && !this.filter.trim()) {

@@ -5,7 +5,8 @@ import { CREDENTIALS_DESCRIBE_ENDPOINT, CREDENTIALS_SET_ENDPOINT, MODEL_CATALOG_
   SETTINGS_MUTATE_ENDPOINT } from 'dshcompat';
 import { DesktopHostActions, desktopHostProblem } from './DesktopHostActions';
 import { desktopMenuOptions } from './DesktopMenuOptions';
-import { AGENT_LOOP_SETTINGS, BASH_SETTINGS, desktopPluginBillingLocked, desktopPluginField, desktopPluginPathOps,
+import { AGENT_LOOP_SETTINGS, BASH_SETTINGS, desktopPluginBillingLocked, desktopPluginBillingOverrides, desktopPluginField,
+  desktopPluginPathOps,
   desktopPluginInteger, desktopSubagentAuthorization, desktopSubagentModelGroups, desktopSubagentRouteKey, desktopWebProviders,
   PWSH_SETTINGS, readDesktopPluginConfiguration, readDesktopPluginDocument, sameDesktopSubagentAuthorization,
   SUBAGENT_MODEL_SETTINGS, SUBAGENT_SETTINGS, WEB_API_SETTINGS,
@@ -382,17 +383,34 @@ export struct DesktopPluginSettings {
     return provider?.title ?? (this.providers === undefined ? selected : selected + '（未加载）');
   }
 
-  private billingChoices(field: string): MenuElement[] {
-    return [
-      { value: '自动选择', action: (): void => { this.choose(WEB_API_SETTINGS, field, 'auto', 'auto'); } },
-      { value: '已登录的 DeepSeek 账号', action: (): void => { this.choose(WEB_API_SETTINGS, field, 'account', 'auto'); } },
-      { value: 'DeepSeek API Key', action: (): void => { this.choose(WEB_API_SETTINGS, field, 'api-key', 'auto'); } }
-    ];
+  private billingChoices(capability: string): MenuElement[] {
+    const field = capability + 'Billing';
+    return ['auto', 'account', 'api-key'].map((mode: string): MenuElement => ({
+      value: this.billingLabel(mode), action: (): void => {
+        const current = this.field(WEB_API_SETTINGS, field) || 'auto';
+        if (this.canEdit() && current !== mode && !desktopPluginBillingLocked(this.document(WEB_API_SETTINGS), capability)) {
+          this.choose(WEB_API_SETTINGS, field, mode, 'auto');
+        }
+      }
+    }));
   }
 
-  private billingLabel(field: string): string {
-    const value = this.field(WEB_API_SETTINGS, field);
-    return value === 'account' ? '已登录的 DeepSeek 账号' : value === 'api-key' ? 'DeepSeek API Key' : '自动选择';
+  private billingLabel(mode: string): Resource {
+    if (mode === 'account') { return $r('app.string.desktop_web_billing_account'); }
+    if (mode === 'api-key') { return $r('app.string.desktop_web_billing_api_key'); }
+    return $r('app.string.desktop_web_billing_auto');
+  }
+
+  private billingHint(mode: string): Resource {
+    if (mode === 'account') { return $r('app.string.desktop_web_billing_account_hint'); }
+    if (mode === 'api-key') { return $r('app.string.desktop_web_billing_api_key_hint'); }
+    return $r('app.string.desktop_web_billing_auto_hint');
+  }
+
+  private billingOverrideFields(capability: string): string {
+    const separator = this.getUIContext().getHostContext()?.resourceManager
+      .getStringSync($r('app.string.desktop_web_billing_separator')) ?? '、';
+    return desktopPluginBillingOverrides(this.document(WEB_API_SETTINGS), capability).join(separator);
   }
 
   @Builder
@@ -483,22 +501,33 @@ export struct DesktopPluginSettings {
 
   @Builder
   private Billing(capability: string) {
-    Row({ space: 8 }) {
-      Text('计费方式').fontSize(14).layoutWeight(1)
-      if (desktopPluginBillingLocked(this.document(WEB_API_SETTINGS), capability)) {
-        Text('已由高级配置覆盖').fontSize(12).fontColor($r('sys.color.font_secondary'))
-        if (this.foundEdit(WEB_API_SETTINGS, capability + 'Billing') !== undefined) {
+    Column({ space: 6 }) {
+      Row({ space: 8 }) {
+        Text($r('app.string.desktop_web_billing')).fontSize(14).fontWeight(FontWeight.Medium)
+        if (desktopPluginBillingLocked(this.document(WEB_API_SETTINGS), capability)) {
+          Text($r('app.string.desktop_web_billing_override', this.billingOverrideFields(capability)))
+            .key('pluginSettingBillingOverride-' + capability).fontSize(12).layoutWeight(1)
+            .fontColor($r('sys.color.font_secondary')).padding({ left: 7, right: 7, top: 3, bottom: 3 })
+            .backgroundColor($r('app.color.workspace_canvas')).borderRadius(6)
+        }
+      }.width('100%')
+      Row({ space: 8 }) {
+        Button(this.billingLabel(this.field(WEB_API_SETTINGS, capability + 'Billing')), { buttonStyle: ButtonStyleMode.TEXTUAL })
+          .key('pluginSetting-' + capability + 'Billing')
+          .enabled(this.canEdit() && !desktopPluginBillingLocked(this.document(WEB_API_SETTINGS), capability))
+          .bindMenu(this.billingChoices(capability), desktopMenuOptions(Placement.BottomLeft))
+        if (desktopPluginBillingLocked(this.document(WEB_API_SETTINGS), capability) &&
+          this.foundEdit(WEB_API_SETTINGS, capability + 'Billing') !== undefined) {
           Button('撤销修改', { buttonStyle: ButtonStyleMode.TEXTUAL }).onClick((): void => {
             this.stage(WEB_API_SETTINGS, capability + 'Billing',
               desktopPluginField(this.document(WEB_API_SETTINGS), capability + 'Billing'));
           })
         }
-      }
-      Button(this.billingLabel(capability + 'Billing'), { buttonStyle: ButtonStyleMode.TEXTUAL })
-        .key('pluginSetting-' + capability + 'Billing')
-        .enabled(this.canEdit() && !desktopPluginBillingLocked(this.document(WEB_API_SETTINGS), capability))
-        .bindMenu(this.billingChoices(capability + 'Billing'), desktopMenuOptions(Placement.BottomRight))
-    }.width('100%')
+      }.width('100%')
+      Text(this.billingHint(this.field(WEB_API_SETTINGS, capability + 'Billing')))
+        .key('pluginSettingBillingHint-' + capability).fontSize(12).lineHeight(18).width('100%')
+        .fontColor($r('sys.color.font_secondary'))
+    }.width('100%').alignItems(HorizontalAlign.Start)
   }
 
   @Builder
