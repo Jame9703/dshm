@@ -5078,10 +5078,7 @@ struct DesktopWorkspace {
           onSubagentParent: (child: DesktopSubagentEntry): void => { this.openSubagentParent(child); },
           interactions: this.interactions,
           onDecision: (id: string, allow: boolean): void => {
-            const interactions = this.data?.interactions;
-            if (interactions !== undefined) {
-              this.chatAction((): Promise<string> => interactions.approve(id, allow));
-            }
+            this.data?.interactions.approve(id, allow);
           },
           onAnswer: (id: string, answers: DesktopQuestionAnswer[]): void => {
             const interactions = this.data?.interactions;

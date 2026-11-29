@@ -41,6 +41,7 @@ export struct DesktopPluginSettings {
   @State private feedbackScope: string = '';
   private active: boolean = false;
   private credentialRead: number = 0;
+  private providerRead: number = 0;
   private catalogQueued: boolean = false;
   private stopCatalogWatch?: () => void;
 
@@ -56,6 +57,7 @@ export struct DesktopPluginSettings {
   aboutToDisappear(): void {
     this.active = false;
     this.credentialRead++;
+    this.providerRead++;
     this.keyDraft = '';
     this.stopCatalogWatch?.();
   }
@@ -118,15 +120,23 @@ export struct DesktopPluginSettings {
     this.reading = true;
     if (await this.readConfiguration()) {
       if (this.document(WEB_SETTINGS) !== undefined) {
-        const result = await this.host?.call('web/listProviders');
+        await this.readProviders();
         if (!this.active) { return; }
-        this.providerFailure = result?.ok !== true;
-        this.providers = result?.ok === true ? result.value : undefined;
       }
       this.loadCredential();
       if (this.subagentAuthorization().enabled) { this.loadCatalog(); }
     }
     if (this.active) { this.reading = false; }
+  }
+
+  private async readProviders(): Promise<void> {
+    const host = this.host;
+    if (!this.active || host === undefined || this.document(WEB_SETTINGS) === undefined) { return; }
+    const version = ++this.providerRead;
+    const result = await host.call('web/listProviders').catch((): undefined => undefined);
+    if (!this.active || this.host !== host || version !== this.providerRead || this.document(WEB_SETTINGS) === undefined) { return; }
+    if (result?.ok === true) { this.providers = result.value; }
+    this.providerFailure = result?.ok !== true;
   }
 
   private legacyRef(): string {
@@ -314,9 +324,18 @@ export struct DesktopPluginSettings {
   }
 
   private providerChoices(capability: string, field: string): MenuElement[] {
-    const items: MenuElement[] = [{ value: '自动选择', action: (): void => { this.choose(WEB_SETTINGS, field, ''); } }];
-    for (const row of desktopWebProviders(this.providers, capability)) {
-      items.push({ value: row.title, action: (): void => { this.choose(WEB_SETTINGS, field, row.id); } });
+    const selected = this.field(WEB_SETTINGS, field);
+    const items: MenuElement[] = [{ value: '自动选择', action: (): void => {
+      if (selected) { this.choose(WEB_SETTINGS, field, ''); }
+    } }];
+    const registered = desktopWebProviders(this.providers, capability);
+    for (const row of registered) {
+      items.push({ value: row.title, action: (): void => {
+        if (row.id !== selected) { this.choose(WEB_SETTINGS, field, row.id); }
+      } });
+    }
+    if (selected && !registered.some((row: DesktopWebProvider): boolean => row.id === selected)) {
+      items.push({ value: this.providerName(capability, field), action: (): void => {} });
     }
     return items;
   }
@@ -326,7 +345,7 @@ export struct DesktopPluginSettings {
     if (!selected) { return '自动选择'; }
     const provider = desktopWebProviders(this.providers, capability)
       .find((row: DesktopWebProvider): boolean => row.id === selected);
-    return provider?.title ?? (this.providerFailure ? selected : selected + '（未加载）');
+    return provider?.title ?? (this.providers === undefined ? selected : selected + '（未加载）');
   }
 
   private billingChoices(field: string): MenuElement[] {
@@ -411,6 +430,15 @@ export struct DesktopPluginSettings {
       Button(this.providerName(capability, field), { buttonStyle: ButtonStyleMode.TEXTUAL })
         .key('pluginSetting-' + field).enabled(this.canEdit())
         .bindMenu(this.providerChoices(capability, field), desktopMenuOptions(Placement.BottomLeft))
+      if (this.providerFailure) {
+        Row({ space: 8 }) {
+          Text($r('app.string.desktop_web_provider_read_failed')).key('pluginSettingProviderFailure-' + field)
+            .fontSize(13).fontColor($r('sys.color.font_secondary')).layoutWeight(1)
+          Button($r('app.string.desktop_web_provider_retry'), { buttonStyle: ButtonStyleMode.NORMAL })
+            .key('pluginSettingProviderRetry-' + field).height(30).fontSize(13)
+            .onClick((): void => { this.readProviders(); })
+        }.width('100%')
+      }
     }.width('100%').alignItems(HorizontalAlign.Start)
   }
 
@@ -438,9 +466,6 @@ export struct DesktopPluginSettings {
   private WebCard() {
     Column({ space: 12 }) {
       Text('网页搜索与获取').fontSize(17).fontWeight(FontWeight.Medium).width('100%')
-      if (this.providerFailure) {
-        Text('无法读取提供方列表').fontSize(13).fontColor($r('sys.color.warning'))
-      }
       this.Provider('search', SEARCH, '网页搜索提供方')
       if (this.field(WEB_SETTINGS, SEARCH) === WEB_SEARCH_API && this.document(WEB_API_SETTINGS) !== undefined) {
         this.Billing('search')

@@ -429,10 +429,14 @@ export struct DesktopTerminalPane {
     if (this.state?.connection === 'connecting') {
       Text($r('app.string.desktop_terminal_connecting')).key('desktopTerminalConnecting')
         .fontSize(13).fontColor($r('sys.color.font_secondary')).width('100%').padding(10)
+    } else if (this.state?.connection === 'idle' && this.state.outcome === 'failed') {
+      Text($r('app.string.desktop_terminal_unavailable')).key('desktopTerminalUnavailable')
+        .fontSize(13).fontColor($r('sys.color.font_secondary')).width('100%').padding(10)
     }
-    if (this.state?.connection === 'disconnected' || this.state?.error) {
+    if (this.state?.connection === 'disconnected' || this.state?.error || this.state?.processError) {
       Row({ space: 8 }) {
-        Text(this.state.connection === 'disconnected' ? $r('app.string.desktop_terminal_disconnected') : this.state.error)
+        Text(this.state.connection === 'disconnected' ? $r('app.string.desktop_terminal_disconnected') :
+          this.state.error || $r('app.string.desktop_terminal_process_error', this.state.processError ?? ''))
           .key(this.state.connection === 'disconnected' ? 'desktopTerminalDisconnected' : 'desktopTerminalProblem')
           .fontSize(13).layoutWeight(1)
           .fontColor(this.state.connection === 'disconnected' ? $r('sys.color.font_secondary') : $r('sys.color.warning'))

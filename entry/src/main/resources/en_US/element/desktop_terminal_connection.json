@@ -11,6 +11,14 @@
     {
       "name": "desktop_terminal_reconnect",
       "value": "Reconnect"
+    },
+    {
+      "name": "desktop_terminal_unavailable",
+      "value": "Unavailable"
+    },
+    {
+      "name": "desktop_terminal_process_error",
+      "value": "Terminal error: %s"
     }
   ]
 }

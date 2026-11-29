@@ -16,6 +16,7 @@ export interface DesktopTerminalRow {
   title: string;
   state: string;
   exitCode?: number;
+  error?: string;
   cwd: string;
   origin?: string;
   control?: string;
@@ -35,7 +36,8 @@ export interface DesktopTerminalState {
   busy: boolean;
   error: string;
   issue: DesktopTerminalIssue;
-  outcome?: 'exited' | 'missing';
+  outcome?: 'exited' | 'missing' | 'failed';
+  processError?: string;
   exitCode?: number;
   canCreate: boolean;
   hasScrollback: boolean;
@@ -87,6 +89,7 @@ export class DesktopTerminalClient {
   private terminals: DesktopTerminalRow[] = [];
   private selected: string = '';
   private exited?: DesktopTerminalRow;
+  private failed?: DesktopTerminalRow;
   private missing: string = '';
   private writable: boolean = false;
   private defaultForeground: string = '#202124';
@@ -358,7 +361,8 @@ export class DesktopTerminalClient {
       this.retainedColors = undefined;
       this.missing = '';
       this.exited = undefined;
-      this.recordExit(this.selectedRow());
+      this.failed = undefined;
+      this.recordProcessOutcome(this.selectedRow());
     }
     this.error = '';
     this.issue = 'none';
@@ -515,19 +519,24 @@ export class DesktopTerminalClient {
       id: getString(value, 'id') ?? '',
       title: getString(value, 'title') || getString(shell, 'name') || '终端',
       state: getString(value, 'state') ?? '',
-      exitCode: getNumber(value, 'exitCode'),
+      exitCode: getNumber(value, 'exitCode'), error: getString(value, 'error'),
       cwd: getString(value, 'cwd') ?? '', origin: getString(value, 'origin'),
       control: getString(value, 'control'), sandboxMode: getString(value, 'sandboxMode')
     };
   }
 
   private selectedRow(): DesktopTerminalRow | undefined {
-    if (this.exited !== undefined) { return this.exited; }
-    return this.terminals.find((row: DesktopTerminalRow): boolean => row.id === this.selected);
+    return this.exited ?? this.failed ?? this.terminals.find((row: DesktopTerminalRow): boolean => row.id === this.selected);
   }
 
-  private recordExit(row?: DesktopTerminalRow): void {
-    if (row?.state !== 'exited' || row.id !== this.selected) { return; }
+  private recordProcessOutcome(row?: DesktopTerminalRow): void {
+    if (row === undefined || row.id !== this.selected) { return; }
+    if (row.state === 'failed') {
+      if (this.failed === undefined || row.error) { this.failed = row; }
+      this.writable = false;
+      return;
+    }
+    if (row.state !== 'exited') { return; }
     if (this.exited === undefined || this.exited.exitCode === undefined || row.exitCode !== undefined) {
       this.exited = row;
     }
@@ -552,7 +561,7 @@ export class DesktopTerminalClient {
       this.unseenCreation = undefined;
       this.terminals = rows;
     }
-    this.recordExit(rows.find((row: DesktopTerminalRow): boolean => row.id === this.selected));
+    this.recordProcessOutcome(rows.find((row: DesktopTerminalRow): boolean => row.id === this.selected));
     if (!this.busy && this.issue === 'create') {
       const retained = this.retainedAttempt();
       if (retained !== undefined) { this.adopt(retained); return; }
@@ -591,6 +600,7 @@ export class DesktopTerminalClient {
     this.disconnected = false;
     this.retainedColors = undefined;
     this.exited = undefined;
+    this.failed = undefined;
     this.missing = '';
     this.detach(false, true);
   }
@@ -600,7 +610,7 @@ export class DesktopTerminalClient {
     if (value === undefined) { return; }
     const update = this.project(value);
     if (!update.id || update.id !== this.selected) { return; }
-    this.recordExit(update);
+    this.recordProcessOutcome(update);
     this.terminals = this.terminals.some((row: DesktopTerminalRow): boolean => row.id === update.id) ?
       this.terminals.map((row: DesktopTerminalRow): DesktopTerminalRow => row.id === update.id ? update : row) :
       [...this.terminals, update];
@@ -629,7 +639,7 @@ export class DesktopTerminalClient {
         return;
       }
       this.updateTerminalInfo(info);
-      this.writable = getBoolean(value, 'writable') === true && this.selectedRow()?.state !== 'exited';
+      this.writable = getBoolean(value, 'writable') === true && this.selectedRow()?.state === 'running';
       this.maxFrameBytes = maxFrame;
       this.frameOverheadBytes = overhead;
       this.lastOutput = sequence;
@@ -665,7 +675,7 @@ export class DesktopTerminalClient {
         return;
       }
       this.updateTerminalInfo(info);
-      this.writable = getBoolean(value, 'writable') === true && this.selectedRow()?.state !== 'exited';
+      this.writable = getBoolean(value, 'writable') === true && this.selectedRow()?.state === 'running';
       this.requestResize();
       this.publish();
       this.draw();
@@ -858,8 +868,8 @@ export class DesktopTerminalClient {
     if (this.live) {
       const selected = this.selectedRow();
       const outcome = this.missing.length > 0 && this.missing === this.selected ? 'missing' :
-        selected?.state === 'exited' ? 'exited' : undefined;
-      const showConnection = outcome === undefined && this.selected.length > 0 && this.shown;
+        selected?.state === 'failed' ? 'failed' : selected?.state === 'exited' ? 'exited' : undefined;
+      const showConnection = (outcome === undefined || outcome === 'failed') && this.selected.length > 0 && this.shown;
       let connection: DesktopTerminalConnection = 'idle';
       if (showConnection && this.disconnected && this.issue === 'attach') {
         connection = 'disconnected';
@@ -872,7 +882,7 @@ export class DesktopTerminalClient {
         connection: connection,
         loading: this.loading, busy: this.busy, error: this.error,
         issue: this.issue, canCreate: this.discovered && !this.loading && !this.busy, hasScrollback: this.scrollback > 0,
-        outcome: outcome, exitCode: selected?.exitCode
+        outcome: outcome, exitCode: selected?.exitCode, processError: outcome === 'failed' ? selected?.error : undefined
       });
     }
   }

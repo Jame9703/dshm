@@ -261,7 +261,7 @@ export struct DesktopDockChatPane {
           },
           onChanges: (target: DesktopChangeTarget): void => { this.actions?.openChanges(target); },
           onDecision: (request: string, allow: boolean): void => {
-            this.run((binding): Promise<string> => binding.interactions.approve(request, allow));
+            this.binding?.interactions.approve(request, allow);
           },
           onAnswer: (request: string, answers: DesktopQuestionAnswer[]): void => {
             this.run((binding): Promise<string> => binding.interactions.answer(request, answers));

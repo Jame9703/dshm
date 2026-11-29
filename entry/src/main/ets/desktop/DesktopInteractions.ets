@@ -97,6 +97,7 @@ export interface DesktopInteraction {
   reason: string;
   displayReason?: Object;
   approvalSubmitting?: boolean;
+  approvalError?: string;
   presentationOrder?: number;
   kind: string;
   questions: DesktopQuestion[];
@@ -821,6 +822,7 @@ export class DesktopInteractions {
       releaseSender = (): void => { resolve(''); };
     });
     this.settling.set(event, releaseSender);
+    if (event.kind === 'approval') { event.approvalError = ''; }
     if (event.kind === 'approval' || event.applicationApproval !== undefined) { this.publish(); }
     const error = await Promise.race<Promise<string>[]>([this.send(id, kind, value), withdrawn]);
     if (this.settling.get(event) !== releaseSender) { return ''; }
@@ -829,6 +831,7 @@ export class DesktopInteractions {
       if (clearDraft) { this.forgetQuestion(this.questionKey(event), false); }
       this.publish();
     } else if ((event.kind === 'approval' || event.applicationApproval !== undefined) && this.events.get(id) === event) {
+      if (event.kind === 'approval') { event.approvalError = error; }
       this.publish();
     }
     return error;
@@ -958,7 +961,8 @@ export class DesktopInteractions {
       if (row.kind === 'approval') {
         const reason = approvalLocalizedText(row.displayReason, (this.owner ?? this).locale, row.reason);
         return { id: row.id, sessionId: row.sessionId, callId: row.callId, tool: row.tool, reason: reason,
-          kind: 'approval', questions: [], continued: false, timed: false, approvalSubmitting: this.settling.has(row) };
+          kind: 'approval', questions: [], continued: false, timed: false, approvalSubmitting: this.settling.has(row),
+          approvalError: row.approvalError };
       }
       if (row.kind !== 'question') { return row; }
       const state = this.readQuestionState(row);

@@ -2070,17 +2070,20 @@ export struct DesktopConversationPane {
     return !this.busy && this.snapshot?.loading === false;
   }
 
+  private composerPasted(event?: PasteEvent): void {
+    if (!this.composerReady || !this.sessionId || this.composerSession !== this.sessionId ||
+      this.snapshot?.sessionId !== this.sessionId || !this.acceptsAttachments() || !this.subagentCanSend() ||
+      !this.composerControlsVisible() || this.composerComposing() || !desktopClipboardHasAttachments()) { return; }
+    if (!desktopClipboardHasText()) { event?.preventDefault?.(); }
+    this.onPasteAttachments();
+  }
+
   private composerKey(event: KeyEvent): boolean {
     this.composeEscapePreIme(event);
     this.syncComposerArgumentPreedit();
     this.releaseComposerEnter(event);
     if (event.type === KeyType.Down && this.isComposerEnter(event.keyCode)) { return this.composerEnter(event); }
     if (this.deleteComposerQuote(event)) { return true; }
-    if (this.acceptsAttachments() && event.type === KeyType.Down && event.keyCode === KeyCode.KEYCODE_V &&
-      event.getModifierKeyState?.(['Ctrl']) === true && desktopClipboardHasAttachments()) {
-      this.onPasteAttachments();
-      return !desktopClipboardHasText();
-    }
     return this.paletteKey(event) || this.recallComposerPrompt(event);
   }
 
@@ -3124,6 +3127,7 @@ export struct DesktopConversationPane {
         .onSelectionChange((range: RichEditorRange): void => this.composerSelectionChanged(range))
         .onCopy((event: CopyEvent): void => this.copyComposerSelection(event, false))
         .onCut((event: CutEvent): void => this.copyComposerSelection(event, true))
+        .onPaste((event?: PasteEvent): void => this.composerPasted(event))
         .onKeyPreIme((event: KeyEvent): boolean => this.composerKey(event))
         .onKeyEvent((event: KeyEvent): boolean => {
           this.releaseComposerEnter(event);

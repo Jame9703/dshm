@@ -652,6 +652,10 @@ export struct DesktopInteractionPane {
           commandText: this.approvalCommand, codeFamily: this.typography?.codeFamily ?? 'monospace',
           submitting: this.request.approvalSubmitting === true, onDecision: this.onDecision
         })
+        if (this.request.approvalError) {
+          Text(this.request.approvalError ?? '').key('desktopApprovalError')
+            .width('100%').padding({ left: 12, right: 12, top: 6 }).fontSize(12).fontColor($r('sys.color.warning'))
+        }
       } else if (this.request?.applicationApproval !== undefined) {
         this.ApplicationApproval(this.request.applicationApproval)
       } else {
