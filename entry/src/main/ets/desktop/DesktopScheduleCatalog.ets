@@ -1,5 +1,6 @@
 import { getRecord, getString } from 'connection';
 import { DesktopHostActions, desktopHostItems, desktopHostProblem } from './DesktopHostActions';
+import type { DesktopPluginComponentSearchKeys } from './DesktopPluginComponentSearch';
 
 export interface DesktopScheduleCatalogSnapshot {
   tasks: Object[];
@@ -90,27 +91,16 @@ function linkedSession(row: Object): string {
     getString(target, 'sessionId')) ?? '';
 }
 
-function fuzzyTitle(title: string, query: string): boolean {
-  let cursor = 0;
-  for (const part of query) {
-    cursor = title.indexOf(part, cursor) + 1;
-    if (cursor === 0) { return false; }
-  }
-  return true;
+export function desktopScheduleSearchKeys(row: Object): DesktopPluginComponentSearchKeys {
+  return { fuzzy: [getString(row, 'title') ?? ''], substring: [linkedSession(row), getString(row, 'prompt') ?? ''] };
 }
 
-export function desktopScheduleRows(tasks: Object[], filter: string, search: string): Object[] {
-  const query = search.trim().toLocaleLowerCase();
-  return tasks.filter((row: Object): boolean => {
-    if (filter !== 'all' && getString(row, 'status') !== filter) { return false; }
-    if (!query) { return true; }
-    const title = (getString(row, 'title') || getString(row, 'prompt') || '').toLocaleLowerCase();
-    return fuzzyTitle(title, query) || (getString(row, 'prompt') ?? '').toLocaleLowerCase().includes(query) ||
-      linkedSession(row).toLocaleLowerCase().includes(query);
-  }).sort((left: Object, right: Object): number => {
-    const earlier = Date.parse(desktopScheduleNextTime(left));
-    const later = Date.parse(desktopScheduleNextTime(right));
-    return (Number.isFinite(earlier) ? earlier : Number.MAX_SAFE_INTEGER) -
-      (Number.isFinite(later) ? later : Number.MAX_SAFE_INTEGER);
-  });
+export function desktopScheduleRows(tasks: Object[], filter: string): Object[] {
+  return tasks.filter((row: Object): boolean => filter === 'all' || getString(row, 'status') === filter)
+    .sort((left: Object, right: Object): number => {
+      const earlier = Date.parse(desktopScheduleNextTime(left));
+      const later = Date.parse(desktopScheduleNextTime(right));
+      return (Number.isFinite(earlier) ? earlier : Number.MAX_SAFE_INTEGER) -
+        (Number.isFinite(later) ? later : Number.MAX_SAFE_INTEGER);
+    });
 }

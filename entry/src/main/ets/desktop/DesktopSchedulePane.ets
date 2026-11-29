@@ -4,10 +4,12 @@ import type { RpcResult } from 'connection';
 import { DesktopHostActions, desktopHostProblem } from './DesktopHostActions';
 import { desktopMenuOptions } from './DesktopMenuOptions';
 import { DesktopScheduleCatalog, desktopScheduleNextTime, desktopScheduleRows,
-  desktopScheduleShowsRecommendations } from './DesktopScheduleCatalog';
+  desktopScheduleSearchKeys, desktopScheduleShowsRecommendations } from './DesktopScheduleCatalog';
 import type { DesktopScheduleCatalogSnapshot } from './DesktopScheduleCatalog';
 import { DesktopScheduleRecommendations } from './DesktopScheduleRecommendations';
 import type { DesktopScheduleLocation } from './DesktopWorkspaceHandoff';
+import { loadDesktopPluginComponentSearch } from './DesktopPluginComponentSearch';
+import type { DesktopPluginComponentSearch, DesktopPluginComponentSearchFactory } from './DesktopPluginComponentSearch';
 
 interface ScheduleRuleChoice {
   id: string;
@@ -55,6 +57,13 @@ export struct DesktopSchedulePane {
   @State private catalogReady: boolean = false;
   @State private filter: string = 'active';
   @State private search: string = '';
+  @State private searchPending: boolean = false;
+  @State private searchFailed: boolean = false;
+  private orderedSource?: Object[];
+  private orderedFilter: string = '';
+  private orderedRows: Object[] = [];
+  private searchIndex?: DesktopPluginComponentSearch;
+  private searchRevision: number = 0;
   @State private paneWidth: number = 0;
   @State private conflict: boolean = false;
   private stopCatalog?: () => void;
@@ -142,6 +151,7 @@ export struct DesktopSchedulePane {
 
   aboutToDisappear(): void {
     this.active = false;
+    this.searchRevision++;
     this.takePendingLocation();
     this.stopCatalog?.();
     this.stopCatalog = undefined;
@@ -181,7 +191,43 @@ export struct DesktopSchedulePane {
   }
 
   private refilter(): void {
-    this.rows = desktopScheduleRows(this.tasks, this.filter, this.search);
+    const revision = ++this.searchRevision;
+    if (this.orderedSource !== this.tasks || this.orderedFilter !== this.filter) {
+      this.orderedSource = this.tasks;
+      this.orderedFilter = this.filter;
+      this.orderedRows = desktopScheduleRows(this.tasks, this.filter);
+      this.searchIndex = undefined;
+    }
+    const query = this.search;
+    const ordered = this.orderedRows;
+    this.searchPending = false;
+    this.searchFailed = false;
+    if (!query.trim() || ordered.length === 0) {
+      this.rows = ordered;
+    } else if (this.searchIndex !== undefined) {
+      this.rows = this.searchIndex(query).map((position: number): Object => ordered[position]);
+    } else {
+      this.rows = [];
+      this.searchPending = true;
+      loadDesktopPluginComponentSearch().then((create: DesktopPluginComponentSearchFactory): void => {
+        if (!this.active || revision !== this.searchRevision) { return; }
+        const index = create(ordered.map(desktopScheduleSearchKeys));
+        this.searchIndex = index;
+        this.rows = index(query).map((position: number): Object => ordered[position]);
+        this.searchPending = false;
+      }).catch((): void => {
+        if (!this.active || revision !== this.searchRevision) { return; }
+        this.searchPending = false;
+        this.searchFailed = true;
+      });
+    }
+  }
+
+  private changeSearch(text: string): void {
+    if (text === this.search) { return; }
+    this.takePendingLocation();
+    this.search = text;
+    this.refilter();
   }
 
   private catalogActions(): MenuElement[] {
@@ -736,12 +782,7 @@ export struct DesktopSchedulePane {
       Row({ space: 5 }) {
         Search({ value: this.search, placeholder: $r('app.string.desktop_schedule_search') })
           .key('desktopScheduleSearch').layoutWeight(1).height(35)
-          .onChange((text: string): void => {
-            if (text === this.search) { return; }
-            this.takePendingLocation();
-            this.search = text;
-            this.refilter();
-          })
+          .onChange((text: string): void => { this.changeSearch(text); })
         if (this.filter !== 'active' && this.endedCount() > 0) {
           Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
             Image($r('app.media.dsh_session_ellipsis')).width(16).height(16).supportSvg2(true).accessibilityLevel('no')
@@ -764,7 +805,15 @@ export struct DesktopSchedulePane {
             this.Task(row)
           }, (row: Object): string => (getString(row, 'id') ?? '') + ':' + (getString(row, 'updatedAt') ?? '') +
             ':' + (getString(row, 'status') ?? '') + ':' + desktopScheduleNextTime(row))
-          if (this.catalogReady && this.rows.length === 0) {
+          if (this.searchPending) {
+            LoadingProgress().width(18).height(18).key('desktopScheduleSearchPending')
+          } else if (this.searchFailed) {
+            Row({ space: 7 }) {
+              Text($r('app.string.desktop_schedule_search_failed')).fontSize(12).layoutWeight(1)
+              Button($r('app.string.desktop_schedule_retry'), { buttonStyle: ButtonStyleMode.TEXTUAL })
+                .key('desktopScheduleSearchRetry').onClick((): void => { this.refilter(); })
+            }.width('100%')
+          } else if (this.catalogReady && this.rows.length === 0) {
             this.EmptyCatalog()
           }
           if (desktopScheduleShowsRecommendations(this.catalogReady, this.rows.length, this.search, this.filter)) {

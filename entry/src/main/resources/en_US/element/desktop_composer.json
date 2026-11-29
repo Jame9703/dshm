@@ -7,6 +7,14 @@
     {
       "name": "desktop_composer_plan_placeholder",
       "value": "describe your task to generate plan"
+    },
+    {
+      "name": "desktop_composer_goal_hint",
+      "value": "describe the objective for a long-running task"
+    },
+    {
+      "name": "desktop_composer_goal_active_hint",
+      "value": "goal active — edit / pause / resume / clear"
     }
   ]
 }

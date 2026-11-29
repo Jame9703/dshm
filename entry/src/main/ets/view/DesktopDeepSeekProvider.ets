@@ -11,6 +11,7 @@ import { DEEPSEEK_SETTINGS_NS, deepSeekApiKeyProblem, deepSeekCatalogEqual, deep
   readDesktopDeepSeekCredential, readDesktopDeepSeekProvider } from '../desktop/DesktopDeepSeekProviderModel';
 import type { DesktopDeepSeekCredential, DesktopDeepSeekProviderDocument } from '../desktop/DesktopDeepSeekProviderModel';
 import { DesktopDeepSeekModelsEditor } from './DesktopDeepSeekModelsEditor';
+import { DesktopProviderSecret } from './DesktopProviderSecret';
 import { desktopModelProviderBadge, DesktopModelProviderRowHead } from './DesktopModelProviderRowHead';
 import type { DesktopModelProviderReadinessRow } from '../desktop/DesktopModelProviderReadiness';
 
@@ -287,15 +288,14 @@ export struct DesktopDeepSeekProvider {
           systemMaterial: desktopMenuOptions(Placement.Right).systemMaterial,
           onStateChange: (event): void => { if (!event.isVisible) { this.authHelp = false; } } })
     }.width('100%')
-    TextInput({ text: this.keyDraft, placeholder: this.keyPlaceholder() })
-      .key('desktopDeepSeekProviderKey').type(InputType.Password).showPasswordIcon(true)
-      .accessibilityText($r('app.string.desktop_deepseek_key_label'))
-      .enabled(this.canEdit() && !this.keyClearApplied && (this.desktopPage || this.credential?.writable !== false))
-      .onChange((value: string): void => {
+    DesktopProviderSecret({ draft: this.keyDraft, placeholder: this.keyPlaceholder(), fieldKey: 'desktopDeepSeekProviderKey',
+      accessibleLabel: $r('app.string.desktop_deepseek_key_label'), editable: this.canEdit() && !this.keyClearApplied &&
+        (this.desktopPage || this.credential?.writable !== false),
+      onEdit: (value: string): void => {
         if (value === this.keyDraft) { return; }
         this.keyDraft = value;
         this.keyClearPending = false;
-      })
+      } })
     if (this.keyProblem() !== '') {
       Text(this.keyProblem()).fontSize(12).fontColor($r('app.color.workspace_status_error')).width('100%')
     }

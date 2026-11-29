@@ -38,6 +38,7 @@ import { desktopMenuOptions } from '../desktop/DesktopMenuOptions';
 import { DesktopPiAiModelDiscovery } from '../desktop/DesktopPiAiModelDiscovery';
 import { desktopPiAiCatalogInput } from '../desktop/DesktopPiAiDiscoveryModel';
 import { PiAiModelSettingsRow } from './PiAiModelSettingsRow';
+import { DesktopProviderSecret } from './DesktopProviderSecret';
 import type { DesktopHostActions } from '../desktop/DesktopHostActions';
 import type { DesktopNewRetryPolicy, DesktopRetryChange, DesktopRetryDocument } from '../desktop/DesktopRetryPolicyModel';
 import { desktopPiAiModelDrop, desktopPiAiModelInsertionIndex } from '../desktop/DesktopPiAiModelOrder';
@@ -745,14 +746,12 @@ export struct PiAiProviderSheet {
     Column({ space: 6 }) {
       Text($r('app.string.desktop_model_provider_editor_key')).fontSize(12).width('100%')
         .fontColor($r('sys.color.font_secondary'))
-      TextInput({ text: this.keyDraft, placeholder: this.existingKeyPlaceholder() })
-        .key('desktopPiAiProviderKey').width('100%').height(Sz.TOUCH_MIN).fontSize(Fs.SECONDARY)
-        .type(InputType.Password).showPasswordIcon(this.keyDraft.length > 0)
-        .accessibilityText($r('app.string.desktop_model_provider_editor_key')).enabled(this.canTypeExistingKey())
-        .onChange((value: string): void => {
+      DesktopProviderSecret({ draft: this.keyDraft, placeholder: this.existingKeyPlaceholder(),
+        fieldKey: 'desktopPiAiProviderKey', fieldHeight: Sz.TOUCH_MIN, fieldFontSize: Fs.SECONDARY,
+        accessibleLabel: $r('app.string.desktop_model_provider_editor_key'), editable: this.canTypeExistingKey(),
+        onEdit: (value: string): void => {
           if (this.canTypeExistingKey() && value !== this.keyDraft) { this.onKeyChange(value); }
-        })
-        .onKeyPreIme((event: KeyEvent): boolean => {
+        }, onKey: (event: KeyEvent): boolean => {
           if (event.type === KeyType.Down &&
             (event.keyCode === KeyCode.KEYCODE_DEL || event.keyCode === KeyCode.KEYCODE_FORWARD_DEL) &&
             this.clearExistingKey()) {
@@ -760,7 +759,7 @@ export struct PiAiProviderSheet {
             return true;
           }
           return false;
-        })
+        } })
       if (this.savedKeyCanClear()) {
         Button($r('app.string.desktop_model_provider_editor_key_clear'), { buttonStyle: ButtonStyleMode.TEXTUAL })
           .key('desktopPiAiProviderKeyClear').height(28).fontSize(12).enabled(this.canTypeExistingKey())
@@ -785,21 +784,13 @@ export struct PiAiProviderSheet {
       .fontSize(Fs.CAPTION)
       .fontColor($r('sys.color.font_secondary'))
       .width('100%')
-    TextInput({
-      text: this.keyDraft,
-      placeholder: this.keyPlaceholder !== '' ? this.keyPlaceholder : this.keyConfigured ? '已配置；留空表示不改动' : '粘贴密钥'
-    })
-      .key('desktopPiAiProviderKey')
-      .fontSize(Fs.SECONDARY)
-      .type(InputType.Password)
-      .height(Sz.TOUCH_MIN)
-      .width('100%')
-      .enabled(!this.locked && !this.busy)
-      .onChange((v: string) => {
-        this.onKeyChange(v);
-      })
+    DesktopProviderSecret({ draft: this.keyDraft, fieldKey: 'desktopPiAiProviderKey',
+      fieldHeight: Sz.TOUCH_MIN, fieldFontSize: Fs.SECONDARY,
+      accessibleLabel: $r('app.string.desktop_model_provider_editor_key'),
+      placeholder: this.keyPlaceholder !== '' ? this.keyPlaceholder : this.keyConfigured ? '已配置；留空表示不改动' : '粘贴密钥',
+      editable: !this.locked && !this.busy, onEdit: (value: string): void => { this.onKeyChange(value); } })
     if (!this.inline) {
-      Text('明文只在这一个请求里存在，本机既不留存也不显示（只能覆盖，读不回）。留空表示保留 Host 上已有的那把。')
+      Text('已保存的密钥无法读回。留空可保留宿主上的密钥。')
         .fontSize(Fs.CAPTION).fontColor($r('sys.color.font_tertiary')).width('100%')
     }
   }

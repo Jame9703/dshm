@@ -76,6 +76,14 @@ export function resolveDesktopCommand(commands: DesktopCommand[], token: string)
     commands.find((item: DesktopCommand): boolean => item.alias === token);
 }
 
+export function desktopComposerArgumentToken(draft: string): string {
+  if (!draft.startsWith('/') || draft.includes('\n') || draft.includes('\r')) { return ''; }
+  const text = draft.trimEnd();
+  if (text === draft) { return ''; }
+  const invocation = commandInvocation(text);
+  return invocation !== undefined && !invocation.suffix ? invocation.token : '';
+}
+
 export function activeDesktopSlash(text: string, caret: number): DesktopSlashToken | undefined {
   const word = new RegExp('[\\p{L}\\p{N}_]', 'u');
   const space = new RegExp('\\s');

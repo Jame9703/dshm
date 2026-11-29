@@ -89,12 +89,12 @@ export struct DesktopQuestionHistoryView {
 
   @Builder
   private IconButton(icon: Resource, size: number, label: Resource, id: string, enabled: boolean,
-    action: () => void) {
+    action: () => void, description: string = '') {
     Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
       Image(icon).width(size).height(size).supportSvg2(true).draggable(false)
         .fillColor($r('sys.color.font_secondary')).accessibilityLevel('no')
     }.key(id).width(28).height(28).padding(0).borderRadius(7).backgroundColor(Color.Transparent)
-      .focusOnTouch(false).accessibilityText(label).enabled(enabled).onClick(action)
+      .focusOnTouch(false).accessibilityText(label).accessibilityDescription(description).enabled(enabled).onClick(action)
   }
 
   @Builder
@@ -124,11 +124,11 @@ export struct DesktopQuestionHistoryView {
   }
 
   @Builder
-  private ReviewDetailToggle(id: string, key: string) {
+  private ReviewDetailToggle(id: string, key: string, description: string) {
     this.IconButton(this.expanded.includes(id) ? $r('app.media.dsh_queue_chevron_up_outline') :
       $r('app.media.dsh_queue_chevron_down_outline'), 14, this.expanded.includes(id) ?
       $r('app.string.desktop_question_collapse') : $r('app.string.desktop_question_expand'),
-      key, true, (): void => { this.toggleExpanded(id); })
+      key, true, (): void => { this.toggleExpanded(id); }, description)
   }
 
   @Builder
@@ -165,7 +165,7 @@ export struct DesktopQuestionHistoryView {
                 .fontColor($r('sys.color.font_secondary'))
             }
           }.width('100%')
-          if (option.detail) {
+          if (option.detail.trim()) {
             Text(option.detail).fontSize(12).width('100%').fontColor($r('sys.color.font_secondary'))
               .maxLines(this.expanded.includes(String(index)) ? 1000 : 2)
               .textOverflow({ overflow: TextOverflow.Ellipsis }).copyOption(CopyOptions.InApp)
@@ -173,11 +173,15 @@ export struct DesktopQuestionHistoryView {
         }.layoutWeight(1).alignItems(HorizontalAlign.Start)
       }.key('desktopQuestionHistoryReviewOption-' + index)
         .layoutWeight(1).padding(8).borderRadius(8).alignItems(VerticalAlign.Top)
-        .accessibilitySelected(this.selected(question.id, option.label))
+        .accessibilityGroup(true).accessibilityLevel('yes')
+        .accessibilityText(option.caption).accessibilityDescription(option.detail.trim() ? option.detail : '')
+        .accessibilityRole(question.multiSelect ? AccessibilityRoleType.CHECKBOX : AccessibilityRoleType.RADIO)
+        .accessibilityChecked(this.selected(question.id, option.label))
+        .accessibilityStateDescription($r('app.string.desktop_question_review_read_only'))
         .backgroundColor(!question.multiSelect && this.selected(question.id, option.label) ?
           $r('app.color.workspace_selection') : Color.Transparent)
-      if (option.detail) {
-        this.ReviewDetailToggle(String(index), 'desktopQuestionHistoryReviewOptionDetail-' + index)
+      if (option.detail.trim()) {
+        this.ReviewDetailToggle(String(index), 'desktopQuestionHistoryReviewOptionDetail-' + index, option.detail)
       }
     }.width('100%')
   }
@@ -192,7 +196,7 @@ export struct DesktopQuestionHistoryView {
             Text(question.question).fontSize(16).fontWeight(FontWeight.Medium).layoutWeight(1)
               .maxLines(this.expanded.includes('prompt') ? 1000 : 3).textOverflow({ overflow: TextOverflow.Ellipsis })
               .copyOption(CopyOptions.InApp)
-            this.ReviewDetailToggle('prompt', 'desktopQuestionHistoryReviewPromptDetail')
+            this.ReviewDetailToggle('prompt', 'desktopQuestionHistoryReviewPromptDetail', question.question)
           }.width('100%')
           if (question.detail) {
             MarkdownRenderer({ text: question.detail, typography: this.typography, onLink: this.onLink })
