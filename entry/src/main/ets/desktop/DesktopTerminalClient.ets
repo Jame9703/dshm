@@ -1,4 +1,4 @@
-import { getArray, getBoolean, getNumber, getRecord, getString, randomUuid } from 'connection';
+import { getArray, getBoolean, getNumber, getRecord, getString, randomUuid, RemoteFailure } from 'connection';
 import type { DuplexStream } from 'connection';
 import { DesktopHostActions, desktopHostItems, desktopHostProblem } from './DesktopHostActions';
 import { desktopTerminalLaunchShell, readDesktopTerminalShells } from './DesktopTerminalShells';
@@ -23,12 +23,14 @@ export interface DesktopTerminalRow {
 }
 
 export type DesktopTerminalIssue = 'none' | 'discovery' | 'create' | 'attach';
+type DesktopTerminalConnection = 'idle' | 'connecting' | 'disconnected';
 
 export interface DesktopTerminalState {
   terminals: DesktopTerminalRow[];
   selected: string;
   writable: boolean;
   canTakeInput: boolean;
+  connection: DesktopTerminalConnection;
   loading: boolean;
   busy: boolean;
   error: string;
@@ -95,6 +97,7 @@ export class DesktopTerminalClient {
   private busy: boolean = false;
   private error: string = '';
   private issue: DesktopTerminalIssue = 'none';
+  private disconnected: boolean = false;
   private discovering: boolean = false;
   private discovered: boolean = false;
   private createAttempt?: DesktopTerminalCreateAttempt;
@@ -350,6 +353,7 @@ export class DesktopTerminalClient {
     this.stopObservingRetention();
     this.detach(same && (force || this.selectedRow()?.state === 'exited'), !same);
     this.selected = id;
+    this.disconnected = false;
     if (!same) {
       this.retainedColors = undefined;
       this.missing = '';
@@ -388,6 +392,7 @@ export class DesktopTerminalClient {
     });
     this.stream = result;
     if (result === undefined) {
+      this.disconnected = true;
       this.error = '宿主连接正在重建，请重连终端';
       this.issue = 'attach';
     }
@@ -583,6 +588,7 @@ export class DesktopTerminalClient {
   private forgetSelection(): void {
     this.stopObservingRetention();
     this.selected = '';
+    this.disconnected = false;
     this.retainedColors = undefined;
     this.exited = undefined;
     this.missing = '';
@@ -773,6 +779,7 @@ export class DesktopTerminalClient {
       this.detach(!missing);
       if (exited && !missing) { this.draw(); }
       if (this.issue !== 'create') {
+        this.disconnected = !missing && !exited && code !== undefined && new RemoteFailure(code, message, '').isCarrierFailure();
         this.error = missing || exited ? '' : message;
         this.issue = missing || exited ? 'none' : 'attach';
       }
@@ -852,9 +859,17 @@ export class DesktopTerminalClient {
       const selected = this.selectedRow();
       const outcome = this.missing.length > 0 && this.missing === this.selected ? 'missing' :
         selected?.state === 'exited' ? 'exited' : undefined;
+      const showConnection = outcome === undefined && this.selected.length > 0 && this.shown;
+      let connection: DesktopTerminalConnection = 'idle';
+      if (showConnection && this.disconnected && this.issue === 'attach') {
+        connection = 'disconnected';
+      } else if (showConnection && this.lastOutput < 0 && this.issue === 'none') {
+        connection = 'connecting';
+      }
       this.onState({
         terminals: this.terminals, selected: this.selected,
         writable: this.writable, canTakeInput: !this.writable && this.lastOutput >= 0 && selected?.state === 'running',
+        connection: connection,
         loading: this.loading, busy: this.busy, error: this.error,
         issue: this.issue, canCreate: this.discovered && !this.loading && !this.busy, hasScrollback: this.scrollback > 0,
         outcome: outcome, exitCode: selected?.exitCode

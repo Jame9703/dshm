@@ -89,9 +89,10 @@ export class DesktopPluginMaintenance {
     return true;
   }
 
-  async confirm(): Promise<boolean> {
+  async confirm(onStart?: () => void): Promise<boolean> {
     if (!this.active || this.phase !== 'confirm') { return false; }
     this.phase = 'running';
+    onStart?.();
     let result: RpcResult;
     if (this.action === 'update') {
       this.requestId = util.generateRandomUUID();

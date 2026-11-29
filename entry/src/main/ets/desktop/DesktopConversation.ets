@@ -61,7 +61,7 @@ import type { DesktopActionCard } from './DesktopActionCards';
 import { DesktopTeamState } from './DesktopTeam';
 import type { DesktopTeam } from './DesktopTeam';
 import type { DesktopModelCatalog, DesktopModelCatalogResult } from './DesktopModelCatalog';
-import { DesktopReplyTail, DesktopReplyTimeline } from './DesktopReplyTimeline';
+import { desktopReplyCopyText, DesktopReplyTail, DesktopReplyTimeline } from './DesktopReplyTimeline';
 import { DesktopReplyFileVocabulary } from './DesktopReplyFileMentions';
 import { DesktopWorkflowTimeline } from './DesktopWorkflowTimeline';
 import type { DesktopWorkflowRun } from './DesktopWorkflowTimeline';
@@ -1404,7 +1404,9 @@ export class DesktopConversation {
         const assistantBlocks = eventType === EVENT_ASSISTANT_MESSAGE ? projectDesktopSettledAssistant(data) : undefined;
         const interrupted = message.speaker === Speaker.ASSISTANT && getBoolean(data, 'interrupted') === true;
         if (message.speaker === Speaker.ASSISTANT) {
-          if (message.body.length > 0 || message.reasoning.length > 0) { this.replyTimeline.observe(event, message.body); }
+          if (message.body.length > 0 || message.reasoning.length > 0) {
+            this.replyTimeline.observe(event, desktopReplyCopyText(data, message.body));
+          }
           message.body = desktopHideActionCardFences(message.body);
         }
         const visible = assistantBlocks === undefined ? !!message.body.trim() || !!message.reasoning || attachments.length > 0 :

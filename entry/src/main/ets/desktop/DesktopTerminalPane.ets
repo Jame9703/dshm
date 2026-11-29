@@ -426,11 +426,19 @@ export struct DesktopTerminalPane {
 
   @Builder
   private TerminalProblem() {
-    if (this.state?.error) {
+    if (this.state?.connection === 'connecting') {
+      Text($r('app.string.desktop_terminal_connecting')).key('desktopTerminalConnecting')
+        .fontSize(13).fontColor($r('sys.color.font_secondary')).width('100%').padding(10)
+    }
+    if (this.state?.connection === 'disconnected' || this.state?.error) {
       Row({ space: 8 }) {
-        Text(this.state.error).fontSize(13).fontColor($r('sys.color.warning')).layoutWeight(1)
+        Text(this.state.connection === 'disconnected' ? $r('app.string.desktop_terminal_disconnected') : this.state.error)
+          .key(this.state.connection === 'disconnected' ? 'desktopTerminalDisconnected' : 'desktopTerminalProblem')
+          .fontSize(13).layoutWeight(1)
+          .fontColor(this.state.connection === 'disconnected' ? $r('sys.color.font_secondary') : $r('sys.color.warning'))
         if (this.state.issue !== 'none' && (this.state.outcome === undefined || this.state.issue !== 'create')) {
-          Button($r('app.string.desktop_terminal_chrome_retry'), { buttonStyle: ButtonStyleMode.TEXTUAL })
+          Button(this.state.issue === 'attach' ? $r('app.string.desktop_terminal_reconnect') :
+            $r('app.string.desktop_terminal_chrome_retry'), { buttonStyle: ButtonStyleMode.TEXTUAL })
             .key('desktopTerminalRecoveryRetry').height(28).enabled(!this.state.busy)
             .onClick((): void => { this.retryTerminal(); })
         }

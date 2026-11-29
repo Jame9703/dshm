@@ -284,15 +284,21 @@ export struct DesktopAccountPane {
     this.browserFailure = false;
     this.launchAttempt = '';
     if (!joinActive && this.activeAttempt() && this.attemptId) {
+      const attempt = this.attemptId;
       const revision = this.stateRevision;
-      const cancelled = await host.call('account/cancelSignIn', { 'attemptId': this.attemptId });
+      const cancelled = await host.call('account/cancelSignIn', { 'attemptId': attempt });
       if (!this.active) { return; }
       if (!cancelled.ok) {
         this.failure = desktopHostProblem(cancelled);
         this.busy = false;
         return;
       }
-      if (revision === this.stateRevision) { this.accept(cancelled.value); }
+      const returned = getRecord(cancelled.value, 'attempt');
+      // A reconnected watch may repeat this same attempt while its cancellation is in flight.
+      const cancelledCurrent = this.status === 'signed-out' && this.attemptId === attempt && this.phase !== 'committing' &&
+        getString(cancelled.value, 'status') === 'signed-out' && getString(returned, 'id') === attempt &&
+        getString(returned, 'phase') === 'cancelled';
+      if (revision === this.stateRevision || cancelledCurrent) { this.accept(cancelled.value); }
       if (this.status !== 'signed-out' || this.activeAttempt()) { this.busy = false; return; }
     }
     const revision = this.stateRevision;

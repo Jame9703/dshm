@@ -1,4 +1,4 @@
-import { getNumber, getRecord, getString } from 'connection';
+import { getArray, getNumber, getRecord, getString } from 'connection';
 import { DesktopReplyFileMentions, DesktopReplyFileVocabulary } from './DesktopReplyFileMentions';
 
 export interface DesktopReplyTail {
@@ -9,6 +9,17 @@ export interface DesktopReplyTail {
   endSeq: number;
   responseTime: number;
   lastContentSeq: number;
+}
+
+/** The reply action copies Chat text blocks in source order, with no added separators. */
+export function desktopReplyCopyText(data: Object | undefined, legacyText: string): string {
+  const content = getArray(getRecord(data, 'message'), 'content');
+  if (content === undefined) { return legacyText; }
+  const text: string[] = [];
+  for (const block of content) {
+    if (getString(block, 'type') === 'text') { text.push(getString(block, 'text') ?? ''); }
+  }
+  return text.join('');
 }
 
 /** Pair the last durable text reply with its completed turn, including paged history. */

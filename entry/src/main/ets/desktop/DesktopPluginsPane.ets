@@ -216,6 +216,7 @@ export struct DesktopPluginsPane {
   private versionRegistry?: string | null;
   private maintenanceDialog: number = -1;
   private maintenanceOpening: boolean = false;
+  private removalTarget?: DesktopPluginRow;
   private active: boolean = false;
   private refreshAgain: boolean = false;
   private basicRead: number = 0;
@@ -1147,9 +1148,18 @@ export struct DesktopPluginsPane {
   }
 
   private offerRemove(row: DesktopPluginRow): void {
-    if (!this.canManageCatalog() || !row.removable || this.maintenanceOpening || this.maintenanceDialog >= 0 ||
+    const current = this.bundles.find((item: DesktopPluginRow): boolean => item.id === row.id);
+    if (!this.canManageCatalog() || !this.matchesRemovalTarget(current, row) || this.maintenanceOpening || this.maintenanceDialog >= 0 ||
       this.installer.busy() || this.busy) { return; }
-    if (this.maintenance.offerRemove(row.id, row.title)) { this.openMaintenance(); }
+    if (this.maintenance.offerRemove(row.id, current?.title ?? row.title)) {
+      this.removalTarget = current;
+      this.openMaintenance();
+    }
+  }
+
+  private matchesRemovalTarget(current: DesktopPluginRow | undefined, target: DesktopPluginRow | undefined): boolean {
+    return current !== undefined && target !== undefined && current.removable && !current.readOnly &&
+      current.id === target.id && current.version === target.version && current.source === target.source;
   }
 
   private offerCatalogUpdate(row: DesktopPluginRow): void {
@@ -1172,19 +1182,32 @@ export struct DesktopPluginsPane {
   private async openMaintenance(): Promise<void> {
     this.maintenanceOpening = true;
     const prompt = this.getUIContext().getPromptAction();
+    const removal = this.maintenance.action === 'remove';
+    let disappeared = false;
     try {
       const material = dialogMaterial();
       const id = await prompt.openCustomDialog({ builder: (): void => { this.MaintenanceDialog(); },
         alignment: DialogAlignment.Center, width: Math.max(240, Math.min(496, this.paneWidth - 28)),
-        isModal: true, autoCancel: false, cornerRadius: 22, systemMaterial: material,
+        isModal: true, autoCancel: removal, cornerRadius: 22, systemMaterial: material,
         backgroundColor: material === undefined ? $r('app.color.workspace_panel') : undefined,
-        onWillDismiss: (action): void => { if (this.maintenance.phase !== 'running') { action.dismiss(); } },
-        onDidDisappear: (): void => { this.maintenanceDialog = -1; this.maintenance.close(); }
+        onWillDismiss: (action): void => {
+          if (removal) { this.removalTarget = undefined; }
+          if (removal || this.maintenance.phase !== 'running') { action.dismiss(); }
+        },
+        onDidDisappear: (): void => {
+          disappeared = true;
+          this.maintenanceDialog = -1;
+          this.removalTarget = undefined;
+          this.maintenance.close();
+        }
       });
-      if (this.active) { this.maintenanceDialog = id; }
-      else { prompt.closeCustomDialog(id); }
+      if (!disappeared) {
+        if (this.active) { this.maintenanceDialog = id; }
+        else { prompt.closeCustomDialog(id); }
+      }
     } catch (_) {
       this.maintenance.close();
+      this.removalTarget = undefined;
       if (this.active) { prompt.showToast({ message: $r('app.string.desktop_plugin_install_open_failed') }); }
     } finally {
       this.maintenanceOpening = false;
@@ -1192,6 +1215,7 @@ export struct DesktopPluginsPane {
   }
 
   private closeMaintenance(): void {
+    if (this.maintenance.action === 'remove') { this.removalTarget = undefined; }
     if (this.maintenanceDialog >= 0) {
       this.getUIContext().getPromptAction().closeCustomDialog(this.maintenanceDialog);
     }
@@ -1200,14 +1224,17 @@ export struct DesktopPluginsPane {
   private async confirmMaintenance(): Promise<void> {
     if (!this.canManageCatalog()) { return; }
     const name = this.maintenance.name;
-    const update = this.maintenance.action === 'update';
-    const catalog = this.maintenance.catalog;
     const current = this.bundles.find((row: DesktopPluginRow): boolean => row.id === name);
-    const registry = update && catalog === undefined && current !== undefined && this.canCheckVersions(current);
+    if (this.maintenance.action === 'remove') {
+      await this.confirmRemoval(name, current);
+      return;
+    }
+    const catalog = this.maintenance.catalog;
+    const registry = catalog === undefined && current !== undefined && this.canCheckVersions(current);
     const catalogChanged = catalog !== undefined && (current === undefined || !this.hasCatalogUpdate(current) ||
       current.version !== catalog.fromVersion || current.source !== catalog.fromSource ||
       current.installSpec !== catalog.targetSpec || current.installVersion !== this.maintenance.toVersion);
-    if (catalogChanged || (catalog === undefined && update && this.detailName === name && (!registry || this.versionOwner !== name ||
+    if (catalogChanged || (catalog === undefined && this.detailName === name && (!registry || this.versionOwner !== name ||
       this.versionInstalled !== this.maintenance.fromVersion || !this.versions.some((entry: DesktopPluginVersionEntry): boolean =>
         entry.installable && entry.version === this.maintenance.toVersion)))) {
       this.closeMaintenance();
@@ -1215,22 +1242,51 @@ export struct DesktopPluginsPane {
       return;
     }
     if (!await this.maintenance.confirm() || !this.active) { return; }
-    const removed = !update && this.maintenance.application === 'applied';
-    if (this.versionOwner === name && update &&
+    if (this.versionOwner === name &&
       (this.maintenance.application === 'applied' || this.maintenance.application === 'restart-required')) {
       this.resetVersions();
     }
     const loaded = await this.refresh();
     if (!this.active) { return; }
-    if (removed && this.detailName === name && !this.catalogError &&
-      !this.bundles.some((row: DesktopPluginRow): boolean => row.id === name && row.installed)) {
-      this.closeBundle();
-    }
     if (loaded && registry && !this.maintenance.connectionLost) {
       const row = this.bundles.find((item: DesktopPluginRow): boolean => item.id === name);
       if (row !== undefined) { await this.listVersions(row); }
     }
     if (this.tab === 'market') { this.searchMarket(false); }
+  }
+
+  private async confirmRemoval(name: string, current: DesktopPluginRow | undefined): Promise<void> {
+    if (this.busy || this.maintenance.phase !== 'confirm' || this.maintenanceDialog < 0 ||
+      this.removalTarget === undefined) { return; }
+    if (this.detailName !== name || !this.matchesRemovalTarget(current, this.removalTarget)) {
+      this.closeMaintenance();
+      this.getUIContext().getPromptAction().showToast({ message: $r('app.string.desktop_plugin_remove_stale') });
+      return;
+    }
+    this.busy = true;
+    try {
+      if (!await this.maintenance.confirm((): void => {
+        this.operationCompatibility = undefined;
+        this.status = '';
+        this.closeMaintenance();
+      }) || !this.active) { return; }
+      const removed = this.maintenance.application === 'applied';
+      this.operationCompatibility = this.maintenance.compatibility;
+      const failure = this.maintenance.connectionLost ? $r('app.string.desktop_plugin_maintenance_unknown') :
+        $r('app.string.desktop_plugin_maintenance_failed');
+      this.status = removed ? '' : this.maintenance.application === 'restart-required' ?
+        this.marketText($r('app.string.desktop_plugin_maintenance_restart')) : this.maintenance.problem ||
+        this.marketText(failure);
+      await this.refresh();
+      if (!this.active) { return; }
+      if (removed && this.detailName === name && !this.catalogError &&
+        !this.bundles.some((row: DesktopPluginRow): boolean => row.id === name && row.installed)) {
+        this.closeBundle();
+      }
+      if (this.tab === 'market') { this.searchMarket(false); }
+    } finally {
+      this.busy = false;
+    }
   }
 
   private confirm(title: string, message: string, action: () => void): void {
@@ -1470,10 +1526,17 @@ export struct DesktopPluginsPane {
           .onClick((): void => { this.listVersions(row); })
       }
       if (row.installed || row.removable) {
-        Button($r('app.string.desktop_plugin_maintenance_remove_action'), { buttonStyle: ButtonStyleMode.TEXTUAL })
-          .key('desktopPluginRemove-' + row.id)
+        Button({ buttonStyle: ButtonStyleMode.NORMAL, role: ButtonRole.ERROR }) {
+          Row({ space: 5 }) {
+            Image($r('app.media.dsh_dock_trash')).width(13).height(13).supportSvg2(true).draggable(false)
+              .accessibilityLevel('no').fillColor($r('app.color.workspace_status_error'))
+            Text($r('app.string.desktop_plugin_maintenance_remove_action')).fontSize(13)
+              .fontColor($r('app.color.workspace_status_error'))
+          }
+        }.key('desktopPluginRemove-' + row.id).height(32).borderRadius(8)
+          .accessibilityText($r('app.string.desktop_plugin_remove_label', row.title))
           .enabled(row.removable && !this.busy && !this.installer.busy() && this.maintenance.phase !== 'running')
-          .fontColor($r('app.color.workspace_status_error')).onClick((): void => { this.offerRemove(row); })
+          .onClick((): void => { this.offerRemove(row); })
       }
       Blank().layoutWeight(1)
       this.BundleEnableSwitch(row, true)
@@ -2096,7 +2159,7 @@ export struct DesktopPluginsPane {
       if (this.operationCompatibility !== undefined) {
         DesktopPluginCompatibilityNotice({ problem: this.operationCompatibility })
       } else if (this.status) {
-        Text(this.status).fontSize(13).fontColor($r('sys.color.font_secondary')).width('100%')
+        Text(this.status).key('desktopPluginOperationStatus').fontSize(13).fontColor($r('sys.color.font_secondary')).width('100%')
       }
       Scroll(this.pageScroller) {
         Column({ space: 8 }) {

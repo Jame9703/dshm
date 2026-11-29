@@ -41,16 +41,46 @@ export struct DesktopPluginMaintenanceDialog {
     return $r('app.string.desktop_plugin_maintenance_restore_failed');
   }
 
-  build() {
+  @Builder
+  private RemoveConfirmation() {
     Column({ space: 14 }) {
-      Text(this.model.action === 'update' ? $r('app.string.desktop_plugin_maintenance_update') :
-        $r('app.string.desktop_plugin_maintenance_remove'))
+      Row({ space: 8 }) {
+        Text($r('app.string.desktop_plugin_remove_title', this.model.title)).key('desktopPluginRemoveTitle')
+          .fontSize(18).fontWeight(FontWeight.Medium).layoutWeight(1)
+        Button({ type: ButtonType.Circle, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+          Image($r('app.media.dsh_dock_close')).width(14).height(14).supportSvg2(true)
+            .draggable(false).accessibilityLevel('no')
+        }.key('desktopPluginRemoveClose').width(30).height(30).padding(0)
+          .accessibilityText($r('app.string.desktop_plugin_install_close')).onClick(this.onClose)
+      }.width('100%')
+      Text($r('app.string.desktop_plugin_remove_description')).key('desktopPluginRemoveDescription')
+        .width('100%').fontSize(14).lineHeight(21).fontColor($r('sys.color.font_secondary'))
+      Row({ space: 8 }) {
+        Button($r('app.string.desktop_plugin_maintenance_cancel'), { buttonStyle: ButtonStyleMode.NORMAL })
+          .key('desktopPluginRemoveCancel').defaultFocus(true).onClick(this.onClose)
+        Button($r('app.string.desktop_plugin_maintenance_remove_action'),
+          { buttonStyle: ButtonStyleMode.EMPHASIZED, role: ButtonRole.ERROR })
+          .key('desktopPluginRemoveConfirm').onClick(this.onConfirm)
+      }.width('100%').justifyContent(FlexAlign.End)
+    }.key('desktopPluginRemoveDialog').padding(24).width('100%').alignItems(HorizontalAlign.Start)
+  }
+
+  build() {
+    if (this.model.action === 'remove') {
+      if (this.model.phase === 'confirm') { this.RemoveConfirmation() }
+    } else {
+      this.UpdateDialog()
+    }
+  }
+
+  @Builder
+  private UpdateDialog() {
+    Column({ space: 14 }) {
+      Text($r('app.string.desktop_plugin_maintenance_update'))
         .fontSize(21).fontWeight(FontWeight.Medium).width('100%')
       Text(this.model.title).width('100%').fontSize(15)
-      if (this.model.action === 'update') {
-        Text(this.model.fromVersion + ' → ' + this.model.toVersion)
-          .width('100%').fontSize(14).fontColor($r('sys.color.font_secondary'))
-      }
+      Text(this.model.fromVersion + ' → ' + this.model.toVersion)
+        .width('100%').fontSize(14).fontColor($r('sys.color.font_secondary'))
       if (this.model.catalog !== undefined) {
         Column({ space: 4 }) {
           Text($r('app.string.desktop_plugin_catalog_source')).fontSize(13)
@@ -61,8 +91,7 @@ export struct DesktopPluginMaintenanceDialog {
         }.key('desktopPluginMaintenanceSourceChange').width('100%').alignItems(HorizontalAlign.Start)
       }
       if (this.model.phase === 'confirm') {
-        Text(this.model.action === 'update' ? $r('app.string.desktop_plugin_maintenance_update_note') :
-          $r('app.string.desktop_plugin_maintenance_remove_note'))
+        Text($r('app.string.desktop_plugin_maintenance_update_note'))
           .width('100%').fontSize(13).fontColor($r('sys.color.font_secondary'))
       } else if (this.model.phase === 'running') {
         Row({ space: 8 }) {
@@ -98,8 +127,7 @@ export struct DesktopPluginMaintenanceDialog {
             $r('app.string.desktop_plugin_maintenance_close'), { buttonStyle: ButtonStyleMode.TEXTUAL })
             .key('desktopPluginMaintenanceClose').onClick(this.onClose)
           if (this.model.phase === 'confirm') {
-            Button(this.model.action === 'update' ? $r('app.string.desktop_plugin_maintenance_update_action') :
-              $r('app.string.desktop_plugin_maintenance_remove_action'))
+            Button($r('app.string.desktop_plugin_maintenance_update_action'))
               .key('desktopPluginMaintenanceConfirm').onClick(this.onConfirm)
           }
         }.width('100%')

@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "desktop_terminal_connecting",
+      "value": "Connecting…"
+    },
+    {
+      "name": "desktop_terminal_disconnected",
+      "value": "Disconnected."
+    },
+    {
+      "name": "desktop_terminal_reconnect",
+      "value": "Reconnect"
+    }
+  ]
+}
