@@ -1,7 +1,7 @@
 import { resourceManager } from '@kit.LocalizationKit';
 import { JobDot, jobDotState, jobDurationText, jobElapsedMs, jobIsLive, jobStatusLabel, orderedJobs, SessionJob } from 'appstate';
 import { getArray, getBoolean, getNumber, getRecord, getString } from 'connection';
-import { JOB_FOLLOW_ENDPOINT, JOB_KILL_ENDPOINT, JOB_LIST_ENDPOINT, REMOTE_ACCESS_FOLLOW_ENDPOINT } from 'dshcompat';
+import { JOB_FOLLOW_ENDPOINT, JOB_KILL_ENDPOINT, JOB_LIST_ENDPOINT } from 'dshcompat';
 import { copyText } from 'platform';
 import { DesktopHostActions } from './DesktopHostActions';
 import { formatDesktopJobOutput } from './DesktopJobOutputText';
@@ -200,7 +200,7 @@ export struct DesktopJobsControl {
         this.watchAccess();
       }, 2000);
     };
-    const stop = host.watch(REMOTE_ACCESS_FOLLOW_ENDPOINT, {}, {
+    const stop = host.watchRemoteAccess({
       onItem: (frame: Object): void => { if (version === this.accessVersion) { this.acceptAccess(frame); } },
       onError: ended, onEnd: ended
     });

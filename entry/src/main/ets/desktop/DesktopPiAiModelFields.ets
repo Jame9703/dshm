@@ -53,7 +53,7 @@ export function desktopPiAiInputModes(model: PiAiModelRow, inherited?: string[])
       selected.push(mode);
     }
   }
-  return selected.length > 0 ? selected : (inherited !== undefined && inherited.length > 0 ? inherited : ['text']);
+  return selected.length > 0 ? selected : (inherited ?? ['text']);
 }
 
 export function desktopPiAiEditedInput(model: PiAiModelRow, inherited: string[] | undefined, modality: string,

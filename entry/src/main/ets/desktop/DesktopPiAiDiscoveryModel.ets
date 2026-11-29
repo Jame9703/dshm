@@ -48,6 +48,17 @@ export function readDesktopDiscoveredPiAiModels(value?: Object): PiAiModelRow[] 
   return Array.from(byId.values());
 }
 
+export function desktopPiAiCatalogInput(models: PiAiModelRow[], id: string): string[] | undefined {
+  const model = models.find((candidate: PiAiModelRow): boolean => candidate.id === id);
+  const input = getArray(model?.extraFields, 'input');
+  if (input === undefined) { return undefined; }
+  const modes: string[] = [];
+  for (const mode of input) {
+    if (typeof mode === 'string' && (mode === 'text' || mode === 'image')) { modes.push(mode); }
+  }
+  return modes;
+}
+
 export function desktopInitialDiscoveredModelIds(models: PiAiModelRow[], candidates: PiAiModelRow[]): string[] {
   const configured = new Set<string>(models.map((model: PiAiModelRow): string => model.id.trim())
     .filter((id: string): boolean => id.length > 0));

@@ -16,6 +16,7 @@ struct DesktopWorkspaceSearchResult {
     id: '', title: '', workspace: '', snippet: '', archived: false, running: false
   };
   @Prop selected: boolean = false;
+  @Prop mayRestore: boolean = false;
   @Prop restoreEnabled: boolean = true;
   @Prop pendingKind: DesktopSidebarPending | undefined = undefined;
   @Prop runningChildren: number = 0;
@@ -102,7 +103,7 @@ struct DesktopWorkspaceSearchResult {
       .backgroundColor(this.selected ? $r('app.color.workspace_selection') : Color.Transparent)
       .focusOnTouch(false).accessibilitySelected(this.selected).accessibilityDescription(this.stateDescription())
       .onClick((): void => { this.onOpen(this.row.id); })
-      if (this.row.archived) {
+      if (this.row.archived && this.mayRestore) {
         Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
           Image($r('app.media.dsh_session_unarchive_outline')).width(14).height(14).supportSvg2(true)
             .draggable(false).accessibilityLevel('no')
@@ -128,6 +129,7 @@ export struct DesktopWorkspaceSearchResults {
   @Prop @Watch('metadataChanged') archiveFilter: DesktopArchiveFilter = DesktopArchiveFilter.HIDE;
   @Prop selectedId: string = '';
   @Prop restoreEnabled: boolean = true;
+  @Prop restoreAllowedIds: string[] = [];
   @Prop pendingStates: Map<string, DesktopSidebarPending> = new Map<string, DesktopSidebarPending>();
   @Prop runningChildren: Map<string, number> = new Map<string, number>();
   @Prop unreadStates: Map<string, DesktopUnreadSession> = new Map<string, DesktopUnreadSession>();
@@ -228,6 +230,7 @@ export struct DesktopWorkspaceSearchResults {
           DesktopWorkspaceSearchResult({
             row: this.rowById(entry.id) ?? entry,
             selected: this.selectedId === entry.id,
+            mayRestore: this.restoreAllowedIds.includes(entry.id),
             restoreEnabled: this.restoreEnabled,
             pendingKind: this.pendingStates.get(entry.id),
             runningChildren: this.runningChildren.get(entry.id) ?? 0,

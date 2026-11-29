@@ -10,6 +10,7 @@ import { desktopAdoptDiscoveredModels, desktopFilterDiscoveredModels, desktopIni
 @Component
 export struct DesktopPiAiModelDiscovery {
   host?: DesktopHostActions;
+  @Prop @Watch('catalogChanged') catalogProvider: string = '';
   @Prop @Watch('probeChanged') provider: string = '';
   @Prop @Watch('probeChanged') endpoint: string = '';
   @Prop @Watch('probeChanged') api: string = '';
@@ -19,6 +20,7 @@ export struct DesktopPiAiModelDiscovery {
   @Prop unavailable: boolean = false;
   onAdopt: (models: PiAiModelRow[]) => void = (_models: PiAiModelRow[]): void => {};
   onFetchingChange: (fetching: boolean) => void = (_fetching: boolean): void => {};
+  onCatalog: (provider: string, models: PiAiModelRow[]) => void = (_provider: string, _models: PiAiModelRow[]): void => {};
   @State private probing: boolean = false;
   @State private probeError: ResourceStr = '';
   @State private candidates: PiAiModelRow[] = [];
@@ -26,14 +28,19 @@ export struct DesktopPiAiModelDiscovery {
   @State private query: string = '';
   private active: boolean = false;
   private requestVersion: number = 0;
+  private catalogVersion: number = 0;
   private dialogVersion: number = 0;
   private dialogId: number = -1;
 
-  aboutToAppear(): void { this.active = true; }
+  aboutToAppear(): void {
+    this.active = true;
+    this.catalogChanged();
+  }
 
   aboutToDisappear(): void {
     this.active = false;
     this.requestVersion++;
+    this.catalogVersion++;
     this.closePicker();
   }
 
@@ -48,6 +55,26 @@ export struct DesktopPiAiModelDiscovery {
   private setFetching(fetching: boolean): void {
     this.probing = fetching;
     this.onFetchingChange(fetching);
+  }
+
+  private async catalogChanged(): Promise<void> {
+    const version = ++this.catalogVersion;
+    const host = this.host;
+    const provider = this.catalogProvider;
+    if (!this.active || host === undefined || !provider) { return; }
+    let models: PiAiModelRow[] = [];
+    let failure: ResourceStr = '';
+    try {
+      const result = await host.call(LLM_DISCOVER_MODELS_ENDPOINT, desktopPiAiProbeRequest(provider, '', '', ''),
+        15000, undefined, true);
+      if (result.ok) { models = readDesktopDiscoveredPiAiModels(result.value); }
+      else { failure = result.error?.message || $r('app.string.desktop_model_discover_failed'); }
+    } catch (_) {
+      failure = $r('app.string.desktop_model_discover_failed');
+    }
+    if (!this.active || version !== this.catalogVersion || this.host !== host || this.catalogProvider !== provider) { return; }
+    this.onCatalog(provider, models);
+    if (!this.probing) { this.probeError = failure; }
   }
 
   private blockedLabel(): ResourceStr {
@@ -72,6 +99,7 @@ export struct DesktopPiAiModelDiscovery {
     if (!this.active || host === undefined || this.unavailable || this.probing || this.candidates.length > 0 ||
         this.blockedLabel() !== '') { return; }
     const requestVersion = ++this.requestVersion;
+    const catalogProvider = this.catalogProvider;
     this.setFetching(true);
     this.probeError = '';
     const key = this.keyDraft.trim();
@@ -86,6 +114,10 @@ export struct DesktopPiAiModelDiscovery {
         return;
       }
       const candidates = readDesktopDiscoveredPiAiModels(reply.value);
+      if (catalogProvider && this.catalogProvider === catalogProvider && this.provider === catalogProvider) {
+        this.catalogVersion++;
+        this.onCatalog(catalogProvider, candidates);
+      }
       if (candidates.length === 0) { this.probeError = $r('app.string.desktop_model_discover_empty'); return; }
       this.candidates = candidates;
       this.selected = desktopInitialDiscoveredModelIds(this.models, candidates);

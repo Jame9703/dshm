@@ -1,10 +1,11 @@
 import { Connection, getArray, getRecord, getString, RemoteFailure, rpcFail } from 'connection';
 import type { DuplexStream, RpcResult, StreamSink } from 'connection';
-import { argsFor, MODEL_CATALOG_ENDPOINT, SKILLS_LIST_ENDPOINT, TIMELINE_EDIT_ROUTE } from 'dshcompat';
+import { argsFor, MODEL_CATALOG_ENDPOINT, REMOTE_ACCESS_FOLLOW_ENDPOINT, SKILLS_LIST_ENDPOINT, TIMELINE_EDIT_ROUTE } from 'dshcompat';
 import { desktopChangeSummary, DesktopChangeSummary } from './DesktopArtifacts';
 import { desktopModelCatalog } from './DesktopModelCatalog';
 import type { DesktopModelCatalogResult } from './DesktopModelCatalog';
 import { DesktopSkill, readDesktopSkills } from './DesktopSkills';
+import { DesktopRemoteAccessFeed } from './DesktopRemoteAccessFeed';
 
 export interface DesktopWorkspaceByteRange {
   offset: number;
@@ -13,6 +14,7 @@ export interface DesktopWorkspaceByteRange {
 
 export class DesktopHostActions {
   private readonly connection: Connection;
+  private remoteAccess?: DesktopRemoteAccessFeed;
   private readonly referencePaths: Map<string, Promise<boolean>> = new Map();
   private readonly skillCatalogs: Map<string, Promise<DesktopSkill[] | undefined>> = new Map();
   private readonly changes: Map<string, Promise<DesktopChangeSummary | undefined>> = new Map();
@@ -26,6 +28,13 @@ export class DesktopHostActions {
   }
 
   isLoopbackHost(): boolean { return this.connection.getConfig()?.isLoopback === true; }
+
+  watchRemoteAccess(sink: StreamSink): () => void {
+    const feed = this.remoteAccess ?? new DesktopRemoteAccessFeed((listener: StreamSink): (() => void) | undefined =>
+      this.watch(REMOTE_ACCESS_FOLLOW_ENDPOINT, {}, listener));
+    this.remoteAccess = feed;
+    return feed.subscribe(sink);
+  }
 
   sessionSkills(sessionId: string): Promise<DesktopSkill[] | undefined> {
     const cached = this.skillCatalogs.get(sessionId);

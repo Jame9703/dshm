@@ -18,6 +18,7 @@ export struct PiAiModelSettingsRow {
   @Prop defaultContextWindow: number = 0;
   @Prop defaultMaxTokens: number = 0;
   @Prop defaultInput?: string[] = undefined;
+  @Prop inputLoading: boolean = false;
   @Prop reasoning: PiAiReasoningProtocol = { levels: [], levelsOnly: false };
   onChange: (row: PiAiModelRow) => void = (_row: PiAiModelRow): void => {};
   onRemove: () => void = (): void => {};
@@ -90,13 +91,14 @@ export struct PiAiModelSettingsRow {
   private inputSelected(modality: string): boolean { return this.inputModes().includes(modality); }
 
   private updateInput(modality: string, checked: boolean): void {
+    if (this.inputLoading) { return; }
     this.update(this.deepSeekMode ? desktopDeepSeekEditedInput(this.model, modality, checked) :
       desktopPiAiEditedInput(this.model, this.defaultInput, modality, checked));
   }
 
   private canToggleInput(modality: string): boolean {
     const selected = this.inputModes();
-    return this.editingEnabled && (selected.length > 1 || !selected.includes(modality));
+    return !this.inputLoading && this.editingEnabled && (selected.length > 1 || !selected.includes(modality));
   }
 
   @Builder

@@ -36,6 +36,7 @@ import type { PiAiModelRow, PiAiProviderView, PiAiReasoningProtocol } from 'apps
 import { DesktopRetryPolicy } from '../desktop/DesktopRetryPolicy';
 import { desktopMenuOptions } from '../desktop/DesktopMenuOptions';
 import { DesktopPiAiModelDiscovery } from '../desktop/DesktopPiAiModelDiscovery';
+import { desktopPiAiCatalogInput } from '../desktop/DesktopPiAiDiscoveryModel';
 import { PiAiModelSettingsRow } from './PiAiModelSettingsRow';
 import type { DesktopHostActions } from '../desktop/DesktopHostActions';
 import type { DesktopNewRetryPolicy, DesktopRetryChange, DesktopRetryDocument } from '../desktop/DesktopRetryPolicyModel';
@@ -129,6 +130,8 @@ export struct PiAiProviderSheet {
   onClose: () => void = () => {
   };
   @State private discovering: boolean = false;
+  @State private inputCatalogFor: string = '';
+  @State private inputCatalog: PiAiModelRow[] = [];
   @State private advanced: boolean = false;
   @State private heldModel: number = -1;
   @State private draggedModel: number = -1;
@@ -449,7 +452,9 @@ export struct PiAiProviderSheet {
     Stack({ alignContent: Alignment.TopStart }) {
       Column() {
         PiAiModelSettingsRow({ initialModel: this.modelFor(key), rowIndex: this.modelIndex(key),
-          reorderHandleId: this.modelHandle(key), defaultInput: this.draft.defaultInput, reasoning: this.reasoningProtocol(),
+          reorderHandleId: this.modelHandle(key), defaultInput: this.modelInputFallback(key),
+          inputLoading: this.inputCatalogProvider() !== this.inputCatalogFor && this.inputCatalogProvider() !== '',
+          reasoning: this.reasoningProtocol(),
           removable: this.isInlineEdit() || this.mode === PiAiSheetMode.CATALOG || this.modelKeys.length > 1,
           editingEnabled: this.canChangeModelFields(),
           onChange: (value: PiAiModelRow): void => {
@@ -472,6 +477,18 @@ export struct PiAiProviderSheet {
           .zIndex(1).hitTestBehavior(HitTestMode.None)
       }
     }.width('100%').onAreaChange((_before: Area, area: Area): void => { this.rememberModelBand(key, area); })
+  }
+
+  private inputCatalogProvider(): string {
+    return this.inline && this.retryHost !== undefined && !this.isCreate() && !this.existingDeclared ? this.draft.route : '';
+  }
+
+  private modelInputFallback(key: number): string[] | undefined {
+    if (this.inputCatalogProvider() && this.inputCatalogProvider() === this.inputCatalogFor) {
+      const modes = desktopPiAiCatalogInput(this.inputCatalog, this.modelFor(key).id);
+      if (modes !== undefined) { return modes; }
+    }
+    return this.draft.defaultInput;
   }
 
   /** 是否新建模式（`mode` 以 string 传入，集中一处判定） */
@@ -662,12 +679,18 @@ export struct PiAiProviderSheet {
     }
     if (this.retryHost !== undefined) {
       DesktopPiAiModelDiscovery({ host: this.retryHost, provider: this.isCreate() ? '' : this.draft.route,
+        catalogProvider: this.inputCatalogProvider(),
         endpoint: this.draft.baseURL, api: this.draft.api, keyReference: this.isCreate() ? '' : this.draft.apiKeyEnv,
         keyDraft: this.keyDraft, models: this.draft.models,
         unavailable: !this.canChangeModelFields() || (this.isInlineEdit() && this.existingKeyClearPending),
         onAdopt: (models: PiAiModelRow[]): void => {
           if (this.canChangeModelFields() && (!this.isInlineEdit() || !this.existingKeyClearPending)) {
             this.onAdoptModels(models);
+          }
+        }, onCatalog: (provider: string, models: PiAiModelRow[]): void => {
+          if (provider === this.inputCatalogProvider()) {
+            this.inputCatalog = models;
+            this.inputCatalogFor = provider;
           }
         }, onFetchingChange: (fetching: boolean): void => {
           this.discovering = fetching;

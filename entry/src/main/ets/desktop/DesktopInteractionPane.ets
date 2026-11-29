@@ -36,6 +36,7 @@ export struct DesktopInteractionPane {
   @State private collapsed: boolean = false;
   @State private expanded: string[] = [];
   @State private incomplete: boolean = false;
+  @State private answerUnavailable: boolean = false;
   @State private customFocused: boolean = false;
   @State private now: number = 0;
   @State private planApprovalHovered: boolean = false;
@@ -88,6 +89,7 @@ export struct DesktopInteractionPane {
   private onRequestChanged(): void {
     this.syncClock();
     this.schedulePlanReview();
+    if (this.questionCanSubmit()) { this.answerUnavailable = false; }
   }
 
   private schedulePlanReview(): void {
@@ -199,6 +201,11 @@ export struct DesktopInteractionPane {
     return this.busy || (phase !== undefined && phase !== 'resubmit');
   }
 
+  private questionCanSubmit(): boolean {
+    const request = this.request;
+    return request !== undefined && (!request.timed || !request.callId || request.waitReady === true);
+  }
+
   private decideApplication(id: string, label: string): void {
     const request = this.request;
     const approval = request?.applicationApproval;
@@ -239,6 +246,7 @@ export struct DesktopInteractionPane {
     }
     this.questionIndex = index;
     this.incomplete = false;
+    this.answerUnavailable = false;
     this.onQuestionProgress(this.request?.id ?? '', { index: index, drafts: this.drafts }, engage);
   }
 
@@ -363,6 +371,10 @@ export struct DesktopInteractionPane {
       this.incomplete = true;
       return;
     }
+    if (!this.questionCanSubmit()) {
+      this.answerUnavailable = true;
+      return;
+    }
     this.onAnswer(this.request?.id ?? '', this.drafts.map((draft: DesktopQuestionDraft): DesktopQuestionAnswer => ({
       id: draft.id, selected: draft.selected, custom: draft.custom.trim() || undefined
     })));
@@ -411,7 +423,7 @@ export struct DesktopInteractionPane {
       }.layoutWeight(1).alignItems(HorizontalAlign.Start)
       if (this.request?.continued) {
         Text($r('app.string.desktop_question_continued')).fontSize(12).fontColor($r('sys.color.font_secondary'))
-      } else if (this.request?.timed && this.request?.questionHeld) {
+      } else if (this.request?.timed && this.request?.waitReady && this.request?.questionHeld) {
         Text($r('app.string.desktop_question_held')).fontSize(12).fontColor($r('sys.color.font_secondary'))
       } else if (this.request?.waitPausedMs !== undefined || this.waitSeconds() > 0) {
         Text(this.request?.waitPausedMs !== undefined ? $r('app.string.desktop_question_paused', this.waitSeconds()) :
@@ -585,6 +597,9 @@ export struct DesktopInteractionPane {
       if (this.incomplete) {
         Text($r('app.string.desktop_question_incomplete')).key('desktopQuestionIncomplete')
           .fontSize(12).fontColor($r('sys.color.warning'))
+      } else if (this.answerUnavailable) {
+        Text($r('app.string.desktop_question_unavailable')).key('desktopQuestionUnavailable')
+          .fontSize(12).fontColor($r('sys.color.warning'))
       }
       this.QuestionReceipt()
       this.QuestionFooter(question)
@@ -618,7 +633,8 @@ export struct DesktopInteractionPane {
       Button($r('app.string.desktop_question_skip'), { buttonStyle: ButtonStyleMode.NORMAL }).key('desktopQuestionSkip')
         .enabled(!this.questionLocked()).onClick((): void => { this.skip(question); })
       Button(this.isLast() ? $r('app.string.desktop_question_submit') : $r('app.string.desktop_question_next'))
-        .key('desktopQuestionContinue').enabled(!this.questionLocked() && this.answered(this.drafts[this.questionIndex]))
+        .key('desktopQuestionContinue').enabled(!this.questionLocked() && this.answered(this.drafts[this.questionIndex]) &&
+          (!this.isLast() || this.questionCanSubmit()))
         .onClick((): void => { this.nextQuestion(); })
     }.width('100%')
   }

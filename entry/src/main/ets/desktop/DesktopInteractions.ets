@@ -69,6 +69,16 @@ interface DesktopQuestionReceipt {
   releaseSender: () => void;
 }
 
+interface DesktopQuestionWaitClaim {
+  row: DesktopInteraction;
+  stop?: () => void;
+  phase: 'opening' | 'ready' | 'closed';
+  deadline: number;
+  timer: number;
+  focused: boolean;
+  pausedMs?: number;
+}
+
 interface DesktopQuestionProjection {
   sequence: number;
   inboxSequence: number;
@@ -100,6 +110,7 @@ export interface DesktopInteraction {
   questionHidden?: boolean;
   questionHeld?: boolean;
   questionReceipt?: DesktopQuestionReceiptPhase;
+  waitReady?: boolean;
   waitDeadline?: number;
   waitPausedMs?: number;
 }
@@ -231,7 +242,7 @@ export class DesktopInteractions {
   private readonly questionStates: Map<string, DesktopQuestionState>;
   private readonly questionProjections: Map<string, DesktopQuestionProjection>;
   private readonly questionReceipts: Map<string, DesktopQuestionReceipt>;
-  private readonly retainedClaims: Map<string, () => void>;
+  private readonly retainedClaims: Map<string, DesktopQuestionWaitClaim>;
   private readonly settling: Map<DesktopInteraction, () => void>;
   private readonly owner?: DesktopInteractions;
   private views?: Set<DesktopInteractions>;
@@ -241,12 +252,7 @@ export class DesktopInteractions {
   private locale: string = 'zh';
   private presentationSequence: number = 0;
   private selected: string = '';
-  private stopClaim?: () => void;
-  private claimEvent: string = '';
-  private claimDeadline: number = 0;
-  private claimTimer: number = -1;
-  private claimFocused: boolean = false;
-  private claimPausedMs?: number;
+  private readonly waitClaims = new Map<string, DesktopQuestionWaitClaim>();
   private questionFocus: string = '';
   private onSidebarPending?: (pending: Map<string, DesktopSidebarPending>) => void;
   private sidebarPending: Map<string, DesktopSidebarPending> = new Map<string, DesktopSidebarPending>();
@@ -261,7 +267,7 @@ export class DesktopInteractions {
     this.questionStates = owner?.questionStates ?? new Map<string, DesktopQuestionState>();
     this.questionProjections = owner?.questionProjections ?? new Map<string, DesktopQuestionProjection>();
     this.questionReceipts = owner?.questionReceipts ?? new Map<string, DesktopQuestionReceipt>();
-    this.retainedClaims = owner?.retainedClaims ?? new Map<string, () => void>();
+    this.retainedClaims = owner?.retainedClaims ?? new Map<string, DesktopQuestionWaitClaim>();
     this.settling = owner?.settling ?? new Map<DesktopInteraction, () => void>();
   }
 
@@ -290,7 +296,7 @@ export class DesktopInteractions {
   }
 
   closeView(): void {
-    this.releaseClaim(true);
+    this.releaseClaims();
     this.questionFocus = '';
     this.selected = '';
     if (this.owner?.views?.delete(this)) { this.owner.publish(); }
@@ -299,7 +305,7 @@ export class DesktopInteractions {
   select(sessionId: string): void {
     if (sessionId !== this.selected) {
       this.questionFocus = '';
-      this.releaseClaim(true);
+      this.releaseClaims();
       this.selected = sessionId;
       this.publish();
     }
@@ -760,6 +766,11 @@ export class DesktopInteractions {
 
   private async sendNamedAnswer(event: DesktopInteraction, encoded: Object): Promise<string> {
     if (this.pendingReceipt(event) !== undefined || this.settling.has(event)) { return '正在提交这项回答'; }
+    const owner = this.owner ?? this;
+    if (!owner.claimReady(event) && (owner.views === undefined ||
+      !Array.from(owner.views).some((view: DesktopInteractions): boolean => view.claimReady(event)))) {
+      return '当前无法提交，请稍候再试';
+    }
     const key = this.questionKey(event);
     let releaseSender: () => void = (): void => {};
     const projected = new Promise<string>((resolve: (value: string) => void): void => {
@@ -829,15 +840,14 @@ export class DesktopInteractions {
   private publish(): void {
     if (this.owner !== undefined) { this.owner.publish(); return; }
     const all = Array.from(this.events.values());
-    this.retainedClaims.forEach((stop: () => void, id: string): void => {
-      const row = this.events.get(id);
-      const receipt = row === undefined ? undefined : this.pendingReceipt(row);
+    this.retainedClaims.forEach((claim: DesktopQuestionWaitClaim, id: string): void => {
+      const receipt = this.events.get(id) === claim.row ? this.pendingReceipt(claim.row) : undefined;
       if (receipt === undefined || receipt.carrierEnded || receipt.claimEnded) {
         this.retainedClaims.delete(id);
-        stop();
+        claim.stop?.();
       }
     });
-    const claims = new Map<string, DesktopInteractions>();
+    const claims = new Map<string, DesktopQuestionWaitClaim>();
     const focused = new Set<string>();
     this.reserveClaim(claims, focused);
     this.views?.forEach((view: DesktopInteractions): void => { view.reserveClaim(claims, focused); });
@@ -868,28 +878,39 @@ export class DesktopInteractions {
     this.onSidebarPending(pending);
   }
 
-  private reserveClaim(claims: Map<string, DesktopInteractions>, focused: Set<string>): void {
+  private reserveClaim(claims: Map<string, DesktopQuestionWaitClaim>, focused: Set<string>): void {
     if (this.questionFocus) { focused.add(this.questionFocus); }
-    if (this.claimEvent && this.events.has(this.claimEvent)) { claims.set(this.claimEvent, this); }
+    this.waitClaims.forEach((claim: DesktopQuestionWaitClaim, id: string): void => {
+      if (this.events.get(id) === claim.row && this.canKeepClaim(claim.row)) { claims.set(id, claim); }
+    });
   }
 
-  private syncClaim(all: DesktopInteraction[], claims: Map<string, DesktopInteractions>, focused: Set<string>): void {
-    const current = this.events.get(this.claimEvent);
-    const claim = current !== undefined && this.canKeepClaim(current) ? current :
-      all.find((row: DesktopInteraction): boolean =>
-        row.sessionId === this.selected && row.timed && row.callId.length > 0 && !claims.has(row.id) &&
-        !this.retainedClaims.has(row.id) && this.canKeepClaim(row));
-    if ((claim?.id ?? '') !== this.claimEvent) {
-      this.releaseClaim();
+  private syncClaim(all: DesktopInteraction[], claims: Map<string, DesktopQuestionWaitClaim>, focused: Set<string>): void {
+    this.waitClaims.forEach((claim: DesktopQuestionWaitClaim, id: string): void => {
+      if (claims.get(id) !== claim) { this.releaseClaim(claim); }
+    });
+    for (const row of all) {
+      if (row.sessionId !== this.selected || !row.timed || !row.callId || this.retainedClaims.has(row.id) ||
+        !this.canKeepClaim(row)) { continue; }
+      const existing = this.waitClaims.get(row.id);
+      if (existing === undefined && claims.has(row.id)) { continue; }
+      const claim: DesktopQuestionWaitClaim = existing ?? {
+        row: row, phase: 'opening', deadline: 0, timer: -1, focused: false
+      };
+      if (existing === undefined) {
+        this.waitClaims.set(row.id, claim);
+        claims.set(row.id, claim);
+      }
+      const state = this.readQuestionState(row);
+      if (state?.held) { this.clearCountdown(claim); }
+      this.updateCountdownFocus(claim, !state?.held && !state?.hidden && focused.has(row.id));
+      if (existing === undefined) { this.attachClaim(claim); }
     }
-    if (claim !== undefined) {
-      claims.set(claim.id, this);
-      const state = this.readQuestionState(claim);
-      const shouldPause = !state?.held && !state?.hidden && focused.has(claim.id);
-      if (state?.held) { this.clearCountdown(); }
-      this.updateCountdownFocus(claim, shouldPause);
-      if (!this.claimEvent) { this.attachClaim(claim); }
-    }
+  }
+
+  private claimReady(row: DesktopInteraction): boolean {
+    const claim = this.waitClaims.get(row.id);
+    return claim !== undefined && claim.row === row && claim.phase === 'ready';
   }
 
   private canKeepClaim(row: DesktopInteraction): boolean {
@@ -897,7 +918,7 @@ export class DesktopInteractions {
     return receipt === undefined || (!receipt.carrierEnded && !receipt.claimEnded);
   }
 
-  private publishView(all: DesktopInteraction[], claims: Map<string, DesktopInteractions>): void {
+  private publishView(all: DesktopInteraction[], claims: Map<string, DesktopQuestionWaitClaim>): void {
     const active = all.filter((row: DesktopInteraction): boolean => row.sessionId === this.selected);
     const continued = this.answerableQuestions(this.questionProjections.get(this.selected)).filter((row: DesktopInteraction): boolean =>
       !active.some((event: DesktopInteraction): boolean => event.callId === row.callId));
@@ -924,89 +945,94 @@ export class DesktopInteractions {
           applicationApprovalCopy(row.applicationApproval, (this.owner ?? this).locale),
         questionProgress: state?.progress, questionHidden: state?.hidden === true || state?.submitted === true,
         questionHeld: state?.held,
-        waitDeadline: claim?.claimDeadline,
-        waitPausedMs: claim?.claimPausedMs };
+        waitReady: claim?.phase === 'ready', waitDeadline: claim?.deadline, waitPausedMs: claim?.pausedMs };
     }));
   }
 
-  private clearCountdown(): void {
-    clearTimeout(this.claimTimer);
-    this.claimTimer = -1;
-    this.claimDeadline = 0;
-    this.claimPausedMs = undefined;
+  private clearCountdown(claim: DesktopQuestionWaitClaim): void {
+    clearTimeout(claim.timer);
+    claim.timer = -1;
+    claim.deadline = 0;
+    claim.pausedMs = undefined;
   }
 
-  private releaseClaim(retainReceipt: boolean = false): void {
-    this.clearCountdown();
-    const stop = this.stopClaim;
-    const id = this.claimEvent;
-    const row = this.events.get(id);
-    this.stopClaim = undefined;
-    this.claimEvent = '';
-    this.claimFocused = false;
-    if (retainReceipt && stop !== undefined && row !== undefined && this.pendingReceipt(row) !== undefined &&
-      this.canKeepClaim(row)) {
-      this.retainedClaims.set(id, stop);
+  private releaseClaims(): void {
+    this.waitClaims.forEach((claim: DesktopQuestionWaitClaim): void => { this.releaseClaim(claim, true); });
+  }
+
+  private releaseClaim(claim: DesktopQuestionWaitClaim, retainReceipt: boolean = false): void {
+    this.clearCountdown(claim);
+    const row = claim.row;
+    this.waitClaims.delete(row.id);
+    if (retainReceipt && claim.stop !== undefined && this.events.get(row.id) === row &&
+      this.pendingReceipt(row) !== undefined && this.canKeepClaim(row)) {
+      this.retainedClaims.set(row.id, claim);
     } else {
-      stop?.();
+      claim.stop?.();
     }
   }
 
-  private updateCountdownFocus(row: DesktopInteraction, focused: boolean): void {
-    if (focused === this.claimFocused) { return; }
-    this.claimFocused = focused;
-    if (focused && this.claimDeadline > 0) {
-      const remaining = Math.max(0, this.claimDeadline - Date.now());
-      this.setCountdown(row, remaining);
-    } else if (!focused && this.claimPausedMs !== undefined) {
-      this.setCountdown(row, this.claimPausedMs);
+  private updateCountdownFocus(claim: DesktopQuestionWaitClaim, focused: boolean): void {
+    if (focused === claim.focused) { return; }
+    claim.focused = focused;
+    if (focused && claim.deadline > 0) {
+      this.setCountdown(claim, Math.max(0, claim.deadline - Date.now()));
+    } else if (!focused && claim.pausedMs !== undefined) {
+      this.setCountdown(claim, claim.pausedMs);
     }
   }
 
-  private setCountdown(row: DesktopInteraction, remaining: number): void {
-    this.clearCountdown();
-    if (this.claimFocused) {
-      this.claimPausedMs = remaining;
+  private setCountdown(claim: DesktopQuestionWaitClaim, remaining: number): void {
+    this.clearCountdown(claim);
+    if (claim.focused) {
+      claim.pausedMs = remaining;
       return;
     }
-    this.claimDeadline = Date.now() + remaining;
-    this.claimTimer = setTimeout((): void => {
-      if (this.events.get(row.id) !== row || this.claimEvent !== row.id || this.claimFocused ||
+    const row = claim.row;
+    claim.deadline = Date.now() + remaining;
+    claim.timer = setTimeout((): void => {
+      if (this.events.get(row.id) !== row || this.waitClaims.get(row.id) !== claim || claim.focused ||
         this.readQuestionState(row)?.held === true) { return; }
+      claim.phase = 'closed';
+      this.clearCountdown(claim);
       this.rejectQuestion(row.id, 'ASK_TIMED_OUT', 'ask_user_question timed out before the user answered')
         .then((error: string): void => {
-          if (error && this.claimEvent === row.id) {
-            this.clearCountdown();
-            this.stopClaim?.();
-            this.stopClaim = undefined;
+          if (error && this.waitClaims.get(row.id) === claim) {
+            claim.stop?.();
+            claim.stop = undefined;
             this.publish();
           }
         });
+      this.publish();
     }, remaining);
   }
 
-  private attachClaim(row: DesktopInteraction): void {
-    this.claimEvent = row.id;
-    this.stopClaim = this.actions.watch('userQuestions/attachWait', { 'agentId': row.sessionId, 'callId': row.callId }, {
+  private attachClaim(claim: DesktopQuestionWaitClaim): void {
+    const row = claim.row;
+    claim.stop = this.actions.watch('userQuestions/attachWait', { 'agentId': row.sessionId, 'callId': row.callId }, {
       onItem: (frame: Object): void => {
         const remaining = getNumber(frame, 'remainingMs');
-        if (this.claimEvent !== row.id || remaining === undefined ||
-          this.readQuestionState(row)?.held === true) { return; }
-        this.setCountdown(row, Math.max(0, remaining));
+        if (this.waitClaims.get(row.id) !== claim || this.events.get(row.id) !== row ||
+          claim.phase !== 'opening' || remaining === undefined || !Number.isFinite(remaining)) { return; }
+        claim.phase = 'ready';
+        if (this.readQuestionState(row)?.held !== true) { this.setCountdown(claim, Math.max(0, remaining)); }
         this.publish();
       },
-      onError: (): void => { this.endCountdown(row); },
-      onEnd: (): void => { this.endCountdown(row); }
+      onError: (): void => { this.endCountdown(claim); },
+      onEnd: (): void => { this.endCountdown(claim); }
     });
   }
 
-  private endCountdown(row: DesktopInteraction): void {
-    const retained = this.retainedClaims.delete(row.id);
-    if (this.claimEvent !== row.id && !retained) { return; }
+  private endCountdown(claim: DesktopQuestionWaitClaim): void {
+    const row = claim.row;
+    const retained = this.retainedClaims.get(row.id) === claim;
+    if (retained) { this.retainedClaims.delete(row.id); }
+    if (this.waitClaims.get(row.id) !== claim && !retained) { return; }
     const receipt = this.pendingReceipt(row);
     if (receipt !== undefined) { receipt.claimEnded = true; }
-    if (!retained && receipt === undefined && this.claimDeadline === 0 && this.claimPausedMs === undefined) { return; }
-    if (this.claimEvent === row.id) { this.clearCountdown(); }
+    claim.phase = 'closed';
+    claim.stop = undefined;
+    this.clearCountdown(claim);
     this.publish();
   }
 }

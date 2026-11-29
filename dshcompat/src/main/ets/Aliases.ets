@@ -173,6 +173,8 @@ export const WORKSPACE_RENAME_ENDPOINT: string = 'workspace/rename';
 export const WORKSPACE_ARCHIVE_SESSION_ENDPOINT: string = 'workspace/archiveSession';
 export const WORKSPACE_PIN_SESSION_ENDPOINT: string = 'workspace/pinSession';
 export const WORKSPACE_UNPIN_SESSION_ENDPOINT: string = 'workspace/unpinSession';
+export const WORKSPACE_UNARCHIVE_SESSION_ENDPOINT: string = 'workspace/unarchiveSession';
+export const SESSION_STATUS_MARK_ENDPOINT: string = 'sessionStatus/mark';
 
 /**
  * 技能清单（E135）。请求 `{request:{scope?}}`（REQUEST 形态），回复为技能摘要列表。

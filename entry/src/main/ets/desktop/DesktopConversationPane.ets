@@ -341,6 +341,7 @@ export struct DesktopConversationPane {
   private composerReady: boolean = false;
   private composerPreeditEnterKey: number = 0;
   private composerPreeditEnterDevice: number = -1;
+  private readonly composerEnterPresses: Set<string> = new Set<string>();
   @State private composerVoiceExpanded: boolean = false;
   private composerVoiceTimer: number = -1;
   private composerSession: string = '';
@@ -437,7 +438,7 @@ export struct DesktopConversationPane {
 
   aboutToDisappear(): void {
     this.stopSequence.reset();
-    this.resetComposerPreeditEnter();
+    this.resetComposerEnter();
     this.cancelConversationWidth();
     this.closeSessionPanelOverlay(false);
     this.outlineJumpGeneration++;
@@ -1728,7 +1729,7 @@ export struct DesktopConversationPane {
       return;
     }
     const caret = sampleCaret ? this.composerCaret() : this.draft.text.length;
-    if (this.composerSession !== this.sessionId) { this.resetComposerPreeditEnter(); }
+    if (this.composerSession !== this.sessionId) { this.resetComposerEnter(); }
     this.composerSession = this.sessionId;
     this.composerDark = dark;
     this.composerTextSize = this.typography.textSize;
@@ -1947,15 +1948,24 @@ export struct DesktopConversationPane {
     this.composerPreeditEnterDevice = -1;
   }
 
-  private releaseComposerPreeditEnter(event: KeyEvent): void {
-    if (event.type === KeyType.Up && event.keyCode === this.composerPreeditEnterKey &&
-      event.deviceId === this.composerPreeditEnterDevice) { this.resetComposerPreeditEnter(); }
+  private resetComposerEnter(): void {
+    this.composerEnterPresses.clear();
+    this.resetComposerPreeditEnter();
+  }
+
+  private isComposerEnter(keyCode: number): boolean {
+    return keyCode === KeyCode.KEYCODE_ENTER || keyCode === KeyCode.KEYCODE_NUMPAD_ENTER;
+  }
+
+  private releaseComposerEnter(event: KeyEvent): void {
+    if (event.type !== KeyType.Up || !this.isComposerEnter(event.keyCode)) { return; }
+    this.composerEnterPresses.delete(`${event.deviceId}:${event.keyCode}`);
+    if (event.keyCode === this.composerPreeditEnterKey && event.deviceId === this.composerPreeditEnterDevice) {
+      this.resetComposerPreeditEnter();
+    }
   }
 
   private composerEnterInPreedit(event: KeyEvent): boolean | undefined {
-    this.releaseComposerPreeditEnter(event);
-    if (event.type !== KeyType.Down ||
-      (event.keyCode !== KeyCode.KEYCODE_ENTER && event.keyCode !== KeyCode.KEYCODE_NUMPAD_ENTER)) { return undefined; }
     if (this.composerComposing()) {
       this.composerPreeditEnterKey = event.keyCode;
       this.composerPreeditEnterDevice = event.deviceId;
@@ -1968,7 +1978,8 @@ export struct DesktopConversationPane {
 
   private composerSubmitted(event: SubmitEvent): void {
     event.keepEditableState();
-    if (!this.composerComposing() && this.composerPreeditEnterKey === 0 && this.hasDraft()) { this.handleSend(); }
+    if (!this.composerComposing() && this.composerPreeditEnterKey === 0 && this.composerEnterPresses.size === 0 &&
+      this.hasDraft()) { this.handleSend(); }
   }
 
   private observeStopKey(event: KeyEvent): void {
@@ -2038,11 +2049,31 @@ export struct DesktopConversationPane {
 
   private composerKey(event: KeyEvent): boolean {
     this.composeEscapePreIme(event);
-    const preeditEnter = this.composerEnterInPreedit(event);
-    if (preeditEnter !== undefined) { return preeditEnter; }
+    this.releaseComposerEnter(event);
+    if (event.type === KeyType.Down && this.isComposerEnter(event.keyCode)) { return this.composerEnter(event); }
     if (this.deleteComposerQuote(event)) { return true; }
-    if (event.type === KeyType.Down && event.keyCode === KeyCode.KEYCODE_ENTER &&
-      event.getModifierKeyState?.(['Shift']) === true) {
+    if (this.acceptsAttachments() && event.type === KeyType.Down && event.keyCode === KeyCode.KEYCODE_V &&
+      event.getModifierKeyState?.(['Ctrl']) === true && desktopClipboardHasAttachments()) {
+      this.onPasteAttachments();
+      return !desktopClipboardHasText();
+    }
+    return this.paletteKey(event) || this.recallComposerPrompt(event);
+  }
+
+  private composerEnter(event: KeyEvent): boolean {
+    const identity = `${event.deviceId}:${event.keyCode}`;
+    const control = event.getModifierKeyState?.(['Ctrl']) === true;
+    const shift = event.getModifierKeyState?.(['Shift']) === true;
+    const meta = event.metaKey === 1;
+    if (event.getModifierKeyState?.(['Alt']) === true || (control && meta) || (shift && (control || meta))) {
+      this.composerEnterPresses.add(identity);
+      return true;
+    }
+    const preedit = this.composerEnterInPreedit(event);
+    if (preedit !== undefined) { return preedit; }
+    const repeat = this.composerEnterPresses.has(identity);
+    this.composerEnterPresses.add(identity);
+    if (shift) {
       const range = this.composer.controller.getSelection();
       const caret = this.composerCaret();
       const start = range?.start !== undefined && range.start >= 0 ?
@@ -2051,14 +2082,10 @@ export struct DesktopConversationPane {
         desktopDraftWireOffset(this.composerDraft, range.end) : caret;
       this.closePalette();
       this.replaceComposerRange(this.composerDraft.text, Math.min(start, end), Math.max(start, end), '\n', true);
-      return true;
+    } else {
+      this.submitComposerEnter(control || meta, repeat);
     }
-    if (this.acceptsAttachments() && event.type === KeyType.Down && event.keyCode === KeyCode.KEYCODE_V &&
-      event.getModifierKeyState?.(['Ctrl']) === true && desktopClipboardHasAttachments()) {
-      this.onPasteAttachments();
-      return !desktopClipboardHasText();
-    }
-    return this.paletteKey(event) || this.recallComposerPrompt(event);
+    return true;
   }
 
   private recallComposerPrompt(event: KeyEvent): boolean {
@@ -2158,18 +2185,16 @@ export struct DesktopConversationPane {
         return true;
       }
     }
-    if (event.keyCode !== KeyCode.KEYCODE_ENTER || event.getModifierKeyState?.(['Shift'])) {
-      return false;
-    }
-    if (this.palette === 'reference' && this.referenceLoading) { return true; }
-    const control = event.getModifierKeyState?.(['Ctrl']) === true;
-    const meta = event.metaKey === 1;
-    if ((control && meta) || event.getModifierKeyState?.(['Alt']) === true) { return true; }
-    const accelerated = control || meta;
+    return false;
+  }
+
+  private submitComposerEnter(accelerated: boolean, repeat: boolean): void {
+    if (this.palette === 'reference' && this.referenceLoading) { return; }
+    const rows = this.palette ? this.paletteRows() : [];
+    const item = rows[this.highlight] ?? rows[0];
     if (item !== undefined) { this.pickPalette(item.id); }
-    else if (accelerated && this.canSteerQueue()) { this.onSteerQueue(); }
-    else if (this.hasDraft()) { this.handleSend(accelerated); }
-    return true;
+    else if (!repeat && accelerated && this.canSteerQueue()) { this.onSteerQueue(); }
+    else if (!repeat && this.hasDraft()) { this.handleSend(accelerated); }
   }
 
   @Builder
@@ -3043,10 +3068,10 @@ export struct DesktopConversationPane {
         .onCut((event: CutEvent): void => this.copyComposerSelection(event, true))
         .onKeyPreIme((event: KeyEvent): boolean => this.composerKey(event))
         .onKeyEvent((event: KeyEvent): boolean => {
-          this.releaseComposerPreeditEnter(event);
+          this.releaseComposerEnter(event);
           return this.stopShortcutKey(event, 'composer');
         })
-        .onBlur((): void => { this.stopSequence.reset(); this.resetComposerPreeditEnter(); })
+        .onBlur((): void => { this.stopSequence.reset(); this.resetComposerEnter(); })
         .onSubmit((_key: EnterKeyType, event: SubmitEvent): void => this.composerSubmitted(event))
         .bindPopup(this.palette !== '', { builder: this.CommandPopup(), placement: Placement.TopLeft,
           enableArrow: false, mask: false, focusable: this.palette === 'model' || this.palette === 'permission',
