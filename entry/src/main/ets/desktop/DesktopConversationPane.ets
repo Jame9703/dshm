@@ -233,6 +233,7 @@ export struct DesktopConversationPane {
   onGoalAction: (action: DesktopGoalAction, ref: DesktopGoalRef, objective: string) => Promise<string> =
     (_action: DesktopGoalAction, _ref: DesktopGoalRef, _objective: string): Promise<string> => Promise.resolve('');
   onPlanPreview: (plan: DesktopPlanDocument) => void = (_plan: DesktopPlanDocument): void => {};
+  onPlanReviewMounted?: (sessionId: string, plan: DesktopPlanDocument) => void;
   onOpenCompaction: (sequence: number, isCurrent: () => boolean) => Promise<ResourceStr | undefined> =
     (_sequence: number, _isCurrent: () => boolean): Promise<ResourceStr | undefined> => Promise.resolve(undefined);
   onPlanDecision: (id: string, approve: boolean) => void = (_id: string, _approve: boolean): void => {};
@@ -3288,7 +3289,8 @@ export struct DesktopConversationPane {
               busy: this.busy, onAnswer: this.onAnswer,
               onDecision: (id: string, allow: boolean): void => { this.decideApproval(id, allow); },
               typography: this.typography,
-              onPlanDecision: this.onPlanDecision, onPlanPreview: this.onPlanPreview, onLink: this.onLink,
+              onPlanDecision: this.onPlanDecision, onPlanPreview: this.onPlanPreview,
+              onPlanReviewMounted: this.onPlanReviewMounted, onLink: this.onLink,
               onQuestionProgress: this.onQuestionProgress, onQuestionHold: this.onQuestionHold,
               onQuestionFocus: this.onQuestionFocus,
               onQuestionClose: this.onQuestionClose

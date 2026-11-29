@@ -29,6 +29,12 @@ export function desktopPlanTitle(markdown: string): string {
   return first.replace(new RegExp('^#{1,6}\\s+'), '').trim() || '计划';
 }
 
+const SUBMITTED_PLAN_HEADING: RegExp = new RegExp('^#\\s+(\\S[^\\r\\n]*)');
+
+export function desktopSubmittedPlanTitle(markdown: string): string | undefined {
+  return SUBMITTED_PLAN_HEADING.exec(markdown.trim())?.[1];
+}
+
 export function desktopPlanMode(projection?: Object): boolean | undefined {
   const plan = getRecord(getRecord(projection, 'values'), 'plan');
   const active = getBoolean(plan, 'active');
@@ -47,11 +53,12 @@ export function desktopSubmittedPlan(event?: Object): DesktopSubmittedPlanDocume
   const callId = getString(data, kind === 'tool/call' ? 'callId' : 'subCallId') ?? '';
   const args = kind === 'tool/call' ? parseJson(getString(data, 'arguments') ?? '') : getRecord(data, 'arguments');
   const markdown = getString(args, 'plan') ?? '';
+  const title = desktopSubmittedPlanTitle(markdown);
   const sequence = getNumber(event, 'seq') ?? -1;
-  if (!callId || !Number.isSafeInteger(sequence) || sequence < 0 || !new RegExp('^#\\s+\\S').test(markdown.trim())) {
+  if (!callId || !Number.isSafeInteger(sequence) || sequence < 0 || title === undefined) {
     return undefined;
   }
-  return { callId: callId, title: desktopPlanTitle(markdown), markdown: markdown, sequence: sequence };
+  return { callId: callId, title: title, markdown: markdown, sequence: sequence };
 }
 
 function findPlanMarkdown(records: Object[], callId: string, sequence?: number): string {

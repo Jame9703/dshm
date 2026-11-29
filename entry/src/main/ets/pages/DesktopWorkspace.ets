@@ -28,6 +28,7 @@ import type { DesktopDocumentViewState } from '../desktop/DesktopDocumentZoomMod
 import { DesktopChangesPane } from '../desktop/DesktopChangesPane';
 import { DesktopChangeTarget } from '../desktop/DesktopArtifacts';
 import { DesktopPlanPreviewPane } from '../desktop/DesktopPlanPreviewPane';
+import { desktopSubmittedPlanTitle } from '../desktop/DesktopPlan';
 import type { DesktopPlanDocument } from '../desktop/DesktopPlan';
 import { DesktopCompactionPreviewPane } from '../desktop/DesktopCompactionPreviewPane';
 import { readDesktopCompactionSummary } from '../desktop/DesktopCompactionModel';
@@ -91,7 +92,7 @@ import { desktopDockCloseFloat, desktopDockCloseTab, desktopDockFloat, desktopDo
   desktopDockFocusFloat, desktopDockMerge, desktopDockMoveTab, desktopDockOpen, desktopDockSeatFloat, desktopDockSelect,
   desktopDockPresentation, desktopDockResize, desktopDockSplit, desktopDockSplitFraction, desktopDockTab,
   desktopDockBindTerminal, desktopDockBrowserAddress, desktopDockChatTab, desktopDockNavigatePreview, desktopDockOpenPreviewIn,
-  desktopDockResourceId,
+  desktopDockResolvePlanTitle, desktopDockResourceId,
   desktopDockTerminalIds,
   desktopDockTerminalTab, desktopDockProjectTerminals,
   DesktopDockKind, emptyDesktopDock } from '../desktop/DesktopRightDock';
@@ -574,7 +575,6 @@ struct DesktopWorkspace {
     }
     this.syncReading();
     this.syncAgentTerminalWatch();
-    this.autoOpenPlanReview();
   }
 
   private clearAgentTerminalWatch(): void {
@@ -746,7 +746,6 @@ struct DesktopWorkspace {
       this.syncReading();
     }, (items: DesktopInteraction[]): void => {
       this.interactions = items;
-      this.autoOpenPlanReview();
     }, (items: DesktopUnreadSession[], ready: boolean): void => {
       const unread = new Map<string, DesktopUnreadSession>();
       items.forEach((item: DesktopUnreadSession): void => { unread.set(item.id, item); });
@@ -2528,26 +2527,20 @@ struct DesktopWorkspace {
     this.setDock(desktopDockPresentation(layout, layout.focus, false, false));
   }
 
-  private autoOpenPlanReview(): void {
-    const owner = this.sessionId;
-    if (!this.pageActive || this.panel !== 'session' || !owner || owner !== this.dockSessionId) { return; }
-    for (let index = this.interactions.length - 1; index >= 0; index--) {
-      const row = this.interactions[index];
-      const document = row.planReview?.document;
-      if (row.sessionId !== owner || row.reviewHidden || row.questionHidden || document === undefined) { continue; }
-      const resource = document.callId || document.reviewKey;
-      if (!resource) { return; }
-      const kind = document.callId ? 'plan' : 'plan-review';
-      const key = desktopDockResourceId(kind, resource, owner);
-      if (this.shownPlanReviews.has(key)) { return; }
-      this.shownPlanReviews.add(key);
-      const id = desktopDockResourceId(kind, resource);
-      const active = (this.rightDock.expanded &&
-        this.rightDock.panes.some((pane: DesktopDockPane): boolean => pane.active === id)) ||
-        this.rightDock.floats.some((panel: DesktopDockFloat): boolean => panel.tab.id === id);
-      if (!active) { this.showPlan(document); }
-      return;
-    }
+  private autoOpenPlanReview(owner: string, document: DesktopPlanDocument): void {
+    if (!this.pageActive || this.panel !== 'session' || !owner || !this.sessionId ||
+      this.sessionId !== this.dockSessionId) { return; }
+    const resource = document.callId || document.reviewKey;
+    if (!resource) { return; }
+    const kind = document.callId ? 'plan' : 'plan-review';
+    const key = desktopDockResourceId(kind, resource, owner);
+    if (this.shownPlanReviews.has(key)) { return; }
+    this.shownPlanReviews.add(key);
+    const id = desktopDockResourceId(kind, resource, owner === this.sessionId ? undefined : owner);
+    const active = (this.rightDock.expanded &&
+      this.rightDock.panes.some((pane: DesktopDockPane): boolean => pane.active === id)) ||
+      this.floatingPanel(id) !== undefined;
+    if (!active) { this.showPlan(document, owner); }
   }
 
   private showPlan(document: DesktopPlanDocument, sessionId: string = this.sessionId): void {
@@ -2555,14 +2548,21 @@ struct DesktopWorkspace {
     if (!sessionId || !resource) { return; }
     const source = sessionId === this.sessionId ? undefined : sessionId;
     const kind = document.callId ? 'plan' : 'plan-review';
+    const title = document.callId ? desktopSubmittedPlanTitle(document.markdown) : document.title || undefined;
     const tab: DesktopDockTab = { id: desktopDockResourceId(kind, resource, source), kind: DesktopDockKind.PLAN,
-      title: document.title || '计划预览', plan: document, sourceSessionId: source };
+      title: title ?? this.accessibilityLabel($r('app.string.desktop_plan_preview_title')),
+      plan: document, sourceSessionId: source, planTitleResolved: title !== undefined };
     this.setDock(desktopDockOpen(this.rightDock, tab, document.sequence !== undefined));
   }
 
   private planSourceChild(sessionId: string): DesktopSubagentEntry | undefined {
     const known = this.subagentAddresses.get(sessionId);
     if (known !== undefined) { return known; }
+    if (sessionId === this.sessionId) { return this.selectedSubagent; }
+    const tabs = this.rightDock.panes.flatMap((pane: DesktopDockPane): DesktopDockTab[] => pane.tabs)
+      .concat(this.rightDock.floats.map((panel: DesktopDockFloat): DesktopDockTab => panel.tab));
+    const saved = tabs.find((tab: DesktopDockTab): boolean => tab.chat?.id === sessionId)?.chat?.subagent;
+    if (saved !== undefined) { return saved; }
     const summary = this.sessionSummaries.find((item: SessionListItem): boolean => item.id === sessionId);
     return summary === undefined ? undefined : desktopSubagentFromSummary(summary);
   }
@@ -4382,6 +4382,9 @@ struct DesktopWorkspace {
               (id: string): Promise<string> => conversation.mutateGoal(id, action, ref, objective));
           },
           onPlanPreview: (plan: DesktopPlanDocument): void => { this.showPlan(plan); },
+          onPlanReviewMounted: (id: string, plan: DesktopPlanDocument): void => {
+            if (id === this.sessionId) { this.autoOpenPlanReview(id, plan); }
+          },
           onOpenCompaction: (sequence: number, isCurrent: () => boolean): Promise<ResourceStr | undefined> =>
             this.openCompaction({ id: this.sessionId, subagent: this.chat?.subagent }, sequence, isCurrent),
           onBrowsePlugins: (): void => { this.openPlugins(); },
@@ -4955,7 +4958,8 @@ struct DesktopWorkspace {
         .onActionCancel((): void => { this.finishDockResize(false); }))
   }
 
-  private dockChatActions(data?: DesktopWorkspaceData): DesktopDockChatActions {
+  private dockChatActions(tabId: string, data?: DesktopWorkspaceData): DesktopDockChatActions {
+    const dockOwner = this.sessionId;
     return {
       run: (id: string, operation: (id: string) => Promise<string>): Promise<string> => this.chatAction(operation, undefined, id),
       stop: (id: string, conversation: DesktopConversation): Promise<string> => this.stopForSession(id, conversation),
@@ -4984,6 +4988,12 @@ struct DesktopWorkspace {
         this.referenceFileAction(action, path, name, id);
       },
       openPlan: (id: string, plan: DesktopPlanDocument): void => this.showPlan(plan, id),
+      openPendingPlan: (id: string, plan: DesktopPlanDocument): void => {
+        if (dockOwner !== this.sessionId || data !== this.data) { return; }
+        const docked = this.rightDock.expanded && this.rightDock.panes.some((pane: DesktopDockPane): boolean =>
+          pane.active === tabId && pane.tabs.some((tab: DesktopDockTab): boolean => tab.id === tabId && tab.chat?.id === id));
+        if (docked || this.floatingPanel(tabId)?.tab.chat?.id === id) { this.autoOpenPlanReview(id, plan); }
+      },
       openCompaction: (target: DesktopDockChatTarget, sequence: number, isCurrent: () => boolean):
         Promise<ResourceStr | undefined> => this.openCompaction(target, sequence, isCurrent),
       openLink: (href: string): void => this.openConversationLink(href),
@@ -5164,12 +5174,14 @@ struct DesktopWorkspace {
       DesktopPlanPreviewPane({ host: this.data?.actions, sessionId: tab.sourceSessionId ?? this.sessionId,
         child: this.planSourceChild(tab.sourceSessionId ?? this.sessionId),
         document: this.dockStoredTab(index, tab.id)?.plan, shown: this.dockTabShown(index, tab.id),
-        onClosePreview: (): void => this.closeDockTab(index, tab.id) })
+        compact: this.workbenchWidth < 768, onRecoveredTitle: (owner: string, document: DesktopPlanDocument, title: string): void => {
+          this.setDock(desktopDockResolvePlanTitle(this.rightDock, tab.id, this.sessionId, owner, document, title));
+        } })
     } else if (tab.kind === DesktopDockKind.COMPACTION) {
       DesktopCompactionPreviewPane({ markdown: this.dockStoredTab(index, tab.id)?.compactionMarkdown,
         typography: this.typography, onLink: (href: string): void => this.openConversationLink(href) })
     } else if (tab.kind === DesktopDockKind.CHAT) {
-      DesktopDockChatPane({ data: this.data, actions: this.dockChatActions(this.data), replyMedia: this.replyMedia,
+      DesktopDockChatPane({ data: this.data, actions: this.dockChatActions(tab.id, this.data), replyMedia: this.replyMedia,
         developerTools: this.codingTools.enabled,
         target: tab.chat,
         title: tab.title, directory: this.dockChatDirectory(tab), shown: this.dockTabShown(index, tab.id),
@@ -5216,6 +5228,9 @@ struct DesktopWorkspace {
       Image($r('app.media.dsh_file_folder')).key(key).width(16).height(16).supportSvg2(true).accessibilityLevel('no')
     } else if (kind === DesktopDockKind.BROWSER) {
       Image($r('app.media.dsh_browser_globe_outline')).key(key).width(14).height(14).accessibilityLevel('no')
+    } else if (kind === DesktopDockKind.PLAN) {
+      Image($r('app.media.dsh_file_type_other')).key(key).width(16).height(16).supportSvg2(true)
+        .draggable(false).accessibilityLevel('no')
     } else if (kind === DesktopDockKind.COMPACTION) {
       Image($r('app.media.dsh_file_markdown')).key(key).width(16).height(16).supportSvg2(true).accessibilityLevel('no')
     } else if (kind === DesktopDockKind.PREVIEW) {
@@ -5225,6 +5240,9 @@ struct DesktopWorkspace {
   }
 
   private dockTabTitle(tab: DesktopDockTab): ResourceStr {
+    if (tab.kind === DesktopDockKind.PLAN && tab.plan?.callId && tab.planTitleResolved !== true) {
+      return $r('app.string.desktop_plan_preview_title');
+    }
     return tab.kind === DesktopDockKind.FILES ? $r('app.string.desktop_dock_file_tab') : tab.title;
   }
 

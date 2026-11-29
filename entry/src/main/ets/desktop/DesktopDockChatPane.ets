@@ -44,6 +44,7 @@ export interface DesktopDockChatActions {
   systemFile: (id: string, path: string, name: string, reveal: boolean) => void;
   referenceFile: (id: string, action: DesktopReferenceAction, path: string, name: string) => void;
   openPlan: (id: string, plan: DesktopPlanDocument) => void;
+  openPendingPlan: (id: string, plan: DesktopPlanDocument) => void;
   openCompaction: (target: DesktopDockChatTarget, sequence: number, isCurrent: () => boolean) => Promise<ResourceStr | undefined>;
   openChanges: (target: DesktopChangeTarget) => void;
   openModels: () => void;
@@ -246,6 +247,11 @@ export struct DesktopDockChatPane {
             this.reference(action, path, name);
           },
           onPlanPreview: (plan: DesktopPlanDocument): void => { this.actions?.openPlan(this.target?.id ?? '', plan); },
+          onPlanReviewMounted: (id: string, plan: DesktopPlanDocument): void => {
+            if (this.shown && this.binding !== undefined && this.target?.id === id && this.snapshot?.sessionId === id) {
+              this.actions?.openPendingPlan(id, plan);
+            }
+          },
           onOpenCompaction: (sequence: number, isCurrent: () => boolean): Promise<ResourceStr | undefined> => {
             const target = this.target;
             return target === undefined ? Promise.resolve(undefined) :

@@ -1,6 +1,6 @@
 import { followSessionAddress, followSubagentAddress } from 'appstate';
 import { MarkdownRenderer } from '../view/MarkdownRenderer';
-import { readDesktopPlan } from './DesktopPlan';
+import { desktopSubmittedPlanTitle, readDesktopPlan } from './DesktopPlan';
 import type { DesktopPlanDocument } from './DesktopPlan';
 import type { DesktopSubagentEntry } from './DesktopSubagents';
 import type { DesktopHostActions } from './DesktopHostActions';
@@ -12,7 +12,8 @@ export struct DesktopPlanPreviewPane {
   @Prop @Watch('loadPlan') child?: DesktopSubagentEntry = undefined;
   @Prop @Watch('loadPlan') document: DesktopPlanDocument | undefined = undefined;
   @Prop @Watch('loadPlan') shown: boolean = false;
-  onClosePreview: () => void = (): void => {};
+  @Prop compact: boolean = false;
+  onRecoveredTitle: (owner: string, document: DesktopPlanDocument, title: string) => void = () => {};
 
   @State private markdown: string = '';
   @State private loading: boolean = false;
@@ -57,6 +58,8 @@ export struct DesktopPlanPreviewPane {
     if (!isCurrent()) { return; }
     this.markdown = markdown;
     this.loading = false;
+    const title = desktopSubmittedPlanTitle(markdown);
+    if (title !== undefined) { this.onRecoveredTitle(sessionId, document, title); }
   }
 
   private retry(): void {
@@ -66,17 +69,6 @@ export struct DesktopPlanPreviewPane {
 
   build() {
     Column() {
-      Row({ space: 8 }) {
-        SymbolGlyph($r('sys.symbol.doc_text')).fontSize(16).fontColor([$r('sys.color.font_secondary')])
-        Text($r('app.string.desktop_plan_preview_title')).fontSize(14).fontWeight(FontWeight.Medium).layoutWeight(1)
-        Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
-          SymbolGlyph($r('sys.symbol.xmark')).fontSize(14).fontColor([$r('sys.color.font_secondary')])
-        }
-        .key('desktopClosePlanPreview').width(30).height(30).padding(0)
-        .accessibilityText($r('app.string.desktop_plan_preview_close')).onClick(this.onClosePreview)
-      }
-      .width('100%').height(42).padding({ left: 12, right: 6 })
-      .border({ width: { bottom: 1 }, color: $r('app.color.workspace_border') })
       if (this.loading) {
         LoadingProgress().width(24).height(24).margin(12).accessibilityText($r('app.string.desktop_plan_preview_loading'))
       } else if (!this.markdown) {
@@ -89,12 +81,12 @@ export struct DesktopPlanPreviewPane {
           Column() {
             MarkdownRenderer({ text: this.markdown })
           }
-          .width('100%').padding(16).alignItems(HorizontalAlign.Start)
+          .width('100%').padding({ top: this.compact ? 16 : 20, bottom: this.compact ? 32 : 40,
+            left: this.compact ? 18 : 24, right: this.compact ? 18 : 24 }).alignItems(HorizontalAlign.Start)
         }
         .key('desktopPlanPreviewDocument').width('100%').layoutWeight(1).align(Alignment.TopStart)
       }
     }
     .width('100%').height('100%').backgroundColor($r('app.color.workspace_canvas'))
-    .border({ width: { left: 1 }, color: $r('app.color.workspace_border') })
   }
 }

@@ -14,7 +14,7 @@ let nextQuestionFocusInstance: number = 0;
 @Component
 export struct DesktopInteractionPane {
   @Prop contentMaxWidth: number = 712;
-  @Prop @Watch('syncClock') request?: DesktopInteraction = undefined;
+  @Prop @Watch('onRequestChanged') request?: DesktopInteraction = undefined;
   @Prop busy: boolean = false;
   @Prop approvalCommand: string = '';
   @Prop typography: DesktopTypography | undefined = undefined;
@@ -23,6 +23,7 @@ export struct DesktopInteractionPane {
     (_id: string, _answers: DesktopQuestionAnswer[]): void => {};
   onPlanDecision: (id: string, approve: boolean) => void = (_id: string, _approve: boolean): void => {};
   onPlanPreview: (plan: DesktopPlanDocument) => void = (_plan: DesktopPlanDocument): void => {};
+  onPlanReviewMounted?: (sessionId: string, plan: DesktopPlanDocument) => void;
   onQuestionProgress: (id: string, progress: DesktopQuestionProgress, engage: boolean) => void =
     (_id: string, _progress: DesktopQuestionProgress, _engage: boolean): void => {};
   onQuestionHold: (id: string) => void = (_id: string): void => {};
@@ -39,6 +40,7 @@ export struct DesktopInteractionPane {
   @State private planApprovalHovered: boolean = false;
   private clock: number = -1;
   private mounted: boolean = false;
+  private planReviewFramePending: boolean = false;
   private composingCustom: boolean = false;
   private optionKeyCode: number = -1;
   private optionKeyTarget: string = '';
@@ -59,6 +61,7 @@ export struct DesktopInteractionPane {
 
   aboutToAppear(): void {
     this.mounted = true;
+    this.schedulePlanReview();
     const request = this.request;
     if (request?.kind !== 'question' || request.planReview !== undefined) { return; }
     const savedProgress = request.questionProgress;
@@ -79,6 +82,24 @@ export struct DesktopInteractionPane {
     });
     this.questionIndex = Math.min(progress?.index ?? 0, Math.max(0, request.questions.length - 1));
     this.syncClock();
+  }
+
+  private onRequestChanged(): void {
+    this.syncClock();
+    this.schedulePlanReview();
+  }
+
+  private schedulePlanReview(): void {
+    if (!this.mounted || this.planReviewFramePending || this.request?.planReview === undefined ||
+      this.onPlanReviewMounted === undefined) { return; }
+    this.planReviewFramePending = true;
+    this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
+      this.planReviewFramePending = false;
+      const request = this.request;
+      if (this.mounted && request?.planReview !== undefined && !request.reviewHidden && !request.questionHidden) {
+        this.onPlanReviewMounted?.(request.sessionId, request.planReview.document);
+      }
+    }));
   }
 
   private syncClock(): void {

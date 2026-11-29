@@ -21,6 +21,7 @@ export interface DesktopDockTab {
   title: string;
   file?: DesktopFileNavigation;
   plan?: DesktopPlanDocument;
+  planTitleResolved?: boolean;
   changes?: DesktopChangeTarget;
   changeLocation?: DesktopChangeLocation;
   chat?: DesktopDockChatTarget;
@@ -219,6 +220,28 @@ export function desktopDockOpen(layout: DesktopDockLayout, tab: DesktopDockTab, 
   }
   next.expanded = true;
   next.focusedFloat = '';
+  return next;
+}
+
+export function desktopDockResolvePlanTitle(layout: DesktopDockLayout, tabId: string, activeSession: string,
+  planOwner: string, document: DesktopPlanDocument, title: string): DesktopDockLayout {
+  if (!activeSession || !planOwner || !document.callId || !title) { return layout; }
+  const matches = (tab: DesktopDockTab): boolean =>
+    tab.id === tabId && tab.kind === DesktopDockKind.PLAN && (tab.sourceSessionId ?? activeSession) === planOwner &&
+    tab.plan?.callId === document.callId && tab.plan?.sequence === document.sequence;
+  const paneIndex = layout.panes.findIndex((pane: DesktopDockPane): boolean => pane.tabs.some(matches));
+  const tabIndex = paneIndex >= 0 ? layout.panes[paneIndex].tabs.findIndex(matches) : -1;
+  const floatIndex = paneIndex >= 0 ? -1 : layout.floats.findIndex((panel: DesktopDockFloat): boolean => matches(panel.tab));
+  const tab = paneIndex >= 0 ? layout.panes[paneIndex].tabs[tabIndex] : layout.floats[floatIndex]?.tab;
+  if (tab === undefined || (tab.title === title && tab.planTitleResolved === true)) { return layout; }
+  const updated: DesktopDockTab = { id: tab.id, kind: tab.kind, title: title, plan: tab.plan,
+    sourceSessionId: tab.sourceSessionId, planTitleResolved: true };
+  const next = copyDock(layout);
+  if (paneIndex >= 0) {
+    next.panes[paneIndex].tabs[tabIndex] = updated;
+  } else {
+    next.floats[floatIndex] = { tab: updated, rect: layout.floats[floatIndex].rect };
+  }
   return next;
 }
 
