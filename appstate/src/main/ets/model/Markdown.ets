@@ -20,9 +20,7 @@
  *    半截围栏会把它后面的所有内容吞进一个代码块——那是更糟的失败模式。
  * 2. **不认识的行内标记原样保留**：`**` 只有一个、`` ` `` 没配对的，一律当普通字符。
  *    宁可少强调一次，也不能把用户的原文吃掉。
- * 3. **不做 HTML、不做表格、不做嵌套列表**：这些要么涉及安全（HTML 注入），
- *    要么需要"块级容器"的排版能力（ArkUI 的 `Text`/`Span` 表达不了表格）。
- *    缺的部分**不假装支持**，原文照显——这也是官方在窄栏下的降级方式。
+ * 3. HTML 和嵌套列表保留原文。GFM 表格单独投影表头、对齐方式及行内样式。
  */
 
 /** 块类型（视图按它分派画法） */
@@ -33,6 +31,7 @@ export enum MdBlockKind {
   LIST_ITEM = 'list-item',
   QUOTE = 'quote',
   RULE = 'rule',
+  TABLE = 'table',
 }
 
 /**
@@ -52,6 +51,19 @@ export interface MdSpan {
   href: string;
 }
 
+export type MdTableAlignment = 'default' | 'left' | 'center' | 'right';
+
+export interface MdTableCell {
+  text: string;
+  spans: MdSpan[];
+}
+
+export interface MdTable {
+  header: MdTableCell[];
+  rows: MdTableCell[][];
+  alignments: MdTableAlignment[];
+}
+
 export interface MdBlock {
   kind: MdBlockKind;
   /** 标题级别 1–6；其它块为 0 */
@@ -68,6 +80,7 @@ export interface MdBlock {
   spans: MdSpan[];
   /** 原文（代码块用；其它块用于无障碍文案与降级） */
   text: string;
+  table?: MdTable;
 }
 
 function span(text: string): MdSpan {
@@ -299,6 +312,97 @@ function listItemOf(line: string): MdBlock | undefined {
   return undefined;
 }
 
+const TABLE_SPACE: RegExp = new RegExp('^[ \\t]+|[ \\t]+$', 'g');
+const TABLE_INDENT: RegExp = new RegExp('^(?: {4}| {0,3}\\t)');
+const TABLE_ALIGNMENT: RegExp = new RegExp('^:?-+:?$');
+const TABLE_LIST: RegExp = new RegExp('^(?:[-+*]|[0-9]{1,9}[.)])(?:[ \\t]|$)');
+const TABLE_HEADING: RegExp = new RegExp('^#{1,6}(?:[ \\t]|$)');
+const TABLE_FENCE: RegExp = new RegExp('^(?:`{3,}[^`]*|~{3,}.*)$');
+const TABLE_RULE: RegExp = new RegExp('^(?:\\*(?:[ \\t]*\\*){2,}|-(?:[ \\t]*-){2,}|_(?:[ \\t]*_){2,})$');
+const TABLE_HTML_BLOCK: RegExp = new RegExp('^<(?:!--|\\?|!\\[CDATA\\[|![a-z]|/?(?:' +
+  'address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|' +
+  'fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hgroup|hr|html|iframe|legend|li|link|' +
+  'main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|pre|script|search|section|style|summary|table|tbody|' +
+  'td|textarea|tfoot|th|thead|title|tr|track|ul)(?:[ \\t/>]|$))', 'i');
+const TABLE_HTML_TAG: RegExp = new RegExp('^(?:</[a-z][a-z0-9-]*[ \\t]*>|<[a-z][a-z0-9-]*' +
+  '([ \\t]+[a-z_:][a-z0-9_.:-]*(?:[ \\t]*=[ \\t]*(?:"[^"]*"|\'[^\']*\'|[^ \\t"\'=<>\\x60]+))?)*[ \\t]*/?>)$', 'i');
+
+interface MdTableRun {
+  table: MdTable;
+  end: number;
+}
+
+/** GFM consumes a single pipe escape, including pipes inside a code span. */
+function tableCellsOf(line: string): string[] {
+  const text = line.replace(TABLE_SPACE, '');
+  const first = text.charAt(0) === '|' ? 1 : 0;
+  let end = text.length;
+  if (end > first && text.charAt(end - 1) === '|' && !escapedAt(text, end - 1)) { end--; }
+  const cells: string[] = [];
+  let cell = '';
+  for (let index = first; index < end; index++) {
+    const character = text.charAt(index);
+    if (character !== '|') {
+      cell += character;
+    } else if (escapedAt(text, index)) {
+      cell = cell.slice(0, -1) + '|';
+    } else {
+      cells.push(cell.replace(TABLE_SPACE, ''));
+      cell = '';
+    }
+  }
+  cells.push(cell.replace(TABLE_SPACE, ''));
+  return cells;
+}
+
+function tableAlignmentsOf(line: string): MdTableAlignment[] | undefined {
+  if (!line.includes('|') && !line.includes(':')) { return undefined; }
+  const delimiter = line.replace(TABLE_SPACE, '');
+  if (TABLE_INDENT.test(line) || TABLE_LIST.test(delimiter)) { return undefined; }
+  const cells = tableCellsOf(delimiter);
+  const alignments: MdTableAlignment[] = [];
+  for (const value of cells) {
+    if (!TABLE_ALIGNMENT.test(value)) { return undefined; }
+    const left = value.startsWith(':');
+    const right = value.endsWith(':');
+    alignments.push(left ? (right ? 'center' : 'left') : (right ? 'right' : 'default'));
+  }
+  return alignments;
+}
+
+function endsTable(line: string): boolean {
+  const text = line.replace(TABLE_SPACE, '');
+  return text.length === 0 || TABLE_INDENT.test(line) || text.startsWith('>') || TABLE_LIST.test(text) ||
+    TABLE_HEADING.test(text) || TABLE_FENCE.test(text) || TABLE_RULE.test(text) ||
+    TABLE_HTML_BLOCK.test(text) || TABLE_HTML_TAG.test(text);
+}
+
+function tableRowOf(cells: string[], columns: number): MdTableCell[] {
+  const row: MdTableCell[] = [];
+  for (let column = 0; column < columns; column++) {
+    const text = column < cells.length ? cells[column] : '';
+    row.push({ text: text, spans: parseInline(text) });
+  }
+  return row;
+}
+
+function tableAt(lines: string[], start: number): MdTableRun | undefined {
+  if (start + 1 >= lines.length) { return undefined; }
+  const alignments = tableAlignmentsOf(lines[start + 1]);
+  if (alignments === undefined || endsTable(lines[start]) ||
+    lines[start].replace(TABLE_SPACE, '') === '|') { return undefined; }
+  const cells = tableCellsOf(lines[start]);
+  if (cells.length !== alignments.length) { return undefined; }
+  const rows: MdTableCell[][] = [];
+  let end = start + 2;
+  while (end < lines.length && !endsTable(lines[end])) {
+    rows.push(tableRowOf(tableCellsOf(lines[end]), alignments.length));
+    end++;
+  }
+  const table: MdTable = { header: tableRowOf(cells, alignments.length), rows: rows, alignments: alignments };
+  return { table: table, end: end };
+}
+
 /**
  * 把一段文本切成块。**不抛异常、不吃字符**：任何"看不懂"的行都会原样落在段落里。
  */
@@ -307,7 +411,7 @@ export function parseMarkdown(src: string): MdBlock[] {
   if (src.length === 0) {
     return out;
   }
-  const lines: string[] = src.split('\r\n').join('\n').split('\n');
+  const lines: string[] = src.split('\r\n').join('\n').split('\r').join('\n').split('\n');
   let paragraph: string[] = [];
   let i: number = 0;
 
@@ -325,6 +429,16 @@ export function parseMarkdown(src: string): MdBlock[] {
 
   while (i < lines.length) {
     const line: string = lines[i];
+    const table = tableAt(lines, i);
+    if (table !== undefined) {
+      flush();
+      out.push({
+        kind: MdBlockKind.TABLE, level: 0, ordered: false, marker: '', lang: '',
+        closed: true, spans: [], text: lines.slice(i, table.end).join('\n'), table: table.table,
+      });
+      i = table.end;
+      continue;
+    }
     const fence: string = fenceCharOf(line);
     if (fence.length > 0) {
       flush();
@@ -403,6 +517,12 @@ export function parseMarkdown(src: string): MdBlock[] {
   return out;
 }
 
+function plainInlineOf(spans: MdSpan[]): string {
+  let line: string = '';
+  for (const span of spans) { line += span.text; }
+  return line;
+}
+
 /**
  * 无障碍/降级用的纯文本（去掉标记，只留内容）。
  *
@@ -420,11 +540,15 @@ export function plainTextOf(blocks: MdBlock[]): string {
       parts.push(b.text);
       continue;
     }
-    let line: string = '';
-    for (let k = 0; k < b.spans.length; k++) {
-      line += b.spans[k].text;
+    const table = b.table;
+    if (b.kind === MdBlockKind.TABLE && table !== undefined) {
+      parts.push(table.header.map((cell: MdTableCell): string => plainInlineOf(cell.spans)).join('\t'));
+      for (const row of table.rows) {
+        parts.push(row.map((cell: MdTableCell): string => plainInlineOf(cell.spans)).join('\t'));
+      }
+      continue;
     }
-    parts.push(line);
+    parts.push(plainInlineOf(b.spans));
   }
   return parts.join('\n');
 }

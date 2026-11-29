@@ -16,6 +16,7 @@
  */
 
 import { Border, Fs, Lh, MdBlock, MdBlockKind, MdSpan, Radius, SemanticColor, Sp, parseMarkdown, plainTextOf } from 'appstate';
+import type { MdTable, MdTableAlignment, MdTableCell } from 'appstate';
 import lazy { SelectionContainer, SelectionContainerController, SelectionContainerEditMenuOptions,
   SelectionContainerOptions, SelectionContainerAttribute } from '@kit.ArkUI';
 import { deviceInfo } from '@kit.BasicServicesKit';
@@ -27,6 +28,10 @@ import hilog from '@ohos.hilog';
 
 const DOMAIN: number = 0xD5A2;
 const TAG: string = 'dshm/markdown';
+const TABLE_COLUMN_MIN: number = 100;
+const TABLE_COLUMN_MAX: number = 320;
+const TABLE_PAD_X: number = 16;
+const TABLE_PAD_Y: number = 10;
 
 @Component
 export struct MarkdownRenderer {
@@ -52,9 +57,12 @@ export struct MarkdownRenderer {
   onQuote?: (sessionId: string, excerpt: string) => boolean;
 
   @State blocks: MdBlock[] = [];
+  @State private tableViewport: number = 0;
   @State private crossBlockSelection: boolean = false;
   private selectionController?: SelectionContainerController;
-  private readonly quoteTextOptions: Map<number, TextOptions> = new Map();
+  private readonly quoteTextOptions: Map<string, TextOptions> = new Map();
+  private readonly tablePreferred: Map<MdTable, number[]> = new Map();
+  private measuredTableStyle: string = '';
   private mounted: boolean = false;
 
   aboutToAppear(): void {
@@ -69,6 +77,7 @@ export struct MarkdownRenderer {
   }
 
   onTextChanged(): void {
+    this.tablePreferred.clear();
     this.blocks = parseMarkdown(this.text);
     this.refreshQuoteSelection();
   }
@@ -80,7 +89,8 @@ export struct MarkdownRenderer {
   private refreshQuoteSelection(): void {
     if (!this.mounted) { return; }
     this.selectionController?.clearTextSelection();
-    const eligible = deviceInfo.sdkApiVersion >= 26 && this.quoteOwner.length > 0 && this.blocks.length > 1 &&
+    const eligible = deviceInfo.sdkApiVersion >= 26 && this.quoteOwner.length > 0 &&
+      (this.blocks.length > 1 || this.blocks.some((block: MdBlock): boolean => block.kind === MdBlockKind.TABLE)) &&
       !this.blocks.some((block: MdBlock): boolean => block.kind === MdBlockKind.CODE && !block.closed);
     if (eligible && this.selectionController === undefined) {
       try {
@@ -141,7 +151,8 @@ export struct MarkdownRenderer {
   private Blocks() {
     ForEach(this.blocks, (b: MdBlock, index: number) => {
       this.blockView(b, index)
-    }, (b: MdBlock, index: number) => `${index}:${b.kind}:${b.text.length}`)
+    }, (b: MdBlock, index: number) => b.kind === MdBlockKind.TABLE ? index + ':table:' + b.text :
+      `${index}:${b.kind}:${b.text.length}`)
   }
 
   @Builder
@@ -154,6 +165,8 @@ export struct MarkdownRenderer {
       this.listRow(b, index)
     } else if (b.kind === MdBlockKind.QUOTE) {
       this.quoteBlock(b, index)
+    } else if (b.kind === MdBlockKind.TABLE && b.table !== undefined) {
+      this.markdownTable(b.table, index, this.tableColumnWidths(b.table))
     } else if (b.kind === MdBlockKind.RULE) {
       Divider().color(SemanticColor.DIVIDER).width('100%')
     } else {
@@ -170,25 +183,7 @@ export struct MarkdownRenderer {
   @Builder
   inlineText(b: MdBlock, weight: FontWeight, index: number) {
     Text(undefined, this.blockTextOptions(index)) {
-      ForEach(b.spans, (sp: MdSpan) => {
-        Span(sp.text)
-          .fontSize(sp.code && this.typography !== undefined ? this.typography.codeSize + 1 : this.inlineSize(b))
-          .fontWeight(sp.bold ? FontWeight.Bold : weight)
-          .fontStyle(sp.italic ? FontStyle.Italic : FontStyle.Normal)
-          .fontColor(sp.code ? SemanticColor.BRAND
-            : (sp.href.length > 0 ? SemanticColor.BRAND : this.bodyColor()))
-          .decoration({
-            type: sp.strike ? TextDecorationType.LineThrough
-              : (sp.href.length > 0 ? TextDecorationType.Underline : TextDecorationType.None),
-            color: sp.href.length > 0 ? SemanticColor.BRAND : this.bodyColor()
-          })
-          .fontFamily(sp.code ? this.typography?.codeFamily ?? 'monospace' : this.typography?.textFamily ?? '')
-          .onClick(() => {
-            if (sp.href.length > 0) {
-              this.openLink(sp.href);
-            }
-          })
-      })
+      this.inlineSpans(b.spans, weight, this.inlineSize(b), false)
     }
     .fontSize(this.inlineSize(b))
     .lineHeight(this.typography === undefined ? this.inlineSize(b) * Lh.BODY : this.inlineSize(b) + 10)
@@ -196,6 +191,122 @@ export struct MarkdownRenderer {
     .textAlign(TextAlign.Start)
     .copyOption(CopyOptions.LocalDevice)
     .editMenuOptions(this.quoteMenu(b, this.quoteOwner, index))
+  }
+
+  @Builder
+  private inlineSpans(spans: MdSpan[], weight: FontWeight, size: number, tableCell: boolean) {
+    ForEach(spans, (sp: MdSpan) => {
+      Span(sp.text)
+        .fontSize(sp.code ? (tableCell ? this.typography?.codeSize ?? 11 : this.typography === undefined ?
+          size : this.typography.codeSize + 1) : size)
+        .fontWeight(sp.bold ? FontWeight.Bold : weight)
+        .fontStyle(sp.italic ? FontStyle.Italic : FontStyle.Normal)
+        .fontColor(sp.code || sp.href.length > 0 ? SemanticColor.BRAND : this.bodyColor())
+        .decoration({
+          type: sp.strike ? TextDecorationType.LineThrough :
+            (sp.href.length > 0 ? TextDecorationType.Underline : TextDecorationType.None),
+          color: sp.href.length > 0 ? SemanticColor.BRAND : this.bodyColor()
+        })
+        .fontFamily(sp.code ? this.typography?.codeFamily ?? 'monospace' : this.typography?.textFamily ?? '')
+        .onClick((): void => { if (sp.href.length > 0) { this.openLink(sp.href); } })
+    })
+  }
+
+  private tableFontSize(): number {
+    return this.typography?.textSize ?? Fs.BODY;
+  }
+
+  private preferredTableWidths(table: MdTable): number[] {
+    const family = this.typography?.textFamily ?? '';
+    const fontSize = this.tableFontSize();
+    const style = family + ':' + fontSize;
+    if (style !== this.measuredTableStyle) {
+      this.measuredTableStyle = style;
+      this.tablePreferred.clear();
+    }
+    const cached = this.tablePreferred.get(table);
+    if (cached !== undefined) { return cached; }
+    const ui = this.getUIContext();
+    const measure = ui.getMeasureUtils();
+    const widths: number[] = [];
+    for (let col = 0; col < table.header.length; col++) {
+      let longest = TABLE_COLUMN_MIN;
+      for (let row = 0; row <= table.rows.length && longest < TABLE_COLUMN_MAX; row++) {
+        const cell = row === 0 ? table.header[col] : table.rows[row - 1][col];
+        const text = this.spansText(cell.spans);
+        const pixels = measure.measureText({ textContent: text, fontSize: fontSize, fontFamily: family,
+          fontWeight: row === 0 ? FontWeight.Medium : FontWeight.Normal });
+        if (Number.isFinite(pixels)) {
+          longest = Math.min(TABLE_COLUMN_MAX, Math.max(longest, Math.ceil(ui.px2vp(pixels)) + TABLE_PAD_X * 2));
+        }
+      }
+      widths.push(longest);
+    }
+    this.tablePreferred.set(table, widths);
+    return widths;
+  }
+
+  private tableColumnWidths(table: MdTable): number[] {
+    const widths = this.preferredTableWidths(table);
+    const columns = widths.length;
+    const viewport = this.tableViewport;
+    const total = widths.reduce((sum: number, width: number): number => sum + width, 0);
+    if (columns >= 4 || columns === 0 || viewport <= 0) { return widths; }
+    if (viewport >= total) {
+      return widths.map((width: number): number => width + (viewport - total) / columns);
+    }
+    const minimum = columns * TABLE_COLUMN_MIN;
+    if (viewport <= minimum) { return widths.map((_width: number): number => TABLE_COLUMN_MIN); }
+    const scale = (viewport - minimum) / (total - minimum);
+    return widths.map((width: number): number => TABLE_COLUMN_MIN + (width - TABLE_COLUMN_MIN) * scale);
+  }
+
+  private tableAlignment(alignment: MdTableAlignment): TextAlign {
+    if (alignment === 'center') { return TextAlign.Center; }
+    if (alignment === 'right') { return TextAlign.End; }
+    return TextAlign.Start;
+  }
+
+  @Builder
+  private markdownTable(table: MdTable, index: number, widths: number[]) {
+    Scroll() {
+      Column() {
+        this.markdownTableRow(table.header, table.alignments, widths, 'desktopMarkdownTableHeader-' + index, true)
+        ForEach(table.rows, (row: MdTableCell[], rowIndex: number): void => {
+          this.markdownTableRow(row, table.alignments, widths, 'desktopMarkdownTableCell-' + index + '-' + rowIndex, false)
+        }, (row: MdTableCell[], rowIndex: number): string => rowIndex + ':' + widths.join('/') + ':' +
+          row.map((cell: MdTableCell): string => cell.text).join('\u0001'))
+      }.alignItems(HorizontalAlign.Start)
+    }.width('100%').scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Auto).edgeEffect(EdgeEffect.None)
+      .key('desktopMarkdownTable-' + index)
+      .onAreaChange((_previous: Area, area: Area): void => {
+        const width = Math.round(Number(area.width));
+        if (width > 0 && width !== this.tableViewport) { this.tableViewport = width; }
+      })
+  }
+
+  @Builder
+  private markdownTableRow(cells: MdTableCell[], alignments: MdTableAlignment[], widths: number[], prefix: string, header: boolean) {
+    Row() {
+      ForEach(cells, (cell: MdTableCell, col: number): void => {
+        this.markdownTableCell(cell, alignments[col], widths[col], prefix + '-' + col, header,
+          col === 0 ? 0 : TABLE_PAD_X, col === cells.length - 1 && !header ? 0 : TABLE_PAD_X)
+      }, (cell: MdTableCell, col: number): string => col + ':' + widths[col] + ':' + alignments[col] + ':' + cell.text)
+    }.alignItems(VerticalAlign.Center)
+      .border({ width: { bottom: Border.HAIRLINE }, color: header ? SemanticColor.DIVIDER : $r('app.color.workspace_border') })
+  }
+
+  @Builder
+  private markdownTableCell(cell: MdTableCell, alignment: MdTableAlignment, width: number, key: string, header: boolean,
+    left: number, right: number) {
+    Text(undefined, this.quoteOptions(key)) {
+      this.inlineSpans(cell.spans, header ? FontWeight.Medium : FontWeight.Normal, this.tableFontSize(), true)
+    }.key(key).width(width).constraintSize({ minHeight: this.tableFontSize() + TABLE_PAD_Y * 2 })
+      .padding({ left: left, right: right, top: TABLE_PAD_Y, bottom: TABLE_PAD_Y })
+      .textAlign(this.tableAlignment(alignment)).fontSize(this.tableFontSize())
+      .lineHeight(this.tableFontSize() + 6).fontColor(this.bodyColor())
+      .copyOption(cell.spans.length === 0 ? CopyOptions.None : CopyOptions.LocalDevice)
+      .editMenuOptions(this.textQuoteMenu((): string => this.spansText(cell.spans), this.quoteOwner, key))
   }
 
   /**
@@ -286,18 +397,26 @@ export struct MarkdownRenderer {
   }
 
   private blockTextOptions(index: number): TextOptions | undefined {
+    return this.quoteOptions(String(index));
+  }
+
+  private quoteOptions(key: string): TextOptions | undefined {
     if (this.crossBlockSelection || this.quoteSourceKey.length === 0) { return undefined; }
-    const existing = this.quoteTextOptions.get(index);
+    const existing = this.quoteTextOptions.get(key);
     if (existing !== undefined) { return existing; }
     const options: TextOptions = { controller: new TextController() };
-    this.quoteTextOptions.set(index, options);
+    this.quoteTextOptions.set(key, options);
     return options;
   }
 
   private quoteMenu(block: MdBlock, owner: string, index: number): EditMenuOptions {
-    const controller = this.blockTextOptions(index)?.controller;
-    return desktopTranscriptQuoteMenu(
-      (): string => block.kind === MdBlockKind.CODE ? block.text : this.spansText(block.spans),
+    return this.textQuoteMenu((): string => block.kind === MdBlockKind.CODE ? block.text : this.spansText(block.spans),
+      owner, String(index));
+  }
+
+  private textQuoteMenu(readText: () => string, owner: string, key: string): EditMenuOptions {
+    const controller = this.quoteOptions(key)?.controller;
+    return desktopTranscriptQuoteMenu(readText,
       (): boolean => this.mayQuote(owner),
       (excerpt: string): boolean => this.onQuote?.(owner, excerpt) ?? false,
       (): void => { if (controller !== undefined) { clearDesktopTranscriptTextSelection(controller); } });

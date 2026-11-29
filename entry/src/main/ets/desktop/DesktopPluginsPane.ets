@@ -51,6 +51,7 @@ interface DesktopPluginRow {
   enabled: boolean;
   toggle: boolean;
   readOnly: boolean;
+  readOnlyReason: string;
   removable: boolean;
   installed: boolean;
   official: boolean;
@@ -89,7 +90,8 @@ function pluginRows(result: RpcResult, bundle: boolean, locale: string = ''): De
       const id = getString(value, bundle ? 'name' : 'entryId') ?? '';
       const enabled = getBoolean(value, 'enabled') === true;
       const installed = getBoolean(value, 'installed') === true;
-      const readOnly = !!getString(value, 'readOnlyReason');
+      const readOnlyReason = getString(value, 'readOnlyReason') ?? '';
+      const readOnly = readOnlyReason.length > 0;
       if (id.length === 0) { continue; }
       const target = getRecord(value, 'installTarget');
       const availability = bundle ? getString(value, 'availability') ?? '' : '';
@@ -115,6 +117,7 @@ function pluginRows(result: RpcResult, bundle: boolean, locale: string = ''): De
         beta: getBoolean(meta, 'beta') === true,
         artwork: desktopPluginIcon(getString(meta, 'icon') ?? ''),
         readOnly: readOnly,
+        readOnlyReason: readOnlyReason,
         availability: availability,
         unsupportedPlatform: unsupportedPlatform,
         enabled: enabled,
@@ -1027,7 +1030,7 @@ export struct DesktopPluginsPane {
 
   private toggleBundle(name: string, enabled: boolean): void {
     const row = this.bundles.find((item: DesktopPluginRow): boolean => item.id === name);
-    if (!this.active || this.busy || row?.toggle !== true || row.enabled === enabled) { return; }
+    if (!this.active || row === undefined || !this.bundleSwitchEnabled(row) || row.enabled === enabled) { return; }
     if (enabled && row.availability === 'missing') {
       this.openInstall('', '', { name: row.id, version: row.installVersion, spec: row.installSpec,
         description: row.description });
@@ -1040,13 +1043,9 @@ export struct DesktopPluginsPane {
 
   private rowActions(row: DesktopPluginRow): MenuElement[] {
     const result: MenuElement[] = [];
-    if (row.toggle) {
+    if (row.toggle && this.tab !== 'bundles') {
       result.push({ value: row.enabled ? '停用' : '启用', action: (): void => {
-        if (this.tab === 'bundles') {
-          this.toggleBundle(row.id, !row.enabled);
-        } else {
-          this.mutate('pluginManager/setPluginEnabled', { 'id': row.id, 'enabled': !row.enabled });
-        }
+        this.mutate('pluginManager/setPluginEnabled', { 'id': row.id, 'enabled': !row.enabled });
       } });
     }
     if (row.installSpec.length > 0 && !row.unsupportedPlatform && !row.readOnly) {
@@ -1079,6 +1078,31 @@ export struct DesktopPluginsPane {
   @Builder
   private CardTag(label: Resource, color: Resource) {
     Text(label).fontSize(11).fontColor(color).lineHeight(16).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+  }
+
+  private bundleSwitchEnabled(row: DesktopPluginRow): boolean {
+    return row.toggle && !this.busy && !this.installer.busy() && this.maintenance.phase !== 'running';
+  }
+
+  private bundleReadOnlyLabel(reason: string): Resource {
+    if (reason === 'management-required') { return $r('app.string.desktop_plugin_list_management_required'); }
+    if (reason === 'unaddressable') { return $r('app.string.desktop_plugin_list_unaddressable'); }
+    return $r('app.string.desktop_plugin_list_read_only');
+  }
+
+  private bundleSwitchDescription(row: DesktopPluginRow): string {
+    return row.readOnly ? this.getUIContext().getHostContext()?.resourceManager
+      .getStringSync(this.bundleReadOnlyLabel(row.readOnlyReason)) ?? '' : '';
+  }
+
+  @Builder
+  private BundleEnableSwitch(row: DesktopPluginRow, detail: boolean) {
+    Toggle({ type: ToggleType.Switch, isOn: row.enabled }).width(36).height(22)
+      .key((detail ? 'desktopPluginDetailToggle-' : 'desktopPluginToggle-') + row.id)
+      .accessibilityText($r('app.string.desktop_plugin_list_toggle', row.title))
+      .accessibilityDescription(this.bundleSwitchDescription(row))
+      .enabled(this.bundleSwitchEnabled(row))
+      .onChange((enabled: boolean): void => { this.toggleBundle(row.id, enabled); })
   }
 
   @Builder
@@ -1122,12 +1146,7 @@ export struct DesktopPluginsPane {
           }.width('100%')
         }.padding(8).borderRadius(10).layoutWeight(1).key('desktopPluginBundle-' + row.id)
           .onClick((): void => { this.openBundle(row.id); })
-        Toggle({ type: ToggleType.Switch, isOn: row.enabled }).width(36).height(22)
-          .key('desktopPluginToggle-' + row.id).accessibilityText($r('app.string.desktop_plugin_list_toggle', row.title))
-          .enabled(row.toggle && !this.busy && !this.installer.busy() && this.maintenance.phase !== 'running')
-          .onChange((enabled: boolean): void => {
-            if (enabled !== row.enabled) { this.toggleBundle(row.id, enabled); }
-          })
+        this.BundleEnableSwitch(row, false)
       }.width('100%').padding({ right: 8 })
       if (row.unsupportedPlatform) {
         Text($r('app.string.desktop_plugin_unsupported_platform')).key('desktopPluginUnavailable-' + row.id)
@@ -1238,7 +1257,13 @@ export struct DesktopPluginsPane {
           .enabled(row.removable && !this.busy && !this.installer.busy() && this.maintenance.phase !== 'running')
           .fontColor($r('app.color.workspace_status_error')).onClick((): void => { this.offerRemove(row); })
       }
+      Blank().layoutWeight(1)
+      this.BundleEnableSwitch(row, true)
     }.width('100%')
+    if (row.readOnly) {
+      Text(this.bundleReadOnlyLabel(row.readOnlyReason)).key('desktopPluginDetailReadOnly-' + row.id)
+        .fontSize(13).fontColor($r('sys.color.font_secondary')).width('100%')
+    }
     if (this.versionOwner === row.id) {
       if (this.versionStatus) {
         Text(this.versionStatus).fontSize(13).fontColor($r('sys.color.font_secondary'))
