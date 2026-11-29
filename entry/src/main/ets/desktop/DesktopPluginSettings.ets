@@ -237,6 +237,12 @@ export struct DesktopPluginSettings {
     if (raw === undefined || edit.namespace === WEB_SETTINGS || edit.field.endsWith('Billing') ||
       (edit.namespace === WORKTREE_SETTINGS && typeof raw === 'boolean')) { return edit; }
     const text = String(raw).trim();
+    const webLimit = this.webLimit(edit.namespace, edit.field);
+    if (webLimit !== undefined) {
+      const value = text ? Number(text) : undefined;
+      return value !== undefined && (!Number.isInteger(value) || value < 1 || value > webLimit) ? undefined :
+        { namespace: edit.namespace, field: edit.field, value: value };
+    }
     if (edit.field === 'baseURL') {
       return text && !new RegExp('^https?://[^\\s/]+(?:/[^\\s]*)?$', 'i').test(text) ? undefined :
         { namespace: edit.namespace, field: edit.field, value: text || undefined };
@@ -247,6 +253,24 @@ export struct DesktopPluginSettings {
       { namespace: edit.namespace, field: edit.field, value: number };
   }
 
+  private webLimit(namespace: string, field: string): number | undefined {
+    if (namespace === WEB_API_SETTINGS && field === 'count') { return 50; }
+    if (namespace === WEB_LEGACY_SETTINGS && field === 'maxUses') { return Number.POSITIVE_INFINITY; }
+    return undefined;
+  }
+
+  private invalidWebLimit(namespace: string, field: string): boolean {
+    if (this.webLimit(namespace, field) === undefined) { return false; }
+    const edit = this.foundEdit(namespace, field);
+    return edit !== undefined && this.normalized(edit) === undefined;
+  }
+
+  private invalidWebLimits(): boolean {
+    return this.invalidWebLimit(WEB_API_SETTINGS, 'count') || this.invalidWebLimit(WEB_LEGACY_SETTINGS, 'maxUses');
+  }
+
+  private canChooseWebProvider(): boolean { return this.canEdit() && !this.invalidWebLimits(); }
+
   private hasDraft(namespaces: string[]): boolean {
     return this.edits.some((edit: DesktopPluginEdit): boolean => namespaces.includes(edit.namespace)) ||
       (namespaces.includes(WEB_SETTINGS) && !!this.keyDraft.trim()) ||
@@ -255,7 +279,8 @@ export struct DesktopPluginSettings {
 
   private async save(namespaces: string[]): Promise<void> {
     const host = this.host;
-    if (host === undefined || !this.canEdit() || !this.hasDraft(namespaces)) { return; }
+    if (host === undefined || !this.canEdit() || !this.hasDraft(namespaces) ||
+      (namespaces.includes(WEB_SETTINGS) && this.invalidWebLimits())) { return; }
     const pending: DesktopPluginEdit[] = [];
     this.feedbackScope = namespaces[0];
     this.problem = '';
@@ -328,7 +353,7 @@ export struct DesktopPluginSettings {
     const items: MenuElement[] = [];
     if (this.providerAllowsAutomatic(field)) {
       items.push({ value: $r('app.string.desktop_web_provider_automatic'), action: (): void => {
-        if (this.canEdit() && this.providerAllowsAutomatic(field) && this.field(WEB_SETTINGS, field)) {
+        if (this.canChooseWebProvider() && this.providerAllowsAutomatic(field) && this.field(WEB_SETTINGS, field)) {
           this.choose(WEB_SETTINGS, field, '');
         }
       } });
@@ -336,7 +361,7 @@ export struct DesktopPluginSettings {
     const registered = desktopWebProviders(this.providers, capability);
     for (const row of registered) {
       items.push({ value: row.title, action: (): void => {
-        if (row.id !== selected) { this.choose(WEB_SETTINGS, field, row.id); }
+        if (this.canChooseWebProvider() && row.id !== selected) { this.choose(WEB_SETTINGS, field, row.id); }
       } });
     }
     if (selected && !registered.some((row: DesktopWebProvider): boolean => row.id === selected)) {
@@ -416,6 +441,10 @@ export struct DesktopPluginSettings {
         .onChange((text: string): void => {
           if (text !== this.field(namespace, field)) { this.stage(namespace, field, text); }
         })
+      if (this.invalidWebLimit(namespace, field)) {
+        Text(field === 'count' ? $r('app.string.desktop_web_invalid_count') : $r('app.string.desktop_web_invalid_max_uses'))
+          .key('pluginSettingInvalid-' + field).fontSize(12).fontColor($r('app.color.workspace_status_error')).width('100%')
+      }
       if (this.foundEdit(namespace, field) !== undefined) {
         Text('当前生效：' + (desktopPluginField(this.document(namespace), field) || '默认值'))
           .fontSize(12).fontColor($r('sys.color.font_secondary'))
@@ -427,7 +456,8 @@ export struct DesktopPluginSettings {
   private Save(namespaces: string[], key: string) {
     Row() {
       Blank()
-      Button(this.saving ? '保存中…' : '保存').key(key).enabled(this.canEdit() && this.hasDraft(namespaces))
+      Button(this.saving ? '保存中…' : '保存').key(key).enabled(this.canEdit() && this.hasDraft(namespaces) &&
+        (!namespaces.includes(WEB_SETTINGS) || !this.invalidWebLimits()))
         .onClick((): void => { this.save(namespaces); })
     }.width('100%')
   }
@@ -437,7 +467,7 @@ export struct DesktopPluginSettings {
     Column({ space: 5 }) {
       Text(title).fontSize(14).width('100%')
       Button(this.providerName(capability, field), { buttonStyle: ButtonStyleMode.TEXTUAL })
-        .key('pluginSetting-' + field).enabled(this.canEdit())
+        .key('pluginSetting-' + field).enabled(this.canChooseWebProvider())
         .bindMenu(this.providerChoices(capability, field), desktopMenuOptions(Placement.BottomLeft))
       if (this.providerFailure) {
         Row({ space: 8 }) {

@@ -66,6 +66,8 @@ import { DesktopSkill, desktopMayHaveSkillReference, desktopSkillCandidates } fr
 import { desktopPreparingSkillTool } from './DesktopSkillToolModel';
 import { DesktopSkillToolRow } from './DesktopSkillToolRow';
 import type { DesktopCommand, DesktopCommandRecord, DesktopSlashToken } from './DesktopCommands';
+import { loadDesktopPluginComponentSearch } from './DesktopPluginComponentSearch';
+import type { DesktopPluginComponentSearchFactory } from './DesktopPluginComponentSearch';
 import { desktopMenuOptions, desktopPluginEntryItems } from './DesktopMenuOptions';
 import { DesktopModelPicker } from './DesktopModelPicker';
 import { activeDesktopReference, desktopReferenceChoices, desktopReferenceCrumbs, desktopReferenceText,
@@ -371,6 +373,8 @@ export struct DesktopConversationPane {
   private dismissedDraft?: string;
   @State private palette: string = '';
   @State private commandLauncherDraft?: DesktopComposerDraft = undefined;
+  @State private commandSearchLoading: boolean = false;
+  private commandSearchFactory?: DesktopPluginComponentSearchFactory;
   @State private query: string = '';
   @State private leading: boolean = true;
   @State private paletteFilter: string = '';
@@ -453,6 +457,7 @@ export struct DesktopConversationPane {
     clearTimeout(this.historyCommitTimer);
     clearTimeout(this.historyProbeTimer);
     this.composerReady = false;
+    this.commandSearchLoading = false;
     clearTimeout(this.composerQuoteLayoutTimer);
     this.composerQuoteLayoutTimer = -1;
     this.composerQuoteLayoutVersion++;
@@ -1531,6 +1536,7 @@ export struct DesktopConversationPane {
     this.leading = token.leading;
     if (refresh) { this.highlight = 0; }
     this.palette = 'commands';
+    this.requestCommandSearch();
     this.requestCommandCatalog();
     this.requestSkillCatalog();
   }
@@ -1540,6 +1546,16 @@ export struct DesktopConversationPane {
     if (snapshot !== undefined && !snapshot.commands && !snapshot.commandLoading && !snapshot.commandError) {
       this.onLoadCommands();
     }
+  }
+
+  private requestCommandSearch(): void {
+    if (!this.query || this.commandSearchFactory !== undefined || this.commandSearchLoading) { return; }
+    this.commandSearchLoading = true;
+    loadDesktopPluginComponentSearch().then((factory: DesktopPluginComponentSearchFactory): void => {
+      if (this.composerReady) { this.commandSearchFactory = factory; }
+    }).catch((): void => {}).finally((): void => {
+      if (this.composerReady) { this.commandSearchLoading = false; }
+    });
   }
 
   private composerCommandsAvailable(): boolean {
@@ -1592,7 +1608,7 @@ export struct DesktopConversationPane {
   }
 
   private paletteCommands(): DesktopCommand[] {
-    return commandCandidates(this.snapshot?.commands ?? [], this.query, this.leading);
+    return commandCandidates(this.snapshot?.commands ?? [], this.query, this.leading, this.commandSearchFactory);
   }
 
   private modelKey(option: ModelOption): string {
@@ -2294,7 +2310,8 @@ export struct DesktopConversationPane {
   }
 
   private submitComposerEnter(accelerated: boolean, repeat: boolean): void {
-    if (this.palette === 'reference' && this.referenceLoading) { return; }
+    if ((this.palette === 'reference' && this.referenceLoading) ||
+      (this.palette === 'commands' && this.query.length > 0 && this.commandSearchLoading)) { return; }
     const rows = this.palette ? this.paletteRows() : [];
     const item = rows[this.highlight] ?? rows[0];
     if (item !== undefined) { this.pickPalette(item.id); }
@@ -2308,6 +2325,7 @@ export struct DesktopConversationPane {
       highlight: this.highlight, scroller: this.paletteScroller, agreed: this.agreed,
       riskPreset: this.riskPreset, loading: this.palette === 'reference' ? this.referenceLoading :
         this.palette === 'commands' ? this.snapshot?.commandLoading === true ||
+          (this.query.length > 0 && this.commandSearchLoading) ||
           (this.commandLauncherDraft === undefined && this.snapshot?.skillsLoading === true) :
           (this.palette === 'model' && this.snapshot?.modelsLoading === true),
       error: this.palette === 'reference' ? this.referenceError : this.palette === 'commands' ?

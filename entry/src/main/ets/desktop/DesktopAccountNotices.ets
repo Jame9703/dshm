@@ -51,6 +51,7 @@ export class DesktopAccountNotices {
   private active: boolean = true;
   private signedIn: boolean = false;
   private watchVersion: number = 0;
+  private watchInterrupted: boolean = false;
   private accountVersion: number = 0;
   private localeVersion: number = 0;
   private locale: string = desktopAccountLocale();
@@ -101,35 +102,40 @@ export class DesktopAccountNotices {
   connect(): void {
     if (!this.active || this.stopWatch !== undefined) { return; }
     const version = ++this.watchVersion;
-    const ended = (): void => {
-      if (version === this.watchVersion) {
-        this.watchVersion++;
-        this.stopWatch = undefined;
-        this.clearAccount();
-        this.onAccountState();
-        this.publishAccount();
-      }
+    const ended = (interrupted: boolean): void => {
+      if (version !== this.watchVersion) { return; }
+      this.watchVersion++;
+      this.stopWatch = undefined;
+      this.watchInterrupted = interrupted;
+      // A carrier ending does not establish that this Host's stored credential was removed.
+      if (interrupted) { return; }
+      this.clearAccount();
+      this.onAccountState();
+      this.publishAccount();
     };
     this.stopWatch = this.host.watch('account/watch', {}, {
       onItem: (frame: Object): void => {
         if (version !== this.watchVersion) { return; }
         const state = getRecord(frame, 'state');
-        if (state === undefined) { return; }
+        const status = getString(state, 'status');
+        if (state === undefined || (status !== 'signed-out' && status !== 'credential-stored')) { return; }
         const credentialsChanged = getString(frame, 'type') === 'credentials-changed';
+        const recovered = this.watchInterrupted;
+        this.watchInterrupted = false;
         this.onAccountState(state, credentialsChanged);
-        if (credentialsChanged || getString(state, 'status') !== 'credential-stored') {
+        if (credentialsChanged || recovered || status === 'signed-out') {
           this.clearAccount();
         }
-        if (!this.signedIn && getString(state, 'status') === 'credential-stored') {
+        if (!this.signedIn && status === 'credential-stored') {
           this.signedIn = true;
           this.read(this.accountVersion);
         }
         this.publishAccount(state);
       },
-      onError: ended,
-      onEnd: ended
+      onError: (code: string): void => { ended(code.startsWith('carrier/')); },
+      onEnd: (): void => { ended(true); }
     });
-    if (this.stopWatch === undefined) { ended(); }
+    if (this.stopWatch === undefined) { ended(true); }
   }
 
   stop(): void {

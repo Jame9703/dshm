@@ -1,4 +1,5 @@
 import { getArray, getBoolean, getNumber, getRecord, getString } from 'connection';
+import type { DesktopPluginComponentSearchFactory, DesktopPluginComponentSearchKeys } from './DesktopPluginComponentSearch';
 
 export interface DesktopCommand {
   name: string;
@@ -101,17 +102,24 @@ export function activeDesktopSlash(text: string, caret: number): DesktopSlashTok
   return undefined;
 }
 
-export function commandCandidates(commands: DesktopCommand[], query: string, leading: boolean): DesktopCommand[] {
+export function commandCandidates(commands: DesktopCommand[], query: string, leading: boolean,
+  search?: DesktopPluginComponentSearchFactory): DesktopCommand[] {
   const native: DesktopCommand[] = [
     { name: 'file', alias: '文件', label: '文件', description: '添加附件', kind: 'file', attachments: true },
     { name: 'model', alias: '模型', label: '模型', description: '切换当前会话的模型', kind: 'model', attachments: false }
   ];
   const all = [...commands, ...native.filter((choice: DesktopCommand): boolean =>
     !commands.some((command: DesktopCommand): boolean => command.name === choice.name))];
+  const eligible = all.filter((item: DesktopCommand): boolean => leading || item.hint === undefined || item.kind === 'feedback');
+  if (query && search !== undefined) {
+    const keys = eligible.map((item: DesktopCommand): DesktopPluginComponentSearchKeys =>
+      ({ fuzzy: [item.name, item.label], substring: [] }));
+    return search(keys)(query).map((index: number): DesktopCommand => eligible[index]);
+  }
   const order = ['file', 'goal', 'plan', 'feedback', 'compact', 'permission', 'model', 'export'];
   const needle = query.toLowerCase();
-  return all.filter((item: DesktopCommand): boolean => (leading || item.hint === undefined || item.kind === 'feedback') &&
-    (!needle || [item.name, item.alias, item.label].some((term: string): boolean => term.toLowerCase().includes(needle))))
+  return eligible.filter((item: DesktopCommand): boolean =>
+    !needle || [item.name, item.alias, item.label].some((term: string): boolean => term.toLowerCase().includes(needle)))
     .sort((left: DesktopCommand, right: DesktopCommand): number => {
       if (needle && (left.name === needle || left.alias === needle) !== (right.name === needle || right.alias === needle)) {
         return left.name === needle || left.alias === needle ? -1 : 1;

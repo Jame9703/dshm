@@ -139,15 +139,22 @@ export function desktopWorkspaceParents(groups: DesktopWorkspaceGroup[]): Map<st
   for (const group of groups) {
     if (group.path.length > 0) { folders.set(group.id, workspaceFolder(group.path)); }
   }
+  const byFolder = new Map<string, string>();
+  folders.forEach((folder: string, id: string): void => {
+    if (!byFolder.has(folder)) { byFolder.set(folder, id); }
+  });
   const owners = new Map<string, string>();
   folders.forEach((path: string, child: string): void => {
-    let length = -1;
-    folders.forEach((folder: string, id: string): void => {
-      if (folder.length > length && folder !== path && path.startsWith(folder + '/')) {
-        owners.set(child, id);
-        length = folder.length;
+    let boundary = path.lastIndexOf('/');
+    while (boundary >= 0) {
+      const owner = byFolder.get(path.slice(0, boundary));
+      if (owner !== undefined) {
+        owners.set(child, owner);
+        break;
       }
-    });
+      if (boundary === 0) { break; }
+      boundary = path.lastIndexOf('/', boundary - 1);
+    }
   });
   return owners;
 }
