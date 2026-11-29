@@ -76,6 +76,8 @@ import { DesktopReplyActions } from './DesktopReplyActions';
 import { DesktopChatUsageDock } from './DesktopChatUsage';
 import type { DesktopReplyMedia } from './DesktopReplyMedia';
 import { DesktopVoiceInput } from './DesktopVoiceInput';
+import { DesktopContextMeter } from './DesktopContextMeter';
+import { DesktopTodoDock } from './DesktopTodoDock';
 import type { DesktopVoiceInsertion } from './DesktopVoiceInput';
 import { DesktopWorkflowPane } from './DesktopWorkflowPane';
 import { DesktopActionCardPane } from './DesktopActionCardPane';
@@ -304,6 +306,8 @@ export struct DesktopConversationPane {
   @State private reviewedQuestionCall: string = '';
   private readonly composer = new DesktopDraftEditor();
   private composerReady: boolean = false;
+  @State private composerVoiceExpanded: boolean = false;
+  private composerVoiceTimer: number = -1;
   private composerSession: string = '';
   private composerDraft: DesktopComposerDraft = EMPTY_DESKTOP_DRAFT;
   private composerDark: boolean = false;
@@ -400,6 +404,7 @@ export struct DesktopConversationPane {
     clearTimeout(this.historyCommitTimer);
     clearTimeout(this.historyProbeTimer);
     this.composerReady = false;
+    this.resetComposerVoiceActivity();
     this.teamActionVersion++;
     this.closeTeamDialog();
     if (this.composerSyncTimer !== -1) { clearTimeout(this.composerSyncTimer); this.composerSyncTimer = -1; }
@@ -423,6 +428,7 @@ export struct DesktopConversationPane {
       this.closeSessionPanelOverlay(false);
       this.sessionPanelJobCount = 0;
       this.sessionPanelHasJobs = false;
+      this.resetComposerVoiceActivity();
       this.teamActionVersion++;
       this.closeTeamDialog();
       this.teamSaving = false;
@@ -2356,6 +2362,26 @@ export struct DesktopConversationPane {
     })
   }
 
+  private composerControlsVisible(): boolean {
+    return this.visibleInteraction().length === 0 && this.questionReview() === undefined;
+  }
+
+  private resetComposerVoiceActivity(): void {
+    clearTimeout(this.composerVoiceTimer);
+    this.composerVoiceTimer = -1;
+    this.composerVoiceExpanded = false;
+  }
+
+  private scheduleComposerVoiceActivity(owner: string, expanded: boolean): void {
+    if (!owner || this.sessionId !== owner) { return; }
+    clearTimeout(this.composerVoiceTimer);
+    // Voice cancellation can be triggered during the child component's prop update.
+    this.composerVoiceTimer = setTimeout((): void => {
+      this.composerVoiceTimer = -1;
+      if (this.composerReady && this.sessionId === owner) { this.composerVoiceExpanded = expanded; }
+    }, 0);
+  }
+
   @Builder
   private ComposerControls() {
     Scroll() {
@@ -2446,13 +2472,18 @@ export struct DesktopConversationPane {
             if (!event.isVisible && this.palette) { this.dismissedDraft = this.draft.text; this.closePalette(); }
           } })
       Row({ space: 4 }) {
-        this.ComposerControls()
+        if (this.composerVoiceExpanded) {
+          Blank().layoutWeight(1)
+        } else {
+          this.ComposerControls()
+        }
         if (this.snapshot?.chatUsage !== undefined) {
           DesktopChatUsageDock({ stats: this.snapshot.chatUsage, compact: this.snapshot.compactUsage,
             sessionId: this.snapshot.sessionId, availableWidth: this.transcriptWidth })
         }
         DesktopVoiceInput({ host: this.host, sessionId: this.snapshot?.sessionId ?? '',
           locked: this.busy || this.snapshot?.loading !== false,
+          onActivityChanged: (id: string, expanded: boolean): void => { this.scheduleComposerVoiceActivity(id, expanded); },
           onAnchor: (): DesktopVoiceInsertion | undefined => this.voiceInsertion(),
           onInsert: (text: string, insertion?: DesktopVoiceInsertion): boolean => this.insertVoice(text, insertion),
           onSettings: (): void => {
@@ -2496,8 +2527,8 @@ export struct DesktopConversationPane {
     }
     .key(this.hasConversationWidthAxis() ? 'desktopConversationWidthComposer' : 'desktopConversationComposerCard')
     .width('100%').constraintSize({ maxWidth: this.composerContentWidth() })
-    .visibility(this.visibleInteraction().length === 0 && this.questionReview() === undefined ? Visibility.Visible : Visibility.None)
-    .enabled(this.visibleInteraction().length === 0 && this.questionReview() === undefined)
+    .visibility(this.composerControlsVisible() ? Visibility.Visible : Visibility.None)
+    .enabled(this.composerControlsVisible())
     .border({ width: 1, radius: 20, color: this.attachmentOver ? $r('sys.color.brand') : Color.Transparent })
     .backgroundColor($r('app.color.workspace_panel'))
     .allowDrop(DESKTOP_ATTACHMENT_DROP_TYPES)
@@ -2804,6 +2835,10 @@ export struct DesktopConversationPane {
       }
       Column({ space: 6 }) {
         if (this.subagentCanSend()) {
+          if (this.sessionId) {
+            DesktopTodoDock({ todos: this.snapshot?.todos ?? [], sessionId: this.sessionId,
+              panelVisible: this.composerControlsVisible(), contentMaxWidth: this.dockContentWidth(2 * COMPOSER_DOCK_INSET) })
+          }
           if (this.snapshot?.goal !== undefined && this.snapshot.goal.phase !== 'complete') {
             DesktopGoalBar({ goal: this.snapshot.goal, busy: this.busy, contentMaxWidth: this.dockContentWidth(4 * COMPOSER_DOCK_INSET),
               onAction: this.onGoalAction })
@@ -2828,6 +2863,13 @@ export struct DesktopConversationPane {
         }
         if (this.subagentCanSend()) {
           this.Composer()
+          if (this.composerControlsVisible() && !this.composerVoiceExpanded && this.snapshot?.contextPressure !== undefined) {
+            Row() {
+              DesktopContextMeter({ pressure: this.snapshot?.contextPressure, breakdown: this.snapshot?.contextBreakdown,
+                sessionId: this.sessionId, appearance: this.appearance })
+            }.width('100%').constraintSize({ maxWidth: this.composerContentWidth() })
+              .justifyContent(FlexAlign.End).padding({ right: 8 })
+          }
         } else {
           Column({ space: 4 }) {
             Text(this.snapshot?.subagent?.mode === 'one-shot' ? '一次性子智能体会话' : '子智能体会话为只读')

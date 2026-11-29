@@ -30,7 +30,8 @@ export struct DesktopVoiceInput {
   onAnchor: () => DesktopVoiceInsertion | undefined = (): undefined => undefined;
   onInsert: (text: string, insertion?: DesktopVoiceInsertion) => boolean = (): boolean => false;
   onSettings: () => void = (): void => {};
-  @State private phase: string = 'idle';
+  onActivityChanged: (sessionId: string, expanded: boolean) => void = (): void => {};
+  @State @Watch('phaseChanged') private phase: string = 'idle';
   @State private status: ResourceStr = '';
   @State private pending: string = '';
   @State private levels: number[] = [];
@@ -42,6 +43,8 @@ export struct DesktopVoiceInput {
   private generation: number = 0;
 
   aboutToDisappear(): void { this.cancel(); }
+
+  private phaseChanged(): void { this.onActivityChanged(this.sessionId, this.phase !== 'idle'); }
 
   private foregroundChanged(): void {
     if (!this.foreground && this.phase === 'recording') { this.cancel(); }
