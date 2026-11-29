@@ -179,6 +179,7 @@ export struct DesktopPluginsPane {
   private marketRetryCount: number = DESKTOP_MARKET_PAGE_SIZE;
   private marketRead: number = 0;
   private marketTextTimer: number = -1;
+  private pendingMarketHandoffQuery?: string;
   private marketMetadata?: Object;
   @State private nextOffset: number = -1;
   @State private fetchedAt: number = 0;
@@ -254,6 +255,7 @@ export struct DesktopPluginsPane {
 
   private requestedLocationChanged(): void {
     const location = this.requestedLocation;
+    this.pendingMarketHandoffQuery = undefined;
     if (location.kind === 'package' || location.kind === 'row') {
       this.moreOpen = false;
       this.openBundle(location.name);
@@ -264,9 +266,14 @@ export struct DesktopPluginsPane {
       return;
     }
     this.closeBundle();
-    this.tab = 'bundles';
     this.marketDetail = undefined;
     this.moreOpen = location.kind === 'more';
+    if (location.kind === 'market') {
+      this.settingsDetail = '';
+      this.showMarket(location.query);
+      return;
+    }
+    this.tab = 'bundles';
     const scopes = [SUBAGENT_SETTINGS, WEB_PLUGIN_SETTINGS, AGENT_LOOP_SETTINGS, SHELL_PLUGIN_SETTINGS];
     this.settingsDetail = location.kind === 'item' && scopes.includes(location.name) ? location.name : '';
   }
@@ -280,6 +287,9 @@ export struct DesktopPluginsPane {
         return { kind: 'row', name: this.detailName, rowId: WORKTREE_SETTINGS, entryId: component?.entryId };
       }
       return { kind: 'package', name: this.detailName, rowId: '' };
+    }
+    if (this.tab === 'market') {
+      return { kind: 'market', name: '', rowId: '', query: this.marketQuery.text };
     }
     return { kind: this.moreOpen ? 'more' : 'list', name: '', rowId: '' };
   }
@@ -507,12 +517,33 @@ export struct DesktopPluginsPane {
     this.marketTextTimer = -1;
   }
 
+  private showMarket(query?: string): void {
+    this.tab = 'market';
+    if (query !== undefined) {
+      if (!this.source) {
+        this.pendingMarketHandoffQuery = query;
+        this.marketQuery = desktopMarketQueryWithText(this.marketQuery, query);
+        return;
+      }
+      if (query !== this.marketQuery.text) {
+        this.changeMarketQuery(desktopMarketQueryWithText(this.marketQuery, query));
+        return;
+      }
+    }
+    if (this.source && !this.marketMatched && !this.marketLoading && this.marketTextTimer === -1) {
+      this.searchMarket(false);
+    }
+  }
+
   private selectMarketSource(source: string): void {
     if (this.source === source) { return; }
     this.cancelMarketTextTimer();
     this.marketRead++;
     this.source = source;
-    this.marketQuery = emptyDesktopMarketQuery();
+    const query = emptyDesktopMarketQuery();
+    const pending = this.pendingMarketHandoffQuery;
+    this.marketQuery = source && pending !== undefined ? desktopMarketQueryWithText(query, pending) : query;
+    if (source) { this.pendingMarketHandoffQuery = undefined; }
     this.marketMetadata = undefined;
     this.marketDeclarations = readDesktopMarketDeclarations();
     this.market = [];
@@ -1792,12 +1823,7 @@ export struct DesktopPluginsPane {
               { value: $r('app.string.desktop_plugin_list_tab'), action: (): void => { this.tab = 'bundles'; } },
               { value: '运行中的插件', action: (): void => { this.tab = 'entries'; } },
               { value: '配置', action: (): void => { this.settingsVisited = true; this.tab = 'settings'; } },
-              { value: '插件市场', action: (): void => {
-                this.tab = 'market';
-                if (!this.marketMatched && !this.marketLoading) {
-                  this.searchMarket(false);
-                }
-              } }
+              { value: '插件市场', action: (): void => { this.showMarket(); } }
             ], desktopMenuOptions(Placement.BottomLeft))
           Blank()
           if (this.tab === 'bundles' || this.installer.phase !== 'idle') {

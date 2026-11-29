@@ -7,10 +7,11 @@ export interface DesktopHandoffSubagent {
 }
 
 export interface DesktopPluginLocation {
-  kind: 'list' | 'more' | 'item' | 'package' | 'row';
+  kind: 'list' | 'more' | 'item' | 'package' | 'row' | 'market';
   name: string;
   rowId: string;
   entryId?: string;
+  query?: string;
 }
 
 export interface DesktopCordisWebLocation {
@@ -48,6 +49,12 @@ export interface DesktopWebContext {
 function readPluginLocation(value?: Object): DesktopPluginLocation | undefined {
   const kind = getString(value, 'kind');
   if (kind === 'list' || kind === 'more') { return { kind: kind, name: '', rowId: '' }; }
+  if (kind === 'market') {
+    const location: DesktopPluginLocation = { kind: kind, name: '', rowId: '' };
+    const query = getString(value, 'query');
+    if (query !== undefined) { location.query = query; }
+    return location;
+  }
   const name = getString(value, 'name') ?? '';
   if (!name) { return undefined; }
   if (kind === 'item' || kind === 'package') { return { kind: kind, name: name, rowId: '' }; }
@@ -167,9 +174,14 @@ export function buildDesktopWebContextScript(page: string): string {
     "      var el = panel.querySelector('[' + key + ']');\n" +
     "      return el && el.getClientRects().length ? el.getAttribute(key) : '';\n" +
     "    };\n" +
+    "    var market = panel.querySelector('[data-plugin-tab=discover]');\n" +
+    "    var search = market?.querySelector('[data-discover-toolbar] input[type=search]');\n" +
     "    var row = loc('data-plugin-row-detail'), item = loc('data-plugin-item-detail'), name = loc('data-plugin-detail');\n" +
     "    var split = row ? row.indexOf('#') : -1;\n" +
-    "    if (split > 0) plugin = {kind:'row',name:row.slice(0,split),rowId:row.slice(split+1)};\n" +
+    "    if (market && market.getClientRects().length) {\n" +
+    "      plugin = {kind:'market'};\n" +
+    "      if (search && search.getClientRects().length) plugin.query = search.value;\n" +
+    "    } else if (split > 0) plugin = {kind:'row',name:row.slice(0,split),rowId:row.slice(split+1)};\n" +
     "    else if (item) plugin = {kind:'item',name:item};\n" +
     "    else if (name) plugin = {kind:'package',name};\n" +
     "    else plugin = {kind:panel.querySelector('[data-plugin-group=more]') ? 'more' : 'list'};\n" +
@@ -314,6 +326,23 @@ export function buildDesktopPluginViewScript(location: DesktopPluginLocation): s
     "      return row ? click(row.querySelector(':scope > div:first-child > div:first-of-type > button[type=button]')) : false;\n" +
     "    }\n" +
     "    return back(detail);\n" +
+    "  }\n" +
+    "  if (target.kind === 'market') {\n" +
+    "    var discover = panel.querySelector('[role=tab][id$=\"-discover\"][aria-selected=\"false\"]');\n" +
+    "    if (visible(discover)) return click(discover);\n" +
+    "    var market = panel.querySelector('[data-plugin-tab=discover]');\n" +
+    "    if (!visible(market)) return false;\n" +
+    "    if (typeof target.query !== 'string') return true;\n" +
+    "    var entry = market.querySelector('[data-market-detail]');\n" +
+    "    if (visible(entry)) return click(entry.querySelector(':scope > button[type=button]'));\n" +
+    "    var search = market.querySelector('[data-discover-toolbar] input[type=search]');\n" +
+    "    if (!visible(search)) return target.query === '';\n" +
+    "    if (search.value === target.query) return true;\n" +
+    "    var value = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');\n" +
+    "    if (!value?.set) return false;\n" +
+    "    value.set.call(search, target.query);\n" +
+    "    search.dispatchEvent(new Event('input', { bubbles: true }));\n" +
+    "    return false;\n" +
     "  }\n" +
     "  var installed = panel.querySelector('[role=tab][id$=\"-installed\"][aria-selected=\"false\"]');\n" +
     "  if (visible(installed)) return click(installed);\n" +

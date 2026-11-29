@@ -858,7 +858,9 @@ struct DesktopWorkspace {
       this.selectedWorkspaceTitle =
         this.groups.find((group: DesktopWorkspaceGroup): boolean => group.id === this.workspaceId)?.title ?? '';
     }
-    if (!this.ready && destination === undefined && !this.sessionId) { this.restoreSavedSessionAfterFrame(); }
+    if (!this.ready && selection === undefined && !this.sessionId) {
+      this.restoreSavedSessionAfterFrame(destination?.plugin);
+    }
     if (!this.ready && !this.sidebarExpansionLoaded) {
       const first = this.groups.find((group: DesktopWorkspaceGroup): boolean => group.id === this.workspaceId) ??
         this.groups[0];
@@ -900,14 +902,15 @@ struct DesktopWorkspace {
     this.rememberSession(JSON.stringify(selection));
   }
 
-  private restoreSavedSessionAfterFrame(): void {
+  private restoreSavedSessionAfterFrame(plugin?: DesktopPluginLocation): void {
     const owner = this.data;
     const host = this.selectionHost;
     const version = this.nativeSelectionVersion;
     if (owner === undefined || !host) { return; }
     const stillSelected = (): boolean => this.pageActive && this.ready && this.data === owner &&
       this.selectionHost === host && !this.sessionId && this.nativeSelectionVersion === version &&
-      this.panel === 'session' && !this.switching && !this.creating && !this.workspaceBusy &&
+      (plugin === undefined ? this.panel === 'session' : this.isRestoringWebPlugin(plugin)) &&
+      !this.switching && !this.creating && !this.workspaceBusy &&
       !this.searchOpen && !this.settingsOpen && this.accountDialog < 0;
     this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
       if (!stillSelected()) { return; }
@@ -927,10 +930,10 @@ struct DesktopWorkspace {
       if (blankWorkspace) {
         owner.restoreBlankSession(blankWorkspace, saved, stillSelected).then((result: DesktopSessionCreation): void => {
           if (!stillSelected()) { return; }
-          if (result.id) { this.openSessionById(result.id, false); }
+          if (result.id) { this.openSessionById(result.id, false, plugin === undefined); }
           else if (result.problem) { this.getUIContext().getPromptAction().showToast({ message: result.problem }); }
         }).catch((): void => {});
-      } else if (!this.openSessionById(saved, false)) { this.rememberSession(''); }
+      } else if (!this.openSessionById(saved, false, plugin === undefined)) { this.rememberSession(''); }
     }));
   }
 
@@ -968,7 +971,8 @@ struct DesktopWorkspace {
 
   private isRestoringWebPlugin(location?: DesktopPluginLocation): boolean {
     return this.panel === 'plugins' && location !== undefined && this.pluginLocation.kind === location.kind &&
-      this.pluginLocation.name === location.name && this.pluginLocation.rowId === location.rowId;
+      this.pluginLocation.name === location.name && this.pluginLocation.rowId === location.rowId &&
+      this.pluginLocation.query === location.query;
   }
 
   private async restoreWebSubagent(destination: DesktopNativeDestination): Promise<void> {
@@ -3036,7 +3040,7 @@ struct DesktopWorkspace {
     }
   }
 
-  private openSessionById(id: string, notifyMissing: boolean = true): boolean {
+  private openSessionById(id: string, notifyMissing: boolean = true, showSessionPanel: boolean = true): boolean {
     if (this.archivedIds.includes(id)) {
       if (notifyMissing) {
         this.getUIContext().getPromptAction().showToast({ message: '已归档对话暂时无法查看，请取消归档后查看' });
@@ -3047,7 +3051,7 @@ struct DesktopWorkspace {
       const row = group.sessions.find((session: SessionListItem): boolean => session.id === id);
       if (row !== undefined) {
         this.selectSession(group, row);
-        this.panel = 'session';
+        if (showSessionPanel) { this.panel = 'session'; }
         this.revealWorkspace(group.id);
         this.revealSidebarSession(group.id, id);
         return true;
