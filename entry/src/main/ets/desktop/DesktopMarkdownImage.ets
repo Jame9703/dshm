@@ -286,7 +286,15 @@ export struct DesktopMarkdownImage {
 
   private nativeLoadFinished(version: number, success: boolean): void {
     if (!this.mounted || this.generation !== version || !this.remote || this.phase === 'failed') { return; }
-    this.phase = success ? 'ready' : 'failed';
+    if (success) {
+      this.preparedDrag ??= new DesktopPreparedAttachmentDrag();
+      this.phase = 'ready';
+    } else {
+      this.preparedDrag?.clear();
+      this.preparedDrag = undefined;
+      this.dragReady = false;
+      this.phase = 'failed';
+    }
   }
 
   private imageActionLabel(): string {
@@ -299,6 +307,12 @@ export struct DesktopMarkdownImage {
   private oversizedActionLabel(): string {
     if (this.href) { return this.imageActionLabel(); }
     const resource = $r('app.string.desktop_markdown_image_download_original');
+    return this.getUIContext().getHostContext()?.resourceManager.getStringSync(resource.id) ?? '';
+  }
+
+  private remoteDragDescription(): string {
+    if (!this.remote || !this.dragReady || this.preparedDrag?.ready() !== true) { return ''; }
+    const resource = $r('app.string.desktop_markdown_image_drag_ready');
     return this.getUIContext().getHostContext()?.resourceManager.getStringSync(resource.id) ?? '';
   }
 
@@ -324,25 +338,30 @@ export struct DesktopMarkdownImage {
     const transfer = desktopMarkdownImageTransfer(this.image?.destination ?? '', this.directory, host, this.sessionId,
       (): boolean => this.mounted && this.host === host && this.generation === generation && this.phase === phase);
     if (transfer !== undefined) {
-      if (phase === 'oversized') {
+      if (phase === 'oversized' || this.remote) {
         transfer.copyFromStagedFile = true;
         const prepared = this.preparedDrag;
-        if (prepared !== undefined) {
+        if (prepared !== undefined && (!this.href || phase === 'oversized')) {
           transfer.prepareDrag = (ui: UIContext): Promise<void> => prepareDesktopMarkdownOriginalDrag(ui, prepared, transfer,
             (ready: boolean): void => { this.dragReady = ready; });
         }
       }
-      if (!this.workspaceStaging) { transfer.writeOriginal = undefined; }
+      if (!this.workspaceStaging && !this.remote) { transfer.writeOriginal = undefined; }
     }
     return transfer;
   }
 
   private dragImage(event: DragEvent): void {
-    const context = this.getUIContext().getHostContext();
+    if (this.href || this.phase !== 'ready') { return; }
     const source = this.imageTransfer();
-    if (!this.href && this.phase === 'ready' && context !== undefined && source !== undefined) {
-      startDesktopAttachmentDrag(event, context, source);
+    if (source === undefined || !source.current()) { return; }
+    const prepared = this.preparedDrag;
+    if (prepared !== undefined && prepared.start(event)) {
+      this.dragReady = prepared.ready();
+      return;
     }
+    const context = this.getUIContext().getHostContext();
+    if (context !== undefined) { startDesktopAttachmentDrag(event, context, source); }
   }
 
   @Builder
@@ -448,6 +467,7 @@ export struct DesktopMarkdownImage {
       .padding(0).borderRadius(8).focusOnTouch(false)
       .enabled(this.phase === 'ready' || this.phase === 'oversized' || !!this.href)
       .accessibilityText(this.imageActionLabel())
+      .accessibilityDescription(this.remoteDragDescription())
       .onMouse((event: MouseEvent): void => { this.imageMenu.mouse(event, this.imageTransfer(), Number(event.target.area.height)); })
       .onKeyEvent((event: KeyEvent): boolean => this.imageMenu.keyboard(event, this.imageTransfer()))
       .bindContextMenu(this.imageMenu.anchor !== undefined, DesktopAttachmentContextMenu(this.imageMenu),

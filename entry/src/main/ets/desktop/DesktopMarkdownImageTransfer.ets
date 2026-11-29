@@ -11,19 +11,48 @@ import type { DesktopHostActions } from './DesktopHostActions';
 import { desktopMarkdownImageSource } from './DesktopMarkdownImageModel';
 
 const IMAGE_BYTE_LIMIT: number = 16 * 1024 * 1024;
-const WORKSPACE_TRANSFER_BYTE_LIMIT: number = 32 * 1024 * 1024;
-const WORKSPACE_TRANSFER_WINDOW: number = 2 * 1024 * 1024;
-const WORKSPACE_TRANSFER_TIME_MS: number = 45000;
+const ORIGINAL_IMAGE_BYTE_LIMIT: number = 32 * 1024 * 1024;
+const ORIGINAL_IMAGE_WINDOW: number = 2 * 1024 * 1024;
+const ORIGINAL_IMAGE_TRANSFER_TIME_MS: number = 45000;
 const WORKSPACE_WINDOW_TIME_MS: number = 15000;
 const HTTP_TRANSFER_TIME_MS: number = 30000;
 const HTTP_CONNECT_TIME_MS: number = 10000;
 const HTTP_REDIRECT_LIMIT: number = 5;
 const INVALID_CONTROL: RegExp = new RegExp('[\\u0000-\\u001f\\u007f]');
 const HTTP_LENGTH: RegExp = new RegExp('^[0-9]+$');
+const HTTP_CONTENT_RANGE: RegExp = new RegExp('^bytes ([0-9]+)-([0-9]+)/([0-9]+)$', 'i');
+const HTTP_STRONG_ETAG: RegExp = new RegExp('^"[\\x21\\x23-\\x7e\\x80-\\xff]*"$');
 
 interface DesktopMarkdownImageHop {
   redirect?: string;
   response?: http.HttpResponse;
+}
+
+interface DesktopMarkdownImageResponse {
+  address: string;
+  response: http.HttpResponse;
+}
+
+interface DesktopMarkdownHttpImageRange {
+  offset: number;
+  length: number;
+  etag?: string;
+}
+
+interface DesktopMarkdownHttpImagePage {
+  bytes: ArrayBuffer;
+  end: number;
+  total: number;
+  etag: string;
+  original: DesktopStagedImageOriginal;
+}
+
+interface DesktopMarkdownHttpImageStage {
+  address: string;
+  offset: number;
+  total: number;
+  original: DesktopStagedImageOriginal;
+  etag: string;
 }
 
 interface DesktopMarkdownWorkspaceImageIdentity {
@@ -118,7 +147,7 @@ export async function probeDesktopMarkdownWorkspaceImage(host: DesktopHostAction
   const source = await workspaceImageIdentity(host, sessionId, path);
   if (source === undefined) { return undefined; }
   return { bytes: source.bytes, name: source.original.name, mediaType: source.original.mediaType,
-    oversized: source.bytes > IMAGE_BYTE_LIMIT && source.bytes <= WORKSPACE_TRANSFER_BYTE_LIMIT &&
+    oversized: source.bytes > IMAGE_BYTE_LIMIT && source.bytes <= ORIGINAL_IMAGE_BYTE_LIMIT &&
       imageExtension(source.original.mediaType).length > 0 };
 }
 
@@ -130,13 +159,13 @@ function matchesWorkspaceImage(source: DesktopMarkdownWorkspaceImageIdentity, me
 /** The caller owns the empty temporary file. An incomplete transfer never leases it for use. */
 async function writeWorkspaceImageOriginal(host: DesktopHostActions, sessionId: string, path: string,
   current: () => boolean, destinationFd: number): Promise<DesktopStagedImageOriginal | undefined> {
-  const deadline = Date.now() + WORKSPACE_TRANSFER_TIME_MS;
+  const deadline = Date.now() + ORIGINAL_IMAGE_TRANSFER_TIME_MS;
   const active = (): boolean => current() && Date.now() < deadline;
   if (!active()) { return undefined; }
   const source = await workspaceImageIdentity(host, sessionId, path);
-  if (source === undefined || source.bytes > WORKSPACE_TRANSFER_BYTE_LIMIT || !active()) { return undefined; }
+  if (source === undefined || source.bytes > ORIGINAL_IMAGE_BYTE_LIMIT || !active()) { return undefined; }
   let offset = 0;
-  let window = WORKSPACE_TRANSFER_WINDOW;
+  let window = ORIGINAL_IMAGE_WINDOW;
   let adjusted = false;
   while (offset < source.bytes) {
     if (!active()) { return undefined; }
@@ -181,15 +210,23 @@ function canonicalImageUrl(value: string, base?: string): string {
   } catch (_) { return ''; }
 }
 
-function responseHeader(headers: Object, field: string): string {
+/** Empty means absent. Undefined means an ambiguous or malformed header. */
+function singleResponseHeader(headers: Object, field: string): string | undefined {
+  let found = false;
+  let content = '';
   for (const key of Object.keys(headers)) {
     if (key.toLowerCase() !== field) { continue; }
+    if (found) { return undefined; }
+    found = true;
     const value = getField(headers, key);
-    if (typeof value === 'string') { return value.trim(); }
-    if (Array.isArray(value) && value.length === 1 && typeof value[0] === 'string') { return value[0].trim(); }
+    if (typeof value === 'string') { content = value.trim(); }
+    else if (Array.isArray(value) && value.length === 1 && typeof value[0] === 'string') { content = value[0].trim(); }
+    else { return undefined; }
   }
-  return '';
+  return content;
 }
+
+function responseHeader(headers: Object, field: string): string { return singleResponseHeader(headers, field) ?? ''; }
 
 function remoteFileName(address: string): string {
   const leaf = fileNameOf(url.URL.parseURL(address).pathname);
@@ -198,7 +235,8 @@ function remoteFileName(address: string): string {
 }
 
 async function readImageHop(address: string, deadline: number,
-  current: () => boolean): Promise<DesktopMarkdownImageHop | undefined> {
+  current: () => boolean, range?: DesktopMarkdownHttpImageRange,
+  followRedirects: boolean = true): Promise<DesktopMarkdownImageHop | undefined> {
   const remaining = deadline - Date.now();
   if (remaining <= 0 || !current()) { return undefined; }
   const request = http.createHttp();
@@ -209,7 +247,8 @@ async function readImageHop(address: string, deadline: number,
       interceptorType: http.InterceptorType.REDIRECTION,
       interceptorHandle: async (_request: http.HttpRequestContext, response: http.HttpResponse): Promise<boolean> => {
         intercepted = true;
-        redirect = current() ? canonicalImageUrl(responseHeader(response.header, 'location'), address) : '';
+        redirect = current() && followRedirects && range?.etag === undefined ?
+          canonicalImageUrl(responseHeader(response.header, 'location'), address) : '';
         // Never continue the underlying request to another origin. The next hop gets a fresh transport.
         return false;
       }
@@ -217,8 +256,14 @@ async function readImageHop(address: string, deadline: number,
     const chain = new http.HttpInterceptorChain();
     if (!chain.addChain([interceptor]) || !chain.apply(request)) { return undefined; }
     const headers: Record<string, string> = { 'accept': 'image/*', 'accept-encoding': 'identity' };
+    if (range !== undefined) {
+      headers['range'] = `bytes=${range.offset}-${range.offset + range.length - 1}`;
+      if (range.etag !== undefined) { headers['if-match'] = range.etag; }
+    }
+    const maxLimit = range !== undefined && range.etag !== undefined ? range.length : IMAGE_BYTE_LIMIT;
     const options: http.HttpRequestOptions = { method: http.RequestMethod.GET, header: headers,
-      expectDataType: http.HttpDataType.ARRAY_BUFFER, maxLimit: IMAGE_BYTE_LIMIT, maxRedirects: HTTP_REDIRECT_LIMIT,
+      expectDataType: http.HttpDataType.ARRAY_BUFFER, maxLimit: maxLimit,
+      maxRedirects: HTTP_REDIRECT_LIMIT,
       usingCache: false, connectTimeout: Math.min(HTTP_CONNECT_TIME_MS, remaining), readTimeout: remaining };
     const result = await request.request(address, options);
     if (!current() || Date.now() > deadline) { return undefined; }
@@ -230,30 +275,135 @@ async function readImageHop(address: string, deadline: number,
   }
 }
 
-async function readRemoteImage(address: string, current: () => boolean): Promise<DesktopImageOriginal | undefined> {
+async function readFollowingImage(address: string, deadline: number, current: () => boolean,
+  range?: DesktopMarkdownHttpImageRange): Promise<DesktopMarkdownImageResponse | undefined> {
   let target = canonicalImageUrl(address);
   const seen = new Set<string>();
-  const deadline = Date.now() + HTTP_TRANSFER_TIME_MS;
   for (let hop = 0; hop <= HTTP_REDIRECT_LIMIT; hop++) {
     if (!target || seen.has(target) || !current()) { return undefined; }
     seen.add(target);
-    const result = await readImageHop(target, deadline, current);
+    const result = await readImageHop(target, deadline, current, range);
     if (result === undefined || !current()) { return undefined; }
     if (result.redirect !== undefined) { target = result.redirect; continue; }
-    const reply = result.response;
-    if (reply?.responseCode !== 200 || !(reply.result instanceof ArrayBuffer) ||
-      reply.result.byteLength <= 0 || reply.result.byteLength > IMAGE_BYTE_LIMIT) { return undefined; }
-    const encoding = responseHeader(reply.header, 'content-encoding').toLowerCase();
-    const length = responseHeader(reply.header, 'content-length');
-    if ((!encoding || encoding === 'identity') && length &&
-      (!HTTP_LENGTH.test(length) || Number(length) !== reply.result.byteLength)) { return undefined; }
-    const name = remoteFileName(address) || remoteFileName(target);
-    const supplied = imageMediaType(responseHeader(reply.header, 'content-type'));
-    if (supplied && supplied !== 'application/octet-stream' && !supplied.startsWith('image/')) { return undefined; }
-    const mediaType = supplied.startsWith('image/') ? supplied : mimeTypeForName(name);
-    return { bytes: reply.result, name: exportName(name, mediaType), mediaType: mediaType };
+    return result.response === undefined ? undefined : { address: target, response: result.response };
   }
   return undefined;
+}
+
+function remoteImageLabel(source: string, target: string, contentType: string): DesktopStagedImageOriginal | undefined {
+  const name = remoteFileName(source) || remoteFileName(target);
+  const supplied = imageMediaType(contentType);
+  if (supplied && supplied !== 'application/octet-stream' && !supplied.startsWith('image/')) { return undefined; }
+  const type = supplied.startsWith('image/') ? supplied : mimeTypeForName(name);
+  return { name: exportName(name, type), mediaType: type };
+}
+
+function completeRemoteImage(address: string, target: string, reply: http.HttpResponse,
+  strictHeaders: boolean = false): DesktopImageOriginal | undefined {
+  if (reply.responseCode !== 200 || !(reply.result instanceof ArrayBuffer) ||
+    reply.result.byteLength <= 0 || reply.result.byteLength > IMAGE_BYTE_LIMIT) { return undefined; }
+  const contentEncoding = singleResponseHeader(reply.header, 'content-encoding');
+  const contentLength = singleResponseHeader(reply.header, 'content-length');
+  const contentType = singleResponseHeader(reply.header, 'content-type');
+  if (strictHeaders && (contentEncoding === undefined || contentLength === undefined || contentType === undefined ||
+    imageMediaType(contentType).includes(',') || (contentLength && !HTTP_LENGTH.test(contentLength)))) { return undefined; }
+  const encoding = (contentEncoding ?? '').toLowerCase();
+  const length = contentLength ?? '';
+  if ((!encoding || encoding === 'identity') && length &&
+    (!HTTP_LENGTH.test(length) || Number(length) !== reply.result.byteLength)) { return undefined; }
+  const original = remoteImageLabel(address, target, contentType ?? '');
+  return original === undefined ? undefined : { bytes: reply.result, name: original.name, mediaType: original.mediaType };
+}
+
+async function readRemoteImage(address: string, current: () => boolean): Promise<DesktopImageOriginal | undefined> {
+  const result = await readFollowingImage(address, Date.now() + HTTP_TRANSFER_TIME_MS, current);
+  return result === undefined || !current() ? undefined : completeRemoteImage(address, result.address, result.response);
+}
+
+function remoteImagePage(address: string, target: string, reply: http.HttpResponse,
+  range: DesktopMarkdownHttpImageRange): DesktopMarkdownHttpImagePage | undefined {
+  if (reply.responseCode !== 206 || !(reply.result instanceof ArrayBuffer)) { return undefined; }
+  const encoding = singleResponseHeader(reply.header, 'content-encoding');
+  const length = singleResponseHeader(reply.header, 'content-length');
+  const contentType = singleResponseHeader(reply.header, 'content-type');
+  const rawTag = singleResponseHeader(reply.header, 'etag');
+  const etag = rawTag !== undefined && HTTP_STRONG_ETAG.test(rawTag) ? rawTag : '';
+  if (encoding === undefined || (encoding && encoding.toLowerCase() !== 'identity') || length === undefined ||
+    contentType === undefined || imageMediaType(contentType).includes(',') || rawTag === undefined || (rawTag && !etag &&
+    !(rawTag.startsWith('W/') && HTTP_STRONG_ETAG.test(rawTag.slice(2)))) ||
+    (range.etag !== undefined && etag !== range.etag)) { return undefined; }
+  const match = HTTP_CONTENT_RANGE.exec(responseHeader(reply.header, 'content-range'));
+  if (match === null) { return undefined; }
+  const start = Number(match[1]);
+  const end = Number(match[2]) + 1;
+  const total = Number(match[3]);
+  if (!Number.isSafeInteger(total) || total <= 0 || total > ORIGINAL_IMAGE_BYTE_LIMIT ||
+    start !== range.offset || start >= total || end !== Math.min(start + range.length, total) ||
+    reply.result.byteLength !== end - start || (length && (!HTTP_LENGTH.test(length) || Number(length) !== end - start))) {
+    return undefined;
+  }
+  const original = remoteImageLabel(address, target, contentType);
+  if (original === undefined || !original.mediaType.startsWith('image/') || original.mediaType.length <= 'image/'.length) {
+    return undefined;
+  }
+  return { bytes: reply.result, end: end, total: total, etag: etag, original: original };
+}
+
+async function stageCompleteRemoteImage(address: string, target: string, reply: http.HttpResponse,
+  active: () => boolean, destinationFd: number): Promise<DesktopMarkdownHttpImageStage | undefined> {
+  const complete = completeRemoteImage(address, target, reply, true);
+  if (complete === undefined || !active() || await fileIo.write(destinationFd, complete.bytes) !== complete.bytes.byteLength || !active()) {
+    return undefined;
+  }
+  const original: DesktopStagedImageOriginal = { name: complete.name, mediaType: complete.mediaType };
+  return { address: target, offset: complete.bytes.byteLength, total: complete.bytes.byteLength, etag: '', original: original };
+}
+
+async function stageFirstRemoteImage(address: string, deadline: number, active: () => boolean,
+  destinationFd: number): Promise<DesktopMarkdownHttpImageStage | undefined> {
+  const range: DesktopMarkdownHttpImageRange = { offset: 0, length: ORIGINAL_IMAGE_WINDOW };
+  const result = await readFollowingImage(address, deadline, active, range);
+  if (result === undefined || !active()) { return undefined; }
+  if (result.response.responseCode === 200) {
+    // Servers may ignore Range. Keep the existing one-response validation for small originals.
+    return stageCompleteRemoteImage(address, result.address, result.response, active, destinationFd);
+  }
+  const page = remoteImagePage(address, result.address, result.response, range);
+  if (page === undefined) { return undefined; }
+  if (!page.etag && page.end < page.total) {
+    // Without a strong validator, only an entirely new bounded response is admissible.
+    return page.total <= IMAGE_BYTE_LIMIT ? { address: result.address, offset: 0, total: page.total,
+      etag: '', original: page.original } : undefined;
+  }
+  if (await fileIo.write(destinationFd, page.bytes) !== page.bytes.byteLength || !active()) { return undefined; }
+  return { address: result.address, offset: page.end, total: page.total, etag: page.etag, original: page.original };
+}
+
+async function writeRemoteImageOriginal(address: string, current: () => boolean,
+  destinationFd: number): Promise<DesktopStagedImageOriginal | undefined> {
+  const deadline = Date.now() + ORIGINAL_IMAGE_TRANSFER_TIME_MS;
+  const active = (): boolean => current() && Date.now() < deadline;
+  const stage = await stageFirstRemoteImage(address, deadline, active, destinationFd);
+  if (stage === undefined || !active()) { return undefined; }
+  if (stage.offset === 0) {
+    const whole = await readImageHop(stage.address, deadline, active, undefined, false);
+    if (whole?.response === undefined || !active()) { return undefined; }
+    return (await stageCompleteRemoteImage(address, stage.address, whole.response, active, destinationFd))?.original;
+  }
+  let offset = stage.offset;
+  while (offset < stage.total) {
+    if (!active()) { return undefined; }
+    const range: DesktopMarkdownHttpImageRange = { offset: offset, length: Math.min(ORIGINAL_IMAGE_WINDOW, stage.total - offset),
+      etag: stage.etag };
+    // The validator belongs to this exact URL. Later requests may never follow another redirect.
+    const hop = await readImageHop(stage.address, deadline, active, range);
+    if (hop?.response === undefined || !active()) { return undefined; }
+    const page = remoteImagePage(address, stage.address, hop.response, range);
+    if (page === undefined || page.total !== stage.total || page.original.mediaType !== stage.original.mediaType ||
+      await fileIo.write(destinationFd, page.bytes) !== page.bytes.byteLength || !active()) { return undefined; }
+    offset = page.end;
+  }
+  return stage.original;
 }
 
 async function resolveWorkspaceImageReveal(host: DesktopHostActions, sessionId: string,
@@ -272,7 +422,9 @@ export function desktopMarkdownImageTransfer(destination: string, directory: str
   const target = desktopMarkdownImageSource(destination, directory);
   if (target === undefined || !current()) { return undefined; }
   if (target.remote) {
-    return { current: current, read: (): Promise<DesktopImageOriginal | undefined> => readRemoteImage(target.remote, current) };
+    return { current: current, read: (): Promise<DesktopImageOriginal | undefined> => readRemoteImage(target.remote, current),
+      writeOriginal: (destinationFd: number, active: () => boolean): Promise<DesktopStagedImageOriginal | undefined> =>
+        writeRemoteImageOriginal(target.remote, (): boolean => current() && active(), destinationFd) };
   }
   if (host === undefined || !sessionId || !target.path) { return undefined; }
   const scopedHost = host;

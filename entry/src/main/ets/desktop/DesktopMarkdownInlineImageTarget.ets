@@ -30,11 +30,9 @@ export struct DesktopMarkdownInlineImageTarget {
         source?.prepareDrag?.(ui);
         return {};
       }
-    } else {
+    } else if (source !== undefined && source.current() && this.preparedDrag?.start(event) !== true) {
       const context = ui.getHostContext();
-      if (context !== undefined && source !== undefined && source.current()) {
-        startDesktopAttachmentDrag(event, context, source);
-      }
+      if (context !== undefined) { startDesktopAttachmentDrag(event, context, source); }
     }
     return typeof this.picture === 'string' ? { builder: (): void => { this.DragPreview(); } } : { pixelMap: this.picture };
   }

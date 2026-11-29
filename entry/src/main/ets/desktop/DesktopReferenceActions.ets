@@ -31,6 +31,7 @@ export interface DesktopReferenceSource {
 
 // The bundled workspaceFiles service defaults to a 32 MiB complete-file reply.
 const WORKSPACE_COMPLETE_BYTES: number = 32 * 1024 * 1024;
+const BUFFERED_MARKDOWN_IMAGE_BYTES: number = 16 * 1024 * 1024;
 const STAGED_CLIPBOARD_PIXELS: number = 16 * 1024 * 1024;
 let stagedClipboardWork: Promise<void> = Promise.resolve();
 
@@ -116,9 +117,13 @@ export async function copyDesktopImageBytes(bytes: ArrayBuffer, current: () => b
 }
 
 export function copyDesktopStagedImage(fd: number, current: () => boolean): Promise<boolean> {
-  const result = stagedClipboardWork.then((): Promise<boolean> => {
-    if (!current()) { return Promise.resolve(false); }
-    return copyReferenceImageSource(image.createImageSource(fd), current, STAGED_CLIPBOARD_PIXELS);
+  const result = stagedClipboardWork.then(async (): Promise<boolean> => {
+    if (!current()) { return false; }
+    const bytes = (await fileIo.stat(fd)).size;
+    if (!current() || bytes <= 0) { return false; }
+    // Apply the decoded-pixel budget to originals that exceed the previous buffered image limit.
+    const pixelLimit = bytes > BUFFERED_MARKDOWN_IMAGE_BYTES ? STAGED_CLIPBOARD_PIXELS : undefined;
+    return await copyReferenceImageSource(image.createImageSource(fd), current, pixelLimit);
   });
   stagedClipboardWork = result.then((): void => {}, (): void => {});
   return result;

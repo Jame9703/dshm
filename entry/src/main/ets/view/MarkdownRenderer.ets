@@ -836,8 +836,13 @@ export struct MarkdownRenderer {
     const active = this.inlineImages?.get(target);
     if (!this.mounted || active === undefined || active.version !== version || !active.uri ||
       (width > 0 && active.width === width && active.height === height)) { return; }
-    this.setInlineImage(target, { version: version, uri: width > 0 && height > 0 ? active.uri : undefined,
-      width: width, height: height });
+    if (width > 0 && height > 0) {
+      this.setInlineImage(target, { version: version, uri: active.uri, width: width, height: height,
+        preparedDrag: active.preparedDrag ?? new DesktopPreparedAttachmentDrag() });
+    } else {
+      active.preparedDrag?.clear();
+      this.setInlineImage(target, { version: version, width: 0, height: 0 });
+    }
   }
 
   private measureInlineWidth(index: string, width: number): void {
@@ -921,7 +926,11 @@ export struct MarkdownRenderer {
   }
 
   private inlineImageTransfer(span: MdSpan): DesktopImageTransferSource | undefined {
-    return this.inlineAssetTransfer(span.image?.destination ?? '');
+    const transfer = this.inlineAssetTransfer(span.image?.destination ?? '');
+    if (transfer !== undefined && span.href && this.inlineImageAsset(span)?.uri) {
+      transfer.prepareDrag = undefined;
+    }
+    return transfer;
   }
 
   private inlineAssetTransfer(target: string): DesktopImageTransferSource | undefined {
@@ -934,14 +943,14 @@ export struct MarkdownRenderer {
       this.mounted && this.assetHost === host && this.assetSessionId === session && this.assetDirectory === directory &&
       this.inlineImages?.get(target)?.version === asset.version);
     if (transfer !== undefined) {
-      if (asset.oversized) {
+      if (asset.oversized || asset.uri) {
         transfer.copyFromStagedFile = true;
         const prepared = asset.preparedDrag;
         if (prepared !== undefined) {
           transfer.prepareDrag = (ui: UIContext): Promise<void> => prepareDesktopMarkdownOriginalDrag(ui, prepared, transfer);
         }
       }
-      if (!asset.workspaceStaging) { transfer.writeOriginal = undefined; }
+      if (!asset.workspaceStaging && !asset.uri) { transfer.writeOriginal = undefined; }
     }
     return transfer;
   }
