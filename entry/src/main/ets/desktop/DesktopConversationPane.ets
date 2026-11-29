@@ -71,6 +71,7 @@ import { activeDesktopReference, desktopReferenceChoices, desktopReferenceCrumbs
   desktopFileReferenceInsertion, desktopSettledReference } from './DesktopReferences';
 import type { DesktopReferenceChoice, DesktopReferenceCrumb, DesktopReferenceToken } from './DesktopReferences';
 import { DesktopGoalBar } from './DesktopGoalBar';
+import { DesktopPlanModeChip } from './DesktopPlanModeChip';
 import { DesktopTimelineDock } from './DesktopTimelineDock';
 import { DesktopGoalAction, DesktopGoalRef } from './DesktopGoal';
 import { DesktopRating } from './DesktopFeedback';
@@ -234,7 +235,7 @@ export struct DesktopConversationPane {
   onQuestionFocus: (id: string, focused: boolean) => void = (_id: string, _focused: boolean): void => {};
   onQuestionClose: (id: string) => void = (_id: string): void => {};
   onQuestionResume: (id: string) => void = (_id: string): void => {};
-  onPlanMode: (enabled: boolean) => void = (_enabled: boolean): void => {};
+  onExitPlanMode: (session: string) => Promise<string> = (_session: string): Promise<string> => Promise.resolve('');
   onTeamMode: (id: string, enabled: boolean) => Promise<string> = (): Promise<string> => Promise.resolve('');
   onGoalAction: (action: DesktopGoalAction, ref: DesktopGoalRef, objective: string) => Promise<string> =
     (_action: DesktopGoalAction, _ref: DesktopGoalRef, _objective: string): Promise<string> => Promise.resolve('');
@@ -2991,12 +2992,6 @@ export struct DesktopConversationPane {
         .width(32).height(32).focusOnTouch(false)
         .enabled(!this.busy && this.snapshot?.loading === false)
         .key('desktopComposerAddAttachment').accessibilityText('添加附件').onClick(this.onAddAttachment)
-        if (this.snapshot?.planMode !== undefined) {
-          Button(this.snapshot?.planMode ? '计划模式 ×' : '计划模式', { buttonStyle: ButtonStyleMode.TEXTUAL })
-            .height(31).borderRadius(8).focusOnTouch(false).enabled(!this.busy)
-            .accessibilitySelected(this.snapshot?.planMode === true)
-            .onClick((): void => { this.onPlanMode(this.snapshot?.planMode !== true); })
-        }
         if ((this.snapshot?.permissions.length ?? 0) > 0) {
           Button(this.snapshot?.permissions.find((row: DesktopPermissionOption): boolean =>
             row.value === this.snapshot?.permission)?.title || '访问模式', { buttonStyle: ButtonStyleMode.TEXTUAL })
@@ -3005,6 +3000,11 @@ export struct DesktopConversationPane {
             .onClick((): void => { this.permissionMenuOpen = !this.permissionMenuOpen; })
             .bindMenu(this.permissionMenuOpen, this.permissionMenuItems(), this.permissionMenuOptions())
         }
+        ForEach([this.sessionId], (owner: string): void => {
+          DesktopPlanModeChip({ sessionId: owner,
+            active: this.snapshot?.sessionId === owner && this.snapshot?.planMode === true,
+            locked: this.busy || this.snapshot?.loading !== false || !this.composerControlsVisible(), onExit: this.onExitPlanMode })
+        }, (owner: string): string => owner)
         DesktopModelPicker({ sessionId: this.snapshot?.sessionId ?? '', catalog: this.snapshot?.modelCatalog,
           selection: this.snapshot?.selection, loading: this.snapshot?.modelsLoading === true,
           problem: this.snapshot?.modelError ?? '', busy: this.busy, placement: this.menuOptions?.placement ?? Placement.TopLeft,

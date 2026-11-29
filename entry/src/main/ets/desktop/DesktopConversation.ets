@@ -905,8 +905,10 @@ export class DesktopConversation {
     this.publish();
   }
 
-  async togglePlanMode(sessionId: string, enabled: boolean): Promise<string> {
-    return this.executeCommand(sessionId, enabled ? '/plan' : '/plan off', []);
+  async exitPlanMode(sessionId: string): Promise<string> {
+    if (this.closed || this.sessionId !== sessionId || this.planMode !== true ||
+      (this.subagent !== undefined && (this.subagent.mode !== 'continuable' || !this.historyLoaded))) { return ''; }
+    return this.executeCommand(sessionId, '/plan off', []);
   }
 
   async setTeamMode(sessionId: string, enabled: boolean): Promise<string> {

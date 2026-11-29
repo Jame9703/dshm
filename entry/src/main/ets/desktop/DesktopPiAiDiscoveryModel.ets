@@ -78,23 +78,3 @@ export function desktopAdoptDiscoveredModels(models: PiAiModelRow[], candidates:
       kept[0].contextWindow === 0 && kept[0].maxTokens === 0 && kept[0].extraFields === undefined) { return added; }
   return [...kept, ...added];
 }
-
-function matchesModelTerm(term: string, text: string): boolean {
-  let position = 0;
-  for (const char of term) {
-    const index = text.indexOf(char, position);
-    if (index < 0) { return false; }
-    position = index + 1;
-  }
-  return true;
-}
-
-export function desktopFilterDiscoveredModels(candidates: PiAiModelRow[], query: string): PiAiModelRow[] {
-  const terms = query.trim().toLowerCase().split(new RegExp('\\s+'));
-  if (terms.length === 1 && terms[0] === '') { return candidates; }
-  return candidates.filter((candidate: PiAiModelRow): boolean => {
-    const id = candidate.id.toLowerCase();
-    const name = candidate.name.toLowerCase();
-    return terms.every((term: string): boolean => matchesModelTerm(term, id) || matchesModelTerm(term, name));
-  });
-}

@@ -4,8 +4,10 @@ import { LLM_DISCOVER_MODELS_ENDPOINT } from 'dshcompat';
 import { dialogMaterial } from 'platform';
 import type { PiAiModelRow } from 'appstate';
 import type { DesktopHostActions } from './DesktopHostActions';
-import { desktopAdoptDiscoveredModels, desktopFilterDiscoveredModels, desktopInitialDiscoveredModelIds,
+import { desktopAdoptDiscoveredModels, desktopInitialDiscoveredModelIds,
   desktopPiAiProbeProblem, desktopPiAiProbeRequest, readDesktopDiscoveredPiAiModels } from './DesktopPiAiDiscoveryModel';
+import { loadDesktopPluginComponentSearch } from './DesktopPluginComponentSearch';
+import type { DesktopPluginComponentSearch, DesktopPluginComponentSearchKeys } from './DesktopPluginComponentSearch';
 
 @Component
 export struct DesktopPiAiModelDiscovery {
@@ -24,11 +26,16 @@ export struct DesktopPiAiModelDiscovery {
   @State private probing: boolean = false;
   @State private probeError: ResourceStr = '';
   @State private candidates: PiAiModelRow[] = [];
+  @State private visibleCandidates: PiAiModelRow[] = [];
   @State private selected: string[] = [];
   @State private query: string = '';
+  @State private searchPending: boolean = false;
+  @State private searchFailed: boolean = false;
   private active: boolean = false;
   private requestVersion: number = 0;
   private catalogVersion: number = 0;
+  private searchVersion: number = 0;
+  private searchIndex?: DesktopPluginComponentSearch;
   private dialogVersion: number = 0;
   private dialogId: number = -1;
 
@@ -120,6 +127,7 @@ export struct DesktopPiAiModelDiscovery {
       }
       if (candidates.length === 0) { this.probeError = $r('app.string.desktop_model_discover_empty'); return; }
       this.candidates = candidates;
+      this.visibleCandidates = candidates;
       this.selected = desktopInitialDiscoveredModelIds(this.models, candidates);
       this.query = '';
       await this.openPicker();
@@ -165,23 +173,68 @@ export struct DesktopPiAiModelDiscovery {
 
   private closePicker(): void {
     this.dialogVersion++;
+    this.searchVersion++;
     const id = this.dialogId;
     this.dialogId = -1;
     this.candidates = [];
+    this.visibleCandidates = [];
     this.selected = [];
     this.query = '';
+    this.searchIndex = undefined;
+    this.searchPending = false;
+    this.searchFailed = false;
     if (id >= 0) { this.getUIContext().getPromptAction().closeCustomDialog(id); }
   }
 
-  private visibleCandidates(): PiAiModelRow[] { return desktopFilterDiscoveredModels(this.candidates, this.query); }
+  private queryChanged(query: string): void {
+    if (query === this.query && !this.searchFailed) { return; }
+    this.query = query;
+    const version = ++this.searchVersion;
+    this.searchFailed = false;
+    if (!query.trim()) {
+      this.visibleCandidates = this.candidates;
+      this.searchPending = false;
+    } else if (this.searchIndex !== undefined) {
+      this.showMatches(this.searchIndex);
+    } else {
+      this.visibleCandidates = [];
+      this.searchPending = true;
+      this.prepareSearch(version);
+    }
+  }
+
+  private async prepareSearch(version: number): Promise<void> {
+    try {
+      const factory = await loadDesktopPluginComponentSearch();
+      if (!this.active || version !== this.searchVersion) { return; }
+      const keys = this.candidates.map((model: PiAiModelRow): DesktopPluginComponentSearchKeys => ({
+        fuzzy: [model.id, model.name], substring: []
+      }));
+      const index = factory(keys);
+      this.showMatches(index);
+      this.searchIndex = index;
+    } catch (_) {
+      if (version === this.searchVersion) {
+        this.searchPending = false;
+        this.searchFailed = true;
+      }
+    }
+  }
+
+  private showMatches(index: DesktopPluginComponentSearch): void {
+    const rows = this.candidates;
+    this.visibleCandidates = index(this.query).map((position: number): PiAiModelRow => rows[position]);
+    this.searchPending = false;
+  }
 
   private allVisibleSelected(): boolean {
-    const visible = this.visibleCandidates();
+    const visible = this.visibleCandidates;
     return visible.length > 0 && visible.every((row: PiAiModelRow): boolean => this.selected.includes(row.id));
   }
 
   private selectVisible(): void {
-    const visible = this.visibleCandidates();
+    const visible = this.visibleCandidates;
+    if (visible.length === 0) { return; }
     const checked = !this.allVisibleSelected();
     const selected = new Set<string>(this.selected);
     for (const model of visible) {
@@ -191,7 +244,7 @@ export struct DesktopPiAiModelDiscovery {
   }
 
   private applySelection(): void {
-    if (!this.active || this.candidates.length === 0) { return; }
+    if (!this.active || this.searchPending || this.candidates.length === 0) { return; }
     const rows = desktopAdoptDiscoveredModels(this.models, this.candidates, this.selected);
     if (this.models.length > 0 && rows.length === 0) { return; }
     this.onAdopt(rows);
@@ -217,18 +270,22 @@ export struct DesktopPiAiModelDiscovery {
       Row({ space: 8 }) {
         TextInput({ text: this.query, placeholder: $r('app.string.desktop_model_discover_search') })
           .key('desktopModelDiscoverySearch').defaultFocus(true).height(34).fontSize(14).layoutWeight(1)
-          .accessibilityText($r('app.string.desktop_model_discover_search')).onChange((text: string): void => { this.query = text; })
+          .accessibilityText($r('app.string.desktop_model_discover_search')).onChange((text: string): void => {
+            this.queryChanged(text);
+          })
         Button(this.allVisibleSelected() ? $r('app.string.desktop_model_discover_deselect_all') :
           $r('app.string.desktop_model_discover_select_all'), { buttonStyle: ButtonStyleMode.TEXTUAL })
           .key('desktopModelDiscoverySelectVisible').height(34).fontSize(13)
-          .enabled(this.visibleCandidates().length > 0).onClick((): void => { this.selectVisible(); })
+          .enabled(this.visibleCandidates.length > 0).onClick((): void => { this.selectVisible(); })
       }.width('100%')
-      if (this.visibleCandidates().length === 0) {
-        Text($r('app.string.desktop_model_discover_no_matches')).fontSize(13).width('100%').padding(12)
+      if (this.visibleCandidates.length === 0) {
+        Text(this.searchPending ? $r('app.string.desktop_model_discover_search_pending') : this.searchFailed ?
+          $r('app.string.desktop_model_discover_search_failed') : $r('app.string.desktop_model_discover_no_matches'))
+          .key('desktopModelDiscoverySearchStatus').fontSize(13).width('100%').padding(12)
           .fontColor($r('sys.color.font_secondary')).textAlign(TextAlign.Center)
       } else {
         List({ space: 2 }) {
-          ForEach(this.visibleCandidates(), (model: PiAiModelRow): void => {
+          ForEach(this.visibleCandidates, (model: PiAiModelRow): void => {
             ListItem() {
               Row({ space: 8 }) {
                 Checkbox({ name: model.id, group: 'desktop-discover-models' })
@@ -241,7 +298,7 @@ export struct DesktopPiAiModelDiscovery {
               }.width('100%').height(34).padding({ left: 8, right: 8 }).borderRadius(12)
             }
           }, (model: PiAiModelRow): string => model.id)
-        }.width('100%').height(Math.min(320, this.visibleCandidates().length * 36)).scrollBar(BarState.Auto)
+        }.width('100%').height(Math.min(320, this.visibleCandidates.length * 36)).scrollBar(BarState.Auto)
       }
       if (this.wouldClear()) {
         Text($r('app.string.desktop_model_discover_keep_one')).fontSize(13).width('100%')
@@ -251,7 +308,7 @@ export struct DesktopPiAiModelDiscovery {
         Button($r('app.string.desktop_model_discover_cancel'), { buttonStyle: ButtonStyleMode.NORMAL })
           .key('desktopModelDiscoveryCancel').height(36).borderRadius(12).onClick((): void => { this.closePicker(); })
         Button($r('app.string.desktop_model_discover_apply'), { buttonStyle: ButtonStyleMode.NORMAL })
-          .key('desktopModelDiscoveryApply').enabled(!this.wouldClear()).height(36).borderRadius(12)
+          .key('desktopModelDiscoveryApply').enabled(!this.searchPending && !this.wouldClear()).height(36).borderRadius(12)
           .onClick((): void => { this.applySelection(); })
       }.width('100%').justifyContent(FlexAlign.End)
     }.key('desktopModelDiscoveryDialog').width('100%').padding(24)

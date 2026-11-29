@@ -279,9 +279,8 @@ export struct DesktopDockChatPane {
           onPlanDecision: (request: string, accept: boolean): void => { this.run((binding): Promise<string> =>
             accept ? binding.interactions.approvePlanReview(request) : binding.interactions.dismissPlanReview(request)); },
           onPlanResume: (request: string): void => { this.binding?.interactions.reopenPlanReview(request); },
-          onPlanMode: (enabled: boolean): void => {
-            this.run((binding, id): Promise<string> => binding.conversation.togglePlanMode(id, enabled));
-          },
+          onExitPlanMode: (id: string): Promise<string> => this.target?.id === id ?
+            this.binding?.conversation.exitPlanMode(id) ?? Promise.resolve('') : Promise.resolve(''),
           onTeamMode: (id: string, enabled: boolean): Promise<string> =>
             this.binding?.conversation.setTeamMode(id, enabled) ?? Promise.resolve('当前会话暂不可操作'),
           onGoalAction: (action: DesktopGoalAction, ref: DesktopGoalRef, objective: string): Promise<string> =>

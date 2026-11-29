@@ -29,6 +29,14 @@
       "value": "Search models"
     },
     {
+      "name": "desktop_model_discover_search_pending",
+      "value": "Searching models…"
+    },
+    {
+      "name": "desktop_model_discover_search_failed",
+      "value": "Could not search models. Change the query to try again."
+    },
+    {
       "name": "desktop_model_discover_no_matches",
       "value": "No matching models."
     },

@@ -29,6 +29,14 @@
       "value": "搜索模型"
     },
     {
+      "name": "desktop_model_discover_search_pending",
+      "value": "正在搜索模型…"
+    },
+    {
+      "name": "desktop_model_discover_search_failed",
+      "value": "无法搜索模型，请修改搜索词后重试。"
+    },
+    {
       "name": "desktop_model_discover_no_matches",
       "value": "没有匹配的模型。"
     },

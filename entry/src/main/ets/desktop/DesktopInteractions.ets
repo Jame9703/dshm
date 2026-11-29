@@ -348,6 +348,7 @@ export class DesktopInteractions {
       const receipt = row === undefined ? undefined : this.pendingReceipt(row);
       if (receipt !== undefined) {
         receipt.carrierEnded = true;
+        if (row !== undefined && this.hasContinuedQuestion(row)) { this.retireContinuedForeground(row); }
         this.publish();
         return;
       }
@@ -452,13 +453,17 @@ export class DesktopInteractions {
       if (questions.length > 0 && (applicationEntry === undefined || applicationApproval !== undefined)) {
         if (applicationApproval !== undefined) { questions[0].custom = false; }
         const receipt = this.questionReceipts.get(sessionId + '\u0000' + callId);
+        const foreground = Array.from(this.events.values()).find((row: DesktopInteraction): boolean =>
+          row.kind === 'question' && row.sessionId === sessionId && row.callId === callId);
         const previous = state.continued.find((row: DesktopInteraction): boolean => row.callId === callId) ??
-          receipt?.event ?? Array.from(this.events.values()).find((row: DesktopInteraction): boolean =>
-            row.kind === 'question' && row.sessionId === sessionId && row.callId === callId);
+          receipt?.event ?? foreground;
         if (receipt !== undefined && receipt.phase !== 'resubmit') {
           this.removeReceiptEvent(receipt);
           receipt.phase = 'resubmit';
           receipt.releaseSender();
+        }
+        if (foreground !== undefined && this.foregroundClaim(foreground)?.phase === 'closed') {
+          this.retireContinuedForeground(foreground);
         }
         rows.push({
           id: 'continued/' + callId, sessionId: sessionId, callId: callId, kind: 'question',
@@ -564,6 +569,22 @@ export class DesktopInteractions {
     if (row.kind !== 'question' || !row.callId || row.continued) { return undefined; }
     const receipt = this.questionReceipts.get(this.questionKey(row));
     return receipt?.event === row && receipt.phase !== 'resubmit' ? receipt : undefined;
+  }
+
+  private hasContinuedQuestion(row: DesktopInteraction): boolean {
+    return this.questionProjections.get(row.sessionId)?.continued.some((continued: DesktopInteraction): boolean =>
+      continued.callId === row.callId) === true;
+  }
+
+  private retireContinuedForeground(row: DesktopInteraction): void {
+    if (this.events.get(row.id) !== row) { return; }
+    const receipt = this.pendingReceipt(row);
+    if (receipt !== undefined) {
+      receipt.phase = 'resubmit';
+      receipt.releaseSender();
+    }
+    this.releaseSettlement(row);
+    this.events.delete(row.id);
   }
 
   private removeReceiptEvent(receipt: DesktopQuestionReceipt): void {
@@ -766,9 +787,7 @@ export class DesktopInteractions {
 
   private async sendNamedAnswer(event: DesktopInteraction, encoded: Object): Promise<string> {
     if (this.pendingReceipt(event) !== undefined || this.settling.has(event)) { return '正在提交这项回答'; }
-    const owner = this.owner ?? this;
-    if (!owner.claimReady(event) && (owner.views === undefined ||
-      !Array.from(owner.views).some((view: DesktopInteractions): boolean => view.claimReady(event)))) {
+    if (this.foregroundClaim(event)?.phase !== 'ready') {
       return '当前无法提交，请稍候再试';
     }
     const key = this.questionKey(event);
@@ -908,9 +927,14 @@ export class DesktopInteractions {
     }
   }
 
-  private claimReady(row: DesktopInteraction): boolean {
-    const claim = this.waitClaims.get(row.id);
-    return claim !== undefined && claim.row === row && claim.phase === 'ready';
+  private foregroundClaim(row: DesktopInteraction): DesktopQuestionWaitClaim | undefined {
+    const owner = this.owner ?? this;
+    const root = owner.waitClaims.get(row.id);
+    if (root?.row === row) { return root; }
+    if (owner.views === undefined) { return undefined; }
+    const view = Array.from(owner.views).find((candidate: DesktopInteractions): boolean =>
+      candidate.waitClaims.get(row.id)?.row === row);
+    return view?.waitClaims.get(row.id);
   }
 
   private canKeepClaim(row: DesktopInteraction): boolean {
@@ -1033,6 +1057,7 @@ export class DesktopInteractions {
     claim.phase = 'closed';
     claim.stop = undefined;
     this.clearCountdown(claim);
+    if (this.hasContinuedQuestion(row)) { this.retireContinuedForeground(row); }
     this.publish();
   }
 }

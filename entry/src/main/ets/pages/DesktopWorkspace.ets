@@ -323,6 +323,7 @@ struct DesktopWorkspace {
   private readonly shownPlanReviews: Set<string> = new Set<string>();
   @State private searchOpen: boolean = false;
   @State private query: string = '';
+  private searchFocusRevision: number = 0;
   @State private selectedWorkspaceTitle: ResourceStr = '';
   @State @Watch('refreshSettingsSurface') private appearance: string = 'system';
   @State private typography: DesktopTypography = DEFAULT_DESKTOP_TYPOGRAPHY;
@@ -753,6 +754,7 @@ struct DesktopWorkspace {
     this.closeWorkspaceRemoval();
     this.closeWorkspaceFolderError();
     this.closeArchiveConfirmation();
+    if (this.searchOpen || this.query) { this.closeSearch(); }
     this.clearArchivedAccess();
     this.dismissArchiveNotice();
     this.resetQuota();
@@ -1723,16 +1725,30 @@ struct DesktopWorkspace {
   private focusSearch(): void {
     this.sidebarCollapsed = false;
     this.searchOpen = true;
-    this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
-      if (this.pageActive && this.searchOpen) {
-        this.getUIContext().getFocusController().requestFocus('desktopWorkspaceSearch');
-      }
-    }));
+    this.focusSidebarSearchControl('desktopWorkspaceSearch', true);
   }
 
-  private closeSearch(): void {
+  private focusSidebarSearchControl(id: string, expanded: boolean): void {
+    const owner = this.data;
+    const revision = ++this.searchFocusRevision;
+    const attempt = (retry: boolean): void => {
+      if (!this.pageActive || !this.pageVisible || this.data !== owner || this.searchFocusRevision !== revision ||
+        this.searchOpen !== expanded) { return; }
+      try {
+        this.getUIContext().getFocusController().requestFocus(id);
+      } catch (_) {
+        if (retry) { setTimeout((): void => { attempt(false); }, 35); }
+      }
+    };
+    this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => { attempt(true); }));
+  }
+
+  private closeSearch(restoreFocus: boolean = false): void {
+    if (!restoreFocus && !this.searchOpen && !this.query) { return; }
+    this.searchFocusRevision++;
     this.query = '';
     this.searchOpen = false;
+    if (restoreFocus) { this.focusSidebarSearchControl('desktopWorkspaceSearchToggle', false); }
   }
 
   private openSearchResult(id: string): void {
@@ -4830,7 +4846,8 @@ struct DesktopWorkspace {
     Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
       Image($r('app.media.dsh_workspace_search_outline')).width(this.sidebarCollapsed ? 18 : 14)
         .height(this.sidebarCollapsed ? 18 : 14).supportSvg2(true).accessibilityLevel('no')
-    }.key('desktopWorkspaceSearchToggle').width(this.sidebarCollapsed ? 36 : 32).height(this.sidebarCollapsed ? 36 : 32)
+    }.key('desktopWorkspaceSearchToggle').id('desktopWorkspaceSearchToggle')
+      .width(this.sidebarCollapsed ? 36 : 32).height(this.sidebarCollapsed ? 36 : 32)
       .padding(0).borderRadius(7).focusOnTouch(false).enabled(this.ready)
       .accessibilityText($r('app.string.desktop_experiment_search')).onClick((): void => { this.focusSearch(); })
   }
@@ -4841,13 +4858,13 @@ struct DesktopWorkspace {
       Image($r('app.media.dsh_workspace_search_outline')).width(11).height(11)
         .supportSvg2(true).accessibilityLevel('no')
       TextInput({ text: this.query, placeholder: $r('app.string.desktop_workspace_search_placeholder') })
-        .key('desktopWorkspaceSearch').height(32).layoutWeight(1).fontSize(14).maxLength(500)
+        .key('desktopWorkspaceSearch').id('desktopWorkspaceSearch').height(32).layoutWeight(1).fontSize(14).maxLength(500)
         .padding(0).backgroundColor(Color.Transparent)
         .onChange((value: string): void => { this.query = desktopWorkspaceSearchQuery(value); })
-        .onBlur((): void => { if (!this.query.trim()) { this.closeSearch(); } })
+        .onBlur((): void => { if (this.searchOpen && !this.query.trim()) { this.closeSearch(); } })
         .onKeyEvent((event: KeyEvent): boolean => {
           if (event.type === KeyType.Down && event.keyCode === KeyCode.KEYCODE_ESCAPE) {
-            this.closeSearch();
+            this.closeSearch(true);
             event.stopPropagation();
             return true;
           }
@@ -5087,12 +5104,8 @@ struct DesktopWorkspace {
                 interactions.approvePlanReview(id) : interactions.dismissPlanReview(id));
             }
           },
-          onPlanMode: (enabled: boolean): void => {
-            const conversation = this.data?.conversation;
-            if (conversation !== undefined) {
-              this.chatAction((id: string): Promise<string> => conversation.togglePlanMode(id, enabled));
-            }
-          },
+          onExitPlanMode: (id: string): Promise<string> => this.pageActive && id === this.sessionId ?
+            this.data?.conversation.exitPlanMode(id) ?? Promise.resolve('') : Promise.resolve(''),
           onTeamMode: (id: string, enabled: boolean): Promise<string> =>
             this.data?.conversation.setTeamMode(id, enabled) ?? Promise.resolve('当前会话暂不可操作'),
           onGoalAction: (action: DesktopGoalAction, ref: DesktopGoalRef, objective: string): Promise<string> => {
