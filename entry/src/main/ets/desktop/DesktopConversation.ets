@@ -108,6 +108,21 @@ export interface DesktopLiveAssistantCommit {
   sequence: number;
 }
 
+export type DesktopSettledAssistantBlockKind = DesktopLiveAssistantKind | 'images' | 'other';
+
+export interface DesktopSettledAssistantImage {
+  index: number;
+  attachment: DesktopMediaAttachment;
+}
+
+export interface DesktopSettledAssistantBlock {
+  index: number;
+  kind: DesktopSettledAssistantBlockKind;
+  text: string;
+  images?: DesktopSettledAssistantImage[];
+  payload?: Object;
+}
+
 /** The WebUI reasoning row omits the provider's leading signature metadata. */
 export function desktopAssistantReasoningText(text: string): string {
   const opening = '<signature>';
@@ -117,6 +132,70 @@ export function desktopAssistantReasoningText(text: string): string {
   const closing = '</signature>';
   const end = text.indexOf(closing, opening.length);
   return end < 0 ? '' : text.slice(end + closing.length).replace(/^(?:\r?\n)+/, '');
+}
+
+function settledAssistantFallbackText(member: Object): string {
+  const type = getString(member, 'type') ?? '';
+  const nested = type === 'tool-result' ? getArray(member, 'content') : undefined;
+  if (nested !== undefined) {
+    return nested.map(settledAssistantFallbackText).filter((text: string): boolean => !!text).join('\n');
+  }
+  return getString(member, 'text') ?? (type && type !== 'text' ? '[' + type + ']' : '');
+}
+
+/** Keep original content indices so a live reasoning disclosure can transfer to its durable block. */
+export function projectDesktopSettledAssistant(data: Object | undefined): DesktopSettledAssistantBlock[] | undefined {
+  const content = getArray(getRecord(data, 'message'), 'content');
+  if (content === undefined) { return undefined; }
+  const blocks: DesktopSettledAssistantBlock[] = [];
+  for (let index = 0; index < content.length; index++) {
+    const member = content[index];
+    const type = getString(member, 'type') ?? '';
+    const text = getString(member, 'text') ?? '';
+    switch (type) {
+      case 'text': {
+        const display = desktopHideActionCardFences(text);
+        if (display.trim()) { blocks.push({ index: index, kind: 'text', text: display }); }
+        break;
+      }
+      case 'reasoning':
+      case 'thinking':
+      case 'analysis':
+      case 'reasoning-text':
+      case 'reasoning_text': {
+        const display = desktopAssistantReasoningText(text);
+        if (display.trim()) { blocks.push({ index: index, kind: 'reasoning', text: display }); }
+        break;
+      }
+      case 'tool-call':
+      case 'tool_call':
+      case 'tool-use':
+      case 'tool_use':
+        // Tool calls are already separate transcript rows.
+        break;
+      case 'image': {
+        const attachment = desktopMediaAttachment(getRecord(member, 'attachment'), true);
+        if (attachment === undefined) {
+          blocks.push({ index: index, kind: 'other', text: '[image]', payload: member });
+          break;
+        }
+        const image: DesktopSettledAssistantImage = { index: index, attachment: attachment };
+        const previous = blocks[blocks.length - 1];
+        const gallery = previous?.images;
+        if (previous !== undefined && gallery !== undefined && previous.index + gallery.length === index) {
+          gallery.push(image);
+        } else {
+          blocks.push({ index: index, kind: 'images', text: '', images: [image] });
+        }
+        break;
+      }
+      default: {
+        const fallback = settledAssistantFallbackText(member);
+        blocks.push({ index: index, kind: 'other', text: fallback, payload: member });
+      }
+    }
+  }
+  return blocks;
 }
 
 export interface DesktopPermissionOption {
@@ -130,6 +209,7 @@ export interface DesktopTranscriptItem {
   sequence: number;
   turn?: number;
   message?: TrajectoryItem;
+  assistantBlocks?: DesktopSettledAssistantBlock[];
   interrupted?: boolean;
   userCopyText?: string;
   humanPrompt?: boolean;
@@ -1304,20 +1384,24 @@ export class DesktopConversation {
         humanPrompt = kind === 'user';
       }
       const message = projectWireRecord(record);
+      const data = getRecord(event, 'data');
       const attachments = message?.speaker === Speaker.USER ?
-        desktopMessageAttachments(getRecord(event, 'data')) : [];
-      if (message !== undefined && message.kind === TrajectoryKind.MESSAGE && !message.internal && message.speaker !== Speaker.SYSTEM &&
-        (message.body.length > 0 || message.reasoning.length > 0 || attachments.length > 0)) {
+        desktopMessageAttachments(data) : [];
+      if (message !== undefined && message.kind === TrajectoryKind.MESSAGE && !message.internal && message.speaker !== Speaker.SYSTEM) {
+        const assistantBlocks = eventType === EVENT_ASSISTANT_MESSAGE ? projectDesktopSettledAssistant(data) : undefined;
+        const interrupted = message.speaker === Speaker.ASSISTANT && getBoolean(data, 'interrupted') === true;
         if (message.speaker === Speaker.ASSISTANT) {
-          this.replyTimeline.observe(event, message.body);
+          if (message.body.length > 0 || message.reasoning.length > 0) { this.replyTimeline.observe(event, message.body); }
           message.body = desktopHideActionCardFences(message.body);
         }
-        if (message.body.trim() || message.reasoning || attachments.length > 0) {
+        const visible = assistantBlocks === undefined ? !!message.body.trim() || !!message.reasoning || attachments.length > 0 :
+          assistantBlocks.length > 0;
+        if (visible || interrupted) {
           result.set(message.id, { id: message.id, sequence: seq,
-            turn: eventTurn || loadedTurn || undefined, message: message, attachments: attachments,
-            interrupted: message.speaker === Speaker.ASSISTANT && getBoolean(getRecord(event, 'data'), 'interrupted') === true,
+            turn: eventTurn || loadedTurn || undefined, message: message, attachments: attachments, assistantBlocks: assistantBlocks,
+            interrupted: interrupted,
             humanPrompt: humanPrompt,
-            userCopyText: message.speaker === Speaker.USER ? desktopUserMessageCopyText(getRecord(event, 'data')) : undefined });
+            userCopyText: message.speaker === Speaker.USER ? desktopUserMessageCopyText(data) : undefined });
         }
       }
     }

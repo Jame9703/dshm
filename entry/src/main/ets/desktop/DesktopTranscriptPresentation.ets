@@ -184,11 +184,13 @@ function userInput(item: DesktopTranscriptItem): boolean {
 }
 
 function reply(item: DesktopTranscriptItem): boolean {
-  return assistant(item) && (item.message?.body.trim().length ?? 0) > 0;
+  return assistant(item) && (item.assistantBlocks?.some(block => block.kind === 'images' || block.kind === 'other' ||
+    (block.kind === 'text' && block.text.trim().length > 0)) ?? ((item.message?.body.trim().length ?? 0) > 0));
 }
 
 function hasReasoning(item: DesktopTranscriptItem): boolean {
-  return assistant(item) && ((item.message?.reasoning.length ?? 0) > 0 || item.message?.kind === TrajectoryKind.REASONING);
+  return assistant(item) && (item.assistantBlocks?.some(block => block.kind === 'reasoning' &&
+    block.text.trim().length > 0) ?? ((item.message?.reasoning.length ?? 0) > 0 || item.message?.kind === TrajectoryKind.REASONING));
 }
 
 function keepVisible(item: DesktopTranscriptItem): boolean {

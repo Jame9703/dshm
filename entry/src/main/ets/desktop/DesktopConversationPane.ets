@@ -1,5 +1,6 @@
 import { Speaker, TrajectoryItem } from 'appstate';
 import { KeyCode } from '@kit.InputKit';
+import { LengthMetrics } from '@kit.ArkUI';
 import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import { pasteboard } from '@kit.BasicServicesKit';
@@ -11,8 +12,8 @@ import { DESKTOP_ATTACHMENT_DROP_TYPES, desktopClipboardHasAttachments, desktopC
 import type { DesktopDroppedFiles } from './DesktopAttachmentIntake';
 import type { ModelOption, ModelSelection } from 'appstate';
 import { desktopAssistantReasoningText } from './DesktopConversation';
-import type { DesktopConversationSnapshot, DesktopLiveAssistantBlock, DesktopPermissionOption, DesktopTranscriptItem }
-  from './DesktopConversation';
+import type { DesktopConversationSnapshot, DesktopLiveAssistantBlock, DesktopPermissionOption,
+  DesktopSettledAssistantBlock, DesktopSettledAssistantImage, DesktopTranscriptItem } from './DesktopConversation';
 import { DesktopInteractionPane } from './DesktopInteractionPane';
 import type { DesktopInteraction, DesktopQuestionAnswer } from './DesktopInteractions';
 import type { DesktopQuestionProgress } from './DesktopQuestionDrafts';
@@ -33,12 +34,13 @@ import { DesktopProcessPane } from './DesktopProcessPane';
 import { DesktopTranscriptDisclosureRow } from './DesktopTranscriptDisclosureRow';
 import { DesktopTranscriptNoticeRow } from './DesktopTranscriptNotices';
 import { DesktopCompactionRow } from './DesktopCompactionRow';
-import { DesktopContextMessageRow } from './DesktopContextMessageRow';
+import { DesktopContextMessageRow, DesktopContextUnknownBlock } from './DesktopContextMessageRow';
 import type { DesktopContextMessage } from './DesktopContextMessageModel';
 import { DesktopQuestionHistoryView } from './DesktopQuestionHistoryView';
 import type { DesktopQuestionHistoryRow } from './DesktopQuestionHistory';
 import { DesktopTurnTriggerRow } from './DesktopTurnTriggerRow';
 import { DesktopChatRunningStatus } from './DesktopChatRunningStatus';
+import { DesktopReasoningHeader } from './DesktopReasoningHeader';
 import type { DesktopCompactionRow as DesktopCompactionInfo } from './DesktopCompactionModel';
 import { DesktopUserMessageActions } from './DesktopUserMessageActions';
 import { desktopTranscriptRows } from './DesktopTranscriptPresentation';
@@ -308,7 +310,8 @@ export struct DesktopConversationPane {
   @State private expandedSkills: string[] = [];
   @State private workflowViews: Map<string, DesktopWorkflowView> = new Map();
   private workflowTranscript?: DesktopTranscriptItem[];
-  @State private expandedReasoning: string[] = [];
+  @State private expandedReasoning: Map<string, number[]> = new Map();
+  @State private assistantReasoningFlags: Map<string, number> = new Map();
   @State private expandedTranscriptDetails: string[] = [];
   private compactionRequest: number = 0;
   @State private expandedTeamCommands: string[] = [];
@@ -477,7 +480,7 @@ export struct DesktopConversationPane {
       this.following = true;
       this.expandedProcesses = [];
       this.expandedSkills = [];
-      this.expandedReasoning = [];
+      this.expandedReasoning = new Map<string, number[]>();
       this.expandedTranscriptDetails = [];
       this.compactionRequest++;
       this.hoveredMessage = '';
@@ -487,16 +490,10 @@ export struct DesktopConversationPane {
       this.dismissedDraft = undefined;
       this.closePalette();
     }
-    if (!sameSession || this.liveAttemptId !== (live?.attemptId ?? '')) {
-      const commit = this.snapshot?.liveAssistantCommit;
-      if (sameSession && commit !== undefined && commit.attemptId === this.liveAttemptId &&
-        this.expandedLiveReasoning.length > 0) {
-        const settled = this.snapshot?.transcript.find((item: DesktopTranscriptItem): boolean =>
-          item.sequence === commit.sequence && item.message?.speaker === Speaker.ASSISTANT);
-        if (settled !== undefined && !this.expandedReasoning.includes(settled.id)) {
-          this.expandedReasoning = [...this.expandedReasoning, settled.id];
-        }
-      }
+    const previousAttempt = this.liveAttemptId;
+    const previousExpansion = this.expandedLiveReasoning;
+    const attemptChanged = previousAttempt !== (live?.attemptId ?? '');
+    if (!sameSession || attemptChanged) {
       this.expandedLiveReasoning = [];
       this.liveAttemptId = live?.attemptId ?? '';
     }
@@ -510,6 +507,10 @@ export struct DesktopConversationPane {
         !this.submissionEchoes?.some((previous: DesktopSubmissionEcho): boolean => previous.requestId === echo.requestId)) ?? false);
     this.submissionEchoes = echoes;
     this.refreshTranscript(!sameSession);
+    const commit = this.snapshot?.liveAssistantCommit;
+    if (sameSession && attemptChanged && commit?.attemptId === previousAttempt && previousExpansion.length > 0) {
+      this.retainLiveReasoning(commit.sequence, previousExpansion);
+    }
     this.updateConversationWidth();
     this.refreshTurnOutline();
     this.updateHistoryPaging();
@@ -1129,12 +1130,22 @@ export struct DesktopConversationPane {
     const rowIndices: number[] = [];
     const itemIndices: number[] = [];
     const statuses: Map<string, DesktopTranscriptItem> = new Map();
+    const retainedReasoning = new Map<string, number[]>();
+    const reasoningFlags = new Map<string, number>();
+    let reasoningFlagsChanged = false;
     const cells: DesktopTranscriptListItem[] = [];
     rows.forEach((row: DesktopTranscriptRow, index: number): void => {
       cells.push({ key: this.transcriptRowKey(row), row: row });
       if (row.item !== undefined) {
         visible.push(row.item);
         rowIndices.push(index);
+        const openReasoning = this.expandedReasoning.get(row.item.id);
+        if (row.showReasoning && openReasoning !== undefined) { retainedReasoning.set(row.item.id, openReasoning); }
+        if (row.item.assistantBlocks?.some((block: DesktopSettledAssistantBlock): boolean => block.kind === 'reasoning')) {
+          const flags = (row.showReasoning ? 1 : 0) | (row.previewReasoning ? 2 : 0);
+          reasoningFlags.set(row.item.id, flags);
+          reasoningFlagsChanged = reasoningFlagsChanged || this.assistantReasoningFlags.get(row.item.id) !== flags;
+        }
         if (row.item.notice !== undefined || row.item.compaction !== undefined || row.item.contextMessage !== undefined ||
           row.item.questionReply !== undefined) {
           statuses.set(row.item.id, row.item);
@@ -1147,6 +1158,10 @@ export struct DesktopConversationPane {
     this.visibleItemIndices = itemIndices;
     this.transcriptStatusRows = statuses;
     this.transcriptRows = rows;
+    if (retainedReasoning.size !== this.expandedReasoning.size) { this.expandedReasoning = retainedReasoning; }
+    if (reasoningFlagsChanged || reasoningFlags.size !== this.assistantReasoningFlags.size) {
+      this.assistantReasoningFlags = reasoningFlags;
+    }
     const resetList = this.transcriptListSession !== this.sessionId;
     this.transcriptListSession = this.sessionId;
     this.transcriptList.replace(cells, resetList);
@@ -1163,6 +1178,31 @@ export struct DesktopConversationPane {
     this.refreshTranscript(true);
     this.messageCount = this.transcriptRowCount();
     this.refreshTurnOutline();
+  }
+
+  private retainLiveReasoning(sequence: number, indices: number[]): void {
+    const row = this.transcriptRows.find((entry: DesktopTranscriptRow): boolean => entry.showReasoning &&
+      entry.item?.sequence === sequence && entry.item.message?.speaker === Speaker.ASSISTANT);
+    const item = row?.item;
+    if (item === undefined) { return; }
+    const surviving = item.assistantBlocks === undefined ?
+      ((item.message?.reasoning ?? '') ? [-1] : []) : item.assistantBlocks.filter((block: DesktopSettledAssistantBlock): boolean =>
+      block.kind === 'reasoning' && block.text.trim().length > 0 && indices.includes(block.index))
+      .map((block: DesktopSettledAssistantBlock): number => block.index);
+    if (surviving.length > 0) { this.setReasoningExpanded(item.id, surviving); }
+  }
+
+  private setReasoningExpanded(id: string, indices: number[]): void {
+    const state = new Map<string, number[]>(this.expandedReasoning);
+    if (indices.length > 0) { state.set(id, indices); }
+    else { state.delete(id); }
+    this.expandedReasoning = state;
+  }
+
+  private toggleReasoning(id: string, index: number): void {
+    const open = this.expandedReasoning.get(id) ?? [];
+    this.setReasoningExpanded(id, open.includes(index) ? open.filter((value: number): boolean => value !== index) :
+      [...open, index]);
   }
 
   private refreshTurnOutline(): void {
@@ -2254,7 +2294,9 @@ export struct DesktopConversationPane {
   private transcriptRowKey(row: DesktopTranscriptRow): string {
     const item = row.item;
     if (item === undefined) { return this.sessionId + ':' + row.key; }
-    const flags = item.message?.reasoning ? `:${row.showReasoning}:${row.previewReasoning}` :
+    // A structured reply keeps the same cell when only its reasoning visibility changes.
+    const flags = item.assistantBlocks === undefined && item.message?.reasoning ?
+      `:${row.showReasoning}:${row.previewReasoning}` :
       item.process !== undefined ? `:${row.groupProcess}:${row.liveProcessDetail}` : '';
     return this.sessionId + ':' + row.key + flags + (item.process?.version ?? '') + (item.command?.completed ?? '') +
       (item.cordis === undefined ? '' : `:${item.cordis.resultSequence}:${item.cordis.state}:${item.cordis.superseded}`) +
@@ -2339,7 +2381,8 @@ export struct DesktopConversationPane {
       }.width('100%').constraintSize({ maxWidth: this.transcriptContentWidth() })
     } else if (item.message !== undefined) {
       this.Message(item.message, item.attachments ?? [], item.referenceLabels ?? [],
-        row.showReasoning, row.previewReasoning, item.userCopyText ?? '', item.interrupted === true, item.fileMentions)
+        row.showReasoning, row.previewReasoning, item.userCopyText ?? '', item.interrupted === true, item.fileMentions,
+        item.assistantBlocks)
     } else if (item.artifacts !== undefined) {
       DesktopArtifactsPane({ host: this.host, sessionId: this.snapshot?.sessionId ?? '',
         contentMaxWidth: this.transcriptContentWidth(), artifacts: item.artifacts, showCodeDiff: this.developerTools,
@@ -2437,46 +2480,103 @@ export struct DesktopConversationPane {
       this.reasoningPreview(this.liveBlockText(index), running) : '';
   }
 
+  private reasoningIndent(): number {
+    return 22 + this.typography.textSize - 14;
+  }
+
   @Builder
-  private ReasoningToggle(key: string, previewKey: string, preview: string, expanded: boolean,
-    running: boolean, toggle: () => void) {
-    Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-      Row({ space: 6 }) {
-        Image($r('app.media.dsh_chat_think_outline')).width(14).height(14).supportSvg2(true)
-          .fillColor($r('sys.color.font_secondary')).accessibilityLevel('no')
-        Text($r('app.string.desktop_transcript_reasoning')).fontSize(13).fontColor($r('sys.color.font_secondary'))
-        if (!expanded && preview) {
-          Circle({ width: 3, height: 3 }).fill($r('sys.color.font_tertiary')).accessibilityLevel('no')
-          Text(preview).key(previewKey).fontSize(13).maxLines(1).layoutWeight(1)
-            .fontColor($r('sys.color.font_tertiary')).textOverflow({ overflow: TextOverflow.Ellipsis })
+  private SettledReasoning(item: TrajectoryItem, text: string, index: number, preview: boolean) {
+    if (text.trim()) {
+      DesktopReasoningHeader({ rowKey: 'desktopReasoning-' + this.assistantBlockKey(item.id, index),
+        previewKey: 'desktopReasoningPreview-' + this.assistantBlockKey(item.id, index),
+        preview: (index < 0 ? preview : ((this.assistantReasoningFlags.get(item.id) ?? 0) & 2) !== 0) ?
+          this.reasoningPreview(text, false) : '', expanded: this.expandedReasoning.get(item.id)?.includes(index) ?? false,
+        running: false, bodySize: this.typography.textSize, bodyFamily: this.typography.textFamily,
+        onToggle: (): void => this.toggleReasoning(item.id, index) })
+      if (this.expandedReasoning.get(item.id)?.includes(index)) {
+        Column() {
+          MarkdownRenderer({ text: text, muted: true, onLink: this.onLink, typography: this.typography,
+            assetHost: this.host, assetSessionId: this.sessionId, assetDirectory: this.sessionDirectory,
+            quoteOwner: this.assistantQuoteOwner(item),
+            quoteSourceKey: 'desktopAssistantQuoteReasoning-' + this.assistantBlockKey(item.id, index),
+            canQuote: (owner: string): boolean => this.canInsertTranscriptQuote(owner),
+            onQuote: (owner: string, excerpt: string): boolean => this.insertTranscriptQuote(owner, excerpt) })
+        }.key('desktopAssistantReasoningBody-' + this.assistantBlockKey(item.id, index)).width('100%')
+          .padding({ left: this.reasoningIndent(), top: 4, bottom: 4 })
+      }
+    }
+  }
+
+  private assistantBlockKey(id: string, index: number): string {
+    return index < 0 ? id : `${id}-${index}`;
+  }
+
+  private assistantTextKey(id: string, index: number, blocks: DesktopSettledAssistantBlock[]): string {
+    return blocks.some((block: DesktopSettledAssistantBlock): boolean => block.kind === 'text' && block.index !== index) ?
+      this.assistantBlockKey(id, index) : id;
+  }
+
+  @Builder
+  private AssistantText(item: TrajectoryItem, text: string, quoteKey: string, fileMentions?: DesktopReplyFileVocabulary) {
+    MarkdownRenderer({ text: text, onLink: this.onLink, typography: this.typography,
+      assetHost: this.host, assetSessionId: this.sessionId, assetDirectory: this.sessionDirectory,
+      replyFileMentions: fileMentions, canAddFileMention: this.acceptsAttachments(),
+      onFileMention: (owner: string, path: string): void => {
+        if (owner && owner === this.sessionId && this.snapshot?.sessionId === owner) {
+          this.onArtifactFile(path, desktopFileName(path));
         }
-        Image(expanded ? $r('app.media.dsh_queue_chevron_up_outline') :
-          $r('app.media.dsh_queue_chevron_down_outline')).width(14).height(14)
-          .fillColor($r('sys.color.font_secondary')).accessibilityLevel('no')
-      }.width('100%')
-    }.height(28).width('100%').padding({ left: 0, right: 2 }).borderRadius(6).key(key)
-      .accessibilitySelected(expanded)
-      .accessibilityDescription(running ?
-        this.getUIContext().getHostContext()?.resourceManager.getStringSync($r('app.string.desktop_chat_running').id) ?? '' : '')
-      .onClick(toggle)
+      },
+      onFileMentionAction: (owner: string, action: DesktopReferenceAction, path: string): void => {
+        if (owner && owner === this.sessionId && this.snapshot?.sessionId === owner) {
+          this.onReferenceFileAction(action, path, desktopFileName(path));
+        }
+      },
+      quoteOwner: this.assistantQuoteOwner(item), quoteSourceKey: 'desktopAssistantQuoteSource-' + quoteKey,
+      canQuote: (owner: string): boolean => this.canInsertTranscriptQuote(owner),
+      onQuote: (owner: string, excerpt: string): boolean => this.insertTranscriptQuote(owner, excerpt) })
+  }
+
+  @Builder
+  private SettledResponseBlock(item: TrajectoryItem, block: DesktopSettledAssistantBlock,
+    blocks: DesktopSettledAssistantBlock[], fileMentions?: DesktopReplyFileVocabulary) {
+    if (block.kind === 'text' && block.text.trim()) {
+      Column() {
+        this.AssistantText(item, block.text, this.assistantTextKey(item.id, block.index, blocks), fileMentions)
+      }.key('desktopAssistantText-' + this.assistantBlockKey(item.id, block.index)).width('100%')
+    } else if (block.kind === 'images' && block.images !== undefined) {
+      Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start,
+        space: { main: LengthMetrics.vp(10), cross: LengthMetrics.vp(10) } }) {
+        ForEach(block.images, (picture: DesktopSettledAssistantImage): void => {
+          DesktopAttachmentThumbnail({ attachment: picture.attachment, sessionId: this.sessionId, host: this.host,
+            maxEdge: (block.images?.length ?? 0) > 1 ? 64 : 240,
+            messageGallery: (block.images?.length ?? 0) > 1 ? 'tile' : 'single',
+            nodeKey: 'desktopAssistantImage-' + this.assistantBlockKey(item.id, picture.index), onOpen: this.onOpenImage })
+        }, (picture: DesktopSettledAssistantImage): string => String(picture.index))
+      }.key('desktopAssistantImages-' + this.assistantBlockKey(item.id, block.index)).width('100%')
+    } else if (block.kind === 'other') {
+      DesktopContextUnknownBlock({ nodeKey: 'desktopAssistantUnknown-' + this.assistantBlockKey(item.id, block.index),
+        block: block.payload, codeSize: this.typography.codeSize, codeFamily: this.typography.codeFamily })
+    }
   }
 
   @Builder
   private LiveReasoning(index: number) {
     Column() {
-      this.ReasoningToggle('desktopConversationLiveReasoningToggle-' + index,
-        'desktopConversationLiveReasoningPreview-' + index, this.liveReasoningPreview(index),
-        this.expandedLiveReasoning.includes(index), this.liveBlockRunning(index), (): void => {
+      DesktopReasoningHeader({ rowKey: 'desktopConversationLiveReasoningToggle-' + index,
+        previewKey: 'desktopConversationLiveReasoningPreview-' + index, preview: this.liveReasoningPreview(index),
+        expanded: this.expandedLiveReasoning.includes(index), running: this.liveBlockRunning(index),
+        bodySize: this.typography.textSize, bodyFamily: this.typography.textFamily, onToggle: (): void => {
           this.expandedLiveReasoning = this.expandedLiveReasoning.includes(index) ?
             this.expandedLiveReasoning.filter((value: number): boolean => value !== index) :
             [...this.expandedLiveReasoning, index];
-        })
+        } })
       if (this.expandedLiveReasoning.includes(index)) {
         Column() {
           MarkdownRenderer({ text: this.liveBlockText(index), streaming: this.liveBlockRunning(index), muted: true,
             typography: this.typography, assetHost: this.host, assetSessionId: this.sessionId,
             assetDirectory: this.sessionDirectory, onLink: this.onLink })
-        }.key('desktopConversationLiveReasoningBody-' + index).width('100%').padding({ left: 22 })
+        }.key('desktopConversationLiveReasoningBody-' + index).width('100%')
+          .padding({ left: this.reasoningIndent(), top: 4, bottom: 4 })
       }
     }.key('desktopConversationLiveReasoning-' + index).width('100%').alignItems(HorizontalAlign.Start)
   }
@@ -2484,7 +2584,7 @@ export struct DesktopConversationPane {
   @Builder
   private Message(item: TrajectoryItem, attachments: DesktopMediaAttachment[], referenceLabels: string[],
     showReasoning: boolean, previewReasoning: boolean, userCopyText: string, interrupted: boolean,
-    fileMentions?: DesktopReplyFileVocabulary) {
+    fileMentions?: DesktopReplyFileVocabulary, assistantBlocks?: DesktopSettledAssistantBlock[]) {
     Column({ space: 7 }) {
       if (item.speaker === Speaker.USER) {
         if (attachments.length > 0) {
@@ -2523,43 +2623,22 @@ export struct DesktopConversationPane {
           bodySize: this.typography.textSize, revealOnHover: this.messageActionsHover,
           messageHovered: this.hoveredMessage === item.id })
       } else {
-        if (showReasoning && desktopAssistantReasoningText(item.reasoning).trim()) {
-          this.ReasoningToggle('desktopReasoning-' + item.id, 'desktopReasoningPreview-' + item.id,
-            previewReasoning ? this.reasoningPreview(desktopAssistantReasoningText(item.reasoning), false) : '',
-            this.expandedReasoning.includes(item.id), false, (): void => {
-              this.expandedReasoning = this.expandedReasoning.includes(item.id) ?
-                this.expandedReasoning.filter((id: string): boolean => id !== item.id) : [...this.expandedReasoning, item.id];
-            })
-          if (this.expandedReasoning.includes(item.id)) {
-            Column() {
-              MarkdownRenderer({ text: desktopAssistantReasoningText(item.reasoning), muted: true, onLink: this.onLink,
-                typography: this.typography, assetHost: this.host, assetSessionId: this.sessionId,
-                assetDirectory: this.sessionDirectory, quoteOwner: this.assistantQuoteOwner(item),
-                quoteSourceKey: 'desktopAssistantQuoteReasoning-' + item.id,
-                canQuote: (owner: string): boolean => this.canInsertTranscriptQuote(owner),
-                onQuote: (owner: string, excerpt: string): boolean => this.insertTranscriptQuote(owner, excerpt) })
-            }.width('100%').padding({ left: 22 })
+        if (assistantBlocks !== undefined) {
+          if (((this.assistantReasoningFlags.get(item.id) ?? 0) & 1) !== 0) {
+            ForEach(assistantBlocks.filter((block: DesktopSettledAssistantBlock): boolean => block.kind === 'reasoning'),
+              (block: DesktopSettledAssistantBlock): void => {
+                this.SettledReasoning(item, block.text, block.index, false)
+              }, (block: DesktopSettledAssistantBlock): string => String(block.index))
           }
-        }
-        if (item.body) {
-          MarkdownRenderer({ text: item.body, onLink: this.onLink, typography: this.typography,
-            assetHost: this.host, assetSessionId: this.sessionId, assetDirectory: this.sessionDirectory,
-            replyFileMentions: fileMentions,
-            onFileMention: (owner: string, path: string): void => {
-              if (owner && owner === this.sessionId && this.snapshot?.sessionId === owner) {
-                this.onArtifactFile(path, desktopFileName(path));
-              }
-            },
-            canAddFileMention: this.acceptsAttachments(),
-            onFileMentionAction: (owner: string, action: DesktopReferenceAction, path: string): void => {
-              if (owner && owner === this.sessionId && this.snapshot?.sessionId === owner) {
-                this.onReferenceFileAction(action, path, desktopFileName(path));
-              }
-            },
-            quoteOwner: this.assistantQuoteOwner(item),
-            quoteSourceKey: 'desktopAssistantQuoteSource-' + item.id,
-            canQuote: (owner: string): boolean => this.canInsertTranscriptQuote(owner),
-            onQuote: (owner: string, excerpt: string): boolean => this.insertTranscriptQuote(owner, excerpt) })
+          ForEach(assistantBlocks.filter((block: DesktopSettledAssistantBlock): boolean => block.kind !== 'reasoning'),
+            (block: DesktopSettledAssistantBlock): void => {
+              this.SettledResponseBlock(item, block, assistantBlocks, fileMentions)
+            }, (block: DesktopSettledAssistantBlock): string => String(block.index))
+        } else {
+          if (showReasoning && desktopAssistantReasoningText(item.reasoning).trim()) {
+            this.SettledReasoning(item, desktopAssistantReasoningText(item.reasoning), -1, previewReasoning)
+          }
+          if (item.body) { this.AssistantText(item, item.body, item.id, fileMentions) }
         }
         if (interrupted) {
           Text($r('app.string.desktop_transcript_process_stopped')).key('desktopInterruptedReply-' + item.id)

@@ -25,7 +25,7 @@ struct DesktopContextBoundedText {
 }
 
 @Component
-struct DesktopContextUnknownBlock {
+export struct DesktopContextUnknownBlock {
   @Prop nodeKey: string = '';
   @Prop block: Object | undefined = undefined;
   @Prop codeSize: number = 11;

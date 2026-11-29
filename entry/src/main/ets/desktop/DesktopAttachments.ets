@@ -21,6 +21,8 @@ export interface DesktopDraftAttachment extends PendingAttachment {
   picture?: DesktopMediaAttachment;
 }
 
+type DesktopAttachmentGalleryVariant = 'none' | 'single' | 'tile';
+
 export async function desktopDraftGif(bytes: ArrayBuffer): Promise<string> {
   return 'data:image/gif;base64,' + await new util.Base64Helper().encodeToString(new Uint8Array(bytes));
 }
@@ -83,9 +85,11 @@ export struct DesktopAttachmentThumbnail {
   @Prop maxEdge: number = 112;
   @Prop nodeKey: string = '';
   @Prop compactPreview: boolean = false;
+  @Prop messageGallery: DesktopAttachmentGalleryVariant = 'none';
   host?: DesktopHostActions;
   onOpen: (attachment: DesktopMediaAttachment) => void = (_attachment: DesktopMediaAttachment): void => {};
   @State private picture: image.PixelMap | undefined = undefined;
+  @State private galleryFailed: boolean = false;
   private active: boolean = false;
   private requested: boolean = false;
 
@@ -101,22 +105,47 @@ export struct DesktopAttachmentThumbnail {
     if (!this.active || this.requested || row === undefined) { return; }
     this.requested = true;
     if (row.draftImageSource) { return; }
-    const picture = await readImage(this.host, this.sessionId, row, this.maxEdge * 3);
-    if (this.active) { this.picture = picture; }
+    const picture = await readImage(this.host, this.sessionId, row, this.maxEdge * 3)
+      .catch((): undefined => undefined);
+    if (this.active) {
+      this.picture = picture;
+      if (this.messageGallery !== 'none') { this.galleryFailed = picture === undefined; }
+    }
     else { picture?.release().catch((): void => {}); }
   }
 
   private extent(width: boolean): number {
+    if (this.messageGallery === 'tile') { return 64; }
     const w = this.attachment?.width || this.maxEdge;
     const h = this.attachment?.height || this.maxEdge;
+    if (this.messageGallery === 'single') {
+      const ratio = Math.min(4, Math.max(0.25, w / h));
+      const boxWidth = ratio >= 1 ? 240 : 240 * ratio;
+      const boxHeight = ratio >= 1 ? 240 / ratio : 240;
+      const scale = Math.min(1, w / boxWidth, h / boxHeight);
+      return Math.max(44, Math.round((width ? boxWidth : boxHeight) * scale));
+    }
     return Math.max(24, Math.round((width ? w : h) * Math.min(1, this.maxEdge / Math.max(w, h))));
+  }
+
+  private activate(): void {
+    if (this.galleryFailed) {
+      this.galleryFailed = false;
+      this.requested = false;
+      this.load();
+    } else if (this.attachment !== undefined &&
+      (this.messageGallery === 'none' || this.picture !== undefined || !!this.attachment.draftImageSource)) {
+      this.onOpen(this.attachment);
+    }
   }
 
   @Builder
   private Picture() {
     if (this.attachment?.draftImageSource || this.picture !== undefined) {
       Image(this.attachment?.draftImageSource ?? this.picture).key(this.nodeKey + '-image').width('100%').height('100%')
-        .objectFit(this.compactPreview ? ImageFit.Cover : ImageFit.Contain).draggable(false).accessibilityLevel('no')
+        .objectFit(this.compactPreview || this.messageGallery !== 'none' ? ImageFit.Cover : ImageFit.Contain)
+        .borderRadius(this.messageGallery === 'none' ? 0 : 12)
+        .draggable(false).accessibilityLevel('no')
     }
   }
 
@@ -133,14 +162,23 @@ export struct DesktopAttachmentThumbnail {
       Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
         this.Picture()
         if (!this.attachment?.draftImageSource && this.picture === undefined) {
-          SymbolGlyph($r('sys.symbol.picture')).fontSize(this.maxEdge <= 48 ? 14 : 22)
-            .fontColor([$r('sys.color.font_tertiary')]).accessibilityLevel('no')
+          if (this.messageGallery === 'none') {
+            SymbolGlyph($r('sys.symbol.picture')).fontSize(this.maxEdge <= 48 ? 14 : 22)
+              .fontColor([$r('sys.color.font_tertiary')]).accessibilityLevel('no')
+          } else {
+            Text(this.galleryFailed ? $r('app.string.desktop_image_file_preview_failed') :
+              $r('app.string.desktop_chat_history_loading')).key(this.nodeKey + (this.galleryFailed ? '-retry' : '-loading'))
+              .fontSize(12).fontColor($r('sys.color.font_tertiary')).maxLines(2)
+              .textAlign(TextAlign.Center).padding(2)
+          }
         }
-      }.key(this.nodeKey).width(this.extent(true)).height(this.extent(false)).padding(0).borderRadius(8)
+      }.key(this.nodeKey).width(this.extent(true)).height(this.extent(false)).padding(0)
+        .borderRadius(this.messageGallery === 'none' ? 8 : 12)
+        .border({ width: this.messageGallery === 'none' ? 0 : 0.5, color: $r('app.color.workspace_border') })
         .backgroundColor($r('app.color.workspace_panel')).clip(true).focusOnTouch(false)
         .accessibilityText((this.attachment?.name ?? '图片') + '，点击查看原图')
         .onVisibleAreaChange([0.01], (visible: boolean): void => { if (visible) { this.load(); } })
-        .onClick((): void => { if (this.attachment !== undefined) { this.onOpen(this.attachment); } })
+        .onClick((): void => { this.activate(); })
     }
   }
 }

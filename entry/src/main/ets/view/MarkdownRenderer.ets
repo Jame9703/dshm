@@ -1367,7 +1367,7 @@ export struct MarkdownRenderer {
       plainFrom = full ? source.length : stored.source.lastIndexOf('\n') + 1;
     }
     if (plainFrom < source.length) { spans.push(this.plainCodeToken(source.slice(plainFrom))); }
-    if (!block.closed) { spans.push(this.plainCodeToken(' ▌')); }
+    if (this.streaming && !block.closed) { spans.push(this.plainCodeToken(' ▌')); }
     return spans;
   }
 
