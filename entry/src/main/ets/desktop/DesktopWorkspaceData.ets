@@ -308,7 +308,7 @@ export class DesktopWorkspaceData {
         this.pluginInstall.observe(frame);
         this.pluginMaintenance.observe(frame);
         const event = getString(frame, 'event');
-        this.cordis.observe(event);
+        if (this.active) { this.cordis.observe(frame); }
         if (this.active && getString(frame, 'type') === 'emit') {
           if (event === 'deepseek-account/session-expired') {
             this.onAccountSessionNotice(this, DesktopAccountSessionNotice.SESSION_EXPIRED);

@@ -13,6 +13,8 @@ export struct DesktopCordisControl {
   runtime?: DesktopCordisRuntime;
   @Prop sessionId: string = '';
   @Prop collapsed: boolean = false;
+  @Prop viewportWidth: number = 0;
+  @Prop viewportHeight: number = 0;
   @Prop @Watch('restoreRequested') requestedRestore?: DesktopCordisRestoreRequest = undefined;
   onRestoreConsumed: (id: number) => void = (): void => {};
   onWeb: (session: string, location: DesktopCordisWebLocation) => void = (): void => {};
@@ -27,6 +29,8 @@ export struct DesktopCordisControl {
   private dismissedAt: number = 0;
   private active: boolean = false;
   private inventoryReady: boolean = false;
+  private inventoryRows: DesktopCordisRow[] = [];
+  private panelEpoch: number = 0;
   private consumedRestore?: number;
 
   aboutToAppear(): void {
@@ -36,6 +40,7 @@ export struct DesktopCordisControl {
     const stopWatch = runtime?.watch((snapshot: DesktopCordisSnapshot): void => {
       if (!this.active || this.runtime !== runtime) { return; }
       this.inventoryReady = snapshot.inventoryReady === true;
+      this.inventoryRows = snapshot.inventoryRows;
       const approvals = new Set<string>();
       snapshot.rows.forEach((row: DesktopCordisRow): void => {
         if (row.approval) { approvals.add(row.approval); }
@@ -44,8 +49,8 @@ export struct DesktopCordisControl {
       this.approvals = approvals;
       this.problem = snapshot.problem;
       this.rows = snapshot.rows;
-      if (this.rows.length === 0) { this.opened = false; }
-      if (Array.from(approvals).some((id: string): boolean => !previous.has(id))) { this.opened = true; }
+      if (this.rows.length === 0) { this.closePanel(); }
+      if (Array.from(approvals).some((id: string): boolean => !previous.has(id))) { this.showPanel(); }
       this.restoreRequested();
     });
     if (this.active) { this.stopWatch = stopWatch; }
@@ -55,8 +60,30 @@ export struct DesktopCordisControl {
   aboutToDisappear(): void {
     this.active = false;
     this.inventoryReady = false;
+    this.inventoryRows = [];
+    this.panelEpoch++;
     this.stopWatch?.();
     this.stopWatch = undefined;
+  }
+
+  private showPanel(): void {
+    this.panelEpoch++;
+    this.opened = true;
+  }
+
+  private closePanel(): void {
+    if (this.opened) {
+      this.panelEpoch++;
+      this.opened = false;
+    }
+  }
+
+  private panelWidth(): number {
+    return this.viewportWidth > 0 ? Math.max(1, Math.min(420, this.viewportWidth - 24)) : 420;
+  }
+
+  private panelBodyHeight(): number {
+    return this.viewportHeight > 0 ? Math.max(1, this.viewportHeight * 0.6 - 44) : 384;
   }
 
   private restoreRequested(): void {
@@ -68,11 +95,12 @@ export struct DesktopCordisControl {
     for (const requested of request.location.rows) {
       if (request.location.rows.filter((other: DesktopCordisNativeRow): boolean =>
         other.pluginId === requested.pluginId).length !== 1) { continue; }
-      const live = this.rows.filter((row: DesktopCordisRow): boolean => row.id === requested.pluginId);
+      const live = this.inventoryRows.filter((row: DesktopCordisRow): boolean => row.id === requested.pluginId);
       if (live.length !== 1) { continue; }
       const row = live[0];
       matched = true;
-      if (row.approval) {
+      if (row.approval || this.rows.some((projected: DesktopCordisRow): boolean =>
+        projected.id === row.id && projected.session === row.session && !!projected.approval)) {
         versions.delete(row.id);
       } else if (requested.packageId !== undefined &&
         row.packages.filter((pkg: DesktopCordisPackage): boolean => pkg.id === requested.packageId).length === 1) {
@@ -81,7 +109,7 @@ export struct DesktopCordisControl {
     }
     if (matched) {
       this.versions = versions;
-      this.opened = true;
+      this.showPanel();
     }
     this.onRestoreConsumed(request.id);
   }
@@ -103,8 +131,9 @@ export struct DesktopCordisControl {
   }
 
   private runningCount(): number {
-    return this.rows.filter((row: DesktopCordisRow): boolean =>
-      row.running.length > 0 && this.packageOf(row, row.running)?.hasClient === false).length;
+    return this.rows.filter((row: DesktopCordisRow): boolean => !row.approval &&
+      !(row.status === 'failed' && row.target === this.selected(row)?.id) &&
+      row.running.length > 0 && this.packageOf(row, row.running)?.hasClient !== true).length;
   }
 
   private status(row: DesktopCordisRow): ResourceStr {
@@ -119,6 +148,36 @@ export struct DesktopCordisControl {
     return $r('app.string.desktop_cordis_idle');
   }
 
+  private statusDot(row: DesktopCordisRow): ResourceColor {
+    if (this.pending.has(row.id)) { return $r('sys.color.brand'); }
+    if (row.approval) { return $r('sys.color.warning'); }
+    if (row.status === 'failed' && row.target === this.selected(row)?.id) { return $r('sys.color.alert'); }
+    if (row.running) {
+      return this.packageOf(row, row.running)?.hasClient === true ? $r('sys.color.brand') : $r('sys.color.confirm');
+    }
+    return $r('sys.color.font_tertiary');
+  }
+
+  private isLiveApproval(row: DesktopCordisRow): boolean {
+    return this.active && !!row.approval && this.rows.filter((live: DesktopCordisRow): boolean =>
+      live.id === row.id && live.session === row.session && live.approval === row.approval && live.target === row.target).length === 1;
+  }
+
+  private approveInWeb(row: DesktopCordisRow, approval: 'version' | 'plugin'): void {
+    if (!row.target || !this.isLiveApproval(row) || this.pending.has(row.id)) { return; }
+    this.closePanel();
+    this.onWeb(this.sessionId || row.session,
+      { pluginId: row.id, packageId: row.target, requestId: row.approval, approval: approval });
+  }
+
+  private decline(row: DesktopCordisRow): void {
+    if (!this.isLiveApproval(row)) { return; }
+    const epoch = this.panelEpoch;
+    this.act(row, (runtime: DesktopCordisRuntime): Promise<string> => runtime.decline(row), (): void => {
+      if (this.panelEpoch === epoch) { this.closePanel(); }
+    });
+  }
+
   private versionMenu(row: DesktopCordisRow): MenuElement[] {
     return row.packages.map((pkg: DesktopCordisPackage): MenuElement => ({
       value: pkg.name + ' · ' + pkg.id,
@@ -126,20 +185,31 @@ export struct DesktopCordisControl {
     }));
   }
 
-  private async act(row: DesktopCordisRow, action: (runtime: DesktopCordisRuntime) => Promise<string>): Promise<void> {
+  private async act(row: DesktopCordisRow, action: (runtime: DesktopCordisRuntime) => Promise<string>,
+    onSuccess?: () => void): Promise<void> {
     const runtime = this.runtime;
-    if (runtime === undefined || this.pending.has(row.id)) { return; }
+    if (!this.active || runtime === undefined || this.pending.has(row.id)) { return; }
     const pending = new Set(this.pending);
     pending.add(row.id);
     this.pending = pending;
     const errors = new Map(this.errors);
     errors.delete(row.id);
     this.errors = errors;
-    const error = await action(runtime);
-    if (error) { this.errors = new Map(this.errors).set(row.id, error); }
+    let error = '';
+    let succeeded = false;
+    try {
+      error = await action(runtime);
+      succeeded = !error;
+    } catch (_) {
+      error = this.getUIContext().getHostContext()?.resourceManager
+        .getStringSync($r('app.string.desktop_cordis_failed').id) ?? '';
+    }
+    if (!this.active || this.runtime !== runtime) { return; }
+    if (error && (!row.approval || this.isLiveApproval(row))) { this.errors = new Map(this.errors).set(row.id, error); }
     const remaining = new Set(this.pending);
     remaining.delete(row.id);
     this.pending = remaining;
+    if (succeeded) { onSuccess?.(); }
   }
 
   private run(row: DesktopCordisRow, pkg?: DesktopCordisPackage): void {
@@ -149,21 +219,25 @@ export struct DesktopCordisControl {
   }
 
   private openWeb(row: DesktopCordisRow, packageId: string): void {
-    this.opened = false;
+    this.closePanel();
     this.onWeb(row.session, { pluginId: row.id, packageId: packageId, requestId: row.approval });
   }
 
   @Builder
-  private Action(label: Resource, key: string, disabled: boolean, action: () => void, icon?: Resource) {
+  private Action(label: Resource, key: string, disabled: boolean, action: () => void, icon?: Resource,
+    compatibility: boolean = false, iconWidth: number = 14) {
     Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
       if (icon !== undefined) {
-        Image(icon).width(14).height(14).supportSvg2(true)
+        Image(icon).width(iconWidth).height(14).supportSvg2(true).draggable(false).accessibilityLevel('no')
       } else {
         Text(label).fontSize(12).fontColor($r('sys.color.font_primary'))
       }
     }
       .key(key).fontSize(12).height(30).padding({ left: 8, right: 8 }).borderRadius(6)
-      .focusOnTouch(false).accessibilityText(label).enabled(!disabled).onClick(action)
+      .focusOnTouch(false).accessibilityText(label)
+      .accessibilityDescription(compatibility ? this.getUIContext().getHostContext()?.resourceManager
+        .getStringSync($r('app.string.desktop_cordis_open_web').id) ?? '' : '')
+      .enabled(!disabled).onClick(action)
   }
 
   @Builder
@@ -174,9 +248,7 @@ export struct DesktopCordisControl {
           .textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ maxWidth: 114 })
         Text(this.selected(row)?.name ?? row.id).fontSize(13).fontWeight(FontWeight.Medium)
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
-        Circle().width(6).height(6)
-          .fill(row.status === 'failed' && row.target === this.selected(row)?.id ? $r('sys.color.warning') :
-            row.approval || row.running ? $r('sys.color.brand') : $r('sys.color.font_tertiary'))
+        Circle().width(6).height(6).fill(this.statusDot(row))
         Text(this.status(row)).fontSize(11).fontColor($r('sys.color.font_secondary'))
       }.width('100%')
       if (row.packages.length > 1) {
@@ -199,12 +271,14 @@ export struct DesktopCordisControl {
       }
       Row({ space: 4 }) {
         if (row.approval) {
-          this.Action($r('app.string.desktop_cordis_open_web'), 'desktopCordisWeb-' + row.id,
-            this.pending.has(row.id), (): void => this.openWeb(row, row.target))
+          this.Action($r('app.string.desktop_cordis_approve_version'), 'desktopCordisApproveVersion-' + row.id,
+            !row.target || this.pending.has(row.id), (): void => this.approveInWeb(row, 'version'),
+            $r('app.media.dsh_dock_check'), true)
+          this.Action($r('app.string.desktop_cordis_approve_plugin'), 'desktopCordisApprovePlugin-' + row.id,
+            !row.target || this.pending.has(row.id), (): void => this.approveInWeb(row, 'plugin'),
+            $r('app.media.dsh_cordis_approve_plugin'), true, 17)
           this.Action($r('app.string.desktop_cordis_decline'), 'desktopCordisDecline-' + row.id,
-            this.pending.has(row.id), (): void => {
-              this.act(row, (runtime: DesktopCordisRuntime): Promise<string> => runtime.decline(row));
-            }, $r('app.media.dsh_dock_close'))
+            this.pending.has(row.id), (): void => this.decline(row), $r('app.media.dsh_dock_close'))
         } else {
           if (this.selected(row) !== undefined &&
             (this.selected(row)?.id !== row.running || this.selected(row)?.hasClient === true)) {
@@ -275,24 +349,27 @@ export struct DesktopCordisControl {
               (row: DesktopCordisRow): string => JSON.stringify(row))
           }
         }.alignItems(HorizontalAlign.Start).width('100%').padding({ left: 12, right: 12, bottom: 12 })
-      }.width('100%').constraintSize({ maxHeight: 384 })
-    }.key('desktopCordisPanel').width(420)
+      }.width('100%').constraintSize({ maxHeight: this.panelBodyHeight() })
+    }.key('desktopCordisPanel').width(this.panelWidth())
   }
 
   build() {
     if (this.rows.length > 0) {
       Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
         Row({ space: 8 }) {
-          Image($r('app.media.dsh_cordis_plugin_outline')).width(16).height(16).supportSvg2(true)
+          Image($r('app.media.dsh_cordis_plugin_outline'))
+            .width(this.collapsed ? 18 : 16).height(this.collapsed ? 18 : 16).supportSvg2(true)
+            .draggable(false).accessibilityLevel('no')
           if (!this.collapsed) {
             Text('Cordis Plugin').fontSize(14).layoutWeight(1).maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
             Text($r('app.string.desktop_cordis_count', this.runningCount())).fontSize(12)
               .fontColor($r('sys.color.font_tertiary'))
           }
-        }.width(this.collapsed ? 16 : '100%')
+        }.width(this.collapsed ? 18 : '100%')
       }
-      .key('desktopCordisToggle').width('100%').height(this.collapsed ? 36 : 42).borderRadius(12)
+      .key('desktopCordisToggle').width(this.collapsed ? 36 : '100%').height(this.collapsed ? 36 : 42)
+      .borderRadius(this.collapsed ? 18 : 12)
       .padding({ left: this.collapsed ? 0 : 8, right: this.collapsed ? 0 : 10 })
       .backgroundColor(this.opened || this.rows.some((row: DesktopCordisRow): boolean => !!row.approval) ?
         $r('app.color.workspace_selection') : Color.Transparent)
@@ -300,16 +377,16 @@ export struct DesktopCordisControl {
       .onClick((): void => {
         // ArkUI can dismiss the popup on pointer down and then deliver the anchor's click on release.
         if (!this.opened && Date.now() - this.dismissedAt < 150) { return; }
-        this.opened = !this.opened;
-        if (this.opened) { this.runtime?.refresh(); }
+        if (this.opened) { this.closePanel(); }
+        else { this.showPanel(); this.runtime?.refresh(); }
       })
       .bindPopup(this.opened, { builder: this.Panel(), placement: Placement.TopLeft,
-        enableArrow: false, focusable: true, mask: false,
+        enableArrow: false, targetSpace: 8, focusable: true, mask: false,
         systemMaterial: desktopMenuOptions(Placement.TopLeft).systemMaterial,
         onStateChange: (event): void => {
           if (!event.isVisible && this.opened) {
             this.dismissedAt = Date.now();
-            this.opened = false;
+            this.closePanel();
           }
         } })
     }

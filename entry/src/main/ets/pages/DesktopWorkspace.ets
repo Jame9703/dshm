@@ -4313,6 +4313,7 @@ struct DesktopWorkspace {
       if (this.ready && this.data !== undefined) {
         DesktopCordisControl({
           runtime: this.data.cordis, sessionId: this.sessionId, collapsed: this.sidebarCollapsed,
+          viewportWidth: this.workbenchWidth, viewportHeight: this.workbenchHeight,
           requestedRestore: this.cordisRestore,
           onRestoreConsumed: (id: number): void => {
             if (this.cordisRestore?.id === id) { this.cordisRestore = undefined; }

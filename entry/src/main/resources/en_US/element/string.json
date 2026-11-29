@@ -951,6 +951,8 @@
     { "name": "desktop_cordis_idle", "value": "Ready" },
     { "name": "desktop_cordis_version", "value": "Version" },
     { "name": "desktop_cordis_open_web", "value": "Open in WebUI" },
+    { "name": "desktop_cordis_approve_version", "value": "Allow this version only" },
+    { "name": "desktop_cordis_approve_plugin", "value": "Allow future versions of this plugin" },
     { "name": "desktop_cordis_decline", "value": "Decline" },
     { "name": "desktop_cordis_run", "value": "Run" },
     { "name": "desktop_cordis_stop", "value": "Stop" },

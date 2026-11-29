@@ -14,10 +14,13 @@ export interface DesktopPluginLocation {
   query?: string;
 }
 
+export type DesktopCordisApproval = 'version' | 'plugin';
+
 export interface DesktopCordisWebLocation {
   pluginId: string;
   packageId: string;
   requestId: string;
+  approval?: DesktopCordisApproval;
 }
 
 export interface DesktopCordisNativeRow {
@@ -118,8 +121,16 @@ export function readDesktopWebDestination(value: string): DesktopWebDestination 
     const cordis = getRecord(raw, 'cordis');
     const pluginId = getString(cordis, 'pluginId');
     if (!pluginId || !destination.sessionId) { return undefined; }
-    destination.cordis = { pluginId: pluginId, packageId: getString(cordis, 'packageId') ?? '',
+    const location: DesktopCordisWebLocation = { pluginId: pluginId, packageId: getString(cordis, 'packageId') ?? '',
       requestId: getString(cordis, 'requestId') ?? '' };
+    if (getField(cordis, 'approval') !== undefined) {
+      const approval = getString(cordis, 'approval');
+      if ((approval !== 'version' && approval !== 'plugin') || !location.requestId || !location.packageId) {
+        return undefined;
+      }
+      location.approval = approval;
+    }
+    destination.cordis = location;
   }
   if (getField(raw, 'subagent') !== undefined) {
     const child = readHandoffSubagent(getRecord(raw, 'subagent'), destination.sessionId);
@@ -280,7 +291,7 @@ export function buildDesktopPluginDetailScript(bundle: string): string {
   return buildDesktopPluginViewScript({ kind: 'package', name: bundle, rowId: '' });
 }
 
-/** Reveal the same stock Cordis row and version. Execution stays behind WebUI controls. */
+/** Reveal the same stock row and dispatch an explicit user approval through its matching WebUI button. */
 export function buildDesktopCordisPanelScript(location: DesktopCordisWebLocation, sessionId: string): string {
   return `(function () {
     var target = ${JSON.stringify(location)};
@@ -290,6 +301,7 @@ export function buildDesktopCordisPanelScript(location: DesktopCordisWebLocation
     if (selected && selected.sessionId !== session) return false;
     if (!selected && !document.querySelector('[data-row-key="' + CSS.escape('session:' + session) +
       '"][aria-selected="true"]')) return false;
+    if (target.approval && globalThis.__DSHM_CORDIS_APPROVALS__?.has(target.requestId)) return true;
     var visible = function (el) { return el && el.getClientRects().length > 0; };
     var panel = document.querySelector('[data-cordis-panel]');
     if (!visible(panel)) {
@@ -297,10 +309,24 @@ export function buildDesktopCordisPanelScript(location: DesktopCordisWebLocation
       if (visible(trigger) && !trigger.disabled) trigger.click();
       return false;
     }
-    var row = Array.from(panel.querySelectorAll('[data-cordis-row]')).find(function (el) {
+    var rows = Array.from(panel.querySelectorAll('[data-cordis-row]')).filter(function (el) {
       return visible(el) && el.getAttribute('data-cordis-row') === target.pluginId;
     });
-    if (!row) return false;
+    if (rows.length !== 1) return false;
+    var row = rows[0];
+    if (target.approval) {
+      if (!target.requestId || !target.packageId || !row.hasAttribute('data-cordis-awaiting')) return false;
+      var attribute = target.approval === 'version' ? 'data-cordis-approve' : 'data-cordis-approve-plugin';
+      var actions = Array.from(row.querySelectorAll('button[' + attribute + ']')).filter(function (el) {
+        return visible(el) && el.getAttribute(attribute) === target.requestId;
+      });
+      if (actions.length !== 1 || actions[0].disabled) return false;
+      // The host-issued request identifies the immutable package. A displayed version can differ.
+      var dispatched = globalThis.__DSHM_CORDIS_APPROVALS__ ||= new Set();
+      dispatched.add(target.requestId);
+      actions[0].click();
+      return true;
+    }
     if (target.requestId) {
       var approval = Array.from(row.querySelectorAll('[data-cordis-approve]')).find(function (el) {
         return visible(el) && el.getAttribute('data-cordis-approve') === target.requestId;
