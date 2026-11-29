@@ -6,8 +6,8 @@ import { getArray, getNumber, getRecord, getString } from 'connection';
 import { DesktopHostActions } from './DesktopHostActions';
 import { desktopFileTypeIcon } from './DesktopFileType';
 import { DesktopAttachmentContextMenu, DesktopAttachmentMenuState } from './DesktopAttachmentMenu';
-import { readDesktopAttachmentBytes, startDesktopAttachmentDrag } from './DesktopAttachmentTransfer';
-import type { DesktopAttachmentOwner } from './DesktopAttachmentTransfer';
+import { desktopAttachmentImageTransfer, readDesktopAttachmentBytes, startDesktopAttachmentDrag } from './DesktopAttachmentTransfer';
+import type { DesktopImageTransferSource } from './DesktopAttachmentTransfer';
 
 export interface DesktopMediaAttachment {
   id: string;
@@ -220,15 +220,15 @@ export struct DesktopAttachmentThumbnail {
     }
   }
 
-  private imageOwner(): DesktopAttachmentOwner | undefined {
+  private imageOwner(): DesktopImageTransferSource | undefined {
     const row = this.attachment;
     const host = this.host;
     const sessionId = this.sessionId;
     if (!this.active || row?.reference === undefined || host === undefined || !sessionId || this.picture === undefined) {
       return undefined;
     }
-    return { host: host, sessionId: sessionId, row: row,
-      current: (): boolean => this.active && this.host === host && this.sessionId === sessionId && this.attachment?.id === row.id };
+    return desktopAttachmentImageTransfer(host, sessionId, row,
+      (): boolean => this.active && this.host === host && this.sessionId === sessionId && this.attachment?.id === row.id);
   }
 
   private dragImage(event: DragEvent): void {
@@ -237,7 +237,8 @@ export struct DesktopAttachmentThumbnail {
     const context = this.getUIContext().getHostContext();
     if (source !== undefined && context !== undefined) {
       const retainsOwner = this.retainsDragOwner;
-      if (retainsOwner !== undefined) { source.current = (): boolean => retainsOwner(source.sessionId); }
+      const owner = this.sessionId;
+      if (retainsOwner !== undefined) { source.current = (): boolean => retainsOwner(owner); }
       startDesktopAttachmentDrag(event, context, source);
     }
   }
@@ -352,15 +353,15 @@ export struct DesktopAttachmentViewer {
     if (this.zoom === 1) { this.offsetX = 0; this.offsetY = 0; }
   }
 
-  private imageOwner(): DesktopAttachmentOwner | undefined {
+  private imageOwner(): DesktopImageTransferSource | undefined {
     const row = this.attachment;
     const host = this.host;
     const sessionId = this.sessionId;
     if (!this.active || row?.reference === undefined || host === undefined || !sessionId || this.picture === undefined) {
       return undefined;
     }
-    return { host: host, sessionId: sessionId, row: row,
-      current: (): boolean => this.active && this.host === host && this.sessionId === sessionId && this.attachment?.id === row.id };
+    return desktopAttachmentImageTransfer(host, sessionId, row,
+      (): boolean => this.active && this.host === host && this.sessionId === sessionId && this.attachment?.id === row.id);
   }
 
   build() {

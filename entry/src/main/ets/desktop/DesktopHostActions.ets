@@ -20,6 +20,8 @@ export class DesktopHostActions {
     this.connection = connection;
   }
 
+  isLoopbackHost(): boolean { return this.connection.getConfig()?.isLoopback === true; }
+
   sessionSkills(sessionId: string): Promise<DesktopSkill[] | undefined> {
     const cached = this.skillCatalogs.get(sessionId);
     if (cached !== undefined) { return cached; }

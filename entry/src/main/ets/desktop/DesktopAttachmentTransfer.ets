@@ -15,14 +15,22 @@ const DRAG_DIRECTORY_ID: RegExp = new RegExp('^[0-9a-f-]{36}$', 'i');
 
 export enum DesktopAttachmentAction {
   COPY = 'copy',
-  DOWNLOAD = 'download'
+  DOWNLOAD = 'download',
+  REVEAL = 'reveal'
 }
 
-export interface DesktopAttachmentOwner {
-  host: DesktopHostActions;
-  sessionId: string;
-  row: DesktopMediaAttachment;
+export interface DesktopImageOriginal {
+  bytes: ArrayBuffer;
+  name: string;
+  mediaType: string;
+}
+
+export type DesktopImageReveal = (context: common.Context) => boolean;
+
+export interface DesktopImageTransferSource {
   current: () => boolean;
+  read: () => Promise<DesktopImageOriginal | undefined>;
+  resolveReveal?: () => Promise<DesktopImageReveal | undefined>;
 }
 
 export async function readDesktopAttachmentBytes(host: DesktopHostActions | undefined, sessionId: string,
@@ -40,6 +48,15 @@ export async function readDesktopAttachmentBytes(host: DesktopHostActions | unde
   return array;
 }
 
+export function desktopAttachmentImageTransfer(host: DesktopHostActions, sessionId: string, row: DesktopMediaAttachment,
+  current: () => boolean): DesktopImageTransferSource {
+  return { current: current, read: async (): Promise<DesktopImageOriginal | undefined> => {
+    const bytes = await readDesktopAttachmentBytes(host, sessionId, row);
+    return bytes === undefined ? undefined : { bytes: bytes, name: row.name,
+      mediaType: getString(row.reference, 'mediaType') ?? mimeTypeForName(row.name) };
+  } };
+}
+
 async function writeAttachment(path: string, bytes: ArrayBuffer): Promise<void> {
   const file = await fileIo.open(path, fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
   try {
@@ -49,20 +66,25 @@ async function writeAttachment(path: string, bytes: ArrayBuffer): Promise<void> 
   }
 }
 
-export async function runDesktopAttachmentAction(context: common.Context, source: DesktopAttachmentOwner,
-  action: DesktopAttachmentAction): Promise<boolean> {
-  const bytes = await readDesktopAttachmentBytes(source.host, source.sessionId, source.row);
+export async function runDesktopAttachmentAction(context: common.Context, source: DesktopImageTransferSource,
+  action: DesktopAttachmentAction, reveal?: DesktopImageReveal): Promise<boolean> {
   if (!source.current()) { return false; }
-  if (bytes === undefined) { throw new Error('Original image unavailable'); }
+  if (action === DesktopAttachmentAction.REVEAL) {
+    if (reveal === undefined || !reveal(context)) { throw new Error('Image location unavailable'); }
+    return true;
+  }
+  const original = await source.read();
+  if (!source.current()) { return false; }
+  if (original === undefined) { throw new Error('Original image unavailable'); }
   if (action === DesktopAttachmentAction.COPY) {
-    await copyDesktopImageBytes(bytes, source.current);
+    await copyDesktopImageBytes(original.bytes, source.current);
     return source.current();
   }
   const cache = context.cacheDir + '/assistant-image-' + randomUuid();
   try {
-    await writeAttachment(cache, bytes);
+    await writeAttachment(cache, original.bytes);
     if (!source.current()) { return false; }
-    return (await saveCachedDownload(context, cache, source.row.name)).length > 0;
+    return (await saveCachedDownload(context, cache, original.name)).length > 0;
   } finally {
     await fileIo.unlink(cache).catch((): void => {});
   }
@@ -86,15 +108,15 @@ async function pruneDragFiles(root: string): Promise<void> {
   } catch (_) {}
 }
 
-async function loadAttachmentDrag(context: common.Context, source: DesktopAttachmentOwner):
+async function loadAttachmentDrag(context: common.Context, source: DesktopImageTransferSource):
   Promise<unifiedDataChannel.UnifiedData | null> {
   if (!source.current()) { return null; }
   let directory = '';
   let path = '';
   let exposed = false;
   try {
-    const bytes = await readDesktopAttachmentBytes(source.host, source.sessionId, source.row);
-    if (bytes === undefined || !source.current()) { return null; }
+    const original = await source.read();
+    if (original === undefined || !source.current()) { return null; }
     const root = context.cacheDir + DRAG_ROOT;
     await fileIo.mkdir(root, true).catch(async (): Promise<void> => {
       if (!(await fileIo.stat(root)).isDirectory()) { throw new Error('Image drag directory unavailable'); }
@@ -102,14 +124,14 @@ async function loadAttachmentDrag(context: common.Context, source: DesktopAttach
     pruneDragFiles(root);
     directory = root + '/' + randomUuid();
     await fileIo.mkdir(directory);
-    const name = safeDownloadName(source.row.name);
+    const name = safeDownloadName(original.name);
     path = directory + '/' + name;
-    await writeAttachment(path, bytes);
+    await writeAttachment(path, original.bytes);
     const uri = source.current() ? uriFromPath(path) : '';
     if (!uri) { return null; }
     const item = new unifiedDataChannel.File();
     item.uri = uri;
-    item.details = { 'name': name, 'type': getString(source.row.reference, 'mediaType') ?? mimeTypeForName(name) };
+    item.details = { 'name': name, 'type': original.mediaType || mimeTypeForName(name) };
     const data = new unifiedDataChannel.UnifiedData(item);
     setTimeout((): void => { removeDragFile(directory, path); }, DRAG_FILE_LIFETIME);
     exposed = true;
@@ -122,7 +144,7 @@ async function loadAttachmentDrag(context: common.Context, source: DesktopAttach
 }
 
 export function startDesktopAttachmentDrag(event: DragEvent, context: common.Context,
-  source: DesktopAttachmentOwner): void {
+  source: DesktopImageTransferSource): void {
   const types = new Set<string>([uniformTypeDescriptor.UniformDataType.FILE, uniformTypeDescriptor.UniformDataType.FILE_URI]);
   let pending: Promise<unifiedDataChannel.UnifiedData | null> | undefined;
   const options: unifiedDataChannel.DataLoadParams = {

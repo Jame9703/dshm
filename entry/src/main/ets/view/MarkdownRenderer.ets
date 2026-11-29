@@ -28,9 +28,13 @@ import { text } from '@kit.ArkGraphics2D';
 import { copyText, mimeTypeForName, openExternalUrl } from 'platform';
 import { getString } from 'connection';
 import { WORKSPACE_FILES_STAT_ENDPOINT } from 'dshcompat';
-import { DesktopMarkdownImage, DesktopMarkdownImageDialog, desktopMarkdownImagePreview,
+import { DesktopMarkdownImage, DesktopMarkdownImageDialog, DesktopMarkdownImagePreviewContent,
   readMarkdownImage } from '../desktop/DesktopMarkdownImage';
 import { desktopMarkdownImageSource } from '../desktop/DesktopMarkdownImageModel';
+import { desktopMarkdownImageTransfer } from '../desktop/DesktopMarkdownImageTransfer';
+import { DesktopAttachmentContextMenu, DesktopAttachmentMenuState } from '../desktop/DesktopAttachmentMenu';
+import type { DesktopImageTransferSource } from '../desktop/DesktopAttachmentTransfer';
+import { DesktopMarkdownInlineImageTarget } from '../desktop/DesktopMarkdownInlineImageTarget';
 import { loadDesktopMarkdownMath } from '../desktop/DesktopMarkdownMathEngine';
 import { decodeDesktopMarkdownMath } from '../desktop/DesktopMarkdownMathImage';
 import { supportsDesktopMarkdownCodeLanguage } from '../desktop/DesktopMarkdownCodeEngine';
@@ -81,6 +85,16 @@ interface MarkdownInlineImage {
   version: number;
   uri?: string;
   picture?: image.PixelMap;
+  width: number;
+  height: number;
+}
+
+interface MarkdownInlineImageArea {
+  span: MdSpan;
+  index: number;
+  version: number;
+  x: number;
+  y: number;
   width: number;
   height: number;
 }
@@ -169,6 +183,11 @@ export struct MarkdownRenderer {
   private codeOwnerVersion: number = 0;
   private inlineImageVersion: number = 0;
   private inlineImageDialog?: DesktopMarkdownImageDialog;
+  @State private inlineImageMenu: DesktopAttachmentMenuState = new DesktopAttachmentMenuState();
+  @State private inlineImageMenuRow: string = '';
+  @State private inlineDragAreas?: Map<string, MarkdownInlineImageArea[]> = undefined;
+  private readonly inlineGeometryTimers: Map<string, number> = new Map();
+  private inlineGeometryGeneration: number = 0;
   private selectionController?: SelectionContainerController;
   private readonly quoteTextOptions: Map<string, TextOptions> = new Map();
   private tablePreferred: WeakMap<MdTable, number[]> = new WeakMap();
@@ -204,6 +223,7 @@ export struct MarkdownRenderer {
 
   onTextChanged(): void {
     this.cancelMentionMenu();
+    this.clearInlineImageGeometry();
     if ((this.codeRequests.size > 0 || this.codeHighlights !== undefined) &&
       !this.text.startsWith(this.highlightedMarkdown)) {
       this.resetCodeHighlights();
@@ -612,9 +632,19 @@ export struct MarkdownRenderer {
   }
 
   private resetInlineImages(): void {
+    this.inlineImageMenu.clear();
+    this.inlineImageMenuRow = '';
+    this.clearInlineImageGeometry();
     if (this.inlineImageDialog !== undefined) { this.inlineImageDialog.close(this.getUIContext().getPromptAction()); }
     this.inlineImages?.forEach((asset: MarkdownInlineImage): void => { asset.picture?.release().catch((): void => {}); });
     this.inlineImages = undefined;
+  }
+
+  private clearInlineImageGeometry(): void {
+    this.inlineGeometryGeneration++;
+    this.inlineGeometryTimers.forEach((timer: number): void => { clearTimeout(timer); });
+    this.inlineGeometryTimers.clear();
+    this.inlineDragAreas = undefined;
   }
 
   private collectImageDestinations(blocks: MdBlock[], destinations: Set<string>): void {
@@ -657,10 +687,15 @@ export struct MarkdownRenderer {
     this.inlineImages = assets;
   }
 
-  private loadInlineImages(spans: MdSpan[]): void {
+  private loadInlineImages(spans: MdSpan[], key: string): void {
     if (!this.mounted) { return; }
+    const generation = this.inlineGeometryGeneration;
     for (const span of spans) {
-      if (span.image !== undefined) { this.loadInlineImage(span.image.destination); }
+      if (span.image !== undefined) {
+        this.loadInlineImage(span.image.destination).then((): void => {
+          if (generation === this.inlineGeometryGeneration) { this.scheduleInlineImageGeometry(spans, key); }
+        });
+      }
     }
   }
 
@@ -725,28 +760,162 @@ export struct MarkdownRenderer {
     const source = asset?.picture ?? asset?.uri;
     if (asset === undefined || !source || asset.width <= 0) { return; }
     if (span.href) { this.openLink(span.href); return; }
+    const transfer = this.inlineImageTransfer(span);
     if (this.inlineImageDialog === undefined) { this.inlineImageDialog = new DesktopMarkdownImageDialog(); }
     this.inlineImageDialog.open(this.getUIContext().getPromptAction(), (): void => {
-      this.inlinePreview(source, span.image?.alt ?? '', key);
+      this.inlinePreview(source, span.image?.alt ?? '', key, transfer);
     });
   }
 
-  private inlineImageLoadCallback(span: MdSpan): ImageCompleteCallback {
+  private inlineImageLoadCallback(span: MdSpan, spans: MdSpan[], key: string): ImageCompleteCallback {
     const target = span.image?.destination ?? '';
     const version = this.inlineImageAsset(span)?.version ?? 0;
-    return (info: ImageLoadResult): void => { this.inlineRemoteSize(target, version, info.width, info.height); };
+    const generation = this.inlineGeometryGeneration;
+    return (info: ImageLoadResult): void => {
+      this.inlineRemoteSize(target, version, info.width, info.height);
+      if (generation === this.inlineGeometryGeneration) { this.scheduleInlineImageGeometry(spans, key); }
+    };
   }
 
-  private inlineImageErrorCallback(span: MdSpan): ImageErrorCallback {
+  private inlineImageErrorCallback(span: MdSpan, spans: MdSpan[], key: string): ImageErrorCallback {
     const target = span.image?.destination ?? '';
     const version = this.inlineImageAsset(span)?.version ?? 0;
-    return (): void => { this.inlineRemoteSize(target, version, 0, 0); };
+    const generation = this.inlineGeometryGeneration;
+    return (): void => {
+      this.inlineRemoteSize(target, version, 0, 0);
+      if (generation === this.inlineGeometryGeneration) { this.scheduleInlineImageGeometry(spans, key); }
+    };
   }
 
   @Builder
-  private inlinePreview(source: string | image.PixelMap, alt: string, key: string) {
-    desktopMarkdownImagePreview(source, alt, key,
-      (): void => { this.inlineImageDialog?.close(this.getUIContext().getPromptAction()); })
+  private inlinePreview(source: string | image.PixelMap, alt: string, key: string, transfer?: DesktopImageTransferSource) {
+    DesktopMarkdownImagePreviewContent({ source: source, alt: alt, nodeKey: key, transfer: transfer,
+      onClose: (): void => { this.inlineImageDialog?.close(this.getUIContext().getPromptAction()); } })
+  }
+
+  private inlineImageTransfer(span: MdSpan): DesktopImageTransferSource | undefined {
+    const target = span.image?.destination ?? '';
+    const asset = this.inlineImages?.get(target);
+    if (!this.mounted || asset === undefined || asset.width <= 0 || (!asset.picture && !asset.uri)) { return undefined; }
+    const session = this.assetSessionId;
+    const directory = this.assetDirectory;
+    const host = this.assetHost;
+    return desktopMarkdownImageTransfer(target, directory, host, session, (): boolean =>
+      this.mounted && this.assetHost === host && this.assetSessionId === session && this.assetDirectory === directory &&
+      this.inlineImages?.get(target)?.version === asset.version);
+  }
+
+  private inlineLayoutLength(span: MdSpan): number {
+    if (span.image !== undefined) { return this.inlineImageAttached(span) ? 1 : span.image.alt.length; }
+    if (this.inlineMathAttached(span)) { return 1; }
+    return this.inlinePlainRenderText(span).length + (this.inlinePreviewPath(span, this.inlineLink(span)) ? 1 : 0);
+  }
+
+  private inlineImageAt(spans: MdSpan[], key: string, x: number, y: number): MdSpan | undefined {
+    const controller = this.quoteTextOptions.get(key)?.controller;
+    if (!this.mounted || controller === undefined || !this.hasMarkdownImages(spans)) { return undefined; }
+    try {
+      const ui = this.getUIContext();
+      const px = ui.vp2px(x);
+      const py = ui.vp2px(y);
+      const layout = controller.getLayoutManager();
+      let start = 0;
+      for (const span of spans) {
+        const end = start + this.inlineLayoutLength(span);
+        if (span.image !== undefined && (this.inlineImageAsset(span)?.width ?? 0) > 0 &&
+          layout.getRectsForRange({ start: start, end: end }, text.RectWidthStyle.TIGHT, text.RectHeightStyle.TIGHT)
+            .some((box: TextBox): boolean => px >= box.rect.left && px < box.rect.right &&
+              py >= box.rect.top && py < box.rect.bottom)) { return span; }
+        start = end;
+      }
+    } catch (_) {}
+    return undefined;
+  }
+
+  private scheduleInlineImageGeometry(spans: MdSpan[], key: string): void {
+    if (!this.mounted || this.inlineGeometryTimers.has(key) ||
+      !spans.some((span: MdSpan): boolean => span.image !== undefined && !span.href)) { return; }
+    // Placeholder bounds are available after the Text layout driven by ImageSpan has settled.
+    const timer = setTimeout((): void => {
+      this.inlineGeometryTimers.delete(key);
+      if (this.mounted) { this.refreshInlineImageGeometry(spans, key); }
+    }, 20);
+    this.inlineGeometryTimers.set(key, timer);
+  }
+
+  private refreshInlineImageGeometry(spans: MdSpan[], key: string): void {
+    const controller = this.quoteTextOptions.get(key)?.controller;
+    if (controller === undefined) { return; }
+    const areas: MarkdownInlineImageArea[] = [];
+    try {
+      const ui = this.getUIContext();
+      const layout = controller.getLayoutManager();
+      let start = 0;
+      for (let index = 0; index < spans.length; index++) {
+        const span = spans[index];
+        const end = start + this.inlineLayoutLength(span);
+        const asset = this.inlineImageAsset(span);
+        if (!span.href && asset !== undefined && asset.width > 0 && (asset.uri || asset.picture !== undefined)) {
+          const box = layout.getRectsForRange({ start: start, end: end }, text.RectWidthStyle.TIGHT,
+            text.RectHeightStyle.TIGHT)[0]?.rect;
+          if (box !== undefined && box.right > box.left && box.bottom > box.top) {
+            areas.push({ span: span, index: index, version: asset.version, x: ui.px2vp(box.left), y: ui.px2vp(box.top),
+              width: ui.px2vp(box.right - box.left), height: ui.px2vp(box.bottom - box.top) });
+          }
+        }
+        start = end;
+      }
+    } catch (_) { return; }
+    const previous = this.inlineDragAreas?.get(key) ?? [];
+    if (previous.length === areas.length && areas.every((area: MarkdownInlineImageArea, index: number): boolean =>
+      this.inlineAreaKey(previous[index]) === this.inlineAreaKey(area))) { return; }
+    const next = new Map<string, MarkdownInlineImageArea[]>(this.inlineDragAreas);
+    if (areas.length === 0) { next.delete(key); }
+    else { next.set(key, areas); }
+    this.inlineDragAreas = next;
+  }
+
+  private inlineAreaKey(area: MarkdownInlineImageArea): string {
+    return `${area.index}:${area.version}:${area.x}:${area.y}:${area.width}:${area.height}`;
+  }
+
+  private inlineMediaMouse(event: MouseEvent, spans: MdSpan[], key: string): void {
+    if (event.button === MouseButton.Right) {
+      const hit = this.inlineImageAt(spans, key, event.x, event.y);
+      const transfer = hit === undefined ? undefined : this.inlineImageTransfer(hit);
+      if (transfer !== undefined) {
+        if (event.action === MouseAction.Release) {
+          this.cancelMentionMenu();
+          this.inlineImageMenuRow = key;
+        }
+        this.inlineImageMenu.mouse(event, transfer, Number(event.target.area.height));
+        return;
+      }
+      this.inlineImageMenu.clear();
+      this.fileMentionMouse(event, spans, key);
+    }
+  }
+
+  private inlineMediaTouch(event: GestureEvent, spans: MdSpan[], key: string): void {
+    const point = event.fingerList[0];
+    const hit = point === undefined ? undefined : this.inlineImageAt(spans, key, point.localX, point.localY);
+    const transfer = hit === undefined ? undefined : this.inlineImageTransfer(hit);
+    if (transfer !== undefined) {
+      this.cancelMentionMenu();
+      this.inlineImageMenuRow = key;
+      this.inlineImageMenu.touch(event, transfer, Number(event.target.area.height));
+    } else { this.fileMentionTouch(event, spans, key); }
+  }
+
+  private inlineImageMenuVisible(key: string): boolean {
+    return this.inlineImageMenuRow === key && this.inlineImageMenu.anchor !== undefined;
+  }
+
+  @Builder
+  private InlineMediaContextMenu(key: string) {
+    if (this.inlineImageMenuVisible(key)) {
+      DesktopAttachmentContextMenu(this.inlineImageMenu)
+    } else { this.MentionMenu() }
   }
 
   @Builder
@@ -765,43 +934,67 @@ export struct MarkdownRenderer {
       DesktopMarkdownImage({ image: spans[0].image, href: spans[0].href, nodeKey: 'desktopMarkdownImage-' + index + '-0',
         host: this.assetHost, sessionId: this.assetSessionId, directory: this.assetDirectory,
         onLink: (href: string): void => { this.openLink(href); } })
-    } else {
-      Text(undefined, this.blockTextOptions(index, spans)) {
-        ForEach(spans, (span: MdSpan, item: number): void => {
-          if (span.image !== undefined) {
-            this.inlineImage(span, index, item, size)
-          } else {
-            this.inlineSpan(span, weight, size, tableCell, index + '-' + item, this.inlineLink(span))
+    } else if (this.hasMarkdownImages(spans)) {
+      Stack({ alignContent: Alignment.TopStart }) {
+        this.markdownMediaText(spans, weight, size, index, alignment, tableCell)
+        ForEach(this.inlineDragAreas?.get(index) ?? [], (area: MarkdownInlineImageArea): void => {
+          if (this.inlineImageAsset(area.span)?.version === area.version && this.inlineImageSource(area.span)) {
+            DesktopMarkdownInlineImageTarget({ nodeKey: 'desktopMarkdownInlineImageDrag-' + index + '-' + area.index,
+              label: area.span.image?.alt ?? '', picture: this.inlineImageSource(area.span) ?? '',
+              boxWidth: area.width, boxHeight: area.height, transfer: this.inlineImageTransfer(area.span),
+              onOpen: (): void => { this.openInlineImage(area.span, 'desktopMarkdownImage-' + index + '-' + area.index); } })
+              .position({ x: area.x, y: area.y })
           }
-        }, (span: MdSpan, item: number): string => item + ':' + JSON.stringify(span))
-      }.key((this.hasMath(spans) ? 'desktopMarkdownFormulaProse-' : 'desktopMarkdownMixedMedia-') + index)
+        }, (area: MarkdownInlineImageArea): string => this.inlineAreaKey(area))
+      }.width('100%')
+    } else {
+      this.markdownMediaText(spans, weight, size, index, alignment, tableCell)
+    }
+  }
+
+  @Builder
+  private markdownMediaText(spans: MdSpan[], weight: FontWeight, size: number, index: string, alignment: TextAlign,
+    tableCell: boolean) {
+    Text(undefined, this.blockTextOptions(index, spans)) {
+      ForEach(spans, (span: MdSpan, item: number): void => {
+        if (span.image !== undefined) {
+          this.inlineImage(span, spans, index, item, size)
+        } else {
+          this.inlineSpan(span, weight, size, tableCell, index + '-' + item, this.inlineLink(span))
+        }
+      }, (span: MdSpan, item: number): string => item + ':' + JSON.stringify(span))
+    }.key((this.hasMath(spans) ? 'desktopMarkdownFormulaProse-' : 'desktopMarkdownMixedMedia-') + index)
         .fontSize(size).width('100%').textAlign(alignment)
         .lineHeight(tableCell ? size + 6 : this.typography === undefined ? size * Lh.BODY : size + 10)
         .copyOption(CopyOptions.LocalDevice)
         .editMenuOptions(this.richInlineMenu(spans, index))
         .onTextSelectionChange((start: number, end: number): void => this.rememberMentionSelection(index, spans, start, end))
-        .onMouse((event: MouseEvent): void => this.fileMentionMouse(event, spans, index))
+        .onMouse((event: MouseEvent): void => this.inlineMediaMouse(event, spans, index))
         .priorityGesture(LongPressGesture({ duration: 420 }).tag(FILE_MENTION_GESTURE)
-          .onAction((event: GestureEvent): void => this.fileMentionTouch(event, spans, index)))
+          .onAction((event: GestureEvent): void => this.inlineMediaTouch(event, spans, index)))
         .onGestureJudgeBegin((info: GestureInfo, event: BaseGestureEvent): GestureJudgeResult =>
           this.mentionGesture(info, event, spans, index))
-        .bindContextMenu(this.mentionMenu?.key === index, this.MentionMenu(), this.mentionMenuOptions(index))
-        .onAreaChange((_previous: Area, area: Area): void => { this.measureInlineWidth(index, Number(area.width)); })
-        .onVisibleAreaChange([0.01], (visible: boolean): void => {
-          if (visible) { this.loadInlineImages(spans); this.loadMathSpans(spans, size); }
+        .bindContextMenu(this.inlineImageMenuVisible(index) || this.mentionMenu?.key === index, this.InlineMediaContextMenu(index),
+          this.inlineImageMenuVisible(index) ? this.inlineImageMenu.options(this.getUIContext()) : this.mentionMenuOptions(index))
+        .onAreaChange((_previous: Area, area: Area): void => {
+          this.measureInlineWidth(index, Number(area.width));
+          this.scheduleInlineImageGeometry(spans, index);
         })
-    }
+        .onVisibleAreaChange([0.01], (visible: boolean): void => {
+          if (visible) { this.loadInlineImages(spans, index); this.loadMathSpans(spans, size); }
+        })
   }
 
   @Builder
-  private inlineImage(span: MdSpan, index: string, item: number, size: number) {
+  private inlineImage(span: MdSpan, spans: MdSpan[], index: string, item: number, size: number) {
     if (this.inlineImageSource(span)) {
       ImageSpan(this.inlineImageSource(span) ?? '')
+        .key('desktopMarkdownInlineImage-' + index + '-' + item)
         .size(this.inlineImageSize(span, index, size)).objectFit(ImageFit.Contain)
         .verticalAlign(ImageSpanAlignment.CENTER)
         .borderRadius(8)
-        .onComplete(this.inlineImageLoadCallback(span))
-        .onError(this.inlineImageErrorCallback(span))
+        .onComplete(this.inlineImageLoadCallback(span, spans, index))
+        .onError(this.inlineImageErrorCallback(span, spans, index))
         .onClick((): void => { this.openInlineImage(span, 'desktopMarkdownImage-' + index + '-' + item); })
     } else {
       Span(span.image?.alt ?? '').fontSize(size).fontStyle(FontStyle.Italic).fontColor(SemanticColor.TEXT_SECONDARY)
@@ -1013,9 +1206,7 @@ export struct MarkdownRenderer {
       let start = 0;
       for (const span of spans) {
         const path = this.inlinePreviewPath(span, this.inlineLink(span));
-        const length = this.inlineImageAttached(span) || this.inlineMathAttached(span) ? 1 :
-          this.inlinePlainRenderText(span).length;
-        const end = start + length + (path ? 1 : 0);
+        const end = start + this.inlineLayoutLength(span);
         if (path && !path.includes('\0') &&
           layout.getRectsForRange({ start: start, end: end }, text.RectWidthStyle.TIGHT, text.RectHeightStyle.MAX)
             .some((box: TextBox): boolean => px >= box.rect.left && px <= box.rect.right &&
@@ -1042,7 +1233,8 @@ export struct MarkdownRenderer {
     left: number = 0, top: number = 0): GestureJudgeResult {
     if (info.tag !== FILE_MENTION_GESTURE) { return GestureJudgeResult.CONTINUE; }
     const point = event.fingerList[0];
-    return point !== undefined && this.mentionAt(spans, key, point.localX, point.localY, left, top).length > 0 ?
+    return point !== undefined && (this.inlineImageAt(spans, key, point.localX - left, point.localY - top) !== undefined ||
+      this.mentionAt(spans, key, point.localX, point.localY, left, top).length > 0) ?
       GestureJudgeResult.CONTINUE : GestureJudgeResult.REJECT;
   }
 
@@ -1520,8 +1712,8 @@ export struct MarkdownRenderer {
   }
 
   private blockTextOptions(index: string, spans?: MdSpan[]): TextOptions | undefined {
-    return this.quoteOptions(index, this.replyFileMentions !== undefined && spans?.some((span: MdSpan): boolean =>
-      this.inlinePreviewPath(span, this.inlineLink(span)).length > 0) === true);
+    return this.quoteOptions(index, spans?.some((span: MdSpan): boolean => span.image !== undefined ||
+      (this.replyFileMentions !== undefined && this.inlinePreviewPath(span, this.inlineLink(span)).length > 0)) === true);
   }
 
   private quoteOptions(key: string, mention: boolean = false): TextOptions | undefined {

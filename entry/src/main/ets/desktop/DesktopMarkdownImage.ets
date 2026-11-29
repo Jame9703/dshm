@@ -1,21 +1,20 @@
 import { MdImage } from 'appstate';
-import { getBoolean, getField, getNumber, getRecord } from 'connection';
 import { PromptAction } from '@kit.ArkUI';
 import { image } from '@kit.ImageKit';
 import { dialogMaterial, openExternalUrl } from 'platform';
 import { DesktopHostActions } from './DesktopHostActions';
 import { desktopMarkdownImageSource } from './DesktopMarkdownImageModel';
+import { desktopMarkdownImageTransfer, readDesktopMarkdownWorkspaceImage } from './DesktopMarkdownImageTransfer';
+import { DesktopAttachmentContextMenu, DesktopAttachmentMenuState } from './DesktopAttachmentMenu';
+import { startDesktopAttachmentDrag } from './DesktopAttachmentTransfer';
+import type { DesktopImageTransferSource } from './DesktopAttachmentTransfer';
 
-const IMAGE_BYTES: number = 16 * 1024 * 1024;
 const PREVIEW_EDGE: number = 2048;
 
 export async function readMarkdownImage(host: DesktopHostActions, owner: string, path: string): Promise<image.PixelMap | undefined> {
-  const response = await host.readWorkspaceBytes(owner, path, IMAGE_BYTES);
-  const metadata = response.ok ? getRecord(response.value, 'metadata') : undefined;
-  const attachment = response.ok ? getField(response.value, 'data') : undefined;
-  if (!(attachment instanceof ArrayBuffer) || attachment.byteLength === 0 || attachment.byteLength > IMAGE_BYTES ||
-    getBoolean(metadata, 'eof') !== true || getNumber(metadata, 'offset') !== 0) { return undefined; }
-  const source = image.createImageSource(attachment);
+  const original = await readDesktopMarkdownWorkspaceImage(host, owner, path);
+  if (original === undefined) { return undefined; }
+  const source = image.createImageSource(original.bytes);
   try {
     const info = await source.getImageInfo();
     const width = info.size.width;
@@ -65,16 +64,36 @@ export class DesktopMarkdownImageDialog {
   }
 }
 
-@Builder
-export function desktopMarkdownImagePreview(source: string | image.PixelMap, alt: string, key: string, close: () => void) {
-  Column({ space: 12 }) {
-    Row() {
-      Text($r('app.string.desktop_markdown_image_dialog')).fontSize(16).fontWeight(FontWeight.Medium).layoutWeight(1)
-      Button($r('app.string.desktop_markdown_image_close'), { buttonStyle: ButtonStyleMode.TEXTUAL })
-        .key(key + '-close').onClick(close)
-    }.width('100%')
-    Image(source).width('100%').layoutWeight(1).objectFit(ImageFit.Contain).draggable(false).accessibilityText(alt)
-  }.key(key + '-preview').width('100%').height('100%').padding(16)
+@Component
+export struct DesktopMarkdownImagePreviewContent {
+  @Prop source: string | image.PixelMap = '';
+  @Prop alt: string = '';
+  @Prop nodeKey: string = '';
+  transfer?: DesktopImageTransferSource;
+  onClose: () => void = (): void => {};
+  @State private imageMenu: DesktopAttachmentMenuState = new DesktopAttachmentMenuState();
+
+  aboutToDisappear(): void { this.imageMenu.clear(); }
+
+  build() {
+    Column({ space: 12 }) {
+      Row() {
+        Text($r('app.string.desktop_markdown_image_dialog')).fontSize(16).fontWeight(FontWeight.Medium).layoutWeight(1)
+        Button($r('app.string.desktop_markdown_image_close'), { buttonStyle: ButtonStyleMode.TEXTUAL })
+          .key(this.nodeKey + '-close').onClick(this.onClose)
+      }.width('100%')
+      Image(this.source).width('100%').layoutWeight(1).objectFit(ImageFit.Contain).draggable(false)
+        .key(this.nodeKey + '-preview-image').accessibilityText(this.alt).focusable(true).focusOnTouch(false)
+        .onMouse((event: MouseEvent): void => {
+          this.imageMenu.mouse(event, this.transfer, Number(event.target.area.height));
+        })
+        .onKeyEvent((event: KeyEvent): boolean => this.imageMenu.keyboard(event, this.transfer))
+        .parallelGesture(LongPressGesture({ duration: 420 }).allowedTypes([SourceTool.Finger, SourceTool.Pen])
+          .onAction((event: GestureEvent): void => { this.imageMenu.touch(event, this.transfer, Number(event.target.area.height)); }))
+        .bindContextMenu(this.imageMenu.anchor !== undefined, DesktopAttachmentContextMenu(this.imageMenu),
+          this.imageMenu.options(this.getUIContext()))
+    }.key(this.nodeKey + '-preview').width('100%').height('100%').padding(16)
+  }
 }
 
 @Component
@@ -90,6 +109,7 @@ export struct DesktopMarkdownImage {
   @State private picture?: image.PixelMap = undefined;
   @State private remote: string = '';
   @State private phase: MarkdownImagePhase = 'idle';
+  @State private imageMenu: DesktopAttachmentMenuState = new DesktopAttachmentMenuState();
   private mounted: boolean = false;
   private visible: boolean = false;
   private generation: number = 0;
@@ -107,6 +127,7 @@ export struct DesktopMarkdownImage {
 
   private sourceChanged(): void {
     this.generation++;
+    this.imageMenu.clear();
     this.preview.close(this.getUIContext().getPromptAction());
     this.picture?.release().catch((): void => {});
     this.picture = undefined;
@@ -148,34 +169,56 @@ export struct DesktopMarkdownImage {
   }
 
   private async activate(): Promise<void> {
-    if (!this.mounted || this.phase !== 'ready') { return; }
+    if (!this.mounted) { return; }
     if (this.href) {
       if (this.onLink) { this.onLink(this.href); }
       else { await openExternalUrl(this.href); }
       return;
     }
+    if (this.phase !== 'ready') { return; }
     const source = this.picture ?? this.remote;
+    const transfer = this.imageTransfer();
     const prompt = this.getUIContext().getPromptAction();
-    await this.preview.open(prompt, (): void => { this.Preview(source); });
+    await this.preview.open(prompt, (): void => { this.Preview(source, transfer); });
+  }
+
+  private imageTransfer(): DesktopImageTransferSource | undefined {
+    if (!this.mounted || this.phase !== 'ready') { return undefined; }
+    const generation = this.generation;
+    const host = this.host;
+    return desktopMarkdownImageTransfer(this.image?.destination ?? '', this.directory, host, this.sessionId,
+      (): boolean => this.mounted && this.host === host && this.generation === generation && this.phase === 'ready');
+  }
+
+  private dragImage(event: DragEvent): void {
+    const context = this.getUIContext().getHostContext();
+    const source = this.imageTransfer();
+    if (!this.href && context !== undefined && source !== undefined) { startDesktopAttachmentDrag(event, context, source); }
   }
 
   @Builder
-  private Preview(source: string | image.PixelMap) {
-    desktopMarkdownImagePreview(source, this.image?.alt ?? '', this.nodeKey,
-      (): void => { this.preview.close(this.getUIContext().getPromptAction()); })
+  private Preview(source: string | image.PixelMap, transfer?: DesktopImageTransferSource) {
+    DesktopMarkdownImagePreviewContent({ source: source, alt: this.image?.alt ?? '', nodeKey: this.nodeKey,
+      transfer: transfer, onClose: (): void => { this.preview.close(this.getUIContext().getPromptAction()); } })
   }
 
   @Builder
   private Figure(version: number) {
     Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
       Image(this.picture ?? this.remote)
+        .key(this.nodeKey + '-image')
         .fitOriginalSize(true).objectFit(ImageFit.Contain)
-        .constraintSize({ maxWidth: '100%', maxHeight: 420 }).draggable(false)
+        .constraintSize({ maxWidth: '100%', maxHeight: 420 }).draggable(this.phase === 'ready' && !this.href)
+        .onDragStart((event: DragEvent): void => { this.dragImage(event); })
         .accessibilityText(this.image?.alt ?? '')
         .onComplete((): void => { this.nativeLoadFinished(version, true); })
         .onError((): void => { this.nativeLoadFinished(version, false); })
-    }.key(this.nodeKey).padding(0).borderRadius(8).focusOnTouch(false).enabled(this.phase === 'ready')
+    }.key(this.nodeKey).padding(0).borderRadius(8).focusOnTouch(false).enabled(this.phase === 'ready' || !!this.href)
       .accessibilityText(this.imageActionLabel())
+      .onMouse((event: MouseEvent): void => { this.imageMenu.mouse(event, this.imageTransfer(), Number(event.target.area.height)); })
+      .onKeyEvent((event: KeyEvent): boolean => this.imageMenu.keyboard(event, this.imageTransfer()))
+      .bindContextMenu(this.imageMenu.anchor !== undefined, DesktopAttachmentContextMenu(this.imageMenu),
+        this.imageMenu.options(this.getUIContext()))
       .onClick((): void => { this.activate(); })
   }
 
@@ -185,6 +228,7 @@ export struct DesktopMarkdownImage {
         Text(this.phase === 'failed' && !this.image?.alt ?
           $r('app.string.desktop_markdown_image_failed') : this.image?.alt ?? '')
           .key(this.nodeKey + '-alt').fontSize(13).fontColor($r('sys.color.font_secondary'))
+          .onClick((): void => { if (this.href) { this.activate(); } })
       } else if (this.picture !== undefined || this.remote) {
         this.Figure(this.generation)
       } else {

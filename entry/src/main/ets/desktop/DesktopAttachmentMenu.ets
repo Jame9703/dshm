@@ -1,23 +1,28 @@
 import { KeyCode } from '@kit.InputKit';
 import { DesktopAttachmentAction, runDesktopAttachmentAction } from './DesktopAttachmentTransfer';
-import type { DesktopAttachmentOwner } from './DesktopAttachmentTransfer';
+import type { DesktopImageReveal, DesktopImageTransferSource } from './DesktopAttachmentTransfer';
 import { desktopMenuOptions } from './DesktopMenuOptions';
 
 @Observed
 export class DesktopAttachmentMenuState {
   anchor?: Position;
   private serial: number = 0;
-  private source?: DesktopAttachmentOwner;
+  private source?: DesktopImageTransferSource;
   private action?: DesktopAttachmentAction;
+  private reveal?: DesktopImageReveal;
 
-  private open(source: DesktopAttachmentOwner, anchor: Position): void {
-    this.serial++;
+  private async open(source: DesktopImageTransferSource, anchor: Position): Promise<void> {
+    this.clear();
+    const serial = this.serial;
+    const reveal = source.resolveReveal === undefined ? undefined :
+      await source.resolveReveal().catch((): undefined => undefined);
+    if (serial !== this.serial || !source.current()) { return; }
     this.source = source;
-    this.action = undefined;
+    this.reveal = reveal;
     this.anchor = anchor;
   }
 
-  mouse(event: MouseEvent, source: DesktopAttachmentOwner | undefined, height: number): void {
+  mouse(event: MouseEvent, source: DesktopImageTransferSource | undefined, height: number): void {
     if (source === undefined || event.button !== MouseButton.Right) { return; }
     if (event.action === MouseAction.Press) { event.stopPropagation(); }
     else if (event.action === MouseAction.Release) {
@@ -26,7 +31,7 @@ export class DesktopAttachmentMenuState {
     }
   }
 
-  keyboard(event: KeyEvent, source: DesktopAttachmentOwner | undefined): boolean {
+  keyboard(event: KeyEvent, source: DesktopImageTransferSource | undefined): boolean {
     if (source === undefined || event.type !== KeyType.Down || event.metaKey === 1 ||
       event.getModifierKeyState?.(['Ctrl']) === true || event.getModifierKeyState?.(['Alt']) === true ||
       !(event.keyCode === KeyCode.KEYCODE_MENU ||
@@ -36,7 +41,7 @@ export class DesktopAttachmentMenuState {
     return true;
   }
 
-  touch(event: GestureEvent, source: DesktopAttachmentOwner | undefined, height: number): void {
+  touch(event: GestureEvent, source: DesktopImageTransferSource | undefined, height: number): void {
     const point = event.fingerList[0];
     if (source !== undefined && point !== undefined) {
       this.open(source, { x: point.localX, y: point.localY - height });
@@ -52,29 +57,35 @@ export class DesktopAttachmentMenuState {
 
   select(action: DesktopAttachmentAction): void { this.action = action; }
 
+  canReveal(): boolean { return this.reveal !== undefined; }
+
   clear(): void {
     this.serial++;
     this.anchor = undefined;
     this.action = undefined;
     this.source = undefined;
+    this.reveal = undefined;
   }
 
   private async finish(ui: UIContext, serial: number): Promise<void> {
     if (serial !== this.serial) { return; }
     const source = this.source;
     const action = this.action;
+    const reveal = this.reveal;
     this.clear();
     const context = ui.getHostContext();
     if (context === undefined || source === undefined || action === undefined || !source.current()) { return; }
     try {
-      if (await runDesktopAttachmentAction(context, source, action) && source.current()) {
+      if (await runDesktopAttachmentAction(context, source, action, reveal) && source.current() &&
+        action !== DesktopAttachmentAction.REVEAL) {
         ui.getPromptAction().showToast({ message: action === DesktopAttachmentAction.COPY ?
           $r('app.string.desktop_file_context_copied') : $r('app.string.desktop_file_context_downloaded') });
       }
     } catch (_) {
       if (source.current()) {
-        ui.getPromptAction().showToast({ message: action === DesktopAttachmentAction.COPY ?
-          $r('app.string.desktop_file_context_copy_failed') : $r('app.string.desktop_file_context_download_failed') });
+        ui.getPromptAction().showToast({ message: action === DesktopAttachmentAction.REVEAL ?
+          $r('app.string.desktop_file_context_reveal_failed') : action === DesktopAttachmentAction.COPY ?
+            $r('app.string.desktop_file_context_copy_failed') : $r('app.string.desktop_file_context_download_failed') });
       }
     }
   }
@@ -90,6 +101,7 @@ export function DesktopAttachmentContextMenu(state: DesktopAttachmentMenuState) 
         state.select(DesktopAttachmentAction.DOWNLOAD);
       })
     MenuItem({ content: $r('app.string.desktop_file_context_reveal'),
-      startIcon: $r('app.media.dsh_reference_menu_folder_open') }).key('desktopImageContext-reveal').enabled(false)
+      startIcon: $r('app.media.dsh_reference_menu_folder_open') }).key('desktopImageContext-reveal')
+      .enabled(state.canReveal()).onChange((_selected: boolean): void => { state.select(DesktopAttachmentAction.REVEAL); })
   }
 }
