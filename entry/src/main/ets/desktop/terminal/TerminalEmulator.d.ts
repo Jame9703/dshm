@@ -27,6 +27,7 @@ export interface TerminalPaintFrame {
   backgroundOverride: string;
   cursorColor: string;
   linkRevision: number;
+  scrollbackBottom: number;
   selection: TerminalSelectionBuffer;
 }
 
@@ -97,6 +98,7 @@ export interface TerminalEmulator {
   restoreColorOverrides(overrides: Map<number, string>): void;
   resize(cols: number, rows: number): void;
   scroll(lines: number): void;
+  scrollToLine(line: number): boolean;
   scrollToBottom(): boolean;
   viewportTop(): number;
   isApplicationCursor(): boolean;

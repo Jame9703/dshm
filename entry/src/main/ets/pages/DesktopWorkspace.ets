@@ -714,6 +714,7 @@ struct DesktopWorkspace {
       this.runningSidebarChildren = desktopRunningSidebarChildren(snapshot.sessions, snapshot.unlistedRunning);
       this.collectSidebarAttention();
       this.updateGroups(snapshot.workspaces, snapshot.sessions, newPins);
+      if (!this.ready && this.data !== undefined) { this.restoreTerminalHolds(this.data, host, snapshot); }
       this.ready = true;
     }, (snapshot: DesktopConversationSnapshot): void => {
       const previous = this.chat?.sessionId === snapshot.sessionId ? this.chat?.timelineCommandOpen ?? 0 : 0;
@@ -772,12 +773,19 @@ struct DesktopWorkspace {
     data.accountNotices.details.observe((snapshot: DesktopAccountDetailsSnapshot): void => {
       this.updateAccountLauncher(data, snapshot);
     });
-    data.start(this.hostUrl).then((): void => { this.restoreTerminalHolds(data); });
+    data.start(this.hostUrl);
   }
 
-  private async restoreTerminalHolds(data: DesktopWorkspaceData): Promise<void> {
-    if (!this.pageActive || this.data !== data) { return; }
-    const holds = await readDesktopDockTerminalIds(this.getUIContext().getHostContext());
+  private async restoreTerminalHolds(data: DesktopWorkspaceData, host: string,
+    snapshot: DesktopWorkspaceSnapshot): Promise<void> {
+    if (!this.pageActive || this.data !== data || !host) { return; }
+    // Legacy layouts were keyed by session alone. Restore them only if this host advertised the session.
+    const known = new Set<string>(snapshot.archivedIds);
+    snapshot.sessions.forEach((session: SessionListItem): void => { known.add(session.id); });
+    snapshot.workspaces.forEach((workspace: DesktopWorkspaceRow): void => {
+      workspace.sessionIds.forEach((id: string): void => { known.add(id); });
+    });
+    const holds = await readDesktopDockTerminalIds(this.getUIContext().getHostContext(), host, known);
     if (!this.pageActive || this.data !== data) { return; }
     holds.forEach((ids: string[], sessionId: string): void => {
       if (!this.docks.has(sessionId)) { data.terminalRetentions.setTabs(sessionId, ids); }
@@ -1585,7 +1593,8 @@ struct DesktopWorkspace {
       this.dockSessionId = session.id;
       this.dockTabContext = undefined;
       this.clearDockGesture();
-      this.rightDock = this.docks.get(session.id) ?? readDesktopDock(this.getUIContext().getHostContext(), session.id);
+      this.rightDock = this.docks.get(session.id) ??
+        readDesktopDock(this.getUIContext().getHostContext(), this.selectionHost, session.id);
       this.docks.set(session.id, this.rightDock);
       this.data?.terminalRetentions.setTabs(session.id, desktopDockTerminalIds(this.rightDock));
     }
@@ -2200,7 +2209,7 @@ struct DesktopWorkspace {
     }
     this.docks.set(this.sessionId, layout);
     this.data?.terminalRetentions.setTabs(this.sessionId, desktopDockTerminalIds(layout));
-    saveDesktopDock(this.getUIContext().getHostContext(), this.sessionId, layout);
+    saveDesktopDock(this.getUIContext().getHostContext(), this.selectionHost, this.sessionId, layout);
   }
 
   private observeDockTabArea(index: number, id: string, area: Area): void {
@@ -2388,7 +2397,7 @@ struct DesktopWorkspace {
     if (target.sessionId === this.sessionId) { this.setDock(next); }
     else {
       this.docks.set(target.sessionId, next);
-      saveDesktopDock(this.getUIContext().getHostContext(), target.sessionId, next);
+      saveDesktopDock(this.getUIContext().getHostContext(), this.selectionHost, target.sessionId, next);
     }
   }
 
@@ -2414,7 +2423,7 @@ struct DesktopWorkspace {
     const next = index < 0 ? desktopDockCloseFloat(layout, tabId) : desktopDockCloseTab(layout, index, tabId);
     this.docks.set(sessionId, next);
     this.data?.terminalRetentions.setTabs(sessionId, desktopDockTerminalIds(next));
-    saveDesktopDock(this.getUIContext().getHostContext(), sessionId, next);
+    saveDesktopDock(this.getUIContext().getHostContext(), this.selectionHost, sessionId, next);
   }
 
   private removeDockTab(index: number, id: string): void {

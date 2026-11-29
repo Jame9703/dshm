@@ -206,24 +206,36 @@ export function decodeDesktopDock(text: string): DesktopDockLayout {
   return layout;
 }
 
-export function readDesktopDock(context: common.Context | undefined, session: string): DesktopDockLayout {
-  if (context !== undefined) {
+function hostDockPrefix(host: string): string {
+  return `host:${encodeURIComponent(host)}:`;
+}
+
+export function readDesktopDock(context: common.Context | undefined, host: string, session: string): DesktopDockLayout {
+  if (context !== undefined && host && session) {
     try {
-      const raw = preferences.getPreferencesSync(context, { name: PREFS }).getSync(session, '');
+      const prefs = preferences.getPreferencesSync(context, { name: PREFS });
+      const scoped = prefs.getSync(hostDockPrefix(host) + session, '');
+      const raw = scoped || prefs.getSync(session, '');
       if (typeof raw === 'string' && raw) { return decodeDesktopDock(raw); }
     } catch (_) {}
   }
   return emptyDesktopDock();
 }
 
-export async function readDesktopDockTerminalIds(context: common.Context | undefined): Promise<Map<string, string[]>> {
+export async function readDesktopDockTerminalIds(context: common.Context | undefined, host: string,
+  legacySessions: Set<string>): Promise<Map<string, string[]>> {
   const retained = new Map<string, string[]>();
-  if (context !== undefined) {
+  if (context !== undefined && host) {
     try {
       const prefs = await preferences.getPreferences(context, { name: PREFS });
       const all = await prefs.getAll();
-      for (const session of Object.keys(all)) {
-        const raw = getString(all, session);
+      const prefix = hostDockPrefix(host);
+      for (const key of Object.keys(all)) {
+        const scoped = key.startsWith(prefix);
+        if (!scoped && (!legacySessions.has(key) || getString(all, prefix + key) !== undefined)) { continue; }
+        const session = scoped ? key.slice(prefix.length) : key;
+        if (!session) { continue; }
+        const raw = getString(all, key);
         if (!raw?.includes('"terminalId"')) { continue; }
         const ids = desktopDockTerminalIds(decodeDesktopDock(raw));
         if (ids.length > 0) { retained.set(session, ids); }
@@ -233,14 +245,15 @@ export async function readDesktopDockTerminalIds(context: common.Context | undef
   return retained;
 }
 
-export async function saveDesktopDock(context: common.Context | undefined, session: string,
+export async function saveDesktopDock(context: common.Context | undefined, host: string, session: string,
   layout: DesktopDockLayout): Promise<void> {
-  if (context === undefined) { return; }
+  if (context === undefined || !host || !session) { return; }
   try {
     const prefs = preferences.getPreferencesSync(context, { name: PREFS });
+    const key = hostDockPrefix(host) + session;
     const saved = encodeDesktopDock(layout);
-    if (prefs.getSync(session, '') !== saved) {
-      prefs.putSync(session, saved);
+    if (prefs.getSync(key, '') !== saved) {
+      prefs.putSync(key, saved);
       await prefs.flush();
     }
   } catch (_) {}

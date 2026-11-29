@@ -10,6 +10,9 @@ import { DesktopTerminalClient } from './DesktopTerminalClient';
 import { desktopTerminalCursorColors } from './DesktopTerminalCursor';
 import { DesktopTerminalLinkTarget, desktopTerminalLinkTarget, sameDesktopTerminalLink } from './DesktopTerminalLink';
 import { desktopTerminalKeySequence, DesktopTerminalKey } from './DesktopTerminalKeys';
+import { DESKTOP_TERMINAL_SCROLLBAR_HIDE_MS, DESKTOP_TERMINAL_SCROLLBAR_WIDTH, DesktopTerminalScrollbackDrag,
+  DesktopTerminalScrollbackGeometry, desktopTerminalScrollbackDrag, desktopTerminalScrollbackGeometry,
+  desktopTerminalScrollbackTop } from './DesktopTerminalScrollback';
 import { DesktopTerminalSelection } from './DesktopTerminalSelection';
 import { DesktopTerminalShellPreference } from './DesktopTerminalShells';
 import { DesktopTerminalTextContrast } from './DesktopTerminalTextContrast';
@@ -102,6 +105,16 @@ export struct DesktopTerminalPane {
   @State private selectionActive: boolean = false;
   @State private selectionMenu: boolean = false;
   @State private selectionMenuAnchor: Position = { x: 0, y: 0 };
+  @State private scrollbackGeometry?: DesktopTerminalScrollbackGeometry = undefined;
+  @State private scrollbackVisible: boolean = false;
+  @State private scrollbackHover: boolean = false;
+  @State private scrollbackDragging: boolean = false;
+  @State private scrollbackGridPressed: boolean = false;
+  @State private scrollbackLeft: number = 0;
+  @State private scrollbackInk: string = '#202124';
+  private scrollbackScreenHover: boolean = false;
+  private scrollbackDrag?: DesktopTerminalScrollbackDrag;
+  private scrollbackHideTimer: number = -1;
   private readonly selection: DesktopTerminalSelection = new DesktopTerminalSelection();
   private readonly inputFocusId: string = `${INPUT_ID}:${nextTerminalInput++}`;
   private mouseSelecting: boolean = false;
@@ -174,6 +187,7 @@ export struct DesktopTerminalPane {
 
   aboutToDisappear(): void {
     this.resetMouse(true);
+    this.resetScrollback();
     this.resetTerminalLinks();
     this.inputFocusChanged(false);
     clearTimeout(this.focusTimer);
@@ -188,6 +202,7 @@ export struct DesktopTerminalPane {
   private reloadSession(): void {
     clearTimeout(this.focusTimer);
     this.resetMouse(true);
+    this.resetScrollback();
     this.resetTerminalLinks();
     this.clearSelection();
     this.dismissCloseDialog();
@@ -207,15 +222,18 @@ export struct DesktopTerminalPane {
       }
       const previous = this.state?.selected ?? '';
       const wasWritable = this.state?.writable === true;
+      const hadScrollback = this.state?.hasScrollback ?? true;
       const previousTitle = this.selected()?.title ?? '';
       this.state = state;
       if (state.selected !== previous) {
         this.resetMouse(false);
+        this.resetScrollback();
         this.resetTerminalLinks();
         this.clearSelection();
         this.resetInputKeys();
       }
       else if (!state.writable && this.reportedButton !== NO_BUTTON) { this.resetMouse(false); }
+      if (state.hasScrollback !== hadScrollback) { this.fit(); }
       const title = this.selected()?.title ?? '';
       if (state.selected !== previous || title !== previousTitle) {
         this.onTerminalSelected(id, state.selected, title);
@@ -243,6 +261,7 @@ export struct DesktopTerminalPane {
     if (!this.active) { return; }
     if (!this.shown) {
       this.resetMouse(true);
+      this.resetScrollback();
       this.resetTerminalLinks();
       this.clearSelection();
       this.inputFocusChanged(false);
@@ -604,6 +623,7 @@ export struct DesktopTerminalPane {
       this.lastPointer = undefined;
     }
     this.localButton = NO_BUTTON;
+    this.scrollbackGridPressed = false;
     this.linkPress = undefined;
     this.endSelectionDrag();
   }
@@ -768,10 +788,16 @@ export struct DesktopTerminalPane {
 
   private terminalMouse(event: MouseEvent): void {
     if (!this.active || !this.shown) { return; }
+    if (event.action === MouseAction.Move && !this.scrollbackScreenHover &&
+      event.x >= 0 && event.x < this.canvasWidth && event.y >= 0 && event.y < this.canvasHeight) {
+      this.scrollbackScreenHover = true;
+      this.revealScrollback();
+    }
     const button = this.terminalMouseButton(event.button);
     const point = this.pointer(event.x, event.y, event);
     this.linkPointer = point;
     if (event.action === MouseAction.Press && button !== NO_BUTTON) {
+      this.scrollbackGridPressed = true;
       this.linkPress = undefined;
       if (!point.shift && this.mouseTracking() !== 'none') {
         this.clearSelection();
@@ -811,6 +837,7 @@ export struct DesktopTerminalPane {
           this.openSelectionMenu(event.x, event.y);
         }
       }
+      this.scrollbackGridPressed = this.reportedButton !== NO_BUTTON || this.localButton !== NO_BUTTON;
     }
     this.refreshTerminalLinkHover(true);
   }
@@ -942,12 +969,13 @@ export struct DesktopTerminalPane {
   }
 
   private fit(): void {
-    if (!this.measured || this.canvasWidth <= INSET * 2 || this.canvasHeight <= INSET * 2) {
+    const rightInset = this.state?.hasScrollback === false ? INSET : DESKTOP_TERMINAL_SCROLLBAR_WIDTH;
+    if (!this.measured || this.canvasWidth <= INSET + rightInset || this.canvasHeight <= INSET * 2) {
       return;
     }
     this.canvas.font = 'normal normal ' + this.fontSpec();
     this.charWidth = this.canvas.measureText('M').width || this.charWidth;
-    this.client?.resize(Math.max(2, Math.floor((this.canvasWidth - INSET * 2) / this.charWidth)),
+    this.client?.resize(Math.max(2, Math.floor((this.canvasWidth - INSET - rightInset) / this.charWidth)),
       Math.max(1, Math.floor((this.canvasHeight - INSET * 2) / this.lineHeight())));
   }
 
@@ -1003,6 +1031,7 @@ export struct DesktopTerminalPane {
     const frame = this.frame;
     canvas.clearRect(0, 0, this.canvasWidth, this.canvasHeight);
     if (frame === undefined) {
+      this.syncScrollback();
       this.setCursorPaint(undefined);
       return;
     }
@@ -1010,6 +1039,7 @@ export struct DesktopTerminalPane {
     const themePaper = dark ? '#151517' : '#ffffff';
     const ink = frame.foregroundOverride || themeInk;
     const paper = frame.backgroundOverride || themePaper;
+    this.syncScrollback(frame, ink);
     const inkRgb = Number.parseInt(ink.slice(1), 16);
     const paperRgb = Number.parseInt(paper.slice(1), 16);
     // DSH keeps the selection colors from the host theme even when OSC changes the screen defaults.
@@ -1178,6 +1208,151 @@ export struct DesktopTerminalPane {
     return `${cell.italic ? 'italic' : 'normal'} ${cell.bold ? 'bold' : 'normal'} ${baseFont}`;
   }
 
+  private syncScrollback(frame?: TerminalPaintFrame, ink: string = ''): void {
+    const next = !this.active || !this.shown || frame === undefined ? undefined : desktopTerminalScrollbackGeometry(
+      Math.min(this.canvasHeight - INSET * 2, frame.rows.length * this.lineHeight()), frame.rows.length,
+      frame.selection.viewportTop, frame.scrollbackBottom);
+    const previous = this.scrollbackGeometry;
+    if (next === undefined) {
+      if (previous !== undefined) { this.resetScrollback(); }
+      return;
+    }
+    if (this.scrollbackInk !== ink) { this.scrollbackInk = ink; }
+    const left = Math.max(0, this.canvasWidth - DESKTOP_TERMINAL_SCROLLBAR_WIDTH);
+    if (this.scrollbackLeft !== left) { this.scrollbackLeft = left; }
+    if (previous === undefined || previous.trackHeight !== next.trackHeight ||
+      previous.viewportTop !== next.viewportTop || previous.maxTop !== next.maxTop ||
+      previous.thumbHeight !== next.thumbHeight) {
+      this.scrollbackGeometry = next;
+      if (previous === undefined || previous.viewportTop !== next.viewportTop) { this.revealScrollback(); }
+    }
+  }
+
+  private resetScrollback(): void {
+    this.scrollbackGeometry = undefined;
+    this.scrollbackDrag = undefined;
+    this.scrollbackDragging = false;
+    this.scrollbackHover = false;
+    this.scrollbackScreenHover = false;
+    this.scrollbackVisible = false;
+    clearTimeout(this.scrollbackHideTimer);
+    this.scrollbackHideTimer = -1;
+  }
+
+  private revealScrollback(): void {
+    if (this.scrollbackGeometry === undefined) { return; }
+    this.scrollbackVisible = true;
+    this.delayScrollbackHide();
+  }
+
+  private delayScrollbackHide(): void {
+    clearTimeout(this.scrollbackHideTimer);
+    this.scrollbackHideTimer = -1;
+    if (!this.scrollbackVisible || this.scrollbackScreenHover || this.scrollbackHover || this.scrollbackDragging) { return; }
+    this.scrollbackHideTimer = setTimeout((): void => {
+      this.scrollbackHideTimer = -1;
+      this.scrollbackVisible = false;
+    }, DESKTOP_TERMINAL_SCROLLBAR_HIDE_MS);
+  }
+
+  private beginScrollbackDrag(y: number): void {
+    const geometry = this.scrollbackGeometry;
+    if (geometry === undefined || !this.shown || this.scrollbackGridPressed) { return; }
+    const drag = desktopTerminalScrollbackDrag(geometry, y);
+    this.scrollbackDrag = drag;
+    this.scrollbackDragging = true;
+    this.delayScrollbackHide();
+    if (drag.seekOnPress !== undefined) { this.client?.scrollToLine(drag.seekOnPress); }
+  }
+
+  private moveScrollbackDrag(y: number): void {
+    const drag = this.scrollbackDrag;
+    if (drag !== undefined && y !== drag.pointerY) {
+      this.client?.scrollToLine(desktopTerminalScrollbackTop(drag.geometry, drag.thumbTop + y - drag.pointerY));
+    }
+  }
+
+  private endScrollbackDrag(): void {
+    this.scrollbackDrag = undefined;
+    this.scrollbackDragging = false;
+    this.delayScrollbackHide();
+  }
+
+  private scrollbackMouse(event: MouseEvent): void {
+    if (event.action === MouseAction.Move) { this.moveScrollbackDrag(event.y); }
+    if (event.button !== MouseButton.Left) { return; }
+    if (event.action === MouseAction.Press) { this.beginScrollbackDrag(event.y); }
+    if (event.action === MouseAction.Release) {
+      this.moveScrollbackDrag(event.y);
+      this.endScrollbackDrag();
+    }
+  }
+
+  private scrollbackPanStart(event: GestureEvent): void {
+    const point = event.fingerList[0];
+    if (point === undefined || event.sourceTool === SourceTool.MOUSE || event.sourceTool === SourceTool.TOUCHPAD) { return; }
+    this.beginScrollbackDrag(point.localY - event.offsetY);
+    this.moveScrollbackDrag(point.localY);
+  }
+
+  private scrollbackPanMove(event: GestureEvent): void {
+    const point = event.fingerList[0];
+    if (point !== undefined) { this.moveScrollbackDrag(point.localY); }
+  }
+
+  private touchScrollbackTrack(event: GestureEvent): void {
+    const point = event.fingerList[0];
+    if (point === undefined) { return; }
+    this.beginScrollbackDrag(point.localY);
+    this.endScrollbackDrag();
+  }
+
+  @Builder
+  private ScrollbackTrack() {
+    Stack({ alignContent: Alignment.TopStart }) {
+      Row().key('desktopTerminalScrollbackThumb')
+        .width('100%').height(this.scrollbackGeometry?.thumbHeight ?? 0)
+        .position({ x: 0, y: this.scrollbackGeometry?.thumbTop ?? 0 })
+        .backgroundColor(this.scrollbackInk).opacity(this.scrollbackDragging ? 0.5 : this.scrollbackHover ? 0.4 : 0.2)
+        .accessibilityText($r('app.string.desktop_terminal_scrollback_position',
+          Math.round((this.scrollbackGeometry?.viewportTop ?? 0) * 100 / (this.scrollbackGeometry?.maxTop ?? 1))))
+        .accessibilityLevel('yes')
+        .hitTestBehavior(HitTestMode.None)
+    }
+    .key('desktopTerminalScrollbackTrack').accessibilityText($r('app.string.desktop_terminal_scrollback'))
+    .accessibilityLevel('yes')
+    .accessibilityRole(AccessibilityRoleType.SCROLL_BAR)
+    .width(DESKTOP_TERMINAL_SCROLLBAR_WIDTH).height(this.scrollbackGeometry?.trackHeight ?? 0)
+    .position({ x: this.scrollbackLeft, y: INSET })
+    .hitTestBehavior(this.scrollbackGridPressed ? HitTestMode.None : HitTestMode.Block)
+    .onHover((entered: boolean): void => {
+      this.scrollbackHover = entered;
+      this.delayScrollbackHide();
+    })
+    .onMouse((event: MouseEvent): void => { this.scrollbackMouse(event); })
+    .onAxisEvent((event: AxisEvent): void => {
+      const delta = event.getVerticalAxisValue();
+      if (delta === 0) { return; }
+      const discrete = event.sourceTool === SourceTool.MOUSE || (event.scrollStep ?? 0) > 0;
+      const units = discrete ? Math.sign(delta) * Math.max(1, Math.min(40, event.scrollStep || 3)) : delta;
+      const client = this.client;
+      const lines = client?.wheelSteps(units, discrete ? 1 : 0, this.lineHeight(), false, false, false) ?? 0;
+      if (lines !== 0) { client?.scroll(lines); }
+    })
+    .priorityGesture(GestureGroup(GestureMode.Exclusive,
+      PanGesture({ direction: PanDirection.All, distance: 1 })
+        .allowedTypes([SourceTool.MOUSE, SourceTool.TOUCHPAD, SourceTool.Finger, SourceTool.Pen])
+        .onActionStart((event: GestureEvent): void => { this.scrollbackPanStart(event); })
+        .onActionUpdate((event: GestureEvent): void => { this.scrollbackPanMove(event); })
+        .onActionEnd((event: GestureEvent): void => {
+          this.scrollbackPanMove(event);
+          this.endScrollbackDrag();
+        })
+        .onActionCancel((): void => { this.endScrollbackDrag(); }),
+      TapGesture().allowedTypes([SourceTool.Finger, SourceTool.Pen])
+        .onAction((event: GestureEvent): void => { this.touchScrollbackTrack(event); })))
+  }
+
   @Builder
   private TerminalScreen() {
     Stack({ alignContent: Alignment.BottomStart }) {
@@ -1200,7 +1375,14 @@ export struct DesktopTerminalPane {
         .accessibilitySelected(this.selectionActive)
         .onClick((): void => { this.focusInput(); })
         .onMouse((event: MouseEvent): void => { this.terminalMouse(event); })
-        .onHover((entered: boolean): void => { if (!entered) { this.terminalLinkMouseLeave(); } })
+        .onHover((entered: boolean): void => {
+          this.scrollbackScreenHover = entered;
+          if (entered) { this.revealScrollback(); }
+          else {
+            this.terminalLinkMouseLeave();
+            this.delayScrollbackHide();
+          }
+        })
         .onAxisEvent((event: AxisEvent): void => { this.terminalWheel(event); })
         .gesture(PanGesture({ direction: PanDirection.Vertical }).allowedTypes([SourceTool.Finger, SourceTool.Pen])
           .onActionStart((): void => { this.scrollY = 0; })
@@ -1275,6 +1457,9 @@ export struct DesktopTerminalPane {
           systemMaterial: desktopMenuOptions(Placement.BottomLeft).systemMaterial,
           onDisappear: (): void => { this.selectionMenu = false; }
         })
+      if (this.scrollbackVisible && this.scrollbackGeometry !== undefined) {
+        this.ScrollbackTrack();
+      }
     }
     .width('100%').layoutWeight(1)
   }

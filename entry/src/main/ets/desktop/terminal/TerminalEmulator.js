@@ -168,6 +168,14 @@ class TerminalEmulator {
     this.terminal.scrollLines(lines);
   }
 
+  scrollToLine(line) {
+    const buffer = this.terminal.buffer.active;
+    const top = Math.max(0, Math.min(buffer.baseY, Math.round(line)));
+    if (!Number.isFinite(top) || top === buffer.viewportY) return false;
+    this.terminal.scrollToLine(top);
+    return true;
+  }
+
   scrollToBottom() {
     const buffer = this.terminal.buffer.active;
     if (buffer.viewportY === buffer.baseY) return false;
@@ -321,6 +329,7 @@ class TerminalEmulator {
       backgroundOverride: this.colorOverrides.get(BACKGROUND)?.css ?? '',
       cursorColor: this.colorOverrides.get(CURSOR)?.css ?? '',
       linkRevision: this.linkRevision,
+      scrollbackBottom: buffer.baseY,
       selection: this.selectionBuffer(buffer),
     };
   }

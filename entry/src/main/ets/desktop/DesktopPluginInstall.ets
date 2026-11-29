@@ -1,10 +1,11 @@
-import { util } from '@kit.ArkTS';
+import { url, util } from '@kit.ArkTS';
 import { getArray, getBoolean, getField, getNumber, getRecord, getString, isStringArray, toStringArray } from 'connection';
 import type { RpcResult } from 'connection';
 import { EVENT_PLUGIN_INSTALL_LOG, EVENT_PLUGIN_INSTALL_STATE, EVENT_PLUGIN_MANAGER_CHANGED } from 'dshcompat';
 import { DesktopHostActions, desktopHostProblem } from './DesktopHostActions';
 
 const MAX_OUTPUT: number = 24000;
+const NPMMIRROR_REGISTRY: string = 'https://registry.npmmirror.com/';
 const OUTPUT_ESCAPE = new RegExp('\\x1b\\[[0-?]*[ -/]*[@-~]|[\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f]', 'g');
 
 export interface DesktopPluginCatalogTarget {
@@ -26,10 +27,21 @@ function eligibleShippedBundle(row?: Object): boolean {
     getField(row, 'error') === undefined && getField(row, 'readOnlyReason') === undefined;
 }
 
+function asksNpmMirror(value: string): boolean {
+  try {
+    const parsed = url.URL.parseURL(value.trim());
+    if (!parsed.pathname.endsWith('/')) { parsed.pathname += '/'; }
+    return parsed.href === NPMMIRROR_REGISTRY;
+  } catch (_) { return false; }
+}
+
 interface DesktopPluginInstallSubject {
   readonly spec: string;
   readonly inputRegistry: string;
+  readonly inputPnpmDefault: boolean;
   readonly registry: string;
+  readonly pnpmDefault: boolean;
+  readonly host: string;
   readonly name: string;
   readonly version: string;
   readonly catalogSelection: boolean;
@@ -64,6 +76,8 @@ export class DesktopPluginInstall {
   approvedBuilds: string[] = [];
   bundled: boolean = false;
   bundleNotice: string = '';
+  mirrorRecovery: boolean = false;
+  mirrorGuide: boolean = false;
 
   private readonly host: DesktopHostActions;
   private readonly listeners: Set<() => void> = new Set();
@@ -75,6 +89,13 @@ export class DesktopPluginInstall {
   private recovering: boolean = false;
   private readRegistries: boolean = false;
   private inspectedRegistry: string = '';
+  private inspectedPnpmDefault: boolean = false;
+  private inspectedHost: string = '';
+  private pnpmDefault: boolean = false;
+  private configuredRegistry: string = '';
+  private resolvedRegistry: string = '';
+  private mirrorOffer: string | null | undefined = undefined;
+  private githubFailure: string = '';
   private catalogSelection: boolean = false;
   private catalogActivation: string = '';
   private requestSubject?: DesktopPluginInstallSubject;
@@ -137,10 +158,30 @@ export class DesktopPluginInstall {
   private async loadRegistries(): Promise<void> {
     if (this.readRegistries) { return; }
     this.readRegistries = true;
-    const result = await this.host.call('pluginManager/registries');
-    if (!this.active || !result.ok) { this.readRegistries = false; return; }
-    const entries = [getString(result.value, 'registry') ?? '', getString(result.value, 'resolved') ?? '',
-      ...toStringArray(getArray(result.value, 'fallbackRegistries') ?? [])];
+    this.mirrorOffer = undefined;
+    this.configuredRegistry = '';
+    this.resolvedRegistry = '';
+    const result = await this.host.call('pluginManager/registries').catch((): undefined => undefined);
+    this.readRegistries = false;
+    if (!this.active) { return; }
+    if (result?.ok !== true) { return; }
+    this.configuredRegistry = getString(result.value, 'registry') ?? '';
+    this.resolvedRegistry = getString(result.value, 'resolved') ?? '';
+    const configured = getField(result.value, 'registry');
+    const fallbacks = getArray(result.value, 'fallbackRegistries') ?? [];
+    const candidates: (Object | null | undefined)[] = [configured, ...fallbacks, null];
+    for (const candidate of candidates) {
+      if (candidate === null && asksNpmMirror(this.resolvedRegistry)) {
+        this.mirrorOffer = null;
+        break;
+      }
+      if (typeof candidate === 'string' && asksNpmMirror(candidate)) {
+        this.mirrorOffer = candidate;
+        break;
+      }
+    }
+    const urls = fallbacks.filter((candidate: Object): boolean => typeof candidate === 'string');
+    const entries = [this.configuredRegistry, this.resolvedRegistry, ...toStringArray(urls)];
     this.registries = Array.from(new Set<string>(entries.filter((value: string): boolean => value.length > 0)));
   }
 
@@ -149,7 +190,10 @@ export class DesktopPluginInstall {
       this.inspection++;
       this.phase = 'idle';
     }
-    if (this.phase === 'failed') { this.clearBuildApproval(); }
+    if (this.phase === 'failed') {
+      this.clearBuildApproval();
+      this.githubFailure = '';
+    }
     if (this.bundledOffer !== undefined) { this.revokeBundledOffer(); }
   }
 
@@ -157,6 +201,7 @@ export class DesktopPluginInstall {
     if (!this.busy() && !this.enabling) {
       this.clearBuildApproval();
       this.clearBundledOffer();
+      this.clearGithubRecovery();
       this.catalogSelection = false;
       this.phase = 'idle';
       this.problem = '';
@@ -175,10 +220,14 @@ export class DesktopPluginInstall {
     this.inspection++;
     this.clearBuildApproval();
     this.clearBundledOffer();
+    this.clearGithubRecovery();
     this.phase = 'idle';
     this.spec = '';
     this.registry = '';
     this.inspectedRegistry = '';
+    this.inspectedPnpmDefault = false;
+    this.inspectedHost = '';
+    this.pnpmDefault = false;
     this.catalogSelection = false;
     this.catalogActivation = '';
     this.problem = '';
@@ -188,6 +237,44 @@ export class DesktopPluginInstall {
     this.installedName = '';
     this.restartRequired = false;
     this.enabled = false;
+  }
+
+  private clearGithubRecovery(): void {
+    this.githubFailure = '';
+    this.mirrorRecovery = false;
+    this.mirrorGuide = false;
+  }
+
+  setRegistry(value: string): void {
+    if (this.phase !== 'idle') { return; }
+    this.registry = value;
+    this.pnpmDefault = false;
+  }
+
+  canRecoverGithub(): boolean {
+    return this.active && this.phase === 'failed' && this.githubFailure !== '' && this.mirrorOffer !== undefined;
+  }
+
+  githubTimedOut(): boolean { return this.githubFailure === 'timeout'; }
+
+  asksGithubMirror(): boolean {
+    const current = this.registry || (this.pnpmDefault ? this.resolvedRegistry :
+      this.configuredRegistry || this.resolvedRegistry);
+    return asksNpmMirror(current);
+  }
+
+  recoverGithub(): void {
+    const mirror = this.mirrorOffer;
+    if (mirror === undefined || !this.canRecoverGithub()) { return; }
+    const alreadyMirror = this.asksGithubMirror();
+    this.edit();
+    this.spec = '';
+    if (!alreadyMirror) {
+      this.registry = mirror ?? '';
+      this.pnpmDefault = mirror === null;
+    }
+    this.mirrorRecovery = true;
+    this.mirrorGuide = alreadyMirror;
   }
 
   private clearBundledOffer(): void {
@@ -245,13 +332,18 @@ export class DesktopPluginInstall {
     this.clearBundledOffer();
     const spec = this.spec.trim();
     const registry = this.registry.trim();
+    const pnpmDefault = this.pnpmDefault;
+    this.githubFailure = '';
     this.spec = spec;
     this.registry = registry;
     this.problem = '';
     this.phase = 'checking';
     const rows = await this.readBundleRows();
     if (!this.active || this.inspection !== version) { return; }
-    if (this.spec !== spec || this.registry !== registry) { this.phase = 'idle'; return; }
+    if (this.spec !== spec || this.registry !== registry || this.pnpmDefault !== pnpmDefault) {
+      this.phase = 'idle';
+      return;
+    }
     const listed = rows?.find((row: Object): boolean => getString(row, 'name') === spec);
     if (this.applyListedBundle(spec, listed)) { return; }
     if (registry && !new RegExp('^https?://[^\\s/]+', 'i').test(registry)) {
@@ -259,8 +351,9 @@ export class DesktopPluginInstall {
       this.phase = 'idle';
       return;
     }
-    const opts: Record<string, Object> = {};
-    if (registry) { opts['registry'] = registry; }
+    const opts: Record<string, Object | null> = {};
+    if (pnpmDefault) { opts['registry'] = null; }
+    else if (registry) { opts['registry'] = registry; }
     const result = await this.host.call('pluginManager/inspect', { 'spec': spec, 'options': opts });
     if (!this.active || this.inspection !== version) { return; }
     if (!result.ok || getString(result.value, 'status') !== 'accepted') {
@@ -271,8 +364,11 @@ export class DesktopPluginInstall {
     this.name = getString(result.value, 'name') ?? '';
     this.version = getString(result.value, 'version') ?? '';
     this.description = getString(result.value, 'description') ?? '';
-    this.inspectedRegistry = getString(result.value, 'registry') ?? this.registry;
-    this.source = getString(result.value, 'host') || this.inspectedRegistry;
+    const inspectedRegistry = getString(result.value, 'registry');
+    this.inspectedRegistry = inspectedRegistry ?? registry;
+    this.inspectedPnpmDefault = pnpmDefault && inspectedRegistry === undefined;
+    this.inspectedHost = getString(result.value, 'host') ?? '';
+    this.source = this.inspectedHost || this.inspectedRegistry;
     this.phase = 'review';
   }
 
@@ -285,7 +381,8 @@ export class DesktopPluginInstall {
   canApproveBuilds(): boolean {
     const subject = this.requestSubject;
     return this.active && this.phase === 'failed' && this.pendingBuilds.length > 0 && subject !== undefined &&
-      subject.spec === this.spec && subject.inputRegistry === this.registry && subject.registry === this.inspectedRegistry &&
+      subject.spec === this.spec && subject.inputRegistry === this.registry && subject.inputPnpmDefault === this.pnpmDefault &&
+      subject.registry === this.inspectedRegistry && subject.pnpmDefault === this.inspectedPnpmDefault &&
       subject.catalogSelection === this.catalogSelection && subject.name === this.name && subject.version === this.version;
   }
 
@@ -298,13 +395,15 @@ export class DesktopPluginInstall {
   async start(): Promise<void> {
     if (!this.active || this.phase !== 'review') { return; }
     const subject: DesktopPluginInstallSubject = { spec: this.spec, inputRegistry: this.registry,
-      registry: this.inspectedRegistry, name: this.name, version: this.version, catalogSelection: this.catalogSelection };
+      inputPnpmDefault: this.pnpmDefault, registry: this.inspectedRegistry, pnpmDefault: this.inspectedPnpmDefault,
+      host: this.inspectedHost, name: this.name, version: this.version, catalogSelection: this.catalogSelection };
     await this.installSubject(subject);
   }
 
   private async installSubject(subject: DesktopPluginInstallSubject, approvedBuilds?: string[]): Promise<void> {
     this.clearBuildApproval();
     this.requestSubject = subject;
+    this.clearGithubRecovery();
     const id = util.generateRandomUUID();
     this.requested = id;
     this.accepted = false;
@@ -317,8 +416,9 @@ export class DesktopPluginInstall {
     this.enabled = false;
     this.restartRequired = false;
     this.phase = 'starting';
-    const opts: Record<string, Object> = { 'enabled': subject.catalogSelection, 'requestId': id };
-    if (subject.registry) { opts['registry'] = subject.registry; }
+    const opts: Record<string, Object | null> = { 'enabled': subject.catalogSelection, 'requestId': id };
+    if (subject.pnpmDefault) { opts['registry'] = null; }
+    else if (subject.registry) { opts['registry'] = subject.registry; }
     if (subject.catalogSelection) {
       const expected: Record<string, Object> = { 'name': subject.name, 'version': subject.version };
       opts['expected'] = expected;
@@ -449,6 +549,12 @@ export class DesktopPluginInstall {
       if (result.ok && application === 'failed' && errorCode !== 'stale-approval' && subject !== undefined) {
         this.pendingBuilds = buildNames(value, 'pendingBuilds');
         if (this.pendingBuilds.length > 0) { this.requestSubject = subject; }
+        const host = subject.host.toLowerCase().split(':')[0];
+        const kind = getString(output, 'kind');
+        if (!subject.catalogSelection && getString(value, 'failedAt') === 'spec-host' &&
+          (host === 'github.com' || host.endsWith('.github.com')) && (kind === 'network' || kind === 'timeout')) {
+          this.githubFailure = kind;
+        }
       }
       this.phase = 'failed';
       this.problem = desktopHostProblem(result) || '宿主未确认安装结果';

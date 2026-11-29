@@ -33,6 +33,7 @@ export interface DesktopTerminalState {
   outcome?: 'exited' | 'missing';
   exitCode?: number;
   canCreate: boolean;
+  hasScrollback: boolean;
 }
 
 interface DesktopTerminalCreateAttempt {
@@ -482,6 +483,10 @@ export class DesktopTerminalClient {
     this.draw();
   }
 
+  scrollToLine(line: number): void {
+    if (this.emulator?.scrollToLine(line)) { this.draw(); }
+  }
+
   scrollToBottom(): void {
     if (this.emulator?.scrollToBottom()) { this.draw(); }
   }
@@ -860,7 +865,7 @@ export class DesktopTerminalClient {
         terminals: this.terminals, selected: this.selected,
         writable: this.writable, canTakeInput: !this.writable && this.lastOutput >= 0 && selected?.state === 'running',
         loading: this.loading, busy: this.busy, error: this.error,
-        issue: this.issue, canCreate: this.discovered && !this.loading && !this.busy,
+        issue: this.issue, canCreate: this.discovered && !this.loading && !this.busy, hasScrollback: this.scrollback > 0,
         outcome: outcome, exitCode: selected?.exitCode
       });
     }
