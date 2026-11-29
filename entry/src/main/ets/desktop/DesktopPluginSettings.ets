@@ -442,14 +442,20 @@ export struct DesktopPluginSettings {
   }
 
   @Builder
-  private Field(namespace: string, field: string, label: string, number: boolean = true) {
+  private Field(namespace: string, field: string, label: ResourceStr, number: boolean = true, hint?: Resource) {
     Column({ space: 5 }) {
       Row({ space: 8 }) {
         Text(label).fontSize(14)
-        if (namespace === SUBAGENT_SETTINGS) { this.LimitHelp(field, label) }
+        if (namespace === SUBAGENT_SETTINGS && typeof label === 'string') { this.LimitHelp(field, label) }
+        if (hint !== undefined && this.overridden(namespace, field)) {
+          Text($r('app.string.desktop_shell_settings_overridden')).key('pluginSettingOverridden-' + field)
+            .fontSize(12).fontColor($r('sys.color.font_secondary')).backgroundColor($r('app.color.workspace_canvas'))
+            .padding({ left: 7, right: 7, top: 3, bottom: 3 }).borderRadius(6)
+        }
         Blank()
         if (this.overridden(namespace, field)) {
-          Button('恢复默认', { buttonStyle: ButtonStyleMode.TEXTUAL }).fontSize(12).enabled(this.canEdit())
+          Button(hint === undefined ? '恢复默认' : $r('app.string.desktop_shell_settings_reset'),
+            { buttonStyle: ButtonStyleMode.TEXTUAL }).fontSize(12).enabled(this.canEdit())
             .key('pluginSettingReset-' + field).onClick((): void => { this.stage(namespace, field); })
         }
       }.width('100%')
@@ -466,6 +472,10 @@ export struct DesktopPluginSettings {
       if (this.foundEdit(namespace, field) !== undefined) {
         Text('当前生效：' + (desktopPluginField(this.document(namespace), field) || '默认值'))
           .fontSize(12).fontColor($r('sys.color.font_secondary'))
+      }
+      if (hint !== undefined) {
+        Text(hint).key('pluginSettingFieldHint-' + field).fontSize(12).lineHeight(18).width('100%')
+          .fontColor($r('sys.color.font_secondary'))
       }
     }.width('100%').alignItems(HorizontalAlign.Start)
   }
@@ -561,9 +571,13 @@ export struct DesktopPluginSettings {
   @Builder
   private ShellCard(namespace: string) {
     Column({ space: 12 }) {
-      Text('Shell').fontSize(17).fontWeight(FontWeight.Medium).width('100%')
-      this.Field(namespace, 'timeoutMs', '命令超时（毫秒）')
-      this.Field(namespace, 'maxOutputBytes', '每条输出流最大字节数')
+      if (!this.scope) {
+        Text($r('app.string.desktop_shell_settings_title')).fontSize(17).fontWeight(FontWeight.Medium).width('100%')
+      }
+      this.Field(namespace, 'timeoutMs', $r('app.string.desktop_shell_settings_timeout'), true,
+        $r('app.string.desktop_shell_settings_timeout_hint'))
+      this.Field(namespace, 'maxOutputBytes', $r('app.string.desktop_shell_settings_output'), true,
+        $r('app.string.desktop_shell_settings_output_hint'))
       this.Save([namespace], 'pluginSettingsSave-shell')
     }.width('100%').alignItems(HorizontalAlign.Start).padding(16).borderRadius(12)
       .backgroundColor($r('app.color.workspace_panel'))

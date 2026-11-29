@@ -100,11 +100,16 @@ export struct SettingsGeneral {
   @State private appVersion: string = '';
   private active: boolean = false;
   private loadEpoch: number = 0;
+  private stopPermissionDefaults?: () => void;
+  private permissionReloadTimer: number = -1;
 
   aboutToAppear(): void {
     this.active = true;
     if (this.desktopShortcuts) {
       this.appVersion = readAppVersionText();
+      this.stopPermissionDefaults = this.settingsHost?.watchPermissionDefaults?.((): void => {
+        this.queuePermissionReload();
+      });
       this.loadHostPreferences();
     }
   }
@@ -112,31 +117,53 @@ export struct SettingsGeneral {
   aboutToDisappear(): void {
     this.active = false;
     this.loadEpoch++;
+    this.stopPermissionDefaults?.();
+    this.stopPermissionDefaults = undefined;
+    clearTimeout(this.permissionReloadTimer);
+    this.permissionReloadTimer = -1;
   }
 
-  private async loadHostPreferences(): Promise<void> {
+  private queuePermissionReload(): void {
+    if (!this.active || this.permissionReloadTimer !== -1) { return; }
+    this.loadEpoch++;
+    this.permissionLoading = true;
+    this.permissionReloadTimer = setTimeout((): void => {
+      this.permissionReloadTimer = -1;
+      this.loadHostPreferences();
+    }, 0);
+  }
+
+  private async loadHostPreferences(keepPermissionProblem: boolean = false): Promise<void> {
     const host = this.settingsHost;
     if (!this.active || host === undefined) { return; }
     const epoch = ++this.loadEpoch;
     this.permissionLoading = true;
-    this.writable = false;
     try {
       const described = await host.call(SETTINGS_DESCRIBE_ENDPOINT);
       if (!this.active || epoch !== this.loadEpoch) { return; }
-      const documents = readDesktopGeneralHostDocuments(described.ok ? described.value : undefined);
+      if (!described.ok) {
+        this.permissionProblem = described.error?.message || $r('app.string.desktop_default_permission_unavailable');
+        return;
+      }
+      const documents = readDesktopGeneralHostDocuments(described.value);
       this.writable = documents.writable;
       if (documents.uploads === undefined || documents.uploads.revision >= (this.uploadDocument?.revision ?? -1)) {
         this.uploadDocument = documents.uploads;
       }
       this.permissionServed = documents.permission !== undefined;
-      if (documents.permission === undefined) { this.permissionView = undefined; return; }
+      if (documents.permission === undefined) {
+        this.permissionView = undefined;
+        this.permissionProblem = '';
+        return;
+      }
       const catalog = await host.call('permissionPresets/catalog');
       if (!this.active || epoch !== this.loadEpoch) { return; }
-      if (documents.permission.revision >= (this.permissionView?.document.revision ?? -1)) {
-        this.permissionView = catalog.ok ? desktopPermissionDefaultView(documents.permission, catalog.value) : undefined;
-      }
-      if (this.permissionView === undefined) {
+      const next = catalog.ok ? desktopPermissionDefaultView(documents.permission, catalog.value) : undefined;
+      if (next === undefined) {
         this.permissionProblem = catalog.error?.message || $r('app.string.desktop_default_permission_unavailable');
+      } else if (next.document.revision >= (this.permissionView?.document.revision ?? -1)) {
+        this.permissionView = next;
+        if (!keepPermissionProblem) { this.permissionProblem = ''; }
       }
     } catch (_) {
       if (this.active && epoch === this.loadEpoch) {
@@ -154,10 +181,11 @@ export struct SettingsGeneral {
         this.permissionSaving || !allowsDesktopPermissionDefault(view, id, acknowledged)) { return; }
     this.permissionSaving = true;
     this.permissionProblem = '';
+    const epoch = this.loadEpoch;
     try {
       if (id === DESKTOP_FULL_ACCESS_PRESET) {
         const authorization = await host.call(SETTINGS_DESCRIBE_ENDPOINT);
-        if (!this.active) { return; }
+        if (!this.active || epoch !== this.loadEpoch) { return; }
         const current = readDesktopGeneralHostDocuments(authorization.ok ? authorization.value : undefined);
         if (!current.writable || current.permission === undefined) {
           this.writable = current.writable;
@@ -167,11 +195,11 @@ export struct SettingsGeneral {
         }
       }
       const catalog = await host.call('permissionPresets/catalog');
-      if (!this.active || !this.writable) { return; }
+      if (!this.active || epoch !== this.loadEpoch || !this.writable) { return; }
       const fresh = catalog.ok ? desktopPermissionDefaultView(view.document, catalog.value) : undefined;
       if (!allowsDesktopPermissionDefault(fresh, id, acknowledged)) {
         this.permissionProblem = $r('app.string.desktop_default_permission_unavailable');
-        await this.loadHostPreferences();
+        await this.loadHostPreferences(true);
         return;
       }
       const result = await writeDesktopGeneralHostPreference(host, view.document, 'defaultPreset', id);
@@ -184,7 +212,7 @@ export struct SettingsGeneral {
         }
       } else {
         this.permissionProblem = result.error?.message || $r('app.string.desktop_general_preference_failed');
-        if (result.error?.code === SETTINGS_CONFLICT || result.ok) { await this.loadHostPreferences(); }
+        if (result.error?.code === SETTINGS_CONFLICT || result.ok) { await this.loadHostPreferences(true); }
       }
     } catch (_) {
       if (this.active) { this.permissionProblem = $r('app.string.desktop_general_preference_failed'); }

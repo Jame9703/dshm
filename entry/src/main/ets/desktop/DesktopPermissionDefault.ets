@@ -24,12 +24,13 @@ function optionLabel(option: DesktopPermissionDefaultOption): ResourceStr {
 export struct DesktopPermissionDefault {
   @Prop view?: DesktopPermissionDefaultView = undefined;
   @Prop @Watch('availabilityChanged') writable: boolean = false;
-  @Prop loading: boolean = false;
+  @Prop @Watch('availabilityChanged') loading: boolean = false;
   @Prop saving: boolean = false;
   @Prop problem: ResourceStr = '';
   onSelect: (id: string, acknowledged: boolean) => void = (_id: string, _acknowledged: boolean): void => {};
   @State private confirming: boolean = false;
   @State private acknowledged: boolean = false;
+  @State private menuOpen: boolean = false;
   private active: boolean = false;
   private dialogId: number = -1;
   private dialogVersion: number = 0;
@@ -42,7 +43,9 @@ export struct DesktopPermissionDefault {
   }
 
   private availabilityChanged(): void {
-    if (!this.writable && this.confirming) { this.closeConfirmation(); }
+    if (this.writable && !this.loading) { return; }
+    this.menuOpen = false;
+    if (this.confirming) { this.closeConfirmation(); }
   }
 
   private canChooseDefault(): boolean {
@@ -56,10 +59,21 @@ export struct DesktopPermissionDefault {
   }
 
   private choices(): MenuElement[] {
-    return (this.view?.options ?? []).map((option: DesktopPermissionDefaultOption): MenuElement => ({
-      value: optionLabel(option), action: (): void => { this.pick(option.id); },
-      icon: option.id === this.view?.current ? $r('app.media.dsh_dock_check') : undefined
+    const view = this.view;
+    return (view?.options ?? []).map((option: DesktopPermissionDefaultOption): MenuElement => ({
+      value: optionLabel(option),
+      action: (): void => {
+        this.menuOpen = false;
+        if (this.view === view) { this.pick(option.id); }
+      },
+      icon: option.id === view?.current ? $r('app.media.dsh_dock_check') : undefined
     }));
+  }
+
+  private menuOptions(): MenuOptions {
+    const options = desktopMenuOptions(Placement.BottomRight);
+    options.onDisappear = (): void => { this.menuOpen = false; };
+    return options;
   }
 
   private pick(id: string): void {
@@ -84,7 +98,7 @@ export struct DesktopPermissionDefault {
   }
 
   private confirmFullAccess(): void {
-    if (!this.active || !this.confirming || !this.writable || this.saving ||
+    if (!this.active || !this.confirming || !this.writable || this.loading || this.saving ||
         !allowsDesktopPermissionDefault(this.view, DESKTOP_FULL_ACCESS_PRESET, this.acknowledged)) { return; }
     this.closeConfirmation();
     this.onSelect(DESKTOP_FULL_ACCESS_PRESET, true);
@@ -169,7 +183,8 @@ export struct DesktopPermissionDefault {
           Image($r('app.media.dsh_queue_chevron_down_outline')).width(12).height(12).supportSvg2(true).accessibilityLevel('no')
         }
       }.key('desktopDefaultPermission').height(34).borderRadius(12).enabled(this.canChooseDefault())
-        .bindMenu(this.choices(), desktopMenuOptions(Placement.BottomRight))
+        .onClick((): void => { if (this.canChooseDefault()) { this.menuOpen = !this.menuOpen; } })
+        .bindMenu(this.menuOpen, this.choices(), this.menuOptions())
     }.width('100%').constraintSize({ minHeight: 44 })
   }
 }

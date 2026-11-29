@@ -26,6 +26,7 @@ import { DESKTOP_ACCOUNT_ONBOARDING_NS, DesktopAccountOnboardingState } from './
 import type { DesktopOnboardingView } from './DesktopAccountOnboardingState';
 import { DESKTOP_CODING_TOOLS_NS, DesktopCodingTools } from './DesktopCodingTools';
 import { DESKTOP_PRESET_SETTINGS_NS } from './DesktopPresetDefaults';
+import { DESKTOP_PERMISSION_SETTINGS_NS } from './DesktopGeneralHostPreferences';
 import type { DesktopCodingToolsSnapshot } from './DesktopCodingTools';
 import { desktopAccountLocale } from './DesktopAccountClient';
 import type { DesktopAccountNotice } from './DesktopAccountNotices';
@@ -302,6 +303,7 @@ export class DesktopWorkspaceData {
         });
         this.readConversationPreferences();
         this.actions.modelCatalogChanged();
+        this.actions.permissionDefaultsChanged();
         this.scheduleCatalog.refresh();
         this.pluginInstall.reconnect();
         this.connectorAccounts.reconnect();
@@ -316,6 +318,7 @@ export class DesktopWorkspaceData {
         if (this.active) { this.cordis.observe(frame); }
         if (this.active && getString(frame, 'type') === 'emit') {
           if (event === EVENT_PERMISSION_CATALOG_CHANGED) {
+            this.actions.permissionDefaultsChanged();
             this.conversation.invalidatePermissions();
             this.dockConversations?.forEach((binding: DesktopDockConversation): void => {
               binding.conversation.invalidatePermissions();
@@ -351,6 +354,9 @@ export class DesktopWorkspaceData {
         if (event === EVENT_SETTINGS_DOCUMENT_UPDATED) {
           const change = getArray(frame, 'args');
           const namespace = change?.[0];
+          if (this.active && getString(frame, 'type') === 'emit' && namespace === DESKTOP_PERMISSION_SETTINGS_NS) {
+            this.actions.permissionDefaultsChanged();
+          }
           if (namespace === DESKTOP_PRESET_SETTINGS_NS) {
             this.presetRegistryChanged(change?.[1]);
           }

@@ -3512,7 +3512,8 @@ struct DesktopWorkspace {
       refreshAfterCurrent: (): void => { details.refreshAfterCurrent(); }
     };
     const generalHost: DesktopGeneralHostAccess | undefined = actions === undefined ? undefined : {
-      call: (endpoint: string, body?: Record<string, Object | null>): Promise<RpcResult> => actions.call(endpoint, body)
+      call: (endpoint: string, body?: Record<string, Object | null>): Promise<RpcResult> => actions.call(endpoint, body),
+      watchPermissionDefaults: (listener: () => void): (() => void) => actions.watchPermissionDefaults(listener)
     };
     const modelProviders: DesktopModelProviderAccess | undefined = actions === undefined ? undefined : {
       read: () => readDesktopModelProviderReadiness(actions),

@@ -20,6 +20,7 @@ export class DesktopHostActions {
   private readonly changes: Map<string, Promise<DesktopChangeSummary | undefined>> = new Map();
   private modelCatalogWatchers?: Set<() => void>;
   private modelProviderWatchers?: Set<() => void>;
+  private permissionDefaultWatchers?: Set<() => void>;
   private modelCatalogRequest?: Promise<DesktopModelCatalogResult>;
   private modelCatalogSettled: boolean = false;
 
@@ -81,6 +82,17 @@ export class DesktopHostActions {
 
   modelProvidersChanged(): void {
     this.modelProviderWatchers?.forEach((listener: () => void): void => { listener(); });
+  }
+
+  watchPermissionDefaults(listener: () => void): () => void {
+    const watchers = this.permissionDefaultWatchers ?? new Set<() => void>();
+    this.permissionDefaultWatchers = watchers;
+    watchers.add(listener);
+    return (): void => { watchers.delete(listener); };
+  }
+
+  permissionDefaultsChanged(): void {
+    this.permissionDefaultWatchers?.forEach((listener: () => void): void => { listener(); });
   }
 
   modelCatalog(refresh: boolean = false): Promise<DesktopModelCatalogResult> {
