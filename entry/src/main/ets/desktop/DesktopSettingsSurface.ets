@@ -5,6 +5,8 @@ import type { DesktopModelProviderAccess } from './DesktopModelProviderReadiness
 import type { DesktopCodingToolsSnapshot } from './DesktopCodingTools';
 import type { DesktopHostActions } from './DesktopHostActions';
 import type { DesktopPresetDefaultSync } from './DesktopPresetDefaults';
+import type { DesktopRemoteFeedbackAccess } from './DesktopRemoteFeedback';
+import { DesktopRemoteFeedbackSheetToast } from './DesktopRemoteFeedbackToast';
 import lazy { IndexContent } from '../pages/IndexContent';
 
 export interface DesktopSettingsSize {
@@ -26,6 +28,7 @@ export interface DesktopSettingsSurfaceParams {
   accountNotices?: DesktopAccountNotices;
   accountDetails?: DesktopAccountDetailsAccess;
   host?: DesktopHostActions;
+  remoteFeedback?: DesktopRemoteFeedbackAccess;
   generalHost?: DesktopGeneralHostAccess;
   modelProviders?: DesktopModelProviderAccess;
   codingTools: DesktopCodingToolsSnapshot;
@@ -40,12 +43,17 @@ export interface DesktopSettingsSurfaceParams {
 @Builder
 export function buildDesktopSettingsSurface(params: DesktopSettingsSurfaceParams) {
   WithTheme({ colorMode: params.mode }) {
-    IndexContent({ desktopSection: params.section, desktopSettingsCompact: params.compact,
-      desktopAccountNotices: params.accountNotices, desktopAccountDetails: params.accountDetails,
-      desktopAccountHost: params.host, desktopGeneralHost: params.generalHost, desktopModelProviders: params.modelProviders,
-      desktopCodingTools: params.codingTools,
-      onDesktopCodingToolsChange: params.changeCodingTools, onCloseSettings: params.close, onStartPresetCreator: params.startCreator,
-      capturePresetDefaultSync: params.capturePresetDefaultSync,
-      onSettingsSection: params.selectSection, onOpenPlugins: params.openPlugins })
+    Stack() {
+      IndexContent({ desktopSection: params.section, desktopSettingsCompact: params.compact,
+        desktopAccountNotices: params.accountNotices, desktopAccountDetails: params.accountDetails,
+        desktopAccountHost: params.host, desktopGeneralHost: params.generalHost, desktopModelProviders: params.modelProviders,
+        desktopRemoteFeedback: params.remoteFeedback, desktopCodingTools: params.codingTools,
+        onDesktopCodingToolsChange: params.changeCodingTools, onCloseSettings: params.close, onStartPresetCreator: params.startCreator,
+        capturePresetDefaultSync: params.capturePresetDefaultSync,
+        onSettingsSection: params.selectSection, onOpenPlugins: params.openPlugins })
+      if (params.remoteFeedback !== undefined) {
+        DesktopRemoteFeedbackSheetToast({ feedback: params.remoteFeedback })
+      }
+    }.width('100%').height('100%')
   }
 }

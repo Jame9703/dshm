@@ -1,6 +1,9 @@
 import { url } from '@kit.ArkTS';
 import { getArray, getBoolean, getNumber, getString } from 'connection';
 import type { RpcResult } from 'connection';
+import { bindDesktopRemoteFeedback, DesktopRemoteFeedback, DesktopRemoteFeedbackLane, DesktopRemoteFeedbackOutcome }
+  from './DesktopRemoteFeedback';
+import type { DesktopRemoteFeedbackAccess } from './DesktopRemoteFeedback';
 
 export const DESKTOP_REMOTE_CONNECTION: string = 'remote-connection';
 
@@ -29,7 +32,6 @@ export interface DesktopRemoteConnectionView {
   availability: string;
   http: boolean;
   linkBusy: boolean;
-  linkNotice: string;
   linkWarning: boolean;
   ticketAddress: string;
   hasTicket: boolean;
@@ -38,7 +40,6 @@ export interface DesktopRemoteConnectionView {
   pairingLoading: boolean;
   pairingError: boolean;
   pairingBusy: boolean;
-  pairingNotice: string;
   pairing: DesktopRemotePairing[];
 }
 
@@ -49,8 +50,8 @@ type DesktopRemoteListener = (view: DesktopRemoteConnectionView) => void;
 
 export function emptyDesktopRemoteConnection(): DesktopRemoteConnectionView {
   return { phase: 'loading', statusError: '', address: '', availability: '', http: false, linkBusy: false,
-    linkNotice: '', linkWarning: false, ticketAddress: '', hasTicket: false, seconds: 0, pairingVisible: false,
-    pairingLoading: false, pairingError: false, pairingBusy: false, pairingNotice: '', pairing: [] };
+    linkWarning: false, ticketAddress: '', hasTicket: false, seconds: 0, pairingVisible: false,
+    pairingLoading: false, pairingError: false, pairingBusy: false, pairing: [] };
 }
 
 function origin(address: string): string {
@@ -91,6 +92,8 @@ export class DesktopRemoteConnectionModel {
   private readonly clipboard: DesktopRemoteClipboard;
   private readonly clock: DesktopRemoteClock;
   private readonly onChange: DesktopRemoteListener;
+  private readonly feedback: DesktopRemoteFeedbackAccess;
+  private readonly unobserveFeedback: () => void;
   private active: boolean = true;
   private deployment?: DesktopRemoteDeployment;
   private ticket?: DesktopRemoteTicket;
@@ -103,28 +106,30 @@ export class DesktopRemoteConnectionModel {
   private clockTimer: number = -1;
   private linkRead: number = 0;
   private loginAddress: string = '';
-  private linkBusy: boolean = false;
-  private linkNotice: string = '';
   private linkWarning: boolean = false;
   private pairingRead: number = 0;
   private pairingTimer: number = -1;
   private pairingVisible: boolean = false;
   private pairingLoading: boolean = false;
   private pairingError: boolean = false;
-  private pairingBusy: boolean = false;
-  private pairingNotice: string = '';
   private pairing: DesktopRemotePairing[] = [];
 
   constructor(call: DesktopRemoteCall, clipboard: DesktopRemoteClipboard, clock: DesktopRemoteClock,
-    onChange: DesktopRemoteListener) {
+    onChange: DesktopRemoteListener, feedback: DesktopRemoteFeedbackAccess = bindDesktopRemoteFeedback(new DesktopRemoteFeedback())) {
     this.call = call;
     this.clipboard = clipboard;
     this.clock = clock;
     this.onChange = onChange;
+    this.feedback = feedback;
+    this.unobserveFeedback = feedback.observe((lane: DesktopRemoteFeedbackLane, notice?: DesktopRemoteFeedbackOutcome): void => {
+      this.publish();
+      if (lane === DesktopRemoteFeedbackLane.Pairing && notice !== undefined) { this.readPairing(); }
+    });
   }
 
   stop(): void {
     this.active = false;
+    this.unobserveFeedback();
     this.clearQrPolling();
     clearTimeout(this.pairingTimer);
     this.deployment = undefined;
@@ -159,7 +164,7 @@ export class DesktopRemoteConnectionModel {
       const link = ++this.linkRead;
       this.loginAddress = '';
       this.linkWarning = false;
-      this.linkNotice = '';
+      if (previous !== undefined) { this.feedback.clearNotice(DesktopRemoteFeedbackLane.Link); }
       if (deployment.canReadLogin) { this.readLoginAddress(link, deployment.address); }
     }
     if (!this.pairingVisible && !this.pairingLoading && !this.pairingError) { this.readPairing(); }
@@ -272,7 +277,6 @@ export class DesktopRemoteConnectionModel {
     this.deployment = undefined;
     this.linkRead++;
     this.loginAddress = '';
-    this.linkNotice = '';
     this.linkWarning = false;
     this.pairingRead++;
     clearTimeout(this.pairingTimer);
@@ -280,8 +284,8 @@ export class DesktopRemoteConnectionModel {
     this.pairingVisible = false;
     this.pairingLoading = false;
     this.pairingError = false;
-    this.pairingBusy = false;
-    this.pairingNotice = '';
+    this.feedback.invalidate(DesktopRemoteFeedbackLane.Link);
+    this.feedback.invalidate(DesktopRemoteFeedbackLane.Pairing);
   }
 
   private async readLoginAddress(read: number, address: string): Promise<void> {
@@ -299,23 +303,22 @@ export class DesktopRemoteConnectionModel {
 
   async copy(): Promise<void> {
     const address = this.loginAddress || this.deployment?.address || '';
-    if (!this.active || !address || this.linkBusy) { return; }
+    if (!this.active || !address) { return; }
+    const lane = DesktopRemoteFeedbackLane.Link;
+    const ticket = this.feedback.begin(lane);
+    if (ticket === undefined) { return; }
     const link = this.linkRead;
-    this.linkBusy = true;
-    this.linkNotice = '';
-    this.publish();
-    const copied = await this.clipboard(address);
-    if (!this.active) { return; }
-    this.linkBusy = false;
-    if (this.linkRead === link) {
-      this.linkNotice = copied ? 'copied' : 'failed';
-      if (copied && address === this.loginAddress) { this.linkWarning = true; }
+    let copied = false;
+    try { copied = await this.clipboard(address); } catch (_) {}
+    if (this.active && this.linkRead === link && this.feedback.current(lane, ticket) && copied && address === this.loginAddress) {
+      this.linkWarning = true;
     }
-    this.publish();
+    this.feedback.complete(lane, ticket, copied ? DesktopRemoteFeedbackOutcome.Copied : DesktopRemoteFeedbackOutcome.CopyFailed);
   }
 
   async readPairing(): Promise<void> {
-    if (!this.active || this.pairingBusy || this.pairingLoading || this.deployment === undefined) { return; }
+    if (!this.active || this.feedback.busy(DesktopRemoteFeedbackLane.Pairing) || this.pairingLoading ||
+      this.deployment === undefined) { return; }
     clearTimeout(this.pairingTimer);
     const read = ++this.pairingRead;
     this.pairingLoading = true;
@@ -332,7 +335,7 @@ export class DesktopRemoteConnectionModel {
     if (result.error?.code === 'remote-access/denied' || result.error?.code === 'unsupported') {
       this.pairing = [];
       this.pairingVisible = false;
-      this.publish();
+      this.feedback.invalidate(DesktopRemoteFeedbackLane.Pairing);
       return;
     }
     const rows = result.ok ? getArray(result.value, 'requests') : undefined;
@@ -349,28 +352,37 @@ export class DesktopRemoteConnectionModel {
   }
 
   async decide(id: string, decision: string): Promise<void> {
-    if (!this.active || this.pairingBusy || (decision !== 'allow' && decision !== 'deny') ||
+    if (!this.active || (decision !== 'allow' && decision !== 'deny') ||
       !this.pairing.some((row: DesktopRemotePairing): boolean => row.id === id)) { return; }
+    const lane = DesktopRemoteFeedbackLane.Pairing;
+    const ticket = this.feedback.begin(lane);
+    if (ticket === undefined) { return; }
     clearTimeout(this.pairingTimer);
     const read = ++this.pairingRead;
-    this.pairingBusy = true;
     this.pairingLoading = false;
-    this.pairingNotice = '';
     this.publish();
     const result = await this.call('remoteConnection/decidePairing', { 'id': id, 'decision': decision });
-    if (!this.active || this.pairingRead !== read) { return; }
-    this.pairingBusy = false;
+    if (!this.feedback.current(lane, ticket)) { return; }
     if (result.error?.code === 'remote-connection/owner-required') {
       this.withdrawOwner();
-      this.failQr('load');
+      if (this.active) { this.failQr('load'); }
+      return;
+    }
+    if (result.error?.code === 'remote-access/denied') {
+      this.pairing = [];
+      this.pairingVisible = false;
+      this.feedback.invalidate(lane);
       return;
     }
     const notice = result.ok && typeof result.value === 'string' ? result.value : '';
     const decided = notice === 'approved' || notice === 'denied' || notice === 'unavailable';
-    this.pairingNotice = decided ? notice : 'failed';
-    if (decided) { this.pairing = this.pairing.filter((row: DesktopRemotePairing): boolean => row.id !== id); }
-    this.publish();
-    this.readPairing();
+    if (this.active && this.pairingRead === read && decided) {
+      this.pairing = this.pairing.filter((row: DesktopRemotePairing): boolean => row.id !== id);
+    }
+    const feedback = notice === 'approved' ? DesktopRemoteFeedbackOutcome.Approved :
+      notice === 'denied' ? DesktopRemoteFeedbackOutcome.Denied :
+      notice === 'unavailable' ? DesktopRemoteFeedbackOutcome.Unavailable : DesktopRemoteFeedbackOutcome.PairingFailed;
+    this.feedback.complete(lane, ticket, feedback);
   }
 
   private publish(): void {
@@ -378,9 +390,9 @@ export class DesktopRemoteConnectionModel {
     const seconds = this.ticket === undefined ? 0 : Math.max(0, Math.ceil((this.deadline - this.clock()) / 1000));
     this.onChange({ phase: this.phase, statusError: this.statusError, address: this.loginAddress || this.deployment?.address || '',
       availability: this.deployment?.availability ?? '', http: this.deployment?.address.startsWith('http:') ?? false,
-      linkBusy: this.linkBusy, linkNotice: this.linkNotice, linkWarning: this.linkWarning,
+      linkBusy: this.feedback.busy(DesktopRemoteFeedbackLane.Link), linkWarning: this.linkWarning,
       ticketAddress: this.phase === 'pending' && seconds > 0 ? this.ticket?.address ?? '' : '', hasTicket: this.ticket !== undefined,
       seconds: seconds, pairingVisible: this.pairingVisible, pairingLoading: this.pairingLoading, pairingError: this.pairingError,
-      pairingBusy: this.pairingBusy, pairingNotice: this.pairingNotice, pairing: this.pairing });
+      pairingBusy: this.feedback.busy(DesktopRemoteFeedbackLane.Pairing), pairing: this.pairing });
   }
 }

@@ -1,3 +1,14 @@
+export interface DesktopMarkdownMathSystemText {
+  text: string;
+  x: number;
+  baseline: number;
+  width: number;
+  size: number;
+  color: string;
+  bold: boolean;
+  italic: boolean;
+}
+
 export interface DesktopMarkdownMathPicture {
   svg: string;
   uri: string;
@@ -5,6 +16,8 @@ export interface DesktopMarkdownMathPicture {
   width: number;
   height: number;
   baseline: number;
+  foreground: string;
+  systemText: DesktopMarkdownMathSystemText[];
 }
 
 export type DesktopMarkdownMathRender = (tex: string, display: boolean, color: string) =>

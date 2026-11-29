@@ -25,6 +25,7 @@ import type { DesktopModelProviderAccess } from '../desktop/DesktopModelProvider
 import { desktopPiAiAdoptedKeys, desktopPiAiModelInsertionIndex } from '../desktop/DesktopPiAiModelOrder';
 import type { DesktopHostActions } from '../desktop/DesktopHostActions';
 import { DESKTOP_REMOTE_CONNECTION } from '../desktop/DesktopRemoteConnectionModel';
+import type { DesktopRemoteFeedbackAccess } from '../desktop/DesktopRemoteFeedback';
 import { emptyDesktopAccountSettingsIdentity } from '../desktop/DesktopAccountSettingsModel';
 import type { DesktopAccountSettingsIdentity } from '../desktop/DesktopAccountSettingsModel';
 import type { DesktopPresetDefaultSync } from '../desktop/DesktopPresetDefaults';
@@ -377,6 +378,7 @@ export struct IndexContent {
   desktopAccountNotices?: DesktopAccountNotices;
   desktopAccountDetails?: DesktopAccountDetailsAccess;
   desktopAccountHost?: DesktopHostActions;
+  desktopRemoteFeedback?: DesktopRemoteFeedbackAccess;
   desktopGeneralHost?: DesktopGeneralHostAccess;
   desktopModelProviders?: DesktopModelProviderAccess;
   @Prop desktopCodingTools: DesktopCodingToolsSnapshot = emptyDesktopCodingToolsSnapshot();
@@ -4724,6 +4726,7 @@ const stopped: OpResult = await host.stop(`Index 核心操作：${id}`);
     desktopShortcuts: this.desktopSettingsEntry,
     desktopSettingsCompact: this.desktopSettingsCompact,
     desktopAccountHost: this.desktopAccountHost, desktopAccountIdentity: this.desktopAccountIdentity,
+    desktopRemoteFeedback: this.desktopRemoteFeedback,
     desktopModelProviders: this.desktopModelProviders,
     desktopGeneralHost: this.desktopGeneralHost,
     desktopAccountDetails: this.desktopAccountDetails,

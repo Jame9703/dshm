@@ -1059,7 +1059,8 @@ export struct DesktopTerminalPane {
     if (key.ctrl && !key.alt && !key.meta) {
       if (key.shift && code === KeyCode.KEYCODE_C) { this.copySelection(); return true; }
       if (key.shift && code === KeyCode.KEYCODE_V) { this.pasteScreen().catch((): void => {}); return true; }
-      if (!key.shift && code === KeyCode.KEYCODE_V) { return false; }
+      // The quoted-insert / visual-block byte goes to the PTY only while writable.
+      if (code === KeyCode.KEYCODE_V && this.state?.writable !== true) { return true; }
     }
     if (key.shift && (code === KeyCode.KEYCODE_PAGE_UP || code === KeyCode.KEYCODE_PAGE_DOWN)) {
       const lines = Math.max(1, (this.frame?.rows.length ?? 1) - 1);

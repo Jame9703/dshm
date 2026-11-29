@@ -44,6 +44,7 @@ import { DesktopCloudSyncSettings } from '../desktop/DesktopCloudSyncSettings';
 import { DesktopAccountSettings } from '../desktop/DesktopAccountSettings';
 import { DesktopRemoteConnection } from '../desktop/DesktopRemoteConnection';
 import { DESKTOP_REMOTE_CONNECTION } from '../desktop/DesktopRemoteConnectionModel';
+import type { DesktopRemoteFeedbackAccess } from '../desktop/DesktopRemoteFeedback';
 import type { DesktopAccountSettingsIdentity } from '../desktop/DesktopAccountSettingsModel';
 import type { DesktopAccountDetailsAccess } from '../desktop/DesktopAccountDetails';
 import type { DesktopGeneralHostAccess } from '../desktop/DesktopGeneralHostPreferences';
@@ -143,6 +144,7 @@ export struct SettingsPane {
   @Prop desktopShortcuts: boolean = false;
   @Prop settingsCompact: boolean = false;
   desktopAccountHost?: DesktopHostActions;
+  desktopRemoteFeedback?: DesktopRemoteFeedbackAccess;
   desktopGeneralHost?: DesktopGeneralHostAccess;
   desktopModelProviders?: DesktopModelProviderAccess;
   desktopAccountDetails?: DesktopAccountDetailsAccess;
@@ -286,7 +288,7 @@ export struct SettingsPane {
               }
             })
           } else if (this.desktopShortcuts && this.section === DESKTOP_REMOTE_CONNECTION) {
-            DesktopRemoteConnection({ host: this.desktopAccountHost })
+            DesktopRemoteConnection({ host: this.desktopAccountHost, feedback: this.desktopRemoteFeedback })
           } else if (this.section === 'settings.models') {
             // 模型域归 SettingsModels（P4-3b 拆出的域组件）
             SettingsModels({

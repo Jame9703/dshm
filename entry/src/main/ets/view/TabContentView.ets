@@ -32,6 +32,7 @@ import type { DesktopAccountDetailsAccess } from '../desktop/DesktopAccountDetai
 import type { DesktopGeneralHostAccess } from '../desktop/DesktopGeneralHostPreferences';
 import type { DesktopModelProviderAccess } from '../desktop/DesktopModelProviderReadiness';
 import type { DesktopHostActions } from '../desktop/DesktopHostActions';
+import type { DesktopRemoteFeedbackAccess } from '../desktop/DesktopRemoteFeedback';
 import type { DesktopCodingToolsSnapshot } from '../desktop/DesktopCodingTools';
 import type { DesktopPresetDefaultSync } from '../desktop/DesktopPresetDefaults';
 import { WorkspacePane } from './WorkspacePane';
@@ -55,6 +56,7 @@ export interface TabContentFacade {
   desktopShortcuts: boolean;
   desktopSettingsCompact: boolean;
   desktopAccountHost?: DesktopHostActions;
+  desktopRemoteFeedback?: DesktopRemoteFeedbackAccess;
   desktopGeneralHost?: DesktopGeneralHostAccess;
   desktopModelProviders?: DesktopModelProviderAccess;
   desktopAccountDetails?: DesktopAccountDetailsAccess;
@@ -238,6 +240,7 @@ export struct TabContentView {
         desktopShortcuts: this.f.desktopShortcuts,
         settingsCompact: this.f.desktopSettingsCompact,
         desktopAccountHost: this.f.desktopAccountHost, desktopAccountIdentity: this.f.desktopAccountIdentity,
+        desktopRemoteFeedback: this.f.desktopRemoteFeedback,
         desktopModelProviders: this.f.desktopModelProviders,
         desktopGeneralHost: this.f.desktopGeneralHost,
         desktopAccountDetails: this.f.desktopAccountDetails,

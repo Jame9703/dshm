@@ -17,11 +17,12 @@
 
 import { Border, Fs, Lh, MdBlock, MdBlockKind, MdSpan, Radius, SemanticColor, Sp, parseMarkdown, plainTextOf } from 'appstate';
 import type { MdTable, MdTableAlignment, MdTableCell } from 'appstate';
-import { LengthMetrics } from '@kit.ArkUI';
+import { LengthMetrics, Theme } from '@kit.ArkUI';
 import lazy { SelectionContainer, SelectionContainerController, SelectionContainerEditMenuOptions,
   SelectionContainerOptions, SelectionContainerAttribute } from '@kit.ArkUI';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { image } from '@kit.ImageKit';
+import { resourceManager } from '@kit.LocalizationKit';
 import { text } from '@kit.ArkGraphics2D';
 import { copyText, mimeTypeForName, openExternalUrl } from 'platform';
 import { getString } from 'connection';
@@ -85,6 +86,15 @@ interface MarkdownRenderedFormula {
   width: number;
   height: number;
   baseline: number;
+  color: string;
+}
+
+interface MarkdownFormulaRequest {
+  source: string;
+  display: boolean;
+  size: number;
+  color: string;
+  version: number;
 }
 
 @Component
@@ -102,12 +112,13 @@ export struct MarkdownRenderer {
    * 【为什么用入参而不是在调用点包一层样式】同一份 Markdown 在两处的差别只有"语气"，
    * 包一层等于把渲染逻辑抄两遍。
    */
-  @Prop muted: boolean = false;
+  @Prop @Watch('onFormulaAppearanceChanged') muted: boolean = false;
   @Prop typography: DesktopTypography | undefined = undefined;
   @Prop @Watch('onQuoteOwnerChanged') quoteOwner: string = '';
   @Prop quoteSourceKey: string = '';
   @Prop @Watch('resetInlineImages') assetSessionId: string = '';
   @Prop @Watch('resetInlineImages') assetDirectory: string = '';
+  @StorageProp('dshAppearanceMode') @Watch('onFormulaAppearanceChanged') private formulaAppearance: string = 'system';
   assetHost?: DesktopHostActions;
   replyFileMentions?: DesktopReplyFileVocabulary;
   @Prop canAddFileMention: boolean = false;
@@ -125,8 +136,9 @@ export struct MarkdownRenderer {
   @State private inlineImages?: Map<string, MarkdownInlineImage> = undefined;
   @State private inlineWidths?: Map<string, number> = undefined;
   @State private formulas?: Map<string, MarkdownRenderedFormula> = undefined;
-  private readonly formulaLoads: Map<string, number> = new Map();
+  private readonly formulaLoads: Map<string, MarkdownFormulaRequest> = new Map();
   private formulaVersion: number = 0;
+  private formulaForeground?: string;
   @State private mentionMenu?: MarkdownMentionMenu = undefined;
   private mentionMenuSerial: number = 0;
   private pendingMentionAction?: DesktopFileContextAction;
@@ -176,6 +188,13 @@ export struct MarkdownRenderer {
   onQuoteOwnerChanged(): void {
     this.resetCodeFeedback();
     this.refreshQuoteSelection();
+  }
+
+  onWillApplyTheme(_theme: Theme): void {
+    // System theme callbacks can precede the corresponding ResourceManager update.
+    if (this.formulaLoads.size > 0) {
+      Promise.resolve().then((): void => { this.onFormulaAppearanceChanged(); });
+    }
   }
 
   private refreshQuoteSelection(): void {
@@ -383,17 +402,50 @@ export struct MarkdownRenderer {
     return this.formulas?.get(this.formulaKey(source, display));
   }
 
-  private formulaColor(): string {
+  private readFormulaForeground(): string {
+    const context = this.getUIContext().getHostContext();
+    const mode = this.formulaAppearance;
     try {
       const resource = this.bodyColor();
-      const color = this.getUIContext().getHostContext()?.resourceManager.getColorSync(resource.id);
-      if (color !== undefined) { return '#' + ('000000' + (color >>> 0).toString(16)).slice(-6); }
+      const manager = context?.resourceManager;
+      if (manager !== undefined) {
+        if (mode === 'light' || mode === 'dark') {
+          const config = manager.getOverrideConfiguration();
+          config.colorMode = mode === 'dark' ? resourceManager.ColorMode.DARK : resourceManager.ColorMode.LIGHT;
+          const color = manager.getOverrideResourceManager(config).getColorSync(resource.id);
+          return '#' + ('000000' + (color >>> 0).toString(16)).slice(-6);
+        }
+        const color = manager.getColorSync(resource.id);
+        return '#' + ('000000' + (color >>> 0).toString(16)).slice(-6);
+      }
     } catch (_) {}
+    if (mode === 'dark') { return '#f3f3f3'; }
+    if (mode !== 'light') {
+      try {
+        if (context?.resourceManager.getConfigurationSync().colorMode === resourceManager.ColorMode.DARK) {
+          return '#f3f3f3';
+        }
+      } catch (_) {}
+    }
     return '#202124';
+  }
+
+  private onFormulaAppearanceChanged(): void {
+    if (!this.mounted || this.formulaLoads.size === 0) {
+      this.formulaForeground = undefined;
+      return;
+    }
+    const color = this.readFormulaForeground();
+    if (color === this.formulaForeground) { return; }
+    this.formulaForeground = color;
+    // Keep the current bitmap until the replacement is ready. Range selection and geometry stay mounted.
+    const requests = Array.from(this.formulaLoads.values());
+    for (const request of requests) { this.loadMath(request.source, request.display, request.size); }
   }
 
   private releaseFormulas(): void {
     this.formulaLoads.clear();
+    this.formulaForeground = undefined;
     this.formulas?.forEach((formula: MarkdownRenderedFormula): void => {
       formula.picture.release().catch((): void => {});
     });
@@ -407,27 +459,47 @@ export struct MarkdownRenderer {
   }
 
   private async loadMath(source: string, display: boolean, size: number): Promise<void> {
+    if (!this.mounted) { return; }
     const key = this.formulaKey(source, display);
-    if (!this.mounted || this.formulaLoads.has(key)) { return; }
+    const color = this.formulaForeground ?? this.readFormulaForeground();
+    this.formulaForeground = color;
+    if (this.formulaLoads.get(key)?.color === color) { return; }
     const version = ++this.formulaVersion;
-    this.formulaLoads.set(key, version);
+    this.formulaLoads.set(key, { source: source, display: display, size: size, color: color, version: version });
+    if (this.formulas?.get(key)?.color === color) { return; }
     const fontPixels = Math.max(64, this.getUIContext().vp2px(size * 2));
-    const color = this.formulaColor();
     try {
       const render = await loadDesktopMarkdownMath();
-      if (this.formulaLoads.get(key) !== version) { return; }
+      if (this.formulaLoads.get(key)?.version !== version) { return; }
       const drawing = render(source, display, color);
-      if (drawing === undefined) { return; }
-      const picture = await decodeDesktopMarkdownMath(drawing, fontPixels);
-      if (picture === undefined) { return; }
-      if (this.mounted && this.formulaLoads.get(key) === version) {
-        const rows = new Map<string, MarkdownRenderedFormula>(this.formulas);
-        rows.set(key, { picture: picture, width: drawing.width, height: drawing.height, baseline: drawing.baseline });
-        this.formulas = rows;
-      } else {
-        picture.release().catch((): void => {});
+      const picture = drawing === undefined ? undefined : await decodeDesktopMarkdownMath(drawing, fontPixels);
+      if (!this.mounted || this.formulaLoads.get(key)?.version !== version) {
+        picture?.release().catch((): void => {});
+        return;
       }
-    } catch (_) {}
+      if (picture === undefined || drawing === undefined) {
+        this.discardOldFormula(key, version);
+        return;
+      }
+      const previous = this.formulas?.get(key);
+      const rows = new Map<string, MarkdownRenderedFormula>(this.formulas);
+      rows.set(key, { picture: picture, width: drawing.width, height: drawing.height, baseline: drawing.baseline,
+        color: color });
+      this.formulas = rows;
+      if (previous !== undefined) { previous.picture.release().catch((): void => {}); }
+    } catch (_) {
+      this.discardOldFormula(key, version);
+    }
+  }
+
+  private discardOldFormula(key: string, version: number): void {
+    const previous = this.formulas?.get(key);
+    if (this.mounted && previous !== undefined && this.formulaLoads.get(key)?.version === version) {
+      const rows = new Map<string, MarkdownRenderedFormula>(this.formulas);
+      rows.delete(key);
+      this.formulas = rows;
+      previous.picture.release().catch((): void => {});
+    }
   }
 
   private mathSize(source: string, display: boolean, size: number): SizeOptions {

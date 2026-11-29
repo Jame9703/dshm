@@ -123,6 +123,10 @@ import { DEFAULT_DESKTOP_TYPOGRAPHY, sameDesktopTypography } from '../desktop/De
 import type { DesktopTheme, DesktopTypography } from '../desktop/DesktopTheme';
 import lazy { buildDesktopSettingsSurface, desktopSettingsSize } from '../desktop/DesktopSettingsSurface';
 import type { DesktopSettingsSize, DesktopSettingsSurfaceParams } from '../desktop/DesktopSettingsSurface';
+import { bindDesktopRemoteFeedback, DesktopRemoteFeedback } from '../desktop/DesktopRemoteFeedback';
+import type { DesktopRemoteFeedbackAccess, DesktopRemoteFeedbackNotice, DesktopRemoteFeedbackLane, DesktopRemoteFeedbackOutcome }
+  from '../desktop/DesktopRemoteFeedback';
+import { announceDesktopRemoteFeedback, DesktopRemoteFeedbackToast } from '../desktop/DesktopRemoteFeedbackToast';
 import lazy { disposeOverlayContent } from '../common/DesktopWebPicker';
 import { DesktopSessionGrouping, DesktopSessionOrdering, desktopReorderSessions, desktopSessionAccount,
   desktopSessionOrder, desktopSessionOrdersEqual, desktopSessionRows, desktopSidebarSections,
@@ -297,6 +301,9 @@ struct DesktopWorkspace {
   @State private switching: boolean = false;
   @State private settingsOpen: boolean = false;
   private settingsSurface?: ComponentContent<DesktopSettingsSurfaceParams>;
+  private remoteFeedback?: DesktopRemoteFeedback;
+  private remoteFeedbackAccess?: DesktopRemoteFeedbackAccess;
+  @State private remoteFeedbackNotices: DesktopRemoteFeedbackNotice[] = [];
   private settingsSurfaceSize?: DesktopSettingsSize;
   private settingsSizing: boolean = false;
   private settingsSurfaceReady: boolean = false;
@@ -495,6 +502,7 @@ struct DesktopWorkspace {
     this.readingWindow = undefined;
     this.closeAccount();
     this.resetAccountSessionToasts();
+    this.resetRemoteFeedbackToast();
     this.resetAccountOnboarding();
     this.resetQuota();
     this.closeSettings();
@@ -640,6 +648,7 @@ struct DesktopWorkspace {
     }
     this.closeAccount();
     this.resetAccountSessionToasts();
+    this.resetRemoteFeedbackToast();
     this.resetAccountOnboarding();
     this.closeFeedback();
     this.closeImagePreview();
@@ -2775,6 +2784,15 @@ struct DesktopWorkspace {
   private settingsSurfaceParams(): DesktopSettingsSurfaceParams {
     const details = this.data?.accountNotices.details;
     const actions = this.data?.actions;
+    if (actions !== undefined && this.remoteFeedback === undefined) {
+      const feedback = new DesktopRemoteFeedback();
+      this.remoteFeedback = feedback;
+      this.remoteFeedbackAccess = bindDesktopRemoteFeedback(feedback);
+      feedback.observeNotices((notices: DesktopRemoteFeedbackNotice[]): void => { this.remoteFeedbackNotices = notices; });
+      feedback.observe((_lane: DesktopRemoteFeedbackLane, outcome?: DesktopRemoteFeedbackOutcome): void => {
+        if (this.pageActive && outcome !== undefined) { announceDesktopRemoteFeedback(this.getUIContext(), outcome); }
+      });
+    }
     // Keep the account subscription bound to the workbench owner across the settings sheet's state snapshots.
     const accountDetails: DesktopAccountDetailsAccess | undefined = details === undefined ? undefined : {
       observe: (listener: (snapshot: DesktopAccountDetailsSnapshot) => void): () => void => details.observe(listener),
@@ -2789,13 +2807,19 @@ struct DesktopWorkspace {
     };
     return { compact: this.settingsSurfaceSize?.compact ?? false, mode: this.workspaceColorMode(),
       section: this.settingsSection, accountNotices: this.data?.accountNotices, accountDetails: accountDetails,
-      host: actions, generalHost: generalHost, modelProviders: modelProviders,
+      host: actions, remoteFeedback: this.remoteFeedbackAccess, generalHost: generalHost, modelProviders: modelProviders,
       codingTools: this.codingTools, changeCodingTools: (enabled: boolean): void => { this.data?.codingTools.setEnabled(enabled); },
       close: (): void => { this.closeSettings(); },
       startCreator: (): void => { this.startPresetCreator(); },
       capturePresetDefaultSync: (): DesktopPresetDefaultSync | undefined => this.capturePresetDefaultSync(),
       selectSection: (section: string): void => { this.settingsSection = section; },
       openPlugins: (): void => { this.settingsOpeningPlugins = true; } };
+  }
+
+  private resetRemoteFeedbackToast(): void {
+    this.remoteFeedback?.dispose();
+    this.remoteFeedback = undefined;
+    this.remoteFeedbackAccess = undefined;
   }
 
   private capturePresetDefaultSync(): DesktopPresetDefaultSync | undefined {
@@ -5515,6 +5539,9 @@ struct DesktopWorkspace {
             controller: this.data?.onboarding, localePreference: this.data?.accountLanguagePreference() ?? 'system',
             onTopUp: (href: string): void => { this.openOnboardingTopUp(href); }
           })
+        }
+        if (!this.settingsOpen && this.remoteFeedbackNotices.length > 0) {
+          DesktopRemoteFeedbackToast({ notices: this.remoteFeedbackNotices })
         }
       }.width('100%').height('100%')
       .onKeyEvent((event: KeyEvent): boolean => {

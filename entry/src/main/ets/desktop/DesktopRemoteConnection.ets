@@ -3,6 +3,7 @@ import type { RpcResult } from 'connection';
 import type { DesktopHostActions } from './DesktopHostActions';
 import { DesktopRemoteConnectionModel, emptyDesktopRemoteConnection } from './DesktopRemoteConnectionModel';
 import type { DesktopRemoteConnectionView, DesktopRemotePairing } from './DesktopRemoteConnectionModel';
+import type { DesktopRemoteFeedbackAccess } from './DesktopRemoteFeedback';
 
 async function copyRemoteAddress(text: string): Promise<boolean> {
   try {
@@ -14,6 +15,7 @@ async function copyRemoteAddress(text: string): Promise<boolean> {
 @Component
 export struct DesktopRemoteConnection {
   host?: DesktopHostActions;
+  feedback?: DesktopRemoteFeedbackAccess;
   @State private view: DesktopRemoteConnectionView = emptyDesktopRemoteConnection();
   private model?: DesktopRemoteConnectionModel;
 
@@ -23,7 +25,7 @@ export struct DesktopRemoteConnection {
     const model = new DesktopRemoteConnectionModel(
       (method: string, body: Record<string, Object | null>): Promise<RpcResult> => host.call(method, body, 15000, undefined, true),
       copyRemoteAddress, (): number => systemDateTime.getUptime(systemDateTime.TimeType.STARTUP),
-      (view: DesktopRemoteConnectionView): void => { if (this.host === host) { this.view = view; } });
+      (view: DesktopRemoteConnectionView): void => { if (this.host === host) { this.view = view; } }, this.feedback);
     this.model = model;
     model.reload();
   }
@@ -44,15 +46,6 @@ export struct DesktopRemoteConnection {
       case 'cancel': return $r('app.string.desktop_remote_connection_cancel_failed');
       case 'status': return $r('app.string.desktop_remote_connection_status_failed');
       default: return $r('app.string.desktop_remote_connection_load_failed');
-    }
-  }
-
-  private pairingMessage(): Resource {
-    switch (this.view.pairingNotice) {
-      case 'approved': return $r('app.string.desktop_remote_connection_pairing_approved');
-      case 'denied': return $r('app.string.desktop_remote_connection_pairing_denied');
-      case 'unavailable': return $r('app.string.desktop_remote_connection_pairing_unavailable');
-      default: return $r('app.string.desktop_remote_connection_pairing_failed');
     }
   }
 
@@ -105,11 +98,6 @@ export struct DesktopRemoteConnection {
             .key('desktopRemoteConnectionCopy').enabled(!this.view.linkBusy)
             .onClick((): void => { this.model?.copy(); })
         }.width('100%')
-      }
-      if (this.view.linkNotice) {
-        Text(this.view.linkNotice === 'copied' ? $r('app.string.desktop_remote_connection_copied') :
-          $r('app.string.desktop_remote_connection_copy_failed')).key('desktopRemoteConnectionCopyNotice')
-          .fontSize(13).fontColor($r('sys.color.font_secondary'))
       }
       if (this.view.linkWarning) { this.CredentialWarning(true) }
     }.width('100%').alignItems(HorizontalAlign.Start).padding(12).borderRadius(12)
@@ -168,10 +156,6 @@ export struct DesktopRemoteConnection {
           .key('desktopRemoteConnectionPairRetry').onClick((): void => { this.model?.readPairing(); })
       } else if (this.view.pairingLoading && !this.view.pairingVisible) {
         LoadingProgress().width(20).height(20).accessibilityText($r('app.string.desktop_remote_connection_pairing_loading'))
-      }
-      if (this.view.pairingNotice) {
-        Text(this.pairingMessage()).key('desktopRemoteConnectionPairNotice').fontSize(13).lineHeight(19)
-          .fontColor($r('sys.color.font_secondary'))
       }
       ForEach(this.view.pairing, (row: DesktopRemotePairing): void => {
         Row({ space: 8 }) {

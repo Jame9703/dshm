@@ -14,10 +14,23 @@ const fonts = {
 const colorPattern = /^#[0-9a-f]{3,8}$|^[a-z]{3,24}$/i;
 const skipped = new Set(['katex-strut','pstrut','vlist-s']);
 const invalidLayout = new Set(['katex-error','smash','lap','rlap','llap','clap','fbox','cancel-pad']);
+const systemGlyphClasses = new Set(['cjk_fallback', 'hangul_fallback']);
 const number = value => Math.round(value * unit);
 const em = value => typeof value === 'string' && /^-?\d*\.?\d+em$/.test(value) ? Number(value.slice(0,-2)) : 0;
 const safeColor = (given, fallback) => typeof given === 'string' && colorPattern.test(given) ? given : fallback;
 const empty = () => ({width:0, above:0, below:0, drawing:()=>''});
+
+function measureSystemText(node, state) {
+  const value = node.text.normalize('NFC');
+  // East Asian fallback characters have a full em advance in the host's typography.
+  const columns = Array.from(value).reduce((count, character) => count + (/^\p{M}$/u.test(character) ? 0 : 1), 0);
+  const width = Math.max(node.width ?? 0, columns) * state.scale;
+  return {width, above:node.height*state.scale, below:node.depth*state.scale, drawing:(x,y)=>{
+    state.systemText.push({text:value, x, baseline:y, width, size:state.scale, color:state.color,
+      bold:state.bold, italic:state.italic});
+    return '';
+  }};
+}
 
 function measureGlyph(node, scale, activeFont, fill) {
   let width=0;
@@ -118,7 +131,8 @@ function scaled(state, node) {
     const next=sizing[Number(to.slice(4))-1];
     if (next) scale *= next/(sizing[Number(from?.slice(10))-1]??1);
   } else if (to&&delimiter&&Number(to.slice(4))<=4) family=`Size${to.slice(4)}-Regular`;
-  return {scale,font:family,align,delimiter,color:safeColor(node.style?.color,state.color),clips:state.clips};
+  return {scale,font:family,align,delimiter,color:safeColor(node.style?.color,state.color),clips:state.clips,
+    systemText:state.systemText,bold:state.bold||classes.includes('textbf'),italic:state.italic||classes.includes('textit')};
 }
 
 function layout(node, outer) {
@@ -126,7 +140,10 @@ function layout(node, outer) {
   if (classes.some(name=>skipped.has(name))) return empty();
   if (classes.some(name=>invalidLayout.has(name))) throw Error('Unsupported math layout');
   const state=scaled(outer,node);
-  if (node instanceof katex.__domTree.SymbolNode) return measureGlyph(node,state.scale,state.font,state.color);
+  if (node instanceof katex.__domTree.SymbolNode) {
+    return classes.some(name=>systemGlyphClasses.has(name)) ? measureSystemText(node,state) :
+      measureGlyph(node,state.scale,state.font,state.color);
+  }
   if (classes.includes('vlist-t')) return vertical(node,state);
   if (classes.includes('frac-line')||classes.includes('overline-line')||classes.includes('underline-line')) {
     const height=Math.max(0.025,em(node.style?.borderBottomWidth)*state.scale);
@@ -159,15 +176,30 @@ export function nativeVector(source, display, color) {
   try {
     const tree=katex.__renderToHTMLTree(source,{displayMode:display,strict:'ignore',trust:false,throwOnError:true,maxExpand:500,maxSize:20});
     const clips=[];
-    const diagram=layout(tree,{scale:1,font:'Main-Regular',align:'left',delimiter:false,color:safeColor(color,'#222222'),clips});
+    const systemText=[];
+    const foreground=safeColor(color,'#222222');
+    const diagram=layout(tree,{scale:1,font:'Main-Regular',align:'left',delimiter:false,color:foreground,clips,systemText,
+      bold:false,italic:false});
     const border=0.05;
     const width=Math.max(0.15,diagram.width+2*border);
-    const height=Math.max(0.55,diagram.above+diagram.below+2*border);
+    let height=Math.max(0.55,diagram.above+diagram.below+2*border);
     if (!Number.isFinite(width)||!Number.isFinite(height)||width>400||height>100) return undefined;
-    const drawing=diagram.drawing(border,diagram.above+border,width-2*border);
+    let baseline=diagram.above+border;
+    let drawing=diagram.drawing(border,baseline,width-2*border);
+    if (systemText.length>128) return undefined;
+    if (systemText.length>0) {
+      // Keep ink from the system font inside the bitmap without moving formula geometry relative to its baseline.
+      const top=Math.min(0,...systemText.map(run=>run.baseline-run.size*0.92-border));
+      const bottom=Math.max(height,...systemText.map(run=>run.baseline+run.size*0.18+border));
+      baseline-=top;
+      height=bottom-top;
+      for (const run of systemText) run.baseline-=top;
+      if (drawing && top<0) drawing=`<g transform="translate(0 ${number(-top)})">${drawing}</g>`;
+      if (!drawing) drawing=`<rect width="${number(width)}" height="${number(height)}" fill="none"/>`;
+    }
     const definitions=clips.length===0?'':`<defs>${clips.join('')}</defs>`;
-    if (!drawing||drawing.length+definitions.length>1500000) return undefined;
+    if (!drawing||height>100||drawing.length+definitions.length>1500000) return undefined;
     const svg=`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${number(width)} ${number(height)}" width="${number(width)}" height="${number(height)}">${definitions}${drawing}</svg>`;
-    return {svg,width,height,baseline:diagram.above+border};
+    return {svg,width,height,baseline,foreground,systemText};
   } catch (_) { return undefined; }
 }
