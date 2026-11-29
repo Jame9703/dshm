@@ -12,7 +12,8 @@ import { Connection, ConnectionState, getArray, getBoolean, getField, getNumber,
   stringifyJson, toStringArray } from 'connection';
 import type { RpcResult, StreamSink } from 'connection';
 import {
-  argsFor, COMMANDS_EXECUTE_ENDPOINT, EVENT_TURN_END, mayChangeSessionTitle, SESSION_CANCEL_ENDPOINT, SESSION_FOLLOW_ENDPOINT,
+  argsFor, COMMANDS_EXECUTE_ENDPOINT, EVENT_ASSISTANT_ATTEMPT, EVENT_ASSISTANT_MESSAGE, EVENT_STEP_END, EVENT_TURN_END,
+  mayChangeSessionTitle, SESSION_CANCEL_ENDPOINT, SESSION_FOLLOW_ENDPOINT,
   SESSION_OBSERVE_PROJECTIONS_ENDPOINT,
   SESSION_PAGE_ENDPOINT, SESSION_PROMPT_ENDPOINT, SESSION_SELECT_MODEL_ENDPOINT, SESSION_UPDATE_QUEUE_ENDPOINT
 } from 'dshcompat';
@@ -76,6 +77,14 @@ const PROJECTIONS_ENDPOINT: string = 'session/projections';
 const PAGE_MESSAGES: number = 50;
 const FOLLOW_OPENING_GRACE_MS: number = 180;
 const STREAM_PRESENTATION_INTERVAL_MS: number = 16;
+
+interface DesktopAssistantAttempt {
+  id: string;
+  startedAfterSeq: number;
+  turn: number;
+  step: number;
+  nextIndex: number;
+}
 
 export interface DesktopPermissionOption {
   value: string;
@@ -219,6 +228,7 @@ export class DesktopConversation {
   private closed: boolean = false;
   private stopFollow?: () => void;
   private followVersion: number = 0;
+  private assistantRecoveryVersion: number = -1;
   private openingTimer: number = -1;
   private openingHistoryPending: boolean = false;
   private openingProjectionPending: boolean = false;
@@ -314,7 +324,10 @@ export class DesktopConversation {
   private timelineCommandOpen: number = 0;
   private receivedTurn: number = 0;
   private waitingForInput: boolean = false;
-  private attempt: string = '';
+  private assistantAttempt?: DesktopAssistantAttempt;
+  private retainedAssistantAttempt?: DesktopAssistantAttempt;
+  private readonly pendingAssistantSettlements = new Map<number, Object>();
+  private readonly publishedAssistantSettlements = new Map<number, string>();
   private partial: string = '';
   private preparingTool: string = '';
   private permissions: DesktopPermissionOption[] = [];
@@ -444,9 +457,8 @@ export class DesktopConversation {
     this.timelineCommandOpen = 0;
     this.receivedTurn = 0;
     this.waitingForInput = false;
-    this.attempt = '';
-    this.partial = '';
-    this.preparingTool = '';
+    this.clearAssistantAttempt();
+    this.publishedAssistantSettlements.clear();
     this.publish();
     if (sessionId.length === 0) {
       return;
@@ -476,7 +488,7 @@ export class DesktopConversation {
       const version = ++this.followVersion;
       const sink: StreamSink = {
         onItem: (frame: Object): void => {
-          if (version === this.followVersion && this.current(generation)) {
+          if (version === this.followVersion && version !== this.assistantRecoveryVersion && this.current(generation)) {
             this.onFrame(frame);
           }
         },
@@ -1008,8 +1020,7 @@ export class DesktopConversation {
       this.waitingForFollowSnapshot = false;
       this.clearOpeningTimer();
       if (!this.latestPageLoading) { this.openingWindow = undefined; }
-      this.attempt = '';
-      this.preparingTool = '';
+      this.clearAssistantAttempt(false);
       this.runningPaused = true;
       this.readOpeningFallback(generation);
       this.publish();
@@ -1046,7 +1057,7 @@ export class DesktopConversation {
           const event = getRecord(record, 'event');
           const type = getString(event, 'type');
           return (getNumber(event, 'seq') ?? -1) > this.cursor &&
-            (type === 'assistant/message' || type === 'turn/start' || type === EVENT_TURN_END);
+            (type === EVENT_ASSISTANT_MESSAGE || type === 'turn/start' || type === EVENT_TURN_END);
         })) {
           this.partial = '';
         }
@@ -1750,80 +1761,192 @@ export class DesktopConversation {
       if (goalChanged && !this.goals.goal?.activation) { this.readGoalActivation(); }
     } else if (type === 'event') {
       const event = getRecord(frame, 'event');
-      const eventType = getString(event, 'type');
       const sequence = getNumber(event, 'seq') ?? -1;
-      const appended = sequence > this.followCursor;
-      if (!appended) {
-        // Late records can enrich history without replaying their live side effects.
-        if (this.addRecords([frame], true, this.hasEarlier)) { this.cordis?.refresh(); }
-        this.publish();
+      if (this.pendingAssistantSettlements.has(sequence)) {
+        this.recoverAssistantFollow();
         return;
       }
-      this.runningPaused = false;
-      this.followCursor = Math.max(this.followCursor, sequence);
-      if (eventType === 'tool/call' || eventType === EVENT_TURN_END || eventType === 'assistant/message') {
-        this.preparingTool = '';
+      if (sequence > this.followCursor && this.assistantSettlementMatches(event)) {
+        this.pendingAssistantSettlements.set(sequence, frame);
+        return;
       }
-      if (eventType?.startsWith('user-question/') || eventType === 'tool/result' || eventType === 'user/message' ||
-        eventType === 'plan/mode' || eventType === 'command/done' || eventType === 'goal/change') {
-        this.loadSelection(this.generation);
-      }
-      this.latestRecord = Math.max(this.latestRecord, sequence);
-      this.cursor = Math.max(this.cursor, sequence);
-      if (this.addRecords([frame], true, this.hasEarlier)) { this.cordis?.refresh(); }
-      if (eventType === EVENT_TURN_END || (eventType !== undefined && mayChangeSessionTitle(eventType))) {
-        this.refreshSessions();
-      }
-      if (eventType === 'turn/start') {
-        this.error = '';
-        this.running = true;
-        if (sequence >= this.continuationAsOf) {
-          this.continuationAsOf = sequence;
-          this.continuationSequence = -1;
-        }
-      } else if (eventType === EVENT_TURN_END) {
-        this.running = false;
-        this.waitingForInput = false;
-        this.partial = '';
-        this.attempt = '';
-        this.error = '';
-        this.onLiveTurnEnd(this.sessionId, frame);
-      } else if (eventType === 'assistant/message') {
-        this.partial = '';
-        this.attempt = '';
-      }
+      this.applyFollowEvent(frame);
     } else if (type === 'assistant-stream') {
-      const update = getRecord(frame, 'frame');
-      const kind = getString(update, 'type');
-      if (kind === 'start') {
-        this.runningPaused = false;
-        this.running = true;
-        this.attempt = getString(update, 'attemptId') ?? '';
-        this.partial = '';
-        this.preparingTool = '';
-      } else if (this.attempt.length > 0 && getString(update, 'attemptId') === this.attempt) {
-        const chunk = getRecord(update, 'chunk');
-        if (kind === 'chunk') {
-          const chunkType = getString(chunk, 'type');
-          const delta = getString(chunk, 'text') ?? '';
-          const name = getString(chunk, 'name') ?? '';
-          if (chunkType === 'text-delta' && delta) { this.partial += delta; }
-          else if (chunkType === 'tool-call-delta' && name && name !== this.preparingTool) { this.preparingTool = name; }
-          else { return; }
-          if (this.streamPresentationTimer < 0) {
-            this.streamPresentationTimer = setTimeout((): void => { this.publish(); }, STREAM_PRESENTATION_INTERVAL_MS);
-          }
-          return;
-        } else if (kind === 'end' && getString(getRecord(update, 'outcome'), 'kind') === 'abandoned') {
-          this.partial = '';
-          this.attempt = '';
-          this.preparingTool = '';
-        }
-      }
+      this.onAssistantFrame(getRecord(frame, 'frame'));
+      return;
     } else {
       return;
     }
     this.publish();
+  }
+
+  private applyFollowEvent(frame: Object): void {
+    const event = getRecord(frame, 'event');
+    const eventType = getString(event, 'type');
+    const sequence = getNumber(event, 'seq') ?? -1;
+    if (eventType === EVENT_ASSISTANT_MESSAGE || eventType === EVENT_ASSISTANT_ATTEMPT) {
+      this.publishedAssistantSettlements.set(sequence, eventType);
+    }
+    if (sequence <= this.followCursor) {
+      // Late records can enrich history without replaying their live side effects.
+      if (this.addRecords([frame], true, this.hasEarlier)) { this.cordis?.refresh(); }
+      return;
+    }
+    this.runningPaused = false;
+    this.followCursor = sequence;
+    if (eventType === 'tool/call' || eventType === EVENT_TURN_END ||
+      (eventType === EVENT_ASSISTANT_MESSAGE && this.assistantAttempt === undefined)) {
+      this.preparingTool = '';
+    }
+    if (eventType?.startsWith('user-question/') || eventType === 'tool/result' || eventType === 'user/message' ||
+      eventType === 'plan/mode' || eventType === 'command/done' || eventType === 'goal/change') {
+      this.loadSelection(this.generation);
+    }
+    this.latestRecord = Math.max(this.latestRecord, sequence);
+    this.cursor = Math.max(this.cursor, sequence);
+    if (this.addRecords([frame], true, this.hasEarlier)) { this.cordis?.refresh(); }
+    if (eventType === EVENT_TURN_END || (eventType !== undefined && mayChangeSessionTitle(eventType))) {
+      this.refreshSessions();
+    }
+    if (eventType === 'turn/start') {
+      this.error = '';
+      this.running = true;
+      if (sequence >= this.continuationAsOf) {
+        this.continuationAsOf = sequence;
+        this.continuationSequence = -1;
+      }
+    } else if (eventType === EVENT_TURN_END) {
+      this.running = false;
+      this.waitingForInput = false;
+      this.clearAssistantAttempt();
+      this.error = '';
+      this.onLiveTurnEnd(this.sessionId, frame);
+    } else if (eventType === EVENT_STEP_END && this.assistantEventOwner(event, this.retainedAssistantAttempt)) {
+      this.retainedAssistantAttempt = undefined;
+    } else if (eventType === EVENT_ASSISTANT_MESSAGE && this.assistantAttempt === undefined) {
+      this.partial = '';
+    }
+  }
+
+  private readAssistantAttempt(value: Object | undefined, index: number): DesktopAssistantAttempt | undefined {
+    const id = getString(value, 'attemptId') ?? '';
+    const started = getNumber(value, 'startedAfterSeq') ?? -2;
+    const turn = getNumber(value, 'turn') ?? -1;
+    const step = getNumber(value, 'step') ?? -1;
+    if (!id || !Number.isSafeInteger(started) || started < -1 || !Number.isSafeInteger(turn) || turn < 0 ||
+      !Number.isSafeInteger(step) || step < 0 || !Number.isSafeInteger(index) || index < 0) { return undefined; }
+    return { id: id, startedAfterSeq: started, turn: turn, step: step, nextIndex: index };
+  }
+
+  private assistantEventOwner(event: Object | undefined, attempt: DesktopAssistantAttempt | undefined): boolean {
+    const data = getRecord(event, 'data');
+    return attempt !== undefined && getNumber(data, 'turn') === attempt.turn && getNumber(data, 'step') === attempt.step;
+  }
+
+  private assistantSettlementMatches(event: Object | undefined): boolean {
+    const attempt = this.assistantAttempt;
+    const kind = getString(event, 'type');
+    return attempt !== undefined && (getNumber(event, 'seq') ?? -1) > attempt.startedAfterSeq &&
+      (kind === EVENT_ASSISTANT_ATTEMPT || (kind === EVENT_ASSISTANT_MESSAGE && getString(event, 'surfaceOp') === 'append')) &&
+      this.assistantEventOwner(event, attempt);
+  }
+
+  private onAssistantFrame(frame: Object | undefined): void {
+    const kind = getString(frame, 'type');
+    const active = this.assistantAttempt;
+    if (kind === 'start') {
+      const attempt = this.readAssistantAttempt(frame, 0);
+      if (attempt === undefined || active !== undefined || this.retainedAssistantAttempt !== undefined ||
+        this.pendingAssistantSettlements.size > 0) {
+        this.recoverAssistantFollow();
+        return;
+      }
+      this.runningPaused = false;
+      this.running = true;
+      this.assistantAttempt = attempt;
+      this.partial = '';
+      this.preparingTool = '';
+      this.publish();
+      return;
+    }
+    if ((kind !== 'chunk' && kind !== 'end') || active === undefined || getString(frame, 'attemptId') !== active.id) { return; }
+    if (getNumber(frame, 'index') !== active.nextIndex) {
+      this.recoverAssistantFollow();
+      return;
+    }
+    if (kind === 'chunk') {
+      active.nextIndex++;
+      const chunk = getRecord(frame, 'chunk');
+      const type = getString(chunk, 'type');
+      const delta = getString(chunk, 'text') ?? '';
+      const name = getString(chunk, 'name') ?? '';
+      if (type === 'text-delta' && delta) { this.partial += delta; }
+      else if (type === 'tool-call-delta' && name && name !== this.preparingTool) { this.preparingTool = name; }
+      else { return; }
+      if (this.streamPresentationTimer < 0) {
+        this.streamPresentationTimer = setTimeout((): void => { this.publish(); }, STREAM_PRESENTATION_INTERVAL_MS);
+      }
+      return;
+    }
+    this.finishAssistantAttempt(active, getRecord(frame, 'outcome'));
+  }
+
+  private finishAssistantAttempt(attempt: DesktopAssistantAttempt, outcome: Object | undefined): void {
+    const kind = getString(outcome, 'kind');
+    const sequence = getNumber(outcome, 'seq') ?? -1;
+    const eventType = getString(outcome, 'eventType');
+    if (kind === 'abandoned' && this.pendingAssistantSettlements.size === 0) {
+      this.clearAssistantAttempt();
+      this.publish();
+      return;
+    }
+    if (kind !== 'committed' || (eventType !== EVENT_ASSISTANT_MESSAGE && eventType !== EVENT_ASSISTANT_ATTEMPT)) {
+      this.recoverAssistantFollow();
+      return;
+    }
+    const record = this.pendingAssistantSettlements.get(sequence);
+    const event = getRecord(record, 'event');
+    if (record !== undefined && eventType === getString(event, 'type')) {
+      this.pendingAssistantSettlements.delete(sequence);
+      this.assistantAttempt = undefined;
+      this.partial = '';
+      this.preparingTool = '';
+      if (eventType === EVENT_ASSISTANT_MESSAGE && getBoolean(getRecord(event, 'data'), 'interrupted') !== true) {
+        this.retainedAssistantAttempt = attempt;
+      }
+      this.applyFollowEvent(record);
+      this.publish();
+    } else if (this.publishedAssistantSettlements.get(sequence) === eventType && this.pendingAssistantSettlements.size === 0) {
+      this.clearAssistantAttempt();
+      this.publish();
+    } else {
+      this.recoverAssistantFollow();
+    }
+  }
+
+  private recoverAssistantFollow(): void {
+    const version = this.followVersion;
+    const generation = this.generation;
+    if (this.assistantRecoveryVersion === version) { return; }
+    this.assistantRecoveryVersion = version;
+    Promise.resolve().then((): void => {
+      if (!this.current(generation) || this.followVersion !== version) { return; }
+      const stop = this.stopFollow;
+      this.stopFollow = undefined;
+      this.followVersion++;
+      this.clearOpeningTimer();
+      this.clearAssistantAttempt(false);
+      stop?.();
+      this.openFollow(generation);
+    });
+  }
+
+  private clearAssistantAttempt(clearText: boolean = true): void {
+    this.assistantAttempt = undefined;
+    this.retainedAssistantAttempt = undefined;
+    this.pendingAssistantSettlements.clear();
+    this.preparingTool = '';
+    if (clearText) { this.partial = ''; }
   }
 
   private readFollowSnapshot(frame: Object): boolean {
@@ -1859,23 +1982,33 @@ export class DesktopConversation {
     }
     if (liveCursor) {
       this.runningPaused = false;
-      const stream = getRecord(frame, 'assistantStream');
-      if (stream !== undefined) { this.readAssistantBaseline(stream); }
+      this.publishedAssistantSettlements.clear();
+      for (const record of records ?? []) {
+        const event = getRecord(record, 'event');
+        const kind = getString(event, 'type');
+        const sequence = getNumber(event, 'seq') ?? -1;
+        if (sequence >= 0 && (kind === EVENT_ASSISTANT_MESSAGE || kind === EVENT_ASSISTANT_ATTEMPT)) {
+          this.publishedAssistantSettlements.set(sequence, kind);
+        }
+      }
+      this.readAssistantBaseline(getRecord(frame, 'assistantStream'));
     }
     if (!this.latestPageLoading) { this.openingWindow = undefined; }
     this.readOpeningFallback(this.generation);
     return true;
   }
 
-  private readAssistantBaseline(stream: Object): void {
+  private readAssistantBaseline(stream: Object | undefined): void {
+    this.clearAssistantAttempt();
     const pending = getRecord(stream, 'activeAttempt');
-    this.attempt = getString(pending, 'attemptId') ?? '';
-    this.partial = '';
-    this.preparingTool = '';
-    if (pending === undefined) { return; }
+    this.assistantAttempt = this.readAssistantAttempt(pending, getNumber(pending, 'nextIndex') ?? -1);
+    if (this.assistantAttempt === undefined) { return; }
     for (const entry of getArray(pending, 'stream') ?? []) {
-      if (getString(entry, 'type') === 'text-chunks') {
+      const kind = getString(entry, 'type');
+      if (kind === 'text-chunks') {
         this.partial += toStringArray(getArray(entry, 'texts') ?? []).join('');
+      } else if (kind === 'tool-call-chunks') {
+        this.preparingTool = getString(entry, 'name') || this.preparingTool;
       }
     }
     this.running = true;

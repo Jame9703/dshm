@@ -542,6 +542,12 @@ function fenceCharOf(line: string): string {
   return count >= 3 ? c : '';
 }
 
+/** The streaming fence frontier and normal parser must accept the same closing line. */
+export function closesMarkdownCodeFence(line: string, marker: string): boolean {
+  const probe = trimmedOf(line);
+  return probe.length >= 3 && probe.charAt(0) === marker && probe.split(marker).join('').trim().length === 0;
+}
+
 function headingLevelOf(line: string): number {
   const t: string = trimmedOf(line);
   if (t.length === 0 || t.charAt(0) !== '#') {
@@ -927,22 +933,66 @@ function hasTableBlock(blocks: MdBlock[]): boolean {
     (block.children !== undefined && hasTableBlock(block.children)));
 }
 
+interface MarkdownLineRange {
+  start: number;
+  end: number;
+}
+
+export interface MarkdownSourceRange {
+  start: number;
+  end: number;
+}
+
+export interface MarkdownStreamSlice {
+  blocks: MdBlock[];
+  ranges: MarkdownSourceRange[];
+  footnoteScope: boolean;
+}
+
+const MARKDOWN_LINE_BREAK = new RegExp('\\r\\n|\\r|\\n');
+
 /**
  * 把一段文本切成块。**不抛异常、不吃字符**：任何"看不懂"的行都会原样落在段落里。
  */
 export function parseMarkdown(src: string, renderMath: boolean = true): MdBlock[] {
+  return parseMarkdownSlice(src, renderMath);
+}
+
+function parseMarkdownSlice(src: string, renderMath: boolean, stream?: MarkdownStreamSlice): MdBlock[] {
   if (src.length === 0) { return []; }
-  const definitions = src.includes('![') && src.includes(']:') ? new Map<string, string>() : undefined;
+  const definitions = (stream !== undefined || src.includes('![')) && src.includes(']:') ? new Map<string, string>() : undefined;
   const footnotes: MdFootnotes | undefined = src.includes('[^') && src.includes(']:') ?
     { definitions: new Map<string, MdBlock[]>(), uses: new Map<string, MdFootnoteUse>(), order: [] } : undefined;
   const math = renderMath && (hasMarkdownMathSyntax(src) || (src.includes('math') && (src.includes('~') || src.includes(String.fromCharCode(96)))));
-  const blocks = markdownBlocks(src.split('\r\n').join('\n').split('\r').join('\n').split('\n'), 0,
-    undefined, false, definitions, footnotes, math);
+  const lines = src.split(MARKDOWN_LINE_BREAK);
+  const lineRanges: MarkdownLineRange[] | undefined = stream === undefined ? undefined : [];
+  const blocks = markdownBlocks(lines, 0, undefined, false, definitions, footnotes, math, lineRanges);
   if ((definitions?.size ?? 0) > 0 || (footnotes?.definitions.size ?? 0) > 0 || math) {
     resolveMarkdownReferences(blocks, definitions, footnotes, math);
   }
   if (footnotes !== undefined && footnotes.order.length > 0) { blocks.push(footnoteSection(footnotes, definitions, math)); }
+  if (stream !== undefined && lineRanges !== undefined) {
+    const starts: number[] = [];
+    let point = 0;
+    for (const line of lines) {
+      starts.push(point);
+      point += line.length;
+      point += src.charAt(point) === '\r' && src.charAt(point + 1) === '\n' ? 2 : 1;
+    }
+    stream.ranges = lineRanges.map((range: MarkdownLineRange): MarkdownSourceRange => {
+      const last = range.end - 1;
+      return { start: starts[range.start], end: starts[last] + lines[last].length };
+    });
+    stream.footnoteScope = (footnotes?.definitions.size ?? 0) > 0;
+  }
   return blocks;
+}
+
+/** Live GFM parsing owns block positions, while the settled path retains document-wide resolution and math. */
+export function parseMarkdownStreamSlice(src: string): MarkdownStreamSlice {
+  const stream: MarkdownStreamSlice = { blocks: [], ranges: [], footnoteScope: false };
+  stream.blocks = parseMarkdownSlice(src, false, stream);
+  return stream;
 }
 
 function hasImageReferenceSyntax(line: string): boolean {
@@ -950,26 +1000,39 @@ function hasImageReferenceSyntax(line: string): boolean {
 }
 
 function markdownBlocks(lines: string[], depth: number, lazy?: Set<number>, inspect: boolean = false,
-  definitions?: Map<string, string>, footnotes?: MdFootnotes, renderMath: boolean = false): MdBlock[] {
+  definitions?: Map<string, string>, footnotes?: MdFootnotes, renderMath: boolean = false,
+  ranges?: MarkdownLineRange[]): MdBlock[] {
   const out: MdBlock[] = [];
   const inspectContainers = depth < MAX_CONTAINER_DEPTH &&
-    (inspect || definitions !== undefined || footnotes !== undefined || renderMath || lines.some(hasTableDelimiterHint));
+    (ranges !== undefined || inspect || definitions !== undefined || footnotes !== undefined || renderMath ||
+      lines.some(hasTableDelimiterHint));
   let paragraph: string[] = [];
+  let paragraphStart = 0;
   let i: number = 0;
+
+  const emit = (block: MdBlock, start: number, end: number): void => {
+    out.push(block);
+    ranges?.push({ start: start, end: end });
+  };
+  const addParagraphLine = (line: string): void => {
+    if (paragraph.length === 0) { paragraphStart = i; }
+    paragraph.push(line);
+  };
 
   const flush = (): void => {
     if (paragraph.length === 0) {
       return;
     }
     const text: string = paragraph.join('\n');
-    out.push({
+    emit({
       kind: MdBlockKind.PARAGRAPH, level: 0, ordered: false, marker: '', lang: '',
       closed: true, spans: parseInline(text), text: text,
-    });
+    }, paragraphStart, i);
     paragraph = [];
   };
 
   while (i < lines.length) {
+    const start = i;
     const line: string = lines[i];
     if (footnotes !== undefined && depth < MAX_CONTAINER_DEPTH && lazy?.has(i) !== true) {
       const label = footnoteDefinitionLabelOf(line);
@@ -999,8 +1062,8 @@ function markdownBlocks(lines: string[], depth: number, lazy?: Set<number>, insp
       const formula = markdownMathBlockAt(lines, i, lazy);
       if (formula !== undefined) {
         flush();
-        out.push({ kind: MdBlockKind.MATH, level: 0, ordered: false, marker: '', lang: '',
-          closed: formula.closed, spans: [], text: formula.raw, math: formula.source });
+        emit({ kind: MdBlockKind.MATH, level: 0, ordered: false, marker: '', lang: '',
+          closed: formula.closed, spans: [], text: formula.raw, math: formula.source }, start, formula.end);
         i = formula.end;
         continue;
       }
@@ -1008,10 +1071,10 @@ function markdownBlocks(lines: string[], depth: number, lazy?: Set<number>, insp
     const table = tableAt(lines, i, paragraph.length > 0, lazy);
     if (table !== undefined) {
       flush();
-      out.push({
+      emit({
         kind: MdBlockKind.TABLE, level: 0, ordered: false, marker: '', lang: '',
         closed: true, spans: [], text: lines.slice(i, table.end).join('\n'), table: table.table,
-      });
+      }, start, table.end);
       i = table.end;
       continue;
     }
@@ -1021,16 +1084,16 @@ function markdownBlocks(lines: string[], depth: number, lazy?: Set<number>, insp
       if (htmlEnd > i) {
         flush();
         const text = lines.slice(i, htmlEnd).join('\n');
-        out.push({
+        emit({
           kind: inspect ? MdBlockKind.CODE : MdBlockKind.PARAGRAPH, level: 0, ordered: false, marker: '', lang: '',
           closed: true, spans: inspect ? [] : parseInline(text), text: text,
-        });
+        }, start, htmlEnd);
         i = htmlEnd;
         continue;
       }
     }
     if (isLazy) {
-      paragraph.push(line);
+      addParagraphLine(line);
       i++;
       continue;
     }
@@ -1044,10 +1107,10 @@ function markdownBlocks(lines: string[], depth: number, lazy?: Set<number>, insp
         i++;
       }
       while (body.length > 0 && body[body.length - 1].length === 0) { body.pop(); }
-      out.push({
+      emit({
         kind: MdBlockKind.CODE, level: 0, ordered: false, marker: '', lang: '',
         closed: true, spans: [], text: body.join('\n'),
-      });
+      }, start, i);
       continue;
     }
     const fence: string = fenceCharOf(line);
@@ -1059,9 +1122,7 @@ function markdownBlocks(lines: string[], depth: number, lazy?: Set<number>, insp
       let closed: boolean = false;
       i++;
       while (i < lines.length) {
-        const probe: string = trimmedOf(lines[i]);
-        if (probe.length >= 3 && probe.charAt(0) === fence
-          && probe.split(fence).join('').trim().length === 0) {
+        if (closesMarkdownCodeFence(lines[i], fence)) {
           closed = true;
           i++;
           break;
@@ -1071,10 +1132,10 @@ function markdownBlocks(lines: string[], depth: number, lazy?: Set<number>, insp
       }
       const text = body.join('\n');
       const formula = renderMath && MATH_FENCE.test(lang);
-      out.push({
+      emit({
         kind: formula ? MdBlockKind.MATH : MdBlockKind.CODE, level: 0, ordered: false, marker: '', lang: lang,
         closed: closed, spans: [], text: text, math: formula ? text : undefined,
-      });
+      }, start, i);
       continue;
     }
     if (trimmedOf(line).length === 0) {
@@ -1086,19 +1147,19 @@ function markdownBlocks(lines: string[], depth: number, lazy?: Set<number>, insp
     if (level > 0) {
       flush();
       const text: string = trimmedOf(line).substring(level + 1).trim();
-      out.push({
+      emit({
         kind: MdBlockKind.HEADING, level: level, ordered: false, marker: '', lang: '',
         closed: true, spans: parseInline(text), text: text,
-      });
+      }, start, i + 1);
       i++;
       continue;
     }
     if (isRuleLine(line)) {
       flush();
-      out.push({
+      emit({
         kind: MdBlockKind.RULE, level: 0, ordered: false, marker: '', lang: '',
         closed: true, spans: [], text: '',
-      });
+      }, start, i + 1);
       i++;
       continue;
     }
@@ -1116,12 +1177,12 @@ function markdownBlocks(lines: string[], depth: number, lazy?: Set<number>, insp
           const children = markdownBlocks(run.lines, depth + 1, run.lazy, inspect, definitions, footnotes, renderMath);
           const text = run.lines.join('\n');
           flush();
-          out.push({
+          emit({
             kind: quote !== undefined ? MdBlockKind.QUOTE : MdBlockKind.LIST_ITEM, level: 0,
             ordered: list?.ordered ?? false, marker: list === undefined ? '' : list.ordered ? list.marker : '·', lang: '',
             closed: true, spans: parseInline(text), text: text,
             children: inspect || containsReference || hasTableBlock(children) ? children : undefined,
-          });
+          }, start, run.end);
           i = run.end;
           continue;
         }
@@ -1135,20 +1196,20 @@ function markdownBlocks(lines: string[], depth: number, lazy?: Set<number>, insp
         i++;
       }
       const text: string = parts.join('\n');
-      out.push({
+      emit({
         kind: MdBlockKind.QUOTE, level: 0, ordered: false, marker: '', lang: '',
         closed: true, spans: parseInline(text), text: text,
-      });
+      }, start, i);
       continue;
     }
     const item: MdBlock | undefined = listItemOf(line);
     if (item !== undefined) {
       flush();
-      out.push(item);
+      emit(item, start, i + 1);
       i++;
       continue;
     }
-    paragraph.push(line);
+    addParagraphLine(line);
     i++;
   }
   flush();

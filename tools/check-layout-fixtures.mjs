@@ -47,6 +47,7 @@ const PURE_FILES = [
   'appstate/src/main/ets/model/Search.ets',
   'appstate/src/main/ets/model/Markdown.ets',
   'appstate/src/main/ets/model/MarkdownMath.ets',
+  'appstate/src/main/ets/model/MarkdownStream.ets',
   // 设置域判定（P4-6）：零依赖，故可以被本 fixture 直接执行
   'appstate/src/main/ets/model/SettingsDomains.ets',
   // 会话头上下文行（P2-7）：零依赖，故可以被本 fixture 直接执行
@@ -282,6 +283,7 @@ const PR = require2('./PanelRegistry.js');
 const ST = require2('./ShellTracks.js');
 const NS = require2('./NavigationState.js');
 const MD = require2('./Markdown.js');
+const MS = require2('./MarkdownStream.js');
 const SD = require2('./SettingsDomains.js');
 const SC = require2('./SessionContext.js');
 const SH = require2('./Sheets.js');
@@ -1674,7 +1676,22 @@ console.log('\n## P0 页面框架：面板注册表 + 导航状态（页面 ≠ 
       [0]?.spans.some(span => span.math !== undefined), false);
   t.eq('公式：四格缩进的公式源码是代码', parseMarkdown('    $$x$$')[0]?.kind, MdBlockKind.CODE);
 
-  console.log('  ok    Markdown 块、行内标记、图片引用、脚注、公式与边界');
+  const streaming = new MS.MarkdownStreamParser();
+  const start = '首段 **粗体**。\n\n第二段。\n\n第三段。\n\n第四段。\n\n- 列表一\n- 列表二';
+  const prior = streaming.update(start);
+  const fence = String.fromCharCode(96).repeat(3);
+  const openText = start + '\n\n' + fence + 'ts\nconst count = 1';
+  const pendingCode = streaming.update(openText);
+  t.eq('流式 Markdown：追加代码沿用稳定前缀', pendingCode.blocks[0] === prior.blocks[0], true);
+  t.eq('流式 Markdown：未闭合围栏可排版', pendingCode.blocks.at(-1)?.kind, MdBlockKind.CODE);
+  t.eq('流式 Markdown：围栏收尾等待追加', pendingCode.blocks.at(-1)?.closed, false);
+  const allText = openText + '\n' + fence + '\n\n' + fence + 'math\nx^2\n' + fence;
+  t.eq('流式 Markdown：数学围栏在生成时显示源码', streaming.update(allText).blocks.at(-1)?.kind, MdBlockKind.CODE);
+  t.eq('流式 Markdown：相同内容在完成时重新排版公式',
+    streaming.update(allText, false).blocks.at(-1)?.kind, MdBlockKind.MATH);
+  t.eq('流式 Markdown：换成新正文时清除旧前缀', streaming.update('另一个回复').blocks[0]?.text, '另一个回复');
+
+  console.log('  ok    Markdown 块、行内标记、图片引用、脚注、公式与流式边界');
 
   // ── P3-4：按种类筛选（右栏「交付物」等面板的判据）──
   {

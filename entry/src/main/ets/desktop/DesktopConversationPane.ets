@@ -294,7 +294,7 @@ export struct DesktopConversationPane {
   @State private inspectTrajectoryCall: string = '';
   private readonly trajectorySessions: Set<string> = new Set();
   private messageCount: number = 0;
-  private partial: string = '';
+  @State private partial: string = '';
   private scrollTimer: number = -1;
   @State private attachmentOver: boolean = false;
   @State private compactHeader: boolean = true;
@@ -496,13 +496,28 @@ export struct DesktopConversationPane {
     this.messageCount = count;
     this.partial = partial;
     this.preparing = preparing;
-    if (this.following && this.outlineBusyTurn < 0 && this.scrollTimer === -1) {
-      this.scrollTimer = setTimeout((): void => {
-        this.scrollTimer = -1;
-        if (this.following && this.snapshot?.sessionId === this.sessionId) {
-          this.scroller.scrollEdge(Edge.Bottom);
-        }
-      }, 30);
+    this.scheduleTailFollow();
+  }
+
+  private scheduleTailFollow(): void {
+    if (!this.following || this.outlineBusyTurn >= 0 || this.scrollTimer !== -1) { return; }
+    const owner = this.sessionId;
+    this.scrollTimer = setTimeout((): void => {
+      this.scrollTimer = -1;
+      if (this.following && this.outlineBusyTurn < 0 && this.sessionId === owner && this.snapshot?.sessionId === owner) {
+        this.scroller.scrollEdge(Edge.Bottom);
+      }
+    }, 30);
+  }
+
+  private yieldTailToReader(offset: number, source: ScrollSource): void {
+    if (this.showTrajectory || this.scrollTimer < 0 || offset === 0) { return; }
+    if (source === ScrollSource.DRAG || source === ScrollSource.FLING ||
+      source === ScrollSource.OTHER_USER_INPUT || source === ScrollSource.SCROLL_BAR ||
+      source === ScrollSource.SCROLL_BAR_FLING) {
+      clearTimeout(this.scrollTimer);
+      this.scrollTimer = -1;
+      this.following = false;
     }
   }
 
@@ -2833,14 +2848,17 @@ export struct DesktopConversationPane {
             }
           }, (cell: DesktopTranscriptListItem): string => cell.key)
           this.SubmissionRows('transcript')
-          if ((this.snapshot?.partial.length ?? 0) > 0) {
+          if (this.partial.length > 0) {
             ListItem() {
               Row() {
-                Text(this.snapshot?.partial ?? '').fontSize(this.typography.textSize).fontFamily(this.typography.textFamily)
-                  .fontColor($r('sys.color.font_primary'))
-                  .width('100%').constraintSize({ maxWidth: this.transcriptContentWidth() })
+                MarkdownRenderer({ text: this.partial, streaming: true, typography: this.typography,
+                  assetSessionId: this.sessionId, onLink: this.onLink })
               }
-              .width('100%').justifyContent(FlexAlign.Center)
+              .key('desktopConversationLiveMarkdown').width('100%')
+              .constraintSize({ maxWidth: this.transcriptContentWidth() }).justifyContent(FlexAlign.Center)
+              .onAreaChange((previous: Area, current: Area): void => {
+                if (previous.height !== current.height) { this.scheduleTailFollow(); }
+              })
             }
           }
           if (this.snapshot?.preparingTool) {
@@ -2882,6 +2900,9 @@ export struct DesktopConversationPane {
         .cachedCount(2)
         .maintainVisibleContentPosition(true)
         .scrollBar(BarState.Auto)
+        .onWillScroll((offset: number, _state: ScrollState, source: ScrollSource): void => {
+          this.yieldTailToReader(offset, source);
+        })
         .onDidScroll((_offset: number, _state: ScrollState): void => { this.trackChatScroll(); })
         .onScrollIndex((first: number, last: number): void => {
           if (this.showTrajectory) { return; }

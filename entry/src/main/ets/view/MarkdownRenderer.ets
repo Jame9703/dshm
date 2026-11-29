@@ -15,7 +15,8 @@
  * `Row` 拼小块会在每块之间断开，窄栏下会变成一列碎块。
  */
 
-import { Border, Fs, Lh, MdBlock, MdBlockKind, MdSpan, Radius, SemanticColor, Sp, parseMarkdown, plainTextOf } from 'appstate';
+import { Border, Fs, Lh, MarkdownStreamParser, MdBlock, MdBlockKind, MdSpan, Radius, SemanticColor, Sp,
+  parseMarkdown, plainTextOf } from 'appstate';
 import type { MdTable, MdTableAlignment, MdTableCell } from 'appstate';
 import { LengthMetrics, Theme } from '@kit.ArkUI';
 import lazy { SelectionContainer, SelectionContainerController, SelectionContainerEditMenuOptions,
@@ -106,6 +107,7 @@ export struct MarkdownRenderer {
    * 那会把"呈现细节"塞进状态层；传原文则宿主完全不必知道 Markdown 的存在。
    */
   @Prop @Watch('onTextChanged') text: string = '';
+  @Prop @Watch('onTextChanged') streaming: boolean = false;
   /**
    * 次要语气（思考过程、过程说明用）：字号小一档、颜色降一级。
    *
@@ -150,13 +152,15 @@ export struct MarkdownRenderer {
   private inlineImageDialog?: DesktopMarkdownImageDialog;
   private selectionController?: SelectionContainerController;
   private readonly quoteTextOptions: Map<string, TextOptions> = new Map();
-  private readonly tablePreferred: Map<MdTable, number[]> = new Map();
+  private tablePreferred: WeakMap<MdTable, number[]> = new WeakMap();
+  private streamParser?: MarkdownStreamParser;
+  private streamOwner: string = '';
   private measuredTableStyle: string = '';
   private mounted: boolean = false;
 
   aboutToAppear(): void {
     this.mounted = true;
-    this.blocks = parseMarkdown(this.text);
+    this.blocks = this.readMarkdownBlocks();
     this.refreshQuoteSelection();
   }
 
@@ -167,6 +171,8 @@ export struct MarkdownRenderer {
     this.resetCodeFeedback();
     this.resetInlineImages();
     this.releaseFormulas();
+    this.streamParser = undefined;
+    this.streamOwner = '';
   }
 
   private resetCodeFeedback(): void {
@@ -178,11 +184,24 @@ export struct MarkdownRenderer {
 
   onTextChanged(): void {
     this.cancelMentionMenu();
-    this.tablePreferred.clear();
-    this.blocks = parseMarkdown(this.text);
+    this.blocks = this.readMarkdownBlocks();
     this.pruneInlineImages();
     this.releaseFormulas();
     this.refreshQuoteSelection();
+  }
+
+  private readMarkdownBlocks(): MdBlock[] {
+    if (this.streaming) {
+      if (this.streamParser === undefined || this.streamOwner !== this.assetSessionId) {
+        this.streamOwner = this.assetSessionId;
+        this.streamParser = new MarkdownStreamParser();
+      }
+      return this.streamParser.update(this.text).blocks;
+    }
+    const stream = this.streamParser;
+    this.streamParser = undefined;
+    this.streamOwner = '';
+    return stream === undefined ? parseMarkdown(this.text) : stream.update(this.text, false).blocks;
   }
 
   onQuoteOwnerChanged(): void {
@@ -269,7 +288,9 @@ export struct MarkdownRenderer {
 
   @Builder
   private Blocks() {
-    this.contentBlocks(this.blocks, '', false)
+    ForEach(this.blocks, (block: MdBlock, index: number): void => {
+      this.blockView(block, String(index), false)
+    }, (block: MdBlock, index: number): string => this.blockKey(block, index))
   }
 
   private blockPath(containerPath: string, index: number): string {
@@ -286,10 +307,14 @@ export struct MarkdownRenderer {
   private blockKey(block: MdBlock, index: number): string {
     const prefix = index + ':' + block.kind + ':';
     if (block.math !== undefined) { return prefix + block.text; }
+    if (block.kind === MdBlockKind.CODE) {
+      return prefix + block.lang + (block.closed ? ':closed:' : ':open:') +
+        (this.streaming ? block.text : String(block.text.length));
+    }
     if (block.table === undefined && block.children === undefined &&
       !block.spans.some((span: MdSpan): boolean =>
         span.image !== undefined || span.footnote !== undefined || span.math !== undefined)) {
-      return prefix + block.text.length;
+      return prefix + (this.streaming ? block.text : block.text.length);
     }
     const inlineKeys: string[] = [];
     this.inlineIdentity(block, inlineKeys);
@@ -886,11 +911,12 @@ export struct MarkdownRenderer {
   }
 
   private inlineLink(span: MdSpan): string {
-    return span.href || (span.code ? desktopInlineCodeHttpUrl(span.text.replace(INLINE_CODE_LINE_BREAK, ' ')) : '');
+    if (span.href) { return this.streaming ? desktopInlineCodeHttpUrl(span.href.trim()) : span.href; }
+    return span.code ? desktopInlineCodeHttpUrl(span.text.replace(INLINE_CODE_LINE_BREAK, ' ')) : '';
   }
 
   private inlinePreviewPath(span: MdSpan, href: string): string {
-    return span.code && !href && this.onFileMention !== undefined ?
+    return !this.streaming && span.code && !href && this.onFileMention !== undefined ?
       this.replyFileMentions?.resolve(span.text.replace(INLINE_CODE_LINE_BREAK, ' ')) ?? '' : '';
   }
 
@@ -1110,7 +1136,7 @@ export struct MarkdownRenderer {
     const style = family + ':' + fontSize;
     if (style !== this.measuredTableStyle) {
       this.measuredTableStyle = style;
-      this.tablePreferred.clear();
+      this.tablePreferred = new WeakMap<MdTable, number[]>();
     }
     const cached = this.tablePreferred.get(table);
     if (cached !== undefined) { return cached; }
@@ -1440,6 +1466,7 @@ export struct MarkdownRenderer {
    * 不伪造成功。
    */
   private openLink(href: string): void {
+    if (this.streaming && !desktopInlineCodeHttpUrl(href.trim())) { return; }
     if (this.onLink !== undefined) {
       this.onLink(href);
       return;
