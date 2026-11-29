@@ -75,7 +75,7 @@ import { DesktopGoalBar } from './DesktopGoalBar';
 import { DesktopPlanModeChip } from './DesktopPlanModeChip';
 import { DesktopTimelineDock } from './DesktopTimelineDock';
 import { DesktopGoalAction, DesktopGoalRef } from './DesktopGoal';
-import { DesktopRating } from './DesktopFeedback';
+import { DesktopRating, DesktopRatingFailure } from './DesktopFeedback';
 import { DesktopReferenceMessage } from './DesktopReferenceMessage';
 import { desktopSecretRanges } from './DesktopSecretMask';
 import { DesktopReferenceAction } from './DesktopReferenceActions';
@@ -220,8 +220,9 @@ export struct DesktopConversationPane {
   onExportLog: () => void = () => {};
   onSessionFeedback: (sessionId: string) => Promise<string> = (_sessionId: string): Promise<string> => Promise.resolve('');
   onWarmFeedback: (sessionId: string) => void = (_sessionId: string): void => {};
-  onReplyRating: (sessionId: string, messageId: string, rating: DesktopRating) => void =
-    (_sessionId: string, _messageId: string, _rating: DesktopRating): void => {};
+  onReplyRating: (sessionId: string, messageId: string, rating: DesktopRating) => Promise<DesktopRatingFailure> =
+    (_sessionId: string, _messageId: string, _rating: DesktopRating): Promise<DesktopRatingFailure> =>
+      Promise.resolve(DesktopRatingFailure.NONE);
   onTerminal: () => void = () => {};
   onFiles: () => void = () => {};
   onRightDock: () => void = () => {};
@@ -2624,14 +2625,14 @@ export struct DesktopConversationPane {
           contentMaxWidth: this.transcriptContentWidth(), replyMedia: this.replyMedia,
           text: desktopHideActionCardFences(item.replyTail.text),
           timestamp: item.replyTail.responseTime, feedbackRows: this.snapshot?.feedbackRows ?? [],
+          feedbackLoadFailed: this.snapshot?.feedbackLoadFailed === true,
           turnUsage: item.turnUsage, compactUsage: this.snapshot?.compactUsage === true,
           availableWidth: this.transcriptWidth,
           canFork: item.replyTail.lastContentSeq === item.replyTail.messageSeq, forking: this.forking,
           onFork: (): void => { this.onFork(this.sessionId, item.replyTail?.endSeq ?? -1); },
           choosing: this.choosingFeedback, onWarm: (): void => { this.onWarmFeedback(this.sessionId); },
-          onRating: (messageId: string, rating: DesktopRating): void => {
-            this.onReplyRating(this.sessionId, messageId, rating);
-          } })
+          onRating: (messageId: string, rating: DesktopRating): Promise<DesktopRatingFailure> =>
+            this.onReplyRating(this.sessionId, messageId, rating) })
         if (this.snapshot?.actionCards.has(item.replyTail.turn)) {
           ForEach(this.actionCardForTurn(item.replyTail.turn), (card: DesktopActionCard): void => {
             DesktopActionCardPane({ host: this.host, sessionId: this.snapshot?.sessionId ?? '',

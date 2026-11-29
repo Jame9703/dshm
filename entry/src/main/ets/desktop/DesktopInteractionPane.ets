@@ -11,6 +11,7 @@ import type { DesktopPlanDocument } from './DesktopPlan';
 import type { DesktopTypography } from './DesktopTheme';
 
 let nextQuestionFocusInstance: number = 0;
+const QUESTION_PROMPT_DETAIL: number = -1;
 
 @Component
 export struct DesktopInteractionPane {
@@ -34,7 +35,7 @@ export struct DesktopInteractionPane {
   @State private drafts: DesktopQuestionDraft[] = [];
   @State private questionIndex: number = 0;
   @State private collapsed: boolean = false;
-  @State private expanded: string[] = [];
+  @State private expanded: number[] = [];
   @State private incomplete: boolean = false;
   @State private answerUnavailable: boolean = false;
   @State private customFocused: boolean = false;
@@ -380,9 +381,10 @@ export struct DesktopInteractionPane {
     })));
   }
 
-  private toggleDetail(id: string): void {
-    this.expanded = this.expanded.includes(id) ? this.expanded.filter((item: string): boolean => item !== id) :
-      [...this.expanded, id];
+  private toggleDetail(questionId: string, index: number): void {
+    if (this.request?.questions[this.questionIndex]?.id !== questionId) { return; }
+    this.expanded = this.expanded.includes(index) ? this.expanded.filter((item: number): boolean => item !== index) :
+      [...this.expanded, index];
   }
 
   private waitSeconds(): number {
@@ -397,12 +399,13 @@ export struct DesktopInteractionPane {
 
   @Builder
   private IconButton(icon: Resource, size: number, label: Resource, id: string, enabled: boolean, lockWithQuestion: boolean,
-    action: () => void) {
+    action: () => void, description: string = '') {
     Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
       Image(icon).width(size).height(size).supportSvg2(true).draggable(false).accessibilityLevel('no')
         .fillColor($r('sys.color.font_secondary'))
     }.width(24).height(24).borderRadius(6).padding(0).key(id)
-    .accessibilityText(label).enabled(enabled && (!lockWithQuestion || !this.questionLocked()))
+    .accessibilityText(label).accessibilityDescription(description)
+    .enabled(enabled && (!lockWithQuestion || !this.questionLocked()))
     .onClick((): void => {
       if (!lockWithQuestion || !this.questionLocked()) { action(); }
     })
@@ -484,9 +487,9 @@ export struct DesktopInteractionPane {
                 Text($r('app.string.desktop_question_recommended')).fontSize(11).fontColor($r('sys.color.font_secondary'))
               }
             }
-            if (option.detail) {
+            if (option.detail.trim()) {
               Text(option.detail).fontSize(12).width('100%').fontColor($r('sys.color.font_secondary'))
-                .maxLines(this.expanded.includes(option.label) ? 1000 : 2).textOverflow({ overflow: TextOverflow.Ellipsis })
+                .maxLines(this.expanded.includes(index) ? 1000 : 2).textOverflow({ overflow: TextOverflow.Ellipsis })
             }
           }.layoutWeight(1).alignItems(HorizontalAlign.Start)
         }.width('100%').alignItems(VerticalAlign.Top)
@@ -503,18 +506,18 @@ export struct DesktopInteractionPane {
       .onClick((event: ClickEvent): void => {
         if (event.source !== SourceType.KEY) { this.select(question, option.label); }
       })
-      if (option.detail) {
-        this.DetailToggle(option.label, 'desktopQuestionOptionDetail-' + index)
+      if (option.detail.trim()) {
+        this.DetailToggle(question.id, index, 'desktopQuestionOptionDetail-' + index, option.detail)
       }
     }.width('100%')
   }
 
   @Builder
-  private DetailToggle(id: string, keyName: string) {
-    this.IconButton(this.expanded.includes(id) ? $r('app.media.dsh_queue_chevron_up_outline') :
-      $r('app.media.dsh_queue_chevron_down_outline'), 14, this.expanded.includes(id) ?
+  private DetailToggle(questionId: string, index: number, keyName: string, description: string) {
+    this.IconButton(this.expanded.includes(index) ? $r('app.media.dsh_queue_chevron_up_outline') :
+      $r('app.media.dsh_queue_chevron_down_outline'), 14, this.expanded.includes(index) ?
       $r('app.string.desktop_question_collapse') : $r('app.string.desktop_question_expand'), keyName,
-      true, false, (): void => { this.toggleDetail(id); })
+      true, false, (): void => { this.toggleDetail(questionId, index); }, description)
   }
 
   private customHighlighted(question: DesktopQuestion): boolean {
@@ -578,9 +581,10 @@ export struct DesktopInteractionPane {
         Column({ space: 7 }) {
           Row() {
             Text(question.prompt).fontSize(16).fontWeight(FontWeight.Medium).layoutWeight(1)
-              .maxLines(this.expanded.includes('') ? 1000 : 3).textOverflow({ overflow: TextOverflow.Ellipsis })
+              .maxLines(this.expanded.includes(QUESTION_PROMPT_DETAIL) ? 1000 : 3)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
               .copyOption(CopyOptions.InApp)
-            this.DetailToggle('', 'desktopQuestionPromptDetail')
+            this.DetailToggle(question.id, QUESTION_PROMPT_DETAIL, 'desktopQuestionPromptDetail', question.prompt)
           }.width('100%')
           if (question.detail) { MarkdownRenderer({ text: question.detail, onLink: this.onLink,
             typography: this.typography }) }

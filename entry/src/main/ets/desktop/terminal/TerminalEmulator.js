@@ -430,14 +430,14 @@ class TerminalEmulator {
       if (line) {
         for (let column = 0; column < terminal.cols; column++) {
           if (!line.getCell(column, cell) || cell.getWidth() === 0) continue;
-          const [foreground, background, foregroundRgb, backgroundRgb, foregroundIsRgb] = colors(cell, this.colorOverrides);
           const text = cell.isInvisible() ? '' : cell.getChars();
-          const cells = cell.getWidth();
           const underlineStyle = cell.getUnderlineStyle() || (cell.isUnderline() ? 1 : 0);
           const overline = cell.isOverline() !== 0;
           const strike = cell.isStrikethrough() !== 0;
-          if (!text && !background && !underlineStyle && !overline && !strike) continue;
-          runs.push({ column, cells, text, foreground, background, foregroundRgb, backgroundRgb,
+          // Untouched cells inherit the canvas background. Inverse, colored and decorated blanks still paint.
+          if (!text && !underlineStyle && !overline && !strike && !cell.isInverse() && cell.isBgDefault()) continue;
+          const [foreground, background, foregroundRgb, backgroundRgb, foregroundIsRgb] = colors(cell, this.colorOverrides);
+          runs.push({ column, cells: cell.getWidth(), text, foreground, background, foregroundRgb, backgroundRgb,
             foregroundIsRgb, glyph: cell.getCode(), underlineStyle, overline, strike,
             underlineColor: underlineStyle ? underlineColor(cell, this.colorOverrides) : '',
             bold: cell.isBold() !== 0, italic: cell.isItalic() !== 0, dim: cell.isDim() !== 0 });

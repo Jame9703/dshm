@@ -63,9 +63,26 @@ async function checkFocus(create) {
   }
 }
 
+
+async function checkBlankPaint(create) {
+  const terminal = create(32, 5, 24, () => {});
+  try {
+    await pauseUntilWritten(terminal, '\x1b[2;1H\x1b[44m\x1b[4X\x1b[m' +
+      '\x1b[2;7H\x1b[7m\x1b[8m   \x1b[m\x1b[3;4H\x1b[4:3m\x1b[8m \x1b[m');
+    const rows = terminal.frame().rows;
+    assert.equal(rows[0].length, 0, 'plain unoccupied cells inherit the canvas background');
+    assert.equal(rows[1].find(cell => cell.column === 0)?.background, '#3465a4', 'colored erased cells still paint');
+    assert.equal(rows[1].find(cell => cell.column === 6)?.background, 'foreground', 'default inverse cells still paint');
+    assert.equal(rows[2].find(cell => cell.column === 3)?.underlineStyle, 3, 'invisible decorated cells still paint');
+  } finally {
+    terminal.dispose();
+  }
+}
+
 const create = await loadTerminalEmulator();
 await check(create);
 await checkFocus(create);
+await checkBlankPaint(create);
 if (process.argv.includes('--self-test')) {
   const dropsEscapeSequence = (...args) => {
     const terminal = create(...args);
@@ -80,5 +97,16 @@ if (process.argv.includes('--self-test')) {
     return terminal;
   };
   await assert.rejects(checkFocus(ignoresFocusChanges), { name: 'AssertionError' });
+  const dropsPaintedBlanks = (...args) => {
+    const terminal = create(...args);
+    const frame = terminal.frame.bind(terminal);
+    terminal.frame = () => {
+      const view = frame();
+      return { ...view, rows: view.rows.map(row => row.filter(cell => cell.text.length > 0)) };
+    };
+    return terminal;
+  };
+  await assert.rejects(checkBlankPaint(dropsPaintedBlanks), { name: 'AssertionError' });
+
 }
 console.log('PASS native terminal screen, ANSI chunks, cursor and focus reports, alternate buffer, paste and scrollback');

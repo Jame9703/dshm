@@ -40,7 +40,7 @@ import { DesktopLogExports, DesktopLogStage, exportDesktopLog } from '../desktop
 import type { DesktopLogEntry, DesktopLogSaveQueue, DesktopLogSaveResult, DesktopLogView } from '../desktop/DesktopLogExport';
 import { DesktopSessionLogDialog } from '../desktop/DesktopSessionLogDialog';
 import { DesktopGoalAction, DesktopGoalRef } from '../desktop/DesktopGoal';
-import { DesktopFeedback, DesktopFeedbackTarget, DesktopRating } from '../desktop/DesktopFeedback';
+import { DesktopFeedback, DesktopFeedbackTarget, DesktopRating, DesktopRatingFailure } from '../desktop/DesktopFeedback';
 import { DesktopFeedbackDialog } from '../desktop/DesktopFeedbackDialog';
 import { DESKTOP_FEEDBACK_FADE_MS, DESKTOP_FEEDBACK_FAILURE_HOLD_MS, DESKTOP_FEEDBACK_HOLD_MS,
   DesktopSessionFeedbackToast } from '../desktop/DesktopSessionFeedbackToast';
@@ -2539,22 +2539,26 @@ struct DesktopWorkspace {
   }
 
   private async chooseReplyRating(sessionId: string, messageId: string, rating: DesktopRating,
-    feedback: DesktopFeedback | undefined = this.data?.conversation.feedback, seat: string = ''): Promise<void> {
+    feedback: DesktopFeedback | undefined = this.data?.conversation.feedback, seat: string = ''): Promise<DesktopRatingFailure> {
     const scope = this.sessionFeedbackScope(sessionId, seat);
     if (feedback === undefined || !sessionId || !messageId || this.choosingFeedback ||
-      scope === undefined || this.feedbackDialog >= 0 || this.openingFeedback) { return; }
+      scope === undefined || this.feedbackDialog >= 0 || this.openingFeedback) { return DesktopRatingFailure.NONE; }
     this.choosingFeedback = true;
     try {
       const loadProblem = await feedback.ensure(sessionId);
-      if (!this.sessionFeedbackCurrent(scope)) { return; }
+      if (!this.sessionFeedbackCurrent(scope)) { return DesktopRatingFailure.NONE; }
       const previous = feedback.current(messageId);
       const target: DesktopFeedbackTarget = { sessionId: sessionId, messageId: messageId,
         rating: rating, version: previous?.version ?? '' };
-      const problem = !loadProblem && previous?.rating === rating ?
-        await feedback.retract(target) : await this.openFeedback(target, feedback, seat);
+      if (!loadProblem && previous?.rating === rating) {
+        const failure = await feedback.retract(target);
+        return this.sessionFeedbackCurrent(scope) ? failure : DesktopRatingFailure.NONE;
+      }
+      const problem = await this.openFeedback(target, feedback, seat);
       if (problem && this.sessionFeedbackCurrent(scope)) {
         this.showSessionFeedbackNotice(seat, problem);
       }
+      return DesktopRatingFailure.NONE;
     } finally {
       this.choosingFeedback = false;
     }
@@ -5200,9 +5204,8 @@ struct DesktopWorkspace {
           onFork: (id: string, atSeq: number): void => { this.forkFrom(id, atSeq); },
           onSessionFeedback: (sessionId: string): Promise<string> => this.openSessionFeedback(sessionId),
           onWarmFeedback: (sessionId: string): void => { this.data?.conversation.feedback.ensure(sessionId); },
-          onReplyRating: (sessionId: string, messageId: string, rating: DesktopRating): void => {
-            this.chooseReplyRating(sessionId, messageId, rating);
-          },
+          onReplyRating: (sessionId: string, messageId: string, rating: DesktopRating): Promise<DesktopRatingFailure> =>
+            this.chooseReplyRating(sessionId, messageId, rating),
           onCopyTranscript: (): void => { this.copyTranscript(); },
           onExportLog: (): void => {
             this.chatAction((id: string): Promise<string> => this.exportLog(id));
@@ -5770,9 +5773,8 @@ struct DesktopWorkspace {
       exportLog: (id: string): Promise<string> => this.exportLog(id),
       feedback: (id: string, conversation: DesktopConversation): Promise<string> =>
         this.openSessionFeedback(id, conversation.feedback, tabId),
-      rate: (id: string, messageId: string, rating: DesktopRating, conversation: DesktopConversation): void => {
-        this.chooseReplyRating(id, messageId, rating, conversation.feedback, tabId);
-      },
+      rate: (id: string, messageId: string, rating: DesktopRating, conversation: DesktopConversation): Promise<DesktopRatingFailure> =>
+        this.chooseReplyRating(id, messageId, rating, conversation.feedback, tabId),
       fork: (id: string, sequence: number, conversation: DesktopConversation): void => {
         this.forkFrom(id, sequence, conversation);
       }

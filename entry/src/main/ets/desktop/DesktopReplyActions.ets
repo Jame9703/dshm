@@ -2,7 +2,7 @@ import { common } from '@kit.AbilityKit';
 import { KeyCode } from '@kit.InputKit';
 import { FeedbackRow } from 'appstate';
 import { copyText, shareText } from 'platform';
-import { DesktopRating } from './DesktopFeedback';
+import { DesktopRating, DesktopRatingFailure } from './DesktopFeedback';
 import { DesktopReplyMedia, desktopReplyMediaText } from './DesktopReplyMedia';
 import { DesktopChatUsageTurn } from './DesktopChatUsage';
 import type { DesktopChatTurnUsage } from './DesktopChatUsageModel';
@@ -20,23 +20,28 @@ export struct DesktopReplyActions {
   @Prop compactUsage: boolean = false;
   @Prop availableWidth: number = 420;
   @Prop feedbackRows: FeedbackRow[] = [];
+  @Prop feedbackLoadFailed: boolean = false;
   @Prop choosing: boolean = false;
   @Prop @Watch('hideForkHint') canFork: boolean = false;
   @Prop @Watch('hideForkHint') forking: boolean = false;
   onFork: () => void = (): void => {};
   onWarm: () => void = (): void => {};
-  onRating: (messageId: string, rating: DesktopRating) => void =
-    (_messageId: string, _rating: DesktopRating): void => {};
+  onRating: (messageId: string, rating: DesktopRating) => Promise<DesktopRatingFailure> =
+    (_messageId: string, _rating: DesktopRating): Promise<DesktopRatingFailure> => Promise.resolve(DesktopRatingFailure.NONE);
   @State private copied: boolean = false;
   @State private mediaTextAvailable: boolean = false;
   @State private reading: boolean = false;
   @State private sharing: boolean = false;
   @State private forkHintOpen: boolean = false;
+  @State private ratingFailure: DesktopRatingFailure = DesktopRatingFailure.NONE;
+  @State private ratingPending: boolean = false;
   private plainText: string = '';
   private mounted: boolean = false;
   private resetCopy: number = -1;
   private forkHintPinned: boolean = false;
   private stopObservingMedia?: () => void;
+  private ratingSeeded: boolean = false;
+  private ratingGeneration: number = 0;
 
   aboutToAppear(): void {
     this.mounted = true;
@@ -46,6 +51,7 @@ export struct DesktopReplyActions {
 
   aboutToDisappear(): void {
     this.mounted = false;
+    this.resetRating();
     this.hideForkHint();
     this.stopObservingMedia?.();
     this.stopObservingMedia = undefined;
@@ -58,6 +64,7 @@ export struct DesktopReplyActions {
 
   private observeMedia(): void {
     this.hideForkHint();
+    this.resetRating();
     this.stopObservingMedia?.();
     this.stopObservingMedia = undefined;
     if (!this.mounted) { return; }
@@ -123,6 +130,37 @@ export struct DesktopReplyActions {
     return this.feedbackRows.some((row: FeedbackRow): boolean => row.messageId === this.messageId && row.rating === rating);
   }
 
+  private resetRating(): void {
+    this.ratingGeneration++;
+    this.ratingSeeded = false;
+    this.ratingPending = false;
+    this.ratingFailure = DesktopRatingFailure.NONE;
+  }
+
+  private warmRating(): void {
+    if (this.ratingSeeded) { return; }
+    this.ratingSeeded = true;
+    this.onWarm();
+  }
+
+  private async chooseRating(rating: DesktopRating): Promise<void> {
+    if (!this.mounted || this.choosing || this.ratingPending) { return; }
+    this.ratingSeeded = true;
+    const generation = ++this.ratingGeneration;
+    this.ratingPending = true;
+    this.ratingFailure = DesktopRatingFailure.NONE;
+    const failure = await this.onRating(this.messageId, rating).catch((): DesktopRatingFailure => DesktopRatingFailure.SAVE);
+    if (!this.mounted || generation !== this.ratingGeneration) { return; }
+    this.ratingPending = false;
+    this.ratingFailure = failure;
+  }
+
+  private ratingNotice(): Resource {
+    if (this.ratingFailure === DesktopRatingFailure.CONFLICT) { return $r('app.string.desktop_reply_rating_conflict'); }
+    if (this.ratingFailure === DesktopRatingFailure.SAVE) { return $r('app.string.desktop_reply_rating_save_failed'); }
+    return $r('app.string.desktop_reply_rating_load_failed');
+  }
+
   private clock(): string {
     const date = new Date(this.timestamp);
     return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
@@ -185,14 +223,16 @@ export struct DesktopReplyActions {
   }
 
   @Builder
-  private Rate(rating: DesktopRating, icon: Resource, activeIcon: Resource, label: string, keyPrefix: string) {
+  private Rate(rating: DesktopRating, icon: Resource, activeIcon: Resource, label: Resource, keyPrefix: string) {
     Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
       this.Icon(this.selected(rating) ? activeIcon : icon)
-    }.width(28).height(28).padding(0).borderRadius(7).enabled(!this.choosing).focusOnTouch(false)
+    }.width(28).height(28).padding(0).borderRadius(7).enabled(!this.choosing && !this.ratingPending).focusOnTouch(false)
       .key(keyPrefix + (this.selected(rating) ? 'Active-' : '-') + this.messageId)
-      .accessibilityText(this.selected(rating) ? '取消标记' : label).accessibilitySelected(this.selected(rating))
-      .onFocus(this.onWarm).onHover((hovered: boolean): void => { if (hovered) { this.onWarm(); } })
-      .onClick((): void => { this.onRating(this.messageId, rating); })
+      .accessibilityText(this.selected(rating) ? $r('app.string.desktop_reply_rating_remove') : label)
+      .accessibilitySelected(this.selected(rating))
+      .onFocus((): void => { this.warmRating(); })
+      .onHover((hovered: boolean): void => { if (hovered) { this.warmRating(); } })
+      .onClick((): void => { this.chooseRating(rating); })
   }
 
   build() {
@@ -203,9 +243,13 @@ export struct DesktopReplyActions {
         .key('desktopReplyCopy-' + this.messageId).accessibilityText(this.copied ? '已复制' : '复制')
         .onClick((): void => { this.copyReply(); })
       this.Rate(DesktopRating.POSITIVE, $r('app.media.dsh_feedback_like_outline'),
-        $r('app.media.dsh_feedback_like_fill'), '好的回答', 'desktopReplyLike')
+        $r('app.media.dsh_feedback_like_fill'), $r('app.string.desktop_reply_rating_good'), 'desktopReplyLike')
       this.Rate(DesktopRating.NEGATIVE, $r('app.media.dsh_feedback_dislike_outline'),
-        $r('app.media.dsh_feedback_dislike_fill'), '有问题的回答', 'desktopReplyDislike')
+        $r('app.media.dsh_feedback_dislike_fill'), $r('app.string.desktop_reply_rating_bad'), 'desktopReplyDislike')
+      if (this.ratingFailure !== DesktopRatingFailure.NONE || this.feedbackLoadFailed) {
+        Text(this.ratingNotice()).key('desktopReplyRatingNotice-' + this.messageId)
+          .fontSize(12).fontColor($r('app.color.workspace_status_error')).maxLines(2)
+      }
       Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
         this.Icon($r('app.media.dsh_session_branch_outline'))
       }.width(28).height(28).padding(0).borderRadius(7).focusOnTouch(false)

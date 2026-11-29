@@ -294,6 +294,7 @@ export interface DesktopConversationSnapshot {
   skillsLoading: boolean;
   skillError: boolean;
   feedbackRows: FeedbackRow[];
+  feedbackLoadFailed?: boolean;
   actionCards: Map<number, DesktopActionCard>;
   team?: DesktopTeam;
   teamModelReady: boolean;
@@ -2327,7 +2328,8 @@ export class DesktopConversation {
       goal: this.goals.goal,
       commands: this.commands, commandLoading: this.commandTask !== undefined, commandError: this.commandError,
       skills: this.skills, skillsLoading: this.skillsTask !== undefined, skillError: this.skillError,
-      feedbackRows: this.feedback.rows, actionCards: this.actionCards.cards, queue: queue, busyEnterSteers: this.busyEnterSteers,
+      feedbackRows: this.feedback.rows, feedbackLoadFailed: this.feedback.loadFailed,
+      actionCards: this.actionCards.cards, queue: queue, busyEnterSteers: this.busyEnterSteers,
       team: this.team.view, teamModelReady: this.team.modelReady, teamModelUsed: this.team.lastModelUsed,
       subagent: this.subagent, subagents: this.subagents
     });

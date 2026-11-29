@@ -1,6 +1,7 @@
-import { getArray, getBoolean, getNumber, getRecord, getString } from 'connection';
+import { getArray, getBoolean, getNumber, getRecord, getString, parseJson } from 'connection';
 import type { RpcResult } from 'connection';
 import { i18n } from '@kit.LocalizationKit';
+import { KeyCode } from '@kit.InputKit';
 import { PLUGIN_INVENTORY_ENDPOINT, SETTINGS_DESCRIBE_ENDPOINT } from 'dshcompat';
 import { dialogMaterial } from 'platform';
 import { DesktopHostActions, desktopHostItems, desktopHostProblem, desktopLocalizedText } from './DesktopHostActions';
@@ -87,6 +88,7 @@ interface DesktopPluginCards {
 interface DesktopMarketSource {
   url: string;
   title: string;
+  error: string;
 }
 
 function pluginRows(result: RpcResult, bundle: boolean, locale: string = ''): DesktopPluginRow[] {
@@ -217,6 +219,10 @@ export struct DesktopPluginsPane {
   private maintenanceDialog: number = -1;
   private maintenanceOpening: boolean = false;
   private removalTarget?: DesktopPluginRow;
+  private marketSourcesRead: number = 0;
+  private marketSourcesDialog: number = -1;
+  private marketSourcesOpening: boolean = false;
+  private marketSourcesVersion: number = 0;
   private active: boolean = false;
   private refreshAgain: boolean = false;
   private basicRead: number = 0;
@@ -269,6 +275,7 @@ export struct DesktopPluginsPane {
     this.closeInstall();
     this.closeConnectorDialog();
     this.closeMaintenance();
+    this.closeMarketSources();
     this.stopVoiceSetup();
   }
 
@@ -511,15 +518,17 @@ export struct DesktopPluginsPane {
   }
 
   private async loadMarketSources(host: DesktopHostActions): Promise<void> {
+    const version = ++this.marketSourcesRead;
     const result = await host.call('pluginMarket/listIndexes');
-    if (!this.active || this.host !== host) { return; }
+    if (!this.active || this.host !== host || version !== this.marketSourcesRead) { return; }
     this.marketError = desktopHostProblem(result);
     if (result.ok) {
       const sources: DesktopMarketSource[] = [];
       for (const item of desktopHostItems(result)) {
         const url = getString(item, 'url') ?? '';
         if (url.length > 0) {
-          sources.push({ url: url, title: desktopLocalizedText(item, 'title') || url });
+          sources.push({ url: url, title: desktopLocalizedText(item, 'title', this.marketLocale()) || url,
+            error: getString(item, 'error') ?? '' });
         }
       }
       this.sources = sources;
@@ -561,14 +570,14 @@ export struct DesktopPluginsPane {
 
   private async saveSources(urls: string[], added: string = ''): Promise<void> {
     const host = this.host;
-    if (host === undefined || this.busy) { return; }
+    if (host === undefined || !this.active || !this.editSources || this.busy || this.marketError) { return; }
     this.busy = true;
     this.sourceFailure = '';
     try {
       const result = await host.call('pluginMarket/setIndexes', { 'urls': urls });
       if (!this.active || this.host !== host) { return; }
       if (!result.ok) {
-        this.sourceFailure = desktopHostProblem(result) || this.marketText($r('app.string.desktop_plugin_discover_source_failed'));
+        this.sourceFailure = this.marketText(this.sourceError(result, added));
         return;
       }
       if (added) {
@@ -577,7 +586,7 @@ export struct DesktopPluginsPane {
         this.sourcePath = '';
         this.sourceRef = '';
       }
-      await this.refresh();
+      await this.loadMarketSources(host);
     } catch (_) {
       if (this.active && this.host === host) {
         this.sourceFailure = this.marketText($r('app.string.desktop_plugin_discover_source_failed'));
@@ -587,7 +596,78 @@ export struct DesktopPluginsPane {
     }
   }
 
+  private sourceError(result: RpcResult, added: string): Resource {
+    switch (result.error?.code) {
+      case 'plugin-market/settings-unavailable': return $r('app.string.desktop_plugin_discover_source_unavailable');
+      case 'plugin-market/invalid-index-url':
+        if (getString(parseJson(result.error?.details ?? ''), 'reason') === 'duplicate') {
+          return $r('app.string.desktop_plugin_discover_source_duplicate');
+        }
+        return isDesktopMarketGitSource(this.sourceInput) && added ? $r('app.string.desktop_plugin_discover_source_invalid_git') :
+          $r('app.string.desktop_plugin_discover_source_invalid');
+      default: return $r('app.string.desktop_plugin_discover_source_failed');
+    }
+  }
+
+  private removeSource(url: string): void {
+    if (!this.sources.some((row: DesktopMarketSource): boolean => row.url === url)) { return; }
+    this.saveSources(this.sources.filter((row: DesktopMarketSource): boolean => row.url !== url)
+      .map((row: DesktopMarketSource): string => row.url));
+  }
+
+  private async openMarketSources(): Promise<void> {
+    if (!this.active || this.tab !== 'market' || this.busy || this.marketError || this.marketSourcesOpening ||
+      this.marketSourcesDialog >= 0) { return; }
+    const version = ++this.marketSourcesVersion;
+    this.marketSourcesOpening = true;
+    this.editSources = true;
+    this.sourceFailure = '';
+    const prompt = this.getUIContext().getPromptAction();
+    let disappeared = false;
+    try {
+      const material = dialogMaterial();
+      const id = await prompt.openCustomDialog({ builder: (): void => { this.MarketSourcesDialog(); },
+        alignment: DialogAlignment.Center, width: Math.max(240, Math.min(480, this.paneWidth - 32)),
+        isModal: true, autoCancel: true, cornerRadius: 22, systemMaterial: material,
+        backgroundColor: material === undefined ? $r('app.color.workspace_panel') : undefined,
+        onWillDismiss: (action): void => {
+          this.dismissMarketSources(version);
+          action.dismiss();
+        },
+        onDidDisappear: (): void => {
+          disappeared = true;
+          if (version === this.marketSourcesVersion) {
+            this.marketSourcesDialog = -1;
+            this.dismissMarketSources(version);
+          }
+        } });
+      if (!disappeared) {
+        this.marketSourcesDialog = id;
+        if (!this.active || !this.editSources) { this.closeMarketSources(); }
+      }
+    } catch (_) {
+      this.dismissMarketSources(version);
+      if (this.active) { prompt.showToast({ message: $r('app.string.desktop_plugin_discover_sources_open_failed') }); }
+    } finally {
+      this.marketSourcesOpening = false;
+    }
+  }
+
+  private dismissMarketSources(version: number): void {
+    if (version !== this.marketSourcesVersion) { return; }
+    this.editSources = false;
+    this.sourceFailure = '';
+  }
+
+  private closeMarketSources(): void {
+    this.dismissMarketSources(this.marketSourcesVersion);
+    if (this.marketSourcesDialog >= 0) {
+      this.getUIContext().getPromptAction().closeCustomDialog(this.marketSourcesDialog);
+    }
+  }
+
   private addSource(): void {
+    if (!this.active || !this.editSources || this.busy || this.marketError) { return; }
     const source = desktopMarketIndexSource(this.sourceInput, this.sourcePath, this.sourceRef);
     if (source === undefined) {
       this.sourceFailure = this.marketText(isDesktopMarketGitSource(this.sourceInput) || this.sourceInput.trim().startsWith('git+') ?
@@ -745,7 +825,7 @@ export struct DesktopPluginsPane {
       }
       if (title) {
         this.sources = this.sources.map((row: DesktopMarketSource): DesktopMarketSource =>
-          row.url === source && row.title !== title ? { url: source, title: title } : row);
+          row.url === source && (row.title !== title || row.error) ? { url: source, title: title, error: '' } : row);
       }
       this.marketMatched = true;
       this.market = append ? [...this.market, ...entries] : entries;
@@ -1287,17 +1367,6 @@ export struct DesktopPluginsPane {
     } finally {
       this.busy = false;
     }
-  }
-
-  private confirm(title: string, message: string, action: () => void): void {
-    this.getUIContext().getPromptAction().showDialog({
-      title: title, message: message,
-      buttons: [{ 'text': '取消', color: '#777777' }, { 'text': title, color: '#3165D7' }]
-    }).then((result): void => {
-      if (result.index === 1 && this.active) {
-        action();
-      }
-    }).catch((): void => {});
   }
 
   private toggleBundle(name: string, enabled: boolean): void {
@@ -1929,17 +1998,14 @@ export struct DesktopPluginsPane {
   @Builder
   private MarketSourceEditor() {
     Column({ space: 8 }) {
-      Row({ space: 8 }) {
-        TextInput({ text: this.sourceInput, placeholder: isDesktopMarketGitSource(this.sourceInput) ?
-          $r('app.string.desktop_plugin_discover_repository_placeholder') :
-          $r('app.string.desktop_plugin_discover_source_placeholder') }).key('desktopPluginMarketSourceAddress').layoutWeight(1)
-          .accessibilityText($r('app.string.desktop_plugin_discover_source_address')).enabled(!this.busy)
-          .onChange((value: string): void => { this.sourceInput = value; this.sourceFailure = ''; })
-          .onSubmit((): void => { if (!this.busy && this.sourceInput.trim()) { this.addSource(); } })
-        Button($r('app.string.desktop_plugin_discover_source_add')).key('desktopPluginMarketSourceAdd')
-          .enabled(!this.busy && this.sourceInput.trim().length > 0)
-          .onClick((): void => { this.addSource(); })
-      }.width('100%')
+      Text($r('app.string.desktop_plugin_discover_source_address')).fontSize(12)
+      TextInput({ text: this.sourceInput, placeholder: isDesktopMarketGitSource(this.sourceInput) ?
+        $r('app.string.desktop_plugin_discover_repository_placeholder') :
+        $r('app.string.desktop_plugin_discover_source_placeholder') }).key('desktopPluginMarketSourceAddress').width('100%')
+        .defaultFocus(true).enableAutoFill(false)
+        .accessibilityText($r('app.string.desktop_plugin_discover_source_address')).enabled(!this.busy)
+        .onChange((value: string): void => { this.sourceInput = value; this.sourceFailure = ''; })
+        .onSubmit((): void => { if (!this.busy && this.sourceInput.trim()) { this.addSource(); } })
       if (isDesktopMarketGitSource(this.sourceInput)) {
         Row({ space: 8 }) {
           Column({ space: 4 }) {
@@ -1960,10 +2026,89 @@ export struct DesktopPluginsPane {
           }.layoutWeight(1).alignItems(HorizontalAlign.Start)
         }.width('100%')
       }
+      Row() {
+        Button({ buttonStyle: ButtonStyleMode.EMPHASIZED }) {
+          Row({ space: 5 }) {
+            Image($r('app.media.dsh_reference_menu_plus')).width(13).height(13).supportSvg2(true)
+              .fillColor(Color.White).draggable(false).accessibilityLevel('no')
+            Text($r('app.string.desktop_plugin_discover_source_add')).fontSize(13).fontColor(Color.White)
+          }
+        }.key('desktopPluginMarketSourceAdd').height(32).borderRadius(8)
+          .accessibilityText($r('app.string.desktop_plugin_discover_source_add'))
+          .enabled(!this.busy && this.sourceInput.trim().length > 0)
+          .onClick((): void => { this.addSource(); })
+      }.width('100%').justifyContent(FlexAlign.End)
       if (this.sourceFailure) {
-        Text(this.sourceFailure).key('desktopPluginMarketSourceError').fontColor($r('sys.color.warning'))
+        Text(this.sourceFailure).key('desktopPluginMarketSourceError').fontSize(13)
+          .fontColor($r('app.color.workspace_status_error')).width('100%')
       }
     }.width('100%').alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  private MarketSourceRow(row: DesktopMarketSource) {
+    Column({ space: 8 }) {
+      Row({ space: 8 }) {
+        Column({ space: 3 }) {
+          Text(row.title).fontSize(14).fontWeight(FontWeight.Medium).width('100%')
+          Text(row.url).key('desktopPluginMarketSourceUrl-' + row.url).fontSize(12).width('100%')
+            .fontColor($r('sys.color.font_secondary')).copyOption(CopyOptions.LocalDevice)
+          if (row.error) {
+            Text(row.error).key('desktopPluginMarketSourceReadError-' + row.url).fontSize(12).width('100%')
+              .fontColor($r('app.color.workspace_status_error'))
+          }
+        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+        Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+          Image($r('app.media.dsh_dock_trash')).width(13).height(13).supportSvg2(true).draggable(false)
+            .accessibilityLevel('no')
+        }.key('desktopPluginMarketSourceRemove-' + row.url).width(32).height(30).padding(0).borderRadius(8)
+          .accessibilityText($r('app.string.desktop_plugin_discover_source_remove', row.url))
+          .enabled(!this.busy && !this.marketError).onClick((): void => { this.removeSource(row.url); })
+      }.width('100%')
+      Divider().strokeWidth(0.5).color($r('app.color.workspace_border'))
+    }.width('100%').padding({ bottom: 8 })
+  }
+
+  @Builder
+  private MarketSourcesDialog() {
+    Column({ space: 12 }) {
+      Row({ space: 8 }) {
+        Text($r('app.string.desktop_plugin_discover_sources_title')).key('desktopPluginMarketSourceTitle')
+          .fontSize(18).fontWeight(FontWeight.Medium).layoutWeight(1)
+        Button({ type: ButtonType.Circle, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+          Image($r('app.media.dsh_dock_close')).width(14).height(14).supportSvg2(true).draggable(false)
+            .accessibilityLevel('no')
+        }.key('desktopPluginMarketSourceClose').width(30).height(30).padding(0)
+          .accessibilityText($r('app.string.desktop_plugin_install_close')).onClick((): void => { this.closeMarketSources(); })
+      }.width('100%')
+      Text($r('app.string.desktop_plugin_discover_sources_description')).fontSize(14).lineHeight(21)
+        .fontColor($r('sys.color.font_secondary')).width('100%')
+      Scroll() {
+        Column({ space: 12 }) {
+          if (this.sources.length > 0) {
+            Column() {
+              ForEach(this.sources, (row: DesktopMarketSource): void => { this.MarketSourceRow(row); },
+                (row: DesktopMarketSource): string => JSON.stringify(row))
+            }.key('desktopPluginMarketSourceList').width('100%')
+              .accessibilityText($r('app.string.desktop_plugin_discover_sources_label'))
+          }
+          this.MarketSourceEditor()
+          Row({ space: 8 }) {
+            Image($r('app.media.dsh_action_card_warning')).width(14).height(14).supportSvg2(true)
+              .draggable(false).accessibilityLevel('no')
+            Text($r('app.string.desktop_plugin_discover_sources_trust')).fontSize(12).lineHeight(18)
+              .fontColor($r('sys.color.font_secondary')).layoutWeight(1)
+          }.key('desktopPluginMarketSourceTrust').width('100%').padding(10).borderRadius(8)
+            .alignItems(VerticalAlign.Top).backgroundColor($r('app.color.workspace_canvas'))
+        }.width('100%')
+      }.width('100%').constraintSize({ maxHeight: 460 }).scrollBar(BarState.Auto)
+    }.key('desktopPluginMarketSourcesDialog').width('100%').padding(24).alignItems(HorizontalAlign.Start)
+      .onKeyEvent((event: KeyEvent): boolean => {
+        if (event.type !== KeyType.Down || event.keyCode !== KeyCode.KEYCODE_ESCAPE) { return false; }
+        event.stopPropagation();
+        this.closeMarketSources();
+        return true;
+      })
   }
 
   @Builder
@@ -1974,7 +2119,7 @@ export struct DesktopPluginsPane {
       Button($r('app.string.desktop_plugin_discover_manage_sources'), { buttonStyle: ButtonStyleMode.TEXTUAL })
         .key('desktopPluginDiscoverManageSources')
         .enabled(this.marketError.length === 0 && !this.busy)
-        .onClick((): void => { this.editSources = !this.editSources; })
+        .onClick((): void => { this.openMarketSources(); })
     }
     .width('100%')
     if (this.paneWidth < 680) {
@@ -2006,24 +2151,8 @@ export struct DesktopPluginsPane {
       } else {
         Text(this.marketError).fontColor($r('sys.color.warning'))
       }
-    } else if (this.sources.length === 0 && !this.editSources) {
+    } else if (this.sources.length === 0) {
       Text('未配置可用的市场索引').fontColor($r('sys.color.font_secondary'))
-    }
-    if (this.editSources) {
-      this.MarketSourceEditor()
-      ForEach(this.sources, (row: DesktopMarketSource) => {
-        Row({ space: 8 }) {
-          Text(row.title).layoutWeight(1).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-          Button('移除索引', { buttonStyle: ButtonStyleMode.TEXTUAL }).enabled(!this.busy)
-            .onClick((): void => {
-              this.confirm('移除索引', row.url, (): void => {
-                this.saveSources(this.sources.filter((source: DesktopMarketSource): boolean => source.url !== row.url)
-                  .map((source: DesktopMarketSource): string => source.url));
-              });
-            })
-        }
-        .width('100%').padding(8)
-      }, (row: DesktopMarketSource): string => row.url)
     }
     if (this.marketListError.length > 0) {
       Row({ space: 8 }) {

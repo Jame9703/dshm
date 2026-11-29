@@ -19,7 +19,7 @@ import type { DesktopGoalAction, DesktopGoalRef } from './DesktopGoal';
 import type { DesktopSubagentEntry } from './DesktopSubagents';
 import type { DesktopPlanDocument } from './DesktopPlan';
 import type { DesktopChangeTarget } from './DesktopArtifacts';
-import type { DesktopRating } from './DesktopFeedback';
+import { DesktopRating, DesktopRatingFailure } from './DesktopFeedback';
 import { DEFAULT_DESKTOP_TYPOGRAPHY } from './DesktopTheme';
 import type { DesktopTypography } from './DesktopTheme';
 import type { DesktopCordisWebLocation } from './DesktopWorkspaceHandoff';
@@ -53,7 +53,8 @@ export interface DesktopDockChatActions {
   copy: (id: string) => void;
   exportLog: (id: string) => Promise<string>;
   feedback: (id: string, conversation: DesktopConversation) => Promise<string>;
-  rate: (id: string, messageId: string, rating: DesktopRating, conversation: DesktopConversation) => void;
+  rate: (id: string, messageId: string, rating: DesktopRating, conversation: DesktopConversation) =>
+    Promise<DesktopRatingFailure>;
   fork: (id: string, sequence: number, conversation: DesktopConversation) => void;
 }
 
@@ -313,9 +314,10 @@ export struct DesktopDockChatPane {
           onSessionFeedback: (id: string): Promise<string> => this.run((binding): Promise<string> =>
             this.actions?.feedback(id, binding.conversation) ?? Promise.resolve('当前会话暂不可反馈')),
           onWarmFeedback: (id: string): void => { this.binding?.conversation.feedback.ensure(id); },
-          onReplyRating: (id: string, messageId: string, rating: DesktopRating): void => {
-            if (this.binding !== undefined) { this.actions?.rate(id, messageId, rating, this.binding.conversation); }
-          },
+          onReplyRating: (id: string, messageId: string, rating: DesktopRating): Promise<DesktopRatingFailure> =>
+            this.binding !== undefined && this.target?.id === id ?
+              this.actions?.rate(id, messageId, rating, this.binding.conversation) ?? Promise.resolve(DesktopRatingFailure.NONE) :
+              Promise.resolve(DesktopRatingFailure.NONE),
           onFork: (id: string, sequence: number): void => {
             if (this.binding !== undefined) { this.actions?.fork(id, sequence, this.binding.conversation); }
           }
