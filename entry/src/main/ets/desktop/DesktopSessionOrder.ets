@@ -15,6 +15,7 @@ export interface DesktopWorkspaceGroup {
   id: string;
   path: string;
   title: ResourceStr;
+  storedTitle?: string;
   sessions: SessionListItem[];
 }
 

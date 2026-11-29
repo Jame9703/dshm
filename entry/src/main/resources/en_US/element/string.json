@@ -585,6 +585,7 @@
     { "name": "desktop_approval_submitting", "value": "Submitting approval" },
     { "name": "desktop_shortcut_approval_group", "value": "Approval area" },
     { "name": "desktop_shortcut_approval_allow", "value": "Allow" },
+    { "name": "desktop_shortcut_conflict", "value": "Already used by “%s”" },
     { "name": "desktop_question_continued", "value": "Work continued — you can still answer" },
     { "name": "desktop_question_held", "value": "Waiting until you answer" },
     { "name": "desktop_question_countdown", "value": "Continuing in %ds" },

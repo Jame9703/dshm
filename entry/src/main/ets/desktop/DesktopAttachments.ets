@@ -8,6 +8,7 @@ import { desktopFileTypeIcon } from './DesktopFileType';
 import { DesktopAttachmentContextMenu, DesktopAttachmentMenuState } from './DesktopAttachmentMenu';
 import { desktopAttachmentImageTransfer, readDesktopAttachmentBytes, startDesktopAttachmentDrag } from './DesktopAttachmentTransfer';
 import type { DesktopImageTransferSource } from './DesktopAttachmentTransfer';
+import { StartupFrameCallback } from '../common/DesktopStartup';
 
 export interface DesktopMediaAttachment {
   id: string;
@@ -143,8 +144,8 @@ async function readImage(host: DesktopHostActions | undefined, sessionId: string
 
 @Component
 export struct DesktopAttachmentThumbnail {
-  @Prop sessionId: string = '';
-  @Prop attachment: DesktopMediaAttachment | undefined = undefined;
+  @Prop @Watch('thumbnailOwnerChanged') sessionId: string = '';
+  @Prop @Watch('thumbnailOwnerChanged') attachment: DesktopMediaAttachment | undefined = undefined;
   @Prop maxEdge: number = 112;
   @Prop nodeKey: string = '';
   @Prop compactPreview: boolean = false;
@@ -153,17 +154,56 @@ export struct DesktopAttachmentThumbnail {
   onOpen: (attachment: DesktopMediaAttachment) => void = (_attachment: DesktopMediaAttachment): void => {};
   retainsDragOwner?: (sessionId: string) => boolean;
   @State private picture: image.PixelMap | undefined = undefined;
-  @State private galleryFailed: boolean = false;
+  @State private thumbnailFailed: boolean = false;
   @State private imageMenu: DesktopAttachmentMenuState = new DesktopAttachmentMenuState();
   private active: boolean = false;
+  private visible: boolean = false;
   private requested: boolean = false;
+  private loadGeneration: number = 0;
+  private ownerSession: string = '';
+  private ownerAttachment: string = '';
+  private ownerPreview: string = '';
 
-  aboutToAppear(): void { this.active = true; }
+  aboutToAppear(): void {
+    this.active = true;
+    this.thumbnailOwnerChanged();
+  }
 
   aboutToDisappear(): void {
     this.active = false;
+    this.visible = false;
+    this.resetThumbnail();
+  }
+
+  private resetThumbnail(): void {
+    this.loadGeneration++;
+    this.requested = false;
+    this.thumbnailFailed = false;
     this.imageMenu.clear();
-    this.picture?.release().catch((): void => {});
+    const previous = this.picture;
+    this.picture = undefined;
+    previous?.release().catch((): void => {});
+  }
+
+  private thumbnailOwnerChanged(): void {
+    const id = this.attachment?.id ?? '';
+    const preview = this.attachment?.draftImageSource ?? '';
+    if (id === this.ownerAttachment && this.sessionId === this.ownerSession && preview === this.ownerPreview) { return; }
+    this.ownerAttachment = id;
+    this.ownerSession = this.sessionId;
+    this.ownerPreview = preview;
+    this.resetThumbnail();
+    if (this.active && this.visible && id && !preview) {
+      const generation = this.loadGeneration;
+      this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
+        if (this.visible && generation === this.loadGeneration) { this.load(); }
+      }));
+    }
+  }
+
+  private thumbnailVisibility(visible: boolean): void {
+    this.visible = visible;
+    if (visible) { this.load(); }
   }
 
   private async load(): Promise<void> {
@@ -171,12 +211,17 @@ export struct DesktopAttachmentThumbnail {
     if (!this.active || this.requested || row === undefined) { return; }
     this.requested = true;
     if (row.draftImageSource) { return; }
+    const generation = ++this.loadGeneration;
+    const host = this.host;
+    const session = this.sessionId;
     const frame = !this.compactPreview && this.messageGallery === 'single' ? this.singleGeometry() : undefined;
-    const picture = await readImage(this.host, this.sessionId, row, this.maxEdge * 3, frame)
+    const picture = await readImage(host, session, row, this.maxEdge * 3, frame)
       .catch((): undefined => undefined);
-    if (this.active) {
+    const current = this.attachment;
+    if (this.active && generation === this.loadGeneration && this.host === host && this.sessionId === session &&
+      current !== undefined && current.id === row.id && !current.draftImageSource) {
       this.picture = picture;
-      if (this.messageGallery !== 'none') { this.galleryFailed = picture === undefined; }
+      this.thumbnailFailed = !this.compactPreview && picture === undefined;
     }
     else { picture?.release().catch((): void => {}); }
   }
@@ -210,13 +255,29 @@ export struct DesktopAttachmentThumbnail {
   }
 
   private activate(): void {
-    if (this.galleryFailed) {
-      this.galleryFailed = false;
+    if (!this.active || this.compactPreview) { return; }
+    if (this.thumbnailFailed) {
+      this.thumbnailFailed = false;
       this.requested = false;
       this.load();
     } else if (this.attachment !== undefined &&
-      (this.messageGallery === 'none' || this.picture !== undefined || !!this.attachment.draftImageSource)) {
+      (this.picture !== undefined || !!this.attachment.draftImageSource)) {
       this.onOpen(this.attachment);
+    }
+  }
+
+  private thumbnailStatus(): Resource {
+    return this.thumbnailFailed ? $r('app.string.desktop_attachment_image_retry') :
+      $r('app.string.desktop_attachment_image_loading');
+  }
+
+  private thumbnailAccessibilityLabel(): string {
+    const name = this.attachment?.name || '图片';
+    if (this.picture !== undefined || this.attachment?.draftImageSource) { return name + '，点击查看原图'; }
+    try {
+      return this.getUIContext().getHostContext()?.resourceManager.getStringSync(this.thumbnailStatus().id) ?? name;
+    } catch (_) {
+      return name;
     }
   }
 
@@ -265,27 +326,21 @@ export struct DesktopAttachmentThumbnail {
         .border({ width: 0.5, color: $r('app.color.workspace_border') })
         .backgroundColor($r('app.color.workspace_panel')).clip(true)
         .accessibilityText($r('app.string.desktop_queue_image'))
-        .onVisibleAreaChange([0.01], (visible: boolean): void => { if (visible) { this.load(); } })
+        .onVisibleAreaChange([0.01], (visible: boolean): void => { this.thumbnailVisibility(visible); })
     } else {
       Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
         this.Picture()
         if (!this.attachment?.draftImageSource && this.picture === undefined) {
-          if (this.messageGallery === 'none') {
-            SymbolGlyph($r('sys.symbol.picture')).fontSize(this.maxEdge <= 48 ? 14 : 22)
-              .fontColor([$r('sys.color.font_tertiary')]).accessibilityLevel('no')
-          } else {
-            Text(this.galleryFailed ? $r('app.string.desktop_image_file_preview_failed') :
-              $r('app.string.desktop_chat_history_loading')).key(this.nodeKey + (this.galleryFailed ? '-retry' : '-loading'))
-              .fontSize(12).fontColor($r('sys.color.font_tertiary')).maxLines(2)
-              .textAlign(TextAlign.Center).padding(2)
-          }
+          Text(this.thumbnailStatus()).key(this.nodeKey + (this.thumbnailFailed ? '-retry' : '-loading'))
+            .fontSize(12).fontColor($r('sys.color.font_tertiary')).maxLines(2)
+            .textAlign(TextAlign.Center).padding(2)
         }
       }.key(this.nodeKey).width(this.extent(true)).height(this.extent(false)).padding(0)
         .borderRadius(this.messageGallery === 'none' ? 8 : 12)
         .border({ width: this.messageGallery === 'none' ? 0 : 0.5, color: $r('app.color.workspace_border') })
         .backgroundColor($r('app.color.workspace_panel')).clip(true).focusOnTouch(false)
-        .accessibilityText((this.attachment?.name ?? '图片') + '，点击查看原图')
-        .onVisibleAreaChange([0.01], (visible: boolean): void => { if (visible) { this.load(); } })
+        .accessibilityText(this.thumbnailAccessibilityLabel())
+        .onVisibleAreaChange([0.01], (visible: boolean): void => { this.thumbnailVisibility(visible); })
         .onMouse((event: MouseEvent): void => { this.imageMenu.mouse(event, this.imageOwner(), this.extent(false)); })
         .onKeyEvent((event: KeyEvent): boolean => this.imageMenu.keyboard(event, this.imageOwner()))
         .bindContextMenu(this.imageMenu.anchor !== undefined, DesktopAttachmentContextMenu(this.imageMenu),

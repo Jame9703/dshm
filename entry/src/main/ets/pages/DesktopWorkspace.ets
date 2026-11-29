@@ -9,7 +9,7 @@ import { desktopDockTabRevealDelta } from '../desktop/DesktopDockTabScroll';
 import { getArray, getRecord, getString, parseTarget, randomUuid } from 'connection';
 import type { RpcResult } from 'connection';
 import { REMOTE_ACCESS_FOLLOW_ENDPOINT, SESSION_FORK_ENDPOINT, SESSION_PAGE_ENDPOINT, SESSION_RENAME_ENDPOINT,
-  WORKSPACE_ARCHIVE_SESSION_ENDPOINT, WORKSPACE_DELETE_ENDPOINT } from 'dshcompat';
+  WORKSPACE_ARCHIVE_SESSION_ENDPOINT, WORKSPACE_DELETE_ENDPOINT, WORKSPACE_RENAME_ENDPOINT } from 'dshcompat';
 import type { DesktopInteraction, DesktopQuestionAnswer } from '../desktop/DesktopInteractions';
 import { observeDesktopApprovalKeyRelease } from '../desktop/DesktopApprovalKeyFence';
 import { localDesktopQuestionDrafts } from '../desktop/DesktopQuestionDrafts';
@@ -115,6 +115,7 @@ import type { DesktopDraftAttachment, DesktopMediaAttachment } from '../desktop/
 import type { DesktopUnreadSession } from '../desktop/DesktopSessionReading';
 import { DesktopArchiveDialog, DesktopArchiveFilter, desktopArchiveActivity } from '../desktop/DesktopSessionArchive';
 import { DesktopWorkspaceRemovalDialog } from '../desktop/DesktopWorkspaceRemovalDialog';
+import { DesktopWorkspaceRenameDialog } from '../desktop/DesktopWorkspaceRenameDialog';
 import { DesktopArchivedSessionAccess } from '../desktop/DesktopArchivedSessionAccess';
 import type { DesktopArchiveNotice, DesktopArchiveRequest } from '../desktop/DesktopSessionArchive';
 import type { DesktopConversation, DesktopConversationSnapshot } from '../desktop/DesktopConversation';
@@ -377,10 +378,13 @@ struct DesktopWorkspace {
   @State private readingReady: boolean = false;
   @State private renameOpen: boolean = false;
   @State private renameDraft: string = '';
+  @State private workspaceRenamePending: boolean = false;
+  @State private workspaceRenameProblem: ResourceStr = '';
   private renameDialog: number = -1;
   private renameDialogVersion: number = 0;
   private renameId: string = '';
   private renameWorkspace: boolean = false;
+  private workspaceRenameStored: string = '';
   private archivedRenameOwner?: DesktopWorkspaceData;
   @State private chat: DesktopConversationSnapshot | undefined = undefined;
   @State private timelineLocation?: DesktopTimelineLocation = undefined;
@@ -719,6 +723,7 @@ struct DesktopWorkspace {
     this.closeFeedback();
     this.resetSessionFeedbackNotices();
     this.closeImagePreview();
+    if (this.renameOpen) { this.closeRename(); }
     this.closeWorkspaceRemoval();
     this.closeArchiveConfirmation();
     this.clearArchivedAccess();
@@ -909,7 +914,9 @@ struct DesktopWorkspace {
     const plugin = schedule === undefined ? destination?.plugin : undefined;
     const byMember = new Map<string, DesktopWorkspaceGroup>();
     this.groups = workspaces.map((row: DesktopWorkspaceRow): DesktopWorkspaceGroup => {
-      const group: DesktopWorkspaceGroup = { id: row.id, path: row.path, title: row.title || row.path, sessions: [] };
+      const group: DesktopWorkspaceGroup = {
+        id: row.id, path: row.path, title: row.title || row.path, storedTitle: row.title, sessions: []
+      };
       row.sessionIds.forEach((id: string): void => { if (!byMember.has(id)) { byMember.set(id, group); } });
       return group;
     });
@@ -1148,8 +1155,11 @@ struct DesktopWorkspace {
 
   private showRename(id: string, workspace: boolean, title: ResourceStr, archivedOwner?: DesktopWorkspaceData): void {
     if (this.renameOpen || this.workspaceBusy) { return; }
+    const group = workspace ? this.groups.find((row: DesktopWorkspaceGroup): boolean => row.id === id) : undefined;
+    if (workspace && group === undefined) { return; }
     this.renameId = id;
     this.renameWorkspace = workspace;
+    this.workspaceRenameStored = group?.storedTitle ?? '';
     this.archivedRenameOwner = archivedOwner;
     this.renameDraft = this.accessibilityLabel(title);
     this.renameOpen = true;
@@ -1158,24 +1168,27 @@ struct DesktopWorkspace {
 
   private async openRename(): Promise<void> {
     const version = ++this.renameDialogVersion;
+    const owner = this.data;
     const prompt = this.getUIContext().getPromptAction();
     const material = dialogMaterial();
     try {
-      const id = await prompt.openCustomDialog({ builder: (): void => { this.RenameDialog(); },
+      const id = await prompt.openCustomDialog({ builder: (): void => { this.RenameDialog(version); },
         alignment: DialogAlignment.Center, width: Math.max(220, Math.min(440, this.workbenchWidth - 32)),
         autoCancel: true, systemMaterial: material,
         backgroundColor: material === undefined ? $r('app.color.workspace_panel') : undefined,
+        onWillDismiss: (action): void => {
+          if (version !== this.renameDialogVersion || !this.workspaceRenamePending) { action.dismiss(); }
+        },
         onDidDisappear: (): void => {
           if (version === this.renameDialogVersion) {
             this.renameDialog = -1;
-            this.renameOpen = false;
-            this.renameDialogVersion++;
+            this.closeRename();
           }
         } });
-      if (this.pageActive && version === this.renameDialogVersion) { this.renameDialog = id; }
+      if (this.pageActive && this.data === owner && version === this.renameDialogVersion) { this.renameDialog = id; }
       else { prompt.closeCustomDialog(id); }
     } catch (_) {
-      if (version === this.renameDialogVersion) { this.renameOpen = false; }
+      if (version === this.renameDialogVersion) { this.closeRename(); }
     }
   }
 
@@ -1185,6 +1198,9 @@ struct DesktopWorkspace {
     this.renameDialog = -1;
     this.renameOpen = false;
     this.archivedRenameOwner = undefined;
+    this.workspaceRenamePending = false;
+    this.workspaceRenameProblem = '';
+    this.workspaceRenameStored = '';
     if (id >= 0) { this.getUIContext().getPromptAction().closeCustomDialog(id); }
   }
 
@@ -1194,14 +1210,38 @@ struct DesktopWorkspace {
       return;
     }
     const id = this.renameId;
-    const workspace = this.renameWorkspace;
     const version = this.renameDialogVersion;
     const archivedOwner = this.archivedRenameOwner;
     if (archivedOwner !== undefined && (!this.renameOpen || archivedOwner !== this.data ||
       !this.pageActive || !this.pageVisible || !this.canEditArchivedSession(id, SESSION_RENAME_ENDPOINT))) { return; }
-    if (await this.manage(workspace ? 'workspace/rename' : SESSION_RENAME_ENDPOINT, workspace ?
-      { 'workspaceId': id, 'title': title } : { 'sessionId': id, 'title': title })) {
+    if (await this.manage(SESSION_RENAME_ENDPOINT, { 'sessionId': id, 'title': title })) {
       if (version === this.renameDialogVersion) { this.closeRename(); }
+    }
+  }
+
+  private workspaceRenameTitles(): string[] {
+    return this.groups.filter((row: DesktopWorkspaceGroup): boolean => row.id !== this.renameId)
+      .map((row: DesktopWorkspaceGroup): string => row.storedTitle ?? '');
+  }
+
+  private async submitWorkspaceRename(title: string, version: number): Promise<void> {
+    const owner = this.data;
+    const id = this.renameId;
+    if (owner === undefined || !this.pageActive || !this.pageVisible || !this.renameOpen || !this.renameWorkspace ||
+      version !== this.renameDialogVersion || this.workspaceRenamePending || this.workspaceBusy ||
+      !title || title === this.workspaceRenameStored || this.workspaceRenameTitles().includes(title)) { return; }
+    this.workspaceRenamePending = true;
+    this.workspaceRenameProblem = '';
+    let problem: ResourceStr = '';
+    try {
+      problem = await owner.manage(WORKSPACE_RENAME_ENDPOINT, { 'workspaceId': id, 'title': title });
+    } catch (_) { problem = $r('app.string.desktop_workspace_rename_error'); }
+    if (this.data !== owner || version !== this.renameDialogVersion || !this.pageActive) { return; }
+    if (!problem) {
+      this.closeRename();
+    } else {
+      this.workspaceRenamePending = false;
+      this.workspaceRenameProblem = problem;
     }
   }
 
@@ -1225,7 +1265,7 @@ struct DesktopWorkspace {
 
   private workspaceActions(group: DesktopWorkspaceGroup): MenuElement[] {
     return [
-      { value: '重命名工作区', icon: $r('app.media.dsh_dock_edit'),
+      { value: $r('app.string.desktop_workspace_rename_confirm'), icon: $r('app.media.dsh_dock_edit'),
         action: (): void => { this.showRename(group.id, true, group.title); } },
       { value: $r('app.string.desktop_workspace_removal_title'), icon: $r('app.media.dsh_dock_trash'),
         action: (): void => { this.openWorkspaceRemoval(group); } }
@@ -4567,20 +4607,32 @@ struct DesktopWorkspace {
   }
 
   @Builder
-  private RenameDialog() {
-    Column({ space: 12 }) {
-      Text(this.renameWorkspace ? '重命名工作区' : '重命名会话').fontSize(20).fontWeight(FontWeight.Medium)
-      TextInput({ text: this.renameDraft, placeholder: '名称' }).key('desktopWorkspaceRenameInput').defaultFocus(true)
-        .onChange((value: string): void => { this.renameDraft = value; })
-        .onSubmit((): void => { this.rename(); })
-      Row({ space: 8 }) {
-        Button('取消', { buttonStyle: ButtonStyleMode.TEXTUAL }).enabled(!this.workspaceBusy)
-          .onClick((): void => { this.closeRename(); })
-        Button('保存').enabled(!this.workspaceBusy && this.renameDraft.trim().length > 0)
-          .onClick((): void => { this.rename(); })
-      }
+  private RenameDialog(version: number) {
+    if (this.renameWorkspace) {
+      DesktopWorkspaceRenameDialog({ initialTitle: this.renameDraft, storedTitle: this.workspaceRenameStored,
+        takenTitles: this.workspaceRenameTitles(), pending: this.workspaceRenamePending,
+        problem: this.workspaceRenameProblem,
+        onChangeTitle: (): void => {
+          if (version === this.renameDialogVersion) { this.workspaceRenameProblem = ''; }
+        },
+        onCancel: (): void => {
+          if (version === this.renameDialogVersion && !this.workspaceRenamePending) { this.closeRename(); }
+        },
+        onConfirm: (title: string): void => { this.submitWorkspaceRename(title, version); } })
+    } else {
+      Column({ space: 12 }) {
+        Text('重命名会话').fontSize(20).fontWeight(FontWeight.Medium)
+        TextInput({ text: this.renameDraft, placeholder: '名称' }).key('desktopWorkspaceRenameInput').defaultFocus(true)
+          .onChange((value: string): void => { this.renameDraft = value; })
+          .onSubmit((): void => { this.rename(); })
+        Row({ space: 8 }) {
+          Button('取消', { buttonStyle: ButtonStyleMode.TEXTUAL }).enabled(!this.workspaceBusy)
+            .onClick((): void => { this.closeRename(); })
+          Button('保存').enabled(!this.workspaceBusy && this.renameDraft.trim().length > 0)
+            .onClick((): void => { this.rename(); })
+        }
+      }.width('100%').padding(22)
     }
-    .width('100%').padding(22)
   }
 
   @Builder

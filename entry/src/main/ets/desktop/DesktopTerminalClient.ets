@@ -71,6 +71,8 @@ const MAX_INPUT_QUEUE: number = 32768;
 const ACK_TIMEOUT_MS: number = 10000;
 const FOCUS_CLOSE_TIMEOUT_MS: number = 1000;
 const FOCUS_OUT: string = '\x1b[O';
+const INVALID_TERMINAL_OUTPUT: string = '终端输出不连续，请重连以恢复画面';
+const TERMINAL_INPUT_NOT_CONFIRMED: string = '终端未确认输入，请重连';
 const DEFAULT_COLS: number = 80;
 const DEFAULT_ROWS: number = 24;
 
@@ -624,14 +626,23 @@ export class DesktopTerminalClient {
 
   private receive(value: Object): void {
     const kind = getString(value, 'type');
+    // Output, control changes and acknowledgements belong to an accepted snapshot on this attachment.
+    if ((kind === 'snapshot') !== (this.lastOutput < 0)) {
+      this.ended(this.generation, INVALID_TERMINAL_OUTPUT);
+      return;
+    }
     if (kind === 'snapshot') {
       const info = getRecord(value, 'info');
-      const id = getString(info, 'id');
-      if (id && id !== this.selected) { return; }
+      const sequence = getNumber(value, 'sequence') ?? -1;
+      const screen = getString(value, 'screen');
+      if (getString(info, 'id') !== this.selected || !Number.isSafeInteger(sequence) || sequence < 0 || screen === undefined) {
+        this.ended(this.generation, INVALID_TERMINAL_OUTPUT);
+        return;
+      }
       this.updateTerminalInfo(info);
       this.writable = getBoolean(value, 'writable') === true && this.selectedRow()?.state !== 'exited';
       this.maxFrameBytes = getNumber(getRecord(value, 'inputWindow'), 'maxFrameBytes') ?? this.maxFrameBytes;
-      this.lastOutput = getNumber(value, 'sequence') ?? 0;
+      this.lastOutput = sequence;
       const retained = this.retainedColors;
       const overrides = this.emulator?.readColorOverrides() ??
         (retained !== undefined && retained.terminalId === this.selected ? retained.overrides : undefined);
@@ -647,24 +658,30 @@ export class DesktopTerminalClient {
       if (overrides !== undefined) { this.emulator?.restoreColorOverrides(overrides); }
       this.retainedColors = undefined;
       this.emulator?.setFocused(this.focused && this.shown);
-      this.paintText(getString(value, 'screen') ?? '', true);
+      this.paintText(screen, true);
       this.publish();
     } else if (kind === 'output') {
       const sequence = getNumber(value, 'sequence') ?? -1;
       if (sequence !== this.lastOutput + 1) {
-        this.ended(this.generation, '终端输出不连续，请重连以恢复画面');
+        this.ended(this.generation, INVALID_TERMINAL_OUTPUT);
         return;
       }
       this.lastOutput = sequence;
       this.paintText(getString(value, 'data') ?? '');
     } else if (kind === 'state') {
-      this.updateTerminalInfo(getRecord(value, 'info'));
+      const info = getRecord(value, 'info');
+      if (getString(info, 'id') !== this.selected) {
+        this.ended(this.generation, INVALID_TERMINAL_OUTPUT);
+        return;
+      }
+      this.updateTerminalInfo(info);
       this.writable = getBoolean(value, 'writable') === true && this.selectedRow()?.state !== 'exited';
       this.requestResize();
       this.publish();
       this.draw();
     } else if (kind === 'ack') {
-      if (getNumber(value, 'sequence') !== this.waitAck) {
+      if (this.waitAck === 0 || getNumber(value, 'sequence') !== this.waitAck) {
+        this.ended(this.generation, TERMINAL_INPUT_NOT_CONFIRMED);
         return;
       }
       clearTimeout(this.ackTimer);
@@ -739,7 +756,7 @@ export class DesktopTerminalClient {
       payload['rows'] = next.rows;
     }
     this.ackTimer = setTimeout((): void => {
-      this.ended(generation, '终端未确认输入，请重连');
+      this.ended(generation, TERMINAL_INPUT_NOT_CONFIRMED);
     }, ACK_TIMEOUT_MS);
     if (!(await stream.send(payload))) {
       this.ended(generation, '终端输入发送失败，请重连');

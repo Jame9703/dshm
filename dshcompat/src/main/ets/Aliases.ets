@@ -164,6 +164,8 @@ export const WORKSPACE_CREATE_ENDPOINT: string = 'workspace/create';
 export const WORKSPACE_FOLLOW_ENDPOINT: string = 'workspace/follow';
 /** 删除一个工作区注册（请求 `{workspaceId}`，回复 `{deleted:true}`） */
 export const WORKSPACE_DELETE_ENDPOINT: string = 'workspace/delete';
+/** Rename a registered workspace by its id and its new title. */
+export const WORKSPACE_RENAME_ENDPOINT: string = 'workspace/rename';
 /**
  * 归档一个会话（请求 `{sessionId}`，回复 `{archivedSessionIds}`——**完整**归档集合）。
  * 官方语义是"注册表全局归档集"：客户端按它把会话从常规列表里过滤掉。

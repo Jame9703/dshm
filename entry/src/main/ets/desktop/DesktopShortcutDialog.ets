@@ -129,10 +129,14 @@ struct DesktopShortcutReference {
     } else if (event.type === KeyType.Up && this.pending.code === code) {
       const value = this.pending;
       this.pending = EMPTY_DESKTOP_SHORTCUT;
-      const owner = this.rows.find((other: DesktopShortcutRow): boolean =>
-        other.id !== row.id && other.modified && desktopShortcutEqual(other.binding, value));
-      if (owner !== undefined) { this.report(`已被「${owner.label}」占用`, true); }
-      else { this.saveRow(row.id, value); }
+      const conflicts = this.rows.filter((other: DesktopShortcutRow): boolean =>
+        other.id !== row.id && !other.occupiedBy && desktopShortcutEqual(other.binding, value));
+      if (conflicts.length > 0) {
+        const labels = conflicts.map((other: DesktopShortcutRow): string => other.label).join(', ');
+        const message = this.getUIContext().getHostContext()?.resourceManager
+          .getStringSync($r('app.string.desktop_shortcut_conflict'), labels);
+        this.report(message ?? `已被「${labels}」占用`, true);
+      } else { this.saveRow(row.id, value); }
     }
     return true;
   }
