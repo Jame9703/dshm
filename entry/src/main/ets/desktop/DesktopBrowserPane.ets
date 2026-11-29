@@ -24,6 +24,8 @@ export struct DesktopBrowserPane {
   @Prop restore: boolean = false;
   @Prop workspaceOrigin: string = '';
   onNavigated: (href: string, title: string) => void = (_href: string, _title: string): void => {};
+  onPageShortcut: (event: KeyEvent) => boolean = (_event: KeyEvent): boolean => false;
+  bindRefresh: (refresh: () => boolean) => (() => void) = (_refresh: () => boolean): (() => void) => () => {};
   @State private source: string = '';
   @State private current: string = '';
   @State private draft: string = '';
@@ -32,11 +34,26 @@ export struct DesktopBrowserPane {
   @State private canBack: boolean = false;
   @State private canForward: boolean = false;
   private controller: webview.WebviewController = new webview.WebviewController();
+  private unbindRefresh?: () => void;
 
   aboutToAppear(): void {
+    this.unbindRefresh = this.bindRefresh(this.refresh);
     this.draft = this.address;
     if (this.address && !this.restore) { this.navigate(); }
   }
+
+  aboutToDisappear(): void {
+    this.unbindRefresh?.();
+    this.unbindRefresh = undefined;
+  }
+
+  private readonly refresh = (): boolean => {
+    if (!this.source) { return false; }
+    try {
+      this.controller.refresh();
+      return true;
+    } catch (_) { return false; }
+  };
 
   private navigate(): void {
     const page = desktopBrowserAddress(this.draft, this.workspaceOrigin);
@@ -93,11 +110,12 @@ export struct DesktopBrowserPane {
         DesktopBrowserTool({ icon: $r('app.media.dsh_browser_chevron_right_outline'), label: $r('app.string.desktop_browser_forward'),
           nodeKey: 'desktopBrowserForward', usable: this.canForward, activate: (): void => { this.controller.forward(); } })
         DesktopBrowserTool({ icon: $r('app.media.dsh_browser_refresh_outline'), label: $r('app.string.desktop_browser_reload'),
-          nodeKey: 'desktopBrowserReload', usable: !!this.source, activate: (): void => { this.controller.refresh(); } })
+          nodeKey: 'desktopBrowserReload', usable: !!this.source, activate: (): void => { this.refresh(); } })
         Row() {
           TextInput({ text: this.draft, placeholder: $r('app.string.desktop_browser_address') }).key('desktopBrowserAddress')
             .layoutWeight(1).height(28).fontSize(13).padding({ left: 7, right: 3 })
             .backgroundColor(Color.Transparent).enterKeyType(EnterKeyType.Go)
+            .onKeyPreIme((event: KeyEvent): boolean => this.onPageShortcut(event))
             .onChange((text: string): void => { this.draft = text; })
             .onSubmit((): void => { this.navigate(); })
           DesktopBrowserTool({ icon: $r('app.media.dsh_browser_link_outline'), label: $r('app.string.desktop_browser_go'),
@@ -119,6 +137,7 @@ export struct DesktopBrowserPane {
         Web({ src: this.source, controller: this.controller, incognitoMode: true }).key('desktopBrowserPage')
           .width('100%').layoutWeight(1)
           .javaScriptAccess(true).domStorageAccess(true).fileAccess(false).geolocationAccess(false)
+          .onInterceptKeyEvent((event: KeyEvent): boolean => this.onPageShortcut(event))
           .onLoadIntercept((event: OnLoadInterceptEvent): boolean => this.intercept(event))
           .onInterceptRequest((event: OnInterceptRequestEvent): WebResourceResponse | null => this.interceptWorkspace(event))
           .onPageBegin((): void => { this.problem = ''; this.loading = true; })

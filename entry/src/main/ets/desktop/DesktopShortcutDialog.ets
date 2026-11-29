@@ -12,7 +12,8 @@ interface FixedShortcut {
 
 const FIXED_INPUT: FixedShortcut[] = [
   { label: '发送消息', keys: ['Enter'] }, { label: '换行', keys: ['Shift', 'Enter'] },
-  { label: '插话', keys: ['Ctrl', 'Enter'] }
+  { label: '插话', keys: ['Ctrl', 'Enter'] }, { label: '打开斜杠命令', keys: ['/'] },
+  { label: '引用文件', keys: ['@'] }, { label: '停止生成', keys: ['Esc', 'Esc'] }
 ];
 const FIXED_MENUS: FixedShortcut[] = [
   { label: '移动菜单选择', keys: ['↑', '↓'] }, { label: '选择菜单项', keys: ['Enter'] },

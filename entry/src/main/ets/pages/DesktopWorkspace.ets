@@ -84,8 +84,8 @@ import type { DesktopDockChatActions } from '../desktop/DesktopDockChatPane';
 import { EMPTY_DESKTOP_DRAFT, sameDesktopDraft, serializeDesktopDraftPrompt } from '../desktop/DesktopDraftReferences';
 import type { DesktopComposerDraft } from '../desktop/DesktopDraftReferences';
 import { DesktopShortcutDialog } from '../desktop/DesktopShortcutDialog';
-import { DesktopShortcut, desktopShortcutEqual, desktopShortcutFromEvent, desktopShortcutLabels, desktopShortcutModifiers, desktopShortcutRows,
-  desktopShortcutValue, readDesktopShortcuts } from '../desktop/DesktopShortcuts';
+import { DesktopShortcut, desktopShortcutEqual, desktopShortcutFromEvent, desktopShortcutIsDockCommand, desktopShortcutLabels,
+  desktopShortcutModifiers, desktopShortcutRows, desktopShortcutValue, readDesktopShortcuts } from '../desktop/DesktopShortcuts';
 import type { DesktopShortcutRow } from '../desktop/DesktopShortcuts';
 import { desktopDockCloseFloat, desktopDockCloseTab, desktopDockFloat, desktopDockFloatPosition, desktopDockFloatRect,
   desktopDockFocusFloat, desktopDockMerge, desktopDockMoveTab, desktopDockOpen, desktopDockSeatFloat, desktopDockSelect,
@@ -284,6 +284,8 @@ struct DesktopWorkspace {
   private dockResizeStart: number = 0;
   private dockResizeSession: string = '';
   private readonly docks = new Map<string, DesktopDockLayout>();
+  private readonly dockBrowserRefreshes = new Map<string, () => boolean>();
+  private readonly pressedDockShortcuts = new Set<number>();
   private readonly shownPlanReviews: Set<string> = new Set<string>();
   @State private searchOpen: boolean = false;
   @State private query: string = '';
@@ -446,6 +448,7 @@ struct DesktopWorkspace {
       this.accountNoticesWindowShown = true;
     }
     if (event === window.WindowEventType.WINDOW_HIDDEN || event === window.WindowEventType.WINDOW_INACTIVE) {
+      this.pressedDockShortcuts.clear();
       this.resetTimelineWheelModifier();
       this.noteQuotaBrowserFocus(false);
       this.noteOnboardingBrowserFocus(false);
@@ -495,6 +498,8 @@ struct DesktopWorkspace {
 
   aboutToDisappear(): void {
     this.replyMedia.release();
+    this.dockBrowserRefreshes.clear();
+    this.pressedDockShortcuts.clear();
     this.active = false;
     this.pageActive = false;
     this.pageVisible = false;
@@ -693,6 +698,8 @@ struct DesktopWorkspace {
     this.archivedIds = [];
     this.shownPlanReviews.clear();
     this.docks.clear();
+    this.dockBrowserRefreshes.clear();
+    this.pressedDockShortcuts.clear();
     this.documentViews.clear();
     this.fileNavigators.clear();
     this.closingDockTerminals.clear();
@@ -1353,11 +1360,15 @@ struct DesktopWorkspace {
     this.shortcutBindings = desktopShortcutRows(prefs.overrides);
   }
 
+  private workspaceShortcutsAvailable(): boolean {
+    return this.pageActive && this.pageVisible && !this.settingsOpen && !this.shortcutsOpen && !this.renameOpen &&
+      !this.accountOpening && this.accountDialog < 0 && !this.openingFeedback && this.feedbackDialog < 0 &&
+      this.logDialog < 0 && this.archiveRequest === undefined && this.imageDialog < 0 && !this.imageDialogOpening &&
+      this.terminalRename === undefined;
+  }
+
   private workspaceShortcut(key: DesktopShortcut): boolean {
-    if (!this.pageActive || !this.pageVisible || this.settingsOpen || this.shortcutsOpen || this.renameOpen || this.accountOpening ||
-      this.accountDialog >= 0 || this.openingFeedback || this.feedbackDialog >= 0 || this.logDialog >= 0 ||
-      this.archiveRequest !== undefined || this.imageDialog >= 0 || this.imageDialogOpening ||
-      this.terminalRename !== undefined) { return false; }
+    if (!this.workspaceShortcutsAvailable()) { return false; }
     if (key === DesktopShortcut.REFERENCE) { this.shortcutsOpen = true; return true; }
     if (key === DesktopShortcut.NEW_SESSION) { this.newSession(); return true; }
     if (key === DesktopShortcut.LEFT_SIDEBAR) { this.sidebarCollapsed = !this.sidebarCollapsed; return true; }
@@ -1398,6 +1409,70 @@ struct DesktopWorkspace {
       return false;
     }
     return true;
+  }
+
+  private dockBrowserRefreshBinding(tabId: string): (refresh: () => boolean) => (() => void) {
+    const owner = this.sessionId;
+    return (refresh: () => boolean): (() => void) => {
+      if (!owner || owner !== this.sessionId) { return (): void => {}; }
+      const key = JSON.stringify([owner, tabId]);
+      this.dockBrowserRefreshes.set(key, refresh);
+      return (): void => {
+        if (this.dockBrowserRefreshes.get(key) === refresh) { this.dockBrowserRefreshes.delete(key); }
+      };
+    };
+  }
+
+  private refreshDockPage(pane: number, tab: DesktopDockTab | undefined): boolean {
+    if (tab === undefined) { return false; }
+    if (tab.kind === DesktopDockKind.BROWSER) {
+      return this.dockBrowserRefreshes.get(JSON.stringify([this.sessionId, tab.id]))?.() === true;
+    }
+    const host = this.data?.actions;
+    if (tab.kind !== DesktopDockKind.FILES || host === undefined) { return false; }
+    const link = this.fileNavigatorBinding(pane, tab);
+    const navigator = this.fileNavigators.get(link.owner, link.paneId, link.sessionId, host, this.fileSearchPreferences());
+    navigator.setWorkspaceRoot(link.root);
+    navigator.refresh();
+    return true;
+  }
+
+  private dockOccurrenceShortcut(event: KeyEvent, pane: number, explicitTab: string = ''): boolean {
+    if (event.type === KeyType.Up) { this.pressedDockShortcuts.delete(event.keyCode); return false; }
+    if (event.type !== KeyType.Down || event.metaKey === 1 || !this.workspaceShortcutsAvailable() ||
+      this.accountOnboarding.visible || this.sessionPanelBack !== undefined || this.dockTabContext !== undefined ||
+      this.panel !== 'session' || !this.sessionId || this.sessionId !== this.dockSessionId) { return false; }
+    const key = desktopShortcutFromEvent(event);
+    const shortcut = this.shortcutBindings.find((row: DesktopShortcutRow): boolean =>
+      desktopShortcutIsDockCommand(row.id) && !row.occupiedBy && desktopShortcutEqual(row.binding, key));
+    if (shortcut === undefined) { return false; }
+    const dock = this.rightDock.panes[pane];
+    if (pane >= 0 && (dock === undefined || !this.rightDock.expanded)) { return false; }
+    const tabId = explicitTab || dock?.active || '';
+    const target = tabId ? this.dockStoredTab(pane, tabId) : undefined;
+    if ((tabId && target === undefined) || (pane < 0 && target === undefined)) { return false; }
+    if (shortcut.id === DesktopShortcut.DOCK_FULLSCREEN && pane < 0) { return false; }
+    if (!this.pressedDockShortcuts.has(key.code)) {
+      if (shortcut.id === DesktopShortcut.REFRESH_DOCK_PAGE) {
+        if (!this.refreshDockPage(pane, target)) { return false; }
+      } else if (this.dockAutoFullscreen()) {
+        this.toggleRightDock();
+      } else {
+        this.toggleDockFullscreen(pane);
+      }
+      this.pressedDockShortcuts.add(key.code);
+    }
+    event.stopPropagation();
+    return true;
+  }
+
+  private workspaceEnterShortcut(event: KeyEvent): boolean {
+    if (event.type !== KeyType.Down || event.keyCode !== KeyCode.KEYCODE_ENTER || event.metaKey === 1) { return false; }
+    const key = desktopShortcutFromEvent(event);
+    if (!key.ctrl && !key.alt) { return false; }
+    const row = this.shortcutBindings.find((item: DesktopShortcutRow): boolean =>
+      !desktopShortcutIsDockCommand(item.id) && !item.occupiedBy && desktopShortcutEqual(item.binding, key));
+    return row !== undefined && this.workspaceShortcut(row.id);
   }
 
   private terminalShortcut(event: KeyEvent): boolean {
@@ -1605,6 +1680,7 @@ struct DesktopWorkspace {
     }
     const changing = this.sessionId !== session.id;
     if (changing) {
+      this.pressedDockShortcuts.clear();
       this.nativeSelectionVersion++;
       this.terminalRename = undefined;
       this.terminalCreateRequest = undefined;
@@ -2275,8 +2351,8 @@ struct DesktopWorkspace {
     this.setDock(desktopDockPresentation(this.rightDock, this.rightDock.focus, !this.rightDock.expanded, false));
   }
 
-  private toggleDockFullscreen(): void {
-    this.setDock(desktopDockPresentation(this.rightDock, this.rightDock.focus, true, !this.rightDock.fullscreen));
+  private toggleDockFullscreen(pane: number = this.rightDock.focus): void {
+    this.setDock(desktopDockPresentation(this.rightDock, pane, true, !this.rightDock.fullscreen));
   }
 
   private splitDock(): void {
@@ -4665,6 +4741,7 @@ struct DesktopWorkspace {
   }
 
   private dockTabKey(event: KeyEvent, pane: number, tab: string): boolean {
+    if (this.dockOccurrenceShortcut(event, pane, tab)) { return true; }
     if (event.type !== KeyType.Down || event.metaKey === 1) { return false; }
     const key = desktopShortcutFromEvent(event);
     if (key.ctrl || key.alt || !(key.code === KeyCode.KEYCODE_MENU || (key.code === KeyCode.KEYCODE_F10 && key.shift))) {
@@ -5075,6 +5152,7 @@ struct DesktopWorkspace {
           }
         },
         onShortcut: (event: KeyEvent): boolean => {
+          if (this.dockOccurrenceShortcut(event, index, tab.id)) { return true; }
           if (event.type === KeyType.Down) {
             if (index < 0) { this.focusFloat(tab.id); } else { this.focusDockPane(index); }
           }
@@ -5101,6 +5179,8 @@ struct DesktopWorkspace {
         timelineDecimals: this.timelinePreferences.decimals, timelineSegmented: this.timelinePreferences.segmentedProgress })
     } else if (tab.kind === DesktopDockKind.BROWSER) {
       DesktopBrowserPane({ address: tab.browserAddress ?? '', restore: tab.restoreBrowser ?? false,
+        bindRefresh: this.dockBrowserRefreshBinding(tab.id),
+        onPageShortcut: (event: KeyEvent): boolean => this.dockOccurrenceShortcut(event, index, tab.id),
         workspaceOrigin: this.browserOrigin(), onNavigated: (href: string, title: string): void => {
           this.setDock(desktopDockBrowserAddress(this.rightDock, tab.id, href, title));
         } })
@@ -5294,6 +5374,7 @@ struct DesktopWorkspace {
         }
       }.width('100%').layoutWeight(1)
     }.key('desktopDockPane-' + index).layoutWeight(this.dockPaneWeight(index)).height('100%')
+      .onKeyEvent((event: KeyEvent): boolean => this.dockOccurrenceShortcut(event, index))
       .onAreaChange((_, area: Area): void => { this.dockPaneBounds.set(index, area); })
       .onTouch((event: TouchEvent): void => { if (event.type === TouchType.Down) { this.focusDockPane(index); } })
   }
@@ -5371,6 +5452,7 @@ struct DesktopWorkspace {
           .onActionEnd((): void => { this.finishFloatResize(true); })
           .onActionCancel((): void => { this.finishFloatResize(false); }))
     }.key('desktopDockFloat-' + panel.tab.id)
+      .onKeyEvent((event: KeyEvent): boolean => this.dockOccurrenceShortcut(event, -1, panel.tab.id))
       .width(this.floatDisplayRect(panel.tab.id).width).height(this.floatDisplayRect(panel.tab.id).height)
       .position({ x: this.floatDisplayRect(panel.tab.id).x, y: this.floatDisplayRect(panel.tab.id).y })
       .zIndex(this.floatZOrder(panel.tab.id)).clip(true).borderRadius(12)
@@ -5488,7 +5570,8 @@ struct DesktopWorkspace {
         if (this.pageVisible && !this.shortcutsOpen && !this.settingsOpen) {
           Row() {
             ForEach(this.shortcutBindings, (row: DesktopShortcutRow): void => {
-              if (!row.occupiedBy && row.binding.code !== 0) {
+              if (!row.occupiedBy && row.binding.code !== 0 && row.binding.code !== KeyCode.KEYCODE_ENTER &&
+                !desktopShortcutIsDockCommand(row.id)) {
                 Button().width(0).height(0).focusable(false).accessibilityLevel('no')
                   .keyboardShortcut(desktopShortcutValue(row.binding), desktopShortcutModifiers(row.binding),
                     (): void => { this.workspaceShortcut(row.id); })
@@ -5545,6 +5628,11 @@ struct DesktopWorkspace {
         }
       }.width('100%').height('100%')
       .onKeyEvent((event: KeyEvent): boolean => {
+        if (event.type === KeyType.Up) { this.pressedDockShortcuts.delete(event.keyCode); }
+        if (this.workspaceEnterShortcut(event)) {
+          event.stopPropagation();
+          return true;
+        }
         if (!this.settingsOpen && this.accountDialog < 0 && event.type === KeyType.Down &&
             event.keyCode === KeyCode.KEYCODE_ESCAPE && this.dismissSessionEnvironment()) {
           event.stopPropagation();

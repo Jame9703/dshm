@@ -105,6 +105,8 @@ import { desktopDraftEditorOffset, desktopDraftTriggerText, desktopDraftWireOffs
   desktopDraftQuoteReplacement, desktopRecalledQuoteReferences, replaceDesktopDraftRange, sameDesktopDraft } from './DesktopDraftReferences';
 import type { DesktopComposerDraft, DesktopDraftReference } from './DesktopDraftReferences';
 import { desktopPromptHistoryStep } from './DesktopPromptHistory';
+import { DesktopStopSequence } from './DesktopStopSequence';
+import type { DesktopStopRegion, DesktopStopTarget } from './DesktopStopSequence';
 import { DesktopConversationWidthHandle } from './DesktopConversationWidthHandle';
 import { advanceDesktopConversationWidthDrag, beginDesktopConversationWidthDrag, commitDesktopConversationWidthDrag,
   desktopConversationIdealWidth, desktopConversationWidthGeometry, desktopConversationWidthPreference } from './DesktopConversationWidth';
@@ -131,9 +133,12 @@ const EMBEDDED_DOCK_MAX: number = 688;
 const SESSION_PANEL_END: number = 8;
 const SESSION_PANEL_TOP: number = 12;
 const SESSION_PANEL_TOGGLE_ID: string = 'desktopSessionEnvironmentToggle';
+const STOP_MODIFIER_KEYS: number[] = [KeyCode.KEYCODE_SHIFT_LEFT, KeyCode.KEYCODE_SHIFT_RIGHT,
+  KeyCode.KEYCODE_CTRL_LEFT, KeyCode.KEYCODE_CTRL_RIGHT, KeyCode.KEYCODE_ALT_LEFT, KeyCode.KEYCODE_ALT_RIGHT];
 
 @Component
 export struct DesktopConversationPane {
+  private readonly stopSequence = new DesktopStopSequence();
   host?: DesktopHostActions;
   cordis?: DesktopCordisRuntime;
   replyMedia?: DesktopReplyMedia;
@@ -418,6 +423,7 @@ export struct DesktopConversationPane {
   }
 
   aboutToDisappear(): void {
+    this.stopSequence.reset();
     this.cancelConversationWidth();
     this.closeSessionPanelOverlay(false);
     this.outlineJumpGeneration++;
@@ -445,6 +451,8 @@ export struct DesktopConversationPane {
   private onSnapshotChanged(): void {
     const id = this.snapshot?.sessionId ?? '';
     const sameSession = id === this.sessionId;
+    if (sameSession) { this.stopSequence.retain(id, this.stopShortcutTurn()); }
+    else { this.stopSequence.reset(); }
     this.refreshSessionPanelSubagents();
     const partial = this.snapshot?.partial ?? '';
     const live = this.snapshot?.liveAttempt;
@@ -1800,6 +1808,57 @@ export struct DesktopConversationPane {
       (snapshot.subagent === undefined && this.busy));
   }
 
+  private stopShortcutTurn(): number {
+    const snapshot = this.snapshot;
+    if (snapshot === undefined || snapshot.sessionId !== this.sessionId || !this.sessionId || !snapshot.running ||
+      this.stopping || (snapshot.subagent !== undefined && snapshot.subagent.mode !== 'continuable') ||
+      this.interactions.some((row: DesktopInteraction): boolean => row.sessionId === this.sessionId)) { return -1; }
+    const turns = snapshot.transcriptTurns;
+    const latest = turns[turns.length - 1];
+    return latest !== undefined && latest.endSequence < 0 ? latest.startSequence : -1;
+  }
+
+  private stopShortcutKey(event: KeyEvent, region: DesktopStopRegion): boolean {
+    if (event.keyCode !== KeyCode.KEYCODE_ESCAPE) {
+      this.observeStopKey(event);
+      return false;
+    }
+    if (event.type === KeyType.Up) { this.stopSequence.release(event.deviceId); return false; }
+    if (event.type !== KeyType.Down) { return false; }
+    const turn = this.stopShortcutTurn();
+    const composing = region === 'composer' && this.composerComposing();
+    const eligible = turn >= 0 && !composing && !this.palette && !this.sessionPanelOverlay &&
+      this.sessionPanelDragSection === undefined && this.questionReview() === undefined &&
+      !(region === 'transcript' && this.showTrajectory) && !this.stopSequence.hasModifier() && event.metaKey !== 1 &&
+      event.getModifierKeyState?.(['Ctrl']) !== true && event.getModifierKeyState?.(['Alt']) !== true &&
+      event.getModifierKeyState?.(['Shift']) !== true;
+    const target: DesktopStopTarget | undefined = eligible ?
+      { sessionId: this.sessionId, turnSequence: turn, region: region } : undefined;
+    const stop = this.stopSequence.press(target, event.timestamp, event.deviceId);
+    if (target === undefined) { return false; }
+    event.stopPropagation();
+    if (stop) { this.onStop(); }
+    return true;
+  }
+
+  private composeEscapePreIme(event: KeyEvent): void {
+    if (event.keyCode !== KeyCode.KEYCODE_ESCAPE) { this.observeStopKey(event); }
+    else if (event.type === KeyType.Down && (this.composerComposing() || !!this.palette)) {
+      this.stopSequence.press(undefined, event.timestamp, event.deviceId);
+    } else if (event.type === KeyType.Up) { this.stopSequence.release(event.deviceId); }
+  }
+
+  private composerComposing(): boolean {
+    return this.composerReady && !!this.composer.controller.getPreviewText()?.value;
+  }
+
+  private observeStopKey(event: KeyEvent): void {
+    if (event.type === KeyType.Down) { this.stopSequence.disarm(); }
+    if (STOP_MODIFIER_KEYS.includes(event.keyCode) && (event.type === KeyType.Down || event.type === KeyType.Up)) {
+      this.stopSequence.updateModifier(event.deviceId, event.keyCode, event.type === KeyType.Down);
+    }
+  }
+
   private transcriptRowCount(): number {
     const snapshot = this.snapshot;
     return this.transcriptRows.length + (snapshot?.submissionEchoes.length ?? 0) +
@@ -1850,6 +1909,7 @@ export struct DesktopConversationPane {
   }
 
   private composerKey(event: KeyEvent): boolean {
+    this.composeEscapePreIme(event);
     if (this.deleteComposerQuote(event)) { return true; }
     if (event.type === KeyType.Down && event.keyCode === KeyCode.KEYCODE_ENTER &&
       event.getModifierKeyState?.(['Shift']) === true) {
@@ -2115,6 +2175,7 @@ export struct DesktopConversationPane {
   }
 
   private pendingInteractionChanged(): void {
+    this.stopSequence.retain(this.sessionId, this.stopShortcutTurn());
     if (this.palette && this.visibleInteraction().length > 0) { this.closePalette(); }
   }
 
@@ -2258,6 +2319,7 @@ export struct DesktopConversationPane {
   }
 
   private selectView(trajectory: boolean): void {
+    this.stopSequence.reset();
     if (!this.developerTools) { return; }
     if (trajectory) { this.cancelConversationWidth(); this.closeSessionPanelOverlay(false); }
     this.showTrajectory = trajectory;
@@ -2835,6 +2897,8 @@ export struct DesktopConversationPane {
         .onCopy((event: CopyEvent): void => this.copyComposerSelection(event, false))
         .onCut((event: CutEvent): void => this.copyComposerSelection(event, true))
         .onKeyPreIme((event: KeyEvent): boolean => this.composerKey(event))
+        .onKeyEvent((event: KeyEvent): boolean => this.stopShortcutKey(event, 'composer'))
+        .onBlur((): void => { this.stopSequence.reset(); })
         .onSubmit((_key: EnterKeyType, event: SubmitEvent): void => {
           event.keepEditableState();
           if (this.hasDraft()) { this.handleSend(); }
@@ -2926,6 +2990,7 @@ export struct DesktopConversationPane {
     .border({ width: 1, radius: 20, color: this.attachmentOver ? $r('sys.color.brand') : Color.Transparent })
     .backgroundColor($r('app.color.workspace_panel'))
     .allowDrop(DESKTOP_ATTACHMENT_DROP_TYPES)
+    .onKeyEvent((event: KeyEvent): boolean => this.stopShortcutKey(event, 'composer'))
     .onDragEnter((): void => { this.attachmentOver = this.acceptsAttachments(); })
     .onDragMove((event: DragEvent): void => {
       event.setResult(this.acceptsAttachments() ? DragResult.DROP_ENABLED : DragResult.DROP_DISABLED);
@@ -3128,6 +3193,8 @@ export struct DesktopConversationPane {
         .cachedCount(2)
         .maintainVisibleContentPosition(true)
         .scrollBar(BarState.Auto)
+        .onKeyEvent((event: KeyEvent): boolean => this.stopShortcutKey(event, 'transcript'))
+        .onBlur((): void => { this.stopSequence.reset(); })
         .onWillScroll((offset: number, _state: ScrollState, source: ScrollSource): void => {
           this.yieldTailToReader(offset, source);
         })
@@ -3318,6 +3385,8 @@ export struct DesktopConversationPane {
         this.SessionPanel()
       }
     }.width('100%').height('100%').onKeyEvent((event: KeyEvent): boolean => {
+      if (event.type === KeyType.Down) { this.stopSequence.disarm(); }
+      else if (event.type === KeyType.Up && event.keyCode === KeyCode.KEYCODE_ESCAPE) { this.stopSequence.release(event.deviceId); }
       if (this.sessionPanelDragSection !== undefined && event.type === KeyType.Down && event.keyCode === KeyCode.KEYCODE_ESCAPE) {
         this.cancelSessionPanelDrag();
         event.stopPropagation();
