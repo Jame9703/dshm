@@ -1,7 +1,12 @@
+import { KeyCode } from '@kit.InputKit';
+
 @Component
-export struct DesktopWorkspaceRenameDialog {
+export struct DesktopRenameDialog {
+  title: ResourceStr = '';
+  nameLabel: Resource = $r('app.string.desktop_session_rename_name');
+  titleKey: string = '';
   initialTitle: string = '';
-  storedTitle: string = '';
+  storedTitle?: string;
   @Prop takenTitles: string[] = [];
   @Prop pending: boolean = false;
   @Prop problem: ResourceStr = '';
@@ -11,6 +16,7 @@ export struct DesktopWorkspaceRenameDialog {
   @State private draft: string = '';
   @State private composing: boolean = false;
   private controller: TextInputController = new TextInputController();
+  private compositionEnter: number = 0;
 
   aboutToAppear(): void {
     this.draft = this.initialTitle;
@@ -30,10 +36,21 @@ export struct DesktopWorkspaceRenameDialog {
     if (this.ready()) { this.onConfirm(this.draft.trim()); }
   }
 
+  private beforeInputMethod(event: KeyEvent): boolean {
+    const key = event.keyCode;
+    if (key !== KeyCode.KEYCODE_ENTER && key !== KeyCode.KEYCODE_NUMPAD_ENTER) { return false; }
+    if (event.type === KeyType.Up && key === this.compositionEnter) { this.compositionEnter = 0; }
+    if (event.type !== KeyType.Down) { return false; }
+    if (this.composing) { this.compositionEnter = key; }
+    if (this.compositionEnter !== 0 || !this.ready()) { return false; }
+    this.submit();
+    return true;
+  }
+
   build() {
     Column({ space: 13 }) {
       Row({ space: 8 }) {
-        Text($r('app.string.desktop_workspace_rename_title')).key('desktopWorkspaceRenameTitle')
+        Text(this.title).key(this.titleKey)
           .fontSize(18).fontWeight(FontWeight.Medium).layoutWeight(1)
         Button({ type: ButtonType.Circle, buttonStyle: ButtonStyleMode.TEXTUAL }) {
           Image($r('app.media.dsh_dock_close')).width(14).height(14).supportSvg2(true).accessibilityLevel('no')
@@ -42,7 +59,7 @@ export struct DesktopWorkspaceRenameDialog {
       }.width('100%')
       TextInput({ text: this.draft, controller: this.controller })
         .key('desktopWorkspaceRenameInput').defaultFocus(true).enabled(!this.pending)
-        .accessibilityText($r('app.string.desktop_workspace_rename_name')).enterKeyType(EnterKeyType.Done)
+        .accessibilityText(this.nameLabel).enterKeyType(EnterKeyType.Done)
         .onFocus((): void => {
           this.controller.setTextSelection(0, this.draft.length, { menuPolicy: MenuPolicy.HIDE });
         })
@@ -53,8 +70,9 @@ export struct DesktopWorkspaceRenameDialog {
             this.onChangeTitle();
           }
         })
+        .onKeyPreIme((event: KeyEvent): boolean => this.beforeInputMethod(event))
         .onSubmit((_enter: EnterKeyType, event: SubmitEvent): void => {
-          if (this.ready()) { this.submit(); }
+          if (this.compositionEnter === 0 && this.ready()) { this.submit(); }
           else { event.keepEditableState(); }
         })
       if (this.duplicate()) {

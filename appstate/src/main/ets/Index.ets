@@ -26,7 +26,7 @@ export {
 } from './model/SpeechPcm';
 
 // ── 会话列表 ──
-export { projectSessionList, sessionListEndpoint, sessionListPayload } from './model/SessionList';
+export { projectSessionList, sessionListEndpoint, sessionListPayload, sessionListStoredTitle } from './model/SessionList';
 export type { SessionListItem, SessionListPage } from './model/SessionList';
 
 // ── 轨迹与待决的呈现层契约 ──

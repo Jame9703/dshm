@@ -13,15 +13,31 @@ struct DesktopFontFamilyRow {
   hint: Resource = $r('app.string.desktop_theme_family_hint');
   onCommit: (value: string) => void = (_value: string): void => {};
   @State private draft: string = '';
+  private composing: boolean = false;
 
   aboutToAppear(): void { this.syncDraft(); }
 
-  private syncDraft(): void { this.draft = this.current; }
+  private syncDraft(): void {
+    this.composing = false;
+    this.draft = this.current;
+  }
+
+  private changeDraft(value: string, preview?: PreviewText): void {
+    this.composing = (preview?.value.length ?? 0) > 0;
+    if (!this.composing) { this.draft = value; }
+  }
 
   private commit(): void {
-    if (this.locked || this.draft === this.current) { return; }
+    if (this.locked || this.composing || this.draft === this.current) { return; }
     this.draft = desktopFontDocumentValue(this.draft);
     if (this.draft !== this.current) { this.onCommit(this.draft); }
+  }
+
+  private submit(event: SubmitEvent): void {
+    if (this.composing) { event.keepEditableState(); return; }
+    if (this.locked) { return; }
+    this.draft = event.text;
+    this.commit();
   }
 
   build() {
@@ -31,9 +47,9 @@ struct DesktopFontFamilyRow {
       TextInput({ text: this.draft, placeholder: $r('app.string.desktop_theme_font_default') })
         .key('desktopThemeField-' + this.field).width('100%').height(36).borderRadius(8).maxLength(200)
         .fontSize(14).enabled(!this.locked).accessibilityText(this.label)
-        .onChange((value: string): void => { this.draft = value; })
+        .onChange((value: string, preview?: PreviewText): void => { this.changeDraft(value, preview); })
         .onBlur((): void => { this.commit(); })
-        .onSubmit((): void => { this.commit(); })
+        .onSubmit((_enter: EnterKeyType, event: SubmitEvent): void => { this.submit(event); })
     }.width('100%').alignItems(HorizontalAlign.Start)
   }
 }

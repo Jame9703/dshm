@@ -3,6 +3,9 @@ import type { DuplexStream } from 'connection';
 import { DesktopHostActions, desktopHostItems, desktopHostProblem } from './DesktopHostActions';
 import { desktopTerminalLaunchShell, readDesktopTerminalShells } from './DesktopTerminalShells';
 import type { DesktopShellCatalog, DesktopTerminalShellPreference } from './DesktopTerminalShells';
+import { desktopTerminalInputChunks, desktopTerminalResizeInput, desktopTerminalUtf8Bytes, desktopTerminalWriteInput,
+  DESKTOP_TERMINAL_FOCUS_OUT } from './DesktopTerminalInput';
+import type { DesktopTerminalInput } from './DesktopTerminalInput';
 import { loadTerminalEmulator } from './terminal/TerminalEmulator';
 import type { TerminalEmulator, TerminalEmulatorFactory, TerminalLinkRange, TerminalPaintFrame } from './terminal/TerminalEmulator';
 import type { TerminalMouseInput, TerminalMouseModes } from './terminal/TerminalEmulator';
@@ -43,18 +46,10 @@ interface DesktopTerminalCreateAttempt {
   request: Record<string, Object>;
 }
 
-interface TerminalInput {
-  type: string;
-  data: string;
-  typed: boolean;
-  cols: number;
-  rows: number;
-}
-
 interface ClosingTerminalFocus {
   stream: DuplexStream;
   waitAck: number;
-  focusSequence: number;
+  focusInput: DesktopTerminalInput;
   timer: number;
 }
 
@@ -70,25 +65,10 @@ export type DesktopTerminalReplacement = (sessionId: string, oldId: string, row:
 const MAX_INPUT_QUEUE: number = 32768;
 const ACK_TIMEOUT_MS: number = 10000;
 const FOCUS_CLOSE_TIMEOUT_MS: number = 1000;
-const FOCUS_OUT: string = '\x1b[O';
 const INVALID_TERMINAL_OUTPUT: string = '终端输出不连续，请重连以恢复画面';
 const TERMINAL_INPUT_NOT_CONFIRMED: string = '终端未确认输入，请重连';
 const DEFAULT_COLS: number = 80;
 const DEFAULT_ROWS: number = 24;
-
-function utf8Bytes(value: string): number {
-  let bytes = 0;
-  for (let index = 0; index < value.length; index++) {
-    const code = value.codePointAt(index) ?? 0;
-    if (code > 0xFFFF) {
-      bytes += 4;
-      index++;
-    } else {
-      bytes += code > 0x7FF ? 3 : code > 0x7F ? 2 : 1;
-    }
-  }
-  return bytes;
-}
 
 export class DesktopTerminalClient {
   private readonly host: DesktopHostActions;
@@ -130,16 +110,18 @@ export class DesktopTerminalClient {
   private maxRows: number = 160;
   private scrollback: number = 1000;
   private maxInputBytes: number = 16384;
-  private maxFrameBytes: number = 32768;
+  private maxBufferedBytes: number = 2 * 1024 * 1024;
+  private maxFrameBytes: number = Number.MAX_SAFE_INTEGER;
+  private frameOverheadBytes: number = 0;
   private generation: number = 0;
   private lastOutput: number = -1;
   private lastInput: number = 0;
-  private waitAck: number = 0;
-  private waitingFocusOut: boolean = false;
+  private pendingInput?: DesktopTerminalInput;
   private ackTimer: number = -1;
   private paintTimer: number = -1;
   private queueBytes: number = 0;
-  private queue: TerminalInput[] = [];
+  private bufferedFrameBytes: number = 0;
+  private queue: DesktopTerminalInput[] = [];
   private stopWatch?: () => void;
   private stopRetentionObservation?: () => void;
   private stream?: DuplexStream;
@@ -209,6 +191,7 @@ export class DesktopTerminalClient {
     this.maxRows = getNumber(replies[1].value, 'maxRows') ?? this.maxRows;
     this.scrollback = getNumber(replies[1].value, 'scrollback') ?? this.scrollback;
     this.maxInputBytes = getNumber(replies[1].value, 'maxInputBytes') ?? this.maxInputBytes;
+    this.maxBufferedBytes = getNumber(replies[1].value, 'maxBufferedBytes') ?? this.maxBufferedBytes;
     this.setTerminals(desktopHostItems(replies[0]));
     const preferred = this.terminals.find((row: DesktopTerminalRow): boolean => row.id === preferredId);
     if (preferred !== undefined || (preferredId && !this.hiddenTerminal(preferredId) && this.openInNewTab !== undefined)) {
@@ -433,33 +416,26 @@ export class DesktopTerminalClient {
     if (!this.writable || this.stream === undefined || text.length === 0) {
       return;
     }
-    const bytes = utf8Bytes(text);
+    const bytes = desktopTerminalUtf8Bytes(text);
     if (this.queueBytes + bytes > MAX_INPUT_QUEUE) {
-      this.error = '待发送输入已满';
-      this.publish();
+      this.inputFull();
       return;
     }
-    const maximum = Math.min(this.maxInputBytes, Math.floor((this.maxFrameBytes - 100) / 6));
-    if (maximum < 4) {
+    const chunks = desktopTerminalInputChunks(text, typed, this.lastInput + this.queue.length + 1,
+      this.maxInputBytes, Math.min(this.maxFrameBytes, this.maxBufferedBytes), this.frameOverheadBytes);
+    if (chunks === undefined) {
       this.error = '宿主的终端输入限制过小';
       this.publish();
       return;
     }
-    let from = 0;
-    let size = 0;
-    for (let index = 0; index < text.length;) {
-      const code = text.codePointAt(index) ?? 0;
-      const count = code > 0xFFFF ? 2 : 1;
-      const cost = count === 2 ? 4 : code > 0x7FF ? 3 : code > 0x7F ? 2 : 1;
-      if (size + cost > maximum) {
-        this.enqueueText(text.slice(from, index), size, typed);
-        from = index;
-        size = 0;
-      }
-      size += cost;
-      index += count;
+    const frames = chunks.reduce((total: number, input: DesktopTerminalInput): number => total + input.frameBytes, 0);
+    if (this.bufferedFrameBytes + frames > this.maxBufferedBytes) {
+      this.inputFull();
+      return;
     }
-    this.enqueueText(text.slice(from), size, typed);
+    this.queue = this.queue.concat(chunks);
+    this.queueBytes += bytes;
+    this.bufferedFrameBytes += frames;
     this.sendNext();
   }
 
@@ -639,9 +615,17 @@ export class DesktopTerminalClient {
         this.ended(this.generation, INVALID_TERMINAL_OUTPUT);
         return;
       }
+      const window = getRecord(value, 'inputWindow');
+      const maxFrame = window === undefined ? Number.MAX_SAFE_INTEGER : getNumber(window, 'maxBytes') ?? -1;
+      const overhead = window === undefined ? 0 : getNumber(window, 'frameOverheadBytes') ?? -1;
+      if (!Number.isSafeInteger(maxFrame) || maxFrame <= 0 || !Number.isSafeInteger(overhead) || overhead < 0) {
+        this.ended(this.generation, INVALID_TERMINAL_OUTPUT);
+        return;
+      }
       this.updateTerminalInfo(info);
       this.writable = getBoolean(value, 'writable') === true && this.selectedRow()?.state !== 'exited';
-      this.maxFrameBytes = getNumber(getRecord(value, 'inputWindow'), 'maxFrameBytes') ?? this.maxFrameBytes;
+      this.maxFrameBytes = maxFrame;
+      this.frameOverheadBytes = overhead;
       this.lastOutput = sequence;
       const retained = this.retainedColors;
       const overrides = this.emulator?.readColorOverrides() ??
@@ -680,18 +664,21 @@ export class DesktopTerminalClient {
       this.publish();
       this.draw();
     } else if (kind === 'ack') {
-      if (this.waitAck === 0 || getNumber(value, 'sequence') !== this.waitAck) {
+      const pending = this.pendingInput;
+      if (pending === undefined || getNumber(value, 'sequence') !== pending.sequence) {
         this.ended(this.generation, TERMINAL_INPUT_NOT_CONFIRMED);
         return;
       }
       clearTimeout(this.ackTimer);
-      this.waitAck = 0;
-      this.waitingFocusOut = false;
+      this.pendingInput = undefined;
+      this.queueBytes -= pending.inputBytes;
+      this.bufferedFrameBytes -= pending.frameBytes;
       const refusal = getString(value, 'refusal');
       if (refusal) {
         this.writable = false;
         this.queue = [];
         this.queueBytes = 0;
+        this.bufferedFrameBytes = 0;
         this.error = refusal === 'read-only' ? '另一窗口持有输入控制' : '终端已停止运行';
         this.publish();
       } else {
@@ -716,49 +703,40 @@ export class DesktopTerminalClient {
     if (!this.writable || (cols === this.cols && rows === this.rows)) {
       return;
     }
-    const last = this.queue[this.queue.length - 1];
-    if (last?.type === 'resize') {
-      last.cols = cols;
-      last.rows = rows;
-    } else {
-      this.queue.push({ type: 'resize', data: '', typed: false, cols: cols, rows: rows });
-    }
+    const index = this.queue.length - 1;
+    const last = this.queue[index];
+    const prior = last?.type === 'resize' ? last : undefined;
+    const resize = desktopTerminalResizeInput(prior?.sequence ?? (this.lastInput + this.queue.length + 1),
+      cols, rows, this.frameOverheadBytes);
+    const buffered = this.bufferedFrameBytes + resize.frameBytes - (prior?.frameBytes ?? 0);
+    if (resize.frameBytes > this.maxFrameBytes || buffered > this.maxBufferedBytes) { this.inputFull(); return; }
+    if (prior === undefined) { this.queue.push(resize); }
+    else { this.queue[index] = resize; }
+    this.bufferedFrameBytes = buffered;
     this.sendNext();
   }
 
-  private enqueueText(text: string, bytes: number, typed: boolean): void {
-    if (bytes > 0) {
-      this.queue.push({ type: 'write', data: text, typed: typed, cols: 0, rows: 0 });
-      this.queueBytes += bytes;
-    }
+  private inputFull(): void {
+    this.error = '待发送输入已满';
+    this.publish();
   }
 
   private async sendNext(): Promise<void> {
     const stream = this.stream;
-    if (!this.writable || stream === undefined || this.waitAck > 0 || this.queue.length === 0) {
+    if (!this.writable || stream === undefined || this.pendingInput !== undefined || this.queue.length === 0) {
       return;
     }
     const next = this.queue.shift();
     if (next === undefined) {
       return;
     }
-    const sequence = ++this.lastInput;
-    this.waitAck = sequence;
-    this.waitingFocusOut = next.type === 'write' && !next.typed && next.data === FOCUS_OUT;
+    this.lastInput = next.sequence;
+    this.pendingInput = next;
     const generation = this.generation;
-    const payload: Record<string, Object> = { 'type': next.type, 'sequence': sequence };
-    if (next.type === 'write') {
-      payload['data'] = next.data;
-      payload['typed'] = next.typed;
-      this.queueBytes -= utf8Bytes(next.data);
-    } else {
-      payload['cols'] = next.cols;
-      payload['rows'] = next.rows;
-    }
     this.ackTimer = setTimeout((): void => {
       this.ended(generation, TERMINAL_INPUT_NOT_CONFIRMED);
     }, ACK_TIMEOUT_MS);
-    if (!(await stream.send(payload))) {
+    if (!(await stream.send(next.payload))) {
       this.ended(generation, '终端输入发送失败，请重连');
     }
   }
@@ -803,13 +781,15 @@ export class DesktopTerminalClient {
   }
 
   private holdStreamForFocus(stream: DuplexStream, generation: number): boolean {
-    if (!this.writable || this.waitAck === 0 || (!this.waitingFocusOut &&
-      !this.queue.some((item: TerminalInput): boolean => item.type === 'write' && !item.typed && item.data === FOCUS_OUT))) {
+    const pending = this.pendingInput;
+    if (!this.writable || pending === undefined || (!pending.focusOut &&
+      !this.queue.some((item: DesktopTerminalInput): boolean => item.focusOut))) {
       return false;
     }
     // Keep the old attachment until the final focus-out is acknowledged. Unsent typing is discarded as on regular detach.
-    const closing: ClosingTerminalFocus = { stream: stream, waitAck: this.waitAck,
-      focusSequence: this.waitingFocusOut ? this.waitAck : this.lastInput + 1,
+    const focus = pending.focusOut ? pending :
+      desktopTerminalWriteInput(this.lastInput + 1, DESKTOP_TERMINAL_FOCUS_OUT, false, this.frameOverheadBytes);
+    const closing: ClosingTerminalFocus = { stream: stream, waitAck: pending.sequence, focusInput: focus,
       timer: setTimeout((): void => { this.closeFocusStream(generation); }, FOCUS_CLOSE_TIMEOUT_MS) };
     this.closingFocus.set(generation, closing);
     return true;
@@ -819,14 +799,12 @@ export class DesktopTerminalClient {
     const closing = this.closingFocus.get(generation);
     if (closing === undefined || getString(value, 'type') !== 'ack' ||
       getNumber(value, 'sequence') !== closing.waitAck) { return; }
-    if (closing.waitAck === closing.focusSequence || getString(value, 'refusal')) {
+    if (closing.waitAck === closing.focusInput.sequence || getString(value, 'refusal')) {
       this.closeFocusStream(generation);
       return;
     }
-    closing.waitAck = closing.focusSequence;
-    const focusOut: Record<string, Object> = { 'type': 'write', 'sequence': closing.focusSequence,
-      'data': FOCUS_OUT, 'typed': false };
-    closing.stream.send(focusOut).then((sent: boolean): void => {
+    closing.waitAck = closing.focusInput.sequence;
+    closing.stream.send(closing.focusInput.payload).then((sent: boolean): void => {
       if (!sent) { this.closeFocusStream(generation); }
     }).catch((): void => { this.closeFocusStream(generation); });
   }
@@ -860,13 +838,13 @@ export class DesktopTerminalClient {
     this.writable = false;
     this.lastOutput = -1;
     this.lastInput = 0;
-    this.waitAck = 0;
-    this.waitingFocusOut = false;
+    this.pendingInput = undefined;
     clearTimeout(this.ackTimer);
     clearTimeout(this.paintTimer);
     this.paintTimer = -1;
     this.queue = [];
     this.queueBytes = 0;
+    this.bufferedFrameBytes = 0;
   }
 
   private publish(): void {

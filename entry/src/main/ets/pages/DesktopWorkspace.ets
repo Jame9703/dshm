@@ -78,7 +78,7 @@ import { desktopMenuOptions, desktopPluginEntryItems } from '../desktop/DesktopM
 import { DesktopPluginsPane } from '../desktop/DesktopPluginsPane';
 import { DesktopSchedulePane } from '../desktop/DesktopSchedulePane';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { followSessionAddress, followSubagentAddress, projectSessionPage } from 'appstate';
+import { followSessionAddress, followSubagentAddress, projectSessionPage, sessionListStoredTitle } from 'appstate';
 import type { ModelSelection, QueueActionBody, SessionListItem } from 'appstate';
 import { DesktopConversationPane } from '../desktop/DesktopConversationPane';
 import { DesktopTimelinePane } from '../desktop/DesktopTimelinePane';
@@ -91,6 +91,7 @@ import { DesktopDockChatPane } from '../desktop/DesktopDockChatPane';
 import { DesktopReplyMedia } from '../desktop/DesktopReplyMedia';
 import type { DesktopDockChatActions } from '../desktop/DesktopDockChatPane';
 import { EMPTY_DESKTOP_DRAFT, sameDesktopDraft, serializeDesktopDraftPrompt } from '../desktop/DesktopDraftReferences';
+import { DesktopComposerDraftStore } from '../desktop/DesktopComposerDraftStore';
 import type { DesktopComposerDraft } from '../desktop/DesktopDraftReferences';
 import { DesktopShortcutDialog } from '../desktop/DesktopShortcutDialog';
 import { DesktopShortcut, desktopShortcutEqual, desktopShortcutFromEvent, desktopShortcutIsDockCommand, desktopShortcutLabels,
@@ -115,7 +116,7 @@ import type { DesktopDraftAttachment, DesktopMediaAttachment } from '../desktop/
 import type { DesktopUnreadSession } from '../desktop/DesktopSessionReading';
 import { DesktopArchiveDialog, DesktopArchiveFilter, desktopArchiveActivity } from '../desktop/DesktopSessionArchive';
 import { DesktopWorkspaceRemovalDialog } from '../desktop/DesktopWorkspaceRemovalDialog';
-import { DesktopWorkspaceRenameDialog } from '../desktop/DesktopWorkspaceRenameDialog';
+import { DesktopRenameDialog } from '../desktop/DesktopRenameDialog';
 import { DesktopArchivedSessionAccess } from '../desktop/DesktopArchivedSessionAccess';
 import type { DesktopArchiveNotice, DesktopArchiveRequest } from '../desktop/DesktopSessionArchive';
 import type { DesktopConversation, DesktopConversationSnapshot } from '../desktop/DesktopConversation';
@@ -377,14 +378,14 @@ struct DesktopWorkspace {
   private readonly sidebarOverflowBounds: Map<string, Area> = new Map<string, Area>();
   @State private readingReady: boolean = false;
   @State private renameOpen: boolean = false;
-  @State private renameDraft: string = '';
-  @State private workspaceRenamePending: boolean = false;
-  @State private workspaceRenameProblem: ResourceStr = '';
+  @State private renamePending: boolean = false;
+  @State private renameProblem: ResourceStr = '';
   private renameDialog: number = -1;
   private renameDialogVersion: number = 0;
   private renameId: string = '';
   private renameWorkspace: boolean = false;
-  private workspaceRenameStored: string = '';
+  private renameInitial: string = '';
+  private renameStoredTitle?: string;
   private archivedRenameOwner?: DesktopWorkspaceData;
   @State private chat: DesktopConversationSnapshot | undefined = undefined;
   @State private timelineLocation?: DesktopTimelineLocation = undefined;
@@ -429,7 +430,8 @@ struct DesktopWorkspace {
   private nextSessionFeedbackNotice: number = 0;
   private readonly sessionFeedbackTimers = new Map<string, number>();
   private readonly sessionFeedbackSeatVersions = new Map<string, number>();
-  private readonly drafts: Map<string, DesktopComposerDraft> = new Map<string, DesktopComposerDraft>();
+  private composerDraftStore?: DesktopComposerDraftStore;
+  private composerDraftHost: string = '';
 
   @State private groups: DesktopWorkspaceGroup[] = [];
   @State private sessionSummaries: SessionListItem[] = [];
@@ -549,6 +551,7 @@ struct DesktopWorkspace {
   }
 
   aboutToDisappear(): void {
+    this.composerDraftStore?.flush();
     this.replyMedia.release();
     this.dockBrowserRefreshes.clear();
     this.pressedDockShortcuts.clear();
@@ -594,6 +597,7 @@ struct DesktopWorkspace {
   }
 
   onPageHide(): void {
+    this.composerDraftStore?.flush();
     this.pageVisible = false;
     this.resetSessionFeedbackNotices();
     this.clearArchivedAccess();
@@ -706,6 +710,10 @@ struct DesktopWorkspace {
     this.logExports.reset();
     this.settingsWebSection = '';
     const host = desktopWorkspaceSelectionHost(this.hostUrl);
+    if (this.composerDraftHost !== host) {
+      this.composerDraftStore?.flush();
+      this.composerDraftHost = host;
+    }
     this.dockTabContext = undefined;
     if (host && host !== this.selectionHost) {
       if (this.selectionHost) {
@@ -1153,15 +1161,15 @@ struct DesktopWorkspace {
     return ancestors;
   }
 
-  private showRename(id: string, workspace: boolean, title: ResourceStr, archivedOwner?: DesktopWorkspaceData): void {
-    if (this.renameOpen || this.workspaceBusy) { return; }
+  private showRename(id: string, workspace: boolean, title: string, archivedOwner?: DesktopWorkspaceData): void {
+    if (!this.pageActive || !this.pageVisible || this.data === undefined || this.renameOpen || this.workspaceBusy) { return; }
     const group = workspace ? this.groups.find((row: DesktopWorkspaceGroup): boolean => row.id === id) : undefined;
     if (workspace && group === undefined) { return; }
     this.renameId = id;
     this.renameWorkspace = workspace;
-    this.workspaceRenameStored = group?.storedTitle ?? '';
+    this.renameStoredTitle = workspace ? group?.storedTitle ?? '' : undefined;
     this.archivedRenameOwner = archivedOwner;
-    this.renameDraft = this.accessibilityLabel(title);
+    this.renameInitial = title;
     this.renameOpen = true;
     this.openRename();
   }
@@ -1177,7 +1185,7 @@ struct DesktopWorkspace {
         autoCancel: true, systemMaterial: material,
         backgroundColor: material === undefined ? $r('app.color.workspace_panel') : undefined,
         onWillDismiss: (action): void => {
-          if (version !== this.renameDialogVersion || !this.workspaceRenamePending) { action.dismiss(); }
+          if (version !== this.renameDialogVersion || !this.renamePending) { action.dismiss(); }
         },
         onDidDisappear: (): void => {
           if (version === this.renameDialogVersion) {
@@ -1198,25 +1206,10 @@ struct DesktopWorkspace {
     this.renameDialog = -1;
     this.renameOpen = false;
     this.archivedRenameOwner = undefined;
-    this.workspaceRenamePending = false;
-    this.workspaceRenameProblem = '';
-    this.workspaceRenameStored = '';
+    this.renamePending = false;
+    this.renameProblem = '';
+    this.renameStoredTitle = undefined;
     if (id >= 0) { this.getUIContext().getPromptAction().closeCustomDialog(id); }
-  }
-
-  private async rename(): Promise<void> {
-    const title = this.renameDraft.trim();
-    if (!title || this.workspaceBusy) {
-      return;
-    }
-    const id = this.renameId;
-    const version = this.renameDialogVersion;
-    const archivedOwner = this.archivedRenameOwner;
-    if (archivedOwner !== undefined && (!this.renameOpen || archivedOwner !== this.data ||
-      !this.pageActive || !this.pageVisible || !this.canEditArchivedSession(id, SESSION_RENAME_ENDPOINT))) { return; }
-    if (await this.manage(SESSION_RENAME_ENDPOINT, { 'sessionId': id, 'title': title })) {
-      if (version === this.renameDialogVersion) { this.closeRename(); }
-    }
   }
 
   private workspaceRenameTitles(): string[] {
@@ -1224,24 +1217,30 @@ struct DesktopWorkspace {
       .map((row: DesktopWorkspaceGroup): string => row.storedTitle ?? '');
   }
 
-  private async submitWorkspaceRename(title: string, version: number): Promise<void> {
+  private async submitRename(title: string, version: number): Promise<void> {
     const owner = this.data;
     const id = this.renameId;
-    if (owner === undefined || !this.pageActive || !this.pageVisible || !this.renameOpen || !this.renameWorkspace ||
-      version !== this.renameDialogVersion || this.workspaceRenamePending || this.workspaceBusy ||
-      !title || title === this.workspaceRenameStored || this.workspaceRenameTitles().includes(title)) { return; }
-    this.workspaceRenamePending = true;
-    this.workspaceRenameProblem = '';
+    const workspace = this.renameWorkspace;
+    if (owner === undefined || !this.pageActive || !this.pageVisible || !this.renameOpen ||
+      version !== this.renameDialogVersion || this.renamePending || this.workspaceBusy || !title) { return; }
+    if (workspace && (title === this.renameStoredTitle || this.workspaceRenameTitles().includes(title))) { return; }
+    if (this.archivedRenameOwner !== undefined &&
+      !this.archivedActionCurrent(this.archivedRenameOwner, id, SESSION_RENAME_ENDPOINT)) { return; }
+    this.renamePending = true;
+    this.renameProblem = '';
     let problem: ResourceStr = '';
     try {
-      problem = await owner.manage(WORKSPACE_RENAME_ENDPOINT, { 'workspaceId': id, 'title': title });
-    } catch (_) { problem = $r('app.string.desktop_workspace_rename_error'); }
+      problem = await owner.manage(workspace ? WORKSPACE_RENAME_ENDPOINT : SESSION_RENAME_ENDPOINT,
+        workspace ? { 'workspaceId': id, 'title': title } : { 'sessionId': id, 'title': title });
+    } catch (_) {
+      problem = workspace ? $r('app.string.desktop_workspace_rename_error') : $r('app.string.desktop_session_rename_error');
+    }
     if (this.data !== owner || version !== this.renameDialogVersion || !this.pageActive) { return; }
     if (!problem) {
       this.closeRename();
     } else {
-      this.workspaceRenamePending = false;
-      this.workspaceRenameProblem = problem;
+      this.renamePending = false;
+      this.renameProblem = problem;
     }
   }
 
@@ -1266,7 +1265,7 @@ struct DesktopWorkspace {
   private workspaceActions(group: DesktopWorkspaceGroup): MenuElement[] {
     return [
       { value: $r('app.string.desktop_workspace_rename_confirm'), icon: $r('app.media.dsh_dock_edit'),
-        action: (): void => { this.showRename(group.id, true, group.title); } },
+        action: (): void => { this.showRename(group.id, true, this.accessibilityLabel(group.title)); } },
       { value: $r('app.string.desktop_workspace_removal_title'), icon: $r('app.media.dsh_dock_trash'),
         action: (): void => { this.openWorkspaceRemoval(group); } }
     ];
@@ -1370,7 +1369,7 @@ struct DesktopWorkspace {
       if (this.canEditArchivedSession(session.id, SESSION_RENAME_ENDPOINT)) {
         actions.push({ value: '重命名会话', icon: $r('app.media.dsh_dock_edit'), action: (): void => {
           if (this.archivedActionCurrent(owner, session.id, SESSION_RENAME_ENDPOINT)) {
-            this.showRename(session.id, false, this.sessionLabel(session), owner);
+            this.showRename(session.id, false, sessionListStoredTitle(session), owner);
           }
         } });
       }
@@ -1396,7 +1395,7 @@ struct DesktopWorkspace {
         this.manage(pinned ? 'workspace/unpinSession' : 'workspace/pinSession', { 'sessionId': session.id });
       } },
       { value: '重命名会话', icon: $r('app.media.dsh_dock_edit'),
-        action: (): void => { this.showRename(session.id, false, this.sessionLabel(session)); } },
+        action: (): void => { this.showRename(session.id, false, sessionListStoredTitle(session)); } },
       { value: unread ? '标为已读' : '标为未读', enabled: this.readingReady,
         icon: unread ? $r('app.media.dsh_session_mail_read_outline') : $r('app.media.dsh_session_mail_unread_outline'),
         action: (): void => { this.markReading(session.id, !unread); } },
@@ -1709,7 +1708,7 @@ struct DesktopWorkspace {
     if (key === DesktopShortcut.FORK) {
       this.forkFrom(session.id);
     } else if (key === DesktopShortcut.RENAME && !detailOpen) {
-      this.showRename(session.id, false, this.sessionLabel(session));
+      this.showRename(session.id, false, sessionListStoredTitle(session));
     } else if (key === DesktopShortcut.TOGGLE_READ && !detailOpen && this.readingReady) {
       this.markReading(session.id);
     } else {
@@ -2016,7 +2015,7 @@ struct DesktopWorkspace {
       this.closeFeedback();
       this.resetSessionFeedbackNotices();
       this.closeImagePreview();
-      this.draft = this.drafts.get(session.id) ?? EMPTY_DESKTOP_DRAFT;
+      this.draft = this.readDraft(session.id);
       this.attachments = this.attachmentsBySession.get(session.id) ?? [];
       this.chatError = '';
     }
@@ -2078,16 +2077,31 @@ struct DesktopWorkspace {
     this.panel = 'session';
   }
 
-  private changeDraft(session: string, value: DesktopComposerDraft): void {
-    if (session && this.sessionId === session) {
-      this.storeDraft(session, value);
+  private draftStore(): DesktopComposerDraftStore {
+    if (this.composerDraftStore === undefined) {
+      this.composerDraftStore = new DesktopComposerDraftStore(this.getUIContext().getHostContext());
     }
+    return this.composerDraftStore;
+  }
+
+  private readDraft(session: string): DesktopComposerDraft {
+    return session && this.composerDraftHost ?
+      this.draftStore().read(this.composerDraftHost, session) : EMPTY_DESKTOP_DRAFT;
+  }
+
+  private mainDraftWriter(data: DesktopWorkspaceData | undefined): (session: string, value: DesktopComposerDraft) => void {
+    const host = this.composerDraftHost;
+    return (session: string, value: DesktopComposerDraft): void => {
+      if (this.pageActive && data !== undefined && this.data === data && this.composerDraftHost === host &&
+        this.sessionId === session) {
+        this.storeDraft(session, value);
+      }
+    };
   }
 
   private storeDraft(session: string, value: DesktopComposerDraft): void {
-    if (!session) { return; }
-    if (value.text.length > 0) { this.drafts.set(session, value); }
-    else { this.drafts.delete(session); }
+    if (!session || !this.composerDraftHost) { return; }
+    this.draftStore().write(this.composerDraftHost, session, value);
     if (this.sessionId === session) { this.draft = value; }
   }
 
@@ -2171,7 +2185,7 @@ struct DesktopWorkspace {
     if (group === undefined || session === undefined) { return; }
     this.pendingNewSession = undefined;
     if (pending.prompt) {
-      const draft = this.drafts.get(pending.id) ?? EMPTY_DESKTOP_DRAFT;
+      const draft = this.readDraft(pending.id);
       this.storeDraft(pending.id, { text: draft.text ? draft.text + '\n' + pending.prompt : pending.prompt,
         references: draft.references });
     }
@@ -2211,12 +2225,9 @@ struct DesktopWorkspace {
       return error;
     }
     this.busySessions = this.busySessions.filter((other: string): boolean => other !== id);
-    const currentDraft = this.drafts.get(id);
-    if (error.length === 0 && sentDraft !== undefined && currentDraft !== undefined && sameDesktopDraft(currentDraft, sentDraft)) {
-      this.drafts.delete(id);
-      if (this.sessionId === id) {
-        this.draft = EMPTY_DESKTOP_DRAFT;
-      }
+    const currentDraft = this.readDraft(id);
+    if (error.length === 0 && sentDraft !== undefined && currentDraft.text && sameDesktopDraft(currentDraft, sentDraft)) {
+      this.storeDraft(id, EMPTY_DESKTOP_DRAFT);
     }
     if (this.sessionId === id) {
       this.chatError = error;
@@ -4536,6 +4547,12 @@ struct DesktopWorkspace {
           Text(this.sessionLabel(session)).fontSize(14).fontFamily(this.typography.textFamily).fontColor(archived ?
             $r('sys.color.font_tertiary') : $r('sys.color.font_primary'))
             .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+            .parallelGesture(TapGesture({ count: 2 }).onAction((): void => {
+              const owner = this.data;
+              if (!session.blank && (!archived || this.archivedActionCurrent(owner, session.id, SESSION_RENAME_ENDPOINT))) {
+                this.showRename(session.id, false, sessionListStoredTitle(session), archived ? owner : undefined);
+              }
+            }))
           if (!session.blank) {
             Text(this.sidebarSessionLabel(session, archived)).key('desktopSessionTrailing-' + session.id)
               .fontSize(11).fontColor(!archived && this.sidebarPending.has(session.id) ?
@@ -4608,31 +4625,21 @@ struct DesktopWorkspace {
 
   @Builder
   private RenameDialog(version: number) {
-    if (this.renameWorkspace) {
-      DesktopWorkspaceRenameDialog({ initialTitle: this.renameDraft, storedTitle: this.workspaceRenameStored,
-        takenTitles: this.workspaceRenameTitles(), pending: this.workspaceRenamePending,
-        problem: this.workspaceRenameProblem,
-        onChangeTitle: (): void => {
-          if (version === this.renameDialogVersion) { this.workspaceRenameProblem = ''; }
-        },
-        onCancel: (): void => {
-          if (version === this.renameDialogVersion && !this.workspaceRenamePending) { this.closeRename(); }
-        },
-        onConfirm: (title: string): void => { this.submitWorkspaceRename(title, version); } })
-    } else {
-      Column({ space: 12 }) {
-        Text('重命名会话').fontSize(20).fontWeight(FontWeight.Medium)
-        TextInput({ text: this.renameDraft, placeholder: '名称' }).key('desktopWorkspaceRenameInput').defaultFocus(true)
-          .onChange((value: string): void => { this.renameDraft = value; })
-          .onSubmit((): void => { this.rename(); })
-        Row({ space: 8 }) {
-          Button('取消', { buttonStyle: ButtonStyleMode.TEXTUAL }).enabled(!this.workspaceBusy)
-            .onClick((): void => { this.closeRename(); })
-          Button('保存').enabled(!this.workspaceBusy && this.renameDraft.trim().length > 0)
-            .onClick((): void => { this.rename(); })
-        }
-      }.width('100%').padding(22)
-    }
+    DesktopRenameDialog({
+      title: this.renameWorkspace ? $r('app.string.desktop_workspace_rename_title') : $r('app.string.desktop_session_rename_title'),
+      nameLabel: this.renameWorkspace ? $r('app.string.desktop_workspace_rename_name') : $r('app.string.desktop_session_rename_name'),
+      titleKey: this.renameWorkspace ? 'desktopWorkspaceRenameTitle' : 'desktopSessionRenameTitle',
+      initialTitle: this.renameInitial, storedTitle: this.renameStoredTitle,
+      takenTitles: this.renameWorkspace ? this.workspaceRenameTitles() : [],
+      pending: this.renamePending, problem: this.renameProblem,
+      onChangeTitle: (): void => {
+        if (version === this.renameDialogVersion) { this.renameProblem = ''; }
+      },
+      onCancel: (): void => {
+        if (version === this.renameDialogVersion && !this.renamePending) { this.closeRename(); }
+      },
+      onConfirm: (title: string): void => { this.submitRename(title, version); }
+    })
   }
 
   @Builder
@@ -4980,7 +4987,7 @@ struct DesktopWorkspace {
           busy: this.busySessions.includes(this.sessionId),
           commandError: this.chatError,
           menuOptions: desktopMenuOptions(Placement.TopLeft),
-          onDraft: (session: string, value: DesktopComposerDraft): void => this.changeDraft(session, value),
+          onDraft: this.mainDraftWriter(this.data),
           onSend: (alternateDelivery: boolean): void => this.sendMessage(alternateDelivery),
           onQueueAction: (session: string, id: string, action: QueueActionBody): Promise<string> =>
             this.data?.conversation.updateQueue(session, id, action) ?? Promise.resolve('当前会话暂不可操作'),
@@ -5547,11 +5554,16 @@ struct DesktopWorkspace {
 
   private dockChatActions(tabId: string, data?: DesktopWorkspaceData): DesktopDockChatActions {
     const dockOwner = this.sessionId;
+    const draftHost = this.composerDraftHost;
+    const ownsDraft = (): boolean => this.pageActive && data !== undefined && this.data === data &&
+      this.sessionId === dockOwner && this.composerDraftHost === draftHost;
     return {
       run: (id: string, operation: (id: string) => Promise<string>): Promise<string> => this.chatAction(operation, undefined, id),
       stop: (id: string, conversation: DesktopConversation): Promise<string> => this.stopForSession(id, conversation),
-      readDraft: (id: string): DesktopComposerDraft => this.drafts.get(id) ?? EMPTY_DESKTOP_DRAFT,
-      writeDraft: (id: string, draft: DesktopComposerDraft): void => this.storeDraft(id, draft),
+      readDraft: (id: string): DesktopComposerDraft => ownsDraft() ? this.readDraft(id) : EMPTY_DESKTOP_DRAFT,
+      writeDraft: (id: string, draft: DesktopComposerDraft): void => {
+        if (ownsDraft()) { this.storeDraft(id, draft); }
+      },
       readAttachments: (id: string): DesktopDraftAttachment[] => this.attachmentsBySession.get(id) ?? [],
       writeAttachments: (id: string, files: DesktopDraftAttachment[]): void => this.setAttachments(id, files),
       pickAttachments: (id: string, conversation: DesktopConversation): Promise<string> => data === undefined ?
