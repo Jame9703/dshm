@@ -29,10 +29,11 @@ import { copyText, mimeTypeForName, openExternalUrl } from 'platform';
 import { getString } from 'connection';
 import { WORKSPACE_FILES_STAT_ENDPOINT } from 'dshcompat';
 import { DesktopMarkdownImage, DesktopMarkdownImageDialog, DesktopMarkdownImagePreviewContent,
-  readMarkdownImage } from '../desktop/DesktopMarkdownImage';
+  downloadDesktopMarkdownOriginal, prepareDesktopMarkdownOriginalDrag, readMarkdownImage } from '../desktop/DesktopMarkdownImage';
 import { desktopMarkdownImageSource } from '../desktop/DesktopMarkdownImageModel';
 import { desktopMarkdownImageTransfer } from '../desktop/DesktopMarkdownImageTransfer';
 import { DesktopAttachmentContextMenu, DesktopAttachmentMenuState } from '../desktop/DesktopAttachmentMenu';
+import { DesktopPreparedAttachmentDrag } from '../desktop/DesktopAttachmentTransfer';
 import type { DesktopImageTransferSource } from '../desktop/DesktopAttachmentTransfer';
 import { DesktopMarkdownInlineImageTarget } from '../desktop/DesktopMarkdownInlineImageTarget';
 import { loadDesktopMarkdownMath } from '../desktop/DesktopMarkdownMathEngine';
@@ -89,6 +90,9 @@ interface MarkdownInlineImage {
   version: number;
   uri?: string;
   picture?: image.PixelMap;
+  oversized?: boolean;
+  workspaceStaging?: boolean;
+  preparedDrag?: DesktopPreparedAttachmentDrag;
   width: number;
   height: number;
 }
@@ -97,6 +101,7 @@ interface MarkdownInlineImageArea {
   span: MdSpan;
   index: number;
   version: number;
+  fragment: number;
   x: number;
   y: number;
   width: number;
@@ -490,7 +495,7 @@ export struct MarkdownRenderer {
   }
 
   private inlinePlainRenderText(span: MdSpan): string {
-    const value = span.image?.alt ?? span.text;
+    const value = this.inlineImageAsset(span)?.oversized ? this.inlineOversizedImageText(span) : (span.image?.alt ?? span.text);
     return span.footnoteReturn === true ? value.slice(0, -1) + ' ' : value;
   }
 
@@ -667,7 +672,10 @@ export struct MarkdownRenderer {
     this.inlineImageMenuRow = '';
     this.clearInlineImageGeometry();
     if (this.inlineImageDialog !== undefined) { this.inlineImageDialog.close(this.getUIContext().getPromptAction()); }
-    this.inlineImages?.forEach((asset: MarkdownInlineImage): void => { asset.picture?.release().catch((): void => {}); });
+    this.inlineImages?.forEach((asset: MarkdownInlineImage): void => {
+      asset.picture?.release().catch((): void => {});
+      asset.preparedDrag?.clear();
+    });
     this.inlineImages = undefined;
   }
 
@@ -704,7 +712,10 @@ export struct MarkdownRenderer {
     const retained = new Map<string, MarkdownInlineImage>();
     this.inlineImages.forEach((asset: MarkdownInlineImage, target: string): void => {
       if (destinations.has(target)) { retained.set(target, asset); }
-      else { asset.picture?.release().catch((): void => {}); }
+      else {
+        asset.picture?.release().catch((): void => {});
+        asset.preparedDrag?.clear();
+      }
     });
     if (retained.size !== this.inlineImages.size) {
       this.inlineImageDialog?.close(this.getUIContext().getPromptAction());
@@ -737,13 +748,24 @@ export struct MarkdownRenderer {
     this.setInlineImage(target, { version: version, uri: path?.remote, width: 0, height: 0 });
     const host = this.assetHost;
     if (path === undefined || path.remote || host === undefined || !this.assetSessionId) { return; }
+    const owner = this.assetSessionId;
+    const directory = this.assetDirectory;
+    const current = (): boolean => this.mounted && this.assetHost === host && this.assetSessionId === owner &&
+      this.assetDirectory === directory && this.inlineImages?.get(target)?.version === version;
     let picture: image.PixelMap | undefined;
     try {
-      picture = await readMarkdownImage(host, this.assetSessionId, path.path);
+      const result = await readMarkdownImage(host, owner, path.path, current);
+      if (result.oversized && current()) {
+        this.setInlineImage(target, { version: version, oversized: true, workspaceStaging: true, width: 0, height: 0,
+          preparedDrag: new DesktopPreparedAttachmentDrag() });
+        return;
+      }
+      picture = result.picture;
       if (picture === undefined) { return; }
       const info = await picture.getImageInfo();
-      if (this.mounted && this.inlineImages?.get(target)?.version === version) {
-        this.setInlineImage(target, { version: version, picture: picture, width: info.size.width, height: info.size.height });
+      if (current()) {
+        this.setInlineImage(target, { version: version, picture: picture, width: info.size.width, height: info.size.height,
+          workspaceStaging: result.workspaceStaging });
         return;
       }
     } catch (_) {}
@@ -776,6 +798,16 @@ export struct MarkdownRenderer {
     return asset?.picture ?? asset?.uri;
   }
 
+  private inlineOversizedImageText(span: MdSpan): string {
+    const resource = span.href ? $r('app.string.desktop_markdown_image_too_large') :
+      $r('app.string.desktop_markdown_image_oversized_inline');
+    return this.getUIContext().getHostContext()?.resourceManager.getStringSync(resource.id) ?? span.image?.alt ?? '';
+  }
+
+  private inlineImageActionAvailable(asset?: MarkdownInlineImage): boolean {
+    return asset !== undefined && (asset.oversized === true || (asset.width > 0 && (!!asset.picture || !!asset.uri)));
+  }
+
   private inlineImageSize(span: MdSpan, index: string, fontSize: number): SizeOptions {
     const asset = this.inlineImageAsset(span);
     if (asset === undefined || asset.width <= 0 || asset.height <= 0) { return { width: fontSize, height: fontSize }; }
@@ -786,14 +818,19 @@ export struct MarkdownRenderer {
     return { width: Math.max(1, width * scale), height: Math.max(1, height * scale) };
   }
 
-  private openInlineImage(span: MdSpan, key: string): void {
+  private async openInlineImage(span: MdSpan, key: string): Promise<void> {
     const asset = this.inlineImageAsset(span);
-    const source = asset?.picture ?? asset?.uri;
-    if (asset === undefined || !source || asset.width <= 0) { return; }
+    if (!this.inlineImageActionAvailable(asset)) { return; }
     if (span.href) { this.openLink(span.href); return; }
     const transfer = this.inlineImageTransfer(span);
+    if (asset?.oversized) {
+      await downloadDesktopMarkdownOriginal(this.getUIContext(), transfer);
+      return;
+    }
+    const source = asset?.picture ?? asset?.uri;
+    if (!source) { return; }
     if (this.inlineImageDialog === undefined) { this.inlineImageDialog = new DesktopMarkdownImageDialog(); }
-    this.inlineImageDialog.open(this.getUIContext().getPromptAction(), (): void => {
+    await this.inlineImageDialog.open(this.getUIContext().getPromptAction(), (): void => {
       this.inlinePreview(source, span.image?.alt ?? '', key, transfer);
     });
   }
@@ -827,17 +864,28 @@ export struct MarkdownRenderer {
   private inlineImageTransfer(span: MdSpan): DesktopImageTransferSource | undefined {
     const target = span.image?.destination ?? '';
     const asset = this.inlineImages?.get(target);
-    if (!this.mounted || asset === undefined || asset.width <= 0 || (!asset.picture && !asset.uri)) { return undefined; }
+    if (!this.mounted || asset === undefined || !this.inlineImageActionAvailable(asset)) { return undefined; }
     const session = this.assetSessionId;
     const directory = this.assetDirectory;
     const host = this.assetHost;
-    return desktopMarkdownImageTransfer(target, directory, host, session, (): boolean =>
+    const transfer = desktopMarkdownImageTransfer(target, directory, host, session, (): boolean =>
       this.mounted && this.assetHost === host && this.assetSessionId === session && this.assetDirectory === directory &&
       this.inlineImages?.get(target)?.version === asset.version);
+    if (transfer !== undefined) {
+      if (asset.oversized) {
+        transfer.canCopy = false;
+        const prepared = asset.preparedDrag;
+        if (prepared !== undefined) {
+          transfer.prepareDrag = (ui: UIContext): Promise<void> => prepareDesktopMarkdownOriginalDrag(ui, prepared, transfer);
+        }
+      }
+      if (!asset.workspaceStaging) { transfer.writeOriginal = undefined; }
+    }
+    return transfer;
   }
 
   private inlineLayoutLength(span: MdSpan): number {
-    if (span.image !== undefined) { return this.inlineImageAttached(span) ? 1 : span.image.alt.length; }
+    if (span.image !== undefined) { return this.inlineImageAttached(span) ? 1 : this.inlinePlainRenderText(span).length; }
     if (this.inlineMathAttached(span)) { return 1; }
     return this.inlinePlainRenderText(span).length + (this.inlinePreviewPath(span, this.inlineLink(span)) ? 1 : 0);
   }
@@ -853,7 +901,7 @@ export struct MarkdownRenderer {
       let start = 0;
       for (const span of spans) {
         const end = start + this.inlineLayoutLength(span);
-        if (span.image !== undefined && (this.inlineImageAsset(span)?.width ?? 0) > 0 &&
+        if (span.image !== undefined && this.inlineImageActionAvailable(this.inlineImageAsset(span)) &&
           layout.getRectsForRange({ start: start, end: end }, text.RectWidthStyle.TIGHT, text.RectHeightStyle.TIGHT)
             .some((box: TextBox): boolean => px >= box.rect.left && px < box.rect.right &&
               py >= box.rect.top && py < box.rect.bottom)) { return span; }
@@ -865,7 +913,8 @@ export struct MarkdownRenderer {
 
   private scheduleInlineImageGeometry(spans: MdSpan[], key: string): void {
     if (!this.mounted || this.inlineGeometryTimers.has(key) ||
-      !spans.some((span: MdSpan): boolean => span.image !== undefined && !span.href)) { return; }
+      !spans.some((span: MdSpan): boolean => span.image !== undefined &&
+        (!span.href || this.inlineImageAsset(span)?.oversized === true))) { return; }
     // Placeholder bounds are available after the Text layout driven by ImageSpan has settled.
     const timer = setTimeout((): void => {
       this.inlineGeometryTimers.delete(key);
@@ -886,12 +935,17 @@ export struct MarkdownRenderer {
         const span = spans[index];
         const end = start + this.inlineLayoutLength(span);
         const asset = this.inlineImageAsset(span);
-        if (!span.href && asset !== undefined && asset.width > 0 && (asset.uri || asset.picture !== undefined)) {
-          const box = layout.getRectsForRange({ start: start, end: end }, text.RectWidthStyle.TIGHT,
-            text.RectHeightStyle.TIGHT)[0]?.rect;
-          if (box !== undefined && box.right > box.left && box.bottom > box.top) {
-            areas.push({ span: span, index: index, version: asset.version, x: ui.px2vp(box.left), y: ui.px2vp(box.top),
-              width: ui.px2vp(box.right - box.left), height: ui.px2vp(box.bottom - box.top) });
+        if (asset !== undefined && (!span.href || asset.oversized) && this.inlineImageActionAvailable(asset)) {
+          const boxes = layout.getRectsForRange({ start: start, end: end }, text.RectWidthStyle.TIGHT,
+            text.RectHeightStyle.TIGHT);
+          const fragments = asset.oversized ? boxes.length : Math.min(1, boxes.length);
+          for (let fragment = 0; fragment < fragments; fragment++) {
+            const box = boxes[fragment].rect;
+            if (box.right > box.left && box.bottom > box.top) {
+              areas.push({ span: span, index: index, version: asset.version, fragment: fragment,
+                x: ui.px2vp(box.left), y: ui.px2vp(box.top),
+                width: ui.px2vp(box.right - box.left), height: ui.px2vp(box.bottom - box.top) });
+            }
           }
         }
         start = end;
@@ -907,7 +961,7 @@ export struct MarkdownRenderer {
   }
 
   private inlineAreaKey(area: MarkdownInlineImageArea): string {
-    return `${area.index}:${area.version}:${area.x}:${area.y}:${area.width}:${area.height}`;
+    return `${area.index}:${area.version}:${area.fragment}:${area.x}:${area.y}:${area.width}:${area.height}`;
   }
 
   private inlineMediaMouse(event: MouseEvent, spans: MdSpan[], key: string): void {
@@ -969,11 +1023,17 @@ export struct MarkdownRenderer {
       Stack({ alignContent: Alignment.TopStart }) {
         this.markdownMediaText(spans, weight, size, index, alignment, tableCell)
         ForEach(this.inlineDragAreas?.get(index) ?? [], (area: MarkdownInlineImageArea): void => {
-          if (this.inlineImageAsset(area.span)?.version === area.version && this.inlineImageSource(area.span)) {
-            DesktopMarkdownInlineImageTarget({ nodeKey: 'desktopMarkdownInlineImageDrag-' + index + '-' + area.index,
-              label: area.span.image?.alt ?? '', picture: this.inlineImageSource(area.span) ?? '',
+          if (this.inlineImageAsset(area.span)?.version === area.version &&
+            this.inlineImageActionAvailable(this.inlineImageAsset(area.span))) {
+            DesktopMarkdownInlineImageTarget({
+              nodeKey: (this.inlineImageAsset(area.span)?.oversized ? 'desktopMarkdownInlineImageOversizedAction-' :
+                'desktopMarkdownInlineImageDrag-') + index + '-' + area.index + (area.fragment ? '-' + area.fragment : ''),
+              label: this.inlineImageAsset(area.span)?.oversized ? this.inlineOversizedImageText(area.span) :
+                (area.span.image?.alt ?? ''),
+              oversized: this.inlineImageAsset(area.span)?.oversized === true, picture: this.inlineImageSource(area.span) ?? '',
               boxWidth: area.width, boxHeight: area.height, transfer: this.inlineImageTransfer(area.span),
-              onOpen: (): void => { this.openInlineImage(area.span, 'desktopMarkdownImage-' + index + '-' + area.index); } })
+              preparedDrag: this.inlineImageAsset(area.span)?.preparedDrag,
+              onOpen: (): Promise<void> => this.openInlineImage(area.span, 'desktopMarkdownImage-' + index + '-' + area.index) })
               .position({ x: area.x, y: area.y })
           }
         }, (area: MarkdownInlineImageArea): string => this.inlineAreaKey(area))
@@ -1026,6 +1086,10 @@ export struct MarkdownRenderer {
         .borderRadius(8)
         .onComplete(this.inlineImageLoadCallback(span, spans, index))
         .onError(this.inlineImageErrorCallback(span, spans, index))
+        .onClick((): void => { this.openInlineImage(span, 'desktopMarkdownImage-' + index + '-' + item); })
+    } else if (this.inlineImageAsset(span)?.oversized) {
+      Span(this.inlineOversizedImageText(span)).key('desktopMarkdownInlineImageOversized-' + index + '-' + item)
+        .fontSize(size).fontColor(SemanticColor.BRAND)
         .onClick((): void => { this.openInlineImage(span, 'desktopMarkdownImage-' + index + '-' + item); })
     } else {
       Span(span.image?.alt ?? '').fontSize(size).fontStyle(FontStyle.Italic).fontColor(SemanticColor.TEXT_SECONDARY)

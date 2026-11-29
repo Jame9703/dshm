@@ -4,17 +4,39 @@ import { image } from '@kit.ImageKit';
 import { dialogMaterial, openExternalUrl } from 'platform';
 import { DesktopHostActions } from './DesktopHostActions';
 import { desktopMarkdownImageSource } from './DesktopMarkdownImageModel';
-import { desktopMarkdownImageTransfer, readDesktopMarkdownWorkspaceImage } from './DesktopMarkdownImageTransfer';
+import {
+  desktopMarkdownImageTransfer, probeDesktopMarkdownWorkspaceImage, readDesktopMarkdownWorkspaceImage
+} from './DesktopMarkdownImageTransfer';
 import { DesktopAttachmentContextMenu, DesktopAttachmentMenuState } from './DesktopAttachmentMenu';
-import { startDesktopAttachmentDrag } from './DesktopAttachmentTransfer';
+import { DesktopAttachmentAction, DesktopPreparedAttachmentDrag, runDesktopAttachmentAction,
+  startDesktopAttachmentDrag } from './DesktopAttachmentTransfer';
 import type { DesktopImageTransferSource } from './DesktopAttachmentTransfer';
 
 const PREVIEW_EDGE: number = 2048;
+const PREVIEW_BYTE_LIMIT: number = 16 * 1024 * 1024;
 
-export async function readMarkdownImage(host: DesktopHostActions, owner: string, path: string): Promise<image.PixelMap | undefined> {
-  const original = await readDesktopMarkdownWorkspaceImage(host, owner, path);
-  if (original === undefined) { return undefined; }
-  const source = image.createImageSource(original.bytes);
+export interface DesktopMarkdownImagePreviewResult {
+  picture?: image.PixelMap;
+  oversized: boolean;
+  workspaceStaging: boolean;
+}
+
+export async function readMarkdownImage(host: DesktopHostActions, owner: string, path: string,
+  current: () => boolean): Promise<DesktopMarkdownImagePreviewResult> {
+  const probe = await probeDesktopMarkdownWorkspaceImage(host, owner, path).catch((): undefined => undefined);
+  if (!current()) { return { oversized: false, workspaceStaging: false }; }
+  if (probe !== undefined && probe.bytes > PREVIEW_BYTE_LIMIT) {
+    const oversized = probe.oversized && probe.mediaType.startsWith('image/');
+    return { oversized: oversized, workspaceStaging: oversized };
+  }
+  const original = await readDesktopMarkdownWorkspaceImage(host, owner, path).catch((): undefined => undefined);
+  if (!current() || original === undefined) { return { oversized: false, workspaceStaging: false }; }
+  const picture = await decodeMarkdownImage(original.bytes).catch((): undefined => undefined);
+  return { picture: picture, oversized: false, workspaceStaging: probe !== undefined };
+}
+
+async function decodeMarkdownImage(bytes: ArrayBuffer): Promise<image.PixelMap | undefined> {
+  const source = image.createImageSource(bytes);
   try {
     const info = await source.getImageInfo();
     const width = info.size.width;
@@ -29,7 +51,48 @@ export async function readMarkdownImage(host: DesktopHostActions, owner: string,
   }
 }
 
-type MarkdownImagePhase = 'idle' | 'loading' | 'ready' | 'failed' | 'unsupported';
+export async function downloadDesktopMarkdownOriginal(ui: UIContext, source?: DesktopImageTransferSource): Promise<void> {
+  const context = ui.getHostContext();
+  if (context === undefined || source === undefined || !source.current()) { return; }
+  try {
+    if (await runDesktopAttachmentAction(context, source, DesktopAttachmentAction.DOWNLOAD) && source.current()) {
+      ui.getPromptAction().showToast({ message: $r('app.string.desktop_file_context_downloaded') });
+    }
+  } catch (_) {
+    if (source.current()) {
+      ui.getPromptAction().showToast({ message: $r('app.string.desktop_file_context_download_failed') });
+    }
+  }
+}
+
+const preparingMarkdownDrags: Set<DesktopPreparedAttachmentDrag> = new Set();
+
+export async function prepareDesktopMarkdownOriginalDrag(ui: UIContext, prepared: DesktopPreparedAttachmentDrag,
+  source: DesktopImageTransferSource, onReady?: (ready: boolean) => void): Promise<void> {
+  const context = ui.getHostContext();
+  if (context === undefined || !source.current() || preparingMarkdownDrags.has(prepared)) { return; }
+  const prompt = ui.getPromptAction();
+  if (prepared.ready()) {
+    onReady?.(true);
+    prompt.showToast({ message: $r('app.string.desktop_markdown_image_drag_ready') });
+    return;
+  }
+  preparingMarkdownDrags.add(prepared);
+  try {
+    onReady?.(false);
+    prompt.showToast({ message: $r('app.string.desktop_markdown_image_drag_preparing') });
+    const staged = await prepared.prepare(context, source).catch((): boolean => false);
+    if (!source.current()) { return; }
+    const ready = staged && prepared.ready();
+    onReady?.(ready);
+    prompt.showToast({ message: ready ? $r('app.string.desktop_markdown_image_drag_ready') :
+      $r('app.string.desktop_markdown_image_drag_prepare_failed') });
+  } finally {
+    preparingMarkdownDrags.delete(prepared);
+  }
+}
+
+type MarkdownImagePhase = 'idle' | 'loading' | 'ready' | 'oversized' | 'failed' | 'unsupported';
 
 export class DesktopMarkdownImageDialog {
   private version: number = 0;
@@ -109,9 +172,13 @@ export struct DesktopMarkdownImage {
   @State private picture?: image.PixelMap = undefined;
   @State private remote: string = '';
   @State private phase: MarkdownImagePhase = 'idle';
+  @State private downloading: boolean = false;
+  @State private dragReady: boolean = false;
   @State private imageMenu: DesktopAttachmentMenuState = new DesktopAttachmentMenuState();
   private mounted: boolean = false;
   private visible: boolean = false;
+  private workspaceStaging: boolean = false;
+  private preparedDrag?: DesktopPreparedAttachmentDrag;
   private generation: number = 0;
   private readonly preview: DesktopMarkdownImageDialog = new DesktopMarkdownImageDialog();
 
@@ -133,6 +200,11 @@ export struct DesktopMarkdownImage {
     this.picture = undefined;
     this.remote = '';
     this.phase = 'idle';
+    this.workspaceStaging = false;
+    this.downloading = false;
+    this.preparedDrag?.clear();
+    this.preparedDrag = undefined;
+    this.dragReady = false;
     if (this.mounted && this.visible) { this.load(); }
   }
 
@@ -146,13 +218,16 @@ export struct DesktopMarkdownImage {
     const owner = this.sessionId;
     if (host === undefined || owner.length === 0) { this.phase = 'unsupported'; return; }
     const version = this.generation;
-    let picture: image.PixelMap | undefined;
-    try { picture = await readMarkdownImage(host, owner, source.path); } catch (_) {}
-    if (this.mounted && this.generation === version && this.host === host && this.sessionId === owner) {
-      this.picture = picture;
-      this.phase = picture === undefined ? 'failed' : 'ready';
+    const current = (): boolean =>
+      this.mounted && this.generation === version && this.host === host && this.sessionId === owner;
+    const result = await readMarkdownImage(host, owner, source.path, current);
+    if (current()) {
+      this.picture = result.picture;
+      this.workspaceStaging = result.workspaceStaging;
+      this.preparedDrag = result.oversized ? new DesktopPreparedAttachmentDrag() : undefined;
+      this.phase = result.oversized ? 'oversized' : result.picture === undefined ? 'failed' : 'ready';
     } else {
-      picture?.release().catch((): void => {});
+      result.picture?.release().catch((): void => {});
     }
   }
 
@@ -165,6 +240,12 @@ export struct DesktopMarkdownImage {
     const alt = this.image?.alt ?? '';
     if (alt) { return alt; }
     const resource = $r('app.string.desktop_markdown_image_open');
+    return this.getUIContext().getHostContext()?.resourceManager.getStringSync(resource.id) ?? '';
+  }
+
+  private oversizedActionLabel(): string {
+    if (this.href) { return this.imageActionLabel(); }
+    const resource = $r('app.string.desktop_markdown_image_download_original');
     return this.getUIContext().getHostContext()?.resourceManager.getStringSync(resource.id) ?? '';
   }
 
@@ -183,23 +264,114 @@ export struct DesktopMarkdownImage {
   }
 
   private imageTransfer(): DesktopImageTransferSource | undefined {
-    if (!this.mounted || this.phase !== 'ready') { return undefined; }
+    const phase = this.phase;
+    if (!this.mounted || (phase !== 'ready' && phase !== 'oversized')) { return undefined; }
     const generation = this.generation;
     const host = this.host;
-    return desktopMarkdownImageTransfer(this.image?.destination ?? '', this.directory, host, this.sessionId,
-      (): boolean => this.mounted && this.host === host && this.generation === generation && this.phase === 'ready');
+    const transfer = desktopMarkdownImageTransfer(this.image?.destination ?? '', this.directory, host, this.sessionId,
+      (): boolean => this.mounted && this.host === host && this.generation === generation && this.phase === phase);
+    if (transfer !== undefined) {
+      if (phase === 'oversized') {
+        transfer.canCopy = false;
+        const prepared = this.preparedDrag;
+        if (prepared !== undefined) {
+          transfer.prepareDrag = (ui: UIContext): Promise<void> => prepareDesktopMarkdownOriginalDrag(ui, prepared, transfer,
+            (ready: boolean): void => { this.dragReady = ready; });
+        }
+      }
+      if (!this.workspaceStaging) { transfer.writeOriginal = undefined; }
+    }
+    return transfer;
   }
 
   private dragImage(event: DragEvent): void {
     const context = this.getUIContext().getHostContext();
     const source = this.imageTransfer();
-    if (!this.href && context !== undefined && source !== undefined) { startDesktopAttachmentDrag(event, context, source); }
+    if (!this.href && this.phase === 'ready' && context !== undefined && source !== undefined) {
+      startDesktopAttachmentDrag(event, context, source);
+    }
   }
 
   @Builder
   private Preview(source: string | image.PixelMap, transfer?: DesktopImageTransferSource) {
     DesktopMarkdownImagePreviewContent({ source: source, alt: this.image?.alt ?? '', nodeKey: this.nodeKey,
       transfer: transfer, onClose: (): void => { this.preview.close(this.getUIContext().getPromptAction()); } })
+  }
+
+  private async downloadOriginal(): Promise<void> {
+    if (this.downloading) { return; }
+    const generation = this.generation;
+    this.downloading = true;
+    try {
+      await downloadDesktopMarkdownOriginal(this.getUIContext(), this.imageTransfer());
+    } finally {
+      if (this.generation === generation) { this.downloading = false; }
+    }
+  }
+
+  private beginOriginalDrag(event: DragEvent): DragItemInfo {
+    this.imageMenu.clear();
+    const source = this.imageTransfer();
+    const prepared = this.preparedDrag;
+    if (prepared === undefined || source === undefined || !source.current() || !prepared.start(event)) {
+      this.dragReady = false;
+      event.setResult(DragResult.DRAG_FAILED);
+      source?.prepareDrag?.(this.getUIContext());
+      return {};
+    }
+    this.dragReady = prepared.ready();
+    return { builder: (): void => { this.OriginalDragPreview(); } };
+  }
+
+  @Builder
+  private OriginalDragPreview() {
+    Image($r('app.media.dsh_file_type_image')).width(36).height(36).supportSvg2(true).draggable(false)
+  }
+
+  @Builder
+  private OversizedImage() {
+    Row({ space: 8 }) {
+      Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+        Row({ space: 8 }) {
+          Image($r('app.media.dsh_file_type_image')).width(24).height(24).supportSvg2(true)
+            .draggable(false).accessibilityLevel('no')
+          Column({ space: 4 }) {
+            if (this.image?.alt) {
+              Text(this.image?.alt ?? '').fontSize(14).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+            }
+            Text($r('app.string.desktop_markdown_image_too_large')).key(this.nodeKey + '-oversized-message')
+              .fontSize(12).fontColor($r('sys.color.font_secondary')).maxLines(2)
+            if (this.dragReady && this.preparedDrag?.ready()) {
+              Text($r('app.string.desktop_markdown_image_drag_ready')).key(this.nodeKey + '-drag-ready')
+                .fontSize(12).fontColor($r('sys.color.brand')).maxLines(2)
+            }
+          }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+          if (!this.href) {
+            Text($r('app.string.desktop_markdown_image_download_original')).fontSize(13)
+              .fontColor($r('sys.color.brand'))
+          }
+        }.width('100%')
+      }.key(this.nodeKey + '-oversized').layoutWeight(1).padding(8).borderRadius(8).focusOnTouch(false)
+        .enabled(!!this.href || !this.downloading)
+        .accessibilityText(this.oversizedActionLabel())
+        .accessibilityDescription($r('app.string.desktop_markdown_image_too_large'))
+        .draggable(true).onDragStart((event: DragEvent): DragItemInfo => this.beginOriginalDrag(event))
+        .onMouse((event: MouseEvent): void => {
+          this.imageMenu.mouse(event, this.imageTransfer(), Number(event.target.area.height));
+        })
+        .onKeyEvent((event: KeyEvent): boolean => this.imageMenu.keyboard(event, this.imageTransfer()))
+        .parallelGesture(LongPressGesture({ duration: 420 }).allowedTypes([SourceTool.Finger, SourceTool.Pen])
+          .onAction((event: GestureEvent): void => { this.imageMenu.touch(event, this.imageTransfer(), Number(event.target.area.height)); }))
+        .bindContextMenu(this.imageMenu.anchor !== undefined, DesktopAttachmentContextMenu(this.imageMenu),
+          this.imageMenu.options(this.getUIContext()))
+        .onClick((): void => { if (this.href) { this.activate(); } else { this.downloadOriginal(); } })
+      if (this.href) {
+        Button($r('app.string.desktop_markdown_image_download_original'), { buttonStyle: ButtonStyleMode.TEXTUAL })
+          .key(this.nodeKey + '-download-original').enabled(!this.downloading)
+          .onClick((): void => { this.downloadOriginal(); })
+      }
+    }.width('100%').constraintSize({ maxWidth: 420 }).padding(3).borderRadius(8)
+      .border({ width: 0.5, color: $r('app.color.workspace_border') })
   }
 
   @Builder
@@ -224,7 +396,9 @@ export struct DesktopMarkdownImage {
 
   build() {
     Column() {
-      if (this.phase === 'failed' || this.phase === 'unsupported') {
+      if (this.phase === 'oversized') {
+        this.OversizedImage()
+      } else if (this.phase === 'failed' || this.phase === 'unsupported') {
         Text(this.phase === 'failed' && !this.image?.alt ?
           $r('app.string.desktop_markdown_image_failed') : this.image?.alt ?? '')
           .key(this.nodeKey + '-alt').fontSize(13).fontColor($r('sys.color.font_secondary'))

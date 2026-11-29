@@ -6,6 +6,11 @@ import { desktopModelCatalog } from './DesktopModelCatalog';
 import type { DesktopModelCatalogResult } from './DesktopModelCatalog';
 import { DesktopSkill, readDesktopSkills } from './DesktopSkills';
 
+export interface DesktopWorkspaceByteRange {
+  offset: number;
+  length: number;
+}
+
 export class DesktopHostActions {
   private readonly connection: Connection;
   private readonly referencePaths: Map<string, Promise<boolean>> = new Map();
@@ -105,16 +110,21 @@ export class DesktopHostActions {
       { timeoutMs: optionsTimeoutMs, responseLimit: responseLimit, sensitiveBody: sensitiveBody });
   }
 
-  readWorkspaceBytes(sessionId: string, path: string, limit: number): Promise<RpcResult> {
+  readWorkspaceBytes(sessionId: string, path: string, limit: number,
+    range?: DesktopWorkspaceByteRange, timeoutMs?: number): Promise<RpcResult> {
     const endpoint = 'workspaceFiles/readBytes';
     const options: Record<string, Object> = {};
+    if (range !== undefined) {
+      const window: Record<string, Object> = { 'offset': range.offset, 'length': range.length };
+      options['range'] = window;
+    }
     const body: Record<string, Object> = { 'workspaceFileScopeId': sessionId, 'path': path, 'options': options };
     const args = argsFor(endpoint, body);
     if (args === undefined) {
       return Promise.resolve(rpcFail(new RemoteFailure('unsupported', '当前宿主协议不支持文件字节读取', '')));
     }
     return this.connection.call(endpoint, args, { byteAttachment: true, responseLimit: limit + 64 * 1024,
-      sensitiveBody: true });
+      sensitiveBody: true, timeoutMs: timeoutMs });
   }
 
   editTimeline(payload: Object): Promise<RpcResult> {

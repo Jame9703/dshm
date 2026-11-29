@@ -109,10 +109,12 @@ async function saveToPickedUri(context: common.Context, srcPath: string, name: s
 }
 
 /** Save a complete cached download to the destination explicitly chosen by the user. */
-export async function saveCachedDownload(context: common.Context, source: string, name: string): Promise<string> {
+export async function saveCachedDownload(context: common.Context, source: string, name: string,
+  current?: () => boolean): Promise<string> {
+  if (current?.() === false) { return ''; }
   const view: picker.DocumentViewPicker = new picker.DocumentViewPicker(context);
   const uris = await view.save({ newFileNames: [safeDownloadName(name)] });
-  if (uris.length === 0) { return ''; }
+  if (uris.length === 0 || current?.() === false) { return ''; }
   const destination = fileIo.openSync(uris[0], fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
   try {
     await fileIo.copyFile(source, destination.fd);

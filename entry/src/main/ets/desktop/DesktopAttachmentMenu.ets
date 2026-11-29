@@ -3,12 +3,14 @@ import { DesktopAttachmentAction, runDesktopAttachmentAction } from './DesktopAt
 import type { DesktopImageReveal, DesktopImageTransferSource } from './DesktopAttachmentTransfer';
 import { desktopMenuOptions } from './DesktopMenuOptions';
 
+type DesktopAttachmentMenuAction = DesktopAttachmentAction | 'prepare-drag';
+
 @Observed
 export class DesktopAttachmentMenuState {
   anchor?: Position;
   private serial: number = 0;
   private source?: DesktopImageTransferSource;
-  private action?: DesktopAttachmentAction;
+  private action?: DesktopAttachmentMenuAction;
   private reveal?: DesktopImageReveal;
 
   private async open(source: DesktopImageTransferSource, anchor: Position): Promise<void> {
@@ -55,9 +57,13 @@ export class DesktopAttachmentMenuState {
       onDisappear: (): void => { this.finish(ui, serial); } };
   }
 
-  select(action: DesktopAttachmentAction): void { this.action = action; }
+  select(action: DesktopAttachmentMenuAction): void { this.action = action; }
 
   canReveal(): boolean { return this.reveal !== undefined; }
+
+  canCopy(): boolean { return this.source?.canCopy !== false; }
+
+  canPrepareDrag(): boolean { return this.source?.prepareDrag !== undefined; }
 
   clear(): void {
     this.serial++;
@@ -76,13 +82,14 @@ export class DesktopAttachmentMenuState {
     const context = ui.getHostContext();
     if (context === undefined || source === undefined || action === undefined || !source.current()) { return; }
     try {
+      if (action === 'prepare-drag') { await source.prepareDrag?.(ui); return; }
       if (await runDesktopAttachmentAction(context, source, action, reveal) && source.current() &&
         action !== DesktopAttachmentAction.REVEAL) {
         ui.getPromptAction().showToast({ message: action === DesktopAttachmentAction.COPY ?
           $r('app.string.desktop_file_context_copied') : $r('app.string.desktop_file_context_downloaded') });
       }
     } catch (_) {
-      if (source.current()) {
+      if (source.current() && action !== 'prepare-drag') {
         ui.getPromptAction().showToast({ message: action === DesktopAttachmentAction.REVEAL ?
           $r('app.string.desktop_file_context_reveal_failed') : action === DesktopAttachmentAction.COPY ?
             $r('app.string.desktop_file_context_copy_failed') : $r('app.string.desktop_file_context_download_failed') });
@@ -95,11 +102,16 @@ export class DesktopAttachmentMenuState {
 export function DesktopAttachmentContextMenu(state: DesktopAttachmentMenuState) {
   Menu() {
     MenuItem({ content: $r('app.string.desktop_file_preview_copy_image'), startIcon: $r('app.media.dsh_session_copy') })
-      .key('desktopImageContext-copy').onChange((_selected: boolean): void => { state.select(DesktopAttachmentAction.COPY); })
+      .key('desktopImageContext-copy').enabled(state.canCopy())
+      .onChange((_selected: boolean): void => { state.select(DesktopAttachmentAction.COPY); })
     MenuItem({ content: $r('app.string.desktop_file_context_download'), startIcon: $r('app.media.dsh_session_download') })
       .key('desktopImageContext-download').onChange((_selected: boolean): void => {
         state.select(DesktopAttachmentAction.DOWNLOAD);
       })
+    if (state.canPrepareDrag()) {
+      MenuItem({ content: $r('app.string.desktop_markdown_image_prepare_drag') })
+        .key('desktopImageContext-prepare-drag').onChange((_selected: boolean): void => { state.select('prepare-drag'); })
+    }
     MenuItem({ content: $r('app.string.desktop_file_context_reveal'),
       startIcon: $r('app.media.dsh_reference_menu_folder_open') }).key('desktopImageContext-reveal')
       .enabled(state.canReveal()).onChange((_selected: boolean): void => { state.select(DesktopAttachmentAction.REVEAL); })
