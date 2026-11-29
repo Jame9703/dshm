@@ -28,7 +28,7 @@ import {
   Sz,
   settingsSectionLabelRes
 } from 'appstate';
-import type { CoreViewState, PanelDescriptor, PiAiProviderView } from 'appstate';
+import type { CoreVersionRow, CoreViewState, PanelDescriptor, PiAiProviderView } from 'appstate';
 import { SettingRow } from './SettingRow';
 import { SettingsInventory } from './SettingsInventory';
 import { SettingsGeneral } from './SettingsGeneral';
@@ -262,6 +262,7 @@ export struct SettingsPane {
             SettingsGeneral({
               groups: this.groups,
               desktopShortcuts: this.desktopShortcuts,
+              localCoreVersion: this.localCoreVersion(),
               settingsHost: this.desktopGeneralHost,
               codingTools: this.codingTools,
               onCodingToolsChange: this.onCodingToolsChange,
@@ -392,6 +393,12 @@ export struct SettingsPane {
   };
   onResetPluginRowsAction: () => void = () => {
   };
+
+  private localCoreVersion(): string {
+    if (!this.desktopShortcuts || this.desktopAccountHost?.isLoopbackHost() !== true) { return ''; }
+    const selected = this.coreView.resolvedVersion ?? this.coreView.currentVersion;
+    return this.coreView.versions.some((row: CoreVersionRow): boolean => row.version === selected) ? selected : '';
+  }
 
   private sectionLabel(id: string): Resource {
     if (id === 'account') { return $r('app.string.desktop_account_settings_title'); }

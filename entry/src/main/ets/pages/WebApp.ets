@@ -31,7 +31,7 @@
  */
 
 import { DESKTOP_WORKSPACE_PAGE, setDesktopWorkspaceEnabled } from '../desktop/DesktopWorkspacePreference';
-import { buildDesktopCordisPanelScript, buildDesktopPluginDetailScript, buildDesktopPluginViewScript,
+import { buildDesktopCordisPanelScript, buildDesktopPluginDetailScript, buildDesktopPluginViewScript, buildDesktopScheduleViewScript,
   buildDesktopSettingsViewScript, buildDesktopWebContextScript,
   buildDesktopWorkspaceSessionScript, readDesktopWebContext, readDesktopWebDestination } from '../desktop/DesktopWorkspaceHandoff';
 import type { DesktopWebContext } from '../desktop/DesktopWorkspaceHandoff';
@@ -2974,7 +2974,9 @@ function buildDesktopWorkspaceActionScript(action: string): string {
   return `(function () {
     var action = ${JSON.stringify(action)};
     var labels = action === 'plugins' ? ['插件', 'Plugins'] :
-      action === 'schedule' ? ['自动化任务', 'Scheduled tasks', 'Automations'] : ['添加工作区', 'Add workspace'];
+      action === 'schedule' ? ['自动化任务', 'Automation tasks', '自動化タスク', 'Tareas de automatización',
+        "Tâches d'automatisation", 'Automatisierungsaufgaben', 'Задачи автоматизации', 'Tarefas de automação',
+        'Scheduled tasks', 'Automations'] : ['添加工作区', 'Add workspace'];
     var selector = action === 'add-workspace' ? '[data-sidebar-workspace-header] button[aria-label]' :
       'nav button[aria-label]';
     var buttons = document.querySelectorAll(selector);
@@ -2985,7 +2987,19 @@ function buildDesktopWorkspaceActionScript(action: string): string {
       }
     }
     var sidebar = globalThis.__DSHM_SIDEBAR__;
-    if (sidebar && sidebar.state() === 'collapsed') sidebar.toggle();
+    if (sidebar && sidebar.state() === 'collapsed') { sidebar.toggle(); return false; }
+    if (action === 'schedule') {
+      var menuItems = Array.from(document.querySelectorAll('[role="menuitem"]')).filter(function (item) {
+        return item.getClientRects().length > 0 && !item.disabled &&
+          labels.some(label => label === item.getAttribute('aria-label') || label === item.textContent?.trim());
+      });
+      if (menuItems.length === 1) { menuItems[0].click(); return true; }
+      var moreLabels = ['更多', 'More', 'その他', 'Más', 'Plus', 'Mehr', 'Ещё', 'Mais'];
+      var more = Array.from(document.querySelectorAll('nav button[aria-haspopup="menu"][aria-expanded="false"]')).filter(function (button) {
+        return button.getClientRects().length > 0 && !button.disabled && moreLabels.includes(button.getAttribute('aria-label'));
+      });
+      if (more.length === 1) more[0].click();
+    }
     return false;
   })()`;
 }
@@ -5911,6 +5925,8 @@ struct WebApp {
         target.action === 'cordis' && target.cordis !== undefined ?
           buildDesktopCordisPanelScript(target.cordis, target.sessionId) :
         target.action === 'settings' && target.settings !== undefined ? buildDesktopSettingsViewScript(target.settings) :
+        target.action === 'schedule' && target.schedule !== undefined ?
+          buildDesktopScheduleViewScript(target.schedule, buildDesktopWorkspaceActionScript('schedule')) :
           buildDesktopWorkspaceActionScript(target.action);
       this.runDesktopWorkspaceScript(script, target.host, document, (opened: boolean): void => {
         if (!opened) {

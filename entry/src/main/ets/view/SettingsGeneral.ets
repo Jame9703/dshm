@@ -26,6 +26,7 @@ import { DESKTOP_THEME_NS } from '../desktop/DesktopTheme';
 import { DesktopCodingToolsSnapshot, emptyDesktopCodingToolsSnapshot } from '../desktop/DesktopCodingTools';
 import { getBoolean, getString } from 'connection';
 import { SETTINGS_CONFLICT, SETTINGS_DESCRIBE_ENDPOINT } from 'dshcompat';
+import { readAppVersionText } from 'platform';
 import { DesktopPermissionDefault } from '../desktop/DesktopPermissionDefault';
 import { allowsDesktopPermissionDefault, DESKTOP_FULL_ACCESS_PRESET, desktopPermissionDefaultView, readDesktopGeneralHostDocuments,
   writeDesktopGeneralHostPreference } from '../desktop/DesktopGeneralHostPreferences';
@@ -66,6 +67,7 @@ export struct SettingsGeneral {
   /** 宿主给出的可选集合（只读展示） */
   @Prop permissionOptions: string[] = [];
   @Prop desktopShortcuts: boolean = false;
+  @Prop localCoreVersion: string = '';
   @Prop codingTools: DesktopCodingToolsSnapshot = emptyDesktopCodingToolsSnapshot();
   settingsHost?: DesktopGeneralHostAccess;
   onOpenShortcuts: () => void = () => {};
@@ -95,12 +97,16 @@ export struct SettingsGeneral {
   @State private uploadDocument?: DesktopPluginDocument = undefined;
   @State private uploadSaving: boolean = false;
   @State private uploadToggleEpoch: number = 0;
+  @State private appVersion: string = '';
   private active: boolean = false;
   private loadEpoch: number = 0;
 
   aboutToAppear(): void {
     this.active = true;
-    if (this.desktopShortcuts) { this.loadHostPreferences(); }
+    if (this.desktopShortcuts) {
+      this.appVersion = readAppVersionText();
+      this.loadHostPreferences();
+    }
   }
 
   aboutToDisappear(): void {
@@ -350,8 +356,23 @@ export struct SettingsGeneral {
 
           if (this.desktopShortcuts && this.uploadDocument !== undefined) { this.UploadPreference() }
           this.diagnosticsEntry()
+          if (this.desktopShortcuts && (this.appVersion || this.localCoreVersion)) { this.VersionReadouts() }
     }
     .width('100%')
+  }
+
+  @Builder
+  private VersionReadouts() {
+    Column({ space: 4 }) {
+      if (this.appVersion) {
+        Text($r('app.string.desktop_general_app_version', this.appVersion)).key('desktopGeneralAppVersion')
+          .fontSize(14).lineHeight(22).fontColor($r('sys.color.font_primary')).width('100%')
+      }
+      if (this.localCoreVersion) {
+        Text($r('app.string.desktop_general_core_version', this.localCoreVersion)).key('desktopGeneralCoreVersion')
+          .fontSize(14).lineHeight(22).fontColor($r('sys.color.font_primary')).width('100%')
+      }
+    }.width('100%').alignItems(HorizontalAlign.Start).padding({ top: 16, bottom: 16 })
   }
 
   @Builder

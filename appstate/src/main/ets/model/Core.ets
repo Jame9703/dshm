@@ -204,6 +204,8 @@ export interface CoreViewState {
   detail: string;
   busy: boolean;
   currentVersion: string;
+  /** The installed version resolved by the Host, including its first-launch fallback. */
+  resolvedVersion?: string;
   previousVersion: string;
   profileName: string;
   versions: CoreVersionRow[];
@@ -219,6 +221,7 @@ export interface CoreViewInput {
   busy: boolean;
   installed: string[];
   currentVersion: string;
+  resolvedVersion?: string;
   previousVersion: string;
   profileName: string;
   facts: CoreFact[];
@@ -287,7 +290,7 @@ export function buildCoreView(input: CoreViewInput): CoreViewState {
     });
   }
 
-  return {
+  const view: CoreViewState = {
     phase: phase,
     badge: corePhaseLabel(phase),
     title: input.title,
@@ -301,6 +304,10 @@ export function buildCoreView(input: CoreViewInput): CoreViewState {
     actions: actions,
     plugins: input.plugins,
   };
+  if (input.resolvedVersion && input.installed.includes(input.resolvedVersion)) {
+    view.resolvedVersion = input.resolvedVersion;
+  }
+  return view;
 }
 
 /** 插件分类见上方三态版本（PluginNative + classifyPlugin）。 */

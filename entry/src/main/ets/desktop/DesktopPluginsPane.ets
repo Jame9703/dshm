@@ -26,6 +26,7 @@ import { DesktopPluginVersionScan, emptyDesktopPluginVersionScanSnapshot } from 
 import type { DesktopPluginVersionEntry, DesktopPluginVersionResult, DesktopPluginVersionScanSnapshot,
   DesktopPluginVersionTarget } from './DesktopPluginVersionScan';
 import { DesktopPluginMarketDetail } from './DesktopPluginMarketDetail';
+import { desktopMarketIndexSource, isDesktopMarketGitSource } from './DesktopPluginMarketSource';
 import { DESKTOP_MARKET_PAGE_SIZE, desktopMarketDeclaredQuery, desktopMarketQueryPayload, desktopMarketQueryWithText,
   desktopMarketUnfiltered, emptyDesktopMarketQuery, readDesktopMarketDeclarations } from './DesktopPluginMarketQuery';
 import type { DesktopMarketDeclaration, DesktopMarketDeclarations, DesktopMarketQuery,
@@ -169,6 +170,10 @@ export struct DesktopPluginsPane {
   @State private sources: DesktopMarketSource[] = [];
   @State private source: string = '';
   @State private sourceInput: string = '';
+  @State private sourcePath: string = '';
+  @State private sourceRef: string = '';
+  @State private sourceFailure: string = '';
+  private addedSource: string = '';
   @State private editSources: boolean = false;
   @State private marketError: string = '';
   @State private marketQuery: DesktopMarketQuery = emptyDesktopMarketQuery();
@@ -450,7 +455,11 @@ export struct DesktopPluginsPane {
         }
       }
       this.sources = sources;
-      if (!sources.some((row: DesktopMarketSource): boolean => row.url === this.source)) {
+      if (this.addedSource && sources.some((row: DesktopMarketSource): boolean => row.url === this.addedSource)) {
+        const added = this.addedSource;
+        this.addedSource = '';
+        this.selectMarketSource(added);
+      } else if (!sources.some((row: DesktopMarketSource): boolean => row.url === this.source)) {
         this.selectMarketSource(sources[0]?.url ?? '');
       }
     }
@@ -486,32 +495,46 @@ export struct DesktopPluginsPane {
     return result;
   }
 
-  private async saveSources(urls: string[]): Promise<void> {
-    if (this.host === undefined || this.busy) {
-      return;
-    }
+  private async saveSources(urls: string[], added: string = ''): Promise<void> {
+    const host = this.host;
+    if (host === undefined || this.busy) { return; }
     this.busy = true;
-    const result = await this.host.call('pluginMarket/setIndexes', { 'urls': urls });
-    if (!this.active) {
-      return;
+    this.sourceFailure = '';
+    try {
+      const result = await host.call('pluginMarket/setIndexes', { 'urls': urls });
+      if (!this.active || this.host !== host) { return; }
+      if (!result.ok) {
+        this.sourceFailure = desktopHostProblem(result) || this.marketText($r('app.string.desktop_plugin_discover_source_failed'));
+        return;
+      }
+      if (added) {
+        this.addedSource = added;
+        this.sourceInput = '';
+        this.sourcePath = '';
+        this.sourceRef = '';
+      }
+      await this.refresh();
+    } catch (_) {
+      if (this.active && this.host === host) {
+        this.sourceFailure = this.marketText($r('app.string.desktop_plugin_discover_source_failed'));
+      }
+    } finally {
+      if (this.active && this.host === host) { this.busy = false; }
     }
-    this.busy = false;
-    const error = desktopHostProblem(result);
-    if (error.length > 0) {
-      this.status = error;
-      return;
-    }
-    this.sourceInput = '';
-    await this.refresh();
   }
 
   private addSource(): void {
-    const url = this.sourceInput.trim();
-    if (!(/^(?:https?:\/\/|git\+)/i.test(url)) || this.sources.some((row: DesktopMarketSource): boolean => row.url === url)) {
-      this.status = '请填写尚未添加的 HTTP、HTTPS 或 Git 索引地址';
+    const source = desktopMarketIndexSource(this.sourceInput, this.sourcePath, this.sourceRef);
+    if (source === undefined) {
+      this.sourceFailure = this.marketText(isDesktopMarketGitSource(this.sourceInput) || this.sourceInput.trim().startsWith('git+') ?
+        $r('app.string.desktop_plugin_discover_source_invalid_git') : $r('app.string.desktop_plugin_discover_source_invalid'));
       return;
     }
-    this.saveSources([...this.sources.map((row: DesktopMarketSource): string => row.url), url]);
+    if (this.sources.some((row: DesktopMarketSource): boolean => row.url === source)) {
+      this.sourceFailure = this.marketText($r('app.string.desktop_plugin_discover_source_duplicate'));
+      return;
+    }
+    this.saveSources([...this.sources.map((row: DesktopMarketSource): string => row.url), source], source);
   }
 
   private marketLocale(): string {
@@ -1674,7 +1697,7 @@ export struct DesktopPluginsPane {
       .enabled(!this.busy && this.sources.length > 0)
       .bindMenu(this.sources.map((row: DesktopMarketSource): MenuElement => {
         return { value: row.title, icon: row.url === this.source ? $r('app.media.dsh_dock_check') : undefined,
-          action: (): void => { this.selectMarketSource(row.url); } };
+          action: (): void => { this.addedSource = ''; this.selectMarketSource(row.url); } };
       }), desktopMenuOptions(Placement.BottomLeft))
     Row({ space: 4 }) {
       Image($r('app.media.dsh_workspace_search_outline')).width(14).height(14).supportSvg2(true)
@@ -1743,11 +1766,52 @@ export struct DesktopPluginsPane {
   }
 
   @Builder
+  private MarketSourceEditor() {
+    Column({ space: 8 }) {
+      Row({ space: 8 }) {
+        TextInput({ text: this.sourceInput, placeholder: isDesktopMarketGitSource(this.sourceInput) ?
+          $r('app.string.desktop_plugin_discover_repository_placeholder') :
+          $r('app.string.desktop_plugin_discover_source_placeholder') }).key('desktopPluginMarketSourceAddress').layoutWeight(1)
+          .accessibilityText($r('app.string.desktop_plugin_discover_source_address')).enabled(!this.busy)
+          .onChange((value: string): void => { this.sourceInput = value; this.sourceFailure = ''; })
+          .onSubmit((): void => { if (!this.busy && this.sourceInput.trim()) { this.addSource(); } })
+        Button($r('app.string.desktop_plugin_discover_source_add')).key('desktopPluginMarketSourceAdd')
+          .enabled(!this.busy && this.sourceInput.trim().length > 0)
+          .onClick((): void => { this.addSource(); })
+      }.width('100%')
+      if (isDesktopMarketGitSource(this.sourceInput)) {
+        Row({ space: 8 }) {
+          Column({ space: 4 }) {
+            Text($r('app.string.desktop_plugin_discover_source_path')).fontSize(12)
+            TextInput({ text: this.sourcePath, placeholder: $r('app.string.desktop_plugin_discover_source_path_default') })
+              .key('desktopPluginMarketSourcePath').width('100%').enabled(!this.busy)
+              .accessibilityText($r('app.string.desktop_plugin_discover_source_path'))
+              .onChange((value: string): void => { this.sourcePath = value; this.sourceFailure = ''; })
+              .onSubmit((): void => { if (!this.busy) { this.addSource(); } })
+          }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+          Column({ space: 4 }) {
+            Text($r('app.string.desktop_plugin_discover_source_ref')).fontSize(12)
+            TextInput({ text: this.sourceRef, placeholder: $r('app.string.desktop_plugin_discover_source_ref_default') })
+              .key('desktopPluginMarketSourceRef').width('100%').enabled(!this.busy)
+              .accessibilityText($r('app.string.desktop_plugin_discover_source_ref'))
+              .onChange((value: string): void => { this.sourceRef = value; this.sourceFailure = ''; })
+              .onSubmit((): void => { if (!this.busy) { this.addSource(); } })
+          }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+        }.width('100%')
+      }
+      if (this.sourceFailure) {
+        Text(this.sourceFailure).key('desktopPluginMarketSourceError').fontColor($r('sys.color.warning'))
+      }
+    }.width('100%').alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
   private Discover() {
     Row({ space: 8 }) {
       this.MarketSearchFields()
       if (this.paneWidth >= 680) { this.MarketControls() }
-      Button('管理索引', { buttonStyle: ButtonStyleMode.TEXTUAL })
+      Button($r('app.string.desktop_plugin_discover_manage_sources'), { buttonStyle: ButtonStyleMode.TEXTUAL })
+        .key('desktopPluginDiscoverManageSources')
         .enabled(this.marketError.length === 0 && !this.busy)
         .onClick((): void => { this.editSources = !this.editSources; })
     }
@@ -1785,13 +1849,7 @@ export struct DesktopPluginsPane {
       Text('未配置可用的市场索引').fontColor($r('sys.color.font_secondary'))
     }
     if (this.editSources) {
-      Row({ space: 8 }) {
-        TextInput({ text: this.sourceInput, placeholder: '索引 URL' }).layoutWeight(1)
-          .onChange((value: string): void => { this.sourceInput = value; })
-        Button('添加索引').enabled(!this.busy && this.sourceInput.trim().length > 0)
-          .onClick((): void => { this.addSource(); })
-      }
-      .width('100%')
+      this.MarketSourceEditor()
       ForEach(this.sources, (row: DesktopMarketSource) => {
         Row({ space: 8 }) {
           Text(row.title).layoutWeight(1).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })

@@ -17,6 +17,19 @@
     { "name": "desktop_plugin_discover_more", "value": "Show more" },
     { "name": "desktop_plugin_discover_retry", "value": "Retry" },
     { "name": "desktop_plugin_discover_changed", "value": "This index changed while loading." },
-    { "name": "desktop_plugin_discover_failed", "value": "Could not read this index." }
+    { "name": "desktop_plugin_discover_failed", "value": "Could not read this index." },
+    { "name": "desktop_plugin_discover_manage_sources", "value": "Manage indexes" },
+    { "name": "desktop_plugin_discover_source_address", "value": "Index source address" },
+    { "name": "desktop_plugin_discover_source_placeholder", "value": "https://example.com/index.json" },
+    { "name": "desktop_plugin_discover_repository_placeholder", "value": "https://github.com/owner/repository" },
+    { "name": "desktop_plugin_discover_source_path", "value": "Index file path" },
+    { "name": "desktop_plugin_discover_source_path_default", "value": "index.json" },
+    { "name": "desktop_plugin_discover_source_ref", "value": "Git ref" },
+    { "name": "desktop_plugin_discover_source_ref_default", "value": "Default branch" },
+    { "name": "desktop_plugin_discover_source_add", "value": "Add index" },
+    { "name": "desktop_plugin_discover_source_invalid_git", "value": "Use an HTTPS or SSH repository address and a valid index path and Git ref." },
+    { "name": "desktop_plugin_discover_source_invalid", "value": "Use an HTTP or HTTPS address without a username, password, or fragment." },
+    { "name": "desktop_plugin_discover_source_duplicate", "value": "This index source is already added." },
+    { "name": "desktop_plugin_discover_source_failed", "value": "Could not save the index sources." }
   ]
 }

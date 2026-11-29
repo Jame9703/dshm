@@ -3942,6 +3942,7 @@ export struct IndexContent {
       busy: this.coreInstalling || hostStateIsTransient(status.state),
       installed: status.installed,
       currentVersion: status.currentVersion,
+      resolvedVersion: status.plugins.version,
       previousVersion: status.previousVersion,
       profileName: status.profile,
       facts: facts,

@@ -7,6 +7,7 @@ import { DesktopScheduleCatalog, desktopScheduleNextTime, desktopScheduleRows,
   desktopScheduleShowsRecommendations } from './DesktopScheduleCatalog';
 import type { DesktopScheduleCatalogSnapshot } from './DesktopScheduleCatalog';
 import { DesktopScheduleRecommendations } from './DesktopScheduleRecommendations';
+import type { DesktopScheduleLocation } from './DesktopWorkspaceHandoff';
 
 interface ScheduleRuleChoice {
   id: string;
@@ -42,9 +43,11 @@ export struct DesktopSchedulePane {
   @Prop sessionId: string = '';
   @Prop workspacePath: string = '';
   @Prop draftBusy: boolean = false;
+  @Prop requestedLocation?: DesktopScheduleLocation = undefined;
   onOpenSession: (id: string) => void = (_: string): void => {};
   onDraft: (prompt: Resource) => void = (_: Resource): void => {};
-  onWeb: () => void = (): void => {};
+  onWeb: (location: DesktopScheduleLocation) => void = (_: DesktopScheduleLocation): void => {};
+  onLocationRestored: () => void = (): void => {};
   @State private tasks: Object[] = [];
   @State private rows: Object[] = [];
   @State private catalogError: string = '';
@@ -90,9 +93,15 @@ export struct DesktopSchedulePane {
   private originalDirectory: string = '';
   private originalPreset: string = '';
   private active: boolean = false;
+  private pendingLocation?: DesktopScheduleLocation;
 
   aboutToAppear(): void {
     this.active = true;
+    this.pendingLocation = this.requestedLocation;
+    if (this.pendingLocation !== undefined) {
+      this.filter = this.pendingLocation.filter ?? this.filter;
+      this.search = this.pendingLocation.query ?? this.search;
+    }
     this.stopCatalog = this.catalog?.watch((snapshot: DesktopScheduleCatalogSnapshot): void => {
       if (!this.active) { return; }
       this.tasks = snapshot.tasks;
@@ -102,7 +111,27 @@ export struct DesktopSchedulePane {
       this.catalogReady = snapshot.ready;
       if (!snapshot.loading && !snapshot.error && this.detailId() && !this.taskById(this.detailId()) &&
           !this.hasDraftChanges()) { this.closeDetail(); }
+      if (!snapshot.loading && !snapshot.error && snapshot.ready) { this.restoreRequestedLocation(); }
     });
+  }
+
+  private restoreRequestedLocation(): void {
+    const location = this.pendingLocation;
+    if (!this.active || location === undefined) { return; }
+    this.pendingLocation = undefined;
+    const row = location.taskId ? this.taskById(location.taskId) : undefined;
+    if (row !== undefined) {
+      if (location.records === true) { this.taskAction('history', row); }
+      else { this.chooseEditor(row); }
+    }
+    this.onLocationRestored();
+  }
+
+  private openWebLocation(): void {
+    const id = this.detailId();
+    const taskId = id && this.taskById(id) !== undefined ? id : undefined;
+    this.onWeb({ filter: this.filter, query: this.search, taskId: taskId,
+      records: taskId ? this.historyId === taskId : undefined });
   }
 
   aboutToDisappear(): void {
@@ -790,7 +819,7 @@ export struct DesktopSchedulePane {
         Text($r('app.string.desktop_experiment_schedule')).fontSize(26).fontWeight(FontWeight.Medium).layoutWeight(1)
         this.CreateButtons()
         Button($r('app.string.desktop_schedule_web'), { buttonStyle: ButtonStyleMode.TEXTUAL })
-          .enabled(!this.busy).onClick(this.onWeb)
+          .key('desktopScheduleOpenWeb').enabled(!this.busy).onClick((): void => { this.openWebLocation(); })
       }.width('100%')
       if (this.busy) { LoadingProgress().width(20).height(20) }
       if (this.status) {

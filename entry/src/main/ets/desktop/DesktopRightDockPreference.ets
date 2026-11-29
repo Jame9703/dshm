@@ -25,6 +25,7 @@ interface SavedDockTab {
   terminalId?: string;
   terminalTabId?: string;
   guideId?: string;
+  filesTabId?: string;
 }
 
 interface SavedDockPane {
@@ -65,7 +66,8 @@ function saveTab(tab: DesktopDockTab): SavedDockTab {
     browserId: tab.kind === DesktopDockKind.BROWSER ? tab.id : undefined, browserAddress: tab.browserAddress,
     compactionId: tab.kind === DesktopDockKind.COMPACTION ? tab.id : undefined, terminalId: tab.terminalId,
     terminalTabId: tab.kind === DesktopDockKind.TERMINAL && tab.id !== DesktopDockKind.TERMINAL ? tab.id : undefined,
-    guideId: tab.kind === DesktopDockKind.GUIDE ? tab.id : undefined };
+    guideId: tab.kind === DesktopDockKind.GUIDE ? tab.id : undefined,
+    filesTabId: tab.kind === DesktopDockKind.FILES && tab.id !== DesktopDockKind.FILES ? tab.id : undefined };
 }
 
 function savedTabId(tab: DesktopDockTab | undefined): string {
@@ -101,7 +103,11 @@ function restoreTab(row: Object | undefined): DesktopDockTab | undefined {
     const id = getString(row, 'guideId') ?? '';
     return new RegExp('^guide:[a-zA-Z0-9-]{1,80}$').test(id) ? { id: id, kind: kind, title: '' } : undefined;
   }
-  if (kind === DesktopDockKind.FILES) { return { id: kind, kind: kind, title: '工作区文件' }; }
+  if (kind === DesktopDockKind.FILES) {
+    const id = getString(row, 'filesTabId') ?? kind;
+    return id === kind || new RegExp('^files:[a-zA-Z0-9-]{1,80}$').test(id) ?
+      { id: id, kind: kind, title: '工作区文件' } : undefined;
+  }
   if (kind === DesktopDockKind.TIMELINE) { return { id: kind, kind: kind, title: getString(row, 'title') || '时间线' }; }
   if (kind === DesktopDockKind.TERMINAL) {
     const id = getString(row, 'terminalId');
@@ -184,8 +190,9 @@ export function decodeDesktopDock(text: string): DesktopDockLayout {
       const tabs: DesktopDockTab[] = [];
       for (const saved of getArray(row, 'tabs') ?? []) {
         const tab = restoreTab(saved);
-        if (tab !== undefined && !seen.has(tab.id) && (tab.kind !== DesktopDockKind.GUIDE ||
-          !tabs.some((other: DesktopDockTab): boolean => other.kind === DesktopDockKind.GUIDE))) {
+        if (tab !== undefined && !seen.has(tab.id) &&
+          ((tab.kind !== DesktopDockKind.GUIDE && tab.kind !== DesktopDockKind.FILES) ||
+            !tabs.some((other: DesktopDockTab): boolean => other.kind === tab.kind))) {
           tabs.push(tab);
           seen.add(tab.id);
         }

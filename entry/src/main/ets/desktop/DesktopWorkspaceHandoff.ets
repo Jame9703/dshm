@@ -32,6 +32,24 @@ export interface DesktopCordisNativeLocation {
   rows: DesktopCordisNativeRow[];
 }
 
+export interface DesktopScheduleLocation {
+  filter?: string;
+  query?: string;
+  taskId?: string;
+  records?: boolean;
+}
+
+const SCHEDULE_FILTERS: string[] = ['active', 'paused', 'ended', 'all'];
+
+function readScheduleLocation(value?: Object): DesktopScheduleLocation | undefined {
+  if (value === undefined) { return undefined; }
+  const filter = getString(value, 'filter');
+  const taskId = getString(value, 'taskId') || undefined;
+  return { filter: filter !== undefined && SCHEDULE_FILTERS.includes(filter) ? filter : undefined,
+    query: getString(value, 'query'), taskId: taskId,
+    records: taskId ? getBoolean(value, 'records') : undefined };
+}
+
 export interface DesktopWebDestination {
   host: string;
   sessionId: string;
@@ -41,6 +59,7 @@ export interface DesktopWebDestination {
   plugin?: DesktopPluginLocation;
   cordis?: DesktopCordisWebLocation;
   settings?: string;
+  schedule?: DesktopScheduleLocation;
   subagent?: DesktopHandoffSubagent;
 }
 
@@ -52,6 +71,7 @@ export interface DesktopNativeDestination {
   plugin?: DesktopPluginLocation;
   cordis?: DesktopCordisNativeLocation;
   settings?: string;
+  schedule?: DesktopScheduleLocation;
   preserveSession?: boolean;
   ancestors?: DesktopHandoffSubagent[];
 }
@@ -147,6 +167,9 @@ export function readDesktopWebDestination(value: string): DesktopWebDestination 
     if (!desktopNativeSettingsSection(settings)) { return undefined; }
     destination.settings = settings;
   }
+  if (destination.action === 'schedule') {
+    destination.schedule = readScheduleLocation(getRecord(raw, 'schedule')) ?? {};
+  }
   if (destination.action === 'cordis') {
     const cordis = getRecord(raw, 'cordis');
     const pluginId = getString(cordis, 'pluginId');
@@ -184,6 +207,8 @@ export function readDesktopNativeDestination(value: string): DesktopNativeDestin
   if (cordis !== undefined) { destination.cordis = cordis; }
   const settings = getString(raw, 'settings') ?? '';
   if (desktopWebSettingsSection(settings)) { destination.settings = settings; }
+  const schedule = readScheduleLocation(getRecord(raw, 'schedule'));
+  if (schedule !== undefined) { destination.schedule = schedule; }
   if (getBoolean(raw, 'preserveSession') === true) { destination.preserveSession = true; }
   if (destination.parentId) {
     if (!sessionId || destination.parentId === sessionId ||
@@ -204,10 +229,11 @@ export function readDesktopWebContext(value: string, host: string): DesktopWebCo
   const plugin = readPluginLocation(getRecord(raw, 'plugin'));
   const cordis = readCordisLocation(getRecord(raw, 'cordis'));
   const settings = desktopNativeSettingsSection(getString(raw, 'settings') ?? '');
+  const schedule = readScheduleLocation(getRecord(raw, 'schedule'));
   const fallback: DesktopWebContext = { appearance: appearance };
-  if (plugin !== undefined || cordis !== undefined || settings) {
+  if (plugin !== undefined || cordis !== undefined || settings || schedule !== undefined) {
     fallback.destination = { host: host, sessionId: '', parentId: '', mode: '', plugin: plugin, cordis: cordis,
-      settings: settings || undefined, preserveSession: true };
+      settings: settings || undefined, schedule: schedule, preserveSession: true };
   }
   const selection = getRecord(raw, 'selection');
   if (selection === undefined) { return fallback; }
@@ -229,6 +255,7 @@ export function readDesktopWebContext(value: string, host: string): DesktopWebCo
   if (plugin !== undefined) { destination.plugin = plugin; }
   if (cordis !== undefined) { destination.cordis = cordis; }
   if (settings) { destination.settings = settings; }
+  if (schedule !== undefined) { destination.schedule = schedule; }
   return { appearance: appearance, destination: destination };
 }
 
@@ -277,8 +304,85 @@ export function buildDesktopWebContextScript(page: string): string {
     "    try { ancestors = readAncestors(selection.subagentAddress); } catch (_) {}\n" +
     "  }\n" +
     "  var settings = " + desktopWebSettingsMarkerScript() + ";\n" +
-    "  return JSON.stringify({ appearance: document.documentElement.getAttribute('data-ds-theme-source'), selection, plugin, cordis, ancestors, settings });\n" +
+    "  var schedule = " + desktopWebScheduleLocationScript() + ";\n" +
+    "  return JSON.stringify({ appearance: document.documentElement.getAttribute('data-ds-theme-source'), selection, plugin, cordis, ancestors, settings, schedule });\n" +
     "})()";
+}
+
+function desktopWebScheduleControls(): string {
+  return `
+    var root = document.querySelector('[data-testid="task-manager-page"]');
+    var visible = function (el) { return el && el.getClientRects().length > 0; };
+    if (!visible(root)) return undefined;
+    var filters = ${JSON.stringify(SCHEDULE_FILTERS)};
+    var groups = Array.from(root.querySelectorAll('[role="group"]')).map(group =>
+      Array.from(group.querySelectorAll(':scope > button[aria-pressed]')))
+      .filter(group => group.length === filters.length);
+    var controls = groups.length === 1 ? groups[0] : [];
+    var pressed = controls.filter(button => button.getAttribute('aria-pressed') === 'true');
+    var searches = Array.from(root.querySelectorAll('input[type=search]')).filter(visible);
+    var search = searches.length === 1 ? searches[0] : undefined;
+    var rows = Array.from(root.querySelectorAll('li > button[aria-describedby][aria-expanded]')).filter(visible);
+    var taskId = function (button) {
+      var description = button.getAttribute('aria-describedby');
+      var cut = description.indexOf('-metadata-');
+      return cut > 0 && button.contains(document.getElementById(description)) ?
+        description.slice(cut + '-metadata-'.length) : '';
+    };
+    var expanded = rows.filter(button => button.getAttribute('aria-expanded') === 'true' &&
+      button.hasAttribute('aria-controls') && taskId(button));
+    var current = expanded.length === 1 ? expanded[0] : undefined;
+    var detail = current && document.getElementById(current.getAttribute('aria-controls'));
+    if (!visible(detail) || !root.contains(detail)) { current = undefined; detail = undefined; }
+  `;
+}
+
+function desktopWebScheduleLocationScript(): string {
+  return `(function () {
+    ${desktopWebScheduleControls()}
+    var records = detail && document.getElementById(detail.id + '-records-tab');
+    return { filter: pressed.length === 1 ? filters[controls.indexOf(pressed[0])] : undefined,
+      query: search?.value, taskId: current ? taskId(current) : undefined,
+      records: visible(records) && detail.contains(records) ? records.getAttribute('aria-selected') === 'true' : undefined };
+  })()`;
+}
+
+export function buildDesktopScheduleViewScript(location: DesktopScheduleLocation, openPageScript: string): string {
+  return `(function () {
+    var wanted = ${JSON.stringify(location)};
+    var scene = (function () {
+      ${desktopWebScheduleControls()}
+      if (wanted.filter) {
+        var filter = controls[filters.indexOf(wanted.filter)];
+        if (!visible(filter) || filter.disabled) return false;
+        if (filter.getAttribute('aria-pressed') !== 'true') { filter.click(); return false; }
+      }
+      if (typeof wanted.query === 'string') {
+        if (!search || search.disabled) return false;
+        if (search.value !== wanted.query) {
+          var value = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+          if (!value?.set) return false;
+          value.set.call(search, wanted.query);
+          search.dispatchEvent(new Event('input', { bubbles: true }));
+          return false;
+        }
+      }
+      if (!wanted.taskId) return true;
+      if (!current || taskId(current) !== wanted.taskId) {
+        var match = rows.filter(button => taskId(button) === wanted.taskId);
+        if (match.length === 1 && !match[0].disabled) match[0].click();
+        return false;
+      }
+      if (typeof wanted.records !== 'boolean') return true;
+      var tab = document.getElementById(detail.id + (wanted.records ? '-records-tab' : '-rule-tab'));
+      if (!visible(tab) || !detail.contains(tab) || tab.disabled) return false;
+      if (tab.getAttribute('aria-selected') === 'true') return true;
+      tab.click();
+      return false;
+    })();
+    if (scene === undefined) { (${openPageScript}); return false; }
+    return scene;
+  })()`;
 }
 
 function desktopWebSettingsMarkerScript(): string {
