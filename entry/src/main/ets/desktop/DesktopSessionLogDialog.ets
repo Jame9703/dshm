@@ -1,27 +1,23 @@
-export enum DesktopLogStage {
-  PREPARING,
-  CHOOSING,
-  SAVED,
-  FAILED
-}
+import { DesktopLogStage } from './DesktopLogExport';
 
 @Component
 export struct DesktopSessionLogDialog {
+  @Prop sessionId: string = '';
   @Prop stage: DesktopLogStage = DesktopLogStage.PREPARING;
   @Prop problem: string = '';
-  onClose: () => void = (): void => {};
+  onClose: (sessionId: string) => void = (_sessionId: string): void => {};
 
-  private title(): string {
-    if (this.stage === DesktopLogStage.SAVED) { return 'Session 日志已保存'; }
-    if (this.stage === DesktopLogStage.FAILED) { return 'Session 导出失败'; }
-    return '正在导出 Session';
+  private title(): Resource {
+    if (this.stage === DesktopLogStage.SAVED) { return $r('app.string.desktop_log_saved_title'); }
+    if (this.stage === DesktopLogStage.FAILED) { return $r('app.string.desktop_log_failed_title'); }
+    return $r('app.string.desktop_log_preparing_title');
   }
 
-  private description(): string {
-    if (this.stage === DesktopLogStage.SAVED) { return 'ZIP 文件已写入所选位置。'; }
+  private description(): ResourceStr {
+    if (this.stage === DesktopLogStage.SAVED) { return $r('app.string.desktop_log_saved_description'); }
     if (this.stage === DesktopLogStage.FAILED) { return this.problem; }
-    if (this.stage === DesktopLogStage.CHOOSING) { return '请选择保存 ZIP 文件的位置。'; }
-    return '正在准备包含指定 Session、子 Session 和附件的 ZIP 文件';
+    if (this.stage === DesktopLogStage.CHOOSING) { return $r('app.string.desktop_log_choosing_description'); }
+    return $r('app.string.desktop_log_preparing_description');
   }
 
   build() {
@@ -34,11 +30,18 @@ export struct DesktopSessionLogDialog {
           .fontColor($r('sys.color.font_primary')).layoutWeight(1)
         Button({ type: ButtonType.Circle, buttonStyle: ButtonStyleMode.TEXTUAL }) {
           Image($r('app.media.dsh_dock_close')).width(14).height(14).supportSvg2(true).accessibilityLevel('no')
-        }.width(30).height(30).padding(0).accessibilityText('关闭').onClick(this.onClose)
+        }.width(30).height(30).padding(0).accessibilityText($r('app.string.desktop_log_close'))
+          .onClick((): void => { this.onClose(this.sessionId); })
       }.width('100%')
-      Text(this.description()).fontSize(14).lineHeight(21).fontColor($r('sys.color.font_secondary')).width('100%')
+      Column({ space: 4 }) {
+        Text($r('app.string.desktop_log_session', this.sessionId)).key('desktopLogDialogSession')
+          .fontSize(14).lineHeight(21).fontColor($r('sys.color.font_secondary')).width('100%')
+        Text(this.description()).key('desktopLogDialogProblem').fontSize(14).lineHeight(21)
+          .fontColor($r('sys.color.font_secondary')).width('100%')
+      }.width('100%').alignItems(HorizontalAlign.Start)
       Row() {
-        Button('关闭').key('desktopLogDialogClose').onClick(this.onClose)
+        Button($r('app.string.desktop_log_close')).key('desktopLogDialogClose')
+          .onClick((): void => { this.onClose(this.sessionId); })
       }.width('100%').justifyContent(FlexAlign.End)
     }.padding(22).width('100%').alignItems(HorizontalAlign.Start)
   }

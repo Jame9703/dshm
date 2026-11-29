@@ -3,19 +3,17 @@ import { FEEDBACK_CATEGORIES, FeedbackCategory } from 'appstate';
 @Component
 export struct DesktopFeedbackDialog {
   onClose: () => void = (): void => {};
-  onSubmit: (category: string, note: string) => Promise<string> =
-    (_category: string, _note: string): Promise<string> => Promise.resolve('');
+  onSubmit: (category: string, note: string) => Promise<void> =
+    (_category: string, _note: string): Promise<void> => Promise.resolve();
   @State private category: string = '';
   @State private note: string = '';
   @State private sending: boolean = false;
-  @State private problem: string = '';
 
   private async submit(): Promise<void> {
     if (this.sending) { return; }
     this.sending = true;
-    this.problem = '';
     try {
-      this.problem = await this.onSubmit(this.category, this.note);
+      await this.onSubmit(this.category, this.note);
     } finally {
       this.sending = false;
     }
@@ -50,10 +48,6 @@ export struct DesktopFeedbackDialog {
         .border({ width: 0.5, radius: 12, color: $r('app.color.workspace_border') })
         .backgroundColor($r('app.color.workspace_panel')).enabled(!this.sending)
         .onChange((value: string): void => { this.note = value; })
-      if (this.problem) {
-        Text(this.problem).fontSize(13).fontColor($r('sys.color.warning')).width('100%')
-          .key('desktopFeedbackProblem')
-      }
       Button(this.sending ? '提交中…' : '提交', { type: ButtonType.Normal }).width('100%').height(44)
         .fontWeight(FontWeight.Medium).fontSize(14).borderRadius(12)
         .key('desktopFeedbackSubmit').enabled(!this.sending).onClick((): void => { this.submit(); })

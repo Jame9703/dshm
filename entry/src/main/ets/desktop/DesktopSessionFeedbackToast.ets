@@ -1,0 +1,40 @@
+export interface DesktopSessionFeedbackNotice {
+  seat: string;
+  token: number;
+  draftVersion: number;
+  problem: string;
+  fading: boolean;
+}
+
+export const DESKTOP_FEEDBACK_HOLD_MS: number = 3000;
+export const DESKTOP_FEEDBACK_FAILURE_HOLD_MS: number = 6000;
+export const DESKTOP_FEEDBACK_FADE_MS: number = 1000;
+
+@Component
+export struct DesktopSessionFeedbackToast {
+  problem: string = '';
+  message: string = '';
+  @Prop @Watch('fade') fading: boolean = false;
+  @State private noticeOpacity: number = 1;
+
+  private fade(): void {
+    if (this.fading) {
+      this.getUIContext().animateTo({ duration: DESKTOP_FEEDBACK_FADE_MS, curve: Curve.Linear }, (): void => {
+        this.noticeOpacity = 0;
+      });
+    }
+  }
+
+  build() {
+    Row({ space: 10 }) {
+      Image(this.problem ? $r('app.media.dsh_quota_warning_outline') : $r('app.media.dsh_remote_feedback_check'))
+        .width(18).height(18).supportSvg2(true).draggable(false).accessibilityLevel('no')
+      Text(this.message).fontSize(14).lineHeight(22).flexShrink(1)
+        .fontColor($r('sys.color.font_primary'))
+    }.key(this.problem ? 'desktopSessionFeedbackWarning' : 'desktopSessionFeedbackRecorded')
+      .padding({ left: 16, right: 16, top: 11, bottom: 11 })
+      .borderRadius(12).backgroundColor($r('app.color.workspace_panel')).shadow(ShadowStyle.OUTER_DEFAULT_MD)
+      .constraintSize({ maxWidth: 490 }).hitTestBehavior(HitTestMode.None).accessibilityGroup(true)
+      .accessibilityText(this.message).opacity(this.noticeOpacity)
+  }
+}

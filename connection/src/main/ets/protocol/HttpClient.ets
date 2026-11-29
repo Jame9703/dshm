@@ -48,6 +48,7 @@ function readBody(response: http.HttpResponse): string {
 
 export class HttpClient {
   private jar: CookieJar;
+  private readonly downloads = new Set<() => void>();
 
   constructor(jar: CookieJar) {
     this.jar = jar;
@@ -159,24 +160,46 @@ export class HttpClient {
       return '宿主会话未认证';
     }
     let writeError = '';
+    let stopped = false;
+    let finishStream: () => void = (): void => {};
+    let stopStream: (reason: string) => void = (_reason: string): void => {};
+    const drained = new Promise<void>((resolve): void => { finishStream = resolve; });
+    const interrupted = new Promise<string>((resolve): void => { stopStream = resolve; });
+    const cancel = (): void => {
+      stopped = true;
+      stopStream('下载已停止');
+    };
+    this.downloads.add(cancel);
     try {
       request.on('dataReceive', (chunk: ArrayBuffer): void => {
-        if (writeError) { return; }
+        if (stopped || writeError) { return; }
         try {
           onData(chunk);
         } catch (_) {
           writeError = '无法写入下载缓存';
         }
       });
+      request.on('dataEnd', (): void => { finishStream(); });
       const header: Record<string, string> = { 'accept': 'application/zip', 'cookie': cookie };
-      const status = await request.requestInStream(url, { method: http.RequestMethod.GET, header: header,
-        readTimeout: 120000, connectTimeout: 15000, usingCache: false });
-      return writeError || (status === 200 ? '' : `下载失败（HTTP ${status}）`);
+      const outcome = request.requestInStream(url, { method: http.RequestMethod.GET, header: header,
+        readTimeout: 120000, connectTimeout: 15000, usingCache: false }).then(async (status: number): Promise<string> => {
+        if (status !== 200) { return `下载失败（HTTP ${status}）`; }
+        await drained;
+        return writeError;
+      });
+      return await Promise.race<string>([outcome, interrupted]);
     } catch (_) {
       return writeError || '下载连接中断';
     } finally {
+      stopped = true;
+      finishStream();
+      this.downloads.delete(cancel);
       request.destroy();
     }
+  }
+
+  cancelDownloads(): void {
+    this.downloads.forEach((cancel: () => void): void => { cancel(); });
   }
 
   /** 从响应头或原始 cookie 字符串中收获 cookie 并合并进 jar */

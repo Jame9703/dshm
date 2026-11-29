@@ -72,6 +72,7 @@ export struct DesktopDockChatPane {
   @Prop developerTools: boolean = false;
   @Prop @Watch('syncVisibility') shown: boolean = false;
   @Prop busy: boolean = false;
+  @Prop exportingLog: boolean = false;
   @Prop stopping: boolean = false;
   @Prop forking: boolean = false;
   @Prop summaries: SessionListItem[] = [];
@@ -308,6 +309,7 @@ export struct DesktopDockChatPane {
           onPermission: (preset: string): void => { this.run((binding, id): Promise<string> => binding.conversation.selectPermission(id, preset)); },
           onSlashPermission: (preset: string): Promise<string> => this.run((binding, id): Promise<string> => binding.conversation.selectPermission(id, preset)),
           onCopyTranscript: (): void => { this.actions?.copy(this.target?.id ?? ''); },
+          exportingLog: this.exportingLog,
           onExportLog: (): void => { this.run((_, id): Promise<string> => this.actions?.exportLog(id) ?? Promise.resolve('')); },
           onSessionFeedback: (id: string): Promise<string> => this.run((binding): Promise<string> =>
             this.actions?.feedback(id, binding.conversation) ?? Promise.resolve('当前会话暂不可反馈')),

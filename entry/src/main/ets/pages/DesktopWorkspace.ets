@@ -35,11 +35,15 @@ import { desktopSubmittedPlanTitle } from '../desktop/DesktopPlan';
 import type { DesktopPlanDocument } from '../desktop/DesktopPlan';
 import { DesktopCompactionPreviewPane } from '../desktop/DesktopCompactionPreviewPane';
 import { readDesktopCompactionSummary } from '../desktop/DesktopCompactionModel';
-import { exportDesktopLog } from '../desktop/DesktopLogExport';
-import { DesktopLogStage, DesktopSessionLogDialog } from '../desktop/DesktopSessionLogDialog';
+import { DesktopLogExports, DesktopLogStage, exportDesktopLog } from '../desktop/DesktopLogExport';
+import type { DesktopLogEntry, DesktopLogSaveQueue, DesktopLogSaveResult, DesktopLogView } from '../desktop/DesktopLogExport';
+import { DesktopSessionLogDialog } from '../desktop/DesktopSessionLogDialog';
 import { DesktopGoalAction, DesktopGoalRef } from '../desktop/DesktopGoal';
 import { DesktopFeedback, DesktopFeedbackTarget, DesktopRating } from '../desktop/DesktopFeedback';
 import { DesktopFeedbackDialog } from '../desktop/DesktopFeedbackDialog';
+import { DESKTOP_FEEDBACK_FADE_MS, DESKTOP_FEEDBACK_FAILURE_HOLD_MS, DESKTOP_FEEDBACK_HOLD_MS,
+  DesktopSessionFeedbackToast } from '../desktop/DesktopSessionFeedbackToast';
+import type { DesktopSessionFeedbackNotice } from '../desktop/DesktopSessionFeedbackToast';
 import { desktopHostProblem } from '../desktop/DesktopHostActions';
 import { DesktopWorkspaceSearchResults } from '../desktop/DesktopWorkspaceSearch';
 import { desktopWorkspaceSearchQuery } from '../desktop/DesktopWorkspaceSearchModel';
@@ -159,6 +163,15 @@ interface DesktopDockTabTarget {
 interface DesktopDockTabContext extends DesktopDockTabTarget {
   serial: number;
   offset: Position;
+}
+
+interface DesktopSessionFeedbackScope {
+  data: DesktopWorkspaceData;
+  ownerSession: string;
+  session: string;
+  seat: string;
+  epoch: number;
+  seatVersion: number;
 }
 
 interface DesktopAccountSessionToast {
@@ -390,15 +403,21 @@ struct DesktopWorkspace {
   @State private busySessions: string[] = [];
   @State private stoppingSessions: string[] = [];
   @State private copyingTranscript: boolean = false;
-  @State private exportingLog: boolean = false;
-  @State private logStage: DesktopLogStage = DesktopLogStage.PREPARING;
-  @State private logProblem: string = '';
+  @State private activeLogExports: string[] = [];
+  @State private logView?: DesktopLogEntry = undefined;
+  private readonly logExports = new DesktopLogExports((view: DesktopLogView): void => { this.updateLogExports(view); });
   private logDialog: number = -1;
   private logDialogVersion: number = 0;
+  private logDialogOpening: boolean = false;
   @State private choosingFeedback: boolean = false;
   private feedbackDialog: number = -1;
   private feedbackDialogVersion: number = 0;
   private openingFeedback: boolean = false;
+  @State private sessionFeedbackNotices: DesktopSessionFeedbackNotice[] = [];
+  private sessionFeedbackEpoch: number = 0;
+  private nextSessionFeedbackNotice: number = 0;
+  private readonly sessionFeedbackTimers = new Map<string, number>();
+  private readonly sessionFeedbackSeatVersions = new Map<string, number>();
   private readonly drafts: Map<string, DesktopComposerDraft> = new Map<string, DesktopComposerDraft>();
 
   @State private groups: DesktopWorkspaceGroup[] = [];
@@ -533,8 +552,10 @@ struct DesktopWorkspace {
     this.resetAccountOnboarding();
     this.resetQuota();
     this.closeSettings();
+    this.logExports.reset();
     this.closeLogDialog();
     this.closeFeedback();
+    this.resetSessionFeedbackNotices();
     this.closeImagePreview();
     this.closeRename();
     this.clearArchivedAccess();
@@ -562,6 +583,7 @@ struct DesktopWorkspace {
 
   onPageHide(): void {
     this.pageVisible = false;
+    this.resetSessionFeedbackNotices();
     this.clearArchivedAccess();
     this.resetTimelineWheelModifier();
     this.noteQuotaBrowserFocus(false);
@@ -596,6 +618,7 @@ struct DesktopWorkspace {
 
   private onPanelChanged(): void {
     if (this.panel !== 'session') {
+      this.resetSessionFeedbackNotices();
       this.terminalRename = undefined;
       this.dockTabContext = undefined;
     }
@@ -668,6 +691,7 @@ struct DesktopWorkspace {
     if (!this.pageActive) {
       return;
     }
+    this.logExports.reset();
     this.settingsWebSection = '';
     const host = desktopWorkspaceSelectionHost(this.hostUrl);
     this.dockTabContext = undefined;
@@ -685,6 +709,7 @@ struct DesktopWorkspace {
     this.resetRemoteFeedbackToast();
     this.resetAccountOnboarding();
     this.closeFeedback();
+    this.resetSessionFeedbackNotices();
     this.closeImagePreview();
     this.closeArchiveConfirmation();
     this.clearArchivedAccess();
@@ -873,20 +898,16 @@ struct DesktopWorkspace {
     const schedule = destination?.schedule;
     const plugin = schedule === undefined ? destination?.plugin : undefined;
     const byMember = new Map<string, DesktopWorkspaceGroup>();
-    const byPath = new Map<string, DesktopWorkspaceGroup>();
     this.groups = workspaces.map((row: DesktopWorkspaceRow): DesktopWorkspaceGroup => {
       const group: DesktopWorkspaceGroup = { id: row.id, path: row.path, title: row.title || row.path, sessions: [] };
-      row.sessionIds.forEach((id: string): void => { byMember.set(id, group); });
-      if (row.path.length > 0) {
-        byPath.set(row.path, group);
-      }
+      row.sessionIds.forEach((id: string): void => { if (!byMember.has(id)) { byMember.set(id, group); } });
       return group;
     });
     const ungrouped: DesktopWorkspaceGroup = {
       id: '', path: '', title: $r('app.string.desktop_experiment_ungrouped'), sessions: []
     };
     for (const session of sessions) {
-      const group = byMember.get(session.id) ?? byPath.get(session.cwd) ?? ungrouped;
+      const group = byMember.get(session.id) ?? ungrouped;
       group.sessions.push(session);
       if (selection === undefined && session.id === this.sessionId && this.selectedSubagent === undefined &&
         !this.archivedIds.includes(session.id)) {
@@ -1859,6 +1880,7 @@ struct DesktopWorkspace {
       this.terminalCreateRequest = undefined;
       this.referenceOffer = undefined;
       this.closeFeedback();
+      this.resetSessionFeedbackNotices();
       this.closeImagePreview();
       this.draft = this.drafts.get(session.id) ?? EMPTY_DESKTOP_DRAFT;
       this.attachments = this.attachmentsBySession.get(session.id) ?? [];
@@ -1940,6 +1962,7 @@ struct DesktopWorkspace {
     if (forgetSaved) { this.rememberSession(''); }
     this.terminalRename = undefined;
     this.closeFeedback();
+    this.resetSessionFeedbackNotices();
     this.closeImagePreview();
     this.resetTimelineLocation();
     this.sessionId = '';
@@ -1965,7 +1988,9 @@ struct DesktopWorkspace {
     }
     const current = this.sessionId ? this.groups.find((group: DesktopWorkspaceGroup): boolean =>
       !!group.id && group.id === this.workspaceId) : undefined;
-    const preferred = targetWorkspaceId ?? current?.id ?? data.creatorWorkspace(this.sessionId);
+    const preferred = targetWorkspaceId ?? current?.id ??
+      (this.sessionId && this.selectedSessionDirectory ? this.groups.find((group: DesktopWorkspaceGroup): boolean =>
+        !!group.id && group.path === this.selectedSessionDirectory)?.id : undefined) ?? data.creatorWorkspace(this.sessionId);
     const workspace = this.groups.find((group: DesktopWorkspaceGroup): boolean => !!group.id && group.id === preferred);
     if (workspace === undefined) {
       if (prompt) {
@@ -2263,27 +2288,27 @@ struct DesktopWorkspace {
     }
   }
 
-  private openSessionFeedback(sessionId: string, feedback: DesktopFeedback | undefined = this.data?.conversation.feedback): Promise<string> {
-    return this.openFeedback({ sessionId: sessionId, messageId: '', version: '' }, feedback);
+  private openSessionFeedback(sessionId: string, feedback: DesktopFeedback | undefined = this.data?.conversation.feedback,
+    seat: string = ''): Promise<string> {
+    return this.openFeedback({ sessionId: sessionId, messageId: '', version: '' }, feedback, seat);
   }
 
   private async chooseReplyRating(sessionId: string, messageId: string, rating: DesktopRating,
-    feedback: DesktopFeedback | undefined = this.data?.conversation.feedback): Promise<void> {
-    const owner = this.sessionId;
-    const data = this.data;
+    feedback: DesktopFeedback | undefined = this.data?.conversation.feedback, seat: string = ''): Promise<void> {
+    const scope = this.sessionFeedbackScope(sessionId, seat);
     if (feedback === undefined || !sessionId || !messageId || this.choosingFeedback ||
-      this.feedbackDialog >= 0 || this.openingFeedback) { return; }
+      scope === undefined || this.feedbackDialog >= 0 || this.openingFeedback) { return; }
     this.choosingFeedback = true;
     try {
       const loadProblem = await feedback.ensure(sessionId);
-      if (!this.pageActive || this.sessionId !== owner || this.data !== data) { return; }
+      if (!this.sessionFeedbackCurrent(scope)) { return; }
       const previous = feedback.current(messageId);
       const target: DesktopFeedbackTarget = { sessionId: sessionId, messageId: messageId,
         rating: rating, version: previous?.version ?? '' };
       const problem = !loadProblem && previous?.rating === rating ?
-        await feedback.retract(target) : await this.openFeedback(target, feedback);
-      if (problem && this.pageActive && this.sessionId === owner) {
-        this.getUIContext().getPromptAction().showToast({ message: problem });
+        await feedback.retract(target) : await this.openFeedback(target, feedback, seat);
+      if (problem && this.sessionFeedbackCurrent(scope)) {
+        this.showSessionFeedbackNotice(seat, problem);
       }
     } finally {
       this.choosingFeedback = false;
@@ -2291,16 +2316,18 @@ struct DesktopWorkspace {
   }
 
   @Builder
-  private FeedbackContent(target: DesktopFeedbackTarget, version: number, feedback: DesktopFeedback) {
+  private FeedbackContent(target: DesktopFeedbackTarget, scope: DesktopSessionFeedbackScope, version: number,
+    feedback: DesktopFeedback) {
     DesktopFeedbackDialog({
-      onClose: (): void => { this.closeFeedback(); },
-      onSubmit: (category: string, note: string): Promise<string> => this.submitFeedback(target, version, feedback, category, note)
+      onClose: (): void => { if (version === this.feedbackDialogVersion) { this.closeFeedback(); } },
+      onSubmit: (category: string, note: string): Promise<void> =>
+        this.submitFeedback(target, scope, version, feedback, category, note)
     })
   }
 
-  private async openFeedback(target: DesktopFeedbackTarget, feedback?: DesktopFeedback): Promise<string> {
-    const owner = this.sessionId;
-    if (!this.pageActive || !target.sessionId || !owner || feedback === undefined) {
+  private async openFeedback(target: DesktopFeedbackTarget, feedback?: DesktopFeedback, seat: string = ''): Promise<string> {
+    const scope = this.sessionFeedbackScope(target.sessionId, seat);
+    if (scope === undefined || feedback === undefined) {
       return '当前会话暂不可反馈';
     }
     if (this.feedbackDialog >= 0 || this.openingFeedback) { return ''; }
@@ -2309,14 +2336,18 @@ struct DesktopWorkspace {
     const prompt = this.getUIContext().getPromptAction();
     const material = dialogMaterial();
     try {
-      const id = await prompt.openCustomDialog({ builder: (): void => { this.FeedbackContent(target, version, feedback); },
+      const id = await prompt.openCustomDialog({ builder: (): void => { this.FeedbackContent(target, scope, version, feedback); },
         alignment: DialogAlignment.Center, width: Math.max(230, Math.min(488, this.workbenchWidth - 32)),
         autoCancel: true, systemMaterial: material,
         backgroundColor: material === undefined ? $r('app.color.workspace_panel') : undefined,
         onDidDisappear: (): void => {
-          if (version === this.feedbackDialogVersion) { this.feedbackDialog = -1; this.feedbackDialogVersion++; }
+          if (version === this.feedbackDialogVersion) {
+            this.dismissSessionFeedbackFailure(version);
+            this.feedbackDialog = -1;
+            this.feedbackDialogVersion++;
+          }
         } });
-      if (this.pageActive && this.sessionId === owner && version === this.feedbackDialogVersion) {
+      if (this.sessionFeedbackCurrent(scope) && version === this.feedbackDialogVersion) {
         this.feedbackDialog = id;
       } else {
         prompt.closeCustomDialog(id);
@@ -2331,22 +2362,116 @@ struct DesktopWorkspace {
 
   private closeFeedback(): void {
     const id = this.feedbackDialog;
+    this.dismissSessionFeedbackFailure(this.feedbackDialogVersion);
     this.feedbackDialog = -1;
     this.feedbackDialogVersion++;
     if (id >= 0) { this.getUIContext().getPromptAction().closeCustomDialog(id); }
   }
 
-  private async submitFeedback(target: DesktopFeedbackTarget, version: number, feedback: DesktopFeedback,
-    category: string, note: string): Promise<string> {
-    if (!this.pageActive || version !== this.feedbackDialogVersion) {
-      return '当前会话暂不可反馈';
-    }
+  private async submitFeedback(target: DesktopFeedbackTarget, scope: DesktopSessionFeedbackScope, version: number,
+    feedback: DesktopFeedback, category: string, note: string): Promise<void> {
+    if (!this.sessionFeedbackCurrent(scope) || version !== this.feedbackDialogVersion) { return; }
+    this.dismissSessionFeedbackFailure(version);
     const problem = await feedback.record(target, category, note);
-    if (!problem && this.pageActive && version === this.feedbackDialogVersion) {
-      this.closeFeedback();
-      this.getUIContext().getPromptAction().showToast({ message: '感谢你的反馈' });
+    if (!this.sessionFeedbackCurrent(scope)) { return; }
+    const sameDraft = version === this.feedbackDialogVersion;
+    if (!problem) {
+      if (sameDraft) { this.closeFeedback(); }
+      this.showSessionFeedbackNotice(scope.seat);
+    } else if (sameDraft) {
+      this.showSessionFeedbackNotice(scope.seat, problem, version);
     }
-    return problem;
+  }
+
+  private sessionFeedbackScope(session: string, seat: string): DesktopSessionFeedbackScope | undefined {
+    const data = this.data;
+    if (data === undefined || !session || !this.sessionId) { return undefined; }
+    const scope: DesktopSessionFeedbackScope = {
+      data: data, ownerSession: this.sessionId, session: session, seat: seat, epoch: this.sessionFeedbackEpoch,
+      seatVersion: this.sessionFeedbackSeatVersions.get(seat) ?? 0
+    };
+    if (!this.sessionFeedbackCurrent(scope)) { return undefined; }
+    this.sessionFeedbackSeatVersions.set(seat, scope.seatVersion);
+    return scope;
+  }
+
+  private sessionFeedbackCurrent(scope: DesktopSessionFeedbackScope): boolean {
+    if (!this.pageActive || !this.pageVisible || this.panel !== 'session' || this.data !== scope.data ||
+      this.sessionId !== scope.ownerSession || this.sessionFeedbackEpoch !== scope.epoch ||
+      (this.sessionFeedbackSeatVersions.get(scope.seat) ?? 0) !== scope.seatVersion) { return false; }
+    if (!scope.seat) { return scope.session === this.sessionId && !this.dockFullscreen(); }
+    return this.rightDock.floats.some((floating: DesktopDockFloat): boolean =>
+      floating.tab.id === scope.seat && floating.tab.chat?.id === scope.session) ||
+      (this.rightDock.expanded && this.rightDock.panes.some((pane: DesktopDockPane): boolean =>
+        pane.active === scope.seat && pane.tabs.some((tab: DesktopDockTab): boolean =>
+          tab.id === scope.seat && tab.chat?.id === scope.session)));
+  }
+
+  private resetSessionFeedbackNotices(): void {
+    this.sessionFeedbackEpoch++;
+    this.sessionFeedbackSeatVersions.clear();
+    this.sessionFeedbackTimers.forEach((timer: number): void => { clearTimeout(timer); });
+    this.sessionFeedbackTimers.clear();
+    if (this.sessionFeedbackNotices.length > 0) { this.sessionFeedbackNotices = []; }
+  }
+
+  private clearSessionFeedbackNotice(seat: string, token: number): void {
+    if (!this.sessionFeedbackNotices.some((row: DesktopSessionFeedbackNotice): boolean => row.token === token)) { return; }
+    const timer = this.sessionFeedbackTimers.get(seat);
+    if (timer !== undefined) { clearTimeout(timer); }
+    this.sessionFeedbackTimers.delete(seat);
+    this.sessionFeedbackNotices = this.sessionFeedbackNotices.filter((row: DesktopSessionFeedbackNotice): boolean =>
+      row.token !== token);
+  }
+
+  private dismissSessionFeedbackFailure(version: number): void {
+    this.sessionFeedbackNotices.forEach((row: DesktopSessionFeedbackNotice): void => {
+      if (row.problem && row.draftVersion === version) { this.clearSessionFeedbackNotice(row.seat, row.token); }
+    });
+  }
+
+  private dismissHiddenSessionFeedback(): void {
+    this.sessionFeedbackSeatVersions.forEach((version: number, seat: string): void => {
+      const visible = !seat ? !this.dockFullscreen() :
+        this.rightDock.floats.some((floating: DesktopDockFloat): boolean => floating.tab.id === seat) ||
+          (this.rightDock.expanded && this.rightDock.panes.some((pane: DesktopDockPane): boolean => pane.active === seat));
+      if (!visible) {
+        this.sessionFeedbackSeatVersions.set(seat, version + 1);
+        const notice = this.sessionFeedbackNotices.find((row: DesktopSessionFeedbackNotice): boolean => row.seat === seat);
+        if (notice !== undefined) { this.clearSessionFeedbackNotice(seat, notice.token); }
+      }
+    });
+  }
+
+  private showSessionFeedbackNotice(seat: string, problem: string = '', draftVersion: number = -1): void {
+    const previous = this.sessionFeedbackNotices.find((row: DesktopSessionFeedbackNotice): boolean => row.seat === seat);
+    if (previous !== undefined) { this.clearSessionFeedbackNotice(seat, previous.token); }
+    const token = ++this.nextSessionFeedbackNotice;
+    const row: DesktopSessionFeedbackNotice = {
+      seat: seat, token: token, draftVersion: draftVersion, problem: problem, fading: false
+    };
+    this.sessionFeedbackNotices = this.sessionFeedbackNotices.concat(row);
+    this.sessionFeedbackTimers.set(seat, setTimeout((): void => {
+      if (!this.sessionFeedbackNotices.some((notice: DesktopSessionFeedbackNotice): boolean => notice.token === token)) { return; }
+      this.sessionFeedbackNotices = this.sessionFeedbackNotices.map((notice: DesktopSessionFeedbackNotice):
+      DesktopSessionFeedbackNotice => notice.token === token ? {
+        seat: seat, token: token, draftVersion: draftVersion, problem: problem, fading: true
+      } : notice);
+      this.sessionFeedbackTimers.set(seat, setTimeout((): void => {
+        this.clearSessionFeedbackNotice(seat, token);
+      }, DESKTOP_FEEDBACK_FADE_MS));
+    }, problem ? DESKTOP_FEEDBACK_FAILURE_HOLD_MS : DESKTOP_FEEDBACK_HOLD_MS));
+  }
+
+  @Builder
+  private SessionFeedbackOverlay(seat: string) {
+    Column() {
+      ForEach(this.sessionFeedbackNotices.filter((row: DesktopSessionFeedbackNotice): boolean => row.seat === seat),
+        (row: DesktopSessionFeedbackNotice) => {
+          DesktopSessionFeedbackToast({ problem: row.problem, fading: row.fading,
+            message: row.problem || this.accessibilityLabel($r('app.string.desktop_session_feedback_recorded')) })
+        }, (row: DesktopSessionFeedbackNotice): string => String(row.token))
+    }.padding({ top: 14, left: 10, right: 10 }).hitTestBehavior(HitTestMode.None)
   }
 
   private async copyTranscript(sessionId: string = this.sessionId): Promise<void> {
@@ -2373,45 +2498,30 @@ struct DesktopWorkspace {
   private async exportLog(id: string): Promise<string> {
     const conversation = this.data?.conversation;
     const context = this.getUIContext().getHostContext();
-    if (conversation === undefined || context === undefined) { return '当前会话暂不可导出'; }
-    if (this.exportingLog) { return '当前正在导出会话日志'; }
-    this.exportingLog = true;
-    this.logStage = DesktopLogStage.PREPARING;
-    this.logProblem = '';
-    try {
-      await this.openLogDialog();
-      if (!this.pageActive || this.data?.conversation !== conversation) { return ''; }
-      const result = await exportDesktopLog(context, id,
-        (onData: (chunk: ArrayBuffer) => void): Promise<string> => conversation.downloadLog(id, onData),
-        (): boolean => {
-          if (!this.pageActive || this.data?.conversation !== conversation) { return false; }
-          this.logStage = DesktopLogStage.CHOOSING;
-          return true;
-        });
-      if (!this.pageActive || this.data?.conversation !== conversation) { return ''; }
-      if (result.error) {
-        this.logProblem = result.error;
-        this.logStage = DesktopLogStage.FAILED;
-      } else if (result.saved) {
-        this.logStage = DesktopLogStage.SAVED;
-      } else {
-        this.closeLogDialog();
-      }
-      return result.error;
-    } finally {
-      this.exportingLog = false;
-    }
+    if (!this.pageActive || !id || conversation === undefined || context === undefined) { return '当前会话暂不可导出'; }
+    this.logExports.start(id, (save: DesktopLogSaveQueue): Promise<DesktopLogSaveResult> =>
+      exportDesktopLog(context, id, (onData: (chunk: ArrayBuffer) => void): Promise<string> =>
+        conversation.downloadLog(id, onData), save));
+    return '';
+  }
+
+  private updateLogExports(view: DesktopLogView): void {
+    this.activeLogExports = view.active;
+    this.logView = view.current;
+    if (this.pageActive && view.current !== undefined) { this.openLogDialog(); }
+    else { this.closeLogDialog(); }
   }
 
   @Builder
   private LogDialogContent() {
-    DesktopSessionLogDialog({ stage: this.logStage, problem: this.logProblem,
-      onClose: (): void => { this.closeLogDialog(); } })
+    DesktopSessionLogDialog({ sessionId: this.logView?.sessionId ?? '', stage: this.logView?.stage ?? DesktopLogStage.PREPARING,
+      problem: this.logView?.problem ?? '', onClose: (sessionId: string): void => { this.logExports.dismiss(sessionId); } })
   }
 
   private async openLogDialog(): Promise<void> {
-    if (this.logDialog >= 0) { return; }
+    if (this.logDialog >= 0 || this.logDialogOpening || this.logView === undefined) { return; }
     const version = ++this.logDialogVersion;
+    this.logDialogOpening = true;
     const prompt = this.getUIContext().getPromptAction();
     const material = dialogMaterial();
     try {
@@ -2420,18 +2530,27 @@ struct DesktopWorkspace {
         autoCancel: true, systemMaterial: material,
         backgroundColor: material === undefined ? $r('app.color.workspace_panel') : undefined,
         onDidDisappear: (): void => {
-          if (version === this.logDialogVersion) { this.logDialog = -1; this.logDialogVersion++; }
+          if (version !== this.logDialogVersion) { return; }
+          this.logDialog = -1;
+          this.logDialogOpening = false;
+          this.logDialogVersion++;
+          this.logExports.dismiss(this.logView?.sessionId ?? '');
         } });
       if (this.pageActive && version === this.logDialogVersion) { this.logDialog = id; }
       else { prompt.closeCustomDialog(id); }
     } catch (_) {
-      if (this.pageActive) { prompt.showToast({ message: '正在导出 Session' }); }
+      if (this.pageActive && version === this.logDialogVersion) {
+        prompt.showToast({ message: $r('app.string.desktop_log_preparing_title') });
+      }
+    } finally {
+      if (version === this.logDialogVersion) { this.logDialogOpening = false; }
     }
   }
 
   private closeLogDialog(): void {
     const id = this.logDialog;
     this.logDialog = -1;
+    this.logDialogOpening = false;
     this.logDialogVersion++;
     if (id >= 0) { this.getUIContext().getPromptAction().closeCustomDialog(id); }
   }
@@ -2452,6 +2571,7 @@ struct DesktopWorkspace {
       this.retainTimelineViewports(layout);
     }
     this.rightDock = layout;
+    if (this.sessionFeedbackSeatVersions.size > 0) { this.dismissHiddenSessionFeedback(); }
     if (layout.expanded) {
       layout.panes.forEach((pane: DesktopDockPane, index: number): void => {
         const oldPane = previous.panes[index];
@@ -4756,7 +4876,7 @@ struct DesktopWorkspace {
             this.openWeb(false, 'cordis', this.sessionId, undefined, undefined, location);
           },
           copyingTranscript: this.copyingTranscript,
-          exportingLog: this.exportingLog,
+          exportingLog: this.activeLogExports.includes(this.sessionId),
           choosingFeedback: this.choosingFeedback,
           forking: this.forking,
           onFork: (id: string, atSeq: number): void => { this.forkFrom(id, atSeq); },
@@ -4790,6 +4910,7 @@ struct DesktopWorkspace {
           }
         })
         .layoutWeight(1).visibility(this.dockFullscreen() ? Visibility.None : Visibility.Visible)
+        .overlay(this.SessionFeedbackOverlay(''), { align: Alignment.Top })
         if (this.data !== undefined && (this.rightDock.expanded || this.rightDock.panes[0].tabs.length > 0 ||
           this.rightDock.panes.length > 1)) {
           if (this.rightDock.expanded && !this.dockFullscreen()) { this.DockResizeHandle(false) }
@@ -5324,9 +5445,10 @@ struct DesktopWorkspace {
       },
       copy: (id: string): void => { this.copyTranscript(id); },
       exportLog: (id: string): Promise<string> => this.exportLog(id),
-      feedback: (id: string, conversation: DesktopConversation): Promise<string> => this.openSessionFeedback(id, conversation.feedback),
+      feedback: (id: string, conversation: DesktopConversation): Promise<string> =>
+        this.openSessionFeedback(id, conversation.feedback, tabId),
       rate: (id: string, messageId: string, rating: DesktopRating, conversation: DesktopConversation): void => {
-        this.chooseReplyRating(id, messageId, rating, conversation.feedback);
+        this.chooseReplyRating(id, messageId, rating, conversation.feedback, tabId);
       },
       fork: (id: string, sequence: number, conversation: DesktopConversation): void => {
         this.forkFrom(id, sequence, conversation);
@@ -5515,9 +5637,11 @@ struct DesktopWorkspace {
         target: tab.chat,
         title: tab.title, directory: this.dockChatDirectory(tab), shown: this.dockTabShown(index, tab.id),
         busy: this.busySessions.includes(tab.chat?.id ?? ''), forking: this.forking,
+        exportingLog: this.activeLogExports.includes(tab.chat?.id ?? ''),
         stopping: this.stoppingSessions.includes(tab.chat?.id ?? ''),
         appearance: this.appearance, typography: this.typography, summaries: this.sessionSummaries,
         timelineDecimals: this.timelinePreferences.decimals, timelineSegmented: this.timelinePreferences.segmentedProgress })
+        .overlay(this.SessionFeedbackOverlay(tab.id), { align: Alignment.Top })
     } else if (tab.kind === DesktopDockKind.BROWSER) {
       DesktopBrowserPane({ address: tab.browserAddress ?? '', restore: tab.restoreBrowser ?? false,
         bindRefresh: this.dockBrowserRefreshBinding(tab.id),

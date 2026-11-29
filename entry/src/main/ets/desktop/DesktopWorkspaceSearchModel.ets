@@ -210,6 +210,7 @@ export class DesktopWorkspaceSearchIndex {
     const archived = new Set<string>(archivedIds);
     const labels = new Map<string, ResourceStr>();
     for (const group of groups) {
+      if (!group.id) { continue; }
       const label = typeof group.title === 'string' ? maskSecrets(group.title) : group.title;
       for (const session of group.sessions) {
         if (!labels.has(session.id)) { labels.set(session.id, label); }

@@ -475,6 +475,7 @@ export class Connection {
 
   /** 停止并释放（幂等） */
   async stop(): Promise<void> {
+    this.http.cancelDownloads();
     this.reconnector.stop();
     this.eventStream?.close();
     this.eventStream = undefined;
@@ -672,7 +673,7 @@ export class Connection {
   downloadSessionArchive(sessionId: string, onData: (chunk: ArrayBuffer) => void): Promise<string> {
     const address = this.address;
     if (address === undefined || !sessionId) { return Promise.resolve('尚未连接当前会话'); }
-    const url = `${address.baseUrl}${this.surface.apiChannel}/session.export?sessionId=${encodeURIComponent(sessionId)}`;
+    const url = `${address.baseUrl}${this.surface.apiChannel}/session.export?sessionId=${encodeURIComponent(sessionId)}&includeDescendants=true`;
     return this.http.download(url, address.authority, onData);
   }
 
