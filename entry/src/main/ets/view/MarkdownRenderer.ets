@@ -16,11 +16,13 @@
  */
 
 import { Border, Fs, Lh, MdBlock, MdBlockKind, MdSpan, Radius, SemanticColor, Sp, parseMarkdown, plainTextOf } from 'appstate';
-import type { MdTable, MdTableAlignment, MdTableCell } from 'appstate';
+import type { MdImage, MdTable, MdTableAlignment, MdTableCell } from 'appstate';
 import lazy { SelectionContainer, SelectionContainerController, SelectionContainerEditMenuOptions,
   SelectionContainerOptions, SelectionContainerAttribute } from '@kit.ArkUI';
 import { deviceInfo } from '@kit.BasicServicesKit';
-import { openExternalUrl } from 'platform';
+import { copyText, openExternalUrl } from 'platform';
+import { DesktopMarkdownImage } from '../desktop/DesktopMarkdownImage';
+import type { DesktopHostActions } from '../desktop/DesktopHostActions';
 import type { DesktopTypography } from '../desktop/DesktopTheme';
 import { clearDesktopTranscriptTextSelection, desktopTranscriptQuoteMenu, desktopTranscriptQuoteMenuItems,
   isDesktopTranscriptQuoteMenuItem } from './DesktopTranscriptQuoteSelection';
@@ -32,6 +34,12 @@ const TABLE_COLUMN_MIN: number = 100;
 const TABLE_COLUMN_MAX: number = 320;
 const TABLE_PAD_X: number = 16;
 const TABLE_PAD_Y: number = 10;
+
+interface MarkdownMediaRun {
+  spans: MdSpan[];
+  image?: MdImage;
+  href: string;
+}
 
 @Component
 export struct MarkdownRenderer {
@@ -52,6 +60,9 @@ export struct MarkdownRenderer {
   @Prop typography: DesktopTypography | undefined = undefined;
   @Prop @Watch('onQuoteOwnerChanged') quoteOwner: string = '';
   @Prop quoteSourceKey: string = '';
+  @Prop assetSessionId: string = '';
+  @Prop assetDirectory: string = '';
+  assetHost?: DesktopHostActions;
   onLink?: (href: string) => void;
   canQuote?: (sessionId: string) => boolean;
   onQuote?: (sessionId: string, excerpt: string) => boolean;
@@ -59,6 +70,10 @@ export struct MarkdownRenderer {
   @State blocks: MdBlock[] = [];
   @State private tableViewports: Map<string, number> = new Map();
   @State private crossBlockSelection: boolean = false;
+  @State private unwrappedCode: Set<string> = new Set();
+  @State private copiedCode: Set<string> = new Set();
+  private readonly codeCopyTimers: Map<string, number> = new Map();
+  private codeOwnerVersion: number = 0;
   private selectionController?: SelectionContainerController;
   private readonly quoteTextOptions: Map<string, TextOptions> = new Map();
   private readonly tablePreferred: Map<MdTable, number[]> = new Map();
@@ -74,6 +89,14 @@ export struct MarkdownRenderer {
   aboutToDisappear(): void {
     this.mounted = false;
     this.quoteTextOptions.clear();
+    this.resetCodeFeedback();
+  }
+
+  private resetCodeFeedback(): void {
+    this.codeOwnerVersion++;
+    this.codeCopyTimers.forEach((timer: number): void => { clearTimeout(timer); });
+    this.codeCopyTimers.clear();
+    if (this.copiedCode.size > 0) { this.copiedCode = new Set<string>(); }
   }
 
   onTextChanged(): void {
@@ -83,6 +106,7 @@ export struct MarkdownRenderer {
   }
 
   onQuoteOwnerChanged(): void {
+    this.resetCodeFeedback();
     this.refreshQuoteSelection();
   }
 
@@ -166,13 +190,14 @@ export struct MarkdownRenderer {
     ForEach(blocks, (b: MdBlock, index: number) => {
       this.blockView(b, this.blockPath(containerPath, index), inQuote)
     }, (b: MdBlock, index: number) => index + ':' + b.kind + ':' +
-      (b.kind === MdBlockKind.TABLE || b.children !== undefined ? b.text : String(b.text.length)))
+      (b.kind === MdBlockKind.TABLE || b.children !== undefined || this.hasMarkdownImages(b.spans) ?
+        b.text : String(b.text.length)))
   }
 
   @Builder
   blockView(b: MdBlock, index: string, inQuote: boolean) {
     if (b.kind === MdBlockKind.HEADING) {
-      this.inlineText(b, FontWeight.Bold, index)
+      this.inlineOrMedia(b, FontWeight.Bold, index)
     } else if (b.kind === MdBlockKind.CODE) {
       this.codeBlock(b, index)
     } else if (b.kind === MdBlockKind.LIST_ITEM) {
@@ -184,7 +209,7 @@ export struct MarkdownRenderer {
     } else if (b.kind === MdBlockKind.RULE) {
       Divider().color(SemanticColor.DIVIDER).width('100%')
     } else {
-      this.inlineText(b, FontWeight.Normal, index)
+      this.inlineOrMedia(b, FontWeight.Normal, index)
     }
   }
 
@@ -196,15 +221,64 @@ export struct MarkdownRenderer {
    */
   @Builder
   inlineText(b: MdBlock, weight: FontWeight, index: string) {
-    Text(undefined, this.blockTextOptions(index)) {
-      this.inlineSpans(b.spans, weight, this.inlineSize(b), false)
+    this.proseRun(b.spans, weight, this.inlineSize(b), index, TextAlign.Start)
+  }
+
+  private hasMarkdownImages(spans: MdSpan[]): boolean {
+    return spans.some((span: MdSpan): boolean => span.image !== undefined);
+  }
+
+  private mediaRuns(spans: MdSpan[]): MarkdownMediaRun[] {
+    const runs: MarkdownMediaRun[] = [];
+    let text: MdSpan[] = [];
+    for (const span of spans) {
+      const image = span.image;
+      if (image === undefined) { text.push(span); }
+      else {
+        if (text.length > 0) { runs.push({ spans: text, href: '' }); text = []; }
+        runs.push({ image: image, spans: [], href: span.href });
+      }
     }
-    .fontSize(this.inlineSize(b))
-    .lineHeight(this.typography === undefined ? this.inlineSize(b) * Lh.BODY : this.inlineSize(b) + 10)
+    if (text.length > 0) { runs.push({ spans: text, href: '' }); }
+    return runs;
+  }
+
+  @Builder
+  private inlineOrMedia(block: MdBlock, weight: FontWeight, index: string) {
+    if (this.hasMarkdownImages(block.spans)) {
+      this.markdownMedia(block.spans, weight, this.inlineSize(block), index, TextAlign.Start)
+    } else {
+      this.inlineText(block, weight, index)
+    }
+  }
+
+  @Builder
+  private markdownMedia(spans: MdSpan[], weight: FontWeight, size: number, index: string, alignment: TextAlign) {
+    Column({ space: Sp.XS }) {
+      ForEach(this.mediaRuns(spans), (run: MarkdownMediaRun, item: number): void => {
+        if (run.image !== undefined) {
+          DesktopMarkdownImage({ image: run.image, href: run.href, nodeKey: 'desktopMarkdownImage-' + index + '-' + item,
+            host: this.assetHost, sessionId: this.assetSessionId, directory: this.assetDirectory,
+            onLink: (href: string): void => { this.openLink(href); } })
+        } else {
+          this.proseRun(run.spans, weight, size, index + '-text-' + item, alignment)
+        }
+      }, (run: MarkdownMediaRun, item: number): string => item + ':' +
+        (run.image === undefined ? this.spansText(run.spans) : run.image.destination + ':' + run.image.alt + ':' + run.href))
+    }.width('100%').alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  private proseRun(spans: MdSpan[], weight: FontWeight, size: number, index: string, alignment: TextAlign) {
+    Text(undefined, this.blockTextOptions(index)) {
+      this.inlineSpans(spans, weight, size, false)
+    }
+    .fontSize(size)
+    .lineHeight(this.typography === undefined ? size * Lh.BODY : size + 10)
     .width('100%')
-    .textAlign(TextAlign.Start)
+    .textAlign(alignment)
     .copyOption(CopyOptions.LocalDevice)
-    .editMenuOptions(this.quoteMenu(b, this.quoteOwner, index))
+    .editMenuOptions(this.textQuoteMenu((): string => this.spansText(spans), this.quoteOwner, index))
   }
 
   @Builder
@@ -317,14 +391,21 @@ export struct MarkdownRenderer {
   @Builder
   private markdownTableCell(cell: MdTableCell, alignment: MdTableAlignment, width: number, key: string, header: boolean,
     left: number, right: number) {
-    Text(undefined, this.quoteOptions(key)) {
-      this.inlineSpans(cell.spans, header ? FontWeight.Medium : FontWeight.Normal, this.tableFontSize(), true)
-    }.key(key).width(width).constraintSize({ minHeight: this.tableFontSize() + TABLE_PAD_Y * 2 })
-      .padding({ left: left, right: right, top: TABLE_PAD_Y, bottom: TABLE_PAD_Y })
-      .textAlign(this.tableAlignment(alignment)).fontSize(this.tableFontSize())
-      .lineHeight(this.tableFontSize() + 6).fontColor(this.bodyColor())
-      .copyOption(cell.spans.length === 0 ? CopyOptions.None : CopyOptions.LocalDevice)
-      .editMenuOptions(this.textQuoteMenu((): string => this.spansText(cell.spans), this.quoteOwner, key))
+    if (this.hasMarkdownImages(cell.spans)) {
+      Column() {
+        this.markdownMedia(cell.spans, header ? FontWeight.Medium : FontWeight.Normal, this.tableFontSize(), key,
+          this.tableAlignment(alignment))
+      }.key(key).width(width).padding({ left: left, right: right, top: TABLE_PAD_Y, bottom: TABLE_PAD_Y })
+    } else {
+      Text(undefined, this.quoteOptions(key)) {
+        this.inlineSpans(cell.spans, header ? FontWeight.Medium : FontWeight.Normal, this.tableFontSize(), true)
+      }.key(key).width(width).constraintSize({ minHeight: this.tableFontSize() + TABLE_PAD_Y * 2 })
+        .padding({ left: left, right: right, top: TABLE_PAD_Y, bottom: TABLE_PAD_Y })
+        .textAlign(this.tableAlignment(alignment)).fontSize(this.tableFontSize())
+        .lineHeight(this.tableFontSize() + 6).fontColor(this.bodyColor())
+        .copyOption(cell.spans.length === 0 ? CopyOptions.None : CopyOptions.LocalDevice)
+        .editMenuOptions(this.textQuoteMenu((): string => this.spansText(cell.spans), this.quoteOwner, key))
+    }
   }
 
   /**
@@ -337,27 +418,90 @@ export struct MarkdownRenderer {
   @Builder
   codeBlock(b: MdBlock, index: string) {
     Column({ space: Sp.XS }) {
-      if (b.lang.length > 0) {
-        Text(b.lang)
-          .fontSize(Fs.CAPTION_XS)
-          .fontColor(SemanticColor.TEXT_TERTIARY)
-          .copyOption(CopyOptions.None)
+      if (b.text.length > 0) { this.codeToolbar(b, index) }
+      if (this.unwrappedCode.has(index)) {
+        Scroll() {
+          this.codeText(b, index, false)
+        }.key('desktopMarkdownCodeUnwrapped-' + index).width('100%')
+          .scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Auto).align(Alignment.TopStart)
+      } else {
+        this.codeText(b, index, true)
       }
-      Text(b.closed ? b.text : b.text + ' ▌', this.blockTextOptions(index))
-        .fontSize(this.typography?.codeSize ?? Fs.SECONDARY)
-        .fontFamily(this.typography?.codeFamily ?? 'monospace')
-        .fontColor(this.bodyColor())
-        .width('100%')
-        .textAlign(TextAlign.Start)
-        .copyOption(CopyOptions.LocalDevice)
-        .editMenuOptions(this.quoteMenu(b, this.quoteOwner, index))
     }
-    .width('100%')
+    .key('desktopMarkdownCodeBlock-' + index).width('100%').alignItems(HorizontalAlign.Start)
     .padding(Sp.S)
     .borderRadius(Radius.S)
     .backgroundColor(SemanticColor.BG_SECONDARY)
     .borderWidth(Border.HAIRLINE)
     .borderColor(SemanticColor.DIVIDER)
+  }
+
+  private codeSource(block: MdBlock): string {
+    return block.text.endsWith('\n') ? block.text.slice(0, -1) : block.text;
+  }
+
+  private toggleCodeWrap(index: string): void {
+    const next = new Set<string>(this.unwrappedCode);
+    if (next.has(index)) { next.delete(index); }
+    else { next.add(index); }
+    this.unwrappedCode = next;
+  }
+
+  private async copyCode(block: MdBlock, index: string): Promise<void> {
+    const source = this.codeSource(block);
+    const version = this.codeOwnerVersion;
+    if (!source || this.copiedCode.has(index) || !(await copyText(source)) || !this.mounted ||
+      version !== this.codeOwnerVersion) { return; }
+    const copied = new Set<string>(this.copiedCode);
+    copied.add(index);
+    this.copiedCode = copied;
+    const previous = this.codeCopyTimers.get(index);
+    if (previous !== undefined) { clearTimeout(previous); }
+    this.codeCopyTimers.set(index, setTimeout((): void => {
+      this.codeCopyTimers.delete(index);
+      const remaining = new Set<string>(this.copiedCode);
+      remaining.delete(index);
+      this.copiedCode = remaining;
+    }, 1000));
+  }
+
+  private copyCodeLabel(index: string): Resource {
+    return this.copiedCode.has(index) ? $r('app.string.desktop_markdown_code_copied') :
+      $r('app.string.desktop_markdown_code_copy');
+  }
+
+  @Builder
+  private codeToolbar(block: MdBlock, index: string) {
+    Row({ space: 3 }) {
+      Text(block.lang || $r('app.string.desktop_markdown_code_label'))
+        .fontSize(Fs.CAPTION_XS).fontColor(SemanticColor.TEXT_TERTIARY).copyOption(CopyOptions.None)
+        .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+      Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+        Image(this.unwrappedCode.has(index) ? $r('app.media.dsh_file_preview_wrap') :
+          $r('app.media.dsh_file_preview_nowrap')).width(14).height(14).supportSvg2(true).accessibilityLevel('no')
+      }.key('desktopMarkdownCodeWrap-' + index).width(28).height(28).padding(0).borderRadius(6)
+        .accessibilityText($r('app.string.desktop_markdown_code_wrap')).accessibilitySelected(!this.unwrappedCode.has(index))
+        .focusOnTouch(false).bindTips(this.unwrappedCode.has(index) ? $r('app.string.desktop_markdown_code_wrap') :
+          $r('app.string.desktop_markdown_code_unwrap'), { appearingTime: 480, enableArrow: false })
+        .onClick((): void => { this.toggleCodeWrap(index); })
+      Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+        Image(this.copiedCode.has(index) ? $r('app.media.dsh_dock_check') : $r('app.media.dsh_session_copy'))
+          .width(14).height(14).supportSvg2(true).accessibilityLevel('no')
+      }.key('desktopMarkdownCodeCopy-' + index).width(28).height(28).padding(0).borderRadius(6)
+        .accessibilityText(this.copyCodeLabel(index)).focusOnTouch(false)
+        .bindTips(this.copyCodeLabel(index), { appearingTime: 480, enableArrow: false })
+        .onClick((): void => { this.copyCode(block, index); })
+    }.width('100%')
+  }
+
+  @Builder
+  private codeText(block: MdBlock, index: string, wrapped: boolean) {
+    Text(block.closed ? this.codeSource(block) : this.codeSource(block) + ' ▌', this.blockTextOptions(index))
+      .fontSize(this.typography?.codeSize ?? Fs.SECONDARY)
+      .fontFamily(this.typography?.codeFamily ?? 'monospace')
+      .fontColor(this.bodyColor()).width(wrapped ? '100%' : undefined)
+      .textAlign(TextAlign.Start).copyOption(CopyOptions.LocalDevice)
+      .editMenuOptions(this.quoteMenu(block, this.quoteOwner, index))
   }
 
   /** 列表项：标记 + 内容（标记固定宽度，多行内容左对齐成一列） */
@@ -373,7 +517,7 @@ export struct MarkdownRenderer {
         .copyOption(CopyOptions.None)
       Column({ space: Sp.S }) {
         if (b.children !== undefined) { this.contentBlocks(b.children, index, inQuote) }
-        else { this.inlineText(b, FontWeight.Normal, index) }
+        else { this.inlineOrMedia(b, FontWeight.Normal, index) }
       }
       .layoutWeight(1)
     }
@@ -397,14 +541,18 @@ export struct MarkdownRenderer {
           .height('100%')
           .backgroundColor(SemanticColor.BRAND)
         Column() {
-          Text(this.spansText(b.spans), this.blockTextOptions(index))
-            .fontSize(this.typography?.textSize ?? Fs.SECONDARY)
-            .fontFamily(this.typography?.textFamily ?? '')
-            .fontColor(SemanticColor.TEXT_SECONDARY)
-            .width('100%')
-            .textAlign(TextAlign.Start)
-            .copyOption(CopyOptions.LocalDevice)
-            .editMenuOptions(this.quoteMenu(b, this.quoteOwner, index))
+          if (this.hasMarkdownImages(b.spans)) {
+            this.markdownMedia(b.spans, FontWeight.Normal, this.typography?.textSize ?? Fs.SECONDARY, index, TextAlign.Start)
+          } else {
+            Text(this.spansText(b.spans), this.blockTextOptions(index))
+              .fontSize(this.typography?.textSize ?? Fs.SECONDARY)
+              .fontFamily(this.typography?.textFamily ?? '')
+              .fontColor(SemanticColor.TEXT_SECONDARY)
+              .width('100%')
+              .textAlign(TextAlign.Start)
+              .copyOption(CopyOptions.LocalDevice)
+              .editMenuOptions(this.quoteMenu(b, this.quoteOwner, index))
+          }
         }
         .layoutWeight(1)
       }
@@ -438,7 +586,7 @@ export struct MarkdownRenderer {
   }
 
   private quoteMenu(block: MdBlock, owner: string, index: string): EditMenuOptions {
-    return this.textQuoteMenu((): string => block.kind === MdBlockKind.CODE ? block.text : this.spansText(block.spans),
+    return this.textQuoteMenu((): string => block.kind === MdBlockKind.CODE ? this.codeSource(block) : this.spansText(block.spans),
       owner, index);
   }
 

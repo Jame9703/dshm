@@ -1,11 +1,13 @@
 import { url, util } from '@kit.ArkTS';
-import { getArray, getBoolean, getField, getNumber, getRecord, getString, isStringArray, toStringArray } from 'connection';
+import { getArray, getBoolean, getField, getNumber, getRecord, getString, isStringArray, parseJson, toStringArray } from 'connection';
 import type { RpcResult } from 'connection';
 import { EVENT_PLUGIN_INSTALL_LOG, EVENT_PLUGIN_INSTALL_STATE, EVENT_PLUGIN_MANAGER_CHANGED } from 'dshcompat';
 import { DesktopHostActions, desktopHostProblem } from './DesktopHostActions';
 
 const MAX_OUTPUT: number = 24000;
 const NPMMIRROR_REGISTRY: string = 'https://registry.npmmirror.com/';
+const OFFICIAL_NPM_REGISTRY: string = 'https://registry.npmjs.org/';
+const REGISTRY_URL = new RegExp('^https?://\\S+$');
 const OUTPUT_ESCAPE = new RegExp('\\x1b\\[[0-?]*[ -/]*[@-~]|[\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f]', 'g');
 
 export interface DesktopPluginCatalogTarget {
@@ -28,11 +30,22 @@ function eligibleShippedBundle(row?: Object): boolean {
 }
 
 function asksNpmMirror(value: string): boolean {
+  return registryKey(value, '') === NPMMIRROR_REGISTRY;
+}
+
+function registryKey(registry: string | null, resolved: string): string {
+  const value = registry ?? resolved;
   try {
-    const parsed = url.URL.parseURL(value.trim());
+    const parsed = url.URL.parseURL(value);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') { return value; }
     if (!parsed.pathname.endsWith('/')) { parsed.pathname += '/'; }
-    return parsed.href === NPMMIRROR_REGISTRY;
-  } catch (_) { return false; }
+    return parsed.href;
+  } catch (_) { return value; }
+}
+
+interface DesktopPluginRegistryChoice {
+  value: string | null;
+  custom: boolean;
 }
 
 interface DesktopPluginInstallSubject {
@@ -72,7 +85,9 @@ export class DesktopPluginInstall {
   phase: string = 'idle';
   spec: string = '';
   registry: string = '';
-  registries: string[] = [];
+  registries: (string | null)[] = [null];
+  registryCustom: boolean = false;
+  registryInvalid: boolean = false;
   name: string = '';
   version: string = '';
   description: string = '';
@@ -101,7 +116,15 @@ export class DesktopPluginInstall {
   private accepted: boolean = false;
   private cancelWhenAccepted: boolean = false;
   private recovering: boolean = false;
-  private readRegistries: boolean = false;
+  private registryGeneration: number = 0;
+  private registryChoiceRevision: number = 0;
+  private registryRead?: Promise<void>;
+  private registryReadChoice: number = -1;
+  private registryChoicesPending: boolean = false;
+  private registryTransient: boolean = false;
+  private registryMemory?: DesktopPluginRegistryChoice;
+  private customRegistryDraft: string = '';
+  private writeRegistryChoice?: (value: string) => void;
   private inspectedRegistry: string = '';
   private inspectedPnpmDefault: boolean = false;
   private inspectedHost: string = '';
@@ -121,6 +144,8 @@ export class DesktopPluginInstall {
 
   dispose(): void {
     this.active = false;
+    this.stopRegistryRead();
+    this.writeRegistryChoice = undefined;
     this.clearBuildApproval();
     this.clearBundledOffer();
     this.listeners.clear();
@@ -146,9 +171,11 @@ export class DesktopPluginInstall {
     if (spec && !this.busy() && this.phase !== 'checking' && !this.enabling) {
       this.reset();
       this.spec = spec;
-      this.registry = registry;
     }
-    this.loadRegistries();
+    if (!this.active || this.phase !== 'idle') { return; }
+    this.registryChoicesPending = true;
+    this.registryTransient = registry.length > 0;
+    if (this.registryTransient) { this.applyRegistryChoice({ value: registry, custom: true }); }
   }
 
   installCatalogTarget(target: DesktopPluginCatalogTarget): void {
@@ -172,41 +199,86 @@ export class DesktopPluginInstall {
     return pending;
   }
 
-  private async loadRegistries(): Promise<void> {
-    if (this.readRegistries) { return; }
-    this.readRegistries = true;
+  openRegistryChoices(saved: string, write: (value: string) => void): void {
+    this.writeRegistryChoice = write;
+    if (this.registryMemory === undefined && saved) {
+      const stored = parseJson(saved);
+      const value = getString(stored, 'value');
+      if (value !== undefined || getField(stored, 'value') === null) {
+        this.registryMemory = { value: value ?? null, custom: getBoolean(stored, 'custom') === true };
+      }
+    }
+    if (!this.registryChoicesPending || this.phase !== 'idle') { return; }
+    this.registryChoicesPending = false;
+    if (!this.registryTransient) { this.applyRegistryChoice(this.registryMemory ?? { value: null, custom: false }); }
+    const generation = ++this.registryGeneration;
+    const choice = this.registryChoiceRevision;
+    this.registryReadChoice = choice;
+    this.registryRead = this.loadRegistries(generation, choice).finally((): void => {
+      if (this.registryGeneration === generation) { this.registryRead = undefined; }
+    });
+  }
+
+  private stopRegistryRead(): void {
+    this.registryGeneration++;
+    this.registryRead = undefined;
+    this.registryChoicesPending = false;
+  }
+
+  private registryUntouched(generation: number, choice: number): boolean {
+    return this.active && this.registryGeneration === generation && this.registryChoiceRevision === choice &&
+      !this.registryTransient && (this.phase === 'idle' || this.phase === 'checking');
+  }
+
+  private async loadRegistries(generation: number, choice: number): Promise<void> {
     this.mirrorOffer = undefined;
     this.configuredRegistry = '';
     this.resolvedRegistry = '';
+    this.registries = [null];
     const result = await this.host.call('pluginManager/registries').catch((): undefined => undefined);
-    this.readRegistries = false;
-    if (!this.active) { return; }
+    if (!this.active || this.registryGeneration !== generation) { return; }
     if (result?.ok !== true) { return; }
     this.configuredRegistry = getString(result.value, 'registry') ?? '';
     this.resolvedRegistry = getString(result.value, 'resolved') ?? '';
-    const configured = getField(result.value, 'registry');
+    const configured: Object | null | undefined = getField(result.value, 'registry');
     const fallbacks = getArray(result.value, 'fallbackRegistries') ?? [];
-    const candidates: (Object | null | undefined)[] = [configured, ...fallbacks, null];
+    const urls = toStringArray(fallbacks.filter((value: Object): boolean => typeof value === 'string'));
+    const first = typeof configured === 'string' ? configured : null;
+    const candidates: (string | null)[] = [first, ...urls, null];
+    const keys = new Set<string>();
+    const options: (string | null)[] = [];
     for (const candidate of candidates) {
-      if (candidate === null && asksNpmMirror(this.resolvedRegistry)) {
-        this.mirrorOffer = null;
-        break;
+      const key = registryKey(candidate, this.resolvedRegistry);
+      if (!keys.has(key)) {
+        keys.add(key);
+        options.push(candidate);
       }
-      if (typeof candidate === 'string' && asksNpmMirror(candidate)) {
-        this.mirrorOffer = candidate;
-        break;
-      }
+      if (key === NPMMIRROR_REGISTRY && this.mirrorOffer === undefined) { this.mirrorOffer = candidate; }
     }
-    const urls = fallbacks.filter((candidate: Object): boolean => typeof candidate === 'string');
-    const entries = [this.configuredRegistry, this.resolvedRegistry, ...toStringArray(urls)];
-    this.registries = Array.from(new Set<string>(entries.filter((value: string): boolean => value.length > 0)));
+    this.registries = options;
+    if (!this.registryUntouched(generation, choice)) { return; }
+    const remembered = this.registryMemory;
+    if (remembered === undefined) { this.applyRegistryChoice({ value: first, custom: false }); }
+    else if (!remembered.custom && remembered.value !== null) {
+      const key = registryKey(remembered.value, this.resolvedRegistry);
+      const match = options.findIndex((value: string | null): boolean => registryKey(value, this.resolvedRegistry) === key);
+      this.applyRegistryChoice(match < 0 ? { value: remembered.value, custom: true } : { value: options[match], custom: false });
+    }
+    if (remembered !== undefined || configured !== null || registryKey(null, this.resolvedRegistry) !== OFFICIAL_NPM_REGISTRY ||
+      !urls.includes(NPMMIRROR_REGISTRY)) { return; }
+    const fastest = await this.host.call('pluginRegistryProbe/fastest').catch((): undefined => undefined);
+    if (fastest?.ok && fastest.value === NPMMIRROR_REGISTRY && this.registryUntouched(generation, choice)) {
+      this.applyRegistryChoice({ value: NPMMIRROR_REGISTRY, custom: false });
+    }
   }
 
   closeInspection(): void {
+    this.stopRegistryRead();
     if (this.phase === 'checking') {
       this.inspection++;
       this.phase = 'idle';
     }
+    if (this.phase === 'review') { this.edit(); }
     if (this.phase === 'failed') {
       this.clearBuildApproval();
       this.githubFailure = '';
@@ -236,17 +308,23 @@ export class DesktopPluginInstall {
   reset(): void {
     if (this.busy() || this.enabling) { return; }
     this.inspection++;
+    this.stopRegistryRead();
     this.clearBuildApproval();
     this.clearBundledOffer();
     this.clearGithubRecovery();
     this.phase = 'idle';
     this.spec = '';
     this.registry = '';
+    this.registryCustom = false;
+    this.registryInvalid = false;
+    this.registryTransient = false;
+    this.customRegistryDraft = '';
     this.inspectedRegistry = '';
     this.inspectedPnpmDefault = false;
     this.inspectedHost = '';
     this.inspectedKind = '';
     this.pnpmDefault = false;
+    if (this.registryMemory !== undefined) { this.applyRegistryChoice(this.registryMemory); }
     this.catalogSelection = false;
     this.catalogActivation = '';
     this.problem = '';
@@ -267,8 +345,47 @@ export class DesktopPluginInstall {
 
   setRegistry(value: string): void {
     if (this.phase !== 'idle') { return; }
-    this.registry = value;
-    this.pnpmDefault = false;
+    this.registryChoiceRevision++;
+    this.registryTransient = false;
+    this.registryInvalid = false;
+    this.applyRegistryChoice({ value: value, custom: true });
+  }
+
+  chooseRegistry(value: string | null): void {
+    if (this.phase !== 'idle' || !this.registries.includes(value)) { return; }
+    this.registryChoiceRevision++;
+    this.registryTransient = false;
+    this.registryInvalid = false;
+    this.applyRegistryChoice({ value: value, custom: false });
+  }
+
+  chooseCustomRegistry(): void { this.setRegistry(this.customRegistryDraft); }
+
+  selectedRegistry(): string | null { return this.pnpmDefault || !this.registry ? null : this.registry; }
+
+  registryIsSelected(value: string | null): boolean {
+    return !this.registryCustom && (value === null ? this.pnpmDefault : !this.pnpmDefault && this.registry === value);
+  }
+
+  registryHost(value: string | null): string {
+    const target = value ?? this.resolvedRegistry;
+    if (!target) { return ''; }
+    try { return url.URL.parseURL(target).host; }
+    catch (_) { return target; }
+  }
+
+  private applyRegistryChoice(choice: DesktopPluginRegistryChoice): void {
+    this.registry = choice.value ?? '';
+    this.pnpmDefault = choice.value === null;
+    this.registryCustom = choice.custom;
+    if (choice.custom) { this.customRegistryDraft = this.registry; }
+  }
+
+  private rememberRegistry(registry: string, pnpmDefault: boolean): void {
+    if (this.registryTransient) { return; }
+    const choice: DesktopPluginRegistryChoice = { value: pnpmDefault ? null : registry, custom: this.registryCustom };
+    this.registryMemory = choice;
+    this.writeRegistryChoice?.(JSON.stringify(choice));
   }
 
   canRecoverGithub(): boolean {
@@ -290,8 +407,10 @@ export class DesktopPluginInstall {
     this.edit();
     this.spec = '';
     if (!alreadyMirror) {
-      this.registry = mirror ?? '';
-      this.pnpmDefault = mirror === null;
+      this.registryChoiceRevision++;
+      this.registryTransient = false;
+      this.applyRegistryChoice({ value: mirror, custom: false });
+      this.rememberRegistry(this.registry, this.pnpmDefault);
     }
     this.mirrorRecovery = true;
     this.mirrorGuide = alreadyMirror;
@@ -352,29 +471,36 @@ export class DesktopPluginInstall {
     this.clearBundledOffer();
     this.receipt = undefined;
     const spec = this.spec.trim();
-    const registry = this.registry.trim();
-    const pnpmDefault = this.pnpmDefault;
+    const choice = this.registryChoiceRevision;
     this.githubFailure = '';
     this.spec = spec;
-    this.registry = registry;
+    this.registryInvalid = false;
     this.problem = '';
     this.phase = 'checking';
     const rows = await this.readBundleRows();
     if (!this.active || this.inspection !== version) { return; }
-    if (this.spec !== spec || this.registry !== registry || this.pnpmDefault !== pnpmDefault) {
+    if (this.spec !== spec || this.registryChoiceRevision !== choice) {
       this.phase = 'idle';
       return;
     }
     const listed = rows?.find((row: Object): boolean => getString(row, 'name') === spec);
     if (this.applyListedBundle(spec, listed)) { return; }
-    if (registry && !new RegExp('^https?://[^\\s/]+', 'i').test(registry)) {
-      this.problem = '请输入 HTTP 或 HTTPS 仓库地址';
+    const registryRead = this.registryRead;
+    if (registryRead !== undefined && choice === this.registryReadChoice && !this.registryTransient) { await registryRead; }
+    if (!this.active || this.inspection !== version) { return; }
+    if (this.spec !== spec || this.registryChoiceRevision !== choice) { this.phase = 'idle'; return; }
+    const registry = this.registry.trim();
+    const pnpmDefault = this.pnpmDefault;
+    this.registry = registry;
+    if ((this.registryCustom || registry.length > 0) && !REGISTRY_URL.test(registry)) {
+      this.registryInvalid = true;
       this.phase = 'idle';
       return;
     }
     const opts: Record<string, Object | null> = {};
     if (pnpmDefault) { opts['registry'] = null; }
     else if (registry) { opts['registry'] = registry; }
+    if (pnpmDefault || registry) { this.rememberRegistry(registry, pnpmDefault); }
     const result = await this.host.call('pluginManager/inspect', { 'spec': spec, 'options': opts });
     if (!this.active || this.inspection !== version) { return; }
     if (!result.ok || getString(result.value, 'status') !== 'accepted') {
@@ -387,8 +513,8 @@ export class DesktopPluginInstall {
     this.description = getString(result.value, 'description') ?? '';
     this.inspectedKind = getString(result.value, 'kind') ?? '';
     const inspectedRegistry = getString(result.value, 'registry');
-    this.inspectedRegistry = inspectedRegistry ?? registry;
-    this.inspectedPnpmDefault = pnpmDefault && inspectedRegistry === undefined;
+    this.inspectedPnpmDefault = getField(result.value, 'registry') === null || (pnpmDefault && inspectedRegistry === undefined);
+    this.inspectedRegistry = this.inspectedPnpmDefault ? '' : inspectedRegistry ?? registry;
     this.inspectedHost = getString(result.value, 'host') ?? '';
     this.source = this.inspectedHost || this.inspectedRegistry;
     this.phase = 'review';

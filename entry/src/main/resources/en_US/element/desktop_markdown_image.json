@@ -1,0 +1,9 @@
+{
+  "string": [
+    { "name": "desktop_markdown_image_open", "value": "View full image" },
+    { "name": "desktop_markdown_image_loading", "value": "Loading image…" },
+    { "name": "desktop_markdown_image_failed", "value": "Image preview unavailable" },
+    { "name": "desktop_markdown_image_dialog", "value": "Image preview" },
+    { "name": "desktop_markdown_image_close", "value": "Close image preview" }
+  ]
+}

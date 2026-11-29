@@ -1,6 +1,10 @@
 import { LengthMetrics } from '@kit.ArkUI';
+import { preferences } from '@kit.ArkData';
 import { DesktopPluginInstall } from './DesktopPluginInstall';
 import { desktopMenuOptions } from './DesktopMenuOptions';
+
+const REGISTRY_PREFERENCES: string = 'dsh_desktop_plugin_install';
+const LAST_REGISTRY: string = 'lastRegistry';
 
 @Component
 export struct DesktopPluginInstallDialog {
@@ -8,6 +12,25 @@ export struct DesktopPluginInstallDialog {
   onClose: () => void = (): void => {};
   onEnable: () => void = (): void => {};
   @State private detailsOpen: boolean = false;
+
+  aboutToAppear(): void {
+    const context = this.getUIContext().getHostContext();
+    let store: preferences.Preferences | undefined;
+    let saved = '';
+    try {
+      if (context !== undefined) {
+        store = preferences.getPreferencesSync(context, { name: REGISTRY_PREFERENCES });
+        const previous = store.getSync(LAST_REGISTRY, '');
+        if (typeof previous === 'string') { saved = previous; }
+      }
+    } catch (_) {}
+    this.installer.openRegistryChoices(saved, (value: string): void => {
+      try {
+        store?.putSync(LAST_REGISTRY, value);
+        store?.flush().catch((): void => {});
+      } catch (_) {}
+    });
+  }
 
   private phaseTitle(): Resource {
     if (this.installer.bundled) { return $r('app.string.desktop_plugin_install_bundled_title'); }
@@ -34,12 +57,24 @@ export struct DesktopPluginInstallDialog {
   }
 
   private registryActions(): MenuElement[] {
-    const options: MenuElement[] = [{ value: $r('app.string.desktop_plugin_install_default_registry'),
-      action: (): void => { this.installer.setRegistry(''); } }];
+    const options: MenuElement[] = [];
     for (const registry of this.installer.registries) {
-      options.push({ value: registry, action: (): void => { this.installer.setRegistry(registry); } });
+      options.push({ value: this.registryLabel(registry),
+        icon: this.installer.registryIsSelected(registry) ? $r('app.media.dsh_dock_check') : undefined,
+        action: (): void => { this.installer.chooseRegistry(registry); } });
     }
+    options.push({ value: $r('app.string.desktop_plugin_registry_custom'),
+      icon: this.installer.registryCustom ? $r('app.media.dsh_dock_check') : undefined,
+      action: (): void => { this.installer.chooseCustomRegistry(); } });
     return options;
+  }
+
+  private registryLabel(registry: string | null): ResourceStr {
+    const host = this.installer.registryHost(registry);
+    if (!host) { return $r('app.string.desktop_plugin_registry_default'); }
+    if (host === 'registry.npmjs.org') { return $r('app.string.desktop_plugin_registry_official'); }
+    if (host === 'registry.npmmirror.com') { return $r('app.string.desktop_plugin_registry_mirror'); }
+    return host;
   }
 
   @Builder
@@ -53,18 +88,29 @@ export struct DesktopPluginInstallDialog {
       .onChange((value: string): void => { this.installer.spec = value; })
       .onSubmit((): void => { this.installer.inspect(); })
     Row({ space: 8 }) {
-      TextInput({ text: this.installer.registry, placeholder: $r('app.string.desktop_plugin_install_default_registry') })
+      TextInput({ text: this.installer.registry, placeholder: this.installer.registryCustom ?
+        $r('app.string.desktop_plugin_registry_placeholder') : $r('app.string.desktop_plugin_registry_default') })
         .key('desktopPluginInstallRegistry').layoutWeight(1).enabled(this.installer.phase !== 'checking')
         .onChange((value: string): void => {
           if (value !== this.installer.registry) { this.installer.setRegistry(value); }
         })
       Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-        Image($r('app.media.dsh_queue_chevron_down_outline')).width(16).height(16).supportSvg2(true)
-          .draggable(false).accessibilityLevel('no')
-      }.width(36).height(36).padding(0).borderRadius(8).key('desktopPluginInstallRegistryOptions')
-      .accessibilityText($r('app.string.desktop_plugin_install_registry')).enabled(this.installer.phase !== 'checking')
+        Row({ space: 5 }) {
+          Text(this.installer.registryCustom ? $r('app.string.desktop_plugin_registry_custom') :
+            this.registryLabel(this.installer.selectedRegistry())).fontSize(12).maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1).key('desktopPluginInstallSelectedRegistry')
+          Image($r('app.media.dsh_queue_chevron_down_outline')).width(16).height(16).supportSvg2(true)
+            .draggable(false).accessibilityLevel('no')
+        }
+      }.height(36).constraintSize({ maxWidth: '46%' }).padding({ left: 8, right: 8 }).borderRadius(8)
+      .key('desktopPluginInstallRegistryOptions')
+      .accessibilityText($r('app.string.desktop_plugin_registry_label')).enabled(this.installer.phase !== 'checking')
       .bindMenu(this.registryActions(), desktopMenuOptions(Placement.BottomRight))
     }.width('100%')
+    if (this.installer.registryInvalid) {
+      Text($r('app.string.desktop_plugin_registry_invalid')).key('desktopPluginInstallInvalidRegistry')
+        .fontSize(12).fontColor($r('app.color.workspace_status_error')).width('100%')
+    }
     if (this.installer.mirrorGuide) { this.MirrorPackageGuide() }
   }
 

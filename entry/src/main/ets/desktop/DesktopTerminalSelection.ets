@@ -35,7 +35,8 @@ interface TerminalSelectionUnit {
 enum TerminalSelectionMode {
   CELL,
   WORD,
-  LINE
+  LINE,
+  RECTANGLE
 }
 
 const WORD_SEPARATORS: string = ' ()[]{}\',"' + String.fromCharCode(96);
@@ -58,6 +59,19 @@ function visibleHit(frame: TerminalPaintFrame, column: number, row: number): Ter
   const x = Math.max(0, Math.min(buffer.columns - 1, Math.floor(column)));
   const y = Math.max(0, Math.min(frame.rows.length - 1, Math.floor(row)));
   return hitAt(buffer, buffer.viewportTop + y, x);
+}
+
+function visibleBoundary(frame: TerminalPaintFrame, column: number, row: number): TerminalHit | undefined {
+  const buffer = frame.selection;
+  if (!Number.isFinite(column) || !Number.isFinite(row) ||
+      frame.rows.length === 0 || buffer.columns <= 0) { return undefined; }
+  const line = buffer.viewportTop + Math.max(0, Math.min(frame.rows.length - 1, Math.floor(row)));
+  const source = buffer.lineAt(line);
+  if (source === undefined) { return undefined; }
+  let boundary = Math.max(0, Math.min(buffer.columns, Math.floor(column)));
+  // xterm moves a boundary on the trailing half of a wide cell past the glyph.
+  if (boundary < buffer.columns && source.cellAt(boundary)?.width === 0) { boundary++; }
+  return { line: line, start: boundary, end: boundary, text: '' };
 }
 
 function pointAt(buffer: TerminalSelectionBuffer, hit: TerminalHit): TerminalSelectionPoint | undefined {
@@ -140,9 +154,11 @@ export class DesktopTerminalSelection {
     this.focus = undefined;
   }
 
-  begin(frame: TerminalPaintFrame, column: number, row: number): boolean {
+  isRectangular(): boolean { return this.mode === TerminalSelectionMode.RECTANGLE; }
+
+  begin(frame: TerminalPaintFrame, column: number, row: number, rectangular: boolean = false): boolean {
     this.clear();
-    const hit = visibleHit(frame, column, row);
+    const hit = rectangular ? visibleBoundary(frame, column, row) : visibleHit(frame, column, row);
     if (hit === undefined) { return false; }
     const buffer = frame.selection;
     const anchor = pointAt(buffer, hit);
@@ -150,6 +166,7 @@ export class DesktopTerminalSelection {
     this.epoch = buffer.epoch;
     this.anchor = anchor;
     this.floor = buffer.markerAt(0);
+    if (rectangular) { this.mode = TerminalSelectionMode.RECTANGLE; }
     return true;
   }
 
@@ -158,7 +175,7 @@ export class DesktopTerminalSelection {
     if (this.epoch !== buffer.epoch) { this.clear(); return false; }
     const anchor = this.anchor;
     if (anchor === undefined || anchor.marker.isDisposed) { return false; }
-    const hit = visibleHit(frame, column, row);
+    const hit = this.isRectangular() ? visibleBoundary(frame, column, row) : visibleHit(frame, column, row);
     if (hit === undefined) { return false; }
     const tail = this.anchorTail;
     if (tail !== undefined) { return this.extendUnit(buffer, anchor, tail, hit); }
@@ -252,12 +269,16 @@ export class DesktopTerminalSelection {
     const last = this.backwards ? this.anchorTail ?? this.anchor : this.focus;
     if (first === undefined || last === undefined) { return undefined; }
     if (last.marker.isDisposed) { this.clear(); return undefined; }
-    if (first.marker.isDisposed) {
-      // History trimmed past the earlier endpoint, so select only the surviving rows.
-      if (this.floor?.isDisposed !== true) { this.clear(); return undefined; }
-      return { first: 0, start: 0, last: last.marker.line, end: last.end };
+    const trimmed = first.marker.isDisposed;
+    if (trimmed && this.floor?.isDisposed !== true) { this.clear(); return undefined; }
+    const firstRow = trimmed ? 0 : first.marker.line;
+    if (this.isRectangular()) {
+      const left = Math.min(first.start, last.start);
+      const right = Math.max(first.start, last.start);
+      if (left === right) { return undefined; }
+      return { first: firstRow, start: left, last: last.marker.line, end: right };
     }
-    return { first: first.marker.line, start: first.start, last: last.marker.line, end: last.end };
+    return { first: firstRow, start: trimmed ? 0 : first.start, last: last.marker.line, end: last.end };
   }
 
   hasSelection(frame: TerminalPaintFrame): boolean { return this.range(frame) !== undefined; }
@@ -270,8 +291,8 @@ export class DesktopTerminalSelection {
     const first = Math.max(range.first, buffer.viewportTop);
     const last = Math.min(range.last, buffer.viewportTop + frame.rows.length - 1);
     for (let row = first; row <= last; row++) {
-      const start = row === range.first ? range.start : 0;
-      const end = row === range.last ? range.end : buffer.columns;
+      const start = this.isRectangular() || row === range.first ? range.start : 0;
+      const end = this.isRectangular() || row === range.last ? range.end : buffer.columns;
       if (end > start) { spans.push({ row: row - buffer.viewportTop, start: start, end: end }); }
     }
     return spans;
@@ -285,8 +306,10 @@ export class DesktopTerminalSelection {
     for (let row = range.first; row <= range.last; row++) {
       const line: TerminalSelectionLine | undefined = buffer.lineAt(row);
       if (line === undefined) { return ''; }
-      if (row > range.first && !line.wrapped) { chunks.push('\n'); }
-      chunks.push(line.text(row === range.first ? range.start : 0, row === range.last ? range.end : buffer.columns));
+      const rectangular = this.isRectangular();
+      if (row > range.first && (rectangular || !line.wrapped)) { chunks.push('\n'); }
+      chunks.push(line.text(rectangular || row === range.first ? range.start : 0,
+        rectangular || row === range.last ? range.end : buffer.columns));
     }
     return chunks.join('').replace(NONBREAKING_SPACE, ' ');
   }

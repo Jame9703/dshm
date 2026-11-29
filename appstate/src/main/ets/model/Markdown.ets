@@ -49,6 +49,12 @@ export interface MdSpan {
   strike: boolean;
   /** 空串 = 不是链接 */
   href: string;
+  image?: MdImage;
+}
+
+export interface MdImage {
+  alt: string;
+  destination: string;
 }
 
 export type MdTableAlignment = 'default' | 'left' | 'center' | 'right';
@@ -97,7 +103,8 @@ function push(out: MdSpan[], next: MdSpan): void {
   }
   if (out.length > 0) {
     const last: MdSpan = out[out.length - 1];
-    if (last.bold === next.bold && last.italic === next.italic && last.code === next.code
+    if (last.image === undefined && next.image === undefined &&
+      last.bold === next.bold && last.italic === next.italic && last.code === next.code
       && last.strike === next.strike && last.href === next.href) {
       const merged: MdSpan = {
         text: last.text + next.text, bold: last.bold, italic: last.italic,
@@ -129,14 +136,123 @@ function escapedAt(line: string, index: number): boolean {
   return count % 2 === 1;
 }
 
+interface MdDestination {
+  text: string;
+  end: number;
+}
+
+interface MdImageToken {
+  image: MdImage;
+  end: number;
+  link: string;
+}
+
+const IMAGE_PUNCTUATION: RegExp = new RegExp('[!"#$%&\'()*+,\\-./:;<=>?@\\[\\\\\\]^`_{|}~]');
+const LOCAL_IMAGE_WITH_SPACES: RegExp = new RegExp('^!\\[([^\\]\\n]*)\\]\\(((?:/(?!/)|\\.{1,2}/|[a-z]:[/\\\\])' +
+  '[^\\n<>()[\\]"\']+\\.(?:avif|bmp|gif|heic|heif|ico|jpe?g|png|svg|tiff?|webp))\\)$', 'i');
+
+function imageUnescape(value: string): string {
+  let out = '';
+  for (let index = 0; index < value.length; index++) {
+    if (value.charAt(index) === '\\' && IMAGE_PUNCTUATION.test(value.charAt(index + 1))) { index++; }
+    out += value.charAt(index);
+  }
+  return out;
+}
+
+function inlineSpaces(line: string, index: number): number {
+  while (line.charAt(index) === ' ' || line.charAt(index) === '\t') { index++; }
+  return index;
+}
+
+function inlineDestination(line: string, opening: number): MdDestination | undefined {
+  let index = inlineSpaces(line, opening + 1);
+  let raw = '';
+  if (line.charAt(index) === '<') {
+    const start = ++index;
+    while (index < line.length && (line.charAt(index) !== '>' || escapedAt(line, index))) {
+      if (line.charAt(index) === '\n' || (line.charAt(index) === '<' && !escapedAt(line, index))) { return undefined; }
+      index++;
+    }
+    if (line.charAt(index) !== '>') { return undefined; }
+    raw = line.slice(start, index++);
+  } else {
+    const start = index;
+    let depth = 0;
+    while (index < line.length) {
+      const ch = line.charAt(index);
+      if (ch === ' ' || ch === '\t' || ch === '\n') { break; }
+      if ((ch === '(' || ch === ')') && !escapedAt(line, index)) {
+        if (ch === '(') { depth++; }
+        if (ch === ')') {
+          if (depth === 0) { break; }
+          depth--;
+        }
+      }
+      index++;
+    }
+    if (depth !== 0) { return undefined; }
+    raw = line.slice(start, index);
+  }
+  const gap = inlineSpaces(line, index);
+  if (line.charAt(gap) === ')') { return { text: imageUnescape(raw), end: gap + 1 }; }
+  if (index === gap) { return undefined; }
+  const opener = line.charAt(gap);
+  if (opener !== '"' && opener !== '\'' && opener !== '(') { return undefined; }
+  const closer = opener === '(' ? ')' : opener;
+  index = gap + 1;
+  while (index < line.length && (line.charAt(index) !== closer || escapedAt(line, index))) {
+    if (line.charAt(index) === '\n' || (opener === '(' && line.charAt(index) === '(' && !escapedAt(line, index))) {
+      return undefined;
+    }
+    index++;
+  }
+  const close = inlineSpaces(line, index + 1);
+  return line.charAt(close) === ')' ? { text: imageUnescape(raw), end: close + 1 } : undefined;
+}
+
+function inlineImage(line: string, start: number): MdImageToken | undefined {
+  const linked = line.startsWith('[![', start);
+  const imageStart = linked ? start + 1 : start;
+  if (!line.startsWith('![', imageStart)) { return undefined; }
+  let index = imageStart + 2;
+  let level = 1;
+  while (level > 0 && index < line.length) {
+    const character = line.charAt(index);
+    if ((character === '[' || character === ']') && !escapedAt(line, index)) {
+      if (character === '[') { level++; }
+      if (character === ']') { level--; }
+    }
+    if (level > 0) { index++; }
+  }
+  if (level !== 0 || line.charAt(index + 1) !== '(') { return undefined; }
+  const src = inlineDestination(line, index + 1);
+  if (src === undefined) { return undefined; }
+  const image: MdImage = { alt: plainInlineOf(parseInline(line.slice(imageStart + 2, index), '', false)),
+    destination: src.text };
+  if (!linked) { return { image: image, end: src.end, link: '' }; }
+  if (!line.startsWith('](', src.end)) { return undefined; }
+  const outer = inlineDestination(line, src.end + 1);
+  return outer === undefined ? undefined : { image: image, end: outer.end, link: outer.text };
+}
+
 /**
  * 行内解析：`` `code` ``、`**粗**`、`*斜*`、`~~删~~`、`[文字](链接)`，以及 `\` 转义。
  *
  * 【为什么手写扫描而不是正则】嵌套与转义的优先级用正则会变成一串互相打架的贪婪匹配
  * （且回溯代价不可控）；逐字符扫描的规则只有"看到标记就找它的闭括号"这一条。
  */
-export function parseInline(line: string, href: string = ''): MdSpan[] {
+export function parseInline(line: string, href: string = '', allowImages: boolean = true): MdSpan[] {
   const out: MdSpan[] = [];
+  if (allowImages && line.startsWith('![') && line.includes(' ')) {
+    const recovered = LOCAL_IMAGE_WITH_SPACES.exec(line);
+    if (recovered !== null && recovered[2].includes(' ')) {
+      const image: MdImage = { alt: recovered[1], destination: recovered[2] };
+      const piece = span(image.alt);
+      piece.image = image;
+      return [piece];
+    }
+  }
   let plain: string = '';
   let i: number = 0;
   const n: number = line.length;
@@ -156,6 +272,18 @@ export function parseInline(line: string, href: string = ''): MdSpan[] {
         plain = '';
         push(out, spanOf(line.substring(i + 1, close), false, false, true, false, ''));
         i = close + 1;
+        continue;
+      }
+    }
+    if (allowImages && (c === '!' || c === '[')) {
+      const candidate = inlineImage(line, i);
+      if (candidate !== undefined) {
+        push(out, span(plain));
+        plain = '';
+        const piece = spanOf(candidate.image.alt, false, false, false, false, candidate.link);
+        piece.image = candidate.image;
+        out.push(piece);
+        i = candidate.end;
         continue;
       }
     }

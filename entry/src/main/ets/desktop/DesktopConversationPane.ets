@@ -2426,6 +2426,7 @@ export struct DesktopConversationPane {
             })
           if (this.expandedReasoning.includes(item.id)) {
             MarkdownRenderer({ text: item.reasoning, onLink: this.onLink, typography: this.typography,
+              assetHost: this.host, assetSessionId: this.sessionId, assetDirectory: this.sessionDirectory,
               quoteOwner: this.assistantQuoteOwner(item),
               quoteSourceKey: 'desktopAssistantQuoteReasoning-' + item.id,
               canQuote: (owner: string): boolean => this.canInsertTranscriptQuote(owner),
@@ -2434,6 +2435,7 @@ export struct DesktopConversationPane {
         }
         if (item.body) {
           MarkdownRenderer({ text: item.body, onLink: this.onLink, typography: this.typography,
+            assetHost: this.host, assetSessionId: this.sessionId, assetDirectory: this.sessionDirectory,
             quoteOwner: this.assistantQuoteOwner(item),
             quoteSourceKey: 'desktopAssistantQuoteSource-' + item.id,
             canQuote: (owner: string): boolean => this.canInsertTranscriptQuote(owner),

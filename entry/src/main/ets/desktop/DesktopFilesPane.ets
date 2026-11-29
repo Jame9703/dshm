@@ -478,6 +478,12 @@ export struct DesktopFilesPane {
     }
   }
 
+  private markdownPreviewDirectory(): string {
+    const path = this.selected?.path ?? '';
+    if (!path.startsWith('/')) { return ''; }
+    return path.slice(0, Math.max(1, path.lastIndexOf('/')));
+  }
+
   private stopDelimitedTask(): void {
     clearTimeout(this.delimitedTimer);
     this.delimitedTimer = -1;
@@ -1145,7 +1151,8 @@ export struct DesktopFilesPane {
       Scroll() {
         Column({ space: 8 }) {
           if (this.preview.kind === PreviewKind.MARKDOWN && !this.rawMarkdown) {
-            MarkdownRenderer({ text: this.preview.text })
+            MarkdownRenderer({ text: this.preview.text, assetHost: this.host,
+              assetSessionId: this.sessionId, assetDirectory: this.markdownPreviewDirectory() })
           } else if (this.previewWrap) {
             Text(this.preview.text).fontSize(13).fontFamily('monospace').copyOption(CopyOptions.LocalDevice)
               .key('desktopFilePreviewWrapped').width('100%')

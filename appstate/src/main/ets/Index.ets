@@ -235,7 +235,7 @@ export { Border, Breakpoint, Dur, Fs, Lh, Radius, SemanticColor, Sp, Sz } from '
 
 // ── 工具呈现（P2 §11：按工具类别区分呈现；纯函数，可本机直接测） ──
 export { presentTool, toolA11y, toolDefaultExpanded, ToolKind, toolKindLabel, toolKindOf, toolSummaryOf, toolToneOf } from './model/ToolPresentation';
-export { parseMarkdown, parseInline, plainTextOf, MdBlock, MdBlockKind, MdSpan, MdTable, MdTableAlignment,
+export { parseMarkdown, parseInline, plainTextOf, MdBlock, MdBlockKind, MdSpan, MdImage, MdTable, MdTableAlignment,
   MdTableCell } from './model/Markdown';
 export type { ToolPresentation } from './model/ToolPresentation';
 

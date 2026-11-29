@@ -180,6 +180,7 @@ export struct DesktopTerminalPane {
   private ctrlRight: boolean = false;
   private shiftLeft: boolean = false;
   private shiftRight: boolean = false;
+  private altLeft: boolean = false;
   private altRight: boolean = false;
   private composingInput: boolean = false;
   private createIssued: boolean = false;
@@ -497,6 +498,7 @@ export struct DesktopTerminalPane {
     this.ctrlRight = false;
     this.shiftLeft = false;
     this.shiftRight = false;
+    this.altLeft = false;
     this.altRight = false;
     this.composingInput = false;
   }
@@ -523,10 +525,14 @@ export struct DesktopTerminalPane {
     if (repaint) { this.draw(); }
   }
 
-  private startMouseSelection(event: MouseEvent, shift: boolean): void {
+  private selectionColumn(x: number, cellColumn: number, rectangular: boolean): number {
+    return rectangular ? Math.ceil((x - INSET + this.charWidth / 2) / this.charWidth) - 1 : cellColumn;
+  }
+
+  private startMouseSelection(pointer: TerminalPointer): void {
     const frame = this.frame;
     if (frame === undefined) { return; }
-    const point = this.hit(event.x, event.y);
+    const point = this.hit(pointer.x, pointer.y);
     const time = Date.now();
     const repeated = time - this.lastClickAt < MULTI_CLICK_MS && point.row === this.lastClickRow &&
       point.column === this.lastClickColumn;
@@ -534,18 +540,19 @@ export struct DesktopTerminalPane {
     this.lastClickAt = time;
     this.lastClickRow = point.row;
     this.lastClickColumn = point.column;
-    if (shift && this.selectionActive) {
-      this.selection.extend(frame, point.column, point.row);
+    const rectangular = this.selection.isRectangular();
+    if (pointer.shift && this.selectionActive && (!pointer.alt || this.mouseTracking() === 'none')) {
+      this.selection.extend(frame, this.selectionColumn(pointer.x, point.column, rectangular), point.row);
     } else if (this.clickCount === 2) {
       this.selection.selectWord(frame, point.column, point.row);
     } else if (this.clickCount === 3) {
       this.selection.selectLine(frame, point.column, point.row);
     } else {
-      this.selection.begin(frame, point.column, point.row);
+      this.selection.begin(frame, this.selectionColumn(pointer.x, point.column, pointer.alt), point.row, pointer.alt);
     }
     this.mouseSelecting = true;
     this.dragRow = point.row;
-    this.dragColumn = point.column;
+    this.dragColumn = this.selectionColumn(pointer.x, point.column, this.selection.isRectangular());
     this.updateSelection();
     this.focusInput();
   }
@@ -556,10 +563,11 @@ export struct DesktopTerminalPane {
     this.dragX = x;
     this.dragY = y;
     const point = this.hit(x, y);
-    if (point.row !== this.dragRow || point.column !== this.dragColumn) {
+    const column = this.selectionColumn(x, point.column, this.selection.isRectangular());
+    if (point.row !== this.dragRow || column !== this.dragColumn) {
       this.dragRow = point.row;
-      this.dragColumn = point.column;
-      this.selection.extend(frame, point.column, point.row);
+      this.dragColumn = column;
+      this.selection.extend(frame, column, point.row);
       this.clickCount = 0;
       this.updateSelection();
     }
@@ -581,7 +589,7 @@ export struct DesktopTerminalPane {
       if (previous === frame?.selection?.viewportTop) { this.setSelectionScroll(0); return; }
       if (frame !== undefined) {
         const point = this.hit(this.dragX, this.dragY);
-        this.selection.extend(frame, point.column, point.row);
+        this.selection.extend(frame, this.selectionColumn(this.dragX, point.column, this.selection.isRectangular()), point.row);
         this.updateSelection();
       }
     }, SCROLL_INTERVAL_MS);
@@ -603,7 +611,7 @@ export struct DesktopTerminalPane {
 
   private pointer(x: number, y: number, event: BaseEvent): TerminalPointer {
     return { x: x, y: y, ctrl: event.getModifierKeyState?.(['Ctrl']) === true,
-      alt: event.getModifierKeyState?.(['Alt']) === true,
+      alt: this.altLeft || this.altRight || event.getModifierKeyState?.(['Alt']) === true,
       shift: this.shiftLeft || this.shiftRight || event.getModifierKeyState?.(['Shift']) === true };
   }
 
@@ -824,7 +832,7 @@ export struct DesktopTerminalPane {
       } else {
         this.localButton = button;
         if (button === MOUSE_LEFT) {
-          this.startMouseSelection(event, point.shift);
+          this.startMouseSelection(point);
           this.armTerminalLink(point);
         }
       }
@@ -985,7 +993,11 @@ export struct DesktopTerminalPane {
       else { this.shiftRight = down; }
       return false;
     }
-    if (code === KeyCode.KEYCODE_ALT_RIGHT) { this.altRight = down; return false; }
+    if (code === KeyCode.KEYCODE_ALT_LEFT || code === KeyCode.KEYCODE_ALT_RIGHT) {
+      if (code === KeyCode.KEYCODE_ALT_LEFT) { this.altLeft = down; }
+      else { this.altRight = down; }
+      return false;
+    }
     if (!down || this.composingInput) { return false; }
     const key: DesktopTerminalKey = {
       code: code, unicode: event.unicode ?? 0, meta: event.metaKey === 1,

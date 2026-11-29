@@ -1,0 +1,9 @@
+{
+  "string": [
+    { "name": "desktop_markdown_image_open", "value": "查看大图" },
+    { "name": "desktop_markdown_image_loading", "value": "加载图片…" },
+    { "name": "desktop_markdown_image_failed", "value": "图片无法预览" },
+    { "name": "desktop_markdown_image_dialog", "value": "图片预览" },
+    { "name": "desktop_markdown_image_close", "value": "关闭图片预览" }
+  ]
+}
