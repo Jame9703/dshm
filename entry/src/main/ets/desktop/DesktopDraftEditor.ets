@@ -4,6 +4,14 @@ import { common2D, drawing, text } from '@kit.ArkGraphics2D';
 import { resourceManager } from '@kit.LocalizationKit';
 import type { DesktopComposerDraft, DesktopDraftReference } from './DesktopDraftReferences';
 
+export interface DesktopDraftQuoteMarker {
+  offset: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 class ReferenceIconPath {
   readonly shape: drawing.Path = new drawing.Path();
   readonly filled: boolean;
@@ -26,15 +34,17 @@ class DraftReferenceSpan extends CustomSpan {
   private readonly labelStart: number;
   private readonly contentHeight: number;
   private readonly quoteFill?: drawing.Brush;
+  private readonly quoteChanged: () => void;
   private quoteMark?: common2D.Rect;
   private layoutWidth: number = -1;
   private measuredWidth: number = 0;
 
   constructor(wire: string, reference: DesktopDraftReference, icon: ReferenceIconPath[], density: number,
-    fontSize: number, fontFamily: string, color: common2D.Color, dark: boolean) {
+    fontSize: number, fontFamily: string, color: common2D.Color, dark: boolean, quoteChanged: () => void) {
     super();
     this.wire = wire;
     this.reference = reference;
+    this.quoteChanged = quoteChanged;
     this.icon = icon;
     this.density = density;
     this.iconSize = 16 * density;
@@ -81,7 +91,12 @@ class DraftReferenceSpan extends CustomSpan {
       canvas.attachBrush(this.quoteFill);
       canvas.drawRoundRect(new drawing.RoundRect(rect, radius, radius));
       canvas.detachBrush();
-      this.quoteMark = { left: rect.left, top: rect.top, right: rect.left + this.labelStart, bottom: rect.bottom };
+      const mark = this.quoteMark;
+      const right = Math.min(rect.right, rect.left + this.labelStart);
+      if (mark === undefined || mark.left !== rect.left || mark.top !== rect.top || mark.right !== right || mark.bottom !== rect.bottom) {
+        this.quoteMark = { left: rect.left, top: rect.top, right: right, bottom: rect.bottom };
+        this.quoteChanged();
+      }
     }
     if (this.icon.length > 0) {
       canvas.save();
@@ -103,6 +118,17 @@ class DraftReferenceSpan extends CustomSpan {
   hitsQuoteMarker(x: number, y: number): boolean {
     const box = this.quoteMark;
     return box !== undefined && x >= box.left && x < box.right && y >= box.top && y < box.bottom;
+  }
+
+  marker(offset: number, ui: UIContext, width: number, height: number): DesktopDraftQuoteMarker | undefined {
+    const rect = this.quoteMark;
+    if (rect === undefined) { return undefined; }
+    const left = Math.max(12, ui.px2vp(rect.left));
+    const top = Math.max(10, ui.px2vp(rect.top));
+    const right = Math.min(width - 12, ui.px2vp(rect.right));
+    const bottom = Math.min(height, ui.px2vp(rect.bottom));
+    if (right - left < 8 || bottom - top < 8) { return undefined; }
+    return { offset: offset, x: left, y: top, width: right - left, height: bottom - top };
   }
 }
 
@@ -157,7 +183,8 @@ export class DesktopDraftEditor {
     return color;
   }
 
-  format(draft: DesktopComposerDraft, ui: UIContext, dark: boolean, size: number, family: string): StyledString {
+  format(draft: DesktopComposerDraft, ui: UIContext, dark: boolean, size: number, family: string,
+    quoteChanged: () => void): StyledString {
     if (!draft.text) { return new StyledString(''); }
     const style: StyleOptions = { styledKey: StyledStringKey.FONT,
       styledValue: new TextStyle({ fontSize: LengthMetrics.fp(size), fontFamily: family }) };
@@ -175,7 +202,7 @@ export class DesktopDraftEditor {
       const ink: common2D.Color = reference.kind === 'quote' ? (dark ? { alpha: 255, red: 188, green: 190, blue: 197 } :
         { alpha: 255, red: 87, green: 90, blue: 99 }) : color;
       value.appendStyledString(new StyledString(new DraftReferenceSpan(wire, reference, this.icon(ui, reference.kind),
-        density, fontSize, family, ink, dark)));
+        density, fontSize, family, ink, dark, quoteChanged)));
       start = reference.end;
     }
     if (start < draft.text.length) { value.appendStyledString(new StyledString(draft.text.slice(start), [style])); }
@@ -192,6 +219,19 @@ export class DesktopDraftEditor {
       if (span instanceof DraftReferenceSpan && span.hitsQuoteMarker(pxX, pxY)) { return style.start; }
     }
     return -1;
+  }
+
+  quoteMarkers(ui: UIContext, width: number, height: number): DesktopDraftQuoteMarker[] {
+    const value = this.controller.getStyledString();
+    const markers: DesktopDraftQuoteMarker[] = [];
+    if (value.length === 0) { return markers; }
+    for (const style of value.getStyles(0, value.length, StyledStringKey.CUSTOM_SPAN)) {
+      const span = style.styledValue;
+      if (!(span instanceof DraftReferenceSpan)) { continue; }
+      const marker = span.marker(style.start, ui, width, height);
+      if (marker !== undefined) { markers.push(marker); }
+    }
+    return markers;
   }
 
   read(): DesktopComposerDraft {

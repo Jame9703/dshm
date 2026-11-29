@@ -4,7 +4,7 @@ import { DesktopHostActions } from './DesktopHostActions';
 import { DesktopReferenceAction } from './DesktopReferenceActions';
 import { desktopMenuOptions } from './DesktopMenuOptions';
 import { desktopMessageQuotes, desktopQuoteDisplay, desktopQuoteLabel } from './DesktopMessageQuotes';
-import { desktopTranscriptQuoteMenu } from '../view/DesktopTranscriptQuoteSelection';
+import { clearDesktopTranscriptTextSelection, desktopTranscriptQuoteMenu } from '../view/DesktopTranscriptQuoteSelection';
 import { DesktopSecretRange, desktopSecretRanges } from './DesktopSecretMask';
 import { DesktopSkill, desktopMayHaveSkillReference, desktopSkillReferences } from './DesktopSkills';
 import { desktopQueueCollapseWhitespace } from './DesktopPromptQueue';
@@ -257,7 +257,8 @@ export struct DesktopReferenceMessage {
     const revision = this.messageRevision;
     return desktopTranscriptQuoteMenu((): string => this.renderedText(),
       (): boolean => this.active && owner === this.quoteOwner && revision === this.messageRevision && this.canQuote(owner),
-      (excerpt: string): boolean => this.onQuote(owner, excerpt));
+      (excerpt: string): boolean => this.onQuote(owner, excerpt),
+      (): void => { clearDesktopTranscriptTextSelection(this.controller); });
   }
 
   private renderedText(): string {

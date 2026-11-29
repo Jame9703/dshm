@@ -90,8 +90,9 @@ import { DesktopAttachmentFile, DesktopAttachmentThumbnail } from './DesktopAtta
 import type { DesktopDraftAttachment, DesktopMediaAttachment } from './DesktopAttachments';
 import type { QueueActionBody } from 'appstate';
 import { DesktopDraftEditor } from './DesktopDraftEditor';
+import type { DesktopDraftQuoteMarker } from './DesktopDraftEditor';
 import { desktopMessageQuotes, desktopQuoteWire } from './DesktopMessageQuotes';
-import { desktopTranscriptQuoteMenu } from '../view/DesktopTranscriptQuoteSelection';
+import { clearDesktopTranscriptTextSelection, desktopTranscriptQuoteMenu } from '../view/DesktopTranscriptQuoteSelection';
 import { DEFAULT_DESKTOP_TYPOGRAPHY } from './DesktopTheme';
 import type { DesktopTypography } from './DesktopTheme';
 import { desktopDraftEditorOffset, desktopDraftTriggerText, desktopDraftWireOffset, EMPTY_DESKTOP_DRAFT,
@@ -307,7 +308,11 @@ export struct DesktopConversationPane {
   @State private inspectedTool: string = '';
   @State private reviewedQuestionCall: string = '';
   private readonly composer = new DesktopDraftEditor();
-  private pressedComposerQuote?: DesktopDraftReference;
+  @State private composerQuoteMarkers: DesktopDraftQuoteMarker[] = [];
+  @State private hoveredComposerQuote: number = -1;
+  private composerQuoteLayoutTimer: number = -1;
+  private composerQuoteLayoutVersion: number = 0;
+  private composerEditorWidth: number = 0;
   private composerReady: boolean = false;
   @State private composerVoiceExpanded: boolean = false;
   private composerVoiceTimer: number = -1;
@@ -407,6 +412,11 @@ export struct DesktopConversationPane {
     clearTimeout(this.historyCommitTimer);
     clearTimeout(this.historyProbeTimer);
     this.composerReady = false;
+    clearTimeout(this.composerQuoteLayoutTimer);
+    this.composerQuoteLayoutTimer = -1;
+    this.composerQuoteLayoutVersion++;
+    this.composerQuoteMarkers = [];
+    this.hoveredComposerQuote = -1;
     this.resetComposerVoiceActivity();
     this.teamActionVersion++;
     this.closeTeamDialog();
@@ -1448,23 +1458,33 @@ export struct DesktopConversationPane {
     this.replaceComposerRange(draft.text, quote.start, end, '', true);
   }
 
-  private clickComposerQuote(x: number, y: number, pressed: boolean): boolean {
-    const previous = this.pressedComposerQuote;
-    this.pressedComposerQuote = undefined;
-    const quote = this.composerQuoteAt(x, y);
-    if (quote === undefined) { return false; }
-    if (pressed) { this.pressedComposerQuote = quote; }
-    else if (quote === previous) { this.removeComposerQuote(quote); }
-    return pressed || quote === previous;
+  private removeComposerQuoteMarker(marker: DesktopDraftQuoteMarker): void {
+    if (!this.composerReady || this.composerSession !== this.sessionId || this.busy) { return; }
+    const offset = this.composer.quoteMarkerAt(marker.x + marker.width / 2, marker.y + marker.height / 2, this.getUIContext());
+    if (offset !== marker.offset) { return; }
+    const start = desktopDraftWireOffset(this.composerDraft, offset);
+    const quote = this.composerDraft.references.find((part: DesktopDraftReference): boolean =>
+      part.kind === 'quote' && part.start === start);
+    if (quote !== undefined) { this.removeComposerQuote(quote); }
   }
 
-  private composerQuoteAt(x: number, y: number): DesktopDraftReference | undefined {
-    if (!this.composerReady || this.composerSession !== this.sessionId || this.busy) { return undefined; }
-    const marker = this.composer.quoteMarkerAt(x, y, this.getUIContext());
-    if (marker < 0) { return undefined; }
-    const offset = desktopDraftWireOffset(this.composerDraft, marker);
-    return this.composerDraft.references.find((part: DesktopDraftReference): boolean =>
-      part.kind === 'quote' && part.start === offset);
+  private scheduleComposerQuoteMarkers(): void {
+    if (!this.composerReady || this.composerQuoteLayoutTimer !== -1 ||
+      (this.composerQuoteMarkers.length === 0 &&
+        !this.composerDraft.references.some((part: DesktopDraftReference): boolean => part.kind === 'quote'))) {
+      return;
+    }
+    this.composerQuoteLayoutTimer = setTimeout((): void => {
+      this.composerQuoteLayoutTimer = -1;
+      if (!this.composerReady || this.composerSession !== this.sessionId) { return; }
+      const next = this.composer.quoteMarkers(this.getUIContext(), this.composerEditorWidth, 66);
+      if (next.length === this.composerQuoteMarkers.length && next.every((marker: DesktopDraftQuoteMarker, index: number): boolean => {
+        const other = this.composerQuoteMarkers[index];
+        return marker.offset === other.offset && marker.x === other.x && marker.y === other.y &&
+          marker.width === other.width && marker.height === other.height;
+      })) { return; }
+      this.composerQuoteMarkers = next;
+    }, 0);
   }
 
   private replaceSlash(original: string, token: DesktopSlashToken, replacement: string, refocus: boolean = true): void {
@@ -1547,8 +1567,13 @@ export struct DesktopConversationPane {
 
   private renderComposer(draft: DesktopComposerDraft): void {
     this.composerDraft = draft;
+    if (this.composerQuoteMarkers.length > 0) { this.composerQuoteMarkers = []; }
+    if (this.hoveredComposerQuote >= 0) { this.hoveredComposerQuote = -1; }
+    const version = ++this.composerQuoteLayoutVersion;
     this.composer.controller.setStyledString(this.composer.format(draft, this.getUIContext(), this.composerDark,
-      this.typography.textSize, this.typography.textFamily));
+      this.typography.textSize, this.typography.textFamily, (): void => {
+        if (version === this.composerQuoteLayoutVersion) { this.scheduleComposerQuoteMarkers(); }
+      }));
   }
 
   private prepareComposer(): void {
@@ -1559,6 +1584,7 @@ export struct DesktopConversationPane {
       const draft = this.composer.read();
       if (sameDesktopDraft(this.composerDraft, draft)) { return; }
       this.composerDraft = draft;
+      this.scheduleComposerQuoteMarkers();
       this.composerSelectionEnd = this.composerCaret();
       this.paletteNotice = '';
       if (draft.text !== this.dismissedDraft) { this.dismissedDraft = undefined; }
@@ -2373,7 +2399,7 @@ export struct DesktopConversationPane {
             onQuote: (owner: string, excerpt: string): boolean => this.insertTranscriptQuote(owner, excerpt),
             canAddReference: this.acceptsAttachments(), onFile: this.onArtifactFile, onAction: this.onReferenceFileAction })
         } else if (item.body) {
-          this.PlainUserMessage(item, this.snapshot?.sessionId ?? '')
+          this.PlainUserMessage(item, this.snapshot?.sessionId ?? '', new TextController())
         }
         DesktopUserMessageActions({ messageId: item.id, timestamp: item.at, text: userCopyText,
           bodySize: this.typography.textSize, revealOnHover: this.messageActionsHover,
@@ -2438,13 +2464,14 @@ export struct DesktopConversationPane {
   }
 
   @Builder
-  private PlainUserMessage(item: TrajectoryItem, owner: string) {
-    Text(item.body).key('desktopUserMessage-' + item.id)
+  private PlainUserMessage(item: TrajectoryItem, owner: string, controller: TextController) {
+    Text(item.body, { controller: controller }).key('desktopUserMessage-' + item.id)
       .fontSize(this.typography.textSize).fontFamily(this.typography.textFamily)
       .fontColor($r('sys.color.font_primary')).copyOption(CopyOptions.LocalDevice)
       .editMenuOptions(desktopTranscriptQuoteMenu((): string => item.body,
         (): boolean => this.canInsertTranscriptQuote(owner),
-        (excerpt: string): boolean => this.insertTranscriptQuote(owner, excerpt)))
+        (excerpt: string): boolean => this.insertTranscriptQuote(owner, excerpt),
+        (): void => { clearDesktopTranscriptTextSelection(controller); }))
       .padding({ left: 14, right: 14, top: 10, bottom: 10 })
       .constraintSize({ maxWidth: '82%' }).borderRadius(16)
       .backgroundColor($r('app.color.workspace_panel'))
@@ -2540,7 +2567,8 @@ export struct DesktopConversationPane {
         }
         .scrollable(ScrollDirection.Horizontal).width('100%').padding({ left: 8, right: 8 })
       }
-      RichEditor({ controller: this.composer.controller })
+      Stack({ alignContent: Alignment.TopStart }) {
+        RichEditor({ controller: this.composer.controller })
         .placeholder(this.snapshot?.planMode === true ?
         '描述你的任务以生成计划' : (this.canSteerQueue() ? '按 Ctrl+Enter 插话发送排队消息' :
           $r('app.string.desktop_chat_placeholder')),
@@ -2551,9 +2579,9 @@ export struct DesktopConversationPane {
         .allowDrop(null)
         .accessibilityDescription(this.draft.references.map((item: DesktopDraftReference): string => item.label).join('、'))
         .onReady((): void => this.prepareComposer())
-        .onMouse((event: MouseEvent): void => {
-          if (event.button === MouseButton.Left && (event.action === MouseAction.Press || event.action === MouseAction.Release) &&
-            this.clickComposerQuote(event.x, event.y, event.action === MouseAction.Press)) { event.stopPropagation(); }
+        .onAreaChange((_previous: Area, area: Area): void => {
+          this.composerEditorWidth = Number(area.width);
+          this.scheduleComposerQuoteMarkers();
         })
         .onSelectionChange((range: RichEditorRange): void => this.composerSelectionChanged(range))
         .onCopy((event: CopyEvent): void => this.copyComposerSelection(event, false))
@@ -2569,6 +2597,26 @@ export struct DesktopConversationPane {
           onStateChange: (event): void => {
             if (!event.isVisible && this.palette) { this.dismissedDraft = this.draft.text; this.closePalette(); }
           } })
+        ForEach(this.composerQuoteMarkers, (marker: DesktopDraftQuoteMarker): void => {
+          Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+            if (this.hoveredComposerQuote === marker.offset) {
+              Image($r('app.media.dsh_dock_close')).width(12).height(12).supportSvg2(true).accessibilityLevel('no')
+            } else {
+              Blank().width(1).height(1).accessibilityLevel('no')
+            }
+          }.key('desktopDraftQuoteRemove-' + marker.offset).position({ x: marker.x, y: marker.y })
+            .width(marker.width).height(marker.height).padding(0).borderRadius(5)
+            .backgroundColor(this.hoveredComposerQuote === marker.offset ?
+              (this.composerDark ? '#33343A' : '#ECEDF0') : Color.Transparent)
+            .focusOnTouch(false).enabled(!this.busy)
+            .accessibilityText($r('app.string.desktop_transcript_quote_remove'))
+            .onHover((hovered: boolean): void => {
+              if (hovered) { this.hoveredComposerQuote = marker.offset; }
+              else if (this.hoveredComposerQuote === marker.offset) { this.hoveredComposerQuote = -1; }
+            })
+            .onClick((): void => { this.removeComposerQuoteMarker(marker); })
+        }, (marker: DesktopDraftQuoteMarker): string => [marker.offset, marker.x, marker.y, marker.width, marker.height].join(':'))
+      }.width('100%').height(66)
       Row({ space: 4 }) {
         if (this.composerVoiceExpanded) {
           Blank().layoutWeight(1)

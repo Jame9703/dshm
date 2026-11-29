@@ -12,6 +12,8 @@ import { DesktopPluginBundleComponents, desktopPluginComponents } from './Deskto
 import type { DesktopPluginComponent, DesktopPluginComponentView } from './DesktopPluginBundleComponents';
 import { DesktopPluginBundleSource, desktopPluginSourceFacts } from './DesktopPluginBundleSource';
 import type { DesktopPluginSourceFacts } from './DesktopPluginBundleSource';
+import { DesktopPluginBundleDetailModel, desktopBundleDocumentLanguage, emptyDesktopBundleDocument } from './DesktopPluginBundleDetailModel';
+import type { DesktopBundleDocument } from './DesktopPluginBundleDetailModel';
 import { DESKTOP_VOICE_BUNDLE, DesktopVoiceSettings } from './DesktopVoiceSettings';
 import { desktopVoiceNeedsInstallation, desktopVoiceSelectedProvider, readDesktopVoiceCatalog } from './DesktopVoiceSettingsModel';
 import { showDesktopVoiceSetup } from './DesktopVoiceSettingsPrompt';
@@ -143,9 +145,9 @@ export struct DesktopPluginsPane {
   @Prop requestedDescription: string = '';
   onWeb: (location: DesktopPluginLocation) => void = (_location: DesktopPluginLocation): void => {};
   @State private detailName: string = '';
-  @State private detailText: string = '';
-  @State private detailError: string = '';
-  @State private detailLoading: boolean = false;
+  @State private bundleDocument: DesktopBundleDocument = emptyDesktopBundleDocument();
+  private bundleDetails?: DesktopPluginBundleDetailModel;
+  private bundleDetailHost?: DesktopHostActions;
   @State private tab: string = 'bundles';
   @State private moreOpen: boolean = false;
   private readonly pageScroller: Scroller = new Scroller();
@@ -197,7 +199,6 @@ export struct DesktopPluginsPane {
   private maintenanceDialog: number = -1;
   private maintenanceOpening: boolean = false;
   private active: boolean = false;
-  private detailRead: number = 0;
   private refreshAgain: boolean = false;
   private basicRead: number = 0;
   private stopCatalog?: () => void;
@@ -230,6 +231,9 @@ export struct DesktopPluginsPane {
 
   aboutToDisappear(): void {
     this.active = false;
+    this.bundleDetails?.dispose();
+    this.bundleDetails = undefined;
+    this.bundleDetailHost = undefined;
     this.cancelMarketTextTimer();
     this.marketRead++;
     this.marketLoading = false;
@@ -279,6 +283,7 @@ export struct DesktopPluginsPane {
 
   private catalogLocaleChanged(): void {
     this.marketDeclarations = readDesktopMarketDeclarations(this.marketMetadata, this.marketLocale());
+    this.syncBundleDocument();
     this.refresh();
   }
 
@@ -287,7 +292,7 @@ export struct DesktopPluginsPane {
       !this.bundleCards.extensions.some((row: DesktopPluginRow): boolean => row.id === this.detailName)) {
       this.moreOpen = true;
     }
-    this.detailRead++;
+    this.bundleDetails?.close();
     this.detailName = '';
     this.pendingComponent = '';
     this.componentDetail = false;
@@ -296,7 +301,7 @@ export struct DesktopPluginsPane {
     this.scrollToTop();
   }
 
-  private async openBundle(name: string): Promise<void> {
+  private openBundle(name: string): void {
     this.tab = 'bundles';
     this.settingsDetail = '';
     this.marketDetail = undefined;
@@ -308,15 +313,33 @@ export struct DesktopPluginsPane {
     if (cached !== undefined) { this.showVersionResult(cached); }
     this.componentDetail = false;
     this.worktreeVisited = false;
-    this.detailText = '';
-    this.detailError = '';
-    this.detailLoading = true;
-    const version = ++this.detailRead;
-    const result = await this.host?.call('pluginManager/readBundleDetail', { 'name': name, 'language': 'zh-CN' });
-    if (!this.active || version !== this.detailRead) { return; }
-    this.detailLoading = false;
-    if (!result?.ok) { this.detailError = result?.error?.message || '无法读取插件详情'; }
-    else if (getString(result.value, 'status') === 'found') { this.detailText = getString(result.value, 'markdown') ?? ''; }
+    this.syncBundleDocument();
+  }
+
+  private syncBundleDocument(): void {
+    const host = this.host;
+    if (!this.active || !this.detailName) { return; }
+    if (host === undefined) {
+      this.bundleDetails?.dispose();
+      this.bundleDetails = undefined;
+      this.bundleDetailHost = undefined;
+      this.bundleDocument = emptyDesktopBundleDocument();
+      return;
+    }
+    const row = this.bundles.find((entry: DesktopPluginRow): boolean => entry.id === this.detailName);
+    if (row === undefined) { this.bundleDetails?.close(); return; }
+    if (this.bundleDetails === undefined || this.bundleDetailHost !== host) {
+      this.bundleDetails?.dispose();
+      this.bundleDetailHost = host;
+      this.bundleDetails = new DesktopPluginBundleDetailModel(
+        (endpoint: string, body: Record<string, Object | null>): Promise<RpcResult> => host.call(endpoint, body),
+        (document: DesktopBundleDocument): void => {
+          if (this.active && this.host === host) { this.bundleDocument = document; }
+        });
+    }
+    const language = desktopBundleDocumentLanguage(this.localePreference,
+      i18n.System.getPreferredLanguageList().concat([i18n.System.getSystemLanguage()]));
+    this.bundleDetails.open(row.id, row.version, language, row.availability === 'missing');
   }
 
   private async refresh(): Promise<boolean> {
@@ -386,6 +409,7 @@ export struct DesktopPluginsPane {
       const locale = this.localePreference === 'system' ? i18n.System.getSystemLanguage() : this.localePreference;
       this.bundles = pluginRows(results[0], true, locale);
       this.plugins = pluginRows(results[1], false, locale);
+      this.syncBundleDocument();
       this.bundleCards = this.projectBundleCards(this.bundles, this.plugins);
       this.versionScan?.replaceTargets(this.bundleCards.mine.filter((row: DesktopPluginRow): boolean => this.canCheckVersions(row))
         .map((row: DesktopPluginRow): DesktopPluginVersionTarget => ({
@@ -1377,6 +1401,47 @@ export struct DesktopPluginsPane {
     }.width('100%').alignItems(HorizontalAlign.Start)
   }
 
+  private bundleDescription(): string {
+    if (this.detailName === this.requestedBundle && this.requestedDescription) { return this.requestedDescription; }
+    return this.bundles.find((row: DesktopPluginRow): boolean => row.id === this.detailName)?.description ?? '';
+  }
+
+  private documentFailureLabel(): Resource {
+    switch (this.bundleDocument.failure) {
+      case 'too-large': return $r('app.string.desktop_plugin_document_too_large');
+      case 'network': return $r('app.string.desktop_plugin_document_network');
+      case 'invalid': return $r('app.string.desktop_plugin_document_invalid');
+      default: return $r('app.string.desktop_plugin_document_failed');
+    }
+  }
+
+  @Builder
+  private BundleDocument() {
+    if (this.bundleDocument.status !== 'none') {
+      Column({ space: 12 }) {
+        Text($r('app.string.desktop_plugin_document_title')).fontSize(14).lineHeight(20).fontWeight(FontWeight.Medium)
+        if (this.bundleDocument.status === 'loading') {
+          Row({ space: 8 }) {
+            LoadingProgress().width(16).height(16).accessibilityLevel('no')
+            Text($r('app.string.desktop_plugin_document_loading')).key('desktopPluginBundleDocumentLoading')
+              .fontSize(13).fontColor($r('sys.color.font_secondary'))
+          }.width('100%')
+        } else if (this.bundleDocument.status === 'error') {
+          Row({ space: 8 }) {
+            Text(this.documentFailureLabel()).key('desktopPluginBundleDocumentError')
+              .fontSize(13).fontColor($r('sys.color.font_secondary')).layoutWeight(1)
+            Button($r('app.string.desktop_plugin_document_retry'), { buttonStyle: ButtonStyleMode.TEXTUAL })
+              .key('desktopPluginBundleDocumentRetry').onClick((): void => {
+                if (this.active && this.host === this.bundleDetailHost) { this.bundleDetails?.retry(); }
+              })
+          }.width('100%')
+        } else {
+          MarkdownRenderer({ text: this.bundleDocument.markdown })
+        }
+      }.key('desktopPluginBundleDocument').width('100%').alignItems(HorizontalAlign.Start)
+    }
+  }
+
   @Builder
   private BundleOverview() {
     Column({ space: 12 }) {
@@ -1397,13 +1462,17 @@ export struct DesktopPluginsPane {
             phase: this.connectorAccounts.byBundle(this.detailName)?.phase ?? '' })
         }
       }.width('100%')
-      if (this.detailName === this.requestedBundle && this.requestedDescription) {
-        Text(this.requestedDescription).fontSize(14).fontColor($r('sys.color.font_secondary'))
+      Text(this.detailName).key('desktopPluginBundleIdentity').fontSize(12).fontFamily('monospace')
+        .fontColor($r('sys.color.font_secondary')).copyOption(CopyOptions.LocalDevice).wordBreak(WordBreak.BREAK_ALL)
+      if (this.bundleDescription()) {
+        Text(this.bundleDescription()).key('desktopPluginBundleDescription').fontSize(14)
+          .fontColor($r('sys.color.font_secondary'))
       }
       ForEach(this.bundles.filter((row: DesktopPluginRow): boolean => row.id === this.detailName), (row: DesktopPluginRow): void => {
         Column({ space: 8 }) {
           this.PluginRow(row)
           this.BundleActions(row)
+          this.BundleDocument()
           if (row.components.length > 0) {
             DesktopPluginBundleComponents({ rows: this.bundleComponentState(row),
               busy: this.busy || this.catalogBusy || this.installer.busy() || this.maintenance.phase === 'running',
@@ -1425,14 +1494,6 @@ export struct DesktopPluginsPane {
       if (this.detailName === DESKTOP_TIMELINE_BUNDLE && this.optionalNamespaces.includes(DESKTOP_TIMELINE_NS) &&
         this.bundles.some((bundle: DesktopPluginRow): boolean => bundle.id === this.detailName && bundle.enabled)) {
         DesktopTimelineSettings({ host: this.host })
-      }
-      if (this.detailLoading) {
-        LoadingProgress().width(22).height(22)
-      } else if (this.detailError) {
-        Text(this.detailError).fontSize(13).fontColor($r('app.color.workspace_status_error'))
-        Button('重试', { buttonStyle: ButtonStyleMode.TEXTUAL }).onClick((): void => { this.openBundle(this.detailName); })
-      } else if (this.detailText) {
-        MarkdownRenderer({ text: this.detailText })
       }
       DesktopPluginBundleSource({ facts: this.bundles.find((row: DesktopPluginRow): boolean =>
         row.id === this.detailName)?.sourceFacts })

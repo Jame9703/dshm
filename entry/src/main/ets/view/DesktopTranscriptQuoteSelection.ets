@@ -1,5 +1,16 @@
 const QUOTE_MENU_ID: string = 'desktopTranscriptQuoteSelection';
 
+export function desktopTranscriptQuoteMenuItems(items: TextMenuItem[], canQuote: boolean): TextMenuItem[] {
+  if (!canQuote) { return items; }
+  const quote: TextMenuItem = { id: TextMenuItemId.of(QUOTE_MENU_ID),
+    content: $r('app.string.desktop_transcript_quote_text') };
+  return [quote, ...items];
+}
+
+export function isDesktopTranscriptQuoteMenuItem(item: TextMenuItem): boolean {
+  return item.id.equals(TextMenuItemId.of(QUOTE_MENU_ID));
+}
+
 /** Return the visible part selected by the native Text node. */
 export function desktopTranscriptQuoteExcerpt(text: string, range: TextRange): string {
   const start = range.start;
@@ -9,21 +20,21 @@ export function desktopTranscriptQuoteExcerpt(text: string, range: TextRange): s
   return text.slice(Math.min(start, end), Math.max(start, end)).trim();
 }
 
+export function clearDesktopTranscriptTextSelection(controller: TextController): void {
+  controller.closeSelectionMenu();
+  controller.setTextSelection(undefined, undefined, { menuPolicy: MenuPolicy.HIDE });
+}
+
 /** Add the quote action while preserving the platform Text selection and copy commands. */
 export function desktopTranscriptQuoteMenu(readText: () => string, canQuote: () => boolean,
-  onQuote: (excerpt: string) => boolean): EditMenuOptions {
+  onQuote: (excerpt: string) => boolean, afterQuote?: () => void): EditMenuOptions {
   return {
-    onCreateMenu: (items: TextMenuItem[]): TextMenuItem[] => {
-      if (!canQuote()) { return items; }
-      const quote: TextMenuItem = { id: TextMenuItemId.of(QUOTE_MENU_ID),
-        content: $r('app.string.desktop_transcript_quote_text') };
-      return [quote, ...items];
-    },
+    onCreateMenu: (items: TextMenuItem[]): TextMenuItem[] => desktopTranscriptQuoteMenuItems(items, canQuote()),
     onMenuItemClick: (item: TextMenuItem, range: TextRange): boolean => {
-      if (!item.id.equals(TextMenuItemId.of(QUOTE_MENU_ID))) { return false; }
+      if (!isDesktopTranscriptQuoteMenuItem(item)) { return false; }
       if (canQuote()) {
         const excerpt = desktopTranscriptQuoteExcerpt(readText(), range);
-        if (excerpt.length > 0) { onQuote(excerpt); }
+        if (excerpt.length > 0 && onQuote(excerpt)) { afterQuote?.(); }
       }
       return true;
     }

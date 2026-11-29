@@ -73,6 +73,7 @@ export struct DesktopAccountPane {
   @State private errorCode: string = '';
   @State private busy: boolean = false;
   @State private failure: string = '';
+  @State private fallbackFailed: boolean = false;
   @State private browserFailure: boolean = false;
   @State private copyResult: string = '';
   @State private signOutImpact: string = '';
@@ -153,6 +154,7 @@ export struct DesktopAccountPane {
     if (revision === this.stateRevision && !this.busy) {
       if (result.ok) { this.accept(result.value); }
       else if (!this.status) { this.failure = desktopHostProblem(result); }
+      else if (!this.signOutMode && this.status === 'signed-out') { this.fallbackFailed = true; }
     }
     this.schedulePoll();
   }
@@ -163,6 +165,7 @@ export struct DesktopAccountPane {
     const previous = this.status;
     this.stateRevision++;
     this.status = status;
+    this.fallbackFailed = false;
     const attempt = getRecord(value, 'attempt');
     const nextId = getString(attempt, 'id') ?? '';
     const nextUrl = getString(attempt, 'authorizeUrl') ?? '';
@@ -260,6 +263,7 @@ export struct DesktopAccountPane {
     }
     this.busy = true;
     this.failure = '';
+    this.fallbackFailed = false;
     this.browserFailure = false;
     this.launchAttempt = '';
     if (!joinActive && this.activeAttempt() && this.attemptId) {
@@ -329,7 +333,9 @@ export struct DesktopAccountPane {
     } else { this.finish(); }
   }
 
-  private failedSignIn(): boolean { return this.phase === 'failed' || this.failure.length > 0; }
+  private failedSignIn(): boolean {
+    return this.phase === 'failed' || this.failure.length > 0 || this.fallbackFailed;
+  }
 
   private waitingForSignIn(): boolean { return (this.busy || this.activeAttempt()) && !this.failedSignIn(); }
 

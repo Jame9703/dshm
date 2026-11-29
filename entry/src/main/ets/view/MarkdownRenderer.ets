@@ -16,9 +16,13 @@
  */
 
 import { Border, Fs, Lh, MdBlock, MdBlockKind, MdSpan, Radius, SemanticColor, Sp, parseMarkdown, plainTextOf } from 'appstate';
+import lazy { SelectionContainer, SelectionContainerController, SelectionContainerEditMenuOptions,
+  SelectionContainerOptions, SelectionContainerAttribute } from '@kit.ArkUI';
+import { deviceInfo } from '@kit.BasicServicesKit';
 import { openExternalUrl } from 'platform';
 import type { DesktopTypography } from '../desktop/DesktopTheme';
-import { desktopTranscriptQuoteMenu } from './DesktopTranscriptQuoteSelection';
+import { clearDesktopTranscriptTextSelection, desktopTranscriptQuoteMenu, desktopTranscriptQuoteMenuItems,
+  isDesktopTranscriptQuoteMenuItem } from './DesktopTranscriptQuoteSelection';
 import hilog from '@ohos.hilog';
 
 const DOMAIN: number = 0xD5A2;
@@ -41,26 +45,56 @@ export struct MarkdownRenderer {
    */
   @Prop muted: boolean = false;
   @Prop typography: DesktopTypography | undefined = undefined;
-  @Prop quoteOwner: string = '';
+  @Prop @Watch('onQuoteOwnerChanged') quoteOwner: string = '';
   @Prop quoteSourceKey: string = '';
   onLink?: (href: string) => void;
   canQuote?: (sessionId: string) => boolean;
   onQuote?: (sessionId: string, excerpt: string) => boolean;
 
   @State blocks: MdBlock[] = [];
+  @State private crossBlockSelection: boolean = false;
+  private selectionController?: SelectionContainerController;
+  private readonly quoteTextOptions: Map<number, TextOptions> = new Map();
   private mounted: boolean = false;
 
   aboutToAppear(): void {
     this.mounted = true;
     this.blocks = parseMarkdown(this.text);
+    this.refreshQuoteSelection();
   }
 
   aboutToDisappear(): void {
     this.mounted = false;
+    this.quoteTextOptions.clear();
   }
 
   onTextChanged(): void {
     this.blocks = parseMarkdown(this.text);
+    this.refreshQuoteSelection();
+  }
+
+  onQuoteOwnerChanged(): void {
+    this.refreshQuoteSelection();
+  }
+
+  private refreshQuoteSelection(): void {
+    if (!this.mounted) { return; }
+    this.selectionController?.clearTextSelection();
+    const eligible = deviceInfo.sdkApiVersion >= 26 && this.quoteOwner.length > 0 && this.blocks.length > 1 &&
+      !this.blocks.some((block: MdBlock): boolean => block.kind === MdBlockKind.CODE && !block.closed);
+    if (eligible && this.selectionController === undefined) {
+      try {
+        this.selectionController = new SelectionContainerController();
+      } catch (_) {
+        // The Text selection menu also works on devices without SelectionContainer.
+      }
+    }
+    this.crossBlockSelection = eligible && this.selectionController !== undefined;
+  }
+
+  private selectionOptions(): SelectionContainerOptions | undefined {
+    const controller = this.selectionController;
+    return controller === undefined ? undefined : { controller: controller };
   }
 
   /** 标题字号（官方 Markdown 的层级感：标题比正文大，级别越高越大） */
@@ -86,9 +120,17 @@ export struct MarkdownRenderer {
 
   build() {
     Column({ space: Sp.S }) {
-      ForEach(this.blocks, (b: MdBlock, index: number) => {
-        this.blockView(b)
-      }, (b: MdBlock, index: number) => `${index}:${b.kind}:${b.text.length}`)
+      if (this.crossBlockSelection) {
+        SelectionContainer(this.selectionOptions()) {
+          Column({ space: Sp.S }) {
+            this.Blocks()
+          }.width('100%').alignItems(HorizontalAlign.Start)
+        }
+        .key(this.quoteSourceKey + '-selection').width('100%').copyOption(CopyOptions.LocalDevice)
+        .editMenuOptions(this.crossBlockQuoteMenu(this.quoteOwner))
+      } else {
+        this.Blocks()
+      }
     }
     .key(this.quoteSourceKey)
     .width('100%')
@@ -96,19 +138,26 @@ export struct MarkdownRenderer {
   }
 
   @Builder
-  blockView(b: MdBlock) {
+  private Blocks() {
+    ForEach(this.blocks, (b: MdBlock, index: number) => {
+      this.blockView(b, index)
+    }, (b: MdBlock, index: number) => `${index}:${b.kind}:${b.text.length}`)
+  }
+
+  @Builder
+  blockView(b: MdBlock, index: number) {
     if (b.kind === MdBlockKind.HEADING) {
-      this.inlineText(b, FontWeight.Bold)
+      this.inlineText(b, FontWeight.Bold, index)
     } else if (b.kind === MdBlockKind.CODE) {
-      this.codeBlock(b)
+      this.codeBlock(b, index)
     } else if (b.kind === MdBlockKind.LIST_ITEM) {
-      this.listRow(b)
+      this.listRow(b, index)
     } else if (b.kind === MdBlockKind.QUOTE) {
-      this.quoteBlock(b)
+      this.quoteBlock(b, index)
     } else if (b.kind === MdBlockKind.RULE) {
       Divider().color(SemanticColor.DIVIDER).width('100%')
     } else {
-      this.inlineText(b, FontWeight.Normal)
+      this.inlineText(b, FontWeight.Normal, index)
     }
   }
 
@@ -119,8 +168,8 @@ export struct MarkdownRenderer {
    * 段落级的行高与宽度在 `Text` 上。这样换行由文字流自己决定，不需要任何布局技巧。
    */
   @Builder
-  inlineText(b: MdBlock, weight: FontWeight) {
-    Text() {
+  inlineText(b: MdBlock, weight: FontWeight, index: number) {
+    Text(undefined, this.blockTextOptions(index)) {
       ForEach(b.spans, (sp: MdSpan) => {
         Span(sp.text)
           .fontSize(sp.code && this.typography !== undefined ? this.typography.codeSize + 1 : this.inlineSize(b))
@@ -146,7 +195,7 @@ export struct MarkdownRenderer {
     .width('100%')
     .textAlign(TextAlign.Start)
     .copyOption(CopyOptions.LocalDevice)
-    .editMenuOptions(this.quoteMenu(b, this.quoteOwner))
+    .editMenuOptions(this.quoteMenu(b, this.quoteOwner, index))
   }
 
   /**
@@ -157,21 +206,22 @@ export struct MarkdownRenderer {
    * 与正文的流式光标是同一个约定。
    */
   @Builder
-  codeBlock(b: MdBlock) {
+  codeBlock(b: MdBlock, index: number) {
     Column({ space: Sp.XS }) {
       if (b.lang.length > 0) {
         Text(b.lang)
           .fontSize(Fs.CAPTION_XS)
           .fontColor(SemanticColor.TEXT_TERTIARY)
+          .copyOption(CopyOptions.None)
       }
-      Text(b.closed ? b.text : b.text + ' ▌')
+      Text(b.closed ? b.text : b.text + ' ▌', this.blockTextOptions(index))
         .fontSize(this.typography?.codeSize ?? Fs.SECONDARY)
         .fontFamily(this.typography?.codeFamily ?? 'monospace')
         .fontColor(this.bodyColor())
         .width('100%')
         .textAlign(TextAlign.Start)
         .copyOption(CopyOptions.LocalDevice)
-        .editMenuOptions(this.quoteMenu(b, this.quoteOwner))
+        .editMenuOptions(this.quoteMenu(b, this.quoteOwner, index))
     }
     .width('100%')
     .padding(Sp.S)
@@ -183,7 +233,7 @@ export struct MarkdownRenderer {
 
   /** 列表项：标记 + 内容（标记固定宽度，多行内容左对齐成一列） */
   @Builder
-  listRow(b: MdBlock) {
+  listRow(b: MdBlock, index: number) {
     Row({ space: Sp.S }) {
       Text(b.marker)
         .fontSize(this.typography?.textSize ?? Fs.BODY)
@@ -191,8 +241,9 @@ export struct MarkdownRenderer {
         .fontColor(SemanticColor.BRAND)
         .textAlign(TextAlign.End)
         .width(Sp.XL)
+        .copyOption(CopyOptions.None)
       Column() {
-        this.inlineText(b, FontWeight.Normal)
+        this.inlineText(b, FontWeight.Normal, index)
       }
       .layoutWeight(1)
     }
@@ -202,21 +253,21 @@ export struct MarkdownRenderer {
 
   /** 引用：左侧一条品牌色竖条 + 内容降一级语气 */
   @Builder
-  quoteBlock(b: MdBlock) {
+  quoteBlock(b: MdBlock, index: number) {
     Row({ space: Sp.S }) {
       Column()
         .width(Border.HAIRLINE * 3)
         .height('100%')
         .backgroundColor(SemanticColor.BRAND)
       Column() {
-        Text(this.spansText(b.spans))
+        Text(this.spansText(b.spans), this.blockTextOptions(index))
           .fontSize(this.typography?.textSize ?? Fs.SECONDARY)
           .fontFamily(this.typography?.textFamily ?? '')
           .fontColor(SemanticColor.TEXT_SECONDARY)
           .width('100%')
           .textAlign(TextAlign.Start)
           .copyOption(CopyOptions.LocalDevice)
-          .editMenuOptions(this.quoteMenu(b, this.quoteOwner))
+          .editMenuOptions(this.quoteMenu(b, this.quoteOwner, index))
       }
       .layoutWeight(1)
     }
@@ -234,12 +285,43 @@ export struct MarkdownRenderer {
     return out;
   }
 
-  private quoteMenu(block: MdBlock, owner: string): EditMenuOptions {
+  private blockTextOptions(index: number): TextOptions | undefined {
+    if (this.crossBlockSelection || this.quoteSourceKey.length === 0) { return undefined; }
+    const existing = this.quoteTextOptions.get(index);
+    if (existing !== undefined) { return existing; }
+    const options: TextOptions = { controller: new TextController() };
+    this.quoteTextOptions.set(index, options);
+    return options;
+  }
+
+  private quoteMenu(block: MdBlock, owner: string, index: number): EditMenuOptions {
+    const controller = this.blockTextOptions(index)?.controller;
     return desktopTranscriptQuoteMenu(
       (): string => block.kind === MdBlockKind.CODE ? block.text : this.spansText(block.spans),
-      (): boolean => this.mounted && owner.length > 0 && owner === this.quoteOwner &&
-        this.onQuote !== undefined && this.canQuote?.(owner) === true,
-      (excerpt: string): boolean => this.onQuote?.(owner, excerpt) ?? false);
+      (): boolean => this.mayQuote(owner),
+      (excerpt: string): boolean => this.onQuote?.(owner, excerpt) ?? false,
+      (): void => { if (controller !== undefined) { clearDesktopTranscriptTextSelection(controller); } });
+  }
+
+  private mayQuote(owner: string): boolean {
+    return this.mounted && owner.length > 0 && owner === this.quoteOwner && this.onQuote !== undefined &&
+      this.canQuote?.(owner) === true;
+  }
+
+  private crossBlockQuoteMenu(owner: string): SelectionContainerEditMenuOptions {
+    return {
+      onCreateMenu: (items: TextMenuItem[]): TextMenuItem[] =>
+        desktopTranscriptQuoteMenuItems(items, this.crossBlockSelection && this.mayQuote(owner)),
+      onMenuItemClick: (item: TextMenuItem, selected: string): boolean => {
+        if (!isDesktopTranscriptQuoteMenuItem(item)) { return false; }
+        const excerpt = selected.trim();
+        if (this.crossBlockSelection && this.mayQuote(owner) && excerpt.length > 0 &&
+          this.onQuote?.(owner, excerpt) === true) {
+          this.selectionController?.clearTextSelection();
+        }
+        return true;
+      }
+    };
   }
 
   /**
