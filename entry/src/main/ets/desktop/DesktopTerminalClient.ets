@@ -196,6 +196,12 @@ export class DesktopTerminalClient {
       this.publish();
       return;
     }
+    if (!replies[1].ok) {
+      this.error = desktopHostProblem(replies[1]) || '无法读取终端环境';
+      this.issue = 'discovery';
+      this.publish();
+      return;
+    }
     this.discovered = true;
     this.maxCols = getNumber(replies[1].value, 'maxCols') ?? this.maxCols;
     this.maxRows = getNumber(replies[1].value, 'maxRows') ?? this.maxRows;

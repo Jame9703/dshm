@@ -11,6 +11,11 @@ import { desktopFileTypeIcon } from './DesktopFileType';
 import { DesktopReferenceMessage } from './DesktopReferenceMessage';
 import { DesktopSkill, desktopMayHaveSkillReference } from './DesktopSkills';
 
+interface DesktopQueueDockRow {
+  row: DesktopQueuedPrompt;
+  key: string;
+}
+
 @Component
 export struct DesktopQueueDock {
   @Prop contentMaxWidth: number = 688;
@@ -66,6 +71,15 @@ export struct DesktopQueueDock {
 
   private draftKey(id: string): string {
     return 'desktopQueueDraft-' + this.sessionId + '-' + id;
+  }
+
+  private renderedRows(): DesktopQueueDockRow[] {
+    return this.rows.map((row: DesktopQueuedPrompt, index: number): DesktopQueueDockRow => {
+      // Keep the native editor alive for its entire edit, including when earlier queue rows are removed.
+      const key = row.id === this.editing ? JSON.stringify([row.id, 'edit']) :
+        JSON.stringify([row.id, 'preview', row.preview, row.sending === true, index]);
+      return { row: row, key: key };
+    });
   }
 
   private edit(id: string): void {
@@ -134,7 +148,7 @@ export struct DesktopQueueDock {
 
   @Builder
   private InlineEdit(id: string) {
-    TextArea({ text: this.draft }).key(this.draftKey(id)).layoutWeight(1)
+    TextArea({ text: this.draft }).key(this.draftKey(id)).id(this.draftKey(id)).layoutWeight(1)
       .fontSize(13).constraintSize({ minHeight: 30, maxHeight: 100 }).padding(5)
       .backgroundColor($r('app.color.workspace_canvas')).borderRadius(6)
       .border({ width: 0.5, color: $r('app.color.workspace_border') })
@@ -187,7 +201,7 @@ export struct DesktopQueueDock {
   }
 
   @Builder
-  private QueueRow(row: DesktopQueuedPrompt, index: number) {
+  private QueueRow(row: DesktopQueuedPrompt) {
     Row({ space: 10 }) {
       if (this.rows.length === 1) { this.Icon($r('app.media.dsh_queue_queue_outline'), 16) }
       if (this.editing === row.id) {
@@ -223,7 +237,7 @@ export struct DesktopQueueDock {
         }
       }
     }.width('100%').constraintSize({ minHeight: 36 }).padding({ left: 12, right: 5, top: 4, bottom: 4 })
-      .borderWidth({ top: index > 0 ? 0.5 : 0 }).borderColor($r('app.color.workspace_border'))
+      .borderWidth({ top: this.rows[0]?.id === row.id ? 0 : 0.5 }).borderColor($r('app.color.workspace_border'))
   }
 
   build() {
@@ -250,10 +264,9 @@ export struct DesktopQueueDock {
       if (this.listVisible()) {
         Scroll() {
           Column() {
-            ForEach(this.rows, (row: DesktopQueuedPrompt, index: number): void => {
-              this.QueueRow(row, index)
-            }, (row: DesktopQueuedPrompt, index: number): string =>
-              row.id + ':' + row.preview + ':' + String(row.sending === true) + ':' + String(index))
+            ForEach(this.renderedRows(), (entry: DesktopQueueDockRow): void => {
+              this.QueueRow(entry.row)
+            }, (entry: DesktopQueueDockRow): string => entry.key)
           }.width('100%')
         }.width('100%').constraintSize({ maxHeight: 180 }).scrollBar(BarState.Auto)
       }

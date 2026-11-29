@@ -9,7 +9,7 @@ import { desktopDockTabRevealDelta } from '../desktop/DesktopDockTabScroll';
 import { getArray, getRecord, getString, parseTarget, randomUuid } from 'connection';
 import type { RpcResult } from 'connection';
 import { REMOTE_ACCESS_FOLLOW_ENDPOINT, SESSION_FORK_ENDPOINT, SESSION_PAGE_ENDPOINT, SESSION_RENAME_ENDPOINT,
-  WORKSPACE_ARCHIVE_SESSION_ENDPOINT } from 'dshcompat';
+  WORKSPACE_ARCHIVE_SESSION_ENDPOINT, WORKSPACE_DELETE_ENDPOINT } from 'dshcompat';
 import type { DesktopInteraction, DesktopQuestionAnswer } from '../desktop/DesktopInteractions';
 import { observeDesktopApprovalKeyRelease } from '../desktop/DesktopApprovalKeyFence';
 import { localDesktopQuestionDrafts } from '../desktop/DesktopQuestionDrafts';
@@ -114,6 +114,7 @@ import { DesktopAttachmentViewer, desktopDraftGif } from '../desktop/DesktopAtta
 import type { DesktopDraftAttachment, DesktopMediaAttachment } from '../desktop/DesktopAttachments';
 import type { DesktopUnreadSession } from '../desktop/DesktopSessionReading';
 import { DesktopArchiveDialog, DesktopArchiveFilter, desktopArchiveActivity } from '../desktop/DesktopSessionArchive';
+import { DesktopWorkspaceRemovalDialog } from '../desktop/DesktopWorkspaceRemovalDialog';
 import { DesktopArchivedSessionAccess } from '../desktop/DesktopArchivedSessionAccess';
 import type { DesktopArchiveNotice, DesktopArchiveRequest } from '../desktop/DesktopSessionArchive';
 import type { DesktopConversation, DesktopConversationSnapshot } from '../desktop/DesktopConversation';
@@ -355,6 +356,12 @@ struct DesktopWorkspace {
   private archivedAccessTimer: number = -1;
   private stopArchivedAccess?: () => void;
   @State private archiveRequest: DesktopArchiveRequest | undefined = undefined;
+  @State private workspaceRemoval?: DesktopWorkspaceGroup = undefined;
+  @State private workspaceRemovalPending: boolean = false;
+  @State private workspaceRemovalProblem: ResourceStr = '';
+  private workspaceRemovalDialog: number = -1;
+  private workspaceRemovalVersion: number = 0;
+  private workspaceRemovalCommitted: boolean = false;
   @State private archiveNotice: DesktopArchiveNotice | undefined = undefined;
   @State private archiveProblem: string = '';
   private archiveDialog: number = -1;
@@ -558,6 +565,7 @@ struct DesktopWorkspace {
     this.resetSessionFeedbackNotices();
     this.closeImagePreview();
     this.closeRename();
+    this.closeWorkspaceRemoval();
     this.clearArchivedAccess();
     this.closeArchiveConfirmation();
     this.dismissArchiveNotice();
@@ -711,6 +719,7 @@ struct DesktopWorkspace {
     this.closeFeedback();
     this.resetSessionFeedbackNotices();
     this.closeImagePreview();
+    this.closeWorkspaceRemoval();
     this.closeArchiveConfirmation();
     this.clearArchivedAccess();
     this.dismissArchiveNotice();
@@ -789,6 +798,7 @@ struct DesktopWorkspace {
       this.runningSidebarChildren = desktopRunningSidebarChildren(snapshot.sessions, snapshot.unlistedRunning);
       this.collectSidebarAttention();
       this.updateGroups(snapshot.workspaces, snapshot.sessions, newPins);
+      this.settleWorkspaceRemoval();
       if (!this.ready && this.data !== undefined) { this.restoreTerminalHolds(this.data, host, snapshot); }
       this.ready = true;
       if (this.archiveFilter !== DesktopArchiveFilter.HIDE) {
@@ -1215,19 +1225,102 @@ struct DesktopWorkspace {
 
   private workspaceActions(group: DesktopWorkspaceGroup): MenuElement[] {
     return [
-      { value: '重命名工作区', action: (): void => { this.showRename(group.id, true, group.title); } },
-      { value: '移除工作区', action: (): void => {
-        this.getUIContext().getPromptAction().showDialog({
-          title: '移除工作区',
-          message: '仅移除工作区登记，会话与目录文件会保留。',
-          buttons: [{ text: '取消', color: '#777777' }, { text: '移除', color: '#B73535' }]
-        }).then((result): void => {
-          if (result.index === 1 && this.pageActive) {
-            this.manage('workspace/delete', { 'workspaceId': group.id });
-          }
-        }).catch((): void => {});
-      } }
+      { value: '重命名工作区', icon: $r('app.media.dsh_dock_edit'),
+        action: (): void => { this.showRename(group.id, true, group.title); } },
+      { value: $r('app.string.desktop_workspace_removal_title'), icon: $r('app.media.dsh_dock_trash'),
+        action: (): void => { this.openWorkspaceRemoval(group); } }
     ];
+  }
+
+  @Builder
+  private WorkspaceRemovalContent(title: string, version: number) {
+    DesktopWorkspaceRemovalDialog({ title: title, pending: this.workspaceRemovalPending,
+      problem: this.workspaceRemovalProblem,
+      onCancel: (): void => {
+        if (version === this.workspaceRemovalVersion && !this.workspaceRemovalPending) { this.closeWorkspaceRemoval(); }
+      },
+      onConfirm: (): void => {
+        if (version === this.workspaceRemovalVersion) { this.confirmWorkspaceRemoval(); }
+      } })
+  }
+
+  private async openWorkspaceRemoval(group: DesktopWorkspaceGroup): Promise<void> {
+    const owner = this.data;
+    if (!this.pageActive || !this.pageVisible || owner === undefined || !group.id ||
+      this.workspaceBusy || this.workspaceRemoval !== undefined ||
+      !this.groups.some((row: DesktopWorkspaceGroup): boolean => row.id === group.id)) { return; }
+    this.workspaceRemoval = group;
+    const version = ++this.workspaceRemovalVersion;
+    const title = this.accessibilityLabel(group.title);
+    const prompt = this.getUIContext().getPromptAction();
+    const material = dialogMaterial();
+    try {
+      const dialog = await prompt.openCustomDialog({ builder: (): void => { this.WorkspaceRemovalContent(title, version); },
+        alignment: DialogAlignment.Center, width: Math.max(220, Math.min(496, this.workbenchWidth - 32)),
+        isModal: true, autoCancel: true, cornerRadius: 22, systemMaterial: material,
+        backgroundColor: material === undefined ? $r('app.color.workspace_panel') : undefined,
+        onWillDismiss: (action): void => {
+          if (version !== this.workspaceRemovalVersion || !this.workspaceRemovalPending) { action.dismiss(); }
+        },
+        onDidDisappear: (): void => {
+          if (version === this.workspaceRemovalVersion) {
+            this.workspaceRemovalDialog = -1;
+            this.closeWorkspaceRemoval();
+          }
+        } });
+      if (this.pageActive && this.data === owner && version === this.workspaceRemovalVersion) {
+        this.workspaceRemovalDialog = dialog;
+      } else { prompt.closeCustomDialog(dialog); }
+    } catch (_) {
+      if (version === this.workspaceRemovalVersion) { this.closeWorkspaceRemoval(); }
+    }
+  }
+
+  private closeWorkspaceRemoval(): void {
+    const dialog = this.workspaceRemovalDialog;
+    if (dialog < 0 && this.workspaceRemoval === undefined) { return; }
+    this.workspaceRemovalVersion++;
+    this.workspaceRemovalDialog = -1;
+    this.workspaceRemoval = undefined;
+    this.workspaceRemovalPending = false;
+    this.workspaceRemovalCommitted = false;
+    this.workspaceRemovalProblem = '';
+    if (dialog >= 0) { this.getUIContext().getPromptAction().closeCustomDialog(dialog); }
+  }
+
+  private async confirmWorkspaceRemoval(): Promise<void> {
+    const owner = this.data;
+    const target = this.workspaceRemoval;
+    if (!this.pageActive || !this.pageVisible || owner === undefined || target === undefined ||
+      this.workspaceRemovalPending || this.workspaceBusy) { return; }
+    this.workspaceRemovalPending = true;
+    this.workspaceRemovalProblem = '';
+    const version = this.workspaceRemovalVersion;
+    let problem: ResourceStr = '';
+    try {
+      problem = await owner.manage(WORKSPACE_DELETE_ENDPOINT, { 'workspaceId': target.id });
+    } catch (_) { problem = $r('app.string.desktop_workspace_removal_error'); }
+    if (this.data !== owner || version !== this.workspaceRemovalVersion || !this.pageActive) { return; }
+    if (problem) {
+      this.workspaceRemovalPending = false;
+      this.workspaceRemovalProblem = problem;
+      return;
+    }
+    this.workspaceRemovalCommitted = true;
+    this.settleWorkspaceRemoval();
+  }
+
+  private settleWorkspaceRemoval(): void {
+    const target = this.workspaceRemoval;
+    if (!this.workspaceRemovalCommitted || target === undefined ||
+      this.groups.some((row: DesktopWorkspaceGroup): boolean => row.id === target.id)) { return; }
+    const version = this.workspaceRemovalVersion;
+    this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
+      if (version === this.workspaceRemovalVersion &&
+        !this.groups.some((row: DesktopWorkspaceGroup): boolean => row.id === target.id)) {
+        this.closeWorkspaceRemoval();
+      }
+    }));
   }
 
   private sessionActions(session: SessionListItem): MenuElement[] {
@@ -1534,7 +1627,8 @@ struct DesktopWorkspace {
   private workspaceShortcutsAvailable(): boolean {
     return this.pageActive && this.pageVisible && !this.settingsOpen && !this.shortcutsOpen && !this.renameOpen &&
       !this.accountOpening && this.accountDialog < 0 && !this.openingFeedback && this.feedbackDialog < 0 &&
-      this.logDialog < 0 && this.archiveRequest === undefined && this.imageDialog < 0 && !this.imageDialogOpening &&
+      this.logDialog < 0 && this.archiveRequest === undefined && this.workspaceRemoval === undefined &&
+      this.imageDialog < 0 && !this.imageDialogOpening &&
       this.terminalRename === undefined;
   }
 
@@ -3467,11 +3561,14 @@ struct DesktopWorkspace {
         builder: (): void => { this.AccountDialog(owner, callbackOrigin, signOutMode, signOutImpact); },
         alignment: DialogAlignment.Center,
         width: Math.max(220, Math.min(440, this.workbenchWidth - 32)),
-        autoCancel: false,
+        autoCancel: true,
         systemMaterial: material,
         backgroundColor: material === undefined ? $r('app.color.workspace_panel') : undefined,
         onWillDismiss: (action: DismissDialogAction): void => {
-          if (action.reason === DismissReason.PRESS_BACK) { this.accountDismissRequest++; }
+          if (this.pageActive && this.data === owner &&
+            (action.reason === DismissReason.PRESS_BACK || action.reason === DismissReason.TOUCH_OUTSIDE)) {
+            this.accountDismissRequest++;
+          }
         },
         onDidDisappear: (): void => { this.accountLoginDisappeared(); }
       });
