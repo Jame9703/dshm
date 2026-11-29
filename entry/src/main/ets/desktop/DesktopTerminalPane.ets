@@ -97,6 +97,23 @@ interface TerminalCursorPaint {
   cell?: TerminalCellPaint;
 }
 
+interface TerminalImeAnchor {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+function terminalImeAnchor(column: number, row: number, columns: number, rows: number, cellWidth: number,
+  cellHeight: number, viewportWidth: number, viewportHeight: number, rightInset: number): TerminalImeAnchor | undefined {
+  if (columns < 1 || row < 0 || row >= rows || cellWidth <= 0 || cellHeight <= 0) { return undefined; }
+  const x = INSET + Math.max(0, Math.min(columns - 1, column)) * cellWidth;
+  const y = INSET + row * cellHeight;
+  const width = Math.min(viewportWidth - rightInset - x, columns * cellWidth + INSET - x);
+  const height = Math.min(viewportHeight - INSET - y, cellHeight);
+  return width > 0 && height > 0 ? { x: x, y: y, width: width, height: height } : undefined;
+}
+
 @Component
 export struct DesktopTerminalPane {
   host?: DesktopHostActions;
@@ -123,6 +140,9 @@ export struct DesktopTerminalPane {
 
   @State private state?: DesktopTerminalState = undefined;
   @State private input: string = '';
+  @State private inputSurface: number = 0;
+  @State private imePreview: string = '';
+  @State private imeAnchor?: TerminalImeAnchor = undefined;
   @State private visibleScreen: string = '';
   @State private selectionActive: boolean = false;
   @State private selectionMenu: boolean = false;
@@ -139,6 +159,7 @@ export struct DesktopTerminalPane {
   private scrollbackHideTimer: number = -1;
   private readonly selection: DesktopTerminalSelection = new DesktopTerminalSelection();
   private readonly inputFocusId: string = `${INPUT_ID}:${nextTerminalInput++}`;
+  private readonly inputController: TextInputController = new TextInputController();
   private mouseSelecting: boolean = false;
   private reportedButton: number = NO_BUTTON;
   private localButton: number = NO_BUTTON;
@@ -168,7 +189,7 @@ export struct DesktopTerminalPane {
   private canvasWidth: number = 0;
   private canvasHeight: number = 0;
   private charWidth: number = 8;
-  private canvasFontFamily: string = 'monospace';
+  @State private canvasFontFamily: string = 'monospace';
   private scrollY: number = 0;
   private lastWheelDelivery?: TerminalAxisDelivery;
   private inputFocused: boolean = false;
@@ -192,6 +213,7 @@ export struct DesktopTerminalPane {
   private altLeft: boolean = false;
   private altRight: boolean = false;
   private composingInput: boolean = false;
+  private imeResetting: boolean = false;
   private createIssued: boolean = false;
   private closeDialogId: number = -1;
   private closeDialogOpening: boolean = false;
@@ -231,6 +253,7 @@ export struct DesktopTerminalPane {
     this.resetTerminalLinks();
     this.clearSelection();
     this.dismissCloseDialog();
+    this.replaceTerminalInput();
     this.client?.dispose();
     this.client = undefined;
     this.state = undefined;
@@ -255,9 +278,11 @@ export struct DesktopTerminalPane {
         this.resetScrollback();
         this.resetTerminalLinks();
         this.clearSelection();
-        this.resetInputKeys();
+        this.replaceTerminalInput();
+      } else if (!state.writable) {
+        if (wasWritable) { this.resetTerminalIme(); }
+        if (this.reportedButton !== NO_BUTTON) { this.resetMouse(false); }
       }
-      else if (!state.writable && this.reportedButton !== NO_BUTTON) { this.resetMouse(false); }
       if (state.hasScrollback !== hadScrollback) { this.fit(); }
       const title = this.selected()?.title ?? '';
       if (state.selected !== previous || title !== previousTitle) {
@@ -510,7 +535,41 @@ export struct DesktopTerminalPane {
     this.shiftRight = false;
     this.altLeft = false;
     this.altRight = false;
+    this.resetTerminalIme();
+  }
+
+  private replaceTerminalInput(): void {
+    this.inputFocusChanged(false);
+    this.resetInputKeys();
+    this.inputSurface++;
+  }
+
+  private resetTerminalIme(): void {
+    const composing = this.composingInput;
     this.composingInput = false;
+    this.imePreview = '';
+    this.input = '';
+    if (composing) {
+      this.imeResetting = true;
+      try { this.inputController.clearPreviewText(); } catch (_) {}
+      this.imeResetting = false;
+    }
+  }
+
+  private terminalInputChanged(value: string, preview?: PreviewText): void {
+    if (this.imeResetting || !this.inputFocused || this.state?.writable !== true) { return; }
+    const uncommitted = preview?.value ?? '';
+    this.composingInput = uncommitted.length > 0;
+    this.imePreview = uncommitted;
+    if (this.composingInput) { return; }
+    const previous = this.input;
+    this.input = value;
+    if (!value) { return; }
+    this.writeInput(value.startsWith(previous) ? value.slice(previous.length) : value);
+    const surface = this.inputSurface;
+    setTimeout((): void => {
+      if (surface === this.inputSurface && !this.composingInput && this.input === value) { this.input = ''; }
+    }, 0);
   }
 
   private hit(x: number, y: number): TerminalHit {
@@ -1135,6 +1194,7 @@ export struct DesktopTerminalPane {
     }
     const canvas = this.canvas;
     const frame = this.frame;
+    this.syncTerminalImeAnchor(frame);
     canvas.clearRect(0, 0, this.canvasWidth, this.canvasHeight);
     if (frame === undefined) {
       this.syncScrollback();
@@ -1220,6 +1280,17 @@ export struct DesktopTerminalPane {
       }
     }
     this.updateCursorPaint(frame, ranges, ink, paper, themeInk, highlight, lineHeight);
+  }
+
+  private syncTerminalImeAnchor(frame?: TerminalPaintFrame): void {
+    const rightInset = this.state?.hasScrollback === false ? INSET : DESKTOP_TERMINAL_SCROLLBAR_WIDTH;
+    const next = this.inputFocused && this.state?.writable === true && frame !== undefined ?
+      terminalImeAnchor(frame.cursorColumn, frame.cursorRow, frame.selection.columns, frame.rows.length,
+        this.charWidth, this.lineHeight(), this.canvasWidth, this.canvasHeight, rightInset) : undefined;
+    const previous = this.imeAnchor;
+    if (previous?.x === next?.x && previous?.y === next?.y && previous?.width === next?.width &&
+      previous?.height === next?.height) { return; }
+    this.imeAnchor = next;
   }
 
   private updateCursorPaint(frame: TerminalPaintFrame, ranges: DesktopTerminalSelectionSpan[],
@@ -1559,34 +1630,45 @@ export struct DesktopTerminalPane {
           this.paintedCursor = undefined;
           this.resetCursorBlink();
         })
-      TextInput({ text: this.input })
-        .key(INPUT_ID)
-        .id(this.inputFocusId)
-        .width(80).height(30).opacity(0.01).backgroundColor(Color.Transparent)
-        .caretColor(Color.Transparent).fontColor(Color.Transparent)
-        .accessibilityText('终端输入')
-        .focusable(this.shown)
-        .enabled(this.state?.selected !== undefined)
-        .enableKeyboardOnFocus(this.state?.writable === true)
-        .hitTestBehavior(HitTestMode.None)
-        .enterKeyType(EnterKeyType.Done)
-        .onFocus((): void => { this.inputFocusChanged(true); })
-        .onBlur((): void => { this.inputFocusChanged(false); })
-        .onKeyPreIme((event: KeyEvent): boolean => this.handleTerminalKey(event))
-        .onSubmit((): void => { if (!this.composingInput) { this.writeInput('\r'); } })
-        .onPaste((value: string, event: PasteEvent): void => {
-          event.preventDefault?.();
-          this.pasteInput(value);
-        })
-        .onChange((value: string, preview?: PreviewText): void => {
-          this.composingInput = (preview?.value ?? '').length > 0;
-          if (this.composingInput) { return; }
-          const previous = this.input;
-          this.input = value;
-          if (!value) { return; }
-          this.writeInput(value.startsWith(previous) ? value.slice(previous.length) : value);
-          setTimeout((): void => { if (!this.composingInput && this.input === value) { this.input = ''; } }, 0);
-        })
+      if (this.imePreview && this.imeAnchor !== undefined) {
+        Text(this.imePreview)
+          .key('desktopTerminalImePreview')
+          .fontSize(this.cellFontSize).fontFamily(this.canvasFontFamily).fontColor(Color.White)
+          .backgroundColor(Color.Black)
+          .height(this.imeAnchor.height).constraintSize({ maxWidth: this.imeAnchor.width })
+          .position({ x: this.imeAnchor.x, y: this.imeAnchor.y })
+          .maxLines(1).textOverflow({ overflow: TextOverflow.Clip })
+          .clip(true).hitTestBehavior(HitTestMode.None)
+      }
+      ForEach([this.inputSurface], (surface: number) => {
+        TextInput({ text: this.input, controller: this.inputController })
+          .key(INPUT_ID)
+          .id(this.inputFocusId)
+          .position({ x: this.imeAnchor?.x ?? INSET, y: this.imeAnchor?.y ?? INSET })
+          .width(this.imeAnchor?.width ?? 80).height(this.imeAnchor?.height ?? 30).padding(0)
+          .fontSize(this.cellFontSize).fontFamily(this.canvasFontFamily)
+          .opacity(0.01).backgroundColor(Color.Transparent)
+          .caretColor(Color.Transparent).fontColor(Color.Transparent)
+          .accessibilityText('终端输入')
+          .focusable(this.shown)
+          .enabled(this.state?.selected !== undefined)
+          .enableKeyboardOnFocus(this.state?.writable === true)
+          .hitTestBehavior(HitTestMode.None)
+          .enterKeyType(EnterKeyType.Done)
+          .onFocus((): void => { if (surface === this.inputSurface) { this.inputFocusChanged(true); } })
+          .onBlur((): void => { if (surface === this.inputSurface) { this.inputFocusChanged(false); } })
+          .onKeyPreIme((event: KeyEvent): boolean => surface === this.inputSurface && this.handleTerminalKey(event))
+          .onSubmit((): void => {
+            if (surface === this.inputSurface && !this.composingInput) { this.writeInput('\r'); }
+          })
+          .onPaste((value: string, event: PasteEvent): void => {
+            event.preventDefault?.();
+            if (surface === this.inputSurface) { this.pasteInput(value); }
+          })
+          .onChange((value: string, preview?: PreviewText): void => {
+            if (surface === this.inputSurface) { this.terminalInputChanged(value, preview); }
+          })
+      }, (surface: number): string => surface.toString())
       Row().width(1).height(1).position(this.selectionMenuAnchor).hitTestBehavior(HitTestMode.None)
         .bindContextMenu(this.selectionMenu, this.SelectionMenu(), {
           placement: Placement.BottomLeft,

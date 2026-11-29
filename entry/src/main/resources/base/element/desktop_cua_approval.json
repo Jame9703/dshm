@@ -1,0 +1,8 @@
+{
+  "string": [
+    { "name": "desktop_cua_approval_always", "value": "始终允许" },
+    { "name": "desktop_cua_approval_risks", "value": "风险提示" },
+    { "name": "desktop_cua_approval_risk_title", "value": "计算机操作风险提示" },
+    { "name": "desktop_cua_approval_risk_notice", "value": "智能体只能访问你授权的应用，并可在后台读取和操作这些应用。\n\n网络游戏、即时通讯等应用可能限制自动化操作。违反相关规则可能导致账号被暂停或封禁。\n\n点击停止按钮可随时停止自动化操作。" }
+  ]
+}

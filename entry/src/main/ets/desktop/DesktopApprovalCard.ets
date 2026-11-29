@@ -1,6 +1,8 @@
 import { KeyCode } from '@kit.InputKit';
+import { desktopMenuOptions } from './DesktopMenuOptions';
+import type { DesktopApplicationApproval } from './DesktopInteractions';
 
-type DesktopApprovalFocus = 'detail' | 'reject' | 'allow';
+type DesktopApprovalFocus = 'detail' | 'reject' | 'allow' | 'always';
 
 @Component
 export struct DesktopApprovalCard {
@@ -10,24 +12,36 @@ export struct DesktopApprovalCard {
   @Prop reason: string = '';
   @Prop commandText: string = '';
   @Prop codeFamily: string = 'monospace';
+  @Prop application?: DesktopApplicationApproval = undefined;
+  @Prop applicationDetail: string = '';
+  @Prop applicationAllowLabel: string = '';
   @Prop @Watch('invalidateKey') submitting: boolean = false;
   onDecision: (id: string, allow: boolean) => void = (_id: string, _allow: boolean): void => {};
+  onAlways: (id: string) => void = (_id: string): void => {};
+  @State private riskVisible: boolean = false;
+  @State private riskPinned: boolean = false;
 
   private armedKey: number = -1;
   private armedRequest: string = '';
   private armedFocus?: DesktopApprovalFocus;
+  private riskDismissTimer: number = -1;
+  private riskFocused: boolean = false;
+
+  aboutToDisappear(): void { clearTimeout(this.riskDismissTimer); }
 
   private canAnswer(): boolean {
     return this.requestId.length > 0 && !this.submitting;
   }
 
-  private decide(allow: boolean): void {
-    if (this.canAnswer()) { this.onDecision(this.requestId, allow); }
+  private decide(choice: DesktopApprovalFocus): void {
+    if (!this.canAnswer()) { return; }
+    if (choice === 'always' && this.application?.always) { this.onAlways(this.requestId); }
+    else if (choice !== 'always') { this.onDecision(this.requestId, choice !== 'reject'); }
   }
 
-  private handleApprovalClick(event: ClickEvent, allow: boolean): void {
+  private handleApprovalClick(event: ClickEvent, choice: DesktopApprovalFocus): void {
     // Native keyboard activation also emits onClick. Key handlers above the button own those decisions.
-    if (event.source !== SourceType.KEY) { this.decide(allow); }
+    if (event.source !== SourceType.KEY) { this.decide(choice); }
   }
 
   private plainKey(event: KeyEvent): boolean {
@@ -51,6 +65,12 @@ export struct DesktopApprovalCard {
     const enter: boolean = code === KeyCode.KEYCODE_ENTER || code === KeyCode.KEYCODE_NUMPAD_ENTER;
     const buttonSpace: boolean = code === KeyCode.KEYCODE_SPACE && focus !== 'detail';
     if (!escape && !enter && !buttonSpace) { return false; }
+    if (escape && this.riskVisible && this.plainKey(event)) {
+      this.closeRisk();
+      this.armedKey = event.type === KeyType.Down ? code : -1;
+      this.invalidateKey();
+      return true;
+    }
 
     if (event.type === KeyType.Down) {
       if (this.armedKey === -1) {
@@ -67,9 +87,81 @@ export struct DesktopApprovalCard {
         this.canAnswer() && this.plainKey(event);
       this.armedKey = -1;
       this.invalidateKey();
-      if (accepted) { this.decide(!escape && focus !== 'reject'); }
+      if (accepted) { this.decide(escape ? 'reject' : focus); }
     }
     return true;
+  }
+
+  private riskHover(hovered: boolean): void {
+    clearTimeout(this.riskDismissTimer);
+    if (hovered) { this.riskVisible = true; }
+    else {
+      this.riskDismissTimer = setTimeout((): void => {
+        if (!this.riskFocused && !this.riskPinned) { this.closeRisk(); }
+      }, 180);
+    }
+  }
+
+  private pinRisk(): void {
+    this.riskPinned = true;
+    this.riskHover(true);
+  }
+
+  private closeRisk(): void {
+    clearTimeout(this.riskDismissTimer);
+    this.riskPinned = false;
+    this.riskVisible = false;
+  }
+
+  private riskKey(event: KeyEvent): boolean {
+    const code = event.keyCode;
+    if (code !== KeyCode.KEYCODE_ENTER && code !== KeyCode.KEYCODE_NUMPAD_ENTER && code !== KeyCode.KEYCODE_SPACE &&
+      code !== KeyCode.KEYCODE_ESCAPE) { return false; }
+    if (event.type === KeyType.Down && this.plainKey(event)) {
+      if (code === KeyCode.KEYCODE_ESCAPE) { this.closeRisk(); }
+      else { this.pinRisk(); }
+    }
+    event.stopPropagation();
+    return true;
+  }
+
+  @Builder
+  private RiskNotice() {
+    Column({ space: 8 }) {
+      Text($r('app.string.desktop_cua_approval_risk_title')).width('100%').fontSize(14)
+        .fontWeight(FontWeight.Medium).fontColor($r('sys.color.font_primary'))
+      Text($r('app.string.desktop_cua_approval_risk_notice')).width('100%').fontSize(13).lineHeight(20)
+        .fontColor($r('sys.color.font_secondary')).copyOption(CopyOptions.InApp)
+    }.key('desktopCuaApprovalRiskNotice').width(Math.max(1, Math.min(420, this.contentMaxWidth - 24))).padding(14)
+      .alignItems(HorizontalAlign.Start).focusable(true).onHover((hovered: boolean): void => { this.riskHover(hovered); })
+      .onKeyEvent((event: KeyEvent): boolean => this.riskKey(event))
+  }
+
+  @Builder
+  private RiskTrigger() {
+    Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
+      Row({ space: 4 }) {
+        Image($r('app.media.dsh_quota_warning_outline')).width(12).height(12).supportSvg2(true)
+          .fillColor($r('app.color.desktop_approval_warning_ink')).accessibilityLevel('no')
+        Text($r('app.string.desktop_cua_approval_risks')).fontSize(12)
+          .fontColor($r('app.color.desktop_approval_warning_ink'))
+      }
+    }.key('desktopCuaApprovalRisk').height(26).padding({ left: 7, right: 7 }).borderRadius(6)
+      .backgroundColor($r('app.color.desktop_approval_warning_background')).focusOnTouch(false)
+      .accessibilityText($r('app.string.desktop_cua_approval_risks'))
+      .onHover((hovered: boolean): void => { this.riskHover(hovered); })
+      .onFocus((): void => { this.riskFocused = true; this.riskHover(true); })
+      .onBlur((): void => { this.riskFocused = false; this.riskHover(false); })
+      .onClick((): void => { this.pinRisk(); })
+      .onKeyEvent((event: KeyEvent): boolean => this.riskKey(event))
+      .bindPopup(this.riskVisible, {
+        builder: this.RiskNotice(), placement: Placement.TopRight, targetSpace: 8, enableArrow: false, mask: false,
+        focusable: this.riskPinned, autoCancel: this.riskPinned,
+        systemMaterial: desktopMenuOptions(Placement.TopRight).systemMaterial,
+        onStateChange: (event): void => {
+          if (!event.isVisible) { this.closeRisk(); }
+        }
+      })
   }
 
   @Builder
@@ -94,9 +186,26 @@ export struct DesktopApprovalCard {
   private Details() {
     Scroll() {
       Column({ space: 6 }) {
-        Text(this.reason || $r('app.string.desktop_approval_tool', this.tool))
-          .key('desktopApprovalReason').width('100%').fontSize(15).lineHeight(24).fontWeight(FontWeight.Medium)
-          .fontColor($r('sys.color.font_primary')).copyOption(CopyOptions.InApp)
+        if (this.application?.subject) {
+          Row({ space: 8 }) {
+            if (this.application?.icon) {
+              Image(this.application?.icon ?? '').key('desktopCuaApprovalIcon').width(40).height(40)
+                .objectFit(ImageFit.Contain).draggable(false).accessibilityLevel('no')
+            }
+            Text(this.application?.subject ?? '').key('desktopCuaApprovalSubject').fontSize(14)
+              .fontWeight(FontWeight.Medium).fontColor($r('sys.color.font_primary'))
+          }.width('100%')
+        }
+        Row({ space: 8 }) {
+          Text(this.reason || $r('app.string.desktop_approval_tool', this.tool))
+            .key('desktopApprovalReason').layoutWeight(1).fontSize(15).lineHeight(24).fontWeight(FontWeight.Medium)
+            .fontColor($r('sys.color.font_primary')).copyOption(CopyOptions.InApp)
+          if (this.application?.warns) { this.RiskTrigger() }
+        }.width('100%').alignItems(VerticalAlign.Top)
+        if (this.applicationDetail) {
+          Text(this.applicationDetail).key('desktopCuaApprovalDetail').width('100%').fontSize(13).lineHeight(20)
+            .fontColor($r('sys.color.font_secondary')).copyOption(CopyOptions.InApp)
+        }
         if (this.commandText.length > 0) {
           Text(this.commandText).key('desktopApprovalCommand').width('100%').fontSize(13).lineHeight(20)
             .fontFamily(this.codeFamily).fontColor($r('sys.color.font_tertiary')).wordBreak(WordBreak.BREAK_ALL)
@@ -114,20 +223,31 @@ export struct DesktopApprovalCard {
   private Actions() {
     Row({ space: 8 }) {
       Button($r('app.string.desktop_approval_reject'), { type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL })
-        .key('desktopApprovalReject').height(36).padding({ left: 14, right: 14 }).fontSize(14)
+        .key(this.application === undefined ? 'desktopApprovalReject' : 'desktopCuaApprovalReject')
+        .height(36).padding({ left: 14, right: 14 }).fontSize(14)
         .fontColor($r('sys.color.font_primary'))
         .border({ width: 0.5, radius: 8, color: $r('app.color.workspace_border') })
         .enabled(this.canAnswer()).focusOnTouch(false)
         .onBlur((): void => { this.invalidateKey(); })
         .onKeyEvent((event: KeyEvent): boolean => this.handleApprovalKey(event, 'reject'))
-        .onClick((event: ClickEvent): void => { this.handleApprovalClick(event, false); })
-      Button($r('app.string.desktop_approval_allow'), {
-        type: ButtonType.Normal, buttonStyle: ButtonStyleMode.EMPHASIZED
-      }).key('desktopApprovalAllow').height(36).padding({ left: 14, right: 14 }).fontSize(14).borderRadius(8)
+        .onClick((event: ClickEvent): void => { this.handleApprovalClick(event, 'reject'); })
+      Button(this.applicationAllowLabel || $r('app.string.desktop_approval_allow'), {
+        type: ButtonType.Normal, buttonStyle: this.application?.always ? ButtonStyleMode.NORMAL : ButtonStyleMode.EMPHASIZED
+      }).key(this.application === undefined ? 'desktopApprovalAllow' : 'desktopCuaApprovalAllow')
+        .height(36).padding({ left: 14, right: 14 }).fontSize(14).borderRadius(8)
         .enabled(this.canAnswer()).focusOnTouch(false)
         .onBlur((): void => { this.invalidateKey(); })
         .onKeyEvent((event: KeyEvent): boolean => this.handleApprovalKey(event, 'allow'))
-        .onClick((event: ClickEvent): void => { this.handleApprovalClick(event, true); })
+        .onClick((event: ClickEvent): void => { this.handleApprovalClick(event, 'allow'); })
+      if (this.application?.always) {
+        Button($r('app.string.desktop_cua_approval_always'), {
+          type: ButtonType.Normal, buttonStyle: ButtonStyleMode.EMPHASIZED
+        }).key('desktopCuaApprovalAlways').height(36).padding({ left: 14, right: 14 }).fontSize(14).borderRadius(8)
+          .enabled(this.canAnswer()).focusOnTouch(false)
+          .onBlur((): void => { this.invalidateKey(); })
+          .onKeyEvent((event: KeyEvent): boolean => this.handleApprovalKey(event, 'always'))
+          .onClick((event: ClickEvent): void => { this.handleApprovalClick(event, 'always'); })
+      }
     }.width('100%').justifyContent(FlexAlign.End).padding({ left: 16, right: 16, top: 14, bottom: 14 })
   }
 
@@ -136,7 +256,8 @@ export struct DesktopApprovalCard {
       this.Status()
       this.Details()
       this.Actions()
-    }.key('desktopApprovalCard').width('100%').constraintSize({ maxWidth: this.contentMaxWidth })
+    }.key(this.application === undefined ? 'desktopApprovalCard' : 'desktopCuaApprovalCard')
+      .width('100%').constraintSize({ maxWidth: this.contentMaxWidth })
       .alignItems(HorizontalAlign.Start).backgroundColor($r('app.color.workspace_panel'))
       .border({ width: 1, radius: 16, color: $r('app.color.desktop_approval_warning_border') }).clip(true)
   }

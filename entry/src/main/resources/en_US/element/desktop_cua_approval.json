@@ -1,0 +1,8 @@
+{
+  "string": [
+    { "name": "desktop_cua_approval_always", "value": "Always allow" },
+    { "name": "desktop_cua_approval_risks", "value": "Risks" },
+    { "name": "desktop_cua_approval_risk_title", "value": "Computer use risks" },
+    { "name": "desktop_cua_approval_risk_notice", "value": "The agent can only access apps you approve. It can read and control them in the background.\n\nOnline games and messaging apps may restrict automation. Violations can result in account suspension or a ban.\n\nPress Stop at any time to end automated control." }
+  ]
+}

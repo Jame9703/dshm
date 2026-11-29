@@ -4,7 +4,8 @@ import { StartupFrameCallback } from '../common/DesktopStartup';
 import { MarkdownRenderer } from '../view/MarkdownRenderer';
 import { DesktopApprovalCard } from './DesktopApprovalCard';
 import { desktopMenuOptions } from './DesktopMenuOptions';
-import type { DesktopInteraction, DesktopQuestion, DesktopQuestionAnswer, DesktopQuestionOption } from './DesktopInteractions';
+import type { DesktopApplicationApproval, DesktopInteraction, DesktopQuestion, DesktopQuestionAnswer,
+  DesktopQuestionOption } from './DesktopInteractions';
 import type { DesktopQuestionDraft, DesktopQuestionProgress } from './DesktopQuestionDrafts';
 import type { DesktopPlanDocument } from './DesktopPlan';
 import type { DesktopTypography } from './DesktopTheme';
@@ -196,6 +197,30 @@ export struct DesktopInteractionPane {
   private questionLocked(): boolean {
     const phase = this.request?.questionReceipt;
     return this.busy || (phase !== undefined && phase !== 'resubmit');
+  }
+
+  private decideApplication(id: string, label: string): void {
+    const request = this.request;
+    const approval = request?.applicationApproval;
+    if (request?.id !== id || approval === undefined || request.approvalSubmitting || this.questionLocked() || !label) {
+      return;
+    }
+    this.onAnswer(id, [{ id: approval.questionId, selected: [label] }]);
+  }
+
+  @Builder
+  private ApplicationApproval(approval: DesktopApplicationApproval) {
+    DesktopApprovalCard({
+      contentMaxWidth: this.contentMaxWidth,
+      requestId: this.request?.id ?? '',
+      reason: this.request?.applicationApprovalCopy?.title ?? approval.title,
+      application: approval,
+      applicationDetail: this.request?.applicationApprovalCopy?.detail ?? approval.detail,
+      applicationAllowLabel: this.request?.applicationApprovalCopy?.allowLabel ?? approval.approve,
+      submitting: this.request?.approvalSubmitting === true || this.questionLocked(),
+      onDecision: (id: string, allow: boolean): void => { this.decideApplication(id, allow ? approval.approve : approval.reject); },
+      onAlways: (id: string): void => { this.decideApplication(id, approval.always); }
+    })
   }
 
   private isLast(): boolean { return this.questionIndex >= this.drafts.length - 1; }
@@ -605,6 +630,8 @@ export struct DesktopInteractionPane {
           commandText: this.approvalCommand, codeFamily: this.typography?.codeFamily ?? 'monospace',
           submitting: this.request.approvalSubmitting === true, onDecision: this.onDecision
         })
+      } else if (this.request?.applicationApproval !== undefined) {
+        this.ApplicationApproval(this.request.applicationApproval)
       } else {
         Column({ space: 10 }) {
           if (this.request?.planReview !== undefined) {

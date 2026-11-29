@@ -349,7 +349,9 @@ export struct DesktopAccountPane {
 
   private loginDescription(): Resource {
     if (this.failedSignIn()) {
-      return this.errorCode === 'no-response' ? $r('app.string.desktop_account_no_response') : $r('app.string.desktop_account_retry_description');
+      const hostNoResponse = this.phase === 'failed' && this.errorCode === 'no-response' &&
+        !this.failure && !this.fallbackFailed;
+      return hostNoResponse ? $r('app.string.desktop_account_no_response') : $r('app.string.desktop_account_retry_description');
     }
     if (this.phase === 'expired') { return $r('app.string.desktop_account_login_again'); }
     return this.status.length === 0 ? $r('app.string.desktop_account_settings_loading') : $r('app.string.desktop_account_login_description');

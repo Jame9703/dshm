@@ -180,12 +180,16 @@ export struct DesktopAccountSettings {
     }.width('100%').constraintSize({ minHeight: 40 }).padding({ top: 4, bottom: 4 })
   }
 
+  private showBonusWallet(): boolean {
+    return !this.balanceLoaded || this.balances === undefined || this.balances.bonus.length > 0;
+  }
+
   @Builder
   private WalletDetails() {
     Column({ space: 8 }) {
       this.WalletRow($r('app.string.desktop_account_settings_balance'), false,
         'desktopAccountSettingsBalance')
-      if (!this.balanceLoaded || (this.balances?.bonus.length ?? 0) > 0) {
+      if (this.showBonusWallet()) {
         Divider().color($r('app.color.workspace_border')).strokeWidth(0.5)
         this.WalletRow($r('app.string.desktop_account_settings_bonus'), true,
           'desktopAccountSettingsBonus')

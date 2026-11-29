@@ -29,6 +29,25 @@ export interface DesktopQuestionAnswer {
   custom?: string;
 }
 
+export interface DesktopApplicationApproval {
+  questionId: string;
+  title: string;
+  detail: string;
+  subject: string;
+  icon: string;
+  warns: boolean;
+  approve: string;
+  reject: string;
+  always: string;
+  display?: Object;
+}
+
+export interface DesktopApplicationApprovalCopy {
+  title: string;
+  detail: string;
+  allowLabel: string;
+}
+
 interface DesktopQuestionState {
   progress?: DesktopQuestionProgress;
   held: boolean;
@@ -73,6 +92,8 @@ export interface DesktopInteraction {
   continued: boolean;
   timed: boolean;
   planReview?: DesktopPlanReview;
+  applicationApproval?: DesktopApplicationApproval;
+  applicationApprovalCopy?: DesktopApplicationApprovalCopy;
   reviewHidden?: boolean;
   questionProgress?: DesktopQuestionProgress;
   questionHidden?: boolean;
@@ -113,6 +134,60 @@ function planReviewOf(raw: Object, questions: DesktopQuestion[], requestId: stri
     summary: (markdown.trim().split('\n').slice(1).join('\n').trim()
       .split(new RegExp('\\r?\\n\\s*\\r?\\n'), 1)[0] ?? '').replace(new RegExp('\\s+', 'g'), ' ')
   };
+}
+
+const APPLICATION_ACCESS_QUESTION = 'cua-app-access';
+const SYSTEM_INPUT_QUESTION = 'cua-system-input';
+const APPLICATION_ICON = new RegExp('^data:image/png;base64,[A-Za-z0-9+/]+={0,2}$');
+
+function applicationApprovalEntry(request: Object): Object | undefined {
+  const questions = getArray(request, 'questions');
+  if (questions === undefined || questions.length !== 1) { return undefined; }
+  const entry = questions[0];
+  const id = getString(entry, 'id');
+  return (id === APPLICATION_ACCESS_QUESTION || id === SYSTEM_INPUT_QUESTION) &&
+    getString(getRecord(entry, 'intent'), 'kind') === 'approval' ? entry : undefined;
+}
+
+function readApplicationApproval(entry: Object): DesktopApplicationApproval | undefined {
+  const questionId = getString(entry, 'id') ?? '';
+  const intent = getRecord(entry, 'intent');
+  const approve = getString(intent, 'approve') ?? '';
+  const reject = getString(intent, 'reject') ?? '';
+  const always = getString(intent, 'always') ?? '';
+  const options = (getArray(entry, 'options') ?? []).map((option: Object): string => getString(option, 'label') ?? '');
+  if (!approve || !reject || approve === reject || getBoolean(entry, 'multiSelect') === true ||
+    !options.includes(approve) || !options.includes(reject)) { return undefined; }
+  const subject = getRecord(intent, 'subject');
+  const icon = getString(subject, 'icon') ?? '';
+  return {
+    questionId: questionId, title: getString(entry, 'question') ?? '', detail: getString(entry, 'detail') ?? '',
+    subject: getString(subject, 'name') ?? '', icon: icon.length <= 65536 && APPLICATION_ICON.test(icon) ? icon : '',
+    warns: questionId === APPLICATION_ACCESS_QUESTION, approve: approve, reject: reject,
+    always: always !== approve && always !== reject && options.includes(always) ? always : '',
+    display: getRecord(intent, 'display')
+  };
+}
+
+function approvalLocalizedText(display: Object | undefined, locale: string, fallback: string): string {
+  const base = locale.split('-')[0].toLowerCase();
+  return getString(display, locale) ?? getString(display, base) ?? getString(display, 'en') ?? fallback;
+}
+
+function applicationApprovalCopy(approval: DesktopApplicationApproval, locale: string): DesktopApplicationApprovalCopy {
+  return {
+    title: approvalLocalizedText(getRecord(approval.display, 'question'), locale, approval.title),
+    detail: approval.detail ? approvalLocalizedText(getRecord(approval.display, 'detail'), locale, approval.detail) : '',
+    allowLabel: approvalLocalizedText(getRecord(approval.display, 'approve'), locale, approval.approve)
+  };
+}
+
+function preservesApplicationApproval(approval: DesktopApplicationApproval, answers: DesktopQuestionAnswer[]): boolean {
+  if (answers.length !== 1) { return false; }
+  const answer = answers[0];
+  const label = answer.selected[0];
+  return answer.id === approval.questionId && answer.selected.length === 1 && !answer.custom?.trim() &&
+    (label === approval.approve || label === approval.reject || (!!approval.always && label === approval.always));
 }
 
 function questionsOf(value: Object): DesktopQuestion[] {
@@ -201,9 +276,7 @@ export class DesktopInteractions {
   setLocale(locale: string): void {
     if (locale === this.locale) { return; }
     this.locale = locale;
-    if (Array.from(this.events.values()).some((row: DesktopInteraction): boolean => row.displayReason !== undefined)) {
-      this.publish();
-    }
+    this.publish();
   }
 
   createView(onChange: (items: DesktopInteraction[]) => void): DesktopInteractions {
@@ -289,13 +362,15 @@ export class DesktopInteractions {
       return;
     }
     const approval = name === WATERFALL_APPROVAL;
+    const applicationEntry = approval ? undefined : applicationApprovalEntry(request);
+    const applicationApproval = applicationEntry === undefined ? undefined : readApplicationApproval(applicationEntry);
     const questions: DesktopQuestion[] = approval ? [] : questionsOf(request);
-    if (!approval && questions.length === 0) {
+    if (!approval && (questions.length === 0 || (applicationEntry !== undefined && applicationApproval === undefined))) {
       this.send(id, 'next');
       return;
     }
     const planReview = approval ? undefined : planReviewOf(request, questions, id);
-    if (planReview !== undefined) { questions[0].custom = false; }
+    if (planReview !== undefined || applicationApproval !== undefined) { questions[0].custom = false; }
     const wait = getRecord(request, 'wait');
     const displayReason = getRecord(request, 'displayReason');
     const row: DesktopInteraction = {
@@ -309,7 +384,8 @@ export class DesktopInteractions {
       questions: questions,
       continued: false,
       timed: getBoolean(wait, 'timed') === true,
-      planReview: planReview
+      planReview: planReview,
+      applicationApproval: applicationApproval
     };
     const projection = this.questionProjections.get(sessionId);
     if (!approval && row.callId && (projection?.settled.has(row.callId) || projection?.queued.has(row.callId))) { return; }
@@ -360,8 +436,11 @@ export class DesktopInteractions {
       if (!callId) { continue; }
       active.add(callId);
       if (getString(item, 'state') !== 'continued') { continue; }
+      const applicationEntry = applicationApprovalEntry(item);
+      const applicationApproval = applicationEntry === undefined ? undefined : readApplicationApproval(applicationEntry);
       const questions = questionsOf(item);
-      if (questions.length > 0) {
+      if (questions.length > 0 && (applicationEntry === undefined || applicationApproval !== undefined)) {
+        if (applicationApproval !== undefined) { questions[0].custom = false; }
         const receipt = this.questionReceipts.get(sessionId + '\u0000' + callId);
         const previous = state.continued.find((row: DesktopInteraction): boolean => row.callId === callId) ??
           receipt?.event ?? Array.from(this.events.values()).find((row: DesktopInteraction): boolean =>
@@ -374,6 +453,7 @@ export class DesktopInteractions {
         rows.push({
           id: 'continued/' + callId, sessionId: sessionId, callId: callId, kind: 'question',
           tool: '', reason: '', questions: questions, continued: true, timed: false,
+          applicationApproval: applicationApproval,
           presentationOrder: previous?.presentationOrder ?? this.nextPresentationOrder()
         });
       }
@@ -582,6 +662,7 @@ export class DesktopInteractions {
   async closeQuestion(id: string): Promise<string> {
     const row = this.questionRow(id);
     if (row === undefined) { return '这项提问已结束'; }
+    if (row.applicationApproval !== undefined) { return '请在审批卡中选择权限范围'; }
     if (this.pendingReceipt(row) !== undefined || this.answeringContinued(row)) { return '正在提交这项回答'; }
     if (row.callId) {
       this.questionState(row).hidden = true;
@@ -613,6 +694,10 @@ export class DesktopInteractions {
     const event = this.questionRow(id);
     if (event === undefined) {
       return '这项提问已结束';
+    }
+    const approval = event.applicationApproval;
+    if (approval !== undefined && !preservesApplicationApproval(approval, answers)) {
+      return '这项审批仅接受明确的权限决定';
     }
     const encoded: Record<string, Object> = { 'answers': answers };
     if (!event.continued) {
@@ -684,13 +769,13 @@ export class DesktopInteractions {
     if (event === undefined) { return '这项请求已结束'; }
     if (this.settling.has(event)) { return '正在提交这项请求'; }
     this.settling.add(event);
-    if (event.kind === 'approval') { this.publish(); }
+    if (event.kind === 'approval' || event.applicationApproval !== undefined) { this.publish(); }
     const error = await this.send(id, kind, value);
     this.settling.delete(event);
     if (error.length === 0 && this.events.get(id) === event && this.events.delete(id)) {
       if (clearDraft) { this.forgetQuestion(this.questionKey(event), false); }
       this.publish();
-    } else if (event.kind === 'approval' && this.events.get(id) === event) {
+    } else if ((event.kind === 'approval' || event.applicationApproval !== undefined) && this.events.get(id) === event) {
       this.publish();
     }
     return error;
@@ -789,10 +874,7 @@ export class DesktopInteractions {
       (left.presentationOrder ?? 0) - (right.presentationOrder ?? 0));
     this.onChange(ordered.map((row: DesktopInteraction): DesktopInteraction => {
       if (row.kind === 'approval') {
-        const locale = (this.owner ?? this).locale;
-        const base = locale.split('-')[0].toLowerCase();
-        const reason = getString(row.displayReason, locale) ?? getString(row.displayReason, base) ??
-          getString(row.displayReason, 'en') ?? row.reason;
+        const reason = approvalLocalizedText(row.displayReason, (this.owner ?? this).locale, row.reason);
         return { id: row.id, sessionId: row.sessionId, callId: row.callId, tool: row.tool, reason: reason,
           kind: 'approval', questions: [], continued: false, timed: false, approvalSubmitting: this.settling.has(row) };
       }
@@ -805,6 +887,9 @@ export class DesktopInteractions {
       return { id: row.id, sessionId: row.sessionId, callId: row.callId, tool: row.tool, reason: row.reason,
         kind: row.kind, questions: row.questions, continued: row.continued, timed: row.timed,
         planReview: row.planReview, reviewHidden: row.reviewHidden, questionReceipt: phase,
+        applicationApproval: row.applicationApproval, approvalSubmitting: this.settling.has(row),
+        applicationApprovalCopy: row.applicationApproval === undefined ? undefined :
+          applicationApprovalCopy(row.applicationApproval, (this.owner ?? this).locale),
         questionProgress: state?.progress, questionHidden: state?.hidden, questionHeld: state?.held,
         waitDeadline: claim?.claimDeadline,
         waitPausedMs: claim?.claimPausedMs };
