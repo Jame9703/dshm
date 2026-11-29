@@ -3,6 +3,8 @@ import { getArray, getBoolean, getField, getNumber, getRecord, getString, isStri
 import type { RpcResult } from 'connection';
 import { EVENT_PLUGIN_INSTALL_LOG, EVENT_PLUGIN_INSTALL_STATE, EVENT_PLUGIN_MANAGER_CHANGED } from 'dshcompat';
 import { DesktopHostActions, desktopHostProblem } from './DesktopHostActions';
+import { desktopPluginCompatibility } from './DesktopPluginCompatibility';
+import type { DesktopPluginCompatibilityProblem } from './DesktopPluginCompatibility';
 
 const MAX_OUTPUT: number = 24000;
 const NPMMIRROR_REGISTRY: string = 'https://registry.npmmirror.com/';
@@ -94,6 +96,7 @@ export class DesktopPluginInstall {
   description: string = '';
   source: string = '';
   problem: string = '';
+  compatibility?: DesktopPluginCompatibilityProblem;
   output: string = '';
   tried: string = '';
   logPath: string = '';
@@ -307,6 +310,7 @@ export class DesktopPluginInstall {
       this.receipt = undefined;
       this.phase = 'idle';
       this.problem = '';
+      this.compatibility = undefined;
     }
   }
 
@@ -355,6 +359,7 @@ export class DesktopPluginInstall {
     this.catalogSelection = false;
     this.catalogActivation = '';
     this.problem = '';
+    this.compatibility = undefined;
     this.output = '';
     this.tried = '';
     this.logPath = '';
@@ -589,6 +594,7 @@ export class DesktopPluginInstall {
     this.logPath = '';
     this.tried = '';
     this.problem = '';
+    this.compatibility = undefined;
     this.installedName = '';
     this.receipt = undefined;
     this.registryAttemptCount = 0;
@@ -720,6 +726,7 @@ export class DesktopPluginInstall {
     const finalOutput = getString(output, 'output') ?? '';
     if (finalOutput && !this.output) { this.appendOutput(finalOutput); }
     const application = getString(value, 'application');
+    this.compatibility = desktopPluginCompatibility(result, true);
     if (application === 'cancelled') { this.phase = 'cancelled'; this.problem = ''; }
     else if (application === 'applied' || application === 'restart-required') {
       this.phase = 'done';
@@ -740,7 +747,8 @@ export class DesktopPluginInstall {
       if (this.enabled && !this.restartRequired) { this.catalogActivation = this.installedName; }
     } else {
       const errorCode = getString(getRecord(value, 'error'), 'code');
-      if (result.ok && application === 'failed' && errorCode !== 'stale-approval' && subject !== undefined) {
+      if (result.ok && application === 'failed' && errorCode !== 'stale-approval' && this.compatibility === undefined &&
+        subject !== undefined) {
         this.pendingBuilds = buildNames(value, 'pendingBuilds');
         if (this.pendingBuilds.length > 0) { this.requestSubject = subject; }
         this.registryFailure = !subject.catalogSelection && !subject.preselected && getString(value, 'failedAt') === 'registry';
@@ -783,6 +791,7 @@ export class DesktopPluginInstall {
     if (!this.active || this.enabling || !this.offersEnable()) { return ''; }
     const name = this.installedName;
     this.enabling = true;
+    this.compatibility = undefined;
     if (this.bundled) {
       const offer = this.bundledOffer;
       const inspection = this.inspection;
@@ -797,6 +806,7 @@ export class DesktopPluginInstall {
     const result = await this.host.call('pluginManager/setBundleEnabled', { 'name': name, 'enabled': true });
     if (!this.active) { return ''; }
     this.enabling = false;
+    this.compatibility = desktopPluginCompatibility(result, false);
     this.problem = desktopHostProblem(result);
     if (!this.problem) {
       this.enabled = true;

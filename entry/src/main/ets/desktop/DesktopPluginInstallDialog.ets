@@ -2,6 +2,7 @@ import { LengthMetrics } from '@kit.ArkUI';
 import { preferences } from '@kit.ArkData';
 import { StartupFrameCallback } from '../common/DesktopStartup';
 import { DesktopPluginInstall } from './DesktopPluginInstall';
+import { DesktopPluginCompatibilityNotice } from './DesktopPluginCompatibility';
 import { desktopMenuOptions } from './DesktopMenuOptions';
 
 const REGISTRY_PREFERENCES: string = 'dsh_desktop_plugin_install';
@@ -394,6 +395,8 @@ export struct DesktopPluginInstallDialog {
         if (this.installer.bundleNotice) {
           Text(this.bundleMessage()).key('desktopPluginInstallProblem').fontSize(13)
             .fontColor($r('app.color.workspace_status_error')).width('100%')
+        } else if (this.installer.compatibility !== undefined) {
+          DesktopPluginCompatibilityNotice({ problem: this.installer.compatibility })
         } else if (this.installer.problem) {
           Text(this.installer.problem === 'stale-approval' ?
             $r('app.string.desktop_plugin_install_build_approval_stale') : this.installer.problem)

@@ -6,8 +6,10 @@ import type { RpcResult } from 'connection';
 import { DesktopHostActions } from './DesktopHostActions';
 import { desktopMenuOptions } from './DesktopMenuOptions';
 import { DesktopTimelineRuler } from './DesktopTimelineRuler';
-import { DesktopTimelineViewport } from './DesktopTimelineViewport';
-import type { DesktopTimelineDetailTarget, DesktopTimelineRulerViewport } from './DesktopTimelineViewport';
+import { DesktopTimelineSharedView, DesktopTimelineViewport, sameDesktopTimelineNavigation,
+  sameDesktopTimelineRulerViewport } from './DesktopTimelineViewport';
+import type { DesktopTimelineDetailTarget, DesktopTimelineNavigation, DesktopTimelineRulerViewport,
+  DesktopTimelineSharedSnapshot } from './DesktopTimelineViewport';
 import { desktopTimelineCheckpoint, desktopTimelineCheckpointName, previewDesktopTimelineCheckpoint } from './DesktopTimelineCheckpoint';
 import { saveDesktopTimelineCheckpoint } from './DesktopTimelineTransferIO';
 import { DesktopTimelineTransferDialog } from './DesktopTimelineTransferDialog';
@@ -50,8 +52,10 @@ interface TimelineControlAttempt {
 export struct DesktopTimelinePane {
   host?: DesktopHostActions;
   draftBook?: DesktopTimelineDiscussionDrafts;
+  sharedView: DesktopTimelineSharedView = new DesktopTimelineSharedView();
   viewportMemory: DesktopTimelineViewport = new DesktopTimelineViewport();
   @Prop sessionId: string = '';
+  @Prop occurrenceId: string = '';
   @Prop @Watch('openingChanged') opening?: DesktopTimelineSource = undefined;
   @Prop @Watch('applyLocation') location?: DesktopTimelineLocation = undefined;
   @Prop @Watch('activeChanged') active: boolean = false;
@@ -77,6 +81,7 @@ export struct DesktopTimelinePane {
   @State private rulerVisited: boolean = false;
   @State private taskTrail: DesktopTimelineDetailTarget[] = [];
   @State private reportTrail: DesktopTimelineDetailTarget[] = [];
+  @State private savedRuler?: DesktopTimelineRulerViewport = undefined;
   @State private ready: boolean = false;
   @State private failed: boolean = false;
   @State private editBusy: boolean = false;
@@ -93,6 +98,7 @@ export struct DesktopTimelinePane {
   private draftKey: string = '';
   private discussionFocus: number = -1;
   private stopDraftWatch?: () => void;
+  private stopViewWatch?: () => void;
   @State private controlNow: number = 0;
   @State private historyKey: string = '';
   @State private acknowledgedControls: Object[] = [];
@@ -119,6 +125,9 @@ export struct DesktopTimelinePane {
       }
     });
     this.savedBrowseChanged();
+    this.stopViewWatch = this.sharedView.watch((view: DesktopTimelineSharedSnapshot): void => {
+      if (this.mounted && this.sessionId === session) { this.acceptSharedView(view); }
+    });
     this.restoreViewport();
     this.openingChanged();
     this.activeChanged();
@@ -128,6 +137,8 @@ export struct DesktopTimelinePane {
     this.mounted = false;
     this.stopDraftWatch?.();
     this.stopDraftWatch = undefined;
+    this.stopViewWatch?.();
+    this.stopViewWatch = undefined;
     this.stopDiscussionFocus();
     this.closeTransfer();
     this.stop();
@@ -174,14 +185,21 @@ export struct DesktopTimelinePane {
     const location = this.location;
     if (!this.mounted || !this.active || !this.ready || location === undefined ||
         location.session !== this.sessionId || !this.ownsViewport() ||
-        location.revision <= this.viewportMemory.locationRevision) { return; }
+        location.revision <= this.sharedView.locationRevision) { return; }
     if (location.tree && !this.view.trees.some((tree: DesktopTimelineTree): boolean => tree.id === location.tree)) { return; }
-    if (location.task && this.task({ tree: location.tree, id: location.task, scroll: 0 }) === undefined) { return; }
-    this.viewportMemory.locationRevision = location.revision;
-    this.selectTab('tasks');
-    if (location.resetReportDetails) { this.reportTrail = []; this.viewportMemory.reportScroll = 0; }
-    this.selectTree(location.tree);
-    if (location.task) { this.pushDetail(location.tree, location.task); }
+    const target: DesktopTimelineDetailTarget = { tree: location.tree, id: location.task };
+    if (location.task && this.task(target) === undefined) { return; }
+    this.sharedView.locationRevision = location.revision;
+    this.saveScroll(this.recordedScrollOffset());
+    this.tab = 'tasks';
+    if (location.resetReportDetails) { this.reportTrail = []; }
+    if (this.browse.tree !== location.tree) {
+      this.saveBrowse({ tree: location.tree, folded: this.browse.folded, discussionOpen: this.browse.discussionOpen });
+    }
+    this.taskTrail = location.task ? [target] : [];
+    this.moveScroll(0);
+    this.scheduleControlTimer();
+    this.publishTaskRoot();
   }
 
   private stop(): void {
@@ -228,7 +246,13 @@ export struct DesktopTimelinePane {
   }
 
   private savedBrowseChanged(): void {
-    if (this.browse !== this.savedBrowse) { this.browse = this.savedBrowse; }
+    if (this.browse === this.savedBrowse) { return; }
+    const treeChanged = this.browse.tree !== this.savedBrowse.tree;
+    this.browse = this.savedBrowse;
+    if (treeChanged && this.active && this.ownsViewport()) {
+      this.moveScroll(this.viewportMemory.offset(this.scrollSceneKey()));
+      this.publishTaskRoot();
+    }
   }
 
   private saveBrowse(state: DesktopTimelineBrowseState): void {
@@ -314,18 +338,40 @@ export struct DesktopTimelinePane {
     if (!this.active || this.ownsViewport()) { return; }
     const memory = this.viewportMemory;
     this.viewportLease = ++memory.lease;
-    this.tab = memory.tab;
-    this.taskTrail = memory.taskTrail;
-    this.reportTrail = memory.reportTrail;
+    this.moveScroll(memory.offset(this.scrollSceneKey()));
+  }
+
+  private acceptSharedView(view: DesktopTimelineSharedSnapshot): void {
+    const ruler = view.ruler;
+    if (ruler !== undefined && (this.savedRuler === undefined || !sameDesktopTimelineRulerViewport(this.savedRuler, ruler))) {
+      this.savedRuler = ruler;
+    }
+    const navigation = view.navigation;
+    if (sameDesktopTimelineNavigation(this.navigation(), navigation)) { return; }
+    if (this.active && this.ownsViewport()) { this.saveScroll(this.recordedScrollOffset()); }
+    this.tab = navigation.tab;
+    this.taskTrail = navigation.taskTrail;
+    this.reportTrail = navigation.reportTrail;
     if (this.tab === 'reports') { this.rulerVisited = true; }
-    this.moveScroll(this.tab === 'tasks' ? memory.taskScroll : memory.reportScroll);
+    if (this.active && this.ownsViewport()) {
+      this.moveScroll(this.viewportMemory.offset(this.scrollSceneKey()));
+      this.scheduleControlTimer();
+      this.publishTaskRoot();
+    }
   }
 
   private saveNavigation(): void {
     if (!this.ownsViewport()) { return; }
-    this.viewportMemory.tab = this.tab;
-    this.viewportMemory.taskTrail = this.taskTrail;
-    this.viewportMemory.reportTrail = this.reportTrail;
+    this.sharedView.navigate(this.navigation());
+  }
+
+  private navigation(): DesktopTimelineNavigation {
+    return { tab: this.tab, taskTrail: this.taskTrail, reportTrail: this.reportTrail };
+  }
+
+  private scrollSceneKey(): string {
+    const target = this.target();
+    return JSON.stringify([this.tab, this.tab === 'tasks' ? this.browse.tree : '', target?.tree ?? '', target?.id ?? '']);
   }
 
   private detailSceneKey(): string {
@@ -336,13 +382,12 @@ export struct DesktopTimelinePane {
   private recordedScrollOffset(): number {
     if (this.pendingScroll !== undefined) { return this.pendingScroll; }
     try { return this.scroll.currentOffset().yOffset; }
-    catch (_) { return this.tab === 'tasks' ? this.viewportMemory.taskScroll : this.viewportMemory.reportScroll; }
+    catch (_) { return this.viewportMemory.offset(this.scrollSceneKey()); }
   }
 
   private saveScroll(offset: number): void {
     if (!this.ownsViewport() || this.rulerShown() || !Number.isFinite(offset)) { return; }
-    if (this.tab === 'tasks') { this.viewportMemory.taskScroll = Math.max(0, offset); }
-    else { this.viewportMemory.reportScroll = Math.max(0, offset); }
+    this.viewportMemory.remember(this.scrollSceneKey(), Math.max(0, offset));
   }
 
   private moveScroll(offset: number): void {
@@ -380,13 +425,14 @@ export struct DesktopTimelinePane {
     if (tab === 'reports') { this.rulerVisited = true; }
     this.tab = tab;
     this.scheduleControlTimer();
-    this.moveScroll(tab === 'tasks' ? this.viewportMemory.taskScroll : this.viewportMemory.reportScroll);
+    this.moveScroll(this.viewportMemory.offset(this.scrollSceneKey()));
     this.publishTaskRoot();
   }
 
   private pushDetail(tree: string, id: string): void {
     if (this.trail().some((row: DesktopTimelineDetailTarget): boolean => row.id === id && row.tree === tree)) { return; }
-    const target: DesktopTimelineDetailTarget = { tree: tree, id: id, scroll: this.rulerShown() ? 0 : this.recordedScrollOffset() };
+    this.saveScroll(this.recordedScrollOffset());
+    const target: DesktopTimelineDetailTarget = { tree: tree, id: id };
     if (this.tab === 'tasks') { this.taskTrail = [...this.taskTrail, target]; }
     else { this.reportTrail = [...this.reportTrail, target]; }
     this.moveScroll(0);
@@ -394,10 +440,10 @@ export struct DesktopTimelinePane {
   }
 
   private back(): void {
-    const offset = this.target()?.scroll ?? 0;
+    this.saveScroll(this.recordedScrollOffset());
     if (this.tab === 'tasks') { this.taskTrail = this.taskTrail.slice(0, -1); }
     else { this.reportTrail = this.reportTrail.slice(0, -1); }
-    this.moveScroll(offset);
+    this.moveScroll(this.viewportMemory.offset(this.scrollSceneKey()));
     this.publishTaskRoot();
   }
 
@@ -546,7 +592,7 @@ export struct DesktopTimelinePane {
     this.discussionFocus = setTimeout((): void => {
       this.discussionFocus = -1;
       if (this.canWrite() && key === this.draftKey && this.discussionDraft.open && !this.discussionDraft.busy) {
-        try { this.getUIContext().getFocusController().requestFocus('desktopTimelineDiscussionText'); } catch (_) {}
+        try { this.getUIContext().getFocusController().requestFocus(this.discussionFocusId()); } catch (_) {}
       }
     }, 30);
   }
@@ -557,6 +603,8 @@ export struct DesktopTimelinePane {
       this.discussionFocus = -1;
     }
   }
+
+  private discussionFocusId(): string { return 'desktopTimelineDiscussionText:' + this.occurrenceId; }
 
   private restoreDiscussion(): void {
     const key = this.actionKey();
@@ -575,6 +623,7 @@ export struct DesktopTimelinePane {
     this.draftBook?.write(this.sessionId, key, {
       open: !draft.open, text: draft.text, id: draft.id, busy: false, notice: draft.notice
     });
+    if (!draft.open) { this.focusDiscussion(scope); }
   }
 
   private editDiscussion(scope: DesktopTimelineDiscussionTarget, value: string): void {
@@ -737,9 +786,8 @@ export struct DesktopTimelinePane {
           Text($r('app.string.desktop_timeline_discussion_add')).width('100%').fontSize(12)
             .fontColor($r('sys.color.font_secondary'))
           TextArea({ text: this.discussionDraft.text, placeholder: $r('app.string.desktop_timeline_discussion_placeholder') })
-            .key('desktopTimelineDiscussionText').height(94).width('100%').fontSize(13)
+            .key('desktopTimelineDiscussionText').id(this.discussionFocusId()).height(94).width('100%').fontSize(13)
             .maxLength(TIMELINE_DISCUSSION_LIMIT).enabled(this.canWrite() && !this.discussionDraft.busy)
-            .onAppear((): void => { this.focusDiscussion(scope); })
             .onChange((value: string): void => { this.editDiscussion(scope, value); })
           Row({ space: 6 }) {
             Text($r('app.string.desktop_timeline_count', this.discussionDraft.text.length, TIMELINE_DISCUSSION_LIMIT))
@@ -1422,9 +1470,9 @@ export struct DesktopTimelinePane {
       if (this.rulerVisited) {
         DesktopTimelineRuler({ host: this.host, active: this.active && this.rulerShown(), reports: this.view.reports,
           wheelModifierHeld: this.wheelModifierHeld,
-          savedViewport: this.viewportMemory.ruler,
+          savedViewport: this.savedRuler,
           onViewport: (value: DesktopTimelineRulerViewport): void => {
-            if (this.active && this.ownsViewport()) { this.viewportMemory.ruler = value; }
+            if (this.active && this.ownsViewport()) { this.sharedView.setRuler(value); }
           },
           onOpen: (id: string): void => { this.pushDetail('', id); } })
           .visibility(this.rulerShown() ? Visibility.Visible : Visibility.None).layoutWeight(1)

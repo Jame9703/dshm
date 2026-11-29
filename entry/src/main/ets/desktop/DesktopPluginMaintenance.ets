@@ -3,6 +3,8 @@ import { getArray, getRecord, getString } from 'connection';
 import type { RpcResult } from 'connection';
 import { EVENT_PLUGIN_INSTALL_LOG, EVENT_PLUGIN_UPDATE_STATE } from 'dshcompat';
 import { DesktopHostActions, desktopHostProblem } from './DesktopHostActions';
+import { desktopPluginCompatibility } from './DesktopPluginCompatibility';
+import type { DesktopPluginCompatibilityProblem } from './DesktopPluginCompatibility';
 
 const OUTPUT_ESCAPE = new RegExp('\\x1b\\[[0-?]*[ -/]*[@-~]|[\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f]', 'g');
 
@@ -24,7 +26,10 @@ export class DesktopPluginMaintenance {
   step: string = '';
   application: string = '';
   problem: string = '';
+  compatibility?: DesktopPluginCompatibilityProblem;
+  resultStep: string = '';
   restore: string = '';
+  restoreReported: boolean = false;
   output: string = '';
   connectionLost: boolean = false;
   private active: boolean = true;
@@ -74,7 +79,10 @@ export class DesktopPluginMaintenance {
     this.step = '';
     this.application = '';
     this.problem = '';
+    this.compatibility = undefined;
+    this.resultStep = '';
     this.restore = '';
+    this.restoreReported = false;
     this.output = '';
     this.connectionLost = false;
     this.phase = 'confirm';
@@ -108,8 +116,11 @@ export class DesktopPluginMaintenance {
     const outcome: RpcResult = { ok: result.ok, value: resultValue, error: result.error };
     this.connectionLost = !result.ok;
     this.application = getString(resultValue, 'application') ?? '';
+    this.compatibility = desktopPluginCompatibility(outcome, this.action === 'update');
     this.problem = getString(error, 'diagnostic') || desktopHostProblem(outcome);
+    this.resultStep = result.ok && this.action === 'update' ? getString(result.value, 'step') ?? '' : '';
     this.restore = getString(restore, 'application') ?? '';
+    this.restoreReported = restore !== undefined;
     const finalOutput = getString(packageResult, 'output') ?? '';
     if (finalOutput && !this.output) { this.appendOutput(finalOutput); }
     this.phase = 'done';

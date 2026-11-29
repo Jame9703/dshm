@@ -241,29 +241,28 @@ export function desktopDockReplaceGuide(layout: DesktopDockLayout, pane: number,
   return desktopDockPresentation(next, pane, true, next.fullscreen, '');
 }
 
-export function desktopDockOpenFiles(layout: DesktopDockLayout, pane: number, title: string, occurrence: string,
-  guideId: string = ''): DesktopDockLayout {
+export function desktopDockOpenPage(layout: DesktopDockLayout, pane: number, kind: DesktopDockKind,
+  title: string, occurrence: string, guideId: string = ''): DesktopDockLayout {
   const target = layout.panes[pane];
   const guide = guideId ? (pane < 0 ? layout.floats.find((panel: DesktopDockFloat): boolean =>
     panel.tab.id === guideId)?.tab : target?.tabs.find((tab: DesktopDockTab): boolean => tab.id === guideId)) : undefined;
   if ((guideId && guide?.kind !== DesktopDockKind.GUIDE) || (!guideId && target === undefined)) { return layout; }
-  const existing = target?.tabs.find((tab: DesktopDockTab): boolean => tab.kind === DesktopDockKind.FILES);
+  const existing = target?.tabs.find((tab: DesktopDockTab): boolean => tab.kind === kind);
   if (existing !== undefined) {
     const next = desktopDockOpen(layout, existing, false, pane);
     return guideId ? desktopDockCloseTab(next, pane, guideId) : next;
   }
   const hasLegacyId = layout.panes.some((owner: DesktopDockPane): boolean => owner.tabs.some(
-    (tab: DesktopDockTab): boolean => tab.id === DesktopDockKind.FILES)) ||
-    layout.floats.some((panel: DesktopDockFloat): boolean => panel.tab.id === DesktopDockKind.FILES);
+    (tab: DesktopDockTab): boolean => tab.id === kind)) ||
+    layout.floats.some((panel: DesktopDockFloat): boolean => panel.tab.id === kind);
   const tab: DesktopDockTab = {
-    id: hasLegacyId ? desktopDockResourceId(DesktopDockKind.FILES, occurrence) : DesktopDockKind.FILES,
-    kind: DesktopDockKind.FILES, title: title
+    id: hasLegacyId ? desktopDockResourceId(kind, occurrence) : kind, kind: kind, title: title
   };
   return guideId ? desktopDockReplaceGuide(layout, pane, guideId, tab) : desktopDockOpen(layout, tab, false, pane);
 }
 
-function dockUniquePage(kind: DesktopDockKind): boolean {
-  return kind === DesktopDockKind.GUIDE || kind === DesktopDockKind.FILES;
+export function desktopDockUniquePage(kind: DesktopDockKind): boolean {
+  return kind === DesktopDockKind.GUIDE || kind === DesktopDockKind.FILES || kind === DesktopDockKind.TIMELINE;
 }
 
 export function desktopDockResolvePlanTitle(layout: DesktopDockLayout, tabId: string, activeSession: string,
@@ -414,7 +413,7 @@ export function desktopDockMerge(layout: DesktopDockLayout, target: number): Des
   const keep = next.panes[target];
   const from = next.panes[1 - target];
   keep.tabs.push(...from.tabs.filter((tab: DesktopDockTab): boolean =>
-    !dockUniquePage(tab.kind) || !keep.tabs.some((existing: DesktopDockTab): boolean => existing.kind === tab.kind)));
+    !desktopDockUniquePage(tab.kind) || !keep.tabs.some((existing: DesktopDockTab): boolean => existing.kind === tab.kind)));
   if (!keep.active) { keep.active = from.active; }
   next.panes = [keep];
   next.focus = 0;
@@ -428,7 +427,7 @@ export function desktopDockMoveTab(layout: DesktopDockLayout, from: number, id: 
   const index = layout.panes[from]?.tabs.findIndex((tab: DesktopDockTab): boolean => tab.id === id) ?? -1;
   if (index < 0 || layout.panes[to] === undefined || id === before) { return layout; }
   const kind = layout.panes[from].tabs[index].kind;
-  if (from !== to && dockUniquePage(kind)) {
+  if (from !== to && desktopDockUniquePage(kind)) {
     const existing = layout.panes[to].tabs.find((tab: DesktopDockTab): boolean => tab.kind === kind);
     if (existing !== undefined) { return desktopDockSelect(layout, to, existing.id); }
   }
@@ -493,7 +492,7 @@ export function desktopDockSeatFloat(layout: DesktopDockLayout, id: string, pane
   const index = layout.floats.findIndex((item: DesktopDockFloat): boolean => item.tab.id === id);
   if (index < 0 || layout.panes[pane] === undefined) { return layout; }
   const kind = layout.floats[index].tab.kind;
-  if (dockUniquePage(kind)) {
+  if (desktopDockUniquePage(kind)) {
     const existing = layout.panes[pane].tabs.find((tab: DesktopDockTab): boolean => tab.kind === kind);
     if (existing !== undefined) { return desktopDockSelect(layout, pane, existing.id); }
   }

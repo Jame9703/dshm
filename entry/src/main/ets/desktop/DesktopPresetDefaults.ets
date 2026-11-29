@@ -3,20 +3,30 @@ import type { DesktopHostActions } from './DesktopHostActions';
 
 export type DesktopPresetDefaultSync = (id: string) => Promise<string>;
 
-const saving = new WeakSet<DesktopHostActions>();
+export const DESKTOP_PRESET_SETTINGS_NS: string = 'agent-preset-registry';
 
-export async function writeDesktopPresetDefault(host: DesktopHostActions, id: string,
-  reload: () => Promise<string | undefined>, sync?: DesktopPresetDefaultSync): Promise<ResourceStr> {
-  if (saving.has(host)) { return ''; }
-  saving.add(host);
-  try {
+const saving = new WeakMap<DesktopHostActions, Promise<ResourceStr | undefined>>();
+
+export function pendingDesktopPresetDefault(host: DesktopHostActions): Promise<ResourceStr | undefined> | undefined {
+  return saving.get(host);
+}
+
+export function writeDesktopPresetDefault(host: DesktopHostActions, id: string,
+  reload?: () => Promise<string | undefined>, sync?: DesktopPresetDefaultSync,
+  expectedRevision?: number, shouldWrite?: () => boolean): Promise<ResourceStr | undefined> {
+  if (saving.has(host)) { return Promise.resolve(undefined); }
+  const run = async (): Promise<ResourceStr | undefined> => {
+    if (shouldWrite !== undefined && !shouldWrite()) { return undefined; }
     const patch: Record<string, Object> = { 'selectedDefault': id };
-    const result = await host.call(SETTINGS_UPDATE_ENDPOINT, { 'ns': 'agent-preset-registry', 'patch': patch });
-    const selected = await reload();
+    const args: Record<string, Object> = { 'ns': DESKTOP_PRESET_SETTINGS_NS, 'patch': patch };
+    if (expectedRevision !== undefined) { args['expectedRevision'] = expectedRevision; }
+    const result = await host.call(SETTINGS_UPDATE_ENDPOINT, args);
+    const selected = await reload?.();
     if (!result.ok) { return result.error?.message || $r('app.string.desktop_preset_default_save_failed'); }
     if (selected && sync !== undefined) { return await sync(selected); }
     return '';
-  } finally {
-    saving.delete(host);
-  }
+  };
+  const pending = Promise.resolve().then(run).finally((): void => { saving.delete(host); });
+  saving.set(host, pending);
+  return pending;
 }

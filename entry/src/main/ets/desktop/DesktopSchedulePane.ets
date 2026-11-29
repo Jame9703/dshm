@@ -115,16 +115,22 @@ export struct DesktopSchedulePane {
     });
   }
 
-  private restoreRequestedLocation(): void {
+  private takePendingLocation(): DesktopScheduleLocation | undefined {
     const location = this.pendingLocation;
-    if (!this.active || location === undefined) { return; }
     this.pendingLocation = undefined;
+    if (location !== undefined) { this.onLocationRestored(); }
+    return location;
+  }
+
+  private restoreRequestedLocation(): void {
+    if (!this.active) { return; }
+    const location = this.takePendingLocation();
+    if (location === undefined) { return; }
     const row = location.taskId ? this.taskById(location.taskId) : undefined;
     if (row !== undefined) {
       if (location.records === true) { this.taskAction('history', row); }
       else { this.chooseEditor(row); }
     }
-    this.onLocationRestored();
   }
 
   private openWebLocation(): void {
@@ -136,6 +142,7 @@ export struct DesktopSchedulePane {
 
   aboutToDisappear(): void {
     this.active = false;
+    this.takePendingLocation();
     this.stopCatalog?.();
     this.stopCatalog = undefined;
     this.closeConfirm();
@@ -183,7 +190,10 @@ export struct DesktopSchedulePane {
   }
 
   private openDraft(prompt: Resource): void {
-    if (this.active && !this.busy && !this.draftBusy) { this.onDraft(prompt); }
+    if (this.active && !this.busy && !this.draftBusy) {
+      this.takePendingLocation();
+      this.onDraft(prompt);
+    }
   }
 
   private creationActions(): MenuElement[] {
@@ -227,6 +237,7 @@ export struct DesktopSchedulePane {
   }
 
   private chooseEditor(row?: Object): void {
+    this.takePendingLocation();
     this.historyId = '';
     this.status = '';
     this.conflict = false;
@@ -715,13 +726,22 @@ export struct DesktopSchedulePane {
         ForEach(['active', 'paused', 'ended', 'all'], (item: string): void => {
           Button(this.statusLabel(item), { buttonStyle: this.filter === item ? ButtonStyleMode.NORMAL : ButtonStyleMode.TEXTUAL })
             .key('desktopScheduleFilter-' + item).layoutWeight(1).height(31).padding(0).fontSize(12)
-            .accessibilitySelected(this.filter === item).onClick((): void => { this.filter = item; this.refilter(); })
+            .accessibilitySelected(this.filter === item).onClick((): void => {
+              this.takePendingLocation();
+              this.filter = item;
+              this.refilter();
+            })
         }, (item: string): string => item)
       }.width('100%')
       Row({ space: 5 }) {
         Search({ value: this.search, placeholder: $r('app.string.desktop_schedule_search') })
           .key('desktopScheduleSearch').layoutWeight(1).height(35)
-          .onChange((text: string): void => { this.search = text; this.refilter(); })
+          .onChange((text: string): void => {
+            if (text === this.search) { return; }
+            this.takePendingLocation();
+            this.search = text;
+            this.refilter();
+          })
         if (this.filter !== 'active' && this.endedCount() > 0) {
           Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
             Image($r('app.media.dsh_session_ellipsis')).width(16).height(16).supportSvg2(true).accessibilityLevel('no')

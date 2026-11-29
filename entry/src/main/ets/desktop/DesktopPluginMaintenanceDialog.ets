@@ -1,4 +1,5 @@
 import { DesktopPluginMaintenance } from './DesktopPluginMaintenance';
+import { DesktopPluginCompatibilityNotice } from './DesktopPluginCompatibility';
 
 @Component
 export struct DesktopPluginMaintenanceDialog {
@@ -21,7 +22,23 @@ export struct DesktopPluginMaintenanceDialog {
     if (this.model.connectionLost) { return $r('app.string.desktop_plugin_maintenance_unknown'); }
     if (this.model.application === 'applied') { return $r('app.string.desktop_plugin_maintenance_done'); }
     if (this.model.application === 'restart-required') { return $r('app.string.desktop_plugin_maintenance_restart'); }
+    if (this.model.resultStep === 'check') { return $r('app.string.desktop_plugin_compatibility_update_refused'); }
+    if (this.model.resultStep === 'remove') { return $r('app.string.desktop_plugin_compatibility_update_removal_failed'); }
+    if (this.model.resultStep === 'install' && !this.model.restoreReported &&
+      (this.model.application === 'failed' || this.model.application === 'cancelled')) {
+      return $r('app.string.desktop_plugin_compatibility_update_previous_kept', this.model.fromVersion);
+    }
     return $r('app.string.desktop_plugin_maintenance_failed');
+  }
+
+  private restoreLabel(): Resource {
+    if (this.model.restore === 'applied') {
+      return $r('app.string.desktop_plugin_compatibility_update_previous_restored', this.model.fromVersion);
+    }
+    if (this.model.restore === 'restart-required') {
+      return $r('app.string.desktop_plugin_compatibility_update_previous_restart', this.model.fromVersion);
+    }
+    return $r('app.string.desktop_plugin_maintenance_restore_failed');
   }
 
   build() {
@@ -54,12 +71,13 @@ export struct DesktopPluginMaintenanceDialog {
         }.width('100%')
       } else if (this.model.phase === 'done') {
         Text(this.resultLabel()).width('100%').key('desktopPluginMaintenanceResult').fontSize(14)
-        if (this.model.problem) {
+        if (this.model.compatibility !== undefined) {
+          DesktopPluginCompatibilityNotice({ problem: this.model.compatibility })
+        } else if (this.model.problem) {
           Text(this.model.problem).width('100%').fontSize(13).fontColor($r('app.color.workspace_status_error'))
         }
         if (this.model.restore) {
-          Text(this.model.restore === 'applied' || this.model.restore === 'restart-required' ?
-            $r('app.string.desktop_plugin_maintenance_restored') : $r('app.string.desktop_plugin_maintenance_restore_failed'))
+          Text(this.restoreLabel())
             .key('desktopPluginMaintenanceRestore').width('100%').fontSize(13)
         }
       }

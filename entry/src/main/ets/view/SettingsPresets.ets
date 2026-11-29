@@ -68,6 +68,9 @@ export struct SettingsPresets {
   /** **全部**设置分区（含被「通用」策展隐藏的 `agent-*`）——预设编辑器要从这里取 */
   @Prop allGroups: SettingGroup[] = [];
   @Prop desktopViewer: boolean = false;
+  @Prop @Watch('presetCorrectionChanged') presetCorrection: number = 0;
+  @Prop presetProblem: ResourceStr = '';
+  @Prop correctingDefault: boolean = false;
   compositionHost?: DesktopHostActions;
   startCreator?: () => void;
   capturePresetDefaultSync?: () => DesktopPresetDefaultSync | undefined;
@@ -105,6 +108,12 @@ export struct SettingsPresets {
 
   aboutToAppear(): void {
     this.viewerActive = true;
+  }
+
+  private presetCorrectionChanged(): void {
+    if (this.viewerActive && this.desktopViewer && this.presetCorrection > 0) {
+      SessionHub.shared().refreshAgentPresets();
+    }
   }
 
   aboutToDisappear(): void {
@@ -261,7 +270,7 @@ export struct SettingsPresets {
 
   private async makeDefault(row: AgentPresetRow): Promise<void> {
     const host = this.compositionHost;
-    if (this.savingDefault || row.isDefault || row.broken !== undefined || host === undefined) { return; }
+    if (this.savingDefault || this.correctingDefault || row.isDefault || row.broken !== undefined || host === undefined) { return; }
     const sync = this.capturePresetDefaultSync?.();
     this.savingDefault = true;
     this.defaultProblem = '';
@@ -270,7 +279,7 @@ export struct SettingsPresets {
         const rows = await SessionHub.shared().refreshAgentPresets();
         return rows?.find((preset: AgentPresetRow): boolean => preset.isDefault)?.id;
       }, sync);
-      if (this.viewerActive) { this.defaultProblem = problem; }
+      if (this.viewerActive) { this.defaultProblem = problem ?? ''; }
     } catch (_) {
       if (this.viewerActive) { this.defaultProblem = $r('app.string.desktop_preset_default_save_failed'); }
     } finally {
@@ -309,7 +318,7 @@ export struct SettingsPresets {
             }
           }.key('desktopPresetCreateInCreator').width('100%').height(44).borderRadius(16)
             .border({ width: 1, style: BorderStyle.Dashed, color: $r('app.color.workspace_border') })
-            .enabled(!this.savingDefault)
+            .enabled(!this.savingDefault && !this.correctingDefault)
             .onClick((): void => { this.startCreator?.(); })
         }
       }.width('100%').alignItems(HorizontalAlign.Start)
@@ -324,6 +333,10 @@ export struct SettingsPresets {
       }
       if (this.defaultProblem !== '') {
         Text(this.defaultProblem).key('desktopPresetDefaultError').fontSize(12).width('100%')
+          .fontColor($r('app.color.workspace_status_error'))
+      }
+      if (this.desktopViewer && this.presetProblem !== '') {
+        Text(this.presetProblem).key('desktopPresetReconciliationError').fontSize(12).width('100%')
           .fontColor($r('app.color.workspace_status_error'))
       }
       if (this.note.length > 0) {
@@ -386,7 +399,7 @@ export struct SettingsPresets {
         }.key('desktopPresetMakeDefault-' + p.id).width('100%').height(LayoutPolicy.wrapContent)
           .padding({ left: 2, right: 2, top: 6, bottom: 6 }).borderRadius(12)
           .backgroundColor(Color.Transparent)
-          .enabled(!this.savingDefault || p.broken !== undefined)
+          .enabled((!this.savingDefault && !this.correctingDefault) || p.broken !== undefined)
           .accessibilitySelected(p.isDefault)
           .accessibilityDescription(p.broken ?? '')
           .accessibilityText(p.broken !== undefined ? $r('app.string.desktop_preset_default_broken_action', this.presetLabel(p)) :

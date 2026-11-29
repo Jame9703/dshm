@@ -4,6 +4,7 @@ import { StartupFrameCallback } from '../common/DesktopStartup';
 import { getArray, getRecord, getString } from 'connection';
 import { DesktopHostActions } from './DesktopHostActions';
 import type { DesktopTimelineReport } from './DesktopTimelineModel';
+import { sameDesktopTimelineRulerViewport } from './DesktopTimelineViewport';
 import type { DesktopTimelineRulerViewport } from './DesktopTimelineViewport';
 import { DESKTOP_TIMELINE_NS, desktopTimelineMilliseconds, desktopTimelinePeriods } from './DesktopTimelineSettingsModel';
 import { DesktopTimelineRulerIndex, DesktopTimelineScale, desktopTimelineLiveAnchor, desktopTimelineReportInWeek,
@@ -20,7 +21,7 @@ const LEVEL_COLORS: string[] = ['#4084DB', '#43A977', '#7B70D3', '#C98730', '#D4
 @Component
 export struct DesktopTimelineRuler {
   host?: DesktopHostActions;
-  savedViewport?: DesktopTimelineRulerViewport;
+  @Prop @Watch('receiveViewport') savedViewport?: DesktopTimelineRulerViewport = undefined;
   onViewport: (value: DesktopTimelineRulerViewport) => void = (): void => {};
   @Prop @Watch('reportsChanged') reports: DesktopTimelineReport[] = [];
   @Prop @Watch('activeChanged') active: boolean = false;
@@ -45,6 +46,7 @@ export struct DesktopTimelineRuler {
   private readonly vertical = new Scroller();
   private readonly horizontal = new Scroller();
   private pendingViewport?: DesktopTimelineRulerViewport;
+  private lastViewport?: DesktopTimelineRulerViewport;
   private measuredHeight: boolean = false;
   private measuredWidth: boolean = false;
   private scrollLeft: number = 0;
@@ -65,20 +67,26 @@ export struct DesktopTimelineRuler {
 
   aboutToAppear(): void {
     this.mounted = true;
-    const saved = this.savedViewport;
-    if (saved !== undefined) {
-      this.pendingViewport = saved;
-      this.firstFit = false;
-      this.zoom = saved.zoom;
-      this.focusLevel = saved.level;
-      this.anchor = saved.anchor;
-      this.pinned = saved.pinned;
-      this.unread = saved.unread;
-      this.newest = saved.newest;
-      this.scrollLeft = saved.horizontal;
-    }
+    this.receiveViewport();
     this.reportsChanged();
     this.activeChanged();
+  }
+
+  private receiveViewport(): void {
+    const saved = this.savedViewport;
+    if (!this.mounted || saved === undefined ||
+      (this.lastViewport !== undefined && sameDesktopTimelineRulerViewport(this.lastViewport, saved))) { return; }
+    this.lastViewport = saved;
+    this.pendingViewport = saved;
+    this.firstFit = false;
+    this.zoom = saved.zoom;
+    this.focusLevel = saved.level;
+    this.anchor = saved.anchor;
+    this.pinned = saved.pinned;
+    this.unread = saved.unread;
+    this.newest = saved.newest;
+    this.scrollLeft = saved.horizontal;
+    this.restoreMeasuredViewport();
   }
 
   aboutToDisappear(): void {
@@ -100,7 +108,7 @@ export struct DesktopTimelineRuler {
       this.tick();
       if (!this.readCadenceRequested) { this.readCadence(); }
       this.restoreMeasuredViewport();
-      if (this.measuredHeight && this.pendingViewport === undefined) { this.seek(this.scrollTop); }
+      if (this.measuredHeight && this.pendingViewport === undefined) { this.seek(this.scrollTop, false); }
       this.restoreHorizontal();
     } else { this.clearZoomInput(); }
   }
@@ -197,12 +205,12 @@ export struct DesktopTimelineRuler {
     this.rendered = true;
   }
 
-  private seek(offset: number): void {
+  private seek(offset: number, publish: boolean = true): void {
     this.scrollTop = this.timeScale().offset(offset, this.viewport);
     this.rebuild();
     const move = ++this.moveVersion;
     this.incomingTop = this.scrollTop;
-    this.saveViewport();
+    if (publish) { this.saveViewport(); }
     this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
       if (this.mounted && this.active && this.measuredHeight && this.moveVersion === move) {
         this.vertical.scrollTo({ xOffset: 0, yOffset: this.scrollTop, animation: false });
@@ -231,16 +239,18 @@ export struct DesktopTimelineRuler {
 
   private saveViewport(): void {
     if (!this.mounted || !this.active || !this.measuredHeight || this.firstFit || this.pendingViewport !== undefined) { return; }
-    this.onViewport({ zoom: this.zoom, level: this.focusLevel, anchor: this.anchor, pinned: this.pinned,
+    const next: DesktopTimelineRulerViewport = { zoom: this.zoom, level: this.focusLevel, anchor: this.anchor, pinned: this.pinned,
       backMs: Math.max(0, this.anchor - this.timeScale().time(this.scrollTop)), horizontal: this.scrollLeft,
-      newest: this.newest, unread: this.unread });
+      newest: this.newest, unread: this.unread };
+    this.lastViewport = next;
+    this.onViewport(next);
   }
 
   private restoreMeasuredViewport(): void {
     const saved = this.pendingViewport;
     if (!this.mounted || !this.active || !this.measuredHeight || saved === undefined) { return; }
     this.pendingViewport = undefined;
-    this.seek(this.timeScale().position(this.anchor - saved.backMs));
+    this.seek(this.timeScale().position(this.anchor - saved.backMs), false);
     this.restoreHorizontal();
   }
 
@@ -258,9 +268,9 @@ export struct DesktopTimelineRuler {
       this.tryFit();
       if (this.firstFit) { this.seek(0); }
     } else if (first || (!this.pinned && this.scrollTop < 1)) {
-      this.seek(this.scrollTop);
+      this.seek(this.scrollTop, false);
     } else {
-      this.seek(this.timeScale().position(middle) - height / 2);
+      this.seek(this.timeScale().position(middle) - height / 2, false);
     }
   }
 
@@ -283,8 +293,7 @@ export struct DesktopTimelineRuler {
   }
 
   private restoreHorizontal(): void {
-    if (!this.active || !this.mounted || !this.measuredWidth || this.pendingViewport !== undefined ||
-        this.scrollLeft <= 0) { return; }
+    if (!this.active || !this.mounted || !this.measuredWidth || this.pendingViewport !== undefined) { return; }
     const revision = ++this.leftVersion;
     this.applyingLeft = true;
     this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {

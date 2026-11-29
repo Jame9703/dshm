@@ -211,6 +211,8 @@ export struct SettingsPane {
               desktopViewer: this.desktopShortcuts, compositionHost: this.desktopAccountHost,
               startCreator: this.onStartPresetCreator,
               capturePresetDefaultSync: this.capturePresetDefaultSync,
+              presetCorrection: this.codingTools.presetCorrection, presetProblem: this.codingTools.presetProblem,
+              correctingDefault: this.codingTools.presetSaving,
               presets: this.desktopShortcuts ? this.presets.filter((row: AgentPresetRow): boolean =>
                 desktopPresetVisible(row.id, row.name || undefined, this.codingTools.enabled)) : this.presets,
               note: this.presetNote,

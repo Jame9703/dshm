@@ -76,7 +76,7 @@ import { DesktopConversationPane } from '../desktop/DesktopConversationPane';
 import { DesktopTimelinePane } from '../desktop/DesktopTimelinePane';
 import { emptyDesktopTimelineBrowse } from '../desktop/DesktopTimelineModel';
 import type { DesktopTimelineBrowseState, DesktopTimelineLocation } from '../desktop/DesktopTimelineModel';
-import { DesktopTimelineViewport } from '../desktop/DesktopTimelineViewport';
+import { DesktopTimelineSharedView, DesktopTimelineViewport } from '../desktop/DesktopTimelineViewport';
 import { DEFAULT_DESKTOP_TIMELINE_PREFERENCES } from '../desktop/DesktopTimelinePreferences';
 import type { DesktopTimelinePreferences } from '../desktop/DesktopTimelinePreferences';
 import { DesktopDockChatPane } from '../desktop/DesktopDockChatPane';
@@ -89,7 +89,7 @@ import { DesktopShortcut, desktopShortcutEqual, desktopShortcutFromEvent, deskto
   desktopShortcutModifiers, desktopShortcutRows, desktopShortcutValue, readDesktopShortcuts } from '../desktop/DesktopShortcuts';
 import type { DesktopShortcutRow } from '../desktop/DesktopShortcuts';
 import { desktopDockCloseFloat, desktopDockCloseTab, desktopDockFloat, desktopDockFloatPosition, desktopDockFloatRect,
-  desktopDockFocusFloat, desktopDockMerge, desktopDockMoveTab, desktopDockOpen, desktopDockOpenFiles, desktopDockSeatFloat, desktopDockSelect,
+  desktopDockFocusFloat, desktopDockMerge, desktopDockMoveTab, desktopDockOpen, desktopDockOpenPage, desktopDockSeatFloat, desktopDockSelect,
   desktopDockPresentation, desktopDockReplaceGuide, desktopDockResize, desktopDockSplit, desktopDockSplitFraction, desktopDockTab,
   desktopDockBindTerminal, desktopDockBrowserAddress, desktopDockChatTab, desktopDockNavigatePreview, desktopDockOpenPreviewIn,
   desktopDockResolvePlanTitle, desktopDockResourceId,
@@ -353,13 +353,15 @@ struct DesktopWorkspace {
   private renameWorkspace: boolean = false;
   @State private chat: DesktopConversationSnapshot | undefined = undefined;
   @State private timelineLocation?: DesktopTimelineLocation = undefined;
+  @State private timelineLocationTab: string = '';
   private pendingTimelineLocation?: DesktopTimelineLocation;
   private timelineLocationRevision: number = 0;
   @State private timelineRoot: string = '';
   @State private timelineBrowse: DesktopTimelineBrowseState = emptyDesktopTimelineBrowse();
   private readonly timelineBrowses = new Map<string, DesktopTimelineBrowseState>();
-  private readonly timelineViewports = new Map<string, DesktopTimelineViewport>();
-  private timelineViewport = new DesktopTimelineViewport();
+  private readonly timelineViewports = new Map<string, Map<string, DesktopTimelineViewport>>();
+  private readonly timelineSharedViews = new Map<string, DesktopTimelineSharedView>();
+  private timelineSharedView = new DesktopTimelineSharedView();
   @State private timelinePreferences: DesktopTimelinePreferences = DEFAULT_DESKTOP_TIMELINE_PREFERENCES;
   private timelinePreferencesReady: boolean = false;
   private timelineObservedTree?: boolean;
@@ -693,7 +695,8 @@ struct DesktopWorkspace {
     this.chat = undefined;
     this.timelineBrowses.clear();
     this.timelineViewports.clear();
-    this.timelineViewport = new DesktopTimelineViewport();
+    this.timelineSharedViews.clear();
+    this.timelineSharedView = new DesktopTimelineSharedView();
     this.timelineBrowse = emptyDesktopTimelineBrowse();
     this.resetTimelineLocation();
     this.timelinePreferencesReady = false;
@@ -1763,8 +1766,8 @@ struct DesktopWorkspace {
     if (changing) {
       this.resetTimelineLocation();
       this.timelineBrowse = this.timelineBrowses.get(session.id) ?? emptyDesktopTimelineBrowse();
-      this.timelineViewport = this.timelineViewports.get(session.id) ?? new DesktopTimelineViewport();
-      this.timelineViewports.set(session.id, this.timelineViewport);
+      this.timelineSharedView = this.timelineSharedViews.get(session.id) ?? new DesktopTimelineSharedView();
+      this.timelineSharedViews.set(session.id, this.timelineSharedView);
     }
     this.sessionId = session.id;
     this.selectedSubagent = subagent;
@@ -2345,6 +2348,7 @@ struct DesktopWorkspace {
     }
     if (layout.panes !== this.rightDock.panes || layout.floats !== this.rightDock.floats) {
       this.retainFileNavigators(layout);
+      this.retainTimelineViewports(layout);
     }
     this.rightDock = layout;
     if (layout.expanded) {
@@ -2677,7 +2681,7 @@ struct DesktopWorkspace {
       (guideId && !this.dockTabShown(index, guideId))) { return undefined; }
     const active = index < 0 ? undefined : desktopDockTab(this.rightDock, index);
     const guide = guideId || (active?.kind === DesktopDockKind.GUIDE ? active.id : '');
-    const next = desktopDockOpenFiles(this.rightDock, index, '工作区文件', randomUuid(), guide);
+    const next = desktopDockOpenPage(this.rightDock, index, DesktopDockKind.FILES, '工作区文件', randomUuid(), guide);
     if (next === this.rightDock) { return undefined; }
     this.setDock(next);
     return index < 0 ? this.floatingPanel(next.focusedFloat)?.tab : desktopDockTab(next, index);
@@ -4625,8 +4629,8 @@ struct DesktopWorkspace {
           },
           filesOpen: this.dockShows(DesktopDockKind.FILES),
           rightDockOpen: this.rightDock.expanded,
-          timelineOpen: this.dockShows(DesktopDockKind.TIMELINE),
-          timelineRoot: this.dockShows(DesktopDockKind.TIMELINE) ? this.timelineRoot : '',
+          timelineOpen: this.timelineSidebarOpen(),
+          timelineRoot: this.timelineSidebarOpen() ? this.timelineRoot : '',
           timelineDecimals: this.timelinePreferences.decimals, timelineSegmented: this.timelinePreferences.segmentedProgress,
           onTimelineDockToggle: (owner: string, tree: string): void => { this.toggleTimelineDock(owner, tree); },
           onTimelineDockRemove: (owner: string, tree: string): Promise<boolean> =>
@@ -4663,9 +4667,15 @@ struct DesktopWorkspace {
     return this.chat?.sessionId === this.sessionId && this.chat?.timeline !== undefined;
   }
 
+  private timelineSidebarOpen(): boolean {
+    const active = this.floatingPanel(this.rightDock.focusedFloat)?.tab ?? desktopDockTab(this.rightDock);
+    return this.rightDock.expanded && active?.kind === DesktopDockKind.TIMELINE;
+  }
+
   private resetTimelineLocation(): void {
     this.pendingTimelineLocation = undefined;
     this.timelineLocation = undefined;
+    this.timelineLocationTab = '';
     this.timelineRoot = '';
     this.timelineObservedTree = undefined;
     this.timelineAutoPending = false;
@@ -4685,20 +4695,17 @@ struct DesktopWorkspace {
     this.timelineAutoPending = false;
     const trees = this.chat?.sessionId === this.sessionId ? getArray(this.chat?.timeline?.value, 'trees') : undefined;
     if (this.timelinePreferences.autoOpenSidebar && this.workbenchWidth > 768 && this.panel === 'session' &&
-        !this.dockShows(DesktopDockKind.TIMELINE) && (trees?.length ?? 0) > 0) {
+        !this.timelineSidebarOpen() && (trees?.length ?? 0) > 0) {
       this.requestTimeline(this.sessionId, '', '', true);
     }
   }
 
   private toggleTimelineDock(owner: string, tree: string): void {
     if (owner !== this.sessionId || this.chat?.sessionId !== owner || this.chat?.timelineTree?.id !== tree) { return; }
-    if (tree !== this.timelineRoot || !this.dockShows(DesktopDockKind.TIMELINE)) {
+    if (tree !== this.timelineRoot || !this.timelineSidebarOpen()) {
       this.requestTimeline(owner, tree, '');
-    } else if (this.rightDock.expanded && this.rightDock.panes.some((pane: DesktopDockPane): boolean =>
-      pane.active === DesktopDockKind.TIMELINE)) {
-      this.toggleRightDock();
     } else {
-      this.hideDockTool(DesktopDockKind.TIMELINE);
+      this.toggleRightDock();
     }
   }
 
@@ -4713,17 +4720,17 @@ struct DesktopWorkspace {
   private openPendingTimeline(): void {
     const location = this.pendingTimelineLocation;
     if (location === undefined || location.session !== this.sessionId || !this.hasTimeline()) { return; }
+    const target = this.openDockTimeline(this.rightDock.focus);
+    if (target === undefined) { return; }
     this.pendingTimelineLocation = undefined;
+    this.timelineLocationTab = target.id;
     this.timelineLocation = location;
-    this.showTimeline();
   }
 
   private showTimeline(toggle: boolean = false): void {
     if (!this.hasTimeline()) { return; }
-    if (toggle && this.dockShows(DesktopDockKind.TIMELINE)) { this.hideDockTool(DesktopDockKind.TIMELINE); return; }
-    const tab: DesktopDockTab = { id: DesktopDockKind.TIMELINE, kind: DesktopDockKind.TIMELINE,
-      title: this.accessibilityLabel($r('app.string.desktop_timeline_title')) };
-    this.setDock(desktopDockOpen(this.rightDock, tab));
+    if (toggle && this.timelineSidebarOpen()) { this.toggleRightDock(); return; }
+    this.openDockTimeline(this.rightDock.focus);
   }
 
   private dockWithGuide(layout: DesktopDockLayout, index: number): DesktopDockLayout {
@@ -4738,19 +4745,36 @@ struct DesktopWorkspace {
     return desktopDockOpen(layout, guide, false, index);
   }
 
-  private openDockTimeline(index: number, guideId: string = ''): void {
-    if (guideId && (!this.dockTabShown(index, guideId) ||
-      this.dockStoredTab(index, guideId)?.kind !== DesktopDockKind.GUIDE)) { return; }
-    const destination = index < 0 ? this.rightDock.focus : index;
-    if (!this.rightDock.panes[destination]) { return; }
-    const owner = this.rightDock.panes.findIndex((pane: DesktopDockPane): boolean =>
-      pane.tabs.some((tab: DesktopDockTab): boolean => tab.kind === DesktopDockKind.TIMELINE));
-    if (owner >= 0 && owner !== destination) {
-      this.setDock(desktopDockMoveTab(this.rightDock, owner, DesktopDockKind.TIMELINE));
-    }
-    this.focusDockPane(destination);
-    this.showTimeline();
-    if (guideId && this.dockShows(DesktopDockKind.TIMELINE)) { this.removeDockTab(index, guideId); }
+  private openDockTimeline(index: number, guideId: string = ''): DesktopDockTab | undefined {
+    if (!this.hasTimeline() || !this.pageActive || (guideId && !this.dockTabShown(index, guideId))) { return undefined; }
+    const next = desktopDockOpenPage(this.rightDock, index, DesktopDockKind.TIMELINE,
+      this.accessibilityLabel($r('app.string.desktop_timeline_title')), randomUuid(), guideId);
+    if (next === this.rightDock) { return undefined; }
+    this.setDock(next);
+    return index < 0 ? this.floatingPanel(next.focusedFloat)?.tab : desktopDockTab(next, index);
+  }
+
+  private timelineViewportFor(tabId: string): DesktopTimelineViewport {
+    const views = this.timelineViewports.get(this.sessionId) ?? new Map<string, DesktopTimelineViewport>();
+    const viewport = views.get(tabId);
+    if (viewport !== undefined) { return viewport; }
+    const created = new DesktopTimelineViewport();
+    views.set(tabId, created);
+    this.timelineViewports.set(this.sessionId, views);
+    return created;
+  }
+
+  private retainTimelineViewports(layout: DesktopDockLayout): void {
+    const views = this.timelineViewports.get(this.sessionId);
+    if (views === undefined) { return; }
+    const tabs = layout.panes.flatMap((pane: DesktopDockPane): DesktopDockTab[] => pane.tabs)
+      .concat(layout.floats.map((panel: DesktopDockFloat): DesktopDockTab => panel.tab));
+    views.forEach((_viewport: DesktopTimelineViewport, id: string): void => {
+      if (!tabs.some((tab: DesktopDockTab): boolean => tab.id === id && tab.kind === DesktopDockKind.TIMELINE)) {
+        views.delete(id);
+      }
+    });
+    if (views.size === 0) { this.timelineViewports.delete(this.sessionId); }
   }
 
   private launchDockTerminal(index: number, shellPath: string = '', guideId: string = ''): void {
@@ -5234,9 +5258,11 @@ struct DesktopWorkspace {
     if (tab.kind === DesktopDockKind.GUIDE) {
       this.DockGuide(index, tab.id)
     } else if (tab.kind === DesktopDockKind.TIMELINE) {
-      DesktopTimelinePane({ host: this.data?.actions, sessionId: this.sessionId, location: this.timelineLocation,
+      DesktopTimelinePane({ host: this.data?.actions, sessionId: this.sessionId, occurrenceId: tab.id,
+        location: this.timelineLocationTab === tab.id ? this.timelineLocation : undefined,
         wheelModifierHeld: this.timelineWheelModifier,
-        savedBrowse: this.timelineBrowse, draftBook: this.data?.timelineDrafts, viewportMemory: this.timelineViewport,
+        savedBrowse: this.timelineBrowse, draftBook: this.data?.timelineDrafts, sharedView: this.timelineSharedView,
+        viewportMemory: this.timelineViewportFor(tab.id),
         onBrowse: (owner: string, state: DesktopTimelineBrowseState): void => {
           if (owner === this.sessionId && this.pageActive && this.dockTabShown(index, tab.id)) {
             this.timelineBrowses.set(owner, state);
@@ -5247,7 +5273,9 @@ struct DesktopWorkspace {
         linkLost: this.chat?.sessionId === this.sessionId && this.chat?.timelineLinkLost === true,
         onRetry: (): void => { this.data?.conversation.retryTimeline(); },
         onTaskRoot: (owner: string, tree: string): void => {
-          if (owner === this.sessionId && tree !== this.timelineRoot) { this.timelineRoot = tree; }
+          if (owner === this.sessionId && tree !== this.timelineRoot && this.dockTabShown(index, tab.id)) {
+            this.timelineRoot = tree;
+          }
         },
         opening: this.chat?.sessionId === this.sessionId ? this.chat?.timeline : undefined,
         active: this.hasTimeline() && (index < 0 || (this.rightDock.expanded && this.rightDock.panes[index]?.active === tab.id)),

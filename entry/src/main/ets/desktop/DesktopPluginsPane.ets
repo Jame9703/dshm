@@ -20,6 +20,8 @@ import { showDesktopVoiceSetup } from './DesktopVoiceSettingsPrompt';
 import { DesktopPluginInstall } from './DesktopPluginInstall';
 import type { DesktopPluginCatalogTarget } from './DesktopPluginInstall';
 import { DesktopPluginInstallDialog } from './DesktopPluginInstallDialog';
+import { desktopPluginCompatibility, DesktopPluginCompatibilityNotice } from './DesktopPluginCompatibility';
+import type { DesktopPluginCompatibilityProblem } from './DesktopPluginCompatibility';
 import { DesktopPluginMaintenance } from './DesktopPluginMaintenance';
 import { DesktopPluginMaintenanceDialog } from './DesktopPluginMaintenanceDialog';
 import { DesktopPluginVersionScan, emptyDesktopPluginVersionScanSnapshot } from './DesktopPluginVersionScan';
@@ -194,6 +196,7 @@ export struct DesktopPluginsPane {
   @State private marketDetail?: Object = undefined;
   @State private marketDetailSource: string = '';
   @State private status: string = '';
+  @State private operationCompatibility?: DesktopPluginCompatibilityProblem = undefined;
   @State private catalogError: string = '';
   @State private catalogBusy: boolean = false;
   @State private paneWidth: number = 500;
@@ -747,6 +750,7 @@ export struct DesktopPluginsPane {
     }
     this.busy = true;
     this.status = '正在等待宿主处理…';
+    this.operationCompatibility = undefined;
     const result = await this.host.call(endpoint, payload, 180000);
     if (!this.active) {
       return;
@@ -757,6 +761,7 @@ export struct DesktopPluginsPane {
     const problem = desktopHostProblem(outcome);
     await this.refresh();
     if (!this.active) { return; }
+    this.operationCompatibility = desktopPluginCompatibility(outcome, false);
     this.status = problem || (getString(value, 'application') === 'restart-required' ?
       '已保存，重启核心后生效' : '操作已完成');
     if (activate && !problem && getString(value, 'application') !== 'restart-required') {
@@ -1972,7 +1977,9 @@ export struct DesktopPluginsPane {
           }
         }.width('100%')
       }
-      if (this.status || this.catalogError) {
+      if (this.operationCompatibility !== undefined) {
+        DesktopPluginCompatibilityNotice({ problem: this.operationCompatibility })
+      } else if (this.status || this.catalogError) {
         Text(this.status || this.catalogError).fontSize(13).fontColor($r('sys.color.font_secondary')).width('100%')
       }
       Scroll(this.pageScroller) {

@@ -25,6 +25,7 @@ import { DesktopAccountNotices } from './DesktopAccountNotices';
 import { DESKTOP_ACCOUNT_ONBOARDING_NS, DesktopAccountOnboardingState } from './DesktopAccountOnboardingState';
 import type { DesktopOnboardingView } from './DesktopAccountOnboardingState';
 import { DESKTOP_CODING_TOOLS_NS, DesktopCodingTools } from './DesktopCodingTools';
+import { DESKTOP_PRESET_SETTINGS_NS } from './DesktopPresetDefaults';
 import type { DesktopCodingToolsSnapshot } from './DesktopCodingTools';
 import { desktopAccountLocale } from './DesktopAccountClient';
 import type { DesktopAccountNotice } from './DesktopAccountNotices';
@@ -340,9 +341,13 @@ export class DesktopWorkspaceData {
         if (event === EVENT_SESSION_STATUS) { this.observeSessionStatus(frame); }
         if (event === EVENT_SETTINGS_DOCUMENT_UPDATED) {
           const namespace = getArray(frame, 'args')?.[0];
+          if (namespace === DESKTOP_CODING_TOOLS_NS || namespace === DESKTOP_PRESET_SETTINGS_NS) {
+            this.codingTools.invalidatePresetDecision();
+          }
           if (namespace === 'ui-conversation' || namespace === 'ui-chat' || namespace === 'locale' ||
             namespace === DESKTOP_STOP_SHORTCUTS_NS ||
             namespace === DESKTOP_THEME_NS || namespace === DESKTOP_TIMELINE_NS || namespace === DESKTOP_CODING_TOOLS_NS ||
+            namespace === DESKTOP_PRESET_SETTINGS_NS ||
             namespace === DESKTOP_ACCOUNT_ONBOARDING_NS) {
             this.readConversationPreferences();
           }

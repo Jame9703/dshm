@@ -25,6 +25,7 @@
     {"name":"desktop_preset_default_broken","value":"Failed to load"},
     {"name":"desktop_preset_default_broken_action","value":"Failed to load: %1$s"},
     {"name":"desktop_preset_default_save_failed","value":"Could not save the default preset for new tasks."},
+    {"name":"desktop_preset_standard_unavailable","value":"Standard mode is unavailable. Restore it or choose another available mode."},
     {"name":"desktop_preset_default_sync_failed","value":"The default was saved, but could not be applied to the current blank session."}
   ]
 }

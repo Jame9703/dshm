@@ -2,6 +2,7 @@ import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import { getArray, getBoolean, getNumber, getRecord, getString, parseJson } from 'connection';
 import { desktopDockChatTab, desktopDockResourceId, desktopDockSplitFraction, desktopDockTerminalIds, desktopDockTerminalTab,
+  desktopDockUniquePage,
   DesktopDockKind, emptyDesktopDock } from './DesktopRightDock';
 import type { DesktopDockChatTarget, DesktopDockFloat, DesktopDockLayout, DesktopDockPane, DesktopDockRect, DesktopDockTab } from './DesktopRightDock';
 import { desktopBrowserAddress } from './DesktopBrowserAddress';
@@ -26,6 +27,7 @@ interface SavedDockTab {
   terminalTabId?: string;
   guideId?: string;
   filesTabId?: string;
+  timelineTabId?: string;
 }
 
 interface SavedDockPane {
@@ -67,7 +69,8 @@ function saveTab(tab: DesktopDockTab): SavedDockTab {
     compactionId: tab.kind === DesktopDockKind.COMPACTION ? tab.id : undefined, terminalId: tab.terminalId,
     terminalTabId: tab.kind === DesktopDockKind.TERMINAL && tab.id !== DesktopDockKind.TERMINAL ? tab.id : undefined,
     guideId: tab.kind === DesktopDockKind.GUIDE ? tab.id : undefined,
-    filesTabId: tab.kind === DesktopDockKind.FILES && tab.id !== DesktopDockKind.FILES ? tab.id : undefined };
+    filesTabId: tab.kind === DesktopDockKind.FILES && tab.id !== DesktopDockKind.FILES ? tab.id : undefined,
+    timelineTabId: tab.kind === DesktopDockKind.TIMELINE && tab.id !== DesktopDockKind.TIMELINE ? tab.id : undefined };
 }
 
 function savedTabId(tab: DesktopDockTab | undefined): string {
@@ -108,7 +111,11 @@ function restoreTab(row: Object | undefined): DesktopDockTab | undefined {
     return id === kind || new RegExp('^files:[a-zA-Z0-9-]{1,80}$').test(id) ?
       { id: id, kind: kind, title: '工作区文件' } : undefined;
   }
-  if (kind === DesktopDockKind.TIMELINE) { return { id: kind, kind: kind, title: getString(row, 'title') || '时间线' }; }
+  if (kind === DesktopDockKind.TIMELINE) {
+    const id = getString(row, 'timelineTabId') ?? kind;
+    return id === kind || new RegExp('^timeline:[a-zA-Z0-9-]{1,80}$').test(id) ?
+      { id: id, kind: kind, title: getString(row, 'title') || '时间线' } : undefined;
+  }
   if (kind === DesktopDockKind.TERMINAL) {
     const id = getString(row, 'terminalId');
     if (id && getString(row, 'terminalTabId')) { return desktopDockTerminalTab(id, getString(row, 'title') || '终端'); }
@@ -191,7 +198,7 @@ export function decodeDesktopDock(text: string): DesktopDockLayout {
       for (const saved of getArray(row, 'tabs') ?? []) {
         const tab = restoreTab(saved);
         if (tab !== undefined && !seen.has(tab.id) &&
-          ((tab.kind !== DesktopDockKind.GUIDE && tab.kind !== DesktopDockKind.FILES) ||
+          (!desktopDockUniquePage(tab.kind) ||
             !tabs.some((other: DesktopDockTab): boolean => other.kind === tab.kind))) {
           tabs.push(tab);
           seen.add(tab.id);

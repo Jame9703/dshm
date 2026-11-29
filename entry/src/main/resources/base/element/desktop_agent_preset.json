@@ -25,6 +25,7 @@
     {"name":"desktop_preset_default_broken","value":"加载失败"},
     {"name":"desktop_preset_default_broken_action","value":"加载失败: %1$s"},
     {"name":"desktop_preset_default_save_failed","value":"无法保存新任务的默认预设。"},
+    {"name":"desktop_preset_standard_unavailable","value":"标准模式不可用，请恢复该模式或选择其他可用模式。"},
     {"name":"desktop_preset_default_sync_failed","value":"默认预设已保存，但无法应用到当前空白会话。"}
   ]
 }
