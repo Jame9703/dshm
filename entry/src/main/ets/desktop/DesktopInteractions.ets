@@ -53,6 +53,7 @@ interface DesktopQuestionState {
   held: boolean;
   hidden: boolean;
   submitted?: boolean;
+  error?: string;
 }
 
 interface DesktopContinuedAnswer {
@@ -111,9 +112,14 @@ export interface DesktopInteraction {
   questionHidden?: boolean;
   questionHeld?: boolean;
   questionReceipt?: DesktopQuestionReceiptPhase;
+  questionError?: string;
   waitReady?: boolean;
   waitDeadline?: number;
   waitPausedMs?: number;
+}
+
+export function desktopIsOrdinaryQuestion(row: DesktopInteraction | undefined): boolean {
+  return row?.kind === 'question' && row.applicationApproval === undefined && row.planReview === undefined;
 }
 
 const RECOMMENDED = new RegExp('\\s*(?:\\((?:recommended|推荐)\\)|（(?:recommended|推荐)）)\\s*$', 'i');
@@ -641,12 +647,20 @@ export class DesktopInteractions {
     return event?.kind === 'question' && event.sessionId === this.selected ? event : undefined;
   }
 
+  isOrdinaryQuestion(id: string): boolean {
+    return desktopIsOrdinaryQuestion(this.questionRow(id));
+  }
+
   private questionState(row: DesktopInteraction): DesktopQuestionState {
     const existing = this.readQuestionState(row);
     if (existing !== undefined) { return existing; }
     const state: DesktopQuestionState = { held: false, hidden: false };
     this.questionStates.set(this.questionKey(row), state);
     return state;
+  }
+
+  private setOrdinaryQuestionError(row: DesktopInteraction, problem: string): void {
+    if (desktopIsOrdinaryQuestion(row)) { this.questionState(row).error = problem; }
   }
 
   private answeringContinued(row: DesktopInteraction): boolean {
@@ -668,13 +682,16 @@ export class DesktopInteractions {
 
   saveQuestion(id: string, progress: DesktopQuestionProgress, engage: boolean): void {
     const row = this.questionRow(id);
-    if (row === undefined || this.pendingReceipt(row) !== undefined || this.answeringContinued(row)) { return; }
+    if (row === undefined || this.pendingReceipt(row) !== undefined || this.settling.has(row) ||
+      this.answeringContinued(row)) { return; }
     const state = this.questionState(row);
     state.progress = progress;
+    const hadError = !!state.error;
+    state.error = '';
     const startedHold = engage && row.timed && !state.held;
     if (startedHold) { state.held = true; }
     this.persistQuestion(row, state);
-    if (startedHold) { this.publish(); }
+    if (startedHold || hadError) { this.publish(); }
   }
 
   holdQuestion(id: string): void {
@@ -706,7 +723,8 @@ export class DesktopInteractions {
     const row = this.questionRow(id);
     if (row === undefined) { return '这项提问已结束'; }
     if (row.applicationApproval !== undefined) { return '请在审批卡中选择权限范围'; }
-    if (this.pendingReceipt(row) !== undefined || this.answeringContinued(row)) { return '正在提交这项回答'; }
+    if (this.pendingReceipt(row) !== undefined || this.settling.has(row) ||
+      this.answeringContinued(row)) { return '正在提交这项回答'; }
     if (row.callId) {
       this.questionState(row).hidden = true;
       if (this.questionFocus === id) { this.questionFocus = ''; }
@@ -719,7 +737,7 @@ export class DesktopInteractions {
   reopenQuestion(id: string): void {
     const row = this.questionRow(id);
     if (row === undefined) { return; }
-    if (this.pendingReceipt(row) === undefined && !this.answeringContinued(row)) {
+    if (this.pendingReceipt(row) === undefined && !this.settling.has(row) && !this.answeringContinued(row)) {
       const state = this.questionState(row);
       state.hidden = false;
       state.submitted = false;
@@ -765,13 +783,16 @@ export class DesktopInteractions {
     });
     const submission: DesktopContinuedAnswer = { releaseSender: releaseSender };
     state.submissions.set(event.callId, submission);
+    this.setOrdinaryQuestionError(event, '');
     this.publish();
     const request = this.actions.call('userQuestions/answer', {
       'agentId': event.sessionId, 'callId': event.callId, 'answer': encoded
     }).then((rpc: RpcResult): string => {
       if (state.submissions.get(event.callId) !== submission) { return ''; }
       if (!rpc.ok || rpc.value !== true) {
-        return rpc.error?.message ?? '宿主未接受回答，提问可能已由其他客户端处理';
+        const error = rpc.error?.message ?? '宿主未接受回答，提问可能已由其他客户端处理';
+        this.setOrdinaryQuestionError(event, error);
+        return error;
       }
       this.hideSubmittedQuestion(event);
       return '';
@@ -799,12 +820,14 @@ export class DesktopInteractions {
     const receipt: DesktopQuestionReceipt = { event: event, phase: 'sending', carrierEnded: false, claimEnded: false,
       releaseSender: releaseSender };
     this.questionReceipts.set(key, receipt);
+    this.setOrdinaryQuestionError(event, '');
     this.holdQuestion(event.id);
     this.publish();
     const error = await Promise.race<Promise<string>[]>([this.send(event.id, 'result', encoded), projected]);
     if (this.questionReceipts.get(key) === receipt && receipt.phase === 'sending') {
       if (error && !receipt.carrierEnded) {
         this.questionReceipts.delete(key);
+        this.setOrdinaryQuestionError(event, error);
       } else {
         receipt.phase = error ? 'confirming' : 'sent';
       }
@@ -823,15 +846,19 @@ export class DesktopInteractions {
     });
     this.settling.set(event, releaseSender);
     if (event.kind === 'approval') { event.approvalError = ''; }
-    if (event.kind === 'approval' || event.applicationApproval !== undefined) { this.publish(); }
+    this.setOrdinaryQuestionError(event, '');
+    const presentOperation = event.kind === 'approval' || event.applicationApproval !== undefined ||
+      desktopIsOrdinaryQuestion(event);
+    if (presentOperation) { this.publish(); }
     const error = await Promise.race<Promise<string>[]>([this.send(id, kind, value), withdrawn]);
     if (this.settling.get(event) !== releaseSender) { return ''; }
     this.settling.delete(event);
     if (error.length === 0 && this.events.get(id) === event && this.events.delete(id)) {
       if (clearDraft) { this.forgetQuestion(this.questionKey(event), false); }
       this.publish();
-    } else if ((event.kind === 'approval' || event.applicationApproval !== undefined) && this.events.get(id) === event) {
+    } else if (presentOperation && this.events.get(id) === event) {
       if (event.kind === 'approval') { event.approvalError = error; }
+      this.setOrdinaryQuestionError(event, error);
       this.publish();
     }
     return error;
@@ -968,12 +995,12 @@ export class DesktopInteractions {
       const state = this.readQuestionState(row);
       const claim = claims.get(row.id) ?? this.retainedClaims.get(row.id);
       const receipt = this.questionReceipts.get(this.questionKey(row));
-      const phase = this.answeringContinued(row) ? 'sending' :
+      const phase = this.answeringContinued(row) || (desktopIsOrdinaryQuestion(row) && this.settling.has(row)) ? 'sending' :
         row.continued ? (receipt?.phase === 'resubmit' ? receipt.phase : undefined) : this.pendingReceipt(row)?.phase;
       return { id: row.id, sessionId: row.sessionId, callId: row.callId, tool: row.tool, reason: row.reason,
         kind: row.kind, questions: row.questions, continued: row.continued, timed: row.timed,
         presentationOrder: row.presentationOrder,
-        planReview: row.planReview, reviewHidden: row.reviewHidden, questionReceipt: phase,
+        planReview: row.planReview, reviewHidden: row.reviewHidden, questionReceipt: phase, questionError: state?.error,
         applicationApproval: row.applicationApproval, approvalSubmitting: this.settling.has(row),
         applicationApprovalCopy: row.applicationApproval === undefined ? undefined :
           applicationApprovalCopy(row.applicationApproval, (this.owner ?? this).locale),

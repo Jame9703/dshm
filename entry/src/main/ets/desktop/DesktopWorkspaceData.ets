@@ -145,7 +145,8 @@ export class DesktopWorkspaceData {
   private active: boolean = true;
   private workspaceReady: boolean = false;
   private sessionsReady: boolean = false;
-  private refreshVersion: number = 0;
+  private sessionRefreshWaiters: (() => void)[] = [];
+  private refreshingSessions: boolean = false;
   private workspaceError: string = '';
   private sessionError: string = '';
   private workspaces: DesktopWorkspaceRow[] = [];
@@ -702,8 +703,34 @@ export class DesktopWorkspaceData {
     this.connection.stop();
   }
 
-  private async refreshSessions(): Promise<void> {
-    const version: number = ++this.refreshVersion;
+  private refreshSessions(): Promise<void> {
+    if (!this.active) { return Promise.resolve(); }
+    return new Promise<void>((resolve: () => void): void => {
+      this.sessionRefreshWaiters.push(resolve);
+      if (!this.refreshingSessions) { this.drainSessionRefreshes(); }
+    });
+  }
+
+  private async drainSessionRefreshes(): Promise<void> {
+    this.refreshingSessions = true;
+    while (this.sessionRefreshWaiters.length > 0) {
+      const waiters = this.sessionRefreshWaiters;
+      this.sessionRefreshWaiters = [];
+      try {
+        if (this.active) { await this.readSessionList(); }
+      } catch (_) {
+        if (this.active && this.sessionRefreshWaiters.length === 0) {
+          this.sessionError = '无法读取会话列表';
+          this.publish();
+        }
+      } finally {
+        waiters.forEach((resolve: () => void): void => { resolve(); });
+      }
+    }
+    this.refreshingSessions = false;
+  }
+
+  private async readSessionList(): Promise<void> {
     const empty: Record<string, Object> = {};
     const args: Object | undefined = sessionListPayload(empty);
     if (args === undefined) {
@@ -712,9 +739,8 @@ export class DesktopWorkspaceData {
       return;
     }
     const result = await this.connection.call(sessionListEndpoint(), args);
-    if (!this.active || version !== this.refreshVersion) {
-      return;
-    }
+    // Changes received during this read share the next snapshot.
+    if (!this.active || this.sessionRefreshWaiters.length > 0) { return; }
     if (result.ok) {
       this.sessions = projectSessionList(result.value).items;
       this.sessions.forEach((row: SessionListItem): void => { this.unlistedRunning.delete(row.id); });

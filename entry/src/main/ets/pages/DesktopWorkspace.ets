@@ -5083,7 +5083,8 @@ struct DesktopWorkspace {
           onAnswer: (id: string, answers: DesktopQuestionAnswer[]): void => {
             const interactions = this.data?.interactions;
             if (interactions !== undefined) {
-              this.chatAction((): Promise<string> => interactions.answer(id, answers));
+              if (interactions.isOrdinaryQuestion(id)) { interactions.answer(id, answers); }
+              else { this.chatAction((): Promise<string> => interactions.answer(id, answers)); }
             }
           },
           onQuestionProgress: (id: string, progress: DesktopQuestionProgress, engage: boolean): void => {
@@ -5094,8 +5095,7 @@ struct DesktopWorkspace {
             this.data?.interactions.setQuestionFocus(id, focused);
           },
           onQuestionClose: (id: string): void => {
-            const interactions = this.data?.interactions;
-            if (interactions !== undefined) { this.chatAction((): Promise<string> => interactions.closeQuestion(id)); }
+            this.data?.interactions.closeQuestion(id);
           },
           onQuestionResume: (id: string): void => { this.data?.interactions.reopenQuestion(id); },
           onPlanDecision: (id: string, approve: boolean): void => {

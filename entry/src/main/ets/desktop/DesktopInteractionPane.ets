@@ -4,6 +4,7 @@ import { StartupFrameCallback } from '../common/DesktopStartup';
 import { MarkdownRenderer } from '../view/MarkdownRenderer';
 import { DesktopApprovalCard } from './DesktopApprovalCard';
 import { desktopMenuOptions } from './DesktopMenuOptions';
+import { desktopIsOrdinaryQuestion } from './DesktopInteractions';
 import type { DesktopApplicationApproval, DesktopInteraction, DesktopQuestion, DesktopQuestionAnswer,
   DesktopQuestionOption } from './DesktopInteractions';
 import type { DesktopQuestionDraft, DesktopQuestionProgress } from './DesktopQuestionDrafts';
@@ -199,7 +200,7 @@ export struct DesktopInteractionPane {
 
   private questionLocked(): boolean {
     const phase = this.request?.questionReceipt;
-    return this.busy || (phase !== undefined && phase !== 'resubmit');
+    return (this.busy && !desktopIsOrdinaryQuestion(this.request)) || (phase !== undefined && phase !== 'resubmit');
   }
 
   private questionCanSubmit(): boolean {
@@ -603,6 +604,9 @@ export struct DesktopInteractionPane {
           .fontSize(12).fontColor($r('sys.color.warning'))
       } else if (this.answerUnavailable) {
         Text($r('app.string.desktop_question_unavailable')).key('desktopQuestionUnavailable')
+          .fontSize(12).fontColor($r('sys.color.warning'))
+      } else if (this.request?.questionError) {
+        Text(this.request?.questionError ?? '').key('desktopQuestionError')
           .fontSize(12).fontColor($r('sys.color.warning'))
       }
       this.QuestionReceipt()

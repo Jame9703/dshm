@@ -325,9 +325,14 @@ export struct DesktopPluginSettings {
 
   private providerChoices(capability: string, field: string): MenuElement[] {
     const selected = this.field(WEB_SETTINGS, field);
-    const items: MenuElement[] = [{ value: '自动选择', action: (): void => {
-      if (selected) { this.choose(WEB_SETTINGS, field, ''); }
-    } }];
+    const items: MenuElement[] = [];
+    if (this.providerAllowsAutomatic(field)) {
+      items.push({ value: $r('app.string.desktop_web_provider_automatic'), action: (): void => {
+        if (this.canEdit() && this.providerAllowsAutomatic(field) && this.field(WEB_SETTINGS, field)) {
+          this.choose(WEB_SETTINGS, field, '');
+        }
+      } });
+    }
     const registered = desktopWebProviders(this.providers, capability);
     for (const row of registered) {
       items.push({ value: row.title, action: (): void => {
@@ -340,9 +345,13 @@ export struct DesktopPluginSettings {
     return items;
   }
 
-  private providerName(capability: string, field: string): string {
+  private providerAllowsAutomatic(field: string): boolean {
+    return getField(this.document(WEB_SETTINGS)?.base, field) === undefined;
+  }
+
+  private providerName(capability: string, field: string): ResourceStr {
     const selected = this.field(WEB_SETTINGS, field);
-    if (!selected) { return '自动选择'; }
+    if (!selected) { return $r('app.string.desktop_web_provider_automatic'); }
     const provider = desktopWebProviders(this.providers, capability)
       .find((row: DesktopWebProvider): boolean => row.id === selected);
     return provider?.title ?? (this.providers === undefined ? selected : selected + '（未加载）');

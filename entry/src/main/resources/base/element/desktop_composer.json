@@ -19,6 +19,10 @@
     {
       "name": "desktop_composer_sending",
       "value": "正在发送消息"
+    },
+    {
+      "name": "desktop_composer_commands",
+      "value": "添加文件或调用指令"
     }
   ]
 }
