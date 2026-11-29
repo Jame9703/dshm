@@ -12,12 +12,14 @@ export struct DesktopQuestionHistoryView {
   @Prop contentMaxWidth: number = 712;
   @Prop @Watch('rowChanged') row?: DesktopQuestionHistoryRow = undefined;
   @Prop review: boolean = false;
+  @Prop reviewPage: number = 0;
   @Prop bodySize: number = 14;
   @Prop bodyFamily: string = '';
   @Prop typography: DesktopTypography | undefined = undefined;
   onClose: () => void = (): void => {};
   onLink: (href: string) => void = (_href: string): void => {};
-  @State private page: number = 0;
+  onReviewPage: (sessionId: string, callId: string, page: number) => void =
+    (_sessionId: string, _callId: string, _page: number): void => {};
   @State private collapsed: boolean = false;
   @State private expanded: string[] = [];
   private lastRow: string = '';
@@ -27,23 +29,26 @@ export struct DesktopQuestionHistoryView {
   private rowChanged(): void {
     const id = this.row?.id ?? '';
     if (this.lastRow !== id) {
-      this.page = 0;
       this.collapsed = false;
       this.expanded = [];
     }
     this.lastRow = id;
-    this.page = Math.min(this.page, Math.max(0, (this.row?.questions.length ?? 0) - 1));
+  }
+
+  private page(): number {
+    return Math.max(0, Math.min(this.reviewPage, (this.row?.questions.length ?? 0) - 1));
   }
 
   private questions(): DesktopQuestionHistoryQuestion[] {
     const rows = this.row?.questions ?? [];
-    return this.review ? rows.slice(this.page, this.page + 1) : rows;
+    return this.review ? rows.slice(this.page(), this.page() + 1) : rows;
   }
 
   private changePage(page: number): void {
-    if (page >= 0 && page < (this.row?.questions.length ?? 0)) {
-      this.page = page;
+    const row = this.row;
+    if (row !== undefined && page >= 0 && page < row.questions.length) {
       this.expanded = [];
+      this.onReviewPage(row.sessionId, row.callId, page);
     }
   }
 
@@ -216,12 +221,12 @@ export struct DesktopQuestionHistoryView {
       }.key('desktopQuestionHistoryReviewBody').width('100%').constraintSize({ maxHeight: 260 }).align(Alignment.TopStart)
       Row({ space: 6 }) {
         this.IconButton($r('app.media.dsh_browser_chevron_left_outline'), 14, $r('app.string.desktop_question_previous'),
-          'desktopQuestionHistoryReviewPrevious', this.page > 0, (): void => { this.changePage(this.page - 1); })
-        Text(`${this.page + 1} / ${this.row?.questions.length ?? 0}`).key('desktopQuestionHistoryReviewPage')
+          'desktopQuestionHistoryReviewPrevious', this.page() > 0, (): void => { this.changePage(this.page() - 1); })
+        Text(`${this.page() + 1} / ${this.row?.questions.length ?? 0}`).key('desktopQuestionHistoryReviewPage')
           .fontSize(14).lineHeight(24).fontColor($r('sys.color.font_secondary'))
         this.IconButton($r('app.media.dsh_browser_chevron_right_outline'), 14, $r('app.string.desktop_question_next'),
-          'desktopQuestionHistoryReviewNext', this.page + 1 < (this.row?.questions.length ?? 0),
-          (): void => { this.changePage(this.page + 1); })
+          'desktopQuestionHistoryReviewNext', this.page() + 1 < (this.row?.questions.length ?? 0),
+          (): void => { this.changePage(this.page() + 1); })
       }.width('100%')
     }
   }
@@ -235,7 +240,7 @@ export struct DesktopQuestionHistoryView {
               Column({ space: 10 }) {
                 this.ReviewQuestion(question)
               }.width('100%').alignItems(HorizontalAlign.Start)
-            }, (question: DesktopQuestionHistoryQuestion): string => `${this.page}:${question.id}`)
+            }, (question: DesktopQuestionHistoryQuestion): string => `${this.page()}:${question.id}`)
           } else if (this.row.questions.length === 0) {
             if (this.review) {
               this.IconButton($r('app.media.dsh_dock_close'), 15, $r('app.string.desktop_question_hide'),

@@ -139,6 +139,7 @@ const STOP_MODIFIER_KEYS: number[] = [KeyCode.KEYCODE_SHIFT_LEFT, KeyCode.KEYCOD
 interface DesktopQuestionReviewSelection {
   callId: string;
   openedAfter: number;
+  page: number;
 }
 
 @Component
@@ -2247,6 +2248,14 @@ export struct DesktopConversationPane {
     return this.snapshot?.readQuestionHistory?.(review.callId);
   }
 
+  private setQuestionReviewPage(sessionId: string, callId: string, page: number): void {
+    const selection = this.reviewedQuestion;
+    const row = this.questionReview();
+    if (selection === undefined || row === undefined || row.sessionId !== sessionId || row.callId !== callId ||
+      !Number.isInteger(page) || page < 0 || page >= row.questions.length || page === selection.page) { return; }
+    this.reviewedQuestion = { callId: selection.callId, openedAfter: selection.openedAfter, page: page };
+  }
+
   private openToolQuestion(callId: string): boolean {
     const live = this.interactions.find((row: DesktopInteraction): boolean =>
       !!callId && row.callId === callId && row.sessionId === this.snapshot?.sessionId && row.kind === 'question' &&
@@ -2261,7 +2270,9 @@ export struct DesktopConversationPane {
     // History joins the same priority as ordinary pending questions. Publishing one later takes the seat.
     const openedAfter = this.interactions.reduce((last: number, row: DesktopInteraction): number =>
       Math.max(last, row.presentationOrder ?? 0), 0);
-    this.reviewedQuestion = { callId: callId, openedAfter: openedAfter };
+    const previous = this.reviewedQuestion;
+    const page = previous !== undefined && previous.callId === callId ? previous.page : 0;
+    this.reviewedQuestion = { callId: callId, openedAfter: openedAfter, page: page };
     return true;
   }
 
@@ -3362,9 +3373,13 @@ export struct DesktopConversationPane {
       if (this.questionReview() !== undefined) {
         Row() {
           DesktopQuestionHistoryView({ row: this.questionReview(), review: true,
+            reviewPage: this.reviewedQuestion?.page ?? 0,
             contentMaxWidth: this.transcriptContentWidth(), bodySize: this.typography.textSize,
             bodyFamily: this.typography.textFamily, typography: this.typography,
             onLink: this.onLink,
+            onReviewPage: (sessionId: string, callId: string, page: number): void => {
+              this.setQuestionReviewPage(sessionId, callId, page);
+            },
             onClose: (): void => { this.reviewedQuestion = undefined; } })
         }.width('100%').padding({ left: TRANSCRIPT_SIDE_INSET, right: TRANSCRIPT_SIDE_INSET + this.sessionPanelInset(), bottom: 8 })
           .justifyContent(FlexAlign.Center)

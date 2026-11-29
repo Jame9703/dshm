@@ -1,10 +1,12 @@
 import { common } from '@kit.AbilityKit';
+import { KeyCode } from '@kit.InputKit';
 import { FeedbackRow } from 'appstate';
 import { copyText, shareText } from 'platform';
 import { DesktopRating } from './DesktopFeedback';
 import { DesktopReplyMedia, desktopReplyMediaText } from './DesktopReplyMedia';
 import { DesktopChatUsageTurn } from './DesktopChatUsage';
 import type { DesktopChatTurnUsage } from './DesktopChatUsageModel';
+import { desktopMenuOptions } from './DesktopMenuOptions';
 
 @Component
 export struct DesktopReplyActions {
@@ -19,8 +21,8 @@ export struct DesktopReplyActions {
   @Prop availableWidth: number = 420;
   @Prop feedbackRows: FeedbackRow[] = [];
   @Prop choosing: boolean = false;
-  @Prop canFork: boolean = false;
-  @Prop forking: boolean = false;
+  @Prop @Watch('hideForkHint') canFork: boolean = false;
+  @Prop @Watch('hideForkHint') forking: boolean = false;
   onFork: () => void = (): void => {};
   onWarm: () => void = (): void => {};
   onRating: (messageId: string, rating: DesktopRating) => void =
@@ -29,9 +31,11 @@ export struct DesktopReplyActions {
   @State private mediaTextAvailable: boolean = false;
   @State private reading: boolean = false;
   @State private sharing: boolean = false;
+  @State private forkHintOpen: boolean = false;
   private plainText: string = '';
   private mounted: boolean = false;
   private resetCopy: number = -1;
+  private forkHintPinned: boolean = false;
   private stopObservingMedia?: () => void;
 
   aboutToAppear(): void {
@@ -42,6 +46,7 @@ export struct DesktopReplyActions {
 
   aboutToDisappear(): void {
     this.mounted = false;
+    this.hideForkHint();
     this.stopObservingMedia?.();
     this.stopObservingMedia = undefined;
     if (this.resetCopy !== -1) { clearTimeout(this.resetCopy); }
@@ -52,6 +57,7 @@ export struct DesktopReplyActions {
   }
 
   private observeMedia(): void {
+    this.hideForkHint();
     this.stopObservingMedia?.();
     this.stopObservingMedia = undefined;
     if (!this.mounted) { return; }
@@ -129,6 +135,50 @@ export struct DesktopReplyActions {
     this.resetCopy = setTimeout((): void => { this.copied = false; this.resetCopy = -1; }, 1600);
   }
 
+  private hideForkHint(): void {
+    this.forkHintPinned = false;
+    this.forkHintOpen = false;
+  }
+
+  private forkHintInteraction(show: boolean): void {
+    if (this.forking) { return; }
+    if (show) { this.forkHintOpen = true; }
+    else if (!this.forkHintPinned) { this.hideForkHint(); }
+  }
+
+  private selectForkAction(): void {
+    if (!this.mounted || this.forking) { return; }
+    if (this.canFork) {
+      this.hideForkHint();
+      this.onFork();
+    } else if (this.forkHintPinned) {
+      this.hideForkHint();
+    } else {
+      this.forkHintPinned = true;
+      this.forkHintOpen = true;
+    }
+  }
+
+  private forkHintKey(event: KeyEvent): boolean {
+    if (!this.forkHintOpen || event.type !== KeyType.Down ||
+      (event.keyCode !== KeyCode.KEYCODE_ESCAPE && event.keyCode !== KeyCode.KEYCODE_TAB)) { return false; }
+    this.hideForkHint();
+    return event.keyCode === KeyCode.KEYCODE_ESCAPE;
+  }
+
+  private forkHintText(): Resource {
+    return this.canFork ? $r('app.string.desktop_reply_fork') : $r('app.string.desktop_reply_fork_unavailable');
+  }
+
+  @Builder
+  private ForkHint() {
+    Text(this.forkHintText())
+      .key((this.canFork ? 'desktopReplyForkHint-' : 'desktopReplyForkReason-') + this.messageId)
+      .fontSize(12).lineHeight(18).fontColor($r('sys.color.font_primary'))
+      .constraintSize({ maxWidth: 240 }).padding({ left: 9, right: 9, top: 5, bottom: 5 })
+      .hitTestBehavior(HitTestMode.None).accessibilityText(this.forkHintText())
+  }
+
   @Builder
   private Icon(resource: Resource) {
     Image(resource).width(16).height(16).supportSvg2(true).draggable(false).accessibilityLevel('no')
@@ -159,9 +209,18 @@ export struct DesktopReplyActions {
       Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
         this.Icon($r('app.media.dsh_session_branch_outline'))
       }.width(28).height(28).padding(0).borderRadius(7).focusOnTouch(false)
-        .enabled(this.canFork && !this.forking).key('desktopReplyFork-' + this.messageId)
-        .accessibilityText(this.canFork ? '在新对话中分支' : '仅可从已完成轮次的最后一条消息分支')
-        .onClick(this.onFork)
+        .enabled(!this.forking).key('desktopReplyFork-' + this.messageId)
+        .opacity(this.canFork && !this.forking ? 1 : 0.45)
+        .accessibilityText(this.forkHintText())
+        .onHover((hovered: boolean): void => { this.forkHintInteraction(hovered); })
+        .onFocus((): void => { this.forkHintInteraction(true); })
+        .onBlur((): void => { this.forkHintInteraction(false); })
+        .onKeyEvent((event: KeyEvent): boolean => this.forkHintKey(event))
+        .onClick((): void => { this.selectForkAction(); })
+        .bindPopup(this.forkHintOpen, { builder: this.ForkHint(), placement: Placement.Bottom,
+          targetSpace: 8, enableArrow: false, focusable: false, mask: false, autoCancel: true,
+          systemMaterial: desktopMenuOptions(Placement.Bottom).systemMaterial,
+          onStateChange: (event): void => { if (!event.isVisible) { this.hideForkHint(); } } })
       Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
         this.Icon(this.reading ? $r('app.media.dsh_cordis_stop_fill') : $r('app.media.dsh_reply_read_aloud'))
       }.width(24).height(24).padding(0).borderRadius(6).focusOnTouch(false)

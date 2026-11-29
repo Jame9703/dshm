@@ -1266,7 +1266,7 @@ struct DesktopWorkspace {
         action: (): void => { this.showRename(session.id, false, this.sessionLabel(session)); } },
       { value: unread ? '标为已读' : '标为未读', enabled: this.readingReady,
         icon: unread ? $r('app.media.dsh_session_mail_read_outline') : $r('app.media.dsh_session_mail_unread_outline'),
-        action: (): void => { this.markReading(session.id); } },
+        action: (): void => { this.markReading(session.id, !unread); } },
       { value: '分叉会话', icon: $r('app.media.dsh_session_branch_outline'),
         action: (): void => { this.forkFrom(session.id); } },
       { value: '复制 Session ID', icon: $r('app.media.dsh_session_copy'),
@@ -1491,10 +1491,10 @@ struct DesktopWorkspace {
     return this.unreadSessions.get(sessionId);
   }
 
-  private async markReading(sessionId: string): Promise<void> {
+  private async markReading(sessionId: string, unread?: boolean): Promise<void> {
     const data = this.data;
     if (data === undefined) { return; }
-    const problem = await data.reading.mark(sessionId);
+    const problem = await data.reading.mark(sessionId, unread);
     if (problem && this.data === data && this.pageActive) {
       this.getUIContext().getPromptAction().showToast({ message: problem });
     }

@@ -26,10 +26,6 @@ function readingRecord(raw?: Object): ReadingRecord | undefined {
     failed: getBoolean(raw, 'failed') === true };
 }
 
-function isUnread(row?: ReadingRecord): boolean {
-  return row !== undefined && (row.manualUnread || row.completedTurn > row.readTurn);
-}
-
 export class DesktopSessionReading {
   private readonly host: DesktopHostActions;
   private readonly listener: (items: DesktopUnreadSession[], ready: boolean) => void;
@@ -109,7 +105,8 @@ export class DesktopSessionReading {
       if (row === undefined) { return; }
       const previous = this.records.get(row.sessionId);
       this.records.set(row.sessionId, row);
-      if (isUnread(previous) !== isUnread(row) || (isUnread(row) && previous?.failed !== row.failed)) {
+      const unread = this.projectedUnread(row);
+      if (this.projectedUnread(previous) !== unread || (unread && previous?.failed !== row.failed)) {
         this.publish();
       }
     } else {
@@ -122,6 +119,7 @@ export class DesktopSessionReading {
   show(sessionId: string, loaded: boolean, receivedThrough: number, visible: boolean): void {
     if (this.sessionId === sessionId && this.historyLoaded === loaded &&
       this.receivedThrough === receivedThrough && this.visible === visible) { return; }
+    const previousView = this.viewingSession();
     if (this.sessionId !== sessionId) {
       this.sessionId = sessionId;
       this.entering = sessionId.length > 0;
@@ -133,7 +131,24 @@ export class DesktopSessionReading {
     this.historyLoaded = loaded;
     this.receivedThrough = receivedThrough;
     this.visible = visible;
+    const nextView = this.viewingSession();
+    if (previousView !== nextView &&
+      (this.hasNaturalReminder(previousView) || this.hasNaturalReminder(nextView))) { this.publish(); }
     this.schedule();
+  }
+
+  private viewingSession(): string {
+    return this.visible && this.historyLoaded ? this.sessionId : '';
+  }
+
+  private hasNaturalReminder(sessionId: string): boolean {
+    const row = this.records.get(sessionId);
+    return row !== undefined && !row.manualUnread && row.completedTurn > row.readTurn;
+  }
+
+  private projectedUnread(row?: ReadingRecord): boolean {
+    return row !== undefined && (row.manualUnread ||
+      (row.sessionId !== this.viewingSession() && row.completedTurn > row.readTurn));
   }
 
   private settleEntry(): void {
@@ -173,13 +188,14 @@ export class DesktopSessionReading {
     }
   }
 
-  async mark(sessionId: string): Promise<string> {
+  async mark(sessionId: string, unread?: boolean): Promise<string> {
     if (!this.ready) { return '阅读状态暂不可用'; }
     if (this.writing.has(sessionId)) { return ''; }
     this.writing.add(sessionId);
     const row = this.records.get(sessionId);
+    const markUnread = unread ?? !this.projectedUnread(row);
     try {
-      return await this.write(sessionId, isUnread(row) ? 'read' : 'unread', row?.completedTurn ?? 0);
+      return await this.write(sessionId, markUnread ? 'unread' : 'read', row?.completedTurn ?? 0);
     } finally {
       this.writing.delete(sessionId);
     }
@@ -195,7 +211,7 @@ export class DesktopSessionReading {
   private publish(): void {
     const items: DesktopUnreadSession[] = [];
     this.records.forEach((row: ReadingRecord): void => {
-      if (isUnread(row)) { items.push({ id: row.sessionId, failed: row.failed }); }
+      if (this.projectedUnread(row)) { items.push({ id: row.sessionId, failed: row.failed }); }
     });
     this.listener(items, this.ready);
   }
