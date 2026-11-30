@@ -6966,6 +6966,7 @@ struct DesktopWorkspace {
           }.width(0).height(0).visibility(Visibility.Hidden).accessibilityLevel('no')
         }
         DesktopShortcutDialog({ show: this.shortcutsOpen, panelWidth: Math.max(250, Math.min(480, this.workbenchWidth - 32)),
+          locale: this.sessionMenuLanguage,
           onClose: (): void => { this.shortcutsOpen = false; }, onChanged: (): void => this.reloadShortcutBindings() })
         if (this.archiveNotice !== undefined) {
           this.ArchiveNoticeContent(this.archiveNotice)

@@ -4,7 +4,7 @@ import { DesktopShortcut, desktopShortcutEqual, desktopShortcutFromEvent, deskto
   desktopShortcutRows, DesktopShortcutSaveStatus, EMPTY_DESKTOP_SHORTCUT, readDesktopShortcuts,
   saveDesktopShortcuts } from './DesktopShortcuts';
 import type { DesktopShortcutKey, DesktopShortcutOverride, DesktopShortcutRow, DesktopShortcutSettings } from './DesktopShortcuts';
-import { DESKTOP_FONT_SHORTCUT_ROWS, desktopFontSizeReserved } from './DesktopFontShortcutKey';
+import { desktopFontShortcutRows, desktopFontSizeReserved } from './DesktopFontShortcutKey';
 import type { DesktopFontShortcutFixed } from './DesktopFontShortcutKey';
 
 interface FixedShortcut {
@@ -24,6 +24,7 @@ const FIXED_MENUS: FixedShortcut[] = [
 
 @Component
 struct DesktopShortcutReference {
+  @Prop locale: string = 'en';
   onClose: () => void = () => {};
   onChanged: () => void = () => {};
   @State private rows: DesktopShortcutRow[] = [];
@@ -90,7 +91,7 @@ struct DesktopShortcutReference {
   }
 
   private fontShortcuts(): FixedShortcut[] {
-    return this.fixed(DESKTOP_FONT_SHORTCUT_ROWS.map((row: DesktopFontShortcutFixed): FixedShortcut =>
+    return this.fixed(desktopFontShortcutRows(this.locale).map((row: DesktopFontShortcutFixed): FixedShortcut =>
       ({ label: row.label, keys: row.keys })));
   }
 
@@ -403,6 +404,7 @@ struct DesktopShortcutReference {
 export struct DesktopShortcutDialog {
   @Prop @Watch('sync') show: boolean = false;
   @Prop panelWidth: number = 480;
+  @Prop locale: string = 'en';
   onClose: () => void = () => {};
   onChanged: () => void = () => {};
   private current: number = -1;
@@ -445,7 +447,7 @@ export struct DesktopShortcutDialog {
 
   @Builder
   private Content() {
-    DesktopShortcutReference({ onClose: this.onClose, onChanged: (): void => {
+    DesktopShortcutReference({ locale: this.locale, onClose: this.onClose, onChanged: (): void => {
       if (this.mounted) { this.onChanged(); }
     } })
   }

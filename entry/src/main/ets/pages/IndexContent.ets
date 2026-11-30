@@ -224,6 +224,7 @@ import { DesktopShortcut, desktopShortcutEqual, desktopShortcutFromEvent, deskto
   desktopShortcutValue, EMPTY_DESKTOP_SHORTCUT, readDesktopShortcuts } from '../desktop/DesktopShortcuts';
 import type { DesktopShortcutKey, DesktopShortcutRow } from '../desktop/DesktopShortcuts';
 import { desktopFontSizeStep } from '../desktop/DesktopFontShortcutKey';
+import { DESKTOP_LANGUAGE_PREFERENCE_KEY, desktopLanguageResolved } from '../desktop/DesktopLanguagePreferenceModel';
 import type { WorkspaceBrowserFacade } from '../view/WorkspaceBrowser';
 import type { FileTreeFacade } from '../view/FileTreePane';
 import { RightbarShell } from '../view/shell/RightbarShell';
@@ -1286,6 +1287,15 @@ export struct IndexContent {
     if (!this.desktopSettingsVisible || this.onStartPresetCreator === undefined) { return; }
     this.onStartPresetCreator();
     this.closeDesktopSettings();
+  }
+
+  /**
+   * 快捷键浮层用的界面语言：认当前同一宿主投影出的 `locale.preference`，
+   * 缺失时交给 `desktopLanguageResolved` 按系统语言解析（与 WebUI 一致）。
+   */
+  private desktopShortcutLocale(): string {
+    const item: SettingItem | undefined = this.settingItemOf(DESKTOP_LANGUAGE_PREFERENCE_KEY);
+    return desktopLanguageResolved(item === undefined ? 'system' : item.textValue);
   }
 
   private reloadDesktopShortcutKeys(): void {
@@ -2663,7 +2673,8 @@ export struct IndexContent {
           }
           .width('100%').height(54).alignItems(VerticalAlign.Top)
           .padding({ left: this.desktopSettingsCompact ? 16 : 24, right: this.desktopSettingsCompact ? 16 : 14 })
-          DesktopShortcutDialog({ show: this.desktopShortcutOpen, onClose: (): void => { this.desktopShortcutOpen = false; },
+          DesktopShortcutDialog({ show: this.desktopShortcutOpen, locale: this.desktopShortcutLocale(),
+            onClose: (): void => { this.desktopShortcutOpen = false; },
             onChanged: (): void => this.reloadDesktopShortcutKeys() })
         }
         Column() {
