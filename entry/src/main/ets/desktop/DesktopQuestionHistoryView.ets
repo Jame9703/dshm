@@ -15,6 +15,7 @@ export struct DesktopQuestionHistoryView {
   @Prop reviewPage: number = 0;
   @Prop bodySize: number = 14;
   @Prop bodyFamily: string = '';
+  @Prop locale: string = 'en';
   @Prop typography: DesktopTypography | undefined = undefined;
   onClose: () => void = (): void => {};
   onLink: (href: string) => void = (_href: string): void => {};
@@ -272,7 +273,7 @@ export struct DesktopQuestionHistoryView {
           .borderRadius(16).backgroundColor($r('app.color.workspace_panel'))
         if (!this.review) {
           DesktopUserMessageActions({ messageId: this.row.id, timestamp: this.row.time,
-            text: this.clipboard(), bodySize: this.bodySize, clockOnly: true })
+            text: this.clipboard(), bodySize: this.bodySize, clockOnly: true, locale: this.locale })
         }
       }
     }.key(this.review ? 'desktopQuestionHistoryReview' : 'desktopQuestionReply-' + (this.row?.callId ?? ''))

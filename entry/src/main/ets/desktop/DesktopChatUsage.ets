@@ -89,6 +89,7 @@ struct DesktopChatUsagePill {
   @Prop iconSize: number = 14;
   @Prop triggerHeight: number = 22;
   @Prop labelHidden: boolean = false;
+  onTriggerFocus?: (focused: boolean) => void;
   @Prop @Watch('readingGeometryChanged') availableWidth: number = 348;
   @State private popupVisible: boolean = false;
   @State private hovering: boolean = false;
@@ -111,6 +112,7 @@ struct DesktopChatUsagePill {
   aboutToDisappear(): void {
     this.observing = false;
     if (this.measuring >= 0) { clearTimeout(this.measuring); this.measuring = -1; }
+    this.onTriggerFocus?.(false);
     this.resetPill();
   }
 
@@ -207,6 +209,7 @@ struct DesktopChatUsagePill {
 
   private focusChanged(focused: boolean): void {
     this.labelFocused = focused;
+    this.onTriggerFocus?.(focused);
     if (focused) {
       this.cancelHoverDelay();
       this.showTip();
@@ -482,6 +485,7 @@ export struct DesktopChatUsageTurn {
   @Prop ownerKey: string = '';
   @Prop availableWidth: number = 348;
   @Prop narrow: boolean = false;
+  onTriggerFocus?: (focused: boolean) => void;
 
   private detail(): ChatUsageDetail[] {
     const data = this.usage;
@@ -500,7 +504,8 @@ export struct DesktopChatUsageTurn {
           titleValue: exactTokens(this.usage.totalTokens),
           label: $r('app.string.desktop_chat_usage_turn_label', desktopChatCompactTokens(this.usage.totalTokens)),
           detailRows: this.detail(), iconSize: 15, triggerHeight: 28,
-          labelHidden: this.narrow, availableWidth: this.availableWidth })
+          labelHidden: this.narrow, availableWidth: this.availableWidth,
+          onTriggerFocus: this.onTriggerFocus })
       }
     }.flexShrink(1)
   }

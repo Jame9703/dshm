@@ -1,23 +1,11 @@
 import { copyText } from 'platform';
 import { desktopMenuOptions } from './DesktopMenuOptions';
-import { desktopUserMessageClipboardText, desktopUserMessageClockParts } from './DesktopUserMessageActionsModel';
+import { desktopUserMessageClipboardText } from './DesktopUserMessageActionsModel';
+import { desktopMessageChromeCopy, desktopMessageClockText, observeDesktopMessageClock,
+  releaseDesktopMessageClock } from './DesktopMessageChrome';
 
 const COPY_FEEDBACK_MS: number = 1600;
 const TOOLTIP_DELAY_MS: number = 350;
-
-const calendarListeners: Set<(now: number) => void> = new Set<(now: number) => void>();
-let calendarTimer: number = -1;
-
-// All mounted messages share one local-midnight refresh.
-function scheduleCalendarRefresh(): void {
-  const midnight: Date = new Date();
-  midnight.setHours(24, 0, 0, 0);
-  calendarTimer = setTimeout((): void => {
-    const now: number = Date.now();
-    calendarListeners.forEach((listener: (now: number) => void): void => { listener(now); });
-    scheduleCalendarRefresh();
-  }, Math.max(1, midnight.getTime() - Date.now()));
-}
 
 @Component
 export struct DesktopUserMessageActions {
@@ -28,10 +16,12 @@ export struct DesktopUserMessageActions {
   @Prop messageHovered: boolean = false;
   @Prop bodySize: number = 14;
   @Prop clockOnly: boolean = false;
+  @Prop locale: string = 'en';
 
   @State private copied: boolean = false;
   @State private actionHovered: boolean = false;
   @State private actionFocused: boolean = false;
+  @State private barHovered: boolean = false;
   @State private pressing: boolean = false;
   @State private tooltipVisible: boolean = false;
   @State private now: number = Date.now();
@@ -39,41 +29,31 @@ export struct DesktopUserMessageActions {
   private copyTimer: number = -1;
   private tooltipTimer: number = -1;
   private copyGeneration: number = 0;
-  private readonly refreshCalendar: (now: number) => void = (now: number): void => { this.now = now; };
+  private readonly refreshClock: (now: number) => void = (now: number): void => { this.now = now; };
 
   aboutToAppear(): void {
     this.now = Date.now();
-    calendarListeners.add(this.refreshCalendar);
-    if (calendarTimer === -1) { scheduleCalendarRefresh(); }
+    observeDesktopMessageClock(this.refreshClock);
   }
 
   aboutToDisappear(): void {
     this.resetCopyState();
     this.dismissTooltip();
-    calendarListeners.delete(this.refreshCalendar);
-    if (calendarListeners.size === 0) {
-      clearTimeout(calendarTimer);
-      calendarTimer = -1;
-    }
+    releaseDesktopMessageClock(this.refreshClock);
   }
 
-  private clock(): ResourceStr {
-    const parts = desktopUserMessageClockParts(this.timestamp, this.now);
-    if (parts === undefined) { return ''; }
-    if (this.clockOnly || parts.sameDay) { return parts.hourMinute; }
-    if (parts.sameYear) {
-      return $r('app.string.desktop_user_message_clock_md', parts.month, parts.day, parts.hourMinute);
-    }
-    return $r('app.string.desktop_user_message_clock_ymd', parts.year, parts.month, parts.day, parts.hourMinute);
+  private clock(): string {
+    return desktopMessageClockText(this.timestamp, this.now, this.locale, this.clockOnly);
   }
 
-  private actionLabel(): Resource {
-    return this.copied ? $r('app.string.desktop_user_message_copied') : $r('app.string.desktop_trace_copy');
+  private actionLabel(): string {
+    const copy = desktopMessageChromeCopy(this.locale);
+    return this.copied ? copy.copied : copy.copy;
   }
 
   private revealed(): boolean {
-    return !this.revealOnHover || this.messageHovered || this.actionHovered || this.actionFocused ||
-      this.pressing || this.copied;
+    return !this.revealOnHover || this.messageHovered || this.barHovered || this.actionHovered ||
+      this.actionFocused || this.pressing || this.copied;
   }
 
   private dismissTooltip(): void {
@@ -160,5 +140,6 @@ export struct DesktopUserMessageActions {
           onStateChange: (event): void => { if (!event.isVisible) { this.dismissTooltip(); } } })
     }.key('desktopUserMessageActions-' + this.messageId)
       .height(this.bodySize + 14).opacity(this.revealed() ? 1 : 0)
+      .onHover((hovered: boolean): void => { this.barHovered = hovered; })
   }
 }

@@ -48,6 +48,9 @@ import { DesktopChatRunningStatus } from './DesktopChatRunningStatus';
 import { DesktopReasoningStickyHeader, DesktopReasoningStickyScroll } from './DesktopReasoningStickyHeader';
 import type { DesktopCompactionRow as DesktopCompactionInfo } from './DesktopCompactionModel';
 import { DesktopUserMessageActions } from './DesktopUserMessageActions';
+import { desktopMessageReveal } from './DesktopMessageReveal';
+import type { DesktopMessageReveal } from './DesktopMessageReveal';
+import { observeDesktopHoverPointer, releaseDesktopHoverPointer } from './DesktopHoverPointer';
 import { desktopTranscriptRows } from './DesktopTranscriptPresentation';
 import { DesktopTranscriptListSource } from './DesktopTranscriptListSource';
 import type { DesktopTranscriptListItem } from './DesktopTranscriptListSource';
@@ -275,6 +278,7 @@ export struct DesktopConversationPane {
   private transcriptListSession: string = '';
   @State private outlineWide: boolean = false;
   @State private sessionMenuCopy: DesktopSessionMenuCopy = desktopSessionMenuCopy('en');
+  @State private sessionLocale: string = 'en';
   @State private outlineHeight: number = 0;
   @State private outlineEndOffset: number = 0;
   @State private outlineItems: DesktopTurnOutlineItem[] = [];
@@ -286,8 +290,19 @@ export struct DesktopConversationPane {
   private outlineJumpGeneration: number = 0;
   @State private transcriptRows: DesktopTranscriptRow[] = [];
   @State private transcriptStatusRows: Map<string, DesktopTranscriptItem> = new Map();
-  @State private messageActionsHover: boolean = false;
-  @State private hoveredMessage: string = '';
+  @State private messageReveal: DesktopMessageReveal = { latestInputId: '', latestReplyId: '' };
+  @State private hoverPointer: boolean = false;
+  @State private hoveredRow: string = '';
+  @State private touchedActionRow: string = '';
+  private revealedRows?: DesktopTranscriptRow[];
+  private revealedEchoes?: DesktopSubmissionEcho[];
+  private revealedSteering?: DesktopSubmissionEcho[];
+  private revealedTurn?: DesktopTranscriptTurn;
+  private revealedLive: boolean = false;
+  private readonly onHoverPointer: (hover: boolean) => void = (hover: boolean): void => {
+    this.hoverPointer = hover;
+    if (!hover) { this.hoveredRow = ''; }
+  };
   private transcriptSource?: DesktopTranscriptItem[];
   private transcriptTurns?: DesktopTranscriptTurn[];
   private transcriptPolicy?: DesktopTranscriptPolicy;
@@ -464,11 +479,13 @@ export struct DesktopConversationPane {
       }
       this.updateConversationWidth();
     }
+    observeDesktopHoverPointer(this.onHoverPointer);
     this.syncSessionMenuLocale();
     this.onSnapshotChanged();
   }
 
   aboutToDisappear(): void {
+    releaseDesktopHoverPointer(this.onHoverPointer);
     this.stopSequence.reset();
     this.closeSessionTitleContext();
     this.resetComposerEnter();
@@ -552,7 +569,8 @@ export struct DesktopConversationPane {
       this.expandedReasoning = new Map<string, number[]>();
       this.expandedTranscriptDetails = [];
       this.compactionRequest++;
-      this.hoveredMessage = '';
+      this.hoveredRow = '';
+      this.touchedActionRow = '';
       this.expandedTeamCommands = [];
       this.inspectedTool = '';
       this.reviewedQuestion = undefined;
@@ -576,6 +594,8 @@ export struct DesktopConversationPane {
         !this.submissionEchoes?.some((previous: DesktopSubmissionEcho): boolean => previous.requestId === echo.requestId)) ?? false);
     this.submissionEchoes = echoes;
     this.refreshTranscript(!sameSession);
+    // Running/preparing state changes even when the settled transcript does not.
+    this.refreshMessageReveal();
     const commit = this.snapshot?.liveAssistantCommit;
     if (sameSession && attemptChanged && commit?.attemptId === previousAttempt && previousExpansion.length > 0) {
       this.retainLiveReasoning(commit.sequence, previousExpansion);
@@ -1234,6 +1254,44 @@ export struct DesktopConversationPane {
     const resetList = this.transcriptListSession !== this.sessionId;
     this.transcriptListSession = this.sessionId;
     this.transcriptList.replace(cells, resetList);
+    this.refreshMessageReveal();
+  }
+
+  /**
+   * A live or preparing turn is the last flow row, so no settled tail ends the
+   * chat yet. Reads the snapshot rather than the mirrored state fields because
+   * the reveal is refreshed before those mirrors are assigned in this pass.
+   */
+  private liveTailActive(): boolean {
+    const snapshot = this.snapshot;
+    if (snapshot === undefined) { return false; }
+    if (snapshot.partial.length > 0 || (snapshot.liveAttempt?.blocks?.length ?? 0) > 0) { return true; }
+    return snapshot.running || snapshot.runningHolding || snapshot.preparingTool.length > 0;
+  }
+
+  /**
+   * Resolves the two default-visible action bars once per projection (the WebUI
+   * `hover` / `always` reveal kinds) so List cells only read their own props.
+   */
+  private refreshMessageReveal(): void {
+    const snapshot = this.snapshot;
+    const turns = snapshot?.transcriptTurns;
+    const latestTurn = turns === undefined ? undefined : turns[turns.length - 1];
+    const live = this.liveTailActive();
+    if (this.revealedRows === this.transcriptRows && this.revealedEchoes === snapshot?.submissionEchoes &&
+      this.revealedSteering === snapshot?.inboxSteering && this.revealedTurn === latestTurn && this.revealedLive === live) {
+      return;
+    }
+    this.revealedRows = this.transcriptRows;
+    this.revealedEchoes = snapshot?.submissionEchoes;
+    this.revealedSteering = snapshot?.inboxSteering;
+    this.revealedTurn = latestTurn;
+    this.revealedLive = live;
+    const reveal = desktopMessageReveal(this.transcriptRows, this.submissionRows('transcript'),
+      this.submissionRows('steering'), live, latestTurn);
+    if (reveal.latestInputId === this.messageReveal.latestInputId &&
+      reveal.latestReplyId === this.messageReveal.latestReplyId) { return; }
+    this.messageReveal = reveal;
   }
 
   private transcriptDisclosure(turn: number): DesktopTranscriptDisclosure | undefined {
@@ -2710,7 +2768,9 @@ export struct DesktopConversationPane {
     const preference = this.locale;
     const systemLanguages: string[] = desktopSessionMenuExplicit(preference) ? [] :
       i18n.System.getPreferredLanguageList().concat([i18n.System.getSystemLanguage()]);
-    this.sessionMenuCopy = desktopSessionMenuCopy(desktopSessionMenuLocale(preference, systemLanguages));
+    const resolved = desktopSessionMenuLocale(preference, systemLanguages);
+    this.sessionLocale = resolved;
+    this.sessionMenuCopy = desktopSessionMenuCopy(resolved);
   }
 
   private sessionMenu(): MenuElement[] {
@@ -2876,7 +2936,7 @@ export struct DesktopConversationPane {
     if (item.questionReply !== undefined) {
       DesktopQuestionHistoryView({ row: this.transcriptStatusRows.get(item.id)?.questionReply ?? item.questionReply,
         contentMaxWidth: this.transcriptContentWidth(), bodySize: this.typography.textSize,
-        bodyFamily: this.typography.textFamily })
+        bodyFamily: this.typography.textFamily, locale: this.sessionLocale })
     } else if (item.contextMessage !== undefined) {
       this.ContextMessage(this.transcriptStatusRows.get(item.id)?.contextMessage ?? item.contextMessage)
     } else if (item.notice !== undefined) {
@@ -2915,6 +2975,8 @@ export struct DesktopConversationPane {
           availableWidth: this.transcriptWidth,
           forkAllowed: this.replyForkAllowed,
           canFork: item.replyTail.lastContentSeq === item.replyTail.messageSeq, forking: this.forking,
+          revealOnHover: this.hoverPointer && this.messageReveal.latestReplyId !== item.id,
+          messageHovered: this.hoveredRow === item.id || this.touchedActionRow === item.id, locale: this.sessionLocale,
           onFork: (): void => { this.onFork(this.sessionId, item.replyTail?.endSeq ?? -1); },
           choosing: this.choosingFeedback, onWarm: (): void => { this.onWarmFeedback(this.sessionId); },
           onRating: (messageId: string, rating: DesktopRating): Promise<DesktopRatingFailure> =>
@@ -2927,6 +2989,10 @@ export struct DesktopConversationPane {
           }, (card: DesktopActionCard): string => card.id)
         }
       }.width('100%').constraintSize({ maxWidth: this.transcriptContentWidth() })
+        .onHover((active: boolean): void => { this.hoverRow(item.id, active); })
+        .onTouch((event: TouchEvent): void => { this.revealRowOnTouch(item.id, event); })
+        .parallelGesture(TapGesture().allowedTypes([SourceTool.Finger, SourceTool.Pen])
+          .onAction((): void => { this.touchedActionRow = item.id; }))
     } else if (item.inheritedHistory === true) {
       Row({ space: 8 }) {
         Divider().layoutWeight(1).color($r('app.color.workspace_border'))
@@ -3220,8 +3286,9 @@ export struct DesktopConversationPane {
           this.PlainUserMessage(item, pendingInbox ? '' : this.snapshot?.sessionId ?? '', new TextController())
         }
         DesktopUserMessageActions({ messageId: item.id, timestamp: item.at, text: userCopyText,
-          bodySize: this.typography.textSize, revealOnHover: this.messageActionsHover,
-          messageHovered: this.hoveredMessage === item.id })
+          bodySize: this.typography.textSize, locale: this.sessionLocale,
+          revealOnHover: this.hoverPointer && this.messageReveal.latestInputId !== item.id,
+          messageHovered: this.hoveredRow === item.id || this.touchedActionRow === item.id })
       } else {
         if (assistantBlocks !== undefined) {
           if (((this.assistantReasoningFlags.get(item.id) ?? 0) & 1) !== 0) {
@@ -3250,18 +3317,40 @@ export struct DesktopConversationPane {
     .alignItems(item.speaker === Speaker.USER ? HorizontalAlign.End : HorizontalAlign.Start)
     .onHover((active: boolean): void => {
       if (item.speaker !== Speaker.USER) { return; }
-      if (active) {
-        this.messageActionsHover = true;
-        this.hoveredMessage = item.id;
-      } else if (this.hoveredMessage === item.id) {
-        this.hoveredMessage = '';
-      }
+      this.hoverRow(item.id, active);
     })
     .onTouch((event: TouchEvent): void => {
-      if (item.speaker === Speaker.USER && event.type === TouchType.Down && event.source === SourceType.TouchScreen) {
-        this.messageActionsHover = false;
-      }
+      if (item.speaker !== Speaker.USER) { return; }
+      this.revealRowOnTouch(item.id, event);
     })
+    .parallelGesture(TapGesture().allowedTypes([SourceTool.Finger, SourceTool.Pen])
+      .onAction((): void => { if (item.speaker === Speaker.USER) { this.touchedActionRow = item.id; } }))
+  }
+
+  /**
+   * The WebUI reveal is row scoped: a hover-capable window keeps earlier rows
+   * hidden until their own row is hovered or focused, and a tap on a touch-only
+   * pointer reveals the tapped row so its actions stay reachable.
+   */
+  private hoverRow(id: string, active: boolean): void {
+    if (active) { this.hoveredRow = id; }
+    else if (this.hoveredRow === id) { this.hoveredRow = ''; }
+  }
+
+  private revealRowOnTouch(id: string, event: TouchEvent): void {
+    if (event.type === TouchType.Down && (event.source === SourceType.TouchScreen || event.sourceTool === SourceTool.Pen)) {
+      this.touchedActionRow = id;
+    }
+  }
+
+  private noteMessagePointer(event: MouseEvent): void {
+    if (event.action !== MouseAction.Move || event.sourceTool === SourceTool.Finger || event.sourceTool === SourceTool.Pen) {
+      return;
+    }
+    if (event.source === SourceType.Mouse || event.sourceTool === SourceTool.MOUSE || event.sourceTool === SourceTool.TOUCHPAD) {
+      this.hoverPointer = true;
+      this.touchedActionRow = '';
+    }
   }
 
   @Builder
@@ -3840,7 +3929,7 @@ export struct DesktopConversationPane {
           DesktopQuestionHistoryView({ row: this.questionReview(), review: true,
             reviewPage: this.reviewedQuestion?.page ?? 0,
             contentMaxWidth: this.transcriptContentWidth(), bodySize: this.typography.textSize,
-            bodyFamily: this.typography.textFamily, typography: this.typography,
+            bodyFamily: this.typography.textFamily, typography: this.typography, locale: this.sessionLocale,
             onLink: this.onLink,
             onReviewPage: (sessionId: string, callId: string, page: number): void => {
               this.setQuestionReviewPage(sessionId, callId, page);
@@ -3955,7 +4044,8 @@ export struct DesktopConversationPane {
       if (!this.embedded) {
         this.SessionPanel()
       }
-    }.width('100%').height('100%').onKeyEvent((event: KeyEvent): boolean => {
+    }.width('100%').height('100%').onMouse((event: MouseEvent): void => { this.noteMessagePointer(event); })
+      .onKeyEvent((event: KeyEvent): boolean => {
       if (event.type === KeyType.Down) { this.stopSequence.disarm(); }
       else if (event.type === KeyType.Up && event.keyCode === KeyCode.KEYCODE_ESCAPE) { this.stopSequence.release(event.deviceId); }
       if (this.sessionPanelDragSection !== undefined && event.type === KeyType.Down && event.keyCode === KeyCode.KEYCODE_ESCAPE) {

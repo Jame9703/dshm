@@ -7,6 +7,8 @@ import { DesktopReplyMedia, desktopReplyMediaText } from './DesktopReplyMedia';
 import { DesktopChatUsageTurn } from './DesktopChatUsage';
 import type { DesktopChatTurnUsage } from './DesktopChatUsageModel';
 import { desktopMenuOptions } from './DesktopMenuOptions';
+import { desktopMessageChromeCopy, desktopMessageClockText, observeDesktopMessageClock,
+  releaseDesktopMessageClock } from './DesktopMessageChrome';
 
 @Component
 export struct DesktopReplyActions {
@@ -25,6 +27,9 @@ export struct DesktopReplyActions {
   @Prop @Watch('hideForkHint') forkAllowed: boolean = false;
   @Prop @Watch('hideForkHint') canFork: boolean = false;
   @Prop @Watch('hideForkHint') forking: boolean = false;
+  @Prop revealOnHover: boolean = false;
+  @Prop messageHovered: boolean = false;
+  @Prop locale: string = 'en';
   onFork: () => void = (): void => {};
   onWarm: () => void = (): void => {};
   onRating: (messageId: string, rating: DesktopRating) => Promise<DesktopRatingFailure> =
@@ -36,6 +41,10 @@ export struct DesktopReplyActions {
   @State private forkHintOpen: boolean = false;
   @State private ratingFailure: DesktopRatingFailure = DesktopRatingFailure.NONE;
   @State private ratingPending: boolean = false;
+  @State private barHovered: boolean = false;
+  @State private focusDepth: number = 0;
+  @State private usageFocused: boolean = false;
+  @State private now: number = Date.now();
   private plainText: string = '';
   private mounted: boolean = false;
   private resetCopy: number = -1;
@@ -43,19 +52,24 @@ export struct DesktopReplyActions {
   private stopObservingMedia?: () => void;
   private ratingSeeded: boolean = false;
   private ratingGeneration: number = 0;
+  private readonly refreshClock: (now: number) => void = (now: number): void => { this.now = now; };
 
   aboutToAppear(): void {
     this.mounted = true;
+    this.now = Date.now();
+    observeDesktopMessageClock(this.refreshClock);
     this.updateMediaText();
     this.observeMedia();
   }
 
   aboutToDisappear(): void {
     this.mounted = false;
+    this.usageFocused = false;
     this.resetRating();
     this.hideForkHint();
     this.stopObservingMedia?.();
     this.stopObservingMedia = undefined;
+    releaseDesktopMessageClock(this.refreshClock);
     if (this.resetCopy !== -1) { clearTimeout(this.resetCopy); }
   }
 
@@ -66,6 +80,9 @@ export struct DesktopReplyActions {
   private observeMedia(): void {
     this.hideForkHint();
     this.resetRating();
+    this.resetCopyFeedback();
+    this.focusDepth = 0;
+    this.usageFocused = false;
     this.stopObservingMedia?.();
     this.stopObservingMedia = undefined;
     if (!this.mounted) { return; }
@@ -163,8 +180,33 @@ export struct DesktopReplyActions {
   }
 
   private clock(): string {
-    const date = new Date(this.timestamp);
-    return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+    return desktopMessageClockText(this.timestamp, this.now, this.locale, false);
+  }
+
+  private copyLabel(): string {
+    const copy = desktopMessageChromeCopy(this.locale);
+    return this.copied ? copy.copied : copy.copy;
+  }
+
+  private revealed(): boolean {
+    return !this.revealOnHover || this.messageHovered || this.barHovered || this.focusDepth > 0 ||
+      this.usageFocused || this.copied;
+  }
+
+  private noteFocus(focused: boolean): void {
+    if (focused) {
+      this.focusDepth++;
+    } else if (this.focusDepth > 0) {
+      this.focusDepth--;
+    }
+  }
+
+  private resetCopyFeedback(): void {
+    if (this.resetCopy !== -1) {
+      clearTimeout(this.resetCopy);
+      this.resetCopy = -1;
+    }
+    this.copied = false;
   }
 
   private async copyReply(): Promise<void> {
@@ -231,7 +273,8 @@ export struct DesktopReplyActions {
       .key(keyPrefix + (this.selected(rating) ? 'Active-' : '-') + this.messageId)
       .accessibilityText(this.selected(rating) ? $r('app.string.desktop_reply_rating_remove') : label)
       .accessibilitySelected(this.selected(rating))
-      .onFocus((): void => { this.warmRating(); })
+      .onFocus((): void => { this.noteFocus(true); this.warmRating(); })
+      .onBlur((): void => { this.noteFocus(false); })
       .onHover((hovered: boolean): void => { if (hovered) { this.warmRating(); } })
       .onClick((): void => { this.chooseRating(rating); })
   }
@@ -241,7 +284,9 @@ export struct DesktopReplyActions {
       Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
         this.Icon(this.copied ? $r('app.media.dsh_dock_check') : $r('app.media.dsh_session_copy'))
       }.width(28).height(28).padding(0).borderRadius(7).focusOnTouch(false)
-        .key('desktopReplyCopy-' + this.messageId).accessibilityText(this.copied ? '已复制' : '复制')
+        .key('desktopReplyCopy-' + this.messageId).accessibilityText(this.copyLabel())
+        .onFocus((): void => { this.noteFocus(true); })
+        .onBlur((): void => { this.noteFocus(false); })
         .onClick((): void => { this.copyReply(); })
       this.Rate(DesktopRating.POSITIVE, $r('app.media.dsh_feedback_like_outline'),
         $r('app.media.dsh_feedback_like_fill'), $r('app.string.desktop_reply_rating_good'), 'desktopReplyLike')
@@ -259,8 +304,8 @@ export struct DesktopReplyActions {
           .opacity(this.canFork && !this.forking ? 1 : 0.45)
           .accessibilityText(this.forkHintText())
           .onHover((hovered: boolean): void => { this.forkHintInteraction(hovered); })
-          .onFocus((): void => { this.forkHintInteraction(true); })
-          .onBlur((): void => { this.forkHintInteraction(false); })
+          .onFocus((): void => { this.noteFocus(true); this.forkHintInteraction(true); })
+          .onBlur((): void => { this.noteFocus(false); this.forkHintInteraction(false); })
           .onKeyEvent((event: KeyEvent): boolean => this.forkHintKey(event))
           .onClick((): void => { this.selectForkAction(); })
           .bindPopup(this.forkHintOpen, { builder: this.ForkHint(), placement: Placement.Bottom,
@@ -274,6 +319,8 @@ export struct DesktopReplyActions {
         .enabled(this.replyMedia !== undefined && (this.mediaTextAvailable || this.reading))
         .key('desktopReplyReadAloud-' + this.messageId)
         .accessibilityText(this.reading ? $r('app.string.desktop_reply_stop_reading') : $r('app.string.desktop_reply_read_aloud'))
+        .onFocus((): void => { this.noteFocus(true); })
+        .onBlur((): void => { this.noteFocus(false); })
         .onClick((): void => { this.toggleReading(); })
       Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
         this.Icon($r('app.media.dsh_reply_share'))
@@ -281,15 +328,21 @@ export struct DesktopReplyActions {
         .enabled(this.mediaTextAvailable && !this.sharing)
         .key('desktopReplyShare-' + this.messageId)
         .accessibilityText($r('app.string.desktop_reply_share'))
+        .onFocus((): void => { this.noteFocus(true); })
+        .onBlur((): void => { this.noteFocus(false); })
         .onClick((): void => { this.shareReply(); })
       if (!this.compactUsage && this.turnUsage !== undefined) {
         DesktopChatUsageTurn({ usage: this.turnUsage, compact: this.compactUsage,
           ownerKey: this.scopeId + ':' + this.messageId, availableWidth: this.availableWidth,
-          narrow: this.availableWidth <= 480 })
+          narrow: this.availableWidth <= 480,
+          onTriggerFocus: (focused: boolean): void => { this.usageFocused = focused; } })
       }
-      if (this.timestamp > 0) {
-        Text(this.clock()).fontSize(12).fontColor($r('sys.color.font_tertiary')).margin({ left: 4 })
+      if (this.clock() !== '') {
+        Text(this.clock()).key('desktopReplyTime-' + this.messageId)
+          .fontSize(12).fontColor($r('sys.color.font_tertiary')).margin({ left: 4 })
       }
     }.width('100%').constraintSize({ maxWidth: this.contentMaxWidth })
+      .onHover((hovered: boolean): void => { this.barHovered = hovered; })
+      .opacity(this.revealed() ? 1 : 0)
   }
 }
