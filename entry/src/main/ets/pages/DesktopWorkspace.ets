@@ -1813,9 +1813,6 @@ struct DesktopWorkspace {
     if (key === DesktopShortcut.SETTINGS) { this.openSettings(); return true; }
     if (this.panel !== 'session' || !this.sessionId) { return false; }
     if (key === DesktopShortcut.RIGHT_SIDEBAR) { this.toggleRightDock(); return true; }
-    if (key === DesktopShortcut.SPLIT_DOCK && !this.rightDock.focusedFloat && this.rightDock.expanded && this.canSplitDock()) {
-      this.splitDock(); return true;
-    }
     if (key === DesktopShortcut.NEW_BROWSER) { this.openBrowser(this.rightDock.focus); return true; }
     const session = this.groups.find((group: DesktopWorkspaceGroup): boolean =>
       group.id === this.workspaceId)?.sessions.find((row: SessionListItem): boolean => row.id === this.sessionId);
@@ -1879,6 +1876,7 @@ struct DesktopWorkspace {
     const key = desktopShortcutFromEvent(event);
     const shortcut = this.shortcutBindings.find((row: DesktopShortcutRow): boolean =>
       (row.id === DesktopShortcut.NEW_TERMINAL || row.id === DesktopShortcut.FILES ||
+        row.id === DesktopShortcut.SPLIT_DOCK ||
         (pane !== undefined && desktopShortcutIsDockCommand(row.id))) &&
       !row.occupiedBy && desktopShortcutEqual(row.binding, key));
     if (shortcut === undefined) { return false; }
@@ -1890,6 +1888,16 @@ struct DesktopWorkspace {
     const target = pane !== undefined && tabId ? this.dockStoredTab(pane, tabId) : undefined;
     const stale = pane !== undefined && ((pane >= 0 && (dock === undefined || !this.rightDock.expanded)) ||
       ((tabId || pane < 0) && target === undefined));
+    if (shortcut.id === DesktopShortcut.SPLIT_DOCK) {
+      // A disabled split still owns the chord. Only its first key-down may change the dock.
+      if (!this.pressedDockShortcuts.has(key.code)) {
+        this.pressedDockShortcuts.add(key.code);
+        if (!stale && pane !== undefined && pane >= 0 && target !== undefined &&
+          (!fromPaneContainer || target.kind !== DesktopDockKind.TERMINAL)) { this.splitDock(); }
+      }
+      event.stopPropagation();
+      return true;
+    }
     // A key left unhandled by the terminal input during IME must not be handled by the enclosing pane.
     if (stale || (openPage && fromPaneContainer && target?.kind === DesktopDockKind.TERMINAL)) {
       if (openPage) { event.stopPropagation(); }
@@ -1941,8 +1949,7 @@ struct DesktopWorkspace {
     const row = this.shortcutBindings.find((item: DesktopShortcutRow): boolean => !item.occupiedBy &&
       desktopShortcutEqual(item.binding, key));
     return row !== undefined && [DesktopShortcut.REFERENCE, DesktopShortcut.SETTINGS,
-      DesktopShortcut.NEW_BROWSER, DesktopShortcut.RIGHT_SIDEBAR,
-      DesktopShortcut.SPLIT_DOCK].includes(row.id) && this.workspaceShortcut(row.id);
+      DesktopShortcut.NEW_BROWSER, DesktopShortcut.RIGHT_SIDEBAR].includes(row.id) && this.workspaceShortcut(row.id);
   }
 
   private eligibleSidebarSessions(sessions: SessionListItem[]): SessionListItem[] {

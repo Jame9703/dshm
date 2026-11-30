@@ -116,7 +116,7 @@ export function desktopShortcutLabels(key: DesktopShortcutKey): string[] {
 }
 
 export function desktopShortcutIsDockCommand(id: DesktopShortcut): boolean {
-  return id === DesktopShortcut.CLOSE_DOCK_TAB || id === DesktopShortcut.DOCK_FULLSCREEN ||
+  return id === DesktopShortcut.SPLIT_DOCK || id === DesktopShortcut.CLOSE_DOCK_TAB || id === DesktopShortcut.DOCK_FULLSCREEN ||
     id === DesktopShortcut.REFRESH_DOCK_PAGE;
 }
 
