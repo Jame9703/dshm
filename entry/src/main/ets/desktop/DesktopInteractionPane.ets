@@ -1,4 +1,5 @@
 import { KeyCode } from '@kit.InputKit';
+import { accessibility } from '@kit.AccessibilityKit';
 import { window } from '@kit.ArkUI';
 import { StartupFrameCallback } from '../common/DesktopStartup';
 import { MarkdownRenderer } from '../view/MarkdownRenderer';
@@ -39,10 +40,10 @@ export struct DesktopInteractionPane {
   onLink: (url: string) => void = (_url: string): void => {};
   @State private drafts: DesktopQuestionDraft[] = [];
   @State private questionIndex: number = 0;
-  @State private collapsed: boolean = false;
+  @State @Watch('syncQuestionFeedback') private collapsed: boolean = false;
   @State private expanded: number[] = [];
   @State private clippedCopy: number[] = [];
-  @State private validation: DesktopQuestionValidation = '';
+  @State @Watch('syncQuestionFeedback') private validation: DesktopQuestionValidation = '';
   @State private customFocused: boolean = false;
   @State private now: number = 0;
   @State private questionViewportHeight: number = 0;
@@ -51,6 +52,7 @@ export struct DesktopInteractionPane {
   @State private planApprovalHovered: boolean = false;
   private clock: number = -1;
   private mounted: boolean = false;
+  private lastQuestionFeedback: string = '';
   private planReviewFramePending: boolean = false;
   private composingCustom: boolean = false;
   private readonly customEnterPresses: Set<string> = new Set<string>();
@@ -97,12 +99,45 @@ export struct DesktopInteractionPane {
     });
     this.questionIndex = Math.min(progress?.index ?? 0, Math.max(0, request.questions.length - 1));
     this.syncClock();
+    this.syncQuestionFeedback();
   }
 
   private onRequestChanged(): void {
     this.syncClock();
     this.schedulePlanReview();
     if (this.validation === 'unavailable' && this.questionCanSubmit()) { this.validation = ''; }
+    this.syncQuestionFeedback();
+  }
+
+  private validationAnnouncement(): Resource | undefined {
+    switch (this.validation) {
+      case 'unanswered': return $r('app.string.desktop_question_unanswered');
+      case 'incomplete': return $r('app.string.desktop_question_incomplete');
+      case 'unavailable': return $r('app.string.desktop_question_unavailable');
+      default: return undefined;
+    }
+  }
+
+  private syncQuestionFeedback(): void {
+    const request = this.request;
+    if (!this.mounted || this.collapsed || request?.kind !== 'question' || request.questionHidden ||
+      request.planReview !== undefined || request.applicationApproval !== undefined) { return; }
+    const error = request.questionError?.trim() ?? '';
+    const resource = this.validationAnnouncement() ??
+      (!error && request.questionReceipt === 'resubmit' ? $r('app.string.desktop_question_receipt_resubmit') : undefined);
+    if (resource === undefined && !error) {
+      this.lastQuestionFeedback = '';
+      return;
+    }
+    const key = request.sessionId + '\u0000' + request.id + '\u0000' +
+      (resource === undefined ? 'text:' + error : 'resource:' + resource.id);
+    const bundle = this.getUIContext().getHostContext()?.applicationInfo.name;
+    if (key === this.lastQuestionFeedback || bundle === undefined) { return; }
+    this.lastQuestionFeedback = key;
+    const event = new accessibility.EventInfo('announceForAccessibilityNotInterrupt', bundle, 'common');
+    if (resource === undefined) { event.textAnnouncedForAccessibility = error; }
+    else { event.textResourceAnnouncedForAccessibility = resource; }
+    accessibility.sendAccessibilityEvent(event).catch((): void => {});
   }
 
   private schedulePlanReview(): void {
@@ -130,6 +165,7 @@ export struct DesktopInteractionPane {
 
   aboutToDisappear(): void {
     this.mounted = false;
+    this.lastQuestionFeedback = '';
     this.releaseAnswerFocus();
     try { this.questionViewportWindow?.off('windowSizeChange', this.questionViewportChanged); } catch (_) {}
     this.questionViewportWindow = undefined;

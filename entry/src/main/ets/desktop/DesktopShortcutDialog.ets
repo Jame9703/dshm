@@ -101,8 +101,17 @@ struct DesktopShortcutReference {
     this.retryBinding = undefined;
   }
 
+  private discardHeldShortcut(id: string): void {
+    if (this.editing !== id || this.pending.code === 0) { return; }
+    this.pending = EMPTY_DESKTOP_SHORTCUT;
+    this.preview = [];
+  }
+
   private recorderKey(event: KeyEvent, row: DesktopShortcutRow): boolean {
-    if (event.keyCode === KeyCode.KEYCODE_TAB) { return false; }
+    if (event.keyCode === KeyCode.KEYCODE_TAB) {
+      if (event.type === KeyType.Down) { this.discardHeldShortcut(row.id); }
+      return false;
+    }
     if (this.busy || this.editing !== row.id) { return true; }
     if (event.keyCode === KeyCode.KEYCODE_ESCAPE && event.type === KeyType.Down) {
       this.stopRecording();
@@ -253,6 +262,7 @@ struct DesktopShortcutReference {
                 }
               }, 0);
             })
+            .onBlur((): void => { this.discardHeldShortcut(row.id); })
             .onKeyPreIme((event: KeyEvent): boolean => this.recorderKey(event, row))
         } else {
           if (row.occupiedBy || row.binding.code === 0) {
