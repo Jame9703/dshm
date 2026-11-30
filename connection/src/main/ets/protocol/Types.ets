@@ -109,6 +109,29 @@ export interface DuplexStream {
   close: () => void;
 }
 
+export class RpcCancellation {
+  private stopped: boolean = false;
+  private readonly listeners: Set<() => void> = new Set<() => void>();
+
+  get cancelled(): boolean { return this.stopped; }
+
+  watch(listener: () => void): () => void {
+    if (this.stopped) {
+      listener();
+      return (): void => {};
+    }
+    this.listeners.add(listener);
+    return (): void => { this.listeners.delete(listener); };
+  }
+
+  cancel(): void {
+    if (this.stopped) { return; }
+    this.stopped = true;
+    this.listeners.forEach((listener: () => void): void => { listener(); });
+    this.listeners.clear();
+  }
+}
+
 /** 请求可选项 */
 export interface CallOptions {
   /** 超时毫秒数；缺省使用 ConnectionOptions.defaultTimeoutMs */
@@ -121,4 +144,6 @@ export interface CallOptions {
   sensitiveBody?: boolean;
   /** Expect the Host's bounded multipart reply with one `data` bytes attachment. */
   byteAttachment?: boolean;
+  /** Abort only this caller's request, including a pending authentication retry. */
+  cancellation?: RpcCancellation;
 }

@@ -11,8 +11,11 @@
 
 import { http } from '@kit.NetworkKit';
 import { BusinessError } from '@kit.BasicServicesKit';
+import { util } from '@kit.ArkTS';
+import lazy { rcp } from '@kit.RemoteCommunicationKit';
 import { isRecord } from './JsonValue';
 import { CookieJar, parseCookieString, parseSetCookieHeader } from './Cookies';
+import type { RpcCancellation } from './Types';
 
 /** HTTP 调用返回（区分「已获响应」与「载体失败」） */
 export interface HttpOutcome {
@@ -65,8 +68,7 @@ export class HttpClient {
    */
   async send(url: string, authority: string, post: boolean, body: string | ArrayBuffer | undefined,
     timeoutMs: number, collectCookies: boolean, responseLimit?: number, sensitiveBody?: boolean,
-    byteAttachment: boolean = false): Promise<HttpOutcome> {
-    const request: http.HttpRequest = http.createHttp();
+    byteAttachment: boolean = false, cancellation?: RpcCancellation): Promise<HttpOutcome> {
     const header: Record<string, string> = {};
     header['accept'] = byteAttachment ? 'multipart/form-data, application/json' : 'application/json, text/plain, */*';
     if (post) {
@@ -106,6 +108,12 @@ export class HttpClient {
         + ` bodyLen=${body === undefined ? 0 : body.length}`
         + (body === undefined || sensitiveBody ? '' : ` body=${body.substring(0, 120)}`));
     }
+    if (cancellation !== undefined && typeof body === 'string' && post && !byteAttachment) {
+      const reply = await this.sendCancellable(url, header, body, timeoutMs, responseLimit ?? 1024 * 1024, cancellation);
+      if (reply.responded && collectCookies) { this.harvestCookies(reply.responseHeader, reply.rawCookies, authority); }
+      return reply;
+    }
+    const request: http.HttpRequest = http.createHttp();
     try {
       const options: http.HttpRequestOptions = {
         method: post ? http.RequestMethod.POST : http.RequestMethod.GET,
@@ -149,6 +157,63 @@ export class HttpClient {
       request.destroy();
     }
     return outcome;
+  }
+
+  private async sendCancellable(url: string, headers: Record<string, string>, body: string, timeoutMs: number,
+    limit: number, cancellation: RpcCancellation): Promise<HttpOutcome> {
+    const failure = (message: string): HttpOutcome =>
+      ({ status: 0, body: '', responded: false, transportError: message, rawCookies: '' });
+    if (cancellation.cancelled) { return failure('请求已取消'); }
+    const chunks: ArrayBuffer[] = [];
+    let bytes = 0;
+    let exceeded = false;
+    let session: rcp.Session | undefined;
+    let stopWatching: (() => void) | undefined;
+    let stopResponse: () => void = (): void => {};
+    try {
+      session = rcp.createSession();
+      const transport = session;
+      const options: rcp.Configuration = {
+        transfer: { autoRedirect: false, timeout: { connectMs: timeoutMs, transferMs: timeoutMs } },
+        tracing: { httpEventsHandler: { onDataReceive: (chunk: ArrayBuffer, request?: rcp.Request): void => {
+          if (exceeded || cancellation.cancelled) { return; }
+          if (bytes + chunk.byteLength > limit) {
+            exceeded = true;
+            stopResponse();
+            try { transport.cancel(request); } catch (_) {}
+            return;
+          }
+          bytes += chunk.byteLength;
+          chunks.push(chunk);
+        } } }
+      };
+      const request = new rcp.Request(url, 'POST', headers, body, undefined, undefined, options);
+      const interrupted = new Promise<rcp.Response | undefined>((resolve): void => {
+        stopResponse = (): void => { resolve(undefined); };
+        stopWatching = cancellation.watch((): void => {
+          stopResponse();
+          try { transport.cancel(request); } catch (_) {}
+        });
+      });
+      const response = cancellation.cancelled ? undefined :
+        await Promise.race<rcp.Response | undefined>([transport.fetch(request), interrupted]);
+      if (exceeded) { return failure('宿主响应超过大小限制'); }
+      if (response === undefined || cancellation.cancelled) { return failure('请求已取消'); }
+      const payload = new Uint8Array(bytes);
+      let offset = 0;
+      for (const chunk of chunks) {
+        payload.set(new Uint8Array(chunk), offset);
+        offset += chunk.byteLength;
+      }
+      const text = util.TextDecoder.create('utf-8', { fatal: true }).decodeToString(payload);
+      return { status: response.statusCode, body: text, responded: true,
+        responseHeader: response.headers, rawCookies: '' };
+    } catch (_) {
+      return failure(exceeded ? '宿主响应超过大小限制' : (cancellation.cancelled ? '请求已取消' : '请求失败'));
+    } finally {
+      stopWatching?.();
+      try { session?.close(); } catch (_) {}
+    }
   }
 
   /** Stream an authenticated download to the caller's private staging file. */

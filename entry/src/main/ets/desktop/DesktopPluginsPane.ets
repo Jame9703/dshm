@@ -42,6 +42,8 @@ import { desktopPluginList } from './DesktopPluginListModel';
 import type { DesktopPluginListInput } from './DesktopPluginListModel';
 import { DesktopPluginArtwork, desktopPluginIcon } from './DesktopPluginArtwork';
 import { DesktopTimelineSettings } from './DesktopTimelineSettings';
+import { DesktopCotTranslationSettings } from './DesktopCotTranslationSettings';
+import { DESKTOP_COT_TRANSLATION_BUNDLE, DESKTOP_COT_TRANSLATION_NS } from './DesktopCotTranslationSettingsModel';
 import { DesktopCuaPermissionSettings } from './DesktopCuaPermissionSettings';
 import { DESKTOP_CUA_BUNDLE, readDesktopCuaPtc, readDesktopCuaSystem } from './DesktopCuaPermissionModel';
 import { DESKTOP_TIMELINE_BUNDLE, DESKTOP_TIMELINE_NS } from './DesktopTimelineSettingsModel';
@@ -459,7 +461,7 @@ export struct DesktopPluginsPane {
       this.basicScopes = desktopPluginConfigurationScopes(readDesktopPluginConfiguration(result.value).documents);
       this.optionalNamespaces = (getArray(result.value, 'namespaces') ?? [])
         .map((entry: Object): string => getString(entry, 'ns') ?? '')
-        .filter((id: string): boolean => id === WORKTREE_SETTINGS || id === DESKTOP_TIMELINE_NS);
+        .filter((id: string): boolean => id === WORKTREE_SETTINGS || id === DESKTOP_TIMELINE_NS || id === DESKTOP_COT_TRANSLATION_NS);
       this.restoreRequestedComponent();
     }
   }
@@ -2191,6 +2193,10 @@ export struct DesktopPluginsPane {
       if (this.detailName === DESKTOP_TIMELINE_BUNDLE && this.optionalNamespaces.includes(DESKTOP_TIMELINE_NS) &&
         this.bundles.some((bundle: DesktopPluginRow): boolean => bundle.id === this.detailName && bundle.enabled)) {
         DesktopTimelineSettings({ host: this.host })
+      }
+      if (this.detailName === DESKTOP_COT_TRANSLATION_BUNDLE && this.optionalNamespaces.includes(DESKTOP_COT_TRANSLATION_NS) &&
+        this.bundles.some((bundle: DesktopPluginRow): boolean => bundle.id === this.detailName && bundle.enabled)) {
+        DesktopCotTranslationSettings({ host: this.host })
       }
       if (this.detailName === DESKTOP_CUA_BUNDLE &&
         this.bundles.some((bundle: DesktopPluginRow): boolean => bundle.id === this.detailName && bundle.enabled)) {

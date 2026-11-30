@@ -29,6 +29,7 @@ import { DESKTOP_PRESET_SETTINGS_NS } from './DesktopPresetDefaults';
 import { DESKTOP_PERMISSION_SETTINGS_NS } from './DesktopGeneralHostPreferences';
 import type { DesktopCodingToolsSnapshot } from './DesktopCodingTools';
 import { desktopAccountLocale } from './DesktopAccountClient';
+import { DESKTOP_COT_TRANSLATION_NS } from './DesktopCotTranslationSettingsModel';
 import type { DesktopAccountNotice } from './DesktopAccountNotices';
 import { DesktopInteractions } from './DesktopInteractions';
 import type { DesktopInteraction } from './DesktopInteractions';
@@ -324,8 +325,10 @@ export class DesktopWorkspaceData {
               binding.conversation.invalidatePermissions();
             });
           } else if (event === 'deepseek-account/session-expired') {
+            this.actions.invalidateReasoningTranslation();
             this.onAccountSessionNotice(this, DesktopAccountSessionNotice.SESSION_EXPIRED);
           } else if (event === 'deepseek-account/model-sign-in-required') {
+            this.actions.invalidateReasoningTranslation();
             this.onAccountSessionNotice(this, DesktopAccountSessionNotice.MODEL_SIGN_IN_REQUIRED);
           }
         }
@@ -354,6 +357,11 @@ export class DesktopWorkspaceData {
         if (event === EVENT_SETTINGS_DOCUMENT_UPDATED) {
           const change = getArray(frame, 'args');
           const namespace = change?.[0];
+          if (namespace === DESKTOP_COT_TRANSLATION_NS) {
+            this.reasoningSettingsChanged(change?.[1]);
+            this.actions.modelProvidersChanged(false);
+            return;
+          }
           if (this.active && getString(frame, 'type') === 'emit' && namespace === DESKTOP_PERMISSION_SETTINGS_NS) {
             this.actions.permissionDefaultsChanged();
           }
@@ -406,6 +414,9 @@ export class DesktopWorkspaceData {
     this.readingConversationPreferences = false;
     this.presetRegistryRevision = -1;
     this.pendingPresetRegistryRevision = undefined;
+    this.reasoningSettingsRevision = -1;
+    this.pendingReasoningRevision = undefined;
+    this.actions.setReasoningTranslation();
     this.codingTools.connectionLost();
     if (this.unlistedRunning.size > 0) {
       this.unlistedRunning.clear();
@@ -417,6 +428,20 @@ export class DesktopWorkspaceData {
   private readingConversationPreferences: boolean = false;
   private presetRegistryRevision: number = -1;
   private pendingPresetRegistryRevision?: number;
+  private reasoningSettingsRevision: number = -1;
+  private pendingReasoningRevision?: number;
+
+  private reasoningSettingsChanged(value?: Object): void {
+    if (!this.active) { return; }
+    const revision = typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+    if (revision !== undefined && revision <= this.reasoningSettingsRevision) { return; }
+    this.actions.setReasoningTranslation();
+    if (this.readingConversationPreferences && revision !== undefined) {
+      this.pendingReasoningRevision = Math.max(revision, this.pendingReasoningRevision ?? -1);
+      return;
+    }
+    this.readConversationPreferences(-1, revision ?? -1);
+  }
 
   private presetRegistryChanged(value?: Object): void {
     const revision = typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
@@ -430,7 +455,8 @@ export class DesktopWorkspaceData {
     this.readConversationPreferences(revision);
   }
 
-  private async readConversationPreferences(checkedPresetRevision: number = -1): Promise<void> {
+  private async readConversationPreferences(checkedPresetRevision: number = -1,
+    checkedReasoningRevision: number = -1): Promise<void> {
     const version = ++this.conversationPreferencesVersion;
     this.readingConversationPreferences = true;
     const result = await this.actions.call(SETTINGS_DESCRIBE_ENDPOINT, {});
@@ -438,12 +464,18 @@ export class DesktopWorkspaceData {
     this.readingConversationPreferences = false;
     const pending = this.pendingPresetRegistryRevision;
     this.pendingPresetRegistryRevision = undefined;
+    const pendingReasoning = this.pendingReasoningRevision ?? -1;
+    this.pendingReasoningRevision = undefined;
     const namespaces = result.ok ? getArray(result.value, 'namespaces') : undefined;
     const presetRegistry = namespaces?.find((row: Object): boolean =>
       getString(row, 'ns') === DESKTOP_PRESET_SETTINGS_NS);
     const registryRevision = getNumber(presetRegistry, 'revision') ?? -1;
-    if (pending !== undefined && pending > Math.max(registryRevision, checkedPresetRevision)) {
-      await this.readConversationPreferences(pending);
+    const reasoning = namespaces?.find((row: Object): boolean => getString(row, 'ns') === DESKTOP_COT_TRANSLATION_NS);
+    const reasoningRevision = getNumber(reasoning, 'revision') ?? -1;
+    if ((pending !== undefined && pending > Math.max(registryRevision, checkedPresetRevision)) ||
+      pendingReasoning > Math.max(reasoningRevision, checkedReasoningRevision)) {
+      await this.readConversationPreferences(Math.max(pending ?? -1, checkedPresetRevision),
+        Math.max(pendingReasoning, checkedReasoningRevision));
       return;
     }
     if (!result.ok) {
@@ -468,6 +500,9 @@ export class DesktopWorkspaceData {
     const appearance = getRecord(theme, 'value');
     if (appearance !== undefined) { this.onTheme(desktopThemeFrom(appearance)); }
     const language = getString(getRecord(locale, 'value'), 'preference') ?? 'system';
+    this.reasoningSettingsRevision = Math.max(reasoningRevision, checkedReasoningRevision);
+    this.actions.setReasoningTranslation(reasoning === undefined ? undefined :
+      { revision: reasoningRevision, locale: desktopAccountLocale(language) });
     this.accountLocalePreference = language;
     this.onboarding.setLocale(language);
     this.onboarding.observeSettings(result.value);
@@ -689,6 +724,7 @@ export class DesktopWorkspaceData {
 
   stop(): void {
     this.active = false;
+    this.actions.setReasoningTranslation();
     this.terminalRosters.dispose();
     this.terminalRetentions.dispose();
     this.terminalClosures.dispose();

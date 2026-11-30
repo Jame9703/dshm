@@ -1,15 +1,21 @@
 import { Connection, getArray, getRecord, getString, RemoteFailure, rpcFail } from 'connection';
-import type { DuplexStream, RpcResult, StreamSink } from 'connection';
+import type { DuplexStream, RpcCancellation, RpcResult, StreamSink } from 'connection';
 import { argsFor, MODEL_CATALOG_ENDPOINT, REMOTE_ACCESS_FOLLOW_ENDPOINT, SKILLS_LIST_ENDPOINT, TIMELINE_EDIT_ROUTE } from 'dshcompat';
 import { desktopChangeSummary, DesktopChangeSummary } from './DesktopArtifacts';
 import { desktopModelCatalog } from './DesktopModelCatalog';
 import type { DesktopModelCatalogResult } from './DesktopModelCatalog';
 import { DesktopSkill, readDesktopSkills } from './DesktopSkills';
 import { DesktopRemoteAccessFeed } from './DesktopRemoteAccessFeed';
+import { COT_TRANSLATION_LIMITS_ENDPOINT } from './DesktopCotTranslationSettingsModel';
 
 export interface DesktopWorkspaceByteRange {
   offset: number;
   length: number;
+}
+
+export interface DesktopReasoningTranslationSetting {
+  revision: number;
+  locale: string;
 }
 
 export class DesktopHostActions {
@@ -23,6 +29,9 @@ export class DesktopHostActions {
   private permissionDefaultWatchers?: Set<() => void>;
   private modelCatalogRequest?: Promise<DesktopModelCatalogResult>;
   private modelCatalogSettled: boolean = false;
+  private reasoningTranslation?: DesktopReasoningTranslationSetting;
+  private reasoningLimits?: Promise<RpcResult>;
+  private readonly reasoningWatchers = new Set<() => void>();
 
   constructor(connection: Connection) {
     this.connection = connection;
@@ -80,8 +89,39 @@ export class DesktopHostActions {
     return (): void => { watchers.delete(listener); };
   }
 
-  modelProvidersChanged(): void {
+  modelProvidersChanged(invalidateReasoning: boolean = true): void {
     this.modelProviderWatchers?.forEach((listener: () => void): void => { listener(); });
+    if (invalidateReasoning && this.reasoningTranslation !== undefined) { this.invalidateReasoningTranslation(); }
+  }
+
+  setReasoningTranslation(value?: DesktopReasoningTranslationSetting): void {
+    if (this.reasoningTranslation?.revision === value?.revision &&
+      this.reasoningTranslation?.locale === value?.locale) { return; }
+    this.reasoningTranslation = value;
+    this.invalidateReasoningTranslation();
+  }
+
+  reasoningTranslationSetting(): DesktopReasoningTranslationSetting | undefined { return this.reasoningTranslation; }
+
+  watchReasoningTranslation(listener: () => void): () => void {
+    this.reasoningWatchers.add(listener);
+    return (): void => { this.reasoningWatchers.delete(listener); };
+  }
+
+  invalidateReasoningTranslation(): void {
+    this.reasoningLimits = undefined;
+    this.reasoningWatchers.forEach((listener: () => void): void => { listener(); });
+  }
+
+  readReasoningTranslationLimits(): Promise<RpcResult> {
+    const previous = this.reasoningLimits;
+    if (previous !== undefined) { return previous; }
+    const read = this.call(COT_TRANSLATION_LIMITS_ENDPOINT).then((result: RpcResult): RpcResult => {
+      if (!result.ok && this.reasoningLimits === read) { this.reasoningLimits = undefined; }
+      return result;
+    });
+    this.reasoningLimits = read;
+    return read;
   }
 
   watchPermissionDefaults(listener: () => void): () => void {
@@ -122,13 +162,15 @@ export class DesktopHostActions {
   }
 
   async call(endpoint: string, body: Record<string, Object | null> = {},
-    optionsTimeoutMs: number = 15000, responseLimit?: number, sensitiveBody?: boolean): Promise<RpcResult> {
+    optionsTimeoutMs: number = 15000, responseLimit?: number, sensitiveBody?: boolean,
+    cancellation?: RpcCancellation): Promise<RpcResult> {
     const args = argsFor(endpoint, body);
     if (args === undefined) {
       return rpcFail(new RemoteFailure('unsupported', '当前宿主协议不提供此操作', ''));
     }
     return this.connection.call(endpoint, args,
-      { timeoutMs: optionsTimeoutMs, responseLimit: responseLimit, sensitiveBody: sensitiveBody });
+      { timeoutMs: optionsTimeoutMs, responseLimit: responseLimit, sensitiveBody: sensitiveBody,
+        cancellation: cancellation });
   }
 
   readWorkspaceBytes(sessionId: string, path: string, limit: number,

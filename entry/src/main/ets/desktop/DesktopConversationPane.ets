@@ -106,6 +106,7 @@ import { desktopMessageQuotes, desktopQuoteWire } from './DesktopMessageQuotes';
 import { clearDesktopTranscriptTextSelection, desktopTranscriptQuoteMenu } from '../view/DesktopTranscriptQuoteSelection';
 import { DEFAULT_DESKTOP_TYPOGRAPHY } from './DesktopTheme';
 import type { DesktopTypography } from './DesktopTheme';
+import lazy { DesktopReasoningBody } from './DesktopReasoningBody';
 import { desktopDraftCommandDeletion, desktopDraftEditorOffset, desktopDraftTriggerText, desktopDraftWireOffset,
   desktopNormalizeDraftCommand, EMPTY_DESKTOP_DRAFT, desktopDraftQuoteReplacement, desktopRecalledQuoteReferences,
   replaceDesktopDraftRange, sameDesktopDraft } from './DesktopDraftReferences';
@@ -3024,8 +3025,8 @@ export struct DesktopConversationPane {
           observeScroll: this.reasoningStickyScroll.observe, onToggle: (): void => this.toggleReasoning(item.id, index) })
         if (this.expandedReasoning.get(item.id)?.includes(index)) {
           Column() {
-            MarkdownRenderer({ text: text, muted: true, onLink: this.onLink, typography: this.typography,
-              assetHost: this.host, assetSessionId: this.sessionId, assetDirectory: this.sessionDirectory,
+            DesktopReasoningBody({ text: text, onLink: this.onLink, typography: this.typography,
+              host: this.host, sessionId: this.sessionId, directory: this.sessionDirectory,
               quoteOwner: this.assistantQuoteOwner(item),
               quoteSourceKey: 'desktopAssistantQuoteReasoning-' + this.assistantBlockKey(item.id, index),
               canQuote: (owner: string): boolean => this.canInsertTranscriptQuote(owner),
@@ -3110,9 +3111,9 @@ export struct DesktopConversationPane {
         } })
       if (this.expandedLiveReasoning.includes(index)) {
         Column() {
-          MarkdownRenderer({ text: this.liveBlockText(index), streaming: this.liveBlockRunning(index), muted: true,
-            typography: this.typography, assetHost: this.host, assetSessionId: this.sessionId,
-            assetDirectory: this.sessionDirectory, onLink: this.onLink })
+          DesktopReasoningBody({ text: this.liveBlockText(index), running: this.liveBlockRunning(index),
+            typography: this.typography, host: this.host, sessionId: this.sessionId,
+            directory: this.sessionDirectory, onLink: this.onLink })
         }.key('desktopConversationLiveReasoningBody-' + index).width('100%')
           .padding({ left: this.reasoningIndent(), top: 4, bottom: 4 })
       }

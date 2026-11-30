@@ -68,7 +68,7 @@ export {
   toStringArray
 } from './protocol/JsonValue';
 
-export { ConnectionState } from './protocol/Types';
+export { ConnectionState, RpcCancellation } from './protocol/Types';
 export type {
   CallOptions,
   CookieRecord,

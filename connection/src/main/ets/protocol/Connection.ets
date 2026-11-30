@@ -496,6 +496,7 @@ export class Connection {
    * 401 时（且 allowAuthRetry !== false）自动重绑一次并重放原请求。
    */
   async call(endpoint: string, args: Object, options?: CallOptions): Promise<RpcResult> {
+    if (options?.cancellation?.cancelled) { return rpcFail(RemoteFailure.carrier('请求已取消')); }
     const address: HostAddress | undefined = this.address;
     if (address === undefined) {
       return rpcFail(RemoteFailure.carrier('未配置 Host 地址'));
@@ -510,6 +511,7 @@ export class Connection {
 
     const timeoutMs: number = options?.timeoutMs ?? this.options.defaultTimeoutMs;
     const first: RpcResult = await this.callOnce(address, endpoint, args, timeoutMs, options);
+    if (options?.cancellation?.cancelled) { return rpcFail(RemoteFailure.carrier('请求已取消')); }
     if (first.ok) {
       return first;
     }
@@ -517,6 +519,7 @@ export class Connection {
     const shouldRetryAuth: boolean = options?.allowAuthRetry !== false;
     if (shouldRetryAuth && failure !== undefined && isAuthFailureStatus(failure.httpStatus ?? 0)) {
       const rebind: AuthOutcome = await this.rebind();
+      if (options?.cancellation?.cancelled) { return rpcFail(RemoteFailure.carrier('请求已取消')); }
       if (rebind.ok) {
         return await this.callOnce(address, endpoint, args, timeoutMs, options);
       }
@@ -535,7 +538,8 @@ export class Connection {
     }
     const outcome: HttpOutcome = await this.http.send(
       `${address.baseUrl}${this.surface.apiChannel}/${endpoint}`,
-      address.authority, true, body, timeoutMs, true, options?.responseLimit, options?.sensitiveBody, options?.byteAttachment);
+      address.authority, true, body, timeoutMs, true, options?.responseLimit, options?.sensitiveBody,
+      options?.byteAttachment, options?.cancellation);
 
     if (!outcome.responded) {
       return rpcFail(RemoteFailure.carrier(

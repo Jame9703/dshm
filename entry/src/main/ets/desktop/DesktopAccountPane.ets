@@ -1,4 +1,3 @@
-import { accessibility } from '@kit.AccessibilityKit';
 import { KeyCode } from '@kit.InputKit';
 import { resourceManager } from '@kit.LocalizationKit';
 import { getNumber, getRecord, getString } from 'connection';
@@ -6,6 +5,7 @@ import { copyText, openExternalUrl } from 'platform';
 import { desktopAccountLocale, desktopAccountMetadata } from './DesktopAccountClient';
 import { desktopAccountAuthorizeLink, desktopAccountCallbackAllowed } from './DesktopAccountAuthorization';
 import { DesktopHostActions } from './DesktopHostActions';
+import { DesktopLoadingOutline } from './DesktopLoadingOutline';
 
 const FALLBACK_DELAY_MS: number = 600;
 const POLL_INTERVAL_MS: number = 2000;
@@ -18,50 +18,6 @@ export async function readDesktopAccountSignOutImpact(host: DesktopHostActions):
     if (result.ok && typeof result.value === 'boolean') { return result.value === true ? 'running' : 'idle'; }
   } catch (_) {}
   return 'unknown';
-}
-
-@Component
-struct DesktopAccountSpinner {
-  @State private angle: number = 0;
-  @State private reducedMotion: boolean = true;
-  private observingMotion: boolean = false;
-  private readonly motionChanged = (enabled: boolean): void => {
-    this.angle = 0;
-    this.reducedMotion = enabled;
-  };
-
-  aboutToAppear(): void {
-    try {
-      this.reducedMotion = accessibility.isAnimationReduceEnabledSync();
-      accessibility.onAnimationReduceStateChange(this.motionChanged);
-      this.observingMotion = true;
-    } catch (_) {
-      this.reducedMotion = true;
-    }
-  }
-
-  aboutToDisappear(): void {
-    if (this.observingMotion) {
-      try { accessibility.offAnimationReduceStateChange(this.motionChanged); } catch (_) {}
-      this.observingMotion = false;
-    }
-  }
-
-  build() {
-    Stack() {
-      if (this.reducedMotion) {
-        Image($r('app.media.dsh_account_loading_outline')).width(16).height(16).draggable(false).supportSvg2(true)
-      } else {
-        Image($r('app.media.dsh_account_loading_outline')).width(16).height(16).draggable(false).supportSvg2(true)
-          .rotate({ angle: this.angle })
-          .onAppear((): void => {
-            this.getUIContext().animateTo({ duration: 1000, curve: Curve.Linear, iterations: -1 }, (): void => {
-              this.angle = 360;
-            });
-          })
-      }
-    }.width(16).height(16).accessibilityLevel('no').hitTestBehavior(HitTestMode.None)
-  }
 }
 
 @Component
@@ -493,7 +449,7 @@ export struct DesktopAccountPane {
         .key('desktopAccountSignIn').fontColor(Color.Transparent)
         .width('100%').height('100%').borderRadius(8).backgroundColor(Color.Transparent)
         .enabled(false).accessibilityText($r('app.string.desktop_account_continue_in_browser'))
-      DesktopAccountSpinner()
+      DesktopLoadingOutline()
     }.width(72).height(36).borderRadius(8).backgroundColor($r('sys.color.brand'))
   }
 
