@@ -1,3 +1,5 @@
+import type { DesktopPluginComponentSearchKeys } from './DesktopPluginComponentSearch';
+
 export interface DesktopWorkspacePickerRow {
   id: string;
   title: string;
@@ -7,6 +9,29 @@ export interface DesktopWorkspacePickerRow {
 export interface DesktopWorkspacePickerEntry {
   row: DesktopWorkspacePickerRow;
   suffix: string;
+}
+
+export interface DesktopWorkspacePickerRequest {
+  version: number;
+  focusSearch: boolean;
+}
+
+/**
+ * One same-pass projection of everything the picker needs. Keeping the rows and
+ * the ready/loading/disabled flags together is what stops independent @Prop
+ * arrivals from mistaking a pending list for a confirmed empty one.
+ */
+export interface DesktopWorkspacePickerSnapshot {
+  /** Host identity; a change cancels any open request raised for the old host. */
+  owner: string;
+  rows: DesktopWorkspacePickerRow[];
+  selectedId: string;
+  /** The workspace and session lists are both authoritative. */
+  ready: boolean;
+  /** The initial snapshot is still being fetched; never implies an empty list. */
+  loading: boolean;
+  /** A directory pick or a session/workspace creation is in flight. */
+  disabled: boolean;
 }
 
 function trailingPath(parts: string[], count: number): string {
@@ -36,24 +61,8 @@ export function desktopWorkspacePickerEntries(rows: DesktopWorkspacePickerRow[])
   });
 }
 
-function titleContains(term: string, title: string): boolean {
-  let next = 0;
-  for (const letter of term) {
-    const position = title.indexOf(letter, next);
-    if (position < 0) { return false; }
-    next = position + 1;
-  }
-  return true;
-}
-
-export function filterDesktopWorkspacePicker(entries: DesktopWorkspacePickerEntry[], query: string):
-  DesktopWorkspacePickerEntry[] {
-  const normalized = query.trim().toLowerCase();
-  if (!normalized) { return entries; }
-  const terms = normalized.split(new RegExp('\\s+'));
-  return entries.filter((entry: DesktopWorkspacePickerEntry): boolean => {
-    const title = entry.row.title.toLowerCase();
-    const path = entry.row.path.toLowerCase();
-    return terms.every((term: string): boolean => path.includes(term) || titleContains(term, title));
-  });
+/** The bundled index's field split, identical to the WebUI picker: title fuzzy, path substring. */
+export function desktopWorkspacePickerSearchKeys(entry: DesktopWorkspacePickerEntry):
+  DesktopPluginComponentSearchKeys {
+  return { fuzzy: [entry.row.title], substring: [entry.row.path] };
 }

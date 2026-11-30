@@ -133,7 +133,9 @@ import type { DesktopArchiveNotice, DesktopArchiveRequest } from '../desktop/Des
 import type { DesktopConversation, DesktopConversationSnapshot } from '../desktop/DesktopConversation';
 import { DesktopAccountSessionNotice, DesktopWorkspaceData } from '../desktop/DesktopWorkspaceData';
 import { DesktopWorkspacePicker } from '../desktop/DesktopWorkspacePicker';
-import type { DesktopWorkspacePickerRow } from '../desktop/DesktopWorkspacePickerModel';
+import type {
+  DesktopWorkspacePickerRequest, DesktopWorkspacePickerRow, DesktopWorkspacePickerSnapshot
+} from '../desktop/DesktopWorkspacePickerModel';
 import { desktopTerminalShellHint, desktopWebSettingsSection, readDesktopNativeDestination } from '../desktop/DesktopWorkspaceHandoff';
 import type { DesktopCordisWebLocation, DesktopHandoffSubagent, DesktopNativeDestination, DesktopPluginLocation,
   DesktopScheduleLocation, DesktopWebDestination } from '../desktop/DesktopWorkspaceHandoff';
@@ -468,7 +470,7 @@ struct DesktopWorkspace {
   private imageDialogOpening: boolean = false;
   @State private creating: boolean = false;
   @State private landingPreset: string = '';
-  @State private landingPickerRequest: number = 0;
+  @State private landingPickerRequest: DesktopWorkspacePickerRequest = { version: 0, focusSearch: false };
   @State private busySessions: string[] = [];
   @State private stoppingSessions: string[] = [];
   @State private copyingTranscript: boolean = false;
@@ -3579,11 +3581,22 @@ struct DesktopWorkspace {
     }
   }
 
-  private workspacePickerRows(): DesktopWorkspacePickerRow[] {
-    return this.groups.filter((group: DesktopWorkspaceGroup): boolean => !!group.id)
-      .map((group: DesktopWorkspaceGroup): DesktopWorkspacePickerRow => ({
-        id: group.id, title: this.accessibilityLabel(group.title), path: group.path
-      }));
+  private workspacePickerLoading(): boolean {
+    return this.hostUrl.length > 0 && !this.ready && this.error.length === 0;
+  }
+
+  private workspacePickerSnapshot(): DesktopWorkspacePickerSnapshot {
+    return {
+      owner: this.hostUrl,
+      rows: this.groups.filter((group: DesktopWorkspaceGroup): boolean => !!group.id)
+        .map((group: DesktopWorkspaceGroup): DesktopWorkspacePickerRow => ({
+          id: group.id, title: this.accessibilityLabel(group.title), path: group.path
+        })),
+      selectedId: this.workspaceId,
+      ready: this.ready,
+      loading: this.workspacePickerLoading(),
+      disabled: this.creating || this.workspaceBusy
+    };
   }
 
   private pickWorkspace(group: DesktopWorkspaceGroup): void {
@@ -6740,9 +6753,8 @@ struct DesktopWorkspace {
       .justifyContent(FlexAlign.Center)
       Column({ space: 12 }) {
         Row() {
-          DesktopWorkspacePicker({ rows: this.workspacePickerRows(), selectedId: this.workspaceId,
-            caption: this.selectedWorkspaceTitle || $r('app.string.desktop_experiment_choose_workspace'),
-            ready: this.ready && !this.creating && !this.workspaceBusy,
+          DesktopWorkspacePicker({ snapshot: this.workspacePickerSnapshot(),
+            selectedTitle: this.selectedWorkspaceTitle, locale: this.sessionMenuLanguage,
             openRequest: this.landingPickerRequest,
             onPick: (id: string): void => { this.newSession(id); },
             onAdd: (): void => { this.addWorkspace(); } })
@@ -6773,8 +6785,11 @@ struct DesktopWorkspace {
         .border({ width: 1, radius: 28, style: BorderStyle.Dashed, color: $r('app.color.desktop_workspace_landing_border') })
         .backgroundColor($r('app.color.desktop_workspace_landing_fill')).focusOnTouch(false)
         .accessibilityText($r('app.string.desktop_workspace_landing_prompt'))
-        .enabled(this.ready && !this.creating && !this.workspaceBusy)
-        .onClick((): void => { this.landingPickerRequest++; })
+        .enabled((this.ready || this.workspacePickerLoading()) && !this.creating && !this.workspaceBusy)
+        .onClick((event: ClickEvent): void => {
+          this.landingPickerRequest = { version: this.landingPickerRequest.version + 1,
+            focusSearch: event.source !== SourceType.TouchScreen };
+        })
       }
       .width('100%').constraintSize({ maxWidth: 712 })
       if (this.chatError.length > 0) {
