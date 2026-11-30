@@ -2538,8 +2538,7 @@ export struct DesktopConversationPane {
 
   private openToolQuestion(callId: string): boolean {
     const live = this.interactions.find((row: DesktopInteraction): boolean =>
-      !!callId && row.callId === callId && row.sessionId === this.snapshot?.sessionId && row.kind === 'question' &&
-      (row.timed || row.continued || row.questionHidden === true || row.reviewHidden === true));
+      !!callId && row.callId === callId && row.sessionId === this.snapshot?.sessionId && row.kind === 'question');
     if (live !== undefined) {
       this.closePalette();
       this.onQuestionResume(live.id);
