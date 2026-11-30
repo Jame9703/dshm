@@ -132,6 +132,7 @@ export class DesktopWorkspaceData {
   private readonly listener: (snapshot: DesktopWorkspaceSnapshot) => void;
   private readonly afterFrame: (run: () => void) => void;
   private readonly onTheme: (theme: DesktopTheme) => void;
+  private readonly onSessionMenuLanguage: (language: string) => void;
   private readonly onTimelinePreferences: (value: DesktopTimelinePreferences) => void;
   private timelinePreferences?: DesktopTimelinePreferences;
   private readonly quota = new DesktopQuotaNoticeModel();
@@ -178,11 +179,13 @@ export class DesktopWorkspaceData {
     onTimelinePreferences: (value: DesktopTimelinePreferences) => void,
     onOnboarding: (view: DesktopOnboardingView) => void,
     onCodingTools: (value: DesktopCodingToolsSnapshot) => void,
+    onSessionMenuLanguage: (language: string) => void,
     onAccountSessionNotice: (owner: DesktopWorkspaceData, notice: DesktopAccountSessionNotice) => void,
     questionDrafts?: DesktopQuestionDrafts) {
     this.listener = listener;
     this.afterFrame = afterFrame;
     this.onTheme = onTheme;
+    this.onSessionMenuLanguage = onSessionMenuLanguage;
     this.onQuotaNotice = onQuotaNotice;
     this.onAccountSessionNotice = onAccountSessionNotice;
     this.onTimelinePreferences = onTimelinePreferences;
@@ -503,7 +506,10 @@ export class DesktopWorkspaceData {
     this.reasoningSettingsRevision = Math.max(reasoningRevision, checkedReasoningRevision);
     this.actions.setReasoningTranslation(reasoning === undefined ? undefined :
       { revision: reasoningRevision, locale: desktopAccountLocale(language) });
-    this.accountLocalePreference = language;
+    if (this.accountLocalePreference !== language) {
+      this.accountLocalePreference = language;
+      this.onSessionMenuLanguage(language);
+    }
     this.onboarding.setLocale(language);
     this.onboarding.observeSettings(result.value);
     this.codingTools.observeSettings(result.value);

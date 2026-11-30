@@ -515,6 +515,7 @@ struct DesktopWorkspace {
   private accountSessionToastToken: number = 0;
   @State private accountOnboarding: DesktopOnboardingView = emptyDesktopOnboardingView();
   @State @Watch('refreshSettingsSurface') private codingTools: DesktopCodingToolsSnapshot = emptyDesktopCodingToolsSnapshot();
+  @State private sessionMenuLanguage: string = 'system';
   private onboardingBrowser?: DesktopWorkspaceData;
   private onboardingBrowserLeft: boolean = false;
   private onboardingBrowserTimer: number = -1;
@@ -796,6 +797,7 @@ struct DesktopWorkspace {
     const previousOwner = this.data;
     previousOwner?.stop();
     this.data = undefined;
+    this.sessionMenuLanguage = 'system';
     this.terminalCloseFailures = [];
     this.selectedSubagent = undefined;
     this.accountLauncherSignedIn = false;
@@ -916,6 +918,7 @@ struct DesktopWorkspace {
       this.openFirstTimelineTree();
     }, (view: DesktopOnboardingView): void => { this.showAccountOnboarding(view); },
     (state: DesktopCodingToolsSnapshot): void => { if (this.pageActive) { this.codingTools = state; } },
+    (language: string): void => { if (this.pageActive) { this.sessionMenuLanguage = language; } },
      (owner: DesktopWorkspaceData, notice: DesktopAccountSessionNotice): void => {
        this.showAccountSessionToast(owner, notice);
      },
@@ -5482,7 +5485,7 @@ struct DesktopWorkspace {
           workspaceDirectory: this.data?.workspacePath(this.workspaceId) ?? '',
           localSessionHost: parseTarget(this.hostUrl)?.address.isLoopback === true,
           draft: this.draft,
-          appearance: this.appearance, typography: this.typography,
+          appearance: this.appearance, typography: this.typography, locale: this.sessionMenuLanguage,
           referenceOffer: this.referenceOffer,
           attachments: this.attachments,
           onAddAttachment: (): void => this.attachDocument(),
@@ -6342,7 +6345,8 @@ struct DesktopWorkspace {
         replyForkAllowed: this.sessionRowActionAllowed(tab.chat?.id ?? '', SESSION_FORK_ENDPOINT),
         exportingLog: this.activeLogExports.includes(tab.chat?.id ?? ''),
         stopping: this.stoppingSessions.includes(tab.chat?.id ?? ''),
-        appearance: this.appearance, typography: this.typography, summaries: this.sessionSummaries,
+        appearance: this.appearance, typography: this.typography, locale: this.sessionMenuLanguage,
+        summaries: this.sessionSummaries,
         timelineDecimals: this.timelinePreferences.decimals, timelineSegmented: this.timelinePreferences.segmentedProgress })
         .overlay(this.SessionFeedbackOverlay(tab.id), { align: Alignment.Top })
     } else if (tab.kind === DesktopDockKind.BROWSER) {

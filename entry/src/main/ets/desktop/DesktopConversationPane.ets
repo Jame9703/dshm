@@ -5,7 +5,7 @@ import { unifiedDataChannel } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import { pasteboard } from '@kit.BasicServicesKit';
-import { resourceManager } from '@kit.LocalizationKit';
+import { i18n, resourceManager } from '@kit.LocalizationKit';
 import { getRecord, getString } from 'connection';
 import { copyText, dialogMaterial, openFileLocation } from 'platform';
 import { DESKTOP_ATTACHMENT_DROP_TYPES, desktopClipboardHasAttachments, desktopClipboardHasText,
@@ -13,6 +13,8 @@ import { DESKTOP_ATTACHMENT_DROP_TYPES, desktopClipboardHasAttachments, desktopC
 import type { DesktopDroppedFiles } from './DesktopAttachmentIntake';
 import type { ModelOption, ModelSelection } from 'appstate';
 import { desktopAssistantReasoningText } from './DesktopConversation';
+import { desktopSessionMenuCopy, desktopSessionMenuExplicit, desktopSessionMenuLocale } from './DesktopSessionMenu';
+import type { DesktopSessionMenuCopy } from './DesktopSessionMenu';
 import type { DesktopConversationSnapshot, DesktopLiveAssistantBlock, DesktopPermissionOption,
   DesktopSettledAssistantBlock, DesktopSettledAssistantImage, DesktopTranscriptItem } from './DesktopConversation';
 import { DesktopInteractionPane } from './DesktopInteractionPane';
@@ -178,6 +180,7 @@ export struct DesktopConversationPane {
   @Prop @Watch('scheduleComposerSync') draft: DesktopComposerDraft = EMPTY_DESKTOP_DRAFT;
   @Prop @Watch('scheduleComposerSync') appearance: string = 'system';
   @Prop @Watch('scheduleComposerSync') typography: DesktopTypography = DEFAULT_DESKTOP_TYPOGRAPHY;
+  @Prop @Watch('syncSessionMenuLocale') locale: string = 'system';
   @Prop @Watch('insertFileReference') referenceOffer: DesktopFileReferenceOffer | undefined = undefined;
   @Prop @Watch('pendingInteractionChanged') interactions: DesktopInteraction[] = [];
   @Prop attachments: DesktopDraftAttachment[] = [];
@@ -271,6 +274,7 @@ export struct DesktopConversationPane {
   private readonly transcriptList = new DesktopTranscriptListSource();
   private transcriptListSession: string = '';
   @State private outlineWide: boolean = false;
+  @State private sessionMenuCopy: DesktopSessionMenuCopy = desktopSessionMenuCopy('en');
   @State private outlineHeight: number = 0;
   @State private outlineEndOffset: number = 0;
   @State private outlineItems: DesktopTurnOutlineItem[] = [];
@@ -460,6 +464,7 @@ export struct DesktopConversationPane {
       }
       this.updateConversationWidth();
     }
+    this.syncSessionMenuLocale();
     this.onSnapshotChanged();
   }
 
@@ -2701,19 +2706,27 @@ export struct DesktopConversationPane {
     if (dialog >= 0) { this.getUIContext().getPromptAction().closeCustomDialog(dialog); }
   }
 
+  private syncSessionMenuLocale(): void {
+    const preference = this.locale;
+    const systemLanguages: string[] = desktopSessionMenuExplicit(preference) ? [] :
+      i18n.System.getPreferredLanguageList().concat([i18n.System.getSystemLanguage()]);
+    this.sessionMenuCopy = desktopSessionMenuCopy(desktopSessionMenuLocale(preference, systemLanguages));
+  }
+
   private sessionMenu(): MenuElement[] {
+    const copy = this.sessionMenuCopy;
     const owner = this.snapshot?.sessionId ?? '';
     const host = this.host;
     return [
-      { value: '复制会话为 Markdown', icon: $r('app.media.dsh_session_copy'),
+      { value: copy.copyMarkdown, icon: $r('app.media.dsh_session_copy'),
         enabled: !this.copyingTranscript, action: this.onCopyTranscript },
-      { value: '下载 Session 日志', icon: $r('app.media.dsh_session_download'),
+      { value: copy.download, icon: $r('app.media.dsh_session_download'),
         enabled: !this.exportingLog, action: (): void => {
           if (owner.length === 0 || this.sessionId !== owner || this.snapshot?.sessionId !== owner ||
             this.snapshot?.loading !== false || this.host !== host || this.exportingLog) { return; }
           this.onExportLog(owner);
         } },
-      { value: '反馈', icon: $r('app.media.dsh_feedback_paper_plane_outline'), enabled: !this.choosingFeedback,
+      { value: copy.feedback, icon: $r('app.media.dsh_feedback_paper_plane_outline'), enabled: !this.choosingFeedback,
         action: (): void => { this.onSessionFeedback(this.snapshot?.sessionId ?? ''); } }
     ];
   }
@@ -3638,7 +3651,7 @@ export struct DesktopConversationPane {
           Image($r('app.media.dsh_session_ellipsis')).width(18).height(18).supportSvg2(true).draggable(false)
             .accessibilityLevel('no')
         }.key('desktopSessionMore').width(34).height(34).padding(0).focusOnTouch(false)
-          .accessibilityText('会话菜单').enabled(this.snapshot?.loading === false)
+          .accessibilityText(this.sessionMenuCopy.more).enabled(this.snapshot?.loading === false)
           .bindMenu(this.sessionMenu(), desktopMenuOptions(Placement.BottomRight))
       }
       .width('100%').height(50).padding({ left: this.compactHeader ? 8 : 20, right: this.compactHeader ? 8 : 16 })

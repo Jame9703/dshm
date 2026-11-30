@@ -67,6 +67,7 @@ export struct DesktopDockChatPane {
   @Prop title: string = '';
   @Prop directory: string = '';
   @Prop appearance: string = 'system';
+  @Prop locale: string = 'system';
   @Prop typography: DesktopTypography = DEFAULT_DESKTOP_TYPOGRAPHY;
   @Prop timelineDecimals: number = 2;
   @Prop timelineSegmented: boolean = true;
@@ -222,6 +223,7 @@ export struct DesktopDockChatPane {
             if (target !== undefined && target.id === owner) { this.actions?.openTimeline(target, this.title, tree, task); }
           },
           title: this.title, sessionDirectory: this.directory, appearance: this.appearance, typography: this.typography,
+          locale: this.locale,
           sessionSummaries: this.summaries, interactions: this.interactions, busy: this.busy, stopping: this.stopping,
           forking: this.forking, replyForkAllowed: this.replyForkAllowed,
           referenceOffer: this.referenceOffer,
