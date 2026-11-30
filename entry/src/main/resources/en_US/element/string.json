@@ -615,6 +615,8 @@
     { "name": "desktop_question_resume", "value": "Resume answering" },
     { "name": "desktop_question_tool_answer", "value": "Answer" },
     { "name": "desktop_question_tool_review", "value": "View answers" },
+    { "name": "desktop_question_tool_answered_count", "value": "%d/%d answered" },
+    { "name": "desktop_question_tool_unanswered", "value": "Not answered" },
     { "name": "desktop_question_tool_title", "value": "Ask question" },
     { "name": "desktop_question_tool_cancelled", "value": "cancelled" },
     { "name": "desktop_question_tool_cancelled_detail", "value": "This question set was cancelled before answers were submitted." },

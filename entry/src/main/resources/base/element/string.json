@@ -656,6 +656,8 @@
     { "name": "desktop_question_resume", "value": "继续回答问题" },
     { "name": "desktop_question_tool_answer", "value": "回答" },
     { "name": "desktop_question_tool_review", "value": "查看回答" },
+    { "name": "desktop_question_tool_answered_count", "value": "%d/%d 已回答" },
+    { "name": "desktop_question_tool_unanswered", "value": "未回答" },
     { "name": "desktop_question_tool_title", "value": "提问" },
     { "name": "desktop_question_tool_cancelled", "value": "已取消" },
     { "name": "desktop_question_tool_cancelled_detail", "value": "本轮已取消，未提交回答" },

@@ -10,6 +10,12 @@ import { desktopProcessDiff } from './DesktopProcessDiffModel';
 import type { DesktopProcessDiffFile, DesktopProcessDiffPreview, DesktopProcessDiffStage } from './DesktopProcessDiffModel';
 import { DesktopSkillToolRow } from './DesktopSkillToolRow';
 import type { DesktopExitedQuestion, DesktopQuestionExit } from './DesktopQuestionExit';
+import type { DesktopQuestionHistoryAnswer, DesktopQuestionHistoryQuestion, DesktopQuestionHistoryRow } from './DesktopQuestionHistory';
+
+export interface DesktopProcessQuestionPanel {
+  label: Resource;
+  queued?: DesktopQuestionHistoryRow;
+}
 
 @Component
 export struct DesktopProcessPane {
@@ -19,7 +25,7 @@ export struct DesktopProcessPane {
   @Prop grouped: boolean = true;
   @Prop liveProcessDetail: boolean = false;
   @Prop inspected: string = '';
-  @Prop questionPanels: Map<string, Resource> | undefined = undefined;
+  @Prop questionPanels: Map<string, DesktopProcessQuestionPanel> | undefined = undefined;
   @Prop expandedSkills: string[] = [];
   @Prop skillInspection: boolean = false;
   @Prop bodySize: number = 14;
@@ -60,9 +66,29 @@ export struct DesktopProcessPane {
   }
 
   private stepSummary(row: DesktopToolStep): ResourceStr {
+    const queued = this.questionPanels?.get(row.id)?.queued;
+    if (queued !== undefined) {
+      const answered = queued.answers.filter((answer: DesktopQuestionHistoryAnswer): boolean =>
+        answer.selected.length > 0 || (answer.custom ?? '') !== '').length;
+      return $r('app.string.desktop_question_tool_answered_count', answered, queued.answers.length);
+    }
     if (row.questionExit === undefined) { return toolSummaryOf(this.kind(row), row.item.toolArgs); }
     return row.questionExit.interrupted ? $r('app.string.desktop_question_tool_interrupted') :
       $r('app.string.desktop_question_tool_cancelled');
+  }
+
+  private structuredQuestion(row: DesktopToolStep): boolean {
+    return row.questionExit !== undefined || this.questionPanels?.get(row.id)?.queued !== undefined;
+  }
+
+  private questionActionLabel(id: string): Resource {
+    return this.questionPanels?.get(id)?.label ?? $r('app.string.desktop_question_tool_answer');
+  }
+
+  private queuedAnswerValues(row: DesktopQuestionHistoryRow, questionId: string): string[] {
+    const answer = row.answers.find((candidate: DesktopQuestionHistoryAnswer): boolean => candidate.id === questionId);
+    if (answer === undefined) { return []; }
+    return answer.custom ? [...answer.selected, answer.custom] : answer.selected;
   }
 
   private filePath(row: DesktopToolStep): string {
@@ -321,15 +347,15 @@ export struct DesktopProcessPane {
   }
 
   @Builder
-  private QuestionPanelAction(id: string, label: Resource) {
+  private QuestionPanelAction(id: string) {
     Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
       Row({ space: 4 }) {
         Image($r('app.media.dsh_question_outline')).width(14).height(14).supportSvg2(true)
           .draggable(false).accessibilityLevel('no').fillColor($r('sys.color.font_secondary'))
-        Text(label).fontSize(12).fontColor($r('sys.color.font_secondary'))
+        Text(this.questionActionLabel(id)).fontSize(12).fontColor($r('sys.color.font_secondary'))
       }
     }.key('desktopProcessQuestionPanel-' + id).height(30).padding({ left: 6, right: 6 }).borderRadius(7)
-      .accessibilityText(label).onClick((): void => { this.inspect(id); })
+      .accessibilityText(this.questionActionLabel(id)).onClick((): void => { this.inspect(id); })
   }
 
   @Builder
@@ -357,22 +383,52 @@ export struct DesktopProcessPane {
   }
 
   @Builder
+  private QueuedQuestionAnswers(row?: DesktopQuestionHistoryRow) {
+    if (row !== undefined) {
+      Scroll() {
+        Column({ space: 16 }) {
+          ForEach(row.questions, (question: DesktopQuestionHistoryQuestion): void => {
+            Column({ space: 2 }) {
+              Text(question.question).key('desktopProcessQueuedPrompt-' + row.callId + '-' + question.id)
+                .width('100%').fontFamily(this.bodyFamily).fontSize(this.bodySize).fontColor($r('sys.color.font_tertiary'))
+              if (this.queuedAnswerValues(row, question.id).length === 0) {
+                Text($r('app.string.desktop_question_tool_unanswered'))
+                  .key('desktopProcessQueuedUnanswered-' + row.callId + '-' + question.id)
+                  .fontFamily(this.bodyFamily).fontSize(this.bodySize).fontColor($r('sys.color.font_tertiary'))
+              } else {
+                ForEach(this.queuedAnswerValues(row, question.id), (answer: string, index: number): void => {
+                  Text(answer).key('desktopProcessQueuedAnswer-' + row.callId + '-' + question.id + '-' + index)
+                    .width('100%').fontFamily(this.bodyFamily).fontSize(this.bodySize)
+                    .fontColor($r('sys.color.font_primary')).copyOption(CopyOptions.LocalDevice)
+                }, (_answer: string, index: number): string => String(index))
+              }
+            }.width('100%').alignItems(HorizontalAlign.Start)
+          }, (question: DesktopQuestionHistoryQuestion): string => row.callId + ':' + question.id)
+        }.width('100%').alignItems(HorizontalAlign.Start)
+      }.key('desktopProcessQueuedAnswers-' + row.callId).width('100%').constraintSize({ maxHeight: 360 })
+        .align(Alignment.TopStart).padding({ left: 20, right: 20, top: 16, bottom: 16 })
+        .border({ width: 0.5, color: $r('app.color.workspace_border'), radius: 12 })
+        .backgroundColor($r('app.color.workspace_panel'))
+    }
+  }
+
+  @Builder
   private GenericStep(row: DesktopToolStep) {
     Column({ space: 3 }) {
       Row({ space: 4 }) {
         Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
           Row({ space: 6 }) {
-            if (row.questionExit === undefined) {
+            if (!this.structuredQuestion(row)) {
               SymbolGlyph(this.icon(this.kind(row))).fontSize(15).fontColor([$r('sys.color.font_secondary')])
             } else {
               Image($r('app.media.dsh_question_outline')).width(15).height(15).supportSvg2(true)
                 .draggable(false).accessibilityLevel('no').fillColor($r('sys.color.font_secondary'))
             }
-            Text(row.questionExit === undefined ? row.item.toolName : $r('app.string.desktop_question_tool_title'))
+            Text(this.structuredQuestion(row) ? $r('app.string.desktop_question_tool_title') : row.item.toolName)
               .fontSize(13).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
             Text(this.stepSummary(row)).fontSize(12).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
               .layoutWeight(1).fontColor(row.questionExit?.interrupted ? $r('sys.color.warning') : $r('sys.color.font_secondary'))
-            if (row.questionExit === undefined) { Text(this.status(row)).fontSize(12).fontColor($r('sys.color.font_secondary')) }
+            if (!this.structuredQuestion(row)) { Text(this.status(row)).fontSize(12).fontColor($r('sys.color.font_secondary')) }
             SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(9)
               .rotate({ angle: this.inspected === row.id ? 90 : 0 }).fontColor([$r('sys.color.font_tertiary')])
           }.width('100%')
@@ -384,12 +440,13 @@ export struct DesktopProcessPane {
           else { this.inspect(row.id); }
         })
         if (row.questionExit === undefined && this.questionPanels?.has(row.id)) {
-          this.QuestionPanelAction(row.id,
-            this.questionPanels?.get(row.id) ?? $r('app.string.desktop_question_tool_answer'))
+          this.QuestionPanelAction(row.id)
         }
       }.width('100%')
       if (this.inspected === row.id) {
-        if (row.questionExit !== undefined && row.questionExit.questions !== undefined) {
+        if (this.questionPanels?.get(row.id)?.queued !== undefined) {
+          this.QueuedQuestionAnswers(this.questionPanels?.get(row.id)?.queued)
+        } else if (row.questionExit !== undefined && row.questionExit.questions !== undefined) {
           this.UnansweredQuestions(row.id, row.questionExit)
         } else {
           this.FileReview(row)

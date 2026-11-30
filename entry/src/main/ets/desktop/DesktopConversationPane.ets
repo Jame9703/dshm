@@ -32,6 +32,7 @@ import type { DesktopSubagentPanelCounts } from './DesktopSubagentsControl';
 import type { DesktopSubagentEntry } from './DesktopSubagents';
 import type { SessionListItem } from 'appstate';
 import { DesktopProcessPane } from './DesktopProcessPane';
+import type { DesktopProcessQuestionPanel } from './DesktopProcessPane';
 import type { DesktopProcessGroup } from './DesktopToolLog';
 import { DesktopTranscriptDisclosureRow } from './DesktopTranscriptDisclosureRow';
 import { DesktopTranscriptNoticeRow } from './DesktopTranscriptNotices';
@@ -2526,7 +2527,8 @@ export struct DesktopConversationPane {
       (pending?.kind === 'question' && (pending.presentationOrder ?? 0) > review.openedAfter)) {
       return undefined;
     }
-    return this.snapshot?.readQuestionHistory?.(review.callId);
+    const row = this.snapshot?.readQuestionHistory?.(review.callId);
+    return row?.kind === 'queued' ? undefined : row;
   }
 
   private setQuestionReviewPage(sessionId: string, callId: string, page: number): void {
@@ -2542,27 +2544,33 @@ export struct DesktopConversationPane {
       !!callId && row.callId === callId && row.sessionId === this.snapshot?.sessionId && row.kind === 'question');
   }
 
-  private questionToolPanels(group: DesktopProcessGroup): Map<string, Resource> | undefined {
-    let panels: Map<string, Resource> | undefined;
+  private questionToolPanels(group: DesktopProcessGroup): Map<string, DesktopProcessQuestionPanel> | undefined {
+    let panels: Map<string, DesktopProcessQuestionPanel> | undefined;
     for (const step of group.steps) {
       if (step.item.toolName !== 'ask_user_question' || step.questionExit !== undefined) { continue; }
+      const history = this.snapshot?.readQuestionHistory?.(step.id);
       const live = this.liveToolQuestion(step.id);
-      if (live === undefined && this.snapshot?.readQuestionHistory?.(step.id) === undefined) { continue; }
-      if (panels === undefined) { panels = new Map<string, Resource>(); }
-      panels.set(step.id, live === undefined ? $r('app.string.desktop_question_tool_review') :
-        $r('app.string.desktop_question_tool_answer'));
+      if (live === undefined && history === undefined) { continue; }
+      if (panels === undefined) { panels = new Map<string, DesktopProcessQuestionPanel>(); }
+      const queued = history?.kind === 'queued' ? history : undefined;
+      panels.set(step.id, {
+        label: queued !== undefined || live === undefined ? $r('app.string.desktop_question_tool_review') :
+          $r('app.string.desktop_question_tool_answer'), queued: queued
+      });
     }
     return panels;
   }
 
   private openToolQuestion(callId: string): boolean {
+    const history = this.snapshot?.readQuestionHistory?.(callId);
+    if (history?.kind === 'queued') { return false; }
     const live = this.liveToolQuestion(callId);
     if (live !== undefined) {
       this.closePalette();
       this.onQuestionResume(live.id);
       return true;
     }
-    if (this.snapshot?.readQuestionHistory?.(callId) === undefined) { return false; }
+    if (history === undefined) { return false; }
     this.closePalette();
     // History joins the same priority as ordinary pending questions. Publishing one later takes the seat.
     const openedAfter = this.interactions.reduce((last: number, row: DesktopInteraction): number =>
