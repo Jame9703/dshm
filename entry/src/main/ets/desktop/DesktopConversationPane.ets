@@ -1581,12 +1581,6 @@ export struct DesktopConversationPane {
     this.closePalette();
   }
 
-  private launcherMenuOptions(): MenuOptions {
-    const options = desktopMenuOptions(Placement.TopLeft);
-    options.onDisappear = (): void => { this.composerPopupChanged(true, false); };
-    return options;
-  }
-
   private toggleComposerCommands(): void {
     if (!this.composerCommandsAvailable() || this.composerComposing()) { return; }
     if (this.palette === 'commands' && this.commandLauncherDraft !== undefined) {
@@ -2300,6 +2294,14 @@ export struct DesktopConversationPane {
       return true;
     }
     if (this.riskPreset) { return false; }
+    const triggerTab = event.keyCode === KeyCode.KEYCODE_TAB &&
+      (this.palette === 'commands' || this.palette === 'reference');
+    if (triggerTab && this.composerComposing()) { return false; }
+    if (triggerTab && event.getModifierKeyState?.(['Shift']) === true) {
+      this.dismissedDraft = this.draft.text;
+      this.closePalette();
+      return true;
+    }
     const rows = this.palette ? this.paletteRows() : [];
     const up = event.keyCode === KeyCode.KEYCODE_DPAD_UP;
     if (rows.length > 0 && (up || event.keyCode === KeyCode.KEYCODE_DPAD_DOWN)) {
@@ -2309,18 +2311,15 @@ export struct DesktopConversationPane {
       return true;
     }
     const item = rows[this.highlight] ?? rows[0];
-    if (this.palette === 'reference' && event.keyCode === KeyCode.KEYCODE_TAB) {
-      if (event.getModifierKeyState?.(['Shift']) === true) {
-        this.dismissedDraft = this.draft.text;
-        this.closePalette();
-        return true;
-      }
-      if (item !== undefined) {
-        this.pickReference(item.id, item.drill === true);
-        return true;
-      }
+    if (!triggerTab || item === undefined) { return false; }
+    if (this.palette === 'reference') {
+      if (!this.referenceLoading) { this.pickReference(item.id, item.drill === true); }
+    } else {
+      const loading = item.id.startsWith('skill:') ? this.snapshot?.skillsLoading === true :
+        this.snapshot?.commandLoading === true || (this.query.length > 0 && this.commandSearchLoading);
+      if (!loading) { this.pickPalette(item.id); }
     }
-    return false;
+    return true;
   }
 
   private submitComposerEnter(accelerated: boolean, repeat: boolean): void {
@@ -3188,7 +3187,10 @@ export struct DesktopConversationPane {
         .accessibilityText($r('app.string.desktop_composer_commands'))
         .accessibilitySelected(this.launcherPopupOpen())
         .onClick((): void => { this.toggleComposerCommands(); })
-        .bindMenu(this.launcherPopupOpen(), this.CommandPopup, this.launcherMenuOptions())
+        .bindPopup(this.launcherPopupOpen(), { builder: this.CommandPopup(), placement: Placement.TopLeft,
+          enableArrow: false, mask: false, focusable: false,
+          systemMaterial: desktopMenuOptions(Placement.TopLeft).systemMaterial,
+          onStateChange: (event): void => { this.composerPopupChanged(true, event.isVisible); } })
         if ((this.snapshot?.permissions.length ?? 0) > 0) {
           Button(this.snapshot?.permissions.find((row: DesktopPermissionOption): boolean =>
             row.value === this.snapshot?.permission)?.title || '访问模式', { buttonStyle: ButtonStyleMode.TEXTUAL })

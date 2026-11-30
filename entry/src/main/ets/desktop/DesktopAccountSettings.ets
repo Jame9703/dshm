@@ -184,10 +184,16 @@ export struct DesktopAccountSettings {
       space: { main: LengthMetrics.vp(10), cross: LengthMetrics.vp(5) } }) {
       Text(label).fontSize(13).fontColor($r('sys.color.font_primary'))
       if (this.walletRows(bonus).length > 0) {
-        Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.End,
-          space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(4) } }) {
-          ForEach(this.walletRows(bonus), (wallet: DesktopAccountSettingsWallet): void => {
-            Text(wallet.text).key(key + '-' + wallet.currency).fontSize(18).fontColor($r('sys.color.font_primary'))
+        Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.End }) {
+          ForEach(this.walletRows(bonus), (wallet: DesktopAccountSettingsWallet, index: number): void => {
+            Row() {
+              if (index > 0) {
+                Text(' + ').key(key + 'Separator-' + index.toString()).fontSize(18).lineHeight(28).fontWeight(510)
+                  .fontColor($r('sys.color.font_primary'))
+              }
+              Text(wallet.text).key(key + '-' + wallet.currency).fontSize(18).lineHeight(28).fontWeight(510)
+                .fontColor($r('sys.color.font_primary'))
+            }.alignItems(VerticalAlign.Center)
           }, (wallet: DesktopAccountSettingsWallet, index: number): string => index + ':' + wallet.currency + ':' + wallet.text)
         }.flexShrink(1)
       } else if (this.balanceLoaded) {

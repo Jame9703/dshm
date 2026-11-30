@@ -1,5 +1,5 @@
 import { pasteboard } from '@kit.BasicServicesKit';
-import { window } from '@kit.ArkUI';
+import { LengthMetrics, window } from '@kit.ArkUI';
 import { inputMethod } from '@kit.IMEKit';
 import { KeyCode, pointer } from '@kit.InputKit';
 import { resourceManager } from '@kit.LocalizationKit';
@@ -425,6 +425,12 @@ export struct DesktopTerminalPane {
     }
   }
 
+  private offersTerminalRetry(state: DesktopTerminalState): boolean {
+    if (state.connection === 'disconnected') { return true; }
+    return state.issue !== 'none' && (state.outcome === undefined || state.issue !== 'create') &&
+      (state.error.length > 0 || state.processError !== undefined);
+  }
+
   @Builder
   private ReplaceTerminalButton(compact: boolean) {
     Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.EMPHASIZED }) {
@@ -440,28 +446,52 @@ export struct DesktopTerminalPane {
   }
 
   @Builder
-  private TerminalProblem() {
-    if (this.state?.connection === 'connecting') {
-      Text($r('app.string.desktop_terminal_connecting')).key('desktopTerminalConnecting')
-        .fontSize(13).fontColor($r('sys.color.font_secondary')).width('100%').padding(10)
-    } else if (this.state?.connection === 'idle' && this.state.outcome === 'failed') {
-      Text($r('app.string.desktop_terminal_unavailable')).key('desktopTerminalUnavailable')
-        .fontSize(13).fontColor($r('sys.color.font_secondary')).width('100%').padding(10)
-    }
-    if (this.state?.connection === 'disconnected' || this.state?.error || this.state?.processError) {
-      Row({ space: 8 }) {
-        Text(this.state.connection === 'disconnected' ? $r('app.string.desktop_terminal_disconnected') :
-          this.state.error || $r('app.string.desktop_terminal_process_error', this.state.processError ?? ''))
-          .key(this.state.connection === 'disconnected' ? 'desktopTerminalDisconnected' : 'desktopTerminalProblem')
-          .fontSize(13).layoutWeight(1)
-          .fontColor(this.state.connection === 'disconnected' ? $r('sys.color.font_secondary') : $r('sys.color.warning'))
-        if (this.state.issue !== 'none' && (this.state.outcome === undefined || this.state.issue !== 'create')) {
+  private TerminalStatus() {
+    if (this.state !== undefined && (this.state.connection !== 'idle' || this.state.outcome !== undefined ||
+      this.state.canTakeInput || this.offersTerminalRetry(this.state))) {
+      Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center,
+        space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
+        if (this.state.connection === 'connecting') {
+          Text($r('app.string.desktop_terminal_connecting')).key('desktopTerminalConnecting')
+            .fontSize(13).fontColor($r('sys.color.font_primary'))
+        } else if (this.state.connection === 'disconnected') {
+          Text($r('app.string.desktop_terminal_disconnected')).key('desktopTerminalDisconnected')
+            .fontSize(13).fontColor($r('sys.color.font_primary'))
+        } else if (this.state.outcome === 'exited') {
+          Text($r('app.string.desktop_terminal_exited', this.state.exitCode?.toString() ?? '—'))
+            .key('desktopTerminalExited').fontSize(13).fontColor($r('sys.color.font_primary'))
+          this.ReplaceTerminalButton(true)
+        } else if (this.state.outcome === 'failed') {
+          Text($r('app.string.desktop_terminal_unavailable')).key('desktopTerminalUnavailable')
+            .fontSize(13).fontColor($r('sys.color.font_primary'))
+        }
+        if (this.state.canTakeInput) {
+          Text($r('app.string.desktop_terminal_view_readonly')).fontSize(13).fontColor($r('sys.color.font_primary'))
+          Button($r('app.string.desktop_terminal_take_input'), { type: ButtonType.Normal,
+            buttonStyle: ButtonStyleMode.TEXTUAL })
+            .key('desktopTerminalTakeInput').height(28).padding({ left: 10, right: 10 }).borderRadius(6)
+            .border({ width: 1, color: $r('app.color.workspace_border') })
+            .onClick((): void => { this.client?.reconnect(); })
+        }
+        if (this.offersTerminalRetry(this.state)) {
           Button(this.state.issue === 'attach' ? $r('app.string.desktop_terminal_reconnect') :
-            $r('app.string.desktop_terminal_chrome_retry'), { buttonStyle: ButtonStyleMode.TEXTUAL })
-            .key('desktopTerminalRecoveryRetry').height(28).enabled(!this.state.busy)
+            $r('app.string.desktop_terminal_chrome_retry'), { type: ButtonType.Normal,
+            buttonStyle: ButtonStyleMode.TEXTUAL })
+            .key('desktopTerminalRecoveryRetry').height(28).padding({ left: 10, right: 10 }).borderRadius(6)
+            .border({ width: 1, color: $r('app.color.workspace_border') }).enabled(!this.state.busy)
             .onClick((): void => { this.retryTerminal(); })
         }
-      }.width('100%').padding(10)
+      }.width('100%').padding({ left: 12, right: 12, top: 5, bottom: 5 })
+    }
+  }
+
+  @Builder
+  private TerminalDiagnostic() {
+    if (this.state !== undefined && this.state.connection !== 'disconnected' &&
+      (this.state.error.length > 0 || this.state.processError)) {
+      Text(this.state.error || $r('app.string.desktop_terminal_process_error', this.state.processError ?? ''))
+        .key('desktopTerminalProblem').fontSize(13).fontColor($r('sys.color.font_primary'))
+        .width('100%').padding({ left: 12, right: 12, top: 10, bottom: 10 })
     }
   }
 
@@ -1807,31 +1837,16 @@ export struct DesktopTerminalPane {
       .width('100%').height(42).padding({ left: 10, right: 7 })
       .border({ width: { bottom: 1 }, color: $r('app.color.workspace_border') })
       if (this.state?.outcome === 'missing') {
-        Column({ space: 12 }) {
+        Column({ space: 16 }) {
           Image($r('app.media.dsh_terminal_missing')).width(36).height(36).accessibilityLevel('no')
           Text($r('app.string.desktop_terminal_missing')).key('desktopTerminalMissing')
             .fontSize(14).fontColor($r('sys.color.font_secondary')).textAlign(TextAlign.Center)
           this.ReplaceTerminalButton(false)
-          this.TerminalProblem()
-        }.width('100%').layoutWeight(1).justifyContent(FlexAlign.Center).padding(12)
+        }.width('100%').layoutWeight(1).justifyContent(FlexAlign.Center).padding(24)
       } else if (this.state?.selected) {
-        if (this.state.outcome === 'exited') {
-          Row({ space: 8 }) {
-            Text($r('app.string.desktop_terminal_exited', this.state.exitCode?.toString() ?? '—'))
-              .key('desktopTerminalExited').fontSize(13).fontColor($r('sys.color.font_secondary')).layoutWeight(1)
-            this.ReplaceTerminalButton(true)
-          }.width('100%').padding(10)
-        }
-        if (this.state.canTakeInput) {
-          Row({ space: 8 }) {
-            Text($r('app.string.desktop_terminal_view_readonly')).fontSize(13)
-              .fontColor($r('sys.color.font_secondary')).layoutWeight(1)
-            Button($r('app.string.desktop_terminal_take_input'), { buttonStyle: ButtonStyleMode.NORMAL })
-              .key('desktopTerminalTakeInput').height(28).onClick((): void => { this.client?.reconnect(); })
-          }.width('100%').padding(10)
-        }
-        this.TerminalProblem()
+        this.TerminalStatus()
         this.TerminalScreen()
+        this.TerminalDiagnostic()
       } else {
         Column() {
           DesktopTerminalGuide({ host: this.host, sessionId: this.sessionId, origin: this.origin,

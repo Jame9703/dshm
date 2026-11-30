@@ -12,6 +12,8 @@ import type { DesktopTypography } from './DesktopTheme';
 
 let nextQuestionFocusInstance: number = 0;
 const QUESTION_PROMPT_DETAIL: number = -1;
+const QUESTION_COPY_TOGGLE_WIDTH: number = 24;
+const QUESTION_COPY_INSET: number = 28;
 
 @Component
 export struct DesktopInteractionPane {
@@ -35,6 +37,7 @@ export struct DesktopInteractionPane {
   @State private questionIndex: number = 0;
   @State private collapsed: boolean = false;
   @State private expanded: number[] = [];
+  @State private clippedCopy: number[] = [];
   @State private incomplete: boolean = false;
   @State private answerUnavailable: boolean = false;
   @State private customFocused: boolean = false;
@@ -255,6 +258,7 @@ export struct DesktopInteractionPane {
     if (this.questionIndex !== index) {
       this.releaseAnswerFocus();
       this.expanded = [];
+      this.clippedCopy = [];
       this.composingCustom = false;
       this.customFocused = false;
       this.resetOptionKey();
@@ -427,6 +431,32 @@ export struct DesktopInteractionPane {
       [...this.expanded, index];
   }
 
+  private copyToggleVisible(index: number): boolean {
+    return this.clippedCopy.includes(index) || this.expanded.includes(index);
+  }
+
+  private measureCopy(questionId: string, index: number, text: string, width: number): void {
+    if (this.request?.questions[this.questionIndex]?.id !== questionId || !Number.isFinite(width) || width <= 0) { return; }
+    const prompt = index === QUESTION_PROMPT_DETAIL;
+    const fontSize = prompt ? 16 : 12;
+    const fontWeight = prompt ? FontWeight.Medium : FontWeight.Normal;
+    const lines = prompt ? 3 : 2;
+    let clipped = true;
+    try {
+      const measure = this.getUIContext().getMeasureUtils();
+      const limited = measure.measureTextSize({ textContent: text, fontSize: fontSize, fontWeight: fontWeight,
+        constraintWidth: width, maxLines: lines });
+      const nextLine = measure.measureTextSize({ textContent: text, fontSize: fontSize, fontWeight: fontWeight,
+        constraintWidth: width, maxLines: lines + 1 });
+      const limitedHeight = Number(limited.height);
+      const nextHeight = Number(nextLine.height);
+      clipped = !Number.isFinite(limitedHeight) || !Number.isFinite(nextHeight) || nextHeight - limitedHeight > 1;
+    } catch (_) {}
+    if (this.clippedCopy.includes(index) === clipped) { return; }
+    this.clippedCopy = clipped ? [...this.clippedCopy, index] :
+      this.clippedCopy.filter((value: number): boolean => value !== index);
+  }
+
   private waitSeconds(): number {
     const remaining = this.request?.waitPausedMs ?? ((this.request?.waitDeadline ?? 0) - this.now);
     return Math.max(0, Math.ceil(remaining / 1000));
@@ -511,7 +541,7 @@ export struct DesktopInteractionPane {
 
   @Builder
   private Choice(question: DesktopQuestion, option: DesktopQuestionOption, index: number) {
-    Row({ space: 2 }) {
+    Stack({ alignContent: Alignment.BottomEnd }) {
       Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
         Row({ space: 8 }) {
           if (question.multi) {
@@ -533,11 +563,16 @@ export struct DesktopInteractionPane {
             if (option.detail.trim()) {
               Text(option.detail).fontSize(12).width('100%').fontColor($r('sys.color.font_secondary'))
                 .maxLines(this.expanded.includes(index) ? 1000 : 2).textOverflow({ overflow: TextOverflow.Ellipsis })
+                .padding({ right: this.clippedCopy.includes(index) && !this.expanded.includes(index) ? QUESTION_COPY_INSET : 0,
+                  bottom: this.expanded.includes(index) ? QUESTION_COPY_TOGGLE_WIDTH : 0 })
+                .onSizeChange((_old: SizeOptions, size: SizeOptions): void => {
+                  this.measureCopy(question.id, index, option.detail, Number(size.width));
+                })
             }
           }.layoutWeight(1).alignItems(HorizontalAlign.Start)
         }.width('100%').alignItems(VerticalAlign.Top)
       }
-      .layoutWeight(1).padding(8).borderRadius(8).key('desktopQuestionOption-' + index)
+      .width('100%').padding(8).borderRadius(8).key('desktopQuestionOption-' + index)
       .backgroundColor(!question.multi && this.selected(option.label) ? $r('app.color.workspace_selection') : Color.Transparent)
       .border({ width: 0.5, color: !question.multi && this.selected(option.label) ?
         $r('app.color.workspace_border') : Color.Transparent })
@@ -549,7 +584,7 @@ export struct DesktopInteractionPane {
       .onClick((event: ClickEvent): void => {
         if (event.source !== SourceType.KEY) { this.select(question, option.label); }
       })
-      if (option.detail.trim()) {
+      if (option.detail.trim() && this.copyToggleVisible(index)) {
         this.DetailToggle(question.id, index, 'desktopQuestionOptionDetail-' + index, option.detail)
       }
     }.width('100%')
@@ -625,12 +660,21 @@ export struct DesktopInteractionPane {
     if (!this.collapsed) {
       Scroll() {
         Column({ space: 7 }) {
-          Row() {
-            Text(question.prompt).fontSize(16).fontWeight(FontWeight.Medium).layoutWeight(1)
+          Stack({ alignContent: Alignment.BottomEnd }) {
+            Text(question.prompt).fontSize(16).fontWeight(FontWeight.Medium).width('100%')
+              .key('desktopQuestionPromptCopy')
               .maxLines(this.expanded.includes(QUESTION_PROMPT_DETAIL) ? 1000 : 3)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .padding({ right: this.clippedCopy.includes(QUESTION_PROMPT_DETAIL) &&
+                !this.expanded.includes(QUESTION_PROMPT_DETAIL) ? QUESTION_COPY_INSET : 0,
+                bottom: this.expanded.includes(QUESTION_PROMPT_DETAIL) ? QUESTION_COPY_TOGGLE_WIDTH : 0 })
+              .onSizeChange((_old: SizeOptions, size: SizeOptions): void => {
+                this.measureCopy(question.id, QUESTION_PROMPT_DETAIL, question.prompt, Number(size.width));
+              })
               .copyOption(CopyOptions.InApp)
-            this.DetailToggle(question.id, QUESTION_PROMPT_DETAIL, 'desktopQuestionPromptDetail', question.prompt)
+            if (this.copyToggleVisible(QUESTION_PROMPT_DETAIL)) {
+              this.DetailToggle(question.id, QUESTION_PROMPT_DETAIL, 'desktopQuestionPromptDetail', question.prompt)
+            }
           }.width('100%')
           if (question.detail) { MarkdownRenderer({ text: question.detail, onLink: this.onLink,
             typography: this.typography }) }
