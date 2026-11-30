@@ -32,6 +32,7 @@ import type { DesktopSubagentPanelCounts } from './DesktopSubagentsControl';
 import type { DesktopSubagentEntry } from './DesktopSubagents';
 import type { SessionListItem } from 'appstate';
 import { DesktopProcessPane } from './DesktopProcessPane';
+import type { DesktopProcessGroup } from './DesktopToolLog';
 import { DesktopTranscriptDisclosureRow } from './DesktopTranscriptDisclosureRow';
 import { DesktopTranscriptNoticeRow } from './DesktopTranscriptNotices';
 import { DesktopCompactionRow } from './DesktopCompactionRow';
@@ -2536,9 +2537,26 @@ export struct DesktopConversationPane {
     this.reviewedQuestion = { callId: selection.callId, openedAfter: selection.openedAfter, page: page };
   }
 
-  private openToolQuestion(callId: string): boolean {
-    const live = this.interactions.find((row: DesktopInteraction): boolean =>
+  private liveToolQuestion(callId: string): DesktopInteraction | undefined {
+    return this.interactions.find((row: DesktopInteraction): boolean =>
       !!callId && row.callId === callId && row.sessionId === this.snapshot?.sessionId && row.kind === 'question');
+  }
+
+  private questionToolPanels(group: DesktopProcessGroup): Map<string, Resource> | undefined {
+    let panels: Map<string, Resource> | undefined;
+    for (const step of group.steps) {
+      if (step.item.toolName !== 'ask_user_question') { continue; }
+      const live = this.liveToolQuestion(step.id);
+      if (live === undefined && this.snapshot?.readQuestionHistory?.(step.id) === undefined) { continue; }
+      if (panels === undefined) { panels = new Map<string, Resource>(); }
+      panels.set(step.id, live === undefined ? $r('app.string.desktop_question_tool_review') :
+        $r('app.string.desktop_question_tool_answer'));
+    }
+    return panels;
+  }
+
+  private openToolQuestion(callId: string): boolean {
+    const live = this.liveToolQuestion(callId);
     if (live !== undefined) {
       this.closePalette();
       this.onQuestionResume(live.id);
@@ -2917,6 +2935,7 @@ export struct DesktopConversationPane {
     } else if (item.process !== undefined) {
       DesktopProcessPane({ group: item.process, grouped: row.groupProcess, liveProcessDetail: row.liveProcessDetail,
         contentMaxWidth: this.transcriptContentWidth(), expanded: this.expandedProcesses.includes(item.id),
+        questionPanels: this.questionToolPanels(item.process),
         expandedSkills: this.expandedSkills, skillInspection: this.developerTools,
         bodySize: this.typography.textSize, bodyFamily: this.typography.textFamily,
         codeSize: this.typography.codeSize, codeFamily: this.typography.codeFamily, timelineDecimals: this.timelineDecimals,

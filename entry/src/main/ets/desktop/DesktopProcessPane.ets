@@ -18,6 +18,7 @@ export struct DesktopProcessPane {
   @Prop grouped: boolean = true;
   @Prop liveProcessDetail: boolean = false;
   @Prop inspected: string = '';
+  @Prop questionPanels: Map<string, Resource> | undefined = undefined;
   @Prop expandedSkills: string[] = [];
   @Prop skillInspection: boolean = false;
   @Prop bodySize: number = 14;
@@ -313,20 +314,43 @@ export struct DesktopProcessPane {
   }
 
   @Builder
+  private QuestionPanelAction(id: string, label: Resource) {
+    Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
+      Row({ space: 4 }) {
+        Image($r('app.media.dsh_question_outline')).width(14).height(14).supportSvg2(true)
+          .draggable(false).accessibilityLevel('no').fillColor($r('sys.color.font_secondary'))
+        Text(label).fontSize(12).fontColor($r('sys.color.font_secondary'))
+      }
+    }.key('desktopProcessQuestionPanel-' + id).height(30).padding({ left: 6, right: 6 }).borderRadius(7)
+      .accessibilityText(label).onClick((): void => { this.inspect(id); })
+  }
+
+  @Builder
   private GenericStep(row: DesktopToolStep) {
     Column({ space: 3 }) {
-      Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
-        Row({ space: 6 }) {
-          SymbolGlyph(this.icon(this.kind(row))).fontSize(15).fontColor([$r('sys.color.font_secondary')])
-          Text(row.item.toolName).fontSize(13).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-          Text(toolSummaryOf(this.kind(row), row.item.toolArgs)).fontSize(12).maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1).fontColor($r('sys.color.font_secondary'))
-          Text(this.status(row)).fontSize(12).fontColor($r('sys.color.font_secondary'))
-          SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(9)
-            .rotate({ angle: this.inspected === row.id ? 90 : 0 }).fontColor([$r('sys.color.font_tertiary')])
-        }.width('100%')
-      }.key('desktopProcessStep-' + row.id).padding({ left: 6, right: 6 }).width('100%').height(34).borderRadius(7)
-      .onClick((): void => { this.inspect(row.id); })
+      Row({ space: 4 }) {
+        Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
+          Row({ space: 6 }) {
+            SymbolGlyph(this.icon(this.kind(row))).fontSize(15).fontColor([$r('sys.color.font_secondary')])
+            Text(row.item.toolName).fontSize(13).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+            Text(toolSummaryOf(this.kind(row), row.item.toolArgs)).fontSize(12).maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1).fontColor($r('sys.color.font_secondary'))
+            Text(this.status(row)).fontSize(12).fontColor($r('sys.color.font_secondary'))
+            SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(9)
+              .rotate({ angle: this.inspected === row.id ? 90 : 0 }).fontColor([$r('sys.color.font_tertiary')])
+          }.width('100%')
+        }.key('desktopProcessStep-' + row.id).padding({ left: 6, right: 6 }).layoutWeight(1).height(34).borderRadius(7)
+        .accessibilityDescription(this.inspected === row.id ?
+          $r('app.string.desktop_question_collapse') : $r('app.string.desktop_question_expand'))
+        .onClick((): void => {
+          if (this.questionPanels?.has(row.id)) { this.onInspect(row.id); }
+          else { this.inspect(row.id); }
+        })
+        if (this.questionPanels?.has(row.id)) {
+          this.QuestionPanelAction(row.id,
+            this.questionPanels?.get(row.id) ?? $r('app.string.desktop_question_tool_answer'))
+        }
+      }.width('100%')
       if (this.inspected === row.id) {
         this.FileReview(row)
         this.Details(row)

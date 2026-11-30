@@ -654,6 +654,8 @@
     { "name": "desktop_question_skip", "value": "跳过" },
     { "name": "desktop_question_submit", "value": "提交回答" },
     { "name": "desktop_question_resume", "value": "继续回答问题" },
+    { "name": "desktop_question_tool_answer", "value": "回答" },
+    { "name": "desktop_question_tool_review", "value": "查看回答" },
     { "name": "desktop_settings_close", "value": "关闭设置" },
     { "name": "desktop_settings_failed", "value": "无法打开设置" },
     { "name": "desktop_timeline_zoom_in", "value": "放大时间尺" },
