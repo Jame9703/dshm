@@ -1,6 +1,8 @@
 import { webview } from '@kit.ArkWeb';
 import { openExternalUrl } from 'platform';
-import { desktopBrowserAddress, workspaceBrowserRequest } from './DesktopBrowserAddress';
+import { DesktopBrowserAddress, desktopBrowserAddress, workspaceBrowserRequest } from './DesktopBrowserAddress';
+import { DesktopBrowserHistory, desktopBrowserHistory, selectDesktopBrowserHistory, settleDesktopBrowserHistory,
+  visitDesktopBrowserHistory } from './DesktopBrowserHistory';
 
 @Component
 struct DesktopBrowserTool {
@@ -21,34 +23,49 @@ struct DesktopBrowserTool {
 @Component
 export struct DesktopBrowserPane {
   @Prop address: string = '';
+  @Prop savedHistory?: DesktopBrowserHistory = undefined;
   @Prop restore: boolean = false;
   @Prop workspaceOrigin: string = '';
-  onNavigated: (href: string, title: string) => void = (_href: string, _title: string): void => {};
+  onNavigated: (href: string, title: string, history: DesktopBrowserHistory) => void =
+    (_href: string, _title: string, _history: DesktopBrowserHistory): void => {};
   onPageShortcut: (event: KeyEvent) => boolean = (_event: KeyEvent): boolean => false;
   bindRefresh: (refresh: () => boolean) => (() => void) = (_refresh: () => boolean): (() => void) => () => {};
   @State private source: string = '';
   @State private current: string = '';
   @State private draft: string = '';
+  @State private savedAddress: string = '';
   @State private loading: boolean = false;
   @State private problem: string = '';
   @State private canBack: boolean = false;
   @State private canForward: boolean = false;
   private controller: webview.WebviewController = new webview.WebviewController();
   private unbindRefresh?: () => void;
+  private history: DesktopBrowserHistory = { entries: [], index: -1 };
+  private pendingHistory?: DesktopBrowserHistory;
+  private nativeIndex: number = -1;
+  private startedHref: string = '';
+  private mounted: boolean = false;
 
   aboutToAppear(): void {
+    this.mounted = true;
+    this.history = desktopBrowserHistory(this.savedHistory?.entries, this.savedHistory?.index,
+      this.address, this.workspaceOrigin);
+    this.savedAddress = this.history.entries[this.history.index] ?? '';
     this.unbindRefresh = this.bindRefresh(this.refresh);
-    this.draft = this.address;
-    if (this.address && !this.restore) { this.navigate(this.address); }
+    this.draft = this.savedAddress;
+    if (this.savedAddress && !this.restore) { this.navigate(this.savedAddress); }
   }
 
   aboutToDisappear(): void {
+    this.mounted = false;
+    this.pendingHistory = undefined;
     this.unbindRefresh?.();
     this.unbindRefresh = undefined;
   }
 
   private readonly refresh = (): boolean => {
-    if (!this.source) { return this.restore && !!this.address && this.navigate(this.address); }
+    if (!this.mounted) { return false; }
+    if (!this.source) { return this.restore && !!this.savedAddress && this.navigate(this.savedAddress); }
     try {
       this.controller.refresh();
       return true;
@@ -56,39 +73,109 @@ export struct DesktopBrowserPane {
   };
 
   private navigate(address: string): boolean {
+    if (!this.mounted) { return false; }
     const page = desktopBrowserAddress(address, this.workspaceOrigin);
     this.problem = page.problem;
     if (!page.href) { return false; }
+    if (this.source && this.current === page.href && this.pendingHistory === undefined) { return this.refresh(); }
+    return this.requestNavigation(page, visitDesktopBrowserHistory(this.history, page.href));
+  }
+
+  private requestNavigation(page: DesktopBrowserAddress, history: DesktopBrowserHistory, nativeStep: number = 0): boolean {
+    this.pendingHistory = history;
+    this.startedHref = '';
+    this.problem = '';
     this.draft = page.href;
     this.current = page.href;
     this.loading = true;
-    if (!this.source) {
-      this.source = page.href;
-    } else {
-      this.controller.loadUrl(page.href);
+    try {
+      if (!this.source) { this.source = page.href; }
+      else if (nativeStep < 0) { this.controller.backward(); }
+      else if (nativeStep > 0) { this.controller.forward(); }
+      else { this.controller.loadUrl(page.href); }
+      return true;
+    } catch (_) {
+      this.navigationFailed('页面加载失败；请刷新重试或在系统浏览器中打开。');
+      return false;
     }
-    return true;
+  }
+
+  private nativeHistory(): webview.BackForwardList | undefined {
+    try {
+      const history = this.controller.getBackForwardEntries();
+      if (history.currentIndex >= 0 && history.currentIndex < history.size) { return history; }
+    } catch (_) {}
+    return undefined;
+  }
+
+  private moveHistory(direction: number): void {
+    if (!this.mounted || !this.source || this.loading) { return; }
+    const next = selectDesktopBrowserHistory(this.history, this.history.index + direction);
+    if (next === this.history) { return; }
+    const page = desktopBrowserAddress(next.entries[next.index], this.workspaceOrigin, false);
+    if (!page.href) { return; }
+    const native = this.nativeHistory();
+    const neighbor = (native?.currentIndex ?? -1) + direction;
+    let nativeStep = 0;
+    if (native !== undefined && neighbor >= 0 && neighbor < native.size) {
+      try {
+        const previous = desktopBrowserAddress(native.getItemAtIndex(neighbor).historyUrl, this.workspaceOrigin, false);
+        if (previous.href === page.href) { nativeStep = direction; }
+      } catch (_) {}
+    }
+    this.requestNavigation(page, next, nativeStep);
+  }
+
+  private navigationFailed(problem: string): void {
+    this.pendingHistory = undefined;
+    this.startedHref = '';
+    this.loading = false;
+    this.problem = problem;
   }
 
   private finished(href: string): void {
     const page = desktopBrowserAddress(href, this.workspaceOrigin, false);
-    if (!page.href) { return; }
+    if (!this.mounted || !page.href) { return; }
+    const pending = this.pendingHistory;
+    if (pending !== undefined && pending.entries[pending.index] !== page.href && this.startedHref !== page.href) { return; }
+    try {
+      const actual = desktopBrowserAddress(this.controller.getUrl(), this.workspaceOrigin, false).href;
+      if (actual && actual !== page.href) { return; }
+    } catch (_) {}
+    const index = this.nativeHistory()?.currentIndex ?? -1;
+    if (pending !== undefined) {
+      this.history = settleDesktopBrowserHistory(pending, page.href);
+    } else if (index >= 0 && this.nativeIndex >= 0) {
+      const offset = index - this.nativeIndex;
+      const selected = this.history.index + offset;
+      if (offset === 0) { this.history = settleDesktopBrowserHistory(this.history, page.href); }
+      else if (this.history.entries[selected] === page.href) {
+        this.history = selectDesktopBrowserHistory(this.history, selected);
+      } else { this.history = visitDesktopBrowserHistory(this.history, page.href); }
+    } else {
+      this.history = visitDesktopBrowserHistory(this.history, page.href);
+    }
+    this.nativeIndex = index;
+    this.pendingHistory = undefined;
+    this.startedHref = '';
     this.loading = false;
     this.current = page.href;
     this.draft = page.href;
-    this.canBack = this.controller.accessBackward();
-    this.canForward = this.controller.accessForward();
-    this.onNavigated(page.href, page.title);
+    this.canBack = this.history.index > 0;
+    this.canForward = this.history.index < this.history.entries.length - 1;
+    this.onNavigated(page.href, page.title, this.history);
   }
 
   private intercept(event: OnLoadInterceptEvent): boolean {
     const href = event.data.getRequestUrl();
     if (href === 'about:blank') { return false; }
     const target = desktopBrowserAddress(href, this.workspaceOrigin, false);
-    if (target.href) { return false; }
+    if (target.href) {
+      if (event.data.isMainFrame() && event.data.isRedirect()) { this.startedHref = target.href; }
+      return false;
+    }
     if (event.data.isMainFrame()) {
-      this.loading = false;
-      this.problem = target.problem;
+      this.navigationFailed(target.problem);
     }
     return true;
   }
@@ -107,11 +194,11 @@ export struct DesktopBrowserPane {
     Column() {
       Row({ space: 2 }) {
         DesktopBrowserTool({ icon: $r('app.media.dsh_browser_chevron_left_outline'), label: $r('app.string.desktop_browser_back'),
-          nodeKey: 'desktopBrowserBack', usable: this.canBack, activate: (): void => { this.controller.backward(); } })
+          nodeKey: 'desktopBrowserBack', usable: this.canBack && !this.loading, activate: (): void => { this.moveHistory(-1); } })
         DesktopBrowserTool({ icon: $r('app.media.dsh_browser_chevron_right_outline'), label: $r('app.string.desktop_browser_forward'),
-          nodeKey: 'desktopBrowserForward', usable: this.canForward, activate: (): void => { this.controller.forward(); } })
+          nodeKey: 'desktopBrowserForward', usable: this.canForward && !this.loading, activate: (): void => { this.moveHistory(1); } })
         DesktopBrowserTool({ icon: $r('app.media.dsh_browser_refresh_outline'), label: $r('app.string.desktop_browser_reload'),
-          nodeKey: 'desktopBrowserReload', usable: !!this.source || (this.restore && !!this.address),
+          nodeKey: 'desktopBrowserReload', usable: !!this.source || (this.restore && !!this.savedAddress),
           activate: (): void => { this.refresh(); } })
         Row() {
           TextInput({ text: this.draft, placeholder: $r('app.string.desktop_browser_address') }).key('desktopBrowserAddress')
@@ -124,8 +211,8 @@ export struct DesktopBrowserPane {
             nodeKey: 'desktopBrowserGo', usable: !!this.draft.trim(), activate: (): void => { this.navigate(this.draft); } })
         }.layoutWeight(1).borderRadius(6).backgroundColor($r('app.color.workspace_selection'))
         DesktopBrowserTool({ icon: $r('app.media.dsh_browser_right_up_outline'), label: $r('app.string.desktop_browser_external'),
-          nodeKey: 'desktopBrowserExternal', usable: !!(this.current || this.address), activate: (): void => {
-            openExternalUrl(this.current || this.address).then((ok: boolean): void => {
+          nodeKey: 'desktopBrowserExternal', usable: !!(this.current || this.savedAddress), activate: (): void => {
+            openExternalUrl(this.current || this.savedAddress).then((ok: boolean): void => {
               if (!ok) { this.problem = '无法打开系统浏览器'; }
             });
           } })
@@ -142,21 +229,25 @@ export struct DesktopBrowserPane {
           .onInterceptKeyEvent((event: KeyEvent): boolean => this.onPageShortcut(event))
           .onLoadIntercept((event: OnLoadInterceptEvent): boolean => this.intercept(event))
           .onInterceptRequest((event: OnInterceptRequestEvent): WebResourceResponse | null => this.interceptWorkspace(event))
-          .onPageBegin((): void => { this.problem = ''; this.loading = true; })
+          .onPageBegin((event: OnPageBeginEvent): void => {
+            const page = desktopBrowserAddress(event.url, this.workspaceOrigin, false);
+            if (page.href) { this.startedHref = page.href; }
+            this.problem = '';
+            this.loading = true;
+          })
           .onPageEnd((event: OnPageEndEvent): void => { this.finished(event.url); })
           .onErrorReceive((event: OnErrorReceiveEvent): void => {
             if (event.request.isMainFrame()) {
-              this.loading = false;
-              this.problem = '页面加载失败；请刷新重试或在系统浏览器中打开。';
+              this.navigationFailed('页面加载失败；请刷新重试或在系统浏览器中打开。');
             }
           })
       } else {
         Column({ space: 8 }) {
-          if (this.restore && this.address) {
+          if (this.restore && this.savedAddress) {
             Text($r('app.string.desktop_browser_previous')).fontWeight(FontWeight.Medium)
-            Text(this.address).fontSize(12).maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis })
+            Text(this.savedAddress).fontSize(12).maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis })
             Button($r('app.string.desktop_browser_restore'), { buttonStyle: ButtonStyleMode.NORMAL })
-              .key('desktopBrowserRestore').onClick((): void => { this.navigate(this.address); })
+              .key('desktopBrowserRestore').onClick((): void => { this.navigate(this.savedAddress); })
           } else {
             Text($r('app.string.desktop_browser_start')).fontSize(13).fontColor($r('sys.color.font_secondary'))
           }

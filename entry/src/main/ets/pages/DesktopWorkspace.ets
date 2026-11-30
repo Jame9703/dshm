@@ -112,6 +112,7 @@ import { desktopDockCloseFloat, desktopDockCloseTab, desktopDockFloat, desktopDo
   DesktopDockKind, emptyDesktopDock } from '../desktop/DesktopRightDock';
 import type { DesktopDockChatTarget, DesktopDockFloat, DesktopDockLayout, DesktopDockPane, DesktopDockRect, DesktopDockTab } from '../desktop/DesktopRightDock';
 import { readDesktopDock, readDesktopDockTerminals, saveDesktopDock } from '../desktop/DesktopRightDockPreference';
+import { DesktopBrowserHistory } from '../desktop/DesktopBrowserHistory';
 import { copyDesktopReferenceImage, DesktopReferenceAction, openDesktopReferenceFile, saveDesktopReferenceFile } from '../desktop/DesktopReferenceActions';
 import { DesktopReferenceSource } from '../desktop/DesktopReferenceActions';
 import type { DesktopFileReferenceOffer } from '../desktop/DesktopReferenceActions';
@@ -5754,6 +5755,17 @@ struct DesktopWorkspace {
       desktopDockOpen(this.rightDock, tab, true, index));
   }
 
+  private dockBrowserNavigation(index: number, id: string): (href: string, title: string,
+    history: DesktopBrowserHistory) => void {
+    const owner = this.data;
+    const session = this.sessionId;
+    return (href: string, title: string, history: DesktopBrowserHistory): void => {
+      if (!this.pageActive || owner !== this.data || session !== this.sessionId ||
+        this.dockStoredTab(index, id)?.kind !== DesktopDockKind.BROWSER) { return; }
+      this.setDock(desktopDockBrowserAddress(this.rightDock, id, href, title, history));
+    };
+  }
+
   private dockTabMenu(index: number, tab: DesktopDockTab): MenuElement[] {
     const session = this.sessionId;
     const data = this.data;
@@ -6328,11 +6340,10 @@ struct DesktopWorkspace {
         .overlay(this.SessionFeedbackOverlay(tab.id), { align: Alignment.Top })
     } else if (tab.kind === DesktopDockKind.BROWSER) {
       DesktopBrowserPane({ address: tab.browserAddress ?? '', restore: tab.restoreBrowser ?? false,
+        savedHistory: tab.browserHistory,
         bindRefresh: this.dockPageRefreshBinding(tab.id),
         onPageShortcut: (event: KeyEvent): boolean => this.dockOccurrenceShortcut(event, index, tab.id),
-        workspaceOrigin: this.browserOrigin(), onNavigated: (href: string, title: string): void => {
-          this.setDock(desktopDockBrowserAddress(this.rightDock, tab.id, href, title));
-        } })
+        workspaceOrigin: this.browserOrigin(), onNavigated: this.dockBrowserNavigation(index, tab.id) })
     } else {
       DesktopChangesPane({ host: this.data?.actions, sessionId: tab.sourceSessionId ?? this.sessionId,
         target: this.dockStoredTab(index, tab.id)?.changes, changeLocation: this.dockStoredTab(index, tab.id)?.changeLocation,

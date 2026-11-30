@@ -6,6 +6,7 @@ import { desktopDockChatTab, desktopDockResourceId, desktopDockSplitFraction, de
   DesktopDockKind, emptyDesktopDock } from './DesktopRightDock';
 import type { DesktopDockChatTarget, DesktopDockFloat, DesktopDockLayout, DesktopDockPane, DesktopDockRect, DesktopDockTab } from './DesktopRightDock';
 import { desktopBrowserAddress } from './DesktopBrowserAddress';
+import { desktopBrowserHistory, DesktopBrowserHistory } from './DesktopBrowserHistory';
 
 const PREFS: string = 'dshm_desktop_dock';
 
@@ -22,6 +23,7 @@ interface SavedDockTab {
   sourceSessionId?: string;
   browserId?: string;
   browserAddress?: string;
+  browserHistory?: DesktopBrowserHistory;
   compactionId?: string;
   terminalId?: string;
   terminalTabId?: string;
@@ -98,6 +100,7 @@ function saveTab(tab: DesktopDockTab): SavedDockTab {
     index: tab.changeLocation?.index, split: tab.changeLocation?.split, wrap: tab.changeLocation?.wrap, chat: tab.chat,
     sourceSessionId: tab.sourceSessionId,
     browserId: tab.kind === DesktopDockKind.BROWSER ? tab.id : undefined, browserAddress: tab.browserAddress,
+    browserHistory: tab.browserHistory,
     compactionId: tab.kind === DesktopDockKind.COMPACTION ? tab.id : undefined, terminalId: tab.terminalId,
     terminalTabId: tab.kind === DesktopDockKind.TERMINAL && tab.id !== DesktopDockKind.TERMINAL ? tab.id : undefined,
     guideId: tab.kind === DesktopDockKind.GUIDE ? tab.id : undefined,
@@ -172,9 +175,12 @@ function restoreTab(row: Object | undefined): DesktopDockTab | undefined {
   if (kind === DesktopDockKind.BROWSER) {
     const id = getString(row, 'browserId') ?? '';
     if (!new RegExp('^browser:[0-9]+:[0-9]+$').test(id)) { return undefined; }
-    const page = desktopBrowserAddress(getString(row, 'browserAddress') ?? '', '', false);
+    const stored = getRecord(row, 'browserHistory');
+    const history = desktopBrowserHistory(getArray(stored, 'entries'), getNumber(stored, 'index'),
+      getString(row, 'browserAddress') ?? '', '');
+    const page = desktopBrowserAddress(history.entries[history.index] ?? '', '', false);
     return { id: id, kind: DesktopDockKind.BROWSER, title: page.title || '浏览器',
-      browserAddress: page.href, restoreBrowser: !!page.href };
+      browserAddress: page.href, browserHistory: page.href ? history : undefined, restoreBrowser: !!page.href };
   }
   if (kind === DesktopDockKind.CHAT) {
     const chat = getRecord(row, 'chat');

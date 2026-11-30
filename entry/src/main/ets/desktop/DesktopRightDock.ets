@@ -4,6 +4,7 @@ import { desktopFileNavigatorRelativePath } from './DesktopFileNavigatorModel';
 import type { DesktopPlanDocument } from './DesktopPlan';
 import type { DesktopSubagentEntry } from './DesktopSubagents';
 import type { DesktopAgentTerminalBinding } from './DesktopTerminalRosters';
+import { DesktopBrowserHistory, sameDesktopBrowserHistory } from './DesktopBrowserHistory';
 
 export enum DesktopDockKind {
   FILES = 'files', TERMINAL = 'terminal', PREVIEW = 'preview', PLAN = 'plan', CHANGES = 'changes', CHAT = 'chat',
@@ -27,6 +28,7 @@ export interface DesktopDockTab {
   chat?: DesktopDockChatTarget;
   sourceSessionId?: string;
   browserAddress?: string;
+  browserHistory?: DesktopBrowserHistory;
   restoreBrowser?: boolean;
   compactionMarkdown?: string;
   terminalId?: string;
@@ -297,7 +299,7 @@ export function desktopDockSelect(layout: DesktopDockLayout, pane: number, tab: 
 }
 
 export function desktopDockBrowserAddress(layout: DesktopDockLayout, id: string, href: string,
-  title: string): DesktopDockLayout {
+  title: string, history?: DesktopBrowserHistory): DesktopDockLayout {
   const next = copyDock(layout);
   const owner = next.panes.find((pane: DesktopDockPane): boolean => pane.tabs.some(
     (tab: DesktopDockTab): boolean => tab.kind === DesktopDockKind.BROWSER && tab.id === id));
@@ -305,8 +307,10 @@ export function desktopDockBrowserAddress(layout: DesktopDockLayout, id: string,
   const floating = next.floats.findIndex((row: DesktopDockFloat): boolean =>
     row.tab.kind === DesktopDockKind.BROWSER && row.tab.id === id);
   const tab = owner?.tabs[index] ?? next.floats[floating]?.tab;
-  if (tab === undefined || (tab.browserAddress === href && tab.title === title && !tab.restoreBrowser)) { return layout; }
-  const updated: DesktopDockTab = { id: id, kind: DesktopDockKind.BROWSER, title: title, browserAddress: href };
+  if (tab === undefined || (tab.browserAddress === href && tab.title === title && !tab.restoreBrowser &&
+    (history === undefined || sameDesktopBrowserHistory(tab.browserHistory, history)))) { return layout; }
+  const updated: DesktopDockTab = { id: id, kind: DesktopDockKind.BROWSER, title: title, browserAddress: href,
+    browserHistory: history ?? (tab.browserAddress === href ? tab.browserHistory : undefined) };
   if (owner !== undefined && index >= 0) {
     owner.tabs[index] = updated;
   } else if (floating >= 0) {
