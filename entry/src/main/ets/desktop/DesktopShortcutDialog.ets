@@ -30,7 +30,7 @@ struct DesktopShortcutReference {
   @State private feedback: ResourceStr = '';
   @State private failed: boolean = false;
   @State private busy: boolean = false;
-  @State private confirmReset: boolean = false;
+  @State private resetReview?: DesktopShortcutSettings = undefined;
   @State private count: number = 0;
   @State private readable: boolean = true;
   @State private preview: string[] = [];
@@ -46,7 +46,10 @@ struct DesktopShortcutReference {
     if (this.prefs.problem) { this.report(this.prefs.problem, true); }
   }
 
-  aboutToDisappear(): void { this.active = false; }
+  aboutToDisappear(): void {
+    this.active = false;
+    this.resetReview = undefined;
+  }
 
   private reload(): void {
     this.prefs = readDesktopShortcuts(this.getUIContext().getHostContext());
@@ -172,24 +175,32 @@ struct DesktopShortcutReference {
     if (binding !== undefined) { this.saveRecordedBinding(id, binding); }
   }
 
+  private openResetConfirmation(): void {
+    if (!this.active || this.busy || !this.readable || this.count === 0) { return; }
+    this.stopRecording();
+    this.feedback = '';
+    this.resetReview = this.prefs;
+  }
+
   private async persist(next: DesktopShortcutOverride[], reset: boolean = false,
     recorded?: DesktopShortcutKey): Promise<void> {
-    if (this.busy || this.prefs.problem) { return; }
+    const reviewed = reset ? this.resetReview : this.prefs;
+    if (!this.active || this.busy || !this.readable || reviewed === undefined || reviewed.problem) { return; }
     this.busy = true;
     if (recorded === undefined) { this.preview = []; }
-    const reviewed = this.prefs.raw;
-    const result = await saveDesktopShortcuts(this.getUIContext().getHostContext(), this.prefs, next);
+    const result = await saveDesktopShortcuts(this.getUIContext().getHostContext(), reviewed, next);
     if (result.status === DesktopShortcutSaveStatus.SAVED) { this.onChanged(); }
     if (!this.active) { return; }
     this.reload();
     this.busy = false;
     if (result.status === DesktopShortcutSaveStatus.SAVED) {
       this.stopRecording();
-      this.confirmReset = false;
+      this.resetReview = undefined;
       this.report(reset ? '已恢复默认快捷键' : '已修改', false);
     } else {
       this.retryBinding = recorded;
-      const stale = result.status === DesktopShortcutSaveStatus.STALE || (this.readable && this.prefs.raw !== reviewed);
+      const stale = result.status === DesktopShortcutSaveStatus.STALE || (this.readable && this.prefs.raw !== reviewed.raw);
+      if (reset && stale) { this.resetReview = undefined; }
       this.needsReview = stale && this.editing.length > 0;
       this.report(stale ? $r('app.string.desktop_shortcut_stale') : result.problem, true);
     }
@@ -197,7 +208,7 @@ struct DesktopShortcutReference {
 
   private dismiss(): void {
     if (this.busy) { return; }
-    if (this.confirmReset) { this.confirmReset = false; }
+    if (this.resetReview !== undefined) { this.resetReview = undefined; }
     else if (this.editing) { this.stopRecording(); }
     else { this.onClose(); }
   }
@@ -302,15 +313,15 @@ struct DesktopShortcutReference {
     Row({ space: 8 }) {
       Blank().layoutWeight(1)
       Button('取消', { buttonStyle: ButtonStyleMode.TEXTUAL })
-        .enabled(!this.busy).onClick((): void => { this.confirmReset = false; })
-      Button('恢复默认').key('desktopShortcutConfirmReset').enabled(!this.busy)
+        .key('desktopShortcutCancelReset').defaultFocus(true).enabled(!this.busy).onClick((): void => { this.dismiss(); })
+      Button('恢复默认').key('desktopShortcutConfirmReset').enabled(!this.busy && this.readable)
         .onClick((): void => { this.persist([], true); })
     }.width('100%').padding({ top: 16 })
   }
 
   build() {
     Column({ space: 10 }) {
-      if (this.confirmReset) {
+      if (this.resetReview !== undefined) {
         this.Confirmation()
       } else {
         Row() {
@@ -347,7 +358,7 @@ struct DesktopShortcutReference {
         Row() {
           Button('恢复全部默认', { buttonStyle: ButtonStyleMode.TEXTUAL }).key('desktopShortcutResetAll')
             .fontSize(13).fontColor($r('sys.color.font_secondary')).enabled(this.count > 0 && !this.busy && this.readable)
-            .onClick((): void => { this.stopRecording(); this.feedback = ''; this.confirmReset = true; })
+            .onClick((): void => { this.openResetConfirmation(); })
           Blank().layoutWeight(1)
           if (this.count > 0) {
             Text(`${this.count} 项已自定义`).fontSize(12).fontColor($r('sys.color.font_secondary'))
@@ -358,7 +369,7 @@ struct DesktopShortcutReference {
         Text(this.feedback).key('desktopShortcutFeedback').fontSize(12)
           .fontColor(this.failed ? $r('sys.color.warning') : $r('sys.color.font_secondary'))
       }
-    }.key('desktopShortcutReference').height(this.confirmReset ? 154 : '100%').width('100%')
+    }.key('desktopShortcutReference').height(this.resetReview !== undefined ? 154 : '100%').width('100%')
       .padding({ left: 20, right: 20, top: 18, bottom: 12 })
       .onKeyEvent((event: KeyEvent): boolean => this.referenceKey(event))
   }

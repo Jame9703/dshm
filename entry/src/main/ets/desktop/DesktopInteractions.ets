@@ -486,6 +486,11 @@ export class DesktopInteractions {
     }
     state.active.forEach((callId: string): void => {
       if (!active.has(callId) && !state.settled.has(callId)) {
+        // The wait and the question projection arrive on independent streams.
+        if (this.hasLiveForegroundWait(sessionId, callId)) {
+          active.add(callId);
+          return;
+        }
         this.finishQuestionReceipt(sessionId, callId);
         this.forgetQuestion(sessionId + '\u0000' + callId, true);
       }
@@ -586,6 +591,16 @@ export class DesktopInteractions {
   private hasContinuedQuestion(row: DesktopInteraction): boolean {
     return this.questionProjections.get(row.sessionId)?.continued.some((continued: DesktopInteraction): boolean =>
       continued.callId === row.callId) === true;
+  }
+
+  private hasLiveForegroundWait(sessionId: string, callId: string): boolean {
+    return Array.from(this.events.values()).some((row: DesktopInteraction): boolean => {
+      if (row.kind !== 'question' || row.sessionId !== sessionId || row.callId !== callId || !this.canKeepClaim(row)) {
+        return false;
+      }
+      const claim = this.foregroundClaim(row);
+      return claim?.stop !== undefined && claim.phase !== 'closed';
+    });
   }
 
   private retireContinuedForeground(row: DesktopInteraction): void {
