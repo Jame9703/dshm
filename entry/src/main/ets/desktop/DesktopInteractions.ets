@@ -935,15 +935,18 @@ export class DesktopInteractions {
     if (this.onSidebarPending === undefined) { return; }
     const pending = new Map<string, DesktopSidebarPending>();
     const record = (item: DesktopInteraction): void => {
+      if (item.reviewHidden) { return; }
+      if (item.kind === 'question') {
+        const state = this.readQuestionState(item);
+        if (state?.hidden || state?.submitted) { return; }
+      }
       const kind = item.planReview !== undefined ? DesktopSidebarPending.PLAN_REVIEW :
         item.kind === 'question' ? DesktopSidebarPending.QUESTION : DesktopSidebarPending.APPROVAL;
       if (kind > (pending.get(item.sessionId) ?? 0)) { pending.set(item.sessionId, kind); }
     };
     items.forEach(record);
     this.questionProjections.forEach((state: DesktopQuestionProjection): void => {
-      this.answerableQuestions(state).forEach((row: DesktopInteraction): void => {
-        if (this.readQuestionState(row)?.hidden !== true) { record(row); }
-      });
+      this.answerableQuestions(state).forEach(record);
     });
     if (this.sidebarPending.size === pending.size && Array.from(pending.keys()).every((id: string): boolean =>
       this.sidebarPending.get(id) === pending.get(id))) { return; }
