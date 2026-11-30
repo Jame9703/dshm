@@ -66,7 +66,7 @@ import { DesktopReplyFileVocabulary } from './DesktopReplyFileMentions';
 import { DesktopWorkflowTimeline } from './DesktopWorkflowTimeline';
 import type { DesktopWorkflowRun } from './DesktopWorkflowTimeline';
 import { DesktopPromptQueue, DesktopQueuedPrompt, desktopQueuedPromptPreview, desktopVisiblePromptQueue } from './DesktopPromptQueue';
-import { DesktopSubmissionEchoes } from './DesktopSubmissionEcho';
+import { desktopInboxSteering, desktopMergeInboxSteering, DesktopSubmissionEchoes } from './DesktopSubmissionEcho';
 import type { DesktopSubmissionEcho } from './DesktopSubmissionEcho';
 import { desktopImageMime, desktopMediaAttachment, desktopMessageAttachments } from './DesktopAttachments';
 import type { DesktopDraftAttachment, DesktopMediaAttachment } from './DesktopAttachments';
@@ -247,6 +247,7 @@ export interface DesktopConversationSnapshot {
   transcriptPolicy: DesktopTranscriptPolicy;
   transcriptTurns: DesktopTranscriptTurn[];
   submissionEchoes: DesktopSubmissionEcho[];
+  inboxSteering?: DesktopSubmissionEcho[];
   promptSending?: boolean;
   loadTurnHistory: (sequence: number, requested: () => boolean) => Promise<boolean>;
   readTrajectory: () => DesktopTraceRow[];
@@ -437,6 +438,7 @@ export class DesktopConversation {
   private continuationAsOf: number = -1;
   private nextStepHuman: boolean = false;
   private nextStepAsOf: number = -1;
+  private nextStepSteering: DesktopSubmissionEcho[] = [];
   private historyLoaded: boolean = false;
   private timeline?: DesktopTimelineSource;
   private timelineSequence: number = -2;
@@ -589,6 +591,7 @@ export class DesktopConversation {
     this.continuationAsOf = -1;
     this.nextStepHuman = false;
     this.nextStepAsOf = -1;
+    this.nextStepSteering = [];
     this.historyLoaded = false;
     this.timeline = undefined;
     this.timelineTree = undefined;
@@ -1922,8 +1925,10 @@ export class DesktopConversation {
       this.nextStepAsOf = sequence;
       const human = getArray(inbox, 'next-step')?.some((message: Object): boolean =>
         getString(getRecord(message, 'source'), 'kind') === 'user') ?? false;
-      nextStepChanged = this.nextStepHuman !== human;
+      const steering = human ? desktopInboxSteering(this.sessionId, getRecord(values, 'inbox')) : [];
+      nextStepChanged = this.nextStepHuman !== human || steering.length > 0 || this.nextStepSteering.length > 0;
       this.nextStepHuman = human;
+      this.nextStepSteering = steering;
     }
     return this.queue.observe(values, sequence) || echoesChanged || nextStepChanged;
   }
@@ -2328,7 +2333,8 @@ export class DesktopConversation {
       turnOutline: this.turnOutline, loadTurnHistory: this.loadTurnHistory,
       chatUsage: this.chatUsage.stats(), compactUsage: this.compactUsage, stopSequenceMs: this.stopSequenceMs,
       transcriptPolicy: this.transcriptPolicy, transcriptTurns: transcriptTurns,
-      submissionEchoes: submissionEchoes, promptSending: this.pendingPromptSubmissions.has(this.sessionId),
+      submissionEchoes: submissionEchoes, inboxSteering: desktopMergeInboxSteering(this.nextStepSteering, submissionEchoes),
+      promptSending: this.pendingPromptSubmissions.has(this.sessionId),
       readTrajectory: this.readTrajectory, trajectoryRevision: this.trajectory.version(),
       readApprovalCommand: this.readApprovalCommand,
       readQuestionHistory: this.readQuestionHistory,

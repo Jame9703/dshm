@@ -1,6 +1,9 @@
 import type { TrajectoryItem } from 'appstate';
+import { makeItem, Speaker, TrajectoryKind } from 'appstate';
 import { getArray, getNumber, getRecord, getString } from 'connection';
+import { desktopMessageAttachments } from './DesktopAttachments';
 import type { DesktopMediaAttachment } from './DesktopAttachments';
+import { desktopUserMessageCopyText } from './DesktopUserMessageActionsModel';
 
 export interface DesktopSubmissionEcho {
   sessionId: string;
@@ -8,6 +11,7 @@ export interface DesktopSubmissionEcho {
   placement: 'transcript' | 'steering';
   message: TrajectoryItem;
   attachments: DesktopMediaAttachment[];
+  inbox?: boolean;
 }
 
 interface SubmissionReceipt {
@@ -25,6 +29,47 @@ interface TrackedSubmission {
 function submissionId(message?: Object): string {
   const source = getRecord(message, 'source');
   return getString(source, 'kind') === 'user' ? getString(source, 'rpcId') ?? '' : '';
+}
+
+export function desktopInboxSteering(sessionId: string, inbox: Object | undefined): DesktopSubmissionEcho[] {
+  const rows: DesktopSubmissionEcho[] = [];
+  const seen = new Set<string>();
+  for (const raw of getArray(inbox, 'next-step') ?? []) {
+    if (getString(getRecord(raw, 'source'), 'kind') !== 'user') { continue; }
+    const id = getString(raw, 'id') ?? '';
+    if (!id || seen.has(id)) { continue; }
+    const body = desktopUserMessageCopyText(raw);
+    const attachments = desktopMessageAttachments(raw);
+    if (!body && attachments.length === 0) { continue; }
+    seen.add(id);
+    const message = makeItem('inbox-steering-' + id, TrajectoryKind.MESSAGE, 0);
+    message.speaker = Speaker.USER;
+    message.body = body;
+    rows.push({ sessionId: sessionId, requestId: submissionId(raw), placement: 'steering', message: message,
+      attachments: attachments, inbox: true });
+  }
+  return rows;
+}
+
+export function desktopMergeInboxSteering(pending: DesktopSubmissionEcho[], own: DesktopSubmissionEcho[]):
+  DesktopSubmissionEcho[] | undefined {
+  if (pending.length === 0) { return undefined; }
+  const local = new Map<string, DesktopSubmissionEcho>();
+  for (const row of own) { local.set(row.requestId, row); }
+  const consumed = new Set<string>();
+  const merged: DesktopSubmissionEcho[] = [];
+  for (const row of pending) {
+    const localRow = local.get(row.requestId);
+    if (localRow === undefined) { merged.push(row); }
+    else if (localRow.placement === 'steering' && !consumed.has(localRow.requestId)) {
+      consumed.add(localRow.requestId);
+      merged.push(localRow);
+    }
+  }
+  for (const row of own) {
+    if (row.placement === 'steering' && !consumed.has(row.requestId)) { merged.push(row); }
+  }
+  return merged;
 }
 
 export class DesktopSubmissionEchoes {

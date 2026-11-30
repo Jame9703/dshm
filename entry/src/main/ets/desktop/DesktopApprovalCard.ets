@@ -8,6 +8,11 @@ import type { DesktopApplicationApproval } from './DesktopInteractions';
 type DesktopApprovalFocus = 'detail' | 'reject' | 'allow' | 'always';
 let nextRiskFocusInstance: number = 1;
 
+interface ApprovalRiskParagraph {
+  text: ResourceStr;
+  last: boolean;
+}
+
 @Component
 export struct DesktopApprovalCard {
   @Prop contentMaxWidth: number = 712;
@@ -25,6 +30,8 @@ export struct DesktopApprovalCard {
   onAlways: (id: string) => void = (_id: string): void => {};
   @State private riskVisible: boolean = false;
   @State private riskPinned: boolean = false;
+  @State private riskViewportWidth: number = 0;
+  @State private riskViewportHeight: number = 420;
 
   private armedKey: number = -1;
   private armedDevice: number = -1;
@@ -43,6 +50,7 @@ export struct DesktopApprovalCard {
     if (event === window.WindowEventType.WINDOW_INACTIVE || event === window.WindowEventType.WINDOW_HIDDEN ||
       event === window.WindowEventType.WINDOW_DESTROYED) { this.closeRisk(); }
   };
+  private readonly riskWindowSizeChanged = (): void => { this.readRiskViewport(); };
 
   aboutToDisappear(): void {
     this.cancelApprovalKey();
@@ -167,6 +175,18 @@ export struct DesktopApprovalCard {
       const owner = window.findWindow(name);
       owner.on('windowEvent', this.riskWindowEvent);
       this.riskWindow = owner;
+      this.readRiskViewport();
+      owner.on('windowSizeChange', this.riskWindowSizeChanged);
+    } catch (_) {}
+  }
+
+  private readRiskViewport(): void {
+    try {
+      const rect = this.riskWindow?.getWindowProperties().windowRect;
+      if (rect === undefined) { return; }
+      const ui = this.getUIContext();
+      this.riskViewportWidth = Math.max(1, ui.px2vp(rect.width) - 24);
+      this.riskViewportHeight = Math.max(1, ui.px2vp(rect.height) - 24);
     } catch (_) {}
   }
 
@@ -191,6 +211,7 @@ export struct DesktopApprovalCard {
     const owner = this.riskWindow;
     const shouldRestore = restoreFocus && this.riskVisible;
     try { owner?.off('windowEvent', this.riskWindowEvent); } catch (_) {}
+    try { owner?.off('windowSizeChange', this.riskWindowSizeChanged); } catch (_) {}
     this.riskWindow = undefined;
     if (shouldRestore) { this.riskReturningFocus = true; }
     this.riskPinned = false;
@@ -208,6 +229,21 @@ export struct DesktopApprovalCard {
         this.riskReturningFocus = false;
       }, 30);
     }
+  }
+
+  private riskParagraphs(): ApprovalRiskParagraph[] {
+    const resource = $r('app.string.desktop_cua_approval_risk_notice');
+    try {
+      const manager = this.getUIContext().getHostContext()?.resourceManager;
+      const copy = manager?.getStringSync(resource.id);
+      if (copy) {
+        const paragraphs = copy.split('\n\n');
+        return paragraphs.map((text: string, index: number): ApprovalRiskParagraph => ({
+          text: text, last: index > 0 && index === paragraphs.length - 1
+        }));
+      }
+    } catch (_) {}
+    return [{ text: resource, last: false }];
   }
 
   private riskKey(event: KeyEvent, notice: boolean = false): boolean {
@@ -232,12 +268,29 @@ export struct DesktopApprovalCard {
 
   @Builder
   private RiskNotice() {
-    Column({ space: 8 }) {
-      Text($r('app.string.desktop_cua_approval_risk_title')).width('100%').fontSize(14)
-        .fontWeight(FontWeight.Medium).fontColor($r('sys.color.font_primary'))
-      Text($r('app.string.desktop_cua_approval_risk_notice')).width('100%').fontSize(13).lineHeight(20)
-        .fontColor($r('sys.color.font_secondary')).copyOption(CopyOptions.InApp)
-    }.key('desktopCuaApprovalRiskNotice').width(Math.max(1, Math.min(420, this.contentMaxWidth - 24))).padding(14)
+    Column() {
+      Scroll() {
+        Column({ space: 16 }) {
+          Text($r('app.string.desktop_cua_approval_risk_title')).key('desktopCuaApprovalRiskTitle')
+            .width('100%').fontSize(15).lineHeight(24)
+            .fontWeight(FontWeight.Medium).fontColor($r('sys.color.font_primary'))
+          ForEach(this.riskParagraphs(), (paragraph: ApprovalRiskParagraph, index: number): void => {
+            Column({ space: 16 }) {
+              if (paragraph.last) {
+                Divider().key('desktopCuaApprovalRiskDivider').strokeWidth(0.5)
+                  .color($r('app.color.workspace_border')).accessibilityLevel('no')
+              }
+              Text(paragraph.text).key('desktopCuaApprovalRiskParagraph-' + index).width('100%').fontSize(13).lineHeight(20)
+                .fontWeight(paragraph.last ? FontWeight.Medium : FontWeight.Normal)
+                .fontColor(paragraph.last ? $r('sys.color.font_primary') : $r('sys.color.font_secondary'))
+                .copyOption(CopyOptions.InApp)
+            }.width('100%').alignItems(HorizontalAlign.Start)
+          }, (_paragraph: ApprovalRiskParagraph, index: number): string => String(index))
+        }.width('100%').padding(24).alignItems(HorizontalAlign.Start)
+      }.key('desktopCuaApprovalRiskScroll').width('100%').constraintSize({ maxHeight: this.riskViewportHeight })
+        .scrollBar(BarState.Auto).focusable(false)
+    }.key('desktopCuaApprovalRiskNotice')
+      .width(Math.max(1, Math.min(420, this.riskViewportWidth || this.contentMaxWidth - 24)))
       .alignItems(HorizontalAlign.Start).focusable(true).onHover((hovered: boolean): void => { this.riskHover(hovered); })
       .onFocus((): void => { this.riskFocusChanged(true, true); })
       .onBlur((): void => { this.riskFocusChanged(true, false); })

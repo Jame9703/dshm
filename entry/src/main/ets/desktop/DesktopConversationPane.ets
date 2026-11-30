@@ -2138,6 +2138,7 @@ export struct DesktopConversationPane {
   private transcriptRowCount(): number {
     const snapshot = this.snapshot;
     return this.transcriptRows.length + (snapshot?.submissionEchoes.length ?? 0) +
+      (snapshot?.inboxSteering?.filter((echo: DesktopSubmissionEcho): boolean => echo.inbox === true).length ?? 0) +
       (snapshot?.running || snapshot?.runningHolding ? 1 : 0);
   }
 
@@ -2904,15 +2905,23 @@ export struct DesktopConversationPane {
       fallbackSummary: !running && !failed ? command.text : undefined };
   }
 
+  private submissionRows(placement: 'transcript' | 'steering'): DesktopSubmissionEcho[] {
+    if (placement === 'steering' && this.snapshot?.inboxSteering !== undefined) { return this.snapshot.inboxSteering; }
+    return this.snapshot?.submissionEchoes.filter((echo: DesktopSubmissionEcho): boolean => echo.placement === placement) ?? [];
+  }
+
   @Builder
   private SubmissionRows(placement: 'transcript' | 'steering') {
-    ForEach(this.snapshot?.submissionEchoes.filter((echo: DesktopSubmissionEcho): boolean => echo.placement === placement) ?? [],
+    ForEach(this.submissionRows(placement),
       (echo: DesktopSubmissionEcho): void => {
         ListItem() {
-          Row() { this.Message(echo.message, echo.attachments, [], false, false, echo.message.body, false) }
+          Row() {
+            this.Message(echo.message, echo.attachments, [], false, false, echo.message.body, false,
+              undefined, undefined, echo.inbox === true)
+          }
             .width('100%').justifyContent(FlexAlign.Center)
-        }.key('desktopSubmissionEcho-' + echo.requestId)
-      }, (echo: DesktopSubmissionEcho): string => echo.requestId)
+        }.key(echo.inbox === true ? 'desktopPendingSteering-' + echo.message.id : 'desktopSubmissionEcho-' + echo.requestId)
+      }, (echo: DesktopSubmissionEcho): string => echo.inbox === true ? echo.message.id : echo.requestId)
   }
 
   private reasoningPreview(text: string, running: boolean): string {
@@ -3074,7 +3083,7 @@ export struct DesktopConversationPane {
   @Builder
   private Message(item: TrajectoryItem, attachments: DesktopMediaAttachment[], referenceLabels: string[],
     showReasoning: boolean, previewReasoning: boolean, userCopyText: string, interrupted: boolean,
-    fileMentions?: DesktopReplyFileVocabulary, assistantBlocks?: DesktopSettledAssistantBlock[]) {
+    fileMentions?: DesktopReplyFileVocabulary, assistantBlocks?: DesktopSettledAssistantBlock[], pendingInbox: boolean = false) {
     Column({ space: 7 }) {
       if (item.speaker === Speaker.USER) {
         if (attachments.length > 0) {
@@ -3096,19 +3105,19 @@ export struct DesktopConversationPane {
           desktopMessageQuotes(item.body).length > 0 ||
           (this.snapshot?.subagent === undefined && desktopMayHaveSkillReference(item.body))) {
           DesktopReferenceMessage({ text: item.body, referenceLabels: referenceLabels,
-            skills: this.snapshot?.skills, skillLookupEnabled: this.snapshot?.subagent === undefined,
+            skills: this.snapshot?.skills, skillLookupEnabled: !pendingInbox && this.snapshot?.subagent === undefined,
             onSkillsNeeded: (): void => { this.requestSkillCatalog(); },
             bodySize: this.typography.textSize, bodyFamily: this.typography.textFamily,
             codeFamily: this.typography.codeFamily,
-            sessionId: this.sessionId, host: this.host,
+            sessionId: this.sessionId, host: pendingInbox ? undefined : this.host,
             nodeKey: (item.body.includes('@') || referenceLabels.length > 0 ?
               'desktopInlineReferences-' : 'desktopUserMessage-') + item.id,
             quoteOwner: this.snapshot?.sessionId ?? '',
-            canQuote: (owner: string): boolean => this.canInsertTranscriptQuote(owner),
-            onQuote: (owner: string, excerpt: string): boolean => this.insertTranscriptQuote(owner, excerpt),
-            canAddReference: this.acceptsAttachments(), onFile: this.onArtifactFile, onAction: this.onReferenceFileAction })
+            canQuote: (owner: string): boolean => !pendingInbox && this.canInsertTranscriptQuote(owner),
+            onQuote: (owner: string, excerpt: string): boolean => !pendingInbox && this.insertTranscriptQuote(owner, excerpt),
+            canAddReference: !pendingInbox && this.acceptsAttachments(), onFile: this.onArtifactFile, onAction: this.onReferenceFileAction })
         } else if (item.body) {
-          this.PlainUserMessage(item, this.snapshot?.sessionId ?? '', new TextController())
+          this.PlainUserMessage(item, pendingInbox ? '' : this.snapshot?.sessionId ?? '', new TextController())
         }
         DesktopUserMessageActions({ messageId: item.id, timestamp: item.at, text: userCopyText,
           bodySize: this.typography.textSize, revealOnHover: this.messageActionsHover,

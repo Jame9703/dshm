@@ -361,7 +361,7 @@ struct DesktopWorkspace {
   private pendingForkId: string = '';
   private pendingForkSource: string = '';
   private pendingNewSession?: DesktopNewSessionNavigation;
-  @State private archivedIds: string[] = [];
+  @State private archivedIds: Set<string> = new Set<string>();
   @State private archiveFilter: DesktopArchiveFilter = DesktopArchiveFilter.HIDE;
   @State private archivedAccessRevision: number = 0;
   private readonly sessionRowAccess = new DesktopSessionRowAccess();
@@ -797,7 +797,7 @@ struct DesktopWorkspace {
     this.sidebarAttention = new Set<string>();
     this.sidebarWatermarks = new Map<string, number>();
     this.readingReady = false;
-    this.archivedIds = [];
+    this.archivedIds = new Set<string>();
     this.shownPlanReviews.clear();
     this.docks.clear();
     this.dockPageRefreshes.clear();
@@ -828,7 +828,7 @@ struct DesktopWorkspace {
       }
       const priorPins = new Set<string>(this.pinned);
       const newPins = this.ready ? snapshot.pinned.filter((id: string): boolean => !priorPins.has(id)) : [];
-      this.archivedIds = snapshot.archivedIds;
+      this.archivedIds = new Set<string>(snapshot.archivedIds);
       this.pinned = snapshot.pinned;
       this.runningSidebarChildren = desktopRunningSidebarChildren(snapshot.sessions, snapshot.unlistedRunning);
       this.collectSidebarAttention();
@@ -957,7 +957,7 @@ struct DesktopWorkspace {
       const group = byMember.get(session.id) ?? ungrouped;
       group.sessions.push(session);
       if (selection === undefined && session.id === this.sessionId && this.selectedSubagent === undefined &&
-        !this.archivedIds.includes(session.id)) {
+        !this.archivedIds.has(session.id)) {
         this.selectSession(group, session);
       }
     }
@@ -966,7 +966,7 @@ struct DesktopWorkspace {
     }
     if (selection !== undefined) {
       this.restoreWebSelection(selection);
-    } else if (this.archivedIds.includes(this.sessionId) || (this.selectedSubagent === undefined &&
+    } else if (this.archivedIds.has(this.sessionId) || (this.selectedSubagent === undefined &&
       !sessions.some((session: SessionListItem): boolean => session.id === this.sessionId))) {
       this.clearSession(this.sessionId.length > 0);
       this.selectedWorkspaceTitle =
@@ -1055,7 +1055,7 @@ struct DesktopWorkspace {
         return;
       }
       const row = this.sessionSummaries.find((session: SessionListItem): boolean => session.id === saved);
-      if (row === undefined || this.archivedIds.includes(saved)) { this.rememberSession(''); finish(); return; }
+      if (row === undefined || this.archivedIds.has(saved)) { this.rememberSession(''); finish(); return; }
       const blankWorkspace = row.blank ? owner.savedBlankWorkspace(row.id, row.cwd) : '';
       if (blankWorkspace) {
         owner.restoreBlankSession(blankWorkspace, saved, stillSelected).then((result: DesktopSessionCreation): void => {
@@ -1085,8 +1085,8 @@ struct DesktopWorkspace {
   private restoreSavedChild(saved: DesktopSavedChildSelection): boolean {
     const child = saved.children[0];
     const root = saved.children[saved.children.length - 1].parentId;
-    if (this.archivedIds.includes(root) || saved.children.some((row: DesktopSubagentEntry): boolean =>
-      this.archivedIds.includes(row.id))) { return false; }
+    if (this.archivedIds.has(root) || saved.children.some((row: DesktopSubagentEntry): boolean =>
+      this.archivedIds.has(row.id))) { return false; }
     const group = this.groups.find((candidate: DesktopWorkspaceGroup): boolean =>
       candidate.sessions.some((row: SessionListItem): boolean => row.id === root)) ??
       this.groups.find((candidate: DesktopWorkspaceGroup): boolean => candidate.id === saved.workspaceId);
@@ -1130,8 +1130,8 @@ struct DesktopWorkspace {
       readDesktopSavedChildSelection(readDesktopWorkspaceSelection(context, this.selectionHost));
     const ancestors = this.webSubagentAncestors(destination, remembered);
     const root = ancestors.length > 0 ? ancestors[ancestors.length - 1].parentId : parentId;
-    const archived = (): boolean => this.archivedIds.includes(root) || this.archivedIds.includes(childId) ||
-      ancestors.some((entry: DesktopSubagentEntry): boolean => this.archivedIds.includes(entry.id));
+    const archived = (): boolean => this.archivedIds.has(root) || this.archivedIds.has(childId) ||
+      ancestors.some((entry: DesktopSubagentEntry): boolean => this.archivedIds.has(entry.id));
     const accepts = (entry?: DesktopSubagentEntry): boolean => entry !== undefined &&
       entry.parentId === parentId && entry.id === childId && entry.mode !== 'external' &&
       (destination.mode === 'unknown' || entry.mode === destination.mode);
@@ -1387,12 +1387,12 @@ struct DesktopWorkspace {
   private sessionActions(session: SessionListItem, header: boolean = false): MenuElement[] {
     const actions: MenuElement[] = [];
     const owner = this.data;
-    const archived = this.archivedIds.includes(session.id);
+    const archived = this.archivedIds.has(session.id);
     const append = (endpoint: string, item: MenuElement): void => {
       if (!this.sessionRowActionAllowed(session.id, endpoint)) { return; }
       const invoke = item.action;
       item.action = (): void => {
-        if (this.sessionActionCurrent(owner, session.id, endpoint) && this.archivedIds.includes(session.id) === archived) {
+        if (this.sessionActionCurrent(owner, session.id, endpoint) && this.archivedIds.has(session.id) === archived) {
           invoke?.();
         }
       };
@@ -1631,7 +1631,7 @@ struct DesktopWorkspace {
   }
 
   private activateSessionRowAction(session: SessionListItem, endpoint: string): void {
-    if (!this.pageActive || !this.pageVisible || this.workspaceBusy || this.archivedIds.includes(session.id) ||
+    if (!this.pageActive || !this.pageVisible || this.workspaceBusy || this.archivedIds.has(session.id) ||
       !this.sessionRowActionAllowed(session.id, endpoint)) { return; }
     if (endpoint === WORKSPACE_ARCHIVE_SESSION_ENDPOINT) {
       this.archiveSession(session.id, this.accessibilityLabel(this.sessionLabel(session)));
@@ -1798,7 +1798,7 @@ struct DesktopWorkspace {
     if (key === DesktopShortcut.NEW_BROWSER) { this.openBrowser(this.rightDock.focus); return true; }
     const session = this.groups.find((group: DesktopWorkspaceGroup): boolean =>
       group.id === this.workspaceId)?.sessions.find((row: SessionListItem): boolean => row.id === this.sessionId);
-    if (session === undefined || this.archivedIds.includes(session.id)) { return false; }
+    if (session === undefined || this.archivedIds.has(session.id)) { return false; }
     if (key === DesktopShortcut.ARCHIVE) {
       if (!this.sessionRowActionAllowed(session.id, WORKSPACE_ARCHIVE_SESSION_ENDPOINT)) { return false; }
       this.archiveSession(session.id, this.accessibilityLabel(this.sessionLabel(session)));
@@ -1938,7 +1938,7 @@ struct DesktopWorkspace {
 
   private snapshotSessionOrders(): Map<string, string[]> {
     const orders = new Map<string, string[]>();
-    const archived = new Set<string>(this.archivedIds);
+    const archived = this.archivedIds;
     for (const group of this.groups) {
       const account = desktopSessionAccount(DesktopSessionGrouping.WORKSPACE, group.id);
       const members = this.eligibleSidebarSessions(group.sessions);
@@ -1967,7 +1967,7 @@ struct DesktopWorkspace {
   }
 
   private filterGroups(): void {
-    const archived = new Set<string>(this.archivedIds);
+    const archived = this.archivedIds;
     const matches: DesktopWorkspaceGroup[] = [];
     const flat = this.sidebarGrouping === DesktopSessionGrouping.FLAT;
     const single: DesktopWorkspaceGroup = { id: '', path: '', title: $r('app.string.desktop_sidebar_sessions'),
@@ -2293,7 +2293,7 @@ struct DesktopWorkspace {
     if (pending === undefined) { return; }
     if (this.workspaceId !== pending.sourceWorkspace || this.sessionId !== pending.sourceSession ||
       this.panel !== pending.sourcePanel || this.nativeSelectionVersion !== pending.sourceVersion ||
-      this.archivedIds.includes(pending.id)) { this.pendingNewSession = undefined; return; }
+      this.archivedIds.has(pending.id)) { this.pendingNewSession = undefined; return; }
     const group = this.groups.find((item: DesktopWorkspaceGroup): boolean => item.id === pending.workspace);
     const session = group?.sessions.find((item: SessionListItem): boolean => item.id === pending.id);
     if (group === undefined || session === undefined) { return; }
@@ -3705,7 +3705,7 @@ struct DesktopWorkspace {
   }
 
   private openSessionById(id: string, notifyMissing: boolean = true, showSessionPanel: boolean = true): boolean {
-    if (this.archivedIds.includes(id)) {
+    if (this.archivedIds.has(id)) {
       if (notifyMissing) {
         this.getUIContext().getPromptAction().showToast({ message: '已归档对话暂时无法查看，请取消归档后查看' });
       }
@@ -4184,7 +4184,7 @@ struct DesktopWorkspace {
     const title = typeof group.title === 'string' ? group.title : '';
     const rows = section.rows.map((session: SessionListItem): string =>
       JSON.stringify([session.id, session.title, session.running, session.updatedAt, session.blank,
-        this.pinned.includes(session.id), this.archivedIds.includes(session.id)]));
+        this.pinned.includes(session.id), this.archivedIds.has(session.id)]));
     return JSON.stringify([section.depth, section.header, group.id, title, section.hidden, section.hasOverflow, ...rows]);
   }
 
@@ -4538,7 +4538,7 @@ struct DesktopWorkspace {
   }
 
   private sidebarSessionDrop(drag: DesktopSessionDrag, x: number, y: number): DesktopSessionInsertion | undefined {
-    if (this.query.trim() || this.archivedIds.includes(drag.session.id) || this.pinned.includes(drag.session.id) !== drag.pinned ||
+    if (this.query.trim() || this.archivedIds.has(drag.session.id) || this.pinned.includes(drag.session.id) !== drag.pinned ||
       !this.dockAreaContains(this.sidebarListBounds, x, y)) { return undefined; }
     const group = this.visibleGroups.find((item: DesktopWorkspaceGroup): boolean => item.id === drag.groupId);
     if (group === undefined) { return undefined; }
@@ -4546,7 +4546,7 @@ struct DesktopWorkspace {
     if (!rows.some((row: SessionListItem): boolean => row.id === drag.session.id && !row.blank)) { return undefined; }
     for (const target of rows) {
       const bounds = this.sessionRowBounds.get(target.id);
-      const targetPinned = this.pinned.includes(target.id) && !this.archivedIds.includes(target.id);
+      const targetPinned = this.pinned.includes(target.id) && !this.archivedIds.has(target.id);
       if (target.id === drag.session.id || targetPinned !== drag.pinned || bounds === undefined ||
         !this.dockAreaContains(bounds, x, y)) { continue; }
       return { id: target.id, after: target.blank || y >= Number(bounds.globalPosition.y) + Number(bounds.height) / 2 };
@@ -4566,7 +4566,7 @@ struct DesktopWorkspace {
     const pane = this.sessionDropPane;
     const insert = this.sessionInsertion;
     this.clearSessionDrag();
-    if (drag === undefined || drag.owner !== this.sessionId || this.archivedIds.includes(drag.session.id)) { return; }
+    if (drag === undefined || drag.owner !== this.sessionId || this.archivedIds.has(drag.session.id)) { return; }
     const session = this.sessionSummaries.find((row: SessionListItem): boolean => row.id === drag.session.id);
     if (session === undefined || session.blank) { return; }
     if (pane >= 0 && this.canDropSessionRight(drag)) {
@@ -4582,7 +4582,7 @@ struct DesktopWorkspace {
     const members = flat ? this.sessionSummaries : this.groups.find((item: DesktopWorkspaceGroup): boolean =>
       item.id === drag.groupId)?.sessions;
     if (group === undefined || members === undefined) { return; }
-    const archived = new Set<string>(this.archivedIds);
+    const archived = this.archivedIds;
     const pinned = new Set<string>(this.pinned);
     if (archived.has(drag.session.id) || pinned.has(drag.session.id) !== drag.pinned) { return; }
     const account = desktopSessionAccount(this.sidebarGrouping, drag.groupId);
@@ -4925,11 +4925,11 @@ struct DesktopWorkspace {
     }
     if (this.ready && this.query.trim().length > 0) {
       DesktopWorkspaceSearchResults({ host: this.data?.actions, query: this.query, sessions: this.sessionSummaries,
-        groups: this.groups, archiveFilter: this.archiveFilter, archivedIds: this.archivedIds,
+        groups: this.groups, archiveFilter: this.archiveFilter, archivedIds: Array.from(this.archivedIds),
         selectedId: this.panel === 'session' ? this.sessionId : '',
         pendingStates: this.sidebarPending, runningChildren: this.runningSidebarChildren, unreadStates: this.unreadSessions,
         restoreEnabled: !this.workspaceBusy,
-        restoreAllowedIds: this.archivedIds.filter((id: string): boolean =>
+        restoreAllowedIds: Array.from(this.archivedIds).filter((id: string): boolean =>
           this.sessionRowActionAllowed(id, WORKSPACE_UNARCHIVE_SESSION_ENDPOINT)),
         onOpen: (id: string): void => { this.openSearchResult(id); },
         onRestore: (id: string): void => { this.restoreSession(id); } })
@@ -4941,7 +4941,7 @@ struct DesktopWorkspace {
           } else {
             ForEach(section.rows, (session: SessionListItem): void => {
               ListItem() {
-                this.SessionRow(section.group.id, section.depth, session, this.archivedIds.includes(session.id))
+                this.SessionRow(section.group.id, section.depth, session, this.archivedIds.has(session.id))
               }
             }, (session: SessionListItem): string => session.id)
             if (section.hasOverflow) {

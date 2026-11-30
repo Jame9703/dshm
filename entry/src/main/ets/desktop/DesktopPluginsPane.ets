@@ -210,6 +210,7 @@ export struct DesktopPluginsPane {
   @State private versionOwner: string = '';
   @State private versions: DesktopPluginVersionEntry[] = [];
   @State private versionListed: boolean = false;
+  @State private versionExpanded: boolean = false;
   @State private showPrereleases: boolean = false;
   @State private recommendedVersion: string = '';
   @State private versionStatus: string = '';
@@ -1167,6 +1168,7 @@ export struct DesktopPluginsPane {
     this.versionInstalled = '';
     this.versions = [];
     this.versionListed = false;
+    this.versionExpanded = false;
     this.showPrereleases = false;
     this.recommendedVersion = '';
     this.versionStatus = '';
@@ -1211,6 +1213,12 @@ export struct DesktopPluginsPane {
     return this.showPrereleases ? this.versions : this.versions.filter((entry: DesktopPluginVersionEntry): boolean => !entry.prerelease);
   }
 
+  private toggleVersionList(): void {
+    if (!this.versionListed || this.versions.length === 0) { return; }
+    this.versionExpanded = !this.versionExpanded;
+    if (!this.versionExpanded) { this.showPrereleases = false; }
+  }
+
   private async listVersions(row: DesktopPluginRow): Promise<void> {
     const scan = this.versionScan;
     if (scan === undefined || !this.canCheckVersions(row) || this.busy || this.maintenance.phase === 'running') { return; }
@@ -1227,7 +1235,8 @@ export struct DesktopPluginsPane {
 
   private offerRegistryUpdate(row: DesktopPluginRow, version: string): void {
     const current = this.bundles.find((item: DesktopPluginRow): boolean => item.id === row.id);
-    if (!this.canManageCatalog() || this.maintenanceOpening || this.maintenanceDialog >= 0 || this.installer.busy() || this.busy ||
+    if (!this.versionExpanded || !this.canManageCatalog() || this.maintenanceOpening || this.maintenanceDialog >= 0 ||
+      this.installer.busy() || this.busy ||
       current === undefined || !this.canCheckVersions(current) || current.source !== row.source || current.version !== row.version ||
       this.versionOwner !== row.id || this.versionInstalled !== row.version ||
       !this.visibleVersions().some((info: DesktopPluginVersionEntry): boolean => info.version === version && info.installable)) { return; }
@@ -1624,7 +1633,44 @@ export struct DesktopPluginsPane {
         .fontSize(13).fontColor($r('sys.color.font_secondary')).width('100%')
     }
     if (this.versionOwner === row.id) {
-      if (this.versionStatus) {
+      if (this.versionListed && this.versions.length > 0) {
+        Column() {
+          this.VersionSummary()
+          if (this.versionExpanded) { this.VersionRows(row) }
+        }.width('100%').borderRadius(12).border({ width: 0.5, color: $r('app.color.workspace_border') }).clip(true)
+      } else {
+        this.VersionRows(row)
+      }
+    }
+  }
+
+  @Builder
+  private VersionSummary() {
+    Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+      Row({ space: 12 }) {
+        Stack() {
+          Image(this.recommendedVersion ? $r('app.media.dsh_session_download') : $r('app.media.dsh_action_card_warning'))
+            .width(14).height(14).supportSvg2(true).draggable(false).accessibilityLevel('no')
+        }.width(32).height(32).borderRadius(16).backgroundColor($r('app.color.workspace_selection'))
+        Text(this.recommendedVersion ? $r('app.string.desktop_plugin_versions_available', this.recommendedVersion) :
+          $r('app.string.desktop_plugin_versions_none_installable'))
+          .fontSize(14).lineHeight(20).fontWeight(FontWeight.Medium).layoutWeight(1)
+          .fontColor($r('sys.color.font_primary'))
+        Text(this.versionExpanded ? $r('app.string.desktop_plugin_versions_collapse') :
+          $r('app.string.desktop_plugin_versions_newer_count', String(this.versions.length)))
+          .key('desktopPluginVersionSummaryLabel').fontSize(12).fontColor($r('sys.color.font_secondary'))
+        Image(this.versionExpanded ? $r('app.media.dsh_queue_chevron_up_outline') : $r('app.media.dsh_queue_chevron_down_outline'))
+          .width(13).height(13).supportSvg2(true).draggable(false).accessibilityLevel('no')
+      }.width('100%').constraintSize({ minHeight: 64 }).padding({ left: 16, right: 16, top: 12, bottom: 12 })
+    }.key('desktopPluginVersionSummaryToggle').width('100%').padding(0).borderRadius(0)
+      .backgroundColor(this.versionExpanded ? $r('app.color.workspace_canvas') : Color.Transparent)
+      .accessibilitySelected(this.versionExpanded).onClick((): void => { this.toggleVersionList(); })
+  }
+
+  @Builder
+  private VersionRows(row: DesktopPluginRow) {
+    Column() {
+      if (this.versionStatus && this.versions.length === 0) {
         Text(this.versionStatus).fontSize(13).fontColor($r('sys.color.font_secondary'))
       }
       ForEach(this.visibleVersions(), (version: DesktopPluginVersionEntry): void => {
@@ -1674,7 +1720,7 @@ export struct DesktopPluginsPane {
             .onClick((): void => { this.showPrereleases = !this.showPrereleases; })
         }.width('100%').justifyContent(FlexAlign.End)
       }
-    }
+    }.width('100%').alignItems(HorizontalAlign.Start)
   }
 
   private basicTitle(scope: string): Resource {
