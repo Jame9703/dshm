@@ -175,6 +175,13 @@ interface DesktopDockTabContext extends DesktopDockTabTarget {
   offset: Position;
 }
 
+interface DesktopSidebarRowContext {
+  id: string;
+  workspace: boolean;
+  serial: number;
+  offset: Position;
+}
+
 interface DesktopSessionFeedbackScope {
   data: DesktopWorkspaceData;
   ownerSession: string;
@@ -382,6 +389,9 @@ struct DesktopWorkspace {
   @State private hoveredSessionRow: string = '';
   @State private focusedSessionRow: string = '';
   @State private menuSessionRow: string = '';
+  @State private sidebarRowContext?: DesktopSidebarRowContext = undefined;
+  private sidebarRowContextSerial: number = 0;
+  private readonly sidebarContextKeys = new Set<number>();
   private sessionRowFocusRevision: number = 0;
   private sessionRowAccessRequested: boolean = false;
   private archivedAccessGeneration: number = 0;
@@ -534,6 +544,8 @@ struct DesktopWorkspace {
     }
     if (event === window.WindowEventType.WINDOW_HIDDEN || event === window.WindowEventType.WINDOW_INACTIVE) {
       this.pressedDockShortcuts.clear();
+      this.sidebarContextKeys.clear();
+      this.closeSidebarRowContext();
       this.resetTimelineWheelModifier();
       this.noteQuotaBrowserFocus(false);
       this.noteOnboardingBrowserFocus(false);
@@ -716,6 +728,7 @@ struct DesktopWorkspace {
   }
 
   onBackPress(): boolean {
+    if (this.sidebarRowContext !== undefined) { this.closeSidebarRowContext(); return true; }
     if (this.accountDialog >= 0) { this.accountDismissRequest++; return true; }
     if (this.terminalRename !== undefined) { this.terminalRename = undefined; return true; }
     if (this.quotaDialogToken >= 0) { this.data?.dismissQuota(this.quotaDialogToken); return true; }
@@ -1306,12 +1319,23 @@ struct DesktopWorkspace {
   }
 
   private workspaceActions(group: DesktopWorkspaceGroup): MenuElement[] {
-    return [
-      { value: $r('app.string.desktop_workspace_rename_confirm'), icon: $r('app.media.dsh_dock_edit'),
-        action: (): void => { this.showRename(group.id, true, this.accessibilityLabel(group.title)); } },
-      { value: $r('app.string.desktop_workspace_removal_title'), icon: $r('app.media.dsh_dock_trash'),
-        action: (): void => { this.openWorkspaceRemoval(group); } }
-    ];
+    const owner = this.data;
+    const actions: MenuElement[] = [];
+    const append = (endpoint: string, value: Resource, icon: Resource,
+      run: (latest: DesktopWorkspaceGroup) => void): void => {
+      if (!this.workspaceRowActionAllowed(group.id, endpoint)) { return; }
+      actions.push({ value: value, icon: icon, action: (): void => {
+        if (owner === undefined || owner !== this.data || !this.pageActive || !this.pageVisible ||
+          !this.workspaceRowActionAllowed(group.id, endpoint)) { return; }
+        const latest = this.groups.find((row: DesktopWorkspaceGroup): boolean => row.id === group.id);
+        if (latest !== undefined) { run(latest); }
+      } });
+    };
+    append(WORKSPACE_RENAME_ENDPOINT, $r('app.string.desktop_workspace_rename_confirm'), $r('app.media.dsh_dock_edit'),
+      (latest: DesktopWorkspaceGroup): void => { this.showRename(latest.id, true, this.accessibilityLabel(latest.title)); });
+    append(WORKSPACE_DELETE_ENDPOINT, $r('app.string.desktop_workspace_removal_title'), $r('app.media.dsh_dock_trash'),
+      (latest: DesktopWorkspaceGroup): void => { this.openWorkspaceRemoval(latest); });
+    return actions;
   }
 
   @Builder
@@ -1567,6 +1591,8 @@ struct DesktopWorkspace {
     if (this.archivedAccessTimer >= 0) { clearTimeout(this.archivedAccessTimer); this.archivedAccessTimer = -1; }
     this.sessionRowAccessRequested = false;
     this.sessionRowFocusRevision++;
+    this.sidebarContextKeys.clear();
+    this.closeSidebarRowContext();
     if (this.hoveredSessionRow) { this.hoveredSessionRow = ''; }
     if (this.focusedSessionRow) { this.focusedSessionRow = ''; }
     if (this.menuSessionRow) { this.menuSessionRow = ''; }
@@ -1615,6 +1641,10 @@ struct DesktopWorkspace {
     return this.archivedAccessRevision > 0 && this.sessionRowAccess.allows(id, endpoint);
   }
 
+  private workspaceRowActionAllowed(id: string, endpoint: string): boolean {
+    return this.archivedAccessRevision > 0 && this.sessionRowAccess.allowsWorkspace(id, endpoint);
+  }
+
   private sessionRowHasActions(id: string): boolean {
     return this.hoveredSessionRow === id || this.focusedSessionRow === id || this.menuSessionRow === id;
   }
@@ -1644,6 +1674,92 @@ struct DesktopWorkspace {
     const options = desktopMenuOptions(Placement.BottomRight);
     options.onAppear = (): void => { this.menuSessionRow = id; this.requestSessionRowAccess(); };
     options.onDisappear = (): void => { if (this.menuSessionRow === id) { this.menuSessionRow = ''; } };
+    return options;
+  }
+
+  private sidebarRowContextMatches(workspace: boolean, id: string): boolean {
+    return this.sidebarRowContext?.workspace === workspace && this.sidebarRowContext?.id === id;
+  }
+
+  private closeSidebarRowContext(): void {
+    const context = this.sidebarRowContext;
+    if (context?.workspace === false && this.menuSessionRow === context.id) { this.menuSessionRow = ''; }
+    this.sidebarRowContextSerial++;
+    this.sidebarRowContext = undefined;
+  }
+
+  private sidebarRowAvailable(workspace: boolean, id: string): boolean {
+    if (!id || !this.ready || this.data === undefined || !this.workspaceShortcutsAvailable() ||
+      this.query.trim() || this.sidebarCollapsed || this.accountOnboarding.visible) { return false; }
+    return workspace ? this.groups.some((row: DesktopWorkspaceGroup): boolean => row.id === id && !!row.path) :
+      this.sessionSummaries.some((row: SessionListItem): boolean => row.id === id && !row.blank);
+  }
+
+  private showSidebarRowContext(workspace: boolean, id: string, offset: Position, focus: boolean): boolean {
+    if (!this.sidebarRowAvailable(workspace, id)) { return false; }
+    this.requestSessionRowAccess();
+    if (workspace && !this.workspaceRowActionAllowed(id, WORKSPACE_RENAME_ENDPOINT) &&
+      !this.workspaceRowActionAllowed(id, WORKSPACE_DELETE_ENDPOINT)) { return false; }
+    if (this.sidebarRowContextMatches(workspace, id)) { return true; }
+    if (this.sidebarRowContext !== undefined) { this.closeSidebarRowContext(); }
+    if (focus) {
+      try { this.getUIContext().getFocusController().requestFocus(this.sidebarRowBodyId(workspace, id)); } catch (_) {}
+    }
+    this.sidebarRowContext = { workspace: workspace, id: id, serial: ++this.sidebarRowContextSerial, offset: offset };
+    return true;
+  }
+
+  private sidebarRowBodyId(workspace: boolean, id: string): string {
+    return (workspace ? 'desktopSidebarWorkspaceBody-' : 'desktopSidebarSessionBody-') + id;
+  }
+
+  private sidebarRowMouse(event: MouseEvent, workspace: boolean, id: string): void {
+    if (event.button !== MouseButton.Right || !this.sidebarRowAvailable(workspace, id)) { return; }
+    if (event.action === MouseAction.Press) { event.stopPropagation(); }
+    if (event.action === MouseAction.Release && this.showSidebarRowContext(workspace, id,
+      { x: event.x, y: event.y - (workspace ? 34 : 32) }, true)) { event.stopPropagation(); }
+  }
+
+  private sidebarRowContextKey(event: KeyEvent, workspace: boolean, id: string): boolean {
+    if (event.type === KeyType.Up) { this.sidebarContextKeys.delete(event.keyCode); return false; }
+    if (event.type !== KeyType.Down || event.metaKey === 1 || event.getModifierKeyState?.(['Alt']) === true ||
+      event.getModifierKeyState?.(['Ctrl']) === true || !(event.keyCode === KeyCode.KEYCODE_MENU ||
+        (event.keyCode === KeyCode.KEYCODE_F10 && event.getModifierKeyState?.(['Shift']) === true))) { return false; }
+    if (!this.sidebarContextKeys.has(event.keyCode)) {
+      if (!this.showSidebarRowContext(workspace, id, { x: 0, y: 0 }, false)) { return false; }
+      this.sidebarContextKeys.add(event.keyCode);
+    }
+    event.stopPropagation();
+    return true;
+  }
+
+  private sidebarRowContextItems(workspace: boolean, id: string): MenuElement[] {
+    const context = this.sidebarRowContext;
+    const owner = this.data;
+    if (context === undefined || !this.sidebarRowContextMatches(workspace, id) || owner === undefined) { return []; }
+    const group = workspace ? this.groups.find((row: DesktopWorkspaceGroup): boolean => row.id === id) : undefined;
+    const session = workspace ? undefined : this.sessionSummaries.find((row: SessionListItem): boolean => row.id === id);
+    const actions = group !== undefined ? this.workspaceActions(group) : session !== undefined ? this.sessionActions(session) : [];
+    return actions.map((item: MenuElement): MenuElement => ({ value: item.value, icon: item.icon,
+      symbolIcon: item.symbolIcon, enabled: item.enabled, action: (): void => {
+        if (this.sidebarRowContextSerial === context.serial && this.data === owner &&
+          this.sidebarRowAvailable(workspace, id) && item.enabled !== false) { item.action(); }
+      } }));
+  }
+
+  private sidebarRowContextOptions(workspace: boolean, id: string): MenuOptions {
+    const options = desktopMenuOptions(Placement.BottomLeft);
+    const context = this.sidebarRowContext;
+    if (context === undefined || !this.sidebarRowContextMatches(workspace, id)) { return options; }
+    options.offset = context.offset;
+    if (!workspace) {
+      options.onAppear = (): void => { if (this.sidebarRowContext?.serial === context.serial) { this.menuSessionRow = id; } };
+    }
+    options.onDisappear = (): void => {
+      if (this.sidebarRowContext?.serial !== context.serial) { return; }
+      this.sidebarRowContext = undefined;
+      if (!workspace && this.menuSessionRow === id) { this.menuSessionRow = ''; }
+    };
     return options;
   }
 
@@ -2157,6 +2273,7 @@ struct DesktopWorkspace {
     const changing = this.sessionId !== session.id;
     if (changing) {
       this.pressedDockShortcuts.clear();
+      this.closeSidebarRowContext();
       this.nativeSelectionVersion++;
       this.terminalRename = undefined;
       this.terminalCreateRequest = undefined;
@@ -4644,7 +4761,14 @@ struct DesktopWorkspace {
         .width('100%')
       }
       .layoutWeight(1).height(34).padding({ left: 8, right: 4 }).borderRadius(8)
+      .key(this.sidebarRowBodyId(true, group.id)).id(this.sidebarRowBodyId(true, group.id))
       .backgroundColor(Color.Transparent).focusOnTouch(false).accessibilityText(this.accessibilityLabel(group.title))
+      .onHover((hovered: boolean): void => { if (hovered && group.id) { this.requestSessionRowAccess(); } })
+      .onFocus((): void => { if (group.id) { this.requestSessionRowAccess(); } })
+      .onMouse((event: MouseEvent): void => { this.sidebarRowMouse(event, true, group.id); })
+      .onKeyPreIme((event: KeyEvent): boolean => this.sidebarRowContextKey(event, true, group.id))
+      .bindMenu(this.sidebarRowContextMatches(true, group.id), this.sidebarRowContextItems(true, group.id),
+        this.sidebarRowContextOptions(true, group.id))
       .priorityGesture(GestureGroup(GestureMode.Exclusive,
         PanGesture({ direction: PanDirection.All, distance: 8 }).allowedTypes([SourceTool.MOUSE, SourceTool.TOUCHPAD])
           .onActionStart((event: GestureEvent): void => { this.beginWorkspaceDrag(event, group); })
@@ -4672,7 +4796,10 @@ struct DesktopWorkspace {
     }
     .width('100%').padding({ left: Math.min(7, depth) * 12 })
     .onAreaChange((_, area: Area): void => { this.workspaceHeaderBounds.set(group.id, area); })
-    .onDisAppear((): void => { this.workspaceHeaderBounds.delete(group.id); })
+    .onDisAppear((): void => {
+      this.workspaceHeaderBounds.delete(group.id);
+      if (this.sidebarRowContextMatches(true, group.id)) { this.closeSidebarRowContext(); }
+    })
   }
 
   private canDragSession(session: SessionListItem, archived: boolean): boolean {
@@ -4908,12 +5035,17 @@ struct DesktopWorkspace {
         .width('100%')
       }
       .layoutWeight(1).height(32).padding({ left: 10, right: 4 }).borderRadius(8)
+      .key(this.sidebarRowBodyId(false, session.id)).id(this.sidebarRowBodyId(false, session.id))
       .backgroundColor(Color.Transparent).focusOnTouch(false)
       .accessibilityText(this.accessibilityLabel(this.sessionLabel(session)))
       .accessibilityDescription(this.sidebarSessionDescription(session, archived))
       .accessibilitySelected(this.sessionId === session.id)
       .onFocus((): void => { if (!session.blank) { this.sessionRowFocus(session.id, true); } })
       .onBlur((): void => { this.sessionRowFocus(session.id, false); })
+      .onMouse((event: MouseEvent): void => { this.sidebarRowMouse(event, false, session.id); })
+      .onKeyPreIme((event: KeyEvent): boolean => this.sidebarRowContextKey(event, false, session.id))
+      .bindMenu(this.sidebarRowContextMatches(false, session.id), this.sidebarRowContextItems(false, session.id),
+        this.sidebarRowContextOptions(false, session.id))
       .priorityGesture(GestureGroup(GestureMode.Exclusive,
         PanGesture({ direction: PanDirection.All, distance: 8 }).allowedTypes([SourceTool.MOUSE, SourceTool.TOUCHPAD])
           .onActionStart((event: GestureEvent): void => { this.beginSessionDrag(event, groupId, session, archived); })
@@ -4972,6 +5104,7 @@ struct DesktopWorkspace {
       this.sessionRowBounds.delete(session.id);
       this.sessionRowHover(session.id, false);
       this.sessionRowFocus(session.id, false);
+      if (this.sidebarRowContextMatches(false, session.id)) { this.closeSidebarRowContext(); }
       if (this.menuSessionRow === session.id) { this.menuSessionRow = ''; }
     })
   }
@@ -6734,7 +6867,15 @@ struct DesktopWorkspace {
         }
       }.width('100%').height('100%')
       .onKeyEvent((event: KeyEvent): boolean => {
-        if (event.type === KeyType.Up) { observeDesktopApprovalKeyRelease(this.getUIContext(), event); }
+        if (event.type === KeyType.Up) {
+          this.sidebarContextKeys.delete(event.keyCode);
+          observeDesktopApprovalKeyRelease(this.getUIContext(), event);
+        }
+        if (this.sidebarRowContext !== undefined && event.type === KeyType.Down && event.keyCode === KeyCode.KEYCODE_ESCAPE) {
+          this.closeSidebarRowContext();
+          event.stopPropagation();
+          return true;
+        }
         if (this.dockOccurrenceShortcut(event)) { return true; }
         if (this.workspaceEnterShortcut(event)) {
           event.stopPropagation();
