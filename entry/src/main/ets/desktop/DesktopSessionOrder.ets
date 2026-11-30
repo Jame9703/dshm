@@ -40,11 +40,15 @@ function compareRecency(a: SessionListItem, b: SessionListItem): number {
 
 export function desktopSessionOrder(sessions: SessionListItem[], saved: string[] | undefined, pinned: string[],
   archived: Set<string>, currentId: string): SessionListItem[] {
-  const recent = sessions.slice().sort(compareRecency);
-  let base = recent;
-  if (saved !== undefined) {
+  let base: SessionListItem[];
+  if (saved === undefined) {
+    base = sessions.slice().sort(compareRecency);
+  } else {
     const members = new Map<string, SessionListItem>();
-    recent.forEach((item: SessionListItem): void => { members.set(item.id, item); });
+    sessions.forEach((item: SessionListItem): void => { members.set(item.id, item); });
+    // Preserve the original precedence if an older Host sends duplicate session IDs.
+    const legacy = members.size === sessions.length ? undefined : sessions.slice().sort(compareRecency);
+    legacy?.forEach((item: SessionListItem): void => { members.set(item.id, item); });
     base = [];
     const append = (id: string): void => {
       const member = members.get(id);
@@ -58,8 +62,11 @@ export function desktopSessionOrder(sessions: SessionListItem[], saved: string[]
       if (!archived.has(id) && !known.has(id)) { append(id); }
     }
     saved.forEach(append);
-    recent.forEach((item: SessionListItem): void => { if (!archived.has(item.id)) { append(item.id); } });
-    recent.forEach((item: SessionListItem): void => { append(item.id); });
+    if (members.size > 0) {
+      const recent = legacy ?? Array.from(members.values()).sort(compareRecency);
+      recent.forEach((item: SessionListItem): void => { if (!archived.has(item.id)) { append(item.id); } });
+      recent.forEach((item: SessionListItem): void => { append(item.id); });
+    }
   }
   const current = base.find((item: SessionListItem): boolean => item.blank && item.id === currentId);
   return current === undefined ? base : [current].concat(base.filter((item: SessionListItem): boolean => item.id !== currentId));
