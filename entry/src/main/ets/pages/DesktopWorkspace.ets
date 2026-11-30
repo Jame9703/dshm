@@ -266,12 +266,18 @@ struct DesktopWorkspace {
   private savedSessionId?: string;
   @LocalStorageLink('dshDesktopWebHandoff') private webHandoff: string = '';
   @LocalStorageLink('dshDesktopNativeHandoff') private nativeHandoff: string = '';
+  @LocalStorageLink('dshDesktopScheduleLauncherPinned') private scheduleLauncherPinned: boolean = true;
   private nativeSelectionVersion: number = 0;
   @State private cordisRestore?: DesktopCordisRestoreRequest = undefined;
   @State private scheduleRestore?: DesktopScheduleLocation = undefined;
   private cordisRestoreId: number = 0;
 
   @State private visibleGroups: DesktopWorkspaceGroup[] = [];
+  @State private sidebarPanelMenuOpen: boolean = false;
+  @State private scheduleLauncherHover: boolean = false;
+  @State private scheduleLauncherFocus: boolean = false;
+  @State private schedulePinFocus: boolean = false;
+  @State private scheduleMouseInput: boolean = false;
   @State private expandedIds: string[] = [];
   @State private sidebarGrouping: DesktopSessionGrouping = DesktopSessionGrouping.WORKSPACE;
   @State private sidebarOrdering: DesktopSessionOrdering = DesktopSessionOrdering.UPDATED;
@@ -4163,7 +4169,6 @@ struct DesktopWorkspace {
     }
     return [
       { value: $r('app.string.desktop_workspace_settings'), action: (): void => { this.openSettings(); } },
-      { value: $r('app.string.desktop_experiment_schedule'), action: (): void => { this.panel = 'schedule'; } },
       { value: '已归档会话', action: (): void => { this.setArchiveFilter(DesktopArchiveFilter.ONLY); } },
       ...desktopPluginEntryItems(this.ready ? (): void => { this.openPlugins(); } : undefined,
         (): void => { this.createPluginDraft($r('app.string.desktop_plugin_prompt_sidebar')); })
@@ -4275,29 +4280,159 @@ struct DesktopWorkspace {
   }
 
   @Builder
-  private SidebarMenu(footer: boolean) {
+  private SidebarIconLabel(icon: Resource, label: ResourceStr) {
+    Row({ space: 8 }) {
+      Image(icon).width(this.sidebarCollapsed ? 18 : 16).height(this.sidebarCollapsed ? 18 : 16)
+        .supportSvg2(true).draggable(false).accessibilityLevel('no')
+      if (!this.sidebarCollapsed) {
+        Text(label).fontSize(14).fontFamily(this.typography.textFamily).fontColor($r('sys.color.font_primary'))
+          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+      }
+    }
+  }
+
+  @Builder
+  private SidebarNewSession() {
     Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
       Row({ space: 8 }) {
-        if (footer && this.accountLauncherSignedIn) {
-          this.AccountLauncherAvatar(this.accountLauncherAvatar)
-        } else if (footer) {
-          Image($r('app.media.dsh_account_menu_dots')).width(14).height(14).supportSvg2(true).accessibilityLevel('no')
-        } else { this.MenuDots() }
+        Image(this.sidebarCollapsed ? $r('app.media.dsh_sidebar_launcher_chat_regular') :
+          $r('app.media.dsh_sidebar_launcher_chat_medium'))
+          .key('desktopSidebarNewSessionGlyph').width(this.sidebarCollapsed ? 18 : 14)
+          .height(this.sidebarCollapsed ? 18 : 14).supportSvg2(true).draggable(false).accessibilityLevel('no')
         if (!this.sidebarCollapsed) {
-          Text(footer && this.accountLauncherSignedIn ? this.accountLauncherName : $r('app.string.desktop_experiment_more'))
+          Text($r('app.string.desktop_sidebar_new_session_label')).fontSize(14).lineHeight(22)
+            .fontWeight(FontWeight.Medium).fontFamily(this.typography.textFamily).fontColor($r('sys.color.font_primary'))
+        }
+      }
+    }.key('desktopSidebarNewSession').width('100%').height(38)
+      .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+      .border({ width: this.sidebarCollapsed ? 0 : 0.5, radius: 12, color: $r('app.color.desktop_dock_guide_border') })
+      .backgroundColor(this.sidebarCollapsed ? Color.Transparent : $r('app.color.desktop_sidebar_new_session_fill'))
+      .accessibilityText($r('app.string.action_new_session')).enabled(!this.switching).focusOnTouch(false)
+      .onClick((): void => { this.newSession(); })
+  }
+
+  private unpinScheduleLauncher(): void {
+    try { this.getUIContext().getFocusController().requestFocus('desktopSidebarPanelMenu'); } catch (_) {}
+    this.scheduleLauncherPinned = false;
+    this.scheduleLauncherHover = false;
+    this.scheduleLauncherFocus = false;
+    this.schedulePinFocus = false;
+  }
+
+  @Builder
+  private SidebarScheduleLauncher() {
+    Stack({ alignContent: Alignment.End }) {
+      Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+        this.SidebarIconLabel($r('app.media.dsh_clock_outline'), $r('app.string.desktop_experiment_schedule'))
+      }.key('desktopSidebarScheduleLauncher').width('100%').height(34).borderRadius(7)
+        .padding({ left: this.sidebarCollapsed ? 0 : 8, right: this.sidebarCollapsed ? 0 : 36 })
+        .align(this.sidebarCollapsed ? Alignment.Center : Alignment.Start)
+        .backgroundColor(this.panel === 'schedule' ? $r('app.color.workspace_selection') : Color.Transparent)
+        .accessibilityText($r('app.string.desktop_experiment_schedule')).accessibilitySelected(this.panel === 'schedule')
+        .focusOnTouch(false).onFocus((): void => { this.scheduleLauncherFocus = true; })
+        .onBlur((): void => { this.scheduleLauncherFocus = false; })
+        .onClick((): void => { this.panel = 'schedule'; })
+      if (!this.sidebarCollapsed) {
+        Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+          Image($r('app.media.dsh_session_pin_fill')).width(14).height(14).supportSvg2(true).accessibilityLevel('no')
+        }.key('desktopSidebarScheduleUnpin').width(28).height(28).padding(0).borderRadius(8)
+          .opacity(!this.scheduleMouseInput || this.scheduleLauncherHover || this.scheduleLauncherFocus ||
+            this.schedulePinFocus ? 1 : 0)
+          .accessibilityText($r('app.string.desktop_sidebar_schedule_unpin',
+            this.accessibilityLabel($r('app.string.desktop_experiment_schedule'))))
+          .focusOnTouch(false).onFocus((): void => { this.schedulePinFocus = true; })
+          .onBlur((): void => { this.schedulePinFocus = false; })
+          .onClick((): void => { this.unpinScheduleLauncher(); })
+      }
+    }.width('100%')
+      .onHover((hovered: boolean): void => {
+        if (hovered) { this.scheduleMouseInput = true; }
+        this.scheduleLauncherHover = hovered;
+      })
+      .onTouch((event: TouchEvent): void => {
+        if (event.type === TouchType.Down && event.source === SourceType.TouchScreen) { this.scheduleMouseInput = false; }
+      })
+  }
+
+  private sidebarMoreOptions(): MenuOptions {
+    const options = desktopMenuOptions(Placement.BottomLeft);
+    options.onDisappear = (): void => { this.sidebarPanelMenuOpen = false; };
+    return options;
+  }
+
+  @Builder
+  private ScheduleMoreRow() {
+    Row() {
+      Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+        Row({ space: 8 }) {
+          Image($r('app.media.dsh_clock_outline')).width(16).height(16).supportSvg2(true).accessibilityLevel('no')
+          Text($r('app.string.desktop_experiment_schedule')).fontSize(14).fontColor($r('sys.color.font_primary'))
+          if (this.panel === 'schedule') {
+            Image($r('app.media.dsh_dock_check')).width(16).height(16).supportSvg2(true).accessibilityLevel('no')
+          }
+        }
+      }.key('desktopSidebarMoreSchedule').height(32).layoutWeight(1)
+        .padding({ left: 8, right: 8 }).align(Alignment.Start)
+        .accessibilityText($r('app.string.desktop_experiment_schedule'))
+        .onClick((): void => { this.sidebarPanelMenuOpen = false; this.panel = 'schedule'; })
+      Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+        Image($r('app.media.dsh_session_pin_outline')).width(14).height(14).supportSvg2(true).accessibilityLevel('no')
+      }.key('desktopSidebarMoreSchedulePin').width(28).height(28).padding(0).borderRadius(8)
+        .accessibilityText($r('app.string.desktop_sidebar_schedule_pin',
+          this.accessibilityLabel($r('app.string.desktop_experiment_schedule'))))
+        .onClick((): void => { this.sidebarPanelMenuOpen = false; this.scheduleLauncherPinned = true; })
+    }.width('100%').constraintSize({ minWidth: 180 }).padding({ right: 4 })
+  }
+
+  @Builder
+  private SidebarPanelMenuBody() {
+    Menu() {
+      if (!this.scheduleLauncherPinned) { MenuItem(this.ScheduleMoreRow) }
+      MenuItemGroup() {
+        ForEach(this.sidebarActions(false), (item: MenuElement): void => {
+          MenuItem({ content: item.value, startIcon: item.icon }).enabled(item.enabled !== false)
+            .onChange((): void => { this.sidebarPanelMenuOpen = false; item.action(); })
+        }, (item: MenuElement): string => this.accessibilityLabel(item.value))
+      }
+    }.width(Math.min(288, Math.max(1, this.workbenchWidth - 24)))
+  }
+
+  @Builder
+  private SidebarPanelMenu() {
+    Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+      this.SidebarIconLabel($r('app.media.dsh_sidebar_launcher_more'), $r('app.string.desktop_experiment_more'))
+    }.key('desktopSidebarPanelMenu').width('100%').height(34).borderRadius(7)
+      .padding({ left: this.sidebarCollapsed ? 0 : 8, right: this.sidebarCollapsed ? 0 : 8 })
+      .align(this.sidebarCollapsed ? Alignment.Center : Alignment.Start).focusOnTouch(false)
+      .accessibilityText($r('app.string.desktop_experiment_more')).accessibilitySelected(this.sidebarPanelMenuOpen)
+      .onClick((): void => { this.sidebarPanelMenuOpen = !this.sidebarPanelMenuOpen; })
+      .bindMenu(this.sidebarPanelMenuOpen, this.SidebarPanelMenuBody, this.sidebarMoreOptions())
+  }
+
+  @Builder
+  private SidebarAccountMenu() {
+    Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+      Row({ space: 8 }) {
+        if (this.accountLauncherSignedIn) {
+          this.AccountLauncherAvatar(this.accountLauncherAvatar)
+        } else {
+          Image($r('app.media.dsh_account_menu_dots')).width(14).height(14).supportSvg2(true).accessibilityLevel('no')
+        }
+        if (!this.sidebarCollapsed) {
+          Text(this.accountLauncherSignedIn ? this.accountLauncherName : $r('app.string.desktop_experiment_more'))
             .fontSize(14).fontColor($r('sys.color.font_primary')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         }
       }
     }
-    .width('100%').height(footer ? this.sidebarCollapsed ? 36 : this.accountLauncherSignedIn ? 44 : 32 : 34)
+    .width('100%').height(this.sidebarCollapsed ? 36 : this.accountLauncherSignedIn ? 44 : 32)
     .borderRadius(7).backgroundColor(Color.Transparent)
     .padding({ left: this.sidebarCollapsed ? 0 : 8, right: this.sidebarCollapsed ? 0 : 8 })
     .align(this.sidebarCollapsed ? Alignment.Center : Alignment.Start)
     .focusOnTouch(false)
-    .key(footer ? 'desktopSidebarFooterMenu' : 'desktopSidebarPanelMenu')
-    .accessibilityText(footer ? $r('app.string.desktop_experiment_footer_menu') :
-      $r('app.string.desktop_experiment_more'))
-    .bindMenu(this.sidebarActions(footer), desktopMenuOptions(footer ? Placement.TopLeft : Placement.BottomLeft))
+    .key('desktopSidebarFooterMenu')
+    .accessibilityText($r('app.string.desktop_experiment_footer_menu'))
+    .bindMenu(this.sidebarActions(true), desktopMenuOptions(Placement.TopLeft))
   }
 
   @Builder
@@ -5036,16 +5171,20 @@ struct DesktopWorkspace {
       }
       .width('100%').height(64).padding({ left: this.sidebarCollapsed ? 0 : 6 })
       .justifyContent(this.sidebarCollapsed ? FlexAlign.Center : FlexAlign.Start)
-      this.SidebarShortcut($r('sys.symbol.plus_circle'), $r('app.string.action_new_session'),
-        (): void => { this.newSession(); }, true)
+      this.SidebarNewSession()
       Blank().height(12)
-      this.SidebarShortcut($r('sys.symbol.square_grid_2x2'), $r('app.string.desktop_experiment_plugins'),
-        (): void => { this.openPlugins(); }, false)
-      this.SidebarShortcut($r('sys.symbol.clock'), $r('app.string.desktop_experiment_schedule'),
-        (): void => { this.panel = 'schedule'; }, false)
+      Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+        this.SidebarIconLabel($r('app.media.dsh_plugin_pinwheel_outline'), $r('app.string.desktop_experiment_plugins'))
+      }.key('desktopSidebarPluginLauncher').width('100%').height(34).borderRadius(7)
+        .padding({ left: this.sidebarCollapsed ? 0 : 8, right: this.sidebarCollapsed ? 0 : 8 })
+        .align(this.sidebarCollapsed ? Alignment.Center : Alignment.Start)
+        .backgroundColor(this.panel === 'plugins' ? $r('app.color.workspace_selection') : Color.Transparent)
+        .accessibilityText($r('app.string.desktop_experiment_plugins')).accessibilitySelected(this.panel === 'plugins')
+        .enabled(!this.switching).focusOnTouch(false).onClick((): void => { this.openPlugins(); })
+      if (this.scheduleLauncherPinned) { this.SidebarScheduleLauncher() }
       this.SidebarShortcut($r('sys.symbol.gearshape'), $r('app.string.desktop_workspace_settings'),
         (): void => { this.openSettings(); }, false)
-      this.SidebarMenu(false)
+      this.SidebarPanelMenu()
       if (!this.sidebarCollapsed) {
         this.WorkspaceTree()
       } else {
@@ -5065,7 +5204,7 @@ struct DesktopWorkspace {
           }
         })
       }
-      this.SidebarMenu(true)
+      this.SidebarAccountMenu()
     }
     .width('100%')
     .height('100%')

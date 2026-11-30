@@ -21,7 +21,8 @@ import { showDesktopVoiceSetup } from './DesktopVoiceSettingsPrompt';
 import { DesktopPluginInstall } from './DesktopPluginInstall';
 import type { DesktopPluginCatalogTarget } from './DesktopPluginInstall';
 import { DesktopPluginInstallDialog } from './DesktopPluginInstallDialog';
-import { desktopPluginCompatibility, DesktopPluginCompatibilityNotice } from './DesktopPluginCompatibility';
+import { desktopPluginCompatibility, desktopPluginCompatibilityError,
+  DesktopPluginCompatibilityNotice } from './DesktopPluginCompatibility';
 import type { DesktopPluginCompatibilityProblem } from './DesktopPluginCompatibility';
 import { DesktopPluginMaintenance } from './DesktopPluginMaintenance';
 import { DesktopPluginMaintenanceDialog } from './DesktopPluginMaintenanceDialog';
@@ -63,6 +64,10 @@ interface DesktopPluginRow {
   official: boolean;
   listedByDefault?: boolean;
   hasError: boolean;
+  metadataError?: string;
+  errorCode: string;
+  errorDiagnostic: string;
+  errorCompatibility?: DesktopPluginCompatibilityProblem;
   beta: boolean;
   artwork: string;
   availability: string;
@@ -105,7 +110,8 @@ function pluginRows(result: RpcResult, bundle: boolean, locale: string = ''): De
       const installSpec = getString(target, 'spec') ?? '';
       const installVersion = getString(target, 'version') ?? '';
       const error = getRecord(value, 'error');
-      const unsupportedPlatform = bundle && getString(error, 'code') === 'unsupported-platform';
+      const errorCode = getString(error, 'code') ?? '';
+      const unsupportedPlatform = bundle && errorCode === 'unsupported-platform';
       const canEnableBundle = !unsupportedPlatform && (availability === 'missing' ?
         !!installSpec && !!installVersion : error === undefined);
       const meta = getRecord(value, 'meta');
@@ -121,6 +127,10 @@ function pluginRows(result: RpcResult, bundle: boolean, locale: string = ''): De
         official: bundle && getBoolean(value, 'official') === true,
         listedByDefault: bundle ? getBoolean(value, 'listedByDefault') : undefined,
         hasError: error !== undefined,
+        metadataError: bundle ? getString(meta, 'error') : undefined,
+        errorCode: errorCode,
+        errorDiagnostic: getString(error, 'diagnostic') ?? '',
+        errorCompatibility: bundle ? desktopPluginCompatibilityError(error, false) : undefined,
         beta: getBoolean(meta, 'beta') === true,
         artwork: desktopPluginIcon(getString(meta, 'icon') ?? ''),
         readOnly: readOnly,
@@ -1478,6 +1488,49 @@ export struct DesktopPluginsPane {
     Text(label).fontSize(11).fontColor(color).lineHeight(16).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
   }
 
+  private bundleRuntimeProblem(row: DesktopPluginRow): boolean {
+    return row.hasError || (row.enabled && row.components.some((part: DesktopPluginComponent): boolean =>
+      !!part.entryId && this.plugins.some((entry: DesktopPluginRow): boolean => entry.id === part.entryId && entry.phase === 'failed')));
+  }
+
+  @Builder
+  private BundleStatus(row: DesktopPluginRow, detail: boolean) {
+    if (this.bundleRuntimeProblem(row)) {
+      Text(row.hasError && row.enabled && row.components.every((part: DesktopPluginComponent): boolean => !part.entryId) ?
+        $r('app.string.desktop_plugin_list_not_running') : $r('app.string.desktop_plugin_list_problem'))
+        .key((detail ? 'desktopPluginDetailStatus-' : 'desktopPluginCardStatus-') + row.id)
+        .fontSize(11).fontColor($r('app.color.workspace_status_error')).lineHeight(16)
+    }
+  }
+
+  private bundleErrorReason(row: DesktopPluginRow): string {
+    if (row.errorCode === 'unsupported-platform') {
+      return this.marketText($r('app.string.desktop_plugin_bundle_error_platform'));
+    }
+    if (row.errorCode === 'not-bundle') { return this.marketText($r('app.string.desktop_plugin_bundle_error_not_bundle')); }
+    return row.errorDiagnostic || this.marketText($r('app.string.desktop_plugin_bundle_error_host'));
+  }
+
+  @Builder
+  private BundleDiagnostics(row: DesktopPluginRow) {
+    if (row.metadataError !== undefined) {
+      Text($r('app.string.desktop_plugin_bundle_error_metadata', row.metadataError))
+        .key('desktopPluginBundleMetadataError').width('100%').fontSize(13)
+        .fontColor($r('app.color.workspace_status_error')).copyOption(CopyOptions.LocalDevice)
+    }
+    if (row.hasError) {
+      if (row.errorCompatibility !== undefined) {
+        Text($r('app.string.desktop_plugin_bundle_reason_label')).key('desktopPluginBundleHostError')
+          .width('100%').fontSize(13).fontColor($r('app.color.workspace_status_error'))
+        DesktopPluginCompatibilityNotice({ problem: row.errorCompatibility })
+      } else {
+        Text($r('app.string.desktop_plugin_bundle_error_reason', this.bundleErrorReason(row)))
+          .key('desktopPluginBundleHostError').width('100%').fontSize(13)
+          .fontColor($r('app.color.workspace_status_error')).copyOption(CopyOptions.LocalDevice)
+      }
+    }
+  }
+
   private bundleSwitchEnabled(row: DesktopPluginRow): boolean {
     return row.toggle && !this.busy && !this.installer.busy() && this.maintenance.phase !== 'running';
   }
@@ -1522,11 +1575,7 @@ export struct DesktopPluginsPane {
                 if (row.beta) {
                   this.CardTag($r('app.string.desktop_plugin_list_experimental_tag'), $r('sys.color.font_secondary'))
                 }
-                if (row.hasError) {
-                  this.CardTag(row.enabled && row.components.every((part: DesktopPluginComponent): boolean => !part.entryId) ?
-                    $r('app.string.desktop_plugin_list_not_running') : $r('app.string.desktop_plugin_list_problem'),
-                  $r('app.color.workspace_status_error'))
-                }
+                this.BundleStatus(row, false)
                 if (row.availability === 'missing') {
                   this.CardTag(row.installed ? $r('app.string.desktop_plugin_list_missing_files') :
                     $r('app.string.desktop_plugin_list_not_installed'), $r('sys.color.font_secondary'))
@@ -1613,14 +1662,14 @@ export struct DesktopPluginsPane {
   }
 
   @Builder
-  private PluginRow(row: DesktopPluginRow) {
+  private PluginRow(row: DesktopPluginRow, detail: boolean) {
     Row({ space: 10 }) {
       Column({ space: 4 }) {
         Text(row.title).fontSize(15).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
         Text([row.enabled ? '已启用' : '未启用', row.version || row.description]
           .filter((item: string): boolean => item.length > 0).join(' · '))
           .fontSize(12).fontColor($r('sys.color.font_secondary'))
-        if (row.unsupportedPlatform) {
+        if (!detail && row.unsupportedPlatform) {
           Text($r('app.string.desktop_plugin_unsupported_platform')).key('desktopPluginUnavailable-' + row.id)
             .fontSize(12).fontColor($r('sys.color.font_secondary'))
         }
@@ -1967,6 +2016,8 @@ export struct DesktopPluginsPane {
         Text((this.detailName === this.requestedBundle ? this.requestedTitle : '') ||
           this.bundles.find((row: DesktopPluginRow): boolean => row.id === this.detailName)?.title || this.detailName)
           .key('desktopPluginDetailTitle').fontSize(22).fontWeight(FontWeight.Medium)
+        ForEach(this.bundles.filter((row: DesktopPluginRow): boolean => row.id === this.detailName),
+          (row: DesktopPluginRow): void => { this.BundleStatus(row, true) }, (row: DesktopPluginRow): string => JSON.stringify(row))
         if (this.bundles.some((row: DesktopPluginRow): boolean => row.id === this.detailName && row.enabled) &&
           this.connectorAccounts.byBundle(this.detailName)?.badge) {
           DesktopConnectorBadge({ text: this.connectorAccounts.byBundle(this.detailName)?.badge ?? '',
@@ -1981,7 +2032,8 @@ export struct DesktopPluginsPane {
       }
       ForEach(this.bundles.filter((row: DesktopPluginRow): boolean => row.id === this.detailName), (row: DesktopPluginRow): void => {
         Column({ space: 8 }) {
-          this.PluginRow(row)
+          this.BundleDiagnostics(row)
+          this.PluginRow(row, true)
           this.BundleActions(row)
           this.BundleDocument()
           if (row.components.length > 0) {
@@ -2448,7 +2500,7 @@ export struct DesktopPluginsPane {
               this.InstalledBundleGroups()
             } else if (this.tab === 'entries') {
               ForEach(this.plugins, (row: DesktopPluginRow) => {
-                this.PluginRow(row)
+                this.PluginRow(row, false)
               }, (row: DesktopPluginRow): string => JSON.stringify(row))
               if (this.canManageCatalog() && !this.catalogError && !this.busy && !this.catalogBusy && this.plugins.length === 0) {
                 Text('暂无插件').fontColor($r('sys.color.font_secondary'))

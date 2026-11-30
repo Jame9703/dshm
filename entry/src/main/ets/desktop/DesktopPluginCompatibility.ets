@@ -14,10 +14,13 @@ export interface DesktopPluginCompatibilityProblem {
 }
 
 export function desktopPluginCompatibility(result: RpcResult, installing: boolean): DesktopPluginCompatibilityProblem | undefined {
-  const error = getRecord(result.value, 'error');
-  if (!result.ok || getString(result.value, 'application') !== 'failed' || getString(error, 'code') !== 'incompatible-version') {
-    return undefined;
-  }
+  return result.ok && getString(result.value, 'application') === 'failed' ?
+    desktopPluginCompatibilityError(getRecord(result.value, 'error'), installing) : undefined;
+}
+
+export function desktopPluginCompatibilityError(error: Object | undefined,
+  installing: boolean): DesktopPluginCompatibilityProblem | undefined {
+  if (getString(error, 'code') !== 'incompatible-version') { return undefined; }
   const issues: DesktopPluginCompatibilityIssue[] = [];
   for (const row of getArray(error, 'incompatible') ?? []) {
     const name = getString(row, 'name') ?? '';

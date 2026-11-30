@@ -5,7 +5,7 @@ import { KeyCode } from '@kit.InputKit';
 import { FilePreview, PreviewKind, previewKindOf, projectWorkspaceText } from 'appstate';
 import { getArray, getBoolean, getField, getNumber, getRecord, getString, parseJson } from 'connection';
 import { isSystemPreviewableName, mimeTypeForName, openFileLocation, openSystemPreview, uriFromPath } from 'platform';
-import { MarkdownRenderer } from '../view/MarkdownRenderer';
+import { DesktopDocumentMarkdown } from './DesktopDocumentMarkdown';
 import { StartupFrameCallback } from '../common/DesktopStartup';
 import { DesktopHostActions, desktopHostProblem } from './DesktopHostActions';
 import { desktopMenuOptions } from './DesktopMenuOptions';
@@ -1236,8 +1236,8 @@ export struct DesktopFilesPane {
       Scroll() {
         Column({ space: 8 }) {
           if (this.preview.kind === PreviewKind.MARKDOWN && !this.rawMarkdown) {
-            MarkdownRenderer({ text: this.preview.text, assetHost: this.host,
-              assetSessionId: this.sessionId, assetDirectory: this.markdownPreviewDirectory() })
+            DesktopDocumentMarkdown({ text: this.preview.text, firstPage: this.previewOffset === 1, host: this.host,
+              sessionId: this.sessionId, directory: this.markdownPreviewDirectory() })
           } else if (this.previewWrap) {
             Text(this.preview.text).fontSize(13).fontFamily('monospace').copyOption(CopyOptions.LocalDevice)
               .key('desktopFilePreviewWrapped').width('100%')

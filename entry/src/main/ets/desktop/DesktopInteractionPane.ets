@@ -14,6 +14,9 @@ let nextQuestionFocusInstance: number = 0;
 const QUESTION_PROMPT_DETAIL: number = -1;
 const QUESTION_COPY_TOGGLE_WIDTH: number = 24;
 const QUESTION_COPY_INSET: number = 28;
+const QUESTION_CARD_PADDING: number = 14;
+const QUESTION_CARD_GAP: number = 10;
+const QUESTION_CARD_BORDER: number = 1;
 type DesktopQuestionValidation = '' | 'unanswered' | 'incomplete' | 'unavailable';
 
 @Component
@@ -42,6 +45,9 @@ export struct DesktopInteractionPane {
   @State private validation: DesktopQuestionValidation = '';
   @State private customFocused: boolean = false;
   @State private now: number = 0;
+  @State private questionViewportHeight: number = 0;
+  @State private questionHeaderHeight: number = 24;
+  @State private questionFooterHeight: number = 36;
   @State private planApprovalHovered: boolean = false;
   private clock: number = -1;
   private mounted: boolean = false;
@@ -55,6 +61,8 @@ export struct DesktopInteractionPane {
   private readonly customController: TextAreaController = new TextAreaController();
   private focusedAnswer: string = '';
   private answerWindow?: window.Window;
+  private questionViewportWindow?: window.Window;
+  private readonly questionViewportChanged = (): void => { this.readQuestionViewport(); };
   private readonly answerWindowEvent = (event: window.WindowEventType): void => {
     if (!this.focusedAnswer) { return; }
     if (event === window.WindowEventType.WINDOW_INACTIVE || event === window.WindowEventType.WINDOW_HIDDEN ||
@@ -70,6 +78,7 @@ export struct DesktopInteractionPane {
     this.schedulePlanReview();
     const request = this.request;
     if (request?.kind !== 'question' || request.planReview !== undefined) { return; }
+    if (request.applicationApproval === undefined) { this.watchQuestionViewport(); }
     const savedProgress = request.questionProgress;
     const progress = savedProgress?.drafts.length === request.questions.length &&
       request.questions.every((question: DesktopQuestion, index: number): boolean =>
@@ -122,7 +131,37 @@ export struct DesktopInteractionPane {
   aboutToDisappear(): void {
     this.mounted = false;
     this.releaseAnswerFocus();
+    try { this.questionViewportWindow?.off('windowSizeChange', this.questionViewportChanged); } catch (_) {}
+    this.questionViewportWindow = undefined;
     clearInterval(this.clock);
+  }
+
+  private watchQuestionViewport(): void {
+    try {
+      const name = this.getUIContext().getWindowName();
+      if (name === undefined) { return; }
+      const owner = window.findWindow(name);
+      this.questionViewportWindow = owner;
+      this.readQuestionViewport();
+      owner.on('windowSizeChange', this.questionViewportChanged);
+    } catch (_) {}
+  }
+
+  private readQuestionViewport(): void {
+    try {
+      const rect = this.questionViewportWindow?.getWindowProperties().windowRect;
+      if (rect === undefined) { return; }
+      const height = this.getUIContext().px2vp(rect.height);
+      if (height > 0 && Number.isFinite(height)) { this.questionViewportHeight = height; }
+    } catch (_) {}
+  }
+
+  private questionBodyMaxHeight(): number {
+    if (this.questionViewportHeight <= 0) { return 260; }
+    const card = Math.min(this.questionViewportHeight * 0.6, 520);
+    const controls = this.questionHeaderHeight + this.questionFooterHeight +
+      2 * (QUESTION_CARD_PADDING + QUESTION_CARD_GAP + QUESTION_CARD_BORDER);
+    return Math.max(1, card - controls);
   }
 
   private enterAnswerFocus(): void {
@@ -522,7 +561,10 @@ export struct DesktopInteractionPane {
       this.IconButton($r('app.media.dsh_dock_close'), 15, this.request?.callId ? $r('app.string.desktop_question_hide') :
         $r('app.string.desktop_question_cancel'), 'desktopQuestionClose', true, true,
         (): void => { this.onQuestionClose(this.request?.id ?? ''); })
-    }.width('100%').alignItems(VerticalAlign.Top)
+    }.width('100%').alignItems(VerticalAlign.Top).onSizeChange((_old: SizeOptions, size: SizeOptions): void => {
+      const height = Number(size.height);
+      if (Number.isFinite(height) && height > 0) { this.questionHeaderHeight = height; }
+    })
   }
 
   @Builder
@@ -686,23 +728,28 @@ export struct DesktopInteractionPane {
           }
         }.width('100%').alignItems(HorizontalAlign.Start)
       }.key('desktopQuestionAnswerSurface').initialOffset({ xOffset: 0, yOffset: 0 })
-      .width('100%').constraintSize({ maxHeight: 260 }).align(Alignment.TopStart)
+      .width('100%').constraintSize({ maxHeight: this.questionBodyMaxHeight() }).align(Alignment.TopStart)
       .onFocus((): void => { this.enterAnswerFocus(); }).onBlur((): void => { this.releaseAnswerFocus(); })
-      if (this.validation === 'unanswered') {
-        Text($r('app.string.desktop_question_unanswered')).key('desktopQuestionUnanswered')
-          .fontSize(12).fontColor($r('sys.color.warning'))
-      } else if (this.validation === 'incomplete') {
-        Text($r('app.string.desktop_question_incomplete')).key('desktopQuestionIncomplete')
-          .fontSize(12).fontColor($r('sys.color.warning'))
-      } else if (this.validation === 'unavailable') {
-        Text($r('app.string.desktop_question_unavailable')).key('desktopQuestionUnavailable')
-          .fontSize(12).fontColor($r('sys.color.warning'))
-      } else if (this.request?.questionError) {
-        Text(this.request?.questionError ?? '').key('desktopQuestionError')
-          .fontSize(12).fontColor($r('sys.color.warning'))
-      }
-      this.QuestionReceipt()
-      this.QuestionFooter(question)
+      Column({ space: QUESTION_CARD_GAP }) {
+        if (this.validation === 'unanswered') {
+          Text($r('app.string.desktop_question_unanswered')).key('desktopQuestionUnanswered')
+            .fontSize(12).fontColor($r('sys.color.warning'))
+        } else if (this.validation === 'incomplete') {
+          Text($r('app.string.desktop_question_incomplete')).key('desktopQuestionIncomplete')
+            .fontSize(12).fontColor($r('sys.color.warning'))
+        } else if (this.validation === 'unavailable') {
+          Text($r('app.string.desktop_question_unavailable')).key('desktopQuestionUnavailable')
+            .fontSize(12).fontColor($r('sys.color.warning'))
+        } else if (this.request?.questionError) {
+          Text(this.request?.questionError ?? '').key('desktopQuestionError')
+            .fontSize(12).fontColor($r('sys.color.warning'))
+        }
+        this.QuestionReceipt()
+        this.QuestionFooter(question)
+      }.width('100%').alignItems(HorizontalAlign.Start).onSizeChange((_old: SizeOptions, size: SizeOptions): void => {
+        const height = Number(size.height);
+        if (Number.isFinite(height) && height > 0) { this.questionFooterHeight = height; }
+      })
     }
   }
 
@@ -755,7 +802,7 @@ export struct DesktopInteractionPane {
       } else if (this.request?.applicationApproval !== undefined) {
         this.ApplicationApproval(this.request.applicationApproval)
       } else {
-        Column({ space: 10 }) {
+        Column({ space: QUESTION_CARD_GAP }) {
           if (this.request?.planReview !== undefined) {
             this.PlanReview()
           } else {
@@ -763,9 +810,10 @@ export struct DesktopInteractionPane {
               (question: DesktopQuestion) => { this.Question(question) },
               (question: DesktopQuestion): string => `${this.questionIndex}:${question.id}`)
           }
-        }.padding(14).width('100%').alignItems(HorizontalAlign.Start)
+        }.key(this.request?.planReview === undefined ? 'desktopQuestionCard' : 'desktopPlanReviewFrame')
+          .padding(QUESTION_CARD_PADDING).width('100%').alignItems(HorizontalAlign.Start)
           .borderRadius(16).backgroundColor($r('app.color.workspace_panel'))
-          .border({ width: 1, color: $r('app.color.workspace_border') })
+          .border({ width: QUESTION_CARD_BORDER, color: $r('app.color.workspace_border') })
       }
     }.width('100%').constraintSize({ maxWidth: this.contentMaxWidth })
   }
