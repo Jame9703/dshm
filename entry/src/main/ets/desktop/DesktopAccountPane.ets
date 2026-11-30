@@ -89,6 +89,7 @@ export struct DesktopAccountPane {
   @State private fallbackFailed: boolean = false;
   @State private browserFailure: boolean = false;
   @State private copyResult: string = '';
+  @State private authorizationAvailable: boolean = false;
   @State private signOutImpact: DesktopAccountSignOutImpact | '' = '';
   @State private signOutFailed: boolean = false;
 
@@ -106,6 +107,9 @@ export struct DesktopAccountPane {
   private launchAttempt: string = '';
   private pollTimer: number = -1;
   private copyTimer: number = -1;
+  private authorizationTimer: number = -1;
+  private copyRequest: number = 0;
+  private browserRequest: number = 0;
   private stopWatch?: () => void;
 
   aboutToAppear(): void {
@@ -121,7 +125,9 @@ export struct DesktopAccountPane {
     this.stopWatch?.();
     this.stopWatch = undefined;
     clearTimeout(this.pollTimer);
-    clearTimeout(this.copyTimer);
+    clearTimeout(this.authorizationTimer);
+    this.invalidateAuthorizationFeedback();
+    this.authorizationAvailable = false;
   }
 
   private dismissRequested(): void { if (this.active) { this.dismiss(); } }
@@ -186,15 +192,14 @@ export struct DesktopAccountPane {
     const nextId = getString(attempt, 'id') ?? '';
     const nextUrl = getString(attempt, 'authorizeUrl') ?? '';
     if (this.attemptId !== nextId || this.authorize !== nextUrl) {
-      clearTimeout(this.copyTimer);
-      this.copyResult = '';
-      this.browserFailure = false;
+      this.invalidateAuthorizationFeedback();
     }
     this.attemptId = nextId;
     this.authorize = nextUrl;
     this.phase = getString(attempt, 'phase') ?? '';
     this.expiresAt = getNumber(attempt, 'expiresAt') ?? 0;
     this.errorCode = getString(attempt, 'errorCode') ?? '';
+    this.refreshAuthorizationAvailability();
     if (!previous || credentialsChanged) { this.failure = ''; }
     this.onState(value);
     if (credentialsChanged || previous !== status) {
@@ -246,27 +251,48 @@ export struct DesktopAccountPane {
     return desktopAccountAuthorizeLink(this.authorize, this.darkScheme());
   }
 
+  private invalidateAuthorizationFeedback(): void {
+    this.copyRequest++;
+    this.browserRequest++;
+    clearTimeout(this.copyTimer);
+    this.copyResult = '';
+    this.browserFailure = false;
+  }
+
+  private refreshAuthorizationAvailability(): void {
+    clearTimeout(this.authorizationTimer);
+    const available = this.active && this.currentLink() !== '';
+    if (this.authorizationAvailable && !available) { this.invalidateAuthorizationFeedback(); }
+    this.authorizationAvailable = available;
+    if (available && this.expiresAt > 0) {
+      const remaining = Math.max(1, Math.min(2147483647, this.expiresAt - Date.now()));
+      this.authorizationTimer = setTimeout((): void => { this.refreshAuthorizationAvailability(); }, remaining);
+    }
+  }
+
   private openOwnedAttempt(): void {
     if (!this.launchAttempt || this.launchAttempt !== this.attemptId || this.launchedAttempt === this.attemptId ||
-      this.phase !== 'waiting-browser' || !this.authorize) { return; }
+      !this.authorizationAvailable) { return; }
     this.launchedAttempt = this.attemptId;
     this.openAuthorization();
   }
 
   private async openAuthorization(): Promise<void> {
-    const attempt = this.attemptId;
+    if (!this.active || this.busy) { return; }
     const link = this.currentLink();
-    if (!link) { this.browserFailure = true; return; }
-    const opened = await openExternalUrl(link);
-    if (this.active && this.attemptId === attempt && this.phase === 'waiting-browser') { this.browserFailure = !opened; }
+    if (!link) { this.refreshAuthorizationAvailability(); return; }
+    const request = ++this.browserRequest;
+    const opened = await openExternalUrl(link).catch((): boolean => false);
+    if (this.active && request === this.browserRequest && this.currentLink() === link) { this.browserFailure = !opened; }
   }
 
   private async copyAuthorization(): Promise<void> {
-    const attempt = this.attemptId;
+    if (!this.active || this.busy) { return; }
     const link = this.currentLink();
-    if (!link) { return; }
-    const copied = await copyText(link);
-    if (!this.active || this.attemptId !== attempt || this.phase !== 'waiting-browser') { return; }
+    if (!link) { this.refreshAuthorizationAvailability(); return; }
+    const request = ++this.copyRequest;
+    const copied = await copyText(link).catch((): boolean => false);
+    if (!this.active || request !== this.copyRequest || this.currentLink() !== link) { return; }
     this.copyResult = copied ? 'copied' : 'failed';
     clearTimeout(this.copyTimer);
     this.copyTimer = setTimeout((): void => { this.copyResult = ''; }, 2000);
@@ -284,7 +310,7 @@ export struct DesktopAccountPane {
     this.failure = '';
     this.localSignInFailed = false;
     this.fallbackFailed = false;
-    this.browserFailure = false;
+    this.invalidateAuthorizationFeedback();
     this.launchAttempt = '';
     if (!joinActive && this.activeAttempt() && this.attemptId) {
       const attempt = this.attemptId;
@@ -326,6 +352,7 @@ export struct DesktopAccountPane {
     this.failure = '';
     this.localSignInFailed = false;
     this.signOutFailed = false;
+    this.invalidateAuthorizationFeedback();
     this.launchAttempt = '';
     const revision = this.stateRevision;
     const result = await host.call(endpoint, body).catch((): undefined => undefined);
@@ -441,11 +468,11 @@ export struct DesktopAccountPane {
           this.copyResult === 'failed' ? $r('app.string.desktop_account_copy_failed') : $r('app.string.desktop_account_copy_link'))
           .fontSize(14).lineHeight(22).decoration({ type: TextDecorationType.Underline })
       }.key('desktopAccountCopyLoginLink').height(22).padding(0).borderRadius(2)
-        .enabled(!this.busy && this.phase === 'waiting-browser' && !!this.authorize)
+        .enabled(!this.busy && this.authorizationAvailable)
         .onClick((): void => { this.copyAuthorization(); })
       Text($r('app.string.desktop_account_browser_description')).fontSize(14).lineHeight(22)
     }.width('100%')
-    if (this.browserFailure && this.phase === 'waiting-browser' && this.authorize.length > 0) {
+    if (this.browserFailure && this.authorizationAvailable) {
       Button($r('app.string.desktop_account_open_browser'), { buttonStyle: ButtonStyleMode.TEXTUAL })
         .key('desktopAccountOpenBrowser').fontSize(14).height(32).enabled(!this.busy)
         .onClick((): void => { this.openAuthorization(); })
@@ -508,7 +535,7 @@ export struct DesktopAccountPane {
         }
       } else { this.Login() }
       if (this.failure) { Text(this.failure).fontSize(13).fontColor($r('sys.color.warning')) }
-      if (this.browserFailure && this.phase === 'waiting-browser') {
+      if (this.browserFailure && this.authorizationAvailable) {
         Text($r('app.string.desktop_account_browser_unavailable')).fontSize(13).fontColor($r('sys.color.warning'))
       }
     }.padding(24).width('100%').alignItems(HorizontalAlign.Start)

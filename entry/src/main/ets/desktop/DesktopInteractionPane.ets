@@ -44,6 +44,7 @@ export struct DesktopInteractionPane {
   private mounted: boolean = false;
   private planReviewFramePending: boolean = false;
   private composingCustom: boolean = false;
+  private readonly customEnterPresses: Set<string> = new Set<string>();
   private optionKeyCode: number = -1;
   private optionKeyTarget: string = '';
   private readonly focusInstance: number = nextQuestionFocusInstance++;
@@ -312,15 +313,41 @@ export struct DesktopInteractionPane {
   }
 
   private customKey(question: DesktopQuestion, event: KeyEvent): boolean {
-    if (event.type !== KeyType.Down ||
-      (event.keyCode !== KeyCode.KEYCODE_ENTER && event.keyCode !== KeyCode.KEYCODE_NUMPAD_ENTER) ||
-      this.composingCustom) { return false; }
-    if (!this.questionLocked()) {
-      if (event.getModifierKeyState?.(['Shift']) === true) { this.insertLineBreak(question); }
-      else if (this.answered(this.drafts[this.questionIndex])) { this.nextQuestion(); }
-      else { this.incomplete = true; }
+    const code = event.keyCode;
+    if (code !== KeyCode.KEYCODE_ENTER && code !== KeyCode.KEYCODE_NUMPAD_ENTER) { return false; }
+    const identity = `${event.deviceId}:${code}`;
+    if (event.type === KeyType.Up || event.type === KeyType.CANCEL) {
+      this.customEnterPresses.delete(identity);
+      return false;
     }
+    if (event.type !== KeyType.Down) { return false; }
+    if (this.composingCustom) {
+      // Let the IME commit, then keep repeats of this physical key local until release.
+      this.customEnterPresses.add(identity);
+      return false;
+    }
+    if (this.customEnterPresses.has(identity)) { return true; }
+    this.customEnterPresses.add(identity);
+    if (!this.canEditCustom(question)) { return true; }
+    if (event.getModifierKeyState?.(['Shift']) === true) { this.insertLineBreak(question); }
+    else { this.continueCustom(question); }
     return true;
+  }
+
+  private canEditCustom(question: DesktopQuestion): boolean {
+    return !this.questionLocked() && !this.collapsed && question.custom &&
+      this.request?.questions[this.questionIndex]?.id === question.id;
+  }
+
+  private continueCustom(question: DesktopQuestion): void {
+    if (!this.canEditCustom(question)) { return; }
+    if (this.answered(this.drafts[this.questionIndex])) { this.nextQuestion(); }
+    else { this.incomplete = true; }
+  }
+
+  private customSubmitted(question: DesktopQuestion, event?: SubmitEvent): void {
+    event?.keepEditableState();
+    if (!this.composingCustom && this.customEnterPresses.size === 0) { this.continueCustom(question); }
   }
 
   private insertLineBreak(question: DesktopQuestion): void {
@@ -568,6 +595,7 @@ export struct DesktopInteractionPane {
         .layoutWeight(1).constraintSize({ minHeight: question.options.length > 0 ? 24 : 48, maxHeight: 144 })
         .padding(0).backgroundColor(Color.Transparent).fontSize(14).lineHeight(24)
         .key('desktopQuestionCustom').id(this.customFocusId()).enabled(!this.questionLocked())
+        .enterKeyType(this.isLast() ? EnterKeyType.Send : EnterKeyType.Next)
         .onAppear((): void => { this.focusCustom(question); })
         .onFocus((): void => {
           this.customFocused = true;
@@ -580,8 +608,10 @@ export struct DesktopInteractionPane {
         .onBlur((): void => {
           this.customFocused = false;
           this.composingCustom = false;
+          this.customEnterPresses.clear();
         })
         .onKeyPreIme((event: KeyEvent): boolean => this.customKey(question, event))
+        .onSubmit((_key: EnterKeyType, event?: SubmitEvent): void => this.customSubmitted(question, event))
     }.key(question.options.length > 0 ? 'desktopQuestionCustomInline' : 'desktopQuestionCustomBlock')
       .width('100%').alignItems(VerticalAlign.Top).padding({ left: 8, right: 12, top: 8, bottom: 8 })
       .borderRadius(8).backgroundColor(question.options.length === 0 ? $r('app.color.workspace_canvas') :

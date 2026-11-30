@@ -212,6 +212,7 @@ interface DesktopSessionDrag {
   owner: string;
   groupId: string;
   session: SessionListItem;
+  pinned: boolean;
 }
 
 interface DesktopSidebarDisplaySection extends DesktopSidebarSection {
@@ -4496,7 +4497,7 @@ struct DesktopWorkspace {
 
   private beginSessionDrag(event: GestureEvent, groupId: string, session: SessionListItem, archived: boolean): void {
     if (!this.canDragSession(session, archived)) { return; }
-    this.sessionDrag = { owner: this.sessionId, groupId: groupId, session: session };
+    this.sessionDrag = { owner: this.sessionId, groupId: groupId, session: session, pinned: this.pinned.includes(session.id) };
     this.updateSessionDrag(event);
   }
 
@@ -4530,14 +4531,16 @@ struct DesktopWorkspace {
   }
 
   private sidebarSessionDrop(drag: DesktopSessionDrag, x: number, y: number): DesktopSessionInsertion | undefined {
-    if (this.query.trim() || !this.dockAreaContains(this.sidebarListBounds, x, y)) { return undefined; }
+    if (this.query.trim() || this.archivedIds.includes(drag.session.id) || this.pinned.includes(drag.session.id) !== drag.pinned ||
+      !this.dockAreaContains(this.sidebarListBounds, x, y)) { return undefined; }
     const group = this.visibleGroups.find((item: DesktopWorkspaceGroup): boolean => item.id === drag.groupId);
     if (group === undefined) { return undefined; }
-    const pinned = this.pinned.includes(drag.session.id);
-    for (const target of this.visibleSidebarSessions(group)) {
+    const rows = this.visibleSidebarSessions(group);
+    if (!rows.some((row: SessionListItem): boolean => row.id === drag.session.id && !row.blank)) { return undefined; }
+    for (const target of rows) {
       const bounds = this.sessionRowBounds.get(target.id);
       const targetPinned = this.pinned.includes(target.id) && !this.archivedIds.includes(target.id);
-      if (target.id === drag.session.id || targetPinned !== pinned || bounds === undefined ||
+      if (target.id === drag.session.id || targetPinned !== drag.pinned || bounds === undefined ||
         !this.dockAreaContains(bounds, x, y)) { continue; }
       return { id: target.id, after: target.blank || y >= Number(bounds.globalPosition.y) + Number(bounds.height) / 2 };
     }
@@ -4573,10 +4576,11 @@ struct DesktopWorkspace {
       item.id === drag.groupId)?.sessions;
     if (group === undefined || members === undefined) { return; }
     const archived = new Set<string>(this.archivedIds);
+    const pinned = new Set<string>(this.pinned);
+    if (archived.has(drag.session.id) || pinned.has(drag.session.id) !== drag.pinned) { return; }
     const account = desktopSessionAccount(this.sidebarGrouping, drag.groupId);
     const order = this.orderedSidebarSessions(this.eligibleSidebarSessions(members), account, archived);
-    const next = desktopReorderSessions(order, this.visibleSidebarSessions(group), drag.session.id, insert,
-      new Set<string>(this.pinned), archived);
+    const next = desktopReorderSessions(order, this.visibleSidebarSessions(group), drag.session.id, insert, pinned, archived);
     if (next === undefined) { return; }
     if (this.sidebarOrdering !== DesktopSessionOrdering.MANUAL) { this.manualOrders = this.snapshotSessionOrders(); }
     this.manualOrders.set(account, next);

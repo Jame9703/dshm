@@ -231,6 +231,7 @@ export struct DesktopTerminalPane {
   private terminalViewportWindow?: window.Window;
   private terminalFitTimer: number = -1;
   private terminalKeyboardOpen: boolean = false;
+  private readonly keyboardBackDevices: Set<number> = new Set<number>();
   private readonly terminalAvoidChanged = (options: window.AvoidAreaOptions): void => {
     if (options.type !== window.AvoidAreaType.TYPE_KEYBOARD || this.terminalViewportWindow === undefined) { return; }
     this.terminalKeyboardOpen = options.area.bottomRect.height > 0;
@@ -567,6 +568,7 @@ export struct DesktopTerminalPane {
   }
 
   private resetInputKeys(): void {
+    this.keyboardBackDevices.clear();
     this.ctrlLeft = false;
     this.ctrlRight = false;
     this.shiftLeft = false;
@@ -1124,7 +1126,20 @@ export struct DesktopTerminalPane {
     this.client?.paste(text);
   }
 
+  private handleTerminalKeyboardBack(event: KeyEvent): boolean {
+    const device = event.deviceId ?? -1;
+    if (event.type === KeyType.Up) { return this.keyboardBackDevices.delete(device); }
+    if (event.type !== KeyType.Down) { return false; }
+    if (this.keyboardBackDevices.has(device)) { return true; }
+    if (!this.inputFocused || !this.keyboardObscuresTerminal()) { return false; }
+    // Keep the whole press with the IME even though its window is hidden by key-up.
+    this.keyboardBackDevices.add(device);
+    inputMethod.getController().hideTextInput().catch((): void => {});
+    return true;
+  }
+
   private handleTerminalKey(event: KeyEvent): boolean {
+    if (event.keyCode === KeyCode.KEYCODE_BACK) { return this.handleTerminalKeyboardBack(event); }
     const code = event.keyCode;
     const down = event.type === KeyType.Down;
     if (code === KeyCode.KEYCODE_CTRL_LEFT || code === KeyCode.KEYCODE_CTRL_RIGHT) {
