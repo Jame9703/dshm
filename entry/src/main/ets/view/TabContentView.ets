@@ -38,6 +38,7 @@ import type { DesktopPresetDefaultSync } from '../desktop/DesktopPresetDefaults'
 import { WorkspacePane } from './WorkspacePane';
 import { WorkspaceBrowser } from './WorkspaceBrowser';
 import type { WorkspaceBrowserFacade } from './WorkspaceBrowser';
+import { DESKTOP_LANGUAGE_PREFERENCE_KEY } from '../desktop/DesktopLanguagePreferenceModel';
 
 export interface TabContentFacade {
   answerPending: (item: PendingItem, selected: string[], custom: string) => void;
@@ -334,7 +335,14 @@ export struct TabContentView {
         onPickChoice: (key: string, current: string, selection?: string) => {
           const item: SettingItem | undefined = this.f.settingItemOf(key);
           if (selection !== undefined && item !== undefined) {
-            if (selection !== current) { this.f.writeSetting(key, selection, item.label); }
+            /*
+             * 语言是唯一例外：当前值可能是系统语言推出的（preference 仍是
+             * `system`/空）。用户点中同一语言时，WebUI 的 `setLocale` 也会落盘，
+             * 把推断值固化成显式 id —— 所以 locale 不走"同值抑制"。
+             */
+            if (selection !== current || (this.f.desktopShortcuts && key === DESKTOP_LANGUAGE_PREFERENCE_KEY)) {
+              this.f.writeSetting(key, selection, item.label);
+            }
             return;
           }
           if (item === undefined) {

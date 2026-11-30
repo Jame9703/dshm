@@ -17,6 +17,9 @@
 
 import { DesktopTranscriptPreferences, hasDesktopTranscriptPreferences, isDesktopTranscriptPreference }
   from '../desktop/DesktopTranscriptPreferences';
+import { DesktopLanguagePreference, hasDesktopLanguagePreference, isDesktopLanguagePreference }
+  from '../desktop/DesktopLanguagePreference';
+import { DESKTOP_LANGUAGE_PREFERENCE_KEY } from '../desktop/DesktopLanguagePreferenceModel';
 import { Fs, Radius, SettingGroup, SettingItem, Sp } from 'appstate';
 import { SettingRow } from './SettingRow';
 import { SettingsUsage } from './SettingsUsage';
@@ -309,12 +312,25 @@ export struct SettingsGeneral {
       group.items.filter((item: SettingItem): boolean => item.key.startsWith(DESKTOP_THEME_NS + '.')));
   }
 
+  /** 通用页首行「语言」的候选（宿主投影出 `locale.preference` 才有） */
+  private languageItems(): SettingItem[] {
+    if (!this.desktopShortcuts) { return []; }
+    return this.groups.flatMap((group: SettingGroup): SettingItem[] =>
+      group.items.filter((item: SettingItem): boolean => isDesktopLanguagePreference(item.key)));
+  }
+
+  private languageAvailable(): boolean {
+    return hasDesktopLanguagePreference(this.languageItems());
+  }
+
   private otherGroups(): SettingGroup[] {
     const hasTheme = this.themeItems().length > 0;
+    const hasLanguage = this.languageAvailable();
     if (!this.desktopShortcuts && !hasTheme && !this.codingTools.available) { return this.groups; }
     return this.groups.map((group: SettingGroup): SettingGroup => ({ title: group.title,
       items: group.items.filter((item: SettingItem): boolean =>
         (!hasTheme || (!item.key.startsWith(DESKTOP_THEME_NS + '.') && item.key !== 'local.themeMode')) &&
+        (!hasLanguage || item.key !== DESKTOP_LANGUAGE_PREFERENCE_KEY) &&
         (!this.codingTools.available || item.key !== 'ui-settings.enabled') &&
         (!this.desktopShortcuts || (item.key !== 'permission.defaultPreset' && item.key !== 'session-log-deepseek.enabled' &&
           item.key !== RECOMMENDATIONS_KEY)))
@@ -324,6 +340,15 @@ export struct SettingsGeneral {
   // 【ArkUI 约束】组件的 build() 只能有一个根节点 ⇒ 多段内容包进 Column
   build() {
     Column({ space: Sp.L }) {
+          /*
+           * 语言（官方 General 段 order 0）：一次点击开原生沉浸菜单，取代
+           * `locale.preference` 原来的 generic TEXT 编辑器（原始 id 自由输入）。
+           * 只在宿主真的投影出该项时出现；缺元数据时保留原行与写入契约。
+           */
+          if (this.languageAvailable()) {
+            DesktopLanguagePreference({ item: this.languageItems()[0], onPickChoice: this.onPickChoice,
+              onResetSetting: this.onResetSetting })
+          }
           if (this.themeItems().length > 0) { DesktopThemeSettings({ items: this.themeItems() }) }
           /* 用量统计（docs/178）：桌面卡片同源数据，应用内也能看四档 token 用量 */
           SettingsUsage()
