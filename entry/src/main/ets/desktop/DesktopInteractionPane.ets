@@ -14,6 +14,7 @@ let nextQuestionFocusInstance: number = 0;
 const QUESTION_PROMPT_DETAIL: number = -1;
 const QUESTION_COPY_TOGGLE_WIDTH: number = 24;
 const QUESTION_COPY_INSET: number = 28;
+type DesktopQuestionValidation = '' | 'unanswered' | 'incomplete' | 'unavailable';
 
 @Component
 export struct DesktopInteractionPane {
@@ -38,8 +39,7 @@ export struct DesktopInteractionPane {
   @State private collapsed: boolean = false;
   @State private expanded: number[] = [];
   @State private clippedCopy: number[] = [];
-  @State private incomplete: boolean = false;
-  @State private answerUnavailable: boolean = false;
+  @State private validation: DesktopQuestionValidation = '';
   @State private customFocused: boolean = false;
   @State private now: number = 0;
   @State private planApprovalHovered: boolean = false;
@@ -93,7 +93,7 @@ export struct DesktopInteractionPane {
   private onRequestChanged(): void {
     this.syncClock();
     this.schedulePlanReview();
-    if (this.questionCanSubmit()) { this.answerUnavailable = false; }
+    if (this.validation === 'unavailable' && this.questionCanSubmit()) { this.validation = ''; }
   }
 
   private schedulePlanReview(): void {
@@ -264,8 +264,7 @@ export struct DesktopInteractionPane {
       this.resetOptionKey();
     }
     this.questionIndex = index;
-    this.incomplete = false;
-    this.answerUnavailable = false;
+    this.validation = '';
     this.onQuestionProgress(this.request?.id ?? '', { index: index, drafts: this.drafts }, engage);
   }
 
@@ -346,7 +345,7 @@ export struct DesktopInteractionPane {
   private continueCustom(question: DesktopQuestion): void {
     if (!this.canEditCustom(question)) { return; }
     if (this.answered(this.drafts[this.questionIndex])) { this.nextQuestion(); }
-    else { this.incomplete = true; }
+    else { this.validation = 'unanswered'; }
   }
 
   private customSubmitted(question: DesktopQuestion, event?: SubmitEvent): void {
@@ -413,13 +412,14 @@ export struct DesktopInteractionPane {
     const missing = this.drafts.findIndex((draft: DesktopQuestionDraft): boolean => !draft.skipped && !this.answered(draft));
     if (missing !== -1) {
       this.save(missing);
-      this.incomplete = true;
+      this.validation = 'incomplete';
       return;
     }
     if (!this.questionCanSubmit()) {
-      this.answerUnavailable = true;
+      this.validation = 'unavailable';
       return;
     }
+    this.validation = '';
     this.onAnswer(this.request?.id ?? '', this.drafts.map((draft: DesktopQuestionDraft): DesktopQuestionAnswer => ({
       id: draft.id, selected: draft.selected, custom: draft.custom.trim() || undefined
     })));
@@ -688,10 +688,13 @@ export struct DesktopInteractionPane {
       }.key('desktopQuestionAnswerSurface').initialOffset({ xOffset: 0, yOffset: 0 })
       .width('100%').constraintSize({ maxHeight: 260 }).align(Alignment.TopStart)
       .onFocus((): void => { this.enterAnswerFocus(); }).onBlur((): void => { this.releaseAnswerFocus(); })
-      if (this.incomplete) {
+      if (this.validation === 'unanswered') {
+        Text($r('app.string.desktop_question_unanswered')).key('desktopQuestionUnanswered')
+          .fontSize(12).fontColor($r('sys.color.warning'))
+      } else if (this.validation === 'incomplete') {
         Text($r('app.string.desktop_question_incomplete')).key('desktopQuestionIncomplete')
           .fontSize(12).fontColor($r('sys.color.warning'))
-      } else if (this.answerUnavailable) {
+      } else if (this.validation === 'unavailable') {
         Text($r('app.string.desktop_question_unavailable')).key('desktopQuestionUnavailable')
           .fontSize(12).fontColor($r('sys.color.warning'))
       } else if (this.request?.questionError) {

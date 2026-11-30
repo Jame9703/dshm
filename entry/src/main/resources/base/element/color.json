@@ -3,6 +3,8 @@
     { "name": "workspace_timeline_flow_clear", "value": "#00FFFFFF" },
     { "name": "workspace_timeline_flow_highlight", "value": "#59FFFFFF" },
     { "name": "workspace_timeline_done", "value": "#28A568" },
+    { "name": "desktop_dock_guide_fill", "value": "#FFFFFF" },
+    { "name": "desktop_dock_guide_border", "value": "#1F000000" },
     {"value":"#3367E3","name":"desktop_chat_running_label"},
     {"value":"#1A3367E3","name":"desktop_terminal_agent_fill"},
     {

@@ -3,6 +3,10 @@
     { "name": "desktop_dock_guide_title", "value": "开始" },
     { "name": "desktop_dock_guide_add_tab", "value": "新标签页" },
     { "name": "desktop_dock_guide_split", "value": "分栏" },
-    { "name": "desktop_dock_guide_merge", "value": "合并分屏" }
+    { "name": "desktop_dock_guide_merge", "value": "合并分屏" },
+    { "name": "desktop_dock_guide_files", "value": "工作区文件" },
+    { "name": "desktop_dock_guide_files_hint", "value": "浏览会话工作区的文件" },
+    { "name": "desktop_dock_guide_browser_hint", "value": "浏览网页" },
+    { "name": "desktop_dock_guide_timeline_hint", "value": "任务树与定时报告" }
   ]
 }

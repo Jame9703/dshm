@@ -277,8 +277,8 @@ export struct DesktopTerminalGuide {
             .fontColor($r('sys.color.font_tertiary')).padding({ left: 4 }).maxLines(1)
         }
       }.width('100%').constraintSize({ minHeight: 56 }).padding({ left: 20, right: 20, top: 14, bottom: 14 })
-        .border({ width: 0.5, radius: 12, color: $r('app.color.workspace_border') })
-        .backgroundColor($r('app.color.workspace_canvas'))
+        .border({ width: 0.5, radius: 20, color: $r('app.color.desktop_dock_guide_border') })
+        .backgroundColor($r('app.color.desktop_dock_guide_fill'))
       if (this.loading || this.busy) {
         Row({ space: 8 }) {
           LoadingProgress().width(14).height(14).color($r('sys.color.brand')).accessibilityLevel('no')

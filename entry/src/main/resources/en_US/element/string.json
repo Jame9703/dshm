@@ -601,6 +601,7 @@
     { "name": "desktop_question_collapse", "value": "Collapse" },
     { "name": "desktop_question_input", "value": "Type your answer" },
     { "name": "desktop_question_incomplete", "value": "Please complete this question first." },
+    { "name": "desktop_question_unanswered", "value": "Please select an option or enter a custom answer." },
     { "name": "desktop_question_unavailable", "value": "Cannot submit right now. Try again in a moment." },
     { "name": "desktop_question_previous", "value": "Previous question" },
     { "name": "desktop_question_reply_label", "value": "Questions and answers" },

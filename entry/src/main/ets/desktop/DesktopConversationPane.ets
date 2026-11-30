@@ -98,6 +98,7 @@ import type { DesktopWorkflowView } from './DesktopWorkflowTimeline';
 import { DesktopQueueDock } from './DesktopQueueDock';
 import { DesktopAttachmentFile, DesktopAttachmentThumbnail } from './DesktopAttachments';
 import type { DesktopDraftAttachment, DesktopMediaAttachment } from './DesktopAttachments';
+import { DesktopMessageFileCard } from './DesktopMessageFileCard';
 import type { QueueActionBody } from 'appstate';
 import { DesktopDraftEditor } from './DesktopDraftEditor';
 import type { DesktopDraftQuoteMarker } from './DesktopDraftEditor';
@@ -3095,7 +3096,8 @@ export struct DesktopConversationPane {
                     maxEdge: 150, nodeKey: 'desktopHistoryImage-' + item.id + '-' + index, onOpen: this.onOpenImage,
                     retainsDragOwner: (id: string): boolean => this.sessionId === id && this.snapshot?.sessionId === id })
                 } else {
-                  DesktopAttachmentFile({ filename: row.name, bytes: row.bytes })
+                  DesktopMessageFileCard({ filename: row.name, bytes: row.bytes,
+                    nodeKey: 'desktopMessageFile-' + item.id + '-' + index })
                 }
               }.margin({ left: 6, top: 4 })
             }, (row: DesktopMediaAttachment, index: number): string => row.id + ':' + index)

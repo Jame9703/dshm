@@ -5391,9 +5391,9 @@ struct DesktopWorkspace {
     this.terminalCreateRequest = { sessionId: this.sessionId, tabId: id, shellPath: shellPath };
   }
 
-  private terminalGuideShortcut(): string {
+  private dockGuideShortcut(command: DesktopShortcut): string {
     const binding = this.shortcutBindings.find((row: DesktopShortcutRow): boolean =>
-      row.id === DesktopShortcut.NEW_TERMINAL && !row.occupiedBy);
+      row.id === command && !row.occupiedBy);
     return binding === undefined ? '' : desktopShortcutLabels(binding.binding).join(' + ');
   }
 
@@ -6118,40 +6118,81 @@ struct DesktopWorkspace {
   }
 
   @Builder
+  private DockGuideEntryContent(key: string, title: Resource, artwork: Resource, description?: Resource,
+    shortcut: string = '') {
+    Row({ space: 14 }) {
+      Stack() {
+        Image(artwork).key(key + '-artwork').width(description === undefined ? 22 : 26)
+          .height(description === undefined ? 22 : 26).supportSvg2(true).draggable(false).accessibilityLevel('no')
+      }.width(26).height(26)
+      Column({ space: 3 }) {
+        Text(title).fontSize(14).lineHeight(20).fontColor($r('sys.color.font_primary')).width('100%')
+          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        if (description !== undefined) {
+          Text(description).key(key + '-description').fontSize(11).lineHeight(15)
+            .fontColor($r('sys.color.font_tertiary')).width('100%')
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
+      }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+      if (shortcut) {
+        Text(shortcut).fontSize(11).fontColor($r('sys.color.font_tertiary')).maxLines(1)
+      }
+    }.width('100%')
+  }
+
+  @Builder
+  private DockGuideEntry(key: string, title: Resource, artwork: Resource, description: Resource,
+    shortcut: string, action: () => void) {
+    Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+      this.DockGuideEntryContent(key, title, artwork, description, shortcut)
+    }.key(key).width('100%').constraintSize({ minHeight: 56, maxWidth: 380 })
+      .padding({ left: 20, right: 20, top: 14, bottom: 14 })
+      .border({ width: 0.5, radius: 20, color: $r('app.color.desktop_dock_guide_border') })
+      .backgroundColor($r('app.color.desktop_dock_guide_fill')).focusOnTouch(false)
+      .accessibilityText(title).accessibilityDescription(description).onClick(action)
+  }
+
+  @Builder
   private DockGuide(index: number, guideId: string = '') {
-    Column({ space: 8 }) {
-      Button('工作区文件', { buttonStyle: ButtonStyleMode.TEXTUAL }).key('desktopDockGuideFiles-' + index)
-        .onClick((): void => { this.openDockFiles(index, guideId); })
-      Column() {
+    Scroll() {
+      Column({ space: 14 }) {
+        Image($r('app.media.dsh_right_guide_hero')).key('desktopDockGuideCompass-' + index)
+          .width(56).height(56).supportSvg2(true)
+          .margin({ bottom: 16 }).draggable(false).accessibilityLevel('no')
+        this.DockGuideEntry('desktopDockGuideFiles-' + index, $r('app.string.desktop_dock_guide_files'),
+          $r('app.media.dsh_right_guide_files'), $r('app.string.desktop_dock_guide_files_hint'),
+          this.dockGuideShortcut(DesktopShortcut.FILES), (): void => { this.openDockFiles(index, guideId); })
         DesktopTerminalGuide({ host: this.data?.actions, sessionId: this.sessionId, origin: this.browserOrigin(),
           createKey: 'desktopDockGuideTerminal-' + index, shellKey: 'desktopDockGuideTerminalShell-' + index,
-          canCreate: this.data !== undefined && this.sessionId.length > 0, shortcutText: this.terminalGuideShortcut(),
-           onCreate: (): void => { this.launchDockTerminal(index, '', guideId); },
-           onShellCreate: (shellPath: string): void => { this.launchDockTerminal(index, shellPath, guideId); } })
-      }.width('90%').constraintSize({ maxWidth: 360 })
-      if (this.hasTimeline()) {
-        Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-          Row({ space: 7 }) {
-            Image($r('app.media.dsh_timeline_icon')).width(20).height(20).supportSvg2(true).accessibilityLevel('no')
-            Text($r('app.string.desktop_timeline_title')).fontSize(14)
-          }
-        }.key('desktopDockGuideTimeline').accessibilityText($r('app.string.desktop_timeline_title'))
-          .onClick((): void => { this.openDockTimeline(index, guideId); })
-      }
-      Button($r('app.string.desktop_browser_title'), { buttonStyle: ButtonStyleMode.TEXTUAL }).key('desktopDockGuideBrowser-' + index)
-        .onClick((): void => this.openBrowser(index, '', '浏览器', guideId))
-      Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-        Row({ space: 8 }) {
-          Image($r('app.media.dsh_right_more_tools')).width(22).height(22).supportSvg2(true)
-            .draggable(false).accessibilityLevel('no')
-          Text($r('app.string.desktop_plugin_entry_more_tools')).fontSize(14).fontColor($r('sys.color.font_primary'))
+          canCreate: this.data !== undefined && this.sessionId.length > 0,
+          shortcutText: this.dockGuideShortcut(DesktopShortcut.NEW_TERMINAL),
+          onCreate: (): void => { this.launchDockTerminal(index, '', guideId); },
+          onShellCreate: (shellPath: string): void => { this.launchDockTerminal(index, shellPath, guideId); } })
+          .width('100%').constraintSize({ maxWidth: 380 })
+        this.DockGuideEntry('desktopDockGuideBrowser-' + index, $r('app.string.desktop_browser_title'),
+          $r('app.media.dsh_right_guide_browser'), $r('app.string.desktop_dock_guide_browser_hint'),
+          this.dockGuideShortcut(DesktopShortcut.NEW_BROWSER), (): void => {
+            this.openBrowser(index, '', this.accessibilityLabel($r('app.string.desktop_browser_title')), guideId);
+          })
+        if (this.hasTimeline()) {
+          this.DockGuideEntry('desktopDockGuideTimeline', $r('app.string.desktop_timeline_title'),
+            $r('app.media.dsh_timeline_icon'), $r('app.string.desktop_dock_guide_timeline_hint'), '',
+            (): void => { this.openDockTimeline(index, guideId); })
         }
-      }.key('desktopDockGuideMore-' + index).height(36).borderRadius(8)
-      .accessibilityText($r('app.string.desktop_plugin_entry_more_tools'))
-      .bindMenu(desktopPluginEntryItems((): void => { this.openPlugins(); },
-        (): void => { this.createPluginDraft($r('app.string.desktop_plugin_prompt_rightbar')); }),
-        desktopMenuOptions(Placement.BottomRight))
-    }.width('100%').height('100%').justifyContent(FlexAlign.Center)
+        Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+          this.DockGuideEntryContent('desktopDockGuideMore-' + index, $r('app.string.desktop_plugin_entry_more_tools'),
+            $r('app.media.dsh_right_more_tools'))
+        }.key('desktopDockGuideMore-' + index).width('100%').constraintSize({ minHeight: 56, maxWidth: 380 })
+          .padding({ left: 20, right: 20, top: 14, bottom: 14 })
+          .border({ width: 0.5, radius: 20, color: $r('app.color.desktop_dock_guide_border') })
+          .backgroundColor($r('app.color.desktop_dock_guide_fill')).focusOnTouch(false)
+          .accessibilityText($r('app.string.desktop_plugin_entry_more_tools'))
+          .bindMenu(desktopPluginEntryItems((): void => { this.openPlugins(); },
+            (): void => { this.createPluginDraft($r('app.string.desktop_plugin_prompt_rightbar')); }),
+            desktopMenuOptions(Placement.BottomRight))
+      }.width('100%').padding({ top: 14, right: 24, bottom: 14, left: 24 }).alignItems(HorizontalAlign.Center)
+    }.key('desktopDockGuideScroll-' + index).width('100%').height('100%').align(Alignment.Center)
+      .scrollBar(BarState.Auto)
   }
 
   @Builder

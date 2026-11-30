@@ -208,6 +208,7 @@ export struct DesktopPluginsPane {
   @State private paneWidth: number = 500;
   @State private busy: boolean = false;
   @State private versionOwner: string = '';
+  @State private versionChecking: boolean = false;
   @State private versions: DesktopPluginVersionEntry[] = [];
   @State private versionListed: boolean = false;
   @State private versionExpanded: boolean = false;
@@ -218,6 +219,8 @@ export struct DesktopPluginsPane {
   @State private versionOmitted: number = 0;
   @State private versionScanState: DesktopPluginVersionScanSnapshot = emptyDesktopPluginVersionScanSnapshot();
   private versionScan?: DesktopPluginVersionScan;
+  private versionRead: number = 0;
+  private versionProbe?: DesktopPluginVersionTarget;
   private versionRegistry?: string | null;
   private maintenanceDialog: number = -1;
   private maintenanceOpening: boolean = false;
@@ -352,11 +355,10 @@ export struct DesktopPluginsPane {
     this.detailName = name;
     this.pendingComponent = '';
     this.scrollToTop();
-    const cached = this.versionScan?.result(name);
-    if (cached !== undefined) { this.showVersionResult(cached); }
     this.componentDetail = false;
     this.worktreeVisited = false;
     this.syncBundleDocument();
+    this.ensureDetailVersions();
   }
 
   private syncBundleDocument(): void {
@@ -516,6 +518,7 @@ export struct DesktopPluginsPane {
     const checked = this.bundles.find((row: DesktopPluginRow): boolean => row.id === this.versionOwner);
     const cached = this.versionScan?.result(this.versionOwner);
     if (this.versionInstalled && (checked?.version !== this.versionInstalled || cached === undefined)) { this.resetVersions(); }
+    this.ensureDetailVersions();
     this.restoreRequestedComponent();
     this.updateActivation();
   }
@@ -1164,6 +1167,9 @@ export struct DesktopPluginsPane {
   }
 
   private resetVersions(): void {
+    this.versionRead++;
+    this.versionProbe = undefined;
+    this.versionChecking = false;
     this.versionOwner = '';
     this.versionInstalled = '';
     this.versions = [];
@@ -1219,17 +1225,38 @@ export struct DesktopPluginsPane {
     if (!this.versionExpanded) { this.showPrereleases = false; }
   }
 
+  private ensureDetailVersions(): void {
+    if (!this.active || !this.detailName || !this.canManageCatalog()) { return; }
+    const row = this.bundles.find((item: DesktopPluginRow): boolean => item.id === this.detailName);
+    if (row === undefined || !this.canCheckVersions(row)) { return; }
+    const cached = this.versionScan?.result(row.id);
+    if (cached === undefined) { this.listVersions(row); }
+    else if (this.versionOwner !== row.id || this.versionInstalled !== row.version) { this.showVersionResult(cached); }
+  }
+
   private async listVersions(row: DesktopPluginRow): Promise<void> {
     const scan = this.versionScan;
-    if (scan === undefined || !this.canCheckVersions(row) || this.busy || this.maintenance.phase === 'running') { return; }
-    this.busy = true;
+    const probe = this.versionProbe;
+    if (!this.active || !this.canManageCatalog() || this.detailName !== row.id || scan === undefined ||
+      !this.canCheckVersions(row) || this.busy || this.maintenance.phase === 'running' ||
+      (probe?.name === row.id && probe.version === row.version && probe.source === row.source)) { return; }
+    this.resetVersions();
+    const read = this.versionRead;
+    this.versionProbe = { name: row.id, version: row.version, update: row.update, source: row.source };
+    this.versionChecking = true;
     try {
       const result = await scan.check(row.id);
-      if (this.active && this.versionScan === scan && this.detailName === row.id && result !== undefined) {
+      const current = this.bundles.find((item: DesktopPluginRow): boolean => item.id === row.id);
+      if (this.active && read === this.versionRead && this.versionScan === scan && this.detailName === row.id &&
+        this.canManageCatalog() && current !== undefined && current.version === row.version &&
+        current.source === row.source && result !== undefined) {
         this.showVersionResult(result);
       }
     } finally {
-      if (this.active && this.versionScan === scan) { this.busy = false; }
+      if (read === this.versionRead) {
+        this.versionProbe = undefined;
+        this.versionChecking = false;
+      }
     }
   }
 
@@ -1609,7 +1636,8 @@ export struct DesktopPluginsPane {
       }
       if (this.canCheckVersions(row)) {
         Button($r('app.string.desktop_plugin_maintenance_check'), { buttonStyle: ButtonStyleMode.TEXTUAL })
-          .key('desktopPluginCheckVersions-' + row.id).enabled(!this.busy && this.maintenance.phase !== 'running')
+          .key('desktopPluginCheckVersions-' + row.id).enabled(!this.busy && !this.versionChecking &&
+            this.maintenance.phase !== 'running')
           .onClick((): void => { this.listVersions(row); })
       }
       if (row.installed || row.removable) {
@@ -1631,6 +1659,13 @@ export struct DesktopPluginsPane {
     if (row.readOnly) {
       Text(this.bundleReadOnlyLabel(row.readOnlyReason)).key('desktopPluginDetailReadOnly-' + row.id)
         .fontSize(13).fontColor($r('sys.color.font_secondary')).width('100%')
+    }
+    if (this.versionChecking && this.versionProbe?.name === row.id) {
+      Row({ space: 8 }) {
+        LoadingProgress().width(16).height(16).accessibilityLevel('no')
+        Text($r('app.string.desktop_plugin_versions_checking')).key('desktopPluginVersionsChecking')
+          .fontSize(13).fontColor($r('sys.color.font_secondary'))
+      }.width('100%')
     }
     if (this.versionOwner === row.id) {
       if (this.versionListed && this.versions.length > 0) {
