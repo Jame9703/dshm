@@ -57,6 +57,7 @@ export class DesktopAccountNotices {
   private locale: string = desktopAccountLocale();
   private stopWatch?: () => void;
   private poll: number = -1;
+  private pollVersion: number = 0;
   private expiry: number = -1;
   private interval: number = DEFAULT_POLL_MS;
   private current: DesktopAccountNotice[] = [];
@@ -128,7 +129,7 @@ export class DesktopAccountNotices {
         }
         if (!this.signedIn && status === 'credential-stored') {
           this.signedIn = true;
-          this.read(this.accountVersion);
+          this.restartNotificationPoll();
         }
         this.publishAccount(state);
       },
@@ -163,6 +164,18 @@ export class DesktopAccountNotices {
     }
   }
 
+  refreshForSettings(): void {
+    if (!this.active) { return; }
+    this.details.refresh();
+    if (this.signedIn) { this.restartNotificationPoll(); }
+  }
+
+  private restartNotificationPoll(): void {
+    clearTimeout(this.poll);
+    this.interval = DEFAULT_POLL_MS;
+    this.read(this.accountVersion, ++this.pollVersion);
+  }
+
   setLocale(preference: string): void {
     const locale = desktopAccountLocale(preference);
     if (locale === this.locale) { return; }
@@ -187,18 +200,20 @@ export class DesktopAccountNotices {
     }
   }
 
-  private async read(account: number): Promise<void> {
+  private async read(account: number, poll: number): Promise<void> {
     const language = this.localeVersion;
-    const result = await this.host.call('account/getNotifications', { 'client': desktopAccountMetadata(this.locale) });
-    if (this.accountVersion !== account) { return; }
-    const values = result.ok ? getArray(result.value, 'notifications') : undefined;
+    const result = await this.host.call('account/getNotifications', { 'client': desktopAccountMetadata(this.locale) })
+      .catch((): undefined => undefined);
+    if (this.accountVersion !== account || this.pollVersion !== poll) { return; }
+    const response = result !== undefined && result.ok ? result.value : undefined;
+    const values = getArray(response, 'notifications');
     if (values !== undefined) {
-      const proposed = getNumber(result.value, 'nextPollAfterSeconds') ?? 0;
+      const proposed = getNumber(response, 'nextPollAfterSeconds') ?? 0;
       if (proposed > 0 && Number.isFinite(proposed)) { this.interval = Math.min(MAX_TIMER_MS, Math.max(1, proposed * 1000)); }
       this.acceptBatch(values, language !== this.localeVersion);
     }
     clearTimeout(this.poll);
-    this.poll = setTimeout((): void => { this.read(account); }, this.interval);
+    this.poll = setTimeout((): void => { this.read(account, poll); }, this.interval);
   }
 
   private acceptBatch(values: Object[], localeChanged: boolean): void {

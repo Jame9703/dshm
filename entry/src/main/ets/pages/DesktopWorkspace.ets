@@ -5,6 +5,8 @@ import { pasteboard } from '@kit.BasicServicesKit';
 import { desktopAttachmentUri, desktopDroppedFiles, packDesktopClipboardPicture } from '../desktop/DesktopAttachmentIntake';
 import type { DesktopDroppedFiles } from '../desktop/DesktopAttachmentIntake';
 import { StartupFrameCallback } from '../common/DesktopStartup';
+import { DesktopFlatSessionsSource } from '../desktop/DesktopFlatSessionsSource';
+import type { DesktopFlatSessionRow } from '../desktop/DesktopFlatSessionsSource';
 import { desktopDockTabRevealDelta } from '../desktop/DesktopDockTabScroll';
 import { getArray, getRecord, getString, parseTarget, randomUuid } from 'connection';
 import type { RpcResult } from 'connection';
@@ -275,6 +277,7 @@ struct DesktopWorkspace {
   private cordisRestoreId: number = 0;
 
   @State private visibleGroups: DesktopWorkspaceGroup[] = [];
+  private readonly flatSessions: DesktopFlatSessionsSource = new DesktopFlatSessionsSource();
   @State private sidebarPanelMenuOpen: boolean = false;
   @State private scheduleLauncherHover: boolean = false;
   @State private scheduleLauncherFocus: boolean = false;
@@ -789,6 +792,7 @@ struct DesktopWorkspace {
     this.groups = [];
     this.codingTools = emptyDesktopCodingToolsSnapshot();
     this.visibleGroups = [];
+    this.flatSessions.clear();
     this.selectedWorkspaceTitle = '';
     this.selectedTitle = '';
     this.ready = false;
@@ -1998,7 +2002,12 @@ struct DesktopWorkspace {
       }
     }
     this.visibleGroups = matches;
-    this.raiseSidebarWatermarks();
+    if (flat) {
+      this.flatSessions.replace(matches[0]?.sessions ?? [], new Set<string>(this.pinned), archived);
+    } else {
+      this.flatSessions.clear();
+      this.raiseSidebarWatermarks();
+    }
   }
 
   private collectSidebarAttention(): void {
@@ -3636,7 +3645,7 @@ struct DesktopWorkspace {
       this.settingsSurfaceReady = true;
       if (this.settingsClosing || !this.pageActive) { this.dismissSettingsSurface(content); }
       else {
-        this.data?.accountNotices.details.refresh();
+        this.data?.accountNotices.refreshForSettings();
         this.resizeSettingsSurface();
       }
     } catch (_) {
@@ -5079,29 +5088,35 @@ struct DesktopWorkspace {
         onRestore: (id: string): void => { this.restoreSession(id); } })
     } else if (this.ready) {
       List({ space: 2 }) {
-        ForEach(this.displaySidebarSections(), (section: DesktopSidebarDisplaySection): void => {
-          if (section.header) {
-            ListItem() { this.WorkspaceRow(section.group, section.depth) }
-          } else {
-            ForEach(section.rows, (session: SessionListItem): void => {
-              ListItem() {
-                this.SessionRow(section.group.id, section.depth, session, this.archivedIds.has(session.id))
-              }
-            }, (session: SessionListItem): string => session.id)
-            if (section.hasOverflow) {
-              ListItem() {
-                Button(section.hidden > 0 ? $r('app.string.desktop_sidebar_show_more', section.hidden) :
-                  $r('app.string.desktop_sidebar_show_less'), { buttonStyle: ButtonStyleMode.TEXTUAL })
-                  .key('desktopSidebarOverflow-' + section.group.id).width('100%').height(30)
-                  .padding({ left: 24 + Math.min(7, section.depth) * 12, right: 8 }).align(Alignment.Start)
-                  .fontSize(12).fontColor($r('sys.color.font_secondary')).focusOnTouch(false)
-                  .onClick((): void => { this.toggleSidebarOverflow(section.group); })
-                  .onAreaChange((_, area: Area): void => { this.sidebarOverflowBounds.set(section.group.id, area); })
-                  .onDisAppear((): void => { this.sidebarOverflowBounds.delete(section.group.id); })
+        if (this.sidebarGrouping === DesktopSessionGrouping.FLAT) {
+          LazyForEach(this.flatSessions, (row: DesktopFlatSessionRow): void => {
+            ListItem() { this.SessionRow('', 0, row.session, row.archived) }
+          }, (row: DesktopFlatSessionRow): string => row.key)
+        } else {
+          ForEach(this.displaySidebarSections(), (section: DesktopSidebarDisplaySection): void => {
+            if (section.header) {
+              ListItem() { this.WorkspaceRow(section.group, section.depth) }
+            } else {
+              ForEach(section.rows, (session: SessionListItem): void => {
+                ListItem() {
+                  this.SessionRow(section.group.id, section.depth, session, this.archivedIds.has(session.id))
+                }
+              }, (session: SessionListItem): string => session.id)
+              if (section.hasOverflow) {
+                ListItem() {
+                  Button(section.hidden > 0 ? $r('app.string.desktop_sidebar_show_more', section.hidden) :
+                    $r('app.string.desktop_sidebar_show_less'), { buttonStyle: ButtonStyleMode.TEXTUAL })
+                    .key('desktopSidebarOverflow-' + section.group.id).width('100%').height(30)
+                    .padding({ left: 24 + Math.min(7, section.depth) * 12, right: 8 }).align(Alignment.Start)
+                    .fontSize(12).fontColor($r('sys.color.font_secondary')).focusOnTouch(false)
+                    .onClick((): void => { this.toggleSidebarOverflow(section.group); })
+                    .onAreaChange((_, area: Area): void => { this.sidebarOverflowBounds.set(section.group.id, area); })
+                    .onDisAppear((): void => { this.sidebarOverflowBounds.delete(section.group.id); })
+                }
               }
             }
-          }
-        }, (section: DesktopSidebarDisplaySection): string => this.sidebarSectionKey(section))
+          }, (section: DesktopSidebarDisplaySection): string => this.sidebarSectionKey(section))
+        }
         if (this.visibleGroups.length === 0) {
           ListItem() {
             Column({ space: 8 }) {
@@ -5143,7 +5158,8 @@ struct DesktopWorkspace {
         this.accountDialog < 0 && this.accountNotices.length > 0) {
         Column() {
           ForEach(this.accountNotices.slice(0, 1), (notice: DesktopAccountNotice): void => {
-            DesktopAccountNoticeCard({ notice: notice, behind: this.accountNotices.length - 1,
+            DesktopAccountNoticeCard({ notice: this.accountNotices[0]?.id === notice.id ? this.accountNotices[0] : notice,
+              behind: this.accountNotices.length - 1,
               copyHeight: Math.max(80, this.workbenchHeight * 0.4),
               onDisplayed: (id: string): void => {
                 if (this.pageVisible && this.accountNoticesWindowShown && this.accountDialog < 0) {

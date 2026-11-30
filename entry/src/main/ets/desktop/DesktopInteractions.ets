@@ -113,6 +113,7 @@ export interface DesktopInteraction {
   questionHidden?: boolean;
   questionHeld?: boolean;
   questionTimedOut?: boolean;
+  waitDelegated?: boolean;
   questionReceipt?: DesktopQuestionReceiptPhase;
   questionError?: string;
   waitReady?: boolean;
@@ -471,7 +472,8 @@ export class DesktopInteractions {
           receipt.phase = 'resubmit';
           receipt.releaseSender();
         }
-        if (foreground !== undefined && (foreground.questionTimedOut || this.foregroundClaim(foreground)?.phase === 'closed')) {
+        if (foreground !== undefined && (foreground.questionTimedOut || foreground.waitDelegated ||
+            this.foregroundClaim(foreground)?.phase === 'closed')) {
           this.retireContinuedForeground(foreground);
         }
         rows.push({
@@ -949,7 +951,7 @@ export class DesktopInteractions {
       if (row.sessionId !== this.selected || !row.timed || !row.callId || this.retainedClaims.has(row.id) ||
         !this.canKeepClaim(row)) { continue; }
       const existing = this.waitClaims.get(row.id);
-      if (existing === undefined && (row.questionTimedOut || claims.has(row.id))) { continue; }
+      if (existing === undefined && (row.questionTimedOut || row.waitDelegated || claims.has(row.id))) { continue; }
       const claim: DesktopQuestionWaitClaim = existing ?? {
         row: row, phase: 'opening', deadline: 0, timer: -1, focused: false
       };
@@ -1083,8 +1085,11 @@ export class DesktopInteractions {
 
   private attachClaim(claim: DesktopQuestionWaitClaim): void {
     const row = claim.row;
+    const clientId = (this.owner ?? this).eventClientId;
+    let receivedFrame = false;
     claim.stop = this.actions.watch('userQuestions/attachWait', { 'agentId': row.sessionId, 'callId': row.callId }, {
       onItem: (frame: Object): void => {
+        receivedFrame = true;
         const remaining = getNumber(frame, 'remainingMs');
         if ((this.waitClaims.get(row.id) !== claim && this.retainedClaims.get(row.id) !== claim) ||
           this.events.get(row.id) !== row ||
@@ -1094,19 +1099,26 @@ export class DesktopInteractions {
         this.publish();
       },
       onError: (): void => { this.endCountdown(claim); },
-      onEnd: (): void => { this.endCountdown(claim); }
+      onEnd: (): void => { this.endCountdown(claim, receivedFrame ? undefined : clientId); }
     });
   }
 
-  private endCountdown(claim: DesktopQuestionWaitClaim): void {
+  private endCountdown(claim: DesktopQuestionWaitClaim, openingClient?: string): void {
     const row = claim.row;
     const retained = this.retainedClaims.get(row.id) === claim;
     if (this.waitClaims.get(row.id) !== claim && !retained) { return; }
+    const delegate = claim.phase === 'opening' && !row.waitDelegated &&
+      openingClient !== undefined && openingClient.length > 0 && this.events.get(row.id) === row &&
+      (this.owner ?? this).eventClientId === openingClient;
     const receipt = this.pendingReceipt(row);
     if (receipt !== undefined) { receipt.claimEnded = true; }
     claim.phase = 'closed';
     claim.stop = undefined;
     this.clearCountdown(claim);
+    if (delegate) {
+      row.waitDelegated = true;
+      this.send(row.id, 'next');
+    }
     if (this.hasContinuedQuestion(row)) { this.retireContinuedForeground(row); }
     this.publish();
   }
