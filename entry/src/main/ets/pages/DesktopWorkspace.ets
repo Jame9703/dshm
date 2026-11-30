@@ -2,6 +2,7 @@ import { KeyCode } from '@kit.InputKit';
 import { common } from '@kit.AbilityKit';
 import { ComponentContent, LengthMetrics, window } from '@kit.ArkUI';
 import { pasteboard } from '@kit.BasicServicesKit';
+import { i18n } from '@kit.LocalizationKit';
 import { desktopAttachmentUri, desktopDroppedFiles, packDesktopClipboardPicture } from '../desktop/DesktopAttachmentIntake';
 import type { DesktopDroppedFiles } from '../desktop/DesktopAttachmentIntake';
 import { StartupFrameCallback } from '../common/DesktopStartup';
@@ -52,6 +53,9 @@ import type { DesktopSessionFeedbackNotice } from '../desktop/DesktopSessionFeed
 import { desktopHostProblem } from '../desktop/DesktopHostActions';
 import { DesktopWorkspaceSearchResults } from '../desktop/DesktopWorkspaceSearch';
 import { desktopWorkspaceSearchQuery } from '../desktop/DesktopWorkspaceSearchModel';
+import { desktopSessionMenuExplicit, desktopSessionMenuLocale } from '../desktop/DesktopSessionMenu';
+import { desktopWorkspaceActionName, desktopWorkspaceMenuLabels } from '../desktop/DesktopWorkspaceMenuLabels';
+import type { DesktopWorkspaceMenuLabels } from '../desktop/DesktopWorkspaceMenuLabels';
 import { desktopSubagentCatalog, desktopSubagentFromSummary } from '../desktop/DesktopSubagents';
 import type { DesktopSubagentEntry } from '../desktop/DesktopSubagents';
 import { DesktopAccountPane, readDesktopAccountSignOutImpact } from '../desktop/DesktopAccountPane';
@@ -265,6 +269,17 @@ interface DesktopWorkspaceFolderScope {
   owner: DesktopWorkspaceData;
   selection: number;
   panel: string;
+}
+
+/**
+ * Resolves the sidebar menu locale once, the same way the WebUI does. An explicit
+ * registered preference never touches the system list; `system` and unknown tags
+ * scan the preferred languages plus the fallback system language.
+ */
+function desktopWorkspaceMenuLanguage(preference: string): string {
+  const systemLanguages: string[] = desktopSessionMenuExplicit(preference) ? [] :
+    i18n.System.getPreferredLanguageList().concat([i18n.System.getSystemLanguage()]);
+  return desktopSessionMenuLocale(preference, systemLanguages);
 }
 
 @Entry({ useSharedStorage: true })
@@ -515,7 +530,7 @@ struct DesktopWorkspace {
   private accountSessionToastToken: number = 0;
   @State private accountOnboarding: DesktopOnboardingView = emptyDesktopOnboardingView();
   @State @Watch('refreshSettingsSurface') private codingTools: DesktopCodingToolsSnapshot = emptyDesktopCodingToolsSnapshot();
-  @State private sessionMenuLanguage: string = 'system';
+  @State private sessionMenuLanguage: string = desktopWorkspaceMenuLanguage('system');
   private onboardingBrowser?: DesktopWorkspaceData;
   private onboardingBrowserLeft: boolean = false;
   private onboardingBrowserTimer: number = -1;
@@ -797,7 +812,7 @@ struct DesktopWorkspace {
     const previousOwner = this.data;
     previousOwner?.stop();
     this.data = undefined;
-    this.sessionMenuLanguage = 'system';
+    this.sessionMenuLanguage = desktopWorkspaceMenuLanguage('system');
     this.terminalCloseFailures = [];
     this.selectedSubagent = undefined;
     this.accountLauncherSignedIn = false;
@@ -918,7 +933,9 @@ struct DesktopWorkspace {
       this.openFirstTimelineTree();
     }, (view: DesktopOnboardingView): void => { this.showAccountOnboarding(view); },
     (state: DesktopCodingToolsSnapshot): void => { if (this.pageActive) { this.codingTools = state; } },
-    (language: string): void => { if (this.pageActive) { this.sessionMenuLanguage = language; } },
+    (language: string): void => {
+      if (this.pageActive) { this.sessionMenuLanguage = desktopWorkspaceMenuLanguage(language); }
+    },
      (owner: DesktopWorkspaceData, notice: DesktopAccountSessionNotice): void => {
        this.showAccountSessionToast(owner, notice);
      },
@@ -1322,10 +1339,15 @@ struct DesktopWorkspace {
     return true;
   }
 
+  private menuLabels(): DesktopWorkspaceMenuLabels {
+    return desktopWorkspaceMenuLabels(this.sessionMenuLanguage);
+  }
+
   private workspaceActions(group: DesktopWorkspaceGroup): MenuElement[] {
     const owner = this.data;
     const actions: MenuElement[] = [];
-    const append = (endpoint: string, value: Resource, icon: Resource,
+    const labels = desktopWorkspaceMenuLabels(this.sessionMenuLanguage);
+    const append = (endpoint: string, value: string, icon: Resource,
       run: (latest: DesktopWorkspaceGroup) => void): void => {
       if (!this.workspaceRowActionAllowed(group.id, endpoint)) { return; }
       actions.push({ value: value, icon: icon, action: (): void => {
@@ -1335,9 +1357,9 @@ struct DesktopWorkspace {
         if (latest !== undefined) { run(latest); }
       } });
     };
-    append(WORKSPACE_RENAME_ENDPOINT, $r('app.string.desktop_workspace_rename_confirm'), $r('app.media.dsh_dock_edit'),
+    append(WORKSPACE_RENAME_ENDPOINT, labels.rename, $r('app.media.dsh_dock_edit'),
       (latest: DesktopWorkspaceGroup): void => { this.showRename(latest.id, true, this.accessibilityLabel(latest.title)); });
-    append(WORKSPACE_DELETE_ENDPOINT, $r('app.string.desktop_workspace_removal_title'), $r('app.media.dsh_dock_trash'),
+    append(WORKSPACE_DELETE_ENDPOINT, labels.deleteWorkspace, $r('app.media.dsh_dock_trash'),
       (latest: DesktopWorkspaceGroup): void => { this.openWorkspaceRemoval(latest); });
     return actions;
   }
@@ -1436,6 +1458,7 @@ struct DesktopWorkspace {
   private sessionActions(session: SessionListItem, header: boolean = false): MenuElement[] {
     const actions: MenuElement[] = [];
     const owner = this.data;
+    const labels = desktopWorkspaceMenuLabels(this.sessionMenuLanguage);
     const archived = this.archivedIds.has(session.id);
     const append = (endpoint: string, item: MenuElement): void => {
       if (!this.sessionRowActionAllowed(session.id, endpoint)) { return; }
@@ -1451,35 +1474,33 @@ struct DesktopWorkspace {
     const unread = this.unreadSession(session.id) !== undefined;
     if (!archived) {
       if (!header) {
-        actions.push({ value: '在右侧打开', icon: $r('app.media.sidebar_toggle'),
+        actions.push({ value: labels.openAside, icon: $r('app.media.sidebar_toggle'),
           enabled: !!this.sessionId && session.id !== this.sessionId,
           action: (): void => { this.showDockChat({ id: session.id, subagent: desktopSubagentFromSummary(session) }, session.title); } });
       }
-      append(this.sessionRowPinEndpoint(session.id), { value: pinned ? $r('app.string.desktop_session_menu_unpin') :
-        $r('app.string.desktop_session_menu_pin'),
+      append(this.sessionRowPinEndpoint(session.id), { value: pinned ? labels.unpin : labels.pin,
         icon: pinned ? $r('app.media.dsh_session_pin_fill') : $r('app.media.dsh_session_pin_outline'), action: (): void => {
           this.activateSessionRowAction(session, pinned ? WORKSPACE_UNPIN_SESSION_ENDPOINT : WORKSPACE_PIN_SESSION_ENDPOINT);
         } });
     }
-    append(SESSION_RENAME_ENDPOINT, { value: header ? $r('app.string.desktop_workspace_rename_confirm') :
-      $r('app.string.desktop_session_rename_title'), icon: $r('app.media.dsh_dock_edit'),
+    append(SESSION_RENAME_ENDPOINT, { value: labels.rename, icon: $r('app.media.dsh_dock_edit'),
       action: (): void => { this.showRename(session.id, false, sessionListStoredTitle(session)); } });
     if (!archived) {
-      append(SESSION_STATUS_MARK_ENDPOINT, { value: unread ? $r('app.string.desktop_session_menu_mark_read') :
-        $r('app.string.desktop_session_menu_mark_unread'), enabled: this.readingReady,
+      append(SESSION_STATUS_MARK_ENDPOINT, { value: unread ? labels.markRead : labels.markUnread,
+        enabled: this.readingReady,
         icon: unread ? $r('app.media.dsh_session_mail_read_outline') : $r('app.media.dsh_session_mail_unread_outline'),
         action: (): void => { this.markReading(session.id, !unread); } });
     }
-    append(SESSION_FORK_ENDPOINT, { value: $r('app.string.desktop_session_menu_fork'), icon: $r('app.media.dsh_session_branch_outline'),
+    append(SESSION_FORK_ENDPOINT, { value: labels.fork, icon: $r('app.media.dsh_session_branch_outline'),
       action: (): void => { this.forkFrom(session.id); } });
-    actions.push({ value: $r('app.string.desktop_session_menu_copy_id'), icon: $r('app.media.dsh_session_copy'),
+    actions.push({ value: labels.copyId, icon: $r('app.media.dsh_session_copy'),
       action: (): void => { this.copySessionId(session.id); } });
     if (archived) {
-      append(WORKSPACE_UNARCHIVE_SESSION_ENDPOINT, { value: $r('app.string.desktop_session_menu_unarchive'),
+      append(WORKSPACE_UNARCHIVE_SESSION_ENDPOINT, { value: labels.unarchive,
         icon: $r('app.media.dsh_session_unarchive_outline'),
         action: (): void => { this.restoreSession(session.id); } });
     } else {
-      append(WORKSPACE_ARCHIVE_SESSION_ENDPOINT, { value: $r('app.string.desktop_session_menu_archive'),
+      append(WORKSPACE_ARCHIVE_SESSION_ENDPOINT, { value: labels.archive,
         icon: $r('app.media.dsh_session_archive_outline'),
         action: (): void => { this.archiveSession(session.id, this.accessibilityLabel(this.sessionLabel(session))); } });
     }
@@ -4797,13 +4818,15 @@ struct DesktopWorkspace {
             .onActionCancel((): void => { this.clearWorkspaceDrag(); }))))
       .onClick((): void => this.toggleWorkspace(group.id))
       if (group.id) {
-        this.RowMenu('管理工作区 ' + this.accessibilityLabel(group.title), this.workspaceActions(group))
+        this.RowMenu(desktopWorkspaceActionName(this.menuLabels().workspaceActions,
+          this.accessibilityLabel(group.title)), this.workspaceActions(group))
         Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
           Image($r('app.media.dsh_sidebar_workspace_new_chat')).width(14).height(14).supportSvg2(true)
             .draggable(false).accessibilityLevel('no')
         }.key('desktopWorkspaceNewSession-' + group.id).width(28).height(30).padding(0).borderRadius(7)
           .focusOnTouch(false).enabled(!this.creating)
-          .accessibilityText($r('app.string.desktop_sidebar_new_in_workspace', this.accessibilityLabel(group.title)))
+          .accessibilityText(desktopWorkspaceActionName(this.menuLabels().createInWorkspace,
+            this.accessibilityLabel(group.title)))
           .onClick((): void => { this.newSession(group.id); })
       }
     }
@@ -5078,7 +5101,7 @@ struct DesktopWorkspace {
           Image($r('app.media.dsh_session_unarchive_outline')).width(14).height(14).supportSvg2(true)
             .draggable(false).accessibilityLevel('no')
         }.key('desktopRestoreSession-' + session.id).width(30).height(30).padding(0).borderRadius(7)
-          .enabled(!this.workspaceBusy).focusOnTouch(false).accessibilityText('取消归档')
+          .enabled(!this.workspaceBusy).focusOnTouch(false).accessibilityText(this.menuLabels().restoreAction)
           .onClick((): void => { this.restoreSession(session.id); })
       }
       if (!session.blank) {
@@ -5088,7 +5111,8 @@ struct DesktopWorkspace {
         }
         .key('desktopSessionMenu-' + session.id).width(32).height(32).borderRadius(7)
         .backgroundColor(Color.Transparent).focusOnTouch(false).enabled(!this.workspaceBusy)
-        .accessibilityText('管理会话 ' + this.accessibilityLabel(this.sessionLabel(session)))
+        .accessibilityText(desktopWorkspaceActionName(this.menuLabels().sessionActions,
+          this.accessibilityLabel(this.sessionLabel(session))))
         .onFocus((): void => { this.sessionRowFocus(session.id, true); })
         .onBlur((): void => { this.sessionRowFocus(session.id, false); })
         .bindMenu(this.sessionActions(session), this.sessionRowMenuOptions(session.id))
