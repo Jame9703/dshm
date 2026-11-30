@@ -194,7 +194,8 @@ export struct DesktopPluginInstallDialog {
           .copyOption(CopyOptions.InApp)
       }
       if (this.installer.source) {
-        Text(this.installer.source).fontSize(12).fontColor($r('sys.color.font_secondary')).copyOption(CopyOptions.InApp)
+        Text(this.installer.source).key('desktopPluginInstallSource').fontSize(12)
+          .fontColor($r('sys.color.font_secondary')).copyOption(CopyOptions.InApp)
       }
     }.width('100%').alignItems(HorizontalAlign.Start).padding(10).borderRadius(9)
     .backgroundColor($r('app.color.workspace_selection'))
@@ -273,7 +274,7 @@ export struct DesktopPluginInstallDialog {
       Button($r('app.string.desktop_plugin_install_build_approval_retry'),
         { type: ButtonType.Normal, buttonStyle: ButtonStyleMode.EMPHASIZED })
         .key('desktopPluginInstallApproveBuilds').width('100%').height(36).borderRadius(8)
-        .enabled(this.installer.canApproveBuilds()).onClick((): void => {
+        .enabled(this.installer.canApproveBuilds() && !this.installer.catalogChecking).onClick((): void => {
           this.detailsOpen = false;
           this.installer.approveBuildsAndRetry();
         })
@@ -316,8 +317,9 @@ export struct DesktopPluginInstallDialog {
           .onClick((): void => { this.installer.inspect(); })
       } else if (this.installer.phase === 'review') {
         Button($r('app.string.desktop_plugin_install_back'), { buttonStyle: ButtonStyleMode.TEXTUAL })
-          .onClick((): void => { this.installer.edit(); })
+          .key('desktopPluginInstallBack').onClick((): void => { this.installer.edit(); })
         Button($r('app.string.desktop_plugin_install_confirm')).key('desktopPluginInstallConfirm')
+          .enabled(!this.installer.catalogChecking)
           .onClick((): void => { this.installer.start(); })
       } else if (this.installer.busy()) {
         if (this.installer.phase === 'unconfirmed' || (this.installer.phase === 'applying' && this.installer.problem)) {
@@ -397,6 +399,9 @@ export struct DesktopPluginInstallDialog {
             .fontColor($r('app.color.workspace_status_error')).width('100%')
         } else if (this.installer.compatibility !== undefined) {
           DesktopPluginCompatibilityNotice({ problem: this.installer.compatibility })
+        } else if (this.installer.catalogTargetChanged) {
+          Text($r('app.string.desktop_plugin_install_catalog_stale')).key('desktopPluginInstallCatalogStale')
+            .fontSize(13).fontColor($r('app.color.workspace_status_error')).width('100%')
         } else if (this.installer.problem) {
           Text(this.installer.problem === 'stale-approval' ?
             $r('app.string.desktop_plugin_install_build_approval_stale') : this.installer.problem)

@@ -31,6 +31,14 @@ function eligibleShippedBundle(row?: Object): boolean {
     getField(row, 'error') === undefined && getField(row, 'readOnlyReason') === undefined;
 }
 
+function typedPluginCatalogTarget(name: string, row?: Object): DesktopPluginCatalogTarget | undefined {
+  if (getString(row, 'availability') !== 'missing' || getField(row, 'error') !== undefined) { return undefined; }
+  const target = getRecord(row, 'installTarget');
+  const spec = getString(target, 'spec');
+  const version = getString(target, 'version');
+  return spec && version ? { name: name, spec: spec, version: version, description: '' } : undefined;
+}
+
 function asksNpmMirror(value: string): boolean {
   return registryKey(value, '') === NPMMIRROR_REGISTRY;
 }
@@ -62,6 +70,7 @@ interface DesktopPluginInstallSubject {
   readonly name: string;
   readonly version: string;
   readonly catalogSelection: boolean;
+  readonly typedCatalog: boolean;
 }
 
 interface DesktopPluginInstallVersionNotice {
@@ -111,6 +120,8 @@ export class DesktopPluginInstall {
   bundleNotice: string = '';
   mirrorRecovery: boolean = false;
   mirrorGuide: boolean = false;
+  catalogChecking: boolean = false;
+  catalogTargetChanged: boolean = false;
 
   private readonly host: DesktopHostActions;
   private readonly listeners: Set<() => void> = new Set();
@@ -146,6 +157,7 @@ export class DesktopPluginInstall {
   private catalogActivation: string = '';
   private requestSubject?: DesktopPluginInstallSubject;
   private bundledOffer?: DesktopBundledPluginOffer;
+  private typedCatalog?: DesktopPluginCatalogTarget;
 
   constructor(host: DesktopHostActions) { this.host = host; }
 
@@ -155,6 +167,7 @@ export class DesktopPluginInstall {
     this.writeRegistryChoice = undefined;
     this.clearBuildApproval();
     this.clearBundledOffer();
+    this.clearTypedCatalog();
     this.listeners.clear();
   }
 
@@ -287,6 +300,10 @@ export class DesktopPluginInstall {
 
   closeInspection(): void {
     this.stopRegistryRead();
+    if (this.catalogChecking) {
+      this.inspection++;
+      this.clearTypedCatalog();
+    }
     if (this.phase === 'checking') {
       this.inspection++;
       this.phase = 'idle';
@@ -304,6 +321,7 @@ export class DesktopPluginInstall {
     if (!this.busy() && !this.enabling) {
       this.clearBuildApproval();
       this.clearBundledOffer();
+      this.clearTypedCatalog();
       this.clearGithubRecovery();
       this.registryFailure = false;
       this.catalogSelection = false;
@@ -340,6 +358,7 @@ export class DesktopPluginInstall {
     this.stopRegistryRead();
     this.clearBuildApproval();
     this.clearBundledOffer();
+    this.clearTypedCatalog();
     this.clearGithubRecovery();
     this.registryFailure = false;
     this.preselectedSpec = false;
@@ -454,6 +473,12 @@ export class DesktopPluginInstall {
     this.bundleNotice = '';
   }
 
+  private clearTypedCatalog(): void {
+    this.typedCatalog = undefined;
+    this.catalogChecking = false;
+    this.catalogTargetChanged = false;
+  }
+
   private revokeBundledOffer(): void {
     this.inspection++;
     this.clearBundledOffer();
@@ -501,6 +526,7 @@ export class DesktopPluginInstall {
     const version = ++this.inspection;
     this.clearBuildApproval();
     this.clearBundledOffer();
+    this.clearTypedCatalog();
     this.receipt = undefined;
     const spec = this.spec.trim();
     const choice = this.registryChoiceRevision;
@@ -533,6 +559,20 @@ export class DesktopPluginInstall {
     if (pnpmDefault) { opts['registry'] = null; }
     else if (registry) { opts['registry'] = registry; }
     if (pnpmDefault || registry) { this.rememberRegistry(registry, pnpmDefault); }
+    const catalog = !this.preselectedSpec ? typedPluginCatalogTarget(spec, listed) : undefined;
+    if (catalog !== undefined) {
+      this.typedCatalog = catalog;
+      this.name = catalog.name;
+      this.version = catalog.version;
+      this.description = catalog.description;
+      this.inspectedKind = catalog.spec.startsWith('link:') ? 'path' : 'registry';
+      this.inspectedRegistry = registry;
+      this.inspectedPnpmDefault = pnpmDefault;
+      this.inspectedHost = '';
+      this.source = catalog.spec;
+      this.phase = 'review';
+      return;
+    }
     const result = await this.host.call('pluginManager/inspect', { 'spec': spec, 'options': opts });
     if (!this.active || this.inspection !== version) { return; }
     if (!result.ok || getString(result.value, 'status') !== 'accepted') {
@@ -561,7 +601,9 @@ export class DesktopPluginInstall {
   canApproveBuilds(): boolean {
     const subject = this.requestSubject;
     return this.active && this.phase === 'failed' && this.pendingBuilds.length > 0 && subject !== undefined &&
-      subject.spec === this.spec && subject.inputRegistry === this.registry && subject.inputPnpmDefault === this.pnpmDefault &&
+      subject.spec === (this.typedCatalog?.spec ?? this.spec) &&
+      (this.typedCatalog === undefined || this.typedCatalog.name === this.spec) &&
+      subject.inputRegistry === this.registry && subject.inputPnpmDefault === this.pnpmDefault &&
       subject.registry === this.inspectedRegistry && subject.pnpmDefault === this.inspectedPnpmDefault &&
       subject.catalogSelection === this.catalogSelection && subject.name === this.name && subject.version === this.version;
   }
@@ -569,16 +611,39 @@ export class DesktopPluginInstall {
   async approveBuildsAndRetry(): Promise<void> {
     const subject = this.requestSubject;
     if (subject === undefined || !this.canApproveBuilds()) { return; }
-    await this.installSubject(subject, this.pendingBuilds.slice());
+    await this.confirmInstallSubject(subject, this.pendingBuilds.slice());
   }
 
   async start(): Promise<void> {
     if (!this.active || this.phase !== 'review') { return; }
     const subject: DesktopPluginInstallSubject = { kind: this.inspectedKind, preselected: this.preselectedSpec,
-      spec: this.spec, inputRegistry: this.registry,
+      spec: this.typedCatalog?.spec ?? this.spec, inputRegistry: this.registry,
       inputPnpmDefault: this.pnpmDefault, registry: this.inspectedRegistry, pnpmDefault: this.inspectedPnpmDefault,
-      host: this.inspectedHost, name: this.name, version: this.version, catalogSelection: this.catalogSelection };
-    await this.installSubject(subject);
+      host: this.inspectedHost, name: this.name, version: this.version, catalogSelection: this.catalogSelection,
+      typedCatalog: this.typedCatalog !== undefined };
+    await this.confirmInstallSubject(subject);
+  }
+
+  private async confirmInstallSubject(subject: DesktopPluginInstallSubject, approvedBuilds?: string[]): Promise<void> {
+    const target = this.typedCatalog;
+    if (target !== undefined) {
+      if (this.catalogChecking) { return; }
+      const check = ++this.inspection;
+      const phase = this.phase;
+      this.catalogChecking = true;
+      const rows = await this.readBundleRows();
+      if (!this.active || this.inspection !== check || this.typedCatalog !== target || this.phase !== phase) { return; }
+      this.catalogChecking = false;
+      const row = rows?.find((item: Object): boolean => getString(item, 'name') === target.name);
+      const current = typedPluginCatalogTarget(target.name, row);
+      if (current?.spec !== target.spec || current?.version !== target.version || this.spec !== target.name ||
+        this.registry !== subject.inputRegistry || this.pnpmDefault !== subject.inputPnpmDefault) {
+        this.edit();
+        this.catalogTargetChanged = true;
+        return;
+      }
+    }
+    await this.installSubject(subject, approvedBuilds);
   }
 
   private async installSubject(subject: DesktopPluginInstallSubject, approvedBuilds?: string[]): Promise<void> {
@@ -607,8 +672,8 @@ export class DesktopPluginInstall {
     if (subject.catalogSelection) {
       const expected: Record<string, Object> = { 'name': subject.name, 'version': subject.version };
       opts['expected'] = expected;
-      if (!subject.spec.startsWith('link:')) { opts['saveExact'] = true; }
     }
+    if ((subject.catalogSelection || subject.typedCatalog) && !subject.spec.startsWith('link:')) { opts['saveExact'] = true; }
     if (approvedBuilds !== undefined) { opts['approvedBuilds'] = approvedBuilds; }
     const result = await this.host.call('pluginManager/installBundle', { 'spec': subject.spec, 'options': opts }, 180000);
     if (!this.current(id)) { return; }
@@ -647,6 +712,11 @@ export class DesktopPluginInstall {
   }
 
   async cancel(): Promise<void> {
+    if (this.catalogChecking) {
+      this.inspection++;
+      this.edit();
+      return;
+    }
     if (!this.canCancel()) { return; }
     const id = this.requested;
     const acceptedBefore = this.accepted;
