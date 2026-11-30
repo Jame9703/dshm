@@ -1,5 +1,9 @@
 {
   "string": [
+    { "name": "desktop_plugin_discover_provided", "value": "Provided by DSH" },
+    { "name": "desktop_plugin_discover_update_available", "value": "Update available" },
+    { "name": "desktop_plugin_discover_view_installed", "value": "View %1$s in Installed" },
+    { "name": "desktop_plugin_discover_update_title", "value": "Update %1$s to %2$s" },
     { "name": "desktop_plugin_discover_source", "value": "Index source" },
     { "name": "desktop_plugin_discover_search", "value": "Search plugins" },
     { "name": "desktop_plugin_discover_labels", "value": "Labels" },

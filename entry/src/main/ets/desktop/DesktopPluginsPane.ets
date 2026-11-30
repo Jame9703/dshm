@@ -32,7 +32,8 @@ import { DesktopPluginMaintenanceDialog } from './DesktopPluginMaintenanceDialog
 import { DesktopPluginVersionScan, emptyDesktopPluginVersionScanSnapshot } from './DesktopPluginVersionScan';
 import type { DesktopPluginRegistryAttempt, DesktopPluginVersionEntry, DesktopPluginVersionResult, DesktopPluginVersionScanSnapshot,
   DesktopPluginVersionTarget } from './DesktopPluginVersionScan';
-import { DesktopPluginMarketDetail } from './DesktopPluginMarketDetail';
+import { desktopMarketInstalled, DesktopMarketInstalledAction, desktopMarketPrimaryUpdate, desktopMarketUpdateVersion,
+  DesktopPluginMarketDetail } from './DesktopPluginMarketDetail';
 import { DesktopMarketInstallConfirm } from './DesktopMarketInstallConfirm';
 import { desktopMarketInstallChoice, sameDesktopMarketInstallChoice } from './DesktopMarketInstallChoice';
 import type { DesktopMarketInstallChoice } from './DesktopMarketInstallChoice';
@@ -102,6 +103,16 @@ interface DesktopMarketSource {
   url: string;
   title: string;
   error: string;
+}
+
+interface DesktopMarketUpdateRequest {
+  host: DesktopHostActions;
+  indexUrl: string;
+  name: string;
+  fromVersion: string;
+  fromSource: string;
+  toVersion: string;
+  spec: string;
 }
 
 function pluginRows(result: RpcResult, bundle: boolean, locale: string = ''): DesktopPluginRow[] {
@@ -174,6 +185,7 @@ export struct DesktopPluginsPane {
   onWeb: (location: DesktopPluginLocation) => void = (_location: DesktopPluginLocation): void => {};
   onCreatePlugin: () => void = (): void => {};
   @State private detailName: string = '';
+  private bundleFromMarket: boolean = false;
   @State private bundleDocument: DesktopBundleDocument = emptyDesktopBundleDocument();
   private bundleDetails?: DesktopPluginBundleDetailModel;
   private bundleDetailHost?: DesktopHostActions;
@@ -248,6 +260,7 @@ export struct DesktopPluginsPane {
   private maintenanceDialog: number = -1;
   private maintenanceOpening: boolean = false;
   private registryUpdateTarget?: DesktopPluginRow;
+  private marketUpdateTarget?: DesktopMarketUpdateRequest;
   private removalTarget?: DesktopPluginRow;
   private marketSourcesRead: number = 0;
   private marketSourcesDialog: number = -1;
@@ -324,7 +337,7 @@ export struct DesktopPluginsPane {
       }
       return;
     }
-    this.closeBundle();
+    this.closeBundle(false);
     this.marketDetail = undefined;
     this.moreOpen = location.kind === 'more';
     if (location.kind === 'market') {
@@ -359,8 +372,10 @@ export struct DesktopPluginsPane {
     this.refresh();
   }
 
-  private closeBundle(): void {
-    if (!this.moreOpen && this.bundleCards.more.some((row: DesktopPluginRow): boolean => row.id === this.detailName) &&
+  private closeBundle(restoreMarket: boolean = true): void {
+    const returnToMarket = restoreMarket && this.bundleFromMarket;
+    this.bundleFromMarket = false;
+    if (!returnToMarket && !this.moreOpen && this.bundleCards.more.some((row: DesktopPluginRow): boolean => row.id === this.detailName) &&
       !this.bundleCards.extensions.some((row: DesktopPluginRow): boolean => row.id === this.detailName)) {
       this.moreOpen = true;
     }
@@ -371,10 +386,12 @@ export struct DesktopPluginsPane {
     this.worktreeVisited = false;
     this.resetVersions();
     this.scrollToTop();
+    if (returnToMarket) { this.showMarket(); }
   }
 
-  private openBundle(name: string): void {
+  private openBundle(name: string, fromMarket: boolean = false): void {
     this.cuaActivationGeneration++;
+    this.bundleFromMarket = fromMarket;
     this.tab = 'bundles';
     this.settingsDetail = '';
     this.marketDetail = undefined;
@@ -523,7 +540,7 @@ export struct DesktopPluginsPane {
     this.plugins = [];
     this.bundleCards = { mine: [], extensions: [], more: [] };
     this.versionScan?.replaceTargets([]);
-    if (this.detailName) { this.closeBundle(); }
+    if (this.detailName) { this.closeBundle(false); }
     this.settingsDetail = '';
     this.moreOpen = false;
     this.activationBundle = '';
@@ -862,6 +879,10 @@ export struct DesktopPluginsPane {
       }
       this.marketMatched = true;
       this.market = append ? [...this.market, ...entries] : entries;
+      if (this.marketDetail !== undefined && this.marketDetailSource === source) {
+        const name = getString(this.marketDetail, 'name');
+        this.marketDetail = this.market.find((entry: Object): boolean => getString(entry, 'name') === name) ?? this.marketDetail;
+      }
       this.fetchedAt = fetchedAt;
       this.nextOffset = offset;
     } catch (_) {
@@ -1448,13 +1469,14 @@ export struct DesktopPluginsPane {
         backgroundColor: material === undefined ? $r('app.color.workspace_panel') : undefined,
         onWillDismiss: (action): void => {
           if (removal) { this.removalTarget = undefined; }
-          if (this.registryUpdateTarget !== undefined) { this.maintenance.close(); }
+          if (this.registryUpdateTarget !== undefined || this.marketUpdateTarget !== undefined) { this.maintenance.close(); }
           if (removal || this.maintenance.phase !== 'running') { action.dismiss(); }
         },
         onDidDisappear: (): void => {
           disappeared = true;
           this.maintenanceDialog = -1;
           this.registryUpdateTarget = undefined;
+          this.marketUpdateTarget = undefined;
           this.removalTarget = undefined;
           this.maintenance.close();
         }
@@ -1466,6 +1488,7 @@ export struct DesktopPluginsPane {
     } catch (_) {
       this.maintenance.close();
       this.registryUpdateTarget = undefined;
+      this.marketUpdateTarget = undefined;
       this.removalTarget = undefined;
       if (this.active) { prompt.showToast({ message: $r('app.string.desktop_plugin_install_open_failed') }); }
     } finally {
@@ -1475,7 +1498,7 @@ export struct DesktopPluginsPane {
 
   private closeMaintenance(): void {
     if (this.maintenance.action === 'remove') { this.removalTarget = undefined; }
-    if (this.registryUpdateTarget !== undefined) { this.maintenance.close(); }
+    if (this.registryUpdateTarget !== undefined || this.marketUpdateTarget !== undefined) { this.maintenance.close(); }
     if (this.maintenanceDialog >= 0) {
       this.getUIContext().getPromptAction().closeCustomDialog(this.maintenanceDialog);
     }
@@ -1500,7 +1523,9 @@ export struct DesktopPluginsPane {
       current.version !== target.version || this.versionOwner !== name || this.versionInstalled !== target.version ||
       !this.versions.some((entry: DesktopPluginVersionEntry): boolean =>
         entry.installable && entry.version === this.maintenance.toVersion));
-    if (catalogChanged || registryChanged) {
+    const marketTarget = this.marketUpdateTarget;
+    const marketChanged = marketTarget !== undefined && !this.marketUpdateCurrent(marketTarget, current);
+    if (catalogChanged || registryChanged || marketChanged) {
       this.closeMaintenance();
       this.getUIContext().getPromptAction().showToast({ message: $r('app.string.desktop_plugin_updates_stale') });
       return;
@@ -1593,6 +1618,12 @@ export struct DesktopPluginsPane {
       const choice = desktopMarketInstallChoice(source, entry, version, this.marketLocale());
       return choice === undefined ? [] : [{ value: version, action: (): void => { this.openMarketInstallConfirm(choice); } }];
     });
+  }
+
+  private marketCardKey(entry: Object): string {
+    const target = desktopMarketPrimaryUpdate(entry);
+    return JSON.stringify([this.source, getString(entry, 'name'), getString(getRecord(entry, 'installation'), 'status'),
+      target?.version, target?.spec]);
   }
 
   @Builder
@@ -2311,31 +2342,72 @@ export struct DesktopPluginsPane {
       row.id === MARKET_BUNDLE && row.toggle && !row.enabled);
   }
 
-  private installedMarketBundle(): DesktopPluginRow | undefined {
-    const name = getString(this.marketDetail, 'name');
-    return this.bundles.find((row: DesktopPluginRow): boolean => row.id === name && row.installed);
+  private marketBundle(name: string): DesktopPluginRow | undefined {
+    return this.bundles.find((row: DesktopPluginRow): boolean => row.id === name);
   }
 
-  private offerMarketUpdate(name: string, title: string, from: string, to: string, spec: string): void {
-    const installed = this.installedMarketBundle();
-    if (!this.canManageCatalog() || installed?.id !== name || installed?.update !== 'git' || installed?.version !== from || !spec ||
-      this.maintenanceOpening || this.maintenanceDialog >= 0 || this.installer.busy() || this.busy) { return; }
-    if (this.maintenance.offerUpdate(name, title, from, to, undefined, spec)) { this.openMaintenance(); }
+  private marketEntry(name: string, indexUrl: string): Object | undefined {
+    if (!this.active || this.tab !== 'market' || !indexUrl || this.source !== indexUrl ||
+      !this.marketMatched || this.marketLoading || this.marketListError) { return undefined; }
+    return this.market.find((item: Object): boolean => getString(item, 'name') === name);
+  }
+
+  private openMarketBundle(name: string, indexUrl: string): void {
+    if (this.marketBundle(name) !== undefined && desktopMarketInstalled(this.marketEntry(name, indexUrl))) {
+      this.openBundle(name, true);
+    }
+  }
+
+  private canUpdateMarketBundle(row?: DesktopPluginRow): boolean {
+    return this.canManageCatalog() && row !== undefined && row.installed && row.update === 'git' &&
+      !!row.version && !row.readOnly && !row.unsupportedPlatform && !this.installer.busy() && !this.busy;
+  }
+
+  private marketUpdateCurrent(target: DesktopMarketUpdateRequest, current: DesktopPluginRow | undefined): boolean {
+    const entry = this.marketEntry(target.name, target.indexUrl);
+    return this.host === target.host && current !== undefined && this.canUpdateMarketBundle(current) && current.id === target.name &&
+      current.version === target.fromVersion && current.source === target.fromSource &&
+      desktopMarketUpdateVersion(entry, target.toVersion)?.spec === target.spec;
+  }
+
+  private offerMarketUpdate(name: string, indexUrl: string, to: string, spec: string): void {
+    const host = this.host;
+    const installed = this.marketBundle(name);
+    if (host === undefined || installed === undefined || this.maintenanceOpening || this.maintenanceDialog >= 0) { return; }
+    const target: DesktopMarketUpdateRequest = { host: host, indexUrl: indexUrl, name: name,
+      fromVersion: installed.version, fromSource: installed.source, toVersion: to, spec: spec };
+    if (this.marketUpdateCurrent(target, installed) &&
+      this.maintenance.offerUpdate(name, installed.title, target.fromVersion, to, undefined, spec)) {
+      this.marketUpdateTarget = target;
+      this.openMaintenance();
+    }
   }
 
   @Builder
   private MarketDetail() {
     DesktopPluginMarketDetail({ host: this.host, source: this.marketDetailSource, entry: this.marketDetail,
       localePreference: this.localePreference,
-      installed: this.installedMarketBundle() !== undefined,
-      installedVersion: this.installedMarketBundle()?.version ?? '',
+      installed: this.marketBundle(getString(this.marketDetail, 'name') ?? '')?.installed ?? false,
+      installedVersion: this.marketBundle(getString(this.marketDetail, 'name') ?? '')?.version ?? '',
+      canOpenInstalled: this.marketBundle(getString(this.marketDetail, 'name') ?? '') !== undefined,
+      canUpdateInstalled: this.canUpdateMarketBundle(this.marketBundle(getString(this.marketDetail, 'name') ?? '')),
       busy: !this.canManageCatalog() || this.busy || this.maintenance.phase === 'running',
       onBack: (): void => { this.marketDetail = undefined; },
-      onOpenInstalled: (name: string): void => { this.marketDetail = undefined; this.openBundle(name); },
+      onOpenInstalled: (name: string): void => { this.openMarketBundle(name, this.marketDetailSource); },
       onInstall: (version: string): void => { this.offerMarketInstall(this.marketDetail, this.marketDetailSource, version); },
-      onUpdate: (name: string, title: string, from: string, to: string, spec: string): void => {
-        this.offerMarketUpdate(name, title, from, to, spec);
+      onUpdate: (name: string, version: string, spec: string): void => {
+        this.offerMarketUpdate(name, this.marketDetailSource, version, spec);
       } })
+  }
+
+  @Builder
+  private MarketInstalledCardAction(entry: Object, name: string, indexUrl: string) {
+    DesktopMarketInstalledAction({ entry: entry, title: desktopLocalizedText(entry, 'title', this.marketLocale()) || name,
+      installedKey: 'desktopPluginMarketInstalled-' + name, updateKey: 'desktopPluginMarketUpdate-' + name,
+      canOpen: this.marketBundle(name) !== undefined,
+      canUpdate: this.canUpdateMarketBundle(this.marketBundle(name)) && this.maintenance.phase !== 'running',
+      onOpenInstalled: (): void => { this.openMarketBundle(name, indexUrl); },
+      onUpdate: (version: string, spec: string): void => { this.offerMarketUpdate(name, indexUrl, version, spec); } })
   }
 
   @Builder
@@ -2611,14 +2683,16 @@ export struct DesktopPluginsPane {
             .fontColor($r('sys.color.font_secondary'))
         }
         .layoutWeight(1).alignItems(HorizontalAlign.Start)
-        if (this.marketActions(entry).length > 0) {
+        if (desktopMarketInstalled(entry) || desktopMarketPrimaryUpdate(entry) !== undefined) {
+          this.MarketInstalledCardAction(entry, getString(entry, 'name') ?? '', this.source)
+        } else if (this.marketActions(entry).length > 0) {
           Button('选择版本', { buttonStyle: ButtonStyleMode.TEXTUAL }).enabled(!this.busy)
             .key('desktopPluginMarketVersions-' + getString(entry, 'name'))
             .bindMenu(this.marketActions(entry), desktopMenuOptions(Placement.BottomRight))
         }
       }
       .width('100%').padding(10).borderRadius(12).backgroundColor($r('app.color.workspace_panel'))
-    }, (entry: Object): string => getString(entry, 'name') ?? '')
+    }, (entry: Object): string => this.marketCardKey(entry))
     if (this.nextOffset >= 0 && this.marketMatched) {
       Button($r('app.string.desktop_plugin_discover_more'), { buttonStyle: ButtonStyleMode.TEXTUAL })
         .key('desktopPluginDiscoverMore').enabled(!this.busy && !this.marketLoading)

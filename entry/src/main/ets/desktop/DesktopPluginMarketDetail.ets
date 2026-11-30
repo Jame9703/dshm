@@ -38,6 +38,91 @@ function marketInstallable(version: DesktopMarketDetailVersion): boolean {
   return !!version.spec && (version.compatible || version.exempted);
 }
 
+export interface DesktopMarketUpdateVersion {
+  version: string;
+  spec: string;
+}
+
+function marketPresentedVersion(entry: Object | undefined,
+  versions: DesktopMarketDetailVersion[]): DesktopMarketDetailVersion | undefined {
+  const preferred = getString(entry, 'defaultVersion');
+  return versions.find((row: DesktopMarketDetailVersion): boolean => row.version === preferred) ?? versions[0];
+}
+
+function marketUpdateCandidate(row?: Object): DesktopMarketUpdateVersion | undefined {
+  if (getBoolean(row, 'update') !== true) { return undefined; }
+  const compatibility = getRecord(row, 'compatibility');
+  if (getBoolean(compatibility, 'compatible') !== true && getBoolean(compatibility, 'exempted') !== true) { return undefined; }
+  const version = getString(row, 'version');
+  const spec = getString(getRecord(row, 'install'), 'spec');
+  return version && spec ? { version: version, spec: spec } : undefined;
+}
+
+export function desktopMarketUpdateVersion(entry: Object | undefined, version: string): DesktopMarketUpdateVersion | undefined {
+  return marketUpdateCandidate(getArray(entry, 'versions')?.find((row: Object): boolean => getString(row, 'version') === version));
+}
+
+export function desktopMarketPrimaryUpdate(entry?: Object): DesktopMarketUpdateVersion | undefined {
+  const versions = getArray(entry, 'versions') ?? [];
+  const preferred = getString(entry, 'defaultVersion');
+  const presented = versions.find((row: Object): boolean => getString(row, 'version') === preferred) ?? versions[0];
+  const target = marketUpdateCandidate(presented);
+  if (target !== undefined) { return target; }
+  for (const row of versions) {
+    const candidate = marketUpdateCandidate(row);
+    if (candidate !== undefined && !candidate.version.split('+')[0].includes('-')) { return candidate; }
+  }
+  return undefined;
+}
+
+export function desktopMarketInstalled(entry?: Object): boolean {
+  const status = getString(getRecord(entry, 'installation'), 'status');
+  return status === 'installed' || status === 'update-available' || status === 'different-version' || status === 'provided';
+}
+
+@Component
+export struct DesktopMarketInstalledAction {
+  @Prop entry?: Object = undefined;
+  @Prop title: string = '';
+  @Prop installedKey: string = '';
+  @Prop updateKey: string = '';
+  @Prop canOpen: boolean = false;
+  @Prop canUpdate: boolean = false;
+  onOpenInstalled: () => void = (): void => {};
+  onUpdate: (version: string, spec: string) => void = (_version: string, _spec: string): void => {};
+
+  private label(): Resource {
+    const status = getString(getRecord(this.entry, 'installation'), 'status');
+    if (status === 'provided') { return $r('app.string.desktop_plugin_discover_provided'); }
+    if (status === 'update-available') { return $r('app.string.desktop_plugin_discover_update_available'); }
+    return $r('app.string.desktop_plugin_versions_installed_tag');
+  }
+
+  @Builder
+  private PrimaryAction(target: DesktopMarketUpdateVersion | undefined) {
+    if (target !== undefined) {
+      Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
+        Text($r('app.string.desktop_plugin_maintenance_update_action')).fontSize(13)
+      }.key(this.updateKey).height(30).borderRadius(8).enabled(this.canUpdate)
+        .border({ width: 0.5, color: $r('app.color.workspace_border') })
+        .accessibilityText($r('app.string.desktop_plugin_discover_update_title', this.title, target.version))
+        .onClick((): void => { if (this.canUpdate) { this.onUpdate(target.version, target.spec); } })
+    } else if (desktopMarketInstalled(this.entry)) {
+      Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
+        Text(this.label()).fontSize(13)
+      }.key(this.installedKey).height(30).borderRadius(8).enabled(this.canOpen)
+        .accessibilityText($r('app.string.desktop_plugin_discover_view_installed', this.title))
+        .onClick(this.onOpenInstalled)
+    }
+  }
+
+  build() {
+    Row() {
+      this.PrimaryAction(desktopMarketPrimaryUpdate(this.entry))
+    }
+  }
+}
+
 @Component
 export struct DesktopPluginMarketDetail {
   host?: DesktopHostActions;
@@ -47,11 +132,13 @@ export struct DesktopPluginMarketDetail {
   @Prop busy: boolean = false;
   @Prop installed: boolean = false;
   @Prop installedVersion: string = '';
+  @Prop canOpenInstalled: boolean = false;
+  @Prop canUpdateInstalled: boolean = false;
   onBack: () => void = (): void => {};
   onOpenInstalled: (name: string) => void = (_name: string): void => {};
   onInstall: (version: string) => void = (_version: string): void => {};
-  onUpdate: (name: string, title: string, from: string, to: string, spec: string) => void =
-    (_name: string, _title: string, _from: string, _to: string, _spec: string): void => {};
+  onUpdate: (name: string, version: string, spec: string) => void =
+    (_name: string, _version: string, _spec: string): void => {};
 
   @State private markdown: string = '';
   @State private problem: string = '';
@@ -86,17 +173,11 @@ export struct DesktopPluginMarketDetail {
   private title(): string { return this.localized('title') || this.name(); }
 
   private isInstalled(): boolean {
-    const status = getString(getRecord(this.entry, 'installation'), 'status');
-    return this.installed || (!!status && status !== 'not-installed');
+    return this.installed || desktopMarketInstalled(this.entry);
   }
 
   private currentVersion(): string {
     return this.installedVersion || getString(getRecord(this.entry, 'installation'), 'installedVersion') || '';
-  }
-
-  private presentedVersion(versions: DesktopMarketDetailVersion[]): DesktopMarketDetailVersion | undefined {
-    const preferred = getString(this.entry, 'defaultVersion');
-    return versions.find((row: DesktopMarketDetailVersion): boolean => row.version === preferred) ?? versions[0];
   }
 
   private documentChanged(): void { if (this.active) { this.readDocument(false); } }
@@ -104,7 +185,7 @@ export struct DesktopPluginMarketDetail {
   private async readDocument(refresh: boolean): Promise<void> {
     const name = this.name();
     const source = this.source;
-    const version = this.presentedVersion(marketVersions(this.entry))?.version ?? '';
+    const version = marketPresentedVersion(this.entry, marketVersions(this.entry))?.version ?? '';
     const language = this.language();
     const key = JSON.stringify([source, name, version, language]);
     if (!refresh && this.documentKey === key) { return; }
@@ -158,8 +239,8 @@ export struct DesktopPluginMarketDetail {
       }.alignItems(HorizontalAlign.Start).layoutWeight(1)
       if (this.updateAllowed(row)) {
         Button('更新', { buttonStyle: ButtonStyleMode.TEXTUAL }).key('desktopPluginMarketDetailUpdate-' + row.version)
-          .enabled(!this.busy)
-          .onClick((): void => this.onUpdate(this.name(), this.title(), this.currentVersion(), row.version, row.spec))
+          .enabled(!this.busy && this.canUpdateInstalled)
+          .onClick((): void => this.onUpdate(this.name(), row.version, row.spec))
       } else if (!this.isInstalled() && marketInstallable(row)) {
         Button('安装', { buttonStyle: ButtonStyleMode.TEXTUAL }).key('desktopPluginMarketDetailInstall-' + row.version)
           .enabled(!this.busy).onClick((): void => this.onInstall(row.version))
@@ -206,9 +287,14 @@ export struct DesktopPluginMarketDetail {
             Text(this.name()).fontSize(13).fontColor($r('sys.color.font_secondary'))
           }
         }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-        if (this.isInstalled()) {
-          Button('查看已安装插件', { buttonStyle: ButtonStyleMode.TEXTUAL }).key('desktopPluginMarketDetailInstalled')
-            .enabled(!this.busy).onClick((): void => this.onOpenInstalled(this.name()))
+        if (desktopMarketInstalled(this.entry) || desktopMarketPrimaryUpdate(this.entry) !== undefined) {
+          DesktopMarketInstalledAction({ entry: this.entry, title: this.title(), installedKey: 'desktopPluginMarketDetailInstalled',
+            updateKey: 'desktopPluginMarketDetailPrimaryUpdate', canOpen: this.canOpenInstalled,
+            canUpdate: !this.busy && this.canUpdateInstalled,
+            onOpenInstalled: (): void => { this.onOpenInstalled(this.name()); },
+            onUpdate: (version: string, spec: string): void => {
+              this.onUpdate(this.name(), version, spec);
+            } })
         }
       }.width('100%')
       if (this.localized('description')) { Text(this.localized('description')).fontSize(14) }
@@ -232,7 +318,7 @@ export struct DesktopPluginMarketDetail {
       this.Fact('作者', getString(this.entry, 'author') ?? '')
       this.Fact('主页', getString(this.entry, 'homepage') ?? '', true)
       this.Fact('源码', getString(getRecord(this.entry, 'repository'), 'url') ?? '', true)
-      this.SourceFacts(this.presentedVersion(marketVersions(this.entry)))
+      this.SourceFacts(marketPresentedVersion(this.entry, marketVersions(this.entry)))
       this.Fact('市场索引', this.source)
     }.key('desktopPluginMarketDetail').width('100%').alignItems(HorizontalAlign.Start)
   }

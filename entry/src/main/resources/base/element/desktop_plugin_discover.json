@@ -1,5 +1,9 @@
 {
   "string": [
+    { "name": "desktop_plugin_discover_provided", "value": "随 DSH 提供" },
+    { "name": "desktop_plugin_discover_update_available", "value": "有新版本" },
+    { "name": "desktop_plugin_discover_view_installed", "value": "在已安装中查看 %1$s" },
+    { "name": "desktop_plugin_discover_update_title", "value": "将 %1$s 更新到 %2$s" },
     { "name": "desktop_plugin_discover_source", "value": "索引来源" },
     { "name": "desktop_plugin_discover_search", "value": "搜索插件" },
     { "name": "desktop_plugin_discover_labels", "value": "标签" },
