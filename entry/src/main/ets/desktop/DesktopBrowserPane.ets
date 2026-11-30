@@ -39,7 +39,7 @@ export struct DesktopBrowserPane {
   aboutToAppear(): void {
     this.unbindRefresh = this.bindRefresh(this.refresh);
     this.draft = this.address;
-    if (this.address && !this.restore) { this.navigate(); }
+    if (this.address && !this.restore) { this.navigate(this.address); }
   }
 
   aboutToDisappear(): void {
@@ -48,17 +48,17 @@ export struct DesktopBrowserPane {
   }
 
   private readonly refresh = (): boolean => {
-    if (!this.source) { return false; }
+    if (!this.source) { return this.restore && !!this.address && this.navigate(this.address); }
     try {
       this.controller.refresh();
       return true;
     } catch (_) { return false; }
   };
 
-  private navigate(): void {
-    const page = desktopBrowserAddress(this.draft, this.workspaceOrigin);
+  private navigate(address: string): boolean {
+    const page = desktopBrowserAddress(address, this.workspaceOrigin);
     this.problem = page.problem;
-    if (!page.href) { return; }
+    if (!page.href) { return false; }
     this.draft = page.href;
     this.current = page.href;
     this.loading = true;
@@ -67,6 +67,7 @@ export struct DesktopBrowserPane {
     } else {
       this.controller.loadUrl(page.href);
     }
+    return true;
   }
 
   private finished(href: string): void {
@@ -110,16 +111,17 @@ export struct DesktopBrowserPane {
         DesktopBrowserTool({ icon: $r('app.media.dsh_browser_chevron_right_outline'), label: $r('app.string.desktop_browser_forward'),
           nodeKey: 'desktopBrowserForward', usable: this.canForward, activate: (): void => { this.controller.forward(); } })
         DesktopBrowserTool({ icon: $r('app.media.dsh_browser_refresh_outline'), label: $r('app.string.desktop_browser_reload'),
-          nodeKey: 'desktopBrowserReload', usable: !!this.source, activate: (): void => { this.refresh(); } })
+          nodeKey: 'desktopBrowserReload', usable: !!this.source || (this.restore && !!this.address),
+          activate: (): void => { this.refresh(); } })
         Row() {
           TextInput({ text: this.draft, placeholder: $r('app.string.desktop_browser_address') }).key('desktopBrowserAddress')
             .layoutWeight(1).height(28).fontSize(13).padding({ left: 7, right: 3 })
             .backgroundColor(Color.Transparent).enterKeyType(EnterKeyType.Go)
             .onKeyPreIme((event: KeyEvent): boolean => this.onPageShortcut(event))
             .onChange((text: string): void => { this.draft = text; })
-            .onSubmit((): void => { this.navigate(); })
+            .onSubmit((): void => { this.navigate(this.draft); })
           DesktopBrowserTool({ icon: $r('app.media.dsh_browser_link_outline'), label: $r('app.string.desktop_browser_go'),
-            nodeKey: 'desktopBrowserGo', usable: !!this.draft.trim(), activate: (): void => { this.navigate(); } })
+            nodeKey: 'desktopBrowserGo', usable: !!this.draft.trim(), activate: (): void => { this.navigate(this.draft); } })
         }.layoutWeight(1).borderRadius(6).backgroundColor($r('app.color.workspace_selection'))
         DesktopBrowserTool({ icon: $r('app.media.dsh_browser_right_up_outline'), label: $r('app.string.desktop_browser_external'),
           nodeKey: 'desktopBrowserExternal', usable: !!(this.current || this.address), activate: (): void => {
@@ -154,7 +156,7 @@ export struct DesktopBrowserPane {
             Text($r('app.string.desktop_browser_previous')).fontWeight(FontWeight.Medium)
             Text(this.address).fontSize(12).maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis })
             Button($r('app.string.desktop_browser_restore'), { buttonStyle: ButtonStyleMode.NORMAL })
-              .key('desktopBrowserRestore').onClick((): void => { this.draft = this.address; this.navigate(); })
+              .key('desktopBrowserRestore').onClick((): void => { this.navigate(this.address); })
           } else {
             Text($r('app.string.desktop_browser_start')).fontSize(13).fontColor($r('sys.color.font_secondary'))
           }
