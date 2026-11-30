@@ -386,6 +386,7 @@ export struct IndexContent {
   onDesktopCodingToolsChange: (enabled: boolean) => void = (_enabled: boolean): void => {};
   @State private desktopAccountIdentity: DesktopAccountSettingsIdentity = emptyDesktopAccountSettingsIdentity();
   private stopDesktopAccount?: () => void;
+  private pendingDesktopAccountSection: boolean = false;
   pageLifecycle?: IndexPageLifecycle;
   desktopSection: string = '';
   @Prop desktopSettingsCompact: boolean = false;
@@ -1092,15 +1093,8 @@ export struct IndexContent {
         label: '账号与余额', order: -10, available: (): boolean => this.desktopAccountIdentity.signedIn });
       this.panelRegistry.register({ id: DESKTOP_REMOTE_CONNECTION, location: PanelLocation.SETTINGS, owner: 'settings',
         label: '远程连接', order: 25, available: (): boolean => this.desktopAccountHost !== undefined });
-      this.stopDesktopAccount = this.desktopAccountNotices?.observeAccount((identity: DesktopAccountSettingsIdentity): void => {
-        this.desktopAccountIdentity = identity;
-        if (!identity.signedIn && this.nav.settingsSection === 'account') {
-          this.selectSettingsSection('settings.general');
-        }
-      });
+      this.openInitialDesktopSettingsSection();
       this.reloadDesktopShortcutKeys();
-      this.selectSettingsSection(this.desktopSection === 'account' && !this.desktopAccountIdentity.signedIn ?
-        'settings.general' : this.desktopSection);
     }
     // 目录选择器**换了路径**（用户选了 A、实际用 B）时给用户一句说明：事件由 `WebApp`（Web 侧）
     // 在探写失败、改用应用公共目录时发出。此前那条路只落 diag 标记 ⇒ 用户完全看不到
@@ -1679,6 +1673,7 @@ export struct IndexContent {
   }
 
   aboutToDisappear(): void {
+    this.pendingDesktopAccountSection = false;
     this.stopDesktopAccount?.();
     this.stopDesktopAccount = undefined;
     if (this.pageLifecycle !== undefined) {
@@ -4568,6 +4563,7 @@ const stopped: OpResult = await host.stop(`Index 核心操作：${id}`);
   /** 切右栏面板（经注册表校验：内容没做的候选切不过去） */
   /** 切设置分区（经注册表校验；写进 `NavigationState.settingsSection`——唯一真值） */
   private selectSettingsSection(sectionId: string): void {
+    this.pendingDesktopAccountSection = false;
     if (this.desktopSettingsEntry && sectionId === 'settings.plugins') {
       this.onOpenPlugins();
       this.closeDesktopSettings();
@@ -4582,6 +4578,27 @@ const stopped: OpResult = await host.stop(`Index 核心操作：${id}`);
         SessionHub.shared().refreshAgentPresets();
       }
     }
+  }
+
+  private openInitialDesktopSettingsSection(): void {
+    const notices = this.desktopAccountNotices;
+    this.pendingDesktopAccountSection = this.desktopSection === 'account' && notices !== undefined;
+    if (this.pendingDesktopAccountSection) {
+      // General is the visible fallback while the account registration is still unknown.
+      this.nav = openSettings(this.nav, 'settings.general', this.panelRegistry);
+    } else {
+      this.selectSettingsSection(this.desktopSection === 'account' ? 'settings.general' : this.desktopSection);
+    }
+    this.stopDesktopAccount = notices?.observeAccount((identity: DesktopAccountSettingsIdentity): void => {
+      if (!this.desktopSettingsVisible) { return; }
+      this.desktopAccountIdentity = identity;
+      if (!identity.ready) { return; }
+      if (this.pendingDesktopAccountSection) {
+        this.selectSettingsSection(identity.signedIn ? 'account' : 'settings.general');
+      } else if (!identity.signedIn && this.nav.settingsSection === 'account') {
+        this.selectSettingsSection('settings.general');
+      }
+    });
   }
 
   private selectRightPanelById(panelId: string): void {

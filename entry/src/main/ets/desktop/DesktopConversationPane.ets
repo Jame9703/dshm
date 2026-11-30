@@ -2085,7 +2085,8 @@ export struct DesktopConversationPane {
     const snapshot = this.snapshot;
     if (snapshot === undefined || snapshot.sessionId !== this.sessionId || !this.sessionId || !snapshot.running ||
       this.stopping || (snapshot.subagent !== undefined && snapshot.subagent.mode !== 'continuable') ||
-      this.interactions.some((row: DesktopInteraction): boolean => row.sessionId === this.sessionId)) { return -1; }
+      this.interactions.some((row: DesktopInteraction): boolean =>
+        row.sessionId === this.sessionId && !row.reviewHidden && !row.questionHidden)) { return -1; }
     const turns = snapshot.transcriptTurns;
     const latest = turns[turns.length - 1];
     return latest !== undefined && latest.endSequence < 0 ? latest.startSequence : -1;
