@@ -1,7 +1,7 @@
 import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import { KeyCode } from '@kit.InputKit';
-import { getArray, getBoolean, getNumber, getString } from 'connection';
+import { getArray, getBoolean, getField, getNumber, getString } from 'connection';
 import { desktopFontSizeReserved } from './DesktopFontShortcutKey';
 
 export enum DesktopShortcut {
@@ -18,6 +18,8 @@ export interface DesktopShortcutKey {
   ctrl: boolean;
   alt: boolean;
   shift: boolean;
+  // 双主键的第二主键；缺省或 0 表示单主键。与 code 相同的值非法。
+  secondCode?: number;
 }
 
 interface ShortcutDefinition {
@@ -113,7 +115,15 @@ export function desktopShortcutModifiers(key: DesktopShortcutKey): ModifierKey[]
 
 export function desktopShortcutLabels(key: DesktopShortcutKey): string[] {
   const main = keyLabel(key.code);
-  return main ? [...(key.ctrl ? ['Ctrl'] : []), ...(key.alt ? ['Alt'] : []), ...(key.shift ? ['Shift'] : []), main] : [];
+  if (!main) { return []; }
+  const labels: string[] = [...(key.ctrl ? ['Ctrl'] : []), ...(key.alt ? ['Alt'] : []),
+    ...(key.shift ? ['Shift'] : []), main];
+  const second: number | undefined = key.secondCode;
+  if (desktopShortcutIsChord(key) && second !== undefined) {
+    const extra = keyLabel(second);
+    if (extra) { labels.push(extra); }
+  }
+  return labels;
 }
 
 export function desktopShortcutIsDockCommand(id: DesktopShortcut): boolean {
@@ -127,19 +137,85 @@ export function desktopShortcutFromEvent(event: KeyEvent): DesktopShortcutKey {
     alt: event.getModifierKeyState?.(['Alt']) === true, shift: event.getModifierKeyState?.(['Shift']) === true };
 }
 
+/** 是否为真正的双主键：第二主键存在、非 0 且与第一主键不同。 */
+export function desktopShortcutIsChord(key: DesktopShortcutKey): boolean {
+  const second: number | undefined = key.secondCode;
+  return second !== undefined && second !== 0 && second !== key.code;
+}
+
+/**
+ * 规范化：双主键按码值升序排序，缺省/0/与 code 相同的第二主键被丢弃。
+ * 单主键原样返回，保证既有单键路径不受影响。
+ */
+export function desktopShortcutNormalize(key: DesktopShortcutKey): DesktopShortcutKey {
+  const second: number | undefined = key.secondCode;
+  if (second === undefined) { return key; }
+  if (second === 0 || second === key.code) {
+    return { code: key.code, ctrl: key.ctrl, alt: key.alt, shift: key.shift };
+  }
+  if (key.code <= second) {
+    return { code: key.code, ctrl: key.ctrl, alt: key.alt, shift: key.shift, secondCode: second };
+  }
+  return { code: second, ctrl: key.ctrl, alt: key.alt, shift: key.shift, secondCode: key.code };
+}
+
+/** 规范化后参与比较的主键集合（0 表示未设置，不参与）。 */
+function desktopShortcutCodes(key: DesktopShortcutKey): number[] {
+  const normalized: DesktopShortcutKey = desktopShortcutNormalize(key);
+  const codes: number[] = [];
+  if (normalized.code !== 0) { codes.push(normalized.code); }
+  const second: number | undefined = normalized.secondCode;
+  if (second !== undefined && second !== 0) { codes.push(second); }
+  return codes;
+}
+
+/**
+ * 占用判断：修饰键必须完全一致。
+ * 单键 vs 单键看主键是否相同；单键 vs 双键看双键是否包含该主键；
+ * 双键 vs 双键只有两个主键集合相同时才算重叠（共享一个主键不算）。
+ */
+export function desktopShortcutOverlaps(left: DesktopShortcutKey, right: DesktopShortcutKey): boolean {
+  if (left.ctrl !== right.ctrl || left.alt !== right.alt || left.shift !== right.shift) { return false; }
+  const leftCodes: number[] = desktopShortcutCodes(left);
+  const rightCodes: number[] = desktopShortcutCodes(right);
+  if (leftCodes.length === 0 || rightCodes.length === 0) { return false; }
+  if (leftCodes.length === 1 && rightCodes.length === 1) { return leftCodes[0] === rightCodes[0]; }
+  if (leftCodes.length === 2 && rightCodes.length === 2) {
+    return leftCodes[0] === rightCodes[0] && leftCodes[1] === rightCodes[1];
+  }
+  const single: number[] = leftCodes.length === 1 ? leftCodes : rightCodes;
+  const pair: number[] = leftCodes.length === 2 ? leftCodes : rightCodes;
+  return pair.includes(single[0]);
+}
+
+/** 严格相等（修饰键与主键都要一致），但双主键反序视为相等。 */
 export function desktopShortcutEqual(left: DesktopShortcutKey, right: DesktopShortcutKey): boolean {
-  return left.code === right.code && left.ctrl === right.ctrl && left.alt === right.alt && left.shift === right.shift;
+  const a: DesktopShortcutKey = desktopShortcutNormalize(left);
+  const b: DesktopShortcutKey = desktopShortcutNormalize(right);
+  return a.code === b.code && (a.secondCode ?? 0) === (b.secondCode ?? 0) &&
+    a.ctrl === b.ctrl && a.alt === b.alt && a.shift === b.shift;
+}
+
+/** 单个主键是否命中系统或文本编辑保留组合（修饰键由调用方统一判定）。 */
+function desktopShortcutReserved(key: DesktopShortcutKey, code: number): boolean {
+  return (key.ctrl && !key.alt && ((!key.shift && (code === KeyCode.KEYCODE_A || code === KeyCode.KEYCODE_ENTER)) ||
+    [KeyCode.KEYCODE_C, KeyCode.KEYCODE_V, KeyCode.KEYCODE_X, KeyCode.KEYCODE_Z, KeyCode.KEYCODE_Y,
+      KeyCode.KEYCODE_Q].includes(code))) ||
+    (key.alt && !key.ctrl && [KeyCode.KEYCODE_F4, KeyCode.KEYCODE_F2].includes(code));
 }
 
 export function desktopShortcutIssue(key: DesktopShortcutKey): string {
   if (!key.ctrl && !key.alt) { return '请同时按下 Ctrl 或 Alt 修饰键。'; }
-  if ((key.ctrl && !key.alt && ((!key.shift && (key.code === KeyCode.KEYCODE_A || key.code === KeyCode.KEYCODE_ENTER)) ||
-    [KeyCode.KEYCODE_C, KeyCode.KEYCODE_V, KeyCode.KEYCODE_X, KeyCode.KEYCODE_Z, KeyCode.KEYCODE_Y,
-      KeyCode.KEYCODE_Q].includes(key.code))) ||
-    (key.alt && !key.ctrl && [KeyCode.KEYCODE_F4, KeyCode.KEYCODE_F2].includes(key.code))) {
+  const second: number | undefined = key.secondCode;
+  const chord: boolean = second !== undefined && second !== 0;
+  if (chord && second === key.code) { return '两个主键不能相同。'; }
+  // 保留键规则对双主键的两个成员都生效。
+  if (desktopShortcutReserved(key, key.code) || (chord && second !== undefined && desktopShortcutReserved(key, second))) {
     return '此组合由系统或文本编辑操作保留。';
   }
-  return keyLabel(key.code) ? '' : '暂不支持这个按键。';
+  if (!keyLabel(key.code)) { return '暂不支持这个按键。'; }
+  if (chord && second !== undefined && !keyLabel(second)) { return '暂不支持这个按键。'; }
+  return '';
 }
 
 export function desktopShortcutRows(overrides: DesktopShortcutOverride[]): DesktopShortcutRow[] {
@@ -147,7 +223,7 @@ export function desktopShortcutRows(overrides: DesktopShortcutOverride[]): Deskt
     const changed = overrides.find((row: DesktopShortcutOverride): boolean => row.id === definition.id);
     const binding = changed?.binding ?? definition.binding;
     const occupied = binding.code ? overrides.find((item: DesktopShortcutOverride): boolean =>
-      item.id !== definition.id && COMMAND_IDS.has(item.id) && desktopShortcutEqual(item.binding, binding)) : undefined;
+      item.id !== definition.id && COMMAND_IDS.has(item.id) && desktopShortcutOverlaps(item.binding, binding)) : undefined;
     const owner = COMMANDS.find((row: ShortcutDefinition): boolean => row.id === occupied?.id);
     // 字号固定键优先：任何落在 Ctrl+= / Ctrl+Shift+= / Ctrl+- 的自定义都视为被占用，隐藏其 keyboardShortcut。
     const reserved = binding.code !== 0 && desktopFontSizeReserved(binding);
@@ -159,7 +235,9 @@ export function desktopShortcutRows(overrides: DesktopShortcutOverride[]): Deskt
 function parseShortcuts(raw: string): DesktopShortcutOverride[] {
   const document: Object = JSON.parse(raw);
   const values = getArray(document, 'overrides');
-  if (getNumber(document, 'version') !== 1 || values === undefined) { throw new Error('Invalid shortcut document'); }
+  const version: number | undefined = getNumber(document, 'version');
+  // 只接受 v1（旧格式）与 v2（可带 secondCode），其余版本一律拒绝。
+  if ((version !== 1 && version !== 2) || values === undefined) { throw new Error('Invalid shortcut document'); }
   const result: DesktopShortcutOverride[] = [];
   const ids = new Set<string>();
   for (const value of values) {
@@ -170,10 +248,21 @@ function parseShortcuts(raw: string): DesktopShortcutOverride[] {
     const shift = getBoolean(value, 'shift');
     if (!id || ids.has(id) || code === undefined || !Number.isInteger(code) ||
       ctrl === undefined || alt === undefined || shift === undefined) { throw new Error('Invalid shortcut entry'); }
-    const binding: DesktopShortcutKey = { code: code, ctrl: ctrl, alt: alt, shift: shift };
+    // 用 getField 区分「字段缺失」与「字段类型非法」：v1 不得出现 secondCode。
+    const secondField: Object | undefined = getField(value, 'secondCode');
+    let second: number | undefined = undefined;
+    if (secondField !== undefined) {
+      const parsed: number | undefined = getNumber(value, 'secondCode');
+      if (version !== 2 || parsed === undefined || !Number.isInteger(parsed) || parsed === 0 ||
+        parsed === code || code === 0) { throw new Error('Invalid shortcut entry'); }
+      second = parsed;
+    }
+    const binding: DesktopShortcutKey = second === undefined ?
+      { code: code, ctrl: ctrl, alt: alt, shift: shift } :
+      { code: code, ctrl: ctrl, alt: alt, shift: shift, secondCode: second };
     if (code !== 0 && desktopShortcutIssue(binding) !== '') { throw new Error('Invalid shortcut key'); }
     ids.add(id);
-    result.push({ id: id, binding: binding });
+    result.push({ id: id, binding: desktopShortcutNormalize(binding) });
   }
   return result;
 }
@@ -199,11 +288,26 @@ interface StoredShortcut {
   ctrl: boolean;
   alt: boolean;
   shift: boolean;
+  secondCode?: number;
 }
 
 interface StoredShortcuts {
   version: number;
   overrides: StoredShortcut[];
+}
+
+/**
+ * 条目落盘：只有整个文档含真双键时才写 secondCode，否则保持旧的 v1 单键字段集。
+ * 双主键在这里规范化为升序，保证同一组合只有一种持久化形态。
+ */
+function storedShortcut(entry: DesktopShortcutOverride, chordDocument: boolean): StoredShortcut {
+  const binding: DesktopShortcutKey = desktopShortcutNormalize(entry.binding);
+  const second: number | undefined = binding.secondCode;
+  if (chordDocument && second !== undefined && second !== 0) {
+    return { id: entry.id, code: binding.code, ctrl: binding.ctrl, alt: binding.alt, shift: binding.shift,
+      secondCode: second };
+  }
+  return { id: entry.id, code: binding.code, ctrl: binding.ctrl, alt: binding.alt, shift: binding.shift };
 }
 
 export enum DesktopShortcutSaveStatus { SAVED, STALE, FAILED }
@@ -221,8 +325,10 @@ export async function saveDesktopShortcuts(context: common.Context | undefined, 
   if (saving) {
     return { status: DesktopShortcutSaveStatus.FAILED, problem: '快捷键配置正在保存，请稍后重试。' };
   }
-  const data: StoredShortcuts = { version: 1, overrides: overrides.map((entry: DesktopShortcutOverride): StoredShortcut =>
-    ({ id: entry.id, code: entry.binding.code, ctrl: entry.binding.ctrl, alt: entry.binding.alt, shift: entry.binding.shift })) };
+  const chordDocument: boolean =
+    overrides.some((entry: DesktopShortcutOverride): boolean => desktopShortcutIsChord(entry.binding));
+  const data: StoredShortcuts = { version: chordDocument ? 2 : 1,
+    overrides: overrides.map((entry: DesktopShortcutOverride): StoredShortcut => storedShortcut(entry, chordDocument)) };
   saving = true;
   try {
     const prefs = store(context);

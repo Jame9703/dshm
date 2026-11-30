@@ -59,9 +59,19 @@ export function desktopFontSizeStep(event: KeyEvent): number {
   return 0;
 }
 
-/** 录制/占用判断：该绑定是否属于字号固定键。固定键优先，自定义不得抢占。 */
+/** 单个主键是否落在字号固定键上；修饰键条件由调用方统一判定。 */
+function fontSizeReservedCode(code: number, shift: boolean): boolean {
+  if (code === KeyCode.KEYCODE_EQUALS) { return true; }
+  return code === KeyCode.KEYCODE_MINUS && !shift;
+}
+
+/**
+ * 录制/占用判断：该绑定是否属于字号固定键。固定键优先，自定义不得抢占。
+ * 双主键时任一主键命中同修饰组合即视为占用；单键行为不变。
+ */
 export function desktopFontSizeReserved(key: DesktopShortcutKey): boolean {
   if (!key.ctrl || key.alt) { return false; }
-  if (key.code === KeyCode.KEYCODE_EQUALS) { return true; }
-  return key.code === KeyCode.KEYCODE_MINUS && !key.shift;
+  if (fontSizeReservedCode(key.code, key.shift)) { return true; }
+  const second: number | undefined = key.secondCode;
+  return second !== undefined && second !== 0 && fontSizeReservedCode(second, key.shift);
 }

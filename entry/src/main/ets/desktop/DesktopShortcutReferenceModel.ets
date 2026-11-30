@@ -15,7 +15,7 @@
  * its fuzzy fields.
  */
 import type { DesktopShortcutRow } from './DesktopShortcuts';
-import { desktopShortcutLabels } from './DesktopShortcuts';
+import { desktopShortcutIsChord, desktopShortcutLabels } from './DesktopShortcuts';
 import { desktopFontShortcutRows } from './DesktopFontShortcutKey';
 import type { DesktopFontShortcutFixed } from './DesktopFontShortcutKey';
 import { desktopShortcutDisplayLabel, desktopShortcutReferenceAliases, desktopShortcutText }
@@ -56,6 +56,8 @@ export interface DesktopShortcutReferenceEntry {
   label: string;
   keys: string[];
   combine: boolean;
+  /** 双主键：最后两枚主键贴在一起渲染，只有修饰键之间保留 `+`。 */
+  pair: boolean;
   names: string[];
   row?: DesktopShortcutRow;
 }
@@ -110,19 +112,26 @@ function compareRows(left: DesktopShortcutRow, right: DesktopShortcutRow): numbe
 
 function applicationEntry(row: DesktopShortcutRow, locale: string): DesktopShortcutReferenceEntry {
   const keys: string[] = row.occupiedBy ? [] : desktopShortcutLabels(row.binding);
+  const pair: boolean = row.occupiedBy ? false : desktopShortcutIsChord(row.binding);
   const names = desktopShortcutReferenceAliases(row.id, row.alias);
   if (keys.length > 0) {
     const chord = keys.join('+');
     names.push(chord, keys.join(''), chord.startsWith('Ctrl+') ? 'Control+' + chord.slice(5) : chord);
+    if (pair && keys.length > 1) {
+      // 双主键的"贴在一起"写法也可搜到（Ctrl+AB），且不产生单键 ARIA。
+      const head: string = keys.slice(0, keys.length - 1).join('+');
+      names.push(head + keys[keys.length - 1]);
+    }
   }
   return { id: row.id, group: DESKTOP_SHORTCUT_GROUP_APPLICATION,
-    label: desktopShortcutDisplayLabel(locale, row.id, row.label), keys: keys, combine: true, names: names, row: row };
+    label: desktopShortcutDisplayLabel(locale, row.id, row.label), keys: keys, combine: true, pair: pair, names: names,
+    row: row };
 }
 
 function fontEntry(id: string, row: DesktopFontShortcutFixed): DesktopShortcutReferenceEntry {
   const names: string[] = [id, row.keys.join(' ')];
   return { id: id, group: DESKTOP_SHORTCUT_GROUP_APPLICATION, label: row.label, keys: row.keys,
-    combine: true, names: names };
+    combine: true, pair: false, names: names };
 }
 
 function fixedEntry(definition: DesktopShortcutFixedDefinition, group: string,
@@ -130,7 +139,7 @@ function fixedEntry(definition: DesktopShortcutFixedDefinition, group: string,
   const names: string[] = [definition.id];
   if (definition.keys.length > 0) { names.push(definition.keys.join(' ')); }
   return { id: definition.id, group: group, label: desktopShortcutText(locale, definition.labelKey),
-    keys: definition.keys, combine: definition.combine, names: names };
+    keys: definition.keys, combine: definition.combine, pair: false, names: names };
 }
 
 function pushFontEntries(entries: DesktopShortcutReferenceEntry[], locale: string): void {

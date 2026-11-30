@@ -5,22 +5,26 @@
  * 且完全没有区分事件来自哪一块输入设备。这里把录制语义抽成模型，目标与上游编辑器
  * `Editor.tsx` 对齐，并补上"一块设备一条 pending"的隔离：
  *
- *   1. 单主键录制（产品现状）：一次只认一个字符键/功能键，第二个主键直接拒绝。
+ *   1. 1 或 2 个主键：一次录制认可一枚字符键/功能键，或两枚同一设备、同一修饰位
+ *      （ctrl/alt/shift 完全一致）的主键组成双键组合；两枚主键输入顺序无关。
  *   2. 先松哪一个都提交一次：只要松开的是参与本组合的 Ctrl/Alt/Shift（按左右类匹配）
- *      或主键本身，就以"原事件 deviceId"为准提交一次；此后其余松键独立无写。
+ *      或任一参与主键，就以"原事件 deviceId"为准提交一次；此后其余松键独立无写。
  *   3. 外设隔离：只有 `acceptsDevice` 认可的那块设备能建立/改变 pending；
  *      来自别设备的 down/up（含重复投递）既不保存、也不动本设备的 pending。
  *   4. 重按修饰键 = 重新开始：同一设备在主键按下后改变修饰键，
  *      丢弃旧 pending，等所有键松开再录。
- *   5. 物理 held 必须正确：即使没有候选 binding（UI 已先报 reserved/meta），
+ *   5. 第三枚主键直接拒绝并锁到全部主键松开；非法的第二枚主键只丢弃旧 pending，
+ *      绝不把旧 pending 当作单键保存。
+ *   6. 物理 held 必须正确：即使没有候选 binding（UI 已先报 reserved/meta），
  *      也要记录按键的按下/松开，绝不在松键时误保存。
- *   6. `reset()` 覆盖旧键晚到、无候选与外部重来：清空设备归属与全部物理状态。
+ *   7. `reset()` 覆盖旧键晚到、无候选与外部重来：清空设备归属与全部物理状态。
  *
  * 状态三元组与上游一致：`pending`（当前候选组合）、`held`（物理按住的主键集合）、
  * `blocked`（提交后/多主键后锁住，直到全部主键松开）。
  */
 
 import { KeyCode } from '@kit.InputKit';
+import { desktopShortcutNormalize } from './DesktopShortcuts';
 import type { DesktopShortcutKey } from './DesktopShortcuts';
 
 /** 录制状态机的一次结果，供 UI 决定预览、清除、提交或报错。 */
@@ -33,7 +37,7 @@ export enum DesktopShortcutRecordingStatus {
   CLEAR = 2,
   /** 提交一次，`binding` 即要保存的组合（仅本设备松键可产生）。 */
   COMMIT = 3,
-  /** 出现第二个主键，拒绝并锁到松开。 */
+  /** 出现第三枚主键，拒绝并锁到全部主键松开。 */
   MULTIPLE = 4
 }
 
@@ -136,7 +140,7 @@ export function desktopShortcutPlainEscape(event: KeyEvent): boolean {
 export class DesktopShortcutRecording {
   /** 认领当前录制会话的设备；`undefined` 表示没有按住的主键。 */
   private ownerDevice: number | undefined = undefined;
-  /** 当前候选组合（单主键）。主键已按下但没有候选时为 undefined。 */
+  /** 当前候选组合（单键或双主键）。主键已按下但没有候选时为 undefined。 */
   private pending: DesktopShortcutKey | undefined = undefined;
   /** 物理按住的主键集合（不含修饰键，与上游 `held` 同形）。 */
   private held: number[] = [];
@@ -190,29 +194,48 @@ export class DesktopShortcutRecording {
       // 锁定期（提交后或多主键后）吞掉，直到全部主键松开再解锁。
       return resultNone();
     }
-    if (this.held.length > 1) {
-      // 单主键录制：出现第二个主键直接拒绝并锁到松开。
-      this.blocked = true;
-      this.pending = undefined;
-      return resultMultiple();
-    }
     if (alreadyHeld) {
       // 同一主键重复按下不记第二枚。
       return resultNone();
     }
-    if (binding === undefined) {
-      // 无候选（UI 已报 reserved/meta）：不建立 pending，但 held 已记下。
+    if (this.held.length > 2) {
+      // 第三枚主键直接拒绝并锁到全部主键松开。
+      this.blocked = true;
       this.pending = undefined;
-      return resultNone();
+      return resultMultiple();
     }
-    this.pending = binding;
-    return resultPreview(binding);
+    if (this.held.length === 1) {
+      // 第一枚主键：建立单键 pending（无候选则只记 held）。
+      if (binding === undefined) {
+        this.pending = undefined;
+        return resultNone();
+      }
+      this.pending = binding;
+      return resultPreview(binding);
+    }
+    // 第二枚主键：只在同一设备（acceptsDevice 已保证）、修饰位完全一致时可组合；
+    // 否则视为非法第二键，只丢弃旧 pending，绝不把旧 pending 当作单键保存。
+    const first: DesktopShortcutKey | undefined = this.pending;
+    if (first === undefined || binding === undefined) {
+      this.pending = undefined;
+      return resultClear();
+    }
+    if (first.ctrl !== binding.ctrl || first.alt !== binding.alt || first.shift !== binding.shift) {
+      this.pending = undefined;
+      return resultClear();
+    }
+    const raw: DesktopShortcutKey = {
+      code: first.code, ctrl: first.ctrl, alt: first.alt, shift: first.shift, secondCode: code };
+    // 规范化让两枚主键按码值排序，输入顺序无关。
+    const chord: DesktopShortcutKey = desktopShortcutNormalize(raw);
+    this.pending = chord;
+    return resultPreview(chord);
   }
 
   /**
    * 按键松开。
    *
-   * 松开参与本组合的修饰键（按左右类匹配）或主键，都会以本次事件的 deviceId 提交一次；
+   * 松开参与本组合的修饰键（按左右类匹配）或任一参与主键，都会以本次事件的 deviceId 提交一次；
    * 之后其余松键因 pending 已清、且 blocked 锁到主键全松，独立无写。
    */
   up(device: number, code: number): DesktopShortcutRecordingResult {
@@ -228,8 +251,9 @@ export class DesktopShortcutRecording {
     let result: DesktopShortcutRecordingResult = resultNone();
     if (this.pending !== undefined) {
       const value: DesktopShortcutKey = this.pending;
-      if (value.code === code || modifierParticipates(value, code)) {
-        // 命中：提交一次并锁住，直到主键全部松开。
+      const second: number | undefined = value.secondCode;
+      if (value.code === code || second === code || modifierParticipates(value, code)) {
+        // 任一参与主键或原修饰键首次松开：提交一次并锁住，直到主键全部松开。
         this.pending = undefined;
         this.blocked = true;
         result = resultCommit(value);

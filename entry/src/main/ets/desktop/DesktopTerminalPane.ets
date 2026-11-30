@@ -1212,7 +1212,13 @@ export struct DesktopTerminalPane {
       else { this.altRight = down; }
       return false;
     }
-    if (!down || this.composingInput) { return fontKey; }
+    if (this.composingInput) { return fontKey; }
+    if (!down) {
+      // 松键只交给页面级组合键作用域释放按住状态，不消费、不改路由：
+      // 终端本来就不为 Up 写 PTY，字号保留键与其它按键的返回值保持原样。
+      if (!fontKey && event.metaKey !== 1) { this.onShortcut(event); }
+      return fontKey;
+    }
     if (code === KeyCode.KEYCODE_MENU && this.active && this.shown && this.canvasWidth > 0 && this.canvasHeight > 0) {
       this.openSelectionMenu(INSET, INSET);
       return true;

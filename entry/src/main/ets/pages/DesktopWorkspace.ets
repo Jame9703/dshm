@@ -103,9 +103,11 @@ import { EMPTY_DESKTOP_DRAFT, sameDesktopDraft, serializeDesktopDraftPrompt } fr
 import { DesktopComposerDraftStore } from '../desktop/DesktopComposerDraftStore';
 import type { DesktopComposerDraft } from '../desktop/DesktopDraftReferences';
 import { DesktopShortcutDialog } from '../desktop/DesktopShortcutDialog';
-import { DesktopShortcut, desktopShortcutEqual, desktopShortcutFromEvent, desktopShortcutIsDockCommand, desktopShortcutLabels,
-  desktopShortcutModifiers, desktopShortcutRows, desktopShortcutValue, readDesktopShortcuts } from '../desktop/DesktopShortcuts';
-import type { DesktopShortcutRow } from '../desktop/DesktopShortcuts';
+import { DesktopShortcut, desktopShortcutEqual, desktopShortcutFromEvent, desktopShortcutIsChord, desktopShortcutIsDockCommand,
+  desktopShortcutLabels, desktopShortcutModifiers, desktopShortcutOverlaps, desktopShortcutRows, desktopShortcutValue,
+  EMPTY_DESKTOP_SHORTCUT, readDesktopShortcuts } from '../desktop/DesktopShortcuts';
+import type { DesktopShortcutKey, DesktopShortcutRow } from '../desktop/DesktopShortcuts';
+import { DesktopShortcutChordTracker } from '../desktop/DesktopShortcutChordTracker';
 import { desktopFontSizeStep } from '../desktop/DesktopFontShortcutKey';
 import { desktopDockCloseFloat, desktopDockCloseTab, desktopDockFloat, desktopDockFloatPosition, desktopDockFloatRect,
   desktopDockFocusFloat, desktopDockMerge, desktopDockMoveTab, desktopDockOpen, desktopDockOpenPage, desktopDockSeatFloat, desktopDockSelect,
@@ -366,6 +368,11 @@ struct DesktopWorkspace {
   private readonly dockPageRefreshes = new Map<string, () => boolean>();
   private readonly pressedDockShortcuts = new Set<number>();
   private readonly pressedFontSizeKeys = new Set<string>();
+  // 双主键（前缀序列）在本窗口只有这一个 tracker：root、pane 容器、终端、浏览器都把它交给同一实例，
+  // 由它按事件时间戳缓存配对；谁先看到事件都不会配出两套状态。
+  private readonly shortcutChordTracker = new DesktopShortcutChordTracker();
+  // 同一条双主键命令在一次按下周期里只执行一次（tracker 保证取键幂等，不保证消费幂等）。
+  private deliveredChordEvent: string = '';
   private readonly shownPlanReviews: Set<string> = new Set<string>();
   @State private searchOpen: boolean = false;
   @State private query: string = '';
@@ -573,6 +580,7 @@ struct DesktopWorkspace {
     if (event === window.WindowEventType.WINDOW_HIDDEN || event === window.WindowEventType.WINDOW_INACTIVE) {
       this.pressedDockShortcuts.clear();
       this.pressedFontSizeKeys.clear();
+      this.resetShortcutChord();
       this.sidebarContextKeys.clear();
       this.closeSidebarRowContext();
       this.resetTimelineWheelModifier();
@@ -628,6 +636,7 @@ struct DesktopWorkspace {
     this.dockPageRefreshes.clear();
     this.pressedDockShortcuts.clear();
     this.pressedFontSizeKeys.clear();
+    this.resetShortcutChord();
     this.active = false;
     this.pageActive = false;
     this.pageVisible = false;
@@ -676,6 +685,7 @@ struct DesktopWorkspace {
     this.composerDraftStore?.flush();
     this.pageVisible = false;
     this.pressedFontSizeKeys.clear();
+    this.resetShortcutChord();
     this.resetSessionFeedbackNotices();
     this.clearArchivedAccess();
     this.resetTimelineWheelModifier();
@@ -793,6 +803,7 @@ struct DesktopWorkspace {
     }
     this.logExports.reset();
     this.pressedFontSizeKeys.clear();
+    this.resetShortcutChord();
     this.settingsWebSection = '';
     const host = desktopWorkspaceSelectionHost(this.hostUrl);
     if (this.composerDraftHost !== host) {
@@ -1956,6 +1967,52 @@ struct DesktopWorkspace {
   private reloadShortcutBindings(): void {
     const prefs = readDesktopShortcuts(this.getUIContext().getHostContext());
     this.shortcutBindings = desktopShortcutRows(prefs.overrides);
+    this.resetShortcutChord();
+  }
+
+  private resetShortcutChord(): void {
+    this.shortcutChordTracker.reset();
+    this.deliveredChordEvent = '';
+  }
+
+  private chordSecondCode(key: DesktopShortcutKey): number {
+    const second: number | undefined = key.secondCode;
+    return second === undefined ? 0 : second;
+  }
+
+  private chordMatchesBinding(binding: DesktopShortcutKey, chord: DesktopShortcutKey): boolean {
+    return desktopShortcutIsChord(binding) && desktopShortcutEqual(binding, chord);
+  }
+
+  private chordRowMatches(row: DesktopShortcutRow, chord: DesktopShortcutKey): boolean {
+    return !row.occupiedBy && this.chordMatchesBinding(row.binding, chord);
+  }
+
+  /**
+   * 双主键的第一个键。只有确有双主键以它开头时才允许被吞掉——否则单键命令与终端输入都会被误伤。
+   * `forTerminal`：终端里只吞"确实能在终端执行"的那几条命令的前缀，其余组合原样交给 PTY。
+   */
+  private chordPrefixRow(chord: DesktopShortcutKey, forTerminal: boolean = false): DesktopShortcutRow | undefined {
+    if (this.chordSecondCode(chord) !== 0) { return undefined; }
+    return this.shortcutBindings.find((row: DesktopShortcutRow): boolean => {
+      if (row.occupiedBy || !desktopShortcutIsChord(row.binding) || !desktopShortcutOverlaps(row.binding, chord)) {
+        return false;
+      }
+      return !forTerminal || desktopShortcutIsDockCommand(row.id) || row.id === DesktopShortcut.REFERENCE ||
+        row.id === DesktopShortcut.SETTINGS || row.id === DesktopShortcut.RIGHT_SIDEBAR;
+    });
+  }
+
+  private chordFired(event: KeyEvent): boolean {
+    return this.deliveredChordEvent === `${event.timestamp}:${event.deviceId}:${event.keyCode}`;
+  }
+
+  private markChordFired(event: KeyEvent): void {
+    this.deliveredChordEvent = `${event.timestamp}:${event.deviceId}:${event.keyCode}`;
+  }
+
+  private clearChordFired(): void {
+    this.deliveredChordEvent = '';
   }
 
   private workspaceShortcutsAvailable(): boolean {
@@ -2061,18 +2118,37 @@ struct DesktopWorkspace {
   }
 
   private dockOccurrenceShortcut(event: KeyEvent, pane?: number, explicitTab: string = '',
-    fromPaneContainer: boolean = false): boolean {
-    if (event.type === KeyType.Up) { this.pressedDockShortcuts.delete(event.keyCode); return false; }
+    fromPaneContainer: boolean = false, fromTerminal: boolean = false): boolean {
+    const chord = this.shortcutChordTracker.keyFor(event);
+    if (event.type === KeyType.Up) {
+      this.pressedDockShortcuts.delete(event.keyCode);
+      this.clearChordFired();
+      return false;
+    }
     if (event.type !== KeyType.Down || event.metaKey === 1 || !this.workspaceShortcutsAvailable() ||
       this.accountOnboarding.visible || this.sessionPanelBack !== undefined || this.dockTabContext !== undefined ||
       this.panel !== 'session' || !this.sessionId || this.sessionId !== this.dockSessionId) { return false; }
     const key = desktopShortcutFromEvent(event);
-    const shortcut = this.shortcutBindings.find((row: DesktopShortcutRow): boolean =>
+    const chordRow = this.shortcutBindings.find((row: DesktopShortcutRow): boolean =>
       (row.id === DesktopShortcut.NEW_TERMINAL || row.id === DesktopShortcut.FILES ||
         row.id === DesktopShortcut.NEW_BROWSER || row.id === DesktopShortcut.SPLIT_DOCK ||
         (pane !== undefined && desktopShortcutIsDockCommand(row.id))) &&
-      !row.occupiedBy && desktopShortcutEqual(row.binding, key));
-    if (shortcut === undefined) { return false; }
+      this.chordRowMatches(row, chord));
+    const shortcut = chordRow !== undefined ? chordRow : this.shortcutBindings.find((row: DesktopShortcutRow): boolean =>
+      (row.id === DesktopShortcut.NEW_TERMINAL || row.id === DesktopShortcut.FILES ||
+        row.id === DesktopShortcut.NEW_BROWSER || row.id === DesktopShortcut.SPLIT_DOCK ||
+        (pane !== undefined && desktopShortcutIsDockCommand(row.id))) &&
+      !row.occupiedBy && !desktopShortcutIsChord(row.binding) && desktopShortcutEqual(row.binding, key));
+    if (shortcut === undefined) {
+      // 双主键的第一个键：吞掉，别让它变成单键命令或终端字节；不相关的组合一律放过。
+      if (this.chordPrefixRow(chord, fromTerminal) !== undefined) {
+        event.stopPropagation();
+        return true;
+      }
+      return false;
+    }
+    const chordBinding = desktopShortcutIsChord(shortcut.binding);
+    const pressed = chordBinding ? this.chordFired(event) : this.pressedDockShortcuts.has(key.code);
     const newTerminal = shortcut.id === DesktopShortcut.NEW_TERMINAL;
     const newBrowser = shortcut.id === DesktopShortcut.NEW_BROWSER;
     const openPage = newTerminal || newBrowser || shortcut.id === DesktopShortcut.FILES;
@@ -2084,8 +2160,8 @@ struct DesktopWorkspace {
       ((tabId || pane < 0) && target === undefined));
     if (shortcut.id === DesktopShortcut.SPLIT_DOCK) {
       // A disabled split still owns the chord. Only its first key-down may change the dock.
-      if (!this.pressedDockShortcuts.has(key.code)) {
-        this.pressedDockShortcuts.add(key.code);
+      if (!pressed) {
+        if (chordBinding) { this.markChordFired(event); } else { this.pressedDockShortcuts.add(key.code); }
         if (!stale && pane !== undefined && pane >= 0 && target !== undefined &&
           (!fromPaneContainer || target.kind !== DesktopDockKind.TERMINAL)) { this.splitDock(); }
       }
@@ -2099,7 +2175,7 @@ struct DesktopWorkspace {
     }
     if (closePage && target === undefined) { return false; }
     if (shortcut.id === DesktopShortcut.DOCK_FULLSCREEN && (pane === undefined || pane < 0)) { return false; }
-    if (!this.pressedDockShortcuts.has(key.code)) {
+    if (!pressed) {
       if (newTerminal) {
         if (pane !== undefined && target?.kind === DesktopDockKind.GUIDE) {
           this.launchDockTerminal(pane, '', target.id);
@@ -2121,7 +2197,7 @@ struct DesktopWorkspace {
       } else if (pane !== undefined) {
         this.toggleDockFullscreen(pane);
       }
-      this.pressedDockShortcuts.add(key.code);
+      if (chordBinding) { this.markChordFired(event); } else { this.pressedDockShortcuts.add(key.code); }
     }
     event.stopPropagation();
     return true;
@@ -2134,18 +2210,58 @@ struct DesktopWorkspace {
     const row = this.shortcutBindings.find((item: DesktopShortcutRow): boolean =>
       item.id !== DesktopShortcut.NEW_TERMINAL && item.id !== DesktopShortcut.FILES &&
       !desktopShortcutIsDockCommand(item.id) &&
-      !item.occupiedBy && desktopShortcutEqual(item.binding, key));
+      !item.occupiedBy && !desktopShortcutIsChord(item.binding) && desktopShortcutEqual(item.binding, key));
     return row !== undefined && this.workspaceShortcut(row.id);
   }
 
   private terminalShortcut(event: KeyEvent): boolean {
+    const chord = this.shortcutChordTracker.keyFor(event);
     if (event.type !== KeyType.Down) { return false; }
-    const key = desktopShortcutFromEvent(event);
-    if (!key.ctrl && !key.alt) { return false; }
-    const row = this.shortcutBindings.find((item: DesktopShortcutRow): boolean => !item.occupiedBy &&
-      desktopShortcutEqual(item.binding, key));
-    return row !== undefined && [DesktopShortcut.REFERENCE, DesktopShortcut.SETTINGS,
-      DesktopShortcut.RIGHT_SIDEBAR].includes(row.id) && this.workspaceShortcut(row.id);
+    let row = this.shortcutBindings.find((item: DesktopShortcutRow): boolean => this.chordRowMatches(item, chord));
+    if (row === undefined) {
+      // 终端只吞能在终端里执行的双主键前缀，其余组合照常交给 PTY（不误发、也不拦截）。
+      if (this.chordPrefixRow(chord, true) !== undefined) {
+        event.stopPropagation();
+        return true;
+      }
+      const key = desktopShortcutFromEvent(event);
+      if (!key.ctrl && !key.alt) { return false; }
+      row = this.shortcutBindings.find((item: DesktopShortcutRow): boolean => !item.occupiedBy &&
+        !desktopShortcutIsChord(item.binding) && desktopShortcutEqual(item.binding, key));
+    }
+    if (row === undefined) { return false; }
+    if (![DesktopShortcut.REFERENCE, DesktopShortcut.SETTINGS,
+      DesktopShortcut.RIGHT_SIDEBAR].includes(row.id)) { return false; }
+    if (desktopShortcutIsChord(row.binding)) {
+      if (this.chordFired(event)) {
+        event.stopPropagation();
+        return true;
+      }
+      this.markChordFired(event);
+    }
+    return this.workspaceShortcut(row.id);
+  }
+
+  /**
+   * 工作台根回调里的通用双主键：走现有 `workspaceShortcut`，dock 系列命令留给 `dockOccurrenceShortcut`。
+   * 单键完全不走这里——声明式 `.keyboardShortcut` 与 Enter/字号路径保持原样。
+   */
+  private workspaceChordShortcut(event: KeyEvent): boolean {
+    if (event.type !== KeyType.Down || event.metaKey === 1 || !this.workspaceShortcutsAvailable()) { return false; }
+    const chord = this.shortcutChordTracker.keyFor(event);
+    if (this.chordSecondCode(chord) === 0) {
+      if (this.chordPrefixRow(chord) === undefined) { return false; }
+      event.stopPropagation();
+      return true;
+    }
+    const row = this.shortcutBindings.find((item: DesktopShortcutRow): boolean =>
+      this.chordRowMatches(item, chord) && item.id !== DesktopShortcut.NEW_TERMINAL &&
+      item.id !== DesktopShortcut.FILES && !desktopShortcutIsDockCommand(item.id));
+    if (row === undefined) { return false; }
+    event.stopPropagation();
+    if (this.chordFired(event)) { return true; }
+    this.markChordFired(event);
+    return this.workspaceShortcut(row.id);
   }
 
   private eligibleSidebarSessions(sessions: SessionListItem[]): SessionListItem[] {
@@ -3140,6 +3256,7 @@ struct DesktopWorkspace {
   private focusDockPane(index: number): void {
     if (index < 0 || index >= this.rightDock.panes.length ||
       (this.rightDock.focus === index && !this.rightDock.focusedFloat)) { return; }
+    this.resetShortcutChord();
     this.setDock(desktopDockPresentation(this.rightDock, index, this.rightDock.expanded, this.rightDock.fullscreen, ''));
   }
 
@@ -3902,6 +4019,7 @@ struct DesktopWorkspace {
     if (!this.pageActive || this.switching || this.settingsOpen) { return; }
     if (section) { this.settingsSection = section; }
     this.settingsOpen = true;
+    this.resetShortcutChord();
     this.syncReading();
     const ui = this.getUIContext();
     let opening: ComponentContent<DesktopSettingsSurfaceParams> | undefined;
@@ -3970,6 +4088,7 @@ struct DesktopWorkspace {
     this.settingsClosing = false;
     if (content !== undefined) { disposeOverlayContent(content); }
     this.settingsOpen = false;
+    this.resetShortcutChord();
     const showPlugins = this.settingsOpeningPlugins;
     const webSection = this.settingsWebSection;
     this.settingsOpeningPlugins = false;
@@ -6064,6 +6183,7 @@ struct DesktopWorkspace {
   }
 
   private focusFloat(id: string): void {
+    if (this.rightDock.focusedFloat !== id) { this.resetShortcutChord(); }
     this.setDock(desktopDockFocusFloat(this.rightDock, id));
   }
 
@@ -6446,7 +6566,8 @@ struct DesktopWorkspace {
           }
         },
         onShortcut: (event: KeyEvent): boolean => {
-          if (this.dockOccurrenceShortcut(event, index, tab.id)) { return true; }
+          // fromTerminal：只吞终端里真能执行的双主键前缀，其余组合原样留给 PTY。
+          if (this.dockOccurrenceShortcut(event, index, tab.id, false, true)) { return true; }
           if (event.type === KeyType.Down) {
             if (index < 0) { this.focusFloat(tab.id); } else { this.focusDockPane(index); }
           }
@@ -6955,7 +7076,9 @@ struct DesktopWorkspace {
         if (this.pageVisible && !this.shortcutsOpen && !this.settingsOpen) {
           Row() {
             ForEach(this.shortcutBindings, (row: DesktopShortcutRow): void => {
-              if (!row.occupiedBy && row.binding.code !== 0 && row.binding.code !== KeyCode.KEYCODE_ENTER &&
+              // 双主键在这里挂不上（keyboardShortcut 只认单键），交给 onKeyEvent 里的 tracker。
+              if (!row.occupiedBy && !desktopShortcutIsChord(row.binding) && row.binding.code !== 0 &&
+                row.binding.code !== KeyCode.KEYCODE_ENTER &&
                 row.id !== DesktopShortcut.NEW_TERMINAL && row.id !== DesktopShortcut.FILES &&
                 !desktopShortcutIsDockCommand(row.id)) {
                 Button().width(0).height(0).focusable(false).accessibilityLevel('no')
@@ -6967,7 +7090,7 @@ struct DesktopWorkspace {
         }
         DesktopShortcutDialog({ show: this.shortcutsOpen, panelWidth: Math.max(250, Math.min(480, this.workbenchWidth - 32)),
           locale: this.sessionMenuLanguage,
-          onClose: (): void => { this.shortcutsOpen = false; }, onChanged: (): void => this.reloadShortcutBindings() })
+          onClose: (): void => { this.shortcutsOpen = false; this.resetShortcutChord(); }, onChanged: (): void => this.reloadShortcutBindings() })
         if (this.archiveNotice !== undefined) {
           this.ArchiveNoticeContent(this.archiveNotice)
         }
@@ -7031,6 +7154,7 @@ struct DesktopWorkspace {
           event.stopPropagation();
           return true;
         }
+        if (this.workspaceChordShortcut(event)) { return true; }
         if (this.dockOccurrenceShortcut(event)) { return true; }
         if (this.workspaceEnterShortcut(event)) {
           event.stopPropagation();
@@ -7044,6 +7168,8 @@ struct DesktopWorkspace {
         this.updateTimelineWheelModifier(event);
         return false;
       })
+      .onTouch((event: TouchEvent): void => { if (event.type === TouchType.Down) { this.resetShortcutChord(); } })
+      .onMouse((event: MouseEvent): void => { if (event.action === MouseAction.Press) { this.resetShortcutChord(); } })
       .onAreaChange((_, area: Area): void => {
         this.workbenchBounds = area;
         this.workbenchWidth = Number(area.width);

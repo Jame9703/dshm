@@ -1,14 +1,15 @@
 import { KeyCode } from '@kit.InputKit';
 import { window } from '@kit.ArkUI';
 import { dialogMaterial } from 'platform';
-import { DesktopShortcut, desktopShortcutEqual, desktopShortcutFromEvent, desktopShortcutIssue, desktopShortcutLabels,
-  desktopShortcutRows, DesktopShortcutSaveStatus, EMPTY_DESKTOP_SHORTCUT, readDesktopShortcuts,
-  saveDesktopShortcuts } from './DesktopShortcuts';
+import { DesktopShortcut, desktopShortcutEqual, desktopShortcutFromEvent, desktopShortcutIsChord, desktopShortcutIssue,
+  desktopShortcutLabels, desktopShortcutOverlaps, desktopShortcutRows, DesktopShortcutSaveStatus, EMPTY_DESKTOP_SHORTCUT,
+  readDesktopShortcuts, saveDesktopShortcuts } from './DesktopShortcuts';
 import type { DesktopShortcutKey, DesktopShortcutOverride, DesktopShortcutRow, DesktopShortcutSettings } from './DesktopShortcuts';
 import { desktopFontShortcutRows, desktopFontSizeReserved } from './DesktopFontShortcutKey';
 import { DesktopShortcutRecording, DesktopShortcutRecordingStatus, desktopShortcutPlainEscape,
   desktopShortcutRecordingModifier } from './DesktopShortcutRecording';
 import type { DesktopShortcutRecordingResult } from './DesktopShortcutRecording';
+import { DesktopShortcutChordTracker } from './DesktopShortcutChordTracker';
 import { desktopShortcutDisplayLabel, desktopShortcutText } from './DesktopShortcutReferenceCopy';
 import {
   DESKTOP_SHORTCUT_GROUP_APPLICATION, DESKTOP_SHORTCUT_GROUP_ORDER, desktopShortcutReferenceEntries,
@@ -39,6 +40,8 @@ struct DesktopShortcutReference {
   @State private count: number = 0;
   @State private readable: boolean = true;
   @State private preview: string[] = [];
+  /** 当前预览是否为双主键（决定按钮文本里两枚主键是否贴在一起）。 */
+  private previewPair: boolean = false;
   @State private needsReview: boolean = false;
   @State private retryBinding?: DesktopShortcutKey = undefined;
   private prefs: DesktopShortcutSettings = { overrides: [], raw: '', problem: '' };
@@ -49,6 +52,8 @@ struct DesktopShortcutReference {
   private searchRevision: number = 0;
   private focusTimer: number = -1;
   private recording: DesktopShortcutRecording = new DesktopShortcutRecording();
+  /** 独立轨迹：只用来识别"对话自己的组合键"以自我关闭，与录制器互不干扰。 */
+  private chords: DesktopShortcutChordTracker = new DesktopShortcutChordTracker();
   private ownerWindows: window.Window[] = [];
   private readonly ownerWindowEvent = (event: window.WindowEventType): void => {
     if (event === window.WindowEventType.WINDOW_INACTIVE || event === window.WindowEventType.WINDOW_HIDDEN ||
@@ -70,6 +75,7 @@ struct DesktopShortcutReference {
     this.focusTimer = -1;
     this.resetReview = undefined;
     this.recording.reset();
+    this.chords.reset();
     this.detachOwnerWindow();
   }
 
@@ -184,6 +190,8 @@ struct DesktopShortcutReference {
 
   private startRecording(id: string): void {
     this.stopRecording();
+    // 录音开始时清掉 ref 轨迹，避免残留的按住键把首次录制误判成自我关闭。
+    this.chords.reset();
     this.editing = id;
     this.feedback = '';
     this.attachOwnerWindow();
@@ -269,7 +277,7 @@ struct DesktopShortcutReference {
     if (result.status === DesktopShortcutRecordingStatus.MULTIPLE) {
       this.pending = EMPTY_DESKTOP_SHORTCUT;
       this.preview = [];
-      this.report('请使用一个字符键或功能键，再配合修饰键。', true);
+      this.report('最多两枚主键：请松开后重新录制。', true);
       return;
     }
     if (result.status === DesktopShortcutRecordingStatus.CLEAR) {
@@ -287,6 +295,7 @@ struct DesktopShortcutReference {
     this.retryBinding = undefined;
     this.pending = value;
     this.preview = desktopShortcutLabels(value);
+    this.previewPair = desktopShortcutIsChord(value);
     this.feedback = '';
   }
 
@@ -301,6 +310,7 @@ struct DesktopShortcutReference {
     if (this.busy || this.needsReview || !this.readable || this.editing !== id) { return; }
     this.retryBinding = undefined;
     this.preview = desktopShortcutLabels(value);
+    this.previewPair = desktopShortcutIsChord(value);
     // 字号固定键优先：不允许自定义抢占，录制结果直接判冲突。
     if (desktopFontSizeReserved(value)) {
       const fonts = desktopFontShortcutRows(this.locale);
@@ -308,7 +318,7 @@ struct DesktopShortcutReference {
       return;
     }
     const conflicts = this.rows.filter((other: DesktopShortcutRow): boolean =>
-      other.id !== id && !other.occupiedBy && desktopShortcutEqual(other.binding, value));
+      other.id !== id && !other.occupiedBy && desktopShortcutOverlaps(other.binding, value));
     if (conflicts.length > 0) {
       const labels = conflicts.map((other: DesktopShortcutRow): string =>
         desktopShortcutDisplayLabel(this.locale, other.id, other.label)).join(', ');
@@ -367,15 +377,34 @@ struct DesktopShortcutReference {
   }
 
   private referenceKey(event: KeyEvent): boolean {
-    if (event.type !== KeyType.Down) { return false; }
-    // 仅无修饰 Esc 关闭对话；带修饰的 Esc 不是取消。
-    if (event.keyCode === KeyCode.KEYCODE_ESCAPE && desktopShortcutPlainEscape(event)) {
-      this.dismiss();
-      return true;
-    }
+    // 录制中由录制器独占按键，独立轨迹不参与，避免与录制互相串味。
+    if (this.editing.length > 0) { return false; }
+    // 打开速查的绑定；被占用（与其它命令冲突）的绑定不生效，也不参与关闭。
     const opener = this.rows.find((row: DesktopShortcutRow): boolean => row.id === DesktopShortcut.REFERENCE);
-    if (opener !== undefined && !opener.occupiedBy &&
-      desktopShortcutEqual(opener.binding, desktopShortcutFromEvent(event))) {
+    if (event.type === KeyType.Down) {
+      // 仅无修饰 Esc 关闭对话；带修饰的 Esc 不是取消。
+      if (event.keyCode === KeyCode.KEYCODE_ESCAPE && desktopShortcutPlainEscape(event)) {
+        this.dismiss();
+        return true;
+      }
+      // 先让轨迹记下按下。双主键在第二枚主键按下时已经完整：上游 registry 也是在完整组合
+      // 到达时关闭当前速查，所以这里同步比对；单主键仍在松开时判定，时机不变。
+      const chord: DesktopShortcutKey = this.chords.keyFor(event);
+      if (opener !== undefined && !opener.occupiedBy && desktopShortcutIsChord(opener.binding) &&
+        desktopShortcutEqual(opener.binding, chord)) {
+        event.stopPropagation();
+        this.dismiss();
+        return true;
+      }
+      return false;
+    }
+    if (event.type !== KeyType.Up) { return false; }
+    // 松开事件释放物理轨迹，单键保持原有事件的修饰位。
+    this.chords.keyFor(event);
+    const key: DesktopShortcutKey = desktopShortcutFromEvent(event);
+    if (key.code === 0) { return false; }
+    if (opener !== undefined && !opener.occupiedBy && !desktopShortcutIsChord(opener.binding) &&
+      desktopShortcutEqual(opener.binding, key)) {
       this.dismiss();
       return true;
     }
@@ -383,10 +412,11 @@ struct DesktopShortcutReference {
   }
 
   @Builder
-  private Keys(keys: string[], combine: boolean = true) {
+  private Keys(keys: string[], combine: boolean = true, pair: boolean = false) {
     Row({ space: 3 }) {
       ForEach(keys, (key: string, index: number): void => {
-        if (combine && index > 0) {
+        // 双主键：最后一枚主键紧贴前一枚，其余修饰键仍用 + 连接。
+        if (combine && index > 0 && !(pair && index === keys.length - 1)) {
           Text('+').fontSize(10).fontColor($r('sys.color.font_tertiary'))
         }
         Text(key).fontSize(11).fontWeight(FontWeight.Medium).textAlign(TextAlign.Center)
@@ -396,13 +426,21 @@ struct DesktopShortcutReference {
     }
   }
 
+  /** 录制按钮上的文本：双主键贴在一起（Ctrl+AB），单键保持 Ctrl+A。 */
+  private previewText(): string {
+    if (this.preview.length === 0 || !this.previewPair) { return this.preview.join('+'); }
+    const head: string = this.preview.slice(0, this.preview.length - 1).join('+');
+    const last: string = this.preview[this.preview.length - 1];
+    return head.length > 0 ? head + last : last;
+  }
+
   private conflictOwner(row: DesktopShortcutRow): string {
     if (desktopFontSizeReserved(row.binding)) {
       const fonts = desktopFontShortcutRows(this.locale);
       return fonts[row.binding.code === KeyCode.KEYCODE_MINUS ? 1 : 0].label;
     }
     const owner = this.rows.find((other: DesktopShortcutRow): boolean => other.id !== row.id &&
-      other.label === row.occupiedBy && desktopShortcutEqual(other.binding, row.binding));
+      other.label === row.occupiedBy && desktopShortcutOverlaps(other.binding, row.binding));
     return owner === undefined ? row.occupiedBy : desktopShortcutDisplayLabel(this.locale, owner.id, owner.label);
   }
 
@@ -412,7 +450,7 @@ struct DesktopShortcutReference {
       Row({ space: 8 }) {
         Text(label).fontSize(14).layoutWeight(1).fontColor($r('sys.color.font_primary'))
         if (this.editing === row.id) {
-          Button(this.preview.length > 0 ? this.preview.join('+') : this.text('record'), { buttonStyle: ButtonStyleMode.TEXTUAL })
+          Button(this.preview.length > 0 ? this.previewText() : this.text('record'), { buttonStyle: ButtonStyleMode.TEXTUAL })
             .key('desktopShortcutRecorder')
             .defaultFocus(true).onAppear((): void => {
               setTimeout((): void => {
@@ -428,7 +466,7 @@ struct DesktopShortcutReference {
             Text(row.occupiedBy ? this.text('conflict', this.conflictOwner(row)) : this.text('unbound'))
               .fontSize(12).fontColor($r('sys.color.font_secondary'))
           } else {
-            this.Keys(desktopShortcutLabels(row.binding))
+            this.Keys(desktopShortcutLabels(row.binding), true, desktopShortcutIsChord(row.binding))
           }
           Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
             Image($r('app.media.dsh_shortcut_edit')).width(12).height(12)
@@ -466,7 +504,7 @@ struct DesktopShortcutReference {
   private FixedEntry(entry: DesktopShortcutReferenceEntry) {
     Row() {
       Text(entry.label).fontSize(14).fontColor($r('sys.color.font_primary')).layoutWeight(1)
-      this.Keys(entry.keys, entry.combine)
+      this.Keys(entry.keys, entry.combine, entry.pair)
     }.width('100%').height(34)
   }
 
@@ -528,7 +566,7 @@ struct DesktopShortcutReference {
               ForEach(this.grouped(group), (entry: DesktopShortcutReferenceEntry): void => {
                 this.RowEntry(entry)
               }, (entry: DesktopShortcutReferenceEntry): string => entry.id + '|' + entry.label + '|' +
-                entry.keys.join('+') + '|' + entry.combine + '|' + (entry.row === undefined ? 'fixed' :
+                entry.keys.join('+') + '|' + entry.combine + '|' + entry.pair + '|' + (entry.row === undefined ? 'fixed' :
                 (entry.row.modified ? '1' : '0') + entry.row.occupiedBy))
             }, (group: string): string => group)
             if (this.visible.length === 0 && !this.searchPending) {

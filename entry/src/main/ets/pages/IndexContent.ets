@@ -220,9 +220,11 @@ import type { RightbarFacade } from '../view/shell/RightbarShell';
 import { TabContentView } from '../view/TabContentView';
 import type { TabContentFacade } from '../view/TabContentView';
 import { DesktopShortcutDialog } from '../desktop/DesktopShortcutDialog';
-import { DesktopShortcut, desktopShortcutEqual, desktopShortcutFromEvent, desktopShortcutModifiers, desktopShortcutRows,
-  desktopShortcutValue, EMPTY_DESKTOP_SHORTCUT, readDesktopShortcuts } from '../desktop/DesktopShortcuts';
+import { DesktopShortcut, desktopShortcutEqual, desktopShortcutFromEvent, desktopShortcutIsChord,
+  desktopShortcutModifiers, desktopShortcutOverlaps, desktopShortcutRows, desktopShortcutValue,
+  EMPTY_DESKTOP_SHORTCUT, readDesktopShortcuts } from '../desktop/DesktopShortcuts';
 import type { DesktopShortcutKey, DesktopShortcutRow } from '../desktop/DesktopShortcuts';
+import { DesktopShortcutChordTracker } from '../desktop/DesktopShortcutChordTracker';
 import { desktopFontSizeStep } from '../desktop/DesktopFontShortcutKey';
 import { DESKTOP_LANGUAGE_PREFERENCE_KEY, desktopLanguageResolved } from '../desktop/DesktopLanguagePreferenceModel';
 import type { WorkspaceBrowserFacade } from '../view/WorkspaceBrowser';
@@ -416,6 +418,16 @@ export struct IndexContent {
   @State private desktopShortcutReferenceKey: DesktopShortcutKey = EMPTY_DESKTOP_SHORTCUT;
   @State private desktopShortcutSettingsKey: DesktopShortcutKey = EMPTY_DESKTOP_SHORTCUT;
   private desktopSettingsUrl: string = '';
+  /** 本窗口唯一的双键轨迹器；与本页所有按键入口共享同一实例。 */
+  private readonly shortcutChordTracker: DesktopShortcutChordTracker = new DesktopShortcutChordTracker();
+  /** 同一条双键只执行一次：轨迹器保证取键幂等，消费幂等由这里守。 */
+  private deliveredChordEvent: string = '';
+  private settingsChordWindow?: window.Window;
+  private readonly settingsChordWindowEvent = (event: window.WindowEventType): void => {
+    if (event === window.WindowEventType.WINDOW_HIDDEN || event === window.WindowEventType.WINDOW_INACTIVE) {
+      this.resetShortcutChord();
+    }
+  };
   @State nav: NavigationState = initialNavigationState();
   @State stackPage: StackPage = StackPage.MAIN;
   @State detailOpen: boolean = false;
@@ -1092,6 +1104,7 @@ export struct IndexContent {
         label: '云同步', order: 50, available: (): boolean => true });
       this.desktopSettingsEntry = true;
       this.desktopSettingsVisible = true;
+      this.observeSettingsChordWindow();
       this.panelRegistry.register({ id: 'account', location: PanelLocation.SETTINGS, owner: 'settings',
         label: '账号与余额', order: -10, available: (): boolean => this.desktopAccountIdentity.signedIn });
       this.panelRegistry.register({ id: DESKTOP_REMOTE_CONNECTION, location: PanelLocation.SETTINGS, owner: 'settings',
@@ -1247,6 +1260,8 @@ export struct IndexContent {
       return;
     }
     this.desktopSettingsUrl = url;
+    // 会话身份变了：上一宿主期间按住/已执行的键不再属于这个窗口。
+    this.resetShortcutChord();
     const hub = SessionHub.shared();
     this.connectBusy = true;
     this.connectSettled = false;
@@ -1275,11 +1290,14 @@ export struct IndexContent {
   private pageHidden(): void {
     this.desktopSettingsVisible = false;
     this.desktopShortcutOpen = false;
+    // 页面不可见时不再收键：清掉轨迹，免得下次回来把上一窗口的半截双键配成完整组合。
+    this.resetShortcutChord();
   }
 
   private closeDesktopSettings(): void {
     if (!this.desktopSettingsVisible) { return; }
     this.desktopSettingsVisible = false;
+    this.resetShortcutChord();
     this.onCloseSettings();
   }
 
@@ -1319,11 +1337,73 @@ export struct IndexContent {
       row.id === DesktopShortcut.REFERENCE && !row.occupiedBy)?.binding ?? EMPTY_DESKTOP_SHORTCUT;
     this.desktopShortcutSettingsKey = rows.find((row: DesktopShortcutRow): boolean =>
       row.id === DesktopShortcut.SETTINGS && !row.occupiedBy)?.binding ?? EMPTY_DESKTOP_SHORTCUT;
+    this.resetShortcutChord();
+  }
+
+  /** 丢掉本窗口的双键轨迹与「已执行」标记：失焦、换页、换会话、改配置后都必须清。 */
+  private observeSettingsChordWindow(): void {
+    try {
+      const name = this.getUIContext().getWindowName();
+      if (name === undefined) { return; }
+      const owner = window.findWindow(name);
+      owner.on('windowEvent', this.settingsChordWindowEvent);
+      this.settingsChordWindow = owner;
+    } catch (_) {}
+  }
+
+  private resetShortcutChord(): void {
+    this.shortcutChordTracker.reset();
+    this.deliveredChordEvent = '';
+  }
+
+  /** `chord` 是否就是 `binding` 那条双键（键位由 DesktopShortcuts 统一规范化，反序也算相等）。 */
+  private chordRowMatches(binding: DesktopShortcutKey, chord: DesktopShortcutKey): boolean {
+    return desktopShortcutIsChord(binding) && desktopShortcutIsChord(chord) &&
+      desktopShortcutEqual(binding, chord);
+  }
+
+  /** 单键 `chord` 是否是某条双键的第一枚：是则必须吞掉，别让它变成别的动作。 */
+  private chordPrefixMatches(chord: DesktopShortcutKey): boolean {
+    if (chord.code === 0 || desktopShortcutIsChord(chord)) { return false; }
+    return (desktopShortcutIsChord(this.desktopShortcutReferenceKey) &&
+        desktopShortcutOverlaps(this.desktopShortcutReferenceKey, chord)) ||
+      (desktopShortcutIsChord(this.desktopShortcutSettingsKey) &&
+        desktopShortcutOverlaps(this.desktopShortcutSettingsKey, chord));
+  }
+
+  private chordFired(event: KeyEvent): boolean {
+    return this.deliveredChordEvent === `${event.timestamp}:${event.deviceId}:${event.keyCode}`;
+  }
+
+  private markChordFired(event: KeyEvent): void {
+    this.deliveredChordEvent = `${event.timestamp}:${event.deviceId}:${event.keyCode}`;
   }
 
   private desktopSettingsHotkey(event: KeyEvent): boolean {
+    const chord: DesktopShortcutKey = this.shortcutChordTracker.keyFor(event);
+    if (event.type === KeyType.Up) {
+      // 松开即结束一次手势：已执行的标记必须在这里清，否则同一条双键按第二遍会被吞掉。
+      this.deliveredChordEvent = '';
+      return false;
+    }
     if (!this.desktopSettingsVisible || this.desktopShortcutOpen || event.type !== KeyType.Down) { return false; }
     if (event.keyCode === KeyCode.KEYCODE_ESCAPE) { return this.backFromCurrentPage(); }
+    // 双主键优先：整条组合成立才执行，第一枚先吞掉。
+    if (desktopShortcutIsChord(chord)) {
+      const reference = this.chordRowMatches(this.desktopShortcutReferenceKey, chord);
+      const settings = this.chordRowMatches(this.desktopShortcutSettingsKey, chord);
+      if (reference || settings) {
+        event.stopPropagation();
+        if (this.chordFired(event)) { return true; }
+        this.markChordFired(event);
+        if (reference) { this.desktopShortcutOpen = true; } else { this.closeDesktopSettings(); }
+        return true;
+      }
+    }
+    if (this.chordPrefixMatches(chord)) {
+      event.stopPropagation();
+      return true;
+    }
     const key = desktopShortcutFromEvent(event);
     if (desktopShortcutEqual(this.desktopShortcutReferenceKey, key)) {
       this.desktopShortcutOpen = true;
@@ -1706,6 +1786,9 @@ export struct IndexContent {
   }
 
   aboutToDisappear(): void {
+    try { this.settingsChordWindow?.off('windowEvent', this.settingsChordWindowEvent); } catch (_) {}
+    this.settingsChordWindow = undefined;
+    this.resetShortcutChord();
     this.pendingDesktopAccountSection = false;
     this.stopDesktopAccount?.();
     this.stopDesktopAccount = undefined;
@@ -2676,19 +2759,27 @@ export struct IndexContent {
             .onClick((): void => this.closeDesktopSettings())
             if (this.desktopSettingsVisible && !this.desktopShortcutOpen) {
               Row() {
-                Button().width(0).height(0).focusable(false).accessibilityLevel('no')
-                  .keyboardShortcut(desktopShortcutValue(this.desktopShortcutReferenceKey),
-                    desktopShortcutModifiers(this.desktopShortcutReferenceKey), (): void => { this.desktopShortcutOpen = true; })
-                Button().width(0).height(0).focusable(false).accessibilityLevel('no')
-                  .keyboardShortcut(desktopShortcutValue(this.desktopShortcutSettingsKey),
-                    desktopShortcutModifiers(this.desktopShortcutSettingsKey), (): void => this.closeDesktopSettings())
+                // 双主键挂不上声明式键盘绑定，只由根 onKeyEvent 处理；这里只保留单键那条声明式快捷路径。
+                // 双键不生成隐藏按钮（不会把空键名塞给 keyboardShortcut），而由下面的开关显示它的存在。
+                if (!desktopShortcutIsChord(this.desktopShortcutReferenceKey) &&
+                  this.desktopShortcutReferenceKey.code !== 0) {
+                  Button().width(0).height(0).focusable(false).accessibilityLevel('no')
+                    .keyboardShortcut(desktopShortcutValue(this.desktopShortcutReferenceKey),
+                      desktopShortcutModifiers(this.desktopShortcutReferenceKey), (): void => { this.desktopShortcutOpen = true; })
+                }
+                if (!desktopShortcutIsChord(this.desktopShortcutSettingsKey) &&
+                  this.desktopShortcutSettingsKey.code !== 0) {
+                  Button().width(0).height(0).focusable(false).accessibilityLevel('no')
+                    .keyboardShortcut(desktopShortcutValue(this.desktopShortcutSettingsKey),
+                      desktopShortcutModifiers(this.desktopShortcutSettingsKey), (): void => this.closeDesktopSettings())
+                }
               }.width(0).height(0).visibility(Visibility.Hidden).accessibilityLevel('no')
             }
           }
           .width('100%').height(54).alignItems(VerticalAlign.Top)
           .padding({ left: this.desktopSettingsCompact ? 16 : 24, right: this.desktopSettingsCompact ? 16 : 14 })
           DesktopShortcutDialog({ show: this.desktopShortcutOpen, locale: this.desktopShortcutLocale(),
-            onClose: (): void => { this.desktopShortcutOpen = false; },
+            onClose: (): void => { this.desktopShortcutOpen = false; this.resetShortcutChord(); },
             onChanged: (): void => this.reloadDesktopShortcutKeys() })
         }
         Column() {
