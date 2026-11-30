@@ -17,9 +17,11 @@ const ROW_HEIGHT = 36;
 /**
  * Landing workspace chip and its pick menu. The flow mirrors the WebUI
  * WorkspacePickFlow: a confirmed empty list makes the explicit open gesture the
- * add action itself, a pending baseline only shows waiting, and a non-empty list
- * opens the searchable list. All input for the decision arrives in one typed
- * snapshot so rows and ready/loading/disabled cannot disagree across frames.
+ * add action itself, a pending baseline shows the waiting status next to the
+ * same add entry so a real gesture can pick a folder before the first list
+ * arrives, and a non-empty list opens the searchable list. All input for the
+ * decision arrives in one typed snapshot so rows and ready/loading/disabled
+ * cannot disagree across frames.
  */
 @Component
 export struct DesktopWorkspacePicker {
@@ -61,6 +63,11 @@ export struct DesktopWorkspacePicker {
   }
 
   private showSearch(): boolean { return this.snapshot.ready && this.snapshot.rows.length > 1; }
+
+  /** One add entry serves both the settled non-empty list and the pending baseline. */
+  private addVisible(): boolean {
+    return this.snapshot.ready ? this.snapshot.rows.length > 0 : this.snapshot.loading;
+  }
 
   private caption(): ResourceStr {
     if (this.snapshot.selectedId.length === 0) { return this.labels().chooseWorkspace; }
@@ -247,10 +254,22 @@ export struct DesktopWorkspacePicker {
     this.onPick(id);
   }
 
+  /**
+   * Only a real gesture reaches here: the settled add entry or the pending one.
+   * The menu closes before the parent opens the system folder picker, so a late
+   * baseline cannot reopen the same request through the implicit empty-list path.
+   */
   private add(): void {
-    if (this.snapshot.disabled || !this.snapshot.ready) { return; }
+    if (!this.opened || this.snapshot.disabled || (!this.snapshot.ready && !this.snapshot.loading)) { return; }
     this.close();
     this.onAdd();
+  }
+
+  private activateAddFromKey(event: KeyEvent): boolean {
+    if (event.keyCode !== KeyCode.KEYCODE_ENTER && event.keyCode !== KeyCode.KEYCODE_NUMPAD_ENTER &&
+      event.keyCode !== KeyCode.KEYCODE_SPACE) { return false; }
+    if (event.type === KeyType.Down) { this.add(); }
+    return true;
   }
 
   private popupKey(event: KeyEvent): boolean {
@@ -264,7 +283,7 @@ export struct DesktopWorkspacePicker {
       if (this.highlighted < this.visibleRows.length) {
         this.scroller.scrollToIndex(this.highlighted, false, ScrollAlign.AUTO);
       }
-      if (this.snapshot.rows.length === 1) { this.focusHighlighted(); }
+      if (!this.showSearch()) { this.focusHighlighted(); }
       return true;
     }
     return false;
@@ -330,8 +349,8 @@ export struct DesktopWorkspacePicker {
             .fontSize(13).padding(8).fontColor($r('sys.color.font_secondary'))
         }
       }
-      if (this.snapshot.ready && this.snapshot.rows.length > 0) {
-        Divider().color($r('app.color.workspace_border'))
+      if (this.addVisible()) {
+        if (this.snapshot.ready) { Divider().color($r('app.color.workspace_border')) }
         Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
           Row({ space: 6 }) {
             Image($r('app.media.dsh_reference_menu_plus')).width(16).height(16).supportSvg2(true).accessibilityLevel('no')
@@ -342,12 +361,14 @@ export struct DesktopWorkspacePicker {
           .backgroundColor(this.keyboard && this.highlighted === this.visibleRows.length ?
             $r('app.color.workspace_selection') : Color.Transparent)
           .enabled(!this.snapshot.disabled).onClick((): void => { this.add(); })
+          .onKeyPreIme((event: KeyEvent): boolean => this.activateAddFromKey(event))
       }
     }.key('desktopWorkspacePickerPopup').width(312).padding(6).alignItems(HorizontalAlign.Start)
       .onAppear((): void => {
         if (!this.keyboard) { return; }
-        if (!this.snapshot.ready) { this.focus('desktopWorkspacePickerLoading'); }
-        else if (this.showSearch()) { this.focus('desktopWorkspacePickerSearch'); }
+        if (!this.snapshot.ready) {
+          this.focus(this.snapshot.loading ? 'desktopWorkspacePickerAdd' : 'desktopWorkspacePickerLoading');
+        } else if (this.showSearch()) { this.focus('desktopWorkspacePickerSearch'); }
         else { this.focusHighlighted(); }
       })
       .onKeyEvent((event: KeyEvent): boolean => this.popupKey(event))

@@ -271,6 +271,12 @@ interface DesktopWorkspaceFolderScope {
   owner: DesktopWorkspaceData;
   selection: number;
   panel: string;
+  picker: boolean;
+}
+
+interface DesktopWorkspaceOpenNavigation {
+  scope: DesktopWorkspaceFolderScope;
+  id: string;
 }
 
 /**
@@ -396,6 +402,7 @@ struct DesktopWorkspace {
   @State private workspaceBusy: boolean = false;
   private workspaceFolderErrorScope?: DesktopWorkspaceFolderScope;
   private workspaceFolderErrorDialog: number = -1;
+  private pendingWorkspaceOpen?: DesktopWorkspaceOpenNavigation;
   @State private forking: boolean = false;
   private pendingForkId: string = '';
   private pendingForkSource: string = '';
@@ -644,6 +651,7 @@ struct DesktopWorkspace {
     this.clearAgentTerminalWatch();
     this.cordisRestore = undefined;
     this.scheduleRestore = undefined;
+    this.pendingWorkspaceOpen = undefined;
     this.data?.stop();
     this.data = undefined;
     this.terminalCloseFailures = [];
@@ -699,6 +707,9 @@ struct DesktopWorkspace {
   private onPanelChanged(): void {
     if (this.workspaceFolderErrorScope !== undefined && this.workspaceFolderErrorScope.panel !== this.panel) {
       this.closeWorkspaceFolderError();
+    }
+    if (this.pendingWorkspaceOpen !== undefined && !this.workspaceFolderScopeCurrent(this.pendingWorkspaceOpen.scope)) {
+      this.abandonWorkspaceOpen(this.pendingWorkspaceOpen);
     }
     if (this.panel !== 'session') {
       this.resetSessionFeedbackNotices();
@@ -867,6 +878,7 @@ struct DesktopWorkspace {
     this.chatError = '';
     this.creating = false;
     this.pendingNewSession = undefined;
+    this.pendingWorkspaceOpen = undefined;
     this.workspaceBusy = false;
     this.busySessions = [];
     this.stoppingSessions = [];
@@ -876,9 +888,10 @@ struct DesktopWorkspace {
     }
     this.data = new DesktopWorkspaceData((snapshot: DesktopWorkspaceSnapshot): void => {
       this.error = snapshot.error;
-      if (!snapshot.ready) {
-        return;
+      if (snapshot.error.length > 0 && this.pendingWorkspaceOpen !== undefined) {
+        this.abandonWorkspaceOpen(this.pendingWorkspaceOpen);
       }
+      if (!snapshot.ready) { return; }
       const priorPins = new Set<string>(this.pinned);
       const newPins = this.ready ? snapshot.pinned.filter((id: string): boolean => !priorPins.has(id)) : [];
       this.archivedIds = new Set<string>(snapshot.archivedIds);
@@ -889,6 +902,7 @@ struct DesktopWorkspace {
       this.settleWorkspaceRemoval();
       if (!this.ready && this.data !== undefined) { this.restoreTerminalHolds(this.data, host, snapshot); }
       this.ready = true;
+      this.resumeWorkspaceOpen();
       if (this.stopArchivedAccess === undefined && this.archivedAccessTimer < 0 && snapshot.sessions.length > 0) {
         this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => { this.syncArchivedAccess(); }));
       }
@@ -3611,19 +3625,30 @@ struct DesktopWorkspace {
     this.revealWorkspace(group.id);
   }
 
-  private async addWorkspace(): Promise<void> {
+  /**
+   * The single system folder picker entry. All callers keep the settled-list
+   * gate except the landing picker's explicit add, which may also start while
+   * the host is still publishing its first baseline. A successful create while
+   * loading is parked until the authoritative workspace rows arrive.
+   */
+  private async addWorkspace(fromPicker: boolean = false): Promise<void> {
     const data = this.data;
     const ui = this.getUIContext();
     const context = ui.getHostContext();
-    if (!this.pageActive || data === undefined || !this.ready || context === undefined ||
-      this.workspaceBusy || this.workspaceFolderErrorScope !== undefined) {
+    const early = !this.ready && fromPicker && this.workspacePickerLoading();
+    if (!this.pageActive || data === undefined || context === undefined || (!this.ready && !early) ||
+      this.workspaceBusy || this.pendingWorkspaceOpen !== undefined ||
+      this.workspaceFolderErrorScope !== undefined) {
       return;
     }
-    const scope: DesktopWorkspaceFolderScope = { owner: data, selection: this.nativeSelectionVersion, panel: this.panel };
+    const scope: DesktopWorkspaceFolderScope = {
+      owner: data, selection: this.nativeSelectionVersion, panel: this.panel, picker: fromPicker
+    };
     this.workspaceBusy = true;
     try {
       const picked = await pickFolder(context);
-      if (picked.outcome === PickOutcome.CANCELLED || !this.workspaceFolderScopeCurrent(scope)) {
+      if (picked.outcome === PickOutcome.CANCELLED || !this.workspaceFolderScopeCurrent(scope) ||
+        (!this.ready && !this.workspacePickerLoading())) {
         return;
       }
       if (picked.outcome !== PickOutcome.PICKED || picked.path.length === 0) {
@@ -3642,15 +3667,45 @@ struct DesktopWorkspace {
       if (picked.reason.length > 0) {
         ui.getPromptAction().showToast({ message: picked.reason });
       }
+      if (!this.ready) {
+        if (!this.workspacePickerLoading()) { return; }
+        this.pendingWorkspaceOpen = { scope: scope, id: id };
+        return;
+      }
       this.revealWorkspace(id);
       await this.newSession(id);
     } catch (_) {
       this.showWorkspaceFolderError(scope, $r('app.string.desktop_experiment_action_failed'));
     } finally {
-      if (this.data === data) {
+      if (this.data === data && this.pendingWorkspaceOpen === undefined) {
         this.workspaceBusy = false;
       }
     }
+  }
+
+  /**
+   * Consume a parked create receipt after the authoritative workspace snapshot
+   * exists. A stale first frame can still omit the new row, so the receipt waits
+   * for the later upsert instead of being treated as an empty confirmation.
+   */
+  private resumeWorkspaceOpen(): void {
+    const pending = this.pendingWorkspaceOpen;
+    if (pending === undefined) { return; }
+    if (!this.workspaceFolderScopeCurrent(pending.scope) || this.error.length > 0) {
+      this.abandonWorkspaceOpen(pending);
+      return;
+    }
+    if (!this.groups.some((group: DesktopWorkspaceGroup): boolean => group.id === pending.id)) { return; }
+    this.pendingWorkspaceOpen = undefined;
+    this.workspaceBusy = false;
+    this.revealWorkspace(pending.id);
+    this.newSession(pending.id);
+  }
+
+  private abandonWorkspaceOpen(pending: DesktopWorkspaceOpenNavigation): void {
+    if (this.pendingWorkspaceOpen !== pending) { return; }
+    this.pendingWorkspaceOpen = undefined;
+    if (this.data === pending.scope.owner) { this.workspaceBusy = false; }
   }
 
   private workspaceFolderScopeCurrent(scope: DesktopWorkspaceFolderScope): boolean {
@@ -3665,7 +3720,7 @@ struct DesktopWorkspace {
       onRetry: (): void => {
         if (this.workspaceFolderErrorScope !== scope) { return; }
         this.closeWorkspaceFolderError();
-        if (this.workspaceFolderScopeCurrent(scope)) { this.addWorkspace(); }
+        if (this.workspaceFolderScopeCurrent(scope)) { this.addWorkspace(scope.picker); }
       } })
   }
 
@@ -6757,7 +6812,7 @@ struct DesktopWorkspace {
             selectedTitle: this.selectedWorkspaceTitle, locale: this.sessionMenuLanguage,
             openRequest: this.landingPickerRequest,
             onPick: (id: string): void => { this.newSession(id); },
-            onAdd: (): void => { this.addWorkspace(); } })
+            onAdd: (): void => { this.addWorkspace(true); } })
           if (this.landingPreset === 'cordis') {
             Row({ space: 6 }) {
               Image($r('app.media.dsh_agent_preset_outline')).width(14).height(14).supportSvg2(true)
