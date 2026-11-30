@@ -125,7 +125,8 @@ export struct DesktopInteractionPane {
 
   private enterAnswerFocus(): void {
     const request = this.request;
-    if (!this.mounted || this.collapsed || !request?.timed || !request.callId || request.questionHeld || this.focusedAnswer) {
+    if (!this.mounted || this.collapsed || !request?.timed || !request.callId || request.questionTimedOut ||
+      request.questionHeld || this.focusedAnswer) {
       return;
     }
     this.focusedAnswer = request.id;
@@ -213,7 +214,8 @@ export struct DesktopInteractionPane {
 
   private questionCanSubmit(): boolean {
     const request = this.request;
-    return request !== undefined && (!request.timed || !request.callId || request.waitReady === true);
+    return request !== undefined && !request.questionTimedOut &&
+      (!request.timed || !request.callId || request.waitReady === true);
   }
 
   private decideApplication(id: string, label: string): void {
@@ -435,6 +437,9 @@ export struct DesktopInteractionPane {
       }.layoutWeight(1).alignItems(HorizontalAlign.Start)
       if (this.request?.continued) {
         Text($r('app.string.desktop_question_continued')).fontSize(12).fontColor($r('sys.color.font_secondary'))
+      } else if (this.request?.questionTimedOut) {
+        Text($r('app.string.desktop_question_waiting_to_continue')).key('desktopQuestionWaitingToContinue')
+          .fontSize(12).fontColor($r('sys.color.font_secondary'))
       } else if (this.request?.timed && this.request?.waitReady && this.request?.questionHeld) {
         Text($r('app.string.desktop_question_held')).fontSize(12).fontColor($r('sys.color.font_secondary'))
       } else if (this.request?.waitPausedMs !== undefined || this.waitSeconds() > 0) {

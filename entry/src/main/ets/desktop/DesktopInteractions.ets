@@ -111,6 +111,7 @@ export interface DesktopInteraction {
   questionProgress?: DesktopQuestionProgress;
   questionHidden?: boolean;
   questionHeld?: boolean;
+  questionTimedOut?: boolean;
   questionReceipt?: DesktopQuestionReceiptPhase;
   questionError?: string;
   waitReady?: boolean;
@@ -469,7 +470,7 @@ export class DesktopInteractions {
           receipt.phase = 'resubmit';
           receipt.releaseSender();
         }
-        if (foreground !== undefined && this.foregroundClaim(foreground)?.phase === 'closed') {
+        if (foreground !== undefined && (foreground.questionTimedOut || this.foregroundClaim(foreground)?.phase === 'closed')) {
           this.retireContinuedForeground(foreground);
         }
         rows.push({
@@ -689,13 +690,13 @@ export class DesktopInteractions {
 
   saveQuestion(id: string, progress: DesktopQuestionProgress, engage: boolean): void {
     const row = this.questionRow(id);
-    if (row === undefined || this.pendingReceipt(row) !== undefined || this.settling.has(row) ||
+    if (row === undefined || this.pendingReceipt(row) !== undefined || (this.settling.has(row) && !row.questionTimedOut) ||
       this.answeringContinued(row)) { return; }
     const state = this.questionState(row);
     state.progress = progress;
     const hadError = !!state.error;
     state.error = '';
-    const startedHold = engage && row.timed && !state.held;
+    const startedHold = engage && row.timed && !row.questionTimedOut && !state.held;
     if (startedHold) { state.held = true; }
     this.persistQuestion(row, state);
     if (startedHold || hadError) { this.publish(); }
@@ -703,7 +704,7 @@ export class DesktopInteractions {
 
   holdQuestion(id: string): void {
     const row = this.questionRow(id);
-    if (row?.timed !== true) { return; }
+    if (row?.timed !== true || row.questionTimedOut) { return; }
     const state = this.questionState(row);
     if (state.held) { return; }
     state.held = true;
@@ -714,7 +715,7 @@ export class DesktopInteractions {
   setQuestionFocus(id: string, focused: boolean): void {
     if (focused) {
       const row = this.events.get(id);
-      if (id === this.questionFocus || row?.sessionId !== this.selected || !row.timed || !row.callId ||
+      if (id === this.questionFocus || row?.sessionId !== this.selected || !row.timed || !row.callId || row.questionTimedOut ||
         this.pendingReceipt(row) !== undefined) { return; }
       const state = this.readQuestionState(row);
       if (state?.held || state?.hidden) { return; }
@@ -730,7 +731,7 @@ export class DesktopInteractions {
     const row = this.questionRow(id);
     if (row === undefined) { return '这项提问已结束'; }
     if (row.applicationApproval !== undefined) { return '请在审批卡中选择权限范围'; }
-    if (this.pendingReceipt(row) !== undefined || this.settling.has(row) ||
+    if (this.pendingReceipt(row) !== undefined || (this.settling.has(row) && !row.questionTimedOut) ||
       this.answeringContinued(row)) { return '正在提交这项回答'; }
     if (row.callId) {
       this.questionState(row).hidden = true;
@@ -744,7 +745,8 @@ export class DesktopInteractions {
   reopenQuestion(id: string): void {
     const row = this.questionRow(id);
     if (row === undefined) { return; }
-    if (this.pendingReceipt(row) === undefined && !this.settling.has(row) && !this.answeringContinued(row)) {
+    if (this.pendingReceipt(row) === undefined && (!this.settling.has(row) || row.questionTimedOut) &&
+      !this.answeringContinued(row)) {
       const state = this.questionState(row);
       state.hidden = false;
       state.submitted = false;
@@ -765,6 +767,7 @@ export class DesktopInteractions {
     if (event === undefined) {
       return '这项提问已结束';
     }
+    if (event.questionTimedOut) { return '当前无法提交，请稍候再试'; }
     const approval = event.applicationApproval;
     if (approval !== undefined && !preservesApplicationApproval(approval, answers)) {
       return '这项审批仅接受明确的权限决定';
@@ -853,14 +856,14 @@ export class DesktopInteractions {
     });
     this.settling.set(event, releaseSender);
     if (event.kind === 'approval') { event.approvalError = ''; }
-    this.setQuestionDecisionError(event, '');
+    if (!event.questionTimedOut) { this.setQuestionDecisionError(event, ''); }
     const presentOperation = event.kind === 'approval' || event.applicationApproval !== undefined ||
-      event.planReview !== undefined || desktopIsOrdinaryQuestion(event);
+      event.planReview !== undefined || (desktopIsOrdinaryQuestion(event) && !event.questionTimedOut);
     if (presentOperation) { this.publish(); }
     const error = await Promise.race<Promise<string>[]>([this.send(id, kind, value), withdrawn]);
     if (this.settling.get(event) !== releaseSender) { return ''; }
     this.settling.delete(event);
-    if (error.length === 0 && this.events.get(id) === event && this.events.delete(id)) {
+    if (error.length === 0 && !event.questionTimedOut && this.events.get(id) === event && this.events.delete(id)) {
       if (clearDraft) { this.forgetQuestion(this.questionKey(event), false); }
       this.publish();
     } else if (presentOperation && this.events.get(id) === event) {
@@ -948,7 +951,7 @@ export class DesktopInteractions {
       if (row.sessionId !== this.selected || !row.timed || !row.callId || this.retainedClaims.has(row.id) ||
         !this.canKeepClaim(row)) { continue; }
       const existing = this.waitClaims.get(row.id);
-      if (existing === undefined && claims.has(row.id)) { continue; }
+      if (existing === undefined && (row.questionTimedOut || claims.has(row.id))) { continue; }
       const claim: DesktopQuestionWaitClaim = existing ?? {
         row: row, phase: 'opening', deadline: 0, timer: -1, focused: false
       };
@@ -1002,7 +1005,8 @@ export class DesktopInteractions {
       const state = this.readQuestionState(row);
       const claim = claims.get(row.id) ?? this.retainedClaims.get(row.id);
       const receipt = this.questionReceipts.get(this.questionKey(row));
-      const localSettlement = (row.planReview !== undefined || desktopIsOrdinaryQuestion(row)) && this.settling.has(row);
+      const localSettlement = (row.planReview !== undefined || desktopIsOrdinaryQuestion(row)) &&
+        !row.questionTimedOut && this.settling.has(row);
       const phase = this.answeringContinued(row) || localSettlement ? 'sending' :
         row.continued ? (receipt?.phase === 'resubmit' ? receipt.phase : undefined) : this.pendingReceipt(row)?.phase;
       return { id: row.id, sessionId: row.sessionId, callId: row.callId, tool: row.tool, reason: row.reason,
@@ -1014,7 +1018,7 @@ export class DesktopInteractions {
         applicationApprovalCopy: row.applicationApproval === undefined ? undefined :
           applicationApprovalCopy(row.applicationApproval, (this.owner ?? this).locale),
         questionProgress: state?.progress, questionHidden: state?.hidden === true || state?.submitted === true,
-        questionHeld: state?.held,
+        questionHeld: state?.held, questionTimedOut: row.questionTimedOut,
         waitReady: claim?.phase === 'ready', waitDeadline: claim?.deadline, waitPausedMs: claim?.pausedMs };
     }));
   }
@@ -1061,8 +1065,9 @@ export class DesktopInteractions {
     claim.deadline = Date.now() + remaining;
     claim.timer = setTimeout((): void => {
       if (this.events.get(row.id) !== row || this.waitClaims.get(row.id) !== claim || claim.focused ||
-        this.readQuestionState(row)?.held === true) { return; }
+        row.questionTimedOut || this.readQuestionState(row)?.held === true) { return; }
       claim.phase = 'closed';
+      row.questionTimedOut = true;
       this.clearCountdown(claim);
       this.rejectQuestion(row.id, 'ASK_TIMED_OUT', 'ask_user_question timed out before the user answered')
         .then((error: string): void => {

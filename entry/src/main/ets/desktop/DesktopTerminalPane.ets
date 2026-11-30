@@ -227,14 +227,25 @@ export struct DesktopTerminalPane {
   private altCursorPress?: TerminalAltCursorPress;
   private linkDialog?: TerminalLinkPress;
   private linkDialogId: number = -1;
+  private terminalViewportWindow?: window.Window;
+  private terminalFitTimer: number = -1;
+  private terminalKeyboardOpen: boolean = false;
+  private readonly terminalAvoidChanged = (options: window.AvoidAreaOptions): void => {
+    if (options.type !== window.AvoidAreaType.TYPE_KEYBOARD || this.terminalViewportWindow === undefined) { return; }
+    this.terminalKeyboardOpen = options.area.bottomRect.height > 0;
+    if (!this.terminalKeyboardOpen) { this.scheduleTerminalFit(); }
+  };
+
 
   aboutToAppear(): void {
     this.active = true;
     this.canvasFontFamily = this.resolveCanvasFontFamily();
+    this.observeTerminalViewport();
     this.reloadSession();
   }
 
   aboutToDisappear(): void {
+    this.stopTerminalViewport();
     this.resetMouse(true);
     this.resetScrollback();
     this.resetTerminalLinks();
@@ -313,6 +324,7 @@ export struct DesktopTerminalPane {
   private visibilityChanged(): void {
     if (!this.active) { return; }
     if (!this.shown) {
+      this.stopTerminalViewport();
       this.resetMouse(true);
       this.resetScrollback();
       this.resetTerminalLinks();
@@ -321,6 +333,7 @@ export struct DesktopTerminalPane {
       clearTimeout(this.focusTimer);
       this.setCursorPaint(undefined);
     }
+    if (this.shown) { this.observeTerminalViewport(); }
     if (this.shown && this.client === undefined) { this.reloadSession(); }
     else { this.client?.setShown(this.shown); }
   }
@@ -1148,7 +1161,43 @@ export struct DesktopTerminalPane {
     return true;
   }
 
+  private observeTerminalViewport(): void {
+    if (!this.shown || this.terminalViewportWindow !== undefined) { return; }
+    try {
+      const name = this.getUIContext().getWindowName();
+      if (name === undefined) { return; }
+      const owner = window.findWindow(name);
+      owner.on('avoidAreaChange', this.terminalAvoidChanged);
+      this.terminalViewportWindow = owner;
+    } catch (_) {}
+  }
+
+  private stopTerminalViewport(): void {
+    clearTimeout(this.terminalFitTimer);
+    this.terminalFitTimer = -1;
+    try { this.terminalViewportWindow?.off('avoidAreaChange', this.terminalAvoidChanged); } catch (_) {}
+    this.terminalViewportWindow = undefined;
+    this.terminalKeyboardOpen = false;
+  }
+
+  private scheduleTerminalFit(): void {
+    if (!this.active || !this.shown || this.terminalFitTimer >= 0) { return; }
+    this.terminalFitTimer = setTimeout((): void => {
+      this.terminalFitTimer = -1;
+      this.fit();
+    }, 16);
+  }
+
+  private keyboardObscuresTerminal(): boolean {
+    if (this.terminalKeyboardOpen) { return true; }
+    try {
+      // Layout can report the smaller viewport before avoidAreaChange has been delivered.
+      return (this.terminalViewportWindow?.getWindowAvoidArea(window.AvoidAreaType.TYPE_KEYBOARD).bottomRect.height ?? 0) > 0;
+    } catch (_) { return false; }
+  }
+
   private fit(): void {
+    if (!this.shown || this.keyboardObscuresTerminal()) { return; }
     const rightInset = this.state?.hasScrollback === false ? INSET : DESKTOP_TERMINAL_SCROLLBAR_WIDTH;
     if (!this.measured || this.canvasWidth <= INSET + rightInset || this.canvasHeight <= INSET * 2) {
       return;
@@ -1589,7 +1638,7 @@ export struct DesktopTerminalPane {
         .onAreaChange((_previous: Area, area: Area): void => {
           this.canvasWidth = Number(area.width);
           this.canvasHeight = Number(area.height);
-          this.fit();
+          this.scheduleTerminalFit();
           this.draw();
         })
         .key('desktopTerminalScreen').accessibilityText('终端屏幕')

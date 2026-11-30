@@ -628,6 +628,7 @@
     { "name": "desktop_shortcut_approval_allow", "value": "允许" },
     { "name": "desktop_shortcut_conflict", "value": "已被「%s」占用" },
     { "name": "desktop_question_continued", "value": "已继续工作，仍可回答" },
+    { "name": "desktop_question_waiting_to_continue", "value": "倒计时已结束，等待继续答复" },
     { "name": "desktop_question_held", "value": "会一直等你回答" },
     { "name": "desktop_question_countdown", "value": "%d 秒后继续工作" },
     { "name": "desktop_question_paused", "value": "已暂停 · 剩余 %d 秒" },

@@ -5426,21 +5426,25 @@ struct DesktopWorkspace {
   private dockTabMenu(index: number, tab: DesktopDockTab): MenuElement[] {
     const session = this.sessionId;
     const data = this.data;
+    const anchor = this.dockStoredTab(index, tab.id);
+    if (anchor === undefined) { return []; }
     const guarded = (action: () => void): (() => void) => (): void => {
+      const current = this.dockStoredTab(index, anchor.id);
       if (!this.pageActive || this.panel !== 'session' || !this.rightDock.expanded ||
-        session !== this.sessionId || data !== this.data || this.dockStoredTab(index, tab.id) === undefined) { return; }
+        session !== this.sessionId || data !== this.data || current === undefined ||
+        current.terminalId !== anchor.terminalId) { return; }
       if (this.isDockTabContext(index, tab.id)) { this.dockTabContext = undefined; }
       action();
     };
     const items: MenuElement[] = [];
-    if (this.dockStoredTab(index, tab.id)?.terminalId) {
+    if (anchor.terminalId) {
       items.push({ value: $r('app.string.desktop_terminal_rename_action'), action: guarded((): void => {
         this.startTerminalRename(index, tab.id);
       }) });
     }
     if (this.rightDock.panes.length === 2) {
       items.push({ value: '移到另一侧', action: guarded((): void => {
-        this.setDock(desktopDockMoveTab(this.rightDock, index, tab.id));
+        if (this.rightDock.panes.length === 2) { this.setDock(desktopDockMoveTab(this.rightDock, index, tab.id)); }
       }) });
     } else if (this.canSplitDock()) {
       items.push({ value: '向右分屏', action: guarded((): void => {
@@ -5454,23 +5458,31 @@ struct DesktopWorkspace {
     }) });
     const tabs = this.rightDock.panes[index]?.tabs ?? [];
     const position = tabs.findIndex((item: DesktopDockTab): boolean => item.id === tab.id);
-    const others = tabs.filter((item: DesktopDockTab): boolean => item.id !== tab.id);
-    const right = position < 0 ? [] : tabs.slice(position + 1);
+    const close = this.dockTabMayClose(index, anchor);
+    const closeable = (item: DesktopDockTab): boolean => this.dockTabMayClose(index, item);
+    const others = tabs.filter((item: DesktopDockTab): boolean => item.id !== anchor.id && closeable(item));
+    if (!close && others.length === 0) { return items; }
+    const right = position < 0 ? [] : tabs.slice(position + 1).filter(closeable);
     items.push({ value: $r('app.string.desktop_dock_close_tab'), icon: $r('app.media.dsh_dock_close'),
+      enabled: close,
       action: guarded((): void => this.closeDockTab(index, tab.id)) });
     items.push({ value: $r('app.string.desktop_dock_close_others'), enabled: others.length > 0,
-      action: guarded((): void => this.closeDockTabs(index, others)) });
+      action: guarded((): void => this.closeDockTabs(index, anchor, others)) });
     if (right.length > 0) {
       items.push({ value: $r('app.string.desktop_dock_close_right'),
-        action: guarded((): void => this.closeDockTabs(index, right)) });
+        action: guarded((): void => this.closeDockTabs(index, anchor, right)) });
     }
     return items;
   }
 
-  private closeDockTabs(pane: number, targets: DesktopDockTab[]): void {
+  private closeDockTabs(pane: number, anchor: DesktopDockTab, targets: DesktopDockTab[]): void {
     for (const target of targets) {
+      const currentAnchor = this.dockStoredTab(pane, anchor.id);
+      if (currentAnchor === undefined || currentAnchor.terminalId !== anchor.terminalId) { return; }
       const tab = this.dockStoredTab(pane, target.id);
-      if (tab !== undefined && tab.terminalId === target.terminalId) { this.closeDockTab(pane, target.id); }
+      if (tab !== undefined && tab.terminalId === target.terminalId && this.dockTabMayClose(pane, tab)) {
+        this.closeDockTab(pane, target.id);
+      }
     }
   }
 

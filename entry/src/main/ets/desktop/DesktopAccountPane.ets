@@ -1,4 +1,5 @@
 import { accessibility } from '@kit.AccessibilityKit';
+import { KeyCode } from '@kit.InputKit';
 import { resourceManager } from '@kit.LocalizationKit';
 import { getNumber, getRecord, getString } from 'connection';
 import { copyText, openExternalUrl } from 'platform';
@@ -91,6 +92,7 @@ export struct DesktopAccountPane {
   @State private signOutFailed: boolean = false;
 
   private signOutImpactChecking: boolean = false;
+  private escapeHeld: boolean = false;
   private active: boolean = false;
   private successClosed: boolean = false;
   private actionStarted: boolean = false;
@@ -361,6 +363,17 @@ export struct DesktopAccountPane {
     } else { this.finish(); }
   }
 
+  private handleDialogKey(event: KeyEvent): boolean {
+    if (!this.active || event.keyCode !== KeyCode.KEYCODE_ESCAPE) { return false; }
+    event.stopPropagation();
+    if (event.type === KeyType.Up) { this.escapeHeld = false; }
+    else if (event.type === KeyType.Down && !this.escapeHeld) {
+      this.escapeHeld = true;
+      this.dismiss();
+    }
+    return true;
+  }
+
   private failedSignIn(): boolean {
     return this.phase === 'failed' || this.failure.length > 0 || this.fallbackFailed;
   }
@@ -498,5 +511,6 @@ export struct DesktopAccountPane {
         Text($r('app.string.desktop_account_browser_unavailable')).fontSize(13).fontColor($r('sys.color.warning'))
       }
     }.padding(24).width('100%').alignItems(HorizontalAlign.Start)
+      .focusable(true).defaultFocus(true).onKeyEvent((event: KeyEvent): boolean => this.handleDialogKey(event))
   }
 }
