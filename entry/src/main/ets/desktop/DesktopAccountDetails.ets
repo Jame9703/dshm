@@ -87,6 +87,8 @@ export class DesktopAccountDetails {
     let id = '';
     try {
       const result = await this.host.call('account/getProfile', params);
+      // The Host returns null when the grant changes during the read. The account watch owns that transition.
+      if (result.ok && result.value === null) { return; }
       if (result.ok) {
         profile = desktopAccountSettingsProfile(result.value);
         if (profile !== undefined) { id = getString(getRecord(result.value, 'value'), 'id') ?? ''; }
@@ -104,6 +106,7 @@ export class DesktopAccountDetails {
     let balances: DesktopAccountSettingsBalances | undefined;
     try {
       const result = await this.host.call('account/getBalance', params);
+      if (result.ok && result.value === null) { return; }
       if (result.ok) { balances = desktopAccountSettingsBalances(result.value); }
     } catch (_) {}
     if (!this.active || generation !== this.generation) { return; }

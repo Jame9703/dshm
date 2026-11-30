@@ -57,6 +57,7 @@ export struct DesktopInteractionPane {
   private composingCustom: boolean = false;
   private readonly customEnterPresses: Set<string> = new Set<string>();
   private optionKeyCode: number = -1;
+  private optionKeyDevice: number = -1;
   private optionKeyTarget: string = '';
   private readonly focusInstance: number = nextQuestionFocusInstance++;
   private readonly focusedQuestions: Set<number> = new Set<number>();
@@ -454,18 +455,25 @@ export struct DesktopInteractionPane {
 
   private resetOptionKey(): void {
     this.optionKeyCode = -1;
+    this.optionKeyDevice = -1;
     this.optionKeyTarget = '';
   }
 
-  private optionKey(question: DesktopQuestion, option: DesktopQuestionOption, index: number, event: KeyEvent): boolean {
-    const code = event.keyCode;
+  private optionKey(question: DesktopQuestion, option: DesktopQuestionOption, index: number,
+    code: number, type: KeyType, deviceId: number): boolean {
     const enter = code === KeyCode.KEYCODE_ENTER || code === KeyCode.KEYCODE_NUMPAD_ENTER;
     if (!enter && code !== KeyCode.KEYCODE_SPACE) { return false; }
+    const samePress = this.optionKeyCode === code && this.optionKeyDevice === deviceId;
+    if (type === KeyType.CANCEL) {
+      if (samePress) { this.resetOptionKey(); }
+      return true;
+    }
     const target = `${this.request?.id ?? ''}:${this.questionIndex}:${question.id}:${index}`;
-    if (event.type === KeyType.Down && this.optionKeyCode === -1 && !this.questionLocked()) {
+    if (type === KeyType.Down && this.optionKeyCode === -1 && !this.questionLocked()) {
       this.optionKeyCode = code;
+      this.optionKeyDevice = deviceId;
       this.optionKeyTarget = target;
-    } else if (event.type === KeyType.Up && this.optionKeyCode === code) {
+    } else if (type === KeyType.Up && samePress) {
       const active = this.optionKeyTarget === target && !this.questionLocked();
       this.resetOptionKey();
       if (active) {
@@ -660,7 +668,8 @@ export struct DesktopInteractionPane {
       .accessibilityRole(question.multi ? AccessibilityRoleType.CHECKBOX : AccessibilityRoleType.RADIO)
       .accessibilityChecked(this.selected(option.label)).enabled(!this.questionLocked())
       .onBlur((): void => { this.resetOptionKey(); })
-      .onKeyEvent((event: KeyEvent): boolean => this.optionKey(question, option, index, event))
+      .onKeyEvent((event: KeyEvent): boolean =>
+        this.optionKey(question, option, index, event.keyCode, event.type, event.deviceId))
       .onClick((event: ClickEvent): void => {
         if (event.source !== SourceType.KEY) { this.select(question, option.label); }
       })
