@@ -163,6 +163,7 @@ export struct DesktopConversationPane {
   onSubagentParent: (child: DesktopSubagentEntry) => void = (): void => {};
   onOpenMain: () => void = (): void => {};
   @Prop title: ResourceStr = '';
+  @Prop sessionTitleActions: MenuElement[] = [];
   @Prop workspaceTitle: ResourceStr = '';
   @Prop sessionDirectory: string = '';
   @Prop workspaceDirectory: string = '';
@@ -382,6 +383,10 @@ export struct DesktopConversationPane {
   @State private highlight: number = 0;
   @State private riskPreset: string = '';
   @State private permissionMenuOpen: boolean = false;
+  @State private sessionTitleContextOwner: string = '';
+  private sessionTitleContextSerial: number = 0;
+  private sessionTitleContextOffset: Position = { x: 0, y: 0 };
+  private sessionTitleHeight: number = 0;
   private permissionCatalogVersion: number = -1;
   private footerPermissionOwner: string = '';
   private footerPermissionVersion: number = -1;
@@ -450,6 +455,7 @@ export struct DesktopConversationPane {
 
   aboutToDisappear(): void {
     this.stopSequence.reset();
+    this.closeSessionTitleContext();
     this.resetComposerEnter();
     this.cancelConversationWidth();
     this.closeSessionPanelOverlay(false);
@@ -496,6 +502,7 @@ export struct DesktopConversationPane {
     const preparing = this.snapshot?.preparingTool ?? '';
     this.updateWorkflowViews();
     if (id !== this.sessionId) {
+      this.closeSessionTitleContext();
       this.cancelConversationWidth();
       this.closeSessionPanelOverlay(false);
       this.sessionPanelJobCount = 0;
@@ -2612,6 +2619,59 @@ export struct DesktopConversationPane {
     ];
   }
 
+  private closeSessionTitleContext(): void {
+    this.sessionTitleContextSerial++;
+    this.sessionTitleContextOwner = '';
+  }
+
+  private openSessionTitleContext(offset: Position): boolean {
+    const owner = this.sessionId;
+    if (!owner || this.snapshot?.sessionId !== owner || this.snapshot?.loading !== false ||
+      this.sessionTitleActions.length === 0) { return false; }
+    if (this.sessionTitleContextOwner === owner) { return true; }
+    try { this.getUIContext().getFocusController().requestFocus(this.composerFocusId + '-title'); } catch (_) {}
+    this.sessionTitleContextSerial++;
+    this.sessionTitleContextOffset = offset;
+    this.sessionTitleContextOwner = owner;
+    return true;
+  }
+
+  private sessionTitleContextMouse(event: MouseEvent): void {
+    if (event.button !== MouseButton.Right) { return; }
+    if (event.action === MouseAction.Press) { event.stopPropagation(); }
+    if (event.action === MouseAction.Release && this.openSessionTitleContext({ x: event.x, y: event.y - this.sessionTitleHeight })) {
+      event.stopPropagation();
+    }
+  }
+
+  private sessionTitleContextKey(event: KeyEvent): boolean {
+    if (event.type !== KeyType.Down || event.metaKey === 1 || event.getModifierKeyState?.(['Alt']) === true ||
+      event.getModifierKeyState?.(['Ctrl']) === true || !(event.keyCode === KeyCode.KEYCODE_MENU ||
+        (event.keyCode === KeyCode.KEYCODE_F10 && event.getModifierKeyState?.(['Shift']) === true))) { return false; }
+    return this.openSessionTitleContext({ x: 0, y: 0 });
+  }
+
+  private sessionTitleContextItems(): MenuElement[] {
+    const owner = this.sessionTitleContextOwner;
+    const serial = this.sessionTitleContextSerial;
+    if (!owner || owner !== this.sessionId || owner !== this.snapshot?.sessionId) { return []; }
+    return this.sessionTitleActions.map((item: MenuElement): MenuElement => ({ value: item.value, icon: item.icon,
+      symbolIcon: item.symbolIcon, enabled: item.enabled, action: (): void => {
+        if (serial === this.sessionTitleContextSerial && owner === this.sessionId && owner === this.snapshot?.sessionId &&
+          item.enabled !== false) { item.action(); }
+      } }));
+  }
+
+  private sessionTitleContextOptions(): MenuOptions {
+    const options = desktopMenuOptions(Placement.BottomLeft);
+    const serial = this.sessionTitleContextSerial;
+    options.offset = this.sessionTitleContextOffset;
+    options.onDisappear = (): void => {
+      if (serial === this.sessionTitleContextSerial) { this.sessionTitleContextOwner = ''; }
+    };
+    return options;
+  }
+
   @Builder
   private ViewTab(label: Resource, trajectory: boolean, key: string) {
     Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
@@ -3369,6 +3429,17 @@ export struct DesktopConversationPane {
         Column({ space: 2 }) {
           Text(this.title).fontSize(15).fontWeight(FontWeight.Medium)
             .fontColor($r('sys.color.font_primary')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+            .key('desktopConversationTitleMenu').id(this.composerFocusId + '-title')
+            .focusable(this.sessionTitleActions.length > 0).tabIndex(0).focusOnTouch(false)
+            .onAreaChange((_previous: Area, area: Area): void => { this.sessionTitleHeight = Number(area.height); })
+            .onMouse((event: MouseEvent): void => { this.sessionTitleContextMouse(event); })
+            .onKeyPreIme((event: KeyEvent): boolean => this.sessionTitleContextKey(event))
+            .priorityGesture(LongPressGesture({ duration: 420 }).allowedTypes([SourceTool.Finger, SourceTool.Pen])
+              .onAction((event: GestureEvent): void => {
+                const point = event.fingerList[0];
+                if (point !== undefined) { this.openSessionTitleContext({ x: point.localX, y: point.localY - this.sessionTitleHeight }); }
+              }))
+            .bindMenu(this.sessionTitleContextOwner !== '', this.sessionTitleContextItems(), this.sessionTitleContextOptions())
           if (this.workspaceTitle !== '') {
             Text(this.workspaceTitle).fontSize(12).fontColor($r('sys.color.font_secondary'))
               .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })

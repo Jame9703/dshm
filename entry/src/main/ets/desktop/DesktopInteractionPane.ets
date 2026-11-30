@@ -157,6 +157,13 @@ export struct DesktopInteractionPane {
       .key('desktopPlanApprovalConsequence').accessibilityLevel('no').hitTestBehavior(HitTestMode.None)
   }
 
+  private decidePlanReview(approve: boolean): void {
+    const request = this.request;
+    if (request?.planReview === undefined || this.questionLocked()) { return; }
+    this.planApprovalHovered = false;
+    this.onPlanDecision(request.id, approve);
+  }
+
   @Builder
   private PlanReview() {
     Column({ space: 10 }) {
@@ -177,17 +184,17 @@ export struct DesktopInteractionPane {
           .maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis })
       }
       Row({ space: 8 }) {
-        Blank()
+        if (this.request?.questionError) {
+          Text(this.request?.questionError ?? '').key('desktopPlanReviewError').layoutWeight(1)
+            .fontSize(12).fontColor($r('sys.color.warning'))
+        } else { Blank() }
         Button($r('app.string.desktop_plan_review_discuss'), { buttonStyle: ButtonStyleMode.TEXTUAL })
           .key('desktopPlanReviewDiscuss').enabled(!this.questionLocked())
-          .onClick((): void => { this.onPlanDecision(this.request?.id ?? '', false); })
+          .onClick((): void => { this.decidePlanReview(false); })
         Button($r('app.string.desktop_plan_review_approve')).key('desktopPlanReviewApprove').enabled(!this.questionLocked())
           .accessibilityDescription(this.request?.planReview?.approveDescription ?? '')
           .onHover((hovered: boolean): void => { this.planApprovalHovered = hovered; })
-          .onClick((): void => {
-            this.planApprovalHovered = false;
-            this.onPlanDecision(this.request?.id ?? '', true);
-          })
+          .onClick((): void => { this.decidePlanReview(true); })
           .bindPopup(this.planApprovalHovered && !this.questionLocked() && !!this.request?.planReview?.approveDescription,
             { builder: this.PlanApprovalTooltip(), placement: Placement.Top, targetSpace: 6, enableArrow: false,
               focusable: false, mask: false, autoCancel: false,
@@ -200,7 +207,8 @@ export struct DesktopInteractionPane {
 
   private questionLocked(): boolean {
     const phase = this.request?.questionReceipt;
-    return (this.busy && !desktopIsOrdinaryQuestion(this.request)) || (phase !== undefined && phase !== 'resubmit');
+    return (this.busy && this.request?.planReview === undefined && !desktopIsOrdinaryQuestion(this.request)) ||
+      (phase !== undefined && phase !== 'resubmit');
   }
 
   private questionCanSubmit(): boolean {

@@ -77,6 +77,7 @@ export struct DesktopDockChatPane {
   @Prop stopping: boolean = false;
   @Prop forking: boolean = false;
   @Prop replyForkAllowed: boolean = false;
+  @Prop sessionTitleActions: MenuElement[] = [];
   @Prop summaries: SessionListItem[] = [];
   @State private snapshot?: DesktopConversationSnapshot = undefined;
   @State private interactions: DesktopInteraction[] = [];
@@ -195,7 +196,7 @@ export struct DesktopDockChatPane {
       if (this.snapshot !== undefined && this.target !== undefined) {
         DesktopConversationPane({ host: this.data?.actions, cordis: this.data?.cordis, replyMedia: this.replyMedia,
           developerTools: this.developerTools,
-          snapshot: this.snapshot, embedded: true,
+          snapshot: this.snapshot, embedded: true, sessionTitleActions: this.sessionTitleActions,
           timelineDecimals: this.timelineDecimals, timelineSegmented: this.timelineSegmented,
           onTimelineDockToggle: (owner: string, tree: string): void => {
             const target = this.target;
@@ -280,8 +281,13 @@ export struct DesktopDockChatPane {
             this.binding?.interactions.closeQuestion(request);
           },
           onQuestionResume: (request: string): void => { this.binding?.interactions.reopenQuestion(request); },
-          onPlanDecision: (request: string, accept: boolean): void => { this.run((binding): Promise<string> =>
-            accept ? binding.interactions.approvePlanReview(request) : binding.interactions.dismissPlanReview(request)); },
+          onPlanDecision: (request: string, accept: boolean): void => {
+            const interactions = this.binding?.interactions;
+            if (interactions !== undefined) {
+              if (accept) { interactions.approvePlanReview(request); }
+              else { interactions.dismissPlanReview(request); }
+            }
+          },
           onPlanResume: (request: string): void => { this.binding?.interactions.reopenPlanReview(request); },
           onExitPlanMode: (id: string): Promise<string> => this.target?.id === id ?
             this.binding?.conversation.exitPlanMode(id) ?? Promise.resolve('') : Promise.resolve(''),

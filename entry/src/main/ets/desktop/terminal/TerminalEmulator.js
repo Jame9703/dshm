@@ -424,6 +424,9 @@ class TerminalEmulator {
     const buffer = terminal.buffer.active;
     const cell = buffer.getNullCell();
     const lines = terminal._core.buffer.lines;
+    let lastForeground;
+    let lastBackground;
+    let paintColors;
     const rows = [];
     for (let y = 0; y < terminal.rows; y++) {
       const line = lines.get(buffer.viewportY + y);
@@ -442,7 +445,14 @@ class TerminalEmulator {
           const strike = cell.isStrikethrough() !== 0;
           // Untouched cells inherit the canvas background. Inverse, colored and decorated blanks still paint.
           if (!text && !underlineStyle && !overline && !strike && !cell.isInverse() && cell.isBgDefault()) continue;
-          const [foreground, background, foregroundRgb, backgroundRgb, foregroundIsRgb] = colors(cell, this.colorOverrides);
+          // The packed foreground and background contain all the inputs used by colors().
+          // Keep the reuse within this frame because OSC commands can change the palette.
+          if (cell.fg !== lastForeground || cell.bg !== lastBackground) {
+            lastForeground = cell.fg;
+            lastBackground = cell.bg;
+            paintColors = colors(cell, this.colorOverrides);
+          }
+          const [foreground, background, foregroundRgb, backgroundRgb, foregroundIsRgb] = paintColors;
           runs.push({ column, cells: width, text, foreground, background, foregroundRgb, backgroundRgb,
             foregroundIsRgb, glyph: cell.getCode(), underlineStyle, overline, strike,
             underlineColor: underlineStyle ? underlineColor(cell, this.colorOverrides) : '',

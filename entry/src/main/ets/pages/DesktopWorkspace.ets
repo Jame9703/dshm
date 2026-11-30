@@ -1383,7 +1383,7 @@ struct DesktopWorkspace {
     }));
   }
 
-  private sessionActions(session: SessionListItem): MenuElement[] {
+  private sessionActions(session: SessionListItem, header: boolean = false): MenuElement[] {
     const actions: MenuElement[] = [];
     const owner = this.data;
     const archived = this.archivedIds.includes(session.id);
@@ -1400,33 +1400,45 @@ struct DesktopWorkspace {
     const pinned = this.pinned.includes(session.id);
     const unread = this.unreadSession(session.id) !== undefined;
     if (!archived) {
-      actions.push({ value: '在右侧打开', icon: $r('app.media.sidebar_toggle'),
-        enabled: !!this.sessionId && session.id !== this.sessionId,
-        action: (): void => { this.showDockChat({ id: session.id, subagent: desktopSubagentFromSummary(session) }, session.title); } });
-      append(this.sessionRowPinEndpoint(session.id), { value: pinned ? '取消置顶' : '置顶会话',
+      if (!header) {
+        actions.push({ value: '在右侧打开', icon: $r('app.media.sidebar_toggle'),
+          enabled: !!this.sessionId && session.id !== this.sessionId,
+          action: (): void => { this.showDockChat({ id: session.id, subagent: desktopSubagentFromSummary(session) }, session.title); } });
+      }
+      append(this.sessionRowPinEndpoint(session.id), { value: pinned ? $r('app.string.desktop_session_menu_unpin') :
+        $r('app.string.desktop_session_menu_pin'),
         icon: pinned ? $r('app.media.dsh_session_pin_fill') : $r('app.media.dsh_session_pin_outline'), action: (): void => {
           this.activateSessionRowAction(session, pinned ? WORKSPACE_UNPIN_SESSION_ENDPOINT : WORKSPACE_PIN_SESSION_ENDPOINT);
         } });
     }
-    append(SESSION_RENAME_ENDPOINT, { value: '重命名会话', icon: $r('app.media.dsh_dock_edit'),
+    append(SESSION_RENAME_ENDPOINT, { value: header ? $r('app.string.desktop_workspace_rename_confirm') :
+      $r('app.string.desktop_session_rename_title'), icon: $r('app.media.dsh_dock_edit'),
       action: (): void => { this.showRename(session.id, false, sessionListStoredTitle(session)); } });
     if (!archived) {
-      append(SESSION_STATUS_MARK_ENDPOINT, { value: unread ? '标为已读' : '标为未读', enabled: this.readingReady,
+      append(SESSION_STATUS_MARK_ENDPOINT, { value: unread ? $r('app.string.desktop_session_menu_mark_read') :
+        $r('app.string.desktop_session_menu_mark_unread'), enabled: this.readingReady,
         icon: unread ? $r('app.media.dsh_session_mail_read_outline') : $r('app.media.dsh_session_mail_unread_outline'),
         action: (): void => { this.markReading(session.id, !unread); } });
     }
-    append(SESSION_FORK_ENDPOINT, { value: '分叉会话', icon: $r('app.media.dsh_session_branch_outline'),
+    append(SESSION_FORK_ENDPOINT, { value: $r('app.string.desktop_session_menu_fork'), icon: $r('app.media.dsh_session_branch_outline'),
       action: (): void => { this.forkFrom(session.id); } });
-    actions.push({ value: '复制 Session ID', icon: $r('app.media.dsh_session_copy'),
+    actions.push({ value: $r('app.string.desktop_session_menu_copy_id'), icon: $r('app.media.dsh_session_copy'),
       action: (): void => { this.copySessionId(session.id); } });
     if (archived) {
-      append(WORKSPACE_UNARCHIVE_SESSION_ENDPOINT, { value: '取消归档', icon: $r('app.media.dsh_session_unarchive_outline'),
+      append(WORKSPACE_UNARCHIVE_SESSION_ENDPOINT, { value: $r('app.string.desktop_session_menu_unarchive'),
+        icon: $r('app.media.dsh_session_unarchive_outline'),
         action: (): void => { this.restoreSession(session.id); } });
     } else {
-      append(WORKSPACE_ARCHIVE_SESSION_ENDPOINT, { value: '归档会话', icon: $r('app.media.dsh_session_archive_outline'),
+      append(WORKSPACE_ARCHIVE_SESSION_ENDPOINT, { value: $r('app.string.desktop_session_menu_archive'),
+        icon: $r('app.media.dsh_session_archive_outline'),
         action: (): void => { this.archiveSession(session.id, this.accessibilityLabel(this.sessionLabel(session))); } });
     }
     return actions;
+  }
+
+  private sessionTitleActions(id: string): MenuElement[] {
+    const session = this.sessionSummaries.find((row: SessionListItem): boolean => row.id === id && !row.blank);
+    return session === undefined ? [] : this.sessionActions(session, true);
   }
 
   private async archiveSession(id: string, title: string, stop: boolean = false): Promise<void> {
@@ -5067,6 +5079,7 @@ struct DesktopWorkspace {
           host: this.data?.actions, replyMedia: this.replyMedia,
           cordis: this.data?.cordis,
           snapshot: this.chat,
+          sessionTitleActions: this.sessionTitleActions(this.sessionId),
           onTimelineReceipt: (owner: string, tree: string, task: string): void => {
             this.requestTimeline(owner, tree, task);
           },
@@ -5103,8 +5116,8 @@ struct DesktopWorkspace {
           onPlanDecision: (id: string, approve: boolean): void => {
             const interactions = this.data?.interactions;
             if (interactions !== undefined) {
-              this.chatAction((): Promise<string> => approve ?
-                interactions.approvePlanReview(id) : interactions.dismissPlanReview(id));
+              if (approve) { interactions.approvePlanReview(id); }
+              else { interactions.dismissPlanReview(id); }
             }
           },
           onExitPlanMode: (id: string): Promise<string> => this.pageActive && id === this.sessionId ?
@@ -5960,6 +5973,7 @@ struct DesktopWorkspace {
       DesktopDockChatPane({ data: this.data, actions: this.dockChatActions(tab.id, this.data), replyMedia: this.replyMedia,
         developerTools: this.codingTools.enabled,
         target: tab.chat,
+        sessionTitleActions: this.sessionTitleActions(tab.chat?.id ?? ''),
         title: tab.title, directory: this.dockChatDirectory(tab), shown: this.dockTabShown(index, tab.id),
         busy: this.busySessions.includes(tab.chat?.id ?? ''), forking: this.forking,
         replyForkAllowed: this.sessionRowActionAllowed(tab.chat?.id ?? '', SESSION_FORK_ENDPOINT),

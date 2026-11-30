@@ -7,6 +7,11 @@ import {
 } from './DesktopAccountSettingsModel';
 import type { DesktopAccountDetailsAccess, DesktopAccountDetailsSnapshot } from './DesktopAccountDetails';
 
+interface DesktopAccountTopUpReturn {
+  opened: boolean;
+  departed: boolean;
+}
+
 @Component
 export struct DesktopAccountSettings {
   details?: DesktopAccountDetailsAccess;
@@ -27,7 +32,8 @@ export struct DesktopAccountSettings {
   private stopDetails?: () => void;
   private profileRevision: number = -1;
   private lastIdentity?: DesktopAccountSettingsIdentity;
-  private refreshOnReturn: boolean = false;
+  private linkRequest: number = 0;
+  private topUpReturn?: DesktopAccountTopUpReturn;
 
   aboutToAppear(): void {
     this.active = true;
@@ -46,7 +52,8 @@ export struct DesktopAccountSettings {
     this.stopDetails?.();
     this.stopDetails = undefined;
     this.lastIdentity = undefined;
-    this.refreshOnReturn = false;
+    this.linkRequest++;
+    this.topUpReturn = undefined;
   }
 
   private identityChanged(): void {
@@ -58,15 +65,22 @@ export struct DesktopAccountSettings {
     this.topUpUrl = identity.signedIn ? desktopAccountPlatformLink(identity.topUpUrl) : '';
     if (previous !== undefined && previous.revision === identity.revision && previous.signedIn === identity.signedIn) { return; }
     this.lastIdentity = identity;
-    this.refreshOnReturn = false;
+    this.linkRequest++;
+    this.topUpReturn = undefined;
     this.linkFailed = false;
   }
 
   private foregroundChanged(): void {
-    if (this.foreground && this.refreshOnReturn) {
-      this.refreshOnReturn = false;
-      this.details?.refreshAfterCurrent();
-    }
+    if (!this.active || this.topUpReturn === undefined) { return; }
+    if (!this.foreground) { this.topUpReturn.departed = true; }
+    this.refreshTopUpAfterReturn();
+  }
+
+  private refreshTopUpAfterReturn(): void {
+    const pending = this.topUpReturn;
+    if (!this.active || !this.foreground || pending === undefined || !pending.opened || !pending.departed) { return; }
+    this.topUpReturn = undefined;
+    this.details?.refreshAfterCurrent();
   }
 
   private detailsChanged(snapshot: DesktopAccountDetailsSnapshot): void {
@@ -85,15 +99,22 @@ export struct DesktopAccountSettings {
     this.balanceLoaded = snapshot.balanceLoaded;
   }
 
-  private async followLink(target: string, refreshBalance: boolean): Promise<void> {
+  private async followLink(target: string, topUp: boolean): Promise<void> {
     if (!this.active || !this.identity.signedIn || !target) { return; }
+    const request = ++this.linkRequest;
     const accountRevision = this.identity.revision;
     this.linkFailed = false;
-    if (refreshBalance) { this.refreshOnReturn = true; }
-    const opened = await openExternalUrl(target);
-    if (!this.active || this.identity.revision !== accountRevision || opened) { return; }
-    if (refreshBalance) { this.refreshOnReturn = false; }
-    this.linkFailed = true;
+    const pending: DesktopAccountTopUpReturn | undefined = topUp ? { opened: false, departed: false } : undefined;
+    this.topUpReturn = pending;
+    const opened = await openExternalUrl(target).catch((): boolean => false);
+    if (!this.active || request !== this.linkRequest || this.identity.revision !== accountRevision) { return; }
+    if (!opened) {
+      this.topUpReturn = undefined;
+      this.linkFailed = true;
+    } else if (pending !== undefined) {
+      pending.opened = true;
+      this.refreshTopUpAfterReturn();
+    }
   }
 
   @Builder
@@ -172,7 +193,7 @@ export struct DesktopAccountSettings {
       } else if (this.balanceLoaded) {
         Button($r('app.string.desktop_account_settings_balance_unavailable'), { buttonStyle: ButtonStyleMode.TEXTUAL })
           .key(key + 'Unavailable').fontSize(13).height(32).borderRadius(8).enabled(this.usageUrl.length > 0)
-          .onClick((): void => { this.followLink(this.usageUrl, true); })
+          .onClick((): void => { this.followLink(this.usageUrl, false); })
       } else {
         Text($r('app.string.desktop_account_settings_loading')).key(key + 'Loading')
           .fontSize(13).fontColor($r('sys.color.font_tertiary'))
@@ -201,7 +222,7 @@ export struct DesktopAccountSettings {
         Row({ space: 8 }) {
           Button($r('app.string.desktop_account_settings_usage'), { buttonStyle: ButtonStyleMode.NORMAL })
             .key('desktopAccountSettingsUsage').height(36).borderRadius(8)
-            .enabled(this.usageUrl.length > 0).onClick((): void => { this.followLink(this.usageUrl, true); })
+            .enabled(this.usageUrl.length > 0).onClick((): void => { this.followLink(this.usageUrl, false); })
           Button($r('app.string.desktop_account_settings_top_up'), { buttonStyle: ButtonStyleMode.EMPHASIZED })
             .key('desktopAccountSettingsTopUp').height(36).borderRadius(8)
             .enabled(this.topUpUrl.length > 0).onClick((): void => { this.followLink(this.topUpUrl, true); })
