@@ -150,7 +150,7 @@ import { DesktopSessionGrouping, DesktopSessionOrdering, desktopReorderSessions,
 import type { DesktopSessionInsertion, DesktopSidebarSection, DesktopWorkspaceGroup } from '../desktop/DesktopSessionOrder';
 import { readDesktopSidebarView, saveDesktopSidebarView } from '../desktop/DesktopSidebarPreference';
 import { desktopRunningSidebarChildren, desktopSidebarAge, DesktopSidebarAgeUnit, DesktopSidebarPending,
-  desktopSidebarRequired, desktopSidebarRevealDepth, desktopSidebarRows, SIDEBAR_SESSION_PAGE } from '../desktop/DesktopSidebarStatus';
+  desktopSidebarRequired, desktopSidebarRevealDepth, desktopSidebarPrefixLength, SIDEBAR_SESSION_PAGE } from '../desktop/DesktopSidebarStatus';
 
 const DOMAIN: number = 0xD000;
 const TAG: string = 'DshDesktopWorkspace';
@@ -319,7 +319,7 @@ struct DesktopWorkspace {
   private dockResizeStart: number = 0;
   private dockResizeSession: string = '';
   private readonly docks = new Map<string, DesktopDockLayout>();
-  private readonly dockBrowserRefreshes = new Map<string, () => boolean>();
+  private readonly dockPageRefreshes = new Map<string, () => boolean>();
   private readonly pressedDockShortcuts = new Set<number>();
   private readonly shownPlanReviews: Set<string> = new Set<string>();
   @State private searchOpen: boolean = false;
@@ -569,7 +569,7 @@ struct DesktopWorkspace {
   aboutToDisappear(): void {
     this.composerDraftStore?.flush();
     this.replyMedia.release();
-    this.dockBrowserRefreshes.clear();
+    this.dockPageRefreshes.clear();
     this.pressedDockShortcuts.clear();
     this.active = false;
     this.pageActive = false;
@@ -800,7 +800,7 @@ struct DesktopWorkspace {
     this.archivedIds = [];
     this.shownPlanReviews.clear();
     this.docks.clear();
-    this.dockBrowserRefreshes.clear();
+    this.dockPageRefreshes.clear();
     this.pressedDockShortcuts.clear();
     this.documentViews.clear();
     this.fileNavigators.clear();
@@ -1819,22 +1819,26 @@ struct DesktopWorkspace {
     return true;
   }
 
-  private dockBrowserRefreshBinding(tabId: string): (refresh: () => boolean) => (() => void) {
+  private dockPageRefreshBinding(tabId: string): (refresh: () => boolean) => (() => void) {
     const owner = this.sessionId;
+    const data = this.data;
     return (refresh: () => boolean): (() => void) => {
-      if (!owner || owner !== this.sessionId) { return (): void => {}; }
+      if (!owner || owner !== this.sessionId || data === undefined || this.data !== data || !this.pageActive) {
+        return (): void => {};
+      }
       const key = JSON.stringify([owner, tabId]);
-      this.dockBrowserRefreshes.set(key, refresh);
+      this.dockPageRefreshes.set(key, refresh);
       return (): void => {
-        if (this.dockBrowserRefreshes.get(key) === refresh) { this.dockBrowserRefreshes.delete(key); }
+        if (this.dockPageRefreshes.get(key) === refresh) { this.dockPageRefreshes.delete(key); }
       };
     };
   }
 
   private refreshDockPage(pane: number, tab: DesktopDockTab | undefined): boolean {
     if (tab === undefined) { return false; }
-    if (tab.kind === DesktopDockKind.BROWSER) {
-      return this.dockBrowserRefreshes.get(JSON.stringify([this.sessionId, tab.id]))?.() === true;
+    if (tab.kind === DesktopDockKind.PREVIEW && !this.dockTabShown(pane, tab.id)) { return false; }
+    if (tab.kind === DesktopDockKind.BROWSER || tab.kind === DesktopDockKind.PREVIEW) {
+      return this.dockPageRefreshes.get(JSON.stringify([this.sessionId, tab.id]))?.() === true;
     }
     const host = this.data?.actions;
     if (tab.kind !== DesktopDockKind.FILES || host === undefined) { return false; }
@@ -2021,7 +2025,10 @@ struct DesktopWorkspace {
   }
 
   private visibleSidebarSessions(group: DesktopWorkspaceGroup): SessionListItem[] {
-    return this.sidebarHasOverflow() ? desktopSidebarRows(group.sessions, this.sidebarLimit(group)) : group.sessions;
+    const sessions = group.sessions;
+    if (!this.sidebarHasOverflow()) { return sessions; }
+    const end = desktopSidebarPrefixLength(sessions, this.sidebarLimit(group));
+    return end < sessions.length ? sessions.slice(0, end) : sessions;
   }
 
   private sidebarHiddenCount(group: DesktopWorkspaceGroup): number {
@@ -2030,7 +2037,7 @@ struct DesktopWorkspace {
 
   private showSidebarOverflow(group: DesktopWorkspaceGroup): boolean {
     return this.sidebarHasOverflow() &&
-      desktopSidebarRows(group.sessions, this.sidebarRequired(group)).length < group.sessions.length;
+      desktopSidebarPrefixLength(group.sessions, this.sidebarRequired(group)) < group.sessions.length;
   }
 
   private toggleSidebarOverflow(group: DesktopWorkspaceGroup): void {
@@ -5897,6 +5904,7 @@ struct DesktopWorkspace {
         ability: this.getUIContext().getSharedLocalStorage()?.get<common.UIAbilityContext>('dshDesktopPreviewContext'),
         sessionId: tab.sourceSessionId ?? this.sessionId, requested: this.dockStoredTab(index, tab.id)?.file,
         previewOnly: tab.kind === DesktopDockKind.PREVIEW, focusScope: tab.id, viewportWidth: this.workbenchWidth,
+        bindPreviewRefresh: tab.kind === DesktopDockKind.PREVIEW ? this.dockPageRefreshBinding(tab.id) : undefined,
         navigatorBook: this.fileNavigators, navigatorLink: this.fileNavigatorBinding(index, tab),
         shown: this.dockTabShown(index, tab.id),
         interactiveHtml: this.codingTools.enabled,
@@ -5990,7 +5998,7 @@ struct DesktopWorkspace {
         .overlay(this.SessionFeedbackOverlay(tab.id), { align: Alignment.Top })
     } else if (tab.kind === DesktopDockKind.BROWSER) {
       DesktopBrowserPane({ address: tab.browserAddress ?? '', restore: tab.restoreBrowser ?? false,
-        bindRefresh: this.dockBrowserRefreshBinding(tab.id),
+        bindRefresh: this.dockPageRefreshBinding(tab.id),
         onPageShortcut: (event: KeyEvent): boolean => this.dockOccurrenceShortcut(event, index, tab.id),
         workspaceOrigin: this.browserOrigin(), onNavigated: (href: string, title: string): void => {
           this.setDock(desktopDockBrowserAddress(this.rightDock, tab.id, href, title));

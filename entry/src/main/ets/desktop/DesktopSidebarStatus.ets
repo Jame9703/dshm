@@ -76,8 +76,10 @@ export function desktopSidebarRevealDepth(sessions: SessionListItem[], id: strin
   return 0;
 }
 
-export function desktopSidebarRows(sessions: SessionListItem[], limit: number): SessionListItem[] {
-  if (limit >= sessions.length) { return sessions; }
-  let index = 0;
-  return sessions.filter((session: SessionListItem): boolean => session.blank || ++index <= limit);
+/** Sidebar groups are already ordered with the current draft placeholders at the front. */
+export function desktopSidebarPrefixLength(sessions: SessionListItem[], limit: number): number {
+  if (limit >= sessions.length) { return sessions.length; }
+  let placeholders = 0;
+  while (placeholders < sessions.length && sessions[placeholders].blank) { placeholders++; }
+  return Math.min(sessions.length, placeholders + limit);
 }

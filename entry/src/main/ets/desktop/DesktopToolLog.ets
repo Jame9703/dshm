@@ -9,6 +9,12 @@ import type { DesktopProcessDiffMeta } from './DesktopProcessDiffModel';
 import { desktopSkillToolView, readDesktopSkillToolResult } from './DesktopSkillToolModel';
 import type { DesktopSkillToolResult, DesktopSkillToolView } from './DesktopSkillToolModel';
 
+interface ApprovalToolCall {
+  sequence: number;
+  name: string;
+  arguments: string;
+}
+
 interface ToolEntry {
   id: string;
   parentId: string;
@@ -18,6 +24,8 @@ interface ToolEntry {
   end: number;
   call?: TrajectoryItem;
   result?: TrajectoryItem;
+  approvalCall?: ApprovalToolCall;
+  approvalResultSequence?: number;
   cordisArgs?: string;
   cordisResult?: Object;
   timeline?: DesktopTimelineReceipt;
@@ -83,10 +91,11 @@ export class DesktopToolLog {
 
   approvalCommand(callId: string): string | undefined {
     const entry = this.entries.get(callId);
-    const call = entry?.call;
-    if (entry === undefined || entry.parentId || call === undefined) { return undefined; }
-    const argumentsValue = parseJson(call.toolArgs);
-    const command = getString(argumentsValue, call.toolName === 'terminal_send' ? 'text' : 'command');
+    const call = entry?.approvalCall;
+    if (entry === undefined || entry.parentId || call === undefined ||
+      (entry.approvalResultSequence ?? -1) >= call.sequence) { return undefined; }
+    const argumentsValue = parseJson(call.arguments);
+    const command = getString(argumentsValue, call.name === 'terminal_send' ? 'text' : 'command');
     return command || undefined;
   }
 
@@ -115,6 +124,14 @@ export class DesktopToolLog {
     const entry: ToolEntry = this.entries.get(id) ??
       { id: id, parentId: '', turn: 0, step: 0, start: -1, end: -1, error: '' };
     const name = getString(data, 'name') ?? '';
+    // The approval detail follows the latest append-origin root lifecycle, independent of trace display summaries.
+    if (!child) {
+      if (done && getString(event, 'surfaceOp') === 'append') {
+        entry.approvalResultSequence = Math.max(seq, entry.approvalResultSequence ?? -1);
+      } else if (!done && seq > (entry.approvalCall?.sequence ?? -1)) {
+        entry.approvalCall = { sequence: seq, name: name, arguments: getString(data, 'arguments') ?? '' };
+      }
+    }
     const parentId = child ? getString(data, 'parentCallId') ?? '' : '';
     if (parentId && parentId !== id && parentId !== entry.parentId) {
       entry.parentId = parentId;

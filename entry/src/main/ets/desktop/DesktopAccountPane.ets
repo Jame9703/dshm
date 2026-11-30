@@ -331,14 +331,21 @@ export struct DesktopAccountPane {
       if (this.status !== 'signed-out' || this.activeAttempt()) { this.busy = false; return; }
     }
     const revision = this.stateRevision;
+    const watchRevision = this.watchRevision;
     const result = await host.call('account/startSignIn', {
       'client': this.clientMetadata(), 'callbackOrigin': this.callbackOrigin, 'loginSource': 'desktop'
     }).catch((): undefined => undefined);
     if (!this.active) { return; }
     this.busy = false;
     if (result?.ok === true) {
-      this.launchAttempt = getString(getRecord(result.value, 'attempt'), 'id') ?? '';
-      if (revision === this.stateRevision) { this.accept(result.value); }
+      const returned = getRecord(result.value, 'attempt');
+      this.launchAttempt = getString(returned, 'id') ?? '';
+      // The start acknowledgement can advance an initializing echo for the same attempt and watch.
+      const sameAttemptReady = watchRevision === this.watchRevision && this.status === 'signed-out' &&
+        this.phase === 'initializing' && this.attemptId !== '' && this.attemptId === this.launchAttempt &&
+        getString(result.value, 'status') === 'signed-out' && getString(returned, 'phase') === 'waiting-browser' &&
+        (getString(returned, 'authorizeUrl') ?? '') !== '';
+      if (revision === this.stateRevision || sameAttemptReady) { this.accept(result.value); }
       else { this.openOwnedAttempt(); }
     } else { this.localSignInFailed = true; }
     this.schedulePoll(0);

@@ -88,6 +88,7 @@ export struct DesktopFilesPane {
   @Prop interactiveHtml: boolean = false;
   @Prop viewportWidth: number = 768;
   @Prop focusScope: string = '';
+  bindPreviewRefresh?: (refresh: () => boolean) => (() => void);
   onHide: () => void = (): void => {};
   onOpenFile?: (path: string, name: string) => void;
   onOpenFileIn?: (path: string, name: string, floating: boolean) => void;
@@ -142,13 +143,17 @@ export struct DesktopFilesPane {
   private delimitedTimer: number = -1;
   private previewNeedsRefresh: boolean = false;
   private cancelPreviewWatch?: () => void;
+  private releasePreviewRefresh?: () => void;
 
   aboutToAppear(): void {
     this.active = true;
     this.reset();
+    this.releasePreviewRefresh = this.bindPreviewRefresh?.((): boolean => this.reloadPreview());
   }
 
   aboutToDisappear(): void {
+    this.releasePreviewRefresh?.();
+    this.releasePreviewRefresh = undefined;
     this.stopNavigator();
     this.active = false;
     this.closePreview();
@@ -471,6 +476,14 @@ export struct DesktopFilesPane {
       onError: (): void => {},
       onEnd: (): void => {}
     });
+  }
+
+  private reloadPreview(): boolean {
+    const row = this.selected;
+    if (!this.active || !this.shown || row === undefined || this.host === undefined ||
+      (this.previewOnly && this.requested?.path !== row.path)) { return false; }
+    if (!this.previewLoading) { this.loadPreview(row, this.previewOffset); }
+    return true;
   }
 
   private async loadPreview(row: DesktopFileNavigatorRow, offset: number = 1): Promise<void> {
@@ -1361,7 +1374,7 @@ export struct DesktopFilesPane {
             Image($r('app.media.dsh_browser_refresh_outline')).width(15).height(15).supportSvg2(true).accessibilityLevel('no')
           }.key('desktopFilePreviewReload').width(30).height(30).padding(0).borderRadius(7).enabled(!this.previewLoading)
             .accessibilityText($r('app.string.desktop_file_preview_reload')).onClick((): void => {
-              if (this.selected !== undefined) { this.loadPreview(this.selected, this.previewOffset); }
+              this.reloadPreview();
             })
           if (this.previewOnly && this.fileRoot()) {
             Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
