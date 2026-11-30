@@ -1,10 +1,14 @@
 import { KeyCode } from '@kit.InputKit';
+import { window } from '@kit.ArkUI';
 import { dialogMaterial } from 'platform';
 import { DesktopShortcut, desktopShortcutEqual, desktopShortcutFromEvent, desktopShortcutIssue, desktopShortcutLabels,
   desktopShortcutRows, DesktopShortcutSaveStatus, EMPTY_DESKTOP_SHORTCUT, readDesktopShortcuts,
   saveDesktopShortcuts } from './DesktopShortcuts';
 import type { DesktopShortcutKey, DesktopShortcutOverride, DesktopShortcutRow, DesktopShortcutSettings } from './DesktopShortcuts';
 import { desktopFontShortcutRows, desktopFontSizeReserved } from './DesktopFontShortcutKey';
+import { DesktopShortcutRecording, DesktopShortcutRecordingStatus, desktopShortcutPlainEscape,
+  desktopShortcutRecordingModifier } from './DesktopShortcutRecording';
+import type { DesktopShortcutRecordingResult } from './DesktopShortcutRecording';
 import { desktopShortcutDisplayLabel, desktopShortcutText } from './DesktopShortcutReferenceCopy';
 import {
   DESKTOP_SHORTCUT_GROUP_APPLICATION, DESKTOP_SHORTCUT_GROUP_ORDER, desktopShortcutReferenceEntries,
@@ -19,6 +23,7 @@ import type {
 @Component
 struct DesktopShortcutReference {
   @Prop @Watch('localeChanged') locale: string = 'en';
+  @Prop ownerName: string = '';
   onClose: () => void = () => {};
   onChanged: () => void = () => {};
   @State private rows: DesktopShortcutRow[] = [];
@@ -43,6 +48,15 @@ struct DesktopShortcutReference {
   private indexEntries?: DesktopShortcutReferenceEntry[] = undefined;
   private searchRevision: number = 0;
   private focusTimer: number = -1;
+  private recording: DesktopShortcutRecording = new DesktopShortcutRecording();
+  private ownerWindows: window.Window[] = [];
+  private readonly ownerWindowEvent = (event: window.WindowEventType): void => {
+    if (event === window.WindowEventType.WINDOW_INACTIVE || event === window.WindowEventType.WINDOW_HIDDEN ||
+      event === window.WindowEventType.WINDOW_DESTROYED) {
+      // 所属窗口真正失焦：只清未提交录制，不碰已持久化的绑定与已提交草稿。
+      this.discardHeldShortcut(this.editing);
+    }
+  };
 
   aboutToAppear(): void {
     this.active = true;
@@ -55,6 +69,8 @@ struct DesktopShortcutReference {
     clearTimeout(this.focusTimer);
     this.focusTimer = -1;
     this.resetReview = undefined;
+    this.recording.reset();
+    this.detachOwnerWindow();
   }
 
   private text(key: string, argument: string = ''): string {
@@ -170,9 +186,12 @@ struct DesktopShortcutReference {
     this.stopRecording();
     this.editing = id;
     this.feedback = '';
+    this.attachOwnerWindow();
   }
 
   private stopRecording(): void {
+    this.recording.reset();
+    this.detachOwnerWindow();
     this.editing = '';
     this.pending = EMPTY_DESKTOP_SHORTCUT;
     this.preview = [];
@@ -180,54 +199,95 @@ struct DesktopShortcutReference {
     this.retryBinding = undefined;
   }
 
+  /** 同步挂载所属窗口监听；浮层对话同时观察父窗口与自身窗口，避免漏掉真失焦。 */
+  private attachOwnerWindow(): void {
+    if (this.ownerWindows.length > 0) { return; }
+    const names: string[] = [];
+    if (this.ownerName.length > 0) { names.push(this.ownerName); }
+    try {
+      const current = this.getUIContext().getWindowName();
+      if (current !== undefined && current.length > 0 && !names.includes(current)) { names.push(current); }
+    } catch (_) {}
+    for (const name of names) {
+      try {
+        const owner = window.findWindow(name);
+        owner.on('windowEvent', this.ownerWindowEvent);
+        this.ownerWindows.push(owner);
+      } catch (_) {}
+    }
+  }
+
+  private detachOwnerWindow(): void {
+    if (this.ownerWindows.length === 0) { return; }
+    const owners = this.ownerWindows;
+    this.ownerWindows = [];
+    for (const owner of owners) {
+      try { owner.off('windowEvent', this.ownerWindowEvent); } catch (_) {}
+    }
+  }
+
   private discardHeldShortcut(id: string): void {
-    if (this.editing !== id || this.pending.code === 0) { return; }
+    if (this.editing !== id) { return; }
+    this.recording.reset();
+    if (this.pending.code === 0) { return; }
     this.pending = EMPTY_DESKTOP_SHORTCUT;
     this.preview = [];
   }
 
   private recorderKey(event: KeyEvent, row: DesktopShortcutRow): boolean {
+    if (this.busy || this.editing !== row.id || !this.recording.acceptsDevice(event.deviceId)) { return true; }
     if (event.keyCode === KeyCode.KEYCODE_TAB) {
       if (event.type === KeyType.Down) { this.discardHeldShortcut(row.id); }
       return false;
     }
-    if (this.busy || this.editing !== row.id) { return true; }
-    if (event.keyCode === KeyCode.KEYCODE_ESCAPE && event.type === KeyType.Down) {
+    if (event.type === KeyType.Down && desktopShortcutPlainEscape(event)) {
       this.stopRecording();
       this.feedback = '';
       return true;
     }
     if (this.needsReview || !this.readable) { return true; }
     const code = event.keyCode;
-    if (event.type === KeyType.Down) {
-      if ([KeyCode.KEYCODE_CTRL_LEFT, KeyCode.KEYCODE_CTRL_RIGHT, KeyCode.KEYCODE_ALT_LEFT,
-        KeyCode.KEYCODE_ALT_RIGHT, KeyCode.KEYCODE_SHIFT_LEFT, KeyCode.KEYCODE_SHIFT_RIGHT].includes(code)) {
-        return true;
-      }
-      if (this.pending.code !== 0 && this.pending.code !== code) {
-        this.pending = EMPTY_DESKTOP_SHORTCUT;
-        this.preview = [];
-        this.report('请使用一个字符键或功能键，再配合修饰键。', true);
-        return true;
-      }
-      if (this.pending.code === code) { return true; }
-      this.retryBinding = undefined;
-      const binding = desktopShortcutFromEvent(event);
-      const issue = event.metaKey === 1 ? '系统键无法用于 ArkUI 快捷键。' :
-        desktopShortcutIssue(binding);
-      if (issue) {
-        this.report(issue, true);
-        return true;
-      }
-      this.pending = binding;
-      this.preview = desktopShortcutLabels(binding);
-      this.feedback = '';
-    } else if (event.type === KeyType.Up && this.pending.code === code) {
-      const value = this.pending;
-      this.pending = EMPTY_DESKTOP_SHORTCUT;
-      this.saveRecordedBinding(row.id, value);
+    if (event.type === KeyType.Up) {
+      this.applyRecording(row.id, this.recording.up(event.deviceId, code));
+      return true;
     }
+    if (event.type !== KeyType.Down) { return true; }
+    if (desktopShortcutRecordingModifier(code)) {
+      this.applyRecording(row.id, this.recording.down(event.deviceId, code));
+      return true;
+    }
+    const binding = desktopShortcutFromEvent(event);
+    const issue = event.metaKey === 1 ? '系统键无法用于 ArkUI 快捷键。' : desktopShortcutIssue(binding);
+    const result = this.recording.down(event.deviceId, code, issue ? undefined : binding);
+    this.applyRecording(row.id, result);
+    if (issue && result.status !== DesktopShortcutRecordingStatus.MULTIPLE) { this.report(issue, true); }
     return true;
+  }
+
+  private applyRecording(id: string, result: DesktopShortcutRecordingResult): void {
+    if (result.status === DesktopShortcutRecordingStatus.NONE) { return; }
+    if (result.status === DesktopShortcutRecordingStatus.MULTIPLE) {
+      this.pending = EMPTY_DESKTOP_SHORTCUT;
+      this.preview = [];
+      this.report('请使用一个字符键或功能键，再配合修饰键。', true);
+      return;
+    }
+    if (result.status === DesktopShortcutRecordingStatus.CLEAR) {
+      this.pending = EMPTY_DESKTOP_SHORTCUT;
+      this.preview = [];
+      return;
+    }
+    const value = result.binding;
+    if (value === undefined) { return; }
+    if (result.status === DesktopShortcutRecordingStatus.COMMIT) {
+      this.pending = EMPTY_DESKTOP_SHORTCUT;
+      this.saveRecordedBinding(id, value);
+      return;
+    }
+    this.retryBinding = undefined;
+    this.pending = value;
+    this.preview = desktopShortcutLabels(value);
+    this.feedback = '';
   }
 
   private saveRow(id: string, key?: DesktopShortcutKey): void {
@@ -308,9 +368,14 @@ struct DesktopShortcutReference {
 
   private referenceKey(event: KeyEvent): boolean {
     if (event.type !== KeyType.Down) { return false; }
+    // 仅无修饰 Esc 关闭对话；带修饰的 Esc 不是取消。
+    if (event.keyCode === KeyCode.KEYCODE_ESCAPE && desktopShortcutPlainEscape(event)) {
+      this.dismiss();
+      return true;
+    }
     const opener = this.rows.find((row: DesktopShortcutRow): boolean => row.id === DesktopShortcut.REFERENCE);
-    if (event.keyCode === KeyCode.KEYCODE_ESCAPE || (opener !== undefined && !opener.occupiedBy &&
-      desktopShortcutEqual(opener.binding, desktopShortcutFromEvent(event)))) {
+    if (opener !== undefined && !opener.occupiedBy &&
+      desktopShortcutEqual(opener.binding, desktopShortcutFromEvent(event))) {
       this.dismiss();
       return true;
     }
@@ -502,8 +567,16 @@ export struct DesktopShortcutDialog {
   private current: number = -1;
   private generation: number = 0;
   private mounted: boolean = false;
+  private ownerName: string = '';
 
-  aboutToAppear(): void { this.mounted = true; this.sync(); }
+  aboutToAppear(): void {
+    this.mounted = true;
+    try {
+      const name = this.getUIContext().getWindowName();
+      if (name !== undefined) { this.ownerName = name; }
+    } catch (_) {}
+    this.sync();
+  }
 
   aboutToDisappear(): void { this.mounted = false; this.close(); }
 
@@ -539,7 +612,7 @@ export struct DesktopShortcutDialog {
 
   @Builder
   private Content() {
-    DesktopShortcutReference({ locale: this.locale, onClose: this.onClose, onChanged: (): void => {
+    DesktopShortcutReference({ ownerName: this.ownerName, locale: this.locale, onClose: this.onClose, onChanged: (): void => {
       if (this.mounted) { this.onChanged(); }
     } })
   }
