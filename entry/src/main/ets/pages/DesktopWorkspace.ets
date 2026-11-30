@@ -1813,7 +1813,6 @@ struct DesktopWorkspace {
     if (key === DesktopShortcut.SETTINGS) { this.openSettings(); return true; }
     if (this.panel !== 'session' || !this.sessionId) { return false; }
     if (key === DesktopShortcut.RIGHT_SIDEBAR) { this.toggleRightDock(); return true; }
-    if (key === DesktopShortcut.NEW_BROWSER) { this.openBrowser(this.rightDock.focus); return true; }
     const session = this.groups.find((group: DesktopWorkspaceGroup): boolean =>
       group.id === this.workspaceId)?.sessions.find((row: SessionListItem): boolean => row.id === this.sessionId);
     if (session === undefined || this.archivedIds.has(session.id)) { return false; }
@@ -1876,12 +1875,13 @@ struct DesktopWorkspace {
     const key = desktopShortcutFromEvent(event);
     const shortcut = this.shortcutBindings.find((row: DesktopShortcutRow): boolean =>
       (row.id === DesktopShortcut.NEW_TERMINAL || row.id === DesktopShortcut.FILES ||
-        row.id === DesktopShortcut.SPLIT_DOCK ||
+        row.id === DesktopShortcut.NEW_BROWSER || row.id === DesktopShortcut.SPLIT_DOCK ||
         (pane !== undefined && desktopShortcutIsDockCommand(row.id))) &&
       !row.occupiedBy && desktopShortcutEqual(row.binding, key));
     if (shortcut === undefined) { return false; }
     const newTerminal = shortcut.id === DesktopShortcut.NEW_TERMINAL;
-    const openPage = newTerminal || shortcut.id === DesktopShortcut.FILES;
+    const newBrowser = shortcut.id === DesktopShortcut.NEW_BROWSER;
+    const openPage = newTerminal || newBrowser || shortcut.id === DesktopShortcut.FILES;
     const closePage = shortcut.id === DesktopShortcut.CLOSE_DOCK_TAB;
     const dock = pane === undefined ? undefined : this.rightDock.panes[pane];
     const tabId = explicitTab || dock?.active || '';
@@ -1913,6 +1913,8 @@ struct DesktopWorkspace {
           // A floating terminal keeps its occurrence; a new one goes to the last active dock pane.
           this.launchDockTerminal(pane !== undefined && pane >= 0 ? pane : this.rightDock.focus);
         }
+      } else if (newBrowser) {
+        this.openBrowserShortcut(pane, target);
       } else if (shortcut.id === DesktopShortcut.FILES) {
         this.dockFilesShortcut(pane, target);
       } else if (shortcut.id === DesktopShortcut.REFRESH_DOCK_PAGE && pane !== undefined) {
@@ -1949,7 +1951,7 @@ struct DesktopWorkspace {
     const row = this.shortcutBindings.find((item: DesktopShortcutRow): boolean => !item.occupiedBy &&
       desktopShortcutEqual(item.binding, key));
     return row !== undefined && [DesktopShortcut.REFERENCE, DesktopShortcut.SETTINGS,
-      DesktopShortcut.NEW_BROWSER, DesktopShortcut.RIGHT_SIDEBAR].includes(row.id) && this.workspaceShortcut(row.id);
+      DesktopShortcut.RIGHT_SIDEBAR].includes(row.id) && this.workspaceShortcut(row.id);
   }
 
   private eligibleSidebarSessions(sessions: SessionListItem[]): SessionListItem[] {
@@ -5602,8 +5604,17 @@ struct DesktopWorkspace {
     }
   }
 
+  private openBrowserShortcut(pane?: number, target?: DesktopDockTab): void {
+    const destination = pane !== undefined && pane >= 0 ? pane : this.rightDock.focus;
+    const source = pane === undefined ? desktopDockTab(this.rightDock, destination) : target;
+    const guide = source?.kind === DesktopDockKind.GUIDE ? source.id : '';
+    this.openBrowser(pane !== undefined && guide ? pane : destination, '',
+      this.accessibilityLabel($r('app.string.desktop_browser_title')), guide);
+  }
+
   private openBrowser(index: number, address: string = '', title: string = '浏览器', guideId: string = ''): void {
-    if (!this.sessionId || (guideId ? !this.dockTabShown(index, guideId) : !this.rightDock.panes[index])) { return; }
+    if (!this.sessionId || (guideId ? this.dockStoredTab(index, guideId)?.kind !== DesktopDockKind.GUIDE :
+      !this.rightDock.panes[index])) { return; }
     const id = 'browser:' + Date.now() + ':' + ++this.browserTabCount;
     const tab: DesktopDockTab = { id: id, kind: DesktopDockKind.BROWSER, title: title, browserAddress: address };
     this.setDock(guideId ? desktopDockReplaceGuide(this.rightDock, index, guideId, tab) :
@@ -6358,7 +6369,9 @@ struct DesktopWorkspace {
         this.DockGuideEntry('desktopDockGuideBrowser-' + index, $r('app.string.desktop_browser_title'),
           $r('app.media.dsh_right_guide_browser'), $r('app.string.desktop_dock_guide_browser_hint'),
           this.dockGuideShortcut(DesktopShortcut.NEW_BROWSER), (): void => {
-            this.openBrowser(index, '', this.accessibilityLabel($r('app.string.desktop_browser_title')), guideId);
+            if (!guideId || this.dockTabShown(index, guideId)) {
+              this.openBrowser(index, '', this.accessibilityLabel($r('app.string.desktop_browser_title')), guideId);
+            }
           })
         if (this.hasTimeline()) {
           this.DockGuideEntry('desktopDockGuideTimeline', $r('app.string.desktop_timeline_title'),
