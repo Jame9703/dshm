@@ -70,7 +70,7 @@ import { loadDesktopPluginComponentSearch } from './DesktopPluginComponentSearch
 import type { DesktopPluginComponentSearchFactory } from './DesktopPluginComponentSearch';
 import { desktopMenuOptions, desktopPluginEntryItems } from './DesktopMenuOptions';
 import { DesktopModelPicker } from './DesktopModelPicker';
-import { activeDesktopReference, desktopReferenceChoices, desktopReferenceCrumbs, desktopReferenceText,
+import { activeDesktopReference, desktopDraftFileReferencePath, desktopReferenceChoices, desktopReferenceCrumbs, desktopReferenceText,
   desktopFileReferenceInsertion, desktopSettledReference } from './DesktopReferences';
 import type { DesktopReferenceChoice, DesktopReferenceCrumb, DesktopReferenceToken } from './DesktopReferences';
 import { DesktopGoalBar } from './DesktopGoalBar';
@@ -1841,10 +1841,28 @@ export struct DesktopConversationPane {
     if (this.composerQuoteMarkers.length > 0) { this.composerQuoteMarkers = []; }
     if (this.hoveredComposerQuote >= 0) { this.hoveredComposerQuote = -1; }
     const version = ++this.composerQuoteLayoutVersion;
+    const session = this.composerSession;
     this.composer.controller.setStyledString(this.composer.format(draft, this.getUIContext(), this.composerDark,
       this.typography.textSize, this.typography.textFamily, (): void => {
         if (version === this.composerQuoteLayoutVersion) { this.scheduleComposerQuoteMarkers(); }
+      }, (event: ClickEvent, wire: string): void => {
+        if (version === this.composerQuoteLayoutVersion) { this.openComposerFileReference(event, session, wire); }
       }));
+  }
+
+  private openComposerFileReference(event: ClickEvent, session: string, wire: string): void {
+    if (!session || session !== this.sessionId || session !== this.composerSession ||
+      session !== this.snapshot?.sessionId || !this.composerReady || !this.composerControlsVisible() ||
+      this.composerComposing() || (event.source === SourceType.Mouse && event.getModifierKeyState?.(['Shift']) === true)) {
+      return;
+    }
+    const selection = this.composer.controller.getSelection();
+    if (selection.start !== selection.end || !this.composerDraft.references.some((reference: DesktopDraftReference) =>
+      reference.kind === 'file' && this.composerDraft.text.slice(reference.start, reference.end) === wire)) { return; }
+    const path = desktopDraftFileReferencePath(wire, this.snapshot?.workingDirectory ?? this.sessionDirectory);
+    if (!path) { return; }
+    event.preventDefault?.();
+    this.onArtifactFile(path, desktopFileName(path));
   }
 
   private prepareComposer(): void {

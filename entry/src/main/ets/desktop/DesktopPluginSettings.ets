@@ -1,5 +1,6 @@
 import { projectModelCatalog } from 'appstate';
 import type { ModelOption } from 'appstate';
+import { openExternalUrl } from 'platform';
 import { getArray, getBoolean, getField, getRecord, getString } from 'connection';
 import { CREDENTIALS_DESCRIBE_ENDPOINT, CREDENTIALS_SET_ENDPOINT, MODEL_CATALOG_ENDPOINT, SETTINGS_CONFLICT, SETTINGS_DESCRIBE_ENDPOINT,
   SETTINGS_MUTATE_ENDPOINT } from 'dshcompat';
@@ -34,6 +35,7 @@ export struct DesktopPluginSettings {
   @State private saving: boolean = false;
   @State private problem: string = '';
   @State private providerFailure: boolean = false;
+  @State private searchGuideHovered: boolean = false;
   @State private subagentDraft?: DesktopSubagentAuthorization = undefined;
   @State private catalog: ModelOption[] = [];
   @State private catalogStatus: string = 'idle';
@@ -383,6 +385,23 @@ export struct DesktopPluginSettings {
     return provider?.title ?? (this.providers === undefined ? selected : selected + '（未加载）');
   }
 
+  private automaticWebSearch(): boolean {
+    return this.providerAllowsAutomatic(SEARCH) && this.field(WEB_SETTINGS, SEARCH) === '';
+  }
+
+  private showsWebSearchGuide(): boolean {
+    return this.automaticWebSearch() || (this.field(WEB_SETTINGS, SEARCH) === WEB_SEARCH_API &&
+      (this.providers === undefined || desktopWebProviders(this.providers, 'search')
+        .some((provider: DesktopWebProvider): boolean => provider.id === WEB_SEARCH_API)));
+  }
+
+  private openWebSearchGuide(): void {
+    if (!this.active || !this.showsWebSearchGuide()) { return; }
+    const destination = this.getUIContext().getHostContext()?.resourceManager
+      .getStringSync($r('app.string.desktop_web_search_guide_url')) ?? '';
+    if (destination) { openExternalUrl(destination); }
+  }
+
   private billingChoices(capability: string): MenuElement[] {
     const field = capability + 'Billing';
     return ['auto', 'account', 'api-key'].map((mode: string): MenuElement => ({
@@ -497,6 +516,18 @@ export struct DesktopPluginSettings {
       Button(this.providerName(capability, field), { buttonStyle: ButtonStyleMode.TEXTUAL })
         .key('pluginSetting-' + field).enabled(this.canChooseWebProvider())
         .bindMenu(this.providerChoices(capability, field), desktopMenuOptions(Placement.BottomLeft))
+      if (capability === 'search' && this.automaticWebSearch()) {
+        Text($r('app.string.desktop_web_search_automatic_hint')).key('pluginSettingWebSearchAutomaticHint')
+          .fontSize(13).lineHeight(20).fontColor($r('sys.color.font_secondary')).width('100%')
+      }
+      if (capability === 'search' && this.showsWebSearchGuide()) {
+        Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+          Text($r('app.string.desktop_web_search_guide')).fontSize(13).lineHeight(22).fontColor($r('sys.color.brand'))
+            .decoration({ type: this.searchGuideHovered ? TextDecorationType.Underline : TextDecorationType.None })
+        }.key('pluginSettingWebSearchGuide').height(22).padding(0).backgroundColor(Color.Transparent)
+          .accessibilityRole(AccessibilityRoleType.HYPERLINK).onHover((hovered: boolean): void => { this.searchGuideHovered = hovered; })
+          .onClick((): void => { this.openWebSearchGuide(); })
+      }
       if (this.providerFailure) {
         Row({ space: 8 }) {
           Text($r('app.string.desktop_web_provider_read_failed')).key('pluginSettingProviderFailure-' + field)

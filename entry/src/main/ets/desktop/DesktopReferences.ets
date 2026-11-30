@@ -53,6 +53,19 @@ export function desktopReferenceText(path: string, quoted: boolean, settling: bo
   return quoted || /\s/u.test(path) ? '@"' + path + (settling ? '"' : '') : '@' + path;
 }
 
+export function desktopDraftFileReferencePath(wire: string, directory: string): string {
+  if (!wire.startsWith('@')) { return ''; }
+  const quoted = wire.startsWith('@"');
+  const path = quoted && wire.endsWith('"') ? wire.slice(2, -1) : wire.slice(1);
+  if (!path || path.endsWith('/') || new RegExp('[\\u0000-\\u001f\\u007f-\\u009f"]').test(path) ||
+    (!quoted && new RegExp('\\s').test(path))) { return ''; }
+  const windowsDrive = new RegExp('^[A-Za-z]:[/\\\\]');
+  if (path.startsWith('/') || path.startsWith('\\\\') || windowsDrive.test(path) || !directory) { return path; }
+  const windowsDirectory = directory.startsWith('\\\\') || windowsDrive.test(directory);
+  const separator = windowsDirectory && directory.includes('\\') ? '\\' : '/';
+  return directory.replace(new RegExp('[/\\\\]+$'), '') + separator + path.replace(new RegExp('^(?:\\.?[/\\\\])+'), '');
+}
+
 export interface DesktopReferenceInsertion {
   position: number;
   text: string;

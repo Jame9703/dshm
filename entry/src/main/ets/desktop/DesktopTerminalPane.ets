@@ -6,7 +6,7 @@ import { resourceManager } from '@kit.LocalizationKit';
 import { dialogMaterial, openExternalUrl } from 'platform';
 import { DesktopHostActions } from './DesktopHostActions';
 import { desktopMenuOptions } from './DesktopMenuOptions';
-import { DesktopTerminalCloseConfirmation, DesktopTerminalGuide, DesktopTerminalShellPicker, DesktopTerminalTitle } from './DesktopTerminalChrome';
+import { DesktopTerminalCloseConfirmation, DesktopTerminalGuide } from './DesktopTerminalChrome';
 import { DesktopTerminalClient } from './DesktopTerminalClient';
 import { desktopTerminalCursorColors } from './DesktopTerminalCursor';
 import { DesktopTerminalLinkTarget, desktopTerminalLinkTarget, sameDesktopTerminalLink } from './DesktopTerminalLink';
@@ -359,19 +359,6 @@ export struct DesktopTerminalPane {
     else { this.client?.create(); }
   }
 
-  private terminalMenu(): MenuElement[] {
-    const items: MenuElement[] = [];
-    for (const row of this.state?.terminals ?? []) {
-      items.push({
-        value: (row.id === this.state?.selected ? '✓ ' : '') + row.title,
-        action: (): void => {
-          if (this.openInNewTab?.(row) !== true) { this.client?.select(row.id); }
-        }
-      });
-    }
-    return items;
-  }
-
   private async writeClipboard(text: string): Promise<void> {
     if (text.length > 0) {
       const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text);
@@ -397,21 +384,6 @@ export struct DesktopTerminalPane {
         this.pasteInput(value);
       }
     }
-  }
-
-  private actions(): MenuElement[] {
-    return [
-      { value: $r('app.string.desktop_terminal_rename_action'), action: this.onRename },
-      { value: '重连终端', action: (): void => { this.client?.reconnect(); } },
-      { value: '复制当前屏幕', action: (): void => {
-        this.copyScreen().catch((): void => {});
-      } },
-      { value: '粘贴', action: (): void => {
-        this.pasteScreen().catch((): void => {});
-      } },
-      { value: '发送 Ctrl+C', action: (): void => { this.writeInput('\x03'); } },
-      { value: '关闭终端', action: (): void => { this.confirmClose(); } }
-    ];
   }
 
   private retryTerminal(): void {
@@ -1124,6 +1096,46 @@ export struct DesktopTerminalPane {
     this.selectionMenu = true;
   }
 
+  private selectFromTerminalMenu(id: string): void {
+    this.selectionMenu = false;
+    if (!this.active || !this.shown) { return; }
+    const row = this.state?.terminals.find((item: DesktopTerminalRow): boolean => item.id === id);
+    if (row !== undefined && this.openInNewTab?.(row) !== true) { this.client?.select(id); }
+  }
+
+  @Builder
+  private TerminalRosterMenu() {
+    Menu() {
+      ForEach(this.state?.terminals ?? [], (row: DesktopTerminalRow): void => {
+        MenuItem({ content: row.title }).key('desktopTerminalContextSession-' + row.id)
+          .selectIcon(true).selected(row.id === this.state?.selected)
+          .onChange((): void => { this.selectFromTerminalMenu(row.id); })
+      }, (row: DesktopTerminalRow): string => row.id + ':' + row.title)
+    }
+  }
+
+  @Builder
+  private TerminalContextActions() {
+    Menu() {
+      MenuItem({ content: $r('app.string.desktop_terminal_chrome_new'), startIcon: $r('app.media.dsh_reference_menu_plus') })
+        .key('desktopTerminalContextCreate').enabled(this.state?.canCreate === true)
+        .onChange((): void => { this.selectionMenu = false; this.createTerminal(); })
+      MenuItem({ content: $r('app.string.desktop_terminal_rename_action'), startIcon: $r('app.media.dsh_dock_edit') })
+        .enabled(this.selected() !== undefined)
+        .onChange((): void => { this.selectionMenu = false; this.onRename(); })
+      MenuItem({ content: $r('app.string.desktop_terminal_reconnect'), startIcon: $r('app.media.dsh_browser_refresh_outline') })
+        .key('desktopTerminalContextReconnect').enabled(this.selected() !== undefined)
+        .onChange((): void => { this.selectionMenu = false; this.client?.reconnect(); })
+      MenuItem({ content: $r('app.string.desktop_terminal_context_interrupt') }).enabled(this.state?.writable === true)
+        .onChange((): void => { this.selectionMenu = false; this.writeInput('\x03'); })
+      MenuItem({ content: $r('app.string.desktop_terminal_chrome_close'), startIcon: $r('app.media.dsh_dock_close') })
+        .key('desktopTerminalContextClose').enabled(this.selected() !== undefined)
+        .onChange((): void => { this.selectionMenu = false; this.confirmClose(); })
+      MenuItem({ content: $r('app.string.desktop_terminal_context_collapse') })
+        .onChange((): void => { this.selectionMenu = false; this.onHidePanel(); })
+    }
+  }
+
   @Builder
   private SelectionMenu() {
     Menu() {
@@ -1139,6 +1151,15 @@ export struct DesktopTerminalPane {
           if (frame !== undefined) { this.selection.selectAll(frame); this.updateSelection(); }
           this.focusInput();
         })
+      MenuItem({ content: $r('app.string.desktop_terminal_context_copy_screen') }).key('desktopTerminalContextCopyScreen')
+        .enabled(this.frame !== undefined)
+        .onChange((): void => { this.selectionMenu = false; this.copyScreen().catch((): void => {}); })
+      if ((this.state?.terminals.length ?? 0) > 1) {
+        MenuItem({ content: $r('app.string.desktop_terminal_context_switch'), builder: this.TerminalRosterMenu })
+          .key('desktopTerminalContextSwitch')
+      }
+      MenuItem({ content: $r('app.string.desktop_terminal_context_actions'), builder: this.TerminalContextActions })
+        .key('desktopTerminalContextActions')
     }
   }
 
@@ -1189,6 +1210,10 @@ export struct DesktopTerminalPane {
       return false;
     }
     if (!down || this.composingInput) { return false; }
+    if (code === KeyCode.KEYCODE_MENU && this.active && this.shown && this.canvasWidth > 0 && this.canvasHeight > 0) {
+      this.openSelectionMenu(INSET, INSET);
+      return true;
+    }
     const key: DesktopTerminalKey = {
       code: code, unicode: event.unicode ?? 0, meta: event.metaKey === 1,
       ctrl: this.ctrlLeft || this.ctrlRight || event.getModifierKeyState?.(['Ctrl']) === true,
@@ -1803,39 +1828,6 @@ export struct DesktopTerminalPane {
 
   build() {
     Column() {
-      Row({ space: 3 }) {
-        if (this.state?.selected && this.state.outcome !== 'missing') {
-          Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
-            DesktopTerminalTitle({ title: this.selected()?.title ?? '',
-              agentControlled: this.selected()?.origin === 'agent' && this.selected()?.control === 'agent',
-              sandboxMode: this.selected()?.origin === 'agent' ? this.selected()?.sandboxMode ?? '' : '' })
-          }
-            .height(34).layoutWeight(1).bindMenu(this.terminalMenu(), desktopMenuOptions(Placement.BottomLeft))
-          Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
-            Text('⋯').fontSize(20).fontColor($r('sys.color.font_primary'))
-          }
-            .key('desktopTerminalActions').height(32).width(36).padding(0).accessibilityText('终端操作')
-            .bindMenu(this.actions(), desktopMenuOptions(Placement.BottomRight))
-        } else {
-          Text($r('app.string.desktop_terminal_chrome_title')).fontSize(14).fontWeight(FontWeight.Medium).layoutWeight(1)
-        }
-        Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
-          Image($r('app.media.dsh_reference_menu_plus')).width(16).height(16).supportSvg2(true).accessibilityLevel('no')
-        }
-          .key('desktopTerminalToolbarCreate').height(32).width(34).padding(0)
-          .accessibilityText($r('app.string.desktop_terminal_chrome_new'))
-          .enabled(this.state?.canCreate === true).onClick((): void => { this.createTerminal(); })
-        DesktopTerminalShellPicker({ host: this.host, sessionId: this.sessionId, origin: this.origin,
-          pickerEnabled: this.state?.canCreate === true, controlKey: 'desktopTerminalToolbarShell',
-          buttonWidth: 30, buttonHeight: 32, onLaunch: (shellPath: string): void => { this.client?.create(shellPath); } })
-        Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
-          Image($r('app.media.dsh_dock_close')).width(14).height(14).supportSvg2(true).accessibilityLevel('no')
-        }
-          .height(32).width(32).padding(0).accessibilityText('收起终端面板')
-          .onClick(this.onHidePanel)
-      }
-      .width('100%').height(42).padding({ left: 10, right: 7 })
-      .border({ width: { bottom: 1 }, color: $r('app.color.workspace_border') })
       if (this.state?.outcome === 'missing') {
         Column({ space: 16 }) {
           Image($r('app.media.dsh_terminal_missing')).width(36).height(36).accessibilityLevel('no')
@@ -1858,7 +1850,6 @@ export struct DesktopTerminalPane {
         .layoutWeight(1).width('100%').padding(10).justifyContent(FlexAlign.Center)
       }
     }
-    .width('100%').height('100%').backgroundColor($r('app.color.workspace_canvas'))
-    .border({ width: { left: 1 }, color: $r('app.color.workspace_border') })
+    .width('100%').height('100%').padding({ top: 8 }).backgroundColor($r('app.color.workspace_canvas'))
   }
 }

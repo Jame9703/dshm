@@ -1,10 +1,12 @@
 import { KeyCode } from '@kit.InputKit';
+import { window } from '@kit.ArkUI';
 import { desktopMenuOptions } from './DesktopMenuOptions';
 import { desktopApprovalKeyFenced, desktopApprovalKeyWindow, fenceDesktopApprovalKey,
   observeDesktopApprovalKeyRelease } from './DesktopApprovalKeyFence';
 import type { DesktopApplicationApproval } from './DesktopInteractions';
 
 type DesktopApprovalFocus = 'detail' | 'reject' | 'allow' | 'always';
+let nextRiskFocusInstance: number = 1;
 
 @Component
 export struct DesktopApprovalCard {
@@ -30,11 +32,23 @@ export struct DesktopApprovalCard {
   private armedRequest: string = '';
   private armedFocus?: DesktopApprovalFocus;
   private riskDismissTimer: number = -1;
+  private riskBlurTimer: number = -1;
+  private riskRestoreTimer: number = -1;
   private riskFocused: boolean = false;
+  private riskNoticeFocused: boolean = false;
+  private riskReturningFocus: boolean = false;
+  private riskWindow?: window.Window;
+  private readonly riskFocusId: string = 'desktopCuaApprovalRisk:' + nextRiskFocusInstance++;
+  private readonly riskWindowEvent = (event: window.WindowEventType): void => {
+    if (event === window.WindowEventType.WINDOW_INACTIVE || event === window.WindowEventType.WINDOW_HIDDEN ||
+      event === window.WindowEventType.WINDOW_DESTROYED) { this.closeRisk(); }
+  };
 
   aboutToDisappear(): void {
     this.cancelApprovalKey();
-    clearTimeout(this.riskDismissTimer);
+    clearTimeout(this.riskRestoreTimer);
+    this.riskReturningFocus = false;
+    this.closeRisk();
   }
 
   private canAnswer(): boolean {
@@ -130,10 +144,13 @@ export struct DesktopApprovalCard {
 
   private riskHover(hovered: boolean): void {
     clearTimeout(this.riskDismissTimer);
-    if (hovered) { this.riskVisible = true; }
+    if (hovered) {
+      if (!this.riskVisible) { this.watchRiskWindow(); }
+      this.riskVisible = true;
+    }
     else {
       this.riskDismissTimer = setTimeout((): void => {
-        if (!this.riskFocused && !this.riskPinned) { this.closeRisk(); }
+        if (!this.riskFocused && !this.riskNoticeFocused && !this.riskPinned) { this.closeRisk(); }
       }, 180);
     }
   }
@@ -143,13 +160,57 @@ export struct DesktopApprovalCard {
     this.riskHover(true);
   }
 
-  private closeRisk(): void {
-    clearTimeout(this.riskDismissTimer);
-    this.riskPinned = false;
-    this.riskVisible = false;
+  private watchRiskWindow(): void {
+    try {
+      const name = this.getUIContext().getWindowName();
+      if (name === undefined) { return; }
+      const owner = window.findWindow(name);
+      owner.on('windowEvent', this.riskWindowEvent);
+      this.riskWindow = owner;
+    } catch (_) {}
   }
 
-  private riskKey(event: KeyEvent): boolean {
+  private riskFocusChanged(notice: boolean, focused: boolean): void {
+    if (notice) { this.riskNoticeFocused = focused; }
+    else { this.riskFocused = focused; }
+    clearTimeout(this.riskBlurTimer);
+    if (focused) {
+      if (!notice && !this.riskReturningFocus) { this.riskHover(true); }
+      else { clearTimeout(this.riskDismissTimer); }
+    } else if (this.riskVisible) {
+      // Focus notification on the other part of the popup may follow this blur.
+      this.riskBlurTimer = setTimeout((): void => {
+        if (!this.riskFocused && !this.riskNoticeFocused) { this.closeRisk(); }
+      }, 30);
+    }
+  }
+
+  private closeRisk(restoreFocus: boolean = false): void {
+    clearTimeout(this.riskDismissTimer);
+    clearTimeout(this.riskBlurTimer);
+    const owner = this.riskWindow;
+    const shouldRestore = restoreFocus && this.riskVisible;
+    try { owner?.off('windowEvent', this.riskWindowEvent); } catch (_) {}
+    this.riskWindow = undefined;
+    if (shouldRestore) { this.riskReturningFocus = true; }
+    this.riskPinned = false;
+    this.riskNoticeFocused = false;
+    this.riskVisible = false;
+    if (shouldRestore) {
+      const id = this.requestId;
+      clearTimeout(this.riskRestoreTimer);
+      this.riskRestoreTimer = setTimeout((): void => {
+        if (id === this.requestId && !this.riskVisible) {
+          try {
+            if (owner?.isFocused() !== false) { this.getUIContext().getFocusController().requestFocus(this.riskFocusId); }
+          } catch (_) {}
+        }
+        this.riskReturningFocus = false;
+      }, 30);
+    }
+  }
+
+  private riskKey(event: KeyEvent, notice: boolean = false): boolean {
     const code = event.keyCode;
     if (code !== KeyCode.KEYCODE_ENTER && code !== KeyCode.KEYCODE_NUMPAD_ENTER && code !== KeyCode.KEYCODE_SPACE &&
       code !== KeyCode.KEYCODE_ESCAPE) { return false; }
@@ -161,7 +222,7 @@ export struct DesktopApprovalCard {
       const alreadyHeld = desktopApprovalKeyFenced(windowId, event.deviceId, code);
       fenceDesktopApprovalKey(windowId, event.deviceId, code);
       if (!alreadyHeld && this.plainKey(event)) {
-        if (code === KeyCode.KEYCODE_ESCAPE) { this.closeRisk(); }
+        if (code === KeyCode.KEYCODE_ESCAPE) { this.closeRisk(notice); }
         else { this.pinRisk(); }
       }
     }
@@ -178,7 +239,9 @@ export struct DesktopApprovalCard {
         .fontColor($r('sys.color.font_secondary')).copyOption(CopyOptions.InApp)
     }.key('desktopCuaApprovalRiskNotice').width(Math.max(1, Math.min(420, this.contentMaxWidth - 24))).padding(14)
       .alignItems(HorizontalAlign.Start).focusable(true).onHover((hovered: boolean): void => { this.riskHover(hovered); })
-      .onKeyEvent((event: KeyEvent): boolean => this.riskKey(event))
+      .onFocus((): void => { this.riskFocusChanged(true, true); })
+      .onBlur((): void => { this.riskFocusChanged(true, false); })
+      .onKeyEvent((event: KeyEvent): boolean => this.riskKey(event, true))
   }
 
   @Builder
@@ -190,17 +253,17 @@ export struct DesktopApprovalCard {
         Text($r('app.string.desktop_cua_approval_risks')).fontSize(12)
           .fontColor($r('app.color.desktop_approval_warning_ink'))
       }
-    }.key('desktopCuaApprovalRisk').height(26).padding({ left: 7, right: 7 }).borderRadius(6)
+    }.key('desktopCuaApprovalRisk').id(this.riskFocusId).height(26).padding({ left: 7, right: 7 }).borderRadius(6)
       .backgroundColor($r('app.color.desktop_approval_warning_background')).focusOnTouch(false)
       .accessibilityText($r('app.string.desktop_cua_approval_risks'))
       .onHover((hovered: boolean): void => { this.riskHover(hovered); })
-      .onFocus((): void => { this.riskFocused = true; this.riskHover(true); })
-      .onBlur((): void => { this.riskFocused = false; this.riskHover(false); })
+      .onFocus((): void => { this.riskFocusChanged(false, true); })
+      .onBlur((): void => { this.riskFocusChanged(false, false); })
       .onClick((): void => { this.pinRisk(); })
       .onKeyEvent((event: KeyEvent): boolean => this.riskKey(event))
       .bindPopup(this.riskVisible, {
         builder: this.RiskNotice(), placement: Placement.TopRight, targetSpace: 8, enableArrow: false, mask: false,
-        focusable: this.riskPinned, autoCancel: this.riskPinned,
+        focusable: false, autoCancel: true,
         systemMaterial: desktopMenuOptions(Placement.TopRight).systemMaterial,
         onStateChange: (event): void => {
           if (!event.isVisible) { this.closeRisk(); }

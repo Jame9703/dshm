@@ -184,7 +184,7 @@ export class DesktopDraftEditor {
   }
 
   format(draft: DesktopComposerDraft, ui: UIContext, dark: boolean, size: number, family: string,
-    quoteChanged: () => void): StyledString {
+    quoteChanged: () => void, openFile: (event: ClickEvent, wire: string) => void): StyledString {
     if (!draft.text) { return new StyledString(''); }
     const style: StyleOptions = { styledKey: StyledStringKey.FONT,
       styledValue: new TextStyle({ fontSize: LengthMetrics.fp(size), fontFamily: family }) };
@@ -201,8 +201,13 @@ export class DesktopDraftEditor {
       const wire = draft.text.slice(reference.start, reference.end);
       const ink: common2D.Color = reference.kind === 'quote' ? (dark ? { alpha: 255, red: 188, green: 190, blue: 197 } :
         { alpha: 255, red: 87, green: 90, blue: 99 }) : color;
+      const editorOffset = value.length;
       value.appendStyledString(new StyledString(new DraftReferenceSpan(wire, reference, this.icon(ui, reference.kind),
         density, fontSize, family, ink, dark, quoteChanged)));
+      if (reference.kind === 'file') {
+        value.setStyle({ start: editorOffset, length: 1, styledKey: StyledStringKey.GESTURE,
+          styledValue: new GestureStyle({ onClick: (event: ClickEvent): void => { openFile(event, wire); } }) });
+      }
       start = reference.end;
     }
     if (start < draft.text.length) { value.appendStyledString(new StyledString(draft.text.slice(start), [style])); }
