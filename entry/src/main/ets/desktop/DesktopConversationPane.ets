@@ -132,6 +132,8 @@ const TRANSCRIPT_VERTICAL_INSET: number = 12;
 const COMPOSER_SIDE_INSET: number = 16;
 const COMPOSER_FRAME_EXTRA: number = 32;
 const COMPOSER_DOCK_INSET: number = 8;
+const COMPOSER_MIN_HEIGHT: number = 36;
+const COMPOSER_MAX_HEIGHT: number = 336;
 const EMBEDDED_CONTENT_MAX: number = 712;
 const EMBEDDED_DOCK_MAX: number = 688;
 let nextComposerFocusId: number = 0;
@@ -347,6 +349,7 @@ export struct DesktopConversationPane {
   private composerQuoteLayoutTimer: number = -1;
   private composerQuoteLayoutVersion: number = 0;
   private composerEditorWidth: number = 0;
+  private composerEditorHeight: number = 0;
   private composerReady: boolean = false;
   @State private composerArgumentPreedit: boolean = false;
   private composerPreeditEnterKey: number = 0;
@@ -1732,7 +1735,7 @@ export struct DesktopConversationPane {
     this.composerQuoteLayoutTimer = setTimeout((): void => {
       this.composerQuoteLayoutTimer = -1;
       if (!this.composerReady || this.composerSession !== this.sessionId) { return; }
-      const next = this.composer.quoteMarkers(this.getUIContext(), this.composerEditorWidth, 66);
+      const next = this.composer.quoteMarkers(this.getUIContext(), this.composerEditorWidth, this.composerEditorHeight);
       if (next.length === this.composerQuoteMarkers.length && next.every((marker: DesktopDraftQuoteMarker, index: number): boolean => {
         const other = this.composerQuoteMarkers[index];
         return marker.offset === other.offset && marker.x === other.x && marker.y === other.y &&
@@ -3300,7 +3303,8 @@ export struct DesktopConversationPane {
         RichEditor({ controller: this.composer.controller })
         .placeholder(this.composerPlaceholder(), { font: { size: this.typography.textSize, family: this.typography.textFamily } })
         .key('desktopSlashComposer').id(this.composerFocusTarget()).enterKeyType(EnterKeyType.Send)
-        .width('100%').height(66).borderRadius(16).padding({ left: 12, right: 12, top: 10 })
+        .width('100%').constraintSize({ minHeight: COMPOSER_MIN_HEIGHT, maxHeight: COMPOSER_MAX_HEIGHT })
+        .borderRadius(16).padding({ left: 12, right: 12, top: 10 }).barState(BarState.Auto)
         .backgroundColor(Color.Transparent)
         .allowDrop(DESKTOP_ATTACHMENT_DROP_TYPES)
         .onDragEnter((): void => { this.attachmentOver = this.acceptsAttachments(); })
@@ -3311,9 +3315,12 @@ export struct DesktopConversationPane {
         .onDrop((event: DragEvent): void => { this.dropAttachments(event); })
         .accessibilityDescription(this.draft.references.map((item: DesktopDraftReference): string => item.label).join('、'))
         .onReady((): void => this.prepareComposer())
-        .onAreaChange((_previous: Area, area: Area): void => {
+        .onAreaChange((previous: Area, area: Area): void => {
           this.composerEditorWidth = Number(area.width);
+          this.composerEditorHeight = Number(area.height);
           this.scheduleComposerQuoteMarkers();
+          if (Number(previous.height) > 0 && this.composerEditorHeight !== Number(previous.height) &&
+            !this.showTrajectory && this.composerControlsVisible()) { this.scheduleTailFollow(); }
         })
         .onSelectionChange((range: RichEditorRange): void => this.composerSelectionChanged(range))
         .onCopy((event: CopyEvent): void => this.copyComposerSelection(event, false))
@@ -3354,7 +3361,7 @@ export struct DesktopConversationPane {
             })
             .onClick((): void => { this.removeComposerQuoteMarker(marker); })
         }, (marker: DesktopDraftQuoteMarker): string => [marker.offset, marker.x, marker.y, marker.width, marker.height].join(':'))
-      }.width('100%').height(66)
+      }.width('100%')
       Row({ space: 4 }) {
         if (this.composerVoiceExpanded) {
           Blank().layoutWeight(1)

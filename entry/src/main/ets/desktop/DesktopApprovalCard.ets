@@ -1,5 +1,5 @@
 import { KeyCode } from '@kit.InputKit';
-import { window } from '@kit.ArkUI';
+import { LengthMetrics, window } from '@kit.ArkUI';
 import { desktopMenuOptions } from './DesktopMenuOptions';
 import { desktopApprovalKeyFenced, desktopApprovalKeyWindow, fenceDesktopApprovalKey,
   observeDesktopApprovalKeyRelease } from './DesktopApprovalKeyFence';
@@ -328,10 +328,11 @@ export struct DesktopApprovalCard {
 
   @Builder
   private Actions() {
-    Row({ space: 8 }) {
+    Flex({ wrap: this.application?.subject ? FlexWrap.Wrap : FlexWrap.NoWrap,
+      justifyContent: FlexAlign.End, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
       Button($r('app.string.desktop_approval_reject'), { type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL })
         .key(this.application === undefined ? 'desktopApprovalReject' : 'desktopCuaApprovalReject')
-        .height(36).padding({ left: 14, right: 14 }).fontSize(14)
+        .height(36).padding({ left: 14, right: 14 }).fontSize(14).constraintSize({ maxWidth: '100%' })
         .fontColor($r('sys.color.font_primary'))
         .border({ width: 0.5, radius: 8, color: $r('app.color.workspace_border') })
         .enabled(this.canAnswer()).focusOnTouch(false)
@@ -341,7 +342,7 @@ export struct DesktopApprovalCard {
       Button(this.applicationAllowLabel || $r('app.string.desktop_approval_allow'), {
         type: ButtonType.Normal, buttonStyle: this.application?.always ? ButtonStyleMode.NORMAL : ButtonStyleMode.EMPHASIZED
       }).key(this.application === undefined ? 'desktopApprovalAllow' : 'desktopCuaApprovalAllow')
-        .height(36).padding({ left: 14, right: 14 }).fontSize(14).borderRadius(8)
+        .height(36).padding({ left: 14, right: 14 }).fontSize(14).borderRadius(8).constraintSize({ maxWidth: '100%' })
         .enabled(this.canAnswer()).focusOnTouch(false)
         .onBlur((): void => { this.cancelApprovalKey(); })
         .onKeyEvent((event: KeyEvent): boolean => this.handleApprovalKey(event, 'allow'))
@@ -350,12 +351,13 @@ export struct DesktopApprovalCard {
         Button($r('app.string.desktop_cua_approval_always'), {
           type: ButtonType.Normal, buttonStyle: ButtonStyleMode.EMPHASIZED
         }).key('desktopCuaApprovalAlways').height(36).padding({ left: 14, right: 14 }).fontSize(14).borderRadius(8)
+          .constraintSize({ maxWidth: '100%' })
           .enabled(this.canAnswer()).focusOnTouch(false)
           .onBlur((): void => { this.cancelApprovalKey(); })
           .onKeyEvent((event: KeyEvent): boolean => this.handleApprovalKey(event, 'always'))
           .onClick((event: ClickEvent): void => { this.handleApprovalClick(event, 'always'); })
       }
-    }.width('100%').justifyContent(FlexAlign.End).padding({ left: 16, right: 16, top: 14, bottom: 14 })
+    }.key('desktopApprovalActions').width('100%').padding({ left: 16, right: 16, top: 14, bottom: 14 })
   }
 
   build() {

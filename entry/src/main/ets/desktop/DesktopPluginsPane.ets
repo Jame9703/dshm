@@ -209,6 +209,8 @@ export struct DesktopPluginsPane {
   @State private busy: boolean = false;
   @State private versionOwner: string = '';
   @State private versions: DesktopPluginVersionEntry[] = [];
+  @State private versionListed: boolean = false;
+  @State private showPrereleases: boolean = false;
   @State private recommendedVersion: string = '';
   @State private versionStatus: string = '';
   @State private versionInstalled: string = '';
@@ -1164,6 +1166,8 @@ export struct DesktopPluginsPane {
     this.versionOwner = '';
     this.versionInstalled = '';
     this.versions = [];
+    this.versionListed = false;
+    this.showPrereleases = false;
     this.recommendedVersion = '';
     this.versionStatus = '';
     this.versionRegistry = undefined;
@@ -1194,12 +1198,17 @@ export struct DesktopPluginsPane {
     this.versionInstalled = result.installed;
     this.versionRegistry = result.registry;
     this.versions = result.versions;
+    this.versionListed = result.status === 'listed';
     this.recommendedVersion = result.recommendedVersion;
     this.versionOmitted = result.omitted;
     if (result.status === 'refused') { this.versionStatus = result.reason || '无法检查更新'; }
     else if (!result.versions.some((entry: DesktopPluginVersionEntry): boolean => entry.installable)) {
       this.versionStatus = '没有可用更新';
     }
+  }
+
+  private visibleVersions(): DesktopPluginVersionEntry[] {
+    return this.showPrereleases ? this.versions : this.versions.filter((entry: DesktopPluginVersionEntry): boolean => !entry.prerelease);
   }
 
   private async listVersions(row: DesktopPluginRow): Promise<void> {
@@ -1221,7 +1230,7 @@ export struct DesktopPluginsPane {
     if (!this.canManageCatalog() || this.maintenanceOpening || this.maintenanceDialog >= 0 || this.installer.busy() || this.busy ||
       current === undefined || !this.canCheckVersions(current) || current.source !== row.source || current.version !== row.version ||
       this.versionOwner !== row.id || this.versionInstalled !== row.version ||
-      !this.versions.some((info: DesktopPluginVersionEntry): boolean => info.version === version && info.installable)) { return; }
+      !this.visibleVersions().some((info: DesktopPluginVersionEntry): boolean => info.version === version && info.installable)) { return; }
     if (this.maintenance.offerUpdate(row.id, row.title, this.versionInstalled, version, this.versionRegistry)) {
       this.openMaintenance();
     }
@@ -1618,7 +1627,7 @@ export struct DesktopPluginsPane {
       if (this.versionStatus) {
         Text(this.versionStatus).fontSize(13).fontColor($r('sys.color.font_secondary'))
       }
-      ForEach(this.versions, (version: DesktopPluginVersionEntry): void => {
+      ForEach(this.visibleVersions(), (version: DesktopPluginVersionEntry): void => {
         Row({ space: 8 }) {
           Column({ space: 4 }) {
             Text(version.version).key('desktopPluginListedVersion-' + version.version).fontSize(14)
@@ -1643,9 +1652,27 @@ export struct DesktopPluginsPane {
           }
         }.width('100%').padding(8)
       }, (version: DesktopPluginVersionEntry): string => version.version)
+      if (this.versionListed) {
+        Row({ space: 8 }) {
+          Text(this.versionInstalled).key('desktopPluginInstalledVersion').fontSize(14)
+          Text($r('app.string.desktop_plugin_versions_installed_tag')).fontSize(12)
+            .fontColor($r('sys.color.font_secondary')).backgroundColor($r('app.color.workspace_canvas'))
+            .padding({ left: 7, right: 7, top: 3, bottom: 3 }).borderRadius(6)
+        }.width('100%').padding(8)
+      }
       if (this.versionOmitted > 0) {
         Text($r('app.string.desktop_plugin_updates_omitted', String(this.versionOmitted)))
           .fontSize(12).fontColor($r('sys.color.font_secondary'))
+      }
+      if (this.versions.some((entry: DesktopPluginVersionEntry): boolean => entry.prerelease)) {
+        Row({ space: 4 }) {
+          Checkbox({ name: 'prereleases', group: 'plugin-versions-' + row.id })
+            .key('desktopPluginShowPrereleases').select(this.showPrereleases)
+            .accessibilityText($r('app.string.desktop_plugin_versions_show_prereleases'))
+            .onChange((shown: boolean): void => { this.showPrereleases = shown; })
+          Text($r('app.string.desktop_plugin_versions_show_prereleases')).fontSize(13)
+            .onClick((): void => { this.showPrereleases = !this.showPrereleases; })
+        }.width('100%').justifyContent(FlexAlign.End)
       }
     }
   }
