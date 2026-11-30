@@ -74,6 +74,11 @@ export struct SettingsGeneral {
   @Prop desktopShortcuts: boolean = false;
   @Prop localCoreVersion: string = '';
   @Prop codingTools: DesktopCodingToolsSnapshot = emptyDesktopCodingToolsSnapshot();
+  /**
+   * 语言行的实时目录来源：设置窗口在「通用」分区且已连上当前 Host 时的启动链接。
+   * 空串 = 手机 / 设置其他分区 / 隐藏 ⇒ 语言行沿用随包八语（不拉 Web）。
+   */
+  @Prop localeSourceUrl: string = '';
   settingsHost?: DesktopGeneralHostAccess;
   onOpenShortcuts: () => void = () => {};
   onCodingToolsChange: (enabled: boolean) => void = (_enabled: boolean): void => {};
@@ -346,8 +351,8 @@ export struct SettingsGeneral {
            * 只在宿主真的投影出该项时出现；缺元数据时保留原行与写入契约。
            */
           if (this.languageAvailable()) {
-            DesktopLanguagePreference({ item: this.languageItems()[0], onPickChoice: this.onPickChoice,
-              onResetSetting: this.onResetSetting })
+            DesktopLanguagePreference({ item: this.languageItems()[0], localeSourceUrl: this.localeSourceUrl,
+              onPickChoice: this.onPickChoice, onResetSetting: this.onResetSetting })
           }
           if (this.themeItems().length > 0) { DesktopThemeSettings({ items: this.themeItems() }) }
           /* 用量统计（docs/178）：桌面卡片同源数据，应用内也能看四档 token 用量 */

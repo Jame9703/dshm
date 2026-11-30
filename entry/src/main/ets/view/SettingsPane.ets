@@ -142,6 +142,11 @@ export struct SettingsPane {
    */
   @Prop section: string = 'settings.general';
   @Prop desktopShortcuts: boolean = false;
+  /**
+   * 语言行实时目录来源（见 SettingsGeneral.localeSourceUrl）。
+   * 空串 = 手机 / 设置其他分区 / 隐藏 ⇒ 语言行沿用随包八语。
+   */
+  @Prop localeSourceUrl: string = '';
   @Prop settingsCompact: boolean = false;
   desktopAccountHost?: DesktopHostActions;
   desktopRemoteFeedback?: DesktopRemoteFeedbackAccess;
@@ -264,6 +269,7 @@ export struct SettingsPane {
             SettingsGeneral({
               groups: this.groups,
               desktopShortcuts: this.desktopShortcuts,
+              localeSourceUrl: this.localeSourceUrl,
               localCoreVersion: this.localCoreVersion(),
               settingsHost: this.desktopGeneralHost,
               codingTools: this.codingTools,

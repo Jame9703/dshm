@@ -55,6 +55,8 @@ export interface TabContentFacade {
   /** 设置域当前分区（`NavigationState.settingsSection`） */
   settingsSection: string;
   desktopShortcuts: boolean;
+  /** 语言行实时目录来源；空串 = 手机 / 设置其他分区 / 隐藏（沿用随包八语） */
+  localeSourceUrl: string;
   desktopSettingsCompact: boolean;
   desktopAccountHost?: DesktopHostActions;
   desktopRemoteFeedback?: DesktopRemoteFeedbackAccess;
@@ -239,6 +241,7 @@ export struct TabContentView {
         // P4-1：分区与清单由注册表给（唯一真值在 NavigationState.settingsSection）
         section: this.f.settingsSection,
         desktopShortcuts: this.f.desktopShortcuts,
+        localeSourceUrl: this.f.localeSourceUrl,
         settingsCompact: this.f.desktopSettingsCompact,
         desktopAccountHost: this.f.desktopAccountHost, desktopAccountIdentity: this.f.desktopAccountIdentity,
         desktopRemoteFeedback: this.f.desktopRemoteFeedback,

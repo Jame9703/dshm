@@ -1298,6 +1298,20 @@ export struct IndexContent {
     return desktopLanguageResolved(item === undefined ? 'system' : item.textValue);
   }
 
+  /**
+   * 通用语言行的实时目录来源：只在设置窗口位于「通用」分区、已连上当前宿主且非连接中时给出。
+   * 其余情况（手机 / 其他分区 / 隐藏 / 连接中 / 未连通 / URL 与 `@StorageProp` 不一致）返回空串，
+   * 让语言行退回随包八语、不拉 Web。
+   */
+  private desktopSettingsLocaleSourceUrl(): string {
+    if (!this.desktopSettingsEntry || !this.desktopSettingsVisible) { return ''; }
+    if (this.nav.settingsSection !== 'settings.general' || !this.hubConnected || !this.connectSettled ||
+      this.connectBusy) { return ''; }
+    const url = this.desktopSettingsUrl;
+    if (url.length === 0 || url !== this.desktopHostUrl) { return ''; }
+    return url;
+  }
+
   private reloadDesktopShortcutKeys(): void {
     const prefs = readDesktopShortcuts(this.getUIContext().getHostContext());
     const rows = desktopShortcutRows(prefs.overrides);
@@ -4774,6 +4788,7 @@ const stopped: OpResult = await host.stop(`Index 核心操作：${id}`);
       === TrackPresentation.PANEL,
     settingsSection: this.nav.settingsSection,
     desktopShortcuts: this.desktopSettingsEntry,
+    localeSourceUrl: this.desktopSettingsLocaleSourceUrl(),
     desktopSettingsCompact: this.desktopSettingsCompact,
     desktopAccountHost: this.desktopAccountHost, desktopAccountIdentity: this.desktopAccountIdentity,
     desktopRemoteFeedback: this.desktopRemoteFeedback,
