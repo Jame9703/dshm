@@ -143,6 +143,19 @@ export struct DesktopDockChatPane {
     this.actions?.writeDraft(id, draft);
   }
 
+  private async exportLog(id: string): Promise<void> {
+    const actions = this.actions;
+    const target = this.target;
+    if (actions === undefined || target === undefined || target.id !== id || !this.shown ||
+      this.snapshot?.sessionId !== id || this.snapshot?.loading !== false || this.exportingLog) { return; }
+    const generation = this.generation;
+    let issue: string;
+    try { issue = await actions.exportLog(id); } catch (_) { issue = '当前会话暂不可导出'; }
+    if (generation === this.generation && this.actions === actions && this.target?.id === id && issue.length > 0) {
+      this.problem = issue;
+    }
+  }
+
   private async stopMessage(): Promise<void> {
     const binding = this.binding;
     const id = this.target?.id;
@@ -317,7 +330,7 @@ export struct DesktopDockChatPane {
           onSlashPermission: (preset: string): Promise<string> => this.run((binding, id): Promise<string> => binding.conversation.selectPermission(id, preset)),
           onCopyTranscript: (): void => { this.actions?.copy(this.target?.id ?? ''); },
           exportingLog: this.exportingLog,
-          onExportLog: (): void => { this.run((_, id): Promise<string> => this.actions?.exportLog(id) ?? Promise.resolve('')); },
+          onExportLog: (sessionId: string): void => { this.exportLog(sessionId); },
           onSessionFeedback: (id: string): Promise<string> => this.run((binding): Promise<string> =>
             this.actions?.feedback(id, binding.conversation) ?? Promise.resolve('当前会话暂不可反馈')),
           onWarmFeedback: (id: string): void => { this.binding?.conversation.feedback.ensure(id); },

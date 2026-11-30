@@ -2921,6 +2921,15 @@ struct DesktopWorkspace {
     return '';
   }
 
+  private async exportHeaderLog(id: string): Promise<void> {
+    const owner = this.data;
+    if (id.length === 0 || id !== this.sessionId || owner === undefined ||
+      !this.pageActive || this.activeLogExports.includes(id)) { return; }
+    let issue: string;
+    try { issue = await this.exportLog(id); } catch (_) { issue = '当前会话暂不可导出'; }
+    if (issue && this.pageActive && this.data === owner && this.sessionId === id) { this.chatError = issue; }
+  }
+
   private updateLogExports(view: DesktopLogView): void {
     this.activeLogExports = view.active;
     this.logView = view.current;
@@ -5543,9 +5552,7 @@ struct DesktopWorkspace {
           onReplyRating: (sessionId: string, messageId: string, rating: DesktopRating): Promise<DesktopRatingFailure> =>
             this.chooseReplyRating(sessionId, messageId, rating),
           onCopyTranscript: (): void => { this.copyTranscript(); },
-          onExportLog: (): void => {
-            this.chatAction((id: string): Promise<string> => this.exportLog(id));
-          },
+          onExportLog: (sessionId: string): void => { this.exportHeaderLog(sessionId); },
           filesOpen: this.dockShows(DesktopDockKind.FILES),
           rightDockOpen: this.rightDock.expanded,
           timelineOpen: this.timelineSidebarOpen(),

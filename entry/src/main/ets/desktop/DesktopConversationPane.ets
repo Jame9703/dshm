@@ -229,7 +229,7 @@ export struct DesktopConversationPane {
   onWeb: () => void = () => {};
   onCordisWeb: (location: DesktopCordisWebLocation) => void = (): void => {};
   onCopyTranscript: () => void = () => {};
-  onExportLog: () => void = () => {};
+  onExportLog: (sessionId: string) => void = (_sessionId: string): void => {};
   onSessionFeedback: (sessionId: string) => Promise<string> = (_sessionId: string): Promise<string> => Promise.resolve('');
   onWarmFeedback: (sessionId: string) => void = (_sessionId: string): void => {};
   onReplyRating: (sessionId: string, messageId: string, rating: DesktopRating) => Promise<DesktopRatingFailure> =
@@ -2702,11 +2702,17 @@ export struct DesktopConversationPane {
   }
 
   private sessionMenu(): MenuElement[] {
+    const owner = this.snapshot?.sessionId ?? '';
+    const host = this.host;
     return [
       { value: '复制会话为 Markdown', icon: $r('app.media.dsh_session_copy'),
         enabled: !this.copyingTranscript, action: this.onCopyTranscript },
       { value: '下载 Session 日志', icon: $r('app.media.dsh_session_download'),
-        enabled: !this.exportingLog && !this.busy, action: this.onExportLog },
+        enabled: !this.exportingLog, action: (): void => {
+          if (owner.length === 0 || this.sessionId !== owner || this.snapshot?.sessionId !== owner ||
+            this.snapshot?.loading !== false || this.host !== host || this.exportingLog) { return; }
+          this.onExportLog(owner);
+        } },
       { value: '反馈', icon: $r('app.media.dsh_feedback_paper_plane_outline'), enabled: !this.choosingFeedback,
         action: (): void => { this.onSessionFeedback(this.snapshot?.sessionId ?? ''); } }
     ];
