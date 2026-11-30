@@ -7,6 +7,7 @@ import { desktopPluginCompatibility } from './DesktopPluginCompatibility';
 import type { DesktopPluginCompatibilityProblem } from './DesktopPluginCompatibility';
 
 const MAX_OUTPUT: number = 24000;
+const MAX_INSTALL_RUNS: number = 24;
 const NPMMIRROR_REGISTRY: string = 'https://registry.npmmirror.com/';
 const OFFICIAL_NPM_REGISTRY: string = 'https://registry.npmjs.org/';
 const REGISTRY_URL = new RegExp('^https?://\\S+$');
@@ -17,6 +18,20 @@ export interface DesktopPluginCatalogTarget {
   version: string;
   spec: string;
   description: string;
+}
+
+export interface DesktopPluginInstallRun {
+  jobId: string;
+  command: string;
+  cwd: string;
+  output: string;
+  exitCode?: number | null;
+  revision: number;
+}
+
+interface DesktopPluginInstallAttempt {
+  index: number;
+  registry: string | null;
 }
 
 interface DesktopBundledPluginOffer {
@@ -107,6 +122,9 @@ export class DesktopPluginInstall {
   problem: string = '';
   compatibility?: DesktopPluginCompatibilityProblem;
   output: string = '';
+  logRuns: DesktopPluginInstallRun[] = [];
+  logDetailsOpen: boolean = false;
+  logAttempts: DesktopPluginInstallAttempt[] = [];
   tried: string = '';
   logPath: string = '';
   installedName: string = '';
@@ -128,6 +146,7 @@ export class DesktopPluginInstall {
   private active: boolean = true;
   private inspection: number = 0;
   private requested: string = '';
+  private logRequestId: string = '';
   private accepted: boolean = false;
   private cancelWhenAccepted: boolean = false;
   private cancellingRequest: string = '';
@@ -168,6 +187,7 @@ export class DesktopPluginInstall {
     this.clearBuildApproval();
     this.clearBundledOffer();
     this.clearTypedCatalog();
+    this.clearInstallLogs();
     this.listeners.clear();
   }
 
@@ -322,6 +342,7 @@ export class DesktopPluginInstall {
       this.clearBuildApproval();
       this.clearBundledOffer();
       this.clearTypedCatalog();
+      this.clearInstallLogs();
       this.clearGithubRecovery();
       this.registryFailure = false;
       this.catalogSelection = false;
@@ -359,6 +380,7 @@ export class DesktopPluginInstall {
     this.clearBuildApproval();
     this.clearBundledOffer();
     this.clearTypedCatalog();
+    this.clearInstallLogs();
     this.clearGithubRecovery();
     this.registryFailure = false;
     this.preselectedSpec = false;
@@ -527,6 +549,7 @@ export class DesktopPluginInstall {
     this.clearBuildApproval();
     this.clearBundledOffer();
     this.clearTypedCatalog();
+    this.clearInstallLogs();
     this.receipt = undefined;
     const spec = this.spec.trim();
     const choice = this.registryChoiceRevision;
@@ -652,7 +675,9 @@ export class DesktopPluginInstall {
     this.clearGithubRecovery();
     this.registryFailure = false;
     const id = util.generateRandomUUID();
+    this.clearInstallLogs();
     this.requested = id;
+    this.logRequestId = id;
     this.accepted = false;
     this.cancelWhenAccepted = false;
     this.output = '';
@@ -754,16 +779,76 @@ export class DesktopPluginInstall {
     this.output = (this.output + chunk.replace(OUTPUT_ESCAPE, '')).slice(-MAX_OUTPUT);
   }
 
+  private clearInstallLogs(): void {
+    this.logRequestId = '';
+    this.logRuns = [];
+    this.logAttempts = [];
+    this.logDetailsOpen = false;
+  }
+
+  private readLogExit(value: Object | undefined): number | null | undefined {
+    if (getField(value, 'exitCode') === null) { return null; }
+    return getNumber(value, 'exitCode');
+  }
+
+  private appendInstallLog(value: Object | undefined, settled: boolean): void {
+    const text = getString(value, 'text') ?? '';
+    this.appendOutput(text);
+    const jobId = getString(value, 'jobId') ?? '';
+    if (!jobId) { return; }
+    const index = this.logRuns.findIndex((run: DesktopPluginInstallRun): boolean => run.jobId === jobId);
+    const current = this.logRuns[index];
+    const exitCode = this.readLogExit(value);
+    if (current === undefined) {
+      const argv = getArray(value, 'argv');
+      const cwd = getString(value, 'cwd') ?? '';
+      if (argv === undefined || !isStringArray(argv) || !cwd || this.logRuns.length >= MAX_INSTALL_RUNS) { return; }
+      const command = toStringArray(argv).join(' ');
+      if (!command) { return; }
+      this.logRuns = [...this.logRuns, { jobId: jobId, command: command, cwd: cwd,
+        output: text.replace(OUTPUT_ESCAPE, '').slice(-MAX_OUTPUT),
+        exitCode: exitCode === undefined && settled ? null : exitCode, revision: 0 }];
+      return;
+    }
+    const output = (current.output + text.replace(OUTPUT_ESCAPE, '')).slice(-MAX_OUTPUT);
+    if (output === current.output && (exitCode === undefined || exitCode === current.exitCode)) { return; }
+    const next: DesktopPluginInstallRun = { jobId: jobId, command: current.command, cwd: current.cwd, output: output,
+      exitCode: exitCode === undefined ? current.exitCode : exitCode, revision: current.revision + 1 };
+    this.logRuns = this.logRuns.map((run: DesktopPluginInstallRun, at: number): DesktopPluginInstallRun =>
+      at === index ? next : run);
+  }
+
+  private markInstallLogsSettled(exitCode: number | null): void {
+    this.logRuns = this.logRuns.map((run: DesktopPluginInstallRun): DesktopPluginInstallRun => {
+      return run.exitCode !== undefined ? run : { jobId: run.jobId, command: run.command, cwd: run.cwd,
+        output: run.output, exitCode: exitCode, revision: run.revision + 1 };
+    });
+  }
+
+  private rememberLogAttempt(index: number, registry: string | null): void {
+    if (index <= 0 || index > MAX_INSTALL_RUNS) { return; }
+    this.logAttempts = [...this.logAttempts.filter((attempt: DesktopPluginInstallAttempt): boolean => attempt.index !== index),
+      { index: index, registry: registry }];
+  }
+
+  logRegistry(index: number): string | null | undefined {
+    return this.logAttempts.find((attempt: DesktopPluginInstallAttempt): boolean => attempt.index === index)?.registry;
+  }
+
   observe(frame: Object): void {
+    if (!this.active) { return; }
     const event = getString(frame, 'event');
     if (event === EVENT_PLUGIN_MANAGER_CHANGED) { this.catalogChanged(); }
-    if (!this.requested || (event !== EVENT_PLUGIN_INSTALL_STATE && event !== EVENT_PLUGIN_INSTALL_LOG)) { return; }
+    if (event !== EVENT_PLUGIN_INSTALL_STATE && event !== EVENT_PLUGIN_INSTALL_LOG) { return; }
     const value = getArray(frame, 'args')?.[0];
-    if (getString(value, 'requestId') !== this.requested) { return; }
-    this.accepted = true;
-    if (event === EVENT_PLUGIN_INSTALL_LOG) {
-      this.appendOutput(getString(value, 'text') ?? '');
+    const requestId = getString(value, 'requestId');
+    const settled = this.phase === 'done' || this.phase === 'failed';
+    if (event === EVENT_PLUGIN_INSTALL_LOG && requestId && requestId === this.logRequestId &&
+      (settled || requestId === this.requested)) {
+      this.appendInstallLog(value, settled);
     }
+    if (!this.requested || requestId !== this.requested) { return; }
+    this.accepted = true;
     const phase = getString(value, 'phase');
     if (phase === 'applying') {
       this.phase = 'applying';
@@ -775,7 +860,14 @@ export class DesktopPluginInstall {
         const index = getNumber(attempt, 'index');
         const total = getNumber(attempt, 'total');
         const registry = getString(attempt, 'registry') ?? '';
-        if (index !== undefined) { this.registryAttemptCount = Math.max(this.registryAttemptCount, index); }
+        if (index !== undefined) {
+          this.registryAttemptCount = Math.max(this.registryAttemptCount, index);
+          if (registry) {
+            this.rememberLogAttempt(index, registry);
+          } else if (getField(attempt, 'registry') === null) {
+            this.rememberLogAttempt(index, null);
+          }
+        }
         this.tried = index !== undefined && total !== undefined ? `${index} / ${total}  ${registry}` : registry;
       }
       if (phase === 'installing' || this.phase === 'starting') {
@@ -796,6 +888,16 @@ export class DesktopPluginInstall {
     const finalOutput = getString(output, 'output') ?? '';
     if (finalOutput && !this.output) { this.appendOutput(finalOutput); }
     const application = getString(value, 'application');
+    const registries = getArray(value, 'registries');
+    if (registries !== undefined) {
+      this.logAttempts = [];
+      registries.slice(0, MAX_INSTALL_RUNS).forEach((registry: Object, at: number): void => {
+        if (registry === null) { this.rememberLogAttempt(at + 1, null); }
+        else if (typeof registry === 'string') { this.rememberLogAttempt(at + 1, toStringArray([registry])[0]); }
+      });
+    }
+    const succeeded = application === 'applied' || application === 'restart-required';
+    this.markInstallLogsSettled(succeeded ? 0 : this.readLogExit(output) ?? null);
     this.compatibility = desktopPluginCompatibility(result, true);
     if (application === 'cancelled') { this.phase = 'cancelled'; this.problem = ''; }
     else if (application === 'applied' || application === 'restart-required') {
@@ -804,7 +906,7 @@ export class DesktopPluginInstall {
       this.approvedBuilds = buildNames(value, 'approvedBuilds');
       this.installedName = getString(value, 'bundle') ?? '';
       const installedVersion = getString(value, 'version');
-      const registryCount = getArray(value, 'registries')?.length ?? (this.registryAttemptCount || 1);
+      const registryCount = registries?.length ?? (this.registryAttemptCount || 1);
       const versionNotice: DesktopPluginInstallVersionNotice | undefined = subject !== undefined &&
         subject.kind === 'registry' && subject.name.length > 0 && subject.version.length > 0 && installedVersion !== undefined &&
         installedVersion !== subject.version && registryCount === 1 ?
