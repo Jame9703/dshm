@@ -6559,6 +6559,7 @@ struct DesktopWorkspace {
                 connectorAccounts: this.data.connectorAccounts, localePreference: this.data.accountLanguagePreference(),
                 requestedBundle: this.pluginName, requestedLocation: this.pluginLocation, requestedTitle: this.pluginTitle,
                 requestedDescription: this.pluginDescription,
+                onCreatePlugin: (): void => { this.startPresetCreator(); },
                 onWeb: (location: DesktopPluginLocation): void => { this.openWeb(false, 'plugins', this.sessionId, location); }
               })
             } else if (this.panel === 'schedule' && this.ready && this.data !== undefined) {

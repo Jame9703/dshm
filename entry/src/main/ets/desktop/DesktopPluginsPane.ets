@@ -3,6 +3,7 @@ import type { RpcResult } from 'connection';
 import { i18n } from '@kit.LocalizationKit';
 import { KeyCode } from '@kit.InputKit';
 import { LengthMetrics } from '@kit.ArkUI';
+import { url } from '@kit.ArkTS';
 import { PLUGIN_INVENTORY_ENDPOINT, SETTINGS_DESCRIBE_ENDPOINT } from 'dshcompat';
 import { dialogMaterial } from 'platform';
 import { DesktopHostActions, desktopHostItems, desktopHostProblem, desktopLocalizedText } from './DesktopHostActions';
@@ -22,13 +23,14 @@ import { showDesktopVoiceSetup } from './DesktopVoiceSettingsPrompt';
 import { DesktopPluginInstall } from './DesktopPluginInstall';
 import type { DesktopPluginCatalogTarget } from './DesktopPluginInstall';
 import { DesktopPluginInstallDialog } from './DesktopPluginInstallDialog';
+import { DesktopPluginAddMenu } from './DesktopPluginAddMenu';
 import { desktopPluginCompatibility, desktopPluginCompatibilityError,
   DesktopPluginCompatibilityNotice } from './DesktopPluginCompatibility';
 import type { DesktopPluginCompatibilityProblem } from './DesktopPluginCompatibility';
 import { DesktopPluginMaintenance } from './DesktopPluginMaintenance';
 import { DesktopPluginMaintenanceDialog } from './DesktopPluginMaintenanceDialog';
 import { DesktopPluginVersionScan, emptyDesktopPluginVersionScanSnapshot } from './DesktopPluginVersionScan';
-import type { DesktopPluginVersionEntry, DesktopPluginVersionResult, DesktopPluginVersionScanSnapshot,
+import type { DesktopPluginRegistryAttempt, DesktopPluginVersionEntry, DesktopPluginVersionResult, DesktopPluginVersionScanSnapshot,
   DesktopPluginVersionTarget } from './DesktopPluginVersionScan';
 import { DesktopPluginMarketDetail } from './DesktopPluginMarketDetail';
 import { desktopMarketIndexSource, isDesktopMarketGitSource } from './DesktopPluginMarketSource';
@@ -165,6 +167,7 @@ export struct DesktopPluginsPane {
   @Prop requestedTitle: string = '';
   @Prop requestedDescription: string = '';
   onWeb: (location: DesktopPluginLocation) => void = (_location: DesktopPluginLocation): void => {};
+  onCreatePlugin: () => void = (): void => {};
   @State private detailName: string = '';
   @State private bundleDocument: DesktopBundleDocument = emptyDesktopBundleDocument();
   private bundleDetails?: DesktopPluginBundleDetailModel;
@@ -226,6 +229,8 @@ export struct DesktopPluginsPane {
   @State private showPrereleases: boolean = false;
   @State private recommendedVersion: string = '';
   @State private versionStatus: string = '';
+  @State private versionFailureProblem: string = '';
+  @State private versionFailureAttempts: DesktopPluginRegistryAttempt[] = [];
   @State private versionInstalled: string = '';
   @State private versionOmitted: number = 0;
   @State private versionScanState: DesktopPluginVersionScanSnapshot = emptyDesktopPluginVersionScanSnapshot();
@@ -1190,6 +1195,8 @@ export struct DesktopPluginsPane {
     this.showPrereleases = false;
     this.recommendedVersion = '';
     this.versionStatus = '';
+    this.versionFailureProblem = '';
+    this.versionFailureAttempts = [];
     this.versionRegistry = undefined;
     this.versionOmitted = 0;
   }
@@ -1212,7 +1219,7 @@ export struct DesktopPluginsPane {
         row.source !== row.installSpec));
   }
 
-  private showVersionResult(result: DesktopPluginVersionResult): void {
+  private showVersionResult(result: DesktopPluginVersionResult, expanded: boolean = false): void {
     this.resetVersions();
     this.versionOwner = result.name;
     this.versionInstalled = result.installed;
@@ -1221,10 +1228,14 @@ export struct DesktopPluginsPane {
     this.versionListed = result.status === 'listed';
     this.recommendedVersion = result.recommendedVersion;
     this.versionOmitted = result.omitted;
-    if (result.status === 'refused') { this.versionStatus = result.reason || '无法检查更新'; }
-    else if (!result.versions.some((entry: DesktopPluginVersionEntry): boolean => entry.installable)) {
+    if (result.status === 'refused') {
+      this.versionStatus = result.reason;
+      this.versionFailureProblem = result.problem ?? '';
+      this.versionFailureAttempts = result.attempts ?? [];
+    } else if (!result.versions.some((entry: DesktopPluginVersionEntry): boolean => entry.installable)) {
       this.versionStatus = '没有可用更新';
     }
+    this.versionExpanded = expanded && (this.versions.length > 0 || this.versionFailureAttempts.length > 0);
   }
 
   private visibleVersions(): DesktopPluginVersionEntry[] {
@@ -1232,7 +1243,7 @@ export struct DesktopPluginsPane {
   }
 
   private toggleVersionList(): void {
-    if (!this.versionListed || this.versions.length === 0) { return; }
+    if (this.versionListed ? this.versions.length === 0 : this.versionFailureAttempts.length === 0) { return; }
     this.versionExpanded = !this.versionExpanded;
     if (!this.versionExpanded) { this.showPrereleases = false; }
   }
@@ -1246,23 +1257,24 @@ export struct DesktopPluginsPane {
     else if (this.versionOwner !== row.id || this.versionInstalled !== row.version) { this.showVersionResult(cached); }
   }
 
-  private async listVersions(row: DesktopPluginRow): Promise<void> {
+  private async listVersions(row: DesktopPluginRow, retry: boolean = false): Promise<void> {
     const scan = this.versionScan;
     const probe = this.versionProbe;
     if (!this.active || !this.canManageCatalog() || this.detailName !== row.id || scan === undefined ||
       !this.canCheckVersions(row) || this.busy || this.maintenance.phase === 'running' ||
       (probe?.name === row.id && probe.version === row.version && probe.source === row.source)) { return; }
+    const expanded = this.versionOwner === row.id && this.versionInstalled === row.version && this.versionExpanded;
     this.resetVersions();
     const read = this.versionRead;
     this.versionProbe = { name: row.id, version: row.version, update: row.update, source: row.source };
     this.versionChecking = true;
     try {
-      const result = await scan.check(row.id);
+      const result = await scan.check(row.id, retry);
       const current = this.bundles.find((item: DesktopPluginRow): boolean => item.id === row.id);
       if (this.active && read === this.versionRead && this.versionScan === scan && this.detailName === row.id &&
         this.canManageCatalog() && current !== undefined && current.version === row.version &&
         current.source === row.source && result !== undefined) {
-        this.showVersionResult(result);
+        this.showVersionResult(result, expanded);
       }
     } finally {
       if (read === this.versionRead) {
@@ -1705,7 +1717,7 @@ export struct DesktopPluginsPane {
       if (this.versionOwner === row.id && this.versionInstalled === row.version && this.recommendedVersion) {
         this.RecommendedVersionAction(row, this.recommendedVersion)
       }
-      if (this.canCheckVersions(row)) {
+      if (this.canCheckVersions(row) && (this.versionOwner !== row.id || this.versionListed)) {
         Button($r('app.string.desktop_plugin_maintenance_check'), { buttonStyle: ButtonStyleMode.TEXTUAL })
           .key('desktopPluginCheckVersions-' + row.id).enabled(!this.busy && !this.versionChecking &&
             this.maintenance.phase !== 'running')
@@ -1742,7 +1754,9 @@ export struct DesktopPluginsPane {
       }.width('100%')
     }
     if (this.versionOwner === row.id) {
-      if (this.versionListed && this.versions.length > 0) {
+      if (!this.versionListed) {
+        this.VersionFailure(row)
+      } else if (this.versions.length > 0) {
         Column() {
           this.VersionSummary()
           if (this.versionExpanded) { this.VersionRows(row) }
@@ -1751,6 +1765,81 @@ export struct DesktopPluginsPane {
         this.VersionRows(row)
       }
     }
+  }
+
+  private versionRegistryName(registry: string | null): string {
+    if (registry === null) { return this.marketText($r('app.string.desktop_plugin_registry_default')); }
+    let host = registry;
+    try { host = url.URL.parseURL(registry).host; } catch (_) {}
+    if (host === 'registry.npmjs.org') { return this.marketText($r('app.string.desktop_plugin_registry_official')); }
+    if (host === 'registry.npmmirror.com') { return this.marketText($r('app.string.desktop_plugin_registry_mirror')); }
+    return host;
+  }
+
+  private versionAttemptProblem(problem: string): Resource {
+    if (problem === 'network') { return $r('app.string.desktop_plugin_versions_unreachable'); }
+    if (problem === 'not-found') { return $r('app.string.desktop_plugin_versions_not_found'); }
+    return $r('app.string.desktop_plugin_versions_failed');
+  }
+
+  private versionFailureSubtitle(): string {
+    const last = this.versionFailureAttempts[this.versionFailureAttempts.length - 1];
+    return last?.problem ? this.versionRegistryName(last.registry) + ' ' + this.marketText(this.versionAttemptProblem(last.problem)) :
+      this.versionStatus;
+  }
+
+  @Builder
+  private VersionFailure(row: DesktopPluginRow) {
+    Column() {
+      Row({ space: 12 }) {
+        Stack() {
+          Image($r('app.media.dsh_dock_close')).width(14).height(14).supportSvg2(true).draggable(false)
+            .fillColor($r('app.color.workspace_status_error')).accessibilityLevel('no')
+        }.width(32).height(32).borderRadius(16).backgroundColor($r('app.color.workspace_selection'))
+        Column({ space: 4 }) {
+          Text(this.versionFailureProblem === 'network' ? $r('app.string.desktop_plugin_versions_failed_network') :
+            $r('app.string.desktop_plugin_versions_failed_other')).key('desktopPluginVersionFailureTitle')
+            .fontSize(14).lineHeight(20).fontWeight(FontWeight.Medium)
+          if (this.versionFailureSubtitle()) {
+            Text(this.versionFailureSubtitle()).key('desktopPluginVersionFailureSubtitle')
+              .fontSize(12).fontColor($r('sys.color.font_secondary'))
+          }
+        }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+        if (this.versionFailureAttempts.length > 0) {
+          Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+            Row({ space: 4 }) {
+              Text($r('app.string.desktop_plugin_versions_details')).fontSize(12)
+              Image(this.versionExpanded ? $r('app.media.dsh_queue_chevron_up_outline') : $r('app.media.dsh_queue_chevron_down_outline'))
+                .width(13).height(13).supportSvg2(true).draggable(false).accessibilityLevel('no')
+            }
+          }.key('desktopPluginVersionFailureDetails').accessibilitySelected(this.versionExpanded)
+            .onClick((): void => { this.toggleVersionList(); })
+        }
+        Button($r('app.string.desktop_plugin_authority_retry'), { buttonStyle: ButtonStyleMode.NORMAL })
+          .key('desktopPluginVersionFailureRetry').enabled(!this.busy && !this.versionChecking && this.maintenance.phase !== 'running')
+          .onClick((): void => { this.listVersions(row, true); })
+      }.width('100%').constraintSize({ minHeight: 64 }).padding({ left: 16, right: 16, top: 12, bottom: 12 })
+      if (this.versionExpanded) {
+        ForEach(this.versionFailureAttempts, (attempt: DesktopPluginRegistryAttempt, index: number): void => {
+          Column({ space: 4 }) {
+            Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center,
+              space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(4) } }) {
+              Text(this.versionRegistryName(attempt.registry)).key('desktopPluginVersionAttemptRegistry-' + index).fontSize(13)
+              Text(index === 0 ? $r('app.string.desktop_plugin_versions_primary') : $r('app.string.desktop_plugin_versions_fallback'))
+                .key('desktopPluginVersionAttemptRole-' + index).fontSize(11).fontColor($r('sys.color.font_secondary'))
+              if (attempt.problem) {
+                Text(this.versionAttemptProblem(attempt.problem)).key('desktopPluginVersionAttemptProblem-' + index)
+                  .fontSize(11).fontColor($r('app.color.workspace_status_error'))
+              }
+            }.width('100%')
+            if (attempt.reason !== undefined) {
+              Text(attempt.reason).key('desktopPluginVersionAttemptReason-' + index).fontSize(12).fontFamily('monospace')
+                .fontColor($r('sys.color.font_secondary')).copyOption(CopyOptions.LocalDevice)
+            }
+          }.width('100%').alignItems(HorizontalAlign.Start).padding({ left: 16, right: 16, top: 8, bottom: 8 })
+        }, (_attempt: DesktopPluginRegistryAttempt, index: number): string => String(index))
+      }
+    }.width('100%').borderRadius(12).border({ width: 0.5, color: $r('app.color.workspace_border') }).clip(true)
   }
 
   @Builder
@@ -2501,17 +2590,13 @@ export struct DesktopPluginsPane {
               { value: '插件市场', action: (): void => { this.showMarket(); } }
             ], desktopMenuOptions(Placement.BottomLeft))
           Blank()
-          if (this.canManageCatalog() && (this.tab === 'bundles' || this.installer.phase !== 'idle')) {
-            Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.NORMAL }) {
-              Row({ space: 6 }) {
-                Image($r('app.media.dsh_reference_menu_plus')).width(16).height(16).supportSvg2(true)
-                  .draggable(false).accessibilityLevel('no')
-                Text(this.installer.phase === 'idle' ? $r('app.string.desktop_plugin_install_add') :
-                  $r('app.string.desktop_plugin_install_task')).fontSize(14).fontColor($r('sys.color.font_primary'))
-              }
-            }.height(34).borderRadius(8).padding({ left: 10, right: 10 }).key('desktopPluginOpenInstall')
-            .enabled(!this.catalogBusy || this.catalogLoaded)
-            .onClick((): void => { this.openInstall(); })
+          if (this.canManageCatalog() && this.installer.phase !== 'idle') {
+            Button($r('app.string.desktop_plugin_install_task'), { type: ButtonType.Normal, buttonStyle: ButtonStyleMode.NORMAL })
+              .height(34).borderRadius(8).padding({ left: 10, right: 10 }).key('desktopPluginOpenInstall')
+              .enabled(!this.catalogBusy || this.catalogLoaded).onClick((): void => { this.openInstall(); })
+          } else if (this.canManageCatalog() && this.tab === 'bundles') {
+            DesktopPluginAddMenu({ host: this.host, canAdd: !this.catalogBusy || this.catalogLoaded,
+              onInstall: (): void => { this.openInstall(); }, onCreate: (): void => { this.onCreatePlugin(); } })
           }
           if (this.busy) {
             LoadingProgress().width(24).height(24)

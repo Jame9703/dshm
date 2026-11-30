@@ -42,6 +42,11 @@ function readPresetRoster(host: DesktopHostActions): Promise<DesktopAgentPresetC
   return read.result;
 }
 
+export async function desktopCreatorAvailability(host: DesktopHostActions): Promise<boolean | undefined> {
+  const roster = await readPresetRoster(host);
+  return roster?.some((preset: DesktopAgentPresetChoice): boolean => preset.id === 'cordis');
+}
+
 export function desktopAgentPresetName(id: string, name?: string): ResourceStr {
   if (name !== undefined) { return name; }
   switch (id) {

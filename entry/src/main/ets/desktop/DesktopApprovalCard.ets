@@ -348,16 +348,16 @@ export struct DesktopApprovalCard {
     Row({ space: 8 }) {
       if (this.submitting) {
         LoadingProgress().key('desktopApprovalSending').width(14).height(14)
-          .color($r('sys.color.font_tertiary')).accessibilityLevel('no')
+          .color($r('app.color.desktop_approval_status_activity')).accessibilityLevel('no')
       } else {
         Stack({ alignContent: Alignment.Center }) {
-          Circle({ width: 6, height: 6 }).fill($r('app.color.desktop_approval_warning_ink')).accessibilityLevel('no')
+          Circle({ width: 6, height: 6 }).fill($r('app.color.desktop_approval_status_ink')).accessibilityLevel('no')
         }.width(10).height(10).accessibilityLevel('no')
       }
       Text($r('app.string.desktop_approval_pending')).fontSize(13).lineHeight(18)
-        .fontColor($r('app.color.desktop_approval_warning_ink'))
+        .fontColor($r('app.color.desktop_approval_status_ink'))
     }.key('desktopApprovalStatus').width('100%').padding({ left: 16, right: 16, top: 10, bottom: 10 })
-      .backgroundColor($r('app.color.desktop_approval_warning_background'))
+      .backgroundColor($r('app.color.desktop_approval_status_background'))
       .accessibilityStateDescription(this.submitting ? $r('app.string.desktop_approval_submitting') : undefined)
   }
 
@@ -454,6 +454,6 @@ export struct DesktopApprovalCard {
     }.key(this.application === undefined ? 'desktopApprovalCard' : 'desktopCuaApprovalCard')
       .width('100%').constraintSize({ maxWidth: this.contentMaxWidth })
       .alignItems(HorizontalAlign.Start).backgroundColor($r('app.color.workspace_panel'))
-      .border({ width: 1, radius: 16, color: $r('app.color.desktop_approval_warning_border') }).clip(true)
+      .border({ width: 1, radius: 16, color: $r('app.color.desktop_approval_status_border') }).clip(true)
   }
 }

@@ -15,6 +15,12 @@ export interface DesktopPluginVersionEntry {
   installable: boolean;
 }
 
+export interface DesktopPluginRegistryAttempt {
+  registry: string | null;
+  problem?: string;
+  reason?: string;
+}
+
 export interface DesktopPluginVersionResult {
   name: string;
   status: 'listed' | 'refused';
@@ -24,6 +30,8 @@ export interface DesktopPluginVersionResult {
   omitted: number;
   recommendedVersion: string;
   reason: string;
+  problem?: string;
+  attempts?: DesktopPluginRegistryAttempt[];
 }
 
 export interface DesktopPluginVersionScanSnapshot {
@@ -51,6 +59,19 @@ function refused(target: DesktopPluginVersionTarget, reason: string): DesktopPlu
     recommendedVersion: '', reason: reason };
 }
 
+function registryAttempts(value: Object | undefined): DesktopPluginRegistryAttempt[] {
+  const attempts: DesktopPluginRegistryAttempt[] = [];
+  for (const data of getArray(value, 'attempts') ?? []) {
+    const registry = getField(data, 'registry') === null ? null : getString(data, 'registry');
+    if (registry === undefined) { continue; }
+    const problem = getString(data, 'problem');
+    attempts.push({ registry: registry,
+      problem: problem === 'network' || problem === 'not-found' || problem === 'unknown' ? problem : undefined,
+      reason: getString(data, 'reason') });
+  }
+  return attempts;
+}
+
 /** The Host returns only newer releases in descending semver order. */
 export function desktopPluginVersionResult(target: DesktopPluginVersionTarget,
   reply: RpcResult): DesktopPluginVersionResult | undefined {
@@ -58,7 +79,12 @@ export function desktopPluginVersionResult(target: DesktopPluginVersionTarget,
   const value = reply.value;
   const status = getString(value, 'status');
   if (status !== 'listed') {
-    return refused(target, getString(value, 'reason') ?? '');
+    const failure = refused(target, getString(value, 'reason') ?? '');
+    if (status === 'refused') {
+      failure.problem = getString(value, 'problem');
+      failure.attempts = registryAttempts(value);
+    }
+    return failure;
   }
   if (getString(value, 'installed') !== target.version) { return undefined; }
   const raw = getArray(value, 'versions');
@@ -148,13 +174,13 @@ export class DesktopPluginVersionScan {
     return batch;
   }
 
-  check(name: string): Promise<DesktopPluginVersionResult | undefined> {
+  check(name: string, retry: boolean = false): Promise<DesktopPluginVersionResult | undefined> {
     const target = this.targets.get(name);
     if (this.disposed || target === undefined) { return Promise.resolve(undefined); }
     const existing = this.pending.get(name);
     if (existing?.target === target) { return existing.task; }
     const result = this.results.get(name);
-    if (this.batch !== undefined && result !== undefined) { return Promise.resolve(result); }
+    if (!retry && this.batch !== undefined && result !== undefined) { return Promise.resolve(result); }
     const task = this.enqueue(target);
     this.publish();
     return task;

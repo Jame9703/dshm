@@ -1085,7 +1085,7 @@ export struct DesktopFilesPane {
         LoadingProgress().width(14).height(14)
       }
     }.width('100%').height(FILE_ROW_HEIGHT).padding({ left: 10 + Math.min(row.depth, 12) * 12, right: 8 })
-      .hitTestBehavior(HitTestMode.None).accessibilityLevel('no-hide-descendants')
+      .hitTestBehavior(HitTestMode.BLOCK_DESCENDANTS).accessibilityLevel('no-hide-descendants')
   }
 
   @Builder
