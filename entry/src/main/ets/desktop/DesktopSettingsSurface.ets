@@ -24,6 +24,7 @@ export function desktopSettingsSize(width: number, height: number): DesktopSetti
 export interface DesktopSettingsSurfaceParams {
   compact: boolean;
   mode: ThemeColorMode;
+  ownerEpoch: number;
   section: string;
   accountNotices?: DesktopAccountNotices;
   accountDetails?: DesktopAccountDetailsAccess;
@@ -45,17 +46,20 @@ export interface DesktopSettingsSurfaceParams {
 export function buildDesktopSettingsSurface(params: DesktopSettingsSurfaceParams) {
   WithTheme({ colorMode: params.mode }) {
     Stack() {
-      IndexContent({ desktopSection: params.section, desktopSettingsCompact: params.compact,
-        desktopAccountNotices: params.accountNotices, desktopAccountDetails: params.accountDetails,
-        desktopAccountHost: params.host, desktopGeneralHost: params.generalHost, desktopModelProviders: params.modelProviders,
-        desktopRemoteFeedback: params.remoteFeedback, desktopCodingTools: params.codingTools,
-        onDesktopCodingToolsChange: params.changeCodingTools, onCloseSettings: params.close, onStartPresetCreator: params.startCreator,
-        capturePresetDefaultSync: params.capturePresetDefaultSync,
-        onSettingsSection: params.selectSection, onOpenWebSettingsSection: params.openWebSection,
-        onOpenPlugins: params.openPlugins })
-      if (params.remoteFeedback !== undefined) {
-        DesktopRemoteFeedbackSheetToast({ feedback: params.remoteFeedback })
-      }
+      // Host handles are mount-only on the settings page and its descendants.
+      ForEach([params.ownerEpoch], (_epoch: number): void => {
+        IndexContent({ desktopSection: params.section, desktopSettingsCompact: params.compact,
+          desktopAccountNotices: params.accountNotices, desktopAccountDetails: params.accountDetails,
+          desktopAccountHost: params.host, desktopGeneralHost: params.generalHost, desktopModelProviders: params.modelProviders,
+          desktopRemoteFeedback: params.remoteFeedback, desktopCodingTools: params.codingTools,
+          onDesktopCodingToolsChange: params.changeCodingTools, onCloseSettings: params.close, onStartPresetCreator: params.startCreator,
+          capturePresetDefaultSync: params.capturePresetDefaultSync,
+          onSettingsSection: params.selectSection, onOpenWebSettingsSection: params.openWebSection,
+          onOpenPlugins: params.openPlugins })
+        if (params.remoteFeedback !== undefined) {
+          DesktopRemoteFeedbackSheetToast({ feedback: params.remoteFeedback })
+        }
+      }, (epoch: number): string => epoch.toString())
     }.width('100%').height('100%')
   }
 }

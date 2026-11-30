@@ -143,6 +143,7 @@ import { DEFAULT_DESKTOP_TYPOGRAPHY, sameDesktopTypography } from '../desktop/De
 import type { DesktopTheme, DesktopTypography } from '../desktop/DesktopTheme';
 import lazy { buildDesktopSettingsSurface, desktopSettingsSize } from '../desktop/DesktopSettingsSurface';
 import type { DesktopSettingsSize, DesktopSettingsSurfaceParams } from '../desktop/DesktopSettingsSurface';
+import lazy { DESKTOP_REMOTE_CONNECTION } from '../desktop/DesktopRemoteConnectionModel';
 import { bindDesktopRemoteFeedback, DesktopRemoteFeedback } from '../desktop/DesktopRemoteFeedback';
 import type { DesktopRemoteFeedbackAccess, DesktopRemoteFeedbackNotice, DesktopRemoteFeedbackLane, DesktopRemoteFeedbackOutcome }
   from '../desktop/DesktopRemoteFeedback';
@@ -357,6 +358,7 @@ struct DesktopWorkspace {
   private settingsSurfaceSize?: DesktopSettingsSize;
   private settingsSizing: boolean = false;
   private settingsSurfaceReady: boolean = false;
+  private settingsOwnerEpoch: number = 0;
   private settingsClosing: boolean = false;
   private settingsSection: string = 'settings.general';
   private settingsOpeningPlugins: boolean = false;
@@ -777,7 +779,8 @@ struct DesktopWorkspace {
     this.agentTerminals.clear();
     this.cordisRestore = undefined;
     this.scheduleRestore = undefined;
-    this.data?.stop();
+    const previousOwner = this.data;
+    previousOwner?.stop();
     this.data = undefined;
     this.terminalCloseFailures = [];
     this.selectedSubagent = undefined;
@@ -835,6 +838,7 @@ struct DesktopWorkspace {
     this.busySessions = [];
     this.stoppingSessions = [];
     if (this.hostUrl.length === 0) {
+      if (previousOwner !== undefined) { this.settingsOwnerChanged(); }
       return;
     }
     this.data = new DesktopWorkspaceData((snapshot: DesktopWorkspaceSnapshot): void => {
@@ -910,6 +914,7 @@ struct DesktopWorkspace {
       this.updateAccountLauncher(data, snapshot);
     });
     data.start(this.hostUrl);
+    this.settingsOwnerChanged();
   }
 
   private async restoreTerminalHolds(data: DesktopWorkspaceData, host: string,
@@ -3557,8 +3562,11 @@ struct DesktopWorkspace {
       read: () => readDesktopModelProviderReadiness(actions),
       observe: (listener: () => void): (() => void) => actions.watchModelProviders(listener)
     };
+    const section = actions === undefined && this.settingsSection === DESKTOP_REMOTE_CONNECTION ?
+      'settings.general' : this.settingsSection;
     return { compact: this.settingsSurfaceSize?.compact ?? false, mode: this.workspaceColorMode(),
-      section: this.settingsSection, accountNotices: this.data?.accountNotices, accountDetails: accountDetails,
+      ownerEpoch: this.settingsOwnerEpoch,
+      section: section, accountNotices: this.data?.accountNotices, accountDetails: accountDetails,
       host: actions, remoteFeedback: this.remoteFeedbackAccess, generalHost: generalHost, modelProviders: modelProviders,
       codingTools: this.codingTools, changeCodingTools: (enabled: boolean): void => { this.data?.codingTools.setEnabled(enabled); },
       close: (): void => { this.closeSettings(); },
@@ -3598,6 +3606,11 @@ struct DesktopWorkspace {
     if (!this.settingsClosing) { this.settingsSurface?.update(this.settingsSurfaceParams()); }
   }
 
+  private settingsOwnerChanged(): void {
+    this.settingsOwnerEpoch++;
+    if (this.settingsSurfaceReady) { this.refreshSettingsSurface(); }
+  }
+
   private resizeSettingsSurface(): void {
     const content = this.settingsSurface;
     if (content === undefined || !this.settingsSurfaceReady || this.settingsClosing || this.settingsSizing) { return; }
@@ -3629,6 +3642,7 @@ struct DesktopWorkspace {
     try {
       const size = desktopSettingsSize(this.workbenchWidth, this.workbenchHeight);
       this.settingsSurfaceSize = size;
+      const ownerEpoch = this.settingsOwnerEpoch;
       const content = new ComponentContent<DesktopSettingsSurfaceParams>(ui, wrapBuilder(buildDesktopSettingsSurface),
         this.settingsSurfaceParams());
       this.settingsSurface = content;
@@ -3645,6 +3659,7 @@ struct DesktopWorkspace {
       this.settingsSurfaceReady = true;
       if (this.settingsClosing || !this.pageActive) { this.dismissSettingsSurface(content); }
       else {
+        if (ownerEpoch !== this.settingsOwnerEpoch) { this.refreshSettingsSurface(); }
         this.data?.accountNotices.refreshForSettings();
         this.resizeSettingsSurface();
       }
