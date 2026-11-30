@@ -1366,7 +1366,8 @@ struct DesktopWorkspace {
 
   @Builder
   private WorkspaceRemovalContent(title: string, version: number) {
-    DesktopWorkspaceRemovalDialog({ title: title, pending: this.workspaceRemovalPending,
+    DesktopWorkspaceRemovalDialog({ title: title, locale: this.sessionMenuLanguage,
+      pending: this.workspaceRemovalPending,
       problem: this.workspaceRemovalProblem,
       onCancel: (): void => {
         if (version === this.workspaceRemovalVersion && !this.workspaceRemovalPending) { this.closeWorkspaceRemoval(); }
@@ -5159,8 +5160,7 @@ struct DesktopWorkspace {
   @Builder
   private RenameDialog(version: number) {
     DesktopRenameDialog({
-      title: this.renameWorkspace ? $r('app.string.desktop_workspace_rename_title') : $r('app.string.desktop_session_rename_title'),
-      nameLabel: this.renameWorkspace ? $r('app.string.desktop_workspace_rename_name') : $r('app.string.desktop_session_rename_name'),
+      workspace: this.renameWorkspace, locale: this.sessionMenuLanguage,
       titleKey: this.renameWorkspace ? 'desktopWorkspaceRenameTitle' : 'desktopSessionRenameTitle',
       initialTitle: this.renameInitial, storedTitle: this.renameStoredTitle,
       takenTitles: this.renameWorkspace ? this.workspaceRenameTitles() : [],

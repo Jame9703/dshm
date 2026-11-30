@@ -1,9 +1,13 @@
 import { KeyCode } from '@kit.InputKit';
+import { desktopWorkspaceDialogLabels } from './DesktopWorkspaceDialogLabels';
+import type { DesktopWorkspaceDialogLabels } from './DesktopWorkspaceDialogLabels';
+import { desktopWorkspaceActionName, desktopWorkspaceMenuLabels } from './DesktopWorkspaceMenuLabels';
+import type { DesktopWorkspaceMenuLabels } from './DesktopWorkspaceMenuLabels';
 
 @Component
 export struct DesktopRenameDialog {
-  title: ResourceStr = '';
-  nameLabel: Resource = $r('app.string.desktop_session_rename_name');
+  @Prop workspace: boolean = false;
+  @Prop locale: string = 'en';
   titleKey: string = '';
   initialTitle: string = '';
   storedTitle?: string;
@@ -20,6 +24,24 @@ export struct DesktopRenameDialog {
 
   aboutToAppear(): void {
     this.draft = this.initialTitle;
+  }
+
+  private labels(): DesktopWorkspaceDialogLabels {
+    return desktopWorkspaceDialogLabels(this.locale);
+  }
+
+  private menuLabels(): DesktopWorkspaceMenuLabels {
+    return desktopWorkspaceMenuLabels(this.locale);
+  }
+
+  private dialogTitle(): string {
+    const labels = this.labels();
+    return this.workspace ? labels.renameWorkspaceTitle : labels.renameSessionTitle;
+  }
+
+  private nameField(): string {
+    const labels = this.labels();
+    return this.workspace ? labels.workspaceName : labels.sessionName;
   }
 
   private duplicate(): boolean {
@@ -50,16 +72,16 @@ export struct DesktopRenameDialog {
   build() {
     Column({ space: 13 }) {
       Row({ space: 8 }) {
-        Text(this.title).key(this.titleKey)
+        Text(this.dialogTitle()).key(this.titleKey)
           .fontSize(18).fontWeight(FontWeight.Medium).layoutWeight(1)
         Button({ type: ButtonType.Circle, buttonStyle: ButtonStyleMode.TEXTUAL }) {
           Image($r('app.media.dsh_dock_close')).width(14).height(14).supportSvg2(true).accessibilityLevel('no')
         }.width(30).height(30).padding(0).enabled(!this.pending)
-          .accessibilityText($r('app.string.desktop_workspace_rename_close')).onClick(this.onCancel)
+          .accessibilityText(this.labels().close).onClick(this.onCancel)
       }.width('100%')
       TextInput({ text: this.draft, controller: this.controller })
         .key('desktopWorkspaceRenameInput').defaultFocus(true).enabled(!this.pending)
-        .accessibilityText(this.nameLabel).enterKeyType(EnterKeyType.Done)
+        .accessibilityText(this.nameField()).enterKeyType(EnterKeyType.Done)
         .onFocus((): void => {
           this.controller.setTextSelection(0, this.draft.length, { menuPolicy: MenuPolicy.HIDE });
         })
@@ -76,7 +98,7 @@ export struct DesktopRenameDialog {
           else { event.keepEditableState(); }
         })
       if (this.duplicate()) {
-        Text($r('app.string.desktop_workspace_rename_duplicate', this.draft.trim()))
+        Text(desktopWorkspaceActionName(this.labels().duplicate, this.draft.trim()))
           .key('desktopWorkspaceRenameDuplicate').fontSize(13).width('100%')
           .fontColor($r('app.color.workspace_status_error'))
       }
@@ -85,9 +107,9 @@ export struct DesktopRenameDialog {
           .fontColor($r('app.color.workspace_status_error'))
       }
       Row({ space: 8 }) {
-        Button($r('app.string.desktop_workspace_rename_cancel'), { buttonStyle: ButtonStyleMode.TEXTUAL })
+        Button(this.labels().cancel, { buttonStyle: ButtonStyleMode.TEXTUAL })
           .key('desktopWorkspaceRenameCancel').enabled(!this.pending).onClick(this.onCancel)
-        Button($r('app.string.desktop_workspace_rename_confirm')).key('desktopWorkspaceRenameConfirm')
+        Button(this.menuLabels().rename).key('desktopWorkspaceRenameConfirm')
           .enabled(this.ready()).onClick((): void => { this.submit(); })
       }.width('100%').justifyContent(FlexAlign.End)
     }.padding(22).width('100%').alignItems(HorizontalAlign.Start)
