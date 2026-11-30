@@ -37,6 +37,7 @@ export interface DesktopSettingsSurfaceParams {
   close: () => void;
   startCreator: () => void;
   capturePresetDefaultSync: () => DesktopPresetDefaultSync | undefined;
+  fontSizeKey: (event: KeyEvent) => boolean;
   selectSection: (section: string) => void;
   openWebSection: (section: string) => void;
   openPlugins: () => void;
@@ -54,6 +55,7 @@ export function buildDesktopSettingsSurface(params: DesktopSettingsSurfaceParams
           desktopRemoteFeedback: params.remoteFeedback, desktopCodingTools: params.codingTools,
           onDesktopCodingToolsChange: params.changeCodingTools, onCloseSettings: params.close, onStartPresetCreator: params.startCreator,
           capturePresetDefaultSync: params.capturePresetDefaultSync,
+          onDesktopFontSizeKey: params.fontSizeKey,
           onSettingsSection: params.selectSection, onOpenWebSettingsSection: params.openWebSection,
           onOpenPlugins: params.openPlugins })
         if (params.remoteFeedback !== undefined) {

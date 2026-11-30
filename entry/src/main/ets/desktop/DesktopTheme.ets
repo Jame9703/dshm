@@ -23,6 +23,12 @@ export interface DesktopFontSizeSpec {
   defaultValue: number;
 }
 
+export interface DesktopFontSizeOperation {
+  op: 'set';
+  path: string[];
+  value: number;
+}
+
 export const DESKTOP_TEXT_SIZE: DesktopFontSizeSpec = { field: 'fontSize', minimum: 10, maximum: 22, defaultValue: 14 };
 export const DESKTOP_CODE_SIZE: DesktopFontSizeSpec = { field: 'codeFontSize', minimum: 10, maximum: 16, defaultValue: 11 };
 export const DESKTOP_TERMINAL_SIZE: DesktopFontSizeSpec = {
@@ -79,4 +85,21 @@ export function desktopThemeFrom(section: Object): DesktopTheme {
 export function sameDesktopTypography(left: DesktopTypography, right: DesktopTypography): boolean {
   return left.textSize === right.textSize && left.codeSize === right.codeSize && left.terminalSize === right.terminalSize &&
     left.textFamily === right.textFamily && left.codeFamily === right.codeFamily && left.terminalFamily === right.terminalFamily;
+}
+
+export function desktopFontSizeOperations(typography: DesktopTypography, delta: number): DesktopFontSizeOperation[] {
+  const operations: DesktopFontSizeOperation[] = [];
+  if (delta !== 1 && delta !== -1) {
+    return operations;
+  }
+  const step = (current: number, spec: DesktopFontSizeSpec): void => {
+    const next = Math.max(spec.minimum, Math.min(spec.maximum, current + delta));
+    if (next !== current) {
+      operations.push({ op: 'set', path: [spec.field], value: next });
+    }
+  };
+  step(typography.textSize, DESKTOP_TEXT_SIZE);
+  step(typography.codeSize, DESKTOP_CODE_SIZE);
+  step(typography.terminalSize, DESKTOP_TERMINAL_SIZE);
+  return operations;
 }

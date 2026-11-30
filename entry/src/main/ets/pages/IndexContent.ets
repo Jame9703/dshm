@@ -223,6 +223,7 @@ import { DesktopShortcutDialog } from '../desktop/DesktopShortcutDialog';
 import { DesktopShortcut, desktopShortcutEqual, desktopShortcutFromEvent, desktopShortcutModifiers, desktopShortcutRows,
   desktopShortcutValue, EMPTY_DESKTOP_SHORTCUT, readDesktopShortcuts } from '../desktop/DesktopShortcuts';
 import type { DesktopShortcutKey, DesktopShortcutRow } from '../desktop/DesktopShortcuts';
+import { desktopFontSizeStep } from '../desktop/DesktopFontShortcutKey';
 import type { WorkspaceBrowserFacade } from '../view/WorkspaceBrowser';
 import type { FileTreeFacade } from '../view/FileTreePane';
 import { RightbarShell } from '../view/shell/RightbarShell';
@@ -393,6 +394,7 @@ export struct IndexContent {
   onCloseSettings: () => void = (): void => {};
   onStartPresetCreator?: () => void;
   capturePresetDefaultSync?: () => DesktopPresetDefaultSync | undefined;
+  onDesktopFontSizeKey?: (event: KeyEvent) => boolean;
   onSettingsSection: (section: string) => void = (_section: string): void => {};
   onOpenWebSettingsSection?: (section: string) => void;
   onOpenPlugins: () => void = (): void => {};
@@ -1308,6 +1310,13 @@ export struct IndexContent {
       return true;
     }
     return false;
+  }
+
+  private desktopFontSizeKey(event: KeyEvent): boolean {
+    if (event.type === KeyType.Up) { return this.onDesktopFontSizeKey?.(event) === true; }
+    if (desktopFontSizeStep(event) === 0) { return false; }
+    if (!this.desktopSettingsVisible || this.desktopShortcutOpen || this.sheetKind() !== '') { return false; }
+    return this.onDesktopFontSizeKey?.(event) === true;
   }
 
   /**
@@ -2728,7 +2737,8 @@ export struct IndexContent {
     })
     .onKeyEvent((event: KeyEvent) => {
       if (this.desktopSettingsEntry) {
-        if (this.desktopSettingsHotkey(event)) { event.stopPropagation(); }
+        if (this.desktopFontSizeKey(event)) { event.stopPropagation(); }
+        else if (this.desktopSettingsHotkey(event)) { event.stopPropagation(); }
         return;
       }
       // 只取「按下」那一次：抬起时再分发会执行两遍（`sendDraft` 会被调用两次）

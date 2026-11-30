@@ -11,6 +11,7 @@ import { DesktopTerminalClient } from './DesktopTerminalClient';
 import { desktopTerminalCursorColors } from './DesktopTerminalCursor';
 import { DesktopTerminalLinkTarget, desktopTerminalLinkTarget, sameDesktopTerminalLink } from './DesktopTerminalLink';
 import { desktopTerminalKeySequence, DesktopTerminalKey } from './DesktopTerminalKeys';
+import { desktopFontSizeStep } from './DesktopFontShortcutKey';
 import { DESKTOP_TERMINAL_SCROLLBAR_HIDE_MS, DESKTOP_TERMINAL_SCROLLBAR_WIDTH, DesktopTerminalScrollbackDrag,
   DesktopTerminalScrollbackGeometry, desktopTerminalScrollbackDrag, desktopTerminalScrollbackGeometry,
   desktopTerminalScrollbackTop } from './DesktopTerminalScrollback';
@@ -1191,6 +1192,8 @@ export struct DesktopTerminalPane {
 
   private handleTerminalKey(event: KeyEvent): boolean {
     if (event.keyCode === KeyCode.KEYCODE_BACK) { return this.handleTerminalKeyboardBack(event); }
+    const fontKey: boolean = desktopFontSizeStep(event) !== 0;
+    if (fontKey) { event.stopPropagation(); }
     const code = event.keyCode;
     const down = event.type === KeyType.Down;
     if (code === KeyCode.KEYCODE_CTRL_LEFT || code === KeyCode.KEYCODE_CTRL_RIGHT) {
@@ -1209,7 +1212,7 @@ export struct DesktopTerminalPane {
       else { this.altRight = down; }
       return false;
     }
-    if (!down || this.composingInput) { return false; }
+    if (!down || this.composingInput) { return fontKey; }
     if (code === KeyCode.KEYCODE_MENU && this.active && this.shown && this.canvasWidth > 0 && this.canvasHeight > 0) {
       this.openSelectionMenu(INSET, INSET);
       return true;
@@ -1234,9 +1237,9 @@ export struct DesktopTerminalPane {
       this.client?.scroll(code === KeyCode.KEYCODE_PAGE_UP ? -lines : lines);
       return true;
     }
-    if (!this.state?.writable) { return false; }
+    if (!this.state?.writable) { return fontKey; }
     const text = desktopTerminalKeySequence(key, this.client?.applicationCursor() === true);
-    if (!text) { return false; }
+    if (!text) { return fontKey; }
     this.writeInput(text);
     return true;
   }

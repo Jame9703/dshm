@@ -106,6 +106,7 @@ import { DesktopShortcutDialog } from '../desktop/DesktopShortcutDialog';
 import { DesktopShortcut, desktopShortcutEqual, desktopShortcutFromEvent, desktopShortcutIsDockCommand, desktopShortcutLabels,
   desktopShortcutModifiers, desktopShortcutRows, desktopShortcutValue, readDesktopShortcuts } from '../desktop/DesktopShortcuts';
 import type { DesktopShortcutRow } from '../desktop/DesktopShortcuts';
+import { desktopFontSizeStep } from '../desktop/DesktopFontShortcutKey';
 import { desktopDockCloseFloat, desktopDockCloseTab, desktopDockFloat, desktopDockFloatPosition, desktopDockFloatRect,
   desktopDockFocusFloat, desktopDockMerge, desktopDockMoveTab, desktopDockOpen, desktopDockOpenPage, desktopDockSeatFloat, desktopDockSelect,
   desktopDockPresentation, desktopDockReplaceGuide, desktopDockResize, desktopDockSplit, desktopDockSplitFraction, desktopDockTab,
@@ -364,6 +365,7 @@ struct DesktopWorkspace {
   private readonly docks = new Map<string, DesktopDockLayout>();
   private readonly dockPageRefreshes = new Map<string, () => boolean>();
   private readonly pressedDockShortcuts = new Set<number>();
+  private readonly pressedFontSizeKeys = new Set<string>();
   private readonly shownPlanReviews: Set<string> = new Set<string>();
   @State private searchOpen: boolean = false;
   @State private query: string = '';
@@ -570,6 +572,7 @@ struct DesktopWorkspace {
     }
     if (event === window.WindowEventType.WINDOW_HIDDEN || event === window.WindowEventType.WINDOW_INACTIVE) {
       this.pressedDockShortcuts.clear();
+      this.pressedFontSizeKeys.clear();
       this.sidebarContextKeys.clear();
       this.closeSidebarRowContext();
       this.resetTimelineWheelModifier();
@@ -624,6 +627,7 @@ struct DesktopWorkspace {
     this.replyMedia.release();
     this.dockPageRefreshes.clear();
     this.pressedDockShortcuts.clear();
+    this.pressedFontSizeKeys.clear();
     this.active = false;
     this.pageActive = false;
     this.pageVisible = false;
@@ -671,6 +675,7 @@ struct DesktopWorkspace {
   onPageHide(): void {
     this.composerDraftStore?.flush();
     this.pageVisible = false;
+    this.pressedFontSizeKeys.clear();
     this.resetSessionFeedbackNotices();
     this.clearArchivedAccess();
     this.resetTimelineWheelModifier();
@@ -787,6 +792,7 @@ struct DesktopWorkspace {
       return;
     }
     this.logExports.reset();
+    this.pressedFontSizeKeys.clear();
     this.settingsWebSection = '';
     const host = desktopWorkspaceSelectionHost(this.hostUrl);
     if (this.composerDraftHost !== host) {
@@ -1959,6 +1965,36 @@ struct DesktopWorkspace {
       this.workspaceFolderErrorScope === undefined &&
       this.imageDialog < 0 && !this.imageDialogOpening &&
       this.terminalRename === undefined;
+  }
+
+  private applyDesktopFontSizeKey(event: KeyEvent, ready: boolean): boolean {
+    const key = `${event.deviceId}:${event.keyCode}`;
+    if (event.type === KeyType.Up) {
+      this.pressedFontSizeKeys.delete(key);
+      return false;
+    }
+    if (event.type !== KeyType.Down) { return false; }
+    const step = desktopFontSizeStep(event);
+    if (step === 0) { return false; }
+    if (this.pressedFontSizeKeys.has(key)) {
+      // 物理按住产生的重复 down 不再放大，但仍要拦在 dock 快捷键之前。
+      event.stopPropagation();
+      return true;
+    }
+    const data = this.data;
+    if (data === undefined || !ready) { return false; }
+    this.pressedFontSizeKeys.add(key);
+    data.queueFontSizeStep(step);
+    event.stopPropagation();
+    return true;
+  }
+
+  private desktopFontSizeShortcut(event: KeyEvent): boolean {
+    return this.applyDesktopFontSizeKey(event, this.workspaceShortcutsAvailable());
+  }
+
+  private settingsFontSizeShortcut(event: KeyEvent): boolean {
+    return this.applyDesktopFontSizeKey(event, this.pageActive && this.pageVisible && this.settingsOpen);
   }
 
   private workspaceShortcut(key: DesktopShortcut): boolean {
@@ -3801,6 +3837,7 @@ struct DesktopWorkspace {
       close: (): void => { this.closeSettings(); },
       startCreator: (): void => { this.startPresetCreator(); },
       capturePresetDefaultSync: (): DesktopPresetDefaultSync | undefined => this.capturePresetDefaultSync(),
+      fontSizeKey: (event: KeyEvent): boolean => this.settingsFontSizeShortcut(event),
       selectSection: (section: string): void => { this.settingsSection = section; },
       openWebSection: (section: string): void => { this.openSettingsWebSection(section); },
       openPlugins: (): void => { this.settingsOpeningPlugins = true; } };
@@ -6983,6 +7020,7 @@ struct DesktopWorkspace {
         }
       }.width('100%').height('100%')
       .onKeyEvent((event: KeyEvent): boolean => {
+        if (this.desktopFontSizeShortcut(event)) { return true; }
         if (event.type === KeyType.Up) {
           this.sidebarContextKeys.delete(event.keyCode);
           observeDesktopApprovalKeyRelease(this.getUIContext(), event);

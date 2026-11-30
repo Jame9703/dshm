@@ -4,6 +4,8 @@ import { DesktopShortcut, desktopShortcutEqual, desktopShortcutFromEvent, deskto
   desktopShortcutRows, DesktopShortcutSaveStatus, EMPTY_DESKTOP_SHORTCUT, readDesktopShortcuts,
   saveDesktopShortcuts } from './DesktopShortcuts';
 import type { DesktopShortcutKey, DesktopShortcutOverride, DesktopShortcutRow, DesktopShortcutSettings } from './DesktopShortcuts';
+import { DESKTOP_FONT_SHORTCUT_ROWS, desktopFontSizeReserved } from './DesktopFontShortcutKey';
+import type { DesktopFontShortcutFixed } from './DesktopFontShortcutKey';
 
 interface FixedShortcut {
   label: string;
@@ -87,6 +89,11 @@ struct DesktopShortcutReference {
     ]);
   }
 
+  private fontShortcuts(): FixedShortcut[] {
+    return this.fixed(DESKTOP_FONT_SHORTCUT_ROWS.map((row: DesktopFontShortcutFixed): FixedShortcut =>
+      ({ label: row.label, keys: row.keys })));
+  }
+
   private startRecording(id: string): void {
     this.stopRecording();
     this.editing = id;
@@ -162,6 +169,11 @@ struct DesktopShortcutReference {
     if (this.busy || this.needsReview || !this.readable || this.editing !== id) { return; }
     this.retryBinding = undefined;
     this.preview = desktopShortcutLabels(value);
+    // 字号固定键优先：不允许自定义抢占，录制结果直接判冲突。
+    if (desktopFontSizeReserved(value)) {
+      this.report('已被「桌面字号」占用', true);
+      return;
+    }
     const conflicts = this.rows.filter((other: DesktopShortcutRow): boolean =>
       other.id !== id && !other.occupiedBy && desktopShortcutEqual(other.binding, value));
     if (conflicts.length > 0) {
@@ -357,10 +369,12 @@ struct DesktopShortcutReference {
             ForEach(this.editable(), (row: DesktopShortcutRow): void => { this.CommandRow(row) },
               (row: DesktopShortcutRow): string => row.id + JSON.stringify(row.binding) + row.occupiedBy + row.modified)
             this.FixedGroup('消息输入', this.fixed(FIXED_INPUT))
+            this.FixedGroup('应用', this.fontShortcuts())
             this.FixedGroup('菜单与弹层', this.fixed(FIXED_MENUS))
             this.FixedGroup($r('app.string.desktop_shortcut_approval_group'), this.approvalShortcuts())
             if (this.editable().length === 0 && this.fixed(FIXED_INPUT).length === 0 &&
-              this.fixed(FIXED_MENUS).length === 0 && this.approvalShortcuts().length === 0) {
+              this.fontShortcuts().length === 0 && this.fixed(FIXED_MENUS).length === 0 &&
+              this.approvalShortcuts().length === 0) {
               Text('没有匹配的快捷键').fontSize(13).fontColor($r('sys.color.font_secondary')).padding({ top: 14 })
             }
           }.width('100%').alignItems(HorizontalAlign.Start)

@@ -2,6 +2,7 @@ import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import { KeyCode } from '@kit.InputKit';
 import { getArray, getBoolean, getNumber, getString } from 'connection';
+import { desktopFontSizeReserved } from './DesktopFontShortcutKey';
 
 export enum DesktopShortcut {
   REFERENCE = 'shortcuts.open', NEW_SESSION = 'session.new', LEFT_SIDEBAR = 'sidebar.left.toggle',
@@ -148,8 +149,10 @@ export function desktopShortcutRows(overrides: DesktopShortcutOverride[]): Deskt
     const occupied = binding.code ? overrides.find((item: DesktopShortcutOverride): boolean =>
       item.id !== definition.id && COMMAND_IDS.has(item.id) && desktopShortcutEqual(item.binding, binding)) : undefined;
     const owner = COMMANDS.find((row: ShortcutDefinition): boolean => row.id === occupied?.id);
+    // 字号固定键优先：任何落在 Ctrl+= / Ctrl+Shift+= / Ctrl+- 的自定义都视为被占用，隐藏其 keyboardShortcut。
+    const reserved = binding.code !== 0 && desktopFontSizeReserved(binding);
     return { id: definition.id, label: definition.label, alias: definition.alias, binding: binding,
-      modified: changed !== undefined, occupiedBy: owner?.label ?? '' };
+      modified: changed !== undefined, occupiedBy: reserved ? '桌面字号' : (owner?.label ?? '') };
   });
 }
 

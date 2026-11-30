@@ -12,6 +12,7 @@ import { AGENT_PRESETS_SELECT_ENDPOINT, argsFor, EVENT_COMMANDS_CHANGE, EVENT_CR
   EVENT_PERMISSION_CATALOG_CHANGED, EVENT_PLUGIN_MANAGER_CHANGED, EVENT_SESSION_STATUS,
   EVENT_SETTINGS_DOCUMENT_UPDATED,
   PROJECTION_AGENT_PRESET, SESSION_CREATE_ENDPOINT, SESSION_FORK_ENDPOINT, SESSION_PROMPT_ENDPOINT, SETTINGS_DESCRIBE_ENDPOINT,
+  SETTINGS_MUTATE_ENDPOINT,
   WORKSPACE_FOLLOW_ENDPOINT } from 'dshcompat';
 import { DesktopHostActions, desktopHostProblem } from './DesktopHostActions';
 import { DEFAULT_DESKTOP_STOP_SEQUENCE_MS, DESKTOP_STOP_SHORTCUTS_NS, desktopStopSequenceMs } from './DesktopStopSequence';
@@ -19,7 +20,7 @@ import { DesktopPluginInstall } from './DesktopPluginInstall';
 import { DesktopPluginMaintenance } from './DesktopPluginMaintenance';
 import { DesktopConnectorAccounts } from './DesktopConnectorAccounts';
 import { DesktopCordisRuntime } from './DesktopCordisRuntime';
-import { DESKTOP_THEME_NS, desktopThemeFrom } from './DesktopTheme';
+import { DESKTOP_THEME_NS, desktopFontSizeOperations, desktopThemeFrom } from './DesktopTheme';
 import type { DesktopTheme } from './DesktopTheme';
 import { DesktopAccountNotices } from './DesktopAccountNotices';
 import { DESKTOP_ACCOUNT_ONBOARDING_NS, DesktopAccountOnboardingState } from './DesktopAccountOnboardingState';
@@ -212,6 +213,16 @@ export class DesktopWorkspaceData {
   }
 
   holdQuota(token: number): () => void { return this.quota.hold(token); }
+
+  queueFontSizeStep(delta: number): boolean {
+    if ((delta !== 1 && delta !== -1) || !this.active || !this.themeReady || !this.themeWritable ||
+      this.themeSnapshot === undefined) { return false; }
+    const epoch = this.themeEpoch;
+    this.fontSizeQueue = this.fontSizeQueue
+      .then((): Promise<void> => this.applyFontSizeStep(delta, epoch))
+      .catch((): void => {});
+    return true;
+  }
 
   startAccountUpdates(): void {
     if (!this.active) { return; }
@@ -415,6 +426,10 @@ export class DesktopWorkspaceData {
     this.terminalClosures.disconnect();
     this.conversationPreferencesVersion++;
     this.readingConversationPreferences = false;
+    this.themeEpoch++;
+    this.themeReady = false;
+    this.themeRevision = -1;
+    this.themeWritable = false;
     this.presetRegistryRevision = -1;
     this.pendingPresetRegistryRevision = undefined;
     this.reasoningSettingsRevision = -1;
@@ -433,6 +448,12 @@ export class DesktopWorkspaceData {
   private pendingPresetRegistryRevision?: number;
   private reasoningSettingsRevision: number = -1;
   private pendingReasoningRevision?: number;
+  private themeRevision: number = -1;
+  private themeWritable: boolean = false;
+  private themeReady: boolean = false;
+  private themeEpoch: number = 0;
+  private themeSnapshot?: DesktopTheme;
+  private fontSizeQueue: Promise<void> = Promise.resolve();
 
   private reasoningSettingsChanged(value?: Object): void {
     if (!this.active) { return; }
@@ -456,6 +477,31 @@ export class DesktopWorkspaceData {
       return;
     }
     this.readConversationPreferences(revision);
+  }
+
+  private async applyFontSizeStep(delta: number, epoch: number): Promise<void> {
+    if (!this.active || epoch !== this.themeEpoch || !this.themeReady || !this.themeWritable ||
+      this.themeSnapshot === undefined) { return; }
+    const operations = desktopFontSizeOperations(this.themeSnapshot.typography, delta);
+    if (operations.length === 0) { return; }
+    const result = await this.actions.call(SETTINGS_MUTATE_ENDPOINT,
+      { 'ns': DESKTOP_THEME_NS, 'expectedRevision': this.themeRevision, 'ops': operations });
+    if (!this.active || epoch !== this.themeEpoch) { return; }
+    const revision = getNumber(result.value, 'revision');
+    const value = getRecord(result.value, 'value');
+    if (result.ok && revision !== undefined && value !== undefined) {
+      this.applyThemeSnapshot(revision, desktopThemeFrom(value));
+      return;
+    }
+    await this.readConversationPreferences();
+  }
+
+  private applyThemeSnapshot(revision: number, theme: DesktopTheme): void {
+    if (revision < this.themeRevision) { return; }
+    this.themeRevision = revision;
+    this.themeSnapshot = theme;
+    this.themeReady = true;
+    this.onTheme(theme);
   }
 
   private async readConversationPreferences(checkedPresetRevision: number = -1,
@@ -500,8 +546,22 @@ export class DesktopWorkspaceData {
     this.applyTimelinePreferences(desktopTimelinePreferences(getRecord(timeline, 'value')));
     const locale = namespaces?.find((row: Object): boolean => getString(row, 'ns') === 'locale');
     const theme = namespaces?.find((row: Object): boolean => getString(row, 'ns') === DESKTOP_THEME_NS);
-    const appearance = getRecord(theme, 'value');
-    if (appearance !== undefined) { this.onTheme(desktopThemeFrom(appearance)); }
+    const themeRevision = getNumber(theme, 'revision');
+    const themeValue = getRecord(theme, 'value');
+    if (themeValue !== undefined && themeRevision !== undefined && themeRevision >= 0) {
+      if (themeRevision >= this.themeRevision) {
+        const writable = getBoolean(result.value, 'writable') === true;
+        if (!writable && this.themeWritable) { this.themeEpoch++; }
+        this.themeWritable = writable;
+        this.applyThemeSnapshot(themeRevision, desktopThemeFrom(themeValue));
+      }
+    } else {
+      if (this.themeReady) { this.themeEpoch++; }
+      this.themeReady = false;
+      this.themeWritable = false;
+      this.themeRevision = -1;
+      if (themeValue !== undefined) { this.onTheme(desktopThemeFrom(themeValue)); }
+    }
     const language = getString(getRecord(locale, 'value'), 'preference') ?? 'system';
     this.reasoningSettingsRevision = Math.max(reasoningRevision, checkedReasoningRevision);
     this.actions.setReasoningTranslation(reasoning === undefined ? undefined :
