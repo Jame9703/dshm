@@ -9,6 +9,7 @@ import type { DesktopTimelineReceipt, DesktopTimelineReceiptTask } from './Deskt
 import { desktopProcessDiff } from './DesktopProcessDiffModel';
 import type { DesktopProcessDiffFile, DesktopProcessDiffPreview, DesktopProcessDiffStage } from './DesktopProcessDiffModel';
 import { DesktopSkillToolRow } from './DesktopSkillToolRow';
+import type { DesktopExitedQuestion, DesktopQuestionExit } from './DesktopQuestionExit';
 
 @Component
 export struct DesktopProcessPane {
@@ -56,6 +57,12 @@ export struct DesktopProcessPane {
 
   private status(row: DesktopToolStep): string {
     return row.interrupted ? '已中断' : toolStateLabel(row.item.toolState);
+  }
+
+  private stepSummary(row: DesktopToolStep): ResourceStr {
+    if (row.questionExit === undefined) { return toolSummaryOf(this.kind(row), row.item.toolArgs); }
+    return row.questionExit.interrupted ? $r('app.string.desktop_question_tool_interrupted') :
+      $r('app.string.desktop_question_tool_cancelled');
   }
 
   private filePath(row: DesktopToolStep): string {
@@ -326,16 +333,46 @@ export struct DesktopProcessPane {
   }
 
   @Builder
+  private UnansweredQuestions(id: string, outcome: DesktopQuestionExit) {
+    Scroll() {
+      Column({ space: 16 }) {
+        Text(outcome.interrupted ? $r('app.string.desktop_question_tool_interrupted_detail') :
+          $r('app.string.desktop_question_tool_cancelled_detail')).key('desktopProcessQuestionVerdict-' + id)
+          .width('100%').fontFamily(this.bodyFamily).fontSize(this.bodySize).fontColor($r('sys.color.font_primary'))
+        Column({ space: 8 }) {
+          ForEach(outcome.questions ?? [], (question: DesktopExitedQuestion): void => {
+            Row({ space: 8 }) {
+              Text('•').fontSize(this.bodySize).fontColor($r('sys.color.font_tertiary')).accessibilityLevel('no')
+              Text(question.prompt).key('desktopProcessUnansweredQuestion-' + id + '-' + question.id)
+                .layoutWeight(1).fontFamily(this.bodyFamily).fontSize(this.bodySize)
+                .fontColor($r('sys.color.font_tertiary')).copyOption(CopyOptions.LocalDevice)
+            }.width('100%').alignItems(VerticalAlign.Top)
+          }, (question: DesktopExitedQuestion): string => id + ':' + question.id)
+        }.width('100%').alignItems(HorizontalAlign.Start).padding({ left: 6 })
+      }.width('100%').alignItems(HorizontalAlign.Start)
+    }.key('desktopProcessUnansweredQuestions-' + id).width('100%').constraintSize({ maxHeight: 360 })
+      .align(Alignment.TopStart).padding({ left: 20, right: 20, top: 16, bottom: 16 })
+      .border({ width: 0.5, color: $r('app.color.workspace_border'), radius: 12 })
+      .backgroundColor($r('app.color.workspace_panel'))
+  }
+
+  @Builder
   private GenericStep(row: DesktopToolStep) {
     Column({ space: 3 }) {
       Row({ space: 4 }) {
         Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
           Row({ space: 6 }) {
-            SymbolGlyph(this.icon(this.kind(row))).fontSize(15).fontColor([$r('sys.color.font_secondary')])
-            Text(row.item.toolName).fontSize(13).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-            Text(toolSummaryOf(this.kind(row), row.item.toolArgs)).fontSize(12).maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1).fontColor($r('sys.color.font_secondary'))
-            Text(this.status(row)).fontSize(12).fontColor($r('sys.color.font_secondary'))
+            if (row.questionExit === undefined) {
+              SymbolGlyph(this.icon(this.kind(row))).fontSize(15).fontColor([$r('sys.color.font_secondary')])
+            } else {
+              Image($r('app.media.dsh_question_outline')).width(15).height(15).supportSvg2(true)
+                .draggable(false).accessibilityLevel('no').fillColor($r('sys.color.font_secondary'))
+            }
+            Text(row.questionExit === undefined ? row.item.toolName : $r('app.string.desktop_question_tool_title'))
+              .fontSize(13).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+            Text(this.stepSummary(row)).fontSize(12).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+              .layoutWeight(1).fontColor(row.questionExit?.interrupted ? $r('sys.color.warning') : $r('sys.color.font_secondary'))
+            if (row.questionExit === undefined) { Text(this.status(row)).fontSize(12).fontColor($r('sys.color.font_secondary')) }
             SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(9)
               .rotate({ angle: this.inspected === row.id ? 90 : 0 }).fontColor([$r('sys.color.font_tertiary')])
           }.width('100%')
@@ -343,17 +380,21 @@ export struct DesktopProcessPane {
         .accessibilityDescription(this.inspected === row.id ?
           $r('app.string.desktop_question_collapse') : $r('app.string.desktop_question_expand'))
         .onClick((): void => {
-          if (this.questionPanels?.has(row.id)) { this.onInspect(row.id); }
+          if (row.questionExit !== undefined || this.questionPanels?.has(row.id)) { this.onInspect(row.id); }
           else { this.inspect(row.id); }
         })
-        if (this.questionPanels?.has(row.id)) {
+        if (row.questionExit === undefined && this.questionPanels?.has(row.id)) {
           this.QuestionPanelAction(row.id,
             this.questionPanels?.get(row.id) ?? $r('app.string.desktop_question_tool_answer'))
         }
       }.width('100%')
       if (this.inspected === row.id) {
-        this.FileReview(row)
-        this.Details(row)
+        if (row.questionExit !== undefined && row.questionExit.questions !== undefined) {
+          this.UnansweredQuestions(row.id, row.questionExit)
+        } else {
+          this.FileReview(row)
+          this.Details(row)
+        }
       }
     }.width('100%')
   }

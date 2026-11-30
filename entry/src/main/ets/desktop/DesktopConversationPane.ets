@@ -2545,7 +2545,7 @@ export struct DesktopConversationPane {
   private questionToolPanels(group: DesktopProcessGroup): Map<string, Resource> | undefined {
     let panels: Map<string, Resource> | undefined;
     for (const step of group.steps) {
-      if (step.item.toolName !== 'ask_user_question') { continue; }
+      if (step.item.toolName !== 'ask_user_question' || step.questionExit !== undefined) { continue; }
       const live = this.liveToolQuestion(step.id);
       if (live === undefined && this.snapshot?.readQuestionHistory?.(step.id) === undefined) { continue; }
       if (panels === undefined) { panels = new Map<string, Resource>(); }

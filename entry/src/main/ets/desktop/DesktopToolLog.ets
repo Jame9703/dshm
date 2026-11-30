@@ -8,6 +8,8 @@ import { readDesktopProcessDiffMeta } from './DesktopProcessDiffModel';
 import type { DesktopProcessDiffMeta } from './DesktopProcessDiffModel';
 import { desktopSkillToolView, readDesktopSkillToolResult } from './DesktopSkillToolModel';
 import type { DesktopSkillToolResult, DesktopSkillToolView } from './DesktopSkillToolModel';
+import { desktopQuestionExit } from './DesktopQuestionExit';
+import type { DesktopQuestionExit } from './DesktopQuestionExit';
 
 interface ApprovalToolCall {
   sequence: number;
@@ -40,6 +42,7 @@ interface ToolEntry {
   unpairedResult?: Object;
   skillRevision?: number;
   error: string;
+  errorCode?: string;
 }
 
 export interface DesktopToolStep {
@@ -59,6 +62,7 @@ export interface DesktopToolStep {
   nested?: boolean;
   interrupted: boolean;
   error: string;
+  questionExit?: DesktopQuestionExit;
 }
 
 export interface DesktopProcessGroup {
@@ -156,6 +160,7 @@ export class DesktopToolLog {
     if (done) {
       const error = getRecord(data, 'error');
       const code = getString(error, 'code') ?? '';
+      const errorCode = code || undefined;
       const problem = getString(error, 'reason') || getString(error, 'message') || code;
       const failed = getBoolean(child ? data : resultMessage, 'isError') === true || error !== undefined;
       if (item.toolState !== ToolState.REJECTED) {
@@ -174,11 +179,12 @@ export class DesktopToolLog {
       } else if (entry.call === undefined) {
         entry.unpairedResult = data;
       }
-      const changed = seq !== entry.end || problem !== entry.error || previous?.at !== item.at ||
+      const changed = seq !== entry.end || problem !== entry.error || errorCode !== entry.errorCode || previous?.at !== item.at ||
         previous?.toolName !== item.toolName || previous?.toolState !== item.toolState ||
         previous?.toolOutput !== item.toolOutput || timelineStamp !== entry.timelineStamp || diffStamp !== entry.diffStamp;
       if (changed) { this.cachedGroups = undefined; }
       entry.error = problem;
+      entry.errorCode = errorCode;
       entry.result = item;
       entry.timeline = timeline;
       if (timelineStamp !== entry.timelineStamp) { entry.timelineRevision = (entry.timelineRevision ?? 0) + 1; }
@@ -238,6 +244,7 @@ export class DesktopToolLog {
     return { id: entry.id, sequence: timestamp(entry), item: item, depth: depth, step: entry.step || parentStep,
       resultSequence: entry.end,
       interrupted: interrupted, error: entry.error, cordis: cordis,
+      questionExit: desktopQuestionExit(item.toolName, entry.errorCode, item.toolArgs),
       timeline: item.toolName === 'timeline_tasks' ? entry.timeline : undefined,
       timelineRevision: entry.timelineRevision ?? 0,
       skill: item.toolName === 'skill' ? desktopSkillToolView(entry.id, entry.skillArgs ?? item.toolArgs,
@@ -293,6 +300,7 @@ export class DesktopToolLog {
     const step = this.step(row, depth, turn, parentStep);
     steps.push(step);
     stamps.push(`${row.id}:${row.start}:${row.end}:${step.interrupted}`);
+    if (step.questionExit !== undefined) { stamps.push(step.questionExit.interrupted ? 'ask:aborted' : 'ask:cancelled'); }
     if (step.timelineRevision > 0) { stamps.push(String(step.timelineRevision)); }
     if (step.diffRevision !== undefined && step.diffRevision > 0) { stamps.push('diff:' + step.diffRevision); }
     if (step.skillRevision !== undefined) { stamps.push('skill:' + step.skillRevision); }
