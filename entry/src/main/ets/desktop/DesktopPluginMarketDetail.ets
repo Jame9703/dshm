@@ -49,7 +49,7 @@ export struct DesktopPluginMarketDetail {
   @Prop installedVersion: string = '';
   onBack: () => void = (): void => {};
   onOpenInstalled: (name: string) => void = (_name: string): void => {};
-  onInstall: (spec: string, registry: string) => void = (_spec: string, _registry: string): void => {};
+  onInstall: (version: string) => void = (_version: string): void => {};
   onUpdate: (name: string, title: string, from: string, to: string, spec: string) => void =
     (_name: string, _title: string, _from: string, _to: string, _spec: string): void => {};
 
@@ -162,7 +162,7 @@ export struct DesktopPluginMarketDetail {
           .onClick((): void => this.onUpdate(this.name(), this.title(), this.currentVersion(), row.version, row.spec))
       } else if (!this.isInstalled() && marketInstallable(row)) {
         Button('安装', { buttonStyle: ButtonStyleMode.TEXTUAL }).key('desktopPluginMarketDetailInstall-' + row.version)
-          .enabled(!this.busy).onClick((): void => this.onInstall(row.spec, row.registry))
+          .enabled(!this.busy).onClick((): void => this.onInstall(row.version))
       }
     }.key('desktopPluginMarketDetailVersion-' + row.version).width('100%').padding(10).borderRadius(10)
       .backgroundColor($r('app.color.workspace_panel'))

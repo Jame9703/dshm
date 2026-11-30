@@ -33,6 +33,9 @@ import { DesktopPluginVersionScan, emptyDesktopPluginVersionScanSnapshot } from 
 import type { DesktopPluginRegistryAttempt, DesktopPluginVersionEntry, DesktopPluginVersionResult, DesktopPluginVersionScanSnapshot,
   DesktopPluginVersionTarget } from './DesktopPluginVersionScan';
 import { DesktopPluginMarketDetail } from './DesktopPluginMarketDetail';
+import { DesktopMarketInstallConfirm } from './DesktopMarketInstallConfirm';
+import { desktopMarketInstallChoice, sameDesktopMarketInstallChoice } from './DesktopMarketInstallChoice';
+import type { DesktopMarketInstallChoice } from './DesktopMarketInstallChoice';
 import { desktopMarketIndexSource, isDesktopMarketGitSource } from './DesktopPluginMarketSource';
 import { DESKTOP_MARKET_PAGE_SIZE, desktopMarketDeclaredQuery, desktopMarketQueryPayload, desktopMarketQueryWithText,
   desktopMarketUnfiltered, emptyDesktopMarketQuery, readDesktopMarketDeclarations } from './DesktopPluginMarketQuery';
@@ -213,6 +216,8 @@ export struct DesktopPluginsPane {
   @State private market: Object[] = [];
   @State private marketDetail?: Object = undefined;
   @State private marketDetailSource: string = '';
+  private marketInstallConfirmDialog: number = -1;
+  private marketInstallConfirmOpening: boolean = false;
   @State private status: string = '';
   @State private operationCompatibility?: DesktopPluginCompatibilityProblem = undefined;
   @State private catalogError: string = '';
@@ -284,6 +289,9 @@ export struct DesktopPluginsPane {
 
   aboutToDisappear(): void {
     this.active = false;
+    if (this.marketInstallConfirmDialog >= 0) {
+      this.getUIContext().getPromptAction().closeCustomDialog(this.marketInstallConfirmDialog);
+    }
     this.cuaActivationGeneration++;
     this.bundleDetails?.dispose();
     this.bundleDetails = undefined;
@@ -943,7 +951,99 @@ export struct DesktopPluginsPane {
       onEnable: (): void => { this.enableInstalled(); } })
   }
 
-  private async openInstall(spec: string = '', registry: string = '', target?: DesktopPluginCatalogTarget): Promise<void> {
+  private marketInstallCurrent(choice: DesktopMarketInstallChoice): boolean {
+    if (!this.active || !this.canManageCatalog() || this.tab !== 'market' || this.source !== choice.indexUrl ||
+      this.marketLoading || !this.marketMatched || this.bundles.some((row: DesktopPluginRow): boolean =>
+        row.id === choice.name && (row.installed || row.availability === 'installation'))) { return false; }
+    const entry = this.market.find((item: Object): boolean => getString(item, 'name') === choice.name);
+    return sameDesktopMarketInstallChoice(choice, desktopMarketInstallChoice(this.source, entry, choice.version, this.marketLocale()));
+  }
+
+  private canOfferMarketInstall(): boolean {
+    return !this.busy && !this.installOpening && this.installDialog < 0 && !this.installer.busy() &&
+      this.installer.phase !== 'checking' && !this.installer.enabling && this.maintenance.phase !== 'running';
+  }
+
+  private reportStaleMarketInstall(): void {
+    this.getUIContext().getPromptAction().showToast({ message: $r('app.string.desktop_market_confirm_stale') });
+  }
+
+  private offerMarketInstall(entry: Object | undefined, indexUrl: string, version: string): void {
+    const choice = desktopMarketInstallChoice(indexUrl, entry, version, this.marketLocale());
+    if (choice !== undefined) { this.openMarketInstallConfirm(choice); }
+  }
+
+  @Builder
+  private MarketInstallConfirmation(choice: DesktopMarketInstallChoice, decide: (confirmed: boolean) => void) {
+    DesktopMarketInstallConfirm({ choice: choice, onCancel: (): void => { decide(false); },
+      onConfirm: (): void => { decide(true); } })
+  }
+
+  private async openMarketInstallConfirm(choice: DesktopMarketInstallChoice): Promise<void> {
+    const host = this.host;
+    if (host === undefined || !this.canOfferMarketInstall() || this.marketInstallConfirmOpening ||
+      this.marketInstallConfirmDialog >= 0 || !this.marketInstallCurrent(choice)) { return; }
+    this.marketInstallConfirmOpening = true;
+    const prompt = this.getUIContext().getPromptAction();
+    let confirmed = false;
+    let closing = false;
+    let disappeared = false;
+    const decide = (accept: boolean): void => {
+      if (closing || !this.active || this.host !== host) { return; }
+      closing = true;
+      confirmed = accept;
+      if (this.marketInstallConfirmDialog >= 0) { prompt.closeCustomDialog(this.marketInstallConfirmDialog); }
+    };
+    try {
+      const material = dialogMaterial();
+      const id = await prompt.openCustomDialog({ builder: (): void => { this.MarketInstallConfirmation(choice, decide); },
+        alignment: DialogAlignment.Center, width: Math.max(240, Math.min(496, this.paneWidth - 28)),
+        isModal: true, autoCancel: true, cornerRadius: 22, systemMaterial: material,
+        backgroundColor: material === undefined ? $r('app.color.workspace_panel') : undefined,
+        onWillDismiss: (action): void => { closing = true; action.dismiss(); },
+        onDidDisappear: (): void => {
+          disappeared = true;
+          this.marketInstallConfirmDialog = -1;
+          if (confirmed && this.active && this.host === host) {
+            if (this.canOfferMarketInstall() && this.marketInstallCurrent(choice)) {
+              this.openInstall(choice.spec, choice.registry, undefined, choice);
+            } else { this.reportStaleMarketInstall(); }
+          }
+        }
+      });
+      if (!disappeared) {
+        if (this.active && this.host === host) { this.marketInstallConfirmDialog = id; }
+        if (closing || !this.active || this.host !== host) { prompt.closeCustomDialog(id); }
+      }
+    } catch (_) {
+      if (this.active) { prompt.showToast({ message: $r('app.string.desktop_plugin_install_open_failed') }); }
+    } finally {
+      this.marketInstallConfirmOpening = false;
+    }
+  }
+
+  private async runConfirmedMarketInstall(choice: DesktopMarketInstallChoice, dialog: number): Promise<void> {
+    if (!this.marketInstallCurrent(choice) || String(this.installer.phase) !== 'idle' || this.installer.spec !== choice.spec ||
+      (choice.registry && this.installer.registry !== choice.registry)) { this.reportStaleMarketInstall(); return; }
+    await this.installer.inspect();
+    if (!this.active || this.installClosing || this.installDialog !== dialog || this.installer.phase !== 'review') { return; }
+    const name = this.installer.name;
+    const version = this.installer.version;
+    // Git inspection may have no manifest. Its requested spec already contains the confirmed commit.
+    const matches = choice.sourceType === 'git' ? (!name || name === choice.name) && (!version || version === choice.version) :
+      name === choice.name && version === choice.version;
+    const registryMatches = !choice.registry || (this.installer.registry === choice.registry &&
+      (choice.sourceType === 'git' || this.installer.source === choice.registry));
+    if (!matches || this.installer.spec !== choice.spec || !registryMatches || !this.marketInstallCurrent(choice)) {
+      this.installer.edit();
+      this.installer.problem = this.marketText($r('app.string.desktop_market_confirm_stale'));
+      return;
+    }
+    this.installer.start();
+  }
+
+  private async openInstall(spec: string = '', registry: string = '', target?: DesktopPluginCatalogTarget,
+    market?: DesktopMarketInstallChoice): Promise<void> {
     if (!this.active || !this.canManageCatalog() || this.installOpening || this.installDialog >= 0 ||
       (!this.catalogLoaded && this.catalogBusy) || this.maintenance.phase === 'running') { return; }
     this.installOpening = true;
@@ -971,7 +1071,10 @@ export struct DesktopPluginsPane {
         }
       });
       if (!disappeared) {
-        if (this.active && this.canManageCatalog()) { this.installDialog = id; }
+        if (this.active && this.canManageCatalog()) {
+          this.installDialog = id;
+          if (market !== undefined) { this.runConfirmedMarketInstall(market, id); }
+        }
         else { prompt.closeCustomDialog(id); }
       }
     } catch (_) {
@@ -1484,17 +1587,11 @@ export struct DesktopPluginsPane {
 
   private marketActions(entry: Object): MenuElement[] {
     if (!this.canManageCatalog() || getString(getRecord(entry, 'installation'), 'status') !== 'not-installed') { return []; }
+    const source = this.source;
     return (getArray(entry, 'versions') ?? []).flatMap((row: Object): MenuElement[] => {
-      const install = getRecord(row, 'install');
-      const compatibility = getRecord(row, 'compatibility');
-      const spec = getString(install, 'spec') ?? '';
       const version = getString(row, 'version') ?? '';
-      const registry = getString(install, 'registry') ?? '';
-      if (spec.length === 0 || version.length === 0 ||
-        (getBoolean(compatibility, 'compatible') !== true && getBoolean(compatibility, 'exempted') !== true)) {
-        return [];
-      }
-      return [{ value: version, action: (): void => { this.openInstall(spec, registry); } }];
+      const choice = desktopMarketInstallChoice(source, entry, version, this.marketLocale());
+      return choice === undefined ? [] : [{ value: version, action: (): void => { this.openMarketInstallConfirm(choice); } }];
     });
   }
 
@@ -2235,7 +2332,7 @@ export struct DesktopPluginsPane {
       busy: !this.canManageCatalog() || this.busy || this.maintenance.phase === 'running',
       onBack: (): void => { this.marketDetail = undefined; },
       onOpenInstalled: (name: string): void => { this.marketDetail = undefined; this.openBundle(name); },
-      onInstall: (spec: string, registry: string): void => { this.openInstall(spec, registry); },
+      onInstall: (version: string): void => { this.offerMarketInstall(this.marketDetail, this.marketDetailSource, version); },
       onUpdate: (name: string, title: string, from: string, to: string, spec: string): void => {
         this.offerMarketUpdate(name, title, from, to, spec);
       } })
@@ -2516,6 +2613,7 @@ export struct DesktopPluginsPane {
         .layoutWeight(1).alignItems(HorizontalAlign.Start)
         if (this.marketActions(entry).length > 0) {
           Button('选择版本', { buttonStyle: ButtonStyleMode.TEXTUAL }).enabled(!this.busy)
+            .key('desktopPluginMarketVersions-' + getString(entry, 'name'))
             .bindMenu(this.marketActions(entry), desktopMenuOptions(Placement.BottomRight))
         }
       }
