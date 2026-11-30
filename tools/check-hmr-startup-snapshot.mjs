@@ -171,9 +171,61 @@ async function checkWatcher(source, trackInitial) {
   assert.deepEqual(calls, trackInitial ? [[true], [false], [false], [false]] : [[], [], [], []]);
 }
 
+function checkBundledOverlayCache(source) {
+  const root = '/signed/core';
+  const bundle = root + '/node_modules/sample/overlay.yml';
+  const user = '/local/profiles/ondevice/cordis.patch.yml';
+  const config = { DSHM_PLATFORM: 'ohos', DSHM_DEVICE_FORM: 'desktop',
+    DSHM_WORKBENCH_STARTUP: '1', DSHM_CORE_DIR: root };
+  const originals = new Map([[bundle, '[{"config":{"option":{"__jsExpr":"test"}}}]'], [user, '[]']]);
+  let reads = 0;
+  let parses = 0;
+  const load = runInNewContext(between(source, 'const dshmBundledOverlays =', '\n/** Convert inserted') +
+    '\nloadOverlayPatches', {
+    process: { env: config }, structuredClone,
+    readFileSync: file => {
+      reads++;
+      if (!originals.has(file)) throw missing();
+      return originals.get(file);
+    },
+    parsePatchList: (_bin, _file, value) => { parses++; return JSON.parse(value); },
+  });
+  const initial = load('dsh', bundle);
+  initial[0].config.option.__jsExpr = 'changed after parse';
+  const repeated = load('dsh', bundle, text => assert.equal(text, originals.get(bundle)));
+  assert.equal(repeated[0].config.option.__jsExpr, 'test');
+  repeated[0].config.option.__jsExpr = 'changed after reuse';
+  assert.equal(load('dsh', bundle)[0].config.option.__jsExpr, 'test');
+  assert.equal(reads, 3, 'a cache hit must still read the file');
+  assert.equal(parses, 1, 'identical shipped overlays skip repeated parsing');
+  originals.set(bundle, '[{"config":{"option":2}}]');
+  assert.equal(load('dsh', bundle)[0].config.option, 2);
+  originals.set(bundle, 'invalid');
+  assert.throws(() => load('dsh', bundle), /Unexpected token/);
+  originals.delete(bundle);
+  assert.throws(() => load('dsh', bundle), /failed to read overlay/);
+  load('dsh', user);
+  load('dsh', user);
+  assert.equal(parses, 5, 'user overlays are always parsed');
+  originals.set(bundle, '[]');
+  load('dsh', bundle);
+  config.DSHM_DEVICE_FORM = 'phone';
+  load('dsh', bundle);
+  assert.equal(parses, 7, 'phone overlays bypass desktop reuse');
+  config.DSHM_DEVICE_FORM = 'desktop';
+  for (let i = 0; i < 24; i++) {
+    const file = bundle + i;
+    originals.set(file, '[]');
+    load('dsh', file);
+  }
+  load('dsh', bundle);
+  assert.equal(parses, 32, 'the oldest parsed overlay is evicted at capacity');
+}
+
 await checkRefresh(hmr);
 await checkWatcher(hmr, true);
 await checkWatcher(hmr, false);
+checkBundledOverlayCache(app);
 if (process.argv.includes('--self-test')) {
   await assert.rejects(() => checkRefresh(hmr.replace('const snapshot = initial ? startupSnapshot : undefined;',
     'const snapshot = startupSnapshot;')));
@@ -182,5 +234,8 @@ if (process.argv.includes('--self-test')) {
   await assert.rejects(() => checkWatcher(hmr.replace('onChange(path, pending)', 'onChange(path, true)'), true));
   assert.throws(() => startupSnapshotSource(startupSnapshotSource(app, 'app', false)
     .replace('function loadOverlayPatches(', 'function loadOverlayPatchesChanged('), 'app'));
+  assert.throws(() => checkBundledOverlayCache(app.replace('cached?.content === content', 'cached !== void 0')));
+  assert.throws(() => checkBundledOverlayCache(app.replace('return structuredClone(cached.patches);', 'return cached.patches;')));
+  assert.throws(() => checkBundledOverlayCache(app.replace('!file.startsWith(core + "/node_modules/") || ', '')));
 }
-console.log('PASS HMR startup snapshot, unchanged input reuse, concurrent writes, mutable profiles and live watcher events');
+console.log('PASS HMR startup snapshot, bundled overlay reuse, concurrent writes, mutable profiles and live watcher events');
