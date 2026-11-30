@@ -16,6 +16,8 @@ import { observeDesktopApprovalKeyRelease } from '../desktop/DesktopApprovalKeyF
 import { localDesktopQuestionDrafts } from '../desktop/DesktopQuestionDrafts';
 import type { DesktopQuestionProgress } from '../desktop/DesktopQuestionDrafts';
 import { DesktopTerminalPane } from '../desktop/DesktopTerminalPane';
+import { DesktopTerminalCleanupOverlay } from '../desktop/DesktopTerminalCleanupOverlay';
+import type { DesktopTerminalCloseFailure } from '../desktop/DesktopTerminalClosures';
 import { DesktopTerminalGuide, DesktopTerminalTitle } from '../desktop/DesktopTerminalChrome';
 import type { DesktopTerminalRow } from '../desktop/DesktopTerminalClient';
 import type { DesktopTerminalLaunchRequest } from '../desktop/DesktopTerminalShells';
@@ -348,6 +350,7 @@ struct DesktopWorkspace {
   private remoteFeedback?: DesktopRemoteFeedback;
   private remoteFeedbackAccess?: DesktopRemoteFeedbackAccess;
   @State private remoteFeedbackNotices: DesktopRemoteFeedbackNotice[] = [];
+  @State private terminalCloseFailures: DesktopTerminalCloseFailure[] = [];
   private settingsSurfaceSize?: DesktopSettingsSize;
   private settingsSizing: boolean = false;
   private settingsSurfaceReady: boolean = false;
@@ -607,6 +610,7 @@ struct DesktopWorkspace {
     this.scheduleRestore = undefined;
     this.data?.stop();
     this.data = undefined;
+    this.terminalCloseFailures = [];
   }
 
   onPageShow(): void {
@@ -772,6 +776,7 @@ struct DesktopWorkspace {
     this.scheduleRestore = undefined;
     this.data?.stop();
     this.data = undefined;
+    this.terminalCloseFailures = [];
     this.selectedSubagent = undefined;
     this.accountLauncherSignedIn = false;
     this.accountLauncherName = '';
@@ -894,8 +899,8 @@ struct DesktopWorkspace {
      },
     localDesktopQuestionDrafts(this.getUIContext().getHostContext()?.filesDir));
     const data = this.data;
-    data.terminalClosures.bind(this.getUIContext().getHostContext(), host, (message: string): void => {
-      if (this.pageActive && this.data === data && message) { this.getUIContext().getPromptAction().showToast({ message: message }); }
+    data.terminalClosures.bind(this.getUIContext().getHostContext(), host, (failures: DesktopTerminalCloseFailure[]): void => {
+      if (this.pageActive && this.data === data) { this.terminalCloseFailures = failures; }
     });
     data.accountNotices.details.observe((snapshot: DesktopAccountDetailsSnapshot): void => {
       this.updateAccountLauncher(data, snapshot);
@@ -914,7 +919,7 @@ struct DesktopWorkspace {
     });
     const terminals = await readDesktopDockTerminals(this.getUIContext().getHostContext(), host, known);
     if (!this.pageActive || this.data !== data) { return; }
-    data.terminalClosures.recover(terminals.closes);
+    data.terminalClosures.recover(terminals.closes, terminals.closeTitles);
     terminals.holds.forEach((ids: string[], sessionId: string): void => {
       if (!this.docks.has(sessionId)) { data.terminalRetentions.setTabs(sessionId, ids); }
     });
@@ -3065,7 +3070,10 @@ struct DesktopWorkspace {
     if (data === undefined || initial === undefined || this.closingDockTerminals.has(key) ||
       !desktopDockTerminalIds(initial).includes(terminalId)) { return; }
     this.closingDockTerminals.add(key);
-    const staged = await data.terminalClosures.stage(sessionId, terminalId, initial);
+    const tab = initial.panes.flatMap((pane: DesktopDockPane): DesktopDockTab[] => pane.tabs)
+      .concat(initial.floats.map((panel: DesktopDockFloat): DesktopDockTab => panel.tab))
+      .find((entry: DesktopDockTab): boolean => entry.id === tabId && entry.terminalId === terminalId);
+    const staged = await data.terminalClosures.stage(sessionId, terminalId, initial, tab?.title ?? '');
     if (!this.pageActive || this.data !== data) { return; }
     this.closingDockTerminals.delete(key);
     if (!staged) {
@@ -6666,6 +6674,12 @@ struct DesktopWorkspace {
         }
         if (!this.settingsOpen && this.remoteFeedbackNotices.length > 0) {
           DesktopRemoteFeedbackToast({ notices: this.remoteFeedbackNotices })
+        }
+        if (!this.accountOnboarding.visible && !this.settingsOpen && this.terminalCloseFailures.length > 0) {
+          DesktopTerminalCleanupOverlay({ failures: this.terminalCloseFailures, viewportWidth: this.workbenchWidth,
+            canRetry: this.ready && !this.hostError, onRetry: (sessionId: string, id: string): void => {
+              this.data?.terminalClosures.retry(sessionId, id);
+            } })
         }
       }.width('100%').height('100%')
       .onKeyEvent((event: KeyEvent): boolean => {

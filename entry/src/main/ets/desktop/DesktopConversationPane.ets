@@ -106,8 +106,9 @@ import { desktopMessageQuotes, desktopQuoteWire } from './DesktopMessageQuotes';
 import { clearDesktopTranscriptTextSelection, desktopTranscriptQuoteMenu } from '../view/DesktopTranscriptQuoteSelection';
 import { DEFAULT_DESKTOP_TYPOGRAPHY } from './DesktopTheme';
 import type { DesktopTypography } from './DesktopTheme';
-import { desktopDraftEditorOffset, desktopDraftTriggerText, desktopDraftWireOffset, EMPTY_DESKTOP_DRAFT,
-  desktopDraftQuoteReplacement, desktopRecalledQuoteReferences, replaceDesktopDraftRange, sameDesktopDraft } from './DesktopDraftReferences';
+import { desktopDraftCommandDeletion, desktopDraftEditorOffset, desktopDraftTriggerText, desktopDraftWireOffset,
+  desktopNormalizeDraftCommand, EMPTY_DESKTOP_DRAFT, desktopDraftQuoteReplacement, desktopRecalledQuoteReferences,
+  replaceDesktopDraftRange, sameDesktopDraft } from './DesktopDraftReferences';
 import type { DesktopComposerDraft, DesktopDraftReference } from './DesktopDraftReferences';
 import { desktopPromptHistoryStep } from './DesktopPromptHistory';
 import { DesktopStopSequence } from './DesktopStopSequence';
@@ -353,6 +354,8 @@ export struct DesktopConversationPane {
   private composerEditorHeight: number = 0;
   private composerReady: boolean = false;
   @State private composerArgumentPreedit: boolean = false;
+  @State private composerCommandSelected: boolean = false;
+  private composerCommandBackward?: boolean;
   private composerPreeditEnterKey: number = 0;
   private composerPreeditEnterDevice: number = -1;
   private readonly composerEnterPresses: Set<string> = new Set<string>();
@@ -1841,6 +1844,7 @@ export struct DesktopConversationPane {
   }
 
   private renderComposer(draft: DesktopComposerDraft): void {
+    this.selectComposerCommand();
     this.composerDraft = draft;
     if (this.composerQuoteMarkers.length > 0) { this.composerQuoteMarkers = []; }
     if (this.hoveredComposerQuote >= 0) { this.hoveredComposerQuote = -1; }
@@ -1852,6 +1856,27 @@ export struct DesktopConversationPane {
       }, (event: ClickEvent, wire: string): void => {
         if (version === this.composerQuoteLayoutVersion) { this.openComposerFileReference(event, session, wire); }
       }));
+  }
+
+  private selectComposerCommand(backward?: boolean): void {
+    if (this.composerCommandBackward === backward) { return; }
+    this.composerCommandBackward = backward;
+    this.composerCommandSelected = backward !== undefined;
+    this.composer.selectCommand(this.composerCommandSelected);
+  }
+
+  private allowComposerChange(change: StyledStringChangeValue): boolean {
+    const range = this.composer.controller.getSelection();
+    const direction = change.replacementString.length === 0 && range.start === range.end &&
+      this.composerSession === this.sessionId && !this.composerComposing() ?
+      desktopDraftCommandDeletion(this.composerDraft, change.range.start ?? -1, change.range.end ?? -1, range.end ?? -1) :
+      undefined;
+    if (direction === undefined || direction === this.composerCommandBackward) {
+      this.selectComposerCommand();
+      return true;
+    }
+    this.selectComposerCommand(direction);
+    return false;
   }
 
   private openComposerFileReference(event: ClickEvent, session: string, wire: string): void {
@@ -1872,12 +1897,20 @@ export struct DesktopConversationPane {
   private prepareComposer(): void {
     this.composerReady = true;
     this.syncComposer();
-    this.composer.controller.onContentChanged({ onDidChange: (): void => {
+    this.composer.controller.onContentChanged({ onWillChange: (change: StyledStringChangeValue): boolean =>
+      this.allowComposerChange(change), onDidChange: (): void => {
       if (this.composerSession !== this.sessionId) { return; }
       this.syncComposerArgumentPreedit();
-      const draft = this.composer.read();
+      const observed = this.composer.read();
+      const draft = desktopNormalizeDraftCommand(observed);
       if (sameDesktopDraft(this.composerDraft, draft)) { return; }
-      this.composerDraft = draft;
+      if (draft === observed) {
+        this.composerDraft = draft;
+      } else {
+        const caret = desktopDraftWireOffset(observed, this.composer.controller.getCaretOffset());
+        this.renderComposer(draft);
+        this.composer.controller.setCaretOffset(desktopDraftEditorOffset(draft, caret));
+      }
       this.scheduleComposerQuoteMarkers();
       this.composerSelectionEnd = this.composerCaret();
       this.paletteNotice = '';
@@ -1889,6 +1922,8 @@ export struct DesktopConversationPane {
 
   private composerSelectionChanged(range: RichEditorRange): void {
     if (range.end === undefined || range.end < 0 || !this.composerReady || this.composerSession !== this.sessionId) { return; }
+    if (this.composerCommandBackward !== undefined &&
+      (range.start !== range.end || range.end !== (this.composerCommandBackward ? 1 : 0))) { this.selectComposerCommand(); }
     this.syncComposerArgumentPreedit();
     this.composerSelectionEnd = desktopDraftWireOffset(this.composerDraft, range.end);
     if (this.palette === 'commands' && this.commandLauncherDraft !== undefined &&
@@ -1989,7 +2024,13 @@ export struct DesktopConversationPane {
         }
         return;
       } else if (row.hint !== undefined) {
-        this.replaceSlash(original, token, `/${row.alias} `);
+        const label = `/${row.alias}`;
+        if (token.start === 0) {
+          const chip: DesktopDraftReference = { start: 0, end: label.length, kind: 'command', label: label };
+          this.replaceComposerRange(original, token.start, token.end, label + ' ', true, false, chip);
+        } else {
+          this.replaceSlash(original, token, label + ' ');
+        }
         return;
       } else {
         this.following = true;
@@ -2207,6 +2248,9 @@ export struct DesktopConversationPane {
     this.composeEscapePreIme(event);
     this.syncComposerArgumentPreedit();
     this.releaseComposerEnter(event);
+    if (this.composerCommandSelected && event.type === KeyType.Down && event.keyCode !== KeyCode.KEYCODE_DEL &&
+      event.keyCode !== KeyCode.KEYCODE_FORWARD_DEL && event.keyCode !== KeyCode.KEYCODE_UNKNOWN &&
+      !STOP_MODIFIER_KEYS.includes(event.keyCode)) { this.selectComposerCommand(); }
     if (event.type === KeyType.Down && this.isComposerEnter(event.keyCode)) { return this.composerEnter(event); }
     if (this.deleteComposerQuote(event)) { return true; }
     return this.paletteKey(event) || this.recallComposerPrompt(event);
@@ -3272,7 +3316,7 @@ export struct DesktopConversationPane {
   private composerArgumentHint(): ResourceStr | undefined {
     if (!this.draft.text.startsWith('/') || this.composerArgumentPreedit || this.composerComposing() ||
       this.snapshot?.sessionId !== this.sessionId ||
-      this.draft.references.length > 0) { return undefined; }
+      this.draft.references.some((item: DesktopDraftReference): boolean => item.kind !== 'command')) { return undefined; }
     const token = desktopComposerArgumentToken(this.draft.text);
     if (!token) { return undefined; }
     const command = resolveDesktopCommand(this.snapshot?.commands ?? [], token);
@@ -3289,7 +3333,15 @@ export struct DesktopConversationPane {
     const ui = this.getUIContext();
     const prefix = ui.getMeasureUtils().measureText({ textContent: this.draft.text, fontSize: this.typography.textSize,
       fontFamily: this.typography.textFamily });
-    return 16 + ui.px2vp(prefix);
+    return (this.draft.references[0]?.kind === 'command' ? 24 : 16) + ui.px2vp(prefix);
+  }
+
+  private composerReferenceDescription(): string {
+    const labels = this.draft.references.map((item: DesktopDraftReference): string => item.label).join('、');
+    if (!this.composerCommandSelected) { return labels; }
+    const selection = this.getUIContext().getHostContext()?.resourceManager.getStringSync(
+      $r('app.string.desktop_composer_command_selected').id) ?? '';
+    return selection ? labels + ' ' + selection : labels;
   }
 
   @Builder
@@ -3331,7 +3383,8 @@ export struct DesktopConversationPane {
         })
         .onDragLeave((): void => { this.attachmentOver = false; })
         .onDrop((event: DragEvent): void => { this.dropAttachments(event); })
-        .accessibilityDescription(this.draft.references.map((item: DesktopDraftReference): string => item.label).join('、'))
+        .accessibilityDescription(this.composerReferenceDescription())
+        .onClick((): void => { this.selectComposerCommand(); })
         .onReady((): void => this.prepareComposer())
         .onAreaChange((previous: Area, area: Area): void => {
           this.composerEditorWidth = Number(area.width);
@@ -3353,6 +3406,7 @@ export struct DesktopConversationPane {
           this.stopSequence.reset();
           this.resetComposerEnter();
           this.composerArgumentPreedit = false;
+          this.selectComposerCommand();
         })
         .onSubmit((_key: EnterKeyType, event: SubmitEvent): void => this.composerSubmitted(event))
         .bindPopup(this.palette !== '' && !this.launcherPopupOpen(), { builder: this.CommandPopup(), placement: Placement.TopLeft,

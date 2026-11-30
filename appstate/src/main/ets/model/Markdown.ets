@@ -446,14 +446,16 @@ function parseInlineMedia(line: string, href: string, allowImages: boolean, defi
     // 链接：[文字](目标)
     if (c === '[' && (definitions === undefined || !allowImages || !line.startsWith('[![', i))) {
       const mid: number = line.indexOf('](', i + 1);
-      const close: number = mid > 0 ? line.indexOf(')', mid + 2) : -1;
-      if (mid > 0 && close > mid) {
+      const destination = mid > 0 ? inlineDestination(line, mid + 1) : undefined;
+      // Some old records used unescaped spaces in local paths; retain their existing reading.
+      const end = destination?.end ?? (mid > 0 ? line.indexOf(')', mid + 2) + 1 : 0);
+      if (mid > 0 && end > mid) {
         push(out, span(plain));
         plain = '';
         // 链接文字本身可以带强调（不做递归，只取纯文本 —— 一层足够）
         pushInlineStyled(out, line.substring(i + 1, mid), false, false, false,
-          line.substring(mid + 2, close), definitions, footnotes, renderMath);
-        i = close + 1;
+          destination?.text ?? line.substring(mid + 2, end - 1), definitions, footnotes, renderMath);
+        i = end;
         continue;
       }
     }

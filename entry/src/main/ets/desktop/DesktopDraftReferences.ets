@@ -15,6 +15,26 @@ export interface DesktopComposerDraft {
 
 export const EMPTY_DESKTOP_DRAFT: DesktopComposerDraft = { text: '', references: [] };
 
+export function desktopDraftLeadingCommand(reference: DesktopDraftReference, text: string): boolean {
+  const token = text.slice(reference.start, reference.end);
+  return reference.start === 0 && reference.end <= text.length && token === reference.label &&
+    token.length > 1 && token.startsWith('/') && !new RegExp('\\s').test(token);
+}
+
+export function desktopNormalizeDraftCommand(draft: DesktopComposerDraft): DesktopComposerDraft {
+  const valid = (reference: DesktopDraftReference): boolean => reference.kind !== 'command' ||
+    desktopDraftLeadingCommand(reference, draft.text);
+  if (draft.references.every(valid)) { return draft; }
+  return { text: draft.text, references: draft.references.filter(valid), recalledSequence: draft.recalledSequence };
+}
+
+export function desktopDraftCommandDeletion(draft: DesktopComposerDraft, start: number, end: number,
+  caret: number): boolean | undefined {
+  if (start !== 0 || end !== 1 || (caret !== 0 && caret !== 1)) { return undefined; }
+  const chip = draft.references[0];
+  return chip?.kind === 'command' && chip.start === 0 ? caret === 1 : undefined;
+}
+
 export function sameDesktopDraft(left: DesktopComposerDraft, right: DesktopComposerDraft): boolean {
   return left.text === right.text && left.references.length === right.references.length &&
     left.references.every((reference: DesktopDraftReference, index: number): boolean => {
@@ -68,7 +88,7 @@ export function replaceDesktopDraftRange(draft: DesktopComposerDraft, start: num
         kind: reference.kind, label: reference.label });
     }
   }
-  return { text: draft.text.slice(0, start) + text + draft.text.slice(end), references: references };
+  return desktopNormalizeDraftCommand({ text: draft.text.slice(0, start) + text + draft.text.slice(end), references: references });
 }
 
 export function desktopDraftQuoteReplacement(position: number, excerpt: string): DesktopDraftReference {

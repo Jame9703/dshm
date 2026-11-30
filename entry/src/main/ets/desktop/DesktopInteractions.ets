@@ -3,6 +3,7 @@ import { RemoteEventFrameType, WATERFALL_APPROVAL, WATERFALL_QUESTION } from 'ds
 import { DesktopSidebarPending } from './DesktopSidebarStatus';
 import { DesktopHostActions } from './DesktopHostActions';
 import { desktopPlanTitle, DesktopPlanReview } from './DesktopPlan';
+import { desktopPlanReviewCopy } from './DesktopPlanReviewCopy';
 import type { RpcResult } from 'connection';
 import type { DesktopQuestionDrafts, DesktopQuestionProgress } from './DesktopQuestionDrafts';
 
@@ -144,15 +145,15 @@ function planReviewOf(raw: Object, questions: DesktopQuestion[], requestId: stri
   const approvalOption = question.options.find((option: DesktopQuestionOption): boolean => option.label === approve);
   if (approvalOption === undefined) { return undefined; }
   const callId = getString(intent, 'callId') ?? '';
+  const copy = desktopPlanReviewCopy(markdown);
   return {
-    document: { callId: callId, title: desktopPlanTitle(markdown),
+    document: { callId: callId, title: copy.title || desktopPlanTitle(markdown),
       markdown: callId ? '' : markdown, reviewKey: callId ? undefined : requestId },
     questionId: question.id,
     question: question.prompt,
     approve: approve,
     approveDescription: approvalOption.detail,
-    summary: (markdown.trim().split('\n').slice(1).join('\n').trim()
-      .split(new RegExp('\\r?\\n\\s*\\r?\\n'), 1)[0] ?? '').replace(new RegExp('\\s+', 'g'), ' ')
+    summary: copy.summary
   };
 }
 

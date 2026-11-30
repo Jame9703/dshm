@@ -34,6 +34,8 @@ class DraftReferenceSpan extends CustomSpan {
   private readonly labelStart: number;
   private readonly contentHeight: number;
   private readonly quoteFill?: drawing.Brush;
+  private readonly commandFill?: drawing.Brush;
+  private commandSelected: boolean = false;
   private readonly quoteChanged: () => void;
   private quoteMark?: common2D.Rect;
   private layoutWidth: number = -1;
@@ -49,7 +51,8 @@ class DraftReferenceSpan extends CustomSpan {
     this.density = density;
     this.iconSize = 16 * density;
     const isQuote = reference.kind === 'quote';
-    this.labelStart = (isQuote ? 20 : (icon.length > 0 ? 19 : 0)) * density;
+    const isCommand = reference.kind === 'command';
+    this.labelStart = (isQuote ? 20 : (isCommand ? 4 : (icon.length > 0 ? 19 : 0))) * density;
     this.contentHeight = Math.max(16, Math.ceil(fontSize / density));
     this.brush.setAntiAlias(true);
     this.brush.setColor(color);
@@ -62,6 +65,12 @@ class DraftReferenceSpan extends CustomSpan {
       this.quoteFill.setColor(dark ? { alpha: 255, red: 51, green: 52, blue: 58 } :
         { alpha: 255, red: 236, green: 237, blue: 240 });
     }
+    if (isCommand) {
+      this.commandFill = new drawing.Brush();
+      this.commandFill.setAntiAlias(true);
+      this.commandFill.setColor(dark ? { alpha: 255, red: 41, green: 60, blue: 91 } :
+        { alpha: 255, red: 223, green: 233, blue: 255 });
+    }
     const style: text.TextStyle = { fontSize: fontSize, color: color, ellipsis: '…',
       fontFamilies: fontFamily ? fontFamily.split(',').map((name: string): string => name.trim()) : undefined };
     const layout: text.ParagraphStyle = { maxLines: 1, textStyle: style, wordBreak: text.WordBreak.BREAK_ALL };
@@ -73,7 +82,7 @@ class DraftReferenceSpan extends CustomSpan {
 
   onMeasure(info: CustomSpanMeasureInfo): CustomSpanMetrics {
     const limit = Math.min(info.maxWidth ?? Infinity, 240 * this.density);
-    const padding = this.quoteFill === undefined ? 0 : 5 * this.density;
+    const padding = (this.quoteFill !== undefined ? 5 : (this.commandFill !== undefined ? 4 : 0)) * this.density;
     if (limit !== this.layoutWidth) {
       this.layoutWidth = limit;
       this.label.layoutSync(Math.max(0, limit - this.labelStart - padding));
@@ -85,6 +94,13 @@ class DraftReferenceSpan extends CustomSpan {
 
   onDraw(context: DrawContext, info: CustomSpanDrawInfo): void {
     const canvas = context.canvas;
+    if (this.commandSelected && this.commandFill !== undefined) {
+      const rect: common2D.Rect = { left: info.x, top: info.lineTop, right: info.x + this.measuredWidth, bottom: info.lineBottom };
+      const radius = 6 * this.density;
+      canvas.attachBrush(this.commandFill);
+      canvas.drawRoundRect(new drawing.RoundRect(rect, radius, radius));
+      canvas.detachBrush();
+    }
     if (this.quoteFill !== undefined) {
       const rect: common2D.Rect = { left: info.x, top: info.lineTop, right: info.x + this.measuredWidth, bottom: info.lineBottom };
       const radius = 5 * this.density;
@@ -115,6 +131,12 @@ class DraftReferenceSpan extends CustomSpan {
     this.label.paint(canvas, info.x + this.labelStart, info.baseline - this.label.getAlphabeticBaseline());
   }
 
+  selectCommand(selected: boolean): void {
+    if (this.commandFill === undefined || selected === this.commandSelected) { return; }
+    this.commandSelected = selected;
+    this.invalidate();
+  }
+
   hitsQuoteMarker(x: number, y: number): boolean {
     const box = this.quoteMark;
     return box !== undefined && x >= box.left && x < box.right && y >= box.top && y < box.bottom;
@@ -138,7 +160,7 @@ export class DesktopDraftEditor {
   private readonly colors = new Map<boolean, common2D.Color>();
 
   private icon(ui: UIContext, kind: string): ReferenceIconPath[] {
-    if (kind === 'skill') { return []; }
+    if (kind === 'skill' || kind === 'command') { return []; }
     const cached = this.icons.get(kind);
     if (cached !== undefined) { return cached; }
     const paths: ReferenceIconPath[] = [];
@@ -224,6 +246,15 @@ export class DesktopDraftEditor {
       if (span instanceof DraftReferenceSpan && span.hitsQuoteMarker(pxX, pxY)) { return style.start; }
     }
     return -1;
+  }
+
+  selectCommand(selected: boolean): void {
+    const value = this.controller.getStyledString();
+    if (value.length === 0) { return; }
+    for (const style of value.getStyles(0, 1, StyledStringKey.CUSTOM_SPAN)) {
+      const span = style.styledValue;
+      if (span instanceof DraftReferenceSpan && span.reference.kind === 'command') { span.selectCommand(selected); }
+    }
   }
 
   quoteMarkers(ui: UIContext, width: number, height: number): DesktopDraftQuoteMarker[] {

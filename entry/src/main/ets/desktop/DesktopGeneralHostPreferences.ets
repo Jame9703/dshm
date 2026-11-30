@@ -6,6 +6,7 @@ import type { DesktopPluginDocument, DesktopPluginEdit } from './DesktopPluginSe
 
 export const DESKTOP_PERMISSION_SETTINGS_NS: string = 'permission';
 export const DESKTOP_SESSION_LOG_SETTINGS_NS: string = 'session-log-deepseek';
+export const DESKTOP_RECOMMENDATIONS_SETTINGS_NS: string = 'action-cards';
 export const DESKTOP_FULL_ACCESS_PRESET: string = 'danger-full-access';
 
 export interface DesktopGeneralHostAccess {
@@ -28,6 +29,7 @@ export interface DesktopGeneralHostDocuments {
   writable: boolean;
   permission?: DesktopPluginDocument;
   uploads?: DesktopPluginDocument;
+  recommendations?: DesktopPluginDocument;
 }
 
 export function readDesktopGeneralHostDocuments(value?: Object): DesktopGeneralHostDocuments {
@@ -37,6 +39,9 @@ export function readDesktopGeneralHostDocuments(value?: Object): DesktopGeneralH
     if (document?.id === DESKTOP_PERMISSION_SETTINGS_NS) { out.permission = document; }
     if (document?.id === DESKTOP_SESSION_LOG_SETTINGS_NS && getBoolean(document.value, 'enabled') !== undefined) {
       out.uploads = document;
+    }
+    if (document?.id === DESKTOP_RECOMMENDATIONS_SETTINGS_NS && getBoolean(document.value, 'enabled') !== undefined) {
+      out.recommendations = document;
     }
   }
   return out;

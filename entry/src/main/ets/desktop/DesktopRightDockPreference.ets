@@ -40,6 +40,11 @@ interface SavedDockFloat {
   rect: DesktopDockRect;
 }
 
+interface SavedTerminalCloseTitle {
+  id: string;
+  title: string;
+}
+
 interface SavedDock {
   version: number;
   panes: SavedDockPane[];
@@ -51,11 +56,13 @@ interface SavedDock {
   width: number;
   fraction: number;
   pendingTerminalCloses?: string[];
+  pendingTerminalCloseTitles?: SavedTerminalCloseTitle[];
 }
 
 export interface DesktopSavedDockTerminals {
   holds: Map<string, string[]>;
   closes: Map<string, string[]>;
+  closeTitles: Map<string, Map<string, string>>;
 }
 
 const TERMINAL_ID: RegExp = new RegExp('^[a-zA-Z0-9_-]{1,128}$');
@@ -65,6 +72,16 @@ function pendingTerminalCloses(state?: Object): string[] {
   return (getArray(state, 'pendingTerminalCloses') ?? [])
     .filter((id: Object): boolean => typeof id === 'string' && TERMINAL_ID.test(String(id)))
     .map((id: Object): string => String(id));
+}
+
+function pendingTerminalCloseTitles(state: Object | undefined, ids: string[]): Map<string, string> {
+  const titles = new Map<string, string>();
+  for (const row of getArray(state, 'pendingTerminalCloseTitles') ?? []) {
+    const id = getString(row, 'id');
+    const title = getString(row, 'title')?.trim().slice(0, 120);
+    if (id && title && ids.includes(id)) { titles.set(id, title); }
+  }
+  return titles;
 }
 
 function restorable(tab: DesktopDockTab): boolean {
@@ -95,7 +112,8 @@ function savedTabId(tab: DesktopDockTab | undefined): string {
   return tab?.id ?? '';
 }
 
-export function encodeDesktopDock(layout: DesktopDockLayout, closes: string[] = []): string {
+export function encodeDesktopDock(layout: DesktopDockLayout, closes: string[] = [],
+  closeTitles?: Map<string, string>): string {
   const panes: SavedDockPane[] = [];
   let focus = 0;
   layout.panes.forEach((pane: DesktopDockPane, index: number): void => {
@@ -111,10 +129,18 @@ export function encodeDesktopDock(layout: DesktopDockLayout, closes: string[] = 
     restorable(panel.tab) && !closes.includes(panel.tab.terminalId ?? ''))
     .map((panel: DesktopDockFloat): SavedDockFloat => ({ tab: saveTab(panel.tab), rect: panel.rect }));
   const focused = layout.floats.find((panel: DesktopDockFloat): boolean => panel.tab.id === layout.focusedFloat);
+  const titleRows: SavedTerminalCloseTitle[] = [];
+  if (closeTitles !== undefined) {
+    closes.forEach((id: string): void => {
+      const title = closeTitles.get(id);
+      if (title) { titleRows.push({ id: id, title: title }); }
+    });
+  }
   const stored: SavedDock = { version: 1, panes: panes, focus: focus, floats: floats, focusedFloat: savedTabId(focused?.tab),
     expanded: layoutSurvives && layout.expanded,
     fullscreen: layoutSurvives && layout.fullscreen, width: layout.width, fraction: panes.length === 2 ? layout.fraction : 0.5,
-    pendingTerminalCloses: closes.length > 0 ? closes : undefined };
+    pendingTerminalCloses: closes.length > 0 ? closes : undefined,
+    pendingTerminalCloseTitles: titleRows.length > 0 ? titleRows : undefined };
   return JSON.stringify(stored);
 }
 
@@ -268,6 +294,7 @@ export async function readDesktopDockTerminals(context: common.Context | undefin
   legacySessions: Set<string>): Promise<DesktopSavedDockTerminals> {
   const retained = new Map<string, string[]>();
   const closes = new Map<string, string[]>();
+  const closeTitles = new Map<string, Map<string, string>>();
   if (context !== undefined && host) {
     try {
       const prefs = await preferences.getPreferences(context, { name: PREFS });
@@ -280,8 +307,13 @@ export async function readDesktopDockTerminals(context: common.Context | undefin
         if (!session) { continue; }
         const raw = getString(all, key);
         if (scoped && raw?.includes('"pendingTerminalCloses"')) {
-          const pending = pendingTerminalCloses(parseJson(raw));
-          if (pending.length > 0) { closes.set(session, pending); }
+          const state = parseJson(raw);
+          const pending = pendingTerminalCloses(state);
+          if (pending.length > 0) {
+            closes.set(session, pending);
+            const titles = pendingTerminalCloseTitles(state, pending);
+            if (titles.size > 0) { closeTitles.set(session, titles); }
+          }
         }
         if (!raw?.includes('"terminalId"')) { continue; }
         const ids = desktopDockTerminalIds(decodeDesktopDock(raw));
@@ -289,20 +321,23 @@ export async function readDesktopDockTerminals(context: common.Context | undefin
       }
     } catch (_) {}
   }
-  return { holds: retained, closes: closes };
+  return { holds: retained, closes: closes, closeTitles: closeTitles };
 }
 
 /** Save the close intent and dock as one record so a removed tab cannot return after a restart. */
 export async function stageDesktopDockTerminalClose(context: common.Context | undefined, host: string, session: string,
-  id: string, layout: DesktopDockLayout): Promise<boolean> {
+  id: string, layout: DesktopDockLayout, title: string = ''): Promise<boolean> {
   if (context === undefined || !host || !session || !TERMINAL_ID.test(id)) { return false; }
   try {
     const prefs = preferences.getPreferencesSync(context, { name: PREFS });
     const key = hostDockPrefix(host) + session;
     const raw = prefs.getSync(key, '');
-    const closes = typeof raw === 'string' && raw.includes('"pendingTerminalCloses"') ? pendingTerminalCloses(parseJson(raw)) : [];
+    const state = typeof raw === 'string' && raw.includes('"pendingTerminalCloses"') ? parseJson(raw) : undefined;
+    const closes = pendingTerminalCloses(state);
+    const titles = pendingTerminalCloseTitles(state, closes);
+    if (title) { titles.set(id, title); }
     const next = closes.includes(id) ? closes : [...closes, id];
-    const staged = encodeDesktopDock(layout, next);
+    const staged = encodeDesktopDock(layout, next, titles);
     prefs.putSync(key, staged);
     try {
       await prefs.flush();
@@ -325,11 +360,19 @@ export async function finishDesktopDockTerminalClose(context: common.Context | u
     const key = hostDockPrefix(host) + session;
     const raw = prefs.getSync(key, '');
     if (typeof raw !== 'string' || !raw) { return true; }
-    const closes = pendingTerminalCloses(parseJson(raw));
+    const state = parseJson(raw);
+    const closes = pendingTerminalCloses(state);
     if (!closes.includes(id)) { return true; }
-    prefs.putSync(key, encodeDesktopDock(decodeDesktopDock(raw), closes.filter((pending: string): boolean => pending !== id)));
-    await prefs.flush();
-    return true;
+    const remaining = closes.filter((pending: string): boolean => pending !== id);
+    const completed = encodeDesktopDock(decodeDesktopDock(raw), remaining, pendingTerminalCloseTitles(state, remaining));
+    prefs.putSync(key, completed);
+    try {
+      await prefs.flush();
+      return true;
+    } catch (_) {
+      if (prefs.getSync(key, '') === completed) { prefs.putSync(key, raw); }
+      return false;
+    }
   } catch (_) { return false; }
 }
 
@@ -340,8 +383,10 @@ export async function saveDesktopDock(context: common.Context | undefined, host:
     const prefs = preferences.getPreferencesSync(context, { name: PREFS });
     const key = hostDockPrefix(host) + session;
     const raw = prefs.getSync(key, '');
-    const closes = typeof raw === 'string' && raw.includes('"pendingTerminalCloses"') ? pendingTerminalCloses(parseJson(raw)) : [];
-    const saved = encodeDesktopDock(layout, closes);
+    const state = typeof raw === 'string' && raw.includes('"pendingTerminalCloses"') ? parseJson(raw) : undefined;
+    const closes = pendingTerminalCloses(state);
+    const titles = closes.length > 0 ? pendingTerminalCloseTitles(state, closes) : undefined;
+    const saved = encodeDesktopDock(layout, closes, titles);
     if (raw !== saved) {
       prefs.putSync(key, saved);
       await prefs.flush();

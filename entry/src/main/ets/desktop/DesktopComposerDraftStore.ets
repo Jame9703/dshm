@@ -1,11 +1,11 @@
 import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import { getArray, getNumber, getString, parseJson } from 'connection';
-import { EMPTY_DESKTOP_DRAFT, sameDesktopDraft } from './DesktopDraftReferences';
+import { desktopNormalizeDraftCommand, EMPTY_DESKTOP_DRAFT, sameDesktopDraft } from './DesktopDraftReferences';
 import type { DesktopComposerDraft, DesktopDraftReference } from './DesktopDraftReferences';
 
 const PREFERENCES: string = 'dshm_desktop_composer_drafts';
-const REFERENCE_KINDS: Set<string> = new Set<string>(['file', 'directory', 'session', 'skill', 'quote']);
+const REFERENCE_KINDS: Set<string> = new Set<string>(['file', 'directory', 'session', 'skill', 'quote', 'command']);
 
 interface StoredDesktopComposerDraft {
   version: number;
@@ -31,7 +31,7 @@ export function readDesktopComposerDraft(raw: string): DesktopComposerDraft {
     references.push({ start: start, end: end, label: label, kind: kind });
     lastEnd = end;
   }
-  return { text: text, references: references };
+  return desktopNormalizeDraftCommand({ text: text, references: references });
 }
 
 /** Native text drafts are local to the application and isolated by the canonical Host origin. */

@@ -28,13 +28,15 @@ import { getBoolean, getString } from 'connection';
 import { SETTINGS_CONFLICT, SETTINGS_DESCRIBE_ENDPOINT } from 'dshcompat';
 import { readAppVersionText } from 'platform';
 import { DesktopPermissionDefault } from '../desktop/DesktopPermissionDefault';
-import { allowsDesktopPermissionDefault, DESKTOP_FULL_ACCESS_PRESET, desktopPermissionDefaultView, readDesktopGeneralHostDocuments,
-  writeDesktopGeneralHostPreference } from '../desktop/DesktopGeneralHostPreferences';
+import { DesktopRecommendationPreference } from '../desktop/DesktopRecommendationPreference';
+import { allowsDesktopPermissionDefault, DESKTOP_FULL_ACCESS_PRESET, DESKTOP_RECOMMENDATIONS_SETTINGS_NS,
+  desktopPermissionDefaultView, readDesktopGeneralHostDocuments, writeDesktopGeneralHostPreference } from '../desktop/DesktopGeneralHostPreferences';
 import type { DesktopPermissionDefaultView } from '../desktop/DesktopGeneralHostPreferences';
 import type { DesktopGeneralHostAccess } from '../desktop/DesktopGeneralHostPreferences';
 import { readDesktopPluginDocument } from '../desktop/DesktopPluginSettingsModel';
 import type { DesktopPluginDocument } from '../desktop/DesktopPluginSettingsModel';
 
+const RECOMMENDATIONS_KEY: string = DESKTOP_RECOMMENDATIONS_SETTINGS_NS + '.enabled';
 
 /**
  * 模型目录按提供方分组后的一组（E96）。
@@ -97,6 +99,10 @@ export struct SettingsGeneral {
   @State private uploadDocument?: DesktopPluginDocument = undefined;
   @State private uploadSaving: boolean = false;
   @State private uploadToggleEpoch: number = 0;
+  @State private recommendationDocument?: DesktopPluginDocument = undefined;
+  @State private recommendationSaving: boolean = false;
+  @State private recommendationFailed: boolean = false;
+  @State private recommendationToggleEpoch: number = 0;
   @State private appVersion: string = '';
   private active: boolean = false;
   private loadEpoch: number = 0;
@@ -149,6 +155,10 @@ export struct SettingsGeneral {
       this.writable = documents.writable;
       if (documents.uploads === undefined || documents.uploads.revision >= (this.uploadDocument?.revision ?? -1)) {
         this.uploadDocument = documents.uploads;
+      }
+      if (documents.recommendations === undefined ||
+        documents.recommendations.revision >= (this.recommendationDocument?.revision ?? -1)) {
+        this.recommendationDocument = documents.recommendations;
       }
       this.permissionServed = documents.permission !== undefined;
       if (documents.permission === undefined) {
@@ -266,6 +276,33 @@ export struct SettingsGeneral {
     }.width('100%').constraintSize({ minHeight: 44 })
   }
 
+  private async saveRecommendations(enabled: boolean): Promise<void> {
+    const host = this.settingsHost;
+    const document = this.recommendationDocument;
+    if (!this.active || host === undefined || document === undefined || !this.writable || this.recommendationSaving ||
+        enabled === getBoolean(document.value, 'enabled')) { return; }
+    this.recommendationSaving = true;
+    this.recommendationFailed = false;
+    this.recommendationToggleEpoch++;
+    try {
+      const result = await writeDesktopGeneralHostPreference(host, document, 'enabled', enabled);
+      if (!this.active) { return; }
+      const saved = result.ok ? readDesktopPluginDocument(result.value) : undefined;
+      if (saved?.id === document.id && saved.revision >= document.revision && getBoolean(saved.value, 'enabled') === enabled) {
+        if (this.recommendationDocument !== undefined && saved.revision >= this.recommendationDocument.revision) {
+          this.recommendationDocument = saved;
+        }
+      } else {
+        this.recommendationFailed = true;
+        if (result.error?.code === SETTINGS_CONFLICT || result.ok) { await this.loadHostPreferences(true); }
+      }
+    } catch (_) {
+      if (this.active) { this.recommendationFailed = true; }
+    } finally {
+      if (this.active) { this.recommendationSaving = false; }
+    }
+  }
+
   private themeItems(): SettingItem[] {
     if (!this.desktopShortcuts) { return []; }
     return this.groups.flatMap((group: SettingGroup): SettingItem[] =>
@@ -279,7 +316,8 @@ export struct SettingsGeneral {
       items: group.items.filter((item: SettingItem): boolean =>
         (!hasTheme || (!item.key.startsWith(DESKTOP_THEME_NS + '.') && item.key !== 'local.themeMode')) &&
         (!this.codingTools.available || item.key !== 'ui-settings.enabled') &&
-        (!this.desktopShortcuts || (item.key !== 'permission.defaultPreset' && item.key !== 'session-log-deepseek.enabled')))
+        (!this.desktopShortcuts || (item.key !== 'permission.defaultPreset' && item.key !== 'session-log-deepseek.enabled' &&
+          item.key !== RECOMMENDATIONS_KEY)))
     })).filter((group: SettingGroup): boolean => group.items.length > 0);
   }
 
@@ -382,6 +420,13 @@ export struct SettingsGeneral {
             .width('100%')
           }, (group: SettingGroup): string => JSON.stringify(group))
 
+          if (this.desktopShortcuts && this.recommendationDocument !== undefined) {
+            DesktopRecommendationPreference({ checked: getBoolean(this.recommendationDocument.value, 'enabled') === true,
+              controlAvailable: this.writable && !this.recommendationSaving, saveError: this.recommendationFailed,
+              toggleEpoch: this.recommendationToggleEpoch, onChoose: (enabled: boolean): void => {
+                this.saveRecommendations(enabled);
+              } })
+          }
           if (this.desktopShortcuts && this.uploadDocument !== undefined) { this.UploadPreference() }
           this.diagnosticsEntry()
           if (this.desktopShortcuts && (this.appVersion || this.localCoreVersion)) { this.VersionReadouts() }

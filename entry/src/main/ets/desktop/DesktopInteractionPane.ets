@@ -220,9 +220,11 @@ export struct DesktopInteractionPane {
           })
       }.width('100%')
       Text(this.request?.planReview?.document.title ?? '').fontSize(17).fontWeight(FontWeight.Medium)
+        .key('desktopPlanReviewTitle')
         .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
       if (this.request?.planReview?.summary) {
         Text(this.request?.planReview?.summary ?? '').fontSize(14).fontColor($r('sys.color.font_secondary'))
+          .key('desktopPlanReviewSummary')
           .maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis })
       }
       Row({ space: 8 }) {
