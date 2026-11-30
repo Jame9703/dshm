@@ -19,7 +19,7 @@ import { DesktopTranscriptPreferences, hasDesktopTranscriptPreferences, isDeskto
   from '../desktop/DesktopTranscriptPreferences';
 import { DesktopLanguagePreference, hasDesktopLanguagePreference, isDesktopLanguagePreference }
   from '../desktop/DesktopLanguagePreference';
-import { DESKTOP_LANGUAGE_PREFERENCE_KEY } from '../desktop/DesktopLanguagePreferenceModel';
+import { DESKTOP_LANGUAGE_PREFERENCE_KEY, desktopLanguageResolved } from '../desktop/DesktopLanguagePreferenceModel';
 import { Fs, Radius, SettingGroup, SettingItem, Sp } from 'appstate';
 import { SettingRow } from './SettingRow';
 import { SettingsUsage } from './SettingsUsage';
@@ -328,6 +328,18 @@ export struct SettingsGeneral {
     return hasDesktopLanguagePreference(this.languageItems());
   }
 
+  /**
+   * 速查入口（标题/说明/查看）的文案语言。
+   *
+   * 与语言行的解析同源：宿主投影出 `locale.preference` 时按它的实时值解析
+   * （`system` / 空值走系统语言顺序）；语言行没被投影出来时按系统语言解析，
+   * 不猜、也不去读本地 prefs 之外的东西。
+   */
+  private shortcutLocale(): string {
+    const items: SettingItem[] = this.languageItems();
+    return desktopLanguageResolved(items.length > 0 ? items[0].textValue : 'system');
+  }
+
   private otherGroups(): SettingGroup[] {
     const hasTheme = this.themeItems().length > 0;
     const hasLanguage = this.languageAvailable();
@@ -359,7 +371,7 @@ export struct SettingsGeneral {
           SettingsUsage()
           if (this.codingTools.available) { this.codingToolsRow() }
           if (this.desktopShortcuts) {
-            DesktopShortcutSettingsRow({ onOpen: this.onOpenShortcuts })
+            DesktopShortcutSettingsRow({ locale: this.shortcutLocale(), onOpen: this.onOpenShortcuts })
           }
           /*
            * 【权限模式：只读说明，不给假档位（E116）】

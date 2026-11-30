@@ -5,30 +5,27 @@ import { DesktopShortcut, desktopShortcutEqual, desktopShortcutFromEvent, deskto
   saveDesktopShortcuts } from './DesktopShortcuts';
 import type { DesktopShortcutKey, DesktopShortcutOverride, DesktopShortcutRow, DesktopShortcutSettings } from './DesktopShortcuts';
 import { desktopFontShortcutRows, desktopFontSizeReserved } from './DesktopFontShortcutKey';
-import type { DesktopFontShortcutFixed } from './DesktopFontShortcutKey';
-
-interface FixedShortcut {
-  label: string;
-  keys: string[];
-}
-
-const FIXED_INPUT: FixedShortcut[] = [
-  { label: '发送消息', keys: ['Enter'] }, { label: '换行', keys: ['Shift', 'Enter'] },
-  { label: '插话', keys: ['Ctrl', 'Enter'] }, { label: '打开斜杠命令', keys: ['/'] },
-  { label: '引用文件', keys: ['@'] }, { label: '停止生成', keys: ['Esc', 'Esc'] }
-];
-const FIXED_MENUS: FixedShortcut[] = [
-  { label: '移动菜单选择', keys: ['↑', '↓'] }, { label: '选择菜单项', keys: ['Enter'] },
-  { label: '关闭菜单或顶层弹窗', keys: ['Esc'] }
-];
+import { desktopShortcutDisplayLabel, desktopShortcutText } from './DesktopShortcutReferenceCopy';
+import {
+  DESKTOP_SHORTCUT_GROUP_APPLICATION, DESKTOP_SHORTCUT_GROUP_ORDER, desktopShortcutReferenceEntries,
+  desktopShortcutReferenceSearchKeys
+} from './DesktopShortcutReferenceModel';
+import type { DesktopShortcutReferenceEntry } from './DesktopShortcutReferenceModel';
+import { loadDesktopPluginComponentSearch } from './DesktopPluginComponentSearch';
+import type {
+  DesktopPluginComponentSearch, DesktopPluginComponentSearchFactory, DesktopPluginComponentSearchKeys
+} from './DesktopPluginComponentSearch';
 
 @Component
 struct DesktopShortcutReference {
-  @Prop locale: string = 'en';
+  @Prop @Watch('localeChanged') locale: string = 'en';
   onClose: () => void = () => {};
   onChanged: () => void = () => {};
   @State private rows: DesktopShortcutRow[] = [];
+  @State private entries: DesktopShortcutReferenceEntry[] = [];
+  @State private visible: DesktopShortcutReferenceEntry[] = [];
   @State private query: string = '';
+  @State private searchPending: boolean = false;
   @State private editing: string = '';
   @State private feedback: ResourceStr = '';
   @State private failed: boolean = false;
@@ -42,6 +39,10 @@ struct DesktopShortcutReference {
   private prefs: DesktopShortcutSettings = { overrides: [], raw: '', problem: '' };
   private pending: DesktopShortcutKey = EMPTY_DESKTOP_SHORTCUT;
   private active: boolean = false;
+  private searchIndex?: DesktopPluginComponentSearch = undefined;
+  private indexEntries?: DesktopShortcutReferenceEntry[] = undefined;
+  private searchRevision: number = 0;
+  private focusTimer: number = -1;
 
   aboutToAppear(): void {
     this.active = true;
@@ -51,7 +52,13 @@ struct DesktopShortcutReference {
 
   aboutToDisappear(): void {
     this.active = false;
+    clearTimeout(this.focusTimer);
+    this.focusTimer = -1;
     this.resetReview = undefined;
+  }
+
+  private text(key: string, argument: string = ''): string {
+    return desktopShortcutText(this.locale, key, argument);
   }
 
   private reload(): void {
@@ -59,6 +66,25 @@ struct DesktopShortcutReference {
     this.readable = this.prefs.problem.length === 0;
     this.rows = desktopShortcutRows(this.prefs.overrides);
     this.count = this.prefs.overrides.length;
+    this.rebuild();
+  }
+
+  /** Labels and the index both change with the locale, so rebuild the whole projection. */
+  private localeChanged(): void {
+    if (this.active) { this.rebuild(); }
+  }
+
+  private rebuild(): void {
+    this.entries = desktopShortcutReferenceEntries(this.rows, this.locale);
+    this.searchIndex = undefined;
+    this.indexEntries = undefined;
+    this.searchRevision++;
+    this.searchPending = false;
+    if (!this.query.trim()) {
+      this.visible = this.entries;
+      return;
+    }
+    this.resolveQuery();
   }
 
   private report(message: ResourceStr, error: boolean): void {
@@ -66,33 +92,78 @@ struct DesktopShortcutReference {
     this.failed = error;
   }
 
-  private match(label: string, keys: string[], alias: string = ''): boolean {
-    const search = this.query.toLowerCase().trim();
-    return !search || [label, alias, keys.join('+'), keys.join(' '), keys.join('')].some((value: string): boolean =>
-      value.toLowerCase().includes(search));
+  private grouped(group: string): DesktopShortcutReferenceEntry[] {
+    return this.visible.filter((entry: DesktopShortcutReferenceEntry): boolean => entry.group === group);
   }
 
-  private editable(): DesktopShortcutRow[] {
-    return this.rows.filter((row: DesktopShortcutRow): boolean =>
-      this.match(row.label, desktopShortcutLabels(row.binding), row.alias));
+  private changeQuery(value: string): void {
+    if (value === this.query) { return; }
+    this.stopRecording();
+    this.query = value;
+    if (!value.trim()) {
+      this.searchRevision++;
+      this.searchPending = false;
+      this.visible = this.entries;
+      return;
+    }
+    this.resolveQuery();
   }
 
-  private fixed(rows: FixedShortcut[]): FixedShortcut[] {
-    return rows.filter((row: FixedShortcut): boolean => this.match(row.label, row.keys));
+  /**
+   * Wait for the bundled index instead of filtering with a second algorithm.
+   * The revision and the entries identity keep a late load or an old
+   * locale/binding snapshot from overwriting newer results.
+   */
+  private resolveQuery(): void {
+    const revision = ++this.searchRevision;
+    const entries = this.entries;
+    const query = this.query;
+    if (this.searchIndex !== undefined && this.indexEntries === entries) {
+      this.applyMatches(this.searchIndex, entries, query);
+      return;
+    }
+    this.visible = [];
+    this.searchPending = true;
+    loadDesktopPluginComponentSearch().then((create: DesktopPluginComponentSearchFactory): void => {
+      if (!this.active || revision !== this.searchRevision || entries !== this.entries) { return; }
+      const index = create(entries.map((entry: DesktopShortcutReferenceEntry): DesktopPluginComponentSearchKeys =>
+        desktopShortcutReferenceSearchKeys(entry)));
+      this.searchIndex = index;
+      this.indexEntries = entries;
+      this.applyMatches(index, entries, this.query);
+    }).catch((): void => {
+      if (!this.active || revision !== this.searchRevision) { return; }
+      this.searchPending = false;
+      this.visible = [];
+    });
   }
 
-  private approvalShortcuts(): FixedShortcut[] {
-    const resources = this.getUIContext().getHostContext()?.resourceManager;
-    if (resources === undefined) { return []; }
-    return this.fixed([
-      { label: resources.getStringSync($r('app.string.desktop_shortcut_approval_allow').id), keys: ['Enter'] },
-      { label: resources.getStringSync($r('app.string.desktop_approval_reject').id), keys: ['Esc'] }
-    ]);
+  private applyMatches(index: DesktopPluginComponentSearch, entries: DesktopShortcutReferenceEntry[],
+    query: string): void {
+    this.searchPending = false;
+    if (!query.trim()) {
+      this.visible = entries;
+      return;
+    }
+    this.visible = index(query).map((position: number): DesktopShortcutReferenceEntry => entries[position]);
   }
 
-  private fontShortcuts(): FixedShortcut[] {
-    return this.fixed(desktopFontShortcutRows(this.locale).map((row: DesktopFontShortcutFixed): FixedShortcut =>
-      ({ label: row.label, keys: row.keys })));
+  private focusSearch(): void {
+    clearTimeout(this.focusTimer);
+    this.focusTimer = setTimeout((): void => {
+      if (this.active) { this.getUIContext().getFocusController().requestFocus('desktopShortcutSearch'); }
+    }, 30);
+  }
+
+  /** Clear returns to the canonical order and puts focus back in the field. */
+  private clearSearch(): void {
+    if (this.query.length === 0) { return; }
+    this.stopRecording();
+    this.query = '';
+    this.searchRevision++;
+    this.searchPending = false;
+    this.visible = this.entries;
+    this.focusSearch();
   }
 
   private startRecording(id: string): void {
@@ -172,16 +243,16 @@ struct DesktopShortcutReference {
     this.preview = desktopShortcutLabels(value);
     // 字号固定键优先：不允许自定义抢占，录制结果直接判冲突。
     if (desktopFontSizeReserved(value)) {
-      this.report('已被「桌面字号」占用', true);
+      const fonts = desktopFontShortcutRows(this.locale);
+      this.report(this.text('conflict', fonts[value.code === KeyCode.KEYCODE_MINUS ? 1 : 0].label), true);
       return;
     }
     const conflicts = this.rows.filter((other: DesktopShortcutRow): boolean =>
       other.id !== id && !other.occupiedBy && desktopShortcutEqual(other.binding, value));
     if (conflicts.length > 0) {
-      const labels = conflicts.map((other: DesktopShortcutRow): string => other.label).join(', ');
-      const message = this.getUIContext().getHostContext()?.resourceManager
-        .getStringSync($r('app.string.desktop_shortcut_conflict'), labels);
-      this.report(message ?? `已被「${labels}」占用`, true);
+      const labels = conflicts.map((other: DesktopShortcutRow): string =>
+        desktopShortcutDisplayLabel(this.locale, other.id, other.label)).join(', ');
+      this.report(this.text('conflict', labels), true);
     } else { this.saveRow(id, value); }
   }
 
@@ -218,13 +289,13 @@ struct DesktopShortcutReference {
     if (result.status === DesktopShortcutSaveStatus.SAVED) {
       this.stopRecording();
       this.resetReview = undefined;
-      this.report(reset ? '已恢复默认快捷键' : '已修改', false);
+      this.report(this.text(reset ? 'reset-saved' : 'saved'), false);
     } else {
       this.retryBinding = recorded;
       const stale = result.status === DesktopShortcutSaveStatus.STALE || (this.readable && this.prefs.raw !== reviewed.raw);
       if (reset && stale) { this.resetReview = undefined; }
       this.needsReview = stale && this.editing.length > 0;
-      this.report(stale ? $r('app.string.desktop_shortcut_stale') : result.problem, true);
+      this.report(stale ? this.text('stale') : result.problem, true);
     }
   }
 
@@ -260,13 +331,23 @@ struct DesktopShortcutReference {
     }
   }
 
+  private conflictOwner(row: DesktopShortcutRow): string {
+    if (desktopFontSizeReserved(row.binding)) {
+      const fonts = desktopFontShortcutRows(this.locale);
+      return fonts[row.binding.code === KeyCode.KEYCODE_MINUS ? 1 : 0].label;
+    }
+    const owner = this.rows.find((other: DesktopShortcutRow): boolean => other.id !== row.id &&
+      other.label === row.occupiedBy && desktopShortcutEqual(other.binding, row.binding));
+    return owner === undefined ? row.occupiedBy : desktopShortcutDisplayLabel(this.locale, owner.id, owner.label);
+  }
+
   @Builder
-  private CommandRow(row: DesktopShortcutRow) {
+  private EditableRow(row: DesktopShortcutRow, label: string) {
     Column() {
       Row({ space: 8 }) {
-        Text(row.label).fontSize(14).layoutWeight(1).fontColor($r('sys.color.font_primary'))
+        Text(label).fontSize(14).layoutWeight(1).fontColor($r('sys.color.font_primary'))
         if (this.editing === row.id) {
-          Button(this.preview.length > 0 ? this.preview.join('+') : '按下快捷键', { buttonStyle: ButtonStyleMode.TEXTUAL })
+          Button(this.preview.length > 0 ? this.preview.join('+') : this.text('record'), { buttonStyle: ButtonStyleMode.TEXTUAL })
             .key('desktopShortcutRecorder')
             .defaultFocus(true).onAppear((): void => {
               setTimeout((): void => {
@@ -279,7 +360,7 @@ struct DesktopShortcutReference {
             .onKeyPreIme((event: KeyEvent): boolean => this.recorderKey(event, row))
         } else {
           if (row.occupiedBy || row.binding.code === 0) {
-            Text(row.occupiedBy ? `已被「${row.occupiedBy}」占用` : '暂无快捷键')
+            Text(row.occupiedBy ? this.text('conflict', this.conflictOwner(row)) : this.text('unbound'))
               .fontSize(12).fontColor($r('sys.color.font_secondary'))
           } else {
             this.Keys(desktopShortcutLabels(row.binding))
@@ -288,27 +369,27 @@ struct DesktopShortcutReference {
             Image($r('app.media.dsh_shortcut_edit')).width(12).height(12)
               .fillColor($r('sys.color.font_secondary')).accessibilityLevel('no')
           }.key(`desktopShortcutEdit-${row.id}`).width(30).height(30).padding(0).borderRadius(8)
-            .accessibilityText(`修改${row.label}快捷键`).enabled(!this.busy && this.readable)
+            .accessibilityText(this.text('edit-label', label)).enabled(!this.busy && this.readable)
             .onClick((): void => this.startRecording(row.id))
         }
       }.width('100%').height(36)
         .onClick((): void => { if (this.editing !== row.id && !this.busy && this.readable) { this.startRecording(row.id); } })
       if (this.editing === row.id) {
         Row({ space: 3 }) {
-          Text('松开组合键即保存').fontSize(11).fontColor($r('sys.color.font_secondary')).layoutWeight(1)
-          Button('移除', { buttonStyle: ButtonStyleMode.TEXTUAL }).fontSize(12)
+          Text(this.text('record-help')).fontSize(11).fontColor($r('sys.color.font_secondary')).layoutWeight(1)
+          Button(this.text('clear'), { buttonStyle: ButtonStyleMode.TEXTUAL }).fontSize(12)
             .enabled(!this.busy && !this.needsReview && this.readable && row.binding.code !== 0)
             .key('desktopShortcutRemove').onClick((): void => this.saveRow(row.id, EMPTY_DESKTOP_SHORTCUT))
-          Button('恢复默认', { buttonStyle: ButtonStyleMode.TEXTUAL }).fontSize(12)
+          Button(this.text('reset'), { buttonStyle: ButtonStyleMode.TEXTUAL }).fontSize(12)
             .enabled(!this.busy && !this.needsReview && this.readable && row.modified)
             .key('desktopShortcutRestore').onClick((): void => this.saveRow(row.id))
         }.width('100%')
         if (this.needsReview) {
-          Button($r('app.string.desktop_shortcut_review_latest'), { buttonStyle: ButtonStyleMode.TEXTUAL })
+          Button(this.text('review'), { buttonStyle: ButtonStyleMode.TEXTUAL })
             .key('desktopShortcutReviewLatest').fontSize(12).enabled(!this.busy && this.readable)
             .onClick((): void => this.reviewLatest())
         } else if (this.retryBinding !== undefined) {
-          Button($r('app.string.desktop_shortcut_retry_save'), { buttonStyle: ButtonStyleMode.TEXTUAL })
+          Button(this.text('retry-save'), { buttonStyle: ButtonStyleMode.TEXTUAL })
             .key('desktopShortcutRetrySave').fontSize(12).enabled(!this.busy && this.readable)
             .onClick((): void => this.retrySave(row.id))
         }
@@ -317,27 +398,31 @@ struct DesktopShortcutReference {
   }
 
   @Builder
-  private FixedGroup(label: ResourceStr, rows: FixedShortcut[]) {
-    if (rows.length > 0) {
-      Text(label).fontSize(12).fontColor($r('sys.color.font_secondary')).padding({ top: 12, bottom: 4 })
-      ForEach(rows, (row: FixedShortcut): void => {
-        Row() {
-          Text(row.label).fontSize(14).fontColor($r('sys.color.font_primary')).layoutWeight(1)
-          this.Keys(row.keys, row.keys[0] !== '↑')
-        }.width('100%').height(34)
-      }, (row: FixedShortcut): string => row.label)
+  private FixedEntry(entry: DesktopShortcutReferenceEntry) {
+    Row() {
+      Text(entry.label).fontSize(14).fontColor($r('sys.color.font_primary')).layoutWeight(1)
+      this.Keys(entry.keys, entry.combine)
+    }.width('100%').height(34)
+  }
+
+  @Builder
+  private RowEntry(entry: DesktopShortcutReferenceEntry) {
+    if (entry.row !== undefined) {
+      this.EditableRow(entry.row, entry.label)
+    } else {
+      this.FixedEntry(entry)
     }
   }
 
   @Builder
   private Confirmation() {
-    Text('恢复全部默认快捷键？').fontSize(16).fontWeight(FontWeight.Medium).padding({ bottom: 12 })
-    Text('你修改或移除的 ArkUI 快捷键都会恢复。').fontSize(14).fontColor($r('sys.color.font_secondary'))
+    Text(this.text('reset-title')).fontSize(16).fontWeight(FontWeight.Medium).padding({ bottom: 12 })
+    Text(this.text('reset-description')).fontSize(14).fontColor($r('sys.color.font_secondary'))
     Row({ space: 8 }) {
       Blank().layoutWeight(1)
-      Button('取消', { buttonStyle: ButtonStyleMode.TEXTUAL })
+      Button(this.text('cancel'), { buttonStyle: ButtonStyleMode.TEXTUAL })
         .key('desktopShortcutCancelReset').defaultFocus(true).enabled(!this.busy).onClick((): void => { this.dismiss(); })
-      Button('恢复默认').key('desktopShortcutConfirmReset').enabled(!this.busy && this.readable)
+      Button(this.text('reset')).key('desktopShortcutConfirmReset').enabled(!this.busy && this.readable)
         .onClick((): void => { this.persist([], true); })
     }.width('100%').padding({ top: 16 })
   }
@@ -348,45 +433,52 @@ struct DesktopShortcutReference {
         this.Confirmation()
       } else {
         Row() {
-          Text('快捷键').fontSize(16).fontWeight(FontWeight.Medium).layoutWeight(1)
+          Text(this.text('title')).fontSize(16).fontWeight(FontWeight.Medium).layoutWeight(1)
           Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
             Image($r('app.media.dsh_dock_close')).width(14).height(14).accessibilityLevel('no')
           }.key('desktopShortcutClose').width(30).height(30).padding(0)
-            .accessibilityText('关闭快捷键').enabled(!this.busy).onClick((): void => this.dismiss())
+            .accessibilityText(this.text('close')).enabled(!this.busy).onClick((): void => this.dismiss())
         }.width('100%')
         Row({ space: 8 }) {
           Image($r('app.media.dsh_shortcut_search')).width(14).height(14)
             .fillColor($r('sys.color.font_tertiary')).accessibilityLevel('no')
-          TextInput({ text: this.query, placeholder: '搜索快捷键' }).key('desktopShortcutSearch')
+          TextInput({ text: this.query, placeholder: this.text('search') }).key('desktopShortcutSearch')
             .defaultFocus(true).layoutWeight(1).height(36).fontSize(13).padding(0).backgroundColor(Color.Transparent)
-            .cancelButton({ style: CancelButtonStyle.INPUT }).onChange((value: string): void => {
-              if (value !== this.query) { this.stopRecording(); this.query = value; }
-            })
+            .onChange((value: string): void => { this.changeQuery(value); })
             .onKeyPreIme((event: KeyEvent): boolean => this.referenceKey(event))
+          if (this.query.length > 0) {
+            Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
+              Image($r('app.media.dsh_dock_close')).width(10).height(10).accessibilityLevel('no')
+            }.key('desktopShortcutClearSearch').width(24).height(24).padding(0).borderRadius(12)
+              .accessibilityText(this.text('clear-search')).onClick((): void => { this.clearSearch(); })
+          }
         }.width('100%').height(36).padding({ left: 13, right: 10 }).borderRadius(12)
           .backgroundColor($r('app.color.workspace_canvas')).border({ width: 0.5, color: $r('app.color.workspace_border') })
         Scroll() {
           Column() {
-            ForEach(this.editable(), (row: DesktopShortcutRow): void => { this.CommandRow(row) },
-              (row: DesktopShortcutRow): string => row.id + JSON.stringify(row.binding) + row.occupiedBy + row.modified)
-            this.FixedGroup('消息输入', this.fixed(FIXED_INPUT))
-            this.FixedGroup('应用', this.fontShortcuts())
-            this.FixedGroup('菜单与弹层', this.fixed(FIXED_MENUS))
-            this.FixedGroup($r('app.string.desktop_shortcut_approval_group'), this.approvalShortcuts())
-            if (this.editable().length === 0 && this.fixed(FIXED_INPUT).length === 0 &&
-              this.fontShortcuts().length === 0 && this.fixed(FIXED_MENUS).length === 0 &&
-              this.approvalShortcuts().length === 0) {
-              Text('没有匹配的快捷键').fontSize(13).fontColor($r('sys.color.font_secondary')).padding({ top: 14 })
+            ForEach(DESKTOP_SHORTCUT_GROUP_ORDER, (group: string): void => {
+              if (group !== DESKTOP_SHORTCUT_GROUP_APPLICATION && this.grouped(group).length > 0) {
+                Text(this.text(group)).fontSize(12).fontColor($r('sys.color.font_secondary')).padding({ top: 12, bottom: 4 })
+              }
+              ForEach(this.grouped(group), (entry: DesktopShortcutReferenceEntry): void => {
+                this.RowEntry(entry)
+              }, (entry: DesktopShortcutReferenceEntry): string => entry.id + '|' + entry.label + '|' +
+                entry.keys.join('+') + '|' + entry.combine + '|' + (entry.row === undefined ? 'fixed' :
+                (entry.row.modified ? '1' : '0') + entry.row.occupiedBy))
+            }, (group: string): string => group)
+            if (this.visible.length === 0 && !this.searchPending) {
+              Text(this.text('empty')).fontSize(13).fontColor($r('sys.color.font_secondary')).padding({ top: 14 })
             }
           }.width('100%').alignItems(HorizontalAlign.Start)
         }.width('100%').layoutWeight(1).scrollBar(BarState.Auto)
         Row() {
-          Button('恢复全部默认', { buttonStyle: ButtonStyleMode.TEXTUAL }).key('desktopShortcutResetAll')
+          Button(this.text('reset-all'), { buttonStyle: ButtonStyleMode.TEXTUAL }).key('desktopShortcutResetAll')
             .fontSize(13).fontColor($r('sys.color.font_secondary')).enabled(this.count > 0 && !this.busy && this.readable)
             .onClick((): void => { this.openResetConfirmation(); })
           Blank().layoutWeight(1)
           if (this.count > 0) {
-            Text(`${this.count} 项已自定义`).fontSize(12).fontColor($r('sys.color.font_secondary'))
+            Text(this.text('modified-count', this.count.toString())).fontSize(12)
+              .fontColor($r('sys.color.font_secondary'))
           }
         }.width('100%')
       }
@@ -457,15 +549,18 @@ export struct DesktopShortcutDialog {
 
 @Component
 export struct DesktopShortcutSettingsRow {
+  @Prop locale: string = 'en';
   onOpen: () => void = () => {};
 
   build() {
     Row({ space: 12 }) {
       Column({ space: 4 }) {
-        Text('快捷键').fontSize(14).fontColor($r('sys.color.font_primary'))
-        Text('查看和编辑当前可用的快捷键和输入操作').fontSize(12).fontColor($r('sys.color.font_secondary'))
+        Text(desktopShortcutText(this.locale, 'settings')).fontSize(14).fontColor($r('sys.color.font_primary'))
+        Text(desktopShortcutText(this.locale, 'description')).fontSize(12)
+          .fontColor($r('sys.color.font_secondary'))
       }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-      Button('编辑快捷键', { buttonStyle: ButtonStyleMode.TEXTUAL }).key('desktopSettingsEditShortcuts')
+      Button(desktopShortcutText(this.locale, 'view'), { buttonStyle: ButtonStyleMode.TEXTUAL })
+        .key('desktopSettingsEditShortcuts').accessibilityText(desktopShortcutText(this.locale, 'view'))
         .onClick(this.onOpen)
     }.width('100%').height(64)
   }
