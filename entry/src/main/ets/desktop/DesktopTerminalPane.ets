@@ -1,5 +1,6 @@
 import { pasteboard } from '@kit.BasicServicesKit';
 import { window } from '@kit.ArkUI';
+import { inputMethod } from '@kit.IMEKit';
 import { KeyCode, pointer } from '@kit.InputKit';
 import { resourceManager } from '@kit.LocalizationKit';
 import { dialogMaterial, openExternalUrl } from 'platform';
@@ -515,6 +516,15 @@ export struct DesktopTerminalPane {
   private focusInput(): void {
     if (this.active && this.shown && this.state?.selected) {
       try { this.getUIContext().getFocusController().requestFocus(this.inputFocusId); } catch (_) {}
+    }
+  }
+
+  private tapTerminal(event: ClickEvent): void {
+    const alreadyFocused = this.inputFocused;
+    this.focusInput();
+    if (event.source === SourceType.TouchScreen && alreadyFocused && this.state?.writable === true) {
+      // Focusing the same input again does not reopen a dismissed keyboard.
+      inputMethod.getController().showTextInput(inputMethod.RequestKeyboardReason.TOUCH).catch((): void => {});
     }
   }
 
@@ -1644,7 +1654,7 @@ export struct DesktopTerminalPane {
         .key('desktopTerminalScreen').accessibilityText('终端屏幕')
         .accessibilityDescription(this.visibleScreen)
         .accessibilitySelected(this.selectionActive)
-        .onClick((): void => { this.focusInput(); })
+        .onClick((event: ClickEvent): void => { this.tapTerminal(event); })
         .onMouse((event: MouseEvent): void => { this.terminalMouse(event); })
         .onHover((entered: boolean): void => {
           this.scrollbackScreenHover = entered;

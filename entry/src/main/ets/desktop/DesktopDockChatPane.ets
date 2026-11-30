@@ -266,9 +266,7 @@ export struct DesktopDockChatPane {
             this.binding?.interactions.approve(request, allow);
           },
           onAnswer: (request: string, answers: DesktopQuestionAnswer[]): void => {
-            const interactions = this.binding?.interactions;
-            if (interactions !== undefined && interactions.isOrdinaryQuestion(request)) { interactions.answer(request, answers); }
-            else { this.run((binding): Promise<string> => binding.interactions.answer(request, answers)); }
+            this.binding?.interactions.answer(request, answers);
           },
           onQuestionProgress: (request: string, progress: DesktopQuestionProgress, engage: boolean): void => {
             this.binding?.interactions.saveQuestion(request, progress, engage);

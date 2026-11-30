@@ -716,12 +716,28 @@ export class DesktopTerminalClient {
   private requestResize(): void {
     const cols = Math.max(2, Math.min(this.maxCols, this.desiredCols));
     const rows = Math.max(1, Math.min(this.maxRows, this.desiredRows));
-    if (!this.writable || (cols === this.cols && rows === this.rows)) {
-      return;
-    }
+    if (!this.writable) { return; }
     const index = this.queue.length - 1;
     const last = this.queue[index];
     const prior = last?.type === 'resize' ? last : undefined;
+
+    // Resolve the size before the trailing resize. Keep writes between size changes in their original order.
+    let effective = this.pendingInput?.type === 'resize' ? this.pendingInput : undefined;
+    for (let i = prior === undefined ? index : index - 1; i >= 0; i--) {
+      if (this.queue[i].type === 'resize') {
+        effective = this.queue[i];
+        break;
+      }
+    }
+    if ((getNumber(effective?.payload, 'cols') ?? this.cols) === cols &&
+      (getNumber(effective?.payload, 'rows') ?? this.rows) === rows) {
+      if (prior !== undefined) {
+        this.queue.pop();
+        this.bufferedFrameBytes -= prior.frameBytes;
+      }
+      return;
+    }
+    if (getNumber(prior?.payload, 'cols') === cols && getNumber(prior?.payload, 'rows') === rows) { return; }
     const resize = desktopTerminalResizeInput(prior?.sequence ?? (this.lastInput + this.queue.length + 1),
       cols, rows, this.frameOverheadBytes);
     const buffered = this.bufferedFrameBytes + resize.frameBytes - (prior?.frameBytes ?? 0);

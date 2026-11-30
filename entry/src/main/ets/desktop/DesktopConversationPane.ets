@@ -3709,7 +3709,7 @@ export struct DesktopConversationPane {
               request: this.liveInteraction(row.id),
               contentMaxWidth: this.transcriptContentWidth(),
               approvalCommand: row.kind === 'approval' ? this.approvalCommand(row.id) : '',
-              busy: this.busy, onAnswer: this.onAnswer,
+              onAnswer: this.onAnswer,
               onDecision: (id: string, allow: boolean): void => { this.decideApproval(id, allow); },
               typography: this.typography,
               onPlanDecision: this.onPlanDecision, onPlanPreview: this.onPlanPreview,

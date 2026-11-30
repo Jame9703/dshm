@@ -1794,17 +1794,6 @@ struct DesktopWorkspace {
     if (key === DesktopShortcut.SPLIT_DOCK && !this.rightDock.focusedFloat && this.rightDock.expanded && this.canSplitDock()) {
       this.splitDock(); return true;
     }
-    if (key === DesktopShortcut.CLOSE_DOCK_TAB && this.rightDock.focusedFloat) {
-      this.closeDockTab(-1, this.rightDock.focusedFloat); return true;
-    }
-    if (key === DesktopShortcut.CLOSE_DOCK_TAB && this.rightDock.expanded) {
-      const tab = desktopDockTab(this.rightDock);
-      if (tab !== undefined) {
-        if (this.dockTabMayClose(this.rightDock.focus, tab)) { this.closeDockTab(this.rightDock.focus, tab.id); }
-        else { this.toggleRightDock(); }
-        return true;
-      }
-    }
     if (key === DesktopShortcut.NEW_BROWSER) { this.openBrowser(this.rightDock.focus); return true; }
     const session = this.groups.find((group: DesktopWorkspaceGroup): boolean =>
       group.id === this.workspaceId)?.sessions.find((row: SessionListItem): boolean => row.id === this.sessionId);
@@ -1869,6 +1858,7 @@ struct DesktopWorkspace {
     if (shortcut === undefined) { return false; }
     const newTerminal = shortcut.id === DesktopShortcut.NEW_TERMINAL;
     const openPage = newTerminal || shortcut.id === DesktopShortcut.FILES;
+    const closePage = shortcut.id === DesktopShortcut.CLOSE_DOCK_TAB;
     const dock = pane === undefined ? undefined : this.rightDock.panes[pane];
     const tabId = explicitTab || dock?.active || '';
     const target = pane !== undefined && tabId ? this.dockStoredTab(pane, tabId) : undefined;
@@ -1879,6 +1869,7 @@ struct DesktopWorkspace {
       if (openPage) { event.stopPropagation(); }
       return openPage;
     }
+    if (closePage && target === undefined) { return false; }
     if (shortcut.id === DesktopShortcut.DOCK_FULLSCREEN && (pane === undefined || pane < 0)) { return false; }
     if (!this.pressedDockShortcuts.has(key.code)) {
       if (newTerminal) {
@@ -1892,6 +1883,9 @@ struct DesktopWorkspace {
         this.dockFilesShortcut(pane, target);
       } else if (shortcut.id === DesktopShortcut.REFRESH_DOCK_PAGE && pane !== undefined) {
         if (!this.refreshDockPage(pane, target)) { return false; }
+      } else if (closePage && pane !== undefined && target !== undefined) {
+        if (this.dockTabMayClose(pane, target)) { this.closeDockTab(pane, target.id); }
+        else { this.toggleRightDock(); }
       } else if (this.dockAutoFullscreen()) {
         this.toggleRightDock();
       } else if (pane !== undefined) {
@@ -1921,8 +1915,8 @@ struct DesktopWorkspace {
     const row = this.shortcutBindings.find((item: DesktopShortcutRow): boolean => !item.occupiedBy &&
       desktopShortcutEqual(item.binding, key));
     return row !== undefined && [DesktopShortcut.REFERENCE, DesktopShortcut.SETTINGS,
-      DesktopShortcut.NEW_BROWSER, DesktopShortcut.RIGHT_SIDEBAR, DesktopShortcut.SPLIT_DOCK,
-      DesktopShortcut.CLOSE_DOCK_TAB].includes(row.id) && this.workspaceShortcut(row.id);
+      DesktopShortcut.NEW_BROWSER, DesktopShortcut.RIGHT_SIDEBAR,
+      DesktopShortcut.SPLIT_DOCK].includes(row.id) && this.workspaceShortcut(row.id);
   }
 
   private eligibleSidebarSessions(sessions: SessionListItem[]): SessionListItem[] {
@@ -5096,11 +5090,7 @@ struct DesktopWorkspace {
             this.data?.interactions.approve(id, allow);
           },
           onAnswer: (id: string, answers: DesktopQuestionAnswer[]): void => {
-            const interactions = this.data?.interactions;
-            if (interactions !== undefined) {
-              if (interactions.isOrdinaryQuestion(id)) { interactions.answer(id, answers); }
-              else { this.chatAction((): Promise<string> => interactions.answer(id, answers)); }
-            }
+            this.data?.interactions.answer(id, answers);
           },
           onQuestionProgress: (id: string, progress: DesktopQuestionProgress, engage: boolean): void => {
             this.data?.interactions.saveQuestion(id, progress, engage);

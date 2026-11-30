@@ -17,6 +17,7 @@ export struct DesktopApprovalCard {
   @Prop application?: DesktopApplicationApproval = undefined;
   @Prop applicationDetail: string = '';
   @Prop applicationAllowLabel: string = '';
+  @Prop applicationError: string = '';
   @Prop @Watch('cancelApprovalKey') submitting: boolean = false;
   onDecision: (id: string, allow: boolean) => void = (_id: string, _allow: boolean): void => {};
   onAlways: (id: string) => void = (_id: string): void => {};
@@ -298,6 +299,11 @@ export struct DesktopApprovalCard {
     Column() {
       this.Status()
       this.Details()
+      if (this.application !== undefined && this.applicationError) {
+        Text(this.applicationError).key('desktopCuaApprovalError').width('100%')
+          .padding({ left: 16, right: 16, top: 8 })
+          .fontSize(12).fontColor($r('sys.color.warning'))
+      }
       this.Actions()
     }.key(this.application === undefined ? 'desktopApprovalCard' : 'desktopCuaApprovalCard')
       .width('100%').constraintSize({ maxWidth: this.contentMaxWidth })

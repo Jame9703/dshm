@@ -649,10 +649,6 @@ export class DesktopInteractions {
     return event?.kind === 'question' && event.sessionId === this.selected ? event : undefined;
   }
 
-  isOrdinaryQuestion(id: string): boolean {
-    return desktopIsOrdinaryQuestion(this.questionRow(id));
-  }
-
   private questionState(row: DesktopInteraction): DesktopQuestionState {
     const existing = this.readQuestionState(row);
     if (existing !== undefined) { return existing; }
@@ -661,14 +657,15 @@ export class DesktopInteractions {
     return state;
   }
 
-  private setOrdinaryQuestionError(row: DesktopInteraction, problem: string): void {
-    if (desktopIsOrdinaryQuestion(row)) { this.questionState(row).error = problem; }
-  }
-
   private setQuestionDecisionError(row: DesktopInteraction, problem: string): void {
-    // A forwarded plan may replace its waterfall without changing the journal call ID.
-    if (row.planReview !== undefined) { row.questionError = problem; }
-    else { this.setOrdinaryQuestionError(row, problem); }
+    // A replacement waterfall may keep the same call ID. Keep forwarded decision errors on their own row.
+    if (row.planReview !== undefined) {
+      row.questionError = problem;
+    } else if (row.applicationApproval !== undefined && !row.continued) {
+      row.approvalError = problem;
+    } else if (row.applicationApproval !== undefined || desktopIsOrdinaryQuestion(row)) {
+      this.questionState(row).error = problem;
+    }
   }
 
   private answeringContinued(row: DesktopInteraction): boolean {
@@ -793,7 +790,7 @@ export class DesktopInteractions {
     });
     const submission: DesktopContinuedAnswer = { releaseSender: releaseSender };
     state.submissions.set(event.callId, submission);
-    this.setOrdinaryQuestionError(event, '');
+    this.setQuestionDecisionError(event, '');
     this.publish();
     const request = this.actions.call('userQuestions/answer', {
       'agentId': event.sessionId, 'callId': event.callId, 'answer': encoded
@@ -801,7 +798,7 @@ export class DesktopInteractions {
       if (state.submissions.get(event.callId) !== submission) { return ''; }
       if (!rpc.ok || rpc.value !== true) {
         const error = rpc.error?.message ?? '宿主未接受回答，提问可能已由其他客户端处理';
-        this.setOrdinaryQuestionError(event, error);
+        this.setQuestionDecisionError(event, error);
         return error;
       }
       this.hideSubmittedQuestion(event);
@@ -1015,6 +1012,8 @@ export class DesktopInteractions {
         planReview: row.planReview, reviewHidden: row.reviewHidden, questionReceipt: phase,
         questionError: row.planReview === undefined ? state?.error : row.questionError,
         applicationApproval: row.applicationApproval, approvalSubmitting: this.settling.has(row),
+        approvalError: row.applicationApproval === undefined ? undefined :
+          row.continued ? state?.error : row.approvalError,
         applicationApprovalCopy: row.applicationApproval === undefined ? undefined :
           applicationApprovalCopy(row.applicationApproval, (this.owner ?? this).locale),
         questionProgress: state?.progress, questionHidden: state?.hidden === true || state?.submitted === true,

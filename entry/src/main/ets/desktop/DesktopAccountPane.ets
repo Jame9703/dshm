@@ -5,7 +5,7 @@ import { getNumber, getRecord, getString } from 'connection';
 import { copyText, openExternalUrl } from 'platform';
 import { desktopAccountLocale, desktopAccountMetadata } from './DesktopAccountClient';
 import { desktopAccountAuthorizeLink, desktopAccountCallbackAllowed } from './DesktopAccountAuthorization';
-import { DesktopHostActions, desktopHostProblem } from './DesktopHostActions';
+import { DesktopHostActions } from './DesktopHostActions';
 
 const FALLBACK_DELAY_MS: number = 600;
 const POLL_INTERVAL_MS: number = 2000;
@@ -85,6 +85,7 @@ export struct DesktopAccountPane {
   @State private errorCode: string = '';
   @State private busy: boolean = false;
   @State private failure: string = '';
+  @State private localSignInFailed: boolean = false;
   @State private fallbackFailed: boolean = false;
   @State private browserFailure: boolean = false;
   @State private copyResult: string = '';
@@ -164,13 +165,12 @@ export struct DesktopAccountPane {
     this.connectWatch();
     const revision = this.stateRevision;
     this.polling = true;
-    const result = await host.call('account/getState');
+    const result = await host.call('account/getState').catch((): undefined => undefined);
     this.polling = false;
     if (!this.active || this.watchReady) { return; }
     if (revision === this.stateRevision && !this.busy) {
-      if (result.ok) { this.accept(result.value); }
-      else if (!this.status && !this.signOutMode) { this.failure = desktopHostProblem(result); }
-      else if (!this.signOutMode && this.status === 'signed-out') { this.fallbackFailed = true; }
+      if (result?.ok === true) { this.accept(result.value); }
+      else if (!this.signOutMode) { this.fallbackFailed = true; }
     }
     this.schedulePoll();
   }
@@ -282,16 +282,17 @@ export struct DesktopAccountPane {
     }
     this.busy = true;
     this.failure = '';
+    this.localSignInFailed = false;
     this.fallbackFailed = false;
     this.browserFailure = false;
     this.launchAttempt = '';
     if (!joinActive && this.activeAttempt() && this.attemptId) {
       const attempt = this.attemptId;
       const revision = this.stateRevision;
-      const cancelled = await host.call('account/cancelSignIn', { 'attemptId': attempt });
+      const cancelled = await host.call('account/cancelSignIn', { 'attemptId': attempt }).catch((): undefined => undefined);
       if (!this.active) { return; }
-      if (!cancelled.ok) {
-        this.failure = desktopHostProblem(cancelled);
+      if (cancelled?.ok !== true) {
+        this.localSignInFailed = true;
         this.busy = false;
         return;
       }
@@ -306,14 +307,14 @@ export struct DesktopAccountPane {
     const revision = this.stateRevision;
     const result = await host.call('account/startSignIn', {
       'client': this.clientMetadata(), 'callbackOrigin': this.callbackOrigin, 'loginSource': 'desktop'
-    });
+    }).catch((): undefined => undefined);
     if (!this.active) { return; }
     this.busy = false;
-    if (result.ok) {
+    if (result?.ok === true) {
       this.launchAttempt = getString(getRecord(result.value, 'attempt'), 'id') ?? '';
       if (revision === this.stateRevision) { this.accept(result.value); }
       else { this.openOwnedAttempt(); }
-    } else { this.failure = desktopHostProblem(result); }
+    } else { this.localSignInFailed = true; }
     this.schedulePoll(0);
   }
 
@@ -323,6 +324,7 @@ export struct DesktopAccountPane {
       (endpoint === 'account/signOut' && (!this.signOutImpact || this.status !== 'credential-stored'))) { return; }
     this.busy = true;
     this.failure = '';
+    this.localSignInFailed = false;
     this.signOutFailed = false;
     this.launchAttempt = '';
     const revision = this.stateRevision;
@@ -336,8 +338,7 @@ export struct DesktopAccountPane {
       if (endpoint === 'account/signOut') {
         this.signOutFailed = true;
         if (!this.signOutImpact) { this.prepareSignOut(); }
-      } else if (result !== undefined) { this.failure = desktopHostProblem(result); }
-      else { this.fallbackFailed = true; }
+      } else { this.localSignInFailed = true; }
       this.schedulePoll(0);
     }
   }
@@ -375,7 +376,7 @@ export struct DesktopAccountPane {
   }
 
   private failedSignIn(): boolean {
-    return this.phase === 'failed' || this.failure.length > 0 || this.fallbackFailed;
+    return this.phase === 'failed' || this.failure.length > 0 || this.localSignInFailed || this.fallbackFailed;
   }
 
   private waitingForSignIn(): boolean { return (this.busy || this.activeAttempt()) && !this.failedSignIn(); }
@@ -391,7 +392,7 @@ export struct DesktopAccountPane {
   private loginDescription(): Resource {
     if (this.failedSignIn()) {
       const hostNoResponse = this.phase === 'failed' && this.errorCode === 'no-response' &&
-        !this.failure && !this.fallbackFailed;
+        !this.failure && !this.localSignInFailed && !this.fallbackFailed;
       return hostNoResponse ? $r('app.string.desktop_account_no_response') : $r('app.string.desktop_account_retry_description');
     }
     if (this.phase === 'expired') { return $r('app.string.desktop_account_login_again'); }

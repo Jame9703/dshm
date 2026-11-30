@@ -4,7 +4,6 @@ import { StartupFrameCallback } from '../common/DesktopStartup';
 import { MarkdownRenderer } from '../view/MarkdownRenderer';
 import { DesktopApprovalCard } from './DesktopApprovalCard';
 import { desktopMenuOptions } from './DesktopMenuOptions';
-import { desktopIsOrdinaryQuestion } from './DesktopInteractions';
 import type { DesktopApplicationApproval, DesktopInteraction, DesktopQuestion, DesktopQuestionAnswer,
   DesktopQuestionOption } from './DesktopInteractions';
 import type { DesktopQuestionDraft, DesktopQuestionProgress } from './DesktopQuestionDrafts';
@@ -18,7 +17,6 @@ const QUESTION_PROMPT_DETAIL: number = -1;
 export struct DesktopInteractionPane {
   @Prop contentMaxWidth: number = 712;
   @Prop @Watch('onRequestChanged') request?: DesktopInteraction = undefined;
-  @Prop busy: boolean = false;
   @Prop approvalCommand: string = '';
   @Prop typography: DesktopTypography | undefined = undefined;
   onDecision: (id: string, allow: boolean) => void = (_id: string, _allow: boolean): void => {};
@@ -208,8 +206,7 @@ export struct DesktopInteractionPane {
 
   private questionLocked(): boolean {
     const phase = this.request?.questionReceipt;
-    return (this.busy && this.request?.planReview === undefined && !desktopIsOrdinaryQuestion(this.request)) ||
-      (phase !== undefined && phase !== 'resubmit');
+    return phase !== undefined && phase !== 'resubmit';
   }
 
   private questionCanSubmit(): boolean {
@@ -221,10 +218,14 @@ export struct DesktopInteractionPane {
   private decideApplication(id: string, label: string): void {
     const request = this.request;
     const approval = request?.applicationApproval;
-    if (request?.id !== id || approval === undefined || request.approvalSubmitting || this.questionLocked() || !label) {
+    if (request?.id !== id || approval === undefined || request.approvalSubmitting || this.applicationLocked() || !label) {
       return;
     }
     this.onAnswer(id, [{ id: approval.questionId, selected: [label] }]);
+  }
+
+  private applicationLocked(): boolean {
+    return !this.questionCanSubmit() || this.questionLocked();
   }
 
   @Builder
@@ -236,7 +237,8 @@ export struct DesktopInteractionPane {
       application: approval,
       applicationDetail: this.request?.applicationApprovalCopy?.detail ?? approval.detail,
       applicationAllowLabel: this.request?.applicationApprovalCopy?.allowLabel ?? approval.approve,
-      submitting: this.request?.approvalSubmitting === true || this.questionLocked(),
+      applicationError: this.request?.approvalError ?? '',
+      submitting: this.request?.approvalSubmitting === true || this.applicationLocked(),
       onDecision: (id: string, allow: boolean): void => { this.decideApplication(id, allow ? approval.approve : approval.reject); },
       onAlways: (id: string): void => { this.decideApplication(id, approval.always); }
     })
