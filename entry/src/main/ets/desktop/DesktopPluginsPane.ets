@@ -2,6 +2,7 @@ import { getArray, getBoolean, getNumber, getRecord, getString, parseJson } from
 import type { RpcResult } from 'connection';
 import { i18n } from '@kit.LocalizationKit';
 import { KeyCode } from '@kit.InputKit';
+import { LengthMetrics } from '@kit.ArkUI';
 import { PLUGIN_INVENTORY_ENDPOINT, SETTINGS_DESCRIBE_ENDPOINT } from 'dshcompat';
 import { dialogMaterial } from 'platform';
 import { DesktopHostActions, desktopHostItems, desktopHostProblem, desktopLocalizedText } from './DesktopHostActions';
@@ -1662,32 +1663,39 @@ export struct DesktopPluginsPane {
   }
 
   @Builder
-  private PluginRow(row: DesktopPluginRow, detail: boolean) {
+  private PluginManageMenu(row: DesktopPluginRow) {
+    if (this.rowActions(row).length > 0) {
+      Button($r('app.string.desktop_plugin_list_more'), { buttonStyle: ButtonStyleMode.TEXTUAL })
+        .key('desktopPluginManage-' + row.id).accessibilityText($r('app.string.desktop_plugin_detail_manage', row.title))
+        .enabled(!this.busy).bindMenu(this.rowActions(row), desktopMenuOptions(Placement.BottomRight))
+    }
+  }
+
+  @Builder
+  private PluginRow(row: DesktopPluginRow) {
     Row({ space: 10 }) {
       Column({ space: 4 }) {
         Text(row.title).fontSize(15).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
         Text([row.enabled ? '已启用' : '未启用', row.version || row.description]
           .filter((item: string): boolean => item.length > 0).join(' · '))
           .fontSize(12).fontColor($r('sys.color.font_secondary'))
-        if (!detail && row.unsupportedPlatform) {
+        if (row.unsupportedPlatform) {
           Text($r('app.string.desktop_plugin_unsupported_platform')).key('desktopPluginUnavailable-' + row.id)
             .fontSize(12).fontColor($r('sys.color.font_secondary'))
         }
       }
       .alignItems(HorizontalAlign.Start).layoutWeight(1)
-      if (this.rowActions(row).length > 0) {
-        Button('更多', { buttonStyle: ButtonStyleMode.TEXTUAL })
-          .key('desktopPluginManage-' + row.id).accessibilityText('管理 ' + row.title).enabled(!this.busy)
-          .bindMenu(this.rowActions(row), desktopMenuOptions(Placement.BottomRight))
-      }
+      this.PluginManageMenu(row)
     }
     .width('100%').constraintSize({ minHeight: 60 }).padding(10)
     .borderRadius(12).backgroundColor($r('app.color.workspace_panel'))
   }
 
   @Builder
-  private BundleActions(row: DesktopPluginRow) {
-    Row({ space: 8 }) {
+  private BundleDetailActions(row: DesktopPluginRow) {
+    Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center, justifyContent: FlexAlign.End,
+      space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
+      this.PluginManageMenu(row)
       if (this.hasCatalogUpdate(row)) {
         Button($r('app.string.desktop_plugin_maintenance_update_action'), { buttonStyle: ButtonStyleMode.EMPHASIZED })
           .key('desktopPluginCatalogUpdate-' + row.id)
@@ -1716,9 +1724,12 @@ export struct DesktopPluginsPane {
           .enabled(row.removable && !this.busy && !this.installer.busy() && this.maintenance.phase !== 'running')
           .onClick((): void => { this.offerRemove(row); })
       }
-      Blank().layoutWeight(1)
       this.BundleEnableSwitch(row, true)
-    }.width('100%')
+    }.key('desktopPluginDetailActions').layoutWeight(1)
+  }
+
+  @Builder
+  private BundleVersionSection(row: DesktopPluginRow) {
     if (row.readOnly) {
       Text(this.bundleReadOnlyLabel(row.readOnlyReason)).key('desktopPluginDetailReadOnly-' + row.id)
         .fontSize(13).fontColor($r('sys.color.font_secondary')).width('100%')
@@ -1961,9 +1972,9 @@ export struct DesktopPluginsPane {
     }.width('100%').alignItems(HorizontalAlign.Start)
   }
 
-  private bundleDescription(): string {
+  private bundleDescription(row: DesktopPluginRow | undefined): string {
     if (this.detailName === this.requestedBundle && this.requestedDescription) { return this.requestedDescription; }
-    return this.bundles.find((row: DesktopPluginRow): boolean => row.id === this.detailName)?.description ?? '';
+    return row?.description ?? '';
   }
 
   private documentFailureLabel(): Resource {
@@ -2003,38 +2014,72 @@ export struct DesktopPluginsPane {
   }
 
   @Builder
-  private BundleOverview() {
-    Column({ space: 12 }) {
-      Button(this.moreOpen ? $r('app.string.desktop_plugin_list_back_more') : $r('app.string.desktop_plugin_list_back'),
-        { buttonStyle: ButtonStyleMode.TEXTUAL }).key('desktopPluginDetailBack')
+  private BundleDetailHeader(row: DesktopPluginRow | undefined) {
+    Column({ space: 8 }) {
+      Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+        Row({ space: 6 }) {
+          Image($r('app.media.dsh_queue_chevron_down_outline')).width(13).height(13).rotate({ angle: 90 })
+            .supportSvg2(true).draggable(false).accessibilityLevel('no')
+          Text(this.moreOpen ? $r('app.string.desktop_plugin_list_experimental') : $r('app.string.desktop_plugin_detail_crumb'))
+            .key('desktopPluginDetailCrumb').fontSize(13).fontColor($r('sys.color.font_secondary'))
+        }
+      }.key('desktopPluginDetailBack').height(28).padding(0)
+        .accessibilityText(this.moreOpen ? $r('app.string.desktop_plugin_list_back_more') : $r('app.string.desktop_plugin_detail_back'))
         .onClick((): void => { this.closeBundle(); })
-      Row({ space: 8 }) {
+      Row({ space: 12 }) {
         Column() {
-          DesktopPluginArtwork({ icon: this.bundles.find((row: DesktopPluginRow): boolean =>
-            row.id === this.detailName)?.artwork ?? '', packageName: this.detailName })
-        }.width(36).height(36).key('desktopPluginDetailArtwork-' + this.detailName)
-        Text((this.detailName === this.requestedBundle ? this.requestedTitle : '') ||
-          this.bundles.find((row: DesktopPluginRow): boolean => row.id === this.detailName)?.title || this.detailName)
-          .key('desktopPluginDetailTitle').fontSize(22).fontWeight(FontWeight.Medium)
-        ForEach(this.bundles.filter((row: DesktopPluginRow): boolean => row.id === this.detailName),
-          (row: DesktopPluginRow): void => { this.BundleStatus(row, true) }, (row: DesktopPluginRow): string => JSON.stringify(row))
-        if (this.bundles.some((row: DesktopPluginRow): boolean => row.id === this.detailName && row.enabled) &&
-          this.connectorAccounts.byBundle(this.detailName)?.badge) {
+          DesktopPluginArtwork({ icon: row?.artwork ?? '', packageName: this.detailName })
+        }.width(48).height(48).justifyContent(FlexAlign.Center).borderRadius(10)
+          .border({ width: 0.5, color: $r('app.color.workspace_border') }).key('desktopPluginDetailArtwork-' + this.detailName)
+        if (row !== undefined) { this.BundleDetailActions(row) }
+      }.key('desktopPluginDetailHead').width('100%').margin({ top: 24 })
+      Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center,
+        space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(4) } }) {
+        Text((this.detailName === this.requestedBundle ? this.requestedTitle : '') || row?.title || this.detailName)
+          .key('desktopPluginDetailTitle').fontSize(20).lineHeight(28).fontWeight(FontWeight.Medium)
+          .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+        if (row !== undefined) {
+          if (row.version) {
+            Text($r('app.string.desktop_plugin_detail_version', row.version)).key('desktopPluginDetailVersion')
+              .fontSize(11).fontColor($r('sys.color.font_secondary')).borderRadius(5)
+              .backgroundColor($r('app.color.workspace_panel')).padding({ left: 6, right: 6, top: 2, bottom: 2 })
+          }
+          if (row.beta) {
+            Text($r('app.string.desktop_plugin_list_experimental_tag')).key('desktopPluginDetailBeta')
+              .fontSize(11).fontColor($r('sys.color.brand'))
+          }
+          this.BundleStatus(row, true)
+          if (row.availability === 'missing') {
+            Text(row.installed ? $r('app.string.desktop_plugin_list_missing_files') : $r('app.string.desktop_plugin_list_not_installed'))
+              .key('desktopPluginDetailMissing').fontSize(11).fontColor($r('sys.color.font_secondary'))
+          }
+          if (this.hasAvailableUpdate(row)) {
+            Text($r('app.string.desktop_plugin_updates_badge')).key('desktopPluginDetailAvailableUpdate')
+              .fontSize(11).fontColor($r('sys.color.brand'))
+          }
+        }
+        if (row?.enabled === true && this.connectorAccounts.byBundle(this.detailName)?.badge) {
           DesktopConnectorBadge({ text: this.connectorAccounts.byBundle(this.detailName)?.badge ?? '',
             phase: this.connectorAccounts.byBundle(this.detailName)?.phase ?? '' })
         }
-      }.width('100%')
+      }.key('desktopPluginDetailTitleRow').width('100%').margin({ top: 12 })
       Text(this.detailName).key('desktopPluginBundleIdentity').fontSize(12).fontFamily('monospace')
-        .fontColor($r('sys.color.font_secondary')).copyOption(CopyOptions.LocalDevice).wordBreak(WordBreak.BREAK_ALL)
-      if (this.bundleDescription()) {
-        Text(this.bundleDescription()).key('desktopPluginBundleDescription').fontSize(14)
+        .lineHeight(18).fontColor($r('sys.color.font_secondary')).copyOption(CopyOptions.LocalDevice).wordBreak(WordBreak.BREAK_ALL)
+      if (this.bundleDescription(row)) {
+        Text(this.bundleDescription(row)).key('desktopPluginBundleDescription').fontSize(14).lineHeight(22)
           .fontColor($r('sys.color.font_secondary'))
       }
+    }.width('100%').alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  private BundleOverview() {
+    Column({ space: 12 }) {
+      this.BundleDetailHeader(this.bundles.find((row: DesktopPluginRow): boolean => row.id === this.detailName))
       ForEach(this.bundles.filter((row: DesktopPluginRow): boolean => row.id === this.detailName), (row: DesktopPluginRow): void => {
         Column({ space: 8 }) {
           this.BundleDiagnostics(row)
-          this.PluginRow(row, true)
-          this.BundleActions(row)
+          this.BundleVersionSection(row)
           this.BundleDocument()
           if (row.components.length > 0) {
             DesktopPluginBundleComponents({ rows: this.bundleComponentState(row),
@@ -2500,7 +2545,7 @@ export struct DesktopPluginsPane {
               this.InstalledBundleGroups()
             } else if (this.tab === 'entries') {
               ForEach(this.plugins, (row: DesktopPluginRow) => {
-                this.PluginRow(row, false)
+                this.PluginRow(row)
               }, (row: DesktopPluginRow): string => JSON.stringify(row))
               if (this.canManageCatalog() && !this.catalogError && !this.busy && !this.catalogBusy && this.plugins.length === 0) {
                 Text('暂无插件').fontColor($r('sys.color.font_secondary'))

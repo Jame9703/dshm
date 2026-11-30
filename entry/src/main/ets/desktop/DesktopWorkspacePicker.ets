@@ -12,6 +12,7 @@ export struct DesktopWorkspacePicker {
   @Prop selectedId: string = '';
   @Prop caption: ResourceStr = '';
   @Prop ready: boolean = false;
+  @Prop @Watch('openRequested') openRequest: number = 0;
   onPick: (id: string) => void = (_id: string): void => {};
   onAdd: () => void = (): void => {};
 
@@ -28,7 +29,7 @@ export struct DesktopWorkspacePicker {
 
   private rowsChanged(): void {
     if (!this.opened) { return; }
-    if (!this.rows.length || !this.ready) { this.close(); return; }
+    if (!this.ready) { this.close(); return; }
     this.entries = desktopWorkspacePickerEntries(this.rows);
     this.updateResults(this.query);
   }
@@ -44,11 +45,14 @@ export struct DesktopWorkspacePicker {
   private toggle(keyboard: boolean): void {
     if (!this.ready) { return; }
     if (this.opened) { this.close(keyboard); return; }
-    if (!this.rows.length) { this.onAdd(); return; }
     this.keyboard = keyboard;
     this.entries = desktopWorkspacePickerEntries(this.rows);
     this.updateResults('');
     this.opened = true;
+  }
+
+  private openRequested(): void {
+    if (!this.opened) { this.toggle(true); }
   }
 
   private close(restoreFocus: boolean = false): void {
@@ -142,11 +146,11 @@ export struct DesktopWorkspacePicker {
           }, (entry: DesktopWorkspacePickerEntry): string => entry.row.id + '|' + entry.row.title + '|' + entry.suffix)
         }.width('100%').height(Math.min(VISIBLE_WORKSPACE_ROWS, this.visibleRows.length) * ROW_HEIGHT)
           .scrollBar(BarState.Auto)
-      } else {
+      } else if (this.rows.length > 0) {
         Text($r('app.string.desktop_workspace_picker_empty')).key('desktopWorkspacePickerEmpty')
           .fontSize(13).padding(8).fontColor($r('sys.color.font_secondary'))
       }
-      Divider().color($r('app.color.workspace_border'))
+      if (this.rows.length > 0) { Divider().color($r('app.color.workspace_border')) }
       Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
         Row({ space: 6 }) {
           Image($r('app.media.dsh_reference_menu_plus')).width(16).height(16).supportSvg2(true).accessibilityLevel('no')
@@ -170,7 +174,8 @@ export struct DesktopWorkspacePicker {
   build() {
     Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
       Row({ space: 7 }) {
-        Image($r('app.media.dsh_reference_folder')).width(16).height(16).supportSvg2(true).accessibilityLevel('no')
+        Image(this.selectedId ? $r('app.media.dsh_sidebar_folder_open') : $r('app.media.dsh_reference_folder'))
+          .width(16).height(16).supportSvg2(true).accessibilityLevel('no')
         Text(this.caption).fontSize(14).fontColor($r('sys.color.font_primary'))
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         Image($r('app.media.dsh_queue_chevron_down_outline')).width(12).height(12).supportSvg2(true)

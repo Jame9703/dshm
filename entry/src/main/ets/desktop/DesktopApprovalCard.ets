@@ -31,6 +31,8 @@ export struct DesktopApprovalCard {
   @State private riskVisible: boolean = false;
   @State private riskPinned: boolean = false;
   @State private rejectHovered: boolean = false;
+  @State private allowHovered: boolean = false;
+  @State private alwaysHovered: boolean = false;
   @State private riskViewportWidth: number = 0;
   @State private riskViewportHeight: number = 420;
 
@@ -66,6 +68,18 @@ export struct DesktopApprovalCard {
 
   private rejectHoverActive(): boolean {
     return this.rejectHovered && this.canAnswer();
+  }
+
+  private allowPrimary(): boolean {
+    return !this.application?.always;
+  }
+
+  private approveFill(primary: boolean, hovered: boolean): ResourceColor {
+    const active = hovered && this.canAnswer();
+    if (primary) {
+      return active ? $r('app.color.desktop_approval_primary_hover') : $r('app.color.desktop_approval_primary_fill');
+    }
+    return active ? $r('app.color.desktop_approval_outline_hover') : Color.Transparent;
   }
 
   private decide(choice: DesktopApprovalFocus): void {
@@ -401,10 +415,14 @@ export struct DesktopApprovalCard {
         .onKeyEvent((event: KeyEvent): boolean => this.handleApprovalKey(event, 'reject'))
         .onClick((event: ClickEvent): void => { this.handleApprovalClick(event, 'reject'); })
       Button(this.applicationAllowLabel || $r('app.string.desktop_approval_allow'), {
-        type: ButtonType.Normal, buttonStyle: this.application?.always ? ButtonStyleMode.NORMAL : ButtonStyleMode.EMPHASIZED
+        type: ButtonType.Normal, buttonStyle: this.allowPrimary() ? ButtonStyleMode.EMPHASIZED : ButtonStyleMode.TEXTUAL
       }).key(this.application === undefined ? 'desktopApprovalAllow' : 'desktopCuaApprovalAllow')
         .height(36).padding({ left: 14, right: 14 }).fontSize(14).borderRadius(8).constraintSize({ maxWidth: '100%' })
+        .fontColor(this.allowPrimary() ? $r('app.color.desktop_approval_primary_ink') : $r('app.color.desktop_approval_primary_fill'))
+        .backgroundColor(this.approveFill(this.allowPrimary(), this.allowHovered))
+        .border({ width: this.allowPrimary() ? 0 : 0.5, radius: 8, color: $r('app.color.desktop_approval_outline_border') })
         .enabled(this.canAnswer()).focusOnTouch(false)
+        .hoverEffect(HoverEffect.None).onHover((hovered: boolean): void => { this.allowHovered = hovered; })
         .onBlur((): void => { this.cancelApprovalKey(); })
         .onKeyEvent((event: KeyEvent): boolean => this.handleApprovalKey(event, 'allow'))
         .onClick((event: ClickEvent): void => { this.handleApprovalClick(event, 'allow'); })
@@ -413,7 +431,9 @@ export struct DesktopApprovalCard {
           type: ButtonType.Normal, buttonStyle: ButtonStyleMode.EMPHASIZED
         }).key('desktopCuaApprovalAlways').height(36).padding({ left: 14, right: 14 }).fontSize(14).borderRadius(8)
           .constraintSize({ maxWidth: '100%' })
+          .fontColor($r('app.color.desktop_approval_primary_ink')).backgroundColor(this.approveFill(true, this.alwaysHovered))
           .enabled(this.canAnswer()).focusOnTouch(false)
+          .hoverEffect(HoverEffect.None).onHover((hovered: boolean): void => { this.alwaysHovered = hovered; })
           .onBlur((): void => { this.cancelApprovalKey(); })
           .onKeyEvent((event: KeyEvent): boolean => this.handleApprovalKey(event, 'always'))
           .onClick((event: ClickEvent): void => { this.handleApprovalClick(event, 'always'); })

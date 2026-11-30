@@ -434,6 +434,7 @@ struct DesktopWorkspace {
   private imageDialogOpening: boolean = false;
   @State private creating: boolean = false;
   @State private landingPreset: string = '';
+  @State private landingPickerRequest: number = 0;
   @State private busySessions: string[] = [];
   @State private stoppingSessions: string[] = [];
   @State private copyingTranscript: boolean = false;
@@ -6491,19 +6492,20 @@ struct DesktopWorkspace {
 
   @Builder
   private SessionPane() {
-    Column({ space: 16 }) {
-      Row({ space: 14 }) {
-        Image($r('app.media.logo_dark')).width(32).height(28).objectFit(ImageFit.Contain)
+    Column({ space: 12 }) {
+      Row({ space: 10 }) {
+        Image($r('app.media.logo_dark')).width(34).height(25).objectFit(ImageFit.Contain).accessibilityLevel('no')
         Text(this.selectedTitle || $r('app.string.desktop_experiment_welcome'))
-          .fontSize(26).fontWeight(FontWeight.Medium).fontColor($r('sys.color.font_primary'))
+          .fontSize(26).lineHeight(32).fontWeight(FontWeight.Medium).fontColor($r('sys.color.font_primary'))
           .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ maxWidth: '83%' })
       }
       .justifyContent(FlexAlign.Center)
-      Column({ space: 8 }) {
+      Column({ space: 12 }) {
         Row() {
           DesktopWorkspacePicker({ rows: this.workspacePickerRows(), selectedId: this.workspaceId,
             caption: this.selectedWorkspaceTitle || $r('app.string.desktop_experiment_choose_workspace'),
             ready: this.ready && !this.creating && !this.workspaceBusy,
+            openRequest: this.landingPickerRequest,
             onPick: (id: string): void => { this.newSession(id); },
             onAdd: (): void => { this.addWorkspace(); } })
           if (this.landingPreset === 'cordis') {
@@ -6516,18 +6518,25 @@ struct DesktopWorkspace {
         }
         .width('100%').padding({ left: 4 })
         Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-          Row({ space: 12 }) {
-            Text($r('app.string.action_new_session'))
-              .fontSize(15).fontColor($r('sys.color.font_primary')).layoutWeight(1)
-              .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-            SymbolGlyph($r('sys.symbol.plus')).fontSize(17).fontColor([$r('sys.color.font_primary')])
-          }
-          .width('100%')
+          Column({ space: 12 }) {
+            Text($r('app.string.desktop_workspace_landing_prompt')).key('desktopWorkspaceLandingPrompt')
+              .fontSize(14).lineHeight(24).fontColor($r('sys.color.font_tertiary')).width('100%')
+            Row() {
+              Image($r('app.media.dsh_composer_add')).width(14).height(14).supportSvg2(true)
+                .opacity(0.44).accessibilityLevel('no')
+              Blank().layoutWeight(1)
+              Image($r('app.media.dsh_composer_send')).width(16).height(16).supportSvg2(true)
+                .opacity(0.44).accessibilityLevel('no')
+            }.width('100%').height(30)
+          }.width('100%').alignItems(HorizontalAlign.Start)
         }
-        .width('100%').constraintSize({ minHeight: 76 }).padding({ left: 16, right: 16 }).borderRadius(21)
-        .key('desktopWorkspaceLandingNewSession')
-        .backgroundColor($r('app.color.workspace_panel')).focusOnTouch(false).enabled(this.ready && !this.creating)
-        .onClick((): void => { this.newSession(); })
+        .key('desktopWorkspaceLandingComposer').width('100%').constraintSize({ minHeight: 84 })
+        .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+        .border({ width: 1, radius: 28, style: BorderStyle.Dashed, color: $r('app.color.desktop_workspace_landing_border') })
+        .backgroundColor($r('app.color.desktop_workspace_landing_fill')).focusOnTouch(false)
+        .accessibilityText($r('app.string.desktop_workspace_landing_prompt'))
+        .enabled(this.ready && !this.creating && !this.workspaceBusy)
+        .onClick((): void => { this.landingPickerRequest++; })
       }
       .width('100%').constraintSize({ maxWidth: 712 })
       if (this.chatError.length > 0) {

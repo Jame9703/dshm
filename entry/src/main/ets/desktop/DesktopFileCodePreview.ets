@@ -1,0 +1,190 @@
+import { resourceManager } from '@kit.LocalizationKit';
+import { copyText } from 'platform';
+import lazy { createDesktopMarkdownCodeHighlighter } from './DesktopMarkdownCodeClient';
+import type { DesktopMarkdownCodeHighlighter, DesktopMarkdownCodeToken } from './DesktopMarkdownCodeEngine';
+import { desktopFileCodeSource } from './DesktopFileCodePreviewModel';
+
+const CODE_SIZE: number = 13;
+const CODE_LINE: number = 20;
+
+interface DesktopFileCodeRow {
+  key: string;
+  number: number;
+  text: string;
+  tokens?: DesktopMarkdownCodeToken[];
+}
+
+class DesktopFileCodeData implements IDataSource {
+  private rows: DesktopFileCodeRow[] = [];
+  private listeners: DataChangeListener[] = [];
+
+  totalCount(): number { return this.rows.length; }
+  getData(index: number): DesktopFileCodeRow { return this.rows[index]; }
+
+  registerDataChangeListener(listener: DataChangeListener): void { this.listeners.push(listener); }
+
+  unregisterDataChangeListener(listener: DataChangeListener): void {
+    this.listeners = this.listeners.filter((candidate: DataChangeListener): boolean => candidate !== listener);
+  }
+
+  reset(rows: DesktopFileCodeRow[]): void {
+    this.rows = rows;
+    this.listeners.forEach((listener: DataChangeListener): void => { listener.onDataReloaded(); });
+  }
+
+  colors(lines: DesktopMarkdownCodeToken[][]): void {
+    this.rows.forEach((row: DesktopFileCodeRow, index: number): void => {
+      const tokens = lines[index];
+      if (!tokens?.length) { return; }
+      row.tokens = tokens;
+      this.listeners.forEach((listener: DataChangeListener): void => { listener.onDataChange(index); });
+    });
+  }
+}
+
+@Component
+export struct DesktopFileCodePreview {
+  @Prop @Watch('refresh') source: string = '';
+  @Prop @Watch('refresh') language: string = '';
+  @Prop @Watch('refresh') firstLine: number = 1;
+  @Prop @Watch('refresh') ownerKey: string = '';
+  @Prop @Watch('refresh') shown: boolean = true;
+  @Prop wrap: boolean = true;
+
+  @State private copied: boolean = false;
+  @State private viewWidth: number = 0;
+  @State private codeWidth: number = 0;
+  @State private numberWidth: number = 22;
+  private readonly data: DesktopFileCodeData = new DesktopFileCodeData();
+  private readonly vertical: Scroller = new Scroller();
+  private readonly horizontal: Scroller = new Scroller();
+  private highlighter?: DesktopMarkdownCodeHighlighter;
+  private generation: number = 0;
+  private mounted: boolean = false;
+  private darkCode: boolean = false;
+  private copyTimer: number = -1;
+
+  aboutToAppear(): void {
+    this.mounted = true;
+    this.refresh();
+  }
+
+  aboutToDisappear(): void {
+    this.mounted = false;
+    this.generation++;
+    this.highlighter?.reset();
+    clearTimeout(this.copyTimer);
+  }
+
+  private isDark(): boolean {
+    try {
+      return this.getUIContext().getHostContext()?.resourceManager.getConfigurationSync().colorMode ===
+        resourceManager.ColorMode.DARK;
+    } catch (_) { return false; }
+  }
+
+  private refresh(): void {
+    if (!this.mounted) { return; }
+    const generation = ++this.generation;
+    this.highlighter?.reset();
+    clearTimeout(this.copyTimer);
+    this.copied = false;
+    if (!this.shown) { return; }
+    const code = desktopFileCodeSource(this.source);
+    const lines = code.split('\n');
+    let longest = '';
+    const rows = lines.map((line: string, index: number): DesktopFileCodeRow => {
+      if (line.length > longest.length) { longest = line; }
+      const number = this.firstLine + index;
+      return { key: generation + ':' + number, number, text: line };
+    });
+    const ui = this.getUIContext();
+    const measure = ui.getMeasureUtils();
+    this.numberWidth = Math.max(2, String(this.firstLine + rows.length - 1).length) * 9;
+    this.codeWidth = Math.ceil(ui.px2vp(measure.measureText({ textContent: longest,
+      fontFamily: 'monospace', fontSize: CODE_SIZE }))) + this.numberWidth + 48;
+    this.data.reset(rows);
+    this.darkCode = this.isDark();
+    const manager = ui.getHostContext()?.resourceManager;
+    if (manager === undefined || !code || !this.language) { return; }
+    const highlighter = this.highlighter ?? createDesktopMarkdownCodeHighlighter(
+      (path: string): Promise<Uint8Array> => manager.getRawFileContent(path));
+    this.highlighter = highlighter;
+    highlighter.update(code, this.language).then((tokens: DesktopMarkdownCodeToken[][] | undefined): void => {
+      if (this.mounted && this.shown && generation === this.generation && tokens !== undefined) {
+        this.data.colors(tokens);
+      }
+    }).catch((): void => {});
+  }
+
+  private tokenColor(token: DesktopMarkdownCodeToken): ResourceColor {
+    return (this.darkCode ? token.dark : token.light) || $r('sys.color.font_primary');
+  }
+
+  private async copyCode(): Promise<void> {
+    const code = desktopFileCodeSource(this.source);
+    const generation = this.generation;
+    if (!code || this.copied || !(await copyText(code)) || !this.mounted || generation !== this.generation) { return; }
+    this.copied = true;
+    this.copyTimer = setTimeout((): void => { this.copied = false; }, 1000);
+  }
+
+  @Builder
+  private Toolbar() {
+    Row() {
+      Text(this.language).key('desktopFileCodeLanguage').fontSize(12)
+        .fontColor($r('sys.color.font_tertiary')).layoutWeight(1)
+      Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+        Image(this.copied ? $r('app.media.dsh_dock_check') : $r('app.media.dsh_session_copy'))
+          .width(14).height(14).supportSvg2(true).draggable(false).accessibilityLevel('no')
+      }.key('desktopFileCodeCopy').width(28).height(28).padding(0).borderRadius(6).focusOnTouch(false)
+        .accessibilityText(this.copied ? $r('app.string.desktop_markdown_code_copied') : $r('app.string.desktop_markdown_code_copy'))
+        .onClick((): void => { this.copyCode(); })
+    }.width('100%').padding({ left: 16, right: 12, top: 2, bottom: 2 })
+  }
+
+  @Builder
+  private SourceLines(width: Length) {
+    List({ scroller: this.vertical }) {
+      LazyForEach(this.data, (line: DesktopFileCodeRow): void => {
+        ListItem() {
+          Row({ space: 12 }) {
+            Text(String(line.number)).key('desktopFileCodeNumber-' + line.number).width(this.numberWidth)
+              .fontSize(CODE_SIZE).fontFamily('monospace').lineHeight(CODE_LINE).textAlign(TextAlign.End)
+              .fontColor($r('sys.color.font_tertiary'))
+            Text() {
+              if (line.tokens !== undefined) {
+                ForEach(line.tokens, (token: DesktopMarkdownCodeToken): void => {
+                  Span(token.text).fontColor(this.tokenColor(token))
+                    .fontStyle((token.fontStyle & 1) !== 0 ? FontStyle.Italic : FontStyle.Normal)
+                    .fontWeight((token.fontStyle & 2) !== 0 ? FontWeight.Bold : FontWeight.Normal)
+                }, (token: DesktopMarkdownCodeToken, index: number): string => String(index) + token.text)
+              } else {
+                Span(line.text || ' ')
+              }
+            }.key('desktopFileCodeLine-' + line.number).layoutWeight(1).fontSize(CODE_SIZE).fontFamily('monospace')
+              .lineHeight(CODE_LINE).fontColor($r('sys.color.font_primary')).copyOption(CopyOptions.LocalDevice)
+              .wordBreak(this.wrap ? WordBreak.BREAK_ALL : WordBreak.NORMAL)
+          }.width('100%').padding({ left: 16, right: 16 }).alignItems(VerticalAlign.Top)
+        }
+      }, (line: DesktopFileCodeRow): string => line.key)
+    }.width(width).height('100%').padding({ top: 12, bottom: 12 }).scrollBar(BarState.Auto)
+  }
+
+  build() {
+    Column() {
+      this.Toolbar()
+      Column() {
+        if (this.wrap) {
+          this.SourceLines('100%')
+        } else {
+          Scroll(this.horizontal) {
+            this.SourceLines(Math.max(this.viewWidth, this.codeWidth))
+          }.key('desktopFileCodeHorizontal').width('100%').height('100%').scrollable(ScrollDirection.Horizontal)
+            .align(Alignment.TopStart).scrollBar(BarState.Auto)
+        }
+      }.width('100%').layoutWeight(1).clip(true)
+    }.key('desktopFileCodePreview').width('100%').height('100%')
+      .onAreaChange((_old: Area, area: Area): void => { this.viewWidth = Number(area.width); })
+  }
+}

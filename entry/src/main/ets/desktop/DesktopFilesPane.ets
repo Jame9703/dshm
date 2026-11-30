@@ -6,6 +6,8 @@ import { FilePreview, PreviewKind, previewKindOf, projectWorkspaceText } from 'a
 import { getArray, getBoolean, getField, getNumber, getRecord, getString, parseJson } from 'connection';
 import { isSystemPreviewableName, mimeTypeForName, openFileLocation, openSystemPreview, uriFromPath } from 'platform';
 import { DesktopDocumentMarkdown } from './DesktopDocumentMarkdown';
+import { DesktopFileCodePreview } from './DesktopFileCodePreview';
+import { desktopFilePreviewCodeLanguage } from './DesktopFileCodePreviewModel';
 import { StartupFrameCallback } from '../common/DesktopStartup';
 import { DesktopHostActions, desktopHostProblem } from './DesktopHostActions';
 import { desktopMenuOptions } from './DesktopMenuOptions';
@@ -1233,24 +1235,30 @@ export struct DesktopFilesPane {
       if (this.preview.truncated || this.previewOffset > 1) {
         this.PreviewPager()
       }
-      Scroll() {
-        Column({ space: 8 }) {
-          if (this.preview.kind === PreviewKind.MARKDOWN && !this.rawMarkdown) {
-            DesktopDocumentMarkdown({ text: this.preview.text, firstPage: this.previewOffset === 1, host: this.host,
-              sessionId: this.sessionId, directory: this.markdownPreviewDirectory() })
-          } else if (this.previewWrap) {
-            Text(this.preview.text).fontSize(13).fontFamily('monospace').copyOption(CopyOptions.LocalDevice)
-              .key('desktopFilePreviewWrapped').width('100%')
-          } else {
-            Scroll() {
+      if (this.preview.kind !== PreviewKind.MARKDOWN && desktopFilePreviewCodeLanguage(this.preview.name)) {
+        Column() {
+          DesktopFileCodePreview({ source: this.preview.text, language: desktopFilePreviewCodeLanguage(this.preview.name),
+            firstLine: this.previewOffset, ownerKey: this.sessionId + ':' + this.preview.path, shown: this.shown,
+            wrap: this.previewWrap })
+        }.width('100%').layoutWeight(1)
+      } else {
+        Scroll() {
+          Column({ space: 8 }) {
+            if (this.preview.kind === PreviewKind.MARKDOWN && !this.rawMarkdown) {
+              DesktopDocumentMarkdown({ text: this.preview.text, firstPage: this.previewOffset === 1, host: this.host,
+                sessionId: this.sessionId, directory: this.markdownPreviewDirectory() })
+            } else if (this.previewWrap) {
               Text(this.preview.text).fontSize(13).fontFamily('monospace').copyOption(CopyOptions.LocalDevice)
-            }.key('desktopFilePreviewUnwrapped').width('100%').scrollable(ScrollDirection.Horizontal)
-              .align(Alignment.TopStart).scrollBar(BarState.Auto)
-          }
-        }
-        .alignItems(HorizontalAlign.Start).padding(12).width('100%')
+                .key('desktopFilePreviewWrapped').width('100%')
+            } else {
+              Scroll() {
+                Text(this.preview.text).fontSize(13).fontFamily('monospace').copyOption(CopyOptions.LocalDevice)
+              }.key('desktopFilePreviewUnwrapped').width('100%').scrollable(ScrollDirection.Horizontal)
+                .align(Alignment.TopStart).scrollBar(BarState.Auto)
+            }
+          }.alignItems(HorizontalAlign.Start).padding(12).width('100%')
+        }.align(Alignment.TopStart).width('100%').layoutWeight(1)
       }
-      .align(Alignment.TopStart).width('100%').layoutWeight(1)
     }
   }
 
