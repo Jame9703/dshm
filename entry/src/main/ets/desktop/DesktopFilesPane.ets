@@ -6,6 +6,7 @@ import { FilePreview, PreviewKind, previewKindOf, projectWorkspaceText } from 'a
 import { getArray, getBoolean, getField, getNumber, getRecord, getString, parseJson } from 'connection';
 import { isSystemPreviewableName, mimeTypeForName, openFileLocation, openSystemPreview, uriFromPath } from 'platform';
 import { MarkdownRenderer } from '../view/MarkdownRenderer';
+import { StartupFrameCallback } from '../common/DesktopStartup';
 import { DesktopHostActions, desktopHostProblem } from './DesktopHostActions';
 import { desktopMenuOptions } from './DesktopMenuOptions';
 import { DesktopFileSearchPreferencePatch, DesktopFileSearchRule } from './DesktopFileSearchModel';
@@ -65,6 +66,13 @@ function imageName(name: string): boolean {
 }
 
 function pdfName(name: string): boolean { return name.toLowerCase().endsWith('.pdf'); }
+
+function nextNavigatorFocus(rows: DesktopFileNavigatorRow[], path: string | undefined, down: boolean): number | undefined {
+  const current = path === undefined ? -1 : rows.findIndex((row: DesktopFileNavigatorRow): boolean => row.path === path);
+  if (path !== undefined && current === -1) { return undefined; }
+  const next = current + (down ? 1 : -1);
+  return next >= -1 && next < rows.length ? next : undefined;
+}
 
 @Component
 export struct DesktopFilesPane {
@@ -127,6 +135,8 @@ export struct DesktopFilesPane {
   private searchSettingsRoot: string = '';
   private draftChanged: boolean = false;
   private searchTriggerFocused: boolean = false;
+  private searchComposing: boolean = false;
+  private navigatorFocusRevision: number = 0;
   private previewRevision: number = 0;
   private delimitedTask?: taskpool.Task;
   private delimitedTimer: number = -1;
@@ -301,6 +311,53 @@ export struct DesktopFilesPane {
   }
 
   private fileFocusId(key: string): string { return key + this.focusScope; }
+
+  private navigatorRowFocusId(path: string): string { return this.fileFocusId('desktopFileNavigatorRow-' + path); }
+
+  private navigatorRows(): DesktopFileNavigatorRow[] {
+    return this.navigatorView.query.trim() ? this.navigatorView.matches : this.navigatorView.rows;
+  }
+
+  private requestNavigatorFocus(id: string): boolean {
+    try {
+      const focus = this.getUIContext().getFocusController();
+      // The pre-IME handler consumes the arrow before ArkUI activates keyboard focus.
+      if (!focus.isActive()) { focus.activate(true); }
+      focus.requestFocus(id);
+      return true;
+    } catch (_) { return false; }
+  }
+
+  private moveNavigatorFocus(event: KeyEvent, path?: string): boolean {
+    const down = event.keyCode === KeyCode.KEYCODE_DPAD_DOWN;
+    if (!this.active || !this.shown || (this.previewOnly && !this.navigatorView.open) || this.searchSettingsOpen ||
+      this.fileMenu !== undefined || (path === undefined && this.searchComposing) || event.type !== KeyType.Down ||
+      (!down && event.keyCode !== KeyCode.KEYCODE_DPAD_UP) || event.metaKey === 1 ||
+      event.getModifierKeyState?.(['Ctrl']) === true || event.getModifierKeyState?.(['Alt']) === true ||
+      event.getModifierKeyState?.(['Shift']) === true) { return false; }
+    const rows = this.navigatorRows();
+    const next = nextNavigatorFocus(rows, path, down);
+    if (next === undefined) { return false; }
+    const revision = ++this.navigatorFocusRevision;
+    const binding = this.navigatorBinding;
+    const query = this.navigatorView.query;
+    const target = rows[next]?.path;
+    const id = target === undefined ? this.fileFocusId('desktopFileSearchInput') : this.navigatorRowFocusId(target);
+    const current = (): boolean => revision === this.navigatorFocusRevision && binding === this.navigatorBinding &&
+      this.active && this.shown && (!this.previewOnly || this.navigatorView.open) && !this.searchSettingsOpen &&
+      this.fileMenu === undefined && query === this.navigatorView.query && this.navigatorRows()[next]?.path === target;
+    // ArkUI may keep the input's focus when a focus request is made during pre-IME dispatch.
+    setTimeout((): void => {
+      if (!current()) { return; }
+      if (target !== undefined) { this.navigatorScroller.scrollToIndex(next, false, ScrollAlign.AUTO); }
+      if (!this.requestNavigatorFocus(id) && target !== undefined) {
+        this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
+          if (current()) { this.requestNavigatorFocus(id); }
+        }));
+      }
+    }, 0);
+    return true;
+  }
 
   private togglePreviewNavigator(): void {
     this.cancelFileMenu();
@@ -678,7 +735,12 @@ export struct DesktopFilesPane {
       TextInput({ text: this.navigatorView.query, placeholder: $r('app.string.desktop_file_results_placeholder') })
         .key('desktopFileSearchInput').id(this.fileFocusId('desktopFileSearchInput'))
         .height(32).layoutWeight(1).backgroundColor(Color.Transparent)
-        .padding({ left: 1, right: 1 }).onChange((value: string): void => { this.queueSearch(value); })
+        .padding({ left: 1, right: 1 }).onChange((value: string, preview?: PreviewText): void => {
+          this.searchComposing = (preview?.value.length ?? 0) > 0;
+          this.queueSearch(value);
+        })
+        .onBlur((): void => { this.searchComposing = false; })
+        .onKeyPreIme((event: KeyEvent): boolean => this.moveNavigatorFocus(event))
         .onKeyEvent((event: KeyEvent): boolean => {
           if (event.type === KeyType.Down && event.keyCode === KeyCode.KEYCODE_ESCAPE && this.navigatorView.query) {
             this.queueSearch('');
@@ -978,54 +1040,64 @@ export struct DesktopFilesPane {
   }
 
   @Builder
-  private FileLine(row: DesktopFileNavigatorRow) {
-    Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-      Row({ space: 5 }) {
-        if (row.directory) {
-          Image(row.expanded ? $r('app.media.dsh_sidebar_folder_open') : $r('app.media.dsh_sidebar_workspace'))
-            .width(16).height(16).supportSvg2(true).draggable(false).accessibilityLevel('no')
+  private FileLineDecoration(row: DesktopFileNavigatorRow) {
+    Row({ space: 5 }) {
+      if (row.directory) {
+        Image(row.expanded ? $r('app.media.dsh_sidebar_folder_open') : $r('app.media.dsh_sidebar_workspace'))
+          .width(16).height(16).supportSvg2(true).draggable(false).accessibilityLevel('no')
+      } else {
+        Image(desktopFileTypeIcon(row.name)).width(16).height(16).supportSvg2(true)
+          .draggable(false).accessibilityLevel('no')
+      }
+      Column({ space: 2 }) {
+        if (row.spans !== undefined) {
+          Text() {
+            ForEach(row.spans, (span: DesktopFileNameSpan): void => {
+              if (span.highlight) {
+                Span(span.text).textBackgroundStyle({ color: $r('app.color.workspace_selection'), radius: 3 })
+              } else {
+                Span(span.text)
+              }
+            }, (_span: DesktopFileNameSpan, index: number): string => String(index))
+          }.fontSize(14).fontColor($r('sys.color.font_primary'))
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
         } else {
-          Image(desktopFileTypeIcon(row.name)).width(16).height(16).supportSvg2(true)
-            .draggable(false).accessibilityLevel('no')
+          Text(row.name).fontSize(14).fontColor($r('sys.color.font_primary'))
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
         }
-        Column({ space: 2 }) {
-          if (row.spans !== undefined) {
-            Text() {
-              ForEach(row.spans, (span: DesktopFileNameSpan): void => {
-                if (span.highlight) {
-                  Span(span.text).textBackgroundStyle({ color: $r('app.color.workspace_selection'), radius: 3 })
-                } else {
-                  Span(span.text)
-                }
-              }, (_span: DesktopFileNameSpan, index: number): string => String(index))
-            }.fontSize(14).fontColor($r('sys.color.font_primary'))
-              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
-          } else {
-            Text(row.name).fontSize(14).fontColor($r('sys.color.font_primary'))
-              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
-          }
-        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-        if (row.loading) {
-          LoadingProgress().width(14).height(14)
-        }
-      }.width('100%')
-    }
-    .key((row.spans === undefined ? 'desktopWorkspaceFile-' : 'desktopFileSearchResult-') + row.path)
-    .width('100%').constraintSize({ minHeight: FILE_ROW_HEIGHT }).padding({ left: 10 + Math.min(row.depth, 12) * 12, right: 8 })
-    .borderRadius(8).backgroundColor(this.navigatorCurrent === row.path ?
-      $r('app.color.workspace_selection') : Color.Transparent)
-    .accessibilitySelected(this.navigatorCurrent === row.path).focusable(true).tabIndex(0).focusOnTouch(false)
-    .onMouse((event: MouseEvent): void => { this.fileMenuMouse(event, this.fileTarget(row), FILE_ROW_HEIGHT); })
-    .onKeyEvent((event: KeyEvent): boolean => this.fileMenuKey(event, this.fileTarget(row)))
-    .priorityGesture(LongPressGesture({ duration: 420 }).allowedTypes([SourceTool.Finger, SourceTool.Pen])
-      .onAction((event: GestureEvent): void => { this.fileMenuTouch(event, this.fileTarget(row), FILE_ROW_HEIGHT); }))
-    .bindContextMenu(this.fileMenu?.target.key === this.fileTarget(row).key,
-      this.FileContextMenu(), this.fileContextOptions(this.fileTarget(row).key))
-    .onClick((): void => {
-      this.cancelFileMenu();
-      if (row.directory || this.onOpenFile === undefined) { this.select(row); }
-      else { this.onOpenFile(row.path, row.name); }
-    })
+      }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+      if (row.loading) {
+        LoadingProgress().width(14).height(14)
+      }
+    }.width('100%').height(FILE_ROW_HEIGHT).padding({ left: 10 + Math.min(row.depth, 12) * 12, right: 8 })
+      .hitTestBehavior(HitTestMode.None).accessibilityLevel('no-hide-descendants')
+  }
+
+  @Builder
+  private FileLine(row: DesktopFileNavigatorRow) {
+    Stack({ alignContent: Alignment.Start }) {
+      // Use a labeled Button for focus. Draw the richer row as its sibling.
+      Button(row.name, { type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL })
+        .key((row.spans === undefined ? 'desktopWorkspaceFile-' : 'desktopFileSearchResult-') + row.path)
+        .id(this.navigatorRowFocusId(row.path))
+        .width('100%').height(FILE_ROW_HEIGHT).padding(0).fontColor(Color.Transparent)
+        .borderRadius(8).backgroundColor(this.navigatorCurrent === row.path ?
+          $r('app.color.workspace_selection') : Color.Transparent)
+        .accessibilityText(row.name).accessibilitySelected(this.navigatorCurrent === row.path).focusable(true).tabIndex(0).focusOnTouch(false)
+        .onMouse((event: MouseEvent): void => { this.fileMenuMouse(event, this.fileTarget(row), FILE_ROW_HEIGHT); })
+        .onKeyPreIme((event: KeyEvent): boolean => this.moveNavigatorFocus(event, row.path))
+        .onKeyEvent((event: KeyEvent): boolean => this.fileMenuKey(event, this.fileTarget(row)))
+        .priorityGesture(LongPressGesture({ duration: 420 }).allowedTypes([SourceTool.Finger, SourceTool.Pen])
+          .onAction((event: GestureEvent): void => { this.fileMenuTouch(event, this.fileTarget(row), FILE_ROW_HEIGHT); }))
+        .bindContextMenu(this.fileMenu?.target.key === this.fileTarget(row).key,
+          this.FileContextMenu(), this.fileContextOptions(this.fileTarget(row).key))
+        .onClick((): void => {
+          this.cancelFileMenu();
+          if (row.directory || this.onOpenFile === undefined) { this.select(row); }
+          else { this.onOpenFile(row.path, row.name); }
+        })
+      this.FileLineDecoration(row)
+    }.width('100%').height(FILE_ROW_HEIGHT)
   }
 
   private rowKey(row: DesktopFileNavigatorRow): string {
@@ -1188,7 +1260,7 @@ export struct DesktopFilesPane {
         Text('工作区没有文件').fontSize(13).fontColor($r('sys.color.font_secondary')).padding(12)
       }
       List({ scroller: this.navigatorScroller }) {
-        ForEach(this.navigatorView.query.trim() ? this.navigatorView.matches : this.navigatorView.rows, (row: DesktopFileNavigatorRow): void => {
+        ForEach(this.navigatorRows(), (row: DesktopFileNavigatorRow): void => {
           ListItem() { this.FileLine(row) }
         }, (row: DesktopFileNavigatorRow): string => this.rowKey(row))
         if (this.navigatorView.query.trim() && this.navigatorView.found?.truncated) {
