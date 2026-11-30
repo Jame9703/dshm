@@ -224,6 +224,7 @@ export struct DesktopPluginsPane {
   private versionRegistry?: string | null;
   private maintenanceDialog: number = -1;
   private maintenanceOpening: boolean = false;
+  private registryUpdateTarget?: DesktopPluginRow;
   private removalTarget?: DesktopPluginRow;
   private marketSourcesRead: number = 0;
   private marketSourcesDialog: number = -1;
@@ -1260,14 +1261,16 @@ export struct DesktopPluginsPane {
     }
   }
 
-  private offerRegistryUpdate(row: DesktopPluginRow, version: string): void {
+  private offerRegistryUpdate(row: DesktopPluginRow, version: string, recommendedOnly: boolean = false): void {
     const current = this.bundles.find((item: DesktopPluginRow): boolean => item.id === row.id);
-    if (!this.versionExpanded || !this.canManageCatalog() || this.maintenanceOpening || this.maintenanceDialog >= 0 ||
-      this.installer.busy() || this.busy ||
-      current === undefined || !this.canCheckVersions(current) || current.source !== row.source || current.version !== row.version ||
+    if ((recommendedOnly ? version !== this.recommendedVersion : !this.versionExpanded) ||
+      !this.canManageCatalog() || this.detailName !== row.id || this.maintenanceOpening || this.maintenanceDialog >= 0 ||
+      this.installer.busy() || this.busy || current === undefined || current.readOnly ||
+      !this.canCheckVersions(current) || current.source !== row.source || current.version !== row.version ||
       this.versionOwner !== row.id || this.versionInstalled !== row.version ||
       !this.visibleVersions().some((info: DesktopPluginVersionEntry): boolean => info.version === version && info.installable)) { return; }
     if (this.maintenance.offerUpdate(row.id, row.title, this.versionInstalled, version, this.versionRegistry)) {
+      this.registryUpdateTarget = current;
       this.openMaintenance();
     }
   }
@@ -1317,11 +1320,13 @@ export struct DesktopPluginsPane {
         backgroundColor: material === undefined ? $r('app.color.workspace_panel') : undefined,
         onWillDismiss: (action): void => {
           if (removal) { this.removalTarget = undefined; }
+          if (this.registryUpdateTarget !== undefined) { this.maintenance.close(); }
           if (removal || this.maintenance.phase !== 'running') { action.dismiss(); }
         },
         onDidDisappear: (): void => {
           disappeared = true;
           this.maintenanceDialog = -1;
+          this.registryUpdateTarget = undefined;
           this.removalTarget = undefined;
           this.maintenance.close();
         }
@@ -1332,6 +1337,7 @@ export struct DesktopPluginsPane {
       }
     } catch (_) {
       this.maintenance.close();
+      this.registryUpdateTarget = undefined;
       this.removalTarget = undefined;
       if (this.active) { prompt.showToast({ message: $r('app.string.desktop_plugin_install_open_failed') }); }
     } finally {
@@ -1341,13 +1347,14 @@ export struct DesktopPluginsPane {
 
   private closeMaintenance(): void {
     if (this.maintenance.action === 'remove') { this.removalTarget = undefined; }
+    if (this.registryUpdateTarget !== undefined) { this.maintenance.close(); }
     if (this.maintenanceDialog >= 0) {
       this.getUIContext().getPromptAction().closeCustomDialog(this.maintenanceDialog);
     }
   }
 
   private async confirmMaintenance(): Promise<void> {
-    if (!this.canManageCatalog()) { return; }
+    if (!this.canManageCatalog() || this.maintenance.phase !== 'confirm') { return; }
     const name = this.maintenance.name;
     const current = this.bundles.find((row: DesktopPluginRow): boolean => row.id === name);
     if (this.maintenance.action === 'remove') {
@@ -1359,9 +1366,13 @@ export struct DesktopPluginsPane {
     const catalogChanged = catalog !== undefined && (current === undefined || !this.hasCatalogUpdate(current) ||
       current.version !== catalog.fromVersion || current.source !== catalog.fromSource ||
       current.installSpec !== catalog.targetSpec || current.installVersion !== this.maintenance.toVersion);
-    if (catalogChanged || (catalog === undefined && this.detailName === name && (!registry || this.versionOwner !== name ||
-      this.versionInstalled !== this.maintenance.fromVersion || !this.versions.some((entry: DesktopPluginVersionEntry): boolean =>
-        entry.installable && entry.version === this.maintenance.toVersion)))) {
+    const target = this.registryUpdateTarget;
+    const registryChanged = target !== undefined && (!registry || current === undefined || current.readOnly ||
+      this.detailName !== target.id || current.id !== target.id || current.source !== target.source ||
+      current.version !== target.version || this.versionOwner !== name || this.versionInstalled !== target.version ||
+      !this.versions.some((entry: DesktopPluginVersionEntry): boolean =>
+        entry.installable && entry.version === this.maintenance.toVersion));
+    if (catalogChanged || registryChanged) {
       this.closeMaintenance();
       this.getUIContext().getPromptAction().showToast({ message: $r('app.string.desktop_plugin_updates_stale') });
       return;
@@ -1634,6 +1645,9 @@ export struct DesktopPluginsPane {
           .enabled(!this.busy && !this.installer.busy() && this.maintenance.phase !== 'running')
           .onClick((): void => { this.offerCatalogUpdate(row); })
       }
+      if (this.versionOwner === row.id && this.versionInstalled === row.version && this.recommendedVersion) {
+        this.RecommendedVersionAction(row, this.recommendedVersion)
+      }
       if (this.canCheckVersions(row)) {
         Button($r('app.string.desktop_plugin_maintenance_check'), { buttonStyle: ButtonStyleMode.TEXTUAL })
           .key('desktopPluginCheckVersions-' + row.id).enabled(!this.busy && !this.versionChecking &&
@@ -1677,6 +1691,20 @@ export struct DesktopPluginsPane {
         this.VersionRows(row)
       }
     }
+  }
+
+  @Builder
+  private RecommendedVersionAction(row: DesktopPluginRow, version: string) {
+    Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.EMPHASIZED }) {
+      Row({ space: 5 }) {
+        Image($r('app.media.dsh_browser_refresh_outline')).width(13).height(13).supportSvg2(true)
+          .fillColor(Color.White).draggable(false).accessibilityLevel('no')
+        Text($r('app.string.desktop_plugin_maintenance_update_to', version)).fontSize(13).fontColor(Color.White)
+      }
+    }.key('desktopPluginRecommendedUpdate-' + row.id).height(32).borderRadius(8)
+      .accessibilityText($r('app.string.desktop_plugin_maintenance_update_to', version))
+      .enabled(!row.readOnly && !this.busy && !this.installer.busy() && this.maintenance.phase !== 'running')
+      .onClick((): void => { this.offerRegistryUpdate(row, version, true); })
   }
 
   @Builder
@@ -1728,7 +1756,7 @@ export struct DesktopPluginsPane {
               version.version) : $r('app.string.desktop_plugin_maintenance_update_action'),
               { buttonStyle: version.version === this.recommendedVersion ? ButtonStyleMode.EMPHASIZED : ButtonStyleMode.TEXTUAL })
               .key('desktopPluginUpdateVersion-' + version.version)
-              .enabled(!this.busy && !this.installer.busy() && this.maintenance.phase !== 'running')
+              .enabled(!row.readOnly && !this.busy && !this.installer.busy() && this.maintenance.phase !== 'running')
               .onClick((): void => { this.offerRegistryUpdate(row, version.version); })
           }
         }.width('100%').padding(8)

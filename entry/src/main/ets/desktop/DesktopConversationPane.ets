@@ -2852,8 +2852,15 @@ export struct DesktopConversationPane {
         item.assistantBlocks)
     } else if (item.artifacts !== undefined) {
       DesktopArtifactsPane({ host: this.host, sessionId: this.snapshot?.sessionId ?? '',
+        directory: this.snapshot?.workingDirectory ?? this.sessionDirectory,
+        canAddReference: this.subagentCanSend() && this.acceptsAttachments() && this.composerControlsVisible(),
         contentMaxWidth: this.transcriptContentWidth(), artifacts: item.artifacts, showCodeDiff: this.developerTools,
         onFile: this.onArtifactFile, onFileAction: this.onArtifactAction,
+        onReferenceAction: (owner: string, action: DesktopReferenceAction, path: string, name: string): void => {
+          if (owner === this.sessionId && owner === this.snapshot?.sessionId && !this.showTrajectory) {
+            this.onReferenceFileAction(action, path, name);
+          }
+        },
         onReview: this.onChanges })
     } else if (item.cordis !== undefined) {
       DesktopCordisCardView({ runtime: this.cordis, card: item.cordis,

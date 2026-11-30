@@ -219,6 +219,7 @@ export struct DesktopTerminalShellPicker {
     }.key(this.controlKey).width(this.buttonWidth).height(this.buttonHeight).padding(0).borderRadius(4)
       .focusOnTouch(false).enabled(this.pickerEnabled && this.host !== undefined && this.sessionId.length > 0)
       .accessibilityText($r('app.string.desktop_terminal_chrome_shell')).accessibilitySelected(this.open)
+      .hitTestBehavior(HitTestMode.Block)
       .onClick((): void => {
         if (this.open) { this.invalidate(); }
         else {
@@ -249,34 +250,41 @@ export struct DesktopTerminalGuide {
 
   build() {
     Column({ space: 8 }) {
-      Row({ space: 4 }) {
-        Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-          Row({ space: 14 }) {
-            Image($r('app.media.dsh_terminal_guide_artwork')).width(this.compact ? 22 : 26)
-              .height(this.compact ? 22 : 26).supportSvg2(true).draggable(false).accessibilityLevel('no')
-            Column({ space: 3 }) {
-              Text($r('app.string.desktop_terminal_chrome_new')).width('100%').fontSize(14).lineHeight(20)
-                .fontColor($r('sys.color.font_primary')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-              if (!this.compact) {
-                Text($r('app.string.desktop_terminal_chrome_description')).width('100%').fontSize(11).lineHeight(15)
-                  .fontColor($r('sys.color.font_tertiary')).maxLines(1)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis })
-              }
-            }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-          }.width('100%')
-        }.key(this.createKey).padding(0).borderRadius(6).layoutWeight(1)
-          .constraintSize({ minHeight: this.compact ? 28 : 36 }).focusOnTouch(false)
+      Stack({ alignContent: Alignment.Center }) {
+        Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL })
+          .key(this.createKey).width('100%').height(this.compact ? 56 : 66).padding(0).borderRadius(20)
+          .focusOnTouch(false)
           .enabled(this.canCreate && !this.loading && !this.busy && this.problem.length === 0)
           .accessibilityText($r('app.string.desktop_terminal_chrome_new'))
           .accessibilityDescription($r('app.string.desktop_terminal_chrome_description'))
           .onClick(this.onCreate)
-        DesktopTerminalShellPicker({ host: this.host, sessionId: this.sessionId, origin: this.origin,
-          pickerEnabled: this.canCreate && !this.busy, controlKey: this.shellKey, onLaunch: this.onShellCreate })
-        if (this.shortcutText.length > 0) {
-          Text(this.shortcutText).key('desktopTerminalGuideShortcut').fontSize(11)
-            .fontColor($r('sys.color.font_tertiary')).padding({ left: 4 }).maxLines(1)
-        }
-      }.width('100%').constraintSize({ minHeight: 56 }).padding({ left: 20, right: 20, top: 14, bottom: 14 })
+        Row({ space: 14 }) {
+          Stack() {
+            Image($r('app.media.dsh_terminal_guide_artwork')).width(this.compact ? 22 : 26)
+              .height(this.compact ? 22 : 26).supportSvg2(true).draggable(false).accessibilityLevel('no')
+          }.width(26).height(26).hitTestBehavior(HitTestMode.None)
+          Column({ space: 3 }) {
+            Row({ space: 4 }) {
+              Text($r('app.string.desktop_terminal_chrome_new')).key(this.createKey + '-title').fontSize(14).lineHeight(20)
+                .fontColor($r('sys.color.font_primary')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+                .flexShrink(1).hitTestBehavior(HitTestMode.None)
+              DesktopTerminalShellPicker({ host: this.host, sessionId: this.sessionId, origin: this.origin,
+                pickerEnabled: this.canCreate && !this.busy, controlKey: this.shellKey,
+                buttonWidth: 20, buttonHeight: 20, onLaunch: this.onShellCreate })
+                .flexShrink(0)
+            }.width('100%').hitTestBehavior(HitTestMode.Transparent)
+            if (!this.compact) {
+              Text($r('app.string.desktop_terminal_chrome_description')).width('100%').fontSize(11).lineHeight(15)
+                .fontColor($r('sys.color.font_tertiary')).maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis }).hitTestBehavior(HitTestMode.None)
+            }
+          }.alignItems(HorizontalAlign.Start).layoutWeight(1).hitTestBehavior(HitTestMode.Transparent)
+          if (this.shortcutText.length > 0) {
+            Text(this.shortcutText).key('desktopTerminalGuideShortcut').fontSize(11)
+              .fontColor($r('sys.color.font_tertiary')).maxLines(1).hitTestBehavior(HitTestMode.None)
+          }
+        }.width('100%').padding({ left: 20, right: 20 }).hitTestBehavior(HitTestMode.Transparent)
+      }.width('100%')
         .border({ width: 0.5, radius: 20, color: $r('app.color.desktop_dock_guide_border') })
         .backgroundColor($r('app.color.desktop_dock_guide_fill'))
       if (this.loading || this.busy) {

@@ -30,6 +30,7 @@ export struct DesktopApprovalCard {
   onAlways: (id: string) => void = (_id: string): void => {};
   @State private riskVisible: boolean = false;
   @State private riskPinned: boolean = false;
+  @State private rejectHovered: boolean = false;
   @State private riskViewportWidth: number = 0;
   @State private riskViewportHeight: number = 420;
 
@@ -61,6 +62,10 @@ export struct DesktopApprovalCard {
 
   private canAnswer(): boolean {
     return this.requestId.length > 0 && !this.submitting;
+  }
+
+  private rejectHoverActive(): boolean {
+    return this.rejectHovered && this.canAnswer();
   }
 
   private decide(choice: DesktopApprovalFocus): void {
@@ -385,10 +390,13 @@ export struct DesktopApprovalCard {
       justifyContent: FlexAlign.End, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
       Button($r('app.string.desktop_approval_reject'), { type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL })
         .key(this.application === undefined ? 'desktopApprovalReject' : 'desktopCuaApprovalReject')
-        .height(36).padding({ left: 14, right: 14 }).fontSize(14).constraintSize({ maxWidth: '100%' })
-        .fontColor($r('sys.color.font_primary'))
-        .border({ width: 0.5, radius: 8, color: $r('app.color.workspace_border') })
+        .height(36).padding({ left: 14, right: 14 }).fontSize(14).borderRadius(8).constraintSize({ maxWidth: '100%' })
+        .fontColor(this.rejectHoverActive() ? $r('app.color.desktop_approval_reject_hover_ink') : $r('sys.color.font_primary'))
+        .backgroundColor(this.rejectHoverActive() ? $r('app.color.desktop_approval_reject_hover_background') : Color.Transparent)
+        .border({ width: 0.5, radius: 8, color: this.rejectHoverActive() ? Color.Transparent : $r('app.color.workspace_border') })
         .enabled(this.canAnswer()).focusOnTouch(false)
+        .hoverEffect(HoverEffect.None)
+        .onHover((hovered: boolean): void => { this.rejectHovered = hovered; })
         .onBlur((): void => { this.cancelApprovalKey(); })
         .onKeyEvent((event: KeyEvent): boolean => this.handleApprovalKey(event, 'reject'))
         .onClick((event: ClickEvent): void => { this.handleApprovalClick(event, 'reject'); })

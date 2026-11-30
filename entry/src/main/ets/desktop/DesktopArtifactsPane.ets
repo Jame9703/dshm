@@ -1,35 +1,168 @@
+import { KeyCode } from '@kit.InputKit';
+import { getString } from 'connection';
+import { WORKSPACE_FILES_STAT_ENDPOINT } from 'dshcompat';
+import { copyText, mimeTypeForName } from 'platform';
 import {
   desktopAppliedSummary, DesktopChangedFile, DesktopChangeSummary, DesktopChangeTarget, DesktopDeliveredFile,
   DesktopTurnArtifacts
 } from './DesktopArtifacts';
 import { DesktopHostActions } from './DesktopHostActions';
 import { desktopMenuOptions } from './DesktopMenuOptions';
+import { DesktopFileContextAction, DesktopFileContextItem, desktopFileContextCopyPath,
+  desktopFileContextPathItems, desktopFileContextTransferItems } from './DesktopFileContextModel';
+import { desktopMarkdownFileMenuIcon, desktopMarkdownFileMenuTitle,
+  desktopMarkdownReferenceAction } from './DesktopMarkdownFileMenu';
+import { DesktopReferenceAction } from './DesktopReferenceActions';
 
 const COLLAPSED_FILES: number = 4;
+
+interface DesktopDeliveryContext {
+  generation: number;
+  owner: string;
+  host: DesktopHostActions;
+  file: DesktopDeliveredFile;
+  absolutePath: string;
+  copyPath: string;
+  offset: Position;
+}
 
 @Component
 export struct DesktopArtifactsPane {
   @Prop contentMaxWidth: number = 712;
   host?: DesktopHostActions;
-  @Prop sessionId: string = '';
+  @Prop @Watch('dismissDeliveryContext') sessionId: string = '';
+  @Prop @Watch('dismissDeliveryContext') directory: string = '';
+  @Prop canAddReference: boolean = false;
   @Prop @Watch('reload') artifacts: DesktopTurnArtifacts | undefined = undefined;
   @Prop @Watch('reload') showCodeDiff: boolean = true;
   onFile: (path: string, name: string) => void = (_path: string, _name: string): void => {};
   onFileAction: (path: string, name: string, reveal: boolean) => void =
     (_path: string, _name: string, _reveal: boolean): void => {};
   onReview: (target: DesktopChangeTarget) => void = (_target: DesktopChangeTarget): void => {};
+  onReferenceAction: (owner: string, action: DesktopReferenceAction, path: string, name: string) => void =
+    (_owner: string, _action: DesktopReferenceAction, _path: string, _name: string): void => {};
 
   @State private summary: DesktopChangeSummary | undefined = undefined;
   @State private expandedFiles: boolean = false;
   @State private expandedChanges: boolean = false;
+  @State private deliveryContext?: DesktopDeliveryContext = undefined;
+  private deliveryAction?: DesktopFileContextAction;
+  private deliveryContextGeneration: number = 0;
+  private mounted: boolean = false;
   private revision: number = 0;
 
   aboutToAppear(): void {
+    this.mounted = true;
     this.reload();
   }
 
   aboutToDisappear(): void {
+    this.mounted = false;
+    this.dismissDeliveryContext();
     this.revision++;
+  }
+
+  private dismissDeliveryContext(): void {
+    this.deliveryContextGeneration++;
+    this.deliveryContext = undefined;
+    this.deliveryAction = undefined;
+  }
+
+  private deliveryExists(file: DesktopDeliveredFile): boolean {
+    return this.artifacts?.files.some((row: DesktopDeliveredFile): boolean =>
+      row.id === file.id && row.path === file.path) === true;
+  }
+
+  private async showDeliveryContext(file: DesktopDeliveredFile, offset: Position): Promise<void> {
+    const owner = this.sessionId;
+    const host = this.host;
+    if (!this.mounted || !owner || host === undefined || !file.path || file.path.includes('\0') ||
+      !this.deliveryExists(file)) { return; }
+    this.dismissDeliveryContext();
+    const generation = this.deliveryContextGeneration;
+    const result = await host.call(WORKSPACE_FILES_STAT_ENDPOINT, { 'workspaceFileScopeId': owner, 'path': file.path })
+      .catch((): undefined => undefined);
+    if (!this.mounted || this.deliveryContextGeneration !== generation || owner !== this.sessionId || host !== this.host ||
+      !this.deliveryExists(file)) { return; }
+    const absolute = result?.ok ? getString(result.value, 'absolutePath') ?? '' : '';
+    const verified = absolute.includes('\0') ? '' : absolute;
+    this.deliveryContext = { generation: generation, owner: owner, host: host, file: file, absolutePath: verified,
+      copyPath: verified || desktopFileContextCopyPath(this.directory, file.path) || file.path, offset: offset };
+  }
+
+  private async finishDeliveryContext(generation: number): Promise<void> {
+    const menu = this.deliveryContext;
+    if (menu === undefined || menu.generation !== generation) { return; }
+    const action = this.deliveryAction;
+    this.dismissDeliveryContext();
+    if (!this.mounted || menu.owner !== this.sessionId || menu.host !== this.host || action === undefined ||
+      !this.deliveryExists(menu.file)) { return; }
+    if (action === DesktopFileContextAction.COPY_PATH) {
+      if (await copyText(menu.copyPath) && this.mounted && menu.owner === this.sessionId && menu.host === this.host) {
+        this.getUIContext().getPromptAction().showToast({ message: $r('app.string.desktop_file_context_copied') });
+      }
+    } else if (action !== DesktopFileContextAction.ADD_TO_CHAT || this.canAddReference) {
+      this.onReferenceAction(menu.owner, desktopMarkdownReferenceAction(action), menu.file.path, menu.file.name);
+    }
+  }
+
+  private deliveryMenuOptions(file: DesktopDeliveredFile): ContextMenuOptions {
+    const material = desktopMenuOptions(Placement.BottomLeft).systemMaterial;
+    const menu = this.deliveryContext;
+    if (menu === undefined || menu.file.id !== file.id) { return { placement: Placement.BottomLeft, systemMaterial: material }; }
+    return { placement: Placement.BottomLeft, systemMaterial: material, offset: menu.offset,
+      onDisappear: (): void => { this.finishDeliveryContext(menu.generation); } };
+  }
+
+  private deliveryMenuMouse(event: MouseEvent, file: DesktopDeliveredFile): void {
+    if (event.button !== MouseButton.Right) { return; }
+    if (event.action === MouseAction.Press) { event.stopPropagation(); }
+    else if (event.action === MouseAction.Release) {
+      event.stopPropagation();
+      this.showDeliveryContext(file, { x: event.x, y: event.y - Number(event.target.area.height) });
+    }
+  }
+
+  private deliveryMenuKey(event: KeyEvent, file: DesktopDeliveredFile): boolean {
+    if (event.type !== KeyType.Down || event.metaKey === 1 || event.getModifierKeyState?.(['Alt']) === true ||
+      event.getModifierKeyState?.(['Ctrl']) === true || !(event.keyCode === KeyCode.KEYCODE_MENU ||
+        (event.keyCode === KeyCode.KEYCODE_F10 && event.getModifierKeyState?.(['Shift']) === true))) { return false; }
+    event.stopPropagation();
+    this.showDeliveryContext(file, { x: 0, y: 0 });
+    return true;
+  }
+
+  private deliveryNativeAvailable(): boolean {
+    return this.deliveryContext?.absolutePath.startsWith('/') === true &&
+      this.getUIContext().getSharedLocalStorage()?.get<Object>('dshDesktopPreviewContext') !== undefined;
+  }
+
+  @Builder
+  private DeliveryMenuItem(action: DesktopFileContextAction, enabled: boolean) {
+    MenuItem({ content: desktopMarkdownFileMenuTitle(action), startIcon: desktopMarkdownFileMenuIcon(action) })
+      .key('desktopDeliveryFileContext-' + action).enabled(enabled)
+      .onChange((_selected: boolean): void => { this.deliveryAction = action; })
+  }
+
+  @Builder
+  private DeliveryMenu() {
+    Menu() {
+      MenuItemGroup() {
+        ForEach(desktopFileContextPathItems(false, this.deliveryNativeAvailable(), !!this.deliveryContext?.absolutePath,
+          !!this.deliveryContext?.copyPath), (item: DesktopFileContextItem): void => {
+          this.DeliveryMenuItem(item.action, item.enabled)
+        }, (item: DesktopFileContextItem): string => item.action)
+      }
+      MenuItemGroup() {
+        ForEach(desktopFileContextTransferItems(mimeTypeForName(this.deliveryContext?.file.path ?? '').startsWith('image/'),
+          this.deliveryNativeAvailable(), this.deliveryNativeAvailable()), (item: DesktopFileContextItem): void => {
+          this.DeliveryMenuItem(item.action, item.enabled)
+        }, (item: DesktopFileContextItem): string => item.action)
+      }
+      MenuItemGroup() {
+        this.DeliveryMenuItem(DesktopFileContextAction.ADD_TO_CHAT, this.canAddReference && !!this.deliveryContext?.absolutePath)
+      }
+    }.width(216)
   }
 
   private async reload(): Promise<void> {
@@ -126,8 +259,19 @@ export struct DesktopArtifactsPane {
           }.layoutWeight(1).alignItems(HorizontalAlign.Start)
         }.width('100%')
       }
-      .layoutWeight(1).borderRadius(8).padding(9).accessibilityDescription(`在侧边栏预览 ${file.path}`)
-      .onClick((): void => { this.onFile(file.path, file.name); })
+      .key('desktopDeliveredFile-' + file.id).layoutWeight(1).borderRadius(8).padding(9)
+      .accessibilityDescription(`在侧边栏预览 ${file.path}`)
+      .onMouse((event: MouseEvent): void => { this.deliveryMenuMouse(event, file); })
+      .onKeyEvent((event: KeyEvent): boolean => this.deliveryMenuKey(event, file))
+      .priorityGesture(LongPressGesture({ duration: 420 }).allowedTypes([SourceTool.Finger, SourceTool.Pen])
+        .onAction((event: GestureEvent): void => {
+          const point = event.fingerList[0];
+          if (point !== undefined) {
+            this.showDeliveryContext(file, { x: point.localX, y: point.localY - Number(event.target.area.height) });
+          }
+        }))
+      .bindContextMenu(this.deliveryContext?.file.id === file.id, this.DeliveryMenu(), this.deliveryMenuOptions(file))
+      .onClick((): void => { this.dismissDeliveryContext(); this.onFile(file.path, file.name); })
       Button('⋯', { buttonStyle: ButtonStyleMode.TEXTUAL }).width(32).padding(0)
         .accessibilityDescription(`${file.name} 操作`).bindMenu(this.fileOptions(file), desktopMenuOptions(Placement.BottomRight))
     }
