@@ -88,6 +88,12 @@ const TABLE_COLUMN_MAX: number = 320;
 const TABLE_PAD_X: number = 16;
 const TABLE_PAD_Y: number = 10;
 
+interface MarkdownPreviewTableLink {
+  table: string;
+  left: number;
+  top: number;
+}
+
 interface MarkdownInlineImage {
   version: number;
   uri?: string;
@@ -239,6 +245,7 @@ export struct MarkdownRenderer {
 
   @State blocks: MdBlock[] = [];
   @State private tableViewports: Map<string, number> = new Map();
+  private readonly previewTableScrollers = new Map<string, Scroller>();
   @State private crossBlockSelection: boolean = false;
   @State private unwrappedCode: Set<string> = new Set();
   @State private copiedCode: Set<string> = new Set();
@@ -1366,6 +1373,7 @@ export struct MarkdownRenderer {
 
   private resetPreviewLinkFocus(): void {
     ++this.previewLinkGeneration;
+    this.previewTableScrollers.clear();
     this.previewLinkRows = undefined;
     this.previewLinkFrames = undefined;
     this.previewLinkAreas = undefined;
@@ -1475,7 +1483,7 @@ export struct MarkdownRenderer {
   }
 
   @Builder
-  private PreviewLinkTarget(id: string, key: string, span: number, generation: number) {
+  private PreviewLinkTarget(id: string, key: string, span: number, generation: number, table?: MarkdownPreviewTableLink) {
     if (this.previewLinkArea(key, span) !== undefined) {
       // Text has no default Space activation. The original span still owns pointer clicks.
       Text('')
@@ -1484,12 +1492,13 @@ export struct MarkdownRenderer {
         .focusBox({ strokeWidth: LengthMetrics.vp(0) })
         .width(this.previewLinkArea(key, span)?.fragments[0]?.width ?? 0)
         .height(this.previewLinkArea(key, span)?.fragments[0]?.height ?? 0)
-        .position({ x: this.previewLinkArea(key, span)?.fragments[0]?.x ?? 0,
-          y: this.previewLinkArea(key, span)?.fragments[0]?.y ?? 0 })
+        .position({ x: (this.previewLinkArea(key, span)?.fragments[0]?.x ?? 0) + (table?.left ?? 0),
+          y: (this.previewLinkArea(key, span)?.fragments[0]?.y ?? 0) + (table?.top ?? 0) })
         .onFocus((): void => {
           if (this.currentPreviewLink(id, key, span, generation)) {
             this.focusedPreviewLink = id;
             this.pressedPreviewLink = '';
+            if (table !== undefined) { this.revealPreviewTableLink(id, key, span, generation, table.table); }
           }
         })
         .onBlur((): void => {
@@ -1501,7 +1510,8 @@ export struct MarkdownRenderer {
         .onKeyPreIme((event: KeyEvent): boolean => this.previewLinkKey(event, id, key, span, generation))
       if (this.focusedPreviewLink === id) {
         ForEach(this.previewLinkArea(key, span)?.fragments ?? [], (fragment: MarkdownPreviewLinkRect, position: number): void => {
-          Row().width(fragment.width).height(fragment.height).position({ x: fragment.x, y: fragment.y })
+          Row().width(fragment.width).height(fragment.height)
+            .position({ x: fragment.x + (table?.left ?? 0), y: fragment.y + (table?.top ?? 0) })
             .border({ width: 1, color: $r('sys.color.ohos_id_color_activated'), radius: 2 })
             .key(id + '-fragment-' + position).id(id + '-fragment-' + position)
             .hitTestBehavior(HitTestMode.None).accessibilityLevel('no')
@@ -1836,18 +1846,59 @@ export struct MarkdownRenderer {
     return TextAlign.Start;
   }
 
+  private previewTableViewportId(index: string): string {
+    return this.previewLinkFocusScope && !this.streaming ?
+      'desktopMarkdownPreviewTableViewport-' + this.previewLinkFocusScope + '-' + index : '';
+  }
+
+  private previewTableScroller(index: string): Scroller | undefined {
+    if (!this.previewTableViewportId(index)) { return undefined; }
+    const existing = this.previewTableScrollers.get(index);
+    if (existing !== undefined) { return existing; }
+    const scroller = new Scroller();
+    this.previewTableScrollers.set(index, scroller);
+    return scroller;
+  }
+
+  private revealPreviewTableLink(id: string, key: string, span: number, generation: number, index: string): void {
+    const ui = this.getUIContext();
+    // Let the built-in focus scrolling run before measuring the remaining horizontal displacement.
+    ui.postFrameCallback(new StartupFrameCallback((): void => {
+      if (!this.currentPreviewLink(id, key, span, generation) || this.focusedPreviewLink !== id) { return; }
+      const viewportId = this.previewTableViewportId(index);
+      const scroller = this.previewTableScrollers.get(index);
+      if (!viewportId || scroller === undefined) { return; }
+      try {
+        const components = ui.getComponentUtils();
+        const viewport = components.getRectangleById(viewportId);
+        const target = components.getRectangleById(id);
+        if (viewport.size.width <= 0 || target.size.width <= 0) { return; }
+        const left = target.windowOffset.x - viewport.windowOffset.x;
+        const right = left + target.size.width - viewport.size.width;
+        const delta = left < 0 || target.size.width > viewport.size.width ? left : Math.max(0, right);
+        if (!Number.isFinite(delta) || Math.abs(delta) < 0.5) { return; }
+        const current = scroller.currentOffset().xOffset;
+        const next = Math.max(0, current + ui.px2vp(delta));
+        if (Number.isFinite(next) && next !== current) {
+          scroller.scrollTo({ xOffset: next, yOffset: 0, animation: false });
+        }
+      } catch (_) {}
+    }));
+  }
+
   @Builder
   private markdownTable(table: MdTable, index: string, widths: number[]) {
-    Scroll() {
+    Scroll(this.previewTableScroller(index)) {
       Column() {
-        this.markdownTableRow(table.header, table.alignments, widths, 'desktopMarkdownTableHeader-' + index, true)
+        this.markdownTableRow(table.header, table.alignments, widths, 'desktopMarkdownTableHeader-' + index, true, index)
         ForEach(table.rows, (row: MdTableCell[], rowIndex: number): void => {
-          this.markdownTableRow(row, table.alignments, widths, 'desktopMarkdownTableCell-' + index + '-' + rowIndex, false)
+          this.markdownTableRow(row, table.alignments, widths, 'desktopMarkdownTableCell-' + index + '-' + rowIndex,
+            false, index)
         }, (row: MdTableCell[], rowIndex: number): string => rowIndex + ':' + widths.join('/') + ':' +
           row.map((cell: MdTableCell): string => cell.text).join('\u0001'))
       }.alignItems(HorizontalAlign.Start)
     }.width('100%').scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Auto).edgeEffect(EdgeEffect.None)
-      .key('desktopMarkdownTable-' + index)
+      .key('desktopMarkdownTable-' + index).id(this.previewTableViewportId(index))
       .onAreaChange((_previous: Area, area: Area): void => {
         const width = Math.round(Number(area.width));
         if (width > 0 && width !== this.tableViewports.get(index)) {
@@ -1859,11 +1910,12 @@ export struct MarkdownRenderer {
   }
 
   @Builder
-  private markdownTableRow(cells: MdTableCell[], alignments: MdTableAlignment[], widths: number[], prefix: string, header: boolean) {
+  private markdownTableRow(cells: MdTableCell[], alignments: MdTableAlignment[], widths: number[], prefix: string,
+    header: boolean, tableIndex: string) {
     Row() {
       ForEach(cells, (cell: MdTableCell, col: number): void => {
         this.markdownTableCell(cell, alignments[col], widths[col], prefix + '-' + col, header,
-          col === 0 ? 0 : TABLE_PAD_X, col === cells.length - 1 && !header ? 0 : TABLE_PAD_X)
+          col === 0 ? 0 : TABLE_PAD_X, col === cells.length - 1 && !header ? 0 : TABLE_PAD_X, tableIndex)
       }, (cell: MdTableCell, col: number): string => col + ':' + widths[col] + ':' + alignments[col] + ':' + cell.text)
     }.alignItems(VerticalAlign.Center)
       .border({ width: { bottom: Border.HAIRLINE }, color: header ? SemanticColor.DIVIDER : $r('app.color.workspace_border') })
@@ -1871,30 +1923,54 @@ export struct MarkdownRenderer {
 
   @Builder
   private markdownTableCell(cell: MdTableCell, alignment: MdTableAlignment, width: number, key: string, header: boolean,
-    left: number, right: number) {
+    left: number, right: number, tableIndex: string) {
     if (this.hasMarkdownImages(cell.spans) || this.hasMath(cell.spans)) {
       Column() {
         this.markdownMedia(cell.spans, header ? FontWeight.Medium : FontWeight.Normal, this.tableFontSize(), key,
           this.tableAlignment(alignment), true)
       }.key(key).width(width).padding({ left: left, right: right, top: TABLE_PAD_Y, bottom: TABLE_PAD_Y })
+    } else if (this.canFocusPreviewLinks(cell.spans)) {
+      this.markdownTableCellWithPreviewLinks(cell, alignment, width, key, header, left, right, tableIndex,
+        this.previewLinkGeneration)
     } else {
-      Text(undefined, this.blockTextOptions(key, cell.spans)) {
-        this.inlineSpans(cell.spans, header ? FontWeight.Medium : FontWeight.Normal, this.tableFontSize(), true, key)
-      }.key(key).width(width).constraintSize({ minHeight: this.tableFontSize() + TABLE_PAD_Y * 2 })
-        .padding({ left: left, right: right, top: TABLE_PAD_Y, bottom: TABLE_PAD_Y })
-        .textAlign(this.tableAlignment(alignment)).fontSize(this.tableFontSize())
-        .lineHeight(this.tableFontSize() + 6).fontColor(this.bodyColor())
-        .copyOption(cell.spans.length === 0 ? CopyOptions.None : CopyOptions.LocalDevice)
-        .editMenuOptions(this.richInlineMenu(cell.spans, key))
-        .onTextSelectionChange((start: number, end: number): void =>
-          this.rememberMentionSelection(key, cell.spans, start, end))
-        .onMouse((event: MouseEvent): void => this.fileMentionMouse(event, cell.spans, key, left, TABLE_PAD_Y))
-        .priorityGesture(LongPressGesture({ duration: 420 }).tag(FILE_MENTION_GESTURE)
-          .onAction((event: GestureEvent): void => this.fileMentionTouch(event, cell.spans, key, left, TABLE_PAD_Y)))
-        .onGestureJudgeBegin((info: GestureInfo, event: BaseGestureEvent): GestureJudgeResult =>
-          this.mentionGesture(info, event, cell.spans, key, left, TABLE_PAD_Y))
-        .bindContextMenu(this.mentionMenu?.key === key, this.MentionMenu(), this.mentionMenuOptions(key))
+      this.markdownTableCellText(cell, alignment, width, key, header, left, right, false)
     }
+  }
+
+  @Builder
+  private markdownTableCellWithPreviewLinks(cell: MdTableCell, alignment: MdTableAlignment, width: number, key: string,
+    header: boolean, left: number, right: number, tableIndex: string, generation: number) {
+    Stack({ alignContent: Alignment.TopStart }) {
+      this.markdownTableCellText(cell, alignment, width, key, header, left, right, true)
+      ForEach(this.previewLinkAreas?.get(key) ?? [], (link: MarkdownPreviewLinkArea): void => {
+        this.PreviewLinkTarget(markdownPreviewLinkId(this.previewLinkFocusScope, key, link.span), key, link.span,
+          generation, { table: tableIndex, left: left, top: TABLE_PAD_Y })
+      }, (link: MarkdownPreviewLinkArea): string => markdownPreviewLinkId(this.previewLinkFocusScope, key, link.span))
+    }.width(width)
+      .onAppear((): void => { this.schedulePreviewLinkLayout(cell.spans, key, generation); })
+      .onAreaChange((_old: Area, _next: Area): void => { this.schedulePreviewLinkLayout(cell.spans, key, generation); })
+      .onDisAppear((): void => { this.removePreviewLinkRow(cell.spans, key, generation); })
+  }
+
+  @Builder
+  private markdownTableCellText(cell: MdTableCell, alignment: MdTableAlignment, width: number, key: string, header: boolean,
+    left: number, right: number, focusLinks: boolean) {
+    Text(undefined, focusLinks ? this.quoteOptions(key, true) : this.blockTextOptions(key, cell.spans)) {
+      this.inlineSpans(cell.spans, header ? FontWeight.Medium : FontWeight.Normal, this.tableFontSize(), true, key)
+    }.key(key).width(width).constraintSize({ minHeight: this.tableFontSize() + TABLE_PAD_Y * 2 })
+      .padding({ left: left, right: right, top: TABLE_PAD_Y, bottom: TABLE_PAD_Y })
+      .textAlign(this.tableAlignment(alignment)).fontSize(this.tableFontSize())
+      .lineHeight(this.tableFontSize() + 6).fontColor(this.bodyColor())
+      .copyOption(cell.spans.length === 0 ? CopyOptions.None : CopyOptions.LocalDevice)
+      .editMenuOptions(this.richInlineMenu(cell.spans, key))
+      .onTextSelectionChange((start: number, end: number): void =>
+        this.rememberMentionSelection(key, cell.spans, start, end))
+      .onMouse((event: MouseEvent): void => this.fileMentionMouse(event, cell.spans, key, left, TABLE_PAD_Y))
+      .priorityGesture(LongPressGesture({ duration: 420 }).tag(FILE_MENTION_GESTURE)
+        .onAction((event: GestureEvent): void => this.fileMentionTouch(event, cell.spans, key, left, TABLE_PAD_Y)))
+      .onGestureJudgeBegin((info: GestureInfo, event: BaseGestureEvent): GestureJudgeResult =>
+        this.mentionGesture(info, event, cell.spans, key, left, TABLE_PAD_Y))
+      .bindContextMenu(this.mentionMenu?.key === key, this.MentionMenu(), this.mentionMenuOptions(key))
   }
 
   /**
