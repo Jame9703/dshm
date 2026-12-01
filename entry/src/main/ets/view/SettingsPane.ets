@@ -434,7 +434,7 @@ export struct SettingsPane {
       .width(this.settingsCompact ? '100%' : 188).height(this.settingsCompact ? 66 : '100%')
       .padding(this.settingsCompact ? { top: 12, bottom: 14 } : { left: 12, right: 12, top: 10 })
       .contentStartOffset(this.settingsCompact ? 16 : 0).contentEndOffset(this.settingsCompact ? 16 : 0)
-      .edgeEffect(EdgeEffect.None).scrollBar(this.settingsCompact ? BarState.Off : BarState.Auto)
+      .edgeEffect(EdgeEffect.None).scrollBar(this.settingsCompact ? BarState.On : BarState.Auto)
       .onAreaChange((previous: Area, current: Area): void => {
         if (previous.width !== current.width || previous.height !== current.height) {
           const selected = this.sections.findIndex((descriptor: PanelDescriptor): boolean => descriptor.id === this.section);
