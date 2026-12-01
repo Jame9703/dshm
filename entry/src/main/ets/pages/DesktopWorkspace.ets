@@ -194,6 +194,19 @@ interface DesktopSidebarRowContext {
   workspace: boolean;
   serial: number;
   offset: Position;
+  /** The exact control that opened the menu, and the only control Esc may focus again. */
+  anchor: string;
+  owner: DesktopWorkspaceData | undefined;
+}
+
+interface DesktopSidebarRowClose {
+  workspace: boolean;
+  id: string;
+  anchor: string;
+  host: string;
+  revision: number;
+  serial: number;
+  owner: DesktopWorkspaceData | undefined;
 }
 
 interface DesktopSessionFeedbackScope {
@@ -449,6 +462,11 @@ struct DesktopWorkspace {
   };
   @State private sidebarRowContext?: DesktopSidebarRowContext = undefined;
   private sidebarRowContextSerial: number = 0;
+  /** Serial of the popup holding keyboard-active focus with autoInactive disabled; -1 means none. */
+  private sidebarRowActivationSerial: number = -1;
+  private sidebarRowClose?: DesktopSidebarRowClose = undefined;
+  private sidebarRowRestoreRevision: number = 0;
+  @State private focusedWorkspaceMenu: string = '';
   private sidebarRowHold?: SidebarRowHold = undefined;
   private sidebarRowClick?: SidebarRowHold = undefined;
   private readonly sidebarContextKeys = new Set<number>();
@@ -674,6 +692,7 @@ struct DesktopWorkspace {
     this.active = false;
     this.pageActive = false;
     this.pageVisible = false;
+    this.dropSidebarRowActivation();
     try { this.readingWindow?.off('windowEvent', this.readingWindowEvent); } catch (_) {}
     this.readingWindow = undefined;
     this.closeAccount();
@@ -720,6 +739,8 @@ struct DesktopWorkspace {
   onPageHide(): void {
     this.composerDraftStore?.flush();
     this.pageVisible = false;
+    this.cancelSidebarRowRestore();
+    this.dropSidebarRowActivation();
     this.pressedFontSizeKeys.clear();
     this.resetShortcutChord();
     this.resetSessionFeedbackNotices();
@@ -837,6 +858,7 @@ struct DesktopWorkspace {
     if (!this.pageActive) {
       return;
     }
+    this.dropSidebarRowActivation();
     this.logExports.reset();
     this.pressedFontSizeKeys.clear();
     this.resetShortcutChord();
@@ -1834,6 +1856,7 @@ struct DesktopWorkspace {
       key === KeyCode.KEYCODE_DPAD_UP || key === KeyCode.KEYCODE_DPAD_DOWN ||
       key === KeyCode.KEYCODE_DPAD_LEFT || key === KeyCode.KEYCODE_DPAD_RIGHT) {
       this.keyboardModality = true;
+      this.cancelSidebarRowRestore();
     }
   }
 
@@ -1841,6 +1864,8 @@ struct DesktopWorkspace {
     // Keep physical focus so a later navigation key can reveal the same focused row.
     this.sidebarFocusAtKeyDown = undefined;
     this.keyboardModality = false;
+    // A real press supersedes any pending Back restore, even on the same anchor.
+    this.cancelSidebarRowRestore();
   }
 
   private sessionRowHover(id: string, hovered: boolean): void {
@@ -1868,18 +1893,252 @@ struct DesktopWorkspace {
     }));
   }
 
-  private sessionRowMenuOptions(id: string): MenuOptions {
-    const options = desktopMenuOptions(Placement.BottomRight);
-    options.aboutToAppear = (): void => { this.menuSessionRow = id; this.requestSessionRowAccess(); };
-    options.onDisappear = (): void => { if (this.menuSessionRow === id) { this.menuSessionRow = ''; } };
+  private sidebarRowMenuId(workspace: boolean, id: string): string {
+    return (workspace ? 'desktopWorkspaceMenu-' : 'desktopSessionMenu-') + id;
+  }
+
+  private sidebarRowMenuShown(workspace: boolean, id: string, anchor: string): boolean {
+    const context = this.sidebarRowContext;
+    return context !== undefined && context.workspace === workspace && context.id === id && context.anchor === anchor;
+  }
+
+  private sidebarRowMenuItemId(index: number): string {
+    const context = this.sidebarRowContext;
+    return 'desktopSidebarMenuItem-' + (context === undefined ? 0 : context.serial) + '-' + index;
+  }
+
+  /** requestFocus returns void and throws when rejected, so report success to the caller. */
+  private requestSidebarRowFocus(key: string): boolean {
+    if (!key) { return false; }
+    try {
+      this.getUIContext().getFocusController().requestFocus(key);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /**
+   * A pointer-opened popup focuses its first enabled item but leaves focus inactive, so the
+   * framework consumes the first ArrowDown. Hold keyboard-active focus with autoInactive off
+   * for this serial only; a late callback for a superseded serial cannot activate a newer popup.
+   */
+  private activateSidebarRowKeyboard(context: DesktopSidebarRowContext): void {
+    if (this.sidebarRowContext?.serial !== context.serial) { return; }
+    this.sidebarRowActivationSerial = context.serial;
+    try {
+      this.getUIContext().getFocusController().activate(true, false);
+    } catch (_) {
+      this.sidebarRowActivationSerial = -1;
+    }
+  }
+
+  /** Restore normal autoInactive for exactly the popup still holding the lease. */
+  private releaseSidebarRowActivation(serial: number, active: boolean): void {
+    if (serial < 0 || this.sidebarRowActivationSerial !== serial) { return; }
+    this.sidebarRowActivationSerial = -1;
+    try {
+      this.getUIContext().getFocusController().activate(active, true);
+    } catch (_) {}
+  }
+
+  /** Hide/host teardown frees the lease inactive without waiting for a popup state callback. */
+  private dropSidebarRowActivation(): void {
+    const serial = this.sidebarRowActivationSerial;
+    if (serial >= 0) { this.releaseSidebarRowActivation(serial, false); }
+  }
+
+  @Builder
+  private SidebarRowMenuBody(workspace: boolean, id: string) {
+    Menu() {
+      ForEach(this.sidebarRowContextItems(workspace, id), (item: MenuElement, index: number): void => {
+        MenuItem({ content: item.value, startIcon: item.icon, symbolStartIcon: item.symbolIcon })
+          .id(this.sidebarRowMenuItemId(index)).enabled(item.enabled !== false)
+          .onChange((): void => { item.action(); })
+      }, (item: MenuElement, index: number): string => this.sidebarRowMenuItemId(index))
+    }
+    .width(Math.min(240, Math.max(1, this.workbenchWidth - 24)))
+  }
+
+  private sidebarRowMenuPopup(workspace: boolean, id: string, anchor: string,
+    placement: Placement): CustomPopupOptions {
+    const open = this.sidebarRowContext;
+    const serial = open === undefined ? -1 : open.serial;
+    const options: CustomPopupOptions = {
+      builder: (): void => { this.SidebarRowMenuBody(workspace, id); },
+      placement: placement,
+      targetSpace: 4,
+      enableArrow: false,
+      mask: false,
+      autoCancel: true,
+      focusable: true,
+      offset: { x: 0, y: 0 },
+      systemMaterial: desktopMenuOptions(placement).systemMaterial,
+      onWillDismiss: (action: DismissPopupAction): void => {
+        const current = this.sidebarRowContext;
+        if (current !== undefined && current.serial === serial && current.workspace === workspace &&
+          current.id === id && current.anchor === anchor) {
+          this.sidebarRowMenuWillDismiss(current, action);
+        } else { action.dismiss(); }
+      },
+      onStateChange: (event: PopupStateChangeParam): void => {
+        const current = this.sidebarRowContext;
+        if (current !== undefined && current.serial === serial && current.workspace === workspace &&
+          current.id === id && current.anchor === anchor) {
+          this.sidebarRowMenuState(current, event);
+        }
+      }
+    };
+    if (open !== undefined && open.serial === serial && open.anchor === anchor) { options.offset = open.offset; }
     return options;
   }
 
-  private workspaceRowMenuOptions(id: string): MenuOptions {
-    const options = desktopMenuOptions(Placement.BottomRight);
-    options.aboutToAppear = (): void => { this.menuWorkspaceRow = id; this.requestSessionRowAccess(); };
-    options.onDisappear = (): void => { if (this.menuWorkspaceRow === id) { this.menuWorkspaceRow = ''; } };
-    return options;
+  private toggleSidebarRowMenu(workspace: boolean, id: string): void {
+    const anchor = this.sidebarRowMenuId(workspace, id);
+    if (this.sidebarRowMenuShown(workspace, id, anchor)) {
+      this.closeSidebarRowContext();
+      return;
+    }
+    this.showSidebarRowContext(workspace, id, { x: 0, y: 0 }, false, anchor);
+  }
+
+  private chooseSidebarRowMenuItem(context: DesktopSidebarRowContext, rendered: MenuElement): void {
+    if (this.sidebarRowContext?.serial !== context.serial || this.data !== context.owner ||
+      !this.sidebarRowAvailable(context.workspace, context.id)) { return; }
+    const fresh = this.sidebarRowRawItems(context.workspace, context.id).find((item: MenuElement): boolean =>
+      item.value === rendered.value && item.enabled !== false);
+    if (fresh === undefined) { return; }
+    // A choice is a terminal dismiss: supersede the restore lease, then run only the live callback once.
+    this.closeSidebarRowContext();
+    fresh.action();
+  }
+
+  /** The popup does not focus an item on its own; ask for the first enabled one, retrying only failures. */
+  private focusSidebarRowMenuItem(context: DesktopSidebarRowContext, attempt: number): void {
+    this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
+      if (this.sidebarRowContext?.serial !== context.serial) { return; }
+      const items = this.sidebarRowContextItems(context.workspace, context.id);
+      let index = -1;
+      for (let i = 0; i < items.length; i++) {
+        if (items[i].enabled !== false) { index = i; break; }
+      }
+      if (index < 0) { return; }
+      if (this.requestSidebarRowFocus(this.sidebarRowMenuItemId(index))) {
+        this.activateSidebarRowKeyboard(context);
+      } else if (attempt < 2) {
+        this.focusSidebarRowMenuItem(context, attempt + 1);
+      }
+    }));
+  }
+
+  private sidebarRowMenuWillDismiss(context: DesktopSidebarRowContext, action: DismissPopupAction): void {
+    if (action.reason === DismissReason.PRESS_BACK) { this.markSidebarRowRestore(context); }
+    action.dismiss();
+  }
+
+  /** Only a Back/Esc return asks for focus again; pointer dismissal and item choices never do. */
+  private markSidebarRowRestore(context: DesktopSidebarRowContext): void {
+    if (this.sidebarRowContext?.serial !== context.serial) { return; }
+    const pending = this.sidebarRowClose;
+    if (pending !== undefined && pending.serial === context.serial &&
+      pending.revision === this.sidebarRowRestoreRevision) { return; }
+    this.sidebarRowRestoreRevision++;
+    this.sidebarRowClose = { workspace: context.workspace, id: context.id, anchor: context.anchor,
+      host: this.hostUrl, revision: this.sidebarRowRestoreRevision,
+      serial: context.serial, owner: context.owner };
+  }
+
+  /** A new pointer, navigation or row-close supersedes the lease; its reveal is freed on detach. */
+  private cancelSidebarRowRestore(): void {
+    const close = this.sidebarRowClose;
+    this.sidebarRowClose = undefined;
+    this.sidebarRowRestoreRevision++;
+    if (close !== undefined && !this.sidebarRowContextMatches(close.workspace, close.id)) {
+      this.releaseSidebarRowReveal(close.workspace, close.id);
+    }
+  }
+
+  private sidebarRowMenuState(context: DesktopSidebarRowContext, event: PopupStateChangeParam): void {
+    if (event.isVisible) {
+      if (this.sidebarRowContext?.serial === context.serial) { this.focusSidebarRowMenuItem(context, 0); }
+      return;
+    }
+    this.finishSidebarRowDismiss(context);
+  }
+
+  /** Popup detach and the root Esc branch share this finish; the owned close survives until settle. */
+  private finishSidebarRowDismiss(context: DesktopSidebarRowContext): void {
+    if (this.sidebarRowContext?.serial !== context.serial) { return; }
+    const close = this.sidebarRowClose;
+    this.detachSidebarRowContext();
+    if (close !== undefined && close.revision === this.sidebarRowRestoreRevision &&
+      close.serial === context.serial && close.owner === this.data &&
+      close.workspace === context.workspace && close.id === context.id) {
+      // Esc restore keeps the anchor keyboard-active, now with normal autoInactive.
+      this.releaseSidebarRowActivation(context.serial, true);
+      this.restoreSidebarRowFocus(close, 0);
+    } else {
+      // Outside/pointer dismissal leaves focus inactive.
+      this.releaseSidebarRowActivation(context.serial, false);
+      if (close !== undefined && close.serial === context.serial) { this.cancelSidebarRowRestore(); }
+      else { this.releaseSidebarRowReveal(context.workspace, context.id); }
+    }
+  }
+
+  private detachSidebarRowContext(): void {
+    this.sidebarRowContextSerial++;
+    this.sidebarRowContext = undefined;
+  }
+
+  private releaseSidebarRowReveal(workspace: boolean, id: string): void {
+    if (workspace) {
+      if (this.menuWorkspaceRow === id) { this.menuWorkspaceRow = ''; }
+    } else if (this.menuSessionRow === id) {
+      this.menuSessionRow = '';
+    }
+  }
+
+  /** Bounded frame retries: the popup teardown may still own focus for the first frames. */
+  private restoreSidebarRowFocus(close: DesktopSidebarRowClose, attempt: number): void {
+    this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
+      // Only the lease this page still owns may act; a late one cannot free a newer same-row reveal.
+      if (this.sidebarRowClose !== close) { return; }
+      if (close.revision !== this.sidebarRowRestoreRevision || !this.pageActive || !this.pageVisible ||
+        this.hostUrl !== close.host || this.data !== close.owner ||
+        !this.sidebarRowAvailable(close.workspace, close.id)) {
+        this.cancelSidebarRowRestore();
+        return;
+      }
+      this.keyboardModality = true;
+      if (!this.requestSidebarRowFocus(close.anchor) && attempt < 2) {
+        this.restoreSidebarRowFocus(close, attempt + 1);
+        return;
+      }
+      // Keep the trigger revealed until the focus callback has run, then let the row rest again.
+      this.settleSidebarRowReveal(close, 2, attempt + 1);
+    }));
+  }
+
+  /**
+   * The row must stay revealed while focus travels back, otherwise a triggering control that
+   * only shows on focus/hover would vanish under the focus request. Wait (bounded) for the row
+   * to report focus, then release the reveal so the row can rest again.
+   */
+  private settleSidebarRowReveal(close: DesktopSidebarRowClose, wait: number, frames: number): void {
+    this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
+      if (this.sidebarRowClose !== close) { return; }
+      if (close.revision !== this.sidebarRowRestoreRevision || close.owner !== this.data ||
+        close.host !== this.hostUrl || !this.pageActive || !this.pageVisible) {
+        this.cancelSidebarRowRestore();
+        return;
+      }
+      const landed = close.workspace ? this.focusedWorkspaceMenu === close.id : this.focusedSessionRow === close.id;
+      if (!landed && wait > 0 && frames > 0) {
+        this.settleSidebarRowReveal(close, wait - 1, frames - 1);
+        return;
+      }
+      this.cancelSidebarRowRestore();
+    }));
   }
 
   private sidebarRowContextMatches(workspace: boolean, id: string): boolean {
@@ -1888,10 +2147,14 @@ struct DesktopWorkspace {
 
   private closeSidebarRowContext(): void {
     const context = this.sidebarRowContext;
-    if (context?.workspace === false && this.menuSessionRow === context.id) { this.menuSessionRow = ''; }
-    if (context?.workspace === true && this.menuWorkspaceRow === context.id) { this.menuWorkspaceRow = ''; }
-    this.sidebarRowContextSerial++;
-    this.sidebarRowContext = undefined;
+    this.cancelSidebarRowRestore();
+    this.detachSidebarRowContext();
+    if (context !== undefined) {
+      // Programmatic/item close keeps the current keyboard mode, or drops it when hidden.
+      this.releaseSidebarRowActivation(context.serial,
+        this.pageActive && this.pageVisible && this.keyboardModality);
+      this.releaseSidebarRowReveal(context.workspace, context.id);
+    }
   }
 
   private sidebarRowAvailable(workspace: boolean, id: string): boolean {
@@ -1901,17 +2164,24 @@ struct DesktopWorkspace {
       this.sessionSummaries.some((row: SessionListItem): boolean => row.id === id && !row.blank);
   }
 
-  private showSidebarRowContext(workspace: boolean, id: string, offset: Position, focus: boolean): boolean {
+  private showSidebarRowContext(workspace: boolean, id: string, offset: Position, focus: boolean,
+    anchor?: string): boolean {
     if (!this.sidebarRowAvailable(workspace, id)) { return false; }
     this.requestSessionRowAccess();
     if (workspace && !this.workspaceRowActionAllowed(id, WORKSPACE_RENAME_ENDPOINT) &&
       !this.workspaceRowActionAllowed(id, WORKSPACE_DELETE_ENDPOINT)) { return false; }
-    if (this.sidebarRowContextMatches(workspace, id)) { return true; }
-    if (this.sidebarRowContext !== undefined) { this.closeSidebarRowContext(); }
-    if (focus) {
-      try { this.getUIContext().getFocusController().requestFocus(this.sidebarRowBodyId(workspace, id)); } catch (_) {}
+    const target = anchor === undefined ? this.sidebarRowBodyId(workspace, id) : anchor;
+    const open = this.sidebarRowContext;
+    if (open !== undefined && open.workspace === workspace && open.id === id && open.anchor === target) {
+      return true;
     }
-    this.sidebarRowContext = { workspace: workspace, id: id, serial: ++this.sidebarRowContextSerial, offset: offset };
+    if (this.sidebarRowContext !== undefined) { this.closeSidebarRowContext(); }
+    // Opening any popup supersedes a pending Back restore, including on the same anchor.
+    this.cancelSidebarRowRestore();
+    if (focus) { this.requestSidebarRowFocus(this.sidebarRowBodyId(workspace, id)); }
+    this.sidebarRowContext = { workspace: workspace, id: id, serial: ++this.sidebarRowContextSerial,
+      offset: offset, anchor: target, owner: this.data };
+    if (workspace) { this.menuWorkspaceRow = id; } else { this.menuSessionRow = id; }
     return true;
   }
 
@@ -1994,36 +2264,20 @@ struct DesktopWorkspace {
     return true;
   }
 
-  private sidebarRowContextItems(workspace: boolean, id: string): MenuElement[] {
-    const context = this.sidebarRowContext;
-    const owner = this.data;
-    if (context === undefined || !this.sidebarRowContextMatches(workspace, id) || owner === undefined) { return []; }
+  private sidebarRowRawItems(workspace: boolean, id: string): MenuElement[] {
     const group = workspace ? this.groups.find((row: DesktopWorkspaceGroup): boolean => row.id === id) : undefined;
     const session = workspace ? undefined : this.sessionSummaries.find((row: SessionListItem): boolean => row.id === id);
-    const actions = group !== undefined ? this.workspaceActions(group) : session !== undefined ? this.sessionActions(session) : [];
-    return actions.map((item: MenuElement): MenuElement => ({ value: item.value, icon: item.icon,
-      symbolIcon: item.symbolIcon, enabled: item.enabled, action: (): void => {
-        if (this.sidebarRowContextSerial === context.serial && this.data === owner &&
-          this.sidebarRowAvailable(workspace, id) && item.enabled !== false) { item.action(); }
-      } }));
+    return group !== undefined ? this.workspaceActions(group) : session !== undefined ? this.sessionActions(session) : [];
   }
 
-  private sidebarRowContextOptions(workspace: boolean, id: string): MenuOptions {
-    const options = desktopMenuOptions(Placement.BottomLeft);
+  private sidebarRowContextItems(workspace: boolean, id: string): MenuElement[] {
     const context = this.sidebarRowContext;
-    if (context === undefined || !this.sidebarRowContextMatches(workspace, id)) { return options; }
-    options.offset = context.offset;
-    options.onAppear = (): void => {
-      if (this.sidebarRowContext?.serial !== context.serial) { return; }
-      if (workspace) { this.menuWorkspaceRow = id; } else { this.menuSessionRow = id; }
-    };
-    options.onDisappear = (): void => {
-      if (this.sidebarRowContext?.serial !== context.serial) { return; }
-      this.sidebarRowContext = undefined;
-      if (!workspace && this.menuSessionRow === id) { this.menuSessionRow = ''; }
-      if (workspace && this.menuWorkspaceRow === id) { this.menuWorkspaceRow = ''; }
-    };
-    return options;
+    if (context === undefined || !this.sidebarRowContextMatches(workspace, id) || this.data === undefined) { return []; }
+    // Each rendered wrapper keeps its render context and raw item; the live checks happen in choose.
+    return this.sidebarRowRawItems(workspace, id).map((item: MenuElement): MenuElement => ({ value: item.value,
+      icon: item.icon, symbolIcon: item.symbolIcon, enabled: item.enabled, action: (): void => {
+        this.chooseSidebarRowMenuItem(context, item);
+      } }));
   }
 
   private sessionRowPinEndpoint(id: string): string {
@@ -5240,8 +5494,8 @@ struct DesktopWorkspace {
       .onMouse((event: MouseEvent): void => { this.sidebarRowMouse(event, true, group.id); })
       .onTouch((event: TouchEvent): void => { this.sidebarRowTouch(event, true, group.id); })
       .onKeyPreIme((event: KeyEvent): boolean => this.sidebarRowContextKey(event, true, group.id))
-      .bindMenu(this.sidebarRowContextMatches(true, group.id), this.sidebarRowContextItems(true, group.id),
-        this.sidebarRowContextOptions(true, group.id))
+      .bindPopup(this.sidebarRowMenuShown(true, group.id, this.sidebarRowBodyId(true, group.id)),
+        this.sidebarRowMenuPopup(true, group.id, this.sidebarRowBodyId(true, group.id), Placement.BottomLeft))
       .priorityGesture(GestureGroup(GestureMode.Exclusive,
         PanGesture({ direction: PanDirection.All, distance: 8 }).allowedTypes([SourceTool.MOUSE, SourceTool.TOUCHPAD])
           .onActionStart((event: GestureEvent): void => { this.beginWorkspaceDrag(event, group); })
@@ -5261,7 +5515,7 @@ struct DesktopWorkspace {
       })
       if (group.id) {
         this.RowMenu(group, desktopWorkspaceActionName(this.menuLabels().workspaceActions,
-          this.accessibilityLabel(group.title)), this.workspaceActions(group))
+          this.accessibilityLabel(group.title)))
         Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
           Image($r('app.media.dsh_sidebar_workspace_new_chat')).width(14).height(14).supportSvg2(true)
             .draggable(false).accessibilityLevel('no')
@@ -5529,8 +5783,8 @@ struct DesktopWorkspace {
       .onMouse((event: MouseEvent): void => { this.sidebarRowMouse(event, false, session.id); })
       .onTouch((event: TouchEvent): void => { this.sidebarRowTouch(event, false, session.id); })
       .onKeyPreIme((event: KeyEvent): boolean => this.sidebarRowContextKey(event, false, session.id))
-      .bindMenu(this.sidebarRowContextMatches(false, session.id), this.sidebarRowContextItems(false, session.id),
-        this.sidebarRowContextOptions(false, session.id))
+      .bindPopup(this.sidebarRowMenuShown(false, session.id, this.sidebarRowBodyId(false, session.id)),
+        this.sidebarRowMenuPopup(false, session.id, this.sidebarRowBodyId(false, session.id), Placement.BottomLeft))
       .priorityGesture(GestureGroup(GestureMode.Exclusive,
         PanGesture({ direction: PanDirection.All, distance: 8 }).allowedTypes([SourceTool.MOUSE, SourceTool.TOUCHPAD])
           .onActionStart((event: GestureEvent): void => { this.beginSessionDrag(event, groupId, session, archived); })
@@ -5566,14 +5820,17 @@ struct DesktopWorkspace {
         Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
           this.MenuDots()
         }
-        .key('desktopSessionMenu-' + session.id).width(32).height(32).borderRadius(7)
+        .key('desktopSessionMenu-' + session.id).id(this.sidebarRowMenuId(false, session.id))
+        .width(32).height(32).borderRadius(7)
         .backgroundColor(Color.Transparent).focusOnTouch(false).enabled(!this.workspaceBusy)
         .visibility(this.sessionRowReveal(session, archived).showMenu ? Visibility.Visible : Visibility.None)
         .accessibilityText(desktopWorkspaceActionName(this.menuLabels().sessionActions,
           this.accessibilityLabel(this.sessionLabel(session))))
         .onFocus((): void => { this.sessionRowFocus(session.id, true); })
         .onBlur((): void => { this.sessionRowFocus(session.id, false); })
-        .bindMenu(this.sessionActions(session), this.sessionRowMenuOptions(session.id))
+        .onClick((): void => { this.toggleSidebarRowMenu(false, session.id); })
+        .bindPopup(this.sidebarRowMenuShown(false, session.id, this.sidebarRowMenuId(false, session.id)),
+          this.sidebarRowMenuPopup(false, session.id, this.sidebarRowMenuId(false, session.id), Placement.BottomRight))
         if (this.sessionRowReveal(session, archived).showQuickArchive) {
           this.SessionRowQuickAction(session, WORKSPACE_ARCHIVE_SESSION_ENDPOINT, 'desktopSessionQuickArchive-',
             $r('app.media.dsh_session_archive_outline'), $r('app.string.desktop_session_row_archive'))
@@ -5609,14 +5866,20 @@ struct DesktopWorkspace {
   }
 
   @Builder
-  private RowMenu(group: DesktopWorkspaceGroup, label: string, actions: MenuElement[]) {
+  private RowMenu(group: DesktopWorkspaceGroup, label: string) {
     Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
       this.MenuDots()
     }
+    .key(this.sidebarRowMenuId(true, group.id)).id(this.sidebarRowMenuId(true, group.id))
     .width(32).height(32).borderRadius(7).backgroundColor(Color.Transparent)
     .focusOnTouch(false).accessibilityText(label).enabled(!this.workspaceBusy)
-    .visibility(this.workspaceRowActionsVisible(group) ? Visibility.Visible : Visibility.None)
-    .bindMenu(actions, this.workspaceRowMenuOptions(group.id))
+    .visibility(this.workspaceRowActionsVisible(group) || this.focusedWorkspaceMenu === group.id ?
+      Visibility.Visible : Visibility.None)
+    .onFocus((): void => { this.focusedWorkspaceMenu = group.id; })
+    .onBlur((): void => { if (this.focusedWorkspaceMenu === group.id) { this.focusedWorkspaceMenu = ''; } })
+    .onClick((): void => { this.toggleSidebarRowMenu(true, group.id); })
+    .bindPopup(this.sidebarRowMenuShown(true, group.id, this.sidebarRowMenuId(true, group.id)),
+      this.sidebarRowMenuPopup(true, group.id, this.sidebarRowMenuId(true, group.id), Placement.BottomRight))
   }
 
   @Builder
@@ -7393,7 +7656,9 @@ struct DesktopWorkspace {
           observeDesktopApprovalKeyRelease(this.getUIContext(), event);
         }
         if (this.sidebarRowContext !== undefined && event.type === KeyType.Down && event.keyCode === KeyCode.KEYCODE_ESCAPE) {
-          this.closeSidebarRowContext();
+          const context = this.sidebarRowContext;
+          this.markSidebarRowRestore(context);
+          this.finishSidebarRowDismiss(context);
           event.stopPropagation();
           return true;
         }
