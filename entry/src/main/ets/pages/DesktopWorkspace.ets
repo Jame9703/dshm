@@ -133,6 +133,9 @@ import { DesktopRenameDialog } from '../desktop/DesktopRenameDialog';
 import { DesktopWorkspaceFolderDialog } from '../desktop/DesktopWorkspaceFolderDialog';
 import { DesktopSessionRowAccess } from '../desktop/DesktopSessionRowAccess';
 import { SidebarRowHold } from '../desktop/DesktopSidebarHold';
+import { observeDesktopHoverPointer, releaseDesktopHoverPointer } from '../desktop/DesktopHoverPointer';
+import { desktopSidebarRowReveal, desktopWorkspaceRowActionsVisible } from '../desktop/DesktopSidebarRowReveal';
+import type { DesktopSidebarRowReveal } from '../desktop/DesktopSidebarRowReveal';
 import type { DesktopArchiveNotice, DesktopArchiveRequest } from '../desktop/DesktopSessionArchive';
 import type { DesktopConversation, DesktopConversationSnapshot } from '../desktop/DesktopConversation';
 import { DesktopAccountSessionNotice, DesktopWorkspaceData } from '../desktop/DesktopWorkspaceData';
@@ -430,6 +433,20 @@ struct DesktopWorkspace {
   @State private hoveredSessionRow: string = '';
   @State private focusedSessionRow: string = '';
   @State private menuSessionRow: string = '';
+  @State private hoveredWorkspaceRow: string = '';
+  @State private menuWorkspaceRow: string = '';
+  /** Whole-window `@media (hover: hover)`, resolved by DesktopHoverPointer. */
+  @State private hoverPointer: boolean = false;
+  /** The last input was a real key, so focus counts as keyboard focus. */
+  @State private keyboardModality: boolean = false;
+  private sidebarFocusAtKeyDown?: string;
+  private readonly onHoverPointer: (hover: boolean) => void = (hover: boolean): void => {
+    this.hoverPointer = hover;
+    if (!hover) {
+      if (this.hoveredSessionRow) { this.hoveredSessionRow = ''; }
+      if (this.hoveredWorkspaceRow) { this.hoveredWorkspaceRow = ''; }
+    }
+  };
   @State private sidebarRowContext?: DesktopSidebarRowContext = undefined;
   private sidebarRowContextSerial: number = 0;
   private sidebarRowHold?: SidebarRowHold = undefined;
@@ -617,6 +634,7 @@ struct DesktopWorkspace {
     this.pageActive = true;
     this.pageVisible = true;
     this.attachReadingWindow();
+    observeDesktopHoverPointer(this.onHoverPointer);
     const context = this.getUIContext().getHostContext();
     if (context !== undefined) {
       this.appearance = desktopWorkspaceAppearance(context);
@@ -648,6 +666,7 @@ struct DesktopWorkspace {
   aboutToDisappear(): void {
     this.composerDraftStore?.flush();
     this.replyMedia.release();
+    releaseDesktopHoverPointer(this.onHoverPointer);
     this.dockPageRefreshes.clear();
     this.pressedDockShortcuts.clear();
     this.pressedFontSizeKeys.clear();
@@ -1680,6 +1699,8 @@ struct DesktopWorkspace {
     if (this.hoveredSessionRow) { this.hoveredSessionRow = ''; }
     if (this.focusedSessionRow) { this.focusedSessionRow = ''; }
     if (this.menuSessionRow) { this.menuSessionRow = ''; }
+    if (this.hoveredWorkspaceRow) { this.hoveredWorkspaceRow = ''; }
+    if (this.menuWorkspaceRow) { this.menuWorkspaceRow = ''; }
     if (this.sessionRowAccess.reset()) { this.archivedAccessRevision++; }
     // Pausing (hide, host switch, teardown) is not a revoke: it must not retire an
     // operation that is sitting in the system chooser right now. A host switch
@@ -1759,8 +1780,67 @@ struct DesktopWorkspace {
     return this.archivedAccessRevision > 0 && this.sessionRowAccess.allowsWorkspace(id, endpoint);
   }
 
-  private sessionRowHasActions(id: string): boolean {
-    return this.hoveredSessionRow === id || this.focusedSessionRow === id || this.menuSessionRow === id;
+  /**
+   * Row-visibility decision shared by the session, archived and workspace row
+   * ends; the pure part lives in DesktopSidebarRowReveal so the CSS contract is
+   * readable in one place.
+   */
+  private sessionRowReveal(session: SessionListItem, archived: boolean): DesktopSidebarRowReveal {
+    return desktopSidebarRowReveal({
+      hoverCapable: this.hoverPointer,
+      hovered: this.hoveredSessionRow === session.id,
+      keyboardFocused: this.keyboardModality && this.focusedSessionRow === session.id,
+      menuOpen: this.menuSessionRow === session.id,
+      pinned: this.pinned.includes(session.id),
+      archived: archived,
+      blank: session.blank,
+      trailingStatus: !archived && this.sidebarPending.has(session.id),
+      pinActionAllowed: this.sessionRowActionAllowed(session.id, this.sessionRowPinEndpoint(session.id)),
+      archiveActionAllowed: this.sessionRowActionAllowed(session.id, WORKSPACE_ARCHIVE_SESSION_ENDPOINT),
+      restoreActionAllowed: this.sessionRowActionAllowed(session.id, WORKSPACE_UNARCHIVE_SESSION_ENDPOINT)
+    });
+  }
+
+  /** Selection/hover fill; no-hover rows stay unhighlighted although their actions are permanent. */
+  private sessionRowHighlighted(id: string): boolean {
+    return this.hoveredSessionRow === id || this.menuSessionRow === id ||
+      (this.keyboardModality && this.focusedSessionRow === id);
+  }
+
+  private workspaceRowActionsVisible(group: DesktopWorkspaceGroup): boolean {
+    return desktopWorkspaceRowActionsVisible({
+      hoverCapable: this.hoverPointer,
+      hovered: this.hoveredWorkspaceRow === group.id,
+      menuOpen: this.menuWorkspaceRow === group.id || this.sidebarRowContextMatches(true, group.id),
+      expanded: this.isExpanded(group.id),
+      hasActions: !!group.id
+    });
+  }
+
+  private workspaceRowHover(id: string, hovered: boolean): void {
+    if (!id) { return; }
+    if (hovered) {
+      this.hoveredWorkspaceRow = id;
+      this.requestSessionRowAccess();
+    } else if (this.hoveredWorkspaceRow === id) { this.hoveredWorkspaceRow = ''; }
+  }
+
+  private noteKeyboardModality(event: KeyEvent): void {
+    if (event.type !== KeyType.Down) { return; }
+    this.sidebarFocusAtKeyDown = this.focusedSessionRow;
+    const key = event.keyCode;
+    if (key === KeyCode.KEYCODE_TAB || key === KeyCode.KEYCODE_MOVE_HOME || key === KeyCode.KEYCODE_MOVE_END ||
+      key === KeyCode.KEYCODE_PAGE_UP || key === KeyCode.KEYCODE_PAGE_DOWN ||
+      key === KeyCode.KEYCODE_DPAD_UP || key === KeyCode.KEYCODE_DPAD_DOWN ||
+      key === KeyCode.KEYCODE_DPAD_LEFT || key === KeyCode.KEYCODE_DPAD_RIGHT) {
+      this.keyboardModality = true;
+    }
+  }
+
+  private notePointerModality(): void {
+    // Keep physical focus so a later navigation key can reveal the same focused row.
+    this.sidebarFocusAtKeyDown = undefined;
+    this.keyboardModality = false;
   }
 
   private sessionRowHover(id: string, hovered: boolean): void {
@@ -1774,6 +1854,10 @@ struct DesktopWorkspace {
     if (!focused && this.focusedSessionRow !== id) { return; }
     const revision = ++this.sessionRowFocusRevision;
     if (focused) {
+      if (this.sidebarFocusAtKeyDown !== undefined && this.sidebarFocusAtKeyDown !== id) {
+        this.sidebarFocusAtKeyDown = undefined;
+        this.keyboardModality = true;
+      }
       this.focusedSessionRow = id;
       this.requestSessionRowAccess();
       return;
@@ -1786,8 +1870,15 @@ struct DesktopWorkspace {
 
   private sessionRowMenuOptions(id: string): MenuOptions {
     const options = desktopMenuOptions(Placement.BottomRight);
-    options.onAppear = (): void => { this.menuSessionRow = id; this.requestSessionRowAccess(); };
+    options.aboutToAppear = (): void => { this.menuSessionRow = id; this.requestSessionRowAccess(); };
     options.onDisappear = (): void => { if (this.menuSessionRow === id) { this.menuSessionRow = ''; } };
+    return options;
+  }
+
+  private workspaceRowMenuOptions(id: string): MenuOptions {
+    const options = desktopMenuOptions(Placement.BottomRight);
+    options.aboutToAppear = (): void => { this.menuWorkspaceRow = id; this.requestSessionRowAccess(); };
+    options.onDisappear = (): void => { if (this.menuWorkspaceRow === id) { this.menuWorkspaceRow = ''; } };
     return options;
   }
 
@@ -1798,6 +1889,7 @@ struct DesktopWorkspace {
   private closeSidebarRowContext(): void {
     const context = this.sidebarRowContext;
     if (context?.workspace === false && this.menuSessionRow === context.id) { this.menuSessionRow = ''; }
+    if (context?.workspace === true && this.menuWorkspaceRow === context.id) { this.menuWorkspaceRow = ''; }
     this.sidebarRowContextSerial++;
     this.sidebarRowContext = undefined;
   }
@@ -1889,6 +1981,7 @@ struct DesktopWorkspace {
   }
 
   private sidebarRowContextKey(event: KeyEvent, workspace: boolean, id: string): boolean {
+    this.noteKeyboardModality(event);
     if (event.type === KeyType.Up) { this.sidebarContextKeys.delete(event.keyCode); return false; }
     if (event.type !== KeyType.Down || event.metaKey === 1 || event.getModifierKeyState?.(['Alt']) === true ||
       event.getModifierKeyState?.(['Ctrl']) === true || !(event.keyCode === KeyCode.KEYCODE_MENU ||
@@ -1920,13 +2013,15 @@ struct DesktopWorkspace {
     const context = this.sidebarRowContext;
     if (context === undefined || !this.sidebarRowContextMatches(workspace, id)) { return options; }
     options.offset = context.offset;
-    if (!workspace) {
-      options.onAppear = (): void => { if (this.sidebarRowContext?.serial === context.serial) { this.menuSessionRow = id; } };
-    }
+    options.onAppear = (): void => {
+      if (this.sidebarRowContext?.serial !== context.serial) { return; }
+      if (workspace) { this.menuWorkspaceRow = id; } else { this.menuSessionRow = id; }
+    };
     options.onDisappear = (): void => {
       if (this.sidebarRowContext?.serial !== context.serial) { return; }
       this.sidebarRowContext = undefined;
       if (!workspace && this.menuSessionRow === id) { this.menuSessionRow = ''; }
+      if (workspace && this.menuWorkspaceRow === id) { this.menuWorkspaceRow = ''; }
     };
     return options;
   }
@@ -5165,12 +5260,13 @@ struct DesktopWorkspace {
         this.toggleWorkspace(group.id);
       })
       if (group.id) {
-        this.RowMenu(desktopWorkspaceActionName(this.menuLabels().workspaceActions,
+        this.RowMenu(group, desktopWorkspaceActionName(this.menuLabels().workspaceActions,
           this.accessibilityLabel(group.title)), this.workspaceActions(group))
         Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
           Image($r('app.media.dsh_sidebar_workspace_new_chat')).width(14).height(14).supportSvg2(true)
             .draggable(false).accessibilityLevel('no')
         }.key('desktopWorkspaceNewSession-' + group.id).width(28).height(30).padding(0).borderRadius(7)
+          .visibility(this.workspaceRowActionsVisible(group) ? Visibility.Visible : Visibility.None)
           .focusOnTouch(false).enabled(!this.creating)
           .accessibilityText(desktopWorkspaceActionName(this.menuLabels().createInWorkspace,
             this.accessibilityLabel(group.title)))
@@ -5178,10 +5274,13 @@ struct DesktopWorkspace {
       }
     }
     .width('100%').padding({ left: Math.min(7, depth) * 12 })
+    .onHover((hovered: boolean): void => { this.workspaceRowHover(group.id, hovered); })
     .onAreaChange((_, area: Area): void => { this.workspaceHeaderBounds.set(group.id, area); })
     .onDisAppear((): void => {
       this.workspaceHeaderBounds.delete(group.id);
       this.dropSidebarRowHold(true, group.id);
+      if (this.hoveredWorkspaceRow === group.id) { this.hoveredWorkspaceRow = ''; }
+      if (this.menuWorkspaceRow === group.id) { this.menuWorkspaceRow = ''; }
       if (this.sidebarRowContextMatches(true, group.id)) { this.closeSidebarRowContext(); }
     })
   }
@@ -5406,14 +5505,13 @@ struct DesktopWorkspace {
                 this.showRename(session.id, false, sessionListStoredTitle(session));
               }
             }))
-          if (!session.blank && !this.sessionRowHasActions(session.id)) {
+          if (this.sessionRowReveal(session, archived).showResting) {
             Text(this.sidebarSessionLabel(session, archived)).key('desktopSessionTrailing-' + session.id)
               .fontSize(11).fontColor(!archived && this.sidebarPending.has(session.id) ?
                 $r('sys.color.font_secondary') : $r('sys.color.font_tertiary')).maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ maxWidth: 76 }).accessibilityLevel('no')
           }
-          if (!archived && this.pinned.includes(session.id) &&
-            !this.sessionRowActionAllowed(session.id, WORKSPACE_UNPIN_SESSION_ENDPOINT)) {
+          if (this.sessionRowReveal(session, archived).showRestingPin) {
             Image($r('app.media.dsh_session_pin_fill')).width(14).height(14).supportSvg2(true)
               .draggable(false).accessibilityText('已置顶')
           }
@@ -5450,36 +5548,38 @@ struct DesktopWorkspace {
         if (this.sidebarRowClickBlocked(false, session.id, event)) { return; }
         this.openSessionById(session.id);
       })
-      if (archived && this.sessionRowActionAllowed(session.id, WORKSPACE_UNARCHIVE_SESSION_ENDPOINT)) {
+      if (this.sessionRowReveal(session, archived).showQuickRestore) {
         Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
           Image($r('app.media.dsh_session_unarchive_outline')).width(14).height(14).supportSvg2(true)
             .draggable(false).accessibilityLevel('no')
         }.key('desktopRestoreSession-' + session.id).width(30).height(30).padding(0).borderRadius(7)
           .enabled(!this.workspaceBusy).focusOnTouch(false).accessibilityText(this.menuLabels().restoreAction)
+          .onFocus((): void => { this.sessionRowFocus(session.id, true); })
+          .onBlur((): void => { this.sessionRowFocus(session.id, false); })
           .onClick((): void => { this.restoreSession(session.id); })
       }
       if (!session.blank) {
-        // Bind in the row's render scope so selection and reading changes refresh its actions.
+        if (!this.hoverPointer && this.sessionRowReveal(session, archived).showQuickPin) {
+          this.SessionRowPinAction(session)
+        }
+        // Keep the menu binding mounted when the row switches between resting and revealed.
         Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
           this.MenuDots()
         }
         .key('desktopSessionMenu-' + session.id).width(32).height(32).borderRadius(7)
         .backgroundColor(Color.Transparent).focusOnTouch(false).enabled(!this.workspaceBusy)
+        .visibility(this.sessionRowReveal(session, archived).showMenu ? Visibility.Visible : Visibility.None)
         .accessibilityText(desktopWorkspaceActionName(this.menuLabels().sessionActions,
           this.accessibilityLabel(this.sessionLabel(session))))
         .onFocus((): void => { this.sessionRowFocus(session.id, true); })
         .onBlur((): void => { this.sessionRowFocus(session.id, false); })
         .bindMenu(this.sessionActions(session), this.sessionRowMenuOptions(session.id))
-        if (!archived && this.sessionRowHasActions(session.id) &&
-          this.sessionRowActionAllowed(session.id, WORKSPACE_ARCHIVE_SESSION_ENDPOINT)) {
+        if (this.sessionRowReveal(session, archived).showQuickArchive) {
           this.SessionRowQuickAction(session, WORKSPACE_ARCHIVE_SESSION_ENDPOINT, 'desktopSessionQuickArchive-',
             $r('app.media.dsh_session_archive_outline'), $r('app.string.desktop_session_row_archive'))
         }
-        if (!archived && (this.sessionRowHasActions(session.id) || this.pinned.includes(session.id)) &&
-          this.sessionRowActionAllowed(session.id, this.sessionRowPinEndpoint(session.id))) {
-          this.SessionRowQuickAction(session, this.sessionRowPinEndpoint(session.id), 'desktopSessionQuickPin-',
-            this.pinned.includes(session.id) ? $r('app.media.dsh_session_pin_fill') : $r('app.media.dsh_session_pin_outline'),
-            this.pinned.includes(session.id) ? $r('app.string.desktop_session_row_unpin') : $r('app.string.desktop_session_row_pin'))
+        if (this.hoverPointer && this.sessionRowReveal(session, archived).showQuickPin) {
+          this.SessionRowPinAction(session)
         }
       }
     }
@@ -5487,7 +5587,7 @@ struct DesktopWorkspace {
     .border({ width: { top: this.sessionInsertion?.id === session.id && !this.sessionInsertion?.after ? 2 : 0,
       bottom: this.sessionInsertion?.id === session.id && this.sessionInsertion?.after ? 2 : 0 },
       color: $r('sys.color.ohos_id_color_activated') })
-    .backgroundColor(this.sessionId === session.id || this.sessionRowHasActions(session.id) ?
+    .backgroundColor(this.sessionId === session.id || this.sessionRowHighlighted(session.id) ?
       $r('app.color.workspace_selection') : Color.Transparent)
     .onHover((hovered: boolean): void => { if (!session.blank) { this.sessionRowHover(session.id, hovered); } })
     .onAreaChange((_, area: Area): void => { this.sessionRowBounds.set(session.id, area); })
@@ -5502,13 +5602,21 @@ struct DesktopWorkspace {
   }
 
   @Builder
-  private RowMenu(label: string, actions: MenuElement[]) {
+  private SessionRowPinAction(session: SessionListItem) {
+    this.SessionRowQuickAction(session, this.sessionRowPinEndpoint(session.id), 'desktopSessionQuickPin-',
+      this.pinned.includes(session.id) ? $r('app.media.dsh_session_pin_fill') : $r('app.media.dsh_session_pin_outline'),
+      this.pinned.includes(session.id) ? $r('app.string.desktop_session_row_unpin') : $r('app.string.desktop_session_row_pin'))
+  }
+
+  @Builder
+  private RowMenu(group: DesktopWorkspaceGroup, label: string, actions: MenuElement[]) {
     Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
       this.MenuDots()
     }
     .width(32).height(32).borderRadius(7).backgroundColor(Color.Transparent)
     .focusOnTouch(false).accessibilityText(label).enabled(!this.workspaceBusy)
-    .bindMenu(actions, desktopMenuOptions(Placement.BottomRight))
+    .visibility(this.workspaceRowActionsVisible(group) ? Visibility.Visible : Visibility.None)
+    .bindMenu(actions, this.workspaceRowMenuOptions(group.id))
   }
 
   @Builder
@@ -7278,6 +7386,7 @@ struct DesktopWorkspace {
         }
       }.width('100%').height('100%')
       .onKeyEvent((event: KeyEvent): boolean => {
+        this.noteKeyboardModality(event);
         if (this.desktopFontSizeShortcut(event)) { return true; }
         if (event.type === KeyType.Up) {
           this.sidebarContextKeys.delete(event.keyCode);
@@ -7302,8 +7411,14 @@ struct DesktopWorkspace {
         this.updateTimelineWheelModifier(event);
         return false;
       })
-      .onTouch((event: TouchEvent): void => { if (event.type === TouchType.Down) { this.resetShortcutChord(); } })
-      .onMouse((event: MouseEvent): void => { if (event.action === MouseAction.Press) { this.resetShortcutChord(); } })
+      .onTouch((event: TouchEvent): void => {
+        if (event.type === TouchType.Down) { this.notePointerModality(); this.resetShortcutChord(); }
+      })
+      .onMouse((event: MouseEvent): void => {
+        if (!this.hoverPointer && (event.source === SourceType.Mouse || event.sourceTool === SourceTool.MOUSE ||
+          event.sourceTool === SourceTool.TOUCHPAD)) { this.hoverPointer = true; }
+        if (event.action === MouseAction.Press) { this.notePointerModality(); this.resetShortcutChord(); }
+      })
       .onAreaChange((_, area: Area): void => {
         this.workbenchBounds = area;
         this.workbenchWidth = Number(area.width);
