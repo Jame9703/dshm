@@ -37,7 +37,8 @@ import { desktopMarketInstalled, DesktopMarketInstalledAction, desktopMarketPrim
 import { DesktopMarketInstallConfirm } from './DesktopMarketInstallConfirm';
 import { desktopMarketInstallChoice, sameDesktopMarketInstallChoice } from './DesktopMarketInstallChoice';
 import type { DesktopMarketInstallChoice } from './DesktopMarketInstallChoice';
-import { desktopMarketIndexSource, isDesktopMarketGitSource } from './DesktopPluginMarketSource';
+import { desktopMarketIndexSource, DesktopMarketSource, desktopMarketSourceLabels,
+  isDesktopMarketGitSource } from './DesktopPluginMarketSource';
 import { DESKTOP_MARKET_PAGE_SIZE, desktopMarketDeclaredQuery, desktopMarketQueryPayload, desktopMarketQueryWithText,
   desktopMarketUnfiltered, emptyDesktopMarketQuery, readDesktopMarketDeclarations } from './DesktopPluginMarketQuery';
 import type { DesktopMarketDeclaration, DesktopMarketDeclarations, DesktopMarketQuery,
@@ -97,12 +98,6 @@ interface DesktopPluginCards {
   mine: DesktopPluginRow[];
   extensions: DesktopPluginRow[];
   more: DesktopPluginRow[];
-}
-
-interface DesktopMarketSource {
-  url: string;
-  title: string;
-  error: string;
 }
 
 interface DesktopMarketUpdateRequest {
@@ -577,7 +572,8 @@ export struct DesktopPluginsPane {
       for (const item of desktopHostItems(result)) {
         const url = getString(item, 'url') ?? '';
         if (url.length > 0) {
-          sources.push({ url: url, title: desktopLocalizedText(item, 'title', this.marketLocale()) || url,
+          const hasTitle = getString(item, 'title') !== undefined || getRecord(item, 'title') !== undefined;
+          sources.push({ url: url, title: hasTitle ? desktopLocalizedText(item, 'title', this.marketLocale()) : undefined,
             error: getString(item, 'error') ?? '' });
         }
       }
@@ -2410,22 +2406,31 @@ export struct DesktopPluginsPane {
       onUpdate: (version: string, spec: string): void => { this.offerMarketUpdate(name, indexUrl, version, spec); } })
   }
 
+  private marketSourceLabel(): ResourceStr {
+    const selected = this.sources.findIndex((row: DesktopMarketSource): boolean => row.url === this.source);
+    return selected < 0 ? $r('app.string.desktop_plugin_discover_source') : desktopMarketSourceLabels(this.sources)[selected];
+  }
+
+  private marketSourceItems(): MenuElement[] {
+    const labels = desktopMarketSourceLabels(this.sources);
+    return this.sources.map((row: DesktopMarketSource, index: number): MenuElement => {
+      return { value: labels[index], icon: row.url === this.source ? $r('app.media.dsh_dock_check') : undefined,
+        action: (): void => { this.addedSource = ''; this.selectMarketSource(row.url); } };
+    });
+  }
+
   @Builder
   private MarketSearchFields() {
     Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
       Row({ space: 5 }) {
-        Text(this.sources.find((row: DesktopMarketSource): boolean => row.url === this.source)?.title ||
-          $r('app.string.desktop_plugin_discover_source'))
+        Text(this.marketSourceLabel())
           .fontSize(13).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         Image($r('app.media.dsh_queue_chevron_down_outline')).width(12).height(12).supportSvg2(true)
           .accessibilityLevel('no').draggable(false)
       }
     }.key('desktopPluginDiscoverSource').constraintSize({ maxWidth: 210 }).padding({ left: 8, right: 8 })
       .enabled(!this.busy && this.sources.length > 0)
-      .bindMenu(this.sources.map((row: DesktopMarketSource): MenuElement => {
-        return { value: row.title, icon: row.url === this.source ? $r('app.media.dsh_dock_check') : undefined,
-          action: (): void => { this.addedSource = ''; this.selectMarketSource(row.url); } };
-      }), desktopMenuOptions(Placement.BottomLeft))
+      .bindMenu(this.marketSourceItems(), desktopMenuOptions(Placement.BottomLeft))
     Row({ space: 4 }) {
       Image($r('app.media.dsh_workspace_search_outline')).width(14).height(14).supportSvg2(true)
         .accessibilityLevel('no').draggable(false)
@@ -2547,7 +2552,7 @@ export struct DesktopPluginsPane {
     Column({ space: 8 }) {
       Row({ space: 8 }) {
         Column({ space: 3 }) {
-          Text(row.title).fontSize(14).fontWeight(FontWeight.Medium).width('100%')
+          Text(row.title || row.url).fontSize(14).fontWeight(FontWeight.Medium).width('100%')
           Text(row.url).key('desktopPluginMarketSourceUrl-' + row.url).fontSize(12).width('100%')
             .fontColor($r('sys.color.font_secondary')).copyOption(CopyOptions.LocalDevice)
           if (row.error) {
