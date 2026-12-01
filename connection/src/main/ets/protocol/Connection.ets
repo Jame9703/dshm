@@ -57,6 +57,12 @@ export interface ConnectionOptions {
   surface?: ProtocolSurface;
 }
 
+/** App ids advertised by a Host, bound to the exact address that produced them. */
+interface OpenInAppSnapshot {
+  address: HostAddress;
+  ids: Set<string>;
+}
+
 const DEFAULT_TIMEOUT_MS: number = 30000;
 const DEFAULT_MUX_TIMEOUT_MS: number = 10000;
 
@@ -96,6 +102,7 @@ export class Connection {
   private eventStream?: EventStream;
   private auth?: AuthSession;
   private address?: HostAddress;
+  private openInAppSnapshot?: OpenInAppSnapshot;
   private config?: HostConfig;
   private reconnector: ReconnectController = new ReconnectController();
   private state: ConnectionState = ConnectionState.IDLE;
@@ -621,7 +628,16 @@ export class Connection {
     for (const id of getArray(parseJson(reply.body), 'apps') ?? []) {
       if (typeof id === 'string') { names.push(id); }
     }
+    this.openInAppSnapshot = { address: address, ids: new Set<string>(names) };
     return names;
+  }
+
+  /** Single POST body + transport shared by both directory-open entry points. */
+  private async postOpenInApp(address: HostAddress, app: string, path: string): Promise<boolean> {
+    const payload: Record<string, string> = { 'app': app, 'path': path };
+    const reply = await this.http.send(address.baseUrl + '/open-in-app/open', address.authority,
+      true, JSON.stringify(payload), this.options.defaultTimeoutMs, false, 32768, true, false, undefined, 0);
+    return this.address === address && reply.status === 200;
   }
 
   /** Reveal the captured workspace on the authenticated Host, without replaying a launch. */
@@ -629,10 +645,17 @@ export class Connection {
     const address = this.address;
     if (address === undefined || !this.auth?.hasCookie() || !path || path.length > 4096 ||
       (app !== 'finder' && app !== 'explorer' && app !== 'filemanager')) { return false; }
-    const payload: Record<string, string> = { 'app': app, 'path': path };
-    const reply = await this.http.send(address.baseUrl + '/open-in-app/open', address.authority,
-      true, JSON.stringify(payload), this.options.defaultTimeoutMs, false, 32768, true, false, undefined, 0);
-    return this.address === address && reply.status === 200;
+    return this.postOpenInApp(address, app, path);
+  }
+
+  /** Launch an optional directory application advertised by the authenticated Host. */
+  openDirectoryInApp(app: string, path: string): Promise<boolean> {
+    const address = this.address;
+    const snapshot: OpenInAppSnapshot | undefined = this.openInAppSnapshot;
+    if (address === undefined || !this.auth?.hasCookie() || !path || path.length > 4096 ||
+      snapshot === undefined || snapshot.address !== address || !snapshot.ids.has(app) ||
+      !new RegExp('^[a-z][a-z0-9-]{0,39}$').test(app)) { return Promise.resolve(false); }
+    return this.postOpenInApp(address, app, path);
   }
 
   /** Read a JSON document on a named route at the authenticated Host. */

@@ -8,6 +8,7 @@ export enum DesktopShortcut {
   REFERENCE = 'shortcuts.open', NEW_SESSION = 'session.new', LEFT_SIDEBAR = 'sidebar.left.toggle',
   SEARCH = 'session.search', ADD_WORKSPACE = 'workspace.add', RENAME = 'session.rename', FORK = 'session.fork',
   ARCHIVE = 'session.archive', SETTINGS = 'settings.open', FILES = 'workspace.files',
+  OPEN_LOCAL = 'workspace.openLocal',
   NEW_TERMINAL = 'terminal.new', TOGGLE_READ = 'session.toggleRead', RIGHT_SIDEBAR = 'sidebar.right.toggle',
   SPLIT_DOCK = 'pane.split', DOCK_FULLSCREEN = 'pane.fullscreen.toggle',
   CLOSE_DOCK_TAB = 'page.close', REFRESH_DOCK_PAGE = 'page.refresh', NEW_BROWSER = 'browser.new'
@@ -65,6 +66,7 @@ const COMMANDS: ShortcutDefinition[] = [
   command(DesktopShortcut.LEFT_SIDEBAR, '切换左侧栏', 'left sidebar', KeyCode.KEYCODE_B),
   command(DesktopShortcut.SEARCH, '搜索会话', 'search sessions', KeyCode.KEYCODE_K),
   command(DesktopShortcut.ADD_WORKSPACE, '添加工作区', 'add workspace open folder', KeyCode.KEYCODE_O),
+  command(DesktopShortcut.OPEN_LOCAL, '在本地打开', 'open workspace locally', KeyCode.KEYCODE_O, true),
   command(DesktopShortcut.RENAME, '重命名会话', 'rename session', KeyCode.KEYCODE_G, true),
   command(DesktopShortcut.FORK, '分叉会话', 'fork session', KeyCode.KEYCODE_F, true),
   command(DesktopShortcut.ARCHIVE, '归档会话', 'archive session', KeyCode.KEYCODE_A, false, true),

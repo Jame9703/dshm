@@ -49,6 +49,10 @@ export class DesktopHostActions {
     return this.connection.openWorkspaceInApp(app, path);
   }
 
+  openDirectoryInApp(app: string, path: string): Promise<boolean> {
+    return this.connection.openDirectoryInApp(app, path);
+  }
+
   watchRemoteAccess(sink: StreamSink): () => void {
     const feed = this.remoteAccess ?? new DesktopRemoteAccessFeed((listener: StreamSink): (() => void) | undefined =>
       this.watch(REMOTE_ACCESS_FOLLOW_ENDPOINT, {}, listener));

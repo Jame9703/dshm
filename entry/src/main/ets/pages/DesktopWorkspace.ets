@@ -109,6 +109,7 @@ import { DesktopShortcut, desktopShortcutEqual, desktopShortcutFromEvent, deskto
 import type { DesktopShortcutKey, DesktopShortcutRow } from '../desktop/DesktopShortcuts';
 import { DesktopShortcutChordTracker } from '../desktop/DesktopShortcutChordTracker';
 import { desktopFontSizeStep } from '../desktop/DesktopFontShortcutKey';
+import { desktopOpenInAppError, desktopOpenInAppFirst } from '../desktop/DesktopOpenInApp';
 import { desktopDockCloseFloat, desktopDockCloseTab, desktopDockFloat, desktopDockFloatPosition, desktopDockFloatRect,
   desktopDockFocusFloat, desktopDockMerge, desktopDockMoveTab, desktopDockOpen, desktopDockOpenPage, desktopDockSeatFloat, desktopDockSelect,
   desktopDockPresentation, desktopDockReplaceGuide, desktopDockResize, desktopDockSplit, desktopDockSplitFraction, desktopDockTab,
@@ -390,6 +391,8 @@ struct DesktopWorkspace {
   private readonly docks = new Map<string, DesktopDockLayout>();
   private readonly dockPageRefreshes = new Map<string, () => boolean>();
   private readonly pressedDockShortcuts = new Set<number>();
+  private readonly pressedOpenLocalKeys = new Set<string>();
+  private workspaceOpenInAppBusy?: DesktopWorkspaceData;
   private readonly pressedFontSizeKeys = new Set<string>();
   // 双主键（前缀序列）在本窗口只有这一个 tracker：root、pane 容器、终端、浏览器都把它交给同一实例，
   // 由它按事件时间戳缓存配对；谁先看到事件都不会配出两套状态。
@@ -2530,6 +2533,7 @@ struct DesktopWorkspace {
 
   private resetShortcutChord(): void {
     this.shortcutChordTracker.reset();
+    this.pressedOpenLocalKeys.clear();
     this.deliveredChordEvent = '';
   }
 
@@ -2612,6 +2616,55 @@ struct DesktopWorkspace {
     return this.applyDesktopFontSizeKey(event, this.pageActive && this.pageVisible && this.settingsOpen);
   }
 
+  private workspaceOpenLocalPath(): string {
+    const id = this.sessionId;
+    if (this.panel !== 'session' || !id) { return ''; }
+    const session = this.sessionSummaries.find((row: SessionListItem): boolean => row.id === id);
+    const live = this.chat?.sessionId === id ? this.chat?.workingDirectory : undefined;
+    return live ?? getString(getRecord(session?.raw, 'projectionValues'), 'workingDirectory') ?? session?.cwd ??
+      this.selectedSessionDirectory;
+  }
+
+  private workspaceOpenLocalAvailable(): boolean {
+    return this.workspaceShortcutsAvailable() && this.sidebarRowContext === undefined && !this.accountOnboarding.visible;
+  }
+
+  private async openCurrentSessionInApp(): Promise<void> {
+    const owner = this.data;
+    const path = this.workspaceOpenLocalPath();
+    if (owner === undefined || !path || !owner.linkAvailable() || !this.workspaceOpenLocalAvailable() ||
+      this.workspaceOpenInAppBusy === owner) { return; }
+    const selection = this.nativeSelectionVersion;
+    this.workspaceOpenInAppBusy = owner;
+    try {
+      const apps = await owner.actions.workspaceApplications();
+      if (this.data !== owner || selection !== this.nativeSelectionVersion || path !== this.workspaceOpenLocalPath() ||
+        !this.workspaceOpenLocalAvailable()) { return; }
+      const app = desktopOpenInAppFirst(apps);
+      if (app && !await owner.actions.openDirectoryInApp(app, path) && this.data === owner &&
+        this.pageActive && this.pageVisible) {
+        this.getUIContext().getPromptAction().showToast({ message: desktopOpenInAppError(this.sessionMenuLanguage) });
+      }
+    } finally {
+      if (this.workspaceOpenInAppBusy === owner) { this.workspaceOpenInAppBusy = undefined; }
+    }
+  }
+
+  private workspaceOpenLocalKey(event: KeyEvent): boolean {
+    const held = String(event.deviceId) + ':' + String(event.keyCode);
+    if (event.type === KeyType.Up) { this.pressedOpenLocalKeys.delete(held); return false; }
+    if (event.type !== KeyType.Down || event.metaKey === 1 || !this.workspaceOpenLocalAvailable()) { return false; }
+    const row = this.shortcutBindings.find((item: DesktopShortcutRow): boolean => item.id === DesktopShortcut.OPEN_LOCAL);
+    if (row === undefined || row.occupiedBy || desktopShortcutIsChord(row.binding) ||
+      !desktopShortcutEqual(row.binding, desktopShortcutFromEvent(event)) || !this.workspaceOpenLocalPath()) { return false; }
+    if (!this.pressedOpenLocalKeys.has(held)) {
+      this.pressedOpenLocalKeys.add(held);
+      this.openCurrentSessionInApp();
+    }
+    event.stopPropagation();
+    return true;
+  }
+
   private workspaceShortcut(key: DesktopShortcut): boolean {
     if (!this.workspaceShortcutsAvailable()) { return false; }
     if (key === DesktopShortcut.REFERENCE) { this.shortcutsOpen = true; return true; }
@@ -2620,6 +2673,10 @@ struct DesktopWorkspace {
     if (key === DesktopShortcut.SEARCH) { this.focusSearch(); return true; }
     if (key === DesktopShortcut.ADD_WORKSPACE) { this.addWorkspace(); return true; }
     if (key === DesktopShortcut.SETTINGS) { this.openSettings(); return true; }
+    if (key === DesktopShortcut.OPEN_LOCAL && this.workspaceOpenLocalAvailable() && this.workspaceOpenLocalPath()) {
+      this.openCurrentSessionInApp();
+      return true;
+    }
     if (this.panel !== 'session' || !this.sessionId) { return false; }
     if (key === DesktopShortcut.RIGHT_SIDEBAR) { this.toggleRightDock(); return true; }
     const session = this.groups.find((group: DesktopWorkspaceGroup): boolean =>
@@ -2767,7 +2824,7 @@ struct DesktopWorkspace {
     if (!key.ctrl && !key.alt) { return false; }
     const row = this.shortcutBindings.find((item: DesktopShortcutRow): boolean =>
       item.id !== DesktopShortcut.NEW_TERMINAL && item.id !== DesktopShortcut.FILES &&
-      !desktopShortcutIsDockCommand(item.id) &&
+      item.id !== DesktopShortcut.OPEN_LOCAL && !desktopShortcutIsDockCommand(item.id) &&
       !item.occupiedBy && !desktopShortcutIsChord(item.binding) && desktopShortcutEqual(item.binding, key));
     return row !== undefined && this.workspaceShortcut(row.id);
   }
@@ -7685,6 +7742,7 @@ struct DesktopWorkspace {
               if (!row.occupiedBy && !desktopShortcutIsChord(row.binding) && row.binding.code !== 0 &&
                 row.binding.code !== KeyCode.KEYCODE_ENTER &&
                 row.id !== DesktopShortcut.NEW_TERMINAL && row.id !== DesktopShortcut.FILES &&
+                row.id !== DesktopShortcut.OPEN_LOCAL &&
                 !desktopShortcutIsDockCommand(row.id)) {
                 Button().width(0).height(0).focusable(false).accessibilityLevel('no')
                   .keyboardShortcut(desktopShortcutValue(row.binding), desktopShortcutModifiers(row.binding),
@@ -7762,6 +7820,7 @@ struct DesktopWorkspace {
           event.stopPropagation();
           return true;
         }
+        if (this.workspaceOpenLocalKey(event)) { return true; }
         if (this.workspaceChordShortcut(event)) { return true; }
         if (this.dockOccurrenceShortcut(event)) { return true; }
         if (this.workspaceEnterShortcut(event)) {
