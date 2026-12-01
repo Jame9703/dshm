@@ -786,6 +786,12 @@ export struct MarkdownRenderer {
     const assets = new Map<string, MarkdownInlineImage>(this.inlineImages);
     assets.set(target, asset);
     this.inlineImages = assets;
+    // An inline image can move following links even when the paragraph's bounds stay the same.
+    this.previewLinkRows?.forEach((spans: MdSpan[], key: string): void => {
+      if (spans.some((span: MdSpan): boolean => span.image?.destination === target)) {
+        this.schedulePreviewLinkLayout(spans, key, this.previewLinkGeneration);
+      }
+    });
   }
 
   private loadInlineImages(spans: MdSpan[], key: string): void {
@@ -1142,29 +1148,49 @@ export struct MarkdownRenderer {
       DesktopMarkdownImage({ image: spans[0].image, href: spans[0].href, nodeKey: 'desktopMarkdownImage-' + index + '-0',
         host: this.assetHost, sessionId: this.assetSessionId, directory: this.assetDirectory,
         onLink: (href: string): void => { this.openLink(href); } })
+    } else if (this.canFocusPreviewMixedLinks(spans, tableCell)) {
+      this.markdownImageRowWithPreviewLinks(spans, weight, size, index, alignment, this.previewLinkGeneration)
     } else if (this.hasMarkdownImages(spans)) {
       Stack({ alignContent: Alignment.TopStart }) {
-        this.markdownMediaText(spans, weight, size, index, alignment, tableCell)
-        ForEach(this.inlineDragAreas?.get(index) ?? [], (area: MarkdownInlineImageArea): void => {
-          if (this.inlineImageAsset(area.span)?.version === area.version &&
-            this.inlineImageActionAvailable(this.inlineImageAsset(area.span))) {
-            DesktopMarkdownInlineImageTarget({
-              nodeKey: (this.inlineImageAsset(area.span)?.oversized ? 'desktopMarkdownInlineImageOversizedAction-' :
-                'desktopMarkdownInlineImageDrag-') + index + '-' + area.index + (area.fragment ? '-' + area.fragment : ''),
-              label: this.inlineImageAsset(area.span)?.oversized && !this.inlineImageSource(area.span) ?
-                this.inlineOversizedImageText(area.span) :
-                (area.span.image?.alt ?? ''),
-              oversized: this.inlineImageAsset(area.span)?.oversized === true, picture: this.inlineImageSource(area.span) ?? '',
-              boxWidth: area.width, boxHeight: area.height, transfer: this.inlineImageTransfer(area.span),
-              preparedDrag: this.inlineImageAsset(area.span)?.preparedDrag,
-              onOpen: (): Promise<void> => this.openInlineImage(area.span, 'desktopMarkdownImage-' + index + '-' + area.index) })
-              .position({ x: area.x, y: area.y })
-          }
-        }, (area: MarkdownInlineImageArea): string => this.inlineAreaKey(area))
+        this.markdownImageRow(spans, weight, size, index, alignment, tableCell)
       }.width('100%')
     } else {
       this.markdownMediaText(spans, weight, size, index, alignment, tableCell)
     }
+  }
+
+  @Builder
+  private markdownImageRowWithPreviewLinks(spans: MdSpan[], weight: FontWeight, size: number, index: string,
+    alignment: TextAlign, generation: number) {
+    Stack({ alignContent: Alignment.TopStart }) {
+      this.markdownImageRow(spans, weight, size, index, alignment, false)
+      this.PreviewLinkTargets(index, generation)
+    }.width('100%')
+      .onAppear((): void => { this.schedulePreviewLinkLayout(spans, index, generation); })
+      .onAreaChange((_old: Area, _next: Area): void => { this.schedulePreviewLinkLayout(spans, index, generation); })
+      .onDisAppear((): void => { this.removePreviewLinkRow(spans, index, generation); })
+  }
+
+  @Builder
+  private markdownImageRow(spans: MdSpan[], weight: FontWeight, size: number, index: string, alignment: TextAlign,
+    tableCell: boolean) {
+    this.markdownMediaText(spans, weight, size, index, alignment, tableCell)
+    ForEach(this.inlineDragAreas?.get(index) ?? [], (area: MarkdownInlineImageArea): void => {
+      if (this.inlineImageAsset(area.span)?.version === area.version &&
+        this.inlineImageActionAvailable(this.inlineImageAsset(area.span))) {
+        DesktopMarkdownInlineImageTarget({
+          nodeKey: (this.inlineImageAsset(area.span)?.oversized ? 'desktopMarkdownInlineImageOversizedAction-' :
+            'desktopMarkdownInlineImageDrag-') + index + '-' + area.index + (area.fragment ? '-' + area.fragment : ''),
+          label: this.inlineImageAsset(area.span)?.oversized && !this.inlineImageSource(area.span) ?
+            this.inlineOversizedImageText(area.span) :
+            (area.span.image?.alt ?? ''),
+          oversized: this.inlineImageAsset(area.span)?.oversized === true, picture: this.inlineImageSource(area.span) ?? '',
+          boxWidth: area.width, boxHeight: area.height, transfer: this.inlineImageTransfer(area.span),
+          preparedDrag: this.inlineImageAsset(area.span)?.preparedDrag,
+          onOpen: (): Promise<void> => this.openInlineImage(area.span, 'desktopMarkdownImage-' + index + '-' + area.index) })
+          .position({ x: area.x, y: area.y })
+      }
+    }, (area: MarkdownInlineImageArea): string => this.inlineAreaKey(area))
   }
 
   @Builder
@@ -1329,6 +1355,10 @@ export struct MarkdownRenderer {
     return false;
   }
 
+  private canFocusPreviewMixedLinks(spans: MdSpan[], tableCell: boolean): boolean {
+    return !tableCell && this.canFocusPreviewLinks(spans) && this.hasMarkdownImages(spans) && !this.hasMath(spans);
+  }
+
   private canFocusPreviewLinks(spans: MdSpan[]): boolean {
     return !!this.previewLinkFocusScope && !this.streaming &&
       spans.some((span: MdSpan): boolean => !!markdownPreviewLinkHref(span));
@@ -1481,6 +1511,14 @@ export struct MarkdownRenderer {
   }
 
   @Builder
+  private PreviewLinkTargets(index: string, generation: number) {
+    ForEach(this.previewLinkAreas?.get(index) ?? [], (link: MarkdownPreviewLinkArea): void => {
+      this.PreviewLinkTarget(markdownPreviewLinkId(this.previewLinkFocusScope, index, link.span), index, link.span,
+        generation)
+    }, (link: MarkdownPreviewLinkArea): string => markdownPreviewLinkId(this.previewLinkFocusScope, index, link.span))
+  }
+
+  @Builder
   private proseRun(spans: MdSpan[], weight: FontWeight, size: number, index: string, alignment: TextAlign) {
     if (this.canFocusPreviewLinks(spans)) {
       this.proseRunWithPreviewLinks(spans, weight, size, index, alignment, this.previewLinkGeneration)
@@ -1494,10 +1532,7 @@ export struct MarkdownRenderer {
     alignment: TextAlign, generation: number) {
     Stack({ alignContent: Alignment.TopStart }) {
       this.proseRunText(spans, weight, size, index, alignment)
-      ForEach(this.previewLinkAreas?.get(index) ?? [], (link: MarkdownPreviewLinkArea): void => {
-        this.PreviewLinkTarget(markdownPreviewLinkId(this.previewLinkFocusScope, index, link.span), index, link.span,
-          generation)
-      }, (link: MarkdownPreviewLinkArea): string => markdownPreviewLinkId(this.previewLinkFocusScope, index, link.span))
+      this.PreviewLinkTargets(index, generation)
     }.width('100%')
       .onAppear((): void => { this.schedulePreviewLinkLayout(spans, index, generation); })
       .onAreaChange((_old: Area, _next: Area): void => { this.schedulePreviewLinkLayout(spans, index, generation); })
