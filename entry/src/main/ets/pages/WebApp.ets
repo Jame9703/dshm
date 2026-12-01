@@ -47,6 +47,7 @@ import { abilityAccessCtrl } from '@kit.AbilityKit';
 import type { PermissionRequestResult, Permissions } from '@kit.AbilityKit';
 import { fileIo } from '@kit.CoreFileKit';
 import { curves, router, window, uiMaterial, ComponentContent, FrameCallback } from '@kit.ArkUI';
+import { KeyCode } from '@kit.InputKit';
 import { Fs, HarmonySpacing, Radius, Sp, parseNotifyRoute } from 'appstate';
 import { DESKTOP_PROGRESSIVE_STARTUP, DESKTOP_WEB_LOADED, DESKTOP_WEB_NETWORK_LOADED, DESKTOP_WEB_START, DesktopHostStartupStage,
   DESKTOP_WORKBENCH_PAINTED_EVENT, DESKTOP_WORKBENCH_PAINT_OBSERVER, DESKTOP_WORKBENCH_PAINT_PREFIX,
@@ -7927,6 +7928,7 @@ struct WebApp {
   private webActionMenu: WebActionMenu | undefined = undefined;
   private webActionMenuSerial: number = 0;
   private webActionFocus: WebActionMenu | undefined = undefined;
+  private webActionKeyboard: WebActionMenu | undefined = undefined;
   private desktopWebPicker: DesktopWebPicker = new DesktopWebPicker();
 
   private isWorkbenchMenuCaller(): boolean {
@@ -8046,15 +8048,86 @@ struct WebApp {
   private WebActionMenuBody(menu: WebActionMenu) {
     WithTheme({ colorMode: menu.themeDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT }) {
       Menu() {
-        ForEach(menu.items, (item: WebContextMenuItem): void => {
+        ForEach(menu.items, (item: WebContextMenuItem, index: number): void => {
           MenuItem({ content: item.label })
             .enabled(item.enabled !== false)
             .selectIcon(item.selected === true)
             .selected(item.selected === true)
+            .id(this.webActionItemId(menu, index))
+            .onKeyPreIme((event: KeyEvent): boolean => this.webActionBoundaryKey(event, menu, index))
             .onChange((): void => { item.run(); })
         }, (item: WebContextMenuItem, index: number): string => `${menu.serial}:${index}:${item.label}`)
       }
     }
+  }
+
+  private webActionItemId(menu: WebActionMenu, index: number): string {
+    return 'dshm-web-action-item-' + menu.serial + '-' + index;
+  }
+
+  private webActionBoundaryKey(event: KeyEvent, menu: WebActionMenu, index: number): boolean {
+    if (event.type !== KeyType.Down || event.metaKey === 1 ||
+      event.getModifierKeyState?.(['Ctrl']) === true || event.getModifierKeyState?.(['Alt']) === true ||
+      !this.webActionMenuOwned(menu) || !this.webActionMenuVisible || menu.action !== -1) { return false; }
+    const key = event.keyCode;
+    const item = menu.items[index];
+    if (item === undefined || item.enabled === false) { return false; }
+    if (key === KeyCode.KEYCODE_TAB) {
+      if (event.getModifierKeyState?.(['Shift']) === true) {
+        this.queueWebActionMenuClose(menu, -5);
+      } else {
+        this.selectWebActionMenuItem(menu.serial, index);
+      }
+      event.stopPropagation();
+      return true;
+    }
+    if (key !== KeyCode.KEYCODE_DPAD_UP && key !== KeyCode.KEYCODE_DPAD_DOWN &&
+      key !== KeyCode.KEYCODE_MOVE_HOME && key !== KeyCode.KEYCODE_MOVE_END) { return false; }
+    const first = menu.items.findIndex((entry: WebContextMenuItem): boolean => entry.enabled !== false);
+    let last = menu.items.length - 1;
+    while (menu.items[last].enabled === false) { last--; }
+    let target = index;
+    if (key === KeyCode.KEYCODE_MOVE_HOME || (key === KeyCode.KEYCODE_DPAD_DOWN && index === last)) {
+      target = first;
+    } else if (key === KeyCode.KEYCODE_MOVE_END || (key === KeyCode.KEYCODE_DPAD_UP && index === first)) {
+      target = last;
+    } else {
+      return false;
+    }
+    if (target !== index) {
+      try {
+        this.getUIContext().getFocusController().requestFocus(this.webActionItemId(menu, target));
+      } catch (_) {
+        return false;
+      }
+    }
+    event.stopPropagation();
+    return true;
+  }
+
+  private focusWebActionFirstItem(menu: WebActionMenu, attempt: number): void {
+    this.getUIContext().postFrameCallback(new WebActionMenuFrame((): void => {
+      if (!this.webActionMenuOwned(menu) || !this.webActionMenuVisible || !menu.visible ||
+        menu.action !== -1 || this.webActionKeyboard === menu) { return; }
+      const index = menu.items.findIndex((item: WebContextMenuItem): boolean => item.enabled !== false);
+      if (index < 0) { return; }
+      try {
+        const focus = this.getUIContext().getFocusController();
+        focus.requestFocus(this.webActionItemId(menu, index));
+        focus.activate(true, false);
+        this.webActionKeyboard = menu;
+      } catch (_) {
+        if (attempt < 2) { this.focusWebActionFirstItem(menu, attempt + 1); }
+      }
+    }));
+  }
+
+  private releaseWebActionKeyboard(menu: WebActionMenu | undefined, active: boolean): void {
+    if (menu === undefined || this.webActionKeyboard !== menu) { return; }
+    this.webActionKeyboard = undefined;
+    try {
+      this.getUIContext().getFocusController().activate(active, true);
+    } catch (_) {}
   }
 
   private webActionMenuOpening(menu: WebActionMenu): void {
@@ -8076,6 +8149,7 @@ struct WebApp {
   private webActionMenuState(menu: WebActionMenu, event: PopupStateChangeParam): void {
     if (event.isVisible) {
       menu.visible = true;
+      this.focusWebActionFirstItem(menu, 0);
       this.dirPickerBridge.writeDiagMarkerPublic('diag-webmenu', menu.category + ' native appear');
       return;
     }
@@ -8089,8 +8163,12 @@ struct WebApp {
     if (menu === undefined || menu.serial !== serial || !this.webActionMenuOwned(menu) || menu.action !== -1) { return; }
     const item = menu.items[action];
     if (item === undefined || item.enabled === false) { return; }
-    menu.action = action;
     this.dirPickerBridge.writeDiagMarkerPublic('diag-webmenu', 'native action menu select ' + action);
+    this.queueWebActionMenuClose(menu, action);
+  }
+
+  private queueWebActionMenuClose(menu: WebActionMenu, action: number): void {
+    menu.action = action;
     this.webActionMenuVisible = false;
     this.getUIContext().postDelayedFrameCallback(new WebActionMenuFrame((): void => {
       if (this.webActionMenuOwned(menu)) { this.finishWebActionMenu(menu, action); }
@@ -8099,6 +8177,7 @@ struct WebApp {
 
   private closeWebActionMenu(): void {
     // The caller changes or destroys the bound document.
+    this.releaseWebActionKeyboard(this.webActionKeyboard, false);
     this.webActionMenu = undefined;
     this.webActionMenuVisible = false;
     this.webActionFocus = undefined;
@@ -8125,15 +8204,17 @@ struct WebApp {
       }
       if (this.webActionFocus !== menu) { return; }
       this.webActionFocus = undefined;
-      this.notifyWebActionMenu(menu, -3);
+      this.notifyWebActionMenu(menu, menu.action);
     }));
   }
 
   private finishWebActionMenu(menu: WebActionMenu, action: number): void {
     if (!this.webActionMenuOwned(menu)) { return; }
+    const keyboardReturn = action === -3 || action === -5;
+    this.releaseWebActionKeyboard(menu, keyboardReturn);
     this.webActionMenu = undefined;
     this.webActionMenuVisible = false;
-    if (action === -3) {
+    if (keyboardReturn) {
       this.webActionFocus = menu;
       this.restoreWebFocus(menu, 0);
       return;

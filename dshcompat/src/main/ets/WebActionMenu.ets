@@ -203,8 +203,8 @@ export const WEB_ACTION_MENU_SHIM_JS: string = `(function () {
         current = null;
         return;
       }
-      if (action === -3) {
-        // Genuine Escape: native has closed. Dismiss the source under its
+      if (action === -3 || action === -5) {
+        // Native Escape or Shift+Tab: dismiss the source under its
         // mask, switch modality for hover-only controls, then restore the
         // exact live trigger once the close settles and the request is still
         // owned.

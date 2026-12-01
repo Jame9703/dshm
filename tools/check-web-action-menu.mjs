@@ -270,6 +270,15 @@ function verifyReturn(template) {
   assert.equal(escape.documentEvents.filter(event => event.key === 'ArrowDown').length, 0,
     'the modality signal must not reach the document');
 
+  const backwardTab = fixture(script);
+  backwardTab.open();
+  backwardTab.draw();
+  backwardTab.finish(-5);
+  assert.equal(backwardTab.focused, false, 'Shift+Tab must wait for native teardown');
+  backwardTab.draw();
+  assert.equal(backwardTab.activeElement, backwardTab.trigger, 'Shift+Tab returns to the exact trigger');
+  assert.equal(backwardTab.selections.length, 0, 'Shift+Tab must not choose the focused item');
+
   // Outside and programmatic close: zero trigger focus, existing focus preserved.
   for (const action of [-4, -1]) {
     const closed = fixture(script);
