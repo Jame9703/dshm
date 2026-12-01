@@ -3,7 +3,7 @@ import { getString } from 'connection';
 import { WORKSPACE_FILES_STAT_ENDPOINT } from 'dshcompat';
 import { copyText, mimeTypeForName } from 'platform';
 import {
-  desktopAppliedSummary, DesktopChangedFile, DesktopChangeSummary, DesktopChangeTarget, DesktopDeliveredFile,
+  desktopAppliedSummary, desktopChangedPath, DesktopChangedFile, DesktopChangeSummary, DesktopChangeTarget, DesktopDeliveredFile,
   DesktopTurnArtifacts
 } from './DesktopArtifacts';
 import { DesktopArtifactFileOpenButton } from './DesktopArtifactFileOpenButton';
@@ -14,8 +14,119 @@ import { DesktopFileContextAction, DesktopFileContextItem, desktopFileContextCop
 import { desktopMarkdownFileMenuIcon, desktopMarkdownFileMenuTitle,
   desktopMarkdownReferenceAction } from './DesktopMarkdownFileMenu';
 import { DesktopReferenceAction } from './DesktopReferenceActions';
+import { desktopWorkspaceRelativePath } from './DesktopFileSearchResults';
 
 const COLLAPSED_FILES: number = 4;
+const DELIVERY_PATH_CONTROL = new RegExp('[\\x00-\\x1f\\x7f]');
+const DELIVERY_PATH_SCHEME = new RegExp('^[A-Za-z][A-Za-z0-9+.-]*:');
+const DELIVERY_PATH_DRIVE = new RegExp('^[A-Za-z]:[/\\\\]');
+const DELIVERY_PATH_WINDOWS_SEPARATOR = new RegExp('\\\\', 'g');
+
+function deliveredWindowsPath(path: string): boolean {
+  return DELIVERY_PATH_DRIVE.test(path) || path.startsWith('\\\\');
+}
+
+function deliveredComparisonPath(path: string, directory: string): string {
+  if (!path || DELIVERY_PATH_CONTROL.test(path) || path.startsWith('//')) { return ''; }
+  const absoluteWindows = deliveredWindowsPath(path);
+  const relative = desktopWorkspaceRelativePath(path);
+  if (!absoluteWindows && (DELIVERY_PATH_SCHEME.test(path) || path.includes('\\') ||
+    (!path.startsWith('/') && !relative))) { return ''; }
+  const windows = absoluteWindows || (relative && deliveredWindowsPath(directory));
+  const resolved = windows ? desktopChangedPath(directory, path).replace(DELIVERY_PATH_WINDOWS_SEPARATOR, '/') :
+    desktopFileContextCopyPath(directory, path) || path;
+  const unc = resolved.startsWith('//');
+  const rootParts = unc ? 2 : resolved.startsWith('/') ? 1 : 0;
+  const components = resolved.split('/').slice(rootParts);
+  if (DELIVERY_PATH_CONTROL.test(resolved) || (!windows && unc) || (unc && components.length < 3) ||
+    components.some((part: string): boolean => part === '' || part === '.' || part === '..')) { return ''; }
+  return resolved;
+}
+
+function deliveredParentPath(path: string): string {
+  const slash = path.lastIndexOf('/');
+  return slash < 0 ? './' : path.slice(0, slash + 1);
+}
+
+function deliveredParentSuffix(parent: string, depth: number): string {
+  let edge = parent.length - 1;
+  for (let component = 0; component < depth; component++) {
+    if (edge <= 0) { return parent; }
+    edge = parent.lastIndexOf('/', edge - 1);
+  }
+  return edge < 0 ? parent : parent.slice(edge + 1);
+}
+
+function shortestDeliveredDirectory(parent: string, parents: string[]): string {
+  const components = parent.split('/').length;
+  for (let depth = 1; depth <= components; depth++) {
+    const label = deliveredParentSuffix(parent, depth);
+    if (!parents.some((peer: string): boolean => peer !== parent && deliveredParentSuffix(peer, depth) === label)) {
+      return label;
+    }
+  }
+  return parent;
+}
+
+function deliveredCommonPrefix(first: string[], second: string[]): number {
+  const limit = Math.min(first.length, second.length);
+  let index = 0;
+  while (index < limit && first[index] === second[index]) { index++; }
+  return index;
+}
+
+function compactDeliveredDirectory(label: string, labels: string[]): string {
+  if (label.length <= 32) { return label; }
+  const points = Array.from(label);
+  if (points.length <= 32) { return label; }
+  let firstDifference = points.length;
+  let lastDifference = -1;
+  for (const peer of labels) {
+    if (peer === label) { continue; }
+    const shared = deliveredCommonPrefix(points, Array.from(peer));
+    if (shared < 18) { continue; }
+    firstDifference = Math.min(firstDifference, shared);
+    lastDifference = Math.max(lastDifference, shared);
+  }
+  if (lastDifference < 0) { return label; }
+  const end = Math.min(points.length, lastDifference + 4);
+  const fragment = '…' + points.slice(firstDifference - 3, end).join('');
+  const tail = deliveredParentSuffix(label, 1);
+  const tailLength = Array.from(tail).length;
+  const hint = end === points.length ? fragment :
+    fragment + (tailLength <= 12 && end <= points.length - tailLength ? '…/' + tail : '…/');
+  return Array.from(hint).length < points.length ? hint : label;
+}
+function deliveredDirectoryLabels(files: DesktopDeliveredFile[], directory: string): Map<string, string> {
+  const names = new Map<string, DesktopDeliveredFile[]>();
+  for (const file of files) {
+    const group = names.get(file.name) ?? [];
+    group.push(file);
+    names.set(file.name, group);
+  }
+  const labels = new Map<string, string>();
+  for (const group of names.values()) {
+    if (group.length < 2) { continue; }
+    const idsByParent = new Map<string, string[]>();
+    for (const file of group) {
+      const path = deliveredComparisonPath(file.path, directory);
+      if (!path) { continue; }
+      const parent = deliveredParentPath(path);
+      const ids = idsByParent.get(parent) ?? [];
+      ids.push(file.id);
+      idsByParent.set(parent, ids);
+    }
+    if (idsByParent.size < 2) { continue; }
+    const parents = Array.from(idsByParent.keys());
+    const exact = parents.map((parent: string): string => shortestDeliveredDirectory(parent, parents));
+    const compact = exact.map((label: string): string => compactDeliveredDirectory(label, exact));
+    const distinct = new Set<string>(compact).size === compact.length ? compact : exact;
+    parents.forEach((parent: string, index: number): void => {
+      for (const id of idsByParent.get(parent) ?? []) { labels.set(id, distinct[index]); }
+    });
+  }
+  return labels;
+}
 
 interface DesktopDeliveryContext {
   generation: number;
@@ -32,7 +143,7 @@ export struct DesktopArtifactsPane {
   @Prop contentMaxWidth: number = 712;
   host?: DesktopHostActions;
   @Prop @Watch('dismissDeliveryContext') sessionId: string = '';
-  @Prop @Watch('dismissDeliveryContext') directory: string = '';
+  @Prop @Watch('deliveryDirectoryChanged') directory: string = '';
   @Prop canAddReference: boolean = false;
   @Prop locale: string = 'en';
   @Prop @Watch('reload') artifacts: DesktopTurnArtifacts | undefined = undefined;
@@ -45,6 +156,7 @@ export struct DesktopArtifactsPane {
     (_owner: string, _action: DesktopReferenceAction, _path: string, _name: string): void => {};
 
   @State private summary: DesktopChangeSummary | undefined = undefined;
+  @State private deliveryLabels: Map<string, string> = new Map<string, string>();
   @State private expandedFiles: boolean = false;
   @State private expandedChanges: boolean = false;
   @State private deliveryContext?: DesktopDeliveryContext = undefined;
@@ -62,6 +174,11 @@ export struct DesktopArtifactsPane {
     this.mounted = false;
     this.dismissDeliveryContext();
     this.revision++;
+  }
+
+  private deliveryDirectoryChanged(): void {
+    this.dismissDeliveryContext();
+    this.deliveryLabels = deliveredDirectoryLabels(this.artifacts?.files ?? [], this.directory);
   }
 
   private dismissDeliveryContext(): void {
@@ -168,6 +285,7 @@ export struct DesktopArtifactsPane {
   }
 
   private async reload(): Promise<void> {
+    this.deliveryLabels = deliveredDirectoryLabels(this.artifacts?.files ?? [], this.directory);
     const revision = ++this.revision;
     this.summary = undefined;
     const artifacts = this.artifacts;
@@ -246,6 +364,26 @@ export struct DesktopArtifactsPane {
     .width('100%').padding(4).borderRadius(12).backgroundColor($r('app.color.workspace_panel'))
   }
 
+  private deliveryDirectory(file: DesktopDeliveredFile): string {
+    return this.deliveryLabels.get(file.id) ?? '';
+  }
+
+  private deliveryFileType(file: DesktopDeliveredFile): string {
+    const extension = file.name.lastIndexOf('.');
+    return extension > 0 ? file.name.substring(extension + 1).toUpperCase() : '文件';
+  }
+
+  private deliveryDirectoryCaption(file: DesktopDeliveredFile): string {
+    const directory = this.deliveryDirectory(file);
+    return file.description ? directory : directory + ' · ' + this.deliveryFileType(file);
+  }
+
+  private deliveryMenuDescription(file: DesktopDeliveredFile): string {
+    const directory = this.deliveryDirectory(file);
+    return directory ? file.name + ' · ' + directory + ' 操作' : file.name + ' 操作';
+  }
+
+
   @Builder
   private Delivered(file: DesktopDeliveredFile) {
     Row({ space: 3 }) {
@@ -254,10 +392,22 @@ export struct DesktopArtifactsPane {
           SymbolGlyph($r('sys.symbol.doc_text')).fontSize(20).fontColor([$r('sys.color.font_secondary')])
           Column({ space: 3 }) {
             Text(file.name).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).fontSize(14)
-            Text(file.description || (file.name.lastIndexOf('.') > 0 ?
-              file.name.substring(file.name.lastIndexOf('.') + 1).toUpperCase() : '文件'))
-              .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-              .fontSize(12).fontColor($r('sys.color.font_secondary'))
+            if (this.deliveryDirectory(file)) {
+              Column() {
+                Text(this.deliveryDirectoryCaption(file)).key('desktopDeliveredFileDirectory-' + file.id)
+                  .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .ellipsisMode(file.description ? EllipsisMode.END : EllipsisMode.CENTER)
+                  .fontSize(12).fontColor($r('sys.color.font_secondary'))
+                if (file.description) {
+                  Text(file.description).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .fontSize(12).fontColor($r('sys.color.font_secondary'))
+                }
+              }.width('100%').alignItems(HorizontalAlign.Start)
+            } else {
+              Text(file.description || this.deliveryFileType(file))
+                .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+                .fontSize(12).fontColor($r('sys.color.font_secondary'))
+            }
           }.layoutWeight(1).alignItems(HorizontalAlign.Start)
         }.width('100%')
       }
@@ -279,7 +429,8 @@ export struct DesktopArtifactsPane {
         changed: false, locale: this.locale, shown: this.mounted, scope: 'presented-' + file.id
       })
       Button('⋯', { buttonStyle: ButtonStyleMode.TEXTUAL }).width(32).padding(0)
-        .accessibilityDescription(`${file.name} 操作`).bindMenu(this.fileOptions(file), desktopMenuOptions(Placement.BottomRight))
+        .accessibilityDescription(this.deliveryMenuDescription(file))
+        .bindMenu(this.fileOptions(file), desktopMenuOptions(Placement.BottomRight))
     }
     .width('100%').padding(4).borderRadius(12).backgroundColor($r('app.color.workspace_panel'))
   }
