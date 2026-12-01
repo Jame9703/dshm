@@ -6635,6 +6635,8 @@ struct DesktopWorkspace {
     Row() {
       if (this.sessionId.length > 0) {
         DesktopConversationPane({
+          settledLinkFocusOwner: this.pageActive && this.pageVisible && this.panel === 'session' &&
+            !this.settingsOpen && !this.accountOnboarding.visible && this.quotaDialogToken < 0 ? this.sessionId : '',
           onSessionPanelBackChanged: (dismiss: (() => void) | undefined): void => { this.sessionPanelBack = dismiss; },
           developerTools: this.codingTools.enabled,
           host: this.data?.actions, replyMedia: this.replyMedia,

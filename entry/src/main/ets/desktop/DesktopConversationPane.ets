@@ -169,6 +169,7 @@ export struct DesktopConversationPane {
   @Prop @Watch('onSnapshotChanged') snapshot: DesktopConversationSnapshot | undefined = undefined;
   @Prop @Watch('refreshSessionPanelSubagents') sessionSummaries: SessionListItem[] = [];
   @Prop embedded: boolean = false;
+  @Prop settledLinkFocusOwner: string = '';
   @Prop @Watch('codingToolsChanged') developerTools: boolean = true;
   onTimelineReceipt: (session: string, tree: string, task: string) => void = (): void => {};
   onSubagent: (entry: DesktopSubagentEntry, parents: DesktopSubagentEntry[]) => void = (): void => {};
@@ -3215,9 +3216,19 @@ export struct DesktopConversationPane {
       this.assistantBlockKey(id, index) : id;
   }
 
+  private assistantLinkFocusScope(item: TrajectoryItem, quoteKey: string): string {
+    const owner = this.settledLinkFocusOwner;
+    if (this.embedded || !owner || owner !== this.sessionId || this.snapshot?.sessionId !== owner ||
+      this.snapshot?.loading !== false || item.speaker !== Speaker.ASSISTANT || !item.id || !quoteKey) {
+      return '';
+    }
+    return 'desktopAssistantReplyLink-' + JSON.stringify([owner, item.id, quoteKey]);
+  }
+
   @Builder
   private AssistantText(item: TrajectoryItem, text: string, quoteKey: string, fileMentions?: DesktopReplyFileVocabulary) {
     MarkdownRenderer({ text: text, onLink: this.onLink, typography: this.typography,
+      previewLinkFocusScope: this.assistantLinkFocusScope(item, quoteKey),
       assetHost: this.host, assetSessionId: this.sessionId, assetDirectory: this.sessionDirectory,
       replyFileMentions: fileMentions, canAddFileMention: this.acceptsAttachments(),
       onFileMention: (owner: string, path: string): void => {
