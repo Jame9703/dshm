@@ -1,5 +1,7 @@
 import { Fs } from 'appstate';
+import { KeyCode } from '@kit.InputKit';
 import type { SettingItem } from 'appstate';
+import { StartupFrameCallback } from '../common/DesktopStartup';
 import { desktopMenuOptions } from './DesktopMenuOptions';
 import {
   DESKTOP_LANGUAGE_OPTIONS,
@@ -10,6 +12,17 @@ import type { DesktopLocaleCatalog } from './DesktopLocaleCatalog';
 import { DesktopLocaleProvider } from './DesktopLocaleProvider';
 
 export { hasDesktopLanguagePreference, isDesktopLanguagePreference } from './DesktopLanguagePreferenceModel';
+
+const LANGUAGE_BUTTON_ID: string = 'desktopLanguagePreference';
+const LANGUAGE_ENTRY_ID: string = 'desktopLanguagePreferencePopupEntry';
+
+interface DesktopLanguagePicker {
+  id: number;
+  generation: number;
+  focusRequest: string;
+  keyboardActive: boolean;
+  returnFocus: boolean;
+}
 
 /**
  * 通用页的「语言」行：一次点击打开原生沉浸菜单。
@@ -45,8 +58,17 @@ export struct DesktopLanguagePreference {
    * Provider 用 keyed mount 重建、回调再核对世代，避免上一个 Host 的迟到目录串进来。
    */
   @State private generation: number = 0;
+  @State private pickerOpen: boolean = false;
+  @State private itemsFocusable: boolean = false;
+  private picker?: DesktopLanguagePicker;
+  private pickerId: number = 0;
+
+  aboutToDisappear(): void {
+    this.cancelPicker();
+  }
 
   private onLocaleSourceUrlChanged(): void {
+    this.cancelPicker();
     this.generation++;
     this.catalog = undefined;
   }
@@ -101,28 +123,186 @@ export struct DesktopLanguagePreference {
     return false;
   }
 
+  private togglePicker(returnFocus: boolean): boolean {
+    const picker = this.picker;
+    if (picker !== undefined) { return this.closePicker(picker, returnFocus); }
+    if (!this.writable()) { return false; }
+    const next: DesktopLanguagePicker = {
+      id: ++this.pickerId, generation: this.generation, focusRequest: '',
+      keyboardActive: false, returnFocus: false
+    };
+    this.picker = next;
+    this.itemsFocusable = false;
+    this.pickerOpen = true;
+    return true;
+  }
+
+  private currentPicker(picker: DesktopLanguagePicker): boolean {
+    return this.picker === picker && this.pickerOpen && picker.generation === this.generation && this.writable();
+  }
+
+  private closePicker(picker: DesktopLanguagePicker, returnFocus: boolean): boolean {
+    if (!this.currentPicker(picker)) { return false; }
+    picker.returnFocus = returnFocus;
+    this.pickerOpen = false;
+    return true;
+  }
+
+  private releaseKeyboard(picker: DesktopLanguagePicker, remainActive: boolean): void {
+    if (!picker.keyboardActive) { return; }
+    picker.keyboardActive = false;
+    try { this.getUIContext().getFocusController().activate(remainActive, true); } catch (_) {}
+  }
+
+  private cancelPicker(): void {
+    this.pickerId++;
+    const picker = this.picker;
+    this.picker = undefined;
+    this.pickerOpen = false;
+    this.itemsFocusable = false;
+    if (picker !== undefined) { this.releaseKeyboard(picker, false); }
+  }
+
+  private finishPicker(picker: DesktopLanguagePicker): void {
+    if (this.picker !== picker) { return; }
+    const returnFocus = picker.returnFocus && picker.generation === this.generation && this.writable();
+    this.picker = undefined;
+    this.pickerOpen = false;
+    this.itemsFocusable = false;
+    this.releaseKeyboard(picker, returnFocus);
+    if (returnFocus) { this.restoreButton(picker, 0); }
+  }
+
+  private requestFocus(id: string): boolean {
+    try {
+      this.getUIContext().getFocusController().requestFocus(id);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  private restoreButton(picker: DesktopLanguagePicker, attempt: number): void {
+    this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
+      if (picker.id !== this.pickerId || this.picker !== undefined ||
+        picker.generation !== this.generation || !this.writable()) { return; }
+      if (!this.requestFocus(LANGUAGE_BUTTON_ID) && attempt < 2) { this.restoreButton(picker, attempt + 1); }
+    }));
+  }
+
+  private focusEntry(picker: DesktopLanguagePicker, attempt: number): void {
+    this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
+      if (!this.currentPicker(picker) || this.itemsFocusable) { return; }
+      if (!this.requestFocus(LANGUAGE_ENTRY_ID) && attempt < 2) {
+        this.focusEntry(picker, attempt + 1);
+        return;
+      }
+      try {
+        this.getUIContext().getFocusController().activate(true, false);
+        picker.keyboardActive = true;
+      } catch (_) {}
+    }));
+  }
+
+  private optionId(id: string): string {
+    return LANGUAGE_BUTTON_ID + '-' + id;
+  }
+
+  private focusOption(picker: DesktopLanguagePicker, id: string, attempt: number): void {
+    this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
+      if (!this.currentPicker(picker) || picker.focusRequest !== id || !this.isLiveOption(id)) { return; }
+      if (!this.requestFocus(this.optionId(id)) && attempt < 2) { this.focusOption(picker, id, attempt + 1); }
+    }));
+  }
+
+  private chooseOption(picker: DesktopLanguagePicker, id: string): boolean {
+    // Live updates can remove an option between a focus event and selection.
+    if (!this.isLiveOption(id) || !this.closePicker(picker, true)) { return false; }
+    this.onPickChoice(this.item.key, this.locale(), id);
+    return true;
+  }
+
+  private plainKey(event: KeyEvent, allowShift: boolean = false): boolean {
+    return event.type === KeyType.Down && event.metaKey !== 1 && event.getModifierKeyState?.(['Ctrl']) !== true &&
+      event.getModifierKeyState?.(['Alt']) !== true && (allowShift || event.getModifierKeyState?.(['Shift']) !== true);
+  }
+
+  private buttonKey(event: KeyEvent): boolean {
+    const picker = this.picker;
+    if (picker !== undefined) { return this.pickerKey(event, picker, ''); }
+    if (!this.plainKey(event) || (event.keyCode !== KeyCode.KEYCODE_ENTER &&
+      event.keyCode !== KeyCode.KEYCODE_SPACE) || !this.togglePicker(true)) { return false; }
+    event.stopPropagation();
+    return true;
+  }
+
+  private pickerKey(event: KeyEvent, picker: DesktopLanguagePicker, id: string): boolean {
+    const key = event.keyCode;
+    const tab = key === KeyCode.KEYCODE_TAB;
+    if (!this.plainKey(event, tab) || !this.currentPicker(picker)) { return false; }
+    if (key === KeyCode.KEYCODE_ESCAPE || (tab && event.getModifierKeyState?.(['Shift']) === true)) {
+      if (!this.closePicker(picker, true)) { return false; }
+    } else if (key === KeyCode.KEYCODE_ENTER || key === KeyCode.KEYCODE_SPACE || (tab && id.length > 0)) {
+      if (id.length === 0 ? !this.closePicker(picker, true) : !this.chooseOption(picker, id)) { return false; }
+    } else {
+      const options = this.menuOptions();
+      const count = options.length;
+      if (count === 0) { return false; }
+      const index = options.findIndex((option: DesktopLanguageOption): boolean => option.id === id);
+      let next = 0;
+      if (key === KeyCode.KEYCODE_DPAD_DOWN) { next = (index + 1) % count; }
+      else if (key === KeyCode.KEYCODE_DPAD_UP) { next = index < 0 ? count - 1 : (index + count - 1) % count; }
+      else if (key === KeyCode.KEYCODE_MOVE_END) { next = count - 1; }
+      else if (key !== KeyCode.KEYCODE_MOVE_HOME && !tab) { return false; }
+      const nextId = options[next].id;
+      picker.focusRequest = nextId;
+      this.itemsFocusable = true;
+      this.focusOption(picker, nextId, 0);
+    }
+    event.stopPropagation();
+    return true;
+  }
+
+  private popupOptions(): CustomPopupOptions {
+    const picker = this.picker;
+    const options: CustomPopupOptions = {
+      builder: (): void => { this.LanguageMenu(picker); },
+      placement: Placement.BottomRight, targetSpace: 4, focusable: true, mask: false,
+      enableArrow: false, autoCancel: true, systemMaterial: desktopMenuOptions(Placement.BottomRight).systemMaterial,
+      onWillDismiss: (action: DismissPopupAction): void => {
+        if (picker !== undefined && this.picker === picker) {
+          if (action.reason === DismissReason.TOUCH_OUTSIDE) { picker.returnFocus = false; }
+          else if (action.reason === DismissReason.PRESS_BACK && this.pickerOpen) { picker.returnFocus = true; }
+        }
+        action.dismiss();
+      },
+      onStateChange: (event: PopupStateChangeParam): void => {
+        if (picker === undefined || this.picker !== picker) { return; }
+        if (event.isVisible) { this.focusEntry(picker, 0); }
+        else { this.finishPicker(picker); }
+      }
+    };
+    return options;
+  }
+
   @Builder
-  private LanguageMenu() {
-    Menu() {
-      ForEach(this.menuOptions(), (option: DesktopLanguageOption): void => {
-        MenuItem({ content: option.label })
-          .key('desktopLanguagePreference-' + option.id)
-          .selectIcon(true)
-          .selected(this.locale() === option.id)
-          .onChange((): void => {
-            /*
-             * 菜单可能一直开着而目录/active 已经变化（另一个窗口改了语言、或运行时
-             * addLanguage/removeLanguage）：提交前按**当前**目录再核对一次，失效项不写。
-             * 同值与修订冲突仍交给原 `onPickChoice`，不在这里另造判定。
-             */
-            if (this.writable() && this.isLiveOption(option.id)) {
-              this.onPickChoice(this.item.key, this.locale(), option.id);
-            }
-          })
-        // id 是稳定身份，label / 选中态参与 key ⇒ 菜单持续打开时也能刷新勾选与文案，
-        // 同时不摧毁整个菜单，键盘焦点仍在原来的项上。
-      }, (option: DesktopLanguageOption): string =>
-        option.id + '|' + option.label + '|' + (this.locale() === option.id ? '1' : '0'))
+  private LanguageMenu(picker: DesktopLanguagePicker | undefined) {
+    Stack({ alignContent: Alignment.TopStart }) {
+      if (picker !== undefined) {
+        // The open list has no focused option until a navigation key reaches the popup.
+        Text('').id(LANGUAGE_ENTRY_ID).width(1).height(1).position({ x: 0, y: 0 })
+          .focusable(true).defaultFocus(true).hitTestBehavior(HitTestMode.None).accessibilityLevel('no')
+          .onKeyPreIme((event: KeyEvent): boolean => this.pickerKey(event, picker, ''))
+        Menu() {
+          ForEach(this.menuOptions(), (option: DesktopLanguageOption): void => {
+            MenuItem({ content: option.label }).key(this.optionId(option.id)).id(this.optionId(option.id))
+              .focusable(this.itemsFocusable).selectIcon(true).selected(this.locale() === option.id)
+              .onKeyPreIme((event: KeyEvent): boolean => this.pickerKey(event, picker, option.id))
+              .onChange((): void => { this.chooseOption(picker, option.id); })
+          }, (option: DesktopLanguageOption): string =>
+            option.id + '|' + option.label + '|' + (this.locale() === option.id ? '1' : '0'))
+        }.id('desktopLanguagePreferenceMenu')
+      }
     }
   }
 
@@ -143,18 +323,20 @@ export struct DesktopLanguagePreference {
               this.onResetSetting(this.item.key);
             })
         }
-        Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.NORMAL }) {
-          Row({ space: 12 }) {
-            Text(this.valueLabel()).fontSize(14).fontColor($r('sys.color.font_primary'))
-              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-            Image($r('app.media.dsh_queue_chevron_down_outline')).width(12).height(12)
-              .supportSvg2(true).accessibilityLevel('no')
-          }
-        }.key('desktopLanguagePreference').height(36).padding({ left: 14, right: 14 }).borderRadius(8)
-          .constraintSize({ maxWidth: '48%' })
-          .accessibilityText(this.title()).accessibilityDescription(this.valueLabel())
-          .enabled(this.writable())
-          .bindMenu(this.LanguageMenu, desktopMenuOptions(Placement.BottomRight))
+        Stack({ alignContent: Alignment.End }) {
+          Button(this.valueLabel(), { type: ButtonType.Normal, buttonStyle: ButtonStyleMode.NORMAL })
+            .key(LANGUAGE_BUTTON_ID).id(LANGUAGE_BUTTON_ID).height(36).padding({ left: 14, right: 38 }).borderRadius(8)
+            .fontSize(14).fontWeight(FontWeight.Normal).fontColor($r('sys.color.font_primary'))
+            .labelStyle({ overflow: TextOverflow.Ellipsis, maxLines: 1 })
+            .accessibilityText(this.title()).accessibilityDescription(this.valueLabel())
+            .enabled(this.writable()).focusable(true).tabIndex(0)
+            .onClick((): void => { this.togglePicker(false); })
+            .onKeyPreIme((event: KeyEvent): boolean => this.buttonKey(event))
+            .bindPopup(this.pickerOpen, this.popupOptions())
+          Image($r('app.media.dsh_queue_chevron_down_outline')).width(12).height(12)
+            .margin({ right: 14 }).supportSvg2(true).focusable(false).hitTestBehavior(HitTestMode.None)
+            .accessibilityLevel('no')
+        }.constraintSize({ maxWidth: '48%' })
       }.width('100%').padding({ top: 16, bottom: 16 })
         .borderWidth({ bottom: 0.5 }).borderColor($r('sys.color.comp_divider'))
       /*
