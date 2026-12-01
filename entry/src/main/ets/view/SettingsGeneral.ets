@@ -354,6 +354,20 @@ export struct SettingsGeneral {
     })).filter((group: SettingGroup): boolean => group.items.length > 0);
   }
 
+  private usesTranscriptRows(group: SettingGroup): boolean {
+    return this.desktopShortcuts && group.title === 'ui-chat' && hasDesktopTranscriptPreferences(group.items);
+  }
+
+  private generalGroupKey(group: SettingGroup): string {
+    // A value write must not destroy the focused transcript selector.
+    return this.usesTranscriptRows(group) ? group.title : JSON.stringify(group);
+  }
+
+  private currentGroupItems(group: SettingGroup): SettingItem[] {
+    if (!this.usesTranscriptRows(group)) { return group.items; }
+    return this.otherGroups().find((live: SettingGroup): boolean => live.title === group.title)?.items ?? [];
+  }
+
   // 【ArkUI 约束】组件的 build() 只能有一个根节点 ⇒ 多段内容包进 Column
   build() {
     Column({ space: Sp.L }) {
@@ -431,12 +445,11 @@ export struct SettingsGeneral {
                 .fontSize(Fs.CAPTION)
                 .fontColor($r('sys.color.font_tertiary'))
                 .width('100%')
-              if (this.desktopShortcuts && group.title === 'ui-chat' && hasDesktopTranscriptPreferences(group.items)) {
-                DesktopTranscriptPreferences({ items: group.items, onPickChoice: this.onPickChoice })
+              if (this.usesTranscriptRows(group)) {
+                DesktopTranscriptPreferences({ items: this.currentGroupItems(group), onPickChoice: this.onPickChoice })
               }
-              ForEach(group.items, (item: SettingItem) => {
-                if (!this.desktopShortcuts || group.title !== 'ui-chat' || !hasDesktopTranscriptPreferences(group.items) ||
-                    !isDesktopTranscriptPreference(item.key)) {
+              ForEach(this.currentGroupItems(group), (item: SettingItem) => {
+                if (!this.usesTranscriptRows(group) || !isDesktopTranscriptPreference(item.key)) {
                   SettingRow({
                       item: item,
                       desktopBusySend: this.desktopShortcuts,
@@ -457,10 +470,10 @@ export struct SettingsGeneral {
                       }
                     })
                 }
-              }, (item: SettingItem) => item.key)
+              }, (item: SettingItem): string => this.usesTranscriptRows(group) ? JSON.stringify(item) : item.key)
             }
             .width('100%')
-          }, (group: SettingGroup): string => JSON.stringify(group))
+          }, (group: SettingGroup): string => this.generalGroupKey(group))
 
           if (this.desktopShortcuts && this.recommendationDocument !== undefined) {
             DesktopRecommendationPreference({ checked: getBoolean(this.recommendationDocument.value, 'enabled') === true,

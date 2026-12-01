@@ -1,4 +1,6 @@
 import { SettingChoice, SettingItem } from 'appstate';
+import { KeyCode } from '@kit.InputKit';
+import { StartupFrameCallback } from '../common/DesktopStartup';
 import { desktopMenuOptions } from './DesktopMenuOptions';
 import {
   DESKTOP_COLLAPSE_TIMING_KEY, DESKTOP_FOLDED_REPLIES_KEY, DESKTOP_TRANSCRIPT_VIEW_KEY,
@@ -18,6 +20,17 @@ interface DesktopTranscriptControl {
   title: Resource;
   hint: Resource;
   choices: DesktopTranscriptChoice[];
+}
+
+interface DesktopTranscriptPicker {
+  id: number;
+  key: string;
+  value: string;
+  choices: DesktopTranscriptChoice[];
+  focusRequest: string;
+  keyboardActive: boolean;
+  returnFocus: boolean;
+  selection: string;
 }
 
 const VIEW_CONTROL: DesktopTranscriptControl = {
@@ -55,10 +68,22 @@ const REPLIES_CONTROL: DesktopTranscriptControl = {
 
 @Component
 struct DesktopTranscriptPreferenceRow {
-  @Prop item: SettingItem;
+  @Prop @Watch('itemChanged') item: SettingItem;
   @Prop control: DesktopTranscriptControl = VIEW_CONTROL;
   onPickChoice: (key: string, current: string, selection: string) => void = () => {
   };
+  @State private pickerOpen: boolean = false;
+  @State private itemsFocusable: boolean = false;
+  private active: boolean = false;
+  private pickerId: number = 0;
+  private picker?: DesktopTranscriptPicker;
+
+  aboutToAppear(): void { this.active = true; }
+
+  aboutToDisappear(): void {
+    this.active = false;
+    this.cancelPicker();
+  }
 
   private value(): string {
     return desktopTranscriptPreferenceValue(this.item.key, this.item.textValue);
@@ -75,21 +100,201 @@ struct DesktopTranscriptPreferenceRow {
       this.item.choices.some((hostChoice: SettingChoice): boolean => hostChoice.value === choice.value));
   }
 
+  private writable(): boolean {
+    return this.item.hostWritable && !this.item.readOnly && this.choices().length > 0;
+  }
+
+  private pickerMatchesItem(picker: DesktopTranscriptPicker): boolean {
+    if (!this.active || !this.item.hostWritable || this.item.readOnly || this.item.key !== picker.key ||
+      this.item.textValue !== picker.value) { return false; }
+    const choices = this.choices();
+    return choices.length === picker.choices.length && choices.every((choice: DesktopTranscriptChoice, index: number): boolean =>
+      choice.value === picker.choices[index].value);
+  }
+
+  private itemChanged(): void {
+    const picker = this.picker;
+    if (picker !== undefined && !this.pickerMatchesItem(picker)) { this.cancelPicker(); }
+  }
+
+  private currentPicker(picker: DesktopTranscriptPicker): boolean {
+    return this.picker === picker && this.pickerOpen && this.pickerMatchesItem(picker);
+  }
+
+  private togglePicker(keyboard: boolean): boolean {
+    const picker = this.picker;
+    if (picker !== undefined) { return this.closePicker(picker, keyboard); }
+    if (!this.active || !this.writable()) { return false; }
+    this.picker = { id: ++this.pickerId, key: this.item.key, value: this.item.textValue, choices: this.choices(),
+      focusRequest: '', keyboardActive: false, returnFocus: false, selection: '' };
+    this.itemsFocusable = false;
+    this.pickerOpen = true;
+    return true;
+  }
+
+  private closePicker(picker: DesktopTranscriptPicker, returnFocus: boolean): boolean {
+    if (!this.currentPicker(picker)) { return false; }
+    picker.returnFocus = returnFocus;
+    this.pickerOpen = false;
+    return true;
+  }
+
+  private releaseKeyboard(picker: DesktopTranscriptPicker, remainActive: boolean): void {
+    if (!picker.keyboardActive) { return; }
+    picker.keyboardActive = false;
+    try { this.getUIContext().getFocusController().activate(remainActive, true); } catch (_) {}
+  }
+
+  private cancelPicker(): void {
+    this.pickerId++;
+    const picker = this.picker;
+    this.picker = undefined;
+    this.pickerOpen = false;
+    this.itemsFocusable = false;
+    if (picker !== undefined) { this.releaseKeyboard(picker, false); }
+  }
+
+  private finishPicker(picker: DesktopTranscriptPicker): void {
+    if (this.picker !== picker) { return; }
+    this.picker = undefined;
+    this.pickerOpen = false;
+    this.itemsFocusable = false;
+    this.releaseKeyboard(picker, picker.returnFocus && this.pickerMatchesItem(picker));
+    if (picker.returnFocus || picker.selection) { this.completePicker(picker, 0); }
+  }
+
+  private requestFocus(id: string): boolean {
+    try {
+      this.getUIContext().getFocusController().requestFocus(id);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  private completePicker(picker: DesktopTranscriptPicker, attempt: number): void {
+    this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
+      if (picker.id !== this.pickerId || this.picker !== undefined || !this.pickerMatchesItem(picker)) { return; }
+      // Restore the selector before publishing a new value, as the bundled row does.
+      if (picker.returnFocus && !this.requestFocus(this.control.controlKey) && attempt < 2) {
+        this.completePicker(picker, attempt + 1);
+        return;
+      }
+      const selection = picker.selection;
+      picker.selection = '';
+      const current = this.value();
+      if (selection && selection !== current) { this.onPickChoice(picker.key, current, selection); }
+    }));
+  }
+
+  private entryId(): string { return this.control.controlKey + '-entry'; }
+
+  private optionId(value: string): string { return this.control.controlKey + '-' + value; }
+
+  private focusEntry(picker: DesktopTranscriptPicker, attempt: number): void {
+    this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
+      if (!this.currentPicker(picker) || this.itemsFocusable || picker.keyboardActive) { return; }
+      if (!this.requestFocus(this.entryId())) {
+        if (attempt < 2) { this.focusEntry(picker, attempt + 1); }
+        return;
+      }
+      try {
+        this.getUIContext().getFocusController().activate(true, false);
+        picker.keyboardActive = true;
+      } catch (_) {}
+    }));
+  }
+
+  private focusOption(picker: DesktopTranscriptPicker, value: string, attempt: number): void {
+    this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
+      if (!this.currentPicker(picker) || picker.focusRequest !== value) { return; }
+      if (!this.requestFocus(this.optionId(value)) && attempt < 2) { this.focusOption(picker, value, attempt + 1); }
+    }));
+  }
+
+  private chooseOption(picker: DesktopTranscriptPicker, value: string): boolean {
+    if (!this.currentPicker(picker) ||
+      !picker.choices.some((choice: DesktopTranscriptChoice): boolean => choice.value === value)) { return false; }
+    picker.selection = value;
+    return this.closePicker(picker, true);
+  }
+
+  private plainKey(event: KeyEvent, allowShift: boolean = false): boolean {
+    return event.type === KeyType.Down && event.metaKey !== 1 && event.getModifierKeyState?.(['Ctrl']) !== true &&
+      event.getModifierKeyState?.(['Alt']) !== true && (allowShift || event.getModifierKeyState?.(['Shift']) !== true);
+  }
+
+  private buttonKey(event: KeyEvent): boolean {
+    const picker = this.picker;
+    if (picker !== undefined) { return this.pickerKey(event, picker, ''); }
+    if (!this.plainKey(event) || (event.keyCode !== KeyCode.KEYCODE_ENTER &&
+      event.keyCode !== KeyCode.KEYCODE_SPACE) || !this.togglePicker(true)) { return false; }
+    event.stopPropagation();
+    return true;
+  }
+
+  private pickerKey(event: KeyEvent, picker: DesktopTranscriptPicker, value: string): boolean {
+    const key = event.keyCode;
+    const tab = key === KeyCode.KEYCODE_TAB;
+    if (!this.plainKey(event, tab) || !this.currentPicker(picker)) { return false; }
+    if (key === KeyCode.KEYCODE_ESCAPE || (tab && event.getModifierKeyState?.(['Shift']) === true)) {
+      if (!this.closePicker(picker, true)) { return false; }
+    } else if (key === KeyCode.KEYCODE_ENTER || key === KeyCode.KEYCODE_SPACE || (tab && value.length > 0)) {
+      if (value.length === 0 ? !this.closePicker(picker, true) : !this.chooseOption(picker, value)) { return false; }
+    } else {
+      const count = picker.choices.length;
+      const index = picker.choices.findIndex((choice: DesktopTranscriptChoice): boolean => choice.value === value);
+      let next = 0;
+      if (key === KeyCode.KEYCODE_DPAD_DOWN) { next = (index + 1) % count; }
+      else if (key === KeyCode.KEYCODE_DPAD_UP) { next = index < 0 ? count - 1 : (index + count - 1) % count; }
+      else if (key === KeyCode.KEYCODE_MOVE_END) { next = count - 1; }
+      else if (key !== KeyCode.KEYCODE_MOVE_HOME && !tab) { return false; }
+      const nextValue = picker.choices[next].value;
+      picker.focusRequest = nextValue;
+      this.itemsFocusable = true;
+      this.focusOption(picker, nextValue, 0);
+    }
+    event.stopPropagation();
+    return true;
+  }
+
+  private popupOptions(): CustomPopupOptions {
+    const picker = this.picker;
+    return {
+      builder: (): void => { this.ChoiceMenu(picker); }, placement: Placement.BottomRight, targetSpace: 4,
+      focusable: true, mask: false, enableArrow: false, autoCancel: true,
+      systemMaterial: desktopMenuOptions(Placement.BottomRight).systemMaterial,
+      onWillDismiss: (action: DismissPopupAction): void => {
+        if (picker !== undefined && this.picker === picker) {
+          if (action.reason === DismissReason.TOUCH_OUTSIDE) { picker.returnFocus = false; }
+          else if (action.reason === DismissReason.PRESS_BACK && this.pickerOpen) { picker.returnFocus = true; }
+        }
+        action.dismiss();
+      },
+      onStateChange: (event: PopupStateChangeParam): void => {
+        if (picker === undefined || this.picker !== picker) { return; }
+        if (event.isVisible) { this.focusEntry(picker, 0); }
+        else { this.finishPicker(picker); }
+      }
+    };
+  }
+
   @Builder
-  private ChoiceMenu() {
-    Menu() {
-      ForEach(this.choices(), (choice: DesktopTranscriptChoice): void => {
-        MenuItem({ content: choice.label })
-          .key(this.control.controlKey + '-' + choice.value)
-          .selectIcon(true)
-          .selected(this.value() === choice.value)
-          .onChange((): void => {
-            const current: string = this.value();
-            if (this.item.hostWritable && !this.item.readOnly && current !== choice.value) {
-              this.onPickChoice(this.item.key, current, choice.value);
-            }
-          })
-      }, (choice: DesktopTranscriptChoice): string => choice.value)
+  private ChoiceMenu(picker: DesktopTranscriptPicker | undefined) {
+    Stack({ alignContent: Alignment.TopStart }) {
+      if (picker !== undefined) {
+        Text('').id(this.entryId()).width(1).height(1).position({ x: 0, y: 0 })
+          .focusable(true).defaultFocus(true).hitTestBehavior(HitTestMode.None).accessibilityLevel('no')
+          .onKeyPreIme((event: KeyEvent): boolean => this.pickerKey(event, picker, ''))
+        Menu() {
+          ForEach(picker.choices, (choice: DesktopTranscriptChoice): void => {
+            MenuItem({ content: choice.label }).key(this.optionId(choice.value)).id(this.optionId(choice.value))
+              .focusable(this.itemsFocusable).selectIcon(true).selected(this.value() === choice.value)
+              .onKeyPreIme((event: KeyEvent): boolean => this.pickerKey(event, picker, choice.value))
+              .onChange((): void => { this.chooseOption(picker, choice.value); })
+          }, (choice: DesktopTranscriptChoice): string => choice.value)
+        }.id(this.control.controlKey + '-menu')
+      }
     }
   }
 
@@ -103,18 +308,20 @@ struct DesktopTranscriptPreferenceRow {
             .fontColor($r('sys.color.font_tertiary')).width('100%')
         }
       }.layoutWeight(1)
-      Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.NORMAL }) {
-        Row({ space: 12 }) {
-          Text(this.valueLabel()).fontSize(14).fontColor($r('sys.color.font_primary'))
-            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-          Image($r('app.media.dsh_queue_chevron_down_outline')).width(12).height(12)
-            .supportSvg2(true).accessibilityLevel('no')
-        }
-      }.key(this.control.controlKey).height(36).padding({ left: 14, right: 14 }).borderRadius(8)
-        .constraintSize({ maxWidth: '48%' })
-        .accessibilityText(this.control.title).accessibilityDescription(this.valueLabel())
-        .enabled(this.item.hostWritable && !this.item.readOnly && this.choices().length > 0)
-        .bindMenu(this.ChoiceMenu, desktopMenuOptions(Placement.BottomRight))
+      Stack({ alignContent: Alignment.End }) {
+        Button(this.valueLabel(), { type: ButtonType.Normal, buttonStyle: ButtonStyleMode.NORMAL })
+          .key(this.control.controlKey).id(this.control.controlKey).height(36).padding({ left: 14, right: 38 }).borderRadius(8)
+          .fontSize(14).fontWeight(FontWeight.Normal).fontColor($r('sys.color.font_primary'))
+          .labelStyle({ overflow: TextOverflow.Ellipsis, maxLines: 1 })
+          .accessibilityText(this.control.title).accessibilityDescription(this.valueLabel())
+          .enabled(this.writable()).focusable(true).tabIndex(0)
+          .onClick((): void => { this.togglePicker(false); })
+          .onKeyPreIme((event: KeyEvent): boolean => this.buttonKey(event))
+          .bindPopup(this.pickerOpen, this.popupOptions())
+        Image($r('app.media.dsh_queue_chevron_down_outline')).width(12).height(12)
+          .margin({ right: 14 }).supportSvg2(true).focusable(false).hitTestBehavior(HitTestMode.None)
+          .accessibilityLevel('no')
+      }.constraintSize({ maxWidth: '48%' })
     }.width('100%').padding({ top: 16, bottom: 16 })
       .borderWidth({ bottom: 0.5 }).borderColor($r('sys.color.comp_divider'))
   }
@@ -132,9 +339,9 @@ export struct DesktopTranscriptPreferences {
 
   @Builder
   private Preference(control: DesktopTranscriptControl) {
-    ForEach(this.itemsFor(control), (item: SettingItem): void => {
-      DesktopTranscriptPreferenceRow({ item: item, control: control, onPickChoice: this.onPickChoice })
-    }, (item: SettingItem): string => item.key)
+    if (this.itemsFor(control).length > 0) {
+      DesktopTranscriptPreferenceRow({ item: this.itemsFor(control)[0], control: control, onPickChoice: this.onPickChoice })
+    }
   }
 
   build() {
