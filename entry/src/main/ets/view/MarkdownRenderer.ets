@@ -239,6 +239,7 @@ export struct MarkdownRenderer {
   replyFileMentions?: DesktopReplyFileVocabulary;
   @Prop canAddFileMention: boolean = false;
   onLink?: (href: string) => void;
+  onKeyboardLink?: (href: string) => void;
   onFileMention?: (owner: string, path: string) => void;
   onFileMentionAction?: (owner: string, action: DesktopReferenceAction, path: string) => void;
   canQuote?: (sessionId: string) => boolean;
@@ -1464,7 +1465,9 @@ export struct MarkdownRenderer {
   private activatePreviewLink(id: string, key: string, span: number, generation: number): void {
     if (!this.currentPreviewLink(id, key, span, generation)) { return; }
     const link = this.previewLinkArea(key, span);
-    if (link !== undefined) { this.openLink(link.href); }
+    if (link === undefined) { return; }
+    if (this.onKeyboardLink !== undefined) { this.onKeyboardLink(link.href); }
+    else { this.openLink(link.href); }
   }
 
   private previewLinkKey(event: KeyEvent, id: string, key: string, span: number, generation: number): boolean {

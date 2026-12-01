@@ -170,6 +170,8 @@ export struct DesktopConversationPane {
   @Prop @Watch('refreshSessionPanelSubagents') sessionSummaries: SessionListItem[] = [];
   @Prop embedded: boolean = false;
   @Prop settledLinkFocusOwner: string = '';
+  @Prop settledLinkFocusOccurrence: string = '';
+  onSettledKeyboardLink?: (href: string) => void;
   @Prop @Watch('codingToolsChanged') developerTools: boolean = true;
   onTimelineReceipt: (session: string, tree: string, task: string) => void = (): void => {};
   onSubagent: (entry: DesktopSubagentEntry, parents: DesktopSubagentEntry[]) => void = (): void => {};
@@ -3218,9 +3220,14 @@ export struct DesktopConversationPane {
 
   private assistantLinkFocusScope(item: TrajectoryItem, quoteKey: string): string {
     const owner = this.settledLinkFocusOwner;
-    if (this.embedded || !owner || owner !== this.sessionId || this.snapshot?.sessionId !== owner ||
+    if (!owner || owner !== this.sessionId || this.snapshot?.sessionId !== owner ||
       this.snapshot?.loading !== false || item.speaker !== Speaker.ASSISTANT || !item.id || !quoteKey) {
       return '';
+    }
+    if (this.embedded) {
+      const occurrence = this.settledLinkFocusOccurrence;
+      if (!occurrence || this.onSettledKeyboardLink === undefined || this.snapshot?.subagent !== undefined) { return ''; }
+      return 'desktopDockAssistantReplyLink-' + JSON.stringify([occurrence, owner, item.id, quoteKey]);
     }
     return 'desktopAssistantReplyLink-' + JSON.stringify([owner, item.id, quoteKey]);
   }
@@ -3229,6 +3236,7 @@ export struct DesktopConversationPane {
   private AssistantText(item: TrajectoryItem, text: string, quoteKey: string, fileMentions?: DesktopReplyFileVocabulary) {
     MarkdownRenderer({ text: text, onLink: this.onLink, typography: this.typography,
       previewLinkFocusScope: this.assistantLinkFocusScope(item, quoteKey),
+      onKeyboardLink: this.embedded ? this.onSettledKeyboardLink : undefined,
       assetHost: this.host, assetSessionId: this.sessionId, assetDirectory: this.sessionDirectory,
       replyFileMentions: fileMentions, canAddFileMention: this.acceptsAttachments(),
       onFileMention: (owner: string, path: string): void => {

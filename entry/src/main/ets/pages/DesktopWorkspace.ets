@@ -6958,14 +6958,14 @@ struct DesktopWorkspace {
     return parseTarget(this.hostUrl)?.address.baseUrl ?? '';
   }
 
-  private openConversationLink(href: string): void {
+  private openConversationLink(href: string, pane?: number): void {
     const page = desktopBrowserAddress(href, this.browserOrigin(), false);
     if (!page.href) {
       this.getUIContext().getPromptAction().showToast({ message: page.problem });
       return;
     }
     if (this.data?.opensLinksInDock() !== false) {
-      this.openBrowser(this.rightDock.focus, page.href, page.title);
+      this.openBrowser(pane ?? this.rightDock.focus, page.href, page.title);
     } else {
       openExternalUrl(page.href).then((ok: boolean): void => {
         if (!ok) { this.getUIContext().getPromptAction().showToast({ message: '无法打开系统浏览器' }); }
@@ -7358,8 +7358,22 @@ struct DesktopWorkspace {
         .onActionCancel((): void => { this.finishDockResize(false); }))
   }
 
-  private dockChatActions(tabId: string, data?: DesktopWorkspaceData): DesktopDockChatActions {
+  private dockSettledLinkFocusOccurrence(index: number, tab: DesktopDockTab): string {
+    const chat = tab.chat;
+    if (index < 0 || tab.kind !== DesktopDockKind.CHAT || chat === undefined || !chat.id || chat.subagent !== undefined ||
+      !this.sessionId || !this.pageActive || !this.pageVisible || this.panel !== 'session' || this.data === undefined ||
+      this.settingsOpen || this.accountOnboarding.visible || this.quotaDialogToken >= 0 ||
+      !this.dockTabShown(index, tab.id)) {
+      return '';
+    }
+    return JSON.stringify([this.sessionId, index, tab.id]);
+  }
+
+  private dockChatActions(index: number, tab: DesktopDockTab, data?: DesktopWorkspaceData): DesktopDockChatActions {
+    const tabId = tab.id;
+    const targetSession = tab.chat?.id;
     const dockOwner = this.sessionId;
+    const linkOccurrence = JSON.stringify([dockOwner, index, tabId]);
     const draftHost = this.composerDraftHost;
     const ownsDraft = (): boolean => this.pageActive && data !== undefined && this.data === data &&
       this.sessionId === dockOwner && this.composerDraftHost === draftHost;
@@ -7402,6 +7416,13 @@ struct DesktopWorkspace {
       openCompaction: (target: DesktopDockChatTarget, sequence: number, isCurrent: () => boolean):
         Promise<ResourceStr | undefined> => this.openCompaction(target, sequence, isCurrent),
       openLink: (href: string): void => this.openConversationLink(href),
+      openSettledKeyboardLink: (href: string): void => {
+        if (data === undefined || this.data !== data || !targetSession) { return; }
+        const current = this.dockStoredTab(index, tabId);
+        if (current === undefined || current.chat?.id !== targetSession ||
+          this.dockSettledLinkFocusOccurrence(index, current) !== linkOccurrence) { return; }
+        this.openConversationLink(href, index);
+      },
       openChanges: (target: DesktopChangeTarget): void => this.showChanges(target, target.sessionId),
       openModels: (): void => { this.openSettings('settings.models'); },
       openPlugin: (name: string, title: string, description: string): void => {
@@ -7610,7 +7631,8 @@ struct DesktopWorkspace {
           'desktopCompactionPreviewLink-' + index + '-' + this.sessionId + '-' + tab.id : '',
         onLink: (href: string): void => this.openConversationLink(href) })
     } else if (tab.kind === DesktopDockKind.CHAT) {
-      DesktopDockChatPane({ data: this.data, actions: this.dockChatActions(tab.id, this.data), replyMedia: this.replyMedia,
+      DesktopDockChatPane({ data: this.data, actions: this.dockChatActions(index, tab, this.data), replyMedia: this.replyMedia,
+        settledLinkFocusOccurrence: this.dockSettledLinkFocusOccurrence(index, tab),
         developerTools: this.codingTools.enabled,
         target: tab.chat,
         sessionTitleActions: this.sessionTitleActions(tab.chat?.id ?? ''),

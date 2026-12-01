@@ -42,6 +42,7 @@ export interface DesktopDockChatActions {
   openImage: (id: string, image: DesktopMediaAttachment) => void;
   openFile: (id: string, path: string, name: string) => void;
   openLink: (href: string) => void;
+  openSettledKeyboardLink: (href: string) => void;
   systemFile: (id: string, path: string, name: string, reveal: boolean) => void;
   referenceFile: (id: string, action: DesktopReferenceAction, path: string, name: string) => void;
   openPlan: (id: string, plan: DesktopPlanDocument) => void;
@@ -74,6 +75,7 @@ export struct DesktopDockChatPane {
   @Prop timelineSegmented: boolean = true;
   @Prop developerTools: boolean = false;
   @Prop @Watch('syncVisibility') shown: boolean = false;
+  @Prop settledLinkFocusOccurrence: string = '';
   @Prop busy: boolean = false;
   @Prop exportingLog: boolean = false;
   @Prop stopping: boolean = false;
@@ -207,12 +209,41 @@ export struct DesktopDockChatPane {
     }
   }
 
+  private dockSettledLinkFocusOwner(): string {
+    const target = this.target;
+    const snapshot = this.snapshot;
+    if (!this.shown || !this.settledLinkFocusOccurrence || this.binding === undefined || this.actions === undefined ||
+      target === undefined || !target.id || target.subagent !== undefined || snapshot === undefined || snapshot.subagent !== undefined ||
+      snapshot.sessionId !== target.id || snapshot.loading !== false) {
+      return '';
+    }
+    return target.id;
+  }
+
+  private dockSettledKeyboardLink(): (href: string) => void {
+    const actions = this.actions;
+    const binding = this.binding;
+    const occurrence = this.settledLinkFocusOccurrence;
+    // This callback can be kept from the first, still loading snapshot.
+    const owner = this.target?.id ?? '';
+    return (href: string): void => {
+      if (actions === undefined || !owner || binding !== this.binding ||
+        (occurrence && occurrence !== this.settledLinkFocusOccurrence) || this.dockSettledLinkFocusOwner() !== owner) {
+        return;
+      }
+      actions.openSettledKeyboardLink(href);
+    };
+  }
+
   build() {
     Column() {
       if (this.snapshot !== undefined && this.target !== undefined) {
         DesktopConversationPane({ host: this.data?.actions, cordis: this.data?.cordis, replyMedia: this.replyMedia,
           developerTools: this.developerTools,
           snapshot: this.snapshot, embedded: true, sessionTitleActions: this.sessionTitleActions,
+          settledLinkFocusOwner: this.dockSettledLinkFocusOwner(),
+          settledLinkFocusOccurrence: this.settledLinkFocusOccurrence,
+          onSettledKeyboardLink: this.dockSettledKeyboardLink(),
           sessionOpenInApp: this.sessionOpenInApp,
           timelineDecimals: this.timelineDecimals, timelineSegmented: this.timelineSegmented,
           onTimelineDockToggle: (owner: string, tree: string): void => {
