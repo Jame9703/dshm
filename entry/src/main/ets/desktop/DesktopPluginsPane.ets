@@ -2535,9 +2535,9 @@ export struct DesktopPluginsPane {
     return true;
   }
 
-  private plainMarketSourceKey(event: KeyEvent): boolean {
+  private plainMarketSourceKey(event: KeyEvent, allowShift: boolean = false): boolean {
     return event.type === KeyType.Down && event.metaKey !== 1 && event.getModifierKeyState?.(['Ctrl']) !== true &&
-      event.getModifierKeyState?.(['Alt']) !== true && event.getModifierKeyState?.(['Shift']) !== true;
+      event.getModifierKeyState?.(['Alt']) !== true && (allowShift || event.getModifierKeyState?.(['Shift']) !== true);
   }
 
   private marketSourceButtonKey(event: KeyEvent): boolean {
@@ -2549,11 +2549,12 @@ export struct DesktopPluginsPane {
   }
 
   private marketSourceOptionKey(event: KeyEvent, picker: DesktopMarketSourcePicker, index: number): boolean {
-    if (!this.plainMarketSourceKey(event) || !this.isMarketSourcePickerCurrent(picker)) { return false; }
     const key = event.keyCode;
-    if (key === KeyCode.KEYCODE_ESCAPE) {
+    const tab = key === KeyCode.KEYCODE_TAB;
+    if (!this.plainMarketSourceKey(event, tab) || !this.isMarketSourcePickerCurrent(picker)) { return false; }
+    if (key === KeyCode.KEYCODE_ESCAPE || (tab && event.getModifierKeyState?.(['Shift']) === true)) {
       if (!this.closeMarketSourcePicker(picker, true)) { return false; }
-    } else if (key === KeyCode.KEYCODE_ENTER || key === KeyCode.KEYCODE_SPACE) {
+    } else if (key === KeyCode.KEYCODE_ENTER || key === KeyCode.KEYCODE_SPACE || tab) {
       if (!this.chooseMarketSourceOption(picker, index, true)) { return false; }
     } else {
       const count = picker.items.length;
