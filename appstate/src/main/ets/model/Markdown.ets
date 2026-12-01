@@ -53,6 +53,8 @@ export interface MdSpan {
   strike: boolean;
   /** 空串 = 不是链接 */
   href: string;
+  /** 显式链接的首个片段，用于保留相邻同地址链接的边界。 */
+  linkStart?: boolean;
   image?: MdImage;
   footnote?: number;
   footnoteReturn?: boolean;
@@ -112,13 +114,14 @@ function push(out: MdSpan[], next: MdSpan): void {
   if (out.length > 0) {
     const last: MdSpan = out[out.length - 1];
     if (last.image === undefined && next.image === undefined && last.footnote === undefined && next.footnote === undefined &&
-      last.math === undefined && next.math === undefined &&
+      last.math === undefined && next.math === undefined && next.linkStart !== true &&
       last.bold === next.bold && last.italic === next.italic && last.code === next.code
       && last.strike === next.strike && last.href === next.href) {
       const merged: MdSpan = {
         text: last.text + next.text, bold: last.bold, italic: last.italic,
         code: last.code, strike: last.strike, href: last.href,
       };
+      if (last.linkStart === true) { merged.linkStart = true; }
       out[out.length - 1] = merged;
       return;
     }
@@ -454,7 +457,7 @@ function parseInlineMedia(line: string, href: string, allowImages: boolean, defi
         plain = '';
         // 链接文字本身可以带强调（不做递归，只取纯文本 —— 一层足够）
         pushInlineStyled(out, line.substring(i + 1, mid), false, false, false,
-          destination?.text ?? line.substring(mid + 2, end - 1), definitions, footnotes, renderMath);
+          destination?.text ?? line.substring(mid + 2, end - 1), definitions, footnotes, renderMath, true);
         i = end;
         continue;
       }
@@ -505,7 +508,9 @@ function parseInlineMedia(line: string, href: string, allowImages: boolean, defi
 }
 
 function pushInlineStyled(out: MdSpan[], text: string, bold: boolean, italic: boolean, strike: boolean, href: string,
-  definitions?: Map<string, string>, footnotes?: MdFootnotes, renderMath: boolean = false): void {
+  definitions?: Map<string, string>, footnotes?: MdFootnotes, renderMath: boolean = false,
+  linkStart: boolean = false): void {
+  let startsLink = linkStart && href.length > 0;
   if (hasRichInlineSyntax(text, definitions, footnotes, renderMath)) {
     const nested = parseInlineMedia(text, href, true, definitions, footnotes, renderMath);
     if (nested.some((part: MdSpan): boolean =>
@@ -515,12 +520,18 @@ function pushInlineStyled(out: MdSpan[], text: string, bold: boolean, italic: bo
         part.italic = part.italic || italic;
         part.strike = part.strike || strike;
         part.href = part.href || href;
+        if (startsLink && part.text.length > 0) {
+          part.linkStart = true;
+          startsLink = false;
+        }
         push(out, part);
       }
       return;
     }
   }
-  push(out, spanOf(text, bold, italic, false, strike, href));
+  const part = spanOf(text, bold, italic, false, strike, href);
+  if (startsLink) { part.linkStart = true; }
+  push(out, part);
 }
 
 function trimmedOf(line: string): string {
