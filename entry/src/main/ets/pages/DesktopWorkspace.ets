@@ -132,6 +132,7 @@ import { DesktopWorkspaceRemovalDialog } from '../desktop/DesktopWorkspaceRemova
 import { DesktopRenameDialog } from '../desktop/DesktopRenameDialog';
 import { DesktopWorkspaceFolderDialog } from '../desktop/DesktopWorkspaceFolderDialog';
 import { DesktopSessionRowAccess } from '../desktop/DesktopSessionRowAccess';
+import { SidebarRowHold } from '../desktop/DesktopSidebarHold';
 import type { DesktopArchiveNotice, DesktopArchiveRequest } from '../desktop/DesktopSessionArchive';
 import type { DesktopConversation, DesktopConversationSnapshot } from '../desktop/DesktopConversation';
 import { DesktopAccountSessionNotice, DesktopWorkspaceData } from '../desktop/DesktopWorkspaceData';
@@ -431,6 +432,8 @@ struct DesktopWorkspace {
   @State private menuSessionRow: string = '';
   @State private sidebarRowContext?: DesktopSidebarRowContext = undefined;
   private sidebarRowContextSerial: number = 0;
+  private sidebarRowHold?: SidebarRowHold = undefined;
+  private sidebarRowClick?: SidebarRowHold = undefined;
   private readonly sidebarContextKeys = new Set<number>();
   private sessionRowFocusRevision: number = 0;
   private sessionRowAccessRequested: boolean = false;
@@ -592,6 +595,8 @@ struct DesktopWorkspace {
       this.pressedFontSizeKeys.clear();
       this.resetShortcutChord();
       this.sidebarContextKeys.clear();
+      this.sidebarRowHold = undefined;
+      this.sidebarRowClick = undefined;
       this.closeSidebarRowContext();
       this.resetTimelineWheelModifier();
       this.noteQuotaBrowserFocus(false);
@@ -823,6 +828,8 @@ struct DesktopWorkspace {
       this.composerDraftHost = host;
     }
     this.dockTabContext = undefined;
+    this.sidebarRowHold = undefined;
+    this.sidebarRowClick = undefined;
     if (host && host !== this.selectionHost) {
       if (this.selectionHost) {
         this.nativeSelectionVersion++;
@@ -1667,6 +1674,8 @@ struct DesktopWorkspace {
     this.sessionRowAccessRequested = false;
     this.sessionRowFocusRevision++;
     this.sidebarContextKeys.clear();
+    this.sidebarRowHold = undefined;
+    this.sidebarRowClick = undefined;
     this.closeSidebarRowContext();
     if (this.hoveredSessionRow) { this.hoveredSessionRow = ''; }
     if (this.focusedSessionRow) { this.focusedSessionRow = ''; }
@@ -1823,6 +1832,60 @@ struct DesktopWorkspace {
     if (event.action === MouseAction.Press) { event.stopPropagation(); }
     if (event.action === MouseAction.Release && this.showSidebarRowContext(workspace, id,
       { x: event.x, y: event.y - (workspace ? 34 : 32) }, true)) { event.stopPropagation(); }
+  }
+
+  /**
+   * A still finger or pen press keeps the row quiet and opens its menu once, on
+   * release. Multi-touch, pointer drift, cancellation, a vanishing row and a
+   * host switch all drop the press before it can open anything.
+   */
+  private sidebarRowTouch(event: TouchEvent, workspace: boolean, id: string): void {
+    if (event.source !== SourceType.TouchScreen && event.sourceTool !== SourceTool.Pen) { return; }
+    if (event.type === TouchType.Down) {
+      this.sidebarRowClick = undefined;
+      if (!id || event.touches.length > 1) {
+        this.sidebarRowHold = undefined;
+        return;
+      }
+      const down = this.sidebarRowPoint(event);
+      if (down === undefined) { this.sidebarRowHold = undefined; return; }
+      this.sidebarRowHold = new SidebarRowHold(workspace, id, this.hostUrl, event.timestamp, down.x, down.y, down.id);
+      return;
+    }
+    const hold = this.sidebarRowHold;
+    if (hold === undefined || hold.workspace !== workspace || hold.id !== id) { return; }
+    if (event.type === TouchType.Move) {
+      const moved = this.sidebarRowPoint(event);
+      if (event.touches.length > 1 || moved === undefined || moved.id !== hold.pointerId) {
+        this.sidebarRowHold = undefined;
+      } else {
+        hold.move(moved.x, moved.y);
+      }
+      return;
+    }
+    this.sidebarRowHold = undefined;
+    if (event.type !== TouchType.Up || hold.host !== this.hostUrl) { return; }
+    const up = this.sidebarRowPoint(event);
+    if (up === undefined || up.id !== hold.pointerId || !hold.release(event.timestamp, up.x, up.y)) { return; }
+    if (this.showSidebarRowContext(workspace, id, { x: up.x, y: up.y - (workspace ? 34 : 32) }, false)) {
+      this.sidebarRowClick = hold;
+    }
+  }
+
+  private sidebarRowPoint(event: TouchEvent): TouchObject | undefined {
+    if (event.changedTouches.length > 0) { return event.changedTouches[0]; }
+    return event.touches.length > 0 ? event.touches[0] : undefined;
+  }
+
+  private sidebarRowClickBlocked(workspace: boolean, id: string, event: BaseEvent): boolean {
+    if (event.source !== SourceType.TouchScreen && event.sourceTool !== SourceTool.Pen) { return false; }
+    const click = this.sidebarRowClick;
+    return click !== undefined && click.workspace === workspace && click.id === id && click.blocksClick(event.timestamp);
+  }
+
+  private dropSidebarRowHold(workspace: boolean, id: string): void {
+    if (this.sidebarRowHold?.workspace === workspace && this.sidebarRowHold?.id === id) { this.sidebarRowHold = undefined; }
+    if (this.sidebarRowClick?.workspace === workspace && this.sidebarRowClick?.id === id) { this.sidebarRowClick = undefined; }
   }
 
   private sidebarRowContextKey(event: KeyEvent, workspace: boolean, id: string): boolean {
@@ -5080,6 +5143,7 @@ struct DesktopWorkspace {
       .onHover((hovered: boolean): void => { if (hovered && group.id) { this.requestSessionRowAccess(); } })
       .onFocus((): void => { if (group.id) { this.requestSessionRowAccess(); } })
       .onMouse((event: MouseEvent): void => { this.sidebarRowMouse(event, true, group.id); })
+      .onTouch((event: TouchEvent): void => { this.sidebarRowTouch(event, true, group.id); })
       .onKeyPreIme((event: KeyEvent): boolean => this.sidebarRowContextKey(event, true, group.id))
       .bindMenu(this.sidebarRowContextMatches(true, group.id), this.sidebarRowContextItems(true, group.id),
         this.sidebarRowContextOptions(true, group.id))
@@ -5096,7 +5160,10 @@ struct DesktopWorkspace {
             .onActionUpdate((event: GestureEvent): void => { this.updateWorkspaceDrag(event); })
             .onActionEnd((event: GestureEvent): void => { this.dropWorkspace(event); })
             .onActionCancel((): void => { this.clearWorkspaceDrag(); }))))
-      .onClick((): void => this.toggleWorkspace(group.id))
+      .onClick((event: ClickEvent): void => {
+        if (this.sidebarRowClickBlocked(true, group.id, event)) { return; }
+        this.toggleWorkspace(group.id);
+      })
       if (group.id) {
         this.RowMenu(desktopWorkspaceActionName(this.menuLabels().workspaceActions,
           this.accessibilityLabel(group.title)), this.workspaceActions(group))
@@ -5114,6 +5181,7 @@ struct DesktopWorkspace {
     .onAreaChange((_, area: Area): void => { this.workspaceHeaderBounds.set(group.id, area); })
     .onDisAppear((): void => {
       this.workspaceHeaderBounds.delete(group.id);
+      this.dropSidebarRowHold(true, group.id);
       if (this.sidebarRowContextMatches(true, group.id)) { this.closeSidebarRowContext(); }
     })
   }
@@ -5333,8 +5401,10 @@ struct DesktopWorkspace {
           Text(this.sessionLabel(session)).fontSize(14).fontFamily(this.typography.textFamily).fontColor(archived ?
             $r('sys.color.font_tertiary') : $r('sys.color.font_primary'))
             .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-            .parallelGesture(TapGesture({ count: 2 }).onAction((): void => {
-              if (!session.blank) { this.showRename(session.id, false, sessionListStoredTitle(session)); }
+            .parallelGesture(TapGesture({ count: 2 }).onAction((event: GestureEvent): void => {
+              if (!session.blank && !this.sidebarRowClickBlocked(false, session.id, event)) {
+                this.showRename(session.id, false, sessionListStoredTitle(session));
+              }
             }))
           if (!session.blank && !this.sessionRowHasActions(session.id)) {
             Text(this.sidebarSessionLabel(session, archived)).key('desktopSessionTrailing-' + session.id)
@@ -5359,6 +5429,7 @@ struct DesktopWorkspace {
       .onFocus((): void => { if (!session.blank) { this.sessionRowFocus(session.id, true); } })
       .onBlur((): void => { this.sessionRowFocus(session.id, false); })
       .onMouse((event: MouseEvent): void => { this.sidebarRowMouse(event, false, session.id); })
+      .onTouch((event: TouchEvent): void => { this.sidebarRowTouch(event, false, session.id); })
       .onKeyPreIme((event: KeyEvent): boolean => this.sidebarRowContextKey(event, false, session.id))
       .bindMenu(this.sidebarRowContextMatches(false, session.id), this.sidebarRowContextItems(false, session.id),
         this.sidebarRowContextOptions(false, session.id))
@@ -5375,7 +5446,10 @@ struct DesktopWorkspace {
             .onActionUpdate((event: GestureEvent): void => { this.updateSessionDrag(event); })
             .onActionEnd((event: GestureEvent): void => { this.dropSession(event); })
             .onActionCancel((): void => { this.clearSessionDrag(); }))))
-      .onClick((): void => { this.openSessionById(session.id); })
+      .onClick((event: ClickEvent): void => {
+        if (this.sidebarRowClickBlocked(false, session.id, event)) { return; }
+        this.openSessionById(session.id);
+      })
       if (archived && this.sessionRowActionAllowed(session.id, WORKSPACE_UNARCHIVE_SESSION_ENDPOINT)) {
         Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
           Image($r('app.media.dsh_session_unarchive_outline')).width(14).height(14).supportSvg2(true)
@@ -5421,6 +5495,7 @@ struct DesktopWorkspace {
       this.sessionRowBounds.delete(session.id);
       this.sessionRowHover(session.id, false);
       this.sessionRowFocus(session.id, false);
+      this.dropSidebarRowHold(false, session.id);
       if (this.sidebarRowContextMatches(false, session.id)) { this.closeSidebarRowContext(); }
       if (this.menuSessionRow === session.id) { this.menuSessionRow = ''; }
     })
