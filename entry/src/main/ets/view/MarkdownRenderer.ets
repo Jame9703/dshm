@@ -637,6 +637,7 @@ export struct MarkdownRenderer {
   private async loadMath(source: string, display: boolean, size: number): Promise<void> {
     if (!this.mounted) { return; }
     const key = this.formulaKey(source, display);
+    const inlineSource = display ? undefined : source;
     const color = this.formulaForeground ?? this.readFormulaForeground();
     this.formulaForeground = color;
     if (this.formulaLoads.get(key)?.color === color) { return; }
@@ -654,7 +655,7 @@ export struct MarkdownRenderer {
         return;
       }
       if (picture === undefined || drawing === undefined) {
-        this.discardOldFormula(key, version);
+        this.discardOldFormula(key, version, inlineSource);
         return;
       }
       const previous = this.formulas?.get(key);
@@ -662,18 +663,20 @@ export struct MarkdownRenderer {
       rows.set(key, { picture: picture, width: drawing.width, height: drawing.height, baseline: drawing.baseline,
         color: color });
       this.formulas = rows;
+      if (inlineSource !== undefined) { this.refreshPreviewMathLinkLayout(inlineSource); }
       if (previous !== undefined) { previous.picture.release().catch((): void => {}); }
     } catch (_) {
-      this.discardOldFormula(key, version);
+      this.discardOldFormula(key, version, inlineSource);
     }
   }
 
-  private discardOldFormula(key: string, version: number): void {
+  private discardOldFormula(key: string, version: number, inlineSource?: string): void {
     const previous = this.formulas?.get(key);
     if (this.mounted && previous !== undefined && this.formulaLoads.get(key)?.version === version) {
       const rows = new Map<string, MarkdownRenderedFormula>(this.formulas);
       rows.delete(key);
       this.formulas = rows;
+      if (inlineSource !== undefined) { this.refreshPreviewMathLinkLayout(inlineSource); }
       previous.picture.release().catch((): void => {});
     }
   }
@@ -1165,6 +1168,8 @@ export struct MarkdownRenderer {
       Stack({ alignContent: Alignment.TopStart }) {
         this.markdownImageRow(spans, weight, size, index, alignment, tableCell)
       }.width('100%')
+    } else if (this.canFocusPreviewMathLinks(spans, tableCell)) {
+      this.markdownMathRowWithPreviewLinks(spans, weight, size, index, alignment, this.previewLinkGeneration)
     } else {
       this.markdownMediaText(spans, weight, size, index, alignment, tableCell)
     }
@@ -1175,6 +1180,18 @@ export struct MarkdownRenderer {
     alignment: TextAlign, generation: number) {
     Stack({ alignContent: Alignment.TopStart }) {
       this.markdownImageRow(spans, weight, size, index, alignment, false)
+      this.PreviewLinkTargets(index, generation)
+    }.width('100%')
+      .onAppear((): void => { this.schedulePreviewLinkLayout(spans, index, generation); })
+      .onAreaChange((_old: Area, _next: Area): void => { this.schedulePreviewLinkLayout(spans, index, generation); })
+      .onDisAppear((): void => { this.removePreviewLinkRow(spans, index, generation); })
+  }
+
+  @Builder
+  private markdownMathRowWithPreviewLinks(spans: MdSpan[], weight: FontWeight, size: number, index: string,
+    alignment: TextAlign, generation: number) {
+    Stack({ alignContent: Alignment.TopStart }) {
+      this.markdownMediaText(spans, weight, size, index, alignment, false, true)
       this.PreviewLinkTargets(index, generation)
     }.width('100%')
       .onAppear((): void => { this.schedulePreviewLinkLayout(spans, index, generation); })
@@ -1206,8 +1223,8 @@ export struct MarkdownRenderer {
 
   @Builder
   private markdownMediaText(spans: MdSpan[], weight: FontWeight, size: number, index: string, alignment: TextAlign,
-    tableCell: boolean) {
-    Text(undefined, this.blockTextOptions(index, spans)) {
+    tableCell: boolean, focusLinks: boolean = false) {
+    Text(undefined, focusLinks ? this.quoteOptions(index, true) : this.blockTextOptions(index, spans)) {
       ForEach(spans, (span: MdSpan, item: number): void => {
         if (span.image !== undefined) {
           this.inlineImage(span, spans, index, item, size)
@@ -1370,6 +1387,10 @@ export struct MarkdownRenderer {
     return !tableCell && this.canFocusPreviewLinks(spans) && this.hasMarkdownImages(spans) && !this.hasMath(spans);
   }
 
+  private canFocusPreviewMathLinks(spans: MdSpan[], tableCell: boolean): boolean {
+    return !tableCell && this.canFocusPreviewLinks(spans) && this.hasMath(spans) && !this.hasMarkdownImages(spans);
+  }
+
   private canFocusPreviewLinks(spans: MdSpan[]): boolean {
     return !!this.previewLinkFocusScope && !this.streaming &&
       spans.some((span: MdSpan): boolean => !!markdownPreviewLinkHref(span));
@@ -1389,6 +1410,16 @@ export struct MarkdownRenderer {
   private refreshPreviewLinkLayout(): void {
     this.previewLinkRows?.forEach((spans: MdSpan[], key: string): void => {
       this.schedulePreviewLinkLayout(spans, key, this.previewLinkGeneration);
+    });
+  }
+
+  private refreshPreviewMathLinkLayout(source: string): void {
+    // Replacing formula source with a one-character ImageSpan can move links without resizing the row.
+    const generation = this.previewLinkGeneration;
+    this.previewLinkRows?.forEach((spans: MdSpan[], key: string): void => {
+      if (this.canFocusPreviewMathLinks(spans, false) && spans.some((span: MdSpan): boolean => span.math === source)) {
+        this.schedulePreviewLinkLayout(spans, key, generation);
+      }
     });
   }
 
