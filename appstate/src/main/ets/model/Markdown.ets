@@ -157,6 +157,11 @@ interface MdDestination {
   end: number;
 }
 
+interface MdCodeLink {
+  destination: MdDestination;
+  parts: MdSpan[];
+}
+
 interface MdImageToken {
   image: MdImage;
   end: number;
@@ -194,6 +199,8 @@ const FOOTNOTE_WHITESPACE: RegExp = new RegExp('[ \\t\\r\\n]');
 const MATH_FENCE: RegExp = new RegExp('^math(?:\\s|$)');
 const MAX_REFERENCE_LABEL: number = 999;
 const STRONG_LINK_LABEL_UNSUPPORTED = new RegExp("[\\\\\\[\\]\\x60_~$<>\\r\\n]");
+const CODE_LINK_LINE_BREAK = new RegExp('\\r\\n|\\r|\\n', 'g');
+const CODE_LINK_NON_SPACE = new RegExp('[^ ]');
 
 function imageUnescape(value: string): string {
   let out = '';
@@ -372,6 +379,55 @@ function matchingCodeFence(line: string, start: number, size: number): number {
   return -1;
 }
 
+function codeLinkValue(raw: string): string {
+  const value = raw.replace(CODE_LINK_LINE_BREAK, ' ');
+  // GFM trims one padding space at each end, except for a span of only spaces.
+  return value.startsWith(' ') && value.endsWith(' ') && CODE_LINK_NON_SPACE.test(value) ?
+    value.slice(1, -1) : value;
+}
+
+function appendCodeLinkText(parts: MdSpan[], text: string): void {
+  if (!text) { return; }
+  const strong = strongLinkParts(text);
+  if (strong === undefined) { parts.push(span(text)); }
+  else { parts.push(...strong); }
+}
+
+/** Locate the outer delimiter without interpreting any punctuation inside a matched code run. */
+function directCodeLinkAt(line: string, start: number): MdCodeLink | undefined {
+  const parts: MdSpan[] = [];
+  let cursor = start;
+  let textStart = start;
+  while (cursor < line.length) {
+    const ch = line.charAt(cursor);
+    if (ch === ']' && line.charAt(cursor + 1) === '(') {
+      const destination = inlineDestination(line, cursor + 1);
+      if (parts.length === 0 || destination === undefined || !destination.text) { return undefined; }
+      appendCodeLinkText(parts, line.slice(textStart, cursor));
+      return { destination, parts };
+    }
+    // Leave rich media, raw HTML, math and escaped label syntax to their existing routes.
+    if (ch === '[' || ch === ']' || ch === '\\' || ch === '$' || ch === '<') { return undefined; }
+    if (ch === '`') {
+      const size = codeRunSize(line, cursor);
+      const close = matchingCodeFence(line, cursor + size, size);
+      if (close >= 0) {
+        appendCodeLinkText(parts, line.slice(textStart, cursor));
+        const piece = span(codeLinkValue(line.slice(cursor + size, close)));
+        piece.code = true;
+        parts.push(piece);
+        cursor = close + size;
+        textStart = cursor;
+        continue;
+      }
+      cursor += size;
+      continue;
+    }
+    cursor++;
+  }
+  return undefined;
+}
+
 function parseInlineMedia(line: string, href: string, allowImages: boolean, definitions?: Map<string, string>,
   footnotes?: MdFootnotes, renderMath: boolean = false): MdSpan[] {
   const out: MdSpan[] = [];
@@ -454,6 +510,14 @@ function parseInlineMedia(line: string, href: string, allowImages: boolean, defi
     // 链接：[文字](目标)
     if (c === '[' && (definitions === undefined || !allowImages || !line.startsWith('[![', i))) {
       const mid: number = line.indexOf('](', i + 1);
+      const codeLink = mid > 0 && line.slice(i + 1, mid).includes('`') ? directCodeLinkAt(line, i + 1) : undefined;
+      if (codeLink !== undefined) {
+        push(out, span(plain));
+        plain = '';
+        pushAuthoredLinkParts(out, codeLink.parts, codeLink.destination.text);
+        i = codeLink.destination.end;
+        continue;
+      }
       const destination = mid > 0 ? inlineDestination(line, mid + 1) : undefined;
       // Some old records used unescaped spaces in local paths; retain their existing reading.
       const end = destination?.end ?? (mid > 0 ? line.indexOf(')', mid + 2) + 1 : 0);
@@ -462,9 +526,10 @@ function parseInlineMedia(line: string, href: string, allowImages: boolean, defi
         plain = '';
         const label = line.substring(i + 1, mid);
         const linkHref = destination?.text ?? line.substring(mid + 2, end - 1);
-        if (destination === undefined || !pushStrongLinkLabel(out, label, linkHref)) {
+        const strong = destination !== undefined && linkHref ? strongLinkParts(label) : undefined;
+        if (strong === undefined) {
           pushInlineStyled(out, label, false, false, false, linkHref, definitions, footnotes, renderMath, true);
-        }
+        } else { pushAuthoredLinkParts(out, strong, linkHref); }
         i = end;
         continue;
       }
@@ -515,30 +580,37 @@ function parseInlineMedia(line: string, href: string, allowImages: boolean, defi
 }
 
 /** Parse only unambiguous, whitespace-delimited strong runs in an ordinary direct link label. */
-function pushStrongLinkLabel(out: MdSpan[], label: string, href: string): boolean {
+function strongLinkParts(label: string): MdSpan[] | undefined {
   const pieces = label.split('**');
-  if (!href || pieces.length < 3 || pieces.length % 2 === 0 || STRONG_LINK_LABEL_UNSUPPORTED.test(label)) { return false; }
+  if (pieces.length < 3 || pieces.length % 2 === 0 || STRONG_LINK_LABEL_UNSUPPORTED.test(label)) { return undefined; }
   const last = pieces.length - 1;
   for (let index = 0; index <= last; index++) {
     const piece = pieces[index];
-    if (piece.includes('*') || (piece.length === 0 && index > 0 && index < last)) { return false; }
+    if (piece.includes('*') || (piece.length === 0 && index > 0 && index < last)) { return undefined; }
     if (index % 2 !== 0) {
       const before = pieces[index - 1];
       const after = pieces[index + 1];
       if (piece.trim() !== piece || (before.length > 0 && before === before.trimEnd()) ||
-        (after.length > 0 && after === after.trimStart())) { return false; }
+        (after.length > 0 && after === after.trimStart())) { return undefined; }
     }
   }
-  let first = true;
+  const parts: MdSpan[] = [];
   for (let index = 0; index <= last; index++) {
-    if (pieces[index].length === 0) { continue; }
-    const part = spanOf(pieces[index], index % 2 !== 0, false, false, false, href);
+    if (pieces[index].length > 0) { parts.push(spanOf(pieces[index], index % 2 !== 0, false, false, false, '')); }
+  }
+  return parts;
+}
+
+function pushAuthoredLinkParts(out: MdSpan[], parts: MdSpan[], href: string): void {
+  let first = true;
+  for (const part of parts) {
+    if (!part.text) { continue; }
+    part.href = href;
     if (first) { part.linkStart = true; }
     else { part.linkContinue = true; }
     push(out, part);
     first = false;
   }
-  return true;
 }
 
 function pushInlineStyled(out: MdSpan[], text: string, bold: boolean, italic: boolean, strike: boolean, href: string,
