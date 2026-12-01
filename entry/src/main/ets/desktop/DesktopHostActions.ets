@@ -1,5 +1,5 @@
-import { Connection, getArray, getBoolean, getRecord, getString, RemoteFailure, rpcFail } from 'connection';
-import type { DuplexStream, RpcCancellation, RpcResult, StreamSink } from 'connection';
+import { Connection, getArray, getBoolean, getRecord, getString, RemoteFailure, RpcCancellation, rpcFail } from 'connection';
+import type { DuplexStream, RpcResult, StreamSink } from 'connection';
 import { argsFor, MODEL_CATALOG_ENDPOINT, REMOTE_ACCESS_FOLLOW_ENDPOINT, SKILLS_LIST_ENDPOINT, TIMELINE_EDIT_ROUTE } from 'dshcompat';
 import { desktopChangeSummary, DesktopChangeSummary } from './DesktopArtifacts';
 import { desktopModelCatalog } from './DesktopModelCatalog';
@@ -8,7 +8,7 @@ import { DesktopSkill, readDesktopSkills } from './DesktopSkills';
 import { DesktopRemoteAccessFeed } from './DesktopRemoteAccessFeed';
 import { COT_TRANSLATION_LIMITS_ENDPOINT } from './DesktopCotTranslationSettingsModel';
 
-import { desktopFileOpenApplications } from './DesktopOpenInApp';
+import { desktopFileAssociationKey, desktopFileOpenApplications } from './DesktopOpenInApp';
 import type { DesktopOpenInAppOption } from './DesktopOpenInApp';
 
 const MAX_APPLICATION_ICONS: number = 34;
@@ -18,6 +18,19 @@ function fileOpenHostPath(path: string): boolean {
   if (!path || path.length > 4096 || path.includes('\0')) { return false; }
   return path.startsWith('/') || (path.charCodeAt(0) === 92 && path.charCodeAt(1) === 92) ||
     (FILE_OPEN_DRIVE.test(path) && (path.charCodeAt(2) === 47 || path.charCodeAt(2) === 92));
+}
+
+interface WorkspaceFileAssociationAnswer {
+  sequence: number;
+  apps: DesktopOpenInAppOption[];
+}
+
+function sameWorkspaceFileApplications(a: DesktopOpenInAppOption[], b: DesktopOpenInAppOption[]): boolean {
+  return a.length === b.length && a.every((app: DesktopOpenInAppOption, index: number): boolean => {
+    const current = b[index];
+    return app.id === current.id && app.label === current.label && app.systemDefault === current.systemDefault &&
+      app.icon === current.icon;
+  });
 }
 
 export interface DesktopWorkspaceByteRange {
@@ -35,6 +48,11 @@ export class DesktopHostActions {
   private remoteAccess?: DesktopRemoteAccessFeed;
   private openInAppCatalogue?: Promise<string[]>;
   private fileOpenDesktop?: Promise<boolean>;
+  private fileOpenFinder: boolean = false;
+  private fileAssociationSequence: number = 0;
+  private fileAssociationRefresh?: RpcCancellation;
+  private readonly fileAssociations = new Map<string, WorkspaceFileAssociationAnswer>();
+  private readonly fileAssociationListeners = new Map<string, Set<() => void>>();
   private readonly applicationIcons = new Map<string, Promise<string | undefined>>();
   private readonly referencePaths: Map<string, Promise<boolean>> = new Map();
   private readonly skillCatalogs: Map<string, Promise<DesktopSkill[] | undefined>> = new Map();
@@ -55,7 +73,10 @@ export class DesktopHostActions {
   isLoopbackHost(): boolean { return this.connection.getConfig()?.isLoopback === true; }
 
   workspaceApplications(): Promise<string[]> {
-    this.openInAppCatalogue ??= this.connection.readOpenInAppApplications();
+    this.openInAppCatalogue ??= this.connection.readOpenInAppApplications().then((apps: string[]): string[] => {
+      this.fileOpenFinder = apps.includes('finder');
+      return apps;
+    });
     return this.openInAppCatalogue;
   }
 
@@ -201,11 +222,49 @@ export class DesktopHostActions {
     return fileOpenHostPath(absolute) ? absolute : '';
   }
 
+  hasWorkspaceFinder(): boolean { return this.fileOpenFinder; }
+
+  cachedWorkspacePathApplications(path: string): DesktopOpenInAppOption[] | undefined {
+    return this.fileAssociations.get(desktopFileAssociationKey(path))?.apps;
+  }
+
+  observeWorkspacePathApplications(path: string, listener: () => void): () => void {
+    const key = desktopFileAssociationKey(path);
+    const listeners = this.fileAssociationListeners.get(key) ?? new Set<() => void>();
+    this.fileAssociationListeners.set(key, listeners);
+    listeners.add(listener);
+    return (): void => {
+      listeners.delete(listener);
+      if (listeners.size === 0 && this.fileAssociationListeners.get(key) === listeners) {
+        this.fileAssociationListeners.delete(key);
+      }
+    };
+  }
+
+  refreshFileContextApplications(path: string): Promise<void> {
+    this.fileAssociationRefresh?.cancel();
+    const cancellation = new RpcCancellation();
+    this.fileAssociationRefresh = cancellation;
+    return this.workspacePathApplications(path, cancellation).then((): void => {
+      if (this.fileAssociationRefresh === cancellation) { this.fileAssociationRefresh = undefined; }
+    });
+  }
+
   async workspacePathApplications(path: string, cancellation?: RpcCancellation): Promise<DesktopOpenInAppOption[] | undefined> {
     if (!fileOpenHostPath(path)) { return undefined; }
+    const sequence = ++this.fileAssociationSequence;
     const result = await this.call('session/workspacePathApplications', { 'path': path }, 10000, 2 * 1024 * 1024,
       true, cancellation).catch((): undefined => undefined);
-    return result?.ok === true ? desktopFileOpenApplications(result.value) : undefined;
+    const apps = result?.ok === true ? desktopFileOpenApplications(result.value) : undefined;
+    if (apps === undefined || cancellation?.cancelled === true) { return apps; }
+    const key = desktopFileAssociationKey(path);
+    const stored = this.fileAssociations.get(key);
+    if (stored === undefined || sequence >= stored.sequence) {
+      const same = stored !== undefined && sameWorkspaceFileApplications(stored.apps, apps);
+      this.fileAssociations.set(key, { sequence: sequence, apps: same ? stored.apps : apps });
+      if (!same) { this.fileAssociationListeners.get(key)?.forEach((listener: () => void): void => listener()); }
+    }
+    return apps;
   }
 
   async openWorkspacePath(path: string, reveal: boolean, application: string = ''): Promise<boolean> {

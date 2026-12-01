@@ -36,9 +36,10 @@ import { DESKTOP_HTML_PACKAGE_BYTES, desktopIsHtmlFile, readDesktopHtmlFile } fr
 import type { DesktopHtmlFile } from './DesktopHtmlFile';
 import type { DesktopDocumentViewState } from './DesktopDocumentZoomModel';
 import { DesktopDirectoryOpenButton } from './DesktopDirectoryOpenButton';
-import { desktopFileRevealError, desktopOpenInAppError } from './DesktopOpenInApp';
+import { desktopFileContextDefaultLabel, desktopFileRevealError, desktopOpenInAppError, desktopOpenInAppTitle } from './DesktopOpenInApp';
+import { desktopWorkspaceMenuLabels } from './DesktopWorkspaceMenuLabels';
 import type { DesktopDirectoryOpenTarget, DesktopOpenInAppOption } from './DesktopOpenInApp';
-import { copyDesktopReferenceImage, openDesktopReferenceFile, saveDesktopReferenceFile } from './DesktopReferenceActions';
+import { copyDesktopReferenceImage, saveDesktopReferenceFile } from './DesktopReferenceActions';
 import { DesktopReferenceSource } from './DesktopReferenceActions';
 
 export interface DesktopFileNavigation {
@@ -56,6 +57,10 @@ interface WorkspaceFileMenuTarget {
 interface WorkspaceFileMenu {
   target: WorkspaceFileMenuTarget;
   session: string;
+  root: string;
+  host?: DesktopHostActions;
+  desktop?: boolean;
+  apps?: DesktopOpenInAppOption[];
   serial: number;
   authorized: string;
   copyPath: string;
@@ -69,6 +74,12 @@ interface DocumentOpenState {
   failed: boolean;
 }
 
+interface PendingWorkspaceFileAction {
+  action: DesktopFileContextAction;
+  application: string;
+}
+
+const FILE_MENU_ASSOCIATION_WAIT_MS: number = 300;
 const PREVIEW_LINES: number = 400;
 const FILE_ROW_HEIGHT: number = 34;
 const FILE_HEADER_HEIGHT: number = 42;
@@ -143,7 +154,9 @@ export struct DesktopFilesPane {
   @State private fileMenu?: WorkspaceFileMenu = undefined;
   private fileMenuSerial: number = 0;
   private fileMenuRequestKey: string = '';
-  private pendingFileAction?: DesktopFileContextAction;
+  private pendingFileAction?: PendingWorkspaceFileAction;
+  private fileMenuRead?: RpcCancellation;
+  private fileAssociationUnsubscribe?: () => void;
   private readonly navigatorScroller: Scroller = new Scroller();
   private navigatorDragWidth: number = 0;
   private revealNavigatorPath: string = '';
@@ -216,6 +229,7 @@ export struct DesktopFilesPane {
     const navigator = book.get(link.owner, link.paneId, link.sessionId, this.host, this.preferenceBook);
     if (navigator === this.navigatorBinding) {
       if (this.navigatorRoot === link.root) { return; }
+      this.cancelFileMenu();
       if (this.searchSettingsOpen && this.searchSettingsRoot !== link.root) { this.closeSearchSettings(false); }
       this.navigatorRoot = link.root;
       navigator.setWorkspaceRoot(link.root);
@@ -940,6 +954,24 @@ export struct DesktopFilesPane {
       { key: 'preview', path: file.path, name: file.name, directory: false };
   }
 
+  private fileMenuCurrent(target: WorkspaceFileMenuTarget, serial: number, session: string,
+    root: string, host: DesktopHostActions | undefined): boolean {
+    return serial === this.fileMenuSerial && this.active && this.shown &&
+      this.sessionId === session && this.host === host && this.fileRoot() === root &&
+      (target.key !== 'preview' || target.path === this.selected?.path);
+  }
+
+  private async waitFirstFileAssociation(query: Promise<void>): Promise<void> {
+    let timer = -1;
+    try {
+      await Promise.race([query, new Promise<void>((resolve: () => void): void => {
+        timer = setTimeout(resolve, FILE_MENU_ASSOCIATION_WAIT_MS);
+      })]);
+    } finally {
+      if (timer >= 0) { clearTimeout(timer); }
+    }
+  }
+
   private async showFileMenu(target: WorkspaceFileMenuTarget, offset: Position): Promise<void> {
     if (!this.active || !this.shown || !this.sessionId || this.fileMenuRequestKey === target.key ||
       (target.key === 'root' && !this.fileRoot())) { return; }
@@ -948,19 +980,51 @@ export struct DesktopFilesPane {
     const serial = this.fileMenuSerial;
     const session = this.sessionId;
     const root = this.fileRoot();
-    const metadata = await this.host?.call('workspaceFiles/stat', this.args(target.path)).catch((): undefined => undefined);
-    if (serial !== this.fileMenuSerial || !this.active || !this.shown || session !== this.sessionId ||
-      root !== this.fileRoot() || (target.key === 'preview' && target.path !== this.selected?.path)) {
+    const host = this.host;
+    const cancellation = new RpcCancellation();
+    this.fileMenuRead = cancellation;
+    const fallback = desktopFileContextCopyPath(root, target.path);
+    let authorized = '';
+    let desktop = false;
+    if (target.directory) {
+      const metadata = await host?.call('workspaceFiles/stat', this.args(target.path), 8000,
+        32768, true, cancellation).catch((): undefined => undefined);
+      const absolutePath = getString(metadata?.value, 'absolutePath') ?? '';
+      authorized = metadata?.ok && absolutePath.startsWith('/') && !absolutePath.includes('\0') ? absolutePath : '';
+      if (metadata?.error?.code === 'workspace-file/not-regular-file' &&
+        getString(parseJson(metadata.error.details), 'kind') === 'directory') { authorized = fallback; }
+    } else if (host !== undefined) {
+      const availability = host.canOpenWorkspacePath();
+      authorized = await host.verifiedWorkspaceFilePath(session, target.path, cancellation);
+      desktop = !!authorized && await availability;
+    }
+    if (!this.fileMenuCurrent(target, serial, session, root, host)) {
       if (serial === this.fileMenuSerial) { this.cancelFileMenu(); }
       return;
     }
-    const absolutePath = getString(metadata?.value, 'absolutePath') ?? '';
-    const fallback = desktopFileContextCopyPath(root, target.path);
-    let authorized = metadata?.ok && absolutePath.startsWith('/') && !absolutePath.includes('\0') ? absolutePath : '';
-    if (target.directory && metadata?.error?.code === 'workspace-file/not-regular-file' &&
-      getString(parseJson(metadata.error.details), 'kind') === 'directory') { authorized = fallback; }
-    this.fileMenu = { target: target, session: session, serial: serial, authorized: authorized,
-      copyPath: authorized || fallback, offset: offset };
+    this.fileMenuRead = undefined;
+    let query: Promise<void> | undefined;
+    if (desktop && host !== undefined) {
+      const cached = host.cachedWorkspacePathApplications(authorized);
+      query = host.refreshFileContextApplications(authorized);
+      if (cached === undefined) { await this.waitFirstFileAssociation(query); }
+    }
+    if (!this.fileMenuCurrent(target, serial, session, root, host)) {
+      if (serial === this.fileMenuSerial) { this.cancelFileMenu(); }
+      return;
+    }
+    const apps = desktop ? host?.cachedWorkspacePathApplications(authorized) : undefined;
+    this.fileMenu = { target: target, session: session, root: root, host: host, serial: serial, authorized: authorized,
+      desktop: desktop, apps: apps, copyPath: authorized || fallback, offset: offset };
+    if (query !== undefined && host !== undefined) {
+      this.fileAssociationUnsubscribe = host.observeWorkspacePathApplications(authorized, (): void => {
+        if (!this.fileMenuCurrent(target, serial, session, root, host) || this.fileMenu?.serial !== serial) { return; }
+        const next = host.cachedWorkspacePathApplications(authorized);
+        if (next === this.fileMenu?.apps) { return; }
+        this.fileMenu = { target: target, session: session, root: root, host: host, serial: serial, authorized: authorized,
+          desktop: desktop, apps: next, copyPath: authorized || fallback, offset: offset };
+      });
+    }
   }
 
   private fileMenuMouse(event: MouseEvent, target: WorkspaceFileMenuTarget, height: number): void {
@@ -1002,12 +1066,16 @@ export struct DesktopFilesPane {
   private cancelFileMenu(): void {
     this.fileMenuSerial++;
     this.fileMenuRequestKey = '';
+    this.fileMenuRead?.cancel();
+    this.fileMenuRead = undefined;
+    this.fileAssociationUnsubscribe?.();
+    this.fileAssociationUnsubscribe = undefined;
     this.pendingFileAction = undefined;
     this.fileMenu = undefined;
   }
 
-  private chooseFileAction(action: DesktopFileContextAction): void {
-    if (this.fileMenu !== undefined) { this.pendingFileAction = action; }
+  private chooseFileAction(action: DesktopFileContextAction, serial: number, application: string): void {
+    if (this.fileMenu?.serial === serial) { this.pendingFileAction = { action: action, application: application }; }
   }
 
   private finishFileMenu(serial: number): void {
@@ -1015,11 +1083,12 @@ export struct DesktopFilesPane {
     if (menu === undefined || menu.serial !== serial) { return; }
     const action = this.pendingFileAction;
     this.cancelFileMenu();
-    if (action !== undefined) { this.runFileAction(menu, action); }
+    if (action !== undefined) { this.runFileAction(menu, action.action, action.application); }
   }
 
-  private async runFileAction(menu: WorkspaceFileMenu, action: DesktopFileContextAction): Promise<void> {
-    if (!this.active || !this.shown || menu.session !== this.sessionId) { return; }
+  private async runFileAction(menu: WorkspaceFileMenu, action: DesktopFileContextAction, application: string): Promise<void> {
+    if (!this.active || !this.shown || menu.session !== this.sessionId || menu.host !== this.host ||
+      menu.root !== this.fileRoot() || (menu.target.key === 'preview' && menu.target.path !== this.selected?.path)) { return; }
     const ability = this.ability;
     const host = this.host;
     const source: DesktopReferenceSource | undefined = host === undefined || !menu.authorized ? undefined :
@@ -1034,15 +1103,17 @@ export struct DesktopFilesPane {
           }
           break;
         case DesktopFileContextAction.REVEAL:
+          if (!menu.target.directory && menu.desktop) {
+            await this.invokeFileContextDesktop(menu, true, application);
+            break;
+          }
+          if (!menu.target.directory && (!this.fileMenuHasLocalReveal(menu) || this.fileOpenBusy)) { break; }
           if (!menu.authorized || ability === undefined || openFileLocation(ability, menu.authorized) !== 'ok') {
             toast.showToast({ message: $r('app.string.desktop_file_context_reveal_failed') });
           }
           break;
         case DesktopFileContextAction.OPEN:
-          if (ability === undefined || !menu.authorized ||
-            !await openDesktopReferenceFile(ability, menu.authorized, menu.target.name)) {
-            toast.showToast({ message: $r('app.string.desktop_file_context_open_failed') });
-          }
+          await this.invokeFileContextDesktop(menu, false, application);
           break;
         case DesktopFileContextAction.COPY_PATH:
           if (menu.copyPath) {
@@ -1074,11 +1145,44 @@ export struct DesktopFilesPane {
     }
   }
 
+  private async invokeFileContextDesktop(menu: WorkspaceFileMenu, reveal: boolean, application: string): Promise<void> {
+    const host = menu.host;
+    if (this.fileOpenBusy || host === undefined || !menu.desktop || !menu.authorized) { return; }
+    this.fileOpenBusy = true;
+    try {
+      const opened = await host.openWorkspacePath(menu.authorized, reveal, application);
+      if (!opened && this.active && this.shown && menu.session === this.sessionId && menu.host === this.host) {
+        this.getUIContext().getPromptAction().showToast({ message: reveal ?
+          desktopFileRevealError(this.fileOpenLocale) : desktopOpenInAppError(this.fileOpenLocale) });
+      }
+    } finally { this.fileOpenBusy = false; }
+  }
+
+  private menuFileDefault(menu: WorkspaceFileMenu | undefined): DesktopOpenInAppOption | undefined {
+    return menu?.apps?.find((app: DesktopOpenInAppOption): boolean => app.systemDefault === true);
+  }
+
+  private fileMenuHasLocalReveal(menu: WorkspaceFileMenu): boolean {
+    return this.ability !== undefined && menu.host?.isLoopbackHost() === true && menu.authorized.startsWith('/');
+  }
+
   private pathFileItems(): DesktopFileContextItem[] {
     const menu = this.fileMenu;
     const verified = !!menu?.authorized;
-    return desktopFileContextPathItems(menu?.target.directory === true, verified && this.ability !== undefined,
+    const items = desktopFileContextPathItems(menu?.target.directory === true, verified && this.ability !== undefined,
       verified && this.onOpenFileIn !== undefined, !!menu?.copyPath);
+    if (menu !== undefined && !menu.target.directory) {
+      const desktop = verified && menu.desktop === true && !this.fileOpenBusy;
+      items.forEach((item: DesktopFileContextItem): void => {
+        if (item.action === DesktopFileContextAction.REVEAL) {
+          item.enabled = verified && !this.fileOpenBusy && (desktop || this.fileMenuHasLocalReveal(menu));
+        }
+        else if (item.action === DesktopFileContextAction.OPEN) {
+          item.enabled = desktop && (menu.apps === undefined || this.menuFileDefault(menu) !== undefined);
+        }
+      });
+    }
+    return items;
   }
 
   private fileTransferItems(): DesktopFileContextItem[] {
@@ -1091,8 +1195,14 @@ export struct DesktopFilesPane {
     switch (action) {
       case DesktopFileContextAction.SIDEBAR: return $r('app.string.desktop_file_context_sidebar');
       case DesktopFileContextAction.FLOAT: return $r('app.string.desktop_file_context_float');
-      case DesktopFileContextAction.REVEAL: return $r('app.string.desktop_file_context_reveal');
-      case DesktopFileContextAction.OPEN: return $r('app.string.desktop_file_context_open');
+      case DesktopFileContextAction.REVEAL:
+        if (this.fileMenu?.target.directory === true) { return $r('app.string.desktop_file_context_reveal'); }
+        const labels = desktopWorkspaceMenuLabels(this.fileOpenLocale);
+        return this.fileMenu?.host?.hasWorkspaceFinder() === true ? labels.revealInFinder : labels.reveal;
+      case DesktopFileContextAction.OPEN:
+        const app = this.menuFileDefault(this.fileMenu);
+        return app === undefined ? desktopFileContextDefaultLabel(this.fileOpenLocale) :
+          desktopOpenInAppTitle(this.fileOpenLocale, app.label);
       case DesktopFileContextAction.COPY_PATH:
         return this.fileMenu?.target.directory ? $r('app.string.desktop_file_context_copy_folder') :
           $r('app.string.desktop_file_context_copy_file');
@@ -1102,11 +1212,13 @@ export struct DesktopFilesPane {
     }
   }
 
-  private fileContextIcon(action: DesktopFileContextAction): Resource {
+  private fileContextIcon(action: DesktopFileContextAction): ResourceStr {
+    if (action === DesktopFileContextAction.OPEN) {
+      return this.menuFileDefault(this.fileMenu)?.icon ?? $r('app.media.dsh_reference_menu_right_up');
+    }
     switch (action) {
       case DesktopFileContextAction.SIDEBAR: return $r('app.media.dsh_file_context_sidebar');
-      case DesktopFileContextAction.FLOAT:
-      case DesktopFileContextAction.OPEN: return $r('app.media.dsh_reference_menu_right_up');
+      case DesktopFileContextAction.FLOAT: return $r('app.media.dsh_reference_menu_right_up');
       case DesktopFileContextAction.REVEAL: return $r('app.media.dsh_reference_menu_folder_open');
       case DesktopFileContextAction.DOWNLOAD: return $r('app.media.dsh_session_download');
       case DesktopFileContextAction.ADD_TO_CHAT: return $r('app.media.dsh_reference_menu_plus');
@@ -1115,10 +1227,10 @@ export struct DesktopFilesPane {
   }
 
   @Builder
-  private FileContextItem(action: DesktopFileContextAction, enabled: boolean) {
+  private FileContextItem(action: DesktopFileContextAction, enabled: boolean, serial: number, application: string) {
     MenuItem({ content: this.fileContextTitle(action), startIcon: this.fileContextIcon(action) })
-      .key('desktopFileContext-' + action).enabled(enabled)
-      .onChange((_selected: boolean): void => { this.chooseFileAction(action); })
+      .key('desktopFileContext-' + action).id('desktopFileContext-' + action + '-' + this.focusScope).enabled(enabled)
+      .onChange((_selected: boolean): void => { if (enabled) { this.chooseFileAction(action, serial, application); } })
   }
 
   @Builder
@@ -1126,17 +1238,19 @@ export struct DesktopFilesPane {
     Menu() {
       MenuItemGroup() {
         ForEach(this.pathFileItems(), (item: DesktopFileContextItem): void => {
-          this.FileContextItem(item.action, item.enabled)
-        }, (item: DesktopFileContextItem): string => item.action)
+          this.FileContextItem(item.action, item.enabled, this.fileMenu?.serial ?? -1,
+            item.action === DesktopFileContextAction.OPEN ? this.menuFileDefault(this.fileMenu)?.id ?? '' : '')
+        }, (item: DesktopFileContextItem): string => item.action + this.fileContextTitle(item.action) + (item.enabled ? 1 : 0))
       }
       if (this.fileMenu?.target.directory !== true) {
         MenuItemGroup() {
           ForEach(this.fileTransferItems(), (item: DesktopFileContextItem): void => {
-            this.FileContextItem(item.action, item.enabled)
+            this.FileContextItem(item.action, item.enabled, this.fileMenu?.serial ?? -1, '')
           }, (item: DesktopFileContextItem): string => item.action)
         }
         MenuItemGroup() {
-          this.FileContextItem(DesktopFileContextAction.ADD_TO_CHAT, this.canReferenceWorkspaceFile && !!this.fileMenu?.copyPath)
+          this.FileContextItem(DesktopFileContextAction.ADD_TO_CHAT, this.canReferenceWorkspaceFile && !!this.fileMenu?.copyPath,
+            this.fileMenu?.serial ?? -1, '')
         }
       }
     }.width(216)

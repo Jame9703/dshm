@@ -166,6 +166,22 @@ const MENU_OPEN_IN: Record<string, string> = {
   'pt': 'Abrir com',
 };
 
+/** The eight stock 'menu.defaultApp' labels. */
+const MENU_DEFAULT_APP: Record<string, string> = {
+  'zh': '使用默认应用打开',
+  'en': 'Open in default application',
+  'ja': '既定のアプリで開く',
+  'es': 'Abrir en la aplicación predeterminada',
+  'fr': 'Ouvrir dans l’application par défaut',
+  'de': 'In der Standardanwendung öffnen',
+  'ru': 'Открыть в приложении по умолчанию',
+  'pt': 'Abrir no aplicativo padrão',
+};
+
+export function desktopFileContextDefaultLabel(locale: string): string {
+  return localizedText(MENU_DEFAULT_APP, locale);
+}
+
 const OPEN_ERRORS: Record<string, string> = {
   'zh': '打开失败，请重试',
   'en': 'Could not open. Try again.',
@@ -261,6 +277,11 @@ export function desktopOpenInAppFirst(apps: string[], preferred: string = ''): s
   return '';
 }
 
+export function desktopFileAssociationKey(path: string): string {
+  const name = path.slice(Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1);
+  const dot = name.lastIndexOf('.');
+  return dot > 0 && dot < name.length - 1 ? 'extension:' + name.slice(dot) : 'path:' + path;
+}
 export function desktopOpenInAppError(locale: string): string {
   return OPEN_ERRORS[locale] ?? OPEN_ERRORS['en'];
 }
