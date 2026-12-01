@@ -225,6 +225,30 @@ export function desktopDockOpen(layout: DesktopDockLayout, tab: DesktopDockTab, 
   return next;
 }
 
+/** Update the selected file and view controls of an existing durable review tab. */
+export function desktopDockUpdateChangeLocation(layout: DesktopDockLayout, pane: number, id: string,
+  activeSession: string, sourceSession: string, location: DesktopChangeLocation): DesktopDockLayout {
+  if (!sourceSession || !Number.isSafeInteger(location.index) || location.index < 0) { return layout; }
+  const tabIndex = pane < 0 ? layout.floats.findIndex((panel: DesktopDockFloat): boolean => panel.tab.id === id) :
+    layout.panes[pane]?.tabs.findIndex((candidate: DesktopDockTab): boolean => candidate.id === id) ?? -1;
+  if (tabIndex < 0) { return layout; }
+  const tab = pane < 0 ? layout.floats[tabIndex].tab : layout.panes[pane].tabs[tabIndex];
+  const previous = tab.changeLocation;
+  if (tab.kind !== DesktopDockKind.CHANGES || (tab.sourceSessionId ?? activeSession) !== sourceSession ||
+    tab.changes?.summary.applied === true || previous === undefined || previous.sequence !== location.sequence) {
+    return layout;
+  }
+  if (previous.index === location.index && previous.split === location.split && previous.wrap === location.wrap) {
+    return layout;
+  }
+  const updated: DesktopDockTab = { id: tab.id, kind: tab.kind, title: tab.title, changes: tab.changes,
+    changeLocation: location, sourceSessionId: tab.sourceSessionId };
+  const next = copyDock(layout);
+  if (pane < 0) { next.floats[tabIndex] = { tab: updated, rect: next.floats[tabIndex].rect }; }
+  else { next.panes[pane].tabs[tabIndex] = updated; }
+  return next;
+}
+
 export function desktopDockReplaceGuide(layout: DesktopDockLayout, pane: number, guide: string,
   tab: DesktopDockTab): DesktopDockLayout {
   const matches = (candidate: DesktopDockTab): boolean => candidate.id === guide && candidate.kind === DesktopDockKind.GUIDE;

@@ -35,7 +35,7 @@ import { desktopFileTypeIcon } from '../desktop/DesktopFileType';
 import { DesktopFileSearchPreferenceBook } from '../desktop/DesktopFileSearchPreference';
 import type { DesktopDocumentViewState } from '../desktop/DesktopDocumentZoomModel';
 import { DesktopChangesPane } from '../desktop/DesktopChangesPane';
-import { DesktopChangeTarget } from '../desktop/DesktopArtifacts';
+import { DesktopChangeLocation, DesktopChangeTarget } from '../desktop/DesktopArtifacts';
 import { DesktopPlanPreviewPane } from '../desktop/DesktopPlanPreviewPane';
 import { desktopSubmittedPlanTitle } from '../desktop/DesktopPlan';
 import type { DesktopPlanDocument } from '../desktop/DesktopPlan';
@@ -116,7 +116,7 @@ import { desktopDockCloseFloat, desktopDockCloseTab, desktopDockFloat, desktopDo
   desktopDockFocusFloat, desktopDockMerge, desktopDockMoveTab, desktopDockOpen, desktopDockOpenPage, desktopDockSeatFloat, desktopDockSelect,
   desktopDockPresentation, desktopDockReplaceGuide, desktopDockResize, desktopDockSplit, desktopDockSplitFraction, desktopDockTab,
   desktopDockBindTerminal, desktopDockBrowserAddress, desktopDockChatTab, desktopDockNavigatePreview, desktopDockOpenPreviewIn,
-  desktopDockResolvePlanTitle, desktopDockResourceId,
+  desktopDockResolvePlanTitle, desktopDockResourceId, desktopDockUpdateChangeLocation,
   desktopDockTerminalIds,
   desktopDockTerminalTab, desktopDockProjectTerminals,
   DesktopDockKind, emptyDesktopDock } from '../desktop/DesktopRightDock';
@@ -4544,10 +4544,14 @@ struct DesktopWorkspace {
   private showChanges(target: DesktopChangeTarget, sessionId: string = this.sessionId): void {
     if (target.sessionId !== sessionId) { return; }
     const source = sessionId === this.sessionId ? undefined : sessionId;
-    const tab: DesktopDockTab = { id: desktopDockResourceId('changes', String(target.sequence), source), kind: DesktopDockKind.CHANGES,
-      sourceSessionId: source,
+    const id = desktopDockResourceId('changes', String(target.sequence), source);
+    const owner = this.rightDock.panes.findIndex((pane: DesktopDockPane): boolean =>
+      pane.tabs.some((tab: DesktopDockTab): boolean => tab.id === id));
+    const prior = this.dockStoredTab(owner, id)?.changeLocation;
+    const tab: DesktopDockTab = { id: id, kind: DesktopDockKind.CHANGES, sourceSessionId: source,
       title: '改动审阅', changes: target, changeLocation: !target.summary.applied && target.sequence >= 0 ?
-        { sequence: target.sequence, index: target.index, split: target.split, wrap: target.wrap } : undefined };
+        { sequence: target.sequence, index: target.index, split: target.split ?? prior?.split,
+          wrap: target.wrap ?? prior?.wrap } : undefined };
     this.setDock(desktopDockOpen(this.rightDock, tab));
   }
 
@@ -7577,6 +7581,10 @@ struct DesktopWorkspace {
       DesktopChangesPane({ host: this.data?.actions, sessionId: tab.sourceSessionId ?? this.sessionId,
         target: this.dockStoredTab(index, tab.id)?.changes, changeLocation: this.dockStoredTab(index, tab.id)?.changeLocation,
         shown: this.dockTabShown(index, tab.id), locale: this.sessionMenuLanguage,
+        onViewChange: (owner: string, location: DesktopChangeLocation): void => {
+          if (!this.pageActive || !this.dockTabShown(index, tab.id)) { return; }
+          this.setDock(desktopDockUpdateChangeLocation(this.rightDock, index, tab.id, this.sessionId, owner, location));
+        },
         onClose: (): void => this.closeDockTab(index, tab.id),
         onFile: (path: string, name: string, target: DesktopChangeTarget): void => {
           this.showChanges(target, tab.sourceSessionId ?? this.sessionId);

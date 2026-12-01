@@ -34,6 +34,8 @@ export struct DesktopChangesPane {
   onClose: () => void = (): void => {};
   onFile: (path: string, name: string, target: DesktopChangeTarget) => void =
     (_path: string, _name: string, _target: DesktopChangeTarget): void => {};
+  onViewChange: (sessionId: string, location: DesktopChangeLocation) => void =
+    (_sessionId: string, _location: DesktopChangeLocation): void => {};
 
   @State private selected: number = 0;
   @State private diff: DesktopDiff | undefined = undefined;
@@ -45,8 +47,8 @@ export struct DesktopChangesPane {
   @State private viewport: number = 300;
   @State private lineWidth: number = 300;
   @State private restored: DesktopChangeTarget | undefined = undefined;
-  private loadedTarget?: DesktopChangeTarget;
-  private loadedLocation?: DesktopChangeLocation;
+  private loadedKey: string = '';
+  private loadedApplied?: DesktopChangeTarget;
   private readonly rows: DiffRows = new DiffRows();
   private revision: number = 0;
 
@@ -57,40 +59,73 @@ export struct DesktopChangesPane {
     if (!this.shown) { return; }
     const target = this.target;
     const location = this.changeLocation;
-    if (target !== undefined && target !== this.loadedTarget) {
-      this.loadedTarget = target;
-      this.useTarget(target);
-    } else if (target === undefined && location !== undefined && location !== this.loadedLocation) {
-      this.loadedLocation = location;
+    if (target !== undefined) {
+      const matching: boolean = location === undefined || location.sequence === target.sequence;
+      this.applyView(target, matching ? location : undefined);
+      return;
+    }
+    if (location !== undefined && (this.restored === undefined || this.restored.sequence !== location.sequence ||
+      this.restored.sessionId !== this.sessionId)) {
       this.restore(location);
+      return;
+    }
+    if (location !== undefined && this.restored !== undefined) {
+      this.applyView(this.restored, location);
     }
   }
 
   private resolvedTarget(): DesktopChangeTarget | undefined {
-    return this.target ?? this.restored;
+    const restored = this.restored;
+    return this.target ?? (restored !== undefined && restored.sessionId === this.sessionId &&
+      restored.sequence === this.changeLocation?.sequence ? restored : undefined);
   }
 
-  private useTarget(target: DesktopChangeTarget): void {
-    this.split = target.split === true;
-    this.wrap = target.wrap === true;
-    this.select(target.summary.files[target.index] ? target.index : 0);
+  private isReviewed(target: DesktopChangeTarget): boolean {
+    return target.summary.applied !== true && target.sequence >= 0;
+  }
+
+  private targetKey(target: DesktopChangeTarget): string {
+    return target.sessionId + ':' + String(target.sequence);
+  }
+
+  private applyView(target: DesktopChangeTarget, location: DesktopChangeLocation | undefined): void {
+    const reviewed: boolean = this.isReviewed(target);
+    const source: DesktopChangeLocation = reviewed ? location ?? target : target;
+    const index: number = target.summary.files[source.index] !== undefined ? source.index : 0;
+    const split: boolean = reviewed ? source.split !== false : target.split === true;
+    const wrap: boolean = reviewed ? source.wrap === true : target.wrap === true;
+    const key: string = this.targetKey(target);
+    const targetChanged: boolean = key !== this.loadedKey || (!reviewed && this.loadedApplied !== target);
+    const indexChanged: boolean = this.selected !== index;
+    const splitChanged: boolean = this.split !== split;
+    const wrapChanged: boolean = this.wrap !== wrap;
+    this.loadedKey = key;
+    this.loadedApplied = reviewed ? undefined : target;
+    if (splitChanged) { this.split = split; }
+    if (wrapChanged) { this.wrap = wrap; }
+    if (splitChanged) { this.updateRows(); }
+    if (targetChanged || indexChanged) { this.select(index); }
   }
 
   private async restore(location: DesktopChangeLocation): Promise<void> {
     const revision = ++this.revision;
+    const sessionId = this.sessionId;
     this.loading = true;
     this.error = false;
-    const summary = await this.host?.changeSummary(this.sessionId, location.sequence);
-    if (revision !== this.revision) { return; }
+    const summary = await this.host?.changeSummary(sessionId, location.sequence);
+    const current = this.changeLocation;
+    if (revision !== this.revision || this.target !== undefined || sessionId !== this.sessionId ||
+      current === undefined || current.sequence !== location.sequence) { return; }
     if (summary === undefined || summary.files.length === 0) {
       this.error = true;
       this.loading = false;
       return;
     }
-    const target: DesktopChangeTarget = { sessionId: this.sessionId, sequence: location.sequence, summary: summary,
-      index: location.index, split: location.split, wrap: location.wrap };
+    const target: DesktopChangeTarget = { sessionId: sessionId, sequence: current.sequence, summary: summary,
+      index: current.index, split: current.split, wrap: current.wrap };
     this.restored = target;
-    this.useTarget(target);
+    this.loadedKey = '';
+    this.applyView(target, current);
   }
 
   private retry(): void {
@@ -99,6 +134,15 @@ export struct DesktopChangesPane {
     } else if (this.changeLocation !== undefined) {
       this.restore(this.changeLocation);
     }
+  }
+
+  private publishView(): void {
+    if (!this.shown) { return; }
+    const target = this.resolvedTarget();
+    if (target === undefined || !this.isReviewed(target)) { return; }
+    const location: DesktopChangeLocation = { sequence: target.sequence, index: this.selected,
+      split: this.split, wrap: this.wrap };
+    this.onViewChange(target.sessionId, location);
   }
 
   private selectedFile(): DesktopChangedFile | undefined {
@@ -129,7 +173,9 @@ export struct DesktopChangesPane {
       const counts = file.binary ? '二进制' : file.oversized ? '过大' :
         target.summary.applied ? '' : `+${file.added} −${file.deleted}`;
       return { value: (this.selected === index ? '✓ ' : '') + `${file.display}   ${counts}`,
-        action: (): void => { this.select(index); } };
+        action: (): void => {
+          if (index !== this.selected) { this.select(index); this.publishView(); }
+        } };
     }) ?? [];
   }
 
@@ -256,9 +302,9 @@ export struct DesktopChangesPane {
         .accessibilityDescription('选择要查看的文件').bindMenu(this.fileOptions(), desktopMenuOptions(Placement.BottomLeft))
         Button(this.split ? '单栏' : '双栏', { buttonStyle: ButtonStyleMode.TEXTUAL }).padding(5)
           .key('desktopDiffSplit').enabled(this.diff?.allowSplit === true)
-          .onClick((): void => { this.split = !this.split; this.updateRows(); })
+          .onClick((): void => { this.split = !this.split; this.updateRows(); this.publishView(); })
         Button(this.wrap ? '不换行' : '换行', { buttonStyle: ButtonStyleMode.TEXTUAL }).padding(5)
-          .key('desktopDiffWrap').onClick((): void => { this.wrap = !this.wrap; })
+          .key('desktopDiffWrap').onClick((): void => { this.wrap = !this.wrap; this.publishView(); })
         Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
           SymbolGlyph($r('sys.symbol.doc_text')).fontSize(15)
         }
