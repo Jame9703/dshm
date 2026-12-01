@@ -73,11 +73,14 @@ export interface DesktopDiffRow {
   right?: DesktopDiffCell;
 }
 
+export type DesktopDiffNotice = 'binary' | 'oversized' | 'created' | 'deleted' | 'unchanged';
+
 export interface DesktopDiff {
   rows: DesktopDiffRow[];
   splitRows: DesktopDiffRow[];
   allowSplit: boolean;
-  notice: string;
+  notice?: DesktopDiffNotice;
+  coarse: boolean;
   showNumbers: boolean;
 }
 
@@ -195,7 +198,7 @@ export function desktopAppliedDiff(file: DesktopChangedFile): DesktopDiff {
   const payload: Record<string, Object> = {
     'kind': 'text', 'before': file.edits?.[0]?.created !== true, 'after': true, 'hunks': hunks, 'coarse': false
   };
-  return desktopFileDiff(payload, false) ?? { rows: [], splitRows: [], allowSplit: false, notice: '', showNumbers: false };
+  return desktopFileDiff(payload, false) ?? { rows: [], splitRows: [], allowSplit: false, coarse: false, showNumbers: false };
 }
 
 export function desktopChangeSummary(value?: Object): DesktopChangeSummary | undefined {
@@ -236,8 +239,7 @@ export function desktopFileDiff(value?: Object, showNumbers: boolean = true): De
   const rows: DesktopDiffRow[] = [];
   const split: DesktopDiffRow[] = [];
   if (kind === 'binary' || kind === 'oversized') {
-    return { rows: rows, splitRows: split, allowSplit: false, showNumbers: showNumbers,
-      notice: kind === 'binary' ? '二进制文件，无法显示改动' : '文件过大，无法显示改动' };
+    return { rows: rows, splitRows: split, allowSplit: false, notice: kind, coarse: false, showNumbers: showNumbers };
   }
   const hunks = getArray(value, 'hunks');
   const before = getBoolean(value, 'before');
@@ -287,7 +289,8 @@ export function desktopFileDiff(value?: Object, showNumbers: boolean = true): De
     }
     appendSplitChanges(split, removed, added);
   }
-  const notice = coarse ? '逐行对比超时，按整个文件替换显示' :
-    (!before ? '本轮新建的文件' : !after ? '本轮删除的文件' : (rows.length === 0 ? '两侧内容相同' : ''));
-  return { rows: rows, splitRows: split, allowSplit: hasAdditions && hasDeletions, notice: notice, showNumbers: showNumbers };
+  const notice: DesktopDiffNotice | undefined = !before ? 'created' : !after ? 'deleted' :
+    hunks.length === 0 ? 'unchanged' : undefined;
+  return { rows: rows, splitRows: split, allowSplit: hasAdditions && hasDeletions,
+    notice: notice, coarse: coarse, showNumbers: showNumbers };
 }

@@ -1,9 +1,10 @@
 import {
   desktopAppliedDiff, desktopChangedPath, desktopFileDiff, desktopFileName, DesktopChangedFile, DesktopChangeLocation,
   DesktopChangeTarget, DesktopDiff,
-  DesktopDiffCell, DesktopDiffRow
+  DesktopDiffCell, DesktopDiffNotice, DesktopDiffRow
 } from './DesktopArtifacts';
 import { DesktopArtifactFileOpenButton } from './DesktopArtifactFileOpenButton';
+import { DesktopChangesDiffCopy, desktopChangesDiffCopy } from './DesktopChangesDiffLocales';
 import { DesktopHostActions } from './DesktopHostActions';
 import { DesktopChangesReviewCopy, desktopChangesReviewCopy, desktopChangesReviewCount } from './DesktopChangesReviewLocales';
 import { desktopMenuOptions } from './DesktopMenuOptions';
@@ -250,6 +251,22 @@ export struct DesktopChangesPane {
     }
   }
 
+  private diffCopy(): DesktopChangesDiffCopy {
+    return desktopChangesDiffCopy(this.locale);
+  }
+
+  private diffNotice(notice?: DesktopDiffNotice): string {
+    const copy = this.diffCopy();
+    switch (notice) {
+      case 'binary': return copy.binary;
+      case 'oversized': return copy.oversized;
+      case 'created': return copy.created;
+      case 'deleted': return copy.deleted;
+      case 'unchanged': return copy.unchanged;
+      default: return '';
+    }
+  }
+
   private lineBackground(kind?: string): ResourceColor {
     return kind === '+' ? $r('app.color.desktop_diff_added') :
       kind === '-' ? $r('app.color.desktop_diff_deleted') : Color.Transparent;
@@ -374,18 +391,27 @@ export struct DesktopChangesPane {
       .width('100%').height(42).padding({ left: 6, right: 4 })
       .border({ width: { bottom: 1 }, color: $r('app.color.workspace_border') })
       if (this.loading) {
-        LoadingProgress().width(24).height(24).margin(10).accessibilityText('正在读取改动')
+        Row({ space: 7 }) {
+          LoadingProgress().width(24).height(24).accessibilityLevel('no')
+          Text(this.diffCopy().loading).id('desktopReviewDiffLoading').fontSize(13)
+        }.padding(10)
       } else if (this.missing || this.error) {
         Row({ space: 7 }) {
-          Text(this.missing ? '这轮改动的内容已不可用' : '无法读取改动').fontSize(13)
+          Text(this.missing ? this.diffCopy().missing : this.diffCopy().error).fontSize(13)
+            .id(this.missing ? 'desktopReviewDiffMissing' : 'desktopReviewDiffError')
           if (this.error) {
-            Button('重试', { buttonStyle: ButtonStyleMode.TEXTUAL }).onClick((): void => { this.retry(); })
+            Button(this.diffCopy().retry, { buttonStyle: ButtonStyleMode.TEXTUAL })
+              .id('desktopReviewDiffRetry').onClick((): void => { this.retry(); })
           }
         }.padding(10)
       } else {
-        if (this.diff?.notice) {
-          Text(this.diff?.notice ?? '').fontSize(12).fontColor($r('sys.color.font_secondary'))
-            .width('100%').padding(8)
+        if (this.diff?.notice !== undefined) {
+          Text(this.diffNotice(this.diff?.notice)).id('desktopReviewDiffNotice')
+            .fontSize(12).fontColor($r('sys.color.font_secondary')).width('100%').padding(8)
+        }
+        if (this.diff?.coarse === true) {
+          Text(this.diffCopy().coarse).id('desktopReviewDiffCoarse')
+            .fontSize(12).fontColor($r('sys.color.font_secondary')).width('100%').padding(8)
         }
         Scroll() {
           List() {
