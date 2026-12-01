@@ -21,6 +21,7 @@ export struct DesktopDocumentMarkdown {
   @Prop @Watch('refresh') firstPage: boolean = true;
   @Prop sessionId: string = '';
   @Prop directory: string = '';
+  @Prop keyboardLinkScope: string = '';
   host?: DesktopHostActions;
 
   @State private frontmatter?: DesktopMarkdownFrontmatter = undefined;
@@ -101,7 +102,7 @@ export struct DesktopDocumentMarkdown {
         this.Metadata()
       }
       MarkdownRenderer({ text: this.frontmatter?.body ?? this.text, assetHost: this.host,
-        assetSessionId: this.sessionId, assetDirectory: this.directory })
+        assetSessionId: this.sessionId, assetDirectory: this.directory, previewLinkFocusScope: this.keyboardLinkScope })
     }.width('100%').alignItems(HorizontalAlign.Start)
   }
 }

@@ -589,6 +589,15 @@ export struct DesktopFilesPane {
     }
   }
 
+  private markdownPreviewLinkScope(): string {
+    if (!this.active || !this.shown || !this.previewOnly || this.previewLoading || this.rawMarkdown ||
+      this.preview?.kind !== PreviewKind.MARKDOWN || !this.focusScope || !this.sessionId) {
+      return '';
+    }
+    return 'desktopDocumentPreviewLink-' +
+      JSON.stringify([this.focusScope, this.sessionId, this.previewRevision, this.previewOffset]);
+  }
+
   private markdownPreviewDirectory(): string {
     const path = this.selected?.path ?? '';
     if (!path.startsWith('/')) { return ''; }
@@ -1474,7 +1483,8 @@ export struct DesktopFilesPane {
           Column({ space: 8 }) {
             if (this.preview.kind === PreviewKind.MARKDOWN && !this.rawMarkdown) {
               DesktopDocumentMarkdown({ text: this.preview.text, firstPage: this.previewOffset === 1, host: this.host,
-                sessionId: this.sessionId, directory: this.markdownPreviewDirectory() })
+                sessionId: this.sessionId, directory: this.markdownPreviewDirectory(),
+                keyboardLinkScope: this.markdownPreviewLinkScope() })
             } else if (this.previewWrap) {
               Text(this.preview.text).fontSize(13).fontFamily('monospace').copyOption(CopyOptions.LocalDevice)
                 .key('desktopFilePreviewWrapped').width('100%')
