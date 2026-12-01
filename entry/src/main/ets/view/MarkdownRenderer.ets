@@ -187,6 +187,7 @@ interface MarkdownPreviewLinkArea {
   span: number;
   href: string;
   fragments: MarkdownPreviewLinkRect[];
+  image?: boolean;
 }
 
 function markdownPreviewLinkHref(span: MdSpan): string {
@@ -194,13 +195,18 @@ function markdownPreviewLinkHref(span: MdSpan): string {
     !span.footnoteReturn && isOpenableUrl(span.href) ? span.href : '';
 }
 
-function markdownPreviewLinkRanges(spans: MdSpan[], length: (span: MdSpan) => number): MarkdownPreviewLinkRange[] {
+function markdownPreviewLinkedImageHref(span: MdSpan): string {
+  return span.image !== undefined && isOpenableUrl(span.href) ? span.href : '';
+}
+
+function markdownPreviewLinkRanges(spans: MdSpan[], length: (span: MdSpan) => number,
+  imageHref?: (span: MdSpan) => string): MarkdownPreviewLinkRange[] {
   const ranges: MarkdownPreviewLinkRange[] = [];
   let start = 0;
   for (let index = 0; index < spans.length; index++) {
     const span = spans[index];
     const end = start + length(span);
-    const href = markdownPreviewLinkHref(span);
+    const href = markdownPreviewLinkHref(span) || imageHref?.(span) || '';
     if (href && end > start) { ranges.push({ span: index, href: href, start: start, end: end }); }
     start = end;
   }
@@ -926,6 +932,14 @@ export struct MarkdownRenderer {
     }
   }
 
+  private decodedPreviewImageLinkHref(span: MdSpan): string {
+    const href = markdownPreviewLinkedImageHref(span);
+    if (!href) { return ''; }
+    const asset = this.inlineImageAsset(span);
+    return asset !== undefined && asset.picture !== undefined && asset.oversized !== true &&
+      asset.width > 0 && asset.height > 0 ? href : '';
+  }
+
   private inlineImageAsset(span: MdSpan): MarkdownInlineImage | undefined {
     return this.inlineImages?.get(span.image?.destination ?? '');
   }
@@ -1384,7 +1398,9 @@ export struct MarkdownRenderer {
   }
 
   private canFocusPreviewMixedLinks(spans: MdSpan[], tableCell: boolean): boolean {
-    return !tableCell && this.canFocusPreviewLinks(spans) && this.hasMarkdownImages(spans) && !this.hasMath(spans);
+    return !tableCell && spans.length > 1 && !!this.previewLinkFocusScope && !this.streaming &&
+      this.hasMarkdownImages(spans) && !this.hasMath(spans) && spans.some((span: MdSpan): boolean =>
+        !!markdownPreviewLinkHref(span) || !!markdownPreviewLinkedImageHref(span));
   }
 
   private canFocusPreviewMathLinks(spans: MdSpan[], tableCell: boolean): boolean {
@@ -1439,7 +1455,8 @@ export struct MarkdownRenderer {
   }
 
   private schedulePreviewLinkLayout(spans: MdSpan[], key: string, generation: number): void {
-    if (!this.mounted || generation !== this.previewLinkGeneration || !this.canFocusPreviewLinks(spans)) { return; }
+    if (!this.mounted || generation !== this.previewLinkGeneration || (!this.canFocusPreviewLinks(spans) &&
+      !this.canFocusPreviewMixedLinks(spans, false))) { return; }
     const rows = this.previewLinkRows ?? new Map<string, MdSpan[]>();
     rows.set(key, spans);
     this.previewLinkRows = rows;
@@ -1463,7 +1480,9 @@ export struct MarkdownRenderer {
     try {
       const context = this.getUIContext();
       const layout = controller.getLayoutManager();
-      const ranges = markdownPreviewLinkRanges(spans, (span: MdSpan): number => this.inlineLayoutLength(span));
+      const imageLinks = this.canFocusPreviewMixedLinks(spans, false);
+      const ranges = markdownPreviewLinkRanges(spans, (span: MdSpan): number => this.inlineLayoutLength(span),
+        (span: MdSpan): string => imageLinks ? this.decodedPreviewImageLinkHref(span) : '');
       for (const range of ranges) {
         const fragments: MarkdownPreviewLinkRect[] = [];
         for (const box of layout.getRectsForRange({ start: range.start, end: range.end },
@@ -1474,7 +1493,11 @@ export struct MarkdownRenderer {
               width: context.px2vp(rect.right - rect.left), height: context.px2vp(rect.bottom - rect.top) });
           }
         }
-        if (fragments.length > 0) { areas.push({ span: range.span, href: range.href, fragments: fragments }); }
+        if (fragments.length > 0) {
+          const area: MarkdownPreviewLinkArea = { span: range.span, href: range.href, fragments: fragments };
+          if (spans[range.span].image !== undefined) { area.image = true; }
+          areas.push(area);
+        }
       }
     } catch (_) { return; }
     if (JSON.stringify(this.previewLinkAreas?.get(key) ?? []) === JSON.stringify(areas)) { return; }
@@ -1485,7 +1508,12 @@ export struct MarkdownRenderer {
   }
 
   private previewLinkArea(key: string, span: number): MarkdownPreviewLinkArea | undefined {
-    return this.previewLinkAreas?.get(key)?.find((item: MarkdownPreviewLinkArea): boolean => item.span === span);
+    const area = this.previewLinkAreas?.get(key)?.find((item: MarkdownPreviewLinkArea): boolean => item.span === span);
+    if (area === undefined || area.image !== true) { return area; }
+    const row = this.previewLinkRows?.get(key);
+    if (row === undefined || !this.canFocusPreviewMixedLinks(row, false)) { return undefined; }
+    const current = row[span];
+    return current !== undefined && this.decodedPreviewImageLinkHref(current) === area.href ? area : undefined;
   }
 
   private currentPreviewLink(id: string, key: string, span: number, generation: number): boolean {
