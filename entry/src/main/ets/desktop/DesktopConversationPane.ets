@@ -7,6 +7,7 @@ import { preferences } from '@kit.ArkData';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { i18n, resourceManager } from '@kit.LocalizationKit';
 import { getRecord, getString } from 'connection';
+import { SESSION_CANCEL_ENDPOINT, SESSION_PROMPT_ENDPOINT } from 'dshcompat';
 import { copyText, dialogMaterial, openFileLocation } from 'platform';
 import { DESKTOP_ATTACHMENT_DROP_TYPES, desktopClipboardHasAttachments, desktopClipboardHasText,
   desktopDroppedFiles } from './DesktopAttachmentIntake';
@@ -214,6 +215,9 @@ export struct DesktopConversationPane {
   @Prop choosingFeedback: boolean = false;
   @Prop forking: boolean = false;
   @Prop replyForkAllowed: boolean = false;
+  @Prop composerPromptAllowed: boolean = false;
+  @Prop @Watch('composerCancelAccessChanged') composerCancelAllowed: boolean = false;
+  composerActionAllowed: (session: string, endpoint: string) => boolean = (): boolean => false;
   onFork: (sessionId: string, atSeq: number) => void = (_sessionId: string, _atSeq: number): void => {};
   onDraft: (session: string, value: DesktopComposerDraft) => void = () => {};
   onAddAttachment: () => void = () => {};
@@ -2159,10 +2163,31 @@ export struct DesktopConversationPane {
       (snapshot.subagent === undefined && this.promptSending()));
   }
 
+  private composerShowsStop(): boolean {
+    return this.composerCancelAllowed && this.stopAlongsideSend();
+  }
+
+  private composerShowsPrimary(): boolean {
+    // A pane without a Session keeps the existing inert composer.
+    return !this.sessionId || (this.primaryStops() ? this.composerCancelAllowed : this.composerPromptAllowed);
+  }
+
+  private composerActionCurrent(endpoint: string): boolean {
+    return !!this.sessionId && this.snapshot?.sessionId === this.sessionId &&
+      this.composerActionAllowed(this.sessionId, endpoint);
+  }
+
+  private composerCancelAccessChanged(): void { this.stopSequence.reset(); }
+
+  private stopFromComposer(): void {
+    if (this.composerActionCurrent(SESSION_CANCEL_ENDPOINT)) { this.onStop(); }
+  }
+
   private stopShortcutTurn(): number {
     const snapshot = this.snapshot;
     if (snapshot === undefined || snapshot.sessionId !== this.sessionId || !this.sessionId || !snapshot.running ||
-      this.stopping || (snapshot.subagent !== undefined && snapshot.subagent.mode !== 'continuable') ||
+      this.stopping || !this.composerActionCurrent(SESSION_CANCEL_ENDPOINT) ||
+      (snapshot.subagent !== undefined && snapshot.subagent.mode !== 'continuable') ||
       this.interactions.some((row: DesktopInteraction): boolean =>
         row.sessionId === this.sessionId && !row.reviewHidden && !row.questionHidden)) { return -1; }
     const turns = snapshot.transcriptTurns;
@@ -2189,7 +2214,7 @@ export struct DesktopConversationPane {
     const stop = this.stopSequence.press(target, event.timestamp, event.deviceId, this.snapshot?.stopSequenceMs);
     if (target === undefined) { return false; }
     event.stopPropagation();
-    if (stop) { this.onStop(); }
+    if (stop) { this.stopFromComposer(); }
     return true;
   }
 
@@ -2274,7 +2299,8 @@ export struct DesktopConversationPane {
   private canSteerQueue(): boolean {
     const snapshot = this.snapshot;
     return snapshot !== undefined && snapshot.sessionId === this.sessionId && !snapshot.loading && snapshot.running &&
-      snapshot.queue.length > 0 && this.subagentCanSend() && !this.hasDraft() && !this.busy && !this.stopping &&
+      snapshot.queue.length > 0 && this.composerPromptAllowed && this.subagentCanSend() &&
+      !this.hasDraft() && !this.busy && !this.stopping &&
       !this.palette && this.composerControlsVisible();
   }
 
@@ -2305,6 +2331,7 @@ export struct DesktopConversationPane {
         return;
       }
     }
+    if (!this.composerActionCurrent(SESSION_PROMPT_ENDPOINT)) { return; }
     this.dismissedDraft = this.draft.text;
     this.closePalette();
     this.following = true;
@@ -2474,8 +2501,9 @@ export struct DesktopConversationPane {
     const rows = this.palette ? this.paletteRows() : [];
     const item = rows[this.highlight] ?? rows[0];
     if (item !== undefined) { this.pickPalette(item.id); }
-    else if (!repeat && accelerated && this.canSteerQueue()) { this.onSteerQueue(); }
-    else if (!repeat && this.hasDraft()) { this.handleSend(accelerated); }
+    else if (!repeat && accelerated && this.canSteerQueue()) {
+      if (this.composerActionCurrent(SESSION_PROMPT_ENDPOINT)) { this.onSteerQueue(); }
+    } else if (!repeat && this.hasDraft()) { this.handleSend(accelerated); }
   }
 
   @Builder
@@ -3498,10 +3526,10 @@ export struct DesktopConversationPane {
 
   private composerInlineLeadingWidth(): number {
     const gap = COMPOSER_TOOLBAR_GAP;
-    // Usage, idle voice and submit are measured or fixed independently of model presentation.
+    // Usage, idle voice and visible send/stop actions are independent of model presentation.
     const usage = this.snapshot?.chatUsage === undefined ? 0 : this.composerUsageWidth + gap;
-    const stop = this.stopAlongsideSend() ? COMPOSER_TOOLBAR_BUTTON + gap : 0;
-    return this.composerToolbarInnerWidth() - (2 * (COMPOSER_TOOLBAR_BUTTON + gap) + usage + stop);
+    const buttons = 1 + Number(this.composerShowsStop()) + Number(this.composerShowsPrimary());
+    return this.composerToolbarInnerWidth() - (buttons * (COMPOSER_TOOLBAR_BUTTON + gap) + usage);
   }
 
   private composerInlineModelWidth(): number {
@@ -3731,43 +3759,50 @@ export struct DesktopConversationPane {
                 this.getUIContext().getHostContext()?.resourceManager.getStringSync($r('app.string.desktop_voice_start').id) ?? '', '');
             } })
         }.flexShrink(0)
-        Row({ space: COMPOSER_TOOLBAR_GAP }) {
-          if (this.stopAlongsideSend()) {
-            Button({ type: ButtonType.Circle }) {
-              Image($r('app.media.dsh_composer_stop')).width(16).height(16).draggable(false).accessibilityLevel('no')
-            }.key('desktopComposerStop').width(32).height(32).focusOnTouch(false).backgroundColor($r('sys.color.brand'))
-              .enabled(!this.stopping).accessibilityText($r('app.string.desktop_chat_stop')).onClick(this.onStop)
-          }
-          Button({ type: ButtonType.Circle }) {
-            if (this.promptSending()) {
-              LoadingProgress().width(16).height(16).color(Color.White).accessibilityLevel('no')
-            } else if (this.canContinue()) {
-              Image($r('app.media.dsh_composer_continue')).width(24).height(24).draggable(false).accessibilityLevel('no')
-            } else {
-              Image(this.primaryStops() ? $r('app.media.dsh_composer_stop') : $r('app.media.dsh_composer_send'))
-                .width(16).height(16).draggable(false).accessibilityLevel('no')
+        if (this.composerShowsStop() || this.composerShowsPrimary()) {
+          Row({ space: COMPOSER_TOOLBAR_GAP }) {
+            if (this.composerShowsStop()) {
+              Button({ type: ButtonType.Circle }) {
+                Image($r('app.media.dsh_composer_stop')).width(16).height(16).draggable(false).accessibilityLevel('no')
+              }.key('desktopComposerStop').width(32).height(32).focusOnTouch(false).backgroundColor($r('sys.color.brand'))
+                .enabled(!this.stopping).accessibilityText($r('app.string.desktop_chat_stop'))
+                .onClick((): void => { this.stopFromComposer(); })
             }
-          }
-          .key('desktopComposerSubmit').width(32).height(32)
-          .backgroundColor($r('sys.color.brand')).focusOnTouch(false)
-          .accessibilityText(this.primaryStops() ? $r('app.string.desktop_chat_stop') :
-            this.promptSending() ? $r('app.string.desktop_composer_sending') :
-              this.canContinue() ? $r('app.string.desktop_chat_continue') :
-            (this.snapshot?.running && this.hasDraft() ? (this.snapshot.busyEnterSteers ? $r('app.string.desktop_chat_steer') :
-              $r('app.string.desktop_chat_queue')) :
-              $r('app.string.desktop_chat_send')))
-          .enabled(!this.stopping && (this.primaryStops() || (!this.busy && !this.promptSending() &&
-            (this.canContinue() || (this.hasDraft() && this.snapshot?.loading === false)))))
-          .onClick((): void => {
-            if (this.primaryStops()) {
-              this.onStop();
-            } else if (this.canContinue()) {
-              this.onContinue(this.snapshot?.continuationSequence ?? -1);
-            } else {
-              this.handleSend();
+            if (this.composerShowsPrimary()) {
+              Button({ type: ButtonType.Circle }) {
+                if (this.promptSending()) {
+                  LoadingProgress().width(16).height(16).color(Color.White).accessibilityLevel('no')
+                } else if (this.canContinue()) {
+                  Image($r('app.media.dsh_composer_continue')).width(24).height(24).draggable(false).accessibilityLevel('no')
+                } else {
+                  Image(this.primaryStops() ? $r('app.media.dsh_composer_stop') : $r('app.media.dsh_composer_send'))
+                    .width(16).height(16).draggable(false).accessibilityLevel('no')
+                }
+              }
+              .key('desktopComposerSubmit').width(32).height(32)
+              .backgroundColor($r('sys.color.brand')).focusOnTouch(false)
+              .accessibilityText(this.primaryStops() ? $r('app.string.desktop_chat_stop') :
+                this.promptSending() ? $r('app.string.desktop_composer_sending') :
+                  this.canContinue() ? $r('app.string.desktop_chat_continue') :
+                (this.snapshot?.running && this.hasDraft() ? (this.snapshot.busyEnterSteers ?
+                  $r('app.string.desktop_chat_steer') : $r('app.string.desktop_chat_queue')) :
+                  $r('app.string.desktop_chat_send')))
+              .enabled(!this.stopping && (this.primaryStops() || (!this.busy && !this.promptSending() &&
+                (this.canContinue() || (this.hasDraft() && this.snapshot?.loading === false)))))
+              .onClick((): void => {
+                if (this.primaryStops()) {
+                  this.stopFromComposer();
+                } else if (this.canContinue()) {
+                  if (this.composerActionCurrent(SESSION_PROMPT_ENDPOINT)) {
+                    this.onContinue(this.snapshot?.continuationSequence ?? -1);
+                  }
+                } else {
+                  this.handleSend();
+                }
+              })
             }
-          })
-        }.flexShrink(0)
+          }.flexShrink(0)
+        }
       }
       .width('100%').constraintSize({ minHeight: COMPOSER_MIN_HEIGHT + 7 })
       .padding({ left: COMPOSER_DOCK_INSET, right: COMPOSER_DOCK_INSET, bottom: 7 })

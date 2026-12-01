@@ -1,5 +1,6 @@
 import { getArray, getBoolean, getRecord, getString } from 'connection';
-import { SESSION_FORK_ENDPOINT, SESSION_RENAME_ENDPOINT, SESSION_STATUS_MARK_ENDPOINT, WORKSPACE_ARCHIVE_SESSION_ENDPOINT,
+import { SESSION_CANCEL_ENDPOINT, SESSION_FORK_ENDPOINT, SESSION_PROMPT_ENDPOINT, SESSION_RENAME_ENDPOINT,
+  SESSION_STATUS_MARK_ENDPOINT, WORKSPACE_ARCHIVE_SESSION_ENDPOINT,
   WORKSPACE_DELETE_ENDPOINT, WORKSPACE_PIN_SESSION_ENDPOINT, WORKSPACE_RENAME_ENDPOINT,
   WORKSPACE_UNARCHIVE_SESSION_ENDPOINT, WORKSPACE_UNPIN_SESSION_ENDPOINT } from 'dshcompat';
 
@@ -13,6 +14,8 @@ const PIN: number = 8;
 const UNPIN: number = 16;
 const RESTORE: number = 32;
 const MARK: number = 64;
+const PROMPT: number = 128;
+const CANCEL: number = 256;
 const WORKSPACE_RENAME: number = 1;
 const WORKSPACE_DELETE: number = 2;
 
@@ -25,6 +28,8 @@ function rowActionBit(endpoint: string): number {
     case WORKSPACE_UNPIN_SESSION_ENDPOINT: return UNPIN;
     case WORKSPACE_UNARCHIVE_SESSION_ENDPOINT: return RESTORE;
     case SESSION_STATUS_MARK_ENDPOINT: return MARK;
+    case SESSION_PROMPT_ENDPOINT: return PROMPT;
+    case SESSION_CANCEL_ENDPOINT: return CANCEL;
     default: return 0;
   }
 }
@@ -46,7 +51,7 @@ function validGrant(grant: Object): boolean {
     actions !== undefined && actions.every((action: Object): boolean => typeof action === 'string');
 }
 
-/** Resource-specific grants for the sidebar actions. Global grants use a distinct resource. */
+/** Resource-specific grants for the sidebar and composer actions. Global grants use a distinct resource. */
 export class DesktopSessionRowAccess {
   private owner: boolean = false;
   private ready: boolean = false;

@@ -11,7 +11,8 @@ import type { DesktopFlatSessionRow } from '../desktop/DesktopFlatSessionsSource
 import { desktopDockTabRevealDelta } from '../desktop/DesktopDockTabScroll';
 import { getArray, getRecord, getString, parseTarget, randomUuid } from 'connection';
 import type { RpcResult } from 'connection';
-import { SESSION_FORK_ENDPOINT, SESSION_PAGE_ENDPOINT, SESSION_RENAME_ENDPOINT, SESSION_STATUS_MARK_ENDPOINT,
+import { SESSION_CANCEL_ENDPOINT, SESSION_FORK_ENDPOINT, SESSION_PAGE_ENDPOINT, SESSION_PROMPT_ENDPOINT,
+  SESSION_RENAME_ENDPOINT, SESSION_STATUS_MARK_ENDPOINT,
   WORKSPACE_ARCHIVE_SESSION_ENDPOINT, WORKSPACE_DELETE_ENDPOINT, WORKSPACE_PIN_SESSION_ENDPOINT,
   WORKSPACE_RENAME_ENDPOINT, WORKSPACE_UNARCHIVE_SESSION_ENDPOINT, WORKSPACE_UNPIN_SESSION_ENDPOINT } from 'dshcompat';
 import type { DesktopInteraction, DesktopQuestionAnswer } from '../desktop/DesktopInteractions';
@@ -1898,6 +1899,12 @@ struct DesktopWorkspace {
   private sessionActionCurrent(data: DesktopWorkspaceData | undefined, id: string, endpoint: string): boolean {
     return data !== undefined && data === this.data && this.pageActive && this.pageVisible &&
       this.sessionRowActionAllowed(id, endpoint);
+  }
+
+  private mainComposerActionGuard(data: DesktopWorkspaceData | undefined, session: string):
+    (id: string, endpoint: string) => boolean {
+    return (id: string, endpoint: string): boolean => id === session && this.sessionId === id &&
+      this.chat?.sessionId === id && this.panel === 'session' && this.sessionActionCurrent(data, id, endpoint);
   }
 
   private clearArchivedAccess(): void {
@@ -4654,7 +4661,8 @@ struct DesktopWorkspace {
 
   private async stopForSession(session: string, conversation: DesktopConversation): Promise<string> {
     const owner = this.data;
-    if (!session || owner === undefined || this.stoppingSessions.includes(session)) { return ''; }
+    if (!this.sessionActionCurrent(owner, session, SESSION_CANCEL_ENDPOINT) ||
+      this.stoppingSessions.includes(session)) { return ''; }
     this.stoppingSessions = [...this.stoppingSessions, session];
     try {
       return await conversation.cancel(session);
@@ -6726,6 +6734,9 @@ struct DesktopWorkspace {
           commandError: this.chatError,
           menuOptions: desktopMenuOptions(Placement.TopLeft),
           onDraft: this.mainDraftWriter(this.data),
+          composerPromptAllowed: this.sessionRowActionAllowed(this.sessionId, SESSION_PROMPT_ENDPOINT),
+          composerCancelAllowed: this.sessionRowActionAllowed(this.sessionId, SESSION_CANCEL_ENDPOINT),
+          composerActionAllowed: this.mainComposerActionGuard(this.data, this.sessionId),
           onSend: (alternateDelivery: boolean): void => this.sendMessage(alternateDelivery),
           onQueueAction: (session: string, id: string, action: QueueActionBody): Promise<string> =>
             this.data?.conversation.updateQueue(session, id, action) ?? Promise.resolve('当前会话暂不可操作'),
@@ -7380,6 +7391,8 @@ struct DesktopWorkspace {
     return {
       run: (id: string, operation: (id: string) => Promise<string>): Promise<string> => this.chatAction(operation, undefined, id),
       stop: (id: string, conversation: DesktopConversation): Promise<string> => this.stopForSession(id, conversation),
+      composerActionAllowed: (id: string, endpoint: string): boolean => id === targetSession &&
+        this.sessionId === dockOwner && this.dockTabShown(index, tabId) && this.sessionActionCurrent(data, id, endpoint),
       readDraft: (id: string): DesktopComposerDraft => ownsDraft() ? this.readDraft(id) : EMPTY_DESKTOP_DRAFT,
       writeDraft: (id: string, draft: DesktopComposerDraft): void => {
         if (ownsDraft()) { this.storeDraft(id, draft); }
@@ -7640,6 +7653,8 @@ struct DesktopWorkspace {
         title: tab.title, directory: this.dockChatDirectory(tab), shown: this.dockTabShown(index, tab.id),
         busy: this.busySessions.includes(tab.chat?.id ?? ''), forking: this.forking,
         replyForkAllowed: this.sessionRowActionAllowed(tab.chat?.id ?? '', SESSION_FORK_ENDPOINT),
+        composerPromptAllowed: this.sessionRowActionAllowed(tab.chat?.id ?? '', SESSION_PROMPT_ENDPOINT),
+        composerCancelAllowed: this.sessionRowActionAllowed(tab.chat?.id ?? '', SESSION_CANCEL_ENDPOINT),
         exportingLog: this.activeLogExports.includes(tab.chat?.id ?? ''),
         stopping: this.stoppingSessions.includes(tab.chat?.id ?? ''),
         appearance: this.appearance, typography: this.typography, locale: this.sessionMenuLanguage,

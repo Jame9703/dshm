@@ -28,6 +28,7 @@ import type { DesktopCordisWebLocation } from './DesktopWorkspaceHandoff';
 export interface DesktopDockChatActions {
   run: (id: string, operation: (id: string) => Promise<string>) => Promise<string>;
   stop: (id: string, conversation: DesktopConversation) => Promise<string>;
+  composerActionAllowed: (id: string, endpoint: string) => boolean;
   readDraft: (id: string) => DesktopComposerDraft;
   writeDraft: (id: string, draft: DesktopComposerDraft) => void;
   readAttachments: (id: string) => DesktopDraftAttachment[];
@@ -81,6 +82,8 @@ export struct DesktopDockChatPane {
   @Prop stopping: boolean = false;
   @Prop forking: boolean = false;
   @Prop replyForkAllowed: boolean = false;
+  @Prop composerPromptAllowed: boolean = false;
+  @Prop composerCancelAllowed: boolean = false;
   @Prop sessionTitleActions: MenuElement[] = [];
   @Prop sessionOpenInApp?: DesktopOpenInAppMenu;
   @Prop summaries: SessionListItem[] = [];
@@ -235,6 +238,14 @@ export struct DesktopDockChatPane {
     };
   }
 
+  private composerActionGuard(): (id: string, endpoint: string) => boolean {
+    const actions = this.actions;
+    const owner = this.target?.id;
+    return (id: string, endpoint: string): boolean => this.shown && this.binding !== undefined &&
+      owner === id && this.target?.id === id && this.snapshot?.sessionId === id &&
+      actions?.composerActionAllowed(id, endpoint) === true;
+  }
+
   build() {
     Column() {
       if (this.snapshot !== undefined && this.target !== undefined) {
@@ -272,6 +283,8 @@ export struct DesktopDockChatPane {
           },
           onSubagentParent: (child: DesktopSubagentEntry): void => { this.actions?.openParent(child); },
           onDraft: (id: string, draft: DesktopComposerDraft): void => this.changeDraft(id, draft),
+          composerPromptAllowed: this.composerPromptAllowed, composerCancelAllowed: this.composerCancelAllowed,
+          composerActionAllowed: this.composerActionGuard(),
           onSend: (alternate: boolean): void => this.send(alternate),
           onStop: (): void => { this.stopMessage(); },
           onContinue: (sequence: number): void => {
