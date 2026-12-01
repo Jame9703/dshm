@@ -3584,9 +3584,25 @@ export struct DesktopConversationPane {
       this.composerInlineLeadingWidth() : this.composerToolbarInnerWidth();
   }
 
+  private composerControlWrap(): FlexWrap {
+    const snapshot = this.snapshot;
+    if (this.embedded || this.composerVoiceExpanded || !this.sessionId || snapshot === undefined ||
+      snapshot.sessionId !== this.sessionId ||
+      snapshot.loading || snapshot.subagent !== undefined) {
+      return FlexWrap.Wrap;
+    }
+    if ((this.composerHasPermission() && this.composerPermissionWidth === 0) ||
+      (this.composerPlanActive() && this.composerPlanWidth === 0) ||
+      (snapshot.chatUsage !== undefined && this.composerUsageWidth === 0)) {
+      return FlexWrap.Wrap;
+    }
+    // A measured single row can use native linear traversal across both control groups.
+    return this.composerInlineModelWidth() >= COMPOSER_TOOLBAR_BUTTON ? FlexWrap.NoWrap : FlexWrap.Wrap;
+  }
+
   @Builder
   private ComposerControls() {
-    Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center,
+    Flex({ wrap: this.composerControlWrap(), alignItems: ItemAlign.Center,
       space: { main: LengthMetrics.vp(COMPOSER_TOOLBAR_GAP), cross: LengthMetrics.vp(COMPOSER_TOOLBAR_GAP) } }) {
       Button({ type: ButtonType.Circle, buttonStyle: ButtonStyleMode.TEXTUAL }) {
         Image($r('app.media.dsh_composer_add')).width(14).height(14).supportSvg2(true)
@@ -3774,7 +3790,7 @@ export struct DesktopConversationPane {
             .onClick((): void => { this.removeComposerQuoteMarker(marker); })
         }, (marker: DesktopDraftQuoteMarker): string => [marker.offset, marker.x, marker.y, marker.width, marker.height].join(':'))
       }.width('100%')
-      Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.End, alignItems: ItemAlign.Center,
+      Flex({ wrap: this.composerControlWrap(), justifyContent: FlexAlign.End, alignItems: ItemAlign.Center,
         space: { main: LengthMetrics.vp(COMPOSER_TOOLBAR_GAP), cross: LengthMetrics.vp(COMPOSER_TOOLBAR_GAP) } }) {
         if (!this.composerVoiceExpanded) {
           this.ComposerControls()

@@ -163,6 +163,8 @@ export struct DesktopFilesPane {
   @State private selected?: DesktopFileNavigatorRow = undefined;
   @State private previewPathHint: string = '';
   private previewPathHintTimer: number = -1;
+  private previewPathHovered: boolean = false;
+  private previewPathFocused: boolean = false;
   @State private preview?: FilePreview = undefined;
   @State private htmlFile?: DesktopHtmlFile = undefined;
   @State private delimitedTable?: DesktopDelimitedTable = undefined;
@@ -519,6 +521,8 @@ export struct DesktopFilesPane {
 
   private closePreview(): void {
     this.closePreviewPathHint();
+    this.previewPathHovered = false;
+    this.previewPathFocused = false;
     this.invalidateFileOpen();
     this.previewUnpreviewable = false;
     this.stopDelimitedTask();
@@ -1089,6 +1093,10 @@ export struct DesktopFilesPane {
   }
 
   private closePreviewPathHint(): void {
+    if (!this.shown) {
+      this.previewPathHovered = false;
+      this.previewPathFocused = false;
+    }
     if (this.previewPathHintTimer !== -1) {
       clearTimeout(this.previewPathHintTimer);
       this.previewPathHintTimer = -1;
@@ -1097,15 +1105,31 @@ export struct DesktopFilesPane {
   }
 
   private hoverPreviewPath(hovered: boolean): void {
-    this.closePreviewPathHint();
+    this.previewPathHovered = hovered;
+    this.syncPreviewPathHint();
+  }
+
+  private focusPreviewPath(focused: boolean): void {
+    this.previewPathFocused = focused;
+    this.syncPreviewPathHint();
+  }
+
+  private syncPreviewPathHint(): void {
     const selected = this.selected;
-    if (!hovered || selected === undefined || !this.active || !this.shown ||
-      this.fileMenuRequestKey || this.fileMenu !== undefined) { return; }
+    if ((!this.previewPathHovered && !this.previewPathFocused) || selected === undefined ||
+      !this.active || !this.shown || this.fileMenuRequestKey || this.fileMenu !== undefined) {
+      this.closePreviewPathHint();
+      return;
+    }
+    if (this.previewPathHintTimer !== -1 ||
+      (this.previewPathHint && this.previewPathHint === this.previewHeadingPath())) { return; }
+    this.closePreviewPathHint();
     const host = this.host;
     const session = this.sessionId;
     this.previewPathHintTimer = setTimeout((): void => {
       this.previewPathHintTimer = -1;
-      if (this.active && this.shown && this.host === host && this.sessionId === session &&
+      if ((this.previewPathHovered || this.previewPathFocused) && this.active && this.shown &&
+        this.host === host && this.sessionId === session &&
         this.selected?.path === selected.path && !this.fileMenuRequestKey && this.fileMenu === undefined) {
         this.previewPathHint = this.previewHeadingPath();
       }
@@ -1451,7 +1475,32 @@ export struct DesktopFilesPane {
 
   @Builder
   private FileContextHeading() {
-    Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+    Stack({ alignContent: Alignment.Start }) {
+      Button(this.fileHeadingAccessibilityText(), { type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL })
+        .width('100%').height(FILE_HEADER_HEIGHT).padding(0).borderRadius(8).fontColor(Color.Transparent)
+        .focusable(true).tabIndex(0).focusOnTouch(false)
+        .key('desktopFileContextHeading-' + this.headerFileTarget().key)
+        .accessibilityText(this.fileHeadingAccessibilityText())
+        .onHover((hovered: boolean): void => { this.hoverPreviewPath(hovered); })
+        .onFocus((): void => { this.focusPreviewPath(true); })
+        .onBlur((): void => { this.focusPreviewPath(false); })
+        .onClick((): void => {
+          this.closePreviewPathHint();
+          this.showFileMenu(this.headerFileTarget(), { x: 0, y: 0 });
+        })
+        .onMouse((event: MouseEvent): void => { this.fileMenuMouse(event, this.headerFileTarget(), FILE_HEADER_HEIGHT); })
+        .onKeyEvent((event: KeyEvent): boolean => this.fileMenuKey(event, this.headerFileTarget()))
+        .priorityGesture(LongPressGesture({ duration: 420 }).allowedTypes([SourceTool.Finger, SourceTool.Pen])
+          .onAction((event: GestureEvent): void => { this.fileMenuTouch(event, this.headerFileTarget(), FILE_HEADER_HEIGHT); }))
+        .bindContextMenu(this.fileMenu !== undefined && this.fileMenu.target.key === this.headerFileTarget().key,
+          this.FileContextMenu(), this.fileContextOptions(this.headerFileTarget().key))
+        .bindPopup(this.previewPathHint.length > 0 && this.previewPathHint === this.previewHeadingPath() &&
+          this.shown && !this.fileMenuRequestKey && this.fileMenu === undefined, {
+          builder: this.PreviewPathHint(), placement: Placement.BottomLeft, targetSpace: 6,
+          enableArrow: false, focusable: false, mask: false, autoCancel: false,
+          systemMaterial: desktopMenuOptions(Placement.BottomLeft).systemMaterial,
+          onStateChange: (event): void => { if (!event.isVisible) { this.closePreviewPathHint(); } }
+        })
       Row() {
         if (this.selected !== undefined && this.previewHeadingLabel()) {
           this.PreviewPathLabel()
@@ -1459,29 +1508,8 @@ export struct DesktopFilesPane {
           Text((this.selected === undefined ? this.headerFileTarget().name : '') || $r('app.string.desktop_dock_file_tab'))
             .fontSize(14).fontWeight(FontWeight.Medium).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         }
-      }.width('100%')
-    }.layoutWeight(1).height(FILE_HEADER_HEIGHT).padding(0).borderRadius(8)
-      .focusable(true).tabIndex(0).focusOnTouch(false)
-      .key('desktopFileContextHeading-' + this.headerFileTarget().key)
-      .accessibilityText(this.fileHeadingAccessibilityText())
-      .onHover((hovered: boolean): void => { this.hoverPreviewPath(hovered); })
-      .onClick((): void => {
-        this.closePreviewPathHint();
-        this.showFileMenu(this.headerFileTarget(), { x: 0, y: 0 });
-      })
-      .onMouse((event: MouseEvent): void => { this.fileMenuMouse(event, this.headerFileTarget(), FILE_HEADER_HEIGHT); })
-      .onKeyEvent((event: KeyEvent): boolean => this.fileMenuKey(event, this.headerFileTarget()))
-      .priorityGesture(LongPressGesture({ duration: 420 }).allowedTypes([SourceTool.Finger, SourceTool.Pen])
-        .onAction((event: GestureEvent): void => { this.fileMenuTouch(event, this.headerFileTarget(), FILE_HEADER_HEIGHT); }))
-      .bindContextMenu(this.fileMenu !== undefined && this.fileMenu.target.key === this.headerFileTarget().key,
-        this.FileContextMenu(), this.fileContextOptions(this.headerFileTarget().key))
-      .bindPopup(this.previewPathHint.length > 0 && this.previewPathHint === this.previewHeadingPath() &&
-        this.shown && !this.fileMenuRequestKey && this.fileMenu === undefined, {
-        builder: this.PreviewPathHint(), placement: Placement.BottomLeft, targetSpace: 6,
-        enableArrow: false, focusable: false, mask: false, autoCancel: false,
-        systemMaterial: desktopMenuOptions(Placement.BottomLeft).systemMaterial,
-        onStateChange: (event): void => { if (!event.isVisible) { this.closePreviewPathHint(); } }
-      })
+      }.width('100%').height(FILE_HEADER_HEIGHT).hitTestBehavior(HitTestMode.None)
+    }.layoutWeight(1).height(FILE_HEADER_HEIGHT)
   }
 
   @Builder
