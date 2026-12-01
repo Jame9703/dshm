@@ -110,7 +110,7 @@ import type { DesktopShortcutKey, DesktopShortcutRow } from '../desktop/DesktopS
 import { DesktopShortcutChordTracker } from '../desktop/DesktopShortcutChordTracker';
 import { desktopFontSizeStep } from '../desktop/DesktopFontShortcutKey';
 import { desktopOpenInAppError, desktopOpenInAppFirst, desktopOpenInAppMenuLabel, desktopOpenInAppOptions } from '../desktop/DesktopOpenInApp';
-import type { DesktopOpenInAppMenu, DesktopOpenInAppOption } from '../desktop/DesktopOpenInApp';
+import type { DesktopDirectoryOpenTarget, DesktopOpenInAppMenu, DesktopOpenInAppOption } from '../desktop/DesktopOpenInApp';
 import { readDesktopOpenInAppChoice, saveDesktopOpenInAppChoice } from '../desktop/DesktopOpenInAppPreference';
 import { desktopDockCloseFloat, desktopDockCloseTab, desktopDockFloat, desktopDockFloatPosition, desktopDockFloatRect,
   desktopDockFocusFloat, desktopDockMerge, desktopDockMoveTab, desktopDockOpen, desktopDockOpenPage, desktopDockSeatFloat, desktopDockSelect,
@@ -571,6 +571,7 @@ struct DesktopWorkspace {
 
   @State private groups: DesktopWorkspaceGroup[] = [];
   @State private workspaceApplicationIds: string[] = [];
+  @State private workspaceOpenInAppChoice: string = '';
   private workspaceApplicationOwner?: DesktopWorkspaceData;
   private workspaceApplicationIconOwner?: DesktopWorkspaceData;
   @State private workspaceApplicationIcons: Map<string, string> = new Map<string, string>();
@@ -740,6 +741,7 @@ struct DesktopWorkspace {
     this.data?.stop();
     this.data = undefined;
     this.workspaceApplicationOwner = undefined;
+    this.workspaceOpenInAppChoice = '';
     this.workspaceApplicationIconOwner = undefined;
     this.workspaceApplicationIcons = new Map<string, string>();
     this.workspaceOpenInAppBusy = undefined;
@@ -932,6 +934,7 @@ struct DesktopWorkspace {
     previousOwner?.stop();
     this.data = undefined;
     this.workspaceApplicationOwner = undefined;
+    this.workspaceOpenInAppChoice = '';
     this.workspaceApplicationIconOwner = undefined;
     this.workspaceApplicationIcons = new Map<string, string>();
     this.workspaceOpenInAppBusy = undefined;
@@ -1477,6 +1480,7 @@ struct DesktopWorkspace {
     const owner = this.data;
     if (owner === undefined || owner === this.workspaceApplicationOwner || !owner.linkAvailable()) { return; }
     this.workspaceApplicationOwner = owner;
+    this.workspaceOpenInAppChoice = readDesktopOpenInAppChoice(this.getUIContext().getHostContext(), this.browserOrigin());
     this.workspaceApplicationIds = [];
     owner.actions.workspaceApplications().then((apps: string[]): void => {
       if (this.data === owner && this.workspaceApplicationOwner === owner) { this.workspaceApplicationIds = apps; }
@@ -1525,11 +1529,52 @@ struct DesktopWorkspace {
     };
   }
 
+  private workspaceFilesOpenTarget(index: number, tab: DesktopDockTab, choice: string): DesktopDirectoryOpenTarget | undefined {
+    const owner = this.data;
+    if (tab.kind !== DesktopDockKind.FILES || owner === undefined || owner !== this.workspaceApplicationOwner ||
+      !owner.linkAvailable() || !this.pageActive || !this.pageVisible || !this.dockTabShown(index, tab.id)) {
+      return undefined;
+    }
+    const path = this.fileSearchRoot(tab);
+    if (!path) { return undefined; }
+    const apps = desktopOpenInAppOptions(this.workspaceApplicationIds, this.sessionMenuLanguage);
+    if (apps.length === 0) { return undefined; }
+    apps.forEach((app: DesktopOpenInAppOption): void => { app.icon = this.workspaceApplicationIcons.get(app.id); });
+    const origin = this.browserOrigin();
+    const preferred = desktopOpenInAppFirst(this.workspaceApplicationIds, choice);
+    const row = this.shortcutBindings.find((item: DesktopShortcutRow): boolean =>
+      item.id === DesktopShortcut.OPEN_LOCAL && !item.occupiedBy);
+    const shortcut = row === undefined ? '' : desktopShortcutLabels(row.binding).join(' + ');
+    const session = tab.sourceSessionId ?? this.sessionId;
+    const tabId = tab.id;
+    const targetPath = path;
+    return {
+      origin: origin, path: targetPath, apps: apps, preferredId: preferred, locale: this.sessionMenuLanguage, shortcut: shortcut,
+      disabled: this.workspaceOpenInAppBusy === owner,
+      onOpen: (id: string, remember: boolean): void => {
+        if (this.data !== owner || !this.pageActive || !this.pageVisible || !owner.linkAvailable() ||
+          this.workspaceOpenInAppBusy === owner) { return; }
+        const current = this.dockStoredTab(index, tabId);
+        if (current === undefined || current.kind !== DesktopDockKind.FILES ||
+          (current.sourceSessionId ?? this.sessionId) !== session || !this.dockTabShown(index, tabId)) { return; }
+        const currentPath = this.sessionOpenInAppPath(session);
+        if (!currentPath || currentPath !== targetPath ||
+          !apps.some((app: DesktopOpenInAppOption): boolean => app.id === id)) { return; }
+        this.workspaceOpenInAppBusy = owner;
+        this.submitSessionApplication(owner, id, currentPath, remember ? origin : '').finally((): void => {
+          if (this.workspaceOpenInAppBusy === owner) { this.workspaceOpenInAppBusy = undefined; }
+        });
+      },
+      onPrepare: (): void => this.requestWorkspaceApplicationIcons(owner)
+    };
+  }
+
   private async submitSessionApplication(owner: DesktopWorkspaceData, app: string, path: string,
     choiceOrigin: string = ''): Promise<void> {
     const accepted = await owner.actions.openDirectoryInApp(app, path);
     if (this.data !== owner) { return; }
     if (accepted && choiceOrigin) {
+      this.workspaceOpenInAppChoice = app;
       await saveDesktopOpenInAppChoice(this.getUIContext().getHostContext(), choiceOrigin, app);
     } else if (!accepted && this.pageActive && this.pageVisible) {
       this.getUIContext().getPromptAction().showToast({ message: desktopOpenInAppError(this.sessionMenuLanguage) });
@@ -7339,6 +7384,9 @@ struct DesktopWorkspace {
 
   private fileSearchRoot(tab: DesktopDockTab): string {
     const session = tab.sourceSessionId;
+    if (tab.kind === DesktopDockKind.FILES) {
+      return this.sessionOpenInAppPath(session ?? this.sessionId);
+    }
     return session === undefined ? this.selectedSessionDirectory :
       this.sessionSummaries.find((row: SessionListItem): boolean => row.id === session)?.cwd ?? '';
   }
@@ -7425,6 +7473,7 @@ struct DesktopWorkspace {
         bindPreviewRefresh: tab.kind === DesktopDockKind.PREVIEW ? this.dockPageRefreshBinding(tab.id) : undefined,
         navigatorBook: this.fileNavigators, navigatorLink: this.fileNavigatorBinding(index, tab),
         shown: this.dockTabShown(index, tab.id),
+        directoryOpenTarget: this.workspaceFilesOpenTarget(index, tab, this.workspaceOpenInAppChoice),
         interactiveHtml: this.codingTools.enabled,
         preferenceBook: this.fileSearchPreferences(),
         readDocumentView: tab.kind === DesktopDockKind.PREVIEW ? this.documentViewReader(tab.id) : undefined,

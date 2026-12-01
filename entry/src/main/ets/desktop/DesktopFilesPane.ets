@@ -35,6 +35,8 @@ import lazy { DesktopHtmlPreview } from './DesktopHtmlPreview';
 import { DESKTOP_HTML_PACKAGE_BYTES, desktopIsHtmlFile, readDesktopHtmlFile } from './DesktopHtmlFile';
 import type { DesktopHtmlFile } from './DesktopHtmlFile';
 import type { DesktopDocumentViewState } from './DesktopDocumentZoomModel';
+import { DesktopDirectoryOpenButton } from './DesktopDirectoryOpenButton';
+import type { DesktopDirectoryOpenTarget } from './DesktopOpenInApp';
 import { copyDesktopReferenceImage, openDesktopReferenceFile, saveDesktopReferenceFile } from './DesktopReferenceActions';
 import { DesktopReferenceSource } from './DesktopReferenceActions';
 
@@ -90,6 +92,7 @@ export struct DesktopFilesPane {
   @Prop interactiveHtml: boolean = false;
   @Prop viewportWidth: number = 768;
   @Prop focusScope: string = '';
+  @Prop directoryOpenTarget: DesktopDirectoryOpenTarget | undefined = undefined;
   bindPreviewRefresh?: (refresh: () => boolean) => (() => void);
   onHide: () => void = (): void => {};
   onOpenFile?: (path: string, name: string) => void;
@@ -1396,6 +1399,10 @@ export struct DesktopFilesPane {
           }
         } else {
           Button('刷新', { buttonStyle: ButtonStyleMode.TEXTUAL }).onClick((): void => { this.refresh(); })
+        }
+        if (!this.previewOnly && this.selected === undefined && this.directoryOpenTarget !== undefined &&
+          this.fileRoot() === this.directoryOpenTarget.path) {
+          DesktopDirectoryOpenButton({ target: this.directoryOpenTarget, scope: this.focusScope })
         }
         Button('×', { buttonStyle: ButtonStyleMode.TEXTUAL }).width(32).padding(0)
           .accessibilityText('关闭文件面板').onClick(this.onHide)

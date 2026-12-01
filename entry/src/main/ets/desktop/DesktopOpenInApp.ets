@@ -12,6 +12,17 @@ export interface DesktopOpenInAppMenu {
   choose: (id: string) => void;
   prepare?: () => void;
 }
+export interface DesktopDirectoryOpenTarget {
+  origin: string;
+  path: string;
+  apps: DesktopOpenInAppOption[];
+  preferredId: string;
+  locale: string;
+  shortcut: string;
+  disabled: boolean;
+  onOpen: (id: string, remember: boolean) => void;
+  onPrepare: () => void;
+}
 
 /** Single catalogue of nameable app ids and their stock label keys. */
 const NAME_LABEL_KEYS: Record<string, string> = {
@@ -160,6 +171,42 @@ const OPEN_ERRORS: Record<string, string> = {
   'pt': 'Não foi possível abrir. Tente novamente.',
 };
 
+/** The eight 'open.title' strings; {app} is replaced with the resolved app name. */
+const OPEN_TITLE: Record<string, string> = {
+  'zh': '用 {app} 打开',
+  'en': 'Open in {app}',
+  'ja': '{app}で開く',
+  'es': 'Abrir en {app}',
+  'fr': 'Ouvrir dans {app}',
+  'de': 'In {app} öffnen',
+  'ru': 'Открыть в {app}',
+  'pt': 'Abrir em {app}',
+};
+
+/** The eight 'path.appDefault' strings; {app} is replaced with the resolved app name. */
+const PATH_APP_DEFAULT: Record<string, string> = {
+  'zh': '{app}（默认）',
+  'en': '{app} (default)',
+  'ja': '{app}（デフォルト）',
+  'es': '{app} (predeterminado)',
+  'fr': '{app} (par défaut)',
+  'de': '{app} (Standard)',
+  'ru': '{app} (по умолчанию)',
+  'pt': '{app} (padrão)',
+};
+
+/** The eight 'path.more' strings. */
+const PATH_MORE: Record<string, string> = {
+  'zh': '更多打开方式',
+  'en': 'More ways to open',
+  'ja': 'その他の開き方',
+  'es': 'Más formas de abrir',
+  'fr': "Plus de façons d'ouvrir",
+  'de': 'Mehr Möglichkeiten zum Öffnen',
+  'ru': 'Больше способов открыть',
+  'pt': 'Mais maneiras de abrir',
+};
+
 function knowsApplication(id: string): boolean {
   return typeof NAME_LABEL_KEYS[id] === 'string';
 }
@@ -210,4 +257,16 @@ export function desktopOpenInAppFirst(apps: string[], preferred: string = ''): s
 
 export function desktopOpenInAppError(locale: string): string {
   return OPEN_ERRORS[locale] ?? OPEN_ERRORS['en'];
+}
+
+export function desktopOpenInAppTitle(locale: string, appName: string): string {
+  return localizedText(OPEN_TITLE, locale).replace('{app}', appName);
+}
+
+export function desktopOpenInAppDefaultLabel(locale: string, appName: string): string {
+  return localizedText(PATH_APP_DEFAULT, locale).replace('{app}', appName);
+}
+
+export function desktopOpenInAppMoreLabel(locale: string): string {
+  return localizedText(PATH_MORE, locale);
 }
