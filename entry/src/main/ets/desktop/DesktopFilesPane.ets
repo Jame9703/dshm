@@ -1079,9 +1079,9 @@ export struct DesktopFilesPane {
     return true;
   }
 
-  private fileMenuTouch(event: GestureEvent, target: WorkspaceFileMenuTarget, height: number): void {
+  private fileMenuTouch(event: GestureEvent, target: WorkspaceFileMenuTarget, height: number, rowFocusId?: string): void {
     const point = event.fingerList[0];
-    if (point !== undefined) { this.showFileMenu(target, { x: point.localX, y: point.localY - height }); }
+    if (point !== undefined) { this.showFileMenu(target, { x: point.localX, y: point.localY - height }, rowFocusId); }
   }
 
   private fileContextOptions(key: string): ContextMenuOptions {
@@ -1359,7 +1359,9 @@ export struct DesktopFilesPane {
           this.cancelPendingFileRowMenu(event, row) || this.moveNavigatorFocus(event, row.path))
         .onKeyEvent((event: KeyEvent): boolean => this.fileMenuKey(event, this.fileTarget(row)))
         .priorityGesture(LongPressGesture({ duration: 420 }).allowedTypes([SourceTool.Finger, SourceTool.Pen])
-          .onAction((event: GestureEvent): void => { this.fileMenuTouch(event, this.fileTarget(row), FILE_ROW_HEIGHT); }))
+          .onAction((event: GestureEvent): void => {
+            this.fileMenuTouch(event, this.fileTarget(row), FILE_ROW_HEIGHT, this.navigatorRowFocusId(row.path));
+          }))
         .bindContextMenu(this.fileMenu?.target.key === this.fileTarget(row).key,
           this.FileContextMenu(), this.fileContextOptions(this.fileTarget(row).key))
         .onClick((): void => {
