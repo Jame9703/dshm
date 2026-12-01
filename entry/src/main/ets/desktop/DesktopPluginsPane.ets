@@ -61,7 +61,15 @@ import type { DesktopPluginLocation } from './DesktopWorkspaceHandoff';
 
 const MARKET_BUNDLE: string = '@deepseek-ai/dsh-experimental-plugin-market-bundle';
 const MARKET_TEXT_DELAY_MS: number = 250;
+const MARKET_VIEW_ID: string = 'desktopPluginsView';
 const MARKET_SOURCE_BUTTON_ID: string = 'desktopPluginDiscoverSource';
+const MARKET_SEARCH_ID: string = 'desktopPluginDiscoverSearch';
+const MARKET_LABELS_ID: string = 'desktopPluginDiscoverLabels';
+const MARKET_LABELS_FONT: Font = { size: 13, weight: FontWeight.Normal };
+const MARKET_SORT_ID: string = 'desktopPluginDiscoverSort';
+const MARKET_SORT_FONT: Font = { size: 13, weight: FontWeight.Normal };
+const MARKET_REFRESH_ID: string = 'desktopPluginDiscoverRefresh';
+const MARKET_MANAGE_ID: string = 'desktopPluginDiscoverManageSources';
 const MARKET_SOURCE_TRIGGER_WIDTH: number = 210;
 const MARKET_SOURCE_FONT_SIZE: number = 13;
 const MARKET_TOOLBAR_COMPACT_WIDTH: number = 680;
@@ -239,6 +247,8 @@ export struct DesktopPluginsPane {
   @State private editSources: boolean = false;
   @State private marketError: string = '';
   @State private marketQuery: DesktopMarketQuery = emptyDesktopMarketQuery();
+  private marketSearchComposing: boolean = false;
+  private marketSearchFocused: boolean = false;
   @State private marketDeclarations: DesktopMarketDeclarations = readDesktopMarketDeclarations();
   @State private marketLoading: boolean = false;
   @State private marketMatched: boolean = false;
@@ -2708,6 +2718,7 @@ export struct DesktopPluginsPane {
             .accessibilityLevel('no').draggable(false)
         }
       }.key(MARKET_SOURCE_BUTTON_ID).id(MARKET_SOURCE_BUTTON_ID)
+        .nextFocus(this.marketToolbarFocus(MARKET_SOURCE_BUTTON_ID))
         .constraintSize({ maxWidth: MARKET_SOURCE_TRIGGER_WIDTH, minHeight: 36 })
         .padding({ left: 8, right: 8, top: 4, bottom: 4 })
         .accessibilityText($r('app.string.desktop_plugin_discover_source'))
@@ -2730,6 +2741,66 @@ export struct DesktopPluginsPane {
       })
   }
 
+  private marketToolbarFocusOrder(): string[] {
+    const order: string[] = [];
+    if (!this.active || this.tab !== 'market' || this.detailName || this.marketDetail !== undefined ||
+      this.showingMore() || (this.settingsDetail && this.canManageCatalog())) {
+      return order;
+    }
+    if (!this.busy && !this.settingsDetail) { order.push(MARKET_VIEW_ID); }
+    if (!this.busy && this.sources.length > 0) { order.push(MARKET_SOURCE_BUTTON_ID); }
+    if (this.source.length > 0) { order.push(MARKET_SEARCH_ID); }
+    if (!this.busy && this.marketDeclarations.labels.length > 0) { order.push(MARKET_LABELS_ID); }
+    if (!this.busy && this.source.length > 0) {
+      order.push(MARKET_SORT_ID);
+      if (!this.marketLoading) { order.push(MARKET_REFRESH_ID); }
+    }
+    if (!this.busy && this.marketError.length === 0) { order.push(MARKET_MANAGE_ID); }
+    return order;
+  }
+
+  private marketToolbarFocus(id: string): FocusMovement | undefined {
+    const order = this.marketToolbarFocusOrder();
+    const index = order.indexOf(id);
+    if (index < 0) { return undefined; }
+    // Unspecified edges leave the toolbar using native focus traversal.
+    return {
+      forward: index + 1 < order.length ? order[index + 1] : undefined,
+      backward: index > 0 ? order[index - 1] : undefined
+    };
+  }
+
+  private marketSearchTabKey(event: KeyEvent): boolean {
+    if (event.keyCode !== KeyCode.KEYCODE_TAB || !this.marketSearchFocused || this.marketSearchComposing ||
+      !this.plainMarketSourceKey(event, true)) {
+      return false;
+    }
+    const backwards = event.getModifierKeyState?.(['Shift']) === true;
+    const movement = this.marketToolbarFocus(MARKET_SEARCH_ID);
+    const target = backwards ? movement?.backward : movement?.forward;
+    if (!target) { return false; }
+    const host = this.host;
+    const source = this.source;
+    const current = (): boolean => {
+      if (!this.marketSearchFocused || this.marketSearchComposing || this.host !== host || this.source !== source) {
+        return false;
+      }
+      const next = this.marketToolbarFocus(MARKET_SEARCH_ID);
+      return (backwards ? next?.backward : next?.forward) === target;
+    };
+    // Transfer focus after pre-IME dispatch, which can otherwise keep the TextInput focused.
+    setTimeout((): void => {
+      if (!current()) { return; }
+      if (!this.requestMarketSourceFocus(target)) {
+        this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
+          if (current()) { this.requestMarketSourceFocus(target); }
+        }));
+      }
+    }, 0);
+    event.stopPropagation();
+    return true;
+  }
+
   @Builder
   private MarketSearchFields() {
     this.MarketSourceButton()
@@ -2737,13 +2808,21 @@ export struct DesktopPluginsPane {
       Image($r('app.media.dsh_workspace_search_outline')).width(14).height(14).supportSvg2(true)
         .accessibilityLevel('no').draggable(false)
       TextInput({ text: this.marketQuery.text, placeholder: $r('app.string.desktop_plugin_discover_search') })
-        .key('desktopPluginDiscoverSearch').fontSize(13).layoutWeight(1).height(36).backgroundColor(Color.Transparent)
+        .key(MARKET_SEARCH_ID).id(MARKET_SEARCH_ID).nextFocus(this.marketToolbarFocus(MARKET_SEARCH_ID))
+        .fontSize(13).layoutWeight(1).height(36).backgroundColor(Color.Transparent)
         .enabled(this.source.length > 0)
-        .onChange((value: string): void => {
+        .onChange((value: string, preview?: PreviewText): void => {
+          this.marketSearchComposing = (preview?.value.length ?? 0) > 0;
           if (value !== this.marketQuery.text) {
             this.changeMarketQuery(desktopMarketQueryWithText(this.marketQuery, value), true);
           }
         })
+        .onFocus((): void => { this.marketSearchFocused = true; })
+        .onBlur((): void => {
+          this.marketSearchFocused = false;
+          this.marketSearchComposing = false;
+        })
+        .onKeyPreIme((event: KeyEvent): boolean => this.marketSearchTabKey(event))
         .onSubmit((): void => { this.searchMarket(false); })
     }.width(this.paneWidth < MARKET_SEARCH_STACK_WIDTH ? '100%' : MARKET_SEARCH_ROW_MIN_WIDTH)
       .flexGrow(1).flexShrink(0)
@@ -2754,49 +2833,58 @@ export struct DesktopPluginsPane {
   @Builder
   private MarketControls() {
     if (this.marketDeclarations.labels.length > 0) {
-      Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
-        Row({ space: 5 }) {
-          Image($r('app.media.dsh_session_sliders_two_outline')).width(13).height(13).supportSvg2(true)
-            .accessibilityLevel('no').draggable(false)
-          Text(this.marketQuery.labels.length > 0 ?
-            $r('app.string.desktop_plugin_discover_label_count', String(this.marketQuery.labels.length)) :
-            $r('app.string.desktop_plugin_discover_labels')).fontSize(13)
-            .wordBreak(WordBreak.BREAK_WORD).flexShrink(1)
-        }
-      }.key('desktopPluginDiscoverLabels')
-        .constraintSize({ maxWidth: Math.max(1, this.paneWidth - 40),
-          minHeight: this.paneWidth < MARKET_TOOLBAR_COMPACT_WIDTH ? 36 : 0 })
-        .padding({ left: 8, right: 8 }).enabled(!this.busy)
-        .bindMenu(this.marketDeclarations.labels.map((row: DesktopMarketDeclaration): MenuElement => {
-          return { value: row.title, icon: this.marketQuery.labels.includes(row.id) ? $r('app.media.dsh_dock_check') : undefined,
-            action: (): void => { this.toggleMarketLabel(row.id); } };
-        }), desktopMenuOptions(Placement.BottomRight))
+      Stack({ alignContent: Alignment.Start }) {
+        Button(this.marketQuery.labels.length > 0 ?
+          $r('app.string.desktop_plugin_discover_label_count', String(this.marketQuery.labels.length)) :
+          $r('app.string.desktop_plugin_discover_labels'), { buttonStyle: ButtonStyleMode.TEXTUAL })
+          .key(MARKET_LABELS_ID).id(MARKET_LABELS_ID).nextFocus(this.marketToolbarFocus(MARKET_LABELS_ID))
+          .focusable(true).tabIndex(0)
+          .constraintSize({ maxWidth: Math.max(1, this.paneWidth - 40) })
+          .height(this.paneWidth < MARKET_TOOLBAR_COMPACT_WIDTH ? 36 : 18)
+          .labelStyle({ overflow: TextOverflow.Ellipsis, maxLines: this.paneWidth < MARKET_TOOLBAR_COMPACT_WIDTH ? 2 : 1,
+            font: MARKET_LABELS_FONT })
+          .padding({ left: 26, right: 8 }).enabled(!this.busy)
+          .bindMenu(this.marketDeclarations.labels.map((row: DesktopMarketDeclaration): MenuElement => {
+            return { value: row.title, icon: this.marketQuery.labels.includes(row.id) ? $r('app.media.dsh_dock_check') : undefined,
+              action: (): void => { this.toggleMarketLabel(row.id); } };
+          }), desktopMenuOptions(Placement.BottomRight))
+        Image($r('app.media.dsh_session_sliders_two_outline')).width(13).height(13)
+          .margin({ left: 8 }).supportSvg2(true).focusable(false).hitTestBehavior(HitTestMode.None)
+          .accessibilityLevel('no').draggable(false)
+      }
     }
     if (this.source) {
-      Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
-        Row({ space: 5 }) {
-          Text($r('app.string.desktop_plugin_discover_sort', this.marketSortLabel()))
-            .fontSize(13).maxLines(this.paneWidth < MARKET_TOOLBAR_COMPACT_WIDTH ? 2 : 1)
-            .wordBreak(WordBreak.BREAK_WORD).textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1)
-          Image($r('app.media.dsh_queue_chevron_down_outline')).width(12).height(12).supportSvg2(true)
-            .accessibilityLevel('no').draggable(false)
-        }
-      }.key('desktopPluginDiscoverSort')
-        .constraintSize({ maxWidth: Math.max(1, Math.min(220, this.paneWidth - 40)),
-          minHeight: this.paneWidth < MARKET_TOOLBAR_COMPACT_WIDTH ? 36 : 0 })
-        .padding({ left: 8, right: 8 }).enabled(!this.busy)
-        .bindMenu(this.marketSortItems(), desktopMenuOptions(Placement.BottomRight))
-      Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
+      Stack({ alignContent: Alignment.End }) {
+        Button($r('app.string.desktop_plugin_discover_sort', this.marketSortLabel()),
+          { buttonStyle: ButtonStyleMode.TEXTUAL })
+          .key(MARKET_SORT_ID).id(MARKET_SORT_ID).nextFocus(this.marketToolbarFocus(MARKET_SORT_ID))
+          .focusable(true).tabIndex(0)
+          .constraintSize({ maxWidth: Math.max(1, Math.min(220, this.paneWidth - 40)) })
+          .height(this.paneWidth < MARKET_TOOLBAR_COMPACT_WIDTH ? 36 : 18)
+          .labelStyle({ overflow: TextOverflow.Ellipsis, maxLines: this.paneWidth < MARKET_TOOLBAR_COMPACT_WIDTH ? 2 : 1,
+            font: MARKET_SORT_FONT })
+          .padding({ left: 8, right: 25 }).enabled(!this.busy)
+          .bindMenu(this.marketSortItems(), desktopMenuOptions(Placement.BottomRight))
+        Image($r('app.media.dsh_queue_chevron_down_outline')).width(12).height(12)
+          .margin({ right: 8 }).supportSvg2(true).focusable(false).hitTestBehavior(HitTestMode.None)
+          .accessibilityLevel('no').draggable(false)
+      }
+      Stack({ alignContent: Alignment.Center }) {
+        Button($r('app.string.desktop_plugin_discover_refresh'), { buttonStyle: ButtonStyleMode.TEXTUAL })
+          .key(MARKET_REFRESH_ID).id(MARKET_REFRESH_ID).nextFocus(this.marketToolbarFocus(MARKET_REFRESH_ID))
+          .focusable(true).tabIndex(0)
+          .accessibilityText($r('app.string.desktop_plugin_discover_refresh')).fontColor(Color.Transparent)
+          .width(34).height(this.paneWidth < MARKET_TOOLBAR_COMPACT_WIDTH ? 36 : 14)
+          .padding(0).enabled(!this.busy && !this.marketLoading)
+          .onClick((): void => { this.searchMarket(false, true); })
         if (this.marketLoading) {
-          LoadingProgress().width(14).height(14).accessibilityLevel('no')
+          LoadingProgress().width(14).height(14)
+            .focusable(false).hitTestBehavior(HitTestMode.None).accessibilityLevel('no')
         } else {
           Image($r('app.media.dsh_browser_refresh_outline')).width(14).height(14).supportSvg2(true)
-            .accessibilityLevel('no').draggable(false)
+            .focusable(false).hitTestBehavior(HitTestMode.None).accessibilityLevel('no').draggable(false)
         }
-      }.key('desktopPluginDiscoverRefresh').accessibilityText($r('app.string.desktop_plugin_discover_refresh'))
-        .width(34).constraintSize({ minHeight: this.paneWidth < MARKET_TOOLBAR_COMPACT_WIDTH ? 36 : 0 })
-        .padding(0).enabled(!this.busy && !this.marketLoading)
-        .onClick((): void => { this.searchMarket(false, true); })
+      }
     }
   }
 
@@ -2946,7 +3034,8 @@ export struct DesktopPluginsPane {
       this.MarketSearchFields()
       this.MarketControls()
       Button($r('app.string.desktop_plugin_discover_manage_sources'), { buttonStyle: ButtonStyleMode.TEXTUAL })
-        .key('desktopPluginDiscoverManageSources')
+        .key(MARKET_MANAGE_ID).id(MARKET_MANAGE_ID).nextFocus(this.marketToolbarFocus(MARKET_MANAGE_ID))
+        .focusable(true).tabIndex(0)
         .constraintSize({ maxWidth: Math.max(1, this.paneWidth - 40) })
         .labelStyle({ overflow: TextOverflow.Ellipsis, maxLines: this.paneWidth < MARKET_TOOLBAR_COMPACT_WIDTH ? 2 : 1 })
         .enabled(this.marketError.length === 0 && !this.busy)
@@ -3088,7 +3177,7 @@ export struct DesktopPluginsPane {
           Button(this.tab === 'bundles' ? $r('app.string.desktop_plugin_list_tab') : this.tab === 'entries' ? '运行中的插件' :
             this.tab === 'settings' ? '配置' : '插件市场',
             { buttonStyle: ButtonStyleMode.TEXTUAL })
-            .key('desktopPluginsView').enabled(!this.busy)
+            .key(MARKET_VIEW_ID).id(MARKET_VIEW_ID).nextFocus(this.marketToolbarFocus(MARKET_VIEW_ID)).enabled(!this.busy)
             .bindMenu([
               { value: $r('app.string.desktop_plugin_list_tab'), action: (): void => { this.tab = 'bundles'; } },
               { value: '运行中的插件', action: (): void => { this.tab = 'entries'; } },
