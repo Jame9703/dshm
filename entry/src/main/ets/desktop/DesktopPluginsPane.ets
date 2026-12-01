@@ -64,6 +64,10 @@ const MARKET_TEXT_DELAY_MS: number = 250;
 const MARKET_SOURCE_BUTTON_ID: string = 'desktopPluginDiscoverSource';
 const MARKET_SOURCE_TRIGGER_WIDTH: number = 210;
 const MARKET_SOURCE_FONT_SIZE: number = 13;
+const MARKET_TOOLBAR_COMPACT_WIDTH: number = 680;
+const MARKET_SEARCH_STACK_WIDTH: number = 420;
+// Reserve 120vp for the editor plus the leading icon, gap and inset.
+const MARKET_SEARCH_ROW_MIN_WIDTH: number = 144;
 
 interface DesktopPluginRow {
   id: string;
@@ -2724,7 +2728,10 @@ export struct DesktopPluginsPane {
           }
         })
         .onSubmit((): void => { this.searchMarket(false); })
-    }.layoutWeight(1).padding({ left: 6 }).backgroundColor($r('app.color.workspace_panel')).borderRadius(6)
+    }.width(this.paneWidth < MARKET_SEARCH_STACK_WIDTH ? '100%' : MARKET_SEARCH_ROW_MIN_WIDTH)
+      .flexGrow(1).flexShrink(0)
+      .constraintSize({ minWidth: this.paneWidth < MARKET_SEARCH_STACK_WIDTH ? 0 : MARKET_SEARCH_ROW_MIN_WIDTH })
+      .padding({ left: 6 }).backgroundColor($r('app.color.workspace_panel')).borderRadius(6)
   }
 
   @Builder
@@ -2737,8 +2744,12 @@ export struct DesktopPluginsPane {
           Text(this.marketQuery.labels.length > 0 ?
             $r('app.string.desktop_plugin_discover_label_count', String(this.marketQuery.labels.length)) :
             $r('app.string.desktop_plugin_discover_labels')).fontSize(13)
+            .wordBreak(WordBreak.BREAK_WORD).flexShrink(1)
         }
-      }.key('desktopPluginDiscoverLabels').padding({ left: 8, right: 8 }).enabled(!this.busy)
+      }.key('desktopPluginDiscoverLabels')
+        .constraintSize({ maxWidth: Math.max(1, this.paneWidth - 40),
+          minHeight: this.paneWidth < MARKET_TOOLBAR_COMPACT_WIDTH ? 36 : 0 })
+        .padding({ left: 8, right: 8 }).enabled(!this.busy)
         .bindMenu(this.marketDeclarations.labels.map((row: DesktopMarketDeclaration): MenuElement => {
           return { value: row.title, icon: this.marketQuery.labels.includes(row.id) ? $r('app.media.dsh_dock_check') : undefined,
             action: (): void => { this.toggleMarketLabel(row.id); } };
@@ -2748,11 +2759,14 @@ export struct DesktopPluginsPane {
       Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
         Row({ space: 5 }) {
           Text($r('app.string.desktop_plugin_discover_sort', this.marketSortLabel()))
-            .fontSize(13).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+            .fontSize(13).maxLines(this.paneWidth < MARKET_TOOLBAR_COMPACT_WIDTH ? 2 : 1)
+            .wordBreak(WordBreak.BREAK_WORD).textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1)
           Image($r('app.media.dsh_queue_chevron_down_outline')).width(12).height(12).supportSvg2(true)
             .accessibilityLevel('no').draggable(false)
         }
-      }.key('desktopPluginDiscoverSort').constraintSize({ maxWidth: 220 })
+      }.key('desktopPluginDiscoverSort')
+        .constraintSize({ maxWidth: Math.max(1, Math.min(220, this.paneWidth - 40)),
+          minHeight: this.paneWidth < MARKET_TOOLBAR_COMPACT_WIDTH ? 36 : 0 })
         .padding({ left: 8, right: 8 }).enabled(!this.busy)
         .bindMenu(this.marketSortItems(), desktopMenuOptions(Placement.BottomRight))
       Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
@@ -2763,7 +2777,8 @@ export struct DesktopPluginsPane {
             .accessibilityLevel('no').draggable(false)
         }
       }.key('desktopPluginDiscoverRefresh').accessibilityText($r('app.string.desktop_plugin_discover_refresh'))
-        .width(34).padding(0).enabled(!this.busy && !this.marketLoading)
+        .width(34).constraintSize({ minHeight: this.paneWidth < MARKET_TOOLBAR_COMPACT_WIDTH ? 36 : 0 })
+        .padding(0).enabled(!this.busy && !this.marketLoading)
         .onClick((): void => { this.searchMarket(false, true); })
     }
   }
@@ -2896,20 +2911,17 @@ export struct DesktopPluginsPane {
 
   @Builder
   private Discover() {
-    Row({ space: 8 }) {
+    Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center,
+      space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
       this.MarketSearchFields()
-      if (this.paneWidth >= 680) { this.MarketControls() }
+      this.MarketControls()
       Button($r('app.string.desktop_plugin_discover_manage_sources'), { buttonStyle: ButtonStyleMode.TEXTUAL })
         .key('desktopPluginDiscoverManageSources')
+        .constraintSize({ maxWidth: Math.max(1, this.paneWidth - 40) })
+        .labelStyle({ overflow: TextOverflow.Ellipsis, maxLines: this.paneWidth < MARKET_TOOLBAR_COMPACT_WIDTH ? 2 : 1 })
         .enabled(this.marketError.length === 0 && !this.busy)
         .onClick((): void => { this.openMarketSources(); })
-    }
-    .width('100%')
-    if (this.paneWidth < 680) {
-      Row({ space: 8 }) {
-        this.MarketControls()
-      }.width('100%')
-    }
+    }.width('100%')
     if (this.marketDeclarations.categories.length > 0) {
       Scroll() {
         Row({ space: 6 }) {
