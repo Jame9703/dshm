@@ -8,6 +8,8 @@ import { isSystemPreviewableName, mimeTypeForName, openFileLocation, openSystemP
 import { DesktopDocumentMarkdown } from './DesktopDocumentMarkdown';
 import { DesktopFileCodePreview } from './DesktopFileCodePreview';
 import { desktopFilePreviewCodeLanguage } from './DesktopFileCodePreviewModel';
+import { DesktopFilePreviewFailure, desktopFilePreviewFailureRecourse, desktopFilePreviewFailureText,
+  desktopFilePreviewRetryLabel } from './DesktopFilePreviewErrors';
 import { StartupFrameCallback } from '../common/DesktopStartup';
 import { DesktopHostActions, desktopHostProblem } from './DesktopHostActions';
 import { desktopMenuOptions } from './DesktopMenuOptions';
@@ -140,6 +142,7 @@ export struct DesktopFilesPane {
   @State private documentViewState: DesktopDocumentViewState | undefined = undefined;
   @State private previewLoading: boolean = false;
   @State private previewError: string = '';
+  @State private previewTextFailure: DesktopFilePreviewFailure | undefined = undefined;
   @State private previewUnpreviewable: boolean = false;
   @State private fileOpen: DocumentOpenState | undefined = undefined;
   @State private fileOpenBusy: boolean = false;
@@ -492,6 +495,7 @@ export struct DesktopFilesPane {
     this.previewNeedsRefresh = false;
     this.documentViewState = undefined;
     this.previewError = '';
+    this.previewTextFailure = undefined;
     this.previewLoading = false;
     this.previewOffset = 1;
     this.previewLines = 0;
@@ -535,6 +539,7 @@ export struct DesktopFilesPane {
     const visualAsset = pdfName(row.name) || imageName(row.name);
     this.previewLoading = !visualAsset || !this.previewPath;
     this.previewError = '';
+    this.previewTextFailure = undefined;
     this.previewUnpreviewable = false;
     if (desktopWorkbookFormat(row.name)) {
       this.delimitedProblem = '';
@@ -581,10 +586,14 @@ export struct DesktopFilesPane {
         this.previewLines = getNumber(result.value, 'lines') ?? 0;
         this.preview = projectWorkspaceText(result.value, row.path, row.name, 0);
       } else {
-        this.preview = undefined;
-        this.previewUnpreviewable = result.error?.code === 'workspace-file/not-text' ||
-          result.error?.code === 'workspace-file/too-large';
+        const code = result.error?.code ?? '';
         this.previewError = desktopHostProblem(result);
+        if (this.preview === undefined) {
+          this.previewTextFailure = { code: code, message: this.previewError,
+            limit: getNumber(parseJson(result.error?.details ?? ''), 'limit') };
+        }
+        this.preview = undefined;
+        this.previewUnpreviewable = desktopFilePreviewFailureRecourse(code) === 'open';
       }
     }
   }
@@ -1406,7 +1415,18 @@ export struct DesktopFilesPane {
         }
       }.margin(15)
     } else if (this.previewError) {
-      Text(this.previewError).fontSize(13).fontColor($r('sys.color.warning')).padding(12)
+      if (this.previewTextFailure !== undefined) {
+        Column({ space: 8 }) {
+          Text(desktopFilePreviewFailureText(this.previewTextFailure, this.fileOpenLocale))
+            .id('desktopFilePreviewError').fontSize(13).fontColor($r('sys.color.warning'))
+          if (desktopFilePreviewFailureRecourse(this.previewTextFailure?.code) === 'retry') {
+            Button(desktopFilePreviewRetryLabel(this.fileOpenLocale), { buttonStyle: ButtonStyleMode.TEXTUAL })
+              .id('desktopFilePreviewRetry').onClick((): void => { this.reloadPreview(); })
+          }
+        }.id('desktopFilePreviewEmptyFailure').width('100%').alignItems(HorizontalAlign.Start).padding(12)
+      } else {
+        Text(this.previewError).fontSize(13).fontColor($r('sys.color.warning')).padding(12)
+      }
       if (this.previewUnpreviewable && this.fileOpen !== undefined) {
         DesktopDirectoryOpenButton({ target: this.previewFileOpenTarget(), scope: this.focusScope + '-empty', prominent: true })
       }
