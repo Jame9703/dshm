@@ -1065,6 +1065,16 @@ export struct DesktopFilesPane {
     return true;
   }
 
+  private cancelPendingFileRowMenu(event: KeyEvent, row: DesktopFileNavigatorRow): boolean {
+    if (event.type !== KeyType.Down || event.keyCode !== KeyCode.KEYCODE_ESCAPE || event.metaKey === 1 ||
+      event.getModifierKeyState?.(['Alt']) === true || event.getModifierKeyState?.(['Ctrl']) === true ||
+      event.getModifierKeyState?.(['Shift']) === true || !this.active || !this.shown || this.fileMenu !== undefined ||
+      this.fileMenuRequestKey !== this.fileTarget(row).key) { return false; }
+    this.cancelFileMenu();
+    event.stopPropagation();
+    return true;
+  }
+
   private fileMenuTouch(event: GestureEvent, target: WorkspaceFileMenuTarget, height: number): void {
     const point = event.fingerList[0];
     if (point !== undefined) { this.showFileMenu(target, { x: point.localX, y: point.localY - height }); }
@@ -1339,7 +1349,8 @@ export struct DesktopFilesPane {
           $r('app.color.workspace_selection') : Color.Transparent)
         .accessibilityText(row.name).accessibilitySelected(this.navigatorCurrent === row.path).focusable(true).tabIndex(0).focusOnTouch(false)
         .onMouse((event: MouseEvent): void => { this.fileMenuMouse(event, this.fileTarget(row), FILE_ROW_HEIGHT); })
-        .onKeyPreIme((event: KeyEvent): boolean => this.moveNavigatorFocus(event, row.path))
+        .onKeyPreIme((event: KeyEvent): boolean =>
+          this.cancelPendingFileRowMenu(event, row) || this.moveNavigatorFocus(event, row.path))
         .onKeyEvent((event: KeyEvent): boolean => this.fileMenuKey(event, this.fileTarget(row)))
         .priorityGesture(LongPressGesture({ duration: 420 }).allowedTypes([SourceTool.Finger, SourceTool.Pen])
           .onAction((event: GestureEvent): void => { this.fileMenuTouch(event, this.fileTarget(row), FILE_ROW_HEIGHT); }))
