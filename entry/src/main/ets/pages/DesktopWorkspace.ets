@@ -182,6 +182,11 @@ const DOCK_HANDLE_WIDTH: number = 7;
 const DOCK_MIN_WIDTH: number = 220;
 const DOCK_SPLIT_MIN_WIDTH: number = 540;
 const DOCK_TAB_TITLE_HEIGHT: number = 28;
+const DOCK_TAB_TITLE_MAX_WIDTH: number = 126;
+const DOCK_TAB_CLOSE_WIDTH: number = 21;
+const DOCK_TAB_MORE_WIDTH: number = 22;
+const DOCK_TAB_ACTION_GAP: number = 2;
+const DOCK_TAB_START_BORDER: number = 2;
 const DOCK_TAB_DRAG_DISTANCE: number = 8;
 
 interface DesktopDockTabTarget {
@@ -398,6 +403,7 @@ struct DesktopWorkspace {
   private readonly dockTabBounds = new Map<string, Area>();
   private readonly dockTabScrollers: Scroller[] = [new Scroller(), new Scroller()];
   private readonly dockTabViewports = new Map<number, Area>();
+  @State private firstDockTabViewportWidth: number = 0;
   private readonly dockTabRevealPending = new Set<number>();
   private dockTabRevealPosted: boolean = false;
   private browserTabCount: number = 0;
@@ -4183,6 +4189,12 @@ struct DesktopWorkspace {
 
   private observeDockTabViewport(index: number, previous: Area, area: Area): void {
     this.dockTabViewports.set(index, area);
+    if (index === 0) {
+      const width = Math.floor(Number(area.width));
+      if (Number.isFinite(width) && width !== this.firstDockTabViewportWidth) {
+        this.firstDockTabViewportWidth = width;
+      }
+    }
     if (previous.width !== area.width || this.dockTabRevealPending.has(index)) {
       this.requestDockTabReveal(index);
     }
@@ -7775,9 +7787,22 @@ struct DesktopWorkspace {
     return tab.kind === DesktopDockKind.FILES ? $r('app.string.desktop_dock_file_tab') : tab.title;
   }
 
+  private dockTabTitleMaxWidth(index: number, tab: DesktopDockTab): number {
+    if (index !== 0 || this.rightDock.panes.length !== 1 || this.dockFullscreen() ||
+      tab.kind !== DesktopDockKind.CHAT || this.rightDock.panes[index]?.active !== tab.id) {
+      return DOCK_TAB_TITLE_MAX_WIDTH;
+    }
+    // Fit the active pill in the measured strip while preserving the existing action targets.
+    const close = this.dockTabMayClose(index, tab) ? DOCK_TAB_CLOSE_WIDTH + DOCK_TAB_ACTION_GAP : 0;
+    const available = this.firstDockTabViewportWidth - DOCK_TAB_START_BORDER - DOCK_TAB_MORE_WIDTH -
+      DOCK_TAB_ACTION_GAP - close;
+    // Keep at least the existing title height in width before fitting the pill.
+    return available >= DOCK_TAB_TITLE_HEIGHT ? Math.min(DOCK_TAB_TITLE_MAX_WIDTH, available) : DOCK_TAB_TITLE_MAX_WIDTH;
+  }
+
   @Builder
   private DockTab(index: number, tab: DesktopDockTab) {
-    Row({ space: 2 }) {
+    Row({ space: DOCK_TAB_ACTION_GAP }) {
       if (this.terminalRename?.tabId === tab.id) {
         Row() { this.DockTerminalHeading(index, tab, true) }
           .height(28).padding({ left: 7, right: 2 }).constraintSize({ maxWidth: 200 })
@@ -7795,7 +7820,8 @@ struct DesktopWorkspace {
             }
           }
         }.key('desktopDockTab-' + index + '-' + tab.id).height(DOCK_TAB_TITLE_HEIGHT).padding({ left: 7, right: 2 })
-          .constraintSize({ maxWidth: 126 }).accessibilitySelected(this.rightDock.panes[index]?.active === tab.id)
+          .constraintSize({ maxWidth: this.dockTabTitleMaxWidth(index, tab) })
+          .accessibilitySelected(this.rightDock.panes[index]?.active === tab.id)
           .onClick((): void => { this.selectDockTab(index, tab.id); })
           .onMouse((event: MouseEvent): void => { this.dockTabMouse(event, index, tab.id); })
           .onHover((hovered: boolean): void => {
@@ -7826,16 +7852,16 @@ struct DesktopWorkspace {
       if (this.dockTabMayClose(index, tab)) {
         Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
           Image($r('app.media.dsh_dock_close')).width(11).height(11).accessibilityLevel('no')
-        }.key('desktopDockClose-' + index + '-' + tab.id).width(21).height(24).padding(0)
+        }.key('desktopDockClose-' + index + '-' + tab.id).width(DOCK_TAB_CLOSE_WIDTH).height(24).padding(0)
           .accessibilityText('关闭标签 ' + tab.title).onClick((): void => this.closeDockTab(index, tab.id))
       }
       if (this.rightDock.panes[index]?.active === tab.id) {
-        Button('···', { buttonStyle: ButtonStyleMode.TEXTUAL }).width(22).height(24).padding(0)
+        Button('···', { buttonStyle: ButtonStyleMode.TEXTUAL }).width(DOCK_TAB_MORE_WIDTH).height(24).padding(0)
           .key('desktopDockTabMenu-' + index + '-' + tab.id).accessibilityText('标签操作 ' + tab.title)
           .bindMenu(this.dockTabMenu(index, tab), desktopMenuOptions(Placement.BottomLeft))
       }
     }.height(30).borderRadius(7)
-      .border({ width: { left: 2 }, color: this.dockDropCue === tab.id ? $r('sys.color.ohos_id_color_activated') : Color.Transparent })
+      .border({ width: { left: DOCK_TAB_START_BORDER }, color: this.dockDropCue === tab.id ? $r('sys.color.ohos_id_color_activated') : Color.Transparent })
       .backgroundColor(this.rightDock.panes[index]?.active === tab.id ? $r('app.color.workspace_selection') : Color.Transparent)
       .onAreaChange((_, area: Area): void => { this.observeDockTabArea(index, tab.id, area); })
   }
