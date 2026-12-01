@@ -1,4 +1,4 @@
-import { Connection, getArray, getRecord, getString, RemoteFailure, rpcFail } from 'connection';
+import { Connection, getArray, getBoolean, getRecord, getString, RemoteFailure, rpcFail } from 'connection';
 import type { DuplexStream, RpcCancellation, RpcResult, StreamSink } from 'connection';
 import { argsFor, MODEL_CATALOG_ENDPOINT, REMOTE_ACCESS_FOLLOW_ENDPOINT, SKILLS_LIST_ENDPOINT, TIMELINE_EDIT_ROUTE } from 'dshcompat';
 import { desktopChangeSummary, DesktopChangeSummary } from './DesktopArtifacts';
@@ -8,7 +8,17 @@ import { DesktopSkill, readDesktopSkills } from './DesktopSkills';
 import { DesktopRemoteAccessFeed } from './DesktopRemoteAccessFeed';
 import { COT_TRANSLATION_LIMITS_ENDPOINT } from './DesktopCotTranslationSettingsModel';
 
+import { desktopFileOpenApplications } from './DesktopOpenInApp';
+import type { DesktopOpenInAppOption } from './DesktopOpenInApp';
+
 const MAX_APPLICATION_ICONS: number = 34;
+const FILE_OPEN_DRIVE = new RegExp('^[A-Za-z]:');
+
+function fileOpenHostPath(path: string): boolean {
+  if (!path || path.length > 4096 || path.includes('\0')) { return false; }
+  return path.startsWith('/') || (path.charCodeAt(0) === 92 && path.charCodeAt(1) === 92) ||
+    (FILE_OPEN_DRIVE.test(path) && (path.charCodeAt(2) === 47 || path.charCodeAt(2) === 92));
+}
 
 export interface DesktopWorkspaceByteRange {
   offset: number;
@@ -24,6 +34,7 @@ export class DesktopHostActions {
   private readonly connection: Connection;
   private remoteAccess?: DesktopRemoteAccessFeed;
   private openInAppCatalogue?: Promise<string[]>;
+  private fileOpenDesktop?: Promise<boolean>;
   private readonly applicationIcons = new Map<string, Promise<string | undefined>>();
   private readonly referencePaths: Map<string, Promise<boolean>> = new Map();
   private readonly skillCatalogs: Map<string, Promise<DesktopSkill[] | undefined>> = new Map();
@@ -174,6 +185,36 @@ export class DesktopHostActions {
     });
     this.modelCatalogRequest = request;
     return request;
+  }
+
+  canOpenWorkspacePath(): Promise<boolean> {
+    this.fileOpenDesktop ??= this.call('session/canOpenWorkspacePath', {}, 6000, 16384)
+      .then((result: RpcResult): boolean => result.ok && result.value === true).catch((): boolean => false);
+    return this.fileOpenDesktop;
+  }
+
+  async verifiedWorkspaceFilePath(sessionId: string, path: string, cancellation?: RpcCancellation): Promise<string> {
+    const result = await this.call('workspaceFiles/stat', { 'workspaceFileScopeId': sessionId, 'path': path },
+      8000, 32768, true, cancellation).catch((): undefined => undefined);
+    if (result?.ok !== true || getString(result.value, 'kind') !== 'file') { return ''; }
+    const absolute = getString(result.value, 'absolutePath') ?? '';
+    return fileOpenHostPath(absolute) ? absolute : '';
+  }
+
+  async workspacePathApplications(path: string, cancellation?: RpcCancellation): Promise<DesktopOpenInAppOption[] | undefined> {
+    if (!fileOpenHostPath(path)) { return undefined; }
+    const result = await this.call('session/workspacePathApplications', { 'path': path }, 10000, 2 * 1024 * 1024,
+      true, cancellation).catch((): undefined => undefined);
+    return result?.ok === true ? desktopFileOpenApplications(result.value) : undefined;
+  }
+
+  async openWorkspacePath(path: string, reveal: boolean, application: string = ''): Promise<boolean> {
+    if (!fileOpenHostPath(path) || application.length > 4096 || application.includes('\0')) { return false; }
+    const request: Record<string, Object> = { 'path': path };
+    if (reveal) { request['action'] = 'reveal'; }
+    else if (application) { request['application'] = application; }
+    const result = await this.call('session/openWorkspacePath', request, 15000, 32768, true).catch((): undefined => undefined);
+    return result?.ok === true && getBoolean(result.value, 'opened') === true;
   }
 
   watch(endpoint: string, body: Record<string, Object>, sink: StreamSink): (() => void) | undefined {

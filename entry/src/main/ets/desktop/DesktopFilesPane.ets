@@ -3,7 +3,7 @@ import { taskpool } from '@kit.ArkTS';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { KeyCode } from '@kit.InputKit';
 import { FilePreview, PreviewKind, previewKindOf, projectWorkspaceText } from 'appstate';
-import { getArray, getBoolean, getField, getNumber, getRecord, getString, parseJson } from 'connection';
+import { getArray, getBoolean, getField, getNumber, getRecord, getString, parseJson, RpcCancellation } from 'connection';
 import { isSystemPreviewableName, mimeTypeForName, openFileLocation, openSystemPreview, uriFromPath } from 'platform';
 import { DesktopDocumentMarkdown } from './DesktopDocumentMarkdown';
 import { DesktopFileCodePreview } from './DesktopFileCodePreview';
@@ -36,7 +36,8 @@ import { DESKTOP_HTML_PACKAGE_BYTES, desktopIsHtmlFile, readDesktopHtmlFile } fr
 import type { DesktopHtmlFile } from './DesktopHtmlFile';
 import type { DesktopDocumentViewState } from './DesktopDocumentZoomModel';
 import { DesktopDirectoryOpenButton } from './DesktopDirectoryOpenButton';
-import type { DesktopDirectoryOpenTarget } from './DesktopOpenInApp';
+import { desktopFileRevealError, desktopOpenInAppError } from './DesktopOpenInApp';
+import type { DesktopDirectoryOpenTarget, DesktopOpenInAppOption } from './DesktopOpenInApp';
 import { copyDesktopReferenceImage, openDesktopReferenceFile, saveDesktopReferenceFile } from './DesktopReferenceActions';
 import { DesktopReferenceSource } from './DesktopReferenceActions';
 
@@ -59,6 +60,13 @@ interface WorkspaceFileMenu {
   authorized: string;
   copyPath: string;
   offset: Position;
+}
+
+interface DocumentOpenState {
+  path: string;
+  apps: DesktopOpenInAppOption[];
+  loading: boolean;
+  failed: boolean;
 }
 
 const PREVIEW_LINES: number = 400;
@@ -93,6 +101,8 @@ export struct DesktopFilesPane {
   @Prop viewportWidth: number = 768;
   @Prop focusScope: string = '';
   @Prop directoryOpenTarget: DesktopDirectoryOpenTarget | undefined = undefined;
+  @Prop @Watch('fileOpenOriginChanged') fileOpenOrigin: string = '';
+  @Prop fileOpenLocale: string = 'en';
   bindPreviewRefresh?: (refresh: () => boolean) => (() => void);
   onHide: () => void = (): void => {};
   onOpenFile?: (path: string, name: string) => void;
@@ -119,6 +129,11 @@ export struct DesktopFilesPane {
   @State private documentViewState: DesktopDocumentViewState | undefined = undefined;
   @State private previewLoading: boolean = false;
   @State private previewError: string = '';
+  @State private previewUnpreviewable: boolean = false;
+  @State private fileOpen: DocumentOpenState | undefined = undefined;
+  @State private fileOpenBusy: boolean = false;
+  private fileOpenGeneration: number = 0;
+  private fileOpenRead?: RpcCancellation;
   @State private rawMarkdown: boolean = false;
   @State private previewWrap: boolean = true;
   @State private previewOffset: number = 1;
@@ -301,6 +316,7 @@ export struct DesktopFilesPane {
 
   private searchVisibilityChanged(): void {
     this.watchNavigator();
+    this.fileOpenOriginChanged();
     if (this.shown && this.active && this.previewNeedsRefresh && this.selected !== undefined) {
       this.loadPreview(this.selected, this.previewOffset);
     }
@@ -443,6 +459,8 @@ export struct DesktopFilesPane {
   }
 
   private closePreview(): void {
+    this.invalidateFileOpen();
+    this.previewUnpreviewable = false;
     this.stopDelimitedTask();
     if (this.fileMenu?.target.key === 'preview') { this.cancelFileMenu(); }
     this.cancelPreviewWatch?.();
@@ -470,6 +488,7 @@ export struct DesktopFilesPane {
     this.rawMarkdown = false;
     this.previewWrap = true;
     this.selected = row;
+    this.prepareFileOpen(row);
     this.loadPreview(row);
     this.cancelPreviewWatch = this.host?.watch('workspaceFiles/changes', this.args(row.path), {
       onItem: (value: Object): void => {
@@ -502,6 +521,7 @@ export struct DesktopFilesPane {
     const visualAsset = pdfName(row.name) || imageName(row.name);
     this.previewLoading = !visualAsset || !this.previewPath;
     this.previewError = '';
+    this.previewUnpreviewable = false;
     if (desktopWorkbookFormat(row.name)) {
       this.delimitedProblem = '';
       this.workbook = undefined;
@@ -548,6 +568,8 @@ export struct DesktopFilesPane {
         this.preview = projectWorkspaceText(result.value, row.path, row.name, 0);
       } else {
         this.preview = undefined;
+        this.previewUnpreviewable = result.error?.code === 'workspace-file/not-text' ||
+          result.error?.code === 'workspace-file/too-large';
         this.previewError = desktopHostProblem(result);
       }
     }
@@ -676,6 +698,88 @@ export struct DesktopFilesPane {
     this.htmlFile = undefined;
     this.preview = undefined;
     this.loadPreview(selected);
+  }
+
+  private invalidateFileOpen(): void {
+    this.fileOpenGeneration++;
+    this.fileOpenRead?.cancel();
+    this.fileOpenRead = undefined;
+    this.fileOpen = undefined;
+  }
+
+  private fileOpenOriginChanged(): void {
+    this.invalidateFileOpen();
+    const row = this.selected;
+    if (row !== undefined) { this.prepareFileOpen(row); }
+  }
+
+  private fileOpenCurrent(host: DesktopHostActions, rowPath: string, generation: number): boolean {
+    return this.active && this.shown && this.host === host && this.selected?.path === rowPath &&
+      this.fileOpenGeneration === generation;
+  }
+
+  private async prepareFileOpen(row: DesktopFileNavigatorRow): Promise<void> {
+    const host = this.host;
+    const generation = this.fileOpenGeneration;
+    const session = this.sessionId;
+    if (host === undefined || !session || !this.active || !this.shown || row.directory) { return; }
+    if (!(await host.canOpenWorkspacePath()) || !this.fileOpenCurrent(host, row.path, generation)) { return; }
+    const cancellation = new RpcCancellation();
+    this.fileOpenRead = cancellation;
+    const path = await host.verifiedWorkspaceFilePath(session, row.path, cancellation);
+    if (this.fileOpenRead !== cancellation || !this.fileOpenCurrent(host, row.path, generation)) { return; }
+    this.fileOpenRead = undefined;
+    if (!path) { return; }
+    this.fileOpen = { path: path, apps: [], loading: true, failed: false };
+    this.refreshFileApplications(host, row.path, path, generation);
+  }
+
+  private async refreshFileApplications(host: DesktopHostActions, rowPath: string, path: string, generation: number): Promise<void> {
+    if (!this.fileOpenCurrent(host, rowPath, generation) || this.fileOpen?.path !== path) { return; }
+    this.fileOpenRead?.cancel();
+    const cancellation = new RpcCancellation();
+    this.fileOpenRead = cancellation;
+    const apps = await host.workspacePathApplications(path, cancellation);
+    if (this.fileOpenRead !== cancellation || !this.fileOpenCurrent(host, rowPath, generation)) { return; }
+    this.fileOpenRead = undefined;
+    this.fileOpen = { path: path, apps: apps ?? [], loading: false, failed: apps === undefined };
+  }
+
+  private previewFileOpenTarget(): DesktopDirectoryOpenTarget | undefined {
+    const host = this.host;
+    const row = this.selected;
+    const state = this.fileOpen;
+    const generation = this.fileOpenGeneration;
+    if (host === undefined || row === undefined || state === undefined || !this.active || !this.shown) { return undefined; }
+    const preferred = state.apps.find((app: DesktopOpenInAppOption): boolean => app.systemDefault === true) ?? state.apps[0];
+    return {
+      origin: this.fileOpenOrigin, path: state.path, apps: state.apps,
+      preferredId: preferred?.id ?? '', locale: this.fileOpenLocale, shortcut: '',
+      disabled: this.fileOpenBusy, loading: state.loading, failed: state.failed,
+      onPrepare: (): void => { this.refreshFileApplications(host, row.path, state.path, generation); },
+      onOpen: (id: string, explicitChoice: boolean): void => {
+        this.invokePreviewFileOpen(host, row.path, state.path, generation, false, id, explicitChoice);
+      },
+      onReveal: (): void => { this.invokePreviewFileOpen(host, row.path, state.path, generation, true); }
+    };
+  }
+
+  private async invokePreviewFileOpen(host: DesktopHostActions, rowPath: string, path: string, generation: number,
+    reveal: boolean, appId: string = '', explicitChoice: boolean = false): Promise<void> {
+    const state = this.fileOpen;
+    if (this.fileOpenBusy || state === undefined || state.loading || state.path !== path ||
+      !this.fileOpenCurrent(host, rowPath, generation)) { return; }
+    const app = state.apps.find((candidate: DesktopOpenInAppOption): boolean => candidate.id === appId);
+    if (!reveal && app === undefined) { return; }
+    const application = !reveal && app !== undefined && (explicitChoice || app.systemDefault !== true) ? app.id : '';
+    this.fileOpenBusy = true;
+    try {
+      const opened = await host.openWorkspacePath(path, reveal, application);
+      if (!opened && this.fileOpenCurrent(host, rowPath, generation)) {
+        this.getUIContext().getPromptAction().showToast({ message: reveal ?
+          desktopFileRevealError(this.fileOpenLocale) : desktopOpenInAppError(this.fileOpenLocale) });
+      }
+    } finally { this.fileOpenBusy = false; }
   }
 
   private async openSystem(row: DesktopFileNavigatorRow): Promise<void> {
@@ -1157,7 +1261,9 @@ export struct DesktopFilesPane {
           .key('desktopDelimitedRetry').onClick((): void => {
             if (this.selected !== undefined) { this.loadPreview(this.selected); }
           })
-        if (systemFallback) {
+        if (systemFallback && this.fileOpen !== undefined) {
+          DesktopDirectoryOpenButton({ target: this.previewFileOpenTarget(), scope: this.focusScope + '-empty', prominent: true })
+        } else if (systemFallback) {
           Button($r('app.string.desktop_file_preview_system'), { buttonStyle: ButtonStyleMode.TEXTUAL })
             .key('desktopWorkbookOpenSystem').onClick((): void => {
               if (this.selected !== undefined) { this.openSystem(this.selected); }
@@ -1178,6 +1284,9 @@ export struct DesktopFilesPane {
       }.margin(15)
     } else if (this.previewError) {
       Text(this.previewError).fontSize(13).fontColor($r('sys.color.warning')).padding(12)
+      if (this.previewUnpreviewable && this.fileOpen !== undefined) {
+        DesktopDirectoryOpenButton({ target: this.previewFileOpenTarget(), scope: this.focusScope + '-empty', prominent: true })
+      }
     } else if (desktopWorkbookFormat(this.selected?.name ?? '')) {
       if (this.workbook !== undefined) {
         Column() {
@@ -1227,13 +1336,15 @@ export struct DesktopFilesPane {
           onViewChange: (view: DesktopDocumentViewState): void => { this.saveDocumentView(view); } })
       }.width('100%').layoutWeight(1)
     } else if (this.previewUri) {
-      Button($r('app.string.desktop_file_preview_system'), { buttonStyle: ButtonStyleMode.TEXTUAL }).margin(10)
-        .onClick((): void => {
-          const row = this.selected;
-          if (row !== undefined) {
-            this.openSystem(row);
-          }
-        })
+      if (this.fileOpen !== undefined) {
+        DesktopDirectoryOpenButton({ target: this.previewFileOpenTarget(), scope: this.focusScope + '-empty', prominent: true })
+      } else {
+        Button($r('app.string.desktop_file_preview_system'), { buttonStyle: ButtonStyleMode.TEXTUAL }).margin(10)
+          .onClick((): void => {
+            const row = this.selected;
+            if (row !== undefined) { this.openSystem(row); }
+          })
+      }
     } else if (this.preview !== undefined) {
       if (this.preview.truncated || this.previewOffset > 1) {
         this.PreviewPager()
@@ -1400,7 +1511,9 @@ export struct DesktopFilesPane {
         } else {
           Button('刷新', { buttonStyle: ButtonStyleMode.TEXTUAL }).onClick((): void => { this.refresh(); })
         }
-        if (!this.previewOnly && this.selected === undefined && this.directoryOpenTarget !== undefined &&
+        if (this.selected !== undefined && this.fileOpen !== undefined) {
+          DesktopDirectoryOpenButton({ target: this.previewFileOpenTarget(), scope: this.focusScope + '-header' })
+        } else if (!this.previewOnly && this.selected === undefined && this.directoryOpenTarget !== undefined &&
           this.fileRoot() === this.directoryOpenTarget.path) {
           DesktopDirectoryOpenButton({ target: this.directoryOpenTarget, scope: this.focusScope })
         }

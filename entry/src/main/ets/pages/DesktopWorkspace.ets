@@ -7474,6 +7474,7 @@ struct DesktopWorkspace {
         navigatorBook: this.fileNavigators, navigatorLink: this.fileNavigatorBinding(index, tab),
         shown: this.dockTabShown(index, tab.id),
         directoryOpenTarget: this.workspaceFilesOpenTarget(index, tab, this.workspaceOpenInAppChoice),
+        fileOpenOrigin: this.browserOrigin(), fileOpenLocale: this.sessionMenuLanguage,
         interactiveHtml: this.codingTools.enabled,
         preferenceBook: this.fileSearchPreferences(),
         readDocumentView: tab.kind === DesktopDockKind.PREVIEW ? this.documentViewReader(tab.id) : undefined,
