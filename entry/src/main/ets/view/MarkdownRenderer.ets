@@ -23,9 +23,10 @@ import lazy { SelectionContainer, SelectionContainerController, SelectionContain
   SelectionContainerOptions, SelectionContainerAttribute } from '@kit.ArkUI';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { image } from '@kit.ImageKit';
+import { KeyCode } from '@kit.InputKit';
 import { resourceManager } from '@kit.LocalizationKit';
 import { text } from '@kit.ArkGraphics2D';
-import { copyText, mimeTypeForName, openExternalUrl } from 'platform';
+import { copyText, isOpenableUrl, mimeTypeForName, openExternalUrl } from 'platform';
 import { getString } from 'connection';
 import { WORKSPACE_FILES_STAT_ENDPOINT } from 'dshcompat';
 import { DesktopMarkdownImage, DesktopMarkdownImageDialog, DesktopMarkdownImagePreviewContent,
@@ -161,6 +162,48 @@ interface MarkdownDiffLayout {
   bands: MarkdownDiffBand[];
 }
 
+interface MarkdownPreviewLinkRange {
+  span: number;
+  href: string;
+  start: number;
+  end: number;
+}
+
+interface MarkdownPreviewLinkRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+interface MarkdownPreviewLinkArea {
+  span: number;
+  href: string;
+  fragments: MarkdownPreviewLinkRect[];
+}
+
+function markdownPreviewLinkHref(span: MdSpan): string {
+  return span.image === undefined && span.math === undefined && span.footnote === undefined &&
+    !span.footnoteReturn && isOpenableUrl(span.href) ? span.href : '';
+}
+
+function markdownPreviewLinkRanges(spans: MdSpan[], length: (span: MdSpan) => number): MarkdownPreviewLinkRange[] {
+  const ranges: MarkdownPreviewLinkRange[] = [];
+  let start = 0;
+  for (let index = 0; index < spans.length; index++) {
+    const span = spans[index];
+    const end = start + length(span);
+    const href = markdownPreviewLinkHref(span);
+    if (href && end > start) { ranges.push({ span: index, href: href, start: start, end: end }); }
+    start = end;
+  }
+  return ranges;
+}
+
+function markdownPreviewLinkId(scope: string, key: string, span: number): string {
+  return scope + '-' + key + '-' + span;
+}
+
 @Component
 export struct MarkdownRenderer {
   /**
@@ -178,7 +221,8 @@ export struct MarkdownRenderer {
    * 包一层等于把渲染逻辑抄两遍。
    */
   @Prop @Watch('onFormulaAppearanceChanged') muted: boolean = false;
-  @Prop typography: DesktopTypography | undefined = undefined;
+  @Prop @Watch('refreshPreviewLinkLayout') typography: DesktopTypography | undefined = undefined;
+  @Prop @Watch('resetPreviewLinkFocus') previewLinkFocusScope: string = '';
   @Prop @Watch('onQuoteOwnerChanged') quoteOwner: string = '';
   @Prop quoteSourceKey: string = '';
   @Prop @Watch('resetInlineImages') assetSessionId: string = '';
@@ -229,6 +273,12 @@ export struct MarkdownRenderer {
   private inlineGeometryGeneration: number = 0;
   private selectionController?: SelectionContainerController;
   private readonly quoteTextOptions: Map<string, TextOptions> = new Map();
+  @State private previewLinkAreas?: Map<string, MarkdownPreviewLinkArea[]> = undefined;
+  @State private focusedPreviewLink: string = '';
+  private pressedPreviewLink: string = '';
+  @State private previewLinkGeneration: number = 0;
+  private previewLinkRows?: Map<string, MdSpan[]>;
+  private previewLinkFrames?: Set<string>;
   private tablePreferred: WeakMap<MdTable, number[]> = new WeakMap();
   private streamParser?: MarkdownStreamParser;
   private streamOwner: string = '';
@@ -245,6 +295,7 @@ export struct MarkdownRenderer {
     this.mounted = false;
     this.cancelMentionMenu();
     this.quoteTextOptions.clear();
+    if (this.previewLinkFocusScope) { this.resetPreviewLinkFocus(); }
     this.resetCodeFeedback();
     this.resetCodeHighlights();
     this.resetInlineImages();
@@ -261,6 +312,7 @@ export struct MarkdownRenderer {
   }
 
   onTextChanged(): void {
+    if (this.previewLinkFocusScope) { this.resetPreviewLinkFocus(); }
     this.cancelMentionMenu();
     this.clearInlineImageGeometry();
     if ((this.codeRequests.size > 0 || this.diffRequests.size > 0 || this.codeHighlights !== undefined ||
@@ -389,7 +441,7 @@ export struct MarkdownRenderer {
   }
 
   private blockKey(block: MdBlock, index: number): string {
-    const prefix = index + ':' + block.kind + ':';
+    const prefix = (this.previewLinkFocusScope ? this.previewLinkGeneration + ':' : '') + index + ':' + block.kind + ':';
     if (block.math !== undefined) { return prefix + block.text; }
     if (block.kind === MdBlockKind.CODE) {
       return prefix + block.lang + (block.closed ? ':closed:' : ':open:') +
@@ -1277,9 +1329,184 @@ export struct MarkdownRenderer {
     return false;
   }
 
+  private canFocusPreviewLinks(spans: MdSpan[]): boolean {
+    return !!this.previewLinkFocusScope && !this.streaming &&
+      spans.some((span: MdSpan): boolean => !!markdownPreviewLinkHref(span));
+  }
+
+  private resetPreviewLinkFocus(): void {
+    ++this.previewLinkGeneration;
+    this.previewLinkRows = undefined;
+    this.previewLinkFrames = undefined;
+    this.previewLinkAreas = undefined;
+    this.focusedPreviewLink = '';
+    this.pressedPreviewLink = '';
+  }
+
+  private refreshPreviewLinkLayout(): void {
+    this.previewLinkRows?.forEach((spans: MdSpan[], key: string): void => {
+      this.schedulePreviewLinkLayout(spans, key, this.previewLinkGeneration);
+    });
+  }
+
+  private removePreviewLinkRow(spans: MdSpan[], key: string, generation: number): void {
+    if (generation !== this.previewLinkGeneration || this.previewLinkRows?.get(key) !== spans) { return; }
+    this.previewLinkRows?.delete(key);
+    const areas = this.previewLinkAreas?.get(key);
+    if (areas === undefined) { return; }
+    if (areas.some((item: MarkdownPreviewLinkArea): boolean =>
+      markdownPreviewLinkId(this.previewLinkFocusScope, key, item.span) === this.focusedPreviewLink)) {
+      this.focusedPreviewLink = '';
+      this.pressedPreviewLink = '';
+    }
+    const next = new Map<string, MarkdownPreviewLinkArea[]>(this.previewLinkAreas);
+    next.delete(key);
+    this.previewLinkAreas = next;
+  }
+
+  private schedulePreviewLinkLayout(spans: MdSpan[], key: string, generation: number): void {
+    if (!this.mounted || generation !== this.previewLinkGeneration || !this.canFocusPreviewLinks(spans)) { return; }
+    const rows = this.previewLinkRows ?? new Map<string, MdSpan[]>();
+    rows.set(key, spans);
+    this.previewLinkRows = rows;
+    const frames = this.previewLinkFrames ?? new Set<string>();
+    if (frames.has(key)) { return; }
+    frames.add(key);
+    this.previewLinkFrames = frames;
+    // Text layout and its UTF-16 glyph boxes must be ready before measuring.
+    this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
+      if (!this.mounted || generation !== this.previewLinkGeneration) { return; }
+      this.previewLinkFrames?.delete(key);
+      const current = this.previewLinkRows?.get(key);
+      if (current !== undefined) { this.measurePreviewLinks(current, key); }
+    }));
+  }
+
+  private measurePreviewLinks(spans: MdSpan[], key: string): void {
+    const controller = this.quoteTextOptions.get(key)?.controller;
+    if (controller === undefined) { return; }
+    const areas: MarkdownPreviewLinkArea[] = [];
+    try {
+      const context = this.getUIContext();
+      const layout = controller.getLayoutManager();
+      const ranges = markdownPreviewLinkRanges(spans, (span: MdSpan): number => this.inlineLayoutLength(span));
+      for (const range of ranges) {
+        const fragments: MarkdownPreviewLinkRect[] = [];
+        for (const box of layout.getRectsForRange({ start: range.start, end: range.end },
+          text.RectWidthStyle.TIGHT, text.RectHeightStyle.TIGHT)) {
+          const rect = box.rect;
+          if (rect.right > rect.left && rect.bottom > rect.top) {
+            fragments.push({ x: context.px2vp(rect.left), y: context.px2vp(rect.top),
+              width: context.px2vp(rect.right - rect.left), height: context.px2vp(rect.bottom - rect.top) });
+          }
+        }
+        if (fragments.length > 0) { areas.push({ span: range.span, href: range.href, fragments: fragments }); }
+      }
+    } catch (_) { return; }
+    if (JSON.stringify(this.previewLinkAreas?.get(key) ?? []) === JSON.stringify(areas)) { return; }
+    const next = new Map<string, MarkdownPreviewLinkArea[]>(this.previewLinkAreas);
+    if (areas.length > 0) { next.set(key, areas); }
+    else { next.delete(key); }
+    this.previewLinkAreas = next;
+  }
+
+  private previewLinkArea(key: string, span: number): MarkdownPreviewLinkArea | undefined {
+    return this.previewLinkAreas?.get(key)?.find((item: MarkdownPreviewLinkArea): boolean => item.span === span);
+  }
+
+  private currentPreviewLink(id: string, key: string, span: number, generation: number): boolean {
+    return this.mounted && generation === this.previewLinkGeneration && !!this.previewLinkFocusScope &&
+      id === markdownPreviewLinkId(this.previewLinkFocusScope, key, span);
+  }
+
+  private activatePreviewLink(id: string, key: string, span: number, generation: number): void {
+    if (!this.currentPreviewLink(id, key, span, generation)) { return; }
+    const link = this.previewLinkArea(key, span);
+    if (link !== undefined) { this.openLink(link.href); }
+  }
+
+  private previewLinkKey(event: KeyEvent, id: string, key: string, span: number, generation: number): boolean {
+    if ((event.keyCode !== KeyCode.KEYCODE_ENTER && event.keyCode !== KeyCode.KEYCODE_NUMPAD_ENTER) ||
+      this.focusedPreviewLink !== id || !this.currentPreviewLink(id, key, span, generation) ||
+      this.previewLinkArea(key, span) === undefined) { return false; }
+    if (event.type === KeyType.Down) {
+      this.pressedPreviewLink = id;
+      return true;
+    }
+    if (event.type !== KeyType.Up) { return false; }
+    const pressed = this.pressedPreviewLink === id;
+    this.pressedPreviewLink = '';
+    if (pressed) { this.activatePreviewLink(id, key, span, generation); }
+    return true;
+  }
+
+  private previewLinkFragmentKey(fragment: MarkdownPreviewLinkRect, position: number): string {
+    return position + ':' + fragment.x + ':' + fragment.y + ':' + fragment.width + ':' + fragment.height;
+  }
+
+  @Builder
+  private PreviewLinkTarget(id: string, key: string, span: number, generation: number) {
+    if (this.previewLinkArea(key, span) !== undefined) {
+      // Text has no default Space activation. The original span still owns pointer clicks.
+      Text('')
+        .id(id).key(id).focusable(true).focusOnTouch(false).accessibilityLevel('no')
+        .hitTestBehavior(HitTestMode.None).backgroundColor(Color.Transparent).padding(0)
+        .focusBox({ strokeWidth: LengthMetrics.vp(0) })
+        .width(this.previewLinkArea(key, span)?.fragments[0]?.width ?? 0)
+        .height(this.previewLinkArea(key, span)?.fragments[0]?.height ?? 0)
+        .position({ x: this.previewLinkArea(key, span)?.fragments[0]?.x ?? 0,
+          y: this.previewLinkArea(key, span)?.fragments[0]?.y ?? 0 })
+        .onFocus((): void => {
+          if (this.currentPreviewLink(id, key, span, generation)) {
+            this.focusedPreviewLink = id;
+            this.pressedPreviewLink = '';
+          }
+        })
+        .onBlur((): void => {
+          if (generation === this.previewLinkGeneration && this.focusedPreviewLink === id) {
+            this.focusedPreviewLink = '';
+            this.pressedPreviewLink = '';
+          }
+        })
+        .onKeyPreIme((event: KeyEvent): boolean => this.previewLinkKey(event, id, key, span, generation))
+      if (this.focusedPreviewLink === id) {
+        ForEach(this.previewLinkArea(key, span)?.fragments ?? [], (fragment: MarkdownPreviewLinkRect, position: number): void => {
+          Row().width(fragment.width).height(fragment.height).position({ x: fragment.x, y: fragment.y })
+            .border({ width: 1, color: $r('sys.color.ohos_id_color_activated'), radius: 2 })
+            .key(id + '-fragment-' + position).id(id + '-fragment-' + position)
+            .hitTestBehavior(HitTestMode.None).accessibilityLevel('no')
+        }, (fragment: MarkdownPreviewLinkRect, position: number): string => this.previewLinkFragmentKey(fragment, position))
+      }
+    }
+  }
+
   @Builder
   private proseRun(spans: MdSpan[], weight: FontWeight, size: number, index: string, alignment: TextAlign) {
-    Text(undefined, this.blockTextOptions(index, spans)) {
+    if (this.canFocusPreviewLinks(spans)) {
+      this.proseRunWithPreviewLinks(spans, weight, size, index, alignment, this.previewLinkGeneration)
+    } else {
+      this.proseRunText(spans, weight, size, index, alignment)
+    }
+  }
+
+  @Builder
+  private proseRunWithPreviewLinks(spans: MdSpan[], weight: FontWeight, size: number, index: string,
+    alignment: TextAlign, generation: number) {
+    Stack({ alignContent: Alignment.TopStart }) {
+      this.proseRunText(spans, weight, size, index, alignment)
+      ForEach(this.previewLinkAreas?.get(index) ?? [], (link: MarkdownPreviewLinkArea): void => {
+        this.PreviewLinkTarget(markdownPreviewLinkId(this.previewLinkFocusScope, index, link.span), index, link.span,
+          generation)
+      }, (link: MarkdownPreviewLinkArea): string => markdownPreviewLinkId(this.previewLinkFocusScope, index, link.span))
+    }.width('100%')
+      .onAppear((): void => { this.schedulePreviewLinkLayout(spans, index, generation); })
+      .onAreaChange((_old: Area, _next: Area): void => { this.schedulePreviewLinkLayout(spans, index, generation); })
+      .onDisAppear((): void => { this.removePreviewLinkRow(spans, index, generation); })
+  }
+
+  @Builder
+  private proseRunText(spans: MdSpan[], weight: FontWeight, size: number, index: string, alignment: TextAlign) {
+    Text(undefined, this.canFocusPreviewLinks(spans) ? this.quoteOptions(index, true) : this.blockTextOptions(index, spans)) {
       this.inlineSpans(spans, weight, size, false, index)
     }
     .fontSize(size)

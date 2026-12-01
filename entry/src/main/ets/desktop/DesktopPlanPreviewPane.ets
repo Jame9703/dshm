@@ -14,6 +14,7 @@ export struct DesktopPlanPreviewPane {
   @Prop @Watch('loadPlan') document: DesktopPlanDocument | undefined = undefined;
   @Prop @Watch('loadPlan') shown: boolean = false;
   @Prop compact: boolean = false;
+  @Prop keyboardLinkScope: string = '';
   onRecoveredTitle: (owner: string, document: DesktopPlanDocument, title: string) => void = () => {};
 
   @State private markdown: string = '';
@@ -116,7 +117,7 @@ export struct DesktopPlanPreviewPane {
       } else {
         Scroll() {
           Column() {
-            MarkdownRenderer({ text: this.markdown })
+            MarkdownRenderer({ text: this.markdown, previewLinkFocusScope: this.shown ? this.keyboardLinkScope : '' })
           }
           .width('100%').padding({ top: this.compact ? 16 : 20, bottom: this.compact ? 32 : 40,
             left: this.compact ? 18 : 24, right: this.compact ? 18 : 24 }).alignItems(HorizontalAlign.Start)

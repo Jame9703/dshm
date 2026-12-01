@@ -6,6 +6,7 @@ import type { DesktopTypography } from './DesktopTheme';
 export struct DesktopCompactionPreviewPane {
   @Prop markdown: string | undefined = undefined;
   @Prop typography: DesktopTypography = DEFAULT_DESKTOP_TYPOGRAPHY;
+  @Prop keyboardLinkScope: string = '';
   onLink: (url: string) => void = (_url: string): void => {};
 
   build() {
@@ -16,7 +17,8 @@ export struct DesktopCompactionPreviewPane {
             .key('desktopCompactionPreviewExpired').fontSize(this.typography.textSize)
             .fontColor($r('sys.color.font_secondary'))
         } else {
-          MarkdownRenderer({ text: this.markdown, typography: this.typography, onLink: this.onLink })
+          MarkdownRenderer({ text: this.markdown, typography: this.typography, onLink: this.onLink,
+            previewLinkFocusScope: this.keyboardLinkScope })
         }
       }.width('100%').alignItems(HorizontalAlign.Start).padding(16)
     }.width('100%').height('100%').align(Alignment.TopStart).scrollBar(BarState.Auto)

@@ -7596,12 +7596,17 @@ struct DesktopWorkspace {
       DesktopPlanPreviewPane({ host: this.data?.actions, sessionId: tab.sourceSessionId ?? this.sessionId,
         child: this.planSourceChild(tab.sourceSessionId ?? this.sessionId),
         document: this.dockStoredTab(index, tab.id)?.plan, shown: this.dockTabShown(index, tab.id),
-        compact: this.workbenchWidth < 768, onRecoveredTitle: (owner: string, document: DesktopPlanDocument, title: string): void => {
+        compact: this.workbenchWidth < 768,
+        keyboardLinkScope: 'desktopPlanPreviewLink-' + index + '-' + this.sessionId + '-' + tab.id,
+        onRecoveredTitle: (owner: string, document: DesktopPlanDocument, title: string): void => {
           this.setDock(desktopDockResolvePlanTitle(this.rightDock, tab.id, this.sessionId, owner, document, title));
         } })
     } else if (tab.kind === DesktopDockKind.COMPACTION) {
       DesktopCompactionPreviewPane({ markdown: this.dockStoredTab(index, tab.id)?.compactionMarkdown,
-        typography: this.typography, onLink: (href: string): void => this.openConversationLink(href) })
+        typography: this.typography,
+        keyboardLinkScope: this.dockTabShown(index, tab.id) ?
+          'desktopCompactionPreviewLink-' + index + '-' + this.sessionId + '-' + tab.id : '',
+        onLink: (href: string): void => this.openConversationLink(href) })
     } else if (tab.kind === DesktopDockKind.CHAT) {
       DesktopDockChatPane({ data: this.data, actions: this.dockChatActions(tab.id, this.data), replyMedia: this.replyMedia,
         developerTools: this.codingTools.enabled,
