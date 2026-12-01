@@ -95,6 +95,7 @@ const PREVIEW_LINES: number = 400;
 const FILE_ROW_HEIGHT: number = 34;
 const FILE_HEADER_HEIGHT: number = 42;
 const FILE_PATH_TOOLTIP_DELAY_MS: number = 350;
+const FILE_PREVIEW_TOOL_TIPS: TipsOptions = { appearingTime: 500, disappearingTime: 0, enableArrow: false };
 const FILE_PATH_CONTROL = new RegExp('[\\x00-\\x1f\\x7f]');
 const FILE_PATH_SCHEME = new RegExp('^[A-Za-z][A-Za-z0-9+.-]*:');
 const FILE_PATH_DRIVE = new RegExp('^[A-Za-z]:[/\\\\]');
@@ -1831,12 +1832,15 @@ export struct DesktopFilesPane {
                 .width(15).height(15).supportSvg2(true).accessibilityLevel('no')
             }.key('desktopFilePreviewWrap').width(30).height(30).padding(0).borderRadius(7)
               .accessibilityText($r('app.string.desktop_file_preview_wrap')).accessibilitySelected(this.previewWrap)
+              .bindTips(this.previewWrap ? $r('app.string.desktop_markdown_code_unwrap') :
+                $r('app.string.desktop_markdown_code_wrap'), FILE_PREVIEW_TOOL_TIPS)
               .onClick((): void => { this.previewWrap = !this.previewWrap; })
           }
           Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
             Image($r('app.media.dsh_browser_refresh_outline')).width(15).height(15).supportSvg2(true).accessibilityLevel('no')
           }.key('desktopFilePreviewReload').width(30).height(30).padding(0).borderRadius(7).enabled(!this.previewLoading)
-            .accessibilityText($r('app.string.desktop_file_preview_reload')).onClick((): void => {
+            .accessibilityText($r('app.string.desktop_file_preview_reload'))
+            .bindTips($r('app.string.desktop_file_preview_reload'), FILE_PREVIEW_TOOL_TIPS).onClick((): void => {
               this.reloadPreview();
             })
           if (this.previewOnly && this.fileRoot()) {
@@ -1847,6 +1851,8 @@ export struct DesktopFilesPane {
               .width(30).height(30).padding(0).borderRadius(7).accessibilitySelected(this.navigatorView.open)
               .accessibilityText(this.navigatorView.open ? $r('app.string.desktop_file_navigator_hide') :
                 $r('app.string.desktop_file_navigator_show'))
+              .bindTips(this.navigatorView.open ? $r('app.string.desktop_file_navigator_hide') :
+                $r('app.string.desktop_file_navigator_show'), FILE_PREVIEW_TOOL_TIPS)
               .onClick((): void => { this.togglePreviewNavigator(); })
           }
         } else {
