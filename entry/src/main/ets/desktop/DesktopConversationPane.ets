@@ -146,6 +146,7 @@ const COMPOSER_DOCK_INSET: number = 8;
 const COMPOSER_MIN_HEIGHT: number = 36;
 const COMPOSER_TOOLBAR_GAP: number = 4;
 const COMPOSER_TOOLBAR_BUTTON: number = 32;
+const COMPOSER_PERMISSION_COMPACT_WIDTH: number = 220;
 const COMPOSER_MAX_HEIGHT: number = 336;
 const EMBEDDED_CONTENT_MAX: number = 712;
 const EMBEDDED_DOCK_MAX: number = 688;
@@ -3474,6 +3475,21 @@ export struct DesktopConversationPane {
     return Math.max(0, Math.floor(this.composerToolbarWidth - 2 * COMPOSER_DOCK_INSET));
   }
 
+  private composerPermissionCompact(width: number): boolean {
+    return this.embedded && width > 0 && width < COMPOSER_PERMISSION_COMPACT_WIDTH;
+  }
+
+  private composerPermissionMaxWidth(): number | undefined {
+    const width = this.composerToolbarInnerWidth();
+    const besideAdd = width - COMPOSER_TOOLBAR_BUTTON - COMPOSER_TOOLBAR_GAP;
+    return this.composerPermissionCompact(width) && besideAdd >= COMPOSER_TOOLBAR_BUTTON ? besideAdd : width || undefined;
+  }
+
+  private composerPermissionPadding(): Padding {
+    const inset = this.composerPermissionCompact(this.composerToolbarInnerWidth()) ? 8 : 16;
+    return { left: inset, right: inset };
+  }
+
   private composerHasPermission(): boolean { return (this.snapshot?.permissions.length ?? 0) > 0; }
 
   private composerPlanActive(): boolean {
@@ -3522,7 +3538,7 @@ export struct DesktopConversationPane {
         Button(this.snapshot?.permissions.find((row: DesktopPermissionOption): boolean =>
           row.value === this.snapshot?.permission)?.title || '访问模式', { buttonStyle: ButtonStyleMode.TEXTUAL })
           .height(31).flexShrink(0).borderRadius(8).enabled(!this.busy).focusOnTouch(false)
-          .constraintSize({ maxWidth: this.composerToolbarInnerWidth() || undefined })
+          .padding(this.composerPermissionPadding()).constraintSize({ maxWidth: this.composerPermissionMaxWidth() })
           .labelStyle({ overflow: TextOverflow.Ellipsis, maxLines: 1 })
           .key('desktopComposerPermission')
           .onSizeChange((_old: SizeOptions, size: SizeOptions): void => {
