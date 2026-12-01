@@ -233,6 +233,8 @@ export struct DesktopPluginsPane {
   @State private sourcePath: string = '';
   @State private sourceRef: string = '';
   @State private sourceFailure: string = '';
+  private marketSourceEditorComposing: boolean = false;
+  private marketSourceCompositionEscapeTime: number | undefined = undefined;
   private addedSource: string = '';
   @State private editSources: boolean = false;
   @State private marketError: string = '';
@@ -704,7 +706,7 @@ export struct DesktopPluginsPane {
     let disappeared = false;
     try {
       const material = dialogMaterial();
-      const id = await prompt.openCustomDialog({ builder: (): void => { this.MarketSourcesDialog(); },
+      const id = await prompt.openCustomDialog({ builder: (): void => { this.MarketSourcesDialog(version); },
         alignment: DialogAlignment.Center, width: Math.max(240, Math.min(480, this.paneWidth - 32)),
         isModal: true, autoCancel: true, cornerRadius: 22, systemMaterial: material,
         backgroundColor: material === undefined ? $r('app.color.workspace_panel') : undefined,
@@ -735,6 +737,8 @@ export struct DesktopPluginsPane {
     if (version !== this.marketSourcesVersion) { return; }
     this.editSources = false;
     this.sourceFailure = '';
+    this.marketSourceEditorComposing = false;
+    this.marketSourceCompositionEscapeTime = undefined;
   }
 
   private closeMarketSources(): void {
@@ -742,6 +746,19 @@ export struct DesktopPluginsPane {
     if (this.marketSourcesDialog >= 0) {
       this.getUIContext().getPromptAction().closeCustomDialog(this.marketSourcesDialog);
     }
+  }
+
+  private marketSourcesDialogEscape(event: KeyEvent, version: number): boolean {
+    if (version !== this.marketSourcesVersion || !this.editSources || event.keyCode !== KeyCode.KEYCODE_ESCAPE) {
+      return false;
+    }
+    if (!this.plainMarketSourceKey(event)) { return false; }
+    // The IME can clear preview text before this same key reaches the dialog.
+    if (this.marketSourceEditorComposing) { this.marketSourceCompositionEscapeTime = event.timestamp; }
+    if (this.marketSourceCompositionEscapeTime === event.timestamp) { return false; }
+    event.stopPropagation();
+    this.closeMarketSources();
+    return true;
   }
 
   private addSource(): void {
@@ -2794,7 +2811,7 @@ export struct DesktopPluginsPane {
   }
 
   @Builder
-  private MarketSourceEditor() {
+  private MarketSourceEditor(version: number) {
     Column({ space: 8 }) {
       Text($r('app.string.desktop_plugin_discover_source_address')).fontSize(12)
       TextInput({ text: this.sourceInput, placeholder: isDesktopMarketGitSource(this.sourceInput) ?
@@ -2802,7 +2819,13 @@ export struct DesktopPluginsPane {
         $r('app.string.desktop_plugin_discover_source_placeholder') }).key('desktopPluginMarketSourceAddress').width('100%')
         .defaultFocus(true).enableAutoFill(false)
         .accessibilityText($r('app.string.desktop_plugin_discover_source_address')).enabled(!this.busy)
-        .onChange((value: string): void => { this.sourceInput = value; this.sourceFailure = ''; })
+        .onChange((value: string, preview?: PreviewText): void => {
+          this.marketSourceEditorComposing = (preview?.value.length ?? 0) > 0;
+          this.sourceInput = value;
+          this.sourceFailure = '';
+        })
+        .onBlur((): void => { this.marketSourceEditorComposing = false; })
+        .onKeyPreIme((event: KeyEvent): boolean => this.marketSourcesDialogEscape(event, version))
         .onSubmit((): void => { if (!this.busy && this.sourceInput.trim()) { this.addSource(); } })
       if (isDesktopMarketGitSource(this.sourceInput)) {
         Row({ space: 8 }) {
@@ -2811,7 +2834,13 @@ export struct DesktopPluginsPane {
             TextInput({ text: this.sourcePath, placeholder: $r('app.string.desktop_plugin_discover_source_path_default') })
               .key('desktopPluginMarketSourcePath').width('100%').enabled(!this.busy)
               .accessibilityText($r('app.string.desktop_plugin_discover_source_path'))
-              .onChange((value: string): void => { this.sourcePath = value; this.sourceFailure = ''; })
+              .onChange((value: string, preview?: PreviewText): void => {
+                this.marketSourceEditorComposing = (preview?.value.length ?? 0) > 0;
+                this.sourcePath = value;
+                this.sourceFailure = '';
+              })
+              .onBlur((): void => { this.marketSourceEditorComposing = false; })
+              .onKeyPreIme((event: KeyEvent): boolean => this.marketSourcesDialogEscape(event, version))
               .onSubmit((): void => { if (!this.busy) { this.addSource(); } })
           }.layoutWeight(1).alignItems(HorizontalAlign.Start)
           Column({ space: 4 }) {
@@ -2819,7 +2848,13 @@ export struct DesktopPluginsPane {
             TextInput({ text: this.sourceRef, placeholder: $r('app.string.desktop_plugin_discover_source_ref_default') })
               .key('desktopPluginMarketSourceRef').width('100%').enabled(!this.busy)
               .accessibilityText($r('app.string.desktop_plugin_discover_source_ref'))
-              .onChange((value: string): void => { this.sourceRef = value; this.sourceFailure = ''; })
+              .onChange((value: string, preview?: PreviewText): void => {
+                this.marketSourceEditorComposing = (preview?.value.length ?? 0) > 0;
+                this.sourceRef = value;
+                this.sourceFailure = '';
+              })
+              .onBlur((): void => { this.marketSourceEditorComposing = false; })
+              .onKeyPreIme((event: KeyEvent): boolean => this.marketSourcesDialogEscape(event, version))
               .onSubmit((): void => { if (!this.busy) { this.addSource(); } })
           }.layoutWeight(1).alignItems(HorizontalAlign.Start)
         }.width('100%')
@@ -2868,7 +2903,7 @@ export struct DesktopPluginsPane {
   }
 
   @Builder
-  private MarketSourcesDialog() {
+  private MarketSourcesDialog(version: number) {
     Column({ space: 12 }) {
       Row({ space: 8 }) {
         Text($r('app.string.desktop_plugin_discover_sources_title')).key('desktopPluginMarketSourceTitle')
@@ -2883,6 +2918,7 @@ export struct DesktopPluginsPane {
         .fontColor($r('sys.color.font_secondary')).width('100%')
       Scroll() {
         Column({ space: 12 }) {
+          this.MarketSourceEditor(version)
           if (this.sources.length > 0) {
             Column() {
               ForEach(this.sources, (row: DesktopMarketSource): void => { this.MarketSourceRow(row); },
@@ -2890,7 +2926,6 @@ export struct DesktopPluginsPane {
             }.key('desktopPluginMarketSourceList').width('100%')
               .accessibilityText($r('app.string.desktop_plugin_discover_sources_label'))
           }
-          this.MarketSourceEditor()
           Row({ space: 8 }) {
             Image($r('app.media.dsh_action_card_warning')).width(14).height(14).supportSvg2(true)
               .draggable(false).accessibilityLevel('no')
@@ -2898,15 +2933,10 @@ export struct DesktopPluginsPane {
               .fontColor($r('sys.color.font_secondary')).layoutWeight(1)
           }.key('desktopPluginMarketSourceTrust').width('100%').padding(10).borderRadius(8)
             .alignItems(VerticalAlign.Top).backgroundColor($r('app.color.workspace_canvas'))
-        }.width('100%')
+        }.width('100%').padding({ right: 14 })
       }.width('100%').constraintSize({ maxHeight: 460 }).scrollBar(BarState.Auto)
     }.key('desktopPluginMarketSourcesDialog').width('100%').padding(24).alignItems(HorizontalAlign.Start)
-      .onKeyEvent((event: KeyEvent): boolean => {
-        if (event.type !== KeyType.Down || event.keyCode !== KeyCode.KEYCODE_ESCAPE) { return false; }
-        event.stopPropagation();
-        this.closeMarketSources();
-        return true;
-      })
+      .onKeyEvent((event: KeyEvent): boolean => this.marketSourcesDialogEscape(event, version))
   }
 
   @Builder
