@@ -87,6 +87,7 @@ const TABLE_COLUMN_MIN: number = 100;
 const TABLE_COLUMN_MAX: number = 320;
 const TABLE_PAD_X: number = 16;
 const TABLE_PAD_Y: number = 10;
+const TABLE_KEYBOARD_SCROLL_STEP: number = 40;
 
 interface MarkdownPreviewTableLink {
   table: string;
@@ -282,6 +283,7 @@ export struct MarkdownRenderer {
   private readonly quoteTextOptions: Map<string, TextOptions> = new Map();
   @State private previewLinkAreas?: Map<string, MarkdownPreviewLinkArea[]> = undefined;
   @State private focusedPreviewLink: string = '';
+  @State private focusedPreviewTable: string = '';
   private pressedPreviewLink: string = '';
   @State private previewLinkGeneration: number = 0;
   private previewLinkRows?: Map<string, MdSpan[]>;
@@ -498,7 +500,8 @@ export struct MarkdownRenderer {
     } else if (b.kind === MdBlockKind.QUOTE) {
       this.quoteBlock(b, index)
     } else if (b.kind === MdBlockKind.TABLE && b.table !== undefined) {
-      this.markdownTable(b.table, index, this.tableColumnWidths(b.table, index, inQuote))
+      this.markdownTable(b.table, index, this.tableColumnWidths(b.table, index, inQuote), inQuote,
+        this.previewLinkGeneration)
     } else if (b.kind === MdBlockKind.MATH) {
       this.displayMath(b, index, this.typography?.textSize ?? Fs.BODY)
     } else if (b.kind === MdBlockKind.FOOTNOTES && b.children !== undefined) {
@@ -1374,6 +1377,7 @@ export struct MarkdownRenderer {
   private resetPreviewLinkFocus(): void {
     ++this.previewLinkGeneration;
     this.previewTableScrollers.clear();
+    this.focusedPreviewTable = '';
     this.previewLinkRows = undefined;
     this.previewLinkFrames = undefined;
     this.previewLinkAreas = undefined;
@@ -1851,6 +1855,10 @@ export struct MarkdownRenderer {
       'desktopMarkdownPreviewTableViewport-' + this.previewLinkFocusScope + '-' + index : '';
   }
 
+  private previewTableKeyboardId(index: string): string {
+    return this.previewTableViewportId(index) + '-keyboard-stop';
+  }
+
   private previewTableScroller(index: string): Scroller | undefined {
     if (!this.previewTableViewportId(index)) { return undefined; }
     const existing = this.previewTableScrollers.get(index);
@@ -1886,27 +1894,82 @@ export struct MarkdownRenderer {
     }));
   }
 
+  private isWidePreviewTable(columns: number, inQuote: boolean): boolean {
+    return !!this.previewLinkFocusScope && !this.streaming && columns >= 4 && !inQuote;
+  }
+
+  private setPreviewTableFocus(index: string, generation: number, focused: boolean): void {
+    if (!this.mounted || generation !== this.previewLinkGeneration) { return; }
+    const id = this.previewTableViewportId(index);
+    if (id && focused) { this.focusedPreviewTable = id; }
+    else if (this.focusedPreviewTable === id) { this.focusedPreviewTable = ''; }
+  }
+
+  private previewTableKey(event: KeyEvent, index: string, widths: number[], inQuote: boolean,
+    generation: number): boolean {
+    if (!this.mounted || generation !== this.previewLinkGeneration || !this.isWidePreviewTable(widths.length, inQuote) ||
+      this.focusedPreviewTable !== this.previewTableViewportId(index) || this.focusedPreviewLink ||
+      event.type !== KeyType.Down || (event.keyCode !== KeyCode.KEYCODE_DPAD_LEFT &&
+        event.keyCode !== KeyCode.KEYCODE_DPAD_RIGHT) || event.metaKey === 1 ||
+      event.getModifierKeyState?.(['Ctrl']) === true || event.getModifierKeyState?.(['Alt']) === true ||
+      event.getModifierKeyState?.(['Shift']) === true) { return false; }
+    const viewport = this.tableViewports.get(index);
+    const scroller = this.previewTableScrollers.get(index);
+    if (viewport === undefined || !Number.isFinite(viewport) || viewport <= 0 || scroller === undefined) { return false; }
+    try {
+      const delta = event.keyCode === KeyCode.KEYCODE_DPAD_LEFT ? -TABLE_KEYBOARD_SCROLL_STEP : TABLE_KEYBOARD_SCROLL_STEP;
+      scroller.scrollBy(delta, 0);
+      return true;
+    } catch (_) { return false; }
+  }
+
+  private tableViewportChanged(index: string, area: Area): void {
+    const width = Math.round(Number(area.width));
+    if (width > 0 && width !== this.tableViewports.get(index)) {
+      const next = new Map<string, number>(this.tableViewports);
+      next.set(index, width);
+      this.tableViewports = next;
+    }
+  }
+
   @Builder
-  private markdownTable(table: MdTable, index: string, widths: number[]) {
-    Scroll(this.previewTableScroller(index)) {
-      Column() {
-        this.markdownTableRow(table.header, table.alignments, widths, 'desktopMarkdownTableHeader-' + index, true, index)
-        ForEach(table.rows, (row: MdTableCell[], rowIndex: number): void => {
-          this.markdownTableRow(row, table.alignments, widths, 'desktopMarkdownTableCell-' + index + '-' + rowIndex,
-            false, index)
-        }, (row: MdTableCell[], rowIndex: number): string => rowIndex + ':' + widths.join('/') + ':' +
-          row.map((cell: MdTableCell): string => cell.text).join('\u0001'))
-      }.alignItems(HorizontalAlign.Start)
-    }.width('100%').scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Auto).edgeEffect(EdgeEffect.None)
-      .key('desktopMarkdownTable-' + index).id(this.previewTableViewportId(index))
-      .onAreaChange((_previous: Area, area: Area): void => {
-        const width = Math.round(Number(area.width));
-        if (width > 0 && width !== this.tableViewports.get(index)) {
-          const next = new Map<string, number>(this.tableViewports);
-          next.set(index, width);
-          this.tableViewports = next;
-        }
-      })
+  private markdownTable(table: MdTable, index: string, widths: number[], inQuote: boolean, generation: number) {
+    if (this.isWidePreviewTable(widths.length, inQuote)) {
+      Stack({ alignContent: Alignment.TopStart }) {
+        // A sibling leaf keeps native Tab traversal into the Scroll children.
+        Text('')
+          .id(this.previewTableKeyboardId(index)).key(this.previewTableKeyboardId(index))
+          .width(1).height(1).position({ x: 0, y: 0 })
+          .focusable(true).focusOnTouch(false).hitTestBehavior(HitTestMode.None).accessibilityLevel('no')
+          .focusBox({ strokeWidth: LengthMetrics.vp(0) })
+          .onFocus((): void => { this.setPreviewTableFocus(index, generation, true); })
+          .onBlur((): void => { this.setPreviewTableFocus(index, generation, false); })
+          .onKeyPreIme((event: KeyEvent): boolean => this.previewTableKey(event, index, widths, inQuote, generation))
+        Scroll(this.previewTableScroller(index)) { this.markdownTableContent(table, index, widths) }
+          .width('100%').scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Auto).edgeEffect(EdgeEffect.None)
+          .key('desktopMarkdownTable-' + index).id(this.previewTableViewportId(index))
+          .outlineWidth(this.focusedPreviewTable === this.previewTableViewportId(index) ? 2 : 0)
+          .outlineColor($r('sys.color.ohos_id_color_activated'))
+          .onAreaChange((_previous: Area, area: Area): void => { this.tableViewportChanged(index, area); })
+      }.width('100%')
+    } else {
+      Scroll(this.previewTableScroller(index)) { this.markdownTableContent(table, index, widths) }
+        .width('100%').scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Auto).edgeEffect(EdgeEffect.None)
+        .key('desktopMarkdownTable-' + index).id(this.previewTableViewportId(index))
+        .onAreaChange((_previous: Area, area: Area): void => { this.tableViewportChanged(index, area); })
+    }
+  }
+
+  @Builder
+  private markdownTableContent(table: MdTable, index: string, widths: number[]) {
+    Column() {
+      this.markdownTableRow(table.header, table.alignments, widths, 'desktopMarkdownTableHeader-' + index, true, index)
+      ForEach(table.rows, (row: MdTableCell[], rowIndex: number): void => {
+        this.markdownTableRow(row, table.alignments, widths, 'desktopMarkdownTableCell-' + index + '-' + rowIndex,
+          false, index)
+      }, (row: MdTableCell[], rowIndex: number): string => rowIndex + ':' + widths.join('/') + ':' +
+        row.map((cell: MdTableCell): string => cell.text).join('\u0001'))
+    }.alignItems(HorizontalAlign.Start)
   }
 
   @Builder
