@@ -11,6 +11,7 @@
  */
 
 import { getArray, getNumber, getString, parseJson } from 'connection';
+import { DESKTOP_LOCALE_LABEL_BUDGET, DESKTOP_LOCALE_MAX_OPTIONS } from './DesktopLocaleProviderScript';
 
 /** 单条语言选项：id 为正式 BCP 47 标签，fallback 仅根语言 en 可缺省 */
 export interface DesktopLocaleOption {
@@ -28,8 +29,6 @@ export interface DesktopLocaleCatalog {
 }
 
 const FALLBACK_LOCALE: string = 'en';
-const MAX_OPTIONS: number = 256;
-const MAX_LABEL_LENGTH: number = 64;
 const MAX_TITLE_LENGTH: number = 80;
 const MAX_TAG_LENGTH: number = 35;
 const MAX_UNWRAP_DEPTH: number = 3;
@@ -110,7 +109,7 @@ function resolvesToFallbackLocale(start: string, byId: Map<string, DesktopLocale
   return false;
 }
 
-function readOption(item: Object): DesktopLocaleOption | undefined {
+function readOption(item: Object, remainingLabelBudget: number): DesktopLocaleOption | undefined {
   const rawId: string | undefined = getString(item, 'id');
   if (rawId === undefined) {
     return undefined;
@@ -120,11 +119,7 @@ function readOption(item: Object): DesktopLocaleOption | undefined {
     return undefined;
   }
   const rawLabel: string | undefined = getString(item, 'label');
-  if (rawLabel === undefined) {
-    return undefined;
-  }
-  const label: string | undefined = boundText(rawLabel, MAX_LABEL_LENGTH);
-  if (label === undefined) {
+  if (rawLabel === undefined || rawLabel.length > remainingLabelBudget || rawLabel.trim().length === 0) {
     return undefined;
   }
   const rawFallback: string | undefined = getString(item, 'fallback');
@@ -132,7 +127,7 @@ function readOption(item: Object): DesktopLocaleOption | undefined {
     if (id.trim().toLowerCase() !== FALLBACK_LOCALE) {
       return undefined;
     }
-    const rootOption: DesktopLocaleOption = { id: id, label: label };
+    const rootOption: DesktopLocaleOption = { id: id, label: rawLabel };
     return rootOption;
   }
   const fallback: string = rawFallback.trim();
@@ -142,7 +137,7 @@ function readOption(item: Object): DesktopLocaleOption | undefined {
   if (id.trim().toLowerCase() === FALLBACK_LOCALE && fallback.toLowerCase() !== FALLBACK_LOCALE) {
     return undefined;
   }
-  const option: DesktopLocaleOption = { id: id, label: label, fallback: fallback };
+  const option: DesktopLocaleOption = { id: id, label: rawLabel, fallback: fallback };
   return option;
 }
 
@@ -150,7 +145,7 @@ function readOption(item: Object): DesktopLocaleOption | undefined {
  * 解析实时语言目录。
  *
  * 返回 undefined 的典型情形：空串、非法 JSON、revision 非有限整数、active 不在
- * options 内、id 重复（大小写不敏感）、id/label/title 越界、fallback 成环、
+ * options 内、id 重复（大小写不敏感）、id/title 或目录标签总量越界、fallback 成环、
  * 以及非 en 条目无法归到 en。调用方据此安全回落到页面内既有 fallback。
  */
 export function parseDesktopLocaleCatalog(result: string): DesktopLocaleCatalog | undefined {
@@ -179,17 +174,19 @@ export function parseDesktopLocaleCatalog(result: string): DesktopLocaleCatalog 
     return undefined;
   }
   const rows: Object[] | undefined = getArray(root, 'options');
-  if (rows === undefined || rows.length === 0 || rows.length > MAX_OPTIONS) {
+  if (rows === undefined || rows.length === 0 || rows.length > DESKTOP_LOCALE_MAX_OPTIONS) {
     return undefined;
   }
 
   const options: DesktopLocaleOption[] = [];
   const byId: Map<string, DesktopLocaleOption> = new Map<string, DesktopLocaleOption>();
+  let remainingLabelBudget: number = DESKTOP_LOCALE_LABEL_BUDGET;
   for (let index: number = 0; index < rows.length; index++) {
-    const option: DesktopLocaleOption | undefined = readOption(rows[index]);
+    const option: DesktopLocaleOption | undefined = readOption(rows[index], remainingLabelBudget);
     if (option === undefined) {
       return undefined;
     }
+    remainingLabelBudget -= option.label.length;
     const key: string = option.id.toLowerCase();
     if (byId.has(key)) {
       return undefined;

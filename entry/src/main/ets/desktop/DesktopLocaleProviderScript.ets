@@ -1,4 +1,8 @@
 // Capture the bundled locale service at module activation and project its directory and title.
+export const DESKTOP_LOCALE_MAX_OPTIONS: number = 256;
+// Preserve the previous maximum total label length (256 options of 64 UTF-16 units).
+export const DESKTOP_LOCALE_LABEL_BUDGET: number = DESKTOP_LOCALE_MAX_OPTIONS * 64;
+
 // <dsh-locale-provider-script>
 export const DESKTOP_LOCALE_PROVIDER_SCRIPT: string = `(() => {
   'use strict';
@@ -6,9 +10,9 @@ export const DESKTOP_LOCALE_PROVIDER_SCRIPT: string = `(() => {
   var MODULE_ID = '@deepseek-ai/dsh-client-locale';
   var SETTINGS_NAMESPACE = 'settings.locale';
   var TITLE_KEY = 'language.title';
-  var MAX_OPTIONS = 256;
+  var MAX_OPTIONS = ${DESKTOP_LOCALE_MAX_OPTIONS};
   var MAX_ID = 35;
-  var MAX_LABEL = 64;
+  var LABEL_BUDGET = ${DESKTOP_LOCALE_LABEL_BUDGET};
   var MAX_TITLE = 80;
   var face = null;
   var fiber = null;
@@ -17,6 +21,34 @@ export const DESKTOP_LOCALE_PROVIDER_SCRIPT: string = `(() => {
 
   function text(value, limit) {
     return typeof value === 'string' && value.length > 0 && value.length <= limit;
+  }
+
+  function shortenLabel(label, limit) {
+    if (label.length <= limit) { return label; }
+    var trimmed = label.trim();
+    if (trimmed.length <= limit) { return trimmed; }
+    var end = limit - 1;
+    var last = trimmed.charCodeAt(end - 1);
+    if (last >= 0xd800 && last <= 0xdbff) { end--; }
+    return trimmed.slice(0, end) + '…';
+  }
+
+  function fitLabels(options, totalLength) {
+    if (totalLength <= LABEL_BUDGET) { return; }
+    // Reserve shorter labels before sharing the remaining space among longer labels.
+    var lengths = options.map(function (option) { return option.label.length; });
+    lengths.sort(function (left, right) { return left - right; });
+    var remaining = LABEL_BUDGET;
+    for (var index = 0; index < lengths.length; index++) {
+      var limit = Math.floor(remaining / (lengths.length - index));
+      if (lengths[index] > limit) {
+        for (var row = 0; row < options.length; row++) {
+          options[row].label = shortenLabel(options[row].label, limit);
+        }
+        return;
+      }
+      remaining -= lengths[index];
+    }
   }
 
   /* 只在 provide('locale', ...) 处调用：确认拿到的是真实 LocaleFace，而不是某个同形对象。 */
@@ -67,11 +99,14 @@ export const DESKTOP_LOCALE_PROVIDER_SCRIPT: string = `(() => {
     if (!text(state.active, MAX_ID)) { return '{"state":"weak"}'; }
     var active = state.active;
     var options = [];
-    var activeLabel = '';
+    var activeIndex = -1;
+    var labelLength = 0;
     for (var index = 0; index < state.locales.length; index++) {
       var row = state.locales[index];
       if (!row || typeof row !== 'object') { return '{"state":"weak"}'; }
-      if (!text(row.id, MAX_ID) || !text(row.label, MAX_LABEL)) { return '{"state":"weak"}'; }
+      if (!text(row.id, MAX_ID) || typeof row.label !== 'string' || row.label.trim().length === 0) {
+        return '{"state":"weak"}';
+      }
       var option = { id: row.id, label: row.label };
       if (typeof row.fallback === 'string') {
         if (!text(row.fallback, MAX_ID)) { return '{"state":"weak"}'; }
@@ -79,13 +114,15 @@ export const DESKTOP_LOCALE_PROVIDER_SCRIPT: string = `(() => {
       } else if (row.fallback !== undefined && row.fallback !== null) {
         return '{"state":"weak"}';
       }
-      if (row.id === active) { activeLabel = row.label; }
+      if (row.id === active) { activeIndex = options.length; }
+      labelLength += option.label.length;
       options.push(option);
     }
-    if (activeLabel.length === 0) { return '{"state":"weak"}'; }
+    if (activeIndex < 0) { return '{"state":"weak"}'; }
+    fitLabels(options, labelLength);
     var title = readTitle();
     if (title.length > MAX_TITLE) { return '{"state":"weak"}'; }
-    if (title.length === 0) { title = activeLabel; }
+    if (title.length === 0) { title = shortenLabel(options[activeIndex].label, MAX_TITLE); }
     return JSON.stringify({
       state: 'live', revision: revision, active: active, title: title, options: options
     });
