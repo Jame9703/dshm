@@ -157,9 +157,29 @@ interface MdDestination {
   end: number;
 }
 
-interface MdCodeLink {
+interface MdStyledLink {
   destination: MdDestination;
   parts: MdSpan[];
+}
+
+enum MdLinkStyle { BOLD, ITALIC, STRIKE }
+enum MdLinkNeighbor { WORD, SPACE, PUNCTUATION }
+
+interface MdLinkDelimiter {
+  start: number;
+  end: number;
+  marker: string;
+  canOpen: boolean;
+  canClose: boolean;
+}
+
+interface MdLinkEvent {
+  start: number;
+  end: number;
+  style?: MdLinkStyle;
+  opening?: boolean;
+  text?: string;
+  code?: boolean;
 }
 
 interface MdImageToken {
@@ -198,7 +218,9 @@ const REFERENCE_EDGE_SPACE: RegExp = new RegExp('^ | $', 'g');
 const FOOTNOTE_WHITESPACE: RegExp = new RegExp('[ \\t\\r\\n]');
 const MATH_FENCE: RegExp = new RegExp('^math(?:\\s|$)');
 const MAX_REFERENCE_LABEL: number = 999;
-const STRONG_LINK_LABEL_UNSUPPORTED = new RegExp("[\\\\\\[\\]\\x60_~$<>\\r\\n]");
+const DIRECT_LINK_LABEL_MARKUP = new RegExp('[*_~\\x60\\\\]');
+const LINK_LABEL_WHITESPACE = new RegExp('\\s');
+const LINK_LABEL_PUNCTUATION = new RegExp('[\\p{P}\\p{S}]', 'u');
 const CODE_LINK_LINE_BREAK = new RegExp('\\r\\n|\\r|\\n', 'g');
 const CODE_LINK_NON_SPACE = new RegExp('[^ ]');
 
@@ -386,41 +408,179 @@ function codeLinkValue(raw: string): string {
     value.slice(1, -1) : value;
 }
 
-function appendCodeLinkText(parts: MdSpan[], text: string): void {
-  if (!text) { return; }
-  const strong = strongLinkParts(text);
-  if (strong === undefined) { parts.push(span(text)); }
-  else { parts.push(...strong); }
+function linkLabelNeighbor(character: string): MdLinkNeighbor {
+  if (!character || LINK_LABEL_WHITESPACE.test(character)) { return MdLinkNeighbor.SPACE; }
+  return LINK_LABEL_PUNCTUATION.test(character) ? MdLinkNeighbor.PUNCTUATION : MdLinkNeighbor.WORD;
 }
 
-/** Locate the outer delimiter without interpreting any punctuation inside a matched code run. */
-function directCodeLinkAt(line: string, start: number): MdCodeLink | undefined {
+function isLinkAttentionMarker(character: string): boolean {
+  return character === '*' || character === '_' || character === '~';
+}
+
+function linkDelimiterOf(line: string, start: number, end: number, marker: string): MdLinkDelimiter {
+  // Micromark classifies the neighboring UTF-16 units, including the brackets of the enclosing label.
+  const previous = line.charAt(start - 1);
+  const next = line.charAt(end);
+  const before = linkLabelNeighbor(previous);
+  const after = linkLabelNeighbor(next);
+  const left = after === MdLinkNeighbor.WORD || (after === MdLinkNeighbor.PUNCTUATION && before !== MdLinkNeighbor.WORD) ||
+    (marker !== '~' && isLinkAttentionMarker(next));
+  const right = before === MdLinkNeighbor.WORD || (before === MdLinkNeighbor.PUNCTUATION && after !== MdLinkNeighbor.WORD) ||
+    (marker !== '~' && isLinkAttentionMarker(previous));
+  return { start, end, marker, canOpen: left && (marker !== '_' || before !== MdLinkNeighbor.WORD || !right),
+    canClose: right && (marker !== '_' || after !== MdLinkNeighbor.WORD || !left) };
+}
+
+function linkOpenerGroup(marker: string): number {
+  return marker === '*' ? 0 : marker === '_' ? 6 : 12;
+}
+
+function linkOpenerBucket(delimiter: MdLinkDelimiter): number {
+  const group = linkOpenerGroup(delimiter.marker);
+  return group === 12 ? group : group + (delimiter.canClose ? 3 : 0) + (delimiter.end - delimiter.start) % 3;
+}
+
+function usableLinkOpener(opener: MdLinkDelimiter, closer: MdLinkDelimiter): boolean {
+  const endSize = closer.end - closer.start;
+  const startSize = opener.end - opener.start;
+  // Two flanking runs that can also work in reverse must honor the rule of three.
+  return closer.marker === '~' || (!opener.canClose && !closer.canOpen) || endSize % 3 === 0 ||
+    (startSize + endSize) % 3 !== 0;
+}
+
+function nearestLinkOpener(buckets: MdLinkDelimiter[][], closer: MdLinkDelimiter): MdLinkDelimiter | undefined {
+  const group = linkOpenerGroup(closer.marker);
+  const end = group + (closer.marker === '~' ? 1 : 6);
+  let nearest: MdLinkDelimiter | undefined;
+  for (let bucket = group; bucket < end; bucket++) {
+    const openers = buckets[bucket];
+    const opener = openers[openers.length - 1];
+    if (opener !== undefined && (nearest === undefined || opener.start > nearest.start) && usableLinkOpener(opener, closer)) {
+      nearest = opener;
+    }
+  }
+  return nearest;
+}
+
+function resolveLinkDelimiters(delimiters: MdLinkDelimiter[], events: MdLinkEvent[]): void {
+  if (delimiters.length < 2) { return; }
+  const active: MdLinkDelimiter[] = [];
+  // Six buckets per attention marker store the reverse-flanking and remainder classes.
+  // Matching checks only these buckets, even for labels with many unused openers.
+  const buckets: MdLinkDelimiter[][] = [];
+  for (let index = 0; index < 13; index++) { buckets.push([]); }
+  for (const closer of delimiters) {
+    while (closer.canClose && closer.start < closer.end) {
+      const opener = nearestLinkOpener(buckets, closer);
+      if (opener === undefined) { break; }
+      // Delimiters left inside this pair cannot reach across its boundary.
+      while (active.length > 0) {
+        const previous = active[active.length - 1];
+        active.pop();
+        buckets[linkOpenerBucket(previous)].pop();
+        if (previous === opener) { break; }
+      }
+      const size = Math.min(2, opener.end - opener.start, closer.end - closer.start);
+      const style = opener.marker === '~' ? MdLinkStyle.STRIKE : size === 2 ? MdLinkStyle.BOLD : MdLinkStyle.ITALIC;
+      events.push({ start: opener.end - size, end: opener.end, style, opening: true });
+      events.push({ start: closer.start, end: closer.start + size, style, opening: false });
+      opener.end -= size;
+      closer.start += size;
+      if (opener.start < opener.end) {
+        active.push(opener);
+        buckets[linkOpenerBucket(opener)].push(opener);
+      }
+    }
+    if (closer.canOpen && closer.start < closer.end) {
+      active.push(closer);
+      buckets[linkOpenerBucket(closer)].push(closer);
+    }
+  }
+}
+
+/** Resolve GFM deletion first, then attention separately inside each deletion and in its enclosing text. */
+function resolveLinkLabelStyles(delimiters: MdLinkDelimiter[], events: MdLinkEvent[]): void {
+  const strikes: MdLinkEvent[] = [];
+  resolveLinkDelimiters(delimiters.filter((delimiter: MdLinkDelimiter): boolean => delimiter.marker === '~'), strikes);
+  strikes.sort((left: MdLinkEvent, right: MdLinkEvent): number => left.start - right.start);
+  const root: MdLinkDelimiter[] = [];
+  const scopes: MdLinkDelimiter[][] = [root];
+  let boundary = 0;
+  for (const delimiter of delimiters) {
+    if (delimiter.marker === '~') { continue; }
+    while (boundary < strikes.length && strikes[boundary].start < delimiter.start) {
+      if (strikes[boundary++].opening === true) { scopes.push([]); }
+      else { resolveLinkDelimiters(scopes[scopes.length - 1], events); scopes.pop(); }
+    }
+    scopes[scopes.length - 1].push(delimiter);
+  }
+  for (const scope of scopes) { resolveLinkDelimiters(scope, events); }
+  for (const strike of strikes) { events.push(strike); }
+}
+
+function styledLinkParts(line: string, start: number, end: number, events: MdLinkEvent[]): MdSpan[] {
   const parts: MdSpan[] = [];
+  const styles = [0, 0, 0];
   let cursor = start;
-  let textStart = start;
+  events.sort((left: MdLinkEvent, right: MdLinkEvent): number => left.start - right.start);
+  for (const event of events) {
+    push(parts, spanOf(line.slice(cursor, event.start), styles[MdLinkStyle.BOLD] > 0,
+      styles[MdLinkStyle.ITALIC] > 0, false, styles[MdLinkStyle.STRIKE] > 0, ''));
+    if (event.style !== undefined) { styles[event.style] += event.opening === true ? 1 : -1; }
+    else if (event.text !== undefined) {
+      push(parts, spanOf(event.text, styles[MdLinkStyle.BOLD] > 0, styles[MdLinkStyle.ITALIC] > 0,
+        event.code === true, styles[MdLinkStyle.STRIKE] > 0, ''));
+    }
+    cursor = event.end;
+  }
+  push(parts, spanOf(line.slice(cursor, end), styles[MdLinkStyle.BOLD] > 0,
+    styles[MdLinkStyle.ITALIC] > 0, false, styles[MdLinkStyle.STRIKE] > 0, ''));
+  return parts;
+}
+
+/** Tokenize one ordinary authored label, keeping code and punctuation escapes opaque to delimiter matching. */
+function directStyledLinkAt(line: string, start: number): MdStyledLink | undefined {
+  const events: MdLinkEvent[] = [];
+  const delimiters: MdLinkDelimiter[] = [];
+  let cursor = start;
+  let brackets = 0;
   while (cursor < line.length) {
     const ch = line.charAt(cursor);
-    if (ch === ']' && line.charAt(cursor + 1) === '(') {
+    const next = line.charAt(cursor + 1);
+    if (ch === ']' && brackets === 0 && next === '(') {
       const destination = inlineDestination(line, cursor + 1);
-      if (parts.length === 0 || destination === undefined || !destination.text) { return undefined; }
-      appendCodeLinkText(parts, line.slice(textStart, cursor));
-      return { destination, parts };
+      if (destination === undefined || !destination.text) { return undefined; }
+      resolveLinkLabelStyles(delimiters, events);
+      return events.length === 0 ? undefined : { destination, parts: styledLinkParts(line, start, cursor, events) };
     }
-    // Leave rich media, raw HTML, math and escaped label syntax to their existing routes.
-    if (ch === '[' || ch === ']' || ch === '\\' || ch === '$' || ch === '<') { return undefined; }
+    // Preserve the existing paths for rich labels and nested links/references.
+    if (ch === '$' || ch === '<') { return undefined; }
+    if (ch === '\\' && (next === '\r' || next === '\n')) { return undefined; }
+    if (ch === '[') {
+      if (next === '^' || (line.charAt(cursor - 1) === '!' && !escapedAt(line, cursor - 1))) { return undefined; }
+      brackets++;
+    } else if (ch === ']') {
+      if (brackets === 0 || next === '(' || next === '[') { return undefined; }
+      brackets--;
+    }
+    if (ch === '\\' && IMAGE_PUNCTUATION.test(next)) {
+      events.push({ start: cursor, end: cursor + 2, text: next });
+      cursor += 2;
+      continue;
+    }
     if (ch === '`') {
       const size = codeRunSize(line, cursor);
       const close = matchingCodeFence(line, cursor + size, size);
       if (close >= 0) {
-        appendCodeLinkText(parts, line.slice(textStart, cursor));
-        const piece = span(codeLinkValue(line.slice(cursor + size, close)));
-        piece.code = true;
-        parts.push(piece);
+        events.push({ start: cursor, end: close + size, text: codeLinkValue(line.slice(cursor + size, close)), code: true });
         cursor = close + size;
-        textStart = cursor;
-        continue;
-      }
-      cursor += size;
+      } else { cursor += size; }
+      continue;
+    }
+    if (isLinkAttentionMarker(ch)) {
+      const runStart = cursor++;
+      while (line.charAt(cursor) === ch) { cursor++; }
+      if (ch !== '~' || cursor - runStart === 2) { delimiters.push(linkDelimiterOf(line, runStart, cursor, ch)); }
       continue;
     }
     cursor++;
@@ -510,12 +670,12 @@ function parseInlineMedia(line: string, href: string, allowImages: boolean, defi
     // 链接：[文字](目标)
     if (c === '[' && (definitions === undefined || !allowImages || !line.startsWith('[![', i))) {
       const mid: number = line.indexOf('](', i + 1);
-      const codeLink = mid > 0 && line.slice(i + 1, mid).includes('`') ? directCodeLinkAt(line, i + 1) : undefined;
-      if (codeLink !== undefined) {
+      const styledLink = mid > 0 && DIRECT_LINK_LABEL_MARKUP.test(line.slice(i + 1, mid)) ? directStyledLinkAt(line, i + 1) : undefined;
+      if (styledLink !== undefined) {
         push(out, span(plain));
         plain = '';
-        pushAuthoredLinkParts(out, codeLink.parts, codeLink.destination.text);
-        i = codeLink.destination.end;
+        pushAuthoredLinkParts(out, styledLink.parts, styledLink.destination.text);
+        i = styledLink.destination.end;
         continue;
       }
       const destination = mid > 0 ? inlineDestination(line, mid + 1) : undefined;
@@ -526,10 +686,7 @@ function parseInlineMedia(line: string, href: string, allowImages: boolean, defi
         plain = '';
         const label = line.substring(i + 1, mid);
         const linkHref = destination?.text ?? line.substring(mid + 2, end - 1);
-        const strong = destination !== undefined && linkHref ? strongLinkParts(label) : undefined;
-        if (strong === undefined) {
-          pushInlineStyled(out, label, false, false, false, linkHref, definitions, footnotes, renderMath, true);
-        } else { pushAuthoredLinkParts(out, strong, linkHref); }
+        pushInlineStyled(out, label, false, false, false, linkHref, definitions, footnotes, renderMath, true);
         i = end;
         continue;
       }
@@ -577,28 +734,6 @@ function parseInlineMedia(line: string, href: string, allowImages: boolean, defi
     out.push(span(''));   // 空行也返回一个空片段：视图不必为"空数组"写特例
   }
   return out;
-}
-
-/** Parse only unambiguous, whitespace-delimited strong runs in an ordinary direct link label. */
-function strongLinkParts(label: string): MdSpan[] | undefined {
-  const pieces = label.split('**');
-  if (pieces.length < 3 || pieces.length % 2 === 0 || STRONG_LINK_LABEL_UNSUPPORTED.test(label)) { return undefined; }
-  const last = pieces.length - 1;
-  for (let index = 0; index <= last; index++) {
-    const piece = pieces[index];
-    if (piece.includes('*') || (piece.length === 0 && index > 0 && index < last)) { return undefined; }
-    if (index % 2 !== 0) {
-      const before = pieces[index - 1];
-      const after = pieces[index + 1];
-      if (piece.trim() !== piece || (before.length > 0 && before === before.trimEnd()) ||
-        (after.length > 0 && after === after.trimStart())) { return undefined; }
-    }
-  }
-  const parts: MdSpan[] = [];
-  for (let index = 0; index <= last; index++) {
-    if (pieces[index].length > 0) { parts.push(spanOf(pieces[index], index % 2 !== 0, false, false, false, '')); }
-  }
-  return parts;
 }
 
 function pushAuthoredLinkParts(out: MdSpan[], parts: MdSpan[], href: string): void {
