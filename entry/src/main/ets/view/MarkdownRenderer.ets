@@ -202,12 +202,23 @@ function markdownPreviewLinkedImageHref(span: MdSpan): string {
 function markdownPreviewLinkRanges(spans: MdSpan[], length: (span: MdSpan) => number,
   imageHref?: (span: MdSpan) => string): MarkdownPreviewLinkRange[] {
   const ranges: MarkdownPreviewLinkRange[] = [];
+  let authored: MarkdownPreviewLinkRange | undefined;
   let start = 0;
   for (let index = 0; index < spans.length; index++) {
     const span = spans[index];
     const end = start + length(span);
-    const href = markdownPreviewLinkHref(span) || imageHref?.(span) || '';
-    if (href && end > start) { ranges.push({ span: index, href: href, start: start, end: end }); }
+    const plainHref = markdownPreviewLinkHref(span);
+    const href = plainHref || imageHref?.(span) || '';
+    if (!href || end <= start) {
+      authored = undefined;
+    } else if (plainHref && span.linkContinue === true && span.linkStart !== true && authored !== undefined &&
+      authored.href === href && authored.end === start) {
+      authored.end = end;
+    } else {
+      const range: MarkdownPreviewLinkRange = { span: index, href: href, start: start, end: end };
+      ranges.push(range);
+      authored = plainHref && span.linkStart === true ? range : undefined;
+    }
     start = end;
   }
   return ranges;

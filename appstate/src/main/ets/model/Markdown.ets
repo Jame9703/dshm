@@ -55,6 +55,8 @@ export interface MdSpan {
   href: string;
   /** 显式链接的首个片段，用于保留相邻同地址链接的边界。 */
   linkStart?: boolean;
+  /** 同一显式文字链接的续接片段。 */
+  linkContinue?: boolean;
   image?: MdImage;
   footnote?: number;
   footnoteReturn?: boolean;
@@ -116,12 +118,14 @@ function push(out: MdSpan[], next: MdSpan): void {
     if (last.image === undefined && next.image === undefined && last.footnote === undefined && next.footnote === undefined &&
       last.math === undefined && next.math === undefined && next.linkStart !== true &&
       last.bold === next.bold && last.italic === next.italic && last.code === next.code
-      && last.strike === next.strike && last.href === next.href) {
+      && last.strike === next.strike && last.href === next.href &&
+      (last.linkContinue === next.linkContinue || (last.linkStart === true && next.linkContinue === true))) {
       const merged: MdSpan = {
         text: last.text + next.text, bold: last.bold, italic: last.italic,
         code: last.code, strike: last.strike, href: last.href,
       };
       if (last.linkStart === true) { merged.linkStart = true; }
+      if (last.linkContinue === true) { merged.linkContinue = true; }
       out[out.length - 1] = merged;
       return;
     }
@@ -189,6 +193,7 @@ const REFERENCE_EDGE_SPACE: RegExp = new RegExp('^ | $', 'g');
 const FOOTNOTE_WHITESPACE: RegExp = new RegExp('[ \\t\\r\\n]');
 const MATH_FENCE: RegExp = new RegExp('^math(?:\\s|$)');
 const MAX_REFERENCE_LABEL: number = 999;
+const STRONG_LINK_LABEL_UNSUPPORTED = new RegExp("[\\\\\\[\\]\\x60_~$<>\\r\\n]");
 
 function imageUnescape(value: string): string {
   let out = '';
@@ -455,9 +460,11 @@ function parseInlineMedia(line: string, href: string, allowImages: boolean, defi
       if (mid > 0 && end > mid) {
         push(out, span(plain));
         plain = '';
-        // 链接文字本身可以带强调（不做递归，只取纯文本 —— 一层足够）
-        pushInlineStyled(out, line.substring(i + 1, mid), false, false, false,
-          destination?.text ?? line.substring(mid + 2, end - 1), definitions, footnotes, renderMath, true);
+        const label = line.substring(i + 1, mid);
+        const linkHref = destination?.text ?? line.substring(mid + 2, end - 1);
+        if (destination === undefined || !pushStrongLinkLabel(out, label, linkHref)) {
+          pushInlineStyled(out, label, false, false, false, linkHref, definitions, footnotes, renderMath, true);
+        }
         i = end;
         continue;
       }
@@ -505,6 +512,33 @@ function parseInlineMedia(line: string, href: string, allowImages: boolean, defi
     out.push(span(''));   // 空行也返回一个空片段：视图不必为"空数组"写特例
   }
   return out;
+}
+
+/** Parse only unambiguous, whitespace-delimited strong runs in an ordinary direct link label. */
+function pushStrongLinkLabel(out: MdSpan[], label: string, href: string): boolean {
+  const pieces = label.split('**');
+  if (!href || pieces.length < 3 || pieces.length % 2 === 0 || STRONG_LINK_LABEL_UNSUPPORTED.test(label)) { return false; }
+  const last = pieces.length - 1;
+  for (let index = 0; index <= last; index++) {
+    const piece = pieces[index];
+    if (piece.includes('*') || (piece.length === 0 && index > 0 && index < last)) { return false; }
+    if (index % 2 !== 0) {
+      const before = pieces[index - 1];
+      const after = pieces[index + 1];
+      if (piece.trim() !== piece || (before.length > 0 && before === before.trimEnd()) ||
+        (after.length > 0 && after === after.trimStart())) { return false; }
+    }
+  }
+  let first = true;
+  for (let index = 0; index <= last; index++) {
+    if (pieces[index].length === 0) { continue; }
+    const part = spanOf(pieces[index], index % 2 !== 0, false, false, false, href);
+    if (first) { part.linkStart = true; }
+    else { part.linkContinue = true; }
+    push(out, part);
+    first = false;
+  }
+  return true;
 }
 
 function pushInlineStyled(out: MdSpan[], text: string, bold: boolean, italic: boolean, strike: boolean, href: string,
