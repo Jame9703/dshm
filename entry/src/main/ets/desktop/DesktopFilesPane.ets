@@ -15,7 +15,7 @@ import { DesktopHostActions, desktopHostProblem } from './DesktopHostActions';
 import { desktopMenuOptions } from './DesktopMenuOptions';
 import { DesktopFileSearchPreferencePatch, DesktopFileSearchRule } from './DesktopFileSearchModel';
 import { DesktopFileSearchPreferenceBook } from './DesktopFileSearchPreference';
-import { DesktopFileNameSpan } from './DesktopFileSearchResults';
+import { DesktopFileNameSpan, desktopWorkspaceRelativePath } from './DesktopFileSearchResults';
 import { DesktopFileNavigatorMode, desktopFileNavigatorBounds,
   desktopFileNavigatorMode, desktopFileNavigatorRelativePath } from './DesktopFileNavigatorModel';
 import { DESKTOP_FILE_REVEAL_PENDING, DesktopFileNavigator, DesktopFileNavigatorBook,
@@ -85,6 +85,27 @@ const FILE_MENU_ASSOCIATION_WAIT_MS: number = 300;
 const PREVIEW_LINES: number = 400;
 const FILE_ROW_HEIGHT: number = 34;
 const FILE_HEADER_HEIGHT: number = 42;
+const FILE_PATH_TOOLTIP_DELAY_MS: number = 350;
+const FILE_PATH_CONTROL = new RegExp('[\\x00-\\x1f\\x7f]');
+const FILE_PATH_SCHEME = new RegExp('^[A-Za-z][A-Za-z0-9+.-]*:');
+const FILE_PATH_DRIVE = new RegExp('^[A-Za-z]:[/\\\\]');
+const FILE_NAME_URL_SUFFIX = new RegExp('[?#].*$');
+
+function previewPathLeafStart(path: string): number {
+  return Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1;
+}
+
+function previewFilePath(path: string): string {
+  if (FILE_PATH_CONTROL.test(path) || path.startsWith('//')) { return ''; }
+  if (FILE_PATH_DRIVE.test(path) || path.startsWith('\\\\')) { return path; }
+  if (FILE_PATH_SCHEME.test(path)) { return ''; }
+  return path.startsWith('/') || desktopWorkspaceRelativePath(path) ? path : '';
+}
+
+function previewFallbackName(name: string): string {
+  const leaf = name.replace(FILE_NAME_URL_SUFFIX, '');
+  return previewPathLeafStart(leaf) === 0 && !FILE_PATH_CONTROL.test(leaf) && !FILE_PATH_SCHEME.test(leaf) ? leaf : '';
+}
 
 function imageName(name: string): boolean {
   return previewKindOf(name, 0) === PreviewKind.IMAGE || name.toLowerCase().endsWith('.bmp');
@@ -130,6 +151,8 @@ export struct DesktopFilesPane {
   @State private draftSearchRules: DesktopFileSearchRule[] = [];
   @State private emptyHintOpen: boolean = false;
   @State private selected?: DesktopFileNavigatorRow = undefined;
+  @State private previewPathHint: string = '';
+  private previewPathHintTimer: number = -1;
   @State private preview?: FilePreview = undefined;
   @State private htmlFile?: DesktopHtmlFile = undefined;
   @State private delimitedTable?: DesktopDelimitedTable = undefined;
@@ -332,6 +355,7 @@ export struct DesktopFilesPane {
   }
 
   private searchVisibilityChanged(): void {
+    if (!this.shown) { this.closePreviewPathHint(); }
     this.watchNavigator();
     this.fileOpenOriginChanged();
     if (this.shown && this.active && this.previewNeedsRefresh && this.selected !== undefined) {
@@ -476,6 +500,7 @@ export struct DesktopFilesPane {
   }
 
   private closePreview(): void {
+    this.closePreviewPathHint();
     this.invalidateFileOpen();
     this.previewUnpreviewable = false;
     this.stopDelimitedTask();
@@ -972,6 +997,58 @@ export struct DesktopFilesPane {
       { key: 'preview', path: file.path, name: file.name, directory: false };
   }
 
+  private previewHeadingPath(): string {
+    const file = this.selected;
+    if (file === undefined) { return ''; }
+    const resolved = previewFilePath(this.fileOpen?.path ?? '') || previewFilePath(this.previewPath);
+    const route = previewFilePath(file.path);
+    return resolved || (route ? (desktopFileContextCopyPath(this.fileRoot(), route) || route) : '');
+  }
+
+  private previewHeadingLabel(): string {
+    return this.previewHeadingPath() || previewFallbackName(this.selected?.name ?? '');
+  }
+
+  private previewHeadingDirectory(): string {
+    const label = this.previewHeadingLabel();
+    return label.slice(0, previewPathLeafStart(label));
+  }
+
+  private previewHeadingName(): string {
+    const label = this.previewHeadingLabel();
+    return label.slice(previewPathLeafStart(label));
+  }
+
+  private fileHeadingAccessibilityText(): string {
+    const label = this.previewHeadingLabel() || (this.selected === undefined ? this.headerFileTarget().name : '');
+    return label || (this.getUIContext().getHostContext()?.resourceManager
+      .getStringSync($r('app.string.desktop_dock_file_tab')) ?? '');
+  }
+
+  private closePreviewPathHint(): void {
+    if (this.previewPathHintTimer !== -1) {
+      clearTimeout(this.previewPathHintTimer);
+      this.previewPathHintTimer = -1;
+    }
+    this.previewPathHint = '';
+  }
+
+  private hoverPreviewPath(hovered: boolean): void {
+    this.closePreviewPathHint();
+    const selected = this.selected;
+    if (!hovered || selected === undefined || !this.active || !this.shown ||
+      this.fileMenuRequestKey || this.fileMenu !== undefined) { return; }
+    const host = this.host;
+    const session = this.sessionId;
+    this.previewPathHintTimer = setTimeout((): void => {
+      this.previewPathHintTimer = -1;
+      if (this.active && this.shown && this.host === host && this.sessionId === session &&
+        this.selected?.path === selected.path && !this.fileMenuRequestKey && this.fileMenu === undefined) {
+        this.previewPathHint = this.previewHeadingPath();
+      }
+    }, FILE_PATH_TOOLTIP_DELAY_MS);
+  }
+
   private fileMenuCurrent(target: WorkspaceFileMenuTarget, serial: number, session: string,
     root: string, host: DesktopHostActions | undefined): boolean {
     return serial === this.fileMenuSerial && this.active && this.shown &&
@@ -994,6 +1071,7 @@ export struct DesktopFilesPane {
     if (!this.active || !this.shown || !this.sessionId || this.fileMenuRequestKey === target.key ||
       (target.key === 'root' && !this.fileRoot())) { return; }
     this.cancelFileMenu();
+    if (target.key === 'preview') { this.closePreviewPathHint(); }
     this.fileMenuRequestKey = target.key;
     if (rowFocusId !== undefined) {
       this.navigatorFocusRevision++;
@@ -1289,22 +1367,58 @@ export struct DesktopFilesPane {
   }
 
   @Builder
+  private PreviewPathLabel() {
+    Text() {
+      if (this.previewHeadingDirectory()) {
+        Span(this.previewHeadingDirectory()).fontColor($r('sys.color.font_secondary'))
+      }
+      Span(this.previewHeadingName()).fontColor($r('sys.color.font_primary')).fontWeight(FontWeight.Medium)
+    }.key('desktopFilePreviewPathLabel').layoutWeight(1).fontSize(14).maxLines(1)
+      .textOverflow({ overflow: TextOverflow.Ellipsis }).ellipsisMode(EllipsisMode.START)
+  }
+
+  @Builder
+  private PreviewPathHint() {
+    Text(this.previewPathHint).key('desktopFilePreviewPathTooltip').fontSize(12)
+      .wordBreak(WordBreak.BREAK_ALL).constraintSize({ maxWidth: 360 })
+      .maxLines(8).textOverflow({ overflow: TextOverflow.Ellipsis })
+      .fontColor($r('sys.color.font_primary')).padding({ left: 10, right: 10, top: 6, bottom: 6 })
+      .accessibilityLevel('no').hitTestBehavior(HitTestMode.None)
+  }
+
+  @Builder
   private FileContextHeading() {
     Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
       Row() {
-        Text(this.selected?.name || this.headerFileTarget().name || $r('app.string.desktop_dock_file_tab'))
-          .fontSize(14).fontWeight(FontWeight.Medium).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        if (this.selected !== undefined && this.previewHeadingLabel()) {
+          this.PreviewPathLabel()
+        } else {
+          Text((this.selected === undefined ? this.headerFileTarget().name : '') || $r('app.string.desktop_dock_file_tab'))
+            .fontSize(14).fontWeight(FontWeight.Medium).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
       }.width('100%')
     }.layoutWeight(1).height(FILE_HEADER_HEIGHT).padding(0).borderRadius(8)
       .focusable(true).tabIndex(0).focusOnTouch(false)
       .key('desktopFileContextHeading-' + this.headerFileTarget().key)
-      .onClick((): void => { this.showFileMenu(this.headerFileTarget(), { x: 0, y: 0 }); })
+      .accessibilityText(this.fileHeadingAccessibilityText())
+      .onHover((hovered: boolean): void => { this.hoverPreviewPath(hovered); })
+      .onClick((): void => {
+        this.closePreviewPathHint();
+        this.showFileMenu(this.headerFileTarget(), { x: 0, y: 0 });
+      })
       .onMouse((event: MouseEvent): void => { this.fileMenuMouse(event, this.headerFileTarget(), FILE_HEADER_HEIGHT); })
       .onKeyEvent((event: KeyEvent): boolean => this.fileMenuKey(event, this.headerFileTarget()))
       .priorityGesture(LongPressGesture({ duration: 420 }).allowedTypes([SourceTool.Finger, SourceTool.Pen])
         .onAction((event: GestureEvent): void => { this.fileMenuTouch(event, this.headerFileTarget(), FILE_HEADER_HEIGHT); }))
       .bindContextMenu(this.fileMenu !== undefined && this.fileMenu.target.key === this.headerFileTarget().key,
         this.FileContextMenu(), this.fileContextOptions(this.headerFileTarget().key))
+      .bindPopup(this.previewPathHint.length > 0 && this.previewPathHint === this.previewHeadingPath() &&
+        this.shown && !this.fileMenuRequestKey && this.fileMenu === undefined, {
+        builder: this.PreviewPathHint(), placement: Placement.BottomLeft, targetSpace: 6,
+        enableArrow: false, focusable: false, mask: false, autoCancel: false,
+        systemMaterial: desktopMenuOptions(Placement.BottomLeft).systemMaterial,
+        onStateChange: (event): void => { if (!event.isVisible) { this.closePreviewPathHint(); } }
+      })
   }
 
   @Builder
