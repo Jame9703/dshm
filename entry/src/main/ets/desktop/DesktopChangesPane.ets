@@ -379,7 +379,7 @@ export struct DesktopChangesPane {
             Image($r('app.media.dsh_cordis_inspect_outline')).width(15).height(15).supportSvg2(true)
               .draggable(false).accessibilityLevel('no')
           }
-          .id('desktopReviewOpenFile').width(28).height(28).padding(0).borderRadius(7).enabled(!this.loading)
+          .id('desktopReviewOpenFile').width(28).height(28).padding(0).borderRadius(7)
           .accessibilityText(this.reviewCopy().openFileName.replace('{name}', this.selectedFile()?.display ?? ''))
           .accessibilityDescription(this.reviewCopy().openFileHint)
           .bindTips(this.reviewCopy().openFileHint, REVIEW_TOOL_TIPS).onClick((): void => { this.openFile(); })

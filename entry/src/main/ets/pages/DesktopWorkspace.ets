@@ -180,11 +180,17 @@ const DOCK_HANDLE_WIDTH: number = 7;
 const DOCK_MIN_WIDTH: number = 220;
 const DOCK_SPLIT_MIN_WIDTH: number = 540;
 const DOCK_TAB_TITLE_HEIGHT: number = 28;
+const DOCK_TAB_DRAG_DISTANCE: number = 8;
 
 interface DesktopDockTabTarget {
   session: string;
   pane: number;
   tab: string;
+}
+
+interface DesktopDockPrimaryPress extends DesktopDockTabTarget {
+  x: number;
+  y: number;
 }
 
 interface DesktopDockTabContext extends DesktopDockTabTarget {
@@ -384,6 +390,7 @@ struct DesktopWorkspace {
   private sidebarSessionMenuOrigin?: Area;
   private dockDrag?: DesktopDockTabTarget;
   private dockMiddlePress?: DesktopDockTabTarget;
+  private dockPrimaryPress?: DesktopDockPrimaryPress;
   private dockDrop?: DesktopDockDrop;
   private dockPanActive: boolean = false;
   private readonly dockTabBounds = new Map<string, Area>();
@@ -4083,6 +4090,7 @@ struct DesktopWorkspace {
     if (!this.sessionId || layout === this.rightDock) { return; }
     const previous = this.rightDock;
     this.dockMiddlePress = undefined;
+    this.dockPrimaryPress = undefined;
     const edit = this.terminalRename;
     if (edit !== undefined && this.findTerminalRenameTab(layout, edit) === undefined) { this.terminalRename = undefined; }
     const menu = this.dockTabContext;
@@ -4242,6 +4250,7 @@ struct DesktopWorkspace {
 
   private clearDockGesture(): void {
     this.dockMiddlePress = undefined;
+    this.dockPrimaryPress = undefined;
     this.clearSessionDrag();
     this.endDockDrag(false);
     this.dockTabBounds.clear();
@@ -7068,7 +7077,43 @@ struct DesktopWorkspace {
     return true;
   }
 
+  private selectDockTab(pane: number, tab: string): void {
+    const dock = this.rightDock;
+    if (dock.expanded && dock.focus === pane && !dock.focusedFloat && dock.panes[pane]?.active === tab) { return; }
+    this.setDock(desktopDockSelect(dock, pane, tab));
+  }
+
+  private dockTabPrimaryMouse(event: MouseEvent, pane: number, tab: string): void {
+    if (event.action === MouseAction.Press) {
+      this.dockPrimaryPress = undefined;
+      if (event.button === MouseButton.Left) {
+        this.dockPrimaryPress = { session: this.sessionId, pane: pane, tab: tab, x: event.windowX, y: event.windowY };
+      }
+      return;
+    }
+    const press = this.dockPrimaryPress;
+    if (press === undefined) { return; }
+    const dx = event.windowX - press.x;
+    const dy = event.windowY - press.y;
+    const area = event.target.area;
+    if (press.session !== this.sessionId || press.pane !== pane || press.tab !== tab ||
+      dx * dx + dy * dy >= DOCK_TAB_DRAG_DISTANCE * DOCK_TAB_DRAG_DISTANCE ||
+      event.x < 0 || event.y < 0 || event.x >= Number(area.width) || event.y >= Number(area.height)) {
+      this.dockPrimaryPress = undefined;
+      return;
+    }
+    if (event.action !== MouseAction.Release) { return; }
+    this.dockPrimaryPress = undefined;
+    if (event.button === MouseButton.Left && (event.pressedButtons?.length ?? 0) === 0 &&
+      this.pageActive && this.panel === 'session' && this.rightDock.expanded && this.dockDrag === undefined &&
+      this.dockStoredTab(pane, tab) !== undefined) {
+      this.selectDockTab(pane, tab);
+    }
+  }
+
   private dockTabMouse(event: MouseEvent, pane: number, tab: string): void {
+    // The tab's priority gesture group can consume the Button mouse click.
+    this.dockTabPrimaryMouse(event, pane, tab);
     if (event.button === MouseButton.Middle) {
       if (event.action === MouseAction.Press) {
         this.dockMiddlePress = { session: this.sessionId, pane: pane, tab: tab };
@@ -7194,6 +7239,7 @@ struct DesktopWorkspace {
 
   private beginDockDrag(event: GestureEvent, index: number, tab: DesktopDockTab, moving: boolean): void {
     if (!moving && this.dockPanActive) { return; }
+    this.dockPrimaryPress = undefined;
     this.dockPanActive = moving;
     this.dockDrag = { session: this.sessionId, pane: index, tab: tab.id };
     if (index < 0) { this.beginFloatGesture(tab.id); }
@@ -7654,18 +7700,21 @@ struct DesktopWorkspace {
           }
         }.key('desktopDockTab-' + index + '-' + tab.id).height(DOCK_TAB_TITLE_HEIGHT).padding({ left: 7, right: 2 })
           .constraintSize({ maxWidth: 126 }).accessibilitySelected(this.rightDock.panes[index]?.active === tab.id)
-          .onClick((): void => { this.setDock(desktopDockSelect(this.rightDock, index, tab.id)); })
+          .onClick((): void => { this.selectDockTab(index, tab.id); })
           .onMouse((event: MouseEvent): void => { this.dockTabMouse(event, index, tab.id); })
           .onHover((hovered: boolean): void => {
             if (!hovered && this.dockMiddlePress?.pane === index && this.dockMiddlePress?.tab === tab.id) {
               this.dockMiddlePress = undefined;
+            }
+            if (!hovered && this.dockPrimaryPress?.pane === index && this.dockPrimaryPress?.tab === tab.id) {
+              this.dockPrimaryPress = undefined;
             }
           })
           .onKeyEvent((event: KeyEvent): boolean => this.dockTabKey(event, index, tab.id))
           .bindMenu(this.isDockTabContext(index, tab.id), this.dockTabMenu(index, tab),
             this.dockTabContextOptions(index, tab.id))
           .priorityGesture(GestureGroup(GestureMode.Parallel,
-            PanGesture({ direction: PanDirection.All, distance: 8 })
+            PanGesture({ direction: PanDirection.All, distance: DOCK_TAB_DRAG_DISTANCE })
               .onActionStart((event: GestureEvent): void => { this.beginDockDrag(event, index, tab, true); })
               .onActionUpdate((event: GestureEvent): void => { this.updateDockDrag(event); })
               .onActionEnd((event: GestureEvent): void => { this.updateDockDrag(event); this.endDockDrag(true); })
