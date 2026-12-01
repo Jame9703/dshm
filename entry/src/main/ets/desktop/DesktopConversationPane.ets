@@ -345,6 +345,7 @@ export struct DesktopConversationPane {
   private readonly sessionPanelSectionBounds: Map<DesktopSessionPanelSectionId, DesktopSessionPanelSectionBounds> = new Map();
   private readonly sessionPanelScroller: Scroller = new Scroller();
   private sessionPanelViewport?: Area;
+  private sessionPanelToggleArea?: Area;
   private sessionPanelPointerY: number = 0;
   private sessionPanelScrollDirection: number = 0;
   private sessionPanelScrollTimer: number = -1;
@@ -753,6 +754,24 @@ export struct DesktopConversationPane {
     this.sessionPanelOverlay = false;
     this.onSessionPanelBackChanged?.(undefined);
     if (restoreFocus) { this.sessionPanelFocus(SESSION_PANEL_TOGGLE_ID); }
+  }
+
+  private sessionPanelPointOutside(area: Area | undefined, x: number, y: number): boolean {
+    if (area === undefined) { return false; }
+    const left = Number(area.globalPosition.x);
+    const top = Number(area.globalPosition.y);
+    const width = Number(area.width);
+    const height = Number(area.height);
+    return Number.isFinite(left) && Number.isFinite(top) && Number.isFinite(width) && Number.isFinite(height) &&
+      width > 0 && height > 0 && (x < left || x > left + width || y < top || y > top + height);
+  }
+
+  private dismissSessionPanelForOutsidePress(x: number, y: number): void {
+    if (this.sessionPanelFloating() && this.sessionPanelDragSection === undefined &&
+      Number.isFinite(x) && Number.isFinite(y) && this.sessionPanelPointOutside(this.sessionPanelViewport, x, y) &&
+      this.sessionPanelPointOutside(this.sessionPanelToggleArea, x, y)) {
+      this.closeSessionPanelOverlay(false);
+    }
   }
 
   private toggleSessionPanel(): void {
@@ -3600,7 +3619,8 @@ export struct DesktopConversationPane {
         Row() {
           DesktopPlanModeChip({ sessionId: owner,
             active: this.snapshot?.sessionId === owner && this.snapshot?.planMode === true,
-            locked: this.busy || this.snapshot?.loading !== false || !this.composerControlsVisible(), onExit: this.onExitPlanMode })
+            locked: (this.busy && !this.promptSending()) || this.snapshot?.loading !== false ||
+              !this.composerControlsVisible(), onExit: this.onExitPlanMode })
         }.flexShrink(0).visibility(this.composerPlanActive() ? Visibility.Visible : Visibility.None)
           .onSizeChange((_old: SizeOptions, size: SizeOptions): void => {
             const width = Math.ceil(Number(size.width));
@@ -3904,6 +3924,7 @@ export struct DesktopConversationPane {
               .accessibilityText(!this.canShowSessionPanel() ? $r('app.string.desktop_session_environment_unavailable') :
                 this.sessionPanelShown() ? $r('app.string.desktop_session_environment_hide') :
                   $r('app.string.desktop_session_environment_show'))
+              .onAreaChange((_previous: Area, area: Area): void => { this.sessionPanelToggleArea = area; })
               .onClick((): void => { this.toggleSessionPanel(); })
           }
           Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
@@ -4243,8 +4264,15 @@ export struct DesktopConversationPane {
       this.ConversationContents()
       if (this.sessionPanelFloating()) {
         Blank().key('desktopSessionEnvironmentOutside').width('100%').height('100%')
-          .backgroundColor(Color.Transparent).hitTestBehavior(HitTestMode.Block)
-          .onClick((): void => { this.closeSessionPanelOverlay(); })
+          .backgroundColor(Color.Transparent).hitTestBehavior(HitTestMode.Transparent)
+          .onTouch((event: TouchEvent): void => {
+            if (event.type !== TouchType.Down) { return; }
+            const point = event.changedTouches[0];
+            if (point !== undefined) { this.dismissSessionPanelForOutsidePress(point.windowX, point.windowY); }
+          })
+          .onMouse((event: MouseEvent): void => {
+            if (event.action === MouseAction.Press) { this.dismissSessionPanelForOutsidePress(event.windowX, event.windowY); }
+          })
       }
       if (!this.embedded) {
         this.SessionPanel()
