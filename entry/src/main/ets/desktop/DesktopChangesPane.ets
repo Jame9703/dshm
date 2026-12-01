@@ -3,6 +3,7 @@ import {
   DesktopChangeTarget, DesktopDiff,
   DesktopDiffCell, DesktopDiffRow
 } from './DesktopArtifacts';
+import { DesktopArtifactFileOpenButton } from './DesktopArtifactFileOpenButton';
 import { DesktopHostActions } from './DesktopHostActions';
 import { desktopMenuOptions } from './DesktopMenuOptions';
 
@@ -29,6 +30,7 @@ export struct DesktopChangesPane {
   @Prop @Watch('onTarget') changeLocation: DesktopChangeLocation | undefined = undefined;
   @Prop @Watch('onTarget') target: DesktopChangeTarget | undefined = undefined;
   @Prop @Watch('onTarget') shown: boolean = false;
+  @Prop locale: string = 'en';
   onClose: () => void = (): void => {};
   onFile: (path: string, name: string, target: DesktopChangeTarget) => void =
     (_path: string, _name: string, _target: DesktopChangeTarget): void => {};
@@ -101,6 +103,24 @@ export struct DesktopChangesPane {
 
   private selectedFile(): DesktopChangedFile | undefined {
     return this.resolvedTarget()?.summary.files[this.selected];
+  }
+
+  private fileOpenTarget(): DesktopChangeTarget | undefined {
+    const target = this.resolvedTarget();
+    if (target === undefined || target.summary.applied === true || !target.sessionId || target.sequence < 0 ||
+      target.summary.files[this.selected] === undefined) { return undefined; }
+    return target;
+  }
+
+  @Builder
+  private FileOpenButton(target: DesktopChangeTarget | undefined) {
+    if (target !== undefined) {
+      DesktopArtifactFileOpenButton({
+        host: this.host, sessionId: target.sessionId, sequence: target.sequence, index: this.selected,
+        changed: true, locale: this.locale, shown: this.shown,
+        scope: 'changed-' + target.sequence + '-' + this.selected
+      })
+    }
   }
 
   private fileOptions(): MenuElement[] {
@@ -232,7 +252,7 @@ export struct DesktopChangesPane {
             SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(10).rotate({ angle: 90 })
           }.width('100%')
         }
-        .layoutWeight(1).borderRadius(7).padding({ left: 8, right: 5 })
+        .layoutWeight(1).borderRadius(7).padding({ left: 8, right: 5 }).id('desktopChangesFileSelector')
         .accessibilityDescription('选择要查看的文件').bindMenu(this.fileOptions(), desktopMenuOptions(Placement.BottomLeft))
         Button(this.split ? '单栏' : '双栏', { buttonStyle: ButtonStyleMode.TEXTUAL }).padding(5)
           .key('desktopDiffSplit').enabled(this.diff?.allowSplit === true)
@@ -244,6 +264,7 @@ export struct DesktopChangesPane {
         }
         .width(28).padding(0).enabled(this.selectedFile() !== undefined && !this.loading)
         .accessibilityText('在侧边栏打开整个文件').onClick((): void => { this.openFile(); })
+        this.FileOpenButton(this.fileOpenTarget())
         Button('×', { buttonStyle: ButtonStyleMode.TEXTUAL }).width(29).padding(0)
           .key('desktopCloseChanges').accessibilityText('关闭改动审阅').onClick(this.onClose)
       }

@@ -3062,6 +3062,7 @@ export struct DesktopConversationPane {
         directory: this.snapshot?.workingDirectory ?? this.sessionDirectory,
         canAddReference: this.subagentCanSend() && this.acceptsAttachments() && this.composerControlsVisible(),
         contentMaxWidth: this.transcriptContentWidth(), artifacts: item.artifacts, showCodeDiff: this.developerTools,
+        locale: this.sessionLocale,
         onFile: this.onArtifactFile, onFileAction: this.onArtifactAction,
         onReferenceAction: (owner: string, action: DesktopReferenceAction, path: string, name: string): void => {
           if (owner === this.sessionId && owner === this.snapshot?.sessionId && !this.showTrajectory) {

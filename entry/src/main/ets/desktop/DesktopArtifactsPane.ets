@@ -6,6 +6,7 @@ import {
   desktopAppliedSummary, DesktopChangedFile, DesktopChangeSummary, DesktopChangeTarget, DesktopDeliveredFile,
   DesktopTurnArtifacts
 } from './DesktopArtifacts';
+import { DesktopArtifactFileOpenButton } from './DesktopArtifactFileOpenButton';
 import { DesktopHostActions } from './DesktopHostActions';
 import { desktopMenuOptions } from './DesktopMenuOptions';
 import { DesktopFileContextAction, DesktopFileContextItem, desktopFileContextCopyPath,
@@ -33,6 +34,7 @@ export struct DesktopArtifactsPane {
   @Prop @Watch('dismissDeliveryContext') sessionId: string = '';
   @Prop @Watch('dismissDeliveryContext') directory: string = '';
   @Prop canAddReference: boolean = false;
+  @Prop locale: string = 'en';
   @Prop @Watch('reload') artifacts: DesktopTurnArtifacts | undefined = undefined;
   @Prop @Watch('reload') showCodeDiff: boolean = true;
   onFile: (path: string, name: string) => void = (_path: string, _name: string): void => {};
@@ -272,6 +274,10 @@ export struct DesktopArtifactsPane {
         }))
       .bindContextMenu(this.deliveryContext?.file.id === file.id, this.DeliveryMenu(), this.deliveryMenuOptions(file))
       .onClick((): void => { this.dismissDeliveryContext(); this.onFile(file.path, file.name); })
+      DesktopArtifactFileOpenButton({
+        host: this.host, sessionId: this.sessionId, sequence: file.sequence, index: file.index,
+        changed: false, locale: this.locale, shown: this.mounted, scope: 'presented-' + file.id
+      })
       Button('⋯', { buttonStyle: ButtonStyleMode.TEXTUAL }).width(32).padding(0)
         .accessibilityDescription(`${file.name} 操作`).bindMenu(this.fileOptions(file), desktopMenuOptions(Placement.BottomRight))
     }

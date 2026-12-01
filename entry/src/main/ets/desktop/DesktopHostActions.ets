@@ -1,4 +1,4 @@
-import { Connection, getArray, getBoolean, getRecord, getString, RemoteFailure, RpcCancellation, rpcFail } from 'connection';
+import { Connection, getArray, getBoolean, getField, getRecord, getString, RemoteFailure, RpcCancellation, rpcFail } from 'connection';
 import type { DuplexStream, RpcResult, StreamSink } from 'connection';
 import { argsFor, MODEL_CATALOG_ENDPOINT, REMOTE_ACCESS_FOLLOW_ENDPOINT, SKILLS_LIST_ENDPOINT, TIMELINE_EDIT_ROUTE } from 'dshcompat';
 import { desktopChangeSummary, DesktopChangeSummary } from './DesktopArtifacts';
@@ -10,6 +10,14 @@ import { COT_TRANSLATION_LIMITS_ENDPOINT } from './DesktopCotTranslationSettings
 
 import { desktopFileAssociationKey, desktopFileOpenApplications } from './DesktopOpenInApp';
 import type { DesktopOpenInAppOption } from './DesktopOpenInApp';
+
+/** Settled outcome of one native artifact-open gesture. */
+export enum DesktopArtifactOpenOutcome {
+  SUCCESS,
+  FAILED,
+  UNAVAILABLE,
+  SKIPPED
+}
 
 const MAX_APPLICATION_ICONS: number = 34;
 const FILE_OPEN_DRIVE = new RegExp('^[A-Za-z]:');
@@ -43,6 +51,16 @@ export interface DesktopReasoningTranslationSetting {
   locale: string;
 }
 
+interface DesktopArtifactHostRequest {
+  origin: string;
+  value: Promise<boolean | undefined>;
+}
+
+interface DesktopArtifactHostAvailability {
+  origin: string;
+  available: boolean;
+}
+
 export class DesktopHostActions {
   private readonly connection: Connection;
   private remoteAccess?: DesktopRemoteAccessFeed;
@@ -65,6 +83,10 @@ export class DesktopHostActions {
   private reasoningTranslation?: DesktopReasoningTranslationSetting;
   private reasoningLimits?: Promise<RpcResult>;
   private readonly reasoningWatchers = new Set<() => void>();
+  private artifactHostRequest?: DesktopArtifactHostRequest;
+  private artifactHost?: DesktopArtifactHostAvailability;
+  private readonly artifactOpenRequests = new Map<string, Promise<DesktopArtifactOpenOutcome>>();
+  private readonly unavailableArtifactRoutes = new Map<string, string>();
 
   constructor(connection: Connection) {
     this.connection = connection;
@@ -274,6 +296,119 @@ export class DesktopHostActions {
     else if (application) { request['application'] = application; }
     const result = await this.call('session/openWorkspacePath', request, 15000, 32768, true).catch((): undefined => undefined);
     return result?.ok === true && getBoolean(result.value, 'opened') === true;
+  }
+
+  // ─────────────────────────── 交付物原生打开 ───────────────────────────
+
+  /** Configured Host origin (scheme, host and port) serving the fixed artifact routes. */
+  artifactOrigin(): string {
+    return this.connection.getConfig()?.baseUrl ?? '';
+  }
+
+  /**
+   * Read and cache strict stock desktop metadata for the current origin.
+   * Concurrent readers coalesce; an error, invalid metadata or a stale result
+   * leaves the cache empty so a later call retries. Only `available` is exposed.
+   */
+  artifactDesktop(): Promise<boolean | undefined> {
+    const origin: string = this.artifactOrigin();
+    const cached = this.artifactHost;
+    if (cached !== undefined && cached.origin === origin) { return Promise.resolve(cached.available); }
+    const pending = this.artifactHostRequest;
+    if (pending !== undefined && pending.origin === origin) { return pending.value; }
+    const value = this.loadArtifactDesktop(origin);
+    this.artifactHostRequest = { origin: origin, value: value };
+    return value;
+  }
+
+  private async loadArtifactDesktop(origin: string): Promise<boolean | undefined> {
+    try {
+      const result: RpcResult = await this.connection.readArtifactDesktop();
+      if (!result.ok || this.artifactOrigin() !== origin) { return undefined; }
+      const value = result.value;
+      const name: string | undefined = getString(value, 'name');
+      const available: boolean | undefined = getBoolean(value, 'available');
+      const manager: Object | undefined = getField(value, 'fileManager');
+      const managerText: string | undefined = getString(value, 'fileManager');
+      const validManager: boolean = manager === null || managerText === 'finder' ||
+        managerText === 'explorer' || managerText === 'directory';
+      if (name === undefined || available === undefined || !validManager) { return undefined; }
+      this.artifactHost = { origin: origin, available: available };
+      return available;
+    } catch (_) {
+      return undefined;
+    } finally {
+      if (this.artifactHostRequest?.origin === origin) { this.artifactHostRequest = undefined; }
+    }
+  }
+
+  /** Each mounted file control owns the cancellation of its association read. */
+  async artifactApplications(changed: boolean, sessionId: string, sequence: number, index: number,
+    cancellation?: RpcCancellation): Promise<DesktopOpenInAppOption[] | undefined> {
+    const origin = this.artifactOrigin();
+    const result = await this.connection.readArtifactApplications(changed, sessionId, sequence, index, cancellation)
+      .catch((): undefined => undefined);
+    return result?.ok === true && !cancellation?.cancelled && this.artifactOrigin() === origin ?
+      desktopFileOpenApplications(result.value) : undefined;
+  }
+
+  /**
+   * Open one verified file through the fixed authenticated route. A duplicate
+   * gesture for the exact same route is dropped and reported as SKIPPED.
+   */
+  openArtifactFile(changed: boolean, sessionId: string, sequence: number, index: number,
+    reveal: boolean, application: string = ''): Promise<DesktopArtifactOpenOutcome> {
+    if (this.artifactRouteUnavailable(changed, sessionId, sequence, index)) {
+      return Promise.resolve(DesktopArtifactOpenOutcome.UNAVAILABLE);
+    }
+    const key: string = this.artifactOrigin() + '|' + this.artifactRouteKey(changed, sessionId, sequence, index);
+    if (this.artifactOpenRequests.has(key)) {
+      return Promise.resolve(DesktopArtifactOpenOutcome.SKIPPED);
+    }
+    const task = this.performArtifactOpen(changed, sessionId, sequence, index, reveal, application);
+    this.artifactOpenRequests.set(key, task);
+    void task.then((): void => {
+      if (this.artifactOpenRequests.get(key) === task) { this.artifactOpenRequests.delete(key); }
+    });
+    return task;
+  }
+
+  private async performArtifactOpen(changed: boolean, sessionId: string, sequence: number, index: number,
+    reveal: boolean, application: string): Promise<DesktopArtifactOpenOutcome> {
+    const origin: string = this.artifactOrigin();
+    const result: RpcResult | undefined = await this.connection.requestArtifactOpen(
+      changed, sessionId, sequence, index, reveal, application).catch((): undefined => undefined);
+    if (this.artifactOrigin() !== origin) { return DesktopArtifactOpenOutcome.FAILED; }
+    if (result?.ok === true) { return DesktopArtifactOpenOutcome.SUCCESS; }
+    const status: number = result?.error?.httpStatus ?? 0;
+    if (status === 422) {
+      // Only the changed route's refusal is remembered; the presented card stays retryable.
+      if (changed) { this.rememberUnavailableArtifactRoute(changed, sessionId, sequence, index, origin); }
+      return DesktopArtifactOpenOutcome.UNAVAILABLE;
+    }
+    return DesktopArtifactOpenOutcome.FAILED;
+  }
+
+  /** Whether the owner has seen a 422 refusal for this exact changed-file route. */
+  artifactRouteUnavailable(changed: boolean, sessionId: string, sequence: number, index: number): boolean {
+    if (!changed) { return false; }
+    return this.unavailableArtifactRoutes.get(this.artifactRouteKey(changed, sessionId, sequence, index)) ===
+      this.artifactOrigin();
+  }
+
+  private rememberUnavailableArtifactRoute(changed: boolean, sessionId: string, sequence: number,
+    index: number, origin: string): void {
+    if (!changed) { return; }
+    const key: string = this.artifactRouteKey(changed, sessionId, sequence, index);
+    if (this.unavailableArtifactRoutes.size >= 256) {
+      const oldest = this.unavailableArtifactRoutes.keys().next();
+      if (!oldest.done) { this.unavailableArtifactRoutes.delete(oldest.value); }
+    }
+    this.unavailableArtifactRoutes.set(key, origin);
+  }
+
+  private artifactRouteKey(changed: boolean, sessionId: string, sequence: number, index: number): string {
+    return JSON.stringify([changed ? 'changes' : 'presented', sessionId, sequence, index]);
   }
 
   watch(endpoint: string, body: Record<string, Object>, sink: StreamSink): (() => void) | undefined {

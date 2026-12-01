@@ -29,6 +29,7 @@ import {
   RemoteFailure,
   rpcFail,
   rpcOk,
+  rpcOkVoid,
   RpcResult
 } from './RpcTypes';
 import { parseConnectionResponse, parseRemoteResult } from './Envelope';
@@ -41,6 +42,7 @@ import {
   DuplexStream,
   EventSink,
   HostConfig,
+  RpcCancellation,
   StreamSink
 } from './Types';
 import { util } from '@kit.ArkTS';
@@ -68,6 +70,33 @@ interface OpenInAppSnapshot {
 const OPEN_IN_APP_ID_PATTERN: RegExp = new RegExp('^[a-z][a-z0-9-]{0,39}$');
 /** Hard ceiling for one icon response, and therefore for its data URL payload. */
 const OPEN_IN_APP_ICON_LIMIT: number = 256 * 1024;
+
+/** Fixed, authenticated Host routes from the bundled deliverables contract. */
+const PRESENT_HOST_PATH: string = '/api/present.host';
+const PRESENT_OPEN_PATH: string = '/api/present.open';
+const CHANGES_OPEN_PATH: string = '/api/changes.open';
+/** Bounds for verified action coordinates and their bounded responses. */
+const ARTIFACT_SESSION_LIMIT: number = 256;
+const ARTIFACT_APPLICATION_LIMIT: number = 4096;
+const ARTIFACT_HOST_LIMIT: number = 64 * 1024;
+const ARTIFACT_APPLICATIONS_LIMIT: number = 2 * 1024 * 1024;
+const ARTIFACT_OPEN_LIMIT: number = 32768;
+
+/** Safe nonnegative integer coordinates; rejects NaN, infinity and negatives. */
+function artifactCoordinateValid(value: number): boolean {
+  return Number.isSafeInteger(value) && value >= 0;
+}
+
+/** Only sessionId, seq and index — no caller-supplied path or URL fragment. */
+function artifactQuery(sessionId: string, sequence: number, index: number): string {
+  return '?sessionId=' + encodeURIComponent(sessionId)
+    + '&seq=' + String(sequence) + '&index=' + String(index);
+}
+
+function artifactCoordinatesValid(sessionId: string, sequence: number, index: number): boolean {
+  return sessionId.length > 0 && sessionId.length <= ARTIFACT_SESSION_LIMIT &&
+    !sessionId.includes('\0') && artifactCoordinateValid(sequence) && artifactCoordinateValid(index);
+}
 
 const DEFAULT_TIMEOUT_MS: number = 30000;
 const DEFAULT_MUX_TIMEOUT_MS: number = 10000;
@@ -698,6 +727,109 @@ export class Connection {
     if (!reply.ok) { return reply; }
     const value = parseJson(typeof reply.value === 'string' ? reply.value : '');
     return value === undefined ? rpcFail(RemoteFailure.parse('宿主资源格式无效')) : rpcOk(value);
+  }
+
+  // ─────────────────────────── 交付物原生打开（固定认证路由） ───────────────────────────
+
+  /**
+   * Read desktop availability metadata from the fixed authenticated Host route.
+   * One request only: no redirects, no replay and no cookie mutation.
+   */
+  async readArtifactDesktop(): Promise<RpcResult> {
+    const address: HostAddress | undefined = this.address;
+    const auth: AuthSession | undefined = this.auth;
+    if (address === undefined || auth === undefined || !auth.hasCookie()) {
+      return rpcFail(RemoteFailure.carrier('未配置或未认证 Host'));
+    }
+    const outcome: HttpOutcome = await this.http.send(
+      address.baseUrl + PRESENT_HOST_PATH, address.authority, false, undefined,
+      this.options.defaultTimeoutMs, false, ARTIFACT_HOST_LIMIT, true, false, undefined, 0, true);
+    if (this.address !== address || this.auth !== auth || !this.auth?.hasCookie()) {
+      return rpcFail(RemoteFailure.carrier('Host 会话已变化'));
+    }
+    return this.artifactReadResult(outcome);
+  }
+
+  /**
+   * Read the applications offered for one verified file coordinate. `changed`
+   * selects the fixed changed-file route; no path or URL comes from the caller.
+   */
+  async readArtifactApplications(changed: boolean, sessionId: string, sequence: number, index: number,
+    cancellation?: RpcCancellation): Promise<RpcResult> {
+    if (cancellation?.cancelled) { return rpcFail(RemoteFailure.carrier('请求已取消')); }
+    if (!artifactCoordinatesValid(sessionId, sequence, index)) {
+      return rpcFail(new RemoteFailure(CLIENT_FAILURE_CODE, '无效的文件坐标', ''));
+    }
+    const address: HostAddress | undefined = this.address;
+    const auth: AuthSession | undefined = this.auth;
+    if (address === undefined || auth === undefined || !auth.hasCookie()) {
+      return rpcFail(RemoteFailure.carrier('未配置或未认证 Host'));
+    }
+    const path: string = changed ? CHANGES_OPEN_PATH : PRESENT_OPEN_PATH;
+    const outcome: HttpOutcome = await this.http.send(
+      address.baseUrl + path + artifactQuery(sessionId, sequence, index), address.authority,
+      false, undefined, this.options.defaultTimeoutMs, false, ARTIFACT_APPLICATIONS_LIMIT,
+      true, false, cancellation, 0, true);
+    if (cancellation?.cancelled) { return rpcFail(RemoteFailure.carrier('请求已取消')); }
+    if (this.address !== address || this.auth !== auth || !this.auth?.hasCookie()) {
+      return rpcFail(RemoteFailure.carrier('Host 会话已变化'));
+    }
+    return this.artifactReadResult(outcome);
+  }
+
+  /**
+   * Request the Host to open one verified file. The body is intentionally empty;
+   * the stock action parameters travel only in the bounded query string.
+   */
+  async requestArtifactOpen(changed: boolean, sessionId: string, sequence: number, index: number,
+    reveal: boolean, application: string): Promise<RpcResult> {
+    if (!artifactCoordinatesValid(sessionId, sequence, index)) {
+      return rpcFail(new RemoteFailure(CLIENT_FAILURE_CODE, '无效的文件坐标', ''));
+    }
+    let action: string = '';
+    if (reveal) {
+      action = '&action=reveal';
+    } else if (application.length > 0) {
+      if (application.length > ARTIFACT_APPLICATION_LIMIT || application.includes('\0')) {
+        return rpcFail(new RemoteFailure(CLIENT_FAILURE_CODE, '无效的应用标识', ''));
+      }
+      action = '&application=' + encodeURIComponent(application);
+    }
+    const address: HostAddress | undefined = this.address;
+    const auth: AuthSession | undefined = this.auth;
+    if (address === undefined || auth === undefined || !auth.hasCookie()) {
+      return rpcFail(RemoteFailure.carrier('未配置或未认证 Host'));
+    }
+    const path: string = changed ? CHANGES_OPEN_PATH : PRESENT_OPEN_PATH;
+    const url: string = address.baseUrl + path + artifactQuery(sessionId, sequence, index) + action;
+    // The stock fetch sends this POST without a body or JSON content header.
+    const outcome: HttpOutcome = await this.http.send(
+      url, address.authority, true, undefined, this.options.defaultTimeoutMs, false, ARTIFACT_OPEN_LIMIT,
+      true, false, undefined, 0, true);
+    if (this.address !== address || this.auth !== auth || !this.auth?.hasCookie()) {
+      return rpcFail(RemoteFailure.carrier('Host 会话已变化'));
+    }
+    if (!outcome.responded) {
+      return rpcFail(RemoteFailure.carrier(outcome.transportError ?? '未收到宿主响应'));
+    }
+    // The stock route acknowledges with exactly 204. Every other status,
+    // including 422, is a numeric HTTP rejection on RemoteFailure.
+    if (outcome.status !== 204) {
+      return rpcFail(new RemoteFailure('resource/http', `宿主返回 HTTP ${outcome.status}`, '', outcome.status));
+    }
+    return rpcOkVoid();
+  }
+
+  /** Shared GET handling for the two fixed JSON artifact routes. */
+  private artifactReadResult(outcome: HttpOutcome): RpcResult {
+    if (!outcome.responded) {
+      return rpcFail(RemoteFailure.carrier(outcome.transportError ?? '未收到宿主响应'));
+    }
+    if (outcome.status !== 200) {
+      return rpcFail(new RemoteFailure('resource/http', `宿主返回 HTTP ${outcome.status}`, '', outcome.status));
+    }
+    const value: Object | undefined = parseJson(outcome.body);
+    return value === undefined ? rpcFail(RemoteFailure.parse('宿主交付物响应格式无效')) : rpcOk(value);
   }
 
   readSessionMarkdown(sessionId: string): Promise<RpcResult> {

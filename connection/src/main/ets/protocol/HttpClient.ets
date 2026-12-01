@@ -68,10 +68,11 @@ export class HttpClient {
    */
   async send(url: string, authority: string, post: boolean, body: string | ArrayBuffer | undefined,
     timeoutMs: number, collectCookies: boolean, responseLimit?: number, sensitiveBody?: boolean,
-    byteAttachment: boolean = false, cancellation?: RpcCancellation, maxRedirects?: number): Promise<HttpOutcome> {
+    byteAttachment: boolean = false, cancellation?: RpcCancellation, maxRedirects?: number,
+    redactQuery: boolean = false): Promise<HttpOutcome> {
     const header: Record<string, string> = {};
     header['accept'] = byteAttachment ? 'multipart/form-data, application/json' : 'application/json, text/plain, */*';
-    if (post) {
+    if (post && body !== undefined) {
       header['content-type'] = body instanceof ArrayBuffer ? 'application/octet-stream' : 'application/json';
     }
     const cookie: string | undefined = this.jar.headerFor(authority);
@@ -102,7 +103,8 @@ export class HttpClient {
      * （此前几轮因"用了没导入的 hilog"把构建打挂过两次，这里避开该坑）。
      */
     if (!(body instanceof ArrayBuffer)) {
-      console.info(`DSHM-REQ ${post ? 'POST' : 'GET'} ${url}`
+      const loggedUrl: string = redactQuery ? url.split('?')[0].split('#')[0] : url;
+      console.info(`DSHM-REQ ${post ? 'POST' : 'GET'} ${loggedUrl}`
         + ` content-type=${header['content-type'] ?? '(none)'}`
         + ` cookie=${cookie === undefined ? '(none)' : `${cookie.length}B`}`
         + ` bodyLen=${body === undefined ? 0 : body.length}`
@@ -114,7 +116,20 @@ export class HttpClient {
       return reply;
     }
     const request: http.HttpRequest = http.createHttp();
+    let stopWatching: (() => void) | undefined;
+    let destroyed: boolean = false;
+    const destroyOnce = (): void => {
+      if (destroyed) { return; }
+      destroyed = true;
+      try { request.destroy(); } catch (_) {}
+    };
     try {
+      if (cancellation !== undefined) {
+        if (cancellation.cancelled) {
+          return { status: 0, body: '', responded: false, transportError: '请求已取消', rawCookies: '' };
+        }
+        stopWatching = cancellation.watch(destroyOnce);
+      }
       const options: http.HttpRequestOptions = {
         method: post ? http.RequestMethod.POST : http.RequestMethod.GET,
         header: header,
@@ -131,6 +146,9 @@ export class HttpClient {
         options.extraData = body;
       }
       const response: http.HttpResponse = await request.request(url, options);
+      if (cancellation?.cancelled) {
+        return { status: 0, body: '', responded: false, transportError: '请求已取消', rawCookies: '' };
+      }
       outcome = {
         status: response.responseCode as number,
         body: readBody(response),
@@ -151,11 +169,14 @@ export class HttpClient {
         status: 0,
         body: '',
         responded: false,
-        transportError: `code=${businessError.code} message=${businessError.message}`,
+        transportError: cancellation?.cancelled ? '请求已取消' :
+          `code=${businessError.code} message=${businessError.message}`,
         rawCookies: ''
       };
     } finally {
-      request.destroy();
+      // Single cleanup point: detach the watcher and destroy the request at most once.
+      stopWatching?.();
+      destroyOnce();
     }
     return outcome;
   }

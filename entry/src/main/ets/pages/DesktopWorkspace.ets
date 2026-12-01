@@ -7576,7 +7576,7 @@ struct DesktopWorkspace {
     } else {
       DesktopChangesPane({ host: this.data?.actions, sessionId: tab.sourceSessionId ?? this.sessionId,
         target: this.dockStoredTab(index, tab.id)?.changes, changeLocation: this.dockStoredTab(index, tab.id)?.changeLocation,
-        shown: this.dockTabShown(index, tab.id),
+        shown: this.dockTabShown(index, tab.id), locale: this.sessionMenuLanguage,
         onClose: (): void => this.closeDockTab(index, tab.id),
         onFile: (path: string, name: string, target: DesktopChangeTarget): void => {
           this.showChanges(target, tab.sourceSessionId ?? this.sessionId);
