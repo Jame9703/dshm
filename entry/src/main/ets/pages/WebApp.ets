@@ -207,11 +207,17 @@ interface WebContextMenuPanelParams {
 }
 
 interface WebActionMenu {
-  content: ComponentContent<WebContextMenuPanelParams>;
+  serial: number;
   requestId: number;
+  document: number;
+  host: string;
+  category: string;
+  items: WebContextMenuItem[];
+  placement: Placement;
+  material: uiMaterial.ImmersiveMaterial | undefined;
+  themeDark: boolean;
   action: number;
-  disposed: boolean;
-  started: boolean;
+  visible: boolean;
 }
 
 class WebActionMenuFrame extends FrameCallback {
@@ -6882,6 +6888,7 @@ struct WebApp {
 
   /** 预挂载的 Web 已经加载空页，宿主发布新地址时用已附着的控制器导航。 */
   private onLaunchUrlChanged(): void {
+    this.closeWebActionMenu();
     this.desktopWebDocument++;
     if (this.launchUrl.length > 0) {
       this.enterLoading();
@@ -7916,7 +7923,10 @@ struct WebApp {
   private webMenuClosed: boolean = true;
   private webMenuItemSelected: boolean = false;
   private webMenuPost: (() => void) | undefined = undefined;
+  @State private webActionMenuVisible: boolean = false;
   private webActionMenu: WebActionMenu | undefined = undefined;
+  private webActionMenuSerial: number = 0;
+  private webActionFocus: WebActionMenu | undefined = undefined;
   private desktopWebPicker: DesktopWebPicker = new DesktopWebPicker();
 
   private isWorkbenchMenuCaller(): boolean {
@@ -7969,39 +7979,28 @@ struct WebApp {
       if (material === undefined) {
         return false;
       }
-      const ui: UIContext = this.getUIContext();
       const lines: string[] = rows.split('\n');
       if (lines.length > 32 || lines.some((line: string): boolean => !/^[0-3][^\r\n]{1,80}$/.test(line))) {
         return false;
       }
+      const serial = ++this.webActionMenuSerial;
       const items: WebContextMenuItem[] = lines.map((line: string, index: number): WebContextMenuItem => {
         const flags: number = Number(line.charAt(0));
         return { label: line.slice(1), enabled: (flags & 1) === 0, selected: (flags & 2) !== 0,
-          run: (): void => this.selectWebActionMenuItem(id, index) };
+          run: (): void => this.selectWebActionMenuItem(serial, index) };
       });
-      const params: WebContextMenuPanelParams = { items: items, themeDark: this.themeMode === 'dark' };
-      const content = new ComponentContent<WebContextMenuPanelParams>(ui, wrapBuilder(WebContextMenuPanel), params);
-      const menu: WebActionMenu = { content: content, requestId: id, action: -1, disposed: false, started: false };
-      this.webActionMenu = menu;
-      const options: MenuOptions = {
+      const menu: WebActionMenu = {
+        serial: serial, requestId: id, document: this.desktopWebDocument,
+        host: this.launchUrl, category: category, items: items,
         placement: above ? Placement.TopLeft : Placement.BottomLeft,
-        systemMaterial: material,
-        onAppear: (): void => this.dirPickerBridge.writeDiagMarkerPublic('diag-webmenu', `${category} native appear`),
-        onDisappear: (): void => this.finishWebActionMenu(menu, menu.action)
+        material: material, themeDark: this.themeMode === 'dark',
+        action: -1, visible: false
       };
+      this.webActionFocus = undefined;
+      this.webActionMenu = menu;
       this.webActionAnchor = { x: x * this.lastWebAreaWidth, y: y * this.lastWebAreaHeight };
-      ui.postFrameCallback(new WebActionMenuFrame((): void => {
-        if (this.webActionMenu !== menu) return;
-        menu.started = true;
-        try {
-          ui.getPromptAction().openMenu(content, { id: 'dshm-web-action-anchor' }, options).catch((): void => {
-            this.dirPickerBridge.writeDiagMarkerPublic('diag-webmenu', `${category} native fallback`);
-            this.finishWebActionMenu(menu, -2);
-          });
-        } catch (e) {
-          this.finishWebActionMenu(menu, -2);
-        }
-      }));
+      this.webActionMenuVisible = true;
+      this.webActionMenuOpening(menu);
       return true;
     } catch (e) {
       if (this.webActionMenu !== undefined) {
@@ -8011,49 +8010,144 @@ struct WebApp {
     }
   }
 
-  private selectWebActionMenuItem(id: number, action: number): void {
-    const menu = this.webActionMenu;
-    if (menu === undefined || menu.requestId !== id || menu.action !== -1) {
+  private webActionMenuOwned(menu: WebActionMenu): boolean {
+    return this.webActionMenu === menu && menu.serial === this.webActionMenuSerial &&
+      menu.document === this.desktopWebDocument && menu.host === this.launchUrl;
+  }
+
+  private webActionMenuOptions(): CustomPopupOptions {
+    const menu: WebActionMenu | undefined = this.webActionMenu;
+    const options: CustomPopupOptions = {
+      builder: (): void => { if (menu !== undefined) { this.WebActionMenuBody(menu); } },
+      placement: menu === undefined ? Placement.BottomLeft : menu.placement,
+      enableArrow: false,
+      mask: false,
+      autoCancel: true,
+      focusable: true,
+      onWillDismiss: (action: DismissPopupAction): void => {
+        const current = menu;
+        if (current === undefined || !this.webActionMenuOwned(current)) {
+          action.dismiss();
+          return;
+        }
+        this.webActionMenuWillDismiss(current, action);
+      },
+      onStateChange: (event: PopupStateChangeParam): void => {
+        const current = menu;
+        if (current === undefined || !this.webActionMenuOwned(current)) { return; }
+        this.webActionMenuState(current, event);
+      }
+    };
+    if (menu !== undefined && menu.material !== undefined) { options.systemMaterial = menu.material; }
+    return options;
+  }
+
+  @Builder
+  private WebActionMenuBody(menu: WebActionMenu) {
+    WithTheme({ colorMode: menu.themeDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT }) {
+      Menu() {
+        ForEach(menu.items, (item: WebContextMenuItem): void => {
+          MenuItem({ content: item.label })
+            .enabled(item.enabled !== false)
+            .selectIcon(item.selected === true)
+            .selected(item.selected === true)
+            .onChange((): void => { item.run(); })
+        }, (item: WebContextMenuItem, index: number): string => `${menu.serial}:${index}:${item.label}`)
+      }
+    }
+  }
+
+  private webActionMenuOpening(menu: WebActionMenu): void {
+    this.getUIContext().postDelayedFrameCallback(new WebActionMenuFrame((): void => {
+      if (!this.webActionMenuOwned(menu) || menu.visible) { return; }
+      this.dirPickerBridge.writeDiagMarkerPublic('diag-webmenu', menu.category + ' native fallback');
+      this.finishWebActionMenu(menu, -2);
+    }), 450);
+  }
+
+  private webActionMenuWillDismiss(menu: WebActionMenu, action: DismissPopupAction): void {
+    if (menu.action === -1) {
+      menu.action = action.reason === DismissReason.PRESS_BACK ? -3 :
+        action.reason === DismissReason.TOUCH_OUTSIDE ? -4 : -1;
+    }
+    action.dismiss();
+  }
+
+  private webActionMenuState(menu: WebActionMenu, event: PopupStateChangeParam): void {
+    if (event.isVisible) {
+      menu.visible = true;
+      this.dirPickerBridge.writeDiagMarkerPublic('diag-webmenu', menu.category + ' native appear');
       return;
     }
-    menu.action = action;
-    this.dirPickerBridge.writeDiagMarkerPublic('diag-webmenu', `native action menu select ${action}`);
-  }
-
-  private closeWebActionMenu(): void {
-    const menu = this.webActionMenu;
-    this.webActionMenu = undefined;
-    if (menu !== undefined && menu.action < 0) {
-      if (menu.started) this.dismissWebActionMenu(menu);
-      else this.finishWebActionMenu(menu, -1);
-    }
-  }
-
-  private dismissWebActionMenu(menu: WebActionMenu): void {
-    try {
-      this.getUIContext().getPromptAction().closeMenu(menu.content).catch((): void => {
-        this.finishWebActionMenu(menu, menu.action);
-      });
-    } catch (e) {
+    if (menu.visible || menu.action !== -1) {
       this.finishWebActionMenu(menu, menu.action);
     }
   }
 
-  private finishWebActionMenu(menu: WebActionMenu, action: number): void {
-    if (menu.disposed) {
-      return;
-    }
-    menu.disposed = true;
-    disposeOverlayContent(menu.content);
-    if (this.webActionMenu !== menu) {
-      return;
-    }
+  private selectWebActionMenuItem(serial: number, action: number): void {
+    const menu = this.webActionMenu;
+    if (menu === undefined || menu.serial !== serial || !this.webActionMenuOwned(menu) || menu.action !== -1) { return; }
+    const item = menu.items[action];
+    if (item === undefined || item.enabled === false) { return; }
+    menu.action = action;
+    this.dirPickerBridge.writeDiagMarkerPublic('diag-webmenu', 'native action menu select ' + action);
+    this.webActionMenuVisible = false;
+    this.getUIContext().postDelayedFrameCallback(new WebActionMenuFrame((): void => {
+      if (this.webActionMenuOwned(menu)) { this.finishWebActionMenu(menu, action); }
+    }), 450);
+  }
+
+  private closeWebActionMenu(): void {
+    // The caller changes or destroys the bound document.
     this.webActionMenu = undefined;
+    this.webActionMenuVisible = false;
+    this.webActionFocus = undefined;
+  }
+
+  private abandonWebActionFocus(): void {
+    const menu = this.webActionFocus;
+    if (menu === undefined) { return; }
+    this.webActionFocus = undefined;
+    this.notifyWebActionMenu(menu, -1);
+  }
+
+  private restoreWebFocus(menu: WebActionMenu, attempt: number): void {
+    this.getUIContext().postFrameCallback(new WebActionMenuFrame((): void => {
+      if (this.webActionFocus !== menu) { return; }
+      if (menu.serial !== this.webActionMenuSerial || !this.currentDesktopWebDocument(menu.host, menu.document)) {
+        this.webActionFocus = undefined;
+        return;
+      }
+      try {
+        this.getUIContext().getFocusController().requestFocus('dshm-web-view');
+      } catch (e) {
+        if (attempt < 2) { this.restoreWebFocus(menu, attempt + 1); return; }
+      }
+      if (this.webActionFocus !== menu) { return; }
+      this.webActionFocus = undefined;
+      this.notifyWebActionMenu(menu, -3);
+    }));
+  }
+
+  private finishWebActionMenu(menu: WebActionMenu, action: number): void {
+    if (!this.webActionMenuOwned(menu)) { return; }
+    this.webActionMenu = undefined;
+    this.webActionMenuVisible = false;
+    if (action === -3) {
+      this.webActionFocus = menu;
+      this.restoreWebFocus(menu, 0);
+      return;
+    }
+    this.notifyWebActionMenu(menu, action);
+  }
+
+  private notifyWebActionMenu(menu: WebActionMenu, action: number): void {
+    if (menu.serial !== this.webActionMenuSerial || !this.currentDesktopWebDocument(menu.host, menu.document)) { return; }
     try {
       this.controller.runJavaScript(`window.__DSHM_ACTION_MENU__?.finish(${menu.requestId}, ${action});`)
         .catch((): void => {});
     } catch (e) {
-      // 导航后旧文档可能已经销毁。
+      // The native window may have lost its Web controller during teardown.
     }
   }
 
@@ -8578,7 +8672,11 @@ struct WebApp {
           src: this.startupWebPrepared ? STARTUP_BLANK_URL : this.launchUrl,
           controller: this.controller
         })
-          .onTouch((event: TouchEvent): void => finishWebTouchFeedback(event, this.controller))
+          .id('dshm-web-view')
+          .onTouch((event: TouchEvent): void => {
+            if (event.type === TouchType.Down) { this.abandonWebActionFocus(); }
+            finishWebTouchFeedback(event, this.controller);
+          })
           .attributeModifier(WEB_CONTEXT_MENU_COMPAT)
           // 沉浸光感·混合承载（2026-11-17）：网页右键/长按菜单由应用侧接管，
           // openMenu 弹带 systemMaterial 的原生菜单（内容相关毛玻璃）。
@@ -8919,6 +9017,7 @@ struct WebApp {
         .position(this.webActionAnchor)
         .hitTestBehavior(HitTestMode.None)
         .id('dshm-web-action-anchor')
+        .bindPopup(this.webActionMenuVisible, this.webActionMenuOptions())
 
       // 启动等待画面（BOOTING **与 LOADING**）：品牌标（透明底 logo_dark）淡入后进入
       // 常驻呼吸循环，线性进度条推进，直到就绪/失败。

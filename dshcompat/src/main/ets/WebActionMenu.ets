@@ -16,6 +16,8 @@ export const WEB_ACTION_MENU_SHIM_JS: string = `(function () {
   var style;
   var current;
   var requestId = 0;
+  var interaction = 0;
+  var pending = null;
 
   function startCapture(entry) {
     var root = document.documentElement;
@@ -88,6 +90,54 @@ export const WEB_ACTION_MENU_SHIM_JS: string = `(function () {
     }
   }
 
+  // A scoped, action-free keydown at window. The stock window capture
+  // modality observer reads it as a navigation signal and exits on
+  // defaultPrevented, so no key or synthetic item click reaches the
+  // application document. This restores keyboard modality for hover-only
+  // controls when focus returns on a genuine Escape.
+  function modalitySignal() {
+    if (typeof KeyboardEvent !== 'function' || typeof window.dispatchEvent !== 'function') { return; }
+    try {
+      var event = new KeyboardEvent('keydown', {
+        key: 'ArrowDown', code: 'ArrowDown', bubbles: false, cancelable: true, composed: false
+      });
+      if (typeof event.preventDefault === 'function') { event.preventDefault(); }
+      window.dispatchEvent(event);
+    } catch (e) { /* Best effort: the return still works without the signal. */ }
+  }
+
+  function deliberateFocus(active, entry, menu) {
+    return active && active.isConnected && active !== entry.trigger && active !== document.body &&
+      active !== document.documentElement && !menu.node.contains(active);
+  }
+
+  function scheduleReturn(entry, menu) {
+    var ret = { revision: interaction };
+    pending = ret;
+    function owned() {
+      return pending === ret && ret.revision === interaction && !current && entry.trigger.isConnected &&
+        !deliberateFocus(document.activeElement, entry, menu);
+    }
+    requestAnimationFrame(function () {
+      if (!owned()) { if (pending === ret) { pending = null; } return; }
+      modalitySignal();
+      requestAnimationFrame(function () {
+        if (owned()) { focusTrigger(entry); }
+        if (pending === ret) { pending = null; }
+      });
+    });
+  }
+
+  function cancelReturn(event) {
+    if (event.isTrusted) {
+      interaction += 1;
+      pending = null;
+    }
+  }
+
+  document.addEventListener('pointerdown', cancelReturn, true);
+  document.addEventListener('keydown', cancelReturn, true);
+
   document.addEventListener('click', function (event) {
     if (!event.isTrusted || current || !(event.target instanceof Element)) { return; }
     var trigger = event.target.closest(menuTrigger);
@@ -101,6 +151,8 @@ export const WEB_ACTION_MENU_SHIM_JS: string = `(function () {
 
     var entry = { id: ++requestId, trigger: trigger, menu: null };
     current = entry;
+    interaction += 1;
+    pending = null;
     startCapture(entry);
     whenOpen(entry, function (menu) {
       var accepted = false;
@@ -131,7 +183,11 @@ export const WEB_ACTION_MENU_SHIM_JS: string = `(function () {
       if (!entry || entry.id !== id || !entry.menu) { return; }
       var menu = entry.menu;
       entry.menu = null;
-      if (!entry.trigger.isConnected) { current = null; return; }
+      if (!entry.trigger.isConnected) {
+        current = null;
+        pending = null;
+        return;
+      }
       var open = menu.node.isConnected && entry.trigger.getAttribute('aria-expanded') === 'true';
 
       if (action === -2 && open) {
@@ -139,10 +195,22 @@ export const WEB_ACTION_MENU_SHIM_JS: string = `(function () {
         current = null;
         return;
       }
-      if (action === -1) {
+      if (action === -4 || action === -1) {
+        // Genuine outside or programmatic close: dismiss a still-mounted
+        // source under its mask and leave focus alone, so another explicitly
+        // active control keeps it.
         if (open) { entry.trigger.click(); }
-        focusTrigger(entry);
         current = null;
+        return;
+      }
+      if (action === -3) {
+        // Genuine Escape: native has closed. Dismiss the source under its
+        // mask, switch modality for hover-only controls, then restore the
+        // exact live trigger once the close settles and the request is still
+        // owned.
+        if (open) { entry.trigger.click(); }
+        current = null;
+        scheduleReturn(entry, menu);
         return;
       }
       if (open) {

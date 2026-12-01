@@ -9,6 +9,17 @@ const touchSource = readFileSync(new URL('../dshcompat/src/main/ets/TouchFeedbac
 const touchLiteral = touchSource.match(/= (`[\s\S]+`);/)[1];
 
 function fixture(script, options = {}) {
+  class Event {
+    constructor(type, init = {}) {
+      this.type = type;
+      Object.assign(this, init);
+      this.defaultPrevented = false;
+    }
+    preventDefault() { if (this.cancelable !== false) { this.defaultPrevented = true; } }
+    stopPropagation() {}
+  }
+  class KeyboardEvent extends Event {}
+  class CustomEvent extends Event {}
   class Element {
     attrs = new Map();
     isConnected = true;
@@ -20,10 +31,18 @@ function fixture(script, options = {}) {
     getBoundingClientRect() { return { width: 120, left: 40, top: 50, bottom: 60 }; }
   }
   const root = new Element();
+  const body = new Element();
+  const other = new Element();
+  Element.prototype.contains = function (node) {
+    return node === this || this === root || this === body;
+  };
+  const docListeners = new Map();
+  const documentEvents = [];
+  const winListeners = new Map();
+  const windowEvents = [];
   const trigger = new Element();
   let menus = [];
   let style;
-  let onClick;
   let focusRestored = false;
   const frames = [];
   const calls = [];
@@ -35,7 +54,8 @@ function fixture(script, options = {}) {
     (category === 'account' && selector.includes('data-signed-out')) ||
     (category === 'sidebar' && selector.includes('panelRow')) ||
     (category === 'navigation' && selector.includes('viewsMore'))) ? trigger : null;
-  trigger.focus = () => { focusRestored = true; };
+  trigger.focus = () => { focusRestored = true; document.activeElement = trigger; };
+  other.focus = () => { document.activeElement = other; };
 
   function opacity(menu) {
     const capture = 'data-dshm-native-menu-capture';
@@ -90,19 +110,37 @@ function fixture(script, options = {}) {
   };
   const document = {
     documentElement: root,
+    body,
+    activeElement: body,
     head: { appendChild(value) { style = value; style.isConnected = true; } },
     createElement() { return { isConnected: false, textContent: '' }; },
     querySelectorAll() { return menus; },
     addEventListener(type, callback, capture) {
-      assert.equal(type, 'click');
-      assert.equal(capture, true);
-      onClick = callback;
+      assert.ok(capture === true || (capture && capture.capture === true),
+        'document listeners must register in the capture phase');
+      const list = docListeners.get(type) ?? [];
+      list.push(callback);
+      docListeners.set(type, list);
     }
   };
+  function fireDocument(type, event) {
+    documentEvents.push(event);
+    (docListeners.get(type) ?? []).slice().forEach(callback => callback(event));
+  }
   const window = {
     innerWidth: 200,
     innerHeight: 100,
     getComputedStyle: menu => ({ opacity: opacity(menu) }),
+    addEventListener(type, callback) {
+      const list = winListeners.get(type) ?? [];
+      list.push(callback);
+      winListeners.set(type, list);
+    },
+    dispatchEvent(event) {
+      windowEvents.push(event);
+      (winListeners.get(event.type) ?? []).slice().forEach(callback => callback(event));
+      return !event.defaultPrevented;
+    },
     __DSHM_BRIDGES__: {
       openWebActionMenu(id, x, y, category, rows, above) {
         calls.push({ id, x, y, category, rows, above, opacity: opacity(menus.at(-1)) });
@@ -113,7 +151,8 @@ function fixture(script, options = {}) {
   };
   window.top = window;
   runInNewContext(script, {
-    window, document, Element, location: { origin: 'http://127.0.0.1:3120' },
+    window, document, Element, Event, KeyboardEvent, CustomEvent,
+    location: { origin: 'http://127.0.0.1:3120' },
     requestAnimationFrame: fn => frames.push(fn)
   });
   return {
@@ -125,15 +164,30 @@ function fixture(script, options = {}) {
     },
     get menu() { return menus.at(-1); },
     get focused() { return focusRestored; },
+    get activeElement() { return document.activeElement; },
+    get trigger() { return trigger; },
+    get other() { return other; },
+    get id() { return calls.at(-1)?.id; },
+    get windowEvents() { return windowEvents; },
+    get documentEvents() { return documentEvents; },
+    setActive(element) { document.activeElement = element; },
     addUnrelated() {
       const unrelated = newMenu();
       unrelated.unrelated = true;
       menus.push(unrelated);
       return unrelated;
     },
-    open() { onClick({ isTrusted: true, target: trigger }); trigger.click(); },
-    draw() { frames.splice(0).forEach(callback => callback()); },
-    finish(action) { window.__DSHM_ACTION_MENU__.finish(calls.at(-1).id, action); }
+    open() { fireDocument('click', { isTrusted: true, target: trigger }); trigger.click(); },
+    pointerdown() { fireDocument('pointerdown', { isTrusted: true, target: other }); },
+    keydown() { fireDocument('keydown', { isTrusted: true, target: other, key: 'Escape' }); },
+    draw() {
+      let rounds = 0;
+      while (frames.length) {
+        assert.ok(rounds++ < 32, 'requestAnimationFrame did not settle');
+        frames.splice(0).forEach(callback => callback());
+      }
+    },
+    finish(action, id = calls.at(-1)?.id) { window.__DSHM_ACTION_MENU__.finish(id, action); }
   };
 }
 
@@ -182,7 +236,7 @@ function verify(template) {
   cancel.open();
   cancel.draw();
   cancel.finish(-1);
-  assert.equal(cancel.focused, true);
+  assert.equal(cancel.focused, false, 'programmatic close must not focus the trigger');
   assert.equal(cancel.menu, undefined);
   assert.equal(cancel.selections.length, 0);
 
@@ -195,6 +249,73 @@ function verify(template) {
     assert.equal(fallback.opacity(fallback.menu), '1', 'the Web fallback did not reappear');
     if (options.unsupported) { assert.equal(fallback.calls.length, 0); }
   }
+}
+
+function verifyReturn(template) {
+  const script = runInNewContext(template);
+
+  // Genuine Escape: the modality signal is window-only and pre-cancelled;
+  // focus lands on the exact trigger only after the queued frames settle.
+  const escape = fixture(script);
+  escape.open();
+  escape.draw();
+  escape.finish(-3);
+  assert.equal(escape.focused, false, 'Escape focus must wait for queued frames');
+  escape.draw();
+  assert.equal(escape.focused, true, 'Escape must restore focus to the exact trigger');
+  assert.equal(escape.activeElement, escape.trigger);
+  const signals = escape.windowEvents.filter(event => event.key === 'ArrowDown');
+  assert.equal(signals.length, 1, 'the navigation modality signal must be sent once');
+  assert.equal(signals[0].defaultPrevented, true, 'the modality signal must be pre-cancelled');
+  assert.equal(escape.documentEvents.filter(event => event.key === 'ArrowDown').length, 0,
+    'the modality signal must not reach the document');
+
+  // Outside and programmatic close: zero trigger focus, existing focus preserved.
+  for (const action of [-4, -1]) {
+    const closed = fixture(script);
+    closed.open();
+    closed.draw();
+    closed.setActive(closed.other);
+    closed.finish(action);
+    assert.equal(closed.focused, false, `action ${action} must not focus the trigger`);
+    assert.equal(closed.activeElement, closed.other, `action ${action} must preserve outside focus`);
+    assert.equal(closed.menu, undefined, `action ${action} must dismiss the source`);
+  }
+
+  // A different control already active keeps focus; Escape must not steal it.
+  const held = fixture(script);
+  held.setActive(held.other);
+  held.open();
+  held.draw();
+  held.finish(-3);
+  held.draw();
+  assert.equal(held.focused, false, 'Escape must not steal a deliberately active control');
+  assert.equal(held.activeElement, held.other);
+
+  // Newer trusted pointer, keyboard or menu request supersedes pending focus.
+  // Native disposal on a stale document generation is protected outside JS.
+  for (const newer of ['pointerdown', 'keydown', 'menu']) {
+    const superseded = fixture(script);
+    superseded.open();
+    superseded.draw();
+    superseded.finish(-3);
+    if (newer === 'menu') { superseded.open(); }
+    else { superseded[newer](); }
+    superseded.draw();
+    assert.equal(superseded.focused, false, `${newer} must supersede pending Escape focus`);
+  }
+
+  // Stale request IDs are ignored; the live request still completes.
+  const stale = fixture(script);
+  stale.open();
+  stale.draw();
+  const id = stale.id;
+  stale.finish(-3, id + 1);
+  stale.draw();
+  assert.equal(stale.focused, false, 'a stale request ID must not schedule focus');
+  assert.notEqual(stale.menu, undefined, 'a stale request ID must not dismiss the menu');
+  stale.finish(0, id);
+  assert.deepEqual(stale.selections, [{ index: 0, opacity: '0' }]);
 }
 
 function verifyTouch(template) {
@@ -247,16 +368,23 @@ function verifyTouch(template) {
 }
 
 verify(literal);
+verifyReturn(literal);
 verifyTouch(touchLiteral);
 if (process.argv.includes('--self-test')) {
-  for (const mutation of [
+  for (const [index, mutation] of [
     literal.replace('    startCapture(entry);\n    whenOpen(entry, function (menu)', '    whenOpen(entry, function (menu)'),
     literal.replace('        cover(menu);', ''),
     literal.replace('visibility: hidden !important;', ''),
-    literal.replace('        menu.node.removeAttribute(covered);', '')
-  ]) {
+    literal.replace('        menu.node.removeAttribute(covered);', ''),
+    literal.replace('      modalitySignal();\n      requestAnimationFrame(function () {', '      requestAnimationFrame(function () {'),
+    literal.replace('        scheduleReturn(entry, menu);', '        focusTrigger(entry);'),
+    literal.replace('    if (event.isTrusted) {\n      interaction += 1;', '    if (false) {\n      interaction += 1;'),
+    literal.replace('!deliberateFocus(document.activeElement, entry, menu)', 'true'),
+    literal.replace('      if (!entry || entry.id !== id || !entry.menu) { return; }', '      if (!entry || !entry.menu) { return; }'),
+    literal.replace('      if (action === -4 || action === -1) {', '      if (false) {')
+  ].entries()) {
     assert.notEqual(mutation, literal);
-    assert.throws(() => verify(mutation), assert.AssertionError);
+    assert.throws(() => { verify(mutation); verifyReturn(mutation); }, assert.AssertionError, `mutation ${index} escaped`);
   }
 }
-console.log('PASS Web action menu capture, retained masking, action replay, focus and fallback');
+console.log('PASS Web action menu capture, masking, replay, Escape/outside/programmatic focus and fallback');
