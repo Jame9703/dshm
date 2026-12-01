@@ -1,7 +1,10 @@
 import { projectSessionPage } from 'appstate';
-import { getBoolean, getNumber, getRecord, getString, parseJson } from 'connection';
+import { getBoolean, getNumber, getRecord, getString, parseJson, RemoteFailure, RpcResult, rpcFail, rpcOk } from 'connection';
 import { SESSION_EVENTS_ENDPOINT, SESSION_PAGE_ENDPOINT } from 'dshcompat';
 import type { DesktopHostActions } from './DesktopHostActions';
+
+export const DESKTOP_PLAN_INVALID_ADDRESS: string = 'plan/invalid-address';
+export const DESKTOP_PLAN_NOT_FOUND: string = 'plan/not-found';
 
 export interface DesktopPlanDocument {
   callId: string;
@@ -69,40 +72,62 @@ function findPlanMarkdown(records: Object[], callId: string, sequence?: number):
   return '';
 }
 
-export async function readDesktopPlan(host: DesktopHostActions, address: Object,
-  target: DesktopPlanDocument, isCurrent: () => boolean): Promise<string> {
-  if (!target.callId || !isCurrent()) { return ''; }
-  const sequence = target.sequence;
-  if (sequence !== undefined) {
-    if (!Number.isSafeInteger(sequence) || sequence < 0) { return ''; }
-    const result = await host.call(SESSION_PAGE_ENDPOINT, {
-      'address': address, 'throughSeq': sequence, 'maxMessages': 1
-    });
-    return result.ok && isCurrent() ?
-      findPlanMarkdown(projectSessionPage(result.value).records, target.callId, sequence) : '';
-  }
+function planNotFound(): RpcResult {
+  return rpcFail(new RemoteFailure(DESKTOP_PLAN_NOT_FOUND, '', ''));
+}
 
-  // The first history read fixes the cut for this exact invocation lookup.
-  const first = await host.call(SESSION_EVENTS_ENDPOINT, { 'address': address });
-  const throughSeq = getNumber(first.value, 'cursor');
-  if (!first.ok || !isCurrent() || throughSeq === undefined || !Number.isSafeInteger(throughSeq) || throughSeq < 0) {
-    return '';
+function planReadCancelled(): RpcResult {
+  return rpcFail(RemoteFailure.carrier(''));
+}
+
+export async function readDesktopPlan(host: DesktopHostActions, address: Object,
+  target: DesktopPlanDocument, isCurrent: () => boolean): Promise<RpcResult> {
+  if (!isCurrent()) { return planReadCancelled(); }
+  const sequence = target.sequence;
+  if (!target.callId || (sequence !== undefined && (!Number.isSafeInteger(sequence) || sequence < 0))) {
+    return rpcFail(new RemoteFailure(DESKTOP_PLAN_INVALID_ADDRESS, '', ''));
   }
-  let previousCut = throughSeq + 1;
-  let page = projectSessionPage(first.value);
-  while (isCurrent()) {
-    const markdown = findPlanMarkdown(page.records, target.callId);
-    if (markdown || !page.hasMore) { return markdown; }
-    const beforeSeq = getNumber(getRecord(page.records[0], 'event'), 'seq');
-    if (beforeSeq === undefined || !Number.isSafeInteger(beforeSeq) || beforeSeq <= 0 || beforeSeq >= previousCut) {
-      return '';
+  try {
+    if (sequence !== undefined) {
+      const result = await host.call(SESSION_PAGE_ENDPOINT, {
+        'address': address, 'throughSeq': sequence, 'maxMessages': 1
+      });
+      if (!isCurrent()) { return planReadCancelled(); }
+      if (!result.ok) { return result; }
+      const markdown = findPlanMarkdown(projectSessionPage(result.value).records, target.callId, sequence);
+      return markdown ? rpcOk(markdown) : planNotFound();
     }
-    previousCut = beforeSeq;
-    const result = await host.call(SESSION_PAGE_ENDPOINT, {
-      'address': address, 'throughSeq': throughSeq, 'beforeSeq': beforeSeq
-    });
-    if (!result.ok || !isCurrent()) { return ''; }
-    page = projectSessionPage(result.value);
+
+    // The first history read fixes the cut for this exact invocation lookup.
+    const first = await host.call(SESSION_EVENTS_ENDPOINT, { 'address': address });
+    if (!isCurrent()) { return planReadCancelled(); }
+    if (!first.ok) { return first; }
+    const throughSeq = getNumber(first.value, 'cursor');
+    if (throughSeq === undefined || !Number.isSafeInteger(throughSeq) || throughSeq < 0) {
+      return rpcFail(RemoteFailure.parse(''));
+    }
+    let previousCut = throughSeq + 1;
+    let page = projectSessionPage(first.value);
+    while (isCurrent()) {
+      const markdown = findPlanMarkdown(page.records, target.callId);
+      if (markdown) { return rpcOk(markdown); }
+      const beforeSeq = getNumber(getRecord(page.records[0], 'event'), 'seq');
+      if (!page.hasMore || beforeSeq === undefined) { return planNotFound(); }
+      if (!Number.isSafeInteger(beforeSeq) || beforeSeq <= 0 || beforeSeq >= previousCut) {
+        return rpcFail(RemoteFailure.parse(''));
+      }
+      previousCut = beforeSeq;
+      const result = await host.call(SESSION_PAGE_ENDPOINT, {
+        'address': address, 'throughSeq': throughSeq, 'beforeSeq': beforeSeq
+      });
+      if (!isCurrent()) { return planReadCancelled(); }
+      if (!result.ok) { return result; }
+      page = projectSessionPage(result.value);
+    }
+    return planReadCancelled();
+  } catch (error) {
+    if (!isCurrent()) { return planReadCancelled(); }
+    if (error instanceof RemoteFailure) { return rpcFail(error); }
+    return rpcFail(new RemoteFailure('plan/read-failed', error instanceof Error ? error.message : '', ''));
   }
-  return '';
 }

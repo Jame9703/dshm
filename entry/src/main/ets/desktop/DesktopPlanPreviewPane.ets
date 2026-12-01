@@ -1,6 +1,7 @@
 import { followSessionAddress, followSubagentAddress } from 'appstate';
 import { MarkdownRenderer } from '../view/MarkdownRenderer';
-import { desktopSubmittedPlanTitle, readDesktopPlan } from './DesktopPlan';
+import { DESKTOP_PLAN_INVALID_ADDRESS, DESKTOP_PLAN_NOT_FOUND, desktopSubmittedPlanTitle, readDesktopPlan } from './DesktopPlan';
+import { RemoteFailure } from 'connection';
 import type { DesktopPlanDocument } from './DesktopPlan';
 import type { DesktopSubagentEntry } from './DesktopSubagents';
 import type { DesktopHostActions } from './DesktopHostActions';
@@ -17,6 +18,7 @@ export struct DesktopPlanPreviewPane {
 
   @State private markdown: string = '';
   @State private loading: boolean = false;
+  @State private failure?: RemoteFailure = undefined;
   private loadedKey: string = '';
   private loadedHost?: DesktopHostActions;
   private revision: number = 0;
@@ -44,25 +46,46 @@ export struct DesktopPlanPreviewPane {
     this.loadedKey = '';
     this.loadedHost = undefined;
     const document = this.document;
-    if (document === undefined || !key || !this.shown) { return; }
+    if (!this.shown) { return; }
+    this.markdown = key ? (document?.markdown ?? '') : '';
+    this.loading = false;
+    this.failure = undefined;
+    if (document === undefined || !key) { return; }
     this.loadedKey = key;
     this.loadedHost = host;
     this.loading = !document.markdown && !!document.callId && host !== undefined;
-    this.markdown = document.markdown;
     if (!this.loading || host === undefined) { return; }
     const sessionId = this.sessionId;
     const child = this.child?.id === sessionId ? this.child : undefined;
     const address = child === undefined ? followSessionAddress(sessionId) : followSubagentAddress(child.parentId, child.id, child.mode);
     const isCurrent = (): boolean => revision === this.revision && this.host === host && this.documentKey() === key;
-    const markdown = await readDesktopPlan(host, address, document, isCurrent);
+    const result = await readDesktopPlan(host, address, document, isCurrent);
     if (!isCurrent()) { return; }
-    this.markdown = markdown;
     this.loading = false;
-    const title = desktopSubmittedPlanTitle(markdown);
+    const value = result.value;
+    if (!result.ok || typeof value !== 'string') {
+      this.failure = result.error ?? RemoteFailure.parse('');
+      return;
+    }
+    this.markdown = value;
+    const title = desktopSubmittedPlanTitle(value);
     if (title !== undefined) { this.onRecoveredTitle(sessionId, document, title); }
   }
 
+  private failureLine(): ResourceStr {
+    const failure = this.failure;
+    if (failure?.code === DESKTOP_PLAN_INVALID_ADDRESS) { return $r('app.string.desktop_plan_preview_invalid_address'); }
+    if (failure?.code === DESKTOP_PLAN_NOT_FOUND) { return $r('app.string.desktop_plan_preview_not_found'); }
+    return failure?.message ?? '';
+  }
+
+  private canRetry(): boolean {
+    const failure = this.failure;
+    return failure !== undefined && failure.code !== DESKTOP_PLAN_INVALID_ADDRESS && failure.code !== DESKTOP_PLAN_NOT_FOUND;
+  }
+
   private retry(): void {
+    if (!this.canRetry()) { return; }
     this.loadedKey = '';
     this.loadPlan();
   }
@@ -70,12 +93,26 @@ export struct DesktopPlanPreviewPane {
   build() {
     Column() {
       if (this.loading) {
-        LoadingProgress().width(24).height(24).margin(12).accessibilityText($r('app.string.desktop_plan_preview_loading'))
-      } else if (!this.markdown) {
-        Row({ space: 6 }) {
+        LoadingProgress().width(24).height(24).margin(12)
+          .key('desktopPlanPreviewLoading').id('desktopPlanPreviewLoading')
+          .accessibilityText($r('app.string.desktop_plan_preview_loading'))
+      } else if (this.failure !== undefined) {
+        Column({ space: 6 }) {
           Text($r('app.string.desktop_plan_preview_failed')).fontSize(13)
-          Button($r('app.string.desktop_plan_preview_retry'), { buttonStyle: ButtonStyleMode.TEXTUAL }).onClick((): void => { this.retry(); })
-        }.padding(12)
+            .key('desktopPlanPreviewFailure').id('desktopPlanPreviewFailure')
+          if (this.failure?.message || !this.canRetry()) {
+            Text(this.failureLine()).fontSize(13).fontColor($r('sys.color.font_secondary'))
+              .key('desktopPlanPreviewFailureDetail').id('desktopPlanPreviewFailureDetail')
+          }
+          if (this.canRetry()) {
+            Button($r('app.string.desktop_plan_preview_retry'), { buttonStyle: ButtonStyleMode.TEXTUAL })
+              .key('desktopPlanPreviewRetry').id('desktopPlanPreviewRetry').onClick((): void => { this.retry(); })
+          }
+        }.width('100%').alignItems(HorizontalAlign.Start).padding(12)
+      } else if (!this.markdown) {
+        Text(this.document?.reviewKey && !this.document?.callId ? $r('app.string.desktop_plan_preview_expired') :
+          $r('app.string.desktop_plan_preview_unavailable')).fontSize(13).padding(12)
+          .key('desktopPlanPreviewUnavailable').id('desktopPlanPreviewUnavailable')
       } else {
         Scroll() {
           Column() {

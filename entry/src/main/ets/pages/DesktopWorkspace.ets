@@ -7694,7 +7694,9 @@ struct DesktopWorkspace {
           } else {
             Row({ space: 4 }) {
               this.DockTitleIcon(tab.kind, 'desktopDockTabIcon-' + index + '-' + tab.id, tab.title)
-              Text(this.dockTabTitle(tab)).fontSize(12).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+              Text(this.dockTabTitle(tab.kind === DesktopDockKind.PLAN ?
+                this.dockStoredTab(index, tab.id) ?? tab : tab))
+                .fontSize(12).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
                 .fontColor($r('sys.color.font_primary'))
             }
           }
@@ -7922,7 +7924,9 @@ struct DesktopWorkspace {
               } else {
                 Row({ space: 4 }) {
                   this.DockTitleIcon(panel.tab.kind, 'desktopDockFloatIcon-' + panel.tab.id, panel.tab.title)
-                  Text(this.dockTabTitle(panel.tab)).fontSize(13).fontWeight(FontWeight.Medium).maxLines(1)
+                  Text(this.dockTabTitle(panel.tab.kind === DesktopDockKind.PLAN ?
+                    this.dockStoredTab(-1, panel.tab.id) ?? panel.tab : panel.tab))
+                    .fontSize(13).fontWeight(FontWeight.Medium).maxLines(1)
                     .textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor($r('sys.color.font_primary'))
                 }
               }

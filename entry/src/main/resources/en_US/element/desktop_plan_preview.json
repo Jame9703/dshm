@@ -30,7 +30,23 @@
     },
     {
       "name": "desktop_plan_preview_failed",
-      "value": "Could not load the plan"
+      "value": "Could not load plan"
+    },
+    {
+      "name": "desktop_plan_preview_invalid_address",
+      "value": "Invalid plan address"
+    },
+    {
+      "name": "desktop_plan_preview_not_found",
+      "value": "This plan was not found"
+    },
+    {
+      "name": "desktop_plan_preview_unavailable",
+      "value": "Plan preview is unavailable"
+    },
+    {
+      "name": "desktop_plan_preview_expired",
+      "value": "This temporary plan preview has expired. Reopen it from the pending review card."
     },
     {
       "name": "desktop_plan_preview_retry",
