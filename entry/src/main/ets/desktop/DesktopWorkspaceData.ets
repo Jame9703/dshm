@@ -147,6 +147,8 @@ export class DesktopWorkspaceData {
   private accountLocalePreference: string = 'system';
   private readonly initializedLoginAttempts = new Set<string>();
   private active: boolean = true;
+  private linkReady: boolean = false;
+  private readonly linkListeners = new Set<(ready: boolean) => void>();
   private workspaceReady: boolean = false;
   private sessionsReady: boolean = false;
   private sessionRefreshWaiters: (() => void)[] = [];
@@ -168,6 +170,22 @@ export class DesktopWorkspaceData {
   private browserInDock: boolean = true;
 
   opensLinksInDock(): boolean { return this.browserInDock; }
+
+  /** The mux and its event stream are live, so every remote stream can be opened now. */
+  linkAvailable(): boolean { return this.linkReady; }
+
+  /** Follow mux availability; the listener is told the current value immediately. */
+  watchLink(listener: (ready: boolean) => void): () => void {
+    this.linkListeners.add(listener);
+    listener(this.linkReady);
+    return (): void => { this.linkListeners.delete(listener); };
+  }
+
+  private setLink(ready: boolean): void {
+    if (this.linkReady === ready) { return; }
+    this.linkReady = ready;
+    for (const listener of Array.from(this.linkListeners)) { listener(ready); }
+  }
 
   constructor(listener: (snapshot: DesktopWorkspaceSnapshot) => void,
     onConversation: (snapshot: DesktopConversationSnapshot) => void,
@@ -206,6 +224,9 @@ export class DesktopWorkspaceData {
     this.interactions.setLocale(desktopAccountLocale());
     this.interactions.observeSidebarPending(onSidebarPending);
     this.connection.onStateChange((status: ConnectionState): void => {
+      // CONNECTED is published only once the event stream is live over an open
+      // mux, so this is the earliest point any remote stream can be opened.
+      this.setLink(status === ConnectionState.CONNECTED);
       if (this.active && status !== ConnectionState.CONNECTED) { this.remoteEventsEnded(); }
     });
     this.conversation = new DesktopConversation(this.connection, onConversation,
@@ -790,6 +811,7 @@ export class DesktopWorkspaceData {
 
   stop(): void {
     this.active = false;
+    this.setLink(false);
     this.actions.setReasoningTranslation();
     this.terminalRosters.dispose();
     this.terminalRetentions.dispose();

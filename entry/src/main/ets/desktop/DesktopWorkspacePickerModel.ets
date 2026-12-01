@@ -32,6 +32,8 @@ export interface DesktopWorkspacePickerSnapshot {
   loading: boolean;
   /** A directory pick or a session/workspace creation is in flight. */
   disabled: boolean;
+  /** The host currently grants the global directoryPicker/pick action. */
+  directoryAvailable: boolean;
 }
 
 function trailingPath(parts: string[], count: number): string {

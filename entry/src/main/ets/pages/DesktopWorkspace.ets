@@ -275,6 +275,12 @@ interface DesktopWorkspaceFolderScope {
   selection: number;
   panel: string;
   picker: boolean;
+  /**
+   * The directory-permission generation this operation started under. A revoke
+   * (even one followed by a re-grant) bumps it, so a result that comes back from
+   * the system picker later can never be committed under the new grant.
+   */
+  permission: number;
 }
 
 interface DesktopWorkspaceOpenNavigation {
@@ -431,6 +437,10 @@ struct DesktopWorkspace {
   private archivedAccessGeneration: number = 0;
   private archivedAccessTimer: number = -1;
   private stopArchivedAccess?: () => void;
+  private stopLinkWatch?: () => void;
+  /** The host currently grants `directoryPicker/pick`; owner answers after its baseline. */
+  @State private directoryAccessGranted: boolean = false;
+  private directoryAccessGeneration: number = 0;
   @State private archiveRequest: DesktopArchiveRequest | undefined = undefined;
   @State private workspaceRemoval?: DesktopWorkspaceGroup = undefined;
   @State private workspaceRemovalPending: boolean = false;
@@ -665,6 +675,8 @@ struct DesktopWorkspace {
     this.cordisRestore = undefined;
     this.scheduleRestore = undefined;
     this.pendingWorkspaceOpen = undefined;
+    this.stopLinkWatch?.();
+    this.stopLinkWatch = undefined;
     this.data?.stop();
     this.data = undefined;
     this.terminalCloseFailures = [];
@@ -840,6 +852,8 @@ struct DesktopWorkspace {
     this.cordisRestore = undefined;
     this.scheduleRestore = undefined;
     const previousOwner = this.data;
+    this.stopLinkWatch?.();
+    this.stopLinkWatch = undefined;
     previousOwner?.stop();
     this.data = undefined;
     this.sessionMenuLanguage = desktopWorkspaceMenuLanguage('system');
@@ -920,9 +934,6 @@ struct DesktopWorkspace {
       if (!this.ready && this.data !== undefined) { this.restoreTerminalHolds(this.data, host, snapshot); }
       this.ready = true;
       this.resumeWorkspaceOpen();
-      if (this.stopArchivedAccess === undefined && this.archivedAccessTimer < 0 && snapshot.sessions.length > 0) {
-        this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => { this.syncArchivedAccess(); }));
-      }
     }, (snapshot: DesktopConversationSnapshot): void => {
       const previous = this.chat?.sessionId === snapshot.sessionId ? this.chat?.timelineCommandOpen ?? 0 : 0;
       this.chat = snapshot;
@@ -974,6 +985,11 @@ struct DesktopWorkspace {
      },
     localDesktopQuestionDrafts(this.getUIContext().getHostContext()?.filesDir));
     const data = this.data;
+    this.stopLinkWatch = data.watchLink((ready: boolean): void => {
+      // A lost link keeps the last answers; the stream's own end decides what a
+      // non-owner may still do, exactly as before the subscription was moved.
+      if (ready && this.data === data) { this.syncArchivedAccess(); }
+    });
     data.terminalClosures.bind(this.getUIContext().getHostContext(), host, (failures: DesktopTerminalCloseFailure[]): void => {
       if (this.pageActive && this.data === data) { this.terminalCloseFailures = failures; }
     });
@@ -1656,15 +1672,22 @@ struct DesktopWorkspace {
     if (this.focusedSessionRow) { this.focusedSessionRow = ''; }
     if (this.menuSessionRow) { this.menuSessionRow = ''; }
     if (this.sessionRowAccess.reset()) { this.archivedAccessRevision++; }
+    // Pausing (hide, host switch, teardown) is not a revoke: it must not retire an
+    // operation that is sitting in the system chooser right now. A host switch
+    // still invalidates it through the scope owner.
+    this.directoryAccessGranted = false;
   }
 
   private syncArchivedAccess(): void {
     const data = this.data;
-    if (!this.pageActive || !this.pageVisible || !this.ready || data === undefined ||
-      (!this.sessionRowAccessRequested && this.sessionSummaries.length === 0)) {
+    if (!this.pageActive || !this.pageVisible || data === undefined) {
       this.clearArchivedAccess();
       return;
     }
+    // The access stream follows the mux, not the workspace list: the directory
+    // grant must already be readable while the first baseline is still loading.
+    // Nothing is opened before the mux exists, so a connecting host is not polled.
+    if (!data.linkAvailable()) { return; }
     if (this.stopArchivedAccess !== undefined || this.archivedAccessTimer >= 0) { return; }
     const generation = ++this.archivedAccessGeneration;
     const current = (): boolean => generation === this.archivedAccessGeneration && this.data === data &&
@@ -1674,6 +1697,10 @@ struct DesktopWorkspace {
       this.archivedAccessGeneration++;
       this.stopArchivedAccess = undefined;
       if (this.sessionRowAccess.unavailable()) { this.archivedAccessRevision++; }
+      this.refreshDirectoryAccess();
+      // A break while the mux itself is gone is retried by the link watch, not by
+      // a timer, so a host that stays offline is never polled every 2 s.
+      if (!data.linkAvailable()) { return; }
       this.archivedAccessTimer = setTimeout((): void => {
         this.archivedAccessTimer = -1;
         this.syncArchivedAccess();
@@ -1681,13 +1708,32 @@ struct DesktopWorkspace {
     };
     const stop = data.actions.watchRemoteAccess({
       onItem: (frame: Object): void => {
-        if (current() && this.sessionRowAccess.observe(frame)) { this.archivedAccessRevision++; }
+        if (current() && this.sessionRowAccess.observe(frame)) {
+          this.archivedAccessRevision++;
+          this.refreshDirectoryAccess();
+        }
       },
       onError: ended, onEnd: ended
     });
     if (!current()) { stop?.(); return; }
     this.stopArchivedAccess = stop;
     if (stop === undefined) { ended(); }
+  }
+
+  private directoryAccessAllowed(): boolean {
+    return this.archivedAccessRevision > 0 && this.sessionRowAccess.allowsDirectoryPicker();
+  }
+
+  /**
+   * Re-derive the picker gate after every access mutation. Only a revoke moves
+   * the generation, so a re-grant after it can never make an operation started
+   * under the old grant current again; unrelated grant updates leave it alone.
+   */
+  private refreshDirectoryAccess(): void {
+    const granted = this.directoryAccessAllowed();
+    const revoked = this.directoryAccessGranted && !granted;
+    this.directoryAccessGranted = granted;
+    if (revoked) { this.directoryAccessGeneration++; }
   }
 
   private requestSessionRowAccess(): void {
@@ -3762,7 +3808,10 @@ struct DesktopWorkspace {
       selectedId: this.workspaceId,
       ready: this.ready,
       loading: this.workspacePickerLoading(),
-      disabled: this.creating || this.workspaceBusy
+      disabled: this.creating || this.workspaceBusy,
+      // Availability alone decides the Add affordance: a granted host may add
+      // while the first workspace baseline is still loading.
+      directoryAvailable: this.directoryAccessGranted
     };
   }
 
@@ -3779,28 +3828,32 @@ struct DesktopWorkspace {
   }
 
   /**
-   * The single system folder picker entry. All callers keep the settled-list
-   * gate except the landing picker's explicit add, which may also start while
-   * the host is still publishing its first baseline. A successful create while
-   * loading is parked until the authoritative workspace rows arrive.
+   * The single system folder picker entry. Every caller — sidebar plus, the
+   * `workspace.add` shortcut, the landing picker's Add and the no-workspace
+   * fallback of `newSession` — stops here, so the host's directory grant is
+   * checked once. All callers except the landing picker's explicit add keep the
+   * settled-list gate; a successful create while loading is parked until the
+   * authoritative workspace rows arrive.
    */
   private async addWorkspace(fromPicker: boolean = false): Promise<void> {
     const data = this.data;
     const ui = this.getUIContext();
     const context = ui.getHostContext();
     const early = !this.ready && fromPicker && this.workspacePickerLoading();
-    if (!this.pageActive || data === undefined || context === undefined || (!this.ready && !early) ||
-      this.workspaceBusy || this.pendingWorkspaceOpen !== undefined ||
+    if (!this.pageActive || data === undefined || context === undefined || !this.directoryAccessAllowed() ||
+      (!this.ready && !early) || this.workspaceBusy || this.pendingWorkspaceOpen !== undefined ||
       this.workspaceFolderErrorScope !== undefined) {
       return;
     }
     const scope: DesktopWorkspaceFolderScope = {
-      owner: data, selection: this.nativeSelectionVersion, panel: this.panel, picker: fromPicker
+      owner: data, selection: this.nativeSelectionVersion, panel: this.panel, picker: fromPicker,
+      permission: this.directoryAccessGeneration
     };
     this.workspaceBusy = true;
     try {
       const picked = await pickFolder(context);
       if (picked.outcome === PickOutcome.CANCELLED || !this.workspaceFolderScopeCurrent(scope) ||
+        this.directoryAccessGeneration !== scope.permission || !this.directoryAccessAllowed() ||
         (!this.ready && !this.workspacePickerLoading())) {
         return;
       }
@@ -3869,11 +3922,13 @@ struct DesktopWorkspace {
   @Builder
   private WorkspaceFolderErrorContent(scope: DesktopWorkspaceFolderScope, message: ResourceStr) {
     DesktopWorkspaceFolderDialog({ message: message,
+      retryEnabled: this.directoryAccessGranted && this.workspaceFolderScopeCurrent(scope),
       onClose: (): void => { if (this.workspaceFolderErrorScope === scope) { this.closeWorkspaceFolderError(); } },
       onRetry: (): void => {
-        if (this.workspaceFolderErrorScope !== scope) { return; }
+        if (this.workspaceFolderErrorScope !== scope || !this.workspaceFolderScopeCurrent(scope) ||
+          !this.directoryAccessAllowed()) { return; }
         this.closeWorkspaceFolderError();
-        if (this.workspaceFolderScopeCurrent(scope)) { this.addWorkspace(scope.picker); }
+        this.addWorkspace(scope.picker);
       } })
   }
 
@@ -5489,8 +5544,12 @@ struct DesktopWorkspace {
           .focusOnTouch(false).accessibilityText('视图选项').enabled(this.ready)
           .bindMenu(this.SidebarViewMenu, desktopMenuOptions(Placement.BottomRight))
         this.WorkspaceSearchButton()
-        this.IconButton($r('sys.symbol.plus'), $r('app.string.desktop_experiment_add_workspace'),
-          (): void => { this.addWorkspace(); })
+        // The WebUI registers the directory flow only while the host grants it,
+        // so the Add affordance itself is absent — not merely inert — without it.
+        if (this.directoryAccessGranted) {
+          this.IconButton($r('sys.symbol.plus'), $r('app.string.desktop_experiment_add_workspace'),
+            (): void => { this.addWorkspace(); })
+        }
       }
       .width('100%').padding({ left: 8 }).margin({ top: 14 })
     }

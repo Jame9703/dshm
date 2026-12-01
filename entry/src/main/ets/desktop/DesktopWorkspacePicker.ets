@@ -26,7 +26,7 @@ const ROW_HEIGHT = 36;
 @Component
 export struct DesktopWorkspacePicker {
   @Prop @Watch('snapshotChanged') snapshot: DesktopWorkspacePickerSnapshot =
-    { owner: '', rows: [], selectedId: '', ready: false, loading: false, disabled: false };
+    { owner: '', rows: [], selectedId: '', ready: false, loading: false, disabled: false, directoryAvailable: false };
   @Prop selectedTitle: ResourceStr = '';
   @Prop locale: string = 'en';
   @Prop @Watch('openRequested') openRequest: DesktopWorkspacePickerRequest = { version: 0, focusSearch: false };
@@ -56,16 +56,23 @@ export struct DesktopWorkspacePicker {
     clearTimeout(this.focusTimer);
   }
 
-  private labels(): DesktopWorkspacePickerLabels { return desktopWorkspacePickerLabels(this.locale); }
-
-  private canOpen(): boolean {
-    return !this.snapshot.disabled && (this.snapshot.ready || this.snapshot.loading);
+  private labels(): DesktopWorkspacePickerLabels {
+    return desktopWorkspacePickerLabels(this.locale);
   }
 
-  private showSearch(): boolean { return this.snapshot.ready && this.snapshot.rows.length > 1; }
+  private canOpen(): boolean {
+    if (this.snapshot.disabled) { return false; }
+    if (this.snapshot.ready) { return this.snapshot.rows.length > 0 || this.snapshot.directoryAvailable; }
+    return this.snapshot.loading && this.snapshot.directoryAvailable;
+  }
+
+  private showSearch(): boolean {
+    return this.snapshot.ready && this.snapshot.rows.length > 1;
+  }
 
   /** One add entry serves both the settled non-empty list and the pending baseline. */
   private addVisible(): boolean {
+    if (!this.snapshot.directoryAvailable) { return false; }
     return this.snapshot.ready ? this.snapshot.rows.length > 0 : this.snapshot.loading;
   }
 
@@ -88,6 +95,7 @@ export struct DesktopWorkspacePicker {
     if (!this.opened) { return; }
     if (this.openOwner !== this.snapshot.owner || this.snapshot.disabled) { this.close(false); return; }
     if (this.waiting) {
+      if (!this.snapshot.directoryAvailable) { this.close(false); return; }
       if (this.snapshot.ready) {
         if (this.snapshot.rows.length === 0) { this.startAdd(); return; }
         this.waiting = false;
@@ -116,6 +124,9 @@ export struct DesktopWorkspacePicker {
   private requestOpen(keyboard: boolean): void {
     if (this.snapshot.disabled) { return; }
     if (this.opened) { this.close(keyboard); return; }
+    const hasRows = this.snapshot.ready && this.snapshot.rows.length > 0;
+    // Without directory access the menu can only show an already-settled list.
+    if (!this.snapshot.directoryAvailable && !hasRows) { return; }
     this.openOwner = this.snapshot.owner;
     if (this.snapshot.ready) {
       if (this.snapshot.rows.length === 0) { this.startAdd(); return; }
@@ -143,7 +154,7 @@ export struct DesktopWorkspacePicker {
   private startAdd(): void {
     if (!this.snapshot.ready || this.snapshot.rows.length > 0) { return; }
     this.close(false);
-    if (this.snapshot.disabled) { return; }
+    if (this.snapshot.disabled || !this.snapshot.directoryAvailable) { return; }
     this.onAdd();
   }
 
@@ -260,7 +271,8 @@ export struct DesktopWorkspacePicker {
    * baseline cannot reopen the same request through the implicit empty-list path.
    */
   private add(): void {
-    if (!this.opened || this.snapshot.disabled || (!this.snapshot.ready && !this.snapshot.loading)) { return; }
+    if (!this.opened || this.snapshot.disabled || !this.snapshot.directoryAvailable ||
+      (!this.snapshot.ready && !this.snapshot.loading)) { return; }
     this.close();
     this.onAdd();
   }

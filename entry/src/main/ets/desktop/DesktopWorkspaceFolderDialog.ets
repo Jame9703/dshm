@@ -1,6 +1,7 @@
 @Component
 export struct DesktopWorkspaceFolderDialog {
   message: ResourceStr = '';
+  @Prop retryEnabled: boolean = true;
   onClose: () => void = (): void => {};
   onRetry: () => void = (): void => {};
 
@@ -20,7 +21,7 @@ export struct DesktopWorkspaceFolderDialog {
         Button($r('app.string.desktop_workspace_picker_cancel'), { buttonStyle: ButtonStyleMode.TEXTUAL })
           .key('desktopWorkspaceFolderErrorCancel').onClick(this.onClose)
         Button($r('app.string.desktop_workspace_picker_retry')).key('desktopWorkspaceFolderErrorRetry')
-          .onClick(this.onRetry)
+          .enabled(this.retryEnabled).onClick(this.onRetry)
       }.width('100%').justifyContent(FlexAlign.End)
     }.padding(22).width('100%').alignItems(HorizontalAlign.Start)
   }

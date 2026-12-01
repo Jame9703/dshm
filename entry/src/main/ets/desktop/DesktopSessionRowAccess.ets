@@ -3,6 +3,9 @@ import { SESSION_FORK_ENDPOINT, SESSION_RENAME_ENDPOINT, SESSION_STATUS_MARK_END
   WORKSPACE_DELETE_ENDPOINT, WORKSPACE_PIN_SESSION_ENDPOINT, WORKSPACE_RENAME_ENDPOINT,
   WORKSPACE_UNARCHIVE_SESSION_ENDPOINT, WORKSPACE_UNPIN_SESSION_ENDPOINT } from 'dshcompat';
 
+/** The only global grant the landing picker needs: opening the system folder picker. */
+const DIRECTORY_PICKER_ENDPOINT: string = 'directoryPicker/pick';
+const DIRECTORY_PICK: number = 1;
 const RENAME: number = 1;
 const FORK: number = 2;
 const ARCHIVE: number = 4;
@@ -31,6 +34,10 @@ function workspaceActionBit(endpoint: string): number {
   return endpoint === WORKSPACE_DELETE_ENDPOINT ? WORKSPACE_DELETE : 0;
 }
 
+function directoryActionBit(endpoint: string): number {
+  return endpoint === DIRECTORY_PICKER_ENDPOINT ? DIRECTORY_PICK : 0;
+}
+
 function validGrant(grant: Object): boolean {
   const resource = getRecord(grant, 'resource');
   const kind = getString(resource, 'kind');
@@ -43,6 +50,7 @@ function validGrant(grant: Object): boolean {
 export class DesktopSessionRowAccess {
   private owner: boolean = false;
   private ready: boolean = false;
+  private directory: boolean = false;
   private readonly sessions = new Map<string, number>();
   private readonly workspaces = new Map<string, number>();
 
@@ -56,10 +64,16 @@ export class DesktopSessionRowAccess {
     return !!workspace && bit !== 0 && this.ready && (this.owner || ((this.workspaces.get(workspace) ?? 0) & bit) !== 0);
   }
 
+  /** A global baseline always wins it; otherwise only a matching directoryPicker/pick action does. */
+  allowsDirectoryPicker(): boolean {
+    return this.ready && (this.owner || this.directory);
+  }
+
   reset(): boolean {
-    const changed = this.owner || this.sessions.size > 0 || this.workspaces.size > 0;
+    const changed = this.owner || this.directory || this.sessions.size > 0 || this.workspaces.size > 0;
     this.ready = false;
     this.owner = false;
+    this.directory = false;
     this.sessions.clear();
     this.workspaces.clear();
     return changed;
@@ -88,8 +102,10 @@ export class DesktopSessionRowAccess {
     if (type === 'upsert') { return this.setGrant(getRecord(frame, 'grant')); }
     if (type === 'remove') {
       const resource = getRecord(frame, 'resource');
+      const kind = getString(resource, 'kind');
+      if (kind === 'global') { return this.setDirectory(false); }
       const id = getString(resource, 'id');
-      const grants = this.grantsFor(getString(resource, 'kind'));
+      const grants = this.grantsFor(kind);
       return !!id && grants?.delete(id) === true;
     }
     return false;
@@ -99,13 +115,28 @@ export class DesktopSessionRowAccess {
     return kind === 'session' ? this.sessions : kind === 'workspace' ? this.workspaces : undefined;
   }
 
+  private setDirectory(allowed: boolean): boolean {
+    if (this.directory === allowed) { return false; }
+    this.directory = allowed;
+    return true;
+  }
+
   private setGrant(grant?: Object): boolean {
     const resource = getRecord(grant, 'resource');
-    const id = getString(resource, 'id');
     const kind = getString(resource, 'kind');
+    const actions = getArray(grant, 'actions');
+    if (kind === 'global') {
+      let directoryBits = 0;
+      if (actions !== undefined && actions.every((action: Object): boolean => typeof action === 'string')) {
+        for (const action of actions) {
+          if (typeof action === 'string') { directoryBits |= directoryActionBit(action); }
+        }
+      }
+      return this.setDirectory(directoryBits !== 0);
+    }
+    const id = getString(resource, 'id');
     const grants = this.grantsFor(kind);
     if (grants === undefined || !id) { return false; }
-    const actions = getArray(grant, 'actions');
     let bits = 0;
     if (actions !== undefined && actions.every((action: Object): boolean => typeof action === 'string')) {
       for (const action of actions) {
