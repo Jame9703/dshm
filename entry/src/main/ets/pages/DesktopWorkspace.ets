@@ -1949,15 +1949,50 @@ struct DesktopWorkspace {
   }
 
   @Builder
-  private SidebarRowMenuBody(workspace: boolean, id: string) {
+  private SidebarRowMenuBody(workspace: boolean, id: string, serial: number) {
     Menu() {
       ForEach(this.sidebarRowContextItems(workspace, id), (item: MenuElement, index: number): void => {
         MenuItem({ content: item.value, startIcon: item.icon, symbolStartIcon: item.symbolIcon })
           .id(this.sidebarRowMenuItemId(index)).enabled(item.enabled !== false)
+          .onKeyPreIme((event: KeyEvent): boolean =>
+            this.sidebarRowMenuBoundaryKey(event, workspace, id, serial, index, item.value))
           .onChange((): void => { item.action(); })
       }, (item: MenuElement, index: number): string => this.sidebarRowMenuItemId(index))
     }
     .width(Math.min(240, Math.max(1, this.workbenchWidth - 24)))
+  }
+
+  private sidebarRowMenuBoundaryKey(event: KeyEvent, workspace: boolean, id: string,
+    serial: number, index: number, value: ResourceStr): boolean {
+    const context = this.sidebarRowContext;
+    if (event.type !== KeyType.Down || event.metaKey === 1 ||
+      event.getModifierKeyState?.(['Ctrl']) === true || event.getModifierKeyState?.(['Alt']) === true ||
+      context === undefined || context.serial !== serial ||
+      context.workspace !== workspace || context.id !== id || context.owner !== this.data ||
+      !this.sidebarRowAvailable(workspace, id)) { return false; }
+    const key = event.keyCode;
+    if (key !== KeyCode.KEYCODE_DPAD_UP && key !== KeyCode.KEYCODE_DPAD_DOWN &&
+      key !== KeyCode.KEYCODE_MOVE_HOME && key !== KeyCode.KEYCODE_MOVE_END) { return false; }
+    const items = this.sidebarRowRawItems(workspace, id);
+    const focused = items[index];
+    if (focused === undefined || focused.enabled === false || focused.value !== value) { return false; }
+
+    const first = items.findIndex((item: MenuElement): boolean => item.enabled !== false);
+    let last = items.length - 1;
+    while (items[last].enabled === false) { last--; }
+
+    let target = index;
+    if (key === KeyCode.KEYCODE_MOVE_HOME || (key === KeyCode.KEYCODE_DPAD_DOWN && index === last)) {
+      target = first;
+    } else if (key === KeyCode.KEYCODE_MOVE_END || (key === KeyCode.KEYCODE_DPAD_UP && index === first)) {
+      target = last;
+    } else {
+      // ArkUI already moves between items away from the boundaries.
+      return false;
+    }
+    if (target !== index && !this.requestSidebarRowFocus(this.sidebarRowMenuItemId(target))) { return false; }
+    event.stopPropagation();
+    return true;
   }
 
   private sidebarRowMenuPopup(workspace: boolean, id: string, anchor: string,
@@ -1965,7 +2000,7 @@ struct DesktopWorkspace {
     const open = this.sidebarRowContext;
     const serial = open === undefined ? -1 : open.serial;
     const options: CustomPopupOptions = {
-      builder: (): void => { this.SidebarRowMenuBody(workspace, id); },
+      builder: (): void => { this.SidebarRowMenuBody(workspace, id, serial); },
       placement: placement,
       targetSpace: 4,
       enableArrow: false,
