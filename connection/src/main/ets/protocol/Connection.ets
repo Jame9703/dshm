@@ -20,7 +20,7 @@ import { AuthOutcome, AuthSession, isAuthFailureStatus } from './AuthSession';
 import { RemoteMux } from './RemoteMux';
 import { EventStream, EventStreamPhase } from './EventStream';
 import { ReconnectController } from './Backoff';
-import { getString, parseJson, stringifyJson } from './JsonValue';
+import { getArray, getString, parseJson, stringifyJson } from './JsonValue';
 import { parseByteAttachment } from './ByteAttachment';
 import {
   API_CHANNEL,
@@ -608,6 +608,31 @@ export class Connection {
         '时间线请求失败（HTTP ' + outcome.status + '）', '', outcome.status));
     }
     return parseConnectionResponse(outcome.body, rpcId, path);
+  }
+
+  /** Catalogue for the Host's directory opening capability, in Host order. */
+  async readOpenInAppApplications(): Promise<string[]> {
+    const address = this.address;
+    if (address === undefined || !this.auth?.hasCookie()) { return []; }
+    const reply = await this.http.send(address.baseUrl + '/open-in-app/apps', address.authority,
+      false, undefined, this.options.defaultTimeoutMs, false, 32768, true, false, undefined, 0);
+    if (this.address !== address || reply.status !== 200) { return []; }
+    const names: string[] = [];
+    for (const id of getArray(parseJson(reply.body), 'apps') ?? []) {
+      if (typeof id === 'string') { names.push(id); }
+    }
+    return names;
+  }
+
+  /** Reveal the captured workspace on the authenticated Host, without replaying a launch. */
+  async openWorkspaceInApp(app: string, path: string): Promise<boolean> {
+    const address = this.address;
+    if (address === undefined || !this.auth?.hasCookie() || !path || path.length > 4096 ||
+      (app !== 'finder' && app !== 'explorer' && app !== 'filemanager')) { return false; }
+    const payload: Record<string, string> = { 'app': app, 'path': path };
+    const reply = await this.http.send(address.baseUrl + '/open-in-app/open', address.authority,
+      true, JSON.stringify(payload), this.options.defaultTimeoutMs, false, 32768, true, false, undefined, 0);
+    return this.address === address && reply.status === 200;
   }
 
   /** Read a JSON document on a named route at the authenticated Host. */

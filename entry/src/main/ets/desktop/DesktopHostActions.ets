@@ -21,6 +21,7 @@ export interface DesktopReasoningTranslationSetting {
 export class DesktopHostActions {
   private readonly connection: Connection;
   private remoteAccess?: DesktopRemoteAccessFeed;
+  private openInAppCatalogue?: Promise<string[]>;
   private readonly referencePaths: Map<string, Promise<boolean>> = new Map();
   private readonly skillCatalogs: Map<string, Promise<DesktopSkill[] | undefined>> = new Map();
   private readonly changes: Map<string, Promise<DesktopChangeSummary | undefined>> = new Map();
@@ -38,6 +39,15 @@ export class DesktopHostActions {
   }
 
   isLoopbackHost(): boolean { return this.connection.getConfig()?.isLoopback === true; }
+
+  workspaceApplications(): Promise<string[]> {
+    this.openInAppCatalogue ??= this.connection.readOpenInAppApplications();
+    return this.openInAppCatalogue;
+  }
+
+  openWorkspaceInApp(app: string, path: string): Promise<boolean> {
+    return this.connection.openWorkspaceInApp(app, path);
+  }
 
   watchRemoteAccess(sink: StreamSink): () => void {
     const feed = this.remoteAccess ?? new DesktopRemoteAccessFeed((listener: StreamSink): (() => void) | undefined =>

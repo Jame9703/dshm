@@ -68,7 +68,7 @@ export class HttpClient {
    */
   async send(url: string, authority: string, post: boolean, body: string | ArrayBuffer | undefined,
     timeoutMs: number, collectCookies: boolean, responseLimit?: number, sensitiveBody?: boolean,
-    byteAttachment: boolean = false, cancellation?: RpcCancellation): Promise<HttpOutcome> {
+    byteAttachment: boolean = false, cancellation?: RpcCancellation, maxRedirects?: number): Promise<HttpOutcome> {
     const header: Record<string, string> = {};
     header['accept'] = byteAttachment ? 'multipart/form-data, application/json' : 'application/json, text/plain, */*';
     if (post) {
@@ -123,6 +123,7 @@ export class HttpClient {
         expectDataType: byteAttachment ? http.HttpDataType.ARRAY_BUFFER : http.HttpDataType.STRING,
         usingCache: false
       };
+      if (maxRedirects !== undefined) { options.maxRedirects = maxRedirects; }
       if (responseLimit !== undefined) {
         options.maxLimit = responseLimit;
       }

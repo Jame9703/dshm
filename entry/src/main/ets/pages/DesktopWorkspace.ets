@@ -557,6 +557,9 @@ struct DesktopWorkspace {
   private composerDraftHost: string = '';
 
   @State private groups: DesktopWorkspaceGroup[] = [];
+  @State private workspaceRevealApps: string[] = [];
+  private workspaceRevealOwner?: DesktopWorkspaceData;
+  private workspaceRevealBusy?: DesktopWorkspaceData;
   @State private sessionSummaries: SessionListItem[] = [];
   private selectedSubagent?: DesktopSubagentEntry;
   private readonly subagentAddresses: Map<string, DesktopSubagentEntry> = new Map();
@@ -722,6 +725,9 @@ struct DesktopWorkspace {
     this.stopLinkWatch = undefined;
     this.data?.stop();
     this.data = undefined;
+    this.workspaceRevealOwner = undefined;
+    this.workspaceRevealApps = [];
+    this.workspaceRevealBusy = undefined;
     this.terminalCloseFailures = [];
   }
 
@@ -904,6 +910,9 @@ struct DesktopWorkspace {
     this.stopLinkWatch = undefined;
     previousOwner?.stop();
     this.data = undefined;
+    this.workspaceRevealOwner = undefined;
+    this.workspaceRevealApps = [];
+    this.workspaceRevealBusy = undefined;
     this.sessionMenuLanguage = desktopWorkspaceMenuLanguage('system');
     this.terminalCloseFailures = [];
     this.selectedSubagent = undefined;
@@ -1440,6 +1449,52 @@ struct DesktopWorkspace {
     return desktopWorkspaceMenuLabels(this.sessionMenuLanguage);
   }
 
+  private requestWorkspaceRevealApps(): void {
+    const owner = this.data;
+    if (owner === undefined || owner === this.workspaceRevealOwner || !owner.linkAvailable()) { return; }
+    this.workspaceRevealOwner = owner;
+    this.workspaceRevealApps = [];
+    owner.actions.workspaceApplications().then((apps: string[]): void => {
+      if (this.data === owner && this.workspaceRevealOwner === owner) { this.workspaceRevealApps = apps; }
+    });
+  }
+
+  private workspaceRevealManager(apps: string[]): string {
+    return apps.find((id: string): boolean => id === 'finder' || id === 'explorer' || id === 'filemanager') ?? '';
+  }
+
+  private workspaceRevealContext(owner: DesktopWorkspaceData, path: string): common.UIAbilityContext | undefined {
+    if (!owner.actions.isLoopbackHost() || !path.startsWith('/')) { return undefined; }
+    return this.getUIContext().getSharedLocalStorage()?.get<common.UIAbilityContext>('dshDesktopPreviewContext');
+  }
+
+  private async openWorkspaceLocation(owner: DesktopWorkspaceData, workspaceId: string, path: string): Promise<void> {
+    if (owner !== this.data || this.workspaceRevealBusy === owner) { return; }
+    this.workspaceRevealBusy = owner;
+    try {
+      const apps = await owner.actions.workspaceApplications();
+      if (!this.workspaceRevealCurrent(owner, workspaceId, path)) { return; }
+      const manager = this.workspaceRevealManager(apps);
+      let accepted = false;
+      if (manager) {
+        accepted = await owner.actions.openWorkspaceInApp(manager, path);
+      } else {
+        const context = this.workspaceRevealContext(owner, path);
+        accepted = context !== undefined && openFileLocation(context, path) === 'ok';
+      }
+      if (!accepted && this.workspaceRevealCurrent(owner, workspaceId, path)) {
+        this.getUIContext().getPromptAction().showToast({ message: this.menuLabels().revealFailed });
+      }
+    } finally {
+      if (this.workspaceRevealBusy === owner) { this.workspaceRevealBusy = undefined; }
+    }
+  }
+
+  private workspaceRevealCurrent(owner: DesktopWorkspaceData, workspaceId: string, path: string): boolean {
+    return owner === this.data && this.pageActive && this.pageVisible &&
+      this.groups.some((row: DesktopWorkspaceGroup): boolean => row.id === workspaceId && row.path === path);
+  }
+
   private workspaceActions(group: DesktopWorkspaceGroup): MenuElement[] {
     const owner = this.data;
     const actions: MenuElement[] = [];
@@ -1456,6 +1511,16 @@ struct DesktopWorkspace {
     };
     append(WORKSPACE_RENAME_ENDPOINT, labels.rename, $r('app.media.dsh_dock_edit'),
       (latest: DesktopWorkspaceGroup): void => { this.showRename(latest.id, true, this.accessibilityLabel(latest.title)); });
+    const apps = this.workspaceRevealOwner === owner ? this.workspaceRevealApps : [];
+    const manager = this.workspaceRevealManager(apps);
+    actions.push({
+      value: apps.includes('finder') ? labels.revealInFinder : labels.reveal,
+      icon: $r('app.media.dsh_reference_menu_folder_open'),
+      enabled: owner !== undefined && !!group.path && (!!manager || this.workspaceRevealContext(owner, group.path) !== undefined),
+      action: (): void => {
+        if (owner !== undefined) { this.openWorkspaceLocation(owner, group.id, group.path); }
+      }
+    });
     append(WORKSPACE_DELETE_ENDPOINT, labels.deleteWorkspace, $r('app.media.dsh_dock_trash'),
       (latest: DesktopWorkspaceGroup): void => { this.openWorkspaceRemoval(latest); });
     return actions;
@@ -1844,6 +1909,7 @@ struct DesktopWorkspace {
     if (hovered) {
       this.hoveredWorkspaceRow = id;
       this.requestSessionRowAccess();
+      this.requestWorkspaceRevealApps();
     } else if (this.hoveredWorkspaceRow === id) { this.hoveredWorkspaceRow = ''; }
   }
 
@@ -2203,8 +2269,7 @@ struct DesktopWorkspace {
     anchor?: string): boolean {
     if (!this.sidebarRowAvailable(workspace, id)) { return false; }
     this.requestSessionRowAccess();
-    if (workspace && !this.workspaceRowActionAllowed(id, WORKSPACE_RENAME_ENDPOINT) &&
-      !this.workspaceRowActionAllowed(id, WORKSPACE_DELETE_ENDPOINT)) { return false; }
+    if (workspace) { this.requestWorkspaceRevealApps(); }
     const target = anchor === undefined ? this.sidebarRowBodyId(workspace, id) : anchor;
     const open = this.sidebarRowContext;
     if (open !== undefined && open.workspace === workspace && open.id === id && open.anchor === target) {

@@ -15,6 +15,9 @@ export interface DesktopWorkspaceMenuLabels {
   createInWorkspace: string;
   restoreAction: string;
   openAside: string;
+  reveal: string;
+  revealInFinder: string;
+  revealFailed: string;
 }
 
 const LABELS: Record<string, DesktopWorkspaceMenuLabels> = {
@@ -33,7 +36,10 @@ const LABELS: Record<string, DesktopWorkspaceMenuLabels> = {
     sessionActions: '会话“{name}”的操作',
     createInWorkspace: '在“{name}”中新建会话',
     restoreAction: '取消归档',
-    openAside: '在右侧打开'
+    openAside: '在右侧打开',
+    reveal: '在文件夹显示',
+    revealInFinder: '在 Finder 中显示',
+    revealFailed: '无法显示文件位置，请重试'
   },
   'en': {
     pin: 'Pin session',
@@ -50,7 +56,10 @@ const LABELS: Record<string, DesktopWorkspaceMenuLabels> = {
     sessionActions: 'Session actions for {name}',
     createInWorkspace: 'New session in {name}',
     restoreAction: 'Unarchive',
-    openAside: 'Open on the right'
+    openAside: 'Open on the right',
+    reveal: 'Show in folder',
+    revealInFinder: 'Show in Finder',
+    revealFailed: 'Could not show the file location. Try again.'
   },
   'ja': {
     pin: 'セッションをピン留め',
@@ -67,7 +76,10 @@ const LABELS: Record<string, DesktopWorkspaceMenuLabels> = {
     sessionActions: '{name} のセッション操作',
     createInWorkspace: '{name} で新しいセッション',
     restoreAction: 'アーカイブを解除',
-    openAside: '右側に開く'
+    openAside: '右側に開く',
+    reveal: 'フォルダーに表示',
+    revealInFinder: 'Finder に表示',
+    revealFailed: 'ファイルの場所を表示できませんでした。もう一度お試しください。'
   },
   'es': {
     pin: 'Fijar sesión',
@@ -84,7 +96,10 @@ const LABELS: Record<string, DesktopWorkspaceMenuLabels> = {
     sessionActions: 'Acciones de sesión para {name}',
     createInWorkspace: 'Nueva sesión en {name}',
     restoreAction: 'Desarchivar',
-    openAside: 'Abrir a la derecha'
+    openAside: 'Abrir a la derecha',
+    reveal: 'Mostrar en la carpeta',
+    revealInFinder: 'Mostrar en Finder',
+    revealFailed: 'No se pudo mostrar la ubicación del archivo. Intentar otra vez.'
   },
   'fr': {
     pin: 'Épingler la session',
@@ -101,7 +116,10 @@ const LABELS: Record<string, DesktopWorkspaceMenuLabels> = {
     sessionActions: 'Actions de session pour {name}',
     createInWorkspace: 'Nouvelle séance dans {name}',
     restoreAction: 'Désarchiver',
-    openAside: 'Ouvrir à droite'
+    openAside: 'Ouvrir à droite',
+    reveal: 'Afficher dans le dossier',
+    revealInFinder: 'Afficher dans le Finder',
+    revealFailed: "Impossible d'afficher l'emplacement du fichier. Essayer à nouveau."
   },
   'de': {
     pin: 'Sitzung anheften',
@@ -118,7 +136,10 @@ const LABELS: Record<string, DesktopWorkspaceMenuLabels> = {
     sessionActions: 'Sitzungsaktionen für {name}',
     createInWorkspace: 'Neue Sitzung in {name}',
     restoreAction: 'Dearchivieren',
-    openAside: 'Rechts öffnen'
+    openAside: 'Rechts öffnen',
+    reveal: 'Im Ordner anzeigen',
+    revealInFinder: 'Im Finder anzeigen',
+    revealFailed: 'Der Dateispeicherort konnte nicht angezeigt werden. Versuchen Sie es erneut.'
   },
   'ru': {
     pin: 'Закрепить сеанс',
@@ -135,7 +156,10 @@ const LABELS: Record<string, DesktopWorkspaceMenuLabels> = {
     sessionActions: 'Действия сеанса для {name}',
     createInWorkspace: 'Новая сессия в {name}',
     restoreAction: 'Разархивировать',
-    openAside: 'Открыть справа'
+    openAside: 'Открыть справа',
+    reveal: 'Показать в папке',
+    revealInFinder: 'Показать в Finder',
+    revealFailed: 'Не удалось показать местоположение файла. Попробуйте еще раз.'
   },
   'pt': {
     pin: 'Fixar sessão',
@@ -152,7 +176,10 @@ const LABELS: Record<string, DesktopWorkspaceMenuLabels> = {
     sessionActions: 'Ações de sessão para {name}',
     createInWorkspace: 'Nova sessão em {name}',
     restoreAction: 'Desarquivar',
-    openAside: 'Abrir à direita'
+    openAside: 'Abrir à direita',
+    reveal: 'Mostrar na pasta',
+    revealInFinder: 'Mostrar no Finder',
+    revealFailed: 'Não foi possível mostrar o local do arquivo. Tente novamente.'
   }
 };
 
