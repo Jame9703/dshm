@@ -208,22 +208,24 @@ export struct DesktopPluginsPane {
   @Prop requestedTitle: string = '';
   @Prop requestedDescription: string = '';
   onWeb: (location: DesktopPluginLocation) => void = (_location: DesktopPluginLocation): void => {};
+  onRouteChange: (location: DesktopPluginLocation) => void = (_location: DesktopPluginLocation): void => {};
+  private routeTimer: number = -1;
   onCreatePlugin: () => void = (): void => {};
-  @State private detailName: string = '';
+  @State @Watch('reportRoute') private detailName: string = '';
   private bundleFromMarket: boolean = false;
   @State private bundleDocument: DesktopBundleDocument = emptyDesktopBundleDocument();
   private bundleDetails?: DesktopPluginBundleDetailModel;
   private bundleDetailHost?: DesktopHostActions;
-  @State private tab: string = 'bundles';
-  @State private moreOpen: boolean = false;
+  @State @Watch('reportRoute') private tab: string = 'bundles';
+  @State @Watch('reportRoute') private moreOpen: boolean = false;
   private readonly pageScroller: Scroller = new Scroller();
   @State private settingsVisited: boolean = false;
   @State private basicScopes: string[] = [];
   @State private optionalNamespaces: string[] = [];
-  @State private componentDetail: boolean = false;
+  @State @Watch('reportRoute') private componentDetail: boolean = false;
   @State private worktreeVisited: boolean = false;
   private pendingComponent: string = '';
-  @State private settingsDetail: string = '';
+  @State @Watch('reportRoute') private settingsDetail: string = '';
   @State private bundles: DesktopPluginRow[] = [];
   @State private plugins: DesktopPluginRow[] = [];
   @State private bundleCards: DesktopPluginCards = { mine: [], extensions: [], more: [] };
@@ -339,6 +341,8 @@ export struct DesktopPluginsPane {
 
   aboutToDisappear(): void {
     this.active = false;
+    clearTimeout(this.routeTimer);
+    this.routeTimer = -1;
     this.resetMarketSourceHint();
     this.cancelMarketSourcePicker();
     if (this.marketInstallConfirmDialog >= 0) {
@@ -403,6 +407,18 @@ export struct DesktopPluginsPane {
       return { kind: 'market', name: '', rowId: '', query: this.marketQuery.text };
     }
     return { kind: this.moreOpen ? 'more' : 'list', name: '', rowId: '' };
+  }
+
+  private reportRoute(): void {
+    if (!this.active || this.routeTimer !== -1) { return; }
+    this.routeTimer = setTimeout((): void => {
+      this.routeTimer = -1;
+      if (this.active) {
+        const location = this.webPluginLocation();
+        location.query = undefined;
+        this.onRouteChange(location);
+      }
+    }, 0);
   }
 
   private catalogLocaleChanged(): void {

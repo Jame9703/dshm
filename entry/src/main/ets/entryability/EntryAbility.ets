@@ -74,6 +74,10 @@ import {
   KEY_THEME_MODE,
   LocalPrefs,
   NotificationCenter,
+  PARAM_ACTION,
+  PARAM_ROUTE,
+  PARAM_SESSION_ID,
+  PARAM_WINDOW_KIND,
   parseWindowParams,
   ReadAloud,
   readDeviceFacts,
@@ -122,6 +126,17 @@ const BUNDLE_NAME: string = 'com.dshm.dshclient';
 const ENTRY_ABILITY_NAME: string = 'EntryAbility';
 /** DeepSeek 账号授权完成页回到原生客户端的固定 URI。 */
 const AUTH_RETURN_URI: string = 'dsh://open';
+const KEY_DESKTOP_STARTUP_LOCAL_ORIGIN: string = 'dshDesktopStartupLocalOrigin';
+const KEY_DESKTOP_STARTUP_LOCAL_SCOPE: string = 'dshDesktopStartupLocalScope';
+// Explicit Host Wants can change the shared connection from a different window.
+let desktopStartupExternalHostRequested: boolean = false;
+let desktopStartupMainStorage: LocalStorage | undefined = undefined;
+
+function clearDesktopStartupLocalOrigin(storage: LocalStorage | undefined = desktopStartupMainStorage): void {
+  storage?.setOrCreate<string>(KEY_DESKTOP_STARTUP_LOCAL_ORIGIN, '');
+  storage?.setOrCreate<string>(KEY_DESKTOP_STARTUP_LOCAL_SCOPE, '');
+}
+
 /**
  * 「整机冷启动」的兜底等待窗口（ms）。
  *
@@ -549,6 +564,9 @@ export default class EntryAbility extends UIAbility {
   private memory: WindowMemory = new WindowMemory();
   /** Host 连接记忆（地址走 preferences、token 走加密存储），onWindowStageCreate 时 attach */
   private hostStore: HostStore = new HostStore();
+  private hostStoreReady: Promise<void> | undefined = undefined;
+  private desktopStartupRouted: boolean = false;
+  private desktopStartupStorage: LocalStorage | undefined = undefined;
   /**
    * 长时任务（后台保活）。
    *
@@ -1143,7 +1161,7 @@ const dataDir: string = resolveHostDataDir(ctx.filesDir, !isHandheldForm());
         s.ok ? 'true' : 'false', s.handle === null ? '' : s.handle.url, s.note);
       if (s.ok && s.handle !== null) {
         AppStorage.setOrCreate<string>(KEY_HOST_BOOT_ERROR, '');
-        this.adoptLocalHost(s.handle.url);
+        this.adoptLocalHost(s.handle.url, dataDir);
       } else {
         const message: string = s.note.length > 0 ? s.note : '核心启动失败：未返回可用 Host';
         AppStorage.setOrCreate<string>(KEY_HOST_BOOT_ERROR, message);
@@ -1220,7 +1238,7 @@ const dataDir: string = resolveHostDataDir(ctx.filesDir, !isHandheldForm());
    *
    * 启动参数给的 Host 优先级更高：那种情况下**不覆盖**用户明确指定的目标。
    */
-  private adoptLocalHost(handleUrl: string): void {
+  private adoptLocalHost(handleUrl: string, dataDir: string): void {
     if (this.launchHostProvided) {
       hilog.info(DOMAIN, TAG, '本端 Host 已起，但启动参数指定了别的 Host：不覆盖');
       return;
@@ -1258,20 +1276,24 @@ const dataDir: string = resolveHostDataDir(ctx.filesDir, !isHandheldForm());
       AppStorage.setOrCreate<string>(KEY_HOST_TOKEN_STATE, 'pending');
       if (!this.tokenRefillActive) {
         this.tokenRefillActive = true;
-        this.refillLocalHostToken(baseUrl, TOKEN_REFILL_RETRY);
+        this.refillLocalHostToken(baseUrl, dataDir, TOKEN_REFILL_RETRY);
       }
       return;
     }
+    clearDesktopStartupLocalOrigin();
     AppStorage.setOrCreate<string>(KEY_HOST_URL, baseUrl);
     AppStorage.setOrCreate<string>(KEY_HOST_TOKEN, token);
     AppStorage.setOrCreate<string>(KEY_HOST_TOKEN_STATE, 'found');
     AppStorage.setOrCreate<boolean>(KEY_HOST_AUTOCONNECT, true);
     // Web 壳页只认这个键：handleUrl 是本次进程拿到的完整启动 URL，token 必然有效
     AppStorage.setOrCreate<string>(KEY_HOST_LAUNCH_URL, handleUrl);
+    if (!this.desktopStartupRouted && !desktopStartupExternalHostRequested && HostStore.isLocalOrigin(baseUrl)) {
+      this.setDesktopStartupLocalOrigin(baseUrl, dataDir);
+    }
     // S5：宿主就绪且启动 URL 已发布 —— 从这里开始才是 Web 的加载成本
     startupMarks.mark('S5', StartupPhase.HOST, 'host_ready_url_published',
       `tokenLen=${token.length}`);
-    this.persistConnectedHost(baseUrl, token);
+    this.persistConnectedHost(baseUrl, token, desktopStartupExternalHostRequested ? '' : dataDir);
     hilog.info(DOMAIN, TAG, 'DSHM-AUTO 已接入本端 Host：base=%{public}s tokenLen=%{public}d',
       baseUrl, token.length);
   }
@@ -1282,17 +1304,17 @@ const dataDir: string = resolveHostDataDir(ctx.filesDir, !isHandheldForm());
    * 用尽预算时**退回旧的降级行为**（发布无 token 基址）：那时 Host 多半真的坏了，
    * 让页面如实报 401 比永远停在启动页更能说明问题（且保留手动重试入口）。
    */
-  private refillLocalHostToken(baseUrl: string, remain: number): void {
+  private refillLocalHostToken(baseUrl: string, dataDir: string, remain: number): void {
     if (this.launchHostProvided) {
       this.tokenRefillActive = false;
       return;
     }
-    const url: string = this.readLocalHostReadyUrl();
+    const url: string = this.readLocalHostReadyUrl(dataDir);
     if (url.length > 0 && url.includes('token=')) {
       this.tokenRefillActive = false;
       hilog.info(DOMAIN, TAG, '补票成功：host-ready.json 已补上本次进程的 token（第 %{public}d 拍）',
         TOKEN_REFILL_RETRY - remain + 1);
-      this.adoptLocalHost(url);
+      this.adoptLocalHost(url, dataDir);
       return;
     }
     if (remain <= 0) {
@@ -1300,12 +1322,13 @@ const dataDir: string = resolveHostDataDir(ctx.filesDir, !isHandheldForm());
       hilog.warn(DOMAIN, TAG,
         '补票窗口用尽（%{public}d ms）：退回无 token 基址，页面将如实报 401',
         TOKEN_REFILL_RETRY * TOKEN_REFILL_INTERVAL_MS);
+      clearDesktopStartupLocalOrigin();
       AppStorage.setOrCreate<string>(KEY_HOST_LAUNCH_URL, baseUrl);
       this.persistConnectedHost(baseUrl, '');
       return;
     }
     setTimeout((): void => {
-      this.refillLocalHostToken(baseUrl, remain - 1);
+      this.refillLocalHostToken(baseUrl, dataDir, remain - 1);
     }, TOKEN_REFILL_INTERVAL_MS);
   }
 
@@ -1315,9 +1338,9 @@ const dataDir: string = resolveHostDataDir(ctx.filesDir, !isHandheldForm());
    * pid 守卫与 `NodeRuntime.readAuthUrl` 同源：dsh 每次启动换 token，文件里若是上一次
    * 进程留下的（pid 不符），拿去只会换来 401。读不到一律返回空串，不猜。
    */
-  private readLocalHostReadyUrl(): string {
+  private readLocalHostReadyUrl(dataDir: string): string {
     try {
-      const path: string = `${this.context.filesDir}/dsh/home/host-ready.json`;
+      const path: string = `${dataDir}/dsh/home/host-ready.json`;
       if (!fs.accessSync(path)) {
         return '';
       }
@@ -1623,6 +1646,15 @@ const dataDir: string = resolveHostDataDir(ctx.filesDir, !isHandheldForm());
     const nativeWorkspace: boolean = desktopForced && this.launchParams.kind === WindowKind.MAIN &&
       this.launchParams.action.length === 0 && this.launchParams.routeJson.length === 0 &&
       desktopWorkspaceEnabled(this.context);
+    if (nativeWorkspace) {
+      this.desktopStartupStorage = pageStorage;
+      desktopStartupMainStorage = pageStorage;
+      if (!this.desktopStartupRouted && !desktopStartupExternalHostRequested) {
+        const dataDir: string = resolveHostDataDir(this.context.filesDir, !isHandheldForm());
+        const origin: string = HostStore.readLocalStartupOrigin(this.context, dataDir);
+        this.setDesktopStartupLocalOrigin(origin, dataDir);
+      }
+    }
     windowStage.loadContent(nativeWorkspace ? DESKTOP_WORKSPACE_PAGE : WEB_WORKSPACE_PAGE, pageStorage, (err) => {
       if (this.decorStage !== windowStage) {
         return;
@@ -1833,6 +1865,10 @@ const dataDir: string = resolveHostDataDir(ctx.filesDir, !isHandheldForm());
 
   onWindowStageDestroy(): void {
     this.revokeDecorStyle();
+    if (desktopStartupMainStorage === this.desktopStartupStorage) {
+      desktopStartupMainStorage = undefined;
+    }
+    this.desktopStartupStorage = undefined;
     // Main window is destroyed, release UI related resources
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onWindowStageDestroy');
 
@@ -3025,6 +3061,7 @@ return host.stop('EntryAbility.stopHostThenExit：应用退出流程').then((res
   private applyLaunchParams(want: Want): void {
     const parsed: WindowParams = parseWindowParams(want.parameters);
     this.launchParams = parsed;
+    this.applyDesktopStartupIntent(want, parsed);
     // 真机判据（docs/172）：搜 DSHM-LAUNCH 可见参数是否解析出来（含 action 取值）
     hilog.info(DOMAIN, TAG, 'DSHM-LAUNCH 参数解析 kind=%{public}s sessionId=%{public}s action=%{public}s',
       kindText(parsed.kind), parsed.sessionId.length > 0 ? '(有)' : '(无)',
@@ -3035,6 +3072,31 @@ return host.stop('EntryAbility.stopHostThenExit：应用退出流程').then((res
     AppStorage.setOrCreate<string>(KEY_LAUNCH_ROUTE_JSON, parsed.routeJson);
     AppStorage.setOrCreate<string>(KEY_LAUNCH_ACTION, parsed.action);
     this.applyHostLaunchParams(want.parameters);
+  }
+
+  private setDesktopStartupLocalOrigin(origin: string, dataDir: string): void {
+    if (origin.length === 0 || dataDir.length === 0) {
+      return;
+    }
+    this.desktopStartupStorage?.setOrCreate<string>(KEY_DESKTOP_STARTUP_LOCAL_SCOPE, dataDir);
+    this.desktopStartupStorage?.setOrCreate<string>(KEY_DESKTOP_STARTUP_LOCAL_ORIGIN, origin);
+  }
+
+  private applyDesktopStartupIntent(want: Want, parsed: WindowParams): void {
+    const keys: string[] = want.parameters === undefined ? [] : Object.keys(want.parameters);
+    const explicitHost: boolean = keys.includes(KEY_LAUNCH_HOST) || keys.includes(KEY_LAUNCH_TOKEN);
+    if (explicitHost) {
+      desktopStartupExternalHostRequested = true;
+      clearDesktopStartupLocalOrigin();
+    }
+    if (explicitHost || parsed.kind !== WindowKind.MAIN || (want.uri ?? '').length > 0 ||
+      (keys.includes(PARAM_WINDOW_KIND) && want.parameters?.[PARAM_WINDOW_KIND] !== WindowKind.MAIN) ||
+      keys.includes(PARAM_SESSION_ID) || keys.includes(PARAM_ROUTE) || keys.includes(PARAM_ACTION)) {
+      this.desktopStartupRouted = true;
+      if (this.desktopStartupStorage !== undefined) {
+        clearDesktopStartupLocalOrigin(this.desktopStartupStorage);
+      }
+    }
   }
 
   /**
@@ -3322,7 +3384,7 @@ return host.stop('EntryAbility.stopHostThenExit：应用退出流程').then((res
       this.persistConnectedHost(url, token);
     });
 
-    const ready: Promise<void> = this.hostStore.attach(this.context);
+    const ready: Promise<void> = this.prepareHostStore();
     ready.then(async () => {
       if (this.launchHostProvided) {
         // 启动参数已经给出本次要连的 Host，且已落盘；这里**不能**再用旧记录覆盖它
@@ -3365,12 +3427,22 @@ return host.stop('EntryAbility.stopHostThenExit：应用退出流程').then((res
     });
   }
 
+  private prepareHostStore(): Promise<void> {
+    if (this.hostStoreReady === undefined) {
+      this.hostStoreReady = this.hostStore.attach(this.context);
+    }
+    return this.hostStoreReady;
+  }
+
   /** 把页面报告的「刚连上的 Host」落盘（地址明文、token 加密） */
-  private persistConnectedHost(url: string, token: string): void {
+  private persistConnectedHost(url: string, token: string, localDataRoot: string = ''): void {
     if (url.length === 0) {
       return;
     }
-    this.hostStore.saveHost(url, '').then(() => {
+    if (localDataRoot.length === 0) {
+      clearDesktopStartupLocalOrigin();
+    }
+    this.prepareHostStore().then(() => this.hostStore.saveHost(url, '', localDataRoot)).then(() => {
       if (token.length > 0) {
         return this.hostStore.saveToken(url, token);
       }

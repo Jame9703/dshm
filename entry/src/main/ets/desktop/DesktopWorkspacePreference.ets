@@ -2,6 +2,8 @@ import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import { getArray, getNumber, getString, parseJson, parseTarget } from 'connection';
 import type { DesktopSubagentEntry } from './DesktopSubagents';
+import { encodeDesktopWorkspaceResumeSnapshot, readDesktopWorkspaceResumeSnapshot } from './DesktopWorkspaceResumeModel';
+import type { DesktopWorkspaceResumeSnapshot } from './DesktopWorkspaceResumeModel';
 
 export const DESKTOP_WORKSPACE_PAGE: string = 'pages/DesktopWorkspace';
 export const WEB_WORKSPACE_PAGE: string = 'pages/WebApp';
@@ -11,6 +13,7 @@ const KEY_APPEARANCE: string = 'appearance';
 const KEY_CONVERSATION_WIDTH: string = 'conversationContentWidth';
 const KEY_SESSION_PANEL_PINNED: string = 'sessionPanelPinned';
 const KEY_SESSION_PANEL_SECTIONS: string = 'sessionPanelSectionOrder';
+const KEY_LOCAL_RESUME: string = 'localSessionResumeV1';
 
 export interface DesktopSavedChildSelection {
   workspaceId: string;
@@ -147,4 +150,36 @@ export async function saveDesktopWorkspaceSelection(context: common.Context, hos
   } catch (_) {
     return false;
   }
+}
+
+export function readDesktopLocalWorkspaceResume(context: common.Context,
+  origin: string, scope: string): DesktopWorkspaceResumeSnapshot | undefined {
+  if (!origin || !scope) { return undefined; }
+  try {
+    const prefs = preferences.getPreferencesSync(context, { name: PREFERENCES });
+    const text = prefs.getSync(KEY_LOCAL_RESUME, '');
+    return typeof text === 'string' ? readDesktopWorkspaceResumeSnapshot(text, origin, scope) : undefined;
+  } catch (_) { return undefined; }
+}
+
+export function saveDesktopLocalWorkspaceResume(context: common.Context, snapshot: DesktopWorkspaceResumeSnapshot): void {
+  try {
+    const text = encodeDesktopWorkspaceResumeSnapshot(snapshot);
+    if (!text) { return; }
+    const prefs = preferences.getPreferencesSync(context, { name: PREFERENCES });
+    if (prefs.getSync(KEY_LOCAL_RESUME, '') === text) { return; }
+    prefs.putSync(KEY_LOCAL_RESUME, text);
+    prefs.flush().catch((): void => {});
+  } catch (_) {}
+}
+
+export function forgetDesktopLocalWorkspaceResume(context: common.Context, origin: string, scope: string): void {
+  if (!origin || !scope) { return; }
+  try {
+    const prefs = preferences.getPreferencesSync(context, { name: PREFERENCES });
+    const stored = prefs.getSync(KEY_LOCAL_RESUME, '');
+    if (typeof stored !== 'string' || readDesktopWorkspaceResumeSnapshot(stored, origin, scope) === undefined) { return; }
+    prefs.deleteSync(KEY_LOCAL_RESUME);
+    prefs.flush().catch((): void => {});
+  } catch (_) {}
 }

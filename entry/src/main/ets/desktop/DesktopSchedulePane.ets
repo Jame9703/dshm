@@ -50,12 +50,14 @@ export struct DesktopSchedulePane {
   onDraft: (prompt: Resource) => void = (_: Resource): void => {};
   onWeb: (location: DesktopScheduleLocation) => void = (_: DesktopScheduleLocation): void => {};
   onLocationRestored: () => void = (): void => {};
+  onRouteChange: (location: DesktopScheduleLocation) => void = (_location: DesktopScheduleLocation): void => {};
+  private routeTimer: number = -1;
   @State private tasks: Object[] = [];
   @State private rows: Object[] = [];
   @State private catalogError: string = '';
   @State private catalogLoading: boolean = false;
   @State private catalogReady: boolean = false;
-  @State private filter: string = 'active';
+  @State @Watch('reportRoute') private filter: string = 'active';
   @State private search: string = '';
   @State private searchPending: boolean = false;
   @State private searchFailed: boolean = false;
@@ -75,11 +77,11 @@ export struct DesktopSchedulePane {
   private confirmVersion: number = 0;
   @State private deliveries: Object[] = [];
   @State private nextBefore: string = '';
-  @State private historyId: string = '';
+  @State @Watch('reportRoute') private historyId: string = '';
   @State private status: string = '';
   @State private busy: boolean = false;
   @State private editing: boolean = false;
-  @State private editId: string = '';
+  @State @Watch('reportRoute') private editId: string = '';
   @State private revision: string = '';
   @State private title: string = '';
   @State private prompt: string = '';
@@ -149,7 +151,21 @@ export struct DesktopSchedulePane {
       records: taskId ? this.historyId === taskId : undefined });
   }
 
+  private reportRoute(): void {
+    if (!this.active || this.routeTimer !== -1) { return; }
+    this.routeTimer = setTimeout((): void => {
+      this.routeTimer = -1;
+      if (!this.active || this.pendingLocation !== undefined) { return; }
+      const id = this.detailId();
+      const route: DesktopScheduleLocation = { filter: this.filter,
+        taskId: id || undefined, records: id ? this.historyId === id : undefined };
+      this.onRouteChange(route);
+    }, 0);
+  }
+
   aboutToDisappear(): void {
+    clearTimeout(this.routeTimer);
+    this.routeTimer = -1;
     this.active = false;
     this.searchRevision++;
     this.takePendingLocation();

@@ -89,7 +89,7 @@ import { desktopMenuOptions, desktopPluginEntryItems } from '../desktop/DesktopM
 import { DesktopPluginsPane } from '../desktop/DesktopPluginsPane';
 import { DesktopSchedulePane } from '../desktop/DesktopSchedulePane';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { followSessionAddress, followSubagentAddress, projectSessionPage, sessionListStoredTitle } from 'appstate';
+import { followSessionAddress, followSubagentAddress, projectSessionPage, sessionListStoredTitle, Speaker } from 'appstate';
 import type { ModelSelection, QueueActionBody, SessionListItem } from 'appstate';
 import { DesktopConversationPane } from '../desktop/DesktopConversationPane';
 import { DesktopTimelinePane } from '../desktop/DesktopTimelinePane';
@@ -142,7 +142,7 @@ import { observeDesktopHoverPointer, releaseDesktopHoverPointer } from '../deskt
 import { desktopSidebarRowReveal, desktopWorkspaceRowActionsVisible } from '../desktop/DesktopSidebarRowReveal';
 import type { DesktopSidebarRowReveal } from '../desktop/DesktopSidebarRowReveal';
 import type { DesktopArchiveNotice, DesktopArchiveRequest } from '../desktop/DesktopSessionArchive';
-import type { DesktopConversation, DesktopConversationSnapshot } from '../desktop/DesktopConversation';
+import type { DesktopConversation, DesktopConversationSnapshot, DesktopTranscriptItem } from '../desktop/DesktopConversation';
 import { DesktopAccountSessionNotice, DesktopWorkspaceData } from '../desktop/DesktopWorkspaceData';
 import { DesktopWorkspacePicker } from '../desktop/DesktopWorkspacePicker';
 import type {
@@ -156,8 +156,15 @@ import type { DesktopCordisRestoreRequest } from '../desktop/DesktopCordisContro
 import type { DesktopSessionCreation, DesktopWorkspaceRow, DesktopWorkspaceSnapshot } from '../desktop/DesktopWorkspaceData';
 import { desktopWorkspaceAppearance, saveDesktopWorkspaceAppearance, setDesktopWorkspaceEnabled,
   desktopWorkspaceSelectionHost, readDesktopSavedChildSelection, readDesktopWorkspaceSelection, saveDesktopWorkspaceSelection,
+  forgetDesktopLocalWorkspaceResume, readDesktopLocalWorkspaceResume, saveDesktopLocalWorkspaceResume,
   WEB_WORKSPACE_PAGE } from '../desktop/DesktopWorkspacePreference';
 import type { DesktopSavedChildSelection } from '../desktop/DesktopWorkspacePreference';
+import { readDesktopLastPage, saveDesktopLastPage } from '../desktop/DesktopLastPage';
+import { DESKTOP_RESUME_GROUP_LIMIT, DESKTOP_RESUME_MESSAGE_CHARS, DESKTOP_RESUME_MESSAGE_LIMIT,
+  DESKTOP_RESUME_SESSION_LIMIT, DESKTOP_RESUME_TITLE_CHARS, desktopWorkspaceResumeSession,
+  desktopWorkspaceResumeText } from '../desktop/DesktopWorkspaceResumeModel';
+import type { DesktopWorkspaceResumeGroup, DesktopWorkspaceResumeMessage, DesktopWorkspaceResumeSession,
+  DesktopWorkspaceResumeSnapshot } from '../desktop/DesktopWorkspaceResumeModel';
 import { DEFAULT_DESKTOP_TYPOGRAPHY, sameDesktopTypography } from '../desktop/DesktopTheme';
 import type { DesktopTheme, DesktopTypography } from '../desktop/DesktopTheme';
 import lazy { buildDesktopSettingsSurface, desktopSettingsSize } from '../desktop/DesktopSettingsSurface';
@@ -345,6 +352,30 @@ struct DesktopWorkspace {
   @LocalStorageLink('dshDesktopWorkspaceId') private workspaceId: string = '';
   @LocalStorageLink('dshDesktopSessionId') private sessionId: string = '';
   @LocalStorageLink('dshDesktopSelectionHost') private selectionHost: string = '';
+  @LocalStorageProp('dshDesktopStartupLocalOrigin') @Watch('onStartupLocalOriginChanged')
+  private startupLocalOrigin: string = '';
+  @LocalStorageProp('dshDesktopStartupLocalScope') @Watch('onStartupLocalScopeChanged')
+  private startupLocalScope: string = '';
+  @State private localWorkspaceResume?: DesktopWorkspaceResumeSnapshot = undefined;
+  private localResumeBootstrap?: DesktopWorkspaceResumeSnapshot;
+  @State private localWorkspaceResumePage: string = 'session';
+  @State private localResumeRequestedSession: string = '';
+  private localResumeRequestedOrigin: string = '';
+  private localResumeRequestedScope: string = '';
+  private localResumeRequestedVersion: number = 0;
+  private localResumeVerifiedHostUrl: string = '';
+  private localResumeAuthenticatedUrl: string = '';
+  private localResumeSavedSession: string = '';
+  private localResumeSavedWorkspace: string = '';
+  private localResumeStored: boolean = false;
+  private localResumeStoredChecked: boolean = false;
+  private localResumeAccountRevoked: boolean = false;
+  private localResumeSaveTimer: number = -1;
+  private localResumeStart: number = 0;
+  private localResumePreviewWorkspaceLogged: boolean = false;
+  private localResumePreviewConversationLogged: boolean = false;
+  private localResumeLiveWorkspaceLogged: boolean = false;
+  private localResumeLiveConversationLogged: boolean = false;
   private savedSessionId?: string;
   @LocalStorageLink('dshDesktopWebHandoff') private webHandoff: string = '';
   @LocalStorageLink('dshDesktopNativeHandoff') private nativeHandoff: string = '';
@@ -450,6 +481,14 @@ struct DesktopWorkspace {
   private settingsOwnerEpoch: number = 0;
   private settingsClosing: boolean = false;
   private settingsSection: string = 'settings.general';
+  private startupPage?: DesktopNativeDestination;
+  private startupPageScope: string = '';
+  private startupPageSelection: number = 0;
+  private earlyGeneralPage?: DesktopNativeDestination;
+  private settingsClosingByUser: boolean = false;
+  private settingsRestoreVersion: number = 0;
+  private rememberedPlugin?: DesktopPluginLocation;
+  private rememberedSchedule?: DesktopScheduleLocation;
   private settingsOpeningPlugins: boolean = false;
   private settingsWebSection: string = '';
   @State @Watch('onPanelChanged') private panel: string = 'session';
@@ -684,6 +723,11 @@ struct DesktopWorkspace {
     this.active = true;
     this.pageActive = true;
     this.pageVisible = true;
+    this.localResumeStart = Date.now();
+    this.localResumePreviewWorkspaceLogged = false;
+    this.localResumePreviewConversationLogged = false;
+    this.localResumeLiveWorkspaceLogged = false;
+    this.localResumeLiveConversationLogged = false;
     this.attachReadingWindow();
     observeDesktopHoverPointer(this.onHoverPointer);
     const context = this.getUIContext().getHostContext();
@@ -697,6 +741,25 @@ struct DesktopWorkspace {
       this.sidebarExpansionLoaded = view.expanded !== undefined;
       this.expandedIds = view.expanded ?? [];
     }
+    if (context !== undefined && this.startupLocalOrigin && !this.hostUrl && !this.nativeHandoff) {
+      this.startupPageScope = this.startupLocalScope;
+      this.startupPage = readDesktopLastPage(context, this.startupLocalOrigin, this.startupPageScope);
+      this.startupPageSelection = this.nativeSelectionVersion;
+      const page = this.startupPage;
+      if (page !== undefined) {
+        this.localWorkspaceResumePage = page.settings ? 'settings' : page.schedule ? 'schedule' : 'plugins';
+        if (page.settings === 'settings.general') {
+          this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
+            if (this.startupPage === page && this.earlyGeneralOwnerCurrent(page) &&
+              !this.switching && !this.settingsOpen && !this.ready && this.panel === 'session') {
+              this.earlyGeneralPage = page;
+              this.openSettings('settings.general');
+            }
+          }));
+        }
+      }
+    }
+    this.restoreLocalWorkspacePreview(this.localWorkspaceResumePage);
     this.onHostChanged();
   }
 
@@ -715,6 +778,10 @@ struct DesktopWorkspace {
   }
 
   aboutToDisappear(): void {
+    this.flushLocalWorkspaceResume();
+    this.cancelLocalResumeIntent();
+    this.localWorkspaceResume = undefined;
+    this.localResumeBootstrap = undefined;
     this.composerDraftStore?.flush();
     this.replyMedia.release();
     releaseDesktopHoverPointer(this.onHoverPointer);
@@ -816,6 +883,9 @@ struct DesktopWorkspace {
   }
 
   private onPanelChanged(): void {
+    if (this.panel !== 'plugins') { this.rememberedPlugin = undefined; }
+    if (this.panel !== 'schedule') { this.rememberedSchedule = undefined; }
+    this.rememberLocalPage();
     if (this.workspaceFolderErrorScope !== undefined && this.workspaceFolderErrorScope.panel !== this.panel) {
       this.closeWorkspaceFolderError();
     }
@@ -878,7 +948,7 @@ struct DesktopWorkspace {
     if (this.accountDialog >= 0) { this.accountDismissRequest++; return true; }
     if (this.terminalRename !== undefined) { this.terminalRename = undefined; return true; }
     if (this.quotaDialogToken >= 0) { this.data?.dismissQuota(this.quotaDialogToken); return true; }
-    if (this.settingsOpen) { this.closeSettings(); return true; }
+    if (this.settingsOpen) { this.closeSettings(true); return true; }
     if (this.dismissSessionEnvironment()) { return true; }
     if (this.panel === 'session' && this.rightDock.focusedFloat) {
       const id = this.rightDock.focusedFloat;
@@ -902,12 +972,19 @@ struct DesktopWorkspace {
     if (!this.pageActive) {
       return;
     }
+    this.reconcileEarlyGeneralOwner();
     this.dropSidebarRowActivation();
     this.logExports.reset();
     this.pressedFontSizeKeys.clear();
     this.resetShortcutChord();
     this.settingsWebSection = '';
     const host = desktopWorkspaceSelectionHost(this.hostUrl);
+    this.localResumeAuthenticatedUrl = '';
+    this.localResumeStoredChecked = false;
+    this.localResumeAccountRevoked = false;
+    if (host && host !== this.localResumeRequestedOrigin) { this.cancelLocalResumeIntent(); }
+    if (host) { this.localWorkspaceResume = undefined; }
+    if (host && this.localResumeBootstrap?.origin !== host) { this.localResumeBootstrap = undefined; }
     if (this.composerDraftHost !== host) {
       this.composerDraftStore?.flush();
       this.composerDraftHost = host;
@@ -1025,14 +1102,22 @@ struct DesktopWorkspace {
       const newPins = this.ready ? snapshot.pinned.filter((id: string): boolean => !priorPins.has(id)) : [];
       this.archivedIds = new Set<string>(snapshot.archivedIds);
       this.pinned = snapshot.pinned;
+      this.reconcileStoredLocalResume(snapshot);
       this.runningSidebarChildren = desktopRunningSidebarChildren(snapshot.sessions, snapshot.unlistedRunning);
       this.collectSidebarAttention();
+      const explicitDestination = this.nativeHandoff.length > 0 || this.pendingWorkspaceOpen !== undefined;
       this.updateGroups(snapshot.workspaces, snapshot.sessions, newPins);
       this.settleWorkspaceRemoval();
       if (!this.ready && this.data !== undefined) { this.restoreTerminalHolds(this.data, host, snapshot); }
       this.ready = true;
+      this.localWorkspaceResume = undefined;
+      this.localResumeBootstrap = undefined;
+      if (explicitDestination) { this.cancelLocalResumeIntent(); }
+      else { this.openLiveLocalResumeIntent(); }
       this.requestWorkspaceApplications();
       this.resumeWorkspaceOpen();
+      this.scheduleLocalWorkspaceResume();
+      this.localResumeLiveFrame(false);
     }, (snapshot: DesktopConversationSnapshot): void => {
       const previous = this.chat?.sessionId === snapshot.sessionId ? this.chat?.timelineCommandOpen ?? 0 : 0;
       this.chat = snapshot;
@@ -1044,6 +1129,8 @@ struct DesktopWorkspace {
       this.observeTimelineTree(snapshot);
       if (snapshot.subagent !== undefined) { this.subagentAddresses.set(snapshot.subagent.id, snapshot.subagent); }
       this.syncReading();
+      this.scheduleLocalWorkspaceResume();
+      this.localResumeLiveFrame(true);
     }, (items: DesktopInteraction[]): void => {
       this.interactions = items;
     }, (items: DesktopUnreadSession[], ready: boolean): void => {
@@ -1095,7 +1182,12 @@ struct DesktopWorkspace {
     data.accountNotices.details.observe((snapshot: DesktopAccountDetailsSnapshot): void => {
       this.updateAccountLauncher(data, snapshot);
     });
-    data.start(this.hostUrl);
+    const launchUrl = this.hostUrl;
+    data.start(launchUrl, (): void => {
+      if (!this.pageActive || this.data !== data || this.hostUrl !== launchUrl) { return; }
+      this.localResumeAuthenticatedUrl = launchUrl;
+      this.resumeLocalPreviewAfterAuthentication();
+    });
     this.settingsOwnerChanged();
   }
 
@@ -1114,6 +1206,303 @@ struct DesktopWorkspace {
     terminals.holds.forEach((ids: string[], sessionId: string): void => {
       if (!this.docks.has(sessionId)) { data.terminalRetentions.setTabs(sessionId, ids); }
     });
+  }
+
+  private validatedLocalResumeOrigin(): string {
+    const target = parseTarget(this.startupLocalOrigin);
+    return target?.address.isLoopback === true && target.address.baseUrl.toLowerCase() === this.startupLocalOrigin ?
+      this.startupLocalOrigin : '';
+  }
+
+  private currentLocalResumeOrigin(): string {
+    const origin = this.validatedLocalResumeOrigin();
+    return origin && this.startupLocalScope && this.hostUrl && this.hostUrl === this.localResumeVerifiedHostUrl &&
+      desktopWorkspaceSelectionHost(this.hostUrl) === origin ? origin : '';
+  }
+
+  private setLocalWorkspaceResumePage(panel: string): void {
+    this.localWorkspaceResumePage = panel;
+    if (panel !== 'session') {
+      this.localWorkspaceResume = undefined;
+      this.localResumeBootstrap = undefined;
+      this.cancelLocalResumeIntent();
+    }
+  }
+
+  private restoreLocalWorkspacePreview(lastPanel: string = 'session'): void {
+    this.setLocalWorkspaceResumePage(lastPanel);
+    const origin = this.validatedLocalResumeOrigin();
+    const context = this.getUIContext().getHostContext();
+    if (!origin || !this.startupLocalScope || context === undefined || this.hostUrl || lastPanel !== 'session' ||
+      this.hostError || this.nativeHandoff) { return; }
+    const snapshot = readDesktopLocalWorkspaceResume(context, origin, this.startupLocalScope);
+    this.localResumeBootstrap = snapshot;
+    this.localWorkspaceResume = snapshot;
+    this.rememberLocalResumeIdentity(snapshot);
+  }
+
+  private onStartupLocalOriginChanged(): void {
+    if (!this.pageActive) { return; }
+    const origin = this.validatedLocalResumeOrigin();
+    // A current local origin is issued after that window's intended Host launch URL.
+    this.localResumeVerifiedHostUrl =
+      origin && this.hostUrl && desktopWorkspaceSelectionHost(this.hostUrl) === origin ? this.hostUrl : '';
+    this.reconcileEarlyGeneralOwner();
+    if (this.earlyGeneralPage !== undefined && this.hostUrl && this.earlyGeneralOwnerCurrent(this.earlyGeneralPage)) {
+      this.settingsOwnerChanged();
+    }
+    if (!origin || this.hostUrl) {
+      this.localWorkspaceResume = undefined;
+      if (this.localResumeAccountRevoked) {
+        this.discardStoredLocalResume();
+      }
+      this.resumeLocalPreviewAfterAuthentication();
+      this.scheduleLocalWorkspaceResume();
+      return;
+    }
+    this.restoreLocalWorkspacePreview(this.localWorkspaceResumePage);
+  }
+
+  private onStartupLocalScopeChanged(): void {
+    if (!this.pageActive) { return; }
+    this.reconcileEarlyGeneralOwner();
+    this.localResumeStoredChecked = false;
+    if (this.startupLocalScope && this.localResumeBootstrap !== undefined &&
+      this.localResumeBootstrap.scope !== this.startupLocalScope) {
+      this.localResumeBootstrap = undefined;
+      this.localWorkspaceResume = undefined;
+      this.cancelLocalResumeIntent();
+    }
+    if (this.hostUrl) { this.resumeLocalPreviewAfterAuthentication(); }
+    else { this.restoreLocalWorkspacePreview(this.localWorkspaceResumePage); }
+  }
+
+  private resumeLocalPreviewAfterAuthentication(): void {
+    const snapshot = this.localResumeBootstrap;
+    if (snapshot !== undefined && this.canShowLocalWorkspaceResumeSnapshot(snapshot)) {
+      this.localWorkspaceResume = snapshot;
+    }
+  }
+
+  private cancelLocalResumeIntent(): void {
+    this.localResumeRequestedSession = '';
+    this.localResumeRequestedOrigin = '';
+    this.localResumeRequestedScope = '';
+    this.localResumeRequestedVersion = 0;
+  }
+
+  private requestLocalResumeSession(origin: string, scope: string, id: string): void {
+    const current = this.localWorkspaceResume;
+    if (current === undefined || !this.canShowLocalWorkspaceResumeSnapshot(current) ||
+      current.origin !== origin || current.scope !== scope ||
+      desktopWorkspaceResumeSession(current, id) === undefined) { return; }
+    this.localResumeRequestedSession = id;
+    this.localResumeRequestedOrigin = current.origin;
+    this.localResumeRequestedScope = current.scope;
+    this.localResumeRequestedVersion = this.nativeSelectionVersion;
+  }
+
+  private openLiveLocalResumeIntent(): void {
+    const requested = this.localResumeRequestedSession;
+    if (!requested) { return; }
+    const origin = this.currentLocalResumeOrigin();
+    const current = this.pageActive && this.ready && this.data?.linkAvailable() === true &&
+      this.localResumeRequestedOrigin === origin && this.localResumeRequestedVersion === this.nativeSelectionVersion &&
+      this.localResumeRequestedScope === this.startupLocalScope &&
+      this.panel === 'session' && !this.settingsOpen && !this.creating && !this.workspaceBusy;
+    this.cancelLocalResumeIntent();
+    if (!current || this.archivedIds.has(requested)) { return; }
+    const row = this.sessionSummaries.find((session: SessionListItem): boolean => session.id === requested);
+    if (row !== undefined && !row.blank && desktopSubagentFromSummary(row) === undefined) {
+      this.openSessionById(requested, false);
+    }
+  }
+
+  private canShowLocalWorkspaceResume(): boolean {
+    const snapshot = this.localWorkspaceResume;
+    return snapshot !== undefined && this.canShowLocalWorkspaceResumeSnapshot(snapshot);
+  }
+
+  private canShowLocalWorkspaceResumeSnapshot(snapshot: DesktopWorkspaceResumeSnapshot): boolean {
+    if (this.ready || this.hostError || this.error || this.localResumeAccountRevoked ||
+      this.localWorkspaceResumePage !== 'session' ||
+      this.panel !== 'session' || this.settingsOpen || this.nativeHandoff || !this.startupLocalScope ||
+      snapshot.scope !== this.startupLocalScope || snapshot.origin !== this.startupLocalOrigin) { return false; }
+    return !this.hostUrl || (this.currentLocalResumeOrigin() === snapshot.origin &&
+      this.localResumeAuthenticatedUrl === this.hostUrl && this.data?.hasAuthenticatedResumeSession() === true);
+  }
+
+  private workspaceResumeGroups(): DesktopWorkspaceResumeGroup[] {
+    const selected = this.groups.find((group: DesktopWorkspaceGroup): boolean => group.id === this.workspaceId);
+    const groups: DesktopWorkspaceResumeGroup[] = [];
+    const known = new Set<string>();
+    const groupOrder: DesktopWorkspaceGroup[] = selected === undefined ? this.groups :
+      [selected, ...this.groups.filter((group: DesktopWorkspaceGroup): boolean => group.id !== selected.id)];
+    for (const group of groupOrder) {
+      if (groups.length >= DESKTOP_RESUME_GROUP_LIMIT) { break; }
+      const sessions: DesktopWorkspaceResumeSession[] = [];
+      const active = group.sessions.find((session: SessionListItem): boolean => session.id === this.sessionId);
+      const candidates: SessionListItem[] = active === undefined ? group.sessions :
+        [active, ...group.sessions.filter((session: SessionListItem): boolean => session.id !== active.id)];
+      for (const session of candidates) {
+        if (known.size >= DESKTOP_RESUME_SESSION_LIMIT) { break; }
+        if (session.blank || this.archivedIds.has(session.id) || known.has(session.id) ||
+          desktopSubagentFromSummary(session) !== undefined) { continue; }
+        const title = desktopWorkspaceResumeText(session.title ||
+          this.accessibilityLabel($r('app.string.desktop_experiment_unnamed')), DESKTOP_RESUME_TITLE_CHARS);
+        if (!title) { continue; }
+        known.add(session.id);
+        sessions.push({ id: session.id, title: title });
+      }
+      if (sessions.length === 0 && !group.id) { continue; }
+      const shortPath = group.path.replace(new RegExp('[/\\\\]+$'), '').split(new RegExp('[/\\\\]')).pop() ?? '';
+      const name = desktopWorkspaceResumeText(group.storedTitle || shortPath ||
+        this.accessibilityLabel($r('app.string.desktop_experiment_ungrouped')), DESKTOP_RESUME_TITLE_CHARS);
+      if (name) { groups.push({ id: group.id, title: name, sessions: sessions }); }
+    }
+    return groups;
+  }
+
+  private localWorkspaceResumeSnapshot(): DesktopWorkspaceResumeSnapshot | undefined {
+    const origin = this.currentLocalResumeOrigin();
+    const snapshot = this.chat;
+    if (!origin || !this.pageActive || !this.ready || this.data?.linkAvailable() !== true ||
+      (this.localResumeAccountRevoked) ||
+      this.panel !== 'session' || this.settingsOpen) { return undefined; }
+    const groups = this.workspaceResumeGroups();
+    if (groups.length === 0) { return undefined; }
+    const selectedGroup = groups.find((group: DesktopWorkspaceResumeGroup): boolean => group.id === this.workspaceId);
+    const selected = selectedGroup?.sessions.find((item: DesktopWorkspaceResumeSession): boolean => item.id === this.sessionId);
+    const sessionId = selected?.id ?? '';
+    const messages: DesktopWorkspaceResumeMessage[] = [];
+    if (sessionId && snapshot !== undefined && snapshot.sessionId === sessionId && snapshot.historyLoaded &&
+      !snapshot.loading && !snapshot.running && !snapshot.historyError && snapshot.subagent === undefined) {
+      for (let index = snapshot.transcript.length - 1; index >= 0 && messages.length < DESKTOP_RESUME_MESSAGE_LIMIT; index--) {
+        const item = snapshot.transcript[index];
+        const message = item.message;
+        if (message === undefined || item.interrupted ||
+          (message.speaker !== Speaker.USER && message.speaker !== Speaker.ASSISTANT)) { continue; }
+        const text = desktopWorkspaceResumeText(message.body, DESKTOP_RESUME_MESSAGE_CHARS);
+        if (text) { messages.push({ id: item.id, user: message.speaker === Speaker.USER, text: text }); }
+      }
+    } else if (this.localResumeSavedSession && (!this.sessionId || this.localResumeSavedSession === sessionId)) {
+      // Do not overwrite a completed same-session preview while its live history is still opening.
+      return undefined;
+    }
+    return { version: 2, origin: origin, scope: this.startupLocalScope, workspaceId: this.workspaceId, sessionId: sessionId,
+      groups: groups, messages: messages.reverse() };
+  }
+
+  private scheduleLocalWorkspaceResume(): void {
+    if (!this.currentLocalResumeOrigin() || !this.ready || this.chat?.running === true ||
+      (this.localResumeAccountRevoked) ||
+      this.settingsOpen || this.panel !== 'session') { return; }
+    clearTimeout(this.localResumeSaveTimer);
+    this.localResumeSaveTimer = setTimeout((): void => { this.flushLocalWorkspaceResume(); }, 180);
+  }
+
+  private flushLocalWorkspaceResume(): void {
+    if (this.localResumeSaveTimer === -1) { return; }
+    clearTimeout(this.localResumeSaveTimer);
+    this.localResumeSaveTimer = -1;
+    const context = this.getUIContext().getHostContext();
+    const snapshot = this.localWorkspaceResumeSnapshot();
+    if (context === undefined || snapshot === undefined) { return; }
+    saveDesktopLocalWorkspaceResume(context, snapshot);
+    this.rememberLocalResumeIdentity(snapshot);
+    this.localResumeStoredChecked = true;
+  }
+
+  private rememberLocalResumeIdentity(snapshot?: DesktopWorkspaceResumeSnapshot): void {
+    this.localResumeStored = snapshot !== undefined;
+    this.localResumeSavedSession = snapshot?.sessionId ?? '';
+    this.localResumeSavedWorkspace = snapshot?.workspaceId ?? '';
+  }
+
+  private reconcileStoredLocalResume(snapshot: DesktopWorkspaceSnapshot): void {
+    const origin = this.currentLocalResumeOrigin();
+    const owner = this.data;
+    const context = this.getUIContext().getHostContext();
+    if (!origin || context === undefined || !snapshot.ready || snapshot.error || owner === undefined ||
+      !owner.linkAvailable() || !owner.hasAuthenticatedResumeSession()) { return; }
+    if (!this.localResumeStoredChecked) {
+      this.localResumeStoredChecked = true;
+      this.rememberLocalResumeIdentity(readDesktopLocalWorkspaceResume(context, origin, this.startupLocalScope));
+    }
+    if (!this.localResumeStored) { return; }
+    const selected = this.localResumeSavedSession;
+    const workspace = this.localResumeSavedWorkspace;
+    if ((snapshot.workspaces.length === 0 && snapshot.sessions.length === 0) ||
+      (workspace && !snapshot.workspaces.some((row: DesktopWorkspaceRow): boolean => row.id === workspace)) ||
+      (selected && (this.archivedIds.has(selected) ||
+        !snapshot.sessions.some((row: SessionListItem): boolean => row.id === selected && !row.blank &&
+          desktopSubagentFromSummary(row) === undefined)))) {
+      this.discardStoredLocalResume();
+    }
+  }
+
+  private discardStoredLocalResume(): void {
+    clearTimeout(this.localResumeSaveTimer);
+    this.localResumeSaveTimer = -1;
+    this.localWorkspaceResume = undefined;
+    this.localResumeBootstrap = undefined;
+    const origin = this.currentLocalResumeOrigin();
+    const context = this.getUIContext().getHostContext();
+    if (origin && context !== undefined) { forgetDesktopLocalWorkspaceResume(context, origin, this.startupLocalScope); }
+    this.rememberLocalResumeIdentity();
+  }
+
+  private revokeLocalResumeForAccount(owner: DesktopWorkspaceData): void {
+    if (!this.pageActive || owner !== this.data || this.localResumeAccountRevoked) { return; }
+    this.localResumeAccountRevoked = true;
+    this.cancelLocalResumeIntent();
+    this.discardStoredLocalResume();
+  }
+
+  private forgetResumeIfSelectionChanged(selection: string): void {
+    if (selection && (!this.localResumeSavedSession || this.localResumeSavedSession === selection)) { return; }
+    if (!selection) { this.cancelLocalResumeIntent(); }
+    this.discardStoredLocalResume();
+  }
+
+  private localResumeMeasured(area: Area, conversation: boolean): void {
+    if ((conversation ? this.localResumePreviewConversationLogged : this.localResumePreviewWorkspaceLogged) ||
+      !this.canShowLocalWorkspaceResume() || Number(area.width) <= 0 ||
+      Number(area.height) <= 0) { return; }
+    this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
+      if (!this.pageActive || !this.canShowLocalWorkspaceResume()) { return; }
+      if (conversation) {
+        if (this.localResumePreviewConversationLogged) { return; }
+        this.localResumePreviewConversationLogged = true;
+      } else {
+        if (this.localResumePreviewWorkspaceLogged) { return; }
+        this.localResumePreviewWorkspaceLogged = true;
+      }
+      hilog.warn(0xD5D2, 'DSHM_LOCAL_RESUME', '%{public}s elapsedMs=%{public}d',
+        conversation ? 'preview-conversation-frame' : 'preview-workspace-frame', Date.now() - this.localResumeStart);
+    }));
+  }
+
+  private localResumeLiveFrame(conversation: boolean): void {
+    if ((conversation ? this.localResumeLiveConversationLogged : this.localResumeLiveWorkspaceLogged) ||
+      !this.currentLocalResumeOrigin() || !this.ready || !this.pageVisible) { return; }
+    const snapshot = this.chat;
+    if (conversation && (this.panel !== 'session' || snapshot === undefined || !snapshot.historyLoaded ||
+      snapshot.sessionId !== this.sessionId ||
+      !snapshot.transcript.some((item: DesktopTranscriptItem): boolean => !!item.message?.body))) { return; }
+    if (!conversation && !this.groups.length) { return; }
+    this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
+      if (!this.pageActive || !this.pageVisible || !this.currentLocalResumeOrigin() || !this.ready) { return; }
+      if (conversation) {
+        if (this.localResumeLiveConversationLogged || this.panel !== 'session' || this.chat?.sessionId !== snapshot?.sessionId) { return; }
+        this.localResumeLiveConversationLogged = true;
+      } else {
+        if (this.localResumeLiveWorkspaceLogged || !this.groups.length) { return; }
+        this.localResumeLiveWorkspaceLogged = true;
+      }
+      hilog.warn(0xD5D2, 'DSHM_LOCAL_RESUME', '%{public}s elapsedMs=%{public}d',
+        conversation ? 'live-conversation-frame' : 'live-workspace-frame', Date.now() - this.localResumeStart);
+    }));
   }
 
   private applyHostTheme(theme: DesktopTheme): void {
@@ -1137,7 +1526,12 @@ struct DesktopWorkspace {
     this.sessionSummaries = sessions;
     const returned = readDesktopNativeDestination(this.nativeHandoff);
     this.nativeHandoff = '';
-    const destination = returned?.host === this.hostUrl ? returned : undefined;
+    const savedPage = !this.ready && !returned && this.startupPage?.host === this.currentLocalResumeOrigin() &&
+      this.startupLocalScope === this.startupPageScope &&
+      this.startupLocalOrigin === this.selectionHost && this.startupPageSelection === this.nativeSelectionVersion &&
+      this.panel === 'session' ? this.startupPage : undefined;
+    this.startupPage = undefined;
+    const destination = returned?.host === this.hostUrl ? returned : savedPage;
     if (destination?.terminalShell !== undefined) {
       const preference = new DesktopTerminalShellPreference(this.getUIContext().getHostContext(), this.browserOrigin());
       preference.remember(destination.terminalShell);
@@ -1204,6 +1598,7 @@ struct DesktopWorkspace {
   }
 
   private rememberSession(selection: string): void {
+    this.forgetResumeIfSelectionChanged(selection);
     if (!this.selectionHost || this.savedSessionId === selection) { return; }
     const context = this.getUIContext().getHostContext();
     if (context === undefined) { return; }
@@ -1232,6 +1627,7 @@ struct DesktopWorkspace {
     const owner = this.data;
     const host = this.selectionHost;
     const version = this.nativeSelectionVersion;
+    const settingsVersion = this.settingsRestoreVersion;
     if (owner === undefined) { return; }
     if (!host) {
       if (settings) { this.openSettingsAfterFrame(settings); }
@@ -1242,8 +1638,10 @@ struct DesktopWorkspace {
       this.selectionHost === host && !this.sessionId && this.nativeSelectionVersion === version &&
       (plugin === undefined ? this.panel === (schedule ? 'schedule' : 'session') : this.isRestoringWebPlugin(plugin)) &&
       !this.switching && !this.creating && !this.workspaceBusy &&
-      !this.searchOpen && !this.settingsOpen && this.accountDialog < 0;
-    const finish = (): void => { if (settings) { this.openSettings(settings); } };
+      !this.searchOpen && (!this.settingsOpen || this.earlyGeneralPage !== undefined) && this.accountDialog < 0;
+    const finish = (): void => {
+      if (settings && settingsVersion === this.settingsRestoreVersion) { this.openSettings(settings); }
+    };
     this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
       if (!stillSelected()) { return; }
       const context = this.getUIContext().getHostContext();
@@ -1277,9 +1675,11 @@ struct DesktopWorkspace {
   private openSettingsAfterFrame(section: string): void {
     const owner = this.data;
     const version = this.nativeSelectionVersion;
+    const settingsVersion = this.settingsRestoreVersion;
     this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
       if (this.pageActive && this.ready && owner !== undefined && this.data === owner &&
-        version === this.nativeSelectionVersion && !this.searchOpen && this.accountDialog < 0) {
+        version === this.nativeSelectionVersion && settingsVersion === this.settingsRestoreVersion &&
+        !this.searchOpen && this.accountDialog < 0) {
         this.openSettings(section);
       }
     }));
@@ -4911,6 +5311,47 @@ struct DesktopWorkspace {
     this.panel = 'plugins';
   }
 
+  private rememberLocalPage(): void {
+    const origin = this.currentLocalResumeOrigin();
+    const context = this.getUIContext().getHostContext();
+    if (!this.pageActive || !this.ready || !origin || this.selectionHost !== origin ||
+      desktopWorkspaceSelectionHost(this.hostUrl) !== origin || context === undefined) { return; }
+    const page: DesktopNativeDestination = { host: origin, sessionId: '', parentId: '', mode: '', preserveSession: true };
+    if (this.settingsOpen) { page.settings = this.settingsSection; }
+    if (this.panel === 'plugins') { page.plugin = this.rememberedPlugin ?? this.pluginLocation; }
+    if (this.panel === 'schedule') { page.schedule = this.rememberedSchedule ?? this.scheduleRestore ?? {}; }
+    saveDesktopLastPage(context, page, this.startupLocalScope);
+  }
+
+  private earlyGeneralOwnerCurrent(page: DesktopNativeDestination): boolean {
+    return this.pageActive && !this.nativeHandoff && !!this.startupPageScope &&
+      this.startupLocalScope === this.startupPageScope && this.validatedLocalResumeOrigin() === page.host &&
+      (!this.hostUrl || this.currentLocalResumeOrigin() === page.host);
+  }
+
+  private reconcileEarlyGeneralOwner(): void {
+    const page = this.earlyGeneralPage;
+    if (page === undefined || this.earlyGeneralOwnerCurrent(page)) { return; }
+    // Local Runtime publication replaces the source and URL in a single turn.
+    this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
+      if (!this.pageActive || this.earlyGeneralPage !== page || this.earlyGeneralOwnerCurrent(page)) { return; }
+      if (this.startupPage === page) { this.startupPage = undefined; }
+      this.closeSettings();
+    }));
+  }
+
+  private forgetEarlyGeneralPage(page: DesktopNativeDestination): void {
+    if (!this.earlyGeneralOwnerCurrent(page)) { return; }
+    if (this.ready) { this.rememberLocalPage(); return; }
+    if (this.startupPage !== page || this.panel !== 'session' ||
+      this.startupPageSelection !== this.nativeSelectionVersion) { return; }
+    const context = this.getUIContext().getHostContext();
+    if (context === undefined) { return; }
+    page.settings = undefined;
+    if (!page.plugin && !page.schedule) { this.startupPage = undefined; }
+    saveDesktopLastPage(context, page, this.startupPageScope);
+  }
+
   private settingsSurfaceParams(): DesktopSettingsSurfaceParams {
     const details = this.data?.accountNotices.details;
     const actions = this.data?.actions;
@@ -4943,11 +5384,11 @@ struct DesktopWorkspace {
       section: section, accountNotices: this.data?.accountNotices, accountDetails: accountDetails,
       host: actions, remoteFeedback: this.remoteFeedbackAccess, generalHost: generalHost, modelProviders: modelProviders,
       codingTools: this.codingTools, changeCodingTools: (enabled: boolean): void => { this.data?.codingTools.setEnabled(enabled); },
-      close: (): void => { this.closeSettings(); },
+      close: (): void => { this.closeSettings(true); },
       startCreator: (): void => { this.startPresetCreator(); },
       capturePresetDefaultSync: (): DesktopPresetDefaultSync | undefined => this.capturePresetDefaultSync(),
       fontSizeKey: (event: KeyEvent): boolean => this.settingsFontSizeShortcut(event),
-      selectSection: (section: string): void => { this.settingsSection = section; },
+      selectSection: (section: string): void => { this.settingsSection = section; this.rememberLocalPage(); },
       openWebSection: (section: string): void => { this.openSettingsWebSection(section); },
       openPlugins: (): void => { this.settingsOpeningPlugins = true; } };
   }
@@ -4978,7 +5419,9 @@ struct DesktopWorkspace {
   }
 
   private refreshSettingsSurface(): void {
-    if (!this.settingsClosing) { this.settingsSurface?.update(this.settingsSurfaceParams()); }
+    if (!this.settingsClosing && (this.earlyGeneralPage === undefined || this.earlyGeneralOwnerCurrent(this.earlyGeneralPage))) {
+      this.settingsSurface?.update(this.settingsSurfaceParams());
+    }
   }
 
   private settingsOwnerChanged(): void {
@@ -5011,6 +5454,7 @@ struct DesktopWorkspace {
     if (!this.pageActive || this.switching || this.settingsOpen) { return; }
     if (section) { this.settingsSection = section; }
     this.settingsOpen = true;
+    this.rememberLocalPage();
     this.resetShortcutChord();
     this.syncReading();
     const ui = this.getUIContext();
@@ -5047,10 +5491,12 @@ struct DesktopWorkspace {
     }
   }
 
-  private closeSettings(): void {
+  private closeSettings(byUser: boolean = false): void {
     const content = this.settingsSurface;
     if (content === undefined || this.settingsClosing) { return; }
     this.settingsClosing = true;
+    this.settingsClosingByUser = byUser;
+    this.settingsRestoreVersion++;
     if (this.settingsSurfaceReady) { this.dismissSettingsSurface(content); }
   }
 
@@ -5066,6 +5512,7 @@ struct DesktopWorkspace {
     this.getUIContext().closeBindSheet(content).catch((): void => {
       if (this.settingsSurface === content) {
         this.settingsClosing = false;
+        this.settingsClosingByUser = false;
         this.settingsWebSection = '';
       }
     });
@@ -5073,13 +5520,23 @@ struct DesktopWorkspace {
 
   private settingsDismissed(): void {
     const content = this.settingsSurface;
+    const earlyPage = this.earlyGeneralPage;
+    const closedByUser = this.settingsClosingByUser;
     this.settingsSurface = undefined;
     this.settingsSurfaceSize = undefined;
     this.settingsSurfaceReady = false;
     this.settingsSizing = false;
     this.settingsClosing = false;
+    this.settingsClosingByUser = false;
     if (content !== undefined) { disposeOverlayContent(content); }
     this.settingsOpen = false;
+    this.earlyGeneralPage = undefined;
+    if (earlyPage !== undefined) {
+      if (closedByUser) { this.forgetEarlyGeneralPage(earlyPage); }
+    } else {
+      if (closedByUser && this.startupPage && this.pageActive) { this.startupPage.settings = undefined; }
+      this.rememberLocalPage();
+    }
     this.resetShortcutChord();
     const showPlugins = this.settingsOpeningPlugins;
     const webSection = this.settingsWebSection;
@@ -5152,7 +5609,11 @@ struct DesktopWorkspace {
       appearance: this.appearance,
       localePreference: owner.accountLanguagePreference(),
       dismissRequest: this.accountDismissRequest,
-      onState: (state: Object): void => { if (this.data === owner) { owner.completeAccountLogin(state); } },
+      onState: (state: Object): void => {
+        if (this.data !== owner) { return; }
+        if (signOutMode && getString(state, 'status') === 'signed-out') { this.revokeLocalResumeForAccount(owner); }
+        owner.completeAccountLogin(state);
+      },
       onClose: (): void => { this.closeAccount(); },
       onAddKey: (): void => {
         if (this.pageActive && this.data === owner && this.accountKeyHandoff === undefined) {
@@ -5247,6 +5708,7 @@ struct DesktopWorkspace {
 
   private updateAccountLauncher(owner: DesktopWorkspaceData, snapshot: DesktopAccountDetailsSnapshot): void {
     if (!snapshot.identity.ready || !this.pageActive || this.data !== owner) { return; }
+    if (this.accountLauncherSignedIn && !snapshot.identity.signedIn) { this.revokeLocalResumeForAccount(owner); }
     if (this.accountLauncherIdentityRevision !== snapshot.identity.revision ||
       this.accountLauncherSignedIn !== snapshot.identity.signedIn) {
       this.accountLauncherIdentityRevision = snapshot.identity.revision;
@@ -5366,7 +5828,10 @@ struct DesktopWorkspace {
 
   private showAccountSessionToast(owner: DesktopWorkspaceData, notice: DesktopAccountSessionNotice): void {
     if (!this.pageActive || owner !== this.data) { return; }
-    if (notice === DesktopAccountSessionNotice.SESSION_EXPIRED && this.accountSessionToastTimers.has(notice)) { return; }
+    if (notice === DesktopAccountSessionNotice.SESSION_EXPIRED) {
+      this.revokeLocalResumeForAccount(owner);
+      if (this.accountSessionToastTimers.has(notice)) { return; }
+    }
     const previous = this.accountSessionToastTimers.get(notice);
     if (previous !== undefined) {
       clearTimeout(previous.fade);
@@ -8162,10 +8627,69 @@ struct DesktopWorkspace {
   }
 
   @Builder
+  private LocalWorkspaceResumeView(snapshot: DesktopWorkspaceResumeSnapshot) {
+    Row() {
+      Scroll() {
+        Column({ space: 12 }) {
+          ForEach(snapshot.groups, (group: DesktopWorkspaceResumeGroup): void => {
+            Column({ space: 4 }) {
+              Text(group.title).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+                .fontSize(13).fontColor($r('sys.color.font_secondary')).width('100%')
+              ForEach(group.sessions, (item: DesktopWorkspaceResumeSession): void => {
+                Button(item.title, { buttonStyle: ButtonStyleMode.TEXTUAL })
+                  .key('desktopWorkspaceResumeSession-' + item.id)
+                  .width('100%').height(30).padding({ left: 8, right: 8 })
+                  .labelStyle({ overflow: TextOverflow.Ellipsis, maxLines: 1 })
+                  .accessibilitySelected((this.localResumeRequestedSession || snapshot.sessionId) === item.id)
+                  .onClick((): void => { this.requestLocalResumeSession(snapshot.origin, snapshot.scope, item.id); })
+              }, (item: DesktopWorkspaceResumeSession): string => item.id)
+            }.width('100%').alignItems(HorizontalAlign.Start)
+          }, (group: DesktopWorkspaceResumeGroup): string => group.id)
+        }.width('100%').padding(12).alignItems(HorizontalAlign.Start)
+      }.key('desktopWorkspaceResumeSidebar').width(this.sidebarWidth).height('100%').align(Alignment.TopStart)
+        .backgroundColor($r('app.color.workspace_panel')).scrollBar(BarState.Auto)
+        .onAreaChange((_previous: Area, area: Area): void => { this.localResumeMeasured(area, false); })
+      Scroll() {
+        Column({ space: 14 }) {
+          Row({ space: 8 }) {
+            Text($r('app.string.desktop_experiment_loading')).key('desktopWorkspaceResumeSyncStatus')
+              .fontSize(12).fontColor($r('sys.color.font_secondary')).layoutWeight(1)
+            if (this.localResumeRequestedSession) {
+              Button($r('app.string.desktop_schedule_cancel'), { buttonStyle: ButtonStyleMode.TEXTUAL })
+                .key('desktopWorkspaceResumeCancel').onClick((): void => { this.cancelLocalResumeIntent(); })
+            }
+          }.width('100%')
+          if (this.localResumeRequestedSession || snapshot.sessionId) {
+            Text(desktopWorkspaceResumeSession(snapshot, this.localResumeRequestedSession || snapshot.sessionId)?.title ?? '')
+              .fontSize(18).fontWeight(FontWeight.Medium).maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+          }
+          if ((!this.localResumeRequestedSession || this.localResumeRequestedSession === snapshot.sessionId) &&
+            snapshot.messages.length > 0) {
+            Column({ space: 10 }) {
+              ForEach(snapshot.messages, (item: DesktopWorkspaceResumeMessage): void => {
+                Text(item.text).key('desktopWorkspaceResumeMessage-' + item.id)
+                  .width('100%').fontSize(15).padding(10).borderRadius(10)
+                  .fontColor($r('sys.color.font_primary'))
+                  .backgroundColor(item.user ? $r('app.color.workspace_panel') : Color.Transparent)
+                  .copyOption(CopyOptions.LocalDevice).textSelectable(TextSelectableMode.SELECTABLE_FOCUSABLE)
+              }, (item: DesktopWorkspaceResumeMessage): string => item.id)
+            }.key('desktopWorkspaceResumeConversation').width('100%').alignItems(HorizontalAlign.Start)
+              .onAreaChange((_previous: Area, area: Area): void => { this.localResumeMeasured(area, true); })
+          }
+        }.width('100%').constraintSize({ maxWidth: 712 }).padding(20).alignItems(HorizontalAlign.Start)
+      }.layoutWeight(1).height('100%').align(Alignment.Top).scrollBar(BarState.Auto)
+    }.key('desktopWorkspaceResumePreview').width('100%').layoutWeight(1)
+  }
+
+  @Builder
   private WorkbenchContent() {
       Stack({ alignContent: Alignment.Bottom }) {
         Column() {
           this.TopBar()
+          if (this.localWorkspaceResume !== undefined && this.canShowLocalWorkspaceResume()) {
+            this.LocalWorkspaceResumeView(this.localWorkspaceResume)
+          } else {
           Row() {
             if (this.panel !== 'session' || !this.dockFullscreen()) { this.Sidebar() }
             if (this.panel === 'plugins' && this.ready && this.data !== undefined) {
@@ -8174,6 +8698,10 @@ struct DesktopWorkspace {
                 connectorAccounts: this.data.connectorAccounts, localePreference: this.data.accountLanguagePreference(),
                 requestedBundle: this.pluginName, requestedLocation: this.pluginLocation, requestedTitle: this.pluginTitle,
                 requestedDescription: this.pluginDescription,
+                onRouteChange: (location: DesktopPluginLocation): void => {
+                  this.rememberedPlugin = location;
+                  this.rememberLocalPage();
+                },
                 onCreatePlugin: (): void => { this.startPresetCreator(); },
                 onWeb: (location: DesktopPluginLocation): void => { this.openWeb(false, 'plugins', this.sessionId, location); }
               })
@@ -8184,6 +8712,10 @@ struct DesktopWorkspace {
                 workspacePath: this.data.workspacePath(this.workspaceId),
                 draftBusy: this.creating,
                 requestedLocation: this.scheduleRestore,
+                onRouteChange: (location: DesktopScheduleLocation): void => {
+                  this.rememberedSchedule = location;
+                  this.rememberLocalPage();
+                },
                 onLocationRestored: (): void => { this.scheduleRestore = undefined; },
                 onOpenSession: (id: string): void => { this.openSessionById(id); },
                 onDraft: (prompt: Resource): void => { this.newSession(undefined, this.accessibilityLabel(prompt)); },
@@ -8202,6 +8734,7 @@ struct DesktopWorkspace {
             }
           }
           .width('100%').layoutWeight(1)
+          }
         }
         .width('100%').height('100%').backgroundColor($r('app.color.workspace_canvas'))
         .onTouch((event: TouchEvent): void => { if (event.type === TouchType.Down) { this.blurFloat(); } })

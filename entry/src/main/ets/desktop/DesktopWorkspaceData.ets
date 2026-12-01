@@ -173,6 +173,9 @@ export class DesktopWorkspaceData {
 
   /** The mux and its event stream are live, so every remote stream can be opened now. */
   linkAvailable(): boolean { return this.linkReady; }
+  hasAuthenticatedResumeSession(): boolean {
+    return this.active && this.connection.getAuthenticatedReadGeneration() !== undefined;
+  }
 
   /** Follow mux availability; the listener is told the current value immediately. */
   watchLink(listener: (ready: boolean) => void): () => void {
@@ -316,7 +319,7 @@ export class DesktopWorkspaceData {
     return binding;
   }
 
-  async start(url: string): Promise<void> {
+  async start(url: string, onAuthenticated?: () => void): Promise<void> {
     const host = this.connection.configure(url);
     if (host === undefined || !(await this.connection.authenticate()).ok) {
       this.workspaceError = '无法连接工作区宿主';
@@ -326,6 +329,7 @@ export class DesktopWorkspaceData {
     if (!this.active) {
       return;
     }
+    onAuthenticated?.();
     if (this.questionDrafts !== undefined) { this.interactions.bindQuestionDrafts(this.questionDrafts, host.baseUrl); }
     const eventSink: EventSink = {
       onReady: (facts: HostFacts): void => {
