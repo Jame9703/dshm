@@ -136,6 +136,8 @@ export class Connection {
   private mux?: RemoteMux;
   private eventStream?: EventStream;
   private auth?: AuthSession;
+  private authenticatedReadGeneration: RpcCancellation = new RpcCancellation();
+  private authenticatedReadsReady: boolean = false;
   private address?: HostAddress;
   private openInAppSnapshot?: OpenInAppSnapshot;
   private config?: HostConfig;
@@ -273,6 +275,7 @@ export class Connection {
       this.lastError = `无法解析地址：${input}`;
       return undefined;
     }
+    this.invalidateAuthenticatedReads();
     const address: HostAddress = target.address;
     this.address = address;
     this.pendingToken = target.token;
@@ -304,6 +307,18 @@ export class Connection {
     return this.auth?.hasCookie() ?? false;
   }
 
+  /** Opaque lifetime for read results owned by this authenticated binding. */
+  getAuthenticatedReadGeneration(): RpcCancellation | undefined {
+    return this.authenticatedReadsReady && this.hasSession() ? this.authenticatedReadGeneration : undefined;
+  }
+
+  private invalidateAuthenticatedReads(): void {
+    const prior = this.authenticatedReadGeneration;
+    this.authenticatedReadsReady = false;
+    this.authenticatedReadGeneration = new RpcCancellation();
+    prior.cancel();
+  }
+
   /** 用 token 交换签名 cookie（配置必须已完成） */
   async authenticate(token?: string): Promise<AuthOutcome> {
     const session: AuthSession | undefined = this.auth;
@@ -319,8 +334,13 @@ export class Connection {
         advice: '粘贴 Host 的启动 URL（形如 http://127.0.0.1:3000/?token=xxxx），或单独填写 token。'
       };
     }
+    this.invalidateAuthenticatedReads();
+    const generation = this.authenticatedReadGeneration;
     const outcome: AuthOutcome = await session.exchange(effective);
     if (outcome.ok) {
+      if (this.auth === session && this.authenticatedReadGeneration === generation) {
+        this.authenticatedReadsReady = true;
+      }
       this.persistCookies();
     }
     return outcome;
@@ -370,6 +390,7 @@ export class Connection {
    * @param sink 事件流回调
    */
   async start(sink: EventSink): Promise<boolean> {
+    this.authenticatedReadsReady = true;
     this.startSink = sink;
     this.reconnector.reset();
     this.bindEventStream(sink);
@@ -517,6 +538,7 @@ export class Connection {
 
   /** 停止并释放（幂等） */
   async stop(): Promise<void> {
+    this.invalidateAuthenticatedReads();
     this.http.cancelDownloads();
     this.reconnector.stop();
     this.eventStream?.close();
@@ -723,7 +745,29 @@ export class Connection {
 
   /** Read a JSON document on a named route at the authenticated Host. */
   async readApiDocument(resource: string, query: Record<string, string>): Promise<RpcResult> {
-    const reply = await this.readApiText(resource, query);
+    return this.readApiDocumentWithCancellation(resource, query);
+  }
+
+  /** Read a durable file comparison under its exact authenticated binding. */
+  async readChangeDiff(sessionId: string, sequence: number, index: number,
+    generation: RpcCancellation): Promise<RpcResult> {
+    if (this.getAuthenticatedReadGeneration() !== generation) {
+      return rpcFail(RemoteFailure.carrier('Host 会话已变化'));
+    }
+    if (!artifactCoordinatesValid(sessionId, sequence, index)) {
+      return rpcFail(new RemoteFailure(CLIENT_FAILURE_CODE, '无效的文件坐标', ''));
+    }
+    const result = await this.readApiDocumentWithCancellation('changes.diff', {
+      'sessionId': sessionId, 'seq': String(sequence), 'index': String(index)
+    }, generation);
+    return this.getAuthenticatedReadGeneration() === generation ? result :
+      rpcFail(RemoteFailure.carrier('Host 会话已变化'));
+  }
+
+  private async readApiDocumentWithCancellation(resource: string, query: Record<string, string>,
+    cancellation?: RpcCancellation): Promise<RpcResult> {
+    const reply = await this.readApiText(resource, query, undefined, cancellation);
+    if (cancellation?.cancelled) { return rpcFail(RemoteFailure.carrier('请求已取消')); }
     if (!reply.ok) { return reply; }
     const value = parseJson(typeof reply.value === 'string' ? reply.value : '');
     return value === undefined ? rpcFail(RemoteFailure.parse('宿主资源格式无效')) : rpcOk(value);
@@ -860,7 +904,9 @@ export class Connection {
     return result === undefined ? rpcFail(RemoteFailure.parse('图片上传响应格式无效')) : parseRemoteResult(result, route);
   }
 
-  private async readApiText(resource: string, query: Record<string, string>, responseLimit?: number): Promise<RpcResult> {
+  private async readApiText(resource: string, query: Record<string, string>, responseLimit?: number,
+    cancellation?: RpcCancellation): Promise<RpcResult> {
+    if (cancellation?.cancelled) { return rpcFail(RemoteFailure.carrier('请求已取消')); }
     const address = this.address;
     if (address === undefined) {
       return rpcFail(RemoteFailure.carrier('未配置 Host 地址'));
@@ -872,11 +918,16 @@ export class Connection {
       encodeURIComponent(key) + '=' + encodeURIComponent(query[key])).join('&');
     const url = `${address.baseUrl}${this.surface.apiChannel}/${resource}?${parameters}`;
     const timeout = responseLimit === undefined ? this.options.defaultTimeoutMs : 120000;
-    let outcome = await this.http.send(url, address.authority, false, undefined, timeout, false, responseLimit);
+    const scoped = cancellation !== undefined;
+    let outcome = await this.http.send(url, address.authority, false, undefined, timeout, false, responseLimit,
+      undefined, false, cancellation, scoped ? 0 : undefined, scoped);
+    if (cancellation?.cancelled) { return rpcFail(RemoteFailure.carrier('请求已取消')); }
     if (isAuthFailureStatus(outcome.status) && this.address === address && (await this.rebind()).ok &&
-      this.address === address) {
-      outcome = await this.http.send(url, address.authority, false, undefined, timeout, false, responseLimit);
+      this.address === address && !cancellation?.cancelled) {
+      outcome = await this.http.send(url, address.authority, false, undefined, timeout, false, responseLimit,
+        undefined, false, cancellation, scoped ? 0 : undefined, scoped);
     }
+    if (cancellation?.cancelled) { return rpcFail(RemoteFailure.carrier('请求已取消')); }
     if (!outcome.responded) {
       return rpcFail(RemoteFailure.carrier(outcome.transportError ?? '未收到宿主响应'));
     }
@@ -1019,6 +1070,7 @@ export class Connection {
 
   /** 清空认证与持久化 cookie */
   clearSession(): void {
+    this.invalidateAuthenticatedReads();
     this.auth?.clear();
     this.persistence?.clear();
   }

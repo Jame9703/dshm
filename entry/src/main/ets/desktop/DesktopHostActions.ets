@@ -1,7 +1,7 @@
 import { Connection, getArray, getBoolean, getField, getRecord, getString, RemoteFailure, RpcCancellation, rpcFail } from 'connection';
 import type { DuplexStream, RpcResult, StreamSink } from 'connection';
 import { argsFor, MODEL_CATALOG_ENDPOINT, REMOTE_ACCESS_FOLLOW_ENDPOINT, SKILLS_LIST_ENDPOINT, TIMELINE_EDIT_ROUTE } from 'dshcompat';
-import { desktopChangeSummary, DesktopChangeSummary } from './DesktopArtifacts';
+import { desktopChangeSummary, desktopFileDiff, DesktopChangeSummary, DesktopDiff } from './DesktopArtifacts';
 import { desktopModelCatalog } from './DesktopModelCatalog';
 import type { DesktopModelCatalogResult } from './DesktopModelCatalog';
 import { DesktopSkill, readDesktopSkills } from './DesktopSkills';
@@ -20,6 +20,10 @@ export enum DesktopArtifactOpenOutcome {
 }
 
 const MAX_APPLICATION_ICONS: number = 34;
+const MAX_CHANGE_DIFFS: number = 32;
+// Count both projections of the 5,000-line WebUI comparison limit.
+const MAX_CACHED_CHANGE_DIFF_ROWS: number = 10000;
+const MAX_CACHED_CHANGE_DIFF_TEXT: number = 256 * 1024;
 const FILE_OPEN_DRIVE = new RegExp('^[A-Za-z]:');
 
 function fileOpenHostPath(path: string): boolean {
@@ -61,6 +65,21 @@ interface DesktopArtifactHostAvailability {
   available: boolean;
 }
 
+function changeDiffFitsCache(diff: DesktopDiff): boolean {
+  if (diff.rows.length + diff.splitRows.length > MAX_CACHED_CHANGE_DIFF_ROWS) { return false; }
+  let text = 0;
+  for (const row of diff.rows) {
+    text += row.title.length + (row.left?.text.length ?? 0) + (row.right?.text.length ?? 0);
+    if (text > MAX_CACHED_CHANGE_DIFF_TEXT) { return false; }
+  }
+  return true;
+}
+
+export interface DesktopChangeDiffResult {
+  diff?: DesktopDiff;
+  missing: boolean;
+}
+
 export class DesktopHostActions {
   private readonly connection: Connection;
   private remoteAccess?: DesktopRemoteAccessFeed;
@@ -75,6 +94,9 @@ export class DesktopHostActions {
   private readonly referencePaths: Map<string, Promise<boolean>> = new Map();
   private readonly skillCatalogs: Map<string, Promise<DesktopSkill[] | undefined>> = new Map();
   private readonly changes: Map<string, Promise<DesktopChangeSummary | undefined>> = new Map();
+  private changeDiffOwner?: RpcCancellation;
+  private readonly changeDiffCache = new Map<string, DesktopChangeDiffResult>();
+  private readonly changeDiffPending = new Map<string, Promise<DesktopChangeDiffResult>>();
   private modelCatalogWatchers?: Set<() => void>;
   private modelProviderWatchers?: Set<() => void>;
   private permissionDefaultWatchers?: Set<() => void>;
@@ -499,10 +521,59 @@ export class DesktopHostActions {
     return task;
   }
 
-  changeDiff(sessionId: string, sequence: number, index: number): Promise<RpcResult> {
-    return this.connection.readApiDocument('changes.diff', {
-      'sessionId': sessionId, 'seq': String(sequence), 'index': String(index)
+  changeDiffGeneration(): RpcCancellation | undefined {
+    // A same-binding 401 rebind can temporarily clear cookies while this read is still in flight.
+    return this.connection.getAuthenticatedReadGeneration() ??
+      (this.changeDiffPending.size > 0 ? this.changeDiffOwner : undefined);
+  }
+
+  changeDiff(sessionId: string, sequence: number, index: number): Promise<DesktopChangeDiffResult> {
+    const generation = this.connection.getAuthenticatedReadGeneration();
+    const key = JSON.stringify([sessionId, String(sequence), String(index)]);
+    if (generation === undefined) {
+      // An outstanding read may finish rebind. Completed data requires current authentication.
+      return this.changeDiffPending.get(key) ?? Promise.resolve<DesktopChangeDiffResult>({ missing: false });
+    }
+    if (this.changeDiffOwner !== generation) {
+      this.changeDiffOwner = generation;
+      this.changeDiffCache.clear();
+      this.changeDiffPending.clear();
+      generation.watch((): void => {
+        if (this.changeDiffOwner !== generation) { return; }
+        this.changeDiffOwner = undefined;
+        this.changeDiffCache.clear();
+        this.changeDiffPending.clear();
+      });
+    }
+    const cached = this.changeDiffCache.get(key);
+    if (cached !== undefined) { return Promise.resolve(cached); }
+    const pending = this.changeDiffPending.get(key);
+    if (pending !== undefined) { return pending; }
+    if (this.changeDiffPending.size >= MAX_CHANGE_DIFFS) {
+      return Promise.resolve<DesktopChangeDiffResult>({ missing: false });
+    }
+    const task = this.connection.readChangeDiff(sessionId, sequence, index, generation)
+      .then((result: RpcResult): DesktopChangeDiffResult => {
+        if (this.changeDiffOwner !== generation || this.connection.getAuthenticatedReadGeneration() !== generation) {
+          return { missing: false };
+        }
+        const validFile = !!getString(result.value, 'path') && !!getString(result.value, 'display');
+        const diff = result.ok && validFile ? desktopFileDiff(result.value) : undefined;
+        const entry: DesktopChangeDiffResult = { diff: diff, missing: !result.ok && result.error?.httpStatus === 404 };
+        if (entry.missing || (entry.diff !== undefined && changeDiffFitsCache(entry.diff))) {
+          if (this.changeDiffCache.size >= MAX_CHANGE_DIFFS) {
+            const oldest = this.changeDiffCache.keys().next();
+            if (!oldest.done) { this.changeDiffCache.delete(oldest.value); }
+          }
+          this.changeDiffCache.set(key, entry);
+        }
+        return entry;
+      }).catch((): DesktopChangeDiffResult => ({ missing: false }));
+    this.changeDiffPending.set(key, task);
+    void task.then((): void => {
+      if (this.changeDiffPending.get(key) === task) { this.changeDiffPending.delete(key); }
     });
+    return task;
   }
 
   accountContactDocument(): Promise<RpcResult> {

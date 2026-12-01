@@ -1,11 +1,12 @@
 import {
-  desktopAppliedDiff, desktopChangedPath, desktopFileDiff, desktopFileName, DesktopChangedFile, DesktopChangeLocation,
+  desktopAppliedDiff, desktopChangedPath, desktopFileName, DesktopChangedFile, DesktopChangeLocation,
   DesktopChangeTarget, DesktopDiff,
   DesktopDiffCell, DesktopDiffNotice, DesktopDiffRow
 } from './DesktopArtifacts';
 import { DesktopArtifactFileOpenButton } from './DesktopArtifactFileOpenButton';
 import { DesktopChangesDiffCopy, desktopChangesDiffCopy } from './DesktopChangesDiffLocales';
 import { DesktopHostActions } from './DesktopHostActions';
+import { RpcCancellation } from 'connection';
 import { DesktopChangesReviewCopy, desktopChangesReviewCopy, desktopChangesReviewCount } from './DesktopChangesReviewLocales';
 import { desktopMenuOptions } from './DesktopMenuOptions';
 
@@ -52,6 +53,8 @@ export struct DesktopChangesPane {
   @State private lineWidth: number = 300;
   @State private restored: DesktopChangeTarget | undefined = undefined;
   private loadedKey: string = '';
+  private loadedDiffHost?: DesktopHostActions;
+  private loadedDiffGeneration?: RpcCancellation;
   private loadedApplied?: DesktopChangeTarget;
   private readonly rows: DiffRows = new DiffRows();
   private revision: number = 0;
@@ -99,11 +102,16 @@ export struct DesktopChangesPane {
     const split: boolean = reviewed ? source.split !== false : target.split === true;
     const wrap: boolean = reviewed ? source.wrap === true : target.wrap === true;
     const key: string = this.targetKey(target);
-    const targetChanged: boolean = key !== this.loadedKey || (!reviewed && this.loadedApplied !== target);
+    const host = reviewed ? this.host : undefined;
+    const generation = host?.changeDiffGeneration();
+    const targetChanged: boolean = key !== this.loadedKey || (!reviewed && this.loadedApplied !== target) ||
+      this.loadedDiffHost !== host || this.loadedDiffGeneration !== generation;
     const indexChanged: boolean = this.selected !== index;
     const splitChanged: boolean = this.split !== split;
     const wrapChanged: boolean = this.wrap !== wrap;
     this.loadedKey = key;
+    this.loadedDiffHost = host;
+    this.loadedDiffGeneration = generation;
     this.loadedApplied = reviewed ? undefined : target;
     if (splitChanged) { this.split = split; }
     if (wrapChanged) { this.wrap = wrap; }
@@ -218,13 +226,16 @@ export struct DesktopChangesPane {
       this.updateRows();
       return;
     }
+    const generation = host.changeDiffGeneration();
     const result = await host.changeDiff(target.sessionId, target.sequence, index);
-    if (revision !== this.revision) {
+    if (revision !== this.revision) { return; }
+    this.loading = false;
+    if (this.host !== host || host.changeDiffGeneration() !== generation) {
+      this.error = true;
       return;
     }
-    this.loading = false;
-    this.missing = result.error?.httpStatus === 404;
-    this.diff = desktopFileDiff(result.value);
+    this.missing = result.missing;
+    this.diff = result.diff;
     this.error = !this.missing && this.diff === undefined;
     this.updateRows();
   }
