@@ -8,6 +8,8 @@ import { DesktopSkill, readDesktopSkills } from './DesktopSkills';
 import { DesktopRemoteAccessFeed } from './DesktopRemoteAccessFeed';
 import { COT_TRANSLATION_LIMITS_ENDPOINT } from './DesktopCotTranslationSettingsModel';
 
+const MAX_APPLICATION_ICONS: number = 34;
+
 export interface DesktopWorkspaceByteRange {
   offset: number;
   length: number;
@@ -22,6 +24,7 @@ export class DesktopHostActions {
   private readonly connection: Connection;
   private remoteAccess?: DesktopRemoteAccessFeed;
   private openInAppCatalogue?: Promise<string[]>;
+  private readonly applicationIcons = new Map<string, Promise<string | undefined>>();
   private readonly referencePaths: Map<string, Promise<boolean>> = new Map();
   private readonly skillCatalogs: Map<string, Promise<DesktopSkill[] | undefined>> = new Map();
   private readonly changes: Map<string, Promise<DesktopChangeSummary | undefined>> = new Map();
@@ -51,6 +54,14 @@ export class DesktopHostActions {
 
   openDirectoryInApp(app: string, path: string): Promise<boolean> {
     return this.connection.openDirectoryInApp(app, path);
+  }
+
+  workspaceApplicationIcon(id: string): Promise<string | undefined> {
+    const cached = this.applicationIcons.get(id);
+    if (cached !== undefined) { return cached; }
+    const read = this.connection.readOpenInAppIcon(id).catch((): undefined => undefined);
+    if (this.applicationIcons.size < MAX_APPLICATION_ICONS) { this.applicationIcons.set(id, read); }
+    return read;
   }
 
   watchRemoteAccess(sink: StreamSink): () => void {

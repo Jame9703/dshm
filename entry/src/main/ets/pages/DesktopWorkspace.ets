@@ -109,7 +109,9 @@ import { DesktopShortcut, desktopShortcutEqual, desktopShortcutFromEvent, deskto
 import type { DesktopShortcutKey, DesktopShortcutRow } from '../desktop/DesktopShortcuts';
 import { DesktopShortcutChordTracker } from '../desktop/DesktopShortcutChordTracker';
 import { desktopFontSizeStep } from '../desktop/DesktopFontShortcutKey';
-import { desktopOpenInAppError, desktopOpenInAppFirst } from '../desktop/DesktopOpenInApp';
+import { desktopOpenInAppError, desktopOpenInAppFirst, desktopOpenInAppMenuLabel, desktopOpenInAppOptions } from '../desktop/DesktopOpenInApp';
+import type { DesktopOpenInAppMenu, DesktopOpenInAppOption } from '../desktop/DesktopOpenInApp';
+import { readDesktopOpenInAppChoice, saveDesktopOpenInAppChoice } from '../desktop/DesktopOpenInAppPreference';
 import { desktopDockCloseFloat, desktopDockCloseTab, desktopDockFloat, desktopDockFloatPosition, desktopDockFloatRect,
   desktopDockFocusFloat, desktopDockMerge, desktopDockMoveTab, desktopDockOpen, desktopDockOpenPage, desktopDockSeatFloat, desktopDockSelect,
   desktopDockPresentation, desktopDockReplaceGuide, desktopDockResize, desktopDockSplit, desktopDockSplitFraction, desktopDockTab,
@@ -188,6 +190,10 @@ interface DesktopDockTabTarget {
 interface DesktopDockTabContext extends DesktopDockTabTarget {
   serial: number;
   offset: Position;
+}
+
+interface DesktopSidebarMenuItem extends MenuElement {
+  openInApp?: DesktopOpenInAppMenu;
 }
 
 interface DesktopSidebarRowContext {
@@ -374,6 +380,8 @@ struct DesktopWorkspace {
   private workspaceDropBands: DesktopWorkspaceDropBand[] = [];
   private readonly workspaceHeaderBounds: Map<string, Area> = new Map<string, Area>();
   private readonly sessionRowBounds: Map<string, Area> = new Map<string, Area>();
+  private readonly sidebarSessionMenuAnchors = new Map<string, Area>();
+  private sidebarSessionMenuOrigin?: Area;
   private dockDrag?: DesktopDockTabTarget;
   private dockMiddlePress?: DesktopDockTabTarget;
   private dockDrop?: DesktopDockDrop;
@@ -392,7 +400,7 @@ struct DesktopWorkspace {
   private readonly dockPageRefreshes = new Map<string, () => boolean>();
   private readonly pressedDockShortcuts = new Set<number>();
   private readonly pressedOpenLocalKeys = new Set<string>();
-  private workspaceOpenInAppBusy?: DesktopWorkspaceData;
+  @State private workspaceOpenInAppBusy?: DesktopWorkspaceData = undefined;
   private readonly pressedFontSizeKeys = new Set<string>();
   // 双主键（前缀序列）在本窗口只有这一个 tracker：root、pane 容器、终端、浏览器都把它交给同一实例，
   // 由它按事件时间戳缓存配对；谁先看到事件都不会配出两套状态。
@@ -464,6 +472,8 @@ struct DesktopWorkspace {
     }
   };
   @State private sidebarRowContext?: DesktopSidebarRowContext = undefined;
+  @State private sidebarApplicationBranch: number = -1;
+  @State private sidebarApplicationBranchTop: number = 0;
   private sidebarRowContextSerial: number = 0;
   /** Serial of the popup holding keyboard-active focus with autoInactive disabled; -1 means none. */
   private sidebarRowActivationSerial: number = -1;
@@ -560,9 +570,10 @@ struct DesktopWorkspace {
   private composerDraftHost: string = '';
 
   @State private groups: DesktopWorkspaceGroup[] = [];
-  @State private workspaceRevealApps: string[] = [];
-  private workspaceRevealOwner?: DesktopWorkspaceData;
-  private workspaceRevealBusy?: DesktopWorkspaceData;
+  @State private workspaceApplicationIds: string[] = [];
+  private workspaceApplicationOwner?: DesktopWorkspaceData;
+  private workspaceApplicationIconOwner?: DesktopWorkspaceData;
+  @State private workspaceApplicationIcons: Map<string, string> = new Map<string, string>();
   @State private sessionSummaries: SessionListItem[] = [];
   private selectedSubagent?: DesktopSubagentEntry;
   private readonly subagentAddresses: Map<string, DesktopSubagentEntry> = new Map();
@@ -728,9 +739,11 @@ struct DesktopWorkspace {
     this.stopLinkWatch = undefined;
     this.data?.stop();
     this.data = undefined;
-    this.workspaceRevealOwner = undefined;
-    this.workspaceRevealApps = [];
-    this.workspaceRevealBusy = undefined;
+    this.workspaceApplicationOwner = undefined;
+    this.workspaceApplicationIconOwner = undefined;
+    this.workspaceApplicationIcons = new Map<string, string>();
+    this.workspaceOpenInAppBusy = undefined;
+    this.workspaceApplicationIds = [];
     this.terminalCloseFailures = [];
   }
 
@@ -839,7 +852,12 @@ struct DesktopWorkspace {
   }
 
   onBackPress(): boolean {
-    if (this.sidebarRowContext !== undefined) { this.closeSidebarRowContext(); return true; }
+    const sidebarMenu = this.sidebarRowContext;
+    if (sidebarMenu !== undefined) {
+      if (this.sidebarApplicationBranch === sidebarMenu.serial) { this.closeSidebarApplicationBranch(sidebarMenu, true); }
+      else { this.closeSidebarRowContext(); }
+      return true;
+    }
     if (this.accountDialog >= 0) { this.accountDismissRequest++; return true; }
     if (this.terminalRename !== undefined) { this.terminalRename = undefined; return true; }
     if (this.quotaDialogToken >= 0) { this.data?.dismissQuota(this.quotaDialogToken); return true; }
@@ -913,9 +931,11 @@ struct DesktopWorkspace {
     this.stopLinkWatch = undefined;
     previousOwner?.stop();
     this.data = undefined;
-    this.workspaceRevealOwner = undefined;
-    this.workspaceRevealApps = [];
-    this.workspaceRevealBusy = undefined;
+    this.workspaceApplicationOwner = undefined;
+    this.workspaceApplicationIconOwner = undefined;
+    this.workspaceApplicationIcons = new Map<string, string>();
+    this.workspaceOpenInAppBusy = undefined;
+    this.workspaceApplicationIds = [];
     this.sessionMenuLanguage = desktopWorkspaceMenuLanguage('system');
     this.terminalCloseFailures = [];
     this.selectedSubagent = undefined;
@@ -993,6 +1013,7 @@ struct DesktopWorkspace {
       this.settleWorkspaceRemoval();
       if (!this.ready && this.data !== undefined) { this.restoreTerminalHolds(this.data, host, snapshot); }
       this.ready = true;
+      this.requestWorkspaceApplications();
       this.resumeWorkspaceOpen();
     }, (snapshot: DesktopConversationSnapshot): void => {
       const previous = this.chat?.sessionId === snapshot.sessionId ? this.chat?.timelineCommandOpen ?? 0 : 0;
@@ -1452,14 +1473,67 @@ struct DesktopWorkspace {
     return desktopWorkspaceMenuLabels(this.sessionMenuLanguage);
   }
 
-  private requestWorkspaceRevealApps(): void {
+  private requestWorkspaceApplications(): void {
     const owner = this.data;
-    if (owner === undefined || owner === this.workspaceRevealOwner || !owner.linkAvailable()) { return; }
-    this.workspaceRevealOwner = owner;
-    this.workspaceRevealApps = [];
+    if (owner === undefined || owner === this.workspaceApplicationOwner || !owner.linkAvailable()) { return; }
+    this.workspaceApplicationOwner = owner;
+    this.workspaceApplicationIds = [];
     owner.actions.workspaceApplications().then((apps: string[]): void => {
-      if (this.data === owner && this.workspaceRevealOwner === owner) { this.workspaceRevealApps = apps; }
+      if (this.data === owner && this.workspaceApplicationOwner === owner) { this.workspaceApplicationIds = apps; }
     });
+  }
+
+  private requestWorkspaceApplicationIcons(owner: DesktopWorkspaceData): void {
+    if (this.data !== owner || this.workspaceApplicationOwner !== owner || this.workspaceApplicationIconOwner === owner) {
+      return;
+    }
+    const apps = desktopOpenInAppOptions(this.workspaceApplicationIds, this.sessionMenuLanguage);
+    if (apps.length === 0) { return; }
+    this.workspaceApplicationIconOwner = owner;
+    apps.forEach((app: DesktopOpenInAppOption): void => {
+      owner.actions.workspaceApplicationIcon(app.id).then((icon: string | undefined): void => {
+        if (this.data !== owner || this.workspaceApplicationIconOwner !== owner || icon === undefined) { return; }
+        const icons = new Map<string, string>(this.workspaceApplicationIcons);
+        icons.set(app.id, icon);
+        this.workspaceApplicationIcons = icons;
+      }).catch((): void => {});
+    });
+  }
+
+  private sessionOpenInAppMenu(id: string): DesktopOpenInAppMenu | undefined {
+    const owner = this.data;
+    const path = this.sessionOpenInAppPath(id);
+    if (owner === undefined || owner !== this.workspaceApplicationOwner || !path) { return undefined; }
+    const options = desktopOpenInAppOptions(this.workspaceApplicationIds, this.sessionMenuLanguage);
+    if (options.length === 0) { return undefined; }
+    options.forEach((option: DesktopOpenInAppOption): void => { option.icon = this.workspaceApplicationIcons.get(option.id); });
+    return {
+      label: desktopOpenInAppMenuLabel(this.sessionMenuLanguage), options: options,
+      enabled: this.workspaceOpenInAppBusy !== owner,
+      prepare: (): void => this.requestWorkspaceApplicationIcons(owner),
+      choose: (app: string): void => {
+        const currentPath = this.sessionOpenInAppPath(id);
+        if (this.data !== owner || !this.pageActive || !this.pageVisible || !owner.linkAvailable() ||
+          this.workspaceOpenInAppBusy === owner || !currentPath ||
+          !options.some((option: DesktopOpenInAppOption): boolean => option.id === app)) { return; }
+        this.workspaceOpenInAppBusy = owner;
+        const origin = parseTarget(this.hostUrl)?.address.baseUrl ?? '';
+        this.submitSessionApplication(owner, app, currentPath, origin).finally((): void => {
+          if (this.workspaceOpenInAppBusy === owner) { this.workspaceOpenInAppBusy = undefined; }
+        });
+      }
+    };
+  }
+
+  private async submitSessionApplication(owner: DesktopWorkspaceData, app: string, path: string,
+    choiceOrigin: string = ''): Promise<void> {
+    const accepted = await owner.actions.openDirectoryInApp(app, path);
+    if (this.data !== owner) { return; }
+    if (accepted && choiceOrigin) {
+      await saveDesktopOpenInAppChoice(this.getUIContext().getHostContext(), choiceOrigin, app);
+    } else if (!accepted && this.pageActive && this.pageVisible) {
+      this.getUIContext().getPromptAction().showToast({ message: desktopOpenInAppError(this.sessionMenuLanguage) });
+    }
   }
 
   private workspaceRevealManager(apps: string[]): string {
@@ -1472,8 +1546,8 @@ struct DesktopWorkspace {
   }
 
   private async openWorkspaceLocation(owner: DesktopWorkspaceData, workspaceId: string, path: string): Promise<void> {
-    if (owner !== this.data || this.workspaceRevealBusy === owner) { return; }
-    this.workspaceRevealBusy = owner;
+    if (owner !== this.data || this.workspaceOpenInAppBusy === owner) { return; }
+    this.workspaceOpenInAppBusy = owner;
     try {
       const apps = await owner.actions.workspaceApplications();
       if (!this.workspaceRevealCurrent(owner, workspaceId, path)) { return; }
@@ -1489,7 +1563,7 @@ struct DesktopWorkspace {
         this.getUIContext().getPromptAction().showToast({ message: this.menuLabels().revealFailed });
       }
     } finally {
-      if (this.workspaceRevealBusy === owner) { this.workspaceRevealBusy = undefined; }
+      if (this.workspaceOpenInAppBusy === owner) { this.workspaceOpenInAppBusy = undefined; }
     }
   }
 
@@ -1514,7 +1588,7 @@ struct DesktopWorkspace {
     };
     append(WORKSPACE_RENAME_ENDPOINT, labels.rename, $r('app.media.dsh_dock_edit'),
       (latest: DesktopWorkspaceGroup): void => { this.showRename(latest.id, true, this.accessibilityLabel(latest.title)); });
-    const apps = this.workspaceRevealOwner === owner ? this.workspaceRevealApps : [];
+    const apps = this.workspaceApplicationOwner === owner ? this.workspaceApplicationIds : [];
     const manager = this.workspaceRevealManager(apps);
     actions.push({
       value: apps.includes('finder') ? labels.revealInFinder : labels.reveal,
@@ -1912,7 +1986,7 @@ struct DesktopWorkspace {
     if (hovered) {
       this.hoveredWorkspaceRow = id;
       this.requestSessionRowAccess();
-      this.requestWorkspaceRevealApps();
+      this.requestWorkspaceApplications();
     } else if (this.hoveredWorkspaceRow === id) { this.hoveredWorkspaceRow = ''; }
   }
 
@@ -2018,17 +2092,128 @@ struct DesktopWorkspace {
   }
 
   @Builder
+  private SidebarSessionContextMenu() {
+    Row({ space: 4 }) {
+      this.SidebarRowMenuBody(false, this.sidebarRowContext?.id ?? '', this.sidebarRowContext?.serial ?? -1)
+      if (this.sidebarRowContext !== undefined && this.sidebarApplicationBranch === this.sidebarRowContext.serial) {
+        Column() {
+          this.SidebarOpenInAppMenu(this.sidebarRowContext.id, this.sidebarRowContext.serial)
+        }.padding({ top: this.sidebarApplicationBranchTop })
+      }
+    }.alignItems(VerticalAlign.Top)
+  }
+
+  @Builder
   private SidebarRowMenuBody(workspace: boolean, id: string, serial: number) {
     Menu() {
-      ForEach(this.sidebarRowContextItems(workspace, id), (item: MenuElement, index: number): void => {
-        MenuItem({ content: item.value, startIcon: item.icon, symbolStartIcon: item.symbolIcon })
-          .id(this.sidebarRowMenuItemId(index)).enabled(item.enabled !== false)
-          .onKeyPreIme((event: KeyEvent): boolean =>
-            this.sidebarRowMenuBoundaryKey(event, workspace, id, serial, index, item.value))
-          .onChange((): void => { item.action(); })
-      }, (item: MenuElement, index: number): string => this.sidebarRowMenuItemId(index))
+      ForEach(this.sidebarRowContextItems(workspace, id), (item: DesktopSidebarMenuItem, index: number): void => {
+        if (!workspace && item.openInApp !== undefined) {
+          MenuItem({ content: item.value, startIcon: $r('app.media.dsh_reference_menu_right_up'),
+            endIcon: $r('app.media.dsh_browser_chevron_right_outline') })
+            .id('desktopSidebarSessionOpenInApp').enabled(item.enabled !== false)
+            .onAreaChange((_old: Area, area: Area): void => {
+              if (this.sidebarRowContext?.serial === serial) {
+                const top = Number(area.position.y);
+                if (Number.isFinite(top)) { this.sidebarApplicationBranchTop = Math.max(0, top); }
+              }
+            })
+            .onHover((entered: boolean): void => { if (entered) { this.openSidebarApplicationBranch(id, serial, false); } })
+            .onKeyPreIme((event: KeyEvent): boolean =>
+              this.sidebarRowMenuBoundaryKey(event, workspace, id, serial, index, item.value))
+            .onChange((): void => { this.openSidebarApplicationBranch(id, serial, false); })
+        } else {
+          MenuItem({ content: item.value, startIcon: item.icon, symbolStartIcon: item.symbolIcon })
+            .id(this.sidebarRowMenuItemId(index)).enabled(item.enabled !== false)
+            .onHover((entered: boolean): void => {
+              const context = this.sidebarRowContext;
+              if (entered && !workspace && context?.serial === serial) { this.closeSidebarApplicationBranch(context, false); }
+            })
+            .onKeyPreIme((event: KeyEvent): boolean =>
+              this.sidebarRowMenuBoundaryKey(event, workspace, id, serial, index, item.value))
+            .onChange((): void => { item.action(); })
+        }
+      }, (item: DesktopSidebarMenuItem, index: number): string => this.sidebarRowMenuItemId(index))
     }
     .width(Math.min(240, Math.max(1, this.workbenchWidth - 24)))
+    .backgroundColor(workspace ? Color.Transparent : $r('app.color.workspace_panel'))
+    .borderRadius(workspace ? 0 : 12)
+  }
+
+  @Builder
+  private SidebarOpenInAppMenu(id: string, serial: number) {
+    Menu() {
+      ForEach(this.sessionOpenInAppMenu(id)?.options ?? [], (option: DesktopOpenInAppOption, index: number): void => {
+        MenuItem({ content: option.label, startIcon: option.icon ?? $r('app.media.dsh_reference_menu_right_up') })
+          .id('desktopSidebarSessionOpenInApp-' + option.id)
+          .onKeyPreIme((event: KeyEvent): boolean => this.sidebarApplicationBranchKey(event, id, serial, index))
+          .onChange((): void => {
+            const context = this.sidebarRowContext;
+            const application = this.sessionOpenInAppMenu(id);
+            if (context === undefined || context.serial !== serial || context.id !== id || context.owner !== this.data ||
+              context.workspace || !this.sidebarRowAvailable(false, id) || application?.enabled !== true) { return; }
+            this.closeSidebarRowContext();
+            application.choose(option.id);
+          })
+      }, (option: DesktopOpenInAppOption): string => option.id + (option.icon ? ":resolved" : ""))
+    }
+    .width(Math.min(240, Math.max(1, this.workbenchWidth - 24))).backgroundColor($r('app.color.workspace_panel'))
+    .borderRadius(12).shadow(ShadowStyle.OUTER_DEFAULT_MD)
+  }
+
+  private openSidebarApplicationBranch(id: string, serial: number, keyboard: boolean): boolean {
+    const context = this.sidebarRowContext;
+    const menu = this.sessionOpenInAppMenu(id);
+    if (context === undefined || context.serial !== serial || context.id !== id || context.owner !== this.data ||
+      context.workspace || !this.sidebarRowAvailable(false, id) || menu?.enabled !== true || !menu.options.length) {
+      return false;
+    }
+    this.sidebarApplicationBranch = serial;
+    if (keyboard) { this.focusSidebarApplication(context, menu.options[0].id, 0); }
+    return true;
+  }
+
+  private focusSidebarApplication(context: DesktopSidebarRowContext, id: string, attempt: number): void {
+    this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
+      if (this.sidebarRowContext?.serial !== context.serial || this.sidebarApplicationBranch !== context.serial) { return; }
+      if (!this.requestSidebarRowFocus('desktopSidebarSessionOpenInApp-' + id) && attempt < 2) {
+        this.focusSidebarApplication(context, id, attempt + 1);
+      }
+    }));
+  }
+
+  private closeSidebarApplicationBranch(context: DesktopSidebarRowContext, focusParent: boolean): void {
+    if (this.sidebarApplicationBranch !== context.serial) { return; }
+    this.sidebarApplicationBranch = -1;
+    if (focusParent) {
+      this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
+        if (this.sidebarRowContext?.serial === context.serial) { this.requestSidebarRowFocus('desktopSidebarSessionOpenInApp'); }
+      }));
+    }
+  }
+
+  private sidebarApplicationBranchKey(event: KeyEvent, id: string, serial: number, index: number): boolean {
+    const context = this.sidebarRowContext;
+    if (event.type !== KeyType.Down || event.metaKey === 1 || context === undefined ||
+      event.getModifierKeyState?.(['Ctrl']) === true || event.getModifierKeyState?.(['Alt']) === true ||
+      context.serial !== serial || context.id !== id || context.owner !== this.data ||
+      this.sidebarApplicationBranch !== serial) { return false; }
+    const key = event.keyCode;
+    if (key === KeyCode.KEYCODE_ESCAPE || key === KeyCode.KEYCODE_DPAD_LEFT) {
+      this.closeSidebarApplicationBranch(context, true);
+    } else {
+      const apps = this.sessionOpenInAppMenu(id)?.options ?? [];
+      const size = apps.length;
+      if (!size) { return false; }
+      let target = index;
+      if (key === KeyCode.KEYCODE_DPAD_DOWN) { target = (index + 1) % size; }
+      else if (key === KeyCode.KEYCODE_DPAD_UP) { target = (index + size - 1) % size; }
+      else if (key === KeyCode.KEYCODE_MOVE_HOME) { target = 0; }
+      else if (key === KeyCode.KEYCODE_MOVE_END) { target = size - 1; }
+      else { return false; }
+      if (!this.requestSidebarRowFocus('desktopSidebarSessionOpenInApp-' + apps[target].id)) { return false; }
+    }
+    event.stopPropagation();
+    return true;
   }
 
   private sidebarRowMenuBoundaryKey(event: KeyEvent, workspace: boolean, id: string,
@@ -2040,9 +2225,27 @@ struct DesktopWorkspace {
       context.workspace !== workspace || context.id !== id || context.owner !== this.data ||
       !this.sidebarRowAvailable(workspace, id)) { return false; }
     const key = event.keyCode;
+    if (!workspace && (key === KeyCode.KEYCODE_DPAD_RIGHT || key === KeyCode.KEYCODE_ENTER ||
+      key === KeyCode.KEYCODE_SPACE) &&
+      this.sidebarRowContextItems(workspace, id)[index]?.openInApp !== undefined) {
+      if (!this.openSidebarApplicationBranch(id, serial, true)) { return false; }
+      event.stopPropagation();
+      return true;
+    }
+    if (key === KeyCode.KEYCODE_ESCAPE && !context.workspace) {
+      if (this.sidebarApplicationBranch === serial) {
+        this.closeSidebarApplicationBranch(context, true);
+        event.stopPropagation();
+        return true;
+      }
+      this.markSidebarRowRestore(context);
+      this.finishSidebarRowDismiss(context);
+      event.stopPropagation();
+      return true;
+    }
     if (key !== KeyCode.KEYCODE_DPAD_UP && key !== KeyCode.KEYCODE_DPAD_DOWN &&
       key !== KeyCode.KEYCODE_MOVE_HOME && key !== KeyCode.KEYCODE_MOVE_END) { return false; }
-    const items = this.sidebarRowRawItems(workspace, id);
+    const items = this.sidebarRowContextItems(workspace, id);
     const focused = items[index];
     if (focused === undefined || focused.enabled === false || focused.value !== value) { return false; }
 
@@ -2059,9 +2262,33 @@ struct DesktopWorkspace {
       // ArkUI already moves between items away from the boundaries.
       return false;
     }
-    if (target !== index && !this.requestSidebarRowFocus(this.sidebarRowMenuItemId(target))) { return false; }
+    const focusId = items[target].openInApp === undefined ? this.sidebarRowMenuItemId(target) : 'desktopSidebarSessionOpenInApp';
+    if (target !== index && !this.requestSidebarRowFocus(focusId)) { return false; }
     event.stopPropagation();
     return true;
+  }
+
+  private sidebarApplicationsPopup(): CustomPopupOptions {
+    const context = this.sidebarRowContext;
+    const options = this.sidebarRowMenuPopup(false, context?.id ?? '', context?.anchor ?? '', Placement.BottomLeft);
+    options.builder = (): void => { this.SidebarSessionContextMenu(); };
+    options.systemMaterial = undefined;
+    options.popupColor = Color.Transparent;
+    return options;
+  }
+
+  private sidebarSessionMenuOffset(id: string, anchor: string, local: Position): Position | undefined {
+    const target = this.sidebarSessionMenuAnchors.get(anchor) ?? this.sessionRowBounds.get(id);
+    const origin = this.sidebarSessionMenuOrigin;
+    if (target === undefined || origin === undefined) { return undefined; }
+    const left = Number(target.globalPosition.x) - Number(origin.globalPosition.x);
+    const bottom = Number(target.globalPosition.y) - Number(origin.globalPosition.y) + Number(target.height);
+    const menuWidth = Math.min(240, Math.max(1, this.workbenchWidth - 24));
+    const isMore = anchor === this.sidebarRowMenuId(false, id);
+    const x = isMore ? left + Number(target.width) - menuWidth : left + Number(local.x);
+    const y = bottom + Number(local.y) - 1;
+    if (!Number.isFinite(x) || !Number.isFinite(y)) { return undefined; }
+    return { x: Math.max(0, x), y: Math.max(0, y) };
   }
 
   private sidebarRowMenuPopup(workspace: boolean, id: string, anchor: string,
@@ -2127,7 +2354,8 @@ struct DesktopWorkspace {
         if (items[i].enabled !== false) { index = i; break; }
       }
       if (index < 0) { return; }
-      if (this.requestSidebarRowFocus(this.sidebarRowMenuItemId(index))) {
+      const focusId = items[index].openInApp === undefined ? this.sidebarRowMenuItemId(index) : 'desktopSidebarSessionOpenInApp';
+      if (this.requestSidebarRowFocus(focusId)) {
         this.activateSidebarRowKeyboard(context);
       } else if (attempt < 2) {
         this.focusSidebarRowMenuItem(context, attempt + 1);
@@ -2136,7 +2364,10 @@ struct DesktopWorkspace {
   }
 
   private sidebarRowMenuWillDismiss(context: DesktopSidebarRowContext, action: DismissPopupAction): void {
-    if (action.reason === DismissReason.PRESS_BACK) { this.markSidebarRowRestore(context); }
+    if (action.reason === DismissReason.PRESS_BACK) {
+      if (this.sidebarApplicationBranch === context.serial) { this.closeSidebarApplicationBranch(context, true); return; }
+      this.markSidebarRowRestore(context);
+    }
     action.dismiss();
   }
 
@@ -2192,6 +2423,8 @@ struct DesktopWorkspace {
   private detachSidebarRowContext(): void {
     this.sidebarRowContextSerial++;
     this.sidebarRowContext = undefined;
+    this.sidebarApplicationBranch = -1;
+    this.sidebarApplicationBranchTop = 0;
   }
 
   private releaseSidebarRowReveal(workspace: boolean, id: string): void {
@@ -2272,8 +2505,11 @@ struct DesktopWorkspace {
     anchor?: string): boolean {
     if (!this.sidebarRowAvailable(workspace, id)) { return false; }
     this.requestSessionRowAccess();
-    if (workspace) { this.requestWorkspaceRevealApps(); }
+    this.requestWorkspaceApplications();
+    if (!workspace && this.data !== undefined) { this.requestWorkspaceApplicationIcons(this.data); }
     const target = anchor === undefined ? this.sidebarRowBodyId(workspace, id) : anchor;
+    const menuOffset = workspace ? offset : this.sidebarSessionMenuOffset(id, target, offset);
+    if (menuOffset === undefined) { return false; }
     const open = this.sidebarRowContext;
     if (open !== undefined && open.workspace === workspace && open.id === id && open.anchor === target) {
       return true;
@@ -2282,8 +2518,8 @@ struct DesktopWorkspace {
     // Opening any popup supersedes a pending Back restore, including on the same anchor.
     this.cancelSidebarRowRestore();
     if (focus) { this.requestSidebarRowFocus(this.sidebarRowBodyId(workspace, id)); }
-    this.sidebarRowContext = { workspace: workspace, id: id, serial: ++this.sidebarRowContextSerial,
-      offset: offset, anchor: target, owner: this.data };
+    this.sidebarRowContext = { workspace: workspace, id: id,
+      serial: ++this.sidebarRowContextSerial, offset: menuOffset, anchor: target, owner: this.data };
     if (workspace) { this.menuWorkspaceRow = id; } else { this.menuSessionRow = id; }
     return true;
   }
@@ -2373,14 +2609,20 @@ struct DesktopWorkspace {
     return group !== undefined ? this.workspaceActions(group) : session !== undefined ? this.sessionActions(session) : [];
   }
 
-  private sidebarRowContextItems(workspace: boolean, id: string): MenuElement[] {
+  private sidebarRowContextItems(workspace: boolean, id: string): DesktopSidebarMenuItem[] {
     const context = this.sidebarRowContext;
     if (context === undefined || !this.sidebarRowContextMatches(workspace, id) || this.data === undefined) { return []; }
     // Each rendered wrapper keeps its render context and raw item; the live checks happen in choose.
-    return this.sidebarRowRawItems(workspace, id).map((item: MenuElement): MenuElement => ({ value: item.value,
-      icon: item.icon, symbolIcon: item.symbolIcon, enabled: item.enabled, action: (): void => {
-        this.chooseSidebarRowMenuItem(context, item);
-      } }));
+    const items = this.sidebarRowRawItems(workspace, id).map((item: MenuElement): DesktopSidebarMenuItem => ({
+      value: item.value, icon: item.icon, symbolIcon: item.symbolIcon, enabled: item.enabled,
+      action: (): void => this.chooseSidebarRowMenuItem(context, item)
+    }));
+    const applications = workspace ? undefined : this.sessionOpenInAppMenu(id);
+    if (applications !== undefined) {
+      items.push({ value: applications.label, enabled: applications.enabled, action: (): void => {},
+        openInApp: applications });
+    }
+    return items;
   }
 
   private sessionRowPinEndpoint(id: string): string {
@@ -2617,12 +2859,17 @@ struct DesktopWorkspace {
   }
 
   private workspaceOpenLocalPath(): string {
-    const id = this.sessionId;
-    if (this.panel !== 'session' || !id) { return ''; }
+    return this.panel === 'session' ? this.sessionOpenInAppPath(this.sessionId) : '';
+  }
+
+  private sessionOpenInAppPath(id: string): string {
+    if (!id) { return ''; }
     const session = this.sessionSummaries.find((row: SessionListItem): boolean => row.id === id);
-    const live = this.chat?.sessionId === id ? this.chat?.workingDirectory : undefined;
-    return live ?? getString(getRecord(session?.raw, 'projectionValues'), 'workingDirectory') ?? session?.cwd ??
-      this.selectedSessionDirectory;
+    const main = this.chat?.sessionId === id ? this.chat?.workingDirectory : undefined;
+    const listed = getRecord(getRecord(session?.raw, 'projections'), 'values');
+    return main ?? this.data?.dockWorkingDirectory(id) ?? getString(listed, 'workingDirectory') ??
+      getString(getRecord(session?.raw, 'projectionValues'), 'workingDirectory') ?? session?.cwd ??
+      (id === this.sessionId ? this.selectedSessionDirectory : '');
   }
 
   private workspaceOpenLocalAvailable(): boolean {
@@ -2640,11 +2887,10 @@ struct DesktopWorkspace {
       const apps = await owner.actions.workspaceApplications();
       if (this.data !== owner || selection !== this.nativeSelectionVersion || path !== this.workspaceOpenLocalPath() ||
         !this.workspaceOpenLocalAvailable()) { return; }
-      const app = desktopOpenInAppFirst(apps);
-      if (app && !await owner.actions.openDirectoryInApp(app, path) && this.data === owner &&
-        this.pageActive && this.pageVisible) {
-        this.getUIContext().getPromptAction().showToast({ message: desktopOpenInAppError(this.sessionMenuLanguage) });
-      }
+      const origin = parseTarget(this.hostUrl)?.address.baseUrl ?? '';
+      const preferred = readDesktopOpenInAppChoice(this.getUIContext().getHostContext(), origin);
+      const app = desktopOpenInAppFirst(apps, preferred);
+      if (app) { await this.submitSessionApplication(owner, app, path); }
     } finally {
       if (this.workspaceOpenInAppBusy === owner) { this.workspaceOpenInAppBusy = undefined; }
     }
@@ -5940,8 +6186,9 @@ struct DesktopWorkspace {
       .onMouse((event: MouseEvent): void => { this.sidebarRowMouse(event, false, session.id); })
       .onTouch((event: TouchEvent): void => { this.sidebarRowTouch(event, false, session.id); })
       .onKeyPreIme((event: KeyEvent): boolean => this.sidebarRowContextKey(event, false, session.id))
-      .bindPopup(this.sidebarRowMenuShown(false, session.id, this.sidebarRowBodyId(false, session.id)),
-        this.sidebarRowMenuPopup(false, session.id, this.sidebarRowBodyId(false, session.id), Placement.BottomLeft))
+      .onAreaChange((_previous: Area, area: Area): void => {
+        this.sidebarSessionMenuAnchors.set(this.sidebarRowBodyId(false, session.id), area);
+      })
       .priorityGesture(GestureGroup(GestureMode.Exclusive,
         PanGesture({ direction: PanDirection.All, distance: 8 }).allowedTypes([SourceTool.MOUSE, SourceTool.TOUCHPAD])
           .onActionStart((event: GestureEvent): void => { this.beginSessionDrag(event, groupId, session, archived); })
@@ -5986,8 +6233,9 @@ struct DesktopWorkspace {
         .onFocus((): void => { this.sessionRowFocus(session.id, true); })
         .onBlur((): void => { this.sessionRowFocus(session.id, false); })
         .onClick((): void => { this.toggleSidebarRowMenu(false, session.id); })
-        .bindPopup(this.sidebarRowMenuShown(false, session.id, this.sidebarRowMenuId(false, session.id)),
-          this.sidebarRowMenuPopup(false, session.id, this.sidebarRowMenuId(false, session.id), Placement.BottomRight))
+        .onAreaChange((_previous: Area, area: Area): void => {
+          if (Number(area.width) > 0) { this.sidebarSessionMenuAnchors.set(this.sidebarRowMenuId(false, session.id), area); }
+        })
         if (this.sessionRowReveal(session, archived).showQuickArchive) {
           this.SessionRowQuickAction(session, WORKSPACE_ARCHIVE_SESSION_ENDPOINT, 'desktopSessionQuickArchive-',
             $r('app.media.dsh_session_archive_outline'), $r('app.string.desktop_session_row_archive'))
@@ -6007,6 +6255,8 @@ struct DesktopWorkspace {
     .onAreaChange((_, area: Area): void => { this.sessionRowBounds.set(session.id, area); })
     .onDisAppear((): void => {
       this.sessionRowBounds.delete(session.id);
+      this.sidebarSessionMenuAnchors.delete(this.sidebarRowBodyId(false, session.id));
+      this.sidebarSessionMenuAnchors.delete(this.sidebarRowMenuId(false, session.id));
       this.sessionRowHover(session.id, false);
       this.sessionRowFocus(session.id, false);
       this.dropSidebarRowHold(false, session.id);
@@ -6234,6 +6484,10 @@ struct DesktopWorkspace {
   private Sidebar() {
     Stack({ alignContent: Alignment.BottomStart }) {
       this.SidebarContent()
+      Text('').width(1).height(1).position({ x: 0, y: 0 })
+        .id('desktopSidebarNativeMenuAnchor').accessibilityLevel('no').hitTestBehavior(HitTestMode.None)
+        .onAreaChange((_previous: Area, area: Area): void => { this.sidebarSessionMenuOrigin = area; })
+        .bindPopup(this.sidebarRowContext !== undefined && !this.sidebarRowContext.workspace, this.sidebarApplicationsPopup())
       if (!this.sidebarCollapsed && this.pageVisible && this.accountNoticesWindowShown &&
         this.accountDialog < 0 && this.accountNotices.length > 0) {
         Column() {
@@ -6329,6 +6583,7 @@ struct DesktopWorkspace {
           cordis: this.data?.cordis,
           snapshot: this.chat,
           sessionTitleActions: this.sessionTitleActions(this.sessionId),
+          sessionOpenInApp: this.sessionOpenInAppMenu(this.sessionId),
           onTimelineReceipt: (owner: string, tree: string, task: string): void => {
             this.requestTimeline(owner, tree, task);
           },
@@ -7252,6 +7507,7 @@ struct DesktopWorkspace {
         developerTools: this.codingTools.enabled,
         target: tab.chat,
         sessionTitleActions: this.sessionTitleActions(tab.chat?.id ?? ''),
+        sessionOpenInApp: this.sessionOpenInAppMenu(tab.chat?.id ?? ''),
         title: tab.title, directory: this.dockChatDirectory(tab), shown: this.dockTabShown(index, tab.id),
         busy: this.busySessions.includes(tab.chat?.id ?? ''), forking: this.forking,
         replyForkAllowed: this.sessionRowActionAllowed(tab.chat?.id ?? '', SESSION_FORK_ENDPOINT),

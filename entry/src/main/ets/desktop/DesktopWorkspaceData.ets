@@ -288,6 +288,15 @@ export class DesktopWorkspaceData {
     if (this.active && this.quota.dismiss(token)) { this.onQuotaNotice(undefined); }
   }
 
+  dockWorkingDirectory(sessionId: string): string | undefined {
+    if (this.dockConversations === undefined) { return undefined; }
+    for (const binding of this.dockConversations) {
+      const directory = binding.conversation.workingDirectoryFor(sessionId);
+      if (directory !== undefined) { return directory; }
+    }
+    return undefined;
+  }
+
   createDockConversation(onConversation: (snapshot: DesktopConversationSnapshot) => void,
     onInteractions: (items: DesktopInteraction[]) => void): DesktopDockConversation | undefined {
     if (!this.active) { return undefined; }

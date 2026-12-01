@@ -22,6 +22,7 @@ import type { DesktopChangeTarget } from './DesktopArtifacts';
 import { DesktopRating, DesktopRatingFailure } from './DesktopFeedback';
 import { DEFAULT_DESKTOP_TYPOGRAPHY } from './DesktopTheme';
 import type { DesktopTypography } from './DesktopTheme';
+import type { DesktopOpenInAppMenu } from './DesktopOpenInApp';
 import type { DesktopCordisWebLocation } from './DesktopWorkspaceHandoff';
 
 export interface DesktopDockChatActions {
@@ -79,6 +80,7 @@ export struct DesktopDockChatPane {
   @Prop forking: boolean = false;
   @Prop replyForkAllowed: boolean = false;
   @Prop sessionTitleActions: MenuElement[] = [];
+  @Prop sessionOpenInApp?: DesktopOpenInAppMenu;
   @Prop summaries: SessionListItem[] = [];
   @State private snapshot?: DesktopConversationSnapshot = undefined;
   @State private interactions: DesktopInteraction[] = [];
@@ -211,6 +213,7 @@ export struct DesktopDockChatPane {
         DesktopConversationPane({ host: this.data?.actions, cordis: this.data?.cordis, replyMedia: this.replyMedia,
           developerTools: this.developerTools,
           snapshot: this.snapshot, embedded: true, sessionTitleActions: this.sessionTitleActions,
+          sessionOpenInApp: this.sessionOpenInApp,
           timelineDecimals: this.timelineDecimals, timelineSegmented: this.timelineSegmented,
           onTimelineDockToggle: (owner: string, tree: string): void => {
             const target = this.target;

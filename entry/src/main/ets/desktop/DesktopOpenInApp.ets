@@ -1,13 +1,153 @@
-// Nameable applications and failure copy from the bundled open-in-app client.
-const APPLICATION_IDS: Set<string> = new Set<string>([
-  'finder', 'explorer', 'filemanager', 'cursor', 'vscode',
-  'vscodeinsiders', 'windsurf', 'zed', 'sublimetext', 'xcode',
-  'androidstudio', 'intellij', 'pycharm', 'webstorm', 'phpstorm',
-  'goland', 'rider', 'rustrover', 'fork', 'sourcetree',
-  'github', 'tower', 'gitkraken', 'smartgit', 'sublimemerge',
-  'ghostty', 'warp', 'iterm', 'kitty', 'terminal',
-  'windowsterminal', 'gitbash', 'gnometerminal', 'konsole'
-]);
+// Application names and failure copy from the bundled open-in-app client.
+export interface DesktopOpenInAppOption {
+  id: string;
+  label: string;
+  icon?: string;
+}
+
+export interface DesktopOpenInAppMenu {
+  label: string;
+  options: DesktopOpenInAppOption[];
+  enabled: boolean;
+  choose: (id: string) => void;
+  prepare?: () => void;
+}
+
+/** Single catalogue of nameable app ids and their stock label keys. */
+const NAME_LABEL_KEYS: Record<string, string> = {
+  'finder': 'app.finder',
+  'explorer': 'app.explorer',
+  'filemanager': 'app.filemanager',
+  'cursor': 'app.cursor',
+  'vscode': 'app.vscode',
+  'vscodeinsiders': 'app.vscodeinsiders',
+  'windsurf': 'app.windsurf',
+  'zed': 'app.zed',
+  'sublimetext': 'app.sublimetext',
+  'xcode': 'app.xcode',
+  'androidstudio': 'app.androidstudio',
+  'intellij': 'app.intellij',
+  'pycharm': 'app.pycharm',
+  'webstorm': 'app.webstorm',
+  'phpstorm': 'app.phpstorm',
+  'goland': 'app.goland',
+  'rider': 'app.rider',
+  'rustrover': 'app.rustrover',
+  'fork': 'app.fork',
+  'sourcetree': 'app.sourcetree',
+  'github': 'app.github',
+  'tower': 'app.tower',
+  'gitkraken': 'app.gitkraken',
+  'smartgit': 'app.smartgit',
+  'sublimemerge': 'app.sublimemerge',
+  'ghostty': 'app.ghostty',
+  'warp': 'app.warp',
+  'iterm': 'app.iterm',
+  'kitty': 'app.kitty',
+  'terminal': 'app.terminal',
+  'windowsterminal': 'app.windowsterminal',
+  'gitbash': 'app.gitbash',
+  'gnometerminal': 'app.gnometerminal',
+  'konsole': 'app.konsole',
+};
+
+/** Product names shared verbatim by every stock dictionary. */
+const PRODUCT_NAMES: Record<string, string> = {
+  'app.cursor': 'Cursor',
+  'app.vscode': 'VS Code',
+  'app.vscodeinsiders': 'VS Code Insiders',
+  'app.windsurf': 'Windsurf',
+  'app.zed': 'Zed',
+  'app.sublimetext': 'Sublime Text',
+  'app.xcode': 'Xcode',
+  'app.androidstudio': 'Android Studio',
+  'app.intellij': 'IntelliJ IDEA',
+  'app.pycharm': 'PyCharm',
+  'app.webstorm': 'WebStorm',
+  'app.phpstorm': 'PhpStorm',
+  'app.goland': 'GoLand',
+  'app.rider': 'Rider',
+  'app.rustrover': 'RustRover',
+  'app.fork': 'Fork',
+  'app.sourcetree': 'Sourcetree',
+  'app.github': 'GitHub Desktop',
+  'app.tower': 'Tower',
+  'app.gitkraken': 'GitKraken',
+  'app.smartgit': 'SmartGit',
+  'app.sublimemerge': 'Sublime Merge',
+  'app.ghostty': 'Ghostty',
+  'app.warp': 'Warp',
+  'app.iterm': 'iTerm2',
+  'app.kitty': 'kitty',
+  'app.windowsterminal': 'Windows Terminal',
+  'app.gitbash': 'Git Bash',
+  'app.gnometerminal': 'GNOME Terminal',
+  'app.konsole': 'Konsole',
+};
+
+/** The four stock labels that are localized rather than product names. */
+const LOCALIZED_NAMES: Record<string, Record<string, string>> = {
+  'zh': {
+    'app.finder': '访达',
+    'app.explorer': '文件资源管理器',
+    'app.filemanager': '文件管理器',
+    'app.terminal': '终端',
+  },
+  'en': {
+    'app.finder': 'Finder',
+    'app.explorer': 'File Explorer',
+    'app.filemanager': 'Files',
+    'app.terminal': 'Terminal',
+  },
+  'ja': {
+    'app.finder': 'Finder',
+    'app.explorer': 'エクスプローラー',
+    'app.filemanager': 'ファイル',
+    'app.terminal': 'ターミナル',
+  },
+  'es': {
+    'app.finder': 'Finder',
+    'app.explorer': 'Explorador de archivos',
+    'app.filemanager': 'Archivos',
+    'app.terminal': 'terminales',
+  },
+  'fr': {
+    'app.finder': 'Finder',
+    'app.explorer': 'Explorateur de fichiers',
+    'app.filemanager': 'Fichiers',
+    'app.terminal': 'Borne',
+  },
+  'de': {
+    'app.finder': 'Finder',
+    'app.explorer': 'Datei-Explorer',
+    'app.filemanager': 'Dateien',
+    'app.terminal': 'Terminal',
+  },
+  'ru': {
+    'app.finder': 'Finder',
+    'app.explorer': 'Проводник файлов',
+    'app.filemanager': 'Файлы',
+    'app.terminal': 'Терминал',
+  },
+  'pt': {
+    'app.finder': 'Finder',
+    'app.explorer': 'Explorador de arquivos',
+    'app.filemanager': 'Arquivos',
+    'app.terminal': 'Terminais',
+  },
+};
+
+/** The eight stock 'menu.openIn' labels. */
+const MENU_OPEN_IN: Record<string, string> = {
+  'zh': '在应用中打开',
+  'en': 'Open in',
+  'ja': 'アプリケーションで開く',
+  'es': 'Abrir con',
+  'fr': 'Ouvrir avec',
+  'de': 'Öffnen mit',
+  'ru': 'Открыть с помощью',
+  'pt': 'Abrir com',
+};
 
 const OPEN_ERRORS: Record<string, string> = {
   'zh': '打开失败，请重试',
@@ -20,8 +160,52 @@ const OPEN_ERRORS: Record<string, string> = {
   'pt': 'Não foi possível abrir. Tente novamente.',
 };
 
-export function desktopOpenInAppFirst(apps: string[]): string {
-  return apps.find((id: string): boolean => APPLICATION_IDS.has(id)) ?? '';
+function knowsApplication(id: string): boolean {
+  return typeof NAME_LABEL_KEYS[id] === 'string';
+}
+
+function localizedNames(locale: string): Record<string, string> {
+  const exact = LOCALIZED_NAMES[locale];
+  if (exact !== undefined) { return exact; }
+  const base = LOCALIZED_NAMES[locale.split('-')[0]];
+  if (base !== undefined) { return base; }
+  return LOCALIZED_NAMES['en'];
+}
+
+function localizedText(dictionary: Record<string, string>, locale: string): string {
+  const exact = dictionary[locale];
+  if (exact !== undefined) { return exact; }
+  const base = dictionary[locale.split('-')[0]];
+  if (base !== undefined) { return base; }
+  return dictionary['en'];
+}
+
+function applicationName(id: string, locale: string): string {
+  const labelKey = NAME_LABEL_KEYS[id];
+  const localized = localizedNames(locale)[labelKey];
+  if (localized !== undefined) { return localized; }
+  return PRODUCT_NAMES[labelKey] ?? '';
+}
+
+export function desktopOpenInAppOptions(apps: string[], locale: string): DesktopOpenInAppOption[] {
+  const options: DesktopOpenInAppOption[] = [];
+  for (const id of apps) {
+    if (!knowsApplication(id)) { continue; }
+    options.push({ id: id, label: applicationName(id, locale) });
+  }
+  return options;
+}
+
+export function desktopOpenInAppMenuLabel(locale: string): string {
+  return localizedText(MENU_OPEN_IN, locale);
+}
+
+export function desktopOpenInAppFirst(apps: string[], preferred: string = ''): string {
+  if (preferred !== '' && knowsApplication(preferred) && apps.includes(preferred)) { return preferred; }
+  for (const id of apps) {
+    if (knowsApplication(id)) { return id; }
+  }
+  return '';
 }
 
 export function desktopOpenInAppError(locale: string): string {

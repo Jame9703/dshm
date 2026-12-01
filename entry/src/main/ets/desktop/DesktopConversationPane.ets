@@ -15,6 +15,7 @@ import type { ModelOption, ModelSelection } from 'appstate';
 import { desktopAssistantReasoningText } from './DesktopConversation';
 import { desktopSessionMenuCopy, desktopSessionMenuExplicit, desktopSessionMenuLocale } from './DesktopSessionMenu';
 import type { DesktopSessionMenuCopy } from './DesktopSessionMenu';
+import type { DesktopOpenInAppMenu, DesktopOpenInAppOption } from './DesktopOpenInApp';
 import type { DesktopConversationSnapshot, DesktopLiveAssistantBlock, DesktopPermissionOption,
   DesktopSettledAssistantBlock, DesktopSettledAssistantImage, DesktopTranscriptItem } from './DesktopConversation';
 import { DesktopInteractionPane } from './DesktopInteractionPane';
@@ -176,6 +177,7 @@ export struct DesktopConversationPane {
   onOpenMain: () => void = (): void => {};
   @Prop title: ResourceStr = '';
   @Prop sessionTitleActions: MenuElement[] = [];
+  @Prop sessionOpenInApp?: DesktopOpenInAppMenu;
   @Prop workspaceTitle: ResourceStr = '';
   @Prop sessionDirectory: string = '';
   @Prop workspaceDirectory: string = '';
@@ -2799,12 +2801,13 @@ export struct DesktopConversationPane {
   private openSessionTitleContext(offset: Position): boolean {
     const owner = this.sessionId;
     if (!owner || this.snapshot?.sessionId !== owner || this.snapshot?.loading !== false ||
-      this.sessionTitleActions.length === 0) { return false; }
+      (this.sessionTitleActions.length === 0 && !this.hasSessionOpenInApp())) { return false; }
     if (this.sessionTitleContextOwner === owner) { return true; }
     try { this.getUIContext().getFocusController().requestFocus(this.composerFocusId + '-title'); } catch (_) {}
     this.sessionTitleContextSerial++;
     this.sessionTitleContextOffset = offset;
     this.sessionTitleContextOwner = owner;
+    this.sessionOpenInApp?.prepare?.();
     return true;
   }
 
@@ -2838,10 +2841,58 @@ export struct DesktopConversationPane {
     const options = desktopMenuOptions(Placement.BottomLeft);
     const serial = this.sessionTitleContextSerial;
     options.offset = this.sessionTitleContextOffset;
+    options.showInSubWindow = false;
     options.onDisappear = (): void => {
       if (serial === this.sessionTitleContextSerial) { this.sessionTitleContextOwner = ''; }
     };
     return options;
+  }
+
+  private hasSessionOpenInApp(): boolean {
+    return this.sessionOpenInApp !== undefined;
+  }
+
+  private chooseSessionOpenInApp(id: string, rendered: DesktopOpenInAppOption[], owner: string, serial: number): void {
+    const descriptor = this.sessionOpenInApp;
+    if (descriptor === undefined || descriptor.enabled === false) { return; }
+    if (this.sessionTitleContextOwner === '' || owner !== this.sessionId || owner !== this.snapshot?.sessionId ||
+      serial !== this.sessionTitleContextSerial ||
+      rendered.some((row: DesktopOpenInAppOption): boolean => row.id === id) !== true ||
+      descriptor.options.some((row: DesktopOpenInAppOption): boolean => row.id === id) !== true) { return; }
+    descriptor.choose(id);
+  }
+
+  @Builder
+  private SessionTitleContextMenu() {
+    Menu() {
+      ForEach(this.sessionTitleContextItems(), (item: MenuElement, _index: number): void => {
+        MenuItem({ content: item.value, startIcon: item.icon, symbolStartIcon: item.symbolIcon })
+          .enabled(item.enabled !== false)
+          .onChange((): void => { item.action(); })
+      }, (_item: MenuElement, index: number): string => 'desktopSessionTitleContextItem-' + index)
+      if (this.sessionOpenInApp !== undefined) {
+        MenuItemGroup() {
+          MenuItem({ content: this.sessionOpenInApp?.label ?? '', startIcon: $r('app.media.dsh_reference_menu_right_up'), builder: (): void => {
+            this.SessionOpenInAppMenu(this.sessionTitleContextOwner, this.sessionTitleContextSerial,
+              this.sessionOpenInApp?.options ?? []);
+          } })
+            .id('desktopSessionTitleOpenInApp').key('desktopSessionTitleOpenInApp')
+            .enabled(this.sessionOpenInApp?.enabled === true)
+        }
+      }
+    }
+  }
+
+  @Builder
+  private SessionOpenInAppMenu(owner: string, serial: number, options: DesktopOpenInAppOption[]) {
+    Menu() {
+      ForEach(options, (option: DesktopOpenInAppOption): void => {
+        MenuItem({ content: option.label, startIcon: option.icon ?? $r('app.media.dsh_reference_menu_right_up') })
+          .id('desktopSessionTitleOpenInApp-' + option.id).key('desktopSessionTitleOpenInApp-' + option.id)
+          .enabled(this.sessionOpenInApp?.enabled === true)
+          .onChange((): void => { this.chooseSessionOpenInApp(option.id, options, owner, serial); })
+      }, (option: DesktopOpenInAppOption): string => option.id)
+    }
   }
 
   @Builder
@@ -3665,7 +3716,7 @@ export struct DesktopConversationPane {
           Text(this.title).fontSize(15).fontWeight(FontWeight.Medium)
             .fontColor($r('sys.color.font_primary')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
             .key('desktopConversationTitleMenu').id(this.composerFocusId + '-title')
-            .focusable(this.sessionTitleActions.length > 0).tabIndex(0).focusOnTouch(false)
+            .focusable(this.sessionTitleActions.length > 0 || this.hasSessionOpenInApp()).tabIndex(0).focusOnTouch(false)
             .onAreaChange((_previous: Area, area: Area): void => { this.sessionTitleHeight = Number(area.height); })
             .onMouse((event: MouseEvent): void => { this.sessionTitleContextMouse(event); })
             .onKeyPreIme((event: KeyEvent): boolean => this.sessionTitleContextKey(event))
@@ -3674,7 +3725,8 @@ export struct DesktopConversationPane {
                 const point = event.fingerList[0];
                 if (point !== undefined) { this.openSessionTitleContext({ x: point.localX, y: point.localY - this.sessionTitleHeight }); }
               }))
-            .bindMenu(this.sessionTitleContextOwner !== '', this.sessionTitleContextItems(), this.sessionTitleContextOptions())
+            .bindContextMenu(this.sessionTitleContextOwner !== '', this.SessionTitleContextMenu(),
+              this.sessionTitleContextOptions())
           if (this.workspaceTitle !== '') {
             Text(this.workspaceTitle).fontSize(12).fontColor($r('sys.color.font_secondary'))
               .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })

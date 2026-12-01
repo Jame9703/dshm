@@ -43,6 +43,7 @@ import {
   HostConfig,
   StreamSink
 } from './Types';
+import { util } from '@kit.ArkTS';
 
 /** 连接参数 */
 export interface ConnectionOptions {
@@ -62,6 +63,11 @@ interface OpenInAppSnapshot {
   address: HostAddress;
   ids: Set<string>;
 }
+
+/** Path-safe app id, shared by the directory-open and icon routes. */
+const OPEN_IN_APP_ID_PATTERN: RegExp = new RegExp('^[a-z][a-z0-9-]{0,39}$');
+/** Hard ceiling for one icon response, and therefore for its data URL payload. */
+const OPEN_IN_APP_ICON_LIMIT: number = 256 * 1024;
 
 const DEFAULT_TIMEOUT_MS: number = 30000;
 const DEFAULT_MUX_TIMEOUT_MS: number = 10000;
@@ -654,8 +660,36 @@ export class Connection {
     const snapshot: OpenInAppSnapshot | undefined = this.openInAppSnapshot;
     if (address === undefined || !this.auth?.hasCookie() || !path || path.length > 4096 ||
       snapshot === undefined || snapshot.address !== address || !snapshot.ids.has(app) ||
-      !new RegExp('^[a-z][a-z0-9-]{0,39}$').test(app)) { return Promise.resolve(false); }
+      !OPEN_IN_APP_ID_PATTERN.test(app)) { return Promise.resolve(false); }
     return this.postOpenInApp(address, app, path);
+  }
+
+  /**
+   * Read an icon for an app advertised by the current Host, as a bounded image data URL.
+   * The id must come from the snapshot bound to the exact current address object; the
+   * request never follows redirects or replays, and unsupported icons yield undefined.
+   */
+  async readOpenInAppIcon(app: string): Promise<string | undefined> {
+    const address: HostAddress | undefined = this.address;
+    const snapshot: OpenInAppSnapshot | undefined = this.openInAppSnapshot;
+    if (address === undefined || !this.auth?.hasCookie() || snapshot === undefined ||
+      snapshot.address !== address || !snapshot.ids.has(app) ||
+      !OPEN_IN_APP_ID_PATTERN.test(app)) { return undefined; }
+    const outcome: HttpOutcome = await this.http.send(
+      address.baseUrl + '/open-in-app/icon/' + app, address.authority, false, undefined, 5000,
+      false, OPEN_IN_APP_ICON_LIMIT, true, true, undefined, 0);
+    if (this.address !== address || this.openInAppSnapshot?.address !== address) { return undefined; }
+    if (!outcome.responded || outcome.status !== 200) { return undefined; }
+    const bytes: ArrayBuffer | undefined = outcome.bytes;
+    if (bytes === undefined || bytes.byteLength === 0 || bytes.byteLength > OPEN_IN_APP_ICON_LIMIT) {
+      return undefined;
+    }
+    const declared: string = (responseHeaderValue(outcome.responseHeader, 'content-type') ?? '')
+      .split(';')[0].trim().toLowerCase();
+    if (declared !== 'image/png' && declared !== 'image/svg+xml') { return undefined; }
+    const encoded: string = await new util.Base64Helper().encodeToString(new Uint8Array(bytes));
+    if (this.address !== address || this.openInAppSnapshot?.address !== address) { return undefined; }
+    return `data:${declared};base64,${encoded}`;
   }
 
   /** Read a JSON document on a named route at the authenticated Host. */
@@ -868,6 +902,16 @@ function buildBody(rpcId: string, endpoint: string, args: Object): string | unde
     'payload': payload as Object
   };
   return stringifyJson(message as Object);
+}
+
+/** Read a response header regardless of the casing used by the transport. */
+function responseHeaderValue(headers: Object | undefined, name: string): string | undefined {
+  if (headers === undefined) { return undefined; }
+  const wanted: string = name.toLowerCase();
+  for (const key of Object.keys(headers)) {
+    if (key.toLowerCase() === wanted) { return getString(headers, key); }
+  }
+  return undefined;
 }
 
 /** cookie 序列化（仅内存/持久化用；实现方须加密存储） */

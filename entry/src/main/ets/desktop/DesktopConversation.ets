@@ -511,6 +511,10 @@ export class DesktopConversation {
     this.publish();
   }
 
+  workingDirectoryFor(sessionId: string): string | undefined {
+    return this.sessionId === sessionId ? this.sessionDirectory.value() : undefined;
+  }
+
   open(sessionId: string, subagent?: DesktopSubagentEntry): void {
     if (this.closed || sessionId === this.sessionId) {
       return;
@@ -1807,7 +1811,7 @@ export class DesktopConversation {
           // The projection stream starts after the opening snapshot. This read covers the intervening events.
           this.loadSelection(generation);
         } else {
-          const directoryChanged = this.observeWorkingDirectory && this.sessionDirectory.observeDelta(frame);
+          const directoryChanged = this.sessionDirectory.observeDelta(frame);
           const update = desktopTimelineValue(frame);
           const timelineChanged = update !== undefined && this.acceptTimeline(update.value, update.sequence);
           const displayChanged = this.readDisplayProjectionChanges(frame);
