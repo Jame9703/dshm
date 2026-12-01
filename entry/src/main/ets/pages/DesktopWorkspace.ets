@@ -3,6 +3,7 @@ import { common } from '@kit.AbilityKit';
 import { ComponentContent, LengthMetrics, window } from '@kit.ArkUI';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { i18n } from '@kit.LocalizationKit';
+import { image } from '@kit.ImageKit';
 import { desktopAttachmentUri, desktopDroppedFiles, packDesktopClipboardPicture } from '../desktop/DesktopAttachmentIntake';
 import type { DesktopDroppedFiles } from '../desktop/DesktopAttachmentIntake';
 import { StartupFrameCallback } from '../common/DesktopStartup';
@@ -11,7 +12,7 @@ import type { DesktopFlatSessionRow } from '../desktop/DesktopFlatSessionsSource
 import { desktopDockTabRevealDelta } from '../desktop/DesktopDockTabScroll';
 import { getArray, getRecord, getString, parseTarget, randomUuid } from 'connection';
 import type { RpcResult } from 'connection';
-import { SESSION_CANCEL_ENDPOINT, SESSION_FORK_ENDPOINT, SESSION_PAGE_ENDPOINT, SESSION_PROMPT_ENDPOINT,
+import { FILE_UPLOAD_ENDPOINT, SESSION_CANCEL_ENDPOINT, SESSION_FORK_ENDPOINT, SESSION_PAGE_ENDPOINT, SESSION_PROMPT_ENDPOINT,
   SESSION_RENAME_ENDPOINT, SESSION_STATUS_MARK_ENDPOINT,
   WORKSPACE_ARCHIVE_SESSION_ENDPOINT, WORKSPACE_DELETE_ENDPOINT, WORKSPACE_PIN_SESSION_ENDPOINT,
   WORKSPACE_RENAME_ENDPOINT, WORKSPACE_UNARCHIVE_SESSION_ENDPOINT, WORKSPACE_UNPIN_SESSION_ENDPOINT } from 'dshcompat';
@@ -3618,29 +3619,34 @@ struct DesktopWorkspace {
   private attachDocument(): void {
     const data = this.data;
     if (data !== undefined) {
-      this.chatAction((id: string): Promise<string> => this.pickConversationDocuments(data, id, data.conversation));
+      const allowed = this.mainComposerActionGuard(data, this.sessionId);
+      this.chatAction((id: string): Promise<string> => this.pickConversationDocuments(
+        data, id, data.conversation, (): boolean => allowed(id, FILE_UPLOAD_ENDPOINT)));
     }
   }
 
-  private async pickConversationDocuments(data: DesktopWorkspaceData, id: string, conversation: DesktopConversation): Promise<string> {
+  private async pickConversationDocuments(data: DesktopWorkspaceData, id: string, conversation: DesktopConversation,
+    current: () => boolean): Promise<string> {
+    if (!current() || this.subagentAddresses.has(id)) { return ''; }
     const context = this.getUIContext().getHostContext();
     if (context === undefined) { return '无法打开文件选择器'; }
     try {
       const picked = await pickDocumentUris(context, 500);
+      if (!current()) { return ''; }
       if (picked.outcome === PickOutcome.CANCELLED) { return ''; }
       if (picked.outcome !== PickOutcome.PICKED) { return picked.reason; }
-      return await this.stageDocuments(data, id, picked.uris, conversation);
+      return await this.stageDocuments(data, id, picked.uris, conversation, current);
     } catch (_) {
       return '无法读取所选文件';
     }
   }
 
   private async stageDocuments(data: DesktopWorkspaceData, id: string, uris: string[],
-    conversation: DesktopConversation = data.conversation): Promise<string> {
+    conversation: DesktopConversation, current: () => boolean): Promise<string> {
     const problems: string[] = [];
     for (const uri of uris) {
-      if (this.data !== data) { return ''; }
-      const problem = await this.stageDocument(data, id, uri, '', conversation);
+      if (!current()) { return ''; }
+      const problem = await this.stageDocument(data, id, uri, conversation, current);
       if (problem) { problems.push(problem); }
     }
     return problems.join('\n');
@@ -3649,12 +3655,34 @@ struct DesktopWorkspace {
   private attachDroppedFiles(files: DesktopDroppedFiles): void {
     const data = this.data;
     if (data === undefined) { return; }
-    this.chatAction((id: string): Promise<string> => this.stageDroppedDocuments(data, id, files, data.conversation));
+    const allowed = this.mainComposerActionGuard(data, this.sessionId);
+    this.chatAction((id: string): Promise<string> => this.stageDroppedDocuments(
+      data, id, files, data.conversation, (): boolean => allowed(id, FILE_UPLOAD_ENDPOINT)));
+  }
+
+  private composerImageUri(uri: string): boolean {
+    const query = uri.indexOf('?');
+    const path = query < 0 ? uri : uri.substring(0, query);
+    let name = path.substring(path.lastIndexOf('/') + 1);
+    try { name = decodeURIComponent(name); } catch (_) {}
+    return new RegExp('\\.(?:png|jpe?g|webp|gif)$', 'i').test(name);
+  }
+
+  private composerChildBatchError(id: string, files: DesktopDroppedFiles): string {
+    const child = this.subagentAddresses.get(id);
+    if (child === undefined) { return ''; }
+    if (child.mode !== 'continuable') { return '该子智能体会话为只读'; }
+    return files.hasFolder || files.uris.some((uri: string): boolean => !this.composerImageUri(uri)) ?
+      '子智能体会话支持图片附件' : '';
   }
 
   private async stageDroppedDocuments(data: DesktopWorkspaceData, id: string, files: DesktopDroppedFiles,
-    conversation: DesktopConversation): Promise<string> {
-    const problems = await this.stageDocuments(data, id, files.uris, conversation);
+    conversation: DesktopConversation, current: () => boolean): Promise<string> {
+    if (!current()) { return ''; }
+    const batchError = this.composerChildBatchError(id, files);
+    if (batchError) { return batchError; }
+    const problems = await this.stageDocuments(data, id, files.uris, conversation, current);
+    if (!current()) { return ''; }
     if (!files.hasFolder) { return problems; }
     const folderProblem = '请从工作区文件面板添加目录中的文件';
     return problems ? problems + '\n' + folderProblem : folderProblem;
@@ -3663,72 +3691,88 @@ struct DesktopWorkspace {
   private attachClipboard(): void {
     const data = this.data;
     if (data === undefined) { return; }
-    this.chatAction((id: string): Promise<string> => this.stageClipboard(data, id, data.conversation));
+    const allowed = this.mainComposerActionGuard(data, this.sessionId);
+    this.chatAction((id: string): Promise<string> => this.stageClipboard(
+      data, id, data.conversation, (): boolean => allowed(id, FILE_UPLOAD_ENDPOINT)));
   }
 
-  private async stageClipboard(data: DesktopWorkspaceData, id: string, conversation: DesktopConversation): Promise<string> {
+  private async stageClipboard(data: DesktopWorkspaceData, id: string, conversation: DesktopConversation,
+    current: () => boolean): Promise<string> {
+    if (!current()) { return ''; }
+    const pictures: image.PixelMap[] = [];
     try {
       const board = pasteboard.getSystemPasteboard();
       const clipboard = await board.getData();
+      if (!current()) { return ''; }
       const problems: string[] = [];
       const uris = new Set<string>();
-      let pictureCount = 0;
+      let hasFolder = false;
       for (let index = 0; index < clipboard.getRecordCount(); index++) {
-        if (this.data !== data) { return ''; }
         const record = clipboard.getRecord(index);
         if (record.mimeType === pasteboard.MIMETYPE_TEXT_URI) {
           const uri = desktopAttachmentUri(record.uri);
           if (uri) { uris.add(uri); }
         } else if (record.mimeType === pasteboard.MIMETYPE_PIXELMAP && record.pixelMap !== undefined) {
-          const picture = record.pixelMap;
-          pictureCount++;
-          const name = pictureCount === 1 ? '剪贴板图片.png' : '剪贴板图片-' + pictureCount + '.png';
-          try {
-            const bytes = await packDesktopClipboardPicture(picture);
-            const problem = await this.stageAttachment(data, id, name, bytes, 'image/png', conversation);
-            if (problem) { problems.push(problem); }
-          } catch (_) {
-            problems.push(name + '：无法读取剪贴板图片');
-          } finally {
-            await picture.release().catch((): void => {});
-          }
+          pictures.push(record.pixelMap);
         }
       }
-      if (uris.size === 0 && pictureCount === 0) {
-        const files = desktopDroppedFiles(await board.getUnifiedData());
+      if (uris.size === 0 && pictures.length === 0) {
+        const unified = await board.getUnifiedData();
+        if (!current()) { return ''; }
+        const files = desktopDroppedFiles(unified);
         for (const uri of files.uris) { uris.add(uri); }
-        if (files.hasFolder) { problems.push('请从工作区文件面板添加目录中的文件'); }
+        hasFolder = files.hasFolder;
       }
-      const problemsFromFiles = await this.stageDocuments(data, id, Array.from(uris), conversation);
+      const files: DesktopDroppedFiles = { uris: Array.from(uris), hasFolder: hasFolder };
+      const batchError = this.composerChildBatchError(id, files);
+      if (batchError) { return batchError; }
+      if (hasFolder) { problems.push('请从工作区文件面板添加目录中的文件'); }
+      for (let index = 0; index < pictures.length; index++) {
+        if (!current()) { return ''; }
+        const name = index === 0 ? '剪贴板图片.png' : '剪贴板图片-' + (index + 1) + '.png';
+        try {
+          const bytes = await packDesktopClipboardPicture(pictures[index]);
+          const problem = await this.stageAttachment(data, id, name, bytes, 'image/png', conversation, current);
+          if (problem) { problems.push(problem); }
+        } catch (_) {
+          problems.push(name + '：无法读取剪贴板图片');
+        }
+      }
+      const problemsFromFiles = await this.stageDocuments(data, id, files.uris, conversation, current);
+      if (!current()) { return ''; }
       if (problemsFromFiles) { problems.push(problemsFromFiles); }
-      if (uris.size === 0 && pictureCount === 0 && problems.length === 0) { return '剪贴板中没有可添加的图片或文件'; }
+      if (uris.size === 0 && pictures.length === 0 && problems.length === 0) { return '剪贴板中没有可添加的图片或文件'; }
       return problems.join('\n');
     } catch (_) {
       return '无法读取剪贴板附件';
+    } finally {
+      for (const picture of pictures) { await picture.release().catch((): void => {}); }
     }
   }
 
-  private async stageDocument(data: DesktopWorkspaceData, id: string, uri: string, name: string = '',
-    conversation: DesktopConversation = data.conversation): Promise<string> {
-    if (this.data !== data) { return ''; }
+  private async stageDocument(data: DesktopWorkspaceData, id: string, uri: string, conversation: DesktopConversation,
+    current: () => boolean): Promise<string> {
+    if (!current()) { return ''; }
     const file = await readDocumentBytes(uri, conversation.imageLimit(id));
+    if (!current()) { return ''; }
     if (file.outcome !== PickOutcome.PICKED || file.data === undefined) {
       return file.reason || '无法读取所选附件';
     }
-    return this.stageAttachment(data, id, name || file.name, file.data, file.mediaType, conversation);
+    return this.stageAttachment(data, id, file.name, file.data, file.mediaType, conversation, current);
   }
 
   private async stageAttachment(data: DesktopWorkspaceData, id: string, label: string, bytes: ArrayBuffer,
-    mediaType: string, conversation: DesktopConversation = data.conversation): Promise<string> {
-    if (this.data !== data) { return ''; }
+    mediaType: string, conversation: DesktopConversation, current: () => boolean): Promise<string> {
+    if (!current()) { return ''; }
     try {
       const uploaded = await conversation.upload(id, label, bytes, mediaType, this.subagentAddresses.get(id));
+      if (!current()) { return ''; }
       if (typeof uploaded === 'string') { return `${label}：${uploaded}`; }
       if (mediaType === 'image/gif' && uploaded.picture !== undefined && !uploaded.picture.draftImageSource && this.data === data) {
         const animation = await desktopDraftGif(bytes).catch((): string => '');
         if (animation) { uploaded.picture.draftImageSource = animation; }
       }
-      if (this.data === data) {
+      if (current()) {
         this.setAttachments(id, [...(this.attachmentsBySession.get(id) ?? []), uploaded]);
       }
       return '';
@@ -6736,6 +6780,7 @@ struct DesktopWorkspace {
           onDraft: this.mainDraftWriter(this.data),
           composerPromptAllowed: this.sessionRowActionAllowed(this.sessionId, SESSION_PROMPT_ENDPOINT),
           composerCancelAllowed: this.sessionRowActionAllowed(this.sessionId, SESSION_CANCEL_ENDPOINT),
+          composerUploadAllowed: this.sessionRowActionAllowed(this.sessionId, FILE_UPLOAD_ENDPOINT),
           composerActionAllowed: this.mainComposerActionGuard(this.data, this.sessionId),
           onSend: (alternateDelivery: boolean): void => this.sendMessage(alternateDelivery),
           onQueueAction: (session: string, id: string, action: QueueActionBody): Promise<string> =>
@@ -7388,11 +7433,12 @@ struct DesktopWorkspace {
     const draftHost = this.composerDraftHost;
     const ownsDraft = (): boolean => this.pageActive && data !== undefined && this.data === data &&
       this.sessionId === dockOwner && this.composerDraftHost === draftHost;
+    const composerActionAllowed = (id: string, endpoint: string): boolean => id === targetSession &&
+      this.sessionId === dockOwner && this.dockTabShown(index, tabId) && this.sessionActionCurrent(data, id, endpoint);
     return {
       run: (id: string, operation: (id: string) => Promise<string>): Promise<string> => this.chatAction(operation, undefined, id),
       stop: (id: string, conversation: DesktopConversation): Promise<string> => this.stopForSession(id, conversation),
-      composerActionAllowed: (id: string, endpoint: string): boolean => id === targetSession &&
-        this.sessionId === dockOwner && this.dockTabShown(index, tabId) && this.sessionActionCurrent(data, id, endpoint),
+      composerActionAllowed: composerActionAllowed,
       readDraft: (id: string): DesktopComposerDraft => ownsDraft() ? this.readDraft(id) : EMPTY_DESKTOP_DRAFT,
       writeDraft: (id: string, draft: DesktopComposerDraft): void => {
         if (ownsDraft()) { this.storeDraft(id, draft); }
@@ -7400,11 +7446,14 @@ struct DesktopWorkspace {
       readAttachments: (id: string): DesktopDraftAttachment[] => this.attachmentsBySession.get(id) ?? [],
       writeAttachments: (id: string, files: DesktopDraftAttachment[]): void => this.setAttachments(id, files),
       pickAttachments: (id: string, conversation: DesktopConversation): Promise<string> => data === undefined ?
-        Promise.resolve('无法打开文件选择器') : this.pickConversationDocuments(data, id, conversation),
+        Promise.resolve('无法打开文件选择器') : this.pickConversationDocuments(
+          data, id, conversation, (): boolean => composerActionAllowed(id, FILE_UPLOAD_ENDPOINT)),
       dropAttachments: (id: string, conversation: DesktopConversation, files: DesktopDroppedFiles): Promise<string> =>
-        data === undefined ? Promise.resolve('无法添加文件') : this.stageDroppedDocuments(data, id, files, conversation),
+        data === undefined ? Promise.resolve('无法添加文件') : this.stageDroppedDocuments(
+          data, id, files, conversation, (): boolean => composerActionAllowed(id, FILE_UPLOAD_ENDPOINT)),
       pasteAttachments: (id: string, conversation: DesktopConversation): Promise<string> => data === undefined ?
-        Promise.resolve('无法读取剪贴板附件') : this.stageClipboard(data, id, conversation),
+        Promise.resolve('无法读取剪贴板附件') : this.stageClipboard(
+          data, id, conversation, (): boolean => composerActionAllowed(id, FILE_UPLOAD_ENDPOINT)),
       openMain: (target: DesktopDockChatTarget, title: string): void => this.openRelatedSession(target.id, title, target.subagent),
       openTimeline: (target: DesktopDockChatTarget, title: string, tree: string, task: string): void => {
         if (target.id !== this.sessionId) { this.openRelatedSession(target.id, title, target.subagent); }
@@ -7655,6 +7704,7 @@ struct DesktopWorkspace {
         replyForkAllowed: this.sessionRowActionAllowed(tab.chat?.id ?? '', SESSION_FORK_ENDPOINT),
         composerPromptAllowed: this.sessionRowActionAllowed(tab.chat?.id ?? '', SESSION_PROMPT_ENDPOINT),
         composerCancelAllowed: this.sessionRowActionAllowed(tab.chat?.id ?? '', SESSION_CANCEL_ENDPOINT),
+        composerUploadAllowed: this.sessionRowActionAllowed(tab.chat?.id ?? '', FILE_UPLOAD_ENDPOINT),
         exportingLog: this.activeLogExports.includes(tab.chat?.id ?? ''),
         stopping: this.stoppingSessions.includes(tab.chat?.id ?? ''),
         appearance: this.appearance, typography: this.typography, locale: this.sessionMenuLanguage,

@@ -84,6 +84,7 @@ export struct DesktopDockChatPane {
   @Prop replyForkAllowed: boolean = false;
   @Prop composerPromptAllowed: boolean = false;
   @Prop composerCancelAllowed: boolean = false;
+  @Prop composerUploadAllowed: boolean = false;
   @Prop sessionTitleActions: MenuElement[] = [];
   @Prop sessionOpenInApp?: DesktopOpenInAppMenu;
   @Prop summaries: SessionListItem[] = [];
@@ -284,6 +285,7 @@ export struct DesktopDockChatPane {
           onSubagentParent: (child: DesktopSubagentEntry): void => { this.actions?.openParent(child); },
           onDraft: (id: string, draft: DesktopComposerDraft): void => this.changeDraft(id, draft),
           composerPromptAllowed: this.composerPromptAllowed, composerCancelAllowed: this.composerCancelAllowed,
+          composerUploadAllowed: this.composerUploadAllowed,
           composerActionAllowed: this.composerActionGuard(),
           onSend: (alternate: boolean): void => this.send(alternate),
           onStop: (): void => { this.stopMessage(); },

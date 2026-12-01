@@ -7,7 +7,7 @@ import { preferences } from '@kit.ArkData';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { i18n, resourceManager } from '@kit.LocalizationKit';
 import { getRecord, getString } from 'connection';
-import { SESSION_CANCEL_ENDPOINT, SESSION_PROMPT_ENDPOINT } from 'dshcompat';
+import { FILE_UPLOAD_ENDPOINT, SESSION_CANCEL_ENDPOINT, SESSION_PROMPT_ENDPOINT } from 'dshcompat';
 import { copyText, dialogMaterial, openFileLocation } from 'platform';
 import { DESKTOP_ATTACHMENT_DROP_TYPES, desktopClipboardHasAttachments, desktopClipboardHasText,
   desktopDroppedFiles } from './DesktopAttachmentIntake';
@@ -217,6 +217,7 @@ export struct DesktopConversationPane {
   @Prop replyForkAllowed: boolean = false;
   @Prop composerPromptAllowed: boolean = false;
   @Prop @Watch('composerCancelAccessChanged') composerCancelAllowed: boolean = false;
+  @Prop composerUploadAllowed: boolean = false;
   composerActionAllowed: (session: string, endpoint: string) => boolean = (): boolean => false;
   onFork: (sessionId: string, atSeq: number) => void = (_sessionId: string, _atSeq: number): void => {};
   onDraft: (session: string, value: DesktopComposerDraft) => void = () => {};
@@ -1699,7 +1700,9 @@ export struct DesktopConversationPane {
   }
 
   private paletteCommands(): DesktopCommand[] {
-    return commandCandidates(this.snapshot?.commands ?? [], this.query, this.leading, this.commandSearchFactory);
+    const canPick = this.composerFilePickerAvailable();
+    return commandCandidates(this.snapshot?.commands ?? [], this.query, this.leading, this.commandSearchFactory)
+      .filter((row: DesktopCommand): boolean => row.kind !== 'file' || canPick);
   }
 
   private modelKey(option: ModelOption): string {
@@ -2088,6 +2091,7 @@ export struct DesktopConversationPane {
       const row = this.paletteCommands().find((item: DesktopCommand): boolean => item.name === id);
       if (row === undefined) { return; }
       if (row.kind === 'file') {
+        if (!this.canReadComposerAttachments()) { return; }
         this.closePalette();
         if (token.start !== token.end) { this.replaceSlash(original, token, ''); }
         this.onAddAttachment();
@@ -2316,6 +2320,7 @@ export struct DesktopConversationPane {
     if (command !== undefined && !command.suffix) {
       const choices = commandCandidates(this.snapshot.commands ?? [], '', true);
       const row = resolveDesktopCommand(choices, command.token);
+      if (row?.kind === 'file' && (!this.composerFilePickerAvailable() || !this.canReadComposerAttachments())) { return; }
       if (row?.kind === 'file' || row?.kind === 'model' ||
         (row?.kind === 'permission' && this.canOpenPermissionPicker())) {
         if (row.kind !== 'file' && this.attachments.length > 0) {
@@ -2342,10 +2347,22 @@ export struct DesktopConversationPane {
     return !this.busy && this.snapshot?.loading === false;
   }
 
+  private composerAttachmentIntakeAvailable(): boolean {
+    return this.composerUploadAllowed && this.acceptsAttachments() && this.snapshot?.sessionId === this.sessionId &&
+      this.subagentCanSend() && this.composerControlsVisible();
+  }
+
+  private composerFilePickerAvailable(): boolean {
+    return this.snapshot?.subagent === undefined && this.composerAttachmentIntakeAvailable();
+  }
+
+  private canReadComposerAttachments(): boolean {
+    return this.composerAttachmentIntakeAvailable() && this.composerActionCurrent(FILE_UPLOAD_ENDPOINT);
+  }
+
   private composerPasted(event?: PasteEvent): void {
     if (!this.composerReady || !this.sessionId || this.composerSession !== this.sessionId ||
-      this.snapshot?.sessionId !== this.sessionId || !this.acceptsAttachments() || !this.subagentCanSend() ||
-      !this.composerControlsVisible() || this.composerComposing() || !desktopClipboardHasAttachments()) { return; }
+      !this.canReadComposerAttachments() || this.composerComposing() || !desktopClipboardHasAttachments()) { return; }
     if (!desktopClipboardHasText()) { event?.preventDefault?.(); }
     this.onPasteAttachments();
   }
@@ -2419,7 +2436,7 @@ export struct DesktopConversationPane {
 
   private dropAttachments(event: DragEvent): void {
     this.attachmentOver = false;
-    if (this.acceptsAttachments()) {
+    if (this.canReadComposerAttachments()) {
       try {
         if (this.deliverAttachmentDrop(event.getData(), this.sessionId)) {
           event.setResult(DragResult.DRAG_SUCCESSFUL);
@@ -2427,10 +2444,13 @@ export struct DesktopConversationPane {
         }
       } catch (_) {}
       const owner = this.sessionId;
+      const host = this.host;
       try {
         event.startDataLoading({ progressIndicator: unifiedDataChannel.ProgressIndicator.NONE,
           dataProgressListener: (progress: unifiedDataChannel.ProgressInfo, data: unifiedDataChannel.UnifiedData | null): void => {
-            if (progress.progress === 100 && data !== null) { this.deliverAttachmentDrop(data, owner); }
+            if (progress.progress === 100 && data !== null && this.host === host) {
+              this.deliverAttachmentDrop(data, owner);
+            }
           } });
         event.setResult(DragResult.DRAG_SUCCESSFUL);
         return;
@@ -2440,7 +2460,7 @@ export struct DesktopConversationPane {
   }
 
   private deliverAttachmentDrop(data: unifiedDataChannel.UnifiedData, owner: string): boolean {
-    if (owner !== this.sessionId || this.snapshot?.sessionId !== owner || !this.acceptsAttachments()) { return false; }
+    if (owner !== this.sessionId || !this.canReadComposerAttachments()) { return false; }
     const files = desktopDroppedFiles(data);
     if (files.uris.length === 0 && !files.hasFolder) { return false; }
     this.onDropAttachments(files);
@@ -3677,9 +3697,9 @@ export struct DesktopConversationPane {
         .borderRadius(16).padding({ left: 12, right: 12, top: 10 }).barState(BarState.Auto)
         .backgroundColor(Color.Transparent)
         .allowDrop(DESKTOP_ATTACHMENT_DROP_TYPES)
-        .onDragEnter((): void => { this.attachmentOver = this.acceptsAttachments(); })
+        .onDragEnter((): void => { this.attachmentOver = this.composerAttachmentIntakeAvailable(); })
         .onDragMove((event: DragEvent): void => {
-          event.setResult(this.acceptsAttachments() ? DragResult.DROP_ENABLED : DragResult.DROP_DISABLED);
+          event.setResult(this.composerAttachmentIntakeAvailable() ? DragResult.DROP_ENABLED : DragResult.DROP_DISABLED);
         })
         .onDragLeave((): void => { this.attachmentOver = false; })
         .onDrop((event: DragEvent): void => { this.dropAttachments(event); })
@@ -3819,9 +3839,9 @@ export struct DesktopConversationPane {
     .backgroundColor($r('app.color.workspace_panel'))
     .allowDrop(DESKTOP_ATTACHMENT_DROP_TYPES)
     .onKeyEvent((event: KeyEvent): boolean => this.stopShortcutKey(event, 'composer'))
-    .onDragEnter((): void => { this.attachmentOver = this.acceptsAttachments(); })
+    .onDragEnter((): void => { this.attachmentOver = this.composerAttachmentIntakeAvailable(); })
     .onDragMove((event: DragEvent): void => {
-      event.setResult(this.acceptsAttachments() ? DragResult.DROP_ENABLED : DragResult.DROP_DISABLED);
+      event.setResult(this.composerAttachmentIntakeAvailable() ? DragResult.DROP_ENABLED : DragResult.DROP_DISABLED);
     })
     .onDragLeave((): void => { this.attachmentOver = false; })
     .onDrop((event: DragEvent): void => { this.dropAttachments(event); })
