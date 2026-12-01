@@ -144,6 +144,8 @@ const COMPOSER_SIDE_INSET: number = 16;
 const COMPOSER_FRAME_EXTRA: number = 32;
 const COMPOSER_DOCK_INSET: number = 8;
 const COMPOSER_MIN_HEIGHT: number = 36;
+const COMPOSER_TOOLBAR_GAP: number = 4;
+const COMPOSER_TOOLBAR_BUTTON: number = 32;
 const COMPOSER_MAX_HEIGHT: number = 336;
 const EMBEDDED_CONTENT_MAX: number = 712;
 const EMBEDDED_DOCK_MAX: number = 688;
@@ -387,6 +389,10 @@ export struct DesktopConversationPane {
   private composerPreeditEnterDevice: number = -1;
   private readonly composerEnterPresses: Set<string> = new Set<string>();
   @State private composerVoiceExpanded: boolean = false;
+  @State private composerToolbarWidth: number = 0;
+  @State private composerPermissionWidth: number = 0;
+  @State private composerPlanWidth: number = 0;
+  @State private composerUsageWidth: number = 0;
   private composerVoiceTimer: number = -1;
   private composerSession: string = '';
   private composerDraft: DesktopComposerDraft = EMPTY_DESKTOP_DRAFT;
@@ -3464,48 +3470,91 @@ export struct DesktopConversationPane {
     }, 0);
   }
 
+  private composerToolbarInnerWidth(): number {
+    return Math.max(0, Math.floor(this.composerToolbarWidth - 2 * COMPOSER_DOCK_INSET));
+  }
+
+  private composerHasPermission(): boolean { return (this.snapshot?.permissions.length ?? 0) > 0; }
+
+  private composerPlanActive(): boolean {
+    return this.snapshot?.sessionId === this.sessionId && this.snapshot?.planMode === true;
+  }
+
+  private composerInlineLeadingWidth(): number {
+    const gap = COMPOSER_TOOLBAR_GAP;
+    // Usage, idle voice and submit are measured or fixed independently of model presentation.
+    const usage = this.snapshot?.chatUsage === undefined ? 0 : this.composerUsageWidth + gap;
+    const stop = this.stopAlongsideSend() ? COMPOSER_TOOLBAR_BUTTON + gap : 0;
+    return this.composerToolbarInnerWidth() - (2 * (COMPOSER_TOOLBAR_BUTTON + gap) + usage + stop);
+  }
+
+  private composerInlineModelWidth(): number {
+    const gap = COMPOSER_TOOLBAR_GAP;
+    const permission = this.composerHasPermission() ? this.composerPermissionWidth + gap : 0;
+    const plan = this.composerPlanActive() ? this.composerPlanWidth + gap : 0;
+    return this.composerInlineLeadingWidth() - (COMPOSER_TOOLBAR_BUTTON + gap + permission + plan);
+  }
+
+  private composerLeadingWidth(): number | undefined {
+    if (this.composerToolbarWidth === 0) { return undefined; }
+    return this.composerInlineModelWidth() >= COMPOSER_TOOLBAR_BUTTON ?
+      this.composerInlineLeadingWidth() : this.composerToolbarInnerWidth();
+  }
+
   @Builder
   private ComposerControls() {
-    Scroll() {
-      Row({ space: 4 }) {
-        Button({ type: ButtonType.Circle, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-          Image($r('app.media.dsh_composer_add')).width(14).height(14).supportSvg2(true)
-            .fillColor($r('sys.color.font_primary')).draggable(false).accessibilityLevel('no')
-        }
-        .width(32).height(32).focusOnTouch(false).backgroundColor($r('app.color.workspace_panel'))
-        .enabled(this.composerCommandsAvailable()).key('desktopComposerCommands')
-        .accessibilityText($r('app.string.desktop_composer_commands'))
-        .accessibilitySelected(this.launcherPopupOpen())
-        .onClick((): void => { this.toggleComposerCommands(); })
-        .bindPopup(this.launcherPopupOpen(), { builder: this.CommandPopup(), placement: Placement.TopLeft,
-          enableArrow: false, mask: false, focusable: false,
-          systemMaterial: desktopMenuOptions(Placement.TopLeft).systemMaterial,
-          onStateChange: (event): void => { this.composerPopupChanged(true, event.isVisible); } })
-        if ((this.snapshot?.permissions.length ?? 0) > 0) {
-          Button(this.snapshot?.permissions.find((row: DesktopPermissionOption): boolean =>
-            row.value === this.snapshot?.permission)?.title || '访问模式', { buttonStyle: ButtonStyleMode.TEXTUAL })
-            .height(31).borderRadius(8).enabled(!this.busy).focusOnTouch(false)
-            .key('desktopComposerPermission')
-            .onClick((): void => { this.permissionMenuOpen = !this.permissionMenuOpen; })
-            .bindMenu(this.permissionMenuOpen, this.permissionMenuItems(), this.permissionMenuOptions())
-        }
-        ForEach([this.sessionId], (owner: string): void => {
+    Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center,
+      space: { main: LengthMetrics.vp(COMPOSER_TOOLBAR_GAP), cross: LengthMetrics.vp(COMPOSER_TOOLBAR_GAP) } }) {
+      Button({ type: ButtonType.Circle, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+        Image($r('app.media.dsh_composer_add')).width(14).height(14).supportSvg2(true)
+          .fillColor($r('sys.color.font_primary')).draggable(false).accessibilityLevel('no')
+      }
+      .width(32).height(32).flexShrink(0).focusOnTouch(false).backgroundColor($r('app.color.workspace_panel'))
+      .enabled(this.composerCommandsAvailable()).key('desktopComposerCommands')
+      .accessibilityText($r('app.string.desktop_composer_commands'))
+      .accessibilitySelected(this.launcherPopupOpen())
+      .onClick((): void => { this.toggleComposerCommands(); })
+      .bindPopup(this.launcherPopupOpen(), { builder: this.CommandPopup(), placement: Placement.TopLeft,
+        enableArrow: false, mask: false, focusable: false,
+        systemMaterial: desktopMenuOptions(Placement.TopLeft).systemMaterial,
+        onStateChange: (event): void => { this.composerPopupChanged(true, event.isVisible); } })
+      if (this.composerHasPermission()) {
+        Button(this.snapshot?.permissions.find((row: DesktopPermissionOption): boolean =>
+          row.value === this.snapshot?.permission)?.title || '访问模式', { buttonStyle: ButtonStyleMode.TEXTUAL })
+          .height(31).flexShrink(0).borderRadius(8).enabled(!this.busy).focusOnTouch(false)
+          .constraintSize({ maxWidth: this.composerToolbarInnerWidth() || undefined })
+          .labelStyle({ overflow: TextOverflow.Ellipsis, maxLines: 1 })
+          .key('desktopComposerPermission')
+          .onSizeChange((_old: SizeOptions, size: SizeOptions): void => {
+            const width = Math.ceil(Number(size.width));
+            if (width > 0 && width !== this.composerPermissionWidth) { this.composerPermissionWidth = width; }
+          })
+          .onClick((): void => { this.permissionMenuOpen = !this.permissionMenuOpen; })
+          .bindMenu(this.permissionMenuOpen, this.permissionMenuItems(), this.permissionMenuOptions())
+      }
+      ForEach([this.sessionId], (owner: string): void => {
+        Row() {
           DesktopPlanModeChip({ sessionId: owner,
             active: this.snapshot?.sessionId === owner && this.snapshot?.planMode === true,
             locked: this.busy || this.snapshot?.loading !== false || !this.composerControlsVisible(), onExit: this.onExitPlanMode })
-        }, (owner: string): string => owner)
+        }.flexShrink(0).visibility(this.composerPlanActive() ? Visibility.Visible : Visibility.None)
+          .onSizeChange((_old: SizeOptions, size: SizeOptions): void => {
+            const width = Math.ceil(Number(size.width));
+            if (width > 0 && width !== this.composerPlanWidth) { this.composerPlanWidth = width; }
+          })
+      }, (owner: string): string => owner)
+      Row() {
         DesktopModelPicker({ sessionId: this.snapshot?.sessionId ?? '', catalog: this.snapshot?.modelCatalog,
           selection: this.snapshot?.selection, loading: this.snapshot?.modelsLoading === true,
+          availableTriggerWidth: this.composerToolbarWidth === 0 ? -1 : Math.max(0, this.composerInlineModelWidth()),
           problem: this.snapshot?.modelError ?? '', busy: this.busy, placement: this.menuOptions?.placement ?? Placement.TopLeft,
           hasTeam: this.teamAvailable(), teamEnabled: this.snapshot?.team?.enabled === true,
           teamReady: this.snapshot?.teamModelReady === true, teamUsed: this.snapshot?.teamModelUsed === true,
           teamSaving: this.teamSaving, teamProblem: this.teamProblem, onLoad: this.onLoadModels,
           onSettings: this.onModelsSettings, onSelect: this.onSelectModel,
           onTeamMode: (enabled: boolean): void => { this.chooseTeamMode(enabled); } })
-      }
-    }
-    .scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).align(Alignment.Start)
-    .layoutWeight(1).height(36)
+      }.flexShrink(0)
+    }.width(this.composerLeadingWidth()).flexShrink(0)
   }
 
   @Builder
@@ -3641,62 +3690,75 @@ export struct DesktopConversationPane {
             .onClick((): void => { this.removeComposerQuoteMarker(marker); })
         }, (marker: DesktopDraftQuoteMarker): string => [marker.offset, marker.x, marker.y, marker.width, marker.height].join(':'))
       }.width('100%')
-      Row({ space: 4 }) {
-        if (this.composerVoiceExpanded) {
-          Blank().layoutWeight(1)
-        } else {
+      Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.End, alignItems: ItemAlign.Center,
+        space: { main: LengthMetrics.vp(COMPOSER_TOOLBAR_GAP), cross: LengthMetrics.vp(COMPOSER_TOOLBAR_GAP) } }) {
+        if (!this.composerVoiceExpanded) {
           this.ComposerControls()
         }
         if (this.snapshot?.chatUsage !== undefined) {
-          DesktopChatUsageDock({ stats: this.snapshot.chatUsage, compact: this.snapshot.compactUsage,
-            sessionId: this.snapshot.sessionId, availableWidth: this.transcriptWidth })
+          Row() {
+            DesktopChatUsageDock({ stats: this.snapshot.chatUsage, compact: this.snapshot.compactUsage,
+              sessionId: this.snapshot.sessionId, availableWidth: this.transcriptWidth })
+          }.flexShrink(0).onSizeChange((_old: SizeOptions, size: SizeOptions): void => {
+            const width = Math.ceil(Number(size.width));
+            if (width >= 0 && width !== this.composerUsageWidth) { this.composerUsageWidth = width; }
+          })
         }
-        DesktopVoiceInput({ host: this.host, sessionId: this.snapshot?.sessionId ?? '',
-          locked: this.busy || this.snapshot?.loading !== false,
-          onActivityChanged: (id: string, expanded: boolean): void => { this.scheduleComposerVoiceActivity(id, expanded); },
-          onAnchor: (): DesktopVoiceInsertion | undefined => this.composerInsertion(),
-          onInsert: (text: string, insertion?: DesktopVoiceInsertion): boolean => this.insertVoice(text, insertion),
-          onSettings: (): void => {
-            this.onPluginDetails('@deepseek-ai/dsh-experimental-voice-input-bundle',
-              this.getUIContext().getHostContext()?.resourceManager.getStringSync($r('app.string.desktop_voice_start').id) ?? '', '');
-          } })
-        if (this.stopAlongsideSend()) {
+        Row() {
+          DesktopVoiceInput({ host: this.host, sessionId: this.snapshot?.sessionId ?? '',
+            locked: this.busy || this.snapshot?.loading !== false,
+            onActivityChanged: (id: string, expanded: boolean): void => { this.scheduleComposerVoiceActivity(id, expanded); },
+            onAnchor: (): DesktopVoiceInsertion | undefined => this.composerInsertion(),
+            onInsert: (text: string, insertion?: DesktopVoiceInsertion): boolean => this.insertVoice(text, insertion),
+            onSettings: (): void => {
+              this.onPluginDetails('@deepseek-ai/dsh-experimental-voice-input-bundle',
+                this.getUIContext().getHostContext()?.resourceManager.getStringSync($r('app.string.desktop_voice_start').id) ?? '', '');
+            } })
+        }.flexShrink(0)
+        Row({ space: COMPOSER_TOOLBAR_GAP }) {
+          if (this.stopAlongsideSend()) {
+            Button({ type: ButtonType.Circle }) {
+              Image($r('app.media.dsh_composer_stop')).width(16).height(16).draggable(false).accessibilityLevel('no')
+            }.key('desktopComposerStop').width(32).height(32).focusOnTouch(false).backgroundColor($r('sys.color.brand'))
+              .enabled(!this.stopping).accessibilityText($r('app.string.desktop_chat_stop')).onClick(this.onStop)
+          }
           Button({ type: ButtonType.Circle }) {
-            Image($r('app.media.dsh_composer_stop')).width(16).height(16).draggable(false).accessibilityLevel('no')
-          }.key('desktopComposerStop').width(32).height(32).focusOnTouch(false).backgroundColor($r('sys.color.brand'))
-            .enabled(!this.stopping).accessibilityText($r('app.string.desktop_chat_stop')).onClick(this.onStop)
-        }
-        Button({ type: ButtonType.Circle }) {
-          if (this.promptSending()) {
-            LoadingProgress().width(16).height(16).color(Color.White).accessibilityLevel('no')
-          } else if (this.canContinue()) {
-            Image($r('app.media.dsh_composer_continue')).width(24).height(24).draggable(false).accessibilityLevel('no')
-          } else {
-            Image(this.primaryStops() ? $r('app.media.dsh_composer_stop') : $r('app.media.dsh_composer_send'))
-              .width(16).height(16).draggable(false).accessibilityLevel('no')
+            if (this.promptSending()) {
+              LoadingProgress().width(16).height(16).color(Color.White).accessibilityLevel('no')
+            } else if (this.canContinue()) {
+              Image($r('app.media.dsh_composer_continue')).width(24).height(24).draggable(false).accessibilityLevel('no')
+            } else {
+              Image(this.primaryStops() ? $r('app.media.dsh_composer_stop') : $r('app.media.dsh_composer_send'))
+                .width(16).height(16).draggable(false).accessibilityLevel('no')
+            }
           }
-        }
-        .key('desktopComposerSubmit').width(32).height(32)
-        .backgroundColor($r('sys.color.brand')).focusOnTouch(false)
-        .accessibilityText(this.primaryStops() ? $r('app.string.desktop_chat_stop') :
-          this.promptSending() ? $r('app.string.desktop_composer_sending') :
-            this.canContinue() ? $r('app.string.desktop_chat_continue') :
-          (this.snapshot?.running && this.hasDraft() ? (this.snapshot.busyEnterSteers ? $r('app.string.desktop_chat_steer') :
-            $r('app.string.desktop_chat_queue')) :
-            $r('app.string.desktop_chat_send')))
-        .enabled(!this.stopping && (this.primaryStops() || (!this.busy && !this.promptSending() &&
-          (this.canContinue() || (this.hasDraft() && this.snapshot?.loading === false)))))
-        .onClick((): void => {
-          if (this.primaryStops()) {
-            this.onStop();
-          } else if (this.canContinue()) {
-            this.onContinue(this.snapshot?.continuationSequence ?? -1);
-          } else {
-            this.handleSend();
-          }
-        })
+          .key('desktopComposerSubmit').width(32).height(32)
+          .backgroundColor($r('sys.color.brand')).focusOnTouch(false)
+          .accessibilityText(this.primaryStops() ? $r('app.string.desktop_chat_stop') :
+            this.promptSending() ? $r('app.string.desktop_composer_sending') :
+              this.canContinue() ? $r('app.string.desktop_chat_continue') :
+            (this.snapshot?.running && this.hasDraft() ? (this.snapshot.busyEnterSteers ? $r('app.string.desktop_chat_steer') :
+              $r('app.string.desktop_chat_queue')) :
+              $r('app.string.desktop_chat_send')))
+          .enabled(!this.stopping && (this.primaryStops() || (!this.busy && !this.promptSending() &&
+            (this.canContinue() || (this.hasDraft() && this.snapshot?.loading === false)))))
+          .onClick((): void => {
+            if (this.primaryStops()) {
+              this.onStop();
+            } else if (this.canContinue()) {
+              this.onContinue(this.snapshot?.continuationSequence ?? -1);
+            } else {
+              this.handleSend();
+            }
+          })
+        }.flexShrink(0)
       }
-      .width('100%').padding({ left: 8, right: 8, bottom: 7 })
+      .width('100%').constraintSize({ minHeight: COMPOSER_MIN_HEIGHT + 7 })
+      .padding({ left: COMPOSER_DOCK_INSET, right: COMPOSER_DOCK_INSET, bottom: 7 })
+      .onSizeChange((_old: SizeOptions, size: SizeOptions): void => {
+        const width = Number(size.width);
+        if (width > 0 && width !== this.composerToolbarWidth) { this.composerToolbarWidth = width; }
+      })
     }
     .key(this.hasConversationWidthAxis() ? 'desktopConversationWidthComposer' : 'desktopConversationComposerCard')
     .width('100%').constraintSize({ maxWidth: this.composerContentWidth() })

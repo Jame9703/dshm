@@ -13,6 +13,7 @@ export struct DesktopModelPicker {
   @Prop loading: boolean = false;
   @Prop problem: string = '';
   @Prop busy: boolean = false;
+  @Prop availableTriggerWidth: number = -1;
   @Prop placement: Placement = Placement.TopLeft;
   @Prop hasTeam: boolean = false;
   @Prop teamEnabled: boolean = false;
@@ -72,6 +73,38 @@ export struct DesktopModelPicker {
   private modelCaption(): ResourceStr {
     return this.selectedModel()?.modelName || (this.loading ? $r('app.string.desktop_chat_model_loading') :
       $r('app.string.desktop_chat_select_model'));
+  }
+
+  private triggerEffortCaption(): ResourceStr {
+    if (this.supportsEffort()) { return this.effortCaption(); }
+    return this.selectedModel() === undefined ? '' : this.selection?.effort ?? '';
+  }
+
+  private triggerTextWidth(text: ResourceStr, fontSize: number): number {
+    const ui = this.getUIContext();
+    return ui.px2vp(ui.getMeasureUtils().measureText({ textContent: text, fontSize: fontSize }));
+  }
+
+  private compactTrigger(): boolean {
+    if (this.availableTriggerWidth < 0) { return false; }
+    // Use the expanded contents even while rendering only the icon.
+    const badge = desktopLocalizedText(this.selectedModel()?.badge, 'text');
+    const effort = this.triggerEffortCaption();
+    const width = 16 + (this.saving ? 13 : 12) + 13 + 10 +
+      Math.min(160, this.triggerTextWidth(this.modelCaption(), 13)) +
+      (badge ? 15 + this.triggerTextWidth(badge, 10) : 0) +
+      (effort ? 5 + this.triggerTextWidth(effort, 12) : 0);
+    return Math.ceil(width) > this.availableTriggerWidth;
+  }
+
+  private triggerSize(): SizeOptions {
+    return this.compactTrigger() ? { width: 32, height: 32 } : { height: 30 };
+  }
+
+  private triggerAccessibilityText(): string {
+    const label = this.modelCaption();
+    return typeof label === 'string' ? label :
+      this.getUIContext().getHostContext()?.resourceManager.getStringSync(label) ?? '';
   }
 
   private canSearch(): boolean { return (this.catalog?.models.length ?? 0) > 4; }
@@ -391,21 +424,29 @@ export struct DesktopModelPicker {
   build() {
     Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
       Row({ space: 5 }) {
-        Image($r('app.media.dsh_model_data_outline')).width(16).height(16).supportSvg2(true).accessibilityLevel('no')
-        this.Badge(this.selectedModel())
-        Text(this.modelCaption()).fontSize(13).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-          .fontColor($r('sys.color.font_primary')).constraintSize({ maxWidth: 160 })
-        if (this.supportsEffort() || (this.selectedModel() !== undefined && this.selection?.effort)) {
-          Text(this.supportsEffort() ? this.effortCaption() : this.selection?.effort ?? '').fontSize(12)
-            .maxLines(1).fontColor($r('sys.color.font_secondary'))
-        }
-        if (this.saving) { LoadingProgress().width(13).height(13) }
-        else {
-          Image($r('app.media.dsh_queue_chevron_down_outline')).width(12).height(12).supportSvg2(true)
-            .rotate({ angle: this.opened ? 180 : 0 }).accessibilityLevel('no')
+        if (this.compactTrigger()) {
+          if (this.saving) { LoadingProgress().width(13).height(13) }
+          else {
+            Image($r('app.media.dsh_model_data_outline')).width(16).height(16).supportSvg2(true).accessibilityLevel('no')
+          }
+        } else {
+          Image($r('app.media.dsh_model_data_outline')).width(16).height(16).supportSvg2(true).accessibilityLevel('no')
+          this.Badge(this.selectedModel())
+          Text(this.modelCaption()).fontSize(13).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+            .fontColor($r('sys.color.font_primary')).constraintSize({ maxWidth: 160 })
+          if (this.triggerEffortCaption()) {
+            Text(this.triggerEffortCaption()).fontSize(12).maxLines(1).fontColor($r('sys.color.font_secondary'))
+          }
+          if (this.saving) { LoadingProgress().width(13).height(13) }
+          else {
+            Image($r('app.media.dsh_queue_chevron_down_outline')).width(12).height(12).supportSvg2(true)
+              .rotate({ angle: this.opened ? 180 : 0 }).accessibilityLevel('no')
+          }
         }
       }
-    }.key(this.pickerKey('trigger')).height(30).padding({ left: 7, right: 6 }).borderRadius(8).focusOnTouch(false)
+    }.key(this.pickerKey('trigger')).size(this.triggerSize())
+      .padding({ left: 7, right: 6 }).borderRadius(8).focusOnTouch(false)
+      .accessibilityText(this.triggerAccessibilityText())
       .backgroundColor(this.opened ? $r('app.color.workspace_selection') : Color.Transparent)
       .enabled(!this.busy || this.opened).accessibilitySelected(this.opened)
       .onClick((): void => { this.show(false); })
