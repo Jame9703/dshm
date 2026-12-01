@@ -62,6 +62,8 @@ import type { DesktopPluginLocation } from './DesktopWorkspaceHandoff';
 const MARKET_BUNDLE: string = '@deepseek-ai/dsh-experimental-plugin-market-bundle';
 const MARKET_TEXT_DELAY_MS: number = 250;
 const MARKET_SOURCE_BUTTON_ID: string = 'desktopPluginDiscoverSource';
+const MARKET_SOURCE_TRIGGER_WIDTH: number = 210;
+const MARKET_SOURCE_FONT_SIZE: number = 13;
 
 interface DesktopPluginRow {
   id: string;
@@ -218,6 +220,11 @@ export struct DesktopPluginsPane {
   @State private marketSourcePickerOpen: boolean = false;
   private marketSourcePickerId: number = 0;
   private marketSourcePicker?: DesktopMarketSourcePicker;
+  @State private marketSourceHintVisible: boolean = false;
+  private marketSourceHovered: boolean = false;
+  private marketSourceFocused: boolean = false;
+  private marketSourceLabelWidth: number = 0;
+  private marketSourceHintTimer: number = -1;
   @State private sourceInput: string = '';
   @State private sourcePath: string = '';
   @State private sourceRef: string = '';
@@ -316,6 +323,7 @@ export struct DesktopPluginsPane {
 
   aboutToDisappear(): void {
     this.active = false;
+    this.resetMarketSourceHint();
     this.cancelMarketSourcePicker();
     if (this.marketInstallConfirmDialog >= 0) {
       this.getUIContext().getPromptAction().closeCustomDialog(this.marketInstallConfirmDialog);
@@ -2426,9 +2434,54 @@ export struct DesktopPluginsPane {
       onUpdate: (version: string, spec: string): void => { this.offerMarketUpdate(name, indexUrl, version, spec); } })
   }
 
-  private marketSourceLabel(): ResourceStr {
+  private selectedMarketSourceName(): string | undefined {
     const selected = this.sources.findIndex((row: DesktopMarketSource): boolean => row.url === this.source);
-    return selected < 0 ? $r('app.string.desktop_plugin_discover_source') : desktopMarketSourceLabels(this.sources)[selected];
+    return selected < 0 ? undefined : desktopMarketSourceLabels(this.sources)[selected];
+  }
+
+  private marketSourceLabel(): ResourceStr {
+    return this.selectedMarketSourceName() ?? $r('app.string.desktop_plugin_discover_source');
+  }
+
+  private hideMarketSourceHint(): void {
+    clearTimeout(this.marketSourceHintTimer);
+    this.marketSourceHintTimer = -1;
+    this.marketSourceHintVisible = false;
+  }
+
+  private resetMarketSourceHint(): void {
+    this.marketSourceHovered = false;
+    this.marketSourceFocused = false;
+    this.marketSourceLabelWidth = 0;
+    this.hideMarketSourceHint();
+  }
+
+  private marketSourceHintAvailable(): boolean {
+    return this.marketSourcePickerAvailable() && this.host !== undefined && this.source.length > 0 && !this.marketSourcePickerOpen &&
+      this.marketSourceLabelWidth > 0 && (this.marketSourceHovered || this.marketSourceFocused);
+  }
+
+  private syncMarketSourceHint(): void {
+    if (!this.marketSourceHintAvailable()) { this.hideMarketSourceHint(); return; }
+    if (this.marketSourceHintVisible || this.marketSourceHintTimer !== -1) { return; }
+    const source = this.source;
+    const host = this.host;
+    this.marketSourceHintTimer = setTimeout((): void => {
+      this.marketSourceHintTimer = -1;
+      if (this.host !== host || this.source !== source || !this.marketSourceHintAvailable()) { return; }
+      const label = this.selectedMarketSourceName();
+      if (label === undefined) { return; }
+      const context = this.getUIContext();
+      const width = context.getMeasureUtils().measureText({ textContent: label, fontSize: MARKET_SOURCE_FONT_SIZE });
+      this.marketSourceHintVisible = width > context.vp2px(this.marketSourceLabelWidth) + 1;
+    }, 400);
+  }
+
+  private resizeMarketSourceLabel(width: number): void {
+    if (!Number.isFinite(width) || width === this.marketSourceLabelWidth) { return; }
+    this.marketSourceLabelWidth = width;
+    this.hideMarketSourceHint();
+    this.syncMarketSourceHint();
   }
 
   private marketSourcePickerAvailable(): boolean {
@@ -2440,6 +2493,7 @@ export struct DesktopPluginsPane {
     if (picker !== undefined) { return this.closeMarketSourcePicker(picker, keyboard); }
     const host = this.host;
     if (host === undefined || !this.marketSourcePickerAvailable()) { return false; }
+    this.hideMarketSourceHint();
     const labels = desktopMarketSourceLabels(this.sources);
     const items = this.sources.map((row: DesktopMarketSource, index: number): DesktopMarketSourceOption => {
       return { url: row.url, label: labels[index] };
@@ -2608,21 +2662,56 @@ export struct DesktopPluginsPane {
   }
 
   @Builder
+  private MarketSourceHint() {
+    Text(this.selectedMarketSourceName() ?? '').key('desktopPluginDiscoverSourceFullName')
+      .fontSize(MARKET_SOURCE_FONT_SIZE).fontColor($r('sys.color.font_primary')).wordBreak(WordBreak.BREAK_WORD)
+      .constraintSize({ maxWidth: Math.max(1, Math.min(480, this.paneWidth - 32)) })
+      .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+      .accessibilityLevel('no').hitTestBehavior(HitTestMode.None)
+  }
+
+  @Builder
+  private MarketSourceButton() {
+    Row() {
+      Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
+        Row({ space: 5 }) {
+          Text(this.marketSourceLabel()).key('desktopPluginDiscoverSourceLabel')
+            .fontSize(MARKET_SOURCE_FONT_SIZE).maxLines(2).wordBreak(WordBreak.BREAK_WORD)
+            .textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1)
+            // Keep the selector padding, gap and chevron inside the old width budget.
+            .constraintSize({ maxWidth: MARKET_SOURCE_TRIGGER_WIDTH - 33 })
+            .onSizeChange((_previous: SizeOptions, current: SizeOptions): void => {
+              this.resizeMarketSourceLabel(Number(current.width));
+            })
+          Image($r('app.media.dsh_queue_chevron_down_outline')).width(12).height(12).supportSvg2(true)
+            .accessibilityLevel('no').draggable(false)
+        }
+      }.key(MARKET_SOURCE_BUTTON_ID).id(MARKET_SOURCE_BUTTON_ID)
+        .constraintSize({ maxWidth: MARKET_SOURCE_TRIGGER_WIDTH, minHeight: 36 })
+        .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+        .accessibilityText($r('app.string.desktop_plugin_discover_source'))
+        .accessibilityDescription(this.selectedMarketSourceName() ?? '')
+        .enabled(!this.busy && this.sources.length > 0)
+        .onFocus((): void => { this.marketSourceFocused = true; this.syncMarketSourceHint(); })
+        .onBlur((): void => { this.marketSourceFocused = false; this.syncMarketSourceHint(); })
+        .onClick((): void => { this.toggleMarketSourcePicker(false); })
+        .onKeyPreIme((event: KeyEvent): boolean => this.marketSourceButtonKey(event))
+        .bindPopup(this.marketSourcePickerOpen, this.marketSourcePickerOptions())
+    }.constraintSize({ maxWidth: MARKET_SOURCE_TRIGGER_WIDTH })
+      .onHover((hovered: boolean): void => { this.marketSourceHovered = hovered; this.syncMarketSourceHint(); })
+      .onDisAppear((): void => { this.resetMarketSourceHint(); this.cancelMarketSourcePicker(); })
+      .bindPopup(this.marketSourceHintVisible && !this.marketSourcePickerOpen, {
+        builder: this.MarketSourceHint(), placement: Placement.TopLeft, targetSpace: 4, focusable: false, mask: false,
+        enableArrow: false, autoCancel: false, systemMaterial: desktopMenuOptions(Placement.TopLeft).systemMaterial,
+        onStateChange: (event: PopupStateChangeParam): void => {
+          if (!event.isVisible) { this.marketSourceHintVisible = false; }
+        }
+      })
+  }
+
+  @Builder
   private MarketSearchFields() {
-    Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
-      Row({ space: 5 }) {
-        Text(this.marketSourceLabel())
-          .fontSize(13).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-        Image($r('app.media.dsh_queue_chevron_down_outline')).width(12).height(12).supportSvg2(true)
-          .accessibilityLevel('no').draggable(false)
-      }
-    }.key(MARKET_SOURCE_BUTTON_ID).id(MARKET_SOURCE_BUTTON_ID)
-      .constraintSize({ maxWidth: 210 }).padding({ left: 8, right: 8 })
-      .enabled(!this.busy && this.sources.length > 0)
-      .onClick((): void => { this.toggleMarketSourcePicker(false); })
-      .onKeyPreIme((event: KeyEvent): boolean => this.marketSourceButtonKey(event))
-      .onDisAppear((): void => { this.cancelMarketSourcePicker(); })
-      .bindPopup(this.marketSourcePickerOpen, this.marketSourcePickerOptions())
+    this.MarketSourceButton()
     Row({ space: 4 }) {
       Image($r('app.media.dsh_workspace_search_outline')).width(14).height(14).supportSvg2(true)
         .accessibilityLevel('no').draggable(false)
