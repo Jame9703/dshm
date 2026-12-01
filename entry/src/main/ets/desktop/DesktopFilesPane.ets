@@ -990,11 +990,15 @@ export struct DesktopFilesPane {
     }
   }
 
-  private async showFileMenu(target: WorkspaceFileMenuTarget, offset: Position): Promise<void> {
+  private async showFileMenu(target: WorkspaceFileMenuTarget, offset: Position, rowFocusId?: string): Promise<void> {
     if (!this.active || !this.shown || !this.sessionId || this.fileMenuRequestKey === target.key ||
       (target.key === 'root' && !this.fileRoot())) { return; }
     this.cancelFileMenu();
     this.fileMenuRequestKey = target.key;
+    if (rowFocusId !== undefined) {
+      this.navigatorFocusRevision++;
+      this.requestNavigatorFocus(rowFocusId);
+    }
     const serial = this.fileMenuSerial;
     const session = this.sessionId;
     const root = this.fileRoot();
@@ -1045,12 +1049,12 @@ export struct DesktopFilesPane {
     }
   }
 
-  private fileMenuMouse(event: MouseEvent, target: WorkspaceFileMenuTarget, height: number): void {
+  private fileMenuMouse(event: MouseEvent, target: WorkspaceFileMenuTarget, height: number, rowFocusId?: string): void {
     if (event.button !== MouseButton.Right) { return; }
     if (event.action === MouseAction.Press) { event.stopPropagation(); }
     else if (event.action === MouseAction.Release) {
       event.stopPropagation();
-      this.showFileMenu(target, { x: event.x, y: event.y - height });
+      this.showFileMenu(target, { x: event.x, y: event.y - height }, rowFocusId);
     }
   }
 
@@ -1348,7 +1352,9 @@ export struct DesktopFilesPane {
         .borderRadius(8).backgroundColor(this.navigatorCurrent === row.path ?
           $r('app.color.workspace_selection') : Color.Transparent)
         .accessibilityText(row.name).accessibilitySelected(this.navigatorCurrent === row.path).focusable(true).tabIndex(0).focusOnTouch(false)
-        .onMouse((event: MouseEvent): void => { this.fileMenuMouse(event, this.fileTarget(row), FILE_ROW_HEIGHT); })
+        .onMouse((event: MouseEvent): void => {
+          this.fileMenuMouse(event, this.fileTarget(row), FILE_ROW_HEIGHT, this.navigatorRowFocusId(row.path));
+        })
         .onKeyPreIme((event: KeyEvent): boolean =>
           this.cancelPendingFileRowMenu(event, row) || this.moveNavigatorFocus(event, row.path))
         .onKeyEvent((event: KeyEvent): boolean => this.fileMenuKey(event, this.fileTarget(row)))
