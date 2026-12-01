@@ -55,11 +55,13 @@ import { DESKTOP_TIMELINE_BUNDLE, DESKTOP_TIMELINE_NS } from './DesktopTimelineS
 import { DesktopConnectorAccounts } from './DesktopConnectorAccounts';
 import type { DesktopConnectorAccount, DesktopConnectorAction, DesktopConnectorPrompt } from './DesktopConnectorAccounts';
 import { DesktopConnectorAccountView, DesktopConnectorBadge, DesktopConnectorDialog } from './DesktopConnectorAccountView';
+import { StartupFrameCallback } from '../common/DesktopStartup';
 import { MarkdownRenderer } from '../view/MarkdownRenderer';
 import type { DesktopPluginLocation } from './DesktopWorkspaceHandoff';
 
 const MARKET_BUNDLE: string = '@deepseek-ai/dsh-experimental-plugin-market-bundle';
 const MARKET_TEXT_DELAY_MS: number = 250;
+const MARKET_SOURCE_BUTTON_ID: string = 'desktopPluginDiscoverSource';
 
 interface DesktopPluginRow {
   id: string;
@@ -108,6 +110,20 @@ interface DesktopMarketUpdateRequest {
   fromSource: string;
   toVersion: string;
   spec: string;
+}
+
+interface DesktopMarketSourceOption {
+  url: string;
+  label: string;
+}
+
+interface DesktopMarketSourcePicker {
+  id: number;
+  host: DesktopHostActions;
+  items: DesktopMarketSourceOption[];
+  hasFocusedItem: boolean;
+  keyboardActive: boolean;
+  returnFocus: boolean;
 }
 
 function pluginRows(result: RpcResult, bundle: boolean, locale: string = ''): DesktopPluginRow[] {
@@ -199,6 +215,9 @@ export struct DesktopPluginsPane {
   @State private bundleCards: DesktopPluginCards = { mine: [], extensions: [], more: [] };
   @State private sources: DesktopMarketSource[] = [];
   @State private source: string = '';
+  @State private marketSourcePickerOpen: boolean = false;
+  private marketSourcePickerId: number = 0;
+  private marketSourcePicker?: DesktopMarketSourcePicker;
   @State private sourceInput: string = '';
   @State private sourcePath: string = '';
   @State private sourceRef: string = '';
@@ -297,6 +316,7 @@ export struct DesktopPluginsPane {
 
   aboutToDisappear(): void {
     this.active = false;
+    this.cancelMarketSourcePicker();
     if (this.marketInstallConfirmDialog >= 0) {
       this.getUIContext().getPromptAction().closeCustomDialog(this.marketInstallConfirmDialog);
     }
@@ -2411,12 +2431,179 @@ export struct DesktopPluginsPane {
     return selected < 0 ? $r('app.string.desktop_plugin_discover_source') : desktopMarketSourceLabels(this.sources)[selected];
   }
 
-  private marketSourceItems(): MenuElement[] {
+  private marketSourcePickerAvailable(): boolean {
+    return this.active && this.tab === 'market' && this.marketDetail === undefined && !this.busy && this.sources.length > 0;
+  }
+
+  private toggleMarketSourcePicker(keyboard: boolean): boolean {
+    const picker = this.marketSourcePicker;
+    if (picker !== undefined) { return this.closeMarketSourcePicker(picker, keyboard); }
+    const host = this.host;
+    if (host === undefined || !this.marketSourcePickerAvailable()) { return false; }
     const labels = desktopMarketSourceLabels(this.sources);
-    return this.sources.map((row: DesktopMarketSource, index: number): MenuElement => {
-      return { value: labels[index], icon: row.url === this.source ? $r('app.media.dsh_dock_check') : undefined,
-        action: (): void => { this.addedSource = ''; this.selectMarketSource(row.url); } };
+    const items = this.sources.map((row: DesktopMarketSource, index: number): DesktopMarketSourceOption => {
+      return { url: row.url, label: labels[index] };
     });
+    this.marketSourcePicker = { id: ++this.marketSourcePickerId, host, items, hasFocusedItem: false,
+      keyboardActive: false, returnFocus: false };
+    this.marketSourcePickerOpen = true;
+    return true;
+  }
+
+  private isMarketSourcePickerCurrent(picker: DesktopMarketSourcePicker): boolean {
+    return this.marketSourcePicker === picker && this.marketSourcePickerOpen && this.host === picker.host &&
+      this.marketSourcePickerAvailable();
+  }
+
+  private marketSourceOptionId(picker: DesktopMarketSourcePicker, index: number): string {
+    return 'desktopPluginMarketSourceOption-' + picker.id + '-' + index;
+  }
+
+  private requestMarketSourceFocus(id: string): boolean {
+    try {
+      this.getUIContext().getFocusController().requestFocus(id);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  private focusFirstMarketSource(picker: DesktopMarketSourcePicker, attempt: number): void {
+    this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
+      const first = picker.items[0];
+      if (!this.isMarketSourcePickerCurrent(picker) || picker.keyboardActive || first === undefined ||
+        this.sources[0]?.url !== first.url) { return; }
+      if (!picker.hasFocusedItem && !this.requestMarketSourceFocus(this.marketSourceOptionId(picker, 0))) {
+        if (attempt < 2) { this.focusFirstMarketSource(picker, attempt + 1); }
+        return;
+      }
+      picker.hasFocusedItem = true;
+      // Keep ArkUI from using the first direction key only to activate the focus scope.
+      try {
+        this.getUIContext().getFocusController().activate(true, false);
+        picker.keyboardActive = true;
+      } catch (_) {}
+    }));
+  }
+
+  private restoreMarketSourceButton(picker: DesktopMarketSourcePicker, attempt: number): void {
+    this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
+      if (!picker.returnFocus || this.marketSourcePickerId !== picker.id || this.marketSourcePicker !== undefined ||
+        this.host !== picker.host || !this.marketSourcePickerAvailable()) { return; }
+      if (!this.requestMarketSourceFocus(MARKET_SOURCE_BUTTON_ID) && attempt < 2) {
+        this.restoreMarketSourceButton(picker, attempt + 1);
+      }
+    }));
+  }
+
+  private releaseMarketSourceKeyboard(picker: DesktopMarketSourcePicker, active: boolean): void {
+    if (!picker.keyboardActive) { return; }
+    picker.keyboardActive = false;
+    try { this.getUIContext().getFocusController().activate(active, true); } catch (_) {}
+  }
+
+  private closeMarketSourcePicker(picker: DesktopMarketSourcePicker, returnFocus: boolean): boolean {
+    if (!this.isMarketSourcePickerCurrent(picker)) { return false; }
+    picker.returnFocus = returnFocus;
+    this.marketSourcePickerOpen = false;
+    return true;
+  }
+
+  private finishMarketSourcePicker(picker: DesktopMarketSourcePicker): void {
+    if (this.marketSourcePicker !== picker) { return; }
+    const returnFocus = picker.returnFocus && this.host === picker.host && this.marketSourcePickerAvailable();
+    this.marketSourcePicker = undefined;
+    this.marketSourcePickerOpen = false;
+    this.releaseMarketSourceKeyboard(picker, returnFocus);
+    if (returnFocus) { this.restoreMarketSourceButton(picker, 0); }
+  }
+
+  private cancelMarketSourcePicker(): void {
+    this.marketSourcePickerId++;
+    const picker = this.marketSourcePicker;
+    this.marketSourcePicker = undefined;
+    this.marketSourcePickerOpen = false;
+    if (picker !== undefined) { this.releaseMarketSourceKeyboard(picker, false); }
+  }
+
+  private chooseMarketSourceOption(picker: DesktopMarketSourcePicker, index: number, keyboard: boolean): boolean {
+    const item = picker.items[index];
+    if (item === undefined || !this.sources.some((row: DesktopMarketSource): boolean => row.url === item.url) ||
+      !this.closeMarketSourcePicker(picker, keyboard)) { return false; }
+    this.addedSource = '';
+    this.selectMarketSource(item.url);
+    return true;
+  }
+
+  private plainMarketSourceKey(event: KeyEvent): boolean {
+    return event.type === KeyType.Down && event.metaKey !== 1 && event.getModifierKeyState?.(['Ctrl']) !== true &&
+      event.getModifierKeyState?.(['Alt']) !== true && event.getModifierKeyState?.(['Shift']) !== true;
+  }
+
+  private marketSourceButtonKey(event: KeyEvent): boolean {
+    if (!this.plainMarketSourceKey(event) ||
+      (event.keyCode !== KeyCode.KEYCODE_ENTER && event.keyCode !== KeyCode.KEYCODE_SPACE) ||
+      !this.toggleMarketSourcePicker(true)) { return false; }
+    event.stopPropagation();
+    return true;
+  }
+
+  private marketSourceOptionKey(event: KeyEvent, picker: DesktopMarketSourcePicker, index: number): boolean {
+    if (!this.plainMarketSourceKey(event) || !this.isMarketSourcePickerCurrent(picker)) { return false; }
+    const key = event.keyCode;
+    if (key === KeyCode.KEYCODE_ESCAPE) {
+      if (!this.closeMarketSourcePicker(picker, true)) { return false; }
+    } else if (key === KeyCode.KEYCODE_ENTER || key === KeyCode.KEYCODE_SPACE) {
+      if (!this.chooseMarketSourceOption(picker, index, true)) { return false; }
+    } else {
+      const count = picker.items.length;
+      let next = index;
+      if (key === KeyCode.KEYCODE_DPAD_DOWN) { next = (index + 1) % count; }
+      else if (key === KeyCode.KEYCODE_DPAD_UP) { next = (index + count - 1) % count; }
+      else if (key === KeyCode.KEYCODE_MOVE_HOME) { next = 0; }
+      else if (key === KeyCode.KEYCODE_MOVE_END) { next = count - 1; }
+      else { return false; }
+      if (!this.requestMarketSourceFocus(this.marketSourceOptionId(picker, next))) { return false; }
+    }
+    event.stopPropagation();
+    return true;
+  }
+
+  private marketSourcePickerOptions(): CustomPopupOptions {
+    const picker = this.marketSourcePicker;
+    const options: CustomPopupOptions = {
+      builder: (): void => { this.MarketSourcePopup(picker); },
+      placement: Placement.BottomLeft, targetSpace: 4, enableArrow: false, mask: false, autoCancel: true, focusable: true,
+      systemMaterial: desktopMenuOptions(Placement.BottomLeft).systemMaterial,
+      onWillDismiss: (action: DismissPopupAction): void => {
+        if (picker !== undefined && this.marketSourcePicker === picker) {
+          if (action.reason === DismissReason.TOUCH_OUTSIDE) { picker.returnFocus = false; }
+          else if (action.reason === DismissReason.PRESS_BACK && this.marketSourcePickerOpen) { picker.returnFocus = true; }
+        }
+        action.dismiss();
+      },
+      onStateChange: (event: PopupStateChangeParam): void => {
+        if (picker === undefined || this.marketSourcePicker !== picker) { return; }
+        if (event.isVisible) { this.focusFirstMarketSource(picker, 0); }
+        else { this.finishMarketSourcePicker(picker); }
+      }
+    };
+    return options;
+  }
+
+  @Builder
+  private MarketSourcePopup(picker: DesktopMarketSourcePicker | undefined) {
+    Menu() {
+      if (picker !== undefined) {
+        ForEach(picker.items, (item: DesktopMarketSourceOption, index: number): void => {
+          MenuItem({ content: item.label }).id(this.marketSourceOptionId(picker, index))
+            .accessibilityText(item.label).selected(item.url === this.source).selectIcon($r('app.media.dsh_dock_check'))
+            .onFocus((): void => { picker.hasFocusedItem = true; })
+            .onKeyPreIme((event: KeyEvent): boolean => this.marketSourceOptionKey(event, picker, index))
+            .onChange((): void => { this.chooseMarketSourceOption(picker, index, false); })
+        }, (item: DesktopMarketSourceOption): string => item.url)
+      }
+    }.id('desktopPluginMarketSourceMenu').constraintSize({ maxWidth: Math.max(64, this.paneWidth - 24) })
   }
 
   @Builder
@@ -2428,9 +2615,13 @@ export struct DesktopPluginsPane {
         Image($r('app.media.dsh_queue_chevron_down_outline')).width(12).height(12).supportSvg2(true)
           .accessibilityLevel('no').draggable(false)
       }
-    }.key('desktopPluginDiscoverSource').constraintSize({ maxWidth: 210 }).padding({ left: 8, right: 8 })
+    }.key(MARKET_SOURCE_BUTTON_ID).id(MARKET_SOURCE_BUTTON_ID)
+      .constraintSize({ maxWidth: 210 }).padding({ left: 8, right: 8 })
       .enabled(!this.busy && this.sources.length > 0)
-      .bindMenu(this.marketSourceItems(), desktopMenuOptions(Placement.BottomLeft))
+      .onClick((): void => { this.toggleMarketSourcePicker(false); })
+      .onKeyPreIme((event: KeyEvent): boolean => this.marketSourceButtonKey(event))
+      .onDisAppear((): void => { this.cancelMarketSourcePicker(); })
+      .bindPopup(this.marketSourcePickerOpen, this.marketSourcePickerOptions())
     Row({ space: 4 }) {
       Image($r('app.media.dsh_workspace_search_outline')).width(14).height(14).supportSvg2(true)
         .accessibilityLevel('no').draggable(false)
