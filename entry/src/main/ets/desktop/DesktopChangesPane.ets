@@ -5,7 +5,10 @@ import {
 } from './DesktopArtifacts';
 import { DesktopArtifactFileOpenButton } from './DesktopArtifactFileOpenButton';
 import { DesktopHostActions } from './DesktopHostActions';
+import { DesktopChangesReviewCopy, desktopChangesReviewCopy, desktopChangesReviewCount } from './DesktopChangesReviewLocales';
 import { desktopMenuOptions } from './DesktopMenuOptions';
+
+const REVIEW_TOOL_TIPS: TipsOptions = { appearingTime: 500 };
 
 class DiffRows implements IDataSource {
   private rows: DesktopDiffRow[] = [];
@@ -167,12 +170,28 @@ export struct DesktopChangesPane {
     }
   }
 
+  private reviewCopy(): DesktopChangesReviewCopy {
+    return desktopChangesReviewCopy(this.locale);
+  }
+
+  private reviewTitle(): string {
+    const turn = this.resolvedTarget()?.summary.turn;
+    const copy = this.reviewCopy();
+    return turn === undefined ? copy.title : copy.turnTitle.replace('{turn}', String(turn));
+  }
+
+  private fileStatus(file: DesktopChangedFile | undefined): string {
+    const copy = this.reviewCopy();
+    return file?.binary ? copy.binary : file?.oversized ? copy.oversized : '';
+  }
+
   private fileOptions(): MenuElement[] {
     const target = this.resolvedTarget();
     return target?.summary.files.map((file: DesktopChangedFile, index: number): MenuElement => {
-      const counts = file.binary ? '二进制' : file.oversized ? '过大' :
-        target.summary.applied ? '' : `+${file.added} −${file.deleted}`;
-      return { value: (this.selected === index ? '✓ ' : '') + `${file.display}   ${counts}`,
+      const status = this.fileStatus(file);
+      const counts = status || (target.summary.applied ? '' :
+        desktopChangesReviewCount(file.added, true) + ' ' + desktopChangesReviewCount(file.deleted, false));
+      return { value: (this.selected === index ? '✓ ' : '') + file.display + (counts ? '   ' + counts : ''),
         action: (): void => {
           if (index !== this.selected) { this.select(index); this.publishView(); }
         } };
@@ -291,28 +310,66 @@ export struct DesktopChangesPane {
   build() {
     Column() {
       Row({ space: 4 }) {
-        Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
-          Row({ space: 4 }) {
-            Text(this.selectedFile()?.display ?? '改动审阅')
-              .fontSize(13).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
-            SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(10).rotate({ angle: 90 })
-          }.width('100%')
+        if (this.selectedFile() === undefined) {
+          Text(this.reviewTitle()).layoutWeight(1).fontSize(13).maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        } else {
+          Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
+            Row({ space: 4 }) {
+              Text(this.selectedFile()?.display ?? '')
+                .fontSize(13).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+              SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(10).rotate({ angle: 90 })
+            }.width('100%')
+          }
+          .layoutWeight(1).borderRadius(7).padding({ left: 8, right: 5 }).id('desktopChangesFileSelector')
+          .accessibilityDescription(this.reviewCopy().selectFile)
+          .bindMenu(this.fileOptions(), desktopMenuOptions(Placement.BottomLeft))
         }
-        .layoutWeight(1).borderRadius(7).padding({ left: 8, right: 5 }).id('desktopChangesFileSelector')
-        .accessibilityDescription('选择要查看的文件').bindMenu(this.fileOptions(), desktopMenuOptions(Placement.BottomLeft))
-        Button(this.split ? '单栏' : '双栏', { buttonStyle: ButtonStyleMode.TEXTUAL }).padding(5)
-          .key('desktopDiffSplit').enabled(this.diff?.allowSplit === true)
-          .onClick((): void => { this.split = !this.split; this.updateRows(); this.publishView(); })
-        Button(this.wrap ? '不换行' : '换行', { buttonStyle: ButtonStyleMode.TEXTUAL }).padding(5)
-          .key('desktopDiffWrap').onClick((): void => { this.wrap = !this.wrap; this.publishView(); })
-        Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
-          SymbolGlyph($r('sys.symbol.doc_text')).fontSize(15)
+        if (this.selectedFile() !== undefined && this.resolvedTarget()?.summary.applied !== true) {
+          Row({ space: 6 }) {
+            if (this.selectedFile()?.binary || this.selectedFile()?.oversized) {
+              Text(this.fileStatus(this.selectedFile())).id('desktopReviewFileStatus').fontSize(12).maxLines(1)
+                .fontColor($r('sys.color.font_tertiary'))
+            } else {
+              Text(desktopChangesReviewCount(this.selectedFile()?.added ?? 0, true)).id('desktopReviewAddedCount')
+                .fontSize(12).fontFamily('monospace').fontColor($r('app.color.desktop_diff_add_count'))
+              Text(desktopChangesReviewCount(this.selectedFile()?.deleted ?? 0, false)).id('desktopReviewDeletedCount')
+                .fontSize(12).fontFamily('monospace').fontColor($r('app.color.desktop_diff_delete_count'))
+            }
+          }
         }
-        .width(28).padding(0).enabled(this.selectedFile() !== undefined && !this.loading)
-        .accessibilityText('在侧边栏打开整个文件').onClick((): void => { this.openFile(); })
+        Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
+          Image($r('app.media.dsh_right_split_pane')).width(15).height(15).supportSvg2(true)
+            .fillColor($r('sys.color.font_secondary')).rotate({ angle: this.split ? 0 : 90 })
+            .draggable(false).accessibilityLevel('no')
+        }
+        .key('desktopDiffSplit').width(28).height(28).padding(0).borderRadius(7).enabled(this.diff?.allowSplit === true)
+        .accessibilityText(this.reviewCopy().splitName).accessibilitySelected(this.split)
+        .accessibilityDescription(this.split ? this.reviewCopy().unifiedHint : this.reviewCopy().splitHint)
+        .bindTips(this.split ? this.reviewCopy().unifiedHint : this.reviewCopy().splitHint, REVIEW_TOOL_TIPS)
+        .onClick((): void => { this.split = !this.split; this.updateRows(); this.publishView(); })
+        Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
+          Image(this.wrap ? $r('app.media.dsh_file_preview_nowrap') : $r('app.media.dsh_file_preview_wrap'))
+            .width(15).height(15).supportSvg2(true).draggable(false).accessibilityLevel('no')
+        }
+        .key('desktopDiffWrap').width(28).height(28).padding(0).borderRadius(7)
+        .accessibilityText(this.reviewCopy().wrapName).accessibilitySelected(this.wrap)
+        .accessibilityDescription(this.wrap ? this.reviewCopy().nowrapHint : this.reviewCopy().wrapHint)
+        .bindTips(this.wrap ? this.reviewCopy().nowrapHint : this.reviewCopy().wrapHint, REVIEW_TOOL_TIPS)
+        .onClick((): void => { this.wrap = !this.wrap; this.publishView(); })
+        if (this.selectedFile() !== undefined) {
+          Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
+            Image($r('app.media.dsh_cordis_inspect_outline')).width(15).height(15).supportSvg2(true)
+              .draggable(false).accessibilityLevel('no')
+          }
+          .id('desktopReviewOpenFile').width(28).height(28).padding(0).borderRadius(7).enabled(!this.loading)
+          .accessibilityText(this.reviewCopy().openFileName.replace('{name}', this.selectedFile()?.display ?? ''))
+          .accessibilityDescription(this.reviewCopy().openFileHint)
+          .bindTips(this.reviewCopy().openFileHint, REVIEW_TOOL_TIPS).onClick((): void => { this.openFile(); })
+        }
         this.FileOpenButton(this.fileOpenTarget())
         Button('×', { buttonStyle: ButtonStyleMode.TEXTUAL }).width(29).padding(0)
-          .key('desktopCloseChanges').accessibilityText('关闭改动审阅').onClick(this.onClose)
+          .key('desktopCloseChanges').accessibilityText(this.reviewCopy().close).onClick(this.onClose)
       }
       .width('100%').height(42).padding({ left: 6, right: 4 })
       .border({ width: { bottom: 1 }, color: $r('app.color.workspace_border') })
