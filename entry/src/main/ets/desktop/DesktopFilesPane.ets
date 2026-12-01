@@ -76,6 +76,15 @@ interface DocumentOpenState {
   failed: boolean;
 }
 
+interface FilledPreviewNavigation {
+  host: DesktopHostActions;
+  navigator: DesktopFileNavigator;
+  openRevision: number;
+  session: string;
+  root: string;
+  path: string;
+}
+
 interface PendingWorkspaceFileAction {
   action: DesktopFileContextAction;
   application: string;
@@ -197,6 +206,8 @@ export struct DesktopFilesPane {
   private searchTriggerFocused: boolean = false;
   private searchComposing: boolean = false;
   private navigatorFocusRevision: number = 0;
+  private navigatorOpenRevision: number = 0;
+  private navigatorFocusedRow: string = '';
   private previewRevision: number = 0;
   private delimitedTask?: taskpool.Task;
   private delimitedTimer: number = -1;
@@ -234,7 +245,9 @@ export struct DesktopFilesPane {
     const file = this.requested;
     if (this.active && file !== undefined && file.path.length > 0) {
       if (this.selected?.path === file.path && this.selected?.name === file.name) { return; }
-      this.openPreview({ path: file.path, name: file.name, directory: false, depth: 0, expanded: false, loading: false });
+      const navigation = this.filledPreviewNavigation(file.path);
+      this.openPreview({ path: file.path, name: file.name, directory: false, depth: 0, expanded: false, loading: false },
+        navigation);
       if (this.navigatorView.open) { this.locatePreviewInNavigator(); }
     }
   }
@@ -271,6 +284,8 @@ export struct DesktopFilesPane {
   }
 
   private stopNavigator(): void {
+    this.navigatorOpenRevision++;
+    this.navigatorFocusedRow = '';
     this.cancelFileMenu();
     this.closeSearchSettings(false);
     this.navigatorListening?.();
@@ -284,6 +299,8 @@ export struct DesktopFilesPane {
 
   private drawNavigator(view: DesktopFileNavigatorView): void {
     const previous = this.navigatorView;
+    if (previous.open !== view.open) { this.navigatorOpenRevision++; }
+    if (!view.open) { this.navigatorFocusedRow = ''; }
     this.navigatorView = view;
     if (previous.query !== view.query || previous.found !== view.found) { this.emptyHintOpen = false; }
     const holding = this.navigatorBinding !== undefined && (view.open || !this.previewOnly);
@@ -526,13 +543,58 @@ export struct DesktopFilesPane {
     this.previewLines = 0;
   }
 
-  private openPreview(row: DesktopFileNavigatorRow): void {
+  private hasLoadedPreview(): boolean {
+    const name = this.selected?.name ?? '';
+    return this.selected !== undefined && !this.previewLoading && !this.previewError &&
+      (this.preview !== undefined || this.htmlFile !== undefined || this.delimitedTable !== undefined ||
+        this.workbook !== undefined || (pdfName(name) && this.previewPath.length > 0) ||
+        (imageName(name) && this.previewUri.length > 0));
+  }
+
+  private filledPreviewNavigation(path: string): FilledPreviewNavigation | undefined {
+    const host = this.host;
+    const navigator = this.navigatorBinding;
+    const current = this.selected;
+    if (!this.previewOnly || !this.shown || !this.navigatorView.open || this.navigatorMode() !== DesktopFileNavigatorMode.FILL ||
+      host === undefined || navigator === undefined || current === undefined || !this.hasLoadedPreview() ||
+      !previewFilePath(path)) { return undefined; }
+    const root = this.fileRoot();
+    const previousPath = desktopFileContextCopyPath(root, current.path) || current.path;
+    const nextPath = desktopFileContextCopyPath(root, path) || path;
+    if (previousPath === nextPath) { return undefined; }
+    return { host: host, navigator: navigator, openRevision: this.navigatorOpenRevision,
+      session: this.sessionId, root: root, path: path };
+  }
+
+  private finishFilledPreviewNavigation(navigation: FilledPreviewNavigation, revision: number): void {
+    this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
+      if (!this.active || !this.shown || !this.previewOnly || this.previewRevision !== revision ||
+        this.host !== navigation.host || this.sessionId !== navigation.session ||
+        this.fileRoot() !== navigation.root || this.navigatorBinding !== navigation.navigator ||
+        this.navigatorOpenRevision !== navigation.openRevision || this.selected?.path !== navigation.path ||
+        this.requested?.path !== navigation.path || !this.hasLoadedPreview() || !this.navigatorView.open ||
+        this.navigatorMode() !== DesktopFileNavigatorMode.FILL || this.searchSettingsOpen ||
+        this.fileMenuRequestKey || this.fileMenu !== undefined) { return; }
+      const returnFocus = this.navigatorFocusedRow.length > 0;
+      navigation.navigator.setOpen(false);
+      if (returnFocus) {
+        try { this.getUIContext().getFocusController().requestFocus(this.fileFocusId('desktopFilePreviewNavigatorToggle')); }
+        catch (_) {}
+      }
+    }));
+  }
+
+  private openPreview(row: DesktopFileNavigatorRow, navigation?: FilledPreviewNavigation): void {
     this.closePreview();
     this.rawMarkdown = false;
     this.previewWrap = true;
     this.selected = row;
     this.prepareFileOpen(row);
-    this.loadPreview(row);
+    const loaded = this.loadPreview(row);
+    if (navigation !== undefined) {
+      const revision = this.previewRevision;
+      loaded.then((): void => { this.finishFilledPreviewNavigation(navigation, revision); }).catch((): void => {});
+    }
     this.cancelPreviewWatch = this.host?.watch('workspaceFiles/changes', this.args(row.path), {
       onItem: (value: Object): void => {
         if (this.selected?.path === row.path && getString(value, 'kind') === 'change') {
@@ -1466,6 +1528,8 @@ export struct DesktopFilesPane {
         .borderRadius(8).backgroundColor(this.navigatorCurrent === row.path ?
           $r('app.color.workspace_selection') : Color.Transparent)
         .accessibilityText(row.name).accessibilitySelected(this.navigatorCurrent === row.path).focusable(true).tabIndex(0).focusOnTouch(false)
+        .onFocus((): void => { this.navigatorFocusedRow = row.path; })
+        .onBlur((): void => { if (this.navigatorFocusedRow === row.path) { this.navigatorFocusedRow = ''; } })
         .onMouse((event: MouseEvent): void => {
           this.fileMenuMouse(event, this.fileTarget(row), FILE_ROW_HEIGHT, this.navigatorRowFocusId(row.path));
         })
