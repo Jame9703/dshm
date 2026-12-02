@@ -5,12 +5,104 @@ import { join as nativeJoin, posix, resolve } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { startupSnapshotSource } from './lib/hmr-startup-snapshot.mjs';
 
+import { bundledOverlayStartupSource, overlayDigest, overlayIndexFile, portableOverlay } from './lib/core-overlay-startup.mjs';
+import { createHash } from 'node:crypto';
+
+function checkOverlayIndex() {
+  const key = 'node_modules/@deepseek-ai/dsh-base/cordis.patch.yml';
+  const core = '/signed/core';
+  const yaml = '[{"config":{"enabled":true}}]';
+  const entries = { [key]: [overlayDigest(yaml), JSON.parse(yaml)] };
+  const payload = JSON.stringify(entries);
+  const baseSource = 'function parsePatchList(binName, file, content, label) {\n\tlet parsed;\n' +
+    '  parsed = JSON.parse(content); reportParse(); return parsed;\n}';
+  const patched = bundledOverlayStartupSource(baseSource, entries, overlayDigest(payload));
+  assert.equal(bundledOverlayStartupSource(patched, entries, overlayDigest(payload)), patched);
+
+  function exercise(source) {
+    function boot(readIndex) {
+      let parses = 0;
+      let indexReads = 0;
+      const env = { DSHM_PLATFORM: 'ohos', DSHM_DEVICE_FORM: 'desktop', DSHM_WORKBENCH_STARTUP: '1', DSHM_CORE_DIR: core };
+      const parse = runInNewContext(source + '\nparsePatchList', {
+        process: { env }, join: posix.join, structuredClone,
+        __require: name => { assert.equal(name, 'node:crypto'); return { createHash }; },
+        readFileSync: file => {
+          assert.equal(file, core + '/' + overlayIndexFile);
+          indexReads++;
+          return Buffer.from(readIndex());
+        },
+        reportParse: () => parses++,
+      });
+      const load = (path = core + '/' + key, text = yaml, label = 'overlay') => parse('dsh', path, text, label);
+      return { env, load, parses: () => parses, indexReads: () => indexReads };
+    }
+    const live = boot(() => payload);
+    live.load()[0].config.enabled = false;
+    assert.equal(live.load()[0].config.enabled, true, 'one caller mutated another overlay');
+    assert.equal(live.parses(), 0, 'identical indexed YAML should use the fast path');
+    assert.equal(live.indexReads(), 1);
+    assert.equal(live.load(undefined, '[{"changed":1}]')[0].changed, 1);
+    assert.equal(live.parses(), 1, 'modified YAML must run the original parser');
+    assert.throws(() => live.load(undefined, 'malformed YAML'), /JSON/);
+    live.load('/user/cordis.patch.yml');
+    live.load(core + '/node_modules/other/cordis.patch.yml');
+    live.load(undefined, yaml, 'patches');
+    live.env.DSHM_DEVICE_FORM = 'phone';
+    live.load();
+    live.env.DSHM_DEVICE_FORM = 'desktop';
+    live.env.DSHM_WORKBENCH_STARTUP = '0';
+    live.load();
+    assert.equal(live.parses(), 6, 'external, unlisted, non-overlay and inactive scopes must use the original parser');
+    for (const readIndex of [() => JSON.stringify({ [key]: [overlayDigest(yaml), []] }), () => '{', () => { throw Error('missing'); }]) {
+      const invalid = boot(readIndex);
+      assert.equal(invalid.load()[0].config.enabled, true);
+      assert.equal(invalid.parses(), 1, 'an unverifiable packaged index must fall back');
+    }
+  }
+  exercise(patched);
+  for (const [before, after] of [
+    [' === entry[0]', ' !== ""'],
+    ['return structuredClone(entry[1])', 'return entry[1]'],
+    [' === ' + JSON.stringify(overlayDigest(payload)), ' !== ""'],
+  ]) {
+    const mutant = patched.replace(before, after);
+    assert.notEqual(mutant, patched);
+    assert.throws(() => exercise(mutant), 'mutation escaped the behavioral checks: ' + before);
+  }
+  const alias = { id: 'shared' };
+  const cycle = {}; cycle.self = cycle;
+  assert.ok(portableOverlay([{ config: { plain: true, nil: null, order: [2, 1] } }]));
+  for (const value of [[alias, alias], cycle, new Date(), Object.create(null), [, 1], { get value() { throw Error('getter executed'); } }]) {
+    assert.equal(portableOverlay(value), false, 'non-JSON object or reference semantics must be rejected');
+  }
+}
+
+if (process.argv.includes('--self-test')) {
+  checkOverlayIndex();
+  if (process.argv.includes('--overlay-only')) {
+    console.log('PASS packaged overlay lookup, independent result copies and verified fallbacks');
+    process.exit(0);
+  }
+}
+
 const arg = process.argv.indexOf('--stage');
 if (arg === -1 || !process.argv[arg + 1]) throw new Error('Use --stage <packed core tree>');
 const { basename, dirname, join, relative, sep } = posix;
 const root = resolve(process.argv[arg + 1], 'node_modules/@deepseek-ai');
 const originalApp = readFileSync(nativeJoin(root, 'dsh-app-boot/lib/index.js'), 'utf8');
 const originalHmr = readFileSync(nativeJoin(root, 'dsh-hmr/lib/index.js'), 'utf8');
+if (process.argv.includes('--self-test')) {
+  const core = resolve(process.argv[arg + 1]);
+  const payload = readFileSync(nativeJoin(core, overlayIndexFile));
+  const entries = JSON.parse(payload);
+  assert.equal(bundledOverlayStartupSource(originalApp, entries, overlayDigest(payload)), originalApp,
+    'packed app loader must bind the exact emitted index');
+  for (const [file, [digest, overlays]] of Object.entries(entries)) {
+    assert.equal(overlayDigest(readFileSync(nativeJoin(core, file))), digest, 'packed YAML changed: ' + file);
+    assert.ok(portableOverlay(overlays), 'nonportable indexed overlay: ' + file);
+  }
+}
 const app = startupSnapshotSource(originalApp, 'app');
 const hmr = startupSnapshotSource(originalHmr, 'hmr');
 assert.equal(app, originalApp, 'packed app boot is missing the startup snapshot');

@@ -41,6 +41,7 @@ import { patchSettingsController } from './lib/settings-controller.mjs';
 import { patchSettingsHandoff } from './lib/settings-handoff.mjs';
 import { patchAccountContactDocument } from './lib/account-contact-document.mjs';
 import { patchCordisStartup } from './lib/cordis-startup.mjs';
+import { prepareBundledOverlayStartup } from './lib/core-overlay-startup.mjs';
 import { patchPostStartupImports } from './lib/post-startup-imports.mjs';
 import { patchNativeWebPickers } from './lib/native-web-pickers.mjs';
 import { patchOpenInAppReveal } from './lib/open-in-app-reveal.mjs';
@@ -81,7 +82,7 @@ function reproducibleStamp() {
   }
 }
 import { tmpdir } from 'node:os';
-import { basename, dirname, join, resolve, sep } from 'node:path';
+import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { inventoryOf } from './lib/core-inventory.mjs';
 import { devecoPath, devecoSdkHomeCandidates } from './lib/deveco-home.mjs';
@@ -5533,7 +5534,7 @@ function writeManifest(extra) {
   }
   const manifest = {
     generatedAt: new Date().toISOString(),
-    recipe: RECIPE_PATH.slice(ROOT.length + 1).split(sep).join('/'),
+    recipe: relative(ROOT, RECIPE_PATH).split(sep).join('/'),
     coreVersion: recipe.coreVersion,
     coreVersionInstalled: corePkg.version,
     platform: recipe.platform,
@@ -5545,7 +5546,7 @@ function writeManifest(extra) {
     },
     package: extra.zipPath ? {
       format: 'zip',
-      file: extra.zipPath.slice(ROOT.length + 1).split(sep).join('/'),
+      file: relative(ROOT, extra.zipPath).split(sep).join('/'),
       bytes: extra.bytes,
       entries: extra.entries,
       sha256: sha256(extra.zipPath),
@@ -5553,7 +5554,7 @@ function writeManifest(extra) {
       extractWith: '@ohos.zlib.decompressFile',
     } : null,
     tarGz: extra.tarPath ? {
-      file: extra.tarPath.slice(ROOT.length + 1).split(sep).join('/'),
+      file: relative(ROOT, extra.tarPath).split(sep).join('/'),
       sha256: sha256(extra.tarPath),
     } : null,
     native: {
@@ -5759,6 +5760,7 @@ patchPostStartupImports(STAGE);
 // 改走壳层 __DSHM_BRIDGES__.openFileLocation；纯客户端补丁，不进启动路径。
 patchOpenInAppReveal(STAGE);
 prepareSpreadsheetPreview(STAGE, ROOT);
+await prepareBundledOverlayStartup(STAGE, log);
 /*
  * 【报告 3 ③】构建期自签名**必须放在最后、pack() 之前**。
  * 踩过的坑：最初放在 replaceKoffiJs() 之后，结果签名被后续的
