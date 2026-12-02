@@ -246,10 +246,16 @@ async function checkWatcher(source, trackInitial) {
   });
   const calls = [];
   const turn = () => new Promise(resolve => setImmediate(resolve));
+  let registered = false;
   const pending = watchConfig({ effect: callback => callback(), logger: { warn() {} } },
-    patchName, {}, (...args) => calls.push(args), () => false, trackInitial);
+    patchName, {}, (...args) => calls.push(args), () => false, trackInitial).then(dispose => {
+    registered = true;
+    return dispose;
+  });
   await turn();
   watcher.emit('add', patchName);
+  await turn();
+  assert.equal(registered, false, 'watchConfig must wait for the initial scan even after the first file event');
   watcher.emit('ready');
   const stop = await pending;
   await turn();
@@ -324,6 +330,8 @@ if (process.argv.includes('--self-test')) {
   await assert.rejects(() => checkRefresh(hmr.replace('snapshot.manifest === manifest && ', '')));
   await assert.rejects(() => checkRefresh(hmr.replace('startupSnapshot = undefined;', '')));
   await assert.rejects(() => checkWatcher(hmr.replace('onChange(path, pending)', 'onChange(path, true)'), true));
+  await assert.rejects(() => checkWatcher(hmr.replace('await ready.promise;', ''), true),
+    /watchConfig must wait for the initial scan/);
   assert.throws(() => startupSnapshotSource(startupSnapshotSource(app, 'app', false)
     .replace('function loadOverlayPatches(', 'function loadOverlayPatchesChanged('), 'app'));
   assert.throws(() => checkBundledOverlayCache(app.replace('cached?.content === content', 'cached !== void 0')));
