@@ -15,6 +15,13 @@ export async function verifyStartupWork(text = main, implementation = production
   const timers = new Set();
   const errors = [];
   let stdlib = false;
+  const workspaceRegistry = {};
+  const hostContext = {
+    get(name) {
+      assert.equal(name, 'workspaceRegistry');
+      return workspaceRegistry;
+    },
+  };
   const work = implementation.create({
     onError: (error) => errors.push(String(error)),
     setTimer: (run, delay) => {
@@ -38,9 +45,29 @@ export async function verifyStartupWork(text = main, implementation = production
     scheduleToolchainExtraction: () => calls.push('toolchain-extract'),
     resRoot: '/res',
     binDir: '/bin',
+    ctx: hostContext,
+    diag: () => {},
+    storageAuthority: undefined,
+    preparedStorageBinding: undefined,
   });
   const requests = text.split('\n').filter((line) => /^\s*startupWork\.request\(/.test(line));
-  assert.equal(requests.length, 7);
+  const requestNames = requests.map(line => /^\s*startupWork\.request\('([^']+)'/.exec(line)?.[1]);
+  const existingRequests = ['toolchain-selftest', 'runtime-probe', 'exec', 'python', 'toolchain', 'exec', 'python'];
+  const storageRequests = [
+    ['retire-workspace-writes', 'storageAuthority'],
+    ['desktop-storage-binding', 'preparedStorageBinding'],
+  ];
+  assert.deepEqual(requestNames, [...existingRequests, ...storageRequests.map(([name]) => name)]);
+  const ready = text.indexOf('  startupWork.markReady();');
+  const guardedStorageRequests = storageRequests.map(([name, guard]) => {
+    const match = new RegExp(
+      '  if \\(' + guard + ' !== undefined\\) \\{\\n' +
+      "    startupWork\\.request\\('" + name + "', async \\(\\) => \\{\\n[\\s\\S]*?\\n    \\}\\);\\n  \\}",
+    ).exec(text);
+    assert.ok(match && match.index > ready, name + ' must defer guarded storage work until Host readiness');
+    return match[0];
+  });
+  const requestCode = [...requests.slice(0, existingRequests.length), ...guardedStorageRequests].join('\n');
   // 2026-11-25：工具链解包从「BOOT_10 前直接调用」改为 `startupWork.request('toolchain', …)`
   // 包裹（READY 后 3s 再跑）。锚点随之从裸调用改为这条 request，切片仍覆盖 boot 段内的
   // exec / python 两条请求。
@@ -58,7 +85,6 @@ export async function verifyStartupWork(text = main, implementation = production
   assert.equal((code.match(/\bensurePythonBridge\(/g) || []).length, 2);
   assert.equal((code.match(/\bwriteToolchainSelfTest\(/g) || []).length, 1);
   assert.equal((code.match(/\bwriteEnvProbe\(/g) || []).length, 1);
-  const ready = text.indexOf('  startupWork.markReady();');
   assert(ready > text.indexOf('const result = await profileBoot.runProfile('));
   assert(ready > text.indexOf('  registerPythonHttpBridge(ctx);'));
   assert(ready > text.indexOf("  console.log('DSHM_READY '"));
@@ -67,12 +93,22 @@ export async function verifyStartupWork(text = main, implementation = production
   assert.match(text, /res\.once\('finish',/);
   assert.match(text, /includes\('remote.mux'\)\) startupWork\.activity\(\)/);
   assert.match(text, /runtimeFacts\(\);\s*stage\('BOOT_42_NATIVE_READY'\);\s*globalThis\.__dshmUpdateTransaction/);
-  vm.runInContext(requests.join('\n'), context);
+  vm.runInContext(requestCode, context);
   await flush();
   assert.deepEqual(calls, []);
   assert.equal(timers.size, 0);
   stdlib = true;
-  vm.runInContext(requests.join('\n'), context);
+  context.storageAuthority = { authority: { async recoverWorkspaceStorageWrites(registry) {
+    assert.equal(registry, workspaceRegistry);
+    calls.push('retire-workspace-writes');
+    return { retired: 1, status: 'retired' };
+  } } };
+  context.preparedStorageBinding = { async publish(ctx) {
+    assert.equal(ctx, hostContext);
+    calls.push('desktop-storage-binding');
+    return 'published';
+  } };
+  vm.runInContext(requestCode, context);
   await flush();
   assert.deepEqual(calls, []);
   work.markReady();
@@ -82,11 +118,13 @@ export async function verifyStartupWork(text = main, implementation = production
   for (const timer of timers) timer.run();
   timers.clear();
   await flush();
-  assert.deepEqual([...calls].sort(), ['exec', 'python', 'runtime', 'toolchain', 'toolchain-extract']);
-  vm.runInContext(requests.join('\n'), context);
+  assert.deepEqual([...calls].sort(), [
+    'desktop-storage-binding', 'exec', 'python', 'retire-workspace-writes', 'runtime', 'toolchain', 'toolchain-extract',
+  ]);
+  vm.runInContext(requestCode, context);
   work.markReady();
   await flush();
-  assert.equal(calls.length, 5);
+  assert.equal(calls.length, 7);
   assert.equal(timers.size, 0);
   work.request('failure', () => { throw new Error('expected'); });
   work.request('rejection', async () => { throw new Error('expected async'); });
@@ -270,7 +308,8 @@ export async function verifyStartupWork(text = main, implementation = production
   assert.equal(result.ok, true);
   assert(calls.includes('preempt-selftest'));
   assert.equal(vm.runInContext('pyBridgeSelftestActive', pyContext), false);
-  return { preReadyDiagnostics: 0, readyDelayMs: 3000, uniqueDiagnostics: 4, lateStdlibSelftests: latePython, userRuns };
+  return { preReadyDiagnostics: 0, readyDelayMs: 3000, uniqueDiagnostics: 4, lateStdlibSelftests: latePython,
+    uniqueStorageJobs: storageRequests.length, userRuns };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -290,12 +329,16 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       vm.runInNewContext(mutant, sandbox);
       await assert.rejects(() => verifyStartupWork(main, sandbox.module.exports), `scheduler mutant ${mutants.indexOf(mutant) + 1}`);
     }
-    for (const mutant of [
+    const requestMutants = [
       main.replace('    if (startupWork.stopped || !pyBridgeSelftestActive || r.cancelled) return;', ''),
       main.replace("startupWork.request('python', ensurePythonBridge, pythonReady);", 'ensurePythonBridge();'),
       main.replace('    startupWork.stop();', ''),
-    ]) await assert.rejects(() => verifyStartupWork(mutant));
-    console.log(`self-test: ${mutants.length + 3} mutants rejected`);
+      main.replace("startupWork.request('retire-workspace-writes'", "startupWork.request('retire-disabled'"),
+      main.replace("startupWork.request('desktop-storage-binding'", "startupWork.request('binding-disabled'"),
+      main.replace(/  if \(preparedStorageBinding !== undefined\) \{\n    startupWork\.request/, '  {\n    startupWork.request'),
+    ];
+    for (const mutant of requestMutants) await assert.rejects(() => verifyStartupWork(mutant));
+    console.log(`self-test: ${mutants.length + requestMutants.length} mutants rejected`);
   }
   const started = performance.now();
   let ranAt = null;

@@ -44,6 +44,8 @@ import { patchAccountContactDocument } from './lib/account-contact-document.mjs'
 import { patchCordisStartup } from './lib/cordis-startup.mjs';
 import { prepareBundledOverlayStartup } from './lib/core-overlay-startup.mjs';
 import { patchPostStartupImports } from './lib/post-startup-imports.mjs';
+import { patchAuthorityWriters } from './lib/authority-writers.mjs';
+import { writeStorageAuthorityCapability } from './lib/authority-capability.mjs';
 import { patchNativeWebPickers } from './lib/native-web-pickers.mjs';
 import { patchOpenInAppReveal } from './lib/open-in-app-reveal.mjs';
 import { prepareSpreadsheetPreview } from './lib/spreadsheet-preview.mjs';
@@ -5810,6 +5812,7 @@ patchPostStartupImports(STAGE);
 patchOpenInAppReveal(STAGE);
 prepareSpreadsheetPreview(STAGE, ROOT);
 await prepareBundledOverlayStartup(STAGE, log);
+const authorityWriters = patchAuthorityWriters(STAGE, log);
 /*
  * 【报告 3 ③】构建期自签名**必须放在最后、pack() 之前**。
  * 踩过的坑：最初放在 replaceKoffiJs() 之后，结果签名被后续的
@@ -5838,6 +5841,7 @@ log(`  签名       ${manifest.native.signatureCheckSkipped ? '未校验' : `${m
 
 if (PLACE_IN_APP) {
   placeIntoApp();
+  writeStorageAuthorityCapability(RESFILE_DIR, manifest.coreVersion, manifest.package.sha256, authorityWriters);
 }
 
 /**

@@ -1082,16 +1082,16 @@ const INJECTED_PATCHES = [
   {
     key: '会话日志 link',
     fn: 'patchLinkForSandbox()',
-    note: 'pack-core.mjs:1904-1983；标记名与上表一致。反向判据 4 条：import 行、两个调用点、'
-      + '以及"旧形 helper 头"（缺 access/rename 回退的那一版会被就地升级，此头必消失）。',
+    note: '独占发布迁移与首次落盘都使用同一 helper，在 rename 前登记持久写入代。',
     sites: [{
       rel: SESSION_LIB,
       markers: [['DSHM_LINK_SANDBOX', 1]],
       forward: [
-        ['async function dshmPublishExclusive(fsImpl, from, to) {', '注入的等价发布 helper'],
+        ['async function dshmPublishExclusive(fsImpl, from, to, beforeAuthorityWrite) {', '注入的等价发布 helper 与写入代参数'],
         ['const renameFn = typeof fsImpl?.rename === "function" ? fsImpl.rename : rename;', 'E104 加固：句柄无 rename 时回退到模块导入（否则 2056 行路径 TypeError）'],
-        ['await dshmPublishExclusive(internals.fs, staged, currentPath);', '调用点①（internals.fs 句柄）'],
-        ['await dshmPublishExclusive({ access, rename }, tmp, finalPath);', '调用点②（显式 access/rename 句柄）'],
+        ['\tbeforeAuthorityWrite?.();\n\tawait renameFn(from, to);', '写入代登记必须在 rename 之前'],
+        ['await dshmPublishExclusive(internals.fs, staged, currentPath, beforeAuthorityWrite);', '迁移发布传递写入代参数'],
+        ['await dshmPublishExclusive({ access, rename }, tmp, finalPath, beforeAuthorityWrite);', '首次落盘传递写入代参数'],
       ],
       reverse: [
         [SESSION_IMPORT_UPSTREAM, 'pack-core.mjs:1961 的 import 行（注入后多了 access/rename）'],
@@ -2592,6 +2592,15 @@ function selfTest() {
         expect: /上游裸判定/,
         // 这一条是"反向断言不是摆设"的证据：正向标记全在，只有反例残留
         expectMarkerStillOk: true,
+      },
+      {
+        name: '会话日志发布缺少 rename 前的写入代登记即红',
+        run: () => mutateTree(SESSION_LIB, (t) => t.replace(
+          '\tbeforeAuthorityWrite?.();\n\tawait renameFn(from, to);',
+          '\tawait renameFn(from, to);',
+        )),
+        expect: /写入代登记必须在 rename 之前/,
+        only: /写入代登记必须在 rename 之前/,
       },
       /* ── M6-M8：④ 段「插入型」补丁的结构反向判据 —— 只把"上游未注入形态"塞回去，
        *          所有正向标记与片段判据一个都没动（`only` 断言失败项**全部**来自结构判据） ── */

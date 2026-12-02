@@ -19,6 +19,7 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { applyPlans, backupDirFor, planWrite } from './lib/safe-apply.mjs';
+import { packagedStorageBindingPolicy, storageBindingPolicyName, storageBindingRuntimeFiles } from './lib/storage-binding-policy.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const SRC_DIR = join(ROOT, 'hostcore', 'app');
@@ -120,6 +121,8 @@ FILES.push('dshm-pet-host.cjs');
 FILES.push('dshm-pet-shim.js');
 FILES.push('dshm-profile-writer.cjs');
 FILES.push('startup-work.cjs');
+FILES.push('dshm-storage-authority.cjs');
+FILES.push('workspace-recovery-host.cjs', ...storageBindingRuntimeFiles);
 const missing = FILES.filter((name) => !existsSync(join(SRC_DIR, name)));
 if (missing.length > 0) {
   console.error(`place-host-app: 源文件缺失：${missing.join('、')}（在 ${SRC_DIR}）`);
@@ -143,6 +146,10 @@ for (const name of [...FILES, 'package.json']) {
   contents.set(dst, content);
   plans.push(planWrite(dst, content));
 }
+const policyDestination = join(DEST, storageBindingPolicyName);
+const bindingPolicy = packagedStorageBindingPolicy(SRC_DIR);
+contents.set(policyDestination, bindingPolicy);
+plans.push(planWrite(policyDestination, bindingPolicy));
 const result = applyPlans(plans, { content: contents, dryRun, backupDir });
 for (const dst of result.written) {
   console.log(`${dryRun ? 'would write' : 'placed   :'} ${dst.slice(DEST.length + 1)}`);

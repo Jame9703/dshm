@@ -10,6 +10,7 @@ import { desktopSkillToolView, readDesktopSkillToolResult } from './DesktopSkill
 import type { DesktopSkillToolResult, DesktopSkillToolView } from './DesktopSkillToolModel';
 import { desktopQuestionExit } from './DesktopQuestionExit';
 import type { DesktopQuestionExit } from './DesktopQuestionExit';
+import type { DesktopTranscriptItem } from './DesktopConversation';
 
 interface ApprovalToolCall {
   sequence: number;
@@ -71,6 +72,26 @@ export interface DesktopProcessGroup {
   turn: number;
   version: string;
   steps: DesktopToolStep[];
+}
+
+export function desktopToolTranscriptItem(sessionId: string, group: DesktopProcessGroup,
+  steps: DesktopToolStep[]): DesktopTranscriptItem | undefined {
+  if (steps.length === 0) { return undefined; }
+  const first = steps[0];
+  return { id: `process:${sessionId}:${first.id}`, sequence: first.sequence, process: {
+    id: first.id, sequence: first.sequence, turn: group.turn, version: group.version, steps: steps
+  } };
+}
+
+/** Only coalesce adjacent tool groups within the same turn. Callers own the unpublished groups. */
+export function mergeDesktopToolTranscriptItems(previous: DesktopTranscriptItem | undefined,
+  current: DesktopTranscriptItem): boolean {
+  const tail = previous?.process;
+  const process = current.process;
+  if (tail === undefined || process === undefined || tail.turn !== process.turn) { return false; }
+  tail.version += ':' + process.version;
+  for (const step of process.steps) { tail.steps.push(step); }
+  return true;
 }
 
 function renderContent(data?: Object): string {

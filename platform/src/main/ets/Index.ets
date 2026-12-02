@@ -123,7 +123,7 @@ export type { PickedDocumentBytes, PickedDocumentUris, PickedFile, PickedFolder 
 // 【2026-10-06】目录授权的**持久化与跨启动恢复**（`persistPermission` 记下来 +
 // 启动 `activatePermission` 启用回来）。手持档"侧边栏工作区文件"选完当场能读、重启后也能读
 // 靠的就是这一对；判据与真机原始读数见 docs/105。
-export { rememberFolderGrant, restoreFolderGrants, storedGrants } from './system/FolderGrants';
+export { rememberFolderGrant, restoreFolderGrants, restoredWorkspacePickerPaths, storedGrants } from './system/FolderGrants';
 export type { FolderGrant, GrantOutcome } from './system/FolderGrants';
 // 【2026-10-29，docs/298 P0】华为账号（Account Kit）与云盘（Drive Kit / CloudFoundationKit）
 // 的**能力封装**。只给机制：能力探测、缓存暂存、上传/下载/列目录/删除、登录按钮参数。

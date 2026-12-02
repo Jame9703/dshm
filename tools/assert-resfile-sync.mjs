@@ -12,12 +12,16 @@
 import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { packagedStorageBindingPolicy, storageBindingPolicyName, storageBindingRuntimeFiles } from './lib/storage-binding-policy.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 // 与 place-host-app.mjs 的 FILES 保持同步（新增文件两处一起改）
 const FILES = [
   'dshm-update-transaction.cjs',
   'dshm-profile-writer.cjs',
+  'dshm-storage-authority.cjs',
+  'workspace-recovery-host.cjs',
+  ...storageBindingRuntimeFiles,
   'main.js',
   'startup-work.cjs',
   'tar-gz.cjs',
@@ -112,8 +116,19 @@ try {
   failed += 1;
 }
 
+try {
+  const expected = packagedStorageBindingPolicy(SRC_DIR);
+  if (!readFileSync(join(DST_DIR, storageBindingPolicyName)).equals(expected)) {
+    throw new Error('签名启动策略与源码不一致');
+  }
+  console.log(`ok  ：${storageBindingPolicyName} 一致`);
+} catch (error) {
+  console.error(`FAIL：${storageBindingPolicyName} ${error.message}`);
+  failed += 1;
+}
+
 if (failed > 0) {
   console.error(`assert-resfile-sync：${failed} 项失同步`);
   process.exit(1);
 }
-console.log(`assert-resfile-sync：${FILES.length + 1} 件快照全部同步`);
+console.log(`assert-resfile-sync：${FILES.length + 2} 件快照全部同步`);

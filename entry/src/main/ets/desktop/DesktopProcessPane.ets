@@ -24,6 +24,7 @@ export struct DesktopProcessPane {
   @Prop expanded: boolean = false;
   @Prop grouped: boolean = true;
   @Prop liveProcessDetail: boolean = false;
+  @Prop localOnly: boolean = false;
   @Prop inspected: string = '';
   @Prop questionPanels: Map<string, DesktopProcessQuestionPanel> | undefined = undefined;
   @Prop expandedSkills: string[] = [];
@@ -104,7 +105,7 @@ export struct DesktopProcessPane {
   }
 
   private inspect(id: string): void {
-    if (!this.onOpenQuestion(id)) { this.onInspect(id); }
+    if (this.localOnly || !this.onOpenQuestion(id)) { this.onInspect(id); }
   }
 
   private filePreviews(row: DesktopToolStep): DesktopProcessDiffPreview[] {
@@ -154,6 +155,9 @@ export struct DesktopProcessPane {
           Text(file.path).fontSize(12).layoutWeight(1).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
           Text($r('app.string.desktop_process_diff_delete')).fontSize(11)
             .fontColor($r('app.color.desktop_diff_delete_count'))
+        } else if (this.localOnly) {
+          Text(file.moveTo === undefined ? file.path : file.path + ' → ' + file.moveTo)
+            .fontSize(12).layoutWeight(1).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
         } else {
           Button(file.moveTo === undefined ? file.path : file.path + ' → ' + file.moveTo,
             { buttonStyle: ButtonStyleMode.TEXTUAL })
@@ -212,7 +216,7 @@ export struct DesktopProcessPane {
       if (row.item.toolOutput.length > 24000 || row.item.toolArgs.length > 16000) {
         Text('内容较长，已截断').fontSize(12).fontColor($r('sys.color.font_secondary'))
       }
-      if (this.filePath(row)) {
+      if (!this.localOnly && this.filePath(row)) {
         Button('在侧边栏打开文件', { buttonStyle: ButtonStyleMode.TEXTUAL })
           .onClick((): void => { this.open(row); })
       }
@@ -439,7 +443,7 @@ export struct DesktopProcessPane {
           if (row.questionExit !== undefined || this.questionPanels?.has(row.id)) { this.onInspect(row.id); }
           else { this.inspect(row.id); }
         })
-        if (row.questionExit === undefined && this.questionPanels?.has(row.id)) {
+        if (!this.localOnly && row.questionExit === undefined && this.questionPanels?.has(row.id)) {
           this.QuestionPanelAction(row.id)
         }
       }.width('100%')

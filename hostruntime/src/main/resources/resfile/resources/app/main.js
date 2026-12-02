@@ -1325,8 +1325,20 @@ const dshmSyncSlowLog = [];
  * 改为默认开启（`DSHM_BOOT_RING=0` 可关），并补两道保险：
  *   ① `dshmRingStop()` 在 runProfile 返回、端口绑定后调用（原有）；
  *   ② 30s 兜底定时器：万一上面的收尾走不到，也强制还原全部包装，避免稳态开销。
+ * 桌面本机工作台默认关闭同步环。DSHM_BOOT_RING=1 或 DSHM_RUNTIME_DIAG=1 可显式开启。
  */
-const DSHM_BOOT_RING_ON = process.env.DSHM_BOOT_RING !== '0';
+const DEVICE_SANDBOX_PREFIXES = ['/data/storage', '/storage/Users'];
+function isOnDeviceHost(sandboxHome, homeDir) {
+  return process.platform === 'openharmony'
+    || DEVICE_SANDBOX_PREFIXES.some((prefix) => sandboxHome.startsWith(prefix) || homeDir.startsWith(prefix));
+}
+const DSHM_DESKTOP_RING_DEFAULT_OFF = process.env.DSHM_DEVICE_FORM === 'desktop'
+  && (process.env.DSHM_PROFILE || 'ondevice') === 'ondevice'
+  && (process.env.DSHM_PLATFORM === 'ohos'
+    || isOnDeviceHost(process.env.DSHM_SANDBOX_HOME || '', process.env.DSHM_HOME || ''));
+const DSHM_BOOT_RING_ON = process.env.DSHM_BOOT_RING === undefined
+  ? !DSHM_DESKTOP_RING_DEFAULT_OFF
+  : process.env.DSHM_BOOT_RING !== '0';
 const dshmRingRestore = [];
 /** 兜底卸载定时器：只在启动期存活，停环时清掉（见 DSHM_BOOT_RING_ON 注释）。 */
 let dshmRingGuard = null;
@@ -1552,12 +1564,12 @@ try {
   } catch (e) {
     diag(`启动期 require 计时安装失败（不阻塞）：${e && e.message}`);
   }
-  diag("同步调用环已安装（启动期自动开启；DSHM_BOOT_RING=0 可关；>=200ms 记 SYNC-WARN、>=1s 记 SYNC-SLOW）");
+  diag("同步调用环已安装（>=200ms 记 SYNC-WARN、>=1s 记 SYNC-SLOW）");
 } catch (e) {
   diag(`同步调用环安装失败（不阻塞）：${e && e.message}`);
 }
 } else {
-  diag('同步调用环默认关闭（避免包装每个高频 fs / child_process 调用；DSHM_RUNTIME_DIAG=1 开启）');
+  diag('同步调用环未开启（DSHM_BOOT_RING=1 或 DSHM_RUNTIME_DIAG=1 开启）');
 }
 
 /*
@@ -2596,9 +2608,7 @@ function resolveWorkspaceDir() {
  * （`.dshm-boot-failed` 的 BOOT_40_PROFILE_BOOT）。而 hmfs 下 `chmod 600` 是空操作
  * （实测仍为 660），所以这条豁免是唯一可行路径，不能靠运维 chmod 绕过。
  */
-const DEVICE_SANDBOX_PREFIXES = ['/data/storage', '/storage/Users'];
-if (process.platform === 'openharmony'
-  || DEVICE_SANDBOX_PREFIXES.some((p) => SANDBOX_HOME.startsWith(p) || HOME_DIR.startsWith(p))) {
+if (isOnDeviceHost(SANDBOX_HOME, HOME_DIR)) {
   process.env.DSHM_PLATFORM = 'ohos';
   if (PROFILE === 'ondevice') {
     process.env.DSHM_CREDENTIALS_BOUNDED_READ = '1';
@@ -8806,7 +8816,8 @@ function ensureProfile() {
   } else {
     try {
       const seed = JSON.parse(fs.readFileSync(srcPkg, 'utf8'));
-      const cur = JSON.parse(fs.readFileSync(destPkg, 'utf8'));
+      const previousPackage = fs.readFileSync(destPkg);
+      const cur = JSON.parse(previousPackage.toString('utf8'));
       cur.dsh = cur.dsh || {};
       cur.dsh.profile = cur.dsh.profile || {};
       /*
@@ -8852,7 +8863,8 @@ function ensureProfile() {
         log('profile bundles 已移除（按种子 removeBundles 清单）：' + uniq.join('、'));
       }
       cur.dsh.profile.patchReload = seed.dsh.profile.patchReload || cur.dsh.profile.patchReload;
-      fs.writeFileSync(destPkg, JSON.stringify(cur, null, 2) + '\n');
+      const nextPackage = Buffer.from(JSON.stringify(cur, null, 2) + '\n');
+      if (!nextPackage.equals(previousPackage)) fs.writeFileSync(destPkg, nextPackage);
     } catch (e) {
       log('合并 profile package.json 失败，沿用已有文件：' + e.message);
     }
@@ -8866,20 +8878,18 @@ function ensureProfile() {
    *
    * 读失败（首次安装没有该文件）不报错——那时本来也没有东西要保。
    */
-  let prevPatchText = '';
+  let prevPatch;
   try {
-    const p = path.join(dest, 'cordis.patch.yml');
-    if (fs.existsSync(p)) {
-      prevPatchText = fs.readFileSync(p, 'utf8');
-    }
-  } catch (e) {
-    prevPatchText = '';
-  }
+    prevPatch = fs.readFileSync(path.join(dest, 'cordis.patch.yml'));
+  } catch (_) { /* The first boot has no previous profile patch. */ }
+  const prevPatchText = prevPatch?.toString('utf8') ?? '';
   for (const name of fs.readdirSync(src)) {
     if (name === 'package.json') {
       continue;
     }
-    fs.copyFileSync(path.join(src, name), path.join(dest, name));
+    const seedFile = path.join(src, name);
+    if (name === 'cordis.patch.yml' && prevPatch && fs.readFileSync(seedFile).equals(prevPatch)) continue;
+    fs.copyFileSync(seedFile, path.join(dest, name));
   }
   userRows.composeUserRows(dest, { log, diag, profile: PROFILE, prevPatchText });
   // 【依赖预检（D27 根因第二落点）】profile package.json 的 dependencies 是
@@ -8920,6 +8930,30 @@ function ensureProfile() {
   // seedBundles 供 start() 在 profile boot 前生成"用户 bundle 延迟清单"用
   // （判断哪些 bundle 是用户装的、哪些是核心自带的）。
   return { dir: dest, seedBundles };
+}
+
+function scheduleStartupCompileCacheFlush(defer, work) {
+  let pending = true;
+  let deadline;
+  const flush = () => {
+    if (!pending) return;
+    pending = false;
+    if (deadline !== undefined) clearTimeout(deadline);
+    try {
+      const nodeModule = require('node:module');
+      if (typeof nodeModule.flushCompileCache === 'function') nodeModule.flushCompileCache();
+    } catch (_) { /* AtExit can still save when Host exits cooperatively */ }
+  };
+  if (defer) {
+    deadline = setTimeout(() => {
+      if (!work.stopped) flush();
+    }, 3000);
+    if (deadline && typeof deadline.unref === 'function') deadline.unref();
+    work.request('compile-cache-persist', flush);
+  } else {
+    flush();
+  }
+  return flush;
 }
 
 /**
@@ -8995,6 +9029,7 @@ function maybeExportBootSeed(opts) {
     return; /* 无请求文件：常态，直接回 */
   }
   try {
+    if (typeof o.flushCompileCache === 'function') o.flushCompileCache();
     const outRoot = path.join(pub, 'boot-seed-export');
     fs.rmSync(outRoot, { recursive: true, force: true });
     fs.mkdirSync(path.join(outRoot, 'v8-compile-cache'), { recursive: true });
@@ -9109,6 +9144,29 @@ async function start() {
 
   stage('BOOT_20_CORE_FOUND', `entry=${path.basename(entry)}`);
   ensureDir(HOME_DIR);
+  let storageAuthority;
+  if (process.env.DSHM_PLATFORM === 'ohos') {
+    const authority = require('./dshm-storage-authority.cjs');
+    const capability = authority.readPackagedStorageAuthority(path.join(__dirname, 'dshm-storage-authority.json'));
+    let writerState = 'unavailable';
+    if (authority.verifiesInstalledStorageAuthority(CORE_DIR, capability)) {
+      try {
+        const systemBinding = authority.loadStorageSystemBinding(CORE_DIR);
+        if (authority.publishStorageWriter({ homeDir: HOME_DIR, binding: systemBinding, diagnostic: diag })) {
+          storageAuthority = { authority, capability, systemBinding };
+          writerState = 'enabled';
+        }
+      } catch (_) {
+        /* The installed writers must fail closed when their native ABI is unavailable. */
+      } finally {
+        authority.ensureStorageWriterFenced();
+      }
+    } else if (capability !== undefined) {
+      await authority.holdUnverifiedStorageHost({ homeDir: HOME_DIR, coreDir: CORE_DIR, nativeLibsDir: NATIVE_LIBS });
+      writerState = 'unverified-host-held';
+    }
+    stage('BOOT_21_STORAGE_AUTHORITY', writerState);
+  }
   const profileInfo = ensureProfile();
   stage('BOOT_30_PROFILE_READY', `home=${HOME_DIR} profile=${PROFILE}`);
 
@@ -9258,6 +9316,21 @@ async function start() {
   // dsh-pet 桌面宿主：必须在 runProfile（插件 apply）之前生效，否则插件会去 spawn Electron。
   process.env.DSH_PET_IN_PROCESS = '1';
   process.env.DSH_PET_OPEN_TARGET = process.env.DSH_PET_OPEN_TARGET || 'web';
+  // Capture the inputs before the profile loader reads them. The previous
+  // binding can only be reused when the cold reader sees the same inputs.
+  let preparedStorageBinding;
+  if (storageAuthority !== undefined && PROFILE === 'ondevice' &&
+      process.env.DSHM_WORKBENCH_STARTUP === '1' && process.env.DSHM_DEVICE_FORM === 'desktop') {
+    try {
+      const binder = await import('./dshm-storage-binding-publisher.mjs');
+      const policy = binder.readPackagedStorageBindingPolicy(path.join(__dirname, 'dshm-storage-binding-policy.json'));
+      preparedStorageBinding = binder.prepareStorageBinding({
+        home: HOME_DIR, core: CORE_DIR, cwd: process.cwd(), profile: PROFILE,
+        profileDirectory: profileInfo.dir, origin: `http://127.0.0.1:${PORT}`, policy,
+        capability: storageAuthority.capability, systemBinding: storageAuthority.systemBinding,
+      });
+    } catch (_) { /* Optional cold read proof. Continue to the normal Host. */ }
+  }
   const environment = appBootMod.loadLayeredEnv('dsh');
   const refreshSettingsRevisionsOnly = process.env.DSHM_PLATFORM === 'ohos'
     && PROFILE === 'ondevice' && process.env.DSHM_WORKBENCH_STARTUP === '1'
@@ -9345,6 +9418,17 @@ async function start() {
   log('Host 已就绪，端口 ' + ctx.webServer.port);
   scheduleNativeRuntimeFacts(startupWork);
   startupWork.markReady();
+  if (storageAuthority !== undefined) {
+    startupWork.request('retire-workspace-writes', async () => {
+      const result = await storageAuthority.authority.recoverWorkspaceStorageWrites(ctx.get('workspaceRegistry'));
+      if (result.retired > 0) diag("storage authority recovery " + result.status + ", " + result.retired + " workspace writes");
+    });
+  }
+  if (preparedStorageBinding !== undefined) {
+    startupWork.request('desktop-storage-binding', async () => {
+      diag('desktop storage binding ' + await preparedStorageBinding.publish(ctx));
+    });
+  }
   /*
    * 持久解析缓存落盘检查点：到这里模块图已装载完毕（BOOT_50 之后、核心树全部
    * import 已发生），本轮采集的解析结果已完整 —— 现在落一次盘，之后即使进程被
@@ -9355,35 +9439,11 @@ async function start() {
       resolveCacheHandle.flush('ready');
     }
   } catch (e) { /* 落盘失败不影响启动；exit 兜底还会再试 */ }
-  /*
-   * 【模块编译缓存落盘检查点（2026-11-16）】编译缓存的原生落盘点只有
-   * AtExit 钩子（compile_cache.cc 的 Enable 注册 AtExit(FlushCompileCache)）与
-   * 本 API：fork（libnode.so.137 / node v24.9.0）在 node_modules.cc:648 暴露了
-   * 同步的 flushCompileCache（→ env->FlushCompileCache → Persist）。
-   *
-   * 【为什么必须在 ready 显式 flush】端侧宿主进程是被**杀掉**的（ArkTS 侧无法
-   * 请求 Node 干净退出）⇒ AtExit 从不执行 ⇒ 编译缓存从不落盘 —— 设备实测
-   * （2026-11-15 夜）：连续三次启动后 v8-compile-cache 的 ns 目录仍是 0 blob，
-   * 每次启动都是冷编译（温态 7.4s = 冷编译 + 温解析）。本地此前"温缓存有效"
-   * 是 run-boot.sh 走协作式干净退出的假象。
-   *
-   * 【代价】Persist 只写"本轮编译未命中"的表目（命中不入 pending 表）：
-   * 温启动这里是 no-op；首次冷启动会写 ~万级小文件（一次性；且已在 ready
-   * 临界路径之外 —— 上方 markReady/DSHM_READY 与端口监听均已完成）。
-   * AtExit 钩子保留作干净退出的兜底（双保险；Persist 写完清 pending 表，
-   * 两次 flush 不冲突）。老 Node（无该 API）typeof 跳过，行为退回旧状。
-   */
-  try {
-    const nodeModule = require('node:module');
-    if (typeof nodeModule.flushCompileCache === 'function') {
-      nodeModule.flushCompileCache();
-    }
-  } catch (e) { /* flush 失败不影响启动；AtExit 兜底 */ }
-  /*
-   * 种子导出（出包流程）：依赖上方 flush 已把 blob 落盘；setTimeout 延迟 =
-   * 不占 ready 临界路径（拷贝万级小文件可能秒级）。触发/边界见函数头注释。
-   */
-  setTimeout(maybeExportBootSeed, 250, { homeDir: HOME_DIR, log: diag });
+  // Forced stops on device bypass Node AtExit, so keep an explicit flush.
+  // Native Desktop persists after its first real HTTP replies quiet down, with a bounded fallback.
+  const flushCompileCache = scheduleStartupCompileCacheFlush(refreshSettingsRevisionsOnly, startupWork);
+  // The opt-in exporter flushes before copying its blobs.
+  setTimeout(maybeExportBootSeed, 250, { homeDir: HOME_DIR, log: diag, flushCompileCache });
   // 自探一次：确认端口**真的应答**（"dsh 说它绑了"与"端口真的通"是两件事）
   probeHttpReady(ctx.webServer.port).then((note) => {
     stage('BOOT_70_HTTP_READY', note);

@@ -53,7 +53,14 @@ import { DESKTOP_PROGRESSIVE_STARTUP, DesktopHostStartupStage, KEY_DESKTOP_HOST_
   DESKTOP_WORKBENCH_PAINTED_EVENT, StartupFrameCallback } from '../common/DesktopStartup';
 // 桌面卡片推送器（docs/178）：轮询宿主写出的 card-state.json → formProvider.updateForm
 import { startCardStateWatcher } from '../system/CardStateWatcher';
-import { desktopWorkspaceEnabled, DESKTOP_WORKSPACE_PAGE, WEB_WORKSPACE_PAGE } from '../desktop/DesktopWorkspacePreference';
+import { desktopWorkspaceEnabled, readDesktopWorkspaceSelection, DESKTOP_WORKSPACE_PAGE, WEB_WORKSPACE_PAGE } from '../desktop/DesktopWorkspacePreference';
+import { createDesktopDirectWorkspaceLease, getDesktopDirectWorkspaceLease, dropDesktopDirectWorkspaceLease,
+  DESKTOP_DIRECT_WORKSPACE_LEASE, installDesktopDirectWorkspaceAdapter } from '../desktop/DesktopDirectWorkspaceSeed';
+import { DesktopDirectWorkspaceTrial } from '../desktop/DesktopDirectWorkspaceTrial';
+import { DesktopStartupStorageBinding, DesktopStorageBindingPolicy, readBundledStorageBindingPolicy,
+  readDesktopStartupStorageBinding } from '../desktop/DesktopStorageBindingAuthority';
+import { BundledStorageAuthority, readBundledStorageAuthority, verifiesBundledStorageWriters }
+  from '../desktop/BundledStorageAuthority';
 // 系统托盘（PC 顶栏 / 托盘区状态图标）：运行时挂图标 + 左键唤回主窗（退出用系统自带菜单项）
 import { StatusBarTray } from '../system/StatusBarTray';
 import { KnockShareReceiver } from '../system/KnockShareReceiver';
@@ -132,7 +139,16 @@ const KEY_DESKTOP_STARTUP_LOCAL_SCOPE: string = 'dshDesktopStartupLocalScope';
 let desktopStartupExternalHostRequested: boolean = false;
 let desktopStartupMainStorage: LocalStorage | undefined = undefined;
 
-function clearDesktopStartupLocalOrigin(storage: LocalStorage | undefined = desktopStartupMainStorage): void {
+function revokeDesktopDirectWorkspaceLease(storage: LocalStorage | undefined): void {
+  const ticket = storage?.get<number>(DESKTOP_DIRECT_WORKSPACE_LEASE) ?? 0;
+  if (ticket <= 0) { return; }
+  dropDesktopDirectWorkspaceLease(ticket);
+  storage?.set<number>(DESKTOP_DIRECT_WORKSPACE_LEASE, 0);
+}
+
+function clearDesktopStartupLocalOrigin(storage: LocalStorage | undefined = desktopStartupMainStorage,
+  preserveDirectLease: boolean = false): void {
+  if (!preserveDirectLease) { revokeDesktopDirectWorkspaceLease(storage); }
   storage?.setOrCreate<string>(KEY_DESKTOP_STARTUP_LOCAL_ORIGIN, '');
   storage?.setOrCreate<string>(KEY_DESKTOP_STARTUP_LOCAL_SCOPE, '');
 }
@@ -642,6 +658,8 @@ export default class EntryAbility extends UIAbility {
   private releaseStartupHostPublication?: () => void;
   private startupOwnerDestroyed: boolean = false;
   private bundledCoreVerification: Promise<BundledCoreVerification | undefined> | undefined = undefined;
+  private bundledStorageAuthority: Promise<BundledStorageAuthority | undefined> | undefined = undefined;
+  private bundledStorageBindingPolicy: Promise<DesktopStorageBindingPolicy | undefined> | undefined = undefined;
   /**
    * 目录授权恢复的完成信号。
    *
@@ -921,7 +939,16 @@ export default class EntryAbility extends UIAbility {
     this.applyLaunchParams(want);
     if (this.launchParams.kind === WindowKind.MAIN) {
       if (DESKTOP_PROGRESSIVE_STARTUP && readDeviceFacts().desktopForced && !this.launchHostProvided) {
-        this.bundledCoreVerification = resolveHostModulePaths(this.context)
+        const hostPaths: Promise<HostModulePaths> = resolveHostModulePaths(this.context);
+        this.bundledStorageAuthority = hostPaths
+          .then((paths: HostModulePaths): Promise<BundledStorageAuthority | undefined> =>
+            readBundledStorageAuthority(paths.resourceDir))
+          .catch((): undefined => undefined);
+        this.bundledStorageBindingPolicy = hostPaths
+          .then((paths: HostModulePaths): Promise<DesktopStorageBindingPolicy | undefined> =>
+            readBundledStorageBindingPolicy(paths.resourceDir))
+          .catch((): undefined => undefined);
+        this.bundledCoreVerification = hostPaths
           .then((paths: HostModulePaths) => {
             let installation: string = '';
             try {
@@ -1294,7 +1321,12 @@ const dataDir: string = resolveHostDataDir(ctx.filesDir, !isHandheldForm());
       }
       return;
     }
-    clearDesktopStartupLocalOrigin();
+    const lease = getDesktopDirectWorkspaceLease(
+      this.desktopStartupStorage?.get<number>(DESKTOP_DIRECT_WORKSPACE_LEASE) ?? 0);
+    const preserveDirectLease: boolean = lease !== undefined && lease.current() &&
+      this.desktopStartupStorage === desktopStartupMainStorage && !this.desktopStartupRouted &&
+      !desktopStartupExternalHostRequested && lease.origin === baseUrl.toLowerCase() && lease.scope === dataDir;
+    clearDesktopStartupLocalOrigin(desktopStartupMainStorage, preserveDirectLease);
     AppStorage.setOrCreate<string>(KEY_HOST_URL, baseUrl);
     AppStorage.setOrCreate<string>(KEY_HOST_TOKEN, token);
     AppStorage.setOrCreate<string>(KEY_HOST_TOKEN_STATE, 'found');
@@ -1665,13 +1697,19 @@ const dataDir: string = resolveHostDataDir(ctx.filesDir, !isHandheldForm());
       desktopWorkspaceEnabled(this.context);
     let localStartupDataDir: string = '';
     if (nativeWorkspace) {
+      pageStorage.setOrCreate<number>(DESKTOP_DIRECT_WORKSPACE_LEASE, 0);
       this.desktopStartupStorage = pageStorage;
       desktopStartupMainStorage = pageStorage;
       if (!this.desktopStartupRouted && !desktopStartupExternalHostRequested) {
         const dataDir: string = resolveHostDataDir(this.context.filesDir, !isHandheldForm());
         const origin: string = HostStore.readLocalStartupOrigin(this.context, dataDir);
         this.setDesktopStartupLocalOrigin(origin, dataDir);
-        if (origin.length > 0) { localStartupDataDir = dataDir; }
+        if (origin.length > 0) {
+          localStartupDataDir = dataDir;
+          if (DESKTOP_PROGRESSIVE_STARTUP && !this.launchHostProvided) {
+            this.prepareDesktopDirectStorageRead(windowStage, pageStorage, origin, dataDir);
+          }
+        }
       }
     }
     windowStage.loadContent(nativeWorkspace ? DESKTOP_WORKSPACE_PAGE : WEB_WORKSPACE_PAGE, pageStorage, (err) => {
@@ -1702,6 +1740,29 @@ const dataDir: string = resolveHostDataDir(ctx.filesDir, !isHandheldForm());
     if (DESKTOP_PROGRESSIVE_STARTUP && localStartupDataDir.length > 0) {
       this.prepareEarlyDesktopHost(windowStage, pageStorage, localStartupDataDir);
     }
+  }
+
+  private prepareDesktopDirectStorageRead(stage: window.WindowStage, storage: LocalStorage,
+    origin: string, dataDir: string): void {
+    const current = (): boolean => !this.exiting && !this.startupOwnerDestroyed && this.decorStage === stage &&
+      this.desktopStartupStorage === storage && desktopStartupMainStorage === storage &&
+      !this.desktopStartupRouted && !desktopStartupExternalHostRequested && !this.launchHostProvided &&
+      storage.get<string>(KEY_DESKTOP_STARTUP_LOCAL_ORIGIN) === origin &&
+      storage.get<string>(KEY_DESKTOP_STARTUP_LOCAL_SCOPE) === dataDir && desktopWorkspaceEnabled(this.context) &&
+      resolveHostDataDir(this.context.filesDir, !isHandheldForm()) === dataDir;
+    this.bundledStorageAuthority?.then(async (capability: BundledStorageAuthority | undefined): Promise<void> => {
+      const policy: DesktopStorageBindingPolicy | undefined = await this.bundledStorageBindingPolicy;
+      if (capability === undefined || policy === undefined || !current()) { return; }
+      const binding: DesktopStartupStorageBinding | undefined =
+        await readDesktopStartupStorageBinding(dataDir, origin, capability, policy);
+      if (binding === undefined || !current() || !await verifiesBundledStorageWriters(dataDir, capability) ||
+        !current()) { return; }
+      installDesktopDirectWorkspaceAdapter(new DesktopDirectWorkspaceTrial(this.context, dataDir, capability, binding));
+      const ticket = createDesktopDirectWorkspaceLease(origin, dataDir, this.context, this.folderGrantsReady);
+      const selected = readDesktopWorkspaceSelection(this.context, origin);
+      getDesktopDirectWorkspaceLease(ticket)?.prime(selected, current);
+      storage.set<number>(DESKTOP_DIRECT_WORKSPACE_LEASE, ticket);
+    }).catch((): void => {});
   }
 
   private prepareEarlyDesktopHost(stage: window.WindowStage, storage: LocalStorage, dataDir: string): void {
@@ -1911,6 +1972,7 @@ const dataDir: string = resolveHostDataDir(ctx.filesDir, !isHandheldForm());
   }
 
   onWindowStageDestroy(): void {
+    revokeDesktopDirectWorkspaceLease(this.desktopStartupStorage);
     this.revokeDecorStyle();
     if (desktopStartupMainStorage === this.desktopStartupStorage) {
       desktopStartupMainStorage = undefined;

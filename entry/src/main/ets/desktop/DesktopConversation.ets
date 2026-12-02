@@ -25,7 +25,8 @@ import type { DesktopSubagentEntry } from './DesktopSubagents';
 import { DesktopInteractions } from './DesktopInteractions';
 import { desktopPlanMode, desktopSubmittedPlan, DesktopPlanDocument } from './DesktopPlan';
 import { DesktopTurnArtifacts, observeDesktopArtifacts } from './DesktopArtifacts';
-import { DesktopProcessGroup, DesktopToolLog } from './DesktopToolLog';
+import { DesktopProcessGroup, DesktopToolLog, desktopToolTranscriptItem, mergeDesktopToolTranscriptItems }
+  from './DesktopToolLog';
 import type { DesktopToolStep } from './DesktopToolLog';
 import type { DesktopCordisCard } from './DesktopCordisCards';
 import type { DesktopCordisRuntime } from './DesktopCordisRuntime';
@@ -1623,14 +1624,7 @@ export class DesktopConversation {
       a.sequence - b.sequence);
     const transcript: DesktopTranscriptItem[] = [];
     for (const current of ordered) {
-      const tail = transcript[transcript.length - 1];
-      const previous = tail?.process;
-      const process = current.process;
-      if (tail !== undefined && previous !== undefined && process !== undefined && previous.turn === process.turn) {
-        // Both groups were created by this transcript rebuild and have not been published yet.
-        previous.version += ':' + process.version;
-        for (const step of process.steps) { previous.steps.push(step); }
-      } else {
+      if (!mergeDesktopToolTranscriptItems(transcript[transcript.length - 1], current)) {
         current.referenceLabels = current.message?.speaker === Speaker.USER ? this.recallLabels.get(current.sequence) : undefined;
         current.fileMentions = current.turn !== undefined && current.message?.speaker === Speaker.ASSISTANT &&
           current.message.body.includes('`') ?
@@ -1646,11 +1640,8 @@ export class DesktopConversation {
 
   private addProcess(result: Map<string, DesktopTranscriptItem>, group: DesktopProcessGroup,
     steps: DesktopToolStep[]): void {
-    if (steps.length === 0) { return; }
-    const id = `process:${this.sessionId}:${steps[0].id}`;
-    result.set(id, { id: id, sequence: steps[0].sequence, process: {
-      id: steps[0].id, sequence: steps[0].sequence, turn: group.turn, version: group.version, steps: steps
-    } });
+    const item = desktopToolTranscriptItem(this.sessionId, group, steps);
+    if (item !== undefined) { result.set(item.id, item); }
   }
 
   canForkAt(endSeq: number): boolean {

@@ -22,7 +22,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { process } from '@kit.ArkTS';
 import { ActivationDecision, ActivationAction, CoreHealth, CoreState, CoreVersionRecord } from '../core/Types';
 import { CoreStore, CorePluginRow, CorePluginTotals, CoreTreeInfo, OpResult } from '../core/CoreStore';
-import { newestVersion } from '../core/Naming';
+import { selectBootCoreVersion } from '../core/Naming';
 import { BundledCoreVerification, BundledInstallResult, installBundledCores, scheduleRetiredCoreCleanup } from '../core/BundledCore';
 import { UserPluginRow, clearUserRows, readUserRows, writeUserRows } from '../core/PluginRows';
 import { HostHandle, NativeFact, RuntimePort, RuntimeProbe, RuntimeKind } from '../runtime/RuntimePort';
@@ -328,9 +328,7 @@ export class DshHost {
     const state: CoreState = this.store.readState();
     // 【同 start()：不用 installed[0]】目录枚举顺序未定义；插件清单必须报告
     // **实际会启动的那棵树**（否则界面显示的插件清单与运行的不是同一棵树）。
-    const target: string = state.current.length > 0 && installed.includes(state.current)
-      ? state.current
-      : newestVersion(installed);
+    const target: string = selectBootCoreVersion(state.current, installed);
     const info: CoreTreeInfo = this.store.readTreeInfo(target);
     if (info.plugins.length === 0) {
       return {
@@ -428,9 +426,7 @@ export class DshHost {
     // 却仍启动 rc.1（枚举恰好把它排前面）。这解释了此前"升级后必须手工删旧树"的
     // 操作——那是**掩盖未定义行为**，不是设计。
     // ⇒ 语义明确为：有 current 且它还在 ⇒ 用它；否则 ⇒ 用**最新**的那棵。
-    const target: string = state.current.length > 0 && installed.includes(state.current)
-      ? state.current
-      : newestVersion(installed);
+    const target: string = selectBootCoreVersion(state.current, installed);
     if (state.current.length > 0 && !installed.includes(state.current)) {
       hilog.warn(DOMAIN, TAG, 'state.current=%{public}s 已不在已安装列表，改用最新版 %{public}s',
         state.current, target);

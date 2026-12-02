@@ -7,7 +7,7 @@
  *   A 核心容器 sha256 缓存（BundledCore）
  *   B 启动后延迟 import（tools/lib/post-startup-imports.mjs + pack-core 接线）
  *   C 前台 64ms 端口轮询（NodeRuntime）
- *   D 启动期同步环默认开启 + 锁快扫（main.js）
+ *   D 启动期同步环策略 + 锁快扫（main.js）
  *   E 用户安装 bundle 延迟挂载（dshm-deferred-bundles.js → 清单 → dshm-boot-extras）
  *   F 移动端「在文件夹显示」桥（tools/lib/open-in-app-reveal.mjs）
  * 任何一环被"顺手重构"掉，速度都会静默退回，而单测/功能测试都不会红。
@@ -22,6 +22,7 @@
 import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { runInNewContext } from 'node:vm';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const results = [];
@@ -85,8 +86,39 @@ must('hostruntime/src/main/ets/runtime/NodeRuntime.ets', 'setStartupListeningCal
   'C 层：端口监听回调必须还在（壳层用它打 DSHM-TRACE）');
 
 /* ── D：启动期仪表 + 锁快扫（main.js）─────────────────────────────────── */
-must('hostcore/app/main.js', "const DSHM_BOOT_RING_ON = process.env.DSHM_BOOT_RING !== '0';",
-  'D 层：启动期同步环必须默认开启（否则 SYNC-COUNT 归因永远测不到）');
+{
+  const host = read('hostcore/app/main.js').replaceAll("\r\n", "\n");
+  const start = host.indexOf('const DEVICE_SANDBOX_PREFIXES =');
+  const end = host.indexOf('const dshmRingRestore', start);
+  const diag = /^const RUNTIME_DIAG_ENABLED = .+;$/m.exec(host)?.[0];
+  const arm = /^if \(([^()\n]+)\) \{\ntry \{\n  dshmRingActive = true;/m.exec(host)?.[1];
+  if (start < 0 || end <= start || !diag || !arm) throw new Error('启动锁断裂：找不到同步环策略或实际启用条件');
+  const program = diag + '\n' + host.slice(start, end) + '\n(' + arm + ')';
+  const desktop = { DSHM_DEVICE_FORM: 'desktop', DSHM_PROFILE: 'ondevice' };
+  const devicePath = '/data/storage/el2/base/haps/entry/files';
+  const cases = [
+    ['OpenHarmony 桌面本机', 'openharmony', desktop, false],
+    ['Linux 桌面沙箱', 'linux', { ...desktop, DSHM_SANDBOX_HOME: devicePath }, false],
+    ['Linux 桌面数据目录', 'linux', { ...desktop, DSHM_HOME: devicePath + '/dsh/home' }, false],
+    ['桌面 ondevice 显式平台', 'linux', { ...desktop, DSHM_PLATFORM: 'ohos' }, false],
+    ['普通 Linux 桌面', 'linux', desktop, true],
+    ['普通 Linux 未设形态', 'linux', {}, true],
+    ['OpenHarmony 手机', 'openharmony', { ...desktop, DSHM_DEVICE_FORM: 'phone' }, true],
+    ['Linux 平板沙箱', 'linux', { ...desktop, DSHM_DEVICE_FORM: 'tablet', DSHM_SANDBOX_HOME: devicePath }, true],
+    ['桌面命名 profile', 'openharmony', { ...desktop, DSHM_PROFILE: 'alternate' }, true],
+    ['显式采样', 'openharmony', { ...desktop, DSHM_BOOT_RING: '1' }, true],
+    ['运行时诊断优先', 'openharmony', { ...desktop, DSHM_BOOT_RING: '0', DSHM_RUNTIME_DIAG: '1' }, true],
+    ['显式关闭手机采样', 'openharmony', { ...desktop, DSHM_DEVICE_FORM: 'phone', DSHM_BOOT_RING: '0' }, false],
+  ];
+  for (const [label, platform, env, expected] of cases) {
+    if (runInNewContext(program, { process: { platform, env } }) !== expected) {
+      throw new Error('启动锁断裂：同步环策略不符 ' + label);
+    }
+  }
+  results.push('hostcore/app/main.js  ✓ D 层：仅桌面本机默认关闭同步环，显式和运行时诊断可开启');
+}
+must('hostcore/app/main.js', 'if (isOnDeviceHost(SANDBOX_HOME, HOME_DIR)) {',
+  'D 层：同步环与后续平台识别必须共用端侧谓词');
 must('hostcore/app/main.js', 'wrapped.native = orig.native;',
   'D 层：同步环包装必须保留 Node 原生 realpath，供安装包查找快路径使用');
 must('hostcore/app/main.js', 'recoverOrphanLocks(HOME_DIR, 4000)',

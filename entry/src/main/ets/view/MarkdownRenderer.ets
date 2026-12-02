@@ -84,6 +84,29 @@ interface MarkdownInlineProjection {
 }
 const TAG: string = 'dshm/markdown';
 const TABLE_COLUMN_MIN: number = 100;
+
+function localMarkdownSpans(spans: MdSpan[]): void {
+  for (const span of spans) {
+    if (span.image !== undefined) {
+      span.text = span.image.alt;
+      span.image = undefined;
+    }
+    span.href = '';
+  }
+}
+
+function localMarkdownBlocks(blocks: MdBlock[]): void {
+  for (const block of blocks) {
+    localMarkdownSpans(block.spans);
+    if (block.children !== undefined) { localMarkdownBlocks(block.children); }
+    if (block.table !== undefined) {
+      for (const cell of block.table.header) { localMarkdownSpans(cell.spans); }
+      for (const row of block.table.rows) {
+        for (const cell of row) { localMarkdownSpans(cell.spans); }
+      }
+    }
+  }
+}
 const TABLE_COLUMN_MAX: number = 320;
 const TABLE_PAD_X: number = 16;
 const TABLE_PAD_Y: number = 10;
@@ -238,6 +261,7 @@ export struct MarkdownRenderer {
    */
   @Prop @Watch('onTextChanged') text: string = '';
   @Prop @Watch('onTextChanged') streaming: boolean = false;
+  @Prop @Watch('onTextChanged') localOnly: boolean = false;
   /**
    * 次要语气（思考过程、过程说明用）：字号小一档、颜色降一级。
    *
@@ -354,6 +378,12 @@ export struct MarkdownRenderer {
   }
 
   private readMarkdownBlocks(): MdBlock[] {
+    if (this.localOnly) {
+      // Cold history still uses the ordinary Markdown renderer but never loads attached media or opens links.
+      const blocks = parseMarkdown(this.text);
+      localMarkdownBlocks(blocks);
+      return blocks;
+    }
     if (this.streaming) {
       if (this.streamParser === undefined || this.streamOwner !== this.assetSessionId) {
         this.streamOwner = this.assetSessionId;
@@ -1654,6 +1684,7 @@ export struct MarkdownRenderer {
   }
 
   private inlineLink(span: MdSpan): string {
+    if (this.localOnly) { return ''; }
     if (span.href) { return this.streaming ? desktopInlineCodeHttpUrl(span.href.trim()) : span.href; }
     return span.code ? desktopInlineCodeHttpUrl(span.text.replace(INLINE_CODE_LINE_BREAK, ' ')) : '';
   }
@@ -2572,6 +2603,7 @@ export struct MarkdownRenderer {
    * 不伪造成功。
    */
   private openLink(href: string): void {
+    if (this.localOnly) { return; }
     if (this.streaming && !desktopInlineCodeHttpUrl(href.trim())) { return; }
     if (this.onLink !== undefined) {
       this.onLink(href);

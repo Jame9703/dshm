@@ -92,6 +92,10 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { followSessionAddress, followSubagentAddress, projectSessionPage, sessionListStoredTitle, Speaker } from 'appstate';
 import type { ModelSelection, QueueActionBody, SessionListItem } from 'appstate';
 import { DesktopConversationPane } from '../desktop/DesktopConversationPane';
+import { DesktopDirectTranscriptExpansion, desktopDirectTranscript, desktopDirectTranscriptDetailsMatch }
+  from '../desktop/DesktopDirectTranscript';
+import type { DesktopDirectTranscript } from '../desktop/DesktopDirectTranscript';
+import lazy { DesktopDirectTranscriptView } from '../desktop/DesktopDirectTranscriptView';
 import { DesktopTimelinePane } from '../desktop/DesktopTimelinePane';
 import { emptyDesktopTimelineBrowse } from '../desktop/DesktopTimelineModel';
 import type { DesktopTimelineBrowseState, DesktopTimelineLocation } from '../desktop/DesktopTimelineModel';
@@ -159,6 +163,9 @@ import { desktopWorkspaceAppearance, saveDesktopWorkspaceAppearance, setDesktopW
   forgetDesktopLocalWorkspaceResume, readDesktopLocalWorkspaceResume, saveDesktopLocalWorkspaceResume,
   WEB_WORKSPACE_PAGE } from '../desktop/DesktopWorkspacePreference';
 import type { DesktopSavedChildSelection } from '../desktop/DesktopWorkspacePreference';
+import { DesktopDirectWorkspaceLease, DesktopDirectWorkspaceEpoch,
+  DesktopDirectWorkspaceData, DesktopDirectWorkspaceGroup, DesktopDirectWorkspaceMessage, DesktopDirectWorkspacePublication, DesktopDirectWorkspaceSession,
+  desktopDirectHasSession, getDesktopDirectWorkspaceLease } from '../desktop/DesktopDirectWorkspaceSeed';
 import { readDesktopLastPage, saveDesktopLastPage } from '../desktop/DesktopLastPage';
 import { DESKTOP_RESUME_GROUP_LIMIT, DESKTOP_RESUME_MESSAGE_CHARS, DESKTOP_RESUME_MESSAGE_LIMIT,
   DESKTOP_RESUME_SESSION_LIMIT, DESKTOP_RESUME_TITLE_CHARS, desktopWorkspaceResumeSession,
@@ -195,6 +202,30 @@ const DOCK_TAB_MORE_WIDTH: number = 22;
 const DOCK_TAB_ACTION_GAP: number = 2;
 const DOCK_TAB_START_BORDER: number = 2;
 const DOCK_TAB_DRAG_DISTANCE: number = 8;
+
+const DIRECT_WORKSPACE_BODY_HANDOFF_MS: number = 1000;
+
+interface DesktopDirectWorkspaceBodyHandoff {
+  readonly data: DesktopDirectWorkspaceData;
+  readonly lease: DesktopDirectWorkspaceLease;
+  readonly owner: DesktopWorkspaceData;
+  readonly initialSelectionVersion: number;
+  painted: boolean;
+}
+
+class DesktopDirectConversationPosition {
+  readonly scroller: Scroller = new Scroller();
+  readonly initialOffset?: number;
+  viewportHeight: number = 0;
+  contentHeight: number = 0;
+  started: boolean = false;
+
+  constructor(initialOffset?: number) { this.initialOffset = initialOffset; }
+
+  tail(): number { return Math.max(0, this.contentHeight - this.viewportHeight); }
+
+  target(): number { return Math.min(this.tail(), this.initialOffset ?? this.tail()); }
+}
 
 interface DesktopDockTabTarget {
   session: string;
@@ -347,7 +378,7 @@ function desktopWorkspaceMenuLanguage(preference: string): string {
 @Component
 struct DesktopWorkspace {
   @StorageProp('dshHostLaunchUrl') @Watch('onHostChanged') private hostUrl: string = '';
-  @StorageProp('dshHostBootError') private hostError: string = '';
+  @StorageProp('dshHostBootError') @Watch('onDirectWorkspaceHostError') private hostError: string = '';
   @LocalStorageLink('dshDesktopWorkspaceActive') private active: boolean = false;
   @LocalStorageLink('dshDesktopWorkspaceId') private workspaceId: string = '';
   @LocalStorageLink('dshDesktopSessionId') private sessionId: string = '';
@@ -356,6 +387,22 @@ struct DesktopWorkspace {
   private startupLocalOrigin: string = '';
   @LocalStorageProp('dshDesktopStartupLocalScope') @Watch('onStartupLocalScopeChanged')
   private startupLocalScope: string = '';
+  @LocalStorageProp('dshDesktopDirectWorkspaceLease') @Watch('onDirectWorkspaceLeaseChanged')
+  private directWorkspaceTicket: number = 0;
+  private directWorkspaceEpoch: DesktopDirectWorkspaceEpoch = new DesktopDirectWorkspaceEpoch();
+  private directWorkspaceRead?: DesktopDirectWorkspaceData;
+  private directWorkspaceReadLease?: DesktopDirectWorkspaceLease;
+  private directWorkspaceTakeover?: DesktopDirectWorkspaceBodyHandoff;
+  private directWorkspaceHandoffTimer: number = -1;
+  @State private directWorkspacePreview?: DesktopWorkspaceResumeSnapshot = undefined;
+  @State private directWorkspaceTranscript?: DesktopDirectTranscript = undefined;
+  private directWorkspaceExpansion?: DesktopDirectTranscriptExpansion;
+  private directConversationPosition?: DesktopDirectConversationPosition;
+  private directHandoffPosition?: DesktopDirectConversationPosition;
+  @State private directConversationVisible: boolean = false;
+  @State private directHandoffVisible: boolean = false;
+  private directWorkspacePainted: boolean = false;
+  private directConversationPainted: boolean = false;
   @State private localWorkspaceResume?: DesktopWorkspaceResumeSnapshot = undefined;
   private localResumeBootstrap?: DesktopWorkspaceResumeSnapshot;
   @State private localWorkspaceResumePage: string = 'session';
@@ -761,6 +808,7 @@ struct DesktopWorkspace {
     }
     this.restoreLocalWorkspacePreview(this.localWorkspaceResumePage);
     this.onHostChanged();
+    this.beginDirectWorkspaceRead();
   }
 
   private attachReadingWindow(): void {
@@ -778,6 +826,7 @@ struct DesktopWorkspace {
   }
 
   aboutToDisappear(): void {
+    this.clearDirectWorkspaceRead();
     this.flushLocalWorkspaceResume();
     this.cancelLocalResumeIntent();
     this.localWorkspaceResume = undefined;
@@ -843,6 +892,7 @@ struct DesktopWorkspace {
   }
 
   onPageHide(): void {
+    this.clearDirectWorkspaceRead();
     this.data?.conversation.discardPreparedFollow();
     this.composerDraftStore?.flush();
     this.pageVisible = false;
@@ -884,6 +934,7 @@ struct DesktopWorkspace {
   }
 
   private onPanelChanged(): void {
+    if (this.panel !== 'session') { this.clearDirectWorkspaceBodyHandoff(); }
     if (this.panel !== 'plugins') { this.rememberedPlugin = undefined; }
     if (this.panel !== 'schedule') { this.rememberedSchedule = undefined; }
     this.rememberLocalPage();
@@ -980,6 +1031,11 @@ struct DesktopWorkspace {
     this.resetShortcutChord();
     this.settingsWebSection = '';
     const host = desktopWorkspaceSelectionHost(this.hostUrl);
+    this.clearDirectWorkspaceBodyHandoff();
+    const directLease = getDesktopDirectWorkspaceLease(this.directWorkspaceTicket);
+    if (directLease !== undefined && host && host !== directLease.origin) {
+      this.clearDirectWorkspaceRead();
+    }
     this.localResumeAuthenticatedUrl = '';
     this.localResumeStoredChecked = false;
     this.localResumeAccountRevoked = false;
@@ -1095,10 +1151,12 @@ struct DesktopWorkspace {
     }
     this.data = new DesktopWorkspaceData((snapshot: DesktopWorkspaceSnapshot): void => {
       this.error = snapshot.error;
+      if (snapshot.error.length > 0) { this.clearDirectWorkspaceRead(); }
       if (snapshot.error.length > 0 && this.pendingWorkspaceOpen !== undefined) {
         this.abandonWorkspaceOpen(this.pendingWorkspaceOpen);
       }
       if (!snapshot.ready) { return; }
+      this.reconcileDirectWorkspaceRead(snapshot);
       const priorPins = new Set<string>(this.pinned);
       const newPins = this.ready ? snapshot.pinned.filter((id: string): boolean => !priorPins.has(id)) : [];
       this.archivedIds = new Set<string>(snapshot.archivedIds);
@@ -1122,6 +1180,7 @@ struct DesktopWorkspace {
     }, (snapshot: DesktopConversationSnapshot): void => {
       const previous = this.chat?.sessionId === snapshot.sessionId ? this.chat?.timelineCommandOpen ?? 0 : 0;
       this.chat = snapshot;
+      this.verifyDirectWorkspaceBody(snapshot);
       if (snapshot.sessionId === this.sessionId && snapshot.timelineCommandOpen > previous) {
         this.requestTimeline(snapshot.sessionId, '', '', true);
       } else {
@@ -1175,7 +1234,9 @@ struct DesktopWorkspace {
     this.stopLinkWatch = data.watchLink((ready: boolean): void => {
       // A lost link keeps the last answers; the stream's own end decides what a
       // non-owner may still do, exactly as before the subscription was moved.
-      if (ready && this.data === data) { this.syncArchivedAccess(); }
+      if (this.data !== data) { return; }
+      if (ready) { this.syncArchivedAccess(); }
+      else if (!data.hasAuthenticatedResumeSession()) { this.clearDirectWorkspaceBodyHandoff(); }
     });
     data.terminalClosures.bind(this.getUIContext().getHostContext(), host, (failures: DesktopTerminalCloseFailure[]): void => {
       if (this.pageActive && this.data === data) { this.terminalCloseFailures = failures; }
@@ -1249,6 +1310,9 @@ struct DesktopWorkspace {
     // A current local origin is issued after that window's intended Host launch URL.
     this.localResumeVerifiedHostUrl =
       origin && this.hostUrl && desktopWorkspaceSelectionHost(this.hostUrl) === origin ? this.hostUrl : '';
+    if (this.directWorkspaceTakeover !== undefined && origin !== this.directWorkspaceTakeover.data.origin) {
+      this.clearDirectWorkspaceBodyHandoff();
+    }
     this.reconcileEarlyGeneralOwner();
     if (this.earlyGeneralPage !== undefined && this.hostUrl && this.earlyGeneralOwnerCurrent(this.earlyGeneralPage)) {
       this.settingsOwnerChanged();
@@ -1267,6 +1331,9 @@ struct DesktopWorkspace {
 
   private onStartupLocalScopeChanged(): void {
     if (!this.pageActive) { return; }
+    if (this.directWorkspaceTakeover !== undefined && this.startupLocalScope !== this.directWorkspaceTakeover.data.scope) {
+      this.clearDirectWorkspaceBodyHandoff();
+    }
     this.data?.conversation.discardPreparedFollow();
     this.reconcileEarlyGeneralOwner();
     this.localResumeStoredChecked = false;
@@ -1319,6 +1386,325 @@ struct DesktopWorkspace {
     if (row !== undefined && !row.blank && desktopSubagentFromSummary(row) === undefined) {
       this.openSessionById(requested, false);
     }
+  }
+
+  private onDirectWorkspaceLeaseChanged(): void {
+    this.clearDirectWorkspaceRead();
+    this.beginDirectWorkspaceRead();
+  }
+
+  private clearDirectWorkspaceRead(): void {
+    this.directWorkspaceEpoch.cancel();
+    this.directWorkspaceRead = undefined;
+    this.directWorkspaceReadLease = undefined;
+    this.clearDirectWorkspaceBodyHandoff();
+    this.clearDirectWorkspacePreview();
+  }
+
+  private clearDirectWorkspacePreview(): void {
+    this.directWorkspacePreview = undefined;
+    this.directWorkspaceTranscript = undefined;
+    this.directWorkspaceExpansion = undefined;
+    this.directConversationPosition = undefined;
+    this.directHandoffPosition = undefined;
+    this.directConversationVisible = false;
+    this.directHandoffVisible = false;
+  }
+
+  private clearDirectWorkspaceBodyHandoff(): void {
+    if (this.directWorkspaceTakeover === undefined) { return; }
+    clearTimeout(this.directWorkspaceHandoffTimer);
+    this.directWorkspaceHandoffTimer = -1;
+    this.directWorkspaceTakeover = undefined;
+    this.clearDirectWorkspacePreview();
+  }
+
+  private onDirectWorkspaceHostError(): void {
+    if (this.hostError) { this.clearDirectWorkspaceBodyHandoff(); }
+  }
+
+  private directWorkspaceScopeCurrent(lease: DesktopDirectWorkspaceLease): boolean {
+    if (getDesktopDirectWorkspaceLease(this.directWorkspaceTicket) !== lease || !lease.current() ||
+      !this.pageActive || !this.pageVisible ||
+      this.hostError || this.error || this.localResumeAccountRevoked || this.settingsOpen || this.nativeHandoff ||
+      this.pendingWorkspaceOpen !== undefined || this.localWorkspaceResumePage !== 'session' || this.panel !== 'session' ||
+      (this.startupLocalOrigin.length > 0 && this.startupLocalOrigin !== lease.origin) ||
+      (this.startupLocalScope.length > 0 && this.startupLocalScope !== lease.scope)) { return false; }
+    return this.hostUrl.length === 0 || desktopWorkspaceSelectionHost(this.hostUrl) === lease.origin;
+  }
+
+  private beginDirectWorkspaceRead(): void {
+    const lease = getDesktopDirectWorkspaceLease(this.directWorkspaceTicket);
+    // The matching local Host can publish its URL before the live workspace list is ready.
+    if (lease === undefined || this.ready || !this.directWorkspaceScopeCurrent(lease) ||
+      lease.origin !== this.validatedLocalResumeOrigin() || lease.scope !== this.startupLocalScope ||
+      this.localResumeRequestedSession) { return; }
+    const context = this.getUIContext().getHostContext();
+    if (context === undefined) { return; }
+    const token = this.directWorkspaceEpoch.begin(lease);
+    if (token < 0) { return; }
+    const version = this.nativeSelectionVersion;
+    const selected = readDesktopWorkspaceSelection(context, lease.origin);
+    const current = (): boolean => this.directWorkspaceEpoch.current(lease, token) && !this.ready &&
+      this.nativeSelectionVersion === version && this.directWorkspaceScopeCurrent(lease) &&
+      this.localResumeRequestedSession.length === 0;
+    lease.read(selected, current).then((publication: DesktopDirectWorkspacePublication | undefined): void => {
+      if (publication === undefined || !current() || readDesktopWorkspaceSelection(context, lease.origin) !== selected) { return; }
+      const value: DesktopDirectWorkspaceData = publication.value;
+      const groups: DesktopWorkspaceResumeGroup[] = value.groups.map((group: DesktopDirectWorkspaceGroup):
+        DesktopWorkspaceResumeGroup => {
+        const sessions: DesktopWorkspaceResumeSession[] = group.sessions.map((session: DesktopDirectWorkspaceSession):
+          DesktopWorkspaceResumeSession => { return { id: session.id, title: session.title }; });
+        const title: string = group.id ? group.title : this.accessibilityLabel($r('app.string.desktop_experiment_ungrouped'));
+        return { id: group.id, title: title, sessions: sessions };
+      });
+      const transcript = desktopDirectTranscript(value.sessionId, value.transcriptRecords);
+      const messages: DesktopWorkspaceResumeMessage[] = value.transcriptRecords !== undefined && transcript === undefined ?
+        [] : value.messages.map((row: DesktopDirectWorkspaceMessage): DesktopWorkspaceResumeMessage => {
+          return { id: row.id, user: row.user, text: row.text };
+        });
+      const preview: DesktopWorkspaceResumeSnapshot = {
+        version: 2, origin: value.origin, scope: value.scope, workspaceId: value.workspaceId, sessionId: value.sessionId,
+        groups: groups, messages: messages,
+      };
+      if (!publication.commit((): boolean => {
+        this.directWorkspaceReadLease = lease;
+        this.directWorkspaceRead = value;
+        this.directWorkspaceExpansion = transcript === undefined ? undefined : new DesktopDirectTranscriptExpansion();
+        this.directWorkspaceTranscript = transcript;
+        this.directConversationPosition = new DesktopDirectConversationPosition();
+        this.directConversationVisible = false;
+        this.directWorkspacePreview = preview;
+        return true;
+      })) { return; }
+      this.directWorkspaceEvidence('workspace-model');
+      if (preview.sessionId.length > 0 && preview.messages.length > 0) {
+        this.directWorkspaceEvidence('conversation-model');
+      }
+    }).catch((): void => {});
+  }
+
+  private canShowDirectWorkspaceRead(): boolean {
+    const lease = getDesktopDirectWorkspaceLease(this.directWorkspaceTicket);
+    return !this.ready && this.directWorkspaceRead !== undefined && lease !== undefined &&
+      lease === this.directWorkspaceReadLease && this.directWorkspaceScopeCurrent(lease);
+  }
+
+  private requestDirectWorkspaceSession(id: string): void {
+    const value = this.directWorkspaceRead;
+    if (value === undefined || !this.canShowDirectWorkspaceRead() || !desktopDirectHasSession(value, id)) { return; }
+    // The normal live path consumes this UI intent after an authenticated list arrives.
+    this.localResumeRequestedSession = id;
+    this.localResumeRequestedOrigin = value.origin;
+    this.localResumeRequestedScope = value.scope;
+    this.localResumeRequestedVersion = this.nativeSelectionVersion;
+  }
+
+  private directWorkspaceEvidence(stage: string): void {
+    try {
+      hilog.warn(0xD5D2, 'DSHM_DIRECT_READ', 'source=authoritative-persistence stage=%{public}s elapsedMs=%{public}d',
+        stage, Date.now() - this.localResumeStart);
+    } catch (_) {}
+  }
+
+  private measureDirectWorkspaceRead(area: Area): void {
+    if (this.directWorkspacePainted || !this.canShowDirectWorkspaceRead() ||
+      Number(area.width) <= 0 || Number(area.height) <= 0) { return; }
+    this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
+      if (!this.canShowDirectWorkspaceRead() || this.directWorkspacePainted) { return; }
+      this.directWorkspacePainted = true;
+      this.directWorkspaceEvidence('workspace-frame');
+    }));
+  }
+
+  private directWorkspaceBodyOwnerCurrent(lease: DesktopDirectWorkspaceLease, owner: DesktopWorkspaceData,
+    observed: DesktopDirectWorkspaceData): boolean {
+    return this.data === owner && this.directWorkspaceScopeCurrent(lease) && lease.origin === observed.origin &&
+      lease.scope === observed.scope && this.startupLocalScope === observed.scope &&
+      this.currentLocalResumeOrigin() === observed.origin && this.localResumeAuthenticatedUrl === this.hostUrl &&
+      owner.hasAuthenticatedResumeSession() && this.selectedSubagent === undefined &&
+      (!this.localResumeRequestedSession || this.localResumeRequestedSession === observed.sessionId);
+  }
+
+  private directWorkspaceBodySelectionCurrent(handoff: DesktopDirectWorkspaceBodyHandoff): boolean {
+    const observed = handoff.data;
+    if (this.sessionId) { return this.sessionId === observed.sessionId && this.workspaceId === observed.workspaceId; }
+    // The authenticated list can paint before the saved selection is restored on the next frame.
+    return this.nativeSelectionVersion === handoff.initialSelectionVersion &&
+      (!this.workspaceId || this.workspaceId === observed.workspaceId) &&
+      (this.savedSessionId === undefined || this.savedSessionId === observed.sessionId);
+  }
+
+  private directWorkspaceBodyInList(snapshot: DesktopWorkspaceSnapshot, observed: DesktopDirectWorkspaceData): boolean {
+    const members = snapshot.workspaces.filter((row: DesktopWorkspaceRow): boolean =>
+      row.sessionIds.includes(observed.sessionId));
+    const matchesWorkspace: boolean = observed.workspaceId ? members.length === 1 && members[0].id === observed.workspaceId :
+      members.length === 0;
+    return matchesWorkspace && snapshot.sessions.some((row: SessionListItem): boolean => row.id === observed.sessionId &&
+        !row.blank && desktopSubagentFromSummary(row) === undefined) &&
+      !snapshot.archivedIds.includes(observed.sessionId);
+  }
+
+  private canShowDirectWorkspaceBodyHandoff(): boolean {
+    const handoff = this.directWorkspaceTakeover;
+    const chat = this.chat;
+    return this.ready && this.directWorkspacePreview !== undefined && handoff !== undefined &&
+      this.directWorkspaceBodyOwnerCurrent(handoff.lease, handoff.owner, handoff.data) &&
+      this.directWorkspaceBodySelectionCurrent(handoff) && !this.dockFullscreen() &&
+      (chat === undefined || (!chat.error && !chat.historyError && chat.subagent === undefined &&
+        (!chat.sessionId || (chat.sessionId === handoff.data.sessionId && (!chat.historyLoaded || chat.loading)))));
+  }
+
+  private directPreviewPosition(handoff: boolean): DesktopDirectConversationPosition | undefined {
+    return handoff ? this.directHandoffPosition : this.directConversationPosition;
+  }
+
+  private directPreviewPositionCurrent(position: DesktopDirectConversationPosition, handoff: boolean): boolean {
+    const preview = this.directWorkspacePreview;
+    return this.directPreviewPosition(handoff) === position && preview !== undefined && preview.messages.length > 0 &&
+      (!this.localResumeRequestedSession || this.localResumeRequestedSession === preview.sessionId) &&
+      (handoff ? this.canShowDirectWorkspaceBodyHandoff() : this.canShowDirectWorkspaceRead());
+  }
+
+  private directPreviewPlacing(snapshot: DesktopWorkspaceResumeSnapshot, direct: boolean, handoff: boolean): boolean {
+    return direct && snapshot.messages.length > 0 &&
+      (!this.localResumeRequestedSession || this.localResumeRequestedSession === snapshot.sessionId) &&
+      !(handoff ? this.directHandoffVisible : this.directConversationVisible);
+  }
+
+  private observeDirectPreviewSize(area: Area, handoff: boolean, viewport: boolean): void {
+    const position = this.directPreviewPosition(handoff);
+    const height = Number(area.height);
+    if (position === undefined || !Number.isFinite(height) || height <= 0 ||
+      !this.directPreviewPositionCurrent(position, handoff)) { return; }
+    if (viewport) { position.viewportHeight = height; }
+    else { position.contentHeight = height; }
+    if (position.started || position.viewportHeight <= 0 || position.contentHeight <= 0) { return; }
+    position.started = true;
+    this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
+      if (!this.directPreviewPositionCurrent(position, handoff)) { position.started = false; return; }
+      const offset = position.scroller.currentOffset().yOffset;
+      const targetOffset = position.target();
+      if (Math.abs(offset - targetOffset) <= 1) {
+        this.revealDirectPreview(position, handoff, true);
+        return;
+      }
+      position.scroller.scrollTo({ xOffset: 0, yOffset: targetOffset, animation: false });
+      this.confirmDirectPreviewPosition(position, handoff, 2);
+    }));
+  }
+
+  private confirmDirectPreviewPosition(position: DesktopDirectConversationPosition, handoff: boolean,
+    remainingFrames: number): void {
+    this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
+      if (!this.directPreviewPositionCurrent(position, handoff)) { position.started = false; return; }
+      const reached = Math.abs(position.scroller.currentOffset().yOffset - position.target()) <= 1;
+      if (!reached && remainingFrames > 0) {
+        this.confirmDirectPreviewPosition(position, handoff, remainingFrames - 1);
+        return;
+      }
+      this.revealDirectPreview(position, handoff, reached);
+    }));
+  }
+
+  private revealDirectPreview(position: DesktopDirectConversationPosition, handoff: boolean, reached: boolean): void {
+    if (handoff) { this.directHandoffVisible = true; }
+    else { this.directConversationVisible = true; }
+    if (!reached) { return; }
+    this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
+      if (!this.directPreviewPositionCurrent(position, handoff) ||
+        !(Math.abs(position.scroller.currentOffset().yOffset - position.target()) <= 1)) { return; }
+      if (handoff) {
+        const takeover = this.directWorkspaceTakeover;
+        if (takeover !== undefined && !takeover.painted) {
+          takeover.painted = true;
+          this.directWorkspaceEvidence('host-handoff-body-frame');
+        }
+      } else if (!this.directConversationPainted) {
+        this.directConversationPainted = true;
+        this.directWorkspaceEvidence('conversation-frame');
+      }
+    }));
+  }
+
+  private directPreviewReaderOffset(): number | undefined {
+    const position = this.directConversationPosition;
+    if (position === undefined || !this.directConversationVisible) { return undefined; }
+    const offset = position.scroller.currentOffset().yOffset;
+    return Number.isFinite(offset) && offset < position.tail() - 1 ? Math.max(0, offset) : undefined;
+  }
+
+  private reconcileDirectWorkspaceRead(snapshot: DesktopWorkspaceSnapshot): void {
+    this.directWorkspaceEpoch.enterLive();
+    const observed = this.directWorkspaceRead;
+    const lease = this.directWorkspaceReadLease;
+    this.directWorkspaceRead = undefined;
+    this.directWorkspaceReadLease = undefined;
+    if (observed === undefined) {
+      const handoff = this.directWorkspaceTakeover;
+      if (handoff !== undefined && (!this.directWorkspaceBodyOwnerCurrent(handoff.lease, handoff.owner, handoff.data) ||
+        !this.directWorkspaceBodySelectionCurrent(handoff) || !this.directWorkspaceBodyInList(snapshot, handoff.data))) {
+        this.clearDirectWorkspaceBodyHandoff();
+      }
+      return;
+    }
+    const owner = this.data;
+    if (lease === undefined || owner === undefined || !this.directWorkspaceBodyOwnerCurrent(lease, owner, observed)) {
+      this.clearDirectWorkspacePreview();
+      return;
+    }
+    const workspacesMatch = observed.groups.every((group: DesktopDirectWorkspaceGroup): boolean => {
+      if (!group.id) { return this.directWorkspaceBodyInList(snapshot, observed); }
+      const remote = snapshot.workspaces.find((row: DesktopWorkspaceRow): boolean => row.id === group.id);
+      return remote !== undefined && group.sessions.every((row: DesktopDirectWorkspaceSession): boolean =>
+        remote.sessionIds.includes(row.id) &&
+        snapshot.sessions.some((session: SessionListItem): boolean => session.id === row.id) &&
+        !snapshot.archivedIds.includes(row.id));
+    });
+    this.directWorkspaceEvidence(workspacesMatch ? 'host-workspace-ids-match' : 'host-workspace-ids-changed');
+    const handoff: DesktopDirectWorkspaceBodyHandoff = {
+      data: observed, lease: lease, owner: owner, initialSelectionVersion: this.nativeSelectionVersion, painted: false,
+    };
+    if (!observed.sessionId || !this.directWorkspacePreview?.messages.length ||
+      !this.directWorkspaceBodyInList(snapshot, observed) ||
+      !this.directWorkspaceBodySelectionCurrent(handoff)) {
+      this.clearDirectWorkspacePreview();
+      return;
+    }
+    this.directHandoffPosition = new DesktopDirectConversationPosition(this.directPreviewReaderOffset());
+    this.directHandoffVisible = false;
+    this.directWorkspaceTakeover = handoff;
+    this.directWorkspaceHandoffTimer = setTimeout((): void => {
+      if (this.directWorkspaceTakeover === handoff) { this.clearDirectWorkspaceBodyHandoff(); }
+    }, DIRECT_WORKSPACE_BODY_HANDOFF_MS);
+    if (this.chat !== undefined) { this.verifyDirectWorkspaceBody(this.chat); }
+  }
+
+  private verifyDirectWorkspaceBody(snapshot: DesktopConversationSnapshot): void {
+    const handoff = this.directWorkspaceTakeover;
+    if (handoff === undefined) { return; }
+    const observed = handoff.data;
+    if (!this.directWorkspaceBodyOwnerCurrent(handoff.lease, handoff.owner, observed) ||
+      !this.directWorkspaceBodySelectionCurrent(handoff) || snapshot.error || snapshot.historyError ||
+      snapshot.subagent !== undefined || (snapshot.sessionId && snapshot.sessionId !== observed.sessionId)) {
+      this.clearDirectWorkspaceBodyHandoff();
+      return;
+    }
+    if (!snapshot.historyLoaded || snapshot.loading || snapshot.sessionId !== this.sessionId || !snapshot.sessionId) { return; }
+    const directTranscript = this.directWorkspaceTranscript;
+    this.clearDirectWorkspaceBodyHandoff();
+    let index: number = 0;
+    for (const item of snapshot.transcript) {
+      const message = item.message;
+      if (message === undefined || item.interrupted || index >= observed.messages.length) { continue; }
+      const expected = observed.messages[index];
+      if (message.id === expected.id && message.speaker === (expected.user ? Speaker.USER : Speaker.ASSISTANT) &&
+        message.body === expected.text) { index++; }
+    }
+    const detailsMatch = directTranscript === undefined ||
+      desktopDirectTranscriptDetailsMatch(directTranscript, snapshot.transcript);
+    this.directWorkspaceEvidence(index === observed.messages.length && detailsMatch ?
+      'host-session-body-match' : 'host-session-body-changed');
   }
 
   private canShowLocalWorkspaceResume(): boolean {
@@ -1458,6 +1844,7 @@ struct DesktopWorkspace {
   private revokeLocalResumeForAccount(owner: DesktopWorkspaceData): void {
     if (!this.pageActive || owner !== this.data || this.localResumeAccountRevoked) { return; }
     this.localResumeAccountRevoked = true;
+    this.clearDirectWorkspaceRead();
     owner.conversation.discardPreparedFollow();
     this.cancelLocalResumeIntent();
     this.discardStoredLocalResume();
@@ -1668,6 +2055,9 @@ struct DesktopWorkspace {
       if (context === undefined) { finish(); return; }
       const saved = readDesktopWorkspaceSelection(context, host);
       this.savedSessionId = saved;
+      if (this.directWorkspaceTakeover !== undefined && this.directWorkspaceTakeover.data.sessionId !== saved) {
+        this.clearDirectWorkspaceBodyHandoff();
+      }
       if (!saved) { finish(); return; }
       const child = readDesktopSavedChildSelection(saved);
       if (child !== undefined) {
@@ -3818,6 +4208,9 @@ struct DesktopWorkspace {
 
   private selectSession(group: DesktopWorkspaceGroup, session: SessionListItem,
     subagent: DesktopSubagentEntry | undefined = desktopSubagentFromSummary(session), preparedOwner?: () => void): void {
+    const handoff = this.directWorkspaceTakeover;
+    if (handoff !== undefined && (handoff.data.sessionId !== session.id || handoff.data.workspaceId !== group.id ||
+      subagent !== undefined)) { this.clearDirectWorkspaceBodyHandoff(); }
     this.landingPreset = '';
     if (this.dockSessionId !== session.id) {
       this.dockSessionId = session.id;
@@ -3930,7 +4323,10 @@ struct DesktopWorkspace {
   }
 
   private clearSession(forgetSaved: boolean = false): void {
-    if (this.sessionId || forgetSaved) { this.nativeSelectionVersion++; }
+    if (this.sessionId || forgetSaved) {
+      this.nativeSelectionVersion++;
+      this.clearDirectWorkspaceBodyHandoff();
+    }
     if (forgetSaved) { this.rememberSession(''); }
     this.terminalRename = undefined;
     this.closeFeedback();
@@ -3958,6 +4354,7 @@ struct DesktopWorkspace {
     if (data === undefined || !this.ready || this.creating) {
       return;
     }
+    this.clearDirectWorkspaceBodyHandoff();
     const current = this.sessionId ? this.groups.find((group: DesktopWorkspaceGroup): boolean =>
       !!group.id && group.id === this.workspaceId) : undefined;
     const preferred = targetWorkspaceId ?? current?.id ??
@@ -5489,6 +5886,7 @@ struct DesktopWorkspace {
 
   private async openSettings(section: string = ''): Promise<void> {
     if (!this.pageActive || this.switching || this.settingsOpen) { return; }
+    this.clearDirectWorkspaceBodyHandoff();
     if (section) { this.settingsSection = section; }
     this.settingsOpen = true;
     this.rememberLocalPage();
@@ -6119,6 +6517,7 @@ struct DesktopWorkspace {
     if (this.switching) {
       return;
     }
+    this.clearDirectWorkspaceBodyHandoff();
     this.switching = true;
     const ui = this.getUIContext();
     try {
@@ -7200,7 +7599,9 @@ struct DesktopWorkspace {
   @Builder
   private SessionContent() {
     Row() {
-      if (this.sessionId.length > 0) {
+      if (this.directWorkspacePreview !== undefined && this.canShowDirectWorkspaceBodyHandoff()) {
+        this.LocalWorkspaceResumeConversation(this.directWorkspacePreview, true, true)
+      } else if (this.sessionId.length > 0) {
         DesktopConversationPane({
           settledLinkFocusOwner: this.pageActive && this.pageVisible && this.panel === 'session' &&
             !this.settingsOpen && !this.accountOnboarding.visible && this.quotaDialogToken < 0 ? this.sessionId : '',
@@ -8665,7 +9066,7 @@ struct DesktopWorkspace {
   }
 
   @Builder
-  private LocalWorkspaceResumeView(snapshot: DesktopWorkspaceResumeSnapshot) {
+  private LocalWorkspaceResumeView(snapshot: DesktopWorkspaceResumeSnapshot, direct: boolean = false) {
     Row() {
       Scroll() {
         Column({ space: 12 }) {
@@ -8674,50 +9075,80 @@ struct DesktopWorkspace {
               Text(group.title).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
                 .fontSize(13).fontColor($r('sys.color.font_secondary')).width('100%')
               ForEach(group.sessions, (item: DesktopWorkspaceResumeSession): void => {
-                Button(item.title, { buttonStyle: ButtonStyleMode.TEXTUAL })
-                  .key('desktopWorkspaceResumeSession-' + item.id)
+                Button(item.title || $r('app.string.desktop_experiment_unnamed'), { buttonStyle: ButtonStyleMode.TEXTUAL })
+                  .key((direct ? 'desktopDirectSession-' : 'desktopWorkspaceResumeSession-') + item.id)
                   .width('100%').height(30).padding({ left: 8, right: 8 })
                   .labelStyle({ overflow: TextOverflow.Ellipsis, maxLines: 1 })
                   .accessibilitySelected((this.localResumeRequestedSession || snapshot.sessionId) === item.id)
-                  .onClick((): void => { this.requestLocalResumeSession(snapshot.origin, snapshot.scope, item.id); })
+                  .onClick((): void => {
+                    if (direct) { this.requestDirectWorkspaceSession(item.id); }
+                    else { this.requestLocalResumeSession(snapshot.origin, snapshot.scope, item.id); }
+                  })
               }, (item: DesktopWorkspaceResumeSession): string => item.id)
             }.width('100%').alignItems(HorizontalAlign.Start)
           }, (group: DesktopWorkspaceResumeGroup): string => group.id)
         }.width('100%').padding(12).alignItems(HorizontalAlign.Start)
-      }.key('desktopWorkspaceResumeSidebar').width(this.sidebarWidth).height('100%').align(Alignment.TopStart)
+      }.key(direct ? 'desktopDirectWorkspaceSidebar' : 'desktopWorkspaceResumeSidebar').width(this.sidebarWidth).height('100%').align(Alignment.TopStart)
         .backgroundColor($r('app.color.workspace_panel')).scrollBar(BarState.Auto)
-        .onAreaChange((_previous: Area, area: Area): void => { this.localResumeMeasured(area, false); })
-      Scroll() {
-        Column({ space: 14 }) {
-          Row({ space: 8 }) {
-            Text($r('app.string.desktop_experiment_loading')).key('desktopWorkspaceResumeSyncStatus')
-              .fontSize(12).fontColor($r('sys.color.font_secondary')).layoutWeight(1)
-            if (this.localResumeRequestedSession) {
-              Button($r('app.string.desktop_schedule_cancel'), { buttonStyle: ButtonStyleMode.TEXTUAL })
-                .key('desktopWorkspaceResumeCancel').onClick((): void => { this.cancelLocalResumeIntent(); })
-            }
-          }.width('100%')
-          if (this.localResumeRequestedSession || snapshot.sessionId) {
-            Text(desktopWorkspaceResumeSession(snapshot, this.localResumeRequestedSession || snapshot.sessionId)?.title ?? '')
-              .fontSize(18).fontWeight(FontWeight.Medium).maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+        .onAreaChange((_previous: Area, area: Area): void => {
+          if (direct) { this.measureDirectWorkspaceRead(area); } else { this.localResumeMeasured(area, false); }
+        })
+      this.LocalWorkspaceResumeConversation(snapshot, direct)
+    }.key(direct ? 'desktopDirectWorkspaceReadOnly' : 'desktopWorkspaceResumePreview').width('100%').layoutWeight(1)
+  }
+
+  @Builder
+  private LocalWorkspaceResumeConversation(snapshot: DesktopWorkspaceResumeSnapshot, direct: boolean,
+    handoff: boolean = false) {
+    Scroll(direct ? this.directPreviewPosition(handoff)?.scroller : undefined) {
+      Column({ space: 14 }) {
+        Row({ space: 8 }) {
+          Text($r('app.string.desktop_experiment_loading')).key('desktopWorkspaceResumeSyncStatus')
+            .fontSize(12).fontColor($r('sys.color.font_secondary')).layoutWeight(1)
+          if (!handoff && this.localResumeRequestedSession) {
+            Button($r('app.string.desktop_schedule_cancel'), { buttonStyle: ButtonStyleMode.TEXTUAL })
+              .key('desktopWorkspaceResumeCancel').onClick((): void => { this.cancelLocalResumeIntent(); })
           }
-          if ((!this.localResumeRequestedSession || this.localResumeRequestedSession === snapshot.sessionId) &&
-            snapshot.messages.length > 0) {
-            Column({ space: 10 }) {
+        }.width('100%')
+        if (this.localResumeRequestedSession || snapshot.sessionId) {
+          Text(desktopWorkspaceResumeSession(snapshot, this.localResumeRequestedSession || snapshot.sessionId)?.title ?? '')
+            .fontSize(18).fontWeight(FontWeight.Medium).maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+        }
+        if ((!this.localResumeRequestedSession || this.localResumeRequestedSession === snapshot.sessionId) &&
+          snapshot.messages.length > 0) {
+          Column({ space: 10 }) {
+            if (direct && this.directWorkspaceTranscript?.sessionId === snapshot.sessionId &&
+              this.directWorkspaceExpansion !== undefined) {
+              DesktopDirectTranscriptView({ transcript: this.directWorkspaceTranscript, typography: this.typography,
+                expansion: this.directWorkspaceExpansion,
+                policy: handoff && this.chat?.sessionId === snapshot.sessionId ? this.chat?.transcriptPolicy : undefined })
+            } else {
               ForEach(snapshot.messages, (item: DesktopWorkspaceResumeMessage): void => {
-                Text(item.text).key('desktopWorkspaceResumeMessage-' + item.id)
+                Text(item.text).key((direct ? 'desktopDirectMessage-' : 'desktopWorkspaceResumeMessage-') + item.id)
                   .width('100%').fontSize(15).padding(10).borderRadius(10)
                   .fontColor($r('sys.color.font_primary'))
                   .backgroundColor(item.user ? $r('app.color.workspace_panel') : Color.Transparent)
                   .copyOption(CopyOptions.LocalDevice).textSelectable(TextSelectableMode.SELECTABLE_FOCUSABLE)
               }, (item: DesktopWorkspaceResumeMessage): string => item.id)
-            }.key('desktopWorkspaceResumeConversation').width('100%').alignItems(HorizontalAlign.Start)
-              .onAreaChange((_previous: Area, area: Area): void => { this.localResumeMeasured(area, true); })
-          }
-        }.width('100%').constraintSize({ maxWidth: 712 }).padding(20).alignItems(HorizontalAlign.Start)
-      }.layoutWeight(1).height('100%').align(Alignment.Top).scrollBar(BarState.Auto)
-    }.key('desktopWorkspaceResumePreview').width('100%').layoutWeight(1)
+            }
+          }.key('desktopWorkspaceResumeConversation').width('100%').alignItems(HorizontalAlign.Start)
+            .onAreaChange((_previous: Area, area: Area): void => {
+              if (!direct) { this.localResumeMeasured(area, true); }
+            })
+        }
+      }.width('100%').constraintSize({ maxWidth: 712 }).padding(20).alignItems(HorizontalAlign.Start)
+        .onAreaChange((_previous: Area, area: Area): void => {
+          if (direct) { this.observeDirectPreviewSize(area, handoff, false); }
+        })
+    }.key(handoff ? 'desktopDirectConversationHandoff' : 'desktopWorkspaceResumeBody')
+      .layoutWeight(1).height('100%').align(Alignment.Top).scrollBar(BarState.Auto)
+      .opacity(this.directPreviewPlacing(snapshot, direct, handoff) ? 0 : 1)
+      .accessibilityLevel(this.directPreviewPlacing(snapshot, direct, handoff) ? 'no-hide-descendants' : 'auto')
+      .hitTestBehavior(this.directPreviewPlacing(snapshot, direct, handoff) ? HitTestMode.None : HitTestMode.Default)
+      .onAreaChange((_previous: Area, area: Area): void => {
+        if (direct) { this.observeDirectPreviewSize(area, handoff, true); }
+      })
   }
 
   @Builder
@@ -8725,7 +9156,10 @@ struct DesktopWorkspace {
       Stack({ alignContent: Alignment.Bottom }) {
         Column() {
           this.TopBar()
-          if (this.localWorkspaceResume !== undefined && this.canShowLocalWorkspaceResume()) {
+          if (this.directWorkspacePreview !== undefined && this.canShowDirectWorkspaceRead()) {
+            this.LocalWorkspaceResumeView(this.directWorkspacePreview, true)
+          } else if (this.localWorkspaceResume !== undefined &&
+            this.canShowLocalWorkspaceResume()) {
             this.LocalWorkspaceResumeView(this.localWorkspaceResume)
           } else {
           Row() {

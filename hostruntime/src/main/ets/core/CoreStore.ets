@@ -226,20 +226,22 @@ export class CoreStore {
 
   // ── 已安装版本 ────────────────────────────────────────────────────────
   /** 列出已安装版本。`.staging` 与 `.tmp` 后缀的目录**不算**已安装。 */
-  listInstalled(): string[] {
+  listInstalled(inspectDirectories?: (directory: string, names: string[]) => string[] | undefined): string[] {
     const out: string[] = [];
     try {
-      if (!fs.accessSync(this.coresDir())) {
+      const directory: string = this.coresDir();
+      if (!fs.accessSync(directory)) {
         return out;
       }
-      const names: string[] = fs.listFileSync(this.coresDir());
+      const names: string[] = fs.listFileSync(directory).filter((name: string): boolean =>
+        !name.endsWith('.staging') && !name.endsWith('.tmp') && isSafeVersion(name));
+      if (inspectDirectories !== undefined && names.length > 0) {
+        try {
+          const installed: string[] | undefined = inspectDirectories(directory, names);
+          if (installed !== undefined) { return installed; }
+        } catch (_) {}
+      }
       for (const name of names) {
-        if (name.endsWith('.staging') || name.endsWith('.tmp')) {
-          continue;
-        }
-        if (!isSafeVersion(name)) {
-          continue;
-        }
         if (!fs.statSync(this.coreDir(name)).isDirectory()) {
           continue;
         }
