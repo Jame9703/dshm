@@ -26,6 +26,7 @@ import { patchManagerLifecycle } from './lib/manager-lifecycle.mjs';
 import { patchManagerCatalogContract } from './lib/manager-catalog-contract.mjs';
 import { prepareZodLocales } from './lib/zod-locales.mjs';
 import { isBundledZodBenchmarks, prepareZodFactories } from './lib/zod-factories-startup.mjs';
+import { planZodClassicArchive } from './lib/zod-classic-archive.mjs';
 import { bundledDevelopmentFiles, bundledEmptyDevelopmentDirectories } from './lib/bundled-development-files.mjs';
 import { deferPluginSubprocessImports } from './lib/plugin-startup.mjs';
 import { patchRuntimeScopeStartup } from './lib/runtime-scope-startup.mjs';
@@ -57,7 +58,8 @@ import { prepareSpreadsheetPreview } from './lib/spreadsheet-preview.mjs';
 const SYNTAX_CHECK_FLAGS = ['--jitless'];
 import { createHash } from 'node:crypto';
 import {
-  closeSync, copyFileSync, cpSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync,
+  closeSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync,
+  renameSync, rmSync, statSync,
   unlinkSync, writeFileSync, writeSync,
 } from 'node:fs';
 import { deflateRawSync } from 'node:zlib';
@@ -5337,7 +5339,8 @@ function crc32(buf) {
 const DOS_TIME = (12 << 11);
 const DOS_DATE = (((2026 - 1980) << 9) | (1 << 5) | 1);
 
-function writeZip(zipPath, baseDir, topName) {
+function writeZip(zipPath, baseDir, topName, { replacements, additions }) {
+  const remaining = new Map(replacements);
   const omissions = bundledDevelopmentFiles(baseDir, log);
   const emptyDevelopmentDirectories = bundledEmptyDevelopmentDirectories(baseDir, log);
   const fd = openSync(zipPath, 'w');
@@ -5399,14 +5402,23 @@ function writeZip(zipPath, baseDir, topName) {
       if (e.isDirectory()) {
         walk(full, r);
       } else if (!omissions.has(r)) {
-        addEntry(`${topName}/${r}`, readFileSync(full), false);
+        const replacement = remaining.get(r);
+        addEntry(topName + '/' + r, replacement ?? readFileSync(full), false);
+        if (replacement) remaining.delete(r);
       }
     }
   };
 
   // 顶层目录自身的条目
   addEntry(`${topName}/`, Buffer.alloc(0), true);
-  walk(baseDir, '');
+  try {
+    walk(baseDir, '');
+    if (remaining.size > 0) throw new Error('Zod archive inputs changed before ZIP traversal');
+    for (const [file, source] of additions) addEntry(topName + '/' + file, source, false);
+  } catch (error) {
+    closeSync(fd);
+    throw error;
+  }
 
   const cdStart = offset;
   for (const c of central) {
@@ -5448,12 +5460,45 @@ function writeZip(zipPath, baseDir, topName) {
   return { count, rawBytes, compBytes, bytes: offset };
 }
 
+function packTar(tar, name, { replacements, additions }) {
+  const parent = realpathSync(WORK_ROOT);
+  const temp = mkdtempSync(join(parent, '.pack-tar-'));
+  try {
+    const staged = join(temp, STAGE_NAME);
+    cpSync(STAGE, staged, { recursive: true, preserveTimestamps: true, verbatimSymlinks: true });
+    for (const [file, source] of replacements) {
+      const target = join(staged, file);
+      if (realpathSync(target) !== target) throw new Error('TAR replacement is not a physical file: ' + file);
+      writeFileSync(target, source);
+    }
+    for (const [file, source] of additions) {
+      const target = join(staged, file);
+      const directory = dirname(target);
+      const owner = dirname(directory);
+      if (realpathSync(owner) !== owner || (existsSync(directory) && realpathSync(directory) !== directory)) {
+        throw new Error('TAR addition escapes its physical package: ' + file);
+      }
+      mkdirSync(directory, { recursive: true });
+      writeFileSync(target, source, { flag: 'wx' });
+    }
+    return spawnSync(tar, ['-czf', name, '--force-local', '--format=ustar', '-C', temp, STAGE_NAME],
+      { stdio: 'inherit', cwd: OUT_DIR }).status === 0;
+  } finally {
+    const target = realpathSync(temp);
+    if (dirname(target) !== parent || !basename(target).startsWith('.pack-tar-')) {
+      throw new Error('Unexpected temporary TAR directory');
+    }
+    rmSync(target, { recursive: true, force: true });
+  }
+}
+
 function pack() {
+  const zod = planZodClassicArchive(STAGE);
   log('\n[pack-core] ⑤ 打包（zip：鸿蒙侧只有 @ohos.zlib.decompressFile 可用）');
   mkdirSync(OUT_DIR, { recursive: true });
   const base = `${STAGE_NAME}-${recipe.platform.os}-${recipe.platform.cpu}`;
   const zipPath = join(OUT_DIR, `${base}.zip`);
-  const z = writeZip(zipPath, STAGE, STAGE_NAME);
+  const z = writeZip(zipPath, STAGE, STAGE_NAME, zod);
   log(`[pack-core]   ${zipPath}`);
   log(`[pack-core]   ${z.count} 条目 / 原始 ${(z.rawBytes / 1048576).toFixed(1)} MB → `
     + `压缩后 ${(z.compBytes / 1048576).toFixed(1)} MB / 整包 ${(z.bytes / 1048576).toFixed(1)} MB`);
@@ -5464,9 +5509,13 @@ function pack() {
     if (tar) {
       // 相对文件名 + --force-local：Git 的 tar 会把 "D:\..." 当成远程主机（实测踩过）
       const name = `${base}.tar.gz`;
-      const r = spawnSync(tar, ['-czf', name, '--force-local', '--format=ustar', '-C', WORK_ROOT, STAGE_NAME],
-        { stdio: 'inherit', cwd: OUT_DIR });
-      if (r.status === 0) { tarPath = join(OUT_DIR, name); log(`[pack-core]   另存 ${name}`); }
+      let packed = false;
+      try {
+        packed = packTar(tar, name, zod);
+      } catch (error) {
+        log('[pack-core]   ⚠ tar 暂存失败：' + error.message);
+      }
+      if (packed) { tarPath = join(OUT_DIR, name); log(`[pack-core]   另存 ${name}`); }
       else log('[pack-core]   ⚠ tar 失败（非致命，zip 已产出）');
     }
   }
