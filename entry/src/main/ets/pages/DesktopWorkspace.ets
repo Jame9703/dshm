@@ -20,7 +20,7 @@ import type { DesktopInteraction, DesktopQuestionAnswer } from '../desktop/Deskt
 import { observeDesktopApprovalKeyRelease } from '../desktop/DesktopApprovalKeyFence';
 import { localDesktopQuestionDrafts } from '../desktop/DesktopQuestionDrafts';
 import type { DesktopQuestionProgress } from '../desktop/DesktopQuestionDrafts';
-import { DesktopTerminalPane } from '../desktop/DesktopTerminalPane';
+import lazy { DesktopTerminalPane } from '../desktop/DesktopTerminalPane';
 import { DesktopTerminalCleanupOverlay } from '../desktop/DesktopTerminalCleanupOverlay';
 import type { DesktopTerminalCloseFailure } from '../desktop/DesktopTerminalClosures';
 import { DesktopTerminalGuide, DesktopTerminalTitle } from '../desktop/DesktopTerminalChrome';
@@ -29,14 +29,14 @@ import type { DesktopTerminalLaunchRequest } from '../desktop/DesktopTerminalShe
 import { DesktopTerminalShellPreference } from '../desktop/DesktopTerminalShells';
 import { DesktopAgentTerminalInventory } from '../desktop/DesktopTerminalRosters';
 import type { DesktopTerminalRosterSink } from '../desktop/DesktopTerminalRosters';
-import { DesktopBrowserPane } from '../desktop/DesktopBrowserPane';
+import lazy { DesktopBrowserPane } from '../desktop/DesktopBrowserPane';
 import { desktopBrowserAddress } from '../desktop/DesktopBrowserAddress';
-import { DesktopFilesPane } from '../desktop/DesktopFilesPane';
+import lazy { DesktopFilesPane } from '../desktop/DesktopFilesPane';
 import { DesktopFileNavigatorBook, DesktopFileNavigatorLink, desktopFileNavigatorKey } from '../desktop/DesktopFileNavigator';
 import { desktopFileTypeIcon } from '../desktop/DesktopFileType';
 import { DesktopFileSearchPreferenceBook } from '../desktop/DesktopFileSearchPreference';
 import type { DesktopDocumentViewState } from '../desktop/DesktopDocumentZoomModel';
-import { DesktopChangesPane } from '../desktop/DesktopChangesPane';
+import lazy { DesktopChangesPane } from '../desktop/DesktopChangesPane';
 import { DesktopChangeLocation, DesktopChangeTarget } from '../desktop/DesktopArtifacts';
 import { DesktopPlanPreviewPane } from '../desktop/DesktopPlanPreviewPane';
 import { desktopSubmittedPlanTitle } from '../desktop/DesktopPlan';
@@ -86,8 +86,8 @@ import type { DesktopQuotaNotice } from '../desktop/DesktopQuotaNoticeModel';
 import { controlMaterial, copyText, dialogMaterial, mimeTypeForName, openExternalUrl, openFileLocation, openSystemPreview, PickOutcome,
   pickDocumentUris, pickFolder, readDeviceFacts, readDocumentBytes, uriFromPath } from 'platform';
 import { desktopMenuOptions, desktopPluginEntryItems } from '../desktop/DesktopMenuOptions';
-import { DesktopPluginsPane } from '../desktop/DesktopPluginsPane';
-import { DesktopSchedulePane } from '../desktop/DesktopSchedulePane';
+import lazy { DesktopPluginsPane } from '../desktop/DesktopPluginsPane';
+import lazy { DesktopSchedulePane } from '../desktop/DesktopSchedulePane';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { followSessionAddress, followSubagentAddress, projectSessionPage, sessionListStoredTitle, Speaker } from 'appstate';
 import type { ModelSelection, QueueActionBody, SessionListItem } from 'appstate';

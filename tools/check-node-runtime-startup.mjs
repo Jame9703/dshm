@@ -51,14 +51,43 @@ export function collectProblems(source) {
 }
 
 const base = collectProblems(src);
+const BOOT_ERROR_WRITE = /AppStorage\.setOrCreate<string>\(KEY_HOST_BOOT_ERROR,\s*message\)/;
+
+function bootFlow(entrySource) {
+  const start = entrySource.indexOf('  private autoStartHostForDiagnosis(');
+  const end = entrySource.indexOf('\n  }', start);
+  if (start === -1 || end === -1) return;
+  const method = entrySource.slice(start, end);
+  const rejectedStart = method.lastIndexOf('}).catch(');
+  const startFailure = method.indexOf('const message: string = s.note.length');
+  if (startFailure === -1 || rejectedStart <= startFailure) return;
+  return {
+    start,
+    end,
+    resolvedFailure: method.slice(startFailure, rejectedStart),
+    rejected: method.slice(rejectedStart)
+  };
+}
+
+function withoutBootErrorWrite(entrySource, branch) {
+  const flow = bootFlow(entrySource);
+  if (!flow) return entrySource;
+  const original = flow[branch];
+  const method = entrySource.slice(flow.start, flow.end);
+  return entrySource.slice(0, flow.start)
+    + method.replace(original, () => original.replace(BOOT_ERROR_WRITE, ''))
+    + entrySource.slice(flow.end);
+}
+
 function appProblems(entrySource, webSource) {
   const problems = [];
   const keyDecl = "const KEY_HOST_BOOT_ERROR: string = 'dshHostBootError';";
   if (!entrySource.includes(keyDecl) || !webSource.includes(keyDecl)) {
     problems.push('EntryAbility / WebApp 必须共用 dshHostBootError 键');
   }
-  if (!/if \(s\.ok && s\.handle !== null\)[\s\S]{0,700}?AppStorage\.setOrCreate<string>\(KEY_HOST_BOOT_ERROR,\s*message\)/.test(entrySource)
-    || !/\.catch\(\(e: Object\) => \{[\s\S]{0,500}?e instanceof Error[\s\S]{0,300}?AppStorage\.setOrCreate<string>\(KEY_HOST_BOOT_ERROR,\s*message\)/.test(entrySource)) {
+  const flow = bootFlow(entrySource);
+  if (!flow || !BOOT_ERROR_WRITE.test(flow.resolvedFailure)
+    || !flow.rejected.includes('e instanceof Error') || !BOOT_ERROR_WRITE.test(flow.rejected)) {
     problems.push('Host 启动失败与异常必须发布到 KEY_HOST_BOOT_ERROR');
   }
   if (!/@StorageProp\(KEY_HOST_BOOT_ERROR\) @Watch\('onHostBootErrorChanged'\)/.test(webSource)) {
@@ -92,6 +121,16 @@ if (process.argv.includes('--self-test')) {
         '')
     },
     {
+      name: 'Host 返回失败时不发布错误',
+      source: src,
+      entrySource: withoutBootErrorWrite(entry, 'resolvedFailure')
+    },
+    {
+      name: 'Host 启动链拒绝时不发布异常',
+      source: src,
+      entrySource: withoutBootErrorWrite(entry, 'rejected')
+    },
+    {
       name: 'WebApp 不监听 Host 启动错误',
       source: src,
       entrySource: entry,
@@ -100,12 +139,7 @@ if (process.argv.includes('--self-test')) {
   ];
   let failed = 0;
   for (const arm of arms) {
-    if (arm.source === src && arm.webSource === undefined) {
-      failed += 1;
-      console.log(`  ✗ 对照臂失效（锚点未命中）：${arm.name}`);
-      continue;
-    }
-    if (arm.webSource !== undefined && arm.webSource === web) {
+    if (arm.source === src && (arm.entrySource ?? entry) === entry && (arm.webSource ?? web) === web) {
       failed += 1;
       console.log(`  ✗ 对照臂失效（锚点未命中）：${arm.name}`);
       continue;

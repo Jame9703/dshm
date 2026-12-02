@@ -41,8 +41,8 @@ import { process } from '@kit.ArkTS';
 import { http } from '@kit.NetworkKit';
 import fs from '@ohos.file.fs';
 
-import { DshHost, NodeRuntime, probeNativeBindings, resolveHostDataDir, resolveHostModulePaths } from 'hostruntime';
-import { preverifyBundledCore } from 'hostruntime';
+import { CoreStore, DshHost, NodeRuntime, probeNativeBindings, resolveHostDataDir, resolveHostModulePaths } from 'hostruntime';
+import { matchesBundledIdentity, parseArchiveName, preverifyBundledCore } from 'hostruntime';
 import type { BundledCoreVerification, HostModulePaths, HostStartResult, OpResult } from 'hostruntime';
 // HMS 语音识别桥（ArkTS 侧）：轮询 Host 写的请求文件并调 speechRecognizer
 import { startHmsSpeechBridge, requestSpeechProbe } from '../speech/HmsSpeechBridge';
@@ -638,6 +638,9 @@ export default class EntryAbility extends UIAbility {
   private screenOffed: boolean = false;
   /** 宿主启动链是否已经排过（多窗口 / 多 stage 只会走到一次，见 `scheduleHostStartAfterFirstFrame()`）。 */
   private hostStartScheduled: boolean = false;
+  private hostStartupClaimed: boolean = false;
+  private releaseStartupHostPublication?: () => void;
+  private startupOwnerDestroyed: boolean = false;
   private bundledCoreVerification: Promise<BundledCoreVerification | undefined> | undefined = undefined;
   /**
    * 目录授权恢复的完成信号。
@@ -883,8 +886,8 @@ export default class EntryAbility extends UIAbility {
      *
      * 官方《应用冷启动时延优化》把冷启动定义成"点击图标 → **首页首帧渲染完成**"，并明确
      * "ArkTS 单线程 EventLoop：异步调用会被同步逻辑挤到 UI 绘制之后" ⇒ 正确做法是
-     * **先让首帧出来，再启动重活**。新的触发点在 `onWindowStageCreate()` 的 `loadContent`
-     * 回调之后（见 `HOST_START_DELAY_AFTER_FIRST_FRAME_MS` 的注释）。
+     * **先让首帧出来，再启动重活**。常规安装仍在 `loadContent` 回调之后。
+     * 原生主窗只给已核验且已安装的本机核心提前检查，仍按原时机发布就绪。
      */
     // 【报告 4 ②】整机冷启动通道：轮询 host-exit-mode（与 Host 的 host-stop-request 对称）
     this.startRestartWatcher();
@@ -1086,15 +1089,12 @@ export default class EntryAbility extends UIAbility {
   /**
    * 诊断用：不问 UI，直接把「安装内置核心 → 启动 Host」跑一遍并记录每一步结果。
    *
-   * 【为什么把它放在 onCreate 而不是等用户点按钮】设备上的点击我无法自动化，
-   * 而这一步要回答的是目标里"dsh web 最小可用"这半道门——必须有真机读数。
-   * 它与核心页上的动作走的是**同一套实现**（`DshHost.installBundled` / `start` 与
-   * `NodeRuntime`），所以这里跑通的路径就是用户在界面上按按钮的路径，不是另一条捷径。
+   * 复用核心页的安装和启动实现。可信已安装桌面核心可先检查，Node 启动仍等目录授权恢复。
    *
    * 【为什么每一步都打日志且不吞异常】`start()` 失败的原因（端口没应答 / 环境变量条数
    * 不对 / Node 线程已退出）只有这几种，全部来自真实状态；写清楚才能判断卡在哪一环。
    */
-  private autoStartHostForDiagnosis(): void {
+  private autoStartHostForDiagnosis(earlyPublication?: Promise<void>): void {
     const ctx = this.context;
     /*
      * 【首启阶段必须让界面看得见（E99）】内置核心的解包是**几十秒级**的操作（66 MB zip /
@@ -1148,15 +1148,25 @@ const dataDir: string = resolveHostDataDir(ctx.filesDir, !isHandheldForm());
           this.bundledCoreVerification = undefined;
           return host.installBundled(paths.resourceDir, ctx.cacheDir, verification, this.deferBundledEviction);
         });
-    }).then((r) => {
+    }).then(async (r): Promise<HostStartResult | undefined> => {
       AppStorage.setOrCreate<boolean>(KEY_CORE_INSTALLING, false);
       hilog.warn(DOMAIN, TAG, 'DSHM-AUTO 安装内置核心：installed=%{public}s failed=%{public}d note=%{public}s',
         JSON.stringify(r.installed), r.failed.length, r.note);
+      if (earlyPublication !== undefined) {
+        await this.waitForStartupFolderGrants();
+        if (this.exiting || this.startupOwnerDestroyed) { return undefined; }
+        hilog.warn(DOMAIN, TAG, 'DSHM_HOST_STARTUP_OVERLAP early_start_call');
+      }
       if (reportDesktopStartup && r.failed.length === 0) {
         AppStorage.setOrCreate<number>(KEY_DESKTOP_HOST_STARTUP, DesktopHostStartupStage.StartingHost);
       }
       return this.startHostWithRecovery(host, runtime);
-    }).then((s: HostStartResult) => {
+    }).then(async (s: HostStartResult | undefined): Promise<void> => {
+      if (s === undefined) { return; }
+      if (earlyPublication !== undefined) {
+        await earlyPublication;
+        if (this.exiting || this.startupOwnerDestroyed || desktopStartupExternalHostRequested) { return; }
+      }
       hilog.warn(DOMAIN, TAG, 'DSHM-AUTO 启动 Host：ok=%{public}s url=%{public}s note=%{public}s',
         s.ok ? 'true' : 'false', s.handle === null ? '' : s.handle.url, s.note);
       if (s.ok && s.handle !== null) {
@@ -1167,8 +1177,12 @@ const dataDir: string = resolveHostDataDir(ctx.filesDir, !isHandheldForm());
         AppStorage.setOrCreate<string>(KEY_HOST_BOOT_ERROR, message);
         hilog.error(DOMAIN, TAG, 'DSHM-AUTO 失败已发布到页面：%{public}s', message);
       }
-    }).catch((e: Object) => {
+    }).catch(async (e: Object): Promise<void> => {
       AppStorage.setOrCreate<boolean>(KEY_CORE_INSTALLING, false);
+      if (earlyPublication !== undefined) {
+        await earlyPublication;
+        if (this.exiting || this.startupOwnerDestroyed || desktopStartupExternalHostRequested) { return; }
+      }
       const detail: string = e instanceof Error ? e.message : String(e);
       const message: string = detail.startsWith('核心') ? detail : `核心启动失败：${detail}`;
       AppStorage.setOrCreate<string>(KEY_HOST_BOOT_ERROR, message);
@@ -1358,6 +1372,9 @@ const dataDir: string = resolveHostDataDir(ctx.filesDir, !isHandheldForm());
   }
 
   onDestroy(): void {
+    this.startupOwnerDestroyed = true;
+    this.releaseStartupHostPublication?.();
+    this.releaseStartupHostPublication = undefined;
     this.context.eventHub.off(DESKTOP_WORKBENCH_PAINTED_EVENT, this.onDesktopWorkbenchPainted);
     this.stopTaskWatch();
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onDestroy');
@@ -1646,6 +1663,7 @@ const dataDir: string = resolveHostDataDir(ctx.filesDir, !isHandheldForm());
     const nativeWorkspace: boolean = desktopForced && this.launchParams.kind === WindowKind.MAIN &&
       this.launchParams.action.length === 0 && this.launchParams.routeJson.length === 0 &&
       desktopWorkspaceEnabled(this.context);
+    let localStartupDataDir: string = '';
     if (nativeWorkspace) {
       this.desktopStartupStorage = pageStorage;
       desktopStartupMainStorage = pageStorage;
@@ -1653,6 +1671,7 @@ const dataDir: string = resolveHostDataDir(ctx.filesDir, !isHandheldForm());
         const dataDir: string = resolveHostDataDir(this.context.filesDir, !isHandheldForm());
         const origin: string = HostStore.readLocalStartupOrigin(this.context, dataDir);
         this.setDesktopStartupLocalOrigin(origin, dataDir);
+        if (origin.length > 0) { localStartupDataDir = dataDir; }
       }
     }
     windowStage.loadContent(nativeWorkspace ? DESKTOP_WORKSPACE_PAGE : WEB_WORKSPACE_PAGE, pageStorage, (err) => {
@@ -1680,19 +1699,43 @@ const dataDir: string = resolveHostDataDir(ctx.filesDir, !isHandheldForm());
         this.scheduleDesktopNotifyPreflight(windowStage, !err.code, logTaskWatchStart);
       }
     });
+    if (DESKTOP_PROGRESSIVE_STARTUP && localStartupDataDir.length > 0) {
+      this.prepareEarlyDesktopHost(windowStage, pageStorage, localStartupDataDir);
+    }
   }
 
-  /**
-   * 把"取核心 + 起 Host"排到首帧之后（一次性）。
-   *
-   * 【为什么不在 onCreate 直接跑】见 `onCreate` 里那段注释：同步段会和首帧抢 ArkTS 线程，
-   * 直接把 AGC 的启动时延指标顶穿。
-   * 【为什么是一次性】同一个 Ability 实例可能多次走到 `onWindowStageCreate`（重建）；重复调度
-   * 会让 `installBundled` 与 `host.start()` 排队跑第二遍（前者幂等但贵，后者会撞端口）。
-   * 会话窗是**独立实例**，各自调度一次 —— 与改动前的 onCreate 口径逐字一致（`DshHost.start()`
-   * 自己有 `isRunning()` 早退，第二份只会认领已存在的宿主，不会起第二个进程）。
-   * 【失败兜底】`loadContent` 报错时按 0 延迟立刻跑 —— 页面已经不可用，此时优先把宿主拉起来。
-   */
+  private prepareEarlyDesktopHost(stage: window.WindowStage, storage: LocalStorage, dataDir: string): void {
+    const verification = this.bundledCoreVerification;
+    if (verification === undefined) { return; }
+    verification.then(async (verified: BundledCoreVerification | undefined): Promise<void> => {
+      if (verified === undefined || this.hostStartupClaimed) { return; }
+      const version: string = parseArchiveName(verified.path.substring(verified.path.lastIndexOf('/') + 1));
+      if (version.length === 0) { return; }
+      const stampPath: string = new CoreStore(dataDir).coreDir(version) + '/.dshm-bundled-stamp';
+      const stamp: string = await fs.readText(stampPath, { length: 72 });
+      if (!matchesBundledIdentity(stamp, verified.identity) || this.hostStartupClaimed || this.exiting ||
+        this.startupOwnerDestroyed || this.decorStage !== stage ||
+        this.desktopStartupStorage !== storage || desktopStartupMainStorage !== storage ||
+        this.desktopStartupRouted || desktopStartupExternalHostRequested || this.launchHostProvided) { return; }
+      this.hostStartupClaimed = true;
+      hilog.warn(DOMAIN, TAG, 'DSHM_HOST_STARTUP_OVERLAP early_prepare');
+      startupMarks.mark('S4', StartupPhase.HOST, 'host_chain_scheduled', 'mode=trusted-desktop-early');
+      const publication: Promise<void> = new Promise<void>((resolve: () => void): void => {
+        this.releaseStartupHostPublication = resolve;
+      });
+      try {
+        this.autoStartHostForDiagnosis(publication);
+      } catch (e) {
+        this.releaseStartupHostPublication = undefined;
+        this.hostStartupClaimed = false;
+        AppStorage.setOrCreate<boolean>(KEY_CORE_INSTALLING, false);
+        hilog.warn(DOMAIN, TAG, 'DSHM_HOST_STARTUP_OVERLAP early_setup_fallback');
+      }
+    }).catch((): void => {
+      // 缺失或不可读的 stamp 保留首帧后的常规安装路径。
+    });
+  }
+
   /**
    * 按需启动 superagent（第二进程）。
    *
@@ -1797,27 +1840,18 @@ const dataDir: string = resolveHostDataDir(ctx.filesDir, !isHandheldForm());
     }
     this.hostStartScheduled = true;
     setTimeout(async (): Promise<void> => {
-      hilog.warn(DOMAIN, TAG, '首帧后启动宿主链（延迟 %{public}d ms）', delayMs);
-      // S4：宿主链开始（S4→S5 就是"起核心 + 起 Node"的真实成本）
-      startupMarks.mark('S4', StartupPhase.HOST, 'host_chain_scheduled', `delay=${delayMs}ms`);
-      /*
-       * 【启动链埋点 2026-11-01】3 秒心跳：区分"卡住"与"只是慢"。
-       * 下面这个 await（目录授权）在启动页盖着的时候跑；不 resolve 就到不了 startHost。
-       * 等待期间每 3 秒一行 W，抓一次日志即可看出停在哪一段、等了多久。进入 Host 链前 clear。
-       */
-      const waitedFrom: number = Date.now();
-      const ticker: number = setInterval(() => {
-        hilog.warn(DOMAIN, TAG, 'DSHM-TRACE 宿主链仍在前置等待（已等 %{public}d ms）',
-          Date.now() - waitedFrom);
-      }, 3000);
-      let grants: string;
-      try {
-        grants = await this.folderGrantsReady;
-        hilog.warn(DOMAIN, TAG, '宿主启动前确认目录授权：%{public}s', grants);
-      } finally {
-        clearInterval(ticker);
+      if (this.startupOwnerDestroyed) { return; }
+      this.releaseStartupHostPublication?.();
+      this.releaseStartupHostPublication = undefined;
+      if (!this.hostStartupClaimed) {
+        this.hostStartupClaimed = true;
+        hilog.warn(DOMAIN, TAG, 'DSHM_HOST_STARTUP_OVERLAP after_frame_fallback');
+        hilog.warn(DOMAIN, TAG, '首帧后启动宿主链（延迟 %{public}d ms）', delayMs);
+        startupMarks.mark('S4', StartupPhase.HOST, 'host_chain_scheduled', `delay=${delayMs}ms`);
+        await this.waitForStartupFolderGrants();
+        if (this.startupOwnerDestroyed) { return; }
+        this.autoStartHostForDiagnosis();
       }
-      this.autoStartHostForDiagnosis();
       // 桌面主窗由预挂 Web 初始化引擎。其他窗口先让宿主启动链继续，再同步预热。
       if (!DESKTOP_PROGRESSIVE_STARTUP || !readDeviceFacts().desktopForced ||
         this.launchParams.kind !== WindowKind.MAIN) {
@@ -1835,6 +1869,19 @@ const dataDir: string = resolveHostDataDir(ctx.filesDir, !isHandheldForm());
        */
       this.startSuperagentIfRequested();
     }, delayMs);
+  }
+
+  private async waitForStartupFolderGrants(): Promise<void> {
+    const waitedFrom: number = Date.now();
+    const ticker: number = setInterval((): void => {
+      hilog.warn(DOMAIN, TAG, 'DSHM-TRACE 宿主链仍在前置等待（已等 %{public}d ms）', Date.now() - waitedFrom);
+    }, 3000);
+    try {
+      const grants: string = await this.folderGrantsReady;
+      hilog.warn(DOMAIN, TAG, '宿主启动前确认目录授权：%{public}s', grants);
+    } finally {
+      clearInterval(ticker);
+    }
   }
 
   /**
