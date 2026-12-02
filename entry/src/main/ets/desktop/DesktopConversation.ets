@@ -8,7 +8,7 @@ import {
   sessionFollowPayload, sessionUpdateQueuePayload, Speaker, textPart, TrajectoryItem, TrajectoryKind
 } from 'appstate';
 import type { FeedbackRow, ModelOption, ModelSelection, PromptContentPart, QueueActionBody } from 'appstate';
-import { Connection, ConnectionState, getArray, getBoolean, getField, getNumber, getRecord, getString, randomUuid,
+import { Connection, ConnectionState, RpcCancellation, getArray, getBoolean, getField, getNumber, getRecord, getString, randomUuid,
   stringifyJson, toStringArray } from 'connection';
 import type { RpcResult, StreamSink } from 'connection';
 import {
@@ -333,6 +333,95 @@ interface DesktopHistoryGapPage {
   hasMore: boolean;
 }
 
+const PREPARED_FOLLOW_MAX_FRAMES: number = 16;
+
+/** Owns a verified, passive opening until the regular restore selects its session. */
+class DesktopPreparedFollow {
+  readonly sessionId: string;
+  private readonly auth: RpcCancellation;
+  private readonly frames: Object[] = [];
+  private consumer?: StreamSink;
+  private stop?: () => void;
+  private unwatch?: () => void;
+  private holdTimer: number = -1;
+  private replayTimer: number = -1;
+  private active: boolean = true;
+  readonly discard: () => void = (): void => {
+    if (this.consumer === undefined) { this.finish(false); }
+  };
+
+  constructor(sessionId: string, auth: RpcCancellation) {
+    this.sessionId = sessionId;
+    this.auth = auth;
+  }
+
+  start(connection: Connection, args: Object): boolean {
+    const sink: StreamSink = {
+      onItem: (frame: Object): void => { this.receive(frame); },
+      onError: (): void => { this.finish(true); },
+      onEnd: (): void => { this.finish(true); }
+    };
+    const stop = connection.openStream(SESSION_FOLLOW_ENDPOINT, args, sink);
+    if (!this.active || stop === undefined) { stop?.(); this.finish(false); return false; }
+    this.stop = stop;
+    this.unwatch = this.auth.watch((): void => { this.finish(true); });
+    if (this.active) { this.holdTimer = setTimeout(this.discard, FOLLOW_OPENING_GRACE_MS); }
+    return this.active;
+  }
+
+  adopt(auth: RpcCancellation | undefined, sink: StreamSink): (() => void) | undefined {
+    if (!this.active || this.auth !== auth || this.auth.cancelled) { this.discard(); return undefined; }
+    clearTimeout(this.holdTimer);
+    this.consumer = sink;
+    if (this.frames.length === 0) {
+      this.releaseAuthentication();
+    } else {
+      // Let the selection callback return before projecting an already received history.
+      this.replayTimer = setTimeout((): void => {
+        while (this.active && this.frames.length > 0) {
+          const frame = this.frames.shift();
+          if (frame !== undefined) { this.consumer?.onItem(frame); }
+        }
+        this.replayTimer = -1;
+        this.releaseAuthentication();
+      }, 0);
+    }
+    return (): void => { this.finish(false); };
+  }
+
+  private receive(frame: Object): void {
+    if (!this.active) { return; }
+    if (this.consumer !== undefined && this.replayTimer < 0) { this.consumer.onItem(frame); return; }
+    if (this.frames.length === 0 &&
+      (getString(frame, 'type') !== 'snapshot' || getString(getRecord(frame, 'header'), 'id') !== this.sessionId)) {
+      this.finish(true);
+      return;
+    }
+    if (this.frames.length >= PREPARED_FOLLOW_MAX_FRAMES) { this.finish(true); return; }
+    this.frames.push(frame);
+  }
+
+  private releaseAuthentication(): void {
+    this.unwatch?.();
+    this.unwatch = undefined;
+  }
+
+  private finish(notify: boolean): void {
+    if (!this.active) { return; }
+    this.active = false;
+    clearTimeout(this.holdTimer);
+    clearTimeout(this.replayTimer);
+    this.frames.length = 0;
+    this.releaseAuthentication();
+    const sink = this.consumer;
+    this.consumer = undefined;
+    const stop = this.stop;
+    this.stop = undefined;
+    stop?.();
+    if (notify) { sink?.onEnd(); }
+  }
+}
+
 export class DesktopConversation {
   private readonly cordis?: DesktopCordisRuntime;
   private readonly connection: Connection;
@@ -351,6 +440,7 @@ export class DesktopConversation {
   private generation: number = 0;
   private closed: boolean = false;
   private stopFollow?: () => void;
+  private preparedFollow?: DesktopPreparedFollow;
   private followVersion: number = 0;
   private assistantRecoveryVersion: number = -1;
   private openingTimer: number = -1;
@@ -515,10 +605,35 @@ export class DesktopConversation {
     return this.sessionId === sessionId ? this.sessionDirectory.value() : undefined;
   }
 
-  open(sessionId: string, subagent?: DesktopSubagentEntry): void {
+  prepareOpeningFollow(sessionId: string): (() => void) | undefined {
+    const auth = this.connection.getAuthenticatedReadGeneration();
+    if (this.closed || this.sessionId || !sessionId || this.preparedFollow !== undefined || auth === undefined) {
+      return undefined;
+    }
+    const args = sessionFollowPayload(followSessionAddress(sessionId), PAGE_MESSAGES, true);
+    if (args === undefined) { return undefined; }
+    const pending = new DesktopPreparedFollow(sessionId, auth);
+    if (!pending.start(this.connection, args)) { return undefined; }
+    this.preparedFollow = pending;
+    return pending.discard;
+  }
+
+  discardPreparedFollow(): void {
+    const pending = this.preparedFollow;
+    this.preparedFollow = undefined;
+    pending?.discard();
+  }
+
+  open(sessionId: string, subagent?: DesktopSubagentEntry, preparedOwner?: () => void): void {
     if (this.closed || sessionId === this.sessionId) {
+      this.discardPreparedFollow();
       return;
     }
+    const pending = this.preparedFollow;
+    const prepared = subagent === undefined && pending !== undefined && pending.sessionId === sessionId &&
+      pending.discard === preparedOwner ? pending : undefined;
+    this.preparedFollow = undefined;
+    if (prepared === undefined) { pending?.discard(); }
     const generation = ++this.generation;
     this.loadPermissionCatalog = (): void => {
       if (this.current(generation) && this.permission) { this.loadPermissions(true); }
@@ -612,7 +727,8 @@ export class DesktopConversation {
     if (sessionId.length === 0) {
       return;
     }
-    this.openFollow(generation);
+    if (prepared !== undefined && !this.current(generation)) { prepared.discard(); return; }
+    this.openFollow(generation, prepared);
     this.loadModels();
     this.pollState(generation);
   }
@@ -628,7 +744,7 @@ export class DesktopConversation {
     if (!this.closed && this.sessionId && this.hostHome !== this.connection.getHostHome()) { this.publish(); }
   }
 
-  private openFollow(generation: number): void {
+  private openFollow(generation: number, prepared?: DesktopPreparedFollow): void {
     this.openingHistoryPending = true;
     this.openingProjectionPending = true;
     this.openingWindow = undefined;
@@ -645,7 +761,10 @@ export class DesktopConversation {
         onError: (): void => { if (version === this.followVersion) { this.followEnded(generation); } },
         onEnd: (): void => { if (version === this.followVersion) { this.followEnded(generation); } }
       };
-      this.stopFollow = this.connection.openStream(SESSION_FOLLOW_ENDPOINT, args, sink);
+      this.stopFollow = prepared?.adopt(this.connection.getAuthenticatedReadGeneration(), sink) ??
+        this.connection.openStream(SESSION_FOLLOW_ENDPOINT, args, sink);
+    } else {
+      prepared?.discard();
     }
     if (this.stopFollow === undefined) {
       this.waitingForFollowSnapshot = false;
@@ -682,6 +801,7 @@ export class DesktopConversation {
 
   close(): void {
     this.closed = true;
+    this.discardPreparedFollow();
     this.stopModelCatalogWatch();
     this.feedback.select('');
     this.stopWatching();

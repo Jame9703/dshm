@@ -843,6 +843,7 @@ struct DesktopWorkspace {
   }
 
   onPageHide(): void {
+    this.data?.conversation.discardPreparedFollow();
     this.composerDraftStore?.flush();
     this.pageVisible = false;
     this.cancelSidebarRowRestore();
@@ -1243,6 +1244,7 @@ struct DesktopWorkspace {
 
   private onStartupLocalOriginChanged(): void {
     if (!this.pageActive) { return; }
+    this.data?.conversation.discardPreparedFollow();
     const origin = this.validatedLocalResumeOrigin();
     // A current local origin is issued after that window's intended Host launch URL.
     this.localResumeVerifiedHostUrl =
@@ -1265,6 +1267,7 @@ struct DesktopWorkspace {
 
   private onStartupLocalScopeChanged(): void {
     if (!this.pageActive) { return; }
+    this.data?.conversation.discardPreparedFollow();
     this.reconcileEarlyGeneralOwner();
     this.localResumeStoredChecked = false;
     if (this.startupLocalScope && this.localResumeBootstrap !== undefined &&
@@ -1455,6 +1458,7 @@ struct DesktopWorkspace {
   private revokeLocalResumeForAccount(owner: DesktopWorkspaceData): void {
     if (!this.pageActive || owner !== this.data || this.localResumeAccountRevoked) { return; }
     this.localResumeAccountRevoked = true;
+    owner.conversation.discardPreparedFollow();
     this.cancelLocalResumeIntent();
     this.discardStoredLocalResume();
   }
@@ -1524,6 +1528,7 @@ struct DesktopWorkspace {
 
   private updateGroups(workspaces: DesktopWorkspaceRow[], sessions: SessionListItem[], newPins: string[]): void {
     this.sessionSummaries = sessions;
+    const hadNativeHandoff = this.nativeHandoff.length > 0;
     const returned = readDesktopNativeDestination(this.nativeHandoff);
     this.nativeHandoff = '';
     const savedPage = !this.ready && !returned && this.startupPage?.host === this.currentLocalResumeOrigin() &&
@@ -1570,7 +1575,9 @@ struct DesktopWorkspace {
         this.groups.find((group: DesktopWorkspaceGroup): boolean => group.id === this.workspaceId)?.title ?? '';
     }
     if (!this.ready && selection === undefined && !this.sessionId) {
-      this.restoreSavedSessionAfterFrame(plugin, destination?.settings, schedule !== undefined);
+      const ordinaryStartup = !hadNativeHandoff && destination === undefined && !this.localResumeRequestedSession &&
+        this.pendingWorkspaceOpen === undefined && this.pendingNewSession === undefined && !this.pendingForkId;
+      this.restoreSavedSessionAfterFrame(plugin, destination?.settings, schedule !== undefined, ordinaryStartup);
     } else if (destination?.settings) {
       this.openSettingsAfterFrame(destination.settings);
     }
@@ -1623,7 +1630,8 @@ struct DesktopWorkspace {
     this.rememberSession(JSON.stringify(selection));
   }
 
-  private restoreSavedSessionAfterFrame(plugin?: DesktopPluginLocation, settings?: string, schedule: boolean = false): void {
+  private restoreSavedSessionAfterFrame(plugin?: DesktopPluginLocation, settings?: string, schedule: boolean = false,
+    ordinaryStartup: boolean = false): void {
     const owner = this.data;
     const host = this.selectionHost;
     const version = this.nativeSelectionVersion;
@@ -1642,7 +1650,19 @@ struct DesktopWorkspace {
     const finish = (): void => {
       if (settings && settingsVersion === this.settingsRestoreVersion) { this.openSettings(settings); }
     };
-    this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
+    const launchUrl = this.hostUrl;
+    const scope = this.startupLocalScope;
+    const expected = this.localResumeSavedSession;
+    let prepared: (() => void) | undefined;
+    let waitingForFrame = true;
+    const mayUsePreparation = (): boolean => stillSelected() && this.pageVisible && !this.settingsOpen &&
+      !this.hostError && !this.error && !this.nativeHandoff && !this.localResumeRequestedSession &&
+      this.pendingWorkspaceOpen === undefined && this.pendingNewSession === undefined && !this.pendingForkId &&
+      !this.localResumeAccountRevoked && this.startupLocalScope === scope && this.hostUrl === launchUrl &&
+      this.localResumeAuthenticatedUrl === launchUrl && this.currentLocalResumeOrigin() === host &&
+      owner.linkAvailable() && owner.hasAuthenticatedResumeSession() && this.localResumeStoredChecked &&
+      this.localResumeSavedSession === expected;
+    const restore = (): void => {
       if (!stillSelected()) { return; }
       const context = this.getUIContext().getHostContext();
       if (context === undefined) { finish(); return; }
@@ -1666,10 +1686,27 @@ struct DesktopWorkspace {
           finish();
         }).catch((): void => { if (stillSelected()) { finish(); } });
       } else {
-        if (!this.openSessionById(saved, false, showSessionPanel)) { this.rememberSession(''); }
+        const reusable = prepared !== undefined && saved === expected && !row.blank &&
+          desktopSubagentFromSummary(row) === undefined && mayUsePreparation() ? prepared : undefined;
+        if (!this.openSessionById(saved, false, showSessionPanel, reusable)) { this.rememberSession(''); }
         finish();
       }
+    };
+    this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
+      waitingForFrame = false;
+      try { restore(); } finally { prepared?.(); }
     }));
+    if (!ordinaryStartup || !expected || !scope) { return; }
+    Promise.resolve().then((): void => {
+      if (!waitingForFrame || !mayUsePreparation()) { return; }
+      const row = this.sessionSummaries.find((session: SessionListItem): boolean => session.id === expected);
+      if (row === undefined || row.blank || this.archivedIds.has(expected) ||
+        desktopSubagentFromSummary(row) !== undefined) { return; }
+      const context = this.getUIContext().getHostContext();
+      if (context !== undefined && readDesktopWorkspaceSelection(context, host) === expected) {
+        prepared = owner.conversation.prepareOpeningFollow(expected);
+      }
+    });
   }
 
   private openSettingsAfterFrame(section: string): void {
@@ -3780,7 +3817,7 @@ struct DesktopWorkspace {
   }
 
   private selectSession(group: DesktopWorkspaceGroup, session: SessionListItem,
-    subagent: DesktopSubagentEntry | undefined = desktopSubagentFromSummary(session)): void {
+    subagent: DesktopSubagentEntry | undefined = desktopSubagentFromSummary(session), preparedOwner?: () => void): void {
     this.landingPreset = '';
     if (this.dockSessionId !== session.id) {
       this.dockSessionId = session.id;
@@ -3820,7 +3857,7 @@ struct DesktopWorkspace {
     this.selectedTitle = this.sessionLabel(session);
     this.selectedSessionDirectory = session.cwd;
     this.selectedWorkspaceTitle = group.title;
-    this.data?.conversation.open(session.id, subagent);
+    this.data?.conversation.open(session.id, subagent, preparedOwner);
     this.syncAgentTerminalWatch();
     if (changing && this.ready) { this.filterGroups(); }
   }
@@ -5577,7 +5614,8 @@ struct DesktopWorkspace {
     }
   }
 
-  private openSessionById(id: string, notifyMissing: boolean = true, showSessionPanel: boolean = true): boolean {
+  private openSessionById(id: string, notifyMissing: boolean = true, showSessionPanel: boolean = true,
+    preparedOwner?: () => void): boolean {
     if (this.archivedIds.has(id)) {
       if (notifyMissing) {
         this.getUIContext().getPromptAction().showToast({ message: '已归档对话暂时无法查看，请取消归档后查看' });
@@ -5587,7 +5625,7 @@ struct DesktopWorkspace {
     for (const group of this.groups) {
       const row = group.sessions.find((session: SessionListItem): boolean => session.id === id);
       if (row !== undefined) {
-        this.selectSession(group, row);
+        this.selectSession(group, row, undefined, preparedOwner);
         if (showSessionPanel) { this.panel = 'session'; }
         this.revealWorkspace(group.id);
         this.revealSidebarSession(group.id, id);
