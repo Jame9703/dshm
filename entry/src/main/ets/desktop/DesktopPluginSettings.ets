@@ -14,7 +14,8 @@ import { AGENT_LOOP_SETTINGS, BASH_SETTINGS, DESKTOP_AGENT_LOOP_PARALLEL_INPUT_I
   desktopPluginInteger, desktopSubagentAuthorization, desktopSubagentModelGroups, desktopSubagentRouteKey, desktopWebProviders,
   PWSH_SETTINGS, readDesktopPluginConfiguration, readDesktopPluginDocument, sameDesktopSubagentAuthorization,
   SUBAGENT_MODEL_SETTINGS, SUBAGENT_SETTINGS, WEB_API_SETTINGS,
-  WEB_FETCH_API, WEB_LEGACY_SETTINGS, WEB_SEARCH_API, WEB_SEARCH_LEGACY, WEB_SETTINGS, WORKTREE_SETTINGS } from './DesktopPluginSettingsModel';
+  WEB_FETCH_API, WEB_LEGACY_SETTINGS, WEB_SEARCH_API, WEB_SEARCH_LEGACY, WEB_SETTINGS, WORKTREE_SETTINGS,
+  DESKTOP_WORKTREE_RETAIN_INPUT_ID } from './DesktopPluginSettingsModel';
 import type { DesktopPluginConfiguration, DesktopPluginDocument, DesktopPluginEdit, DesktopSubagentAuthorization,
   DesktopSubagentModel, DesktopSubagentModelGroup, DesktopSubagentRoute, DesktopWebProvider } from './DesktopPluginSettingsModel';
 
@@ -72,6 +73,10 @@ export struct DesktopPluginSettings {
   private catalogQueued: boolean = false;
   private stopCatalogWatch?: () => void;
   private agentLoopParallelInputFocused: boolean = false;
+  private worktreeFocusGeneration: number = 0;
+  private worktreeCardVisible: boolean = false;
+  private worktreeRetainFocused: boolean = false;
+  private worktreeRetainSpaceDown: boolean = false;
 
   aboutToAppear(): void {
     this.active = true;
@@ -84,6 +89,9 @@ export struct DesktopPluginSettings {
 
   aboutToDisappear(): void {
     this.active = false;
+    this.worktreeRetainFocused = false;
+    this.worktreeRetainSpaceDown = false;
+    this.worktreeFocusGeneration++;
     this.credentialRead++;
     this.providerRead++;
     this.keyDraft = '';
@@ -1057,9 +1065,59 @@ export struct DesktopPluginSettings {
 
   private changeRetainOnArchive(enabled: boolean): void {
     if (!this.canEdit() || enabled === this.retainOnArchive()) { return; }
-    this.edits = enabled === (getBoolean(this.document(WORKTREE_SETTINGS)?.value, 'retainOnArchive') === true) ? [] :
-      [{ namespace: WORKTREE_SETTINGS, field: 'retainOnArchive', value: enabled }];
+    const next = this.edits.filter((edit: DesktopPluginEdit): boolean => edit.namespace !== WORKTREE_SETTINGS);
+    if (enabled !== (getBoolean(this.document(WORKTREE_SETTINGS)?.value, 'retainOnArchive') === true)) {
+      next.push({ namespace: WORKTREE_SETTINGS, field: 'retainOnArchive', value: enabled });
+    }
+    this.edits = next;
     this.problem = '';
+  }
+
+  private worktreeRetainSpaceKey(event: KeyEvent): boolean {
+    if (event.keyCode !== KeyCode.KEYCODE_SPACE) { return false; }
+    if (!this.active || !this.worktreeCardVisible || !this.canEdit() || !this.worktreeRetainFocused || event.metaKey === 1 ||
+      event.getModifierKeyState?.(['Ctrl']) === true || event.getModifierKeyState?.(['Alt']) === true ||
+      event.getModifierKeyState?.(['Shift']) === true) {
+      this.worktreeRetainSpaceDown = false;
+      return false;
+    }
+    const down: boolean = event.type === KeyType.Down;
+    if (!down && event.type !== KeyType.Up) { return false; }
+    if (down) {
+      this.worktreeRetainSpaceDown = true;
+    } else if (this.worktreeRetainSpaceDown) {
+      this.worktreeRetainSpaceDown = false;
+      this.changeRetainOnArchive(!this.retainOnArchive());
+    } else {
+      return false;
+    }
+    event.stopPropagation();
+    return true;
+  }
+
+
+  // Discarding only drops the staged draft; it never writes to the host. Restore focus to the
+  // toggle that was just reset so keyboard users are not dropped back into the app sidebar.
+  private discardWorktree(): void {
+    this.edits = this.edits.filter((edit: DesktopPluginEdit): boolean => edit.namespace !== WORKTREE_SETTINGS);
+    this.problem = '';
+    const host = this.host;
+    const generation = ++this.worktreeFocusGeneration;
+    this.restoreWorktreeToggleFocus(host, generation, 0);
+  }
+
+  private restoreWorktreeToggleFocus(host: DesktopHostActions | undefined, generation: number, attempt: number): void {
+    if (host === undefined) { return; }
+    this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
+      if (!this.active || this.host !== host || this.scope !== WORKTREE_SETTINGS ||
+        this.worktreeFocusGeneration !== generation || !this.worktreeCardVisible || !this.canEdit() ||
+        this.hasDraft([WORKTREE_SETTINGS])) { return; }
+      try {
+        this.getUIContext().getFocusController().requestFocus(DESKTOP_WORKTREE_RETAIN_INPUT_ID);
+      } catch (_) {
+        if (attempt < 2) { this.restoreWorktreeToggleFocus(host, generation, attempt + 1); }
+      }
+    }));
   }
 
   @Builder
@@ -1067,16 +1125,20 @@ export struct DesktopPluginSettings {
     Column({ space: 10 }) {
       Row({ space: 10 }) {
         Text($r('app.string.desktop_worktree_retain_on_archive')).fontSize(15).layoutWeight(1)
-        Toggle({ type: ToggleType.Switch, isOn: this.retainOnArchive() }).key('pluginSetting-retainOnArchive')
+        Toggle({ type: ToggleType.Switch, isOn: this.retainOnArchive() })
+          .key(DESKTOP_WORKTREE_RETAIN_INPUT_ID).id(DESKTOP_WORKTREE_RETAIN_INPUT_ID)
           .enabled(this.canEdit()).accessibilityText($r('app.string.desktop_worktree_retain_on_archive'))
           .onChange((enabled: boolean): void => { this.changeRetainOnArchive(enabled); })
+          .onFocus((): void => { this.worktreeRetainFocused = true; })
+          .onBlur((): void => { this.worktreeRetainFocused = false; this.worktreeRetainSpaceDown = false; })
+          .onKeyPreIme((event: KeyEvent): boolean => this.worktreeRetainSpaceKey(event))
       }.width('100%')
       Text($r('app.string.desktop_worktree_retain_description')).fontSize(13).fontColor($r('sys.color.font_secondary'))
       Row({ space: 8 }) {
         Blank()
         if (this.hasDraft([WORKTREE_SETTINGS])) {
           Button($r('app.string.desktop_timeline_discard'), { buttonStyle: ButtonStyleMode.TEXTUAL }).enabled(!this.saving)
-            .key('pluginSettingsDiscard-worktree').onClick((): void => { this.edits = []; this.problem = ''; })
+            .key('pluginSettingsDiscard-worktree').onClick((): void => { this.discardWorktree(); })
         }
         Button(this.saving ? $r('app.string.desktop_timeline_saving') : $r('app.string.desktop_timeline_save'))
           .key('pluginSettingsSave-worktree').enabled(this.canEdit() && this.hasDraft([WORKTREE_SETTINGS]))
@@ -1084,6 +1146,7 @@ export struct DesktopPluginSettings {
       }.width('100%')
     }.width('100%').padding(16).borderRadius(12).backgroundColor($r('app.color.workspace_panel'))
       .alignItems(HorizontalAlign.Start)
+      .onVisibleAreaChange([0], (visible: boolean): void => { this.worktreeCardVisible = visible; })
   }
 
   build() {

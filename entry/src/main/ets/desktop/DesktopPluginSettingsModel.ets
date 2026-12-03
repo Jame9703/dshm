@@ -19,6 +19,13 @@ export const WEB_FETCH_API: string = 'deepseek-fetch-api';
 // Shared focus targets for the Agent Loop detail Back <-> maxParallelToolCalls Tab pair.
 export const DESKTOP_SETTINGS_BACK_ID: string = 'desktopPluginSettingsBack';
 export const DESKTOP_AGENT_LOOP_PARALLEL_INPUT_ID: string = 'pluginSetting-maxParallelToolCalls';
+// Shared focus targets for the Worktree component detail Back <-> retainOnArchive Tab pair and its Configure trigger.
+// These mirror the existing .key() names so the ids stay key-compatible.
+export const DESKTOP_WORKTREE_BACK_ID: string = 'desktopPluginComponentBack';
+export const DESKTOP_WORKTREE_RETAIN_INPUT_ID: string = 'pluginSetting-retainOnArchive';
+export function desktopWorktreeComponentSettingsId(rowId: string): string {
+  return 'desktopPluginComponentSettings-' + rowId;
+}
 
 export interface DesktopPluginDocument {
   id: string;

@@ -10,7 +10,8 @@ import { DesktopHostActions, desktopHostItems, desktopHostProblem, desktopLocali
 import { desktopMenuOptions } from './DesktopMenuOptions';
 import { DesktopPluginSettings } from './DesktopPluginSettings';
 import { AGENT_LOOP_SETTINGS, DESKTOP_AGENT_LOOP_PARALLEL_INPUT_ID, DESKTOP_FORGE_BUNDLE, DESKTOP_SETTINGS_BACK_ID,
-  desktopPluginConfigurationScopes, readDesktopPluginConfiguration, SHELL_PLUGIN_SETTINGS,
+  DESKTOP_WORKTREE_BACK_ID, DESKTOP_WORKTREE_RETAIN_INPUT_ID, desktopPluginConfigurationScopes,
+  desktopWorktreeComponentSettingsId, readDesktopPluginConfiguration, SHELL_PLUGIN_SETTINGS,
   SUBAGENT_SETTINGS, WEB_PLUGIN_SETTINGS, WORKTREE_SETTINGS } from './DesktopPluginSettingsModel';
 import { DesktopPluginBundleComponents, desktopPluginComponents } from './DesktopPluginBundleComponents';
 import type { DesktopPluginComponent, DesktopPluginComponentView } from './DesktopPluginBundleComponents';
@@ -125,6 +126,14 @@ interface DesktopBundleCardReturn {
   host: DesktopHostActions;
   group: 'mine' | 'extensions' | 'more';
   moreOpen: boolean;
+  rowId: string;
+  yOffset: number;
+  generation: number;
+}
+
+interface DesktopComponentCardReturn {
+  host: DesktopHostActions;
+  bundle: string;
   rowId: string;
   yOffset: number;
   generation: number;
@@ -344,6 +353,9 @@ export struct DesktopPluginsPane {
   private settingsDetailBackFocused: boolean = false;
   private bundleNavGeneration: number = 0;
   private bundleCardOrigin?: DesktopBundleCardReturn;
+  private componentFocusGeneration: number = 0;
+  private componentCardOrigin?: DesktopComponentCardReturn;
+  private worktreeBackFocused: boolean = false;
 
   aboutToAppear(): void {
     this.active = true;
@@ -453,7 +465,10 @@ export struct DesktopPluginsPane {
 
   private retireBundleCardReturn(): void {
     this.bundleNavGeneration++;
+    this.componentFocusGeneration++;
     this.bundleCardOrigin = undefined;
+    this.componentCardOrigin = undefined;
+    this.worktreeBackFocused = false;
   }
 
   private bundleCardId(rowId: string): string {
@@ -2446,18 +2461,110 @@ export struct DesktopPluginsPane {
     });
   }
 
-  private openComponentSettings(rowId: string): void {
+  private openComponentSettings(rowId: string, explicit: boolean = false): void {
+    const host = this.host;
     const bundle = this.bundles.find((item: DesktopPluginRow): boolean => item.id === this.detailName);
     if (bundle === undefined || !this.bundleComponentState(bundle).some((row: DesktopPluginComponentView): boolean =>
       row.settings && row.component.rowId === rowId)) { return; }
     this.pendingComponent = '';
+    const generation = ++this.componentFocusGeneration;
+    // An explicit Configure activation (click or keyboard) owns the focus handoff. An incoming
+    // Web handoff restores the same card but must not steal focus from wherever the user was.
+    if (explicit && this.active && host !== undefined) {
+      this.componentCardOrigin = { host: host, bundle: bundle.id, rowId: rowId,
+        yOffset: this.bundlePageOffset(), generation: generation };
+    } else {
+      this.componentCardOrigin = undefined;
+    }
     this.worktreeVisited = true;
     this.componentDetail = true;
     this.scrollToTop();
+    if (explicit && host !== undefined) {
+      this.requestWorktreeBackFocus(host, bundle.id, rowId, generation, 0);
+    }
   }
 
   private restoreRequestedComponent(): void {
     if (this.pendingComponent) { this.openComponentSettings(this.pendingComponent); }
+  }
+
+  private requestWorktreeBackFocus(host: DesktopHostActions, bundle: string, rowId: string,
+    generation: number, attempt: number): void {
+    this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
+      if (!this.active || this.host !== host || this.componentFocusGeneration !== generation ||
+        this.detailName !== bundle || this.tab !== 'bundles' || !this.componentDetail ||
+        !this.worktreeVisited || this.settingsDetail !== '' || this.marketDetail !== undefined ||
+        this.componentCardOrigin?.generation !== generation || this.componentCardOrigin?.rowId !== rowId) { return; }
+      try {
+        this.getUIContext().getFocusController().requestFocus(DESKTOP_WORKTREE_BACK_ID);
+      } catch (_) {
+        if (attempt < 2) { this.requestWorktreeBackFocus(host, bundle, rowId, generation, attempt + 1); }
+      }
+    }));
+  }
+
+  private worktreeFieldFocus(): FocusMovement | undefined {
+    if (!this.active || !this.componentDetail || !this.worktreeVisited ||
+      this.detailName !== DESKTOP_FORGE_BUNDLE || this.settingsDetail !== '' ||
+      !this.canManageCatalog()) { return undefined; }
+    // Leave the backward edge unspecified so native traversal stays in place.
+    return { forward: DESKTOP_WORKTREE_RETAIN_INPUT_ID, backward: undefined };
+  }
+
+  private worktreeBackTabKey(event: KeyEvent): boolean {
+    const target = this.worktreeFieldFocus()?.forward;
+    if (!target || !this.worktreeBackFocused || event.keyCode !== KeyCode.KEYCODE_TAB ||
+      !this.plainMarketSourceKey(event, false) || !this.getUIContext().getFrameNodeById(target)) { return false; }
+    const host = this.host;
+    const generation = this.componentFocusGeneration;
+    // Transfer focus after pre-IME dispatch, which can otherwise keep the Back button focused.
+    setTimeout((): void => {
+      if (!this.worktreeBackFocused || this.host !== host || this.componentFocusGeneration !== generation ||
+        this.worktreeFieldFocus()?.forward !== target) { return; }
+      if (!this.requestMarketSourceFocus(target)) {
+        this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
+          if (this.worktreeBackFocused && this.host === host && this.componentFocusGeneration === generation &&
+            this.worktreeFieldFocus()?.forward === target) {
+            this.requestMarketSourceFocus(target);
+          }
+        }));
+      }
+    }, 0);
+    event.stopPropagation();
+    return true;
+  }
+
+  private bundleComponentRowAvailable(origin: DesktopComponentCardReturn): boolean {
+    const bundle = this.bundles.find((row: DesktopPluginRow): boolean => row.id === origin.bundle);
+    return bundle !== undefined && this.bundleComponentState(bundle).some((row: DesktopPluginComponentView): boolean =>
+      row.settings && row.component.rowId === origin.rowId);
+  }
+
+  private backFromWorktreeDetail(): void {
+    const origin = this.componentCardOrigin;
+    const host = this.host;
+    const bundle = this.detailName;
+    const generation = ++this.componentFocusGeneration;
+    this.componentDetail = false;
+    this.worktreeBackFocused = false;
+    this.componentCardOrigin = undefined;
+    if (origin === undefined || !this.active || host === undefined || origin.host !== host ||
+      origin.bundle !== bundle || origin.generation !== generation - 1) { return; }
+    this.restoreWorktreeConfigureTrigger(origin, generation, 0);
+  }
+
+  private restoreWorktreeConfigureTrigger(origin: DesktopComponentCardReturn, generation: number, attempt: number): void {
+    this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
+      if (!this.active || this.host !== origin.host || this.componentFocusGeneration !== generation ||
+        this.detailName !== origin.bundle || this.componentDetail || this.settingsDetail !== '' ||
+        this.tab !== 'bundles' || !this.bundleComponentRowAvailable(origin)) { return; }
+      try {
+        this.pageScroller.scrollTo({ xOffset: 0, yOffset: origin.yOffset, animation: false });
+        this.getUIContext().getFocusController().requestFocus(desktopWorktreeComponentSettingsId(origin.rowId));
+      } catch (_) {
+        if (attempt < 2) { this.restoreWorktreeConfigureTrigger(origin, generation, attempt + 1); }
+      }
+    }));
   }
 
   private toggleBundleComponent(bundleId: string, entryId: string, enabled: boolean): void {
@@ -2475,7 +2582,14 @@ export struct DesktopPluginsPane {
   private WorktreeDetail() {
     Column({ space: 12 }) {
       Button($r('app.string.desktop_plugin_component_back'), { buttonStyle: ButtonStyleMode.TEXTUAL })
-        .key('desktopPluginComponentBack').onClick((): void => { this.componentDetail = false; })
+        .key(DESKTOP_WORKTREE_BACK_ID).id(DESKTOP_WORKTREE_BACK_ID)
+        .nextFocus(this.worktreeFieldFocus())
+        .onFocus((): void => { this.worktreeBackFocused = true; })
+        .onBlur((): void => { this.worktreeBackFocused = false; })
+        .onKeyPreIme((event: KeyEvent): boolean => this.worktreeBackTabKey(event))
+        .onKeyEvent((event: KeyEvent): boolean =>
+          this.activateOnEnter(event, (): void => { this.backFromWorktreeDetail(); }))
+        .onClick((): void => { this.backFromWorktreeDetail(); })
       Text($r('app.string.desktop_worktree_configuration')).fontSize(22).fontWeight(FontWeight.Medium)
       Text('@deepseek-ai/dsh-experimental-worktree').fontSize(13).fontColor($r('sys.color.font_secondary'))
       DesktopPluginSettings({ host: this.host, scope: WORKTREE_SETTINGS })
@@ -2605,7 +2719,7 @@ export struct DesktopPluginsPane {
           if (row.components.length > 0) {
             DesktopPluginBundleComponents({ rows: this.bundleComponentState(row),
               busy: this.busy || this.catalogBusy || this.installer.busy() || this.maintenance.phase === 'running',
-              onSettings: (rowId: string): void => { this.openComponentSettings(rowId); },
+              onSettings: (rowId: string): void => { this.openComponentSettings(rowId, true); },
               onToggle: (entryId: string, enabled: boolean): void => { this.toggleBundleComponent(row.id, entryId, enabled); } })
           }
         }.width('100%').alignItems(HorizontalAlign.Start)

@@ -1,6 +1,7 @@
 import { getArray, getRecord, getString } from 'connection';
 import { desktopLocalizedText } from './DesktopHostActions';
 import { DesktopPluginArtwork, desktopPluginIcon } from './DesktopPluginArtwork';
+import { desktopWorktreeComponentSettingsId } from './DesktopPluginSettingsModel';
 import { loadDesktopPluginComponentSearch } from './DesktopPluginComponentSearch';
 import type { DesktopPluginComponentSearch, DesktopPluginComponentSearchKeys } from './DesktopPluginComponentSearch';
 
@@ -171,7 +172,8 @@ export struct DesktopPluginBundleComponents {
           }.layoutWeight(1).alignItems(HorizontalAlign.Start)
           if (row.settings) {
             Button($r('app.string.desktop_plugin_component_configure'), { buttonStyle: ButtonStyleMode.TEXTUAL })
-              .key('desktopPluginComponentSettings-' + row.component.rowId).enabled(!this.busy)
+              .key(desktopWorktreeComponentSettingsId(row.component.rowId))
+              .id(desktopWorktreeComponentSettingsId(row.component.rowId)).enabled(!this.busy)
               .onClick((): void => { this.onSettings(row.component.rowId); })
           }
           if (row.toggle) {

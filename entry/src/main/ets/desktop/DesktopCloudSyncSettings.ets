@@ -9,6 +9,8 @@ import { DesktopCloudSyncActivity, DesktopCloudSyncOverview, DesktopCloudSyncPor
   createDesktopCloudSyncPort } from './DesktopCloudSyncPort';
 import { DesktopCloudSyncRestore } from './DesktopCloudSyncRestore';
 
+const SIGN_IN_FOCUS_ID: string = 'desktopCloudSignIn';
+
 function bytesText(bytes: number): string {
   if (bytes < 1024) { return bytes.toString() + ' B'; }
   if (bytes < 1048576) { return (bytes / 1024).toFixed(1) + ' KB'; }
@@ -61,6 +63,8 @@ export struct DesktopCloudSyncSettings {
   private visible: boolean = false;
   private statsInFlight: boolean = false;
   private loginPrompt: boolean = false;
+  private loginPromptSeq: number = 0;
+  private loginFocusTimer: number = -1;
   private timer: number = -1;
   private observedGeneration: number = -1;
   private restoreDialogId: number = -1;
@@ -76,6 +80,7 @@ export struct DesktopCloudSyncSettings {
 
   aboutToDisappear(): void {
     this.alive = false;
+    clearTimeout(this.loginFocusTimer);
     this.syncPolling();
     this.closeRestore();
   }
@@ -148,7 +153,11 @@ export struct DesktopCloudSyncSettings {
   private confirmLogin(): void {
     if (!this.alive || this.loginBusy || this.loginPrompt || this.port === undefined ||
       !this.allows(CLOUD_ACTION_LOGIN, this.port)) { return; }
+    const port = this.port;
+    const seq = ++this.loginPromptSeq;
     this.loginPrompt = true;
+    let accepted = false;
+    clearTimeout(this.loginFocusTimer);
     try {
       this.getUIContext().showAlertDialog({
         title: $r('app.string.desktop_cloud_login'),
@@ -157,14 +166,32 @@ export struct DesktopCloudSyncSettings {
         primaryButton: { value: $r('app.string.desktop_cloud_cancel'), action: (): void => {} },
         secondaryButton: {
           value: $r('app.string.desktop_cloud_login_submit'),
-          action: (): void => { this.signIn(); }
+          action: (): void => { accepted = true; this.signIn(); }
         },
-        onDidDisappear: (): void => { this.loginPrompt = false; }
+        onDidDisappear: (): void => {
+          if (seq !== this.loginPromptSeq) { return; }
+          this.loginPrompt = false;
+          if (!accepted) { this.restoreSignInFocus(port, seq); }
+        }
       });
     } catch (_) {
-      this.loginPrompt = false;
+      if (seq === this.loginPromptSeq) { this.loginPrompt = false; }
       this.showNotice($r('app.string.desktop_cloud_open_failed'), true);
     }
+  }
+
+  /** A cancelled consent left the overlay: put focus back on the trigger, never on system authorization. */
+  private restoreSignInFocus(port: DesktopCloudSyncPort, seq: number): void {
+    clearTimeout(this.loginFocusTimer);
+    this.loginFocusTimer = setTimeout((): void => {
+      this.loginFocusTimer = -1;
+      if (!this.alive || !this.visible || !this.foreground || this.port !== port ||
+        seq !== this.loginPromptSeq || this.loginPrompt ||
+        this.loginBusy || this.view === undefined || this.view.signedIn) { return; }
+      try {
+        this.getUIContext().getFocusController().requestFocus(SIGN_IN_FOCUS_ID);
+      } catch (_) {}
+    }, 30);
   }
 
   private async signIn(): Promise<void> {
@@ -328,7 +355,7 @@ export struct DesktopCloudSyncSettings {
     } else {
       this.Fact($r('app.string.desktop_cloud_signed_out'), $r('app.string.desktop_cloud_signed_out_hint'))
       Button(this.loginBusy ? $r('app.string.desktop_cloud_signing_in') : $r('app.string.desktop_cloud_login'))
-        .key('desktopCloudSignIn').fontSize(13).height(34).enabled(!this.loginBusy)
+        .key('desktopCloudSignIn').id(SIGN_IN_FOCUS_ID).fontSize(13).height(34).enabled(!this.loginBusy)
         .onClick((): void => { this.confirmLogin(); })
     }
   }
