@@ -125,6 +125,13 @@ export async function saveDesktopWorkspaceAppearance(context: common.Context, ap
   await prefs.flush();
 }
 
+/** A read-only viewport may hold its prior local snapshot during this exact publication. */
+export const DESKTOP_WORKSPACE_LOCAL_PUBLICATION: string = 'dshDesktopWorkspaceLocalPublication';
+
+export function desktopWorkspaceLocalPublicationKey(origin: string, scope: string): string {
+  return origin + '|' + scope;
+}
+
 export function desktopWorkspaceSelectionHost(url: string): string {
   // Connection configures RPCs against this base URL. Launch tokens and paths are outside its identity.
   return parseTarget(url)?.address.baseUrl.toLowerCase() ?? '';

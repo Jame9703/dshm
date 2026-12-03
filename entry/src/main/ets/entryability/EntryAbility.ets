@@ -53,7 +53,8 @@ import { DESKTOP_PROGRESSIVE_STARTUP, DesktopHostStartupStage, KEY_DESKTOP_HOST_
   DESKTOP_WORKBENCH_PAINTED_EVENT, StartupFrameCallback } from '../common/DesktopStartup';
 // 桌面卡片推送器（docs/178）：轮询宿主写出的 card-state.json → formProvider.updateForm
 import { startCardStateWatcher } from '../system/CardStateWatcher';
-import { desktopWorkspaceEnabled, readDesktopWorkspaceSelection, DESKTOP_WORKSPACE_PAGE, WEB_WORKSPACE_PAGE } from '../desktop/DesktopWorkspacePreference';
+import { desktopWorkspaceEnabled, desktopWorkspaceLocalPublicationKey, readDesktopWorkspaceSelection,
+  DESKTOP_WORKSPACE_LOCAL_PUBLICATION, DESKTOP_WORKSPACE_PAGE, WEB_WORKSPACE_PAGE } from '../desktop/DesktopWorkspacePreference';
 import { createDesktopDirectWorkspaceLease, getDesktopDirectWorkspaceLease, dropDesktopDirectWorkspaceLease,
   DESKTOP_DIRECT_WORKSPACE_LEASE, installDesktopDirectWorkspaceAdapter } from '../desktop/DesktopDirectWorkspaceSeed';
 import { DesktopDirectWorkspaceTrial } from '../desktop/DesktopDirectWorkspaceTrial';
@@ -1326,15 +1327,29 @@ const dataDir: string = resolveHostDataDir(ctx.filesDir, !isHandheldForm());
     const preserveDirectLease: boolean = lease !== undefined && lease.current() &&
       this.desktopStartupStorage === desktopStartupMainStorage && !this.desktopStartupRouted &&
       !desktopStartupExternalHostRequested && lease.origin === baseUrl.toLowerCase() && lease.scope === dataDir;
-    clearDesktopStartupLocalOrigin(desktopStartupMainStorage, preserveDirectLease);
-    AppStorage.setOrCreate<string>(KEY_HOST_URL, baseUrl);
-    AppStorage.setOrCreate<string>(KEY_HOST_TOKEN, token);
-    AppStorage.setOrCreate<string>(KEY_HOST_TOKEN_STATE, 'found');
-    AppStorage.setOrCreate<boolean>(KEY_HOST_AUTOCONNECT, true);
-    // Web 壳页只认这个键：handleUrl 是本次进程拿到的完整启动 URL，token 必然有效
-    AppStorage.setOrCreate<string>(KEY_HOST_LAUNCH_URL, handleUrl);
-    if (!this.desktopStartupRouted && !desktopStartupExternalHostRequested && HostStore.isLocalOrigin(baseUrl)) {
-      this.setDesktopStartupLocalOrigin(baseUrl, dataDir);
+    const localOrigin = baseUrl.toLowerCase();
+    const storage = this.desktopStartupStorage;
+    const sameWorkspace = storage !== undefined && storage === desktopStartupMainStorage &&
+      !this.desktopStartupRouted && !desktopStartupExternalHostRequested && HostStore.isLocalOrigin(baseUrl) &&
+      storage.get<string>(KEY_DESKTOP_STARTUP_LOCAL_ORIGIN) === localOrigin &&
+      storage.get<string>(KEY_DESKTOP_STARTUP_LOCAL_SCOPE) === dataDir;
+    if (sameWorkspace) {
+      storage?.setOrCreate<string>(DESKTOP_WORKSPACE_LOCAL_PUBLICATION,
+        desktopWorkspaceLocalPublicationKey(localOrigin, dataDir));
+    }
+    try {
+      clearDesktopStartupLocalOrigin(desktopStartupMainStorage, preserveDirectLease);
+      AppStorage.setOrCreate<string>(KEY_HOST_URL, baseUrl);
+      AppStorage.setOrCreate<string>(KEY_HOST_TOKEN, token);
+      AppStorage.setOrCreate<string>(KEY_HOST_TOKEN_STATE, 'found');
+      AppStorage.setOrCreate<boolean>(KEY_HOST_AUTOCONNECT, true);
+      // Web 壳页只认这个键：handleUrl 是本次进程拿到的完整启动 URL，token 必然有效
+      AppStorage.setOrCreate<string>(KEY_HOST_LAUNCH_URL, handleUrl);
+      if (!this.desktopStartupRouted && !desktopStartupExternalHostRequested && HostStore.isLocalOrigin(baseUrl)) {
+        this.setDesktopStartupLocalOrigin(baseUrl, dataDir);
+      }
+    } finally {
+      if (sameWorkspace) { storage?.set<string>(DESKTOP_WORKSPACE_LOCAL_PUBLICATION, ''); }
     }
     // S5：宿主就绪且启动 URL 已发布 —— 从这里开始才是 Web 的加载成本
     startupMarks.mark('S5', StartupPhase.HOST, 'host_ready_url_published',

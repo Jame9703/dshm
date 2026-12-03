@@ -159,7 +159,8 @@ import { DesktopCordisControl } from '../desktop/DesktopCordisControl';
 import type { DesktopCordisRestoreRequest } from '../desktop/DesktopCordisControl';
 import type { DesktopSessionCreation, DesktopWorkspaceRow, DesktopWorkspaceSnapshot } from '../desktop/DesktopWorkspaceData';
 import { desktopWorkspaceAppearance, saveDesktopWorkspaceAppearance, setDesktopWorkspaceEnabled,
-  desktopWorkspaceSelectionHost, readDesktopSavedChildSelection, readDesktopWorkspaceSelection, saveDesktopWorkspaceSelection,
+  desktopWorkspaceLocalPublicationKey, desktopWorkspaceSelectionHost, DESKTOP_WORKSPACE_LOCAL_PUBLICATION,
+  readDesktopSavedChildSelection, readDesktopWorkspaceSelection, saveDesktopWorkspaceSelection,
   forgetDesktopLocalWorkspaceResume, readDesktopLocalWorkspaceResume, saveDesktopLocalWorkspaceResume,
   WEB_WORKSPACE_PAGE } from '../desktop/DesktopWorkspacePreference';
 import type { DesktopSavedChildSelection } from '../desktop/DesktopWorkspacePreference';
@@ -1494,16 +1495,17 @@ struct DesktopWorkspace {
   }
 
   private onDirectWorkspaceLeaseChanged(): void {
-    this.clearDirectWorkspaceRead();
+    const painted = this.seedRetained;
+    this.clearDirectWorkspaceRead(painted !== undefined && this.isPublishingSameWorkbench(painted));
     this.beginDirectWorkspaceRead();
   }
 
-  private clearDirectWorkspaceRead(): void {
+  private clearDirectWorkspaceRead(preserveWorkbench: boolean = false): void {
     this.directWorkspaceEpoch.cancel();
     this.directWorkspaceRead = undefined;
     this.directWorkspaceReadLease = undefined;
     this.clearDirectWorkspaceBodyHandoff();
-    this.clearDirectWorkspacePreview();
+    this.clearDirectWorkspacePreview(preserveWorkbench);
   }
 
   private clearDirectWorkspacePreview(preserveWorkbench: boolean = false): void {
@@ -1906,6 +1908,12 @@ struct DesktopWorkspace {
     return retained !== undefined && this.canKeepWorkbenchSeed(retained) ? retained : undefined;
   }
 
+  private isPublishingSameWorkbench(seed: DesktopWorkspaceResumeSnapshot): boolean {
+    if (!seed.origin || !seed.scope) { return false; }
+    const publication = this.getUIContext().getSharedLocalStorage()?.get<string>(DESKTOP_WORKSPACE_LOCAL_PUBLICATION);
+    return publication === desktopWorkspaceLocalPublicationKey(seed.origin, seed.scope);
+  }
+
   /** Keep the painted snapshot during the trusted local Host publication gap. */
   private canKeepWorkbenchSeed(seed: DesktopWorkspaceResumeSnapshot): boolean {
     if (this.hostError || this.error || this.localResumeAccountRevoked || this.nativeHandoff ||
@@ -1915,7 +1923,8 @@ struct DesktopWorkspace {
       (this.startupLocalOrigin && this.startupLocalOrigin !== seed.origin) ||
       (this.startupLocalScope && this.startupLocalScope !== seed.scope)) { return false; }
     if (seed.sessionId && this.archivedIds.has(seed.sessionId)) { return false; }
-    if (this.startupLocalOrigin === seed.origin && this.startupLocalScope === seed.scope) { return true; }
+    if ((this.startupLocalOrigin === seed.origin && this.startupLocalScope === seed.scope) ||
+      this.isPublishingSameWorkbench(seed)) { return true; }
     const lease = getDesktopDirectWorkspaceLease(this.directWorkspaceTicket);
     return lease !== undefined && lease.current() && lease.origin === seed.origin && lease.scope === seed.scope;
   }
