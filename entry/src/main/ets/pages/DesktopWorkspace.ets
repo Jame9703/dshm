@@ -205,6 +205,11 @@ const DOCK_TAB_DRAG_DISTANCE: number = 8;
 
 const DIRECT_WORKSPACE_BODY_HANDOFF_MS: number = 1000;
 
+interface DesktopWorkspaceResumeViewParameters {
+  readonly snapshot?: DesktopWorkspaceResumeSnapshot;
+  readonly direct: boolean;
+}
+
 interface DesktopDirectWorkspaceBodyHandoff {
   readonly data: DesktopDirectWorkspaceData;
   readonly lease: DesktopDirectWorkspaceLease;
@@ -9133,42 +9138,49 @@ struct DesktopWorkspace {
   }
 
   @Builder
-  private LocalWorkspaceResumeView(snapshot: DesktopWorkspaceResumeSnapshot, direct: boolean = false) {
+  private LocalWorkspaceResumeView($$: DesktopWorkspaceResumeViewParameters) {
     Row() {
       Scroll() {
         Column({ space: 12 }) {
-          ForEach(snapshot.groups, (group: DesktopWorkspaceResumeGroup): void => {
+          // The history publication can add the selected session to an existing direct group.
+          ForEach($$.snapshot?.groups ?? [], (group: DesktopWorkspaceResumeGroup): void => {
             Column({ space: 4 }) {
               Text(group.title).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
                 .fontSize(13).fontColor($r('sys.color.font_secondary')).width('100%')
               ForEach(group.sessions, (item: DesktopWorkspaceResumeSession): void => {
                 Button(item.title || $r('app.string.desktop_experiment_unnamed'), { buttonStyle: ButtonStyleMode.TEXTUAL })
-                  .key((direct ? 'desktopDirectSession-' : 'desktopWorkspaceResumeSession-') + item.id)
+                  .key(($$.direct ? 'desktopDirectSession-' : 'desktopWorkspaceResumeSession-') + item.id)
                   .width('100%').height(30).padding({ left: 8, right: 8 })
                   .labelStyle({ overflow: TextOverflow.Ellipsis, maxLines: 1 })
-                  .accessibilitySelected((this.localResumeRequestedSession || snapshot.sessionId) === item.id)
+                  .accessibilitySelected((this.localResumeRequestedSession || $$.snapshot?.sessionId) === item.id)
                   .onClick((): void => {
-                    if (direct) { this.requestDirectWorkspaceSession(item.id); }
-                    else { this.requestLocalResumeSession(snapshot.origin, snapshot.scope, item.id); }
+                    if ($$.direct) {
+                      this.requestDirectWorkspaceSession(item.id);
+                    } else {
+                      const snapshot = $$.snapshot;
+                      if (snapshot !== undefined) { this.requestLocalResumeSession(snapshot.origin, snapshot.scope, item.id); }
+                    }
                   })
               }, (item: DesktopWorkspaceResumeSession): string => item.id)
             }.width('100%').alignItems(HorizontalAlign.Start)
-          }, (group: DesktopWorkspaceResumeGroup): string => group.id)
+          }, (group: DesktopWorkspaceResumeGroup): string => $$.direct ? JSON.stringify(group) : group.id)
         }.width('100%').padding(12).alignItems(HorizontalAlign.Start)
-      }.key(direct ? 'desktopDirectWorkspaceSidebar' : 'desktopWorkspaceResumeSidebar').width(this.sidebarWidth).height('100%').align(Alignment.TopStart)
+      }.key($$.direct ? 'desktopDirectWorkspaceSidebar' : 'desktopWorkspaceResumeSidebar').width(this.sidebarWidth).height('100%').align(Alignment.TopStart)
         .backgroundColor($r('app.color.workspace_panel')).scrollBar(BarState.Auto)
         .onAreaChange((_previous: Area, area: Area): void => {
-          if (direct) { this.measureDirectWorkspaceRead(area); } else { this.localResumeMeasured(area, false); }
+          if ($$.direct) { this.measureDirectWorkspaceRead(area); } else { this.localResumeMeasured(area, false); }
         })
-      if (direct && this.localWorkspaceResume !== undefined &&
-        this.keepCachedDirectWorkspaceConversation(snapshot, this.localWorkspaceResume)) {
-        this.LocalWorkspaceResumeConversation(this.localWorkspaceResume, false)
-      } else if (direct && snapshot.sessionId.length > 0 && snapshot.messages.length > 0) {
-        this.LocalWorkspaceResumeConversation(snapshot, true, false, this.directConversationPosition)
-      } else {
-        this.LocalWorkspaceResumeConversation(snapshot, false)
+      if ($$.snapshot !== undefined) {
+        if ($$.direct && this.localWorkspaceResume !== undefined &&
+          this.keepCachedDirectWorkspaceConversation($$.snapshot, this.localWorkspaceResume)) {
+          this.LocalWorkspaceResumeConversation(this.localWorkspaceResume, false)
+        } else if ($$.direct && $$.snapshot.sessionId.length > 0 && $$.snapshot.messages.length > 0) {
+          this.LocalWorkspaceResumeConversation($$.snapshot, true, false, this.directConversationPosition)
+        } else {
+          this.LocalWorkspaceResumeConversation($$.snapshot, false)
+        }
       }
-    }.key(direct ? 'desktopDirectWorkspaceReadOnly' : 'desktopWorkspaceResumePreview').width('100%').layoutWeight(1)
+    }.key($$.direct ? 'desktopDirectWorkspaceReadOnly' : 'desktopWorkspaceResumePreview').width('100%').layoutWeight(1)
   }
 
   @Builder
@@ -9233,14 +9245,11 @@ struct DesktopWorkspace {
       Stack({ alignContent: Alignment.Bottom }) {
         Column() {
           this.TopBar()
-          if (this.directWorkspacePreview !== undefined && this.directWorkspacePreview.messages.length > 0 &&
-            this.canShowDirectWorkspaceRead()) {
-            this.LocalWorkspaceResumeView(this.directWorkspacePreview, true)
-          } else if (this.directWorkspacePreview !== undefined && this.canShowDirectWorkspaceRead()) {
-            this.LocalWorkspaceResumeView(this.directWorkspacePreview, true)
+          if (this.directWorkspacePreview !== undefined && this.canShowDirectWorkspaceRead()) {
+            this.LocalWorkspaceResumeView({ snapshot: this.directWorkspacePreview, direct: true })
           } else if (this.localWorkspaceResume !== undefined &&
             this.canShowLocalWorkspaceResume()) {
-            this.LocalWorkspaceResumeView(this.localWorkspaceResume)
+            this.LocalWorkspaceResumeView({ snapshot: this.localWorkspaceResume, direct: false })
           } else {
           Row() {
             if (this.panel !== 'session' || !this.dockFullscreen()) { this.Sidebar() }
