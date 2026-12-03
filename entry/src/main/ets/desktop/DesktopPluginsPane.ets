@@ -78,6 +78,8 @@ const MARKET_SEARCH_STACK_WIDTH: number = 420;
 // Reserve 120vp for the editor plus the leading icon, gap and inset.
 const MARKET_SEARCH_ROW_MIN_WIDTH: number = 144;
 const SETTINGS_BACK_ID: string = 'desktopPluginSettingsBack';
+const BUNDLE_DETAIL_BACK_ID: string = 'desktopPluginDetailBack';
+const BUNDLE_CARD_ID_PREFIX: string = 'desktopPluginBundleCard-';
 
 interface DesktopPluginRow {
   id: string;
@@ -116,6 +118,15 @@ interface DesktopPluginCards {
   mine: DesktopPluginRow[];
   extensions: DesktopPluginRow[];
   more: DesktopPluginRow[];
+}
+
+interface DesktopBundleCardReturn {
+  host: DesktopHostActions;
+  group: 'mine' | 'extensions' | 'more';
+  moreOpen: boolean;
+  rowId: string;
+  yOffset: number;
+  generation: number;
 }
 
 interface DesktopMarketUpdateRequest {
@@ -329,6 +340,8 @@ export struct DesktopPluginsPane {
   private settingsDetailFocusGeneration: number = 0;
   private settingsDetailFocusScope: string = '';
   private settingsDetailFocusReturn: boolean = false;
+  private bundleNavGeneration: number = 0;
+  private bundleCardOrigin?: DesktopBundleCardReturn;
 
   aboutToAppear(): void {
     this.active = true;
@@ -348,6 +361,7 @@ export struct DesktopPluginsPane {
 
   aboutToDisappear(): void {
     this.active = false;
+    this.retireBundleCardReturn();
     clearTimeout(this.routeTimer);
     this.routeTimer = -1;
     this.resetMarketSourceHint();
@@ -435,10 +449,24 @@ export struct DesktopPluginsPane {
     this.refresh();
   }
 
-  private closeBundle(restoreMarket: boolean = true): void {
+  private retireBundleCardReturn(): void {
+    this.bundleNavGeneration++;
+    this.bundleCardOrigin = undefined;
+  }
+
+  private bundleCardId(rowId: string): string {
+    return BUNDLE_CARD_ID_PREFIX + rowId;
+  }
+
+  private closeBundle(restoreMarket: boolean = true, cardOrigin?: DesktopBundleCardReturn): void {
+    const origin = cardOrigin !== undefined && this.bundleCardReturnValid(cardOrigin) ? cardOrigin : undefined;
+    this.retireBundleCardReturn();
     const returnToMarket = restoreMarket && this.bundleFromMarket;
     this.bundleFromMarket = false;
-    if (!returnToMarket && !this.moreOpen && this.bundleCards.more.some((row: DesktopPluginRow): boolean => row.id === this.detailName) &&
+    if (origin !== undefined) {
+      this.moreOpen = origin.moreOpen;
+    } else if (!returnToMarket && !this.moreOpen &&
+      this.bundleCards.more.some((row: DesktopPluginRow): boolean => row.id === this.detailName) &&
       !this.bundleCards.extensions.some((row: DesktopPluginRow): boolean => row.id === this.detailName)) {
       this.moreOpen = true;
     }
@@ -448,11 +476,16 @@ export struct DesktopPluginsPane {
     this.componentDetail = false;
     this.worktreeVisited = false;
     this.resetVersions();
-    this.scrollToTop();
+    if (origin !== undefined) {
+      this.restoreBundleCardList(origin, this.bundleNavGeneration, 0);
+    } else {
+      this.scrollToTop();
+    }
     if (returnToMarket) { this.showMarket(); }
   }
 
   private openBundle(name: string, fromMarket: boolean = false): void {
+    this.retireBundleCardReturn();
     this.invalidateSettingsDetailFocus();
     this.cuaActivationGeneration++;
     this.bundleFromMarket = fromMarket;
@@ -467,6 +500,76 @@ export struct DesktopPluginsPane {
     this.worktreeVisited = false;
     this.syncBundleDocument();
     this.ensureDetailVersions();
+  }
+
+  private activateOnEnter(event: KeyEvent, activate: () => void): boolean {
+    const key = event.keyCode;
+    if ((key !== KeyCode.KEYCODE_ENTER && key !== KeyCode.KEYCODE_NUMPAD_ENTER) || event.metaKey === 1 ||
+      event.getModifierKeyState?.(['Ctrl']) === true || event.getModifierKeyState?.(['Alt']) === true ||
+      event.getModifierKeyState?.(['Shift']) === true) { return false; }
+    event.stopPropagation();
+    if (event.type === KeyType.Up) { activate(); }
+    return true;
+  }
+
+  private backFromBundleDetail(): void {
+    this.closeBundle(true, this.bundleCardOrigin);
+  }
+
+  private bundlePageOffset(): number {
+    try { return this.pageScroller.currentOffset().yOffset; } catch (_) { return 0; }
+  }
+
+  private openBundleFromCard(row: DesktopPluginRow, group: 'mine' | 'extensions' | 'more'): void {
+    const host = this.host;
+    const yOffset = this.bundlePageOffset();
+    const moreOpen = this.moreOpen;
+    this.openBundle(row.id);
+    if (!this.active || host === undefined || this.detailName !== row.id || this.bundleFromMarket) { return; }
+    const generation = this.bundleNavGeneration;
+    this.bundleCardOrigin = { host: host, group: group, moreOpen: moreOpen, rowId: row.id,
+      yOffset: yOffset, generation: generation };
+    this.requestBundleDetailBackFocus(host, row.id, generation, 0);
+  }
+
+  private requestBundleDetailBackFocus(host: DesktopHostActions, rowId: string, generation: number, attempt: number): void {
+    this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
+      if (!this.active || this.host !== host || this.bundleNavGeneration !== generation ||
+        this.bundleCardOrigin?.generation !== generation || this.detailName !== rowId ||
+        this.tab !== 'bundles' || this.componentDetail || this.bundleFromMarket) { return; }
+      try {
+        this.getUIContext().getFocusController().requestFocus(BUNDLE_DETAIL_BACK_ID);
+      } catch (_) {
+        if (attempt < 2) { this.requestBundleDetailBackFocus(host, rowId, generation, attempt + 1); }
+      }
+    }));
+  }
+
+  private bundleCardRowAvailable(origin: DesktopBundleCardReturn): boolean {
+    const rows = origin.group === 'more' ? this.bundleCards.more :
+      origin.group === 'extensions' ? this.bundleCards.extensions : this.bundleCards.mine;
+    return rows.some((row: DesktopPluginRow): boolean => row.id === origin.rowId);
+  }
+
+  private bundleCardReturnValid(origin: DesktopBundleCardReturn): boolean {
+    return this.active && this.host === origin.host && this.bundleNavGeneration === origin.generation &&
+      this.detailName === origin.rowId && this.tab === 'bundles' && !this.componentDetail &&
+      !this.bundleFromMarket && this.bundleCardRowAvailable(origin);
+  }
+
+  private restoreBundleCardList(origin: DesktopBundleCardReturn, generation: number, attempt: number): void {
+    this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
+      if (!this.active || this.host !== origin.host || this.bundleNavGeneration !== generation ||
+        this.detailName !== '' || this.tab !== 'bundles' || this.componentDetail ||
+        this.marketDetail !== undefined || this.settingsDetail !== '' ||
+        this.moreOpen !== origin.moreOpen || !this.bundleCardRowAvailable(origin)) { return; }
+      try {
+        this.pageScroller.scrollTo({ xOffset: 0, yOffset: origin.yOffset, animation: false });
+        this.getUIContext().getFocusController().requestFocus(this.bundleCardId(origin.rowId));
+      } catch (_) {
+        if (attempt < 2) { this.restoreBundleCardList(origin, generation, attempt + 1); }
+      }
+    }));
   }
 
   private syncBundleDocument(): void {
@@ -592,6 +695,7 @@ export struct DesktopPluginsPane {
   }
 
   private withdrawCatalog(): void {
+    this.retireBundleCardReturn();
     this.invalidateSettingsDetailFocus();
     this.catalogHost = undefined;
     this.catalogManageable = false;
@@ -1809,7 +1913,7 @@ export struct DesktopPluginsPane {
   }
 
   @Builder
-  private BundleCard(row: DesktopPluginRow) {
+  private BundleCard(row: DesktopPluginRow, group: 'mine' | 'extensions' | 'more') {
     Column({ space: 5 }) {
       Row({ space: 8 }) {
         Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
@@ -1844,7 +1948,10 @@ export struct DesktopPluginsPane {
             }.layoutWeight(1).alignItems(HorizontalAlign.Start)
           }.width('100%')
         }.padding(8).borderRadius(10).layoutWeight(1).key('desktopPluginBundle-' + row.id)
-          .onClick((): void => { this.openBundle(row.id); })
+          .id(this.bundleCardId(row.id))
+          .onClick((): void => { this.openBundleFromCard(row, group); })
+          .onKeyEvent((event: KeyEvent): boolean =>
+            this.activateOnEnter(event, (): void => { this.openBundleFromCard(row, group); }))
         this.BundleEnableSwitch(row, false)
       }.width('100%').padding({ right: 8 })
       if (row.unsupportedPlatform) {
@@ -1859,7 +1966,7 @@ export struct DesktopPluginsPane {
     Column({ space: 2 }) {
       ForEach(group === 'more' ? this.bundleCards.more :
         group === 'extensions' ? this.bundleCards.extensions : this.bundleCards.mine, (row: DesktopPluginRow): void => {
-        this.BundleCard(row)
+        this.BundleCard(row, group)
       }, (row: DesktopPluginRow): string => JSON.stringify(row))
     }.width('100%').alignItems(HorizontalAlign.Start)
   }
@@ -2397,9 +2504,11 @@ export struct DesktopPluginsPane {
           Text(this.moreOpen ? $r('app.string.desktop_plugin_list_experimental') : $r('app.string.desktop_plugin_detail_crumb'))
             .key('desktopPluginDetailCrumb').fontSize(13).fontColor($r('sys.color.font_secondary'))
         }
-      }.key('desktopPluginDetailBack').height(28).padding(0)
+      }.key(BUNDLE_DETAIL_BACK_ID).id(BUNDLE_DETAIL_BACK_ID).height(28).padding(0)
         .accessibilityText(this.moreOpen ? $r('app.string.desktop_plugin_list_back_more') : $r('app.string.desktop_plugin_detail_back'))
-        .onClick((): void => { this.closeBundle(); })
+        .onClick((): void => { this.backFromBundleDetail(); })
+        .onKeyEvent((event: KeyEvent): boolean =>
+          this.activateOnEnter(event, (): void => { this.backFromBundleDetail(); }))
       Row({ space: 12 }) {
         Column() {
           DesktopPluginArtwork({ icon: row?.artwork ?? '', packageName: this.detailName })

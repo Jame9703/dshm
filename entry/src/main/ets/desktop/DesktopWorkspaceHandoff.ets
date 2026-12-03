@@ -335,12 +335,24 @@ export function buildDesktopWebContextScript(page: string): string {
     "  }\n" +
     "  var settings = " + desktopWebSettingsMarkerScript() + ";\n" +
     "  var schedule = " + desktopWebScheduleLocationScript() + ";\n" +
+    "  var visible = el => !!el && el.getClientRects().length > 0;\n" +
+    "  var hasAttachment = seat => {\n" +
+    "    return Array.from(seat.querySelectorAll('[role=group]')).some(rail => {\n" +
+    "      if (!visible(rail) || !rail.hasAttribute('aria-label')) return false;\n" +
+    "      var token = Array.from(rail.classList).find(c => /_rail$/i.test(c));\n" +
+    "      if (!token) return false;\n" +
+    "      var prefix = token.slice(0, token.lastIndexOf('_'));\n" +
+    "      return Array.from(rail.children).some(item => visible(item) &&\n" +
+    "        Array.from(item.classList).some(c => c === prefix + '_item'));\n" +
+    "    });\n" +
+    "  };\n" +
     "  var hasDraft = Array.from(document.querySelectorAll('[data-composer-seat]')).some(seat => {\n" +
-    "    if (!seat.getClientRects().length) return false;\n" +
+    "    if (!visible(seat)) return false;\n" +
     "    var input = seat.querySelector('[data-composer-input]');\n" +
-    "    return !!input && input.getClientRects().length > 0 &&\n" +
-    "      (input.textContent.replace(/[\\u200B\\uFEFF]/g, '').trim().length > 0 ||\n" +
-    "       !!input.querySelector('[data-composer-chip],[data-composer-quote],[data-composer-text-ref]'));\n" +
+    "    if (visible(input) &&\n" +
+    "        (input.textContent.replace(/[\\u200B\\uFEFF]/g, '').trim().length > 0 ||\n" +
+    "         !!input.querySelector('[data-composer-chip],[data-composer-quote],[data-composer-text-ref]'))) return true;\n" +
+    "    return visible(input) && hasAttachment(seat);\n" +
     "  });\n" +
     "  return JSON.stringify({ appearance: document.documentElement.getAttribute('data-ds-theme-source'), " +
     "hasDraft, selection, plugin, cordis, ancestors, settings, schedule, terminalShell });\n" +
