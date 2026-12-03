@@ -12,11 +12,15 @@ parentPort.onmessage = async (event: MessageEvents): Promise<void> => {
   const job: DirectWorkspaceWorkerJob | undefined = decodeWorkerJob(event.data);
   if (job === undefined) { return; }
   try {
-    const data: DesktopDirectWorkspaceSnapshot | undefined = await readSelectedWorkspaceInWorker(job);
-    const response: string | undefined = encodeWorkerReply(job.id, data);
+    const data: DesktopDirectWorkspaceSnapshot | undefined = await readSelectedWorkspaceInWorker(job,
+      (workspace: DesktopDirectWorkspaceSnapshot): void => {
+        const response = encodeWorkerReply(job.id, 'workspace', workspace);
+        if (response !== undefined) { parentPort.postMessage(response); }
+      });
+    const response: string | undefined = encodeWorkerReply(job.id, 'history', data);
     if (response !== undefined) { parentPort.postMessage(response); }
   } catch (_) {
-    const failed: string | undefined = encodeWorkerReply(job.id);
+    const failed: string | undefined = encodeWorkerReply(job.id, 'history');
     if (failed !== undefined) {
       try { parentPort.postMessage(failed); } catch (_) {}
     }

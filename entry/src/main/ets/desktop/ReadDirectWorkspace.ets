@@ -433,7 +433,8 @@ async function selectedWorkspaceSession(options: AuthorityWorkspaceReadOptions, 
   return { workspaceId: '', header: header };
 }
 
-export async function readDirectStartupWorkspace(options: AuthorityWorkspaceReadOptions, sessionId: string):
+export async function readDirectStartupWorkspace(options: AuthorityWorkspaceReadOptions, sessionId: string,
+  workspaceReady?: (groups: AuthorityWorkspaceGroup[]) => void):
   Promise<AuthorityWorkspaceStartupCandidate | undefined> {
   try {
     const owner: AuthorityOwnerKey = { origin: options.owner.origin, scope: options.owner.scope };
@@ -442,16 +443,21 @@ export async function readDirectStartupWorkspace(options: AuthorityWorkspaceRead
     const raw: ArrayBuffer = await options.reader.readFile(['storages', 'workspace.json'], DOMAIN_LIMIT);
     const domain: AuthorityWorkspaceBaseline = readDomain(raw);
     const directories = new Map<string, AuthorityDirectoryWitness>();
+    const groups: AuthorityWorkspaceGroup[] = [];
+    for (const item of domain.items) {
+      groups.push({ id: item.workspaceId, title: item.title, sessionIds: [] });
+    }
+    if (workspaceReady !== undefined && groups.length > 0) {
+      if (!await stillValid(options, owner, lease, directories)) { return undefined; }
+      workspaceReady(groups);
+    }
+
     let selected: AuthorityWorkspaceSelectedSession | undefined;
     try { selected = await selectedWorkspaceSession(options, domain, sessionId, directories); }
     catch (_) { /* The workspace registry can render before this session is available. */ }
     if (selected === undefined) { directories.clear(); }
-    if ((domain.items.length === 0 && selected === undefined) || !await stillValid(options, owner, lease, directories)) {
+    if ((groups.length === 0 && selected === undefined) || !await stillValid(options, owner, lease, directories)) {
       return undefined;
-    }
-    const groups: AuthorityWorkspaceGroup[] = [];
-    for (const item of domain.items) {
-      groups.push({ id: item.workspaceId, title: item.title, sessionIds: [] });
     }
     const candidate: AuthorityWorkspaceStartupCandidate = {
       groups: groups, selected: selected,

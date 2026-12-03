@@ -5,6 +5,14 @@ export const DESKTOP_DIRECT_WORKSPACE_LEASE: string = 'dshDesktopDirectWorkspace
 export const DESKTOP_DIRECT_PERSISTENCE_SOURCE: string = 'authoritative-persistence';
 export const DESKTOP_DIRECT_TRANSCRIPT_RECORD_LIMIT: number = 192;
 export const DESKTOP_DIRECT_TRANSCRIPT_RECORD_TEXT_LIMIT: number = 128 * 1024;
+export const DESKTOP_DIRECT_GATE_RETRY_MS: number = 4;
+export const DESKTOP_DIRECT_GATE_RETRIES: number = 2;
+
+export function waitDesktopDirectGate(): Promise<void> {
+  return new Promise<void>((resolve) => {
+    setTimeout((): void => { resolve(); }, DESKTOP_DIRECT_GATE_RETRY_MS);
+  });
+}
 
 export interface DesktopDirectWorkspaceSession {
   id: string;
@@ -53,7 +61,17 @@ export interface DesktopDirectWorkspaceSnapshot {
 
 export interface DesktopDirectWorkspacePublication {
   readonly value: DesktopDirectWorkspaceData;
-  readonly commit: (assign: () => boolean) => boolean;
+  readonly commit: (assign: () => boolean) => Promise<boolean>;
+}
+
+export interface DesktopDirectWorkspaceSnapshots {
+  readonly workspace: Promise<DesktopDirectWorkspaceSnapshot | undefined>;
+  readonly history: Promise<DesktopDirectWorkspaceSnapshot | undefined>;
+}
+
+export interface DesktopDirectWorkspacePublications {
+  readonly workspace: Promise<DesktopDirectWorkspacePublication | undefined>;
+  readonly history: Promise<DesktopDirectWorkspacePublication | undefined>;
 }
 
 export interface DesktopDirectWorkspaceRequest {
@@ -71,9 +89,9 @@ export interface DesktopDirectWorkspaceRequest {
  */
 export interface DesktopDirectWorkspaceAdapter {
   authorize(request: DesktopDirectWorkspaceRequest): Promise<boolean>;
-  read(request: DesktopDirectWorkspaceRequest): Promise<DesktopDirectWorkspaceSnapshot | undefined>;
+  read(request: DesktopDirectWorkspaceRequest): DesktopDirectWorkspaceSnapshots;
   publishRead(request: DesktopDirectWorkspaceRequest, authority: DesktopDirectWorkspaceAuthority,
-    assign: () => boolean): boolean;
+    assign: () => boolean): Promise<boolean>;
 }
 
 let trialReader: DesktopDirectWorkspaceAdapter | undefined = undefined;
@@ -166,7 +184,7 @@ export class DesktopDirectWorkspaceLease {
   private revoked: boolean = false;
   private used: boolean = false;
   private primedSelection: string = '';
-  private primed?: Promise<DesktopDirectWorkspacePublication | undefined>;
+  private primed?: DesktopDirectWorkspacePublications;
 
   constructor(origin: string, scope: string, context: common.Context,
     grants: Promise<string>, adapter: DesktopDirectWorkspaceAdapter) {
@@ -191,63 +209,83 @@ export class DesktopDirectWorkspaceLease {
     this.primed = this.load(selectedSession, sameLaunch);
   }
 
-  async read(selectedSession: string, sameLaunch: () => boolean):
-    Promise<DesktopDirectWorkspacePublication | undefined> {
-    if (this.used || !this.current() || !sameLaunch()) { return undefined; }
+  read(selectedSession: string, sameLaunch: () => boolean): DesktopDirectWorkspacePublications {
+    const empty: Promise<DesktopDirectWorkspacePublication | undefined> = Promise.resolve(undefined);
+    if (this.used || !this.current() || !sameLaunch()) { return { workspace: empty, history: empty }; }
     this.used = true;
     const pending = this.primed;
     this.primed = undefined;
-    if (pending !== undefined && selectedSession !== this.primedSelection) { return undefined; }
-    const publication = await (pending ?? this.load(selectedSession, sameLaunch));
+    if (pending !== undefined && selectedSession !== this.primedSelection) { return { workspace: empty, history: empty }; }
+    const reading = pending ?? this.load(selectedSession, sameLaunch);
     const current = (): boolean => this.current() && sameLaunch();
-    if (publication === undefined || !current()) { return undefined; }
-    return {
-      value: publication.value,
-      commit: (assign: () => boolean): boolean =>
-        current() && publication.commit((): boolean => current() && assign()),
+    const guard = (publication: DesktopDirectWorkspacePublication | undefined):
+      DesktopDirectWorkspacePublication | undefined => {
+      if (publication === undefined || !current()) { return undefined; }
+      const result: DesktopDirectWorkspacePublication = {
+        value: publication.value,
+        commit: async (assign: () => boolean): Promise<boolean> =>
+          current() && await publication.commit((): boolean => current() && assign()),
+      };
+      return result;
     };
+    return { workspace: reading.workspace.then(guard), history: reading.history.then(guard) };
   }
 
-  private async load(selectedSession: string, sameLaunch: () => boolean):
-    Promise<DesktopDirectWorkspacePublication | undefined> {
+  private load(selectedSession: string, sameLaunch: () => boolean): DesktopDirectWorkspacePublications {
     const current = (): boolean => this.current() && sameLaunch();
-    const selectedId: string = desktopDirectRequestedSession(selectedSession);
     const request: DesktopDirectWorkspaceRequest = {
       origin: this.origin,
       scope: this.scope,
-      selectedSessionId: selectedId,
+      selectedSessionId: desktopDirectRequestedSession(selectedSession),
       context: this.context,
       isCurrent: current,
     };
-    try {
-      if (!allRestored(await this.grants) || !current()) {
-        hilog.warn(0xD5D2, 'DSHM_DIRECT_SOURCE', 'stage=launch-or-grant-unavailable');
+    const pending = this.startRead(request);
+    const publication = async (workspace: boolean): Promise<DesktopDirectWorkspacePublication | undefined> => {
+      try {
+        const reading = await pending;
+        if (reading === undefined) { return undefined; }
+        const input = await (workspace ? reading.workspace : reading.history);
+        return await this.preparePublication(input, request);
+      } catch (_) {
         return undefined;
       }
-      if (!await this.adapter.authorize(request) || !current()) { return undefined; }
-      const input = await this.adapter.read(request);
-      if (input === undefined || !current()) { return undefined; }
-      if (input.authority.scope !== request.scope || !input.authority.generation) { return undefined; }
-      const inputDirectory = input.authority.directory;
-      const directory: DirectGrantedDirectoryReceipt | undefined = inputDirectory === undefined ? undefined :
-        { path: inputDirectory.path, stamp: inputDirectory.stamp };
-      const authority: DesktopDirectWorkspaceAuthority = {
-        scope: input.authority.scope, generation: input.authority.generation, directory: directory,
-      };
-      const value = ownedProjection(input.value, request);
-      if (value === undefined || !await this.adapter.authorize(request) || !current()) { return undefined; }
-      let used = false;
-      return {
-        value: value,
-        commit: (assign: () => boolean): boolean => {
-          if (used || !current()) { return false; }
-          used = true;
-          return this.adapter.publishRead(request, authority, (): boolean => current() && assign());
-        },
-      };
-    } catch (_) {
+    };
+    return { workspace: publication(true), history: publication(false) };
+  }
+
+  private async startRead(request: DesktopDirectWorkspaceRequest): Promise<DesktopDirectWorkspaceSnapshots | undefined> {
+    if (!allRestored(await this.grants) || !request.isCurrent()) {
+      hilog.warn(0xD5D2, 'DSHM_DIRECT_SOURCE', 'stage=launch-or-grant-unavailable');
       return undefined;
     }
+    if (!await this.adapter.authorize(request) || !request.isCurrent()) { return undefined; }
+    return this.adapter.read(request);
+  }
+
+  private async preparePublication(input: DesktopDirectWorkspaceSnapshot | undefined, request: DesktopDirectWorkspaceRequest):
+    Promise<DesktopDirectWorkspacePublication | undefined> {
+    const current = request.isCurrent;
+    if (input === undefined || !current() || input.authority.scope !== request.scope || !input.authority.generation) {
+      return undefined;
+    }
+    const inputDirectory = input.authority.directory;
+    const directory: DirectGrantedDirectoryReceipt | undefined = inputDirectory === undefined ? undefined :
+      { path: inputDirectory.path, stamp: inputDirectory.stamp };
+    const authority: DesktopDirectWorkspaceAuthority = {
+      scope: input.authority.scope, generation: input.authority.generation, directory: directory,
+    };
+    const value = ownedProjection(input.value, request);
+    if (value === undefined || !await this.adapter.authorize(request) || !current()) { return undefined; }
+    let used = false;
+    return {
+      value: value,
+      commit: async (assign: () => boolean): Promise<boolean> => {
+        if (used || !current()) { return false; }
+        used = true;
+        return this.adapter.publishRead(request, authority, (): boolean => current() && assign());
+      },
+    };
   }
 }
 

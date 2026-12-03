@@ -6,49 +6,73 @@ import { publishDesktopStorageBinding } from './DesktopStorageBindingReceipt';
 import { BundledStorageAuthority, matchesInstalledStorageAuthority } from './BundledStorageAuthority';
 import { HostStore, restoredWorkspacePickerPaths } from 'platform';
 import direct, { DirectAuthorityReadLease } from 'libdshdirect.so';
-import { DesktopDirectWorkspaceAdapter, DesktopDirectWorkspaceAuthority,
-  DesktopDirectWorkspaceRequest, DesktopDirectWorkspaceSnapshot } from './DesktopDirectWorkspaceSeed';
+import { DESKTOP_DIRECT_GATE_RETRIES, DESKTOP_DIRECT_GATE_RETRY_MS, DesktopDirectWorkspaceAdapter,
+  DesktopDirectWorkspaceAuthority, DesktopDirectWorkspaceRequest, DesktopDirectWorkspaceSnapshot,
+  DesktopDirectWorkspaceSnapshots, waitDesktopDirectGate } from './DesktopDirectWorkspaceSeed';
 import { DirectWorkspaceWorkerJob, decodeWorkerReply, encodeWorkerJob, workerReadEvidence } from './DirectWorkspaceWorkerWire';
 
 const WORKER_PATH: string = 'entry/ets/workers/DesktopDirectWorkspaceWorker.ets';
 const WAIT_MS: number = 800;
 
-function readFromWorker(job: DirectWorkspaceWorkerJob, started: number): Promise<DesktopDirectWorkspaceSnapshot | undefined> {
+function emptyWorkspaceRead(): DesktopDirectWorkspaceSnapshots {
+  const empty: Promise<DesktopDirectWorkspaceSnapshot | undefined> = Promise.resolve(undefined);
+  return { workspace: empty, history: empty };
+}
+
+function readFromWorker(job: DirectWorkspaceWorkerJob, started: number): DesktopDirectWorkspaceSnapshots {
   const input: string | undefined = encodeWorkerJob(job);
-  if (input === undefined) { return Promise.resolve(undefined); }
-  return new Promise<DesktopDirectWorkspaceSnapshot | undefined>((resolve) => {
-    let current: worker.ThreadWorker | undefined;
-    let timeout: number = -1;
-    let settled: boolean = false;
-    const finish = (result: DesktopDirectWorkspaceSnapshot | undefined): void => {
+  if (input === undefined) { return emptyWorkspaceRead(); }
+  let current: worker.ThreadWorker | undefined;
+  let timeout: number = -1;
+  let settled: boolean = false;
+  let workspaceSettled: boolean = false;
+  let resolveWorkspace = (value: DesktopDirectWorkspaceSnapshot | undefined): void => {};
+  let resolveHistory = (value: DesktopDirectWorkspaceSnapshot | undefined): void => {};
+  const workspace = new Promise<DesktopDirectWorkspaceSnapshot | undefined>((resolve) => { resolveWorkspace = resolve; });
+  const history = new Promise<DesktopDirectWorkspaceSnapshot | undefined>((resolve) => { resolveHistory = resolve; });
+  const finishWorkspace = (result: DesktopDirectWorkspaceSnapshot | undefined): void => {
+    if (workspaceSettled) { return; }
+    workspaceSettled = true;
+    resolveWorkspace(result);
+  };
+  const finish = (result: DesktopDirectWorkspaceSnapshot | undefined): void => {
+    if (settled) { return; }
+    settled = true;
+    if (timeout >= 0) { clearTimeout(timeout); }
+    try { current?.terminate(); } catch (_) {}
+    finishWorkspace(undefined);
+    resolveHistory(result);
+  };
+  const unavailable = (): void => {
+    if (!settled) { workerReadEvidence('worker-unavailable', started); }
+    finish(undefined);
+  };
+  try {
+    current = new worker.ThreadWorker(WORKER_PATH, { name: 'dsh-direct-read' });
+    current.onmessage = (event: MessageEvents): void => {
       if (settled) { return; }
-      settled = true;
-      if (timeout >= 0) { clearTimeout(timeout); }
-      try { current?.terminate(); } catch (_) {}
-      resolve(result);
+      try {
+        const reply = decodeWorkerReply(event.data, job);
+        if (reply === undefined) { unavailable(); }
+        else if (reply.phase === 'workspace') { finishWorkspace(reply.snapshot); }
+        else { finish(reply.snapshot); }
+      } catch (_) {
+        unavailable();
+      }
     };
-    const unavailable = (): void => {
-      if (!settled) { workerReadEvidence('worker-unavailable', started); }
+    current.onmessageerror = unavailable;
+    current.onAllErrors = unavailable;
+    current.onerror = unavailable;
+    current.onexit = unavailable;
+    timeout = setTimeout((): void => {
+      workerReadEvidence('worker-timeout', started);
       finish(undefined);
-    };
-    try {
-      current = new worker.ThreadWorker(WORKER_PATH, { name: 'dsh-direct-read' });
-      current.onmessage = (event: MessageEvents): void => {
-        try { finish(decodeWorkerReply(event.data, job)); } catch (_) { unavailable(); }
-      };
-      current.onmessageerror = unavailable;
-      current.onAllErrors = unavailable;
-      current.onerror = unavailable;
-      current.onexit = unavailable;
-      timeout = setTimeout((): void => {
-        workerReadEvidence('worker-timeout', started);
-        finish(undefined);
-      }, WAIT_MS);
-      current.postMessage(input);
-    } catch (_) {
-      unavailable();
-    }
-  });
+    }, WAIT_MS);
+    current.postMessage(input);
+  } catch (_) {
+    unavailable();
+  }
+  return { workspace: workspace, history: history };
 }
 
 export class DesktopDirectWorkspaceTrial implements DesktopDirectWorkspaceAdapter {
@@ -57,6 +81,8 @@ export class DesktopDirectWorkspaceTrial implements DesktopDirectWorkspaceAdapte
   private readonly capability: BundledStorageAuthority;
   private readonly binding: DesktopStartupStorageBinding;
   private readEpoch: number = 0;
+  private readonly readIds: WeakMap<DesktopDirectWorkspaceRequest, number> = new WeakMap();
+  private publicationDeadline: number = 0;
 
   constructor(context: common.UIAbilityContext, scope: string, capability: BundledStorageAuthority,
     binding: DesktopStartupStorageBinding) {
@@ -75,50 +101,74 @@ export class DesktopDirectWorkspaceTrial implements DesktopDirectWorkspaceAdapte
     return this.currentOwner(request);
   }
 
-  async read(request: DesktopDirectWorkspaceRequest): Promise<DesktopDirectWorkspaceSnapshot | undefined> {
+  read(request: DesktopDirectWorkspaceRequest): DesktopDirectWorkspaceSnapshots {
     const started: number = Date.now();
     const id: number = ++this.readEpoch;
     try {
-      if (!this.currentOwner(request)) { return undefined; }
+      if (!this.currentOwner(request)) { return emptyWorkspaceRead(); }
       const home: string = new CoreStore(this.scope).homeDir();
       const job: DirectWorkspaceWorkerJob = { id: id, origin: request.origin, scope: request.scope,
         home: home, appFiles: this.context.filesDir, sessionId: request.selectedSessionId,
         grantPaths: restoredWorkspacePickerPaths(this.context), compression: this.binding.receipt.encoding };
+      this.readIds.set(request, id);
+      this.publicationDeadline = started + WAIT_MS;
       workerReadEvidence('worker-dispatched', started);
-      const result: DesktopDirectWorkspaceSnapshot | undefined = await readFromWorker(job, started);
-      if (result === undefined || id !== this.readEpoch || !this.currentOwner(request) ||
-        request.selectedSessionId !== job.sessionId) {
-        return undefined;
-      }
-
-      workerReadEvidence('worker-confirmed', started, result.value.groups.length, result.value.messages.length);
-      return result;
+      const reading = readFromWorker(job, started);
+      const check = (result: DesktopDirectWorkspaceSnapshot | undefined, stage: string):
+        DesktopDirectWorkspaceSnapshot | undefined => {
+        if (result === undefined || id !== this.readEpoch || !this.currentOwner(request) ||
+          request.selectedSessionId !== job.sessionId) { return undefined; }
+        workerReadEvidence(stage, started, result.value.groups.length, result.value.messages.length);
+        return result;
+      };
+      return {
+        workspace: reading.workspace.then((result: DesktopDirectWorkspaceSnapshot | undefined):
+          DesktopDirectWorkspaceSnapshot | undefined => check(result, 'worker-workspace-confirmed')),
+        history: reading.history.then((result: DesktopDirectWorkspaceSnapshot | undefined):
+          DesktopDirectWorkspaceSnapshot | undefined => check(result, 'worker-confirmed')),
+      };
     } catch (_) {
-      return undefined;
+      return emptyWorkspaceRead();
     }
   }
-  publishRead(request: DesktopDirectWorkspaceRequest, authority: DesktopDirectWorkspaceAuthority,
-    assign: () => boolean): boolean {
+  async publishRead(request: DesktopDirectWorkspaceRequest, authority: DesktopDirectWorkspaceAuthority,
+    assign: () => boolean): Promise<boolean> {
     const started: number = Date.now();
+    const deadline = this.publicationDeadline;
     try {
-      if (authority.scope !== request.scope || !authority.generation || !request.isCurrent()) { return false; }
+      if (authority.scope !== request.scope || !authority.generation) { return false; }
       const directory = authority.directory;
-      if (directory !== undefined && !restoredWorkspacePickerPaths(this.context).includes(directory.path)) { return false; }
       const home: string = new CoreStore(this.scope).homeDir();
-      return publishDesktopStorageBinding(home, this.binding.receipt, (): boolean => {
-        const permit: DirectAuthorityReadLease | undefined = direct.tryAcquireDirectAuthorityRead(home, authority.generation);
-        if (permit === undefined) {
+      let retries: number = 0;
+      while (this.readIds.get(request) === this.readEpoch && this.currentOwner(request)) {
+        if (directory !== undefined && !restoredWorkspacePickerPaths(this.context).includes(directory.path)) {
+          return false;
+        }
+        let gateUnavailable: boolean = false;
+        const committed = publishDesktopStorageBinding(home, this.binding.receipt, (): boolean => {
+          const permit: DirectAuthorityReadLease | undefined = direct.tryAcquireDirectAuthorityRead(home, authority.generation);
+          if (permit === undefined) {
+            gateUnavailable = true;
+            return false;
+          }
+          try {
+            return permit.generation === authority.generation && this.currentOwner(request) &&
+              matchesInstalledStorageAuthority(this.scope, this.capability) && this.binding.stillCurrent() &&
+              (directory === undefined || direct.stampDirectGrantedDirectory(directory.path) === directory.stamp) && assign();
+          } finally {
+            direct.closeDirectAuthorityRead(permit.handle);
+          }
+        });
+        if (committed || !gateUnavailable) { return committed; }
+        if (retries >= DESKTOP_DIRECT_GATE_RETRIES || Date.now() + DESKTOP_DIRECT_GATE_RETRY_MS >= deadline) {
           workerReadEvidence('worker-publication-declined', started);
           return false;
         }
-        try {
-          return permit.generation === authority.generation && this.currentOwner(request) &&
-            matchesInstalledStorageAuthority(this.scope, this.capability) && this.binding.stillCurrent() &&
-            (directory === undefined || direct.stampDirectGrantedDirectory(directory.path) === directory.stamp) && assign();
-        } finally {
-          direct.closeDirectAuthorityRead(permit.handle);
-        }
-      });
+        retries++;
+        await waitDesktopDirectGate();
+        if (Date.now() >= deadline) { return false; }
+      }
+      return false;
     } catch (_) {
       return false;
     }

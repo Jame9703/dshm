@@ -1,6 +1,6 @@
 import { KeyCode } from '@kit.InputKit';
 import { common } from '@kit.AbilityKit';
-import { ComponentContent, LengthMetrics, window } from '@kit.ArkUI';
+import { ComponentContent, FrameCallback, LengthMetrics, window } from '@kit.ArkUI';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { i18n } from '@kit.LocalizationKit';
 import { image } from '@kit.ImageKit';
@@ -213,6 +213,17 @@ interface DesktopDirectWorkspaceBodyHandoff {
   painted: boolean;
 }
 
+class DesktopDirectPositionFrame extends FrameCallback {
+  private readonly task: () => void;
+
+  constructor(task: () => void) {
+    super();
+    this.task = task;
+  }
+
+  onFrame(_frameTimeInNano: number): void { this.task(); }
+}
+
 class DesktopDirectConversationPosition {
   readonly scroller: Scroller = new Scroller();
   readonly initialOffset?: number;
@@ -221,10 +232,6 @@ class DesktopDirectConversationPosition {
   started: boolean = false;
 
   constructor(initialOffset?: number) { this.initialOffset = initialOffset; }
-
-  tail(): number { return Math.max(0, this.contentHeight - this.viewportHeight); }
-
-  target(): number { return Math.min(this.tail(), this.initialOffset ?? this.tail()); }
 }
 
 interface DesktopDockTabTarget {
@@ -391,6 +398,7 @@ struct DesktopWorkspace {
   private directWorkspaceTicket: number = 0;
   private directWorkspaceEpoch: DesktopDirectWorkspaceEpoch = new DesktopDirectWorkspaceEpoch();
   private directWorkspaceRead?: DesktopDirectWorkspaceData;
+  private directWorkspaceSelection: string = '';
   private directWorkspaceReadLease?: DesktopDirectWorkspaceLease;
   private directWorkspaceTakeover?: DesktopDirectWorkspaceBodyHandoff;
   private directWorkspaceHandoffTimer: number = -1;
@@ -1403,6 +1411,7 @@ struct DesktopWorkspace {
 
   private clearDirectWorkspacePreview(): void {
     this.directWorkspacePreview = undefined;
+    this.directWorkspaceSelection = '';
     this.directWorkspaceTranscript = undefined;
     this.directWorkspaceExpansion = undefined;
     this.directConversationPosition = undefined;
@@ -1448,8 +1457,11 @@ struct DesktopWorkspace {
     const current = (): boolean => this.directWorkspaceEpoch.current(lease, token) && !this.ready &&
       this.nativeSelectionVersion === version && this.directWorkspaceScopeCurrent(lease) &&
       this.localResumeRequestedSession.length === 0;
-    lease.read(selected, current).then((publication: DesktopDirectWorkspacePublication | undefined): void => {
-      if (publication === undefined || !current() || readDesktopWorkspaceSelection(context, lease.origin) !== selected) { return; }
+    let workspacePublished: boolean = false;
+    let historyPublished: boolean = false;
+    const publish = async (publication: DesktopDirectWorkspacePublication | undefined): Promise<void> => {
+      if (publication === undefined || historyPublished || !current() ||
+        readDesktopWorkspaceSelection(context, lease.origin) !== selected) { return; }
       const value: DesktopDirectWorkspaceData = publication.value;
       const groups: DesktopWorkspaceResumeGroup[] = value.groups.map((group: DesktopDirectWorkspaceGroup):
         DesktopWorkspaceResumeGroup => {
@@ -1463,25 +1475,36 @@ struct DesktopWorkspace {
         [] : value.messages.map((row: DesktopDirectWorkspaceMessage): DesktopWorkspaceResumeMessage => {
           return { id: row.id, user: row.user, text: row.text };
         });
+      const hasHistory = value.sessionId.length > 0;
+      if (hasHistory && messages.length === 0) { return; }
       const preview: DesktopWorkspaceResumeSnapshot = {
         version: 2, origin: value.origin, scope: value.scope, workspaceId: value.workspaceId, sessionId: value.sessionId,
         groups: groups, messages: messages,
       };
-      if (!publication.commit((): boolean => {
+      if (!await publication.commit((): boolean => {
+        if (historyPublished || !current() || readDesktopWorkspaceSelection(context, lease.origin) !== selected) {
+          return false;
+        }
+        historyPublished = hasHistory;
         this.directWorkspaceReadLease = lease;
         this.directWorkspaceRead = value;
+        this.directWorkspaceSelection = selected;
         this.directWorkspaceExpansion = transcript === undefined ? undefined : new DesktopDirectTranscriptExpansion();
         this.directWorkspaceTranscript = transcript;
-        this.directConversationPosition = new DesktopDirectConversationPosition();
+        this.directConversationPosition = hasHistory ? new DesktopDirectConversationPosition() : undefined;
         this.directConversationVisible = false;
         this.directWorkspacePreview = preview;
         return true;
       })) { return; }
-      this.directWorkspaceEvidence('workspace-model');
-      if (preview.sessionId.length > 0 && preview.messages.length > 0) {
-        this.directWorkspaceEvidence('conversation-model');
+      if (!workspacePublished) {
+        workspacePublished = true;
+        this.directWorkspaceEvidence('workspace-model');
       }
-    }).catch((): void => {});
+      if (hasHistory) { this.directWorkspaceEvidence('conversation-model'); }
+    };
+    const reading = lease.read(selected, current);
+    reading.workspace.then(publish).catch((): void => {});
+    reading.history.then(publish).catch((): void => {});
   }
 
   private canShowDirectWorkspaceRead(): boolean {
@@ -1572,48 +1595,82 @@ struct DesktopWorkspace {
       !(handoff ? this.directHandoffVisible : this.directConversationVisible);
   }
 
-  private observeDirectPreviewSize(area: Area, handoff: boolean, viewport: boolean): void {
-    const position = this.directPreviewPosition(handoff);
+  private observeDirectPreviewSize(position: DesktopDirectConversationPosition, area: Area, handoff: boolean,
+    viewport: boolean): void {
     const height = Number(area.height);
-    if (position === undefined || !Number.isFinite(height) || height <= 0 ||
-      !this.directPreviewPositionCurrent(position, handoff)) { return; }
+    if (!Number.isFinite(height) || height <= 0 || !this.directPreviewPositionCurrent(position, handoff)) { return; }
     if (viewport) { position.viewportHeight = height; }
     else { position.contentHeight = height; }
-    if (position.started || position.viewportHeight <= 0 || position.contentHeight <= 0) { return; }
+    if (position.started) {
+      this.acknowledgeDirectPreviewScroll(position, handoff);
+      return;
+    }
+    if (position.viewportHeight <= 0 || position.contentHeight <= 0) { return; }
     position.started = true;
-    this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
-      if (!this.directPreviewPositionCurrent(position, handoff)) { position.started = false; return; }
-      const offset = position.scroller.currentOffset().yOffset;
-      const targetOffset = position.target();
-      if (Math.abs(offset - targetOffset) <= 1) {
-        this.revealDirectPreview(position, handoff, true);
-        return;
+    this.confirmDirectPreviewPosition(position, handoff, 2, true);
+  }
+
+  private postDirectPreviewFrame(position: DesktopDirectConversationPosition, handoff: boolean, callback: FrameCallback): void {
+    // Request the next frame from the task queue, outside the active frame callback.
+    setTimeout((): void => {
+      if (this.directPreviewPositionCurrent(position, handoff)) {
+        this.getUIContext().postFrameCallback(callback);
       }
-      position.scroller.scrollTo({ xOffset: 0, yOffset: targetOffset, animation: false });
-      this.confirmDirectPreviewPosition(position, handoff, 2);
-    }));
+    }, 0);
+  }
+
+  private directPreviewPositionReached(position: DesktopDirectConversationPosition, offset: number): boolean {
+    const anchor = position.initialOffset;
+    return Number.isFinite(offset) && (anchor === undefined ? position.scroller.isAtEnd() :
+      Math.abs(offset - anchor) <= 1 || (offset < anchor && position.scroller.isAtEnd()));
+  }
+
+  private directPreviewRevealed(handoff: boolean): boolean {
+    return handoff ? this.directHandoffVisible : this.directConversationVisible;
+  }
+
+  private acknowledgeDirectPreviewScroll(position: DesktopDirectConversationPosition, handoff: boolean): void {
+    if (!position.started || this.directPreviewRevealed(handoff) ||
+      !this.directPreviewPositionCurrent(position, handoff)) { return; }
+    const offset = position.scroller.offset()?.yOffset;
+    if (offset !== undefined && this.directPreviewPositionReached(position, offset)) {
+      this.revealDirectPreview(position, handoff, true);
+    }
   }
 
   private confirmDirectPreviewPosition(position: DesktopDirectConversationPosition, handoff: boolean,
-    remainingFrames: number): void {
-    this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
-      if (!this.directPreviewPositionCurrent(position, handoff)) { position.started = false; return; }
-      const reached = Math.abs(position.scroller.currentOffset().yOffset - position.target()) <= 1;
-      if (!reached && remainingFrames > 0) {
-        this.confirmDirectPreviewPosition(position, handoff, remainingFrames - 1);
+    remainingFrames: number, canMove: boolean): void {
+    this.postDirectPreviewFrame(position, handoff, new DesktopDirectPositionFrame((): void => {
+      if (this.directPreviewRevealed(handoff) || !this.directPreviewPositionCurrent(position, handoff)) { return; }
+      const offset = position.scroller.offset()?.yOffset;
+      if (offset !== undefined && this.directPreviewPositionReached(position, offset)) {
+        this.revealDirectPreview(position, handoff, true);
         return;
       }
-      this.revealDirectPreview(position, handoff, reached);
+      if (canMove && offset !== undefined && Number.isFinite(offset)) {
+        // The native range is authoritative. Without a reader anchor, clamp at the actual end.
+        try {
+          position.scroller.scrollTo({ xOffset: 0, yOffset: position.initialOffset ?? position.contentHeight,
+            animation: false, canOverScroll: false });
+        } catch (_) {}
+        this.confirmDirectPreviewPosition(position, handoff, 2, false);
+      } else if (remainingFrames > 0) {
+        this.confirmDirectPreviewPosition(position, handoff, remainingFrames - 1, canMove);
+      } else {
+        this.revealDirectPreview(position, handoff, false);
+      }
     }));
   }
 
   private revealDirectPreview(position: DesktopDirectConversationPosition, handoff: boolean, reached: boolean): void {
+    if (this.directPreviewRevealed(handoff)) { return; }
     if (handoff) { this.directHandoffVisible = true; }
     else { this.directConversationVisible = true; }
     if (!reached) { return; }
     this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
-      if (!this.directPreviewPositionCurrent(position, handoff) ||
-        !(Math.abs(position.scroller.currentOffset().yOffset - position.target()) <= 1)) { return; }
+      if (!this.directPreviewPositionCurrent(position, handoff)) { return; }
+      const offset = position.scroller.offset()?.yOffset;
+      if (offset === undefined || !this.directPreviewPositionReached(position, offset)) { return; }
       if (handoff) {
         const takeover = this.directWorkspaceTakeover;
         if (takeover !== undefined && !takeover.painted) {
@@ -1630,8 +1687,9 @@ struct DesktopWorkspace {
   private directPreviewReaderOffset(): number | undefined {
     const position = this.directConversationPosition;
     if (position === undefined || !this.directConversationVisible) { return undefined; }
-    const offset = position.scroller.currentOffset().yOffset;
-    return Number.isFinite(offset) && offset < position.tail() - 1 ? Math.max(0, offset) : undefined;
+    const offset = position.scroller.offset()?.yOffset;
+    return offset !== undefined && Number.isFinite(offset) && !position.scroller.isAtEnd() ?
+      Math.max(0, offset) : undefined;
   }
 
   private reconcileDirectWorkspaceRead(snapshot: DesktopWorkspaceSnapshot): void {
@@ -1705,6 +1763,15 @@ struct DesktopWorkspace {
       desktopDirectTranscriptDetailsMatch(directTranscript, snapshot.transcript);
     this.directWorkspaceEvidence(index === observed.messages.length && detailsMatch ?
       'host-session-body-match' : 'host-session-body-changed');
+  }
+
+  private keepCachedDirectWorkspaceConversation(workspace: DesktopWorkspaceResumeSnapshot,
+    cached: DesktopWorkspaceResumeSnapshot): boolean {
+    return !workspace.sessionId && workspace.messages.length === 0 && cached.messages.length > 0 &&
+      cached.scope === workspace.scope && cached.origin === workspace.origin && cached.sessionId.length > 0 &&
+      cached.sessionId === this.directWorkspaceSelection &&
+      (!this.localResumeRequestedSession || this.localResumeRequestedSession === cached.sessionId) &&
+      this.canShowLocalWorkspaceResumeSnapshot(cached);
   }
 
   private canShowLocalWorkspaceResume(): boolean {
@@ -7600,7 +7667,7 @@ struct DesktopWorkspace {
   private SessionContent() {
     Row() {
       if (this.directWorkspacePreview !== undefined && this.canShowDirectWorkspaceBodyHandoff()) {
-        this.LocalWorkspaceResumeConversation(this.directWorkspacePreview, true, true)
+        this.LocalWorkspaceResumeConversation(this.directWorkspacePreview, true, true, this.directHandoffPosition)
       } else if (this.sessionId.length > 0) {
         DesktopConversationPane({
           settledLinkFocusOwner: this.pageActive && this.pageVisible && this.panel === 'session' &&
@@ -9093,14 +9160,21 @@ struct DesktopWorkspace {
         .onAreaChange((_previous: Area, area: Area): void => {
           if (direct) { this.measureDirectWorkspaceRead(area); } else { this.localResumeMeasured(area, false); }
         })
-      this.LocalWorkspaceResumeConversation(snapshot, direct)
+      if (direct && this.localWorkspaceResume !== undefined &&
+        this.keepCachedDirectWorkspaceConversation(snapshot, this.localWorkspaceResume)) {
+        this.LocalWorkspaceResumeConversation(this.localWorkspaceResume, false)
+      } else if (direct && snapshot.sessionId.length > 0 && snapshot.messages.length > 0) {
+        this.LocalWorkspaceResumeConversation(snapshot, true, false, this.directConversationPosition)
+      } else {
+        this.LocalWorkspaceResumeConversation(snapshot, false)
+      }
     }.key(direct ? 'desktopDirectWorkspaceReadOnly' : 'desktopWorkspaceResumePreview').width('100%').layoutWeight(1)
   }
 
   @Builder
   private LocalWorkspaceResumeConversation(snapshot: DesktopWorkspaceResumeSnapshot, direct: boolean,
-    handoff: boolean = false) {
-    Scroll(direct ? this.directPreviewPosition(handoff)?.scroller : undefined) {
+    handoff: boolean = false, position?: DesktopDirectConversationPosition) {
+    Scroll(position?.scroller) {
       Column({ space: 14 }) {
         Row({ space: 8 }) {
           Text($r('app.string.desktop_experiment_loading')).key('desktopWorkspaceResumeSyncStatus')
@@ -9139,15 +9213,18 @@ struct DesktopWorkspace {
         }
       }.width('100%').constraintSize({ maxWidth: 712 }).padding(20).alignItems(HorizontalAlign.Start)
         .onAreaChange((_previous: Area, area: Area): void => {
-          if (direct) { this.observeDirectPreviewSize(area, handoff, false); }
+          if (position !== undefined) { this.observeDirectPreviewSize(position, area, handoff, false); }
         })
-    }.key(handoff ? 'desktopDirectConversationHandoff' : 'desktopWorkspaceResumeBody')
+    }.key(handoff ? 'desktopDirectConversationHandoff' : direct ? 'desktopDirectConversationBody' : 'desktopWorkspaceResumeBody')
       .layoutWeight(1).height('100%').align(Alignment.Top).scrollBar(BarState.Auto)
       .opacity(this.directPreviewPlacing(snapshot, direct, handoff) ? 0 : 1)
       .accessibilityLevel(this.directPreviewPlacing(snapshot, direct, handoff) ? 'no-hide-descendants' : 'auto')
       .hitTestBehavior(this.directPreviewPlacing(snapshot, direct, handoff) ? HitTestMode.None : HitTestMode.Default)
+      .onDidScroll((): void => {
+        if (position !== undefined) { this.acknowledgeDirectPreviewScroll(position, handoff); }
+      })
       .onAreaChange((_previous: Area, area: Area): void => {
-        if (direct) { this.observeDirectPreviewSize(area, handoff, true); }
+        if (position !== undefined) { this.observeDirectPreviewSize(position, area, handoff, true); }
       })
   }
 
@@ -9156,7 +9233,10 @@ struct DesktopWorkspace {
       Stack({ alignContent: Alignment.Bottom }) {
         Column() {
           this.TopBar()
-          if (this.directWorkspacePreview !== undefined && this.canShowDirectWorkspaceRead()) {
+          if (this.directWorkspacePreview !== undefined && this.directWorkspacePreview.messages.length > 0 &&
+            this.canShowDirectWorkspaceRead()) {
+            this.LocalWorkspaceResumeView(this.directWorkspacePreview, true)
+          } else if (this.directWorkspacePreview !== undefined && this.canShowDirectWorkspaceRead()) {
             this.LocalWorkspaceResumeView(this.directWorkspacePreview, true)
           } else if (this.localWorkspaceResume !== undefined &&
             this.canShowLocalWorkspaceResume()) {

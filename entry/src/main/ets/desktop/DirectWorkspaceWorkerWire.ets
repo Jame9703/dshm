@@ -26,8 +26,16 @@ export interface DirectWorkspaceWorkerJob {
   compression: AuthoritySessionCompression;
 }
 
+export type DirectWorkspaceWorkerPhase = 'workspace' | 'history';
+
+export interface DirectWorkspaceWorkerStage {
+  phase: DirectWorkspaceWorkerPhase;
+  snapshot?: DesktopDirectWorkspaceSnapshot;
+}
+
 interface DirectWorkspaceWorkerReply {
   id: number;
+  phase: DirectWorkspaceWorkerPhase;
   scope?: string;
   generation?: string;
   directory?: DirectGrantedDirectoryReceipt;
@@ -71,19 +79,20 @@ export function decodeWorkerJob(value: Object): DirectWorkspaceWorkerJob | undef
     grantPaths: grantPaths, compression: compression };
 }
 
-export function encodeWorkerReply(id: number, snapshot?: DesktopDirectWorkspaceSnapshot): string | undefined {
+export function encodeWorkerReply(id: number, phase: DirectWorkspaceWorkerPhase,
+  snapshot?: DesktopDirectWorkspaceSnapshot): string | undefined {
   if (snapshot === undefined || !snapshot.authority.generation || snapshot.authority.scope !== snapshot.value.scope) {
-    const failed: DirectWorkspaceWorkerReply = { id: id };
+    const failed: DirectWorkspaceWorkerReply = { id: id, phase: phase };
     return stringifyJson(failed);
   }
   const proof = snapshot.authority.directory;
   const directory: DirectGrantedDirectoryReceipt | undefined = proof === undefined ? undefined :
     { path: proof.path, stamp: proof.stamp };
-  const response: DirectWorkspaceWorkerReply = { id: id, scope: snapshot.authority.scope,
+  const response: DirectWorkspaceWorkerReply = { id: id, phase: phase, scope: snapshot.authority.scope,
     generation: snapshot.authority.generation, directory: directory, result: snapshot.value };
   const text: string | undefined = stringifyJson(response);
   if (text !== undefined && text.length <= REPLY_LIMIT) { return text; }
-  const failed: DirectWorkspaceWorkerReply = { id: id };
+  const failed: DirectWorkspaceWorkerReply = { id: id, phase: phase };
   return stringifyJson(failed);
 }
 
@@ -115,13 +124,21 @@ function validTranscriptRecords(records: Object[]): boolean {
     text.length <= DESKTOP_DIRECT_TRANSCRIPT_RECORD_TEXT_LIMIT;
 }
 
-export function decodeWorkerReply(value: Object, job: DirectWorkspaceWorkerJob):
-  DesktopDirectWorkspaceSnapshot | undefined {
+export function decodeWorkerReply(value: Object, job: DirectWorkspaceWorkerJob): DirectWorkspaceWorkerStage | undefined {
   if (typeof value !== 'string' || value.length > REPLY_LIMIT) { return undefined; }
   const envelope: Object | undefined = parseJson(value);
+  const phase = getString(envelope, 'phase');
+  if (envelope === undefined || getNumber(envelope, 'id') !== job.id ||
+    (phase !== 'workspace' && phase !== 'history')) { return undefined; }
+  const snapshot = decodeWorkerSnapshot(envelope, job, phase);
+  return { phase: phase, snapshot: snapshot };
+}
+
+function decodeWorkerSnapshot(envelope: Object, job: DirectWorkspaceWorkerJob, phase: DirectWorkspaceWorkerPhase):
+  DesktopDirectWorkspaceSnapshot | undefined {
   const data: Object | undefined = getRecord(envelope, 'result');
   const generation: string | undefined = getString(envelope, 'generation');
-  if (!generation || getString(envelope, 'scope') !== job.scope || getNumber(envelope, 'id') !== job.id ||
+  if (!generation || getString(envelope, 'scope') !== job.scope ||
     getString(data, 'source') !== DESKTOP_DIRECT_PERSISTENCE_SOURCE || getBoolean(data, 'fencedRead') !== true ||
     getString(data, 'origin') !== job.origin || getString(data, 'scope') !== job.scope) {
     return undefined;
@@ -131,6 +148,7 @@ export function decodeWorkerReply(value: Object, job: DirectWorkspaceWorkerJob):
   const rawGroups: Object[] | undefined = getArray(data, 'groups');
   const rawMessages: Object[] | undefined = getArray(data, 'messages');
   if (workspaceId === undefined || sessionId === undefined || rawGroups === undefined || rawMessages === undefined ||
+    (phase === 'workspace' ? sessionId.length > 0 : !sessionId) ||
     (sessionId ? sessionId !== job.sessionId : workspaceId.length > 0) ||
     (rawMessages.length > 0) !== (sessionId.length > 0)) {
     return undefined;

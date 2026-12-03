@@ -1,10 +1,11 @@
 import direct, { DirectAuthorityReadLease, DirectEntry, DirectListing, DirectRead, DirectSessionDirectoryProbe,
   DurableDecodedFrames } from 'libdshdirect.so';
 import { AuthorityCwdResolver, AuthorityDirectoryWitness, AuthorityEntry, AuthorityEntryKind, AuthorityFileReader,
-  AuthorityOwnerKey, AuthorityOwnerLease, AuthorityStartupFence, AuthorityWorkspaceReadOptions,
+  AuthorityOwnerKey, AuthorityOwnerLease, AuthorityStartupFence, AuthorityWorkspaceGroup, AuthorityWorkspaceReadOptions,
   AuthorityWorkspaceSelectedSession, AuthorityWorkspaceStartupCandidate, AuthorityZstdDecoder } from './AuthorityWorkspaceBinding';
-import { DESKTOP_DIRECT_PERSISTENCE_SOURCE, DirectGrantedDirectoryReceipt, DesktopDirectWorkspaceAuthority, DesktopDirectWorkspaceData, DesktopDirectWorkspaceGroup,
-  DesktopDirectWorkspaceSession, DesktopDirectWorkspaceSnapshot } from './DesktopDirectWorkspaceSeed';
+import { DESKTOP_DIRECT_GATE_RETRIES, DESKTOP_DIRECT_PERSISTENCE_SOURCE, DirectGrantedDirectoryReceipt,
+  DesktopDirectWorkspaceAuthority, DesktopDirectWorkspaceData, DesktopDirectWorkspaceGroup,
+  DesktopDirectWorkspaceSession, DesktopDirectWorkspaceSnapshot, waitDesktopDirectGate } from './DesktopDirectWorkspaceSeed';
 import { readDirectStartupWorkspace } from './ReadDirectWorkspace';
 import { DirectSessionDecodedBytes, DirectSessionReadResult, readDirectSession } from './ReadDirectSession';
 import { DirectWorkspaceWorkerJob, workerReadEvidence } from './DirectWorkspaceWorkerWire';
@@ -96,6 +97,7 @@ class TrialFileReader implements AuthorityFileReader {
 class TrialAuthorityFence implements AuthorityStartupFence {
   private readonly home: string;
   private active?: AuthorityOwnerLease;
+  private historyRetries: number = 0;
 
   constructor(home: string) { this.home = home; }
 
@@ -119,8 +121,18 @@ class TrialAuthorityFence implements AuthorityStartupFence {
   }
 
   async isCurrent(lease: AuthorityOwnerLease): Promise<boolean> {
-    return this.active === lease && this.generation(lease.generation) === lease.generation;
+    if (this.active !== lease) { return false; }
+    // The published workspace can be committing on the main thread's exclusive reader gate.
+    while (this.generation(lease.generation) !== lease.generation) {
+      if (this.historyRetries <= 0) { return false; }
+      this.historyRetries--;
+      await waitDesktopDirectGate();
+      if (this.active !== lease) { return false; }
+    }
+    return true;
   }
+
+  workspacePublished(): void { this.historyRetries = DESKTOP_DIRECT_GATE_RETRIES; }
 
   capturedGeneration(): string | undefined { return this.active?.generation; }
 }
@@ -212,7 +224,16 @@ function decodeSession(input: ArrayBuffer, maximum: number): DirectSessionDecode
   return { data: decoded.data, firstFrameBytes: decoded.firstFrameBytes };
 }
 
-export async function readSelectedWorkspaceInWorker(job: DirectWorkspaceWorkerJob):
+function directWorkspaceGroups(input: AuthorityWorkspaceGroup[]): DesktopDirectWorkspaceGroup[] {
+  const groups: DesktopDirectWorkspaceGroup[] = [];
+  for (const group of input) {
+    groups.push({ id: group.id, title: group.title, sessions: [] });
+  }
+  return groups;
+}
+
+export async function readSelectedWorkspaceInWorker(job: DirectWorkspaceWorkerJob,
+  workspaceReady?: (snapshot: DesktopDirectWorkspaceSnapshot) => void):
   Promise<DesktopDirectWorkspaceSnapshot | undefined> {
   const started: number = Date.now();
   workerReadEvidence('read-begin', started);
@@ -230,7 +251,21 @@ export async function readSelectedWorkspaceInWorker(job: DirectWorkspaceWorkerJo
       owner: owner, fence: fence, reader: reader,
       cwdResolver: cwd, compression: job.compression, decoder: new TrialWorkspaceDecoder(),
     };
-    const candidate: AuthorityWorkspaceStartupCandidate | undefined = await readDirectStartupWorkspace(options, job.sessionId);
+    const publishWorkspace = (registry: AuthorityWorkspaceGroup[]): void => {
+      const generation = fence.capturedGeneration();
+      if (workspaceReady === undefined || generation === undefined) { return; }
+      const value: DesktopDirectWorkspaceData = {
+        source: DESKTOP_DIRECT_PERSISTENCE_SOURCE, fencedRead: true, origin: job.origin, scope: job.scope,
+        workspaceId: '', sessionId: '', groups: directWorkspaceGroups(registry), messages: [],
+      };
+      const authority: DesktopDirectWorkspaceAuthority = { scope: job.scope, generation: generation };
+      const workspace: DesktopDirectWorkspaceSnapshot = { value: value, authority: authority };
+      workerReadEvidence('workspace-confirmed', started, value.groups.length);
+      workspaceReady(workspace);
+      fence.workspacePublished();
+    };
+    const candidate: AuthorityWorkspaceStartupCandidate | undefined = await readDirectStartupWorkspace(options, job.sessionId,
+      workspaceReady === undefined ? undefined : publishWorkspace);
     if (candidate === undefined) {
       workerReadEvidence(fence.capturedGeneration() === undefined ? 'writer-authority-unavailable' : 'workspace-declined', started);
       return undefined;
@@ -238,10 +273,7 @@ export async function readSelectedWorkspaceInWorker(job: DirectWorkspaceWorkerJo
     const selected: AuthorityWorkspaceSelectedSession | undefined = candidate.selected;
     const session: DirectSessionReadResult | undefined =
       selected === undefined ? undefined : await readDirectSession(reader, selected.header, decodeSession);
-    const groups: DesktopDirectWorkspaceGroup[] = [];
-    for (const group of candidate.groups) {
-      groups.push({ id: group.id, title: group.title, sessions: [] });
-    }
+    const groups = directWorkspaceGroups(candidate.groups);
 
     let workspaceId: string = '';
     let sessionId: string = '';
@@ -260,7 +292,7 @@ export async function readSelectedWorkspaceInWorker(job: DirectWorkspaceWorkerJo
     } else if (selected !== undefined) {
       workerReadEvidence('session-declined', started);
     }
-    if (groups.length === 0) { return undefined; }
+    if (groups.length === 0 || (!sessionId && workspaceReady !== undefined)) { return undefined; }
     // Recheck all workspace, session and directory witnesses inside the worker's native environment.
     const generation = fence.capturedGeneration();
     if (generation === undefined || !await candidate.confirm()) {
