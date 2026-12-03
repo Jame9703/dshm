@@ -62,6 +62,9 @@ import { DesktopStartupStorageBinding, DesktopStorageBindingPolicy, readBundledS
   readDesktopStartupStorageBinding } from '../desktop/DesktopStorageBindingAuthority';
 import { BundledStorageAuthority, readBundledStorageAuthority, verifiesBundledStorageWriters }
   from '../desktop/BundledStorageAuthority';
+// 桌面强制 MAIN 启动的窗口级交付契约（冷/热两条路径共用，见 deliverNativeDesktopMainLaunch / onWindowStageCreate）
+import { DESKTOP_LAUNCH_REQUEST_KEY, encodeDesktopLaunchRequest, validateDesktopLaunch }
+  from '../desktop/DesktopLaunchRoute';
 // 系统托盘（PC 顶栏 / 托盘区状态图标）：运行时挂图标 + 左键唤回主窗（退出用系统自带菜单项）
 import { StatusBarTray } from '../system/StatusBarTray';
 import { KnockShareReceiver } from '../system/KnockShareReceiver';
@@ -565,6 +568,8 @@ export default class EntryAbility extends UIAbility {
    * （标签、是否恢复几何），给一个安全默认值可以省掉每一个使用点的判空。
    */
   private launchParams: WindowParams = parseWindowParams(undefined);
+  /** 每个 Want 递增一次，仅用于区分相同目标的启动信封，不进入日志与业务语义。 */
+  private desktopLaunchSerial: number = 0;
   /** 本实例窗口的系统 id（字符串化）。空串 = 尚未取到（此时不登记台账）。 */
   private windowId: string = '';
   /** 碰一碰接收绑定的窗口 id（-1 = 本实例未登记；onWindowStageDestroy 用它释放）。 */
@@ -937,7 +942,7 @@ export default class EntryAbility extends UIAbility {
       startCardStateWatcher(this.context.filesDir);
     }
     // 先于 onWindowStageCreate 发布：窗口标签与「是否主窗」的判断都依赖它
-    this.applyLaunchParams(want);
+    this.applyLaunchParams(want, false);
     if (this.launchParams.kind === WindowKind.MAIN) {
       if (DESKTOP_PROGRESSIVE_STARTUP && readDeviceFacts().desktopForced && !this.launchHostProvided) {
         const hostPaths: Promise<HostModulePaths> = resolveHostModulePaths(this.context);
@@ -1510,16 +1515,38 @@ const dataDir: string = resolveHostDataDir(ctx.filesDir, !isHandheldForm());
   }
 
 
-  private showWebForLaunchAction(): void {
+  /**
+   * 桌面强制 + 原生工作台已挂载时的 MAIN 启动交付（热路径）。
+   *
+   * 旧实现无条件 replaceUrl 到 Web 页，导致一个已 mounted 的原生工作台被弹走。
+   * 现在改为把**校验通过**的启动目标写进本窗口自己的 LocalStorage，由已挂载的
+   * DesktopWorkspace 消费；校验不通过则保持原界面（fail-closed，不做无谓 eject）。
+   *
+   * 会话窗（SESSION）不受影响：通知链路的 SESSION 指定子窗行为完全不变。
+   */
+  private deliverNativeDesktopMainLaunch(): void {
     if (this.launchParams.action.length === 0 && this.launchParams.routeJson.length === 0) {
       return;
     }
     const ui = this.mainWindow?.getUIContext();
-    if (ui?.getSharedLocalStorage()?.get<boolean>('dshDesktopWorkspaceActive') === true) {
-      ui.getRouter().replaceUrl({ url: WEB_WORKSPACE_PAGE }).catch((): void => {
-        hilog.warn(DOMAIN, TAG, '无法切换到 WebUI 处理启动动作');
-      });
+    if (ui === undefined) {
+      return;
     }
+    const storage: LocalStorage | undefined = ui.getSharedLocalStorage();
+    if (storage === undefined || storage.get<boolean>('dshDesktopWorkspaceActive') !== true) {
+      return;
+    }
+    // 只在桌面强制且原生偏好仍然打开时接管；其余情况维持既有 Web 兼容路径。
+    if (!readDeviceFacts().desktopForced || !desktopWorkspaceEnabled(this.context)) {
+      return;
+    }
+    const request = validateDesktopLaunch(this.launchParams.kind, this.launchParams.action,
+      this.launchParams.routeJson, this.launchParams.sessionId, this.desktopLaunchSerial);
+    if (request === undefined) {
+      hilog.warn(DOMAIN, TAG, 'DSHM-LAUNCH 桌面启动动作未通过校验，保持已挂载界面');
+      return;
+    }
+    storage.setOrCreate<string>(DESKTOP_LAUNCH_REQUEST_KEY, encodeDesktopLaunchRequest(request));
   }
 
   /**
@@ -1530,10 +1557,10 @@ const dataDir: string = resolveHostDataDir(ctx.filesDir, !isHandheldForm());
    */
   onNewWant(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     hilog.info(DOMAIN, TAG, '%{public}s', 'Ability onNewWant（复用已有实例）');
-    this.applyLaunchParams(want);
+    this.applyLaunchParams(want, true);
     this.handleSpeechProbeWant(want);
     this.handleAuthReturnWant(want);
-    this.showWebForLaunchAction();
+    this.deliverNativeDesktopMainLaunch();
     if (this.windowId.length > 0) {
       // 会话被改名后再从通知点进来，任务栏/诊断页里的标签要跟上
       relabelWindow(this.windowId, this.ledgerLabel());
@@ -1707,9 +1734,18 @@ const dataDir: string = resolveHostDataDir(ctx.filesDir, !isHandheldForm());
     if (desktopForced && this.launchParams.kind === WindowKind.MAIN) {
       pageStorage.setOrCreate<common.UIAbilityContext>('dshDesktopPreviewContext', this.context);
     }
+    // 冷路径同样把校验通过的 MAIN 启动目标交给原生工作台：过去这里把任何带
+    // action / routeJson 的 Want 都排除在原生工作台之外，导致 routed MAIN 冷启动
+    // 落到 Web 页。校验不通过的动作/路由仍走 Web，保持未知行为的既有兼容性。
+    const launchRequest = validateDesktopLaunch(this.launchParams.kind, this.launchParams.action,
+      this.launchParams.routeJson, this.launchParams.sessionId, this.desktopLaunchSerial);
     const nativeWorkspace: boolean = desktopForced && this.launchParams.kind === WindowKind.MAIN &&
-      this.launchParams.action.length === 0 && this.launchParams.routeJson.length === 0 &&
-      desktopWorkspaceEnabled(this.context);
+      desktopWorkspaceEnabled(this.context) &&
+      (launchRequest !== undefined ||
+        (this.launchParams.action.length === 0 && this.launchParams.routeJson.length === 0));
+    if (launchRequest !== undefined && nativeWorkspace) {
+      pageStorage.setOrCreate<string>(DESKTOP_LAUNCH_REQUEST_KEY, encodeDesktopLaunchRequest(launchRequest));
+    }
     let localStartupDataDir: string = '';
     if (nativeWorkspace) {
       pageStorage.setOrCreate<number>(DESKTOP_DIRECT_WORKSPACE_LEASE, 0);
@@ -3182,19 +3218,43 @@ return host.stop('EntryAbility.stopHostThenExit：应用退出流程').then((res
    * 本层按约定只落这五个全局键（页面侧据此读取），故先把风险记在这里：一旦出现
    * 「新窗口显示的是上一个窗口的会话」这类反馈，就按上面的方向改成每窗一份，而不是加锁。
    */
-  private applyLaunchParams(want: Want): void {
+  private applyLaunchParams(want: Want, warm: boolean): void {
     const parsed: WindowParams = parseWindowParams(want.parameters);
     this.launchParams = parsed;
+    // 每个 Want 一个 serial：让相同目标的不同 Want 在窗口槽位里是不同信封。
+    this.desktopLaunchSerial += 1;
     this.applyDesktopStartupIntent(want, parsed);
     // 真机判据（docs/172）：搜 DSHM-LAUNCH 可见参数是否解析出来（含 action 取值）
     hilog.info(DOMAIN, TAG, 'DSHM-LAUNCH 参数解析 kind=%{public}s sessionId=%{public}s action=%{public}s',
       kindText(parsed.kind), parsed.sessionId.length > 0 ? '(有)' : '(无)',
       parsed.action.length > 0 ? parsed.action : '(无)');
-    AppStorage.setOrCreate<string>(KEY_LAUNCH_KIND, kindText(parsed.kind));
-    AppStorage.setOrCreate<string>(KEY_LAUNCH_SESSION_ID, parsed.sessionId);
-    AppStorage.setOrCreate<string>(KEY_LAUNCH_TITLE, parsed.title);
-    AppStorage.setOrCreate<string>(KEY_LAUNCH_ROUTE_JSON, parsed.routeJson);
-    AppStorage.setOrCreate<string>(KEY_LAUNCH_ACTION, parsed.action);
+    // 原生主窗接管的 Want 不再进全局 AppStorage：并发的 Web 会话窗读同一份启动键，
+    // 一旦发布就会把属于原生工作台的目标消费掉。临时落回 Web 的主窗（偏好开着
+    // 但未挂载原生工作台）仍走下面的兼容发布，Web 页面照常读取。
+    let skipGlobalLaunch: boolean = false;
+    if (readDeviceFacts().desktopForced && parsed.kind === WindowKind.MAIN &&
+      desktopWorkspaceEnabled(this.context)) {
+      const hasLaunchPayload: boolean = parsed.action.length > 0 || parsed.routeJson.length > 0;
+      if (warm) {
+        // 已挂载原生 MAIN 的 warm 请求：即使校验失败留在原界面，也不能全局发布。
+        const ui = this.mainWindow?.getUIContext();
+        const storage: LocalStorage | undefined = ui?.getSharedLocalStorage();
+        skipGlobalLaunch = storage !== undefined &&
+          storage.get<boolean>('dshDesktopWorkspaceActive') === true;
+      } else if (hasLaunchPayload) {
+        // 冷路径：只有确实进入原生工作台的已识别目标才跳过；校验失败仍回 Web，需发布。
+        const request = validateDesktopLaunch(parsed.kind, parsed.action, parsed.routeJson,
+          parsed.sessionId, this.desktopLaunchSerial);
+        skipGlobalLaunch = request !== undefined;
+      }
+    }
+    if (!skipGlobalLaunch) {
+      AppStorage.setOrCreate<string>(KEY_LAUNCH_KIND, kindText(parsed.kind));
+      AppStorage.setOrCreate<string>(KEY_LAUNCH_SESSION_ID, parsed.sessionId);
+      AppStorage.setOrCreate<string>(KEY_LAUNCH_TITLE, parsed.title);
+      AppStorage.setOrCreate<string>(KEY_LAUNCH_ROUTE_JSON, parsed.routeJson);
+      AppStorage.setOrCreate<string>(KEY_LAUNCH_ACTION, parsed.action);
+    }
     this.applyHostLaunchParams(want.parameters);
   }
 

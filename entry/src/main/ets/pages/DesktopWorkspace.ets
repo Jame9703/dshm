@@ -2,6 +2,7 @@ import { KeyCode } from '@kit.InputKit';
 import { common } from '@kit.AbilityKit';
 import { ComponentContent, FrameCallback, LengthMetrics, window } from '@kit.ArkUI';
 import { pasteboard } from '@kit.BasicServicesKit';
+import { util } from '@kit.ArkTS';
 import { i18n } from '@kit.LocalizationKit';
 import { image } from '@kit.ImageKit';
 import { desktopAttachmentUri, desktopDroppedFiles, packDesktopClipboardPicture } from '../desktop/DesktopAttachmentIntake';
@@ -9,6 +10,8 @@ import type { DesktopDroppedFiles } from '../desktop/DesktopAttachmentIntake';
 import { StartupFrameCallback } from '../common/DesktopStartup';
 import { DesktopFlatSessionsSource } from '../desktop/DesktopFlatSessionsSource';
 import type { DesktopFlatSessionRow } from '../desktop/DesktopFlatSessionsSource';
+import { KnockShareReceiver } from '../system/KnockShareReceiver';
+import type { KnockFile } from '../system/KnockShareReceiver';
 import { desktopDockTabRevealDelta } from '../desktop/DesktopDockTabScroll';
 import { getArray, getRecord, getString, parseTarget, randomUuid } from 'connection';
 import type { RpcResult } from 'connection';
@@ -155,6 +158,9 @@ import type {
 import { desktopTerminalShellHint, desktopWebSettingsSection, readDesktopNativeDestination } from '../desktop/DesktopWorkspaceHandoff';
 import type { DesktopCordisWebLocation, DesktopHandoffSubagent, DesktopNativeDestination, DesktopPluginLocation,
   DesktopScheduleLocation, DesktopWebDestination } from '../desktop/DesktopWorkspaceHandoff';
+// 桌面强制 MAIN 启动：从窗口级 LocalStorage 消费 EntryAbility 写入的、校验过的启动目标。
+import { decodeDesktopLaunchRequest } from '../desktop/DesktopLaunchRoute';
+import type { DesktopLaunchRequest } from '../desktop/DesktopLaunchRoute';
 import { DesktopCordisControl } from '../desktop/DesktopCordisControl';
 import type { DesktopCordisRestoreRequest } from '../desktop/DesktopCordisControl';
 import type { DesktopSessionCreation, DesktopWorkspaceRow, DesktopWorkspaceSnapshot } from '../desktop/DesktopWorkspaceData';
@@ -212,6 +218,21 @@ const DOCK_TAB_START_BORDER: number = 2;
 const DOCK_TAB_DRAG_DISTANCE: number = 8;
 
 const DIRECT_WORKSPACE_BODY_HANDOFF_MS: number = 1000;
+
+/* 碰一碰原生投递：与 Web 壳共用本窗接收器，owner 隔离避免旧页误摘新回调。 */
+/** 每个桌面页实例独立 owner， successive instance 不会摘掉/复用上一个实例的钩子。 */
+const KNOCK_OWNER_PREFIX: string = 'desktop:';
+const KNOCK_MIME_FALLBACK: string = 'application/octet-stream';
+/** 建窗 bootstrap 与页面挂载的竞态：只补查一次，不做轮询。 */
+const KNOCK_LOOKUP_DELAY_MS: number = 250;
+
+/** KnockFile.base64 → ArrayBuffer（沿用 DesktopAttachmentTransfer 的 ArkTS 解码写法）。 */
+async function decodeKnockBytes(base64: string): Promise<ArrayBuffer> {
+  const bytes: Uint8Array = await new util.Base64Helper().decode(base64);
+  const array: ArrayBuffer = new ArrayBuffer(bytes.byteLength);
+  new Uint8Array(array).set(bytes);
+  return array;
+}
 
 interface DesktopDirectWorkspaceBodyHandoff {
   readonly data: DesktopDirectWorkspaceData;
@@ -458,6 +479,12 @@ struct DesktopWorkspace {
   private savedSessionId?: string;
   @LocalStorageLink('dshDesktopWebHandoff') private webHandoff: string = '';
   @LocalStorageLink('dshDesktopNativeHandoff') private nativeHandoff: string = '';
+  // 桌面强制 MAIN 启动的窗口级交付槽位：EntryAbility 写，这里读后清空。
+  // @Watch 不会在初始值上触发，冷启动另在 aboutToAppear 里显式消费一次。
+  @LocalStorageLink('dshDesktopLaunchRequest') @Watch('onDesktopLaunchRequestChanged')
+  private desktopLaunchRequest: string = '';
+  /** 权威数据未就绪时的最新请求（latest pending wins）。 */
+  private pendingDesktopLaunch: DesktopLaunchRequest | undefined = undefined;
   @LocalStorageLink('dshDesktopScheduleLauncherPinned') private scheduleLauncherPinned: boolean = true;
   private nativeSelectionVersion: number = 0;
   @State private cordisRestore?: DesktopCordisRestoreRequest = undefined;
@@ -679,6 +706,17 @@ struct DesktopWorkspace {
   @State private chatError: string = '';
   @State private attachments: DesktopDraftAttachment[] = [];
   private readonly attachmentsBySession: Map<string, DesktopDraftAttachment[]> = new Map<string, DesktopDraftAttachment[]>();
+  /*
+   * 碰一碰原生投递：只把文件作为当前选中主输入框的**草稿附件**落地，绝不自动提交。
+   * 回调按 owner 绑定，旧 Web 页 detach 不会摘掉本页回调；作用域变化后异步结果一律不落地。
+   */
+  private knockReceiver: KnockShareReceiver | undefined = undefined;
+  private readonly knockOwner: string = KNOCK_OWNER_PREFIX + randomUuid();
+  private knockLookupTimer: number = -1;
+  private knockLookupRetried: boolean = false;
+  private knockDraining: boolean = false;
+  private knockArrivalPending: boolean = false;
+  private knockReadyDestination: string = '';
   private imageDialog: number = -1;
   private imageDialogVersion: number = 0;
   private imageDialogOpening: boolean = false;
@@ -831,6 +869,8 @@ struct DesktopWorkspace {
     this.localResumePreviewConversationLogged = false;
     this.localResumeLiveWorkspaceLogged = false;
     this.localResumeLiveConversationLogged = false;
+    // @Watch 不对初始值触发。先读取本窗启动目标，再判断是否恢复旧会话。
+    this.onDesktopLaunchRequestChanged();
     this.attachReadingWindow();
     observeDesktopHoverPointer(this.onHoverPointer);
     const context = this.getUIContext().getHostContext();
@@ -844,7 +884,8 @@ struct DesktopWorkspace {
       this.sidebarExpansionLoaded = view.expanded !== undefined;
       this.expandedIds = view.expanded ?? [];
     }
-    if (context !== undefined && this.startupLocalOrigin && !this.hostUrl && !this.nativeHandoff) {
+    if (context !== undefined && this.startupLocalOrigin && !this.hostUrl && !this.nativeHandoff &&
+      this.pendingDesktopLaunch === undefined) {
       this.startupPageScope = this.startupLocalScope;
       this.startupPage = readDesktopLastPage(context, this.startupLocalOrigin, this.startupPageScope);
       this.startupPageSelection = this.nativeSelectionVersion;
@@ -865,6 +906,58 @@ struct DesktopWorkspace {
     this.restoreLocalWorkspacePreview(this.localWorkspaceResumePage);
     this.onHostChanged();
     this.beginDirectWorkspaceRead();
+    this.startKnockReceiver();
+  }
+
+  /**
+   * 桌面强制 MAIN 启动交付的入口。
+   *
+   * 热路径由 @Watch 触发；冷路径由 aboutToAppear 显式调用（@Watch 不对初始值触发）。
+   * 先清空槽位再处理：消费即清空，避免同一值重复触发造成重放；处理期间新写入的
+   * 同一目标自然成为下一条「最新请求」。
+   */
+  private onDesktopLaunchRequestChanged(): void {
+    const request: DesktopLaunchRequest | undefined = decodeDesktopLaunchRequest(this.desktopLaunchRequest);
+    if (request === undefined) {
+      return;
+    }
+    // 先清空槽位再分发：每个 Want 的信封只在这里消费一次；serial 由 EntryAbility
+    // 按 Want 生成，所以相同 action/target 的后续 Want 仍会触发新的 @Watch。
+    this.desktopLaunchRequest = '';
+    if (!this.ready) {
+      // 权威数据未就绪：最新请求覆盖旧请求（latest pending wins）。
+      this.pendingDesktopLaunch = request;
+      return;
+    }
+    this.cancelLocalResumeIntent();
+    this.dispatchDesktopLaunch(request);
+  }
+
+  /** 权威数据就绪后消费挂起的启动目标。 */
+  private dispatchPendingDesktopLaunch(): void {
+    const request: DesktopLaunchRequest | undefined = this.pendingDesktopLaunch;
+    if (request === undefined) {
+      return;
+    }
+    this.pendingDesktopLaunch = undefined;
+    this.dispatchDesktopLaunch(request);
+  }
+
+  private dispatchDesktopLaunch(request: DesktopLaunchRequest): void {
+    if (request.action === 'new-session') {
+      this.newSession();
+      return;
+    }
+    if (request.action !== 'open-session') {
+      return;
+    }
+    if (request.sessionId.length === 0) {
+      // 有动作但没有目标：权威数据已就绪仍无会话，沿用既有用户反馈。
+      this.getUIContext().getPromptAction().showToast({ message: '会话暂不可用' });
+      return;
+    }
+    // openSessionById 在会话不可用时已给出「会话暂不可用」提示。
+    this.openSessionById(request.sessionId);
   }
 
   private attachReadingWindow(): void {
@@ -882,6 +975,7 @@ struct DesktopWorkspace {
   }
 
   aboutToDisappear(): void {
+    this.detachKnockReceiver();
     this.draftSend.cancel();
     this.clearDirectWorkspaceRead();
     this.flushLocalWorkspaceResume();
@@ -946,11 +1040,14 @@ struct DesktopWorkspace {
     this.attachReadingWindow();
     this.syncReading();
     this.syncArchivedAccess();
+    this.startKnockReceiver();
     this.syncDraftSend();
   }
 
   onPageHide(): void {
     this.cancelWaitingDraftSend();
+    // 碰一碰：页面隐藏不是 detach，文件留在接收器队列；回到前台再补发，不空转。
+    this.knockReadyDestination = '';
     this.clearDirectWorkspaceRead();
     this.data?.conversation.discardPreparedFollow();
     this.composerDraftStore?.flush();
@@ -1247,11 +1344,14 @@ struct DesktopWorkspace {
       this.reconcileStoredLocalResume(snapshot);
       this.runningSidebarChildren = desktopRunningSidebarChildren(snapshot.sessions, snapshot.unlistedRunning);
       this.collectSidebarAttention();
-      const explicitDestination = this.nativeHandoff.length > 0 || this.pendingWorkspaceOpen !== undefined;
+      const explicitDestination = this.nativeHandoff.length > 0 || this.pendingWorkspaceOpen !== undefined ||
+        this.pendingDesktopLaunch !== undefined;
       this.updateGroups(snapshot.workspaces, snapshot.sessions, newPins);
       this.settleWorkspaceRemoval();
       if (!this.ready && this.data !== undefined) { this.restoreTerminalHolds(this.data, host, snapshot); }
       this.ready = true;
+      // 权威数据已就绪：消费挂起的 MAIN 启动目标（冷路径，热路径走 @Watch 即时分发）。
+      this.dispatchPendingDesktopLaunch();
 
       // The host now lists sessions: whatever the user typed before takeover
       // becomes the stored draft for that session, then the intent may submit.
@@ -2278,6 +2378,16 @@ struct DesktopWorkspace {
     if (decision === DesktopDraftSendDecision.Submit) {
       this.submitFrozenDraft(false);
     }
+    // 碰一碰：按 FILE_UPLOAD_ENDPOINT 的真实权限判断，而不是 prompt/sessionSendable；
+    // 只在能力跃变时补发，失败文件等下一次真实事件，不热循环。
+    const receiver = this.knockReceiver;
+    const knockData = this.data;
+    const knockDestination: string = receiver !== undefined && knockData !== undefined &&
+      this.knockComposerValid(receiver) ? this.knockDestination(this.sessionId) : '';
+    if (knockDestination !== this.knockReadyDestination) {
+      this.knockReadyDestination = knockDestination;
+      if (receiver !== undefined && knockDestination) { this.deliverKnockFiles(receiver); }
+    }
     this.noteDraftSendRestored();
   }
 
@@ -2744,7 +2854,8 @@ struct DesktopWorkspace {
     const hadNativeHandoff = this.nativeHandoff.length > 0;
     const returned = readDesktopNativeDestination(this.nativeHandoff);
     this.nativeHandoff = '';
-    const savedPage = !this.ready && !returned && this.startupPage?.host === this.currentLocalResumeOrigin() &&
+    const savedPage = !this.ready && !returned && this.pendingDesktopLaunch === undefined &&
+      this.startupPage?.host === this.currentLocalResumeOrigin() &&
       this.startupLocalScope === this.startupPageScope &&
       this.startupLocalOrigin === this.selectionHost && this.startupPageSelection === this.nativeSelectionVersion &&
       this.panel === 'session' ? this.startupPage : undefined;
@@ -2787,20 +2898,23 @@ struct DesktopWorkspace {
       // The first Host list can precede restoration of the live selection.
       // An exact verified cold session in that list is still the same target.
       const waitingForSelection = !this.ready && !this.sessionId && !hadNativeHandoff &&
+        this.pendingDesktopLaunch === undefined &&
         destination === undefined && this.draftSend.phase() === DesktopDraftSendPhase.Waiting &&
         this.composerDraftHost.length > 0 && this.draftSendScopeOrigin === this.composerDraftHost &&
         this.draftSendStorageScope === this.startupLocalScope && !this.archivedIds.has(seedSession) &&
         sessions.some((session: SessionListItem): boolean => session.id === seedSession && !session.blank);
       const seed = this.workbenchSeedSnapshot();
-      const restoringPaintedSession = !this.ready && !this.sessionId && !hadNativeHandoff && destination === undefined &&
-        seed !== undefined && seed.sessionId.length > 0;
+      const restoringPaintedSession = !this.ready && !this.sessionId && !hadNativeHandoff &&
+        this.pendingDesktopLaunch === undefined &&
+        destination === undefined && seed !== undefined && seed.sessionId.length > 0;
       if (!waitingForSelection && !restoringPaintedSession) { this.clearSession(this.sessionId.length > 0); }
       this.selectedWorkspaceTitle =
         this.groups.find((group: DesktopWorkspaceGroup): boolean => group.id === this.workspaceId)?.title ?? '';
     }
     if (!this.ready && selection === undefined && !this.sessionId) {
       const ordinaryStartup = !hadNativeHandoff && destination === undefined && !this.localResumeRequestedSession &&
-        this.pendingWorkspaceOpen === undefined && this.pendingNewSession === undefined && !this.pendingForkId;
+        this.pendingWorkspaceOpen === undefined && this.pendingNewSession === undefined && !this.pendingForkId &&
+        this.pendingDesktopLaunch === undefined;
       this.restoreSavedSessionAfterFrame(plugin, destination?.settings, schedule !== undefined, ordinaryStartup);
     } else if (destination?.settings) {
       this.openSettingsAfterFrame(destination.settings);
@@ -5354,6 +5468,149 @@ struct DesktopWorkspace {
     return error;
   }
 
+  /* ───────── 碰一碰原生投递（只入草稿，绝不自动提交） ───────── */
+
+  /**
+   * 接管本窗已由 EntryAbility 在 PC 档 bootstrap 的接收器，不自行 acquire/start，
+   * 因此非 PC 档/未 bootstrap 时不会新建注册（PC 设备边界不变）。
+   * 建窗与页面挂载的竞态只补查一次，不轮询。
+   */
+  private startKnockReceiver(): void {
+    if (!this.active || !this.pageActive) { return; }
+    const ctx: common.Context | undefined = this.getUIContext().getHostContext();
+    if (ctx === undefined) { return; }
+    const winId: number = this.getUIContext().getWindowId() ?? -1;
+    const receiver: KnockShareReceiver | undefined = KnockShareReceiver.existing(winId);
+    if (receiver !== undefined && this.knockLookupTimer >= 0) {
+      clearTimeout(this.knockLookupTimer);
+      this.knockLookupTimer = -1;
+    }
+    if (receiver === undefined) {
+      if (!this.knockLookupRetried) {
+        this.knockLookupRetried = true;
+        this.knockLookupTimer = setTimeout((): void => {
+          this.knockLookupTimer = -1;
+          if (this.active && this.pageActive && this.pageVisible && this.knockReceiver === undefined) {
+            this.startKnockReceiver();
+          }
+        }, KNOCK_LOOKUP_DELAY_MS);
+      }
+      return;
+    }
+    this.knockReceiver = receiver;
+    // 复位 Web 壳可能留下的诊断闭包，避免持有已销毁页面；owner 是实例级唯一值，
+    // 旧页面退出时只摘自己的钩子，同一会话重挂后可以继续处理原批次。
+    receiver.resetWriteDiag();
+    receiver.setOnFiles((): void => {
+      this.deliverKnockFiles(receiver);
+    }, this.knockOwner);
+    this.deliverKnockFiles(receiver);
+  }
+
+  /** 页面销毁：只摘本页钩子；认领批次留在接收器，按 token 等本目的地重挂。 */
+  private detachKnockReceiver(): void {
+    if (this.knockLookupTimer >= 0) { clearTimeout(this.knockLookupTimer); this.knockLookupTimer = -1; }
+    this.knockReadyDestination = '';
+    this.knockArrivalPending = false;
+    const receiver: KnockShareReceiver | undefined = this.knockReceiver;
+    this.knockReceiver = undefined;
+    if (receiver !== undefined) { receiver.detachPage(this.knockOwner); }
+  }
+
+  /**
+   * 有效主输入框判定：复用与发消息同一条 mainComposerActionGuard，仅换 FILE_UPLOAD_ENDPOINT。
+   * 子会话（addressed child）不在原生附件管线内，单独拒绝并提示。
+   */
+  private knockComposerValid(receiver: KnockShareReceiver): boolean {
+    const data: DesktopWorkspaceData | undefined = this.data;
+    const id: string = this.sessionId;
+    if (this.knockReceiver !== receiver || !this.active || !this.pageActive || !this.pageVisible) { return false; }
+    if (data === undefined || id.length === 0 || this.workbenchSessionId() !== id) { return false; }
+    return this.mainComposerActionGuard(data, id)(id, FILE_UPLOAD_ENDPOINT);
+  }
+
+  private knockDestination(id: string): string {
+    return JSON.stringify([this.hostUrl, this.selectionHost, this.workspaceId, id]);
+  }
+
+  /** 事件驱动排水：文件到达 / 页面显示 / 选中会话与权限更新（syncDraftSend）。 */
+  private deliverKnockFiles(receiver: KnockShareReceiver): void {
+    if (this.knockReceiver !== receiver) { return; }
+    if (this.knockDraining) {
+      // 排水期间的第二次到达/切换/显示只记一次；结束时再跑一趟，不并发、不热循环
+      this.knockArrivalPending = true;
+      return;
+    }
+    const data: DesktopWorkspaceData | undefined = this.data;
+    if (data === undefined) { return; }
+    const id: string = this.sessionId;
+    if (id.length > 0 && this.subagentAddresses.has(id)) {
+      if (receiver.hasPending()) { this.chatError = '当前会话不支持碰一碰附件'; }
+      return;
+    }
+    if (!this.knockComposerValid(receiver)) {
+      // 未选中有效主输入框：认领批次留在接收器按 token 等原目的地，pending 也不动
+      return;
+    }
+    const token: string = this.knockDestination(id);
+    const files: Array<KnockFile> = receiver.claimPending(token, this.knockOwner);
+    if (files.length === 0) { return; }
+    this.knockDraining = true;
+    void this.stageKnockFiles(receiver, data, id, token, files);
+  }
+
+  /** 批次已绑定到 data/id：只在原目的地暂存；失败只提示，不回退无作用域 FIFO。 */
+  private async stageKnockFiles(receiver: KnockShareReceiver, data: DesktopWorkspaceData, id: string,
+    token: string, files: Array<KnockFile>): Promise<void> {
+    const stillCurrent = (): boolean => {
+      const live: DesktopWorkspaceData | undefined = this.data;
+      return live !== undefined && live === data && this.sessionId === id &&
+        this.knockReceiver === receiver && this.knockComposerValid(receiver) &&
+        this.knockDestination(id) === token &&
+        !this.subagentAddresses.has(id);
+    };
+    try {
+      for (let i = 0; i < files.length; i++) {
+        const file: KnockFile = files[i];
+        if (!stillCurrent()) { break; }
+        let bytes: ArrayBuffer;
+        try {
+          bytes = await decodeKnockBytes(file.base64);
+        } catch (_) {
+          if (!stillCurrent()) { break; }
+          receiver.ackClaimed(this.knockOwner, file);
+          this.chatError = '碰一碰附件读取失败';
+          receiver.diag('decode fail');
+          continue;
+        }
+        if (!stillCurrent()) { break; }
+        const allowed = this.mainComposerActionGuard(data, id);
+        const mime: string = file.mime.length > 0 ? file.mime : KNOCK_MIME_FALLBACK;
+        let acked: boolean = false;
+        const problem: string = await this.stageAttachment(data, id, file.name, bytes, mime,
+          data.conversation, (): boolean => allowed(id, FILE_UPLOAD_ENDPOINT), (): void => {
+            acked = receiver.ackClaimed(this.knockOwner, file);
+          });
+        if (!acked && problem.length === 0) { break; } // 作用域已变，未落草稿：留认领等原目标
+        if (problem.length > 0) {
+          if (!stillCurrent()) { break; }
+          receiver.ackClaimed(this.knockOwner, file);
+          this.chatError = '碰一碰附件上传失败';
+          receiver.diag('stage fail');
+          continue; // 只提示，不因失败再触发排水
+        }
+        receiver.diag(`staged size=${file.size}`);
+      }
+    } finally {
+      this.knockDraining = false;
+      receiver.finishClaim(this.knockOwner);
+      if (this.knockArrivalPending) {
+        this.knockArrivalPending = false;
+        if (this.knockReceiver === receiver) { this.deliverKnockFiles(receiver); }
+      }
+    }
+  }
+
   private attachDocument(): void {
     const data = this.data;
     if (data !== undefined) {
@@ -5500,7 +5757,8 @@ struct DesktopWorkspace {
   }
 
   private async stageAttachment(data: DesktopWorkspaceData, id: string, label: string, bytes: ArrayBuffer,
-    mediaType: string, conversation: DesktopConversation, current: () => boolean): Promise<string> {
+    mediaType: string, conversation: DesktopConversation, current: () => boolean,
+    onComplete?: () => void): Promise<string> {
     if (!current()) { return ''; }
     try {
       const uploaded = await conversation.upload(id, label, bytes, mediaType, this.subagentAddresses.get(id));
@@ -5511,7 +5769,9 @@ struct DesktopWorkspace {
         if (animation) { uploaded.picture.draftImageSource = animation; }
       }
       if (current()) {
+        // 成功落草稿的瞬间即 ack，不依赖 await 之后的作用域判定
         this.setAttachments(id, [...(this.attachmentsBySession.get(id) ?? []), uploaded]);
+        onComplete?.();
       }
       return '';
     } catch (_) {
