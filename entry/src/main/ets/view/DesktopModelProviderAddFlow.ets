@@ -78,10 +78,10 @@ export struct DesktopModelProviderAddFlow {
   }
 
   private focusAfterLayout(open: boolean, generation: number, host: DesktopHostActions | undefined,
-    attempt: number): void {
+    attempt: number, explicitTarget?: string): void {
     this.focusTimer = setTimeout((): void => {
       if (this.open !== open || this.host !== host || generation !== this.revealGeneration) { return; }
-      const target = open ? this.firstFormTarget() : 'desktopModelAddProvider';
+      const target = explicitTarget ?? (open ? this.firstFormTarget() : 'desktopModelAddProvider');
       if (!target) { return; }
       const controller = this.getUIContext().getFocusController();
       try {
@@ -89,7 +89,7 @@ export struct DesktopModelProviderAddFlow {
         controller.activate(true, false);
         controller.requestFocus(target);
       } catch (_) {
-        if (attempt < 2) { this.focusAfterLayout(open, generation, host, attempt + 1); }
+        if (attempt < 2) { this.focusAfterLayout(open, generation, host, attempt + 1, explicitTarget); }
       }
     }, 60);
   }
@@ -203,7 +203,20 @@ export struct DesktopModelProviderAddFlow {
         catalogDraftVisible: this.selected !== undefined,
         catalogEditor: (): void => { this.CatalogEditor(); }, customEditor: (): void => { this.CustomEditor(); },
         onOpen: (): void => { this.show(); }, onCancel: (): void => { this.close(false, true); },
-        onModeChange: (value: DesktopAddModelProviderMode): void => { this.mode = value; },
+        onModeChange: (value: DesktopAddModelProviderMode): void => {
+          this.mode = value;
+          // A real user switch moves focus to the newly selected mode button so the next Tab
+          // enters that pane, matching WebUI. changeMode already gates this to an open card
+          // with both modes offered and neither busy; the reveal guard below also suppresses
+          // host changes, cancel/close and background refresh. No reveal or draft is touched.
+          if (this.open && !this.catalogBusy && !this.customBusy) {
+            const target = value === DesktopAddModelProviderMode.CUSTOM ?
+              'desktopModelProviderAddModeCustom' : 'desktopModelProviderAddModeCatalog';
+            // Drop any pending reveal / prior switch so rapid toggles cannot focus a stale mode.
+            clearTimeout(this.focusTimer);
+            this.focusAfterLayout(true, this.revealGeneration, this.host, 0, target);
+          }
+        },
         onProviderChange: (provider: string): void => { this.choose(provider); } })
     }.width('100%')
       .onAreaChange((_before: Area, area: Area): void => {

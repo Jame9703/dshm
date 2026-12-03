@@ -1,9 +1,11 @@
+import { KeyCode } from '@kit.InputKit';
 import { projectModelCatalog } from 'appstate';
 import type { ModelOption } from 'appstate';
 import { openExternalUrl } from 'platform';
 import { getArray, getBoolean, getField, getRecord, getString } from 'connection';
 import { CREDENTIALS_DESCRIBE_ENDPOINT, CREDENTIALS_SET_ENDPOINT, MODEL_CATALOG_ENDPOINT, SETTINGS_CONFLICT, SETTINGS_DESCRIBE_ENDPOINT,
   SETTINGS_MUTATE_ENDPOINT } from 'dshcompat';
+import { StartupFrameCallback } from '../common/DesktopStartup';
 import { DesktopHostActions, desktopHostProblem } from './DesktopHostActions';
 import { desktopMenuOptions } from './DesktopMenuOptions';
 import { AGENT_LOOP_SETTINGS, BASH_SETTINGS, desktopPluginBillingLocked, desktopPluginBillingOverrides, desktopPluginField,
@@ -21,6 +23,21 @@ const SEARCH: string = 'searchProvider';
 const FETCH: string = 'fetchProvider';
 // Below this content width the two run-limit fields stack instead of sharing a row.
 const SUBAGENT_LIMITS_COLUMNS_MIN_WIDTH: number = 460;
+const PROVIDER_OPTION_ID: string = 'desktopPluginProviderOption';
+
+interface DesktopProviderPickerOption {
+  id: string;
+  label: ResourceStr;
+}
+
+interface DesktopProviderPicker {
+  id: number;
+  field: string;
+  host?: DesktopHostActions;
+  items: DesktopProviderPickerOption[];
+  keyboardActive: boolean;
+  returnFocus: boolean;
+}
 
 @Component
 export struct DesktopPluginSettings {
@@ -37,6 +54,7 @@ export struct DesktopPluginSettings {
   @State private saving: boolean = false;
   @State private problem: string = '';
   @State private providerFailure: boolean = false;
+  @State private providerPickerOpen: boolean = false;
   @State private searchGuideHovered: boolean = false;
   @State private subagentDraft?: DesktopSubagentAuthorization = undefined;
   @State private catalog: ModelOption[] = [];
@@ -48,6 +66,8 @@ export struct DesktopPluginSettings {
   private active: boolean = false;
   private credentialRead: number = 0;
   private providerRead: number = 0;
+  private providerPickerId: number = 0;
+  private providerPicker?: DesktopProviderPicker;
   private catalogQueued: boolean = false;
   private stopCatalogWatch?: () => void;
 
@@ -65,11 +85,13 @@ export struct DesktopPluginSettings {
     this.credentialRead++;
     this.providerRead++;
     this.keyDraft = '';
+    this.cancelProviderPicker();
     this.stopCatalogWatch?.();
   }
 
-  private localized(resource: Resource): string {
-    return this.getUIContext().getHostContext()?.resourceManager.getStringSync(resource.id) ?? '';
+  private localized(label: ResourceStr): string {
+    return typeof label === 'string' ? label :
+      this.getUIContext().getHostContext()?.resourceManager.getStringSync(label.id) ?? '';
   }
 
   private effectiveValue(namespace: string, field: string): Resource {
@@ -383,26 +405,182 @@ export struct DesktopPluginSettings {
     if (namespaces.includes(WEB_SETTINGS)) { this.loadCredential(); }
   }
 
-  private providerChoices(capability: string, field: string): MenuElement[] {
-    const selected = this.field(WEB_SETTINGS, field);
-    const items: MenuElement[] = [];
+  private providerPickerItems(capability: string, field: string): DesktopProviderPickerOption[] {
+    const items: DesktopProviderPickerOption[] = [];
     if (this.providerAllowsAutomatic(field)) {
-      items.push({ value: $r('app.string.desktop_web_provider_automatic'), action: (): void => {
-        if (this.canChooseWebProvider() && this.providerAllowsAutomatic(field) && this.field(WEB_SETTINGS, field)) {
-          this.choose(WEB_SETTINGS, field, '');
-        }
-      } });
+      items.push({ id: '', label: $r('app.string.desktop_web_provider_automatic') });
     }
     const registered = desktopWebProviders(this.providers, capability);
     for (const row of registered) {
-      items.push({ value: row.title, action: (): void => {
-        if (this.canChooseWebProvider() && row.id !== selected) { this.choose(WEB_SETTINGS, field, row.id); }
-      } });
+      items.push({ id: row.id, label: row.title });
     }
+    const selected = this.field(WEB_SETTINGS, field);
     if (selected && !registered.some((row: DesktopWebProvider): boolean => row.id === selected)) {
-      items.push({ value: this.providerName(capability, field), action: (): void => {} });
+      items.push({ id: selected, label: this.providerName(capability, field) });
     }
     return items;
+  }
+
+  private providerButtonId(field: string): string {
+    return 'pluginSetting-' + field;
+  }
+
+  private providerOptionId(picker: DesktopProviderPicker, index: number): string {
+    return PROVIDER_OPTION_ID + '-' + picker.id + '-' + index;
+  }
+
+  private requestProviderFocus(id: string): boolean {
+    try {
+      this.getUIContext().getFocusController().requestFocus(id);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  private toggleProviderPicker(capability: string, field: string, keyboard: boolean): boolean {
+    const picker = this.providerPicker;
+    if (picker !== undefined) { return this.closeProviderPicker(picker, keyboard); }
+    if (!this.canChooseWebProvider()) { return false; }
+    const items = this.providerPickerItems(capability, field);
+    if (items.length === 0) { return false; }
+    this.providerPicker = { id: ++this.providerPickerId, field: field, host: this.host,
+      items: items, keyboardActive: false, returnFocus: false };
+    this.providerPickerOpen = true;
+    return true;
+  }
+
+  private isProviderPickerCurrent(picker: DesktopProviderPicker): boolean {
+    return this.providerPicker === picker && this.providerPickerOpen && picker.host === this.host &&
+      this.canChooseWebProvider();
+  }
+
+  private focusFirstProvider(picker: DesktopProviderPicker, attempt: number): void {
+    this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
+      const first = picker.items[0];
+      if (!this.isProviderPickerCurrent(picker) || picker.keyboardActive || first === undefined) { return; }
+      if (!this.requestProviderFocus(this.providerOptionId(picker, 0))) {
+        if (attempt < 2) { this.focusFirstProvider(picker, attempt + 1); }
+        return;
+      }
+      // Keep ArkUI from using the first direction key only to activate the focus scope.
+      try {
+        this.getUIContext().getFocusController().activate(true, false);
+        picker.keyboardActive = true;
+      } catch (_) {}
+    }));
+  }
+
+  private restoreProviderButton(picker: DesktopProviderPicker, attempt: number): void {
+    this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
+      if (!picker.returnFocus || this.providerPickerId !== picker.id || this.providerPicker !== undefined ||
+        picker.host !== this.host || !this.canChooseWebProvider()) { return; }
+      if (!this.requestProviderFocus(this.providerButtonId(picker.field)) && attempt < 2) {
+        this.restoreProviderButton(picker, attempt + 1);
+      }
+    }));
+  }
+
+  private releaseProviderKeyboard(picker: DesktopProviderPicker, active: boolean): void {
+    if (!picker.keyboardActive) { return; }
+    picker.keyboardActive = false;
+    try { this.getUIContext().getFocusController().activate(active, true); } catch (_) {}
+  }
+
+  private closeProviderPicker(picker: DesktopProviderPicker, returnFocus: boolean): boolean {
+    if (!this.isProviderPickerCurrent(picker)) { return false; }
+    picker.returnFocus = returnFocus;
+    this.providerPickerOpen = false;
+    return true;
+  }
+
+  private finishProviderPicker(picker: DesktopProviderPicker): void {
+    if (this.providerPicker !== picker) { return; }
+    const returnFocus = picker.returnFocus && picker.host === this.host && this.canChooseWebProvider();
+    this.providerPicker = undefined;
+    this.providerPickerOpen = false;
+    this.releaseProviderKeyboard(picker, returnFocus);
+    if (returnFocus) { this.restoreProviderButton(picker, 0); }
+  }
+
+  private cancelProviderPicker(): void {
+    this.providerPickerId++;
+    const picker = this.providerPicker;
+    this.providerPicker = undefined;
+    this.providerPickerOpen = false;
+    if (picker !== undefined) { this.releaseProviderKeyboard(picker, false); }
+  }
+
+  private chooseProviderOption(picker: DesktopProviderPicker, id: string, keyboard: boolean): boolean {
+    const option = picker.items.find((item: DesktopProviderPickerOption): boolean => item.id === id);
+    if (option === undefined || !this.closeProviderPicker(picker, keyboard)) { return false; }
+    const selected = this.field(WEB_SETTINGS, picker.field);
+    if (id === '') {
+      if (this.providerAllowsAutomatic(picker.field) && selected) { this.choose(WEB_SETTINGS, picker.field, ''); }
+    } else if (id !== selected && desktopWebProviders(this.providers, picker.field === SEARCH ? 'search' : 'fetch')
+      .some((row: DesktopWebProvider): boolean => row.id === id)) {
+      this.choose(WEB_SETTINGS, picker.field, id);
+    }
+    return true;
+  }
+
+  private plainProviderKey(event: KeyEvent, allowShift: boolean = false): boolean {
+    return event.type === KeyType.Down && event.metaKey !== 1 && event.getModifierKeyState?.(['Ctrl']) !== true &&
+      event.getModifierKeyState?.(['Alt']) !== true && (allowShift || event.getModifierKeyState?.(['Shift']) !== true);
+  }
+
+  private providerButtonKey(event: KeyEvent, capability: string, field: string): boolean {
+    if (!this.plainProviderKey(event) ||
+      (event.keyCode !== KeyCode.KEYCODE_ENTER && event.keyCode !== KeyCode.KEYCODE_SPACE) ||
+      !this.toggleProviderPicker(capability, field, true)) { return false; }
+    event.stopPropagation();
+    return true;
+  }
+
+  private providerOptionKey(event: KeyEvent, picker: DesktopProviderPicker, index: number): boolean {
+    const item = picker.items[index];
+    if (item === undefined) { return false; }
+    const key = event.keyCode;
+    const tab = key === KeyCode.KEYCODE_TAB;
+    if (!this.plainProviderKey(event, tab) || !this.isProviderPickerCurrent(picker)) { return false; }
+    if (key === KeyCode.KEYCODE_ESCAPE || (tab && event.getModifierKeyState?.(['Shift']) === true)) {
+      if (!this.closeProviderPicker(picker, true)) { return false; }
+    } else if (key === KeyCode.KEYCODE_ENTER || key === KeyCode.KEYCODE_SPACE || tab) {
+      if (!this.chooseProviderOption(picker, item.id, true)) { return false; }
+    } else {
+      const count = picker.items.length;
+      let next = index;
+      if (key === KeyCode.KEYCODE_DPAD_DOWN) { next = (index + 1) % count; }
+      else if (key === KeyCode.KEYCODE_DPAD_UP) { next = (index + count - 1) % count; }
+      else if (key === KeyCode.KEYCODE_MOVE_HOME) { next = 0; }
+      else if (key === KeyCode.KEYCODE_MOVE_END) { next = count - 1; }
+      else { return false; }
+      if (!this.requestProviderFocus(this.providerOptionId(picker, next))) { return false; }
+    }
+    event.stopPropagation();
+    return true;
+  }
+
+  private providerPickerOptions(): CustomPopupOptions {
+    const picker = this.providerPicker;
+    const options: CustomPopupOptions = {
+      builder: (): void => { this.ProviderPopup(picker); },
+      placement: Placement.BottomLeft, targetSpace: 4, enableArrow: false, mask: false, autoCancel: true, focusable: true,
+      systemMaterial: desktopMenuOptions(Placement.BottomLeft).systemMaterial,
+      onWillDismiss: (action: DismissPopupAction): void => {
+        if (picker !== undefined && this.providerPicker === picker) {
+          if (action.reason === DismissReason.TOUCH_OUTSIDE) { picker.returnFocus = false; }
+          else if (action.reason === DismissReason.PRESS_BACK && this.providerPickerOpen) { picker.returnFocus = true; }
+        }
+        action.dismiss();
+      },
+      onStateChange: (event: PopupStateChangeParam): void => {
+        if (picker === undefined || this.providerPicker !== picker) { return; }
+        if (event.isVisible) { this.focusFirstProvider(picker, 0); }
+        else { this.finishProviderPicker(picker); }
+      }
+    };
+    return options;
   }
 
   private providerAllowsAutomatic(field: string): boolean {
@@ -547,12 +725,39 @@ export struct DesktopPluginSettings {
   }
 
   @Builder
+  private ProviderPopup(picker: DesktopProviderPicker | undefined) {
+    Menu() {
+      if (picker !== undefined) {
+        ForEach(picker.items, (item: DesktopProviderPickerOption, index: number): void => {
+          MenuItem({ content: item.label }).id(this.providerOptionId(picker, index))
+            .key(this.providerOptionId(picker, index))
+            .selected(item.id === this.field(WEB_SETTINGS, picker.field)).selectIcon(true)
+            .defaultFocus(index === 0)
+            .onKeyPreIme((event: KeyEvent): boolean => this.providerOptionKey(event, picker, index))
+            .onChange((): void => { this.chooseProviderOption(picker, item.id, false); })
+        }, (item: DesktopProviderPickerOption): string => item.id)
+      }
+    }.id('desktopPluginProviderMenu')
+  }
+
+  @Builder
   private Provider(capability: string, field: string, title: ResourceStr) {
     Column({ space: 5 }) {
       Text(title).fontSize(14).width('100%')
-      Button(this.providerName(capability, field), { buttonStyle: ButtonStyleMode.TEXTUAL })
-        .key('pluginSetting-' + field).enabled(this.canChooseWebProvider())
-        .bindMenu(this.providerChoices(capability, field), desktopMenuOptions(Placement.BottomLeft))
+      Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
+        Row({ space: 8 }) {
+          Text(this.providerName(capability, field)).fontSize(14).layoutWeight(1)
+            .fontColor($r('sys.color.font_primary')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          Image($r('app.media.dsh_queue_chevron_down_outline')).width(14).height(14).supportSvg2(true)
+            .draggable(false).accessibilityLevel('no')
+        }.width('100%')
+      }.width('100%').height(36).padding({ left: 10, right: 10 }).borderRadius(8)
+        .backgroundColor($r('app.color.workspace_selection'))
+        .accessibilityText(this.localized(title)).accessibilityDescription(this.localized(this.providerName(capability, field)))
+        .key(this.providerButtonId(field)).id(this.providerButtonId(field)).enabled(this.canChooseWebProvider())
+        .onClick((): void => { this.toggleProviderPicker(capability, field, false); })
+        .onKeyPreIme((event: KeyEvent): boolean => this.providerButtonKey(event, capability, field))
+        .bindPopup(this.providerPickerOpen && this.providerPicker?.field === field, this.providerPickerOptions())
       if (capability === 'search' && this.automaticWebSearch()) {
         Text($r('app.string.desktop_web_search_automatic_hint')).key('pluginSettingWebSearchAutomaticHint')
           .fontSize(13).lineHeight(20).fontColor($r('sys.color.font_secondary')).width('100%')
@@ -612,7 +817,9 @@ export struct DesktopPluginSettings {
   @Builder
   private WebCard() {
     Column({ space: 12 }) {
-      Text($r('app.string.desktop_plugin_settings_web_title')).fontSize(17).fontWeight(FontWeight.Medium).width('100%')
+      if (!this.scope) {
+        Text($r('app.string.desktop_plugin_settings_web_title')).fontSize(17).fontWeight(FontWeight.Medium).width('100%')
+      }
       this.Provider('search', SEARCH, $r('app.string.desktop_plugin_settings_web_search_provider'))
       if (this.field(WEB_SETTINGS, SEARCH) === WEB_SEARCH_API && this.document(WEB_API_SETTINGS) !== undefined) {
         this.Billing('search')
