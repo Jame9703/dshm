@@ -202,8 +202,13 @@ function validHeader(record: Object | undefined, id: string, cwd: string): boole
   return Object.keys(record).every((key: string): boolean => HEADER_FIELDS.has(key));
 }
 
+// `collect` is true only for a row that will reach the visible history page. Every
+// other row must still pass the same structural checks, but its displayed text is
+// discarded, so the response never fences, trims or joins assistant bodies that the
+// page cannot show. Returning '' keeps the accept/reject decision identical to a
+// collected body, which the callers rely on.
 function messageBody(message: Object | undefined, role: string, messageIds: Set<string>,
-  calls?: OrdinaryToolCall[]): string | undefined {
+  collect: boolean, calls?: OrdinaryToolCall[]): string | undefined {
   const id: string | undefined = getString(message, 'id');
   const source: Object | undefined = getRecord(message, 'source');
   const kind: string | undefined = getString(source, 'kind');
@@ -235,14 +240,16 @@ function messageBody(message: Object | undefined, role: string, messageIds: Set<
       return undefined;
     }
     if (role === 'assistant') {
-      const display: string = desktopHideActionCardFences(text);
-      if (display.trim()) { parts.push(display); }
+      if (collect) {
+        const display: string = desktopHideActionCardFences(text);
+        if (display.trim()) { parts.push(display); }
+      }
     } else if (role === 'user' && kind === 'user') {
-      parts.push(text);
+      if (collect) { parts.push(text); }
     }
   }
   messageIds.add(id);
-  return parts.join('\n');
+  return collect ? parts.join('\n') : '';
 }
 
 function readToolCall(block: Object, index: number): OrdinaryToolCall | undefined {
@@ -436,7 +443,7 @@ class OrdinaryTranscriptHistory {
       Object.keys(message).length !== 6 ||
       source === undefined || Object.keys(source).length !== 2 || getString(source, 'callId') !== call.id ||
       getString(message, 'toolCallId') !== call.id || getBoolean(message, 'isError') !== false ||
-      messageBody(message, 'tool', messageIds) === undefined ||
+      messageBody(message, 'tool', messageIds, false) === undefined ||
       (metadata !== undefined && !validDirectToolResultMetadata(call.name, call.args, cwd, metadata, message))) {
       return false;
     }
@@ -555,7 +562,7 @@ class OrdinaryInbox {
       const id: string | undefined = getString(message, 'id');
       if (!id || messageIds.has(id) || this.nextTurn.includes(id) || this.nextStep.includes(id) ||
         this.claimed.has(id) || getString(getRecord(message, 'source'), 'kind') !== 'user' ||
-        messageBody(message, 'user', batch) === undefined) {
+        messageBody(message, 'user', batch, false) === undefined) {
         return false;
       }
     }
@@ -771,7 +778,7 @@ function projectSession(data: ArrayBuffer, id: string, cwd: string): DirectSessi
       const assistant: boolean = !user && !system;
       const calls: OrdinaryToolCall[] = [];
       const body: string | undefined = messageBody(message, user ? 'user' : (system ? 'system' : 'assistant'),
-        messageIds, assistant ? calls : undefined);
+        messageIds, sequence >= page.first, assistant ? calls : undefined);
       if (body === undefined) { return declineDirectSession('message-body', sequence, type); }
       if (assistant) {
         if (!ordinaryStream(value, calls) || !transcript.expect(calls)) {
