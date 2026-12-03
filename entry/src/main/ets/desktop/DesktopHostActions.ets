@@ -99,7 +99,7 @@ export class DesktopHostActions {
   private readonly changeDiffPending = new Map<string, Promise<DesktopChangeDiffResult>>();
   private modelCatalogWatchers?: Set<() => void>;
   private modelProviderWatchers?: Set<() => void>;
-  private permissionDefaultWatchers?: Set<() => void>;
+  private generalHostPreferenceWatchers?: Set<(togglesOnly: boolean) => void>;
   private modelCatalogRequest?: Promise<DesktopModelCatalogResult>;
   private modelCatalogSettled: boolean = false;
   private reasoningTranslation?: DesktopReasoningTranslationSetting;
@@ -225,15 +225,23 @@ export class DesktopHostActions {
     return read;
   }
 
-  watchPermissionDefaults(listener: () => void): () => void {
-    const watchers = this.permissionDefaultWatchers ?? new Set<() => void>();
-    this.permissionDefaultWatchers = watchers;
+  watchGeneralHostPreferences(listener: (togglesOnly: boolean) => void): () => void {
+    const watchers = this.generalHostPreferenceWatchers ?? new Set<(togglesOnly: boolean) => void>();
+    this.generalHostPreferenceWatchers = watchers;
     watchers.add(listener);
     return (): void => { watchers.delete(listener); };
   }
 
+  /** Reconnect and the permission family still refresh the whole view. */
   permissionDefaultsChanged(): void {
-    this.permissionDefaultWatchers?.forEach((listener: () => void): void => { listener(); });
+    this.generalHostPreferencesChanged(false);
+  }
+
+  /** Only a real emit for a native toggle namespace may narrow the refresh to toggles. */
+  generalHostPreferencesChanged(togglesOnly: boolean): void {
+    this.generalHostPreferenceWatchers?.forEach((listener: (togglesOnly: boolean) => void): void => {
+      listener(togglesOnly);
+    });
   }
 
   modelCatalog(refresh: boolean = false): Promise<DesktopModelCatalogResult> {

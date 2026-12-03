@@ -34,7 +34,7 @@ import { DesktopPermissionDefault } from '../desktop/DesktopPermissionDefault';
 import { DesktopRecommendationPreference } from '../desktop/DesktopRecommendationPreference';
 import { allowsDesktopPermissionDefault, DESKTOP_FULL_ACCESS_PRESET, DESKTOP_RECOMMENDATIONS_SETTINGS_NS,
   desktopPermissionDefaultView, readDesktopGeneralHostDocuments, writeDesktopGeneralHostPreference } from '../desktop/DesktopGeneralHostPreferences';
-import type { DesktopPermissionDefaultView } from '../desktop/DesktopGeneralHostPreferences';
+import type { DesktopGeneralHostDocuments, DesktopPermissionDefaultView } from '../desktop/DesktopGeneralHostPreferences';
 import type { DesktopGeneralHostAccess } from '../desktop/DesktopGeneralHostPreferences';
 import { readDesktopPluginDocument } from '../desktop/DesktopPluginSettingsModel';
 import type { DesktopPluginDocument } from '../desktop/DesktopPluginSettingsModel';
@@ -114,15 +114,18 @@ export struct SettingsGeneral {
   @State private appVersion: string = '';
   private active: boolean = false;
   private loadEpoch: number = 0;
-  private stopPermissionDefaults?: () => void;
+  private toggleReadEpoch: number = 0;
+  private stopGeneralHostPreferences?: () => void;
   private permissionReloadTimer: number = -1;
+  private toggleReloadTimer: number = -1;
 
   aboutToAppear(): void {
     this.active = true;
     if (this.desktopShortcuts) {
       this.appVersion = readAppVersionText();
-      this.stopPermissionDefaults = this.settingsHost?.watchPermissionDefaults?.((): void => {
-        this.queuePermissionReload();
+      this.stopGeneralHostPreferences = this.settingsHost?.watchGeneralHostPreferences?.((togglesOnly: boolean): void => {
+        if (togglesOnly) { this.queueToggleReload(); }
+        else { this.queuePermissionReload(); }
       });
       this.loadHostPreferences();
     }
@@ -131,10 +134,13 @@ export struct SettingsGeneral {
   aboutToDisappear(): void {
     this.active = false;
     this.loadEpoch++;
-    this.stopPermissionDefaults?.();
-    this.stopPermissionDefaults = undefined;
+    this.toggleReadEpoch++;
+    this.stopGeneralHostPreferences?.();
+    this.stopGeneralHostPreferences = undefined;
     clearTimeout(this.permissionReloadTimer);
     this.permissionReloadTimer = -1;
+    clearTimeout(this.toggleReloadTimer);
+    this.toggleReloadTimer = -1;
   }
 
   private queuePermissionReload(): void {
@@ -147,10 +153,45 @@ export struct SettingsGeneral {
     }, 0);
   }
 
+  /** A toggle-only emit never touches the permission load or its authorization epoch. */
+  private queueToggleReload(): void {
+    if (!this.active || this.toggleReloadTimer !== -1) { return; }
+    this.toggleReloadTimer = setTimeout((): void => {
+      this.toggleReloadTimer = -1;
+      this.loadTogglePreferences();
+    }, 0);
+  }
+
+  private async loadTogglePreferences(): Promise<void> {
+    const host = this.settingsHost;
+    if (!this.active || host === undefined) { return; }
+    const epoch = ++this.toggleReadEpoch;
+    try {
+      const described = await host.call(SETTINGS_DESCRIBE_ENDPOINT);
+      if (!this.active || epoch !== this.toggleReadEpoch) { return; }
+      if (!described.ok) { return; }
+      this.applyToggleDocuments(readDesktopGeneralHostDocuments(described.value), false);
+    } catch (_) {
+      // Keep the accepted toggle state; a later notification retries.
+    }
+  }
+
+  private applyToggleDocuments(documents: DesktopGeneralHostDocuments, allowMissing: boolean): void {
+    const uploads = documents.uploads;
+    if (uploads === undefined ? allowMissing : uploads.revision >= (this.uploadDocument?.revision ?? -1)) {
+      this.uploadDocument = uploads;
+    }
+    const recommendations = documents.recommendations;
+    if (recommendations === undefined ? allowMissing : recommendations.revision >= (this.recommendationDocument?.revision ?? -1)) {
+      this.recommendationDocument = recommendations;
+    }
+  }
+
   private async loadHostPreferences(keepPermissionProblem: boolean = false): Promise<void> {
     const host = this.settingsHost;
     if (!this.active || host === undefined) { return; }
     const epoch = ++this.loadEpoch;
+    const toggleEpoch = ++this.toggleReadEpoch;
     this.permissionLoading = true;
     try {
       const described = await host.call(SETTINGS_DESCRIBE_ENDPOINT);
@@ -161,13 +202,7 @@ export struct SettingsGeneral {
       }
       const documents = readDesktopGeneralHostDocuments(described.value);
       this.writable = documents.writable;
-      if (documents.uploads === undefined || documents.uploads.revision >= (this.uploadDocument?.revision ?? -1)) {
-        this.uploadDocument = documents.uploads;
-      }
-      if (documents.recommendations === undefined ||
-        documents.recommendations.revision >= (this.recommendationDocument?.revision ?? -1)) {
-        this.recommendationDocument = documents.recommendations;
-      }
+      this.applyToggleDocuments(documents, toggleEpoch === this.toggleReadEpoch);
       this.permissionServed = documents.permission !== undefined;
       if (documents.permission === undefined) {
         this.permissionView = undefined;

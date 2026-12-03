@@ -27,7 +27,8 @@ import { DESKTOP_ACCOUNT_ONBOARDING_NS, DesktopAccountOnboardingState } from './
 import type { DesktopOnboardingView } from './DesktopAccountOnboardingState';
 import { DESKTOP_CODING_TOOLS_NS, DesktopCodingTools } from './DesktopCodingTools';
 import { DESKTOP_PRESET_SETTINGS_NS } from './DesktopPresetDefaults';
-import { DESKTOP_PERMISSION_SETTINGS_NS } from './DesktopGeneralHostPreferences';
+import { DESKTOP_PERMISSION_SETTINGS_NS, DESKTOP_RECOMMENDATIONS_SETTINGS_NS,
+  DESKTOP_SESSION_LOG_SETTINGS_NS } from './DesktopGeneralHostPreferences';
 import type { DesktopCodingToolsSnapshot } from './DesktopCodingTools';
 import { desktopAccountLocale } from './DesktopAccountClient';
 import { DESKTOP_COT_TRANSLATION_NS } from './DesktopCotTranslationSettingsModel';
@@ -410,8 +411,13 @@ export class DesktopWorkspaceData {
             this.actions.modelProvidersChanged(false);
             return;
           }
-          if (this.active && getString(frame, 'type') === 'emit' && namespace === DESKTOP_PERMISSION_SETTINGS_NS) {
+          const emitted = getString(frame, 'type') === 'emit';
+          if (this.active && emitted && namespace === DESKTOP_PERMISSION_SETTINGS_NS) {
             this.actions.permissionDefaultsChanged();
+          }
+          if (this.active && emitted && (namespace === DESKTOP_RECOMMENDATIONS_SETTINGS_NS ||
+            namespace === DESKTOP_SESSION_LOG_SETTINGS_NS)) {
+            this.actions.generalHostPreferencesChanged(true);
           }
           if (namespace === DESKTOP_PRESET_SETTINGS_NS) {
             this.presetRegistryChanged(change?.[1]);

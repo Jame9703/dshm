@@ -7050,7 +7050,8 @@ struct DesktopWorkspace {
     };
     const generalHost: DesktopGeneralHostAccess | undefined = actions === undefined ? undefined : {
       call: (endpoint: string, body?: Record<string, Object | null>): Promise<RpcResult> => actions.call(endpoint, body),
-      watchPermissionDefaults: (listener: () => void): (() => void) => actions.watchPermissionDefaults(listener)
+      watchGeneralHostPreferences: (listener: (togglesOnly: boolean) => void): (() => void) =>
+        actions.watchGeneralHostPreferences(listener)
     };
     const modelProviders: DesktopModelProviderAccess | undefined = actions === undefined ? undefined : {
       read: () => readDesktopModelProviderReadiness(actions),
