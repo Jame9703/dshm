@@ -476,6 +476,26 @@
       "value": "切换工作台失败，请重试"
     },
     {
+      "name": "desktop_web_switch_draft_title",
+      "value": "切换到 WebUI？"
+    },
+    {
+      "name": "desktop_web_switch_draft_message",
+      "value": "草稿不会带入 WebUI。已保存的草稿可回原生工作台继续。未保存的内容可能丢失，附件可能需要重新添加。"
+    },
+    {
+      "name": "desktop_web_switch_draft_pending",
+      "value": "仍在等待的发送会在切换后取消。"
+    },
+    {
+      "name": "desktop_web_switch_draft_cancel",
+      "value": "留在原生工作台"
+    },
+    {
+      "name": "desktop_web_switch_draft_proceed",
+      "value": "继续切换"
+    },
+    {
       "name": "desktop_experiment_open_failed",
       "value": "旧 WebUI 中未找到该会话"
     },

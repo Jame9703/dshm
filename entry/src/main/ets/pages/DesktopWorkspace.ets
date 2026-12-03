@@ -164,7 +164,7 @@ import type { DesktopLaunchRequest } from '../desktop/DesktopLaunchRoute';
 import { DesktopCordisControl } from '../desktop/DesktopCordisControl';
 import type { DesktopCordisRestoreRequest } from '../desktop/DesktopCordisControl';
 import type { DesktopSessionCreation, DesktopWorkspaceRow, DesktopWorkspaceSnapshot } from '../desktop/DesktopWorkspaceData';
-import { desktopWorkspaceAppearance, saveDesktopWorkspaceAppearance, setDesktopWorkspaceEnabled,
+import { desktopWorkspaceAppearance, desktopWorkspaceEnabled, saveDesktopWorkspaceAppearance, setDesktopWorkspaceEnabled,
   desktopWorkspaceLocalPublicationKey, desktopWorkspaceSelectionHost, DESKTOP_WORKSPACE_LOCAL_PUBLICATION,
   readDesktopSavedChildSelection, readDesktopWorkspaceSelection, saveDesktopWorkspaceSelection,
   forgetDesktopLocalWorkspaceResume, readDesktopLocalWorkspaceResume, saveDesktopLocalWorkspaceResume,
@@ -203,6 +203,7 @@ import type { DesktopSessionInsertion, DesktopSidebarSection, DesktopWorkspaceGr
 import { readDesktopSidebarView, saveDesktopSidebarView } from '../desktop/DesktopSidebarPreference';
 import { desktopRunningSidebarChildren, desktopSidebarAge, DesktopSidebarAgeUnit, DesktopSidebarPending,
   desktopSidebarRequired, desktopSidebarRevealDepth, desktopSidebarPrefixLength, SIDEBAR_SESSION_PAGE } from '../desktop/DesktopSidebarStatus';
+import lazy { AboutPanel } from '../view/AboutPanel';
 
 const DOMAIN: number = 0xD000;
 const TAG: string = 'DshDesktopWorkspace';
@@ -577,7 +578,11 @@ struct DesktopWorkspace {
   @State private ready: boolean = false;
   @State private error: string = '';
   @State private switching: boolean = false;
+  // Nonreactive guard for the native draft-switch prompt; no rendering change while it is up.
+  private webSwitchConfirming: boolean = false;
   @State private settingsOpen: boolean = false;
+  /* 开源声明浮层：仅点击页脚菜单后置真、条件挂载 AboutPanel（点开才读 rawfile）。 */
+  @State private aboutOpen: boolean = false;
   private settingsSurface?: ComponentContent<DesktopSettingsSurfaceParams>;
   private remoteFeedback?: DesktopRemoteFeedback;
   private remoteFeedbackAccess?: DesktopRemoteFeedbackAccess;
@@ -1147,6 +1152,8 @@ struct DesktopWorkspace {
   }
 
   onBackPress(): boolean {
+    /* 关于浮层是页内组件（工作台保持在场）；返回键先收起它，不触发切页。 */
+    if (this.aboutOpen) { this.aboutOpen = false; return true; }
     const sidebarMenu = this.sidebarRowContext;
     if (sidebarMenu !== undefined) {
       if (this.sidebarApplicationBranch === sidebarMenu.serial) { this.closeSidebarApplicationBranch(sidebarMenu, true); }
@@ -3610,7 +3617,7 @@ struct DesktopWorkspace {
       this.archiveRequest = { id: id, title: title, activity: desktopArchiveActivity(result.error.details, id) };
       this.openArchiveConfirmation();
     } else {
-      const problem = result.error?.message || '无法归档会话，请重试';
+      const problem = result.error?.message || this.menuLabels().archiveFailed;
       if (stop) { this.archiveProblem = problem; }
       else { this.getUIContext().getPromptAction().showToast({ message: problem }); }
     }
@@ -3650,7 +3657,7 @@ struct DesktopWorkspace {
     } catch (_) {
       if (version === this.archiveDialogVersion) {
         this.archiveRequest = undefined;
-        prompt.showToast({ message: '无法打开归档确认，请重试' });
+        prompt.showToast({ message: this.menuLabels().archiveConfirmFailed });
       }
     }
   }
@@ -4562,18 +4569,21 @@ struct DesktopWorkspace {
   @Builder
   private ArchiveNoticeContent(notice: DesktopArchiveNotice) {
     Row({ space: 5 }) {
-      Text((notice.stopped ? '已停止并归档' : '会话已归档') +
-        (this.sessionRowActionAllowed(notice.id, WORKSPACE_UNARCHIVE_SESSION_ENDPOINT) ? '，可' : ''))
+      Text((notice.stopped ? this.menuLabels().archiveNoticeStopped : this.menuLabels().archiveNoticeArchived) +
+        (this.sessionRowActionAllowed(notice.id, WORKSPACE_UNARCHIVE_SESSION_ENDPOINT) ?
+        this.menuLabels().archiveNoticeCanRestore : ''))
         .key('desktopArchiveNoticeText').fontSize(13).fontColor($r('sys.color.font_primary'))
       if (this.sessionRowActionAllowed(notice.id, WORKSPACE_UNARCHIVE_SESSION_ENDPOINT)) {
-        Button('撤销', { buttonStyle: ButtonStyleMode.TEXTUAL }).key('desktopArchiveUndo')
+        Button(this.menuLabels().archiveUndo, { buttonStyle: ButtonStyleMode.TEXTUAL }).key('desktopArchiveUndo')
           .height(30).padding({ left: 5, right: 5 }).enabled(!this.workspaceBusy)
           .onFocus((): void => this.pauseArchiveNotice(true)).onBlur((): void => this.pauseArchiveNotice(false))
           .onClick((): void => { this.restoreSession(notice.id); })
       }
       if (this.archiveFilter === DesktopArchiveFilter.HIDE) {
-        Text('或').fontSize(13).fontColor($r('sys.color.font_primary'))
-        Button('筛选已归档会话', { buttonStyle: ButtonStyleMode.TEXTUAL }).key('desktopArchiveNoticeFilter')
+        if (this.sessionRowActionAllowed(notice.id, WORKSPACE_UNARCHIVE_SESSION_ENDPOINT)) {
+          Text(this.menuLabels().archiveNoticeOr).fontSize(13).fontColor($r('sys.color.font_primary'))
+        }
+        Button(this.menuLabels().archiveNoticeFilter, { buttonStyle: ButtonStyleMode.TEXTUAL }).key('desktopArchiveNoticeFilter')
           .height(30).padding({ left: 5, right: 5 })
           .onFocus((): void => this.pauseArchiveNotice(true)).onBlur((): void => this.pauseArchiveNotice(false))
           .onClick((): void => {
@@ -4694,7 +4704,7 @@ struct DesktopWorkspace {
   }
 
   private workspaceShortcutsAvailable(): boolean {
-    return this.pageActive && this.pageVisible && !this.settingsOpen && !this.shortcutsOpen && !this.renameOpen &&
+    return this.pageActive && this.pageVisible && !this.aboutOpen && !this.settingsOpen && !this.shortcutsOpen && !this.renameOpen &&
       !this.accountOpening && this.accountDialog < 0 && !this.openingFeedback && this.feedbackDialog < 0 &&
       this.logDialog < 0 && this.archiveRequest === undefined && this.workspaceRemoval === undefined &&
       this.workspaceFolderErrorScope === undefined &&
@@ -7182,7 +7192,7 @@ struct DesktopWorkspace {
     preparedOwner?: () => void): boolean {
     if (this.archivedIds.has(id)) {
       if (notifyMissing) {
-        this.getUIContext().getPromptAction().showToast({ message: '已归档对话暂时无法查看，请取消归档后查看' });
+        this.getUIContext().getPromptAction().showToast({ message: this.menuLabels().archivedUnavailable });
       }
       return false;
     }
@@ -7640,13 +7650,15 @@ struct DesktopWorkspace {
             if (signedIn) { this.requestAccountSignOut(); }
             else { this.openAccount(false); }
           } },
+        /* 与 WebApp.aboutMenu 同一入口文案：点开才挂载 AboutPanel（initialTab='oss'）。 */
+        { value: this.menuLabels().ossNotices, action: (): void => { this.aboutOpen = true; } },
         { value: $r('app.string.desktop_experiment_open_web_home'), action: (): void => { this.openWeb(false); } },
         { value: $r('app.string.desktop_experiment_exit'), action: (): void => { this.openWeb(true); } }
       ];
     }
     return [
       { value: $r('app.string.desktop_workspace_settings'), action: (): void => { this.openSettings(); } },
-      { value: '已归档会话', action: (): void => { this.setArchiveFilter(DesktopArchiveFilter.ONLY); } },
+      { value: this.menuLabels().archivedSessionsFilter, action: (): void => { this.setArchiveFilter(DesktopArchiveFilter.ONLY); } },
       ...desktopPluginEntryItems(this.ready ? (): void => { this.openPlugins(); } : undefined,
         (): void => { this.createPluginDraft($r('app.string.desktop_plugin_prompt_sidebar')); })
     ];
@@ -7701,40 +7713,76 @@ struct DesktopWorkspace {
   private async openWeb(leaveExperiment: boolean, action: string = '', session: string = this.sessionId,
     plugin?: DesktopPluginLocation, child?: DesktopSubagentEntry, cordis?: DesktopCordisWebLocation,
     settings?: string, schedule?: DesktopScheduleLocation): Promise<void> {
-    if (this.switching) {
-      return;
+    if (!this.pageActive || this.switching || this.webSwitchConfirming) { return; }
+    const ui = this.getUIContext();
+    const owner = this.data;
+    const host = this.hostUrl;
+    const selection = this.nativeSelectionVersion;
+    const visibleSession = this.workbenchSessionId();
+    const visibleDraft = this.workbenchDraft(visibleSession);
+    const waitingSend = this.draftSend.phase() === DesktopDraftSendPhase.Waiting;
+    if (visibleDraft.text.length > 0 || visibleDraft.references.length > 0 ||
+      this.draftSendAttachments(visibleSession).length > 0 || waitingSend) {
+      this.webSwitchConfirming = true;
+      try {
+        let message = this.accessibilityLabel($r('app.string.desktop_web_switch_draft_message'));
+        if (waitingSend) {
+          message += '\n' + this.accessibilityLabel($r('app.string.desktop_web_switch_draft_pending'));
+        }
+        const result = await ui.getPromptAction().showDialog({
+          title: $r('app.string.desktop_web_switch_draft_title'),
+          message: message,
+          buttons: [
+            { text: $r('app.string.desktop_web_switch_draft_cancel'), color: $r('sys.color.font_primary'), primary: true },
+            { text: $r('app.string.desktop_web_switch_draft_proceed'), color: $r('sys.color.brand') }
+          ]
+        });
+        if (result.index !== 1) { return; }
+      } catch (_) {
+        return;
+      } finally {
+        this.webSwitchConfirming = false;
+      }
+      if (!this.pageActive || !this.pageVisible || this.data !== owner || this.hostUrl !== host ||
+        this.nativeSelectionVersion !== selection || this.workbenchSessionId() !== visibleSession) { return; }
+    }
+    const sessionId = leaveExperiment ? '' : session;
+    const workspaceId = !sessionId ? '' : session === this.sessionId ? this.workspaceId :
+      this.groups.find((group: DesktopWorkspaceGroup): boolean =>
+        group.sessions.some((row: SessionListItem): boolean => row.id === session))?.id ?? '';
+    const context = ui.getHostContext();
+    const shell = new DesktopTerminalShellPreference(context, this.browserOrigin());
+    const terminalShell = desktopTerminalShellHint(shell.read());
+    const target: DesktopWebDestination = {
+      host: host, sessionId: sessionId, workspaceId: workspaceId, action: action,
+      bundle: plugin?.kind === 'package' ? plugin.name : '', plugin: plugin, cordis: cordis, settings: settings,
+      schedule: schedule, terminalShell: terminalShell
+    };
+    const subagent = child ?? this.subagentAddresses.get(sessionId) ??
+      (sessionId === this.sessionId ? this.selectedSubagent : undefined);
+    if (subagent !== undefined && subagent.id === sessionId && subagent.mode !== 'external') {
+      target.subagent = { parentSessionId: subagent.parentId, childSessionId: subagent.id, mode: subagent.mode };
     }
     this.clearDirectWorkspaceBodyHandoff();
     this.switching = true;
-    const ui = this.getUIContext();
+    let restoreNativeDefault = false;
     try {
       if (leaveExperiment) {
-        const context = ui.getHostContext();
         if (context === undefined) {
           throw new Error('工作台设置不可用');
         }
+        restoreNativeDefault = desktopWorkspaceEnabled(context);
         await setDesktopWorkspaceEnabled(context, false);
-      }
-      const sessionId = leaveExperiment ? '' : session;
-      const workspaceId = !sessionId ? '' : session === this.sessionId ? this.workspaceId :
-        this.groups.find((group: DesktopWorkspaceGroup): boolean =>
-          group.sessions.some((row: SessionListItem): boolean => row.id === session))?.id ?? '';
-      const shell = new DesktopTerminalShellPreference(ui.getHostContext(), this.browserOrigin());
-      const terminalShell = desktopTerminalShellHint(shell.read());
-      const target: DesktopWebDestination = {
-        host: this.hostUrl, sessionId: sessionId, workspaceId: workspaceId, action: action,
-        bundle: plugin?.kind === 'package' ? plugin.name : '', plugin: plugin, cordis: cordis, settings: settings,
-        schedule: schedule, terminalShell: terminalShell
-      };
-      const subagent = child ?? this.subagentAddresses.get(sessionId) ??
-        (sessionId === this.sessionId ? this.selectedSubagent : undefined);
-      if (subagent !== undefined && subagent.id === sessionId && subagent.mode !== 'external') {
-        target.subagent = { parentSessionId: subagent.parentId, childSessionId: subagent.id, mode: subagent.mode };
+        if (!this.pageActive || this.data !== owner || this.hostUrl !== host ||
+          this.nativeSelectionVersion !== selection) { throw new Error('工作台已变更'); }
       }
       this.webHandoff = leaveExperiment && terminalShell === undefined ? '' : JSON.stringify(target);
       hilog.warn(DOMAIN, TAG, 'DSHM-TRACE 从 ArkUI 打开 WebUI');
       await ui.getRouter().replaceUrl({ url: WEB_WORKSPACE_PAGE });
     } catch (_) {
+      if (restoreNativeDefault && context !== undefined) {
+        await setDesktopWorkspaceEnabled(context, true).catch((): void => {});
+      }
       this.webHandoff = '';
       this.switching = false;
       ui.getPromptAction().showToast({ message: $r('app.string.desktop_experiment_switch_failed') });
@@ -8660,8 +8708,8 @@ struct DesktopWorkspace {
             Column({ space: 8 }) {
               SymbolGlyph($r('sys.symbol.folder')).fontSize(24).fontColor([$r('sys.color.font_tertiary')])
               if (!this.query && this.archiveFilter === DesktopArchiveFilter.ONLY) {
-                Text('暂无已归档会话').fontSize(14).fontColor($r('sys.color.font_secondary'))
-                Button('查看其他会话', { buttonStyle: ButtonStyleMode.TEXTUAL })
+                Text(this.menuLabels().archivedSessionsEmpty).fontSize(14).fontColor($r('sys.color.font_secondary'))
+                Button(this.menuLabels().viewOtherSessions, { buttonStyle: ButtonStyleMode.TEXTUAL })
                   .onClick((): void => { this.setArchiveFilter(DesktopArchiveFilter.HIDE); })
               } else {
                 Text(this.query.length > 0 ? $r('app.string.desktop_experiment_search_empty') :
@@ -10361,7 +10409,7 @@ struct DesktopWorkspace {
             this.SessionDropZone(this.rightDock.focus, this.sessionDropRect(this.sessionContentBounds, true), false)
           }
         }
-        if (this.pageVisible && !this.shortcutsOpen && !this.settingsOpen) {
+        if (this.pageVisible && !this.shortcutsOpen && !this.settingsOpen && !this.aboutOpen) {
           Row() {
             ForEach(this.shortcutBindings, (row: DesktopShortcutRow): void => {
               // 双主键在这里挂不上（keyboardShortcut 只认单键），交给 onKeyEvent 里的 tracker。
@@ -10425,6 +10473,13 @@ struct DesktopWorkspace {
         if (!this.settingsOpen && this.remoteFeedbackNotices.length > 0) {
           DesktopRemoteFeedbackToast({ notices: this.remoteFeedbackNotices })
         }
+        /* 开源声明浮层：点开页脚菜单才挂载（工作台保持在场），关闭/返回/Esc 只置假 aboutOpen。 */
+        if (this.aboutOpen) {
+          AboutPanel({
+            initialTab: 'oss',
+            onClose: (): void => { this.aboutOpen = false; }
+          })
+        }
         if (!this.accountOnboarding.visible && !this.settingsOpen && this.terminalCloseFailures.length > 0) {
           DesktopTerminalCleanupOverlay({ failures: this.terminalCloseFailures, viewportWidth: this.workbenchWidth,
             canRetry: this.ready && !this.hostError, onRetry: (sessionId: string, id: string): void => {
@@ -10433,6 +10488,14 @@ struct DesktopWorkspace {
         }
       }.width('100%').height('100%')
       .onKeyEvent((event: KeyEvent): boolean => {
+        if (this.aboutOpen) {
+          if (event.type === KeyType.Down && event.keyCode === KeyCode.KEYCODE_ESCAPE) {
+            this.aboutOpen = false;
+            event.stopPropagation();
+            return true;
+          }
+          return false;
+        }
         this.noteKeyboardModality(event);
         if (this.desktopFontSizeShortcut(event)) { return true; }
         if (event.type === KeyType.Up) {

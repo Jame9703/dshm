@@ -456,6 +456,26 @@
       "value": "Couldn't switch workspaces. Try again."
     },
     {
+      "name": "desktop_web_switch_draft_title",
+      "value": "Switch to WebUI?"
+    },
+    {
+      "name": "desktop_web_switch_draft_message",
+      "value": "Drafts do not carry over to WebUI. You can resume saved drafts in ArkUI. Unsaved changes may be lost, and you may need to attach files again."
+    },
+    {
+      "name": "desktop_web_switch_draft_pending",
+      "value": "Any message still waiting to send will be canceled when you switch."
+    },
+    {
+      "name": "desktop_web_switch_draft_cancel",
+      "value": "Stay in ArkUI"
+    },
+    {
+      "name": "desktop_web_switch_draft_proceed",
+      "value": "Continue switch"
+    },
+    {
       "name": "desktop_experiment_open_failed",
       "value": "The session couldn't be opened in WebUI."
     },

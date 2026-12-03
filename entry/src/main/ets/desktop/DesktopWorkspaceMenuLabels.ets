@@ -18,6 +18,19 @@ export interface DesktopWorkspaceMenuLabels {
   reveal: string;
   revealInFinder: string;
   revealFailed: string;
+  archiveNoticeStopped: string;
+  archiveNoticeArchived: string;
+  archiveNoticeCanRestore: string;
+  archiveUndo: string;
+  archiveNoticeOr: string;
+  archiveNoticeFilter: string;
+  archiveFailed: string;
+  archiveConfirmFailed: string;
+  archivedUnavailable: string;
+  archivedSessionsFilter: string;
+  archivedSessionsEmpty: string;
+  viewOtherSessions: string;
+  ossNotices: string;
 }
 
 const LABELS: Record<string, DesktopWorkspaceMenuLabels> = {
@@ -39,7 +52,20 @@ const LABELS: Record<string, DesktopWorkspaceMenuLabels> = {
     openAside: '在右侧打开',
     reveal: '在文件夹显示',
     revealInFinder: '在 Finder 中显示',
-    revealFailed: '无法显示文件位置，请重试'
+    revealFailed: '无法显示文件位置，请重试',
+    archiveNoticeStopped: '已停止并归档',
+    archiveNoticeArchived: '会话已归档',
+    archiveNoticeCanRestore: '，可',
+    archiveUndo: '撤销',
+    archiveNoticeOr: '或',
+    archiveNoticeFilter: '筛选已归档会话',
+    archiveFailed: '无法归档会话，请重试',
+    archiveConfirmFailed: '无法打开归档确认，请重试',
+    archivedUnavailable: '已归档对话暂时无法查看，请取消归档后查看',
+    archivedSessionsFilter: '已归档会话',
+    archivedSessionsEmpty: '暂无已归档会话',
+    viewOtherSessions: '查看其他会话',
+    ossNotices: '开源组件声明'
   },
   'en': {
     pin: 'Pin session',
@@ -59,7 +85,20 @@ const LABELS: Record<string, DesktopWorkspaceMenuLabels> = {
     openAside: 'Open on the right',
     reveal: 'Show in folder',
     revealInFinder: 'Show in Finder',
-    revealFailed: 'Could not show the file location. Try again.'
+    revealFailed: 'Could not show the file location. Try again.',
+    archiveNoticeStopped: 'Stopped and archived',
+    archiveNoticeArchived: 'Session archived',
+    archiveNoticeCanRestore: ', you can',
+    archiveUndo: 'Undo',
+    archiveNoticeOr: 'or',
+    archiveNoticeFilter: 'Filter archived sessions',
+    archiveFailed: 'Could not archive the session. Try again.',
+    archiveConfirmFailed: 'Could not open the archive confirmation. Try again.',
+    archivedUnavailable: 'Archived conversations cannot be viewed right now. Unarchive the session to view it.',
+    archivedSessionsFilter: 'Archived sessions',
+    archivedSessionsEmpty: 'No archived sessions',
+    viewOtherSessions: 'View other sessions',
+    ossNotices: 'Open source notices'
   },
   'ja': {
     pin: 'セッションをピン留め',
@@ -79,7 +118,20 @@ const LABELS: Record<string, DesktopWorkspaceMenuLabels> = {
     openAside: '右側に開く',
     reveal: 'フォルダーに表示',
     revealInFinder: 'Finder に表示',
-    revealFailed: 'ファイルの場所を表示できませんでした。もう一度お試しください。'
+    revealFailed: 'ファイルの場所を表示できませんでした。もう一度お試しください。',
+    archiveNoticeStopped: '停止してアーカイブしました',
+    archiveNoticeArchived: 'セッションをアーカイブしました',
+    archiveNoticeCanRestore: '、',
+    archiveUndo: '元に戻す',
+    archiveNoticeOr: 'または',
+    archiveNoticeFilter: 'アーカイブ済みセッションを表示',
+    archiveFailed: 'セッションをアーカイブできませんでした。もう一度お試しください。',
+    archiveConfirmFailed: 'アーカイブの確認を開けませんでした。もう一度お試しください。',
+    archivedUnavailable: 'アーカイブ済みの会話は表示できません。表示するにはアーカイブを解除してください。',
+    archivedSessionsFilter: 'アーカイブ済みセッション',
+    archivedSessionsEmpty: 'アーカイブ済みセッションはありません',
+    viewOtherSessions: '他のセッションを表示',
+    ossNotices: 'オープンソースライセンス'
   },
   'es': {
     pin: 'Fijar sesión',
@@ -99,7 +151,20 @@ const LABELS: Record<string, DesktopWorkspaceMenuLabels> = {
     openAside: 'Abrir a la derecha',
     reveal: 'Mostrar en la carpeta',
     revealInFinder: 'Mostrar en Finder',
-    revealFailed: 'No se pudo mostrar la ubicación del archivo. Intentar otra vez.'
+    revealFailed: 'No se pudo mostrar la ubicación del archivo. Intentar otra vez.',
+    archiveNoticeStopped: 'Detenida y archivada',
+    archiveNoticeArchived: 'Sesión archivada',
+    archiveNoticeCanRestore: ', puedes',
+    archiveUndo: 'Deshacer',
+    archiveNoticeOr: 'o',
+    archiveNoticeFilter: 'Filtrar sesiones archivadas',
+    archiveFailed: 'No se pudo archivar la sesión. Inténtalo de nuevo.',
+    archiveConfirmFailed: 'No se pudo abrir la confirmación de archivado. Inténtalo de nuevo.',
+    archivedUnavailable: 'Las conversaciones archivadas no se pueden ver ahora. Desarchiva la sesión para verla.',
+    archivedSessionsFilter: 'Sesiones archivadas',
+    archivedSessionsEmpty: 'No hay sesiones archivadas',
+    viewOtherSessions: 'Ver otras sesiones',
+    ossNotices: 'Avisos de código abierto'
   },
   'fr': {
     pin: 'Épingler la session',
@@ -119,7 +184,20 @@ const LABELS: Record<string, DesktopWorkspaceMenuLabels> = {
     openAside: 'Ouvrir à droite',
     reveal: 'Afficher dans le dossier',
     revealInFinder: 'Afficher dans le Finder',
-    revealFailed: "Impossible d'afficher l'emplacement du fichier. Essayer à nouveau."
+    revealFailed: "Impossible d'afficher l'emplacement du fichier. Essayer à nouveau.",
+    archiveNoticeStopped: 'Arrêtée et archivée',
+    archiveNoticeArchived: 'Séance archivée',
+    archiveNoticeCanRestore: ', vous pouvez',
+    archiveUndo: 'Annuler',
+    archiveNoticeOr: 'ou',
+    archiveNoticeFilter: 'Filtrer les séances archivées',
+    archiveFailed: 'Impossible d\'archiver la séance. Réessayez.',
+    archiveConfirmFailed: 'Impossible d\'ouvrir la confirmation d\'archivage. Réessayez.',
+    archivedUnavailable: 'Les conversations archivées ne peuvent pas être affichées pour le moment. Désarchivez la séance pour la consulter.',
+    archivedSessionsFilter: 'Séances archivées',
+    archivedSessionsEmpty: 'Aucune séance archivée',
+    viewOtherSessions: 'Voir les autres séances',
+    ossNotices: 'Mentions des logiciels libres'
   },
   'de': {
     pin: 'Sitzung anheften',
@@ -139,7 +217,20 @@ const LABELS: Record<string, DesktopWorkspaceMenuLabels> = {
     openAside: 'Rechts öffnen',
     reveal: 'Im Ordner anzeigen',
     revealInFinder: 'Im Finder anzeigen',
-    revealFailed: 'Der Dateispeicherort konnte nicht angezeigt werden. Versuchen Sie es erneut.'
+    revealFailed: 'Der Dateispeicherort konnte nicht angezeigt werden. Versuchen Sie es erneut.',
+    archiveNoticeStopped: 'Beendet und archiviert',
+    archiveNoticeArchived: 'Sitzung archiviert',
+    archiveNoticeCanRestore: ', Sie können',
+    archiveUndo: 'Rückgängig',
+    archiveNoticeOr: 'oder',
+    archiveNoticeFilter: 'Archivierte Sitzungen filtern',
+    archiveFailed: 'Die Sitzung konnte nicht archiviert werden. Versuchen Sie es erneut.',
+    archiveConfirmFailed: 'Die Archivierungsbestätigung konnte nicht geöffnet werden. Versuchen Sie es erneut.',
+    archivedUnavailable: 'Archivierte Unterhaltungen können derzeit nicht angezeigt werden. Dearchivieren Sie die Sitzung, um sie anzuzeigen.',
+    archivedSessionsFilter: 'Archivierte Sitzungen',
+    archivedSessionsEmpty: 'Keine archivierten Sitzungen',
+    viewOtherSessions: 'Andere Sitzungen anzeigen',
+    ossNotices: 'Open-Source-Hinweise'
   },
   'ru': {
     pin: 'Закрепить сеанс',
@@ -159,7 +250,20 @@ const LABELS: Record<string, DesktopWorkspaceMenuLabels> = {
     openAside: 'Открыть справа',
     reveal: 'Показать в папке',
     revealInFinder: 'Показать в Finder',
-    revealFailed: 'Не удалось показать местоположение файла. Попробуйте еще раз.'
+    revealFailed: 'Не удалось показать местоположение файла. Попробуйте еще раз.',
+    archiveNoticeStopped: 'Остановлен и перемещён в архив',
+    archiveNoticeArchived: 'Сеанс перемещён в архив',
+    archiveNoticeCanRestore: ', можно',
+    archiveUndo: 'Отменить',
+    archiveNoticeOr: 'или',
+    archiveNoticeFilter: 'Показать архивированные сеансы',
+    archiveFailed: 'Не удалось архивировать сеанс. Попробуйте ещё раз.',
+    archiveConfirmFailed: 'Не удалось открыть подтверждение архивирования. Попробуйте ещё раз.',
+    archivedUnavailable: 'Архивированные беседы сейчас недоступны. Разархивируйте сеанс, чтобы просмотреть его.',
+    archivedSessionsFilter: 'Архивированные сеансы',
+    archivedSessionsEmpty: 'Нет архивированных сеансов',
+    viewOtherSessions: 'Показать другие сеансы',
+    ossNotices: 'Уведомления об открытом ПО'
   },
   'pt': {
     pin: 'Fixar sessão',
@@ -179,7 +283,20 @@ const LABELS: Record<string, DesktopWorkspaceMenuLabels> = {
     openAside: 'Abrir à direita',
     reveal: 'Mostrar na pasta',
     revealInFinder: 'Mostrar no Finder',
-    revealFailed: 'Não foi possível mostrar o local do arquivo. Tente novamente.'
+    revealFailed: 'Não foi possível mostrar o local do arquivo. Tente novamente.',
+    archiveNoticeStopped: 'Interrompida e arquivada',
+    archiveNoticeArchived: 'Sessão arquivada',
+    archiveNoticeCanRestore: ', você pode',
+    archiveUndo: 'Desfazer',
+    archiveNoticeOr: 'ou',
+    archiveNoticeFilter: 'Filtrar sessões arquivadas',
+    archiveFailed: 'Não foi possível arquivar a sessão. Tente novamente.',
+    archiveConfirmFailed: 'Não foi possível abrir a confirmação de arquivamento. Tente novamente.',
+    archivedUnavailable: 'As conversas arquivadas não podem ser exibidas agora. Desarquive a sessão para visualizá-la.',
+    archivedSessionsFilter: 'Sessões arquivadas',
+    archivedSessionsEmpty: 'Nenhuma sessão arquivada',
+    viewOtherSessions: 'Ver outras sessões',
+    ossNotices: 'Avisos de código aberto'
   }
 };
 
