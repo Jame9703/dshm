@@ -62,6 +62,10 @@ export class DesktopAccountNotices {
   private interval: number = DEFAULT_POLL_MS;
   private current: DesktopAccountNotice[] = [];
   private accountIdentity: DesktopAccountSettingsIdentity = emptyDesktopAccountSettingsIdentity();
+  // F-08: only an explicitly accepted account/watch item (or a confirmed native
+  // dialog) establishes an authoritative identity. ended()/stop() synthesis is
+  // not a signed-out fact and must never fence drafts.
+  private identityConfirmed: boolean = false;
   private accountObservers?: Set<(identity: DesktopAccountSettingsIdentity) => void>;
   private readonly displayed: Set<string> = new Set<string>();
   private readonly dismissed: Set<string> = new Set<string>();
@@ -82,6 +86,15 @@ export class DesktopAccountNotices {
     this.accountObservers.add(listener);
     listener(this.accountIdentity);
     return (): void => { this.accountObservers?.delete(listener); };
+  }
+
+  /**
+   * Authoritative snapshot guard: returns the account identity only when it was
+   * published from a definitive source. Callers must ignore unsigned snapshots
+   * instead of treating a carrier end / teardown as a sign-out.
+   */
+  confirmedIdentity(): DesktopAccountSettingsIdentity | undefined {
+    return this.identityConfirmed ? this.accountIdentity : undefined;
   }
 
   private publishAccount(state?: Object): void {
@@ -110,6 +123,7 @@ export class DesktopAccountNotices {
       this.watchInterrupted = interrupted;
       // A carrier ending does not establish that this Host's stored credential was removed.
       if (interrupted) { return; }
+      this.identityConfirmed = false;
       this.clearAccount();
       this.onAccountState();
       this.publishAccount();
@@ -131,6 +145,7 @@ export class DesktopAccountNotices {
           this.signedIn = true;
           this.restartNotificationPoll();
         }
+        this.identityConfirmed = true;
         this.publishAccount(state);
       },
       onError: (code: string): void => { ended(code.startsWith('carrier/')); },
@@ -144,6 +159,7 @@ export class DesktopAccountNotices {
     this.watchVersion++;
     this.stopWatch?.();
     this.stopWatch = undefined;
+    this.identityConfirmed = false;
     this.clearAccount();
     this.publishAccount();
     this.details.stop();

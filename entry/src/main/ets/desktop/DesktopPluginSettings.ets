@@ -65,6 +65,16 @@ export struct DesktopPluginSettings {
     this.stopCatalogWatch?.();
   }
 
+  private localized(resource: Resource): string {
+    return this.getUIContext().getHostContext()?.resourceManager.getStringSync(resource.id) ?? '';
+  }
+
+  private effectiveValue(namespace: string, field: string): Resource {
+    const current = desktopPluginField(this.document(namespace), field);
+    const value = current ? current : this.localized($r('app.string.desktop_plugin_settings_default_value'));
+    return $r('app.string.desktop_plugin_settings_effective_value', value);
+  }
+
   private document(namespace: string): DesktopPluginDocument | undefined {
     return this.configuration.documents.find((row: DesktopPluginDocument): boolean => row.id === namespace);
   }
@@ -107,7 +117,8 @@ export struct DesktopPluginSettings {
     if (!this.active) { return false; }
     if (result?.ok !== true) {
       this.feedbackScope = '';
-      this.problem = result === undefined ? '工作区尚未连接' : desktopHostProblem(result);
+      this.problem = result === undefined ?
+        this.localized($r('app.string.desktop_plugin_settings_workspace_disconnected')) : desktopHostProblem(result);
       this.configuration = { writable: false, documents: this.configuration.documents };
       return false;
     }
@@ -157,9 +168,14 @@ export struct DesktopPluginSettings {
     if (!ref) { return; }
     const result = await this.host?.call(CREDENTIALS_DESCRIBE_ENDPOINT, { 'refs': [ref] });
     if (!this.active || revision !== this.credentialRead) { return; }
-    if (result?.ok !== true) { this.keyStatus = '无法读取密钥状态'; return; }
+    if (result?.ok !== true) {
+      this.keyStatus = this.localized($r('app.string.desktop_plugin_settings_credential_read_failed'));
+      return;
+    }
     const view = getRecord(result.value, ref);
-    this.keyStatus = getBoolean(view, 'configured') === true ? '已配置密钥' : '未配置密钥';
+    this.keyStatus = getBoolean(view, 'configured') === true ?
+      this.localized($r('app.string.desktop_plugin_settings_credential_configured')) :
+      this.localized($r('app.string.desktop_plugin_settings_credential_missing'));
     this.keyWritable = getBoolean(view, 'writable') !== false;
   }
 
@@ -295,14 +311,17 @@ export struct DesktopPluginSettings {
     }
     for (const edit of this.edits.filter((item: DesktopPluginEdit): boolean => namespaces.includes(item.namespace))) {
       if (edit.field.endsWith('Billing') && desktopPluginBillingLocked(this.document(WEB_API_SETTINGS), edit.field.slice(0, -7))) {
-        this.problem = '高级配置已覆盖计费方式，请恢复该项后再保存。';
+        this.problem = this.localized($r('app.string.desktop_plugin_settings_billing_locked'));
         return;
       }
       const value = this.normalized(edit);
       if (value === undefined) {
-        this.problem = edit.field === 'baseURL' ? '请填写有效的 HTTP 或 HTTPS 地址。' :
-          (edit.field === 'count' ? '请输入 1 至 50 的整数。' :
-            edit.field === 'maxDepth' ? '请输入不小于 0 的整数。' : '请输入正整数。');
+        this.problem = edit.field === 'baseURL' ?
+          this.localized($r('app.string.desktop_plugin_settings_invalid_base_url')) :
+          (edit.field === 'count' ? this.localized($r('app.string.desktop_web_invalid_count')) :
+            edit.field === 'maxDepth' ?
+              this.localized($r('app.string.desktop_plugin_settings_invalid_max_depth')) :
+              this.localized($r('app.string.desktop_web_invalid_max_uses')));
         return;
       }
       pending.push(value);
@@ -318,13 +337,19 @@ export struct DesktopPluginSettings {
       if (ns === WEB_SETTINGS && key) {
         const result = await host.call(CREDENTIALS_SET_ENDPOINT, { 'ref': keyRef, 'value': key });
         if (!this.active) { return; }
-        if (!result.ok) { problem = '无法保存 API Key，请重试。'; break; }
+        if (!result.ok) {
+          problem = this.localized($r('app.string.desktop_plugin_settings_credential_save_failed'));
+          break;
+        }
         this.keyDraft = '';
       }
       const ops = desktopPluginPathOps(pending, ns);
       const document = this.document(ns);
       if (ops.length === 0) { continue; }
-      if (document === undefined) { problem = '该插件配置已不可用，请刷新。'; break; }
+      if (document === undefined) {
+        problem = this.localized($r('app.string.desktop_plugin_settings_unavailable'));
+        break;
+      }
       const result = await host.call(SETTINGS_MUTATE_ENDPOINT, { 'ns': ns, 'expectedRevision': document.revision, 'ops': ops });
       if (!this.active) { return; }
       if (!result.ok) {
@@ -347,7 +372,11 @@ export struct DesktopPluginSettings {
     const read = !needsRefresh || await this.readConfiguration();
     if (!this.active) { return; }
     this.saving = false;
-    if (read) { this.problem = conflict ? '设置已在其他客户端修改，已读取最新值。请核对后再保存。' : problem || '已保存'; }
+    if (read) {
+      this.problem = conflict ?
+        this.localized($r('app.string.desktop_plugin_settings_saved_refresh')) :
+        problem || this.localized($r('app.string.desktop_timeline_saved'));
+    }
     if (namespaces.includes(WEB_SETTINGS)) { this.loadCredential(); }
   }
 
@@ -382,7 +411,8 @@ export struct DesktopPluginSettings {
     if (!selected) { return $r('app.string.desktop_web_provider_automatic'); }
     const provider = desktopWebProviders(this.providers, capability)
       .find((row: DesktopWebProvider): boolean => row.id === selected);
-    return provider?.title ?? (this.providers === undefined ? selected : selected + '（未加载）');
+    return provider?.title ?? (this.providers === undefined ? selected :
+      $r('app.string.desktop_plugin_settings_provider_not_loaded', selected));
   }
 
   private automaticWebSearch(): boolean {
@@ -428,7 +458,8 @@ export struct DesktopPluginSettings {
 
   private billingOverrideFields(capability: string): string {
     const separator = this.getUIContext().getHostContext()?.resourceManager
-      .getStringSync($r('app.string.desktop_web_billing_separator')) ?? '、';
+      .getStringSync($r('app.string.desktop_web_billing_separator')) ??
+      this.localized($r('app.string.desktop_plugin_settings_separator'));
     return desktopPluginBillingOverrides(this.document(WEB_API_SETTINGS), capability).join(separator);
   }
 
@@ -436,12 +467,11 @@ export struct DesktopPluginSettings {
   private LimitExplanation(field: string) {
     Column({ space: 8 }) {
       if (field === 'maxDepth') {
-        Text('限制 Agent 创建子智能体的递归层级。').fontSize(13)
-        Text('0 禁用子智能体\n1 仅允许主 Agent 创建子智能体').fontSize(13)
-        Text('如果某个工具单独设置了最大递归深度，以该工具的设置为准。').fontSize(13)
+        Text($r('app.string.desktop_plugin_settings_limit_max_depth')).fontSize(13)
+        Text($r('app.string.desktop_plugin_settings_limit_max_depth_values')).fontSize(13)
+        Text($r('app.string.desktop_plugin_settings_limit_tool_override')).fontSize(13)
       } else {
-        Text('同一主 Agent 下，所有递归层级同时存活的子智能体总数，主 Agent 不计入。达到上限时，新的启动请求会被拒绝。')
-          .fontSize(13)
+        Text($r('app.string.desktop_plugin_settings_limit_max_active')).fontSize(13)
       }
     }.width(300).padding(14).alignItems(HorizontalAlign.Start)
   }
@@ -450,7 +480,8 @@ export struct DesktopPluginSettings {
   private LimitHelp(field: string, label: string) {
     Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
       SymbolGlyph($r('sys.symbol.questionmark_circle')).fontSize(15)
-    }.width(28).height(28).padding(0).focusOnTouch(false).accessibilityText(label + '说明')
+    }.width(28).height(28).padding(0).focusOnTouch(false)
+      .accessibilityText($r('app.string.desktop_plugin_settings_help_label', label))
       .key('pluginSettingHelp-' + field)
       .onClick((): void => { this.subagentHelp = this.subagentHelp === field ? '' : field; })
       .bindPopup(this.subagentHelp === field, { builder: this.LimitExplanation(field), placement: Placement.Bottom,
@@ -473,12 +504,13 @@ export struct DesktopPluginSettings {
         }
         Blank()
         if (this.overridden(namespace, field)) {
-          Button(hint === undefined ? '恢复默认' : $r('app.string.desktop_shell_settings_reset'),
-            { buttonStyle: ButtonStyleMode.TEXTUAL }).fontSize(12).enabled(this.canEdit())
+          Button($r('app.string.desktop_shell_settings_reset'), { buttonStyle: ButtonStyleMode.TEXTUAL })
+            .fontSize(12).enabled(this.canEdit())
             .key('pluginSettingReset-' + field).onClick((): void => { this.stage(namespace, field); })
         }
       }.width('100%')
-      TextInput({ text: this.field(namespace, field), placeholder: '使用默认值' })
+      TextInput({ text: this.field(namespace, field),
+        placeholder: $r('app.string.desktop_plugin_settings_default_placeholder') })
         .key('pluginSetting-' + field).width('100%').height(36).fontSize(14).enabled(this.canEdit())
         .type(number ? InputType.Number : InputType.Normal)
         .onChange((text: string): void => {
@@ -489,8 +521,7 @@ export struct DesktopPluginSettings {
           .key('pluginSettingInvalid-' + field).fontSize(12).fontColor($r('app.color.workspace_status_error')).width('100%')
       }
       if (this.foundEdit(namespace, field) !== undefined) {
-        Text('当前生效：' + (desktopPluginField(this.document(namespace), field) || '默认值'))
-          .fontSize(12).fontColor($r('sys.color.font_secondary'))
+        Text(this.effectiveValue(namespace, field)).fontSize(12).fontColor($r('sys.color.font_secondary'))
       }
       if (hint !== undefined) {
         Text(hint).key('pluginSettingFieldHint-' + field).fontSize(12).lineHeight(18).width('100%')
@@ -503,14 +534,15 @@ export struct DesktopPluginSettings {
   private Save(namespaces: string[], key: string) {
     Row() {
       Blank()
-      Button(this.saving ? '保存中…' : '保存').key(key).enabled(this.canEdit() && this.hasDraft(namespaces) &&
+      Button(this.saving ? $r('app.string.desktop_timeline_saving') : $r('app.string.desktop_timeline_save'))
+        .key(key).enabled(this.canEdit() && this.hasDraft(namespaces) &&
         (!namespaces.includes(WEB_SETTINGS) || !this.invalidWebLimits()))
         .onClick((): void => { this.save(namespaces); })
     }.width('100%')
   }
 
   @Builder
-  private Provider(capability: string, field: string, title: string) {
+  private Provider(capability: string, field: string, title: ResourceStr) {
     Column({ space: 5 }) {
       Text(title).fontSize(14).width('100%')
       Button(this.providerName(capability, field), { buttonStyle: ButtonStyleMode.TEXTUAL })
@@ -559,10 +591,11 @@ export struct DesktopPluginSettings {
           .bindMenu(this.billingChoices(capability), desktopMenuOptions(Placement.BottomLeft))
         if (desktopPluginBillingLocked(this.document(WEB_API_SETTINGS), capability) &&
           this.foundEdit(WEB_API_SETTINGS, capability + 'Billing') !== undefined) {
-          Button('撤销修改', { buttonStyle: ButtonStyleMode.TEXTUAL }).onClick((): void => {
-            this.stage(WEB_API_SETTINGS, capability + 'Billing',
-              desktopPluginField(this.document(WEB_API_SETTINGS), capability + 'Billing'));
-          })
+          Button($r('app.string.desktop_plugin_settings_revert'), { buttonStyle: ButtonStyleMode.TEXTUAL })
+            .onClick((): void => {
+              this.stage(WEB_API_SETTINGS, capability + 'Billing',
+                desktopPluginField(this.document(WEB_API_SETTINGS), capability + 'Billing'));
+            })
         }
       }.width('100%')
       Text(this.billingHint(this.field(WEB_API_SETTINGS, capability + 'Billing')))
@@ -574,23 +607,24 @@ export struct DesktopPluginSettings {
   @Builder
   private WebCard() {
     Column({ space: 12 }) {
-      Text('网页搜索与获取').fontSize(17).fontWeight(FontWeight.Medium).width('100%')
-      this.Provider('search', SEARCH, '网页搜索提供方')
+      Text($r('app.string.desktop_plugin_settings_web_title')).fontSize(17).fontWeight(FontWeight.Medium).width('100%')
+      this.Provider('search', SEARCH, $r('app.string.desktop_plugin_settings_web_search_provider'))
       if (this.field(WEB_SETTINGS, SEARCH) === WEB_SEARCH_API && this.document(WEB_API_SETTINGS) !== undefined) {
         this.Billing('search')
-        this.Field(WEB_API_SETTINGS, 'count', '每次搜索结果数（1–50）')
+        this.Field(WEB_API_SETTINGS, 'count', $r('app.string.desktop_plugin_settings_search_result_count'))
       } else if (this.legacyRef()) {
         Row({ space: 8 }) {
           Text('API Key').fontSize(14)
           Text(this.keyStatus).fontSize(12).fontColor($r('sys.color.font_secondary'))
         }.width('100%')
-        TextInput({ text: this.keyDraft, placeholder: '输入新的 API Key' }).key('pluginSetting-legacyApiKey')
+        TextInput({ text: this.keyDraft, placeholder: $r('app.string.desktop_plugin_settings_api_key_placeholder') })
+          .key('pluginSetting-legacyApiKey')
           .type(InputType.Password).showPasswordIcon(false).enabled(this.canEdit() && this.keyWritable)
           .onChange((value: string): void => { this.keyDraft = value; })
         this.Field(WEB_LEGACY_SETTINGS, 'baseURL', 'Base URL', false)
-        this.Field(WEB_LEGACY_SETTINGS, 'maxUses', '单次请求最多搜索次数')
+        this.Field(WEB_LEGACY_SETTINGS, 'maxUses', $r('app.string.desktop_plugin_settings_max_uses'))
       }
-      this.Provider('fetch', FETCH, '网页获取提供方')
+      this.Provider('fetch', FETCH, $r('app.string.desktop_plugin_settings_web_fetch_provider'))
       if (this.field(WEB_SETTINGS, FETCH) === WEB_FETCH_API && this.document(WEB_API_SETTINGS) !== undefined) {
         this.Billing('fetch')
       }
@@ -617,30 +651,35 @@ export struct DesktopPluginSettings {
   @Builder
   private SubagentModels() {
     Column({ space: 10 }) {
-      Text('模型选择').fontSize(15).fontWeight(FontWeight.Medium)
+      Text($r('app.string.desktop_plugin_settings_model_selection')).fontSize(15).fontWeight(FontWeight.Medium)
       Row({ space: 12 }) {
-        Text('允许 Agent 为子智能体选择模型').fontSize(14).layoutWeight(1)
+        Text($r('app.string.desktop_plugin_settings_allow_subagent_model')).fontSize(14).layoutWeight(1)
         Toggle({ type: ToggleType.Switch, isOn: this.subagentAuthorization().enabled })
-          .key('pluginSetting-subagentModelToggle').accessibilityText('允许 Agent 为子智能体选择模型')
+          .key('pluginSetting-subagentModelToggle')
+          .accessibilityText($r('app.string.desktop_plugin_settings_allow_subagent_model'))
           .enabled(this.canEdit()).onChange((enabled: boolean): void => {
             const current = this.subagentAuthorization();
             if (this.canEdit() && current.enabled !== enabled) { this.stageSubagent(enabled, current.routes); }
           })
       }.width('100%')
       if (this.subagentAuthorization().enabled) {
-        Text('开启后，Agent 可以从下方授权模型中，为每个子智能体选择提供方、模型和推理强度。修改会立即对所有会话生效。')
+        Text($r('app.string.desktop_plugin_settings_subagent_model_hint'))
           .fontSize(13).fontColor($r('sys.color.font_secondary'))
-        if (this.catalogStatus === 'loading') { Text('正在加载模型…').fontSize(13) }
+        if (this.catalogStatus === 'loading') { Text($r('app.string.desktop_plugin_settings_catalog_loading')).fontSize(13) }
         if (this.catalogStatus === 'error') {
           Row({ space: 8 }) {
-            Text('无法加载模型。').fontSize(13)
-            Button('重试', { buttonStyle: ButtonStyleMode.TEXTUAL }).enabled(!this.saving)
+            Text($r('app.string.desktop_plugin_settings_catalog_failed')).fontSize(13)
+            Button($r('app.string.desktop_web_provider_retry'), { buttonStyle: ButtonStyleMode.TEXTUAL })
+              .enabled(!this.saving)
               .onClick((): void => { this.loadCatalog(); })
           }
         }
-        if (this.catalogPartial) { Text('部分模型提供方暂时无法加载。').fontSize(13) }
-        if (this.subagentGroups().length > 0) { Text('Agent 可选择的模型').fontSize(13).fontWeight(FontWeight.Medium) }
-        else if (this.catalogStatus === 'ready') { Text('当前没有模型提供方公布模型。').fontSize(13) }
+        if (this.catalogPartial) { Text($r('app.string.desktop_plugin_settings_catalog_partial')).fontSize(13) }
+        if (this.subagentGroups().length > 0) {
+          Text($r('app.string.desktop_plugin_settings_available_models')).fontSize(13).fontWeight(FontWeight.Medium)
+        } else if (this.catalogStatus === 'ready') {
+          Text($r('app.string.desktop_plugin_settings_no_models')).fontSize(13)
+        }
         ForEach(this.subagentGroups(), (group: DesktopSubagentModelGroup) => {
           Column({ space: 8 }) {
             Text(group.title).fontSize(13).fontWeight(FontWeight.Medium)
@@ -655,20 +694,25 @@ export struct DesktopPluginSettings {
                   Text(candidate.providerName + ' · ' + candidate.route.provider + '/' + candidate.route.model)
                     .fontSize(12).fontColor($r('sys.color.font_secondary'))
                 }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-                if (!candidate.available) { Text('当前不可用').fontSize(12).fontColor($r('sys.color.font_secondary')) }
+                if (!candidate.available) {
+                  Text($r('app.string.desktop_plugin_settings_model_unavailable')).fontSize(12)
+                    .fontColor($r('sys.color.font_secondary'))
+                }
               }.width('100%')
             }, (candidate: DesktopSubagentModel): string => candidate.key)
           }.width('100%').alignItems(HorizontalAlign.Start)
         }, (group: DesktopSubagentModelGroup): string => group.key)
         if (this.subagentAuthorization().routes.length === 0) {
-          Text('保存前请至少选择一个模型。').fontSize(13).fontColor($r('sys.color.warning'))
+          Text($r('app.string.desktop_plugin_settings_select_model_before_save')).fontSize(13)
+            .fontColor($r('sys.color.warning'))
         }
       } else {
-        Text('子智能体使用现有默认模型，或继承父 Agent 的模型。已保存的模型选择会保留。')
+        Text($r('app.string.desktop_plugin_settings_subagent_model_default_hint'))
           .fontSize(13).fontColor($r('sys.color.font_secondary'))
       }
       if (this.subagentConflicted()) {
-        Text('设置已在其他位置更新。请放弃修改后重试。').fontSize(13).fontColor($r('sys.color.warning'))
+        Text($r('app.string.desktop_plugin_settings_subagent_conflict')).fontSize(13)
+          .fontColor($r('sys.color.warning'))
       }
     }.width('100%').alignItems(HorizontalAlign.Start)
   }
@@ -676,11 +720,12 @@ export struct DesktopPluginSettings {
   @Builder
   private SubagentCard() {
     Column({ space: 12 }) {
-      Text('子智能体').fontSize(17).fontWeight(FontWeight.Medium)
+      Text($r('app.string.desktop_plugin_settings_subagent_title')).fontSize(17).fontWeight(FontWeight.Medium)
       if (this.document(SUBAGENT_SETTINGS) !== undefined) {
-        Text('运行限制').fontSize(15).fontWeight(FontWeight.Medium)
-        this.Field(SUBAGENT_SETTINGS, 'maxDepth', '最大递归深度')
-        this.Field(SUBAGENT_SETTINGS, 'maxActiveSubagents', '子智能体并行数量上限')
+        Text($r('app.string.desktop_plugin_settings_run_limits')).fontSize(15).fontWeight(FontWeight.Medium)
+        this.Field(SUBAGENT_SETTINGS, 'maxDepth', $r('app.string.desktop_plugin_settings_max_depth'))
+        this.Field(SUBAGENT_SETTINGS, 'maxActiveSubagents',
+          $r('app.string.desktop_plugin_settings_max_active_subagents'))
       }
       if (this.document(SUBAGENT_MODEL_SETTINGS) !== undefined) { this.SubagentModels() }
       if (this.feedbackScope === SUBAGENT_SETTINGS && this.problem && !this.subagentConflicted()) {
@@ -689,10 +734,11 @@ export struct DesktopPluginSettings {
       Row({ space: 8 }) {
         Blank()
         if (this.hasDraft(SUBAGENT_SCOPE)) {
-          Button('放弃修改', { buttonStyle: ButtonStyleMode.TEXTUAL }).enabled(!this.saving)
+          Button($r('app.string.desktop_timeline_discard'), { buttonStyle: ButtonStyleMode.TEXTUAL }).enabled(!this.saving)
             .key('pluginSettingsDiscard-subagent').onClick((): void => { this.discardSubagent(); })
         }
-        Button(this.saving ? '保存中…' : '保存').key('pluginSettingsSave-subagent')
+        Button(this.saving ? $r('app.string.desktop_timeline_saving') : $r('app.string.desktop_timeline_save'))
+          .key('pluginSettingsSave-subagent')
           .enabled(this.canEdit() && this.hasDraft(SUBAGENT_SCOPE) && !this.subagentConflicted() &&
             (!this.subagentAuthorization().enabled || this.subagentAuthorization().routes.length > 0))
           .onClick((): void => { this.save(SUBAGENT_SCOPE); })
@@ -741,23 +787,29 @@ export struct DesktopPluginSettings {
   build() {
     Column({ space: 12 }) {
       Row({ space: 8 }) {
-        if (!this.scope) { Text('插件配置').fontSize(18).fontWeight(FontWeight.Medium).layoutWeight(1) }
-        else { Blank() }
+        if (!this.scope) {
+          Text($r('app.string.desktop_plugin_settings_plugin_configuration')).fontSize(18)
+            .fontWeight(FontWeight.Medium).layoutWeight(1)
+        } else { Blank() }
         if (this.reading) { LoadingProgress().width(20).height(20) }
-        Button('刷新配置', { buttonStyle: ButtonStyleMode.TEXTUAL }).enabled(!this.reading && !this.saving)
+        Button($r('app.string.desktop_plugin_settings_refresh'), { buttonStyle: ButtonStyleMode.TEXTUAL })
+          .enabled(!this.reading && !this.saving)
           .onClick((): void => { this.load(); })
       }.width('100%')
       if ((this.problem && this.feedbackScope !== SUBAGENT_SETTINGS) ||
         (!this.configuration.writable && this.configuration.documents.length > 0)) {
-        Text(this.problem || '本部署的设置为只读。').fontSize(13).fontColor($r('sys.color.font_secondary'))
+        Text(this.problem || $r('app.string.desktop_plugin_settings_read_only')).fontSize(13)
+          .fontColor($r('sys.color.font_secondary'))
           .key('pluginSettingsStatus').width('100%')
       }
       if (this.document(WORKTREE_SETTINGS) !== undefined) { this.WorktreeCard() }
       if (this.document(WEB_SETTINGS) !== undefined) { this.WebCard() }
       if (this.document(AGENT_LOOP_SETTINGS) !== undefined) {
         Column({ space: 12 }) {
-          Text('Agent 循环').fontSize(17).fontWeight(FontWeight.Medium).width('100%')
-          this.Field(AGENT_LOOP_SETTINGS, 'maxParallelToolCalls', '并行工具调用上限')
+          Text($r('app.string.desktop_plugin_settings_agent_loop')).fontSize(17).fontWeight(FontWeight.Medium)
+            .width('100%')
+          this.Field(AGENT_LOOP_SETTINGS, 'maxParallelToolCalls',
+            $r('app.string.desktop_plugin_settings_parallel_tool_calls'))
           this.Save([AGENT_LOOP_SETTINGS], 'pluginSettingsSave-agent-loop')
         }.width('100%').padding(16).borderRadius(12).backgroundColor($r('app.color.workspace_panel'))
       }
@@ -767,7 +819,7 @@ export struct DesktopPluginSettings {
         this.SubagentCard()
       }
       if (!this.reading && !this.problem && this.configuration.documents.length === 0) {
-        Text('宿主未提供这些插件的配置。').fontSize(13).width('100%')
+        Text($r('app.string.desktop_plugin_settings_no_documents')).fontSize(13).width('100%')
       }
     }.width('100%').alignItems(HorizontalAlign.Start)
   }

@@ -748,6 +748,8 @@ struct DesktopWorkspace {
   private readonly sessionFeedbackSeatVersions = new Map<string, number>();
   private composerDraftStore?: DesktopComposerDraftStore;
   private composerDraftHost: string = '';
+  /** Draft callbacks keep the account generation that created them. */
+  @State private draftFenceEpoch: number = 0;
   /*
    * Early-send lane (PLAN §3–§4). The draft itself stays in the draft store (host
    * scoped + session id) or, before the host lists that session, in `seedDrafts`.
@@ -2186,9 +2188,10 @@ struct DesktopWorkspace {
    */
   private workbenchDraftWriter(): (session: string, value: DesktopComposerDraft) => void {
     const host = this.composerDraftHost;
+    const epoch = this.draftFenceEpoch;
     const seed = host ? undefined : this.workbenchSeedModel();
     return (session: string, value: DesktopComposerDraft): void => {
-      if (!this.pageActive || !session) { return; }
+      if (!this.pageActive || !session || epoch !== this.draftFenceEpoch) { return; }
       const currentHost = this.composerDraftHost;
       const coldOwner = seed !== undefined && seed.scope === this.startupLocalScope &&
         desktopWorkbenchSeedHasSession(seed, session) ? seed.origin : '';
@@ -3696,8 +3699,10 @@ struct DesktopWorkspace {
 
   private mainComposerActionGuard(data: DesktopWorkspaceData | undefined, session: string):
     (id: string, endpoint: string) => boolean {
-    return (id: string, endpoint: string): boolean => id === session && this.sessionId === id &&
-      this.chat?.sessionId === id && this.panel === 'session' && this.sessionActionCurrent(data, id, endpoint);
+    const epoch = this.draftFenceEpoch;
+    return (id: string, endpoint: string): boolean => epoch === this.draftFenceEpoch && id === session &&
+      this.sessionId === id && this.chat?.sessionId === id && this.panel === 'session' &&
+      this.sessionActionCurrent(data, id, endpoint);
   }
 
   private clearArchivedAccess(): void {
@@ -5300,6 +5305,68 @@ struct DesktopWorkspace {
     return this.composerDraftStore;
   }
 
+  /**
+   * After a confirmed boundary on this Host, stop exposing every draft
+   * surface that could still hold pre-boundary text. Nothing on disk is deleted
+   * or overwritten: the store's durable generation makes the old keys unreachable.
+   * Callbacks captured before the bump are rejected by their latched epoch, so a
+   * late onChange/send/settle cannot replay an old draft into the new generation.
+   */
+  private revokeDraftsForGeneration(host: string): void {
+    if (!host) { return; }
+    // Bump first: resets below can synchronously fire an editor callback, and it
+    // must already be latched to the new generation before that callback runs.
+    this.draftFenceEpoch++;
+    this.draft = EMPTY_DESKTOP_DRAFT;
+    this.seedDrafts = new Map<string, DesktopComposerDraft>();
+    this.seedDraftOrigin = '';
+    this.attachments = [];
+    this.attachmentsBySession.clear();
+    this.chatError = '';
+    this.draftSend.abort();
+    this.draftSendNotice = '';
+    this.hostStartupSendNotice = '';
+    this.draftSendCancelVisible = false;
+    this.draftSendStartedBeforeHost = false;
+    this.draftSendUserEdits = 0;
+    this.draftSendRestoreNoted = false;
+    this.draftSendScope = '';
+    this.draftSendScopeSession = '';
+    this.draftSendScopeOrigin = '';
+    this.draftSendStorageScope = '';
+    this.composerDraftStore?.flush();
+  }
+
+  /**
+   * Feed only authoritative, identity-gated account state into the fence.
+   * A carrier-ended or stopped watch publishes an apparent signed-out without a
+   * definitive state; `confirmedIdentity()` is undefined for those and they are
+   * ignored here. A missing/disconnected profile stays unknown (no switch).
+   */
+  private noteDraftAccountBoundary(owner: DesktopWorkspaceData, snapshot: DesktopAccountDetailsSnapshot): void {
+    const host = this.composerDraftHost;
+    if (!host || !this.pageActive || this.data !== owner) { return; }
+    const authoritative = owner.accountNotices.confirmedIdentity();
+    if (authoritative === undefined || authoritative.signedIn !== snapshot.identity.signedIn ||
+      authoritative.revision !== snapshot.identity.revision) { return; }
+    const profileId = snapshot.identity.signedIn ? snapshot.profileId : '';
+    if (!this.draftStore().noteAccount(host, profileId, snapshot.identity.signedIn)) { return; }
+    this.revokeDraftsForGeneration(host);
+    // A confirmed profile-to-profile switch (like a sign-out) must not keep a
+    // prepared local resume from the previous account alive.
+    this.revokeLocalResumeForAccount(owner);
+  }
+
+  /** Confirmed sign-out reported directly by the native account dialog. */
+  private noteDraftAccountSignedOut(owner: DesktopWorkspaceData): void {
+    const host = this.composerDraftHost;
+    if (!this.pageActive || this.data !== owner) { return; }
+    if (host && this.draftStore().noteAccount(host, '', false)) {
+      this.revokeDraftsForGeneration(host);
+    }
+    this.revokeLocalResumeForAccount(owner);
+  }
+
   private readDraft(session: string): DesktopComposerDraft {
     return session && this.composerDraftHost ?
       this.draftStore().read(this.composerDraftHost, session) : EMPTY_DESKTOP_DRAFT;
@@ -5307,9 +5374,10 @@ struct DesktopWorkspace {
 
   private mainDraftWriter(data: DesktopWorkspaceData | undefined): (session: string, value: DesktopComposerDraft) => void {
     const host = this.composerDraftHost;
+    const epoch = this.draftFenceEpoch;
     return (session: string, value: DesktopComposerDraft): void => {
       if (this.pageActive && data !== undefined && this.data === data && this.composerDraftHost === host &&
-        this.sessionId === session) {
+        epoch === this.draftFenceEpoch && this.sessionId === session) {
         this.storeDraft(session, value);
       }
     };
@@ -5457,6 +5525,7 @@ struct DesktopWorkspace {
   private async chatAction(run: (id: string) => Promise<string>, sentDraft?: DesktopComposerDraft,
     id: string = this.sessionId): Promise<string> {
     const data = this.data;
+    const epoch = this.draftFenceEpoch;
     if (id.length === 0 || data === undefined || this.busySessions.includes(id)) {
       return '当前会话暂不可操作';
     }
@@ -5464,10 +5533,9 @@ struct DesktopWorkspace {
     if (this.sessionId === id) { this.chatError = ''; }
     let error: string;
     try { error = await run(id); } catch (_) { error = '当前会话操作失败'; }
-    if (!this.pageActive || this.data !== data) {
-      return error;
-    }
+    if (!this.pageActive || this.data !== data) { return error; }
     this.busySessions = this.busySessions.filter((other: string): boolean => other !== id);
+    if (epoch !== this.draftFenceEpoch) { return ''; }
     const currentDraft = this.readDraft(id);
     if (error.length === 0 && sentDraft !== undefined && currentDraft.text && sameDesktopDraft(currentDraft, sentDraft)) {
       this.storeDraft(id, EMPTY_DESKTOP_DRAFT);
@@ -5540,7 +5608,8 @@ struct DesktopWorkspace {
   }
 
   private knockDestination(id: string): string {
-    return JSON.stringify([this.hostUrl, this.selectionHost, this.workspaceId, id]);
+    const generation = this.draftStore().generation(this.composerDraftHost);
+    return JSON.stringify([this.hostUrl, this.selectionHost, this.workspaceId, id, generation]);
   }
 
   /** 事件驱动排水：文件到达 / 页面显示 / 选中会话与权限更新（syncDraftSend）。 */
@@ -7223,7 +7292,7 @@ struct DesktopWorkspace {
       dismissRequest: this.accountDismissRequest,
       onState: (state: Object): void => {
         if (this.data !== owner) { return; }
-        if (signOutMode && getString(state, 'status') === 'signed-out') { this.revokeLocalResumeForAccount(owner); }
+        if (signOutMode && getString(state, 'status') === 'signed-out') { this.noteDraftAccountSignedOut(owner); }
         owner.completeAccountLogin(state);
       },
       onClose: (): void => { this.closeAccount(); },
@@ -7320,6 +7389,9 @@ struct DesktopWorkspace {
 
   private updateAccountLauncher(owner: DesktopWorkspaceData, snapshot: DesktopAccountDetailsSnapshot): void {
     if (!snapshot.identity.ready || !this.pageActive || this.data !== owner) { return; }
+    // Only an authoritative snapshot from an accepted account/watch item
+    // can confirm a boundary; ended()/stop() synthesis is deliberately ignored.
+    this.noteDraftAccountBoundary(owner, snapshot);
     if (this.accountLauncherSignedIn && !snapshot.identity.signedIn) { this.revokeLocalResumeForAccount(owner); }
     if (this.accountLauncherIdentityRevision !== snapshot.identity.revision ||
       this.accountLauncherSignedIn !== snapshot.identity.signedIn) {
@@ -9622,10 +9694,12 @@ struct DesktopWorkspace {
     const dockOwner = this.sessionId;
     const linkOccurrence = JSON.stringify([dockOwner, index, tabId]);
     const draftHost = this.composerDraftHost;
+    const draftEpoch = this.draftFenceEpoch;
     const ownsDraft = (): boolean => this.pageActive && data !== undefined && this.data === data &&
-      this.sessionId === dockOwner && this.composerDraftHost === draftHost;
+      this.sessionId === dockOwner && this.composerDraftHost === draftHost && draftEpoch === this.draftFenceEpoch;
     const composerActionAllowed = (id: string, endpoint: string): boolean => id === targetSession &&
-      this.sessionId === dockOwner && this.dockTabShown(index, tabId) && this.sessionActionCurrent(data, id, endpoint);
+      draftEpoch === this.draftFenceEpoch && this.sessionId === dockOwner && this.dockTabShown(index, tabId) &&
+      this.sessionActionCurrent(data, id, endpoint);
     return {
       run: (id: string, operation: (id: string) => Promise<string>): Promise<string> => this.chatAction(operation, undefined, id),
       stop: (id: string, conversation: DesktopConversation): Promise<string> => this.stopForSession(id, conversation),

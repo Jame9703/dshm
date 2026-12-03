@@ -1,16 +1,74 @@
 import { common } from '@kit.AbilityKit';
+import { util } from '@kit.ArkTS';
+import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { preferences } from '@kit.ArkData';
 import { getArray, getNumber, getString, parseJson } from 'connection';
 import { desktopNormalizeDraftCommand, EMPTY_DESKTOP_DRAFT, sameDesktopDraft } from './DesktopDraftReferences';
 import type { DesktopComposerDraft, DesktopDraftReference } from './DesktopDraftReferences';
 
 const PREFERENCES: string = 'dshm_desktop_composer_drafts';
+const FENCE_PREFIX: string = 'draftFence:';
+const SHA256_HEX: RegExp = new RegExp('^[0-9a-f]{64}$');
 const REFERENCE_KINDS: Set<string> = new Set<string>(['file', 'directory', 'session', 'skill', 'quote', 'command']);
+
+/**
+ * In-process authority for the durable fence. A second DesktopComposerDraftStore
+ * instance must observe the same generation, and a failed/invalid preferences
+ * write must never let this process fall back to pre-boundary text. The shared
+ * record is mutated only at a confirmed boundary and wins over disk on read.
+ */
+const PROCESS_FENCES: Map<string, StoredDraftFence> = new Map<string, StoredDraftFence>();
 
 interface StoredDesktopComposerDraft {
   version: number;
   text: string;
   references: DesktopDraftReference[];
+}
+
+/**
+ * Durable boundary record for one canonical Host.
+ *
+ * `generation` is the draft namespace: 0 is the pre-change legacy key/data and
+ * is still read exactly as before until a boundary is actually observed. A
+ * confirmed boundary increments it without touching old keys - those bytes are
+ * never deleted or overwritten, they simply become unreachable through the
+ * generation-scoped key. `profile` is a one-way fingerprint of the last known
+ * nonempty account id (empty means unknown), so no raw account id is persisted.
+ * `account` marks that a signed-in account was seen for this generation, which
+ * is what turns a later sign-out into a confirmed boundary rather than a guess.
+ */
+interface StoredDraftFence {
+  generation: number;
+  profile: string;
+  account: number;
+  pendingWrite?: boolean;
+}
+
+function emptyDraftFence(): StoredDraftFence {
+  return { generation: 0, profile: '', account: 0 };
+}
+
+/**
+ * No raw account id is stored or logged; only this SHA-256 fingerprint lives in
+ * preferences. Empty means unknown (or a hashing failure), never a raw id.
+ */
+function fingerprintProfile(profileId: string): string {
+  if (!profileId) { return ''; }
+  try {
+    const bytes: Uint8Array = new util.TextEncoder().encodeInto(profileId);
+    const input: cryptoFramework.DataBlob = { data: bytes };
+    const md: cryptoFramework.Md = cryptoFramework.createMd('SHA256');
+    md.updateSync(input);
+    const value: Uint8Array = md.digestSync().data;
+    if (value.length !== 32) { return ''; }
+    let hex: string = '';
+    for (let i: number = 0; i < value.length; i++) {
+      hex += value[i].toString(16).padStart(2, '0');
+    }
+    return hex;
+  } catch (_) {
+    return '';
+  }
 }
 
 export function readDesktopComposerDraft(raw: string): DesktopComposerDraft {
@@ -51,9 +109,126 @@ export class DesktopComposerDraftStore {
     return this.prefs;
   }
 
+  /**
+   * The first touch of a Host costs one extra synchronous metadata lookup; the
+   * record is then shared process-wide. Generation 0 still uses the original
+   * draft key and original stored bytes, so the pre-change cold read/write path
+   * (and its data) is byte-for-byte unchanged until a boundary is confirmed.
+   */
+  private fence(host: string): StoredDraftFence {
+    const processKey = JSON.stringify([this.context?.filesDir ?? '', host]);
+    const shared = PROCESS_FENCES.get(processKey);
+    if (shared !== undefined) { return shared; }
+    const record = emptyDraftFence();
+    try {
+      const raw = this.storage()?.getSync(FENCE_PREFIX + host, '');
+      if (typeof raw === 'string' && raw) {
+        const encoded = parseJson(raw);
+        const generation = getNumber(encoded, 'generation');
+        if (generation !== undefined && Number.isSafeInteger(generation) && generation >= 0) {
+          record.generation = generation;
+        } else {
+          // A fence is present but unreadable. Use a fresh namespace rather than
+          // re-exposing a legacy draft whose owner can no longer be established.
+          record.generation = Date.now();
+          record.pendingWrite = true;
+        }
+        const profile = getString(encoded, 'profile');
+        if (profile !== undefined && SHA256_HEX.test(profile)) { record.profile = profile; }
+        record.account = getNumber(encoded, 'account') === 1 ? 1 : 0;
+      }
+    } catch (_) {
+      record.generation = Date.now();
+      record.pendingWrite = true;
+    }
+    // Publish before any persistence attempt: a failed write still leaves this
+    // process on the bumped generation instead of falling back to old text.
+    PROCESS_FENCES.set(processKey, record);
+    return record;
+  }
+
+  /**
+   * Report the account state observed for this Host. Returns true only when a
+   * boundary is confirmed: a signed-out account that was known here, or a
+   * distinct nonempty profile fingerprint on the same Host. A missing/empty
+   * profileId is unknown and never switches the draft namespace.
+   *
+   * Behavioral replay:
+   * - cold signed-out start: account=0, no boundary -> legacy drafts still read;
+   * - signed in, profile loads: account=1, profile fingerprint latched, no boundary;
+   * - same profile again: identical fingerprint, no boundary -> drafts survive restart;
+   * - profile missing for a poll: fingerprint '' -> unknown, no boundary;
+   * - account signs out: account 1 -> 0, generation++ -> legacy drafts hidden;
+   * - new profile on same Host: fingerprint differs, generation++ -> hidden;
+   * - process restart: record is reloaded from preferences, still hidden.
+   */
+  noteAccount(host: string, profileId: string, signedIn: boolean): boolean {
+    if (!host) { return false; }
+    const record = this.fence(host);
+    const fingerprint = fingerprintProfile(profileId);
+    let changed = false;
+    let boundary = false;
+    if (profileId && !fingerprint && record.profile) {
+      // Hashing failed for a nonempty id: fail closed, never reuse pre-boundary text.
+      boundary = true;
+      record.generation = record.generation + 1;
+      record.profile = '';
+      changed = true;
+    }
+    if (signedIn) {
+      if (fingerprint) {
+        if (record.profile && record.profile !== fingerprint) {
+          boundary = true;
+          record.generation = record.generation + 1;
+          changed = true;
+        }
+        if (record.profile !== fingerprint) { record.profile = fingerprint; changed = true; }
+      }
+      if (record.account !== 1) { record.account = 1; changed = true; }
+    } else if (record.account === 1) {
+      boundary = true;
+      record.generation = record.generation + 1;
+      record.account = 0;
+      changed = true;
+    }
+    if (boundary) {
+      // Old entries stay on disk; only this process's view of them is dropped.
+      this.cache.clear();
+    }
+    if (changed) { record.pendingWrite = true; }
+    if (record.pendingWrite) {
+      const local = this.storage();
+      if (local !== undefined) {
+        try {
+          const saved: StoredDraftFence = {
+            generation: record.generation, profile: record.profile, account: record.account
+          };
+          local.putSync(FENCE_PREFIX + host, JSON.stringify(saved));
+          record.pendingWrite = false;
+          this.pendingFlush = true;
+          this.flush();
+        } catch (_) {}
+      }
+    } else {
+      this.flush();
+    }
+    return boundary;
+  }
+
+  /** Generation-scoped key. Generation 0 is the untouched pre-change key. */
+  generation(host: string): number {
+    return host ? this.fence(host).generation : 0;
+  }
+
+  private draftKey(host: string, session: string): string {
+    const generation = this.generation(host);
+    if (generation === 0) { return JSON.stringify([host, session]); }
+    return JSON.stringify([host, session, generation]);
+  }
+
   read(host: string, session: string): DesktopComposerDraft {
     if (!host || !session) { return EMPTY_DESKTOP_DRAFT; }
-    const key = JSON.stringify([host, session]);
+    const key = this.draftKey(host, session);
     const cached = this.cache.get(key);
     if (cached !== undefined) { return cached; }
     let draft = EMPTY_DESKTOP_DRAFT;
@@ -67,7 +242,7 @@ export class DesktopComposerDraftStore {
 
   write(host: string, session: string, draft: DesktopComposerDraft): void {
     if (!host || !session) { return; }
-    const key = JSON.stringify([host, session]);
+    const key = this.draftKey(host, session);
     const previous = this.cache.get(key);
     this.cache.set(key, draft);
     if (previous !== undefined && sameDesktopDraft(previous, draft)) { this.flush(); return; }

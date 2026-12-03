@@ -229,6 +229,7 @@ export struct DesktopBrowserPane {
           .onInterceptKeyEvent((event: KeyEvent): boolean => this.onPageShortcut(event))
           .onLoadIntercept((event: OnLoadInterceptEvent): boolean => this.intercept(event))
           .onInterceptRequest((event: OnInterceptRequestEvent): WebResourceResponse | null => this.interceptWorkspace(event))
+          .onPermissionRequest((event: OnPermissionRequestEvent): void => { event.request.deny(); })
           .onPageBegin((event: OnPageBeginEvent): void => {
             const page = desktopBrowserAddress(event.url, this.workspaceOrigin, false);
             if (page.href) { this.startedHref = page.href; }
