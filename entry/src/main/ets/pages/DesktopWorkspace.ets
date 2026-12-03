@@ -172,6 +172,13 @@ import { DESKTOP_RESUME_GROUP_LIMIT, DESKTOP_RESUME_MESSAGE_CHARS, DESKTOP_RESUM
   desktopWorkspaceResumeText } from '../desktop/DesktopWorkspaceResumeModel';
 import type { DesktopWorkspaceResumeGroup, DesktopWorkspaceResumeMessage, DesktopWorkspaceResumeSession,
   DesktopWorkspaceResumeSnapshot } from '../desktop/DesktopWorkspaceResumeModel';
+import { desktopWorkbenchSeed, desktopWorkbenchSeedConversation, desktopWorkbenchSeedGroupTitle,
+  desktopWorkbenchSeedHasSession, desktopWorkbenchSeedSessionRow, desktopWorkbenchSeedTitle }
+  from '../desktop/DesktopWorkbenchSeed';
+import type { DesktopWorkbenchSeed } from '../desktop/DesktopWorkbenchSeed';
+import { DesktopDraftSendBlock, DesktopDraftSendCoordinator, DesktopDraftSendDecision, DesktopDraftSendPhase }
+  from '../desktop/DesktopDraftSendCoordinator';
+import type { DesktopDraftSendCapability, DesktopDraftSendTarget } from '../desktop/DesktopDraftSendCoordinator';
 import { DEFAULT_DESKTOP_TYPOGRAPHY, sameDesktopTypography } from '../desktop/DesktopTheme';
 import type { DesktopTheme, DesktopTypography } from '../desktop/DesktopTheme';
 import lazy { buildDesktopSettingsSurface, desktopSettingsSize } from '../desktop/DesktopSettingsSurface';
@@ -204,11 +211,6 @@ const DOCK_TAB_START_BORDER: number = 2;
 const DOCK_TAB_DRAG_DISTANCE: number = 8;
 
 const DIRECT_WORKSPACE_BODY_HANDOFF_MS: number = 1000;
-
-interface DesktopWorkspaceResumeViewParameters {
-  readonly snapshot?: DesktopWorkspaceResumeSnapshot;
-  readonly direct: boolean;
-}
 
 interface DesktopDirectWorkspaceBodyHandoff {
   readonly data: DesktopDirectWorkspaceData;
@@ -420,6 +422,28 @@ struct DesktopWorkspace {
   private localResumeBootstrap?: DesktopWorkspaceResumeSnapshot;
   @State private localWorkspaceResumePage: string = 'session';
   @State private localResumeRequestedSession: string = '';
+  /*
+   * Seed lane: before the host publishes its own tree, the cold read is rendered
+   * by the real sidebar rows and the real conversation pane. `seedSelection`
+   * only overrides which seed row is open; the selection intent itself still
+   * travels through localResumeRequestedSession so the live path consumes it.
+   */
+  @State private seedSelection: string = '';
+  @State private seedCollapsed: string[] = [];
+  private seedRetained?: DesktopWorkspaceResumeSnapshot;
+  private seedModel?: DesktopWorkbenchSeed;
+  private seedModelSource?: DesktopWorkspaceResumeSnapshot;
+  private seedConversation?: DesktopConversationSnapshot;
+  private seedConversationSource?: DesktopWorkbenchSeed;
+  private seedConversationTitle: string = '';
+  private seedGroupsSource?: DesktopWorkbenchSeed;
+  private seedGroupsCache?: DesktopWorkspaceGroup[];
+  /*
+   * Temporary draft buffer for a target the host has not confirmed yet. It is
+   * replaced (not mutated) so the composer's `draft` prop re-evaluates, and it is
+   * handed over to `DesktopComposerDraftStore` once the target session is listed.
+   */
+  @State private seedDrafts: Map<string, DesktopComposerDraft> = new Map<string, DesktopComposerDraft>();
   private localResumeRequestedOrigin: string = '';
   private localResumeRequestedScope: string = '';
   private localResumeRequestedVersion: number = 0;
@@ -684,6 +708,24 @@ struct DesktopWorkspace {
   private readonly sessionFeedbackSeatVersions = new Map<string, number>();
   private composerDraftStore?: DesktopComposerDraftStore;
   private composerDraftHost: string = '';
+  /*
+   * Early-send lane (PLAN §3–§4). The draft itself stays in the draft store (host
+   * scoped + session id) or, before the host lists that session, in `seedDrafts`.
+   * This block only tracks the one explicit "send now" intent the user registered
+   * while the target was not yet sendable, plus the visibility of its feedback.
+   */
+  private readonly draftSend: DesktopDraftSendCoordinator = new DesktopDraftSendCoordinator();
+  @State private draftSendNotice: string = '';
+  @State private draftSendCancelVisible: boolean = false;
+  private draftSendScope: string = '';
+  private draftSendScopeSession: string = '';
+  private draftSendScopeOrigin: string = '';
+  private draftSendStorageScope: string = '';
+  private seedDraftOrigin: string = '';
+  private draftSendAuthenticated: boolean = false;
+  private draftSendSessionSendable: boolean = false;
+  private draftSendUserEdits: number = 0;
+  private draftSendRestoreNoted: boolean = false;
 
   @State private groups: DesktopWorkspaceGroup[] = [];
   @State private workspaceApplicationIds: string[] = [];
@@ -841,6 +883,7 @@ struct DesktopWorkspace {
   }
 
   aboutToDisappear(): void {
+    this.draftSend.cancel();
     this.clearDirectWorkspaceRead();
     this.flushLocalWorkspaceResume();
     this.cancelLocalResumeIntent();
@@ -904,9 +947,11 @@ struct DesktopWorkspace {
     this.attachReadingWindow();
     this.syncReading();
     this.syncArchivedAccess();
+    this.syncDraftSend();
   }
 
   onPageHide(): void {
+    this.cancelWaitingDraftSend();
     this.clearDirectWorkspaceRead();
     this.data?.conversation.discardPreparedFollow();
     this.composerDraftStore?.flush();
@@ -1058,8 +1103,22 @@ struct DesktopWorkspace {
     if (host) { this.localWorkspaceResume = undefined; }
     if (host && this.localResumeBootstrap?.origin !== host) { this.localResumeBootstrap = undefined; }
     if (this.composerDraftHost !== host) {
+      const previousHost = this.composerDraftHost;
       this.composerDraftStore?.flush();
       this.composerDraftHost = host;
+      if (previousHost) {
+        // Seeds are the buffer used only before a host owns the session. Leaving
+        // a real host discards them so nothing typed under that host is ever
+        // replayed into the next host's store; the cold -> live promotion
+        // (previousHost === '') keeps them for `carrySeedDrafts()`.
+        this.seedDrafts = new Map<string, DesktopComposerDraft>();
+        // The latched storage scope is host-derived; a real host change must
+        // re-derive it instead of reusing the previous host's scope token.
+        this.draftSendScope = '';
+        this.draftSendScopeSession = '';
+        this.draftSendScopeOrigin = '';
+        this.draftSendStorageScope = '';
+      }
     }
     this.dockTabContext = undefined;
     this.sidebarRowHold = undefined;
@@ -1160,6 +1219,9 @@ struct DesktopWorkspace {
     this.workspaceBusy = false;
     this.busySessions = [];
     this.stoppingSessions = [];
+    // A host switch drops the pending intent (the draft stays in the store) and
+    // re-points the scope; nothing is carried across host owners.
+    this.syncDraftSend();
     if (this.hostUrl.length === 0) {
       if (previousOwner !== undefined) { this.settingsOwnerChanged(); }
       return;
@@ -1184,6 +1246,12 @@ struct DesktopWorkspace {
       this.settleWorkspaceRemoval();
       if (!this.ready && this.data !== undefined) { this.restoreTerminalHolds(this.data, host, snapshot); }
       this.ready = true;
+      if (this.seedRetained === undefined) {
+        this.seedRetained = this.localWorkspaceResume ?? this.directWorkspacePreview;
+      }
+      // The host now lists sessions: whatever the user typed before takeover
+      // becomes the stored draft for that session, then the intent may submit.
+      this.carrySeedDrafts();
       this.localWorkspaceResume = undefined;
       this.localResumeBootstrap = undefined;
       if (explicitDestination) { this.cancelLocalResumeIntent(); }
@@ -1192,6 +1260,7 @@ struct DesktopWorkspace {
       this.resumeWorkspaceOpen();
       this.scheduleLocalWorkspaceResume();
       this.localResumeLiveFrame(false);
+      this.syncDraftSend();
     }, (snapshot: DesktopConversationSnapshot): void => {
       const previous = this.chat?.sessionId === snapshot.sessionId ? this.chat?.timelineCommandOpen ?? 0 : 0;
       this.chat = snapshot;
@@ -1206,6 +1275,8 @@ struct DesktopWorkspace {
       this.syncReading();
       this.scheduleLocalWorkspaceResume();
       this.localResumeLiveFrame(true);
+      // The host body for the target may be the moment send readiness appears.
+      this.syncDraftSend();
     }, (items: DesktopInteraction[]): void => {
       this.interactions = items;
     }, (items: DesktopUnreadSession[], ready: boolean): void => {
@@ -1250,8 +1321,14 @@ struct DesktopWorkspace {
       // A lost link keeps the last answers; the stream's own end decides what a
       // non-owner may still do, exactly as before the subscription was moved.
       if (this.data !== data) { return; }
-      if (ready) { this.syncArchivedAccess(); }
-      else if (!data.hasAuthenticatedResumeSession()) { this.clearDirectWorkspaceBodyHandoff(); }
+      if (ready) {
+        this.syncArchivedAccess();
+      } else {
+        // A submit that was in flight is now unconfirmed, never retried by itself.
+        this.draftSend.linkLost();
+        if (!data.hasAuthenticatedResumeSession()) { this.clearDirectWorkspaceBodyHandoff(); }
+      }
+      this.syncDraftSend();
     });
     data.terminalClosures.bind(this.getUIContext().getHostContext(), host, (failures: DesktopTerminalCloseFailure[]): void => {
       if (this.pageActive && this.data === data) { this.terminalCloseFailures = failures; }
@@ -1418,6 +1495,16 @@ struct DesktopWorkspace {
 
   private clearDirectWorkspacePreview(): void {
     this.directWorkspacePreview = undefined;
+    this.seedRetained = undefined;
+    this.seedModel = undefined;
+    this.seedModelSource = undefined;
+    this.seedConversation = undefined;
+    this.seedConversationSource = undefined;
+    this.seedGroupsCache = undefined;
+    this.seedGroupsSource = undefined;
+    this.seedSelection = '';
+    this.seedWorkspacePainted = false;
+    this.seedConversationPainted = false;
     this.directWorkspaceSelection = '';
     this.directWorkspaceTranscript = undefined;
     this.directWorkspaceExpansion = undefined;
@@ -1781,6 +1868,622 @@ struct DesktopWorkspace {
       this.canShowLocalWorkspaceResumeSnapshot(cached);
   }
 
+  /**
+   * The cold read the unified tree is allowed to show right now.
+   *
+   * Before the host owns the lists this is the current direct read (or the cached
+   * conversation kept while a newer publication carries no history). Once the
+   * host list arrives, the snapshot retained at that moment keeps the pane's body
+   * on screen until the host publishes the same session's history.
+   */
+  private workbenchSeedSnapshot(): DesktopWorkspaceResumeSnapshot | undefined {
+    if (this.ready) { return this.seedRetained; }
+    const direct = this.directWorkspacePreview;
+    if (direct !== undefined && this.canShowDirectWorkspaceRead()) {
+      const cached = this.localWorkspaceResume;
+      if (cached !== undefined && this.keepCachedDirectWorkspaceConversation(direct, cached)) { return cached; }
+      return direct;
+    }
+    const local = this.localWorkspaceResume;
+    if (local !== undefined && this.canShowLocalWorkspaceResume()) { return local; }
+    return undefined;
+  }
+
+  private workbenchSeedModel(): DesktopWorkbenchSeed | undefined {
+    const snapshot = this.workbenchSeedSnapshot();
+    if (snapshot === undefined) {
+      this.seedModel = undefined;
+      this.seedModelSource = undefined;
+      return undefined;
+    }
+    if (this.seedModel === undefined || this.seedModelSource !== snapshot) {
+      this.seedModel = desktopWorkbenchSeed(snapshot);
+      this.seedModelSource = snapshot;
+    }
+    return this.seedModel;
+  }
+
+  /** Session the unified pane shows: live bodies win, then the seed selection. */
+  private workbenchSessionId(): string {
+    const seed = this.workbenchSeedModel();
+    const target = seed !== undefined ?
+      (this.seedSelection.length > 0 && desktopWorkbenchSeedHasSession(seed, this.seedSelection) ?
+        this.seedSelection : seed.sessionId) : '';
+    const chat = this.chat;
+    if (this.ready) {
+      // A live body names its own session; a live selection without a body yet
+      // shows its loading frame rather than falling back to the older seed.
+      if (chat !== undefined && chat.sessionId.length > 0) { return chat.sessionId; }
+      if (this.sessionId.length > 0) { return this.sessionId; }
+      return target;
+    }
+    return target || this.sessionId;
+  }
+
+  private workbenchSeedConversationFor(sessionId: string): DesktopConversationSnapshot | undefined {
+    const seed = this.workbenchSeedModel();
+    if (seed === undefined || sessionId.length === 0) {
+      this.seedConversation = undefined;
+      this.seedConversationSource = undefined;
+      this.seedConversationTitle = '';
+      return undefined;
+    }
+    const title = desktopWorkbenchSeedGroupTitle(seed, sessionId);
+    if (this.seedConversation === undefined || this.seedConversationSource !== seed ||
+      this.seedConversation.sessionId !== sessionId || this.seedConversationTitle !== title) {
+      this.seedConversation = desktopWorkbenchSeedConversation(seed, sessionId, title);
+      this.seedConversationSource = seed;
+      this.seedConversationTitle = title;
+    }
+    return this.seedConversation;
+  }
+
+  /**
+   * One snapshot for one pane instance. The seed stays until the host delivers
+   * the same session's history, so the transcript does not collapse to an empty
+   * loading frame and rebuild from the top during takeover.
+   */
+  private workbenchSnapshot(): DesktopConversationSnapshot | undefined {
+    const target = this.workbenchSessionId();
+    const chat = this.chat;
+    const seed = this.workbenchSeedConversationFor(target);
+    if (chat !== undefined && chat.sessionId === target) {
+      return seed !== undefined && this.workbenchSeedOwns(target) ? seed : chat;
+    }
+    return seed ?? chat;
+  }
+
+  /** True only while the seed, not the host body, owns this session's presentation. */
+  private workbenchSeedOwns(sessionId: string): boolean {
+    const seed = this.workbenchSeedModel();
+    if (seed === undefined || !sessionId || !desktopWorkbenchSeedHasSession(seed, sessionId)) { return false; }
+    const chat = this.chat;
+    return !(this.ready && chat !== undefined && chat.sessionId === sessionId &&
+      (chat.historyLoaded || chat.transcript.length > 0 || chat.partial.length > 0 ||
+        chat.error.length > 0 || chat.historyError.length > 0 || chat.subagent !== undefined));
+  }
+
+  private workbenchTitle(): ResourceStr {
+    const target = this.workbenchSessionId();
+    const seed = this.workbenchSeedModel();
+    if (seed !== undefined && this.workbenchSeedOwns(target)) {
+      return desktopWorkbenchSeedTitle(seed, target) || $r('app.string.desktop_experiment_unnamed');
+    }
+    return this.selectedTitle;
+  }
+
+  private workbenchWorkspaceTitle(): ResourceStr {
+    const target = this.workbenchSessionId();
+    const seed = this.workbenchSeedModel();
+    if (seed !== undefined && this.workbenchSeedOwns(target)) {
+      return desktopWorkbenchSeedGroupTitle(seed, target);
+    }
+    return this.selectedWorkspaceTitle;
+  }
+
+  /** Seed rows carry no host actions; menus and quick actions wait for the host. */
+  private seedRow(sessionId: string): boolean {
+    if (this.ready) { return false; }
+    return this.workbenchSeedModel()?.sessionIds.has(sessionId) === true;
+  }
+
+  private seedRowSelected(sessionId: string): boolean {
+    return sessionId.length > 0 && this.workbenchSessionId() === sessionId;
+  }
+
+  /** Select a seed row now and leave the same intent the live path consumes later. */
+  private selectSeedSession(sessionId: string): void {
+    const seed = this.workbenchSeedModel();
+    if (seed === undefined || !desktopWorkbenchSeedHasSession(seed, sessionId)) { return; }
+    this.seedSelection = sessionId;
+    const direct = this.directWorkspacePreview;
+    if (direct !== undefined && this.canShowDirectWorkspaceRead()) {
+      this.requestDirectWorkspaceSession(sessionId);
+      this.syncDraftSend();
+      return;
+    }
+    const local = this.localWorkspaceResume;
+    if (local !== undefined && this.canShowLocalWorkspaceResumeSnapshot(local)) {
+      this.requestLocalResumeSession(local.origin, local.scope, sessionId);
+    }
+    this.syncDraftSend();
+  }
+
+  /**
+   * Shared input: the pane's single composer reads and writes drafts through
+   * these two entries. Before the host publishes its lists the draft is kept in
+   * memory for that session so keystrokes are not dropped; once a draft host is
+   * known the same value is persisted under host scope + session id.
+   */
+  private workbenchDraft(session: string): DesktopComposerDraft {
+    if (this.data !== undefined && this.sessionId === session) { return this.draft; }
+    const kept = this.seedDrafts.get(session);
+    if (kept !== undefined && this.seedDraftOrigin &&
+      (!this.composerDraftHost || this.seedDraftOrigin === this.composerDraftHost)) { return kept; }
+    return this.readDraft(session);
+  }
+
+  /**
+   * The pane's write entry. It is captured per build, so a late callback may still
+   * hold a closure created under an older host. Such a stale closure must not seed
+   * or persist: `seedDrafts` is host-agnostic and `carrySeedDrafts()` would replay
+   * another host's session text into the live store, and a store write under a
+   * swapped host would publish a draft into a different account's scope. Only the
+   * cold -> live promotion of the session being composed (that is the draft the
+   * user already sees) may keep typing through the transition.
+   */
+  private workbenchDraftWriter(): (session: string, value: DesktopComposerDraft) => void {
+    const host = this.composerDraftHost;
+    const seed = host ? undefined : this.workbenchSeedModel();
+    return (session: string, value: DesktopComposerDraft): void => {
+      if (!this.pageActive || !session) { return; }
+      const currentHost = this.composerDraftHost;
+      const coldOwner = seed !== undefined && seed.scope === this.startupLocalScope &&
+        desktopWorkbenchSeedHasSession(seed, session) ? seed.origin : '';
+      if (host !== currentHost) {
+        const sameComposer = session === this.sessionId || session === this.workbenchSessionId();
+        if (host || !currentHost || currentHost !== coldOwner || !sameComposer) { return; }
+      }
+      if (!currentHost && !coldOwner) { return; }
+      this.draftSendUserEdits = this.draftSendUserEdits + 1;
+      if (this.data !== undefined && this.sessionId === session) { this.draft = value; }
+      if (currentHost && this.composerDraftHost === currentHost) {
+        this.draftStore().write(currentHost, session, value);
+      } else {
+        // No host owns this draft yet: keep it only in the pre-takeover buffer so
+        // `carrySeedDrafts()` publishes it once when the host lists the session.
+        const next = this.seedDraftOrigin === coldOwner ?
+          new Map<string, DesktopComposerDraft>(this.seedDrafts) : new Map<string, DesktopComposerDraft>();
+        next.set(session, value);
+        this.seedDraftOrigin = coldOwner;
+        this.seedDrafts = next;
+        this.draftStore().write(coldOwner, session, value);
+      }
+      // Typing while a waiting intent is armed means the user changed what they
+      // wanted to send: drop the intent, keep the (new) draft. A plain re-render
+      // of the same text does not cancel.
+      const sent = this.draftSend.sentDraft();
+      if (sent !== undefined && this.draftSend.phase() === DesktopDraftSendPhase.Waiting &&
+        !sameDesktopDraft(sent, value)) {
+        this.draftSend.cancel();
+        this.refreshDraftSendView();
+      }
+    };
+  }
+
+  /**
+   * The host now lists a session the user typed into before takeover. The typed
+   * buffer is newer than anything the store restored, so it becomes the stored
+   * draft before the live selection reads it back.
+   */
+  private carrySeedDrafts(): void {
+    const seeds = this.seedDrafts;
+    if (seeds.size === 0 || !this.composerDraftHost) { return; }
+    if (this.seedDraftOrigin === this.composerDraftHost) {
+      seeds.forEach((value: DesktopComposerDraft, session: string): void => {
+        if (!session) { return; }
+        this.draftStore().write(this.composerDraftHost, session, value);
+      });
+    }
+    // The buffer has been published under the host scope; keeping it would let
+    // `workbenchDraft()` hand out that older text over newer live typing, and
+    // would let a later snapshot rewrite stale seeds into the store again.
+    this.seedDrafts = new Map<string, DesktopComposerDraft>();
+  }
+
+  /**
+   * Whether the user can see and operate this composer right now. Identical to
+   * the pane's `settledLinkFocusOwner` condition, so "the page says it may send"
+   * and "the page shows the editor" cannot drift apart.
+   */
+  private draftSendPageVisible(): boolean {
+    return this.pageActive && this.pageVisible && this.panel === 'session' && !this.settingsOpen &&
+      !this.accountOnboarding.visible && this.quotaDialogToken < 0;
+  }
+
+  /**
+   * Storage scope the draft belongs to, latched per session: a locally read
+   * snapshot names its own origin + scope, a live host names its own. Latching
+   * keeps the identity stable when that same session is promoted from the cold
+   * snapshot to the host body - the intent survives the takeover - while any real
+   * scope change cancels it.
+   */
+  private draftSendScopeKey(session: string): string {
+    if (!session) { return ''; }
+    if (this.draftSendScopeSession === session && this.draftSendScope) { return this.draftSendScope; }
+    const seed = this.workbenchSeedModel();
+    let scope = 'live:' + this.composerDraftHost + '/' + this.selectionHost;
+    this.draftSendScopeOrigin = '';
+    this.draftSendStorageScope = '';
+    if (seed !== undefined && seed.scope === this.startupLocalScope &&
+      desktopWorkbenchSeedHasSession(seed, session)) {
+      scope = 'local:' + seed.origin + '/' + seed.scope;
+      this.draftSendScopeOrigin = seed.origin;
+      this.draftSendStorageScope = seed.scope;
+    }
+    this.draftSendScopeSession = session;
+    this.draftSendScope = scope;
+    return scope;
+  }
+
+  private draftSendTarget(): DesktopDraftSendTarget {
+    const host = this.composerDraftHost;
+    let session = this.workbenchSessionId();
+    // A verified cold selection can briefly disappear before that same Host
+    // publishes its list. The actual live session and grants still gate sending.
+    if (!session && this.draftSend.phase() === DesktopDraftSendPhase.Waiting && host &&
+      this.draftSendScopeOrigin === host && this.draftSendStorageScope === this.startupLocalScope &&
+      this.draftSendPageVisible()) {
+      session = this.draftSendScopeSession;
+    }
+    const token = session ? this.draftSendScopeKey(session) + '|' + session : '';
+    return {
+      host: host || this.draftSendScopeOrigin,
+      token: token,
+      session: session
+    };
+  }
+
+  /**
+   * Page state and host capability stay separate. `sessionSendable` is the same
+   * guard the pane uses (`mainComposerActionGuard`): the page itself selected that
+   * session, the live conversation has it open, the composer is on the session
+   * panel, and the host grant stream allows the prompt endpoint.
+   */
+  private draftSendCapability(): DesktopDraftSendCapability {
+    const data = this.data;
+    const target = this.workbenchSessionId();
+    return {
+      pageVisible: this.draftSendPageVisible(),
+      linkUp: data !== undefined && data.linkAvailable(),
+      authenticated: data !== undefined && data.hasAuthenticatedResumeSession(),
+      sessionSendable: target.length > 0 &&
+        this.mainComposerActionGuard(data, target)(target, SESSION_PROMPT_ENDPOINT),
+      grantsReady: this.archivedAccessRevision > 0
+    };
+  }
+
+  private draftSendDisplayNotice(): string {
+    const view = this.draftSend.view();
+    if (view.notice) {
+      // "The host does not allow prompts on this session" is a final answer, not
+      // a connection wait; say so instead of leaving the generic waiting copy.
+      if (view.phase === DesktopDraftSendPhase.Waiting &&
+        view.decisionHint === DesktopDraftSendBlock.SessionForbidden) {
+        return '当前会话不可发送，草稿已保留';
+      }
+      return view.notice;
+    }
+    if (view.phase === DesktopDraftSendPhase.Submitting) { return '正在发送…'; }
+    return '';
+  }
+
+  private refreshDraftSendView(): void {
+    const notice = this.draftSendDisplayNotice();
+    if (this.draftSendNotice !== notice) { this.draftSendNotice = notice; }
+    const cancel = this.draftSend.view().canCancel;
+    if (this.draftSendCancelVisible !== cancel) { this.draftSendCancelVisible = cancel; }
+  }
+
+  /**
+   * Re-point the coordinator and publish the current capability. Must be called
+   * from every event that can change target truth (host, selection, link, grants,
+   * authentication, page visibility, host body arrival) - never on a timer.
+   */
+  private syncDraftSend(): void {
+    const bound = this.draftSend.bindTarget(this.draftSendTarget());
+    const capability = this.draftSendCapability();
+    const decision = this.draftSend.setCapability(capability);
+    // Authorization is a transition, not a state: losing it under a waiting
+    // intent cancels the intent (the draft stays) instead of leaving a lie.
+    const lostAuthentication = this.draftSendAuthenticated && !capability.authenticated;
+    const lostPermission = this.draftSendSessionSendable && !capability.sessionSendable &&
+      capability.pageVisible;
+    this.draftSendAuthenticated = capability.authenticated;
+    this.draftSendSessionSendable = capability.sessionSendable;
+    const view = this.draftSend.view();
+    if (view.phase === DesktopDraftSendPhase.Waiting && (lostAuthentication || lostPermission)) {
+      this.draftSend.cancel();
+      this.refreshDraftSendView();
+      return;
+    }
+    this.refreshDraftSendView();
+    if (bound === DesktopDraftSendDecision.Submit || decision === DesktopDraftSendDecision.Submit) {
+      this.submitFrozenDraft(false);
+    }
+    this.noteDraftSendRestored();
+  }
+
+  /** A draft that came back from the store and was not typed in this run. */
+  private noteDraftSendRestored(): void {
+    if (this.draftSendRestoreNoted || this.draftSendUserEdits > 0 ||
+      this.draftSend.phase() !== DesktopDraftSendPhase.Idle) { return; }
+    const target = this.workbenchSessionId();
+    if (!target) { return; }
+    const kept = this.workbenchDraft(target);
+    if (kept.text.length === 0 && kept.references.length === 0) { return; }
+    this.draftSendRestoreNoted = true;
+    const notice = this.draftSend.markRestoredDraft();
+    if (notice) { this.draftSendNotice = notice; }
+  }
+
+  private cancelDraftSend(): void {
+    if (this.draftSend.cancel() === DesktopDraftSendDecision.Busy) {
+      this.draftSendNotice = '发送中，无法取消';
+      this.draftSendCancelVisible = false;
+      return;
+    }
+    this.refreshDraftSendView();
+  }
+
+  /**
+   * Leaving the visible page: a not-yet-sent intent is dropped (nothing reached
+   * the host), while an unconfirmed one is kept so the user still sees the retry
+   * notice when they come back. Neither path sends anything by itself.
+   */
+  private cancelWaitingDraftSend(): void {
+    if (this.draftSend.phase() === DesktopDraftSendPhase.Waiting) { this.draftSend.cancel(); }
+    this.refreshDraftSendView();
+  }
+
+  private draftSendAttachments(session: string): DesktopDraftAttachment[] {
+    if (!session) { return []; }
+    if (this.sessionId === session) { return this.attachments; }
+    return this.attachmentsBySession.get(session) ?? [];
+  }
+
+  private draftSendReceiptIds(session: string): string[] {
+    const ids: string[] = [];
+    for (const file of this.draftSendAttachments(session)) {
+      if (file.receiptId) { ids.push(file.receiptId); }
+    }
+    return ids;
+  }
+
+  /**
+   * The composer may arm an intent whenever the page can show it; whether it may
+   * actually submit is decided later, from host truth only.
+   */
+  private draftSendIntentAvailable(): boolean {
+    return this.workbenchSessionId().length > 0 && this.draftSendPageVisible();
+  }
+
+  /**
+   * Clear exactly the version that the host accepted. The editor may already
+   * hold newer text, and the seed buffer may be the only copy of that version
+   * before takeover, so both are checked and cleared together.
+   */
+  private clearSubmittedDraft(session: string, submitted: DesktopComposerDraft): void {
+    if (!session) { return; }
+    if (!sameDesktopDraft(this.workbenchDraft(session), submitted)) { return; }
+    if (this.seedDrafts.has(session)) {
+      const next = new Map<string, DesktopComposerDraft>(this.seedDrafts);
+      next.delete(session);
+      this.seedDrafts = next;
+    }
+    if (this.data !== undefined && this.sessionId === session) { this.draft = EMPTY_DESKTOP_DRAFT; }
+    if (this.composerDraftHost) { this.draftStore().write(this.composerDraftHost, session, EMPTY_DESKTOP_DRAFT); }
+  }
+
+  /**
+   * The only place that calls `DesktopConversation.send` for a composer submit.
+   * Everything it sends comes from the frozen intent, not from the live editor,
+   * so a receipt can only clear the version it was given for.
+   */
+  private submitFrozenDraft(alternateDelivery: boolean): void {
+    const target = this.workbenchSessionId();
+    const conversation = this.data?.conversation;
+    const frozen = this.draftSend.sentDraft();
+    if (conversation === undefined || frozen === undefined || target.length === 0) {
+      // Nothing can be dispatched. `abort()` drops the intent from any phase, so
+      // this path can no longer leave the coordinator parked in Submitting, where
+      // `cancel()` would keep answering Busy.
+      this.draftSend.abort();
+      this.refreshDraftSendView();
+      return;
+    }
+    if (this.busySessions.includes(target)) {
+      // The page already runs an action for this session; `chatAction` would
+      // refuse without calling the closure. Back off before any RPC instead, so
+      // the refusal is explicit and the draft stays intact for a later press.
+      this.draftSend.abort();
+      this.draftSendNotice = '会话正忙，草稿已保留，请稍后发送';
+      this.draftSendCancelVisible = false;
+      return;
+    }
+    const live = this.draftSendAttachments(target);
+    const files: DesktopDraftAttachment[] = [];
+    const ids = this.draftSend.sentAttachmentIds();
+    let missing = false;
+    for (const receipt of ids) {
+      const row = live.find((file: DesktopDraftAttachment): boolean => file.receiptId === receipt);
+      if (row === undefined) { missing = true; } else { files.push(row); }
+    }
+    if (missing) {
+      // Attachments changed while the intent waited; do not send a stale receipt
+      // set and do not claim an unconfirmed host result either.
+      this.draftSend.abort();
+      this.draftSendNotice = '附件已变化，草稿已保留';
+      this.draftSendCancelVisible = false;
+      return;
+    }
+    const prompt = serializeDesktopDraftPrompt(frozen);
+    const sending = this.draftSend.view();
+    const isCurrent = (): boolean => {
+      const now = this.draftSend.view();
+      return this.pageActive && conversation === this.data?.conversation &&
+        now.intentId === sending.intentId && now.submits === sending.submits;
+    };
+    // `chatAction` would clear its `sentDraft` copy on its own; the version-checked
+    // clear below already covers the editor, the seed buffer and the store, so no
+    // `sentDraft` is handed over and the text is cleared exactly once.
+    this.chatAction(async (id: string): Promise<string> => {
+      let settled = false;
+      try {
+        let result: string = '';
+        try {
+          result = await conversation.send(id, prompt, files,
+            (sessionId: string): Promise<string> => this.exportLog(sessionId),
+            (sessionId: string): Promise<string> => this.openSessionFeedback(sessionId), alternateDelivery);
+        } catch (_) {
+          // The request may or may not have reached the host. Keep the payload as
+          // Unconfirmed: an explicit retry reuses the same request id (signature
+          // keyed), which is the only safe recovery for an unknown outcome.
+          if (isCurrent()) {
+            this.draftSend.settle(false);
+            this.refreshDraftSendView();
+          }
+          settled = true;
+          return '当前会话操作失败';
+        }
+        if (!isCurrent()) {
+          settled = true;
+          return '';
+        }
+        // These two refusals happen before any host call: they are not an
+        // unconfirmed receipt and must not leave a fake pending intent behind.
+        if (result === '当前会话已切换' || result === '当前会话暂不可操作') {
+          this.draftSend.abort();
+          settled = true;
+        } else {
+          const accepted = result.length === 0;
+          this.draftSend.settle(accepted);
+          settled = true;
+          if (accepted) {
+            this.clearSubmittedDraft(target, frozen);
+            this.setAttachments(id, []);
+          }
+        }
+        this.refreshDraftSendView();
+        return result;
+      } finally {
+        if (!settled && isCurrent()) {
+          // A thrown or skipped settlement must still leave the intent: the draft
+          // is untouched, and only an explicit press can send again.
+          this.draftSend.abort();
+          this.refreshDraftSendView();
+        }
+      }
+    }, undefined, target);
+  }
+
+  private workbenchSessionTitleActions(): MenuElement[] {
+    const target = this.workbenchSessionId();
+    return target.length > 0 && !this.workbenchSeedOwns(target) ? this.sessionTitleActions(target) : [];
+  }
+
+  private workbenchSessionOpenInApp(): DesktopOpenInAppMenu | undefined {
+    const target = this.workbenchSessionId();
+    return target.length > 0 && !this.workbenchSeedOwns(target) ? this.sessionOpenInAppMenu(target) : undefined;
+  }
+
+  private workbenchSessionDirectory(): string {
+    const target = this.workbenchSessionId();
+    return target.length > 0 && !this.workbenchSeedOwns(target) ? this.selectedSessionDirectory : '';
+  }
+
+  /** Sidebar sections built from the seed, shaped like the host list sections. */
+  private seedSidebarSections(): DesktopSidebarDisplaySection[] {
+    const seed = this.workbenchSeedModel();
+    if (seed === undefined) { return []; }
+    if (this.seedGroupsCache === undefined || this.seedGroupsSource !== seed) {
+      const built: DesktopWorkspaceGroup[] = [];
+      for (const group of seed.groups) {
+        const rows: SessionListItem[] = group.sessions.map((session: DesktopWorkspaceResumeSession): SessionListItem =>
+          desktopWorkbenchSeedSessionRow(session));
+        built.push({ id: group.id, path: '', title: group.title, sessions: rows });
+      }
+      this.seedGroupsCache = built;
+      this.seedGroupsSource = seed;
+    }
+    const sections: DesktopSidebarDisplaySection[] = [];
+    for (const built of this.seedGroupsCache) {
+      sections.push({ group: built, depth: 0, header: true, rows: [], hidden: 0, hasOverflow: false });
+      if (!this.seedCollapsed.includes(built.id)) {
+        sections.push({ group: built, depth: 1, header: false, rows: built.sessions, hidden: 0, hasOverflow: false });
+      }
+    }
+    return sections;
+  }
+
+  private toggleSeedWorkspace(id: string): void {
+    if (!id) { return; }
+    this.seedCollapsed = this.seedCollapsed.includes(id) ?
+      this.seedCollapsed.filter((item: string): boolean => item !== id) : [...this.seedCollapsed, id];
+  }
+
+  private seedWorkspacePainted: boolean = false;
+  private seedConversationPainted: boolean = false;
+
+  /**
+   * First-frame witnesses of the seed lane. They reuse the direct-read stage
+   * names so the existing startup evidence checks keep one vocabulary.
+   */
+  private noteSeedWorkspaceFrame(): void {
+    if (this.seedWorkspacePainted || this.workbenchSeedModel() === undefined) { return; }
+    this.seedWorkspacePainted = true;
+    this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
+      if (this.workbenchSeedModel() !== undefined) { this.directWorkspaceEvidence('workspace-frame'); }
+    }));
+  }
+
+  private noteSeedConversationFrame(): void {
+    if (this.seedConversationPainted || !this.workbenchSeedShowing()) { return; }
+    this.seedConversationPainted = true;
+    this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
+      if (this.workbenchSeedShowing()) { this.directWorkspaceEvidence('conversation-frame'); }
+    }));
+  }
+
+  /** True while the pane body is still the cold read rather than the host body. */
+  private workbenchSeedShowing(): boolean {
+    const target = this.workbenchSessionId();
+    return target.length > 0 && this.workbenchSeedOwns(target);
+  }
+
+  private cancelSeedSelection(): void {
+    this.seedSelection = '';
+    if (this.localResumeRequestedSession) { this.cancelLocalResumeIntent(); }
+  }
+
+  @Builder
+  private WorkbenchSeedStatus() {
+    Row({ space: 8 }) {
+      LoadingProgress().width(12).height(12).color($r('sys.color.font_tertiary')).accessibilityLevel('no')
+      Text(this.localResumeRequestedSession.length > 0 ? '本地读取 · 正在打开所选会话' : '本地读取 · 等待本地核心接管')
+        .fontSize(11).fontColor($r('sys.color.font_tertiary')).layoutWeight(1).maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .accessibilityText($r('app.string.desktop_experiment_loading'))
+      if (this.localResumeRequestedSession.length > 0) {
+        Button($r('app.string.desktop_schedule_cancel'), { buttonStyle: ButtonStyleMode.TEXTUAL })
+          .key('desktopWorkbenchSeedCancel').height(22).fontSize(11).focusOnTouch(false)
+          .onClick((): void => { this.cancelSeedSelection(); })
+      }
+    }
+    .key('desktopWorkbenchSeedStatus').width('100%').padding({ left: 16, right: 16, top: 6, bottom: 2 })
+    .alignItems(VerticalAlign.Center)
+  }
+
   private canShowLocalWorkspaceResume(): boolean {
     const snapshot = this.localWorkspaceResume;
     return snapshot !== undefined && this.canShowLocalWorkspaceResumeSnapshot(snapshot);
@@ -2031,7 +2734,15 @@ struct DesktopWorkspace {
       this.restoreWebSelection(selection);
     } else if (this.archivedIds.has(this.sessionId) || (this.selectedSubagent === undefined &&
       !sessions.some((session: SessionListItem): boolean => session.id === this.sessionId))) {
-      this.clearSession(this.sessionId.length > 0);
+      const seedSession = this.draftSendScopeSession;
+      // The first Host list can precede restoration of the live selection.
+      // An exact verified cold session in that list is still the same target.
+      const waitingForSelection = !this.ready && !this.sessionId && !hadNativeHandoff &&
+        destination === undefined && this.draftSend.phase() === DesktopDraftSendPhase.Waiting &&
+        this.composerDraftHost.length > 0 && this.draftSendScopeOrigin === this.composerDraftHost &&
+        this.draftSendStorageScope === this.startupLocalScope && !this.archivedIds.has(seedSession) &&
+        sessions.some((session: SessionListItem): boolean => session.id === seedSession && !session.blank);
+      if (!waitingForSelection) { this.clearSession(this.sessionId.length > 0); }
       this.selectedWorkspaceTitle =
         this.groups.find((group: DesktopWorkspaceGroup): boolean => group.id === this.workspaceId)?.title ?? '';
     }
@@ -2861,6 +3572,8 @@ struct DesktopWorkspace {
       this.stopArchivedAccess = undefined;
       if (this.sessionRowAccess.unavailable()) { this.archivedAccessRevision++; }
       this.refreshDirectoryAccess();
+      // Grant baseline changed: the send gate must be re-derived, not assumed.
+      this.syncDraftSend();
       // A break while the mux itself is gone is retried by the link watch, not by
       // a timer, so a host that stays offline is never polled every 2 s.
       if (!data.linkAvailable()) { return; }
@@ -2874,6 +3587,7 @@ struct DesktopWorkspace {
         if (current() && this.sessionRowAccess.observe(frame)) {
           this.archivedAccessRevision++;
           this.refreshDirectoryAccess();
+          this.syncDraftSend();
         }
       },
       onError: ended, onEnd: ended
@@ -3316,6 +4030,8 @@ struct DesktopWorkspace {
   }
 
   private toggleSidebarRowMenu(workspace: boolean, id: string): void {
+    // Seed rows have no host actions; their menu would be empty.
+    if (!this.ready) { return; }
     const anchor = this.sidebarRowMenuId(workspace, id);
     if (this.sidebarRowMenuShown(workspace, id, anchor)) {
       this.closeSidebarRowContext();
@@ -4289,6 +5005,11 @@ struct DesktopWorkspace {
     return this.query.trim().length > 0 || this.expandedIds.includes(id);
   }
 
+  /** Header caret state for the seed groups, which have no host expansion record. */
+  private workspaceExpanded(id: string): boolean {
+    return this.ready ? this.isExpanded(id) : !this.seedCollapsed.includes(id);
+  }
+
   private toggleWorkspace(id: string): void {
     if (this.expandedIds.includes(id)) {
       this.expandedIds = this.expandedIds.filter((item: string): boolean => item !== id);
@@ -4351,6 +5072,8 @@ struct DesktopWorkspace {
     this.data?.conversation.open(session.id, subagent, preparedOwner);
     this.syncAgentTerminalWatch();
     if (changing && this.ready) { this.filterGroups(); }
+    // Selection is the target: a pending intent on another session is dropped.
+    this.syncDraftSend();
   }
 
   private openSubagent(entry: DesktopSubagentEntry, parents: DesktopSubagentEntry[], aside: boolean = false): void {
@@ -4421,6 +5144,9 @@ struct DesktopWorkspace {
   }
 
   private clearSession(forgetSaved: boolean = false): void {
+    // Closing the session drops the intent; the draft stays in the store.
+    this.draftSend.cancel();
+    this.refreshDraftSendView();
     if (this.sessionId || forgetSaved) {
       this.nativeSelectionVersion++;
       this.clearDirectWorkspaceBodyHandoff();
@@ -4445,6 +5171,7 @@ struct DesktopWorkspace {
     this.chatError = '';
     this.data?.conversation.open('');
     this.syncAgentTerminalWatch();
+    this.syncDraftSend();
   }
 
   /**
@@ -4795,21 +5522,19 @@ struct DesktopWorkspace {
     if (dialog >= 0) { this.getUIContext().getPromptAction().closeCustomDialog(dialog); }
   }
 
+  /**
+   * One explicit user press. It either submits now (all four gates hold) or
+   * registers the single waiting intent; repeated presses of the same payload
+   * never start a second request. The draft itself is never consumed here.
+   */
   private sendMessage(alternateDelivery: boolean): void {
-    const conversation = this.data?.conversation;
-    const draft = this.draft;
-    const text = serializeDesktopDraftPrompt(draft);
-    const files = this.attachments;
-    if (conversation !== undefined && (text.trim().length > 0 || files.length > 0)) {
-      this.chatAction(async (id: string): Promise<string> => {
-        const result = await conversation.send(id, text, files,
-          (sessionId: string): Promise<string> => this.exportLog(sessionId),
-          (sessionId: string): Promise<string> => this.openSessionFeedback(sessionId), alternateDelivery);
-        if (result.length === 0 && conversation === this.data?.conversation) {
-          this.setAttachments(id, []);
-        }
-        return result;
-      }, draft);
+    const target = this.workbenchSessionId();
+    const draft = this.workbenchDraft(target);
+    this.draftSend.bindTarget(this.draftSendTarget());
+    const decision = this.draftSend.trigger(draft, this.draftSendReceiptIds(target));
+    this.refreshDraftSendView();
+    if (decision === DesktopDraftSendDecision.Submit || decision === DesktopDraftSendDecision.Retry) {
+      this.submitFrozenDraft(alternateDelivery);
     }
   }
 
@@ -7020,11 +7745,11 @@ struct DesktopWorkspace {
     Row() {
       Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
         Row({ space: 8 }) {
-          Image(this.isExpanded(group.id) ? $r('app.media.dsh_sidebar_folder_open') : $r('app.media.dsh_sidebar_workspace'))
+          Image(this.workspaceExpanded(group.id) ? $r('app.media.dsh_sidebar_folder_open') : $r('app.media.dsh_sidebar_workspace'))
             .width(16).height(16).supportSvg2(true).draggable(false).accessibilityLevel('no')
           Image($r('app.media.dsh_sidebar_workspace_arrow')).width(10).height(10).supportSvg2(true)
             .fillColor($r('sys.color.font_tertiary')).draggable(false).accessibilityLevel('no')
-            .rotate({ angle: this.isExpanded(group.id) ? 90 : 0 })
+            .rotate({ angle: this.workspaceExpanded(group.id) ? 90 : 0 })
           Text(group.title).fontSize(14).fontFamily(this.typography.textFamily).fontColor($r('sys.color.font_primary'))
             .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         }
@@ -7056,6 +7781,10 @@ struct DesktopWorkspace {
             .onActionCancel((): void => { this.clearWorkspaceDrag(); }))))
       .onClick((event: ClickEvent): void => {
         if (this.sidebarRowClickBlocked(true, group.id, event)) { return; }
+        if (!this.ready) {
+          this.toggleSeedWorkspace(group.id);
+          return;
+        }
         this.toggleWorkspace(group.id);
       })
       if (group.id) {
@@ -7234,6 +7963,8 @@ struct DesktopWorkspace {
   }
 
   private sidebarSessionLabel(session: SessionListItem, archived: boolean): ResourceStr {
+    // Seed rows carry no host timestamps, so they show no age rather than "now".
+    if (this.seedRow(session.id)) { return ''; }
     if (!archived) {
       switch (this.sidebarPending.get(session.id)) {
         case DesktopSidebarPending.APPROVAL: return $r('app.string.desktop_sidebar_pending_approval');
@@ -7304,7 +8035,7 @@ struct DesktopWorkspace {
             $r('sys.color.font_tertiary') : $r('sys.color.font_primary'))
             .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
             .parallelGesture(TapGesture({ count: 2 }).onAction((event: GestureEvent): void => {
-              if (!session.blank && !this.sidebarRowClickBlocked(false, session.id, event)) {
+              if (!session.blank && !this.seedRow(session.id) && !this.sidebarRowClickBlocked(false, session.id, event)) {
                 this.showRename(session.id, false, sessionListStoredTitle(session));
               }
             }))
@@ -7326,7 +8057,7 @@ struct DesktopWorkspace {
       .backgroundColor(Color.Transparent).focusOnTouch(false)
       .accessibilityText(this.accessibilityLabel(this.sessionLabel(session)))
       .accessibilityDescription(this.sidebarSessionDescription(session, archived))
-      .accessibilitySelected(this.sessionId === session.id)
+      .accessibilitySelected(this.sessionId === session.id || this.seedRowSelected(session.id))
       .onFocus((): void => { if (!session.blank) { this.sessionRowFocus(session.id, true); } })
       .onBlur((): void => { this.sessionRowFocus(session.id, false); })
       .onMouse((event: MouseEvent): void => { this.sidebarRowMouse(event, false, session.id); })
@@ -7350,6 +8081,10 @@ struct DesktopWorkspace {
             .onActionCancel((): void => { this.clearSessionDrag(); }))))
       .onClick((event: ClickEvent): void => {
         if (this.sidebarRowClickBlocked(false, session.id, event)) { return; }
+        if (this.seedRow(session.id)) {
+          this.selectSeedSession(session.id);
+          return;
+        }
         this.openSessionById(session.id);
       })
       if (this.sessionRowReveal(session, archived).showQuickRestore) {
@@ -7395,7 +8130,8 @@ struct DesktopWorkspace {
     .border({ width: { top: this.sessionInsertion?.id === session.id && !this.sessionInsertion?.after ? 2 : 0,
       bottom: this.sessionInsertion?.id === session.id && this.sessionInsertion?.after ? 2 : 0 },
       color: $r('sys.color.ohos_id_color_activated') })
-    .backgroundColor(this.sessionId === session.id || this.sessionRowHighlighted(session.id) ?
+    .backgroundColor(this.sessionId === session.id || this.seedRowSelected(session.id) ||
+      this.sessionRowHighlighted(session.id) ?
       $r('app.color.workspace_selection') : Color.Transparent)
     .onHover((hovered: boolean): void => { if (!session.blank) { this.sessionRowHover(session.id, hovered); } })
     .onAreaChange((_, area: Area): void => { this.sessionRowBounds.set(session.id, area); })
@@ -7565,38 +8301,16 @@ struct DesktopWorkspace {
           this.sessionRowActionAllowed(id, WORKSPACE_UNARCHIVE_SESSION_ENDPOINT)),
         onOpen: (id: string): void => { this.openSearchResult(id); },
         onRestore: (id: string): void => { this.restoreSession(id); } })
-    } else if (this.ready) {
+    } else if (this.ready || this.seedSidebarSections().length > 0) {
       List({ space: 2 }) {
-        if (this.sidebarGrouping === DesktopSessionGrouping.FLAT) {
+        if (this.ready && this.sidebarGrouping === DesktopSessionGrouping.FLAT) {
           LazyForEach(this.flatSessions, (row: DesktopFlatSessionRow): void => {
             ListItem() { this.SessionRow('', 0, row.session, row.archived) }
           }, (row: DesktopFlatSessionRow): string => row.key)
         } else {
-          ForEach(this.displaySidebarSections(), (section: DesktopSidebarDisplaySection): void => {
-            if (section.header) {
-              ListItem() { this.WorkspaceRow(section.group, section.depth) }
-            } else {
-              ForEach(section.rows, (session: SessionListItem): void => {
-                ListItem() {
-                  this.SessionRow(section.group.id, section.depth, session, this.archivedIds.has(session.id))
-                }
-              }, (session: SessionListItem): string => session.id)
-              if (section.hasOverflow) {
-                ListItem() {
-                  Button(section.hidden > 0 ? $r('app.string.desktop_sidebar_show_more', section.hidden) :
-                    $r('app.string.desktop_sidebar_show_less'), { buttonStyle: ButtonStyleMode.TEXTUAL })
-                    .key('desktopSidebarOverflow-' + section.group.id).width('100%').height(30)
-                    .padding({ left: 24 + Math.min(7, section.depth) * 12, right: 8 }).align(Alignment.Start)
-                    .fontSize(12).fontColor($r('sys.color.font_secondary')).focusOnTouch(false)
-                    .onClick((): void => { this.toggleSidebarOverflow(section.group); })
-                    .onAreaChange((_, area: Area): void => { this.sidebarOverflowBounds.set(section.group.id, area); })
-                    .onDisAppear((): void => { this.sidebarOverflowBounds.delete(section.group.id); })
-                }
-              }
-            }
-          }, (section: DesktopSidebarDisplaySection): string => this.sidebarSectionKey(section))
+          this.SidebarSectionRows(this.ready ? this.displaySidebarSections() : this.seedSidebarSections())
         }
-        if (this.visibleGroups.length === 0) {
+        if (this.ready && this.visibleGroups.length === 0) {
           ListItem() {
             Column({ space: 8 }) {
               SymbolGlyph($r('sys.symbol.folder')).fontSize(24).fontColor([$r('sys.color.font_tertiary')])
@@ -7615,7 +8329,10 @@ struct DesktopWorkspace {
       }
       .width('100%').layoutWeight(1).scrollBar(BarState.Auto)
       .enableScrollInteraction(this.sessionDrag === undefined && !this.workspaceDragId)
-      .onAreaChange((_, area: Area): void => { this.sidebarListBounds = area; })
+      .onAreaChange((_, area: Area): void => {
+        this.sidebarListBounds = area;
+        if (Number(area.width) > 0) { this.noteSeedWorkspaceFrame(); }
+      })
       .onVisibleAreaChange([0], (visible: boolean): void => this.markSidebarVisible(visible))
     } else {
       Text(this.error || this.hostError || $r('app.string.desktop_experiment_loading'))
@@ -7627,6 +8344,34 @@ struct DesktopWorkspace {
       }
       Blank()
     }
+  }
+
+  /** The section body is shared: the host list and the seed list render through it. */
+  @Builder
+  private SidebarSectionRows(sections: DesktopSidebarDisplaySection[]) {
+    ForEach(sections, (section: DesktopSidebarDisplaySection): void => {
+      if (section.header) {
+        ListItem() { this.WorkspaceRow(section.group, section.depth) }
+      } else {
+        ForEach(section.rows, (session: SessionListItem): void => {
+          ListItem() {
+            this.SessionRow(section.group.id, section.depth, session, this.archivedIds.has(session.id))
+          }
+        }, (session: SessionListItem): string => session.id)
+        if (section.hasOverflow) {
+          ListItem() {
+            Button(section.hidden > 0 ? $r('app.string.desktop_sidebar_show_more', section.hidden) :
+              $r('app.string.desktop_sidebar_show_less'), { buttonStyle: ButtonStyleMode.TEXTUAL })
+              .key('desktopSidebarOverflow-' + section.group.id).width('100%').height(30)
+              .padding({ left: 24 + Math.min(7, section.depth) * 12, right: 8 }).align(Alignment.Start)
+              .fontSize(12).fontColor($r('sys.color.font_secondary')).focusOnTouch(false)
+              .onClick((): void => { this.toggleSidebarOverflow(section.group); })
+              .onAreaChange((_, area: Area): void => { this.sidebarOverflowBounds.set(section.group.id, area); })
+              .onDisAppear((): void => { this.sidebarOverflowBounds.delete(section.group.id); })
+          }
+        }
+      }
+    }, (section: DesktopSidebarDisplaySection): string => this.sidebarSectionKey(section))
   }
 
   @Builder
@@ -7724,19 +8469,20 @@ struct DesktopWorkspace {
   @Builder
   private SessionContent() {
     Row() {
-      if (this.directWorkspacePreview !== undefined && this.canShowDirectWorkspaceBodyHandoff()) {
-        this.LocalWorkspaceResumeConversation(this.directWorkspacePreview, true, true, this.directHandoffPosition)
-      } else if (this.sessionId.length > 0) {
-        DesktopConversationPane({
-          settledLinkFocusOwner: this.pageActive && this.pageVisible && this.panel === 'session' &&
-            !this.settingsOpen && !this.accountOnboarding.visible && this.quotaDialogToken < 0 ? this.sessionId : '',
-          onSessionPanelBackChanged: (dismiss: (() => void) | undefined): void => { this.sessionPanelBack = dismiss; },
-          developerTools: this.codingTools.enabled,
-          host: this.data?.actions, replyMedia: this.replyMedia,
-          cordis: this.data?.cordis,
-          snapshot: this.chat,
-          sessionTitleActions: this.sessionTitleActions(this.sessionId),
-          sessionOpenInApp: this.sessionOpenInAppMenu(this.sessionId),
+      if (this.workbenchSessionId().length > 0) {
+        Column() {
+          if (this.workbenchSeedShowing()) { this.WorkbenchSeedStatus() }
+          DesktopConversationPane({
+            settledLinkFocusOwner: this.pageActive && this.pageVisible && this.panel === 'session' &&
+              !this.settingsOpen && !this.accountOnboarding.visible && this.quotaDialogToken < 0 ?
+              this.workbenchSessionId() : '',
+            onSessionPanelBackChanged: (dismiss: (() => void) | undefined): void => { this.sessionPanelBack = dismiss; },
+            developerTools: this.codingTools.enabled,
+            host: this.data?.actions, replyMedia: this.replyMedia,
+            cordis: this.data?.cordis,
+            snapshot: this.workbenchSnapshot(),
+            sessionTitleActions: this.workbenchSessionTitleActions(),
+            sessionOpenInApp: this.workbenchSessionOpenInApp(),
           onTimelineReceipt: (owner: string, tree: string, task: string): void => {
             this.requestTimeline(owner, tree, task);
           },
@@ -7797,12 +8543,12 @@ struct DesktopWorkspace {
           },
           onArtifactAction: (path: string, name: string, reveal: boolean): void => { this.openArtifactAction(path, name, reveal); },
           onChanges: (target: DesktopChangeTarget): void => { this.showChanges(target); },
-          title: this.selectedTitle,
-          workspaceTitle: this.selectedWorkspaceTitle,
-          sessionDirectory: this.selectedSessionDirectory,
+          title: this.workbenchTitle(),
+          workspaceTitle: this.workbenchWorkspaceTitle(),
+          sessionDirectory: this.workbenchSessionDirectory(),
           workspaceDirectory: this.data?.workspacePath(this.workspaceId) ?? '',
           localSessionHost: parseTarget(this.hostUrl)?.address.isLoopback === true,
-          draft: this.draft,
+          draft: this.workbenchDraft(this.workbenchSessionId()),
           appearance: this.appearance, typography: this.typography, locale: this.sessionMenuLanguage,
           referenceOffer: this.referenceOffer,
           attachments: this.attachments,
@@ -7815,13 +8561,18 @@ struct DesktopWorkspace {
             this.setAttachments(this.sessionId, this.attachments.filter((file: DesktopDraftAttachment): boolean =>
               file.receiptId !== receiptId));
           },
-          busy: this.busySessions.includes(this.sessionId),
+          busy: this.busySessions.includes(this.sessionId) ||
+            this.busySessions.includes(this.workbenchSessionId()),
           commandError: this.chatError,
           menuOptions: desktopMenuOptions(Placement.TopLeft),
-          onDraft: this.mainDraftWriter(this.data),
+          onDraft: this.workbenchDraftWriter(),
           composerPromptAllowed: this.sessionRowActionAllowed(this.sessionId, SESSION_PROMPT_ENDPOINT),
           composerCancelAllowed: this.sessionRowActionAllowed(this.sessionId, SESSION_CANCEL_ENDPOINT),
           composerUploadAllowed: this.sessionRowActionAllowed(this.sessionId, FILE_UPLOAD_ENDPOINT),
+          composerIntentAllowed: this.draftSendIntentAvailable(),
+          sendNotice: this.draftSendNotice,
+          sendCancelVisible: this.draftSendCancelVisible,
+          onSendCancel: (): void => this.cancelDraftSend(),
           composerActionAllowed: this.mainComposerActionGuard(this.data, this.sessionId),
           onSend: (alternateDelivery: boolean): void => this.sendMessage(alternateDelivery),
           onQueueAction: (session: string, id: string, action: QueueActionBody): Promise<string> =>
@@ -7900,6 +8651,11 @@ struct DesktopWorkspace {
         })
         .layoutWeight(1).visibility(this.dockFullscreen() ? Visibility.None : Visibility.Visible)
         .overlay(this.SessionFeedbackOverlay(''), { align: Alignment.Top })
+        }
+        .width('100%').layoutWeight(1).height('100%')
+        .onAreaChange((_previous: Area, area: Area): void => {
+          if (Number(area.width) > 0 && Number(area.height) > 0) { this.noteSeedConversationFrame(); }
+        })
         if (this.data !== undefined && (this.rightDock.expanded || this.rightDock.panes[0].tabs.length > 0 ||
           this.rightDock.panes.length > 1)) {
           if (this.rightDock.expanded && !this.dockFullscreen()) { this.DockResizeHandle(false) }
@@ -9191,119 +9947,10 @@ struct DesktopWorkspace {
   }
 
   @Builder
-  private LocalWorkspaceResumeView($$: DesktopWorkspaceResumeViewParameters) {
-    Row() {
-      Scroll() {
-        Column({ space: 12 }) {
-          // The history publication can add the selected session to an existing direct group.
-          ForEach($$.snapshot?.groups ?? [], (group: DesktopWorkspaceResumeGroup): void => {
-            Column({ space: 4 }) {
-              Text(group.title).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-                .fontSize(13).fontColor($r('sys.color.font_secondary')).width('100%')
-              ForEach(group.sessions, (item: DesktopWorkspaceResumeSession): void => {
-                Button(item.title || $r('app.string.desktop_experiment_unnamed'), { buttonStyle: ButtonStyleMode.TEXTUAL })
-                  .key(($$.direct ? 'desktopDirectSession-' : 'desktopWorkspaceResumeSession-') + item.id)
-                  .width('100%').height(30).padding({ left: 8, right: 8 })
-                  .labelStyle({ overflow: TextOverflow.Ellipsis, maxLines: 1 })
-                  .accessibilitySelected((this.localResumeRequestedSession || $$.snapshot?.sessionId) === item.id)
-                  .onClick((): void => {
-                    if ($$.direct) {
-                      this.requestDirectWorkspaceSession(item.id);
-                    } else {
-                      const snapshot = $$.snapshot;
-                      if (snapshot !== undefined) { this.requestLocalResumeSession(snapshot.origin, snapshot.scope, item.id); }
-                    }
-                  })
-              }, (item: DesktopWorkspaceResumeSession): string => item.id)
-            }.width('100%').alignItems(HorizontalAlign.Start)
-          }, (group: DesktopWorkspaceResumeGroup): string => $$.direct ? JSON.stringify(group) : group.id)
-        }.width('100%').padding(12).alignItems(HorizontalAlign.Start)
-      }.key($$.direct ? 'desktopDirectWorkspaceSidebar' : 'desktopWorkspaceResumeSidebar').width(this.sidebarWidth).height('100%').align(Alignment.TopStart)
-        .backgroundColor($r('app.color.workspace_panel')).scrollBar(BarState.Auto)
-        .onAreaChange((_previous: Area, area: Area): void => {
-          if ($$.direct) { this.measureDirectWorkspaceRead(area); } else { this.localResumeMeasured(area, false); }
-        })
-      if ($$.snapshot !== undefined) {
-        if ($$.direct && this.localWorkspaceResume !== undefined &&
-          this.keepCachedDirectWorkspaceConversation($$.snapshot, this.localWorkspaceResume)) {
-          this.LocalWorkspaceResumeConversation(this.localWorkspaceResume, false)
-        } else if ($$.direct && $$.snapshot.sessionId.length > 0 && $$.snapshot.messages.length > 0) {
-          this.LocalWorkspaceResumeConversation($$.snapshot, true, false, this.directConversationPosition)
-        } else {
-          this.LocalWorkspaceResumeConversation($$.snapshot, false)
-        }
-      }
-    }.key($$.direct ? 'desktopDirectWorkspaceReadOnly' : 'desktopWorkspaceResumePreview').width('100%').layoutWeight(1)
-  }
-
-  @Builder
-  private LocalWorkspaceResumeConversation(snapshot: DesktopWorkspaceResumeSnapshot, direct: boolean,
-    handoff: boolean = false, position?: DesktopDirectConversationPosition) {
-    Scroll(position?.scroller) {
-      Column({ space: 14 }) {
-        Row({ space: 8 }) {
-          Text($r('app.string.desktop_experiment_loading')).key('desktopWorkspaceResumeSyncStatus')
-            .fontSize(12).fontColor($r('sys.color.font_secondary')).layoutWeight(1)
-          if (!handoff && this.localResumeRequestedSession) {
-            Button($r('app.string.desktop_schedule_cancel'), { buttonStyle: ButtonStyleMode.TEXTUAL })
-              .key('desktopWorkspaceResumeCancel').onClick((): void => { this.cancelLocalResumeIntent(); })
-          }
-        }.width('100%')
-        if (this.localResumeRequestedSession || snapshot.sessionId) {
-          Text(desktopWorkspaceResumeSession(snapshot, this.localResumeRequestedSession || snapshot.sessionId)?.title ?? '')
-            .fontSize(18).fontWeight(FontWeight.Medium).maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
-        }
-        if ((!this.localResumeRequestedSession || this.localResumeRequestedSession === snapshot.sessionId) &&
-          snapshot.messages.length > 0) {
-          Column({ space: 10 }) {
-            if (direct && this.directWorkspaceTranscript?.sessionId === snapshot.sessionId &&
-              this.directWorkspaceExpansion !== undefined) {
-              DesktopDirectTranscriptView({ transcript: this.directWorkspaceTranscript, typography: this.typography,
-                expansion: this.directWorkspaceExpansion,
-                policy: handoff && this.chat?.sessionId === snapshot.sessionId ? this.chat?.transcriptPolicy : undefined })
-            } else {
-              ForEach(snapshot.messages, (item: DesktopWorkspaceResumeMessage): void => {
-                Text(item.text).key((direct ? 'desktopDirectMessage-' : 'desktopWorkspaceResumeMessage-') + item.id)
-                  .width('100%').fontSize(15).padding(10).borderRadius(10)
-                  .fontColor($r('sys.color.font_primary'))
-                  .backgroundColor(item.user ? $r('app.color.workspace_panel') : Color.Transparent)
-                  .copyOption(CopyOptions.LocalDevice).textSelectable(TextSelectableMode.SELECTABLE_FOCUSABLE)
-              }, (item: DesktopWorkspaceResumeMessage): string => item.id)
-            }
-          }.key('desktopWorkspaceResumeConversation').width('100%').alignItems(HorizontalAlign.Start)
-            .onAreaChange((_previous: Area, area: Area): void => {
-              if (!direct) { this.localResumeMeasured(area, true); }
-            })
-        }
-      }.width('100%').constraintSize({ maxWidth: 712 }).padding(20).alignItems(HorizontalAlign.Start)
-        .onAreaChange((_previous: Area, area: Area): void => {
-          if (position !== undefined) { this.observeDirectPreviewSize(position, area, handoff, false); }
-        })
-    }.key(handoff ? 'desktopDirectConversationHandoff' : direct ? 'desktopDirectConversationBody' : 'desktopWorkspaceResumeBody')
-      .layoutWeight(1).height('100%').align(Alignment.Top).scrollBar(BarState.Auto)
-      .opacity(this.directPreviewPlacing(snapshot, direct, handoff) ? 0 : 1)
-      .accessibilityLevel(this.directPreviewPlacing(snapshot, direct, handoff) ? 'no-hide-descendants' : 'auto')
-      .hitTestBehavior(this.directPreviewPlacing(snapshot, direct, handoff) ? HitTestMode.None : HitTestMode.Default)
-      .onDidScroll((): void => {
-        if (position !== undefined) { this.acknowledgeDirectPreviewScroll(position, handoff); }
-      })
-      .onAreaChange((_previous: Area, area: Area): void => {
-        if (position !== undefined) { this.observeDirectPreviewSize(position, area, handoff, true); }
-      })
-  }
-
-  @Builder
   private WorkbenchContent() {
       Stack({ alignContent: Alignment.Bottom }) {
         Column() {
           this.TopBar()
-          if (this.directWorkspacePreview !== undefined && this.canShowDirectWorkspaceRead()) {
-            this.LocalWorkspaceResumeView({ snapshot: this.directWorkspacePreview, direct: true })
-          } else if (this.localWorkspaceResume !== undefined &&
-            this.canShowLocalWorkspaceResume()) {
-            this.LocalWorkspaceResumeView({ snapshot: this.localWorkspaceResume, direct: false })
-          } else {
           Row() {
             if (this.panel !== 'session' || !this.dockFullscreen()) { this.Sidebar() }
             if (this.panel === 'plugins' && this.ready && this.data !== undefined) {
@@ -9348,7 +9995,6 @@ struct DesktopWorkspace {
             }
           }
           .width('100%').layoutWeight(1)
-          }
         }
         .width('100%').height('100%').backgroundColor($r('app.color.workspace_canvas'))
         .onTouch((event: TouchEvent): void => { if (event.type === TouchType.Down) { this.blurFloat(); } })

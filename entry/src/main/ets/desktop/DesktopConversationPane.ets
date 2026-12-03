@@ -218,6 +218,12 @@ export struct DesktopConversationPane {
   @Prop composerPromptAllowed: boolean = false;
   @Prop @Watch('composerCancelAccessChanged') composerCancelAllowed: boolean = false;
   @Prop composerUploadAllowed: boolean = false;
+  /** The page can record one waiting intent even though the host cannot send yet. */
+  @Prop composerIntentAllowed: boolean = false;
+  /** Waiting / unconfirmed copy from the page; empty while nothing is pending. */
+  @Prop sendNotice: string = '';
+  @Prop sendCancelVisible: boolean = false;
+  onSendCancel: () => void = (): void => {}
   composerActionAllowed: (session: string, endpoint: string) => boolean = (): boolean => false;
   onFork: (sessionId: string, atSeq: number) => void = (_sessionId: string, _atSeq: number): void => {};
   onDraft: (session: string, value: DesktopComposerDraft) => void = () => {};
@@ -2191,8 +2197,11 @@ export struct DesktopConversationPane {
   }
 
   private composerShowsPrimary(): boolean {
-    // A pane without a Session keeps the existing inert composer.
-    return !this.sessionId || (this.primaryStops() ? this.composerCancelAllowed : this.composerPromptAllowed);
+    // A pane without a Session keeps the existing inert composer. With a verified
+    // local session the primary may be shown before the host grants the prompt
+    // endpoint: pressing it records the page's single waiting intent.
+    return !this.sessionId || (this.primaryStops() ? this.composerCancelAllowed :
+      (this.composerPromptAllowed || this.composerIntentAllowed));
   }
 
   private composerActionCurrent(endpoint: string): boolean {
@@ -2355,10 +2364,11 @@ export struct DesktopConversationPane {
         return;
       }
     }
-    if (!this.composerActionCurrent(SESSION_PROMPT_ENDPOINT)) { return; }
+    if (!this.composerActionCurrent(SESSION_PROMPT_ENDPOINT) && !this.composerIntentAllowed) { return; }
     this.dismissedDraft = this.draft.text;
     this.closePalette();
     this.following = true;
+    // The page decides: submit now, or record the single waiting intent.
     this.onSend(alternateDelivery);
   }
 
@@ -4214,11 +4224,21 @@ export struct DesktopConversationPane {
       } else if (this.snapshot?.waitingForInput) {
         Text('正在读取待处理请求…').fontSize(13).fontColor($r('sys.color.font_secondary')).padding(8)
       }
-      if (this.paletteNotice || this.commandError || this.snapshot?.error) {
-        Text(this.paletteNotice || this.commandError || this.snapshot?.error || '')
-          .fontSize(13).fontColor($r('sys.color.warning'))
-          .maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis })
-          .padding({ left: 16, right: 16, bottom: 6 })
+      if (this.sendNotice || this.paletteNotice || this.commandError || this.snapshot?.error) {
+        Row({ space: 8 }) {
+          Text(this.sendNotice || this.paletteNotice || this.commandError || this.snapshot?.error || '')
+            .fontSize(13).fontColor($r('sys.color.warning')).layoutWeight(1)
+            .maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis })
+            .key('desktopComposerSendNotice')
+          if (this.sendCancelVisible && this.sendNotice) {
+            Button($r('app.string.desktop_schedule_cancel'), { buttonStyle: ButtonStyleMode.TEXTUAL })
+              .key('desktopComposerSendCancel').height(26).fontSize(12).focusOnTouch(false)
+              .accessibilityText('取消发送')
+              .onClick((): void => { this.onSendCancel(); })
+          }
+        }
+        .width('100%').padding({ left: 16, right: 16, bottom: 6 })
+        .alignItems(VerticalAlign.Center)
       }
       Column({ space: 6 }) {
         if (this.subagentCanSend()) {
