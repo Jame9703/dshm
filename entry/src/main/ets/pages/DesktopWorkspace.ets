@@ -4421,6 +4421,24 @@ struct DesktopWorkspace {
     this.syncAgentTerminalWatch();
   }
 
+  /**
+   * Shared enable gate for these two sidebar "new session" buttons only.
+   * newSession() keeps its own head guard for data / ready / creating and
+   * returns silently until the host lists exist; switching() has no counterpart
+   * in newSession(), so it is gated here at the buttons.
+   * Order matters: ready is the @State, so it is read first. A cold build
+   * (data still undefined) then subscribes to it; reading data first used to
+   * short-circuit and leave this button stale once the host lists arrived.
+   */
+  private canStartNewSession(): boolean {
+    return this.ready && this.data !== undefined && !this.creating && !this.switching;
+  }
+
+  /** Screen-reader state for these two sidebar buttons while the core connects. */
+  private newSessionEntryState(): ResourceStr | undefined {
+    return this.ready && this.data !== undefined ? undefined : $r('app.string.connecting_local_core');
+  }
+
   private async newSession(targetWorkspaceId?: string, prompt: string = '', preset: string = ''): Promise<void> {
     const data = this.data;
     if (data === undefined || !this.ready || this.creating) {
@@ -6692,7 +6710,8 @@ struct DesktopWorkspace {
       .padding({ left: 12, right: 12, top: 8, bottom: 8 })
       .border({ width: this.sidebarCollapsed ? 0 : 0.5, radius: 12, color: $r('app.color.desktop_dock_guide_border') })
       .backgroundColor(this.sidebarCollapsed ? Color.Transparent : $r('app.color.desktop_sidebar_new_session_fill'))
-      .accessibilityText($r('app.string.action_new_session')).enabled(!this.switching).focusOnTouch(false)
+      .accessibilityText($r('app.string.action_new_session')).enabled(this.canStartNewSession()).focusOnTouch(false)
+      .accessibilityStateDescription(this.newSessionEntryState())
       .onClick((): void => { this.newSession(); })
   }
 
@@ -7020,7 +7039,8 @@ struct DesktopWorkspace {
             .draggable(false).accessibilityLevel('no')
         }.key('desktopWorkspaceNewSession-' + group.id).width(28).height(30).padding(0).borderRadius(7)
           .visibility(this.workspaceRowActionsVisible(group) ? Visibility.Visible : Visibility.None)
-          .focusOnTouch(false).enabled(!this.creating)
+          .focusOnTouch(false).enabled(this.canStartNewSession())
+          .accessibilityStateDescription(this.newSessionEntryState())
           .accessibilityText(desktopWorkspaceActionName(this.menuLabels().createInWorkspace,
             this.accessibilityLabel(group.title)))
           .onClick((): void => { this.newSession(group.id); })
