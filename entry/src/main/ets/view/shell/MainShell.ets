@@ -134,6 +134,7 @@ export struct MainShell {
   @Prop f: MainShellFacade;
   /** 是否紧凑（单栏/双栏下少留白）——由宿主给，组件不自己判定形态 */
   @Prop compact: boolean = false;
+  @Prop desktopSettingsDiagnostics: boolean = false;
 
   @Builder
   mainContent(compact: boolean) {
@@ -200,6 +201,7 @@ export struct MainShell {
     }
     if (this.f.stackPage === StackPage.DIAGNOSTICS) {
       DiagnosticsPane({
+        desktopSettings: this.desktopSettingsDiagnostics,
         report: this.f.diag,
         running: this.f.diagRunning,
         // 判定项按模式裁剪（D7 §3 第 4 项）：本地核心模式下 TLS / 认证不适用

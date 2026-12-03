@@ -219,6 +219,7 @@ import type { MainShellFacade } from '../view/shell/MainShell';
 import type { RightbarFacade } from '../view/shell/RightbarShell';
 import { TabContentView } from '../view/TabContentView';
 import type { TabContentFacade } from '../view/TabContentView';
+import { StartupFrameCallback } from '../common/DesktopStartup';
 import { DesktopShortcutDialog } from '../desktop/DesktopShortcutDialog';
 import { DesktopShortcut, desktopShortcutEqual, desktopShortcutFromEvent, desktopShortcutIsChord,
   desktopShortcutModifiers, desktopShortcutOverlaps, desktopShortcutRows, desktopShortcutValue,
@@ -414,6 +415,7 @@ export struct IndexContent {
   @StorageProp('dshHostLaunchUrl') @Watch('connectDesktopSettings') private desktopHostUrl: string = '';
   @State private desktopSettingsEntry: boolean = false;
   @State private desktopSettingsVisible: boolean = false;
+  private diagnosticsFocusEpoch: number = 0;
   @State private desktopShortcutOpen: boolean = false;
   @State private desktopShortcutReferenceKey: DesktopShortcutKey = EMPTY_DESKTOP_SHORTCUT;
   @State private desktopShortcutSettingsKey: DesktopShortcutKey = EMPTY_DESKTOP_SHORTCUT;
@@ -1472,7 +1474,7 @@ export struct IndexContent {
         return true;
       case BackAction.STACK_TO_MAIN: {
         const from: string = this.stackPage;
-        this.stackPage = StackPage.MAIN;
+        this.navigateStackPage(StackPage.MAIN);
         hilog.info(DOMAIN, TAG, 'DSHM-BACK 二级页回主列表：%{public}s', from);
         return true;
       }
@@ -1836,6 +1838,30 @@ export struct IndexContent {
   private openDiagnostics(): void {
     this.stackPage = StackPage.DIAGNOSTICS;
     this.runDiagnostics();
+    if (this.desktopSettingsEntry) {
+      this.focusDesktopDiagnostics('desktopDiagnosticsBack', StackPage.DIAGNOSTICS, ++this.diagnosticsFocusEpoch, 0);
+    }
+  }
+
+  private navigateStackPage(value: StackPage): void {
+    const returnsToSettings = this.desktopSettingsEntry &&
+      this.stackPage === StackPage.DIAGNOSTICS && value === StackPage.MAIN;
+    this.stackPage = value;
+    if (returnsToSettings) {
+      this.focusDesktopDiagnostics('desktopGeneralDiagnostics', StackPage.MAIN, ++this.diagnosticsFocusEpoch, 0);
+    }
+  }
+
+  private focusDesktopDiagnostics(id: string, page: StackPage, epoch: number, attempt: number): void {
+    const ui = this.getUIContext();
+    ui.postFrameCallback(new StartupFrameCallback((): void => {
+      if (!this.desktopSettingsVisible || this.stackPage !== page || this.diagnosticsFocusEpoch !== epoch) { return; }
+      try {
+        ui.getFocusController().requestFocus(id);
+      } catch (_) {
+        if (attempt < 2) { this.focusDesktopDiagnostics(id, page, epoch, attempt + 1); }
+      }
+    }));
   }
 
   private async runDiagnostics(): Promise<void> {
@@ -2740,7 +2766,8 @@ export struct IndexContent {
             Text($r('app.string.desktop_workspace_settings')).fontSize(16).lineHeight(24).fontWeight(FontWeight.Medium)
               .fontColor($r('sys.color.font_primary')).margin({ top: 22 }).maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1).constraintSize({ minWidth: 0 })
-            if (this.onOpenWebSettingsSection !== undefined && desktopCompatibilitySettingsSection(this.nav.settingsSection)) {
+            if (this.stackPage === StackPage.MAIN && this.onOpenWebSettingsSection !== undefined &&
+                desktopCompatibilitySettingsSection(this.nav.settingsSection)) {
               Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
                 Row({ space: 6 }) {
                   Image($r('app.media.dsh_browser_globe_outline')).width(14).height(14).supportSvg2(true)
@@ -2787,8 +2814,20 @@ export struct IndexContent {
             onChanged: (): void => this.reloadDesktopShortcutKeys() })
         }
         Column() {
-          if (this.desktopSettingsEntry && this.stackPage === StackPage.MAIN) {
-            TabContentView({ f: this.buildTabFacade(), compact: false })
+          if (this.desktopSettingsEntry) {
+            Stack({ alignContent: Alignment.TopStart }) {
+              Column() {
+                TabContentView({ f: this.buildTabFacade(), compact: false })
+              }.width('100%').height('100%')
+                .visibility(this.stackPage === StackPage.MAIN ? Visibility.Visible : Visibility.Hidden)
+                .enabled(this.stackPage === StackPage.MAIN)
+                .accessibilityLevel(this.stackPage === StackPage.MAIN ? 'auto' : 'no-hide-descendants')
+              if (this.stackPage === StackPage.DIAGNOSTICS) {
+                MainShell({ f: this.buildMainFacade(), compact: false, desktopSettingsDiagnostics: true })
+              } else if (this.stackPage !== StackPage.MAIN) {
+                AppShell({ f: this.buildShellFacade() })
+              }
+            }.width('100%').height('100%')
           } else {
             AppShell({ f: this.buildShellFacade() })
           }
@@ -3845,9 +3884,7 @@ export struct IndexContent {
       this.settingWriteNote = value;
     },
     stackPage: this.stackPage,
-    setStackPage: (value: StackPage) => {
-      this.stackPage = value;
-    },
+    setStackPage: (value: StackPage) => { this.navigateStackPage(value); },
     statsLine: this.statsLine,
     tabFacade: this.buildTabFacade(),
     togglePlan: () => this.togglePlan(),

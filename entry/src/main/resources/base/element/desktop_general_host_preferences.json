@@ -15,6 +15,10 @@
     { "name": "desktop_session_log_upload_title", "value": "在使用官方模型 API 时上传 Session Log" },
     { "name": "desktop_session_log_upload_description", "value": "帮助改进 DeepSeek 模型与产品" },
     { "name": "desktop_general_preference_saved", "value": "设置已保存" },
-    { "name": "desktop_general_preference_failed", "value": "无法保存设置" }
+    { "name": "desktop_general_preference_failed", "value": "无法保存设置" },
+    { "name": "desktop_general_diagnostics_title", "value": "本地调试" },
+    { "name": "desktop_general_diagnostics_description", "value": "检查连接状态并查看诊断证据" },
+    { "name": "desktop_general_diagnostics_action", "value": "进入" },
+    { "name": "desktop_general_diagnostics_back", "value": "返回" }
   ]
 }

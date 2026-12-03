@@ -20,6 +20,7 @@ import {
 
 @Component
 export struct DiagnosticsPane {
+  @Prop desktopSettings: boolean = false;
   @Prop report: DiagReport = {
     entries: [], healthy: false, generatedAt: 0, versionVerdict: '',
     versionMessage: '', versionAdvice: '', tableStats: '', surface: ''
@@ -65,8 +66,12 @@ export struct DiagnosticsPane {
       Row({ space: Sp.S }) {
         Button() {
           SymbolGlyph($r('sys.symbol.chevron_left')).fontSize(18)
+            .fontColor([$r('sys.color.font_primary')]).accessibilityLevel('no')
         }
         .buttonStyle(ButtonStyleMode.TEXTUAL)
+        .id('desktopDiagnosticsBack').key('desktopDiagnosticsBack')
+        .constraintSize({ minWidth: this.desktopSettings ? 36 : undefined })
+        .accessibilityText($r('app.string.desktop_general_diagnostics_back'))
         .onClick(() => {
           this.onBack();
         })

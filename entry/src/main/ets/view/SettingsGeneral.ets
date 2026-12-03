@@ -522,33 +522,38 @@ export struct SettingsGeneral {
 
   @Builder
   diagnosticsEntry() {
-    Row({ space: Sp.S }) {
-      SymbolGlyph($r('sys.symbol.bell')).fontSize(16)   // token-exempt: 行内图标尺寸（搬迁不改视觉）
-        .fontColor([$r('sys.color.brand')])
-      Column({ space: 2 }) {
-        // 原「连接诊断」与「POC 协议验证」合并（E96）：它们都在回答"这台设备上的核心通不通"，
-        // 一个给结论、一个给逐步证据；进同一个页面就能从结论下钻到证据。
-        Text('本地调试')
-          .fontSize(Fs.BODY)
-          .width('100%')
-        Text('连接诊断（五项判定）+ 协议往返验证（token → cookie → /api → WS 逐步证据）')
+    Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+      Row({ space: Sp.S }) {
+        SymbolGlyph($r('sys.symbol.bell')).fontSize(16)   // token-exempt: 行内图标尺寸（搬迁不改视觉）
+          .fontColor([$r('sys.color.brand')])
+        Column({ space: 2 }) {
+          // 原「连接诊断」与「POC 协议验证」合并（E96）：它们都在回答"这台设备上的核心通不通"，
+          // 一个给结论、一个给逐步证据；进同一个页面就能从结论下钻到证据。
+          Text($r('app.string.desktop_general_diagnostics_title'))
+            .fontSize(Fs.BODY)
+            .width('100%')
+          Text($r('app.string.desktop_general_diagnostics_description'))
+            .fontSize(Fs.CAPTION)
+            .fontColor($r('sys.color.font_tertiary'))
+            .width('100%')
+        }
+        .layoutWeight(1)
+        Text($r('app.string.desktop_general_diagnostics_action'))
           .fontSize(Fs.CAPTION)
-          .fontColor($r('sys.color.font_tertiary'))
-          .width('100%')
+          .fontColor($r('sys.color.brand'))
       }
-      .layoutWeight(1)
-      Text('进入')
-        .fontSize(Fs.CAPTION)
-        .fontColor($r('sys.color.brand'))
+      .width('100%')
     }
+    .id('desktopGeneralDiagnostics')
+    .key('desktopGeneralDiagnostics')
     .width('100%')
     .padding(Sp.M)
     .borderRadius(Radius.M)
     .backgroundColor($r('sys.color.background_secondary'))
+    .accessibilityText($r('app.string.desktop_general_diagnostics_title'))
+    .accessibilityDescription($r('app.string.desktop_general_diagnostics_description'))
     .onClick(() => {
       this.onOpenDiagnostics();
-
-
     })
   }
 }

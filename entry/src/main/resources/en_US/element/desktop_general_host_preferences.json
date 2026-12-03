@@ -15,6 +15,10 @@
     { "name": "desktop_session_log_upload_title", "value": "Upload Session Log when using the official model API" },
     { "name": "desktop_session_log_upload_description", "value": "Help improve DeepSeek models and products." },
     { "name": "desktop_general_preference_saved", "value": "Preference saved" },
-    { "name": "desktop_general_preference_failed", "value": "Could not save preference" }
+    { "name": "desktop_general_preference_failed", "value": "Could not save preference" },
+    { "name": "desktop_general_diagnostics_title", "value": "Local diagnostics" },
+    { "name": "desktop_general_diagnostics_description", "value": "Check connection status and view diagnostics" },
+    { "name": "desktop_general_diagnostics_action", "value": "Open" },
+    { "name": "desktop_general_diagnostics_back", "value": "Back" }
   ]
 }
