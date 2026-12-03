@@ -7408,7 +7408,7 @@ function installElfFile(dst, bytes, label) {
   }
 }
 
-function installElfLaunchers(binDir, resRoot) {
+function installElfLaunchers(binDir, resRoot, prepareMarketProbe = false) {
   if (!binDir || binDir.length === 0) {
     return;
   }
@@ -7448,6 +7448,7 @@ function installElfLaunchers(binDir, resRoot) {
   const names = ['node', 'npm', 'npx', 'pnpm', 'dsh'];
   const done = [];
   const detail = [];
+  let pnpmInstalled = false;
   for (const name of names) {
     const dst = path.join(binDir, name);
     let r = 'fail';
@@ -7460,6 +7461,7 @@ function installElfLaunchers(binDir, resRoot) {
     if (r !== 'fail') {
       done.push(name);
     }
+    if (name === 'pnpm' && r === 'ok') pnpmInstalled = true;
   }
   diag(`ELF 启动器：${done.join('/') || '（无）'} 已就位（同一份 nodecli，按文件名分派）；明细 ${detail.join(' ')}`);
   /*
@@ -7474,6 +7476,11 @@ function installElfLaunchers(binDir, resRoot) {
     return `${name}=${elf ? (x ? 'ELF-ok' : 'ELF-noexec') : 'script-stale'}`;
   });
   diag(`CLI launcher: ${report.join(' ')}`);
+  if (prepareMarketProbe && pnpmInstalled && process.arch === 'arm64' && PROFILE === 'ondevice' &&
+      process.env.DSHM_PLATFORM === 'ohos' && process.env.DSHM_DEVICE_FORM === 'desktop' &&
+      binDir === path.join(SANDBOX_HOME, 'bin')) {
+    return nodeRuntimeProvision.createBundledPnpmProbe(resRoot, path.join(binDir, 'pnpm'), bytes);
+  }
 }
 
 function execProbeTargets() {
@@ -8469,7 +8476,12 @@ function finishToolchainExtraction(didPy, didGit, gitSkipped = false, childOk = 
    * 这里在包装器落盘后**再装一次**启动器，把 node 也换成 ELF；`DSH_NODE` 仍指向
    * `bin/node`（路径不变，只是内容从脚本变 ELF），子进程 Node 走随包 libnode（JIT 可用）。
    */
-  installElfLaunchers(binDir, resRoot);
+  const pnpmProbe = installElfLaunchers(binDir, resRoot, true);
+  if (pnpmProbe) {
+    try {
+      Object.defineProperty(globalThis, nodeRuntimeProvision.PNPM_RUNTIME_PROBE, { value: pnpmProbe });
+    } catch (_) { /* The market bridge can still use its spawn probe. */ }
+  }
   /*
    * Codex 子智能体 CODEX_HOME 启动期自愈（P0-2，docs/267）
    *

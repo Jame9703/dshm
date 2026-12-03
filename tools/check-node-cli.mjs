@@ -195,6 +195,11 @@ try {
     skip('生成物 nodecli', '干净克隆尚未运行 tools/build-node-cli.mjs');
   } else {
     const bytes = readFileSync(CLI);
+    const pnpmProbe = provision.describeBundledPnpmLauncher(bytes);
+    const manifest = join(ROOT, 'hostruntime', 'src', 'main', 'resources', 'resfile', provision.PNPM_PROBE_MANIFEST_REL);
+    check('pnpm 探测能力与已签名的 nodecli 一致', pnpmProbe === null
+      ? !existsSync(manifest)
+      : existsSync(manifest) && readFileSync(manifest, 'utf8') === JSON.stringify(pnpmProbe) + '\n');
     check('nodecli 是 ELF', bytes.subarray(0, 4).equals(Buffer.from([0x7f, 0x45, 0x4c, 0x46])));
     check('nodecli 带 .codesign 段', bytes.includes(Buffer.from('.codesign\0')));
     check('nodecli 体积 < 1 MB', statSync(CLI).size < 1024 * 1024, `${statSync(CLI).size} B`);
