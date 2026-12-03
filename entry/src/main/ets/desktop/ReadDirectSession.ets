@@ -1,19 +1,11 @@
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { util } from '@kit.ArkTS';
 import { getArray, getBoolean, getField, getNumber, getRecord, getString, isRecord, parseJson, stringifyJson } from 'connection';
-import { AuthorityFileReader, AuthoritySessionHeader } from './AuthorityWorkspaceBinding';
+import { AuthorityFileReader, AuthoritySessionHeader, AuthoritySessionSourceRead } from './AuthorityWorkspaceBinding';
 import { desktopHideActionCardFences } from './DesktopActionCards';
 import { DESKTOP_DIRECT_TRANSCRIPT_RECORD_LIMIT, DESKTOP_DIRECT_TRANSCRIPT_RECORD_TEXT_LIMIT,
   DesktopDirectWorkspaceMessage } from './DesktopDirectWorkspaceSeed';
 import { validDirectToolResultMetadata } from './DirectToolResultMetadata';
-
-export interface DirectSessionDecodedBytes {
-  data: ArrayBuffer;
-  firstFrameBytes: number;
-}
-
-export type DirectSessionDecoder =
-  (input: ArrayBuffer, outputLimit: number) => DirectSessionDecodedBytes | undefined;
 
 export interface DirectSessionReadResult {
   messages: DesktopDirectWorkspaceMessage[];
@@ -21,7 +13,10 @@ export interface DirectSessionReadResult {
   transcriptRecords?: Object[];
 }
 
-const MAX_SESSION_BYTES: number = 8 * 1024 * 1024;
+// Upper bound for one native session lease. The Worker passes only the positive
+// remainder of its shared job deadline, never more than this cap.
+const SESSION_READ_DEADLINE_MS: number = 500;
+const MAX_SESSION_BYTES: number = 16 * 1024 * 1024;
 const HISTORY_MESSAGE_COUNT: number = 50;
 const MAX_VISIBLE_BODY_CHARS: number = 65536;
 const MAX_HUMAN_SOURCE_COUNT: number = 192;
@@ -138,16 +133,23 @@ function historySources(raw: Object[], sequence: number): HistorySources | undef
   return hasRange && !ordered ? undefined : { first: minimum, ranges: ranges };
 }
 
+function sessionLine(bytes: Uint8Array, decoder: util.TextDecoder, start: number, end: number): string {
+  // A BOM belongs only at the start of a document and the durable session format rejects it there too.
+  if (end - start >= 3 && bytes[start] === 239 && bytes[start + 1] === 187 && bytes[start + 2] === 191) { return ''; }
+  return decoder.decodeToString(bytes.subarray(start, end));
+}
+
 /** Select exactly the desktop Host page. Earlier events only establish the containing turn's proof. */
-function latestHistoryWindow(text: string, headerEnd: number): DirectHistoryWindow | undefined {
+function latestHistoryWindow(bytes: Uint8Array, decoder: util.TextDecoder,
+  headerEnd: number): DirectHistoryWindow | undefined {
   let count: number = 0;
   let first: number | undefined;
   let cursor: number = -1;
-  let end: number = text.length - 1;
+  let end: number = bytes.length - 1;
   while (end > headerEnd) {
-    const previous: number = text.lastIndexOf('\n', end - 1);
+    const previous: number = bytes.lastIndexOf(10, end - 1);
     if (previous < headerEnd) { return undefined; }
-    const event: Object | undefined = parseJson(text.slice(previous + 1, end));
+    const event: Object | undefined = parseJson(sessionLine(bytes, decoder, previous + 1, end));
     const sequence: number | undefined = getNumber(event, 'seq');
     const type: string | undefined = getString(event, 'type');
     if (sequence === undefined || !nonnegative(sequence) || type === undefined) { return undefined; }
@@ -649,12 +651,12 @@ function projectSession(data: ArrayBuffer, id: string, cwd: string): DirectSessi
     (bytes.length >= 3 && bytes[0] === 239 && bytes[1] === 187 && bytes[2] === 191)) {
     return declineDirectSession('framing');
   }
-  const text: string = util.TextDecoder.create('utf-8', { fatal: true }).decodeToString(bytes);
-  const headerEnd: number = text.indexOf('\n');
-  if (headerEnd < 0 || !validHeader(parseJson(text.slice(0, headerEnd)), id, cwd)) {
+  const decoder: util.TextDecoder = util.TextDecoder.create('utf-8', { fatal: true });
+  const headerEnd: number = bytes.indexOf(10);
+  if (headerEnd < 0 || !validHeader(parseJson(sessionLine(bytes, decoder, 0, headerEnd)), id, cwd)) {
     return declineDirectSession('header');
   }
-  const page: DirectHistoryWindow | undefined = latestHistoryWindow(text, headerEnd);
+  const page: DirectHistoryWindow | undefined = latestHistoryWindow(bytes, decoder, headerEnd);
   if (page === undefined) { return declineDirectSession('history-window'); }
 
   const messages: DesktopDirectWorkspaceMessage[] = [];
@@ -679,10 +681,11 @@ function projectSession(data: ArrayBuffer, id: string, cwd: string): DirectSessi
   let sequence: number = 0;
   let start: number = headerEnd + 1;
   let bodyChars: number = 0;
-  while (start < text.length) {
-    const end: number = text.indexOf('\n', start);
+  while (start < bytes.length) {
+    const end: number = bytes.indexOf(10, start);
     if (end < start) { return declineDirectSession('event-line', sequence); }
-    const event: Object | undefined = parseJson(text.slice(start, end));
+    const line: string = sessionLine(bytes, decoder, start, end);
+    const event: Object | undefined = parseJson(line);
     const type: string | undefined = getString(event, 'type');
     const value: Object | undefined = getRecord(event, 'data');
     const operation: Object | undefined = getField(event, 'surfaceOp');
@@ -835,7 +838,7 @@ function projectSession(data: ArrayBuffer, id: string, cwd: string): DirectSessi
     } else if (!ordinaryMetadata(type, value, activeTurn !== 0)) {
       return declineDirectSession('unsupported-event', sequence, type);
     }
-    if (sequence >= page.first) { transcript.observe(projectedEvent, type, end - start, surfaceEvent); }
+    if (sequence >= page.first) { transcript.observe(projectedEvent, type, line.length, surfaceEvent); }
     sequence++;
     start = end + 1;
   }
@@ -853,24 +856,36 @@ function projectSession(data: ArrayBuffer, id: string, cwd: string): DirectSessi
 }
 
 export async function readDirectSession(reader: AuthorityFileReader, source: AuthoritySessionHeader,
-  decode: DirectSessionDecoder): Promise<DirectSessionReadResult | undefined> {
+  deadlineAt: number): Promise<DirectSessionReadResult | undefined> {
   const id: string = source.id;
   const cwd: string = source.cwd;
   const path: string[] = source.relative.slice();
   if (!id || !cwd || !admissibleRelative(path)) { return declineDirectSession('source-path'); }
+  // The absolute job deadline arrives from the Worker. A non-integer, zero or
+  // negative value is malformed and never reaches the native lease.
+  if (!Number.isSafeInteger(deadlineAt) || deadlineAt <= 0) { return declineDirectSession('session-deadline'); }
   try {
-    const input: ArrayBuffer = await reader.readFile(path, MAX_SESSION_BYTES);
-    if (input.byteLength === 0 || input.byteLength > MAX_SESSION_BYTES) { return declineDirectSession('stored-byte-limit'); }
-    let data: ArrayBuffer = input;
+    // Native may only spend the positive remainder of the shared deadline, and never
+    // more than the established per-session cap. A non-positive remainder is expired.
+    const remaining: number = deadlineAt - Date.now();
+    if (remaining <= 0) { return declineDirectSession('session-expired'); }
+    const budget: number = Math.min(SESSION_READ_DEADLINE_MS, remaining);
+    // Native re-checks the exact v4 source path, owns both stored and decoded bytes
+    // in one lease, and returns the file identity stamp for the final verify().
+    const sourceBytes: AuthoritySessionSourceRead =
+      await reader.readSessionSource(path, MAX_SESSION_BYTES, budget);
+    const data: ArrayBuffer = sourceBytes.data;
+    if (data.byteLength === 0 || data.byteLength > MAX_SESSION_BYTES) {
+      return declineDirectSession('stored-byte-limit');
+    }
     if (path[3] === V4_ZSTD) {
-      const decoded: DirectSessionDecodedBytes | undefined = decode(input, MAX_SESSION_BYTES);
-      if (decoded === undefined || decoded.data.byteLength > MAX_SESSION_BYTES) { return declineDirectSession('native-zstd'); }
-      data = decoded.data;
-      const frameBytes: number = decoded.firstFrameBytes;
+      const frameBytes: number = sourceBytes.firstFrameBytes;
       if (!Number.isSafeInteger(frameBytes) || frameBytes <= 0 || frameBytes > data.byteLength ||
         new Uint8Array(data).indexOf(10) !== frameBytes - 1) {
         return declineDirectSession('first-frame');
       }
+    } else if (sourceBytes.firstFrameBytes !== 0) {
+      return declineDirectSession('session-envelope');
     }
     const projected: DirectSessionReadResult | undefined = projectSession(data, id, cwd);
     if (projected === undefined) { return undefined; }

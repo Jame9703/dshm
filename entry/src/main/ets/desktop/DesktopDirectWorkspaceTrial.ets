@@ -22,6 +22,9 @@ function emptyWorkspaceRead(): DesktopDirectWorkspaceSnapshots {
 function readFromWorker(job: DirectWorkspaceWorkerJob, started: number): DesktopDirectWorkspaceSnapshots {
   const input: string | undefined = encodeWorkerJob(job);
   if (input === undefined) { return emptyWorkspaceRead(); }
+  // One absolute deadline is shared by the main thread, the wire and the Worker.
+  // Message acceptance is decided when the reply arrives, never from a queued timer.
+  const deadline: number = job.deadlineAt;
   let current: worker.ThreadWorker | undefined;
   let timeout: number = -1;
   let settled: boolean = false;
@@ -47,12 +50,22 @@ function readFromWorker(job: DirectWorkspaceWorkerJob, started: number): Desktop
     if (!settled) { workerReadEvidence('worker-unavailable', started); }
     finish(undefined);
   };
+  const expired = (): void => {
+    if (!settled) { workerReadEvidence('worker-expired', started); }
+    finish(undefined);
+  };
   try {
     current = new worker.ThreadWorker(WORKER_PATH, { name: 'dsh-direct-read' });
     current.onmessage = (event: MessageEvents): void => {
       if (settled) { return; }
+      // Reject a reply that arrives at or after the deadline before any decode work,
+      // even if the queued timeout callback has not run yet.
+      if (Date.now() >= deadline) { expired(); return; }
       try {
         const reply = decodeWorkerReply(event.data, job);
+        // A reply can become stale while its envelope is being decoded, so the same
+        // deadline is checked again before it may settle either phase.
+        if (Date.now() >= deadline) { expired(); return; }
         if (reply === undefined) { unavailable(); }
         else if (reply.phase === 'workspace') { finishWorkspace(reply.snapshot); }
         else { finish(reply.snapshot); }
@@ -64,10 +77,11 @@ function readFromWorker(job: DirectWorkspaceWorkerJob, started: number): Desktop
     current.onAllErrors = unavailable;
     current.onerror = unavailable;
     current.onexit = unavailable;
+    const remaining: number = deadline - Date.now();
     timeout = setTimeout((): void => {
       workerReadEvidence('worker-timeout', started);
       finish(undefined);
-    }, WAIT_MS);
+    }, remaining > 0 ? remaining : 0);
     current.postMessage(input);
   } catch (_) {
     unavailable();
@@ -107,11 +121,14 @@ export class DesktopDirectWorkspaceTrial implements DesktopDirectWorkspaceAdapte
     try {
       if (!this.currentOwner(request)) { return emptyWorkspaceRead(); }
       const home: string = new CoreStore(this.scope).homeDir();
+      // The same absolute value becomes the job deadline and the publication deadline.
+      const deadline: number = started + WAIT_MS;
       const job: DirectWorkspaceWorkerJob = { id: id, origin: request.origin, scope: request.scope,
         home: home, appFiles: this.context.filesDir, sessionId: request.selectedSessionId,
-        grantPaths: restoredWorkspacePickerPaths(this.context), compression: this.binding.receipt.encoding };
+        grantPaths: restoredWorkspacePickerPaths(this.context), compression: this.binding.receipt.encoding,
+        deadlineAt: deadline };
       this.readIds.set(request, id);
-      this.publicationDeadline = started + WAIT_MS;
+      this.publicationDeadline = deadline;
       workerReadEvidence('worker-dispatched', started);
       const reading = readFromWorker(job, started);
       const check = (result: DesktopDirectWorkspaceSnapshot | undefined, stage: string):

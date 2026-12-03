@@ -1,8 +1,10 @@
 #include "DirectFileAt.h"
+#include "DirectDurableZstd.h"
 #include "DirectPosix.h"
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <dirent.h>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -13,6 +15,20 @@ namespace {
 using namespace dsh::posix;
 
 enum class Expected { Any, File, Directory };
+
+// Bound the time between read syscalls so one lease cannot occupy a worker
+// forever. Reads without an explicit deadline keep the original single read().
+constexpr std::size_t kReadChunkBytes = 64 * 1024;
+
+bool SessionSource(const std::vector<std::string>& path) {
+  if (path.size() != 4 || path[0] != "sessions") return false;
+  const std::string& leaf = path[3];
+  return leaf == "session.v4.jsonl" || leaf == "session.v4.jsonl.zstd";
+}
+
+bool ZstdSessionSource(const std::vector<std::string>& path) {
+  return SessionSource(path) && path[3] == "session.v4.jsonl.zstd";
+}
 
 struct OpenedPath {
   Descriptor fd;
@@ -98,14 +114,27 @@ std::string Stamp(const OpenedPath& opened) {
 }
 
 bool ReadFile(int root, const std::vector<std::string>& path, std::size_t limit, bool prefix,
-    std::vector<std::uint8_t>& data, OpenedPath& opened) {
-  if (limit > kDirectMaxBytes || !OpenAt(root, path, Expected::File, opened)) return false;
+    std::vector<std::uint8_t>& data, OpenedPath& opened, std::size_t cap = kDirectMaxBytes,
+    std::size_t deadlineMs = 0) {
+  if (limit > cap || !OpenAt(root, path, Expected::File, opened)) return false;
   const auto size = opened.chain.back().size;
   if (!prefix && size > limit) return false;
   data.resize(static_cast<std::size_t>(std::min<std::uint64_t>(size, limit)));
+  const auto started = std::chrono::steady_clock::now();
+  // Everything the historical 8 MiB path could read keeps its single read(2).
+  // Only the newly enabled span above kDirectMaxBytes is split into deadline
+  // checkpoints, so ordinary sessions retain their existing syscall pattern.
+  const bool bounded = deadlineMs != 0 && data.size() > kDirectMaxBytes;
   std::size_t done = 0;
   while (done < data.size()) {
-    const ssize_t amount = read(opened.fd.Get(), data.data() + done, data.size() - done);
+    if (bounded) {
+      const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+          std::chrono::steady_clock::now() - started).count();
+      if (elapsed > static_cast<long long>(deadlineMs)) return false;
+    }
+    const std::size_t want = bounded ? std::min<std::size_t>(kReadChunkBytes, data.size() - done)
+        : data.size() - done;
+    const ssize_t amount = read(opened.fd.Get(), data.data() + done, want);
     if (amount < 0 && errno == EINTR) continue;
     if (amount <= 0) return false;
     done += static_cast<std::size_t>(amount);
@@ -222,6 +251,43 @@ bool DirectHome::Read(const std::vector<std::string>& path, std::size_t limit, b
   return true;
 }
 
+bool DirectHome::ReadSession(const std::vector<std::string>& path, std::size_t limit,
+    std::size_t deadlineMs, std::vector<std::uint8_t>& output, std::size_t& firstFrameBytes,
+    std::string& stamp) const {
+  if (!IsDirectSessionSource(path) || limit == 0 || limit > kDirectMaxSessionBytes ||
+      deadlineMs > kDirectMaxReadDeadlineMs) return false;
+  OpenedPath opened;
+  std::vector<std::uint8_t> stored;
+  const auto started = std::chrono::steady_clock::now();
+  if (!StillBound() ||
+      !ReadFile(fd_, path, limit, false, stored, opened, kDirectMaxSessionBytes, deadlineMs) ||
+      !StillBound()) return false;
+  firstFrameBytes = 0;
+  if (ZstdSessionSource(path)) {
+    std::size_t remaining = 0;
+    if (deadlineMs != 0) {
+      const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+          std::chrono::steady_clock::now() - started).count();
+      if (elapsed >= static_cast<long long>(deadlineMs)) return false;
+      remaining = deadlineMs - static_cast<std::size_t>(elapsed);
+    }
+    std::vector<std::uint8_t> decoded;
+    std::size_t frame = 0;
+    if (DecodeDurableZstd(stored.data(), stored.size(), limit, decoded, &frame, remaining) !=
+        DirectDecodeStatus::Ok) return false;
+    std::vector<std::uint8_t>().swap(stored);
+    firstFrameBytes = frame;
+    output.swap(decoded);
+  } else {
+    output.swap(stored);
+  }
+  // The file must still be the one we opened after decode; the returned stamp
+  // is then rechecked by ArkTS verify() alongside every earlier prefix witness.
+  if (!StillAt(fd_, path, opened) || !StillBound()) return false;
+  stamp = Stamp(opened);
+  return true;
+}
+
 bool DirectHome::Verify(const std::vector<std::string>& path, const std::string& stamp) const {
   OpenedPath opened;
   return !stamp.empty() && stamp.size() <= kDirectMaxStamp && StillBound() &&
@@ -281,3 +347,5 @@ bool ReadDirectFileAt(int root, const std::vector<std::string>& path, std::size_
   output.swap(data);
   return true;
 }
+
+bool IsDirectSessionSource(const std::vector<std::string>& path) { return SessionSource(path); }

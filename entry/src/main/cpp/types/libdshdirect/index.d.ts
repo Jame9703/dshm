@@ -18,6 +18,11 @@ export interface DirectRead {
   stamp: string;
 }
 
+/** Session sources own the stored and, for .zstd, decoded bytes in one lease. */
+export interface DirectSessionRead extends DirectRead {
+  firstFrameBytes: number;
+}
+
 export function openDirectHome(path: string): number | undefined;
 export function listDirect(handle: number, path: string[], limit: number): DirectListing | undefined;
 
@@ -30,6 +35,8 @@ export interface DirectSessionDirectoryProbe {
 export function probeDirectSessionDirectory(handle: number, project: string, name: string):
   DirectSessionDirectoryProbe | undefined;
 export function readDirect(handle: number, path: string[], limit: number, prefix: boolean): DirectRead | undefined;
+export function readDirectSessionSource(handle: number, path: string[], limit: number,
+  deadlineMs: number): DirectSessionRead | undefined;
 export function verifyDirect(handle: number, path: string[], stamp: string): boolean;
 export function isDirectChildAbsent(handle: number, name: string): boolean;
 export function stampDirectGrantedDirectory(path: string): string | undefined;

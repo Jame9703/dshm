@@ -7,6 +7,10 @@
 #include <vector>
 
 inline constexpr std::size_t kDirectMaxBytes = 8 * 1024 * 1024;
+// Durable v4 session sources alone may use the larger length cap. The class is
+// re-derived here from the resolved relative path, never from an ArkTS argument.
+inline constexpr std::size_t kDirectMaxSessionBytes = 16 * 1024 * 1024;
+inline constexpr std::size_t kDirectMaxReadDeadlineMs = 60 * 1000;
 inline constexpr std::size_t kDirectMaxEntries = 8192;
 inline constexpr std::size_t kDirectMaxDepth = 16;
 inline constexpr std::size_t kDirectMaxComponent = 255;
@@ -45,6 +49,10 @@ class DirectHome {
       bool& present, std::string& stamp) const;
   bool Read(const std::vector<std::string>& path, std::size_t limit, bool prefix,
       std::vector<std::uint8_t>& output, std::string& stamp) const;
+  // One lease owns the stored bytes and, for a zstd session source, the decoded
+  // bytes as well, so the 16 MiB class cannot be claimed by a separate decode call.
+  bool ReadSession(const std::vector<std::string>& path, std::size_t limit, std::size_t deadlineMs,
+      std::vector<std::uint8_t>& output, std::size_t& firstFrameBytes, std::string& stamp) const;
   bool Verify(const std::vector<std::string>& path, const std::string& stamp) const;
   bool ChildAbsent(const std::string& name) const;
   bool StampDirectory(std::string& stamp) const;
@@ -58,6 +66,9 @@ class DirectHome {
 };
 
 bool StampDirectGrantedDirectory(const std::string& path, std::string& stamp);
+
+// True only for sessions/<project>/<name>/session.v4.jsonl[.zstd].
+bool IsDirectSessionSource(const std::vector<std::string>& path);
 
 bool ReadDirectFileAt(int root, const std::vector<std::string>& path, std::size_t limit,
     std::vector<std::uint8_t>& output, DirectFileIdentity& identity);

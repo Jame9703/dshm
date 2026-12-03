@@ -33,12 +33,21 @@ export interface AuthorityCwdResolver {
   resolveAuthorizedDirectory(path: string): Promise<AuthorityDirectoryWitness | undefined>;
 }
 
+export interface AuthoritySessionSourceRead {
+  readonly data: ArrayBuffer;
+  readonly firstFrameBytes: number;
+}
+
 export interface AuthorityFileReader {
   readonly scope: string;
   list(relative: string[]): Promise<AuthorityEntry[]>;
   hasSessionDirectory(project: string, name: string): Promise<boolean>;
   readFile(relative: string[], maximum: number): Promise<ArrayBuffer>;
   readPrefix(relative: string[], maximum: number): Promise<ArrayBuffer>;
+  // Only the native side decides whether this exact path is a v4 session source;
+  // it reads the stored bytes and, for .zstd, decodes them inside the same lease.
+  readSessionSource(relative: string[], maximum: number,
+    deadlineMs: number): Promise<AuthoritySessionSourceRead>;
   verify(): Promise<boolean>;
   close(): Promise<void>;
 }

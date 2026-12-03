@@ -1,13 +1,14 @@
 import direct, { DirectAuthorityReadLease, DirectEntry, DirectListing, DirectRead, DirectSessionDirectoryProbe,
-  DurableDecodedFrames } from 'libdshdirect.so';
+  DirectSessionRead, DurableDecodedFrames } from 'libdshdirect.so';
 import { AuthorityCwdResolver, AuthorityDirectoryWitness, AuthorityEntry, AuthorityEntryKind, AuthorityFileReader,
-  AuthorityOwnerKey, AuthorityOwnerLease, AuthorityStartupFence, AuthorityWorkspaceGroup, AuthorityWorkspaceReadOptions,
-  AuthorityWorkspaceSelectedSession, AuthorityWorkspaceStartupCandidate, AuthorityZstdDecoder } from './AuthorityWorkspaceBinding';
+  AuthorityOwnerKey, AuthorityOwnerLease, AuthoritySessionSourceRead, AuthorityStartupFence, AuthorityWorkspaceGroup,
+  AuthorityWorkspaceReadOptions, AuthorityWorkspaceSelectedSession, AuthorityWorkspaceStartupCandidate,
+  AuthorityZstdDecoder } from './AuthorityWorkspaceBinding';
 import { DESKTOP_DIRECT_GATE_RETRIES, DESKTOP_DIRECT_PERSISTENCE_SOURCE, DirectGrantedDirectoryReceipt,
   DesktopDirectWorkspaceAuthority, DesktopDirectWorkspaceData, DesktopDirectWorkspaceGroup,
   DesktopDirectWorkspaceSession, DesktopDirectWorkspaceSnapshot, waitDesktopDirectGate } from './DesktopDirectWorkspaceSeed';
 import { readDirectStartupWorkspace } from './ReadDirectWorkspace';
-import { DirectSessionDecodedBytes, DirectSessionReadResult, readDirectSession } from './ReadDirectSession';
+import { DirectSessionReadResult, readDirectSession } from './ReadDirectSession';
 import { DirectWorkspaceWorkerJob, workerReadEvidence } from './DirectWorkspaceWorkerWire';
 
 const ROOT_ENTRY_LIMIT: number = 512;
@@ -77,6 +78,18 @@ class TrialFileReader implements AuthorityFileReader {
 
   async readPrefix(relative: string[], maximum: number): Promise<ArrayBuffer> {
     return this.read(relative, maximum, true);
+  }
+
+  async readSessionSource(relative: string[], maximum: number,
+    deadlineMs: number): Promise<AuthoritySessionSourceRead> {
+    if (this.closed) { throw new Error('file reader closed'); }
+    const result: DirectSessionRead | undefined =
+      direct.readDirectSessionSource(this.handle, relative, maximum, deadlineMs);
+    if (result === undefined) { throw new Error('session read failed'); }
+    // The full-file stamp joins the header prefix and directory stamps, so the
+    // final verify() also witnesses the bytes this session projection consumed.
+    this.remember(relative, result.stamp);
+    return { data: result.data, firstFrameBytes: result.firstFrameBytes };
   }
 
   async verify(): Promise<boolean> {
@@ -218,12 +231,6 @@ class TrialWorkspaceDecoder implements AuthorityZstdDecoder {
   }
 }
 
-function decodeSession(input: ArrayBuffer, maximum: number): DirectSessionDecodedBytes | undefined {
-  const decoded: DurableDecodedFrames | undefined = direct.decodeDurableZstd(input, maximum);
-  if (decoded === undefined) { return undefined; }
-  return { data: decoded.data, firstFrameBytes: decoded.firstFrameBytes };
-}
-
 function directWorkspaceGroups(input: AuthorityWorkspaceGroup[]): DesktopDirectWorkspaceGroup[] {
   const groups: DesktopDirectWorkspaceGroup[] = [];
   for (const group of input) {
@@ -272,7 +279,13 @@ export async function readSelectedWorkspaceInWorker(job: DirectWorkspaceWorkerJo
     }
     const selected: AuthorityWorkspaceSelectedSession | undefined = candidate.selected;
     const session: DirectSessionReadResult | undefined =
-      selected === undefined ? undefined : await readDirectSession(reader, selected.header, decodeSession);
+      selected === undefined ? undefined : await readDirectSession(reader, selected.header, job.deadlineAt);
+    // A session decode that finishes at or past the shared job deadline must not
+    // add a stale history reply; the phased workspace already sent is left intact.
+    if (Date.now() >= job.deadlineAt) {
+      workerReadEvidence('session-expired', started);
+      return undefined;
+    }
     const groups = directWorkspaceGroups(candidate.groups);
 
     let workspaceId: string = '';

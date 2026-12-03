@@ -143,6 +143,17 @@ bool Token(napi_env env, napi_value value, std::uint32_t& result) {
   return Unsigned(env, value, std::numeric_limits<std::uint32_t>::max(), result);
 }
 
+// Deadlines use 0 for "no deadline", which the ordinary limit parser rejects.
+bool UnsignedZero(napi_env env, napi_value value, std::uint32_t limit, std::uint32_t& result) {
+  double number = 0;
+  if (napi_get_value_double(env, value, &number) != napi_ok ||
+      !std::isfinite(number) || number < 0 || number > limit || number != std::floor(number)) {
+    return false;
+  }
+  result = static_cast<std::uint32_t>(number);
+  return true;
+}
+
 bool Path(napi_env env, napi_value value, std::vector<std::string>& result) {
   bool array = false;
   std::uint32_t length = 0;
@@ -457,6 +468,37 @@ napi_value Read(napi_env env, napi_callback_info info) {
   }
 }
 
+// The only 16 MiB entry point. DirectHome::ReadSession re-derives the file class
+// from the resolved path and owns the stored and decoded bytes in one lease.
+napi_value ReadSessionDirect(napi_env env, napi_callback_info info) {
+  try {
+    napi_value args[4]{};
+    std::uint32_t token = 0;
+    std::uint32_t limit = 0;
+    std::uint32_t deadline = 0;
+    std::vector<std::string> path;
+    if (!Args(env, info, args) || !Token(env, args[0], token) || !Path(env, args[1], path) ||
+        !Unsigned(env, args[2], kDirectMaxSessionBytes, limit) ||
+        !UnsignedZero(env, args[3], kDirectMaxReadDeadlineMs, deadline)) return Undefined(env);
+    const auto home = Registry().Acquire(env, token);
+    std::vector<std::uint8_t> data;
+    std::size_t firstFrameBytes = 0;
+    std::string stamp;
+    napi_value output = nullptr;
+    napi_value frame = nullptr;
+    if (!home || !home->ReadSession(path, limit, deadline, data, firstFrameBytes, stamp) ||
+        napi_create_object(env, &output) != napi_ok || !SetData(env, output, data) ||
+        napi_create_uint32(env, static_cast<std::uint32_t>(firstFrameBytes), &frame) != napi_ok ||
+        napi_set_named_property(env, output, "firstFrameBytes", frame) != napi_ok ||
+        !SetString(env, output, "stamp", StampPrefix(token) + stamp)) {
+      return Undefined(env);
+    }
+    return output;
+  } catch (...) {
+    return Undefined(env);
+  }
+}
+
 napi_value Verify(napi_env env, napi_callback_info info) {
   try {
     napi_value args[3]{};
@@ -626,6 +668,7 @@ napi_value Initialize(napi_env env, napi_value exports) {
     {"listDirect", nullptr, List, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"probeDirectSessionDirectory", nullptr, ProbeSessionDirectory, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"readDirect", nullptr, Read, nullptr, nullptr, nullptr, napi_default, nullptr},
+    {"readDirectSessionSource", nullptr, ReadSessionDirect, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"listDirectInstalledCoreDirectories", nullptr, ListInstalledCoreDirectories, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"verifyDirect", nullptr, Verify, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"isDirectChildAbsent", nullptr, IsChildAbsent, nullptr, nullptr, nullptr, napi_default, nullptr},

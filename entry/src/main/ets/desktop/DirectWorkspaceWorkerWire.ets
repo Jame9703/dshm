@@ -10,6 +10,10 @@ const TAG: string = 'DSHM_DIRECT_SOURCE';
 const DOMAIN: number = 0xD5D2;
 const JOB_LIMIT: number = 16 * 1024;
 const REPLY_LIMIT: number = 512 * 1024;
+// An absolute job deadline further out than this from decode time is malformed,
+// not a request that may pin a Worker; deadlines already in the past are allowed
+// structurally and are handled as expired by the Worker.
+const JOB_DEADLINE_HORIZON_MS: number = 60 * 1000;
 const TRANSCRIPT_EVENTS: Set<string> = new Set<string>([
   'turn/start', 'turn/end', 'step/start', 'step/end', 'user/message', 'assistant/message',
   'tool/call', 'tool/result',
@@ -24,6 +28,9 @@ export interface DirectWorkspaceWorkerJob {
   grantPaths: string[];
   sessionId: string;
   compression: AuthoritySessionCompression;
+  // Absolute epoch-ms end-to-end budget fixed by the main thread. The Worker and
+  // native read derive their remaining time from this value and never restart it.
+  deadlineAt: number;
 }
 
 export type DirectWorkspaceWorkerPhase = 'workspace' | 'history';
@@ -63,11 +70,14 @@ export function decodeWorkerJob(value: Object): DirectWorkspaceWorkerJob | undef
   const appFiles: string | undefined = getString(raw, 'appFiles');
   const sessionId: string | undefined = getString(raw, 'sessionId');
   const compression: string | undefined = getString(raw, 'compression');
+  const deadlineAt: number | undefined = getNumber(raw, 'deadlineAt');
   const grants: Object[] | undefined = getArray(raw, 'grantPaths');
   if (id === undefined || !Number.isSafeInteger(id) || id <= 0 || !origin ||
     scope === undefined || !scope.startsWith('/') || home === undefined || !home.startsWith(scope + '/') ||
     appFiles === undefined || !appFiles.startsWith('/') || sessionId === undefined || grants === undefined ||
-    (compression !== 'zstd' && compression !== 'none')) {
+    (compression !== 'zstd' && compression !== 'none') || deadlineAt === undefined ||
+    !Number.isSafeInteger(deadlineAt) || deadlineAt <= 0 ||
+    deadlineAt - Date.now() > JOB_DEADLINE_HORIZON_MS) {
     return undefined;
   }
   const grantPaths: string[] = [];
@@ -76,7 +86,7 @@ export function decodeWorkerJob(value: Object): DirectWorkspaceWorkerJob | undef
     grantPaths.push(path);
   }
   return { id: id, origin: origin, scope: scope, home: home, appFiles: appFiles, sessionId: sessionId,
-    grantPaths: grantPaths, compression: compression };
+    grantPaths: grantPaths, compression: compression, deadlineAt: deadlineAt };
 }
 
 export function encodeWorkerReply(id: number, phase: DirectWorkspaceWorkerPhase,

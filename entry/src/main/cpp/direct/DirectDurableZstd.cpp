@@ -1,11 +1,13 @@
 #include "DirectDurableZstd.h"
 #include <array>
+#include <chrono>
 #include <memory>
 #include <zstd.h>
 
 DirectDecodeStatus DecodeDurableZstd(
     const std::uint8_t* input, std::size_t inputSize,
-    std::size_t outputLimit, std::vector<std::uint8_t>& output, std::size_t* firstFrameBytes) {
+    std::size_t outputLimit, std::vector<std::uint8_t>& output, std::size_t* firstFrameBytes,
+    std::size_t deadlineMs) {
   if (input == nullptr || inputSize == 0 || outputLimit == 0) {
     return DirectDecodeStatus::Invalid;
   }
@@ -17,9 +19,15 @@ DirectDecodeStatus DecodeDurableZstd(
 
   std::vector<std::uint8_t> decoded;
   std::array<std::uint8_t, 32768> buffer{};
+  const auto started = std::chrono::steady_clock::now();
   std::size_t offset = 0;
   std::size_t firstFrame = 0;
   while (offset < inputSize) {
+    if (deadlineMs != 0) {
+      const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+          std::chrono::steady_clock::now() - started).count();
+      if (elapsed > static_cast<long long>(deadlineMs)) return DirectDecodeStatus::Invalid;
+    }
     if (inputSize - offset < 4 || input[offset] != 0x28 || input[offset + 1] != 0xb5 ||
         input[offset + 2] != 0x2f || input[offset + 3] != 0xfd) {
       return DirectDecodeStatus::Invalid;
@@ -34,6 +42,11 @@ DirectDecodeStatus DecodeDurableZstd(
 
     ZSTD_inBuffer compressed{input + offset, frameSize, 0};
     for (;;) {
+      if (deadlineMs != 0) {
+        const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - started).count();
+        if (elapsed > static_cast<long long>(deadlineMs)) return DirectDecodeStatus::Invalid;
+      }
       ZSTD_outBuffer bytes{buffer.data(), buffer.size(), 0};
       const auto previous = compressed.pos;
       const auto remaining = ZSTD_decompressStream(decoder.get(), &bytes, &compressed);
