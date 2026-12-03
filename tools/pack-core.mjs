@@ -329,6 +329,128 @@ function materialize() {
   }
 }
 
+// ── ①.5 插件详情文档预检：materialize 之后、prune 之前 ───────────────────
+/**
+ * 官方插件包在 `locale/*.json` 的 `meta.detail` 里点名自己的 `docs/DETAIL*.md`，
+ * 配方的 keepGlob 声明保留它们（运行期会读）。但 `--skip-install` 复用的是**上一轮
+ * 已经裁剪过**的暂存树：那些 DETAIL*.md 早已不在，keepGlob 无从保住 ——
+ * "声明保留 36 篇、实际一篇没有"，而且全程绿灯。
+ *
+ * 这里在裁剪前按"包自己的声明"逐一点验：只扫直接 staged 的 @deepseek-ai/dsh-*
+ * （有 dsh.bundle、有 locale/*.json），只认命中官方 DETAIL*.md keepGlob 的引用，
+ * 只对缺失的**具名 Markdown**做修复 —— 用 npm 缓存里的 pinned tarball
+ * （`npm pack --offline`）按 package-lock 的 name/version + sha512 校验后逐文件补回，
+ * 不覆盖已有文件、不动其他类别、不清空暂存树、不联网。任何一步证明不了完整性就
+ * 明确报错，让用户换新的 --work 并 --force-install。
+ */
+function ensurePluginDetailDocs() {
+  const keepGlob = '@deepseek-ai/dsh-*/docs/DETAIL*.md';
+  if (!(recipe.prune ?? []).some((rule) => rule.keepGlobs?.includes(keepGlob))) return;
+
+  const dshDir = join(STAGE, 'node_modules', '@deepseek-ai');
+  if (!existsSync(dshDir)) return;
+
+  const missing = [];
+  for (const e of readdirSync(dshDir, { withFileTypes: true })) {
+    if (!e.isDirectory() || !/^dsh-[a-z0-9-]+$/.test(e.name)) continue;
+    const name = `@deepseek-ai/${e.name}`;
+    const dir = join(dshDir, e.name);
+    let pkg;
+    try { pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')); } catch { continue; }
+    if (pkg?.name !== name || !pkg.dsh?.bundle) continue;
+    const localeDir = join(dir, 'locale');
+    if (!existsSync(localeDir)) continue;
+    const locales = readdirSync(localeDir).filter((f) => f.endsWith('.json'));
+    if (locales.length === 0) continue;
+
+    const refs = new Set();
+    for (const lf of locales) {
+      try {
+        const detail = JSON.parse(readFileSync(join(localeDir, lf), 'utf8'))?.meta?.detail;
+        if (typeof detail === 'string') refs.add(detail.replace(/^\.\//, ''));
+      } catch { /* 无法解析的语言文件未提供有效声明。 */ }
+    }
+    for (const ref of refs) {
+      if (!/^docs\/DETAIL(?:\.[A-Za-z0-9-]+)?\.md$/.test(ref) || !matchGlob(`${name}/${ref}`, keepGlob)) continue;
+      const target = join(dir, ref);
+      if (existsSync(target) && statSync(target).isFile()) continue;
+      missing.push({ name, version: pkg.version, dir, ref });
+    }
+  }
+  if (missing.length === 0) return;
+  log(`[pack-core]   插件详情文档：${missing.length} 个 keepGlob 声明的文件缺失，尝试离线修复`);
+
+  const guidance = '请用全新的 --work 目录并加 --force-install 重新物化核心树'
+    + '（不要用 --skip-install 复用已被裁剪的旧暂存树）；'
+    + '不会为此联网抓取，也不会清空整个暂存树。';
+  const repairBase = realpathSync(WORK_ROOT);
+  const repairRoot = mkdtempSync(join(repairBase, '.detail-docs-'));
+  let failure = null;
+  try {
+    let lock = null;
+    try { lock = JSON.parse(readFileSync(join(STAGE, 'package-lock.json'), 'utf8')); } catch { /* 下面判死 */ }
+    const byName = new Map(); // name -> { dir, version, integrity, refs }
+    for (const m of missing) {
+      let info = byName.get(m.name);
+      if (!info) {
+        const ent = lock?.packages?.[`node_modules/${m.name}`];
+        const integrity = String(ent?.integrity || '').split(/\s+/).find((x) => x.startsWith('sha512-')) || '';
+        if (!integrity || ent?.version !== m.version || !/^\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.+-]+)?$/.test(m.version)) {
+          throw new Error(`package-lock 里没有 ${m.name} 当前版本的固定完整性记录`);
+        }
+        info = { dir: m.dir, version: ent.version, integrity, refs: new Set() };
+        byName.set(m.name, info);
+      }
+      info.refs.add(m.ref);
+    }
+    const npm = which('npm');
+    const tar = which('tar');
+    if (!npm || !tar) throw new Error('离线修复需要 npm 与 tar 可执行文件');
+    const npmCmd = process.platform === 'win32' ? `"${npm.replace(/"/g, '\\"')}"` : npm;
+    for (const [name, info] of byName) {
+      const r = spawnSync(npmCmd,
+        ['pack', `${name}@${info.version}`, '--offline', '--ignore-scripts'],
+        { cwd: repairRoot, stdio: 'inherit', shell: process.platform === 'win32' });
+      if (r.status !== 0) {
+        throw new Error(`npm pack --offline ${name}@${info.version} 失败（本地缓存没有这版 pinned tarball）`);
+      }
+      const tgzName = readdirSync(repairRoot).find((f) => f.endsWith('.tgz'));
+      if (!tgzName) throw new Error(`npm pack ${name} 未产出 tgz`);
+      const tgz = join(repairRoot, tgzName);
+      const digest = 'sha512-' + createHash('sha512').update(readFileSync(tgz)).digest('base64');
+      if (digest !== info.integrity) throw new Error(`${name} 离线 tarball 的 sha512 与 package-lock 不一致`);
+
+      const readMember = (member) => {
+        const result = spawnSync(tar, ['-xOzf', tgz, `package/${member}`], { maxBuffer: 1024 * 1024 });
+        if (result.status !== 0 || !result.stdout?.length) {
+          throw new Error(`${name} 离线 tarball 里无法读取 ${member}`);
+        }
+        return result.stdout;
+      };
+      const manifest = JSON.parse(readMember('package.json').toString('utf8'));
+      if (manifest.name !== name || manifest.version !== info.version) {
+        throw new Error(`${name} 离线 tarball 的 name/version 与 package-lock 不一致`);
+      }
+      const documents = [...info.refs].map((ref) => ({ ref, data: readMember(ref) }));
+      const docsDir = join(info.dir, 'docs');
+      mkdirSync(docsDir, { recursive: true });
+      if (relative(realpathSync(info.dir), realpathSync(docsDir)) !== 'docs') {
+        throw new Error(`${name} 的 docs 不是包内目录`);
+      }
+      for (const { ref, data } of documents) {
+        const dest = join(info.dir, ref);
+        writeFileSync(dest, data, { flag: 'wx' });
+        log(`[pack-core]   + ${relative(STAGE, dest).split(sep).join('/')}（缓存 pinned 包，sha512 已核对）`);
+      }
+      rmSync(tgz, { force: true });
+    }
+  } catch (e) { failure = e; }
+  finally {
+    if (dirname(realpathSync(repairRoot)) === repairBase) rmSync(repairRoot, { recursive: true, force: true });
+  }
+  if (failure) die(`${failure.message}。${guidance}`);
+}
+
 // ── ② 裁剪 ──────────────────────────────────────────────────────────────
 function dirSize(p) {
   if (!existsSync(p)) return 0;
@@ -5629,6 +5751,7 @@ log(`[pack-core] 核心 ${recipe.coreVersion} @ ${recipe.platform.os}/${recipe.p
 log(`[pack-core] 宿主 Node ${process.version} / ${process.platform}`);
 
 materialize();
+ensurePluginDetailDocs();
 prune();
 prepareZodLocales(STAGE, join(WORK_ROOT, '.pack-core-pristine'), log);
 prepareZodFactories(STAGE, log);
