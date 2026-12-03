@@ -19,6 +19,8 @@ const WEB_SCOPE: string[] = [WEB_API_SETTINGS, WEB_LEGACY_SETTINGS, WEB_SETTINGS
 const SUBAGENT_SCOPE: string[] = [SUBAGENT_SETTINGS, SUBAGENT_MODEL_SETTINGS];
 const SEARCH: string = 'searchProvider';
 const FETCH: string = 'fetchProvider';
+// Below this content width the two run-limit fields stack instead of sharing a row.
+const SUBAGENT_LIMITS_COLUMNS_MIN_WIDTH: number = 460;
 
 @Component
 export struct DesktopPluginSettings {
@@ -41,6 +43,7 @@ export struct DesktopPluginSettings {
   @State private catalogStatus: string = 'idle';
   @State private catalogPartial: boolean = false;
   @State private subagentHelp: string = '';
+  @State private subagentLimitsWidth: number = 0;
   @State private feedbackScope: string = '';
   private active: boolean = false;
   private credentialRead: number = 0;
@@ -477,11 +480,13 @@ export struct DesktopPluginSettings {
   }
 
   @Builder
-  private LimitHelp(field: string, label: string) {
+  private LimitHelp(field: string, label: ResourceStr) {
     Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
       SymbolGlyph($r('sys.symbol.questionmark_circle')).fontSize(15)
+        .fontColor([$r('sys.color.font_secondary')])
     }.width(28).height(28).padding(0).focusOnTouch(false)
-      .accessibilityText($r('app.string.desktop_plugin_settings_help_label', label))
+      .accessibilityText($r('app.string.desktop_plugin_settings_help_label',
+        typeof label === 'string' ? label : this.localized(label)))
       .key('pluginSettingHelp-' + field)
       .onClick((): void => { this.subagentHelp = this.subagentHelp === field ? '' : field; })
       .bindPopup(this.subagentHelp === field, { builder: this.LimitExplanation(field), placement: Placement.Bottom,
@@ -496,7 +501,7 @@ export struct DesktopPluginSettings {
     Column({ space: 5 }) {
       Row({ space: 8 }) {
         Text(label).fontSize(14)
-        if (namespace === SUBAGENT_SETTINGS && typeof label === 'string') { this.LimitHelp(field, label) }
+        if (namespace === SUBAGENT_SETTINGS) { this.LimitHelp(field, label) }
         if (hint !== undefined && this.overridden(namespace, field)) {
           Text($r('app.string.desktop_shell_settings_overridden')).key('pluginSettingOverridden-' + field)
             .fontSize(12).fontColor($r('sys.color.font_secondary')).backgroundColor($r('app.color.workspace_canvas'))
@@ -717,15 +722,37 @@ export struct DesktopPluginSettings {
     }.width('100%').alignItems(HorizontalAlign.Start)
   }
 
+  private subagentLimitsSideBySide(): boolean {
+    return this.subagentLimitsWidth >= SUBAGENT_LIMITS_COLUMNS_MIN_WIDTH;
+  }
+
+  private subagentLimitWidth(): number | string {
+    return this.subagentLimitsSideBySide() ? (this.subagentLimitsWidth - 12) / 2 : '100%';
+  }
+
   @Builder
   private SubagentCard() {
     Column({ space: 12 }) {
-      Text($r('app.string.desktop_plugin_settings_subagent_title')).fontSize(17).fontWeight(FontWeight.Medium)
+      if (!this.scope) {
+        Text($r('app.string.desktop_plugin_settings_subagent_title')).fontSize(17).fontWeight(FontWeight.Medium)
+      }
       if (this.document(SUBAGENT_SETTINGS) !== undefined) {
         Text($r('app.string.desktop_plugin_settings_run_limits')).fontSize(15).fontWeight(FontWeight.Medium)
-        this.Field(SUBAGENT_SETTINGS, 'maxDepth', $r('app.string.desktop_plugin_settings_max_depth'))
-        this.Field(SUBAGENT_SETTINGS, 'maxActiveSubagents',
-          $r('app.string.desktop_plugin_settings_max_active_subagents'))
+        Flex({ direction: this.subagentLimitsSideBySide() ? FlexDirection.Row : FlexDirection.Column,
+          alignItems: ItemAlign.Start }) {
+          Column() {
+            this.Field(SUBAGENT_SETTINGS, 'maxDepth', $r('app.string.desktop_plugin_settings_max_depth'))
+          }.width(this.subagentLimitWidth())
+          Column() {
+            this.Field(SUBAGENT_SETTINGS, 'maxActiveSubagents',
+              $r('app.string.desktop_plugin_settings_max_active_subagents'))
+          }.width(this.subagentLimitWidth())
+            .margin(this.subagentLimitsSideBySide() ? { left: 12 } : { top: 12 })
+        }.width('100%')
+        .onAreaChange((_old: Area, next: Area): void => {
+          const width = Number(next.width);
+          if (this.subagentLimitsWidth !== width) { this.subagentLimitsWidth = width; }
+        })
       }
       if (this.document(SUBAGENT_MODEL_SETTINGS) !== undefined) { this.SubagentModels() }
       if (this.feedbackScope === SUBAGENT_SETTINGS && this.problem && !this.subagentConflicted()) {

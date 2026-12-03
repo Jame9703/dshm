@@ -542,7 +542,7 @@ export struct PiAiProviderSheet {
         .fontColor($r('sys.color.font_secondary'))
         .width('100%')
       TextInput({ text: this.draft.route, placeholder: 'my-gateway' })
-        .key('desktopPiAiProviderRoute')
+        .key('desktopPiAiProviderRoute').id('desktopPiAiProviderRoute')
         .fontSize(Fs.SECONDARY)
         .height(Sz.TOUCH_MIN)
         .width('100%')

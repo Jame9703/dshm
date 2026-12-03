@@ -77,6 +77,7 @@ const MARKET_TOOLBAR_COMPACT_WIDTH: number = 680;
 const MARKET_SEARCH_STACK_WIDTH: number = 420;
 // Reserve 120vp for the editor plus the leading icon, gap and inset.
 const MARKET_SEARCH_ROW_MIN_WIDTH: number = 144;
+const SETTINGS_BACK_ID: string = 'desktopPluginSettingsBack';
 
 interface DesktopPluginRow {
   id: string;
@@ -325,6 +326,9 @@ export struct DesktopPluginsPane {
   private voiceSetupGeneration: number = 0;
   private stopVoiceSetupFollow?: () => void;
   private voiceSetupTimer: number = -1;
+  private settingsDetailFocusGeneration: number = 0;
+  private settingsDetailFocusScope: string = '';
+  private settingsDetailFocusReturn: boolean = false;
 
   aboutToAppear(): void {
     this.active = true;
@@ -372,6 +376,7 @@ export struct DesktopPluginsPane {
   }
 
   private requestedLocationChanged(): void {
+    this.invalidateSettingsDetailFocus();
     const location = this.requestedLocation;
     this.pendingMarketHandoffQuery = undefined;
     if (location.kind === 'package' || location.kind === 'row') {
@@ -448,6 +453,7 @@ export struct DesktopPluginsPane {
   }
 
   private openBundle(name: string, fromMarket: boolean = false): void {
+    this.invalidateSettingsDetailFocus();
     this.cuaActivationGeneration++;
     this.bundleFromMarket = fromMarket;
     this.tab = 'bundles';
@@ -586,6 +592,7 @@ export struct DesktopPluginsPane {
   }
 
   private withdrawCatalog(): void {
+    this.invalidateSettingsDetailFocus();
     this.catalogHost = undefined;
     this.catalogManageable = false;
     this.catalogUnavailable = true;
@@ -2167,6 +2174,51 @@ export struct DesktopPluginsPane {
     }.width('100%').alignItems(HorizontalAlign.Start)
   }
 
+  private settingsBasicCardId(scope: string): string {
+    return 'desktopPluginBasic-' + scope;
+  }
+
+  private invalidateSettingsDetailFocus(): void {
+    this.settingsDetailFocusGeneration++;
+    this.settingsDetailFocusScope = '';
+    this.settingsDetailFocusReturn = false;
+  }
+
+  private requestSettingsDetailFocus(id: string, detail: string, host: DesktopHostActions, generation: number,
+    attempt: number): void {
+    this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
+      if (!this.active || this.host !== host || this.settingsDetailFocusGeneration !== generation ||
+        this.settingsDetail !== detail || !this.canManageCatalog()) { return; }
+      if (detail.length > 0 ? !this.basicScopes.includes(detail) : !this.settingsDetailFocusReturn) { return; }
+      try {
+        this.getUIContext().getFocusController().requestFocus(id);
+      } catch (_) {
+        if (attempt < 2) { this.requestSettingsDetailFocus(id, detail, host, generation, attempt + 1); }
+      }
+    }));
+  }
+
+  private openSettingsDetail(scope: string): void {
+    const host = this.host;
+    const generation = ++this.settingsDetailFocusGeneration;
+    this.settingsDetail = scope;
+    if (!this.active || host === undefined || !this.canManageCatalog() || !this.basicScopes.includes(scope)) { return; }
+    this.settingsDetailFocusScope = scope;
+    this.settingsDetailFocusReturn = false;
+    this.requestSettingsDetailFocus(SETTINGS_BACK_ID, scope, host, generation, 0);
+  }
+
+  private backFromSettingsDetail(): void {
+    const scope = this.settingsDetail === this.settingsDetailFocusScope &&
+      this.basicScopes.includes(this.settingsDetail) ? this.settingsDetail : '';
+    const host = this.host;
+    const generation = ++this.settingsDetailFocusGeneration;
+    this.settingsDetail = '';
+    if (!this.active || host === undefined || !scope) { return; }
+    this.settingsDetailFocusReturn = true;
+    this.requestSettingsDetailFocus(this.settingsBasicCardId(scope), '', host, generation, 0);
+  }
+
   private basicTitle(scope: string): Resource {
     switch (scope) {
       case SUBAGENT_SETTINGS: return $r('app.string.desktop_plugin_basic_subagent');
@@ -2210,9 +2262,10 @@ export struct DesktopPluginsPane {
               .supportSvg2(true).draggable(false).accessibilityLevel('no')
           }.width('100%').padding(9)
         }.width('100%').constraintSize({ minHeight: 60 }).padding(0).borderRadius(12)
-          .backgroundColor($r('app.color.workspace_panel')).key('desktopPluginBasic-' + scope)
+          .backgroundColor($r('app.color.workspace_panel')).key(this.settingsBasicCardId(scope))
+          .id(this.settingsBasicCardId(scope))
           .accessibilityText(this.basicTitle(scope)).enabled(!this.busy)
-          .onClick((): void => { this.settingsDetail = scope; })
+          .onClick((): void => { this.openSettingsDetail(scope); })
       }, (scope: string): string => scope)
     }.key('desktopPluginBasicSettings').width('100%').alignItems(HorizontalAlign.Start)
   }
@@ -2221,7 +2274,7 @@ export struct DesktopPluginsPane {
   private BasicSettingsDetail() {
     Column({ space: 12 }) {
       Button($r('app.string.desktop_plugin_basic_back'), { buttonStyle: ButtonStyleMode.TEXTUAL })
-        .key('desktopPluginSettingsBack').onClick((): void => { this.settingsDetail = ''; })
+        .key(SETTINGS_BACK_ID).id(SETTINGS_BACK_ID).onClick((): void => { this.backFromSettingsDetail(); })
       ForEach([this.settingsDetail], (scope: string): void => {
         Column({ space: 12 }) {
           Row({ space: 12 }) {

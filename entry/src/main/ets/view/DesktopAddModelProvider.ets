@@ -93,7 +93,7 @@ export struct DesktopAddModelProvider {
   @Builder
   private ModeButton(mode: DesktopAddModelProviderMode, key: string, unavailable: Resource) {
     Button(this.modeLabel(mode), { type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL })
-      .key(key).height(28).padding({ left: 9, right: 9 }).borderRadius(7)
+      .key(key).id(key).height(28).padding({ left: 9, right: 9 }).borderRadius(7)
       .fontSize(13).fontWeight(this.activeMode() === mode ? FontWeight.Medium : FontWeight.Normal)
       .fontColor(this.activeMode() === mode ? $r('sys.color.font_primary') : $r('sys.color.font_secondary'))
       .backgroundColor(this.activeMode() === mode ? $r('sys.color.background_primary') : Color.Transparent)
@@ -144,7 +144,7 @@ export struct DesktopAddModelProvider {
           Image($r('app.media.dsh_queue_chevron_down_outline')).width(14).height(14).supportSvg2(true)
             .draggable(false).accessibilityLevel('no')
         }.width('100%')
-      }.key('desktopModelProviderAddCatalogSelect').width('100%').height(36)
+      }.key('desktopModelProviderAddCatalogSelect').id('desktopModelProviderAddCatalogSelect').width('100%').height(36)
         .borderRadius(10).padding({ left: 10, right: 10 }).backgroundColor($r('sys.color.background_primary'))
         .accessibilityGroup(true).accessibilityDescription($r('app.string.desktop_model_add_provider'))
         .enabled(!this.catalogBusy && this.options.length > 0)
@@ -173,7 +173,8 @@ export struct DesktopAddModelProvider {
           Blank().layoutWeight(1)
           Button($r('app.string.desktop_model_add_cancel'),
             { type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL })
-            .key('desktopModelProviderAddCancel').height(36).borderRadius(10).enabled(!this.busy())
+            .key('desktopModelProviderAddCancel').id('desktopModelProviderAddCancel')
+            .height(36).borderRadius(10).enabled(!this.busy())
             .onClick((): void => { if (!this.busy()) { this.onCancel(); } })
         }.width('100%')
       }
@@ -194,7 +195,7 @@ export struct DesktopAddModelProvider {
             Text($r('app.string.desktop_model_add_entry')).fontSize(14).lineHeight(22)
               .fontColor($r('sys.color.font_primary'))
           }
-        }.key('desktopModelAddProvider').width('100%').height(44).borderRadius(16)
+        }.key('desktopModelAddProvider').id('desktopModelAddProvider').width('100%').height(44).borderRadius(16)
           .border({ width: 1, style: BorderStyle.Dashed, color: $r('app.color.workspace_border') })
           .enabled(this.openEnabled()).onClick((): void => { this.open(); })
       }

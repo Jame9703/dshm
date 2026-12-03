@@ -409,6 +409,7 @@ export struct SettingsModels {
       }, (provider: string): string => provider)
       DesktopModelProviderAddFlow({ host: this.settingsHost, availableDocument: this.providerAddDocument,
         dismissRequest: this.dismissAdd, onBeforeOpen: (): boolean => this.beforeAddProvider(),
+        inlineViewport: this.modelViewport, inlineScroller: this.modelScroller,
         onBusy: (busy: boolean): void => { this.addProviderBusy = busy; },
         onSaved: (): void => { this.scheduleProviderRead(); } })
       if (this.removalTarget !== undefined) {
