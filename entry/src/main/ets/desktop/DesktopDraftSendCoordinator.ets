@@ -210,6 +210,12 @@ export class DesktopDraftSendCoordinator {
     return hadIntent ? DesktopDraftSendDecision.Cancel : DesktopDraftSendDecision.Ignore;
   }
 
+  /** Reconciles the visible target against capability from that same page snapshot. */
+  updateTarget(nextTarget: DesktopDraftSendTarget, nextCapability: DesktopDraftSendCapability): DesktopDraftSendDecision {
+    this.capability = desktopDraftSendCopyCapability(nextCapability);
+    return this.bindTarget(nextTarget);
+  }
+
   /** Replaces the whole capability record; a Waiting intent submits as soon as it becomes ready. */
   setCapability(next: DesktopDraftSendCapability): DesktopDraftSendDecision {
     this.capability = desktopDraftSendCopyCapability(next);

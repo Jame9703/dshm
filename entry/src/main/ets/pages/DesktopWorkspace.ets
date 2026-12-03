@@ -1437,6 +1437,9 @@ struct DesktopWorkspace {
     }
     if (this.hostUrl) { this.resumeLocalPreviewAfterAuthentication(); }
     else { this.restoreLocalWorkspacePreview(this.localWorkspaceResumePage); }
+    if (this.startupLocalScope && this.draftSend.phase() === DesktopDraftSendPhase.Waiting) {
+      this.syncDraftSend();
+    }
   }
 
   private resumeLocalPreviewAfterAuthentication(): void {
@@ -2110,8 +2113,15 @@ struct DesktopWorkspace {
    */
   private draftSendScopeKey(session: string): string {
     if (!session) { return ''; }
-    if (this.draftSendScopeSession === session && this.draftSendScope) { return this.draftSendScope; }
+    const cached = this.draftSendScopeSession === session && this.draftSendScope.length > 0;
+    const scopeChanged = this.draftSendStorageScope.length > 0 && this.startupLocalScope.length > 0 &&
+      this.draftSendStorageScope !== this.startupLocalScope;
+    const mayResolveColdOwner = !this.composerDraftHost && !this.draftSendScopeOrigin &&
+      this.draftSend.phase() === DesktopDraftSendPhase.Idle;
+    if (cached && !scopeChanged && !mayResolveColdOwner) { return this.draftSendScope; }
     const seed = this.workbenchSeedModel();
+    if (cached && !scopeChanged && (seed === undefined || seed.scope !== this.startupLocalScope ||
+      !desktopWorkbenchSeedHasSession(seed, session))) { return this.draftSendScope; }
     let scope = 'live:' + this.composerDraftHost + '/' + this.selectionHost;
     this.draftSendScopeOrigin = '';
     this.draftSendStorageScope = '';
@@ -2129,10 +2139,11 @@ struct DesktopWorkspace {
   private draftSendTarget(): DesktopDraftSendTarget {
     const host = this.composerDraftHost;
     let session = this.workbenchSessionId();
-    // A verified cold selection can briefly disappear before that same Host
-    // publishes its list. The actual live session and grants still gate sending.
+    // The local launch URL is published between clearing and reissuing its storage
+    // scope. Keep the exact cold target across that gap when the real origin agrees.
     if (!session && this.draftSend.phase() === DesktopDraftSendPhase.Waiting && host &&
-      this.draftSendScopeOrigin === host && this.draftSendStorageScope === this.startupLocalScope &&
+      this.draftSendScopeOrigin === host && this.draftSendStorageScope &&
+      (!this.startupLocalScope || this.draftSendStorageScope === this.startupLocalScope) &&
       this.draftSendPageVisible()) {
       session = this.draftSendScopeSession;
     }
@@ -2153,11 +2164,15 @@ struct DesktopWorkspace {
   private draftSendCapability(): DesktopDraftSendCapability {
     const data = this.data;
     const target = this.workbenchSessionId();
+    const pendingColdTarget = this.draftSend.phase() !== DesktopDraftSendPhase.Idle &&
+      this.draftSendScopeSession === target && this.draftSendScopeOrigin.length > 0;
+    const scopeConfirmed = !pendingColdTarget || (this.draftSendScopeOrigin === this.composerDraftHost &&
+      this.draftSendStorageScope === this.startupLocalScope);
     return {
       pageVisible: this.draftSendPageVisible(),
       linkUp: data !== undefined && data.linkAvailable(),
       authenticated: data !== undefined && data.hasAuthenticatedResumeSession(),
-      sessionSendable: target.length > 0 &&
+      sessionSendable: target.length > 0 && scopeConfirmed &&
         this.mainComposerActionGuard(data, target)(target, SESSION_PROMPT_ENDPOINT),
       grantsReady: this.archivedAccessRevision > 0
     };
@@ -2191,9 +2206,9 @@ struct DesktopWorkspace {
    * authentication, page visibility, host body arrival) - never on a timer.
    */
   private syncDraftSend(): void {
-    const bound = this.draftSend.bindTarget(this.draftSendTarget());
+    const target = this.draftSendTarget();
     const capability = this.draftSendCapability();
-    const decision = this.draftSend.setCapability(capability);
+    const decision = this.draftSend.updateTarget(target, capability);
     // Authorization is a transition, not a state: losing it under a waiting
     // intent cancels the intent (the draft stays) instead of leaving a lie.
     const lostAuthentication = this.draftSendAuthenticated && !capability.authenticated;
@@ -2208,7 +2223,7 @@ struct DesktopWorkspace {
       return;
     }
     this.refreshDraftSendView();
-    if (bound === DesktopDraftSendDecision.Submit || decision === DesktopDraftSendDecision.Submit) {
+    if (decision === DesktopDraftSendDecision.Submit) {
       this.submitFrozenDraft(false);
     }
     this.noteDraftSendRestored();
@@ -5530,7 +5545,13 @@ struct DesktopWorkspace {
   private sendMessage(alternateDelivery: boolean): void {
     const target = this.workbenchSessionId();
     const draft = this.workbenchDraft(target);
-    this.draftSend.bindTarget(this.draftSendTarget());
+    const next = this.draftSendTarget();
+    const bound = this.draftSend.updateTarget(next, this.draftSendCapability());
+    if (bound === DesktopDraftSendDecision.Submit) {
+      this.refreshDraftSendView();
+      this.submitFrozenDraft(false);
+      return;
+    }
     const decision = this.draftSend.trigger(draft, this.draftSendReceiptIds(target));
     this.refreshDraftSendView();
     if (decision === DesktopDraftSendDecision.Submit || decision === DesktopDraftSendDecision.Retry) {
