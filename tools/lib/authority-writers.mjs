@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { chmodSync, lstatSync, mkdtempSync, readFileSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { addWorkspaceProofWriter, workspaceV11Sha256 } from './workspace-proof-writer.mjs';
+import { addWorkspaceMkdirReuse, workspaceBeforeMkdirReuseSha256 } from './workspace-mkdir-reuse.mjs';
 
 const modules = {
   workspace: { package: 'dsh-storage-json', sha256: '39e6857f984570267a96fc52c08c04e520b15c322336f6f95838554f6ce16dec' },
@@ -200,7 +201,7 @@ ${backendAnchor}`);
 }
 
 const authorityPayloads = {
-  workspace: 'f9ab98d099f801bebfbfcdab33c96e1e845c456e6fd8150cc58b37ecf505c347',
+  workspace: '5bc05342db5d21dace5f7fb06c0f82826eaa2c6bce03c97772eb3e0a60156806',
   sessions: 'f2257119d8419ed25f44a3212896679b8146e47b940891db638150698cf873c9',
 };
 
@@ -223,16 +224,22 @@ function planAuthorityMembers(stage) {
     const expected = authorityPayloads[kind];
     if (before === expected) return { kind, member, file, before, expected, bytes: data.length };
     const isV11Workspace = kind === 'workspace' && before === workspaceV11Sha256;
-    if (before !== info.sha256 && !isV11Workspace) {
-      const intermediate = kind === 'workspace' ? `, V11 ${workspaceV11Sha256}` : '';
+    const isFinalWorkspaceBeforeReuse = kind === 'workspace' && before === workspaceBeforeMkdirReuseSha256;
+    if (before !== info.sha256 && !isV11Workspace && !isFinalWorkspaceBeforeReuse) {
+      const intermediate = kind === 'workspace' ? `, V11 ${workspaceV11Sha256}, previous payload ${workspaceBeforeMkdirReuseSha256}` : '';
       throw new Error(`Authority writer V11 input mismatch at ${member}. Found SHA-256 ${before}. ` +
         `Expected the B71 post-OHOS SHA-256 ${info.sha256}${intermediate} or finalized payload ${expected}.`);
     }
     let output;
     try {
       const input = data.toString('utf8');
-      const writer = isV11Workspace ? input : transformWriter(kind, input);
-      output = Buffer.from(kind === 'sessions' ? transformAtomicTail(writer) : addWorkspaceProofWriter(writer));
+      if (kind === 'workspace') {
+        const writer = isFinalWorkspaceBeforeReuse ? input :
+          addWorkspaceProofWriter(isV11Workspace ? input : transformWriter(kind, input));
+        output = Buffer.from(addWorkspaceMkdirReuse(writer));
+      } else {
+        output = Buffer.from(transformAtomicTail(transformWriter(kind, input)));
+      }
     } catch (cause) {
       throw new Error(`Authority writer V11 failed to transform ${member}: ${cause.message}`, { cause });
     }
