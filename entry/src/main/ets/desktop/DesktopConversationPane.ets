@@ -16,6 +16,8 @@ import type { ModelOption, ModelSelection } from 'appstate';
 import { desktopAssistantReasoningText } from './DesktopConversation';
 import { desktopSessionMenuCopy, desktopSessionMenuExplicit, desktopSessionMenuLocale } from './DesktopSessionMenu';
 import type { DesktopSessionMenuCopy } from './DesktopSessionMenu';
+import { desktopConversationLabels, desktopConversationTemplate } from './DesktopConversationLabels';
+import type { DesktopConversationLabels } from './DesktopConversationLabels';
 import type { DesktopOpenInAppMenu, DesktopOpenInAppOption } from './DesktopOpenInApp';
 import type { DesktopConversationSnapshot, DesktopLiveAssistantBlock, DesktopPermissionOption,
   DesktopSettledAssistantBlock, DesktopSettledAssistantImage, DesktopTranscriptItem } from './DesktopConversation';
@@ -304,6 +306,7 @@ export struct DesktopConversationPane {
   @State private outlineWide: boolean = false;
   @State private sessionMenuCopy: DesktopSessionMenuCopy = desktopSessionMenuCopy('en');
   @State private sessionLocale: string = 'en';
+  @State private conversationCopy: DesktopConversationLabels = desktopConversationLabels('en');
   @State private outlineHeight: number = 0;
   @State private outlineEndOffset: number = 0;
   @State private outlineItems: DesktopTurnOutlineItem[] = [];
@@ -475,7 +478,8 @@ export struct DesktopConversationPane {
 
   private subagentParentTitle(): string {
     const id = this.snapshot?.subagent?.parentId;
-    return this.sessionSummaries.find((row: SessionListItem): boolean => row.id === id)?.title || '父会话';
+    return this.sessionSummaries.find((row: SessionListItem): boolean => row.id === id)?.title ||
+      this.conversationCopy.parentSession;
   }
 
   private agentPresetSummary(): SessionListItem | undefined {
@@ -2661,9 +2665,10 @@ export struct DesktopConversationPane {
       Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
         Row({ space: 8 }) {
           Image($r('app.media.dsh_team_users_outline')).width(14).height(14).supportSvg2(true).accessibilityLevel('no')
-          Text('智能体团队协作').fontSize(13).fontWeight(FontWeight.Medium)
-          Text(row.completed < 0 ? '执行中' : row.outcome === 'error' ?
-            (row.text ? '执行失败：' + row.text.trim().split('\n')[0] : '执行失败') : row.text || '已完成')
+          Text(this.conversationCopy.teamCollaboration).fontSize(13).fontWeight(FontWeight.Medium)
+          Text(row.completed < 0 ? this.conversationCopy.running : row.outcome === 'error' ?
+            (row.text ? this.conversationCopy.failedPrefix + row.text.trim().split('\n')[0] :
+              this.conversationCopy.failed) : row.text || this.conversationCopy.completed)
             .fontSize(13).layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
             .fontColor(row.outcome === 'error' ? $r('sys.color.warning') : $r('sys.color.font_secondary'))
           if (row.text && (row.outcome === 'error' || row.text.includes('\n'))) {
@@ -2690,7 +2695,8 @@ export struct DesktopConversationPane {
       Row({ space: 8 }) {
         Text(`/${row.name}${row.args.trim() ? ' ' + row.args.trimStart() : ''}`).fontSize(14).fontWeight(FontWeight.Medium)
           .fontColor($r('sys.color.font_primary')).layoutWeight(1).copyOption(CopyOptions.LocalDevice)
-        Text(row.completed < 0 ? '执行中' : (row.outcome === 'success' ? '完成' : '失败'))
+        Text(row.completed < 0 ? this.conversationCopy.running :
+          (row.outcome === 'success' ? this.conversationCopy.done : this.conversationCopy.failedShort))
           .fontSize(12).fontColor($r('sys.color.font_secondary'))
       }.width('100%')
       if (row.text) { MarkdownRenderer({ text: row.text, onLink: this.onLink, typography: this.typography }) }
@@ -2814,10 +2820,10 @@ export struct DesktopConversationPane {
         Column({ space: 3 }) {
           Text(plan.title).fontSize(15).fontColor($r('sys.color.font_primary')).maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
-          Text('计划文档').fontSize(12).fontColor($r('sys.color.font_secondary'))
+          Text(this.conversationCopy.planDocument).fontSize(12).fontColor($r('sys.color.font_secondary'))
         }
         .layoutWeight(1).alignItems(HorizontalAlign.Start)
-        Text('打开').fontSize(13).fontColor($r('sys.color.brand'))
+        Text(this.conversationCopy.open).fontSize(13).fontColor($r('sys.color.brand'))
       }.width('100%')
     }
     .width('100%').constraintSize({ maxWidth: this.transcriptContentWidth() }).padding(12).borderRadius(12)
@@ -2860,20 +2866,21 @@ export struct DesktopConversationPane {
   private TeamDisableDialog(owner: string) {
     Column({ space: 12 }) {
       Row({ space: 10 }) {
-        Text('确认关闭智能体团队协作？').fontSize(20).fontWeight(FontWeight.Medium).layoutWeight(1)
+        Text(this.conversationCopy.confirmDisableTeam).fontSize(20).fontWeight(FontWeight.Medium).layoutWeight(1)
         Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
           Image($r('app.media.dsh_dock_close')).width(14).height(14).supportSvg2(true).accessibilityLevel('no')
-        }.width(30).height(30).padding(0).accessibilityText('关闭').enabled(!this.teamSaving)
+        }.width(30).height(30).padding(0).accessibilityText(this.conversationCopy.close).enabled(!this.teamSaving)
           .onClick((): void => { this.closeTeamDialog(); })
       }.width('100%')
-      Text('对话过程中关闭智能体团队协作，将停止共享任务工具和团队协调指令。').fontSize(14)
-      Text('关闭后可能影响缓存复用、增加后续 token 用量与开销，并影响当前任务的协作效果。').fontSize(14)
+      Text(this.conversationCopy.disableTeamEffect).fontSize(14)
+      Text(this.conversationCopy.disableTeamCost).fontSize(14)
         .fontColor($r('sys.color.font_secondary'))
       if (this.teamProblem) { Text(this.teamProblem).key('desktopTeamDisableError').fontSize(13).fontColor($r('sys.color.warning')) }
       Row({ space: 8 }) {
-        Button('取消', { buttonStyle: ButtonStyleMode.TEXTUAL }).key('desktopTeamDisableCancel').defaultFocus(true)
+        Button(this.conversationCopy.cancel, { buttonStyle: ButtonStyleMode.TEXTUAL })
+          .key('desktopTeamDisableCancel').defaultFocus(true)
           .enabled(!this.teamSaving).onClick((): void => { this.closeTeamDialog(); })
-        Button('确认关闭').key('desktopTeamDisableConfirm').enabled(!this.teamSaving)
+        Button(this.conversationCopy.confirmClose).key('desktopTeamDisableConfirm').enabled(!this.teamSaving)
           .onClick((): void => { this.applyTeamMode(owner, false); })
       }.width('100%').justifyContent(FlexAlign.End)
     }.key('desktopTeamDisableDialog').width('100%').padding(22).alignItems(HorizontalAlign.Start)
@@ -2928,6 +2935,7 @@ export struct DesktopConversationPane {
     const resolved = desktopSessionMenuLocale(preference, systemLanguages);
     this.sessionLocale = resolved;
     this.sessionMenuCopy = desktopSessionMenuCopy(resolved);
+    this.conversationCopy = desktopConversationLabels(resolved);
   }
 
   private sessionMenu(): MenuElement[] {
@@ -3137,6 +3145,10 @@ export struct DesktopConversationPane {
     return this.onOpenCompaction(sequence, (): boolean => request === this.compactionRequest);
   }
 
+  private showAiDisclosure(item: DesktopTranscriptItem): boolean {
+    return !this.embedded && item.replyTail !== undefined;
+  }
+
   @Builder
   private TranscriptContent(item: DesktopTranscriptItem, row: DesktopTranscriptRow) {
     if (item.questionReply !== undefined) {
@@ -3187,6 +3199,14 @@ export struct DesktopConversationPane {
           choosing: this.choosingFeedback, onWarm: (): void => { this.onWarmFeedback(this.sessionId); },
           onRating: (messageId: string, rating: DesktopRating): Promise<DesktopRatingFailure> =>
             this.onReplyRating(this.sessionId, messageId, rating) })
+        if (this.showAiDisclosure(item)) {
+          Text($r('app.string.desktop_ai_disclosure'))
+            .key('desktopAiDisclosure-' + (item.replyTail?.messageId ?? ''))
+            .fontSize(12).fontColor($r('sys.color.font_tertiary'))
+            .height(16)
+            .accessibilityText($r('app.string.desktop_ai_disclosure'))
+            .alignSelf(ItemAlign.Start)
+        }
         if (this.snapshot?.actionCards.has(item.replyTail.turn)) {
           ForEach(this.actionCardForTurn(item.replyTail.turn), (card: DesktopActionCard): void => {
             DesktopActionCardPane({ host: this.host, sessionId: this.snapshot?.sessionId ?? '',
@@ -3204,7 +3224,7 @@ export struct DesktopConversationPane {
         Divider().layoutWeight(1).color($r('app.color.workspace_border'))
         Image($r('app.media.dsh_session_branch_outline')).width(14).height(14)
           .supportSvg2(true).draggable(false).accessibilityLevel('no')
-        Text('以上为继承的历史消息').key('desktopInheritedHistory')
+        Text(this.conversationCopy.inheritedHistory).key('desktopInheritedHistory')
           .fontSize(12).fontColor($r('sys.color.font_tertiary'))
         Divider().layoutWeight(1).color($r('app.color.workspace_border'))
       }.width('100%').constraintSize({ maxWidth: this.transcriptContentWidth() })
@@ -3719,7 +3739,8 @@ export struct DesktopConversationPane {
         onStateChange: (event): void => { this.composerPopupChanged(true, event.isVisible); } })
       if (this.composerHasPermission()) {
         Button(this.snapshot?.permissions.find((row: DesktopPermissionOption): boolean =>
-          row.value === this.snapshot?.permission)?.title || '访问模式', { buttonStyle: ButtonStyleMode.TEXTUAL })
+          row.value === this.snapshot?.permission)?.title || this.conversationCopy.accessMode,
+          { buttonStyle: ButtonStyleMode.TEXTUAL })
           .height(31).flexShrink(0).borderRadius(8).enabled(!this.busy).focusOnTouch(false)
           .padding(this.composerPermissionPadding()).constraintSize({ maxWidth: this.composerPermissionMaxWidth() })
           .labelStyle({ overflow: TextOverflow.Ellipsis, maxLines: 1 })
@@ -3817,7 +3838,8 @@ export struct DesktopConversationPane {
                 Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
                   Image($r('app.media.dsh_dock_close')).width(13).height(13).supportSvg2(true).accessibilityLevel('no')
                 }.key('desktopRemoveAttachment-' + item.receiptId).width(26).height(26).padding(0).borderRadius(6)
-                  .enabled(!this.busy).accessibilityText('移除附件 ' + item.name)
+                  .enabled(!this.busy)
+                  .accessibilityText(desktopConversationTemplate(this.conversationCopy.removeAttachment, item.name))
                   .onClick((): void => { this.onRemoveAttachment(item.receiptId); })
               }
             }, (item: DesktopDraftAttachment, index: number): string => item.receiptId + index)
@@ -3998,7 +4020,8 @@ export struct DesktopConversationPane {
               }
             }
           }.key('desktopSubagentParent').height(34).constraintSize({ maxWidth: 140 }).focusOnTouch(false)
-            .accessibilityText('返回父会话 ' + this.subagentParentTitle()).onClick((): void => {
+            .accessibilityText(desktopConversationTemplate(this.conversationCopy.backToParent,
+              this.subagentParentTitle())).onClick((): void => {
               const child = this.snapshot?.subagent;
               if (child !== undefined) { this.onSubagentParent(child); }
             })
@@ -4030,8 +4053,9 @@ export struct DesktopConversationPane {
             .constraintSize({ maxWidth: this.compactHeader ? 85 : 180 })
         }
         if (this.embedded) {
-          Button('主区域', { buttonStyle: ButtonStyleMode.TEXTUAL }).fontSize(12).height(34).focusOnTouch(false)
-            .key('desktopDockChatPromote').accessibilityText('在主区域打开').onClick(this.onOpenMain)
+          Button(this.conversationCopy.mainArea, { buttonStyle: ButtonStyleMode.TEXTUAL })
+            .fontSize(12).height(34).focusOnTouch(false)
+            .key('desktopDockChatPromote').accessibilityText(this.conversationCopy.openInMainArea).onClick(this.onOpenMain)
         } else {
           if (this.snapshot?.sessionId) {
             Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
@@ -4049,7 +4073,7 @@ export struct DesktopConversationPane {
             SymbolGlyph($r('sys.symbol.folder')).fontSize(18).fontColor([$r('sys.color.font_primary')])
           }
             .key('desktopWorkspaceFiles').width(34).height(34).padding(0).focusOnTouch(false)
-            .accessibilityText('工作区文件').accessibilitySelected(this.filesOpen).onClick(this.onFiles)
+            .accessibilityText(this.conversationCopy.workspaceFiles).accessibilitySelected(this.filesOpen).onClick(this.onFiles)
           if (this.snapshot?.timeline !== undefined) {
             Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
               Image($r('app.media.dsh_timeline_icon')).width(16).height(16).fillColor($r('sys.color.font_primary'))
@@ -4058,15 +4082,17 @@ export struct DesktopConversationPane {
               .accessibilityText($r('app.string.desktop_timeline_title')).accessibilitySelected(this.timelineOpen)
               .onClick(this.onTimeline)
           }
-          Button('终端', { type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL })
-            .width(44).height(34).padding(0).focusOnTouch(false)
+          Button(this.conversationCopy.terminal, { type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL })
+            .constraintSize({ minWidth: 44, maxWidth: 96 }).height(34).padding({ left: 4, right: 4 }).focusOnTouch(false)
+            .labelStyle({ overflow: TextOverflow.Ellipsis, maxLines: 1 })
             .accessibilitySelected(this.terminalOpen)
             .onClick(this.onTerminal)
           Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
             Image($r('app.media.sidebar_toggle')).width(16).height(16).rotate({ angle: 180 })
               .fillColor($r('sys.color.font_primary')).accessibilityLevel('no')
           }.key('desktopToggleRightDock').width(34).height(34).padding(0).focusOnTouch(false)
-            .accessibilityText(this.rightDockOpen ? '收起右侧栏' : '展开右侧栏')
+            .accessibilityText(this.rightDockOpen ? this.conversationCopy.collapseRightDock :
+              this.conversationCopy.expandRightDock)
             .accessibilitySelected(this.rightDockOpen).onClick(this.onRightDock)
           if (this.compactHeader) {
             Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
@@ -4170,7 +4196,8 @@ export struct DesktopConversationPane {
                     .accessibilityText($r('app.string.desktop_cordis_card_preparing'))
                 } else {
                   LoadingProgress().width(16).height(16)
-                  Text(`正在准备 ${this.snapshot?.preparingTool ?? ''}`).fontSize(13)
+                  Text(desktopConversationTemplate(this.conversationCopy.preparing,
+                    this.snapshot?.preparingTool ?? '')).fontSize(13)
                 }
               }.width('100%').constraintSize({ maxWidth: this.transcriptContentWidth() }).padding({ left: 7 })
             }
@@ -4305,7 +4332,7 @@ export struct DesktopConversationPane {
         .width('100%').padding({ left: TRANSCRIPT_SIDE_INSET, right: TRANSCRIPT_SIDE_INSET + this.sessionPanelInset(), bottom: 8 })
         .justifyContent(FlexAlign.Center)
       } else if (this.interactions.some((row: DesktopInteraction): boolean => row.reviewHidden === true)) {
-        Button('继续审阅计划', { buttonStyle: ButtonStyleMode.TEXTUAL }).onClick((): void => {
+        Button(this.conversationCopy.continueReview, { buttonStyle: ButtonStyleMode.TEXTUAL }).onClick((): void => {
           const review = this.interactions.find((row: DesktopInteraction): boolean => row.reviewHidden === true);
           if (review !== undefined) {
             this.onPlanResume(review.id);
@@ -4317,7 +4344,7 @@ export struct DesktopConversationPane {
             .key('desktopQuestionResume-' + row.callId).onClick((): void => { this.onQuestionResume(row.id); })
         }, (row: DesktopInteraction): string => row.id)
       } else if (this.snapshot?.waitingForInput) {
-        Text('正在读取待处理请求…').fontSize(13).fontColor($r('sys.color.font_secondary')).padding(8)
+        Text(this.conversationCopy.waitingForInput).fontSize(13).fontColor($r('sys.color.font_secondary')).padding(8)
       }
       if (this.sendNotice || this.paletteNotice || this.commandError || this.snapshot?.error) {
         Row({ space: 8 }) {
@@ -4328,7 +4355,7 @@ export struct DesktopConversationPane {
           if (this.sendCancelVisible && this.sendNotice) {
             Button($r('app.string.desktop_schedule_cancel'), { buttonStyle: ButtonStyleMode.TEXTUAL })
               .key('desktopComposerSendCancel').height(26).fontSize(12).focusOnTouch(false)
-              .accessibilityText('取消发送')
+              .accessibilityText(this.conversationCopy.cancelSend)
               .onClick((): void => { this.onSendCancel(); })
           }
         }
@@ -4374,10 +4401,12 @@ export struct DesktopConversationPane {
           }
         } else {
           Column({ space: 4 }) {
-            Text(this.snapshot?.subagent?.mode === 'one-shot' ? '一次性子智能体会话' : '子智能体会话为只读')
+            Text(this.snapshot?.subagent?.mode === 'one-shot' ?
+              this.conversationCopy.oneShotSubagent : this.conversationCopy.readOnlySubagent)
               .fontSize(14).fontWeight(FontWeight.Medium)
-            Text(this.snapshot?.subagent?.mode === 'one-shot' ? '可以阅读此会话的记录。一次性子智能体无法继续对话。' :
-              '读取子会话记录后可确定是否能继续对话。').fontSize(12).fontColor($r('sys.color.font_secondary'))
+            Text(this.snapshot?.subagent?.mode === 'one-shot' ?
+              this.conversationCopy.oneShotSubagentHint : this.conversationCopy.readOnlySubagentHint)
+              .fontSize(12).fontColor($r('sys.color.font_secondary'))
           }.key('desktopSubagentReadOnly').width('100%').constraintSize({ maxWidth: this.composerContentWidth() }).padding(12)
             .alignItems(HorizontalAlign.Start).borderRadius(12).backgroundColor($r('app.color.workspace_panel'))
         }

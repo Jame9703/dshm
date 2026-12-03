@@ -1476,6 +1476,7 @@
     { "name": "desktop_account_quota_close", "value": "关闭" },
     { "name": "desktop_account_settings_open_failed", "value": "无法打开该链接" },
     { "name": "desktop_chat_return_to_tail", "value": "回到底部" },
+    { "name": "desktop_ai_disclosure", "value": "（内容由AI生成）" },
     { "name": "desktop_chat_history_more", "value": "加载更早" },
     { "name": "desktop_chat_history_loading", "value": "正在加载" },
     { "name": "desktop_chat_history_processing", "value": "正在处理" },
