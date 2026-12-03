@@ -58,6 +58,9 @@ interface DesktopPresetViewport {
   height: number;
 }
 
+// Leave room for the two guide actions and the browse button in each column.
+const DESKTOP_PRESET_GRID_TWO_COL_VP: number = 500;
+
 /** 设置页「预设」分区 */
 @Component
 export struct SettingsPresets {
@@ -303,25 +306,41 @@ export struct SettingsPresets {
   @Builder
   private DesktopPresetGroup(builtIn: boolean) {
     if (this.desktopPresetRows(builtIn).length > 0 || (!builtIn && this.hasCreator())) {
-      Column({ space: 8 }) {
-        Text(builtIn ? $r('app.string.desktop_preset_group_built_in') : $r('app.string.desktop_preset_group_custom'))
-          .fontSize(14).fontWeight(FontWeight.Medium).width('100%')
-        ForEach(this.desktopPresetRows(builtIn), (row: AgentPresetRow): void => { this.presetCard(row); },
-          (row: AgentPresetRow): string => row.id + '|' + row.isDefault + '|' + (row.broken ?? ''))
-        if (!builtIn && this.hasCreator()) {
-          Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-            Row({ space: 6 }) {
-              Image($r('app.media.dsh_reference_menu_plus')).width(14).height(14).supportSvg2(true)
-                .draggable(false).accessibilityLevel('no')
-              Text($r('app.string.desktop_preset_create')).fontSize(14).lineHeight(22)
-                .fontColor($r('sys.color.font_primary')).flexShrink(1)
-            }
-          }.key('desktopPresetCreateInCreator').width('100%').height(44).borderRadius(16)
-            .border({ width: 1, style: BorderStyle.Dashed, color: $r('app.color.workspace_border') })
-            .enabled(!this.savingDefault && !this.correctingDefault)
-            .onClick((): void => { this.startCreator?.(); })
+      GridRow({
+        columns: { xs: 1, sm: 2 },
+        breakpoints: {
+          value: [DESKTOP_PRESET_GRID_TWO_COL_VP.toString() + 'vp'],
+          reference: BreakpointsReference.ComponentSize
+        },
+        gutter: { x: 12, y: 12 }
+      }) {
+        GridCol({ span: { xs: 1, sm: 2 } }) {
+          Text(builtIn ? $r('app.string.desktop_preset_group_built_in') : $r('app.string.desktop_preset_group_custom'))
+            .fontSize(14).fontWeight(FontWeight.Medium).width('100%')
         }
-      }.width('100%').alignItems(HorizontalAlign.Start)
+        ForEach(this.desktopPresetRows(builtIn), (row: AgentPresetRow): void => {
+          GridCol({ span: 1 }) {
+            this.presetCard(row)
+          }.id('desktopPresetCell-' + row.id)
+        }, (row: AgentPresetRow): string => row.id + '|' + row.isDefault + '|' + (row.broken ?? ''))
+        if (!builtIn && this.hasCreator()) {
+          GridCol({ span: { xs: 1, sm: 2 } }) {
+            Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+              Row({ space: 6 }) {
+                Image($r('app.media.dsh_reference_menu_plus')).width(14).height(14).supportSvg2(true)
+                  .draggable(false).accessibilityLevel('no')
+                Text($r('app.string.desktop_preset_create')).fontSize(14).lineHeight(22)
+                  .fontColor($r('sys.color.font_primary')).flexShrink(1)
+              }
+            }.key('desktopPresetCreateInCreator').width('100%').height(44).borderRadius(16)
+              .border({ width: 1, style: BorderStyle.Dashed, color: $r('app.color.workspace_border') })
+              .enabled(!this.savingDefault && !this.correctingDefault)
+              .onClick((): void => { this.startCreator?.(); })
+          }
+        }
+      }
+      .width('100%')
+      .id('desktopPresetGrid-' + (builtIn ? 'builtIn' : 'custom'))
     }
   }
 

@@ -313,6 +313,18 @@ export struct DesktopPluginSettings {
     return this.invalidWebLimit(WEB_API_SETTINGS, 'count') || this.invalidWebLimit(WEB_LEGACY_SETTINGS, 'maxUses');
   }
 
+  private invalidShellField(namespace: string, field: string): boolean {
+    if ((namespace !== BASH_SETTINGS && namespace !== PWSH_SETTINGS) ||
+      (field !== 'timeoutMs' && field !== 'maxOutputBytes')) { return false; }
+    const edit = this.foundEdit(namespace, field);
+    return edit !== undefined && this.normalized(edit) === undefined;
+  }
+
+  private invalidShellFields(namespaces: string[]): boolean {
+    return namespaces.some((namespace: string): boolean =>
+      this.invalidShellField(namespace, 'timeoutMs') || this.invalidShellField(namespace, 'maxOutputBytes'));
+  }
+
   private canChooseWebProvider(): boolean { return this.canEdit() && !this.invalidWebLimits(); }
 
   private hasDraft(namespaces: string[]): boolean {
@@ -324,7 +336,8 @@ export struct DesktopPluginSettings {
   private async save(namespaces: string[]): Promise<void> {
     const host = this.host;
     if (host === undefined || !this.canEdit() || !this.hasDraft(namespaces) ||
-      (namespaces.includes(WEB_SETTINGS) && this.invalidWebLimits())) { return; }
+      (namespaces.includes(WEB_SETTINGS) && this.invalidWebLimits()) ||
+      this.invalidShellFields(namespaces)) { return; }
     const pending: DesktopPluginEdit[] = [];
     this.feedbackScope = namespaces[0];
     this.problem = '';
@@ -702,6 +715,9 @@ export struct DesktopPluginSettings {
       if (this.invalidWebLimit(namespace, field)) {
         Text(field === 'count' ? $r('app.string.desktop_web_invalid_count') : $r('app.string.desktop_web_invalid_max_uses'))
           .key('pluginSettingInvalid-' + field).fontSize(12).fontColor($r('app.color.workspace_status_error')).width('100%')
+      } else if (this.invalidShellField(namespace, field)) {
+        Text($r('app.string.desktop_shell_settings_invalid_integer'))
+          .key('pluginSettingInvalid-' + field).fontSize(12).fontColor($r('app.color.workspace_status_error')).width('100%')
       }
       if (this.foundEdit(namespace, field) !== undefined) {
         Text(this.effectiveValue(namespace, field)).fontSize(12).fontColor($r('sys.color.font_secondary'))
@@ -719,7 +735,8 @@ export struct DesktopPluginSettings {
       Blank()
       Button(this.saving ? $r('app.string.desktop_timeline_saving') : $r('app.string.desktop_timeline_save'))
         .key(key).enabled(this.canEdit() && this.hasDraft(namespaces) &&
-        (!namespaces.includes(WEB_SETTINGS) || !this.invalidWebLimits()))
+        (!namespaces.includes(WEB_SETTINGS) || !this.invalidWebLimits()) &&
+        !this.invalidShellFields(namespaces))
         .onClick((): void => { this.save(namespaces); })
     }.width('100%')
   }
