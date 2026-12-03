@@ -76,6 +76,7 @@ const MARKET_REFRESH_ID: string = 'desktopPluginDiscoverRefresh';
 const MARKET_MANAGE_ID: string = 'desktopPluginDiscoverManageSources';
 const MARKET_SOURCE_TRIGGER_WIDTH: number = 210;
 const MARKET_SOURCE_FONT_SIZE: number = 13;
+const PLUGIN_HEADER_STACK_WIDTH: number = 390;
 const MARKET_TOOLBAR_COMPACT_WIDTH: number = 680;
 const MARKET_SEARCH_STACK_WIDTH: number = 420;
 // Reserve 120vp for the editor plus the leading icon, gap and inset.
@@ -3759,8 +3760,12 @@ export struct DesktopPluginsPane {
     Column({ space: 14 }) {
       if (this.showingMore()) { this.MoreHeader() }
       else {
-       Row({ space: 8 }) {
-        Text($r('app.string.desktop_plugin_detail_crumb')).fontSize(26).fontWeight(FontWeight.Medium).layoutWeight(1)
+       Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center,
+        space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
+        Text($r('app.string.desktop_plugin_detail_crumb')).key('desktopPluginPageTitle')
+          .fontSize(26).fontWeight(FontWeight.Medium)
+          .width(this.paneWidth < PLUGIN_HEADER_STACK_WIDTH ? '100%' : 'auto')
+          .flexGrow(this.paneWidth < PLUGIN_HEADER_STACK_WIDTH ? 0 : 1).flexShrink(0)
         if (this.onBundleList() && this.versionScanState.finished && !this.versionScanState.scanning && !this.catalogBusy) {
           Text(this.versionScanState.available > 0 ?
             $r('app.string.desktop_plugin_updates_available', String(this.versionScanState.available)) :
