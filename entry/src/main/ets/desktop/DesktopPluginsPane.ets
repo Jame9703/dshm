@@ -1829,12 +1829,13 @@ export struct DesktopPluginsPane {
   private rowActions(row: DesktopPluginRow): MenuElement[] {
     const result: MenuElement[] = [];
     if (row.toggle && this.tab !== 'bundles') {
-      result.push({ value: row.enabled ? '停用' : '启用', action: (): void => {
+      result.push({ value: row.enabled ? $r('app.string.desktop_plugin_list_disable_action') :
+        $r('app.string.desktop_plugin_list_enable_action'), action: (): void => {
         this.mutate('pluginManager/setPluginEnabled', { 'id': row.id, 'enabled': !row.enabled });
       } });
     }
     if (row.installSpec.length > 0 && !row.unsupportedPlatform && !row.readOnly) {
-      result.push({ value: '安装', action: (): void => {
+      result.push({ value: $r('app.string.desktop_market_confirm_install'), action: (): void => {
         const current = this.bundles.find((item: DesktopPluginRow): boolean => item.id === row.id);
         if (current?.installSpec === row.installSpec && !current.unsupportedPlatform && !current.readOnly) {
           this.openInstall(row.installSpec);
@@ -2036,7 +2037,7 @@ export struct DesktopPluginsPane {
         .accessibilityText($r('app.string.desktop_plugin_list_back'))
         .onClick((): void => { this.showMore(false); })
       Text($r('app.string.desktop_plugin_list_experimental')).fontSize(26).fontWeight(FontWeight.Medium).layoutWeight(1)
-      Button('在 WebUI 打开', { buttonStyle: ButtonStyleMode.TEXTUAL }).key('desktopPluginOpenWeb')
+      Button($r('app.string.desktop_settings_open_web_label'), { buttonStyle: ButtonStyleMode.TEXTUAL }).key('desktopPluginOpenWeb')
         .enabled(!this.busy).onClick((): void => { this.onWeb(this.webPluginLocation()); })
     }.width('100%')
   }
@@ -2055,7 +2056,8 @@ export struct DesktopPluginsPane {
     Row({ space: 10 }) {
       Column({ space: 4 }) {
         Text(row.title).fontSize(15).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-        Text([row.enabled ? '已启用' : '未启用', row.version || row.description]
+        Text([row.enabled ? this.marketText($r('app.string.desktop_plugin_component_enabled')) :
+          this.marketText($r('app.string.desktop_plugin_component_disabled')), row.version || row.description]
           .filter((item: string): boolean => item.length > 0).join(' · '))
           .fontSize(12).fontColor($r('sys.color.font_secondary'))
         if (row.unsupportedPlatform) {
@@ -3420,8 +3422,8 @@ export struct DesktopPluginsPane {
     if (this.marketError.length > 0) {
       if (this.canEnableMarket()) {
         Row({ space: 8 }) {
-          Text('当前核心未启用插件市场').fontColor($r('sys.color.font_secondary')).layoutWeight(1)
-          Button('启用插件市场', { buttonStyle: ButtonStyleMode.TEXTUAL }).enabled(!this.busy)
+          Text($r('app.string.desktop_plugin_discover_market_disabled')).fontColor($r('sys.color.font_secondary')).layoutWeight(1)
+          Button($r('app.string.desktop_plugin_discover_enable_market'), { buttonStyle: ButtonStyleMode.TEXTUAL }).enabled(!this.busy)
             .onClick((): void => {
               this.toggleBundle(MARKET_BUNDLE, true);
             })
@@ -3431,7 +3433,7 @@ export struct DesktopPluginsPane {
         Text(this.marketError).fontColor($r('sys.color.warning'))
       }
     } else if (this.sources.length === 0) {
-      Text('未配置可用的市场索引').fontColor($r('sys.color.font_secondary'))
+      Text($r('app.string.desktop_plugin_discover_no_index')).fontColor($r('sys.color.font_secondary'))
     }
     if (this.marketListError.length > 0) {
       Row({ space: 8 }) {
@@ -3468,7 +3470,7 @@ export struct DesktopPluginsPane {
         if (desktopMarketInstalled(entry) || desktopMarketPrimaryUpdate(entry) !== undefined) {
           this.MarketInstalledCardAction(entry, getString(entry, 'name') ?? '', this.source)
         } else if (this.marketActions(entry).length > 0) {
-          Button('选择版本', { buttonStyle: ButtonStyleMode.TEXTUAL }).enabled(!this.busy)
+          Button($r('app.string.desktop_plugin_discover_choose_version'), { buttonStyle: ButtonStyleMode.TEXTUAL }).enabled(!this.busy)
             .key('desktopPluginMarketVersions-' + getString(entry, 'name'))
             .bindMenu(this.marketActions(entry), desktopMenuOptions(Placement.BottomRight))
         }
@@ -3509,7 +3511,7 @@ export struct DesktopPluginsPane {
       if (this.showingMore()) { this.MoreHeader() }
       else {
        Row({ space: 8 }) {
-        Text('插件').fontSize(26).fontWeight(FontWeight.Medium).layoutWeight(1)
+        Text($r('app.string.desktop_plugin_detail_crumb')).fontSize(26).fontWeight(FontWeight.Medium).layoutWeight(1)
         if (this.onBundleList() && this.versionScanState.finished && !this.versionScanState.scanning && !this.catalogBusy) {
           Text(this.versionScanState.available > 0 ?
             $r('app.string.desktop_plugin_updates_available', String(this.versionScanState.available)) :
@@ -3532,22 +3534,23 @@ export struct DesktopPluginsPane {
             String(this.versionScanState.total)) : $r('app.string.desktop_plugin_updates_refresh'))
           .enabled(!this.busy && !this.catalogBusy && !this.catalogUnavailable && !this.versionScanState.scanning)
           .onClick((): void => { this.refreshInstalledPlugins(); })
-        Button('在 WebUI 打开', { buttonStyle: ButtonStyleMode.TEXTUAL }).key('desktopPluginOpenWeb')
+        Button($r('app.string.desktop_settings_open_web_label'), { buttonStyle: ButtonStyleMode.TEXTUAL }).key('desktopPluginOpenWeb')
           .enabled(!this.busy).onClick((): void => { this.onWeb(this.webPluginLocation()); })
       }
       .width('100%')
       }
       if (!this.showingMore() && !this.detailName && !this.settingsDetail && this.marketDetail === undefined) {
         Row({ space: 8 }) {
-          Button(this.tab === 'bundles' ? $r('app.string.desktop_plugin_list_tab') : this.tab === 'entries' ? '运行中的插件' :
-            this.tab === 'settings' ? '配置' : '插件市场',
+          Button(this.tab === 'bundles' ? $r('app.string.desktop_plugin_list_tab') : this.tab === 'entries' ?
+            $r('app.string.desktop_plugin_list_running') : this.tab === 'settings' ?
+            $r('app.string.desktop_plugin_component_configure') : $r('app.string.desktop_plugin_list_market'),
             { buttonStyle: ButtonStyleMode.TEXTUAL })
             .key(MARKET_VIEW_ID).id(MARKET_VIEW_ID).nextFocus(this.marketToolbarFocus(MARKET_VIEW_ID)).enabled(!this.busy)
             .bindMenu([
               { value: $r('app.string.desktop_plugin_list_tab'), action: (): void => { this.tab = 'bundles'; } },
-              { value: '运行中的插件', action: (): void => { this.tab = 'entries'; } },
-              { value: '配置', action: (): void => { this.settingsVisited = true; this.tab = 'settings'; } },
-              { value: '插件市场', action: (): void => { this.showMarket(); } }
+              { value: $r('app.string.desktop_plugin_list_running'), action: (): void => { this.tab = 'entries'; } },
+              { value: $r('app.string.desktop_plugin_component_configure'), action: (): void => { this.settingsVisited = true; this.tab = 'settings'; } },
+              { value: $r('app.string.desktop_plugin_list_market'), action: (): void => { this.showMarket(); } }
             ], desktopMenuOptions(Placement.BottomLeft))
           Blank()
           if (this.canManageCatalog() && this.installer.phase !== 'idle') {
@@ -3595,7 +3598,7 @@ export struct DesktopPluginsPane {
                 this.PluginRow(row)
               }, (row: DesktopPluginRow): string => JSON.stringify(row))
               if (this.canManageCatalog() && !this.catalogError && !this.busy && !this.catalogBusy && this.plugins.length === 0) {
-                Text('暂无插件').fontColor($r('sys.color.font_secondary'))
+                Text($r('app.string.desktop_plugin_list_no_plugins')).fontColor($r('sys.color.font_secondary'))
               }
             }
           }

@@ -16,6 +16,11 @@
     { "name": "desktop_plugin_list_not_running", "value": "Not running" },
     { "name": "desktop_plugin_list_problem", "value": "Problem" },
     { "name": "desktop_plugin_list_missing_files", "value": "Files missing" },
-    { "name": "desktop_plugin_list_not_installed", "value": "Not installed" }
+    { "name": "desktop_plugin_list_not_installed", "value": "Not installed" },
+    { "name": "desktop_plugin_list_running", "value": "Running plugins" },
+    { "name": "desktop_plugin_list_market", "value": "Plugin market" },
+    { "name": "desktop_plugin_list_no_plugins", "value": "No plugins yet" },
+    { "name": "desktop_plugin_list_enable_action", "value": "Enable" },
+    { "name": "desktop_plugin_list_disable_action", "value": "Disable" }
   ]
 }

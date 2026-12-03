@@ -41,6 +41,10 @@
     { "name": "desktop_plugin_discover_source_invalid", "value": "请使用 http 或 https 地址，且不要包含用户名、密码或 # 片段" },
     { "name": "desktop_plugin_discover_source_duplicate", "value": "已添加过这个索引源" },
     { "name": "desktop_plugin_discover_source_unavailable", "value": "当前环境无法保存索引源" },
-    { "name": "desktop_plugin_discover_source_failed", "value": "无法保存索引源" }
+    { "name": "desktop_plugin_discover_source_failed", "value": "无法保存索引源" },
+    { "name": "desktop_plugin_discover_market_disabled", "value": "当前核心未启用插件市场" },
+    { "name": "desktop_plugin_discover_enable_market", "value": "启用插件市场" },
+    { "name": "desktop_plugin_discover_no_index", "value": "未配置可用的市场索引" },
+    { "name": "desktop_plugin_discover_choose_version", "value": "选择版本" }
   ]
 }
