@@ -16,6 +16,9 @@ export const SUBAGENT_MODEL_SETTINGS: string = 'subagent-model-selection-setting
 export const WEB_SEARCH_API: string = 'deepseek-search-api';
 export const WEB_SEARCH_LEGACY: string = 'deepseek-official';
 export const WEB_FETCH_API: string = 'deepseek-fetch-api';
+// Shared focus targets for the Agent Loop detail Back <-> maxParallelToolCalls Tab pair.
+export const DESKTOP_SETTINGS_BACK_ID: string = 'desktopPluginSettingsBack';
+export const DESKTOP_AGENT_LOOP_PARALLEL_INPUT_ID: string = 'pluginSetting-maxParallelToolCalls';
 
 export interface DesktopPluginDocument {
   id: string;

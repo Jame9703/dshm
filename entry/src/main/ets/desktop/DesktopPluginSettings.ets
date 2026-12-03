@@ -8,7 +8,8 @@ import { CREDENTIALS_DESCRIBE_ENDPOINT, CREDENTIALS_SET_ENDPOINT, MODEL_CATALOG_
 import { StartupFrameCallback } from '../common/DesktopStartup';
 import { DesktopHostActions, desktopHostProblem } from './DesktopHostActions';
 import { desktopMenuOptions } from './DesktopMenuOptions';
-import { AGENT_LOOP_SETTINGS, BASH_SETTINGS, desktopPluginBillingLocked, desktopPluginBillingOverrides, desktopPluginField,
+import { AGENT_LOOP_SETTINGS, BASH_SETTINGS, DESKTOP_AGENT_LOOP_PARALLEL_INPUT_ID, DESKTOP_SETTINGS_BACK_ID,
+  desktopPluginBillingLocked, desktopPluginBillingOverrides, desktopPluginField,
   desktopPluginPathOps,
   desktopPluginInteger, desktopSubagentAuthorization, desktopSubagentModelGroups, desktopSubagentRouteKey, desktopWebProviders,
   PWSH_SETTINGS, readDesktopPluginConfiguration, readDesktopPluginDocument, sameDesktopSubagentAuthorization,
@@ -70,6 +71,7 @@ export struct DesktopPluginSettings {
   private providerPicker?: DesktopProviderPicker;
   private catalogQueued: boolean = false;
   private stopCatalogWatch?: () => void;
+  private agentLoopParallelInputFocused: boolean = false;
 
   aboutToAppear(): void {
     this.active = true;
@@ -313,16 +315,20 @@ export struct DesktopPluginSettings {
     return this.invalidWebLimit(WEB_API_SETTINGS, 'count') || this.invalidWebLimit(WEB_LEGACY_SETTINGS, 'maxUses');
   }
 
-  private invalidShellField(namespace: string, field: string): boolean {
-    if ((namespace !== BASH_SETTINGS && namespace !== PWSH_SETTINGS) ||
-      (field !== 'timeoutMs' && field !== 'maxOutputBytes')) { return false; }
+  private invalidIntegerField(namespace: string, field: string): boolean {
+    const shell = (namespace === BASH_SETTINGS || namespace === PWSH_SETTINGS) &&
+      (field === 'timeoutMs' || field === 'maxOutputBytes');
+    const agentLoop = namespace === AGENT_LOOP_SETTINGS && field === 'maxParallelToolCalls';
+    if (!shell && !agentLoop) { return false; }
     const edit = this.foundEdit(namespace, field);
     return edit !== undefined && this.normalized(edit) === undefined;
   }
 
-  private invalidShellFields(namespaces: string[]): boolean {
+  private invalidIntegerFields(namespaces: string[]): boolean {
     return namespaces.some((namespace: string): boolean =>
-      this.invalidShellField(namespace, 'timeoutMs') || this.invalidShellField(namespace, 'maxOutputBytes'));
+      this.invalidIntegerField(namespace, 'timeoutMs') ||
+      this.invalidIntegerField(namespace, 'maxOutputBytes') ||
+      this.invalidIntegerField(namespace, 'maxParallelToolCalls'));
   }
 
   private canChooseWebProvider(): boolean { return this.canEdit() && !this.invalidWebLimits(); }
@@ -337,7 +343,7 @@ export struct DesktopPluginSettings {
     const host = this.host;
     if (host === undefined || !this.canEdit() || !this.hasDraft(namespaces) ||
       (namespaces.includes(WEB_SETTINGS) && this.invalidWebLimits()) ||
-      this.invalidShellFields(namespaces)) { return; }
+      this.invalidIntegerFields(namespaces)) { return; }
     const pending: DesktopPluginEdit[] = [];
     this.feedbackScope = namespaces[0];
     this.problem = '';
@@ -542,6 +548,41 @@ export struct DesktopPluginSettings {
       event.getModifierKeyState?.(['Alt']) !== true && (allowShift || event.getModifierKeyState?.(['Shift']) !== true);
   }
 
+  private isAgentLoopParallelField(namespace: string, field: string): boolean {
+    return this.scope === AGENT_LOOP_SETTINGS && namespace === AGENT_LOOP_SETTINGS &&
+      field === 'maxParallelToolCalls';
+  }
+
+  private agentLoopParallelFieldFocus(namespace: string, field: string): FocusMovement | undefined {
+    if (!this.isAgentLoopParallelField(namespace, field)) { return undefined; }
+    // Leave the forward edge unspecified so native traversal past the input stays in place.
+    return { forward: undefined, backward: DESKTOP_SETTINGS_BACK_ID };
+  }
+
+  private agentLoopParallelBackKey(event: KeyEvent, namespace: string, field: string): boolean {
+    const target = this.agentLoopParallelFieldFocus(namespace, field)?.backward;
+    if (!target || !this.agentLoopParallelInputFocused || event.keyCode !== KeyCode.KEYCODE_TAB ||
+      event.getModifierKeyState?.(['Shift']) !== true || !this.plainProviderKey(event, true) ||
+      !this.getUIContext().getFrameNodeById(target)) { return false; }
+    const host = this.host;
+    const scope = this.scope;
+    // Transfer focus after pre-IME dispatch, which can otherwise keep the TextInput focused.
+    setTimeout((): void => {
+      if (!this.agentLoopParallelInputFocused || this.host !== host || this.scope !== scope ||
+        this.agentLoopParallelFieldFocus(namespace, field)?.backward !== target) { return; }
+      if (!this.requestProviderFocus(target)) {
+        this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
+          if (this.agentLoopParallelInputFocused && this.host === host && this.scope === scope &&
+            this.agentLoopParallelFieldFocus(namespace, field)?.backward === target) {
+            this.requestProviderFocus(target);
+          }
+        }));
+      }
+    }, 0);
+    event.stopPropagation();
+    return true;
+  }
+
   private providerButtonKey(event: KeyEvent, capability: string, field: string): boolean {
     if (!this.plainProviderKey(event) ||
       (event.keyCode !== KeyCode.KEYCODE_ENTER && event.keyCode !== KeyCode.KEYCODE_SPACE) ||
@@ -707,15 +748,25 @@ export struct DesktopPluginSettings {
       }.width('100%')
       TextInput({ text: this.field(namespace, field),
         placeholder: $r('app.string.desktop_plugin_settings_default_placeholder') })
-        .key('pluginSetting-' + field).width('100%').height(36).fontSize(14).enabled(this.canEdit())
+        .key('pluginSetting-' + field)
+        .id(this.isAgentLoopParallelField(namespace, field) ? DESKTOP_AGENT_LOOP_PARALLEL_INPUT_ID : 'pluginSetting-' + field)
+        .nextFocus(this.agentLoopParallelFieldFocus(namespace, field))
+        .width('100%').height(36).fontSize(14).enabled(this.canEdit())
         .type(number ? InputType.Number : InputType.Normal)
         .onChange((text: string): void => {
           if (text !== this.field(namespace, field)) { this.stage(namespace, field, text); }
         })
+        .onFocus((): void => {
+          if (this.isAgentLoopParallelField(namespace, field)) { this.agentLoopParallelInputFocused = true; }
+        })
+        .onBlur((): void => {
+          if (this.isAgentLoopParallelField(namespace, field)) { this.agentLoopParallelInputFocused = false; }
+        })
+        .onKeyPreIme((event: KeyEvent): boolean => this.agentLoopParallelBackKey(event, namespace, field))
       if (this.invalidWebLimit(namespace, field)) {
         Text(field === 'count' ? $r('app.string.desktop_web_invalid_count') : $r('app.string.desktop_web_invalid_max_uses'))
           .key('pluginSettingInvalid-' + field).fontSize(12).fontColor($r('app.color.workspace_status_error')).width('100%')
-      } else if (this.invalidShellField(namespace, field)) {
+      } else if (this.invalidIntegerField(namespace, field)) {
         Text($r('app.string.desktop_shell_settings_invalid_integer'))
           .key('pluginSettingInvalid-' + field).fontSize(12).fontColor($r('app.color.workspace_status_error')).width('100%')
       }
@@ -736,7 +787,7 @@ export struct DesktopPluginSettings {
       Button(this.saving ? $r('app.string.desktop_timeline_saving') : $r('app.string.desktop_timeline_save'))
         .key(key).enabled(this.canEdit() && this.hasDraft(namespaces) &&
         (!namespaces.includes(WEB_SETTINGS) || !this.invalidWebLimits()) &&
-        !this.invalidShellFields(namespaces))
+        !this.invalidIntegerFields(namespaces))
         .onClick((): void => { this.save(namespaces); })
     }.width('100%')
   }
@@ -1057,10 +1108,13 @@ export struct DesktopPluginSettings {
       if (this.document(WEB_SETTINGS) !== undefined) { this.WebCard() }
       if (this.document(AGENT_LOOP_SETTINGS) !== undefined) {
         Column({ space: 12 }) {
-          Text($r('app.string.desktop_plugin_settings_agent_loop')).fontSize(17).fontWeight(FontWeight.Medium)
-            .width('100%')
+          if (!this.scope) {
+            Text($r('app.string.desktop_plugin_settings_agent_loop')).fontSize(17).fontWeight(FontWeight.Medium)
+              .width('100%')
+          }
           this.Field(AGENT_LOOP_SETTINGS, 'maxParallelToolCalls',
-            $r('app.string.desktop_plugin_settings_parallel_tool_calls'))
+            $r('app.string.desktop_plugin_settings_parallel_tool_calls'), true,
+            $r('app.string.desktop_plugin_settings_parallel_tool_calls_hint'))
           this.Save([AGENT_LOOP_SETTINGS], 'pluginSettingsSave-agent-loop')
         }.width('100%').padding(16).borderRadius(12).backgroundColor($r('app.color.workspace_panel'))
       }

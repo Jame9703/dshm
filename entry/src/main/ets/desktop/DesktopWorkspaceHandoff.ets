@@ -113,6 +113,12 @@ export function desktopWebSettingsSection(section: string): string {
   return DESKTOP_SETTINGS_SECTIONS.find((pair: DesktopSettingsSectionPair): boolean => pair.native === section)?.web ?? '';
 }
 
+// The WebUI remote connection plugin omits its settings panel when dshDesktop is present.
+export function desktopCompatibilitySettingsSection(section: string): string {
+  const web: string = desktopWebSettingsSection(section);
+  return web === 'remote-connection' ? '' : web;
+}
+
 function desktopNativeSettingsSection(section: string): string {
   return DESKTOP_SETTINGS_SECTIONS.find((pair: DesktopSettingsSectionPair): boolean => pair.web === section)?.native ?? '';
 }

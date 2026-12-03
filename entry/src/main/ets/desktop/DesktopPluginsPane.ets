@@ -9,7 +9,8 @@ import { dialogMaterial } from 'platform';
 import { DesktopHostActions, desktopHostItems, desktopHostProblem, desktopLocalizedText } from './DesktopHostActions';
 import { desktopMenuOptions } from './DesktopMenuOptions';
 import { DesktopPluginSettings } from './DesktopPluginSettings';
-import { AGENT_LOOP_SETTINGS, DESKTOP_FORGE_BUNDLE, desktopPluginConfigurationScopes, readDesktopPluginConfiguration, SHELL_PLUGIN_SETTINGS,
+import { AGENT_LOOP_SETTINGS, DESKTOP_AGENT_LOOP_PARALLEL_INPUT_ID, DESKTOP_FORGE_BUNDLE, DESKTOP_SETTINGS_BACK_ID,
+  desktopPluginConfigurationScopes, readDesktopPluginConfiguration, SHELL_PLUGIN_SETTINGS,
   SUBAGENT_SETTINGS, WEB_PLUGIN_SETTINGS, WORKTREE_SETTINGS } from './DesktopPluginSettingsModel';
 import { DesktopPluginBundleComponents, desktopPluginComponents } from './DesktopPluginBundleComponents';
 import type { DesktopPluginComponent, DesktopPluginComponentView } from './DesktopPluginBundleComponents';
@@ -77,7 +78,7 @@ const MARKET_TOOLBAR_COMPACT_WIDTH: number = 680;
 const MARKET_SEARCH_STACK_WIDTH: number = 420;
 // Reserve 120vp for the editor plus the leading icon, gap and inset.
 const MARKET_SEARCH_ROW_MIN_WIDTH: number = 144;
-const SETTINGS_BACK_ID: string = 'desktopPluginSettingsBack';
+const SETTINGS_BACK_ID: string = DESKTOP_SETTINGS_BACK_ID;
 const BUNDLE_DETAIL_BACK_ID: string = 'desktopPluginDetailBack';
 const BUNDLE_CARD_ID_PREFIX: string = 'desktopPluginBundleCard-';
 
@@ -340,6 +341,7 @@ export struct DesktopPluginsPane {
   private settingsDetailFocusGeneration: number = 0;
   private settingsDetailFocusScope: string = '';
   private settingsDetailFocusReturn: boolean = false;
+  private settingsDetailBackFocused: boolean = false;
   private bundleNavGeneration: number = 0;
   private bundleCardOrigin?: DesktopBundleCardReturn;
 
@@ -2289,6 +2291,37 @@ export struct DesktopPluginsPane {
     this.settingsDetailFocusGeneration++;
     this.settingsDetailFocusScope = '';
     this.settingsDetailFocusReturn = false;
+    this.settingsDetailBackFocused = false;
+  }
+
+  private settingsDetailFieldFocus(): FocusMovement | undefined {
+    if (!this.active || this.settingsDetail !== AGENT_LOOP_SETTINGS ||
+      !this.basicScopes.includes(this.settingsDetail) || !this.canManageCatalog()) { return undefined; }
+    // Leave the backward edge unspecified so native traversal stays in place.
+    return { forward: DESKTOP_AGENT_LOOP_PARALLEL_INPUT_ID, backward: undefined };
+  }
+
+  private settingsDetailBackTabKey(event: KeyEvent): boolean {
+    const target = this.settingsDetailFieldFocus()?.forward;
+    if (!target || !this.settingsDetailBackFocused || event.keyCode !== KeyCode.KEYCODE_TAB ||
+      !this.plainMarketSourceKey(event, false) || !this.getUIContext().getFrameNodeById(target)) { return false; }
+    const host = this.host;
+    const generation = this.settingsDetailFocusGeneration;
+    // Transfer focus after pre-IME dispatch, which can otherwise keep the Back button focused.
+    setTimeout((): void => {
+      if (!this.settingsDetailBackFocused || this.host !== host || this.settingsDetailFocusGeneration !== generation ||
+        this.settingsDetailFieldFocus()?.forward !== target) { return; }
+      if (!this.requestMarketSourceFocus(target)) {
+        this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
+          if (this.settingsDetailBackFocused && this.host === host && this.settingsDetailFocusGeneration === generation &&
+            this.settingsDetailFieldFocus()?.forward === target) {
+            this.requestMarketSourceFocus(target);
+          }
+        }));
+      }
+    }, 0);
+    event.stopPropagation();
+    return true;
   }
 
   private requestSettingsDetailFocus(id: string, detail: string, host: DesktopHostActions, generation: number,
@@ -2381,7 +2414,12 @@ export struct DesktopPluginsPane {
   private BasicSettingsDetail() {
     Column({ space: 12 }) {
       Button($r('app.string.desktop_plugin_basic_back'), { buttonStyle: ButtonStyleMode.TEXTUAL })
-        .key(SETTINGS_BACK_ID).id(SETTINGS_BACK_ID).onClick((): void => { this.backFromSettingsDetail(); })
+        .key(SETTINGS_BACK_ID).id(SETTINGS_BACK_ID)
+        .nextFocus(this.settingsDetailFieldFocus())
+        .onFocus((): void => { this.settingsDetailBackFocused = true; })
+        .onBlur((): void => { this.settingsDetailBackFocused = false; })
+        .onKeyPreIme((event: KeyEvent): boolean => this.settingsDetailBackTabKey(event))
+        .onClick((): void => { this.backFromSettingsDetail(); })
       ForEach([this.settingsDetail], (scope: string): void => {
         Column({ space: 12 }) {
           Row({ space: 12 }) {

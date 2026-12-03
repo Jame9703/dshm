@@ -48,6 +48,7 @@
     { "name": "desktop_plugin_settings_read_only", "value": "Settings are read-only in this deployment." },
     { "name": "desktop_plugin_settings_agent_loop", "value": "Agent loop" },
     { "name": "desktop_plugin_settings_parallel_tool_calls", "value": "Maximum parallel tool calls" },
+    { "name": "desktop_plugin_settings_parallel_tool_calls_hint", "value": "Maximum number of parallel calls that can run at the same time within a single step." },
     { "name": "desktop_plugin_settings_no_documents", "value": "The host did not provide configuration for these plugins." }
   ]
 }

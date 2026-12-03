@@ -155,7 +155,7 @@ import { DesktopWorkspacePicker } from '../desktop/DesktopWorkspacePicker';
 import type {
   DesktopWorkspacePickerRequest, DesktopWorkspacePickerRow, DesktopWorkspacePickerSnapshot
 } from '../desktop/DesktopWorkspacePickerModel';
-import { desktopTerminalShellHint, desktopWebSettingsSection, readDesktopNativeDestination } from '../desktop/DesktopWorkspaceHandoff';
+import { desktopCompatibilitySettingsSection, desktopTerminalShellHint, readDesktopNativeDestination } from '../desktop/DesktopWorkspaceHandoff';
 import type { DesktopCordisWebLocation, DesktopHandoffSubagent, DesktopNativeDestination, DesktopPluginLocation,
   DesktopScheduleLocation, DesktopWebDestination } from '../desktop/DesktopWorkspaceHandoff';
 // 桌面强制 MAIN 启动：从窗口级 LocalStorage 消费 EntryAbility 写入的、校验过的启动目标。
@@ -7182,7 +7182,7 @@ struct DesktopWorkspace {
 
   private openSettingsWebSection(section: string): void {
     if (!this.pageActive || this.switching || this.settingsClosing || this.settingsSurface === undefined) { return; }
-    const webSection = desktopWebSettingsSection(section);
+    const webSection = desktopCompatibilitySettingsSection(section);
     if (!webSection) { return; }
     this.settingsWebSection = webSection;
     this.closeSettings();

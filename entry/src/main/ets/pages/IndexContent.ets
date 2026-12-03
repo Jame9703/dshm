@@ -25,7 +25,7 @@ import type { DesktopModelProviderAccess } from '../desktop/DesktopModelProvider
 import { desktopPiAiAdoptedKeys, desktopPiAiModelInsertionIndex } from '../desktop/DesktopPiAiModelOrder';
 import type { DesktopHostActions } from '../desktop/DesktopHostActions';
 import { DESKTOP_REMOTE_CONNECTION } from '../desktop/DesktopRemoteConnectionModel';
-import { desktopWebSettingsSection } from '../desktop/DesktopWorkspaceHandoff';
+import { desktopCompatibilitySettingsSection } from '../desktop/DesktopWorkspaceHandoff';
 import type { DesktopRemoteFeedbackAccess } from '../desktop/DesktopRemoteFeedback';
 import { emptyDesktopAccountSettingsIdentity } from '../desktop/DesktopAccountSettingsModel';
 import type { DesktopAccountSettingsIdentity } from '../desktop/DesktopAccountSettingsModel';
@@ -2740,7 +2740,7 @@ export struct IndexContent {
             Text($r('app.string.desktop_workspace_settings')).fontSize(16).lineHeight(24).fontWeight(FontWeight.Medium)
               .fontColor($r('sys.color.font_primary')).margin({ top: 22 }).maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1).constraintSize({ minWidth: 0 })
-            if (this.onOpenWebSettingsSection !== undefined && desktopWebSettingsSection(this.nav.settingsSection)) {
+            if (this.onOpenWebSettingsSection !== undefined && desktopCompatibilitySettingsSection(this.nav.settingsSection)) {
               Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
                 Row({ space: 6 }) {
                   Image($r('app.media.dsh_browser_globe_outline')).width(14).height(14).supportSvg2(true)
