@@ -13,24 +13,40 @@ import type { DesktopPluginComponentSearch, DesktopPluginComponentSearchFactory 
 
 interface ScheduleRuleChoice {
   id: string;
-  title: string;
-  placeholder: string;
+  title: Resource;
+  placeholder: ResourceStr;
 }
 
 const RULES: ScheduleRuleChoice[] = [
-  { 'id': 'after', 'title': '延时一次', placeholder: '延时（分钟）' },
-  { 'id': 'at', 'title': '指定时间', placeholder: '日期 YYYY-MM-DD' },
-  { 'id': 'every', 'title': '固定间隔', placeholder: '间隔（分钟）' },
-  { 'id': 'daily', 'title': '每天', placeholder: '时间 HH:mm:ss' },
-  { 'id': 'weekly', 'title': '每周', placeholder: '时间 HH:mm:ss' },
-  { 'id': 'cron', 'title': 'Cron 表达式', placeholder: '分 时 日 月 周' },
-  { 'id': 'rrule', 'title': '日历重复规则', placeholder: '' }
+  { 'id': 'after', 'title': $r('app.string.desktop_schedule_rule_after'),
+    placeholder: $r('app.string.desktop_schedule_rule_after_placeholder') },
+  { 'id': 'at', 'title': $r('app.string.desktop_schedule_rule_at'),
+    placeholder: $r('app.string.desktop_schedule_rule_at_placeholder') },
+  { 'id': 'every', 'title': $r('app.string.desktop_schedule_rule_every'),
+    placeholder: $r('app.string.desktop_schedule_rule_every_placeholder') },
+  { 'id': 'daily', 'title': $r('app.string.desktop_schedule_rule_daily'),
+    placeholder: $r('app.string.desktop_schedule_field_time') },
+  { 'id': 'weekly', 'title': $r('app.string.desktop_schedule_rule_weekly'),
+    placeholder: $r('app.string.desktop_schedule_field_time') },
+  { 'id': 'cron', 'title': $r('app.string.desktop_schedule_rule_cron'),
+    placeholder: $r('app.string.desktop_schedule_rule_cron_placeholder') },
+  { 'id': 'rrule', 'title': $r('app.string.desktop_schedule_rule_rrule'), placeholder: '' }
 ];
 
 const TARGETS: ScheduleRuleChoice[] = [
-  { 'id': 'new_once', 'title': '新建并复用一个会话', placeholder: '' },
-  { 'id': 'new', 'title': '每次创建新会话', placeholder: '' },
-  { 'id': 'session', 'title': '使用现有会话', placeholder: '' }
+  { 'id': 'new_once', 'title': $r('app.string.desktop_schedule_target_new_once'), placeholder: '' },
+  { 'id': 'new', 'title': $r('app.string.desktop_schedule_target_new'), placeholder: '' },
+  { 'id': 'session', 'title': $r('app.string.desktop_schedule_target_session'), placeholder: '' }
+];
+
+const WEEKDAYS: Resource[] = [
+  $r('app.string.desktop_schedule_weekday_1'),
+  $r('app.string.desktop_schedule_weekday_2'),
+  $r('app.string.desktop_schedule_weekday_3'),
+  $r('app.string.desktop_schedule_weekday_4'),
+  $r('app.string.desktop_schedule_weekday_5'),
+  $r('app.string.desktop_schedule_weekday_6'),
+  $r('app.string.desktop_schedule_weekday_7')
 ];
 
 function formatTime(iso: string): string {
@@ -78,7 +94,7 @@ export struct DesktopSchedulePane {
   @State private deliveries: Object[] = [];
   @State private nextBefore: string = '';
   @State @Watch('reportRoute') private historyId: string = '';
-  @State private status: string = '';
+  @State private status: string | Resource = '';
   @State private busy: boolean = false;
   @State private editing: boolean = false;
   @State @Watch('reportRoute') private editId: string = '';
@@ -187,7 +203,7 @@ export struct DesktopSchedulePane {
     } catch (_) {
       if (this.active) {
         this.busy = false;
-        this.status = '宿主请求失败';
+        this.status = $r('app.string.desktop_schedule_error_host_failed');
       }
       return undefined;
     }
@@ -197,7 +213,7 @@ export struct DesktopSchedulePane {
     this.busy = false;
     this.failureCode = result.error?.code || getString(result.value, 'code') || '';
     this.status = desktopHostProblem(result);
-    return this.status.length === 0 ? result : undefined;
+    return this.status === '' ? result : undefined;
   }
 
   private async refresh(): Promise<boolean> { return await this.catalog?.refresh() ?? false; }
@@ -420,7 +436,7 @@ export struct DesktopSchedulePane {
     const prompt = this.prompt.trim();
     if (title.length === 0 || prompt.length === 0 ||
       (this.targetKind === 'session' && this.targetSession.trim().length === 0)) {
-      this.status = '请填写任务名称、提示词和投递会话';
+      this.status = $r('app.string.desktop_schedule_error_required_fields');
       return;
     }
     const patch: Record<string, Object> = {};
@@ -429,7 +445,7 @@ export struct DesktopSchedulePane {
     if (!this.editId || this.timingChanged()) {
       const timing = this.timing();
       if (timing === undefined) {
-        this.status = '请检查时间规则';
+        this.status = $r('app.string.desktop_schedule_error_bad_timing');
         return;
       }
       patch['timing'] = timing;
@@ -478,7 +494,7 @@ export struct DesktopSchedulePane {
       if (!(await this.refresh()) || !this.active || id !== this.editId) { return; }
       const row = this.taskById(id);
       if (row === undefined) {
-        this.status = '该任务已不存在，当前草稿仍可查看。';
+        this.status = $r('app.string.desktop_schedule_error_task_gone');
         return;
       }
       const title = this.title !== this.originalTitle ? this.title : undefined;
@@ -579,7 +595,7 @@ export struct DesktopSchedulePane {
       await this.refresh();
       if (this.active) { this.status = this.formatCleared(count); }
     } else if (result !== undefined) {
-      this.status = '宿主未确认清理结果';
+      this.status = $r('app.string.desktop_schedule_error_clear_unconfirmed');
     }
   }
 
@@ -623,35 +639,38 @@ export struct DesktopSchedulePane {
       if (this.active && version === this.confirmVersion) { this.confirmId = id; }
       else { prompt.closeCustomDialog(id); }
     } catch (_) {
-      if (this.active) { this.status = '无法打开确认弹窗'; }
+      if (this.active) { this.status = $r('app.string.desktop_schedule_error_dialog_failed'); }
     } finally { this.confirmOpening = false; }
   }
 
   private rowActions(row: Object): MenuElement[] {
     const status = getString(row, 'status');
     const actions: MenuElement[] = [
-      { value: '编辑', 'action': (): void => { this.chooseEditor(row); } },
-      { value: '立即运行', 'action': (): void => { this.taskAction('run', row); } },
-      { value: '投递历史', 'action': (): void => { this.taskAction('history', row); } }
+      { value: $r('app.string.desktop_schedule_action_edit'), 'action': (): void => { this.chooseEditor(row); } },
+      { value: $r('app.string.desktop_schedule_action_run'), 'action': (): void => { this.taskAction('run', row); } },
+      { value: $r('app.string.desktop_schedule_action_history'), 'action': (): void => { this.taskAction('history', row); } }
     ];
     if (status !== 'ended') {
-      actions.push({ value: status === 'active' ? '暂停' : '恢复', 'action': (): void => {
+      actions.push({ value: status === 'active' ? $r('app.string.desktop_schedule_action_pause') : $r('app.string.desktop_schedule_action_resume'), 'action': (): void => {
         this.taskAction(status === 'active' ? 'pause' : 'resume', row);
       } });
     }
-    actions.push({ value: '删除', 'action': (): void => { this.confirmDelete(row); } });
+    actions.push({ value: $r('app.string.desktop_schedule_delete_action'), 'action': (): void => { this.confirmDelete(row); } });
     return actions;
   }
 
   @Builder
   private Editor() {
-    Text(this.editId.length > 0 ? '编辑任务' : '新建任务').fontSize(18).fontWeight(FontWeight.Medium)
-    TextInput({ text: this.title, placeholder: '任务名称' }).key('desktopScheduleTitle').maxLength(120).enabled(!this.busy)
+    Text(this.editId.length > 0 ? $r('app.string.desktop_schedule_editor_edit') : $r('app.string.desktop_schedule_new')).fontSize(18).fontWeight(FontWeight.Medium)
+    TextInput({ text: this.title, placeholder: $r('app.string.desktop_schedule_field_title') })
+      .key('desktopScheduleTitle').maxLength(120).enabled(!this.busy)
       .onChange((value: string): void => { this.title = value; })
-    TextArea({ text: this.prompt, placeholder: '为会话填写提示词' }).key('desktopSchedulePrompt').height(92).enabled(!this.busy)
+    TextArea({ text: this.prompt, placeholder: $r('app.string.desktop_schedule_field_prompt') })
+      .key('desktopSchedulePrompt').height(92).enabled(!this.busy)
       .onChange((value: string): void => { this.prompt = value; })
-    Button(RULES.find((row: ScheduleRuleChoice): boolean => row.id === this.kind)?.title || '时间规则',
+    Button(RULES.find((row: ScheduleRuleChoice): boolean => row.id === this.kind)?.title ?? $r('app.string.desktop_schedule_rule_fallback'),
       { buttonStyle: ButtonStyleMode.TEXTUAL })
+      .key('desktopScheduleRulePicker')
       .bindMenu(RULES.map((row: ScheduleRuleChoice): MenuElement => {
         return { value: row.title, 'action': (): void => {
           if (this.kind !== row.id) {
@@ -661,25 +680,25 @@ export struct DesktopSchedulePane {
         } };
       }), desktopMenuOptions(Placement.BottomLeft))
     if (this.kind === 'rrule') {
-      TextArea({ text: this.rule, placeholder: 'DTSTART 和 RRULE（RFC 5545）' }).height(86)
+      TextArea({ text: this.rule, placeholder: $r('app.string.desktop_schedule_rrule_placeholder') }).height(86)
         .onChange((value: string): void => { this.rule = value; })
     } else {
       TextInput({ text: this.rule,
-        placeholder: RULES.find((row: ScheduleRuleChoice): boolean => row.id === this.kind)?.placeholder || '' })
+        placeholder: RULES.find((row: ScheduleRuleChoice): boolean => row.id === this.kind)?.placeholder ?? '' })
         .onChange((value: string): void => { this.rule = value; })
     }
     if (this.kind === 'at') {
-      TextInput({ text: this.time, placeholder: '时间 HH:mm:ss' })
+      TextInput({ text: this.time, placeholder: $r('app.string.desktop_schedule_field_time') })
         .onChange((value: string): void => { this.time = value; })
     }
     if (this.kind === 'at' || this.kind === 'daily' || this.kind === 'weekly' || this.kind === 'cron') {
-      TextInput({ text: this.zone, placeholder: 'IANA 时区，例如 Asia/Shanghai' })
+      TextInput({ text: this.zone, placeholder: $r('app.string.desktop_schedule_zone_placeholder') })
         .onChange((value: string): void => { this.zone = value; })
     }
     if (this.kind === 'weekly') {
       Row({ space: 6 }) {
         ForEach([1, 2, 3, 4, 5, 6, 7], (day: number) => {
-          Button('周' + '一二三四五六日'.charAt(day - 1), {
+          Button(WEEKDAYS[day - 1], {
             buttonStyle: this.weekday.includes(day) ? ButtonStyleMode.NORMAL : ButtonStyleMode.TEXTUAL
           }).onClick((): void => {
             this.weekday = this.weekday.includes(day) ?
@@ -688,27 +707,29 @@ export struct DesktopSchedulePane {
         }, (day: number): string => '' + day)
       }
     }
-    Button(TARGETS.find((row: ScheduleRuleChoice): boolean => row.id === this.targetKind)?.title || '投递位置',
+    Button(TARGETS.find((row: ScheduleRuleChoice): boolean => row.id === this.targetKind)?.title ?? $r('app.string.desktop_schedule_target_fallback'),
       { buttonStyle: ButtonStyleMode.TEXTUAL })
+      .key('desktopScheduleTargetPicker')
       .bindMenu(TARGETS.map((row: ScheduleRuleChoice): MenuElement => {
         return { value: row.title, 'action': (): void => { this.targetKind = row.id; } };
       }), desktopMenuOptions(Placement.BottomLeft))
     if (this.targetKind === 'session') {
-      TextInput({ text: this.targetSession, placeholder: '会话 ID' })
+      TextInput({ text: this.targetSession, placeholder: $r('app.string.desktop_schedule_field_session') })
         .onChange((value: string): void => { this.targetSession = value; })
     } else {
-      TextInput({ text: this.cwd, placeholder: '工作区路径（可选）' })
+      TextInput({ text: this.cwd, placeholder: $r('app.string.desktop_schedule_field_cwd') })
         .onChange((value: string): void => { this.cwd = value; })
-      TextInput({ text: this.preset, placeholder: 'Agent 预设（可选）' })
+      TextInput({ text: this.preset, placeholder: $r('app.string.desktop_schedule_field_preset') })
         .onChange((value: string): void => { this.preset = value; })
     }
     Row({ space: 10 }) {
-      Button('保存任务').key('desktopScheduleSave').enabled(!this.busy && !this.conflict).onClick((): void => { this.save(); })
+      Button($r('app.string.desktop_schedule_save')).key('desktopScheduleSave')
+        .enabled(!this.busy && !this.conflict).onClick((): void => { this.save(); })
       if (this.conflict) {
         Button($r('app.string.desktop_schedule_rebase'), { buttonStyle: ButtonStyleMode.TEXTUAL })
           .key('desktopScheduleRebase').enabled(!this.busy).onClick((): void => { this.rebaseDraft(); })
       }
-      Button('取消', { buttonStyle: ButtonStyleMode.TEXTUAL }).enabled(!this.busy)
+      Button($r('app.string.desktop_schedule_cancel'), { buttonStyle: ButtonStyleMode.TEXTUAL }).enabled(!this.busy)
         .onClick((): void => { this.closeDetail(); })
     }
   }
@@ -716,7 +737,7 @@ export struct DesktopSchedulePane {
   @Builder
   private History() {
     if (!this.busy && this.deliveries.length === 0) {
-      Text('暂无投递记录').fontColor($r('sys.color.font_secondary'))
+      Text($r('app.string.desktop_schedule_history_empty')).fontColor($r('sys.color.font_secondary'))
     }
     ForEach(this.deliveries, (record: Object) => {
       Row({ space: 10 }) {
@@ -728,7 +749,7 @@ export struct DesktopSchedulePane {
         }
         .layoutWeight(1).alignItems(HorizontalAlign.Start)
         if (getString(record, 'targetSessionId')) {
-          Button('打开会话', { buttonStyle: ButtonStyleMode.TEXTUAL }).onClick((): void => {
+          Button($r('app.string.desktop_schedule_open_session'), { buttonStyle: ButtonStyleMode.TEXTUAL }).onClick((): void => {
             this.onOpenSession(getString(record, 'targetSessionId') ?? '');
           })
         }
@@ -736,7 +757,7 @@ export struct DesktopSchedulePane {
       .width('100%').padding(10).borderRadius(12).backgroundColor($r('app.color.workspace_panel'))
     }, (record: Object): string => getString(record, 'messageId') ?? '')
     if (this.nextBefore.length > 0) {
-      Button('加载较早的记录', { buttonStyle: ButtonStyleMode.TEXTUAL }).enabled(!this.busy)
+      Button($r('app.string.desktop_schedule_load_earlier'), { buttonStyle: ButtonStyleMode.TEXTUAL }).enabled(!this.busy)
         .onClick((): void => { this.history(true); })
     }
   }
@@ -907,7 +928,7 @@ export struct DesktopSchedulePane {
           .key('desktopScheduleOpenWeb').enabled(!this.busy).onClick((): void => { this.openWebLocation(); })
       }.width('100%')
       if (this.busy) { LoadingProgress().width(20).height(20) }
-      if (this.status) {
+      if (this.status !== '') {
         Text(this.status).key('desktopScheduleStatus').fontSize(13).fontColor($r('sys.color.font_secondary')).width('100%')
       }
       Row({ space: 14 }) {
