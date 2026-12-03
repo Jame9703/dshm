@@ -327,11 +327,6 @@ interface DesktopSessionDrag {
   pinned: boolean;
 }
 
-interface DesktopSidebarDisplaySection extends DesktopSidebarSection {
-  rows: SessionListItem[];
-  hidden: number;
-  hasOverflow: boolean;
-}
 
 interface DesktopWorkspaceDropBand {
   id: string;
@@ -471,6 +466,8 @@ struct DesktopWorkspace {
 
   @State private visibleGroups: DesktopWorkspaceGroup[] = [];
   private readonly flatSessions: DesktopFlatSessionsSource = new DesktopFlatSessionsSource();
+  private sidebarSessionLookupSource?: SessionListItem[];
+  private sidebarSessionLookup = new Map<string, SessionListItem>();
   @State private sidebarPanelMenuOpen: boolean = false;
   @State private scheduleLauncherHover: boolean = false;
   @State private scheduleLauncherFocus: boolean = false;
@@ -1882,7 +1879,7 @@ struct DesktopWorkspace {
       cached.scope === workspace.scope && cached.origin === workspace.origin && cached.sessionId.length > 0 &&
       cached.sessionId === this.directWorkspaceSelection &&
       (!this.localResumeRequestedSession || this.localResumeRequestedSession === cached.sessionId) &&
-      this.canShowLocalWorkspaceResumeSnapshot(cached);
+      (cached === this.seedRetained ? this.canKeepWorkbenchSeed(cached) : this.canShowLocalWorkspaceResumeSnapshot(cached));
   }
 
   /**
@@ -1895,11 +1892,18 @@ struct DesktopWorkspace {
    */
   private workbenchSeedSnapshot(): DesktopWorkspaceResumeSnapshot | undefined {
     if (!this.ready) {
+      const painted = this.seedRetained;
+      if (painted !== undefined && this.isPublishingSameWorkbench(painted) && this.canKeepWorkbenchSeed(painted)) {
+        return painted;
+      }
       const direct = this.directWorkspacePreview;
       const cached = this.localWorkspaceResume;
       if (direct !== undefined && this.canShowDirectWorkspaceRead()) {
-        this.seedRetained = cached !== undefined && this.keepCachedDirectWorkspaceConversation(direct, cached) ?
-          cached : direct;
+        // A workspace-only read must not erase the already painted conversation
+        // if the bound local Host is still restoring that exact session.
+        const previous = cached ?? painted;
+        this.seedRetained = previous !== undefined && this.keepCachedDirectWorkspaceConversation(direct, previous) ?
+          previous : direct;
       } else if (cached !== undefined && this.canShowLocalWorkspaceResume()) {
         this.seedRetained = cached;
       }
@@ -2465,10 +2469,7 @@ struct DesktopWorkspace {
     return target.length > 0 && !this.workbenchSeedOwns(target) ? this.selectedSessionDirectory : '';
   }
 
-  /** Sidebar sections built from the seed, shaped like the host list sections. */
-  private seedSidebarSections(): DesktopSidebarDisplaySection[] {
-    const seed = this.workbenchSeedModel();
-    if (seed === undefined) { return []; }
+  private seedSidebarGroups(seed: DesktopWorkbenchSeed): DesktopWorkspaceGroup[] {
     if (this.seedGroupsCache === undefined || this.seedGroupsSource !== seed) {
       const built: DesktopWorkspaceGroup[] = [];
       for (const group of seed.groups) {
@@ -2479,11 +2480,13 @@ struct DesktopWorkspace {
       this.seedGroupsCache = built;
       this.seedGroupsSource = seed;
     }
-    return desktopSidebarSections(this.seedGroupsCache, this.sidebarGrouping, this.seedExpandedWorkspaces(seed), false)
-      .map((section: DesktopSidebarSection): DesktopSidebarDisplaySection => ({
-        group: section.group, depth: section.depth, header: section.header,
-        rows: section.header ? [] : section.group.sessions, hidden: 0, hasOverflow: false
-      }));
+    return this.seedGroupsCache;
+  }
+
+  private seedSidebarSections(): DesktopSidebarSection[] {
+    const seed = this.workbenchSeedModel();
+    return seed === undefined ? [] :
+      desktopSidebarSections(this.seedSidebarGroups(seed), this.sidebarGrouping, this.seedExpandedWorkspaces(seed), false);
   }
 
   private seedExpandedWorkspaces(seed: DesktopWorkbenchSeed): string[] {
@@ -7389,22 +7392,43 @@ struct DesktopWorkspace {
     ];
   }
 
-  private displaySidebarSections(): DesktopSidebarDisplaySection[] {
-    return this.sidebarSections().map((section: DesktopSidebarSection): DesktopSidebarDisplaySection => {
-      const rows = section.header ? [] : this.visibleSidebarSessions(section.group);
-      return { group: section.group, depth: section.depth, header: section.header, rows: rows,
-        hidden: section.group.sessions.length - rows.length,
-        hasOverflow: !section.header && this.showSidebarOverflow(section.group) };
-    });
+  private sidebarSectionKey(section: DesktopSidebarSection): string {
+    return JSON.stringify([section.group.id, section.depth, section.header]);
   }
 
-  private sidebarSectionKey(section: DesktopSidebarDisplaySection): string {
-    const group = section.group;
-    const title = typeof group.title === 'string' ? group.title : '';
-    const rows = section.rows.map((session: SessionListItem): string =>
-      JSON.stringify([session.id, session.title, session.running, session.updatedAt, session.blank,
-        this.pinned.includes(session.id), this.archivedIds.has(session.id)]));
-    return JSON.stringify([section.depth, section.header, group.id, title, section.hidden, section.hasOverflow, ...rows]);
+  // A retained ListItem reads from the current owner, including after the seed
+  // list hands off to the live list. The stable key never freezes either object.
+  private sidebarSectionGroup(section: DesktopSidebarSection): DesktopWorkspaceGroup {
+    if (this.ready) {
+      return this.visibleGroups.find((group: DesktopWorkspaceGroup): boolean => group.id === section.group.id) ??
+        section.group;
+    }
+    const seed = this.workbenchSeedModel();
+    return seed === undefined ? section.group :
+      this.seedSidebarGroups(seed).find((group: DesktopWorkspaceGroup): boolean => group.id === section.group.id) ??
+      section.group;
+  }
+
+  private sidebarSectionSessions(section: DesktopSidebarSection): SessionListItem[] {
+    const group = this.sidebarSectionGroup(section);
+    return this.ready ? this.visibleSidebarSessions(group) : group.sessions;
+  }
+
+  private sidebarLiveSession(original: SessionListItem): SessionListItem {
+    if (!this.ready) { return original; }
+    const sessions = this.sessionSummaries;
+    if (this.sidebarSessionLookupSource !== sessions) {
+      const lookup = new Map<string, SessionListItem>();
+      for (const session of sessions) { lookup.set(session.id, session); }
+      this.sidebarSessionLookup = lookup;
+      this.sidebarSessionLookupSource = sessions;
+    }
+    return this.sidebarSessionLookup.get(original.id) ?? original;
+  }
+
+  private sidebarLiveWorkspace(original: DesktopWorkspaceGroup): DesktopWorkspaceGroup {
+    return this.ready ? this.visibleGroups.find((group: DesktopWorkspaceGroup): boolean => group.id === original.id) ??
+      original : original;
   }
 
   private markSidebarVisible(ready: boolean): void {
@@ -7812,14 +7836,14 @@ struct DesktopWorkspace {
           Image($r('app.media.dsh_sidebar_workspace_arrow')).width(10).height(10).supportSvg2(true)
             .fillColor($r('sys.color.font_tertiary')).draggable(false).accessibilityLevel('no')
             .rotate({ angle: this.workspaceExpanded(group.id) ? 90 : 0 })
-          Text(group.title).fontSize(14).fontFamily(this.typography.textFamily).fontColor($r('sys.color.font_primary'))
+          Text(this.sidebarLiveWorkspace(group).title).fontSize(14).fontFamily(this.typography.textFamily).fontColor($r('sys.color.font_primary'))
             .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         }
         .width('100%')
       }
       .layoutWeight(1).height(34).padding({ left: 8, right: 4 }).borderRadius(8)
       .key(this.sidebarRowBodyId(true, group.id)).id(this.sidebarRowBodyId(true, group.id))
-      .backgroundColor(Color.Transparent).focusOnTouch(false).accessibilityText(this.accessibilityLabel(group.title))
+      .backgroundColor(Color.Transparent).focusOnTouch(false).accessibilityText(this.accessibilityLabel(this.sidebarLiveWorkspace(group).title))
       .onHover((hovered: boolean): void => { if (hovered && group.id) { this.requestSessionRowAccess(); } })
       .onFocus((): void => { this.workspaceRowFocus(group.id, true); })
       .onBlur((): void => { this.workspaceRowFocus(group.id, false); })
@@ -7851,7 +7875,7 @@ struct DesktopWorkspace {
       })
       if (group.id) {
         this.RowMenu(group, desktopWorkspaceActionName(this.menuLabels().workspaceActions,
-          this.accessibilityLabel(group.title)))
+          this.accessibilityLabel(this.sidebarLiveWorkspace(group).title)))
         Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
           Image($r('app.media.dsh_sidebar_workspace_new_chat')).width(14).height(14).supportSvg2(true)
             .draggable(false).accessibilityLevel('no')
@@ -7860,7 +7884,7 @@ struct DesktopWorkspace {
           .focusOnTouch(false).enabled(this.canStartNewSession())
           .accessibilityStateDescription(this.newSessionEntryState())
           .accessibilityText(desktopWorkspaceActionName(this.menuLabels().createInWorkspace,
-            this.accessibilityLabel(group.title)))
+            this.accessibilityLabel(this.sidebarLiveWorkspace(group).title)))
           .onClick((): void => { this.newSession(group.id); })
           .onFocus((): void => { this.workspaceRowFocus(group.id, true); })
           .onBlur((): void => { this.workspaceRowFocus(group.id, false); })
@@ -8034,7 +8058,7 @@ struct DesktopWorkspace {
         case DesktopSidebarPending.PLAN_REVIEW: return $r('app.string.desktop_sidebar_pending_plan');
       }
     }
-    return this.sidebarSessionTime(session);
+    return this.sidebarSessionTime(this.sidebarLiveSession(session));
   }
 
   private sidebarSessionDescription(session: SessionListItem, archived: boolean): string {
@@ -8065,7 +8089,7 @@ struct DesktopWorkspace {
       if (!archived && !session.blank) {
         if (this.sidebarPending.has(session.id)) {
           Circle().width(7).height(7).fill($r('sys.color.warning')).key('desktopSessionPending-' + session.id)
-        } else if (session.running || this.runningSidebarChildren.has(session.id)) {
+        } else if (this.sidebarLiveSession(session).running || this.runningSidebarChildren.has(session.id)) {
           LoadingProgress().width(13).height(13).color($r('sys.color.brand')).key('desktopSessionRunning-' + session.id)
         } else if (this.unreadSession(session.id) !== undefined) {
           Circle().width(7).height(7).fill(this.unreadSession(session.id)?.failed === true ?
@@ -8093,12 +8117,12 @@ struct DesktopWorkspace {
       Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
         Row({ space: 6 }) {
           this.SidebarSessionDot(session, archived)
-          Text(this.sessionLabel(session)).fontSize(14).fontFamily(this.typography.textFamily).fontColor(archived ?
+          Text(this.sessionLabel(this.sidebarLiveSession(session))).fontSize(14).fontFamily(this.typography.textFamily).fontColor(archived ?
             $r('sys.color.font_tertiary') : $r('sys.color.font_primary'))
             .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
             .parallelGesture(TapGesture({ count: 2 }).onAction((event: GestureEvent): void => {
               if (!session.blank && !this.seedRow(session.id) && !this.sidebarRowClickBlocked(false, session.id, event)) {
-                this.showRename(session.id, false, sessionListStoredTitle(session));
+                this.showRename(session.id, false, sessionListStoredTitle(this.sidebarLiveSession(session)));
               }
             }))
           if (this.sessionRowReveal(session, archived).showResting) {
@@ -8117,7 +8141,7 @@ struct DesktopWorkspace {
       .layoutWeight(1).height(32).padding({ left: 10, right: 4 }).borderRadius(8)
       .key(this.sidebarRowBodyId(false, session.id)).id(this.sidebarRowBodyId(false, session.id))
       .backgroundColor(Color.Transparent).focusOnTouch(false)
-      .accessibilityText(this.accessibilityLabel(this.sessionLabel(session)))
+      .accessibilityText(this.accessibilityLabel(this.sessionLabel(this.sidebarLiveSession(session))))
       .accessibilityDescription(this.sidebarSessionDescription(session, archived))
       .accessibilitySelected(this.sessionId === session.id || this.seedRowSelected(session.id))
       .onFocus((): void => { if (!session.blank) { this.sessionRowFocus(session.id, true); } })
@@ -8172,7 +8196,7 @@ struct DesktopWorkspace {
         .backgroundColor(Color.Transparent).focusOnTouch(false).enabled(!this.workspaceBusy)
         .visibility(this.sessionRowReveal(session, archived).showMenu ? Visibility.Visible : Visibility.None)
         .accessibilityText(desktopWorkspaceActionName(this.menuLabels().sessionActions,
-          this.accessibilityLabel(this.sessionLabel(session))))
+          this.accessibilityLabel(this.sessionLabel(this.sidebarLiveSession(session)))))
         .onFocus((): void => { this.sessionRowFocus(session.id, true); })
         .onBlur((): void => { this.sessionRowFocus(session.id, false); })
         .onClick((): void => { this.toggleSidebarRowMenu(false, session.id); })
@@ -8344,12 +8368,11 @@ struct DesktopWorkspace {
           .focusOnTouch(false).accessibilityText('视图选项').enabled(this.ready)
           .bindMenu(this.SidebarViewMenu, desktopMenuOptions(Placement.BottomRight))
         this.WorkspaceSearchButton()
-        // The WebUI registers the directory flow only while the host grants it,
-        // so the Add affordance itself is absent — not merely inert — without it.
-        if (this.directoryAccessGranted) {
+        Row() {
           this.IconButton($r('sys.symbol.plus'), $r('app.string.desktop_experiment_add_workspace'),
             (): void => { this.addWorkspace(); })
-        }
+        }.width(32).height(32).enabled(this.directoryAccessGranted)
+          .visibility(this.directoryAccessGranted ? Visibility.Visible : Visibility.Hidden)
       }
       .width('100%').padding({ left: 8 }).margin({ top: 14 })
     }
@@ -8370,7 +8393,7 @@ struct DesktopWorkspace {
             ListItem() { this.SessionRow('', 0, row.session, row.archived) }
           }, (row: DesktopFlatSessionRow): string => row.key)
         } else {
-          this.SidebarSectionRows(this.ready ? this.displaySidebarSections() : this.seedSidebarSections())
+          this.SidebarSectionRows(this.ready ? this.sidebarSections() : this.seedSidebarSections())
         }
         if (this.ready && this.visibleGroups.length === 0) {
           ListItem() {
@@ -8409,31 +8432,32 @@ struct DesktopWorkspace {
 
   /** The section body is shared: the host list and the seed list render through it. */
   @Builder
-  private SidebarSectionRows(sections: DesktopSidebarDisplaySection[]) {
-    ForEach(sections, (section: DesktopSidebarDisplaySection): void => {
+  private SidebarSectionRows(sections: DesktopSidebarSection[]) {
+    ForEach(sections, (section: DesktopSidebarSection): void => {
       if (section.header) {
-        ListItem() { this.WorkspaceRow(section.group, section.depth) }
+        ListItem() { this.WorkspaceRow(this.sidebarSectionGroup(section), section.depth) }
           .onAppear((): void => { this.noteSeedWorkspaceFrame(); this.markSidebarVisible(true); })
       } else {
-        ForEach(section.rows, (session: SessionListItem): void => {
+        ForEach(this.sidebarSectionSessions(section), (session: SessionListItem): void => {
           ListItem() {
             this.SessionRow(section.group.id, section.depth, session, this.archivedIds.has(session.id))
           }
         }, (session: SessionListItem): string => session.id)
-        if (section.hasOverflow) {
+        if (this.ready && this.showSidebarOverflow(this.sidebarSectionGroup(section))) {
           ListItem() {
-            Button(section.hidden > 0 ? $r('app.string.desktop_sidebar_show_more', section.hidden) :
+            Button(this.sidebarHiddenCount(this.sidebarSectionGroup(section)) > 0 ?
+              $r('app.string.desktop_sidebar_show_more', this.sidebarHiddenCount(this.sidebarSectionGroup(section))) :
               $r('app.string.desktop_sidebar_show_less'), { buttonStyle: ButtonStyleMode.TEXTUAL })
               .key('desktopSidebarOverflow-' + section.group.id).width('100%').height(30)
               .padding({ left: 24 + Math.min(7, section.depth) * 12, right: 8 }).align(Alignment.Start)
               .fontSize(12).fontColor($r('sys.color.font_secondary')).focusOnTouch(false)
-              .onClick((): void => { this.toggleSidebarOverflow(section.group); })
+              .onClick((): void => { this.toggleSidebarOverflow(this.sidebarSectionGroup(section)); })
               .onAreaChange((_, area: Area): void => { this.sidebarOverflowBounds.set(section.group.id, area); })
               .onDisAppear((): void => { this.sidebarOverflowBounds.delete(section.group.id); })
           }
         }
       }
-    }, (section: DesktopSidebarDisplaySection): string => this.sidebarSectionKey(section))
+    }, (section: DesktopSidebarSection): string => this.sidebarSectionKey(section))
   }
 
   @Builder
