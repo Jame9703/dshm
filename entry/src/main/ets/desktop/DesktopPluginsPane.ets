@@ -1156,12 +1156,16 @@ export struct DesktopPluginsPane {
     const value = getRecord(result.value, 'result') ?? result.value;
     const outcome: RpcResult = { ok: result.ok, value: value, error: result.error };
     const problem = desktopHostProblem(outcome);
+    const application = getString(value, 'application');
+    const diagnostic = result.ok && application === 'failed'
+      ? (getString(getRecord(value, 'error'), 'diagnostic') ?? '').trim() : '';
     await this.refresh();
     if (!this.active) { return; }
     this.operationCompatibility = desktopPluginCompatibility(outcome, false);
-    this.status = problem || (getString(value, 'application') === 'restart-required' ?
-      '已保存，重启核心后生效' : '操作已完成');
-    if (activate && !problem && getString(value, 'application') !== 'restart-required') {
+    this.status = diagnostic
+      ? this.marketText($r('app.string.desktop_plugin_maintenance_failed')) + '\n' + diagnostic
+      : problem || (application === 'restart-required' ? '已保存，重启核心后生效' : '操作已完成');
+    if (activate && !problem && application !== 'restart-required') {
       this.activationBundle = activate;
       this.updateActivation();
     }
@@ -3562,7 +3566,9 @@ export struct DesktopPluginsPane {
       if (this.operationCompatibility !== undefined) {
         DesktopPluginCompatibilityNotice({ problem: this.operationCompatibility })
       } else if (this.status) {
-        Text(this.status).key('desktopPluginOperationStatus').fontSize(13).fontColor($r('sys.color.font_secondary')).width('100%')
+        Text(this.status).key('desktopPluginOperationStatus').fontSize(13).fontColor($r('sys.color.font_secondary'))
+          .width('100%').maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis })
+          .copyOption(CopyOptions.LocalDevice).wordBreak(WordBreak.BREAK_ALL)
       }
       Scroll(this.pageScroller) {
         Column({ space: 8 }) {
