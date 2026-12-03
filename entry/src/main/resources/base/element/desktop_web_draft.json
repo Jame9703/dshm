@@ -1,0 +1,8 @@
+{
+  "string": [
+    { "name": "desktop_web_draft_title", "value": "切换到原生工作台？" },
+    { "name": "desktop_web_draft_message", "value": "WebUI 中的草稿不会带入原生工作台。未保存的内容可能丢失。" },
+    { "name": "desktop_web_draft_cancel", "value": "留在 WebUI" },
+    { "name": "desktop_web_draft_continue", "value": "继续切换" }
+  ]
+}

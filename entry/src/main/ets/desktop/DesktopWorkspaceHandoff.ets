@@ -129,6 +129,7 @@ function readCordisLocation(value?: Object): DesktopCordisNativeLocation | undef
 export interface DesktopWebContext {
   appearance: string;
   destination?: DesktopNativeDestination;
+  hasDraft?: boolean;
 }
 
 function readPluginLocation(value?: Object): DesktopPluginLocation | undefined {
@@ -246,13 +247,15 @@ export function readDesktopNativeDestination(value: string): DesktopNativeDestin
 export function readDesktopWebContext(value: string, host: string): DesktopWebContext {
   const decoded = parseJson(value);
   const raw = typeof decoded === 'string' ? parseJson(decoded) : decoded;
+  const draftFlag = getField(raw, 'hasDraft');
+  const hasDraft = typeof draftFlag === 'boolean' ? draftFlag : undefined;
   const preference = getString(raw, 'appearance');
   const appearance = preference === 'light' || preference === 'dark' ? preference : 'system';
   const plugin = readPluginLocation(getRecord(raw, 'plugin'));
   const cordis = readCordisLocation(getRecord(raw, 'cordis'));
   const settings = desktopNativeSettingsSection(getString(raw, 'settings') ?? '');
   const schedule = readScheduleLocation(getRecord(raw, 'schedule'));
-  const fallback: DesktopWebContext = { appearance: appearance };
+  const fallback: DesktopWebContext = { appearance: appearance, hasDraft: hasDraft };
   const terminalShell = desktopTerminalShellHint(getString(raw, 'terminalShell'));
   if (plugin !== undefined || cordis !== undefined || settings || schedule !== undefined || terminalShell !== undefined) {
     fallback.destination = { host: host, sessionId: '', parentId: '', mode: '', plugin: plugin, cordis: cordis,
@@ -281,7 +284,7 @@ export function readDesktopWebContext(value: string, host: string): DesktopWebCo
   if (cordis !== undefined) { destination.cordis = cordis; }
   if (settings) { destination.settings = settings; }
   if (schedule !== undefined) { destination.schedule = schedule; }
-  return { appearance: appearance, destination: destination };
+  return { appearance: appearance, destination: destination, hasDraft: hasDraft };
 }
 
 export function buildDesktopWebContextScript(page: string): string {
@@ -332,8 +335,15 @@ export function buildDesktopWebContextScript(page: string): string {
     "  }\n" +
     "  var settings = " + desktopWebSettingsMarkerScript() + ";\n" +
     "  var schedule = " + desktopWebScheduleLocationScript() + ";\n" +
+    "  var hasDraft = Array.from(document.querySelectorAll('[data-composer-seat]')).some(seat => {\n" +
+    "    if (!seat.getClientRects().length) return false;\n" +
+    "    var input = seat.querySelector('[data-composer-input]');\n" +
+    "    return !!input && input.getClientRects().length > 0 &&\n" +
+    "      (input.textContent.replace(/[\\u200B\\uFEFF]/g, '').trim().length > 0 ||\n" +
+    "       !!input.querySelector('[data-composer-chip],[data-composer-quote],[data-composer-text-ref]'));\n" +
+    "  });\n" +
     "  return JSON.stringify({ appearance: document.documentElement.getAttribute('data-ds-theme-source'), " +
-    "selection, plugin, cordis, ancestors, settings, schedule, terminalShell });\n" +
+    "hasDraft, selection, plugin, cordis, ancestors, settings, schedule, terminalShell });\n" +
     "})()";
 }
 

@@ -4,7 +4,7 @@
 
 | WebUI 入口 | 原生工作台入口 | 有意留在 Web / 当前边界 |
 |---|---|---|
-| 设置：通用、模型、Agent 预设、插件、账号、远程连接、云同步 | 侧栏或左下角菜单的「设置」打开原生设置浮层；分区按 handoff 表对应：`general`→`settings.general`、`models`→`settings.models`、`agent-presets`→`settings.presets`、`plugins`→`settings.plugins`、`account`→`account`、`remote-connection`→`remote-connection`、`dshm-cloud-sync`→`dshm-cloud-sync` | 原生与 WebUI 互跳时保留当前分区；映射表之外的设置分区不在原生深链范围内，仍在 WebUI 兼容模式中使用 |
+| 设置：通用、模型、Agent 预设、插件、账号、远程连接、云同步 | 侧栏或左下角菜单的「设置」打开原生设置浮层；分区按 handoff 表对应：`general`→`settings.general`、`models`→`settings.models`、`agent-presets`→`settings.presets`、`plugins`→`settings.plugins`、`account`→`account`、`remote-connection`→`remote-connection`、`dshm-cloud-sync`→`dshm-cloud-sync` | 原生设置标题栏的「在 WebUI 打开」直达当前已映射分区。原生与 WebUI 互跳时保留当前分区。映射表之外的设置分区仍在 WebUI 兼容模式中使用 |
 | 账号：登录 / 退出、首次引导、余额与通知 | 左下角账号菜单直接登录或退出；原生引导、余额显示与账号通知 | 更多账号信息、用量与充值走系统浏览器；反馈问卷也由系统浏览器打开 |
 | 插件与客户端槽位：列表、包、运行条目和市场 | 侧栏与设置里的「插件」进入原生管理页；已支持的列表、详情与市场位置随切换保留 | 依赖 React 自定义界面的插件由 WebUI 渲染。需要在 Web 完成的 Cordis 操作提供对应入口 |
 | 自动化任务 / 计划任务 | 原生任务页，按筛选、搜索、任务与投递记录定位 | 需要 Web 的任务界面通过 WebUI 兼容模式打开，筛选、查询、任务与记录位置随 handoff 保留 |
@@ -15,7 +15,7 @@
 
 - 从工作台切到 WebUI 时，若当前会话有草稿文字、引用、附件或正在等待的发送，先弹确认「切换到 WebUI？」：草稿不会带入 WebUI；已保存的草稿可回原生工作台继续；未保存的内容可能丢失，附件可能需要重新添加；仍在等待的发送会在切换后取消。
 - 选「留在原生工作台」取消切换，选「继续切换」才导航；页面、宿主或会话在确认期间发生变化时也会放弃切换。
-- 从 WebUI 回工作台时，handoff 恢复会话、子会话地址、插件 / 任务 / 设置位置；草稿仍按会话分开保存，不跨界面自动合并。
+- 从 WebUI 回工作台时，当前编辑器存在文字或结构化引用时先提示。选择「留在 WebUI」可以继续编辑，选择「继续切换」才导航。会话、子会话地址、插件、任务和设置位置仍随切换恢复。草稿按各界面的会话分别保存。
 
 ## 范围说明
 

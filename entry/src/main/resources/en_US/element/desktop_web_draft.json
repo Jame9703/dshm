@@ -1,0 +1,8 @@
+{
+  "string": [
+    { "name": "desktop_web_draft_title", "value": "Switch to the native workspace?" },
+    { "name": "desktop_web_draft_message", "value": "Your WebUI draft will stay in WebUI. Unsaved content may be lost." },
+    { "name": "desktop_web_draft_cancel", "value": "Stay in WebUI" },
+    { "name": "desktop_web_draft_continue", "value": "Switch workspace" }
+  ]
+}

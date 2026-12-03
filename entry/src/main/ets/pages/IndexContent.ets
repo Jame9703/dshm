@@ -2739,13 +2739,17 @@ export struct IndexContent {
           Row() {
             Text($r('app.string.desktop_workspace_settings')).fontSize(16).lineHeight(24).fontWeight(FontWeight.Medium)
               .fontColor($r('sys.color.font_primary')).margin({ top: 22 }).maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-            Blank()
+              .textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1).constraintSize({ minWidth: 0 })
             if (this.onOpenWebSettingsSection !== undefined && desktopWebSettingsSection(this.nav.settingsSection)) {
               Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-                Image($r('app.media.dsh_browser_globe_outline')).width(14).height(14).supportSvg2(true)
-                  .draggable(false).accessibilityLevel('no')
-              }.width(28).height(28).margin({ top: 20, right: 4 }).padding(0).borderRadius(8)
+                Row({ space: 6 }) {
+                  Image($r('app.media.dsh_browser_globe_outline')).width(14).height(14).supportSvg2(true)
+                    .draggable(false).accessibilityLevel('no')
+                  Text($r('app.string.desktop_settings_open_web_label')).fontSize(12).lineHeight(18)
+                    .fontColor($r('sys.color.font_primary')).maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis }).accessibilityLevel('no')
+                }
+              }.height(32).margin({ top: 18, right: 8 }).padding({ left: 8, right: 8 }).borderRadius(8)
                 .focusOnTouch(false).key('desktopSettingsOpenWeb')
                 .accessibilityText($r('app.string.desktop_settings_open_web_section'))
                 .onClick((): void => { this.onOpenWebSettingsSection?.(this.nav.settingsSection); })

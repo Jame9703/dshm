@@ -30,7 +30,8 @@
  * 与关于对话框同改为 DSHM，关于版本直接显示当前运行的 dsh 核心版本。
  */
 
-import { DESKTOP_WORKSPACE_PAGE, setDesktopWorkspaceEnabled } from '../desktop/DesktopWorkspacePreference';
+import { DESKTOP_WORKSPACE_PAGE, desktopWorkspaceAppearance, desktopWorkspaceEnabled,
+  setDesktopWorkspaceEnabled } from '../desktop/DesktopWorkspacePreference';
 import { buildDesktopCordisPanelScript, buildDesktopPluginDetailScript, buildDesktopPluginViewScript, buildDesktopScheduleViewScript,
   buildDesktopSettingsViewScript, buildDesktopTerminalShellScript, buildDesktopWebContextScript,
   buildDesktopWorkspaceSessionScript, readDesktopWebContext, readDesktopWebDestination } from '../desktop/DesktopWorkspaceHandoff';
@@ -7845,27 +7846,60 @@ struct WebApp {
   }
 
   private async openDesktopWorkspace(): Promise<void> {
-    if (this.desktopWorkspaceSwitching) {
-      return;
-    }
+    if (this.desktopWorkspaceSwitching || !this.startupPageActive) { return; }
     this.desktopWorkspaceSwitching = true;
     const ui = this.getUIContext();
+    const context = ui.getHostContext();
+    const host = this.launchUrl;
+    const document = this.desktopWebDocument;
+    const ready = this.currentDesktopWebDocument(host, document);
+    const stillCurrent = (): boolean => this.startupPageActive && host === this.launchUrl &&
+      document === this.desktopWebDocument && (!ready || this.currentDesktopWebDocument(host, document));
+    let restorePreference = false;
+    let oldEnabled = false;
+    let oldAppearance = 'system';
     try {
-      const context = ui.getHostContext();
       if (context === undefined) {
         throw new Error('工作台设置不可用');
       }
-      const host = this.launchUrl;
-      const document = this.desktopWebDocument;
       const snapshot = await this.desktopWorkspaceContext(host, document);
+      if (!stillCurrent()) { return; }
+      if (ready && snapshot.hasDraft === undefined) {
+        throw new Error('WebUI 状态已变更');
+      }
+      if (snapshot.hasDraft) {
+        try {
+          const result = await ui.getPromptAction().showDialog({
+            title: $r('app.string.desktop_web_draft_title'),
+            message: $r('app.string.desktop_web_draft_message'),
+            buttons: [
+              { text: $r('app.string.desktop_web_draft_cancel'), color: $r('sys.color.font_primary'), primary: true },
+              { text: $r('app.string.desktop_web_draft_continue'), color: $r('sys.color.brand') }
+            ]
+          });
+          if (result.index !== 1 || !stillCurrent()) { return; }
+        } catch (_) {
+          return;
+        }
+      }
+      oldEnabled = desktopWorkspaceEnabled(context);
+      oldAppearance = desktopWorkspaceAppearance(context);
+      restorePreference = true;
       await setDesktopWorkspaceEnabled(context, true, snapshot.appearance);
-      this.desktopNativeHandoff = snapshot.destination !== undefined && this.currentDesktopWebDocument(host, document) ?
+      if (!stillCurrent()) { throw new Error('WebUI 状态已变更'); }
+      this.desktopNativeHandoff = snapshot.destination !== undefined && ready ?
         JSON.stringify(snapshot.destination) : '';
       await ui.getRouter().replaceUrl({ url: DESKTOP_WORKSPACE_PAGE });
     } catch (_) {
       this.desktopNativeHandoff = '';
+      if (restorePreference && context !== undefined) {
+        await setDesktopWorkspaceEnabled(context, oldEnabled, oldAppearance).catch((): void => {});
+      }
+      if (this.startupPageActive) {
+        ui.getPromptAction().showToast({ message: $r('app.string.desktop_experiment_switch_failed') });
+      }
+    } finally {
       this.desktopWorkspaceSwitching = false;
-      ui.getPromptAction().showToast({ message: $r('app.string.desktop_experiment_switch_failed') });
     }
   }
 

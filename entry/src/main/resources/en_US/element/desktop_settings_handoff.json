@@ -1,5 +1,6 @@
 {
   "string": [
-    { "name": "desktop_settings_open_web_section", "value": "Open this settings section in WebUI" }
+    { "name": "desktop_settings_open_web_section", "value": "Open this settings section in WebUI" },
+    { "name": "desktop_settings_open_web_label", "value": "Open in WebUI" }
   ]
 }
