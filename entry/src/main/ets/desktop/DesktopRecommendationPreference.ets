@@ -1,5 +1,16 @@
 import { KeyCode } from '@kit.InputKit';
+import { StartupFrameCallback } from '../common/DesktopStartup';
 import { desktopMenuOptions } from './DesktopMenuOptions';
+
+const DETAILS_BUTTON_ID: string = 'desktopRecommendationsInfo';
+const DETAILS_POPUP_ID: string = 'desktopRecommendationsDetailsPopup';
+
+interface RecommendationDetails {
+  id: number;
+  keyboardActive: boolean;
+  returnFocus: boolean;
+  buttonHandled: boolean;
+}
 
 @Component
 export struct DesktopRecommendationPreference {
@@ -9,35 +20,155 @@ export struct DesktopRecommendationPreference {
   @Prop toggleEpoch: number = 0;
   onChoose: (next: boolean) => void = (_next: boolean): void => {};
   @State private detailsOpen: boolean = false;
-  private detailsPinned: boolean = false;
+  @State private detailsPinned: boolean = false;
   private detailsTimer: number = -1;
+  private detailsLifetime: number = 0;
+  private details?: RecommendationDetails;
+  @State private detailsPopupFocusable: boolean = false;
+  private buttonFocused: boolean = false;
 
-  aboutToDisappear(): void { this.closeDetails(); }
-
-  private closeDetails(): void {
+  aboutToDisappear(): void {
+    this.detailsLifetime++;
     clearTimeout(this.detailsTimer);
     this.detailsTimer = -1;
+    const details = this.details;
+    this.details = undefined;
     this.detailsPinned = false;
     this.detailsOpen = false;
+    if (details !== undefined) { this.releaseKeyboard(details, false); }
   }
 
   private hoverDetails(hovered: boolean): void {
     if (!hovered) {
-      if (!this.detailsPinned) { this.closeDetails(); }
+      clearTimeout(this.detailsTimer);
+      this.detailsTimer = -1;
+      if (!this.detailsPinned) { this.detailsOpen = false; }
     } else if (!this.detailsOpen && this.detailsTimer < 0) {
       this.detailsTimer = setTimeout((): void => {
         this.detailsTimer = -1;
-        this.detailsOpen = true;
+        this.showDetails(false);
       }, 300);
     }
   }
 
   private toggleDetails(): void {
-    if (this.detailsPinned) { this.closeDetails(); return; }
+    if (this.detailsPinned && this.detailsOpen) {
+      this.detailsOpen = false;
+      return;
+    }
     clearTimeout(this.detailsTimer);
     this.detailsTimer = -1;
-    this.detailsPinned = true;
-    this.detailsOpen = true;
+    this.showDetails(true);
+  }
+
+  private showDetails(pinned: boolean): void {
+    if (!this.detailsOpen || this.details === undefined) {
+      if (this.details !== undefined) { this.releaseKeyboard(this.details, false); }
+      this.details = { id: ++this.detailsLifetime, keyboardActive: false, returnFocus: false, buttonHandled: false };
+    }
+    this.detailsPinned = pinned;
+    if (pinned) {
+      this.tryButtonFocusHandoff(this.details, 0);
+    } else {
+      this.detailsPopupFocusable = false;
+      this.detailsOpen = true;
+    }
+  }
+
+  private tryButtonFocusHandoff(details: RecommendationDetails, attempt: number): void {
+    try { this.getUIContext().getFocusController().activate(true, true); } catch (_) {}
+    this.requestFocus(DETAILS_BUTTON_ID);
+    this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
+      if (this.details !== details || !this.detailsPinned || details.id !== this.detailsLifetime) { return; }
+      if (this.buttonFocused) {
+        details.buttonHandled = true;
+        this.detailsPopupFocusable = false;
+        this.detailsOpen = true;
+        return;
+      }
+      if (attempt < 2) { this.tryButtonFocusHandoff(details, attempt + 1); return; }
+      details.buttonHandled = false;
+      this.detailsPopupFocusable = true;
+      this.detailsOpen = true;
+      this.acquireDetailsFocus(details, 0);
+    }));
+  }
+
+  private requestFocus(id: string): boolean {
+    try {
+      this.getUIContext().getFocusController().requestFocus(id);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  private acquireDetailsFocus(details: RecommendationDetails, attempt: number): void {
+    this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
+      if (this.details !== details || !this.detailsOpen || !this.detailsPinned || details.keyboardActive || details.buttonHandled) { return; }
+      if (!this.requestFocus(DETAILS_POPUP_ID)) {
+        if (attempt < 2) { this.acquireDetailsFocus(details, attempt + 1); }
+        return;
+      }
+      try {
+        this.getUIContext().getFocusController().activate(true, false);
+        details.keyboardActive = true;
+      } catch (_) {}
+    }));
+  }
+
+  private releaseKeyboard(details: RecommendationDetails, remainActive: boolean): void {
+    if (!details.keyboardActive) { return; }
+    details.keyboardActive = false;
+    try { this.getUIContext().getFocusController().activate(remainActive, true); } catch (_) {}
+  }
+
+  private finishDetails(details: RecommendationDetails): void {
+    if (this.details !== details) { return; }
+    this.details = undefined;
+    this.detailsOpen = false;
+    this.detailsPinned = false;
+    this.releaseKeyboard(details, details.returnFocus);
+    if (details.returnFocus) { this.returnFocusToTrigger(details, 0); }
+  }
+
+  private returnFocusToTrigger(details: RecommendationDetails, attempt: number): void {
+    this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
+      if (this.details !== undefined || this.detailsLifetime !== details.id) { return; }
+      if (!this.requestFocus(DETAILS_BUTTON_ID) && attempt < 2) {
+        this.returnFocusToTrigger(details, attempt + 1);
+      }
+    }));
+  }
+
+  private dismissDetailsOnEscape(event: KeyEvent): boolean {
+    const details = this.details;
+    if (event.type !== KeyType.Down || event.keyCode !== KeyCode.KEYCODE_ESCAPE ||
+        !this.detailsOpen || details === undefined) { return false; }
+    details.returnFocus = this.detailsPinned && !details.buttonHandled;
+    this.detailsOpen = false;
+    event.stopPropagation();
+    return true;
+  }
+
+  private detailsOptions(): CustomPopupOptions {
+    const details = this.details;
+    return {
+      builder: (): void => { this.Details(); }, placement: Placement.Bottom, targetSpace: 8, enableArrow: false, mask: false,
+      focusable: this.detailsPopupFocusable, autoCancel: true, systemMaterial: desktopMenuOptions(Placement.Bottom).systemMaterial,
+      onWillDismiss: (action: DismissPopupAction): void => {
+        if (details !== undefined && this.details === details) {
+          if (action.reason === DismissReason.TOUCH_OUTSIDE) { details.returnFocus = false; }
+          if (action.reason === DismissReason.PRESS_BACK && this.detailsOpen) { details.returnFocus = this.detailsPinned && !details.buttonHandled; }
+        }
+        action.dismiss();
+      },
+      onStateChange: (event: PopupStateChangeParam): void => {
+        if (details === undefined || this.details !== details) { return; }
+        if (event.isVisible) { if (!details.buttonHandled) { this.acquireDetailsFocus(details, 0); } }
+        else { this.finishDetails(details); }
+      }
+    };
   }
 
   @Builder
@@ -45,7 +176,10 @@ export struct DesktopRecommendationPreference {
     Column() {
       Text($r('app.string.desktop_recommendations_details')).key('desktopRecommendationsDetails')
         .fontSize(13).lineHeight(20).fontColor($r('sys.color.font_primary'))
-    }.constraintSize({ maxWidth: 300 }).padding(12).alignItems(HorizontalAlign.Start)
+    }
+    .id(DETAILS_POPUP_ID).key(DETAILS_POPUP_ID).focusable(true)
+    .onKeyPreIme((event: KeyEvent): boolean => this.dismissDetailsOnEscape(event))
+    .constraintSize({ maxWidth: 300 }).padding(12).alignItems(HorizontalAlign.Start)
   }
 
   @Builder
@@ -53,20 +187,17 @@ export struct DesktopRecommendationPreference {
     Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
       Image($r('app.media.dsh_file_search_info')).width(11).height(11).supportSvg2(true)
         .draggable(false).accessibilityLevel('no')
-    }.key('desktopRecommendationsInfo').width(20).height(20).padding(0).borderRadius(6)
+    }.key(DETAILS_BUTTON_ID).id(DETAILS_BUTTON_ID).width(20).height(20).padding(0).borderRadius(6)
       .accessibilityText($r('app.string.desktop_recommendations_details_label')).accessibilitySelected(this.detailsOpen)
       .onHover((hovered: boolean): void => { this.hoverDetails(hovered); })
+      .onFocus((): void => { this.buttonFocused = true; })
+      .onBlur((): void => {
+        this.buttonFocused = false;
+        if (this.details?.buttonHandled === true && this.detailsOpen) { this.detailsOpen = false; }
+      })
       .onClick((): void => { this.toggleDetails(); })
-      .onKeyEvent((event: KeyEvent): boolean => {
-        if (event.type !== KeyType.Down || event.keyCode !== KeyCode.KEYCODE_ESCAPE || !this.detailsOpen) { return false; }
-        this.closeDetails();
-        return true;
-      })
-      .bindPopup(this.detailsOpen, {
-        builder: this.Details(), placement: Placement.Bottom, targetSpace: 8, enableArrow: false, mask: false,
-        focusable: false, autoCancel: true, systemMaterial: desktopMenuOptions(Placement.Bottom).systemMaterial,
-        onStateChange: (event): void => { if (!event.isVisible) { this.closeDetails(); } }
-      })
+      .onKeyPreIme((event: KeyEvent): boolean => this.dismissDetailsOnEscape(event))
+      .bindPopup(this.detailsOpen, this.detailsOptions())
   }
 
   build() {
