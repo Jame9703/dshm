@@ -371,6 +371,12 @@ export struct SettingsGeneral {
   // 【ArkUI 约束】组件的 build() 只能有一个根节点 ⇒ 多段内容包进 Column
   build() {
     Column({ space: Sp.L }) {
+          // 桌面通用设置从新会话的默认权限开始，与随包 WebUI 的阅读顺序一致。
+          if (this.desktopShortcuts && this.permissionServed) {
+            DesktopPermissionDefault({ view: this.permissionView, writable: this.writable, loading: this.permissionLoading,
+              saving: this.permissionSaving, problem: this.permissionProblem,
+              onSelect: (id: string, acknowledged: boolean): void => { this.savePermission(id, acknowledged); } })
+          }
           /*
            * 语言（官方 General 段 order 0）：一次点击开原生沉浸菜单，取代
            * `locale.preference` 原来的 generic TEXT 编辑器（原始 id 自由输入）。
@@ -387,22 +393,8 @@ export struct SettingsGeneral {
           if (this.desktopShortcuts) {
             DesktopShortcutSettingsRow({ locale: this.shortcutLocale(), onOpen: this.onOpenShortcuts })
           }
-          /*
-           * 【权限模式：只读说明，不给假档位（E116）】
-           *
-           * 官方在这三个标签下提供可切换的预设（仅可查看 / 工作区内修改 / 完全权限），
-           * 但端侧**实测**：启用 `dsh-permission-presets` 会让整棵插件树启动失败——
-           * 它需要 `shell` 服务，而 shell 只能由 bash/pwsh 沙箱提供，两者在鸿蒙上没有对应物
-           * （无法创建进程，E15）。官方规则也写明"宿主没有权限组合时，选择器与设置行都不显示"。
-           *
-           * 于是这里既**不隐藏**（用户明确问过这三档，藏起来等于让他以为没有这个概念），
-           * 也**不给可点的假档位**：只读地说明当前生效的是什么、另外两档为什么不可选。
-           */
-          if (this.desktopShortcuts && this.permissionServed) {
-            DesktopPermissionDefault({ view: this.permissionView, writable: this.writable, loading: this.permissionLoading,
-              saving: this.permissionSaving, problem: this.permissionProblem,
-              onSelect: (id: string, acknowledged: boolean): void => { this.savePermission(id, acknowledged); } })
-          } else if (!this.desktopShortcuts) {
+          // 非桌面设置在原位置显示宿主报告的只读权限。
+          if (!this.desktopShortcuts) {
           Column({ space: 2 }) {
             Row({ space: Sp.XS }) {
               Text('权限模式')

@@ -1,5 +1,6 @@
 import { LengthMetrics } from '@kit.ArkUI';
 import { preferences } from '@kit.ArkData';
+import { KeyCode } from '@kit.InputKit';
 import { copyText } from 'platform';
 import { StartupFrameCallback } from '../common/DesktopStartup';
 import { DesktopPluginInstall } from './DesktopPluginInstall';
@@ -20,8 +21,12 @@ export struct DesktopPluginInstallDialog {
   @State private registryMenuOpen: boolean = false;
   private openRegistryAfterEdit: boolean = false;
   private registryAnchorEpoch: number = 0;
+  private inputComposing: boolean = false;
+  private compositionEscapeTime: number | undefined = undefined;
 
   aboutToAppear(): void {
+    this.inputComposing = false;
+    this.compositionEscapeTime = undefined;
     const context = this.getUIContext().getHostContext();
     let store: preferences.Preferences | undefined;
     let saved = '';
@@ -38,6 +43,24 @@ export struct DesktopPluginInstallDialog {
         store?.flush().catch((): void => {});
       } catch (_) {}
     });
+  }
+
+  private installPlainKey(event: KeyEvent): boolean {
+    return event.type === KeyType.Down && event.metaKey !== 1 && event.getModifierKeyState?.(['Ctrl']) !== true &&
+      event.getModifierKeyState?.(['Alt']) !== true && event.getModifierKeyState?.(['Shift']) !== true;
+  }
+
+  private installInputEscape(event: KeyEvent): boolean {
+    if (event.keyCode !== KeyCode.KEYCODE_ESCAPE || this.installer.phase !== 'idle' || this.registryMenuOpen) {
+      return false;
+    }
+    if (!this.installPlainKey(event)) { return false; }
+    // The IME can clear preview text before this same key reaches the dialog.
+    if (this.inputComposing) { this.compositionEscapeTime = event.timestamp; }
+    if (this.compositionEscapeTime === event.timestamp) { return false; }
+    event.stopPropagation();
+    this.onClose();
+    return true;
   }
 
   private phaseTitle(): Resource {
@@ -107,16 +130,24 @@ export struct DesktopPluginInstallDialog {
       .fontColor($r('sys.color.font_secondary'))
     TextInput({ text: this.installer.spec, placeholder: $r('app.string.desktop_plugin_install_placeholder') })
       .key('desktopPluginInstallSpec').width('100%').enabled(this.installer.phase !== 'checking')
-      .defaultFocus(this.installer.mirrorRecovery)
-      .onChange((value: string): void => { this.installer.spec = value; })
+      .defaultFocus(this.installer.phase === 'idle' || this.installer.mirrorRecovery)
+      .onChange((value: string, preview?: PreviewText): void => {
+        this.inputComposing = (preview?.value.length ?? 0) > 0;
+        this.installer.spec = value;
+      })
+      .onBlur((): void => { this.inputComposing = false; })
+      .onKeyPreIme((event: KeyEvent): boolean => this.installInputEscape(event))
       .onSubmit((): void => { this.installer.inspect(); })
     Row({ space: 8 }) {
       TextInput({ text: this.installer.registry, placeholder: this.installer.registryCustom ?
         $r('app.string.desktop_plugin_registry_placeholder') : $r('app.string.desktop_plugin_registry_default') })
         .key('desktopPluginInstallRegistry').layoutWeight(1).enabled(this.installer.phase !== 'checking')
-        .onChange((value: string): void => {
+        .onChange((value: string, preview?: PreviewText): void => {
+          this.inputComposing = (preview?.value.length ?? 0) > 0;
           if (value !== this.installer.registry) { this.installer.setRegistry(value); }
         })
+        .onBlur((): void => { this.inputComposing = false; })
+        .onKeyPreIme((event: KeyEvent): boolean => this.installInputEscape(event))
       Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
         Row({ space: 5 }) {
           Text(this.installer.registryCustom ? $r('app.string.desktop_plugin_registry_custom') :

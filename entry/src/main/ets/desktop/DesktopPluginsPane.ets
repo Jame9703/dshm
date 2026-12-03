@@ -63,6 +63,7 @@ const MARKET_BUNDLE: string = '@deepseek-ai/dsh-experimental-plugin-market-bundl
 const MARKET_TEXT_DELAY_MS: number = 250;
 const MARKET_VIEW_ID: string = 'desktopPluginsView';
 const MARKET_SOURCE_BUTTON_ID: string = 'desktopPluginDiscoverSource';
+const INSTALL_TRIGGER_ID: string = 'desktopPluginOpenInstall';
 const MARKET_SEARCH_ID: string = 'desktopPluginDiscoverSearch';
 const MARKET_LABELS_ID: string = 'desktopPluginDiscoverLabels';
 const MARKET_LABELS_FONT: Font = { size: 13, weight: FontWeight.Normal };
@@ -313,6 +314,8 @@ export struct DesktopPluginsPane {
   private installDialog: number = -1;
   private installOpening: boolean = false;
   private installClosing: boolean = false;
+  private installFocusGeneration: number = 0;
+  private installRestoreFocus: boolean = false;
   private connectorDialog: number = -1;
   private connectorOpening: boolean = false;
   private connectorClosing: boolean = false;
@@ -1039,7 +1042,7 @@ export struct DesktopPluginsPane {
   @Builder
   private InstallDialog() {
     DesktopPluginInstallDialog({ installer: this.installer, onClose: (): void => { this.dismissInstall(); },
-      onHide: (): void => { this.closeInstall(); },
+      onHide: (): void => { this.installRestoreFocus = true; this.closeInstall(); },
       onEnable: (): void => { this.enableInstalled(); } })
   }
 
@@ -1138,6 +1141,9 @@ export struct DesktopPluginsPane {
     market?: DesktopMarketInstallChoice): Promise<void> {
     if (!this.active || !this.canManageCatalog() || this.installOpening || this.installDialog >= 0 ||
       (!this.catalogLoaded && this.catalogBusy) || this.maintenance.phase === 'running') { return; }
+    const focusGeneration = ++this.installFocusGeneration;
+    const focusHost = this.host;
+    this.installRestoreFocus = false;
     this.installOpening = true;
     if (target === undefined) { this.installer.offer(spec, registry); }
     else { this.installer.installCatalogTarget(target); }
@@ -1150,7 +1156,10 @@ export struct DesktopPluginsPane {
         isModal: true, autoCancel: true, cornerRadius: 22, systemMaterial: material,
         backgroundColor: material === undefined ? $r('app.color.workspace_panel') : undefined,
         onWillDismiss: (action): void => {
-          if (this.active && !this.installClosing) { this.installer.cancel(); }
+          if (this.active && !this.installClosing) {
+            this.installRestoreFocus = true;
+            this.installer.cancel();
+          }
           this.installClosing = true;
           action.dismiss();
         },
@@ -1160,6 +1169,7 @@ export struct DesktopPluginsPane {
           this.installClosing = false;
           this.installer.closeInspection();
           this.updateActivation();
+          this.restoreInstallTrigger(focusGeneration, focusHost);
         }
       });
       if (!disappeared) {
@@ -1185,8 +1195,29 @@ export struct DesktopPluginsPane {
 
   private dismissInstall(): void {
     if (!this.active || this.installDialog < 0 || this.installClosing) { return; }
+    this.installRestoreFocus = true;
     this.installer.cancel();
     this.closeInstall();
+  }
+
+  private requestInstallTriggerFocus(generation: number, host: DesktopHostActions, attempt: number): void {
+    this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
+      if (!this.active || this.host !== host || this.installFocusGeneration !== generation ||
+        !this.installRestoreFocus || this.installDialog >= 0 || this.installOpening) { return; }
+      try {
+        this.getUIContext().getFocusController().requestFocus(INSTALL_TRIGGER_ID);
+        this.installRestoreFocus = false;
+      } catch (_) {
+        if (attempt < 2) { this.requestInstallTriggerFocus(generation, host, attempt + 1); }
+      }
+    }));
+  }
+
+  private restoreInstallTrigger(generation: number, host: DesktopHostActions | undefined): void {
+    if (!this.installRestoreFocus || host === undefined || !this.active || this.host !== host ||
+      this.installFocusGeneration !== generation || this.installer.phase === 'review' ||
+      this.installDialog >= 0 || this.installOpening) { return; }
+    this.requestInstallTriggerFocus(generation, host, 0);
   }
 
   private async enableInstalled(): Promise<void> {
@@ -3203,7 +3234,7 @@ export struct DesktopPluginsPane {
           Blank()
           if (this.canManageCatalog() && this.installer.phase !== 'idle') {
             Button($r('app.string.desktop_plugin_install_task'), { type: ButtonType.Normal, buttonStyle: ButtonStyleMode.NORMAL })
-              .height(34).borderRadius(8).padding({ left: 10, right: 10 }).key('desktopPluginOpenInstall')
+              .height(34).borderRadius(8).padding({ left: 10, right: 10 }).key(INSTALL_TRIGGER_ID).id(INSTALL_TRIGGER_ID)
               .enabled(!this.catalogBusy || this.catalogLoaded).onClick((): void => { this.openInstall(); })
           } else if (this.canManageCatalog() && this.tab === 'bundles') {
             DesktopPluginAddMenu({ host: this.host, canAdd: !this.catalogBusy || this.catalogLoaded,

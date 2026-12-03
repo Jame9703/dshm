@@ -123,7 +123,7 @@ export struct DesktopPluginAddMenu {
           Text($r('app.string.desktop_plugin_install_add')).fontSize(13).lineHeight(20)
             .fontColor($r('app.color.desktop_plugin_add_ink'))
         }
-      }.key('desktopPluginOpenInstall').height(32).padding({ left: 12, right: 12 })
+      }.key('desktopPluginOpenInstall').id('desktopPluginOpenInstall').height(32).padding({ left: 12, right: 12 })
         .backgroundColor($r('app.color.desktop_plugin_add_fill'))
         .borderRadius({ topLeft: 8, bottomLeft: 8, topRight: 0, bottomRight: 0 }).enabled(this.canAdd)
         .accessibilityText($r('app.string.desktop_plugin_install_add')).onClick((): void => { this.install(); })
