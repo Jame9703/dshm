@@ -47,6 +47,8 @@ add_dependencies(dshdirect dshdirect_zstd_payload)
 set_target_properties(dshdirect PROPERTIES SKIP_BUILD_RPATH TRUE)
 set_source_files_properties("${STORAGE_AUTHORITY_DIR}/DshAuthority.cpp" PROPERTIES COMPILE_OPTIONS "-fvisibility=hidden")
 target_include_directories(dshdirect PRIVATE direct/header "${STORAGE_AUTHORITY_DIR}")
+# Keep bounded cold-read decoding fast in Debug builds.
+set_property(SOURCE direct/DirectDurableZstd.cpp APPEND PROPERTY COMPILE_OPTIONS "$<$<CONFIG:Debug>:-O2>")
 target_link_options(dshdirect PRIVATE -Wl,--no-undefined)
 target_link_libraries(dshdirect PRIVATE libace_napi.z.so "${DIRECT_ZSTD_LIBRARY}")
 
