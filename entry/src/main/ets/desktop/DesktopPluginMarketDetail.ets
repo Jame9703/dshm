@@ -2,7 +2,7 @@ import { i18n } from '@kit.LocalizationKit';
 import { getArray, getBoolean, getRecord, getString } from 'connection';
 import { openExternalUrl } from 'platform';
 import { MarkdownRenderer } from '../view/MarkdownRenderer';
-import { DesktopHostActions, desktopHostProblem, desktopLocalizedText } from './DesktopHostActions';
+import { DesktopHostActions, desktopLocalizedText } from './DesktopHostActions';
 
 export const DESKTOP_MARKET_DETAIL_BACK_ID: string = 'desktopPluginMarketDetailBack';
 
@@ -144,7 +144,7 @@ export struct DesktopPluginMarketDetail {
     (_name: string, _version: string, _spec: string): void => {};
 
   @State private markdown: string = '';
-  @State private problem: string = '';
+  @State private problem: ResourceStr = '';
   @State private loading: boolean = false;
   private active: boolean = false;
   private epoch: number = 0;
@@ -198,7 +198,10 @@ export struct DesktopPluginMarketDetail {
     this.problem = '';
     this.loading = false;
     if (!this.active || !source || !name || !version) { return; }
-    if (this.host === undefined) { this.problem = '工作区尚未连接'; return; }
+    if (this.host === undefined) {
+      this.problem = $r('app.string.desktop_plugin_market_detail_host_unavailable');
+      return;
+    }
     this.loading = true;
     const options: Record<string, Object> = refresh ? { 'refresh': true } : {};
     const result = await this.host.call('pluginMarket/readEntryDetail', {
@@ -207,7 +210,7 @@ export struct DesktopPluginMarketDetail {
     if (!this.active || epoch !== this.epoch) { return; }
     this.loading = false;
     if (!result.ok) {
-      this.problem = desktopHostProblem(result) || '无法读取插件说明';
+      this.problem = result.error?.message || $r('app.string.desktop_plugin_document_failed');
     } else if (getString(result.value, 'status') === 'found') {
       this.markdown = getString(result.value, 'markdown') ?? '';
     }
@@ -218,17 +221,41 @@ export struct DesktopPluginMarketDetail {
       version.update && marketInstallable(version);
   }
 
-  private versionCaption(version: DesktopMarketDetailVersion): string {
-    const notes: string[] = [];
-    if (version.version === getString(this.entry, 'defaultVersion')) { notes.push('默认版本'); }
-    if (version.version === this.currentVersion()) { notes.push('已安装'); }
-    if (!version.compatible) {
-      if (version.exempted) { notes.push('已获兼容性豁免'); }
-      else if (version.requiredRuntime && version.runtime) {
-        notes.push(`要求 DSH ${version.requiredRuntime}，当前 ${version.runtime}`);
-      } else { notes.push('与当前运行环境不兼容'); }
+  private versionNotes(row: DesktopMarketDetailVersion): Resource[] {
+    const notes: Resource[] = [];
+    if (row.version === getString(this.entry, 'defaultVersion')) {
+      notes.push($r('app.string.desktop_plugin_market_detail_default_version'));
     }
-    return notes.join(' · ');
+    if (row.version === this.currentVersion()) {
+      notes.push($r('app.string.desktop_plugin_versions_installed_tag'));
+    }
+    if (!row.compatible) {
+      if (row.exempted) {
+        notes.push($r('app.string.desktop_plugin_market_detail_exempted'));
+      } else if (row.requiredRuntime && row.runtime) {
+        notes.push($r('app.string.desktop_plugin_market_detail_compatibility', row.requiredRuntime, row.runtime));
+      } else {
+        notes.push($r('app.string.desktop_plugin_market_detail_incompatible'));
+      }
+    }
+    return notes;
+  }
+
+  @Builder
+  private VersionNotes(notes: Resource[]) {
+    if (notes.length > 0) {
+      Text() {
+        Span(notes[0])
+        if (notes.length > 1) {
+          Span(' · ')
+          Span(notes[1])
+        }
+        if (notes.length > 2) {
+          Span(' · ')
+          Span(notes[2])
+        }
+      }.fontSize(12).fontColor($r('sys.color.font_secondary')).width('100%')
+    }
   }
 
   @Builder
@@ -236,16 +263,16 @@ export struct DesktopPluginMarketDetail {
     Row({ space: 8 }) {
       Column({ space: 4 }) {
         Text(row.version).fontSize(14).fontWeight(FontWeight.Medium)
-        if (this.versionCaption(row)) {
-          Text(this.versionCaption(row)).fontSize(12).fontColor($r('sys.color.font_secondary'))
-        }
+        this.VersionNotes(this.versionNotes(row))
       }.alignItems(HorizontalAlign.Start).layoutWeight(1)
       if (this.updateAllowed(row)) {
-        Button('更新', { buttonStyle: ButtonStyleMode.TEXTUAL }).key('desktopPluginMarketDetailUpdate-' + row.version)
+        Button($r('app.string.desktop_plugin_maintenance_update_action'), { buttonStyle: ButtonStyleMode.TEXTUAL })
+          .key('desktopPluginMarketDetailUpdate-' + row.version)
           .enabled(!this.busy && this.canUpdateInstalled)
           .onClick((): void => this.onUpdate(this.name(), row.version, row.spec))
       } else if (!this.isInstalled() && marketInstallable(row)) {
-        Button('安装', { buttonStyle: ButtonStyleMode.TEXTUAL }).key('desktopPluginMarketDetailInstall-' + row.version)
+        Button($r('app.string.desktop_market_confirm_install'), { buttonStyle: ButtonStyleMode.TEXTUAL })
+          .key('desktopPluginMarketDetailInstall-' + row.version)
           .enabled(!this.busy).onClick((): void => this.onInstall(row.version))
       }
     }.key('desktopPluginMarketDetailVersion-' + row.version).width('100%').padding(10).borderRadius(10)
@@ -253,15 +280,18 @@ export struct DesktopPluginMarketDetail {
   }
 
   @Builder
-  private Fact(label: string, value: string, link: boolean = false) {
+  private Fact(label: Resource, value: string, link: boolean = false) {
     if (value) {
       Row({ space: 8 }) {
-        Text(label).fontSize(12).fontColor($r('sys.color.font_secondary'))
+        Text(label).fontSize(12).fontColor($r('sys.color.font_secondary')).constraintSize({ maxWidth: '35%' })
         if (link && /^https?:\/\//i.test(value)) {
-          Button(value, { buttonStyle: ButtonStyleMode.TEXTUAL }).fontSize(12).layoutWeight(1)
+          Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+            Text(value).width('100%').fontSize(12).wordBreak(WordBreak.BREAK_ALL)
+              .fontColor($r('sys.color.font_emphasize'))
+          }.layoutWeight(1).padding(0).accessibilityText(value)
             .onClick((): void => { openExternalUrl(value); })
         } else {
-          Text(value).fontSize(12).layoutWeight(1).copyOption(CopyOptions.LocalDevice)
+          Text(value).fontSize(12).layoutWeight(1).copyOption(CopyOptions.LocalDevice).wordBreak(WordBreak.BREAK_ALL)
         }
       }.width('100%').alignItems(VerticalAlign.Top)
     }
@@ -270,18 +300,19 @@ export struct DesktopPluginMarketDetail {
   @Builder
   private SourceFacts(version: DesktopMarketDetailVersion | undefined) {
     if (version?.source !== undefined && getString(version.source, 'type') === 'npm') {
-      this.Fact('包名', this.name() + '@' + version.version)
-      this.Fact('安装仓库', getString(version.source, 'registry') ?? '')
+      this.Fact($r('app.string.desktop_plugin_market_detail_package'), this.name() + '@' + version.version)
+      this.Fact($r('app.string.desktop_plugin_market_detail_registry'), getString(version.source, 'registry') ?? '')
     } else if (version?.source !== undefined) {
-      this.Fact('仓库', getString(version.source, 'url') ?? '', true)
-      this.Fact('提交', getString(version.source, 'commit') ?? '')
-      this.Fact('目录', getString(version.source, 'path') ?? '')
+      this.Fact($r('app.string.desktop_plugin_market_detail_repository'), getString(version.source, 'url') ?? '', true)
+      this.Fact($r('app.string.desktop_plugin_market_detail_commit'), getString(version.source, 'commit') ?? '')
+      this.Fact($r('app.string.desktop_plugin_market_detail_directory'), getString(version.source, 'path') ?? '')
     }
   }
 
   build() {
     Column({ space: 12 }) {
-      Button('返回插件市场', { buttonStyle: ButtonStyleMode.TEXTUAL }).key(DESKTOP_MARKET_DETAIL_BACK_ID)
+      Button($r('app.string.desktop_plugin_market_detail_back'), { buttonStyle: ButtonStyleMode.TEXTUAL })
+        .key(DESKTOP_MARKET_DETAIL_BACK_ID)
         .id(DESKTOP_MARKET_DETAIL_BACK_ID)
         .onClick(this.onBack)
         .onKeyEvent((event: KeyEvent): boolean => this.onBackKey(event))
@@ -305,26 +336,29 @@ export struct DesktopPluginMarketDetail {
       if (this.localized('description')) { Text(this.localized('description')).fontSize(14) }
       if (this.loading) {
         LoadingProgress().key('desktopPluginMarketDetailLoading').width(22).height(22)
-      } else if (this.problem) {
+      } else if (this.problem !== '') {
         Text(this.problem).fontSize(13).fontColor($r('app.color.workspace_status_error'))
-        Button('重试', { buttonStyle: ButtonStyleMode.TEXTUAL }).key('desktopPluginMarketDetailRetry')
+          .key('desktopPluginMarketDetailError')
+        Button($r('app.string.desktop_plugin_discover_retry'), { buttonStyle: ButtonStyleMode.TEXTUAL })
+          .key('desktopPluginMarketDetailRetry')
           .onClick((): void => { this.readDocument(true); })
       } else if (this.markdown) {
         MarkdownRenderer({ text: this.markdown }).key('desktopPluginMarketDetailMarkdown')
       }
       if (marketVersions(this.entry).length > 0) {
-        Text('版本').fontSize(17).fontWeight(FontWeight.Medium)
+        Text($r('app.string.desktop_plugin_market_detail_versions')).fontSize(17).fontWeight(FontWeight.Medium)
         ForEach(marketVersions(this.entry), (row: DesktopMarketDetailVersion): void => {
           this.Version(row)
         }, (row: DesktopMarketDetailVersion): string =>
           `${row.version}:${row.spec}:${row.registry}:${row.compatible}:${row.exempted}:${row.runtime}:${row.requiredRuntime}:${row.update}`)
       }
-      Text('来源').fontSize(17).fontWeight(FontWeight.Medium)
-      this.Fact('作者', getString(this.entry, 'author') ?? '')
-      this.Fact('主页', getString(this.entry, 'homepage') ?? '', true)
-      this.Fact('源码', getString(getRecord(this.entry, 'repository'), 'url') ?? '', true)
+      Text($r('app.string.desktop_plugin_source_title')).fontSize(17).fontWeight(FontWeight.Medium)
+      this.Fact($r('app.string.desktop_plugin_market_detail_author'), getString(this.entry, 'author') ?? '')
+      this.Fact($r('app.string.desktop_plugin_market_detail_homepage'), getString(this.entry, 'homepage') ?? '', true)
+      this.Fact($r('app.string.desktop_plugin_market_detail_source_code'),
+        getString(getRecord(this.entry, 'repository'), 'url') ?? '', true)
       this.SourceFacts(marketPresentedVersion(this.entry, marketVersions(this.entry)))
-      this.Fact('市场索引', this.source)
+      this.Fact($r('app.string.desktop_plugin_market_detail_plugin_index'), this.source)
     }.key('desktopPluginMarketDetail').width('100%').alignItems(HorizontalAlign.Start)
   }
 }
