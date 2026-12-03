@@ -184,6 +184,52 @@ bool SetData(napi_env env, napi_value object, const std::vector<std::uint8_t>& d
   return napi_set_named_property(env, object, "data", value) == napi_ok;
 }
 
+// The ArrayBuffer owns the heap vector from the moment the external buffer is
+// created. This finalizer may run on the JS thread, on a GC thread or during
+// env teardown, so it must be a plain delete: no Node-API, no env, no state.
+void FinalizeSessionBytes(napi_env, void*, void* hint) noexcept {
+  delete static_cast<std::vector<std::uint8_t>*>(hint);
+}
+
+// Consumes `data` into `object.data`. Only a decoded session above the
+// historical 8 MiB read cap tries the zero-copy external buffer; everything
+// else keeps the ordinary SetData copy so small reads are untouched.
+bool SetSessionData(napi_env env, napi_value object, std::vector<std::uint8_t>& data) {
+  if (data.size() <= kDirectMaxBytes) return SetData(env, object, data);
+
+  std::vector<std::uint8_t>* owner = nullptr;
+  try {
+    owner = new std::vector<std::uint8_t>(std::move(data));
+  } catch (...) {
+    // Allocation failed before the move, so `data` still holds every byte.
+    return SetData(env, object, data);
+  }
+
+  napi_value value = nullptr;
+  const napi_status status = napi_create_external_arraybuffer(
+      env, owner->data(), owner->size(), FinalizeSessionBytes, owner, &value);
+  if (status == napi_ok) {
+    // The ArrayBuffer is now the single owner. If the property cannot be set,
+    // the value becomes unreachable and the finalizer releases it exactly once;
+    // it is never freed early while ArkTS may still reference it.
+    return napi_set_named_property(env, object, "data", value) == napi_ok;
+  }
+
+  // No finalizer was registered, so ownership is still local. Recover the
+  // vector and keep the historical copy; bytes, first frame and stamp stay
+  // identical when external buffers are unavailable.
+  data = std::move(*owner);
+  delete owner;
+
+  bool pending = false;
+  if (napi_is_exception_pending(env, &pending) != napi_ok || pending) {
+    // With an exception pending every further Node-API call fails, and the
+    // exception must reach JS instead of being masked by a partial result.
+    return false;
+  }
+  return SetData(env, object, data);
+}
+
 std::string StampPrefix(std::uint32_t token) {
   return std::to_string(token) + "/";
 }
@@ -487,7 +533,7 @@ napi_value ReadSessionDirect(napi_env env, napi_callback_info info) {
     napi_value output = nullptr;
     napi_value frame = nullptr;
     if (!home || !home->ReadSession(path, limit, deadline, data, firstFrameBytes, stamp) ||
-        napi_create_object(env, &output) != napi_ok || !SetData(env, output, data) ||
+        napi_create_object(env, &output) != napi_ok || !SetSessionData(env, output, data) ||
         napi_create_uint32(env, static_cast<std::uint32_t>(firstFrameBytes), &frame) != napi_ok ||
         napi_set_named_property(env, output, "firstFrameBytes", frame) != napi_ok ||
         !SetString(env, output, "stamp", StampPrefix(token) + stamp)) {
