@@ -127,6 +127,7 @@ export function desktopWorkbenchSeedConversation(seed: DesktopWorkbenchSeed, ses
   const items = seedTranscript(sessionId, messages, !own);
   return {
     sessionId: sessionId,
+    coldPaint: true,
     workingDirectory: '',
     transcript: items,
     turnOutline: [],

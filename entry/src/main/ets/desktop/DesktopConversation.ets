@@ -234,6 +234,7 @@ export interface DesktopTranscriptItem {
 }
 
 export interface DesktopConversationSnapshot {
+  coldPaint?: boolean;
   sessionId: string;
   workingDirectory?: string;
   todos?: DesktopTodoItem[];

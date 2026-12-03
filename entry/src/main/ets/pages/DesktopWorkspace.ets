@@ -172,7 +172,7 @@ import { DESKTOP_RESUME_GROUP_LIMIT, DESKTOP_RESUME_MESSAGE_CHARS, DESKTOP_RESUM
   desktopWorkspaceResumeText } from '../desktop/DesktopWorkspaceResumeModel';
 import type { DesktopWorkspaceResumeGroup, DesktopWorkspaceResumeMessage, DesktopWorkspaceResumeSession,
   DesktopWorkspaceResumeSnapshot } from '../desktop/DesktopWorkspaceResumeModel';
-import { desktopWorkbenchSeed, desktopWorkbenchSeedConversation, desktopWorkbenchSeedGroupTitle,
+import { desktopWorkbenchSeed, desktopWorkbenchSeedConversation, desktopWorkbenchSeedGroup, desktopWorkbenchSeedGroupTitle,
   desktopWorkbenchSeedHasSession, desktopWorkbenchSeedSessionRow, desktopWorkbenchSeedTitle }
   from '../desktop/DesktopWorkbenchSeed';
 import type { DesktopWorkbenchSeed } from '../desktop/DesktopWorkbenchSeed';
@@ -429,7 +429,6 @@ struct DesktopWorkspace {
    * travels through localResumeRequestedSession so the live path consumes it.
    */
   @State private seedSelection: string = '';
-  @State private seedCollapsed: string[] = [];
   private seedRetained?: DesktopWorkspaceResumeSnapshot;
   private seedModel?: DesktopWorkbenchSeed;
   private seedModelSource?: DesktopWorkspaceResumeSnapshot;
@@ -716,6 +715,8 @@ struct DesktopWorkspace {
    */
   private readonly draftSend: DesktopDraftSendCoordinator = new DesktopDraftSendCoordinator();
   @State private draftSendNotice: string = '';
+  @State private hostStartupSendNotice: string = '';
+  private draftSendStartedBeforeHost: boolean = false;
   @State private draftSendCancelVisible: boolean = false;
   private draftSendScope: string = '';
   private draftSendScopeSession: string = '';
@@ -1233,7 +1234,14 @@ struct DesktopWorkspace {
         this.abandonWorkspaceOpen(this.pendingWorkspaceOpen);
       }
       if (!snapshot.ready) { return; }
+      const paintedSeed = this.ready ? undefined : this.workbenchSeedSnapshot();
       this.reconcileDirectWorkspaceRead(snapshot);
+      if (!this.ready) {
+        const matchingSession = paintedSeed !== undefined && (!paintedSeed.sessionId ||
+          (snapshot.sessions.some((row: SessionListItem): boolean => row.id === paintedSeed.sessionId && !row.blank) &&
+            !snapshot.archivedIds.includes(paintedSeed.sessionId)));
+        this.seedRetained = matchingSession ? paintedSeed : undefined;
+      }
       const priorPins = new Set<string>(this.pinned);
       const newPins = this.ready ? snapshot.pinned.filter((id: string): boolean => !priorPins.has(id)) : [];
       this.archivedIds = new Set<string>(snapshot.archivedIds);
@@ -1246,9 +1254,7 @@ struct DesktopWorkspace {
       this.settleWorkspaceRemoval();
       if (!this.ready && this.data !== undefined) { this.restoreTerminalHolds(this.data, host, snapshot); }
       this.ready = true;
-      if (this.seedRetained === undefined) {
-        this.seedRetained = this.localWorkspaceResume ?? this.directWorkspacePreview;
-      }
+
       // The host now lists sessions: whatever the user typed before takeover
       // becomes the stored draft for that session, then the intent may submit.
       this.carrySeedDrafts();
@@ -1265,6 +1271,10 @@ struct DesktopWorkspace {
       const previous = this.chat?.sessionId === snapshot.sessionId ? this.chat?.timelineCommandOpen ?? 0 : 0;
       this.chat = snapshot;
       this.verifyDirectWorkspaceBody(snapshot);
+      const seed = this.seedRetained;
+      if (seed !== undefined && seed.sessionId === snapshot.sessionId && snapshot.historyLoaded && !snapshot.loading) {
+        this.seedRetained = undefined;
+      }
       if (snapshot.sessionId === this.sessionId && snapshot.timelineCommandOpen > previous) {
         this.requestTimeline(snapshot.sessionId, '', '', true);
       } else {
@@ -1496,18 +1506,20 @@ struct DesktopWorkspace {
     this.clearDirectWorkspacePreview();
   }
 
-  private clearDirectWorkspacePreview(): void {
+  private clearDirectWorkspacePreview(preserveWorkbench: boolean = false): void {
     this.directWorkspacePreview = undefined;
-    this.seedRetained = undefined;
-    this.seedModel = undefined;
-    this.seedModelSource = undefined;
-    this.seedConversation = undefined;
-    this.seedConversationSource = undefined;
-    this.seedGroupsCache = undefined;
-    this.seedGroupsSource = undefined;
-    this.seedSelection = '';
-    this.seedWorkspacePainted = false;
-    this.seedConversationPainted = false;
+    if (!preserveWorkbench) {
+      this.seedRetained = undefined;
+      this.seedModel = undefined;
+      this.seedModelSource = undefined;
+      this.seedConversation = undefined;
+      this.seedConversationSource = undefined;
+      this.seedGroupsCache = undefined;
+      this.seedGroupsSource = undefined;
+      this.seedSelection = '';
+      this.seedWorkspacePainted = false;
+      this.seedConversationPainted = false;
+    }
     this.directWorkspaceSelection = '';
     this.directWorkspaceTranscript = undefined;
     this.directWorkspaceExpansion = undefined;
@@ -1522,7 +1534,7 @@ struct DesktopWorkspace {
     clearTimeout(this.directWorkspaceHandoffTimer);
     this.directWorkspaceHandoffTimer = -1;
     this.directWorkspaceTakeover = undefined;
-    this.clearDirectWorkspacePreview();
+    this.clearDirectWorkspacePreview(true);
   }
 
   private onDirectWorkspaceHostError(): void {
@@ -1880,16 +1892,32 @@ struct DesktopWorkspace {
    * on screen until the host publishes the same session's history.
    */
   private workbenchSeedSnapshot(): DesktopWorkspaceResumeSnapshot | undefined {
-    if (this.ready) { return this.seedRetained; }
-    const direct = this.directWorkspacePreview;
-    if (direct !== undefined && this.canShowDirectWorkspaceRead()) {
+    if (!this.ready) {
+      const direct = this.directWorkspacePreview;
       const cached = this.localWorkspaceResume;
-      if (cached !== undefined && this.keepCachedDirectWorkspaceConversation(direct, cached)) { return cached; }
-      return direct;
+      if (direct !== undefined && this.canShowDirectWorkspaceRead()) {
+        this.seedRetained = cached !== undefined && this.keepCachedDirectWorkspaceConversation(direct, cached) ?
+          cached : direct;
+      } else if (cached !== undefined && this.canShowLocalWorkspaceResume()) {
+        this.seedRetained = cached;
+      }
     }
-    const local = this.localWorkspaceResume;
-    if (local !== undefined && this.canShowLocalWorkspaceResume()) { return local; }
-    return undefined;
+    const retained = this.seedRetained;
+    return retained !== undefined && this.canKeepWorkbenchSeed(retained) ? retained : undefined;
+  }
+
+  /** Keep the painted snapshot during the trusted local Host publication gap. */
+  private canKeepWorkbenchSeed(seed: DesktopWorkspaceResumeSnapshot): boolean {
+    if (this.hostError || this.error || this.localResumeAccountRevoked || this.nativeHandoff ||
+      this.switching || this.panel !== 'session' || this.pendingWorkspaceOpen !== undefined) { return false; }
+    const host = this.hostUrl ? desktopWorkspaceSelectionHost(this.hostUrl) : '';
+    if ((this.hostUrl && host !== seed.origin) ||
+      (this.startupLocalOrigin && this.startupLocalOrigin !== seed.origin) ||
+      (this.startupLocalScope && this.startupLocalScope !== seed.scope)) { return false; }
+    if (seed.sessionId && this.archivedIds.has(seed.sessionId)) { return false; }
+    if (this.startupLocalOrigin === seed.origin && this.startupLocalScope === seed.scope) { return true; }
+    const lease = getDesktopDirectWorkspaceLease(this.directWorkspaceTicket);
+    return lease !== undefined && lease.current() && lease.origin === seed.origin && lease.scope === seed.scope;
   }
 
   private workbenchSeedModel(): DesktopWorkbenchSeed | undefined {
@@ -1962,7 +1990,8 @@ struct DesktopWorkspace {
     if (seed === undefined || !sessionId || !desktopWorkbenchSeedHasSession(seed, sessionId)) { return false; }
     const chat = this.chat;
     return !(this.ready && chat !== undefined && chat.sessionId === sessionId &&
-      (chat.historyLoaded || chat.transcript.length > 0 || chat.partial.length > 0 ||
+      ((chat.historyLoaded && !chat.loading) || chat.partial.length > 0 ||
+        (chat.liveAttempt?.blocks.length ?? 0) > 0 ||
         chat.error.length > 0 || chat.historyError.length > 0 || chat.subagent !== undefined));
   }
 
@@ -2194,9 +2223,19 @@ struct DesktopWorkspace {
   }
 
   private refreshDraftSendView(): void {
-    const notice = this.draftSendDisplayNotice();
+    const view = this.draftSend.view();
+    const showInReply = this.draftSendStartedBeforeHost &&
+      (view.phase === DesktopDraftSendPhase.Waiting || view.phase === DesktopDraftSendPhase.Submitting) &&
+      view.decisionHint !== DesktopDraftSendBlock.SessionForbidden && !this.hostError && !this.error;
+    const replyNotice = showInReply ? this.accessibilityLabel(!this.hostUrl ?
+      $r('app.string.desktop_workbench_host_starting') : $r('app.string.desktop_workbench_host_waiting_for_reply')) : '';
+    if (this.hostStartupSendNotice !== replyNotice) { this.hostStartupSendNotice = replyNotice; }
+    const notice = showInReply ? '' : this.draftSendDisplayNotice();
     if (this.draftSendNotice !== notice) { this.draftSendNotice = notice; }
-    const cancel = this.draftSend.view().canCancel;
+    if (view.phase === DesktopDraftSendPhase.Idle || view.phase === DesktopDraftSendPhase.Unconfirmed) {
+      this.draftSendStartedBeforeHost = false;
+    }
+    const cancel = view.canCancel;
     if (this.draftSendCancelVisible !== cancel) { this.draftSendCancelVisible = cancel; }
   }
 
@@ -2431,20 +2470,26 @@ struct DesktopWorkspace {
       this.seedGroupsCache = built;
       this.seedGroupsSource = seed;
     }
-    const sections: DesktopSidebarDisplaySection[] = [];
-    for (const built of this.seedGroupsCache) {
-      sections.push({ group: built, depth: 0, header: true, rows: [], hidden: 0, hasOverflow: false });
-      if (!this.seedCollapsed.includes(built.id)) {
-        sections.push({ group: built, depth: 1, header: false, rows: built.sessions, hidden: 0, hasOverflow: false });
-      }
-    }
-    return sections;
+    return desktopSidebarSections(this.seedGroupsCache, this.sidebarGrouping, this.seedExpandedWorkspaces(seed), false)
+      .map((section: DesktopSidebarSection): DesktopSidebarDisplaySection => ({
+        group: section.group, depth: section.depth, header: section.header,
+        rows: section.header ? [] : section.group.sessions, hidden: 0, hasOverflow: false
+      }));
+  }
+
+  private seedExpandedWorkspaces(seed: DesktopWorkbenchSeed): string[] {
+    if (this.sidebarExpansionLoaded) { return this.expandedIds; }
+    const selected = desktopWorkbenchSeedGroup(seed, this.seedSelection || seed.sessionId);
+    const id = this.workspaceId || selected?.id || seed.groups[0]?.id || '';
+    return id ? [id] : [];
   }
 
   private toggleSeedWorkspace(id: string): void {
-    if (!id) { return; }
-    this.seedCollapsed = this.seedCollapsed.includes(id) ?
-      this.seedCollapsed.filter((item: string): boolean => item !== id) : [...this.seedCollapsed, id];
+    const seed = this.workbenchSeedModel();
+    if (!id || seed === undefined) { return; }
+    this.expandedIds = this.seedExpandedWorkspaces(seed);
+    this.sidebarExpansionLoaded = true;
+    this.toggleWorkspace(id);
   }
 
   private seedWorkspacePainted: boolean = false;
@@ -2474,29 +2519,6 @@ struct DesktopWorkspace {
   private workbenchSeedShowing(): boolean {
     const target = this.workbenchSessionId();
     return target.length > 0 && this.workbenchSeedOwns(target);
-  }
-
-  private cancelSeedSelection(): void {
-    this.seedSelection = '';
-    if (this.localResumeRequestedSession) { this.cancelLocalResumeIntent(); }
-  }
-
-  @Builder
-  private WorkbenchSeedStatus() {
-    Row({ space: 8 }) {
-      LoadingProgress().width(12).height(12).color($r('sys.color.font_tertiary')).accessibilityLevel('no')
-      Text(this.localResumeRequestedSession.length > 0 ? '本地读取 · 正在打开所选会话' : '本地读取 · 等待本地核心接管')
-        .fontSize(11).fontColor($r('sys.color.font_tertiary')).layoutWeight(1).maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
-        .accessibilityText($r('app.string.desktop_experiment_loading'))
-      if (this.localResumeRequestedSession.length > 0) {
-        Button($r('app.string.desktop_schedule_cancel'), { buttonStyle: ButtonStyleMode.TEXTUAL })
-          .key('desktopWorkbenchSeedCancel').height(22).fontSize(11).focusOnTouch(false)
-          .onClick((): void => { this.cancelSeedSelection(); })
-      }
-    }
-    .key('desktopWorkbenchSeedStatus').width('100%').padding({ left: 16, right: 16, top: 6, bottom: 2 })
-    .alignItems(VerticalAlign.Center)
   }
 
   private canShowLocalWorkspaceResume(): boolean {
@@ -2757,7 +2779,10 @@ struct DesktopWorkspace {
         this.composerDraftHost.length > 0 && this.draftSendScopeOrigin === this.composerDraftHost &&
         this.draftSendStorageScope === this.startupLocalScope && !this.archivedIds.has(seedSession) &&
         sessions.some((session: SessionListItem): boolean => session.id === seedSession && !session.blank);
-      if (!waitingForSelection) { this.clearSession(this.sessionId.length > 0); }
+      const seed = this.workbenchSeedSnapshot();
+      const restoringPaintedSession = !this.ready && !this.sessionId && !hadNativeHandoff && destination === undefined &&
+        seed !== undefined && seed.sessionId.length > 0;
+      if (!waitingForSelection && !restoringPaintedSession) { this.clearSession(this.sessionId.length > 0); }
       this.selectedWorkspaceTitle =
         this.groups.find((group: DesktopWorkspaceGroup): boolean => group.id === this.workspaceId)?.title ?? '';
     }
@@ -2769,9 +2794,10 @@ struct DesktopWorkspace {
       this.openSettingsAfterFrame(destination.settings);
     }
     if (!this.ready && !this.sidebarExpansionLoaded) {
+      const seed = this.workbenchSeedModel();
       const first = this.groups.find((group: DesktopWorkspaceGroup): boolean => group.id === this.workspaceId) ??
         this.groups[0];
-      this.expandedIds = first === undefined ? [] : [first.id];
+      this.expandedIds = seed === undefined ? (first === undefined ? [] : [first.id]) : this.seedExpandedWorkspaces(seed);
     }
     if (this.sidebarOrdering === DesktopSessionOrdering.MANUAL) { this.reconcileSessionOrders(newPins); }
     this.filterGroups();
@@ -5020,9 +5046,9 @@ struct DesktopWorkspace {
     return this.query.trim().length > 0 || this.expandedIds.includes(id);
   }
 
-  /** Header caret state for the seed groups, which have no host expansion record. */
   private workspaceExpanded(id: string): boolean {
-    return this.ready ? this.isExpanded(id) : !this.seedCollapsed.includes(id);
+    const seed = this.ready ? undefined : this.workbenchSeedModel();
+    return seed === undefined ? this.isExpanded(id) : this.seedExpandedWorkspaces(seed).includes(id);
   }
 
   private toggleWorkspace(id: string): void {
@@ -5057,6 +5083,7 @@ struct DesktopWorkspace {
     }
     const changing = this.sessionId !== session.id;
     if (changing) {
+      if (this.seedRetained?.sessionId !== session.id) { this.seedRetained = undefined; }
       this.pressedDockShortcuts.clear();
       this.closeSidebarRowContext();
       this.nativeSelectionVersion++;
@@ -5159,7 +5186,8 @@ struct DesktopWorkspace {
   }
 
   private clearSession(forgetSaved: boolean = false): void {
-    // Closing the session drops the intent; the draft stays in the store.
+    // Closing the session drops the painted transcript and the pending send.
+    this.seedRetained = undefined;
     this.draftSend.cancel();
     this.refreshDraftSendView();
     if (this.sessionId || forgetSaved) {
@@ -5553,6 +5581,10 @@ struct DesktopWorkspace {
       return;
     }
     const decision = this.draftSend.trigger(draft, this.draftSendReceiptIds(target));
+    if (bound === DesktopDraftSendDecision.Cancel) { this.draftSendStartedBeforeHost = false; }
+    if (decision === DesktopDraftSendDecision.Hold && (!this.hostUrl || !this.ready)) {
+      this.draftSendStartedBeforeHost = true;
+    }
     this.refreshDraftSendView();
     if (decision === DesktopDraftSendDecision.Submit || decision === DesktopDraftSendDecision.Retry) {
       this.submitFrozenDraft(alternateDelivery);
@@ -7367,7 +7399,7 @@ struct DesktopWorkspace {
   }
 
   private markSidebarVisible(ready: boolean): void {
-    if (ready && !this.measured) {
+    if (ready && !this.measured && (this.ready || this.workbenchSeedModel() !== undefined)) {
       this.measured = true;
       hilog.warn(DOMAIN, TAG, 'DSHM-TRACE ArkUI 工作区和会话列表可见');
     }
@@ -8322,7 +8354,7 @@ struct DesktopWorkspace {
           this.sessionRowActionAllowed(id, WORKSPACE_UNARCHIVE_SESSION_ENDPOINT)),
         onOpen: (id: string): void => { this.openSearchResult(id); },
         onRestore: (id: string): void => { this.restoreSession(id); } })
-    } else if (this.ready || this.seedSidebarSections().length > 0) {
+    } else {
       List({ space: 2 }) {
         if (this.ready && this.sidebarGrouping === DesktopSessionGrouping.FLAT) {
           LazyForEach(this.flatSessions, (row: DesktopFlatSessionRow): void => {
@@ -8348,22 +8380,21 @@ struct DesktopWorkspace {
           }
         }
       }
-      .width('100%').layoutWeight(1).scrollBar(BarState.Auto)
+      .width('100%').layoutWeight(1).scrollBar(BarState.Auto).maintainVisibleContentPosition(true)
       .enableScrollInteraction(this.sessionDrag === undefined && !this.workspaceDragId)
       .onAreaChange((_, area: Area): void => {
         this.sidebarListBounds = area;
         if (Number(area.width) > 0) { this.noteSeedWorkspaceFrame(); }
       })
       .onVisibleAreaChange([0], (visible: boolean): void => this.markSidebarVisible(visible))
-    } else {
-      Text(this.error || this.hostError || $r('app.string.desktop_experiment_loading'))
-        .width('100%').padding({ left: 8, right: 8, top: 12 })
-        .fontSize(13).fontColor($r('sys.color.font_secondary'))
-      if (this.error.length > 0 && this.hostUrl.length > 0) {
-        this.SidebarShortcut($r('sys.symbol.arrow_clockwise'), $r('app.string.desktop_experiment_retry'),
-          (): void => this.onHostChanged(), false)
+      if (!this.ready && (this.error || this.hostError)) {
+        Text(this.error || this.hostError).width('100%').padding({ left: 8, right: 8, top: 12 })
+          .fontSize(13).fontColor($r('sys.color.font_secondary'))
+        if (this.error && this.hostUrl) {
+          this.SidebarShortcut($r('sys.symbol.arrow_clockwise'), $r('app.string.desktop_experiment_retry'),
+            (): void => this.onHostChanged(), false)
+        }
       }
-      Blank()
     }
   }
 
@@ -8373,6 +8404,7 @@ struct DesktopWorkspace {
     ForEach(sections, (section: DesktopSidebarDisplaySection): void => {
       if (section.header) {
         ListItem() { this.WorkspaceRow(section.group, section.depth) }
+          .onAppear((): void => { this.noteSeedWorkspaceFrame(); this.markSidebarVisible(true); })
       } else {
         ForEach(section.rows, (session: SessionListItem): void => {
           ListItem() {
@@ -8492,7 +8524,6 @@ struct DesktopWorkspace {
     Row() {
       if (this.workbenchSessionId().length > 0) {
         Column() {
-          if (this.workbenchSeedShowing()) { this.WorkbenchSeedStatus() }
           DesktopConversationPane({
             settledLinkFocusOwner: this.pageActive && this.pageVisible && this.panel === 'session' &&
               !this.settingsOpen && !this.accountOnboarding.visible && this.quotaDialogToken < 0 ?
@@ -8592,6 +8623,7 @@ struct DesktopWorkspace {
           composerUploadAllowed: this.sessionRowActionAllowed(this.sessionId, FILE_UPLOAD_ENDPOINT),
           composerIntentAllowed: this.draftSendIntentAvailable(),
           sendNotice: this.draftSendNotice,
+          hostStartupSendNotice: this.hostStartupSendNotice,
           sendCancelVisible: this.draftSendCancelVisible,
           onSendCancel: (): void => this.cancelDraftSend(),
           composerActionAllowed: this.mainComposerActionGuard(this.data, this.sessionId),

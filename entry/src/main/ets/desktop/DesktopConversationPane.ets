@@ -220,6 +220,12 @@ export struct DesktopConversationPane {
   @Prop composerUploadAllowed: boolean = false;
   /** The page can record one waiting intent even though the host cannot send yet. */
   @Prop composerIntentAllowed: boolean = false;
+  /**
+   * Parent-owned copy for a send the user already made while the host was still
+   * booting. It occupies the tail slot of the live reply, so real streamed output
+   * replaces it in place instead of adding another row; empty means show nothing.
+   */
+  @Prop @Watch('hostStartupSendNoticeChanged') hostStartupSendNotice: string = '';
   /** Waiting / unconfirmed copy from the page; empty while nothing is pending. */
   @Prop sendNotice: string = '';
   @Prop sendCancelVisible: boolean = false;
@@ -408,6 +414,8 @@ export struct DesktopConversationPane {
   @State private composerUsageWidth: number = 0;
   private composerVoiceTimer: number = -1;
   private composerSession: string = '';
+  @State private startupToolbarHeight: number = 0;
+  private startupHistory?: DesktopConversationSnapshot;
   private composerDraft: DesktopComposerDraft = EMPTY_DESKTOP_DRAFT;
   private composerDark: boolean = false;
   private composerTextSize: number = 0;
@@ -541,6 +549,7 @@ export struct DesktopConversationPane {
   private onSnapshotChanged(): void {
     const id = this.snapshot?.sessionId ?? '';
     const sameSession = id === this.sessionId;
+
     const catalogVersion = this.snapshot?.permissionCatalogVersion ?? -1;
     if (!sameSession || catalogVersion !== this.permissionCatalogVersion) {
       this.permissionCatalogVersion = catalogVersion;
@@ -558,6 +567,8 @@ export struct DesktopConversationPane {
     const preparing = this.snapshot?.preparingTool ?? '';
     this.updateWorkflowViews();
     if (id !== this.sessionId) {
+      this.startupHistory = undefined;
+      this.startupToolbarHeight = 0;
       this.closeSessionTitleContext();
       this.cancelConversationWidth();
       this.closeSessionPanelOverlay(false);
@@ -617,6 +628,7 @@ export struct DesktopConversationPane {
       (echoes?.some((echo: DesktopSubmissionEcho): boolean =>
         !this.submissionEchoes?.some((previous: DesktopSubmissionEcho): boolean => previous.requestId === echo.requestId)) ?? false);
     this.submissionEchoes = echoes;
+    this.reconcileStartupHistory(newSubmission);
     this.refreshTranscript(!sameSession);
     // Running/preparing state changes even when the settled transcript does not.
     this.refreshMessageReveal();
@@ -639,8 +651,56 @@ export struct DesktopConversationPane {
     this.scheduleTailFollow();
   }
 
+  /**
+   * The first visible history remains the same projection while the Host loads
+   * the same settled tail. The live snapshot still drives commands, composer
+   * permissions and new output. Reading older history or receiving new text
+   * opts into the full live projection.
+   */
+  private reconcileStartupHistory(newSubmission: boolean): void {
+    const snapshot = this.snapshot;
+    if (snapshot?.coldPaint && snapshot.historyLoaded && !snapshot.loading) {
+      this.startupHistory = snapshot;
+      return;
+    }
+    const painted = this.startupHistory;
+    if (painted === undefined) { return; }
+    if (snapshot === undefined || snapshot.sessionId !== painted.sessionId || newSubmission ||
+      snapshot.running || snapshot.runningHolding || snapshot.partial || (snapshot.liveAttempt?.blocks.length ?? 0) > 0) {
+      this.startupHistory = undefined;
+      return;
+    }
+    if (snapshot.historyLoaded && !snapshot.loading) {
+      const previous = this.lastHistoryMessage(painted);
+      const live = this.lastHistoryMessage(snapshot);
+      if (previous?.message?.body.trim() !== live?.message?.body.trim() ||
+        previous?.message?.speaker !== live?.message?.speaker) {
+        this.startupHistory = undefined;
+      }
+    }
+  }
+
+  private lastHistoryMessage(snapshot: DesktopConversationSnapshot): DesktopTranscriptItem | undefined {
+    for (let index = snapshot.transcript.length - 1; index >= 0; index--) {
+      const item = snapshot.transcript[index];
+      const message = item.message;
+      if (message !== undefined && (message.speaker === Speaker.USER || message.speaker === Speaker.ASSISTANT) &&
+        message.body.trim()) { return item; }
+    }
+    return undefined;
+  }
+
+  private revealLiveHistory(): void {
+    if (this.startupHistory === undefined || !this.snapshot?.historyLoaded || this.snapshot.coldPaint) { return; }
+    this.startupHistory = undefined;
+    this.refreshTranscript(true);
+    this.messageCount = this.transcriptRowCount();
+    this.refreshTurnOutline();
+  }
+
   private scheduleTailFollow(): void {
-    if (!this.following || this.outlineBusyTurn >= 0 || this.scrollTimer !== -1) { return; }
+    if (!this.following || (this.startupHistory !== undefined && this.snapshot?.coldPaint !== true) ||
+      this.outlineBusyTurn >= 0 || this.scrollTimer !== -1) { return; }
     const owner = this.sessionId;
     this.scrollTimer = setTimeout((): void => {
       this.scrollTimer = -1;
@@ -650,11 +710,18 @@ export struct DesktopConversationPane {
     }, 30);
   }
 
+  /** Keep the waiting line in view only while the reader still owns the tail. */
+  private hostStartupSendNoticeChanged(): void {
+    if (this.hostStartupSendNotice !== '') { this.scheduleTailFollow(); }
+  }
+
   private yieldTailToReader(offset: number, source: ScrollSource): void {
-    if (this.showTrajectory || this.scrollTimer < 0 || offset === 0) { return; }
+    if (this.showTrajectory || offset === 0) { return; }
     if (source === ScrollSource.DRAG || source === ScrollSource.FLING ||
       source === ScrollSource.OTHER_USER_INPUT || source === ScrollSource.SCROLL_BAR ||
       source === ScrollSource.SCROLL_BAR_FLING) {
+      this.revealLiveHistory();
+      if (this.scrollTimer < 0) { return; }
       clearTimeout(this.scrollTimer);
       this.scrollTimer = -1;
       this.following = false;
@@ -1182,7 +1249,7 @@ export struct DesktopConversationPane {
   }
 
   private trackChatScroll(): void {
-    if (this.showTrajectory || this.outlineBusyTurn >= 0 || this.scrollTimer >= 0) { return; }
+    if (this.showTrajectory || this.startupHistory !== undefined || this.outlineBusyTurn >= 0 || this.scrollTimer >= 0) { return; }
     this.following = this.scroller.isAtEnd();
     if (this.following || this.historyProbeTimer >= 0 || this.snapshot?.hasEarlier !== true ||
       this.historyProcessing || this.snapshot.historyError) { return; }
@@ -1196,6 +1263,7 @@ export struct DesktopConversationPane {
   }
 
   private returnToTail(): void {
+    this.revealLiveHistory();
     this.outlineJumpGeneration++;
     this.outlineBusyTurn = -1;
     this.outlineEndOffset = 0;
@@ -1207,7 +1275,7 @@ export struct DesktopConversationPane {
     }, 0);
   }
 
-  private historyRowOffset(): number { return this.snapshot?.wasPartialHistory === true ? 1 : 0; }
+  private historyRowOffset(): number { return (this.startupHistory ?? this.snapshot)?.wasPartialHistory === true ? 1 : 0; }
 
   private preferredTrajectory(session: string): boolean {
     const context = this.getUIContext().getHostContext();
@@ -1244,7 +1312,7 @@ export struct DesktopConversationPane {
   }
 
   private refreshTranscript(force: boolean): void {
-    const snapshot = this.snapshot;
+    const snapshot = this.startupHistory ?? this.snapshot;
     const pending = snapshot?.submissionEchoes.some((echo: DesktopSubmissionEcho): boolean =>
       echo.placement === 'transcript') ?? false;
     if (!force && this.transcriptSource === snapshot?.transcript && this.transcriptTurns === snapshot?.transcriptTurns &&
@@ -3252,6 +3320,28 @@ export struct DesktopConversationPane {
     return this.liveBlocks.find((block: DesktopLiveAssistantBlock): boolean => block.index === index)?.running ?? false;
   }
 
+  /**
+   * The waiting line for a send that raced the host boot. It is drawn inside the
+   * same live ListItem the real reply uses, never as a page-wide banner.
+   */
+  @Builder
+  private HostStartupSendRow() {
+    Row({ space: 8 }) {
+      LoadingProgress().width(16).height(16).color($r('sys.color.brand')).accessibilityLevel('no')
+      Text(this.hostStartupSendNotice).fontSize(this.typography.textSize)
+        .fontColor($r('sys.color.font_secondary')).layoutWeight(1)
+        .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+      if (this.sendCancelVisible) {
+        Button($r('app.string.desktop_schedule_cancel'), { buttonStyle: ButtonStyleMode.TEXTUAL })
+          .key('desktopComposerSendCancel').height(26).fontSize(12).focusOnTouch(false)
+          .onClick((): void => { this.onSendCancel(); })
+      }
+    }
+    .key('desktopHostStartupSendRow').width('100%')
+    .padding({ left: 7, top: 2, bottom: 2 })
+    .alignItems(VerticalAlign.Center)
+  }
+
   private liveReasoningPreview(index: number): string {
     const running = this.liveBlockRunning(index);
     return running || this.snapshot?.transcriptPolicy.settledReasoningPreview ?
@@ -3870,9 +3960,11 @@ export struct DesktopConversationPane {
           }.flexShrink(0)
         }
       }
-      .width('100%').constraintSize({ minHeight: COMPOSER_MIN_HEIGHT + 7 })
+      .width('100%').constraintSize({ minHeight: this.snapshot?.coldPaint ? COMPOSER_MIN_HEIGHT + 7 : Math.max(COMPOSER_MIN_HEIGHT + 7, this.startupToolbarHeight) })
       .padding({ left: COMPOSER_DOCK_INSET, right: COMPOSER_DOCK_INSET, bottom: 7 })
       .onSizeChange((_old: SizeOptions, size: SizeOptions): void => {
+        const height = Number(size.height);
+        if (this.snapshot?.coldPaint && height > 0 && height !== this.startupToolbarHeight) { this.startupToolbarHeight = height; }
         const width = Number(size.width);
         if (width > 0 && width !== this.composerToolbarWidth) { this.composerToolbarWidth = width; }
       })
@@ -4008,7 +4100,7 @@ export struct DesktopConversationPane {
       }
       Stack({ alignContent: Alignment.Start }) {
         List({ space: 16, scroller: this.scroller }) {
-          if (this.snapshot?.wasPartialHistory) {
+          if (this.historyRowOffset() > 0) {
             ListItem() {
               DesktopChatHistoryEdge({
                 status: desktopChatHistoryState(this.snapshot?.trajectoryHasEarlier === true,
@@ -4036,7 +4128,7 @@ export struct DesktopConversationPane {
             }
           }, (cell: DesktopTranscriptListItem): string => cell.key)
           this.SubmissionRows('transcript')
-          if (this.liveBlocks.length > 0 || this.partial.length > 0) {
+          if (this.liveBlocks.length > 0 || this.partial.length > 0 || this.hostStartupSendNotice !== '') {
             ListItem() {
               Column({ space: 6 }) {
                 if (this.liveBlocks.length > 0) {
@@ -4049,9 +4141,11 @@ export struct DesktopConversationPane {
                         assetDirectory: this.sessionDirectory, onLink: this.onLink })
                     }
                   }, (block: DesktopLiveAssistantBlock): string => `${this.liveAttemptId}:${block.index}:${block.kind}`)
-                } else {
+                } else if (this.partial.length > 0) {
                   MarkdownRenderer({ text: this.partial, streaming: true, typography: this.typography,
                     assetSessionId: this.sessionId, onLink: this.onLink })
+                } else {
+                  this.HostStartupSendRow()
                 }
               }
               .key('desktopConversationLiveMarkdown').width('100%')
@@ -4115,6 +4209,7 @@ export struct DesktopConversationPane {
         .onScrollIndex((first: number, last: number): void => {
           if (this.showTrajectory) { return; }
           const offset = this.historyRowOffset();
+
           if (this.outlineBusyTurn < 0 && last - offset < this.messageCount - 1) { this.outlineEndOffset = 0; }
           this.outlineFirstVisible = this.visibleItemIndices[Math.max(0, first - offset)] ??
             Math.max(0, this.visibleTranscript.length - 1);
