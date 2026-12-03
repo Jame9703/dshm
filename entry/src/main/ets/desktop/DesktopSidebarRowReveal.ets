@@ -70,6 +70,8 @@ export function desktopSidebarRowReveal(input: DesktopSidebarRowRevealInput): De
 export interface DesktopWorkspaceRowRevealInput {
   hoverCapable: boolean;
   hovered: boolean;
+  /** A real key press moved focus onto the row body or one of its own buttons. */
+  keyboardFocused: boolean;
   menuOpen: boolean;
   expanded: boolean;
   /** The ungrouped bucket renders no actions at all. */
@@ -81,9 +83,12 @@ export function desktopWorkspaceRowActionsVisible(input: DesktopWorkspaceRowReve
     return false;
   }
   // Without hover the WebUI keys the strip off `aria-expanded`; a collapsed
-  // group keeps it hidden even while its row-body menu is open.
+  // group keeps it hidden even while its row-body menu is open. A real key press
+  // is the one exception: touch never sets `keyboardFocused` (the row body is
+  // `focusOnTouch(false)` and a pointer press drops keyboard modality), so on a
+  // no-hover screen with a hardware keyboard Tab still reaches the row buttons.
   if (!input.hoverCapable) {
-    return input.expanded;
+    return input.expanded || input.keyboardFocused;
   }
-  return input.hovered || input.menuOpen;
+  return input.hovered || input.keyboardFocused || input.menuOpen;
 }

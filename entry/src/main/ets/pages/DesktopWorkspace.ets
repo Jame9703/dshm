@@ -572,6 +572,7 @@ struct DesktopWorkspace {
   @State private focusedSessionRow: string = '';
   @State private menuSessionRow: string = '';
   @State private hoveredWorkspaceRow: string = '';
+  @State private focusedWorkspaceRow: string = '';
   @State private menuWorkspaceRow: string = '';
   /** Whole-window `@media (hover: hover)`, resolved by DesktopHoverPointer. */
   @State private hoverPointer: boolean = false;
@@ -598,6 +599,7 @@ struct DesktopWorkspace {
   private sidebarRowClick?: SidebarRowHold = undefined;
   private readonly sidebarContextKeys = new Set<number>();
   private sessionRowFocusRevision: number = 0;
+  private workspaceRowFocusRevision: number = 0;
   private sessionRowAccessRequested: boolean = false;
   private archivedAccessGeneration: number = 0;
   private archivedAccessTimer: number = -1;
@@ -2821,6 +2823,7 @@ struct DesktopWorkspace {
     if (this.archivedAccessTimer >= 0) { clearTimeout(this.archivedAccessTimer); this.archivedAccessTimer = -1; }
     this.sessionRowAccessRequested = false;
     this.sessionRowFocusRevision++;
+    this.workspaceRowFocusRevision++;
     this.sidebarContextKeys.clear();
     this.sidebarRowHold = undefined;
     this.sidebarRowClick = undefined;
@@ -2829,6 +2832,7 @@ struct DesktopWorkspace {
     if (this.focusedSessionRow) { this.focusedSessionRow = ''; }
     if (this.menuSessionRow) { this.menuSessionRow = ''; }
     if (this.hoveredWorkspaceRow) { this.hoveredWorkspaceRow = ''; }
+    if (this.focusedWorkspaceRow) { this.focusedWorkspaceRow = ''; }
     if (this.menuWorkspaceRow) { this.menuWorkspaceRow = ''; }
     if (this.sessionRowAccess.reset()) { this.archivedAccessRevision++; }
     // Pausing (hide, host switch, teardown) is not a revoke: it must not retire an
@@ -2940,6 +2944,7 @@ struct DesktopWorkspace {
     return desktopWorkspaceRowActionsVisible({
       hoverCapable: this.hoverPointer,
       hovered: this.hoveredWorkspaceRow === group.id,
+      keyboardFocused: this.keyboardModality && this.focusedWorkspaceRow === group.id,
       menuOpen: this.menuWorkspaceRow === group.id || this.sidebarRowContextMatches(true, group.id),
       expanded: this.isExpanded(group.id),
       hasActions: !!group.id
@@ -2953,6 +2958,27 @@ struct DesktopWorkspace {
       this.requestSessionRowAccess();
       this.requestWorkspaceApplications();
     } else if (this.hoveredWorkspaceRow === id) { this.hoveredWorkspaceRow = ''; }
+  }
+
+  /** Keyboard focus in the row body or one of its own buttons keeps the strip revealed. */
+  private workspaceRowFocus(id: string, focused: boolean): void {
+    if (!id) { return; }
+    if (!focused && this.focusedWorkspaceRow !== id) { return; }
+    const revision = ++this.workspaceRowFocusRevision;
+    if (focused) {
+      if (this.sidebarFocusAtKeyDown !== undefined && this.sidebarFocusAtKeyDown !== id) {
+        this.sidebarFocusAtKeyDown = undefined;
+        this.keyboardModality = true;
+      }
+      this.focusedWorkspaceRow = id;
+      this.requestSessionRowAccess();
+      return;
+    }
+    // Let focus move from the row body to its menu or new-session button before
+    // the strip is withdrawn; the revision drops a stale frame callback.
+    this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
+      if (revision === this.workspaceRowFocusRevision) { this.focusedWorkspaceRow = ''; }
+    }));
   }
 
   private noteKeyboardModality(event: KeyEvent): void {
@@ -7008,7 +7034,8 @@ struct DesktopWorkspace {
       .key(this.sidebarRowBodyId(true, group.id)).id(this.sidebarRowBodyId(true, group.id))
       .backgroundColor(Color.Transparent).focusOnTouch(false).accessibilityText(this.accessibilityLabel(group.title))
       .onHover((hovered: boolean): void => { if (hovered && group.id) { this.requestSessionRowAccess(); } })
-      .onFocus((): void => { if (group.id) { this.requestSessionRowAccess(); } })
+      .onFocus((): void => { this.workspaceRowFocus(group.id, true); })
+      .onBlur((): void => { this.workspaceRowFocus(group.id, false); })
       .onMouse((event: MouseEvent): void => { this.sidebarRowMouse(event, true, group.id); })
       .onTouch((event: TouchEvent): void => { this.sidebarRowTouch(event, true, group.id); })
       .onKeyPreIme((event: KeyEvent): boolean => this.sidebarRowContextKey(event, true, group.id))
@@ -7044,6 +7071,8 @@ struct DesktopWorkspace {
           .accessibilityText(desktopWorkspaceActionName(this.menuLabels().createInWorkspace,
             this.accessibilityLabel(group.title)))
           .onClick((): void => { this.newSession(group.id); })
+          .onFocus((): void => { this.workspaceRowFocus(group.id, true); })
+          .onBlur((): void => { this.workspaceRowFocus(group.id, false); })
       }
     }
     .width('100%').padding({ left: Math.min(7, depth) * 12 })
@@ -7053,6 +7082,7 @@ struct DesktopWorkspace {
       this.workspaceHeaderBounds.delete(group.id);
       this.dropSidebarRowHold(true, group.id);
       if (this.hoveredWorkspaceRow === group.id) { this.hoveredWorkspaceRow = ''; }
+      if (this.focusedWorkspaceRow === group.id) { this.focusedWorkspaceRow = ''; }
       if (this.menuWorkspaceRow === group.id) { this.menuWorkspaceRow = ''; }
       if (this.sidebarRowContextMatches(true, group.id)) { this.closeSidebarRowContext(); }
     })
@@ -7398,8 +7428,11 @@ struct DesktopWorkspace {
     .focusOnTouch(false).accessibilityText(label).enabled(!this.workspaceBusy)
     .visibility(this.workspaceRowActionsVisible(group) || this.focusedWorkspaceMenu === group.id ?
       Visibility.Visible : Visibility.None)
-    .onFocus((): void => { this.focusedWorkspaceMenu = group.id; })
-    .onBlur((): void => { if (this.focusedWorkspaceMenu === group.id) { this.focusedWorkspaceMenu = ''; } })
+    .onFocus((): void => { this.focusedWorkspaceMenu = group.id; this.workspaceRowFocus(group.id, true); })
+    .onBlur((): void => {
+      if (this.focusedWorkspaceMenu === group.id) { this.focusedWorkspaceMenu = ''; }
+      this.workspaceRowFocus(group.id, false);
+    })
     .onClick((): void => { this.toggleSidebarRowMenu(true, group.id); })
     .bindPopup(this.sidebarRowMenuShown(true, group.id, this.sidebarRowMenuId(true, group.id)),
       this.sidebarRowMenuPopup(true, group.id, this.sidebarRowMenuId(true, group.id), Placement.BottomRight))
