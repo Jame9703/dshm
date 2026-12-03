@@ -4,6 +4,8 @@ import { openExternalUrl } from 'platform';
 import { MarkdownRenderer } from '../view/MarkdownRenderer';
 import { DesktopHostActions, desktopHostProblem, desktopLocalizedText } from './DesktopHostActions';
 
+export const DESKTOP_MARKET_DETAIL_BACK_ID: string = 'desktopPluginMarketDetailBack';
+
 interface DesktopMarketDetailVersion {
   version: string;
   spec: string;
@@ -135,6 +137,7 @@ export struct DesktopPluginMarketDetail {
   @Prop canOpenInstalled: boolean = false;
   @Prop canUpdateInstalled: boolean = false;
   onBack: () => void = (): void => {};
+  onBackKey: (event: KeyEvent) => boolean = (_event: KeyEvent): boolean => false;
   onOpenInstalled: (name: string) => void = (_name: string): void => {};
   onInstall: (version: string) => void = (_version: string): void => {};
   onUpdate: (name: string, version: string, spec: string) => void =
@@ -278,8 +281,10 @@ export struct DesktopPluginMarketDetail {
 
   build() {
     Column({ space: 12 }) {
-      Button('返回插件市场', { buttonStyle: ButtonStyleMode.TEXTUAL }).key('desktopPluginMarketDetailBack')
+      Button('返回插件市场', { buttonStyle: ButtonStyleMode.TEXTUAL }).key(DESKTOP_MARKET_DETAIL_BACK_ID)
+        .id(DESKTOP_MARKET_DETAIL_BACK_ID)
         .onClick(this.onBack)
+        .onKeyEvent((event: KeyEvent): boolean => this.onBackKey(event))
       Row({ space: 8 }) {
         Column({ space: 4 }) {
           Text(this.title()).key('desktopPluginMarketDetailTitle').fontSize(22).fontWeight(FontWeight.Medium)

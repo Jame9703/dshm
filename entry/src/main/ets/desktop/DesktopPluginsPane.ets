@@ -35,8 +35,8 @@ import { DesktopPluginMaintenanceDialog } from './DesktopPluginMaintenanceDialog
 import { DesktopPluginVersionScan, emptyDesktopPluginVersionScanSnapshot } from './DesktopPluginVersionScan';
 import type { DesktopPluginRegistryAttempt, DesktopPluginVersionEntry, DesktopPluginVersionResult, DesktopPluginVersionScanSnapshot,
   DesktopPluginVersionTarget } from './DesktopPluginVersionScan';
-import { desktopMarketInstalled, DesktopMarketInstalledAction, desktopMarketPrimaryUpdate, desktopMarketUpdateVersion,
-  DesktopPluginMarketDetail } from './DesktopPluginMarketDetail';
+import { DESKTOP_MARKET_DETAIL_BACK_ID, desktopMarketInstalled, DesktopMarketInstalledAction, desktopMarketPrimaryUpdate,
+  desktopMarketUpdateVersion, DesktopPluginMarketDetail } from './DesktopPluginMarketDetail';
 import { DesktopMarketInstallConfirm } from './DesktopMarketInstallConfirm';
 import { desktopMarketInstallChoice, sameDesktopMarketInstallChoice } from './DesktopMarketInstallChoice';
 import type { DesktopMarketInstallChoice } from './DesktopMarketInstallChoice';
@@ -136,6 +136,14 @@ interface DesktopComponentCardReturn {
   host: DesktopHostActions;
   bundle: string;
   rowId: string;
+  yOffset: number;
+  generation: number;
+}
+
+interface DesktopMarketCardReturn {
+  host: DesktopHostActions;
+  source: string;
+  name: string;
   yOffset: number;
   generation: number;
 }
@@ -307,6 +315,8 @@ export struct DesktopPluginsPane {
   @State private market: Object[] = [];
   @State private marketDetail?: Object = undefined;
   @State private marketDetailSource: string = '';
+  private marketDetailFocusGeneration: number = 0;
+  private marketCardOrigin?: DesktopMarketCardReturn;
   private marketInstallConfirmDialog: number = -1;
   private marketInstallConfirmOpening: boolean = false;
   @State private status: string = '';
@@ -398,6 +408,7 @@ export struct DesktopPluginsPane {
   aboutToDisappear(): void {
     this.active = false;
     this.retireBundleCardReturn();
+    this.invalidateMarketDetailFocus();
     clearTimeout(this.routeTimer);
     this.routeTimer = -1;
     this.resetMarketSourceHint();
@@ -427,6 +438,7 @@ export struct DesktopPluginsPane {
 
   private requestedLocationChanged(): void {
     this.invalidateSettingsDetailFocus();
+    this.invalidateMarketDetailFocus();
     const location = this.requestedLocation;
     this.pendingMarketHandoffQuery = undefined;
     if (location.kind === 'package' || location.kind === 'row') {
@@ -531,6 +543,7 @@ export struct DesktopPluginsPane {
   }
 
   private openBundle(name: string, fromMarket: boolean = false): void {
+    this.invalidateMarketDetailFocus();
     this.retireBundleCardReturn();
     this.invalidateSettingsDetailFocus();
     this.cuaActivationGeneration++;
@@ -616,6 +629,87 @@ export struct DesktopPluginsPane {
         if (attempt < 2) { this.restoreBundleCardList(origin, generation, attempt + 1); }
       }
     }));
+  }
+
+  private invalidateMarketDetailFocus(): void {
+    this.marketDetailFocusGeneration++;
+    this.marketCardOrigin = undefined;
+  }
+
+  private marketDetailFocusValid(origin: DesktopMarketCardReturn, generation: number): boolean {
+    return this.active && this.host === origin.host && this.marketDetailFocusGeneration === generation &&
+      this.tab === 'market' && this.marketDetail !== undefined && this.marketDetailSource === origin.source &&
+      getString(this.marketDetail, 'name') === origin.name;
+  }
+
+  private requestMarketDetailBackFocus(origin: DesktopMarketCardReturn, generation: number, attempt: number): void {
+    this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
+      if (!this.marketDetailFocusValid(origin, generation)) { return; }
+      if (!this.getUIContext().getFrameNodeById(DESKTOP_MARKET_DETAIL_BACK_ID)) {
+        if (attempt < 2) { this.requestMarketDetailBackFocus(origin, generation, attempt + 1); }
+        return;
+      }
+      try {
+        this.getUIContext().getFocusController().requestFocus(DESKTOP_MARKET_DETAIL_BACK_ID);
+      } catch (_) {
+        if (attempt < 2) { this.requestMarketDetailBackFocus(origin, generation, attempt + 1); }
+      }
+    }));
+  }
+
+  private marketEntryAvailable(origin: DesktopMarketCardReturn): boolean {
+    return this.market.some((entry: Object): boolean => getString(entry, 'name') === origin.name);
+  }
+
+  private restoreMarketCardList(origin: DesktopMarketCardReturn, generation: number, attempt: number,
+    positioned: boolean = false): void {
+    this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
+      if (!this.active || this.host !== origin.host || this.marketDetailFocusGeneration !== generation ||
+        this.tab !== 'market' || this.marketDetail !== undefined || this.detailName !== '' ||
+        this.settingsDetail !== '' || this.source !== origin.source || !this.marketEntryAvailable(origin)) { return; }
+      const id = this.marketEntryId(origin.name);
+      if (!this.getUIContext().getFrameNodeById(id)) {
+        if (attempt < 2) { this.restoreMarketCardList(origin, generation, attempt + 1, positioned); }
+        return;
+      }
+      try {
+        if (!positioned) {
+          this.pageScroller.scrollTo({ xOffset: 0, yOffset: origin.yOffset, animation: false });
+          this.restoreMarketCardList(origin, generation, 0, true);
+          return;
+        }
+        this.getUIContext().getFocusController().requestFocus(id);
+      } catch (_) {
+        if (attempt < 2) { this.restoreMarketCardList(origin, generation, attempt + 1, positioned); }
+      }
+    }));
+  }
+
+  private openMarketDetail(entry: Object): void {
+    const host = this.host;
+    const source = this.source;
+    const name = getString(entry, 'name') ?? '';
+    const yOffset = this.bundlePageOffset();
+    this.marketDetailFocusGeneration++;
+    const generation = this.marketDetailFocusGeneration;
+    this.marketCardOrigin = host !== undefined ?
+      { host: host, source: source, name: name, yOffset: yOffset, generation: generation } : undefined;
+    this.marketDetailSource = source;
+    this.marketDetail = entry;
+    this.scrollToTop();
+    const origin = this.marketCardOrigin;
+    if (origin !== undefined) { this.requestMarketDetailBackFocus(origin, generation, 0); }
+  }
+
+  private backFromMarketDetail(): void {
+    const origin = this.marketCardOrigin;
+    this.marketDetail = undefined;
+    this.marketCardOrigin = undefined;
+    if (origin !== undefined && this.active && this.host === origin.host &&
+      this.marketDetailFocusGeneration === origin.generation && this.tab === 'market' &&
+      this.source === origin.source) {
+      this.restoreMarketCardList(origin, origin.generation, 0);
+    }
   }
 
   private syncBundleDocument(): void {
@@ -741,6 +835,7 @@ export struct DesktopPluginsPane {
   }
 
   private withdrawCatalog(): void {
+    this.invalidateMarketDetailFocus();
     this.retireBundleCardReturn();
     this.invalidateSettingsDetailFocus();
     this.catalogHost = undefined;
@@ -979,6 +1074,7 @@ export struct DesktopPluginsPane {
   }
 
   private showMarket(query?: string): void {
+    this.invalidateMarketDetailFocus();
     this.tab = 'market';
     if (query !== undefined) {
       if (!this.source) {
@@ -998,6 +1094,7 @@ export struct DesktopPluginsPane {
 
   private selectMarketSource(source: string): void {
     if (this.source === source) { return; }
+    this.invalidateMarketDetailFocus();
     this.cancelMarketTextTimer();
     this.marketRead++;
     this.source = source;
@@ -1952,6 +2049,10 @@ export struct DesktopPluginsPane {
       const choice = desktopMarketInstallChoice(source, entry, version, this.marketLocale());
       return choice === undefined ? [] : [{ value: version, action: (): void => { this.openMarketInstallConfirm(choice); } }];
     });
+  }
+
+  private marketEntryId(name: string): string {
+    return 'desktopPluginMarketEntry-' + name;
   }
 
   private marketCardKey(entry: Object): string {
@@ -2957,7 +3058,9 @@ export struct DesktopPluginsPane {
       canOpenInstalled: this.marketBundle(getString(this.marketDetail, 'name') ?? '') !== undefined,
       canUpdateInstalled: this.canUpdateMarketBundle(this.marketBundle(getString(this.marketDetail, 'name') ?? '')),
       busy: !this.canManageCatalog() || this.busy || this.maintenance.phase === 'running',
-      onBack: (): void => { this.marketDetail = undefined; },
+      onBack: (): void => { this.backFromMarketDetail(); },
+      onBackKey: (event: KeyEvent): boolean =>
+        this.activateOnEnter(event, (): void => { this.backFromMarketDetail(); }),
       onOpenInstalled: (name: string): void => { this.openMarketBundle(name, this.marketDetailSource); },
       onInstall: (version: string): void => { this.offerMarketInstall(this.marketDetail, this.marketDetailSource, version); },
       onUpdate: (name: string, version: string, spec: string): void => {
@@ -3598,9 +3701,12 @@ export struct DesktopPluginsPane {
           Flex({ wrap: FlexWrap.Wrap }) {
             Button(desktopLocalizedText(entry, 'title', this.marketLocale()) || getString(entry, 'name') || '',
               { buttonStyle: ButtonStyleMode.TEXTUAL })
-              .key('desktopPluginMarketEntry-' + getString(entry, 'name'))
+              .key(this.marketEntryId(getString(entry, 'name') ?? ''))
+              .id(this.marketEntryId(getString(entry, 'name') ?? ''))
               .fontSize(15).padding(0).margin({ right: 6 })
-              .onClick((): void => { this.marketDetailSource = this.source; this.marketDetail = entry; })
+              .onClick((): void => { this.openMarketDetail(entry); })
+              .onKeyEvent((event: KeyEvent): boolean =>
+                this.activateOnEnter(event, (): void => { this.openMarketDetail(entry); }))
             ForEach(this.marketEntryLabels(entry), (row: DesktopMarketDeclaration): void => {
               Text(row.title).fontSize(11).padding({ left: 6, right: 6, top: 3, bottom: 3 })
                 .margin({ right: 4 }).borderRadius(6).backgroundColor($r('app.color.workspace_selection'))
