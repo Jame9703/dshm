@@ -27,7 +27,7 @@ import { KeyCode } from '@kit.InputKit';
 import { resourceManager } from '@kit.LocalizationKit';
 import { text } from '@kit.ArkGraphics2D';
 import { copyText, isOpenableUrl, mimeTypeForName, openExternalUrl } from 'platform';
-import { getString } from 'connection';
+import { getString, RpcCancellation } from 'connection';
 import { WORKSPACE_FILES_STAT_ENDPOINT } from 'dshcompat';
 import { DesktopMarkdownImage, DesktopMarkdownImageDialog, DesktopMarkdownImagePreviewContent,
   downloadDesktopMarkdownOriginal, prepareDesktopMarkdownOriginalDrag,
@@ -55,7 +55,7 @@ import { desktopMarkdownFileGlyph, desktopMarkdownFileMenuTitle, desktopMarkdown
   desktopMarkdownReferenceAction } from '../desktop/DesktopMarkdownFileMenu';
 import { desktopMenuOptions } from '../desktop/DesktopMenuOptions';
 import { DesktopReferenceAction } from '../desktop/DesktopReferenceActions';
-import type { DesktopHostActions } from '../desktop/DesktopHostActions';
+import type { DesktopHostActions, DesktopPluginDetailImageLoader } from '../desktop/DesktopHostActions';
 import type { DesktopTypography } from '../desktop/DesktopTheme';
 import { clearDesktopTranscriptTextSelection, desktopTranscriptQuoteMenu, desktopTranscriptQuoteMenuItems,
   isDesktopTranscriptQuoteMenuItem } from './DesktopTranscriptQuoteSelection';
@@ -83,6 +83,7 @@ interface MarkdownInlineProjection {
   image: boolean;
 }
 const TAG: string = 'dshm/markdown';
+const DETAIL_PREVIEW_EDGE: number = 2048;
 const TABLE_COLUMN_MIN: number = 100;
 
 function localMarkdownSpans(spans: MdSpan[]): void {
@@ -277,6 +278,10 @@ export struct MarkdownRenderer {
   @Prop @Watch('resetInlineImages') assetDirectory: string = '';
   @StorageProp('dshAppearanceMode') @Watch('onFormulaAppearanceChanged') private formulaAppearance: string = 'system';
   assetHost?: DesktopHostActions;
+  /** Bound by the detail pane: reads a relative image from the exact document it rendered. */
+  detailImageLoader?: DesktopPluginDetailImageLoader;
+  /** Identity of that exact document; a request from an older identity may never publish here. */
+  @Prop @Watch('onDetailDocumentChanged') detailDocumentId: string = '';
   replyFileMentions?: DesktopReplyFileVocabulary;
   @Prop canAddFileMention: boolean = false;
   onLink?: (href: string) => void;
@@ -313,6 +318,8 @@ export struct MarkdownRenderer {
   private highlightedMarkdown: string = '';
   private codeOwnerVersion: number = 0;
   private inlineImageVersion: number = 0;
+  private readonly detailImageCancellations: Map<string, RpcCancellation> = new Map();
+  private detailImageGeneration: number = 0;
   private inlineImageDialog?: DesktopMarkdownImageDialog;
   @State private inlineImageMenu: DesktopAttachmentMenuState = new DesktopAttachmentMenuState();
   @State private inlineImageMenuRow: string = '';
@@ -400,6 +407,11 @@ export struct MarkdownRenderer {
   onQuoteOwnerChanged(): void {
     this.resetCodeFeedback();
     this.refreshQuoteSelection();
+  }
+
+  onDetailDocumentChanged(): void {
+    // The pane rebound a different document. In-flight detail reads belong to the old one.
+    this.resetInlineImages();
   }
 
   onWillApplyTheme(_theme: Theme): void {
@@ -785,7 +797,23 @@ export struct MarkdownRenderer {
     }
   }
 
+  private cancelDetailImageLoad(target: string): void {
+    const cancellation = this.detailImageCancellations.get(target);
+    if (cancellation !== undefined) {
+      this.detailImageCancellations.delete(target);
+      cancellation.cancel();
+    }
+  }
+
+  private cancelAllDetailImageLoads(): void {
+    this.detailImageGeneration++;
+    const pending = Array.from(this.detailImageCancellations.values());
+    this.detailImageCancellations.clear();
+    pending.forEach((cancellation: RpcCancellation): void => { cancellation.cancel(); });
+  }
+
   private resetInlineImages(): void {
+    this.cancelAllDetailImageLoads();
     this.inlineImageMenu.clear();
     this.inlineImageMenuRow = '';
     this.clearInlineImageGeometry();
@@ -833,6 +861,7 @@ export struct MarkdownRenderer {
     this.inlineImages.forEach((asset: MarkdownInlineImage, target: string): void => {
       if (destinations.has(target)) { retained.set(target, asset); }
       else {
+        this.cancelDetailImageLoad(target);
         asset.picture?.release().catch((): void => {});
         asset.preparedDrag?.clear();
       }
@@ -876,8 +905,16 @@ export struct MarkdownRenderer {
     const version = ++this.inlineImageVersion;
     const path = desktopMarkdownImageSource(target, this.assetDirectory);
     this.setInlineImage(target, { version: version, uri: path?.remote, width: 0, height: 0 });
+    if (path === undefined || path.remote) { return; }
+    // A relative image in a plugin detail document must come from that exact document,
+    // not from the workspace session path used for conversation attachments.
+    const loader = this.detailImageLoader;
+    if (loader !== undefined) {
+      await this.loadDetailInlineImage(target, version, loader);
+      return;
+    }
     const host = this.assetHost;
-    if (path === undefined || path.remote || host === undefined || !this.assetSessionId) { return; }
+    if (host === undefined || !this.assetSessionId) { return; }
     const owner = this.assetSessionId;
     const directory = this.assetDirectory;
     const current = (): boolean => this.mounted && this.assetHost === host && this.assetSessionId === owner &&
@@ -900,6 +937,56 @@ export struct MarkdownRenderer {
       }
     } catch (_) {}
     picture?.release().catch((): void => {});
+  }
+
+  private async decodeDetailImage(bytes: ArrayBuffer, contentType: string): Promise<image.PixelMap | undefined> {
+    const source = image.createImageSource(bytes);
+    try {
+      const info = await source.getImageInfo();
+      const width = info.size.width;
+      const height = info.size.height;
+      if (width <= 0 || height <= 0) { return undefined; }
+      // SVG is rasterized from its CSS intrinsic size; scale that by the device pixel ratio so the
+      // bitmap reaches real physical pixels (WebUI shows ~1216 px, the bare decode stayed at ~640).
+      const ceiling = contentType === 'image/svg+xml' ? Math.max(1, this.getUIContext().vp2px(1)) : 1;
+      const ratio = Math.min(ceiling, DETAIL_PREVIEW_EDGE / Math.max(width, height));
+      return await source.createPixelMap({ desiredSize: {
+        width: Math.max(1, Math.round(width * ratio)), height: Math.max(1, Math.round(height * ratio))
+      } });
+    } finally {
+      await source.release().catch((): void => {});
+    }
+  }
+
+  private async loadDetailInlineImage(target: string, version: number,
+    loader: DesktopPluginDetailImageLoader): Promise<void> {
+    const documentId = this.detailDocumentId;
+    const generation = this.detailImageGeneration;
+    const cancellation = new RpcCancellation();
+    this.cancelDetailImageLoad(target);
+    this.detailImageCancellations.set(target, cancellation);
+    const current = (): boolean => this.mounted && this.detailImageLoader === loader &&
+      this.detailDocumentId === documentId && this.detailImageGeneration === generation &&
+      this.inlineImages?.get(target)?.version === version;
+    let picture: image.PixelMap | undefined;
+    try {
+      const file = await loader(target, cancellation);
+      if (!current() || file === undefined) { return; }
+      picture = await this.decodeDetailImage(file.bytes, file.contentType);
+      if (picture === undefined) { return; }
+      const info = await picture.getImageInfo();
+      if (!current()) { return; }
+      this.setInlineImage(target, { version: version, picture: picture, width: info.size.width, height: info.size.height });
+      picture = undefined;
+    } catch (_) {
+      // Keep the alt fallback: no image is attached for this destination.
+    } finally {
+      if (this.detailImageCancellations.get(target) === cancellation) {
+        this.detailImageCancellations.delete(target);
+      }
+      if (!this.mounted) { cancellation.cancel(); }
+      picture?.release().catch((): void => {});
+    }
   }
 
   private inlineThumbnailVisible(target: string): boolean {
@@ -1213,7 +1300,7 @@ export struct MarkdownRenderer {
   @Builder
   private markdownMedia(spans: MdSpan[], weight: FontWeight, size: number, index: string, alignment: TextAlign,
     tableCell: boolean = false) {
-    if (spans.length === 1 && spans[0].image !== undefined) {
+    if (spans.length === 1 && spans[0].image !== undefined && this.detailImageLoader === undefined) {
       DesktopMarkdownImage({ image: spans[0].image, href: spans[0].href, nodeKey: 'desktopMarkdownImage-' + index + '-0',
         host: this.assetHost, sessionId: this.assetSessionId, directory: this.assetDirectory,
         onLink: (href: string): void => { this.openLink(href); } })

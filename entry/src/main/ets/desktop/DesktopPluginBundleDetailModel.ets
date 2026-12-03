@@ -5,6 +5,10 @@ export interface DesktopBundleDocument {
   status: 'none' | 'loading' | 'found' | 'error';
   markdown: string;
   failure: string;
+  /** Exact coordinates of the document read from the Host, reused for relative images. */
+  bundle: string;
+  document: string;
+  sources: string[];
 }
 
 interface DesktopBundleDocumentIdentity {
@@ -35,7 +39,7 @@ export function desktopBundleDocumentLanguage(preference: string, systemLanguage
 }
 
 export function emptyDesktopBundleDocument(): DesktopBundleDocument {
-  return { status: 'none', markdown: '', failure: '' };
+  return { status: 'none', markdown: '', failure: '', bundle: '', document: '', sources: [] };
 }
 
 function detailFailure(result: RpcResult): string {
@@ -98,7 +102,8 @@ export class DesktopPluginBundleDetailModel {
 
   private async read(key: string, subject: DesktopBundleDocumentIdentity): Promise<void> {
     const sequence = ++this.sequence;
-    const loading: DesktopBundleDocument = { status: 'loading', markdown: '', failure: '' };
+    const loading: DesktopBundleDocument = { status: 'loading', markdown: '', failure: '',
+      bundle: subject.name, document: '', sources: [] };
     this.record(key, sequence, loading);
     const sources: string[] = [];
     if (subject.fromNpm) {
@@ -112,12 +117,17 @@ export class DesktopPluginBundleDetailModel {
     });
     if (!this.isCurrent(key, sequence)) { return; }
     if (!result.ok) {
-      this.record(key, sequence, { status: 'error', markdown: '', failure: detailFailure(result) });
+      this.record(key, sequence, { status: 'error', markdown: '', failure: detailFailure(result),
+        bundle: subject.name, document: '', sources: [] });
       return;
     }
     const markdown = getString(result.value, 'status') === 'found' ? getString(result.value, 'markdown') ?? '' : '';
-    const document: DesktopBundleDocument = markdown.trim() ? { status: 'found', markdown: markdown, failure: '' } :
-      emptyDesktopBundleDocument();
+    // Keep the exact document coordinates returned with this markdown; relative images must
+    // read from the same document rather than a path reconstructed by the view.
+    const documentPath = getString(result.value, 'path') ?? '';
+    const document: DesktopBundleDocument = markdown.trim() ?
+      { status: 'found', markdown: markdown, failure: '', bundle: subject.name,
+        document: documentPath, sources: sources } : emptyDesktopBundleDocument();
     this.record(key, sequence, document);
   }
 }

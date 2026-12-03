@@ -1,5 +1,5 @@
 import { Connection, getArray, getBoolean, getField, getRecord, getString, RemoteFailure, RpcCancellation, rpcFail } from 'connection';
-import type { DuplexStream, RpcResult, StreamSink } from 'connection';
+import type { DuplexStream, PluginDetailFile, RpcResult, StreamSink } from 'connection';
 import { argsFor, MODEL_CATALOG_ENDPOINT, REMOTE_ACCESS_FOLLOW_ENDPOINT, SKILLS_LIST_ENDPOINT, TIMELINE_EDIT_ROUTE } from 'dshcompat';
 import { desktopChangeSummary, desktopFileDiff, DesktopChangeSummary, DesktopDiff } from './DesktopArtifacts';
 import { desktopModelCatalog } from './DesktopModelCatalog';
@@ -576,10 +576,20 @@ export class DesktopHostActions {
     return task;
   }
 
+  /** Read one bounded relative image from the active plugin DETAIL document. */
+  readPluginDetailFile(bundle: string, document: string, relative: string, sources: string[],
+    cancellation?: RpcCancellation): Promise<PluginDetailFile | undefined> {
+    return this.connection.readPluginDetailFile(bundle, document, relative, sources, cancellation);
+  }
+
   accountContactDocument(): Promise<RpcResult> {
     return this.connection.readApiDocument('dshm.account.contact', {});
   }
 }
+
+/** Zero-argument-at-the-view loader: the pane binds the exact document read from the Host. */
+export type DesktopPluginDetailImageLoader = (destination: string,
+  cancellation?: RpcCancellation) => Promise<PluginDetailFile | undefined>;
 
 export function desktopHostProblem(result: RpcResult): string {
   if (!result.ok) {

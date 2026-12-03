@@ -82,6 +82,34 @@ const ARTIFACT_HOST_LIMIT: number = 64 * 1024;
 const ARTIFACT_APPLICATIONS_LIMIT: number = 2 * 1024 * 1024;
 const ARTIFACT_OPEN_LIMIT: number = 32768;
 
+/** Authenticated GET route for one relative file inside the exact bundle document just read. */
+const DETAIL_FILE_PATH: string = '/api/plugin-manager/detail-file';
+const DETAIL_BUNDLE_LIMIT: number = 256;
+const DETAIL_DOCUMENT_LIMIT: number = 1024;
+const DETAIL_RELATIVE_LIMIT: number = 2048;
+const DETAIL_SOURCE_LIMIT: number = 128;
+const DETAIL_SOURCES_MAX: number = 8;
+const DETAIL_FILE_LIMIT: number = 2 * 1024 * 1024;
+const DETAIL_FILE_TIMEOUT_MS: number = 10000;
+const DETAIL_IMAGE_MIMES: string[] = ['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/bmp', 'image/svg+xml'];
+
+/** One bounded, decoded-by-the-caller image response from a plugin DETAIL document. */
+export interface PluginDetailFile {
+  bytes: ArrayBuffer;
+  contentType: string;
+}
+
+/** Caller-supplied document coordinates: no controls, no URL delimiters, no scheme. */
+function detailTokenValid(value: string, limit: number): boolean {
+  return !!value && value.length <= limit && !/[\u0000-\u001F\u007F?#]/.test(value);
+}
+
+/** Relative destinations are query pieces only: never an absolute path, scheme or URL suffix. */
+function detailRelativeValid(value: string): boolean {
+  return detailTokenValid(value, DETAIL_RELATIVE_LIMIT) && !value.startsWith('/') &&
+    !value.startsWith('\\') && !/^[A-Za-z][A-Za-z0-9+.-]*:/.test(value);
+}
+
 /** Safe nonnegative integer coordinates; rejects NaN, infinity and negatives. */
 function artifactCoordinateValid(value: number): boolean {
   return Number.isSafeInteger(value) && value >= 0;
@@ -937,6 +965,39 @@ export class Connection {
       return rpcFail(failure);
     }
     return rpcOk(outcome.body);
+  }
+
+  /**
+   * Read one relative image from the exact bundle document returned by readBundleDetail.
+   * GET only; cookies come from the captured authority and are never replayed after a
+   * redirect, a rebind or an address change. No credentials or auth tokens enter the URL.
+   */
+  async readPluginDetailFile(bundle: string, document: string, relative: string,
+    sources: string[], cancellation?: RpcCancellation): Promise<PluginDetailFile | undefined> {
+    if (cancellation?.cancelled) { return undefined; }
+    if (!detailTokenValid(bundle, DETAIL_BUNDLE_LIMIT) || !detailTokenValid(document, DETAIL_DOCUMENT_LIMIT) ||
+      !detailRelativeValid(relative) || sources.length > DETAIL_SOURCES_MAX ||
+      !sources.every((source: string): boolean => detailTokenValid(source, DETAIL_SOURCE_LIMIT))) { return undefined; }
+    const address: HostAddress | undefined = this.address;
+    const auth: AuthSession | undefined = this.auth;
+    if (address === undefined || auth === undefined || !auth.hasCookie()) { return undefined; }
+    const query: string = 'bundle=' + encodeURIComponent(bundle) + '&document=' + encodeURIComponent(document) +
+      '&path=' + encodeURIComponent(relative) + '&sources=' +
+      sources.map((source: string): string => encodeURIComponent(source)).join(',');
+    const url: string = address.baseUrl + DETAIL_FILE_PATH + '?' + query;
+    if (/:\/\/[^/]*@/.test(url)) { return undefined; }
+    const outcome: HttpOutcome = await this.http.send(url, address.authority, false, undefined,
+      DETAIL_FILE_TIMEOUT_MS, false, DETAIL_FILE_LIMIT, false, true, cancellation, 0, true);
+    if (cancellation?.cancelled || this.address !== address || this.auth !== auth || !this.auth?.hasCookie()) {
+      return undefined;
+    }
+    if (!outcome.responded || outcome.status !== 200) { return undefined; }
+    const bytes: ArrayBuffer | undefined = outcome.bytes;
+    if (bytes === undefined || bytes.byteLength === 0 || bytes.byteLength > DETAIL_FILE_LIMIT) { return undefined; }
+    const contentType: string = (responseHeaderValue(outcome.responseHeader, 'content-type') ?? '')
+      .split(';')[0].trim().toLowerCase();
+    if (!DETAIL_IMAGE_MIMES.includes(contentType)) { return undefined; }
+    return { bytes: bytes, contentType: contentType };
   }
 
   downloadSessionArchive(sessionId: string, onData: (chunk: ArrayBuffer) => void): Promise<string> {

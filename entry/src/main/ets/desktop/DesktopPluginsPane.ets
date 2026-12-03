@@ -1,5 +1,5 @@
 import { getArray, getBoolean, getNumber, getRecord, getString, parseJson } from 'connection';
-import type { RpcResult } from 'connection';
+import type { PluginDetailFile, RpcCancellation, RpcResult } from 'connection';
 import { i18n } from '@kit.LocalizationKit';
 import { KeyCode } from '@kit.InputKit';
 import { LengthMetrics } from '@kit.ArkUI';
@@ -7,6 +7,7 @@ import { url } from '@kit.ArkTS';
 import { PLUGIN_INVENTORY_ENDPOINT, SETTINGS_DESCRIBE_ENDPOINT } from 'dshcompat';
 import { dialogMaterial } from 'platform';
 import { DesktopHostActions, desktopHostItems, desktopHostProblem, desktopLocalizedText } from './DesktopHostActions';
+import type { DesktopPluginDetailImageLoader } from './DesktopHostActions';
 import { desktopMenuOptions } from './DesktopMenuOptions';
 import { DesktopPluginSettings } from './DesktopPluginSettings';
 import { AGENT_LOOP_SETTINGS, DESKTOP_AGENT_LOOP_PARALLEL_INPUT_ID, DESKTOP_FORGE_BUNDLE, DESKTOP_SETTINGS_BACK_ID,
@@ -251,6 +252,10 @@ export struct DesktopPluginsPane {
   @State private bundleDocument: DesktopBundleDocument = emptyDesktopBundleDocument();
   private bundleDetails?: DesktopPluginBundleDetailModel;
   private bundleDetailHost?: DesktopHostActions;
+  // Stable so an in-flight detail read is not discarded by an unrelated pane rebuild.
+  private readonly bundleDetailImageLoader: DesktopPluginDetailImageLoader = (destination: string,
+    cancellation?: RpcCancellation): Promise<PluginDetailFile | undefined> =>
+    this.readBundleDetailImage(destination, cancellation);
   @State @Watch('reportRoute') private tab: string = 'bundles';
   @State @Watch('reportRoute') private moreOpen: boolean = false;
   private readonly pageScroller: Scroller = new Scroller();
@@ -2738,6 +2743,21 @@ export struct DesktopPluginsPane {
     return row?.description ?? '';
   }
 
+  private bundleDetailImageId(): string {
+    const document = this.bundleDocument;
+    if (document.status !== 'found' || !document.bundle || !document.document) { return ''; }
+    return document.bundle + '\u0001' + document.document + '\u0001' + document.sources.join('\u0002');
+  }
+
+  private readBundleDetailImage(destination: string,
+    cancellation?: RpcCancellation): Promise<PluginDetailFile | undefined> {
+    const host = this.bundleDetailHost;
+    const document = this.bundleDocument;
+    if (!this.active || host === undefined || this.host !== host || document.status !== 'found' ||
+      !document.bundle || !document.document) { return Promise.resolve(undefined); }
+    return host.readPluginDetailFile(document.bundle, document.document, destination, document.sources, cancellation);
+  }
+
   private documentFailureLabel(): Resource {
     switch (this.bundleDocument.failure) {
       case 'too-large': return $r('app.string.desktop_plugin_document_too_large');
@@ -2768,7 +2788,8 @@ export struct DesktopPluginsPane {
               })
           }.width('100%')
         } else {
-          MarkdownRenderer({ text: this.bundleDocument.markdown })
+          MarkdownRenderer({ text: this.bundleDocument.markdown,
+            detailDocumentId: this.bundleDetailImageId(), detailImageLoader: this.bundleDetailImageLoader })
         }
       }.key('desktopPluginBundleDocument').width('100%').alignItems(HorizontalAlign.Start)
     }

@@ -9,7 +9,7 @@
  */
 
 export { Connection, randomUuid, serializeCookies, deserializeCookies } from './protocol/Connection';
-export type { ConnectionOptions, CookiePersistence } from './protocol/Connection';
+export type { ConnectionOptions, CookiePersistence, PluginDetailFile } from './protocol/Connection';
 
 export { FALLBACK_SURFACE } from './protocol/Surface';
 export type { CordisActionRoute, ProtocolSurface } from './protocol/Surface';
