@@ -219,6 +219,18 @@ function pluginRows(result: RpcResult, bundle: boolean, locale: string = ''): De
   return rows;
 }
 
+interface DesktopBundleToggleFocusIntent {
+  id: string;
+  host: DesktopHostActions;
+  tab: string;
+  moreOpen: boolean;
+  detailName: string;
+  name: string;
+  enabled: boolean;
+  generation: number;
+  attempts: number;
+}
+
 @Component
 export struct DesktopPluginsPane {
   host?: DesktopHostActions;
@@ -356,6 +368,11 @@ export struct DesktopPluginsPane {
   private componentFocusGeneration: number = 0;
   private componentCardOrigin?: DesktopComponentCardReturn;
   private worktreeBackFocused: boolean = false;
+  private bundleToggleFocusId: string = '';
+  // Explicit keyboard intent captured on the native switch before a refresh remounts it.
+  private bundleToggleKeyFocusId: string = '';
+  private bundleToggleFocusGeneration: number = 0;
+  private pendingBundleToggleFocus?: DesktopBundleToggleFocusIntent;
 
   aboutToAppear(): void {
     this.active = true;
@@ -469,6 +486,13 @@ export struct DesktopPluginsPane {
     this.bundleCardOrigin = undefined;
     this.componentCardOrigin = undefined;
     this.worktreeBackFocused = false;
+    this.clearBundleToggleFocusIntent();
+  }
+
+  private clearBundleToggleFocusIntent(): void {
+    this.bundleToggleKeyFocusId = '';
+    this.bundleToggleFocusGeneration++;
+    this.pendingBundleToggleFocus = undefined;
   }
 
   private bundleCardId(rowId: string): string {
@@ -751,6 +775,13 @@ export struct DesktopPluginsPane {
     this.ensureDetailVersions();
     this.restoreRequestedComponent();
     this.updateActivation();
+    // mutate's refresh() can return false while a plugin-manager event holds catalogBusy,
+    // so the final catalog may land here instead. Flush the toggle focus intent after render.
+    const pendingToggle = this.pendingBundleToggleFocus;
+    if (pendingToggle !== undefined) {
+      pendingToggle.attempts = 0;
+      this.restorePendingBundleToggleFocus(pendingToggle.generation);
+    }
   }
 
   private async loadMarketSources(host: DesktopHostActions): Promise<void> {
@@ -1812,9 +1843,56 @@ export struct DesktopPluginsPane {
     }
   }
 
-  private toggleBundle(name: string, enabled: boolean): void {
+  private bundleToggleId(name: string, detail: boolean): string {
+    return (detail ? 'desktopPluginDetailToggle-' : 'desktopPluginToggle-') + name;
+  }
+
+  private restorePendingBundleToggleFocus(generation: number): void {
+    const intent = this.pendingBundleToggleFocus;
+    if (intent === undefined || intent.generation !== generation) { return; }
+    this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
+      const current = this.pendingBundleToggleFocus;
+      if (current === undefined || current.generation !== generation) { return; }
+      // Only restore on the same live host/tab/bundle; bail if the user navigated away
+      // or focus legitimately moved to another control.
+      if (!this.active || this.host !== current.host || this.tab !== current.tab ||
+        this.moreOpen !== current.moreOpen || this.detailName !== current.detailName ||
+        !this.canManageCatalog() ||
+        current.id !== this.bundleToggleId(current.name, current.detailName === current.name) ||
+        (this.bundleToggleFocusId.length > 0 && this.bundleToggleFocusId !== current.id)) {
+        this.clearBundleToggleFocusIntent();
+        return;
+      }
+      const row = this.bundles.find((item: DesktopPluginRow): boolean => item.id === current.name);
+      // Retry while the row still shows the old value or the remounted/disabled switch is absent.
+      if (row === undefined || row.enabled !== current.enabled || !this.bundleSwitchEnabled(row) ||
+        !this.getUIContext().getFrameNodeById(current.id)) {
+        if (current.attempts < 6) {
+          current.attempts++;
+          this.restorePendingBundleToggleFocus(generation);
+        } else if (!this.catalogBusy) {
+          this.clearBundleToggleFocusIntent();
+        }
+        return;
+      }
+      try {
+        this.getUIContext().getFocusController().requestFocus(current.id);
+        this.bundleToggleFocusId = current.id;
+        this.pendingBundleToggleFocus = undefined;
+      } catch (_) {
+        if (current.attempts < 6) {
+          current.attempts++;
+          this.restorePendingBundleToggleFocus(generation);
+        }
+      }
+    }));
+  }
+
+  private async toggleBundle(name: string, enabled: boolean): Promise<void> {
+    const host = this.host;
     const row = this.bundles.find((item: DesktopPluginRow): boolean => item.id === name);
-    if (!this.active || row === undefined || !this.bundleSwitchEnabled(row) || row.enabled === enabled) { return; }
+    if (!this.active || host === undefined || row === undefined ||
+      !this.bundleSwitchEnabled(row) || row.enabled === enabled) { return; }
     if (enabled && row.availability === 'missing') {
       this.openInstall('', '', { name: row.id, version: row.installVersion, spec: row.installSpec,
         description: row.description });
@@ -1823,7 +1901,23 @@ export struct DesktopPluginsPane {
     if (!enabled && this.activationBundle === row.id) { this.activationBundle = ''; }
     if (!enabled && row.id === DESKTOP_CUA_BUNDLE) { this.cuaActivationGeneration++; }
     if (!enabled && row.id === DESKTOP_VOICE_BUNDLE) { this.stopVoiceSetup(); }
-    this.mutate('pluginManager/setBundleEnabled', { 'name': row.id, 'enabled': enabled }, enabled ? row.id : '');
+    // Capture explicit intent before the host refresh remounts the native switch. The keyboard
+    // intent survives a blur that may otherwise occur before onChange is dispatched.
+    const focusedToggle = this.bundleToggleKeyFocusId || this.bundleToggleFocusId;
+    this.bundleToggleKeyFocusId = '';
+    const generation = ++this.bundleToggleFocusGeneration;
+    this.pendingBundleToggleFocus = undefined;
+    const tab = this.tab;
+    const moreOpen = this.moreOpen;
+    const detailName = this.detailName;
+    await this.mutate('pluginManager/setBundleEnabled', { 'name': row.id, 'enabled': enabled }, enabled ? row.id : '');
+    if (!this.active || generation !== this.bundleToggleFocusGeneration || focusedToggle.length === 0) { return; }
+    // Do not restore here unconditionally: mutate awaits refresh(), which returns false immediately
+    // when a concurrent plugin-manager event holds catalogBusy. Hold the intent and flush it once the
+    // final catalog is accepted and rendered (acceptCatalog), or immediately when no refresh was skipped.
+    this.pendingBundleToggleFocus = { id: focusedToggle, host: host, tab: tab, moreOpen: moreOpen,
+      detailName: detailName, name: name, enabled: enabled, generation: generation, attempts: 0 };
+    this.restorePendingBundleToggleFocus(generation);
   }
 
   private rowActions(row: DesktopPluginRow): MenuElement[] {
@@ -1926,12 +2020,40 @@ export struct DesktopPluginsPane {
 
   @Builder
   private BundleEnableSwitch(row: DesktopPluginRow, detail: boolean) {
+    // Use the latest catalog in both the list and the already mounted detail header.
+    ForEach(this.bundles.filter((current: DesktopPluginRow): boolean => current.id === row.id),
+      (current: DesktopPluginRow): void => {
+        this.BundleEnableToggle(current, detail)
+      }, (current: DesktopPluginRow): string => current.id + (current.enabled ? ':on' : ':off'))
+  }
+
+  @Builder
+  private BundleEnableToggle(row: DesktopPluginRow, detail: boolean) {
     Toggle({ type: ToggleType.Switch, isOn: row.enabled }).width(36).height(22)
-      .key((detail ? 'desktopPluginDetailToggle-' : 'desktopPluginToggle-') + row.id)
+      .key(this.bundleToggleId(row.id, detail))
+      .id(this.bundleToggleId(row.id, detail))
       .accessibilityText($r('app.string.desktop_plugin_list_toggle', row.title))
       .accessibilityDescription(this.bundleSwitchDescription(row))
       .enabled(this.bundleSwitchEnabled(row))
+      .onFocus((): void => { this.bundleToggleFocusId = this.bundleToggleId(row.id, detail); })
+      .onBlur((): void => {
+        if (this.bundleToggleFocusId === this.bundleToggleId(row.id, detail)) { this.bundleToggleFocusId = ''; }
+      })
       .onChange((enabled: boolean): void => { this.toggleBundle(row.id, enabled); })
+      .onKeyEvent((event: KeyEvent): boolean => {
+        const key = event.keyCode;
+        const plain = event.type === KeyType.Down && event.metaKey !== 1 &&
+          event.getModifierKeyState?.(['Ctrl']) !== true && event.getModifierKeyState?.(['Alt']) !== true;
+        if (plain && (key === KeyCode.KEYCODE_SPACE || key === KeyCode.KEYCODE_ENTER ||
+          key === KeyCode.KEYCODE_NUMPAD_ENTER)) {
+          const id = this.bundleToggleId(row.id, detail);
+          // Record focus intent now; a blur may land before onChange once the refresh rebuilds the row.
+          this.bundleToggleFocusId = id;
+          this.bundleToggleKeyFocusId = id;
+        }
+        // The native Toggle owns the Space/Enter submit; do not consume or submit here.
+        return false;
+      })
   }
 
   @Builder
