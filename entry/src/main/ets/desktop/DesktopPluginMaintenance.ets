@@ -2,7 +2,8 @@ import { util } from '@kit.ArkTS';
 import { getArray, getRecord, getString } from 'connection';
 import type { RpcResult } from 'connection';
 import { EVENT_PLUGIN_INSTALL_LOG, EVENT_PLUGIN_UPDATE_STATE } from 'dshcompat';
-import { DesktopHostActions, desktopHostProblem } from './DesktopHostActions';
+import { DesktopHostActions } from './DesktopHostActions';
+import { desktopPluginHostProblem } from './DesktopPluginHostText';
 import { desktopPluginCompatibility } from './DesktopPluginCompatibility';
 import type { DesktopPluginCompatibilityProblem } from './DesktopPluginCompatibility';
 
@@ -26,6 +27,7 @@ export class DesktopPluginMaintenance {
   step: string = '';
   application: string = '';
   problem: string = '';
+  problemFallback?: Resource;
   compatibility?: DesktopPluginCompatibilityProblem;
   resultStep: string = '';
   restore: string = '';
@@ -40,6 +42,9 @@ export class DesktopPluginMaintenance {
   private readonly host: DesktopHostActions;
 
   constructor(host: DesktopHostActions) { this.host = host; }
+
+  /** Silent Host failures carry a `Resource`; the diagnostic / Host text still wins. */
+  hasProblem(): boolean { return this.problem !== '' || this.problemFallback !== undefined; }
 
   dispose(): void { this.active = false; }
 
@@ -79,6 +84,7 @@ export class DesktopPluginMaintenance {
     this.step = '';
     this.application = '';
     this.problem = '';
+    this.problemFallback = undefined;
     this.compatibility = undefined;
     this.resultStep = '';
     this.restore = '';
@@ -118,7 +124,10 @@ export class DesktopPluginMaintenance {
     this.connectionLost = !result.ok;
     this.application = getString(resultValue, 'application') ?? '';
     this.compatibility = desktopPluginCompatibility(outcome, this.action === 'update');
-    this.problem = getString(error, 'diagnostic') || desktopHostProblem(outcome);
+    const problem = desktopPluginHostProblem(outcome);
+    const diagnostic = getString(error, 'diagnostic') || '';
+    this.problem = diagnostic !== '' ? diagnostic : problem.text;
+    this.problemFallback = this.problem !== '' ? undefined : problem.fallback;
     this.resultStep = result.ok && this.action === 'update' ? getString(result.value, 'step') ?? '' : '';
     this.restore = getString(restore, 'application') ?? '';
     this.restoreReported = restore !== undefined;

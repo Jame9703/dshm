@@ -6,7 +6,7 @@ import { LengthMetrics } from '@kit.ArkUI';
 import { url } from '@kit.ArkTS';
 import { PLUGIN_INVENTORY_ENDPOINT, SETTINGS_DESCRIBE_ENDPOINT } from 'dshcompat';
 import { dialogMaterial } from 'platform';
-import { DesktopHostActions, desktopHostItems, desktopHostProblem, desktopLocalizedText } from './DesktopHostActions';
+import { DesktopHostActions, desktopHostItems, desktopLocalizedText } from './DesktopHostActions';
 import type { DesktopPluginDetailImageLoader } from './DesktopHostActions';
 import { desktopMenuOptions } from './DesktopMenuOptions';
 import { DesktopPluginSettings } from './DesktopPluginSettings';
@@ -48,7 +48,9 @@ import { DESKTOP_MARKET_PAGE_SIZE, desktopMarketDeclaredQuery, desktopMarketQuer
   desktopMarketUnfiltered, emptyDesktopMarketQuery, readDesktopMarketDeclarations } from './DesktopPluginMarketQuery';
 import type { DesktopMarketDeclaration, DesktopMarketDeclarations, DesktopMarketQuery,
   DesktopMarketSort } from './DesktopPluginMarketQuery';
-import { desktopPluginList } from './DesktopPluginListModel';
+import { desktopPluginExperimental, desktopPluginList } from './DesktopPluginListModel';
+import { desktopPluginHostProblem, desktopPluginTextEmpty } from './DesktopPluginHostText';
+import type { DesktopPluginProblem } from './DesktopPluginHostText';
 import type { DesktopPluginListInput } from './DesktopPluginListModel';
 import { DesktopPluginArtwork, desktopPluginIcon } from './DesktopPluginArtwork';
 import { DesktopTimelineSettings } from './DesktopTimelineSettings';
@@ -226,7 +228,7 @@ function pluginRows(result: RpcResult, bundle: boolean, locale: string = ''): De
         errorCode: errorCode,
         errorDiagnostic: getString(error, 'diagnostic') ?? '',
         errorCompatibility: bundle ? desktopPluginCompatibilityError(error, false) : undefined,
-        beta: getBoolean(meta, 'beta') === true,
+        beta: bundle && desktopPluginExperimental(id),
         artwork: desktopPluginIcon(getString(meta, 'icon') ?? ''),
         readOnly: readOnly,
         readOnlyReason: readOnlyReason,
@@ -367,19 +369,19 @@ export struct DesktopPluginsPane {
   @State private sourceInput: string = '';
   @State private sourcePath: string = '';
   @State private sourceRef: string = '';
-  @State private sourceFailure: string = '';
+  @State private sourceFailure: ResourceStr = '';
   private marketSourceEditorComposing: boolean = false;
   private marketSourceCompositionEscapeTime: number | undefined = undefined;
   private addedSource: string = '';
   @State private editSources: boolean = false;
-  @State private marketError: string = '';
+  @State private marketError: ResourceStr = '';
   @State private marketQuery: DesktopMarketQuery = emptyDesktopMarketQuery();
   private marketSearchComposing: boolean = false;
   private marketSearchFocused: boolean = false;
   @State private marketDeclarations: DesktopMarketDeclarations = readDesktopMarketDeclarations();
   @State private marketLoading: boolean = false;
   @State private marketMatched: boolean = false;
-  @State private marketListError: string = '';
+  @State private marketListError: ResourceStr = '';
   private marketRetryAppend: boolean = false;
   private marketRetryRefresh: boolean = false;
   private marketRetryCount: number = DESKTOP_MARKET_PAGE_SIZE;
@@ -399,9 +401,10 @@ export struct DesktopPluginsPane {
   private marketInstallConfirmDialog: number = -1;
   private marketInstallConfirmOpening: boolean = false;
   private marketInstallFocusGeneration: number = 0;
-  @State private status: string = '';
+  @State private status: ResourceStr = '';
+  @State private statusDetail: string = '';
   @State private operationCompatibility?: DesktopPluginCompatibilityProblem = undefined;
-  @State private catalogError: string = '';
+  @State private catalogError: ResourceStr = '';
   @State private catalogLoaded: boolean = false;
   @State private catalogUnavailable: boolean = false;
   @State private catalogManageable: boolean = false;
@@ -416,7 +419,7 @@ export struct DesktopPluginsPane {
   @State private versionExpanded: boolean = false;
   @State private showPrereleases: boolean = false;
   @State private recommendedVersion: string = '';
-  @State private versionStatus: string = '';
+  @State private versionStatus: ResourceStr = '';
   @State private versionFailureProblem: string = '';
   @State private versionFailureAttempts: DesktopPluginRegistryAttempt[] = [];
   @State private versionInstalled: string = '';
@@ -957,7 +960,7 @@ export struct DesktopPluginsPane {
       if (!this.active || this.host !== host) { return false; }
       if (!inventory.ok) {
         this.catalogUnavailable = false;
-        this.catalogError = desktopHostProblem(inventory) || PLUGIN_INVENTORY_ENDPOINT;
+        this.catalogError = this.problemOr(this.hostProblem(inventory), PLUGIN_INVENTORY_ENDPOINT);
         return false;
       }
       if (getBoolean(inventory.value, 'managementAvailable') !== true) {
@@ -971,7 +974,9 @@ export struct DesktopPluginsPane {
       const results = await Promise.all([host.call('pluginManager/listBundles'), host.call('pluginManager/listPlugins')]);
       if (!this.active || this.host !== host) { return false; }
       if (!results[0].ok || !results[1].ok) {
-        this.catalogError = desktopHostProblem(results[0]) || desktopHostProblem(results[1]) || 'pluginManager/listBundles';
+        const first = this.problemText(this.hostProblem(results[0]));
+        this.catalogError = desktopPluginTextEmpty(first)
+          ? this.problemOr(this.hostProblem(results[1]), 'pluginManager/listBundles') : first;
         return false;
       }
       this.catalogError = '';
@@ -1041,7 +1046,7 @@ export struct DesktopPluginsPane {
     const version = ++this.marketSourcesRead;
     const result = await host.call('pluginMarket/listIndexes');
     if (!this.active || this.host !== host || version !== this.marketSourcesRead) { return; }
-    this.marketError = desktopHostProblem(result);
+    this.marketError = this.problemText(this.hostProblem(result));
     if (result.ok) {
       const sources: DesktopMarketSource[] = [];
       for (const item of desktopHostItems(result)) {
@@ -1091,14 +1096,14 @@ export struct DesktopPluginsPane {
 
   private async saveSources(urls: string[], added: string = ''): Promise<void> {
     const host = this.host;
-    if (host === undefined || !this.active || !this.editSources || this.busy || this.marketError) { return; }
+    if (host === undefined || !this.active || !this.editSources || this.busy || !desktopPluginTextEmpty(this.marketError)) { return; }
     this.busy = true;
     this.sourceFailure = '';
     try {
       const result = await host.call('pluginMarket/setIndexes', { 'urls': urls });
       if (!this.active || this.host !== host) { return; }
       if (!result.ok) {
-        this.sourceFailure = this.marketText(this.sourceError(result, added));
+        this.sourceFailure = this.sourceError(result, added);
         return;
       }
       if (added) {
@@ -1110,7 +1115,7 @@ export struct DesktopPluginsPane {
       await this.loadMarketSources(host);
     } catch (_) {
       if (this.active && this.host === host) {
-        this.sourceFailure = this.marketText($r('app.string.desktop_plugin_discover_source_failed'));
+        this.sourceFailure = $r('app.string.desktop_plugin_discover_source_failed');
       }
     } finally {
       if (this.active && this.host === host) { this.busy = false; }
@@ -1137,7 +1142,7 @@ export struct DesktopPluginsPane {
   }
 
   private async openMarketSources(): Promise<void> {
-    if (!this.active || this.tab !== 'market' || this.busy || this.marketError || this.marketSourcesOpening ||
+    if (!this.active || this.tab !== 'market' || this.busy || !desktopPluginTextEmpty(this.marketError) || this.marketSourcesOpening ||
       this.marketSourcesDialog >= 0) { return; }
     const version = ++this.marketSourcesVersion;
     this.marketSourcesOpening = true;
@@ -1203,15 +1208,15 @@ export struct DesktopPluginsPane {
   }
 
   private addSource(): void {
-    if (!this.active || !this.editSources || this.busy || this.marketError) { return; }
+    if (!this.active || !this.editSources || this.busy || !desktopPluginTextEmpty(this.marketError)) { return; }
     const source = desktopMarketIndexSource(this.sourceInput, this.sourcePath, this.sourceRef);
     if (source === undefined) {
-      this.sourceFailure = this.marketText(isDesktopMarketGitSource(this.sourceInput) || this.sourceInput.trim().startsWith('git+') ?
-        $r('app.string.desktop_plugin_discover_source_invalid_git') : $r('app.string.desktop_plugin_discover_source_invalid'));
+      this.sourceFailure = isDesktopMarketGitSource(this.sourceInput) || this.sourceInput.trim().startsWith('git+') ?
+        $r('app.string.desktop_plugin_discover_source_invalid_git') : $r('app.string.desktop_plugin_discover_source_invalid');
       return;
     }
     if (this.sources.some((row: DesktopMarketSource): boolean => row.url === source)) {
-      this.sourceFailure = this.marketText($r('app.string.desktop_plugin_discover_source_duplicate'));
+      this.sourceFailure = $r('app.string.desktop_plugin_discover_source_duplicate');
       return;
     }
     this.saveSources([...this.sources.map((row: DesktopMarketSource): string => row.url), source], source);
@@ -1330,14 +1335,14 @@ export struct DesktopPluginsPane {
         const result = await host.call('pluginMarket/search', { 'url': source,
           'query': desktopMarketQueryPayload(query, offset, limit, fetchedAt, refresh && !restarted && offset === 0) });
         if (!this.active || this.host !== host || read !== this.marketRead) { return; }
-        if (!result.ok) { this.marketListError = desktopHostProblem(result); return; }
+        if (!result.ok) { this.marketListError = this.problemText(this.hostProblem(result)); return; }
         const timestamp = getNumber(result.value, 'fetchedAt') ?? 0;
         if (offset > 0 && timestamp !== fetchedAt) {
           if (append) {
             this.searchMarket(false, false, this.market.length + DESKTOP_MARKET_PAGE_SIZE);
             return;
           }
-          if (restarted) { this.marketListError = this.marketText($r('app.string.desktop_plugin_discover_changed')); return; }
+          if (restarted) { this.marketListError = $r('app.string.desktop_plugin_discover_changed'); return; }
           restarted = true;
           offset = 0;
           fetchedAt = 0;
@@ -1384,7 +1389,7 @@ export struct DesktopPluginsPane {
       this.nextOffset = offset;
     } catch (_) {
       if (this.active && this.host === host && read === this.marketRead) {
-        this.marketListError = this.marketText($r('app.string.desktop_plugin_discover_failed'));
+        this.marketListError = $r('app.string.desktop_plugin_discover_failed');
       }
     } finally {
       if (this.active && this.host === host && read === this.marketRead) { this.marketLoading = false; }
@@ -1393,6 +1398,24 @@ export struct DesktopPluginsPane {
 
   private marketText(value: Resource): string {
     return this.getUIContext().getHostContext()?.resourceManager.getStringSync(value) ?? '';
+  }
+
+  /** The plugin page localizes silent Host failures; the Host's own message/code still wins. */
+  private hostProblem(result: RpcResult): DesktopPluginProblem {
+    return desktopPluginHostProblem(result);
+  }
+
+  /** ResourceStr to show for a Host problem; empty only when the Host reported no failure. */
+  private problemText(problem: DesktopPluginProblem): ResourceStr {
+    if (problem.text !== '') { return problem.text; }
+    if (problem.fallback !== undefined) { return problem.fallback; }
+    return '';
+  }
+
+  /** First non-empty problem text, else the stable endpoint label. */
+  private problemOr(problem: DesktopPluginProblem, otherwise: ResourceStr): ResourceStr {
+    const text = this.problemText(problem);
+    return desktopPluginTextEmpty(text) ? otherwise : text;
   }
 
   private marketSortLabel(): string {
@@ -1441,7 +1464,8 @@ export struct DesktopPluginsPane {
       return;
     }
     this.busy = true;
-    this.status = '正在等待宿主处理…';
+    this.status = $r('app.string.desktop_plugin_maintenance_waiting');
+    this.statusDetail = '';
     this.operationCompatibility = undefined;
     const result = await this.host.call(endpoint, payload, 180000);
     if (!this.active) {
@@ -1450,17 +1474,25 @@ export struct DesktopPluginsPane {
     this.busy = false;
     const value = getRecord(result.value, 'result') ?? result.value;
     const outcome: RpcResult = { ok: result.ok, value: value, error: result.error };
-    const problem = desktopHostProblem(outcome);
+    const problem = this.hostProblem(outcome);
+    const problemText = this.problemText(problem);
     const application = getString(value, 'application');
     const diagnostic = result.ok && application === 'failed'
       ? (getString(getRecord(value, 'error'), 'diagnostic') ?? '').trim() : '';
     await this.refresh();
     if (!this.active) { return; }
     this.operationCompatibility = desktopPluginCompatibility(outcome, false);
-    this.status = diagnostic
-      ? this.marketText($r('app.string.desktop_plugin_maintenance_failed')) + '\n' + diagnostic
-      : problem || (application === 'restart-required' ? '已保存，重启核心后生效' : '操作已完成');
-    if (activate && !problem && application !== 'restart-required') {
+    if (diagnostic !== '') {
+      this.status = $r('app.string.desktop_plugin_maintenance_failed');
+      this.statusDetail = diagnostic;
+    } else {
+      this.statusDetail = '';
+      this.status = desktopPluginTextEmpty(problemText)
+        ? (application === 'restart-required' ?
+          $r('app.string.desktop_plugin_maintenance_restart') : $r('app.string.desktop_plugin_maintenance_done'))
+        : problemText;
+    }
+    if (activate && desktopPluginTextEmpty(problemText) && application !== 'restart-required') {
       this.activationBundle = activate;
       this.updateActivation();
     }
@@ -1640,7 +1672,8 @@ export struct DesktopPluginsPane {
       (choice.sourceType === 'git' || this.installer.source === choice.registry));
     if (!matches || this.installer.spec !== choice.spec || !registryMatches || !this.marketInstallCurrent(choice)) {
       this.installer.edit();
-      this.installer.problem = this.marketText($r('app.string.desktop_market_confirm_stale'));
+      this.installer.problem = 'stale-approval';
+      this.installer.problemFallback = undefined;
       return;
     }
     this.installer.start();
@@ -1970,7 +2003,7 @@ export struct DesktopPluginsPane {
       this.versionFailureProblem = result.problem ?? '';
       this.versionFailureAttempts = result.attempts ?? [];
     } else if (!result.versions.some((entry: DesktopPluginVersionEntry): boolean => entry.installable)) {
-      this.versionStatus = '没有可用更新';
+      this.versionStatus = $r('app.string.desktop_plugin_versions_none_installable');
     }
     this.versionExpanded = expanded && (this.versions.length > 0 || this.versionFailureAttempts.length > 0);
   }
@@ -2168,18 +2201,32 @@ export struct DesktopPluginsPane {
       if (!await this.maintenance.confirm((): void => {
         this.operationCompatibility = undefined;
         this.status = '';
+        this.statusDetail = '';
         this.closeMaintenance();
       }) || !this.active) { return; }
       const removed = this.maintenance.application === 'applied';
       this.operationCompatibility = this.maintenance.compatibility;
-      const failure = this.maintenance.connectionLost ? $r('app.string.desktop_plugin_maintenance_unknown') :
-        $r('app.string.desktop_plugin_maintenance_failed');
-      this.status = removed ? '' : this.maintenance.application === 'restart-required' ?
-        this.marketText($r('app.string.desktop_plugin_maintenance_restart')) : this.maintenance.problem ||
-        this.marketText(failure);
+      const failure: Resource = this.maintenance.connectionLost ?
+        $r('app.string.desktop_plugin_maintenance_unknown') : $r('app.string.desktop_plugin_maintenance_failed');
+      if (removed) {
+        this.status = '';
+        this.statusDetail = '';
+      } else if (this.maintenance.application === 'restart-required') {
+        this.status = $r('app.string.desktop_plugin_maintenance_restart');
+        this.statusDetail = '';
+      } else if (this.maintenance.problem !== '') {
+        this.status = this.maintenance.problem;
+        this.statusDetail = '';
+      } else if (this.maintenance.problemFallback !== undefined) {
+        this.status = this.maintenance.problemFallback ?? '';
+        this.statusDetail = '';
+      } else {
+        this.status = failure;
+        this.statusDetail = '';
+      }
       await this.refresh();
       if (!this.active) { return; }
-      if (removed && this.detailName === name && !this.catalogError &&
+      if (removed && this.detailName === name && desktopPluginTextEmpty(this.catalogError) &&
         !this.bundles.some((row: DesktopPluginRow): boolean => row.id === name && row.installed)) {
         this.closeBundle();
       }
@@ -2561,7 +2608,7 @@ export struct DesktopPluginsPane {
           this.BundleCards('mine')
         }.key('desktopPluginGroupInstalled').width('100%').alignItems(HorizontalAlign.Start)
       }
-      if (this.canManageCatalog() && !this.catalogBusy && !this.catalogError &&
+      if (this.canManageCatalog() && !this.catalogBusy && desktopPluginTextEmpty(this.catalogError) &&
         this.basicScopes.length === 0 && this.bundleCards.more.length === 0 &&
         this.bundleCards.mine.length === 0) {
         Text($r('app.string.desktop_plugin_list_empty')).fontColor($r('sys.color.font_secondary'))
@@ -2636,7 +2683,7 @@ export struct DesktopPluginsPane {
       ForEach(this.runtimeMatches(), (row: DesktopPluginRow): void => {
         this.RuntimeRowItem(row.id)
       }, (row: DesktopPluginRow): string => row.id)
-      if (this.canManageCatalog() && !this.catalogError && !this.busy && !this.catalogBusy) {
+      if (this.canManageCatalog() && desktopPluginTextEmpty(this.catalogError) && !this.busy && !this.catalogBusy) {
         if (this.plugins.length === 0) {
           Text($r('app.string.desktop_plugin_list_no_plugins')).fontColor($r('sys.color.font_secondary'))
         } else if (this.runtimeMatches().length === 0) {
@@ -2726,7 +2773,7 @@ export struct DesktopPluginsPane {
     return $r('app.string.desktop_plugin_versions_failed');
   }
 
-  private versionFailureSubtitle(): string {
+  private versionFailureSubtitle(): ResourceStr {
     const last = this.versionFailureAttempts[this.versionFailureAttempts.length - 1];
     return last?.problem ? this.versionRegistryName(last.registry) + ' ' + this.marketText(this.versionAttemptProblem(last.problem)) :
       this.versionStatus;
@@ -2744,7 +2791,7 @@ export struct DesktopPluginsPane {
           Text(this.versionFailureProblem === 'network' ? $r('app.string.desktop_plugin_versions_failed_network') :
             $r('app.string.desktop_plugin_versions_failed_other')).key('desktopPluginVersionFailureTitle')
             .fontSize(14).lineHeight(20).fontWeight(FontWeight.Medium)
-          if (this.versionFailureSubtitle()) {
+          if (!desktopPluginTextEmpty(this.versionFailureSubtitle())) {
             Text(this.versionFailureSubtitle()).key('desktopPluginVersionFailureSubtitle')
               .fontSize(12).fontColor($r('sys.color.font_secondary'))
           }
@@ -2826,7 +2873,7 @@ export struct DesktopPluginsPane {
   @Builder
   private VersionRows(row: DesktopPluginRow) {
     Column() {
-      if (this.versionStatus && this.versions.length === 0) {
+      if (!desktopPluginTextEmpty(this.versionStatus) && this.versions.length === 0) {
         Text(this.versionStatus).fontSize(13).fontColor($r('sys.color.font_secondary'))
       }
       ForEach(this.visibleVersions(), (version: DesktopPluginVersionEntry): void => {
@@ -3378,7 +3425,7 @@ export struct DesktopPluginsPane {
 
   private marketEntry(name: string, indexUrl: string): Object | undefined {
     if (!this.active || this.tab !== 'market' || !indexUrl || this.source !== indexUrl ||
-      !this.marketMatched || this.marketLoading || this.marketListError) { return undefined; }
+      !this.marketMatched || this.marketLoading || !desktopPluginTextEmpty(this.marketListError)) { return undefined; }
     return this.market.find((item: Object): boolean => getString(item, 'name') === name);
   }
 
@@ -3732,7 +3779,7 @@ export struct DesktopPluginsPane {
       order.push(MARKET_SORT_ID);
       if (!this.marketLoading) { order.push(MARKET_REFRESH_ID); }
     }
-    if (!this.busy && this.marketError.length === 0) { order.push(MARKET_MANAGE_ID); }
+    if (!this.busy && desktopPluginTextEmpty(this.marketError)) { order.push(MARKET_MANAGE_ID); }
     return order;
   }
 
@@ -3936,7 +3983,7 @@ export struct DesktopPluginsPane {
           .enabled(!this.busy && this.sourceInput.trim().length > 0)
           .onClick((): void => { this.addSource(); })
       }.width('100%').justifyContent(FlexAlign.End)
-      if (this.sourceFailure) {
+      if (!desktopPluginTextEmpty(this.sourceFailure)) {
         Text(this.sourceFailure).key('desktopPluginMarketSourceError').fontSize(13)
           .fontColor($r('app.color.workspace_status_error')).width('100%')
       }
@@ -3961,7 +4008,7 @@ export struct DesktopPluginsPane {
             .accessibilityLevel('no')
         }.key('desktopPluginMarketSourceRemove-' + row.url).width(32).height(30).padding(0).borderRadius(8)
           .accessibilityText($r('app.string.desktop_plugin_discover_source_remove', row.url))
-          .enabled(!this.busy && !this.marketError).onClick((): void => { this.removeSource(row.url); })
+          .enabled(!this.busy && desktopPluginTextEmpty(this.marketError)).onClick((): void => { this.removeSource(row.url); })
       }.width('100%')
       Divider().strokeWidth(0.5).color($r('app.color.workspace_border'))
     }.width('100%').padding({ bottom: 8 })
@@ -4015,7 +4062,7 @@ export struct DesktopPluginsPane {
         .focusable(true).tabIndex(0)
         .constraintSize({ maxWidth: Math.max(1, this.paneWidth - 40) })
         .labelStyle({ overflow: TextOverflow.Ellipsis, maxLines: this.paneWidth < MARKET_TOOLBAR_COMPACT_WIDTH ? 2 : 1 })
-        .enabled(this.marketError.length === 0 && !this.busy)
+        .enabled(desktopPluginTextEmpty(this.marketError) && !this.busy)
         .onClick((): void => { this.openMarketSources(); })
     }.width('100%')
     if (this.marketDeclarations.categories.length > 0) {
@@ -4029,7 +4076,7 @@ export struct DesktopPluginsPane {
       }.key('desktopPluginDiscoverCategories').width('100%').scrollable(ScrollDirection.Horizontal)
         .scrollBar(BarState.Off).align(Alignment.Start)
     }
-    if (this.marketError.length > 0) {
+    if (!desktopPluginTextEmpty(this.marketError)) {
       if (this.canEnableMarket()) {
         Row({ space: 8 }) {
           Text($r('app.string.desktop_plugin_discover_market_disabled')).fontColor($r('sys.color.font_secondary')).layoutWeight(1)
@@ -4045,7 +4092,7 @@ export struct DesktopPluginsPane {
     } else if (this.sources.length === 0) {
       Text($r('app.string.desktop_plugin_discover_no_index')).fontColor($r('sys.color.font_secondary'))
     }
-    if (this.marketListError.length > 0) {
+    if (!desktopPluginTextEmpty(this.marketListError)) {
       Row({ space: 8 }) {
         Text(this.marketListError).key('desktopPluginDiscoverError').fontColor($r('sys.color.warning')).layoutWeight(1)
         Button($r('app.string.desktop_plugin_discover_retry'), { buttonStyle: ButtonStyleMode.TEXTUAL })
@@ -4106,7 +4153,7 @@ export struct DesktopPluginsPane {
     } else if (this.catalogUnavailable) {
       Text($r('app.string.desktop_plugin_authority_unavailable')).fontSize(13)
         .fontColor($r('sys.color.font_secondary')).width('100%').padding(8).key('desktopPluginCatalogUnavailable')
-    } else if (this.catalogError && !this.catalogBusy) {
+    } else if (!desktopPluginTextEmpty(this.catalogError) && !this.catalogBusy) {
       Row({ space: 8 }) {
         Text($r('app.string.desktop_plugin_authority_error')).fontSize(13)
           .fontColor($r('sys.color.font_secondary')).layoutWeight(1)
@@ -4183,10 +4230,18 @@ export struct DesktopPluginsPane {
       }
       if (this.operationCompatibility !== undefined) {
         DesktopPluginCompatibilityNotice({ problem: this.operationCompatibility })
-      } else if (this.status) {
-        Text(this.status).key('desktopPluginOperationStatus').fontSize(13).fontColor($r('sys.color.font_secondary'))
-          .width('100%').maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis })
-          .copyOption(CopyOptions.LocalDevice).wordBreak(WordBreak.BREAK_ALL)
+      } else if (!desktopPluginTextEmpty(this.status)) {
+        Column({ space: 2 }) {
+          Text(this.status).key('desktopPluginOperationStatus').fontSize(13).fontColor($r('sys.color.font_secondary'))
+            .width('100%').maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis })
+            .copyOption(CopyOptions.LocalDevice).wordBreak(WordBreak.BREAK_ALL)
+          if (this.statusDetail !== '') {
+            Text(this.statusDetail).key('desktopPluginOperationDetail').fontSize(12)
+              .fontColor($r('sys.color.font_secondary')).width('100%').maxLines(4)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .copyOption(CopyOptions.LocalDevice).wordBreak(WordBreak.BREAK_ALL)
+          }
+        }.width('100%').alignItems(HorizontalAlign.Start)
       }
       Scroll(this.pageScroller) {
         Column({ space: 8 }) {

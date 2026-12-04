@@ -2,7 +2,8 @@ import { url, util } from '@kit.ArkTS';
 import { getArray, getBoolean, getField, getNumber, getRecord, getString, isStringArray, parseJson, toStringArray } from 'connection';
 import type { RpcResult } from 'connection';
 import { EVENT_PLUGIN_INSTALL_LOG, EVENT_PLUGIN_INSTALL_STATE, EVENT_PLUGIN_MANAGER_CHANGED } from 'dshcompat';
-import { DesktopHostActions, desktopHostProblem } from './DesktopHostActions';
+import { DesktopHostActions } from './DesktopHostActions';
+import { desktopPluginHostProblem } from './DesktopPluginHostText';
 import { desktopPluginCompatibility } from './DesktopPluginCompatibility';
 import type { DesktopPluginCompatibilityProblem } from './DesktopPluginCompatibility';
 
@@ -12,6 +13,13 @@ const NPMMIRROR_REGISTRY: string = 'https://registry.npmmirror.com/';
 const OFFICIAL_NPM_REGISTRY: string = 'https://registry.npmjs.org/';
 const REGISTRY_URL = new RegExp('^https?://\\S+$');
 const OUTPUT_ESCAPE = new RegExp('\\x1b\\[[0-?]*[ -/]*[@-~]|[\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f]', 'g');
+
+// Stable fallback codes for the cases where the Host answers without a message or reason. The dialog
+// localizes them; whenever the Host does send text, that text still wins in `problem`.
+export const DESKTOP_PLUGIN_PROBLEM_UNRECOGNIZED: string = 'host-unrecognized-plugin';
+export const DESKTOP_PLUGIN_PROBLEM_RESULT_UNRETAINED: string = 'install-result-unretained';
+export const DESKTOP_PLUGIN_PROBLEM_CANCEL_UNCONFIRMED: string = 'cancel-unconfirmed';
+export const DESKTOP_PLUGIN_PROBLEM_RESULT_UNCONFIRMED: string = 'install-result-unconfirmed';
 
 export interface DesktopPluginCatalogTarget {
   name: string;
@@ -120,6 +128,7 @@ export class DesktopPluginInstall {
   description: string = '';
   source: string = '';
   problem: string = '';
+  problemFallback?: Resource;
   compatibility?: DesktopPluginCompatibilityProblem;
   output: string = '';
   logRuns: DesktopPluginInstallRun[] = [];
@@ -179,6 +188,30 @@ export class DesktopPluginInstall {
   private typedCatalog?: DesktopPluginCatalogTarget;
 
   constructor(host: DesktopHostActions) { this.host = host; }
+
+  /**
+   * Silent Host failures carry a `Resource`, so the dialog renders it with the current UI locale
+   * instead of resolving text through the Host context's language. Real Host text still wins.
+   */
+  hasProblem(): boolean {
+    return this.problem !== '' || this.problemFallback !== undefined;
+  }
+
+  private setHostProblem(result: RpcResult, otherwise: string = ''): void {
+    const problem = desktopPluginHostProblem(result);
+    if (problem.text !== '') {
+      this.problem = problem.text;
+      this.problemFallback = undefined;
+      return;
+    }
+    if (otherwise !== '') {
+      this.problem = otherwise;
+      this.problemFallback = undefined;
+      return;
+    }
+    this.problem = '';
+    this.problemFallback = problem.fallback;
+  }
 
   dispose(): void {
     this.active = false;
@@ -349,6 +382,7 @@ export class DesktopPluginInstall {
       this.receipt = undefined;
       this.phase = 'idle';
       this.problem = '';
+      this.problemFallback = undefined;
       this.compatibility = undefined;
     }
   }
@@ -400,6 +434,7 @@ export class DesktopPluginInstall {
     this.catalogSelection = false;
     this.catalogActivation = '';
     this.problem = '';
+    this.problemFallback = undefined;
     this.compatibility = undefined;
     this.output = '';
     this.tried = '';
@@ -557,6 +592,7 @@ export class DesktopPluginInstall {
     this.spec = spec;
     this.registryInvalid = false;
     this.problem = '';
+    this.problemFallback = undefined;
     this.phase = 'checking';
     const rows = await this.readBundleRows();
     if (!this.active || this.inspection !== version) { return; }
@@ -599,7 +635,8 @@ export class DesktopPluginInstall {
     const result = await this.host.call('pluginManager/inspect', { 'spec': spec, 'options': opts });
     if (!this.active || this.inspection !== version) { return; }
     if (!result.ok || getString(result.value, 'status') !== 'accepted') {
-      this.problem = desktopHostProblem(result) || getString(result.value, 'reason') || '宿主无法识别插件';
+      const reason = getString(result.value, 'reason') ?? '';
+      this.setHostProblem(result, reason !== '' ? reason : DESKTOP_PLUGIN_PROBLEM_UNRECOGNIZED);
       this.phase = 'idle';
       return;
     }
@@ -684,6 +721,7 @@ export class DesktopPluginInstall {
     this.logPath = '';
     this.tried = '';
     this.problem = '';
+    this.problemFallback = undefined;
     this.compatibility = undefined;
     this.installedName = '';
     this.receipt = undefined;
@@ -703,7 +741,7 @@ export class DesktopPluginInstall {
     const result = await this.host.call('pluginManager/installBundle', { 'spec': subject.spec, 'options': opts }, 180000);
     if (!this.current(id)) { return; }
     if (result.ok) { this.settle(result); return; }
-    this.problem = desktopHostProblem(result);
+    this.setHostProblem(result);
     if (!this.applying()) { this.phase = 'unconfirmed'; }
     this.recover();
   }
@@ -718,7 +756,7 @@ export class DesktopPluginInstall {
     this.recovering = false;
     if (!this.current(id)) { return; }
     if (!result.ok) {
-      this.problem = desktopHostProblem(result);
+      this.setHostProblem(result);
       if (this.phase !== 'applying') { this.phase = 'unconfirmed'; }
     } else if (getString(result.value, 'application')) {
       this.settle(result);
@@ -727,13 +765,14 @@ export class DesktopPluginInstall {
       this.cancelWhenAccepted = false;
       this.clearBuildApproval();
       this.phase = 'unknown';
-      this.problem = '宿主未保留这次安装的结果，请查看插件列表确认';
+      this.problem = DESKTOP_PLUGIN_PROBLEM_RESULT_UNRETAINED;
+      this.problemFallback = undefined;
       this.catalogChanged();
     }
   }
 
   reconnect(): void {
-    if (this.phase === 'unconfirmed' || (this.phase === 'applying' && this.problem)) { this.recover(); }
+    if (this.phase === 'unconfirmed' || (this.phase === 'applying' && this.hasProblem())) { this.recover(); }
   }
 
   async cancel(): Promise<void> {
@@ -749,6 +788,7 @@ export class DesktopPluginInstall {
     this.cancelWhenAccepted = false;
     this.phase = 'cancelling';
     this.problem = '';
+    this.problemFallback = undefined;
     const result = await this.host.call('pluginManager/cancelInstall', { 'requestId': id }, 180000).finally((): void => {
       if (this.cancellingRequest === id) { this.cancellingRequest = ''; }
     });
@@ -771,7 +811,9 @@ export class DesktopPluginInstall {
       const awaitingAcceptance = !this.accepted && (!result.ok || (status === 'not-running' && !acceptedBefore));
       this.cancelWhenAccepted = awaitingAcceptance;
       this.phase = awaitingAcceptance && result.ok ? 'starting' : 'unconfirmed';
-      if (!awaitingAcceptance || !result.ok) { this.problem = desktopHostProblem(result) || '宿主未确认取消'; }
+      if (!awaitingAcceptance || !result.ok) {
+        this.setHostProblem(result, DESKTOP_PLUGIN_PROBLEM_CANCEL_UNCONFIRMED);
+      }
     }
   }
 
@@ -899,10 +941,11 @@ export class DesktopPluginInstall {
     const succeeded = application === 'applied' || application === 'restart-required';
     this.markInstallLogsSettled(succeeded ? 0 : this.readLogExit(output) ?? null);
     this.compatibility = desktopPluginCompatibility(result, true);
-    if (application === 'cancelled') { this.phase = 'cancelled'; this.problem = ''; }
+    if (application === 'cancelled') { this.phase = 'cancelled'; this.problem = ''; this.problemFallback = undefined; }
     else if (application === 'applied' || application === 'restart-required') {
       this.phase = 'done';
       this.problem = '';
+      this.problemFallback = undefined;
       this.approvedBuilds = buildNames(value, 'approvedBuilds');
       this.installedName = getString(value, 'bundle') ?? '';
       const installedVersion = getString(value, 'version');
@@ -932,7 +975,7 @@ export class DesktopPluginInstall {
         }
       }
       this.phase = 'failed';
-      this.problem = desktopHostProblem(result) || '宿主未确认安装结果';
+      this.setHostProblem(result, DESKTOP_PLUGIN_PROBLEM_RESULT_UNCONFIRMED);
     }
     this.catalogChanged();
   }
@@ -979,8 +1022,8 @@ export class DesktopPluginInstall {
     if (!this.active) { return ''; }
     this.enabling = false;
     this.compatibility = desktopPluginCompatibility(result, false);
-    this.problem = desktopHostProblem(result);
-    if (!this.problem) {
+    this.setHostProblem(result);
+    if (!this.hasProblem()) {
       this.enabled = true;
       this.restartRequired = getString(result.value, 'application') === 'restart-required';
       this.catalogChanged();

@@ -599,28 +599,71 @@ export class DesktopHostActions {
 export type DesktopPluginDetailImageLoader = (destination: string,
   cancellation?: RpcCancellation) => Promise<PluginDetailFile | undefined>;
 
-export function desktopHostProblem(result: RpcResult): string {
+/**
+ * Localized copy for `desktopHostProblem`'s generic fallbacks. It is only consulted when the Host
+ * sent neither a message nor a code; the Host's own text always wins. Callers that omit it keep the
+ * built-in Chinese text, so non-plugin surfaces behave exactly as before.
+ */
+export type DesktopHostProblemText = (key: string) => string;
+
+export const DESKTOP_HOST_PROBLEM_REQUEST_FAILED: string = 'request-failed';
+export const DESKTOP_HOST_PROBLEM_APPLICATION_FAILED: string = 'application-failed';
+export const DESKTOP_HOST_PROBLEM_OVERRIDDEN: string = 'overridden';
+export const DESKTOP_HOST_PROBLEM_CANCELLED: string = 'cancelled';
+
+/**
+ * The Host's own diagnostic plus the silent branch that produced it. `text` is always the Host's
+ * message / code (or the shared schedule diagnostic) and is returned unchanged; `kind` names the
+ * fallback branch the plugin surfaces may localize without changing any non-plugin caller.
+ */
+export interface DesktopHostProblemDetail {
+  text: string;
+  kind: string;
+}
+
+export function desktopHostProblemDetail(result: RpcResult): DesktopHostProblemDetail {
   if (!result.ok) {
-    return result.error?.message || '宿主请求失败';
+    return { text: result.error?.message || '', kind: DESKTOP_HOST_PROBLEM_REQUEST_FAILED };
   }
   const value = result.value;
   const code = getString(value, 'code');
   if (code === 'schedule_conflict') {
-    return '任务已在其他窗口修改，请刷新后重试';
+    return { text: '任务已在其他窗口修改，请刷新后重试', kind: '' };
   }
   if (code === 'schedule_execution_pending') {
-    return '任务已在排队或运行';
+    return { text: '任务已在排队或运行', kind: '' };
   }
   if (code === 'schedule_not_found' || code === 'delivery_cursor_not_found') {
-    return '任务或投递记录已变化，请刷新后重试';
+    return { text: '任务或投递记录已变化，请刷新后重试', kind: '' };
   }
   const outcome = getString(value, 'application');
   if (outcome === 'failed' || outcome === 'overridden' || outcome === 'cancelled') {
     const error = getRecord(value, 'error');
-    return getString(error, 'message') || getString(error, 'code') || (
-      outcome === 'overridden' ? '当前配置覆盖了本次操作' :
-        outcome === 'cancelled' ? '操作已取消' : '宿主未能应用修改'
-    );
+    const hostText = getString(error, 'message') || getString(error, 'code') || '';
+    if (hostText !== '') { return { text: hostText, kind: '' }; }
+    return {
+      text: '',
+      kind: outcome === 'overridden' ? DESKTOP_HOST_PROBLEM_OVERRIDDEN :
+        outcome === 'cancelled' ? DESKTOP_HOST_PROBLEM_CANCELLED : DESKTOP_HOST_PROBLEM_APPLICATION_FAILED
+    };
+  }
+  return { text: '', kind: '' };
+}
+
+export function desktopHostProblem(result: RpcResult, text?: DesktopHostProblemText): string {
+  const detail = desktopHostProblemDetail(result);
+  if (detail.text !== '') { return detail.text; }
+  if (detail.kind === DESKTOP_HOST_PROBLEM_REQUEST_FAILED) {
+    return text === undefined ? '宿主请求失败' : (text(DESKTOP_HOST_PROBLEM_REQUEST_FAILED) || '宿主请求失败');
+  }
+  if (detail.kind === DESKTOP_HOST_PROBLEM_OVERRIDDEN) {
+    return text === undefined ? '当前配置覆盖了本次操作' : (text(DESKTOP_HOST_PROBLEM_OVERRIDDEN) || '当前配置覆盖了本次操作');
+  }
+  if (detail.kind === DESKTOP_HOST_PROBLEM_CANCELLED) {
+    return text === undefined ? '操作已取消' : (text(DESKTOP_HOST_PROBLEM_CANCELLED) || '操作已取消');
+  }
+  if (detail.kind === DESKTOP_HOST_PROBLEM_APPLICATION_FAILED) {
+    return text === undefined ? '宿主未能应用修改' : (text(DESKTOP_HOST_PROBLEM_APPLICATION_FAILED) || '宿主未能应用修改');
   }
   return '';
 }

@@ -3,7 +3,8 @@ import { preferences } from '@kit.ArkData';
 import { KeyCode } from '@kit.InputKit';
 import { copyText } from 'platform';
 import { StartupFrameCallback } from '../common/DesktopStartup';
-import { DesktopPluginInstall } from './DesktopPluginInstall';
+import { DESKTOP_PLUGIN_PROBLEM_CANCEL_UNCONFIRMED, DESKTOP_PLUGIN_PROBLEM_RESULT_UNCONFIRMED,
+  DESKTOP_PLUGIN_PROBLEM_RESULT_UNRETAINED, DESKTOP_PLUGIN_PROBLEM_UNRECOGNIZED, DesktopPluginInstall } from './DesktopPluginInstall';
 import type { DesktopPluginInstallRun } from './DesktopPluginInstall';
 import { DesktopPluginCompatibilityNotice } from './DesktopPluginCompatibility';
 import { desktopMenuOptions } from './DesktopMenuOptions';
@@ -410,6 +411,27 @@ export struct DesktopPluginInstallDialog {
     }
   }
 
+  // The installer reports either the Host's own message or one of the stable fallback codes; only the
+  // codes are resolved here, so real Host text always reaches the dialog unchanged.
+  private problemText(): ResourceStr {
+    const problem = this.installer.problem;
+    if (problem === 'stale-approval') { return $r('app.string.desktop_plugin_install_build_approval_stale'); }
+    if (problem === DESKTOP_PLUGIN_PROBLEM_UNRECOGNIZED) {
+      return $r('app.string.desktop_plugin_install_host_unrecognized');
+    }
+    if (problem === DESKTOP_PLUGIN_PROBLEM_RESULT_UNRETAINED) {
+      return $r('app.string.desktop_plugin_install_result_unretained');
+    }
+    if (problem === DESKTOP_PLUGIN_PROBLEM_CANCEL_UNCONFIRMED) {
+      return $r('app.string.desktop_plugin_install_cancel_unconfirmed');
+    }
+    if (problem === DESKTOP_PLUGIN_PROBLEM_RESULT_UNCONFIRMED) {
+      return $r('app.string.desktop_plugin_install_result_unconfirmed');
+    }
+    if (problem !== '') { return problem; }
+    return this.installer.problemFallback ?? '';
+  }
+
   @Builder
   private Buttons() {
     Row({ space: 8 }) {
@@ -426,7 +448,7 @@ export struct DesktopPluginInstallDialog {
           .enabled(!this.installer.catalogChecking)
           .onClick((): void => { this.installer.start(); })
       } else if (this.installer.busy()) {
-        if (this.installer.phase === 'unconfirmed' || (this.installer.phase === 'applying' && this.installer.problem)) {
+        if (this.installer.phase === 'unconfirmed' || (this.installer.phase === 'applying' && this.installer.hasProblem())) {
           Button($r('app.string.desktop_plugin_install_recover'), { buttonStyle: ButtonStyleMode.TEXTUAL })
             .key('desktopPluginInstallRecover').onClick((): void => { this.installer.recover(); })
         }
@@ -505,9 +527,8 @@ export struct DesktopPluginInstallDialog {
         } else if (this.installer.catalogTargetChanged) {
           Text($r('app.string.desktop_plugin_install_catalog_stale')).key('desktopPluginInstallCatalogStale')
             .fontSize(13).fontColor($r('app.color.workspace_status_error')).width('100%')
-        } else if (this.installer.problem) {
-          Text(this.installer.problem === 'stale-approval' ?
-            $r('app.string.desktop_plugin_install_build_approval_stale') : this.installer.problem)
+        } else if (this.installer.hasProblem()) {
+          Text(this.problemText())
             .key('desktopPluginInstallProblem').fontSize(13)
             .fontColor($r('app.color.workspace_status_error')).width('100%').copyOption(CopyOptions.InApp)
         }
