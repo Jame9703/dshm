@@ -41,6 +41,7 @@ import { DESKTOP_MARKET_DETAIL_BACK_ID, desktopMarketInstalled, DesktopMarketIns
 import { DesktopMarketInstallConfirm } from './DesktopMarketInstallConfirm';
 import { desktopMarketInstallChoice, sameDesktopMarketInstallChoice } from './DesktopMarketInstallChoice';
 import type { DesktopMarketInstallChoice } from './DesktopMarketInstallChoice';
+import { DesktopMarketVersionPicker } from './DesktopMarketVersionPicker';
 import { desktopMarketIndexSource, DesktopMarketSource, desktopMarketSourceLabels,
   isDesktopMarketGitSource } from './DesktopPluginMarketSource';
 import { DESKTOP_MARKET_PAGE_SIZE, desktopMarketDeclaredQuery, desktopMarketQueryPayload, desktopMarketQueryWithText,
@@ -391,12 +392,11 @@ export struct DesktopPluginsPane {
   @State private market: Object[] = [];
   @State private marketDetail?: Object = undefined;
   @State private marketDetailSource: string = '';
-  private marketDetailFocusGeneration: number = 0;
+  @State private marketDetailFocusGeneration: number = 0;
   private marketCardOrigin?: DesktopMarketCardReturn;
   private marketInstallConfirmDialog: number = -1;
   private marketInstallConfirmOpening: boolean = false;
   private marketInstallFocusGeneration: number = 0;
-  @State private marketVersionMenuName: string = '';
   @State private status: string = '';
   @State private operationCompatibility?: DesktopPluginCompatibilityProblem = undefined;
   @State private catalogError: string = '';
@@ -708,7 +708,6 @@ export struct DesktopPluginsPane {
   }
 
   private invalidateMarketDetailFocus(): void {
-    this.marketVersionMenuName = '';
     this.marketDetailFocusGeneration++;
     this.marketCardOrigin = undefined;
   }
@@ -2229,35 +2228,26 @@ export struct DesktopPluginsPane {
     return result;
   }
 
-  private marketActions(entry: Object): MenuElement[] {
+  private marketInstallChoices(entry: Object): DesktopMarketInstallChoice[] {
     if (!this.canManageCatalog() || getString(getRecord(entry, 'installation'), 'status') !== 'not-installed') { return []; }
     const source = this.source;
-    return (getArray(entry, 'versions') ?? []).flatMap((row: Object): MenuElement[] => {
+    return (getArray(entry, 'versions') ?? []).flatMap((row: Object): DesktopMarketInstallChoice[] => {
       const version = getString(row, 'version') ?? '';
       const choice = desktopMarketInstallChoice(source, entry, version, this.marketLocale());
-      return choice === undefined ? [] : [{ value: version, action: (): void => {
-        this.marketVersionMenuName = '';
-        this.openMarketInstallConfirm(choice, true);
-      } }];
+      return choice === undefined ? [] : [choice];
     });
-  }
-
-  private marketVersionMenuOptions(name: string): MenuOptions {
-    const options = desktopMenuOptions(Placement.BottomRight);
-    options.onDisappear = (): void => {
-      if (this.marketVersionMenuName === name) { this.marketVersionMenuName = ''; }
-    };
-    return options;
   }
 
   @Builder
   private MarketVersionButton(entry: Object, name: string) {
-    Button($r('app.string.desktop_plugin_discover_choose_version'), { buttonStyle: ButtonStyleMode.TEXTUAL })
-      .key(this.marketVersionsId(name)).id(this.marketVersionsId(name)).enabled(!this.busy)
-      .onClick((): void => { this.marketVersionMenuName = name; })
-      .onKeyEvent((event: KeyEvent): boolean =>
-        this.activateOnEnter(event, (): void => { this.marketVersionMenuName = name; }))
-      .bindMenu(this.marketVersionMenuName === name, this.marketActions(entry), this.marketVersionMenuOptions(name))
+    DesktopMarketVersionPicker({
+      choices: this.marketInstallChoices(entry),
+      anchorId: this.marketVersionsId(name),
+      ownerEpoch: this.marketDetailFocusGeneration,
+      disabled: this.busy,
+      paneWidth: this.paneWidth,
+      onChoose: (choice: DesktopMarketInstallChoice): void => { this.openMarketInstallConfirm(choice, true); }
+    })
   }
 
   private marketVersionsId(name: string): string {
@@ -3984,7 +3974,7 @@ export struct DesktopPluginsPane {
         .layoutWeight(1).alignItems(HorizontalAlign.Start)
         if (desktopMarketInstalled(entry) || desktopMarketPrimaryUpdate(entry) !== undefined) {
           this.MarketInstalledCardAction(entry, getString(entry, 'name') ?? '', this.source)
-        } else if (this.marketActions(entry).length > 0) {
+        } else if (this.marketInstallChoices(entry).length > 0) {
           this.MarketVersionButton(entry, getString(entry, 'name') ?? '')
         }
       }
