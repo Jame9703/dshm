@@ -229,6 +229,36 @@ function pluginRows(result: RpcResult, bundle: boolean, locale: string = ''): De
   return rows;
 }
 
+function desktopActivateOnEnter(event: KeyEvent, activate: () => void): boolean {
+  const key = event.keyCode;
+  if ((key !== KeyCode.KEYCODE_ENTER && key !== KeyCode.KEYCODE_NUMPAD_ENTER) || event.metaKey === 1 ||
+    event.getModifierKeyState?.(['Ctrl']) === true || event.getModifierKeyState?.(['Alt']) === true ||
+    event.getModifierKeyState?.(['Shift']) === true) { return false; }
+  event.stopPropagation();
+  if (event.type === KeyType.Up) { activate(); }
+  return true;
+}
+
+function desktopRuntimeState(row: DesktopPluginRow): Resource {
+  if (!row.enabled) { return $r('app.string.desktop_plugin_component_disabled'); }
+  switch (row.phase) {
+    case 'active': return $r('app.string.desktop_plugin_runtime_active');
+    case 'pending': return $r('app.string.desktop_plugin_runtime_pending');
+    case 'loading': return $r('app.string.desktop_plugin_runtime_loading');
+    case 'unloading': return $r('app.string.desktop_plugin_runtime_unloading');
+    case 'failed': return $r('app.string.desktop_plugin_component_failed');
+    default: return $r('app.string.desktop_plugin_runtime_idle');
+  }
+}
+
+function emptyRuntimePluginRow(): DesktopPluginRow {
+  return { id: '', title: '', description: '', enabled: false, toggle: false, readOnly: true,
+    readOnlyReason: '', removable: false, installed: false, official: false, hasError: false,
+    errorCode: '', errorDiagnostic: '', beta: false, artwork: '', availability: '',
+    unsupportedPlatform: false, version: '', source: '', update: '', installSpec: '',
+    installVersion: '', catalogUpdate: false, phase: '', diagnostic: '', components: [] };
+}
+
 interface DesktopBundleToggleFocusIntent {
   id: string;
   host: DesktopHostActions;
@@ -239,6 +269,88 @@ interface DesktopBundleToggleFocusIntent {
   enabled: boolean;
   generation: number;
   attempts: number;
+}
+
+@Component
+struct DesktopRuntimePluginRow {
+  // The catalog builder passes the live row looked up by id, so a re-render never keeps the initial snapshot.
+  @Prop @Watch('rowUpdated') row: DesktopPluginRow = emptyRuntimePluginRow();
+  @Prop togglable: boolean = false;
+  @Prop busy: boolean = false;
+  onToggle: (id: string, enabled: boolean) => Promise<boolean | undefined> =
+    (_id: string, _enabled: boolean): Promise<boolean | undefined> => Promise.resolve(undefined);
+  @State private checked: boolean = false;
+  @State private inFlight: boolean = false;
+  private toggleGeneration: number = 0;
+
+  aboutToAppear(): void {
+    this.checked = this.row.enabled;
+  }
+
+  aboutToDisappear(): void {
+    this.toggleGeneration++;
+    this.inFlight = false;
+  }
+
+  private rowUpdated(): void {
+    if (!this.inFlight) { this.checked = this.row.enabled; }
+  }
+
+  private submit(enabled: boolean): void {
+    if (this.inFlight || this.busy || !this.togglable || !this.row.toggle || enabled === this.row.enabled) {
+      this.checked = this.row.enabled;
+      return;
+    }
+    const generation = ++this.toggleGeneration;
+    this.inFlight = true;
+    this.onToggle(this.row.id, enabled).then((confirmed: boolean | undefined): void => {
+      if (generation !== this.toggleGeneration) { return; }
+      this.checked = confirmed ?? this.row.enabled;
+      this.inFlight = false;
+    }).catch((): void => {
+      if (generation !== this.toggleGeneration) { return; }
+      this.checked = this.row.enabled;
+      this.inFlight = false;
+    });
+  }
+
+  build() {
+    Row({ space: 10 }) {
+      Column({ space: 4 }) {
+        Text(this.row.title).fontSize(15).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+        Text(desktopRuntimeState(this.row))
+          .key('desktopPluginRuntimeState-' + this.row.id).fontSize(12)
+          .fontColor(this.row.enabled && this.row.phase === 'failed' ?
+            $r('app.color.workspace_status_error') : $r('sys.color.font_secondary'))
+        if (this.row.version) {
+          Text(this.row.version).fontSize(12).fontColor($r('sys.color.font_secondary'))
+        }
+        if (this.row.enabled && this.row.phase === 'failed' && this.row.diagnostic) {
+          Text(this.row.diagnostic).key('desktopPluginRuntimeDiagnostic-' + this.row.id)
+            .width('100%').fontSize(12).fontColor($r('app.color.workspace_status_error'))
+            .copyOption(CopyOptions.LocalDevice).wordBreak(WordBreak.BREAK_ALL)
+        }
+        if (this.row.unsupportedPlatform) {
+          Text($r('app.string.desktop_plugin_unsupported_platform')).key('desktopPluginUnavailable-' + this.row.id)
+            .fontSize(12).fontColor($r('sys.color.font_secondary'))
+        }
+      }
+      .alignItems(HorizontalAlign.Start).layoutWeight(1)
+      if (this.row.toggle) {
+        Toggle({ type: ToggleType.Switch, isOn: $$this.checked }).width(36).height(22)
+          .key('desktopPluginRuntimeToggle-' + this.row.id)
+          .id('desktopPluginRuntimeToggle-' + this.row.id)
+          .accessibilityText($r('app.string.desktop_plugin_list_toggle', this.row.title))
+          .enabled(this.togglable)
+          .opacity(this.inFlight ? 0.6 : 1)
+          .onChange((enabled: boolean): void => { this.submit(enabled); })
+          .onKeyEvent((event: KeyEvent): boolean =>
+            desktopActivateOnEnter(event, (): void => { this.submit(!this.row.enabled); }))
+      }
+    }
+    .width('100%').constraintSize({ minHeight: 60 }).padding(10)
+    .borderRadius(12).backgroundColor($r('app.color.workspace_panel'))
+  }
 }
 
 @Component
@@ -278,7 +390,6 @@ export struct DesktopPluginsPane {
   @State private bundles: DesktopPluginRow[] = [];
   @State private plugins: DesktopPluginRow[] = [];
   @State private runtimeFilter: string = '';
-  @State private runtimeToggleReset: number = 0;
   @State private bundleCards: DesktopPluginCards = { mine: [], extensions: [], more: [] };
   @State private sources: DesktopMarketSource[] = [];
   @State private source: string = '';
@@ -565,13 +676,7 @@ export struct DesktopPluginsPane {
   }
 
   private activateOnEnter(event: KeyEvent, activate: () => void): boolean {
-    const key = event.keyCode;
-    if ((key !== KeyCode.KEYCODE_ENTER && key !== KeyCode.KEYCODE_NUMPAD_ENTER) || event.metaKey === 1 ||
-      event.getModifierKeyState?.(['Ctrl']) === true || event.getModifierKeyState?.(['Alt']) === true ||
-      event.getModifierKeyState?.(['Shift']) === true) { return false; }
-    event.stopPropagation();
-    if (event.type === KeyType.Up) { activate(); }
-    return true;
+    return desktopActivateOnEnter(event, activate);
   }
 
   private backFromBundleDetail(): void {
@@ -2026,17 +2131,22 @@ export struct DesktopPluginsPane {
     this.restorePendingBundleToggleFocus(generation);
   }
 
-  private async toggleRuntime(id: string, enabled: boolean): Promise<void> {
-    if (this.tab !== 'entries' || this.busy || !this.canManageCatalog()) { return; }
+  private runtimeHostEnabled(id: string): boolean {
     const current = this.plugins.find((item: DesktopPluginRow): boolean => item.id === id);
-    if (current === undefined || !current.toggle || current.enabled === enabled) { return; }
+    return current?.enabled ?? false;
+  }
+
+  private async toggleRuntime(id: string, enabled: boolean): Promise<boolean | undefined> {
+    if (this.tab !== 'entries' || this.busy || !this.canManageCatalog()) { return this.runtimeHostEnabled(id); }
+    const current = this.plugins.find((item: DesktopPluginRow): boolean => item.id === id);
+    if (current === undefined || !current.toggle || current.enabled === enabled) {
+      return this.runtimeHostEnabled(id);
+    }
     const host = this.host;
     await this.mutate('pluginManager/setPluginEnabled', { 'id': id, 'enabled': enabled });
-    if (this.active && this.host === host && this.tab === 'entries' &&
-      this.plugins.some((item: DesktopPluginRow): boolean => item.id === id && item.enabled !== enabled)) {
-      // Reapply the Host's value if the native switch changed before the request was accepted.
-      this.runtimeToggleReset++;
-    }
+    // mutate() awaited this host's mutate and refresh; echo the value the same host now reports.
+    if (!this.active || this.host !== host || this.tab !== 'entries') { return undefined; }
+    return this.runtimeHostEnabled(id);
   }
 
   private rowActions(row: DesktopPluginRow): MenuElement[] {
@@ -2290,55 +2400,18 @@ export struct DesktopPluginsPane {
     }
   }
 
-  private runtimeState(row: DesktopPluginRow): Resource {
-    if (!row.enabled) { return $r('app.string.desktop_plugin_component_disabled'); }
-    switch (row.phase) {
-      case 'active': return $r('app.string.desktop_plugin_runtime_active');
-      case 'pending': return $r('app.string.desktop_plugin_runtime_pending');
-      case 'loading': return $r('app.string.desktop_plugin_runtime_loading');
-      case 'unloading': return $r('app.string.desktop_plugin_runtime_unloading');
-      case 'failed': return $r('app.string.desktop_plugin_component_failed');
-      default: return $r('app.string.desktop_plugin_runtime_idle');
-    }
+  private runtimeRow(rowId: string): DesktopPluginRow {
+    return this.plugins.find((row: DesktopPluginRow): boolean => row.id === rowId) ?? emptyRuntimePluginRow();
   }
 
   @Builder
-  private PluginRow(row: DesktopPluginRow) {
-    Row({ space: 10 }) {
-      Column({ space: 4 }) {
-        Text(row.title).fontSize(15).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-        Text(this.runtimeState(row))
-          .key('desktopPluginRuntimeState-' + row.id).fontSize(12)
-          .fontColor(row.enabled && row.phase === 'failed' ? $r('app.color.workspace_status_error') : $r('sys.color.font_secondary'))
-        if (row.version) {
-          Text(row.version).fontSize(12).fontColor($r('sys.color.font_secondary'))
-        }
-        if (row.enabled && row.phase === 'failed' && row.diagnostic) {
-          Text(row.diagnostic).key('desktopPluginRuntimeDiagnostic-' + row.id)
-            .width('100%').fontSize(12).fontColor($r('app.color.workspace_status_error'))
-            .copyOption(CopyOptions.LocalDevice).wordBreak(WordBreak.BREAK_ALL)
-        }
-        if (row.unsupportedPlatform) {
-          Text($r('app.string.desktop_plugin_unsupported_platform')).key('desktopPluginUnavailable-' + row.id)
-            .fontSize(12).fontColor($r('sys.color.font_secondary'))
-        }
-      }
-      .alignItems(HorizontalAlign.Start).layoutWeight(1)
-      if (row.toggle) {
-        ForEach([this.runtimeToggleReset], (_revision: number): void => {
-          Toggle({ type: ToggleType.Switch, isOn: row.enabled }).width(36).height(22)
-            .key('desktopPluginRuntimeToggle-' + row.id)
-            .id('desktopPluginRuntimeToggle-' + row.id)
-            .accessibilityText($r('app.string.desktop_plugin_list_toggle', row.title))
-            .enabled(!this.busy && this.canManageCatalog())
-            .onChange((enabled: boolean): void => { this.toggleRuntime(row.id, enabled); })
-            .onKeyEvent((event: KeyEvent): boolean =>
-              this.activateOnEnter(event, (): void => { this.toggleRuntime(row.id, !row.enabled); }))
-        }, (revision: number): string => revision.toString())
-      }
-    }
-    .width('100%').constraintSize({ minHeight: 60 }).padding(10)
-    .borderRadius(12).backgroundColor($r('app.color.workspace_panel'))
+  private RuntimeRowItem(rowId: string) {
+    DesktopRuntimePluginRow({
+      row: this.runtimeRow(rowId),
+      togglable: this.canManageCatalog(),
+      busy: this.busy,
+      onToggle: (id: string, enabled: boolean): Promise<boolean | undefined> => this.toggleRuntime(id, enabled)
+    })
   }
 
   private runtimeMatches(): DesktopPluginRow[] {
@@ -2358,8 +2431,8 @@ export struct DesktopPluginsPane {
           .onChange((value: string): void => { this.runtimeFilter = value; })
       }
       ForEach(this.runtimeMatches(), (row: DesktopPluginRow): void => {
-        this.PluginRow(row)
-      }, (row: DesktopPluginRow): string => JSON.stringify(row))
+        this.RuntimeRowItem(row.id)
+      }, (row: DesktopPluginRow): string => row.id)
       if (this.canManageCatalog() && !this.catalogError && !this.busy && !this.catalogBusy) {
         if (this.plugins.length === 0) {
           Text($r('app.string.desktop_plugin_list_no_plugins')).fontColor($r('sys.color.font_secondary'))
