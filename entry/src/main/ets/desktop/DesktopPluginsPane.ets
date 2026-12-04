@@ -3023,7 +3023,7 @@ export struct DesktopPluginsPane {
             Text(this.basicTitle(scope)).fontSize(22).fontWeight(FontWeight.Medium)
           }.width('100%')
           Text(this.basicSummary(scope)).fontSize(14).fontColor($r('sys.color.font_secondary')).width('100%')
-          DesktopPluginSettings({ host: this.host, scope: scope })
+          DesktopPluginSettings({ host: this.host, scope: scope, localePreference: this.localePreference })
         }.width('100%').alignItems(HorizontalAlign.Start)
       }, (scope: string): string => scope)
     }.key('desktopPluginBasicDetail-' + this.settingsDetail).width('100%').alignItems(HorizontalAlign.Start)
@@ -3176,7 +3176,7 @@ export struct DesktopPluginsPane {
         .onClick((): void => { this.backFromWorktreeDetail(); })
       Text($r('app.string.desktop_worktree_configuration')).fontSize(22).fontWeight(FontWeight.Medium)
       Text('@deepseek-ai/dsh-experimental-worktree').fontSize(13).fontColor($r('sys.color.font_secondary'))
-      DesktopPluginSettings({ host: this.host, scope: WORKTREE_SETTINGS })
+      DesktopPluginSettings({ host: this.host, scope: WORKTREE_SETTINGS, localePreference: this.localePreference })
     }.key('desktopPluginComponentDetail').width('100%').alignItems(HorizontalAlign.Start)
       .visibility(this.componentDetail ? Visibility.Visible : Visibility.None)
   }
@@ -4202,7 +4202,7 @@ export struct DesktopPluginsPane {
             }.key('desktopPluginMorePage').width('100%').alignItems(HorizontalAlign.Start)
           } else {
             if (this.settingsVisited && this.canManageCatalog()) {
-              DesktopPluginSettings({ host: this.host }).visibility(this.tab === 'settings' ? Visibility.Visible : Visibility.None)
+              DesktopPluginSettings({ host: this.host, localePreference: this.localePreference }).visibility(this.tab === 'settings' ? Visibility.Visible : Visibility.None)
             }
             if (this.tab === 'market') {
               this.Discover()

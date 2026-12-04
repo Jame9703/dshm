@@ -11,13 +11,15 @@ import { desktopMenuOptions } from './DesktopMenuOptions';
 import { AGENT_LOOP_SETTINGS, BASH_SETTINGS, DESKTOP_AGENT_LOOP_PARALLEL_INPUT_ID, DESKTOP_SETTINGS_BACK_ID,
   desktopPluginBillingLocked, desktopPluginBillingOverrides, desktopPluginField,
   desktopPluginPathOps,
-  desktopPluginInteger, desktopSubagentAuthorization, desktopSubagentModelGroups, desktopSubagentRouteKey, desktopWebProviders,
+  desktopPluginInteger, desktopSubagentAuthorization, desktopSubagentModelGroups, desktopSubagentRouteKey, desktopWebBaseUrlValue,
+  desktopWebProviderAutomatic, desktopWebProviderLabel, desktopWebProviderMissing, desktopWebProviders, desktopWebSearchCopy,
   PWSH_SETTINGS, readDesktopPluginConfiguration, readDesktopPluginDocument, sameDesktopSubagentAuthorization,
   SUBAGENT_MODEL_SETTINGS, SUBAGENT_SETTINGS, WEB_API_SETTINGS,
   WEB_FETCH_API, WEB_LEGACY_SETTINGS, WEB_SEARCH_API, WEB_SEARCH_LEGACY, WEB_SETTINGS, WORKTREE_SETTINGS,
   DESKTOP_WORKTREE_RETAIN_INPUT_ID } from './DesktopPluginSettingsModel';
 import type { DesktopPluginConfiguration, DesktopPluginDocument, DesktopPluginEdit, DesktopSubagentAuthorization,
   DesktopSubagentModel, DesktopSubagentModelGroup, DesktopSubagentRoute, DesktopWebProvider } from './DesktopPluginSettingsModel';
+import { desktopLanguageResolved } from './DesktopLanguagePreferenceModel';
 
 const WEB_SCOPE: string[] = [WEB_API_SETTINGS, WEB_LEGACY_SETTINGS, WEB_SETTINGS];
 const SUBAGENT_SCOPE: string[] = [SUBAGENT_SETTINGS, SUBAGENT_MODEL_SETTINGS];
@@ -38,6 +40,8 @@ interface DesktopProviderPickerOption {
 interface DesktopProviderPicker {
   id: number;
   field: string;
+  /** Language this list's labels were built with; a later language makes it stale. */
+  locale: string;
   host?: DesktopHostActions;
   items: DesktopProviderPickerOption[];
   keyboardActive: boolean;
@@ -48,6 +52,11 @@ interface DesktopProviderPicker {
 export struct DesktopPluginSettings {
   host?: DesktopHostActions;
   @Prop scope: string = '';
+  /**
+   * Host `locale.preference` (projected into the settings page). The web provider
+   * names follow it live; they are not read from system resources.
+   */
+  @Prop @Watch('localeChanged') localePreference: string = 'system';
   @State private configuration: DesktopPluginConfiguration = { writable: false, documents: [] };
   @State private edits: DesktopPluginEdit[] = [];
   @State private providers?: Object = undefined;
@@ -58,6 +67,9 @@ export struct DesktopPluginSettings {
   @State private reading: boolean = false;
   @State private saving: boolean = false;
   @State private problem: string = '';
+  @State private webFailure: boolean = false;
+  /** Resolved host language for the web provider names, kept live by `localeChanged`. */
+  @State private resolvedLocale: string = 'en';
   @State private providerFailure: boolean = false;
   @State private providerPickerOpen: boolean = false;
   @State private searchGuideHovered: boolean = false;
@@ -83,6 +95,7 @@ export struct DesktopPluginSettings {
 
   aboutToAppear(): void {
     this.active = true;
+    this.resolvedLocale = desktopLanguageResolved(this.localePreference);
     this.stopCatalogWatch = this.host?.watchModelCatalog((): void => {
       if (this.subagentAuthorization().enabled) { this.loadCatalog(); }
       else if (this.catalogStatus !== 'loading') { this.catalogStatus = 'idle'; }
@@ -105,6 +118,24 @@ export struct DesktopPluginSettings {
   private localized(label: ResourceStr): string {
     return typeof label === 'string' ? label :
       this.getUIContext().getHostContext()?.resourceManager.getStringSync(label.id) ?? '';
+  }
+
+  /**
+   * A host language change while the provider menu is open must not commit a
+   * selection read from the menu laid out in the previous language. Drop the
+   * stale list and put focus back on its trigger, then the next open renders in
+   * the new language.
+   */
+  private localeChanged(): void {
+    const next = desktopLanguageResolved(this.localePreference);
+    if (next === this.resolvedLocale) { return; }
+    this.resolvedLocale = next;
+    const picker = this.providerPicker;
+    if (picker === undefined) { return; }
+    const field = picker.field;
+    const keyboard = picker.keyboardActive;
+    this.cancelProviderPicker();
+    this.focusProviderButton(field, keyboard, 0);
   }
 
   private effectiveValue(namespace: string, field: string): Resource {
@@ -168,6 +199,7 @@ export struct DesktopPluginSettings {
   private async load(): Promise<void> {
     if (this.reading || this.saving) { return; }
     this.problem = '';
+    this.webFailure = false;
     this.feedbackScope = '';
     this.reading = true;
     if (await this.readConfiguration()) {
@@ -301,8 +333,9 @@ export struct DesktopPluginSettings {
         { namespace: edit.namespace, field: edit.field, value: value };
     }
     if (edit.field === 'baseURL') {
-      return text && !new RegExp('^https?://[^\\s/]+(?:/[^\\s]*)?$', 'i').test(text) ? undefined :
-        { namespace: edit.namespace, field: edit.field, value: text || undefined };
+      // settingsTextField (WebUI) and the Host schema (z.string().volatile())
+      // accept any trimmed text; blank clears the override. No URL-shape filter.
+      return { namespace: edit.namespace, field: edit.field, value: desktopWebBaseUrlValue(text) };
     }
     const number = desktopPluginInteger(text, edit.field === 'count' ? 50 : Number.MAX_SAFE_INTEGER,
       edit.namespace === SUBAGENT_SETTINGS && edit.field === 'maxDepth' ? 0 : 1);
@@ -356,8 +389,10 @@ export struct DesktopPluginSettings {
       (namespaces.includes(WEB_SETTINGS) && this.invalidWebLimits()) ||
       this.invalidIntegerFields(namespaces)) { return; }
     const pending: DesktopPluginEdit[] = [];
+    const web = namespaces.includes(WEB_SETTINGS);
     this.feedbackScope = namespaces[0];
     this.problem = '';
+    if (web) { this.webFailure = false; }
     const subagent = namespaces.includes(SUBAGENT_MODEL_SETTINGS) && this.subagentChanged() ? this.subagentDraft : undefined;
     if (subagent !== undefined) {
       if (this.subagentConflicted() || (subagent.enabled && subagent.routes.length === 0)) { return; }
@@ -371,12 +406,9 @@ export struct DesktopPluginSettings {
       }
       const value = this.normalized(edit);
       if (value === undefined) {
-        this.problem = edit.field === 'baseURL' ?
-          this.localized($r('app.string.desktop_plugin_settings_invalid_base_url')) :
-          (edit.field === 'count' ? this.localized($r('app.string.desktop_web_invalid_count')) :
-            edit.field === 'maxDepth' ?
-              this.localized($r('app.string.desktop_plugin_settings_invalid_max_depth')) :
-              this.localized($r('app.string.desktop_web_invalid_max_uses')));
+        this.problem = edit.field === 'count' ? this.localized($r('app.string.desktop_web_invalid_count')) :
+          edit.field === 'maxDepth' ? this.localized($r('app.string.desktop_plugin_settings_invalid_max_depth')) :
+            this.localized($r('app.string.desktop_web_invalid_max_uses'));
         return;
       }
       pending.push(value);
@@ -388,11 +420,13 @@ export struct DesktopPluginSettings {
     let problem = '';
     let needsRefresh = false;
     let conflict = false;
+    let failed = false;
     for (const ns of namespaces) {
       if (ns === WEB_SETTINGS && key) {
         const result = await host.call(CREDENTIALS_SET_ENDPOINT, { 'ref': keyRef, 'value': key });
         if (!this.active) { return; }
         if (!result.ok) {
+          failed = true;
           problem = this.localized($r('app.string.desktop_plugin_settings_credential_save_failed'));
           break;
         }
@@ -402,12 +436,14 @@ export struct DesktopPluginSettings {
       const document = this.document(ns);
       if (ops.length === 0) { continue; }
       if (document === undefined) {
+        failed = true;
         problem = this.localized($r('app.string.desktop_plugin_settings_unavailable'));
         break;
       }
       const result = await host.call(SETTINGS_MUTATE_ENDPOINT, { 'ns': ns, 'expectedRevision': document.revision, 'ops': ops });
       if (!this.active) { return; }
       if (!result.ok) {
+        failed = true;
         conflict = result.error?.code === SETTINGS_CONFLICT;
         needsRefresh = needsRefresh || conflict;
         problem = desktopHostProblem(result);
@@ -427,22 +463,31 @@ export struct DesktopPluginSettings {
     const read = !needsRefresh || await this.readConfiguration();
     if (!this.active) { return; }
     this.saving = false;
+    if (web) { this.webFailure = failed; }
     if (read) {
-      this.problem = conflict ?
-        this.localized($r('app.string.desktop_plugin_settings_saved_refresh')) :
-        problem || this.localized($r('app.string.desktop_timeline_saved'));
+      if (web) {
+        // SettingsForm puts one localized failure line beside the Save button and
+        // leaves the staged values in place for correction; a successful save
+        // keeps the existing top-of-page status.
+        this.problem = failed ? '' : this.localized($r('app.string.desktop_timeline_saved'));
+      } else {
+        this.problem = conflict ?
+          this.localized($r('app.string.desktop_plugin_settings_saved_refresh')) :
+          problem || this.localized($r('app.string.desktop_timeline_saved'));
+      }
     }
-    if (namespaces.includes(WEB_SETTINGS)) { this.loadCredential(); }
+    if (web) { this.loadCredential(); }
   }
 
   private providerPickerItems(capability: string, field: string): DesktopProviderPickerOption[] {
     const items: DesktopProviderPickerOption[] = [];
     if (this.providerAllowsAutomatic(field)) {
-      items.push({ id: '', label: $r('app.string.desktop_web_provider_automatic') });
+      items.push({ id: '', label: desktopWebProviderAutomatic(this.resolvedLocale) });
     }
     const registered = desktopWebProviders(this.providers, capability);
+    const locale = this.resolvedLocale;
     for (const row of registered) {
-      items.push({ id: row.id, label: row.title });
+      items.push({ id: row.id, label: desktopWebProviderLabel(row.id, row.title, locale) });
     }
     const selected = this.field(WEB_SETTINGS, field);
     if (selected && !registered.some((row: DesktopWebProvider): boolean => row.id === selected)) {
@@ -474,7 +519,7 @@ export struct DesktopPluginSettings {
     if (!this.canChooseWebProvider()) { return false; }
     const items = this.providerPickerItems(capability, field);
     if (items.length === 0) { return false; }
-    this.providerPicker = { id: ++this.providerPickerId, field: field, host: this.host,
+    this.providerPicker = { id: ++this.providerPickerId, field: field, locale: this.resolvedLocale, host: this.host,
       items: items, keyboardActive: false, returnFocus: false };
     this.providerPickerOpen = true;
     return true;
@@ -541,9 +586,29 @@ export struct DesktopPluginSettings {
     if (picker !== undefined) { this.releaseProviderKeyboard(picker, false); }
   }
 
+  /** Return focus to a provider trigger after its stale list was cancelled by a language change. */
+  private focusProviderButton(field: string, keyboard: boolean, attempt: number): void {
+    this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
+      if (!this.active || this.providerPicker !== undefined || !this.canChooseWebProvider()) { return; }
+      if (!this.requestProviderFocus(this.providerButtonId(field))) {
+        if (attempt < 2) { this.focusProviderButton(field, keyboard, attempt + 1); }
+        return;
+      }
+      if (keyboard) {
+        try { this.getUIContext().getFocusController().activate(true, false); } catch (_) {}
+      }
+    }));
+  }
+
   private chooseProviderOption(picker: DesktopProviderPicker, id: string, keyboard: boolean): boolean {
     const option = picker.items.find((item: DesktopProviderPickerOption): boolean => item.id === id);
-    if (option === undefined || !this.closeProviderPicker(picker, keyboard)) { return false; }
+    if (option === undefined) { return false; }
+    if (picker.locale !== this.resolvedLocale) {
+      // Late callback from a list rendered in the previous language: dismiss it
+      // without choosing, so a language change can never select an old value.
+      return this.closeProviderPicker(picker, keyboard);
+    }
+    if (!this.closeProviderPicker(picker, keyboard)) { return false; }
     const selected = this.field(WEB_SETTINGS, picker.field);
     if (id === '') {
       if (this.providerAllowsAutomatic(picker.field) && selected) { this.choose(WEB_SETTINGS, picker.field, ''); }
@@ -654,11 +719,16 @@ export struct DesktopPluginSettings {
 
   private providerName(capability: string, field: string): ResourceStr {
     const selected = this.field(WEB_SETTINGS, field);
-    if (!selected) { return $r('app.string.desktop_web_provider_automatic'); }
+    if (!selected) { return desktopWebProviderAutomatic(this.resolvedLocale); }
     const provider = desktopWebProviders(this.providers, capability)
       .find((row: DesktopWebProvider): boolean => row.id === selected);
-    return provider?.title ?? (this.providers === undefined ? selected :
-      $r('app.string.desktop_plugin_settings_provider_not_loaded', selected));
+    if (provider !== undefined) {
+      return desktopWebProviderLabel(provider.id, provider.title, this.resolvedLocale);
+    }
+    if (this.providers === undefined) {
+      return desktopWebProviderLabel(selected, '', this.resolvedLocale);
+    }
+    return desktopWebProviderMissing(selected, '', this.resolvedLocale);
   }
 
   private automaticWebSearch(): boolean {
@@ -792,15 +862,20 @@ export struct DesktopPluginSettings {
   }
 
   @Builder
-  private Save(namespaces: string[], key: string) {
-    Row() {
-      Blank()
+  private Save(namespaces: string[], key: string, failure: boolean) {
+    Row({ space: 8 }) {
+      if (failure) {
+        Text(desktopWebSearchCopy('saveFailed', this.resolvedLocale)).key('pluginSettingWebSaveFailed')
+          .fontSize(12).lineHeight(18).fontColor($r('app.color.workspace_status_error')).layoutWeight(1)
+      } else {
+        Blank()
+      }
       Button(this.saving ? $r('app.string.desktop_timeline_saving') : $r('app.string.desktop_timeline_save'))
         .key(key).enabled(this.canEdit() && this.hasDraft(namespaces) &&
         (!namespaces.includes(WEB_SETTINGS) || !this.invalidWebLimits()) &&
         !this.invalidIntegerFields(namespaces))
         .onClick((): void => { this.save(namespaces); })
-    }.width('100%')
+    }.width('100%').alignItems(VerticalAlign.Center)
   }
 
   @Builder
@@ -919,7 +994,7 @@ export struct DesktopPluginSettings {
       if (this.field(WEB_SETTINGS, FETCH) === WEB_FETCH_API && this.document(WEB_API_SETTINGS) !== undefined) {
         this.Billing('fetch')
       }
-      this.Save(WEB_SCOPE, 'pluginSettingsSave-web')
+      this.Save(WEB_SCOPE, 'pluginSettingsSave-web', this.webFailure)
     }.width('100%').alignItems(HorizontalAlign.Start).padding(16).borderRadius(12)
       .backgroundColor($r('app.color.workspace_panel'))
   }
@@ -934,7 +1009,7 @@ export struct DesktopPluginSettings {
         $r('app.string.desktop_shell_settings_timeout_hint'))
       this.Field(namespace, 'maxOutputBytes', $r('app.string.desktop_shell_settings_output'), true,
         $r('app.string.desktop_shell_settings_output_hint'))
-      this.Save([namespace], 'pluginSettingsSave-shell')
+      this.Save([namespace], 'pluginSettingsSave-shell', false)
     }.width('100%').alignItems(HorizontalAlign.Start).padding(16).borderRadius(12)
       .backgroundColor($r('app.color.workspace_panel'))
   }
@@ -1191,7 +1266,7 @@ export struct DesktopPluginSettings {
           this.Field(AGENT_LOOP_SETTINGS, 'maxParallelToolCalls',
             $r('app.string.desktop_plugin_settings_parallel_tool_calls'), true,
             $r('app.string.desktop_plugin_settings_parallel_tool_calls_hint'))
-          this.Save([AGENT_LOOP_SETTINGS], 'pluginSettingsSave-agent-loop')
+          this.Save([AGENT_LOOP_SETTINGS], 'pluginSettingsSave-agent-loop', false)
         }.width('100%').padding(16).borderRadius(12).backgroundColor($r('app.color.workspace_panel'))
       }
       if (this.document(PWSH_SETTINGS) !== undefined) { this.ShellCard(PWSH_SETTINGS) }

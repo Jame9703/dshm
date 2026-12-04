@@ -209,12 +209,107 @@ export function desktopSubagentModelGroups(catalog: ModelOption[], stored: Deskt
   return result;
 }
 
-function providerTitle(id: string): string {
-  if (id === WEB_SEARCH_API) { return 'DeepSeek Search API'; }
-  if (id === WEB_SEARCH_LEGACY) { return 'DeepSeek 服务端搜索'; }
-  if (id === WEB_FETCH_API) { return 'DeepSeek Fetch API'; }
-  if (id === 'http') { return '本机直接获取'; }
+/** Official provider ids whose display names the bundled WebUI localizes itself. */
+function desktopWebProviderCopyKey(id: string): string {
+  if (id === WEB_SEARCH_API) { return 'providerDeepSeek'; }
+  if (id === WEB_SEARCH_LEGACY) { return 'providerLegacy'; }
+  if (id === 'http') { return 'providerLocal'; }
+  if (id === WEB_FETCH_API) { return 'providerDeepSeekFetch'; }
   return '';
+}
+
+/**
+ * 随包 WebUI `dsh-client-ui-settings-web-search/src/client/locales.ts` 的逐字副本。
+ *
+ * 第 1 层是文案键，第 2 层是八语 id（与 `DESKTOP_SESSION_MENU_LOCALES` 同一集合）。
+ * 官方提供方在 `web/listProviders` 里没有 title（见 `dsh-web-search-deepseek` /
+ * `dsh-web-fetch-http` 的注册调用），所以这四个名字只能按宿主 `locale.preference`
+ * 解析，不能读系统资源、也不能写死中文；未知 id 仍用宿主 title。
+ */
+const DESKTOP_WEB_SEARCH_COPY: Record<string, Record<string, string>> = {
+  'providerDeepSeek': {
+    'zh': 'DeepSeek Search API', 'en': 'DeepSeek Search API', 'ja': 'DeepSeek Search API',
+    'es': 'DeepSeek Search API', 'fr': 'DeepSeek Search API', 'de': 'DeepSeek Search API',
+    'ru': 'DeepSeek Search API', 'pt': 'DeepSeek Search API'
+  },
+  'providerLegacy': {
+    'zh': 'DeepSeek 服务端搜索', 'en': 'DeepSeek server-side search', 'ja': 'DeepSeek サーバー側検索',
+    'es': 'Búsqueda en servidor de DeepSeek', 'fr': 'Recherche côté serveur DeepSeek',
+    'de': 'DeepSeek-Serversuche', 'ru': 'Серверный поиск DeepSeek', 'pt': 'Pesquisa no servidor da DeepSeek'
+  },
+  'providerLocal': {
+    'zh': '本机直接获取', 'en': 'Direct fetch', 'ja': '直接取得', 'es': 'Obtención directa',
+    'fr': 'Récupération directe', 'de': 'Direkter Abruf', 'ru': 'Прямая загрузка', 'pt': 'Obtenção direta'
+  },
+  'providerDeepSeekFetch': {
+    'zh': 'DeepSeek Fetch API', 'en': 'DeepSeek Fetch API', 'ja': 'DeepSeek Fetch API',
+    'es': 'DeepSeek Fetch API', 'fr': 'DeepSeek Fetch API', 'de': 'DeepSeek Fetch API',
+    'ru': 'DeepSeek Fetch API', 'pt': 'DeepSeek Fetch API'
+  },
+  'providerAuto': {
+    'zh': '自动选择', 'en': 'Automatic', 'ja': '自動', 'es': 'Automático', 'fr': 'Automatique',
+    'de': 'Automatisch', 'ru': 'Автоматически', 'pt': 'Automático'
+  },
+  'providerMissing': {
+    'zh': '{id}（未加载）', 'en': '{id} (not loaded)', 'ja': '{id}（未読み込み）',
+    'es': '{id} (no cargado)', 'fr': '{id} (non chargé)', 'de': '{id} (nicht geladen)',
+    'ru': '{id} (не загружен)', 'pt': '{id} (não carregado)'
+  },
+  'saveFailed': {
+    'zh': '本部署没有接受这些值，已保留供你修改。',
+    'en': 'The deployment did not accept these values; they were left for you to correct.',
+    'ja': 'デプロイがこれらの値を受け入れませんでした。修正用に残されています。',
+    'es': 'El despliegue no aceptó estos valores; quedaron para que usted los corrigiera.',
+    'fr': "Le déploiement n'a pas accepté ces valeurs ; ils vous ont été laissés à corriger.",
+    'de': 'Die Bereitstellung hat diese Werte nicht akzeptiert. Sie mussten sie korrigieren.',
+    'ru': 'Развертывание не приняло эти значения; их оставили вам на исправление.',
+    'pt': 'A implantação não aceitou esses valores; eles foram deixados para você corrigir.'
+  }
+};
+
+/** Eight-language copy resolved from the Host preference, never from system resources. */
+export function desktopWebSearchCopy(key: string, locale: string): string {
+  const copy: Record<string, string> | undefined = DESKTOP_WEB_SEARCH_COPY[key];
+  if (copy === undefined) { return ''; }
+  const text: string | undefined = copy[locale.toLowerCase()];
+  if (text !== undefined) { return text; }
+  const english: string | undefined = copy['en'];
+  return english === undefined ? '' : english;
+}
+
+/**
+ * Provider name exactly as `providerLabel()` resolves it: the four official ids take
+ * the localized name, every other id keeps the Host title (then its id).
+ */
+export function desktopWebProviderLabel(id: string, title: string, locale: string): string {
+  const key = desktopWebProviderCopyKey(id);
+  if (key !== '') {
+    const localized = desktopWebSearchCopy(key, locale);
+    if (localized !== '') { return localized; }
+  }
+  return title !== '' ? title : id;
+}
+
+/** `{id} (not loaded)`, matching `t('providerMissing')` around the same resolved name. */
+export function desktopWebProviderMissing(id: string, title: string, locale: string): string {
+  const name = desktopWebProviderLabel(id, title, locale);
+  const template = desktopWebSearchCopy('providerMissing', locale);
+  return template === '' ? name : template.replaceAll('{id}', name);
+}
+
+export function desktopWebProviderAutomatic(locale: string): string {
+  const text = desktopWebSearchCopy('providerAuto', locale);
+  return text === '' ? 'Automatic' : text;
+}
+
+/**
+ * Legacy Messages `baseURL` value. Mirrors the WebUI's `settingsTextField` parse
+ * (`trim()`; blank clears) and the Host schema `baseURL: z.string().volatile()`:
+ * any trimmed non-empty string is kept verbatim, with no URL-shaped pre-filter.
+ */
+export function desktopWebBaseUrlValue(text: string): string | undefined {
+  const trimmed = text.trim();
+  return trimmed === '' ? undefined : trimmed;
 }
 
 export function desktopWebProviders(value: Object | undefined, capability: string): DesktopWebProvider[] {
@@ -223,7 +318,8 @@ export function desktopWebProviders(value: Object | undefined, capability: strin
   for (const row of getArray(value, capability) ?? []) {
     const id = getString(row, 'id') ?? '';
     if (id && !providers.some((provider: DesktopWebProvider): boolean => provider.id === id)) {
-      providers.push({ id: id, title: providerTitle(id) || getString(row, 'title') || id });
+      // Keep the Host's raw title; the display layer localizes official ids itself.
+      providers.push({ id: id, title: getString(row, 'title') ?? '' });
     }
   }
   const ordered: DesktopWebProvider[] = [];
