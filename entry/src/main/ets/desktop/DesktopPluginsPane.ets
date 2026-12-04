@@ -16,6 +16,7 @@ import { AGENT_LOOP_SETTINGS, DESKTOP_AGENT_LOOP_PARALLEL_INPUT_ID, DESKTOP_FORG
   SUBAGENT_SETTINGS, WEB_PLUGIN_SETTINGS, WORKTREE_SETTINGS } from './DesktopPluginSettingsModel';
 import { DesktopPluginBundleComponents, desktopPluginComponents } from './DesktopPluginBundleComponents';
 import type { DesktopPluginComponent, DesktopPluginComponentView } from './DesktopPluginBundleComponents';
+import { DesktopPluginEntrySwitch, desktopActivateOnEnter, desktopPluginEntryStatus } from './DesktopPluginEntrySwitch';
 import { DesktopPluginBundleSource, desktopPluginSourceFacts } from './DesktopPluginBundleSource';
 import type { DesktopPluginSourceFacts } from './DesktopPluginBundleSource';
 import { DesktopPluginBundleDetailModel, desktopBundleDocumentLanguage, emptyDesktopBundleDocument } from './DesktopPluginBundleDetailModel';
@@ -229,28 +230,6 @@ function pluginRows(result: RpcResult, bundle: boolean, locale: string = ''): De
   return rows;
 }
 
-function desktopActivateOnEnter(event: KeyEvent, activate: () => void): boolean {
-  const key = event.keyCode;
-  if ((key !== KeyCode.KEYCODE_ENTER && key !== KeyCode.KEYCODE_NUMPAD_ENTER) || event.metaKey === 1 ||
-    event.getModifierKeyState?.(['Ctrl']) === true || event.getModifierKeyState?.(['Alt']) === true ||
-    event.getModifierKeyState?.(['Shift']) === true) { return false; }
-  event.stopPropagation();
-  if (event.type === KeyType.Up) { activate(); }
-  return true;
-}
-
-function desktopRuntimeState(row: DesktopPluginRow): Resource {
-  if (!row.enabled) { return $r('app.string.desktop_plugin_component_disabled'); }
-  switch (row.phase) {
-    case 'active': return $r('app.string.desktop_plugin_runtime_active');
-    case 'pending': return $r('app.string.desktop_plugin_runtime_pending');
-    case 'loading': return $r('app.string.desktop_plugin_runtime_loading');
-    case 'unloading': return $r('app.string.desktop_plugin_runtime_unloading');
-    case 'failed': return $r('app.string.desktop_plugin_component_failed');
-    default: return $r('app.string.desktop_plugin_runtime_idle');
-  }
-}
-
 function emptyRuntimePluginRow(): DesktopPluginRow {
   return { id: '', title: '', description: '', enabled: false, toggle: false, readOnly: true,
     readOnlyReason: '', removable: false, installed: false, official: false, hasError: false,
@@ -274,51 +253,17 @@ interface DesktopBundleToggleFocusIntent {
 @Component
 struct DesktopRuntimePluginRow {
   // The catalog builder passes the live row looked up by id, so a re-render never keeps the initial snapshot.
-  @Prop @Watch('rowUpdated') row: DesktopPluginRow = emptyRuntimePluginRow();
+  @Prop row: DesktopPluginRow = emptyRuntimePluginRow();
   @Prop togglable: boolean = false;
   @Prop busy: boolean = false;
   onToggle: (id: string, enabled: boolean) => Promise<boolean | undefined> =
     (_id: string, _enabled: boolean): Promise<boolean | undefined> => Promise.resolve(undefined);
-  @State private checked: boolean = false;
-  @State private inFlight: boolean = false;
-  private toggleGeneration: number = 0;
-
-  aboutToAppear(): void {
-    this.checked = this.row.enabled;
-  }
-
-  aboutToDisappear(): void {
-    this.toggleGeneration++;
-    this.inFlight = false;
-  }
-
-  private rowUpdated(): void {
-    if (!this.inFlight) { this.checked = this.row.enabled; }
-  }
-
-  private submit(enabled: boolean): void {
-    if (this.inFlight || this.busy || !this.togglable || !this.row.toggle || enabled === this.row.enabled) {
-      this.checked = this.row.enabled;
-      return;
-    }
-    const generation = ++this.toggleGeneration;
-    this.inFlight = true;
-    this.onToggle(this.row.id, enabled).then((confirmed: boolean | undefined): void => {
-      if (generation !== this.toggleGeneration) { return; }
-      this.checked = confirmed ?? this.row.enabled;
-      this.inFlight = false;
-    }).catch((): void => {
-      if (generation !== this.toggleGeneration) { return; }
-      this.checked = this.row.enabled;
-      this.inFlight = false;
-    });
-  }
 
   build() {
     Row({ space: 10 }) {
       Column({ space: 4 }) {
         Text(this.row.title).fontSize(15).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-        Text(desktopRuntimeState(this.row))
+        Text(desktopPluginEntryStatus(this.row.enabled, this.row.phase))
           .key('desktopPluginRuntimeState-' + this.row.id).fontSize(12)
           .fontColor(this.row.enabled && this.row.phase === 'failed' ?
             $r('app.color.workspace_status_error') : $r('sys.color.font_secondary'))
@@ -337,15 +282,16 @@ struct DesktopRuntimePluginRow {
       }
       .alignItems(HorizontalAlign.Start).layoutWeight(1)
       if (this.row.toggle) {
-        Toggle({ type: ToggleType.Switch, isOn: $$this.checked }).width(36).height(22)
-          .key('desktopPluginRuntimeToggle-' + this.row.id)
-          .id('desktopPluginRuntimeToggle-' + this.row.id)
-          .accessibilityText($r('app.string.desktop_plugin_list_toggle', this.row.title))
-          .enabled(this.togglable)
-          .opacity(this.inFlight ? 0.6 : 1)
-          .onChange((enabled: boolean): void => { this.submit(enabled); })
-          .onKeyEvent((event: KeyEvent): boolean =>
-            desktopActivateOnEnter(event, (): void => { this.submit(!this.row.enabled); }))
+        DesktopPluginEntrySwitch({
+          entryId: this.row.id,
+          title: this.row.title,
+          controlId: 'desktopPluginRuntimeToggle-' + this.row.id,
+          hostEnabled: this.row.enabled,
+          togglable: this.togglable,
+          busy: this.busy,
+          onToggle: (entryId: string, enabled: boolean): Promise<boolean | undefined> =>
+            this.onToggle(entryId, enabled)
+        })
       }
     }
     .width('100%').constraintSize({ minHeight: 60 }).padding(10)
@@ -2945,15 +2891,18 @@ export struct DesktopPluginsPane {
     }));
   }
 
-  private toggleBundleComponent(bundleId: string, entryId: string, enabled: boolean): void {
+  private async toggleBundleComponent(bundleId: string, entryId: string, enabled: boolean): Promise<boolean | undefined> {
+    const host = this.host;
+    if (!this.active || host === undefined || this.detailName !== bundleId || !this.canManageCatalog()) { return undefined; }
     const current = this.bundles.find((row: DesktopPluginRow): boolean => row.id === bundleId);
-    if (this.detailName !== bundleId || current === undefined || this.catalogBusy || this.installer.busy() ||
-      this.maintenance.phase === 'running') { return; }
+    if (current === undefined) { return undefined; }
     const row = this.bundleComponentState(current).find((item: DesktopPluginComponentView): boolean =>
       item.component.entryId === entryId);
-    if (row?.toggle && row.enabled !== enabled) {
-      this.mutate('pluginManager/setPluginEnabled', { 'id': entryId, 'enabled': enabled });
-    }
+    if (!row?.toggle || row.enabled === enabled || this.busy || this.catalogBusy || this.installer.busy() ||
+      this.maintenance.phase === 'running') { return row?.enabled; }
+    await this.mutate('pluginManager/setPluginEnabled', { 'id': entryId, 'enabled': enabled });
+    if (!this.active || this.host !== host || this.detailName !== bundleId || !this.canManageCatalog()) { return undefined; }
+    return this.plugins.find((item: DesktopPluginRow): boolean => item.id === entryId)?.enabled;
   }
 
   @Builder
@@ -3101,6 +3050,22 @@ export struct DesktopPluginsPane {
     }.width('100%').alignItems(HorizontalAlign.Start)
   }
 
+  private liveBundleComponents(bundleId: string): DesktopPluginComponentView[] {
+    const bundle = this.bundles.find((row: DesktopPluginRow): boolean => row.id === bundleId);
+    return bundle === undefined ? [] : this.bundleComponentState(bundle);
+  }
+
+  @Builder
+  private BundleComponents(bundleId: string) {
+    DesktopPluginBundleComponents({
+      rows: this.liveBundleComponents(bundleId),
+      busy: this.busy || this.catalogBusy || this.installer.busy() || this.maintenance.phase === 'running',
+      onSettings: (rowId: string): void => { this.openComponentSettings(rowId, true); },
+      onToggle: (entryId: string, enabled: boolean): Promise<boolean | undefined> =>
+        this.toggleBundleComponent(bundleId, entryId, enabled)
+    })
+  }
+
   @Builder
   private BundleOverview() {
     Column({ space: 12 }) {
@@ -3110,14 +3075,12 @@ export struct DesktopPluginsPane {
           this.BundleDiagnostics(row)
           this.BundleVersionSection(row)
           this.BundleDocument()
-          if (row.components.length > 0) {
-            DesktopPluginBundleComponents({ rows: this.bundleComponentState(row),
-              busy: this.busy || this.catalogBusy || this.installer.busy() || this.maintenance.phase === 'running',
-              onSettings: (rowId: string): void => { this.openComponentSettings(rowId, true); },
-              onToggle: (entryId: string, enabled: boolean): void => { this.toggleBundleComponent(row.id, entryId, enabled); } })
-          }
         }.width('100%').alignItems(HorizontalAlign.Start)
       }, (row: DesktopPluginRow): string => JSON.stringify(row))
+      ForEach(this.bundles.filter((row: DesktopPluginRow): boolean =>
+        row.id === this.detailName && row.components.length > 0), (bundle: DesktopPluginRow): void => {
+          this.BundleComponents(bundle.id)
+        }, (bundle: DesktopPluginRow): string => bundle.id)
       DesktopConnectorAccountView({ account: this.connectorAccounts.byBundle(this.detailName),
         actionsEnabled: this.connectorAccounts.linked &&
           !this.connectorAccounts.pending.includes(this.connectorAccounts.byBundle(this.detailName)?.key ?? ''),

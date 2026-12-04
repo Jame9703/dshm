@@ -4,6 +4,7 @@ import { DesktopPluginArtwork, desktopPluginIcon } from './DesktopPluginArtwork'
 import { desktopWorktreeComponentSettingsId } from './DesktopPluginSettingsModel';
 import { loadDesktopPluginComponentSearch } from './DesktopPluginComponentSearch';
 import type { DesktopPluginComponentSearch, DesktopPluginComponentSearchKeys } from './DesktopPluginComponentSearch';
+import { DesktopPluginEntrySwitch, desktopPluginEntryStatus } from './DesktopPluginEntrySwitch';
 
 export interface DesktopPluginComponent {
   rowId: string;
@@ -51,23 +52,94 @@ export function desktopPluginComponents(value: Object, locale: string = ''): Des
   return rows;
 }
 
+function emptyComponentView(): DesktopPluginComponentView {
+  return { component: { rowId: '', entryId: '', module: '', title: '', description: '', artwork: '' },
+    toggle: false, settings: false, enabled: false, phase: '', diagnostic: '' };
+}
+
+@Component
+struct DesktopPluginBundleComponentRow {
+  // The parent passes the live row looked up by id, so a keyed re-render never keeps the initial snapshot.
+  @Prop row: DesktopPluginComponentView = emptyComponentView();
+  @Prop busy: boolean = false;
+  onSettings: (rowId: string) => void = (_rowId: string): void => {};
+  onToggle: (entryId: string, enabled: boolean) => Promise<boolean | undefined> =
+    (_entryId: string, _enabled: boolean): Promise<boolean | undefined> => Promise.resolve(undefined);
+
+  build() {
+    Row({ space: 12 }) {
+      DesktopPluginArtwork({ icon: this.row.component.artwork, packageName: this.row.component.module, component: true,
+        artworkSize: 30 })
+      Column({ space: 4 }) {
+        Text(this.row.component.title).fontSize(14).fontWeight(FontWeight.Medium)
+        Text(this.row.component.description || this.row.component.module).fontSize(12).fontColor($r('sys.color.font_secondary'))
+        Text(desktopPluginEntryStatus(this.row.enabled, this.row.phase))
+          .key('desktopPluginComponentState-' + this.row.component.rowId).fontSize(12)
+          .fontColor(this.row.enabled && this.row.phase === 'failed' ?
+            $r('app.color.workspace_status_error') : $r('sys.color.font_secondary'))
+        if (this.row.enabled && this.row.phase === 'failed' && this.row.diagnostic) {
+          Text(this.row.diagnostic).key('desktopPluginComponentDiagnostic-' + this.row.component.rowId)
+            .width('100%').fontSize(12).fontColor($r('app.color.workspace_status_error'))
+            .copyOption(CopyOptions.LocalDevice).wordBreak(WordBreak.BREAK_ALL)
+        }
+      }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+      if (this.row.settings) {
+        Button($r('app.string.desktop_plugin_component_configure'), { buttonStyle: ButtonStyleMode.TEXTUAL })
+          .key(desktopWorktreeComponentSettingsId(this.row.component.rowId))
+          .id(desktopWorktreeComponentSettingsId(this.row.component.rowId)).enabled(!this.busy)
+          .onClick((): void => { this.onSettings(this.row.component.rowId); })
+      }
+      if (this.row.toggle) {
+        DesktopPluginEntrySwitch({
+          entryId: this.row.component.entryId,
+          title: this.row.component.title,
+          controlId: 'desktopPluginEntryToggle-' + this.row.component.entryId,
+          hostEnabled: this.row.enabled,
+          togglable: this.row.toggle,
+          busy: this.busy,
+          onToggle: (id: string, enabled: boolean): Promise<boolean | undefined> => this.onToggle(id, enabled)
+        })
+      }
+    }.key('desktopPluginComponent-' + this.row.component.rowId).width('100%').padding(10).borderRadius(10)
+      .backgroundColor($r('app.color.workspace_panel'))
+  }
+}
+
 @Component
 export struct DesktopPluginBundleComponents {
   @Prop @Watch('indexChanged') rows: DesktopPluginComponentView[] = [];
   @Prop busy: boolean = false;
   onSettings: (rowId: string) => void = (_rowId: string): void => {};
-  onToggle: (entryId: string, enabled: boolean) => void = (_entryId: string, _enabled: boolean): void => {};
+  onToggle: (entryId: string, enabled: boolean) => Promise<boolean | undefined> =
+    (_entryId: string, _enabled: boolean): Promise<boolean | undefined> => Promise.resolve(undefined);
   @State private query: string = '';
   @State private shownRows: DesktopPluginComponentView[] = [];
   @State private searchPending: boolean = false;
   @State private searchFailed: boolean = false;
   private searchIndex?: DesktopPluginComponentSearch;
   private searchRevision: number = 0;
+  private searchSignature: string = '';
 
   aboutToAppear(): void { this.indexChanged(); }
-  aboutToDisappear(): void { this.searchRevision++; this.searchIndex = undefined; }
+  aboutToDisappear(): void {
+    this.searchRevision++;
+    this.searchIndex = undefined;
+    this.searchSignature = '';
+  }
+
+  // Only the ordered row ids and searchable fields change index membership or order. Runtime state
+  // (enabled/phase/diagnostic/toggle/settings) is read live by the row child, so it needs no rebuild.
+  private searchKeys(): DesktopPluginComponentSearchKeys[] {
+    return this.rows.map((row: DesktopPluginComponentView): DesktopPluginComponentSearchKeys => ({
+      fuzzy: [row.component.rowId, row.component.module, ...(row.component.searchTitles ?? [row.component.title])],
+      substring: row.component.searchDescriptions ?? [row.component.description]
+    }));
+  }
 
   private indexChanged(): void {
+    const key = JSON.stringify(this.searchKeys());
+    if (key === this.searchSignature) { return; }
+    this.searchSignature = key;
     this.searchIndex = undefined;
     this.updateSearch();
   }
@@ -97,11 +169,7 @@ export struct DesktopPluginBundleComponents {
     try {
       const factory = await loadDesktopPluginComponentSearch();
       if (revision !== this.searchRevision) { return; }
-      const keys = this.rows.map((row: DesktopPluginComponentView): DesktopPluginComponentSearchKeys => ({
-        fuzzy: [row.component.rowId, row.component.module, ...(row.component.searchTitles ?? [row.component.title])],
-        substring: row.component.searchDescriptions ?? [row.component.description]
-      }));
-      const index = factory(keys);
+      const index = factory(this.searchKeys());
       this.searchIndex = index;
       this.showMatches(index);
     } catch (_) {
@@ -118,12 +186,27 @@ export struct DesktopPluginBundleComponents {
     this.searchPending = false;
   }
 
+  // The ForEach only carries identity; always pass the newest row looked up by id to the stable child.
+  private componentRow(rowId: string): DesktopPluginComponentView {
+    return this.rows.find((item: DesktopPluginComponentView): boolean => item.component.rowId === rowId) ??
+      emptyComponentView();
+  }
+
+  @Builder
+  private ComponentRowItem(rowId: string) {
+    DesktopPluginBundleComponentRow({
+      row: this.componentRow(rowId), busy: this.busy,
+      onSettings: (id: string): void => { this.onSettings(id); },
+      onToggle: (entryId: string, enabled: boolean): Promise<boolean | undefined> => this.onToggle(entryId, enabled)
+    })
+  }
+
   private partsSummary(): string {
     const resources = this.getUIContext().getHostContext()?.resourceManager;
     if (resources === undefined) { return ''; }
     const running = this.rows.filter((row: DesktopPluginComponentView): boolean => row.enabled && row.phase === 'active').length;
     const off = this.rows.filter((row: DesktopPluginComponentView): boolean => !row.enabled).length;
-    const failed = this.rows.filter((row: DesktopPluginComponentView): boolean => row.phase === 'failed').length;
+    const failed = this.rows.filter((row: DesktopPluginComponentView): boolean => row.enabled && row.phase === 'failed').length;
     const labels: string[] = [resources.getStringSync($r('app.string.desktop_plugin_component_count_total'), String(this.rows.length))];
     if (running > 0) {
       labels.push(resources.getStringSync($r('app.string.desktop_plugin_component_count_running'), String(running)));
@@ -135,14 +218,6 @@ export struct DesktopPluginBundleComponents {
     return labels.join(' · ');
   }
 
-  private status(row: DesktopPluginComponentView): Resource {
-    if (row.phase === 'failed') { return $r('app.string.desktop_plugin_component_failed'); }
-    if (row.phase === 'loading' || row.phase === 'pending' || row.phase === 'unloading') {
-      return $r('app.string.desktop_plugin_component_changing');
-    }
-    return row.enabled ? $r('app.string.desktop_plugin_component_enabled') : $r('app.string.desktop_plugin_component_disabled');
-  }
-
   build() {
     Column({ space: 8 }) {
       Row({ space: 8 }) {
@@ -152,40 +227,15 @@ export struct DesktopPluginBundleComponents {
             .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).textAlign(TextAlign.End)
         }
       }.width('100%')
-      if (this.rows.length > 10) {
+      if (this.rows.length > 10 || this.query.length > 0) {
         TextInput({ text: this.query, placeholder: $r('app.string.desktop_plugin_component_search_filter') })
           .key('desktopPluginComponentsFilter').width('100%')
           .accessibilityText($r('app.string.desktop_plugin_component_search_filter'))
           .onChange((value: string): void => { this.queryChanged(value); })
       }
       ForEach(this.shownRows, (row: DesktopPluginComponentView): void => {
-        Row({ space: 12 }) {
-          DesktopPluginArtwork({ icon: row.component.artwork, packageName: row.component.module, component: true,
-            artworkSize: 30 })
-          Column({ space: 4 }) {
-            Text(row.component.title).fontSize(14).fontWeight(FontWeight.Medium)
-            Text(row.component.description || row.component.module).fontSize(12).fontColor($r('sys.color.font_secondary'))
-            Text(this.status(row)).fontSize(12).fontColor($r('sys.color.font_secondary'))
-            if (row.diagnostic) {
-              Text(row.diagnostic).fontSize(12).fontColor($r('app.color.workspace_status_error'))
-            }
-          }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-          if (row.settings) {
-            Button($r('app.string.desktop_plugin_component_configure'), { buttonStyle: ButtonStyleMode.TEXTUAL })
-              .key(desktopWorktreeComponentSettingsId(row.component.rowId))
-              .id(desktopWorktreeComponentSettingsId(row.component.rowId)).enabled(!this.busy)
-              .onClick((): void => { this.onSettings(row.component.rowId); })
-          }
-          if (row.toggle) {
-            Toggle({ type: ToggleType.Switch, isOn: row.enabled }).enabled(!this.busy)
-              .key('desktopPluginEntryToggle-' + row.component.entryId).accessibilityText(row.component.title)
-              .onChange((enabled: boolean): void => {
-                if (enabled !== row.enabled) { this.onToggle(row.component.entryId, enabled); }
-              })
-          }
-        }.key('desktopPluginComponent-' + row.component.rowId).width('100%').padding(10).borderRadius(10)
-          .backgroundColor($r('app.color.workspace_panel'))
-      }, (row: DesktopPluginComponentView): string => JSON.stringify(row))
+        this.ComponentRowItem(row.component.rowId)
+      }, (row: DesktopPluginComponentView): string => row.component.rowId)
       if (this.rows.length === 0) {
         Text($r('app.string.desktop_plugin_component_search_empty')).fontSize(13)
           .fontColor($r('sys.color.font_secondary'))

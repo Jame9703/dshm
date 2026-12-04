@@ -1,0 +1,81 @@
+import { KeyCode } from '@kit.InputKit';
+
+export function desktopActivateOnEnter(event: KeyEvent, activate: () => void): boolean {
+  const key = event.keyCode;
+  if ((key !== KeyCode.KEYCODE_ENTER && key !== KeyCode.KEYCODE_NUMPAD_ENTER) || event.metaKey === 1 ||
+    event.getModifierKeyState?.(['Ctrl']) === true || event.getModifierKeyState?.(['Alt']) === true ||
+    event.getModifierKeyState?.(['Shift']) === true) { return false; }
+  event.stopPropagation();
+  if (event.type === KeyType.Up) { activate(); }
+  return true;
+}
+
+export function desktopPluginEntryStatus(enabled: boolean, phase: string): Resource {
+  if (!enabled) { return $r('app.string.desktop_plugin_component_disabled'); }
+  switch (phase) {
+    case 'active': return $r('app.string.desktop_plugin_runtime_active');
+    case 'pending': return $r('app.string.desktop_plugin_runtime_pending');
+    case 'loading': return $r('app.string.desktop_plugin_runtime_loading');
+    case 'unloading': return $r('app.string.desktop_plugin_runtime_unloading');
+    case 'failed': return $r('app.string.desktop_plugin_component_failed');
+    default: return $r('app.string.desktop_plugin_runtime_idle');
+  }
+}
+
+@Component
+export struct DesktopPluginEntrySwitch {
+  @Prop @Watch('hostEnabledUpdated') hostEnabled: boolean = false;
+  @Prop entryId: string = '';
+  @Prop title: string = '';
+  @Prop controlId: string = '';
+  @Prop togglable: boolean = false;
+  @Prop busy: boolean = false;
+  onToggle: (entryId: string, enabled: boolean) => Promise<boolean | undefined> =
+    (_entryId: string, _enabled: boolean): Promise<boolean | undefined> => Promise.resolve(undefined);
+  @State private checked: boolean = false;
+  @State private inFlight: boolean = false;
+  private toggleGeneration: number = 0;
+
+  aboutToAppear(): void {
+    this.checked = this.hostEnabled;
+  }
+
+  aboutToDisappear(): void {
+    this.toggleGeneration++;
+    this.inFlight = false;
+  }
+
+  private hostEnabledUpdated(): void {
+    if (!this.inFlight) { this.checked = this.hostEnabled; }
+  }
+
+  private submit(enabled: boolean): void {
+    if (this.inFlight || this.busy || !this.togglable || enabled === this.hostEnabled) {
+      this.checked = this.hostEnabled;
+      return;
+    }
+    const generation = ++this.toggleGeneration;
+    this.inFlight = true;
+    this.onToggle(this.entryId, enabled).then((confirmed: boolean | undefined): void => {
+      if (generation !== this.toggleGeneration) { return; }
+      this.checked = confirmed ?? this.hostEnabled;
+      this.inFlight = false;
+    }).catch((): void => {
+      if (generation !== this.toggleGeneration) { return; }
+      this.checked = this.hostEnabled;
+      this.inFlight = false;
+    });
+  }
+
+  build() {
+    Toggle({ type: ToggleType.Switch, isOn: $$this.checked }).width(36).height(22)
+      .key(this.controlId)
+      .id(this.controlId)
+      .accessibilityText($r('app.string.desktop_plugin_list_toggle', this.title))
+      .enabled(this.togglable)
+      .opacity(this.inFlight ? 0.6 : 1)
+      .onChange((enabled: boolean): void => { this.submit(enabled); })
+      .onKeyEvent((event: KeyEvent): boolean =>
+        desktopActivateOnEnter(event, (): void => { this.submit(!this.hostEnabled); }))
+  }
+}
