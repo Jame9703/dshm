@@ -364,13 +364,16 @@ export struct SettingsGeneral {
   }
 
   /**
-   * 速查入口（标题/说明/查看）的文案语言。
+   * 通用页里**跟语言走**的几段文案（快捷键入口 + 外观 / 字体段）的语言。
    *
    * 与语言行的解析同源：宿主投影出 `locale.preference` 时按它的实时值解析
    * （`system` / 空值走系统语言顺序）；语言行没被投影出来时按系统语言解析，
    * 不猜、也不去读本地 prefs 之外的东西。
+   *
+   * 外观 / 字体段也用它：`$r('app.string.…')` 只按系统语言配置取资源，应用内
+   * 切语言后不会变，所以那一段改读随包八语字典并接收这个实时结果。
    */
-  private shortcutLocale(): string {
+  private settingsLocale(): string {
     const items: SettingItem[] = this.languageItems();
     return desktopLanguageResolved(items.length > 0 ? items[0].textValue : 'system');
   }
@@ -421,12 +424,18 @@ export struct SettingsGeneral {
             DesktopLanguagePreference({ item: this.languageItems()[0], localeSourceUrl: this.localeSourceUrl,
               onPickChoice: this.onPickChoice, onResetSetting: this.onResetSetting })
           }
-          if (this.themeItems().length > 0) { DesktopThemeSettings({ items: this.themeItems() }) }
+          /*
+           * 外观 / 字体段：文案改用随包八语字典，语言取上面同一份实时解析结果。
+           * `locale` 是 @Prop ⇒ 应用内改语言后只刷新文字，不重建输入框、不影响草稿与 IME。
+           */
+          if (this.themeItems().length > 0) {
+            DesktopThemeSettings({ items: this.themeItems(), locale: this.settingsLocale() })
+          }
           /* 用量统计（docs/178）：桌面卡片同源数据，应用内也能看四档 token 用量 */
           SettingsUsage()
           if (this.codingTools.available) { this.codingToolsRow() }
           if (this.desktopShortcuts) {
-            DesktopShortcutSettingsRow({ locale: this.shortcutLocale(), onOpen: this.onOpenShortcuts })
+            DesktopShortcutSettingsRow({ locale: this.settingsLocale(), onOpen: this.onOpenShortcuts })
           }
           // 非桌面设置在原位置显示宿主报告的只读权限。
           if (!this.desktopShortcuts) {
