@@ -221,7 +221,7 @@ function pluginRows(result: RpcResult, bundle: boolean, locale: string = ''): De
         installSpec: installSpec,
         installVersion: installVersion,
         catalogUpdate: bundle && getBoolean(target, 'catalogUpdate') === true,
-        phase: getString(value, 'fiberPhase') ?? '',
+        phase: getString(value, 'fiberPhase') ?? (bundle ? '' : getString(value, 'phase') ?? ''),
         diagnostic: getString(value, 'diagnostic') ?? '',
         components: bundle && availability !== 'missing' ? desktopPluginComponents(value, locale) : []
       });
@@ -277,6 +277,8 @@ export struct DesktopPluginsPane {
   @State @Watch('reportRoute') private settingsDetail: string = '';
   @State private bundles: DesktopPluginRow[] = [];
   @State private plugins: DesktopPluginRow[] = [];
+  @State private runtimeFilter: string = '';
+  @State private runtimeToggleReset: number = 0;
   @State private bundleCards: DesktopPluginCards = { mine: [], extensions: [], more: [] };
   @State private sources: DesktopMarketSource[] = [];
   @State private source: string = '';
@@ -745,6 +747,7 @@ export struct DesktopPluginsPane {
     if (host === undefined) { this.withdrawCatalog(); return false; }
     if (this.catalogBusy) { this.refreshAgain = true; return false; }
     if (this.catalogHost !== undefined && this.catalogHost !== host) {
+      this.runtimeFilter = '';
       this.withdrawCatalog();
       this.catalogUnavailable = false;
     }
@@ -2023,14 +2026,21 @@ export struct DesktopPluginsPane {
     this.restorePendingBundleToggleFocus(generation);
   }
 
+  private async toggleRuntime(id: string, enabled: boolean): Promise<void> {
+    if (this.tab !== 'entries' || this.busy || !this.canManageCatalog()) { return; }
+    const current = this.plugins.find((item: DesktopPluginRow): boolean => item.id === id);
+    if (current === undefined || !current.toggle || current.enabled === enabled) { return; }
+    const host = this.host;
+    await this.mutate('pluginManager/setPluginEnabled', { 'id': id, 'enabled': enabled });
+    if (this.active && this.host === host && this.tab === 'entries' &&
+      this.plugins.some((item: DesktopPluginRow): boolean => item.id === id && item.enabled !== enabled)) {
+      // Reapply the Host's value if the native switch changed before the request was accepted.
+      this.runtimeToggleReset++;
+    }
+  }
+
   private rowActions(row: DesktopPluginRow): MenuElement[] {
     const result: MenuElement[] = [];
-    if (row.toggle && this.tab !== 'bundles') {
-      result.push({ value: row.enabled ? $r('app.string.desktop_plugin_list_disable_action') :
-        $r('app.string.desktop_plugin_list_enable_action'), action: (): void => {
-        this.mutate('pluginManager/setPluginEnabled', { 'id': row.id, 'enabled': !row.enabled });
-      } });
-    }
     if (row.installSpec.length > 0 && !row.unsupportedPlatform && !row.readOnly) {
       result.push({ value: $r('app.string.desktop_market_confirm_install'), action: (): void => {
         const current = this.bundles.find((item: DesktopPluginRow): boolean => item.id === row.id);
@@ -2280,25 +2290,85 @@ export struct DesktopPluginsPane {
     }
   }
 
+  private runtimeState(row: DesktopPluginRow): Resource {
+    if (!row.enabled) { return $r('app.string.desktop_plugin_component_disabled'); }
+    switch (row.phase) {
+      case 'active': return $r('app.string.desktop_plugin_runtime_active');
+      case 'pending': return $r('app.string.desktop_plugin_runtime_pending');
+      case 'loading': return $r('app.string.desktop_plugin_runtime_loading');
+      case 'unloading': return $r('app.string.desktop_plugin_runtime_unloading');
+      case 'failed': return $r('app.string.desktop_plugin_component_failed');
+      default: return $r('app.string.desktop_plugin_runtime_idle');
+    }
+  }
+
   @Builder
   private PluginRow(row: DesktopPluginRow) {
     Row({ space: 10 }) {
       Column({ space: 4 }) {
         Text(row.title).fontSize(15).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-        Text([row.enabled ? this.marketText($r('app.string.desktop_plugin_component_enabled')) :
-          this.marketText($r('app.string.desktop_plugin_component_disabled')), row.version || row.description]
-          .filter((item: string): boolean => item.length > 0).join(' · '))
-          .fontSize(12).fontColor($r('sys.color.font_secondary'))
+        Text(this.runtimeState(row))
+          .key('desktopPluginRuntimeState-' + row.id).fontSize(12)
+          .fontColor(row.enabled && row.phase === 'failed' ? $r('app.color.workspace_status_error') : $r('sys.color.font_secondary'))
+        if (row.version) {
+          Text(row.version).fontSize(12).fontColor($r('sys.color.font_secondary'))
+        }
+        if (row.enabled && row.phase === 'failed' && row.diagnostic) {
+          Text(row.diagnostic).key('desktopPluginRuntimeDiagnostic-' + row.id)
+            .width('100%').fontSize(12).fontColor($r('app.color.workspace_status_error'))
+            .copyOption(CopyOptions.LocalDevice).wordBreak(WordBreak.BREAK_ALL)
+        }
         if (row.unsupportedPlatform) {
           Text($r('app.string.desktop_plugin_unsupported_platform')).key('desktopPluginUnavailable-' + row.id)
             .fontSize(12).fontColor($r('sys.color.font_secondary'))
         }
       }
       .alignItems(HorizontalAlign.Start).layoutWeight(1)
-      this.PluginManageMenu(row)
+      if (row.toggle) {
+        ForEach([this.runtimeToggleReset], (_revision: number): void => {
+          Toggle({ type: ToggleType.Switch, isOn: row.enabled }).width(36).height(22)
+            .key('desktopPluginRuntimeToggle-' + row.id)
+            .id('desktopPluginRuntimeToggle-' + row.id)
+            .accessibilityText($r('app.string.desktop_plugin_list_toggle', row.title))
+            .enabled(!this.busy && this.canManageCatalog())
+            .onChange((enabled: boolean): void => { this.toggleRuntime(row.id, enabled); })
+            .onKeyEvent((event: KeyEvent): boolean =>
+              this.activateOnEnter(event, (): void => { this.toggleRuntime(row.id, !row.enabled); }))
+        }, (revision: number): string => revision.toString())
+      }
     }
     .width('100%').constraintSize({ minHeight: 60 }).padding(10)
     .borderRadius(12).backgroundColor($r('app.color.workspace_panel'))
+  }
+
+  private runtimeMatches(): DesktopPluginRow[] {
+    const query = this.runtimeFilter.trim().toLowerCase();
+    if (!query) { return this.plugins; }
+    return this.plugins.filter((row: DesktopPluginRow): boolean =>
+      row.id.toLowerCase().includes(query) || row.title.toLowerCase().includes(query));
+  }
+
+  @Builder
+  private RuntimeRows() {
+    Column({ space: 8 }) {
+      if (this.plugins.length > 10 || this.runtimeFilter.length > 0) {
+        TextInput({ text: this.runtimeFilter, placeholder: $r('app.string.desktop_plugin_runtime_filter') })
+          .key('desktopPluginRuntimeFilter').width('100%')
+          .accessibilityText($r('app.string.desktop_plugin_runtime_filter'))
+          .onChange((value: string): void => { this.runtimeFilter = value; })
+      }
+      ForEach(this.runtimeMatches(), (row: DesktopPluginRow): void => {
+        this.PluginRow(row)
+      }, (row: DesktopPluginRow): string => JSON.stringify(row))
+      if (this.canManageCatalog() && !this.catalogError && !this.busy && !this.catalogBusy) {
+        if (this.plugins.length === 0) {
+          Text($r('app.string.desktop_plugin_list_no_plugins')).fontColor($r('sys.color.font_secondary'))
+        } else if (this.runtimeMatches().length === 0) {
+          Text($r('app.string.desktop_plugin_runtime_no_matches')).key('desktopPluginRuntimeNoMatches')
+            .fontColor($r('sys.color.font_secondary'))
+        }
+      }
+    }.key('desktopPluginRuntimeRows').width('100%').alignItems(HorizontalAlign.Start)
   }
 
   @Builder
@@ -3848,12 +3918,7 @@ export struct DesktopPluginsPane {
             } else if (this.tab === 'bundles') {
               this.InstalledBundleGroups()
             } else if (this.tab === 'entries') {
-              ForEach(this.plugins, (row: DesktopPluginRow) => {
-                this.PluginRow(row)
-              }, (row: DesktopPluginRow): string => JSON.stringify(row))
-              if (this.canManageCatalog() && !this.catalogError && !this.busy && !this.catalogBusy && this.plugins.length === 0) {
-                Text($r('app.string.desktop_plugin_list_no_plugins')).fontColor($r('sys.color.font_secondary'))
-              }
+              this.RuntimeRows()
             }
           }
           if (this.tab !== 'market') { this.CatalogState() }
