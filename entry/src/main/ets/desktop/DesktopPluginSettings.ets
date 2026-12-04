@@ -26,6 +26,9 @@ const FETCH: string = 'fetchProvider';
 // Below this content width the two run-limit fields stack instead of sharing a row.
 const SUBAGENT_LIMITS_COLUMNS_MIN_WIDTH: number = 460;
 const PROVIDER_OPTION_ID: string = 'desktopPluginProviderOption';
+// Model candidate rows: checkbox box (20) plus the row's original 10 gap. The click layer sits
+// under the box and starts its own text here, so the gap stays inside the clickable area.
+const SUBAGENT_MODEL_ROW_INSET: number = 30;
 
 interface DesktopProviderPickerOption {
   id: string;
@@ -972,20 +975,30 @@ export struct DesktopPluginSettings {
           Column({ space: 8 }) {
             Text(group.title).fontSize(13).fontWeight(FontWeight.Medium)
             ForEach(group.models, (candidate: DesktopSubagentModel) => {
-              Row({ space: 10 }) {
+              // Whole row is clickable, but the click layer and the Checkbox are stacked siblings
+              // rather than ancestor and child: ArkUI's default hit test stops at the first node
+              // that claims the point (the Checkbox sits on top), so one press can only reach one
+              // handler and can never toggle twice through a bubbled click.
+              Stack({ alignContent: Alignment.Start }) {
+                Row({ space: 10 }) {
+                  Column({ space: 2 }) {
+                    Text(candidate.name).fontSize(14)
+                    Text(candidate.providerName + ' · ' + candidate.route.provider + '/' + candidate.route.model)
+                      .fontSize(12).fontColor($r('sys.color.font_secondary'))
+                  }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+                  if (!candidate.available) {
+                    Text($r('app.string.desktop_plugin_settings_model_unavailable')).fontSize(12)
+                      .fontColor($r('sys.color.font_secondary'))
+                  }
+                }.width('100%').alignItems(VerticalAlign.Center).padding({ left: SUBAGENT_MODEL_ROW_INSET })
+                  // Container click target only: not focusable, and hidden from assistive tech so the
+                  // Checkbox stays the single keyboard stop and screen-reader node for this candidate.
+                  .focusable(false).accessibilityLevel('no')
+                  .onClick((): void => { this.selectSubagent(candidate, !this.subagentSelected(candidate.key)); })
                 Checkbox({ name: candidate.key }).select(this.subagentSelected(candidate.key))
                   .key('pluginSetting-subagentModel-' + candidate.route.provider + '/' + candidate.route.model)
                   .accessibilityText(candidate.providerName + ' ' + candidate.name).enabled(this.canEdit())
                   .onChange((selected: boolean): void => { this.selectSubagent(candidate, selected); })
-                Column({ space: 2 }) {
-                  Text(candidate.name).fontSize(14)
-                  Text(candidate.providerName + ' · ' + candidate.route.provider + '/' + candidate.route.model)
-                    .fontSize(12).fontColor($r('sys.color.font_secondary'))
-                }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-                if (!candidate.available) {
-                  Text($r('app.string.desktop_plugin_settings_model_unavailable')).fontSize(12)
-                    .fontColor($r('sys.color.font_secondary'))
-                }
               }.width('100%')
             }, (candidate: DesktopSubagentModel): string => candidate.key)
           }.width('100%').alignItems(HorizontalAlign.Start)
