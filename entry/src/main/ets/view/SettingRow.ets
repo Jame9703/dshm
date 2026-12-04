@@ -10,12 +10,46 @@
  * ## 边界
  *
  * 行**不认识中枢**：能改什么、改了会怎样，全由宿主经 5 个回调决定；
- * 文案（标签 / 提示 / 当前值）由行自己算——它们只服务于这一行的显示（`labelOf` 走官方的中文措辞表）。
+ * 文案（标签 / 提示 / 当前值）由行自己算——它们只服务于这一行的显示。
+ * `ui-chat.linkOpening` 的标题 / 说明 / 选项走随包 WebUI 的八语字典（跟随应用内
+ * 语言实时切换）；其余项保持既有的官方中文措辞表。链接行另用可主动关闭的
+ * native popup：行销毁 / Host 账号切换 / 权限撤回 / 语言或选项变化时旧回调零写，
+ * 键盘取消恢复按钮焦点，触摸关闭不抢焦点。
  */
 
-import { Fs, Radius, SettingItem, SettingKind, SettingOrigin, Sp, splitSettingKey } from 'appstate';
-import type { SettingChoice } from 'appstate';
+import { Fs, Radius, SettingChoice, SettingItem, SettingKind, SettingOrigin, Sp, splitSettingKey } from 'appstate';
+import { KeyCode } from '@kit.InputKit';
+import { StartupFrameCallback } from '../common/DesktopStartup';
 import { desktopMenuOptions } from '../desktop/DesktopMenuOptions';
+import { DesktopChatLinkCopy, desktopChatLinkCopy, desktopChatLinkValueLabel } from '../desktop/DesktopChatLinkCopy';
+
+const LINK_OPENING_KEY: string = 'ui-chat.linkOpening';
+const LINK_BUTTON_ID: string = 'desktopLinkOpening';
+
+/**
+ * `ui-chat.linkOpening` 的选择弹窗快照。
+ *
+ * 为什么不能只存一个布尔：弹窗异步关闭（bindPopup 的 onStateChange）以及
+ * postFrame 回调可能在**行销毁 / Host 切换 / 权限撤回 / 语言切换**之后才到。
+ * 快照里带上行实例世代、设置键/当前值、选项、语言与来源所有者；回调落盘前
+ * 逐项对**当前**行复核，任一项变了就零写。
+ */
+interface DesktopChatLinkPicker {
+  id: number;
+  key: string;
+  value: string;
+  choices: string[];
+  sourceOwner: string;
+  locale: string;
+  /** 打开时来自键盘（Escape / Enter / Space）；触摸打开为 false，关闭时不抢焦点。 */
+  keyboardOpened: boolean;
+  /** 触摸打开后用户又用了方向键 / Tab：关闭时按键盘路径恢复焦点。 */
+  keyboardNavigated: boolean;
+  keyboardActive: boolean;
+  focusRequest: string;
+  returnFocus: boolean;
+  selection: string;
+}
 
 /**
  * 选择项的显示文案：优先用选项自带的显示名，找不到就回退到取值本身。
@@ -58,9 +92,6 @@ function officialSettingLabel(ns: string, key: string): string {
   if (ns === 'ui-chat' && key === 'transcriptView') {
     return '对话显示';
   }
-  if (ns === 'ui-chat' && key === 'linkOpening') {
-    return '网页链接默认打开方式';
-  }
   if (ns === 'ui-conversation' && key === 'busyEnter') {
     return '回车键行为';
   }
@@ -101,10 +132,6 @@ function officialSettingValue(ns: string, key: string, value: string): string {
     if (value === 'compact') { return '简洁'; }
     if (value === 'detailed') { return '详细'; }
   }
-  if (ns === 'ui-chat' && key === 'linkOpening') {
-    if (value === 'sidebar') { return '应用内侧边栏'; }
-    if (value === 'new-tab') { return '默认浏览器'; }
-  }
   if (ns === 'ui-theme' && key === 'preference') {
     if (value === 'light') {
       return '浅色';
@@ -130,9 +157,6 @@ function officialSettingValue(ns: string, key: string, value: string): string {
 /** 官方对**说明文字**的中文措辞（同上，取不到返回空串） */
 function officialSettingHint(ns: string, key: string): string {
   if (ns === 'ui-chat' && key === 'performanceUsage') { return '选择性能与用量信息展示的详细程度'; }
-  if (ns === 'ui-chat' && key === 'linkOpening') {
-    return '对话中网页链接的打开位置';
-  }
   if (ns === 'ui-theme' && key === 'fontSize') {
     return '仅影响会话内容的字号';
   }
@@ -145,8 +169,24 @@ function officialSettingHint(ns: string, key: string): string {
 @Component
 export struct SettingRow {
   /** 要显示（并可能被修改）的设置项 */
-  @Prop item: SettingItem;
+  @Prop @Watch('onLinkItemChanged') item: SettingItem;
   @Prop desktopBusySend: boolean = false;
+  /**
+   * 应用内语言（`SettingsGeneral` 用 `locale.preference` 实时解析的结果）。
+   * 只有 `ui-chat.linkOpening` 消费它；通用页之外的调用点保持 `zh`，不改变既有中文措辞。
+   */
+  @Prop @Watch('onLinkLocaleChanged') locale: string = 'zh';
+
+  /**
+   * Host / 账号来源令牌（由 SettingsGeneral 传入；其他调用点为空）。
+   * 只给链接打开方式的选择弹窗做 fail-closed 复核。
+   */
+  @Prop @Watch('onLinkSourceChanged') sourceOwner: string = '';
+  @State private linkPickerOpen: boolean = false;
+  @State private linkItemsFocusable: boolean = false;
+  private active: boolean = false;
+  private linkPickerId: number = 0;
+  private linkPicker?: DesktopChatLinkPicker;
 
   onToggleSetting: (key: string, value: boolean) => void = () => {
   };
@@ -159,6 +199,45 @@ export struct SettingRow {
   onResetSetting: (key: string) => void = () => {
   };
 
+  aboutToAppear(): void {
+    this.active = true;
+  }
+
+  aboutToDisappear(): void {
+    this.active = false;
+    if (this.item.key === LINK_OPENING_KEY) { this.cancelLinkPicker(); }
+  }
+
+  private onLinkItemChanged(): void {
+    this.dismissLinkPickerForContextChange();
+  }
+
+  private onLinkLocaleChanged(): void {
+    this.dismissLinkPickerForContextChange();
+  }
+
+  private onLinkSourceChanged(): void {
+    this.dismissLinkPickerForContextChange();
+  }
+
+  /** 语言 / 来源 / 选项 / 权限在弹窗打开期间变了：主动关旧菜单，不让它继续可点。 */
+  private dismissLinkPickerForContextChange(): void {
+    if (this.item.key !== LINK_OPENING_KEY) { return; }
+    const picker = this.linkPicker;
+    if (picker !== undefined && this.linkPickerOpen && !this.linkPickerMatches(picker)) {
+      this.dismissLinkPicker(picker, this.linkReturnsFocus(picker));
+    }
+  }
+
+  /** 是否应按键盘路径把焦点还给按钮；触摸打开且未用键盘时为 false。 */
+  private linkReturnsFocus(picker: DesktopChatLinkPicker): boolean {
+    return picker.keyboardOpened || picker.keyboardNavigated;
+  }
+
+  private linkCopy(): DesktopChatLinkCopy {
+    return desktopChatLinkCopy(this.locale);
+  }
+
   private inlineChoices(): MenuElement[] {
     const parts = splitSettingKey(this.item.key);
     return this.item.choices.map((choice: SettingChoice): MenuElement => {
@@ -166,6 +245,286 @@ export struct SettingRow {
       return { value: (choice.value === this.item.textValue ? '✓  ' : '') + label,
         action: (): void => { this.onPickChoice(this.item.key, this.item.textValue, choice.value); } };
     });
+  }
+
+  private linkWritable(): boolean {
+    return this.item.hostWritable && !this.item.readOnly && this.item.choices.length > 0;
+  }
+
+  private linkChoices(): string[] {
+    return this.item.choices.map((choice: SettingChoice): string => choice.value);
+  }
+
+  private linkValueLabel(): string {
+    const localized: string = desktopChatLinkValueLabel(this.locale, this.item.textValue);
+    return localized.length > 0 ? localized : choiceLabel(this.item);
+  }
+
+  private linkOptionLabel(value: string): string {
+    const localized: string = desktopChatLinkValueLabel(this.locale, value);
+    if (localized.length > 0) { return localized; }
+    for (let i = 0; i < this.item.choices.length; i++) {
+      if (this.item.choices[i].value === value) { return this.item.choices[i].label; }
+    }
+    return value;
+  }
+
+  /**
+   * 弹窗打开时的完整上下文是否仍然成立。
+   *
+   * 这是落盘前的最后一道门：行还活着、Host 仍可写、仍是同一个键/当前值、
+   * 来源所有者与语言没换、选项目录没变。任何一项变化都返回 false，
+   * `writeLinkSelection` 就不会调用 `onPickChoice`。
+   */
+  private linkPickerMatches(picker: DesktopChatLinkPicker): boolean {
+    if (!this.active || !this.linkWritable() || picker.id !== this.linkPickerId ||
+      this.item.key !== picker.key || this.item.textValue !== picker.value ||
+      this.sourceOwner !== picker.sourceOwner || this.locale !== picker.locale) { return false; }
+    const choices = this.linkChoices();
+    if (choices.length !== picker.choices.length) { return false; }
+    for (let i = 0; i < choices.length; i++) {
+      if (choices[i] !== picker.choices[i]) { return false; }
+    }
+    return true;
+  }
+
+  private currentLinkPicker(picker: DesktopChatLinkPicker): boolean {
+    return this.linkPicker === picker && this.linkPickerOpen && this.linkPickerMatches(picker);
+  }
+
+  private toggleLinkPicker(keyboard: boolean): boolean {
+    if (!this.active) { return false; }
+    const picker = this.linkPicker;
+    if (picker !== undefined) {
+      if (this.linkPickerOpen) { return this.closeLinkPicker(picker, keyboard); }
+      /*
+       * 弹窗已在收起、但 onStateChange 还没到：若没有待写选择，直接丢弃旧世代，
+       * 允许用户马上重开；有选择则等 finish 落盘，避免把用户的选择吞掉。
+       */
+      if (picker.selection.length > 0) { return false; }
+      this.cancelLinkPicker();
+    }
+    if (!this.linkWritable()) { return false; }
+    this.linkPicker = {
+      id: ++this.linkPickerId, key: this.item.key, value: this.item.textValue,
+      choices: this.linkChoices(), sourceOwner: this.sourceOwner, locale: this.locale,
+      keyboardOpened: keyboard, keyboardNavigated: false, keyboardActive: false,
+      focusRequest: '', returnFocus: false, selection: ''
+    };
+    this.linkItemsFocusable = false;
+    this.linkPickerOpen = true;
+    return true;
+  }
+
+  private closeLinkPicker(picker: DesktopChatLinkPicker, returnFocus: boolean): boolean {
+    if (!this.currentLinkPicker(picker)) { return false; }
+    picker.returnFocus = returnFocus;
+    this.linkPickerOpen = false;
+    return true;
+  }
+
+  /**
+   * 外部上下文变化时主动收起弹窗。它**故意不复核** `linkPickerMatches`：
+   * 语言/来源变化本来就会让快照失配，这里要的是「先关掉旧菜单」。
+   */
+  private dismissLinkPicker(picker: DesktopChatLinkPicker, returnFocus: boolean): boolean {
+    if (this.linkPicker !== picker || !this.linkPickerOpen) { return false; }
+    picker.returnFocus = returnFocus;
+    this.linkPickerOpen = false;
+    return true;
+  }
+
+  private releaseLinkKeyboard(picker: DesktopChatLinkPicker, remainActive: boolean): void {
+    if (!picker.keyboardActive) { return; }
+    picker.keyboardActive = false;
+    try { this.getUIContext().getFocusController().activate(remainActive, true); } catch (_) {}
+  }
+
+  private cancelLinkPicker(): void {
+    this.linkPickerId++;
+    const picker = this.linkPicker;
+    this.linkPicker = undefined;
+    this.linkPickerOpen = false;
+    this.linkItemsFocusable = false;
+    if (picker !== undefined) { this.releaseLinkKeyboard(picker, false); }
+  }
+
+  private finishLinkPicker(picker: DesktopChatLinkPicker): void {
+    if (this.linkPicker !== picker) { return; }
+    const returnFocus: boolean = picker.returnFocus && this.active;
+    this.linkPicker = undefined;
+    this.linkPickerOpen = false;
+    this.linkItemsFocusable = false;
+    this.releaseLinkKeyboard(picker, returnFocus);
+    if (returnFocus) { this.restoreLinkButton(picker, 0); }
+    if (picker.selection.length > 0) { this.writeLinkSelection(picker); }
+  }
+
+  private requestLinkFocus(id: string): boolean {
+    try {
+      this.getUIContext().getFocusController().requestFocus(id);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  private linkEntryId(): string {
+    return LINK_BUTTON_ID + '-entry';
+  }
+
+  private linkOptionId(value: string): string {
+    return LINK_BUTTON_ID + '-' + value;
+  }
+
+  private restoreLinkButton(picker: DesktopChatLinkPicker, attempt: number): void {
+    this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
+      if (picker.id !== this.linkPickerId || this.linkPicker !== undefined ||
+        !this.active || !this.linkWritable()) { return; }
+      if (!this.requestLinkFocus(LINK_BUTTON_ID) && attempt < 2) { this.restoreLinkButton(picker, attempt + 1); }
+    }));
+  }
+
+  private focusLinkEntry(picker: DesktopChatLinkPicker, attempt: number): void {
+    this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
+      if (!this.currentLinkPicker(picker) || this.linkItemsFocusable) { return; }
+      if (!this.requestLinkFocus(this.linkEntryId()) && attempt < 2) {
+        this.focusLinkEntry(picker, attempt + 1);
+        return;
+      }
+      try {
+        this.getUIContext().getFocusController().activate(true, false);
+        picker.keyboardActive = true;
+      } catch (_) {}
+    }));
+  }
+
+  private focusLinkOption(picker: DesktopChatLinkPicker, value: string, attempt: number): void {
+    this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
+      if (!this.currentLinkPicker(picker) || picker.focusRequest !== value) { return; }
+      if (!this.requestLinkFocus(this.linkOptionId(value)) && attempt < 2) {
+        this.focusLinkOption(picker, value, attempt + 1);
+      }
+    }));
+  }
+
+  private chooseLinkOption(picker: DesktopChatLinkPicker, value: string): boolean {
+    if (!this.currentLinkPicker(picker)) { return false; }
+    let live: boolean = false;
+    for (let i = 0; i < picker.choices.length; i++) {
+      if (picker.choices[i] === value) { live = true; }
+    }
+    if (!live) { return false; }
+    picker.selection = value;
+    return this.closeLinkPicker(picker, this.linkReturnsFocus(picker));
+  }
+
+  /**
+   * 唯一实际写 Host 的地方。postFrame 到达时再全套复核；行已销毁、Host/账号
+   * 已换、权限已撤回、语言/选项已变、或旧 picker 已被新 picker 取代 ⇒ 零写。
+   */
+  private writeLinkSelection(picker: DesktopChatLinkPicker): void {
+    this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
+      if (picker.id !== this.linkPickerId || this.linkPicker !== undefined ||
+        !this.active || !this.linkPickerMatches(picker)) { return; }
+      const selection: string = picker.selection;
+      picker.selection = '';
+      if (selection.length === 0) { return; }
+      const current: string = this.item.textValue;
+      if (selection !== current) { this.onPickChoice(picker.key, current, selection); }
+    }));
+  }
+
+  private plainLinkKey(event: KeyEvent, allowShift: boolean = false): boolean {
+    return event.type === KeyType.Down && event.metaKey !== 1 && event.getModifierKeyState?.(['Ctrl']) !== true &&
+      event.getModifierKeyState?.(['Alt']) !== true && (allowShift || event.getModifierKeyState?.(['Shift']) !== true);
+  }
+
+  private linkButtonKey(event: KeyEvent): boolean {
+    const picker = this.linkPicker;
+    if (picker !== undefined) { return this.linkPickerKey(event, picker, ''); }
+    if (!this.plainLinkKey(event) || (event.keyCode !== KeyCode.KEYCODE_ENTER &&
+      event.keyCode !== KeyCode.KEYCODE_SPACE) || !this.toggleLinkPicker(true)) { return false; }
+    event.stopPropagation();
+    return true;
+  }
+
+  private linkPickerKey(event: KeyEvent, picker: DesktopChatLinkPicker, value: string): boolean {
+    const key = event.keyCode;
+    const tab = key === KeyCode.KEYCODE_TAB;
+    if (!this.plainLinkKey(event, tab) || !this.currentLinkPicker(picker)) { return false; }
+    picker.keyboardNavigated = true;
+    if (key === KeyCode.KEYCODE_ESCAPE || (tab && event.getModifierKeyState?.(['Shift']) === true)) {
+      if (!this.closeLinkPicker(picker, true)) { return false; }
+    } else if (key === KeyCode.KEYCODE_ENTER || key === KeyCode.KEYCODE_SPACE || (tab && value.length > 0)) {
+      if (value.length === 0 ? !this.closeLinkPicker(picker, true) : !this.chooseLinkOption(picker, value)) {
+        return false;
+      }
+    } else {
+      const count: number = picker.choices.length;
+      if (count === 0) { return false; }
+      let index: number = -1;
+      for (let i = 0; i < count; i++) {
+        if (picker.choices[i] === value) { index = i; }
+      }
+      let next: number = 0;
+      if (key === KeyCode.KEYCODE_DPAD_DOWN) { next = (index + 1) % count; }
+      else if (key === KeyCode.KEYCODE_DPAD_UP) { next = index < 0 ? count - 1 : (index + count - 1) % count; }
+      else if (key === KeyCode.KEYCODE_MOVE_END) { next = count - 1; }
+      else if (key !== KeyCode.KEYCODE_MOVE_HOME && !tab) { return false; }
+      const nextValue: string = picker.choices[next];
+      picker.focusRequest = nextValue;
+      this.linkItemsFocusable = true;
+      this.focusLinkOption(picker, nextValue, 0);
+    }
+    event.stopPropagation();
+    return true;
+  }
+
+  private linkPopupOptions(): CustomPopupOptions {
+    const picker = this.linkPicker;
+    const options: CustomPopupOptions = {
+      builder: (): void => { this.LinkOpeningMenu(picker); },
+      placement: Placement.BottomRight, targetSpace: 4, focusable: true, mask: false,
+      enableArrow: false, autoCancel: true,
+      systemMaterial: desktopMenuOptions(Placement.BottomRight).systemMaterial,
+      onWillDismiss: (action: DismissPopupAction): void => {
+        if (picker !== undefined && this.linkPicker === picker) {
+          if (action.reason === DismissReason.TOUCH_OUTSIDE) { picker.returnFocus = false; }
+          else if (action.reason === DismissReason.PRESS_BACK && this.linkPickerOpen) { picker.returnFocus = true; }
+        }
+        action.dismiss();
+      },
+      onStateChange: (event: PopupStateChangeParam): void => {
+        if (picker === undefined || this.linkPicker !== picker) { return; }
+        if (event.isVisible) { this.focusLinkEntry(picker, 0); }
+        else { this.finishLinkPicker(picker); }
+      }
+    };
+    return options;
+  }
+
+  @Builder
+  private LinkOpeningMenu(picker: DesktopChatLinkPicker | undefined) {
+    Stack({ alignContent: Alignment.TopStart }) {
+      if (picker !== undefined) {
+        Text('').id(this.linkEntryId()).width(1).height(1).position({ x: 0, y: 0 })
+          .focusable(true).defaultFocus(true).hitTestBehavior(HitTestMode.None).accessibilityLevel('no')
+          .onKeyPreIme((event: KeyEvent): boolean => this.linkPickerKey(event, picker, ''))
+        Menu() {
+          ForEach(this.item.choices, (choice: SettingChoice): void => {
+            MenuItem({ content: this.linkOptionLabel(choice.value) })
+              .key(this.linkOptionId(choice.value)).id(this.linkOptionId(choice.value))
+              .focusable(this.linkItemsFocusable).selectIcon(true)
+              .selected(this.item.textValue === choice.value)
+              .onKeyPreIme((event: KeyEvent): boolean => this.linkPickerKey(event, picker, choice.value))
+              .onChange((): void => { this.chooseLinkOption(picker, choice.value); })
+          }, (choice: SettingChoice): string =>
+            choice.value + '|' + this.linkOptionLabel(choice.value) + '|' +
+              (this.item.textValue === choice.value ? '1' : '0'))
+        }.id(LINK_BUTTON_ID + '-menu')
+      }
+    }
   }
 
   private busySendValue(): string {
@@ -222,6 +581,24 @@ export struct SettingRow {
         .bindMenu(this.BusySendMenu, desktopMenuOptions(Placement.BottomRight))
     }.key('desktopBusySendPreference').width('100%').padding({ top: 16, bottom: 16 })
       .borderWidth({ bottom: 0.5 }).borderColor($r('sys.color.comp_divider'))
+  }
+
+  @Builder
+  private LinkOpeningButton() {
+    /*
+     * 链接打开方式是唯一需要「可主动关闭的 native popup」的设置项：
+     * 语言 / Host / 账号 / 权限变化时要能收起旧菜单，而不是让 bindMenu 留在屏上。
+     * 行的其余呈现（标题、说明、徽标、重置、只读原因）仍走 GeneralSetting。
+     */
+    Button(this.linkValueLabel(), { buttonStyle: ButtonStyleMode.TEXTUAL })
+      .key(LINK_BUTTON_ID).id(LINK_BUTTON_ID)
+      .fontSize(Fs.SECONDARY)
+      .enabled(this.linkWritable()).focusable(true).tabIndex(0)
+      .accessibilityText(this.labelOf(this.item))
+      .accessibilityDescription(this.linkValueLabel())
+      .onClick((): void => { this.toggleLinkPicker(false); })
+      .onKeyPreIme((event: KeyEvent): boolean => this.linkButtonKey(event))
+      .bindPopup(this.linkPickerOpen, this.linkPopupOptions())
   }
 
   build() {
@@ -314,10 +691,12 @@ export struct SettingRow {
             this.onToggleSetting(this.item.key, on);
           })
       } else if (this.item.kind === SettingKind.CHOICE) {
-        if ((this.item.key === 'ui-chat.linkOpening' || this.item.key === 'ui-chat.performanceUsage') &&
+        if (this.item.key === LINK_OPENING_KEY && !this.item.readOnly && this.item.choices.length > 0) {
+          this.LinkOpeningButton()
+        } else if (this.item.key === 'ui-chat.performanceUsage' &&
           !this.item.readOnly && this.item.choices.length > 0) {
           Button(this.valueLabelOf(this.item), { buttonStyle: ButtonStyleMode.TEXTUAL })
-            .key(this.item.key === 'ui-chat.linkOpening' ? 'desktopLinkOpening' : 'desktopPerformanceUsage')
+            .key('desktopPerformanceUsage')
             .fontSize(Fs.SECONDARY).bindMenu(this.inlineChoices(), desktopMenuOptions(Placement.BottomRight))
         } else {
           Text(this.valueLabelOf(this.item))
@@ -364,10 +743,19 @@ export struct SettingRow {
     .padding(Sp.M)
     .borderRadius(Radius.M)
     .backgroundColor($r('sys.color.background_secondary'))
-    .accessibilityText(`${this.item.label}。${this.item.hint}`)
+    .accessibilityText(this.accessibilityLabel())
+  }
+
+  private accessibilityLabel(): string {
+    if (this.item.key === 'ui-chat.linkOpening') {
+      const copy: DesktopChatLinkCopy = this.linkCopy();
+      return `${copy.title}。${copy.description}`;
+    }
+    return `${this.item.label}。${this.item.hint}`;
   }
 
   private labelOf(item: SettingItem): string {
+    if (item.key === 'ui-chat.linkOpening') { return this.linkCopy().title; }
     const parts = splitSettingKey(item.key);
     if (parts === undefined) {
       return item.label;
@@ -377,6 +765,7 @@ export struct SettingRow {
   }
 
   private hintOf(item: SettingItem): string {
+    if (item.key === 'ui-chat.linkOpening') { return this.linkCopy().description; }
     const parts = splitSettingKey(item.key);
     if (parts !== undefined) {
       const official: string = officialSettingHint(parts.ns, parts.fieldPath);
@@ -388,6 +777,11 @@ export struct SettingRow {
   }
 
   private valueLabelOf(item: SettingItem): string {
+    if (item.key === 'ui-chat.linkOpening') {
+      const localized: string = desktopChatLinkValueLabel(this.locale, item.textValue);
+      if (localized.length > 0) { return localized; }
+      return choiceLabel(item);
+    }
     const parts = splitSettingKey(item.key);
     if (parts !== undefined) {
       const official: string = officialSettingValue(parts.ns, parts.fieldPath, item.textValue);

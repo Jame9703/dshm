@@ -79,6 +79,11 @@ export struct SettingsGeneral {
    * 空串 = 手机 / 设置其他分区 / 隐藏 ⇒ 语言行沿用随包八语（不拉 Web）。
    */
   @Prop localeSourceUrl: string = '';
+  /**
+   * Host / 账号来源令牌：只给链接打开方式的选择弹窗做 fail-closed 复核。
+   * 来源变了（切 Host、换账号、Host 列表变化）旧菜单回调必须零写。
+   */
+  @Prop sourceOwner: string = '';
   settingsHost?: DesktopGeneralHostAccess;
   onOpenShortcuts: () => void = () => {};
   onCodingToolsChange: (enabled: boolean) => void = (_enabled: boolean): void => {};
@@ -378,6 +383,11 @@ export struct SettingsGeneral {
     return desktopLanguageResolved(items.length > 0 ? items[0].textValue : 'system');
   }
 
+  /** 链接行弹窗的来源令牌：Host/账号来源 + 通用页自己的可写权限。 */
+  private linkSourceOwner(): string {
+    return `${this.sourceOwner}|w:${this.writable ? '1' : '0'}`;
+  }
+
   private otherGroups(): SettingGroup[] {
     const hasTheme = this.themeItems().length > 0;
     const hasLanguage = this.languageAvailable();
@@ -489,6 +499,12 @@ export struct SettingsGeneral {
                   SettingRow({
                       item: item,
                       desktopBusySend: this.desktopShortcuts,
+                      /*
+                       * 应用内语言实时值：只给链接打开方式这一行，与外观段同源，
+                       * 切语言后立即换文案；其余行仍走既有中文措辞（默认 zh）。
+                       */
+                      locale: item.key === 'ui-chat.linkOpening' ? this.settingsLocale() : 'zh',
+                      sourceOwner: item.key === 'ui-chat.linkOpening' ? this.linkSourceOwner() : '',
                       onToggleSetting: (key: string, value: boolean) => {
                         this.onToggleSetting(key, value);
                       },
@@ -506,7 +522,8 @@ export struct SettingsGeneral {
                       }
                     })
                 }
-              }, (item: SettingItem): string => this.usesTranscriptRows(group) ? JSON.stringify(item) : item.key)
+              }, (item: SettingItem): string =>
+                this.usesTranscriptRows(group) && item.key !== 'ui-chat.linkOpening' ? JSON.stringify(item) : item.key)
             }
             .width('100%')
           }, (group: SettingGroup): string => this.generalGroupKey(group))

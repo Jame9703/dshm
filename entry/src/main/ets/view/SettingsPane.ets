@@ -270,6 +270,7 @@ export struct SettingsPane {
               groups: this.groups,
               desktopShortcuts: this.desktopShortcuts,
               localeSourceUrl: this.localeSourceUrl,
+              sourceOwner: this.settingsSourceOwner(),
               localCoreVersion: this.localCoreVersion(),
               settingsHost: this.desktopGeneralHost,
               codingTools: this.codingTools,
@@ -401,6 +402,21 @@ export struct SettingsPane {
   };
   onResetPluginRowsAction: () => void = () => {
   };
+
+  /**
+   * Host / 账号来源令牌：当前 Host 启动链接、账号态与 revision、Host 列表。
+   * 任一变化都让旧的选择弹窗回调失效（链接打开方式只做 fail-closed 复核）。
+   */
+  private settingsSourceOwner(): string {
+    const identity = this.desktopAccountIdentity;
+    const ready: string = identity !== undefined && identity.ready ? '1' : '0';
+    const signedIn: string = identity !== undefined && identity.signedIn ? '1' : '0';
+    const revision: number = identity !== undefined ? identity.revision : 0;
+    const usageUrl: string = identity !== undefined ? identity.usageUrl : '';
+    const topUpUrl: string = identity !== undefined ? identity.topUpUrl : '';
+    const hosts: string = this.hosts.map((host: HostRecord): string => host.authority).join(',');
+    return `${this.localeSourceUrl}|${ready}|${signedIn}|${revision}|${usageUrl}|${topUpUrl}|${hosts}`;
+  }
 
   private localCoreVersion(): string {
     if (!this.desktopShortcuts || this.desktopAccountHost?.isLoopbackHost() !== true) { return ''; }
