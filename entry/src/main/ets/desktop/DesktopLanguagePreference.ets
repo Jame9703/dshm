@@ -5,9 +5,9 @@ import { StartupFrameCallback } from '../common/DesktopStartup';
 import { desktopMenuOptions } from './DesktopMenuOptions';
 import {
   DESKTOP_LANGUAGE_OPTIONS,
-  desktopLanguageLabel, desktopLanguageResolved, desktopLanguageTitle
+  desktopLanguagePreferenceChanged, desktopLanguageView, desktopLocaleReportAccepted
 } from './DesktopLanguagePreferenceModel';
-import type { DesktopLanguageOption } from './DesktopLanguagePreferenceModel';
+import type { DesktopLanguageOption, DesktopLanguageView } from './DesktopLanguagePreferenceModel';
 import type { DesktopLocaleCatalog } from './DesktopLocaleCatalog';
 import { DesktopLocaleProvider } from './DesktopLocaleProvider';
 
@@ -18,7 +18,8 @@ const LANGUAGE_ENTRY_ID: string = 'desktopLanguagePreferencePopupEntry';
 
 interface DesktopLanguagePicker {
   id: number;
-  generation: number;
+  /** 打开菜单时的来源世代（只跟 Host 地址走；偏好变化不影响已打开的菜单与焦点回收） */
+  sourceEpoch: number;
   focusRequest: string;
   keyboardActive: boolean;
   returnFocus: boolean;
@@ -35,12 +36,17 @@ interface DesktopLanguagePicker {
  *   2. 未收到实时目录（手机 / 设置其他分区 / URL 为空 / 仍在加载）时，回落到随包
  *      八语的母语名列表——这是既有行为，保持手机与其他分区的观感不变。
  *
+ * 【权威性的时效】目录只对"读它时的那个偏好值"负责（`catalogPreference`）。偏好
+ * 一变（重置成功 / 写入落地 / 别的客户端改值），旧目录立即降级为字典并重挂探针，
+ * 等新目录回来再接管；显示规则见 `desktopLanguageView`。否则就会复现真机那条
+ * 「重置后设置已是中文、语言行仍显示 English」。
+ *
  * 写入仍只走 `onPickChoice`：不新增任何写接口；同值提交、修订冲突与状态回执
  * 都由它原来的宿主路径处理。点击在当前目录里已经不存在（已失效）的项不写。
  */
 @Component
 export struct DesktopLanguagePreference {
-  @Prop item: SettingItem;
+  @Prop @Watch('onItemChanged') item: SettingItem;
   /**
    * 设置窗口当前 Host 的启动链接（已成功 configure/connect 且与最新地址一致）。
    * 空串 = 不拉 Web，沿用随包八语。
@@ -54,14 +60,38 @@ export struct DesktopLanguagePreference {
   /** 实时目录（`undefined` = 还没收到，用随包八语兜底） */
   @State private catalog?: DesktopLocaleCatalog = undefined;
   /**
-   * 目录世代：URL 一变就递增，并清空旧目录。
-   * Provider 用 keyed mount 重建、回调再核对世代，避免上一个 Host 的迟到目录串进来。
+   * 采纳上面这份目录时的**设置项原值**。
+   * 它与当前 `item.textValue` 不一致 ⇒ 这份目录是偏好变更之前的快照，不能再用它的
+   * `active` 当结论（真机：重置后设置已是中文、语言行还停在 English）。
+   */
+  @State private catalogPreference: string = '';
+  /**
+   * 目录世代：URL 一变、或偏好值真的变了就递增。
+   * Provider 用 keyed mount 重建、回调再核对世代，避免旧 Host / 重置前的迟到目录串进来。
    */
   @State private generation: number = 0;
+  /**
+   * 菜单世代：只在换 Host 来源时递增。
+   *
+   * 与 `generation` 分开的原因：偏好变化（含用户自己刚选完）也会推进目录世代，但那时
+   * 菜单内容并没有变，不能借机作废已关闭/待回收焦点的 picker——否则用户选完语言后
+   * 焦点不会被还回按钮（`finishPicker` 按 picker 的来源世代核对）。换 Host 时两者一起
+   * 推进，旧菜单照旧立即作废。
+   */
+  private sourceEpoch: number = 0;
   @State private pickerOpen: boolean = false;
   @State private itemsFocusable: boolean = false;
   private picker?: DesktopLanguagePicker;
   private pickerId: number = 0;
+  /** 上一次见到的偏好原值（非状态：只用于判"真的变了"，对象重建不会触发重建探针）。 */
+  private lastPreference: string = '';
+  private preferenceKnown: boolean = false;
+
+  aboutToAppear(): void {
+    // 首帧不重建：挂载时这份目录（如果有）本来就是对着当前偏好读出来的。
+    this.lastPreference = this.item.textValue;
+    this.preferenceKnown = true;
+  }
 
   aboutToDisappear(): void {
     this.cancelPicker();
@@ -69,13 +99,49 @@ export struct DesktopLanguagePreference {
 
   private onLocaleSourceUrlChanged(): void {
     this.cancelPicker();
+    this.sourceEpoch++;
     this.generation++;
     this.catalog = undefined;
+    this.catalogPreference = '';
+  }
+
+  /**
+   * 偏好值真的变了（成功重置 / 写入落地 / 别的客户端改了它）。
+   *
+   * 旧目录随即失去权威性（`desktopLanguageView` 按 `catalogPreference` 判），并重挂
+   * 探针去读**变更之后**的目录：隐藏页面里的语言运行时不一定就地跟着 unset 走，
+   * 只有重新装载的页面读到的才是最终生效值（真机：关掉再打开设置就是中文）。
+   * 旧目录保留，只当字典给新值取母语名，因此重建期间不会出现「先中文再英文」的闪动。
+   * 失败与冲突回滚不改变这里：它们不会把 `item.textValue` 改成新值。
+   */
+  private onItemChanged(): void {
+    const next: string = this.item.textValue;
+    if (!this.preferenceKnown) {
+      this.preferenceKnown = true;
+      this.lastPreference = next;
+      return;
+    }
+    if (!desktopLanguagePreferenceChanged(this.lastPreference, next)) {
+      this.lastPreference = next;
+      return;
+    }
+    this.lastPreference = next;
+    this.reseedCatalog();
+  }
+
+  private reseedCatalog(): void {
+    if (this.localeSourceUrl.length === 0) {
+      // 没有目录来源（手机 / 其他分区）：本来就只按偏好解析，无需重建任何东西。
+      return;
+    }
+    // 只推进目录世代；已打开/待回收焦点的菜单不动（菜单内容没变，见 sourceEpoch）。
+    this.generation++;
   }
 
   private acceptCatalog(catalog: DesktopLocaleCatalog | undefined, reported: number): void {
-    if (reported !== this.generation || this.localeSourceUrl.length === 0) { return; }
+    if (!desktopLocaleReportAccepted(reported, this.generation, this.localeSourceUrl.length > 0)) { return; }
     this.catalog = catalog;
+    this.catalogPreference = catalog === undefined ? '' : this.item.textValue;
   }
 
   /** 菜单选项：收到实时目录就用它，否则回落到随包八语 */
@@ -90,25 +156,21 @@ export struct DesktopLanguagePreference {
     return rows;
   }
 
+  /** 值 / 母语名 / 标题的单一投影来源（见 DesktopLanguagePreferenceModel） */
+  private view(): DesktopLanguageView {
+    return desktopLanguageView(this.item.textValue, this.catalog, this.catalogPreference);
+  }
+
   private locale(): string {
-    return this.catalog?.active ?? desktopLanguageResolved(this.item.textValue);
+    return this.view().locale;
   }
 
   private title(): string {
-    const catalog = this.catalog;
-    if (catalog !== undefined && catalog.title.length > 0) { return catalog.title; }
-    return desktopLanguageTitle(this.locale());
+    return this.view().title;
   }
 
   private valueLabel(): string {
-    const catalog = this.catalog;
-    const active = this.locale();
-    if (catalog !== undefined) {
-      for (const option of catalog.options) {
-        if (option.id === active) { return option.label; }
-      }
-    }
-    return desktopLanguageLabel(active);
+    return this.view().label;
   }
 
   private writable(): boolean {
@@ -128,7 +190,7 @@ export struct DesktopLanguagePreference {
     if (picker !== undefined) { return this.closePicker(picker, returnFocus); }
     if (!this.writable()) { return false; }
     const next: DesktopLanguagePicker = {
-      id: ++this.pickerId, generation: this.generation, focusRequest: '',
+      id: ++this.pickerId, sourceEpoch: this.sourceEpoch, focusRequest: '',
       keyboardActive: false, returnFocus: false
     };
     this.picker = next;
@@ -138,7 +200,7 @@ export struct DesktopLanguagePreference {
   }
 
   private currentPicker(picker: DesktopLanguagePicker): boolean {
-    return this.picker === picker && this.pickerOpen && picker.generation === this.generation && this.writable();
+    return this.picker === picker && this.pickerOpen && picker.sourceEpoch === this.sourceEpoch && this.writable();
   }
 
   private closePicker(picker: DesktopLanguagePicker, returnFocus: boolean): boolean {
@@ -165,7 +227,7 @@ export struct DesktopLanguagePreference {
 
   private finishPicker(picker: DesktopLanguagePicker): void {
     if (this.picker !== picker) { return; }
-    const returnFocus = picker.returnFocus && picker.generation === this.generation && this.writable();
+    const returnFocus = picker.returnFocus && picker.sourceEpoch === this.sourceEpoch && this.writable();
     this.picker = undefined;
     this.pickerOpen = false;
     this.itemsFocusable = false;
@@ -185,7 +247,7 @@ export struct DesktopLanguagePreference {
   private restoreButton(picker: DesktopLanguagePicker, attempt: number): void {
     this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
       if (picker.id !== this.pickerId || this.picker !== undefined ||
-        picker.generation !== this.generation || !this.writable()) { return; }
+        picker.sourceEpoch !== this.sourceEpoch || !this.writable()) { return; }
       if (!this.requestFocus(LANGUAGE_BUTTON_ID) && attempt < 2) { this.restoreButton(picker, attempt + 1); }
     }));
   }
@@ -342,7 +404,9 @@ export struct DesktopLanguagePreference {
       /*
        * 实时目录的拉取器：1×1 叠在行上，不占版面。
        * URL 为空（手机 / 其他分区 / 隐藏）时不渲染 ⇒ 本窗口设置模块卸载或隐藏时**不拉 Web**。
-       * ForEach 以世代为 key ⇒ URL 变化时重建 Provider，避免旧 Host 的目录滞留。
+       * ForEach 以世代为 key ⇒ URL 变化、或偏好值真的变了（重置 / 写入落地）时重建 Provider：
+       * 前者避免旧 Host 的目录滞留，后者让**重置之后**的目录由重新装载的页面读出，而不是
+       * 一直沿用重置前的快照（真机那条 English 就是快照没换）。
        */
       if (this.localeSourceUrl.length > 0) {
         ForEach([this.generation], (generation: number): void => {

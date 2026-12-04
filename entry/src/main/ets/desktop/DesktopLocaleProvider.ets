@@ -244,8 +244,12 @@ export struct DesktopLocaleProvider {
   private consume(text: string, generation: number): void {
     const state: string = getString(this.parseResult(text), 'state') ?? '';
     if (state === STATE_HIDDEN) {
-      // 页面自己说不可见：停表。恢复只等可见性回调或世代变化，绝不靠定时器自己撞回来。
-      this.stop();
+      // 页面自称不可见：按缺读退避，**不停表**。
+      // 真机复现：通用页向下滚、再滚回顶部后点「重置」，语言行一直停在 English。
+      // 停表后只剩「可见性回调或世代变化」能救回来，而滚动裁切时那条回调不保证再来，
+      // 目录于是永久冻结在重置前的快照。这里改成退避续采（整个窗口被隐藏时仍由
+      // hostVisible 停表）；页面一旦回到可见，下一次 live 读数会把 misses 归零并恢复基频。
+      this.noteMiss();
       return;
     }
     if (state === STATE_UNAVAILABLE) {
