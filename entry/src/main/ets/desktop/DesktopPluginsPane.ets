@@ -158,6 +158,14 @@ interface DesktopMarketCardReturn {
   generation: number;
 }
 
+interface DesktopMarketInstallFocusIntent {
+  host: DesktopHostActions;
+  source: string;
+  triggerId: string;
+  generation: number;
+  navigation: number;
+}
+
 interface DesktopMarketUpdateRequest {
   host: DesktopHostActions;
   indexUrl: string;
@@ -387,6 +395,8 @@ export struct DesktopPluginsPane {
   private marketCardOrigin?: DesktopMarketCardReturn;
   private marketInstallConfirmDialog: number = -1;
   private marketInstallConfirmOpening: boolean = false;
+  private marketInstallFocusGeneration: number = 0;
+  @State private marketVersionMenuName: string = '';
   @State private status: string = '';
   @State private operationCompatibility?: DesktopPluginCompatibilityProblem = undefined;
   @State private catalogError: string = '';
@@ -698,6 +708,7 @@ export struct DesktopPluginsPane {
   }
 
   private invalidateMarketDetailFocus(): void {
+    this.marketVersionMenuName = '';
     this.marketDetailFocusGeneration++;
     this.marketCardOrigin = undefined;
   }
@@ -1479,10 +1490,33 @@ export struct DesktopPluginsPane {
       onConfirm: (): void => { decide(true); } })
   }
 
-  private async openMarketInstallConfirm(choice: DesktopMarketInstallChoice): Promise<void> {
+  private restoreMarketVersionFocus(origin: DesktopMarketInstallFocusIntent, attempt: number): void {
+    this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
+      if (!this.active || this.host !== origin.host || this.source !== origin.source || this.tab !== 'market' ||
+        this.marketDetail !== undefined || this.detailName !== '' || this.settingsDetail !== '' ||
+        this.marketInstallFocusGeneration !== origin.generation || this.marketDetailFocusGeneration !== origin.navigation ||
+        this.installDialog >= 0 || this.installOpening || this.marketInstallConfirmDialog >= 0) { return; }
+      if (this.marketInstallConfirmOpening || !this.getUIContext().getFrameNodeById(origin.triggerId)) {
+        if (attempt < 2) { this.restoreMarketVersionFocus(origin, attempt + 1); }
+        return;
+      }
+      try {
+        this.getUIContext().getFocusController().requestFocus(origin.triggerId);
+      } catch (_) {
+        if (attempt < 2) { this.restoreMarketVersionFocus(origin, attempt + 1); }
+      }
+    }));
+  }
+
+  private async openMarketInstallConfirm(choice: DesktopMarketInstallChoice, fromVersionMenu: boolean = false): Promise<void> {
     const host = this.host;
     if (host === undefined || !this.canOfferMarketInstall() || this.marketInstallConfirmOpening ||
       this.marketInstallConfirmDialog >= 0 || !this.marketInstallCurrent(choice)) { return; }
+    const generation = ++this.marketInstallFocusGeneration;
+    const origin: DesktopMarketInstallFocusIntent | undefined = fromVersionMenu ? {
+      host: host, source: this.source, triggerId: this.marketVersionsId(choice.name), generation: generation,
+      navigation: this.marketDetailFocusGeneration
+    } : undefined;
     this.marketInstallConfirmOpening = true;
     const prompt = this.getUIContext().getPromptAction();
     let confirmed = false;
@@ -1508,6 +1542,8 @@ export struct DesktopPluginsPane {
             if (this.canOfferMarketInstall() && this.marketInstallCurrent(choice)) {
               this.openInstall(choice.spec, choice.registry, undefined, choice);
             } else { this.reportStaleMarketInstall(); }
+          } else if (!confirmed && origin !== undefined) {
+            this.restoreMarketVersionFocus(origin, 0);
           }
         }
       });
@@ -2199,8 +2235,33 @@ export struct DesktopPluginsPane {
     return (getArray(entry, 'versions') ?? []).flatMap((row: Object): MenuElement[] => {
       const version = getString(row, 'version') ?? '';
       const choice = desktopMarketInstallChoice(source, entry, version, this.marketLocale());
-      return choice === undefined ? [] : [{ value: version, action: (): void => { this.openMarketInstallConfirm(choice); } }];
+      return choice === undefined ? [] : [{ value: version, action: (): void => {
+        this.marketVersionMenuName = '';
+        this.openMarketInstallConfirm(choice, true);
+      } }];
     });
+  }
+
+  private marketVersionMenuOptions(name: string): MenuOptions {
+    const options = desktopMenuOptions(Placement.BottomRight);
+    options.onDisappear = (): void => {
+      if (this.marketVersionMenuName === name) { this.marketVersionMenuName = ''; }
+    };
+    return options;
+  }
+
+  @Builder
+  private MarketVersionButton(entry: Object, name: string) {
+    Button($r('app.string.desktop_plugin_discover_choose_version'), { buttonStyle: ButtonStyleMode.TEXTUAL })
+      .key(this.marketVersionsId(name)).id(this.marketVersionsId(name)).enabled(!this.busy)
+      .onClick((): void => { this.marketVersionMenuName = name; })
+      .onKeyEvent((event: KeyEvent): boolean =>
+        this.activateOnEnter(event, (): void => { this.marketVersionMenuName = name; }))
+      .bindMenu(this.marketVersionMenuName === name, this.marketActions(entry), this.marketVersionMenuOptions(name))
+  }
+
+  private marketVersionsId(name: string): string {
+    return 'desktopPluginMarketVersions-' + name;
   }
 
   private marketEntryId(name: string): string {
@@ -3924,9 +3985,7 @@ export struct DesktopPluginsPane {
         if (desktopMarketInstalled(entry) || desktopMarketPrimaryUpdate(entry) !== undefined) {
           this.MarketInstalledCardAction(entry, getString(entry, 'name') ?? '', this.source)
         } else if (this.marketActions(entry).length > 0) {
-          Button($r('app.string.desktop_plugin_discover_choose_version'), { buttonStyle: ButtonStyleMode.TEXTUAL }).enabled(!this.busy)
-            .key('desktopPluginMarketVersions-' + getString(entry, 'name'))
-            .bindMenu(this.marketActions(entry), desktopMenuOptions(Placement.BottomRight))
+          this.MarketVersionButton(entry, getString(entry, 'name') ?? '')
         }
       }
       .width('100%').padding(10).borderRadius(12).backgroundColor($r('app.color.workspace_panel'))
