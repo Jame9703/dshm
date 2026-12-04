@@ -1,3 +1,4 @@
+import { LengthMetrics } from '@kit.ArkUI';
 import { KeyCode } from '@kit.InputKit';
 import { resourceManager } from '@kit.LocalizationKit';
 import { getNumber, getRecord, getString } from 'connection';
@@ -48,6 +49,8 @@ export struct DesktopAccountPane {
   @State private authorizationAvailable: boolean = false;
   @State private signOutImpact: DesktopAccountSignOutImpact | '' = '';
   @State private signOutFailed: boolean = false;
+  @State private stateReadFailed: boolean = false;
+  @State private retryingState: boolean = false;
 
   private signOutImpactChecking: boolean = false;
   private escapeHeld: boolean = false;
@@ -58,7 +61,10 @@ export struct DesktopAccountPane {
   private accountRevision: number = 0;
   private watchRevision: number = 0;
   private watchReady: boolean = false;
+  private watchEnds: number = 0;
   private polling: boolean = false;
+  private retryPending: boolean = false;
+  private stateReadRequest: number = 0;
   private launchedAttempt: string = '';
   private launchAttempt: string = '';
   private pollTimer: number = -1;
@@ -77,6 +83,9 @@ export struct DesktopAccountPane {
 
   aboutToDisappear(): void {
     this.active = false;
+    this.stateReadRequest++;
+    this.retryingState = false;
+    this.retryPending = false;
     this.watchRevision++;
     this.stopWatch?.();
     this.stopWatch = undefined;
@@ -97,7 +106,11 @@ export struct DesktopAccountPane {
       this.watchRevision++;
       this.stopWatch = undefined;
       this.watchReady = false;
-      this.schedulePoll(0);
+      // A composite host can end the watch immediately on every attach; the first
+      // termination still falls back at once, later ones wait a full poll interval
+      // so the ended callback cannot spin a zero-delay loop with poll's reattach.
+      this.watchEnds++;
+      this.schedulePoll(this.watchEnds > 1 ? POLL_INTERVAL_MS : 0);
     };
     this.stopWatch = host.watch('account/watch', {}, {
       onItem: (frame: Object): void => {
@@ -105,6 +118,7 @@ export struct DesktopAccountPane {
         const state = getRecord(frame, 'state');
         if (state === undefined) { return; }
         this.watchReady = true;
+        this.watchEnds = 0;
         clearTimeout(this.pollTimer);
         this.accept(state, getString(frame, 'type') === 'credentials-changed');
       },
@@ -115,7 +129,7 @@ export struct DesktopAccountPane {
 
   private schedulePoll(delay: number = POLL_INTERVAL_MS): void {
     clearTimeout(this.pollTimer);
-    if (this.active && !this.watchReady && this.host !== undefined) {
+    if (this.active && !this.watchReady && !this.retryingState && this.host !== undefined) {
       this.pollTimer = setTimeout((): void => { this.poll(); }, delay);
     }
   }
@@ -123,18 +137,58 @@ export struct DesktopAccountPane {
   private async poll(): Promise<void> {
     const host = this.host;
     if (!this.active || this.watchReady || host === undefined) { return; }
-    if (this.polling || this.busy) { this.schedulePoll(); return; }
+    if (this.polling || this.busy || this.retryingState) { this.schedulePoll(); return; }
     this.connectWatch();
     const revision = this.stateRevision;
     this.polling = true;
     const result = await host.call('account/getState').catch((): undefined => undefined);
     this.polling = false;
-    if (!this.active || this.watchReady) { return; }
-    if (revision === this.stateRevision && !this.busy) {
+    const pendingRetry = this.retryPending;
+    this.retryPending = false;
+    if (pendingRetry) {
+      // A retry clicked while this poll was in flight runs once, on this result.
+      if (this.active && host === this.host) { this.retryState(); }
+      return;
+    }
+    if (!this.active || this.watchReady || host !== this.host) { return; }
+    if (revision === this.stateRevision && !this.busy && !this.retryingState) {
       if (result?.ok === true) { this.accept(result.value); }
-      else if (!this.signOutMode) { this.fallbackFailed = true; }
+      else if (this.signOutMode) { this.stateReadFailed = true; }
+      else { this.fallbackFailed = true; }
     }
     this.schedulePoll();
+  }
+
+  private async retryState(): Promise<void> {
+    const host = this.host;
+    if (!this.active || host === undefined || this.retryingState || this.busy || this.status.length > 0) { return; }
+    if (this.polling) {
+      // Defer to the in-flight poll so the retry never reads in parallel with it.
+      this.retryPending = true;
+      return;
+    }
+    this.retryPending = false;
+    clearTimeout(this.pollTimer);
+    const revision = this.stateRevision;
+    const request = ++this.stateReadRequest;
+    this.retryingState = true;
+    const result = await host.call('account/getState').catch((): undefined => undefined);
+    // Drop a stale result before it touches state: unmount owns the flag itself,
+    // a newer request owns it next, and a rebound host must not inherit this one.
+    if (!this.active || request !== this.stateReadRequest) { return; }
+    if (host !== this.host) {
+      this.retryingState = false;
+      this.schedulePoll();
+      return;
+    }
+    this.retryingState = false;
+    if (revision === this.stateRevision && !this.busy) {
+      if (result?.ok === true) {
+        this.accept(result.value);
+        if (this.status.length === 0) { this.stateReadFailed = true; }
+      } else { this.stateReadFailed = true; }
+    }
+    this.schedulePoll(0);
   }
 
   private accept(value?: Object, credentialsChanged: boolean = false): void {
@@ -144,6 +198,7 @@ export struct DesktopAccountPane {
     this.stateRevision++;
     this.status = status;
     this.fallbackFailed = false;
+    this.stateReadFailed = false;
     const attempt = getRecord(value, 'attempt');
     const nextId = getString(attempt, 'id') ?? '';
     const nextUrl = getString(attempt, 'authorizeUrl') ?? '';
@@ -396,12 +451,18 @@ export struct DesktopAccountPane {
       .border({ width: 0.5, color: $r('app.color.workspace_border') }).enabled(enabled()).onClick(action)
   }
 
+  private stateUnconfirmed(): boolean { return this.stateReadFailed && this.status.length === 0; }
+
   @Builder
   private ConfirmSignOut() {
     Text(this.signOutImpact === 'running' ? $r('app.string.desktop_account_sign_out_running') :
       this.signOutImpact === 'idle' ? $r('app.string.desktop_account_sign_out_idle') : $r('app.string.desktop_account_sign_out_unknown'))
       .key('desktopAccountSignOutImpact').fontSize(14).lineHeight(22).width('100%')
-    if (this.signOutFailed) {
+    if (this.stateUnconfirmed()) {
+      Text(this.retryingState ? $r('app.string.desktop_account_settings_loading') :
+        $r('app.string.desktop_account_sign_out_failed')).key('desktopAccountSignOutStateText')
+        .fontSize(14).lineHeight(22).width('100%')
+    } else if (this.signOutFailed) {
       Text($r('app.string.desktop_account_sign_out_failed')).key('desktopAccountSignOutError')
         .fontSize(14).lineHeight(22).width('100%')
     }
@@ -410,13 +471,21 @@ export struct DesktopAccountPane {
 
   @Builder
   private SignOutActions() {
-    Row({ space: 8 }) {
-      Blank()
+    Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.End,
+      space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
       this.Outlined($r('app.string.desktop_account_quota_cancel'), 'desktopAccountCancelSignOut', (): boolean => !this.busy,
         (): void => { this.dismiss(); })
+      if (this.stateUnconfirmed()) {
+        Button($r('app.string.desktop_account_sign_out_retry'), { buttonStyle: ButtonStyleMode.EMPHASIZED })
+          .key('desktopAccountRetryState').constraintSize({ minWidth: 72, maxWidth: '100%' }).height(36).borderRadius(8)
+          .fontSize(14).fontColor(Color.White)
+          .enabled(!this.busy && !this.retryingState)
+          .onClick((): void => { this.retryState(); })
+      }
       Button($r('app.string.desktop_account_sign_out')).key('desktopAccountConfirmSignOut')
-        .fontSize(14).height(36).borderRadius(8)
-        .enabled(!this.busy && this.status === 'credential-stored' && !!this.signOutImpact).onClick((): void => {
+        .fontSize(14).height(36).borderRadius(8).constraintSize({ maxWidth: '100%' })
+        .enabled(!this.busy && !this.stateUnconfirmed() && this.status === 'credential-stored' &&
+          !!this.signOutImpact).onClick((): void => {
           this.changeAccount('account/signOut', { 'client': this.clientMetadata() });
         })
     }.width('100%')

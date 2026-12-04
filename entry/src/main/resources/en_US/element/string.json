@@ -1439,6 +1439,7 @@
     { "name": "desktop_account_sign_out_unknown", "value": "Could not check running tasks. Signing out may interrupt tasks using this account. Sign out now?" },
     { "name": "desktop_account_sign_out_idle", "value": "Signing out will not delete any data. You can sign in to this account again." },
     { "name": "desktop_account_sign_out_failed", "value": "Could not complete the operation. Try again." },
+    { "name": "desktop_account_sign_out_retry", "value": "Retry" },
     { "name": "desktop_account_settings_loading", "value": "Loading…" },
     { "name": "desktop_account_settings_profile_unavailable", "value": "Account details are not available yet." },
     { "name": "desktop_account_settings_balance", "value": "Topped-up balance" },
