@@ -152,8 +152,13 @@ export struct DesktopAccountPane {
     }
     if (!this.active || this.watchReady || host !== this.host) { return; }
     if (revision === this.stateRevision && !this.busy && !this.retryingState) {
-      if (result?.ok === true) { this.accept(result.value); }
-      else if (this.signOutMode) { this.stateReadFailed = true; }
+      if (result?.ok === true) {
+        this.accept(result.value);
+        // accept ignores an unusable value, so a successful read that still leaves no
+        // state must surface the retry path instead of silently staying unconfirmed.
+        // A previously confirmed state keeps its current behavior on a transient bad read.
+        if (this.signOutMode && this.status.length === 0) { this.stateReadFailed = true; }
+      } else if (this.signOutMode) { this.stateReadFailed = true; }
       else { this.fallbackFailed = true; }
     }
     this.schedulePoll();
