@@ -393,6 +393,8 @@ export struct DesktopPluginsPane {
   @State private marketDetail?: Object = undefined;
   @State private marketDetailSource: string = '';
   @State private marketDetailFocusGeneration: number = 0;
+  // Entry whose version menu is currently open; used to explain a refresh that closed it.
+  private marketVersionMenuOpen: string = '';
   private marketCardOrigin?: DesktopMarketCardReturn;
   private marketInstallConfirmDialog: number = -1;
   private marketInstallConfirmOpening: boolean = false;
@@ -710,6 +712,7 @@ export struct DesktopPluginsPane {
   private invalidateMarketDetailFocus(): void {
     this.marketDetailFocusGeneration++;
     this.marketCardOrigin = undefined;
+    this.marketVersionMenuOpen = '';
   }
 
   private marketDetailFocusValid(origin: DesktopMarketCardReturn, generation: number): boolean {
@@ -767,6 +770,7 @@ export struct DesktopPluginsPane {
     const name = getString(entry, 'name') ?? '';
     const yOffset = this.bundlePageOffset();
     this.marketDetailFocusGeneration++;
+    this.marketVersionMenuOpen = '';
     const generation = this.marketDetailFocusGeneration;
     this.marketCardOrigin = host !== undefined ?
       { host: host, source: source, name: name, yOffset: yOffset, generation: generation } : undefined;
@@ -1362,8 +1366,16 @@ export struct DesktopPluginsPane {
         this.sources = this.sources.map((row: DesktopMarketSource): DesktopMarketSource =>
           row.url === source && (row.title !== title || row.error) ? { url: source, title: title, error: '' } : row);
       }
+      // A refresh replaces the entries under an open version menu while ForEach rebuilds the card from
+      // a new key. Compare the options before and after the swap - an entry that left the results
+      // counts as changed - so the retired menu is explained instead of lingering over the new list.
+      const openMenu = append || this.marketVersionMenuOpen.length === 0 ? '' : this.marketVersionMenuOpen;
+      const openOptions = openMenu.length > 0 ? this.marketVersionKey(this.market, openMenu) : '';
       this.marketMatched = true;
       this.market = append ? [...this.market, ...entries] : entries;
+      if (openMenu.length > 0 && openOptions !== this.marketVersionKey(this.market, openMenu)) {
+        this.marketVersionMenuChanged(openMenu);
+      }
       if (this.marketDetail !== undefined && this.marketDetailSource === source) {
         const name = getString(this.marketDetail, 'name');
         this.marketDetail = this.market.find((entry: Object): boolean => getString(entry, 'name') === name) ?? this.marketDetail;
@@ -1461,12 +1473,26 @@ export struct DesktopPluginsPane {
       onEnable: (): void => { this.enableInstalled(); } })
   }
 
-  private marketInstallCurrent(choice: DesktopMarketInstallChoice): boolean {
-    if (!this.active || !this.canManageCatalog() || this.tab !== 'market' || this.source !== choice.indexUrl ||
-      this.marketLoading || !this.marketMatched || this.bundles.some((row: DesktopPluginRow): boolean =>
-        row.id === choice.name && (row.installed || row.availability === 'installation'))) { return false; }
+  // True only when this.market is the settled answer to the current source and query. While a read is
+  // in flight the list on screen is still the previous one, so nothing may be confirmed or reported
+  // from it; the guard fails closed exactly like the old single marketInstallCurrent check did.
+  private marketVersionSettled(): boolean {
+    return this.active && this.canManageCatalog() && this.tab === 'market' && !this.marketLoading && this.marketMatched;
+  }
+
+  // Re-reads the option for the live index. The version picker keeps the list it opened with, so both
+  // the choose path and the confirmation compare the whole choice with the entry this.market holds now.
+  private marketVersionChoice(choice: DesktopMarketInstallChoice): DesktopMarketInstallChoice | undefined {
+    if (!this.marketVersionSettled() || this.source !== choice.indexUrl) { return undefined; }
     const entry = this.market.find((item: Object): boolean => getString(item, 'name') === choice.name);
-    return sameDesktopMarketInstallChoice(choice, desktopMarketInstallChoice(this.source, entry, choice.version, this.marketLocale()));
+    const current = desktopMarketInstallChoice(this.source, entry, choice.version, this.marketLocale());
+    if (current === undefined || this.bundles.some((row: DesktopPluginRow): boolean =>
+      row.id === current.name && (row.installed || row.availability === 'installation'))) { return undefined; }
+    return current;
+  }
+
+  private marketInstallCurrent(choice: DesktopMarketInstallChoice): boolean {
+    return sameDesktopMarketInstallChoice(choice, this.marketVersionChoice(choice));
   }
 
   private canOfferMarketInstall(): boolean {
@@ -1478,9 +1504,44 @@ export struct DesktopPluginsPane {
     this.getUIContext().getPromptAction().showToast({ message: $r('app.string.desktop_market_confirm_stale') });
   }
 
+  // Host/source/page guard for focus work started by the version menu. The menu belongs to one entry
+  // of one index on one page: after a host change, a source switch, a navigation or another dialog it
+  // must not move the caret, and it must not run when the entry no longer offers a version button.
+  private marketVersionFocusAllowed(name: string, host: DesktopHostActions | undefined, source: string): boolean {
+    return this.active && this.host === host && this.source === source && this.tab === 'market' &&
+      this.marketDetail === undefined && this.detailName === '' && this.settingsDetail === '' &&
+      this.marketInstallConfirmDialog < 0 && this.installDialog < 0 &&
+      this.marketVersionChoices(name).length > 0;
+  }
+
+  private restoreMarketVersionButton(name: string): void {
+    const host = this.host;
+    const source = this.source;
+    if (host === undefined || !this.marketVersionFocusAllowed(name, host, source)) { return; }
+    // Reuse the install-focus intent so host, source and both generations are checked in the frame.
+    this.restoreMarketVersionFocus({ host: host, source: source, triggerId: this.marketVersionsId(name),
+      generation: this.marketInstallFocusGeneration, navigation: this.marketDetailFocusGeneration }, 0);
+  }
+
+  // The open menu listed options the index just replaced, or the entry itself left the results. Retire
+  // it so no key stays bound to a vanished list, say why, and put the caret back on the version button
+  // while the same host, source and page still own that card.
+  private marketVersionMenuChanged(name: string): void {
+    if (this.marketVersionMenuOpen === name) { this.marketVersionMenuOpen = ''; }
+    const host = this.host;
+    if (host === undefined || !this.active || this.tab !== 'market' || this.source.length === 0) { return; }
+    this.reportStaleMarketInstall();
+    this.restoreMarketVersionButton(name);
+  }
+
   private offerMarketInstall(entry: Object | undefined, indexUrl: string, version: string): void {
     const choice = desktopMarketInstallChoice(indexUrl, entry, version, this.marketLocale());
-    if (choice !== undefined) { this.openMarketInstallConfirm(choice); }
+    if (choice === undefined) {
+      // The detail view listed this version before the index was re-read; say so instead of doing nothing.
+      this.reportStaleMarketInstall();
+      return;
+    }
+    this.openMarketInstallConfirm(choice);
   }
 
   @Builder
@@ -1510,7 +1571,15 @@ export struct DesktopPluginsPane {
   private async openMarketInstallConfirm(choice: DesktopMarketInstallChoice, fromVersionMenu: boolean = false): Promise<void> {
     const host = this.host;
     if (host === undefined || !this.canOfferMarketInstall() || this.marketInstallConfirmOpening ||
-      this.marketInstallConfirmDialog >= 0 || !this.marketInstallCurrent(choice)) { return; }
+      this.marketInstallConfirmDialog >= 0) { return; }
+    if (!this.marketInstallCurrent(choice)) {
+      // The version came from an older index snapshot. Say so and put the focus back on the version
+      // button instead of silently dropping the request; a read still in flight is not a stale index
+      // yet, so it only fails closed without blaming the option.
+      if (this.marketVersionSettled() && this.source === choice.indexUrl) { this.reportStaleMarketInstall(); }
+      if (fromVersionMenu) { this.restoreMarketVersionButton(choice.name); }
+      return;
+    }
     const generation = ++this.marketInstallFocusGeneration;
     const origin: DesktopMarketInstallFocusIntent | undefined = fromVersionMenu ? {
       host: host, source: this.source, triggerId: this.marketVersionsId(choice.name), generation: generation,
@@ -2238,15 +2307,51 @@ export struct DesktopPluginsPane {
     });
   }
 
+  // The live options for an entry, re-read by name whenever the menu opens. A card may have been
+  // rendered before a refresh replaced the entry, so the entry it captured must not decide the list.
+  private marketVersionChoices(name: string): DesktopMarketInstallChoice[] {
+    if (!this.active || this.tab !== 'market' || !this.canManageCatalog() || name.length === 0) { return []; }
+    const entry = this.market.find((item: Object): boolean => getString(item, 'name') === name);
+    return entry === undefined ? [] : this.marketInstallChoices(entry);
+  }
+
+  // Everything the menu lists and the confirmation shows. A refresh that moves a version to another
+  // registry, spec or commit changes this even though the card status stays "not-installed".
+  private marketVersionFingerprint(entry: Object): string {
+    return JSON.stringify(this.marketInstallChoices(entry).map((choice: DesktopMarketInstallChoice): string =>
+      JSON.stringify([choice.version, choice.spec, choice.registry, choice.sourceType, choice.sourceRegistry,
+        choice.repository, choice.commit, choice.directory, choice.exempted])));
+  }
+
+  // The same fingerprint for a list snapshot; an entry that left the results has no options at all.
+  private marketVersionKey(list: Object[], name: string): string {
+    const entry = list.find((item: Object): boolean => getString(item, 'name') === name);
+    return entry === undefined ? '' : this.marketVersionFingerprint(entry);
+  }
+
   @Builder
-  private MarketVersionButton(entry: Object, name: string) {
+  private MarketVersionButton(name: string, source: string, host: DesktopHostActions | undefined) {
     DesktopMarketVersionPicker({
-      choices: this.marketInstallChoices(entry),
+      choices: this.marketVersionChoices(name),
+      entryName: name,
+      menuKey: this.marketVersionKey(this.market, name),
       anchorId: this.marketVersionsId(name),
       ownerEpoch: this.marketDetailFocusGeneration,
       disabled: this.busy,
       paneWidth: this.paneWidth,
-      onChoose: (choice: DesktopMarketInstallChoice): void => { this.openMarketInstallConfirm(choice, true); }
+      resolveChoices: (entryName: string): DesktopMarketInstallChoice[] => this.marketVersionChoices(entryName),
+      resolveChoice: (choice: DesktopMarketInstallChoice): DesktopMarketInstallChoice | undefined =>
+        this.marketVersionChoice(choice),
+      focusAllowed: (): boolean => this.marketVersionFocusAllowed(name, host, source),
+      onOpenChange: (openName: string, open: boolean): void => {
+        if (open) { this.marketVersionMenuOpen = openName; }
+        else if (this.marketVersionMenuOpen === openName) { this.marketVersionMenuOpen = ''; }
+      },
+      onChoose: (choice: DesktopMarketInstallChoice): void => { this.openMarketInstallConfirm(choice, true); },
+      onStale: (): void => {
+        // A read still in flight only fails closed; the retried list says whether the option is gone.
+        if (this.marketVersionSettled()) { this.reportStaleMarketInstall(); }
+      }
     })
   }
 
@@ -2260,8 +2365,11 @@ export struct DesktopPluginsPane {
 
   private marketCardKey(entry: Object): string {
     const target = desktopMarketPrimaryUpdate(entry);
+    // The install options belong in the key: a not-installed entry keeps the same status and update
+    // target while the index can move a version to another registry, spec or commit. ForEach would
+    // reuse the card, and its version button would keep the entry it was first built from.
     return JSON.stringify([this.source, getString(entry, 'name'), getString(getRecord(entry, 'installation'), 'status'),
-      target?.version, target?.spec]);
+      target?.version, target?.spec, this.marketVersionFingerprint(entry)]);
   }
 
   @Builder
@@ -3974,8 +4082,8 @@ export struct DesktopPluginsPane {
         .layoutWeight(1).alignItems(HorizontalAlign.Start)
         if (desktopMarketInstalled(entry) || desktopMarketPrimaryUpdate(entry) !== undefined) {
           this.MarketInstalledCardAction(entry, getString(entry, 'name') ?? '', this.source)
-        } else if (this.marketInstallChoices(entry).length > 0) {
-          this.MarketVersionButton(entry, getString(entry, 'name') ?? '')
+        } else if (this.marketVersionChoices(getString(entry, 'name') ?? '').length > 0) {
+          this.MarketVersionButton(getString(entry, 'name') ?? '', this.source, this.host)
         }
       }
       .width('100%').padding(10).borderRadius(12).backgroundColor($r('app.color.workspace_panel'))
