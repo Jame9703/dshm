@@ -3193,25 +3193,43 @@ export struct DesktopConversationPane {
     return this.transcriptEmpty;
   }
 
+  /**
+   * WebUI 的 HeroShell 允许宿主把会话标题当首屏大标题（EmptyHero.tsx 的 HeroShellProps.headline：
+   * 「Text shown instead of the default headline and preview badge」）。空白会话的标题是字符串时
+   * 用它当标题并收起「预览版」胶囊；标题还是资源（未命名的新会话）时退回品牌标题 + 胶囊。
+   */
+  private heroHeadline(): string {
+    const value = this.title;
+    return typeof value === 'string' ? value.trim() : '';
+  }
+
   @Builder
   private NewSessionHero() {
     Row({ space: 10 }) {
       Image($r('app.media.logo_dark')).width(34).height(25).objectFit(ImageFit.Contain).accessibilityLevel('no')
       Row({ space: 7 }) {
-        Text($r('app.string.desktop_new_session_hero_headline'))
-          .fontSize(26).lineHeight(32).fontWeight(FontWeight.Medium)
-          .fontFamily(this.typography.textFamily).fontColor($r('sys.color.font_primary'))
-        Text($r('app.string.desktop_new_session_hero_preview'))
-          .fontSize(12).lineHeight(18).fontWeight(FontWeight.Medium)
-          .fontFamily(this.typography.codeFamily).fontColor($r('sys.color.font_secondary'))
-          .padding({ left: 7, right: 7, top: 1 }).borderRadius(999)
-          .border({ width: 0.5, color: $r('app.color.workspace_border') })
-          .margin({ top: 2 })
+        if (this.heroHeadline() !== '') {
+          Text(this.heroHeadline())
+            .fontSize(26).lineHeight(32).fontWeight(FontWeight.Medium)
+            .fontFamily(this.typography.textFamily).fontColor($r('sys.color.font_primary'))
+            .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+            .accessibilityText(this.heroHeadline())
+        } else {
+          Text($r('app.string.desktop_new_session_hero_headline'))
+            .fontSize(26).lineHeight(32).fontWeight(FontWeight.Medium)
+            .fontFamily(this.typography.textFamily).fontColor($r('sys.color.font_primary'))
+            .accessibilityText($r('app.string.desktop_new_session_hero_headline'))
+          Text($r('app.string.desktop_new_session_hero_preview'))
+            .fontSize(12).lineHeight(18).fontWeight(FontWeight.Medium)
+            .fontFamily(this.typography.codeFamily).fontColor($r('sys.color.font_secondary'))
+            .padding({ left: 7, right: 7, top: 1 }).borderRadius(999)
+            .border({ width: 0.5, color: $r('app.color.workspace_border') })
+            .margin({ top: 2 })
+        }
       }.alignItems(VerticalAlign.Top)
     }
     .key('desktopNewSessionHero')
     .alignItems(VerticalAlign.Center)
-    .accessibilityText($r('app.string.desktop_new_session_hero_headline'))
   }
 
   // WebUI 的空会话把「品牌标 + 输入卡」当成一个整体在列里垂直居中（ConversationRoot.module.css 的
