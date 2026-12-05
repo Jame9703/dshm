@@ -1,6 +1,6 @@
 {
   "string": [
-    { "name": "desktop_schedule_active", "value": "启用中" },
+    { "name": "desktop_schedule_active", "value": "已开启" },
     { "name": "desktop_schedule_paused", "value": "已暂停" },
     { "name": "desktop_schedule_ended", "value": "已结束" },
     { "name": "desktop_schedule_all", "value": "全部" },

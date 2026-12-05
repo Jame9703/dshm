@@ -1,6 +1,6 @@
 {
   "string": [
-    { "name": "desktop_schedule_active", "value": "Active" },
+    { "name": "desktop_schedule_active", "value": "Enabled" },
     { "name": "desktop_schedule_paused", "value": "Paused" },
     { "name": "desktop_schedule_ended", "value": "Ended" },
     { "name": "desktop_schedule_all", "value": "All" },

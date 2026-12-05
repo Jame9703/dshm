@@ -805,20 +805,26 @@ export struct DesktopSchedulePane {
   @Builder
   private List() {
     Column({ space: 10 }) {
-      Row({ space: 4 }) {
+      // WebUI 的 TaskManagerPage.module.css：.filterTab 高 28、左右内边距 10、圆角 radius-sm(8)、
+      // 14/22 字号，选中项用 interactive-bg-hover 底色；.filterTabs 的 chip 间距 12，整组左对齐。
+      Row({ space: 12 }) {
         ForEach(['active', 'paused', 'ended', 'all'], (item: string): void => {
-          Button(this.statusLabel(item), { buttonStyle: this.filter === item ? ButtonStyleMode.NORMAL : ButtonStyleMode.TEXTUAL })
-            .key('desktopScheduleFilter-' + item).layoutWeight(1).height(31).padding(0).fontSize(12)
+          Button(this.statusLabel(item), { buttonStyle: ButtonStyleMode.TEXTUAL })
+            .key('desktopScheduleFilter-' + item).height(28).padding({ left: 10, right: 10 }).borderRadius(8)
+            .fontSize(14).fontColor(this.filter === item ? $r('sys.color.font_primary') : $r('sys.color.font_tertiary'))
+            .backgroundColor(this.filter === item ? $r('sys.color.comp_background_tertiary') : Color.Transparent)
             .accessibilitySelected(this.filter === item).onClick((): void => {
               this.takePendingLocation();
               this.filter = item;
               this.refilter();
             })
         }, (item: string): string => item)
-      }.width('100%')
-      Row({ space: 5 }) {
+      }.width('100%').justifyContent(FlexAlign.Start)
+      Row({ space: 8 }) {
+        // WebUI 的 .searchField：高 36、radius-md(12)、0.5 的 border-l3 描边。
         Search({ value: this.search, placeholder: $r('app.string.desktop_schedule_search') })
-          .key('desktopScheduleSearch').layoutWeight(1).height(35)
+          .key('desktopScheduleSearch').layoutWeight(1).height(36).borderRadius(12)
+          .border({ width: 0.5, color: $r('app.color.workspace_border') })
           .onChange((text: string): void => { this.changeSearch(text); })
         if (this.filter !== 'active' && this.endedCount() > 0) {
           Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
@@ -903,15 +909,15 @@ export struct DesktopSchedulePane {
             .fillColor(Color.White).accessibilityLevel('no')
           Text($r('app.string.desktop_schedule_creation_new')).fontSize(13).fontColor(Color.White)
         }
-      }.key('desktopScheduleNew').height(34).padding({ left: 10, right: 10 })
-        .borderRadius({ topLeft: 8, bottomLeft: 8, topRight: 0, bottomRight: 0 })
+      }.key('desktopScheduleNew').height(32).padding({ left: 12, right: 12 })
+        .borderRadius({ topLeft: 12, bottomLeft: 12, topRight: 0, bottomRight: 0 })
         .enabled(!this.busy && !this.draftBusy)
         .onClick((): void => { this.openDraft($r('app.string.desktop_schedule_creation_create_prompt')); })
       Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.EMPHASIZED }) {
         Image($r('app.media.dsh_queue_chevron_down_outline')).width(12).height(12).supportSvg2(true)
           .fillColor(Color.White).accessibilityLevel('no')
-      }.key('desktopScheduleCreateOptions').height(34).width(30).padding(0)
-        .borderRadius({ topLeft: 0, bottomLeft: 0, topRight: 8, bottomRight: 8 })
+      }.key('desktopScheduleCreateOptions').height(32).width(30).padding(0)
+        .borderRadius({ topLeft: 0, bottomLeft: 0, topRight: 12, bottomRight: 12 })
         .borderWidth({ left: 1 }).borderColor('#40FFFFFF')
         .accessibilityText($r('app.string.desktop_schedule_creation_create_method'))
         .enabled(!this.busy && !this.draftBusy)
@@ -919,10 +925,16 @@ export struct DesktopSchedulePane {
     }
   }
 
+  // WebUI 的 .pageContent 用 clamp(24px, 4vw, 48px) 做左右内边距、max-width 为 960 加两侧内边距；
+  // 本机窗口宽度下 4vw 已超过上限，所以宽窗口取 48、窄窗口取 24。
+  private pageInset(): number {
+    return this.paneWidth >= 640 ? 48 : 24;
+  }
+
   build() {
     Column({ space: 14 }) {
-      Row({ space: 8 }) {
-        Text($r('app.string.desktop_experiment_schedule')).fontSize(26).fontWeight(FontWeight.Medium).layoutWeight(1)
+      Row({ space: 16 }) {
+        Text($r('app.string.desktop_experiment_schedule')).fontSize(20).lineHeight(28).fontWeight(FontWeight.Medium).layoutWeight(1)
         this.CreateButtons()
         Button($r('app.string.desktop_schedule_web'), { buttonStyle: ButtonStyleMode.TEXTUAL })
           .key('desktopScheduleOpenWeb').enabled(!this.busy).onClick((): void => { this.openWebLocation(); })
@@ -935,7 +947,8 @@ export struct DesktopSchedulePane {
         if (!this.hasDetail() || this.paneWidth >= 840) { this.List() }
         if (this.hasDetail()) { this.Detail() }
       }.width('100%').layoutWeight(1).alignItems(VerticalAlign.Top)
-    }.padding(20).height('100%').layoutWeight(1).alignItems(HorizontalAlign.Start)
+    }.padding({ left: this.pageInset(), right: this.pageInset(), top: 20, bottom: 24 })
+      .height('100%').layoutWeight(1).alignItems(HorizontalAlign.Start)
       .onAreaChange((_old: Area, area: Area): void => {
         const width = Number(area.width);
         if (Number.isFinite(width) && Math.abs(width - this.paneWidth) >= 1) { this.paneWidth = width; }
