@@ -10165,7 +10165,10 @@ struct DesktopWorkspace {
     if (tab.kind === DesktopDockKind.PLAN && tab.plan?.callId && tab.planTitleResolved !== true) {
       return $r('app.string.desktop_plan_preview_title');
     }
-    return tab.kind === DesktopDockKind.FILES ? $r('app.string.desktop_dock_file_tab') : tab.title;
+    if (tab.kind === DesktopDockKind.FILES) { return $r('app.string.desktop_dock_file_tab'); }
+    if (tab.kind === DesktopDockKind.TERMINAL && tab.title === '终端') { return $r('app.string.desktop_terminal_title'); }
+    if (tab.kind === DesktopDockKind.BROWSER && tab.title === '浏览器') { return $r('app.string.desktop_browser_title'); }
+    return tab.title;
   }
 
   private dockTabTitleMaxWidth(index: number, tab: DesktopDockTab): number {

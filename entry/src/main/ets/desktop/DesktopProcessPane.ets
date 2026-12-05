@@ -204,20 +204,20 @@ export struct DesktopProcessPane {
   private Details(row: DesktopToolStep) {
     Column({ space: 6 }) {
       if (row.item.toolArgs) {
-        Text('参数').fontSize(12).fontColor($r('sys.color.font_secondary'))
+        Text($r('app.string.desktop_process_arguments')).fontSize(12).fontColor($r('sys.color.font_secondary'))
         Text(row.item.toolArgs.slice(0, 16000)).fontFamily(this.codeFamily).fontSize(this.codeSize).width('100%')
           .copyOption(CopyOptions.LocalDevice)
       }
       if (row.item.toolOutput || row.error) {
-        Text('结果').fontSize(12).fontColor($r('sys.color.font_secondary'))
+        Text($r('app.string.desktop_process_result')).fontSize(12).fontColor($r('sys.color.font_secondary'))
         Text((row.item.toolOutput || row.error).slice(0, 24000)).fontFamily(this.codeFamily).fontSize(this.codeSize)
           .width('100%').copyOption(CopyOptions.LocalDevice)
       }
       if (row.item.toolOutput.length > 24000 || row.item.toolArgs.length > 16000) {
-        Text('内容较长，已截断').fontSize(12).fontColor($r('sys.color.font_secondary'))
+        Text($r('app.string.desktop_process_truncated')).fontSize(12).fontColor($r('sys.color.font_secondary'))
       }
       if (!this.localOnly && this.filePath(row)) {
-        Button('在侧边栏打开文件', { buttonStyle: ButtonStyleMode.TEXTUAL })
+        Button($r('app.string.desktop_process_open_file'), { buttonStyle: ButtonStyleMode.TEXTUAL })
           .onClick((): void => { this.open(row); })
       }
     }.alignItems(HorizontalAlign.Start).width('100%').padding(8).borderRadius(8)

@@ -1730,7 +1730,7 @@ export struct DesktopTerminalPane {
           this.scheduleTerminalFit();
           this.draw();
         })
-        .key('desktopTerminalScreen').accessibilityText('终端屏幕')
+        .key('desktopTerminalScreen').accessibilityText($r('app.string.desktop_terminal_screen'))
         .accessibilityDescription(this.visibleScreen)
         .accessibilitySelected(this.selectionActive)
         .onClick((event: ClickEvent): void => { this.tapTerminal(event); })
@@ -1802,7 +1802,7 @@ export struct DesktopTerminalPane {
           .fontSize(this.cellFontSize).fontFamily(this.canvasFontFamily)
           .opacity(0.01).backgroundColor(Color.Transparent)
           .caretColor(Color.Transparent).fontColor(Color.Transparent)
-          .accessibilityText('终端输入')
+          .accessibilityText($r('app.string.desktop_terminal_input'))
           .focusable(this.shown)
           .enabled(this.state?.selected !== undefined)
           .enableKeyboardOnFocus(this.state?.writable === true)

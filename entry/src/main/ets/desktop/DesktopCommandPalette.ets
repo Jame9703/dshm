@@ -60,7 +60,7 @@ export struct DesktopCommandPalette {
             SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(12)
               .fontColor([$r('sys.color.font_secondary')]).accessibilityLevel('no')
           }.key('desktopReferenceDrill-' + index).width(28).height(28).padding(0).focusOnTouch(false)
-            .accessibilityText('打开文件夹 ' + row.title).onClick((): void => { this.onDrill(row.id); })
+            .accessibilityText($r('app.string.desktop_palette_open_folder', row.title)).onClick((): void => { this.onDrill(row.id); })
         }
       }.width('100%').borderRadius(7)
         .backgroundColor(this.highlight === index ? $r('app.color.workspace_selection') : Color.Transparent)
@@ -103,7 +103,7 @@ export struct DesktopCommandPalette {
           }.width('100%').scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off)
         }
         if (this.viewMode === 'model' || this.viewMode === 'permission') {
-          TextInput({ text: this.filter, placeholder: this.viewMode === 'model' ? '搜索模型' : '搜索权限预设' })
+          TextInput({ text: this.filter, placeholder: this.viewMode === 'model' ? $r('app.string.desktop_palette_search_model') : $r('app.string.desktop_palette_search_permission') })
             .height(35).width('100%').fontSize(13).key('desktopSlashSearch')
             .onChange(this.onFilter).onKeyPreIme(this.onKey)
         }
@@ -116,7 +116,7 @@ export struct DesktopCommandPalette {
             Text(this.error || $r('app.string.desktop_skills_failed'))
               .key(this.viewMode === 'permission' ? 'desktopPermissionCatalogError' : 'desktopSlashLoadError')
               .fontSize(12).fontColor($r('sys.color.warning')).layoutWeight(1)
-            Button('重试', { buttonStyle: ButtonStyleMode.TEXTUAL })
+            Button($r('app.string.desktop_common_retry'), { buttonStyle: ButtonStyleMode.TEXTUAL })
               .key(this.viewMode === 'permission' ? 'desktopPermissionCatalogRetry' : 'desktopSlashRetry')
               .onClick(this.onRetry)
           }.width('100%')
@@ -125,7 +125,7 @@ export struct DesktopCommandPalette {
             Button($r('app.string.desktop_chat_model_settings'), { buttonStyle: ButtonStyleMode.TEXTUAL })
               .onClick(this.onModelsSettings)
           } else {
-            Text(this.viewMode === 'reference' ? '没有匹配的引用' : '无匹配选项').fontSize(13).fontColor($r('sys.color.font_secondary')).padding(8)
+            Text(this.viewMode === 'reference' ? $r('app.string.desktop_palette_no_reference') : $r('app.string.desktop_palette_no_option')).fontSize(13).fontColor($r('sys.color.font_secondary')).padding(8)
           }
         }
         if (this.rows.length > 0 && this.viewMode === 'reference') {

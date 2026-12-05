@@ -919,7 +919,7 @@ export struct DesktopFilesPane {
     }
     if (ability === undefined || !previewUri ||
       !(await openSystemPreview(ability, previewUri, row.name, mimeTypeForName(row.name)))) {
-      this.getUIContext().getPromptAction().showToast({ message: '系统未能打开此文件的预览' });
+      this.getUIContext().getPromptAction().showToast({ message: $r('app.string.desktop_files_preview_failed') });
     }
   }
 
@@ -1585,20 +1585,25 @@ export struct DesktopFilesPane {
     return `${view}${row.path}:${row.depth}:${row.directory}:${row.expanded}:${row.loading}`;
   }
 
+  /** Button takes string or Resource, not the ResourceStr union a ternary produces. */
+  private previewToggleLabel(): Resource {
+    return this.rawMarkdown ? $r('app.string.desktop_files_preview') : $r('app.string.desktop_files_source');
+  }
+
   @Builder
   private PreviewPager() {
     Row({ space: 6 }) {
-      Button('上一页', { buttonStyle: ButtonStyleMode.TEXTUAL }).enabled(this.previewOffset > 1)
+      Button($r('app.string.desktop_files_prev'), { buttonStyle: ButtonStyleMode.TEXTUAL }).enabled(this.previewOffset > 1)
         .onClick((): void => {
           const row = this.selected;
           if (row !== undefined) {
             this.loadPreview(row, Math.max(1, this.previewOffset - PREVIEW_LINES));
           }
         })
-      Text(this.previewLines > 0 ? '第 ' + this.previewOffset + '–' +
-        (this.previewOffset + this.previewLines - 1) + ' 行' : '无内容')
+      Text(this.previewLines > 0 ? $r('app.string.desktop_files_rows', this.previewOffset,
+        this.previewOffset + this.previewLines - 1) : $r('app.string.desktop_files_rows_empty'))
         .fontSize(12).fontColor($r('sys.color.font_secondary')).layoutWeight(1)
-      Button('下一页', { buttonStyle: ButtonStyleMode.TEXTUAL })
+      Button($r('app.string.desktop_files_next'), { buttonStyle: ButtonStyleMode.TEXTUAL })
         .enabled(this.preview?.truncated === true && this.previewLines > 0).onClick((): void => {
           const row = this.selected;
           if (row !== undefined) {
@@ -1759,10 +1764,10 @@ export struct DesktopFilesPane {
         Text(this.navigatorView.notice).fontSize(12).fontColor($r('sys.color.warning')).padding(8)
       }
       if (!this.navigatorView.query.trim() && this.navigatorView.rootTruncated) {
-        Text('工作区文件列表已截断').fontSize(12).padding(8)
+        Text($r('app.string.desktop_files_list_truncated')).fontSize(12).padding(8)
       }
       if (!this.navigatorView.query.trim() && !this.navigatorView.rootLoading && this.navigatorView.rows.length === 0 && !this.navigatorView.notice) {
-        Text('工作区没有文件').fontSize(13).fontColor($r('sys.color.font_secondary')).padding(12)
+        Text($r('app.string.desktop_files_empty')).fontSize(13).fontColor($r('sys.color.font_secondary')).padding(12)
       }
       List({ scroller: this.navigatorScroller }) {
         ForEach(this.navigatorRows(), (row: DesktopFileNavigatorRow): void => {
@@ -1835,7 +1840,7 @@ export struct DesktopFilesPane {
       Row({ space: 6 }) {
         if (this.selected !== undefined && !this.previewOnly) {
           Button('‹', { buttonStyle: ButtonStyleMode.TEXTUAL }).width(32).padding(0)
-            .accessibilityText('返回文件列表').onClick((): void => { this.closePreview(); })
+            .accessibilityText($r('app.string.desktop_files_back')).onClick((): void => { this.closePreview(); })
         }
         this.FileContextHeading()
         if (this.selected !== undefined) {
@@ -1845,7 +1850,7 @@ export struct DesktopFilesPane {
               .key('desktopHtmlPreviewSource').onClick((): void => { this.toggleHtmlSource(); })
           }
           if (this.preview?.kind === PreviewKind.MARKDOWN) {
-            Button(this.rawMarkdown ? '预览' : '源码', { buttonStyle: ButtonStyleMode.TEXTUAL })
+            Button(this.previewToggleLabel(), { buttonStyle: ButtonStyleMode.TEXTUAL })
               .onClick((): void => { this.rawMarkdown = !this.rawMarkdown; })
           }
           if ((this.workbook?.unsupported.length ?? 0) > 0) {
@@ -1884,7 +1889,7 @@ export struct DesktopFilesPane {
               .onClick((): void => { this.togglePreviewNavigator(); })
           }
         } else {
-          Button('刷新', { buttonStyle: ButtonStyleMode.TEXTUAL }).onClick((): void => { this.refresh(); })
+          Button($r('app.string.desktop_common_refresh'), { buttonStyle: ButtonStyleMode.TEXTUAL }).onClick((): void => { this.refresh(); })
         }
         if (this.selected !== undefined && this.fileOpen !== undefined) {
           DesktopDirectoryOpenButton({ target: this.previewFileOpenTarget(), scope: this.focusScope + '-header' })
@@ -1893,7 +1898,7 @@ export struct DesktopFilesPane {
           DesktopDirectoryOpenButton({ target: this.directoryOpenTarget, scope: this.focusScope })
         }
         Button('×', { buttonStyle: ButtonStyleMode.TEXTUAL }).width(32).padding(0)
-          .accessibilityText('关闭文件面板').onClick(this.onHide)
+          .accessibilityText($r('app.string.desktop_files_close_panel')).onClick(this.onHide)
       }
       .height(42).padding({ left: 9, right: 4 }).width('100%')
       .border({ width: { bottom: 1 }, color: $r('app.color.workspace_border') })

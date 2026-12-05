@@ -41,6 +41,11 @@ export struct DesktopTerminalTitle {
       if (this.editVersion >= 0) {
         DesktopTerminalNameInput({ initialTitle: this.title, version: this.editVersion,
           compact: this.compact, onFinished: this.onRenameFinished })
+      } else if (this.title === '终端') {
+        // 终端页签的默认标题是持久化的中文常量（DesktopRightDockPreference），按应用语言换成资源文案。
+        Text($r('app.string.desktop_terminal_title'))
+          .key(this.keyPrefix + 'TitleLabel').fontSize(this.compact ? 12 : 13).fontColor($r('sys.color.font_primary'))
+          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1)
       } else {
         Text(this.title.length > 0 ? this.title : $r('app.string.desktop_terminal_chrome_title'))
           .key(this.keyPrefix + 'TitleLabel').fontSize(this.compact ? 12 : 13).fontColor($r('sys.color.font_primary'))

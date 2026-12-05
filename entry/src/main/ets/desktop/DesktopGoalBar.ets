@@ -62,14 +62,20 @@ export struct DesktopGoalBar {
     return true;
   }
 
+  /** accessibilityText takes string or Resource, not the ResourceStr union a ternary produces. */
+  private continuationLabel(): Resource {
+    return this.canResume() ? $r('app.string.desktop_goal_resume') : $r('app.string.desktop_goal_pause');
+  }
+
   private canResume(): boolean {
     return this.goal.phase !== 'active' || this.goal.activation === 'disarmed';
   }
 
-  private phaseLabel(): string {
-    if (this.goal.phase === 'paused') { return '已暂停的目标'; }
-    if (this.goal.phase === 'blocked') { return '受阻的目标'; }
-    return this.goal.activation === 'disarmed' ? '待继续的目标' : '进行中的目标';
+  private phaseLabel(): ResourceStr {
+    if (this.goal.phase === 'paused') { return $r('app.string.desktop_goal_state_paused'); }
+    if (this.goal.phase === 'blocked') { return $r('app.string.desktop_goal_state_blocked'); }
+    return this.goal.activation === 'disarmed' ? $r('app.string.desktop_goal_state_waiting') :
+      $r('app.string.desktop_goal_state_active');
   }
 
   private async run(action: DesktopGoalAction): Promise<void> {
@@ -96,7 +102,7 @@ export struct DesktopGoalBar {
   }
 
   @Builder
-  private IconButton(resource: Resource, label: string, id: string, active: boolean, action: () => void) {
+  private IconButton(resource: Resource, label: Resource, id: string, active: boolean, action: () => void) {
     Button({ type: ButtonType.Circle, buttonStyle: ButtonStyleMode.TEXTUAL }) { this.Glyph(resource) }
       .key(id).width(28).height(28).padding(0).focusOnTouch(false).enabled(active && !this.busy)
       .accessibilityText(label).onClick(action)
@@ -106,17 +112,17 @@ export struct DesktopGoalBar {
     Column({ space: 3 }) {
       if (this.editing) {
         Row({ space: 8 }) {
-          TextArea({ text: this.draft, placeholder: '目标内容' }).key('desktopGoalDraft')
-            .accessibilityText('目标内容').layoutWeight(1).fontSize(13).lineHeight(20)
+          TextArea({ text: this.draft, placeholder: $r('app.string.desktop_goal_content') }).key('desktopGoalDraft')
+            .accessibilityText($r('app.string.desktop_goal_content')).layoutWeight(1).fontSize(13).lineHeight(20)
             .constraintSize({ minHeight: 36, maxHeight: 116 }).padding({ left: 4, right: 4, top: 7, bottom: 5 })
             .backgroundColor(Color.Transparent).enabled(!this.busy).defaultFocus(true)
             .enterKeyType(EnterKeyType.NEW_LINE)
             .onChange((value: string, preview?: PreviewText): void => { this.goalDraftChanged(value, preview); })
             .onKeyPreIme((event: KeyEvent): boolean => this.editKey(event))
-          this.IconButton($r('app.media.dsh_dock_check'), '保存目标', 'desktopGoalSave',
+          this.IconButton($r('app.media.dsh_dock_check'), $r('app.string.desktop_goal_save'), 'desktopGoalSave',
             !this.composing && this.draft.trim().length > 0,
             (): void => { this.run(DesktopGoalAction.EDIT); })
-          this.IconButton($r('app.media.dsh_dock_close'), '取消编辑', 'desktopGoalCancel', true,
+          this.IconButton($r('app.media.dsh_dock_close'), $r('app.string.desktop_goal_cancel_edit'), 'desktopGoalCancel', true,
             (): void => { this.cancel(); })
         }.width('100%').alignItems(VerticalAlign.Bottom)
       } else {
@@ -125,12 +131,12 @@ export struct DesktopGoalBar {
           Text(this.phaseLabel()).fontSize(13).fontWeight(FontWeight.Medium).fontColor($r('sys.color.font_primary'))
           Text(this.goal.objective).fontSize(13).fontColor($r('sys.color.font_secondary')).layoutWeight(1)
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).key('desktopGoalObjective')
-          this.IconButton($r('app.media.dsh_dock_edit'), '编辑目标', 'desktopGoalEdit', true,
+          this.IconButton($r('app.media.dsh_dock_edit'), $r('app.string.desktop_goal_edit'), 'desktopGoalEdit', true,
             (): void => { this.edit(); })
-          this.IconButton($r('app.media.dsh_dock_trash'), '清除目标', 'desktopGoalClear', true,
+          this.IconButton($r('app.media.dsh_dock_trash'), $r('app.string.desktop_goal_clear'), 'desktopGoalClear', true,
             (): void => { this.run(DesktopGoalAction.CLEAR); })
           this.IconButton(this.canResume() ? $r('app.media.dsh_dock_play') : $r('app.media.dsh_dock_pause'),
-            this.canResume() ? '恢复目标' : '暂停目标', 'desktopGoalContinuation',
+            this.continuationLabel(), 'desktopGoalContinuation',
             this.canResume() || this.goal.activation === 'armed',
             (): void => { this.run(this.canResume() ? DesktopGoalAction.RESUME : DesktopGoalAction.PAUSE); })
         }.width('100%').height(30)

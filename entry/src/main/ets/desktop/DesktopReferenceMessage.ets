@@ -380,22 +380,22 @@ export struct DesktopReferenceMessage {
   private FileMenu() {
     Menu() {
       MenuItemGroup() {
-        MenuItem({ content: '在文件夹显示', startIcon: $r('app.media.dsh_reference_menu_folder_open') })
+        MenuItem({ content: $r('app.string.desktop_reference_show_in_folder'), startIcon: $r('app.media.dsh_reference_menu_folder_open') })
           .key('desktopReferenceReveal').onChange((_selected: boolean): void => { this.invoke(DesktopReferenceAction.REVEAL); })
-        MenuItem({ content: '使用默认应用打开', startIcon: $r('app.media.dsh_reference_menu_right_up') })
+        MenuItem({ content: $r('app.string.desktop_reference_open_default'), startIcon: $r('app.media.dsh_reference_menu_right_up') })
           .key('desktopReferenceOpen').onChange((_selected: boolean): void => { this.invoke(DesktopReferenceAction.OPEN); })
-        MenuItem({ content: '复制文件路径', startIcon: $r('app.media.dsh_session_copy') })
+        MenuItem({ content: $r('app.string.desktop_reference_copy_path'), startIcon: $r('app.media.dsh_session_copy') })
           .key('desktopReferenceCopyPath').onChange((_selected: boolean): void => { this.invoke(DesktopReferenceAction.COPY_PATH); })
       }
       MenuItemGroup() {
         if (mimeTypeForName(this.menuTarget?.label ?? '').startsWith('image/')) {
-          MenuItem({ content: '复制图片', startIcon: $r('app.media.dsh_session_copy') })
+          MenuItem({ content: $r('app.string.desktop_reference_copy_image'), startIcon: $r('app.media.dsh_session_copy') })
             .key('desktopReferenceCopyImage').onChange((_selected: boolean): void => { this.invoke(DesktopReferenceAction.COPY_IMAGE); })
         }
-        MenuItem({ content: '下载', startIcon: $r('app.media.dsh_session_download') })
+        MenuItem({ content: $r('app.string.desktop_reference_download'), startIcon: $r('app.media.dsh_session_download') })
           .key('desktopReferenceDownload').onChange((_selected: boolean): void => { this.invoke(DesktopReferenceAction.DOWNLOAD); })
       }
-      MenuItem({ content: '添加到对话', startIcon: $r('app.media.dsh_reference_menu_plus') })
+      MenuItem({ content: $r('app.string.desktop_reference_add_to_chat'), startIcon: $r('app.media.dsh_reference_menu_plus') })
         .key('desktopReferenceAddToChat').enabled(this.canAddReference)
         .onChange((_selected: boolean): void => { this.invoke(DesktopReferenceAction.ADD_TO_CHAT); })
     }.width(216)
@@ -511,7 +511,7 @@ export struct DesktopReferenceMessage {
       }.padding({ left: 14, right: 14, top: 10, bottom: 10 }).borderRadius(16)
         .backgroundColor($r('app.color.workspace_panel'))
       if (this.referenceLabels.length > 0) {
-        Text('引用会话 · ' + this.referenceLabels.join('、')).fontSize(12).fontColor($r('sys.color.font_secondary'))
+        Text($r('app.string.desktop_reference_sessions', this.referenceLabels.join(', '))).fontSize(12).fontColor($r('sys.color.font_secondary'))
           .padding({ left: 4, right: 4 })
       }
     }.constraintSize({ maxWidth: '82%' }).alignItems(HorizontalAlign.End)

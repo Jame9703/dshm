@@ -383,15 +383,15 @@ export struct DesktopModelPicker {
   private TeamPane() {
     this.PaneTitle('智能体团队协作')
     Row({ space: 8 }) {
-      Text('开启智能体团队协作').fontSize(14).layoutWeight(1)
+      Text($r('app.string.desktop_model_team')).fontSize(14).layoutWeight(1)
       Toggle({ type: ToggleType.Switch, isOn: this.teamEnabled }).key(this.pickerKey('team-switch'))
-        .accessibilityText('开启智能体团队协作').enabled(this.teamReady && !this.busy && !this.teamSaving)
+        .accessibilityText($r('app.string.desktop_model_team')).enabled(this.teamReady && !this.busy && !this.teamSaving)
         .onChange((enabled: boolean): void => {
           if (!enabled && this.teamUsed) { this.close(); }
           this.onTeamMode(enabled);
         })
     }.width('100%').padding(6)
-    Text('通过共享任务板协调多个智能体的分工与进度，复杂任务表现更佳，token 开销也相应更高。')
+    Text($r('app.string.desktop_model_team_hint'))
       .fontSize(13).padding(6).fontColor($r('sys.color.font_secondary'))
     if (this.teamProblem) { Text(this.teamProblem).fontSize(12).padding(6).fontColor($r('sys.color.warning')) }
   }

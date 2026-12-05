@@ -47,26 +47,28 @@ export struct DesktopArchiveDialog {
   onConfirm: () => void = (): void => {};
   onClose: () => void = (): void => {};
 
-  private activityLabel(row: DesktopArchiveActivity): string {
+  /** Copy follows the app language, so the label stays a Resource instead of a resolved string. */
+  private activityLabel(row: DesktopArchiveActivity): ResourceStr {
     const count = row.names.length;
-    const names = row.names.join('、');
-    if (row.kind === 'turn') { return '进行中的回合'; }
-    if (row.kind === 'subagent') { return `${count} 个运行中的子智能体：${names}`; }
-    if (row.kind === 'job') { return `${count} 个后台任务：${names}`; }
-    if (row.kind === 'schedule') { return `${count} 条定时提醒：${names}`; }
-    return count > 0 ? `${count} 项其他工作（${row.kind}）` : `其他工作（${row.kind}）`;
+    const names = row.names.join(', ');
+    if (row.kind === 'turn') { return $r('app.string.desktop_archive_activity_turn'); }
+    if (row.kind === 'subagent') { return $r('app.string.desktop_archive_activity_subagent', count, names); }
+    if (row.kind === 'job') { return $r('app.string.desktop_archive_activity_job', count, names); }
+    if (row.kind === 'schedule') { return $r('app.string.desktop_archive_activity_schedule', count, names); }
+    return count > 0 ? $r('app.string.desktop_archive_activity_other', count, row.kind) :
+      $r('app.string.desktop_archive_activity_other_plain', row.kind);
   }
 
   build() {
     Column({ space: 12 }) {
       Row({ space: 8 }) {
-        Text('停止并归档此会话？').key('desktopArchiveDialogTitle').fontSize(18).fontWeight(FontWeight.Medium)
+        Text($r('app.string.desktop_archive_title')).key('desktopArchiveDialogTitle').fontSize(18).fontWeight(FontWeight.Medium)
           .fontColor($r('sys.color.font_primary')).layoutWeight(1)
         Button({ type: ButtonType.Circle, buttonStyle: ButtonStyleMode.TEXTUAL }) {
           Image($r('app.media.dsh_dock_close')).width(14).height(14).supportSvg2(true).accessibilityLevel('no')
-        }.width(30).height(30).padding(0).accessibilityText('关闭').enabled(!this.busy).onClick(this.onClose)
+        }.width(30).height(30).padding(0).accessibilityText($r('app.string.desktop_common_close')).enabled(!this.busy).onClick(this.onClose)
       }.width('100%')
-      Text(`“${this.title}”仍有正在进行的工作。归档会先停止这些工作。之后可在侧栏筛选“全部对话（显示已归档）”中恢复会话，被停止的工作不会自动继续。`)
+      Text($r('app.string.desktop_archive_body', this.title))
         .fontSize(14).lineHeight(21).fontColor($r('sys.color.font_secondary')).width('100%')
       if (this.activity.length > 0) {
         Scroll() {
@@ -78,16 +80,16 @@ export struct DesktopArchiveDialog {
               }.width('100%')
             }, (row: DesktopArchiveActivity, index: number): string => row.kind + ':' + index)
           }.width('100%').padding({ left: 4 })
-        }.width('100%').constraintSize({ maxHeight: 160 }).accessibilityDescription('将被停止的工作')
+        }.width('100%').constraintSize({ maxHeight: 160 }).accessibilityDescription($r('app.string.desktop_archive_pending'))
       }
       if (this.busy || this.problem) {
-        Text(this.busy ? '正在停止并归档…' : this.problem).fontSize(13).width('100%')
+        Text(this.busy ? $r('app.string.desktop_archive_busy') : this.problem).fontSize(13).width('100%')
           .fontColor(this.busy ? $r('sys.color.font_secondary') : $r('sys.color.warning'))
       }
       Row({ space: 8 }) {
-        Button('取消', { buttonStyle: ButtonStyleMode.TEXTUAL }).key('desktopArchiveCancel')
+        Button($r('app.string.desktop_common_cancel'), { buttonStyle: ButtonStyleMode.TEXTUAL }).key('desktopArchiveCancel')
           .enabled(!this.busy).onClick(this.onClose)
-        Button('停止并归档', { buttonStyle: ButtonStyleMode.NORMAL, role: ButtonRole.ERROR })
+        Button($r('app.string.desktop_archive_confirm'), { buttonStyle: ButtonStyleMode.NORMAL, role: ButtonRole.ERROR })
           .key('desktopArchiveConfirm').enabled(!this.busy).onClick(this.onConfirm)
       }.width('100%').justifyContent(FlexAlign.End)
     }.padding(22).width('100%').alignItems(HorizontalAlign.Start)
