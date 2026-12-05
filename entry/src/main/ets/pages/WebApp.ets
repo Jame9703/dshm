@@ -4189,6 +4189,11 @@ const TABLET_STARTUP_REVEALED_BG: string = '#59' + SPLASH_BG.substring(1);
 struct WebApp {
   @LocalStorageProp('dshStartupMainWindow') private startupMainWindow: boolean = false;
   @LocalStorageLink('dshDesktopWebHandoff') private desktopWebHandoff: string = '';
+  /**
+   * 本次 WebUI 是不是由原生工作台带交接切进来的（交接会被 openDesktopWorkspaceSession 消费后清空，
+   * 所以单独留一个页面态给返回入口用；冷启直接进 Web 时为 false）。
+   */
+  @State private webCameFromNative: boolean = false;
   @LocalStorageLink('dshDesktopNativeHandoff') private desktopNativeHandoff: string = '';
   private desktopWebDocument: number = 0;
   private desktopWorkspaceSwitching: boolean = false;
@@ -5925,6 +5930,8 @@ struct WebApp {
     }
     const document = this.desktopWebDocument;
     if (!this.currentDesktopWebDocument(target.host, document)) { return; }
+    // 交接说明本次是从原生工作台进来的：记在页面态上，供左下角「返回原生工作台」入口使用。
+    this.webCameFromNative = true;
     this.desktopWebHandoff = '';
     const open = (): void => { this.openDesktopWorkspaceDestination(target, document); };
     const afterDraft = (): void => {
@@ -9265,10 +9272,46 @@ struct WebApp {
         })
       }
 
+      /*
+       * 从原生工作台切到 WebUI 的返回入口（2026-12-06）。
+       *
+       * 背景：官方 WebUI 全窗形态没有原生顶栏，WebApp 自己的三点菜单里那条
+       * 「返回原生工作台」入口在桌面壳下根本不可达 —— 用户切进 WebUI 后**只能**
+       * force-stop 重启才能回原生，交接因此变成单程票。这里给一条常驻的玻璃胶囊：
+       * 只在「本次是从原生带交接进来」时出现（dshDesktopWebHandoff 非空），点击走
+       * openDesktopWorkspace()，把 DOM 草稿读回去再切页，交接闭环。
+       * 背景色刻意用半透明黑 + 白字，不跟随明暗，避免在任意网页底色上失去对比度。
+       */
+      if (this.webCameFromNative && this.desktopForced) {
+        Column() {
+          Row({ space: 6 }) {
+            SymbolGlyph($r('sys.symbol.arrow_left'))
+              .fontSize(13)
+              .fontColor([$r('sys.color.font_on_primary')])
+            Text($r('app.string.desktop_back_to_native'))
+              .fontSize(12)
+              .fontColor($r('sys.color.font_on_primary'))
+          }
+          .padding({ left: 12, right: 14, top: 7, bottom: 7 })
+          .borderRadius(15)
+          .backgroundColor('#99000000')
+          .onClick(() => {
+            this.openDesktopWorkspace();
+          })
+          .key('desktopBackToNative')
+        }
+        .width('100%')
+        .height('100%')
+        .justifyContent(FlexAlign.End)
+        .alignItems(HorizontalAlign.Start)
+        .padding({ left: 12, bottom: 12 })
+        .hitTestBehavior(HitTestMode.Transparent)
+      }
+
       // 错误覆盖层（ERROR）：盖在 Web 之上，保留重试入口
       if (this.phase === WebPhase.ERROR) {
         Column({ space: 14 }) {
-          Text('无法连接本地核心')
+          Text($r('app.string.desktop_web_error_connect_title'))
             .fontSize(Fs.TITLE_M)
             .fontWeight(FontWeight.Bold)
             .fontColor($r('sys.color.font_primary'))
@@ -9276,7 +9319,7 @@ struct WebApp {
             .fontSize(Fs.CAPTION)
             .fontColor($r('sys.color.font_tertiary'))
             .textAlign(TextAlign.Center)
-          Button('重试')
+          Button($r('app.string.desktop_web_error_retry'))
             .onClick(() => {
               this.retry();
             })

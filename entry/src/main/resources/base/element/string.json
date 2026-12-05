@@ -1784,6 +1784,9 @@
     { "name": "desktop_palette_no_attachments", "value": "该指令不接受附件，请先移除附件" },
     { "name": "desktop_team_host_unreachable", "value": "宿主暂不可连接" },
     { "name": "desktop_team_save_unconfirmed", "value": "无法确认智能体团队协作设置已保存，请重试：%s" },
-    { "name": "desktop_team_dialog_open_failed", "value": "无法打开团队协作确认" }
+    { "name": "desktop_team_dialog_open_failed", "value": "无法打开团队协作确认" },
+    { "name": "desktop_back_to_native", "value": "返回原生工作台" },
+    { "name": "desktop_web_error_connect_title", "value": "无法连接本地核心" },
+    { "name": "desktop_web_error_retry", "value": "重试" }
   ]
 }

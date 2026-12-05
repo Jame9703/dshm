@@ -1245,6 +1245,22 @@ struct DesktopWorkspace {
       const previousHost = this.composerDraftHost;
       this.composerDraftStore?.flush();
       this.composerDraftHost = host;
+      /*
+       * 宿主就绪后再补读一次草稿（2026-12-06 真机修）。
+       *
+       * 页面刚重建时宿主地址还没定，readDraft() 里的 composerDraftHost 判空会让
+       * selectSession 拿到空草稿并把它画到输入框；从 WebUI 切回原生正是这条路径
+       * （updateGroups 里先选会话、后才有 host），现象是输入框空着而草稿库其实有字。
+       * 这里只在「当前草稿为空、库里非空」时补读，用户已经打进去的字一律不覆盖。
+       */
+      if (host && this.sessionId) {
+        const kept = this.readDraft(this.sessionId);
+        const current = this.draft;
+        if (current.text.length === 0 && current.references.length === 0 &&
+          (kept.text.length > 0 || kept.references.length > 0)) {
+          this.draft = kept;
+        }
+      }
       if (previousHost) {
         // Seeds are the buffer used only before a host owns the session. Leaving
         // a real host discards them so nothing typed under that host is ever
@@ -2950,9 +2966,18 @@ struct DesktopWorkspace {
     }
     if (selection !== undefined) {
       if (returned?.draft !== undefined && selection.sessionId) {
-        // WebUI 输入框里的文字：先落进该会话的草稿库，再由 selectSession 读回输入框。
+        /*
+         * WebUI 输入框里的文字：先落进该会话的草稿库，再由 selectSession 读回输入框。
+         *
+         * 【草稿库的键必须和原生一致（2026-12-06 真机修）】WebUI 给的是裸 uuid，
+         * 原生的会话 id 带 session- 前缀（见 resolveSessionId 的注释），而草稿库
+         * 按会话 id 精确取键。直接拿 selection.sessionId 去写会写进 "裸 uuid" 那一格，
+         * 原生按 "session-…" 去读就永远读不到 —— 现象是从 WebUI 切回原生后
+         * 输入框是空的（提示还停在「已恢复上次草稿」的旧状态）。
+         */
+        const draftSession = this.resolveSessionId(selection.sessionId);
         const webDraft: DesktopComposerDraft = { text: returned.draft, references: [] };
-        this.draftStore().write(returned.host, selection.sessionId, webDraft);
+        this.draftStore().write(returned.host, draftSession, webDraft);
       }
       this.restoreWebSelection(selection);
     } else if (this.archivedIds.has(this.sessionId) || (this.selectedSubagent === undefined &&
