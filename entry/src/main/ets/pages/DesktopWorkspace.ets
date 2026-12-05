@@ -8863,7 +8863,8 @@ struct DesktopWorkspace {
         onOpen: (id: string): void => { this.openSearchResult(id); },
         onRestore: (id: string): void => { this.restoreSession(id); } })
     } else {
-      List({ space: 2 }) {
+      // WebUI 的会话行间距 6 设备像素（行高 62、节距 68），原生原先 2vp（4 像素）。
+      List({ space: 3 }) {
         if (this.ready && this.sidebarGrouping === DesktopSessionGrouping.FLAT) {
           LazyForEach(this.flatSessions, (row: DesktopFlatSessionRow): void => {
             ListItem() { this.SessionRow('', 0, row.session, row.archived) }

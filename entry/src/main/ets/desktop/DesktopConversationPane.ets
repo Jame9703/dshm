@@ -4142,7 +4142,8 @@ export struct DesktopConversationPane {
   @Builder
   private ConversationContents() {
     Column() {
-      Row({ space: this.compactHeader ? 4 : 8 }) {
+      // WebUI 的标题行簇（ConversationRoot.module.css 的 .titleCluster）gap 是 10px，原生原先 8。
+      Row({ space: this.compactHeader ? 4 : 10 }) {
         if (this.snapshot?.subagent !== undefined) {
           Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
             Row({ space: 4 }) {
