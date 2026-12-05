@@ -48,7 +48,10 @@ export async function desktopCreatorAvailability(host: DesktopHostActions): Prom
 }
 
 export function desktopAgentPresetName(id: string, name?: string): ResourceStr {
-  if (name !== undefined) { return name; }
+  // 宿主会把这些内置预设的 name 原样回成 id（如 "standard"），屏上就成了未本地化的裸 id；
+  // 随包 WebUI 对内置预设一律走自己的文案表（display.ts 的 presetStandardName 等），
+  // 所以 name 与 id 相同时也按内置表取名，只有真正的自定义名字才直接显示。
+  if (name !== undefined && name !== id) { return name; }
   switch (id) {
     case 'standard': return $r('app.string.desktop_agent_preset_standard');
     case 'ptc': return $r('app.string.desktop_agent_preset_ptc');
@@ -59,7 +62,7 @@ export function desktopAgentPresetName(id: string, name?: string): ResourceStr {
 }
 
 function displayDescription(choice: DesktopAgentPresetChoice): ResourceStr {
-  if (choice.name === undefined) {
+  if (choice.name === undefined || choice.name === choice.id) {
     switch (choice.id) {
       case 'standard': return $r('app.string.desktop_agent_preset_standard_description');
       case 'ptc': return $r('app.string.desktop_agent_preset_ptc_description');
@@ -118,7 +121,9 @@ export struct DesktopAgentPresetPicker {
   private currentName(): ResourceStr {
     const id = this.currentId();
     const choice = this.choices.find((row: DesktopAgentPresetChoice): boolean => row.id === id);
-    return choice === undefined ? id : desktopAgentPresetName(choice.id, choice.name);
+    // 只读投影（非 editable）不会加载候选表，choices 为空时这里曾直接回 id，
+    // 于是内置预设显示成裸 "standard"；内置 id 应当同样走本地化表。
+    return desktopAgentPresetName(id, choice?.name);
   }
 
   private available(): DesktopAgentPresetChoice[] {

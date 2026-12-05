@@ -4026,8 +4026,11 @@ export struct DesktopConversationPane {
               if (child !== undefined) { this.onSubagentParent(child); }
             })
         }
-        Column({ space: 2 }) {
-          Text(this.title).fontSize(15).fontWeight(FontWeight.Medium)
+        // 随包 WebUI 的标题行只有一行 14/20 的会话面包屑（工作区名不进标题行，靠侧栏分组表达），
+        // 行高 30；原生此前把工作区名放在第二行，整行被撑到 50。改成单行后头部 40，
+        // 与 WebUI 的 10 上边距 + 30 行 + 10 下边距对齐。
+        Row() {
+          Text(this.title).fontSize(14).fontWeight(FontWeight.Medium).lineHeight(20)
             .fontColor($r('sys.color.font_primary')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
             .key('desktopConversationTitleMenu').id(this.composerFocusId + '-title')
             .focusable(this.sessionTitleActions.length > 0 || this.hasSessionOpenInApp()).tabIndex(0).focusOnTouch(false)
@@ -4041,12 +4044,8 @@ export struct DesktopConversationPane {
               }))
             .bindContextMenu(this.sessionTitleContextOwner !== '', this.SessionTitleContextMenu(),
               this.sessionTitleContextOptions())
-          if (this.workspaceTitle !== '') {
-            Text(this.workspaceTitle).fontSize(12).fontColor($r('sys.color.font_secondary'))
-              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-          }
         }
-        .alignItems(HorizontalAlign.Start).layoutWeight(1)
+        .alignItems(VerticalAlign.Center).layoutWeight(1)
         if (this.showAgentPreset()) {
           DesktopAgentPresetPicker({ host: this.host, sessionId: this.snapshot?.sessionId ?? '',
             presetId: this.agentPresetId(), editable: this.canSelectAgentPreset(), developerTools: this.developerTools })
@@ -4113,7 +4112,7 @@ export struct DesktopConversationPane {
           .accessibilityText(this.sessionMenuCopy.more).enabled(this.snapshot?.loading === false)
           .bindMenu(this.sessionMenu(), desktopMenuOptions(Placement.BottomRight))
       }
-      .width('100%').height(50).padding({ left: this.compactHeader ? 8 : 20, right: this.compactHeader ? 8 : 16 })
+      .width('100%').height(40).padding({ left: this.compactHeader ? 8 : 20, right: this.compactHeader ? 8 : 16 })
       .onAreaChange((_, area: Area): void => {
         this.paneWidth = Number(area.width);
         this.compactHeader = this.paneWidth < 500;
