@@ -228,6 +228,7 @@ import type { DesktopShortcutKey, DesktopShortcutRow } from '../desktop/DesktopS
 import { DesktopShortcutChordTracker } from '../desktop/DesktopShortcutChordTracker';
 import { desktopFontSizeStep } from '../desktop/DesktopFontShortcutKey';
 import { DESKTOP_LANGUAGE_PREFERENCE_KEY, desktopLanguageResolved } from '../desktop/DesktopLanguagePreferenceModel';
+import { applyDesktopAppLanguage, writeDesktopAppLanguage } from '../desktop/DesktopAppLanguage';
 import type { WorkspaceBrowserFacade } from '../view/WorkspaceBrowser';
 import type { FileTreeFacade } from '../view/FileTreePane';
 import { RightbarShell } from '../view/shell/RightbarShell';
@@ -424,6 +425,7 @@ export struct IndexContent {
   private readonly shortcutChordTracker: DesktopShortcutChordTracker = new DesktopShortcutChordTracker();
   /** 同一条双键只执行一次：轨迹器保证取键幂等，消费幂等由这里守。 */
   private deliveredChordEvent: string = '';
+  private appliedAppLanguage: string = '';
   private settingsChordWindow?: window.Window;
   private readonly settingsChordWindowEvent = (event: window.WindowEventType): void => {
     if (event === window.WindowEventType.WINDOW_HIDDEN || event === window.WindowEventType.WINDOW_INACTIVE) {
@@ -983,6 +985,7 @@ export struct IndexContent {
       // 断连后 Host 设置没了，但**本机偏好仍然有效**（它本来就与 Host 无关）
       this.hostSettings = [];
       this.settings = this.localSettings;
+      this.applyAppLanguage();
       this.hosts = [];
       this.commands = [];
       this.references = [];
@@ -1001,6 +1004,7 @@ export struct IndexContent {
     this.credentials = s.credentials;
     this.hostSettings = s.settings;
     this.settings = mergeSettingsGroups(this.hostSettings, this.localSettings);
+    this.applyAppLanguage();
     this.piAiProviders = s.piAiProviders;
     this.piAiProtocols = s.piAiProtocols;
     this.piAiReasoningLevels = s.piAiReasoningLevels;
@@ -1074,6 +1078,34 @@ export struct IndexContent {
    * 两条路径的处置完全不同（Host 项可以写、本机项没有上游写路径），
    * 所以必须先分清，而不是一律当 Host 项去写（那会对不存在的命名空间发起 RPC）。
    */
+  /**
+   * 把界面语言刷到应用资源层：原生文案大多走 `$r('app.string.*')`，而 $r 只认
+   * 系统/应用资源配置，不认宿主 `locale.preference`。用户在这里切了语言，
+   * 就用 `ApplicationContext.setLanguage` 把应用级语言对齐，让 nav/用量卡等
+   * 跟随包内 zh/base 与 en_US 资源解析（未覆盖的语言回落到 base 中文）。
+   * 只在语言变化时调用，避免每次快照都打一次系统配置。
+   */
+  private applyAppLanguage(): void {
+    /*
+     * 只认显式的 `locale.preference`：宿主快照还没带上语言行时，`desktopShortcutLocale()`
+     * 会按系统语言推出 zh，若据此写回就会把用户选的 en 覆盖掉（真机实测出现
+     * en→zh→en 的来回跳，最终仍按 zh 渲染）。缺失或 `system` 时不动应用语言。
+     */
+    const item: SettingItem | undefined = this.settingItemOf(DESKTOP_LANGUAGE_PREFERENCE_KEY);
+    const raw: string = item === undefined ? '' : item.textValue;
+    if (raw.length === 0) {
+      return;
+    }
+    const locale: string = raw === 'system' ? 'default' : raw;
+    if (locale === this.appliedAppLanguage) {
+      return;
+    }
+    this.appliedAppLanguage = locale;
+    const context: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
+    writeDesktopAppLanguage(context, locale);
+    applyDesktopAppLanguage(context, locale);
+  }
+
   private settingItemOf(key: string): SettingItem | undefined {
     for (let i = 0; i < this.settings.length; i++) {
       const items: SettingItem[] = this.settings[i].items;
@@ -1158,6 +1190,7 @@ export struct IndexContent {
     // 当前值来自能力层（它从 preferences 读出后发布到 AppStorage）。
     this.localSettings = this.localPreferenceGroup();
     this.settings = this.localSettings;
+    this.applyAppLanguage();
     this.updateHosts();
     this.recomputeDerived();
     this.applySize(initialWidthVp(), initialHeightVp());
@@ -1242,6 +1275,7 @@ export struct IndexContent {
     AppStorage.setOrCreate<boolean>('dshThemeApplied', applied);
     this.localSettings = this.localPreferenceGroup();
     this.settings = mergeSettingsGroups(this.hostSettings, this.localSettings);
+    this.applyAppLanguage();
     if (!saved || !applied) {
       this.noteSettingWrite(LOCAL_THEME_KEY, !saved
         ? '主题已切换，但**没能保存**：下次启动会回到上次的值。'

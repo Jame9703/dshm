@@ -41,6 +41,7 @@ import { process } from '@kit.ArkTS';
 import { http } from '@kit.NetworkKit';
 import fs from '@ohos.file.fs';
 
+import { applyDesktopAppLanguage, readDesktopAppLanguage } from '../desktop/DesktopAppLanguage';
 import { CoreStore, DshHost, NodeRuntime, probeNativeBindings, resolveHostDataDir, resolveHostModulePaths } from 'hostruntime';
 import { matchesBundledIdentity, parseArchiveName, preverifyBundledCore } from 'hostruntime';
 import type { BundledCoreVerification, HostModulePaths, HostStartResult, OpResult } from 'hostruntime';
@@ -820,6 +821,15 @@ export default class EntryAbility extends UIAbility {
      * 【为什么是第一行】这里是"能力入口"，之后的每一段都要相对它计时；
      * 埋点自身只做一次 mkdir + 一次拼路径，失败静默，不会影响启动。
      */
+    /*
+     * 界面语言必须早于任何页面构建：资源解析只看应用配置，而语言偏好存在端侧
+     * preferences（用户在设置里切过语言才会有值）。放在 S0 之前，避免首帧按系统
+     * 语言渲染后再被 setLanguage 改出「半中文半英文」。
+     */
+    const savedAppLanguage: string = readDesktopAppLanguage(this.context);
+    if (savedAppLanguage.length > 0) {
+      applyDesktopAppLanguage(this.context, savedAppLanguage);
+    }
     startupMarks.init(this.context.filesDir);
     startupMarks.mark('S0', StartupPhase.PROCESS, 'onCreate_enter',
       `kind=${launchParam.launchReason}`);

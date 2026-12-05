@@ -42,7 +42,7 @@ export struct SettingsUsage {
   }
 
   @Builder
-  private usageRow(label: string, value: number) {
+  private usageRow(label: Resource, value: number) {
     Row() {
       Text(label)
         .fontSize(Fs.BODY)
@@ -59,27 +59,27 @@ export struct SettingsUsage {
   build() {
     Column({ space: Sp.XS }) {
       Row() {
-        Text('用量统计')
+        Text($r('app.string.desktop_usage_title'))
           .fontSize(Fs.BODY)
           .fontWeight(FontWeight.Medium)
           .fontColor($r('sys.color.font_primary'))
         Blank()
-        Text('刷新')
+        Text($r('app.string.desktop_usage_refresh'))
           .fontSize(Fs.CAPTION)
           .fontColor($r('sys.color.brand'))
           .onClick((): void => this.load())
       }
       .width('100%')
 
-      Text('与桌面卡片同一数据源：模型账户的 token 用量（今天 / 近5小时 / 近7天 / 近30天）')
+      Text($r('app.string.desktop_usage_description'))
         .fontSize(Fs.CAPTION)
         .fontColor($r('sys.color.font_tertiary'))
         .width('100%')
 
-      this.usageRow('今天', this.state.usage.today)
-      this.usageRow('近 5 小时', this.state.usage.last5h)
-      this.usageRow('近 7 天', this.state.usage.last7d)
-      this.usageRow('近 30 天', this.state.usage.last30d)
+      this.usageRow($r('app.string.desktop_usage_today'), this.state.usage.today)
+      this.usageRow($r('app.string.desktop_usage_last5h'), this.state.usage.last5h)
+      this.usageRow($r('app.string.desktop_usage_last7d'), this.state.usage.last7d)
+      this.usageRow($r('app.string.desktop_usage_last30d'), this.state.usage.last30d)
     }
     .width('100%')
     .padding({ left: Sp.M, right: Sp.M, top: Sp.S, bottom: Sp.S })
