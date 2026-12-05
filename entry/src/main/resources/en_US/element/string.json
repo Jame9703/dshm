@@ -461,7 +461,7 @@
     },
     {
       "name": "desktop_web_switch_draft_message",
-      "value": "Drafts do not carry over to WebUI. You can resume saved drafts in ArkUI. Unsaved changes may be lost, and you may need to attach files again."
+      "value": "Text in the input box carries over to WebUI. References, attachments, and pending sends do not."
     },
     {
       "name": "desktop_web_switch_draft_pending",

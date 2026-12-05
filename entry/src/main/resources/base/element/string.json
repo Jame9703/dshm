@@ -481,7 +481,7 @@
     },
     {
       "name": "desktop_web_switch_draft_message",
-      "value": "草稿不会带入 WebUI。已保存的草稿可回原生工作台继续。未保存的内容可能丢失，附件可能需要重新添加。"
+      "value": "输入框里的文字会一起带进 WebUI；引用、附件和仍在等待的发送不会保留。"
     },
     {
       "name": "desktop_web_switch_draft_pending",

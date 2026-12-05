@@ -1,4 +1,4 @@
-import { getArray, getBoolean, getField, getRecord, getString, parseJson } from 'connection';
+import { getArray, getBoolean, getField, getNumber, getRecord, getString, parseJson } from 'connection';
 
 export interface DesktopHandoffSubagent {
   parentSessionId: string;
@@ -72,6 +72,8 @@ export interface DesktopWebDestination {
   workspaceId: string;
   action: string;
   bundle: string;
+  /** 输入框里已提交的文字；切换后由 WebUI 恢复成该会话的草稿。 */
+  draft?: string;
   terminalShell?: string;
   plugin?: DesktopPluginLocation;
   cordis?: DesktopCordisWebLocation;
@@ -85,6 +87,8 @@ export interface DesktopNativeDestination {
   sessionId: string;
   parentId: string;
   mode: string;
+  /** WebUI 输入框里的文字；回到原生后落进该会话的草稿库。 */
+  draft?: string;
   terminalShell?: string;
   plugin?: DesktopPluginLocation;
   cordis?: DesktopCordisNativeLocation;
@@ -136,6 +140,10 @@ export interface DesktopWebContext {
   appearance: string;
   destination?: DesktopNativeDestination;
   hasDraft?: boolean;
+  /** WebUI 当前会话输入框里的文字（可带回原生）。 */
+  draft?: string;
+  /** 该草稿里的引用条数；引用无法跨端还原，据此决定是否需要提示。 */
+  draftReferences?: number;
 }
 
 function readPluginLocation(value?: Object): DesktopPluginLocation | undefined {
@@ -177,6 +185,12 @@ function readHandoffAncestors(values: Object[] | undefined, childId: string, par
   return ancestors;
 }
 
+const HANDOFF_DRAFT_LIMIT: number = 200000;
+
+function readHandoffDraft(value: string | undefined): string | undefined {
+  return value !== undefined && value.trim().length > 0 && value.length <= HANDOFF_DRAFT_LIMIT ? value : undefined;
+}
+
 export function readDesktopWebDestination(value: string): DesktopWebDestination | undefined {
   if (!value) { return undefined; }
   const raw = parseJson(value);
@@ -185,6 +199,8 @@ export function readDesktopWebDestination(value: string): DesktopWebDestination 
   const destination: DesktopWebDestination = { host: host, sessionId: getString(raw, 'sessionId') ?? '',
     workspaceId: getString(raw, 'workspaceId') ?? '', action: getString(raw, 'action') ?? '',
     bundle: getString(raw, 'bundle') ?? '' };
+  const draft = readHandoffDraft(getString(raw, 'draft'));
+  if (draft !== undefined) { destination.draft = draft; }
   const terminalShell = desktopTerminalShellHint(getString(raw, 'terminalShell'));
   if (terminalShell !== undefined) { destination.terminalShell = terminalShell; }
   const plugin = readPluginLocation(getRecord(raw, 'plugin'));
@@ -228,6 +244,8 @@ export function readDesktopNativeDestination(value: string): DesktopNativeDestin
   if (!host || sessionId === undefined) { return undefined; }
   const destination: DesktopNativeDestination = { host: host, sessionId: sessionId,
     parentId: getString(raw, 'parentId') ?? '', mode: getString(raw, 'mode') ?? '' };
+  const draft = readHandoffDraft(getString(raw, 'draft'));
+  if (draft !== undefined) { destination.draft = draft; }
   const terminalShell = desktopTerminalShellHint(getString(raw, 'terminalShell'));
   if (terminalShell !== undefined) { destination.terminalShell = terminalShell; }
   const plugin = readPluginLocation(getRecord(raw, 'plugin'));
@@ -255,13 +273,18 @@ export function readDesktopWebContext(value: string, host: string): DesktopWebCo
   const raw = typeof decoded === 'string' ? parseJson(decoded) : decoded;
   const draftFlag = getField(raw, 'hasDraft');
   const hasDraft = typeof draftFlag === 'boolean' ? draftFlag : undefined;
+  const draft = readHandoffDraft(getString(raw, 'draft'));
+  const referenceCount = getNumber(raw, 'draftReferences');
+  const draftReferences = referenceCount !== undefined && Number.isSafeInteger(referenceCount) && referenceCount >= 0 ?
+    referenceCount : undefined;
   const preference = getString(raw, 'appearance');
   const appearance = preference === 'light' || preference === 'dark' ? preference : 'system';
   const plugin = readPluginLocation(getRecord(raw, 'plugin'));
   const cordis = readCordisLocation(getRecord(raw, 'cordis'));
   const settings = desktopNativeSettingsSection(getString(raw, 'settings') ?? '');
   const schedule = readScheduleLocation(getRecord(raw, 'schedule'));
-  const fallback: DesktopWebContext = { appearance: appearance, hasDraft: hasDraft };
+  const fallback: DesktopWebContext = { appearance: appearance, hasDraft: hasDraft, draft: draft,
+    draftReferences: draftReferences };
   const terminalShell = desktopTerminalShellHint(getString(raw, 'terminalShell'));
   if (plugin !== undefined || cordis !== undefined || settings || schedule !== undefined || terminalShell !== undefined) {
     fallback.destination = { host: host, sessionId: '', parentId: '', mode: '', plugin: plugin, cordis: cordis,
@@ -277,6 +300,7 @@ export function readDesktopWebContext(value: string, host: string): DesktopWebCo
     return fallback;
   }
   const destination: DesktopNativeDestination = { host: host, sessionId: sessionId, parentId: '', mode: '' };
+  if (draft !== undefined) { destination.draft = draft; }
   if (terminalShell !== undefined) { destination.terminalShell = terminalShell; }
   if (child !== undefined) {
     const address = readHandoffSubagent(child, sessionId);
@@ -290,7 +314,8 @@ export function readDesktopWebContext(value: string, host: string): DesktopWebCo
   if (cordis !== undefined) { destination.cordis = cordis; }
   if (settings) { destination.settings = settings; }
   if (schedule !== undefined) { destination.schedule = schedule; }
-  return { appearance: appearance, destination: destination, hasDraft: hasDraft };
+  return { appearance: appearance, destination: destination, hasDraft: hasDraft, draft: draft,
+    draftReferences: draftReferences };
 }
 
 export function buildDesktopWebContextScript(page: string): string {
@@ -360,8 +385,20 @@ export function buildDesktopWebContextScript(page: string): string {
     "         !!input.querySelector('[data-composer-chip],[data-composer-quote],[data-composer-text-ref]'))) return true;\n" +
     "    return visible(input) && hasAttachment(seat);\n" +
     "  });\n" +
+    "  var draft, draftReferences;\n" +
+    "  try {\n" +
+    "    if (selection?.sessionId) {\n" +
+    "      var stored = JSON.parse(localStorage.getItem('dsh.conversation.' + selection.sessionId) || 'null');\n" +
+    "      var saved = stored && stored.draft;\n" +
+    "      if (typeof saved === 'string') draft = saved;\n" +
+    "      else if (saved && typeof saved.text === 'string') {\n" +
+    "        draft = saved.text;\n" +
+    "        draftReferences = Array.isArray(saved.references) ? saved.references.length : 0;\n" +
+    "      }\n" +
+    "    }\n" +
+    "  } catch (_) {}\n" +
     "  return JSON.stringify({ appearance: document.documentElement.getAttribute('data-ds-theme-source'), " +
-    "hasDraft, selection, plugin, cordis, ancestors, settings, schedule, terminalShell });\n" +
+    "hasDraft, draft, draftReferences, selection, plugin, cordis, ancestors, settings, schedule, terminalShell });\n" +
     "})()";
 }
 
@@ -461,6 +498,42 @@ export function buildDesktopSettingsViewScript(section: string): string {
   })()`;
 }
 
+export function buildDesktopWorkspaceSessionCheckScript(target: DesktopWebDestination): string {
+  return `(function () {
+    var id = ${JSON.stringify(target.sessionId)};
+    var child = ${target.subagent === undefined ? 'null' : JSON.stringify(target.subagent)};
+    if (!id) return false;
+    try {
+      var selected = JSON.parse(localStorage.getItem('dsh.sessions.current'));
+      var address = selected?.subagentAddress;
+      return selected?.sessionId === id && (!child ||
+        (address?.parentSessionId === child.parentSessionId && address.childSessionId === id &&
+         address.mode === child.mode));
+    } catch (_) { return false; }
+  })()`;
+}
+
+export function buildDesktopWorkspaceRowScript(target: DesktopWebDestination): string {
+  return `(function () {
+    var id = ${JSON.stringify(target.sessionId)};
+    if (!id) return false;
+    var row = document.querySelector('[data-row-key="session:' + CSS.escape(id) + '"]');
+    if (!row) return false;
+    if (row.getAttribute('aria-selected') === 'true') return true;
+    row.click();
+    return false;
+  })()`;
+}
+
+export function buildDesktopWorkspaceDiagScript(target: DesktopWebDestination): string {
+  return `(function () {
+    var id = ${JSON.stringify(target.sessionId)};
+    var row = id ? document.querySelector('[data-row-key="session:' + CSS.escape(id) + '"]') : null;
+    if (!row) return false;
+    return row.getAttribute('aria-selected') === 'true';
+  })()`;
+}
+
 export function buildDesktopWorkspaceSessionScript(target: DesktopWebDestination): string {
   return `(function () {
     var id = ${JSON.stringify(target.sessionId)};
@@ -500,6 +573,26 @@ export function buildDesktopWorkspaceSessionScript(target: DesktopWebDestination
     if (more && more.getAttribute('aria-expanded') === 'false') more.click();
     return false;
   })()`;
+}
+
+/**
+ * 切换前把原生输入框里的文字写进 WebUI 该会话的持久草稿。
+ * WebUI 的输入框挂载时从 localStorage 的 dsh.conversation.<session> 读回草稿，
+ * 所以必须在会话打开之前写入；只带文字，引用/附件无法跨端还原。
+ */
+export function buildDesktopConversationDraftScript(sessionId: string, text: string): string {
+  if (!sessionId || !text) { return 'false'; }
+  const key = JSON.stringify('dsh.conversation.' + sessionId);
+  const value = JSON.stringify(text);
+  return '(function () { try {' +
+    ' var key = ' + key + ';' +
+    ' var raw = localStorage.getItem(key);' +
+    ' var store = null;' +
+    ' try { store = raw ? JSON.parse(raw) : null; } catch (_) { store = null; }' +
+    ' if (!store || typeof store !== "object") store = {};' +
+    ' store.draft = { text: ' + value + ', references: [] };' +
+    ' localStorage.setItem(key, JSON.stringify(store));' +
+    ' return true; } catch (_) { return false; } })()';
 }
 
 export function buildDesktopPluginDetailScript(bundle: string): string {

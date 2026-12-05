@@ -33,7 +33,9 @@
 import { DESKTOP_WORKSPACE_PAGE, desktopWorkspaceAppearance, desktopWorkspaceEnabled,
   setDesktopWorkspaceEnabled } from '../desktop/DesktopWorkspacePreference';
 import { buildDesktopCordisPanelScript, buildDesktopPluginDetailScript, buildDesktopPluginViewScript, buildDesktopScheduleViewScript,
-  buildDesktopSettingsViewScript, buildDesktopTerminalShellScript, buildDesktopWebContextScript,
+  buildDesktopConversationDraftScript, buildDesktopSettingsViewScript, buildDesktopTerminalShellScript,
+  buildDesktopWebContextScript,
+  buildDesktopWorkspaceDiagScript, buildDesktopWorkspaceRowScript, buildDesktopWorkspaceSessionCheckScript,
   buildDesktopWorkspaceSessionScript, readDesktopWebContext, readDesktopWebDestination } from '../desktop/DesktopWorkspaceHandoff';
 import type { DesktopWebContext, DesktopWebDestination } from '../desktop/DesktopWorkspaceHandoff';
 import { hilog } from '@kit.PerformanceAnalysisKit';
@@ -5924,10 +5926,17 @@ struct WebApp {
     const document = this.desktopWebDocument;
     if (!this.currentDesktopWebDocument(target.host, document)) { return; }
     this.desktopWebHandoff = '';
+    const open = (): void => { this.openDesktopWorkspaceDestination(target, document); };
+    const afterDraft = (): void => {
+      if (target.draft !== undefined && target.sessionId) {
+        this.runDesktopWorkspaceScript(buildDesktopConversationDraftScript(target.sessionId, target.draft),
+          target.host, document, (_saved: boolean): void => { open(); }, 4);
+      } else { open(); }
+    };
     if (target.terminalShell !== undefined) {
       this.runDesktopWorkspaceScript(buildDesktopTerminalShellScript(target.terminalShell), target.host, document,
-        (_saved: boolean): void => { this.openDesktopWorkspaceDestination(target, document); }, 0);
-    } else { this.openDesktopWorkspaceDestination(target, document); }
+        (_saved: boolean): void => { afterDraft(); }, 0);
+    } else { afterDraft(); }
   }
 
   private openDesktopWorkspaceDestination(target: DesktopWebDestination, document: number): void {
@@ -5958,6 +5967,7 @@ struct WebApp {
       target.host, document, (opened: boolean): void => {
         if (opened) {
           hilog.warn(DOMAIN, TAG, 'DSHM-TRACE WebUI 已打开 ArkUI 所选会话');
+          this.settleDesktopWorkspaceSession(target, document, 3);
         }
         if (opened || (target.action && target.action !== 'cordis')) {
           openAction();
@@ -5965,6 +5975,28 @@ struct WebApp {
           this.getUIContext().getPromptAction().showToast({ message: $r('app.string.desktop_experiment_open_failed') });
         }
       }, target.action && target.action !== 'cordis' ? 24 : 60);
+  }
+
+  /**
+   * WebUI 首启会自己建/切会话，可能把交接选中的会话冲掉。首绘后复核一次选择，
+   * 漂移就重选；只重试有限次数，避免和用户手动切换打架。
+   */
+  private settleDesktopWorkspaceSession(target: DesktopWebDestination, document: number, attempts: number): void {
+    if (attempts <= 0 || !target.sessionId) { return; }
+    setTimeout((): void => {
+      const alive: boolean = this.currentDesktopWebDocument(target.host, document);
+      hilog.warn(DOMAIN, TAG, 'DSHM-TRACE settle attempts=' + attempts + ' alive=' + alive);
+      if (!alive) { return; }
+      this.runDesktopWorkspaceScript(buildDesktopWorkspaceDiagScript(target), target.host, document,
+        (rowSelected: boolean): void => {
+          hilog.warn(DOMAIN, TAG, 'DSHM-TRACE settle rowBefore=' + rowSelected);
+          this.runDesktopWorkspaceScript(buildDesktopWorkspaceRowScript(target), target.host, document,
+            (selected: boolean): void => {
+              hilog.warn(DOMAIN, TAG, 'DSHM-TRACE settle row=' + selected);
+              if (!selected) { this.settleDesktopWorkspaceSession(target, document, attempts - 1); }
+            }, 1);
+        }, 1);
+    }, 700);
   }
 
   private currentDesktopWebDocument(host: string, document: number): boolean {
@@ -7867,7 +7899,10 @@ struct WebApp {
       if (ready && snapshot.hasDraft === undefined) {
         throw new Error('WebUI 状态已变更');
       }
-      if (snapshot.hasDraft) {
+      // 文字草稿会带回原生工作台；引用/附件无法还原时才提示。
+      const draftBlocked = (snapshot.draftReferences ?? 0) > 0 ||
+        (snapshot.hasDraft === true && (snapshot.draft === undefined || snapshot.draft.trim().length === 0));
+      if (draftBlocked) {
         try {
           const result = await ui.getPromptAction().showDialog({
             title: $r('app.string.desktop_web_draft_title'),

@@ -2920,6 +2920,11 @@ struct DesktopWorkspace {
       this.groups.push(ungrouped);
     }
     if (selection !== undefined) {
+      if (returned?.draft !== undefined && selection.sessionId) {
+        // WebUI 输入框里的文字：先落进该会话的草稿库，再由 selectSession 读回输入框。
+        const webDraft: DesktopComposerDraft = { text: returned.draft, references: [] };
+        this.draftStore().write(returned.host, selection.sessionId, webDraft);
+      }
       this.restoreWebSelection(selection);
     } else if (this.archivedIds.has(this.sessionId) || (this.selectedSubagent === undefined &&
       !sessions.some((session: SessionListItem): boolean => session.id === this.sessionId))) {
@@ -7817,8 +7822,12 @@ struct DesktopWorkspace {
     const visibleSession = this.workbenchSessionId();
     const visibleDraft = this.workbenchDraft(visibleSession);
     const waitingSend = this.draftSend.phase() === DesktopDraftSendPhase.Waiting;
-    if (visibleDraft.text.length > 0 || visibleDraft.references.length > 0 ||
-      this.draftSendAttachments(visibleSession).length > 0 || waitingSend) {
+    // 文字草稿会随交接一起带进 WebUI；只有引用、附件、待发送这类无法跨端还原的内容才需要确认。
+    const carriesDraft = !leaveExperiment && session.length > 0 && session === visibleSession &&
+      visibleDraft.text.length > 0 && visibleDraft.text.length <= 200000;
+    if (visibleDraft.references.length > 0 ||
+      this.draftSendAttachments(visibleSession).length > 0 || waitingSend ||
+      (visibleDraft.text.length > 0 && !carriesDraft)) {
       this.webSwitchConfirming = true;
       try {
         let message = this.accessibilityLabel($r('app.string.desktop_web_switch_draft_message'));
@@ -7854,6 +7863,7 @@ struct DesktopWorkspace {
       bundle: plugin?.kind === 'package' ? plugin.name : '', plugin: plugin, cordis: cordis, settings: settings,
       schedule: schedule, terminalShell: terminalShell
     };
+    if (carriesDraft) { target.draft = visibleDraft.text; }
     const subagent = child ?? this.subagentAddresses.get(sessionId) ??
       (sessionId === this.sessionId ? this.selectedSubagent : undefined);
     if (subagent !== undefined && subagent.id === sessionId && subagent.mode !== 'external') {
