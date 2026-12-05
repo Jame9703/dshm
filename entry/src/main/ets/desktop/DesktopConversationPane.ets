@@ -856,7 +856,17 @@ export struct DesktopConversationPane {
     if (!this.canShowSessionPanel()) { return; }
     if (this.sessionPanelLayout.dockable) {
       this.closeSessionPanelOverlay(false);
-      this.sessionPanelPinned = !this.sessionPanelPinned;
+      // WebUI 的会话面板用 160ms cubic-bezier(0.4, 0, 0.2, 1) 进出（SessionPanel.module.css 的
+      // dsh-session-panel-enter / -exit），这里用同一时长与缓动过渡面板宽度。
+      const flip = (): void => {
+        this.sessionPanelPinned = !this.sessionPanelPinned;
+        this.updateConversationWidth();
+      };
+      try {
+        this.getUIContext().animateTo({ duration: 160, curve: curves.cubicBezierCurve(0.4, 0, 0.2, 1) }, flip);
+      } catch (_) {
+        flip();
+      }
       const context = this.getUIContext().getHostContext();
       if (context !== undefined) { saveDesktopSessionPanelPinned(context, this.sessionPanelPinned); }
       this.updateConversationWidth();

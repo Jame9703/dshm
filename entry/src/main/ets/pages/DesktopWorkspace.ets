@@ -6371,9 +6371,18 @@ struct DesktopWorkspace {
   }
 
   private toggleRightDock(): void {
-    const next = desktopDockPresentation(this.rightDock, this.rightDock.focus, !this.rightDock.expanded, false);
-    this.setDock(next.expanded && next.panes[next.focus]?.tabs.length === 0 ?
-      this.dockWithGuide(next, next.focus) : next);
+    // WebUI 的右侧坞用 transform 过渡：var(--ds-transition-duration-slow) 0.3s 配
+    // var(--ds-ease-in-out) cubic-bezier(0.4, 0, 0.2, 1)（SidebarRight.module.css）。
+    const apply = (): void => {
+      const next = desktopDockPresentation(this.rightDock, this.rightDock.focus, !this.rightDock.expanded, false);
+      this.setDock(next.expanded && next.panes[next.focus]?.tabs.length === 0 ?
+        this.dockWithGuide(next, next.focus) : next);
+    };
+    try {
+      this.getUIContext().animateTo({ duration: 300, curve: curves.cubicBezierCurve(0.4, 0, 0.2, 1) }, apply);
+    } catch (_) {
+      apply();
+    }
   }
 
   private toggleDockFullscreen(pane: number = this.rightDock.focus): void {
