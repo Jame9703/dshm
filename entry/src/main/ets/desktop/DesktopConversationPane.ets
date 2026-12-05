@@ -4094,7 +4094,7 @@ export struct DesktopConversationPane {
                 Text(this.subagentParentTitle()).fontSize(13).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
               }
             }
-          }.key('desktopSubagentParent').height(34).constraintSize({ maxWidth: 140 }).focusOnTouch(false)
+          }.key('desktopSubagentParent').height(28).constraintSize({ maxWidth: 140 }).focusOnTouch(false)
             .accessibilityText(desktopConversationTemplate(this.conversationCopy.backToParent,
               this.subagentParentTitle())).onClick((): void => {
               const child = this.snapshot?.subagent;
@@ -4126,15 +4126,17 @@ export struct DesktopConversationPane {
             presetId: this.agentPresetId(), editable: this.canSelectAgentPreset(), developerTools: this.developerTools })
             .constraintSize({ maxWidth: this.compactHeader ? 85 : 180 })
         }
+        // WebUI 头部右侧的工具按钮在 40 高的标题行里是 28（ConversationSession 的 headerUtilities
+        // 插槽与 contextMenu.button 实测 54 设备像素 ≈ 28vp）；原生原先一律 34，比 WebUI 大一号。
         if (this.embedded) {
           Button(this.conversationCopy.mainArea, { buttonStyle: ButtonStyleMode.TEXTUAL })
-            .fontSize(12).height(34).focusOnTouch(false)
+            .fontSize(12).height(28).focusOnTouch(false)
             .key('desktopDockChatPromote').accessibilityText(this.conversationCopy.openInMainArea).onClick(this.onOpenMain)
         } else {
           if (this.snapshot?.sessionId) {
             Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
               this.SessionPanelGlyph()
-            }.key(SESSION_PANEL_TOGGLE_ID).id(SESSION_PANEL_TOGGLE_ID).width(34).height(34).padding(0).focusOnTouch(false)
+            }.key(SESSION_PANEL_TOGGLE_ID).id(SESSION_PANEL_TOGGLE_ID).width(28).height(28).padding(0).focusOnTouch(false)
               .enabled(this.canShowSessionPanel()).accessibilitySelected(this.sessionPanelShown())
               .accessibilityDescription(this.sessionPanelRunningDescription())
               .accessibilityText(!this.canShowSessionPanel() ? $r('app.string.desktop_session_environment_unavailable') :
@@ -4146,25 +4148,25 @@ export struct DesktopConversationPane {
           Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
             SymbolGlyph($r('sys.symbol.folder')).fontSize(18).fontColor([$r('sys.color.font_primary')])
           }
-            .key('desktopWorkspaceFiles').width(34).height(34).padding(0).focusOnTouch(false)
+            .key('desktopWorkspaceFiles').width(28).height(28).padding(0).focusOnTouch(false)
             .accessibilityText(this.conversationCopy.workspaceFiles).accessibilitySelected(this.filesOpen).onClick(this.onFiles)
           if (this.snapshot?.timeline !== undefined) {
             Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
               Image($r('app.media.dsh_timeline_icon')).width(16).height(16).fillColor($r('sys.color.font_primary'))
                 .supportSvg2(true).accessibilityLevel('no')
-            }.key('desktopConversationTimeline').width(34).height(34).padding(0).focusOnTouch(false)
+            }.key('desktopConversationTimeline').width(28).height(28).padding(0).focusOnTouch(false)
               .accessibilityText($r('app.string.desktop_timeline_title')).accessibilitySelected(this.timelineOpen)
               .onClick(this.onTimeline)
           }
           Button(this.conversationCopy.terminal, { type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL })
-            .constraintSize({ minWidth: 44, maxWidth: 96 }).height(34).padding({ left: 4, right: 4 }).focusOnTouch(false)
+            .constraintSize({ minWidth: 40, maxWidth: 96 }).height(28).padding({ left: 4, right: 4 }).focusOnTouch(false)
             .labelStyle({ overflow: TextOverflow.Ellipsis, maxLines: 1 })
             .accessibilitySelected(this.terminalOpen)
             .onClick(this.onTerminal)
           Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
             Image($r('app.media.sidebar_toggle')).width(16).height(16).rotate({ angle: 180 })
               .fillColor($r('sys.color.font_primary')).accessibilityLevel('no')
-          }.key('desktopToggleRightDock').width(34).height(34).padding(0).focusOnTouch(false)
+          }.key('desktopToggleRightDock').width(28).height(28).padding(0).focusOnTouch(false)
             .accessibilityText(this.rightDockOpen ? this.conversationCopy.collapseRightDock :
               this.conversationCopy.expandRightDock)
             .accessibilitySelected(this.rightDockOpen).onClick(this.onRightDock)
@@ -4175,13 +4177,13 @@ export struct DesktopConversationPane {
           Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
             SymbolGlyph($r('sys.symbol.link')).fontSize(16).fontColor([$r('sys.color.font_primary')])
               .accessibilityLevel('no')
-          }.key('desktopOpenCompatSession').width(34).height(34).padding(0).focusOnTouch(false)
+          }.key('desktopOpenCompatSession').width(28).height(28).padding(0).focusOnTouch(false)
             .accessibilityText($r('app.string.desktop_experiment_open_web')).onClick(this.onWeb)
         }
         Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
           Image($r('app.media.dsh_session_ellipsis')).width(18).height(18).supportSvg2(true).draggable(false)
             .accessibilityLevel('no')
-        }.key('desktopSessionMore').width(34).height(34).padding(0).focusOnTouch(false)
+        }.key('desktopSessionMore').width(28).height(28).padding(0).focusOnTouch(false)
           .accessibilityText(this.sessionMenuCopy.more).enabled(this.snapshot?.loading === false)
           .bindMenu(this.sessionMenu(), desktopMenuOptions(Placement.BottomRight))
       }
