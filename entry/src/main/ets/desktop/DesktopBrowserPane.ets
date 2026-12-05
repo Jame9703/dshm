@@ -1,6 +1,8 @@
 import { webview } from '@kit.ArkWeb';
 import { openExternalUrl } from 'platform';
-import { DesktopBrowserAddress, desktopBrowserAddress, workspaceBrowserRequest } from './DesktopBrowserAddress';
+import { DESKTOP_BROWSER_PROBLEM_CREDENTIALS, DESKTOP_BROWSER_PROBLEM_EMPTY,
+  DESKTOP_BROWSER_PROBLEM_INVALID, DESKTOP_BROWSER_PROBLEM_SCHEME, DESKTOP_BROWSER_PROBLEM_SELF,
+  DesktopBrowserAddress, desktopBrowserAddress, workspaceBrowserRequest } from './DesktopBrowserAddress';
 import { DesktopBrowserHistory, desktopBrowserHistory, selectDesktopBrowserHistory, settleDesktopBrowserHistory,
   visitDesktopBrowserHistory } from './DesktopBrowserHistory';
 
@@ -75,7 +77,7 @@ export struct DesktopBrowserPane {
   private navigate(address: string): boolean {
     if (!this.mounted) { return false; }
     const page = desktopBrowserAddress(address, this.workspaceOrigin);
-    this.problem = page.problem;
+    this.problem = this.browserProblem(page.problem);
     if (!page.href) { return false; }
     if (this.source && this.current === page.href && this.pendingHistory === undefined) { return this.refresh(); }
     return this.requestNavigation(page, visitDesktopBrowserHistory(this.history, page.href));
@@ -124,6 +126,18 @@ export struct DesktopBrowserPane {
       } catch (_) {}
     }
     this.requestNavigation(page, next, nativeStep);
+  }
+
+  /** 地址校验的原因代码翻译成文案；未知代码按原文显示。 */
+  private browserProblem(code: string): ResourceStr {
+    switch (code) {
+      case DESKTOP_BROWSER_PROBLEM_EMPTY: return $r('app.string.desktop_browser_problem_empty');
+      case DESKTOP_BROWSER_PROBLEM_INVALID: return $r('app.string.desktop_browser_problem_invalid');
+      case DESKTOP_BROWSER_PROBLEM_SCHEME: return $r('app.string.desktop_browser_problem_scheme');
+      case DESKTOP_BROWSER_PROBLEM_CREDENTIALS: return $r('app.string.desktop_browser_problem_credentials');
+      case DESKTOP_BROWSER_PROBLEM_SELF: return $r('app.string.desktop_browser_problem_self');
+      default: return code;
+    }
   }
 
   /** 资源与字符串混存，用长度判断是否要显示失败提示。 */
@@ -180,7 +194,7 @@ export struct DesktopBrowserPane {
       return false;
     }
     if (event.data.isMainFrame()) {
-      this.navigationFailed(target.problem);
+      this.navigationFailed(this.browserProblem(target.problem));
     }
     return true;
   }
