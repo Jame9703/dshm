@@ -1769,6 +1769,14 @@
     { "name": "desktop_artifacts_menu_actions", "value": "%s 操作" },
     { "name": "desktop_artifacts_menu_actions_detail", "value": "%s · %s 操作" },
     { "name": "desktop_artifacts_tool_fragment", "value": "工具记录的改动片段" },
-    { "name": "desktop_artifacts_open_review", "value": "在侧边栏查看本轮改动" }
+    { "name": "desktop_artifacts_open_review", "value": "在侧边栏查看本轮改动" },
+    { "name": "desktop_palette_section_session", "value": "会话" },
+    { "name": "desktop_palette_section_file", "value": "文件" },
+    { "name": "desktop_palette_section_add", "value": "添加" },
+    { "name": "desktop_palette_section_command", "value": "指令" },
+    { "name": "desktop_palette_no_attachments", "value": "该指令不接受附件，请先移除附件" },
+    { "name": "desktop_team_host_unreachable", "value": "宿主暂不可连接" },
+    { "name": "desktop_team_save_unconfirmed", "value": "无法确认智能体团队协作设置已保存，请重试：%s" },
+    { "name": "desktop_team_dialog_open_failed", "value": "无法打开团队协作确认" }
   ]
 }

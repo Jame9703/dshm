@@ -34,11 +34,22 @@ export struct DesktopCommandPalette {
   onAgree: (value: boolean) => void = (_value: boolean): void => {};
   onKey: (event: KeyEvent) => boolean = (_event: KeyEvent): boolean => false;
 
+  /** section 只作为分组键，展示时按应用语言出词。 */
+  private sectionText(section: string): ResourceStr {
+    switch (section) {
+      case 'session': return $r('app.string.desktop_palette_section_session');
+      case 'file': return $r('app.string.desktop_palette_section_file');
+      case 'add': return $r('app.string.desktop_palette_section_add');
+      case 'command': return $r('app.string.desktop_palette_section_command');
+      default: return $r('app.string.desktop_skills_label');
+    }
+  }
+
   @Builder
   private ReferenceRow(row: DesktopPaletteRow, index: number) {
     Column() {
       if (index === 0 || this.rows[index - 1].section !== row.section) {
-        Text(row.section).height(24).fontSize(11).width('100%')
+        Text(this.sectionText(row.section)).height(24).fontSize(11).width('100%')
           .fontColor($r('sys.color.font_secondary')).padding({ left: 5 })
       }
       Row({ space: 2 }) {
@@ -143,7 +154,7 @@ export struct DesktopCommandPalette {
               ListItem() {
                 Column({ space: 2 }) {
                   if (row.section && (index === 0 || this.rows[index - 1].section !== row.section)) {
-                    Text(row.section === 'skill' ? $r('app.string.desktop_skills_label') : row.section)
+                    Text(this.sectionText(row.section))
                       .fontSize(11).width('100%').fontColor($r('sys.color.font_secondary')).padding(5)
                   }
                   Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {

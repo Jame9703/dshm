@@ -1754,6 +1754,14 @@
     { "name": "desktop_artifacts_menu_actions", "value": "Actions for %s" },
     { "name": "desktop_artifacts_menu_actions_detail", "value": "Actions for %s · %s" },
     { "name": "desktop_artifacts_tool_fragment", "value": "Changes recorded by the tool" },
-    { "name": "desktop_artifacts_open_review", "value": "View this turn’s changes in the sidebar" }
+    { "name": "desktop_artifacts_open_review", "value": "View this turn’s changes in the sidebar" },
+    { "name": "desktop_palette_section_session", "value": "Sessions" },
+    { "name": "desktop_palette_section_file", "value": "Files" },
+    { "name": "desktop_palette_section_add", "value": "Add" },
+    { "name": "desktop_palette_section_command", "value": "Commands" },
+    { "name": "desktop_palette_no_attachments", "value": "This command does not take attachments; remove them first" },
+    { "name": "desktop_team_host_unreachable", "value": "The host is unreachable" },
+    { "name": "desktop_team_save_unconfirmed", "value": "Could not confirm the team setting was saved; retry: %s" },
+    { "name": "desktop_team_dialog_open_failed", "value": "Could not open the team confirmation" }
   ]
 }

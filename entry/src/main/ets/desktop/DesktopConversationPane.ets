@@ -461,8 +461,9 @@ export struct DesktopConversationPane {
   private footerPermissionVersion: number = -1;
   @State private agreed: boolean = false;
   @State private paletteNotice: string = '';
+  @State private paletteNoticeKey: string = '';
   @State private teamSaving: boolean = false;
-  @State private teamProblem: string = '';
+  @State private teamProblem: ResourceStr = '';
   private teamDialog: number = -1;
   private teamDialogOwner: string = '';
   private teamDialogVersion: number = 0;
@@ -734,6 +735,7 @@ export struct DesktopConversationPane {
     if (key === 'busy') { return $r('app.string.desktop_draft_notice_busy'); }
     if (key === 'attachments') { return $r('app.string.desktop_draft_notice_attachments'); }
     if (key === 'forbidden') { return $r('app.string.desktop_draft_notice_forbidden'); }
+    if (this.paletteNoticeKey.length > 0) { return $r('app.string.desktop_palette_no_attachments'); }
     return this.sendNotice || this.paletteNotice || this.commandError || this.snapshot?.error || '';
   }
 
@@ -1874,7 +1876,7 @@ export struct DesktopConversationPane {
       return this.referenceRows.map((row: DesktopReferenceChoice): DesktopPaletteRow => ({
         id: row.id, title: row.label + (row.kind === 'directory' ? '/' : ''),
         detail: this.referenceTrail.length && row.kind !== 'session' ? '' : row.detail,
-        section: row.kind === 'session' ? '会话' : '文件', token: '', drill: row.kind === 'directory',
+        section: row.kind === 'session' ? 'session' : 'file', token: '', drill: row.kind === 'directory',
         icon: row.kind === 'session' ? $r('app.media.dsh_reference_session') :
           row.kind === 'directory' ? $r('app.media.dsh_reference_folder') : $r('app.media.dsh_reference_file')
       }));
@@ -1882,7 +1884,7 @@ export struct DesktopConversationPane {
     if (this.palette === 'commands') {
       const commands = this.paletteCommands().map((row: DesktopCommand): DesktopPaletteRow => {
         return { id: row.name, title: row.label, detail: row.description, token: `/${row.alias}`,
-          section: ['file', 'goal', 'plan', 'feedback'].includes(row.kind) ? '添加' : '指令' };
+          section: ['file', 'goal', 'plan', 'feedback'].includes(row.kind) ? 'add' : 'command' };
       });
       if (this.commandLauncherDraft !== undefined) { return commands; }
       const skills = desktopSkillCandidates(this.snapshot?.skills ?? [], this.query)
@@ -2159,6 +2161,7 @@ export struct DesktopConversationPane {
       this.scheduleComposerQuoteMarkers();
       this.composerSelectionEnd = this.composerCaret();
       this.paletteNotice = '';
+      this.paletteNoticeKey = '';
       if (draft.text !== this.dismissedDraft) { this.dismissedDraft = undefined; }
       this.onDraft(this.composerSession, draft);
       this.refreshSlash();
@@ -2493,7 +2496,7 @@ export struct DesktopConversationPane {
       if (row?.kind === 'file' || row?.kind === 'model' ||
         (row?.kind === 'permission' && this.canOpenPermissionPicker())) {
         if (row.kind !== 'file' && this.attachments.length > 0) {
-          this.paletteNotice = `/${command.token} 不接受附件，请先移除附件`;
+          this.paletteNoticeKey = 'noAttachments';
           return;
         }
         this.slashToken = activeDesktopSlash(this.draft.text, this.draft.text.trimEnd().length);
@@ -2596,6 +2599,7 @@ export struct DesktopConversationPane {
       recalledSequence: next.sequence };
     this.dismissedDraft = undefined;
     this.paletteNotice = '';
+    this.paletteNoticeKey = '';
     this.renderComposer(recalled);
     this.composerSelectionEnd = recalled.text.length;
     controller.setCaretOffset(this.composerSelectionEnd);
@@ -2912,12 +2916,20 @@ export struct DesktopConversationPane {
     this.teamProblem = '';
     this.teamSaving = true;
     const operation = ++this.teamActionVersion;
-    let error: string;
-    try { error = await this.onTeamMode(owner, enabled); } catch (_) { error = '宿主暂不可连接'; }
+    let failed = false;
+    let problem: ResourceStr = '';
+    try {
+      const error = await this.onTeamMode(owner, enabled);
+      failed = error.length > 0;
+      if (failed) { problem = $r('app.string.desktop_team_save_unconfirmed', error); }
+    } catch (_) {
+      failed = true;
+      problem = $r('app.string.desktop_team_host_unreachable');
+    }
     if (operation !== this.teamActionVersion || owner !== this.snapshot?.sessionId) { return; }
     this.teamSaving = false;
-    if (error) {
-      this.teamProblem = `无法确认智能体团队协作设置已保存，请重试：${error}`;
+    if (failed) {
+      this.teamProblem = problem;
       if (this.teamDialogOwner !== owner) {
         this.getUIContext().getPromptAction().showToast({ message: this.teamProblem });
       }
@@ -2983,7 +2995,7 @@ export struct DesktopConversationPane {
     } catch (_) {
       if (version === this.teamDialogVersion) {
         this.teamDialogOwner = '';
-        prompt.showToast({ message: '无法打开团队协作确认' });
+        prompt.showToast({ message: $r('app.string.desktop_team_dialog_open_failed') });
       }
     }
   }
@@ -4523,7 +4535,8 @@ export struct DesktopConversationPane {
       } else if (this.snapshot?.waitingForInput) {
         Text(this.conversationCopy.waitingForInput).fontSize(13).fontColor($r('sys.color.font_secondary')).padding(8)
       }
-      if (this.sendNotice || this.sendNoticeKey || this.paletteNotice || this.commandError || this.snapshot?.error) {
+      if (this.sendNotice || this.sendNoticeKey || this.paletteNotice || this.paletteNoticeKey ||
+        this.commandError || this.snapshot?.error) {
         Row({ space: 8 }) {
           Column({ space: 2 }) {
             Text(this.sendNoticeValue())

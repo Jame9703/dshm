@@ -20,7 +20,7 @@ export struct DesktopModelPicker {
   @Prop teamReady: boolean = false;
   @Prop teamUsed: boolean = false;
   @Prop teamSaving: boolean = false;
-  @Prop teamProblem: string = '';
+  @Prop teamProblem: ResourceStr = '';
   onLoad: (refresh: boolean) => void = (): void => {};
   onSettings: () => void = (): void => {};
   onTeamMode: (enabled: boolean) => void = (): void => {};
