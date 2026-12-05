@@ -1753,11 +1753,14 @@ const dataDir: string = resolveHostDataDir(ctx.filesDir, !isHandheldForm());
       desktopWorkspaceEnabled(this.context) &&
       (launchRequest !== undefined ||
         (this.launchParams.action.length === 0 && this.launchParams.routeJson.length === 0));
-    // 会话子窗（通知/多窗口打开）过去一律落 Web 页。宿主已在本进程起来时改走原生工作台：
-    // 只认「已发布的 host URL」，冷启单独打开一个会话窗时仍然回落 Web，避免起第二份宿主。
+    // 会话子窗（通知/多窗口打开）一律走原生工作台：宿主已在本进程起来时直接用已发布的
+    // host URL；冷启单独打开一个会话窗时同样落原生，由首次内容加载后的宿主链（见
+    // scheduleHostStartAfterFirstFrame）把宿主拉起来，页面通过 @StorageProp 监听
+    // KEY_HOST_LAUNCH_URL 等它发布。过去这里以「host URL 是否已发布」为条件，导致通知/
+    // 桌面快捷方式冷启会话窗时整窗落到 Web 壳（同一会话在原生里打开却看不到原生 UI）。
+    // 重复宿主由 hostruntime 既有单实例判定兜底（宿主已在跑时启动链只等端口应答）。
     const sessionNativeWorkspace: boolean = desktopForced && this.launchParams.kind === WindowKind.SESSION &&
-      this.launchParams.sessionId.length > 0 && desktopWorkspaceEnabled(this.context) &&
-      (AppStorage.get<string>(KEY_HOST_LAUNCH_URL) ?? '').length > 0;
+      this.launchParams.sessionId.length > 0 && desktopWorkspaceEnabled(this.context);
     const nativeWorkspace: boolean = mainNativeWorkspace || sessionNativeWorkspace;
     if (sessionNativeWorkspace) {
       pageStorage.setOrCreate<boolean>('dshStartupMainWindow', false);
