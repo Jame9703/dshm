@@ -3959,7 +3959,7 @@ export struct DesktopConversationPane {
         .placeholder(this.composerPlaceholder(), { font: { size: this.typography.textSize, family: this.typography.textFamily } })
         .key('desktopSlashComposer').id(this.composerFocusTarget()).enterKeyType(EnterKeyType.Send)
         .width('100%').constraintSize({ minHeight: COMPOSER_MIN_HEIGHT, maxHeight: COMPOSER_MAX_HEIGHT })
-        .borderRadius(16).padding({ left: 12, right: 12, top: 10 }).barState(BarState.Auto)
+        .borderRadius(16).padding({ left: 14, right: 8, top: 4 }).barState(BarState.Auto)
         .backgroundColor(Color.Transparent)
         .allowDrop(DESKTOP_ATTACHMENT_DROP_TYPES)
         .onDragEnter((): void => { this.attachmentOver = this.composerAttachmentIntakeAvailable(); })
@@ -4090,7 +4090,10 @@ export struct DesktopConversationPane {
         }
       }
       .width('100%').constraintSize({ minHeight: this.snapshot?.coldPaint ? COMPOSER_MIN_HEIGHT + 7 : Math.max(COMPOSER_MIN_HEIGHT + 7, this.startupToolbarHeight) })
-      .padding({ left: COMPOSER_DOCK_INSET, right: COMPOSER_DOCK_INSET, bottom: 7 })
+      // WebUI 的工具行是 .toolbar（padding 10px 12px 0，gap 8）；原生这一行是可换行 Flex，左右加到 12 后
+      // 发送键会被挤到第二行（实测 submit 比其它控件低 70 设备像素），所以只补 WebUI 的 10px 顶部内边距，
+      // 左右仍沿用卡片自己的 COMPOSER_DOCK_INSET。
+      .padding({ left: COMPOSER_DOCK_INSET, right: COMPOSER_DOCK_INSET, top: 10, bottom: 7 })
       .onSizeChange((_old: SizeOptions, size: SizeOptions): void => {
         const height = Number(size.height);
         if (this.snapshot?.coldPaint && height > 0 && height !== this.startupToolbarHeight) { this.startupToolbarHeight = height; }
@@ -4100,6 +4103,9 @@ export struct DesktopConversationPane {
     }
     .key(this.hasConversationWidthAxis() ? 'desktopConversationWidthComposer' : 'desktopConversationComposerCard')
     .width('100%').constraintSize({ maxWidth: this.composerContentWidth() })
+    // WebUI 的输入卡（InputBar.module.css 的 .card）有 8px 顶部内边距，正文区自己再留 4px（.input 的 padding-top），
+    // 合计 12；原生此前只有正文区 10。
+    .padding({ top: 8 })
     .visibility(this.composerControlsVisible() ? Visibility.Visible : Visibility.None)
     .enabled(this.composerControlsVisible())
     .border({ width: 1, radius: 28, color: this.attachmentOver ? $r('sys.color.brand') : Color.Transparent })
