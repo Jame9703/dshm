@@ -8637,7 +8637,7 @@ struct DesktopWorkspace {
           }
           if (this.sessionRowReveal(session, archived).showRestingPin) {
             Image($r('app.media.dsh_session_pin_fill')).width(14).height(14).supportSvg2(true)
-              .draggable(false).accessibilityText('已置顶')
+              .draggable(false).accessibilityText($r('app.string.desktop_dock_pinned'))
           }
         }
         .width('100%')
@@ -8869,7 +8869,7 @@ struct DesktopWorkspace {
           Image($r('app.media.dsh_session_sliders_two_outline')).width(16).height(16)
             .supportSvg2(true).accessibilityLevel('no')
         }.key('desktopWorkspaceArchiveFilter').width(32).height(32).padding(0).borderRadius(7)
-          .focusOnTouch(false).accessibilityText('视图选项').enabled(this.ready)
+          .focusOnTouch(false).accessibilityText($r('app.string.desktop_dock_view_options')).enabled(this.ready)
           .bindMenu(this.SidebarViewMenu, desktopMenuOptions(Placement.BottomRight))
         this.WorkspaceSearchButton()
         Row() {
@@ -9796,7 +9796,7 @@ struct DesktopWorkspace {
     }.key(split ? 'desktopDockSplitResize' : 'desktopDockOuterResize')
       .width(DOCK_HANDLE_WIDTH).height('100%')
       .backgroundColor(this.dockGripHover === (split ? 2 : 1) ? $r('app.color.workspace_selection') : Color.Transparent)
-      .accessibilityText(split ? '调整分栏宽度' : '调整右侧栏宽度')
+      .accessibilityText(split ? $r('app.string.desktop_dock_split_width') : $r('app.string.desktop_dock_resize_width'))
       .onHover((hover: boolean): void => { this.dockGripHover = hover ? (split ? 2 : 1) : 0; })
       .gesture(PanGesture({ direction: PanDirection.Horizontal, distance: 1 })
         .onActionStart((): void => { this.startDockResize(split); })
@@ -10237,11 +10237,11 @@ struct DesktopWorkspace {
         Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
           Image($r('app.media.dsh_dock_close')).width(11).height(11).accessibilityLevel('no')
         }.key('desktopDockClose-' + index + '-' + tab.id).width(DOCK_TAB_CLOSE_WIDTH).height(24).padding(0)
-          .accessibilityText('关闭标签 ' + tab.title).onClick((): void => this.closeDockTab(index, tab.id))
+          .accessibilityText($r('app.string.desktop_dock_close_tab_label', tab.title)).onClick((): void => this.closeDockTab(index, tab.id))
       }
       if (this.rightDock.panes[index]?.active === tab.id) {
         Button('···', { buttonStyle: ButtonStyleMode.TEXTUAL }).width(DOCK_TAB_MORE_WIDTH).height(24).padding(0)
-          .key('desktopDockTabMenu-' + index + '-' + tab.id).accessibilityText('标签操作 ' + tab.title)
+          .key('desktopDockTabMenu-' + index + '-' + tab.id).accessibilityText($r('app.string.desktop_dock_tab_actions', tab.title))
           .bindMenu(this.dockTabMenu(index, tab), desktopMenuOptions(Placement.BottomLeft))
       }
     }.height(30).borderRadius(7)
@@ -10372,7 +10372,7 @@ struct DesktopWorkspace {
           Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
             Image($r('app.media.sidebar_toggle')).width(16).height(16).rotate({ angle: 180 })
               .fillColor($r('sys.color.font_primary')).accessibilityLevel('no')
-          }.key('desktopDockCollapse').width(28).height(30).padding(0).accessibilityText('收起右侧栏')
+          }.key('desktopDockCollapse').width(28).height(30).padding(0).accessibilityText($r('app.string.desktop_dock_collapse'))
             .onClick((): void => this.toggleRightDock())
         }
       }.width('100%').height(39).padding({ left: 5, right: 5 })
@@ -10450,14 +10450,14 @@ struct DesktopWorkspace {
             Image($r('app.media.sidebar_toggle')).width(16).height(16).rotate({ angle: 180 })
               .fillColor($r('sys.color.font_primary')).accessibilityLevel('no')
           }.width(31).height(30).padding(0).key('desktopDockFloatSeat-' + panel.tab.id)
-            .accessibilityText('收回到侧边栏').onClick((): void => {
+            .accessibilityText($r('app.string.desktop_dock_return')).onClick((): void => {
               this.setDock(desktopDockSeatFloat(this.rightDock, panel.tab.id));
             })
           Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
             Image($r('app.media.dsh_dock_close')).width(13).height(13)
               .fillColor($r('sys.color.font_primary')).accessibilityLevel('no')
           }.width(29).height(30).padding(0).key('desktopDockFloatClose-' + panel.tab.id)
-            .accessibilityText('关闭浮动面板 ' + panel.tab.title).onClick((): void => { this.closeDockTab(-1, panel.tab.id); })
+            .accessibilityText($r('app.string.desktop_dock_close_float', panel.tab.title)).onClick((): void => { this.closeDockTab(-1, panel.tab.id); })
         }.height(36).width('100%').padding({ right: 4 })
           .backgroundColor(controlMaterial() === undefined ? $r('app.color.workspace_panel') : undefined)
           .systemMaterial(controlMaterial())
@@ -10469,7 +10469,7 @@ struct DesktopWorkspace {
         Image($r('app.media.dsh_right_fullscreen')).width(11).height(11)
           .fillColor($r('sys.color.font_tertiary')).accessibilityLevel('no')
       }.width(21).height(21).backgroundColor($r('app.color.workspace_panel'))
-        .key('desktopDockFloatResize-' + panel.tab.id).accessibilityText('调整浮动面板大小')
+        .key('desktopDockFloatResize-' + panel.tab.id).accessibilityText($r('app.string.desktop_dock_float_resize'))
         .gesture(PanGesture({ direction: PanDirection.All, distance: 1 })
           .onActionStart((): void => { this.beginFloatGesture(panel.tab.id); })
           .onActionUpdate((event: GestureEvent): void => { this.updateFloatResize(event.offsetX, event.offsetY); })
