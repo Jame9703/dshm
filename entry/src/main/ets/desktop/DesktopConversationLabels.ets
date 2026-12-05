@@ -27,6 +27,10 @@ export interface DesktopConversationLabels {
   inheritedHistory: string;
   // Composer
   accessMode: string;
+  // 访问模式的名字（Host 只回 value，名字按 permission-presets 的官方译名在此给出）
+  permissionReadOnly: string;
+  permissionWorkspaceWrite: string;
+  permissionFullAccess: string;
   parentSession: string;
   backToParent: string;
   removeAttachment: string;
@@ -68,6 +72,9 @@ const LABELS: Record<string, DesktopConversationLabels> = {
     confirmClose: '确认关闭',
     inheritedHistory: '以上为继承的历史消息',
     accessMode: '访问模式',
+    permissionReadOnly: '仅可查看',
+    permissionWorkspaceWrite: '工作区内修改',
+    permissionFullAccess: '完全权限',
     parentSession: '父会话',
     backToParent: '返回父会话 {value}',
     removeAttachment: '移除附件 {value}',
@@ -104,6 +111,9 @@ const LABELS: Record<string, DesktopConversationLabels> = {
     confirmClose: 'Confirm close',
     inheritedHistory: 'Messages above are inherited history',
     accessMode: 'Access mode',
+    permissionReadOnly: 'Read Only',
+    permissionWorkspaceWrite: 'Workspace Write',
+    permissionFullAccess: 'Full access',
     parentSession: 'Parent session',
     backToParent: 'Back to parent session {value}',
     removeAttachment: 'Remove attachment {value}',
@@ -140,6 +150,9 @@ const LABELS: Record<string, DesktopConversationLabels> = {
     confirmClose: '無効にする',
     inheritedHistory: '上は継承された履歴メッセージです',
     accessMode: 'アクセスモード',
+    permissionReadOnly: '読み取り専用',
+    permissionWorkspaceWrite: 'ワークスペース書き込み',
+    permissionFullAccess: 'フルアクセス',
     parentSession: '親セッション',
     backToParent: '親セッション {value} に戻る',
     removeAttachment: '添付ファイル {value} を削除',
@@ -176,6 +189,9 @@ const LABELS: Record<string, DesktopConversationLabels> = {
     confirmClose: 'Confirmar',
     inheritedHistory: 'Los mensajes anteriores son historial heredado',
     accessMode: 'Modo de acceso',
+    permissionReadOnly: 'Sólo lectura',
+    permissionWorkspaceWrite: 'Escritura en el espacio de trabajo',
+    permissionFullAccess: 'Acceso completo',
     parentSession: 'Sesión principal',
     backToParent: 'Volver a la sesión principal {value}',
     removeAttachment: 'Quitar adjunto {value}',
@@ -212,6 +228,9 @@ const LABELS: Record<string, DesktopConversationLabels> = {
     confirmClose: 'Confirmer',
     inheritedHistory: 'Les messages ci-dessus sont un historique hérité',
     accessMode: 'Mode d\'accès',
+    permissionReadOnly: 'Lecture seule',
+    permissionWorkspaceWrite: 'Écriture dans l\'espace de travail',
+    permissionFullAccess: 'Accès complet',
     parentSession: 'Session parente',
     backToParent: 'Retour à la session parente {value}',
     removeAttachment: 'Supprimer la pièce jointe {value}',
@@ -248,6 +267,9 @@ const LABELS: Record<string, DesktopConversationLabels> = {
     confirmClose: 'Bestätigen',
     inheritedHistory: 'Obige Nachrichten sind übernommener Verlauf',
     accessMode: 'Zugriffsmodus',
+    permissionReadOnly: 'Nur lesen',
+    permissionWorkspaceWrite: 'Arbeitsbereich schreiben',
+    permissionFullAccess: 'Voller Zugriff',
     parentSession: 'Übergeordnete Sitzung',
     backToParent: 'Zur übergeordneten Sitzung {value}',
     removeAttachment: 'Anhang {value} entfernen',
@@ -284,6 +306,9 @@ const LABELS: Record<string, DesktopConversationLabels> = {
     confirmClose: 'Подтвердить',
     inheritedHistory: 'Выше — сообщения из унаследованной истории',
     accessMode: 'Режим доступа',
+    permissionReadOnly: 'Только чтение',
+    permissionWorkspaceWrite: 'Запись в рабочей области',
+    permissionFullAccess: 'Полный доступ',
     parentSession: 'Родительский сеанс',
     backToParent: 'К родительскому сеансу {value}',
     removeAttachment: 'Удалить вложение {value}',
@@ -320,6 +345,9 @@ const LABELS: Record<string, DesktopConversationLabels> = {
     confirmClose: 'Confirmar',
     inheritedHistory: 'As mensagens acima são histórico herdado',
     accessMode: 'Modo de acesso',
+    permissionReadOnly: 'Somente leitura',
+    permissionWorkspaceWrite: 'Gravação no espaço de trabalho',
+    permissionFullAccess: 'Acesso total',
     parentSession: 'Sessão pai',
     backToParent: 'Voltar à sessão pai {value}',
     removeAttachment: 'Remover anexo {value}',
@@ -342,6 +370,29 @@ const LABELS: Record<string, DesktopConversationLabels> = {
 
 export function desktopConversationLabels(locale: string): DesktopConversationLabels {
   return LABELS[locale] ?? LABELS['en'];
+}
+
+/**
+ * 访问模式的名字。Host 的权限目录只给 value（`read-only` / `workspace-write` / `danger-full-access`），
+ * 随包 WebUI 用 permission-presets 的 `preset.*` 译名渲染；原生原先直接把 value 当标题显示，
+ * 于是页头/菜单里出现 `danger-full-access` 这种原始 id。未知值仍回落到 Host 给的标题。
+ */
+export function desktopPermissionLabel(labels: DesktopConversationLabels, value: string): string {
+  if (value === 'read-only') { return labels.permissionReadOnly; }
+  if (value === 'workspace-write') { return labels.permissionWorkspaceWrite; }
+  if (value === 'danger-full-access') { return labels.permissionFullAccess; }
+  return '';
+}
+
+/**
+ * 非内置预设的显示名，与随包 WebUI 的 `displayPresetName` 同规则：
+ * 纯小写 kebab-case（如 `custom`、`accept-edits`）转成词首大写（`Custom`、`Accept Edits`），
+ * 其余原样返回。Host 目前会给一个不在目录里的 `custom` 当前值，WebUI 在输入卡上就显示 `Custom`。
+ */
+export function desktopPermissionPresetName(name: string): string {
+  if (name.length === 0) { return ''; }
+  if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(name)) { return name; }
+  return name.split('-').map((word: string): string => word.charAt(0).toUpperCase() + word.slice(1)).join(' ');
 }
 
 /** Substitutes the single value token so no raw placeholder ever reaches the UI. */

@@ -16,7 +16,7 @@ import type { ModelOption, ModelSelection } from 'appstate';
 import { desktopAssistantReasoningText } from './DesktopConversation';
 import { desktopSessionMenuCopy, desktopSessionMenuExplicit, desktopSessionMenuLocale } from './DesktopSessionMenu';
 import type { DesktopSessionMenuCopy } from './DesktopSessionMenu';
-import { desktopConversationLabels, desktopConversationTemplate } from './DesktopConversationLabels';
+import { desktopConversationLabels, desktopConversationTemplate, desktopPermissionLabel, desktopPermissionPresetName } from './DesktopConversationLabels';
 import type { DesktopConversationLabels } from './DesktopConversationLabels';
 import type { DesktopOpenInAppMenu, DesktopOpenInAppOption } from './DesktopOpenInApp';
 import type { DesktopConversationSnapshot, DesktopLiveAssistantBlock, DesktopPermissionOption,
@@ -1565,13 +1565,28 @@ export struct DesktopConversationPane {
       this.snapshot?.permissions.some((row: DesktopPermissionOption): boolean => row.value === preset) === true;
   }
 
+  /**
+   * 访问模式的显示名。Host 的权限目录只带 value；随包 WebUI 用 permission-presets 的官方译名渲染
+   * （`preset.readOnly` / `preset.workspaceWrite` / `preset.fullAccess`），原生此前直接把 value 当标题，
+   * 于是输入卡下方和菜单里出现 `danger-full-access`、`workspace-write` 这种原始 id。
+   * 未知 value 仍用 Host 给的标题，标题等于 value 时视为没有标题。
+   */
+  private permissionLabel(value: string | undefined, hostTitle: string | undefined): string {
+    const raw: string = value ?? '';
+    const title: string = hostTitle ?? '';
+    const known: string = desktopPermissionLabel(this.conversationCopy, raw);
+    if (known !== '') { return known; }
+    if (title.length > 0 && title !== raw) { return desktopPermissionPresetName(title); }
+    return desktopPermissionPresetName(raw);
+  }
+
   private permissionMenuItems(): MenuElement[] {
     const snapshot = this.snapshot;
     if (snapshot === undefined) { return []; }
     const owner = snapshot.sessionId;
     const version = snapshot.permissionCatalogVersion;
     return snapshot.permissions.map((row: DesktopPermissionOption): MenuElement => ({
-      value: (row.value === snapshot.permission ? '✓ ' : '') + row.title,
+      value: (row.value === snapshot.permission ? '✓ ' : '') + (this.permissionLabel(row.value, row.title) || row.title),
       action: (): void => { this.chooseFooterPermission(owner, version, row.value); }
     }));
   }
@@ -3777,8 +3792,11 @@ export struct DesktopConversationPane {
         systemMaterial: desktopMenuOptions(Placement.TopLeft).systemMaterial,
         onStateChange: (event): void => { this.composerPopupChanged(true, event.isVisible); } })
       if (this.composerHasPermission()) {
-        Button(this.snapshot?.permissions.find((row: DesktopPermissionOption): boolean =>
-          row.value === this.snapshot?.permission)?.title || this.conversationCopy.accessMode,
+        Button(this.permissionLabel(this.snapshot?.permission ?? '',
+          this.snapshot?.permissions.find((row: DesktopPermissionOption): boolean =>
+            row.value === this.snapshot?.permission)?.title) || (this.snapshot?.permission === undefined ?
+          this.conversationCopy.accessMode : this.permissionLabel(this.snapshot?.permission, undefined) ||
+          this.conversationCopy.accessMode),
           { buttonStyle: ButtonStyleMode.TEXTUAL })
           .height(31).flexShrink(0).borderRadius(8).enabled(!this.busy).focusOnTouch(false)
           .padding(this.composerPermissionPadding()).constraintSize({ maxWidth: this.composerPermissionMaxWidth() })
