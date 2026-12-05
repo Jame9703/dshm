@@ -545,7 +545,11 @@
     },
     {
       "name": "desktop_chat_placeholder",
-      "value": "Write a message"
+      "value": "Message or run a task, / commands, @ files or sessions"
+    },
+    {
+      "name": "desktop_chat_placeholder_hero",
+      "value": "Describe what you want to build, / commands, @ files or sessions"
     },
     {
       "name": "desktop_chat_select_model",

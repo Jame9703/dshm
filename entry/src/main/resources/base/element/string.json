@@ -565,7 +565,11 @@
     },
     {
       "name": "desktop_chat_placeholder",
-      "value": "输入消息"
+      "value": "发消息或创建任务, / 调用指令, @ 文件或对话"
+    },
+    {
+      "name": "desktop_chat_placeholder_hero",
+      "value": "描述你想要构建的内容, / 调用指令, @ 文件或对话"
     },
     {
       "name": "desktop_chat_select_model",

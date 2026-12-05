@@ -2425,9 +2425,15 @@ export struct DesktopConversationPane {
       !this.palette && this.composerControlsVisible();
   }
 
+  /**
+   * 与随包 WebUI 的 composer 占位文案一致：plan 模式用 placeholder.plan，
+   * 新会话首屏（hero 可见）用 placeholder.hero，其余用 placeholder.default。
+   * 见 dsh-client-ui-conversation/src/client/locales.ts 的 'placeholder.*'。
+   */
   private composerPlaceholder(): Resource {
     if (this.canSteerQueue()) { return $r('app.string.desktop_composer_steer_queue'); }
-    return this.snapshot?.planMode === true ? $r('app.string.desktop_composer_plan_placeholder') :
+    if (this.snapshot?.planMode === true) { return $r('app.string.desktop_composer_plan_placeholder'); }
+    return this.showsNewSessionHero() ? $r('app.string.desktop_chat_placeholder_hero') :
       $r('app.string.desktop_chat_placeholder');
   }
 
