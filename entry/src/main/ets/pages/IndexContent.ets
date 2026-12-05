@@ -1101,7 +1101,7 @@ export struct IndexContent {
       return;
     }
     this.appliedAppLanguage = locale;
-    const context: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
+    const context: common.Context = getContext(this);
     writeDesktopAppLanguage(context, locale);
     applyDesktopAppLanguage(context, locale);
   }

@@ -12,7 +12,6 @@
 import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import { i18n } from '@kit.LocalizationKit';
-import { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 
 const STORE_NAME: string = 'dshm_desktop_app_language';
@@ -56,9 +55,8 @@ export function applyDesktopAppLanguage(context: common.Context, locale: string)
     hilog.info(0x0000, 'DSHM-LANG', 'preferred=%{public}s now=%{public}s',
       locale, i18n.System.getAppPreferredLanguage());
     return;
-  } catch (error) {
-    const e: BusinessError = error as BusinessError;
-    hilog.info(0x0000, 'DSHM-LANG', 'preferred failed %{public}s code=%{public}d', locale, e.code);
+  } catch (_) {
+    hilog.info(0x0000, 'DSHM-LANG', 'preferred failed %{public}s', locale);
   }
   try {
     context.getApplicationContext().setLanguage(locale);
