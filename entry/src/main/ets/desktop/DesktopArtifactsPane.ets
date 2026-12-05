@@ -308,9 +308,9 @@ export struct DesktopArtifactsPane {
 
   private fileOptions(file: DesktopDeliveredFile): MenuElement[] {
     return [
-      { value: '在侧边栏预览', action: (): void => { this.onFile(file.path, file.name); } },
-      { value: '用系统预览打开', action: (): void => { this.onFileAction(file.path, file.name, false); } },
-      { value: '在文件夹中显示', action: (): void => { this.onFileAction(file.path, file.name, true); } }
+      { value: $r('app.string.desktop_artifacts_menu_preview'), action: (): void => { this.onFile(file.path, file.name); } },
+      { value: $r('app.string.desktop_artifacts_menu_system'), action: (): void => { this.onFileAction(file.path, file.name, false); } },
+      { value: $r('app.string.desktop_artifacts_menu_folder'), action: (): void => { this.onFileAction(file.path, file.name, true); } }
     ];
   }
 
@@ -326,8 +326,9 @@ export struct DesktopArtifactsPane {
       Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
         Row({ space: 7 }) {
           SymbolGlyph($r('sys.symbol.doc_text')).fontSize(17).fontColor([$r('sys.color.font_secondary')])
-          Text(summary.applied ? `工具改动 · ${summary.total} 个文件` :
-            summary.total === 1 ? `已编辑 ${summary.files[0].display}` : `已编辑 ${summary.total} 个文件`)
+          Text(summary.applied ? $r('app.string.desktop_artifacts_change_summary', summary.total) :
+            summary.total === 1 ? $r('app.string.desktop_artifacts_edited_one', summary.files[0].display) :
+              $r('app.string.desktop_artifacts_edited_many', summary.total))
             .fontSize(14).fontWeight(FontWeight.Medium).maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
           if (!summary.applied) {
@@ -337,7 +338,7 @@ export struct DesktopArtifactsPane {
         }.width('100%')
       }
       .width('100%').padding({ left: 11, right: 11, top: 6, bottom: 6 }).borderRadius(7)
-      .accessibilityDescription('在侧边栏查看本轮改动').onClick((): void => { this.openReview(0); })
+      .accessibilityDescription($r('app.string.desktop_artifacts_open_review')).onClick((): void => { this.openReview(0); })
       if (summary.total > 1) {
         ForEach(this.expandedChanges ? summary.files : summary.files.slice(0, COLLAPSED_FILES),
           (file: DesktopChangedFile, index: number): void => {
@@ -346,22 +347,31 @@ export struct DesktopArtifactsPane {
                 Text(file.display).fontSize(13).fontColor($r('sys.color.font_primary')).maxLines(1)
                   .textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
                 if (file.binary || file.oversized) {
-                  Text(file.binary ? '二进制' : '过大').fontSize(12).fontColor($r('sys.color.font_secondary'))
+                  Text(file.binary ? $r('app.string.desktop_artifacts_binary') : $r('app.string.desktop_artifacts_oversized'))
+                    .fontSize(12).fontColor($r('sys.color.font_secondary'))
                 } else if (!summary.applied) {
                   this.ChangeCounts(file.added, file.deleted)
                 }
               }.width('100%')
             }
             .width('100%').height(30).padding({ left: 12, right: 13 }).borderRadius(6)
-            .accessibilityDescription(`查看 ${file.display} 的改动`).onClick((): void => { this.openReview(index); })
+            .accessibilityDescription($r('app.string.desktop_artifacts_view_change', file.display))
+            .onClick((): void => { this.openReview(index); })
           }, (file: DesktopChangedFile): string => file.path)
         if (summary.files.length > COLLAPSED_FILES) {
-          Button(this.expandedChanges ? '收起' : `全部 ${summary.files.length} 个文件`, { buttonStyle: ButtonStyleMode.TEXTUAL })
+          Button(this.expandedChanges ? $r('app.string.desktop_artifacts_collapse') :
+            $r('app.string.desktop_artifacts_all_files', summary.files.length), { buttonStyle: ButtonStyleMode.TEXTUAL })
             .onClick((): void => { this.expandedChanges = !this.expandedChanges; })
         }
       }
     }
     .width('100%').padding(4).borderRadius(12).backgroundColor($r('app.color.workspace_panel'))
+  }
+
+  private deliveryCaptionOrType(file: DesktopDeliveredFile): ResourceStr {
+    if (file.description) { return file.description; }
+    const type = this.deliveryFileType(file);
+    return type.length > 0 ? type : $r('app.string.desktop_artifacts_file_type');
   }
 
   private deliveryDirectory(file: DesktopDeliveredFile): string {
@@ -370,17 +380,19 @@ export struct DesktopArtifactsPane {
 
   private deliveryFileType(file: DesktopDeliveredFile): string {
     const extension = file.name.lastIndexOf('.');
-    return extension > 0 ? file.name.substring(extension + 1).toUpperCase() : '文件';
+    return extension > 0 ? file.name.substring(extension + 1).toUpperCase() : '';
   }
 
   private deliveryDirectoryCaption(file: DesktopDeliveredFile): string {
     const directory = this.deliveryDirectory(file);
-    return file.description ? directory : directory + ' · ' + this.deliveryFileType(file);
+    const type = this.deliveryFileType(file);
+    return file.description || type.length === 0 ? directory : directory + ' · ' + type;
   }
 
-  private deliveryMenuDescription(file: DesktopDeliveredFile): string {
+  private deliveryMenuDescription(file: DesktopDeliveredFile): Resource {
     const directory = this.deliveryDirectory(file);
-    return directory ? file.name + ' · ' + directory + ' 操作' : file.name + ' 操作';
+    return directory ? $r('app.string.desktop_artifacts_menu_actions_detail', file.name, directory) :
+      $r('app.string.desktop_artifacts_menu_actions', file.name);
   }
 
 
@@ -404,7 +416,7 @@ export struct DesktopArtifactsPane {
                 }
               }.width('100%').alignItems(HorizontalAlign.Start)
             } else {
-              Text(file.description || this.deliveryFileType(file))
+              Text(this.deliveryCaptionOrType(file))
                 .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
                 .fontSize(12).fontColor($r('sys.color.font_secondary'))
             }
@@ -412,7 +424,7 @@ export struct DesktopArtifactsPane {
         }.width('100%')
       }
       .key('desktopDeliveredFile-' + file.id).layoutWeight(1).borderRadius(8).padding(9)
-      .accessibilityDescription(`在侧边栏预览 ${file.path}`)
+      .accessibilityDescription($r('app.string.desktop_artifacts_preview_path', file.path))
       .onMouse((event: MouseEvent): void => { this.deliveryMenuMouse(event, file); })
       .onKeyEvent((event: KeyEvent): boolean => this.deliveryMenuKey(event, file))
       .priorityGesture(LongPressGesture({ duration: 420 }).allowedTypes([SourceTool.Finger, SourceTool.Pen])
@@ -443,7 +455,8 @@ export struct DesktopArtifactsPane {
       ForEach(this.expandedFiles ? this.artifacts?.files ?? [] : this.artifacts?.files.slice(0, COLLAPSED_FILES) ?? [],
         (file: DesktopDeliveredFile): void => { this.Delivered(file) }, (file: DesktopDeliveredFile): string => file.id)
       if ((this.artifacts?.files.length ?? 0) > COLLAPSED_FILES) {
-        Button(this.expandedFiles ? '收起' : `全部 ${this.artifacts?.files.length ?? 0} 个文件`,
+        Button(this.expandedFiles ? $r('app.string.desktop_artifacts_collapse') :
+          $r('app.string.desktop_artifacts_all_files', this.artifacts?.files.length ?? 0),
           { buttonStyle: ButtonStyleMode.TEXTUAL }).onClick((): void => { this.expandedFiles = !this.expandedFiles; })
       }
     }

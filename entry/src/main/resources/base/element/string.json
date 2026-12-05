@@ -1752,6 +1752,23 @@
     { "name": "desktop_action_fold_collapse", "value": "收起" },
     { "name": "desktop_action_fold_expand", "value": "展开" },
     { "name": "desktop_action_fold_collapse_content", "value": "收起内容" },
-    { "name": "desktop_action_fold_expand_content", "value": "展开内容" }
+    { "name": "desktop_action_fold_expand_content", "value": "展开内容" },
+    { "name": "desktop_artifacts_change_summary", "value": "工具改动 · %d 个文件" },
+    { "name": "desktop_artifacts_edited_one", "value": "已编辑 %s" },
+    { "name": "desktop_artifacts_edited_many", "value": "已编辑 %d 个文件" },
+    { "name": "desktop_artifacts_binary", "value": "二进制" },
+    { "name": "desktop_artifacts_oversized", "value": "过大" },
+    { "name": "desktop_artifacts_view_change", "value": "查看 %s 的改动" },
+    { "name": "desktop_artifacts_collapse", "value": "收起" },
+    { "name": "desktop_artifacts_all_files", "value": "全部 %d 个文件" },
+    { "name": "desktop_artifacts_file_type", "value": "文件" },
+    { "name": "desktop_artifacts_menu_preview", "value": "在侧边栏预览" },
+    { "name": "desktop_artifacts_menu_system", "value": "用系统预览打开" },
+    { "name": "desktop_artifacts_menu_folder", "value": "在文件夹中显示" },
+    { "name": "desktop_artifacts_preview_path", "value": "在侧边栏预览 %s" },
+    { "name": "desktop_artifacts_menu_actions", "value": "%s 操作" },
+    { "name": "desktop_artifacts_menu_actions_detail", "value": "%s · %s 操作" },
+    { "name": "desktop_artifacts_tool_fragment", "value": "工具记录的改动片段" },
+    { "name": "desktop_artifacts_open_review", "value": "在侧边栏查看本轮改动" }
   ]
 }

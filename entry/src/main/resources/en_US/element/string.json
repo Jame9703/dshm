@@ -1737,6 +1737,23 @@
     { "name": "desktop_action_fold_collapse", "value": "Collapse" },
     { "name": "desktop_action_fold_expand", "value": "Expand" },
     { "name": "desktop_action_fold_collapse_content", "value": "Collapse content" },
-    { "name": "desktop_action_fold_expand_content", "value": "Expand content" }
+    { "name": "desktop_action_fold_expand_content", "value": "Expand content" },
+    { "name": "desktop_artifacts_change_summary", "value": "Tool changes · %d files" },
+    { "name": "desktop_artifacts_edited_one", "value": "Edited %s" },
+    { "name": "desktop_artifacts_edited_many", "value": "Edited %d files" },
+    { "name": "desktop_artifacts_binary", "value": "Binary" },
+    { "name": "desktop_artifacts_oversized", "value": "Too large" },
+    { "name": "desktop_artifacts_view_change", "value": "View changes to %s" },
+    { "name": "desktop_artifacts_collapse", "value": "Collapse" },
+    { "name": "desktop_artifacts_all_files", "value": "All %d files" },
+    { "name": "desktop_artifacts_file_type", "value": "File" },
+    { "name": "desktop_artifacts_menu_preview", "value": "Preview in the sidebar" },
+    { "name": "desktop_artifacts_menu_system", "value": "Open in system preview" },
+    { "name": "desktop_artifacts_menu_folder", "value": "Show in folder" },
+    { "name": "desktop_artifacts_preview_path", "value": "Preview %s in the sidebar" },
+    { "name": "desktop_artifacts_menu_actions", "value": "Actions for %s" },
+    { "name": "desktop_artifacts_menu_actions_detail", "value": "Actions for %s · %s" },
+    { "name": "desktop_artifacts_tool_fragment", "value": "Changes recorded by the tool" },
+    { "name": "desktop_artifacts_open_review", "value": "View this turn’s changes in the sidebar" }
   ]
 }
