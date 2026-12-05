@@ -17,7 +17,9 @@ export interface DesktopSettingsSize {
 
 export function desktopSettingsSize(width: number, height: number): DesktopSettingsSize {
   const compact = width < 768;
-  return { compact: compact, width: Math.max(1, compact ? width : Math.min(800, width - 48)),
+  // 随包 WebUI 的设置面板是固定的 824×800（SettingsRoot.module.css 的 .panel：width 824、
+  // height min(800, 100vh - 2*24)、max-width 100vw - 48），原生按同一对尺寸居中。
+  return { compact: compact, width: Math.max(1, compact ? width : Math.min(824, width - 48)),
     height: Math.max(1, compact ? height : Math.min(800, height - 48)) };
 }
 

@@ -447,7 +447,9 @@ export struct SettingsPane {
       }, (descriptor: PanelDescriptor): string => descriptor.id)
     }.key(this.settingsCompact ? 'desktopSettingsNavStrip' : 'desktopSettingsNavRail')
       .listDirection(this.settingsCompact ? Axis.Horizontal : Axis.Vertical)
-      .width(this.settingsCompact ? '100%' : 188).height(this.settingsCompact ? 66 : '100%')
+      // WebUI 的设置导航列在网格里是 212px（SettingsRoot.module.css .panel 的 grid-template-columns），
+      // 轨道自身左右 12px 内边距，正好容下 40 高、12/16 内边距的导航格。
+      .width(this.settingsCompact ? '100%' : 212).height(this.settingsCompact ? 66 : '100%')
       .padding(this.settingsCompact ? { top: 12, bottom: 14 } : { left: 12, right: 12, top: 10 })
       .contentStartOffset(this.settingsCompact ? 16 : 0).contentEndOffset(this.settingsCompact ? 16 : 0)
       .edgeEffect(EdgeEffect.None).scrollBar(this.settingsCompact ? BarState.On : BarState.Auto)
