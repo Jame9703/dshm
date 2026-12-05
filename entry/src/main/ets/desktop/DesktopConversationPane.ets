@@ -1172,7 +1172,11 @@ export struct DesktopConversationPane {
 
   @Builder
   private SessionPanel() {
-    Scroll(this.sessionPanelScroller) {
+    // WebUI 的会话面板进出都有过渡（SessionPanel.module.css：dsh-session-panel-enter / -exit 160ms
+    // cubic-bezier(0.4, 0, 0.2, 1)，从 opacity 0 + translateX(panel-edge) 起）。这里改成 if 渲染配 transition，
+    // 让浮层和停靠两种形态都有同样的淡入 + 横移，而不再用 visibility 瞬时切换。
+    if (this.sessionPanelShown() && (!!this.workingDirectory().path || this.sessionPanelVisibleSections().length > 0)) {
+      Scroll(this.sessionPanelScroller) {
       Column() {
         if (this.sessionPanelShown()) {
           ForEach([this.snapshot?.sessionId ?? ''], (_owner: string): void => {
@@ -1198,10 +1202,11 @@ export struct DesktopConversationPane {
         color: this.sessionPanelFloating() ? '#17000000' : '#0D000000' })
       .accessibilityDescription($r('app.string.desktop_session_environment_panel'))
       .onAreaChange((_previous: Area, area: Area): void => { this.sessionPanelViewport = area; })
-      .visibility(this.sessionPanelShown() && (!!this.workingDirectory().path || this.sessionPanelVisibleSections().length > 0) ?
-        Visibility.Visible : Visibility.None)
+      .transition(TransitionEffect.OPACITY.combine(TransitionEffect.translate({ x: 8, y: 0 }))
+        .animation({ duration: 160, curve: curves.cubicBezierCurve(0.4, 0, 0.2, 1) }))
       .position({ x: Math.max(0, this.transcriptWidth - SESSION_PANEL_END - this.sessionPanelWidth()),
         y: this.transcriptTop + SESSION_PANEL_TOP })
+    }
   }
 
   private sessionPanelRunningDescription(): string {
