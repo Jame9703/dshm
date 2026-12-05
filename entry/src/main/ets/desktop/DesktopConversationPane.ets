@@ -3062,13 +3062,14 @@ export struct DesktopConversationPane {
 
   @Builder
   private ViewTab(label: Resource, trajectory: boolean, key: string) {
+    // WebUI 的页签是「文字 + 左右各 10px 点击区」再带一条 2px 下划线（.tab 的 inline padding 10 +
+    // active 的 state-business-primary 下划线），没有固定宽度。原生原先按 54/83 写死宽度，
+    // 这里改成文字撑开、下划线用按钮自身的底边框，宽度随文案变化（英文页签不会截断）。
     Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-      Column({ space: 5 }) {
-        Text(label).fontSize(13).fontWeight(FontWeight.Medium)
-          .fontColor(this.showTrajectory === trajectory ? $r('sys.color.brand') : $r('sys.color.font_tertiary'))
-        Divider().strokeWidth(2).color(this.showTrajectory === trajectory ? $r('sys.color.brand') : Color.Transparent)
-      }.width(trajectory ? 65 : 36)
-    }.key(key).width(trajectory ? 83 : 54).height(32).padding(0).backgroundColor(Color.Transparent)
+      Text(label).fontSize(13).fontWeight(FontWeight.Medium)
+        .fontColor(this.showTrajectory === trajectory ? $r('sys.color.brand') : $r('sys.color.font_tertiary'))
+    }.key(key).height(32).padding({ left: 10, right: 10 }).backgroundColor(Color.Transparent)
+      .border({ width: { bottom: 2 }, color: this.showTrajectory === trajectory ? $r('sys.color.brand') : Color.Transparent })
       .accessibilityText(label).accessibilitySelected(this.showTrajectory === trajectory).focusOnTouch(false)
       .onClick((): void => { this.selectView(trajectory); })
   }
@@ -3140,7 +3141,8 @@ export struct DesktopConversationPane {
 
   @Builder
   private ConversationTabs() {
-    Row({ space: 13 }) {
+    // WebUI 的 .viewTabs gap 是 32px；原生此前用 13。
+    Row({ space: 32 }) {
       this.ViewTab($r('app.string.desktop_trace_chat'), false, 'desktopViewChat')
       if (this.developerTools && !this.trajectoryInMenu()) {
         this.ViewTab($r('app.string.desktop_trace_tab'), true, 'desktopViewTrajectory')
