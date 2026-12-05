@@ -3860,7 +3860,9 @@ export struct DesktopConversationPane {
 
   @Builder
   private Composer() {
-    Column({ space: 6 }) {
+    // WebUI 的输入卡（InputBar.module.css 的 .card）用 gap: 12px 分隔文本区与按钮行，
+    // 卡片圆角取 --dsw-radius-panel（base.css 里是 28px）。原生此前是 6 与 20。
+    Column({ space: 12 }) {
       if (this.attachments.length > 0) {
         Scroll() {
           Row({ space: 6 }) {
@@ -4032,7 +4034,7 @@ export struct DesktopConversationPane {
     .width('100%').constraintSize({ maxWidth: this.composerContentWidth() })
     .visibility(this.composerControlsVisible() ? Visibility.Visible : Visibility.None)
     .enabled(this.composerControlsVisible())
-    .border({ width: 1, radius: 20, color: this.attachmentOver ? $r('sys.color.brand') : Color.Transparent })
+    .border({ width: 1, radius: 28, color: this.attachmentOver ? $r('sys.color.brand') : Color.Transparent })
     .backgroundColor($r('app.color.workspace_panel'))
     .allowDrop(DESKTOP_ATTACHMENT_DROP_TYPES)
     .onKeyEvent((event: KeyEvent): boolean => this.stopShortcutKey(event, 'composer'))
