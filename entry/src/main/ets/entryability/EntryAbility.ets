@@ -1749,15 +1749,26 @@ const dataDir: string = resolveHostDataDir(ctx.filesDir, !isHandheldForm());
     // 落到 Web 页。校验不通过的动作/路由仍走 Web，保持未知行为的既有兼容性。
     const launchRequest = validateDesktopLaunch(this.launchParams.kind, this.launchParams.action,
       this.launchParams.routeJson, this.launchParams.sessionId, this.desktopLaunchSerial);
-    const nativeWorkspace: boolean = desktopForced && this.launchParams.kind === WindowKind.MAIN &&
+    const mainNativeWorkspace: boolean = desktopForced && this.launchParams.kind === WindowKind.MAIN &&
       desktopWorkspaceEnabled(this.context) &&
       (launchRequest !== undefined ||
         (this.launchParams.action.length === 0 && this.launchParams.routeJson.length === 0));
-    if (launchRequest !== undefined && nativeWorkspace) {
+    // 会话子窗（通知/多窗口打开）过去一律落 Web 页。宿主已在本进程起来时改走原生工作台：
+    // 只认「已发布的 host URL」，冷启单独打开一个会话窗时仍然回落 Web，避免起第二份宿主。
+    const sessionNativeWorkspace: boolean = desktopForced && this.launchParams.kind === WindowKind.SESSION &&
+      this.launchParams.sessionId.length > 0 && desktopWorkspaceEnabled(this.context) &&
+      (AppStorage.get<string>(KEY_HOST_LAUNCH_URL) ?? '').length > 0;
+    const nativeWorkspace: boolean = mainNativeWorkspace || sessionNativeWorkspace;
+    if (sessionNativeWorkspace) {
+      pageStorage.setOrCreate<boolean>('dshStartupMainWindow', false);
+      pageStorage.setOrCreate<string>('dshDesktopSessionId', this.launchParams.sessionId);
+      pageStorage.setOrCreate<boolean>('dshDesktopWorkspaceActive', true);
+    }
+    if (launchRequest !== undefined && mainNativeWorkspace) {
       pageStorage.setOrCreate<string>(DESKTOP_LAUNCH_REQUEST_KEY, encodeDesktopLaunchRequest(launchRequest));
     }
     let localStartupDataDir: string = '';
-    if (nativeWorkspace) {
+    if (mainNativeWorkspace) {
       pageStorage.setOrCreate<number>(DESKTOP_DIRECT_WORKSPACE_LEASE, 0);
       this.desktopStartupStorage = pageStorage;
       desktopStartupMainStorage = pageStorage;

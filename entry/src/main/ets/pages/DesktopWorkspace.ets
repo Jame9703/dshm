@@ -414,6 +414,8 @@ struct DesktopWorkspace {
   @LocalStorageLink('dshDesktopWorkspaceActive') private active: boolean = false;
   @LocalStorageLink('dshDesktopWorkspaceId') private workspaceId: string = '';
   @LocalStorageLink('dshDesktopSessionId') private sessionId: string = '';
+  // 会话子窗（通知/多窗口打开）的启动目标：由 EntryAbility 写入本窗 LocalStorage，选中后清空。
+  @LocalStorageProp('dshStartupMainWindow') private startupMainWindow: boolean = true;
   @LocalStorageLink('dshDesktopSelectionHost') private selectionHost: string = '';
   @LocalStorageProp('dshDesktopStartupLocalOrigin') @Watch('onStartupLocalOriginChanged')
   private startupLocalOrigin: string = '';
@@ -772,6 +774,8 @@ struct DesktopWorkspace {
   private draftSendRestoreNoted: boolean = false;
 
   @State private groups: DesktopWorkspaceGroup[] = [];
+  private sessionWindowSeed: string = '';
+  private sessionWindowOpened: boolean = false;
   @State private workspaceApplicationIds: string[] = [];
   @State private workspaceOpenInAppChoice: string = '';
   private workspaceApplicationOwner?: DesktopWorkspaceData;
@@ -869,6 +873,11 @@ struct DesktopWorkspace {
 
   aboutToAppear(): void {
     this.active = true;
+    // 本窗是会话子窗：先把目标 id 挪到启动种子，选中前不要让它冒充「当前已选会话」。
+    if (!this.startupMainWindow && this.sessionId.length > 0) {
+      this.sessionWindowSeed = this.sessionId;
+      this.sessionId = '';
+    }
     this.pageActive = true;
     this.pageVisible = true;
     this.localResumeStart = Date.now();
@@ -1380,6 +1389,7 @@ struct DesktopWorkspace {
       this.ready = true;
       // 权威数据已就绪：消费挂起的 MAIN 启动目标（冷路径，热路径走 @Watch 即时分发）。
       this.dispatchPendingDesktopLaunch();
+      this.openSessionWindowSeed();
 
       // The host now lists sessions: whatever the user typed before takeover
       // becomes the stored draft for that session, then the intent may submit.
@@ -7284,6 +7294,15 @@ struct DesktopWorkspace {
     } finally {
       this.forking = false;
     }
+  }
+
+  /** 会话子窗的启动目标：会话列表就绪后选中一次；找不到时按「会话暂不可用」提示，保持空态。 */
+  private openSessionWindowSeed(): void {
+    if (this.sessionWindowOpened || this.sessionWindowSeed.length === 0) {
+      return;
+    }
+    this.sessionWindowOpened = true;
+    this.openSessionById(this.sessionWindowSeed);
   }
 
   private openSessionById(id: string, notifyMissing: boolean = true, showSessionPanel: boolean = true,
