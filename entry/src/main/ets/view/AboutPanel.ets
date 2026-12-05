@@ -72,11 +72,11 @@ export struct AboutPanel {
      与 `platform/readAppVersionText()` 同一个来源，读不到就显示 `—`。 */
   @State private appVersion: string = '';
   @State private bundleName: string = '';
-  @State private buildMode: string = '';
+  @State private buildMode: ResourceStr = '';
   @State private loadError: string = '';
   @State private generatedAt: string = '';
   @State private upstreamLine: string = '';
-  @State private summaryRows: string[] = [];
+  @State private summaryRows: ResourceStr[] = [];
   @State private runtimeRows: string[] = [];
   @State private nativeRows: string[] = [];
   @State private ohpmRows: string[] = [];
@@ -84,8 +84,9 @@ export struct AboutPanel {
   /** `@deepseek-ai/*`（随 dsh 核心分发的上游组件）单独成组，默认收起。 */
   @State private upstreamRows: string[] = [];
   @State private copyleftRows: string[] = [];
-  @State private selfLibsLine: string = '';
-  @State private supportRows: string[] = [];
+  @State private selfLibsLine: ResourceStr = '';
+  @State private selfLibsPresent: boolean = false;
+  @State private supportRows: ResourceStr[] = [];
 
   aboutToAppear(): void {
     this.loadNotices();
@@ -103,7 +104,8 @@ export struct AboutPanel {
           bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT);
         this.appVersion = `${info.versionName} (${info.versionCode})`;
         this.bundleName = info.name;
-        this.buildMode = info.appInfo.debug ? 'debug（调试）' : 'release（发布）';
+        this.buildMode = info.appInfo.debug ? $r('app.string.desktop_about_build_debug')
+          : $r('app.string.desktop_about_build_release');
       } catch (infoErr) {
         const ie = infoErr as BusinessError;
         hilog.warn(DOMAIN, TAG, '读包信息失败：code=%{public}d msg=%{public}s', ie.code, ie.message);
@@ -131,17 +133,18 @@ export struct AboutPanel {
         for (let i = 0; i < selfLibs.length; i++) {
           names.push(selfLibs[i] as string);
         }
-        this.selfLibsLine = `DSHM自有原生件（不计入第三方）：${names.join('、')}`;
+        this.selfLibsLine = $r('app.string.desktop_about_self_libs', names.join('、'));
+        this.selfLibsPresent = true;
       }
 
       const summary = root['summary'] as Object[];
       if (summary !== null && summary !== undefined) {
-        const rows: string[] = [];
+        const rows: ResourceStr[] = [];
         for (let i = 0; i < summary.length; i++) {
           const s = summary[i] as Record<string, Object>;
           const lic = s['license'] as string;
           const cnt = s['count'] as number;
-          rows.push(`${lic}：${cnt} 个`);
+          rows.push($r('app.string.desktop_about_license_row', lic, cnt));
         }
         this.summaryRows = rows;
       }
@@ -179,15 +182,15 @@ export struct AboutPanel {
         const fb = support['feedback'] as string;
         const docs = support['docs'] as string;
         const pv = support['privacy'] as string;
-        const rows: string[] = [];
+        const rows: ResourceStr[] = [];
         if (fb !== null && fb !== undefined && fb.length > 0) {
-          rows.push(`问题反馈：${fb}`);
+          rows.push($r('app.string.desktop_about_support_feedback', fb));
         }
         if (docs !== null && docs !== undefined && docs.length > 0) {
-          rows.push(`官方文档：${docs}`);
+          rows.push($r('app.string.desktop_about_support_docs', docs));
         }
         if (pv !== null && pv !== undefined && pv.length > 0) {
-          rows.push(`隐私政策：${pv}`);
+          rows.push($r('app.string.desktop_about_support_privacy', pv));
         }
         this.supportRows = rows;
       }
@@ -253,14 +256,14 @@ export struct AboutPanel {
   }
 
   @Builder
-  private SectionTitle(title: string, subtitle: string) {
+  private SectionTitle(title: ResourceStr, subtitle: ResourceStr, hasSubtitle: boolean = false) {
     Column({ space: 2 }) {
       Text(title)
         .fontSize(Fs.TITLE_S) /* was 15 */
         .fontWeight(FontWeight.Bold)
         .fontColor('#FF1A1A1A')  // token-exempt: 关于面板固定浅色（与 Web 白底统一，不跟系统深浅）
         .width('100%')
-      if (subtitle.length > 0) {
+      if (hasSubtitle) {
         Text(subtitle)
           .fontSize(11)  // token-exempt: 关于页紧随官方信息面板的排版密度，无对应 token（颜色无 token 体系）
           .fontColor('#FF666666')  // token-exempt: 关于面板固定浅色（与 Web 白底统一，不跟系统深浅）
@@ -271,14 +274,19 @@ export struct AboutPanel {
     .padding({ top: 14, bottom: 6 })  // token-exempt: 关于页紧随官方信息面板的排版密度，无对应 token（颜色无 token 体系）
   }
 
+  /** Resource 没有 length：只有字符串才需要判空。 */
+  private hasValue(value: ResourceStr): boolean {
+    return typeof value === 'string' ? value.length > 0 : true;
+  }
+
   @Builder
-  private KeyValueRow(label: string, value: string) {
+  private KeyValueRow(label: ResourceStr, value: ResourceStr) {
     Row({ space: 10 }) {
       Text(label)
         .fontSize(Fs.CAPTION) /* was 12 */
         .fontColor('#FF666666')  // token-exempt: 关于面板固定浅色（与 Web 白底统一，不跟系统深浅）
         .width(96)
-      Text(value.length > 0 ? value : '—')
+      Text(this.hasValue(value) ? value : '—')
         .fontSize(Fs.CAPTION) /* was 12 */
         .fontColor('#FF1A1A1A')  // token-exempt: 关于面板固定浅色（与 Web 白底统一，不跟系统深浅）
         .layoutWeight(1)
@@ -302,15 +310,15 @@ export struct AboutPanel {
   }
 
   @Builder
-  private PlainList(rows: string[]) {
+  private PlainList(rows: ResourceStr[]) {
     Column({ space: 4 }) {
-      ForEach(rows, (row: string, index: number) => {
+      ForEach(rows, (row: ResourceStr, index: number) => {
         Text(row)
           .fontSize(11)  // token-exempt: 关于页紧随官方信息面板的排版密度，无对应 token（颜色无 token 体系）
           .fontColor('#FF1A1A1A')  // token-exempt: 关于面板固定浅色（与 Web 白底统一，不跟系统深浅）
           .width('100%')
           .textAlign(TextAlign.Start)
-      }, (row: string, index: number) => `${index}-${row}`)
+      }, (row: ResourceStr, index: number) => `${index}`)
     }
     .width('100%')
   }
@@ -333,12 +341,12 @@ export struct AboutPanel {
       Column() {
         // 顶栏：标题 + 关闭
         Row() {
-          Text('关于')
+          Text($r('app.string.desktop_about_title'))
             .fontSize(17)  // token-exempt: 关于页紧随官方信息面板的排版密度，无对应 token（颜色无 token 体系）
             .fontWeight(FontWeight.Bold)
             .fontColor('#FF1A1A1A')  // token-exempt: 关于面板固定浅色（与 Web 白底统一，不跟系统深浅）
             .layoutWeight(1)
-          Button('关闭')
+          Button($r('app.string.desktop_about_close'))
             .fontSize(13)  // token-exempt: 关于页紧随官方信息面板的排版密度，无对应 token（颜色无 token 体系）
             .height(30)
             .backgroundColor('#FFF0F0F0')  // token-exempt: 关于面板固定浅色（与 Web 白底统一，不跟系统深浅）
@@ -363,12 +371,12 @@ export struct AboutPanel {
         Scroll() {
           Column() {
             if (this.initialTab === 'version') {
-              this.SectionTitle('版本信息', '')
-              this.KeyValueRow('应用', 'DSHM（HarmonyOS 客户端）')
-              this.KeyValueRow('应用版本', this.appVersion)
-              this.KeyValueRow('包名', this.bundleName)
-              this.KeyValueRow('构建模式', this.buildMode)
-              this.KeyValueRow('dsh 核心版本', this.coreVersion)
+              this.SectionTitle($r('app.string.desktop_about_version'), '')
+              this.KeyValueRow($r('app.string.desktop_about_app'), $r('app.string.desktop_about_app_name'))
+              this.KeyValueRow($r('app.string.desktop_about_app_version'), this.appVersion)
+              this.KeyValueRow($r('app.string.desktop_about_bundle'), this.bundleName)
+              this.KeyValueRow($r('app.string.desktop_about_build_mode'), this.buildMode)
+              this.KeyValueRow($r('app.string.desktop_about_core_version'), this.coreVersion)
               if (this.upstreamLine.length > 0) {
                 Text(this.upstreamLine)
                   .fontSize(11)  // token-exempt: 关于页紧随官方信息面板的排版密度，无对应 token（颜色无 token 体系）
@@ -377,7 +385,7 @@ export struct AboutPanel {
                   .padding({ top: Sp.XS })
               }
 
-              this.SectionTitle('技术支持', '')
+              this.SectionTitle($r('app.string.desktop_about_support'), '')
               this.PlainList(this.supportRows)
 
               /*
@@ -393,36 +401,35 @@ export struct AboutPanel {
                 .width('100%')
                 .padding({ top: 10, bottom: 18 })  // token-exempt: 关于页紧随官方信息面板的排版密度，无对应 token（颜色无 token 体系）
             } else {
-              this.SectionTitle('开源组件声明',
-                '逐条列出随包第三方开源库与其许可证；本页清单由构建期脚本从实际随包内容生成')
+              this.SectionTitle($r('app.string.desktop_about_oss'), $r('app.string.desktop_about_oss_subtitle'), true)
               if (this.summaryRows.length > 0) {
-                Text('许可证分布（核心树 npm 依赖）')
+                Text($r('app.string.desktop_about_license_summary'))
                   .fontSize(Fs.CAPTION) /* was 12 */
                   .fontWeight(FontWeight.Medium)
                   .width('100%')
                   .padding({ top: Sp.XS, bottom: 2 })  // token-exempt: 关于页紧随官方信息面板的排版密度，无对应 token（颜色无 token 体系）
                 this.PlainList(this.summaryRows)
               }
-              Text(`随包运行时与工具（${this.runtimeRows.length} 项）`)
+              Text($r('app.string.desktop_about_runtimes', this.runtimeRows.length))
                 .fontSize(Fs.CAPTION) /* was 12 */
                 .fontWeight(FontWeight.Medium)
                 .width('100%')
                 .padding({ top: Sp.S, bottom: 2 })  // token-exempt: 关于页紧随官方信息面板的排版密度，无对应 token（颜色无 token 体系）
               this.NumberedList(this.runtimeRows)
-              Text(`随包原生共享库（${this.nativeRows.length} 个第三方库）`)
+              Text($r('app.string.desktop_about_native_libs', this.nativeRows.length))
                 .fontSize(Fs.CAPTION) /* was 12 */
                 .fontWeight(FontWeight.Medium)
                 .width('100%')
                 .padding({ top: Sp.S, bottom: 2 })  // token-exempt: 关于页紧随官方信息面板的排版密度，无对应 token（颜色无 token 体系）
               this.NumberedList(this.nativeRows)
-              if (this.selfLibsLine.length > 0) {
+              if (this.selfLibsPresent) {
                 Text(this.selfLibsLine)
                   .fontSize(11)  // token-exempt: 关于页紧随官方信息面板的排版密度，无对应 token（颜色无 token 体系）
                   .fontColor('#FF666666')  // token-exempt: 关于面板固定浅色（与 Web 白底统一，不跟系统深浅）
                   .width('100%')
                   .padding({ top: Sp.XS })
               }
-              Text(`HarmonyOS 侧依赖（ohpm，${this.ohpmRows.length} 项）`)
+              Text($r('app.string.desktop_about_ohpm', this.ohpmRows.length))
                 .fontSize(Fs.CAPTION) /* was 12 */
                 .fontWeight(FontWeight.Medium)
                 .width('100%')
@@ -435,12 +442,12 @@ export struct AboutPanel {
                * 收起只是降噪，点开仍逐条可核对，信息没有删除。
                */
               Row() {
-                Text(`上游核心组件（${this.upstreamRows.length} 项，随 dsh 核心分发）`)
+                Text($r('app.string.desktop_about_upstream_fold', this.upstreamRows.length))
                   .fontSize(Fs.CAPTION) /* was 12 */
                   .fontWeight(FontWeight.Medium)
                   .fontColor('#FF1A1A1A')  // token-exempt: 关于面板固定浅色（与 Web 白底统一，不跟系统深浅）
                 Blank()
-                Text(this.upstreamExpanded ? '收起' : '展开')
+                Text(this.upstreamExpanded ? $r('app.string.desktop_about_collapse') : $r('app.string.desktop_about_expand'))
                   .fontSize(11)  // token-exempt: 关于页紧随官方信息面板的排版密度，无对应 token（颜色无 token 体系）
                   .fontColor('#FF666666')  // token-exempt: 关于面板固定浅色（与 Web 白底统一，不跟系统深浅）
               }
@@ -453,13 +460,13 @@ export struct AboutPanel {
                 this.NumberedList(this.upstreamRows)
               }
 
-              Text(`其余第三方 npm 依赖（${this.npmRows.length} 个包）`)
+              Text($r('app.string.desktop_about_npm', this.npmRows.length))
                 .fontSize(Fs.CAPTION) /* was 12 */
                 .fontWeight(FontWeight.Medium)
                 .width('100%')
                 .padding({ top: Sp.S, bottom: 2 })  // token-exempt: 关于页紧随官方信息面板的排版密度，无对应 token（颜色无 token 体系）
               this.NumberedList(this.npmRows)
-              Text('以上为随包全部第三方开源组件；本应用未使用上述清单之外的第三方开源库。')
+              Text($r('app.string.desktop_about_footer'))
                 .fontSize(11)  // token-exempt: 关于页紧随官方信息面板的排版密度，无对应 token（颜色无 token 体系）
                 .fontColor('#FF666666')  // token-exempt: 关于面板固定浅色（与 Web 白底统一，不跟系统深浅）
                 .width('100%')
@@ -480,7 +487,7 @@ export struct AboutPanel {
               this.PlainList(this.copyleftRows)
 
               if (this.generatedAt.length > 0) {
-                Text(`声明生成时间：${this.generatedAt}`)
+                Text($r('app.string.desktop_about_generated', this.generatedAt))
                   .fontSize(10)  // token-exempt: 关于页紧随官方信息面板的排版密度，无对应 token（颜色无 token 体系）
                   .fontColor('#FF999999')  // token-exempt: 关于面板固定浅色（与 Web 白底统一，不跟系统深浅）
                   .width('100%')
