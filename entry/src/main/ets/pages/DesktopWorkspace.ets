@@ -183,9 +183,11 @@ import { desktopWorkbenchSeed, desktopWorkbenchSeedConversation, desktopWorkbenc
   desktopWorkbenchSeedHasSession, desktopWorkbenchSeedSessionRow, desktopWorkbenchSeedTitle }
   from '../desktop/DesktopWorkbenchSeed';
 import type { DesktopWorkbenchSeed } from '../desktop/DesktopWorkbenchSeed';
-import { DesktopDraftSendBlock, DesktopDraftSendCoordinator, DesktopDraftSendDecision, DesktopDraftSendPhase }
+import { DESKTOP_DRAFT_SEND_RESTORED, DESKTOP_DRAFT_SEND_UNCONFIRMED, DESKTOP_DRAFT_SEND_WAITING,
+  DesktopDraftSendBlock, DesktopDraftSendCoordinator, DesktopDraftSendDecision, DesktopDraftSendPhase }
   from '../desktop/DesktopDraftSendCoordinator';
-import type { DesktopDraftSendCapability, DesktopDraftSendTarget } from '../desktop/DesktopDraftSendCoordinator';
+import type { DesktopDraftSendCapability, DesktopDraftSendTarget, DesktopDraftSendView }
+  from '../desktop/DesktopDraftSendCoordinator';
 import { DEFAULT_DESKTOP_TYPOGRAPHY, sameDesktopTypography } from '../desktop/DesktopTheme';
 import type { DesktopTheme, DesktopTypography } from '../desktop/DesktopTheme';
 import lazy { buildDesktopSettingsSurface, desktopSettingsSize } from '../desktop/DesktopSettingsSurface';
@@ -760,6 +762,8 @@ struct DesktopWorkspace {
    */
   private readonly draftSend: DesktopDraftSendCoordinator = new DesktopDraftSendCoordinator();
   @State private draftSendNotice: string = '';
+  /** 有资源文案的提示用 key 交给会话面板渲染：getStringSync 不跟随应用语言，$r 才跟随。 */
+  @State private draftSendNoticeKey: string = '';
   @State private hostStartupSendNotice: string = '';
   private draftSendStartedBeforeHost: boolean = false;
   @State private draftSendCancelVisible: boolean = false;
@@ -2359,19 +2363,24 @@ struct DesktopWorkspace {
     };
   }
 
-  private draftSendDisplayNotice(): string {
-    const view = this.draftSend.view();
+  /**
+   * 这些提示有对应资源文案。返回 key 而不是翻译后的字符串：`getStringSync` 只认系统语言，
+   * 而会话面板里的 `$r` 认应用内语言偏好，所以在面板里解析才跟着切换语言。
+   */
+  private draftSendNoticeKeyFor(view: DesktopDraftSendView): string {
     if (view.notice) {
       // "The host does not allow prompts on this session" is a final answer, not
       // a connection wait; say so instead of leaving the generic waiting copy.
       if (view.phase === DesktopDraftSendPhase.Waiting &&
         view.decisionHint === DesktopDraftSendBlock.SessionForbidden) {
-        return '当前会话不可发送，草稿已保留';
+        return 'forbidden';
       }
-      return view.notice;
+      if (view.notice === DESKTOP_DRAFT_SEND_RESTORED) { return 'restored'; }
+      if (view.notice === DESKTOP_DRAFT_SEND_WAITING) { return 'waiting'; }
+      if (view.notice === DESKTOP_DRAFT_SEND_UNCONFIRMED) { return 'unconfirmed'; }
+      return '';
     }
-    if (view.phase === DesktopDraftSendPhase.Submitting) { return '正在发送…'; }
-    return '';
+    return view.phase === DesktopDraftSendPhase.Submitting ? 'sending' : '';
   }
 
   private refreshDraftSendView(): void {
@@ -2382,7 +2391,9 @@ struct DesktopWorkspace {
     const replyNotice = showInReply ? this.accessibilityLabel(!this.hostUrl ?
       $r('app.string.desktop_workbench_host_starting') : $r('app.string.desktop_workbench_host_waiting_for_reply')) : '';
     if (this.hostStartupSendNotice !== replyNotice) { this.hostStartupSendNotice = replyNotice; }
-    const notice = showInReply ? '' : this.draftSendDisplayNotice();
+    const key = showInReply ? '' : this.draftSendNoticeKeyFor(view);
+    if (this.draftSendNoticeKey !== key) { this.draftSendNoticeKey = key; }
+    const notice = showInReply || key.length > 0 ? '' : view.notice;
     if (this.draftSendNotice !== notice) { this.draftSendNotice = notice; }
     if (view.phase === DesktopDraftSendPhase.Idle || view.phase === DesktopDraftSendPhase.Unconfirmed) {
       this.draftSendStartedBeforeHost = false;
@@ -2440,12 +2451,13 @@ struct DesktopWorkspace {
     if (kept.text.length === 0 && kept.references.length === 0) { return; }
     this.draftSendRestoreNoted = true;
     const notice = this.draftSend.markRestoredDraft();
-    if (notice) { this.draftSendNotice = notice; }
+    if (notice) { this.draftSendNoticeKey = 'restored'; this.draftSendNotice = ''; }
   }
 
   private cancelDraftSend(): void {
     if (this.draftSend.cancel() === DesktopDraftSendDecision.Busy) {
-      this.draftSendNotice = '发送中，无法取消';
+      this.draftSendNoticeKey = 'sendingNoCancel';
+      this.draftSendNotice = '';
       this.draftSendCancelVisible = false;
       return;
     }
@@ -2523,7 +2535,8 @@ struct DesktopWorkspace {
       // refuse without calling the closure. Back off before any RPC instead, so
       // the refusal is explicit and the draft stays intact for a later press.
       this.draftSend.abort();
-      this.draftSendNotice = '会话正忙，草稿已保留，请稍后发送';
+      this.draftSendNoticeKey = 'busy';
+      this.draftSendNotice = '';
       this.draftSendCancelVisible = false;
       return;
     }
@@ -2539,7 +2552,8 @@ struct DesktopWorkspace {
       // Attachments changed while the intent waited; do not send a stale receipt
       // set and do not claim an unconfirmed host result either.
       this.draftSend.abort();
-      this.draftSendNotice = '附件已变化，草稿已保留';
+      this.draftSendNoticeKey = 'attachments';
+      this.draftSendNotice = '';
       this.draftSendCancelVisible = false;
       return;
     }
@@ -5375,6 +5389,7 @@ struct DesktopWorkspace {
     this.chatError = '';
     this.draftSend.abort();
     this.draftSendNotice = '';
+    this.draftSendNoticeKey = '';
     this.hostStartupSendNotice = '';
     this.draftSendCancelVisible = false;
     this.draftSendStartedBeforeHost = false;
@@ -9118,6 +9133,7 @@ struct DesktopWorkspace {
           composerUploadAllowed: this.sessionRowActionAllowed(this.sessionId, FILE_UPLOAD_ENDPOINT),
           composerIntentAllowed: this.draftSendIntentAvailable(),
           sendNotice: this.draftSendNotice,
+          sendNoticeKey: this.draftSendNoticeKey,
           hostStartupSendNotice: this.hostStartupSendNotice,
           sendCancelVisible: this.draftSendCancelVisible,
           onSendCancel: (): void => this.cancelDraftSend(),

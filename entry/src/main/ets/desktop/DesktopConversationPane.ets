@@ -230,6 +230,8 @@ export struct DesktopConversationPane {
   @Prop @Watch('hostStartupSendNoticeChanged') hostStartupSendNotice: string = '';
   /** Waiting / unconfirmed copy from the page; empty while nothing is pending. */
   @Prop sendNotice: string = '';
+  /** 有资源文案的草稿提示（restored / busy / attachments …），由面板用 `$r` 解析。 */
+  @Prop sendNoticeKey: string = '';
   @Prop sendCancelVisible: boolean = false;
   onSendCancel: () => void = (): void => {}
   composerActionAllowed: (session: string, endpoint: string) => boolean = (): boolean => false;
@@ -716,6 +718,23 @@ export struct DesktopConversationPane {
   }
 
   /** Keep the waiting line in view only while the reader still owns the tail. */
+  /**
+   * 草稿对账的提示优先用资源文案：`$r` 跟随应用内语言偏好，页面侧的 `getStringSync` 只认系统语言。
+   * 没有 key 的提示（协调器按状态拼出的）仍然原样显示。
+   */
+  private sendNoticeValue(): ResourceStr {
+    const key = this.sendNoticeKey;
+    if (key === 'restored') { return $r('app.string.desktop_draft_notice_restored'); }
+    if (key === 'waiting') { return $r('app.string.desktop_draft_notice_waiting'); }
+    if (key === 'unconfirmed') { return $r('app.string.desktop_draft_notice_unconfirmed'); }
+    if (key === 'sending') { return $r('app.string.desktop_draft_notice_sending'); }
+    if (key === 'sendingNoCancel') { return $r('app.string.desktop_draft_notice_sending_no_cancel'); }
+    if (key === 'busy') { return $r('app.string.desktop_draft_notice_busy'); }
+    if (key === 'attachments') { return $r('app.string.desktop_draft_notice_attachments'); }
+    if (key === 'forbidden') { return $r('app.string.desktop_draft_notice_forbidden'); }
+    return this.sendNotice || this.paletteNotice || this.commandError || this.snapshot?.error || '';
+  }
+
   private hostStartupSendNoticeChanged(): void {
     if (this.hostStartupSendNotice !== '') { this.scheduleTailFollow(); }
   }
@@ -4471,9 +4490,9 @@ export struct DesktopConversationPane {
       } else if (this.snapshot?.waitingForInput) {
         Text(this.conversationCopy.waitingForInput).fontSize(13).fontColor($r('sys.color.font_secondary')).padding(8)
       }
-      if (this.sendNotice || this.paletteNotice || this.commandError || this.snapshot?.error) {
+      if (this.sendNotice || this.sendNoticeKey || this.paletteNotice || this.commandError || this.snapshot?.error) {
         Row({ space: 8 }) {
-          Text(this.sendNotice || this.paletteNotice || this.commandError || this.snapshot?.error || '')
+          Text(this.sendNoticeValue())
             .fontSize(13).fontColor($r('sys.color.warning')).layoutWeight(1)
             .maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis })
             .key('desktopComposerSendNotice')
