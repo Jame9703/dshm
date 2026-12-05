@@ -7960,7 +7960,8 @@ struct DesktopWorkspace {
     Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
       this.ShortcutLabel(icon, label)
     }
-    .width('100%').height(accent ? 38 : 34).borderRadius(accent ? 9 : 7)
+    .width('100%').height(accent ? 38 : (this.sidebarCollapsed ? 36 : 32)).borderRadius(accent ? 9 : 7)
+    .margin({ bottom: this.sidebarCollapsed ? 10 : 0 })
     .padding({ left: this.sidebarCollapsed ? 0 : 8, right: this.sidebarCollapsed ? 0 : 8 })
     .align(accent || this.sidebarCollapsed ? Alignment.Center : Alignment.Start)
     .backgroundColor(accent ? $r('app.color.workspace_action') : Color.Transparent)
@@ -8014,7 +8015,8 @@ struct DesktopWorkspace {
     Stack({ alignContent: Alignment.End }) {
       Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
         this.SidebarIconLabel($r('app.media.dsh_clock_outline'), $r('app.string.desktop_experiment_schedule'))
-      }.key('desktopSidebarScheduleLauncher').width('100%').height(34).borderRadius(7)
+      }.key('desktopSidebarScheduleLauncher').width('100%').height(this.sidebarCollapsed ? 36 : 32).borderRadius(7)
+        .margin({ bottom: this.sidebarCollapsed ? 10 : 0 })
         .padding({ left: this.sidebarCollapsed ? 0 : 8, right: this.sidebarCollapsed ? 0 : 36 })
         .align(this.sidebarCollapsed ? Alignment.Center : Alignment.Start)
         .backgroundColor(this.panel === 'schedule' ? $r('app.color.workspace_selection') : Color.Transparent)
@@ -8091,7 +8093,8 @@ struct DesktopWorkspace {
   private SidebarPanelMenu() {
     Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
       this.SidebarIconLabel($r('app.media.dsh_sidebar_launcher_more'), $r('app.string.desktop_experiment_more'))
-    }.key('desktopSidebarPanelMenu').width('100%').height(34).borderRadius(7)
+    }.key('desktopSidebarPanelMenu').width('100%').height(this.sidebarCollapsed ? 36 : 32).borderRadius(7)
+        .margin({ bottom: this.sidebarCollapsed ? 10 : 0 })
       .padding({ left: this.sidebarCollapsed ? 0 : 8, right: this.sidebarCollapsed ? 0 : 8 })
       .align(this.sidebarCollapsed ? Alignment.Center : Alignment.Start).focusOnTouch(false)
       .accessibilityText($r('app.string.desktop_experiment_more')).accessibilitySelected(this.sidebarPanelMenuOpen)
@@ -8960,10 +8963,11 @@ struct DesktopWorkspace {
       .width('100%').height(64).padding({ left: this.sidebarCollapsed ? 0 : 6 })
       .justifyContent(this.sidebarCollapsed ? FlexAlign.Center : FlexAlign.Start)
       this.SidebarNewSession()
-      Blank().height(12)
+      Blank().height(this.sidebarCollapsed ? 8 : 2)
       Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
         this.SidebarIconLabel($r('app.media.dsh_plugin_pinwheel_outline'), $r('app.string.desktop_experiment_plugins'))
-      }.key('desktopSidebarPluginLauncher').width('100%').height(34).borderRadius(7)
+      }.key('desktopSidebarPluginLauncher').width('100%').height(this.sidebarCollapsed ? 36 : 32).borderRadius(7)
+        .margin({ bottom: this.sidebarCollapsed ? 10 : 0 })
         .padding({ left: this.sidebarCollapsed ? 0 : 8, right: this.sidebarCollapsed ? 0 : 8 })
         .align(this.sidebarCollapsed ? Alignment.Center : Alignment.Start)
         .backgroundColor(this.panel === 'plugins' ? $r('app.color.workspace_selection') : Color.Transparent)
