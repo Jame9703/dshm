@@ -4168,17 +4168,15 @@ export struct DesktopConversationPane {
             .accessibilityText(this.rightDockOpen ? this.conversationCopy.collapseRightDock :
               this.conversationCopy.expandRightDock)
             .accessibilitySelected(this.rightDockOpen).onClick(this.onRightDock)
-          if (this.compactHeader) {
-            Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-              SymbolGlyph($r('sys.symbol.link')).fontSize(16).fontColor([$r('sys.color.font_primary')])
-                .accessibilityLevel('no')
-            }.key('desktopOpenCompatSession').width(34).height(34).padding(0).focusOnTouch(false)
-              .accessibilityText($r('app.string.desktop_experiment_open_web')).onClick(this.onWeb)
-          } else {
-            Button($r('app.string.desktop_experiment_open_web'),
-              { type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL })
-              .key('desktopOpenCompatSession').height(34).focusOnTouch(false).onClick(this.onWeb)
-          }
+          // WebUI 头部右侧的工具按钮一律是 28~34 的纯图标按钮（ConversationSession 的
+          // headerUtilities 插槽 + contextMenu.button），只有 Agent 预设带文字。原生长会话里
+          // 这颗「用旧 WebUI 打开当前会话」的文本按钮要占 400 多 px，把会话标题挤成省略号；
+          // 改成图标按钮后标题拿回整段宽度，语义仍由 accessibilityText 提供。
+          Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+            SymbolGlyph($r('sys.symbol.link')).fontSize(16).fontColor([$r('sys.color.font_primary')])
+              .accessibilityLevel('no')
+          }.key('desktopOpenCompatSession').width(34).height(34).padding(0).focusOnTouch(false)
+            .accessibilityText($r('app.string.desktop_experiment_open_web')).onClick(this.onWeb)
         }
         Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
           Image($r('app.media.dsh_session_ellipsis')).width(18).height(18).supportSvg2(true).draggable(false)
