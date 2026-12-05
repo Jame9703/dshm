@@ -232,6 +232,8 @@ export struct DesktopConversationPane {
   @Prop sendNotice: string = '';
   /** 有资源文案的草稿提示（restored / busy / attachments …），由面板用 `$r` 解析。 */
   @Prop sendNoticeKey: string = '';
+  /** 宿主给出的具体拒绝原因（例如没选模型），跟在「发送结果未确认」下面一行显示。 */
+  @Prop sendProblem: string = '';
   @Prop sendCancelVisible: boolean = false;
   onSendCancel: () => void = (): void => {}
   composerActionAllowed: (session: string, endpoint: string) => boolean = (): boolean => false;
@@ -4523,10 +4525,18 @@ export struct DesktopConversationPane {
       }
       if (this.sendNotice || this.sendNoticeKey || this.paletteNotice || this.commandError || this.snapshot?.error) {
         Row({ space: 8 }) {
-          Text(this.sendNoticeValue())
-            .fontSize(13).fontColor($r('sys.color.warning')).layoutWeight(1)
-            .maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis })
-            .key('desktopComposerSendNotice')
+          Column({ space: 2 }) {
+            Text(this.sendNoticeValue())
+              .fontSize(13).fontColor($r('sys.color.warning')).width('100%')
+              .maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis })
+              .key('desktopComposerSendNotice')
+            if (this.sendProblem.length > 0) {
+              Text(this.sendProblem)
+                .fontSize(12).fontColor($r('sys.color.font_secondary')).width('100%')
+                .maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis })
+                .key('desktopComposerSendProblem')
+            }
+          }.layoutWeight(1).alignItems(HorizontalAlign.Start)
           if (this.sendCancelVisible && this.sendNotice) {
             Button($r('app.string.desktop_schedule_cancel'), { buttonStyle: ButtonStyleMode.TEXTUAL })
               .key('desktopComposerSendCancel').height(26).fontSize(12).focusOnTouch(false)

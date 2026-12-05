@@ -764,6 +764,8 @@ struct DesktopWorkspace {
   @State private draftSendNotice: string = '';
   /** 有资源文案的提示用 key 交给会话面板渲染：getStringSync 不跟随应用语言，$r 才跟随。 */
   @State private draftSendNoticeKey: string = '';
+  /** 宿主拒绝发送时给出的具体原因，作为「发送结果未确认」下面那行；空则不显示。 */
+  @State private draftSendProblem: string = '';
   @State private hostStartupSendNotice: string = '';
   private draftSendStartedBeforeHost: boolean = false;
   @State private draftSendCancelVisible: boolean = false;
@@ -2567,6 +2569,7 @@ struct DesktopWorkspace {
     // `chatAction` would clear its `sentDraft` copy on its own; the version-checked
     // clear below already covers the editor, the seed buffer and the store, so no
     // `sentDraft` is handed over and the text is cleared exactly once.
+    this.draftSendProblem = '';
     this.chatAction(async (id: string): Promise<string> => {
       let settled = false;
       try {
@@ -2599,6 +2602,8 @@ struct DesktopWorkspace {
           const accepted = result.length === 0;
           this.draftSend.settle(accepted);
           settled = true;
+          // 通用兜底「宿主未确认发送」不重复；宿主给了具体原因就一并显示，用户才知道为什么要重发。
+          this.draftSendProblem = accepted || result === '宿主未确认发送' ? '' : result;
           if (accepted) {
             this.clearSubmittedDraft(target, frozen);
             this.setAttachments(id, []);
@@ -9158,6 +9163,7 @@ struct DesktopWorkspace {
           composerIntentAllowed: this.draftSendIntentAvailable(),
           sendNotice: this.draftSendNotice,
           sendNoticeKey: this.draftSendNoticeKey,
+          sendProblem: this.draftSendProblem,
           hostStartupSendNotice: this.hostStartupSendNotice,
           sendCancelVisible: this.draftSendCancelVisible,
           onSendCancel: (): void => this.cancelDraftSend(),
