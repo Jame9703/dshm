@@ -4170,7 +4170,10 @@ export struct DesktopConversationPane {
         if (this.showsNewSessionHero()) {
           this.NewSessionHero()
         }
-        List({ space: 16, scroller: this.scroller }) {
+        // WebUI 的流式行间距按行种类取值（ChatView.module.css）：响应行之间 12px、Turn 过程行
+        // 前 16px、其余 4px。原生原先统一 16，逐轮纵向节距比 WebUI 松约 13vp，这里取响应行的 12，
+        // 过程行再由下面的 margin 补回 4（见 ListItem 的 process 分支）。
+        List({ space: 12, scroller: this.scroller }) {
           if (this.historyRowOffset() > 0) {
             ListItem() {
               DesktopChatHistoryEdge({
@@ -4197,6 +4200,9 @@ export struct DesktopConversationPane {
                 .key((this.embedded ? 'desktopEmbeddedConversationBody-' : 'desktopConversationWidthBody-') + cell.key)
                 .justifyContent(FlexAlign.Center)
             }
+            // Turn 过程行在 WebUI 里是 16px（.flowItem[data-chat-flow-kind="turn-process"]），
+            // 列表统一按响应行的 12 之后，这里补回差出的 4。
+            .margin({ top: cell.row.process !== undefined ? 4 : 0 })
           }, (cell: DesktopTranscriptListItem): string => cell.key)
           this.SubmissionRows('transcript')
           if (this.liveBlocks.length > 0 || this.partial.length > 0 || this.hostStartupSendNotice !== '') {
