@@ -4118,7 +4118,9 @@ export struct DesktopConversationPane {
         this.paneWidth = Number(area.width);
         this.compactHeader = this.paneWidth < 500;
       })
-      if (this.snapshot?.sessionId && (this.developerTools || (!this.embedded && this.onCreatePlugin !== undefined))) {
+      // WebUI 只在存在第二个视图时才渲染这行页签（ConversationSession 的 showTabs = tabs.length > 1）；
+      // 原生此前只要打开了插件入口就常驻一行只有「对话」的页签，与随包 WebUI 的行数不一致。
+      if (this.snapshot?.sessionId && this.developerTools) {
         this.ConversationTabs()
       }
       if (this.snapshot?.loading) {
