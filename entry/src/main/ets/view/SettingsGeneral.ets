@@ -441,12 +441,17 @@ export struct SettingsGeneral {
           if (this.themeItems().length > 0) {
             DesktopThemeSettings({ items: this.themeItems(), locale: this.settingsLocale() })
           }
-          /* 用量统计（docs/178）：桌面卡片同源数据，应用内也能看四档 token 用量 */
-          SettingsUsage()
+          /*
+           * 工作步骤三行（展示 / 收起时机 / 收起后回复）紧跟外观字号，与随包 WebUI 的
+           * 通用页阅读顺序一致；此前它落在快捷键之后，真机对比时看起来像「通用页没有」。
+           */
+          this.transcriptBlock()
           if (this.codingTools.available) { this.codingToolsRow() }
           if (this.desktopShortcuts) {
             DesktopShortcutSettingsRow({ locale: this.settingsLocale(), onOpen: this.onOpenShortcuts })
           }
+          /* 用量统计（docs/178）：桌面卡片同源数据，应用内也能看四档 token 用量；放在通用页末尾。 */
+          SettingsUsage()
           // 非桌面设置在原位置显示宿主报告的只读权限。
           if (!this.desktopShortcuts) {
           Column({ space: 2 }) {
@@ -485,7 +490,8 @@ export struct SettingsGeneral {
           .backgroundColor($r('sys.color.background_secondary'))
           }
 
-          ForEach(this.otherGroups(), (group: SettingGroup) => {
+          ForEach(this.otherGroups().filter((group: SettingGroup): boolean => !this.usesTranscriptRows(group)),
+            (group: SettingGroup) => {
             Column({ space: Sp.XS }) {
               Text(group.title)
                 .fontSize(Fs.CAPTION)
@@ -554,6 +560,24 @@ export struct SettingsGeneral {
           .fontSize(14).lineHeight(22).fontColor($r('sys.color.font_primary')).width('100%')
       }
     }.width('100%').alignItems(HorizontalAlign.Start).padding({ top: 16, bottom: 16 })
+  }
+
+  /**
+   * 通用页的「工作步骤」三行。
+   *
+   * 与随包 WebUI 一致，这组行放在外观 / 字号之后、显示代码工作视图之前；宿主没投影出
+   * `ui-chat` 组时 ForEach 为空，不占位置。
+   */
+  @Builder
+  private transcriptBlock() {
+    ForEach(this.groups.filter((group: SettingGroup): boolean => this.usesTranscriptRows(group)),
+      (group: SettingGroup) => {
+        // 随包 WebUI 在这组行上方没有分组标题，原生也不显示（此前会露出原始命名空间名）。
+        Column({ space: Sp.XS }) {
+          DesktopTranscriptPreferences({ items: this.currentGroupItems(group), onPickChoice: this.onPickChoice })
+        }
+        .width('100%')
+      }, (group: SettingGroup): string => this.generalGroupKey(group))
   }
 
   @Builder
