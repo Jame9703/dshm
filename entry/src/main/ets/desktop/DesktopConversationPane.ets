@@ -4152,6 +4152,8 @@ export struct DesktopConversationPane {
           .bindMenu(this.sessionMenu(), desktopMenuOptions(Placement.BottomRight))
       }
       .width('100%').height(40).padding({ left: this.compactHeader ? 8 : 20, right: this.compactHeader ? 8 : 16 })
+      // WebUI 的 .header 带一条 0.5px 的 border-bottom（--dsw-alias-border-l3），原生头部原先没有分隔线。
+      .border({ width: { bottom: 0.5 }, color: $r('app.color.workspace_border') })
       .onAreaChange((_, area: Area): void => {
         this.paneWidth = Number(area.width);
         this.compactHeader = this.paneWidth < 500;
