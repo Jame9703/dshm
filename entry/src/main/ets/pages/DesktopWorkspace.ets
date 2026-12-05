@@ -6423,6 +6423,13 @@ struct DesktopWorkspace {
     return this.workbenchWidth - (this.sidebarCollapsed ? 52 : this.sidebarWidth) - 275 - DOCK_HANDLE_WIDTH;
   }
 
+  /** 右侧坞是否该出现在会话区右侧。panes 可能为空（布局刚重建），此时不能直接取 panes[0]。 */
+  private dockBranchVisible(): boolean {
+    const panes = this.rightDock.panes;
+    const tabs = panes.length > 0 ? panes[0].tabs.length : 0;
+    return this.data !== undefined && (this.rightDock.expanded || tabs > 0 || panes.length > 1);
+  }
+
   private dockWidth(): number {
     return this.clampDockWidth(this.dockDragWidth || this.rightDock.width || this.defaultDockWidth);
   }
@@ -9250,8 +9257,7 @@ struct DesktopWorkspace {
         .onAreaChange((_previous: Area, area: Area): void => {
           if (Number(area.width) > 0 && Number(area.height) > 0) { this.noteSeedConversationFrame(); }
         })
-        if (this.data !== undefined && (this.rightDock.expanded || this.rightDock.panes[0].tabs.length > 0 ||
-          this.rightDock.panes.length > 1)) {
+        if (this.dockBranchVisible()) {
           if (this.rightDock.expanded && !this.dockFullscreen()) { this.DockResizeHandle(false) }
           Column() { this.RightDock() }
             .width(this.dockFullscreen() ? '100%' : this.dockWidth()).height('100%')
