@@ -3172,6 +3172,16 @@ export struct DesktopConversationPane {
   // 随包 WebUI 的新会话首屏是 HeroShell（dsh-client-ui-conversation 的 skeleton/EmptyHero.tsx）：
   // 34x25 品牌标 + 26/32 标题「探索未至之境」+ 右上「预览版」胶囊（12/18、0.5 描边、999 圆角），
   // 整块在内容区居中、位于输入卡上方；原生此前这块是空白。文案取自同一包的 locales.ts。
+  /**
+   * WebUI 的空白会话头部只留全局导航（ConversationHeader.tsx 的 blank 判定传 hideChrome，
+   * 标题行渲染成空行、会话级动作全部收起）。原生对齐：空白会话里标题与 Agent 预设不显示，
+   * 但文件/终端/右坞等**全局可达**的工具按钮保留（WebUI 空会话本来就没有这些会话级工具，
+   * 原生收起它们反而会让首屏失去进终端/文件的唯一入口）。
+   */
+  private blankHeaderChrome(): boolean {
+    return this.showsNewSessionHero();
+  }
+
   private showsNewSessionHero(): boolean {
     if (this.embedded) { return false; }
     if (this.snapshot === undefined) { return false; }
@@ -4165,6 +4175,7 @@ export struct DesktopConversationPane {
         Row() {
           Text(this.title).fontSize(14).fontWeight(FontWeight.Medium).lineHeight(20)
             .fontColor($r('sys.color.font_primary')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+            .visibility(this.blankHeaderChrome() ? Visibility.Hidden : Visibility.Visible)
             .key('desktopConversationTitleMenu').id(this.composerFocusId + '-title')
             .focusable(this.sessionTitleActions.length > 0 || this.hasSessionOpenInApp()).tabIndex(0).focusOnTouch(false)
             .onAreaChange((_previous: Area, area: Area): void => { this.sessionTitleHeight = Number(area.height); })
@@ -4183,6 +4194,7 @@ export struct DesktopConversationPane {
           DesktopAgentPresetPicker({ host: this.host, sessionId: this.snapshot?.sessionId ?? '',
             presetId: this.agentPresetId(), editable: this.canSelectAgentPreset(), developerTools: this.developerTools })
             .constraintSize({ maxWidth: this.compactHeader ? 85 : 180 })
+            .visibility(this.blankHeaderChrome() ? Visibility.Hidden : Visibility.Visible)
         }
         // WebUI 头部右侧的工具按钮在 40 高的标题行里是 28（ConversationSession 的 headerUtilities
         // 插槽与 contextMenu.button 实测 54 设备像素 ≈ 28vp）；原生原先一律 34，比 WebUI 大一号。
