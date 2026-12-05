@@ -850,7 +850,7 @@ export struct IndexContent {
    * 用户点通知的结果就只是"应用到了前台"——而通知的全部价值恰恰是"点了就到那件事上"。
    * 这条链路的平台半段早已就位（`buildAgent`），此前缺的就是这里的消费。
    */
-  @StorageProp('dshLaunchRouteJson') launchRouteJson: string = '';
+  @StorageProp('dshLaunchRouteJson') @Watch('onLaunchRouteJsonChanged') launchRouteJson: string = '';
   /**
    * 本机偏好「主题模式」（能力层从 preferences 读出后发布）。
    *
@@ -1113,6 +1113,9 @@ export struct IndexContent {
         label: '远程连接', order: 25, available: (): boolean => this.desktopAccountHost !== undefined });
       this.openInitialDesktopSettingsSection();
       this.reloadDesktopShortcutKeys();
+      // 设置壳自己也要消费启动路由：诊断类通知会先发布 dshLaunchRouteJson 再打开设置，
+      // 而设置分支在 aboutToAppear 末尾就 return 了，不在这里补一次就只能等下次切页。
+      this.applyLaunchRoute();
     }
     // 目录选择器**换了路径**（用户选了 A、实际用 B）时给用户一句说明：事件由 `WebApp`（Web 侧）
     // 在探写失败、改用应用公共目录时发出。此前那条路只落 diag 标记 ⇒ 用户完全看不到
@@ -1543,6 +1546,10 @@ export struct IndexContent {
    * （甚至只是切回来）都会被重新导航一次——他正在看别的地方，界面却跳走。
    * 清掉用的是 `AppStorage.setOrCreate`（`@StorageProp` 的赋值只改本地副本）。
    */
+  private onLaunchRouteJsonChanged(): void {
+    this.applyLaunchRoute();
+  }
+
   private applyLaunchRoute(): void {
     const json: string = this.launchRouteJson;
     if (json.length === 0) {

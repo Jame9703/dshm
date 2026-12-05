@@ -955,7 +955,11 @@ struct DesktopWorkspace {
       this.newSession();
       return;
     }
-    if (request.action !== 'open-session') {
+    if (request.action === 'open-diagnostics') {
+      this.openDiagnosticsSurface();
+      return;
+    }
+    if (request.action !== 'open-session' && request.action !== 'open-pending') {
       return;
     }
     if (request.sessionId.length === 0) {
@@ -963,8 +967,23 @@ struct DesktopWorkspace {
       this.getUIContext().getPromptAction().showToast({ message: '会话暂不可用' });
       return;
     }
+    // open-pending：审批/提问卡就在所属会话里，原生没有独立待决列表，落到会话本身。
     // openSessionById 在会话不可用时已给出「会话暂不可用」提示。
     this.openSessionById(request.sessionId);
+  }
+
+  /**
+   * 诊断类通知/深链接进入原生设置页的诊断面板。
+   *
+   * 【为什么借道 AppStorage 而不是直接开设置】设置页是懒加载的 ComponentContent，
+   * 诊断面板挂在索引壳（IndexContent）内部：把路由交给它自己的 applyLaunchRoute 消费，
+   * 就能复用「page=diagnostics → StackPage.DIAGNOSTICS」这一条既有路径，不必在原生工作台
+   * 里再写一份诊断导航。发布后再开设置，保证壳挂载时能看到这条路由（设置已开着时由
+   * IndexContent 的 @Watch 消费）。
+   */
+  private openDiagnosticsSurface(): void {
+    AppStorage.setOrCreate<string>('dshLaunchRouteJson', '{"page":"diagnostics"}');
+    this.openSettings();
   }
 
   private attachReadingWindow(): void {

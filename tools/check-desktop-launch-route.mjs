@@ -3,7 +3,7 @@
  * 桌面强制 MAIN 启动路由门禁（与 knock / AI 门禁独立）。
  *
  * 钉住以下不变量：
- *   1. 校验助手只接受 MAIN + 白名单动作 / 可解析且带 sessionId 的通知路由；
+ *   1. 校验助手只接受 MAIN + 白名单动作（含诊断页/待处理事项）/ 可解析的通知路由；
  *      SESSION 与未知/畸形动作 fail-closed；
  *   2. EntryAbility 冷路径让校验通过的 MAIN 启动进入原生工作台并写入窗口级 LocalStorage，
  *      保留 Web 回退与 AppStorage 兼容通道；
@@ -30,6 +30,7 @@ const FILES = {
   json: 'connection/src/main/ets/protocol/JsonValue.ets',
   notify: 'appstate/src/main/ets/model/Notify.ets',
   registry: 'platform/src/main/ets/window/WindowRegistry.ets',
+  index: 'entry/src/main/ets/pages/IndexContent.ets',
 };
 
 function readAll() {
@@ -101,6 +102,12 @@ export function collectProblems(sources = readAll()) {
     if (!validate.includes('parseNotifyRoute(routeJson)')) {
       problems.push('通知路由未走 fail-closed 解析 parseNotifyRoute');
     }
+    if (!validate.includes("route.page === 'diagnostics'")) {
+      problems.push('诊断类通知未进入原生路由（冷启动会退回 Web）');
+    }
+    if (!validate.includes("route.page === 'pending' ? 'open-pending' : 'open-session'")) {
+      problems.push('待处理事项未保留专用动作（会被当成普通开会话）');
+    }
     if (!validate.includes('route.sessionId === undefined || route.sessionId.length === 0')) {
       problems.push('无 sessionId 的通知路由未 fail-closed');
     }
@@ -112,8 +119,9 @@ export function collectProblems(sources = readAll()) {
     problems.push('启动信封仍带目标派生 key（会去重掉相同目标的不同 Want）');
   }
   const decode = methodBody(helper, 'export function decodeDesktopLaunchRequest(text: string)');
-  if (!decode.includes("action !== 'open-session' && action !== 'new-session'")) {
-    problems.push('decodeDesktopLaunchRequest 未再次校验动作白名单');
+  if (!decode.includes("action !== 'open-session' && action !== 'new-session' &&") ||
+    !decode.includes("action !== 'open-pending'") || !decode.includes("action !== 'open-diagnostics'")) {
+    problems.push('decodeDesktopLaunchRequest 未再次校验完整动作白名单');
   }
   if (!decode.includes("getNumber(parsed, 'serial')")) {
     problems.push('decodeDesktopLaunchRequest 未用安全解析读取 serial');
@@ -268,6 +276,16 @@ export function collectProblems(sources = readAll()) {
   if (!dispatch.includes('this.newSession()')) {
     problems.push('new-session 未复用既有新建会话流程');
   }
+  if (!dispatch.includes("request.action === 'open-diagnostics'") ||
+    !dispatch.includes('this.openDiagnosticsSurface();')) {
+    problems.push('原生工作台未承接诊断类通知');
+  }
+  if (!dispatch.includes("request.action !== 'open-session' && request.action !== 'open-pending'")) {
+    problems.push('待处理事项动作未进入原生分发');
+  }
+  if (!workspace.includes(`AppStorage.setOrCreate<string>('dshLaunchRouteJson', '{"page":"diagnostics"}')`)) {
+    problems.push('诊断路由未交给索引壳消费（设置壳看不到诊断面板）');
+  }
   if (!workspace.includes("message: '会话暂不可用'")) {
     problems.push('丢失既有失败打开反馈');
   }
@@ -275,6 +293,18 @@ export function collectProblems(sources = readAll()) {
     'private updateGroups(workspaces: DesktopWorkspaceRow[], sessions: SessionListItem[], newPins: string[]): void');
   if (!groups.includes('this.pendingDesktopLaunch === undefined')) {
     problems.push('显式启动请求未参与 updateGroups 的旧快照守卫');
+  }
+
+  const index = sources.index;
+  if (!index.includes("@StorageProp('dshLaunchRouteJson') @Watch('onLaunchRouteJsonChanged')")) {
+    problems.push('索引壳未监听诊断路由（设置壳已挂载时路由会被搁置）');
+  }
+  const indexAppear = methodBody(index, 'aboutToAppear(): void');
+  if (!indexAppear.includes('this.applyLaunchRoute();')) {
+    problems.push('设置壳 aboutToAppear 未消费启动路由（诊断通知先发布再开设置会落空）');
+  }
+  if (!index.includes('this.selectTab(NavTab.PENDING)') || !index.includes('this.openDiagnostics()')) {
+    problems.push('索引壳丢失 pending / diagnostics 路由去向');
   }
 
   const registry = sources.registry;
@@ -309,6 +339,14 @@ function checkLaunchEnvelope(sources) {
   assert.deepEqual(decodeDesktopLaunchRequest(encodeDesktopLaunchRequest(two)),
     { serial: 2, action: 'open-session', sessionId: 'qa-session' });
   assert.notEqual(encodeDesktopLaunchRequest(one), encodeDesktopLaunchRequest(two));
+  const diagnostics = validateDesktopLaunch('main', '', '{"page":"diagnostics"}', '', 5);
+  assert.deepEqual(diagnostics, { serial: 5, action: 'open-diagnostics', sessionId: '' });
+  assert.deepEqual(decodeDesktopLaunchRequest(encodeDesktopLaunchRequest(diagnostics)), diagnostics);
+  const pending = validateDesktopLaunch('main', '',
+    '{"page":"pending","sessionId":"qa-session","pendingId":"qa-pending"}', '', 6);
+  assert.deepEqual(pending, { serial: 6, action: 'open-pending', sessionId: 'qa-session' });
+  assert.deepEqual(decodeDesktopLaunchRequest(encodeDesktopLaunchRequest(pending)), pending);
+  assert.equal(validateDesktopLaunch('main', '', '{"page":"pending"}', '', 7), undefined);
   assert.equal(validateDesktopLaunch('session', '', payload, '', 3), undefined);
   assert.equal(validateDesktopLaunch('main', '', '{"page":"unexpected","sessionId":"wrong"}', '', 4), undefined);
   assert.equal(decodeDesktopLaunchRequest('{"serial":"9","action":"new-session","sessionId":""}'), undefined);
@@ -353,6 +391,22 @@ if (process.argv.includes('--self-test')) {
       name: '显式启动不再压制旧本地快照',
       mutate: (s) => ({ ...s,
         workspace: s.workspace.replaceAll('this.pendingDesktopLaunch === undefined', 'true') }),
+    },
+    {
+      name: '诊断路由不再进入原生（冷启动退回 Web）',
+      mutate: (s) => ({ ...s, helper: s.helper.replace("route.page === 'diagnostics'", 'false') }),
+    },
+    {
+      name: '原生工作台不承接诊断路由',
+      mutate: (s) => ({ ...s, workspace: s.workspace.replace('this.openDiagnosticsSurface();', '') }),
+    },
+    {
+      name: '待处理事项退化为普通开会话',
+      mutate: (s) => ({ ...s, helper: s.helper.replace("route.page === 'pending' ? 'open-pending' : 'open-session'", "'open-session'") }),
+    },
+    {
+      name: '索引壳不再监听诊断路由',
+      mutate: (s) => ({ ...s, index: s.index.replace("@Watch('onLaunchRouteJsonChanged')", '') }),
     },
     {
       name: 'SESSION 指定子窗行为被改动',
