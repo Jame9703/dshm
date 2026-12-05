@@ -125,7 +125,7 @@ export struct DesktopPluginAddMenu {
         }
       }.key('desktopPluginOpenInstall').id('desktopPluginOpenInstall').height(32).padding({ left: 12, right: 12 })
         .backgroundColor($r('app.color.desktop_plugin_add_fill'))
-        .borderRadius({ topLeft: 8, bottomLeft: 8, topRight: 0, bottomRight: 0 }).enabled(this.canAdd)
+        .borderRadius({ topLeft: 12, bottomLeft: 12, topRight: 0, bottomRight: 0 }).enabled(this.canAdd)
         .accessibilityText($r('app.string.desktop_plugin_install_add')).onClick((): void => { this.install(); })
       Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.EMPHASIZED }) {
         Image($r('app.media.dsh_queue_chevron_down_outline')).width(12).height(12).supportSvg2(true)
@@ -133,7 +133,7 @@ export struct DesktopPluginAddMenu {
       }.key('desktopPluginAddMore').width(32).height(32).padding(0)
         .backgroundColor($r('app.color.desktop_plugin_add_fill'))
         .border({ width: { left: 0.5 }, color: $r('app.color.desktop_plugin_add_divider') })
-        .borderRadius({ topLeft: 0, bottomLeft: 0, topRight: 8, bottomRight: 8 }).enabled(this.canAdd)
+        .borderRadius({ topLeft: 0, bottomLeft: 0, topRight: 12, bottomRight: 12 }).enabled(this.canAdd)
         .accessibilityText($r('app.string.desktop_plugin_add_method')).accessibilitySelected(this.open)
         .onClick((): void => { this.toggle(); })
         .onKeyEvent((event: KeyEvent): boolean => {
