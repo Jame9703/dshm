@@ -9304,7 +9304,11 @@ struct WebApp {
         .height('100%')
         .justifyContent(FlexAlign.End)
         .alignItems(HorizontalAlign.Start)
-        .padding({ left: 12, bottom: 12 })
+        /*
+         * 抬到侧栏账号行上方（底部留 44vp）：贴底会正好压住「蒋怡鑫」那一行。
+         * 这一带是侧栏的空白区，浮在上面既不遮内容，也离导航习惯区域不远。
+         */
+        .padding({ left: 12, bottom: 44 })
         .hitTestBehavior(HitTestMode.Transparent)
       }
 
