@@ -4205,6 +4205,15 @@ export struct DesktopPluginsPane {
           .onClick((): void => { this.refreshInstalledPlugins(); })
         Button($r('app.string.desktop_settings_open_web_label'), { buttonStyle: ButtonStyleMode.TEXTUAL }).key('desktopPluginOpenWeb')
           .enabled(!this.busy).onClick((): void => { this.onWeb(this.webPluginLocation()); })
+        // WebUI 的 PluginManagerPage.module.css：添加插件属于页头 .headerActions，与标题同一行；已安装视图切换在下方单独一行。
+        if (this.canManageCatalog() && this.installer.phase !== 'idle') {
+          Button($r('app.string.desktop_plugin_install_task'), { type: ButtonType.Normal, buttonStyle: ButtonStyleMode.NORMAL })
+            .height(34).borderRadius(8).padding({ left: 10, right: 10 }).key(INSTALL_TRIGGER_ID).id(INSTALL_TRIGGER_ID)
+            .enabled(!this.catalogBusy || this.catalogLoaded).onClick((): void => { this.openInstall(); })
+        } else if (this.canManageCatalog() && this.tab === 'bundles') {
+          DesktopPluginAddMenu({ host: this.host, canAdd: !this.catalogBusy || this.catalogLoaded,
+            onInstall: (): void => { this.openInstall(); }, onCreate: (): void => { this.onCreatePlugin(); } })
+        }
       }
       .width('100%')
         if (!this.showingMore() && !this.detailName && !this.settingsDetail && this.marketDetail === undefined) {
@@ -4229,14 +4238,6 @@ export struct DesktopPluginsPane {
               { value: $r('app.string.desktop_plugin_list_market'), action: (): void => { this.showMarket(); } }
             ], desktopMenuOptions(Placement.BottomLeft))
           Blank()
-          if (this.canManageCatalog() && this.installer.phase !== 'idle') {
-            Button($r('app.string.desktop_plugin_install_task'), { type: ButtonType.Normal, buttonStyle: ButtonStyleMode.NORMAL })
-              .height(34).borderRadius(8).padding({ left: 10, right: 10 }).key(INSTALL_TRIGGER_ID).id(INSTALL_TRIGGER_ID)
-              .enabled(!this.catalogBusy || this.catalogLoaded).onClick((): void => { this.openInstall(); })
-          } else if (this.canManageCatalog() && this.tab === 'bundles') {
-            DesktopPluginAddMenu({ host: this.host, canAdd: !this.catalogBusy || this.catalogLoaded,
-              onInstall: (): void => { this.openInstall(); }, onCreate: (): void => { this.onCreatePlugin(); } })
-          }
           if (this.busy) {
             LoadingProgress().width(24).height(24)
           }
