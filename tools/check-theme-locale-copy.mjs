@@ -265,7 +265,7 @@ function builderCalls(source, names) {
 /** 把字典模块按 TS strip 后真跑起来，拿到解析函数与表本身。 */
 function loadCopyModule(source) {
   const body = stripTypeScriptTypes(source.replaceAll('\nexport ', '\n').replace(/^export /, ''), { mode: 'strip' });
-  const factory = new Function(body + '\nreturn { desktopThemeCopy, COPY };');
+  const factory = new Function(body + '\nreturn { desktopThemeCopy, COPY, desktopThemeHostChangeCopy, HOST_CHANGE_COPY };');
   return factory();
 }
 
@@ -307,10 +307,15 @@ export function collectProblems(sources = readAll(), web = undefined) {
 
   let copy;
   let table;
+  let hostCopy;
+  let hostTable;
   try {
-    ({ desktopThemeCopy: copy, COPY: table } = loadCopyModule(sources.copy));
+    ({ desktopThemeCopy: copy, COPY: table, desktopThemeHostChangeCopy: hostCopy, HOST_CHANGE_COPY: hostTable } =
+      loadCopyModule(sources.copy));
     assert.equal(typeof copy, 'function');
     assert.equal(typeof table, 'object');
+    assert.equal(typeof hostCopy, 'function');
+    assert.equal(typeof hostTable, 'object');
   } catch (error) {
     problems.push('字典模块实际回放失败：' + error.message);
     return problems;
@@ -365,6 +370,35 @@ export function collectProblems(sources = readAll(), web = undefined) {
   }
 
   // 3. 语言切换 / 区域回退 / 未知语言。
+  // 3a. native-only 的"宿主/账号变更需重新聚焦"提示也必须八语齐全、同解析。
+  for (const locale of LOCALES) {
+    const entry = hostTable?.[locale];
+    if (entry === undefined || typeof entry.refocusAfterHostChange !== 'string' ||
+      entry.refocusAfterHostChange.length === 0) {
+      problems.push(`宿主变更提示缺语言 ${locale} 或为空`);
+    }
+  }
+  if (hostTable?.zh?.refocusAfterHostChange === hostTable?.en?.refocusAfterHostChange) {
+    problems.push('宿主变更提示的英文仍是中文原文（没有翻译）');
+  }
+  for (const regional of [['zh-Hant', 'zh'], ['pt_BR', 'pt'], ['de-AT', 'de'], ['EN-us', 'en']]) {
+    try {
+      if (JSON.stringify(hostCopy(regional[0])) !== JSON.stringify(hostTable[regional[1]])) {
+        problems.push(`宿主变更提示 ${regional[0]} 没有落到主语言 ${regional[1]}`);
+      }
+    } catch (error) {
+      problems.push(`宿主变更提示 ${regional[0]} 解析抛错：${error.message}`);
+    }
+  }
+  for (const unknown of ['ko', '', 'system', 'xx-YY', '  ']) {
+    try {
+      if (JSON.stringify(hostCopy(unknown)) !== JSON.stringify(hostTable[FALLBACK])) {
+        problems.push(`宿主变更提示未知语言「${unknown}」没有回退英文`);
+      }
+    } catch (error) {
+      problems.push(`宿主变更提示未知语言「${unknown}」解析抛错：${error.message}`);
+    }
+  }
   for (const locale of LOCALES) {
     for (const [field, value] of Object.entries(SPOT[locale])) {
       if (copy(locale)[field] !== value) {
@@ -584,6 +618,18 @@ if (process.argv.includes('--self-test')) {
       name: '字典字段没接上（正文说明换成代码说明）',
       mutate: (value) => ({ ...value,
         settings: value.settings.replace('hint: this.copy().textFamilyDescription', 'hint: this.copy().codeFamilyDescription') }),
+    },
+    {
+      name: '宿主变更提示掉一种语言（ja）',
+      mutate: (value) => ({ ...value,
+        copy: value.copy.replace("'ja': { refocusAfterHostChange:", "'ja-broken': { refocusAfterHostChange:") }),
+    },
+    {
+      name: '宿主变更提示英文仍是中文',
+      mutate: (value) => ({ ...value,
+        copy: value.copy.replace(
+          "'en': { refocusAfterHostChange: 'The host or account changed, so this input was reset. Click the field again to continue editing.' }",
+          "'en': { refocusAfterHostChange: '宿主或账号已切换，当前输入已失效。请重新点击输入框后继续编辑。' }") }),
     },
   ];
   let failures = 0;

@@ -57,6 +57,16 @@ export function desktopFontDocumentValue(value: string): string {
     .join(', ');
 }
 
+/**
+ * 输入框里显示给用户的字体列表：文档值会给非通用字体加引号（`"Arial"`），
+ * 用户看到的和 Web 端一致，应该是不带引号的 `Arial`。直接在文档值上继续输入
+ * 会拼出 `"Arial"mono` 这种无法解析的字体族，Host 归一后等于清空——真机上
+ * 表现为“字体输入为空”。
+ */
+export function desktopFontInputValue(value: string): string {
+  return fontNames(value).join(', ');
+}
+
 export function desktopFontSize(value: number | undefined, spec: DesktopFontSizeSpec): number {
   return value !== undefined && Number.isInteger(value) && value >= spec.minimum && value <= spec.maximum ?
     value : spec.defaultValue;

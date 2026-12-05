@@ -261,6 +261,31 @@ export interface SettingsWriteResult {
   message: string;
   /** 冲突时的实际 revision（若 Host 给出） */
   actualRevision: number;
+  /**
+   * 写成功后是否已经从 Host 回读到最新值。
+   *
+   * 只在 `outcome === OK` 时有意义：`false` 表示 Host 已接受这次写入，
+   * 但随后的 `settings/describe` 失败，界面手上的 `items` 可能仍是旧值。
+   * 这时不能把"写入成功"说成"界面已经同步"，否则用户会看到
+   * 「提示已保存、界面却没变」——正是本项目反复踩过的错位。
+   * 未填写的历史结果按"不声明回读状态"处理，不强行当成 true。
+   */
+  confirmed?: boolean;
+}
+
+/**
+ * 页面关闭时还没等到结果的设置写，留给下一次打开设置时提示。
+ *
+ * 只用于**界面已销毁、无法当场显示**的失败：不是因为写失败才记录，
+ * 而是因为失败结果原本没有任何地方可以落地。`generation` 是发起时的
+ * 宿主/账号世代；读回时世代已经变了就丢弃，旧身份的问题不冒充当前身份。
+ */
+export interface SettingsWriteRecovery {
+  ns: string;
+  path: string[];
+  value: string;
+  message: string;
+  generation: number;
 }
 
 /**

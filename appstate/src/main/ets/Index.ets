@@ -181,6 +181,7 @@ export type {
   SettingsKeyParts,
   SettingsNamespaceItems,
   SettingsNamespaceState,
+  SettingsWriteRecovery,
   SettingsWriteResult
 } from './model/Settings';
 

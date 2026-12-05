@@ -300,7 +300,8 @@ export class Connection {
   configure(input: string, name?: string): HostConfig | undefined {
     const target: ParsedTarget | undefined = parseTarget(input);
     if (target === undefined) {
-      this.lastError = `无法解析地址：${input}`;
+      // 不回显 input：启动 URL 可能带 ?token=，错误文案与 lastError 不得复制凭据。
+      this.lastError = '地址无法解析：请检查形如 http://主机:端口 的写法';
       return undefined;
     }
     this.invalidateAuthenticatedReads();
@@ -326,6 +327,62 @@ export class Connection {
   /** 当前是否已配置 */
   isConfigured(): boolean {
     return this.address !== undefined;
+  }
+
+  /**
+   * 【同目标判定·纯读】是否可以跳过重配置。
+   *
+   * 条件必须同时成立：
+   *   - 当前 `CONNECTED`；
+   *   - 鉴权读 generation 有效（即 `authenticatedReadsReady && hasCookie()`）；
+   *   - `parseTarget` 成功，且解析后的 scheme/hostname/port 与已配置地址逐字段相等；
+   *   - 输入 token 与已记录的 `pendingToken` 严格相等（两侧都缺省也算相等）。
+   *
+   * 安全理由：token 变化可能与换账号重合，不能凭 authority 相同就当作同一身份；
+   * scheme/host/port 任一变化都意味着新的写入目标。解析结果只在本方法内使用，
+   * **不写入任何字段、不进入日志或错误文案**，避免复制凭据。
+   */
+  isSameAuthenticatedTarget(input: string): boolean {
+    const target: ParsedTarget | undefined = parseTarget(input);
+    if (target === undefined) {
+      return false;
+    }
+    if (this.state !== ConnectionState.CONNECTED) {
+      return false;
+    }
+    if (this.getAuthenticatedReadGeneration() === undefined) {
+      return false;
+    }
+    const address: HostAddress | undefined = this.address;
+    if (address === undefined || this.config === undefined) {
+      return false;
+    }
+    if (target.address.scheme !== address.scheme) {
+      return false;
+    }
+    if (target.address.hostname !== address.hostname) {
+      return false;
+    }
+    if (target.address.port !== address.port) {
+      return false;
+    }
+    return target.token === this.pendingToken;
+  }
+
+  /**
+   * 【仅更新展示名】同目标幂等重配置专用。
+   *
+   * 只改 `config.name`，并沿用 `configure` 的既有语义：`name` 缺省时回退 authority。
+   * 不触碰地址、token、认证会话与鉴权读 generation。
+   */
+  renameConfiguredTarget(name?: string): HostConfig | undefined {
+    const address: HostAddress | undefined = this.address;
+    const config: HostConfig | undefined = this.config;
+    if (address === undefined || config === undefined) {
+      return undefined;
+    }
+    config.name = name ?? address.authority;
+    return config;
   }
 
   // ─────────────────────────── 认证 ───────────────────────────

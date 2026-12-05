@@ -92,7 +92,7 @@ import { desktopMenuOptions, desktopPluginEntryItems } from '../desktop/DesktopM
 import lazy { DesktopPluginsPane } from '../desktop/DesktopPluginsPane';
 import lazy { DesktopSchedulePane } from '../desktop/DesktopSchedulePane';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { followSessionAddress, followSubagentAddress, projectSessionPage, sessionListStoredTitle, Speaker } from 'appstate';
+import { followSessionAddress, followSubagentAddress, projectSessionPage, sessionListStoredTitle, SessionHub, Speaker } from 'appstate';
 import type { ModelSelection, QueueActionBody, SessionListItem } from 'appstate';
 import { DesktopConversationPane } from '../desktop/DesktopConversationPane';
 import { DesktopDirectTranscriptExpansion, desktopDirectTranscript, desktopDirectTranscriptDetailsMatch }
@@ -5351,6 +5351,9 @@ struct DesktopWorkspace {
       authoritative.revision !== snapshot.identity.revision) { return; }
     const profileId = snapshot.identity.signedIn ? snapshot.profileId : '';
     if (!this.draftStore().noteAccount(host, profileId, snapshot.identity.signedIn)) { return; }
+    // 同一 Host 内确认换号不会 disconnect，Host 世代不会自己变；把这次的
+    // 权威身份边界交给设置写队列，旧账号的排队写/草稿必须 fail closed。
+    SessionHub.shared().noteSettingAccountBoundary();
     this.revokeDraftsForGeneration(host);
     // A confirmed profile-to-profile switch (like a sign-out) must not keep a
     // prepared local resume from the previous account alive.
@@ -5362,6 +5365,7 @@ struct DesktopWorkspace {
     const host = this.composerDraftHost;
     if (!this.pageActive || this.data !== owner) { return; }
     if (host && this.draftStore().noteAccount(host, '', false)) {
+      SessionHub.shared().noteSettingAccountBoundary();
       this.revokeDraftsForGeneration(host);
     }
     this.revokeLocalResumeForAccount(owner);

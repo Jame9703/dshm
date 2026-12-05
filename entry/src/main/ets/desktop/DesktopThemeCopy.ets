@@ -260,6 +260,35 @@ const COPY: Record<string, DesktopThemeCopy> = {
 };
 
 /**
+ * Native-only runtime notice: the host/account generation changed while the
+ * font field still had focus. Not part of the bundled Web `settings.theme`
+ * dictionary, but resolved through the same live in-app locale.
+ */
+export interface DesktopThemeHostChangeCopy {
+  refocusAfterHostChange: string;
+}
+
+const HOST_CHANGE_COPY: Record<string, DesktopThemeHostChangeCopy> = {
+  'zh': { refocusAfterHostChange: '宿主或账号已切换，当前输入已失效。请重新点击输入框后继续编辑。' },
+  'en': { refocusAfterHostChange: 'The host or account changed, so this input was reset. Click the field again to continue editing.' },
+  'ja': { refocusAfterHostChange: 'ホストまたはアカウントが切り替わったため、現在の入力はリセットされました。入力欄をもう一度クリックして編集を続けてください。' },
+  'es': { refocusAfterHostChange: 'El host o la cuenta ha cambiado, así que esta entrada se ha restablecido. Vuelva a hacer clic en el campo para seguir editando.' },
+  'fr': { refocusAfterHostChange: 'L’hôte ou le compte a changé ; cette saisie a été réinitialisée. Cliquez à nouveau sur le champ pour continuer.' },
+  'de': { refocusAfterHostChange: 'Host oder Konto wurde gewechselt. Diese Eingabe wurde zurückgesetzt. Klicken Sie erneut in das Feld, um weiterzubearbeiten.' },
+  'ru': { refocusAfterHostChange: 'Узел или учётная запись изменены, поэтому ввод сброшен. Нажмите на поле ещё раз, чтобы продолжить.' },
+  'pt': { refocusAfterHostChange: 'O host ou a conta mudou, então esta entrada foi redefinida. Clique novamente no campo para continuar editando.' }
+};
+
+/** Same locale resolution as `desktopThemeCopy`: primary subtag, then English. */
+export function desktopThemeHostChangeCopy(locale: string): DesktopThemeHostChangeCopy {
+  const normalized: string = locale.toLowerCase().replaceAll('_', '-');
+  const direct: DesktopThemeHostChangeCopy | undefined = HOST_CHANGE_COPY[normalized];
+  if (direct !== undefined) { return direct; }
+  const primary: DesktopThemeHostChangeCopy | undefined = HOST_CHANGE_COPY[normalized.split('-')[0]];
+  return primary ?? HOST_CHANGE_COPY['en'];
+}
+
+/**
  * Same resolution as the other native label tables: the eight bundled ids hit
  * directly (case-insensitive, `_` normalized), a regional tag falls back to its
  * primary subtag, and anything else falls back to English.
