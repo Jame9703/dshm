@@ -1641,6 +1641,8 @@
     { "name": "desktop_browser_forward", "value": "Forward" },
     { "name": "desktop_browser_reload", "value": "Reload" },
     { "name": "desktop_browser_go", "value": "Go" },
+    { "name": "desktop_browser_page_failed", "value": "This page failed to load. Refresh it, or open it in the system browser." },
+    { "name": "desktop_browser_open_failed", "value": "Cannot open the system browser" },
     { "name": "desktop_browser_external", "value": "Open in the system browser" },
     { "name": "desktop_browser_previous", "value": "Recently opened" },
     { "name": "desktop_browser_restore", "value": "Restore page" },

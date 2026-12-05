@@ -35,7 +35,7 @@ export struct DesktopBrowserPane {
   @State private draft: string = '';
   @State private savedAddress: string = '';
   @State private loading: boolean = false;
-  @State private problem: string = '';
+  @State private problem: ResourceStr = '';
   @State private canBack: boolean = false;
   @State private canForward: boolean = false;
   private controller: webview.WebviewController = new webview.WebviewController();
@@ -95,7 +95,7 @@ export struct DesktopBrowserPane {
       else { this.controller.loadUrl(page.href); }
       return true;
     } catch (_) {
-      this.navigationFailed('页面加载失败；请刷新重试或在系统浏览器中打开。');
+      this.navigationFailed($r('app.string.desktop_browser_page_failed'));
       return false;
     }
   }
@@ -126,7 +126,12 @@ export struct DesktopBrowserPane {
     this.requestNavigation(page, next, nativeStep);
   }
 
-  private navigationFailed(problem: string): void {
+  /** 资源与字符串混存，用长度判断是否要显示失败提示。 */
+  private hasProblem(): boolean {
+    return typeof this.problem === 'string' ? this.problem.length > 0 : true;
+  }
+
+  private navigationFailed(problem: ResourceStr): void {
     this.pendingHistory = undefined;
     this.startedHref = '';
     this.loading = false;
@@ -213,11 +218,11 @@ export struct DesktopBrowserPane {
         DesktopBrowserTool({ icon: $r('app.media.dsh_browser_right_up_outline'), label: $r('app.string.desktop_browser_external'),
           nodeKey: 'desktopBrowserExternal', usable: !!(this.current || this.savedAddress), activate: (): void => {
             openExternalUrl(this.current || this.savedAddress).then((ok: boolean): void => {
-              if (!ok) { this.problem = '无法打开系统浏览器'; }
+              if (!ok) { this.problem = $r('app.string.desktop_browser_open_failed'); }
             });
           } })
       }.width('100%').padding(5)
-      if (this.problem) {
+      if (this.hasProblem()) {
         Text(this.problem).key('desktopBrowserProblem').fontSize(12).width('100%').padding(7)
           .fontColor($r('sys.color.font_secondary'))
       }
@@ -239,7 +244,7 @@ export struct DesktopBrowserPane {
           .onPageEnd((event: OnPageEndEvent): void => { this.finished(event.url); })
           .onErrorReceive((event: OnErrorReceiveEvent): void => {
             if (event.request.isMainFrame()) {
-              this.navigationFailed('页面加载失败；请刷新重试或在系统浏览器中打开。');
+              this.navigationFailed($r('app.string.desktop_browser_page_failed'));
             }
           })
       } else {
