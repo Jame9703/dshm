@@ -1,6 +1,6 @@
 import { KeyCode } from '@kit.InputKit';
 import { common } from '@kit.AbilityKit';
-import { ComponentContent, FrameCallback, LengthMetrics, window } from '@kit.ArkUI';
+import { ComponentContent, FrameCallback, LengthMetrics, curves, window } from '@kit.ArkUI';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { util } from '@kit.ArkTS';
 import { i18n } from '@kit.LocalizationKit';
@@ -4834,11 +4834,27 @@ struct DesktopWorkspace {
     return true;
   }
 
+  /**
+   * 随包 WebUI 只在离散的收起/展开上给侧栏轨道做过渡（AppFrame.module.css 的
+   * .frame[data-animating] 走 grid-template-columns + --ds-transition-duration-slow），
+   * 时长与缓动取自 ui-theme 的 base.css：0.3s、cubic-bezier(0.4, 0, 0.2, 1)。
+   * 拖动与窗口缩放不加动画，原生同样只在按钮 / 快捷键这条路径上过渡，沉浸光感的材质不动。
+   */
+  private toggleSidebar(): void {
+    const next: boolean = !this.sidebarCollapsed;
+    try {
+      this.getUIContext().animateTo({ duration: 300, curve: curves.cubicBezierCurve(0.4, 0, 0.2, 1) },
+        (): void => { this.sidebarCollapsed = next; });
+    } catch (_) {
+      this.sidebarCollapsed = next;
+    }
+  }
+
   private workspaceShortcut(key: DesktopShortcut): boolean {
     if (!this.workspaceShortcutsAvailable()) { return false; }
     if (key === DesktopShortcut.REFERENCE) { this.shortcutsOpen = true; return true; }
     if (key === DesktopShortcut.NEW_SESSION) { this.newSession(); return true; }
-    if (key === DesktopShortcut.LEFT_SIDEBAR) { this.sidebarCollapsed = !this.sidebarCollapsed; return true; }
+    if (key === DesktopShortcut.LEFT_SIDEBAR) { this.toggleSidebar(); return true; }
     if (key === DesktopShortcut.SEARCH) { this.focusSearch(); return true; }
     if (key === DesktopShortcut.ADD_WORKSPACE) { this.addWorkspace(); return true; }
     if (key === DesktopShortcut.SETTINGS) { this.openSettings(); return true; }
@@ -8939,7 +8955,7 @@ struct DesktopWorkspace {
         .width(32).height(32).borderRadius(7).backgroundColor(Color.Transparent).focusOnTouch(false)
         .accessibilityText(this.sidebarCollapsed ? $r('app.string.desktop_experiment_expand_sidebar') :
           $r('app.string.desktop_experiment_collapse_sidebar'))
-        .onClick((): void => { this.sidebarCollapsed = !this.sidebarCollapsed; })
+        .onClick((): void => { this.toggleSidebar(); })
       }
       .width('100%').height(64).padding({ left: this.sidebarCollapsed ? 0 : 6 })
       .justifyContent(this.sidebarCollapsed ? FlexAlign.Center : FlexAlign.Start)
