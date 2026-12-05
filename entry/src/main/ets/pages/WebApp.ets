@@ -9278,23 +9278,29 @@ struct WebApp {
        * 背景：官方 WebUI 全窗形态没有原生顶栏，WebApp 自己的三点菜单里那条
        * 「返回原生工作台」入口在桌面壳下根本不可达 —— 用户切进 WebUI 后**只能**
        * force-stop 重启才能回原生，交接因此变成单程票。这里给一条常驻的玻璃胶囊：
-       * 只在「本次是从原生带交接进来」时出现（dshDesktopWebHandoff 非空），点击走
-       * openDesktopWorkspace()，把 DOM 草稿读回去再切页，交接闭环。
+       * 只在「本次是从原生带交接进来」时出现（webCameFromNative —— 交接串消费后立刻
+       * 被清空，不能用它当判据），点击走 openDesktopWorkspace()，把 DOM 草稿读回去
+       * 再切页，交接闭环。用 Button 而不是给 Row 挂 onClick：只有前者带按钮语义，
+       * 读屏才会把它念成可点区域。
        * 背景色刻意用半透明黑 + 白字，不跟随明暗，避免在任意网页底色上失去对比度。
        */
       if (this.webCameFromNative && this.desktopForced) {
         Column() {
-          Row({ space: 6 }) {
-            SymbolGlyph($r('sys.symbol.arrow_left'))
-              .fontSize(13)
-              .fontColor([$r('sys.color.font_on_primary')])
-            Text($r('app.string.desktop_back_to_native'))
-              .fontSize(12)
-              .fontColor($r('sys.color.font_on_primary'))
+          Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+            Row({ space: 6 }) {
+              SymbolGlyph($r('sys.symbol.arrow_left'))
+                .fontSize(13)
+                .fontColor([$r('sys.color.font_on_primary')])
+              Text($r('app.string.desktop_back_to_native'))
+                .fontSize(12)
+                .fontColor($r('sys.color.font_on_primary'))
+            }
           }
           .padding({ left: 12, right: 14, top: 7, bottom: 7 })
           .borderRadius(15)
           .backgroundColor('#99000000')
+          // 只有 Button 带按钮语义，读屏才会把整颗胶囊念成可点区域。
+          .accessibilityText($r('app.string.desktop_back_to_native'))
           .onClick(() => {
             this.openDesktopWorkspace();
           })
