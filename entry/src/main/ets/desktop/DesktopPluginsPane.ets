@@ -4164,14 +4164,20 @@ export struct DesktopPluginsPane {
     }
   }
 
+  // WebUI 的 .pageContent 左右内边距是 clamp(24px, 4vw, 48px)；宽窗取上限，窄窗（详情分栏）取 20。
+  private pageInset(): number {
+    return this.paneWidth >= 640 ? 48 : 20;
+  }
+
   build() {
     Column({ space: 14 }) {
       if (this.showingMore()) { this.MoreHeader() }
       else {
        Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center,
         space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
+        // WebUI 的 PluginManagerPage.module.css：.pageTitle 为 20/28、字重 500。
         Text($r('app.string.desktop_plugin_detail_crumb')).key('desktopPluginPageTitle')
-          .fontSize(26).fontWeight(FontWeight.Medium)
+          .fontSize(20).lineHeight(28).fontWeight(FontWeight.Medium)
           .width(this.paneWidth < PLUGIN_HEADER_STACK_WIDTH ? '100%' : 'auto')
           .flexGrow(this.paneWidth < PLUGIN_HEADER_STACK_WIDTH ? 0 : 1).flexShrink(0)
         if (this.onBundleList() && this.versionScanState.finished && !this.versionScanState.scanning && !this.catalogBusy) {
@@ -4202,6 +4208,10 @@ export struct DesktopPluginsPane {
       .width('100%')
       }
       if (!this.showingMore() && !this.detailName && !this.settingsDetail && this.marketDetail === undefined) {
+        // WebUI 的 .pageIntro：13/20 次级文字色，与标题只隔 4，故用负外边距抵消父列的 14 间距。
+        Text($r('app.string.desktop_plugin_page_intro')).key('desktopPluginPageIntro')
+          .fontSize(13).lineHeight(20).fontColor($r('sys.color.font_secondary'))
+          .width('100%').margin({ top: -10 })
         Row({ space: 8 }) {
           Button(this.tab === 'bundles' ? $r('app.string.desktop_plugin_list_tab') : this.tab === 'entries' ?
             $r('app.string.desktop_plugin_list_running') : this.tab === 'settings' ?
@@ -4273,7 +4283,8 @@ export struct DesktopPluginsPane {
       }
       .width('100%').layoutWeight(1).align(Alignment.TopStart)
     }
-    .padding(20).height('100%').layoutWeight(1).alignItems(HorizontalAlign.Start)
+    .padding({ left: this.pageInset(), right: this.pageInset(), top: 20, bottom: 24 })
+    .height('100%').layoutWeight(1).alignItems(HorizontalAlign.Start)
     .onAreaChange((_previous: Area, current: Area): void => { this.paneWidth = Number(current.width); })
   }
 }

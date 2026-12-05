@@ -3,6 +3,7 @@
     { "name": "desktop_plugin_detail_crumb", "value": "插件" },
     { "name": "desktop_plugin_detail_back", "value": "返回插件" },
     { "name": "desktop_plugin_detail_version", "value": "v%1$s" },
-    { "name": "desktop_plugin_detail_manage", "value": "管理 %1$s" }
+    { "name": "desktop_plugin_detail_manage", "value": "管理 %1$s" },
+    { "name": "desktop_plugin_page_intro", "value": "安装、启用和配置插件" }
   ]
 }
