@@ -4173,6 +4173,7 @@ export struct DesktopPluginsPane {
     Column({ space: 14 }) {
       if (this.showingMore()) { this.MoreHeader() }
       else {
+       Column({ space: 0 }) {
        Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center,
         space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
         // WebUI 的 PluginManagerPage.module.css：.pageTitle 为 20/28、字重 500。
@@ -4206,12 +4207,15 @@ export struct DesktopPluginsPane {
           .enabled(!this.busy).onClick((): void => { this.onWeb(this.webPluginLocation()); })
       }
       .width('100%')
+        if (!this.showingMore() && !this.detailName && !this.settingsDetail && this.marketDetail === undefined) {
+          // WebUI 的 .pageIntro：13/20 次级文字色，与标题间距 4（.pageIntro 的 margin-top）。
+          Text($r('app.string.desktop_plugin_page_intro')).key('desktopPluginPageIntro')
+            .fontSize(13).lineHeight(20).fontColor($r('sys.color.font_secondary'))
+            .width('100%').margin({ top: 4 })
+        }
+       }.width('100%').alignItems(HorizontalAlign.Start)
       }
       if (!this.showingMore() && !this.detailName && !this.settingsDetail && this.marketDetail === undefined) {
-        // WebUI 的 .pageIntro：13/20 次级文字色，与标题只隔 4，故用负外边距抵消父列的 14 间距。
-        Text($r('app.string.desktop_plugin_page_intro')).key('desktopPluginPageIntro')
-          .fontSize(13).lineHeight(20).fontColor($r('sys.color.font_secondary'))
-          .width('100%').margin({ top: -10 })
         Row({ space: 8 }) {
           Button(this.tab === 'bundles' ? $r('app.string.desktop_plugin_list_tab') : this.tab === 'entries' ?
             $r('app.string.desktop_plugin_list_running') : this.tab === 'settings' ?
