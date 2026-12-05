@@ -3185,6 +3185,23 @@ export struct DesktopConversationPane {
     .accessibilityText($r('app.string.desktop_new_session_hero_headline'))
   }
 
+  // WebUI 的空会话把「品牌标 + 输入卡」当成一个整体在列里垂直居中（ConversationRoot.module.css 的
+  // .composerHero：align-self center、gap 8px、padding-bottom 32px），输入卡不再钉在底部。
+  @Builder
+  private NewSessionHeroStack() {
+    Column({ space: 8 }) {
+      this.NewSessionHero()
+      this.Composer()
+    }
+    .key('desktopNewSessionComposerStack')
+    .width('100%').alignItems(HorizontalAlign.Center)
+    .padding({
+      left: this.hasConversationWidthAxis() ? COMPOSER_SIDE_INSET : TRANSCRIPT_SIDE_INSET,
+      right: (this.hasConversationWidthAxis() ? COMPOSER_SIDE_INSET : TRANSCRIPT_SIDE_INSET) + this.sessionPanelInset(),
+      bottom: 32
+    })
+  }
+
   @Builder
   private ConversationTabs() {
     // WebUI 的 .viewTabs gap 是 32px；原生此前用 13。
@@ -4219,7 +4236,7 @@ export struct DesktopConversationPane {
       }
       Stack({ alignContent: this.showsNewSessionHero() ? Alignment.Center : Alignment.Start }) {
         if (this.showsNewSessionHero()) {
-          this.NewSessionHero()
+          this.NewSessionHeroStack()
         }
         // WebUI 的流式行间距按行种类取值（ChatView.module.css）：响应行之间 12px、Turn 过程行
         // 前 16px、其余 4px。原生原先统一 16，逐轮纵向节距比 WebUI 松约 13vp，这里取响应行的 12，
@@ -4464,6 +4481,8 @@ export struct DesktopConversationPane {
         .width('100%').padding({ left: 16, right: 16, bottom: 6 })
         .alignItems(VerticalAlign.Center)
       }
+      // 空会话首屏把输入卡抬进居中的 hero 栈（见 NewSessionHeroStack），底部座位不再渲染。
+      if (!this.showsNewSessionHero()) {
       Column({ space: 6 }) {
         if (this.subagentCanSend()) {
           if (this.sessionId) {
@@ -4517,6 +4536,7 @@ export struct DesktopConversationPane {
         right: (this.hasConversationWidthAxis() ? COMPOSER_SIDE_INSET : TRANSCRIPT_SIDE_INSET) + this.sessionPanelInset(),
         bottom: 16
       }).alignItems(HorizontalAlign.Center)
+      }
     }
     .width('100%').height('100%')
   }
