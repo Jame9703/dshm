@@ -1,6 +1,6 @@
 import { Speaker, TrajectoryItem } from 'appstate';
 import { KeyCode } from '@kit.InputKit';
-import { LengthMetrics } from '@kit.ArkUI';
+import { curves, LengthMetrics } from '@kit.ArkUI';
 import { unifiedDataChannel } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
@@ -1417,8 +1417,18 @@ export struct DesktopConversationPane {
   private toggleTranscriptDisclosure(turn: number): void {
     const disclosure = this.transcriptDisclosure(turn);
     if (disclosure?.canToggle !== true) { return; }
-    this.transcriptOverrides.set(turn, !disclosure.open);
-    this.refreshTranscript(true);
+    // WebUI 折叠 Turn 时给非 motion 行 160ms 的 margin-top 过渡，曲线 cubic-bezier(0.4, 0, 0.2, 1)
+    // （dsh-client-ui-chat/src/client/chat/ChatView.module.css 的 .column[data-chat-motion] 规则）。
+    // 这里用同一时长与曲线包住折叠状态变更，让下方的行平滑让位而不是瞬移。
+    const apply = (): void => {
+      this.transcriptOverrides.set(turn, !disclosure.open);
+      this.refreshTranscript(true);
+    };
+    try {
+      this.getUIContext().animateTo({ duration: 160, curve: curves.cubicBezierCurve(0.4, 0, 0.2, 1) }, apply);
+    } catch (_) {
+      apply();
+    }
     this.messageCount = this.transcriptRowCount();
     this.refreshTurnOutline();
   }
