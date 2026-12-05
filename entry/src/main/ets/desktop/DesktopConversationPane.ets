@@ -303,6 +303,7 @@ export struct DesktopConversationPane {
   private readonly reasoningStickyScroll: DesktopReasoningStickyScroll = new DesktopReasoningStickyScroll(TRANSCRIPT_VERTICAL_INSET);
   private readonly transcriptList = new DesktopTranscriptListSource();
   private transcriptListSession: string = '';
+  @State private transcriptEmpty: boolean = true;
   @State private outlineWide: boolean = false;
   @State private sessionMenuCopy: DesktopSessionMenuCopy = desktopSessionMenuCopy('en');
   @State private sessionLocale: string = 'en';
@@ -1368,6 +1369,7 @@ export struct DesktopConversationPane {
     const resetList = this.transcriptListSession !== this.sessionId;
     this.transcriptListSession = this.sessionId;
     this.transcriptList.replace(cells, resetList);
+    this.transcriptEmpty = cells.length === 0;
     this.refreshMessageReveal();
   }
 
@@ -3101,6 +3103,41 @@ export struct DesktopConversationPane {
     return items;
   }
 
+  // 随包 WebUI 的新会话首屏是 HeroShell（dsh-client-ui-conversation 的 skeleton/EmptyHero.tsx）：
+  // 34x25 品牌标 + 26/32 标题「探索未至之境」+ 右上「预览版」胶囊（12/18、0.5 描边、999 圆角），
+  // 整块在内容区居中、位于输入卡上方；原生此前这块是空白。文案取自同一包的 locales.ts。
+  private showsNewSessionHero(): boolean {
+    if (this.embedded) { return false; }
+    if (this.snapshot === undefined) { return false; }
+    if (this.snapshot.loading) { return false; }
+    if (this.snapshot.running || this.snapshot.runningHolding) { return false; }
+    if ((this.snapshot.preparingTool ?? '') !== '') { return false; }
+    if (this.liveBlocks.length > 0 || this.partial.length > 0 || this.hostStartupSendNotice !== '') { return false; }
+    if (this.historyRowOffset() > 0) { return false; }
+    return this.transcriptEmpty;
+  }
+
+  @Builder
+  private NewSessionHero() {
+    Row({ space: 10 }) {
+      Image($r('app.media.logo_dark')).width(34).height(25).objectFit(ImageFit.Contain).accessibilityLevel('no')
+      Row({ space: 7 }) {
+        Text($r('app.string.desktop_new_session_hero_headline'))
+          .fontSize(26).lineHeight(32).fontWeight(FontWeight.Medium)
+          .fontFamily(this.typography.textFamily).fontColor($r('sys.color.font_primary'))
+        Text($r('app.string.desktop_new_session_hero_preview'))
+          .fontSize(12).lineHeight(18).fontWeight(FontWeight.Medium)
+          .fontFamily(this.typography.codeFamily).fontColor($r('sys.color.font_secondary'))
+          .padding({ left: 7, right: 7, top: 1 }).borderRadius(999)
+          .border({ width: 0.5, color: $r('app.color.workspace_border') })
+          .margin({ top: 2 })
+      }.alignItems(VerticalAlign.Top)
+    }
+    .key('desktopNewSessionHero')
+    .alignItems(VerticalAlign.Center)
+    .accessibilityText($r('app.string.desktop_new_session_hero_headline'))
+  }
+
   @Builder
   private ConversationTabs() {
     Row({ space: 13 }) {
@@ -4125,7 +4162,10 @@ export struct DesktopConversationPane {
       if (this.snapshot?.loading) {
         LoadingProgress().width(22).height(22).color($r('sys.color.brand'))
       }
-      Stack({ alignContent: Alignment.Start }) {
+      Stack({ alignContent: this.showsNewSessionHero() ? Alignment.Center : Alignment.Start }) {
+        if (this.showsNewSessionHero()) {
+          this.NewSessionHero()
+        }
         List({ space: 16, scroller: this.scroller }) {
           if (this.historyRowOffset() > 0) {
             ListItem() {
