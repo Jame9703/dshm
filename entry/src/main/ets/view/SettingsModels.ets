@@ -350,6 +350,72 @@ export struct SettingsModels {
     }
   }
 
+  /** Models a provider contributes to the picker, in catalog order. */
+  private providerModels(provider: string): ModelOption[] {
+    return this.models.filter((m: ModelOption): boolean => m.provider === provider);
+  }
+
+  /**
+   * The catalog rows for one provider, shown only while its row is expanded.
+   *
+   * The bundled WebUI keeps a provider's model list inside the provider card rather than
+   * as a page-level block, so the page lists providers and the models live one level in.
+   * Picking a row still writes the default model (agent-default-model).
+   */
+  @Builder
+  private ProviderModels(provider: string) {
+    if (this.expandedProvider === provider) {
+      Column({ space: Sp.XS }) {
+        ForEach(this.providerModels(provider), (m: ModelOption) => {
+          Row() {
+            Column({ space: 2 }) {
+              Row({ space: Sp.S }) {
+                Text(m.modelName.length > 0 ? m.modelName : m.modelId)
+                  .fontSize(Fs.SECONDARY)
+                  .layoutWeight(1)
+                if (m.provider === this.selection.provider && m.modelId === this.selection.modelId) {
+                  Text($r('app.string.desktop_model_provider_models_current'))
+                    .fontSize(Fs.CAPTION)
+                    .fontColor($r('sys.color.brand'))
+                }
+                if (m.efforts.length > 0) {
+                  Text($r('app.string.desktop_model_provider_models_efforts', m.efforts.length))
+                    .fontSize(Fs.CAPTION)
+                    .fontColor($r('sys.color.font_tertiary'))
+                }
+              }
+              .width('100%')
+              if (m.description.length > 0) {
+                Text(m.description)
+                  .fontSize(Fs.CAPTION)
+                  .fontColor($r('sys.color.font_tertiary'))
+                  .width('100%')
+                  .maxLines(3)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+              }
+            }
+            .width('100%')
+          }
+          .key('desktopModelProviderCatalog-' + provider + '-' + m.modelId)
+          .width('100%')
+          .padding({ left: Sp.S, right: Sp.S, top: 6, bottom: 6 })
+          .borderRadius(Radius.S)
+          .backgroundColor($r('sys.color.background_primary'))
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+          .accessibilityText($r('app.string.desktop_model_provider_models_row',
+            m.modelName.length > 0 ? m.modelName : m.modelId,
+            this.nativeRow(provider)?.displayName ?? provider))
+          .accessibilitySelected(m.provider === this.selection.provider && m.modelId === this.selection.modelId)
+          .focusOnTouch(true)
+          .onClick((): void => {
+            this.onSelectModel(m.provider, m.modelId, this.effortFor(m));
+          })
+        }, (m: ModelOption) => `${m.provider}/${m.modelId}`)
+      }
+      .width('100%')
+    }
+  }
+
   @Builder
   private NativeProviderRow(provider: string) {
     Column({ space: 10 }) {
@@ -377,6 +443,29 @@ export struct SettingsModels {
           if (this.nativeRow(provider)?.error) {
             Text(this.nativeRow(provider)?.error ?? '').key('desktopModelProviderError-' + provider).width('100%').fontSize(12)
               .fontColor($r('app.color.workspace_status_error'))
+          }
+          if (this.providerModels(provider).length > 0) {
+            Row({ space: Sp.S }) {
+              Text($r('app.string.desktop_model_provider_models_count', this.providerModels(provider).length))
+                .fontSize(Fs.CAPTION)
+                .fontColor($r('sys.color.font_tertiary'))
+                .layoutWeight(1)
+              Text(this.expandedProvider === provider ?
+                $r('app.string.desktop_model_provider_models_hide') :
+                $r('app.string.desktop_model_provider_models_show'))
+                .fontSize(Fs.CAPTION)
+                .fontColor($r('sys.color.brand'))
+            }
+            .key('desktopModelProviderCatalogToggle-' + provider)
+            .width('100%')
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilityText(this.expandedProvider === provider ?
+              $r('app.string.desktop_model_provider_models_hide') :
+              $r('app.string.desktop_model_provider_models_show'))
+            .onClick((): void => {
+              this.expandedProvider = this.expandedProvider === provider ? '' : provider;
+            })
+            this.ProviderModels(provider)
           }
           if (this.editingProvider === provider) {
             Column() {
@@ -562,87 +651,11 @@ export struct SettingsModels {
            * 留着它只会让"默认"与"本会话"两件事在同一页上混着，看不出在哪改哪一个。
            */
 
-          Column({ space: Sp.XS }) {
-            /*
-             * E212（修复 E209 引入的回退）：**模型行必须可见**。
-             *
-             * E209 把本区块数据源置空、打算"以后再搬进提供方展开"，结果模型目录在界面上整段消失
-             * ——这是比"位置不理想"严重得多的缺陷。故**先恢复渲染**（数据源回到 `providerGroups()`），
-             * 标题改成能说清语义的「各提供方的模型（点选设为新会话默认）」；
-             * 搬进提供方展开（官方形态）作为后续改进，**先搬后拆、不再先拆后搬**。
-             */
-            Text($r('app.string.desktop_model_provider_models_title'))
-              .fontSize(Fs.CAPTION)
-              .fontColor($r('sys.color.font_tertiary'))
-              .width('100%')
-            ForEach(this.providerGroups(), (g: ModelProviderGroup) => {
-              Column({ space: Sp.XS }) {
-                Row({ space: Sp.S }) {
-                  Text(g.providerName.length > 0 ? g.providerName : g.provider)
-                    .fontSize(Fs.SECONDARY)
-                    .fontWeight(FontWeight.Medium)
-                    .layoutWeight(1)
-                  Text($r('app.string.desktop_model_provider_models_count', g.models.length))
-                    .fontSize(Fs.CAPTION)
-                    .fontColor($r('sys.color.font_tertiary'))
-                }
-                .width('100%')
-
-                ForEach(g.models, (m: ModelOption) => {
-                  // Row + onClick 的原生命中与键盘语义；onClick 是唯一激活入口。
-                  // 不额外挂 onKeyEvent，避免与 onClick 形成双触发；accessibilityRole 仅恢复读屏按钮角色。
-                  // focusOnTouch 只补触摸焦点，确保点击行后键盘焦点跟随，不新增点击事件。
-                  Row() {
-                    Column({ space: 2 }) {
-                      Row({ space: Sp.S }) {
-                        Text(m.modelName.length > 0 ? m.modelName : m.modelId)
-                          .fontSize(Fs.SECONDARY)
-                          .layoutWeight(1)
-                        if (m.provider === this.selection.provider && m.modelId === this.selection.modelId) {
-                          Text($r('app.string.desktop_model_provider_models_current'))
-                            .fontSize(Fs.CAPTION)
-                            .fontColor($r('sys.color.brand'))
-                        }
-                        if (m.efforts.length > 0) {
-                          Text($r('app.string.desktop_model_provider_models_efforts', m.efforts.length))
-                            .fontSize(Fs.CAPTION)
-                            .fontColor($r('sys.color.font_tertiary'))
-                        }
-                      }
-                      .width('100%')
-                      if (m.description.length > 0) {
-                        Text(m.description)
-                          .fontSize(Fs.CAPTION)
-                          .fontColor($r('sys.color.font_tertiary'))
-                          .width('100%')
-                          .maxLines(3)
-                          .textOverflow({ overflow: TextOverflow.Ellipsis })
-                      }
-                    }
-                    .width('100%')
-                  }
-                  .width('100%')
-                  .padding(Sp.M)
-                  .borderRadius(Radius.M)
-                  .backgroundColor($r('sys.color.background_secondary'))
-                  .accessibilityRole(AccessibilityRoleType.BUTTON)
-                  .accessibilityText($r('app.string.desktop_model_provider_models_row',
-                    m.modelName.length > 0 ? m.modelName : m.modelId,
-                    g.providerName.length > 0 ? g.providerName : g.provider))
-                  .accessibilitySelected(m.provider === this.selection.provider &&
-                    m.modelId === this.selection.modelId)
-                  .focusOnTouch(true)
-                  // 点一行模型 = 把它设为**默认模型**（写 agent-default-model；官方的设置页也是这个语义：
-                  // "当前会话用哪个"在输入区切换，"默认用哪个"在这里定）
-                  .onClick((): void => {
-                    this.onSelectModel(m.provider, m.modelId, this.effortFor(m));
-                  })
-                }, (m: ModelOption) => `${m.provider}/${m.modelId}`)
-              }
-              .width('100%')
-            }, (g: ModelProviderGroup) => g.provider)
-          }
-          .width('100%')
+          /*
+           * E213 完成"先搬后拆"的第二半：模型目录已搬进每个提供方的展开区（见 ProviderModels），
+           * 页面级"各提供方的模型"整块移除——官方 Models 页同样只列提供方与密钥，模型在提供方卡片里。
+           * 点选模型仍写 agent-default-model，语义不变。
+           */
     }
     .width('100%')
   }

@@ -1,10 +1,6 @@
 {
   "string": [
     {
-      "name": "desktop_model_provider_models_title",
-      "value": "各提供方的模型（点选设为新会话默认）"
-    },
-    {
       "name": "desktop_model_provider_models_count",
       "value": "%d 个模型"
     },
@@ -19,6 +15,14 @@
     {
       "name": "desktop_model_provider_models_row",
       "value": "模型 %1$s，提供方 %2$s，设为新会话默认模型"
+    },
+    {
+      "name": "desktop_model_provider_models_show",
+      "value": "展开模型目录"
+    },
+    {
+      "name": "desktop_model_provider_models_hide",
+      "value": "收起模型目录"
     }
   ]
 }

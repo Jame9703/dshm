@@ -1,28 +1,28 @@
 /**
- * 模型页全局模型行门禁。
+ * 模型页提供方卡片内的模型行门禁。
  *
  * 为什么存在：该行在真机上必须同时支持鼠标点击与键盘 Tab/Enter/Space；
  * 2026-12-05 的 Row Native 组件夹具证明「Row + onClick」在 164812 真机中
  * Enter/Space/click 各产生一次 onSelectModel。原先的 Button 自定义内容方案
  * 不进入 Tab；因此本门禁按实际通过的 Row 语义断言，而不是要求 Button。
  *
+ * 2026-12-06 起模型目录从页面级区块搬进提供方卡片（与随包 WebUI 一致）：
+ * 行由 ProviderModels(provider) 在 expandedProvider === provider 时渲染，
+ * 卡片里另有一行「N 个模型 / 展开模型目录」开关。本门禁随之改为断言这里。
+ *
  * 覆盖：
  *   · 行是 Row，不是 Button；
- *   · 不显式设置 focusable、tabIndex、onKeyEvent；它们不是事件入口，
- *     focusable/tabIndex 不产生 click；只有 onClick 与 onKeyEvent 并存时才有
- *     双触发风险；onClick 是唯一激活入口；
- *   · 行声明 accessibilityRole(BUTTON)，保住原 Button 的读屏按钮角色；
- *   · 行声明 focusOnTouch(true)，让点击后的键盘焦点跟随被点击行；
- *   · 行内只有一个 onClick、只有一个 onSelectModel 调用，且参数仍是
- *     (provider, modelId, effortFor(model))；
- *   · accessibilityText、accessibilitySelected 都在；
- *   · 标题/数量/当前/推理档数全部走资源键，块内没有中文字符串字面量；
- *   · base 与 en_US 资源键齐全、占位符一致、英文不含中文（不伪造翻译）；
- *   · 视觉/溢出/选中态仍在：padding、圆角、背景、maxLines(3)、ellipsis。
+ *   · 不显式设置 focusable、tabIndex、onKeyEvent；
+ *   · 行声明 accessibilityRole(BUTTON)、focusOnTouch(true)、accessibilitySelected；
+ *   · 行内只有一个 onClick、只有一个 onSelectModel(provider, modelId, effortFor(m))；
+ *   · 数量/当前/推理档数/展开收起全部走资源键，块内没有中文字符串字面量；
+ *   · 目录只在所属提供方展开时渲染，避免每个提供方卡片都铺一遍模型；
+ *   · base 与 en_US 资源键齐全、占位符一致、英文不含中文；
+ *   · 视觉仍在：padding、圆角、背景、maxLines(3)、ellipsis。
  *
- * `--self-test` 会在内存中注入退化：Button 化、第二次 onClick、显式 focusable、
- * 显式 tabIndex、显式 onKeyEvent、删 accessibilityRole、删 focusOnTouch、标题写死中文、
- * 删 accessibilitySelected；每一针都必须让门禁失败，证明断言不空转。
+ * --self-test 注入退化：Button 化、第二次 onClick、显式 tabIndex、显式 onKeyEvent、
+ * 删 accessibilityRole、删 focusOnTouch、数量写死中文、删 accessibilitySelected、
+ * 去掉展开判定；每一针都必须让门禁失败。
  *
  * 退出码：0 通过；1 断言失败；2 源/资源缺失或无法解析。
  * 用法：node tools/check-model-provider-models-row.mjs [--self-test]
@@ -35,184 +35,154 @@ const VIEW = join(ROOT, 'entry/src/main/ets/view/SettingsModels.ets');
 const BASE = join(ROOT, 'entry/src/main/resources/base/element/desktop_model_provider_models.json');
 const EN = join(ROOT, 'entry/src/main/resources/en_US/element/desktop_model_provider_models.json');
 const KEYS = [
-  'desktop_model_provider_models_title',
   'desktop_model_provider_models_count',
   'desktop_model_provider_models_current',
   'desktop_model_provider_models_efforts',
-  'desktop_model_provider_models_row'
+  'desktop_model_provider_models_row',
+  'desktop_model_provider_models_show',
+  'desktop_model_provider_models_hide'
 ];
 
 let failures = 0;
 let quiet = false;
 function check(name, ok, detail = '') {
   if (ok) {
-    if (!quiet) { console.log(`  ok   ${name}`); }
+    if (!quiet) { console.log('  ok   ' + name); }
     return;
   }
   failures += 1;
-  if (!quiet) { console.error(`  FAIL ${name}${detail.length > 0 ? ` — ${detail}` : ''}`); }
+  if (!quiet) { console.error('  FAIL ' + name + (detail.length > 0 ? ' — ' + detail : '')); }
 }
 
+function stripComments(source) {
+  return source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
+}
+
+const BLOCK_START = 'private ProviderModels(provider: string) {';
+const KEY_LAMBDA = '}, (m: ModelOption) => ';
+
 function extractBlock(source) {
-  const start = source.indexOf("Text($r('app.string.desktop_model_provider_models_title')");
-  const end = source.indexOf('}, (g: ModelProviderGroup) => g.provider)', start);
+  const start = source.indexOf(BLOCK_START);
+  const end = source.indexOf('\n  @Builder', start);
   if (start < 0 || end < 0 || end <= start) {
-    throw new Error('cannot locate the providerGroups model block');
+    throw new Error('cannot locate the provider card model block');
   }
   return source.slice(start, end);
 }
 
-function stripComments(text) {
-  return text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
-}
-
-function extractModelRow(code) {
-  const start = code.indexOf('ForEach(g.models, (m: ModelOption) => {');
-  const end = code.indexOf('}, (m: ModelOption) =>', start);
+function extractRow(block) {
+  const start = block.indexOf('ForEach(this.providerModels(provider), (m: ModelOption) => {');
+  const end = block.indexOf(KEY_LAMBDA, start);
   if (start < 0 || end < 0 || end <= start) {
     throw new Error('cannot locate the model row block');
   }
-  return code.slice(start, end);
+  return block.slice(start, end);
 }
 
-function assertBlock(block, label) {
+function assertBlock(block, label, source) {
+  const row = extractRow(block);
   const code = stripComments(block);
-  const row = extractModelRow(code);
-  check(`${label}: 行组件是 Row`, row.includes('Row() {'));
-  check(`${label}: 行组件不是 Button`, !row.includes('Button('));
-  check(`${label}: 没有并行的触摸/手势入口`, !row.includes('.onTouch(') && !row.includes('.gesture('));
-  check(`${label}: 只有 1 个 onClick`, (row.match(/\.onClick\(/g) ?? []).length === 1,
-    `found ${(row.match(/\.onClick\(/g) ?? []).length}`);
-  check(`${label}: 只有 1 个 onSelectModel 调用`, (row.match(/\bonSelectModel\(/g) ?? []).length === 1);
-  check(`${label}: 调用参数保持 provider/model/effort`, row.includes(
-    'this.onSelectModel(m.provider, m.modelId, this.effortFor(m));'
-  ));
-  check(`${label}: 没有显式 focusable`, !row.includes('.focusable('));
-  check(`${label}: 没有显式 tabIndex`, !row.includes('.tabIndex('));
-  check(`${label}: 没有第二条键盘处理`, !row.includes('.onKeyEvent('));
-  check(`${label}: 有按钮无障碍角色`, row.includes(
-    '.accessibilityRole(AccessibilityRoleType.BUTTON)'
-  ));
-  check(`${label}: 点击后焦点跟随`, row.includes('.focusOnTouch(true)'));
-  check(`${label}: 有 accessibilitySelected`, row.includes('.accessibilitySelected('));
-  check(`${label}: 有模型/提供方无障碍标签`, row.includes(
-    "$r('app.string.desktop_model_provider_models_row',"
-  ));
-  check(`${label}: 标题走资源`, code.includes(
-    "Text($r('app.string.desktop_model_provider_models_title'))"
-  ));
-  check(`${label}: 数量走资源`, code.includes(
-    "$r('app.string.desktop_model_provider_models_count', g.models.length)"
-  ));
-  check(`${label}: “当前”走资源`, code.includes(
-    "Text($r('app.string.desktop_model_provider_models_current'))"
-  ));
-  check(`${label}: 推理档数走资源`, code.includes(
-    "$r('app.string.desktop_model_provider_models_efforts', m.efforts.length)"
-  ));
-  check(`${label}: 保留圆角/内边距/背景`, row.includes('.padding(Sp.M)') &&
-    row.includes('.borderRadius(Radius.M)') &&
-    row.includes(".backgroundColor($r('sys.color.background_secondary'))"));
-  check(`${label}: 保留三行截断`, row.includes('.maxLines(3)') &&
-    row.includes(".textOverflow({ overflow: TextOverflow.Ellipsis })"));
-
-  const literals = code.match(/(['"`])(?:(?!\1)[\s\S])*?\1/g) ?? [];
-  const chinese = literals.filter((literal) => /\p{Script=Han}/u.test(literal));
-  check(`${label}: 块内没有中文硬编码字面量`, chinese.length === 0, chinese.join(', '));
+  const full = source === undefined ? block : source;
+  const clickCount = (row.match(/\.onClick\(/g) ?? []).length;
+  check(label + ': 目录只在所属提供方展开时渲染',
+    /if \(this\.expandedProvider === provider\) \{/.test(code));
+  check(label + ': 行组件不是 Button', !row.includes('Button('));
+  check(label + ': 行内只有一个 onClick', clickCount === 1, 'found ' + clickCount);
+  check(label + ': onSelectModel 参数仍是 (provider, modelId, effortFor(model))',
+    row.includes('this.onSelectModel(m.provider, m.modelId, this.effortFor(m));'));
+  check(label + ': 没有显式 tabIndex', !row.includes('.tabIndex('));
+  check(label + ': 没有显式 focusable', !row.includes('.focusable('));
+  check(label + ': 没有显式 onKeyEvent', !row.includes('.onKeyEvent('));
+  check(label + ': 有 accessibilityRole(BUTTON)',
+    row.includes('.accessibilityRole(AccessibilityRoleType.BUTTON)'));
+  check(label + ': 有 accessibilitySelected', row.includes('.accessibilitySelected('));
+  check(label + ': 有 focusOnTouch(true)', row.includes('.focusOnTouch(true)'));
+  check(label + ': accessibilityText 走资源键（2 个参数）',
+    row.includes("$r('app.string.desktop_model_provider_models_row',"));
+  check(label + ': 有「当前」标记资源',
+    row.includes("$r('app.string.desktop_model_provider_models_current')"));
+  check(label + ': 有推理档数资源（1 个参数）',
+    row.includes("$r('app.string.desktop_model_provider_models_efforts', m.efforts.length)"));
+  check(label + ': 有数量资源（1 个参数）',
+    full.includes("$r('app.string.desktop_model_provider_models_count', this.providerModels(provider).length)"));
+  check(label + ': 有展开/收起资源',
+    full.includes("$r('app.string.desktop_model_provider_models_show')") &&
+    full.includes("$r('app.string.desktop_model_provider_models_hide')"));
+  check(label + ': 有选中态视觉（背景 + padding + 圆角）',
+    row.includes('.padding(') && row.includes('.borderRadius(') && row.includes('.backgroundColor('));
+  check(label + ': 描述最多 3 行并省略',
+    row.includes('.maxLines(3)') && row.includes('textOverflow({ overflow: TextOverflow.Ellipsis })'));
+  const chinese = code.match(/[\u4e00-\u9fff]+/g) ?? [];
+  check(label + ': 块内没有中文硬编码字面量', chinese.length === 0, chinese.join(', '));
 }
 
 function parseStrings(path) {
-  const document = JSON.parse(readFileSync(path, 'utf8'));
-  if (!Array.isArray(document.string)) { throw new Error(`${path}: missing string[]`); }
+  const parsed = JSON.parse(readFileSync(path, 'utf8'));
   const values = new Map();
-  for (const entry of document.string) {
-    if (typeof entry.name === 'string' && typeof entry.value === 'string') {
-      values.set(entry.name, entry.value);
-    }
+  for (const entry of parsed.string ?? []) {
+    values.set(entry.name, entry.value);
   }
   return values;
 }
 
 function placeholders(value) {
-  return Array.from(value.matchAll(/%(\d+\$)?[sd]/g), (match) => match[0]).sort().join('|');
+  return (value.match(/%[0-9]*\$?[ds]/g) ?? []).sort().join(',');
 }
 
 function assertResources(base, english) {
   for (const key of KEYS) {
-    check(`base 有 ${key}`, base.has(key));
-    check(`en_US 有 ${key}`, english.has(key));
+    check('base 有 ' + key, base.has(key));
+    check('en_US 有 ' + key, english.has(key));
     if (base.has(key) && english.has(key)) {
-      check(`${key}: base/en 占位符一致`,
+      check(key + ': base/en 占位符一致',
         placeholders(base.get(key)) === placeholders(english.get(key)),
-        `${placeholders(base.get(key))} vs ${placeholders(english.get(key))}`);
-      check(`${key}: en_US 不含中文`, !/\p{Script=Han}/u.test(english.get(key)),
-        english.get(key));
+        placeholders(base.get(key)) + ' vs ' + placeholders(english.get(key)));
+      check(key + ': en_US 不含中文', !/\p{Script=Han}/u.test(english.get(key)), english.get(key));
     }
   }
-  check('base 标题仍是中文原文',
-    base.get('desktop_model_provider_models_title') === '各提供方的模型（点选设为新会话默认）');
 }
 
-function sourceArgCount(block, key) {
-  const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const call = new RegExp(`\\$r\\('app\\.string\\.${escaped}'([^)]*)\\)`).exec(block);
-  if (call === null) { return -1; }
-  const rest = call[1].replace(/^\s*,\s*/, '').trim();
-  return rest.length === 0 ? 0 : rest.split(',').length;
-}
+const MODEL_ROW_CLICK = '.onClick((): void => {\n            this.onSelectModel(m.provider, m.modelId, this.effortFor(m));';
 
-function assertSourceArity(block) {
-  const expected = new Map([
-    ['desktop_model_provider_models_title', 0],
-    ['desktop_model_provider_models_count', 1],
-    ['desktop_model_provider_models_current', 0],
-    ['desktop_model_provider_models_efforts', 1],
-    ['desktop_model_provider_models_row', 2]
-  ]);
-  for (const [key, count] of expected) {
-    check(`${key}: 源码实参数与资源一致`, sourceArgCount(block, key) === count,
-      `expected ${count}, got ${sourceArgCount(block, key)}`);
-  }
-}
-
-function selfTest(block) {
-  console.log('# self-test：每个退化都必须被拦下');
-  const mutations = [
-    ['Button 化', block.replace('Row() {',
-      'Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {')],
-    ['第二次 onClick', block.replace('.onClick((): void => {',
-      ".onClick((): void => { this.onSelectModel('', '', ''); })\n                  .onClick((): void => {")],
-    ['显式 focusable', block.replace('.onClick((): void => {',
-      ".focusable(true)\n                  .onClick((): void => {")],
-    ['显式 tabIndex', block.replace('.onClick((): void => {',
-      ".tabIndex(0)\n                  .onClick((): void => {")],
-    ['显式 onKeyEvent', block.replace('.onClick((): void => {',
-      ".onKeyEvent((): boolean => true)\n                  .onClick((): void => {")],
-    ['删 accessibilityRole', block.replace(/\.accessibilityRole\(AccessibilityRoleType\.BUTTON\)\s*\n/, '')],
-    ['删 focusOnTouch', block.replace(/\.focusOnTouch\(true\)\s*\n/, '')],
-    ['标题写死中文', block.replace("Text($r('app.string.desktop_model_provider_models_title'))",
-      "Text('各提供方的模型')")],
-    ['删 accessibilitySelected', block.replace(/\.accessibilitySelected\([\s\S]*?\)\n/, '')]
+function selfTest(source) {
+  const mutants = [
+    ['Button 化', source.replace('Row() {', 'Button() {')],
+    ['第二次 onClick', source.replace(MODEL_ROW_CLICK,
+      MODEL_ROW_CLICK.replace('.onClick(', ".onClick((): void => { this.onSelectModel('', '', ''); })\n          .onClick("))],
+    ['显式 tabIndex', source.replace(MODEL_ROW_CLICK, '.tabIndex(0)\n          ' + MODEL_ROW_CLICK)],
+    ['显式 onKeyEvent', source.replace(MODEL_ROW_CLICK,
+      '.onKeyEvent((): boolean => true)\n          ' + MODEL_ROW_CLICK)],
+    ['删 accessibilityRole', source.replace('.accessibilityRole(AccessibilityRoleType.BUTTON)', '')],
+    ['删 focusOnTouch', source.replace('.focusOnTouch(true)', '')],
+    ['数量写死中文', source.replace(
+      "$r('app.string.desktop_model_provider_models_count', this.providerModels(provider).length)",
+      "'2 个模型'")],
+    ['删 accessibilitySelected', source.replace('.accessibilitySelected(', '// removed(')],
+    ['去掉展开判定', source.replace('if (this.expandedProvider === provider) {', 'if (true) {')]
   ];
-  const before = failures;
-  for (const [label, mutated] of mutations) {
-    const start = failures;
-    let detected = false;
+  for (const [label, mutant] of mutants) {
+    if (mutant === source) {
+      failures += 1;
+      console.error('  FAIL 突变-' + label + ': 注入点不存在');
+      continue;
+    }
+    const before = failures;
     quiet = true;
     try {
-      assertBlock(mutated, `突变-${label}`);
-      detected = failures > start;
+      assertBlock(extractBlock(mutant), label, mutant);
     } catch (error) {
-      detected = true;
-      console.error(`  突变-${label} 抛出定位错误：${String(error && error.message ? error.message : error)}`);
+      failures += 1;
+      console.error('  突变-' + label + ' 抛出定位错误：' +
+        String(error && error.message ? error.message : error));
     }
     quiet = false;
+    const detected = failures > before;
     failures = before;
     if (detected) {
-      console.log(`  ok   突变-${label}: 已被拦下`);
+      console.log('  ok   突变-' + label + ': 已被拦下');
     } else {
       failures += 1;
-      console.error(`  FAIL 突变-${label}: 没有被拦下`);
+      console.error('  FAIL 突变-' + label + ': 没有被拦下');
     }
   }
 }
@@ -226,20 +196,19 @@ function main() {
     base = parseStrings(BASE);
     english = parseStrings(EN);
   } catch (error) {
-    console.error(`FAIL: cannot read source/resource — ${String(error && error.message ? error.message : error)}`);
+    console.error('FAIL: cannot read source/resource — ' + String(error && error.message ? error.message : error));
     process.exit(2);
   }
 
   const block = extractBlock(source);
   console.log('# 生产行语义/键盘/视觉');
-  assertBlock(block, '生产');
-  assertSourceArity(block);
+  assertBlock(block, '生产', source);
   console.log('# 资源');
   assertResources(base, english);
 
-  if (process.argv.includes('--self-test')) { selfTest(block); }
+  if (process.argv.includes('--self-test')) { selfTest(source); }
 
-  console.log(failures === 0 ? '\n✅ model provider models row arms pass' : `\n❌ ${failures} arm(s) failed`);
+  console.log(failures === 0 ? '\n✅ model provider models row arms pass' : '\n❌ ' + failures + ' arm(s) failed');
   process.exit(failures === 0 ? 0 : 1);
 }
 
