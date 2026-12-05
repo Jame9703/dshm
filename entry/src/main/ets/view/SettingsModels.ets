@@ -571,7 +571,7 @@ export struct SettingsModels {
              * 标题改成能说清语义的「各提供方的模型（点选设为新会话默认）」；
              * 搬进提供方展开（官方形态）作为后续改进，**先搬后拆、不再先拆后搬**。
              */
-            Text('各提供方的模型（点选设为新会话默认）')
+            Text($r('app.string.desktop_model_provider_models_title'))
               .fontSize(Fs.CAPTION)
               .fontColor($r('sys.color.font_tertiary'))
               .width('100%')
@@ -582,46 +582,59 @@ export struct SettingsModels {
                     .fontSize(Fs.SECONDARY)
                     .fontWeight(FontWeight.Medium)
                     .layoutWeight(1)
-                  Text(`${g.models.length} 个模型`)
+                  Text($r('app.string.desktop_model_provider_models_count', g.models.length))
                     .fontSize(Fs.CAPTION)
                     .fontColor($r('sys.color.font_tertiary'))
                 }
                 .width('100%')
 
                 ForEach(g.models, (m: ModelOption) => {
-                  Column({ space: 2 }) {
-                    Row({ space: Sp.S }) {
-                      Text(m.modelName.length > 0 ? m.modelName : m.modelId)
-                        .fontSize(Fs.SECONDARY)
-                        .layoutWeight(1)
-                      if (m.provider === this.selection.provider && m.modelId === this.selection.modelId) {
-                        Text('当前')
-                          .fontSize(Fs.CAPTION)
-                          .fontColor($r('sys.color.brand'))
+                  // Row + onClick 的原生命中与键盘语义；onClick 是唯一激活入口。
+                  // 不额外挂 onKeyEvent，避免与 onClick 形成双触发；accessibilityRole 仅恢复读屏按钮角色。
+                  // focusOnTouch 只补触摸焦点，确保点击行后键盘焦点跟随，不新增点击事件。
+                  Row() {
+                    Column({ space: 2 }) {
+                      Row({ space: Sp.S }) {
+                        Text(m.modelName.length > 0 ? m.modelName : m.modelId)
+                          .fontSize(Fs.SECONDARY)
+                          .layoutWeight(1)
+                        if (m.provider === this.selection.provider && m.modelId === this.selection.modelId) {
+                          Text($r('app.string.desktop_model_provider_models_current'))
+                            .fontSize(Fs.CAPTION)
+                            .fontColor($r('sys.color.brand'))
+                        }
+                        if (m.efforts.length > 0) {
+                          Text($r('app.string.desktop_model_provider_models_efforts', m.efforts.length))
+                            .fontSize(Fs.CAPTION)
+                            .fontColor($r('sys.color.font_tertiary'))
+                        }
                       }
-                      if (m.efforts.length > 0) {
-                        Text(`${m.efforts.length} 档推理`)
+                      .width('100%')
+                      if (m.description.length > 0) {
+                        Text(m.description)
                           .fontSize(Fs.CAPTION)
                           .fontColor($r('sys.color.font_tertiary'))
+                          .width('100%')
+                          .maxLines(3)
+                          .textOverflow({ overflow: TextOverflow.Ellipsis })
                       }
                     }
                     .width('100%')
-                    if (m.description.length > 0) {
-                      Text(m.description)
-                        .fontSize(Fs.CAPTION)
-                        .fontColor($r('sys.color.font_tertiary'))
-                        .width('100%')
-                        .maxLines(3)
-                        .textOverflow({ overflow: TextOverflow.Ellipsis })
-                    }
                   }
                   .width('100%')
                   .padding(Sp.M)
                   .borderRadius(Radius.M)
                   .backgroundColor($r('sys.color.background_secondary'))
+                  .accessibilityRole(AccessibilityRoleType.BUTTON)
+                  .accessibilityText($r('app.string.desktop_model_provider_models_row',
+                    m.modelName.length > 0 ? m.modelName : m.modelId,
+                    g.providerName.length > 0 ? g.providerName : g.provider))
+                  .accessibilitySelected(m.provider === this.selection.provider &&
+                    m.modelId === this.selection.modelId)
+                  .focusOnTouch(true)
                   // 点一行模型 = 把它设为**默认模型**（写 agent-default-model；官方的设置页也是这个语义：
                   // "当前会话用哪个"在输入区切换，"默认用哪个"在这里定）
-                  .onClick(() => {
+                  .onClick((): void => {
                     this.onSelectModel(m.provider, m.modelId, this.effortFor(m));
                   })
                 }, (m: ModelOption) => `${m.provider}/${m.modelId}`)
