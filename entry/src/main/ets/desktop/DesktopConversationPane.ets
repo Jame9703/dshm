@@ -4251,13 +4251,6 @@ export struct DesktopConversationPane {
             .labelStyle({ overflow: TextOverflow.Ellipsis, maxLines: 1 })
             .accessibilitySelected(this.terminalOpen)
             .onClick(this.onTerminal)
-          Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-            Image($r('app.media.sidebar_toggle')).width(16).height(16).rotate({ angle: 180 })
-              .fillColor($r('sys.color.font_primary')).accessibilityLevel('no')
-          }.key('desktopToggleRightDock').width(28).height(28).padding(0).focusOnTouch(false)
-            .accessibilityText(this.rightDockOpen ? this.conversationCopy.collapseRightDock :
-              this.conversationCopy.expandRightDock)
-            .accessibilitySelected(this.rightDockOpen).onClick(this.onRightDock)
           // WebUI 头部右侧的工具按钮一律是 28~34 的纯图标按钮（ConversationSession 的
           // headerUtilities 插槽 + contextMenu.button），只有 Agent 预设带文字。原生长会话里
           // 这颗「用旧 WebUI 打开当前会话」的文本按钮要占 400 多 px，把会话标题挤成省略号；
@@ -4274,6 +4267,13 @@ export struct DesktopConversationPane {
         }.key('desktopSessionMore').width(28).height(28).padding(0).focusOnTouch(false)
           .accessibilityText(this.sessionMenuCopy.more).enabled(this.snapshot?.loading === false)
           .bindMenu(this.sessionMenu(), desktopMenuOptions(Placement.BottomRight))
+        Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+          Image($r('app.media.sidebar_toggle')).width(16).height(16).rotate({ angle: 180 })
+            .fillColor($r('sys.color.font_primary')).accessibilityLevel('no')
+        }.key('desktopToggleRightDock').width(28).height(28).padding(0).focusOnTouch(false)
+          .accessibilityText(this.rightDockOpen ? this.conversationCopy.collapseRightDock :
+            this.conversationCopy.expandRightDock)
+          .accessibilitySelected(this.rightDockOpen).onClick(this.onRightDock)
       }
       .width('100%').height(40).padding({ left: this.compactHeader ? 8 : 20, right: this.compactHeader ? 8 : 16 })
       // WebUI 的 .header 带一条 0.5px 的 border-bottom（--dsw-alias-border-l3），原生头部原先没有分隔线。
