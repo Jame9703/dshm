@@ -7345,21 +7345,44 @@ struct DesktopWorkspace {
     this.openSessionById(this.sessionWindowSeed);
   }
 
+  /**
+   * 启动路由 / 通知里带的是 Host 的裸会话 id（uuid），原生工作台的行 id 带 session- 前缀。
+   * 两个方向各试一次，避免「路由能进原生、却提示会话暂不可用」。
+   */
+  private resolveSessionId(id: string): string {
+    if (id.length === 0) { return id; }
+    for (const group of this.groups) {
+      if (group.sessions.some((session: SessionListItem): boolean => session.id === id)) { return id; }
+    }
+    const prefixed: string = id.startsWith('session-') ? id : 'session-' + id;
+    for (const group of this.groups) {
+      if (group.sessions.some((session: SessionListItem): boolean => session.id === prefixed)) { return prefixed; }
+    }
+    if (id.startsWith('session-')) {
+      const bare: string = id.substring('session-'.length);
+      for (const group of this.groups) {
+        if (group.sessions.some((session: SessionListItem): boolean => session.id === bare)) { return bare; }
+      }
+    }
+    return id;
+  }
+
   private openSessionById(id: string, notifyMissing: boolean = true, showSessionPanel: boolean = true,
     preparedOwner?: () => void): boolean {
-    if (this.archivedIds.has(id)) {
+    const resolved: string = this.resolveSessionId(id);
+    if (this.archivedIds.has(resolved)) {
       if (notifyMissing) {
         this.getUIContext().getPromptAction().showToast({ message: this.menuLabels().archivedUnavailable });
       }
       return false;
     }
     for (const group of this.groups) {
-      const row = group.sessions.find((session: SessionListItem): boolean => session.id === id);
+      const row = group.sessions.find((session: SessionListItem): boolean => session.id === resolved);
       if (row !== undefined) {
         this.selectSession(group, row, undefined, preparedOwner);
         if (showSessionPanel) { this.panel = 'session'; }
         this.revealWorkspace(group.id);
-        this.revealSidebarSession(group.id, id);
+        this.revealSidebarSession(group.id, resolved);
         return true;
       }
     }
