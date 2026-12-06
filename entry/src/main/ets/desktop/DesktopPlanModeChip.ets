@@ -32,6 +32,11 @@ export struct DesktopPlanModeChip {
     }
   }
 
+  /** Hover paint eases over 100ms so the chip highlight does not jump on pointer entry. */
+  private hoverTransition(update: () => void): void {
+    this.getUIContext().animateTo({ duration: 100, curve: Curve.EaseInOut }, update);
+  }
+
   @Builder
   private ErrorTip() {
     Text(this.problem).fontSize(12).fontColor($r('sys.color.font_primary')).constraintSize({ maxWidth: 320 })
@@ -55,7 +60,9 @@ export struct DesktopPlanModeChip {
         .opacity(this.locked || this.leaving ? 0.6 : 1)
         .accessibilityText($r('app.string.desktop_plan_mode_close'))
         .accessibilityDescription($r('app.string.desktop_plan_mode_info'))
-        .onHover((hovered: boolean): void => { this.hovered = hovered; })
+        .onHover((hovered: boolean): void => {
+          this.hoverTransition((): void => { this.hovered = hovered; });
+        })
         .onFocus((): void => { this.focused = true; }).onBlur((): void => { this.focused = false; })
         .onClick((): void => { this.exit(); })
       if (this.problem) {

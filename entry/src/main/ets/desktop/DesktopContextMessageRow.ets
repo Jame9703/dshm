@@ -226,6 +226,11 @@ export struct DesktopContextMessageRow {
     return mutations === undefined || mutations.added.length + mutations.removed.length !== 1;
   }
 
+  /** Hover paint eases over 100ms so the row highlight does not jump on pointer entry. */
+  private hoverTransition(update: () => void): void {
+    this.getUIContext().animateTo({ duration: 100, curve: Curve.EaseInOut }, update);
+  }
+
   private title(): Resource {
     const mutations: DesktopContextToolMutations | undefined = this.row.mutations;
     if (mutations !== undefined) {
@@ -302,7 +307,9 @@ export struct DesktopContextMessageRow {
             $r('app.string.desktop_question_expand'))
           .backgroundColor(this.hovered || this.pressed ? $r('app.color.workspace_selection') : Color.Transparent)
           .onFocus((): void => { this.focused = true; }).onBlur((): void => { this.focused = false; })
-          .onHover((hovered: boolean): void => { this.hovered = hovered; })
+          .onHover((hovered: boolean): void => {
+            this.hoverTransition((): void => { this.hovered = hovered; });
+          })
           .onTouch((event: TouchEvent): void => {
             this.pressed = event.type === TouchType.Down || event.type === TouchType.Move;
           })

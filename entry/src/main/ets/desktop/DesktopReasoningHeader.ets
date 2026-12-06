@@ -142,6 +142,11 @@ export struct DesktopReasoningHeader {
     return this.hovered ? LIGHT_HOVER_INK : LIGHT_INK;
   }
 
+  /** Hover paint eases over 100ms so the row highlight does not jump on pointer entry. */
+  private hoverTransition(update: () => void): void {
+    this.getUIContext().animateTo({ duration: 100, curve: Curve.EaseInOut }, update);
+  }
+
   private shader(preview: boolean): ShaderStyle {
     const width = preview ? this.previewWidth : this.titleWidth;
     const moving = this.running && this.step >= 0;
@@ -211,6 +216,8 @@ export struct DesktopReasoningHeader {
         this.visible = visible && ratio > 0;
         this.syncAnimation();
       })
-      .onHover((hovered: boolean): void => { this.hovered = hovered; }).onClick(this.onToggle)
+      .onHover((hovered: boolean): void => {
+        this.hoverTransition((): void => { this.hovered = hovered; });
+      }).onClick(this.onToggle)
   }
 }

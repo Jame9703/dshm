@@ -193,6 +193,11 @@ export struct DesktopReplyActions {
       this.usageFocused || this.copied;
   }
 
+  /** Hover paint eases over 100ms so the action bar does not jump on pointer entry. */
+  private hoverTransition(update: () => void): void {
+    this.getUIContext().animateTo({ duration: 100, curve: Curve.EaseInOut }, update);
+  }
+
   private noteFocus(focused: boolean): void {
     if (focused) {
       this.focusDepth++;
@@ -342,7 +347,9 @@ export struct DesktopReplyActions {
           .fontSize(12).fontColor($r('sys.color.font_tertiary')).margin({ left: 4 })
       }
     }.width('100%').constraintSize({ maxWidth: this.contentMaxWidth })
-      .onHover((hovered: boolean): void => { this.barHovered = hovered; })
+      .onHover((hovered: boolean): void => {
+        this.hoverTransition((): void => { this.barHovered = hovered; });
+      })
       .opacity(this.revealed() ? 1 : 0)
   }
 }

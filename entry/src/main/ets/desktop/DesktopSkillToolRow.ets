@@ -55,6 +55,11 @@ export struct DesktopSkillToolRow {
     return $r('sys.color.font_tertiary');
   }
 
+  /** Hover paint eases over 100ms so the row highlight does not jump on pointer entry. */
+  private hoverTransition(update: () => void): void {
+    this.getUIContext().animateTo({ duration: 100, curve: Curve.EaseInOut }, update);
+  }
+
   @Builder
   private Header() {
     Row({ space: 6 }) {
@@ -97,7 +102,9 @@ export struct DesktopSkillToolRow {
           this.Header()
         }.key('desktopSkillToolRow-' + this.callId).width('100%').height(this.bodySize + 10).padding(0)
           .borderRadius(6).focusOnTouch(false).accessibilitySelected(this.open)
-          .onHover((active: boolean): void => { this.hovered = active; }).onClick(this.onToggle)
+          .onHover((active: boolean): void => {
+            this.hoverTransition((): void => { this.hovered = active; });
+          }).onClick(this.onToggle)
       } else {
         this.Header()
       }

@@ -56,6 +56,11 @@ export struct DesktopUserMessageActions {
       this.actionFocused || this.pressing || this.copied;
   }
 
+  /** Hover paint eases over 100ms so the action bar does not jump on pointer entry. */
+  private hoverTransition(update: () => void): void {
+    this.getUIContext().animateTo({ duration: 100, curve: Curve.EaseInOut }, update);
+  }
+
   private dismissTooltip(): void {
     if (this.tooltipTimer !== -1) {
       clearTimeout(this.tooltipTimer);
@@ -140,6 +145,8 @@ export struct DesktopUserMessageActions {
           onStateChange: (event): void => { if (!event.isVisible) { this.dismissTooltip(); } } })
     }.key('desktopUserMessageActions-' + this.messageId)
       .height(this.bodySize + 14).opacity(this.revealed() ? 1 : 0)
-      .onHover((hovered: boolean): void => { this.barHovered = hovered; })
+      .onHover((hovered: boolean): void => {
+        this.hoverTransition((): void => { this.barHovered = hovered; });
+      })
   }
 }
