@@ -111,7 +111,7 @@ import {
   startupMarks,
 } from 'platform';
 import type { NotificationDraft, RememberedHost, RememberedToken } from 'platform';
-import { assertNoSensitiveContent, notificationFor, SessionHub } from 'appstate';
+import { assertNoSensitiveContent, notificationFor, SessionHub, setUiTextResolver } from 'appstate';
 import type { NotifyHooks, NotifyInput } from 'appstate';
 
 
@@ -881,6 +881,24 @@ export default class EntryAbility extends UIAbility {
     if (savedAppLanguage.length > 0) {
       applyDesktopAppLanguage(this.context, savedAppLanguage);
     }
+    /*
+     * 模型文案的本地化入口（appstate/model/UiText.ets）：资源只在壳里，模型层拿不到 $r，
+     * 所以在这里注入一个「按键取串 + 填 %1$s 占位」的解析器。语言已在上一步落定，
+     * 取到的就是当前语言；键缺失或读资源异常返回空串，由 uiText 回落中文原文。
+     */
+    const uiResources = this.context.resourceManager;
+    setUiTextResolver((key: string, args: string[]): string => {
+      let text: string = '';
+      try {
+        text = uiResources.getStringByNameSync(key);
+      } catch (error) {
+        return '';
+      }
+      for (let i = 0; i < args.length; i++) {
+        text = text.split(`%${i + 1}$s`).join(args[i]);
+      }
+      return text;
+    });
     startupMarks.init(this.context.filesDir);
     startupMarks.mark('S0', StartupPhase.PROCESS, 'onCreate_enter',
       `kind=${launchParam.launchReason}`);

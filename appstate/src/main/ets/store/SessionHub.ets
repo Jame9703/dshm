@@ -104,6 +104,7 @@ import {
 } from 'dshcompat';
 import type { SessionEventShape, SlotBinding } from 'dshcompat';
 import { projectSessionList } from '../model/SessionList';
+import { uiText } from '../model/UiText';
 import {
   notifyInputForPending,
   notifyInputForTurn,
@@ -1597,20 +1598,23 @@ export class SessionHub {
     if (parts === undefined) {
       return {
         outcome: SettingsWriteOutcome.FAILED, actualRevision: -1,
-        message: `设置项标识「${key}」无法解析出命名空间，已拒绝写入（这属于本客户端的缺陷，请提交诊断报告）。`
+        message: uiText(`设置项标识「${key}」无法解析出命名空间，已拒绝写入（这属于本客户端的缺陷，请提交诊断报告）。`,
+          'desktop_settings_write_unknown_key', [key])
       };
     }
     const state: SettingsNamespaceState | undefined = this.namespaceState(parts.ns);
     if (state === undefined) {
       return {
         outcome: SettingsWriteOutcome.FAILED, actualRevision: -1,
-        message: `Host 上没有名为「${parts.ns}」的设置命名空间，已拒绝写入。请重新连接以刷新设置清单。`
+        message: uiText(`Host 上没有名为「${parts.ns}」的设置命名空间，已拒绝写入。请重新连接以刷新设置清单。`,
+          'desktop_settings_write_no_namespace', [parts.ns])
       };
     }
     if (!state.writable) {
       return {
         outcome: SettingsWriteOutcome.REJECTED, actualRevision: state.revision,
-        message: 'Host 不接受对这项设置的写入（可能是只读来源，例如环境变量或文件基线）。'
+        message: uiText('Host 不接受对这项设置的写入（可能是只读来源，例如环境变量或文件基线）。',
+          'desktop_settings_write_readonly', [])
       };
     }
     if (!this.unaryReady) {
@@ -1639,7 +1643,7 @@ export class SessionHub {
       return {
         outcome: SettingsWriteOutcome.OK, actualRevision: this.namespaceState(parts.ns) === undefined
           ? state.revision : (this.namespaceState(parts.ns) as SettingsNamespaceState).revision,
-        message: `已写入 ${key}。`
+        message: uiText(`已写入 ${key}。`, 'desktop_settings_write_ok', [key])
       };
     }
 
@@ -1652,7 +1656,8 @@ export class SessionHub {
       await this.refreshSettings();
       return {
         outcome: SettingsWriteOutcome.CONFLICT, actualRevision: actual,
-        message: '这项设置已被其他客户端改过，你的界面是旧的。已为你重新读取最新值，请确认后再改一次。'
+        message: uiText('这项设置已被其他客户端改过，你的界面是旧的。已为你重新读取最新值，请确认后再改一次。',
+          'desktop_settings_write_conflict', [])
       };
     }
     if (code === SETTINGS_REJECTED) {
@@ -1660,13 +1665,15 @@ export class SessionHub {
       await this.refreshSettings();
       return {
         outcome: SettingsWriteOutcome.REJECTED, actualRevision: state.revision,
-        message: 'Host 拒绝了这个值（可能不符合该设置的类型或取值范围）。已重新读取最新值，请检查后重试。'
+        message: uiText('Host 拒绝了这个值（可能不符合该设置的类型或取值范围）。已重新读取最新值，请检查后重试。',
+          'desktop_settings_write_rejected', [])
       };
     }
     this.record(`settings/mutate fail ${key} ${code}`);
     return {
       outcome: SettingsWriteOutcome.FAILED, actualRevision: state.revision,
-      message: `写入未生效：${friendlyFailure(code, failure === undefined ? '' : failure.message)}`
+      message: uiText(`写入未生效：${friendlyFailure(code, failure === undefined ? '' : failure.message)}`,
+      'desktop_settings_write_failed', [friendlyFailure(code, failure === undefined ? '' : failure.message)])
     };
   }
 
@@ -1683,26 +1690,30 @@ export class SessionHub {
     if (parts === undefined) {
       return {
         outcome: SettingsWriteOutcome.FAILED, actualRevision: -1,
-        message: `设置项标识「${key}」无法解析出命名空间，已拒绝操作。`
+        message: uiText(`设置项标识「${key}」无法解析出命名空间，已拒绝操作。`,
+          'desktop_settings_unset_unknown_key', [key])
       };
     }
     const state: SettingsNamespaceState | undefined = this.namespaceState(parts.ns);
     if (state === undefined) {
       return {
         outcome: SettingsWriteOutcome.FAILED, actualRevision: -1,
-        message: `Host 上没有名为「${parts.ns}」的设置命名空间。请重新连接以刷新设置清单。`
+        message: uiText(`Host 上没有名为「${parts.ns}」的设置命名空间。请重新连接以刷新设置清单。`,
+          'desktop_settings_unset_no_namespace', [parts.ns])
       };
     }
     if (!state.writable) {
       return {
         outcome: SettingsWriteOutcome.REJECTED, actualRevision: state.revision,
-        message: 'Host 不接受对这项设置的写入（可能是只读来源）。'
+        message: uiText('Host 不接受对这项设置的写入（可能是只读来源）。',
+          'desktop_settings_unset_readonly', [])
       };
     }
     if (!this.unaryReady) {
       return {
         outcome: SettingsWriteOutcome.FAILED, actualRevision: state.revision,
-        message: '尚未连接 Host，未做改动。请先完成连接后重试。'
+        message: uiText('尚未连接 Host，未做改动。请先完成连接后重试。',
+          'desktop_settings_unset_offline', [])
       };
     }
     const args: Object = settingsUnsetArgs(parts.ns, parts.fieldPath, state.revision);
@@ -1713,7 +1724,10 @@ export class SessionHub {
       await this.refreshSettings();
       this.record(`settings/unset ok ${key}`);
       this.notify();
-      return { outcome: SettingsWriteOutcome.OK, actualRevision: state.revision, message: `已恢复 ${key} 的默认值。` };
+      return {
+        outcome: SettingsWriteOutcome.OK, actualRevision: state.revision,
+        message: uiText(`已恢复 ${key} 的默认值。`, 'desktop_settings_unset_ok', [key])
+      };
     }
     const failure: RemoteFailure | undefined = result.error;
     const code: string = failure === undefined ? 'unknown' : failure.code;
@@ -1723,7 +1737,8 @@ export class SessionHub {
       await this.refreshSettings();
       return {
         outcome: SettingsWriteOutcome.CONFLICT, actualRevision: actual,
-        message: '这项设置已被其他客户端改过，你的界面是旧的。已重新读取最新值，请确认后再操作。'
+        message: uiText('这项设置已被其他客户端改过，你的界面是旧的。已重新读取最新值，请确认后再操作。',
+          'desktop_settings_unset_conflict', [])
       };
     }
     if (code === SETTINGS_REJECTED) {
@@ -1731,13 +1746,15 @@ export class SessionHub {
       await this.refreshSettings();
       return {
         outcome: SettingsWriteOutcome.REJECTED, actualRevision: state.revision,
-        message: 'Host 拒绝了这个操作（该键可能不允许删除，或是必填项）。已重新读取最新值。'
+        message: uiText('Host 拒绝了这个操作（该键可能不允许删除，或是必填项）。已重新读取最新值。',
+          'desktop_settings_unset_rejected', [])
       };
     }
     this.record(`settings/unset fail ${key} ${code}`);
     return {
       outcome: SettingsWriteOutcome.FAILED, actualRevision: state.revision,
-      message: `未生效：${friendlyFailure(code, failure === undefined ? '' : failure.message)}`
+      message: uiText(`未生效：${friendlyFailure(code, failure === undefined ? '' : failure.message)}`,
+      'desktop_settings_unset_failed', [friendlyFailure(code, failure === undefined ? '' : failure.message)])
     };
   }
 
@@ -1857,7 +1874,8 @@ export class SessionHub {
           + '请在 Host 侧检查该引用的来源后重试。'
       };
     }
-    return { ok: false, message: `写入未生效：${friendlyFailure(code, failure === undefined ? '' : failure.message)}` };
+    return { ok: false, message: uiText(`写入未生效：${friendlyFailure(code, failure === undefined ? '' : failure.message)}`,
+      'desktop_settings_write_failed', [friendlyFailure(code, failure === undefined ? '' : failure.message)]) };
   }
 
   /**
@@ -2046,7 +2064,8 @@ export class SessionHub {
     if (!state.writable) {
       return {
         outcome: SettingsWriteOutcome.REJECTED, actualRevision: state.revision,
-        message: 'Host 不接受对这项设置的写入（可能是只读来源，例如环境变量或文件基线）。'
+        message: uiText('Host 不接受对这项设置的写入（可能是只读来源，例如环境变量或文件基线）。',
+          'desktop_settings_write_readonly', [])
       };
     }
     if (!this.unaryReady) {
@@ -2130,7 +2149,8 @@ export class SessionHub {
     this.record(`settings/mutate fail ${ns} ${path.join('.')} ${code}`);
     return {
       outcome: SettingsWriteOutcome.FAILED, actualRevision: state.revision,
-      message: `写入未生效：${friendlyFailure(code, failure === undefined ? '' : failure.message)}`
+      message: uiText(`写入未生效：${friendlyFailure(code, failure === undefined ? '' : failure.message)}`,
+      'desktop_settings_write_failed', [friendlyFailure(code, failure === undefined ? '' : failure.message)])
     };
   }
 
@@ -2171,13 +2191,15 @@ export class SessionHub {
     if (!state.writable) {
       return {
         outcome: SettingsWriteOutcome.REJECTED, actualRevision: state.revision,
-        message: 'Host 不接受对这项设置的写入（可能是只读来源）。'
+        message: uiText('Host 不接受对这项设置的写入（可能是只读来源）。',
+          'desktop_settings_unset_readonly', [])
       };
     }
     if (!this.unaryReady) {
       return {
         outcome: SettingsWriteOutcome.FAILED, actualRevision: state.revision,
-        message: '尚未连接 Host，未做改动。请先完成连接后重试。'
+        message: uiText('尚未连接 Host，未做改动。请先完成连接后重试。',
+          'desktop_settings_unset_offline', [])
       };
     }
     const args: Record<string, Object> = {};
@@ -2215,7 +2237,8 @@ export class SessionHub {
     }
     return {
       outcome: SettingsWriteOutcome.FAILED, actualRevision: state.revision,
-      message: `未生效：${friendlyFailure(code, failure === undefined ? '' : failure.message)}`
+      message: uiText(`未生效：${friendlyFailure(code, failure === undefined ? '' : failure.message)}`,
+      'desktop_settings_unset_failed', [friendlyFailure(code, failure === undefined ? '' : failure.message)])
     };
   }
 
@@ -2230,7 +2253,8 @@ export class SessionHub {
       return { ok: false, message: '凭据引用不能为空。' };
     }
     if (!this.unaryReady) {
-      return { ok: false, message: '尚未连接 Host，未做改动。请先完成连接后重试。' };
+      return { ok: false, message: uiText('尚未连接 Host，未做改动。请先完成连接后重试。',
+          'desktop_settings_unset_offline', []) };
     }
     const args: Record<string, Object> = {};
     args['ref'] = ref;

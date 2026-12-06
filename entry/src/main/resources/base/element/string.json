@@ -8987,6 +8987,70 @@
     {
       "name": "desktop_schedule_preset_pick",
       "value": "选择 Agent 预设"
+    },
+    {
+      "name": "desktop_settings_write_ok",
+      "value": "已写入 %1$s。"
+    },
+    {
+      "name": "desktop_settings_write_unknown_key",
+      "value": "设置项标识「%1$s」无法解析出命名空间，已拒绝写入（这属于本客户端的缺陷，请提交诊断报告）。"
+    },
+    {
+      "name": "desktop_settings_write_no_namespace",
+      "value": "Host 上没有名为「%1$s」的设置命名空间，已拒绝写入。请重新连接以刷新设置清单。"
+    },
+    {
+      "name": "desktop_settings_write_readonly",
+      "value": "Host 不接受对这项设置的写入（可能是只读来源，例如环境变量或文件基线）。"
+    },
+    {
+      "name": "desktop_settings_write_offline",
+      "value": "尚未连接 Host，改动没有生效。请先完成连接后重试。"
+    },
+    {
+      "name": "desktop_settings_write_conflict",
+      "value": "这项设置已被其他客户端改过，你的界面是旧的。已为你重新读取最新值，请确认后再改一次。"
+    },
+    {
+      "name": "desktop_settings_write_rejected",
+      "value": "Host 拒绝了这个值（可能不符合该设置的类型或取值范围）。已重新读取最新值，请检查后重试。"
+    },
+    {
+      "name": "desktop_settings_write_failed",
+      "value": "写入未生效：%1$s"
+    },
+    {
+      "name": "desktop_settings_unset_ok",
+      "value": "已恢复 %1$s 的默认值。"
+    },
+    {
+      "name": "desktop_settings_unset_unknown_key",
+      "value": "设置项标识「%1$s」无法解析出命名空间，已拒绝操作。"
+    },
+    {
+      "name": "desktop_settings_unset_no_namespace",
+      "value": "Host 上没有名为「%1$s」的设置命名空间。请重新连接以刷新设置清单。"
+    },
+    {
+      "name": "desktop_settings_unset_readonly",
+      "value": "Host 不接受对这项设置的写入（可能是只读来源）。"
+    },
+    {
+      "name": "desktop_settings_unset_offline",
+      "value": "尚未连接 Host，未做改动。请先完成连接后重试。"
+    },
+    {
+      "name": "desktop_settings_unset_conflict",
+      "value": "这项设置已被其他客户端改过，你的界面是旧的。已重新读取最新值，请确认后再操作。"
+    },
+    {
+      "name": "desktop_settings_unset_rejected",
+      "value": "Host 拒绝了这个操作（该键可能不允许删除，或是必填项）。已重新读取最新值。"
+    },
+    {
+      "name": "desktop_settings_unset_failed",
+      "value": "未生效：%1$s"
     }
   ]
 }

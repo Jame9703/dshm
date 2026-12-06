@@ -8987,6 +8987,70 @@
     {
       "name": "desktop_schedule_preset_pick",
       "value": "Choose an agent preset"
+    },
+    {
+      "name": "desktop_settings_write_ok",
+      "value": "Wrote %1$s."
+    },
+    {
+      "name": "desktop_settings_write_unknown_key",
+      "value": "The setting id \"%1$s\" has no namespace, so the write was refused. This is a client defect; please file a diagnostic report."
+    },
+    {
+      "name": "desktop_settings_write_no_namespace",
+      "value": "The host has no settings namespace named \"%1$s\", so the write was refused. Reconnect to refresh the settings list."
+    },
+    {
+      "name": "desktop_settings_write_readonly",
+      "value": "The host does not accept writes to this setting; it may come from a read-only source such as an environment variable or a file baseline."
+    },
+    {
+      "name": "desktop_settings_write_offline",
+      "value": "The host is not connected, so nothing changed. Connect first and try again."
+    },
+    {
+      "name": "desktop_settings_write_conflict",
+      "value": "Another client changed this setting, so your view was stale. The latest value has been reloaded; check it and change it again."
+    },
+    {
+      "name": "desktop_settings_write_rejected",
+      "value": "The host rejected this value; it may not match the setting type or range. The latest value has been reloaded; check it and try again."
+    },
+    {
+      "name": "desktop_settings_write_failed",
+      "value": "The write did not take effect: %1$s"
+    },
+    {
+      "name": "desktop_settings_unset_ok",
+      "value": "Restored the default for %1$s."
+    },
+    {
+      "name": "desktop_settings_unset_unknown_key",
+      "value": "The setting id \"%1$s\" has no namespace, so the operation was refused."
+    },
+    {
+      "name": "desktop_settings_unset_no_namespace",
+      "value": "The host has no settings namespace named \"%1$s\". Reconnect to refresh the settings list."
+    },
+    {
+      "name": "desktop_settings_unset_readonly",
+      "value": "The host does not accept writes to this setting; it may come from a read-only source."
+    },
+    {
+      "name": "desktop_settings_unset_offline",
+      "value": "The host is not connected, so nothing changed. Connect first and try again."
+    },
+    {
+      "name": "desktop_settings_unset_conflict",
+      "value": "Another client changed this setting, so your view was stale. The latest value has been reloaded; check it and act again."
+    },
+    {
+      "name": "desktop_settings_unset_rejected",
+      "value": "The host rejected this operation; the key may not be removable or may be required. The latest value has been reloaded."
+    },
+    {
+      "name": "desktop_settings_unset_failed",
+      "value": "That did not take effect: %1$s"
     }
   ]
 }

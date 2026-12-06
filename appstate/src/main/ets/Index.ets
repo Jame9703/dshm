@@ -73,6 +73,10 @@ export {
 } from './model/Present';
 export type { OutputPreview } from './model/Present';
 
+// ── 模型层界面文案钩子（壳层启动时注入解析器）──
+export { setUiTextResolver, uiText } from './model/UiText';
+export type { UiTextResolver } from './model/UiText';
+
 // ── 工作区与文件 ──
 export {
   fileSummary,
