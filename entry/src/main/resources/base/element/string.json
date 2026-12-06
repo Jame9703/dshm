@@ -8835,6 +8835,14 @@
     {
       "name": "model_goal_note_none",
       "value": "该会话当前没有长期目标。"
+    },
+    {
+      "name": "desktop_sandbox_menu_workspace_unavailable",
+      "value": "（本机命令不可用）"
+    },
+    {
+      "name": "desktop_sandbox_workspace_unavailable_desc",
+      "value": "本机没有可用的沙箱后端（HarmonyOS 既没有 Landlock 也没有 bubblewrap），Workspace Write 下命令与终端都跑不起来。要继续执行命令，请改回 Full access。"
     }
   ]
 }

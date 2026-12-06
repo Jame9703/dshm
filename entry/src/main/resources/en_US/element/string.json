@@ -8835,6 +8835,14 @@
     {
       "name": "model_goal_note_none",
       "value": "This session has no long-running goal."
+    },
+    {
+      "name": "desktop_sandbox_menu_workspace_unavailable",
+      "value": " (commands unavailable)"
+    },
+    {
+      "name": "desktop_sandbox_workspace_unavailable_desc",
+      "value": "This device has no usable sandbox backend (HarmonyOS ships neither Landlock nor bubblewrap), so commands and the terminal cannot run under Workspace Write. Switch back to Full access to keep running commands."
     }
   ]
 }

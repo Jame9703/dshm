@@ -2,6 +2,7 @@ import { dialogMaterial } from 'platform';
 import { KeyCode } from '@kit.InputKit';
 import { desktopMenuOptions } from './DesktopMenuOptions';
 import { allowsDesktopPermissionDefault, DESKTOP_FULL_ACCESS_PRESET } from './DesktopGeneralHostPreferences';
+import { desktopWorkspaceWriteUnavailable } from './DesktopSandboxCapacity';
 import type { DesktopPermissionDefaultOption, DesktopPermissionDefaultView } from './DesktopGeneralHostPreferences';
 
 function optionLabel(option: DesktopPermissionDefaultOption): ResourceStr {
@@ -52,22 +53,49 @@ export struct DesktopPermissionDefault {
     return this.writable && !this.loading && !this.saving && !this.confirming && this.view !== undefined;
   }
 
+  /**
+   * 本地化后缀：workspace-write 在 HarmonyOS 上没有沙箱后端（Landlock / bubblewrap 都缺席），
+   * 选中后命令与终端一律不可用。菜单里挂上原因并禁用，避免「看着能选、选了就废」。
+   */
+  private unavailableSuffix(): string {
+    return this.getUIContext().getHostContext()?.resourceManager.getStringSync(
+      $r('app.string.desktop_sandbox_menu_workspace_unavailable').id) ?? '';
+  }
+
+  private optionText(option: DesktopPermissionDefaultOption): string {
+    const label = optionLabel(option);
+    if (typeof label === 'string') { return label; }
+    return this.getUIContext().getHostContext()?.resourceManager.getStringSync(label.id) ?? '';
+  }
+
   private selectedLabel(): ResourceStr {
     const match = this.view?.options.find((option: DesktopPermissionDefaultOption): boolean => option.id === this.view?.current);
-    if (match !== undefined) { return optionLabel(match); }
+    if (match !== undefined) {
+      return this.optionText(match) +
+        (desktopWorkspaceWriteUnavailable(match.id) ? this.unavailableSuffix() : '');
+    }
     return this.loading ? $r('app.string.desktop_default_permission_loading') : $r('app.string.desktop_default_permission_unavailable');
+  }
+
+  /** 当前默认档已经是 workspace-write 时，说明行改成「命令跑不起来」的原因。 */
+  private currentModeUnavailable(): boolean {
+    return desktopWorkspaceWriteUnavailable(this.view?.current ?? '');
   }
 
   private choices(): MenuElement[] {
     const view = this.view;
-    return (view?.options ?? []).map((option: DesktopPermissionDefaultOption): MenuElement => ({
-      value: optionLabel(option),
-      action: (): void => {
-        this.menuOpen = false;
-        if (this.view === view) { this.pick(option.id); }
-      },
-      icon: option.id === view?.current ? $r('app.media.dsh_dock_check') : undefined
-    }));
+    return (view?.options ?? []).map((option: DesktopPermissionDefaultOption): MenuElement => {
+      const unavailable = desktopWorkspaceWriteUnavailable(option.id);
+      return {
+        value: this.optionText(option) + (unavailable ? this.unavailableSuffix() : ''),
+        enabled: !unavailable,
+        action: (): void => {
+          this.menuOpen = false;
+          if (this.view === view) { this.pick(option.id); }
+        },
+        icon: option.id === view?.current ? $r('app.media.dsh_dock_check') : undefined
+      };
+    });
   }
 
   private menuOptions(): MenuOptions {
@@ -174,7 +202,9 @@ export struct DesktopPermissionDefault {
     Row({ space: 12 }) {
       Column({ space: 4 }) {
         Text($r('app.string.desktop_default_permission_title')).fontSize(14).width('100%')
-        Text(this.problem || $r('app.string.desktop_default_permission_description')).fontSize(13)
+        Text(this.problem || (this.currentModeUnavailable() ?
+          $r('app.string.desktop_sandbox_workspace_unavailable_desc') :
+          $r('app.string.desktop_default_permission_description'))).fontSize(13)
           .key('desktopDefaultPermissionDescription').width('100%')
           .fontColor(this.problem ? $r('app.color.workspace_status_error') : $r('sys.color.font_secondary'))
       }.layoutWeight(1)

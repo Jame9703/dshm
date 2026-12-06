@@ -17,6 +17,7 @@ import { desktopAssistantReasoningText } from './DesktopConversation';
 import { desktopSessionMenuCopy, desktopSessionMenuExplicit, desktopSessionMenuLocale } from './DesktopSessionMenu';
 import type { DesktopSessionMenuCopy } from './DesktopSessionMenu';
 import { desktopConversationLabels, desktopConversationTemplate, desktopPermissionLabel, desktopPermissionPresetName } from './DesktopConversationLabels';
+import { desktopWorkspaceWriteUnavailable } from './DesktopSandboxCapacity';
 import type { DesktopConversationLabels } from './DesktopConversationLabels';
 import type { DesktopOpenInAppMenu, DesktopOpenInAppOption } from './DesktopOpenInApp';
 import type { DesktopConversationSnapshot, DesktopLiveAssistantBlock, DesktopPermissionOption,
@@ -1668,15 +1669,42 @@ export struct DesktopConversationPane {
     return desktopPermissionPresetName(raw);
   }
 
+  /** 本地化后缀：这一档在本机等于「命令与终端都跑不起来」（见 DesktopSandboxCapacity）。 */
+  private permissionUnavailableSuffix(): string {
+    return this.getUIContext().getHostContext()?.resourceManager.getStringSync(
+      $r('app.string.desktop_sandbox_menu_workspace_unavailable').id) ?? '';
+  }
+
+  /**
+   * 权限菜单条目。`workspace-write` 在 HarmonyOS 上没有沙箱后端（Landlock/bubblewrap 都没有），
+   * 选中后 bash 与终端一律抛 SandboxUnavailableError；这里把它标灰并挂上原因，
+   * 免得用户在「看着能用」的菜单里把命令能力关掉却不知道为什么。
+   */
   private permissionMenuItems(): MenuElement[] {
     const snapshot = this.snapshot;
     if (snapshot === undefined) { return []; }
     const owner = snapshot.sessionId;
     const version = snapshot.permissionCatalogVersion;
-    return snapshot.permissions.map((row: DesktopPermissionOption): MenuElement => ({
-      value: (row.value === snapshot.permission ? '✓ ' : '') + (this.permissionLabel(row.value, row.title) || row.title),
-      action: (): void => { this.chooseFooterPermission(owner, version, row.value); }
-    }));
+    return snapshot.permissions.map((row: DesktopPermissionOption): MenuElement => {
+      const unavailable = desktopWorkspaceWriteUnavailable(row.value);
+      return {
+        value: (row.value === snapshot.permission ? '✓ ' : '') +
+          (this.permissionLabel(row.value, row.title) || row.title) + (unavailable ? this.permissionUnavailableSuffix() : ''),
+        enabled: !unavailable,
+        action: (): void => { this.chooseFooterPermission(owner, version, row.value); }
+      };
+    });
+  }
+
+  /** 输入卡上的权限药丸文案；当前档不可用时同样带上原因。 */
+  private permissionPillLabel(): string {
+    const current = this.snapshot?.permission;
+    const title = this.snapshot?.permissions.find((row: DesktopPermissionOption): boolean =>
+      row.value === current)?.title;
+    const label = this.permissionLabel(current ?? '', title) ||
+      (current === undefined ? this.conversationCopy.accessMode :
+        this.permissionLabel(current, undefined) || this.conversationCopy.accessMode);
+    return desktopWorkspaceWriteUnavailable(current ?? '') ? label + this.permissionUnavailableSuffix() : label;
   }
 
   private permissionMenuOptions(): MenuOptions {
@@ -1978,7 +2006,9 @@ export struct DesktopConversationPane {
             token: current?.provider === row.provider && current?.modelId === row.modelId ? '✓' : '' };
         });
     }
+    // 没有沙箱后端时不在 /permission 里列出 workspace-write：选中它只会让命令与终端一起失效。
     return (this.snapshot?.permissions ?? []).filter((row: DesktopPermissionOption): boolean =>
+      !desktopWorkspaceWriteUnavailable(row.value) &&
       `${row.title} ${row.detail} ${row.value}`.toLowerCase().includes(needle))
       .map((row: DesktopPermissionOption): DesktopPaletteRow => ({ id: row.value, title: row.title, detail: row.detail,
         section: '', token: this.snapshot?.permission === row.value ? '✓' : '' }));
@@ -4053,11 +4083,7 @@ export struct DesktopConversationPane {
         // WebUI 的权限药丸是 28 高、padding 0 4px 0 12px，标签 13/20、字重 500（PermissionSelect.module.css:7-17）；
         // Button 的字符串 label 不能设行高，这里换成 Text 标签，颜色沿用 TEXTUAL 按钮原本的强调色。
         Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-          Text(this.permissionLabel(this.snapshot?.permission ?? '',
-            this.snapshot?.permissions.find((row: DesktopPermissionOption): boolean =>
-              row.value === this.snapshot?.permission)?.title) || (this.snapshot?.permission === undefined ?
-            this.conversationCopy.accessMode : this.permissionLabel(this.snapshot?.permission, undefined) ||
-            this.conversationCopy.accessMode))
+          Text(this.permissionPillLabel())
             .fontSize(13).lineHeight(20).fontWeight(FontWeight.Medium)
             .fontColor($r('sys.color.font_emphasize'))
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
