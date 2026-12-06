@@ -443,6 +443,7 @@ export struct DesktopArtifactsPane {
         changed: false, locale: this.locale, shown: this.mounted, scope: 'presented-' + file.id
       })
       Button('⋯', { buttonStyle: ButtonStyleMode.TEXTUAL }).width(32).padding(0)
+        .accessibilityText($r('app.string.a11y_more_actions'))
         .accessibilityDescription(this.deliveryMenuDescription(file))
         .bindMenu(this.fileOptions(file), desktopMenuOptions(Placement.BottomRight))
     }

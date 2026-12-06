@@ -1721,6 +1721,14 @@
       "value": "Changing"
     },
     {
+      "name": "desktop_plugin_open_settings_label",
+      "value": "Open settings"
+    },
+    {
+      "name": "desktop_plugin_open_entry_label",
+      "value": "Open plugin"
+    },
+    {
       "name": "desktop_plugin_maintenance_view",
       "value": "Details"
     },
@@ -6235,6 +6243,10 @@
     {
       "name": "a11y_more_session_actions",
       "value": "Session actions menu"
+    },
+    {
+      "name": "a11y_more_actions",
+      "value": "More actions"
     },
     {
       "name": "a11y_close_image_viewer",

@@ -1853,6 +1853,14 @@
       "value": "正在切换"
     },
     {
+      "name": "desktop_plugin_open_settings_label",
+      "value": "打开设置"
+    },
+    {
+      "name": "desktop_plugin_open_entry_label",
+      "value": "打开插件"
+    },
+    {
       "name": "desktop_plugin_maintenance_view",
       "value": "查看详情"
     },
@@ -6235,6 +6243,10 @@
     {
       "name": "a11y_more_session_actions",
       "value": "会话操作菜单"
+    },
+    {
+      "name": "a11y_more_actions",
+      "value": "更多操作"
     },
     {
       "name": "a11y_close_image_viewer",

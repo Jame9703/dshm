@@ -29,6 +29,18 @@
       "value": "Keep the long-lived connection to the host while in the background so approval and question events are not missed"
     },
     {
+      "name": "perm_file_access_persist_reason",
+      "value": "Keep the workspace folder access you granted so project files stay readable and writable across sessions"
+    },
+    {
+      "name": "perm_store_persist_reason",
+      "value": "Store core runtime data in the app sandbox's persistent storage so it does not need to be unpacked again on every launch"
+    },
+    {
+      "name": "perm_microphone_reason",
+      "value": "Voice input needs the microphone: recording starts only after you confirm; audio is used only for transcription on this device or by the service you configured, and is never written into the session log"
+    },
+    {
       "name": "tab_workspaces",
       "value": "Workspaces"
     },
