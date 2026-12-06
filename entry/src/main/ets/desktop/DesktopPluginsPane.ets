@@ -9,6 +9,8 @@ import { dialogMaterial } from 'platform';
 import { DesktopHostActions, desktopHostItems, desktopLocalizedText } from './DesktopHostActions';
 import type { DesktopPluginDetailImageLoader } from './DesktopHostActions';
 import { desktopMenuOptions } from './DesktopMenuOptions';
+import { DesktopMenuRows } from './DesktopMenuList';
+import type { DesktopMenuEntry } from './DesktopMenuList';
 import { DesktopPluginSettings } from './DesktopPluginSettings';
 import { AGENT_LOOP_SETTINGS, DESKTOP_AGENT_LOOP_PARALLEL_INPUT_ID, DESKTOP_FORGE_BUNDLE, DESKTOP_SETTINGS_BACK_ID,
   DESKTOP_WORKTREE_BACK_ID, DESKTOP_WORKTREE_RETAIN_INPUT_ID, desktopPluginConfigurationScopes,
@@ -2387,17 +2389,29 @@ export struct DesktopPluginsPane {
     return this.runtimeHostEnabled(id);
   }
 
-  private rowActions(row: DesktopPluginRow): MenuElement[] {
-    const result: MenuElement[] = [];
+  // WebUI primitives Menu row（Menu.module.css:205-220、:284-298）：行自带 14 图标，文案仍取原键。
+  private rowActions(row: DesktopPluginRow): DesktopMenuEntry[] {
+    const result: DesktopMenuEntry[] = [];
     if (row.installSpec.length > 0 && !row.unsupportedPlatform && !row.readOnly) {
-      result.push({ value: $r('app.string.desktop_market_confirm_install'), action: (): void => {
-        const current = this.bundles.find((item: DesktopPluginRow): boolean => item.id === row.id);
-        if (current?.installSpec === row.installSpec && !current.unsupportedPlatform && !current.readOnly) {
-          this.openInstall(row.installSpec);
-        }
-      } });
+      result.push({ value: $r('app.string.desktop_market_confirm_install'), icon: $r('app.media.dsh_reference_menu_plus'),
+        action: (): void => {
+          const current = this.bundles.find((item: DesktopPluginRow): boolean => item.id === row.id);
+          if (current?.installSpec === row.installSpec && !current.unsupportedPlatform && !current.readOnly) {
+            this.openInstall(row.installSpec);
+          }
+        } });
     }
     return result;
+  }
+
+  @Builder
+  private RowMenu(row: DesktopPluginRow) {
+    Menu() {
+      DesktopMenuRows(this.rowActions(row), 'desktopPluginRowMenu-', (index: number): void => {
+        this.rowActions(row)[index]?.action();
+      })
+    }
+    .width(Math.min(240, Math.max(144, this.paneWidth - 24)))
   }
 
   private marketInstallChoices(entry: Object): DesktopMarketInstallChoice[] {
@@ -2713,7 +2727,7 @@ export struct DesktopPluginsPane {
     if (this.rowActions(row).length > 0) {
       Button($r('app.string.desktop_plugin_list_more'), { buttonStyle: ButtonStyleMode.TEXTUAL })
         .key('desktopPluginManage-' + row.id).accessibilityText($r('app.string.desktop_plugin_detail_manage', row.title))
-        .enabled(!this.busy).bindMenu(this.rowActions(row), desktopMenuOptions(Placement.BottomRight))
+        .enabled(!this.busy).bindMenu(this.RowMenu(row), desktopMenuOptions(Placement.BottomRight))
     }
   }
 

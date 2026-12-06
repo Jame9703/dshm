@@ -3,6 +3,8 @@ import { getArray, getNumber, getRecord, getString } from 'connection';
 import type { RpcResult } from 'connection';
 import { DesktopHostActions, desktopHostProblem } from './DesktopHostActions';
 import { desktopMenuOptions } from './DesktopMenuOptions';
+import { DesktopMenuRows } from './DesktopMenuList';
+import type { DesktopMenuEntry } from './DesktopMenuList';
 import { DesktopScheduleCatalog, desktopScheduleNextTime, desktopScheduleRows,
   desktopScheduleSearchKeys, desktopScheduleShowsRecommendations } from './DesktopScheduleCatalog';
 import type { DesktopScheduleCatalogSnapshot } from './DesktopScheduleCatalog';
@@ -643,20 +645,39 @@ export struct DesktopSchedulePane {
     } finally { this.confirmOpening = false; }
   }
 
-  private rowActions(row: Object): MenuElement[] {
+  // WebUI TaskManagerPage.tsx:262-266 + TaskMenu.module.css:132-146：行自带 14 图标，删除走 danger，
+  // history/pause 各起一组（separatorBefore）。
+  private rowActions(row: Object): DesktopMenuEntry[] {
     const status = getString(row, 'status');
-    const actions: MenuElement[] = [
-      { value: $r('app.string.desktop_schedule_action_edit'), 'action': (): void => { this.chooseEditor(row); } },
-      { value: $r('app.string.desktop_schedule_action_run'), 'action': (): void => { this.taskAction('run', row); } },
-      { value: $r('app.string.desktop_schedule_action_history'), 'action': (): void => { this.taskAction('history', row); } }
+    const actions: DesktopMenuEntry[] = [
+      { value: $r('app.string.desktop_schedule_action_edit'), icon: $r('app.media.dsh_dock_edit'),
+        'action': (): void => { this.chooseEditor(row); } },
+      { value: $r('app.string.desktop_schedule_action_run'), icon: $r('app.media.dsh_dock_play'),
+        'action': (): void => { this.taskAction('run', row); } },
+      { value: $r('app.string.desktop_schedule_action_history'), icon: $r('app.media.dsh_clock_outline'),
+        separatorBefore: true, 'action': (): void => { this.taskAction('history', row); } }
     ];
     if (status !== 'ended') {
-      actions.push({ value: status === 'active' ? $r('app.string.desktop_schedule_action_pause') : $r('app.string.desktop_schedule_action_resume'), 'action': (): void => {
-        this.taskAction(status === 'active' ? 'pause' : 'resume', row);
-      } });
+      actions.push({ value: status === 'active' ? $r('app.string.desktop_schedule_action_pause') : $r('app.string.desktop_schedule_action_resume'),
+        icon: status === 'active' ? $r('app.media.dsh_dock_pause') : $r('app.media.dsh_dock_play'),
+        separatorBefore: true, 'action': (): void => {
+          this.taskAction(status === 'active' ? 'pause' : 'resume', row);
+        } });
     }
-    actions.push({ value: $r('app.string.desktop_schedule_delete_action'), 'action': (): void => { this.confirmDelete(row); } });
+    actions.push({ value: $r('app.string.desktop_schedule_delete_action'), icon: $r('app.media.dsh_dock_trash'),
+      danger: true, separatorBefore: true, 'action': (): void => { this.confirmDelete(row); } });
     return actions;
+  }
+
+  @Builder
+  private RowMenu(row: Object) {
+    Menu() {
+      DesktopMenuRows(this.rowActions(row), 'desktopScheduleRowMenu-', (index: number): void => {
+        const actions = this.rowActions(row);
+        actions[index]?.action();
+      })
+    }
+    .width(Math.min(240, Math.max(144, this.paneWidth - 24)))
   }
 
   @Builder
@@ -823,7 +844,7 @@ export struct DesktopSchedulePane {
         Image($r('app.media.dsh_session_ellipsis')).width(16).height(16).supportSvg2(true).accessibilityLevel('no')
       }.key('desktopScheduleTaskMenu-' + (getString(row, 'id') ?? '')).width(32).height(32).padding(0)
         .accessibilityText($r('app.string.desktop_schedule_task_options')).enabled(!this.busy)
-        .bindMenu(this.rowActions(row), desktopMenuOptions(Placement.BottomRight))
+        .bindMenu(this.RowMenu(row), desktopMenuOptions(Placement.BottomRight))
     // E2 D-L3：行本身透明（TaskManagerPage.module.css:309-320 .row 无底色），选中才铺一层淡底
     // （:376-378 .selectedRow = interactive-bg-hover 6%/8%，原生无这一档，取最近的一档 workspace_selection）。
     }.width('100%').padding(8).borderRadius(16)

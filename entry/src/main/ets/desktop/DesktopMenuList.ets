@@ -1,0 +1,105 @@
+/**
+ * Shared context-menu rows at the WebUI primitives `Menu` metrics.
+ *
+ * The reference draws every right-click menu with `dsh-client-ui-primitives/src/Menu.module.css`:
+ *  - row: min-height 34, padding 6/8, gap 6, radius 12, font 13/20, label-primary (:205-220);
+ *  - leading icon 14 (:284-298);
+ *  - danger: label and icon in state-error-primary (:348-360);
+ *  - group hairline: 0.5 high, margin 3 8 (:377-381);
+ *  - heading: 11/16, tertiary, padding 5/8/2 (MenuGroup.module.css:15-29).
+ *
+ * `MenuItem`'s own content is not styleable (its text keeps the system size), so each row is a
+ * `MenuItem(CustomBuilder)` with the row drawn here. The separator is drawn at the top of the
+ * following row, which keeps the 0.5 + 3/3 spacing without a selectable hairline item.
+ */
+export interface DesktopMenuEntry extends MenuElement {
+  /** Destructive row: the label and its icon use the error token. */
+  danger?: boolean;
+  /** Draw the group hairline above this row, like the reference's `separatorBefore`. */
+  separatorBefore?: boolean;
+}
+
+@Builder
+export function DesktopMenuSeparator() {
+  Divider().width('100%').strokeWidth(0.5).color($r('app.color.workspace_border'))
+    .margin({ left: 8, right: 8, top: 3, bottom: 3 })
+}
+
+/** Non-interactive group heading; only menus that actually group their rows use it. */
+@Builder
+export function DesktopMenuHeading(text: ResourceStr) {
+  Text(text).width('100%').fontSize(11).lineHeight(16).fontWeight(500)
+    .fontColor($r('sys.color.font_tertiary'))
+    .padding({ left: 8, right: 8, top: 5, bottom: 2 })
+}
+
+/**
+ * One selectable row. `onChoose` fires from the item's own change event, so MenuItem keeps
+ * handling click, hover, focus and keyboard activation.
+ */
+@Component
+export struct DesktopMenuRow {
+  label: ResourceStr = '';
+  icon: ResourceStr | undefined = undefined;
+  endIcon: ResourceStr | undefined = undefined;
+  rowEnabled: boolean = true;
+  danger: boolean = false;
+  separatorBefore: boolean = false;
+  rowId: string = 'desktopMenuRow';
+  onChoose: () => void = (): void => {};
+  onHoverRow: (hovered: boolean) => void = (hovered: boolean): void => {};
+  onKeyRow: (event: KeyEvent) => boolean = (event: KeyEvent): boolean => false;
+  onAreaRow: (area: Area) => void = (area: Area): void => {};
+
+  @Builder
+  private Content() {
+    Column() {
+      if (this.separatorBefore) {
+        DesktopMenuSeparator()
+      }
+      Row({ space: 6 }) {
+        if (this.icon !== undefined) {
+          Image(this.icon).width(14).height(14).supportSvg2(true).draggable(false)
+            .fillColor(this.danger ? $r('app.color.workspace_status_error') : $r('sys.color.font_secondary'))
+            .accessibilityLevel('no')
+        }
+        Text(this.label).layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          .fontSize(13).lineHeight(20).fontWeight(400)
+          .fontColor(this.danger ? $r('app.color.workspace_status_error') : $r('sys.color.font_primary'))
+        if (this.endIcon !== undefined) {
+          Image(this.endIcon).width(14).height(14).supportSvg2(true).draggable(false)
+            .fillColor($r('sys.color.font_secondary')).accessibilityLevel('no')
+        }
+      }
+      .width('100%').constraintSize({ minHeight: 34 }).alignItems(VerticalAlign.Center)
+      .padding({ left: 8, right: 8, top: 6, bottom: 6 })
+    }.width('100%')
+  }
+
+  build() {
+    MenuItem(this.Content)
+      .id(this.rowId)
+      .padding(0)
+      .enabled(this.rowEnabled)
+      .onHover((hovered: boolean): void => { this.onHoverRow(hovered); })
+      .onKeyPreIme((event: KeyEvent): boolean => this.onKeyRow(event))
+      .onAreaChange((_old: Area, area: Area): void => { this.onAreaRow(area); })
+      .onChange((_selected: boolean): void => { this.onChoose(); })
+  }
+}
+
+/** Renders every entry of `items`; the caller owns the Menu card (width, surface, radius). */
+@Builder
+export function DesktopMenuRows(items: DesktopMenuEntry[], idPrefix: string, onChoose: (index: number) => void) {
+  ForEach(items, (item: DesktopMenuEntry, index: number): void => {
+    DesktopMenuRow({
+      label: item.value,
+      icon: item.icon,
+      rowEnabled: item.enabled !== false,
+      danger: item.danger === true,
+      separatorBefore: item.separatorBefore === true,
+      rowId: idPrefix + index,
+      onChoose: (): void => { onChoose(index); }
+    })
+  }, (item: DesktopMenuEntry, index: number): string => idPrefix + index)
+}

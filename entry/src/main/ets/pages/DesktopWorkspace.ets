@@ -89,6 +89,8 @@ import type { DesktopQuotaNotice } from '../desktop/DesktopQuotaNoticeModel';
 import { controlMaterial, copyText, dialogMaterial, mimeTypeForName, openExternalUrl, openFileLocation, openSystemPreview, PickOutcome,
   pickDocumentUris, pickFolder, readDeviceFacts, readDocumentBytes, uriFromPath } from 'platform';
 import { desktopMenuOptions, desktopPluginEntryItems } from '../desktop/DesktopMenuOptions';
+import { DesktopMenuRow } from '../desktop/DesktopMenuList';
+import type { DesktopMenuEntry } from '../desktop/DesktopMenuList';
 import lazy { DesktopPluginsPane } from '../desktop/DesktopPluginsPane';
 import lazy { DesktopSchedulePane } from '../desktop/DesktopSchedulePane';
 import { hilog } from '@kit.PerformanceAnalysisKit';
@@ -301,7 +303,7 @@ interface DesktopDockTabContext extends DesktopDockTabTarget {
   offset: Position;
 }
 
-interface DesktopSidebarMenuItem extends MenuElement {
+interface DesktopSidebarMenuItem extends DesktopMenuEntry {
   openInApp?: DesktopOpenInAppMenu;
 }
 
@@ -3320,8 +3322,8 @@ struct DesktopWorkspace {
     const material = dialogMaterial();
     try {
       const id = await prompt.openCustomDialog({ builder: (): void => { this.RenameDialog(version); },
-        alignment: DialogAlignment.Center, width: Math.max(220, Math.min(440, this.workbenchWidth - 32)),
-        autoCancel: true, systemMaterial: material,
+        alignment: DialogAlignment.Center, width: Math.max(220, Math.min(380, this.workbenchWidth - 32)),
+        cornerRadius: 28, autoCancel: true, systemMaterial: material,
         backgroundColor: material === undefined ? $r('app.color.workspace_panel') : undefined,
         onWillDismiss: (action): void => {
           if (version !== this.renameDialogVersion || !this.renamePending) { action.dismiss(); }
@@ -3545,14 +3547,14 @@ struct DesktopWorkspace {
       this.groups.some((row: DesktopWorkspaceGroup): boolean => row.id === workspaceId && row.path === path);
   }
 
-  private workspaceActions(group: DesktopWorkspaceGroup): MenuElement[] {
+  private workspaceActions(group: DesktopWorkspaceGroup): DesktopMenuEntry[] {
     const owner = this.data;
-    const actions: MenuElement[] = [];
+    const actions: DesktopMenuEntry[] = [];
     const labels = desktopWorkspaceMenuLabels(this.sessionMenuLanguage);
     const append = (endpoint: string, value: string, icon: Resource,
-      run: (latest: DesktopWorkspaceGroup) => void): void => {
+      run: (latest: DesktopWorkspaceGroup) => void, danger: boolean = false): void => {
       if (!this.workspaceRowActionAllowed(group.id, endpoint)) { return; }
-      actions.push({ value: value, icon: icon, action: (): void => {
+      actions.push({ value: value, icon: icon, danger: danger, action: (): void => {
         if (owner === undefined || owner !== this.data || !this.pageActive || !this.pageVisible ||
           !this.workspaceRowActionAllowed(group.id, endpoint)) { return; }
         const latest = this.groups.find((row: DesktopWorkspaceGroup): boolean => row.id === group.id);
@@ -3571,8 +3573,9 @@ struct DesktopWorkspace {
         if (owner !== undefined) { this.openWorkspaceLocation(owner, group.id, group.path); }
       }
     });
+    // WebUI Menu.module.css:348-360 `.danger`：删除项文字与图标都用 state-error-primary。
     append(WORKSPACE_DELETE_ENDPOINT, labels.deleteWorkspace, $r('app.media.dsh_dock_trash'),
-      (latest: DesktopWorkspaceGroup): void => { this.openWorkspaceRemoval(latest); });
+      (latest: DesktopWorkspaceGroup): void => { this.openWorkspaceRemoval(latest); }, true);
     return actions;
   }
 
@@ -3601,8 +3604,8 @@ struct DesktopWorkspace {
     const material = dialogMaterial();
     try {
       const dialog = await prompt.openCustomDialog({ builder: (): void => { this.WorkspaceRemovalContent(title, version); },
-        alignment: DialogAlignment.Center, width: Math.max(220, Math.min(496, this.workbenchWidth - 32)),
-        isModal: true, autoCancel: true, cornerRadius: 22, systemMaterial: material,
+        alignment: DialogAlignment.Center, width: Math.max(220, Math.min(380, this.workbenchWidth - 32)),
+        isModal: true, autoCancel: true, cornerRadius: 28, systemMaterial: material,
         backgroundColor: material === undefined ? $r('app.color.workspace_panel') : undefined,
         onWillDismiss: (action): void => {
           if (version !== this.workspaceRemovalVersion || !this.workspaceRemovalPending) { action.dismiss(); }
@@ -3668,12 +3671,12 @@ struct DesktopWorkspace {
     }));
   }
 
-  private sessionActions(session: SessionListItem, header: boolean = false): MenuElement[] {
-    const actions: MenuElement[] = [];
+  private sessionActions(session: SessionListItem, header: boolean = false): DesktopMenuEntry[] {
+    const actions: DesktopMenuEntry[] = [];
     const owner = this.data;
     const labels = desktopWorkspaceMenuLabels(this.sessionMenuLanguage);
     const archived = this.archivedIds.has(session.id);
-    const append = (endpoint: string, item: MenuElement): void => {
+    const append = (endpoint: string, item: DesktopMenuEntry): void => {
       if (!this.sessionRowActionAllowed(session.id, endpoint)) { return; }
       const invoke = item.action;
       item.action = (): void => {
@@ -3706,21 +3709,22 @@ struct DesktopWorkspace {
     }
     append(SESSION_FORK_ENDPOINT, { value: labels.fork, icon: $r('app.media.dsh_session_branch_outline'),
       action: (): void => { this.forkFrom(session.id); } });
-    actions.push({ value: labels.copyId, icon: $r('app.media.dsh_session_copy'),
+    // WebUI context-menus.tsx:73/81 `separatorBefore`：copy id 与归档各自起一组。
+    actions.push({ value: labels.copyId, icon: $r('app.media.dsh_session_copy'), separatorBefore: true,
       action: (): void => { this.copySessionId(session.id); } });
     if (archived) {
-      append(WORKSPACE_UNARCHIVE_SESSION_ENDPOINT, { value: labels.unarchive,
+      append(WORKSPACE_UNARCHIVE_SESSION_ENDPOINT, { value: labels.unarchive, separatorBefore: true,
         icon: $r('app.media.dsh_session_unarchive_outline'),
         action: (): void => { this.restoreSession(session.id); } });
     } else {
-      append(WORKSPACE_ARCHIVE_SESSION_ENDPOINT, { value: labels.archive,
+      append(WORKSPACE_ARCHIVE_SESSION_ENDPOINT, { value: labels.archive, separatorBefore: true,
         icon: $r('app.media.dsh_session_archive_outline'),
         action: (): void => { this.archiveSession(session.id, this.accessibilityLabel(this.sessionLabel(session))); } });
     }
     return actions;
   }
 
-  private sessionTitleActions(id: string): MenuElement[] {
+  private sessionTitleActions(id: string): DesktopMenuEntry[] {
     const session = this.sessionSummaries.find((row: SessionListItem): boolean => row.id === id && !row.blank);
     return session === undefined ? [] : this.sessionActions(session, true);
   }
@@ -3767,7 +3771,8 @@ struct DesktopWorkspace {
       const id = await prompt.openCustomDialog({
         builder: (): void => { this.ArchiveConfirmationContent(request); },
         alignment: DialogAlignment.Center,
-        width: Math.max(220, Math.min(496, this.workbenchWidth - 32)),
+        width: Math.max(220, Math.min(380, this.workbenchWidth - 32)),
+        cornerRadius: 28,
         autoCancel: true, systemMaterial: material,
         backgroundColor: material === undefined ? $r('app.color.workspace_panel') : undefined,
         onWillDismiss: (action): void => { if (!this.workspaceBusy) { action.dismiss(); } },
@@ -4116,31 +4121,37 @@ struct DesktopWorkspace {
   private SidebarRowMenuBody(workspace: boolean, id: string, serial: number) {
     Menu() {
       ForEach(this.sidebarRowContextItems(workspace, id), (item: DesktopSidebarMenuItem, index: number): void => {
-        if (!workspace && item.openInApp !== undefined) {
-          MenuItem({ content: item.value, startIcon: $r('app.media.dsh_reference_menu_right_up'),
-            endIcon: $r('app.media.dsh_browser_chevron_right_outline') })
-            .id('desktopSidebarSessionOpenInApp').enabled(item.enabled !== false)
-            .onAreaChange((_old: Area, area: Area): void => {
-              if (this.sidebarRowContext?.serial === serial) {
-                const top = Number(area.position.y);
-                if (Number.isFinite(top)) { this.sidebarApplicationBranchTop = Math.max(0, top); }
-              }
-            })
-            .onHover((entered: boolean): void => { if (entered) { this.openSidebarApplicationBranch(id, serial, false); } })
-            .onKeyPreIme((event: KeyEvent): boolean =>
-              this.sidebarRowMenuBoundaryKey(event, workspace, id, serial, index, item.value))
-            .onChange((): void => { this.openSidebarApplicationBranch(id, serial, false); })
-        } else {
-          MenuItem({ content: item.value, startIcon: item.icon, symbolStartIcon: item.symbolIcon })
-            .id(this.sidebarRowMenuItemId(index)).enabled(item.enabled !== false)
-            .onHover((entered: boolean): void => {
-              const context = this.sidebarRowContext;
-              if (entered && !workspace && context?.serial === serial) { this.closeSidebarApplicationBranch(context, false); }
-            })
-            .onKeyPreIme((event: KeyEvent): boolean =>
-              this.sidebarRowMenuBoundaryKey(event, workspace, id, serial, index, item.value))
-            .onChange((): void => { item.action(); })
-        }
+        // WebUI primitives Menu 行（Menu.module.css:205-220、:284-298、:348-360、:377-381）：
+        // 34/6-8/13-20、图标 14、danger、separatorBefore 都由 DesktopMenuRow 统一。
+        DesktopMenuRow({
+          label: item.value,
+          icon: item.openInApp !== undefined ? $r('app.media.dsh_reference_menu_right_up') : item.icon,
+          endIcon: !workspace && item.openInApp !== undefined ? $r('app.media.dsh_browser_chevron_right_outline') : undefined,
+          rowEnabled: item.enabled !== false,
+          danger: item.danger === true,
+          separatorBefore: item.separatorBefore === true,
+          rowId: !workspace && item.openInApp !== undefined ? 'desktopSidebarSessionOpenInApp' : this.sidebarRowMenuItemId(index),
+          onChoose: (): void => {
+            if (!workspace && item.openInApp !== undefined) { this.openSidebarApplicationBranch(id, serial, false); }
+            else { item.action(); }
+          },
+          onHoverRow: (entered: boolean): void => {
+            if (!workspace && item.openInApp !== undefined) {
+              if (entered) { this.openSidebarApplicationBranch(id, serial, false); }
+              return;
+            }
+            const context = this.sidebarRowContext;
+            if (entered && !workspace && context?.serial === serial) { this.closeSidebarApplicationBranch(context, false); }
+          },
+          onKeyRow: (event: KeyEvent): boolean =>
+            this.sidebarRowMenuBoundaryKey(event, workspace, id, serial, index, item.value),
+          onAreaRow: (area: Area): void => {
+            if (!workspace && item.openInApp !== undefined && this.sidebarRowContext?.serial === serial) {
+              const top = Number(area.position.y);
+              if (Number.isFinite(top)) { this.sidebarApplicationBranchTop = Math.max(0, top); }
+            }
+          }
+        })
       }, (item: DesktopSidebarMenuItem, index: number): string => this.sidebarRowMenuItemId(index))
     }
     .width(Math.min(240, Math.max(1, this.workbenchWidth - 24)))
@@ -4616,7 +4627,7 @@ struct DesktopWorkspace {
     return true;
   }
 
-  private sidebarRowRawItems(workspace: boolean, id: string): MenuElement[] {
+  private sidebarRowRawItems(workspace: boolean, id: string): DesktopMenuEntry[] {
     const group = workspace ? this.groups.find((row: DesktopWorkspaceGroup): boolean => row.id === id) : undefined;
     const session = workspace ? undefined : this.sessionSummaries.find((row: SessionListItem): boolean => row.id === id);
     return group !== undefined ? this.workspaceActions(group) : session !== undefined ? this.sessionActions(session) : [];
@@ -4626,8 +4637,9 @@ struct DesktopWorkspace {
     const context = this.sidebarRowContext;
     if (context === undefined || !this.sidebarRowContextMatches(workspace, id) || this.data === undefined) { return []; }
     // Each rendered wrapper keeps its render context and raw item; the live checks happen in choose.
-    const items = this.sidebarRowRawItems(workspace, id).map((item: MenuElement): DesktopSidebarMenuItem => ({
+    const items = this.sidebarRowRawItems(workspace, id).map((item: DesktopMenuEntry): DesktopSidebarMenuItem => ({
       value: item.value, icon: item.icon, symbolIcon: item.symbolIcon, enabled: item.enabled,
+      danger: item.danger, separatorBefore: item.separatorBefore,
       action: (): void => this.chooseSidebarRowMenuItem(context, item)
     }));
     const applications = workspace ? undefined : this.sessionOpenInAppMenu(id);

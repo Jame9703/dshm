@@ -61,29 +61,31 @@ export struct DesktopCommandPalette {
   private ReferenceRow(row: DesktopPaletteRow, index: number) {
     Column() {
       if (index === 0 || this.rows[index - 1].section !== row.section) {
-        Text(this.sectionText(row.section)).height(24).fontSize(11).width('100%')
-          .fontColor($r('sys.color.font_secondary')).padding({ left: 7 })
+        // WebUI MenuView.module.css `.sectionTitle`：min-height 23、padding 5px 8px 2px、
+        // 11/16/500 label-tertiary；非首组 margin-top 3。
+        Text(this.sectionText(row.section)).constraintSize({ minHeight: 23 }).fontSize(11).lineHeight(16)
+          .fontWeight(500).width('100%').fontColor($r('sys.color.font_tertiary'))
+          .padding({ left: 8, right: 8, top: 5, bottom: 2 }).margin({ top: index === 0 ? 0 : 3 })
       }
       Row({ space: 2 }) {
-        // WebUI `.row{padding:5px 7px;...}` 不写死行高；这里去掉 34，取 28 承接 5/5 padding 与 17 行盒。
+        // WebUI MenuView.module.css `.item`：min-height 34、padding 6px 8px、13/20。
         Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
           Row({ space: 6 }) {
             Image(row.icon).width(14).height(14).supportSvg2(true).accessibilityLevel('no')
-            // 结果行取 / 面板规格：PopupSelectView.module.css `.row{font-size:12px}`，
-            // 12px 字号对应 17 的行盒；不再沿用 13/20。
-            Text(row.title).fontSize(12).lineHeight(17).fontColor($r('sys.color.font_primary')).maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+            Text(row.title).fontSize(13).lineHeight(20).fontColor($r('sys.color.font_primary')).maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ maxWidth: '40%' })
             if (this.detailVisible(row)) {
-              Text(row.detail).fontSize(11).fontColor($r('sys.color.font_secondary')).maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ maxWidth: '31%' })
+              // WebUI `.itemDescription`：12/18 label-tertiary、右对齐、占余下宽度。
+              Text(row.detail).fontSize(12).lineHeight(18).fontColor($r('sys.color.font_tertiary')).maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1).textAlign(TextAlign.End)
             }
           }.width('100%')
-        }.key('desktopPaletteChoice-' + index).layoutWeight(1).height(28)
-          .padding({ left: 7, right: 7, top: 5, bottom: 5 }).borderRadius(12).focusOnTouch(false)
+        }.key('desktopPaletteChoice-' + index).layoutWeight(1).height(34)
+          .padding({ left: 8, right: 8, top: 6, bottom: 6 }).borderRadius(12).focusOnTouch(false)
           .onClick((): void => { this.onPick(row.id); })
         if (row.drill === true) {
           Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
-            SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(12)
+            SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(14)
               .fontColor([$r('sys.color.font_secondary')]).accessibilityLevel('no')
           }.key('desktopReferenceDrill-' + index).width(28).height(28).padding(0).borderRadius(4).focusOnTouch(false)
             .accessibilityText($r('app.string.desktop_palette_open_folder', this.textValue(row.title))).onClick((): void => { this.onDrill(row.id); })
@@ -132,8 +134,11 @@ export struct DesktopCommandPalette {
           .scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off)
         }
         if (this.viewMode === 'model' || this.viewMode === 'permission') {
+          // WebUI ModelSelect.module.css `.searchRow .search`：无底色、无描边、12 号；
+          // 5/7 padding 与 17 字身合出 27 的输入框高度。
           TextInput({ text: this.filter, placeholder: this.viewMode === 'model' ? $r('app.string.desktop_palette_search_model') : $r('app.string.desktop_palette_search_permission') })
-            .width('100%').fontSize(12).key('desktopSlashSearch')
+            .width('100%').height(27).fontSize(12).key('desktopSlashSearch')
+            .backgroundColor(Color.Transparent).borderWidth(0)
             .padding({ left: 7, right: 7, top: 5, bottom: 5 }).margin({ top: 2, bottom: 3 })
             .onChange(this.onFilter).onKeyPreIme(this.onKey)
         }
@@ -142,15 +147,18 @@ export struct DesktopCommandPalette {
             .width(20).height(20).margin(4)
         }
         if (this.error || this.skillError) {
-          Row({ space: 4 }) {
+          // WebUI ModelSelect.module.css `.error/.warning`：padding 6px 7px、radius 12、
+          // 危险底、state-error-primary、11/16；`.retry` 无描边、600。
+          Row({ space: 6 }) {
             Text(this.error || $r('app.string.desktop_skills_failed'))
               .key(this.viewMode === 'permission' ? 'desktopPermissionCatalogError' : 'desktopSlashLoadError')
-              .fontSize(11).fontColor($r('sys.color.warning')).layoutWeight(1).padding({ left: 7, right: 7, top: 5, bottom: 5 })
+              .fontSize(11).lineHeight(16).fontColor($r('app.color.workspace_status_error')).layoutWeight(1)
             Button($r('app.string.desktop_common_retry'), { buttonStyle: ButtonStyleMode.TEXTUAL })
               .key(this.viewMode === 'permission' ? 'desktopPermissionCatalogRetry' : 'desktopSlashRetry')
-              .onClick(this.onRetry).padding({ left: 7, right: 7, top: 2, bottom: 2 })
-              .border({ width: 0.5, color: $r('app.color.workspace_border'), radius: 8 })
-          }.width('100%')
+              .fontSize(11).fontWeight(600).fontColor($r('app.color.workspace_status_error'))
+              .onClick(this.onRetry).padding(0)
+          }.width('100%').padding({ left: 7, right: 7, top: 6, bottom: 6 }).borderRadius(12)
+          .backgroundColor($r('app.color.desktop_error_background'))
         } else if (!this.loading && this.rows.length === 0) {
           if (this.viewMode === 'model' && !this.filter.trim()) {
             Button($r('app.string.desktop_chat_model_settings'), { buttonStyle: ButtonStyleMode.TEXTUAL })
@@ -175,35 +183,42 @@ export struct DesktopCommandPalette {
               ListItem() {
                 Column({ space: 2 }) {
                   if (row.section && (index === 0 || this.rows[index - 1].section !== row.section)) {
+                    // WebUI MenuGroup.module.css `.heading`：padding 4px 7px 2px、11/16/500、
+                    // label-tertiary；非首组 margin-top 3。
                     Text(this.sectionText(row.section))
-                      .fontSize(11).width('100%').fontColor($r('sys.color.font_secondary')).padding({ left: 7, right: 7, top: 4, bottom: 4 })
+                      .fontSize(11).lineHeight(16).fontWeight(500).width('100%')
+                      .fontColor($r('sys.color.font_tertiary'))
+                      .padding({ left: 7, right: 7, top: 4, bottom: 2 })
+                      .margin({ top: index === 0 ? 0 : 3 })
                   }
+                  // WebUI MenuView/ModelSelect 的选项是单行：13/20 label + 12/18 detail + 尾随 token。
                   Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
                     Row({ space: 6 }) {
                       if (row.section !== 'skill') {
                         SymbolGlyph(this.viewMode === 'commands' ? $r('sys.symbol.chevron_right') : $r('sys.symbol.circle'))
                           .fontSize(11).fontColor([$r('sys.color.font_secondary')])
                       }
-                      Column({ space: 2 }) {
-                        Text(row.title).fontSize(12).fontColor($r('sys.color.font_primary')).maxLines(1)
-                          .textOverflow({ overflow: TextOverflow.Ellipsis })
-                        if (this.detailVisible(row) || row.userOnly === true) {
-                          Text() {
-                            if (row.userOnly === true) {
-                              Span($r('app.string.desktop_skills_user_only'))
-                            }
-                            if (row.userOnly === true && this.detailVisible(row)) { Span(' · ') }
-                            if (this.detailVisible(row)) { Span(row.detail) }
-                          }.fontSize(11).fontColor($r('sys.color.font_secondary')).maxLines(1)
-                            .textOverflow({ overflow: TextOverflow.Ellipsis })
-                        }
-                      }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+                      Text(row.title).fontSize(13).lineHeight(20).fontColor($r('sys.color.font_primary')).maxLines(1)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ maxWidth: '40%' })
+                      if (this.detailVisible(row) || row.userOnly === true) {
+                        Text() {
+                          if (row.userOnly === true) {
+                            Span($r('app.string.desktop_skills_user_only'))
+                          }
+                          if (row.userOnly === true && this.detailVisible(row)) { Span(' · ') }
+                          if (this.detailVisible(row)) { Span(row.detail) }
+                        }.fontSize(12).lineHeight(18).fontColor($r('sys.color.font_tertiary')).maxLines(1)
+                          .textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1).textAlign(TextAlign.End)
+                      } else if (row.token) {
+                        Blank()
+                      }
                       if (row.token) {
-                        Text(row.token).fontSize(11).fontColor($r('sys.color.font_secondary')).maxLines(1)
+                        Text(row.token).fontSize(12).lineHeight(18).fontColor($r('sys.color.font_tertiary')).maxLines(1)
+                          .constraintSize({ maxWidth: '20%' }).textOverflow({ overflow: TextOverflow.Ellipsis })
                       }
                     }.width('100%')
-                  }.key('desktopSlashOption-' + row.id).width('100%').height(this.detailVisible(row) || row.userOnly ? 41 : 34)
-                  .padding({ left: 7, right: 7, top: 5, bottom: 5 }).borderRadius(12)
+                  }.key('desktopSlashOption-' + row.id).width('100%').height(34)
+                  .padding({ left: 8, right: 8, top: 6, bottom: 6 }).borderRadius(12)
                   .backgroundColor(this.highlight === index ? $r('app.color.workspace_selection') : Color.Transparent)
                   .onClick((): void => { this.onPick(row.id); })
                 }.width('100%')

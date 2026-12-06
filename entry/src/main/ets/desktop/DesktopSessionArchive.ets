@@ -60,7 +60,7 @@ export struct DesktopArchiveDialog {
   }
 
   build() {
-    Column({ space: 12 }) {
+    Column({ space: 20 }) {
       Row({ space: 8 }) {
         Text($r('app.string.desktop_archive_title')).key('desktopArchiveDialogTitle').fontSize(16).lineHeight(24)
           .fontWeight(FontWeight.Medium)
@@ -70,17 +70,17 @@ export struct DesktopArchiveDialog {
         }.width(28).height(28).padding(0).borderRadius(8).accessibilityText($r('app.string.a11y_close_session_archive')).enabled(!this.busy).onClick(this.onClose)
       }.width('100%')
       Text($r('app.string.desktop_archive_body', this.title))
-        .fontSize(14).lineHeight(22).fontColor($r('sys.color.font_secondary')).width('100%')
+        .fontSize(14).lineHeight(22).fontColor($r('sys.color.font_primary')).width('100%')
       if (this.activity.length > 0) {
         Scroll() {
-          Column({ space: 5 }) {
+          // WebUI WorkspaceBrowser.module.css `.archiveActivity`：`<ul>` 式缩进 18、
+          // 13/20 label-primary、下边距 8；不再画 5px 圆点。
+          Column() {
             ForEach(this.activity, (row: DesktopArchiveActivity) => {
-              Row({ space: 8 }) {
-                Circle().width(5).height(5).fill($r('sys.color.font_secondary')).accessibilityLevel('no')
-                Text(this.activityLabel(row)).fontSize(14).lineHeight(21).layoutWeight(1)
-              }.width('100%')
+              Text(this.activityLabel(row)).fontSize(13).lineHeight(20)
+                .fontColor($r('sys.color.font_primary')).width('100%')
             }, (row: DesktopArchiveActivity, index: number): string => row.kind + ':' + index)
-          }.width('100%').padding({ left: 4 })
+          }.width('100%').padding({ left: 18 }).margin({ bottom: 8 })
         }.width('100%').constraintSize({ maxHeight: 160 }).accessibilityDescription($r('app.string.desktop_archive_pending'))
       }
       if (this.busy || this.problem) {
@@ -90,8 +90,11 @@ export struct DesktopArchiveDialog {
       Row({ space: 8 }) {
         Button($r('app.string.desktop_common_cancel'), { buttonStyle: ButtonStyleMode.TEXTUAL }).key('desktopArchiveCancel')
           .enabled(!this.busy).onClick(this.onClose)
-        Button($r('app.string.desktop_archive_confirm'), { buttonStyle: ButtonStyleMode.NORMAL, role: ButtonRole.ERROR })
+        // WebUI Modal 的 footer 危险动作是 outline 描边红字，不是实底红。
+        Button($r('app.string.desktop_archive_confirm'), { buttonStyle: ButtonStyleMode.NORMAL })
           .key('desktopArchiveConfirm').enabled(!this.busy).onClick(this.onConfirm)
+          .backgroundColor(Color.Transparent).fontColor($r('app.color.workspace_status_error'))
+          .border({ width: 0.5, color: $r('app.color.workspace_status_error'), radius: 12 })
       }.width('100%').justifyContent(FlexAlign.End)
     }.padding({ left: 24, right: 24, top: 22, bottom: 24 }).width('100%').alignItems(HorizontalAlign.Start)
   }
