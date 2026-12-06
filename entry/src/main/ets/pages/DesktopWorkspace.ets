@@ -212,6 +212,10 @@ const TAG: string = 'DshDesktopWorkspace';
 const DOCK_HANDLE_WIDTH: number = 7;
 // WebUI 收起后的图标轨道是 56px：24px 图标列 + 两侧 16px 内边距（ui-layout 的 columns.ts SIDEBAR_COLLAPSED）。
 const SIDEBAR_COLLAPSED_WIDTH: number = 56;
+// 侧栏可拖宽的范围取自 ui-layout 的 columns.ts：SIDEBAR_MIN 264 / SIDEBAR_MAX 420。
+const SIDEBAR_MIN_WIDTH: number = 264;
+const SIDEBAR_MAX_WIDTH: number = 420;
+const SIDEBAR_HANDLE_WIDTH: number = 7;
 // 窗口窄于 1024px 时侧栏自动收起（ui-layout 的 columns.ts SIDEBAR_AUTO_COLLAPSE）。
 const SIDEBAR_AUTO_COLLAPSE_WIDTH: number = 1024;
 // 右侧坞最窄 300px、最多占窗口 70%：ui-layout 的 columns.ts 里 RIGHTBAR_MIN / RIGHTBAR_MAX_RATIO。
@@ -519,6 +523,10 @@ struct DesktopWorkspace {
   @State private sidebarCollapsed: boolean = false;
   /** 当前是否因为窗口太窄而被自动收起；窗口变宽时按用户上次的手动选择恢复。 */
   @State private sidebarAutoCollapsed: boolean = false;
+  /** 用户拖出来的侧栏宽度；0 表示还没拖过，按窗口比例自适应。 */
+  @State private sidebarUserWidth: number = 0;
+  @State private sidebarGripHover: boolean = false;
+  private sidebarDragStart: number = 0;
   private sidebarManualCollapsed: boolean = false;
   @State private sidebarWidth: number = 280;
   @State private defaultDockWidth: number = 340;
@@ -6459,7 +6467,8 @@ struct DesktopWorkspace {
   }
 
   private dockAvailableWidth(): number {
-    return this.workbenchWidth - (this.sidebarCollapsed ? SIDEBAR_COLLAPSED_WIDTH : this.sidebarWidth) - DOCK_HANDLE_WIDTH;
+    const sidebar = this.sidebarCollapsed ? SIDEBAR_COLLAPSED_WIDTH : this.sidebarWidth + SIDEBAR_HANDLE_WIDTH;
+    return this.workbenchWidth - sidebar - DOCK_HANDLE_WIDTH;
   }
 
   /** 坞自身的最小宽度：一个窗格 300、两窗格 540（拆分后每格不薄于 270）。 */
@@ -6501,6 +6510,25 @@ struct DesktopWorkspace {
     // WebUI 在可用宽度不足 RIGHTBAR_MIN 时干脆不给右侧栏留轨道；原生没有「不占轨道」这一档，
     // 改成整坞全屏，至少内容还能用。
     return this.dockAvailableWidth() < this.dockMinimumWidth();
+  }
+
+  private clampSidebarWidth(width: number): number {
+    return Math.min(Math.max(SIDEBAR_MIN_WIDTH, width), SIDEBAR_MAX_WIDTH);
+  }
+
+  private startSidebarResize(): void {
+    this.sidebarDragStart = this.sidebarCollapsed ? SIDEBAR_COLLAPSED_WIDTH : this.sidebarWidth;
+  }
+
+  private updateSidebarResize(offset: number): void {
+    const width = this.clampSidebarWidth(this.sidebarDragStart + offset);
+    this.sidebarUserWidth = width;
+    this.sidebarWidth = width;
+  }
+
+  private finishSidebarResize(commit: boolean): void {
+    const width = this.sidebarUserWidth > 0 ? this.clampSidebarWidth(this.sidebarUserWidth) : this.sidebarDragStart;
+    this.sidebarWidth = commit ? width : this.sidebarDragStart;
   }
 
   private startDockResize(split: boolean): void {
@@ -9067,6 +9095,22 @@ struct DesktopWorkspace {
   }
 
   @Builder
+  private SidebarResizeHandle() {
+    Stack() {
+      Divider().vertical(true).height('100%').color($r('app.color.workspace_border'))
+    }.key('desktopSidebarResize')
+      .width(SIDEBAR_HANDLE_WIDTH).height('100%')
+      .backgroundColor(this.sidebarGripHover ? $r('app.color.workspace_selection') : Color.Transparent)
+      .accessibilityText($r('app.string.desktop_sidebar_resize'))
+      .onHover((hover: boolean): void => { this.sidebarGripHover = hover; })
+      .gesture(PanGesture({ direction: PanDirection.Horizontal, distance: 1 })
+        .onActionStart((): void => { this.startSidebarResize(); })
+        .onActionUpdate((event: GestureEvent): void => { this.updateSidebarResize(event.offsetX); })
+        .onActionEnd((): void => { this.finishSidebarResize(true); })
+        .onActionCancel((): void => { this.finishSidebarResize(false); }))
+  }
+
+  @Builder
   private SidebarContent() {
     Column({ space: 2 }) {
       Row({ space: 9 }) {
@@ -10626,7 +10670,10 @@ struct DesktopWorkspace {
         Column() {
           this.TopBar()
           Row() {
-            if (this.panel !== 'session' || !this.dockFullscreen()) { this.Sidebar() }
+            if (this.panel !== 'session' || !this.dockFullscreen()) {
+              this.Sidebar()
+              if (!this.sidebarCollapsed) { this.SidebarResizeHandle() }
+            }
             if (this.panel === 'plugins' && this.ready && this.data !== undefined) {
               DesktopPluginsPane({
                 host: this.data.actions, installer: this.data.pluginInstall, maintenance: this.data.pluginMaintenance,
@@ -10818,7 +10865,8 @@ struct DesktopWorkspace {
         this.workbenchHeight = Number(area.height);
         this.resizeSettingsSurface();
         this.openFirstTimelineTree();
-        this.sidebarWidth = Math.max(160, Math.min(280, Number(area.width) * 0.48));
+        this.sidebarWidth = this.sidebarUserWidth > 0 ? this.clampSidebarWidth(this.sidebarUserWidth) :
+          Math.max(160, Math.min(280, Number(area.width) * 0.48));
         const narrow: boolean = Number(area.width) > 0 && Number(area.width) < SIDEBAR_AUTO_COLLAPSE_WIDTH;
         if (narrow !== this.sidebarAutoCollapsed) {
           this.sidebarAutoCollapsed = narrow;

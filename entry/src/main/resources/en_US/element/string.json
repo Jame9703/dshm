@@ -1772,6 +1772,7 @@
     { "name": "desktop_team_dialog_open_failed", "value": "Could not open the team confirmation" },
     { "name": "desktop_back_to_native", "value": "Back to native workspace" },
     { "name": "desktop_web_error_connect_title", "value": "Cannot reach the local core" },
-    { "name": "desktop_web_error_retry", "value": "Retry" }
+    { "name": "desktop_web_error_retry", "value": "Retry" },
+    { "name": "desktop_sidebar_resize", "value": "Resize the sidebar" }
   ]
 }
