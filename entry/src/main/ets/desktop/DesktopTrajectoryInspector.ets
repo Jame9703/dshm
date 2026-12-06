@@ -397,6 +397,6 @@ export struct DesktopTrajectoryInspector {
         }.key('desktopTraceInspectorBody').alignItems(HorizontalAlign.Start).width('100%').padding({ top: 6, bottom: 10 })
       }.layoutWeight(1).width('100%').scrollBar(BarState.Auto).align(Alignment.TopStart)
     }.key('desktopTraceInspector').width('100%').height('100%').padding({ left: 10, right: 10 })
-      .border({ width: { left: 1 }, color: $r('app.color.workspace_border') })
+      .border({ width: { left: 0.5 }, color: $r('app.color.workspace_border') })
   }
 }

@@ -9296,7 +9296,7 @@ struct DesktopWorkspace {
     .padding({ top: this.sidebarCollapsed ? 18 : 6, bottom: 6,
       left: this.sidebarCollapsed ? 10 : 8, right: this.sidebarCollapsed ? 10 : 8 })
     .backgroundColor($r('app.color.workspace_sidebar'))
-    .border({ width: { right: 1 }, color: $r('app.color.workspace_border') })
+    .border({ width: { right: 0.5 }, color: $r('app.color.workspace_border') })
   }
 
   @Builder
@@ -10723,7 +10723,7 @@ struct DesktopWorkspace {
         }.height(36).width('100%').padding({ right: 4 })
           .backgroundColor(controlMaterial() === undefined ? $r('app.color.workspace_panel') : undefined)
           .systemMaterial(controlMaterial())
-          .border({ width: { bottom: 1 }, color: $r('app.color.workspace_border') })
+          .border({ width: { bottom: 0.5 }, color: $r('app.color.workspace_border') })
         Column() { this.DockBody(-1, panel.tab) }.width('100%').layoutWeight(1)
           .backgroundColor($r('app.color.workspace_canvas'))
       }.width('100%').height('100%')

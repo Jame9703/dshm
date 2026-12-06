@@ -400,7 +400,7 @@ export struct DesktopChangesPane {
           .key('desktopCloseChanges').accessibilityText(this.reviewCopy().close).onClick(this.onClose)
       }
       .width('100%').height(42).padding({ left: 6, right: 4 })
-      .border({ width: { bottom: 1 }, color: $r('app.color.workspace_border') })
+      .border({ width: { bottom: 0.5 }, color: $r('app.color.workspace_border') })
       if (this.loading) {
         Row({ space: 7 }) {
           LoadingProgress().width(24).height(24).accessibilityLevel('no')
@@ -442,6 +442,6 @@ export struct DesktopChangesPane {
       }
     }
     .height('100%').width('100%').backgroundColor($r('app.color.workspace_canvas'))
-    .border({ width: { left: 1 }, color: $r('app.color.workspace_border') })
+    .border({ width: { left: 0.5 }, color: $r('app.color.workspace_border') })
   }
 }

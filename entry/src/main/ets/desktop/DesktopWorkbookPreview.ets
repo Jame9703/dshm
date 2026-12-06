@@ -97,7 +97,7 @@ export struct DesktopWorkbookPreview {
         .bindMenu(this.zoomOptions(), desktopMenuOptions(Placement.Top))
       this.FooterButton($r('app.media.dsh_spreadsheet_plus'), $r('app.string.desktop_table_zoom_in'),
         'desktopWorkbookZoomIn', 16, this.zoom !== 400, (): void => { this.setZoom(this.zoom + 10); })
-    }.width('100%').height(29).backgroundColor('#f7f7f7').border({ width: { top: 1 }, color: '#dedede' })
+    }.width('100%').height(29).backgroundColor('#f7f7f7').border({ width: { top: 0.5 }, color: '#dedede' })
   }
 
   @Builder

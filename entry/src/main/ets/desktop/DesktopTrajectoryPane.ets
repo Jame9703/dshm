@@ -280,7 +280,7 @@ export struct DesktopTrajectoryPane {
         .backgroundColor(this.selected === row.id || this.focused === row.id ?
           $r('app.color.workspace_selection') : Color.Transparent)
         .onClick((): void => { this.selected = row.id; })
-    }.width('100%').border({ width: { bottom: 1 }, color: $r('app.color.workspace_border') })
+    }.width('100%').border({ width: { bottom: 0.5 }, color: $r('app.color.workspace_border') })
   }
 
   build() {

@@ -3351,7 +3351,7 @@ export struct DesktopConversationPane {
           .bindMenu(this.viewMenu(), desktopMenuOptions(Placement.BottomLeft))
       }
     }.key('desktopConversationTabs').height(36).width('100%').padding({ left: this.compactHeader ? 8 : 20, right: 8 })
-      .border({ width: { bottom: 1 }, color: $r('app.color.workspace_border') })
+      .border({ width: { bottom: 0.5 }, color: $r('app.color.workspace_border') })
   }
 
   private transcriptRowKey(row: DesktopTranscriptRow): string {
