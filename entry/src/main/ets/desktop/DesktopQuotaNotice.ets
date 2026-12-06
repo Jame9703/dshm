@@ -28,9 +28,11 @@ export struct DesktopQuotaToast {
           .width(18).height(18).supportSvg2(true).draggable(false).accessibilityLevel('no')
       }
       Text(this.message).key('desktopQuotaToastMessage').fontSize(14).lineHeight(22)
-        .fontColor($r('sys.color.font_primary')).flexShrink(1)
+        // WebUI Toast.module.css:25-33 `background:var(--dsw-alias-toast-bg);color:var(--dsw-alias-toast-label)`：
+        // 两种主题都是深色 toast 面 + 反白文字（design-platform.css:300-301 / :452-453）。
+        .fontColor($r('app.color.desktop_toast_label')).flexShrink(1)
     }.key('desktopQuotaToast').padding({ left: 16, right: 16, top: 12, bottom: 12 })
-      .borderRadius(12).backgroundColor($r('app.color.workspace_panel')).shadow(ShadowStyle.OUTER_DEFAULT_MD)
+      .borderRadius(16).backgroundColor($r('app.color.desktop_toast_fill')).shadow(ShadowStyle.OUTER_DEFAULT_MD)
       .constraintSize({ maxWidth: 640 }).hitTestBehavior(HitTestMode.None)
       .accessibilityGroup(true)
       .opacity(this.fading ? 0 : 1).animation({ duration: DESKTOP_QUOTA_TOAST_FADE_MS, curve: Curve.Ease })

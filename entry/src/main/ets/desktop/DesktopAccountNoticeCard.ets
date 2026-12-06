@@ -35,16 +35,12 @@ export struct DesktopAccountNoticeCard {
           .backgroundColor($r('app.color.workspace_panel')).accessibilityLevel('no')
       }
       Column({ space: 8 }) {
-        Row({ space: 4 }) {
+        // WebUI AccountNotifications.module.css:13-14 `.title{...gap:2px;line-height:20px;font-weight:500}`。
+        Row({ space: 2 }) {
           Image($r('app.media.dsh_account_notice')).width(14).height(14).supportSvg2(true)
             .accessibilityLevel('no')
-          Text(this.notice.title).key('desktopAccountNoticeTitle').fontSize(14)
-            .fontWeight(FontWeight.Medium).layoutWeight(1)
-          Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
-            Image($r('app.media.dsh_dock_close')).width(10).height(10).accessibilityLevel('no')
-          }.key('desktopAccountNoticeClose').width(24).height(24).padding(0).borderRadius(6)
-            .accessibilityText($r('app.string.desktop_account_notice_close'))
-            .onClick((): void => { this.onDismiss(this.notice.id); })
+          Text(this.notice.title).key('desktopAccountNoticeTitle').fontSize(14).lineHeight(20)
+            .fontWeight(500).layoutWeight(1)
         }.width('100%').alignItems(VerticalAlign.Top)
         if (this.notice.body) {
           Scroll() {
@@ -56,7 +52,8 @@ export struct DesktopAccountNoticeCard {
           Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(6) } }) {
             ForEach(this.notice.actions, (action: DesktopAccountNoticeAction, index: number): void => {
               Button(action.label, { buttonStyle: action.primary ? ButtonStyleMode.EMPHASIZED : ButtonStyleMode.NORMAL })
-                .key('desktopAccountNoticeAction-' + index).fontSize(13).constraintSize({ minHeight: 28, maxWidth: '100%' })
+                // WebUI AccountNotifications.module.css:12 `.action{font:inherit}`（卡片 14/22）。
+                .key('desktopAccountNoticeAction-' + index).fontSize(14).constraintSize({ minHeight: 28, maxWidth: '100%' })
                 .onClick((): void => {
                   if (action.target === 'dismiss') { this.onDismiss(this.notice.id); }
                   else { this.onAccount(this.notice.id); }
@@ -69,6 +66,14 @@ export struct DesktopAccountNoticeCard {
         .backgroundColor(controlMaterial() === undefined ? $r('app.color.workspace_panel') : undefined)
         .systemMaterial(controlMaterial()).alignItems(HorizontalAlign.Start)
         .onVisibleAreaChange([0], (visible: boolean): void => { this.onVisibility(visible); })
+      // WebUI AccountNotifications.module.css:15-16 `.close{position:absolute;top:6px;right:6px;width:18px;height:18px;padding:4px;border-radius:4px}`：
+      // 关闭钮绝对定位在卡片内边距区（6/6），图标 10。
+      Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
+        Image($r('app.media.dsh_dock_close')).width(10).height(10).accessibilityLevel('no')
+      }.key('desktopAccountNoticeClose').width(18).height(18).padding(4).borderRadius(4)
+        .backgroundColor(Color.Transparent).position({ top: 6, right: 6 })
+        .accessibilityText($r('app.string.desktop_account_notice_close'))
+        .onClick((): void => { this.onDismiss(this.notice.id); })
     }.width('100%')
   }
 }

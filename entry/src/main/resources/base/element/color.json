@@ -109,6 +109,14 @@
     {
       "name": "markdown_table_header_border",
       "value": "#1F000000"
+    },
+    {
+      "name": "desktop_toast_fill",
+      "value": "#353638"
+    },
+    {
+      "name": "desktop_toast_label",
+      "value": "#FFFFFF"
     }
   ]
 }
