@@ -312,8 +312,8 @@ export struct SettingsGeneral {
   private UploadPreference() {
     Row({ space: 12 }) {
       Column({ space: 4 }) {
-        Text($r('app.string.desktop_session_log_upload_title')).fontSize(14).width('100%')
-        Text($r('app.string.desktop_session_log_upload_description')).fontSize(13).width('100%')
+        Text($r('app.string.desktop_session_log_upload_title')).fontSize(14).lineHeight(20).width('100%')
+        Text($r('app.string.desktop_session_log_upload_description')).fontSize(12).lineHeight(18).width('100%')
           .fontColor($r('sys.color.font_secondary'))
       }.layoutWeight(1)
       ForEach([this.uploadToggleEpoch], (_epoch: number): void => {

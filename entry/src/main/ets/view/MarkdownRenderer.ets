@@ -68,9 +68,15 @@ const FILE_MENTION_GESTURE: string = 'markdownFileMentionMenu';
 type MarkdownTextWeight = FontWeight | number;
 /** 粗体（WebUI `strong`）字重：600，不是 700。 */
 const STRONG_WEIGHT: number = 600;
-/** h4 的 WebUI 规格：14/600/22。 */
+/** WebUI 的 Markdown 标题阶梯（--dsw-font-markdown-h1..h4）：21/30、19/28、18/26、14/24。 */
+const HEADING1_SIZE: number = 21;
+const HEADING1_LINE_HEIGHT: number = 30;
+const HEADING2_SIZE: number = 19;
+const HEADING2_LINE_HEIGHT: number = 28;
+const HEADING3_SIZE: number = 18;
+const HEADING3_LINE_HEIGHT: number = 26;
 const HEADING4_SIZE: number = 14;
-const HEADING4_LINE_HEIGHT: number = 22;
+const HEADING4_LINE_HEIGHT: number = 24;
 
 interface MarkdownMentionMenu {
   serial: number;
@@ -456,19 +462,19 @@ export struct MarkdownRenderer {
     return controller === undefined ? undefined : { controller: controller };
   }
 
-  /** 标题字号（官方 Markdown 的层级感：标题比正文大，级别越高越大） */
+  /** 标题字号：按 WebUI 的 21 / 19 / 18 / 14 阶梯，随正文缩放。 */
   private headingSize(level: number): number {
     const delta = (this.typography?.textSize ?? Fs.BODY) - Fs.BODY;
     if (level <= 1) {
-      return Fs.TITLE_L + delta;
+      return HEADING1_SIZE + delta;
     }
     if (level === 2) {
-      return Fs.TITLE_M + delta;
+      return HEADING2_SIZE + delta;
     }
-    if (level === 4) {
-      return HEADING4_SIZE;
+    if (level === 3) {
+      return HEADING3_SIZE + delta;
     }
-    return Fs.TITLE_S + delta;
+    return HEADING4_SIZE + delta;
   }
 
   /** 标题字重：h1–h3 保持 700，h4 按 WebUI 降到 600。 */
@@ -476,9 +482,22 @@ export struct MarkdownRenderer {
     return level === 4 ? STRONG_WEIGHT : FontWeight.Bold;
   }
 
-  /** 标题行高：只有 h4 需要固定 22，其余沿用段落既有算法（0 = 沿用）。 */
+  /** 标题行高：与 WebUI 的 30 / 28 / 26 / 24 取齐（0 = 非标题，沿用段落算法）。 */
   private headingLineHeight(block: MdBlock): number {
-    return block.kind === MdBlockKind.HEADING && block.level === 4 ? HEADING4_LINE_HEIGHT : 0;
+    if (block.kind !== MdBlockKind.HEADING) {
+      return 0;
+    }
+    const delta = (this.typography?.textSize ?? Fs.BODY) - Fs.BODY;
+    if (block.level <= 1) {
+      return HEADING1_LINE_HEIGHT + delta;
+    }
+    if (block.level === 2) {
+      return HEADING2_LINE_HEIGHT + delta;
+    }
+    if (block.level === 3) {
+      return HEADING3_LINE_HEIGHT + delta;
+    }
+    return HEADING4_LINE_HEIGHT + delta;
   }
 
   private inlineSize(block: MdBlock): number {
