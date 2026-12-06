@@ -133,7 +133,8 @@ export struct DesktopReasoningBody {
         }.width('100%').constraintSize({ minHeight: 28 }).margin({ bottom: 4 })
       }
       MarkdownRenderer({ text: this.original || this.view?.failed ? this.text : this.view?.text ?? this.text,
-        streaming: this.running, muted: true, typography: this.typography,
+        // 推理正文用 compact 变体：13/20 + label-tertiary（chat/ReasoningContent.tsx:16 variant="compact"；MarkdownText.module.css:354-359）。
+        streaming: this.running, muted: true, compact: true, typography: this.typography,
         assetHost: this.host, assetSessionId: this.sessionId, assetDirectory: this.directory, onLink: this.onLink,
         quoteOwner: this.quoteOwner, quoteSourceKey: this.quoteSourceKey, canQuote: this.canQuote, onQuote: this.onQuote })
     }.width('100%').alignItems(HorizontalAlign.Start)

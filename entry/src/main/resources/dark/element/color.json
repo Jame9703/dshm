@@ -100,6 +100,14 @@
     {
       "name": "desktop_card_tile_fill",
       "value": "#2C2C2E"
+    },
+    {
+      "name": "markdown_quote_bar",
+      "value": "#81858C"
+    },
+    {
+      "name": "markdown_table_header_border",
+      "value": "#29FFFFFF"
     }
   ]
 }
