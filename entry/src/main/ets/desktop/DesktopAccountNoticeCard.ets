@@ -64,7 +64,7 @@ export struct DesktopAccountNoticeCard {
             }, (action: DesktopAccountNoticeAction, index: number): string => index + ':' + action.target + ':' + action.label)
           }.width('100%')
         }
-      }.key('desktopAccountNotice').width('100%').padding(16).margin({ top: Math.min(2, this.behind) * 4 })
+      }.key('desktopAccountNotice').width('100%').padding(20).margin({ top: Math.min(2, this.behind) * 4 })
         .borderRadius(16).shadow({ radius: 16, color: '#28000000', offsetY: 3 })
         .backgroundColor(controlMaterial() === undefined ? $r('app.color.workspace_panel') : undefined)
         .systemMaterial(controlMaterial()).alignItems(HorizontalAlign.Start)
