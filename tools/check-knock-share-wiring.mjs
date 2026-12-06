@@ -238,7 +238,7 @@ export function judge(f) {
       out.push('排水完成未补跑一次被推迟的到达')
     }
     if (!deliver.includes('subagentAddresses.has(id)') ||
-        !deliver.includes("this.chatError = '当前会话不支持碰一碰附件'")) {
+        !deliver.includes("this.chatError = this.localized($r('app.string.desktop_knock_unsupported'))")) {
       out.push('原生附件未拒绝子会话并用既有 chatError 提示')
     }
     if (/conversation\.send\(|submitFrozenDraft\(/.test(deliver + stage)) {
@@ -248,7 +248,7 @@ export function judge(f) {
       out.push('原生碰一碰投递走了伪 picker/重复原始拷贝')
     }
     if (!stage.includes('receiver.ackClaimed(this.knockOwner, file)') ||
-        !stage.includes("this.chatError = '碰一碰附件上传失败'")) {
+        !stage.includes("this.chatError = this.localized($r('app.string.desktop_knock_upload_failed'))")) {
       out.push('永久失败未精确 ack 并通过 chatError 提示')
     }
     if (/requeue\(/.test(stage + deliver)) {
@@ -440,14 +440,14 @@ if (process.argv.includes('--self-test')) {
       name: '原生附件永久失败不提示',
       apply: (f) => ({
         ...f,
-        desktop: f.desktop.replace("this.chatError = '碰一碰附件上传失败';", "this.chatError = '';"),
+        desktop: f.desktop.replace("this.chatError = this.localized($r('app.string.desktop_knock_upload_failed'));", "this.chatError = '';"),
       }),
     },
     {
       name: '认领批次退回无作用域 FIFO',
       apply: (f) => ({
         ...f,
-        desktop: f.desktop.replace('receiver.ackClaimed(this.knockOwner, file);\n          this.chatError = \'碰一碰附件上传失败\';',
+        desktop: f.desktop.replace('receiver.ackClaimed(this.knockOwner, file);\n          this.chatError = this.localized($r(\'app.string.desktop_knock_upload_failed\'));',
           'receiver.requeue([file]);\n          this.chatError = \'\';'),
       }),
     },
@@ -463,7 +463,7 @@ if (process.argv.includes('--self-test')) {
       name: '原生附件不拒绝子会话',
       apply: (f) => ({
         ...f,
-        desktop: f.desktop.replace("this.chatError = '当前会话不支持碰一碰附件';", "this.chatError = '';"),
+        desktop: f.desktop.replace("this.chatError = this.localized($r('app.string.desktop_knock_unsupported'));", "this.chatError = '';"),
       }),
     },
     {
