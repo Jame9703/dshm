@@ -20,7 +20,7 @@ import { DesktopTranscriptPreferences, hasDesktopTranscriptPreferences, isDeskto
 import { DesktopLanguagePreference, hasDesktopLanguagePreference, isDesktopLanguagePreference }
   from '../desktop/DesktopLanguagePreference';
 import { DESKTOP_LANGUAGE_PREFERENCE_KEY, desktopLanguageResolved } from '../desktop/DesktopLanguagePreferenceModel';
-import { Fs, Radius, SettingGroup, SettingItem, Sp } from 'appstate';
+import { Fs, GENERAL_OTHER_OVERRIDES, Radius, SettingGroup, SettingItem, Sp } from 'appstate';
 import { SettingRow } from './SettingRow';
 import { SettingsUsage } from './SettingsUsage';
 import { DesktopShortcutSettingsRow } from '../desktop/DesktopShortcutDialog';
@@ -388,6 +388,15 @@ export struct SettingsGeneral {
     return `${this.sourceOwner}|w:${this.writable ? '1' : '0'}`;
   }
 
+  /**
+   * 分组标题：其余分组直接用宿主命名空间名（英文标识，WebUI 也这么显示），
+   * 只有「其他已修改项」是端侧自造的组，标题走资源，跟随应用语言。
+   */
+  private groupTitle(title: string): ResourceStr {
+    return title === GENERAL_OTHER_OVERRIDES ?
+      $r('app.string.desktop_settings_other_overrides') : title;
+  }
+
   private otherGroups(): SettingGroup[] {
     const hasTheme = this.themeItems().length > 0;
     const hasLanguage = this.languageAvailable();
@@ -505,7 +514,7 @@ export struct SettingsGeneral {
           ForEach(this.otherGroups().filter((group: SettingGroup): boolean => !this.usesTranscriptRows(group)),
             (group: SettingGroup) => {
             Column({ space: 0 }) {
-              Text(group.title)
+              Text(this.groupTitle(group.title))
                 .fontSize(Fs.CAPTION)
                 .fontColor($r('sys.color.font_tertiary'))
                 .width('100%')

@@ -116,6 +116,7 @@ export {
   SettingOrigin,
   SettingValueType,
   DEFAULT_MODEL_NS,
+  GENERAL_OTHER_OVERRIDES,
   SettingsWriteOutcome,
   settingsDomainOfNs,
   settingsMutateArgs,

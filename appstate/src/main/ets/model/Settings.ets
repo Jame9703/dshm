@@ -182,6 +182,15 @@ export interface SettingGroup {
 }
 
 /**
+ * 「其他已修改项」分组的**稳定标识**（不是可显示文案）。
+ *
+ * 组标题平时就是宿主命名空间名（英文标识，直接显示）；只有这一组是端侧自己造的，
+ * 原先直接写中文标题，应用语言切成 English 后它是整页唯一的中文（真机 2026-12-06）。
+ * 端侧模型层不持有可翻译文案，所以这里只给标识，视图层按应用语言换成资源文案。
+ */
+export const GENERAL_OTHER_OVERRIDES: string = 'general-other-overrides';
+
+/**
  * 「通用」分区承载的命名空间（E114，对齐官方 web 的层级）。
  *
  * 【依据】官方设置外壳的做法是：**「通用」分区没有内置行**，行由功能包通过
@@ -222,7 +231,7 @@ export function projectGeneralGroups(groups: SettingGroup[]): SettingGroup[] {
     }
   }
   if (others.length > 0) {
-    out.push({ title: '其他已修改项', items: others });
+    out.push({ title: GENERAL_OTHER_OVERRIDES, items: others });
   }
   return out;
 }

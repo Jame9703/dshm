@@ -8843,6 +8843,10 @@
     {
       "name": "desktop_sandbox_workspace_unavailable_desc",
       "value": "本机没有可用的沙箱后端（HarmonyOS 既没有 Landlock 也没有 bubblewrap），Workspace Write 下命令与终端都跑不起来。要继续执行命令，请改回 Full access。"
+    },
+    {
+      "name": "desktop_settings_other_overrides",
+      "value": "其他已修改项"
     }
   ]
 }
