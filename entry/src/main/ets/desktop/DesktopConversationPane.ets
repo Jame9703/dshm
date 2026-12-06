@@ -150,6 +150,9 @@ const COMPOSER_SIDE_INSET: number = 16;
 const COMPOSER_FRAME_EXTRA: number = 32;
 const COMPOSER_DOCK_INSET: number = 8;
 const COMPOSER_MIN_HEIGHT: number = 36;
+// WebUI 的 hero 输入区有更高的下限：`.hero .input { min-height: 52px }`（InputBar.module.css:255-259，
+// 两行文本 + 4 上内边距），停靠态仍是 36。
+const COMPOSER_HERO_MIN_HEIGHT: number = 52;
 // WebUI 工具行间距是 gap: 12px（InputBar.module.css:278、304-310、320），
 // 卡片容器宽度低于 560px 时收敛到 8px（InputBar.module.css:324-330）。
 const COMPOSER_TOOLBAR_GAP: number = 12;
@@ -4059,6 +4062,14 @@ export struct DesktopConversationPane {
     return this.composerInlineModelWidth() >= COMPOSER_TOOLBAR_BUTTON ? FlexWrap.NoWrap : FlexWrap.Wrap;
   }
 
+  /** 发送键是否不可点（取消 / 正在发 / 无草稿且不能继续）。 */
+  private primaryDisabled(): boolean {
+    if (this.stopping) { return true; }
+    if (this.primaryStops()) { return false; }
+    if (this.busy || this.promptSending()) { return true; }
+    return !(this.canContinue() || (this.hasDraft() && this.snapshot?.loading === false));
+  }
+
   @Builder
   private ComposerControls() {
     Flex({ wrap: this.composerControlWrap(), alignItems: ItemAlign.Center,
@@ -4067,7 +4078,9 @@ export struct DesktopConversationPane {
         Image($r('app.media.dsh_composer_add')).width(14).height(14).supportSvg2(true)
           .fillColor($r('sys.color.font_primary')).draggable(false).accessibilityLevel('no')
       }
-      .width(32).height(32).flexShrink(0).focusOnTouch(false).backgroundColor($r('app.color.workspace_panel'))
+      // WebUI 的加号用 `.add { background: var(--dsw-specific-selector) }`（InputBar.module.css:333-345）：
+      // 亮色 bluish-60 #F5F6F7、暗色 bluish-800 #353638。卡片底色是 workspace_panel，用它会让按钮消失。
+      .width(32).height(32).flexShrink(0).focusOnTouch(false).backgroundColor($r('app.color.composer_selector_fill'))
       .enabled(this.composerCommandsAvailable()).key('desktopComposerCommands')
       .accessibilityText($r('app.string.desktop_composer_commands'))
       .accessibilitySelected(this.launcherPopupOpen())
@@ -4185,7 +4198,8 @@ export struct DesktopConversationPane {
         RichEditor({ controller: this.composer.controller })
         .placeholder(this.composerPlaceholder(), { font: { size: this.typography.textSize, family: this.typography.textFamily } })
         .key('desktopSlashComposer').id(this.composerFocusTarget()).enterKeyType(EnterKeyType.Send)
-        .width('100%').constraintSize({ minHeight: COMPOSER_MIN_HEIGHT, maxHeight: COMPOSER_MAX_HEIGHT })
+        .width('100%').constraintSize({ minHeight: this.showsNewSessionHero() ? COMPOSER_HERO_MIN_HEIGHT : COMPOSER_MIN_HEIGHT,
+          maxHeight: COMPOSER_MAX_HEIGHT })
         .borderRadius(16).padding({ left: 14, right: 12, top: 4 }).barState(BarState.Auto)
         .backgroundColor(Color.Transparent)
         .allowDrop(DESKTOP_ATTACHMENT_DROP_TYPES)
@@ -4305,8 +4319,10 @@ export struct DesktopConversationPane {
                   (this.snapshot?.running && this.hasDraft() ? (this.snapshot.busyEnterSteers ?
                     $r('app.string.desktop_chat_steer') : $r('app.string.desktop_chat_queue')) :
                     $r('app.string.desktop_chat_send')))
-                .enabled(!this.stopping && (this.primaryStops() || (!this.busy && !this.promptSending() &&
-                  (this.canContinue() || (this.hasDraft() && this.snapshot?.loading === false)))))
+                .enabled(!this.primaryDisabled())
+                // WebUI 的发送键禁用时 `.primary:disabled { opacity: 0.4 }`，发送中等回执时保持 1
+                // （InputBar.module.css:421-431）。原生此前只有 enabled，禁用态只是点不动、外观不变。
+                .opacity(this.promptSending() ? 1 : (this.primaryDisabled() ? 0.4 : 1))
                 .onClick((): void => {
                   if (this.primaryStops()) {
                     this.stopFromComposer();

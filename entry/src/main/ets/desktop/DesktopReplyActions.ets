@@ -347,7 +347,7 @@ export struct DesktopReplyActions {
       }
       if (this.clock() !== '') {
         Text(this.clock()).key('desktopReplyTime-' + this.messageId)
-          .fontSize(12).fontColor($r('sys.color.font_tertiary')).margin({ left: 4 })
+          .fontSize(12).fontColor($r('sys.color.font_tertiary')).margin({ left: 8 })
       }
     }.width('100%').constraintSize({ maxWidth: this.contentMaxWidth })
       .onHover((hovered: boolean): void => {

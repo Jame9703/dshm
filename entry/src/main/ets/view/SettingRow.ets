@@ -540,19 +540,16 @@ export struct SettingRow {
               .padding({ left: 6, right: 6, top: 1, bottom: 1 })
               .borderRadius(Radius.S)
               .backgroundColor($r('sys.color.background_primary'))
-          } else {
-            Text($r('app.string.badge_default'))
-              .fontSize(Fs.CAPTION)
-              .fontColor($r('sys.color.font_tertiary'))
-              .padding({ left: 6, right: 6, top: 1, bottom: 1 })
-              .borderRadius(Radius.S)
-              .backgroundColor($r('sys.color.background_primary'))
           }
+          // 「默认」徽标不再渲染：WebUI 的设置行只在用户覆盖过时给一个 Tag（fields.module.css 的
+          // .badges），未覆盖的行头上什么都没有。每行挂一个灰药丸会把标题挤窄，也和「这里可以改」的语义相反。
         }
         .width('100%')
 
+        // 说明文字的行高取 WebUI 的 `.desc { 12/18 }`（FontSizeRow.module.css:46-51）；不写行高时
+        // 多行说明会按西文默认比例挤在一起。
         Text(this.hintOf(this.item))
-          .fontSize(Fs.CAPTION)
+          .fontSize(Fs.CAPTION).lineHeight(18)
           .fontColor($r('sys.color.font_tertiary'))
           .width('100%')
 
@@ -560,7 +557,7 @@ export struct SettingRow {
         // 不提示就是骗用户「已经生效了」。
         if (!this.item.appliesLive) {
           Text($r('app.string.settings_restart_host_hint'))
-            .fontSize(Fs.CAPTION)
+            .fontSize(Fs.CAPTION).lineHeight(18)
             .fontColor($r('sys.color.warning'))
             .width('100%')
         }
@@ -571,7 +568,7 @@ export struct SettingRow {
         // 把后者写成前者会误导用户去 Host 上找权限开关。
         if (this.item.readOnly) {
           Text(this.readOnlyReasonText())
-            .fontSize(Fs.CAPTION)
+            .fontSize(Fs.CAPTION).lineHeight(18)
             .fontColor($r('sys.color.font_tertiary'))
             .width('100%')
         }

@@ -27,6 +27,10 @@
       "value": "#F4F5F6"
     },
     {
+      "name": "composer_selector_fill",
+      "value": "#F5F6F7"
+    },
+    {
       "name": "workspace_selection",
       "value": "#ECEEF0"
     },
