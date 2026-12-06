@@ -482,7 +482,7 @@ export struct SettingRow {
         .accessibilityDescription(this.busySendLabel(this.busySendValue()))
         .enabled(this.item.hostWritable && !this.item.readOnly && this.busySendChoices().length > 0)
         .bindMenu(this.BusySendMenu, desktopMenuOptions(Placement.BottomRight))
-    }.key('desktopBusySendPreference').width('100%').padding({ top: 16, bottom: 16 })
+    }.key('desktopBusySendPreference').width('100%').padding({ top: 12, bottom: 12 })
       .borderWidth({ bottom: this.divider ? 0.5 : 0 }).borderColor($r('sys.color.comp_divider'))
   }
 
@@ -515,7 +515,7 @@ export struct SettingRow {
   @Builder
   private GeneralSetting() {
     Row({ space: Sp.M }) {
-      Column({ space: 2 }) {
+      Column({ space: 6 }) {
         Row({ space: Sp.XS }) {
           Text(this.labelOf(this.item))
             .fontSize(Fs.SECONDARY)
@@ -644,7 +644,7 @@ export struct SettingRow {
       }
     }
     .width('100%')
-    .padding({ top: 16, bottom: 16 })
+    .padding({ top: 12, bottom: 12 })
     .border({ width: { bottom: this.divider ? 0.5 : 0 }, color: $r('sys.color.comp_divider') })
     .accessibilityText(this.accessibilityLabel())
   }
