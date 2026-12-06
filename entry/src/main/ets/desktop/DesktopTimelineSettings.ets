@@ -263,7 +263,7 @@ export struct DesktopTimelineSettings {
   private Prompts() {
     Row({ space: 8 }) {
       Text(this.level < 0 ? $r('app.string.desktop_timeline_global_prompt') : $r('app.string.desktop_timeline_level_prompt'))
-        .fontSize(15).fontWeight(FontWeight.Medium).layoutWeight(1)
+        .fontSize(14).lineHeight(22).fontWeight(FontWeight.Medium).layoutWeight(1)
       Button($r('app.string.desktop_timeline_reset_prompt'), { buttonStyle: ButtonStyleMode.TEXTUAL }).enabled(this.canEdit())
         .onClick((): void => { this.setSelectedPrompt(this.level < 0 ? TIMELINE_DEFAULT_SUMMARY : ''); })
     }.width('100%')
@@ -273,7 +273,7 @@ export struct DesktopTimelineSettings {
     Text($r('app.string.desktop_timeline_count', this.selectedPrompt().length, TIMELINE_PROMPT_LIMIT))
       .fontSize(12).fontColor($r('sys.color.font_secondary')).width('100%').textAlign(TextAlign.End)
     Row({ space: 8 }) {
-      Text($r('app.string.desktop_timeline_task_prompt')).fontSize(15).fontWeight(FontWeight.Medium).layoutWeight(1)
+      Text($r('app.string.desktop_timeline_task_prompt')).fontSize(14).lineHeight(22).fontWeight(FontWeight.Medium).layoutWeight(1)
       Button($r('app.string.desktop_timeline_reset_prompt'), { buttonStyle: ButtonStyleMode.TEXTUAL }).enabled(this.canEdit())
         .onClick((): void => { this.stage('taskPrompt', TIMELINE_DEFAULT_TASK); })
     }.width('100%')

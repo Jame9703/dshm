@@ -78,7 +78,7 @@ export struct DesktopPluginMaintenanceDialog {
     Column({ space: 14 }) {
       Text($r('app.string.desktop_plugin_maintenance_update'))
         .fontSize(18).lineHeight(26).fontWeight(600).width('100%')
-      Text(this.model.title).width('100%').fontSize(15)
+      Text(this.model.title).width('100%').fontSize(14).lineHeight(22)
       Text(this.model.fromVersion + ' → ' + this.model.toVersion)
         .width('100%').fontSize(14).lineHeight(22).fontColor($r('sys.color.font_secondary'))
       if (this.model.catalog !== undefined) {

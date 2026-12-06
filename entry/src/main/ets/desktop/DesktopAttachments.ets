@@ -422,7 +422,7 @@ export struct DesktopAttachmentViewer {
   build() {
     Column({ space: 12 }) {
       Row({ space: 6 }) {
-        Text(this.attachment?.name ?? $r('app.string.desktop_image_view_original')).key('desktopImageViewerTitle').fontSize(17)
+        Text(this.attachment?.name ?? $r('app.string.desktop_image_view_original')).key('desktopImageViewerTitle').fontSize(16)
           .fontWeight(FontWeight.Medium).layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         Button('−', { buttonStyle: ButtonStyleMode.TEXTUAL }).width(34).height(34).padding(0).fontSize(18)
           .key('desktopImageZoomOut').accessibilityText($r('app.string.desktop_image_zoom_out')).enabled((!!this.attachment?.draftImageSource || this.picture !== undefined) && this.zoom > 1)

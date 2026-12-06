@@ -972,7 +972,7 @@ export struct DesktopPluginSettings {
   private WebCard() {
     Column({ space: 12 }) {
       if (!this.scope) {
-        Text($r('app.string.desktop_plugin_settings_web_title')).fontSize(17).fontWeight(FontWeight.Medium).width('100%')
+        Text($r('app.string.desktop_plugin_settings_web_title')).fontSize(16).lineHeight(24).fontWeight(FontWeight.Medium).width('100%')
       }
       this.Provider('search', SEARCH, $r('app.string.desktop_plugin_settings_web_search_provider'))
       if (this.field(WEB_SETTINGS, SEARCH) === WEB_SEARCH_API && this.document(WEB_API_SETTINGS) !== undefined) {
@@ -1003,7 +1003,7 @@ export struct DesktopPluginSettings {
   private ShellCard(namespace: string) {
     Column({ space: 12 }) {
       if (!this.scope) {
-        Text($r('app.string.desktop_shell_settings_title')).fontSize(17).fontWeight(FontWeight.Medium).width('100%')
+        Text($r('app.string.desktop_shell_settings_title')).fontSize(16).lineHeight(24).fontWeight(FontWeight.Medium).width('100%')
       }
       this.Field(namespace, 'timeoutMs', $r('app.string.desktop_shell_settings_timeout'), true,
         $r('app.string.desktop_shell_settings_timeout_hint'))
@@ -1017,7 +1017,7 @@ export struct DesktopPluginSettings {
   @Builder
   private SubagentModels() {
     Column({ space: 10 }) {
-      Text($r('app.string.desktop_plugin_settings_model_selection')).fontSize(15).lineHeight(22).fontWeight(600)
+      Text($r('app.string.desktop_plugin_settings_model_selection')).fontSize(14).lineHeight(22).fontWeight(600)
       Row({ space: 12 }) {
         Text($r('app.string.desktop_plugin_settings_allow_subagent_model')).fontSize(14).layoutWeight(1)
         Toggle({ type: ToggleType.Switch, isOn: this.subagentAuthorization().enabled })
@@ -1105,10 +1105,10 @@ export struct DesktopPluginSettings {
   private SubagentCard() {
     Column({ space: 12 }) {
       if (!this.scope) {
-        Text($r('app.string.desktop_plugin_settings_subagent_title')).fontSize(17).fontWeight(FontWeight.Medium)
+        Text($r('app.string.desktop_plugin_settings_subagent_title')).fontSize(16).fontWeight(FontWeight.Medium)
       }
       if (this.document(SUBAGENT_SETTINGS) !== undefined) {
-        Text($r('app.string.desktop_plugin_settings_run_limits')).fontSize(15).lineHeight(22).fontWeight(600)
+        Text($r('app.string.desktop_plugin_settings_run_limits')).fontSize(14).lineHeight(22).fontWeight(600)
         Flex({ direction: this.subagentLimitsSideBySide() ? FlexDirection.Row : FlexDirection.Column,
           alignItems: ItemAlign.Start }) {
           Column() {
@@ -1212,7 +1212,7 @@ export struct DesktopPluginSettings {
   private WorktreeCard() {
     Column({ space: 10 }) {
       Row({ space: 10 }) {
-        Text($r('app.string.desktop_worktree_retain_on_archive')).fontSize(15).layoutWeight(1)
+        Text($r('app.string.desktop_worktree_retain_on_archive')).fontSize(14).lineHeight(22).layoutWeight(1)
         Toggle({ type: ToggleType.Switch, isOn: this.retainOnArchive() })
           .key(DESKTOP_WORKTREE_RETAIN_INPUT_ID).id(DESKTOP_WORKTREE_RETAIN_INPUT_ID)
           .enabled(this.canEdit()).accessibilityText($r('app.string.desktop_worktree_retain_on_archive'))
@@ -1260,7 +1260,7 @@ export struct DesktopPluginSettings {
       if (this.document(AGENT_LOOP_SETTINGS) !== undefined) {
         Column({ space: 12 }) {
           if (!this.scope) {
-            Text($r('app.string.desktop_plugin_settings_agent_loop')).fontSize(17).fontWeight(FontWeight.Medium)
+            Text($r('app.string.desktop_plugin_settings_agent_loop')).fontSize(16).lineHeight(24).fontWeight(FontWeight.Medium)
               .width('100%')
           }
           this.Field(AGENT_LOOP_SETTINGS, 'maxParallelToolCalls',

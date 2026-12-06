@@ -343,7 +343,7 @@ export struct AboutPanel {
         // 顶栏：标题 + 关闭
         Row() {
           Text($r('app.string.desktop_about_title'))
-            .fontSize(17)  // token-exempt: 关于页紧随官方信息面板的排版密度，无对应 token（颜色无 token 体系）
+            .fontSize(16).lineHeight(24)  // token-exempt: 关于页紧随官方信息面板的排版密度，无对应 token（颜色无 token 体系）
             .fontWeight(FontWeight.Bold)
             .fontColor('#FF1A1A1A')  // token-exempt: 关于面板固定浅色（与 Web 白底统一，不跟系统深浅）
             .layoutWeight(1)

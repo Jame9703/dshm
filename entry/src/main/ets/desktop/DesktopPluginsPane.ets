@@ -3039,7 +3039,7 @@ export struct DesktopPluginsPane {
           Row({ space: 12 }) {
             Image(this.basicArtwork(scope)).width(36).height(36).supportSvg2(true).draggable(false).accessibilityLevel('no')
             Column({ space: 4 }) {
-              Text(this.basicTitle(scope)).fontSize(15).fontWeight(FontWeight.Medium)
+              Text(this.basicTitle(scope)).fontSize(14).fontWeight(FontWeight.Medium)
               Text(this.basicSummary(scope)).fontSize(13).fontColor($r('sys.color.font_secondary'))
             }.layoutWeight(1).alignItems(HorizontalAlign.Start)
             Image($r('app.media.dsh_browser_chevron_right_outline')).width(16).height(16)
@@ -4115,7 +4115,7 @@ export struct DesktopPluginsPane {
               { buttonStyle: ButtonStyleMode.TEXTUAL })
               .key(this.marketEntryId(getString(entry, 'name') ?? ''))
               .id(this.marketEntryId(getString(entry, 'name') ?? ''))
-              .fontSize(15).padding(0).margin({ right: 6 })
+              .fontSize(14).padding(0).margin({ right: 6 })
               .onClick((): void => { this.openMarketDetail(entry); })
               .onKeyEvent((event: KeyEvent): boolean =>
                 this.activateOnEnter(event, (): void => { this.openMarketDetail(entry); }))

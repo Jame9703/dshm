@@ -19,7 +19,7 @@ export struct DesktopTimelineTaskMetrics {
             buttonKey: 'desktopTimelineTaskWeightHelp', popupKey: 'desktopTimelineTaskWeightPopup' })
         }
       }.height(24)
-      Text(value).fontSize(15).fontWeight(FontWeight.Medium).key(id)
+      Text(value).fontSize(14).fontWeight(FontWeight.Medium).key(id)
     }.padding({ left: 10, right: 10, top: 6, bottom: 8 }).alignItems(HorizontalAlign.Start)
       .borderRadius(8).constraintSize({ minWidth: 92 }).margin({ right: 6, bottom: 6 })
       .backgroundColor($r('app.color.workspace_panel'))

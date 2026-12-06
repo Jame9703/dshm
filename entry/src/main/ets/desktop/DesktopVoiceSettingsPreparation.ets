@@ -240,7 +240,7 @@ export struct DesktopVoiceSettingsPreparation {
 
   build() {
     Column({ space: 7 }) {
-      Text(this.provider?.name ?? '').fontSize(15).fontWeight(FontWeight.Medium)
+      Text(this.provider?.name ?? '').fontSize(14).fontWeight(FontWeight.Medium)
       if (this.phase() === 'unprepared' && this.provider !== undefined && this.provider.estimate !== undefined) {
         this.Estimates(this.provider)
       }

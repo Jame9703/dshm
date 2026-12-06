@@ -295,7 +295,7 @@ export struct DesktopProcessPane {
         Image($r('app.media.dsh_timeline_icon')).width(14).height(14).supportSvg2(true).accessibilityLevel('no')
         Text(receipt.title).fontSize(13).fontWeight(FontWeight.Medium).maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
-        Text(this.progressChange(receipt.before, receipt.after)).fontSize(15).fontWeight(FontWeight.Medium)
+        Text(this.progressChange(receipt.before, receipt.after)).fontSize(14).fontWeight(FontWeight.Medium)
       }.width('100%').padding({ left: 8, right: 8, top: 6 })
       Row({ space: 8 }) {
         Text(receipt.branch).fontSize(11).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })

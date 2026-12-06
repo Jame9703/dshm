@@ -742,7 +742,7 @@ export struct DesktopSchedulePane {
     ForEach(this.deliveries, (record: Object) => {
       Row({ space: 10 }) {
         Column({ space: 4 }) {
-          Text(formatTime(getString(record, 'deliveredAt') ?? '')).fontSize(15)
+          Text(formatTime(getString(record, 'deliveredAt') ?? '')).fontSize(14)
           if (getString(record, 'prompt')) {
             Text(getString(record, 'prompt')).fontSize(13).fontColor($r('sys.color.font_secondary'))
           }
@@ -767,7 +767,7 @@ export struct DesktopSchedulePane {
     Row({ space: 7 }) {
       Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
         Column({ space: 5 }) {
-          Text(getString(row, 'title') || getString(row, 'prompt') || '').width('100%').fontSize(15)
+          Text(getString(row, 'title') || getString(row, 'prompt') || '').width('100%').fontSize(14)
             .fontWeight(FontWeight.Medium).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
           Text(getString(row, 'prompt') ?? '').width('100%').fontSize(12).maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor($r('sys.color.font_secondary'))

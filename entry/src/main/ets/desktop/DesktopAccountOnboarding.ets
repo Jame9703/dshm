@@ -231,7 +231,7 @@ export struct DesktopAccountOnboarding {
         }.width('100%')
         Text(card.title).width('100%').fontSize(20).lineHeight(28).fontWeight(FontWeight.Medium)
           .fontColor($r('sys.color.font_primary'))
-        Text(card.description).width('100%').fontSize(15).lineHeight(21)
+        Text(card.description).width('100%').fontSize(14).lineHeight(21)
           .fontColor($r('sys.color.font_tertiary'))
       }.width('100%').padding(this.wide() ? 27 : 16).alignItems(HorizontalAlign.Start)
     }.key(card.key).id(card.key).width(width).constraintSize({ minHeight: this.wide() ? 176 : 116 })
@@ -294,14 +294,14 @@ export struct DesktopAccountOnboarding {
         Row({ space: 10 }) {
           Image($r('app.media.dsh_account_onboarding_back')).width(17).height(14).supportSvg2(true)
             .fillColor($r('sys.color.font_secondary')).accessibilityLevel('no')
-          Text($r('app.string.desktop_account_onboarding_back')).fontSize(15).fontColor($r('sys.color.font_secondary'))
+          Text($r('app.string.desktop_account_onboarding_back')).fontSize(14).fontColor($r('sys.color.font_secondary'))
         }
       }.key('desktopAccountOnboardingBack').height(40).borderRadius(8).enabled(!this.finishing)
       .accessibilityText($r('app.string.desktop_account_onboarding_back')).onClick(this.onBack)
       Blank()
       Button($r('app.string.desktop_account_onboarding_skip'),
         { type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL })
-        .key('desktopAccountOnboardingSkip').height(40).borderRadius(8).fontSize(15)
+        .key('desktopAccountOnboardingSkip').height(40).borderRadius(8).fontSize(14)
         .fontColor($r('sys.color.font_secondary')).enabled(!this.finishing).onClick(this.onSkip)
     }.width('100%').height(52).constraintSize({ maxWidth: 1210 }).padding({ left: 16, right: 16 })
   }

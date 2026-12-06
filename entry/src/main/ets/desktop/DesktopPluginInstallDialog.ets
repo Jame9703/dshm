@@ -217,7 +217,7 @@ export struct DesktopPluginInstallDialog {
   @Builder
   private Identity() {
     Column({ space: 6 }) {
-      Text(this.installer.name || this.installer.spec).fontSize(17).fontWeight(FontWeight.Medium)
+      Text(this.installer.name || this.installer.spec).fontSize(16).fontWeight(FontWeight.Medium)
         .key('desktopPluginInstallName').copyOption(CopyOptions.InApp)
       if (this.installer.version) {
         Text(this.installer.version).key('desktopPluginInstallVersion').fontSize(13).fontColor($r('sys.color.font_secondary'))
@@ -257,7 +257,7 @@ export struct DesktopPluginInstallDialog {
   private Status() {
     Row({ space: 8 }) {
       if (this.installer.busy() && this.installer.phase !== 'unconfirmed') { LoadingProgress().width(16).height(16) }
-      Text(this.phaseTitle()).key('desktopPluginInstallPhase').fontSize(15).fontWeight(FontWeight.Medium)
+      Text(this.phaseTitle()).key('desktopPluginInstallPhase').fontSize(14).fontWeight(FontWeight.Medium)
     }
     if (this.installer.bundled) {
       Text($r('app.string.desktop_plugin_install_bundled_description')).key('desktopPluginInstallBundled')

@@ -296,7 +296,7 @@ export struct DesktopApprovalCard {
       Scroll() {
         Column({ space: 16 }) {
           Text($r('app.string.desktop_cua_approval_risk_title')).key('desktopCuaApprovalRiskTitle')
-            .width('100%').fontSize(15).lineHeight(24)
+            .width('100%').fontSize(14).lineHeight(24)
             .fontWeight(FontWeight.Medium).fontColor($r('sys.color.font_primary'))
           ForEach(this.riskParagraphs(), (paragraph: ApprovalRiskParagraph, index: number): void => {
             Column({ space: 16 }) {
@@ -382,7 +382,7 @@ export struct DesktopApprovalCard {
         }
         Row({ space: 8 }) {
           Text(this.reason || $r('app.string.desktop_approval_tool', this.tool))
-            .key('desktopApprovalReason').layoutWeight(1).fontSize(15).lineHeight(24).fontWeight(FontWeight.Medium)
+            .key('desktopApprovalReason').layoutWeight(1).fontSize(14).lineHeight(24).fontWeight(FontWeight.Medium)
             .fontColor($r('sys.color.font_primary')).copyOption(CopyOptions.InApp)
           if (this.application?.warns) { this.RiskTrigger() }
         }.width('100%').alignItems(VerticalAlign.Top)

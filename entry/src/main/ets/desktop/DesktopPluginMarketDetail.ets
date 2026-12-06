@@ -347,13 +347,13 @@ export struct DesktopPluginMarketDetail {
         MarkdownRenderer({ text: this.markdown }).key('desktopPluginMarketDetailMarkdown')
       }
       if (marketVersions(this.entry).length > 0) {
-        Text($r('app.string.desktop_plugin_market_detail_versions')).fontSize(17).fontWeight(FontWeight.Medium)
+        Text($r('app.string.desktop_plugin_market_detail_versions')).fontSize(16).fontWeight(FontWeight.Medium)
         ForEach(marketVersions(this.entry), (row: DesktopMarketDetailVersion): void => {
           this.Version(row)
         }, (row: DesktopMarketDetailVersion): string =>
           `${row.version}:${row.spec}:${row.registry}:${row.compatible}:${row.exempted}:${row.runtime}:${row.requiredRuntime}:${row.update}`)
       }
-      Text($r('app.string.desktop_plugin_source_title')).fontSize(17).fontWeight(FontWeight.Medium)
+      Text($r('app.string.desktop_plugin_source_title')).fontSize(16).fontWeight(FontWeight.Medium)
       this.Fact($r('app.string.desktop_plugin_market_detail_author'), getString(this.entry, 'author') ?? '')
       this.Fact($r('app.string.desktop_plugin_market_detail_homepage'), getString(this.entry, 'homepage') ?? '', true)
       this.Fact($r('app.string.desktop_plugin_market_detail_source_code'),

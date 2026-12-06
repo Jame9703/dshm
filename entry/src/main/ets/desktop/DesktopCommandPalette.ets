@@ -94,7 +94,7 @@ export struct DesktopCommandPalette {
     Column({ space: 4 }) {
       if (this.riskPreset) {
         Text(this.riskPreset === 'auto' ? $r('app.string.desktop_permission_auto_title') :
-          $r('app.string.desktop_permission_full_title')).fontSize(15).fontWeight(FontWeight.Medium)
+          $r('app.string.desktop_permission_full_title')).fontSize(14).fontWeight(FontWeight.Medium)
         Text(this.riskPreset === 'auto' ? $r('app.string.desktop_permission_auto_risk') :
           $r('app.string.desktop_permission_full_risk')).fontSize(13)
           .fontColor($r('sys.color.font_secondary')).width('100%')

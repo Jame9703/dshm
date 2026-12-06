@@ -258,7 +258,7 @@ export struct DesktopInteractionPane {
             if (review !== undefined) { this.onPlanPreview(review.document); }
           })
       }.width('100%')
-      Text(this.request?.planReview?.document.title ?? '').fontSize(17).fontWeight(FontWeight.Medium)
+      Text(this.request?.planReview?.document.title ?? '').fontSize(16).lineHeight(24).fontWeight(FontWeight.Medium)
         .key('desktopPlanReviewTitle')
         .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
       if (this.request?.planReview?.summary) {

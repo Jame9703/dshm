@@ -117,7 +117,7 @@ export struct DesktopTimelineTransferDialog {
         .key('desktopTimelineTransferChoose').enabled(!this.busy).onClick((): void => { this.choose(); })
       if (this.preview !== undefined) {
         Column({ space: 5 }) {
-          Text(this.preview?.title ?? '').fontSize(15).fontWeight(FontWeight.Medium)
+          Text(this.preview?.title ?? '').fontSize(14).fontWeight(FontWeight.Medium)
           Text(this.name).fontSize(12).fontColor($r('sys.color.font_secondary'))
           Text($r('app.string.desktop_timeline_transfer_preview', this.preview?.tasks ?? 0,
             desktopTimelinePercent(this.preview?.progress ?? 0, this.progressDecimals))).fontSize(13)

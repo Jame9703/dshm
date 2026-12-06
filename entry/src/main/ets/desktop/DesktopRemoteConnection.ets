@@ -84,7 +84,7 @@ export struct DesktopRemoteConnection {
   @Builder
   private Address() {
     Column({ space: 10 }) {
-      Text($r('app.string.desktop_remote_connection_address_title')).fontSize(15).fontWeight(FontWeight.Medium)
+      Text($r('app.string.desktop_remote_connection_address_title')).fontSize(14).fontWeight(FontWeight.Medium)
       if (this.view.phase === 'loading' && !this.view.address) {
         LoadingProgress().width(20).height(20).key('desktopRemoteConnectionLoading')
           .accessibilityText($r('app.string.desktop_remote_connection_loading'))
@@ -135,7 +135,7 @@ export struct DesktopRemoteConnection {
   private Invitation() {
     Column({ space: 10 }) {
       Row({ space: 8 }) {
-        Text($r('app.string.desktop_remote_connection_qr_title')).fontSize(15).fontWeight(FontWeight.Medium).layoutWeight(1)
+        Text($r('app.string.desktop_remote_connection_qr_title')).fontSize(14).lineHeight(22).fontWeight(FontWeight.Medium).layoutWeight(1)
         Button(this.view.hasTicket || this.view.retainDetails || this.view.phase === 'used' ||
           this.view.phase === 'expired' || this.view.phase === 'replaced' ?
           $r('app.string.desktop_remote_connection_regenerate') : $r('app.string.desktop_remote_connection_generate'),
@@ -162,7 +162,7 @@ export struct DesktopRemoteConnection {
   @Builder
   private Pairing() {
     Column({ space: 10 }) {
-      Text($r('app.string.desktop_remote_connection_pairing_title')).fontSize(15).fontWeight(FontWeight.Medium)
+      Text($r('app.string.desktop_remote_connection_pairing_title')).fontSize(14).fontWeight(FontWeight.Medium)
       Text($r('app.string.desktop_remote_connection_pairing_description')).fontSize(13).lineHeight(19)
         .fontColor($r('sys.color.font_secondary'))
       if (this.view.pairing.length > 0) { this.Caution($r('app.string.desktop_remote_connection_pairing_permission')) }
@@ -179,7 +179,7 @@ export struct DesktopRemoteConnection {
           Column({ space: 4 }) {
             Text($r('app.string.desktop_remote_connection_pairing_code')).fontSize(12)
               .fontColor($r('sys.color.font_secondary'))
-            Text(row.code.slice(0, 4) + ' ' + row.code.slice(4)).fontSize(15).fontFamily('monospace')
+            Text(row.code.slice(0, 4) + ' ' + row.code.slice(4)).fontSize(14).fontFamily('monospace')
               .key('desktopRemoteConnectionPairCode-' + row.id)
             Row({ space: 5 }) {
               Text($r('app.string.desktop_remote_connection_pairing_source')).fontSize(12)

@@ -292,7 +292,7 @@ export struct DesktopActionCardPane {
 
   @Builder
   private Summary() {
-    Text(this.card.title).fontSize(15).fontWeight(FontWeight.Medium).width('100%')
+    Text(this.card.title).fontSize(14).lineHeight(22).fontWeight(FontWeight.Medium).width('100%')
     this.Folded(this.card.brief)
   }
 
@@ -373,7 +373,7 @@ export struct DesktopActionCardPane {
     }
     Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
       Column({ space: 4 }) {
-        Text(this.pluginTitle || this.card.title).fontSize(15).fontWeight(FontWeight.Medium).width('100%')
+        Text(this.pluginTitle || this.card.title).fontSize(14).lineHeight(22).fontWeight(FontWeight.Medium).width('100%')
         if (this.pluginDescription) { Text(this.pluginDescription).fontSize(13).width('100%') }
         if (!this.lookup || this.lookup === 'loading') { LoadingProgress().width(18).height(18) }
       }.width('100%').alignItems(HorizontalAlign.Start)

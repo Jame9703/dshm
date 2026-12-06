@@ -221,7 +221,7 @@ export struct DesktopPluginBundleComponents {
   build() {
     Column({ space: 8 }) {
       Row({ space: 8 }) {
-        Text($r('app.string.desktop_plugin_component_search_title')).fontSize(17).fontWeight(FontWeight.Medium)
+        Text($r('app.string.desktop_plugin_component_search_title')).fontSize(16).fontWeight(FontWeight.Medium)
         if (this.rows.length > 0) {
           Text(this.partsSummary()).key('desktopPluginComponentCounts').fontSize(12).fontColor($r('sys.color.font_tertiary'))
             .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).textAlign(TextAlign.End)

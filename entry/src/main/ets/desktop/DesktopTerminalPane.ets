@@ -855,7 +855,7 @@ export struct DesktopTerminalPane {
   @Builder
   private TerminalLinkDialog(request: TerminalLinkPress) {
     Column({ space: 12 }) {
-      Text($r('app.string.desktop_terminal_link_title')).fontSize(17).fontWeight(FontWeight.Medium)
+      Text($r('app.string.desktop_terminal_link_title')).fontSize(16).lineHeight(24).fontWeight(FontWeight.Medium)
         .fontColor($r('sys.color.font_primary')).width('100%')
       Text($r('app.string.desktop_terminal_link_warning')).fontSize(14).lineHeight(22)
         .fontColor($r('sys.color.font_secondary')).width('100%')

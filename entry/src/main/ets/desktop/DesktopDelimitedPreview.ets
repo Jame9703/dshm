@@ -802,7 +802,7 @@ export struct DesktopDelimitedPreview {
           .onBlur((): void => { this.clearModifiers(); })
           .onKeyPreIme((event: KeyEvent): boolean => this.gridKey(event))
         if (this.sheet === undefined) {
-          Text('fx').fontStyle(FontStyle.Italic).fontSize(15).width(32).textAlign(TextAlign.Center)
+          Text('fx').fontStyle(FontStyle.Italic).fontSize(14).width(32).textAlign(TextAlign.Center)
             .fontColor($r('sys.color.font_secondary'))
         } else {
           Image($r('app.media.dsh_spreadsheet_fx')).width(18).height(18).supportSvg2(true)
