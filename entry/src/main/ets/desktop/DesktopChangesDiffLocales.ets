@@ -10,6 +10,7 @@ export interface DesktopChangesDiffCopy {
   deleted: string;
   unchanged: string;
   coarse: string;
+  truncated: string;
 }
 
 const ZH: DesktopChangesDiffCopy = {
@@ -22,7 +23,8 @@ const ZH: DesktopChangesDiffCopy = {
   created: '本轮新建的文件',
   deleted: '本轮删除的文件',
   unchanged: '两侧内容相同',
-  coarse: '逐行对比超时，按整个文件替换显示'
+  coarse: '逐行对比超时，按整个文件替换显示',
+  truncated: '改动过大，只显示前 5000 行'
 };
 
 const EN: DesktopChangesDiffCopy = {
@@ -35,7 +37,8 @@ const EN: DesktopChangesDiffCopy = {
   created: 'Created in this turn',
   deleted: 'Deleted in this turn',
   unchanged: 'Both sides hold the same lines',
-  coarse: 'Line comparison timed out; shown as a whole-file replacement'
+  coarse: 'Line comparison timed out; shown as a whole-file replacement',
+  truncated: 'Large change; only the first 5000 lines are shown'
 };
 
 const JA: DesktopChangesDiffCopy = {
@@ -43,6 +46,7 @@ const JA: DesktopChangesDiffCopy = {
   missing: 'このターンの変更内容は利用できなくなりました',
   error: '変更を読み取れませんでした',
   retry: '再試行',
+  truncated: '変更が大きいため、先頭の 5000 行のみ表示しています',
   binary: 'バイナリファイルのため、変更を表示できません',
   oversized: 'ファイルが大きすぎるため、変更を表示できません',
   created: 'このターンで作成',
@@ -56,6 +60,7 @@ const ES: DesktopChangesDiffCopy = {
   missing: 'El contenido de los cambios de este turno ya no está disponible.',
   error: 'No se pudieron leer los cambios.',
   retry: 'Reintentar',
+  truncated: 'Cambio grande; solo se muestran las primeras 5000 líneas',
   binary: 'Archivo binario; los cambios no se pueden mostrar',
   oversized: 'Archivo demasiado grande; los cambios no se pueden mostrar',
   created: 'Creado en este turno',
@@ -69,6 +74,7 @@ const FR: DesktopChangesDiffCopy = {
   missing: "Le contenu des modifications de ce tour n'est plus disponible",
   error: 'Impossible de lire les modifications',
   retry: 'Réessayer',
+  truncated: 'Modification volumineuse ; seules les 5000 premières lignes sont affichées',
   binary: 'Fichier binaire ; les modifications ne peuvent pas être affichées',
   oversized: 'Fichier trop volumineux ; les modifications ne peuvent pas être affichées',
   created: 'Créé à ce tour',
@@ -82,6 +88,7 @@ const DE: DesktopChangesDiffCopy = {
   missing: 'Der Inhalt der Änderungen dieser Runde ist nicht mehr verfügbar',
   error: 'Die Änderungen konnten nicht gelesen werden',
   retry: 'Erneut versuchen',
+  truncated: 'Große Änderung; nur die ersten 5000 Zeilen werden angezeigt',
   binary: 'Binärdatei; Änderungen können nicht angezeigt werden',
   oversized: 'Datei zu groß; Änderungen können nicht angezeigt werden',
   created: 'In dieser Runde erstellt',
@@ -95,6 +102,7 @@ const RU: DesktopChangesDiffCopy = {
   missing: 'Содержимое изменений этого хода больше не доступно.',
   error: 'Не удалось прочитать изменения',
   retry: 'Повторить',
+  truncated: 'Изменение большое; показаны только первые 5000 строк',
   binary: 'Бинарный файл; изменения не могут быть показаны',
   oversized: 'Файл слишком большой; изменения не могут быть показаны',
   created: 'Создано в этом ходу',
@@ -108,6 +116,7 @@ const PT: DesktopChangesDiffCopy = {
   missing: 'O conteúdo das alterações deste turno não está mais disponível',
   error: 'Não foi possível ler as alterações',
   retry: 'Tentar novamente',
+  truncated: 'Alteração grande; apenas as primeiras 5000 linhas são mostradas',
   binary: 'Arquivo binário; as alterações não podem ser mostradas',
   oversized: 'Arquivo muito grande; as alterações não podem ser mostradas',
   created: 'Criado neste turno',

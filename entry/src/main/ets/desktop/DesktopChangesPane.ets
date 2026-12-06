@@ -11,6 +11,8 @@ import { DesktopChangesReviewCopy, desktopChangesReviewCopy, desktopChangesRevie
 import { desktopMenuOptions } from './DesktopMenuOptions';
 
 const REVIEW_TOOL_TIPS: TipsOptions = { appearingTime: 500 };
+/** WebUI 的改动视图渲染上限（FileDiff.tsx 的 MAX_RENDERED_LINES）。 */
+const MAX_RENDERED_DIFF_LINES: number = 5000;
 
 class DiffRows implements IDataSource {
   private rows: DesktopDiffRow[] = [];
@@ -51,6 +53,7 @@ export struct DesktopChangesPane {
   @State private split: boolean = false;
   @State private wrap: boolean = false;
   @State private viewport: number = 300;
+  @State private truncatedCount: number = 0;
   @State private lineWidth: number = 300;
   @State private restored: DesktopChangeTarget | undefined = undefined;
   private loadedKey: string = '';
@@ -249,7 +252,10 @@ export struct DesktopChangesPane {
       longest = Math.max(longest, row.left?.text.length ?? 0, row.right?.text.length ?? 0);
     });
     this.lineWidth = (sideBySide ? 2 : 1) * (longest * 8 + 77);
-    this.rows.reset(rows);
+    // WebUI 的改动视图最多渲染 5000 行，超出给一条截断提示（FileDiff.tsx:14/230）；
+    // 原生此前无限渲染，长 diff 会把列表条目数与测量成本一起推高。
+    this.truncatedCount = rows.length > MAX_RENDERED_DIFF_LINES ? rows.length : 0;
+    this.rows.reset(this.truncatedCount > 0 ? rows.slice(0, MAX_RENDERED_DIFF_LINES) : rows);
   }
 
   private openFile(): void {
@@ -419,6 +425,10 @@ export struct DesktopChangesPane {
       } else {
         if (this.diff?.notice !== undefined) {
           Text(this.diffNotice(this.diff?.notice)).id('desktopReviewDiffNotice')
+            .fontSize(12).fontColor($r('sys.color.font_secondary')).width('100%').padding(8)
+        }
+        if (this.truncatedCount > 0) {
+          Text(this.diffCopy().truncated).id('desktopReviewDiffTruncated')
             .fontSize(12).fontColor($r('sys.color.font_secondary')).width('100%').padding(8)
         }
         if (this.diff?.coarse === true) {
