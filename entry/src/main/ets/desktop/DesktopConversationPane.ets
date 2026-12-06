@@ -3294,13 +3294,13 @@ export struct DesktopConversationPane {
       Row({ space: 7 }) {
         if (this.heroHeadline() !== '') {
           Text(this.heroHeadline())
-            .fontSize(24).lineHeight(32).fontWeight(FontWeight.Medium)
+            .fontSize(26).lineHeight(32).fontWeight(FontWeight.Medium)
             .fontFamily(this.typography.textFamily).fontColor($r('sys.color.font_primary'))
             .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
             .accessibilityText(this.heroHeadline())
         } else {
           Text($r('app.string.desktop_new_session_hero_headline'))
-            .fontSize(24).lineHeight(32).fontWeight(FontWeight.Medium)
+            .fontSize(26).lineHeight(32).fontWeight(FontWeight.Medium)
             .fontFamily(this.typography.textFamily).fontColor($r('sys.color.font_primary'))
             .accessibilityText($r('app.string.desktop_new_session_hero_headline'))
           Text($r('app.string.desktop_new_session_hero_preview'))

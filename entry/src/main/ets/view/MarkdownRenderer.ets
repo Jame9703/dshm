@@ -64,6 +64,13 @@ import hilog from '@ohos.hilog';
 const DOMAIN: number = 0xD5A2;
 const INLINE_CODE_LINE_BREAK: RegExp = new RegExp('\\r\\n?|\\n', 'g');
 const FILE_MENTION_GESTURE: string = 'markdownFileMentionMenu';
+/** 行内字重：ArkUI 的 `fontWeight` 同时接受枚举与数字（600 没有对应枚举）。 */
+type MarkdownTextWeight = FontWeight | number;
+/** 粗体（WebUI `strong`）字重：600，不是 700。 */
+const STRONG_WEIGHT: number = 600;
+/** h4 的 WebUI 规格：14/600/22。 */
+const HEADING4_SIZE: number = 14;
+const HEADING4_LINE_HEIGHT: number = 22;
 
 interface MarkdownMentionMenu {
   serial: number;
@@ -458,7 +465,20 @@ export struct MarkdownRenderer {
     if (level === 2) {
       return Fs.TITLE_M + delta;
     }
+    if (level === 4) {
+      return HEADING4_SIZE;
+    }
     return Fs.TITLE_S + delta;
+  }
+
+  /** 标题字重：h1–h3 保持 700，h4 按 WebUI 降到 600。 */
+  private headingWeight(level: number): MarkdownTextWeight {
+    return level === 4 ? STRONG_WEIGHT : FontWeight.Bold;
+  }
+
+  /** 标题行高：只有 h4 需要固定 22，其余沿用段落既有算法（0 = 沿用）。 */
+  private headingLineHeight(block: MdBlock): number {
+    return block.kind === MdBlockKind.HEADING && block.level === 4 ? HEADING4_LINE_HEIGHT : 0;
   }
 
   private inlineSize(block: MdBlock): number {
@@ -552,7 +572,7 @@ export struct MarkdownRenderer {
   @Builder
   blockView(b: MdBlock, index: string, inQuote: boolean) {
     if (b.kind === MdBlockKind.HEADING) {
-      this.inlineOrMedia(b, FontWeight.Bold, index)
+      this.inlineOrMedia(b, this.headingWeight(b.level), index)
     } else if (b.kind === MdBlockKind.CODE) {
       this.codeBlock(b, index)
     } else if (b.kind === MdBlockKind.LIST_ITEM) {
@@ -603,8 +623,8 @@ export struct MarkdownRenderer {
    * 段落级的行高与宽度在 `Text` 上。这样换行由文字流自己决定，不需要任何布局技巧。
    */
   @Builder
-  inlineText(b: MdBlock, weight: FontWeight, index: string) {
-    this.proseRun(b.spans, weight, this.inlineSize(b), index, TextAlign.Start)
+  inlineText(b: MdBlock, weight: MarkdownTextWeight, index: string) {
+    this.proseRun(b.spans, weight, this.inlineSize(b), index, TextAlign.Start, this.headingLineHeight(b))
   }
 
   private hasMarkdownImages(spans: MdSpan[]): boolean {
@@ -1289,7 +1309,7 @@ export struct MarkdownRenderer {
   }
 
   @Builder
-  private inlineOrMedia(block: MdBlock, weight: FontWeight, index: string) {
+  private inlineOrMedia(block: MdBlock, weight: MarkdownTextWeight, index: string) {
     if (this.hasMarkdownImages(block.spans) || this.hasMath(block.spans)) {
       this.markdownMedia(block.spans, weight, this.inlineSize(block), index, TextAlign.Start)
     } else {
@@ -1298,7 +1318,7 @@ export struct MarkdownRenderer {
   }
 
   @Builder
-  private markdownMedia(spans: MdSpan[], weight: FontWeight, size: number, index: string, alignment: TextAlign,
+  private markdownMedia(spans: MdSpan[], weight: MarkdownTextWeight, size: number, index: string, alignment: TextAlign,
     tableCell: boolean = false) {
     if (spans.length === 1 && spans[0].image !== undefined && this.detailImageLoader === undefined) {
       DesktopMarkdownImage({ image: spans[0].image, href: spans[0].href, nodeKey: 'desktopMarkdownImage-' + index + '-0',
@@ -1318,7 +1338,7 @@ export struct MarkdownRenderer {
   }
 
   @Builder
-  private markdownImageRowWithPreviewLinks(spans: MdSpan[], weight: FontWeight, size: number, index: string,
+  private markdownImageRowWithPreviewLinks(spans: MdSpan[], weight: MarkdownTextWeight, size: number, index: string,
     alignment: TextAlign, generation: number) {
     Stack({ alignContent: Alignment.TopStart }) {
       this.markdownImageRow(spans, weight, size, index, alignment, false)
@@ -1330,7 +1350,7 @@ export struct MarkdownRenderer {
   }
 
   @Builder
-  private markdownMathRowWithPreviewLinks(spans: MdSpan[], weight: FontWeight, size: number, index: string,
+  private markdownMathRowWithPreviewLinks(spans: MdSpan[], weight: MarkdownTextWeight, size: number, index: string,
     alignment: TextAlign, generation: number) {
     Stack({ alignContent: Alignment.TopStart }) {
       this.markdownMediaText(spans, weight, size, index, alignment, false, true)
@@ -1342,7 +1362,7 @@ export struct MarkdownRenderer {
   }
 
   @Builder
-  private markdownImageRow(spans: MdSpan[], weight: FontWeight, size: number, index: string, alignment: TextAlign,
+  private markdownImageRow(spans: MdSpan[], weight: MarkdownTextWeight, size: number, index: string, alignment: TextAlign,
     tableCell: boolean) {
     this.markdownMediaText(spans, weight, size, index, alignment, tableCell)
     ForEach(this.inlineDragAreas?.get(index) ?? [], (area: MarkdownInlineImageArea): void => {
@@ -1364,7 +1384,7 @@ export struct MarkdownRenderer {
   }
 
   @Builder
-  private markdownMediaText(spans: MdSpan[], weight: FontWeight, size: number, index: string, alignment: TextAlign,
+  private markdownMediaText(spans: MdSpan[], weight: MarkdownTextWeight, size: number, index: string, alignment: TextAlign,
     tableCell: boolean, focusLinks: boolean = false) {
     Text(undefined, focusLinks ? this.quoteOptions(index, true) : this.blockTextOptions(index, spans)) {
       ForEach(spans, (span: MdSpan, item: number): void => {
@@ -1723,19 +1743,20 @@ export struct MarkdownRenderer {
   }
 
   @Builder
-  private proseRun(spans: MdSpan[], weight: FontWeight, size: number, index: string, alignment: TextAlign) {
+  private proseRun(spans: MdSpan[], weight: MarkdownTextWeight, size: number, index: string, alignment: TextAlign,
+    lineHeight: number = 0) {
     if (this.canFocusPreviewLinks(spans)) {
-      this.proseRunWithPreviewLinks(spans, weight, size, index, alignment, this.previewLinkGeneration)
+      this.proseRunWithPreviewLinks(spans, weight, size, index, alignment, this.previewLinkGeneration, lineHeight)
     } else {
-      this.proseRunText(spans, weight, size, index, alignment)
+      this.proseRunText(spans, weight, size, index, alignment, lineHeight)
     }
   }
 
   @Builder
-  private proseRunWithPreviewLinks(spans: MdSpan[], weight: FontWeight, size: number, index: string,
-    alignment: TextAlign, generation: number) {
+  private proseRunWithPreviewLinks(spans: MdSpan[], weight: MarkdownTextWeight, size: number, index: string,
+    alignment: TextAlign, generation: number, lineHeight: number = 0) {
     Stack({ alignContent: Alignment.TopStart }) {
-      this.proseRunText(spans, weight, size, index, alignment)
+      this.proseRunText(spans, weight, size, index, alignment, lineHeight)
       this.PreviewLinkTargets(index, generation)
     }.width('100%')
       .onAppear((): void => { this.schedulePreviewLinkLayout(spans, index, generation); })
@@ -1744,12 +1765,13 @@ export struct MarkdownRenderer {
   }
 
   @Builder
-  private proseRunText(spans: MdSpan[], weight: FontWeight, size: number, index: string, alignment: TextAlign) {
+  private proseRunText(spans: MdSpan[], weight: MarkdownTextWeight, size: number, index: string, alignment: TextAlign,
+    lineHeight: number = 0) {
     Text(undefined, this.canFocusPreviewLinks(spans) ? this.quoteOptions(index, true) : this.blockTextOptions(index, spans)) {
       this.inlineSpans(spans, weight, size, false, index)
     }
     .fontSize(size)
-    .lineHeight(this.typography === undefined ? size * Lh.BODY : size + 10)
+    .lineHeight(lineHeight > 0 ? lineHeight : this.typography === undefined ? size * Lh.BODY : size + 10)
     .width('100%')
     .textAlign(alignment)
     .copyOption(CopyOptions.LocalDevice)
@@ -1764,7 +1786,7 @@ export struct MarkdownRenderer {
   }
 
   @Builder
-  private inlineSpans(spans: MdSpan[], weight: FontWeight, size: number, tableCell: boolean, index: string) {
+  private inlineSpans(spans: MdSpan[], weight: MarkdownTextWeight, size: number, tableCell: boolean, index: string) {
     ForEach(spans, (span: MdSpan, item: number): void => {
       this.inlineSpan(span, weight, size, tableCell, index + '-' + item, this.inlineLink(span))
     }, (span: MdSpan, item: number): string => item + ':' + JSON.stringify(span))
@@ -1782,7 +1804,7 @@ export struct MarkdownRenderer {
   }
 
   @Builder
-  private inlineSpan(span: MdSpan, weight: FontWeight, size: number, tableCell: boolean, key: string, href: string) {
+  private inlineSpan(span: MdSpan, weight: MarkdownTextWeight, size: number, tableCell: boolean, key: string, href: string) {
     if (span.math !== undefined && this.mathAsset(span.math, false) !== undefined) {
       ImageSpan(this.mathAsset(span.math, false)?.picture ?? '')
         .key('desktopMarkdownInlineMath-' + key).size(this.mathSize(span.math, false, size))
@@ -1797,7 +1819,7 @@ export struct MarkdownRenderer {
     } else if (span.footnote !== undefined) {
       Span(span.text).key('desktopMarkdownFootnoteReference-' + key)
         .fontSize(size * 0.8).baselineOffset(LengthMetrics.vp(size * 0.28))
-        .fontWeight(span.bold ? FontWeight.Bold : weight)
+        .fontWeight(span.bold ? STRONG_WEIGHT : weight)
         .fontStyle(span.italic ? FontStyle.Italic : FontStyle.Normal)
         .fontColor(href ? SemanticColor.BRAND : this.bodyColor())
         .fontFamily(this.typography?.textFamily ?? '')
@@ -1811,13 +1833,13 @@ export struct MarkdownRenderer {
   }
 
   @Builder
-  private inlineFileMention(span: MdSpan, weight: FontWeight, size: number, tableCell: boolean, key: string, path: string) {
+  private inlineFileMention(span: MdSpan, weight: MarkdownTextWeight, size: number, tableCell: boolean, key: string, path: string) {
     ImageSpan(desktopMarkdownFileGlyph(path)).key('desktopMarkdownFileGlyph-' + key)
       .size({ width: 14, height: 14 }).margin({ right: 4 }).verticalAlign(ImageSpanAlignment.CENTER)
       .accessibilityLevel('no').onClick((): void => { this.activateMention(span, path); })
     Span(span.text).key('desktopMarkdownFileMention-' + key)
       .fontSize(tableCell ? this.typography?.codeSize ?? 11 : this.typography === undefined ? size : this.typography.codeSize + 1)
-      .fontWeight(span.bold ? FontWeight.Bold : weight)
+      .fontWeight(span.bold ? STRONG_WEIGHT : weight)
       .fontStyle(span.italic ? FontStyle.Italic : FontStyle.Normal)
       .fontColor(SemanticColor.BRAND)
       .fontFamily(this.typography?.codeFamily ?? 'monospace')
@@ -1970,11 +1992,11 @@ export struct MarkdownRenderer {
   }
 
   @Builder
-  private standardSpan(span: MdSpan, weight: FontWeight, size: number, tableCell: boolean, href: string) {
+  private standardSpan(span: MdSpan, weight: MarkdownTextWeight, size: number, tableCell: boolean, href: string) {
     Span(span.text)
       .fontSize(span.code ? (tableCell ? this.typography?.codeSize ?? 11 : this.typography === undefined ?
         size : this.typography.codeSize + 1) : size)
-      .fontWeight(span.bold ? FontWeight.Bold : weight)
+      .fontWeight(span.bold ? STRONG_WEIGHT : weight)
       .fontStyle(span.italic ? FontStyle.Italic : FontStyle.Normal)
       .fontColor(span.code || href.length > 0 ? SemanticColor.BRAND : this.bodyColor())
       .decoration({

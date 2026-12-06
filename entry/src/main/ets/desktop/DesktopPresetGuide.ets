@@ -103,7 +103,7 @@ export struct DesktopPresetGuide {
       Column({ space: 8 }) {
         Row({ space: 16 }) {
           Text(this.presetName).key('desktopPresetGuideTitle').fontSize(20).lineHeight(28)
-            .fontWeight(FontWeight.Bold).fontColor($r('sys.color.font_primary')).layoutWeight(1)
+            .fontWeight(600).fontColor($r('sys.color.font_primary')).layoutWeight(1)
           Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
             Image($r('app.media.dsh_settings_close')).width(18).height(18).supportSvg2(true)
               .draggable(false).accessibilityLevel('no')

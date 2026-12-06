@@ -155,8 +155,10 @@ export struct SidebarShell {
     Column({ space: Sp.XS }) {
       Row({ space: Sp.S }) {
         Text(this.brand)
-          .fontSize(Fs.TITLE_S)
-          .fontWeight(FontWeight.Bold)
+          .fontSize(Fs.TITLE_M)
+          .fontWeight(600)
+          .lineHeight(24)
+          .letterSpacing(0.72)
           .layoutWeight(1)
         // 「收起侧栏」：官方 AppFrame 的这个动作在本仓此前**做不到**（侧栏呈现完全由形态决定）。
         // 单栏不给（那个档位是抽屉，没有"展开的侧栏"这个状态）。
