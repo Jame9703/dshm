@@ -212,7 +212,9 @@ const TAG: string = 'DshDesktopWorkspace';
 const DOCK_HANDLE_WIDTH: number = 7;
 // WebUI 收起后的图标轨道是 56px：24px 图标列 + 两侧 16px 内边距（ui-layout 的 columns.ts SIDEBAR_COLLAPSED）。
 const SIDEBAR_COLLAPSED_WIDTH: number = 56;
-const DOCK_MIN_WIDTH: number = 220;
+// 右侧坞最窄 300px、会话区至少留 400px：ui-layout 的 columns.ts 里 RIGHTBAR_MIN / CENTER_MIN。
+const DOCK_MIN_WIDTH: number = 300;
+const CENTER_MIN_WIDTH: number = 400;
 const DOCK_SPLIT_MIN_WIDTH: number = 540;
 const DOCK_TAB_TITLE_HEIGHT: number = 28;
 const DOCK_TAB_TITLE_MAX_WIDTH: number = 126;
@@ -6450,7 +6452,7 @@ struct DesktopWorkspace {
   }
 
   private dockAvailableWidth(): number {
-    return this.workbenchWidth - (this.sidebarCollapsed ? SIDEBAR_COLLAPSED_WIDTH : this.sidebarWidth) - 275 - DOCK_HANDLE_WIDTH;
+    return this.workbenchWidth - (this.sidebarCollapsed ? SIDEBAR_COLLAPSED_WIDTH : this.sidebarWidth) - CENTER_MIN_WIDTH - DOCK_HANDLE_WIDTH;
   }
 
   /** 右侧坞是否该出现在会话区右侧。panes 可能为空（布局刚重建），此时不能直接取 panes[0]。 */
@@ -10799,7 +10801,8 @@ struct DesktopWorkspace {
         this.resizeSettingsSurface();
         this.openFirstTimelineTree();
         this.sidebarWidth = Math.max(160, Math.min(280, Number(area.width) * 0.48));
-        this.defaultDockWidth = Math.max(DOCK_MIN_WIDTH, Math.min(520, (Number(area.width) - this.sidebarWidth) * 0.46));
+        // 初始宽 0.45 ×（窗口 − 侧栏），对齐 columns.ts 的 RIGHTBAR_DEFAULT_RATIO；上限交给 clampDockWidth 的可用宽度。
+        this.defaultDockWidth = Math.max(DOCK_MIN_WIDTH, (Number(area.width) - this.sidebarWidth) * 0.45);
       })
     }
   }
