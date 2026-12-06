@@ -91,6 +91,8 @@ export interface DesktopNativeDestination {
   mode: string;
   /** WebUI 输入框里的文字；回到原生后落进该会话的草稿库。 */
   draft?: string;
+  /** WebUI 会话列表的滚动位置（0–1）；回到原生后按比例还原。 */
+  scrollRatio?: number;
   terminalShell?: string;
   plugin?: DesktopPluginLocation;
   cordis?: DesktopCordisNativeLocation;
@@ -254,6 +256,8 @@ export function readDesktopNativeDestination(value: string): DesktopNativeDestin
     parentId: getString(raw, 'parentId') ?? '', mode: getString(raw, 'mode') ?? '' };
   const draft = readHandoffDraft(getString(raw, 'draft'));
   if (draft !== undefined) { destination.draft = draft; }
+  const ratio = readHandoffScrollRatio(getNumber(raw, 'scrollRatio'));
+  if (ratio !== undefined) { destination.scrollRatio = ratio; }
   const terminalShell = desktopTerminalShellHint(getString(raw, 'terminalShell'));
   if (terminalShell !== undefined) { destination.terminalShell = terminalShell; }
   const plugin = readPluginLocation(getRecord(raw, 'plugin'));
@@ -282,6 +286,7 @@ export function readDesktopWebContext(value: string, host: string): DesktopWebCo
   const draftFlag = getField(raw, 'hasDraft');
   const hasDraft = typeof draftFlag === 'boolean' ? draftFlag : undefined;
   const draft = readHandoffDraft(getString(raw, 'draft'));
+  const scrollRatio = readHandoffScrollRatio(getNumber(raw, 'scrollRatio'));
   const referenceCount = getNumber(raw, 'draftReferences');
   const draftReferences = referenceCount !== undefined && Number.isSafeInteger(referenceCount) && referenceCount >= 0 ?
     referenceCount : undefined;
@@ -298,6 +303,7 @@ export function readDesktopWebContext(value: string, host: string): DesktopWebCo
     fallback.destination = { host: host, sessionId: '', parentId: '', mode: '', plugin: plugin, cordis: cordis,
       settings: settings || undefined, schedule: schedule, preserveSession: true };
     if (terminalShell !== undefined) { fallback.destination.terminalShell = terminalShell; }
+    if (scrollRatio !== undefined) { fallback.destination.scrollRatio = scrollRatio; }
   }
   const selection = getRecord(raw, 'selection');
   if (selection === undefined) { return fallback; }
@@ -309,6 +315,7 @@ export function readDesktopWebContext(value: string, host: string): DesktopWebCo
   }
   const destination: DesktopNativeDestination = { host: host, sessionId: sessionId, parentId: '', mode: '' };
   if (draft !== undefined) { destination.draft = draft; }
+  if (scrollRatio !== undefined) { destination.scrollRatio = scrollRatio; }
   if (terminalShell !== undefined) { destination.terminalShell = terminalShell; }
   if (child !== undefined) {
     const address = readHandoffSubagent(child, sessionId);
@@ -405,8 +412,24 @@ export function buildDesktopWebContextScript(page: string): string {
     "      }\n" +
     "    }\n" +
     "  } catch (_) {}\n" +
+    "  var scrollRatio;\n" +
+    "  (function () {\n" +
+    "    var best = null, extra = 0;\n" +
+    "    var nodes = document.querySelectorAll('div');\n" +
+    "    for (var i = 0; i < nodes.length; i++) {\n" +
+    "      var el = nodes[i];\n" +
+    "      var style = window.getComputedStyle(el);\n" +
+    "      if (style.overflowY !== 'auto' && style.overflowY !== 'scroll') continue;\n" +
+    "      var room = el.scrollHeight - el.clientHeight;\n" +
+    "      if (room < 200) continue;\n" +
+    "      var rect = el.getBoundingClientRect();\n" +
+    "      if (rect.left < 360 || rect.width < 400 || rect.height < 240) continue;\n" +
+    "      if (room > extra) { extra = room; best = el; }\n" +
+    "    }\n" +
+    "    if (best) scrollRatio = Math.min(1, Math.max(0, best.scrollTop / (best.scrollHeight - best.clientHeight)));\n" +
+    "  })();\n" +
     "  return JSON.stringify({ appearance: document.documentElement.getAttribute('data-ds-theme-source'), " +
-    "hasDraft, draft, draftReferences, selection, plugin, cordis, ancestors, settings, schedule, terminalShell });\n" +
+    "hasDraft, draft, draftReferences, scrollRatio, selection, plugin, cordis, ancestors, settings, schedule, terminalShell });\n" +
     "})()";
 }
 

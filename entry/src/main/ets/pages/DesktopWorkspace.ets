@@ -2979,6 +2979,7 @@ struct DesktopWorkspace {
         const webDraft: DesktopComposerDraft = { text: returned.draft, references: [] };
         this.draftStore().write(returned.host, draftSession, webDraft);
       }
+      if (returned?.scrollRatio !== undefined) { this.webScrollRestoreRatio = returned.scrollRatio; }
       this.restoreWebSelection(selection);
     } else if (this.archivedIds.has(this.sessionId) || (this.selectedSubagent === undefined &&
       !sessions.some((session: SessionListItem): boolean => session.id === this.sessionId))) {
@@ -7935,6 +7936,8 @@ struct DesktopWorkspace {
   /** 会话面板上报的当前滚动锚点：首个可见条目序号与条目总数。 */
   private transcriptAnchorFirst: number = -1;
   private transcriptAnchorCount: number = 0;
+  /** 从 WebUI 带回的滚动比例；喂给会话面板后由它消费并回调清成 -1。 */
+  @State private webScrollRestoreRatio: number = -1;
 
   private async openWeb(leaveExperiment: boolean, action: string = '', session: string = this.sessionId,
     plugin?: DesktopPluginLocation, child?: DesktopSubagentEntry, cordis?: DesktopCordisWebLocation,
@@ -9126,6 +9129,8 @@ struct DesktopWorkspace {
             this.transcriptAnchorFirst = first;
             this.transcriptAnchorCount = count;
           },
+          transcriptRestoreRatio: this.webScrollRestoreRatio,
+          onTranscriptRestored: (): void => { this.webScrollRestoreRatio = -1; },
           sessionSummaries: this.sessionSummaries,
           onSubagent: (entry: DesktopSubagentEntry, parents: DesktopSubagentEntry[]): void => {
             this.openSubagent(entry, parents);

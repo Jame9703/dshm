@@ -304,6 +304,10 @@ export struct DesktopConversationPane {
   onChanges: (target: DesktopChangeTarget) => void = (_target: DesktopChangeTarget): void => {};
   /** 滚动时把「首个可见消息序号 / 消息总数」报给外层，供跨端交接还原滚动位置。 */
   onTranscriptAnchor: (first: number, count: number) => void = (_first: number, _count: number): void => {};
+  /** 从 WebUI 带回来的滚动比例（0–1）；负数表示这次不用还原。 */
+  @Prop @Watch('onTranscriptRestoreRatioChanged') transcriptRestoreRatio: number = -1;
+  /** 还原动作已发起：外层据此把比例清掉，避免同一比例反复触发。 */
+  onTranscriptRestored: () => void = (): void => {};
 
   private readonly scroller: Scroller = new Scroller();
   private readonly reasoningStickyScroll: DesktopReasoningStickyScroll = new DesktopReasoningStickyScroll(TRANSCRIPT_VERTICAL_INSET);
@@ -528,6 +532,8 @@ export struct DesktopConversationPane {
     observeDesktopHoverPointer(this.onHoverPointer);
     this.syncSessionMenuLocale();
     this.onSnapshotChanged();
+    // 比例可能先于本组件就位（页面重建时 @Watch 不会为初始值触发），这里补一次。
+    if (this.transcriptRestoreRatio >= 0) { this.restoreTranscriptRatio(8); }
   }
 
   aboutToDisappear(): void {
@@ -1323,6 +1329,29 @@ export struct DesktopConversationPane {
   }
 
   private historyRowOffset(): number { return (this.startupHistory ?? this.snapshot)?.wasPartialHistory === true ? 1 : 0; }
+
+  private onTranscriptRestoreRatioChanged(): void {
+    if (this.transcriptRestoreRatio < 0) { return; }
+    setTimeout((): void => { this.restoreTranscriptRatio(8); }, 60);
+  }
+
+  /**
+   * 按比例落到相近位置：两端消息粒度不同（WebUI 按 DOM 行、原生按 transcript 块），
+   * 只能把比例换算成条目序号再滚过去；列表还没建好时有限次重试。
+   */
+  private restoreTranscriptRatio(attempts: number): void {
+    const total = this.messageCount;
+    if (total >= 2) {
+      const index = Math.round(Math.min(1, Math.max(0, this.transcriptRestoreRatio)) * (total - 1)) +
+        this.historyRowOffset();
+      this.scroller.scrollToIndex(index, false, ScrollAlign.START);
+      this.onTranscriptRestored();
+      return;
+    }
+    if (attempts > 0) {
+      setTimeout((): void => { this.restoreTranscriptRatio(attempts - 1); }, 120);
+    }
+  }
 
   private preferredTrajectory(session: string): boolean {
     const context = this.getUIContext().getHostContext();
