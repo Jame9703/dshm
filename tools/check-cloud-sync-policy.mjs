@@ -52,7 +52,11 @@ const STORE = 'platform/src/main/ets/sync/SyncStore.ets';
 const PLUGIN_SRC = 'hostcore/plugins/dshm-cloud-sync/src/client.src.js';
 const PLUGIN_LIB = 'hostcore/plugins/dshm-cloud-sync/lib/client.js';
 const UI_FILES = [PANEL, PLUGIN_SRC, PLUGIN_LIB];
-const ALL = [...SHELLS, IMPORT, ENGINE, STATE, ACCOUNT, STORE, ...UI_FILES];
+/* 确认框文案已资源化（2026-12-07 i18n 批次）：正文在 string.json 里，判据必须跟到资源值上，
+   否则源码里只剩 $r(...) 键名，门禁会既误报（缺「取消」/缺返回应用）又失去变异体（改回旧承诺不判红）。 */
+const SHELL_COPIES = ['entry/src/main/resources/base/element/string.json'];
+/* phone 壳尚未资源化：同样是这套文案就以字面量判，见 judgeShell 的键名或字面量兜底。 */
+const ALL = [...SHELLS, IMPORT, ENGINE, STATE, ACCOUNT, STORE, ...UI_FILES, ...SHELL_COPIES];
 
 function judgeShell(rel, src) {
   const out = [];
@@ -64,15 +68,19 @@ function judgeShell(rel, src) {
   }
   const body = src.slice(at, at + 1800);
   if (!/showAlertDialog\s*\(/.test(body)) out.push(`[${tag}] confirmCloudLogin 没有弹确认框`);
-  if (!/'取消'/.test(body)) out.push(`[${tag}] 确认框缺「取消」按钮（用户必须能反悔）`);
-  if (!/'登录'/.test(body)) out.push(`[${tag}] 确认框缺「登录」按钮`);
+  if (!/desktop_common_cancel|['"]取消['"]/.test(body)) out.push(`[${tag}] 确认框缺「取消」按钮（用户必须能反悔）`);
+  if (!/desktop_cloud_login_submit|['"]登录['"]/.test(body)) out.push(`[${tag}] 确认框缺「登录」按钮`);
   /* ⑥ 文案如实：旧承诺与 docs/378 的实际行为矛盾 */
   if (/不会获取头像/.test(body)) {
     out.push(`[${tag}] 确认框仍承诺「不会获取头像、昵称等资料」，与实际 profile 授权矛盾`);
   }
-  /* ① 用户确认后必须如实告知交互式登录及返回应用 */
-  if (!/系统会打开华为账号登录\/授权页面/.test(body) || !/返回本应用/.test(body)) {
+  /* ① 用户确认后必须如实告知交互式登录及返回应用 —— 正文在资源里，由 judgeConfirmCopy 判 */
+  const copyInResources = /desktop_cloud_login_confirm/.test(body);
+  if (!copyInResources && (!/系统会打开华为账号登录/.test(body) || !/返回本应用/.test(body))) {
     out.push(`[${tag}] 确认框没有说明系统登录/授权页及完成后返回应用`);
+  }
+  if (/不会获取头像/.test(body)) {
+    out.push(`[${tag}] 确认框仍承诺「不会获取头像、昵称等资料」，与实际 profile 授权矛盾`);
   }
   if (!/result\.kind === SilentSignInKind\.CANCELED/.test(src)) {
     out.push(`[${tag}] 用户取消华为账号登录后未静默结束`);
@@ -147,7 +155,7 @@ function judgeUi(rel, src) {
   const out = [];
   const tag = rel.split('/').pop();
   /* ④ 三处 UI 都不许再拼 maskedUnionId */
-  if (/subtitle:.*maskedUnionId|hint:.*maskedUnionId|华为账号 \$\{this\.engineState\.maskedUnionId\}/.test(src)) {
+  if (/subtitle:.*maskedUnionId|hint:.*maskedUnionId|华为账号 \$\{this\.engineState\.maskedUnionId\}|account\.label['"]?\s*:[^\n]*maskedUnionId|account\.label',\s*\{\s*label:\s*state\.maskedUnionId/.test(src)) {
     out.push(`[${tag}] 账号显示又退回 ****abcd（脱敏 UnionID）`);
   }
   if (!/accountLabel/.test(src)) {
@@ -208,7 +216,28 @@ function judgeStore(src) {
   return out;
 }
 
+function judgeConfirmCopy(src) {
+  const out = [];
+  const m = /"name":\s*"desktop_cloud_login_confirm",\s*"value":\s*"((?:[^"\\]|\\.)*)"/.exec(src);
+  if (m === null) {
+    out.push('[strings] 找不到 desktop_cloud_login_confirm 的正文');
+    return out;
+  }
+  const copy = m[1];
+  if (/不会获取头像/.test(copy)) {
+    out.push('[strings] 确认框仍承诺「不会获取头像、昵称等资料」，与实际 profile 授权矛盾');
+  }
+  if (!/系统会打开华为账号登录/.test(copy)) {
+    out.push('[strings] 确认框没有说明会打开华为账号登录/授权页面');
+  }
+  if (!/返回本应用/.test(copy)) {
+    out.push('[strings] 确认框没有说明完成后返回本应用');
+  }
+  return out;
+}
+
 function judgeFile(rel, src) {
+  if (SHELL_COPIES.includes(rel)) return judgeConfirmCopy(src);
   if (SHELLS.includes(rel)) return judgeShell(rel, src);
   if (rel === PANEL) return [...judgePanelLogin(src), ...judgeUi(rel, src)];
   if (rel === IMPORT) return judgeImport(src);
@@ -248,14 +277,15 @@ const arms = [
   ['entry 去掉「取消」按钮（用户无法反悔）', SHELLS[0],
     (s) => {
       const at = s.indexOf('private confirmCloudLogin(');
-      return s.slice(0, at) + s.slice(at).replace("value: '取消'", "value: '关闭'");
+      return s.slice(0, at) + s.slice(at).replace("value: $r('app.string.desktop_common_cancel')",
+        "value: $r('app.string.desktop_common_close')");
     }],
   ['ImportRunner 把"拒绝覆盖"改成"覆盖"', IMPORT,
     (s) => s.replace("derive(base, UnitOutcome.FAILED, '本机已有内容不同的会话文件（不覆盖）'",
       "derive(base, UnitOutcome.OK, '覆盖本机文件'")],
-  ['确认框恢复「不获取资料」的旧承诺（说谎）', SHELLS[0],
-    (s) => s.replace('应用还会请求 profile 授权以显示昵称或脱敏手机号/邮箱；',
-      '本应用不会获取头像、昵称等资料；')],
+  ['确认框恢复「不获取资料」的旧承诺（说谎）', SHELL_COPIES[0],
+    (s) => s.replace('应用还会请求资料授权以显示昵称或脱敏手机号',
+      '本应用不会获取头像、昵称等资料')],
   ['原生面板把账号显示退回 ****abcd', PANEL,
     (s) => s.replace('`华为账号 ${this.engineState.accountLabel}`',
       '`华为账号 ${this.engineState.maskedUnionId}`')],
@@ -265,15 +295,15 @@ const arms = [
       return s.slice(0, at) + s.slice(at).replace('this.confirmSignIn();', 'this.signIn();');
     }],
   ['网页插件把账号显示退回 ****abcd', PLUGIN_SRC,
-    (s) => s.replace("'华为账号 ' + (state.accountLabel || '已登录')",
-      "'华为账号 ' + state.maskedUnionId")],
+    (s) => s.replace("hint: t('account.label', { label: state.accountLabel || t('account.signedIn') })",
+      "hint: t('account.label', { label: state.maskedUnionId })")],
   ['HuaweiCloud 越权申请 phone scope', ACCOUNT,
     (s) => s.replace("request.scopes = ['profile'];", "request.scopes = ['profile', 'phone'];")],
   ['华为登录退回静默模式', ACCOUNT,
     (s) => s.replace('request.forceLogin = true;', 'request.forceLogin = false;')],
   ['华为登录删除响应 state 校验', ACCOUNT,
     (s) => s.replace('if (returnedState !== String(request.state)) {', 'if (returnedState === String(request.state)) {')],
-  ['entry 确认框隐去登录页返回路径', SHELLS[0],
+  ['entry 确认框隐去登录页返回路径', SHELL_COPIES[0],
     (s) => s.replace('完成后返回本应用。', '完成后继续。')],
   ['HuaweiCloud 顺手取 authorizationCode', ACCOUNT,
     (s) => s.replace("request.scopes = ['profile'];", "request.scopes = ['profile'];\n    request.permissions = ['serviceauthcode'];")],
