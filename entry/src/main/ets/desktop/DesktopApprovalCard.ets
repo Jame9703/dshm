@@ -24,7 +24,7 @@ export struct DesktopApprovalCard {
   @Prop application?: DesktopApplicationApproval = undefined;
   @Prop applicationDetail: string = '';
   @Prop applicationAllowLabel: string = '';
-  @Prop applicationError: string = '';
+  @Prop applicationError: ResourceStr = '';
   @Prop @Watch('cancelApprovalKey') submitting: boolean = false;
   onDecision: (id: string, allow: boolean) => void = (_id: string, _allow: boolean): void => {};
   onAlways: (id: string) => void = (_id: string): void => {};

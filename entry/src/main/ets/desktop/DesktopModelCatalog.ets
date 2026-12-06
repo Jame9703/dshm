@@ -24,7 +24,7 @@ export interface DesktopModelCatalog {
 
 export interface DesktopModelCatalogResult {
   catalog?: DesktopModelCatalog;
-  problem: string;
+  problem: ResourceStr;
 }
 
 function providerOrder(id: string): number {

@@ -6228,7 +6228,7 @@ struct DesktopWorkspace {
     });
   }
 
-  private showSessionFeedbackNotice(seat: string, problem: string = '', draftVersion: number = -1): void {
+  private showSessionFeedbackNotice(seat: string, problem: ResourceStr = '', draftVersion: number = -1): void {
     const previous = this.sessionFeedbackNotices.find((row: DesktopSessionFeedbackNotice): boolean => row.seat === seat);
     if (previous !== undefined) { this.clearSessionFeedbackNotice(seat, previous.token); }
     const token = ++this.nextSessionFeedbackNotice;

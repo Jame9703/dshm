@@ -254,7 +254,7 @@ export class DesktopHostActions {
         if (!result.ok) { this.modelCatalogRequest = undefined; }
       }
       return result.ok ? { catalog: desktopModelCatalog(result.value), problem: '' } :
-        { problem: result.error?.message || '无法读取模型目录' };
+        { problem: result.error?.message || $r('app.string.desktop_host_model_catalog_failed') }
     });
     this.modelCatalogRequest = request;
     return request;

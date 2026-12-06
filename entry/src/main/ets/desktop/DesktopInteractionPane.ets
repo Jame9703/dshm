@@ -123,7 +123,9 @@ export struct DesktopInteractionPane {
     const request = this.request;
     if (!this.mounted || this.collapsed || request?.kind !== 'question' || request.questionHidden ||
       request.planReview !== undefined || request.applicationApproval !== undefined) { return; }
-    const error = request.questionError?.trim() ?? '';
+    const questionProblem: ResourceStr = request.questionError ?? '';
+    const error = typeof questionProblem === 'string' ? questionProblem.trim() :
+      this.getUIContext().getHostContext()?.resourceManager.getStringSync(questionProblem.id) ?? '';
     const resource = this.validationAnnouncement() ??
       (!error && request.questionReceipt === 'resubmit' ? $r('app.string.desktop_question_receipt_resubmit') : undefined);
     if (resource === undefined && !error) {

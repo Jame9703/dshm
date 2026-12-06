@@ -2,7 +2,7 @@ export interface DesktopSessionFeedbackNotice {
   seat: string;
   token: number;
   draftVersion: number;
-  problem: string;
+  problem: ResourceStr;
   fading: boolean;
 }
 
@@ -12,8 +12,8 @@ export const DESKTOP_FEEDBACK_FADE_MS: number = 1000;
 
 @Component
 export struct DesktopSessionFeedbackToast {
-  problem: string = '';
-  message: string = '';
+  problem: ResourceStr = '';
+  message: ResourceStr = '';
   @Prop @Watch('fade') fading: boolean = false;
   @State private noticeOpacity: number = 1;
 
@@ -23,6 +23,12 @@ export struct DesktopSessionFeedbackToast {
         this.noticeOpacity = 0;
       });
     }
+  }
+
+  private messageText(): string {
+    const message = this.message;
+    return typeof message === 'string' ? message :
+      this.getUIContext().getHostContext()?.resourceManager.getStringSync(message.id) ?? '';
   }
 
   build() {
@@ -35,6 +41,6 @@ export struct DesktopSessionFeedbackToast {
       .padding({ left: 16, right: 16, top: 11, bottom: 11 })
       .borderRadius(12).backgroundColor($r('app.color.workspace_panel')).shadow(ShadowStyle.OUTER_DEFAULT_MD)
       .constraintSize({ maxWidth: 490 }).hitTestBehavior(HitTestMode.None).accessibilityGroup(true)
-      .accessibilityText(this.message).opacity(this.noticeOpacity)
+      .accessibilityText(this.messageText()).opacity(this.noticeOpacity)
   }
 }

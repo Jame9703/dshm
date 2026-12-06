@@ -135,7 +135,7 @@ export struct DesktopDockChatPane {
     const binding = this.binding;
     const id = this.target?.id ?? '';
     const actions = this.actions;
-    if (binding === undefined || !id || actions === undefined) { return '当前会话暂不可操作'; }
+    if (binding === undefined || !id || actions === undefined) { return this.problemText($r('app.string.desktop_dock_chat_unavailable')); }
     const generation = this.generation;
     this.problem = '';
     const problem = await actions.run(id, (session: string): Promise<string> => operation(binding, session));
@@ -159,7 +159,7 @@ export struct DesktopDockChatPane {
       this.snapshot?.sessionId !== id || this.snapshot?.loading !== false || this.exportingLog) { return; }
     const generation = this.generation;
     let issue: string;
-    try { issue = await actions.exportLog(id); } catch (_) { issue = '当前会话暂不可导出'; }
+    try { issue = await actions.exportLog(id); } catch (_) { issue = this.problemText($r('app.string.desktop_dock_chat_export_unavailable')); }
     if (generation === this.generation && this.actions === actions && this.target?.id === id && issue.length > 0) {
       this.problem = issue;
     }
@@ -171,6 +171,10 @@ export struct DesktopDockChatPane {
     if (binding === undefined || !id) { return; }
     const issue = await this.actions?.stop(id, binding.conversation);
     if (this.binding === binding && issue) { this.problem = issue; }
+  }
+
+  private problemText(key: Resource): string {
+    return this.getUIContext().getHostContext()?.resourceManager.getStringSync(key.id) ?? '';
   }
 
   private send(alternate: boolean): void {
@@ -209,7 +213,7 @@ export struct DesktopDockChatPane {
     if (result?.ok === true && absolute.startsWith('/') && desktopReferenceText(absolute, false, true)) {
       this.referenceOffer = { sessionId: id, path: absolute };
     } else {
-      this.problem = '无法添加此文件引用';
+      this.problem = this.problemText($r('app.string.desktop_dock_chat_reference_failed'));
     }
   }
 
@@ -354,11 +358,11 @@ export struct DesktopDockChatPane {
           onExitPlanMode: (id: string): Promise<string> => this.target?.id === id ?
             this.binding?.conversation.exitPlanMode(id) ?? Promise.resolve('') : Promise.resolve(''),
           onTeamMode: (id: string, enabled: boolean): Promise<string> =>
-            this.binding?.conversation.setTeamMode(id, enabled) ?? Promise.resolve('当前会话暂不可操作'),
+            this.binding?.conversation.setTeamMode(id, enabled) ?? Promise.resolve(this.problemText($r('app.string.desktop_dock_chat_unavailable'))),
           onGoalAction: (action: DesktopGoalAction, ref: DesktopGoalRef, objective: string): Promise<string> =>
             this.run((binding, id): Promise<string> => binding.conversation.mutateGoal(id, action, ref, objective)),
           onQueueAction: (session: string, row: string, action: QueueActionBody): Promise<string> =>
-            this.binding?.conversation.updateQueue(session, row, action) ?? Promise.resolve('当前会话暂不可操作'),
+            this.binding?.conversation.updateQueue(session, row, action) ?? Promise.resolve(this.problemText($r('app.string.desktop_dock_chat_unavailable'))),
           onSteerQueue: (): void => { this.run((binding, id): Promise<string> => binding.conversation.steerQueue(id)); },
           onLoadModels: (refresh: boolean): void => { this.binding?.conversation.loadModels(refresh); },
           onModelsSettings: (): void => { this.actions?.openModels(); },
@@ -375,7 +379,7 @@ export struct DesktopDockChatPane {
           onLoadSkills: (): void => { this.binding?.conversation.loadSkills(this.target?.id ?? ''); },
           onCommand: (command: string): Promise<string> => this.run((binding, id): Promise<string> =>
             binding.conversation.runCommandChoice(id, command, (session: string): Promise<string> =>
-              this.actions?.exportLog(session) ?? Promise.resolve('当前会话暂不可导出'))),
+              this.actions?.exportLog(session) ?? Promise.resolve(this.problemText($r('app.string.desktop_dock_chat_export_unavailable'))))),
           onSelectModel: (model: ModelSelection): Promise<string> => this.run((binding, id): Promise<string> => binding.conversation.selectModel(id, model)),
           onPermission: (preset: string): void => { this.run((binding, id): Promise<string> => binding.conversation.selectPermission(id, preset)); },
           onSlashPermission: (preset: string): Promise<string> => this.run((binding, id): Promise<string> => binding.conversation.selectPermission(id, preset)),
@@ -383,7 +387,7 @@ export struct DesktopDockChatPane {
           exportingLog: this.exportingLog,
           onExportLog: (sessionId: string): void => { this.exportLog(sessionId); },
           onSessionFeedback: (id: string): Promise<string> => this.run((binding): Promise<string> =>
-            this.actions?.feedback(id, binding.conversation) ?? Promise.resolve('当前会话暂不可反馈')),
+            this.actions?.feedback(id, binding.conversation) ?? Promise.resolve(this.problemText($r('app.string.desktop_dock_chat_feedback_unavailable')))),
           onWarmFeedback: (id: string): void => { this.binding?.conversation.feedback.ensure(id); },
           onReplyRating: (id: string, messageId: string, rating: DesktopRating): Promise<DesktopRatingFailure> =>
             this.binding !== undefined && this.target?.id === id ?

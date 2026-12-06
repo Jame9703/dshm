@@ -38,11 +38,11 @@ function failureCode(reply: RpcResult): string {
   return reply.ok ? getString(getRecord(reply.value, 'error'), 'code') ?? '' : reply.error?.code ?? '';
 }
 
-function feedbackProblem(reply: RpcResult): string {
+function feedbackProblem(reply: RpcResult): ResourceStr {
   const code = failureCode(reply);
-  if (code === 'version-conflict') { return '这条反馈已在别处改动，已显示最新状态'; }
-  if (code === 'note-too-large') { return '描述太长，请缩短后再提交'; }
-  return '反馈保存失败';
+  if (code === 'version-conflict') { return $r('app.string.desktop_feedback_conflict_notice'); }
+  if (code === 'note-too-large') { return $r('app.string.desktop_feedback_note_too_long'); }
+  return $r('app.string.desktop_feedback_save_failed');
 }
 
 export class DesktopFeedback {
@@ -52,8 +52,8 @@ export class DesktopFeedback {
   private epoch: number = 0;
   private warmed: boolean = false;
   private ready: boolean = false;
-  private read?: Promise<string>;
-  private tail: Promise<string> = Promise.resolve('');
+  private read?: Promise<ResourceStr>;
+  private tail: Promise<ResourceStr> = Promise.resolve('');
   private readonly cached: Map<string, FeedbackRow[]> = new Map<string, FeedbackRow[]>();
   rows: FeedbackRow[] = [];
   loadFailed: boolean = false;
@@ -75,8 +75,8 @@ export class DesktopFeedback {
     if (this.warmed) { this.resync(); }
   }
 
-  ensure(id: string): Promise<string> {
-    if (!id || id !== this.sessionId) { return Promise.resolve('反馈状态加载失败'); }
+  ensure(id: string): Promise<ResourceStr> {
+    if (!id || id !== this.sessionId) { return Promise.resolve($r('app.string.desktop_feedback_load_failed')); }
     if (this.ready) { return Promise.resolve(''); }
     if (this.read !== undefined) { return this.read; }
     const epoch = this.epoch;
@@ -94,23 +94,23 @@ export class DesktopFeedback {
   resync(): void {
     const id = this.sessionId;
     if (!id || !this.warmed) { return; }
-    this.enqueue((): Promise<string> => {
+    this.enqueue((): Promise<ResourceStr> => {
       if (id !== this.sessionId) { return Promise.resolve(''); }
       this.ready = false;
       return this.ensure(id);
     });
   }
 
-  private async readRows(id: string, epoch: number): Promise<string> {
+  private async readRows(id: string, epoch: number): Promise<ResourceStr> {
     const response = await this.host.call(MESSAGE_FEEDBACK_LIST_ENDPOINT, { 'sessionId': id })
       .catch((): RpcResult | undefined => undefined);
-    if (epoch !== this.epoch) { return '会话已切换'; }
+    if (epoch !== this.epoch) { return $r('app.string.desktop_feedback_session_switched'); }
     const value = getBoolean(response?.value, 'ok') === true ? getRecord(response?.value, 'value') : response?.value;
     const items = response?.ok ? getArray(value, 'items') : undefined;
     if (items === undefined) {
       this.loadFailed = true;
       this.changed();
-      return '反馈状态加载失败';
+      return $r('app.string.desktop_feedback_load_failed');
     }
     const rows: FeedbackRow[] = [];
     for (const item of items) {
@@ -126,10 +126,10 @@ export class DesktopFeedback {
     return this.rows.find((row: FeedbackRow): boolean => row.messageId === messageId);
   }
 
-  record(target: DesktopFeedbackTarget, category: string, note: string): Promise<string> {
+  record(target: DesktopFeedbackTarget, category: string, note: string): Promise<ResourceStr> {
     const epoch = this.epoch;
-    return this.enqueue(async (): Promise<string> => {
-      if (target.sessionId !== this.sessionId || epoch !== this.epoch) { return '会话已切换'; }
+    return this.enqueue(async (): Promise<ResourceStr> => {
+      if (target.sessionId !== this.sessionId || epoch !== this.epoch) { return $r('app.string.desktop_feedback_session_switched'); }
       const body: Record<string, Object | null> = { 'sessionId': target.sessionId };
       const text = note.trim();
       if (category) { body['category'] = category; }
@@ -138,8 +138,8 @@ export class DesktopFeedback {
         const reply = await this.host.call(SESSION_FEEDBACK_RECORD_ENDPOINT, body);
         return reply.ok && getBoolean(reply.value, 'ok') === true ? '' : feedbackProblem(reply);
       }
-      if (await this.ensure(target.sessionId)) { return '反馈状态加载失败'; }
-      if (epoch !== this.epoch) { return '会话已切换'; }
+      if (await this.ensure(target.sessionId)) { return $r('app.string.desktop_feedback_load_failed'); }
+      if (epoch !== this.epoch) { return $r('app.string.desktop_feedback_session_switched'); }
       body['messageId'] = target.messageId;
       body['rating'] = target.rating ?? '';
       body['ifVersion'] = target.version || null;
@@ -151,7 +151,7 @@ export class DesktopFeedback {
 
   async retract(target: DesktopFeedbackTarget): Promise<DesktopRatingFailure> {
     const epoch = this.epoch;
-    const outcome = await this.enqueue(async (): Promise<string> => {
+    const outcome = await this.enqueue(async (): Promise<ResourceStr> => {
       if (target.sessionId !== this.sessionId || epoch !== this.epoch || !target.version) { return DesktopRatingFailure.NONE; }
       const reply = await this.host.call(MESSAGE_FEEDBACK_DELETE_ENDPOINT, {
         'sessionId': target.sessionId, 'messageId': target.messageId, 'ifVersion': target.version
@@ -160,17 +160,17 @@ export class DesktopFeedback {
       if (!this.accept(reply, target, epoch, true)) { return DesktopRatingFailure.NONE; }
       return failureCode(reply) === 'version-conflict' ? DesktopRatingFailure.CONFLICT : DesktopRatingFailure.SAVE;
     });
-    if (outcome === DesktopRatingFailure.CONFLICT) { return DesktopRatingFailure.CONFLICT; }
+    if (typeof outcome === 'string' && outcome === DesktopRatingFailure.CONFLICT) { return DesktopRatingFailure.CONFLICT; }
     return outcome ? DesktopRatingFailure.SAVE : DesktopRatingFailure.NONE;
   }
 
-  private accept(reply: RpcResult, target: DesktopFeedbackTarget, epoch: number, remove: boolean): string {
-    if (epoch !== this.epoch) { return '会话已切换'; }
+  private accept(reply: RpcResult, target: DesktopFeedbackTarget, epoch: number, remove: boolean): ResourceStr {
+    if (epoch !== this.epoch) { return $r('app.string.desktop_feedback_session_switched'); }
     const messageId = target.messageId;
     if (reply.ok && getBoolean(reply.value, 'ok') === true) {
       const value = getRecord(reply.value, 'value');
       const row = remove ? undefined : feedbackRow(value);
-      if (remove ? getBoolean(value, 'absent') !== true : row?.messageId !== messageId) { return '反馈保存失败'; }
+      if (remove ? getBoolean(value, 'absent') !== true : row?.messageId !== messageId) { return $r('app.string.desktop_feedback_save_failed'); }
       this.replace(messageId, row);
       return '';
     }
@@ -198,9 +198,9 @@ export class DesktopFeedback {
     this.changed();
   }
 
-  private enqueue(run: () => Promise<string>): Promise<string> {
+  private enqueue(run: () => Promise<ResourceStr>): Promise<ResourceStr> {
     const task = this.tail.then(run);
-    this.tail = task.catch((): string => '反馈保存失败');
+    this.tail = task.catch((): ResourceStr => $r('app.string.desktop_feedback_save_failed'));
     return this.tail;
   }
 }

@@ -283,7 +283,7 @@ export interface DesktopConversationSnapshot {
   models: ModelOption[];
   modelsLoading: boolean;
   modelCatalog?: DesktopModelCatalog;
-  modelError: string;
+  modelError: ResourceStr;
   permissions: DesktopPermissionOption[];
   permission: string;
   permissionCatalogVersion: number;
@@ -501,7 +501,7 @@ export class DesktopConversation {
   readonly feedback: DesktopFeedback;
   private modelCatalog?: DesktopModelCatalog;
   private modelRequest?: Promise<DesktopModelCatalogResult>;
-  private modelError: string = '';
+  private modelError: ResourceStr = '';
   private modelsLoading: boolean = false;
   private model?: ModelSelection;
   private modelSequence: number = -1;

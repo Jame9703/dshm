@@ -11,7 +11,7 @@ export struct DesktopModelPicker {
   @Prop @Watch('catalogChanged') catalog: DesktopModelCatalog | undefined = undefined;
   @Prop selection: ModelSelection | undefined = undefined;
   @Prop loading: boolean = false;
-  @Prop problem: string = '';
+  @Prop problem: ResourceStr = '';
   @Prop busy: boolean = false;
   @Prop availableTriggerWidth: number = -1;
   @Prop placement: Placement = Placement.TopLeft;
@@ -305,7 +305,7 @@ export struct DesktopModelPicker {
   }
 
   @Builder
-  private CatalogIssue(name: ResourceStr, message: string) {
+  private CatalogIssue(name: ResourceStr, message: ResourceStr) {
     Row({ space: 5 }) {
       Column({ space: 3 }) {
         Text(name).fontSize(12).fontWeight(FontWeight.Medium)

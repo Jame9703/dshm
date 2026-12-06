@@ -54,7 +54,7 @@ interface DesktopQuestionState {
   held: boolean;
   hidden: boolean;
   submitted?: boolean;
-  error?: string;
+  error?: ResourceStr;
 }
 
 interface DesktopContinuedAnswer {
@@ -99,7 +99,7 @@ export interface DesktopInteraction {
   reason: string;
   displayReason?: Object;
   approvalSubmitting?: boolean;
-  approvalError?: string;
+  approvalError?: ResourceStr;
   presentationOrder?: number;
   kind: string;
   questions: DesktopQuestion[];
@@ -115,7 +115,7 @@ export interface DesktopInteraction {
   questionTimedOut?: boolean;
   waitDelegated?: boolean;
   questionReceipt?: DesktopQuestionReceiptPhase;
-  questionError?: string;
+  questionError?: ResourceStr;
   waitReady?: boolean;
   waitDeadline?: number;
   waitPausedMs?: number;
@@ -540,29 +540,29 @@ export class DesktopInteractions {
     return state.continued.filter((row: DesktopInteraction): boolean => !state.queued.has(row.callId));
   }
 
-  async approve(id: string, allow: boolean): Promise<string> {
+  async approve(id: string, allow: boolean): Promise<ResourceStr> {
     const event = this.events.get(id);
     if (event?.kind !== 'approval' || event.sessionId !== this.selected) {
-      return '这项审批已结束';
+      return $r('app.string.desktop_interaction_approval_closed');
     }
     return this.settle(id, allow ? 'allowed-once' : 'rejected');
   }
 
-  async approvePlanReview(id: string): Promise<string> {
+  async approvePlanReview(id: string): Promise<ResourceStr> {
     const row = this.events.get(id);
     const review = row?.planReview;
     if (row === undefined || review === undefined || row.sessionId !== this.selected || row.reviewHidden) {
-      return '这项计划审阅已结束';
+      return $r('app.string.desktop_interaction_plan_review_closed');
     }
     return this.answer(id, [{ id: review.questionId, selected: [review.approve] }]);
   }
 
-  async dismissPlanReview(id: string): Promise<string> {
+  async dismissPlanReview(id: string): Promise<ResourceStr> {
     const row = this.events.get(id);
     if (row === undefined || row.planReview === undefined || row.sessionId !== this.selected || row.reviewHidden) {
-      return '这项计划审阅已结束';
+      return $r('app.string.desktop_interaction_plan_review_closed');
     }
-    if (this.settling.has(row) || this.pendingReceipt(row) !== undefined) { return '正在提交这项计划审阅'; }
+    if (this.settling.has(row) || this.pendingReceipt(row) !== undefined) { return $r('app.string.desktop_interaction_plan_review_submitting'); }
     if (row.callId.length > 0) {
       row.reviewHidden = true;
       this.publish();
@@ -675,7 +675,7 @@ export class DesktopInteractions {
     return state;
   }
 
-  private setQuestionDecisionError(row: DesktopInteraction, problem: string): void {
+  private setQuestionDecisionError(row: DesktopInteraction, problem: ResourceStr): void {
     // A replacement waterfall may keep the same call ID. Keep forwarded decision errors on their own row.
     if (row.planReview !== undefined) {
       row.questionError = problem;
@@ -742,12 +742,12 @@ export class DesktopInteractions {
     this.publish();
   }
 
-  async closeQuestion(id: string): Promise<string> {
+  async closeQuestion(id: string): Promise<ResourceStr> {
     const row = this.questionRow(id);
-    if (row === undefined) { return '这项提问已结束'; }
-    if (row.applicationApproval !== undefined) { return '请在审批卡中选择权限范围'; }
+    if (row === undefined) { return $r('app.string.desktop_interaction_question_closed'); }
+    if (row.applicationApproval !== undefined) { return $r('app.string.desktop_interaction_approval_pick_scope'); }
     if (this.pendingReceipt(row) !== undefined || (this.settling.has(row) && !row.questionTimedOut) ||
-      this.answeringContinued(row)) { return '正在提交这项回答'; }
+      this.answeringContinued(row)) { return $r('app.string.desktop_interaction_answer_submitting'); }
     if (row.callId) {
       this.questionState(row).hidden = true;
       if (this.questionFocus === id) { this.questionFocus = ''; }
@@ -772,20 +772,20 @@ export class DesktopInteractions {
     this.publish();
   }
 
-  private rejectQuestion(id: string, code: string, message: string, clearDraft: boolean = false): Promise<string> {
+  private rejectQuestion(id: string, code: string, message: string, clearDraft: boolean = false): Promise<ResourceStr> {
     const error: Record<string, Object> = { 'name': 'UserQuestionError', 'code': code, 'message': message };
     return this.settle(id, error, 'rejected', clearDraft);
   }
 
-  async answer(id: string, answers: DesktopQuestionAnswer[]): Promise<string> {
+  async answer(id: string, answers: DesktopQuestionAnswer[]): Promise<ResourceStr> {
     const event = this.questionRow(id);
     if (event === undefined) {
-      return '这项提问已结束';
+      return $r('app.string.desktop_interaction_question_closed');
     }
-    if (event.questionTimedOut) { return '当前无法提交，请稍候再试'; }
+    if (event.questionTimedOut) { return $r('app.string.desktop_interaction_submit_unavailable'); }
     const approval = event.applicationApproval;
     if (approval !== undefined && !preservesApplicationApproval(approval, answers)) {
-      return '这项审批仅接受明确的权限决定';
+      return $r('app.string.desktop_interaction_approval_decision_only');
     }
     const encoded: Record<string, Object> = { 'answers': answers };
     if (!event.continued) {
@@ -797,13 +797,13 @@ export class DesktopInteractions {
     return this.sendContinuedAnswer(event, encoded);
   }
 
-  private async sendContinuedAnswer(event: DesktopInteraction, encoded: Object): Promise<string> {
+  private async sendContinuedAnswer(event: DesktopInteraction, encoded: Object): Promise<ResourceStr> {
     const state = this.questionProjections.get(event.sessionId);
-    if (state === undefined || state.submissions.has(event.callId)) { return '正在提交这项回答'; }
+    if (state === undefined || state.submissions.has(event.callId)) { return $r('app.string.desktop_interaction_answer_submitting'); }
     const local = this.readQuestionState(event);
-    if (local?.hidden === true || local?.submitted === true) { return '请先重新打开这项提问'; }
+    if (local?.hidden === true || local?.submitted === true) { return $r('app.string.desktop_interaction_question_reopen'); }
     let releaseSender: () => void = (): void => {};
-    const projected = new Promise<string>((resolve: (value: string) => void): void => {
+    const projected = new Promise<ResourceStr>((resolve: (value: ResourceStr) => void): void => {
       releaseSender = (): void => { resolve(''); };
     });
     const submission: DesktopContinuedAnswer = { releaseSender: releaseSender };
@@ -812,10 +812,10 @@ export class DesktopInteractions {
     this.publish();
     const request = this.actions.call('userQuestions/answer', {
       'agentId': event.sessionId, 'callId': event.callId, 'answer': encoded
-    }).then((rpc: RpcResult): string => {
+    }).then((rpc: RpcResult): ResourceStr => {
       if (state.submissions.get(event.callId) !== submission) { return ''; }
       if (!rpc.ok || rpc.value !== true) {
-        const error = rpc.error?.message ?? '宿主未接受回答，提问可能已由其他客户端处理';
+        const error = rpc.error?.message ?? $r('app.string.desktop_interaction_answer_unaccepted');
         this.setQuestionDecisionError(event, error);
         return error;
       }
@@ -823,7 +823,7 @@ export class DesktopInteractions {
       return '';
     });
     try {
-      return await Promise.race<Promise<string>[]>([request, projected]);
+      return await Promise.race<Promise<ResourceStr>[]>([request, projected]);
     } finally {
       if (state.submissions.get(event.callId) === submission) {
         this.finishContinuedAnswer(state, event.callId);
@@ -832,14 +832,14 @@ export class DesktopInteractions {
     }
   }
 
-  private async sendNamedAnswer(event: DesktopInteraction, encoded: Object): Promise<string> {
-    if (this.pendingReceipt(event) !== undefined || this.settling.has(event)) { return '正在提交这项回答'; }
+  private async sendNamedAnswer(event: DesktopInteraction, encoded: Object): Promise<ResourceStr> {
+    if (this.pendingReceipt(event) !== undefined || this.settling.has(event)) { return $r('app.string.desktop_interaction_answer_submitting'); }
     if (this.foregroundClaim(event)?.phase !== 'ready') {
-      return '当前无法提交，请稍候再试';
+      return $r('app.string.desktop_interaction_submit_unavailable');
     }
     const key = this.questionKey(event);
     let releaseSender: () => void = (): void => {};
-    const projected = new Promise<string>((resolve: (value: string) => void): void => {
+    const projected = new Promise<ResourceStr>((resolve: (value: ResourceStr) => void): void => {
       releaseSender = (): void => { resolve(''); };
     });
     const receipt: DesktopQuestionReceipt = { event: event, phase: 'sending', carrierEnded: false, claimEnded: false,
@@ -848,7 +848,7 @@ export class DesktopInteractions {
     this.setQuestionDecisionError(event, '');
     this.holdQuestion(event.id);
     this.publish();
-    const error = await Promise.race<Promise<string>[]>([this.send(event.id, 'result', encoded), projected]);
+    const error = await Promise.race<Promise<ResourceStr>[]>([this.send(event.id, 'result', encoded), projected]);
     if (this.questionReceipts.get(key) === receipt && receipt.phase === 'sending') {
       if (error && !receipt.carrierEnded) {
         this.questionReceipts.delete(key);
@@ -861,12 +861,12 @@ export class DesktopInteractions {
     return error;
   }
 
-  private async settle(id: string, value: Object, kind: string = 'result', clearDraft: boolean = false): Promise<string> {
+  private async settle(id: string, value: Object, kind: string = 'result', clearDraft: boolean = false): Promise<ResourceStr> {
     const event = this.events.get(id);
-    if (event === undefined) { return '这项请求已结束'; }
-    if (this.settling.has(event)) { return '正在提交这项请求'; }
+    if (event === undefined) { return $r('app.string.desktop_interaction_request_closed'); }
+    if (this.settling.has(event)) { return $r('app.string.desktop_interaction_request_submitting'); }
     let releaseSender: () => void = (): void => {};
-    const withdrawn = new Promise<string>((resolve: (value: string) => void): void => {
+    const withdrawn = new Promise<ResourceStr>((resolve: (value: ResourceStr) => void): void => {
       releaseSender = (): void => { resolve(''); };
     });
     this.settling.set(event, releaseSender);
@@ -875,10 +875,11 @@ export class DesktopInteractions {
     const presentOperation = event.kind === 'approval' || event.applicationApproval !== undefined ||
       event.planReview !== undefined || (desktopIsOrdinaryQuestion(event) && !event.questionTimedOut);
     if (presentOperation) { this.publish(); }
-    const error = await Promise.race<Promise<string>[]>([this.send(id, kind, value), withdrawn]);
+    const error = await Promise.race<Promise<ResourceStr>[]>([this.send(id, kind, value), withdrawn]);
     if (this.settling.get(event) !== releaseSender) { return ''; }
     this.settling.delete(event);
-    if (error.length === 0 && !event.questionTimedOut && this.events.get(id) === event && this.events.delete(id)) {
+    const clean: boolean = typeof error === 'string' && error.length === 0;
+    if (clean && !event.questionTimedOut && this.events.get(id) === event && this.events.delete(id)) {
       if (clearDraft) { this.forgetQuestion(this.questionKey(event), false); }
       this.publish();
     } else if (presentOperation && this.events.get(id) === event) {
@@ -897,10 +898,10 @@ export class DesktopInteractions {
     }
   }
 
-  private async send(id: string, kind: string, value?: Object): Promise<string> {
+  private async send(id: string, kind: string, value?: Object): Promise<ResourceStr> {
     const clientId = (this.owner ?? this).eventClientId;
     if (!clientId) {
-      return '请求连接已中断，请等待重连';
+      return $r('app.string.desktop_interaction_connection_lost');
     }
     const outcome: Record<string, Object> = { 'kind': kind };
     if (value !== undefined) {
@@ -908,7 +909,7 @@ export class DesktopInteractions {
     }
     const payload: Record<string, Object> = { 'clientId': clientId, 'eventId': id, 'outcome': outcome };
     const result = await this.connection.call(EVENTS_RESULT_ENDPOINT, payload);
-    return result.ok ? '' : result.error?.message ?? '宿主未确认本次操作';
+    return result.ok ? '' : result.error?.message ?? $r('app.string.desktop_interaction_host_unconfirmed');
   }
 
   private publish(): void {
@@ -1090,7 +1091,7 @@ export class DesktopInteractions {
       row.questionTimedOut = true;
       this.clearCountdown(claim);
       this.rejectQuestion(row.id, 'ASK_TIMED_OUT', 'ask_user_question timed out before the user answered')
-        .then((error: string): void => {
+        .then((error: ResourceStr): void => {
           if (error && this.waitClaims.get(row.id) === claim) {
             claim.stop?.();
             claim.stop = undefined;
