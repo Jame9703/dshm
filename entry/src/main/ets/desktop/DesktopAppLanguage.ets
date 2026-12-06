@@ -40,26 +40,57 @@ export function writeDesktopAppLanguage(context: common.Context, locale: string)
   }
 }
 
+/**
+ * 把宿主给的短语言码补成完整 BCP-47。
+ *
+ * 资源目录叫 `en_US`：只传 `en` 时系统找不到该语言目录，会回落到 `base`（中文），
+ * 于是「设置了英语界面仍是中文」。真机确认必须传 `en-US` 才命中 `en_US`。
+ */
+function resolveAppLocale(locale: string): string {
+  if (locale.length === 0 || locale === 'default') {
+    try {
+      return i18n.System.getSystemLanguage();
+    } catch (_) {
+      return locale;
+    }
+  }
+  switch (locale) {
+    case 'en': return 'en-US';
+    case 'zh': return 'zh-CN';
+    case 'ja': return 'ja-JP';
+    case 'es': return 'es-ES';
+    case 'fr': return 'fr-FR';
+    case 'de': return 'de-DE';
+    case 'ru': return 'ru-RU';
+    case 'pt': return 'pt-PT';
+    default: return locale;
+  }
+}
+
 /** 把语言应用到应用资源层；调用方负责只在与上次不同的时候调。 */
-export function applyDesktopAppLanguage(context: common.Context, locale: string): void {
-  if (locale.length === 0) {
+export function applyDesktopAppLanguage(context: common.Context, source: string): void {
+  if (source.length === 0) {
     return;
   }
+  const locale: string = resolveAppLocale(source);
   /*
-   * 首选 `i18n.System.setAppPreferredLanguage`：它是系统级的"本应用语言"，会持久化，
-   * 下次启动在第一帧之前就按该语言解析资源；`ApplicationContext.setLanguage` 作为
-   * 兜底（两者都失败时保持系统语言，不抛给界面）。
+   * 两条都要走：
+   * - `i18n.System.setAppPreferredLanguage` 是系统级的"本应用语言"，会持久化，
+   *   下次启动在第一帧之前就按该语言解析资源（冷启动可靠）；
+   * - `ApplicationContext.setLanguage` 会把当前进程的应用配置换掉，能刷新已构建
+   *   的页面，所以同一进程内的切换不必等重启（真机验证见 docs/HANDOFF.md）。
+   * 两者都失败时保持系统语言，不抛给界面。
    */
   try {
     i18n.System.setAppPreferredLanguage(locale);
     hilog.info(0x0000, 'DSHM-LANG', 'preferred=%{public}s now=%{public}s',
       locale, i18n.System.getAppPreferredLanguage());
-    return;
   } catch (_) {
     hilog.info(0x0000, 'DSHM-LANG', 'preferred failed %{public}s', locale);
   }
   try {
     context.getApplicationContext().setLanguage(locale);
+    hilog.info(0x0000, 'DSHM-LANG', 'applied %{public}s', locale);
   } catch (_) {
     // 旧系统/受限环境：保持系统语言解析。
   }

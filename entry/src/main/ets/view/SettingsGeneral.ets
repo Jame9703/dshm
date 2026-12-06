@@ -20,6 +20,8 @@ import { DesktopTranscriptPreferences, hasDesktopTranscriptPreferences, isDeskto
 import { DesktopLanguagePreference, hasDesktopLanguagePreference, isDesktopLanguagePreference }
   from '../desktop/DesktopLanguagePreference';
 import { DESKTOP_LANGUAGE_PREFERENCE_KEY, desktopLanguageResolved } from '../desktop/DesktopLanguagePreferenceModel';
+import { applyDesktopAppLanguage, writeDesktopAppLanguage } from '../desktop/DesktopAppLanguage';
+import { common } from '@kit.AbilityKit';
 import { Fs, GENERAL_OTHER_OVERRIDES, Radius, SettingGroup, SettingItem, Sp } from 'appstate';
 import { SettingRow } from './SettingRow';
 import { SettingsUsage } from './SettingsUsage';
@@ -366,6 +368,21 @@ export struct SettingsGeneral {
       group.items.filter((item: SettingItem): boolean => isDesktopLanguagePreference(item.key)));
   }
 
+  /**
+   * 把用户在这里选定的语言落到**应用资源层**：`$r('app.string.*')` 只按应用/系统配置
+   * 解析，不认宿主里的 `locale.preference`。宿主那笔写入只让 WebUI 换语言；原生这一笔
+   * 让同一进程里的 $r 文案立即跟上（此前桌面壳从不写这一笔，只有平板壳在写）。
+   */
+  private applyAppLanguage(locale: string): void {
+    const context: common.Context | undefined = this.getUIContext().getHostContext();
+    if (context === undefined) {
+      return;
+    }
+    const resolved: string = locale === 'system' ? 'default' : locale;
+    writeDesktopAppLanguage(context, resolved);
+    applyDesktopAppLanguage(context, resolved);
+  }
+
   private languageAvailable(): boolean {
     return hasDesktopLanguagePreference(this.languageItems());
   }
@@ -444,7 +461,12 @@ export struct SettingsGeneral {
            */
           if (this.languageAvailable()) {
             DesktopLanguagePreference({ item: this.languageItems()[0], localeSourceUrl: this.localeSourceUrl,
-              onPickChoice: this.onPickChoice, onResetSetting: this.onResetSetting })
+              onPickChoice: (key: string, current: string, selection: string): void => {
+                this.onPickChoice(key, current, selection);
+                if (isDesktopLanguagePreference(key) && selection.length > 0) {
+                  this.applyAppLanguage(selection);
+                }
+              }, onResetSetting: this.onResetSetting })
           }
           /*
            * 外观 / 字体段：文案改用随包八语字典，语言取上面同一份实时解析结果。
