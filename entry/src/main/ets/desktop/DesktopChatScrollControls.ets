@@ -65,7 +65,10 @@ export struct DesktopChatHistoryEdge {
           }
         }
         .height(26).padding({ left: 12, right: 12 }).borderRadius(8)
-        .backgroundColor($r('app.color.workspace_panel'))
+        // WebUI 的 `.older button` 底色是 interactive-bg-hover-solid（ChatView.module.css:340）；
+        // 原生没有该 token，取数值最接近的一档：composer_selector_fill 暗色 #353638 与它完全一致，
+        // 亮色 #F5F6F7 对 #F1F3F5 只差 2。原先的 workspace_panel 在暗色下几乎和列底色同色。
+        .backgroundColor($r('app.color.composer_selector_fill'))
         .focusOnTouch(false)
         .enabled(desktopChatCanLoadHistory(this.status))
         .opacity(desktopChatCanLoadHistory(this.status) ? 1 : 0.6)

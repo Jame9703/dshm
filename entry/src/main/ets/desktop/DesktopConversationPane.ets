@@ -1263,14 +1263,19 @@ export struct DesktopConversationPane {
   @Builder
   private SessionPanelGlyph() {
     Stack({ alignContent: Alignment.Center }) {
+      // WebUI 的 SessionPanelToggle 图标平时是 label-secondary，展开后升到 label-primary
+      // （SessionPanelToggle.module.css:9-16）。
       Image($r('app.media.dsh_session_environment_outline')).width(16).height(16)
-        .fillColor($r('sys.color.font_primary')).supportSvg2(true).accessibilityLevel('no')
+        .fillColor(this.sessionPanelShown() ? $r('sys.color.font_primary') : $r('sys.color.font_secondary'))
+        .supportSvg2(true).accessibilityLevel('no')
       if (!this.sessionPanelShown() && (this.sessionPanelJobCount > 0 || this.sessionPanelSubagentCounts.active > 0)) {
-        Circle().width(8).height(8).fill($r('sys.color.brand'))
+        // 角标 6px 落在 28 按钮的 (5,5)：28 钮里居中一个 24 盒，盒内偏移 = 5 - 2 = 3
+        // （SessionPanelToggle.module.css:51-60）。
+        Circle().width(6).height(6).fill($r('sys.color.brand'))
           .stroke(this.sessionPanelDark() ? '#232324' : '#FFFFFF').strokeWidth(1.5)
           .key(this.sessionPanelSubagentCounts.active > 0 ? 'desktopSessionSubagentsRunningIndicator' :
             'desktopSessionJobsRunningIndicator').accessibilityLevel('no')
-          .position({ top: 0, right: 0 }).hitTestBehavior(HitTestMode.None)
+          .position({ top: 3, right: 3 }).hitTestBehavior(HitTestMode.None)
       }
     }.width(24).height(24)
   }
@@ -3320,6 +3325,7 @@ export struct DesktopConversationPane {
   /**
    * WebUI 的空白会话头部只留全局导航（ConversationHeader.tsx 的 blank 判定传 hideChrome，
    * 标题行渲染成空行、会话级动作全部收起）。原生对齐：空白会话里标题与 Agent 预设不显示，
+   * 头部条带按 .headerBlank 收成 40 高、不画分隔线、不渲染页签行（ConversationRoot.module.css:38-45），
    * 但文件/终端/右坞等**全局可达**的工具按钮保留（WebUI 空会话本来就没有这些会话级工具，
    * 原生收起它们反而会让首屏失去进终端/文件的唯一入口）。
    */
@@ -3364,11 +3370,18 @@ export struct DesktopConversationPane {
             .fontSize(26).lineHeight(32).fontWeight(FontWeight.Medium)
             .fontFamily(this.typography.textFamily).fontColor($r('sys.color.font_primary'))
             .accessibilityText($r('app.string.desktop_new_session_hero_headline'))
+          // WebUI 的 .previewBadge 是「淡业务底 + 淡描边 + 蓝墨」（HeroShell.module.css:62-76）；
+          // 三档 color 原生没有同名 token，按 design-platform.css 原值取（亮/暗）：
+          // state-business-tertiary = deepseek-100 #E4EDFD / deepseek-800 #34415B（:22/:278、:32/:430），
+          // label-primary-bluish = blue-900 #0E3074 / neutral-bluish-50 #F9FAFB（:20/:255、:65/:407），
+          // interactive-bg-hover = rgba(38,49,72,.06) / rgba(255,255,255,.08)（:242/:394）。
           Text($r('app.string.desktop_new_session_hero_preview'))
             .fontSize(12).lineHeight(18).fontWeight(FontWeight.Medium)
-            .fontFamily(this.typography.codeFamily).fontColor($r('sys.color.font_secondary'))
+            .fontFamily(this.typography.codeFamily)
+            .fontColor(this.sessionPanelDark() ? '#F9FAFB' : '#0E3074')
             .padding({ left: 7, right: 7, top: 1 }).borderRadius(999)
-            .border({ width: 0.5, color: $r('app.color.workspace_border') })
+            .backgroundColor(this.sessionPanelDark() ? '#34415B' : '#E4EDFD')
+            .border({ width: 0.5, color: this.sessionPanelDark() ? '#14FFFFFF' : '#0F263148' })
             .margin({ top: 2 })
         }
       }.alignItems(VerticalAlign.Top)
@@ -3397,8 +3410,10 @@ export struct DesktopConversationPane {
   // WebUI 的 .header 是「拥有底部分隔线」的整条，页签只是它内部一行（ConversationRoot.module.css:23-31）。
   // 页签在渲染时这条带子的 10+30+10 由头部行承担、25 由页签行承担，分隔线只画在页签行上；
   // 反之头部行自己画线、没有页签行。两处共用这一个布尔，避免叠出两条 hairline。
+  // 空白会话走 hideChrome 分支：showTabs = !hideChrome && tabs.length > 1（ConversationSession.tsx:119），
+  // 所以空白态不渲染页签行，也就不再需要那条 25 高的占位和只有「对话」的单页签。
   private showsViewTabs(): boolean {
-    return (this.snapshot?.sessionId ?? '') !== '' && this.developerTools;
+    return (this.snapshot?.sessionId ?? '') !== '' && this.developerTools && !this.blankHeaderChrome();
   }
 
   @Builder
@@ -3412,15 +3427,20 @@ export struct DesktopConversationPane {
         this.ViewTab($r('app.string.desktop_trace_tab'), true, 'desktopViewTrajectory')
       }
       if (!this.embedded && this.onCreatePlugin !== undefined) {
+        // WebUI 的 .viewsMore 是 22×22、margin-top -3（把 22 盒心对到 16 行高的文字上），
+        // ConversationRoot.module.css:299-310；原生此前 29×30 比它大一圈，把 More 往右顶。
         Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
           Image($r('app.media.dsh_session_ellipsis')).width(13).height(13).supportSvg2(true).draggable(false)
             .accessibilityLevel('no')
-        }.key('desktopConversationViewsMore').width(29).height(30).padding(0).focusOnTouch(false)
+        }.key('desktopConversationViewsMore').width(22).height(22).padding(0).margin({ top: -3 }).focusOnTouch(false)
           .accessibilityText($r('app.string.desktop_plugin_entry_more_views')).enabled(this.snapshot?.loading === false)
           .accessibilitySelected(this.trajectoryInMenu() && this.showTrajectory)
           .bindMenu(this.viewMenu(), desktopMenuOptions(Placement.BottomLeft))
       }
-    }.key('desktopConversationTabs').height(25).width('100%').padding({ left: this.compactHeader ? 8 : 20 })
+    }
+    // 页签行不是头部条带的独立一段，而是 .header 的 padding-left 20 之内的 .tabs padding-left 8
+    // （ConversationRoot.module.css:29、:237）：文字落在 20 + 8 + 10 = 38，原生此前只补了 20。
+    .key('desktopConversationTabs').height(25).width('100%').padding({ left: this.compactHeader ? 8 : 28 })
       // 唯一的那条 hairline：只在页签行渲染时由它画（.header 的 border-bottom，:30）。
       .border({ width: { bottom: this.showsViewTabs() ? 0.5 : 0 }, color: $r('app.color.workspace_border') })
   }
@@ -4435,12 +4455,16 @@ export struct DesktopConversationPane {
         }
         // 随包 WebUI 的标题行只有一行 14/20 的会话面包屑（工作区名不进标题行，靠侧栏分组表达），
         // 文字行高 20，行容器最小高 30（ConversationRoot.module.css 的 .titleRow min-height: 30px）。
-        // 不带页签的头部条带高度是 10 上 + 30 行 + 10 下 = 50（.header 的 padding: 10px 28px 0 20px
-        // 叠加 .header:where(:not(:has(.tabs))) 的 padding-bottom: 10px），左右内边距 20 / 28；
-        // 原生头部行现在与这组数值一致（原先 40 的说法是 10+30+10 的算错结果）。
+        // 有页签的条带是 10 上 + 30 行 + (10 + 25) 页签 ≈ 75（.header 的 min-height 76 是下限，
+        // :28）；无页签有标题时补 10 下内边距（:33-36）；**空白会话**另走 .headerBlank，只剩
+        // 「10 内边距 + 30 标题行」的 40 高，并去掉下内边距与分隔线（:38-45）。
         Row() {
+          // WebUI 的 .crumb 自身带 4/8 内边距与 radius-md 12 圆角，集群的 -4 外边距抵消后文字落在
+          // 20 + 8 = 28（ConversationRoot.module.css:143-157）；当前会话是 .crumbCurrent，
+          // 没有 hover 底色（:165-169），所以只补内边距和圆角。
           Text(this.title).fontSize(14).fontWeight(FontWeight.Medium).lineHeight(20)
             .fontColor($r('sys.color.font_primary')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+            .padding({ left: 8, right: 8, top: 4, bottom: 4 }).borderRadius(12)
             .visibility(this.blankHeaderChrome() ? Visibility.Hidden : Visibility.Visible)
             .key('desktopConversationTitleMenu').id(this.composerFocusId + '-title')
             .focusable(this.sessionTitleActions.length > 0 || this.hasSessionOpenInApp()).tabIndex(0).focusOnTouch(false)
@@ -4463,86 +4487,110 @@ export struct DesktopConversationPane {
             .constraintSize({ maxWidth: this.compactHeader ? 85 : 180 })
             .visibility(this.blankHeaderChrome() ? Visibility.Hidden : Visibility.Visible)
         }
-        // WebUI 头部右侧的工具按钮在 50 高的头部条带、30 高的标题行里是 28（ConversationSession 的 headerUtilities
-        // 插槽与 contextMenu.button 实测 54 设备像素 ≈ 28vp）；原生原先一律 34，比 WebUI 大一号。
-        if (this.embedded) {
-          Button(this.conversationCopy.mainArea, { buttonStyle: ButtonStyleMode.TEXTUAL })
-            .fontSize(12).height(28).focusOnTouch(false)
-            .key('desktopDockChatPromote').accessibilityText(this.conversationCopy.openInMainArea).onClick(this.onOpenMain)
-        } else {
-          if (this.snapshot?.sessionId) {
+        // WebUI 头部右侧是 .headerUtilities：gap 8 的一整组 28 图标钮，与标题簇之间 margin-left 20
+        // （ConversationRoot.module.css:184-190）；原生此前工具钮与标题同属一个 gap 10 的 Row，组内也是 10。
+        // 组内所有前景取 label-secondary（.headerMenuButton，:196-206；SessionPanelToggle，:9），
+        // 只有环境钮展开时升到 label-primary 并挂 interactive-bg-active 底（:13-16）。
+        Row({ space: 8 }) {
+          // WebUI 头部右侧的工具按钮在 50 高的头部条带、30 高的标题行里是 28（ConversationSession 的
+          // headerUtilities 插槽与 contextMenu.button 实测 54 设备像素 ≈ 28vp）；原生原先一律 34，比 WebUI 大一号。
+          if (this.embedded) {
+            Button(this.conversationCopy.mainArea, { buttonStyle: ButtonStyleMode.TEXTUAL })
+              .fontSize(12).height(28).focusOnTouch(false)
+              .key('desktopDockChatPromote').accessibilityText(this.conversationCopy.openInMainArea).onClick(this.onOpenMain)
+          } else {
+            if (this.snapshot?.sessionId) {
+              Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+                this.SessionPanelGlyph()
+              }.key(SESSION_PANEL_TOGGLE_ID).id(SESSION_PANEL_TOGGLE_ID).width(28).height(28).padding(0).focusOnTouch(false)
+                .backgroundColor(this.sessionPanelShown() ? $r('app.color.workspace_selection') : Color.Transparent)
+                .enabled(this.canShowSessionPanel()).accessibilitySelected(this.sessionPanelShown())
+                .accessibilityDescription(this.sessionPanelRunningDescription())
+                .accessibilityText(!this.canShowSessionPanel() ? $r('app.string.desktop_session_environment_unavailable') :
+                  this.sessionPanelShown() ? $r('app.string.desktop_session_environment_hide') :
+                    $r('app.string.desktop_session_environment_show'))
+                .onAreaChange((_previous: Area, area: Area): void => { this.sessionPanelToggleArea = area; })
+                .onClick((): void => { this.toggleSessionPanel(); })
+            }
             Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-              this.SessionPanelGlyph()
-            }.key(SESSION_PANEL_TOGGLE_ID).id(SESSION_PANEL_TOGGLE_ID).width(28).height(28).padding(0).focusOnTouch(false)
-              .enabled(this.canShowSessionPanel()).accessibilitySelected(this.sessionPanelShown())
-              .accessibilityDescription(this.sessionPanelRunningDescription())
-              .accessibilityText(!this.canShowSessionPanel() ? $r('app.string.desktop_session_environment_unavailable') :
-                this.sessionPanelShown() ? $r('app.string.desktop_session_environment_hide') :
-                  $r('app.string.desktop_session_environment_show'))
-              .onAreaChange((_previous: Area, area: Area): void => { this.sessionPanelToggleArea = area; })
-              .onClick((): void => { this.toggleSessionPanel(); })
-          }
-          Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-            SymbolGlyph($r('sys.symbol.folder')).fontSize(18).fontColor([$r('sys.color.font_primary')])
-              .accessibilityLevel('no')
-          }
-            .key('desktopWorkspaceFiles').width(28).height(28).padding(0).focusOnTouch(false)
-            .accessibilityText(this.conversationCopy.workspaceFiles).accessibilitySelected(this.filesOpen).onClick(this.onFiles)
-          if (this.snapshot?.timeline !== undefined) {
+              SymbolGlyph($r('sys.symbol.folder')).fontSize(18).fontColor([$r('sys.color.font_secondary')])
+                .accessibilityLevel('no')
+            }
+              .key('desktopWorkspaceFiles').width(28).height(28).padding(0).focusOnTouch(false)
+              .accessibilityText(this.conversationCopy.workspaceFiles).accessibilitySelected(this.filesOpen).onClick(this.onFiles)
+            if (this.snapshot?.timeline !== undefined) {
+              Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+                Image($r('app.media.dsh_timeline_icon')).width(16).height(16).fillColor($r('sys.color.font_secondary'))
+                  .supportSvg2(true).accessibilityLevel('no')
+              }.key('desktopConversationTimeline').width(28).height(28).padding(0).focusOnTouch(false)
+                .accessibilityText($r('app.string.desktop_timeline_title')).accessibilitySelected(this.timelineOpen)
+                .onClick(this.onTimeline)
+            }
+            Button(this.conversationCopy.terminal, { type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL })
+              .constraintSize({ minWidth: 40, maxWidth: 96 }).height(28).padding({ left: 4, right: 4 }).focusOnTouch(false)
+              .labelStyle({ overflow: TextOverflow.Ellipsis, maxLines: 1 })
+              .accessibilitySelected(this.terminalOpen)
+              .onClick(this.onTerminal)
+            // WebUI 头部右侧的工具按钮一律是 28~34 的纯图标按钮（ConversationSession 的
+            // headerUtilities 插槽 + contextMenu.button），只有 Agent 预设带文字。原生长会话里
+            // 这颗「用旧 WebUI 打开当前会话」的文本按钮要占 400 多 px，把会话标题挤成省略号；
+            // 改成图标按钮后标题拿回整段宽度，语义仍由 accessibilityText 提供。
             Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-              Image($r('app.media.dsh_timeline_icon')).width(16).height(16).fillColor($r('sys.color.font_primary'))
-                .supportSvg2(true).accessibilityLevel('no')
-            }.key('desktopConversationTimeline').width(28).height(28).padding(0).focusOnTouch(false)
-              .accessibilityText($r('app.string.desktop_timeline_title')).accessibilitySelected(this.timelineOpen)
-              .onClick(this.onTimeline)
+              SymbolGlyph($r('sys.symbol.link')).fontSize(16).fontColor([$r('sys.color.font_secondary')])
+                .accessibilityLevel('no')
+            }.key('desktopOpenCompatSession').width(28).height(28).padding(0).focusOnTouch(false)
+              .accessibilityText($r('app.string.desktop_experiment_open_web')).onClick(this.onWeb)
           }
-          Button(this.conversationCopy.terminal, { type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL })
-            .constraintSize({ minWidth: 40, maxWidth: 96 }).height(28).padding({ left: 4, right: 4 }).focusOnTouch(false)
-            .labelStyle({ overflow: TextOverflow.Ellipsis, maxLines: 1 })
-            .accessibilitySelected(this.terminalOpen)
-            .onClick(this.onTerminal)
-          // WebUI 头部右侧的工具按钮一律是 28~34 的纯图标按钮（ConversationSession 的
-          // headerUtilities 插槽 + contextMenu.button），只有 Agent 预设带文字。原生长会话里
-          // 这颗「用旧 WebUI 打开当前会话」的文本按钮要占 400 多 px，把会话标题挤成省略号；
-          // 改成图标按钮后标题拿回整段宽度，语义仍由 accessibilityText 提供。
+          // WebUI 的 .headerMenuButton svg 是 15×15（ConversationRoot.module.css:203-206），钮 28。
           Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-            SymbolGlyph($r('sys.symbol.link')).fontSize(16).fontColor([$r('sys.color.font_primary')])
+            Image($r('app.media.dsh_session_ellipsis')).width(15).height(15).supportSvg2(true).draggable(false)
               .accessibilityLevel('no')
-          }.key('desktopOpenCompatSession').width(28).height(28).padding(0).focusOnTouch(false)
-            .accessibilityText($r('app.string.desktop_experiment_open_web')).onClick(this.onWeb)
+          }.key('desktopSessionMore').width(28).height(28).padding(0).focusOnTouch(false)
+            .accessibilityText($r('app.string.a11y_more_session_actions')).enabled(this.snapshot?.loading === false)
+            .bindMenu(this.sessionMenu(), desktopMenuOptions(Placement.BottomRight))
+          Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+            Image($r('app.media.sidebar_toggle')).width(16).height(16).rotate({ angle: 180 })
+              .fillColor($r('sys.color.font_secondary')).accessibilityLevel('no')
+          }.key('desktopToggleRightDock').width(28).height(28).padding(0).focusOnTouch(false)
+            .accessibilityText(this.rightDockOpen ? this.conversationCopy.collapseRightDock :
+              this.conversationCopy.expandRightDock)
+            .accessibilitySelected(this.rightDockOpen).onClick(this.onRightDock)
         }
-        Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-          Image($r('app.media.dsh_session_ellipsis')).width(18).height(18).supportSvg2(true).draggable(false)
-            .accessibilityLevel('no')
-        }.key('desktopSessionMore').width(28).height(28).padding(0).focusOnTouch(false)
-          .accessibilityText($r('app.string.a11y_more_session_actions')).enabled(this.snapshot?.loading === false)
-          .bindMenu(this.sessionMenu(), desktopMenuOptions(Placement.BottomRight))
-        Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-          Image($r('app.media.sidebar_toggle')).width(16).height(16).rotate({ angle: 180 })
-            .fillColor($r('sys.color.font_primary')).accessibilityLevel('no')
-        }.key('desktopToggleRightDock').width(28).height(28).padding(0).focusOnTouch(false)
-          .accessibilityText(this.rightDockOpen ? this.conversationCopy.collapseRightDock :
-            this.conversationCopy.expandRightDock)
-          .accessibilitySelected(this.rightDockOpen).onClick(this.onRightDock)
+        // 外层 Row 的 gap 已占 10（紧凑 4），这里补齐到 WebUI 的 20，组内则统一 8。
+        .margin({ left: this.compactHeader ? 16 : 10 })
       }
-      .width('100%').height(50)
-      .padding({ top: 10, bottom: 10, left: this.compactHeader ? 8 : 20, right: this.compactHeader ? 8 : 28 })
+      // 空白会话走 .headerBlank：10 内边距 + 30 标题行 = 40，且不补下内边距、不画分隔线（同文件:38-45）。
+      .width('100%').height(this.blankHeaderChrome() ? 40 : 50)
+      .padding({
+        top: 10, bottom: this.blankHeaderChrome() ? 0 : 10,
+        left: this.compactHeader ? 8 : 20, right: this.compactHeader ? 8 : 28
+      })
       // WebUI 的 .header 带一条 0.5px 的 border-bottom（--dsw-alias-border-l3，ConversationRoot.module.css:30），
-      // 但 `.header:where(:not(:has(.tabs)))` 之外的带子不画线（同文件:33-36）。页签行是唯一的那条分隔线，
-      // 所以头部行只在没有页签行时才画线，避免叠成两条 hairline。
-      .border({ width: { bottom: this.showsViewTabs() ? 0 : 0.5 }, color: $r('app.color.workspace_border') })
+      // 但 `.header:where(:not(:has(.tabs)))` 之外的带子不画线（同文件:33-36），空白态 .headerBlank 直接
+      // border-bottom:none（:44）。页签行是唯一的那条分隔线，所以头部行只在有标题且没有页签行时才画线。
+      .border({
+        width: { bottom: this.blankHeaderChrome() ? 0 : (this.showsViewTabs() ? 0 : 0.5) },
+        color: $r('app.color.workspace_border')
+      })
       .onAreaChange((_, area: Area): void => {
         this.paneWidth = Number(area.width);
         this.compactHeader = this.paneWidth < 500;
       })
-      // WebUI 只在存在第二个视图时才渲染这行页签（ConversationSession 的 showTabs = tabs.length > 1）；
-      // 原生此前只要打开了插件入口就常驻一行只有「对话」的页签，与随包 WebUI 的行数不一致。
+      // WebUI 只在存在第二个视图时才渲染这行页签（ConversationSession 的 showTabs = tabs.length > 1，
+      // 且空白会话的 hideChrome 会把它整行去掉，:119）；原生此前只要打开了插件入口就常驻一行
+      // 只有「对话」的页签，与随包 WebUI 的行数不一致。
       // 与头部行边框共用 showsViewTabs()，保证任何时刻只有一条 0.5 分隔线。
       if (this.showsViewTabs()) {
         this.ConversationTabs()
       }
       if (this.snapshot?.loading) {
-        LoadingProgress().width(22).height(22).color($r('sys.color.brand'))
+        // WebUI 的打开中状态是历史列首的一行 13/18 label-tertiary 文案（ChatView.tsx:252、
+        // ChatView.module.css:212-216 的 .hint，列顶 16 是 .scroll 的 padding，:32）；
+        // 原生此前是一个贴左缘的 22 转圈，形态与位置都与参考不同。
+        Row() {
+          Text($r('app.string.desktop_chat_open_loading')).fontSize(13).lineHeight(18)
+            .fontColor($r('sys.color.font_tertiary'))
+        }.width('100%').justifyContent(FlexAlign.Center).padding({ top: TRANSCRIPT_VERTICAL_INSET })
       }
       Stack({ alignContent: this.showsNewSessionHero() ? Alignment.Center : Alignment.Start }) {
         if (this.showsNewSessionHero()) {

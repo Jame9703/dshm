@@ -181,12 +181,14 @@ export struct DesktopAgentPresetPicker {
       if (this.editable) {
         if (this.choices.length > 0 && this.currentId()) {
           Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-            Row({ space: 6 }) {
+            // WebUI 的 AgentPresetSeat：min-height 28、padding 0 8、radius-sm 8、gap 4、chevron 14
+            // （AgentPresetSeat.module.css:18-35）；原生此前 30 / 6 / 7 / 6 / 11，五处同时偏小。
+            Row({ space: 4 }) {
               this.Caption()
-              Image($r('app.media.dsh_queue_chevron_down_outline')).width(11).height(11).supportSvg2(true)
+              Image($r('app.media.dsh_queue_chevron_down_outline')).width(14).height(14).supportSvg2(true)
                 .accessibilityLevel('no')
             }
-          }.key('desktopAgentPresetPicker').height(30).padding({ left: 6, right: 6 }).borderRadius(7).focusOnTouch(false)
+          }.key('desktopAgentPresetPicker').height(28).padding({ left: 8, right: 8 }).borderRadius(8).focusOnTouch(false)
           .accessibilityGroup(true).accessibilitySelected(this.open)
           .accessibilityText($r('app.string.desktop_a11y_agent_preset_picker'))
           .enabled(!this.busy && this.available().length > 0).onClick((): void => {
