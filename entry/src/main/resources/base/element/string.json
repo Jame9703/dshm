@@ -9107,6 +9107,34 @@
     {
       "name": "desktop_settings_credential_clear_failed",
       "value": "清除未生效：%1$s"
+    },
+    {
+      "name": "desktop_toast_image_preview_failed",
+      "value": "无法打开图片预览"
+    },
+    {
+      "name": "desktop_toast_session_copy_failed",
+      "value": "无法读取 Session 进行复制，请重试"
+    },
+    {
+      "name": "desktop_toast_file_unavailable",
+      "value": "无法访问此文件"
+    },
+    {
+      "name": "desktop_toast_file_add_failed",
+      "value": "无法添加文件，请返回对话后重试"
+    },
+    {
+      "name": "desktop_toast_downloaded",
+      "value": "已下载"
+    },
+    {
+      "name": "desktop_toast_open_failed",
+      "value": "系统未能打开此文件"
+    },
+    {
+      "name": "desktop_toast_reveal_failed",
+      "value": "无法在系统文件中定位"
     }
   ]
 }

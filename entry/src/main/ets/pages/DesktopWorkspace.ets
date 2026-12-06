@@ -6233,7 +6233,7 @@ struct DesktopWorkspace {
       if (this.pageActive && this.sessionId === owner && version === this.imageDialogVersion) { this.imageDialog = id; }
       else { prompt.closeCustomDialog(id); }
     } catch (_) {
-      if (version === this.imageDialogVersion) { prompt.showToast({ message: '无法打开图片预览' }); }
+      if (version === this.imageDialogVersion) { prompt.showToast({ message: $r('app.string.desktop_toast_image_preview_failed') }); }
     } finally {
       if (version === this.imageDialogVersion) { this.imageDialogOpening = false; }
     }
@@ -6472,7 +6472,7 @@ struct DesktopWorkspace {
       const reply = await conversation.readMarkdown(sessionId);
       if (!this.pageActive || this.data?.conversation !== conversation) { return; }
       if (!reply.ok || typeof reply.value !== 'string' || !reply.value.trim()) {
-        prompt.showToast({ message: '无法读取 Session 进行复制，请重试' });
+        prompt.showToast({ message: $r('app.string.desktop_toast_session_copy_failed') });
         return;
       }
       const copied = await copyText(reply.value);
@@ -7116,7 +7116,7 @@ struct DesktopWorkspace {
     const ability = this.getUIContext().getSharedLocalStorage()?.get<common.UIAbilityContext>('dshDesktopPreviewContext');
     const toast = this.getUIContext().getPromptAction();
     if (!result.ok || !absolute.startsWith('/')) {
-      toast.showToast({ message: '无法访问此文件' });
+      toast.showToast({ message: $r('app.string.desktop_toast_file_unavailable') });
       return;
     }
     const source: DesktopReferenceSource = { host: host, sessionId: sessionId, path: path, absolutePath: absolute };
@@ -7127,7 +7127,7 @@ struct DesktopWorkspace {
             this.chat?.sessionId === sessionId && this.chat?.loading === false) {
             this.referenceOffer = { sessionId: sessionId, path: absolute };
           } else {
-            toast.showToast({ message: '无法添加文件，请返回对话后重试' });
+            toast.showToast({ message: $r('app.string.desktop_toast_file_add_failed') });
           }
           break;
         case DesktopReferenceAction.COPY_PATH:
@@ -7142,17 +7142,17 @@ struct DesktopWorkspace {
         case DesktopReferenceAction.DOWNLOAD:
           if (ability === undefined) { throw new Error('Missing context'); }
           if (await saveDesktopReferenceFile(ability, source, name)) {
-            toast.showToast({ message: '已下载' });
+            toast.showToast({ message: $r('app.string.desktop_toast_downloaded') });
           }
           break;
         case DesktopReferenceAction.OPEN:
           if (ability === undefined || !await openDesktopReferenceFile(ability, absolute, name)) {
-            toast.showToast({ message: '系统未能打开此文件' });
+            toast.showToast({ message: $r('app.string.desktop_toast_open_failed') });
           }
           break;
         case DesktopReferenceAction.REVEAL:
           if (ability === undefined || openFileLocation(ability, absolute) !== 'ok') {
-            toast.showToast({ message: '无法在系统文件中定位' });
+            toast.showToast({ message: $r('app.string.desktop_toast_reveal_failed') });
           }
           break;
       }
