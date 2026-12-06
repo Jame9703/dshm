@@ -223,7 +223,7 @@ export struct DesktopPluginInstallDialog {
         Text(this.installer.version).key('desktopPluginInstallVersion').fontSize(13).fontColor($r('sys.color.font_secondary'))
       }
       if (this.installer.description && this.installer.phase === 'review') {
-        Text(this.installer.description).fontSize(14).maxLines(5).textOverflow({ overflow: TextOverflow.Ellipsis })
+        Text(this.installer.description).fontSize(14).lineHeight(22).maxLines(5).textOverflow({ overflow: TextOverflow.Ellipsis })
           .copyOption(CopyOptions.InApp)
       }
       if (this.installer.source) {

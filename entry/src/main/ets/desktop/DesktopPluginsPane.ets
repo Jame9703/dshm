@@ -281,7 +281,8 @@ struct DesktopRuntimePluginRow {
   build() {
     Row({ space: 10 }) {
       Column({ space: 4 }) {
-        Text(this.row.title).fontSize(15).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+        Text(this.row.title).fontSize(14).lineHeight(20).fontWeight(FontWeight.Medium)
+          .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
         Text(desktopPluginEntryStatus(this.row.enabled, this.row.phase))
           .key('desktopPluginRuntimeState-' + this.row.id).fontSize(12)
           .fontColor(this.row.enabled && this.row.phase === 'failed' ?
@@ -3067,9 +3068,9 @@ export struct DesktopPluginsPane {
         Column({ space: 12 }) {
           Row({ space: 12 }) {
             Image(this.basicArtwork(scope)).width(36).height(36).supportSvg2(true).draggable(false).accessibilityLevel('no')
-            Text(this.basicTitle(scope)).fontSize(22).fontWeight(FontWeight.Medium)
+            Text(this.basicTitle(scope)).fontSize(20).lineHeight(28).fontWeight(FontWeight.Medium)
           }.width('100%')
-          Text(this.basicSummary(scope)).fontSize(14).fontColor($r('sys.color.font_secondary')).width('100%')
+          Text(this.basicSummary(scope)).fontSize(14).lineHeight(22).fontColor($r('sys.color.font_secondary')).width('100%')
           DesktopPluginSettings({ host: this.host, scope: scope, localePreference: this.localePreference })
         }.width('100%').alignItems(HorizontalAlign.Start)
       }, (scope: string): string => scope)
@@ -3221,7 +3222,7 @@ export struct DesktopPluginsPane {
         .onKeyEvent((event: KeyEvent): boolean =>
           this.activateOnEnter(event, (): void => { this.backFromWorktreeDetail(); }))
         .onClick((): void => { this.backFromWorktreeDetail(); })
-      Text($r('app.string.desktop_worktree_configuration')).fontSize(22).fontWeight(FontWeight.Medium)
+      Text($r('app.string.desktop_worktree_configuration')).fontSize(20).lineHeight(28).fontWeight(FontWeight.Medium)
       Text('@deepseek-ai/dsh-experimental-worktree').fontSize(13).fontColor($r('sys.color.font_secondary'))
       DesktopPluginSettings({ host: this.host, scope: WORKTREE_SETTINGS, localePreference: this.localePreference })
     }.key('desktopPluginComponentDetail').width('100%').alignItems(HorizontalAlign.Start)

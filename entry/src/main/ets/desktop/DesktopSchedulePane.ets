@@ -608,7 +608,7 @@ export struct DesktopSchedulePane {
   private DeleteDialog(row?: Object) {
     Column({ space: 12 }) {
       Text(row === undefined ? $r('app.string.desktop_schedule_clear') : $r('app.string.desktop_schedule_delete'))
-        .width('100%').fontWeight(FontWeight.Medium).fontSize(19)
+        .width('100%').fontSize(18).lineHeight(26).fontWeight(600)
       Text(row === undefined ? $r('app.string.desktop_schedule_clear_message', this.endedCount()) :
         (getString(row, 'title') ?? '')).width('100%').fontSize(14)
       Row({ space: 10 }) {

@@ -134,7 +134,8 @@ export struct DesktopPermissionDefault {
   private Confirmation() {
     Column({ space: 16 }) {
       Row({ space: 8 }) {
-        Text($r('app.string.desktop_default_permission_confirm_title')).fontSize(18).fontWeight(FontWeight.Medium)
+        Text($r('app.string.desktop_default_permission_confirm_title')).fontSize(16).lineHeight(24)
+          .fontWeight(FontWeight.Medium)
           .layoutWeight(1)
         Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
           Image($r('app.media.dsh_settings_close')).width(14).height(14).supportSvg2(true).accessibilityLevel('no')

@@ -310,9 +310,11 @@ export struct DesktopActionCardPane {
     }.width('100%')
     if (this.infoOpen) {
       Column({ space: 4 }) {
-        Text($r('app.string.desktop_action_info_body')).width('100%').fontSize(13).fontColor($r('sys.color.font_primary'))
+        Text($r('app.string.desktop_action_info_body')).width('100%').fontSize(13).lineHeight(20)
+          .fontColor($r('sys.color.font_primary'))
         if (getString(this.card.data, 'bundleName')) {
-          Text($r('app.string.desktop_action_info_undo')).width('100%').fontSize(13).fontColor($r('sys.color.font_primary'))
+          Text($r('app.string.desktop_action_info_undo')).width('100%').fontSize(13).lineHeight(20)
+            .fontColor($r('sys.color.font_primary'))
         }
       }.width('100%').padding(8).borderRadius(8).backgroundColor($r('app.color.workspace_selection'))
       .alignItems(HorizontalAlign.Start)

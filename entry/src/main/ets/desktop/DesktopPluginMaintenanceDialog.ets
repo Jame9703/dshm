@@ -77,10 +77,10 @@ export struct DesktopPluginMaintenanceDialog {
   private UpdateDialog() {
     Column({ space: 14 }) {
       Text($r('app.string.desktop_plugin_maintenance_update'))
-        .fontSize(21).fontWeight(FontWeight.Medium).width('100%')
+        .fontSize(18).lineHeight(26).fontWeight(600).width('100%')
       Text(this.model.title).width('100%').fontSize(15)
       Text(this.model.fromVersion + ' → ' + this.model.toVersion)
-        .width('100%').fontSize(14).fontColor($r('sys.color.font_secondary'))
+        .width('100%').fontSize(14).lineHeight(22).fontColor($r('sys.color.font_secondary'))
       if (this.model.catalog !== undefined) {
         Column({ space: 4 }) {
           Text($r('app.string.desktop_plugin_catalog_source')).fontSize(13)

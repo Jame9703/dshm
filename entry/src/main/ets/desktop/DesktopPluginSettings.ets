@@ -1017,7 +1017,7 @@ export struct DesktopPluginSettings {
   @Builder
   private SubagentModels() {
     Column({ space: 10 }) {
-      Text($r('app.string.desktop_plugin_settings_model_selection')).fontSize(15).fontWeight(FontWeight.Medium)
+      Text($r('app.string.desktop_plugin_settings_model_selection')).fontSize(15).lineHeight(22).fontWeight(600)
       Row({ space: 12 }) {
         Text($r('app.string.desktop_plugin_settings_allow_subagent_model')).fontSize(14).layoutWeight(1)
         Toggle({ type: ToggleType.Switch, isOn: this.subagentAuthorization().enabled })
@@ -1108,7 +1108,7 @@ export struct DesktopPluginSettings {
         Text($r('app.string.desktop_plugin_settings_subagent_title')).fontSize(17).fontWeight(FontWeight.Medium)
       }
       if (this.document(SUBAGENT_SETTINGS) !== undefined) {
-        Text($r('app.string.desktop_plugin_settings_run_limits')).fontSize(15).fontWeight(FontWeight.Medium)
+        Text($r('app.string.desktop_plugin_settings_run_limits')).fontSize(15).lineHeight(22).fontWeight(600)
         Flex({ direction: this.subagentLimitsSideBySide() ? FlexDirection.Row : FlexDirection.Column,
           alignItems: ItemAlign.Start }) {
           Column() {

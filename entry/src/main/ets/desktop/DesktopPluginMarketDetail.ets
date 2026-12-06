@@ -318,7 +318,8 @@ export struct DesktopPluginMarketDetail {
         .onKeyEvent((event: KeyEvent): boolean => this.onBackKey(event))
       Row({ space: 8 }) {
         Column({ space: 4 }) {
-          Text(this.title()).key('desktopPluginMarketDetailTitle').fontSize(22).fontWeight(FontWeight.Medium)
+          Text(this.title()).key('desktopPluginMarketDetailTitle').fontSize(20).lineHeight(28)
+            .fontWeight(FontWeight.Medium)
           if (this.title() !== this.name()) {
             Text(this.name()).fontSize(13).fontColor($r('sys.color.font_secondary'))
           }

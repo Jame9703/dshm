@@ -73,7 +73,8 @@ export struct MainHeaderShell {
       }
       Text(this.title)
         .fontSize(Fs.TITLE_L)
-        .fontWeight(FontWeight.Bold)
+        .lineHeight(28)
+        .fontWeight(FontWeight.Medium)
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
         .layoutWeight(1)

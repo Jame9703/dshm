@@ -62,7 +62,8 @@ export struct DesktopArchiveDialog {
   build() {
     Column({ space: 12 }) {
       Row({ space: 8 }) {
-        Text($r('app.string.desktop_archive_title')).key('desktopArchiveDialogTitle').fontSize(18).fontWeight(FontWeight.Medium)
+        Text($r('app.string.desktop_archive_title')).key('desktopArchiveDialogTitle').fontSize(16).lineHeight(24)
+          .fontWeight(FontWeight.Medium)
           .fontColor($r('sys.color.font_primary')).layoutWeight(1)
         Button({ type: ButtonType.Circle, buttonStyle: ButtonStyleMode.TEXTUAL }) {
           Image($r('app.media.dsh_dock_close')).width(14).height(14).supportSvg2(true).accessibilityLevel('no')

@@ -97,7 +97,7 @@ export struct DesktopConnectorDialog {
   build() {
     Column({ space: 14 }) {
       Row({ space: 8 }) {
-        Text(this.prompt.title).fontSize(19).fontWeight(FontWeight.Medium).layoutWeight(1)
+        Text(this.prompt.title).fontSize(18).lineHeight(26).fontWeight(600).layoutWeight(1)
         Button({ type: ButtonType.Circle, buttonStyle: ButtonStyleMode.TEXTUAL }) {
           Image($r('app.media.dsh_dock_close')).width(16).height(16).supportSvg2(true).draggable(false)
             .accessibilityLevel('no')

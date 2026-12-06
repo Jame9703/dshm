@@ -27,7 +27,8 @@ export struct DesktopFeedbackDialog {
   build() {
     Column({ space: 18 }) {
       Row({ space: 10 }) {
-        Text($r('app.string.desktop_feedback_title')).fontSize(18).fontWeight(FontWeight.Medium).layoutWeight(1)
+        Text($r('app.string.desktop_feedback_title')).fontSize(16).lineHeight(24).fontWeight(FontWeight.Medium)
+          .layoutWeight(1)
           .fontColor($r('sys.color.font_primary')).key('desktopFeedbackDialogTitle')
         Button({ type: ButtonType.Circle, buttonStyle: ButtonStyleMode.TEXTUAL }) {
           Image($r('app.media.dsh_dock_close')).width(14).height(14).supportSvg2(true).accessibilityLevel('no')
