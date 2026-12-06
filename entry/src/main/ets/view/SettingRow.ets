@@ -516,7 +516,11 @@ export struct SettingRow {
   private GeneralSetting() {
     Row({ space: Sp.M }) {
       Column({ space: 6 }) {
-        Row({ space: Sp.XS }) {
+        // A2-S3（D:/Temp/dshm-alignment/a2-settings.md:38-42）：WebUI 的 `.head{display:flex;gap:8px}`
+        // （dsh-client-ui-primitives/src/settings-form/fields.module.css:20-28 的 .head/.badges）
+        // 是 label 组与徽标之间 8px；原生此前用 Sp.XS=4（platform/src/main/ets/ui/Tokens.ets:10），
+        // 两个药丸徽标贴得太近，和行内 12px 节奏也不成比例。这里只调这一层间距，不动徽标本身。
+        Row({ space: Sp.S }) {
           // WebUI 的表单字段标签是 13/1.5、字重 500（settings-form/fields.module.css 的 .label）；
           // 原生此前是 14/22 的常规体，与下面的说明文字只差 2px，主次分不出来。
           Text(this.labelOf(this.item))

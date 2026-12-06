@@ -243,6 +243,38 @@
     {
       "name": "perm_running_lock_reason",
       "value": "解包核心、启动宿主、安装插件等长任务执行期间保持 CPU 不休眠，避免中途被系统降频或挂起"
+    },
+    {
+      "name": "desktop_experiment_choose_workspace",
+      "value": "选择工作区"
+    },
+    {
+      "name": "desktop_webapp_no_subfolders",
+      "value": "（这一层没有子目录）"
+    },
+    {
+      "name": "desktop_webapp_up_one_level",
+      "value": "上一级"
+    },
+    {
+      "name": "desktop_webapp_new_folder",
+      "value": "新建目录"
+    },
+    {
+      "name": "desktop_deepseek_cancel",
+      "value": "取消"
+    },
+    {
+      "name": "desktop_webapp_use_this_folder",
+      "value": "就选这个目录"
+    },
+    {
+      "name": "desktop_web_error_connect_title",
+      "value": "无法连接本地核心"
+    },
+    {
+      "name": "desktop_account_onboarding_retry",
+      "value": "重试"
     }
   ]
 }

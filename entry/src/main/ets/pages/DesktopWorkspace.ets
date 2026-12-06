@@ -6915,7 +6915,8 @@ struct DesktopWorkspace {
       this.rightDock.floats.find((panel: DesktopDockFloat): boolean => panel.tab.kind === DesktopDockKind.TERMINAL)?.tab ??
       this.rightDock.panes.flatMap((pane: DesktopDockPane): DesktopDockTab[] => pane.tabs).find(
         (item: DesktopDockTab): boolean => item.kind === DesktopDockKind.TERMINAL)) ??
-      { id: DesktopDockKind.TERMINAL, kind: DesktopDockKind.TERMINAL, title: '终端' };
+      { id: DesktopDockKind.TERMINAL, kind: DesktopDockKind.TERMINAL,
+        title: this.accessibilityLabel($r('app.string.desktop_shell_settings_title')) };
     this.setDock(desktopDockOpen(this.rightDock, tab, false));
     if (create) { this.terminalCreateRequest = { sessionId: this.sessionId, tabId: tab.id, shellPath: '' }; }
   }
@@ -7021,11 +7022,13 @@ struct DesktopWorkspace {
           }
           break;
         case DesktopReferenceAction.COPY_PATH:
-          toast.showToast({ message: await copyText(absolute) ? '已复制' : '无法复制路径' });
+          toast.showToast({ message: await copyText(absolute) ?
+            $r('app.string.desktop_file_context_copied') :
+              $r('app.string.desktop_file_context_copy_failed') });
           break;
         case DesktopReferenceAction.COPY_IMAGE:
           await copyDesktopReferenceImage(source);
-          toast.showToast({ message: '已复制' });
+          toast.showToast({ message: $r('app.string.desktop_file_context_copied') });
           break;
         case DesktopReferenceAction.DOWNLOAD:
           if (ability === undefined) { throw new Error('Missing context'); }
@@ -9674,7 +9677,7 @@ struct DesktopWorkspace {
       this.openBrowser(pane ?? this.rightDock.focus, page.href, page.title);
     } else {
       openExternalUrl(page.href).then((ok: boolean): void => {
-        if (!ok) { this.getUIContext().getPromptAction().showToast({ message: '无法打开系统浏览器' }); }
+        if (!ok) { this.getUIContext().getPromptAction().showToast({ message: $r('app.string.desktop_browser_open_failed') }); }
       });
     }
   }
@@ -9687,11 +9690,13 @@ struct DesktopWorkspace {
       this.accessibilityLabel($r('app.string.desktop_browser_title')), guide);
   }
 
-  private openBrowser(index: number, address: string = '', title: string = '浏览器', guideId: string = ''): void {
+  private openBrowser(index: number, address: string = '',
+    title: ResourceStr = $r('app.string.desktop_browser_title'), guideId: string = ''): void {
     if (!this.sessionId || (guideId ? this.dockStoredTab(index, guideId)?.kind !== DesktopDockKind.GUIDE :
       !this.rightDock.panes[index])) { return; }
     const id = 'browser:' + Date.now() + ':' + ++this.browserTabCount;
-    const tab: DesktopDockTab = { id: id, kind: DesktopDockKind.BROWSER, title: title, browserAddress: address };
+    const tab: DesktopDockTab = { id: id, kind: DesktopDockKind.BROWSER,
+      title: this.accessibilityLabel(title), browserAddress: address };
     this.setDock(guideId ? desktopDockReplaceGuide(this.rightDock, index, guideId, tab) :
       desktopDockOpen(this.rightDock, tab, true, index));
   }

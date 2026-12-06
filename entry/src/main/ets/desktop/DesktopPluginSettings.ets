@@ -943,6 +943,10 @@ export struct DesktopPluginSettings {
         }.width('100%')
       }
     }.width('100%').alignItems(HorizontalAlign.Start)
+      // 卡片根列归零后（见 WebCard 顶部注释），WebUI 里每块都自带 12px 上下呼吸
+      // （dsh-client-ui-primitives/src/settings-form/fields.module.css:3 的 `.field{padding:12px 0}`）；
+      // Provider 块与 Field 同级，补回同样的上下 12，避免与相邻块贴在一起。
+      .padding({ top: 12, bottom: 12 })
   }
 
   @Builder
@@ -975,11 +979,19 @@ export struct DesktopPluginSettings {
         .key('pluginSettingBillingHint-' + capability).fontSize(12).lineHeight(19).width('100%')
         .fontColor($r('sys.color.font_secondary'))
     }.width('100%').alignItems(HorizontalAlign.Start)
+      // 与 Provider 同理：Billing 与 Field 同级，补回 `.field` 的上下 12 呼吸
+      // （dsh-client-ui-primitives/src/settings-form/fields.module.css:3）。
+      .padding({ top: 12, bottom: 12 })
   }
 
   @Builder
   private WebCard() {
-    Column({ space: 12 }) {
+    // A2-L4 的收尾（D:/Temp/dshm-alignment/a2-settings.md:137-143）：WebUI 字段自己带
+    // `.field{padding:12px 0}`、相邻字段只差一条 0.5 分隔线（dsh-client-ui-primitives/
+    // src/settings-form/fields.module.css:3、:10），字段之间没有额外 gap。
+    // Field() 上一批已加 12/12 padding（本文件:869），这里把卡片根列从 12 降到 0，
+    // 否则相邻字段会叠成 12(根 gap)+12(下 padding)+12(上 padding)=36 的可视空白。
+    Column({ space: 0 }) {
       if (!this.scope) {
         Text($r('app.string.desktop_plugin_settings_web_title')).fontSize(16).lineHeight(24).fontWeight(FontWeight.Medium).width('100%')
       }
@@ -988,13 +1000,17 @@ export struct DesktopPluginSettings {
         this.Billing('search')
         this.Field(WEB_API_SETTINGS, 'count', $r('app.string.desktop_plugin_settings_search_result_count'))
       } else if (this.legacyRef()) {
+        // 这一块不是 Field()，根列归零后要自己补 WebUI 的字段节奏：
+        // 字段上 12 呼吸、label→控件 6（dsh-client-ui-primitives/src/settings-form/fields.module.css:3
+        // 的 `.field{padding:12px 0; gap:6px}`）。只补外边距，不包新容器。
         Row({ space: 8 }) {
           Text('API Key').fontSize(13).fontWeight(FontWeight.Medium)
           Text(this.keyStatus).fontSize(12).fontColor($r('sys.color.font_secondary'))
-        }.width('100%')
+        }.width('100%').margin({ top: 12 })
         TextInput({ text: this.keyDraft, placeholder: $r('app.string.desktop_plugin_settings_api_key_placeholder') })
           .key('pluginSetting-legacyApiKey')
           .width('100%').height(34).fontSize(13).borderRadius(12).padding({ left: 12, right: 12 })
+          .margin({ top: 6 })
           .type(InputType.Password).showPasswordIcon(false).enabled(this.canEdit() && this.keyWritable)
           .onChange((value: string): void => { this.keyDraft = value; })
         this.Field(WEB_LEGACY_SETTINGS, 'baseURL', 'Base URL', false)
@@ -1011,7 +1027,9 @@ export struct DesktopPluginSettings {
 
   @Builder
   private ShellCard(namespace: string) {
-    Column({ space: 12 }) {
+    // 同 WebCard：卡片根列 12→0，字段间距交给 Field() 自己的 12/12 padding
+    // （A2-L4 / fields.module.css:3、:10；padding 见本文件:869-870）。
+    Column({ space: 0 }) {
       if (!this.scope) {
         Text($r('app.string.desktop_shell_settings_title')).fontSize(16).lineHeight(24).fontWeight(FontWeight.Medium).width('100%')
       }
@@ -1269,7 +1287,9 @@ export struct DesktopPluginSettings {
       if (this.document(WORKTREE_SETTINGS) !== undefined) { this.WorktreeCard() }
       if (this.document(WEB_SETTINGS) !== undefined) { this.WebCard() }
       if (this.document(AGENT_LOOP_SETTINGS) !== undefined) {
-        Column({ space: 12 }) {
+        // 同 WebCard/ShellCard：根列 12→0，单字段的 12 上下呼吸由 Field() 自带
+        // （A2-L4 / fields.module.css:3；padding 见本文件:869）。
+        Column({ space: 0 }) {
           if (!this.scope) {
             Text($r('app.string.desktop_plugin_settings_agent_loop')).fontSize(16).lineHeight(24).fontWeight(FontWeight.Medium)
               .width('100%')

@@ -6752,7 +6752,7 @@ struct WebApp {
   WorkspaceBrowserOverlay() {
     Column() {
       Column({ space: Sp.S }) {
-        Text('选择工作区')
+        Text($r('app.string.desktop_experiment_choose_workspace'))
           .fontSize(Fs.TITLE_M)
           .fontWeight(FontWeight.Bold)
           .width('100%')
@@ -6787,7 +6787,7 @@ struct WebApp {
         Scroll() {
           Column({ space: Sp.XS }) {
             if (this.workspaceBrowserDirs.length === 0) {
-              Text('（这一层没有子目录）')
+              Text($r('app.string.desktop_webapp_no_subfolders'))
                 .fontSize(Fs.CAPTION)
                 .fontColor($r('sys.color.font_tertiary'))
                 .width('100%')
@@ -6828,14 +6828,14 @@ struct WebApp {
         }
 
         Row({ space: Sp.S }) {
-          Button('上一级')
+          Button($r('app.string.desktop_webapp_up_one_level'))
             .layoutWeight(1)
             .backgroundColor($r('sys.color.background_primary'))
             .fontColor($r('sys.color.font_primary'))
             .onClick(() => {
               this.workspaceBrowserUp();
             })
-          Button('新建目录')
+          Button($r('app.string.desktop_webapp_new_folder'))
             .layoutWeight(1)
             .backgroundColor($r('sys.color.background_primary'))
             .fontColor($r('sys.color.font_primary'))
@@ -6846,14 +6846,14 @@ struct WebApp {
         .width('100%')
 
         Row({ space: Sp.S }) {
-          Button('取消')
+          Button($r('app.string.desktop_deepseek_cancel'))
             .layoutWeight(1)
             .backgroundColor($r('sys.color.background_secondary'))
             .fontColor($r('sys.color.font_primary'))
             .onClick(() => {
               this.closeWorkspaceBrowser({ path: null, error: '' });
             })
-          Button('就选这个目录')
+          Button($r('app.string.desktop_webapp_use_this_folder'))
             .layoutWeight(1)
             .onClick(() => {
               this.closeWorkspaceBrowser({ path: this.workspaceBrowserPath, error: '' });
@@ -7270,7 +7270,7 @@ struct WebApp {
       // 错误覆盖层（ERROR）：盖在 Web 之上，保留重试入口
       if (this.phase === WebPhase.ERROR) {
         Column({ space: 14 }) {
-          Text('无法连接本地核心')
+          Text($r('app.string.desktop_web_error_connect_title'))
             .fontSize(Fs.TITLE_M)
             .fontWeight(FontWeight.Bold)
             .fontColor($r('sys.color.font_primary'))
@@ -7278,7 +7278,7 @@ struct WebApp {
             .fontSize(Fs.CAPTION)
             .fontColor($r('sys.color.font_tertiary'))
             .textAlign(TextAlign.Center)
-          Button('重试')
+          Button($r('app.string.desktop_account_onboarding_retry'))
             .onClick(() => {
               this.retry();
             })

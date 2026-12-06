@@ -243,6 +243,38 @@
     {
       "name": "perm_running_lock_reason",
       "value": "Keep the CPU awake while a long task (core unpack, host startup, package install) runs, so it is not throttled or suspended halfway"
+    },
+    {
+      "name": "desktop_experiment_choose_workspace",
+      "value": "Choose workspace"
+    },
+    {
+      "name": "desktop_webapp_no_subfolders",
+      "value": "(No subfolders here)"
+    },
+    {
+      "name": "desktop_webapp_up_one_level",
+      "value": "Up one level"
+    },
+    {
+      "name": "desktop_webapp_new_folder",
+      "value": "New folder"
+    },
+    {
+      "name": "desktop_deepseek_cancel",
+      "value": "Cancel"
+    },
+    {
+      "name": "desktop_webapp_use_this_folder",
+      "value": "Use this folder"
+    },
+    {
+      "name": "desktop_web_error_connect_title",
+      "value": "Cannot reach the local core"
+    },
+    {
+      "name": "desktop_account_onboarding_retry",
+      "value": "Retry"
     }
   ]
 }

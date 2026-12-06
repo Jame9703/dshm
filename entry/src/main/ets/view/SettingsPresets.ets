@@ -522,8 +522,21 @@ export struct SettingsPresets {
           .fontSize(15).lineHeight(21).fontWeight(600).layoutWeight(1)
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         if (this.desktopViewer && p.broken !== undefined) {
-          Text($r('app.string.desktop_preset_default_broken')).fontSize(Fs.CAPTION)
-            .fontColor($r('app.color.workspace_status_error'))
+          // A2-R6（D:/Temp/dshm-alignment/a2-settings.md:179-183）：WebUI 的 `.brokenBadge`
+          // 是通用 Tag 药丸（dsh-client-ui-agent-preset/src/client/AgentPresetSection.module.css:90-100：
+          // radius 999 / padding 1px 8px / 11px / line-height 17 / weight 500，底 state-error-primary、
+          // 字 bg-layer-3），并沿用 dsh-client-ui-primitives/src/Tag.module.css:4 的药丸度量。
+          // 原生此前只有 12 号红字、没有底与内边距，和下面的灰药丸并列时形状对不上；
+          // 这里直接复用 SettingRow.ets:537-557 那套 Tag 药丸的数值（11/17/500、1/8、999），
+          // 只把底色/字色换成错误态，不再新造第三种徽标样式。
+          Text($r('app.string.desktop_preset_default_broken'))
+            .fontSize(11)
+            .lineHeight(17)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Color.White)
+            .padding({ left: 8, right: 8, top: 1, bottom: 1 })
+            .borderRadius(999)
+            .backgroundColor($r('app.color.workspace_status_error'))
         }
         if (p.isDefault) {
           Text(this.desktopViewer ? $r('app.string.desktop_preset_default_in_use') :
