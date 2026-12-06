@@ -4609,6 +4609,50 @@
       "value": "Terminal input"
     },
     {
+      "name": "desktop_terminal_invalid_output",
+      "value": "The terminal screen could not be received. Reconnect to recover it."
+    },
+    {
+      "name": "desktop_terminal_attachment_ended",
+      "value": "The terminal connection ended. Reconnect to continue."
+    },
+    {
+      "name": "desktop_terminal_input_full",
+      "value": "The input buffer is full. Reconnect and try again."
+    },
+    {
+      "name": "desktop_terminal_emulator_unavailable",
+      "value": "The terminal display component could not be loaded"
+    },
+    {
+      "name": "desktop_terminal_plugin_unavailable",
+      "value": "The host has not enabled the terminal. Enable the terminal plugin bundle in plugin settings."
+    },
+    {
+      "name": "desktop_terminal_environment_unavailable",
+      "value": "Could not read the terminal environment"
+    },
+    {
+      "name": "desktop_terminal_create_unavailable",
+      "value": "The host did not return a terminal"
+    },
+    {
+      "name": "desktop_terminal_attach_unavailable",
+      "value": "The host connection is being rebuilt. Reconnect the terminal."
+    },
+    {
+      "name": "desktop_terminal_input_limit",
+      "value": "The host's terminal input limit is too small"
+    },
+    {
+      "name": "desktop_terminal_input_control_held",
+      "value": "Another window holds input control"
+    },
+    {
+      "name": "desktop_terminal_process_not_running",
+      "value": "The terminal is no longer running"
+    },
+    {
       "name": "desktop_image_view_original",
       "value": "View original image"
     },
@@ -4694,11 +4738,11 @@
     },
     {
       "name": "desktop_files_list_truncated",
-      "value": "Too many files; only the first part is shown"
+      "value": "Too many entries, showing only some of them."
     },
     {
       "name": "desktop_files_empty",
-      "value": "This folder is empty"
+      "value": "Empty directory"
     },
     {
       "name": "desktop_files_back",

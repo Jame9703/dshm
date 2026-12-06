@@ -1,3 +1,4 @@
+import { resourceManager } from '@kit.LocalizationKit';
 import { getArray, getBoolean, getNumber, getRecord, getString, randomUuid, RemoteFailure } from 'connection';
 import type { DuplexStream } from 'connection';
 import { DesktopHostActions, desktopHostItems, desktopHostProblem } from './DesktopHostActions';
@@ -69,8 +70,6 @@ export type DesktopTerminalReplacement = (sessionId: string, oldId: string, row:
 const MAX_INPUT_QUEUE: number = 32768;
 const ACK_TIMEOUT_MS: number = 10000;
 const FOCUS_CLOSE_TIMEOUT_MS: number = 1000;
-const INVALID_TERMINAL_OUTPUT: string = '终端输出不连续，请重连以恢复画面';
-const TERMINAL_INPUT_NOT_CONFIRMED: string = '终端未确认输入，请重连';
 const DEFAULT_COLS: number = 80;
 const DEFAULT_ROWS: number = 24;
 
@@ -135,12 +134,14 @@ export class DesktopTerminalClient {
   private emulator?: TerminalEmulator;
   private createEmulator?: TerminalEmulatorFactory;
   private readonly hiddenTerminal: (id: string) => boolean;
+  private readonly resources?: resourceManager.ResourceManager;
 
   constructor(host: DesktopHostActions, sessionId: string,
     onState: (view: DesktopTerminalState) => void, onDraw: (frame: TerminalPaintFrame | undefined) => void,
     observeRetention?: DesktopTerminalRetentionObserver, openInNewTab?: (row: DesktopTerminalRow) => boolean,
     observeRoster?: DesktopTerminalRosterObserver, replaceInPlace?: DesktopTerminalReplacement,
-    shellPreference?: DesktopTerminalShellPreference, hiddenTerminal: (id: string) => boolean = (_id: string): boolean => false) {
+    shellPreference?: DesktopTerminalShellPreference, hiddenTerminal: (id: string) => boolean = (_id: string): boolean => false,
+    resources?: resourceManager.ResourceManager) {
     this.host = host;
     this.sessionId = sessionId;
     this.onState = onState;
@@ -151,6 +152,16 @@ export class DesktopTerminalClient {
     this.replaceInPlace = replaceInPlace;
     this.shellPreference = shellPreference;
     this.hiddenTerminal = hiddenTerminal;
+    this.resources = resources;
+  }
+
+  /** Visible diagnostics come from the app string resources so the whole surface follows the interface language. */
+  private text(resource: Resource): string {
+    try {
+      return this.resources?.getStringSync(resource.id) ?? '';
+    } catch (_) {
+      return '';
+    }
   }
 
   async start(preferredId: string, pendingOccurrence: boolean = false): Promise<void> {
@@ -174,20 +185,20 @@ export class DesktopTerminalClient {
     }
     this.loading = false;
     if (this.createEmulator === undefined) {
-      this.error = '终端显示组件无法加载';
+      this.error = this.text($r('app.string.desktop_terminal_emulator_unavailable'));
       this.issue = 'discovery';
       this.publish();
       return;
     }
     if (!replies[0].ok) {
       this.error = replies[0].error?.httpStatus === 404 ?
-        '当前宿主未启用终端。可在插件管理中启用终端插件包。' : desktopHostProblem(replies[0]);
+        this.text($r('app.string.desktop_terminal_plugin_unavailable')) : desktopHostProblem(replies[0]);
       this.issue = 'discovery';
       this.publish();
       return;
     }
     if (!replies[1].ok) {
-      this.error = desktopHostProblem(replies[1]) || '无法读取终端环境';
+      this.error = desktopHostProblem(replies[1]) || this.text($r('app.string.desktop_terminal_environment_unavailable'));
       this.issue = 'discovery';
       this.publish();
       return;
@@ -302,7 +313,7 @@ export class DesktopTerminalClient {
       const retained = this.retainedAttempt();
       if (retained !== undefined) { this.adopt(retained); return; }
       if (result.error?.code === 'terminal/unavailable') { this.createAttempt = undefined; }
-      this.error = desktopHostProblem(result) || '宿主未返回终端';
+      this.error = desktopHostProblem(result) || this.text($r('app.string.desktop_terminal_create_unavailable'));
       this.issue = 'create';
       this.publish();
       return;
@@ -392,12 +403,12 @@ export class DesktopTerminalClient {
         }
       },
       onError: (code: string, message: string): void => { this.ended(generation, message, code); },
-      onEnd: (): void => { this.ended(generation, '终端连接已结束'); }
+      onEnd: (): void => { this.ended(generation, this.text($r('app.string.desktop_terminal_attachment_ended'))); }
     });
     this.stream = result;
     if (result === undefined) {
       this.disconnected = true;
-      this.error = '宿主连接正在重建，请重连终端';
+      this.error = this.text($r('app.string.desktop_terminal_attach_unavailable'));
       this.issue = 'attach';
     }
     this.publish();
@@ -433,7 +444,7 @@ export class DesktopTerminalClient {
     const chunks = desktopTerminalInputChunks(text, typed, this.lastInput + this.queue.length + 1,
       this.maxInputBytes, Math.min(this.maxFrameBytes, this.maxBufferedBytes), this.frameOverheadBytes);
     if (chunks === undefined) {
-      this.error = '宿主的终端输入限制过小';
+      this.error = this.text($r('app.string.desktop_terminal_input_limit'));
       this.publish();
       return;
     }
@@ -517,7 +528,7 @@ export class DesktopTerminalClient {
     const shell = getRecord(value, 'shell');
     return {
       id: getString(value, 'id') ?? '',
-      title: getString(value, 'title') || getString(shell, 'name') || '终端',
+      title: getString(value, 'title') || getString(shell, 'name') || this.text($r('app.string.desktop_terminal_title')),
       state: getString(value, 'state') ?? '',
       exitCode: getNumber(value, 'exitCode'), error: getString(value, 'error'),
       cwd: getString(value, 'cwd') ?? '', origin: getString(value, 'origin'),
@@ -620,7 +631,7 @@ export class DesktopTerminalClient {
     const kind = getString(value, 'type');
     // Output, control changes and acknowledgements belong to an accepted snapshot on this attachment.
     if ((kind === 'snapshot') !== (this.lastOutput < 0)) {
-      this.ended(this.generation, INVALID_TERMINAL_OUTPUT);
+      this.ended(this.generation, this.text($r('app.string.desktop_terminal_invalid_output')));
       return;
     }
     if (kind === 'snapshot') {
@@ -628,14 +639,14 @@ export class DesktopTerminalClient {
       const sequence = getNumber(value, 'sequence') ?? -1;
       const screen = getString(value, 'screen');
       if (getString(info, 'id') !== this.selected || !Number.isSafeInteger(sequence) || sequence < 0 || screen === undefined) {
-        this.ended(this.generation, INVALID_TERMINAL_OUTPUT);
+        this.ended(this.generation, this.text($r('app.string.desktop_terminal_invalid_output')));
         return;
       }
       const window = getRecord(value, 'inputWindow');
       const maxFrame = window === undefined ? Number.MAX_SAFE_INTEGER : getNumber(window, 'maxBytes') ?? -1;
       const overhead = window === undefined ? 0 : getNumber(window, 'frameOverheadBytes') ?? -1;
       if (!Number.isSafeInteger(maxFrame) || maxFrame <= 0 || !Number.isSafeInteger(overhead) || overhead < 0) {
-        this.ended(this.generation, INVALID_TERMINAL_OUTPUT);
+        this.ended(this.generation, this.text($r('app.string.desktop_terminal_invalid_output')));
         return;
       }
       this.updateTerminalInfo(info);
@@ -663,7 +674,7 @@ export class DesktopTerminalClient {
     } else if (kind === 'output') {
       const sequence = getNumber(value, 'sequence') ?? -1;
       if (sequence !== this.lastOutput + 1) {
-        this.ended(this.generation, INVALID_TERMINAL_OUTPUT);
+        this.ended(this.generation, this.text($r('app.string.desktop_terminal_invalid_output')));
         return;
       }
       this.lastOutput = sequence;
@@ -671,7 +682,7 @@ export class DesktopTerminalClient {
     } else if (kind === 'state') {
       const info = getRecord(value, 'info');
       if (getString(info, 'id') !== this.selected) {
-        this.ended(this.generation, INVALID_TERMINAL_OUTPUT);
+        this.ended(this.generation, this.text($r('app.string.desktop_terminal_invalid_output')));
         return;
       }
       this.updateTerminalInfo(info);
@@ -682,7 +693,7 @@ export class DesktopTerminalClient {
     } else if (kind === 'ack') {
       const pending = this.pendingInput;
       if (pending === undefined || getNumber(value, 'sequence') !== pending.sequence) {
-        this.ended(this.generation, TERMINAL_INPUT_NOT_CONFIRMED);
+        this.ended(this.generation, this.text($r('app.string.desktop_terminal_attachment_ended')));
         return;
       }
       clearTimeout(this.ackTimer);
@@ -695,7 +706,8 @@ export class DesktopTerminalClient {
         this.queue = [];
         this.queueBytes = 0;
         this.bufferedFrameBytes = 0;
-        this.error = refusal === 'read-only' ? '另一窗口持有输入控制' : '终端已停止运行';
+        this.error = refusal === 'read-only' ? this.text($r('app.string.desktop_terminal_input_control_held')) :
+          this.text($r('app.string.desktop_terminal_process_not_running'));
         this.publish();
       } else {
         this.sendNext();
@@ -749,7 +761,7 @@ export class DesktopTerminalClient {
   }
 
   private inputFull(): void {
-    this.error = '待发送输入已满';
+    this.error = this.text($r('app.string.desktop_terminal_input_full'));
     this.publish();
   }
 
@@ -766,10 +778,10 @@ export class DesktopTerminalClient {
     this.pendingInput = next;
     const generation = this.generation;
     this.ackTimer = setTimeout((): void => {
-      this.ended(generation, TERMINAL_INPUT_NOT_CONFIRMED);
+      this.ended(generation, this.text($r('app.string.desktop_terminal_attachment_ended')));
     }, ACK_TIMEOUT_MS);
     if (!(await stream.send(next.payload))) {
-      this.ended(generation, '终端输入发送失败，请重连');
+      this.ended(generation, this.text($r('app.string.desktop_terminal_attachment_ended')));
     }
   }
 

@@ -318,7 +318,8 @@ export struct DesktopTerminalPane {
       this.draw();
     }, this.observeRetention, this.openInNewTab, this.observeRoster, this.replaceInPlace,
     new DesktopTerminalShellPreference(this.getUIContext().getHostContext(), this.origin),
-    (terminalId: string): boolean => this.hiddenTerminal(id, terminalId));
+    (terminalId: string): boolean => this.hiddenTerminal(id, terminalId),
+    this.getUIContext().getHostContext()?.resourceManager);
     this.updateDefaultColors(this.usesDarkColors());
     this.client.setFocused(this.inputFocused);
     this.fit();

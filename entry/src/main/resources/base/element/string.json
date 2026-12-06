@@ -4741,6 +4741,50 @@
       "value": "终端输入"
     },
     {
+      "name": "desktop_terminal_invalid_output",
+      "value": "终端画面传输异常，请重新连接。"
+    },
+    {
+      "name": "desktop_terminal_attachment_ended",
+      "value": "终端连接已结束，请重新连接。"
+    },
+    {
+      "name": "desktop_terminal_input_full",
+      "value": "输入缓冲区已满，请重新连接后重试。"
+    },
+    {
+      "name": "desktop_terminal_emulator_unavailable",
+      "value": "终端显示组件无法加载"
+    },
+    {
+      "name": "desktop_terminal_plugin_unavailable",
+      "value": "当前宿主未启用终端。可在插件管理中启用终端插件包。"
+    },
+    {
+      "name": "desktop_terminal_environment_unavailable",
+      "value": "无法读取终端环境"
+    },
+    {
+      "name": "desktop_terminal_create_unavailable",
+      "value": "宿主未返回终端"
+    },
+    {
+      "name": "desktop_terminal_attach_unavailable",
+      "value": "宿主连接正在重建，请重连终端"
+    },
+    {
+      "name": "desktop_terminal_input_limit",
+      "value": "宿主的终端输入限制过小"
+    },
+    {
+      "name": "desktop_terminal_input_control_held",
+      "value": "另一窗口持有输入控制"
+    },
+    {
+      "name": "desktop_terminal_process_not_running",
+      "value": "终端已停止运行"
+    },
+    {
       "name": "desktop_image_view_original",
       "value": "查看原图"
     },
@@ -4826,11 +4870,11 @@
     },
     {
       "name": "desktop_files_list_truncated",
-      "value": "文件过多，仅显示前一部分"
+      "value": "条目太多，只显示了一部分。"
     },
     {
       "name": "desktop_files_empty",
-      "value": "此文件夹为空"
+      "value": "空目录"
     },
     {
       "name": "desktop_files_back",
