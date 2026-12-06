@@ -513,13 +513,14 @@ export struct SettingsModels {
 
   // 【ArkUI 约束】组件的 build() 只能有一个根节点 ⇒ 多段内容包进 Column
   build() {
-    Column({ space: Sp.L }) {
+    Column({ space: Sp.XL }) {
           /*
            * E128：先按官方形态列出**提供方卡片**（状态点 + 首要的密钥动作 + 可展开的自定义设置），
            * 下面的「模型凭据」「新会话默认」「全部模型」是我们已有的补充信息，保持向后兼容。
            */
           if (this.nativeProviderAdd) {
-            Text($r('app.string.desktop_model_provider_intro')).width('100%').fontSize(Fs.CAPTION)
+            Text($r('app.string.desktop_model_provider_intro')).width('100%').fontSize(Fs.SECONDARY)
+              .lineHeight(22)
               .fontColor($r('sys.color.font_secondary'))
             this.ProviderFeedback()
             this.NativeProviderCards()
