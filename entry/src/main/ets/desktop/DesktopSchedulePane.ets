@@ -19,21 +19,73 @@ interface ScheduleRuleChoice {
   placeholder: ResourceStr;
 }
 
-const RULES: ScheduleRuleChoice[] = [
-  { 'id': 'after', 'title': $r('app.string.desktop_schedule_rule_after'),
-    placeholder: $r('app.string.desktop_schedule_rule_after_placeholder') },
-  { 'id': 'at', 'title': $r('app.string.desktop_schedule_rule_at'),
-    placeholder: $r('app.string.desktop_schedule_rule_at_placeholder') },
-  { 'id': 'every', 'title': $r('app.string.desktop_schedule_rule_every'),
-    placeholder: $r('app.string.desktop_schedule_rule_every_placeholder') },
-  { 'id': 'daily', 'title': $r('app.string.desktop_schedule_rule_daily'),
-    placeholder: $r('app.string.desktop_schedule_field_time') },
-  { 'id': 'weekly', 'title': $r('app.string.desktop_schedule_rule_weekly'),
-    placeholder: $r('app.string.desktop_schedule_field_time') },
-  { 'id': 'cron', 'title': $r('app.string.desktop_schedule_rule_cron'),
-    placeholder: $r('app.string.desktop_schedule_rule_cron_placeholder') },
-  { 'id': 'rrule', 'title': $r('app.string.desktop_schedule_rule_rrule'), placeholder: '' }
+/** 规则档（预设层）：只是 UI 分组，落库仍是 timing() 的七种 payload。 */
+interface SchedulePreset {
+  id: string;
+  title: Resource;
+}
+
+/** 内置时区：id 参与写回 payload，aliases 只参与搜索。 */
+interface ScheduleZone {
+  id: string;
+  aliases: string[];
+}
+
+// 8 档预设 = WebUI frequencyItems 的八项（TaskEditorFields.tsx:153-158：weekly/weekdays/daily/
+// hourly/minutely/monthly/once/advanced）。顺序按「一次性 → 短间隔 → 每天 → 工作周 → 每周 →
+// 每月 → 自定义」重排：新建草稿和库里的 after/at 都会被 chooseEditor 归一成「仅一次」（档位
+// 一般落在第一项），从它起步最自然。
+const PRESETS: SchedulePreset[] = [
+  { 'id': 'once', 'title': $r('app.string.desktop_schedule_rule_once') },
+  { 'id': 'minutely', 'title': $r('app.string.desktop_schedule_rule_minutes') },
+  { 'id': 'hourly', 'title': $r('app.string.desktop_schedule_rule_hours') },
+  { 'id': 'daily', 'title': $r('app.string.desktop_schedule_rule_daily') },
+  { 'id': 'weekdays', 'title': $r('app.string.desktop_schedule_rule_weekdays') },
+  { 'id': 'weekly', 'title': $r('app.string.desktop_schedule_rule_weekly') },
+  { 'id': 'monthly', 'title': $r('app.string.desktop_schedule_rule_monthly') },
+  { 'id': 'custom', 'title': $r('app.string.desktop_schedule_rule_custom') }
 ];
+
+// 内置时区表。WebUI 用 Intl.supportedValuesOf('timeZone') 把几百个时区按当前 UTC 偏移排开
+// （schedule-format.ts:182-206 timeZoneInventory/zoneChoices），ArkTS 侧不做 Intl 枚举，
+// 固定 22 个常用 IANA id；搜索命中 id（大小写不敏感，下划线也按空格比）或别名
+// （英文城市名 + 中文城市名）。必备项：Asia/Shanghai、UTC、Asia/Tokyo、Europe/London、
+// Europe/Berlin、America/New_York、America/Los_Angeles、America/Chicago、Asia/Singapore、
+// Australia/Sydney。
+const ZONES: ScheduleZone[] = [
+  { 'id': 'UTC', 'aliases': ['utc', 'gmt', 'z', 'greenwich', '协调世界时', '世界标准时间'] },
+  { 'id': 'Asia/Shanghai', 'aliases': ['shanghai', 'beijing', 'china', 'prc', '上海', '北京', '中国'] },
+  { 'id': 'Asia/Tokyo', 'aliases': ['tokyo', 'japan', 'jst', '东京', '日本'] },
+  { 'id': 'Asia/Seoul', 'aliases': ['seoul', 'korea', 'kst', '首尔', '韩国'] },
+  { 'id': 'Asia/Singapore', 'aliases': ['singapore', 'sg', 'sgt', '新加坡'] },
+  { 'id': 'Asia/Hong_Kong', 'aliases': ['hongkong', 'hong kong', 'hkt', '香港'] },
+  { 'id': 'Asia/Taipei', 'aliases': ['taipei', 'taiwan', '台北', '台湾'] },
+  { 'id': 'Asia/Bangkok', 'aliases': ['bangkok', 'thailand', '曼谷', '泰国'] },
+  { 'id': 'Asia/Kolkata', 'aliases': ['kolkata', 'calcutta', 'india', 'ist', '加尔各答', '印度'] },
+  { 'id': 'Asia/Dubai', 'aliases': ['dubai', 'uae', 'gulf', '迪拜', '阿联酋'] },
+  { 'id': 'Europe/London', 'aliases': ['london', 'uk', 'bst', '伦敦', '英国'] },
+  { 'id': 'Europe/Berlin', 'aliases': ['berlin', 'germany', 'cet', '柏林', '德国'] },
+  { 'id': 'Europe/Paris', 'aliases': ['paris', 'france', '巴黎', '法国'] },
+  { 'id': 'Europe/Moscow', 'aliases': ['moscow', 'russia', 'msk', '莫斯科', '俄罗斯'] },
+  { 'id': 'America/New_York', 'aliases': ['newyork', 'new york', 'nyc', 'est', 'edt', '纽约', '美东'] },
+  { 'id': 'America/Chicago', 'aliases': ['chicago', 'cst', 'cdt', '芝加哥', '美中'] },
+  { 'id': 'America/Denver', 'aliases': ['denver', 'mst', 'mdst', '丹佛', '美山'] },
+  { 'id': 'America/Los_Angeles', 'aliases': ['losangeles', 'los angeles', 'pst', 'pdt', '洛杉矶', '美西'] },
+  { 'id': 'America/Sao_Paulo', 'aliases': ['saopaulo', 'sao paulo', 'brazil', '圣保罗', '巴西'] },
+  { 'id': 'Australia/Sydney', 'aliases': ['sydney', 'australia', 'aest', '悉尼', '澳大利亚'] },
+  { 'id': 'Australia/Perth', 'aliases': ['perth', 'awst', '珀斯'] },
+  { 'id': 'Pacific/Auckland', 'aliases': ['auckland', 'newzealand', 'nz', '奥克兰', '新西兰'] }
+];
+
+/** 工作周集合：周一至周五四档共用（ISO 星期，周一 = 1）。 */
+const WORKDAYS: number[] = [1, 2, 3, 4, 5];
+/** 最近时区只留 3 项（WebUI recent-time-zones.ts:4 是 5 项，这里按本轮要求收紧到 3）。 */
+const RECENT_ZONE_LIMIT: number = 3;
+const MIN_INTERVAL: number = 1;
+/** 分钟档上限 30 天，小时档上限 720 小时，避免步进器滑到无意义的量级。 */
+const MAX_INTERVAL_MINUTES: number = 43200;
+const MAX_INTERVAL_HOURS: number = 720;
+const MAX_MONTH_DAY: number = 31;
 
 const TARGETS: ScheduleRuleChoice[] = [
   { 'id': 'new_once', 'title': $r('app.string.desktop_schedule_target_new_once'), placeholder: '' },
@@ -50,6 +102,87 @@ const WEEKDAYS: Resource[] = [
   $r('app.string.desktop_schedule_weekday_6'),
   $r('app.string.desktop_schedule_weekday_7')
 ];
+
+/** 两位补零：时/分/秒 的显示与写回都必须是 HH:MM:SS。 */
+function padClock(value: number): string {
+  return value < 10 ? '0' + value : '' + value;
+}
+
+function clampNumber(value: number, minimum: number, maximum: number): number {
+  return Math.min(maximum, Math.max(minimum, value));
+}
+
+/** 「HH:MM」或「HH:MM:SS」→ [时, 分, 秒]；解析不出合法值就返回 [-1, -1, -1]。 */
+function clockFields(text: string): number[] {
+  const match = /^(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?$/.exec(text.trim());
+  if (match === null) {
+    return [-1, -1, -1];
+  }
+  const hour = Number(match[1]);
+  const minute = Number(match[2]);
+  const second = match[3] === undefined ? 0 : Number(match[3]);
+  if (!Number.isSafeInteger(hour) || !Number.isSafeInteger(minute) || !Number.isSafeInteger(second) ||
+    hour > 23 || minute > 59 || second > 59) {
+    return [-1, -1, -1];
+  }
+  return [hour, minute, second];
+}
+
+/** 恰好周一到周五（WebUI 判定 weekdays 档的条件，TaskEditorFields.tsx:152）。 */
+function workdaySet(weekday: number[]): boolean {
+  return weekday.length === WORKDAYS.length && WORKDAYS.every((day: number): boolean => weekday.includes(day));
+}
+
+/**
+ * 「每月」档认得出来的 cron 形状：本仓自己拼的 M H D * *（三个数字 + 日/月字段两个 *）。
+ * 其余 cron（含 * / , 等扩展）都归「自定义」，否则一进每月档就会被重拼成 M H D * * 而丢掉精度。
+ */
+function guidedCron(rule: string): boolean {
+  const fields = rule.trim().split(/\s+/);
+  if (fields.length !== 5 || fields[3] !== '*' || fields[4] !== '*') {
+    return false;
+  }
+  const minute = Number(fields[0]);
+  const hour = Number(fields[1]);
+  const day = Number(fields[2]);
+  return Number.isSafeInteger(minute) && Number.isSafeInteger(hour) && Number.isSafeInteger(day) &&
+    minute >= 0 && minute <= 59 && hour >= 0 && hour <= 23 && day >= 1 && day <= MAX_MONTH_DAY;
+}
+
+/**
+ * 档位推导（纯函数）：kind / rule / weekday → 8 档 id。
+ * 不读任何组件状态，所以切档、读库、撤销草稿之后回显都不会错。
+ * 依据 WebUI 的派生规则：hourly 与 minutely 同为 kind=every，靠分钟数能否整除 60 区分
+ * （editor-timing.ts:145-148 用 everySeconds % 3600 判 hourly）；weekly 与 weekdays 同为
+ * kind=weekly，靠周一到周五是否齐全区分（TaskEditorFields.tsx:152、:159 frequencyValue）；
+ * at 与 after 都读作「仅一次」（editor-timing.ts:142-144）；cron 若正是本仓拼的 M H D * * 读作
+ * 「每月」，否则（WebUI 的 advanced 以及旧记录）读作「自定义」；rrule 永远读作「自定义」。
+ */
+function schedulePresetId(kind: string, rule: string, weekday: number[]): string {
+  if (kind === 'every') {
+    const minutes = Number(rule.trim());
+    if (!Number.isFinite(minutes) || minutes < 1) {
+      return 'minutely';
+    }
+    return minutes % 60 === 0 ? 'hourly' : 'minutely';
+  }
+  if (kind === 'daily') { return 'daily'; }
+  if (kind === 'weekly') { return workdaySet(weekday) ? 'weekdays' : 'weekly'; }
+  if (kind === 'cron') { return guidedCron(rule) ? 'monthly' : 'custom'; }
+  if (kind === 'rrule') { return 'custom'; }
+  return 'once';
+}
+
+/** 时间三段控件的字段名 → 段序号（0 时 / 1 分 / 2 秒）。 */
+function clockIndexOf(field: string): number {
+  if (field === 'TimeHour') { return 0; }
+  return field === 'TimeMinute' ? 1 : 2;
+}
+
+/** 每一段的上界：时 23、分与秒 59。 */
+function clockLimit(index: number): number {
+  return index === 0 ? 23 : 59;
+}
 
 // WebUI 的 next run / delivered occurrence 都走 formatScheduleNextRun：月 + 日 + 两位时:分，
 // 不带秒，跨年时才补年份（schedule-format.ts:357-369、:413-425）。toLocaleString() 默认带秒，
@@ -121,6 +254,11 @@ export struct DesktopSchedulePane {
   @State private time: string = '';
   @State private zone: string = 'Asia/Shanghai';
   @State private weekday: number[] = [];
+  // 时区菜单：开合、搜索词、最近 3 项（只在内存里，不持久化，WebUI recent-time-zones.ts 才落
+  // localStorage）。
+  @State private zoneMenu: boolean = false;
+  @State private zoneQuery: string = '';
+  @State private recentZones: string[] = [];
   @State private targetKind: string = 'new_once';
   @State private targetSession: string = '';
   @State private cwd: string = '';
@@ -388,19 +526,33 @@ export struct DesktopSchedulePane {
     this.time = getString(row, 'time') ?? '';
     this.zone = getString(row, 'timeZone') ?? 'Asia/Shanghai';
     this.weekday = [];
+    this.zoneMenu = false;
+    this.zoneQuery = '';
     const days = getArray(row, 'weekdays') ?? [];
     for (let day = 1; day <= 7; day++) {
       if (days.includes(day)) {
         this.weekday.push(day);
       }
     }
-    if (this.kind === 'at') {
-      const instant = getString(row, 'scheduledAt') ?? '';
-      this.rule = instant.slice(0, 10);
-      this.time = instant.slice(11, 19);
-      this.zone = 'UTC';
-    } else if (this.kind === 'after' || this.kind === 'every') {
-      this.rule = String((getNumber(row, this.kind === 'after' ? 'afterSeconds' : 'everySeconds') ?? 3600) / 60);
+    // 「仅一次」档同时吃 at 与 after：两者在 WebUI 都是 frequency once（editor-timing.ts:142-144），
+    // 库里只存 UTC 瞬时，所以日期/时间从 scheduledAt 还原、时区按 UTC 显示（:130-137 只有在
+    // 本地时间无法精确回代时才退到 UTC，这里没有 Intl 可算，直接取 UTC 保证可往返）。
+    if (this.kind === 'at' || this.kind === 'after') {
+      const instant = row === undefined ? '' : (getString(row, 'scheduledAt') ?? '');
+      this.kind = 'at';
+      if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(instant)) {
+        this.rule = instant.slice(0, 10);
+        this.time = instant.slice(11, 19);
+        this.zone = 'UTC';
+      } else {
+        // 新建草稿：WebUI 的默认一次性时刻是「一小时后」（editor-timing.ts:50-61 defaultTiming）。
+        // at 档只存 UTC 瞬时、界面也按 UTC 显示，所以默认值直接按 UTC 取，保证日期+时间能精确往返。
+        this.rule = this.oneShotDate();
+        this.time = this.oneShotClock();
+        this.zone = 'UTC';
+      }
+    } else if (this.kind === 'every') {
+      this.rule = String((getNumber(row, 'everySeconds') ?? 3600) / 60);
     } else if (this.kind === 'cron') {
       this.rule = getString(row, 'expression') ?? '';
     } else if (this.kind === 'rrule') {
@@ -408,6 +560,10 @@ export struct DesktopSchedulePane {
     } else {
       this.rule = this.time;
     }
+    // 旧记录可能只存 HH:MM，补成 HH:MM:SS 三段时间控件才有稳定显示源；original* 在下面才记录，
+    // 所以补齐不会被判成「有未保存的修改」，而且 timing() 对 :MM 与 :MM:SS 产出的 payload 相同。
+    this.time = this.normalizeClock(this.time);
+    if (this.kind === 'daily' || this.kind === 'weekly') { this.rule = this.normalizeClock(this.rule); }
     const target = getRecord(row, 'target');
     const create = getRecord(target, 'create');
     this.targetKind = getString(target, 'kind') ?? 'new_once';
@@ -472,6 +628,330 @@ export struct DesktopSchedulePane {
       value['rrule'] = rule;
     }
     return value;
+  }
+
+  /**
+   * 当前档位 id：档位是派生值（见 schedulePresetId），不另存 @State，
+   * 这样读库、切档、撤销草稿后回显都跟 kind/rule/weekday 一致。
+   */
+  private rulePreset(): string {
+    return schedulePresetId(this.kind, this.rule, this.weekday);
+  }
+
+  private presetTitle(): Resource {
+    const choice = PRESETS.find((row: SchedulePreset): boolean => row.id === this.rulePreset());
+    return choice === undefined ? $r('app.string.desktop_schedule_rule_fallback') : choice.title;
+  }
+
+  /** 新建草稿的默认一次性时刻：UTC 的一小时后（WebUI defaultTiming，editor-timing.ts:50-61）。 */
+  private oneShotDate(): string {
+    const at = new Date(Date.now() + 3600000);
+    return '' + at.getUTCFullYear() + '-' + padClock(at.getUTCMonth() + 1) + '-' + padClock(at.getUTCDate());
+  }
+
+  private oneShotClock(): string {
+    const at = new Date(Date.now() + 3600000);
+    return padClock(at.getUTCHours()) + ':' + padClock(at.getUTCMinutes()) + ':00';
+  }
+
+  /**
+   * 切档。只把 kind/rule/time/weekday 写成能拼出等价 payload 的输入，
+   * payload 的形状仍由 timing() 决定（after/every/at/daily/weekly/cron/rrule 七种一个不动）。
+   * 依据 TaskEditorFields.tsx:193-198 的 onChange：换档只改 frequency（=kind）与 weekdays。
+   */
+  private choosePreset(id: string): void {
+    const clock = this.clockText();
+    if (id === 'once') {
+      this.kind = 'at';
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(this.rule.trim())) {
+        this.rule = this.oneShotDate();
+      }
+      this.time = clock;
+    } else if (id === 'minutely') {
+      // 「每 N 分钟」：rule 直接是分钟数（timing() 的 every_seconds = rule * 60）。
+      this.kind = 'every';
+      this.rule = String(clampNumber(this.numericRule(15), MIN_INTERVAL, MAX_INTERVAL_MINUTES));
+      this.time = clock;
+    } else if (id === 'hourly') {
+      // 「每 N 小时」：rule = N * 60 分钟，所以 payload 与 WebUI 的 INTERVAL=N 小时等价。
+      this.kind = 'every';
+      this.rule = String(clampNumber(this.numericRule(1), MIN_INTERVAL, MAX_INTERVAL_HOURS) * 60);
+      this.time = clock;
+    } else if (id === 'daily') {
+      this.kind = 'daily';
+      this.rule = clock;
+      this.time = clock;
+    } else if (id === 'weekdays') {
+      this.kind = 'weekly';
+      this.weekday = [1, 2, 3, 4, 5];
+      this.rule = clock;
+      this.time = clock;
+    } else if (id === 'weekly') {
+      this.kind = 'weekly';
+      // weekly 的 payload 必须有至少一天（timing() 见空 weekdays 直接判无效），
+      // WebUI 取 start 当天的星期（editor-timing.ts:138-140），这里取今天。
+      if (this.weekday.length === 0) {
+        this.weekday = [this.todayWeekday()];
+      }
+      this.rule = clock;
+      this.time = clock;
+    } else if (id === 'monthly') {
+      // 「每月」：kind=cron，表达式由「日 + 时:分」拼成 M H D * *（见 cronExpression）。
+      this.kind = 'cron';
+      const parts = this.clockParts();
+      this.rule = this.cronExpression(parts[0], parts[1], this.cronDay());
+      this.time = clock;
+    } else {
+      // 「自定义」：保留 rrule 文本域，非 rrule 的旧文本直接清空，避免把 HH:MM:SS 当规则提交。
+      this.kind = 'rrule';
+      if (this.rule.indexOf('RRULE') < 0 && this.rule.indexOf('DTSTART') < 0) {
+        this.rule = '';
+      }
+    }
+  }
+
+  /** 现成的数字规则值（every 的分钟数），不是合法数字就给兜底。 */
+  private numericRule(fallback: number): number {
+    const value = Number(this.rule.trim());
+    if (!Number.isFinite(value) || value < 1) {
+      return fallback;
+    }
+    return Math.round(value);
+  }
+
+  private todayWeekday(): number {
+    const day = new Date().getDay();
+    return day === 0 ? 7 : day;
+  }
+
+  /** M H D * * —— 每月只由「日 + 时:分」拼成，报告的 timing() 仍是 kind=cron 的 5 段表达式。 */
+  private cronExpression(hour: number, minute: number, day: number): string {
+    return String(minute) + ' ' + String(hour) + ' ' + String(day) + ' * *';
+  }
+
+  /** 每月日：从当前 cron 表达式取，取不到就 1（1–31 的步进器用它当显示值）。 */
+  private cronDay(): number {
+    if (this.kind === 'cron') {
+      const fields = this.rule.trim().split(/\s+/);
+      if (fields.length === 5) {
+        const day = Number(fields[2]);
+        if (Number.isSafeInteger(day) && day >= 1 && day <= MAX_MONTH_DAY) {
+          return day;
+        }
+      }
+    }
+    return 1;
+  }
+
+  /** 当前钟点的文本源：daily/weekly 的钟点存在 rule 里，cron 存在表达式里，at 存在 time 里。 */
+  private clockSource(): string {
+    if (this.kind === 'cron') {
+      const fields = this.rule.trim().split(/\s+/);
+      if (fields.length === 5) {
+        const minute = Number(fields[0]);
+        const hour = Number(fields[1]);
+        if (Number.isSafeInteger(minute) && Number.isSafeInteger(hour) &&
+          hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59) {
+          const stored = clockFields(this.time);
+          return padClock(hour) + ':' + padClock(minute) + ':' + padClock(stored[0] < 0 ? 0 : stored[2]);
+        }
+      }
+      return this.time;
+    }
+    if (this.kind === 'daily' || this.kind === 'weekly') {
+      return this.rule.trim().length > 0 ? this.rule : this.time;
+    }
+    return this.time;
+  }
+
+  /** [时, 分, 秒]：源文本解析不出就退到 time，再不行用 0 点。 */
+  private clockParts(): number[] {
+    const fields = clockFields(this.clockSource());
+    if (fields[0] >= 0) {
+      return fields;
+    }
+    const fallback = clockFields(this.time);
+    return fallback[0] >= 0 ? fallback : [0, 0, 0];
+  }
+
+  private clockText(): string {
+    const parts = this.clockParts();
+    return padClock(parts[0]) + ':' + padClock(parts[1]) + ':' + padClock(parts[2]);
+  }
+
+  private clockSegment(index: number): number {
+    const parts = this.clockParts();
+    return index === 0 ? parts[0] : (index === 1 ? parts[1] : parts[2]);
+  }
+
+  private clockSegmentText(index: number): string {
+    return padClock(this.clockSegment(index));
+  }
+
+  /**
+   * 写回钟点：time 恒写（at 用它），daily/weekly 的 rule 同步（timing() 对这两个 kind 从 rule
+   * 取时间，:562），cron 则重拼表达式（5 段里没有秒，秒只留在 time 里）。
+   */
+  private writeClock(index: number, value: number): void {
+    const parts = this.clockParts();
+    const hour = index === 0 ? clampNumber(value, 0, 23) : parts[0];
+    const minute = index === 1 ? clampNumber(value, 0, 59) : parts[1];
+    const second = index === 2 ? clampNumber(value, 0, 59) : parts[2];
+    const text = padClock(hour) + ':' + padClock(minute) + ':' + padClock(second);
+    this.time = text;
+    if (this.kind === 'daily' || this.kind === 'weekly') {
+      this.rule = text;
+    } else if (this.kind === 'cron') {
+      this.rule = this.cronExpression(hour, minute, this.cronDay());
+    }
+  }
+
+  /** HH:MM → HH:MM:SS；解析不出原样返回，避免把异常数据「修」坏。 */
+  private normalizeClock(text: string): string {
+    const fields = clockFields(text);
+    return fields[0] < 0 ? text : padClock(fields[0]) + ':' + padClock(fields[1]) + ':' + padClock(fields[2]);
+  }
+
+  /** 间隔步进器的显示值：分钟档是分钟数，小时档是「rule / 60」。 */
+  private intervalValue(): number {
+    const hourly = this.rulePreset() === 'hourly';
+    const minutes = this.numericRule(hourly ? 60 : 15);
+    return hourly ? Math.max(1, Math.round(minutes / 60)) : minutes;
+  }
+
+  private intervalMaximum(): number {
+    return this.rulePreset() === 'hourly' ? MAX_INTERVAL_HOURS : MAX_INTERVAL_MINUTES;
+  }
+
+  private writeInterval(value: number): void {
+    const hourly = this.rulePreset() === 'hourly';
+    const clamped = clampNumber(Math.round(value), MIN_INTERVAL, this.intervalMaximum());
+    this.rule = String(hourly ? clamped * 60 : clamped);
+  }
+
+  /** 步进器 → 键盘输入：只认数字，空串不写（让用户可以清空再输入）。 */
+  private typeInterval(text: string): void {
+    const digits = text.replace(/[^0-9]/g, '');
+    if (digits.length === 0) {
+      return;
+    }
+    const value = Number(digits);
+    if (!Number.isSafeInteger(value)) {
+      return;
+    }
+    this.writeInterval(value);
+  }
+
+  private writeMonthDay(value: number): void {
+    const parts = this.clockParts();
+    this.rule = this.cronExpression(parts[0], parts[1], clampNumber(Math.round(value), 1, MAX_MONTH_DAY));
+  }
+
+  private typeMonthDay(text: string): void {
+    const digits = text.replace(/[^0-9]/g, '');
+    if (digits.length === 0) {
+      return;
+    }
+    const value = Number(digits);
+    if (!Number.isSafeInteger(value)) {
+      return;
+    }
+    this.writeMonthDay(value);
+  }
+
+  private toggleWeekday(day: number): void {
+    this.weekday = this.weekday.includes(day) ?
+      this.weekday.filter((value: number): boolean => value !== day) :
+      [...this.weekday, day].sort((left: number, right: number): number => left - right);
+  }
+
+  /** 步进箭头的可用性：字段在范围内才可点（与 WebUI RuleStepper 的 min/max 门控一致，:104、:110）。 */
+  private stepFieldAllowed(field: string, up: boolean): boolean {
+    if (field === 'RuleInterval') {
+      const value = this.intervalValue();
+      return up ? value < this.intervalMaximum() : value > MIN_INTERVAL;
+    }
+    if (field === 'RuleMonthDay') {
+      const day = this.cronDay();
+      return up ? day < MAX_MONTH_DAY : day > 1;
+    }
+    const index = clockIndexOf(field);
+    const value = this.clockSegment(index);
+    return up ? value < clockLimit(index) : value > 0;
+  }
+
+  private stepField(field: string, delta: number): void {
+    if (field === 'RuleInterval') {
+      this.writeInterval(this.intervalValue() + delta);
+      return;
+    }
+    if (field === 'RuleMonthDay') {
+      this.writeMonthDay(this.cronDay() + delta);
+      return;
+    }
+    const index = clockIndexOf(field);
+    this.writeClock(index, this.clockSegment(index) + delta);
+  }
+
+  /**
+   * 箭头的无障碍名：WebUI 用 timing.intervalIncrease / intervalDecrease 两个键
+   * （TaskEditorFields.tsx:202、:211），本仓这两个键不存在且本轮不许动资源，
+   * 所以取字段标题再补 ±1（与 DesktopThemeSettings.ets:455-464 的做法同源：先用
+   * resourceManager 解出文案再拼）。
+   */
+  private stepName(title: Resource, up: boolean): string {
+    const manager = this.getUIContext().getHostContext()?.resourceManager;
+    const name = manager?.getStringSync(title.id) ?? '';
+    return name + (up ? ' +1' : ' -1');
+  }
+
+  private zoneMatches(item: ScheduleZone, query: string): boolean {
+    const term = query.trim().toLowerCase();
+    if (term.length === 0) {
+      return true;
+    }
+    const id = item.id.toLowerCase();
+    if (id.indexOf(term) >= 0 || id.split('_').join(' ').indexOf(term) >= 0) {
+      return true;
+    }
+    return item.aliases.some((alias: string): boolean => alias.toLowerCase().indexOf(term) >= 0);
+  }
+
+  /**
+   * 菜单行 = 最近 3 项 + 命中的内置时区；当前值不在内置表里时也追加一行，
+   * 免得选中的自定义时区在列表里消失（WebUI zoneChoices 同样把库存外的 stored zone 补在末尾，
+   * schedule-format.ts:206-221）。
+   */
+  private zoneChoices(): string[] {
+    const query = this.zoneQuery.trim();
+    const choices: string[] = [];
+    if (query.length === 0) {
+      this.recentZones.forEach((zone: string): void => {
+        if (choices.indexOf(zone) < 0) {
+          choices.push(zone);
+        }
+      });
+    }
+    ZONES.forEach((item: ScheduleZone): void => {
+      if (this.zoneMatches(item, query) && choices.indexOf(item.id) < 0) {
+        choices.push(item.id);
+      }
+    });
+    const current = this.zone.trim();
+    if (current.length > 0 && choices.indexOf(current) < 0 &&
+      (query.length === 0 || current.toLowerCase().indexOf(query.toLowerCase()) >= 0)) {
+      choices.push(current);
+    }
+    return choices;
+  }
+
+  private chooseZone(zone: string): void {
+    this.zone = zone;
+    // WebUI 用 rememberTimeZone 把选中项提到队首并截断（recent-time-zones.ts:36-46）。
+    this.recentZones = [zone, ...this.recentZones.filter((item: string): boolean => item !== zone)]
+      .slice(0, RECENT_ZONE_LIMIT);
+    this.zoneQuery = '';
+    this.zoneMenu = false;
   }
 
   private target(): Record<string, Object> {
@@ -824,6 +1304,42 @@ export struct DesktopSchedulePane {
     }.width('100%').alignItems(HorizontalAlign.Start)
   }
 
+  /**
+   * 一个 ±1 步进箭头。参数只用「常量」（字段名、方向、标题），可用性与当前值都在
+   * stepFieldAllowed() 里现读 this 状态。原因：ArkUI 的 @Builder 值参数在首次调用时就被闭包捕获，
+   * 之后重建不会把新值带进来（DesktopThemeSettings.ets:425-430 记了这个坑，
+   * :790-798 的 FontStep 就是照着只收 spec+delta 写的）。
+   */
+  @Builder
+  private StepArrow(field: string, up: boolean, title: Resource) {
+    Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+      Image(up ? $r('app.media.dsh_queue_chevron_up_outline') : $r('app.media.dsh_queue_chevron_down_outline'))
+        .width(10).height(10).supportSvg2(true).draggable(false).accessibilityLevel('no')
+    }.key('desktopSchedule' + field + (up ? '-increase' : '-decrease'))
+    // 箭头 17×12、r3（TaskManagerPage.module.css:1060-1073 .ruleIntervalArrow）。
+    .width(17).height(12).padding(0).borderRadius(3)
+      .accessibilityText(this.stepName(title, up))
+      .enabled(!this.busy && this.stepFieldAllowed(field, up))
+      .onClick((): void => { this.stepField(field, up ? 1 : -1); })
+  }
+
+  /** 时/分/秒 的一段：小标题 + 两位数字 + 上下箭头，值直接读 this.time/rule（不按值传参）。 */
+  @Builder
+  private ClockCell(index: number, field: string, title: Resource) {
+    Column({ space: 4 }) {
+      Text(title).fontSize(12).fontColor($r('sys.color.font_secondary'))
+      Row({ space: 4 }) {
+        Text(this.clockSegmentText(index)).key('desktopSchedule' + field).fontSize(14).width(26)
+          .textAlign(TextAlign.Center)
+        Column({ space: 2 }) {
+          this.StepArrow(field, true, title)
+          this.StepArrow(field, false, title)
+        }
+      }.height(32).padding({ left: 6, right: 6 }).justifyContent(FlexAlign.Center).borderRadius(8)
+        .backgroundColor($r('app.color.composer_selector_fill'))
+    }.alignItems(HorizontalAlign.Start)
+  }
+
   @Builder
   private Editor() {
     // E2 D-H5：字段列 gap 20（TaskManagerPage.module.css:137 .taskEditor）；标题 14/500（:620 .createTitle）。
@@ -848,45 +1364,161 @@ export struct DesktopSchedulePane {
       }.width('100%').alignItems(HorizontalAlign.Start)
       Column({ space: 8 }) {
         Text($r('app.string.desktop_schedule_rule_fallback')).fontSize(14)
-        Button(RULES.find((row: ScheduleRuleChoice): boolean => row.id === this.kind)?.title ?? $r('app.string.desktop_schedule_rule_fallback'),
-          { buttonStyle: ButtonStyleMode.TEXTUAL })
+        // 8 档预设：WebUI 的「重复」行是 RuleSelectRow（TaskEditorFields.tsx:193-198）。
+        // 档位是从 kind/rule/weekday 派生的（schedulePresetId），所以这里显示的是「当前生效的档」，
+        // 而不是「上次点过的档」。
+        Button(this.presetTitle(), { buttonStyle: ButtonStyleMode.TEXTUAL })
           .key('desktopScheduleRulePicker')
-          .bindMenu(RULES.map((row: ScheduleRuleChoice): MenuElement => {
-            return { value: row.title, 'action': (): void => {
-              if (this.kind !== row.id) {
-                this.kind = row.id;
-                this.rule = '';
-              }
-            } };
+          .enabled(!this.busy)
+          .bindMenu(PRESETS.map((row: SchedulePreset): MenuElement => {
+            return { value: row.title, 'action': (): void => { this.choosePreset(row.id); } };
           }), desktopMenuOptions(Placement.BottomLeft))
-        if (this.kind === 'rrule') {
-          TextArea({ text: this.rule, placeholder: $r('app.string.desktop_schedule_rrule_placeholder') }).height(86)
-            .onChange((value: string): void => { this.rule = value; })
-        } else {
-          TextInput({ text: this.rule,
-            placeholder: RULES.find((row: ScheduleRuleChoice): boolean => row.id === this.kind)?.placeholder ?? '' })
-            .onChange((value: string): void => { this.rule = value; })
-        }
-        if (this.kind === 'at') {
-          TextInput({ text: this.time, placeholder: $r('app.string.desktop_schedule_field_time') })
-            .onChange((value: string): void => { this.time = value; })
-        }
-        if (this.kind === 'at' || this.kind === 'daily' || this.kind === 'weekly' || this.kind === 'cron') {
-          TextInput({ text: this.zone, placeholder: $r('app.string.desktop_schedule_zone_placeholder') })
-            .onChange((value: string): void => { this.zone = value; })
-        }
-        if (this.kind === 'weekly') {
-          Row({ space: 6 }) {
-            ForEach([1, 2, 3, 4, 5, 6, 7], (day: number) => {
-              Button(WEEKDAYS[day - 1], {
-                buttonStyle: this.weekday.includes(day) ? ButtonStyleMode.NORMAL : ButtonStyleMode.TEXTUAL
-              }).onClick((): void => {
-                this.weekday = this.weekday.includes(day) ?
-                  this.weekday.filter((value: number): boolean => value !== day) : [...this.weekday, day];
-              })
-            }, (day: number): string => '' + day)
+        // 规则卡：左右 12 内距 + 0.5 描边 + r16（TaskManagerPage.module.css:804-811 .ruleRows）。
+        Column({ space: 0 }) {
+          if (this.rulePreset() === 'minutely' || this.rulePreset() === 'hourly') {
+            // 间隔行：label 14 在左、步进器在右、行高 48、间距 12（CSS:834-850 .ruleRow/.ruleLabel）。
+            Row({ space: 12 }) {
+              Text(this.presetTitle()).fontSize(14).layoutWeight(1)
+              Row({ space: 4 }) {
+                TextInput({ text: String(this.intervalValue()) })
+                  .key('desktopScheduleRuleInterval').width(56).height(32).padding(0).borderRadius(8)
+                  .type(InputType.Number).maxLength(6).textAlign(TextAlign.Center).fontSize(14)
+                  .enabled(!this.busy)
+                  .onChange((value: string): void => { this.typeInterval(value); })
+                Column({ space: 2 }) {
+                  this.StepArrow('RuleInterval', true, this.presetTitle())
+                  this.StepArrow('RuleInterval', false, this.presetTitle())
+                }
+              // 步进器 36 高、min-width 72、r12、底 module-platform（CSS:991-999 .ruleIntervalStepper）；
+              // 本仓没有这一档 token，取最接近的 composer_selector_fill（同 DesktopThemeSettings.ets:820-822）。
+              }.height(36).constraintSize({ minWidth: 72 }).padding({ left: 6, right: 6 })
+                .justifyContent(FlexAlign.Center).borderRadius(12)
+                .backgroundColor($r('app.color.composer_selector_fill'))
+            }.width('100%').constraintSize({ minHeight: 48 })
           }
-        }
+          if (this.rulePreset() === 'weekly') {
+            // 星期行：药丸间距 4、右对齐、上下 6（CSS:955-961 .ruleWeekdays）；
+            // 选中态沿用原来的 NORMAL 实底（旧实现就是用按钮 style 区分）。
+            Row({ space: 4 }) {
+              ForEach([1, 2, 3, 4, 5, 6, 7], (day: number): void => {
+                Button(WEEKDAYS[day - 1], {
+                  buttonStyle: this.weekday.includes(day) ? ButtonStyleMode.NORMAL : ButtonStyleMode.TEXTUAL
+                }).key('desktopScheduleWeekday-' + day).height(32).padding({ left: 10, right: 10 }).borderRadius(8)
+                  .fontSize(12).accessibilityText(WEEKDAYS[day - 1])
+                  .accessibilitySelected(this.weekday.includes(day))
+                  .enabled(!this.busy)
+                  .onClick((): void => { this.toggleWeekday(day); })
+              }, (day: number): string => '' + day)
+            }.width('100%').justifyContent(FlexAlign.End).padding({ top: 6, bottom: 6 })
+              .constraintSize({ minHeight: 48 })
+          }
+          if (this.rulePreset() === 'monthly') {
+            // 每月日：1–31 的步进器（TaskEditorFields.tsx:208-213 的 monthDay 行）。
+            Row({ space: 12 }) {
+              Text(this.presetTitle()).fontSize(14).layoutWeight(1)
+              Row({ space: 4 }) {
+                TextInput({ text: String(this.cronDay()) })
+                  .key('desktopScheduleRuleMonthDay').width(56).height(32).padding(0).borderRadius(8)
+                  .type(InputType.Number).maxLength(2).textAlign(TextAlign.Center).fontSize(14)
+                  .enabled(!this.busy)
+                  .onChange((value: string): void => { this.typeMonthDay(value); })
+                Column({ space: 2 }) {
+                  this.StepArrow('RuleMonthDay', true, this.presetTitle())
+                  this.StepArrow('RuleMonthDay', false, this.presetTitle())
+                }
+              }.height(36).constraintSize({ minWidth: 72 }).padding({ left: 6, right: 6 })
+                .justifyContent(FlexAlign.Center).borderRadius(12)
+                .backgroundColor($r('app.color.composer_selector_fill'))
+            }.width('100%').constraintSize({ minHeight: 48 })
+          }
+          if (this.rulePreset() === 'once') {
+            // 仅一次：日期仍是文本输入（WebUI 是 DatePicker 弹层，本轮不落），
+            // 占位用 at 的既有键「日期 YYYY-MM-DD」（desktop_schedule_rule_at_placeholder）。
+            Row({ space: 12 }) {
+              Text($r('app.string.desktop_schedule_rule_at')).fontSize(14).layoutWeight(1)
+              TextInput({ text: this.rule, placeholder: $r('app.string.desktop_schedule_rule_at_placeholder') })
+                .key('desktopScheduleRuleDate').width('58%').height(36).padding({ left: 8, right: 8 })
+                .borderRadius(8).fontSize(13).enabled(!this.busy)
+                .onChange((value: string): void => { this.rule = value; })
+            }.width('100%').constraintSize({ minHeight: 48 })
+          }
+          if (this.rulePreset() !== 'minutely' && this.rulePreset() !== 'hourly' && this.rulePreset() !== 'custom') {
+            // 时/分/秒 三段：WebUI 的 ClockPicker 是弹层（TaskEditorFields.tsx:225-235），
+            // 不支持弹层，拆成三段各自带 ±1 步进的控件，写回仍是一个 HH:MM:SS。
+            Column({ space: 8 }) {
+              Text($r('app.string.desktop_schedule_field_time')).fontSize(14)
+              Row({ space: 8 }) {
+                this.ClockCell(0, 'TimeHour', $r('app.string.desktop_schedule_time_hour'))
+                this.ClockCell(1, 'TimeMinute', $r('app.string.desktop_schedule_time_minute'))
+                this.ClockCell(2, 'TimeSecond', $r('app.string.desktop_schedule_time_second'))
+              }
+            }.width('100%').alignItems(HorizontalAlign.Start).padding({ top: 12, bottom: 12 })
+          }
+          if (this.rulePreset() === 'custom') {
+            // 自定义：保留原来的 rrule 文本域（WebUI 的 host.customRule textarea，
+            // TaskEditorFields.tsx:242-243）。
+            TextArea({ text: this.rule, placeholder: $r('app.string.desktop_schedule_rrule_placeholder') })
+              .key('desktopScheduleRuleCustom').width('100%').height(86).fontSize(13)
+              .enabled(!this.busy)
+              .onChange((value: string): void => { this.rule = value; })
+          }
+          if (this.rulePreset() !== 'minutely' && this.rulePreset() !== 'hourly' && this.rulePreset() !== 'custom') {
+            // 时区：可搜索菜单（RuleSelectRow.tsx:40-86 的 RuleZoneRow：搜索框 + 员工提示行 +
+            // 最近项/库存列表）。菜单用内联面板而不是 bindMenu，因为 bindMenu 里的 TextInput 收不到
+            // 输入焦点；面板里的搜索框沿用 WebUI 的占位键 desktop_schedule_zone_search。
+            Column({ space: 8 }) {
+              Text($r('app.string.desktop_schedule_zone_placeholder')).fontSize(12)
+                .fontColor($r('sys.color.font_secondary'))
+              Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+                Row({ space: 6 }) {
+                  Text(this.zone).fontSize(13).maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ maxWidth: 240 })
+                  Image($r('app.media.dsh_queue_chevron_down_outline')).width(12).height(12).supportSvg2(true)
+                    .draggable(false).accessibilityLevel('no')
+                }
+              }.key('desktopScheduleZonePicker').height(36).padding({ left: 12, right: 12 }).borderRadius(12)
+                .backgroundColor($r('app.color.composer_selector_fill'))
+                .border({ width: 0.5, color: $r('app.color.workspace_border') })
+                .accessibilityText(this.zone)
+                .enabled(!this.busy)
+                .onClick((): void => {
+                  this.zoneMenu = !this.zoneMenu;
+                  this.zoneQuery = '';
+                })
+              if (this.zoneMenu) {
+                Column({ space: 8 }) {
+                  TextInput({ text: this.zoneQuery, placeholder: $r('app.string.desktop_schedule_zone_search') })
+                    .key('desktopScheduleZoneSearch').width('100%').height(32).borderRadius(8).fontSize(13)
+                    .enabled(!this.busy)
+                    .onChange((value: string): void => { this.zoneQuery = value; })
+                  Text($r('app.string.desktop_schedule_zone_hint')).fontSize(12)
+                    .fontColor($r('sys.color.font_tertiary'))
+                  Scroll() {
+                    Column({ space: 2 }) {
+                      ForEach(this.zoneChoices(), (zone: string): void => {
+                        Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+                          Text(zone).fontSize(13).width('100%').textAlign(TextAlign.Start).maxLines(1)
+                            .textOverflow({ overflow: TextOverflow.Ellipsis })
+                        }.key('desktopScheduleZone-' + zone).width('100%').height(32).padding({ left: 8, right: 8 })
+                          .borderRadius(8)
+                          .backgroundColor(this.zone === zone ? $r('app.color.workspace_selection') : Color.Transparent)
+                          .accessibilitySelected(this.zone === zone)
+                          .enabled(!this.busy)
+                          .onClick((): void => { this.chooseZone(zone); })
+                      }, (zone: string): string => zone)
+                    }.width('100%').alignItems(HorizontalAlign.Start)
+                  // 时区清单会到 22 行，列表自己滚（WebUI .zoneMenu 高度上限 420，CSS:815-818）；
+                  // 外层详情也是 Scroll，所以先滚自己（NestedScrollMode.SELF_FIRST）。
+                  }.width('100%').constraintSize({ maxHeight: 240 }).scrollBar(BarState.Auto)
+                    .nestedScroll({ scrollForward: NestedScrollMode.SELF_FIRST, scrollBackward: NestedScrollMode.SELF_FIRST })
+                }.width('100%').padding(8).borderRadius(12)
+                  .backgroundColor($r('app.color.workspace_canvas'))
+                  .border({ width: 0.5, color: $r('app.color.workspace_border') })
+              }
+            }.width('100%').alignItems(HorizontalAlign.Start).padding({ top: 12, bottom: 12 })
+          }
+        }.width('100%').padding({ left: 12, right: 12 })
+          .border({ width: 0.5, color: $r('app.color.workspace_border') }).borderRadius(16)
       }.width('100%').alignItems(HorizontalAlign.Start)
       Column({ space: 8 }) {
         Text($r('app.string.desktop_schedule_target_fallback')).fontSize(14)

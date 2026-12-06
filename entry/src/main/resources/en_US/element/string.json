@@ -8919,6 +8919,50 @@
     {
       "name": "desktop_schedule_session_tasks",
       "value": "%1$d automation tasks"
+    },
+    {
+      "name": "desktop_schedule_rule_once",
+      "value": "Once"
+    },
+    {
+      "name": "desktop_schedule_rule_minutes",
+      "value": "Every N minutes"
+    },
+    {
+      "name": "desktop_schedule_rule_hours",
+      "value": "Every N hours"
+    },
+    {
+      "name": "desktop_schedule_rule_weekdays",
+      "value": "Weekdays"
+    },
+    {
+      "name": "desktop_schedule_rule_monthly",
+      "value": "Every month"
+    },
+    {
+      "name": "desktop_schedule_rule_custom",
+      "value": "Custom"
+    },
+    {
+      "name": "desktop_schedule_zone_search",
+      "value": "Search time zones"
+    },
+    {
+      "name": "desktop_schedule_zone_hint",
+      "value": "UTC offset, IANA name or city"
+    },
+    {
+      "name": "desktop_schedule_time_hour",
+      "value": "Hour"
+    },
+    {
+      "name": "desktop_schedule_time_minute",
+      "value": "Minute"
+    },
+    {
+      "name": "desktop_schedule_time_second",
+      "value": "Second"
     }
   ]
 }

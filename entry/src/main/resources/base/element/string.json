@@ -8919,6 +8919,50 @@
     {
       "name": "desktop_schedule_session_tasks",
       "value": "%1$d 个自动化任务"
+    },
+    {
+      "name": "desktop_schedule_rule_once",
+      "value": "仅一次"
+    },
+    {
+      "name": "desktop_schedule_rule_minutes",
+      "value": "每 N 分钟"
+    },
+    {
+      "name": "desktop_schedule_rule_hours",
+      "value": "每 N 小时"
+    },
+    {
+      "name": "desktop_schedule_rule_weekdays",
+      "value": "周一至周五"
+    },
+    {
+      "name": "desktop_schedule_rule_monthly",
+      "value": "每月"
+    },
+    {
+      "name": "desktop_schedule_rule_custom",
+      "value": "自定义"
+    },
+    {
+      "name": "desktop_schedule_zone_search",
+      "value": "搜索时区"
+    },
+    {
+      "name": "desktop_schedule_zone_hint",
+      "value": "UTC 偏移、IANA 标识或城市"
+    },
+    {
+      "name": "desktop_schedule_time_hour",
+      "value": "时"
+    },
+    {
+      "name": "desktop_schedule_time_minute",
+      "value": "分"
+    },
+    {
+      "name": "desktop_schedule_time_second",
+      "value": "秒"
     }
   ]
 }
