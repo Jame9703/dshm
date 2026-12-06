@@ -420,7 +420,9 @@ export struct SettingsModels {
 
   @Builder
   private NativeProviderRow(provider: string) {
-    Column({ space: 10 }) {
+    // WebUI 的 provider 卡片内外都用一个 16 的节距（ModelsSection.module.css `.rowCard gap:16`），
+    // 原生这里是 10：head 与「模型数 / 展开」那一行挤在一起，卡片显矮。
+    Column({ space: Sp.L }) {
       if (provider === DEEPSEEK_API_ROUTE && this.nativeRow(provider)?.namespace === DEEPSEEK_SETTINGS_NS &&
         this.nativeRow(provider)?.path.length === 0) {
         DesktopDeepSeekProvider({ credentials: this.credentials, desktopPage: true, nativeRow: this.nativeRow(provider),
@@ -431,7 +433,7 @@ export struct SettingsModels {
           onBusy: (busy: boolean): void => { this.setProviderBusy(provider, busy); },
           onFinished: (changed: boolean, wasSetup: boolean): void => { this.deepSeekFinished(changed, wasSetup); } })
       } else {
-        Column({ space: 10 }) {
+        Column({ space: Sp.L }) {
           DesktopModelProviderRowHead({ rowKey: provider,
             label: provider === DEEPSEEK_ACCOUNT_ROUTE ? $r('app.string.desktop_deepseek_account') :
               this.nativeRow(provider)?.displayName ?? provider,

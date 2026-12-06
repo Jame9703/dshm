@@ -4091,12 +4091,19 @@ export struct DesktopConversationPane {
         onStateChange: (event): void => { this.composerPopupChanged(true, event.isVisible); } })
       if (this.composerHasPermission()) {
         // WebUI 的权限药丸是 28 高、padding 0 4px 0 12px，标签 13/20、字重 500（PermissionSelect.module.css:7-17）；
-        // Button 的字符串 label 不能设行高，这里换成 Text 标签，颜色沿用 TEXTUAL 按钮原本的强调色。
+        // Button 的字符串 label 不能设行高，这里换成 Text 标签。
         Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-          Text(this.permissionPillLabel())
-            .fontSize(13).lineHeight(20).fontWeight(FontWeight.Medium)
-            .fontColor($r('sys.color.font_emphasize'))
-            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          // WebUI 的触发器是「标签 + 12px 下箭头、gap 4」（PermissionSelect.module.css:1-19/78-85），
+          // 文字用 label-secondary；此前原生只有标签且用强调色，看起来像链接而不是下拉。
+          Row({ space: 4 }) {
+            Text(this.permissionPillLabel())
+              .fontSize(13).lineHeight(20).fontWeight(FontWeight.Medium)
+              .fontColor($r('sys.color.font_secondary'))
+              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+            Image($r('app.media.dsh_queue_chevron_down_outline')).width(12).height(12).supportSvg2(true)
+              .draggable(false).accessibilityLevel('no')
+          }
+          .constraintSize({ minWidth: 0 })
         }
           .height(28).flexShrink(0).borderRadius(8).enabled(!this.busy).focusOnTouch(false)
           .padding(this.composerPermissionPadding()).constraintSize({ maxWidth: this.composerPermissionMaxWidth() })
