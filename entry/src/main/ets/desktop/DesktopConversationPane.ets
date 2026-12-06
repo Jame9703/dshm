@@ -141,14 +141,19 @@ import { desktopSessionDirectory } from './DesktopSessionDirectory';
 import type { DesktopSessionDirectory } from './DesktopSessionDirectory';
 import { DesktopSessionEnvironmentPanel } from './DesktopSessionEnvironmentPanel';
 
-const TRANSCRIPT_SIDE_INSET: number = 20;
+// WebUI 的 .scroll 左右内边距 = composer 侧边留白 16px + 16px = 32px（ChatView.module.css:32）。
+const TRANSCRIPT_SIDE_INSET: number = 32;
 // WebUI 的 .scroll 上下内边距是 16px（ChatView.module.css:32）；reasoning 吸附点共用此值，随之上移 4。
 const TRANSCRIPT_VERTICAL_INSET: number = 16;
 const COMPOSER_SIDE_INSET: number = 16;
 const COMPOSER_FRAME_EXTRA: number = 32;
 const COMPOSER_DOCK_INSET: number = 8;
 const COMPOSER_MIN_HEIGHT: number = 36;
-const COMPOSER_TOOLBAR_GAP: number = 4;
+// WebUI 工具行间距是 gap: 12px（InputBar.module.css:278、304-310、320），
+// 卡片容器宽度低于 560px 时收敛到 8px（InputBar.module.css:324-330）。
+const COMPOSER_TOOLBAR_GAP: number = 12;
+const COMPOSER_TOOLBAR_GAP_COMPACT: number = 8;
+const COMPOSER_TOOLBAR_COMPACT_WIDTH: number = 560;
 const COMPOSER_TOOLBAR_BUTTON: number = 32;
 const COMPOSER_PERMISSION_COMPACT_WIDTH: number = 220;
 const COMPOSER_MAX_HEIGHT: number = 336;
@@ -3913,6 +3918,12 @@ export struct DesktopConversationPane {
     }, 0);
   }
 
+  private composerToolbarGap(): number {
+    // 复用工具行自身的测量宽度（composerToolbarWidth），不新增第二次测量。
+    const width: number = this.composerToolbarWidth;
+    return width > 0 && width < COMPOSER_TOOLBAR_COMPACT_WIDTH ? COMPOSER_TOOLBAR_GAP_COMPACT : COMPOSER_TOOLBAR_GAP;
+  }
+
   private composerToolbarInnerWidth(): number {
     return Math.max(0, Math.floor(this.composerToolbarWidth - 2 * COMPOSER_DOCK_INSET));
   }
@@ -3923,7 +3934,7 @@ export struct DesktopConversationPane {
 
   private composerPermissionMaxWidth(): number | undefined {
     const width = this.composerToolbarInnerWidth();
-    const besideAdd = width - COMPOSER_TOOLBAR_BUTTON - COMPOSER_TOOLBAR_GAP;
+    const besideAdd = width - COMPOSER_TOOLBAR_BUTTON - this.composerToolbarGap();
     return this.composerPermissionCompact(width) && besideAdd >= COMPOSER_TOOLBAR_BUTTON ? besideAdd : width || undefined;
   }
 
@@ -3940,7 +3951,7 @@ export struct DesktopConversationPane {
   }
 
   private composerInlineLeadingWidth(): number {
-    const gap = COMPOSER_TOOLBAR_GAP;
+    const gap: number = this.composerToolbarGap();
     // Usage, idle voice and visible send/stop actions are independent of model presentation.
     const usage = this.snapshot?.chatUsage === undefined ? 0 : this.composerUsageWidth + gap;
     const buttons = 1 + Number(this.composerShowsStop()) + Number(this.composerShowsPrimary());
@@ -3948,7 +3959,7 @@ export struct DesktopConversationPane {
   }
 
   private composerInlineModelWidth(): number {
-    const gap = COMPOSER_TOOLBAR_GAP;
+    const gap: number = this.composerToolbarGap();
     const permission = this.composerHasPermission() ? this.composerPermissionWidth + gap : 0;
     const plan = this.composerPlanActive() ? this.composerPlanWidth + gap : 0;
     return this.composerInlineLeadingWidth() - (COMPOSER_TOOLBAR_BUTTON + gap + permission + plan);
@@ -3979,7 +3990,7 @@ export struct DesktopConversationPane {
   @Builder
   private ComposerControls() {
     Flex({ wrap: this.composerControlWrap(), alignItems: ItemAlign.Center,
-      space: { main: LengthMetrics.vp(COMPOSER_TOOLBAR_GAP), cross: LengthMetrics.vp(COMPOSER_TOOLBAR_GAP) } }) {
+      space: { main: LengthMetrics.vp(this.composerToolbarGap()), cross: LengthMetrics.vp(this.composerToolbarGap()) } }) {
       Button({ type: ButtonType.Circle, buttonStyle: ButtonStyleMode.TEXTUAL }) {
         Image($r('app.media.dsh_composer_add')).width(14).height(14).supportSvg2(true)
           .fillColor($r('sys.color.font_primary')).draggable(false).accessibilityLevel('no')
@@ -4179,7 +4190,7 @@ export struct DesktopConversationPane {
         }, (marker: DesktopDraftQuoteMarker): string => [marker.offset, marker.x, marker.y, marker.width, marker.height].join(':'))
       }.width('100%')
       Flex({ wrap: this.composerControlWrap(), justifyContent: FlexAlign.End, alignItems: ItemAlign.Center,
-        space: { main: LengthMetrics.vp(COMPOSER_TOOLBAR_GAP), cross: LengthMetrics.vp(COMPOSER_TOOLBAR_GAP) } }) {
+        space: { main: LengthMetrics.vp(this.composerToolbarGap()), cross: LengthMetrics.vp(this.composerToolbarGap()) } }) {
         if (!this.composerVoiceExpanded) {
           this.ComposerControls()
         }
@@ -4204,7 +4215,7 @@ export struct DesktopConversationPane {
             } })
         }.flexShrink(0)
         if (this.composerShowsStop() || this.composerShowsPrimary()) {
-          Row({ space: COMPOSER_TOOLBAR_GAP }) {
+          Row({ space: this.composerToolbarGap() }) {
             if (this.composerShowsStop()) {
               Button({ type: ButtonType.Circle }) {
                 Image($r('app.media.dsh_composer_stop')).width(16).height(16).draggable(false).accessibilityLevel('no')
