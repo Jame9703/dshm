@@ -1962,6 +1962,22 @@
     { "name": "desktop_settings_struct_restore_current", "value": "Restore current value" },
     { "name": "desktop_settings_struct_cancel", "value": "Cancel" },
     { "name": "desktop_settings_struct_write_host", "value": "Write to Host" },
-    { "name": "desktop_settings_struct_reset_default", "value": "Reset to default (remove this setting)" }
+    { "name": "desktop_settings_struct_reset_default", "value": "Reset to default (remove this setting)" },
+    { "name": "desktop_command_goal_title", "value": "Goal" },
+    { "name": "desktop_command_goal_detail", "value": "Set or review the long-term goal" },
+    { "name": "desktop_command_plan_title", "value": "Plan" },
+    { "name": "desktop_command_plan_detail", "value": "Enter or leave plan mode" },
+    { "name": "desktop_command_feedback_title", "value": "Feedback" },
+    { "name": "desktop_command_feedback_detail", "value": "Send feedback about this session" },
+    { "name": "desktop_command_compact_title", "value": "Compact" },
+    { "name": "desktop_command_compact_detail", "value": "Compact the conversation above" },
+    { "name": "desktop_command_permission_title", "value": "Permissions" },
+    { "name": "desktop_command_permission_detail", "value": "Switch the permission preset" },
+    { "name": "desktop_command_export_title", "value": "Download logs" },
+    { "name": "desktop_command_export_detail", "value": "Export the session as a ZIP" },
+    { "name": "desktop_command_file_title", "value": "File" },
+    { "name": "desktop_command_file_detail", "value": "Add an attachment" },
+    { "name": "desktop_command_model_title", "value": "Model" },
+    { "name": "desktop_command_model_detail", "value": "Switch the session model" }
   ]
 }

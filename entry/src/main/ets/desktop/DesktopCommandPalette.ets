@@ -3,8 +3,8 @@ import type { DesktopReferenceCrumb } from './DesktopReferences';
 
 export interface DesktopPaletteRow {
   id: string;
-  title: string;
-  detail: string;
+  title: ResourceStr;
+  detail: ResourceStr;
   token: string;
   section: string;
   icon?: Resource;
@@ -35,6 +35,17 @@ export struct DesktopCommandPalette {
   onAgree: (value: boolean) => void = (_value: boolean): void => {};
   onKey: (event: KeyEvent) => boolean = (_event: KeyEvent): boolean => false;
 
+  /** ResourceStr 不能拼接，也不能直接判真；拼 key / 传 $r 参数前先收窄成 string。 */
+  private textValue(value: ResourceStr): string {
+    return typeof value === 'string' ? value : '';
+  }
+
+  /** detail 可能是 Resource（本地化说明）或 string（模型、权限、引用行）。 */
+  private detailVisible(row: DesktopPaletteRow): boolean {
+    const detail = row.detail;
+    return typeof detail === 'string' ? detail.length > 0 : true;
+  }
+
   /** section 只作为分组键，展示时按应用语言出词。 */
   private sectionText(section: string): ResourceStr {
     switch (section) {
@@ -59,7 +70,7 @@ export struct DesktopCommandPalette {
             Image(row.icon).width(14).height(14).supportSvg2(true).accessibilityLevel('no')
             Text(row.title).fontSize(12).fontColor($r('sys.color.font_primary')).maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
-            if (row.detail) {
+            if (this.detailVisible(row)) {
               Text(row.detail).fontSize(11).fontColor($r('sys.color.font_secondary')).maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ maxWidth: '31%' })
             }
@@ -72,7 +83,7 @@ export struct DesktopCommandPalette {
             SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(12)
               .fontColor([$r('sys.color.font_secondary')]).accessibilityLevel('no')
           }.key('desktopReferenceDrill-' + index).width(28).height(28).padding(0).focusOnTouch(false)
-            .accessibilityText($r('app.string.desktop_palette_open_folder', row.title)).onClick((): void => { this.onDrill(row.id); })
+            .accessibilityText($r('app.string.desktop_palette_open_folder', this.textValue(row.title))).onClick((): void => { this.onDrill(row.id); })
         }
       }.width('100%').borderRadius(12)
         .backgroundColor(this.highlight === index ? $r('app.color.workspace_selection') : Color.Transparent)
@@ -145,7 +156,7 @@ export struct DesktopCommandPalette {
             Column() {
               ForEach(this.rows, (row: DesktopPaletteRow, index: number): void => {
                 this.ReferenceRow(row, index)
-              }, (row: DesktopPaletteRow): string => row.id + ':' + row.detail)
+              }, (row: DesktopPaletteRow): string => row.id + ':' + this.textValue(row.detail))
             }.width('100%')
           }.width('100%').constraintSize({ maxHeight: 320 }).scrollBar(BarState.Auto)
           .align(Alignment.TopStart)
@@ -167,13 +178,13 @@ export struct DesktopCommandPalette {
                       Column({ space: 2 }) {
                         Text(row.title).fontSize(12).fontColor($r('sys.color.font_primary')).maxLines(1)
                           .textOverflow({ overflow: TextOverflow.Ellipsis })
-                        if (row.detail || row.userOnly === true) {
+                        if (this.detailVisible(row) || row.userOnly === true) {
                           Text() {
                             if (row.userOnly === true) {
                               Span($r('app.string.desktop_skills_user_only'))
                             }
-                            if (row.userOnly === true && row.detail) { Span(' · ') }
-                            if (row.detail) { Span(row.detail) }
+                            if (row.userOnly === true && this.detailVisible(row)) { Span(' · ') }
+                            if (this.detailVisible(row)) { Span(row.detail) }
                           }.fontSize(11).fontColor($r('sys.color.font_secondary')).maxLines(1)
                             .textOverflow({ overflow: TextOverflow.Ellipsis })
                         }
@@ -182,13 +193,13 @@ export struct DesktopCommandPalette {
                         Text(row.token).fontSize(11).fontColor($r('sys.color.font_secondary')).maxLines(1)
                       }
                     }.width('100%')
-                  }.key('desktopSlashOption-' + row.id).width('100%').height(row.detail || row.userOnly ? 41 : 34)
+                  }.key('desktopSlashOption-' + row.id).width('100%').height(this.detailVisible(row) || row.userOnly ? 41 : 34)
                   .padding({ left: 7, right: 5, top: 5, bottom: 5 }).borderRadius(12)
                   .backgroundColor(this.highlight === index ? $r('app.color.workspace_selection') : Color.Transparent)
                   .onClick((): void => { this.onPick(row.id); })
                 }.width('100%')
               }
-            }, (row: DesktopPaletteRow): string => row.id + ':' + row.section + ':' + row.detail + ':' + row.userOnly)
+            }, (row: DesktopPaletteRow): string => row.id + ':' + row.section + ':' + this.textValue(row.detail) + ':' + row.userOnly)
           }.width('100%').constraintSize({ maxHeight: 320 }).scrollBar(BarState.Auto)
         }
       }

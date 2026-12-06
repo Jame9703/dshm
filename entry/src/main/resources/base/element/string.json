@@ -1977,6 +1977,22 @@
     { "name": "desktop_settings_struct_restore_current", "value": "恢复为当前值" },
     { "name": "desktop_settings_struct_cancel", "value": "取消" },
     { "name": "desktop_settings_struct_write_host", "value": "写入 Host" },
-    { "name": "desktop_settings_struct_reset_default", "value": "恢复默认（移除这里的设置）" }
+    { "name": "desktop_settings_struct_reset_default", "value": "恢复默认（移除这里的设置）" },
+    { "name": "desktop_command_goal_title", "value": "目标" },
+    { "name": "desktop_command_goal_detail", "value": "设置或查看长期任务目标" },
+    { "name": "desktop_command_plan_title", "value": "计划" },
+    { "name": "desktop_command_plan_detail", "value": "进入或退出计划模式" },
+    { "name": "desktop_command_feedback_title", "value": "反馈" },
+    { "name": "desktop_command_feedback_detail", "value": "发送关于当前会话的反馈" },
+    { "name": "desktop_command_compact_title", "value": "压缩" },
+    { "name": "desktop_command_compact_detail", "value": "压缩以上对话内容" },
+    { "name": "desktop_command_permission_title", "value": "权限" },
+    { "name": "desktop_command_permission_detail", "value": "切换权限预设" },
+    { "name": "desktop_command_export_title", "value": "下载日志" },
+    { "name": "desktop_command_export_detail", "value": "将当前会话内容导出为 ZIP" },
+    { "name": "desktop_command_file_title", "value": "文件" },
+    { "name": "desktop_command_file_detail", "value": "添加附件" },
+    { "name": "desktop_command_model_title", "value": "模型" },
+    { "name": "desktop_command_model_detail", "value": "切换当前会话的模型" }
   ]
 }

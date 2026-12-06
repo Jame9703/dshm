@@ -1905,6 +1905,35 @@ export struct DesktopConversationPane {
     return JSON.stringify([option.provider, option.modelId]);
   }
 
+  /** 内置命令的面板文案走资源键；解析与搜索仍用命令表里的 alias/label。 */
+  private commandTitle(row: DesktopCommand): ResourceStr {
+    switch (row.kind) {
+      case 'goal': return $r('app.string.desktop_command_goal_title');
+      case 'plan': return $r('app.string.desktop_command_plan_title');
+      case 'feedback': return $r('app.string.desktop_command_feedback_title');
+      case 'compact': return $r('app.string.desktop_command_compact_title');
+      case 'permission': return $r('app.string.desktop_command_permission_title');
+      case 'export': return $r('app.string.desktop_command_export_title');
+      case 'file': return $r('app.string.desktop_command_file_title');
+      case 'model': return $r('app.string.desktop_command_model_title');
+      default: return row.label;
+    }
+  }
+
+  private commandDetail(row: DesktopCommand): ResourceStr {
+    switch (row.kind) {
+      case 'goal': return $r('app.string.desktop_command_goal_detail');
+      case 'plan': return $r('app.string.desktop_command_plan_detail');
+      case 'feedback': return $r('app.string.desktop_command_feedback_detail');
+      case 'compact': return $r('app.string.desktop_command_compact_detail');
+      case 'permission': return $r('app.string.desktop_command_permission_detail');
+      case 'export': return $r('app.string.desktop_command_export_detail');
+      case 'file': return $r('app.string.desktop_command_file_detail');
+      case 'model': return $r('app.string.desktop_command_model_detail');
+      default: return row.description;
+    }
+  }
+
   private paletteRows(): DesktopPaletteRow[] {
     if (this.palette === 'reference') {
       return this.referenceRows.map((row: DesktopReferenceChoice): DesktopPaletteRow => ({
@@ -1917,7 +1946,7 @@ export struct DesktopConversationPane {
     }
     if (this.palette === 'commands') {
       const commands = this.paletteCommands().map((row: DesktopCommand): DesktopPaletteRow => {
-        return { id: row.name, title: row.label, detail: row.description, token: `/${row.alias}`,
+        return { id: row.name, title: this.commandTitle(row), detail: this.commandDetail(row), token: `/${row.alias}`,
           section: ['file', 'goal', 'plan', 'feedback'].includes(row.kind) ? 'add' : 'command' };
       });
       if (this.commandLauncherDraft !== undefined) { return commands; }
