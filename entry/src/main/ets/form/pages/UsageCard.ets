@@ -47,16 +47,16 @@ struct UsageCard {
     return pct + '%';
   }
 
-  /** token 数压缩显示：1234 → 1.2k，123456 → 12.3w。 */
+  /** token 数压缩显示：1200 → 1.2K，2000000 → 2M（整数千/兆去掉末尾 .0）。 */
   private fmt(value: number): string {
     if (!Number.isFinite(value) || value <= 0) {
       return '0';
     }
-    if (value >= 10000) {
-      return (value / 10000).toFixed(1) + 'w';
+    if (value >= 1000000) {
+      return String(Number((value / 1000000).toFixed(1))) + 'M';
     }
     if (value >= 1000) {
-      return (value / 1000).toFixed(1) + 'k';
+      return String(Number((value / 1000).toFixed(1))) + 'K';
     }
     return String(Math.round(value));
   }

@@ -10,16 +10,16 @@ import { common } from '@kit.AbilityKit';
 import { Fs, Radius, Sp } from 'appstate';
 import { CardState, emptyCardState, readCardState } from '../form/CardState';
 
-/** token 数压缩显示：1234 → 1.2k，123456 → 12.3w。 */
+/** token 数压缩显示：1200 → 1.2K，2000000 → 2M（整数千/兆去掉末尾 .0）。 */
 function fmtTokens(n: number): string {
   if (!Number.isFinite(n) || n <= 0) {
     return '0';
   }
-  if (n >= 10000) {
-    return (n / 10000).toFixed(1) + 'w';
+  if (n >= 1000000) {
+    return String(Number((n / 1000000).toFixed(1))) + 'M';
   }
   if (n >= 1000) {
-    return (n / 1000).toFixed(1) + 'k';
+    return String(Number((n / 1000).toFixed(1))) + 'K';
   }
   return String(Math.round(n));
 }
