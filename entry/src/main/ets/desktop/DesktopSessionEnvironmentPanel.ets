@@ -78,6 +78,11 @@ export struct DesktopSessionEnvironmentPanel {
     }
   }
 
+  /** Hover paint eases over 100ms so the row highlight does not jump on pointer entry. */
+  private hoverTransition(update: () => void): void {
+    this.getUIContext().animateTo({ duration: 100, curve: Curve.EaseInOut }, update);
+  }
+
   private openMenu(anchor: DirectoryMenuAnchor, offset: Position): void {
     if (!this.directoryPath || this.menuAnchor === anchor) { return; }
     this.hideTip();
@@ -211,7 +216,7 @@ export struct DesktopSessionEnvironmentPanel {
       .padding({ left: 6, right: 6 })
       .backgroundColor(this.hovered || this.menuAnchor !== DirectoryMenuAnchor.CLOSED ?
         (this.dark() ? '#14FFFFFF' : '#0F263148') : Color.Transparent)
-      .onHover((hovered: boolean): void => { this.hovered = hovered; })
+      .onHover((hovered: boolean): void => { this.hoverTransition((): void => { this.hovered = hovered; }); })
       .onMouse((event: MouseEvent): void => { this.handleMouse(event); })
       .bindContextMenu(this.menuAnchor === DirectoryMenuAnchor.ROW, this.DirectoryMenu, this.rowMenuOptions())
   }

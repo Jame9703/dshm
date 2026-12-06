@@ -1623,6 +1623,11 @@ export struct DesktopTerminalPane {
     }, DESKTOP_TERMINAL_SCROLLBAR_HIDE_MS);
   }
 
+  /** Hover paint eases over 100ms so the row highlight does not jump on pointer entry. */
+  private hoverTransition(update: () => void): void {
+    this.getUIContext().animateTo({ duration: 100, curve: Curve.EaseInOut }, update);
+  }
+
   private beginScrollbackDrag(y: number): void {
     const geometry = this.scrollbackGeometry;
     if (geometry === undefined || !this.shown || this.scrollbackGridPressed) { return; }
@@ -1694,7 +1699,7 @@ export struct DesktopTerminalPane {
     .position({ x: this.scrollbackLeft, y: INSET })
     .hitTestBehavior(this.scrollbackGridPressed ? HitTestMode.None : HitTestMode.Block)
     .onHover((entered: boolean): void => {
-      this.scrollbackHover = entered;
+      this.hoverTransition((): void => { this.scrollbackHover = entered; });
       this.delayScrollbackHide();
     })
     .onMouse((event: MouseEvent): void => { this.scrollbackMouse(event); })

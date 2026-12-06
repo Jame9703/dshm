@@ -72,6 +72,11 @@ export struct DesktopAccountOnboarding {
 
   private wide(): boolean { return this.viewportWidth >= 760; }
 
+  /** Hover paint eases over 100ms so the row highlight does not jump on pointer entry. */
+  private hoverTransition(update: () => void): void {
+    this.getUIContext().animateTo({ duration: 100, curve: Curve.EaseInOut }, update);
+  }
+
   private illustration(): Resource {
     const chinese = desktopAccountLocale(this.localePreference).toLowerCase().startsWith('zh');
     if (this.step === 'welcome') {
@@ -240,7 +245,9 @@ export struct DesktopAccountOnboarding {
     .accessibilitySelected(this.chosen(card.id, radio))
     .tabIndex(!radio || this.chosen(card.id, radio) || (!this.process && card.id === 'compact') ? 0 : -1)
     .enabled(!this.finishing)
-    .onHover((hovered: boolean): void => { this.hoveredCard = hovered ? card.key : ''; })
+    .onHover((hovered: boolean): void => {
+      this.hoverTransition((): void => { this.hoveredCard = hovered ? card.key : ''; });
+    })
     .onKeyEvent((event: KeyEvent): boolean => radio && this.processKey(card, event))
     .onClick((): void => {
       if (!radio) { this.togglePurpose(card.id); }
