@@ -769,7 +769,8 @@ export struct DesktopThemeSettings {
         Text(this.appearanceLabel(value)).fontSize(14).fontColor($r('sys.color.font_primary')).maxLines(1)
       }
     }
-    .key('desktopThemeAppearance-' + value).layoutWeight(1).height(82).padding(6).borderRadius(12)
+    .key('desktopThemeAppearance-' + value).layoutWeight(1)
+    .padding({ top: 20, bottom: 20, left: 32, right: 32 }).borderRadius(20)
     .borderWidth(0.5).borderColor(this.appearanceValue() === value ? $r('sys.color.brand') : $r('app.color.workspace_border'))
     .backgroundColor(this.appearanceValue() === value ? $r('app.color.workspace_selection') : Color.Transparent)
     .accessibilityText(this.appearanceLabel(value)).accessibilitySelected(this.appearanceValue() === value)
