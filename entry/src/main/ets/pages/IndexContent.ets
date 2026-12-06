@@ -304,7 +304,7 @@ function reportConnectedHost(baseUrl: string, token: string): void {
  *   2. 附上 `dshcompat` 的**静态兼容面事实**（受支持版本矩阵、上表规模）——
  *      UI 不得自行拼写上游版本号或端点名（D5 §1）。
  */
-function projectDiagnostics(report: DiagnosticReport): DiagReport {
+function projectDiagnostics(report: DiagnosticReport, tableStatsText: string): DiagReport {
   const entries: DiagEntry[] = [];
   for (let i = 0; i < report.items.length; i++) {
     const item: DiagnosticItem = report.items[i];
@@ -315,7 +315,6 @@ function projectDiagnostics(report: DiagnosticReport): DiagReport {
       advice: item.advice === undefined ? '' : item.advice
     });
   }
-  const stats = tableStats();
   // 版本判定走 `dshcompat.checkVersion`，**不能**把「受支持矩阵」当成判定结论：
   // 诊断页按 `versionVerdict` 的三态（supported/unverified/incompatible）分支渲染，
   // 塞进一个版本号字符串会让三个分支**全部落空**——界面既没有图标也没有文案，
@@ -332,7 +331,7 @@ function projectDiagnostics(report: DiagnosticReport): DiagReport {
     versionVerdict: verdict.verdict,
     versionMessage: verdict.message,
     versionAdvice: verdict.advice,
-    tableStats: `${stats.endpoints} 个端点 / ${stats.streamEndpoints} 个流式 / ${stats.capabilities} 个能力`,
+    tableStats: tableStatsText,
     // 接口面必须来自载体常量：写死字符串会在上游改路径后继续显示旧路径，
     // 而这一行正是用来判断「是不是漏注入/走错路由」的。
     surface: `${SURFACE.apiChannel} · ${SURFACE.muxPath} · ${SURFACE.eventsEndpoint}`
@@ -761,9 +760,9 @@ export struct IndexContent {
   @State attachNotice: string = '';
   /** 用户是否已经点过一个工作区（决定文件树空态该说哪一句） */
   @State pendingWorkspacePick: boolean = false;
-  /** 文件树空态标题与说明（由交互状态算出，见 `updateTreeEmptyText`） */
-  @State treeEmptyTitle: string = '该工作区暂无文件';
-  @State treeEmptyHint: string = '选择一个工作区以浏览它的文件';
+  /** 文件树空态标题与说明（由交互状态算出，见 `updateTreeEmptyText`；文案在 aboutToAppear 里资源化） */
+  @State treeEmptyTitle: string = '';
+  @State treeEmptyHint: string = '';
 
   // ── 交互状态 ──
   @State draft: string = '';
@@ -927,13 +926,16 @@ export struct IndexContent {
       const cached: number = s.tokensCacheRead;
       const totalIn: number = s.tokensUncachedInput + cached;
       const percent: number = totalIn > 0 ? Math.round((cached / totalIn) * 100) : 0;
-      const counts: string = turns > 0 ? `${turns} 轮 ${steps} 步` : '';
-      const hit: string = totalIn > 0 ? `缓存命中 ${percent}%` : '';
+      const counts: string = turns > 0
+        ? this.resText2($r('app.string.index_stats_counts'), `${turns}`, `${steps}`) : '';
+      const hit: string = totalIn > 0
+        ? this.resText1($r('app.string.index_stats_cache_hit'), `${percent}`) : '';
       /*
        * E129：把 Agent 预设挂进这一行（官方把它显示在**会话标题**上：「在会话标题中查看当前 preset」）。
        * 预设**在会话创建时即固定**，所以它是状态而不是控件——只显示，不给"改当前会话"的入口。
        */
-      const preset: string = s.agentPreset.length > 0 ? `预设 ${s.agentPreset}` : '';
+      const preset: string = s.agentPreset.length > 0
+        ? this.resText1($r('app.string.index_stats_preset'), s.agentPreset) : '';
       const parts: string[] = [];
       if (counts.length > 0) {
         parts.push(counts);
@@ -1127,6 +1129,8 @@ export struct IndexContent {
   private pickerNoticeCb: ((data: emitter.EventData) => void) | undefined = undefined;
 
   aboutToAppear(): void {
+    this.treeEmptyTitle = this.localized($r('app.string.index_tree_empty_title'));
+    this.treeEmptyHint = this.localized($r('app.string.index_tree_empty_hint_default'));
     const lifecycle = this.pageLifecycle;
     if (lifecycle !== undefined) {
       lifecycle.shown = (): void => { this.pageShown(); };
@@ -1135,14 +1139,16 @@ export struct IndexContent {
     }
     if (this.desktopSection) {
       this.panelRegistry.register({ id: 'dshm-cloud-sync', location: PanelLocation.SETTINGS, owner: 'dshm',
-        label: '云同步', order: 50, available: (): boolean => true });
+        label: this.localized($r('app.string.index_panel_cloud_sync')), order: 50, available: (): boolean => true });
       this.desktopSettingsEntry = true;
       this.desktopSettingsVisible = true;
       this.observeSettingsChordWindow();
       this.panelRegistry.register({ id: 'account', location: PanelLocation.SETTINGS, owner: 'settings',
-        label: '账号与余额', order: -10, available: (): boolean => this.desktopAccountIdentity.signedIn });
+        label: this.localized($r('app.string.index_panel_account_balance')), order: -10,
+        available: (): boolean => this.desktopAccountIdentity.signedIn });
       this.panelRegistry.register({ id: DESKTOP_REMOTE_CONNECTION, location: PanelLocation.SETTINGS, owner: 'settings',
-        label: '远程连接', order: 25, available: (): boolean => this.desktopAccountHost !== undefined });
+        label: this.localized($r('app.string.index_panel_remote_connection')), order: 25,
+        available: (): boolean => this.desktopAccountHost !== undefined });
       this.openInitialDesktopSettingsSection();
       this.reloadDesktopShortcutKeys();
       // 设置壳自己也要消费启动路由：诊断类通知会先发布 dshLaunchRouteJson 再打开设置，
@@ -1161,7 +1167,9 @@ export struct IndexContent {
       }
       const target: string = typeof payload[EVENT_KEY_PICKER_PATH] === 'string'
         ? payload[EVENT_KEY_PICKER_PATH] as string : '';
-      const text: string = target.length > 0 ? `${reason}\n（实际使用：${target}）` : reason;
+      const text: string = target.length > 0
+        ? this.resText2($r('app.string.index_picker_substituted'), reason, target)
+        : reason;
       // 壳里没有 toast 通道（`platform/notify` 有分层说明）⇒ 借用**已有的目录浮层**：
       // 它的 `reason` 参数本就是"为什么弹出这一层"的提示位（同 `openFolderPicker` 的用法）。
       this.folderPicker.open(text);
@@ -1229,16 +1237,20 @@ export struct IndexContent {
   private localPreferenceGroup(): SettingGroup[] {
     const choices: SettingChoice[] = [];
     const options: string[] = [LOCAL_THEME_SYSTEM, LOCAL_THEME_LIGHT, LOCAL_THEME_DARK];
-    const labels: string[] = ['跟随系统', '浅色', '深色'];
+    const labels: string[] = [
+      this.localized($r('app.string.index_theme_system')),
+      this.localized($r('app.string.index_theme_light')),
+      this.localized($r('app.string.index_theme_dark'))
+    ];
     for (let i = 0; i < options.length; i++) {
       choices.push({ value: options[i], label: labels[i] });
     }
     const items: SettingItem[] = [{
       key: LOCAL_THEME_KEY,
-      label: '主题模式',
+      label: this.localized($r('app.string.index_theme_mode')),
       hint: this.themeApplied
-        ? '本机偏好：覆盖系统深浅色，只在端侧生效（Host 设置里没有这一项）'
-        : '本机偏好：覆盖系统深浅色。**上次应用未成功**（系统拒绝或当前窗口模式不支持）',
+        ? this.localized($r('app.string.index_theme_hint'))
+        : this.localized($r('app.string.index_theme_hint_apply_failed')),
       kind: SettingKind.CHOICE,
       boolValue: false,
       textValue: this.themeMode,
@@ -1255,7 +1267,7 @@ export struct IndexContent {
       pattern: '', required: false, rawJson: '', structType: ''
     }];
     const out: SettingGroup[] = [];
-    out.push({ title: '本机偏好', items: items });
+    out.push({ title: this.localized($r('app.string.index_local_preferences')), items: items });
     return out;
   }
 
@@ -1278,11 +1290,11 @@ export struct IndexContent {
     this.applyAppLanguage();
     if (!saved || !applied) {
       this.noteSettingWrite(LOCAL_THEME_KEY, !saved
-        ? '主题已切换，但**没能保存**：下次启动会回到上次的值。'
-        : '主题已保存，但**本次应用未成功**（系统拒绝或当前窗口模式不支持）。');
+        ? this.localized($r('app.string.index_theme_switched_not_saved'))
+        : this.localized($r('app.string.index_theme_saved_not_applied')));
       return;
     }
-    this.noteSettingWrite(LOCAL_THEME_KEY, '主题模式已保存并在本次生效。');
+    this.noteSettingWrite(LOCAL_THEME_KEY, this.localized($r('app.string.index_theme_saved_applied')));
   }
 
   /**
@@ -1701,7 +1713,7 @@ export struct IndexContent {
     this.connectSettled = true;
     this.hubError = this.pendingConnectError.length > 0
       ? this.pendingConnectError
-      : '自动重连失败。若 Host 已重启，它的 token 会重新生成，请重新粘贴启动链接。';
+      : this.localized($r('app.string.index_auto_reconnect_failed_token'));
     hilog.info(DOMAIN, TAG, 'DSHM-CONN 窗口结束仍未连上 ⇒ 显示错误：%{public}s', this.hubError);
   }
 
@@ -1752,7 +1764,7 @@ export struct IndexContent {
         return;
       }
       this.connectBusy = true;
-      this.connectResult = `正在自动重连 ${this.rememberedUrl}…`;
+      this.connectResult = this.resText1($r('app.string.index_auto_reconnecting'), this.rememberedUrl);
       this.connectSettled = false;
       hub.connect().then((ok: boolean) => {
         this.connectBusy = false;
@@ -1781,8 +1793,8 @@ export struct IndexContent {
           ok ? 'true' : 'false', snap.sessions.length,
           snap.lastError.length > 0 ? snap.lastError : '(none)');
         this.connectResult = ok
-          ? `已自动重连 ${snap.authority}，收到 ${snap.sessions.length} 个会话`
-          : '自动重连失败，请检查 Host 是否仍在运行。';
+          ? this.resText2($r('app.string.index_auto_reconnected'), snap.authority, `${snap.sessions.length}`)
+          : this.localized($r('app.string.index_auto_reconnect_failed_check'));
         if (!ok) {
           /*
            * 先记下原因但**不显示**（`connectSettled` 还是 false ⇒ 界面显示"连接中"）。
@@ -1790,7 +1802,7 @@ export struct IndexContent {
            */
           this.pendingConnectError = snap.lastError.length > 0
             ? snap.lastError
-            : '自动重连失败。若 Host 已重启，它的 token 会重新生成，请重新粘贴启动链接。';
+            : this.localized($r('app.string.index_auto_reconnect_failed_token'));
         } else {
           this.pendingConnectError = '';
           // 自动重连也报告一次：地址可能没变但 token 被轮换过（Host 重启），
@@ -1818,14 +1830,11 @@ export struct IndexContent {
     }
     if (state === 'unavailable') {
       // 关键区别：token 还在，只是这次取不出来
-      this.connectResult = `已记住 Host ${this.rememberedUrl}，但这次的访问令牌读不出来`
-        + '（通常是设备锁屏状态或存储策略变化导致的）。令牌没有被删除，'
-        + '解锁设备后重启应用通常即可恢复；也可以现在重新粘贴启动链接覆盖它。';
+      this.connectResult = this.resText1($r('app.string.index_remembered_token_unreadable'), this.rememberedUrl);
       return;
     }
     // absent：首次使用
-    this.connectResult = `已记住 Host ${this.rememberedUrl}，但没有可用的访问令牌。`
-      + '请在 Host 上重新获取带 token 的启动链接并粘贴到下方。';
+    this.connectResult = this.resText1($r('app.string.index_remembered_token_absent'), this.rememberedUrl);
   }
 
   aboutToDisappear(): void {
@@ -1909,7 +1918,9 @@ export struct IndexContent {
     this.diagRunning = true;
     const hub: SessionHub = SessionHub.shared();
     const report: DiagnosticReport = await hub.diagnose();
-    this.diag = projectDiagnostics(report);
+    const stats = tableStats();
+    this.diag = projectDiagnostics(report, this.resText3($r('app.string.index_diag_table_stats'),
+      `${stats.endpoints}`, `${stats.streamEndpoints}`, `${stats.capabilities}`));
     this.diagRunning = false;
   }
 
@@ -1920,23 +1931,28 @@ export struct IndexContent {
    */
   private exportDiagnostics(): void {
     const lines: string[] = [];
-    lines.push(`# ${APP_NAME} 诊断报告（${new Date().toISOString()}）`);
-    lines.push(`Host: ${this.hubAuthority.length > 0 ? this.hubAuthority : '未配置'}`);
-    lines.push(`阶段: ${this.hubPhase} · 连接=${this.hubConnected}`);
+    lines.push(this.resText2($r('app.string.index_diag_report_title'), APP_NAME, new Date().toISOString()));
+    lines.push(this.resText1($r('app.string.index_diag_report_host'), this.hubAuthority.length > 0
+      ? this.hubAuthority : this.localized($r('app.string.index_diag_report_unconfigured'))));
+    lines.push(this.resText2($r('app.string.index_diag_report_phase'), this.hubPhase,
+      this.hubConnected ? this.localized($r('app.string.index_yes')) : this.localized($r('app.string.index_no'))));
     lines.push('');
     for (let i = 0; i < this.diag.entries.length; i++) {
       const e: DiagEntry = this.diag.entries[i];
-      lines.push(`${e.passed ? '通过' : '失败'}  ${e.name}: ${e.detail}`);
+      lines.push(this.resText3($r('app.string.index_diag_report_entry'),
+        e.passed ? this.localized($r('app.string.index_diag_report_passed'))
+          : this.localized($r('app.string.index_diag_report_failed')), e.name, e.detail));
       if (e.advice.length > 0) {
-        lines.push(`      建议: ${e.advice}`);
+        lines.push(this.resText1($r('app.string.index_diag_report_advice'), e.advice));
       }
     }
     lines.push('');
-    lines.push(`版本判定: ${this.diag.versionVerdict} — ${this.diag.versionMessage}`);
-    lines.push(`端点上表: ${this.diag.tableStats}`);
+    lines.push(this.resText2($r('app.string.index_diag_report_version'), this.diag.versionVerdict,
+      this.diag.versionMessage));
+    lines.push(this.resText1($r('app.string.index_diag_report_surface'), this.diag.tableStats));
     if (this.traceEnabled) {
       lines.push('');
-      lines.push('## 协议旁路日志');
+      lines.push(this.localized($r('app.string.index_diag_report_trace')));
       for (let j = 0; j < this.traceLines.length; j++) {
         lines.push(this.traceLines[j]);
       }
@@ -1944,8 +1960,8 @@ export struct IndexContent {
     const text: string = lines.join('\n');
     copyText(text).then((ok: boolean) => {
       this.hubError = ok
-        ? '诊断报告已复制到剪贴板（已剔除凭据与消息内容）。'
-        : '复制失败：剪贴板不可用。';
+        ? this.localized($r('app.string.index_diag_copy_done'))
+        : this.localized($r('app.string.index_diag_copy_failed'));
     });
   }
 
@@ -2034,7 +2050,8 @@ export struct IndexContent {
       formGuess: this.formGuessModality
     };
     this.modality = modalityOf(evidence);
-    this.modalityNote = modalityTrace(evidence).join('；');
+    this.modalityNote = modalityTrace(evidence)
+      .join(this.localized($r('app.string.index_separator_semicolon')));
   }
 
   /**
@@ -2070,14 +2087,16 @@ export struct IndexContent {
    */
   private modalityEntry(): DiagEntry {
     const enumerated: InputModality | null = this.enumeratedModality;
-    const flags: string = `键盘=${this.modality.hasKeyboard ? '是' : '否'} 指针=${this.modality.hasPointer ? '是' : '否'}`;
+    const flags: string = this.resText2($r('app.string.index_diag_modality_flags'),
+      this.modality.hasKeyboard ? this.localized($r('app.string.index_yes')) : this.localized($r('app.string.index_no')),
+      this.modality.hasPointer ? this.localized($r('app.string.index_yes')) : this.localized($r('app.string.index_no')));
     return {
-      name: '输入模态（键鼠 / 指针）',
+      name: this.localized($r('app.string.index_diag_modality_name')),
       passed: enumerated !== null,
       detail: this.modalityNote.length === 0 ? flags : `${flags} · ${this.modalityNote}`,
       advice: enumerated === null
-        ? '输入设备枚举不可用，已退回按设备形态猜测：手机插鼠标、平板用触控笔时可能画不出 hover 与右键'
-        : '真实事实来自系统枚举；插拔鼠标/键盘会自动重新枚举'
+        ? this.localized($r('app.string.index_diag_modality_no_enum'))
+        : this.localized($r('app.string.index_diag_modality_enumerated'))
     };
   }
 
@@ -2175,7 +2194,7 @@ export struct IndexContent {
     prefs.attach(getContext(this) as common.UIAbilityContext).then(() => {
       prefs.saveDetailWidth(width).then((ok: boolean) => {
         if (!ok) {
-          this.attachNotice = '详情栏宽度这次没能记住：下次打开会回到默认宽度。';
+          this.attachNotice = this.localized($r('app.string.index_attach_detail_width_not_saved'));
         }
       });
     });
@@ -2331,13 +2350,14 @@ export struct IndexContent {
    */
   private async attachWorkspaceFileToComposer(node: FileNode): Promise<void> {
     if (!this.hubConnected) {
-      this.attachNotice = '当前离线：无法读取与上传 Host 侧文件。';
+      this.attachNotice = this.localized($r('app.string.index_attach_offline_files'));
       return;
     }
-    this.attachNotice = `正在读取并上传「${node.name}」…`;
+    this.attachNotice = this.resText1($r('app.string.index_attach_reading_file'), node.name);
     const outcome: AttachOutcome = await SessionHub.shared()
       .attachWorkspaceFile(node.path, node.name, node.size);
-    this.attachNotice = outcome.ok ? '' : `投喂「${node.name}」失败：${outcome.reason}`;
+    this.attachNotice = outcome.ok ? ''
+      : this.resText2($r('app.string.index_attach_feed_failed'), node.name, outcome.reason);
     if (outcome.ok) {
       this.selectTab(NavTab.SESSIONS);
     }
@@ -2365,12 +2385,13 @@ export struct IndexContent {
       this.attachNotice = picked.reason;
       return;
     }
-    this.attachNotice = '正在上传附件…';
+    this.attachNotice = this.localized($r('app.string.index_attach_uploading'));
     const outcome: AttachOutcome =
       await SessionHub.shared().attachLocalFile(picked.name, picked.base64, picked.bytes, picked.mediaType);
     // 上传结果必须覆盖掉「正在上传」——否则失败时界面会一直停在「正在上传…」，
     // 而用户以为它还在传（实际早就失败了）。
-    this.attachNotice = outcome.ok ? '' : `附件「${picked.name}」添加失败：${outcome.reason}`;
+    this.attachNotice = outcome.ok ? ''
+      : this.resText2($r('app.string.index_attach_add_failed'), picked.name, outcome.reason);
   }
 
   /**
@@ -2423,7 +2444,7 @@ export struct IndexContent {
       // （设置回执只在设置页顶部显示，用户看不见）。
       this.attachNotice = this.noticeText(n);
     }).catch((e: Object) => {
-      this.attachNotice = '切换计划模式失败：' + (e as Error).message;
+      this.attachNotice = this.resText1($r('app.string.index_plan_toggle_failed'), (e as Error).message);
     });
   }
 
@@ -2436,7 +2457,7 @@ export struct IndexContent {
    */
   private quoteIntoDraft(item: TrajectoryItem): void {
     if (item.body.length === 0) {
-      this.attachNotice = '这条消息没有可引用的正文。';
+      this.attachNotice = this.localized($r('app.string.index_quote_empty'));
       return;
     }
     const lines: string[] = item.body.split('\n');
@@ -2457,13 +2478,14 @@ export struct IndexContent {
    */
   private resendMessage(item: TrajectoryItem): void {
     if (item.body.length === 0) {
-      this.attachNotice = '这条消息没有可重发的正文。';
+      this.attachNotice = this.localized($r('app.string.index_resend_empty'));
       return;
     }
     SessionHub.shared().sendPrompt(item.body).then((ok: boolean) => {
-      this.attachNotice = ok ? '已重发。' : '重发失败：消息未发出（连接或会话不可用）。';
+      this.attachNotice = ok ? this.localized($r('app.string.index_resent'))
+        : this.localized($r('app.string.index_resend_failed'));
     }).catch((e: Object) => {
-      this.attachNotice = '重发失败：' + (e as Error).message;
+      this.attachNotice = this.resText1($r('app.string.index_resend_failed_reason'), (e as Error).message);
     });
   }
 
@@ -3002,7 +3024,7 @@ export struct IndexContent {
       if (this.showsConversation()) {
         this.searchOpen = true;
       } else {
-        this.attachNotice = '会话内搜索需要先打开一个会话。';
+        this.attachNotice = this.localized($r('app.string.index_search_needs_session'));
       }
       return;
     }
@@ -3014,15 +3036,15 @@ export struct IndexContent {
       return;
     }
     if (id === 'toggle-nav') {
-      this.attachNotice = '导航栏的显隐当前由窗口宽度自动决定（让步链），手动折叠尚未实现。';
+      this.attachNotice = this.localized($r('app.string.index_toggle_nav_unavailable'));
       return;
     }
     if (id === 'copy-code-block') {
-      this.attachNotice = '「复制选中代码块」需要消息内的选中状态，尚未实现。';
+      this.attachNotice = this.localized($r('app.string.index_copy_code_block_unavailable'));
       return;
     }
     if (id === 'prev-next-message') {
-      this.attachNotice = '「上一条 / 下一条消息」跳转尚未实现。';
+      this.attachNotice = this.localized($r('app.string.index_prev_next_unavailable'));
       return;
     }
   }
@@ -3086,7 +3108,7 @@ export struct IndexContent {
    *   所以这里一律等 Host 答复，并按结果给出**可执行**的一句话。
    */
   private async writeSetting(key: string, value: Object, label: string): Promise<void> {
-    this.noteSettingWrite(key, `正在写入 ${key}…`);
+    this.noteSettingWrite(key, this.resText1($r('app.string.index_setting_writing'), key));
     const hub: SessionHub = SessionHub.shared();
     const result: SettingsWriteResult = await hub.writeSetting(key, value);
     this.noteSettingWrite(key, result.message);
@@ -3157,7 +3179,7 @@ export struct IndexContent {
       return;
     }
     // 防御：本机偏好表里出现了没有写入路径的项。如实说明，而不是静默丢弃这次点击。
-    this.noteSettingWrite(key, `本机偏好「${key}」尚未实现写入路径（选项已选中，但没有生效）。`);
+    this.noteSettingWrite(key, this.resText1($r('app.string.index_local_setting_no_write_path'), key));
   }
 
   // ───────────────────── 选择文件夹（工作区，E100）─────────────────────
@@ -3222,7 +3244,7 @@ export struct IndexContent {
       this.folderPickerOpen = true;
     }).catch((e: Object) => {
       const err = e as Error;
-      this.folderPicker.open(`文件夹选择器异常：${err.message}`);
+      this.folderPicker.open(this.resText1($r('app.string.index_folder_picker_error'), err.message));
       this.folderPickerOpen = true;
     });
   }
@@ -3231,7 +3253,7 @@ export struct IndexContent {
   private folderUsePath(path: string): void {
     const hub: SessionHub = SessionHub.shared();
     hub.setDefaultWorkspace(path);
-    this.attachNotice = `正在把 ${path} 设为工作区…`;
+    this.attachNotice = this.resText1($r('app.string.index_workspace_setting_progress'), path);
     hilog.info(DOMAIN, TAG, 'DSHM-WS 选择工作区：%{public}s', path);
     hub.ensureWorkspace(path).then((note: string) => {
       this.attachNotice = note;
@@ -3239,12 +3261,12 @@ export struct IndexContent {
       return hub.createSession();
     }).then((sid: string | undefined) => {
       if (sid !== undefined) {
-        this.attachNotice = `已在这里开始工作：${path}`;
+        this.attachNotice = this.resText1($r('app.string.index_workspace_started_here'), path);
         this.selectTab(NavTab.SESSIONS);
       }
     }).catch((e: Object) => {
       const err = e as Error;
-      this.attachNotice = `选择文件夹失败：${err.message}`;
+      this.attachNotice = this.resText1($r('app.string.index_folder_pick_failed'), err.message);
       hilog.warn(DOMAIN, TAG, 'DSHM-WS 失败：%{public}s', err.message);
     });
   }
@@ -3285,7 +3307,7 @@ export struct IndexContent {
     // 也避免用户重复点击导致重复写入。
     this.credentialDraft = '';
     this.credentialBusy = true;
-    this.credentialNote = `正在写入 ${ref}…`;
+    this.credentialNote = this.resText1($r('app.string.index_setting_writing'), ref);
     const hub: SessionHub = SessionHub.shared();
     const result: CredentialWriteResult = await hub.setCredential(ref, value);
     this.credentialBusy = false;
@@ -3307,7 +3329,7 @@ export struct IndexContent {
   private async clearCredential(): Promise<void> {
     const ref: string = this.credentialRef;
     this.credentialBusy = true;
-    this.credentialNote = `正在清除 ${ref}…`;
+    this.credentialNote = this.resText1($r('app.string.index_credential_clearing'), ref);
     const hub: SessionHub = SessionHub.shared();
     const result: CredentialWriteResult = await hub.unsetCredential(ref);
     this.credentialBusy = false;
@@ -3355,7 +3377,7 @@ export struct IndexContent {
     }
     const key: string = item.key;
     this.textBusy = true;
-    this.credentialNote = `正在写入 ${key}…`;
+    this.credentialNote = this.resText1($r('app.string.index_setting_writing'), key);
     const hub: SessionHub = SessionHub.shared();
     const result: SettingsWriteResult = await hub.writeSetting(key, parsed.value);
     this.textBusy = false;
@@ -3430,7 +3452,7 @@ export struct IndexContent {
       if (found === undefined) {
         // 路由在两次刷新之间消失了：如实说明并**不打开**浮层（打开一个空表单更糟）
         this.piAiMode = '';
-        this.settingWriteNote = `提供方「${route}」已不在 Host 的设置里（可能刚被删除）。已刷新，请重试。`;
+        this.settingWriteNote = this.resText1($r('app.string.index_piai_provider_missing'), route);
         return;
       }
       this.piAiDraft = { route: found.route, displayName: found.displayName, baseURL: found.baseURL,
@@ -3587,7 +3609,8 @@ export struct IndexContent {
     const keyRef: string = creating ? deriveKeyRef(route) : this.piAiKeyRef;
 
     this.piAiBusy = true;
-    this.credentialNote = creating ? '正在添加提供方…' : '正在保存…';
+    this.credentialNote = creating ? this.localized($r('app.string.index_piai_adding'))
+      : this.localized($r('app.string.index_piai_saving'));
 
     // ⑥ 写 profile
     let writeOk = false;
@@ -3609,7 +3632,7 @@ export struct IndexContent {
       const before: PiAiProviderView | undefined = this.piAiOriginal;
       if (before === undefined) {
         this.piAiBusy = false;
-        this.credentialNote = '原始值已丢失，已放弃本次保存（请重新打开）。';
+        this.credentialNote = this.localized($r('app.string.index_piai_original_lost'));
         return;
       }
       const changed: string[] = changedScalarFields(before, this.piAiDraft);
@@ -3668,7 +3691,7 @@ export struct IndexContent {
 
     if (!writeOk) {
       this.piAiBusy = false;
-      this.credentialNote = '写入未生效。';
+      this.credentialNote = this.localized($r('app.string.index_piai_write_no_effect'));
       return;
     }
 
@@ -3678,16 +3701,18 @@ export struct IndexContent {
       if (!stored.ok) {
         // profile 已落盘 ⇒ **留在浮层**，让人只重试密钥（与官方 committed 同语义）
         this.piAiBusy = false;
-        this.credentialNote = `提供方已保存，但密钥没有写入：${stored.message}`;
+        this.credentialNote = this.resText1($r('app.string.index_piai_profile_saved_key_failed'), stored.message);
         this.piAiKeyConfigured = this.credentialConfiguredOf(keyRef);
         return;
       }
     }
 
     this.piAiBusy = false;
+    const keyNote: string = storesKey ? this.localized($r('app.string.index_piai_key_written'))
+      : (creating ? this.localized($r('app.string.index_piai_key_not_configured')) : '');
     this.settingWriteNote = creating
-      ? `已添加提供方「${route}」。${storesKey ? '密钥已写入。' : '尚未配置密钥。'}`
-      : `已保存提供方「${route}」。${storesKey ? '密钥已写入。' : ''}`;
+      ? this.resText2($r('app.string.index_piai_provider_added'), route, keyNote)
+      : this.resText2($r('app.string.index_piai_provider_saved'), route, keyNote);
     this.closePiAiSheet();
   }
 
@@ -3705,7 +3730,7 @@ export struct IndexContent {
     }
     const hub: SessionHub = SessionHub.shared();
     this.piAiBusy = true;
-    this.credentialNote = `正在删除提供方「${route}」…`;
+    this.credentialNote = this.resText1($r('app.string.index_piai_deleting'), route);
     const res: SettingsWriteResult = await hub.unsetSettingPath(PIAI_SETTINGS_NS, piAiRoutePath(route));
     this.piAiBusy = false;
     if (res.outcome !== SettingsWriteOutcome.OK) {
@@ -3713,8 +3738,8 @@ export struct IndexContent {
       return;
     }
     const keyRef: string = this.piAiKeyRef;
-    this.settingWriteNote = `已删除提供方「${route}」。`
-      + (keyRef.length > 0 ? `它的凭据引用 ${keyRef} 仍保留（可能被别处使用），可在「凭据」里单独清除。` : '');
+    this.settingWriteNote = this.resText1($r('app.string.index_piai_provider_deleted'), route)
+      + (keyRef.length > 0 ? this.resText1($r('app.string.index_piai_key_ref_kept'), keyRef) : '');
     this.closePiAiSheet();
   }
 
@@ -3727,7 +3752,7 @@ export struct IndexContent {
       return;
     }
     this.structSettingDraft = prettyJson(item.rawJson);
-    this.credentialNote = '已恢复为 Host 上的当前值（尚未写回）。';
+    this.credentialNote = this.localized($r('app.string.index_struct_draft_restored'));
   }
 
   private closeStructSettingSheet(): void {
@@ -3766,7 +3791,7 @@ export struct IndexContent {
     }
     const key: string = item.key;
     this.structBusy = true;
-    this.credentialNote = `正在写入 ${key}…`;
+    this.credentialNote = this.resText1($r('app.string.index_setting_writing'), key);
     const hub: SessionHub = SessionHub.shared();
     // 整值写回：`parsed.value` 已经是完整的新值（见 SettingKind.STRUCT 的说明）
     const result: SettingsWriteResult = await hub.writeSetting(key, parsed.value);
@@ -3793,7 +3818,7 @@ export struct IndexContent {
     }
     const key: string = item.key;
     this.credentialBusy = true;
-    this.credentialNote = `正在恢复 ${key} 的默认值…`;
+    this.credentialNote = this.resText1($r('app.string.index_setting_restoring_default'), key);
     const hub: SessionHub = SessionHub.shared();
     const result: SettingsWriteResult = await hub.unsetSetting(key);
     this.credentialBusy = false;
@@ -4073,9 +4098,9 @@ export struct IndexContent {
       const ctx = getContext(this) as common.UIAbilityContext;
       const host: DshHost = this.coreHost(ctx.filesDir, ctx.resourceDir, ctx.cacheDir);
       status = await host.status();
-      repoNote = `核心树目录：${host.store_().coresDir()}`;
+      repoNote = this.resText1($r('app.string.index_core_repo_dir'), host.store_().coresDir());
     } catch (e) {
-      repoNote = '读取核心树目录失败（详见 hilog）';
+      repoNote = this.localized($r('app.string.index_core_repo_dir_failed'));
     }
     if (status === null) {
       this.coreView = emptyCoreView();
@@ -4101,23 +4126,31 @@ export struct IndexContent {
     const probe: RuntimeProbe = status.probe;
     const facts: CoreFact[] = [
       probe.nodeVersion.length > 0
-        ? fact('Node 运行时', probe.nodeVersion, 'ok', '')
-        : unknownFact('Node 运行时', '运行时载体接线后显示实际版本（要求 ≥ 22.17.0）'),
+        ? fact($r('app.string.index_core_fact_node_runtime'), probe.nodeVersion, 'ok', '')
+        : unknownFact($r('app.string.index_core_fact_node_runtime'),
+          $r('app.string.index_core_fact_node_runtime_hint')),
       probe.zstd === null
-        ? unknownFact('zlib zstd 能力', '会话持久化依赖 node:zlib 的 zstd，接线后自动探测')
-        : fact('zlib zstd 能力', probe.zstd ? '可用' : '不可用', probe.zstd ? 'ok' : 'warn',          probe.zstd ? '' : '缺少 zstd 会让会话持久化不可用'),
+        ? unknownFact($r('app.string.index_core_fact_zstd'), $r('app.string.index_core_fact_zstd_hint'))
+        : fact($r('app.string.index_core_fact_zstd'),
+          probe.zstd ? $r('app.string.index_core_value_available') : $r('app.string.index_core_value_unavailable'),
+          probe.zstd ? 'ok' : 'warn',
+          probe.zstd ? '' : $r('app.string.index_core_fact_zstd_missing')),
       probe.jitless === null
-        ? unknownFact('JIT 状态', '本项目统一按 jitless 运行，不申请任何特殊权限')
-        : fact('JIT 状态', probe.jitless ? '未启用' : '已启用', probe.jitless ? 'ok' : 'warn',
-          probe.jitless ? '' : '本项目要求 jitless：不申请特殊权限以保证顺利上架（D6 §4.4）'),
+        ? unknownFact($r('app.string.index_core_fact_jit'), $r('app.string.index_core_fact_jit_hint'))
+        : fact($r('app.string.index_core_fact_jit'),
+          probe.jitless ? $r('app.string.index_core_value_disabled') : $r('app.string.index_core_value_enabled'),
+          probe.jitless ? 'ok' : 'warn',
+          probe.jitless ? '' : $r('app.string.index_core_fact_jit_required')),
       this.nativeFact(probe),
       probe.listenAddress.length > 0
-        ? fact('监听地址', probe.listenAddress,
+        ? fact($r('app.string.index_core_fact_listen'), probe.listenAddress,
           probe.listenAddress.startsWith('127.0.0.1') ? 'ok' : 'warn',
-          probe.listenAddress.startsWith('127.0.0.1') ? '' : '端侧核心只应监听回环地址')
-        : unknownFact('监听地址', '核心起来后应只监听 127.0.0.1'),
-      fact('核心仓库',
-        status.installed.length > 0 ? `已安装 ${status.installed.length} 个版本` : '空',
+          probe.listenAddress.startsWith('127.0.0.1') ? '' : $r('app.string.index_core_fact_listen_loopback'))
+        : unknownFact($r('app.string.index_core_fact_listen'), $r('app.string.index_core_fact_listen_hint')),
+      fact($r('app.string.index_core_fact_repo'),
+        status.installed.length > 0
+          ? this.resText1($r('app.string.index_core_fact_repo_installed'), `${status.installed.length}`)
+          : this.localized($r('app.string.index_core_fact_repo_empty')),
         status.installed.length > 0 ? 'ok' : 'warn',
         repoNote),
       pluginInventoryFact(status.plugins.note, status.plugins.version, inventory,
@@ -4136,12 +4169,10 @@ export struct IndexContent {
 
     this.coreView = buildCoreView({
       phase: phase,
-      title: this.coreInstalling && status.installed.length === 0
-        ? '正在解包内置核心（首次启动只需一次）'
-        : status.note,
+      title: this.coreTitle(phase, status.note),
       detail: probe.available
         ? ''
-        : '版本仓库与运行时事实现在就能看；载体接线后即可在这里起 Host。',
+        : this.localized($r('app.string.index_core_unwired_detail')),
       busy: this.coreInstalling || hostStateIsTransient(status.state),
       installed: status.installed,
       currentVersion: status.currentVersion,
@@ -4151,6 +4182,39 @@ export struct IndexContent {
       facts: facts,
       plugins: rankPluginRows(pluginRows)
     });
+  }
+
+  /**
+   * 核心面板的标题。
+   *
+   * 【为什么不直接用 `status.note` 当标题】`note` 由 hostruntime（HSP）产出：它现在返回
+   * `ResourceStr`，但**旧版 HSP 仍在设备上**时拿到的是写死的中文串（HSP 覆盖安装会被
+   * 9568263 版本降级挡住，本地 QA 装不上新 HSP）。于是标题改为按阶段取本模块的资源：
+   * 阶段没覆盖到时才回落到宿主给的文案。这样无论 HSP 新旧，界面语言都跟随系统。
+   */
+  private coreTitle(phase: CorePhase, note: ResourceStr): ResourceStr {
+    if (phase === CorePhase.UNWIRED) {
+      return $r('app.string.index_core_title_unwired');
+    }
+    if (phase === CorePhase.EMPTY) {
+      return $r('app.string.index_core_title_empty');
+    }
+    if (phase === CorePhase.EXTRACTING) {
+      return $r('app.string.index_core_extracting_title');
+    }
+    if (phase === CorePhase.STARTING) {
+      return $r('app.string.index_core_title_starting');
+    }
+    if (phase === CorePhase.READY) {
+      return $r('app.string.index_core_title_ready');
+    }
+    if (phase === CorePhase.DEGRADED) {
+      return $r('app.string.index_core_title_degraded');
+    }
+    if (phase === CorePhase.FAILED) {
+      return typeof note === 'string' && note.length > 0 ? note : $r('app.string.index_core_title_failed');
+    }
+    return $r('app.string.index_core_title_idle');
   }
 
   /**
@@ -4168,20 +4232,20 @@ export struct IndexContent {
     try {
       const ctx = getContext(this) as common.UIAbilityContext;
       const host: DshHost = this.coreHost(ctx.filesDir, ctx.resourceDir, ctx.cacheDir);
-      this.coreNotice = '正在安装内置核心：解包约 2.5 万个文件，请勿退出应用……';
+      this.coreNotice = this.localized($r('app.string.index_core_install_progress'));
       const paths: HostModulePaths = await resolveHostModulePaths(ctx);
       const result: BundledInstallResult = await host.installBundled(paths.resourceDir, ctx.cacheDir);
       this.coreNotice = result.note;
     } catch (e) {
       const err = e as Error;
-      this.coreNotice = `安装内置核心失败：${err.message}`;
+      this.coreNotice = this.resText1($r('app.string.index_core_install_failed'), err.message);
     }
     await this.refreshCoreViewAsync();
   }
 
   /** 原生件加载事实。没有数据时如实写"未探测"，不写 0/N 这种看起来像结论的值。 */  private nativeFact(probe: RuntimeProbe): CoreFact {
     if (probe.natives.length === 0) {
-      return unknownFact('原生件加载', 'koffi / node-pty / sharp 三个鸿蒙移植件的加载结果');
+      return unknownFact($r('app.string.index_core_fact_native'), $r('app.string.index_core_fact_native_hint'));
     }
     let loaded: number = 0;
     for (let i = 0; i < probe.natives.length; i++) {
@@ -4200,8 +4264,9 @@ export struct IndexContent {
     for (let i = 0; i < probe.natives.length; i++) {
       const n = probe.natives[i];
       if (!n.loaded) {
-        const why: string = n.note === undefined || n.note.length === 0 ? '原因未记录' : n.note;
-        missing.push(`${n.name}：${why}`);
+        const why: string = n.note === undefined || n.note.length === 0
+          ? this.localized($r('app.string.index_core_native_reason_missing')) : n.note;
+        missing.push(this.resText2($r('app.string.index_core_native_missing_item'), n.name, why));
       }
     }
     /*
@@ -4219,11 +4284,13 @@ export struct IndexContent {
       }
     }
     const value: string = names.length === 0
-      ? `${loaded}/${probe.natives.length} 已加载`
-      : `${loaded}/${probe.natives.length} 已加载 · 缺 ${names.join(' / ')}`;
-    return fact('原生件加载', value,
+      ? this.resText2($r('app.string.index_core_native_loaded'), `${loaded}`, `${probe.natives.length}`)
+      : this.resText3($r('app.string.index_core_native_loaded_missing'), `${loaded}`, `${probe.natives.length}`,
+        names.join(' / '));
+    return fact($r('app.string.index_core_fact_native'), value,
       all ? 'ok' : 'warn',
-      all ? '' : `未加载：${missing.join('；')}`);
+      all ? '' : this.resText1($r('app.string.index_core_native_missing_hint'),
+        missing.join(this.localized($r('app.string.index_separator_semicolon')))));
   }
 
   /**
@@ -4254,17 +4321,16 @@ export struct IndexContent {
       return;
     }
     if (id === 'import') {
-      this.coreNotice = '「导入核心包」尚未接线：需要文件选择器、容器校验与签名检查'
-        + '（校验规则见 hostcore/README.md 的容器契约），现在导入无法保证包可用。';
+      this.coreNotice = this.localized($r('app.string.index_core_import_not_wired'));
       return;
     }
-    this.coreNotice = '「诊断导出」尚未接线：运行时接上后，这里会导出运行时事实与核心状态。';
+    this.coreNotice = this.localized($r('app.string.index_core_diagnose_not_wired'));
   }
 
   /** 起停核心。restart = 先停再起（stop 是幂等的）。 */
   private coreLifecycleAction(id: string): void {
     this.coreLifecycleActionAsync(id).catch(() => {
-      this.coreNotice = '核心操作失败（详见 hilog）';
+      this.coreNotice = this.localized($r('app.string.index_core_action_failed'));
     });
   }
 
@@ -4274,14 +4340,16 @@ export struct IndexContent {
     const notes: string[] = [];
 if (id === 'stop' || id === 'restart') {
 const stopped: OpResult = await host.stop(`Index 核心操作：${id}`);
-      notes.push(stopped.ok ? '核心已停止' : stopped.message);
+      notes.push(stopped.ok ? this.localized($r('app.string.index_core_stopped')) : this.hostText(stopped.message));
     }
     if (id !== 'stop') {
       const started: HostStartResult = await host.start();
       // start() 失败时给的是真实原因（例如运行时未接线的探测结论），不要改写成"请稍后"
-      notes.push(started.ok ? started.note : `未启动：${started.note}`);
+      const startedNote: string = this.hostText(started.note);
+      notes.push(started.ok ? startedNote
+        : this.resText1($r('app.string.index_core_not_started'), startedNote));
     }
-    this.coreNotice = notes.join('；');
+    this.coreNotice = notes.join(this.localized($r('app.string.index_separator_semicolon')));
     await this.refreshCoreViewAsync();
   }
 
@@ -4302,19 +4370,19 @@ const stopped: OpResult = await host.stop(`Index 核心操作：${id}`);
    */
   private rollbackCore(): void {
     this.rollbackCoreAsync().catch(() => {
-      this.coreNotice = '回滚失败（详见 hilog）';
+      this.coreNotice = this.localized($r('app.string.index_core_rollback_failed'));
     });
   }
 
   private async rollbackCoreAsync(): Promise<void> {
     const ctx = getContext(this) as common.UIAbilityContext;
     const host: DshHost = this.coreHost(ctx.filesDir, ctx.resourceDir, ctx.cacheDir);
-    this.coreNotice = '正在回滚：先停当前核心，再把上一版本起回来…';
+    this.coreNotice = this.localized($r('app.string.index_core_rollback_progress'));
     this.refreshCoreView();
     const res: OpResult = await host.rollbackTo();
-    this.coreNotice = res.message;
+    this.coreNotice = this.hostText(res.message);
     hilog.info(DOMAIN, TAG, 'DSHM-CORE 回滚结果：ok=%{public}s note=%{public}s',
-      res.ok ? 'true' : 'false', res.message);
+      res.ok ? 'true' : 'false', this.hostText(res.message));
     if (res.ok) {
       this.adoptLocalHostAfterRestart(host);
     }
@@ -4344,13 +4412,13 @@ const stopped: OpResult = await host.stop(`Index 核心操作：${id}`);
    * "Host 到底接受了没有"的地方。
    */
   private resetSetting(key: string): void {
-    this.noteSettingWrite(key, `正在重置 ${key}…`);
+    this.noteSettingWrite(key, this.resText1($r('app.string.index_setting_resetting'), key));
     SessionHub.shared().unsetSetting(key).then((result: SettingsWriteResult) => {
       this.noteSettingWrite(key, result.message);
       hilog.info(DOMAIN, TAG, 'DSHM-SET 重置 %{public}s：%{public}s', key, result.outcome);
     }).catch((e: Object) => {
       const err = e as Error;
-      this.noteSettingWrite(key, `重置失败：${err.message}`);
+      this.noteSettingWrite(key, this.resText1($r('app.string.index_setting_reset_failed'), err.message));
     });
   }
 
@@ -4368,6 +4436,55 @@ const stopped: OpResult = await host.stop(`Index 核心操作：${id}`);
       // E147：取值实现只留一份（platform/system/Strings），页面只负责提供上下文
       const ctx = getContext(this) as common.UIAbilityContext;
       return localizedOr(ctx, id, '');
+    } catch (e) {
+      return '';
+    }
+  }
+
+  /** 资源文案 + 一个占位符（`%s`），取不到时返回空串（不抛） */
+  private resText1(res: Resource, a: string): string {
+    try {
+      const ctx = getContext(this) as common.UIAbilityContext;
+      return ctx.resourceManager.getStringSync(res.id, a);
+    } catch (e) {
+      return '';
+    }
+  }
+
+  /** 资源文案 + 两个占位符（`%s` / `%s`），取不到时返回空串（不抛） */
+  private resText2(res: Resource, a: string, b: string): string {
+    try {
+      const ctx = getContext(this) as common.UIAbilityContext;
+      return ctx.resourceManager.getStringSync(res.id, a, b);
+    } catch (e) {
+      return '';
+    }
+  }
+
+  /** 资源文案 + 三个占位符（`%s` / `%s` / `%s`），取不到时返回空串（不抛） */
+  private resText3(res: Resource, a: string, b: string, c: string): string {
+    try {
+      const ctx = getContext(this) as common.UIAbilityContext;
+      return ctx.resourceManager.getStringSync(res.id, a, b, c);
+    } catch (e) {
+      return '';
+    }
+  }
+
+  /**
+   * 把 hostruntime 的 `ResourceStr` 取成当前语言文本（核心状态 / 操作结果用）。
+   *
+   * 【为什么需要它】`HostStatus.note` / `HostStartResult.note` / `OpResult.message` 已放宽为
+   * `ResourceStr`（跟随系统语言）。凡是要拼进 `string` 字段的地方都得先取值；资源引用经
+   * 资源管理器解析（带 `%s` 参数的 Resource 也一并带上），取不到返回空串——**不抛**。
+   */
+  private hostText(value: ResourceStr): string {
+    if (typeof value === 'string') {
+      return value;
+    }
+    try {
+      const ctx = getContext(this) as common.UIAbilityContext;
+      return ctx.resourceManager.getStringSync(value);
     } catch (e) {
       return '';
     }
@@ -4393,18 +4510,20 @@ const stopped: OpResult = await host.stop(`Index 核心操作：${id}`);
     this.rememberedTokenState = 'none';
     this.shouldAutoConnect = false;
     SessionHub.shared().disconnect();
-    this.attachNotice = '已忘记这个 Host；下次启动会重新接入本机核心，也可以现在粘贴新的启动链接。';
+    this.attachNotice = this.localized($r('app.string.index_host_forgotten'));
     hilog.info(DOMAIN, TAG, 'DSHM-CONN 已忘记 Host');
   }
 
   private applyDefaultModel(provider: string, model: string, effort: string): void {
-    this.noteSettingWrite(DEFAULT_MODEL_NS, `正在写入默认模型 ${provider} / ${model}…`);
+    this.noteSettingWrite(DEFAULT_MODEL_NS,
+      this.resText2($r('app.string.index_default_model_writing'), provider, model));
     SessionHub.shared().setDefaultModel(provider, model, effort).then((note: string) => {
       this.noteSettingWrite(DEFAULT_MODEL_NS, note);
       hilog.info(DOMAIN, TAG, 'DSHM-MODEL 默认模型写入结果：%{public}s', note);
     }).catch((e: Object) => {
       const err = e as Error;
-      this.noteSettingWrite(DEFAULT_MODEL_NS, `写入默认模型失败：${err.message}`);
+      this.noteSettingWrite(DEFAULT_MODEL_NS,
+        this.resText1($r('app.string.index_default_model_write_failed'), err.message));
       hilog.warn(DOMAIN, TAG, 'DSHM-MODEL 默认模型写入异常：%{public}s', err.message);
     });
   }
@@ -4420,13 +4539,13 @@ const stopped: OpResult = await host.stop(`Index 核心操作：${id}`);
   private onTogglePlugin(id: string, disabled: boolean): void {
     const host: DshHost | null = this.host;
     if (host === null) {
-      this.pluginNotice = '核心尚未接线，无法保存插件启停';
+      this.pluginNotice = this.localized($r('app.string.index_plugin_not_wired_toggle'));
       return;
     }
     const res: OpResult = host.setPluginDisabled(id, disabled);
-    this.pluginNotice = res.message;
+    this.pluginNotice = this.hostText(res.message);
     hilog.info(DOMAIN, TAG, 'DSHM-PLUGIN 设置启停：id=%{public}s disabled=%{public}s ok=%{public}s note=%{public}s',
-      id, disabled ? 'true' : 'false', res.ok ? 'true' : 'false', res.message);
+      id, disabled ? 'true' : 'false', res.ok ? 'true' : 'false', this.hostText(res.message));
     // 清单里的 disabled 会叠加用户行，刷新一次让界面显示"重启后会生效的状态"
     this.refreshCoreView();
   }
@@ -4435,13 +4554,15 @@ const stopped: OpResult = await host.stop(`Index 核心操作：${id}`);
   private onResetPluginRows(): void {
     const host: DshHost | null = this.host;
     if (host === null) {
-      this.pluginNotice = '核心尚未接线，无法恢复默认';
+      this.pluginNotice = this.localized($r('app.string.index_plugin_not_wired_reset'));
       return;
     }
     const res: OpResult = host.resetPluginRows();
-    this.pluginNotice = res.ok ? `${res.message}；重启核心后生效` : res.message;
+    const resetNote: string = this.hostText(res.message);
+    this.pluginNotice = res.ok
+      ? this.resText1($r('app.string.index_plugin_note_restart_required'), resetNote) : resetNote;
     hilog.info(DOMAIN, TAG, 'DSHM-PLUGIN 恢复默认：ok=%{public}s note=%{public}s',
-      res.ok ? 'true' : 'false', res.message);
+      res.ok ? 'true' : 'false', resetNote);
     this.refreshCoreView();
   }
 
@@ -4454,19 +4575,19 @@ const stopped: OpResult = await host.stop(`Index 核心操作：${id}`);
    */
   private onCoreSelectVersion(version: string): void {
     this.switchCoreAsync(version).catch(() => {
-      this.coreNotice = '切换核心失败（详见 hilog）';
+      this.coreNotice = this.localized($r('app.string.index_core_switch_failed'));
     });
   }
 
   private async switchCoreAsync(version: string): Promise<void> {
     const ctx = getContext(this) as common.UIAbilityContext;
     const host: DshHost = this.coreHost(ctx.filesDir, ctx.resourceDir, ctx.cacheDir);
-    this.coreNotice = `正在切换到 ${version}：先停当前核心，再起候选做健康检查…`;
+    this.coreNotice = this.resText1($r('app.string.index_core_switch_progress'), version);
     this.refreshCoreView();
     const res: OpResult = await host.switchTo(version);
-    this.coreNotice = res.message;
+    this.coreNotice = this.hostText(res.message);
     hilog.info(DOMAIN, TAG, 'DSHM-CORE 切换结果：ok=%{public}s note=%{public}s',
-      res.ok ? 'true' : 'false', res.message);
+      res.ok ? 'true' : 'false', this.hostText(res.message));
     if (res.ok) {
       this.adoptLocalHostAfterRestart(host);
     }
@@ -4485,12 +4606,12 @@ const stopped: OpResult = await host.stop(`Index 核心操作：${id}`);
   private adoptLocalHostAfterRestart(host: DshHost): void {
     const url: string = host.localHostReadyUrl();
     if (url.length === 0) {
-      this.hubError = '核心已重启，但没能读到新的启动链接（host-ready.json）；请到「设置」页重新接入本机 Host。';
+      this.hubError = this.localized($r('app.string.index_core_restart_no_launch_url'));
       return;
     }
     const hub: SessionHub = SessionHub.shared();
     if (!hub.configure(url, undefined)) {
-      this.hubError = '核心已重启，但新的启动链接形态不合法，未能自动接入。';
+      this.hubError = this.localized($r('app.string.index_core_restart_bad_launch_url'));
       return;
     }
     this.connectBusy = true;
@@ -4544,21 +4665,21 @@ const stopped: OpResult = await host.stop(`Index 核心操作：${id}`);
   private createSessionIn(w: WorkspaceItem): void {
     const hub: SessionHub = SessionHub.shared();
     if (!this.hubConnected) {
-      this.attachNotice = '尚未连接 Host，无法新建会话。';
+      this.attachNotice = this.localized($r('app.string.index_session_offline_create'));
       return;
     }
-    this.attachNotice = `正在把 ${w.path} 设为当前工作区…`;
+    this.attachNotice = this.resText1($r('app.string.index_workspace_setting_default'), w.path);
     hub.setDefaultWorkspace(w.path);
     hub.ensureWorkspace(w.path).then((note: string) => {
       hilog.info(DOMAIN, TAG, 'DSHM-WS 目标工作区：%{public}s', note);
       return hub.createSession();
     }).then((sid: string | undefined) => {
       this.attachNotice = sid === undefined
-        ? '新建会话失败：见状态条上的原因。'
-        : `已在 ${w.name.length > 0 ? w.name : w.path} 里新建会话。`;
+        ? this.localized($r('app.string.index_session_create_failed_hint'))
+        : this.resText1($r('app.string.index_session_created_in'), w.name.length > 0 ? w.name : w.path);
     }).catch((e: Object) => {
       const err = e as Error;
-      this.attachNotice = `新建会话失败：${err.message}`;
+      this.attachNotice = this.resText1($r('app.string.index_session_create_failed'), err.message);
     });
   }
 
@@ -4620,10 +4741,10 @@ const stopped: OpResult = await host.stop(`Index 核心操作：${id}`);
     }
     // E170：预设的复制/删除回执（宿主原因原样透传；随附预设的只读由宿主强制）
     if (n.code === 'preset.copied') {
-      return `已复制为预设「${n.params.id}」。会话创建时固定用哪一份，改默认只影响此后新建的会话。`;
+      return this.resText1($r('app.string.index_preset_copied'), n.params.id);
     }
     if (n.code === 'preset.deleted') {
-      return `已删除预设「${n.params.id}」；已据它组装的会话继续运行。`;
+      return this.resText1($r('app.string.index_preset_deleted'), n.params.id);
     }
     /*
      * E220：命令与模型选择的回执文案。
@@ -4631,40 +4752,40 @@ const stopped: OpResult = await host.stop(`Index 核心操作：${id}`);
      * 兜底本身是对的（不撒谎），但能说人话就该说人话。
      */
     if (n.code === 'command.executed') {
-      return `已执行「${n.params.name}」。`;
+      return this.resText1($r('app.string.index_command_executed'), n.params.name);
     }
     if (n.code === 'command.failed') {
-      return `命令执行失败：${n.params.reason}`;
+      return this.resText1($r('app.string.index_command_failed'), n.params.reason);
     }
     if (n.code === 'command.not-loaded') {
-      return '命令目录尚未加载（需要先选中一个会话让宿主报告命令），请稍后重试。';
+      return this.localized($r('app.string.index_command_not_loaded'));
     }
     if (n.code === 'command.no-name') {
-      return '未选择要执行的命令。';
+      return this.localized($r('app.string.index_command_no_name'));
     }
     if (n.code === 'model.selected') {
-      return `本会话已改用「${n.params.model}」。`;
+      return this.resText1($r('app.string.index_model_selected'), n.params.model);
     }
     if (n.code === 'model.select.failed') {
-      return `切换本会话模型失败：${n.params.reason}`;
+      return this.resText1($r('app.string.index_model_select_failed'), n.params.reason);
     }
     if (n.code === 'model.needs-session') {
-      return '请先在工作区里选中一个会话，再切换模型。';
+      return this.localized($r('app.string.index_model_needs_session'));
     }
     if (n.code === 'model.incomplete') {
-      return '切换模型需要提供方与模型名两者。';
+      return this.localized($r('app.string.index_model_incomplete'));
     }
     if (n.code === 'preset.copy.failed') {
-      return `复制预设失败：${n.params.reason}`;
+      return this.resText1($r('app.string.index_preset_copy_failed'), n.params.reason);
     }
     if (n.code === 'preset.delete.failed') {
-      return `删除预设失败：${n.params.reason}`;
+      return this.resText1($r('app.string.index_preset_delete_failed'), n.params.reason);
     }
     if (n.code === 'preset.copy.missing') {
-      return '复制预设需要"来源 + 新标识 + 名称"三项，缺一不可（宿主 schema 如此）。';
+      return this.localized($r('app.string.index_preset_copy_missing'));
     }
     if (n.code === 'preset.delete.missing') {
-      return '未指定要删除的预设。';
+      return this.localized($r('app.string.index_preset_delete_missing'));
     }
     if (n.code === 'archive.failed') {
       return `${this.localized($r('app.string.note_archive_failed'))}${n.params.reason}`;
@@ -4699,13 +4820,13 @@ const stopped: OpResult = await host.stop(`Index 核心操作：${id}`);
     const scope: SessionListItem[] = this.sessionsOf(w);
     this.pendingWorkspacePick = true;
     if (scope.length === 0) {
-      this.treeEmptyTitle = '该工作区下还没有会话';
-      this.treeEmptyHint = '文件浏览的作用域是会话级（workspaceFileScopeId = 会话 id），请先在这个目录里新建一个会话。';
+      this.treeEmptyTitle = this.localized($r('app.string.index_tree_empty_no_session_title'));
+      this.treeEmptyHint = this.localized($r('app.string.index_tree_empty_no_session_hint'));
       this.wsDrill = 1;
       return;
     }
-    this.treeEmptyTitle = '该目录暂无文件';
-    this.treeEmptyHint = '目录确实为空，或 Host 拒绝列出它的内容（详见连接诊断）。';
+    this.treeEmptyTitle = this.localized($r('app.string.index_tree_empty_no_files_title'));
+    this.treeEmptyHint = this.localized($r('app.string.index_tree_empty_no_files_hint'));
     if (this.hubConnected) {
       SessionHub.shared().openWorkspace(scope[0].id);
     }
@@ -4765,7 +4886,7 @@ const stopped: OpResult = await host.stop(`Index 核心操作：${id}`);
   /** 右栏当前面板的中文名（标题行用；注册表找不到时兜底"详情"） */
   private selectedRightPanelLabel(): string {
     const d: PanelDescriptor | undefined = this.panelRegistry.find(this.nav.selectedRightPanel);
-    return d !== undefined ? d.label : '详情';
+    return d !== undefined ? d.label : this.localized($r('app.string.index_detail_fallback'));
   }
 
   /** 切右栏面板（经注册表校验：内容没做的候选切不过去） */
@@ -4840,9 +4961,9 @@ const stopped: OpResult = await host.stop(`Index 核心操作：${id}`);
     // E140：状态字符串经资源管理器取值；并附上名字——确认框必须指名道姓
     const note: string = this.localized($r('app.string.confirm_delete_workspace_note'));
     const label: string = w.name.length > 0 ? w.name : w.path;
-    this.attachNotice = note.length > 0
-      ? `${note}（${label}）`
-      : `再按一次「确认删除」即移除该工作区的登记；磁盘上的目录与文件不会被删除。（${label}）`;
+    const brief: string = note.length > 0 ? note
+      : this.localized($r('app.string.index_delete_workspace_confirm'));
+    this.attachNotice = brief + this.resText1($r('app.string.index_name_in_parens'), label);
   }
 
   private archiveSessionById(id: string): void {
