@@ -2822,10 +2822,16 @@ export struct DesktopConversationPane {
     } else if (!repeat && this.hasDraft()) { this.handleSend(accelerated); }
   }
 
+  /** 命令面板要贴合输入卡：优先用 RichEditor 实测宽度，未测到前用卡片的内容宽度上限。 */
+  private commandPaletteWidth(): number {
+    return this.composerEditorWidth > 0 ? this.composerEditorWidth : this.composerContentWidth();
+  }
+
   @Builder
   private CommandPopup() {
     DesktopCommandPalette({ rows: this.paletteRows(), viewMode: this.palette, filter: this.paletteFilter,
       highlight: this.highlight, scroller: this.paletteScroller, agreed: this.agreed,
+      hostWidth: this.commandPaletteWidth(),
       riskPreset: this.riskPreset, loading: this.palette === 'reference' ? this.referenceLoading :
         this.palette === 'commands' ? this.snapshot?.commandLoading === true ||
           (this.query.length > 0 && this.commandSearchLoading) ||
@@ -4269,6 +4275,9 @@ export struct DesktopConversationPane {
           this.selectComposerCommand();
         })
         .onSubmit((_key: EnterKeyType, event: SubmitEvent): void => this.composerSubmitted(event))
+        // WebUI 的菜单 `left:0/right:0` 贴合输入卡（MenuView.module.css:5-7）。ArkUI 弹层里的
+        // 百分比宽度按窗口约束解析，写成 width('100%') 会撑满窗口；这里改由 builder 内部的
+        // hostWidth 接收输入卡实测宽度，效果等价于 width('100%') 的贴合目标。
         .bindPopup(this.palette !== '' && !this.launcherPopupOpen(), { builder: this.CommandPopup(), placement: Placement.TopLeft,
           enableArrow: false, mask: false, focusable: this.palette === 'model' || this.palette === 'permission',
           systemMaterial: desktopMenuOptions(Placement.TopLeft).systemMaterial,

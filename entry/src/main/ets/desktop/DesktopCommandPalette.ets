@@ -24,6 +24,11 @@ export struct DesktopCommandPalette {
   @Prop skillError: boolean = false;
   @Prop riskPreset: string = '';
   @Prop agreed: boolean = false;
+  /**
+   * 宿主实测的输入卡正文宽度。ArkUI 弹层里的百分比按窗口约束解析，`width('100%')`
+   * 会撑满窗口而不是贴合输入卡，所以宽度由宿主按 RichEditor 的 onAreaChange 结果传入。
+   */
+  @Prop hostWidth: number = 0;
   scroller: Scroller = new Scroller();
   onPick: (id: string) => void = (_id: string): void => {};
   onDrill: (id: string) => void = (_id: string): void => {};
@@ -96,25 +101,30 @@ export struct DesktopCommandPalette {
   }
 
   build() {
-    Column({ space: 4 }) {
+    // WebUI 卡内没有纵向 gap（MenuView.module.css `.menu` 只有 padding 4px），间距由
+    // 搜索框 margin 2/3、分区标题 margin-top 3、面包屑 margin-bottom 2 各自承担。
+    Column() {
       if (this.riskPreset) {
-        Text(this.riskPreset === 'auto' ? $r('app.string.desktop_permission_auto_title') :
-          $r('app.string.desktop_permission_full_title')).fontSize(14).fontWeight(FontWeight.Medium)
-        Text(this.riskPreset === 'auto' ? $r('app.string.desktop_permission_auto_risk') :
-          $r('app.string.desktop_permission_full_risk')).fontSize(13)
-          .fontColor($r('sys.color.font_secondary')).width('100%')
-        Row({ space: 4 }) {
-          Checkbox().key('desktopPermissionRiskAck').select(this.agreed).onChange(this.onAgree)
-          Text($r('app.string.desktop_permission_risk_ack')).fontSize(13)
-        }.width('100%')
-        Row({ space: 6 }) {
-          Blank()
-          Button($r('app.string.desktop_permission_risk_cancel'), { buttonStyle: ButtonStyleMode.TEXTUAL })
-            .key('desktopPermissionRiskCancel').onClick(this.onBack)
-          Button(this.riskPreset === 'auto' ? $r('app.string.desktop_permission_auto_enable') :
-            $r('app.string.desktop_permission_full_enable')).key('desktopPermissionRiskConfirm').enabled(this.agreed)
-            .onClick((): void => { this.onPick('confirm'); })
-        }.width('100%')
+        // 危险确认段仍保持自己的 4 节奏，放进独立 gap 容器，不随根 gap 归零。
+        Column({ space: 4 }) {
+          Text(this.riskPreset === 'auto' ? $r('app.string.desktop_permission_auto_title') :
+            $r('app.string.desktop_permission_full_title')).fontSize(14).fontWeight(FontWeight.Medium)
+          Text(this.riskPreset === 'auto' ? $r('app.string.desktop_permission_auto_risk') :
+            $r('app.string.desktop_permission_full_risk')).fontSize(13)
+            .fontColor($r('sys.color.font_secondary')).width('100%')
+          Row({ space: 4 }) {
+            Checkbox().key('desktopPermissionRiskAck').select(this.agreed).onChange(this.onAgree)
+            Text($r('app.string.desktop_permission_risk_ack')).fontSize(13)
+          }.width('100%')
+          Row({ space: 6 }) {
+            Blank()
+            Button($r('app.string.desktop_permission_risk_cancel'), { buttonStyle: ButtonStyleMode.TEXTUAL })
+              .key('desktopPermissionRiskCancel').onClick(this.onBack)
+            Button(this.riskPreset === 'auto' ? $r('app.string.desktop_permission_auto_enable') :
+              $r('app.string.desktop_permission_full_enable')).key('desktopPermissionRiskConfirm').enabled(this.agreed)
+              .onClick((): void => { this.onPick('confirm'); })
+          }.width('100%')
+        }.width('100%').alignItems(HorizontalAlign.Start)
       } else {
         if (this.viewMode === 'reference' && this.crumbs.length > 0) {
           Scroll() {
@@ -123,13 +133,13 @@ export struct DesktopCommandPalette {
                 if (index > 0) {
                   SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(10).accessibilityLevel('no')
                 }
-                Button(crumb.label, { buttonStyle: ButtonStyleMode.TEXTUAL }).fontSize(11)
+                Button(crumb.label, { buttonStyle: ButtonStyleMode.TEXTUAL }).fontSize(11).height(20)
                   .padding({ left: 5, right: 5, top: 2, bottom: 2 }).borderRadius(8)
                   .focusOnTouch(false).enabled(index < this.crumbs.length - 1)
                   .onClick((): void => { this.onCrumb(crumb.text); })
               }, (crumb: DesktopReferenceCrumb): string => crumb.text)
             }
-          }.width('100%').padding({ left: 3, right: 3, top: 3, bottom: 5 })
+          }.width('100%').padding({ left: 3, right: 3, top: 3, bottom: 5 }).margin({ bottom: 2 })
           .border({ width: { bottom: 0.5 }, color: $r('app.color.workspace_border') })
           .scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off)
         }
@@ -227,9 +237,9 @@ export struct DesktopCommandPalette {
           }.width('100%').constraintSize({ maxHeight: 320 }).scrollBar(BarState.Auto)
         }
       }
-    }.alignItems(HorizontalAlign.Start).width(316)
-    // WebUI 卡片 padding:4px、min-width:min(220px,100%)、max-width:100%：宽度仍由固定 316 对齐
-    // 输入框栏宽，只补 220 下限与不越过父容器的上限。
+    }.alignItems(HorizontalAlign.Start).width(this.hostWidth > 0 ? this.hostWidth : '100%')
+    // WebUI 卡宽 = 输入卡宽（MenuView.module.css `.menu` 的 left:0/right:0），下限 220、
+    // 上限不越过父容器。宽度优先取宿主实测的输入卡正文宽度，未测到前退回百分比。
     .constraintSize({ minWidth: 220, maxWidth: '100%' }).padding(4)
   }
 }
