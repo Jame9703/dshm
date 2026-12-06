@@ -72,6 +72,35 @@ export struct SettingTextSheet {
       it.textValue);
   }
 
+  private resText(res: Resource): string {
+    return this.getUIContext().getHostContext()?.resourceManager.getStringSync(res.id) ?? '';
+  }
+
+  /**
+   * 把模型带出的「句子 → 片段」拼成一句当前语言的文本。
+   *
+   * 片段之间用空格、句子之间用 `settings_hint_sentence_sep`：模型层没有 UI 上下文，
+   * 解析不了 `Resource`，所以解析这一步只能在视图里做（见 `EditorHints.hintParts`）。
+   */
+  private hintText(): string {
+    const hints: EditorHints = this.hints();
+    const separator: string = this.resText($r('app.string.settings_hint_sentence_sep'));
+    let out: string = hints.hint;
+    for (let i = 0; i < hints.hintParts.length; i++) {
+      const tokens: ResourceStr[] = hints.hintParts[i];
+      let sentence: string = '';
+      for (let j = 0; j < tokens.length; j++) {
+        const token: ResourceStr = tokens[j];
+        const text: string = typeof token === 'string' ? token : this.resText(token);
+        if (text.length === 0) { continue; }
+        sentence = sentence.length === 0 ? text : sentence + ' ' + text;
+      }
+      if (sentence.length === 0) { continue; }
+      out = out.length === 0 ? sentence : out + separator + sentence;
+    }
+    return out;
+  }
+
   build() {
     if (this.item !== undefined) {
       Column() {
@@ -79,7 +108,7 @@ export struct SettingTextSheet {
             Text($r('app.string.desktop_settings_struct_edit_title', this.label))
             .fontSize(Fs.BODY)
             .width('100%')
-          Text(this.hints().hint)
+          Text(this.hintText())
             .fontSize(Fs.CAPTION)
             .fontColor($r('sys.color.font_tertiary'))
             .width('100%')

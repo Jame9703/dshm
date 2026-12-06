@@ -469,6 +469,15 @@ const SETTINGS_REFRESH_THROTTLE_MS: number = 1200;
 const PAGE_FALLBACK_INTERVAL_MS: number = 3000;
 const PAGE_MAX_MESSAGES: number = 200;
 
+/**
+ * 「宿主没有可用预设」这条回执的**键**（不是文案）。
+ *
+ * 中枢没有 UI 上下文，解析不了 `Resource`，也不能凭空拼中文；所以这里只往
+ * `presetNote` 里放资源键，由 `SettingsPane.presetNoteText()` 换成当前语言的文本。
+ * 两边必须用同一个字面量——改这里时同步改 `SettingsPane` 里的比较值。
+ */
+const PRESET_NOTE_EMPTY_KEY: string = 'app.string.preset_note_empty';
+
 export class SessionHub {
   private static instance: SessionHub | undefined;
 
@@ -4012,7 +4021,7 @@ export class SessionHub {
       return;
     }
     this.presetRows = rows;
-    this.presetNote = rows.length === 0 ? '宿主报告没有可用预设。' : '';
+    this.presetNote = rows.length === 0 ? PRESET_NOTE_EMPTY_KEY : '';
     this.record(`agentPresets/list ok ${rows.length} 项`);
     this.notify();
     return rows;

@@ -615,7 +615,7 @@ export struct SettingRow {
       } else if (this.item.kind === SettingKind.STRUCT) {
         // 结构化值（数组 / 嵌套对象 / 复杂 union）：整值编辑。
         // 与 TEXT 一样**必须可点**——不可点的控件等于没有这个功能。
-        Text(this.item.textValue)
+        Text(this.structValueText(this.item))
           .fontSize(Fs.SECONDARY)
           .fontColor(this.item.readOnly ? ('sys.color.font_tertiary') : ('sys.color.brand'))
           .maxLines(1)
@@ -654,11 +654,50 @@ export struct SettingRow {
       const copy: DesktopChatLinkCopy = this.linkCopy();
       return `${copy.title}。${copy.description}`;
     }
-    return `${this.item.label}。${this.item.hint}`;
+    return `${this.item.label}。${this.localHintText(this.item)}`;
   }
 
   private resText(res: Resource): string {
     return this.getUIContext().getHostContext()?.resourceManager.getStringSync(res.id) ?? '';
+  }
+
+  /**
+   * 结构化项的"当前值"摘要（只用于显示；真值在 `rawJson`，编辑浮层也从 `rawJson` 预填）。
+   *
+   * 摘要不是设置值，因此模型层不再把它塞进 `textValue`（那里必须是能参与比较与写回的原值）。
+   */
+  private structValueText(item: SettingItem): string {
+    if (item.rawJson.length === 0) {
+      return this.resText($r('app.string.settings_not_set'));
+    }
+    return this.getUIContext().getHostContext()?.resourceManager.getStringSync(
+      $r('app.string.settings_struct_value_summary').id, item.structType, `${item.rawJson.length}`) ?? '';
+  }
+
+  /**
+   * 设置的说明文字：上游 `description` 原文 + 模型带出的本地化片段。
+   *
+   * 片段是「句子 → 片段」两级结构（见 `SettingItem.hintParts`）：句子内片段用空格、
+   * 句子之间用 `settings_hint_sentence_sep`。模型层没有 UI 上下文，解析不了 `Resource`，
+   * 也无法把多个 `Resource` 拼成字符串，所以这一步只能在视图里做。
+   */
+  private localHintText(item: SettingItem): string {
+    const sentences: ResourceStr[][] = item.hintParts === undefined ? [] : item.hintParts;
+    const separator: string = this.resText($r('app.string.settings_hint_sentence_sep'));
+    let out: string = item.hint;
+    for (let i = 0; i < sentences.length; i++) {
+      const tokens: ResourceStr[] = sentences[i];
+      let sentence: string = '';
+      for (let j = 0; j < tokens.length; j++) {
+        const token: ResourceStr = tokens[j];
+        const text: string = typeof token === 'string' ? token : this.resText(token);
+        if (text.length === 0) { continue; }
+        sentence = sentence.length === 0 ? text : sentence + ' ' + text;
+      }
+      if (sentence.length === 0) { continue; }
+      out = out.length === 0 ? sentence : out + separator + sentence;
+    }
+    return out;
   }
 
   private readOnlyReasonText(): string {
@@ -702,6 +741,10 @@ export struct SettingRow {
     }
     if (ns === 'ui-onboarding' && key === 'welcomeNoticeVersion') {
       return this.resText($r('app.string.settings_ui_onboarding_welcome_notice_version'));
+    }
+    // 个性化推荐开关：官方给的是「个性化推荐」而不是 schema 里的 `enabled`。
+    if (ns === 'action-cards' && key === 'enabled') {
+      return this.resText($r('app.string.settings_action_cards_enabled'));
     }
     /*
      * E155（用户反馈③）：**预设分区**此前直接显示宿主给的英文键，中文界面里很突兀。
@@ -783,14 +826,15 @@ export struct SettingRow {
 
   private hintOf(item: SettingItem): string {
     if (item.key === 'ui-chat.linkOpening') { return this.linkCopy().description; }
+    const local: string = this.localHintText(item);
     const parts = splitSettingKey(item.key);
     if (parts !== undefined) {
       const official: string = this.officialSettingHint(parts.ns, parts.fieldPath);
       if (official.length > 0) {
-        return `${official} · ${item.hint}`;
+        return local.length > 0 ? `${official} · ${local}` : official;
       }
     }
-    return item.hint;
+    return local;
   }
 
   private valueLabelOf(item: SettingItem): string {

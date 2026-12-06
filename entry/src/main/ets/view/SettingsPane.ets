@@ -220,7 +220,7 @@ export struct SettingsPane {
               correctingDefault: this.codingTools.presetSaving,
               presets: this.desktopShortcuts ? this.presets.filter((row: AgentPresetRow): boolean =>
                 desktopPresetVisible(row.id, row.name || undefined, this.codingTools.enabled)) : this.presets,
-              note: this.presetNote,
+              note: this.presetNoteText(),
               allGroups: this.allGroups,
               onCopy: (from: string, name: string) => {
                 this.onPresetCopy(from, name);
@@ -428,6 +428,24 @@ export struct SettingsPane {
     if (id === 'account') { return $r('app.string.desktop_account_settings_title'); }
     if (id === DESKTOP_REMOTE_CONNECTION) { return $r('app.string.desktop_remote_connection_title'); }
     return id === 'dshm-cloud-sync' ? $r('app.string.desktop_cloud_sync_section') : settingsSectionLabelRes(id);
+  }
+
+  private resText(res: Resource): string {
+    return this.getUIContext().getHostContext()?.resourceManager.getStringSync(res.id) ?? '';
+  }
+
+  /**
+   * 预设名单的回执文案。
+   *
+   * 中枢（`SessionHub`）没有 UI 上下文、解析不了资源，所以「宿主没有可用预设」这条提示
+   * 由中枢以**键**（`app.string.preset_note_empty`）带出，在这里换成当前语言的文本——
+   * 其余回执（失败原因等）仍是中枢直接给出的原文。
+   */
+  private presetNoteText(): string {
+    if (this.presetNote === 'app.string.preset_note_empty') {
+      return this.resText($r('app.string.preset_note_empty'));
+    }
+    return this.presetNote;
   }
 
   private sectionGlyph(id: string): Resource {

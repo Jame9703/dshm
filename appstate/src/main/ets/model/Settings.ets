@@ -92,6 +92,15 @@ export interface SettingItem {
   label: string;
   /** 说明文字（必填：设置项不能只有名字，D3 §4 文案纪律） */
   hint: string;
+  /**
+   * 说明文字的**本地化片段**：外层一个元素 = 一句话，内层按空格拼接。
+   *
+   * 【为什么不是拼好的字符串】模型层没有 UI 上下文，拿不到 `ResourceManager`；
+   * 而 ArkTS 里多个 `Resource` 无法拼成一个字符串。所以这里只带出**键**与语言无关的
+   * 取值（数字、正则、`ns.field`），由视图（`SettingRow`）解析成当前语言的文本，
+   * 句子之间用 `settings_hint_sentence_sep` 连接。`hint` 仍保留上游 `description` 原文。
+   */
+  hintParts?: ResourceStr[][];
   kind: SettingKind;
   /** 当前值（布尔/字符串） */
   boolValue: boolean;
@@ -489,44 +498,85 @@ function metaOf(refs: Object, uid: number): Object | undefined {  const node: Ob
 }
 
 /**
- * 为一个字段生成**非空**的说明文字。
+ * 上游给的说明原文（有就用，没有就交给 `hintPartsFor` 拼本地化说明）。
  *
- * D3 §4 要求设置项不能只有名字。实测**多数字段没有 `description`**，
- * 因此这里逐级降级到「上游字段名 + 约束」，而不是留下空串：
- * 空说明比没有说明更糟——它看起来像「这项没什么可说的」。
+ * 实测**多数字段没有 `description`**，因此不能停在这里：空说明比没有说明更糟——
+ * 它看起来像「这项没什么可说的」。
  */
-function hintFor(ns: string, field: string, meta: Object | undefined,
-  credentialRef: boolean): string {
+function describedHint(meta: Object | undefined): string {
   const described: string | undefined = meta === undefined ? undefined : getString(meta, 'description');
-  if (described !== undefined && described.length > 0) {
-    return described;
+  return described === undefined ? '' : described;
+}
+
+/**
+ * 写回语义的补充说明（仅结构化项）。
+ *
+ * **按外层类型不同，必须讲清（实测）**：
+ *   - 对象：`set` 一个对象是**逐键合并**，没提到的键保留旧值；
+ *   - 数组：`set` 一个数组是**整体替换**（写成 [] 就真的清空了）。
+ * 这条差异是用户最容易猜错的地方，而猜错的后果是「以为清空了其实没清」
+ * 或「以为保留了其实被删了」——两种都很难察觉。
+ */
+function structHintOf(structType: string): ResourceStr[][] {
+  if (structType === 'object') {
+    return [[$r('app.string.settings_hint_write_merge')]];
   }
-  const parts: string[] = [];  if (credentialRef) {
-    parts.push('凭据引用（不是明文；值由「凭据」页管理）');
+  if (structType === 'array') {
+    return [[$r('app.string.settings_hint_write_replace')]];
+  }
+  return [];
+}
+
+/**
+ * 为一个字段生成**本地化说明片段**（逐级降级到「上游字段名 + 约束」）。
+ *
+ * 返回的是「句子 → 片段」两级数组：句子内片段按空格拼接，句子之间按分号拼接。
+ * 这样模型层可以只带出键与语言无关的取值，不必在这里拼中文（模型层没有 UI 上下文，
+ * `Resource` 之间也无法做字符串拼接）。数字与 `ns.field` 以普通字符串形式带出。
+ *
+ * `described` 非空时沿用旧行为：只显示上游原文，不追加字段名与约束，
+ * 但仍补上写回语义（那是本地补充的、上游没有的事实）。
+ */
+function hintPartsFor(ns: string, field: string, meta: Object | undefined,
+  credentialRef: boolean, structType: string, described: string): ResourceStr[][] {
+  if (described.length > 0) {
+    return structHintOf(structType);
+  }
+  const sentences: ResourceStr[][] = [];
+  if (credentialRef) {
+    sentences.push([$r('app.string.settings_hint_credential_ref')]);
   }
   const min: number | undefined = meta === undefined ? undefined : getNumber(meta, 'min');
   const max: number | undefined = meta === undefined ? undefined : getNumber(meta, 'max');
   if (min !== undefined || max !== undefined) {
-    parts.push(`取值范围 ${min === undefined ? '不限' : min} – ${max === undefined ? '不限' : max}`);
+    const range: ResourceStr[] = [$r('app.string.settings_hint_range')];
+    range.push(min === undefined ? $r('app.string.settings_hint_unlimited') : `${min}`);
+    range.push('–');
+    range.push(max === undefined ? $r('app.string.settings_hint_unlimited') : `${max}`);
+    sentences.push(range);
   }
   const step: number | undefined = meta === undefined ? undefined : getNumber(meta, 'step');
   if (step !== undefined && step > 1) {
-    parts.push(`步长 ${step}`);
+    sentences.push([$r('app.string.settings_hint_step'), `${step}`]);
   }
   if (meta !== undefined) {
     const pattern: Object | undefined = fieldOf(meta, 'pattern');
     if (pattern !== undefined) {
       const source: string | undefined = getString(pattern, 'source');
       if (source !== undefined && source.length > 0) {
-        parts.push(`须匹配 ${source}`);
+        sentences.push([$r('app.string.settings_hint_pattern'), source]);
       }
     }
     if (getBoolean(meta, 'required') === true) {
-      parts.push('必填');
+      sentences.push([$r('app.string.settings_hint_required')]);
     }
   }
-  parts.push(`Host 设置项 ${ns}.${field}`);
-  return parts.join('；');
+  sentences.push([$r('app.string.settings_hint_host_key'), `${ns}.${field}`]);
+  const structHints: ResourceStr[][] = structHintOf(structType);
+  for (let i = 0; i < structHints.length; i++) {
+    sentences.push(structHints[i]);
+  }
+  return sentences;
 }
 
 /** 一个命名空间的投影结果 */
@@ -597,10 +647,17 @@ export function projectSettingsNamespace(view: Object, writable: boolean): Setti
     } else if (type === SCHEMA_KIND_BOOLEAN) {
       valueType = SettingValueType.BOOLEAN;
     }
+    const structType: string = structOuterType(refs, uid, type);
+    const described: string = recommendations ? '' : describedHint(meta);
+    const recommendationPart: ResourceStr[] = [$r('app.string.settings_recommendation_hint')];
+    const hintParts: ResourceStr[][] = recommendations
+      ? [recommendationPart]
+      : hintPartsFor(ns, field, meta, credentialRef, structType, described);
     const base: SettingItem = {
       key: itemKey,
-      label: recommendations ? '个性化推荐' : humanizeKey(field),
-      hint: recommendations ? '针对你对 DSH 的个性化需求，在回答下方展示推荐卡片' : hintFor(ns, field, meta, credentialRef),
+      label: humanizeKey(field),
+      hint: described,
+      hintParts: hintParts,
       kind: SettingKind.INFO,
       boolValue: false,
       textValue: '',
@@ -622,7 +679,7 @@ export function projectSettingsNamespace(view: Object, writable: boolean): Setti
       pattern: patternSource,
       required: meta === undefined ? false : getBoolean(meta, 'required') === true,
       rawJson: current === undefined ? '' : (JSON.stringify(current) ?? ''),
-      structType: structOuterType(refs, uid, type)
+      structType: structType
     };
 
     if (type === SCHEMA_KIND_BOOLEAN) {
@@ -658,19 +715,9 @@ export function projectSettingsNamespace(view: Object, writable: boolean): Setti
     //
     // Host 不接受写时仍然只读（`readOnly` 已由 `!writable` 置好）。
     base.kind = SettingKind.STRUCT;
-    // 写回语义**按外层类型不同**，必须在说明里讲清（实测）：
-    //   - 对象：`set` 一个对象是**逐键合并**，没提到的键保留旧值；
-    //   - 数组：`set` 一个数组是**整体替换**（写成 [] 就真的清空了）。
-    // 这条差异是用户最容易猜错的地方，而猜错的后果是「以为清空了其实没清」
-    // 或「以为保留了其实被删了」——两种都很难察觉。
-    if (base.structType === 'object') {
-      base.hint = `${base.hint}；写回为逐键合并（未提到的键保留）`;
-    } else if (base.structType === 'array') {
-      base.hint = `${base.hint}；写回为整体替换（未列出的元素会被删除）`;
-    }
-    base.textValue = current === undefined
-      ? '（未设置）'
-      : `${type} · ${scalarText(current).length} 字符`;
+    // 结构化项的"当前值"是一段**给人看的摘要**（`object · 123 字符` / 未设置），
+    // 不含可写回的真值（真值在 `rawJson`）。它不是设置值，因此不放进 `textValue`：
+    // 那里必须是能参与比较与写回的原值。摘要由视图按 `rawJson` / `structType` 现算。
     out.items.push(base);
   }
   return out;
@@ -1012,7 +1059,7 @@ export interface PluginItem {
 }
 
 /** 插件健康度（用于设置页的一行摘要） */
-export function pluginSummary(items: PluginItem[]): string {
+export function pluginSummary(items: PluginItem[]): Resource {
   let enabled: number = 0;
   let active: number = 0;
   for (let i = 0; i < items.length; i++) {
@@ -1023,7 +1070,7 @@ export function pluginSummary(items: PluginItem[]): string {
       active++;
     }
   }
-  return `${items.length} 个条目 · ${enabled} 已启用 · ${active} 运行中`;
+  return $r('app.string.settings_plugin_summary', items.length, enabled, active);
 }
 
 /**

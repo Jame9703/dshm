@@ -144,7 +144,7 @@ export struct CorePane {
           }
         })
       // 不可用时把原因写在按钮下面——"禁用但不说为什么"是这一页最不能犯的错
-      if (!a.enabled && a.reason.length > 0) {
+      if (!a.enabled && this.hasText(a.reason)) {
         Text(a.reason)
           .fontSize(Fs.CAPTION)
           .fontColor($r('sys.color.font_tertiary'))
@@ -173,7 +173,7 @@ export struct CorePane {
               .fontColor(this.factColor(f.verdict))
           }
           .width('100%')
-          if (f.verdict === 'unknown' && f.hint.length > 0) {
+          if (f.verdict === 'unknown' && this.hasText(f.hint)) {
             Text(f.hint)
               .fontSize(Fs.CAPTION)
               .fontColor($r('sys.color.font_tertiary'))
@@ -181,7 +181,7 @@ export struct CorePane {
           }
         }
         .width('100%')
-      }, (f: CoreFact) => f.label)
+      }, (f: CoreFact, index: number): string => `${index}`)
     }
     .width('100%')
     .padding(Sp.M)
@@ -211,7 +211,7 @@ export struct CorePane {
                 .layoutWeight(1)
               Text(row.badge)
                 .fontSize(Fs.CAPTION)
-                .fontColor(row.badge === '当前' ? $r('sys.color.brand') : $r('sys.color.font_tertiary'))
+                .fontColor(row.version === this.view.currentVersion ? $r('sys.color.brand') : $r('sys.color.font_tertiary'))
                 .padding({ left: 6, right: 6, top: 1, bottom: 1 })
                 .borderRadius(Radius.XS)
                 .backgroundColor($r('sys.color.background_secondary'))
@@ -240,7 +240,7 @@ export struct CorePane {
             }
             .width('100%')
             .height(Sz.TOUCH_MIN)
-            if (!row.selectable && row.reason.length > 0) {
+            if (!row.selectable && this.hasText(row.reason)) {
               Text(row.reason)
                 .fontSize(Fs.CAPTION)
                 .fontColor($r('sys.color.font_tertiary'))
@@ -326,7 +326,7 @@ export struct CorePane {
               .fontSize(Fs.CAPTION_XS)
               .fontColor($r('sys.color.font_tertiary'))
               .width('100%')
-            if (!p.installable && p.reason.length > 0) {
+            if (!p.installable && this.hasText(p.reason)) {
               Text(p.reason)
                 .fontSize(Fs.CAPTION)
                 .fontColor($r('sys.color.font_tertiary'))
@@ -344,6 +344,15 @@ export struct CorePane {
   }
 
   // ── 颜色 ──────────────────────────────────────────────────────────────
+  /**
+   * 文案非空判定。`Resource` 没有 `length`：只有字符串才需要判空。
+   * （appstate 的 `badge` / `reason` / `hint` 从 string 变宽成 ResourceStr 之后，
+   * 原先的 `xxx.length > 0` 会编译不过，故统一走这里收窄。）
+   */
+  private hasText(value: ResourceStr): boolean {
+    return typeof value === 'string' ? value.length > 0 : true;
+  }
+
   private phaseColor(): ResourceColor {
     if (this.view.phase === CorePhase.READY) {
       return $r('sys.color.brand');
