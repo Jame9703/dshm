@@ -181,6 +181,7 @@ export struct DesktopFilesPane {
   @State private documentViewState: DesktopDocumentViewState | undefined = undefined;
   @State private previewLoading: boolean = false;
   @State private previewError: string = '';
+  @State private previewUnreachable: boolean = false;
   @State private previewTextFailure: DesktopFilePreviewFailure | undefined = undefined;
   @State private previewUnpreviewable: boolean = false;
   @State private fileOpen: DocumentOpenState | undefined = undefined;
@@ -546,6 +547,7 @@ export struct DesktopFilesPane {
     this.previewNeedsRefresh = false;
     this.documentViewState = undefined;
     this.previewError = '';
+    this.previewUnreachable = false;
     this.previewTextFailure = undefined;
     this.previewLoading = false;
     this.previewOffset = 1;
@@ -555,6 +557,7 @@ export struct DesktopFilesPane {
   private hasLoadedPreview(): boolean {
     const name = this.selected?.name ?? '';
     return this.selected !== undefined && !this.previewLoading && !this.previewError &&
+      !this.previewUnreachable &&
       (this.preview !== undefined || this.htmlFile !== undefined || this.delimitedTable !== undefined ||
         this.workbook !== undefined || (pdfName(name) && this.previewPath.length > 0) ||
         (imageName(name) && this.previewUri.length > 0));
@@ -635,6 +638,7 @@ export struct DesktopFilesPane {
     const visualAsset = pdfName(row.name) || imageName(row.name);
     this.previewLoading = !visualAsset || !this.previewPath;
     this.previewError = '';
+    this.previewUnreachable = false;
     this.previewTextFailure = undefined;
     this.previewUnpreviewable = false;
     if (desktopWorkbookFormat(row.name)) {
@@ -666,8 +670,14 @@ export struct DesktopFilesPane {
         this.previewUri = this.previewPath ? uriFromPath(this.previewPath) : '';
         this.previewAssetVersion++;
         this.previewLoading = false;
-        this.previewError = result.ok ? ((pdfName(row.name) ? this.previewPath : this.previewUri) ?
-          '' : '系统无法访问此文件') : desktopHostProblem(result);
+        if (result.ok) {
+          // 资源打不开时只置标记，文案在 PreviewBody 里取资源（$r 跟随应用内语言偏好）。
+          this.previewUnreachable = (pdfName(row.name) ? this.previewPath : this.previewUri) === '';
+          this.previewError = '';
+        } else {
+          this.previewUnreachable = false;
+          this.previewError = desktopHostProblem(result);
+        }
       }
       return;
     }
@@ -1659,7 +1669,7 @@ export struct DesktopFilesPane {
           Text($r('app.string.desktop_table_loading')).fontSize(13).fontColor($r('sys.color.font_secondary'))
         }
       }.margin(16)
-    } else if (this.previewError) {
+    } else if (this.previewError !== '' || this.previewUnreachable) {
       if (this.previewTextFailure !== undefined) {
         Column({ space: 8 }) {
           Text(desktopFilePreviewFailureText(this.previewTextFailure, this.fileOpenLocale))
@@ -1669,6 +1679,9 @@ export struct DesktopFilesPane {
               .id('desktopFilePreviewRetry').onClick((): void => { this.reloadPreview(); })
           }
         }.id('desktopFilePreviewEmptyFailure').width('100%').alignItems(HorizontalAlign.Start).padding(12)
+      } else if (this.previewUnreachable) {
+        Text($r('app.string.desktop_files_preview_unreachable'))
+          .fontSize(13).fontColor($r('sys.color.warning')).padding(12)
       } else {
         Text(this.previewError).fontSize(13).fontColor($r('sys.color.warning')).padding(12)
       }

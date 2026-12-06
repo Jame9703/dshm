@@ -1025,7 +1025,7 @@ struct DesktopWorkspace {
     }
     if (request.sessionId.length === 0) {
       // 有动作但没有目标：权威数据已就绪仍无会话，沿用既有用户反馈。
-      this.getUIContext().getPromptAction().showToast({ message: '会话暂不可用' });
+      this.getUIContext().getPromptAction().showToast({ message: $r('app.string.desktop_frame_session_unavailable') });
       return;
     }
     // open-pending：审批/提问卡就在所属会话里，原生没有独立待决列表，落到会话本身。
@@ -4758,7 +4758,9 @@ struct DesktopWorkspace {
   private async copySessionId(sessionId: string): Promise<void> {
     const copied = await copyText(sessionId);
     if (this.pageActive) {
-      this.getUIContext().getPromptAction().showToast({ message: copied ? 'Session ID 已复制' : '复制失败，请重试' });
+      this.getUIContext().getPromptAction().showToast({
+        message: copied ? $r('app.string.desktop_frame_session_id_copied') : $r('app.string.desktop_frame_session_id_copy_failed')
+      });
     }
   }
 
@@ -7628,7 +7630,7 @@ struct DesktopWorkspace {
         return true;
       }
     }
-    if (notifyMissing) { this.getUIContext().getPromptAction().showToast({ message: '会话暂不可用' }); }
+    if (notifyMissing) { this.getUIContext().getPromptAction().showToast({ message: $r('app.string.desktop_frame_session_unavailable') }); }
     return false;
   }
 
@@ -7692,7 +7694,7 @@ struct DesktopWorkspace {
       }
     } catch (_) {
       if (this.pageActive) {
-        prompt.showToast({ message: '无法打开账号弹窗' });
+        prompt.showToast({ message: $r('app.string.desktop_frame_account_dialog_open_failed') });
       }
     } finally {
       this.accountOpening = false;
@@ -9806,17 +9808,17 @@ struct DesktopWorkspace {
       }) });
     }
     if (this.rightDock.panes.length === 2) {
-      items.push({ value: '移到另一侧', action: guarded((): void => {
+      items.push({ value: $r('app.string.desktop_frame_dock_move_other_side'), action: guarded((): void => {
         if (this.rightDock.panes.length === 2) { this.setDock(desktopDockMoveTab(this.rightDock, index, tab.id)); }
       }) });
     } else if (this.canSplitDock()) {
-      items.push({ value: '向右分屏', action: guarded((): void => {
+      items.push({ value: $r('app.string.desktop_frame_dock_split_right'), action: guarded((): void => {
         if (!this.canSplitDock()) { return; }
         const next = desktopDockMoveTab(desktopDockSplit(this.rightDock), index, tab.id);
         this.setDock(next);
       }) });
     }
-    items.push({ value: '浮动面板', action: guarded((): void => {
+    items.push({ value: $r('app.string.desktop_frame_dock_float_panel'), action: guarded((): void => {
       this.floatDockTab(index, tab.id, this.defaultFloatRect());
     }) });
     const tabs = this.rightDock.panes[index]?.tabs ?? [];
@@ -10507,6 +10509,10 @@ struct DesktopWorkspace {
       return $r('app.string.desktop_plan_preview_title');
     }
     if (tab.kind === DesktopDockKind.FILES) { return $r('app.string.desktop_dock_file_tab'); }
+    // 改动审阅与分叉会话的标签名是固定常量（模型层 title 保持原文，用于恢复布局与判等），
+    // 展示层在这里换成资源，保证英文界面不出现中文。
+    if (tab.kind === DesktopDockKind.CHANGES) { return $r('app.string.desktop_frame_dock_changes_tab'); }
+    if (tab.kind === DesktopDockKind.CHAT && tab.title === '分叉会话') { return $r('app.string.desktop_frame_dock_forked_tab'); }
     if (tab.kind === DesktopDockKind.TERMINAL && tab.title === '终端') { return $r('app.string.desktop_terminal_title'); }
     if (tab.kind === DesktopDockKind.BROWSER && tab.title === '浏览器') { return $r('app.string.desktop_browser_title'); }
     return tab.title;
