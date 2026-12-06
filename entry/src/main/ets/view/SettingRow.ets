@@ -517,9 +517,12 @@ export struct SettingRow {
     Row({ space: Sp.M }) {
       Column({ space: 6 }) {
         Row({ space: Sp.XS }) {
+          // WebUI 的表单字段标签是 13/1.5、字重 500（settings-form/fields.module.css 的 .label）；
+          // 原生此前是 14/22 的常规体，与下面的说明文字只差 2px，主次分不出来。
           Text(this.labelOf(this.item))
-            .fontSize(Fs.SECONDARY)
-            .lineHeight(22)
+            .fontSize(13)
+            .lineHeight(19.5)
+            .fontWeight(FontWeight.Medium)
           // 【来源标记是必需信息，不是装饰】本客户端的通知 / 离线缓存等偏好
           // 在上游根本没有对应命名空间；不标出来，用户会以为改它也会影响 Host。
           if (this.item.origin === SettingOrigin.LOCAL) {
@@ -546,10 +549,10 @@ export struct SettingRow {
         }
         .width('100%')
 
-        // 说明文字的行高取 WebUI 的 `.desc { 12/18 }`（FontSizeRow.module.css:46-51）；不写行高时
-        // 多行说明会按西文默认比例挤在一起。
+        // 说明文字取 WebUI 的 `.help { 12px / 1.6 }`（settings-form/fields.module.css:73-78）；
+        // 不写行高时多行说明会按西文默认比例挤在一起。
         Text(this.hintOf(this.item))
-          .fontSize(Fs.CAPTION).lineHeight(18)
+          .fontSize(Fs.CAPTION).lineHeight(19)
           .fontColor($r('sys.color.font_tertiary'))
           .width('100%')
 
