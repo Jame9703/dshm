@@ -810,9 +810,13 @@ export struct DesktopPluginSettings {
   }
 
   @Builder
-  private Field(namespace: string, field: string, label: ResourceStr, number: boolean = true, hint?: Resource) {
+  private Field(namespace: string, field: string, label: ResourceStr, number: boolean = true,
+    topDivider: boolean = false, hint?: Resource) {
     // WebUI 的表单字段是「label 13/500 → gap 6 → 控件 34 高、13 号、圆角 12」，
     // 说明 12/1.6（dsh-client-ui-primitives/src/settings-form/fields.module.css 的 .field/.label/.help/.input）。
+    // 字段自身还有上下各 12 的呼吸（同文件 :3 的 .field: padding 12px 0），
+    // 相邻字段之间是一条 0.5 的上边线（同文件 :10 的 `.field + .field{border-top:0.5px}`）——
+    // 后者只由调用侧给「非首个字段」打开（topDivider），免得首个字段头上多一条线。
     Column({ space: 6 }) {
       Row({ space: 8 }) {
         Text(label).fontSize(13).fontWeight(FontWeight.Medium)
@@ -862,6 +866,8 @@ export struct DesktopPluginSettings {
           .fontColor($r('sys.color.font_secondary'))
       }
     }.width('100%').alignItems(HorizontalAlign.Start)
+      .padding({ top: 12, bottom: 12 })
+      .border({ width: { top: topDivider ? 0.5 : 0 }, color: $r('app.color.workspace_border') })
   }
 
   @Builder
@@ -992,7 +998,7 @@ export struct DesktopPluginSettings {
           .type(InputType.Password).showPasswordIcon(false).enabled(this.canEdit() && this.keyWritable)
           .onChange((value: string): void => { this.keyDraft = value; })
         this.Field(WEB_LEGACY_SETTINGS, 'baseURL', 'Base URL', false)
-        this.Field(WEB_LEGACY_SETTINGS, 'maxUses', $r('app.string.desktop_plugin_settings_max_uses'))
+        this.Field(WEB_LEGACY_SETTINGS, 'maxUses', $r('app.string.desktop_plugin_settings_max_uses'), true, true)
       }
       this.Provider('fetch', FETCH, $r('app.string.desktop_plugin_settings_web_fetch_provider'))
       if (this.field(WEB_SETTINGS, FETCH) === WEB_FETCH_API && this.document(WEB_API_SETTINGS) !== undefined) {
@@ -1009,9 +1015,9 @@ export struct DesktopPluginSettings {
       if (!this.scope) {
         Text($r('app.string.desktop_shell_settings_title')).fontSize(16).lineHeight(24).fontWeight(FontWeight.Medium).width('100%')
       }
-      this.Field(namespace, 'timeoutMs', $r('app.string.desktop_shell_settings_timeout'), true,
+      this.Field(namespace, 'timeoutMs', $r('app.string.desktop_shell_settings_timeout'), true, false,
         $r('app.string.desktop_shell_settings_timeout_hint'))
-      this.Field(namespace, 'maxOutputBytes', $r('app.string.desktop_shell_settings_output'), true,
+      this.Field(namespace, 'maxOutputBytes', $r('app.string.desktop_shell_settings_output'), true, true,
         $r('app.string.desktop_shell_settings_output_hint'))
       this.Save([namespace], 'pluginSettingsSave-shell', false)
     }.width('100%').alignItems(HorizontalAlign.Start).padding(16).borderRadius(12)
@@ -1120,7 +1126,8 @@ export struct DesktopPluginSettings {
           }.width(this.subagentLimitWidth())
           Column() {
             this.Field(SUBAGENT_SETTINGS, 'maxActiveSubagents',
-              $r('app.string.desktop_plugin_settings_max_active_subagents'))
+              $r('app.string.desktop_plugin_settings_max_active_subagents'), true,
+              !this.subagentLimitsSideBySide())
           }.width(this.subagentLimitWidth())
             .margin(this.subagentLimitsSideBySide() ? { left: 12 } : { top: 12 })
         }.width('100%')
@@ -1268,7 +1275,7 @@ export struct DesktopPluginSettings {
               .width('100%')
           }
           this.Field(AGENT_LOOP_SETTINGS, 'maxParallelToolCalls',
-            $r('app.string.desktop_plugin_settings_parallel_tool_calls'), true,
+            $r('app.string.desktop_plugin_settings_parallel_tool_calls'), true, false,
             $r('app.string.desktop_plugin_settings_parallel_tool_calls_hint'))
           this.Save([AGENT_LOOP_SETTINGS], 'pluginSettingsSave-agent-loop', false)
         }.width('100%').padding(16).borderRadius(12).backgroundColor($r('app.color.workspace_panel'))

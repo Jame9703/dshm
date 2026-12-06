@@ -93,8 +93,12 @@ export struct DesktopTodoDock {
           this.Header()
           if (this.expanded) { this.Rows() }
         }.key('desktopTodoDock').width('100%').constraintSize({ maxWidth: this.contentMaxWidth })
-          .padding({ top: 6, bottom: 6, left: 12, right: 12 }).clip(true).borderRadius(12)
-          .border({ width: 0.5, color: $r('app.color.workspace_border') })
+          // WebUI 的 TodoPanel .root 是 border:0 + --dsw-radius-lg(16) + --dsw-elevation-panel
+          // （TodoPanel.module.css）。原生此前用 12 圆角 + 0.5 发丝描边替代阴影。
+          .padding({ top: 6, bottom: 6, left: 12, right: 12 }).borderRadius(16)
+          // 仓库暂无阴影 token 资源，按现有面板浮层的统一做法取系统 elevation（ShadowStyle.OUTER_DEFAULT_MD），
+          // 与 DesktopQuotaNotice / DesktopSessionFeedbackToast 的卡片阴影一致；写在 clip 之前（同 AboutPanel 的顺序）。
+          .shadow(ShadowStyle.OUTER_DEFAULT_MD).clip(true)
           .backgroundColor(controlMaterial() === undefined ? $r('app.color.workspace_panel') : Color.Transparent)
           .systemMaterial(controlMaterial())
       }

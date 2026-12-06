@@ -92,6 +92,15 @@ const BUNDLE_DETAIL_BACK_ID: string = 'desktopPluginDetailBack';
 const BUNDLE_CARD_ID_PREFIX: string = 'desktopPluginBundleCard-';
 const DESKTOP_PLUGIN_SHOW_MORE_ID: string = 'desktopPluginShowMore';
 const DESKTOP_PLUGIN_MORE_BACK_ID: string = 'desktopPluginMoreBack';
+// b3-plugin-web.md 第 5、6 条：插件页两处「在 WebUI 打开」只有原生没有对等视图时才回退 WebUI。
+// item 的取值与 requestedLocationChanged() 的原生设置页白名单同源（DesktopPluginSettings 的四个基础能力分组）。
+const PLUGIN_SETTINGS_SCOPES: string[] = [SUBAGENT_SETTINGS, WEB_PLUGIN_SETTINGS, AGENT_LOOP_SETTINGS, SHELL_PLUGIN_SETTINGS];
+// b3-plugin-web.md §3.2：这 4 个插件自带前端半区（clientCode），原生没有执行插件前端的 JS UI 宿主；
+// 宿主 pluginManager/listBundles 的 BundleInfo 不暴露 client 标记，只能按包名判定并保留回退 WebUI。
+const CLIENT_HALF_BUNDLES: string[] = ['@deepseek-ai/dshm-boot-rescue', '@deepseek-ai/dshm-cloud-sync',
+  '@deepseek-ai/dshm-office-system-preview', '@deepseek-ai/dshm-read-aloud'];
+// 两处入口按 webPluginLocation() 的结果落到哪个已有视图：设置详情 / bundle 详情 / 组件详情，或仍回退 WebUI。
+type DesktopPluginOpenTarget = 'settings' | 'package' | 'row' | 'web';
 
 interface DesktopPluginRow {
   id: string;
@@ -550,8 +559,7 @@ export struct DesktopPluginsPane {
       return;
     }
     this.tab = 'bundles';
-    const scopes = [SUBAGENT_SETTINGS, WEB_PLUGIN_SETTINGS, AGENT_LOOP_SETTINGS, SHELL_PLUGIN_SETTINGS];
-    this.settingsDetail = location.kind === 'item' && scopes.includes(location.name) ? location.name : '';
+    this.settingsDetail = location.kind === 'item' && PLUGIN_SETTINGS_SCOPES.includes(location.name) ? location.name : '';
   }
 
   private webPluginLocation(): DesktopPluginLocation {
@@ -568,6 +576,48 @@ export struct DesktopPluginsPane {
       return { kind: 'market', name: '', rowId: '', query: this.marketQuery.text };
     }
     return { kind: this.moreOpen ? 'more' : 'list', name: '', rowId: '' };
+  }
+
+  // b3-plugin-web.md 第 5、6 条 + webPluginLocation()：item（原生设置页范围内的基础能力分组）、
+  // package（bundle 详情）、row（bundle 内的组件详情，当前只有 worktree）在原生已有对等视图；
+  // 其余位置（list / more / market）与自带前端半区的插件没有原生载体，继续走 WebUI。
+  private pluginOpenTarget(location: DesktopPluginLocation): DesktopPluginOpenTarget {
+    if (location.kind === 'item') {
+      return PLUGIN_SETTINGS_SCOPES.includes(location.name) ? 'settings' : 'web';
+    }
+    if (location.kind === 'package' || location.kind === 'row') {
+      return CLIENT_HALF_BUNDLES.includes(location.name) ? 'web' : location.kind;
+    }
+    return 'web';
+  }
+
+  // 按钮文案跟着分流结果走，避免停在原生已有视图上时仍写「在 WebUI 打开」。
+  private pluginOpenLabel(): Resource {
+    switch (this.pluginOpenTarget(this.webPluginLocation())) {
+      case 'settings': return $r('app.string.desktop_plugin_open_settings_label');
+      case 'package': return $r('app.string.desktop_plugin_maintenance_view');
+      case 'row': return $r('app.string.desktop_plugin_open_entry_label');
+      default: return $r('app.string.desktop_settings_open_web_label');
+    }
+  }
+
+  // 两处入口共用的分流：复用已有的设置详情 / bundle 详情 / bundle 组件详情导航，不新写页面。
+  private openPluginLocation(): void {
+    const location = this.webPluginLocation();
+    const target = this.pluginOpenTarget(location);
+    if (target === 'settings') {
+      this.openSettingsDetail(location.name);
+      return;
+    }
+    if (target === 'package') {
+      this.openBundle(location.name);
+      return;
+    }
+    if (target === 'row') {
+      this.openComponentSettings(location.rowId);
+      return;
+    }
+    this.onWeb(location);
   }
 
   private reportRoute(): void {
@@ -2556,7 +2606,10 @@ export struct DesktopPluginsPane {
                 }
               }.width('100%')
               if (row.description) {
-                Text(row.description).fontSize(13).lineHeight(18).fontColor($r('sys.color.font_secondary'))
+                // WebUI 的插件卡片描述用三级色（dsh-client-ui-plugin-manager/src/client/
+                // PluginManagerPage.module.css:504 的 .cardDesc：13/18 + label-tertiary）；
+                // 此前用 secondary，和标题、开关说明糊在同一层灰里。
+                Text(row.description).fontSize(13).lineHeight(18).fontColor($r('sys.color.font_tertiary'))
                   .width('100%').maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
               }
             }.layoutWeight(1).alignItems(HorizontalAlign.Start)
@@ -2641,9 +2694,10 @@ export struct DesktopPluginsPane {
           .fontWeight(FontWeight.Medium)
       }.width(this.paneWidth < PLUGIN_HEADER_STACK_WIDTH ? '100%' : 'auto')
         .flexGrow(this.paneWidth < PLUGIN_HEADER_STACK_WIDTH ? 0 : 1).flexShrink(0)
-      Button($r('app.string.desktop_settings_open_web_label'), { buttonStyle: ButtonStyleMode.TEXTUAL })
+      Button(this.pluginOpenLabel(), { buttonStyle: ButtonStyleMode.TEXTUAL })
         .key('desktopPluginOpenWeb').enabled(!this.busy)
-        .onClick((): void => { this.onWeb(this.webPluginLocation()); })
+        .accessibilityText(this.pluginOpenLabel())
+        .onClick((): void => { this.openPluginLocation(); })
     }.width('100%')
   }
 
@@ -2910,9 +2964,12 @@ export struct DesktopPluginsPane {
       if (this.versionListed) {
         Row({ space: 8 }) {
           Text(this.versionInstalled).key('desktopPluginInstalledVersion').fontSize(14)
-          Text($r('app.string.desktop_plugin_versions_installed_tag')).fontSize(12)
+          // 状态标签按 WebUI 的 .statusTag 定形（PluginManagerPage.module.css:339：
+          // height 18 / padding 0 7 / font-size 10），圆角取通用 Tag 的药丸 999；
+          // 此前 12 号 + 上下 3 + 圆角 6，是方角小签，和下面的版本行不在一个尺度上。
+          Text($r('app.string.desktop_plugin_versions_installed_tag')).fontSize(10).lineHeight(18)
             .fontColor($r('sys.color.font_secondary')).backgroundColor($r('app.color.workspace_canvas'))
-            .padding({ left: 7, right: 7, top: 3, bottom: 3 }).borderRadius(6)
+            .height(18).padding({ left: 7, right: 7 }).borderRadius(999)
         }.width('100%').padding(8)
       }
       if (this.versionOmitted > 0) {
@@ -3317,7 +3374,10 @@ export struct DesktopPluginsPane {
       Row({ space: 12 }) {
         Column() {
           DesktopPluginArtwork({ icon: row?.artwork ?? '', packageName: this.detailName })
-        }.width(48).height(48).justifyContent(FlexAlign.Center).borderRadius(12)
+        }
+          // WebUI 的卡片图标是 48×48 + radius-lg(16)（PluginManagerPage.module.css 的 .cardIcon）；
+          // 详情头此前是 12，与列表卡片头（已 16）不是同一个圆角。
+          .width(48).height(48).justifyContent(FlexAlign.Center).borderRadius(16)
           .border({ width: 0.5, color: $r('app.color.workspace_border') }).key('desktopPluginDetailArtwork-' + this.detailName)
         if (row !== undefined) { this.BundleDetailActions(row) }
       }.key('desktopPluginDetailHead').width('100%').margin({ top: 24 })
@@ -3328,9 +3388,10 @@ export struct DesktopPluginsPane {
           .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
         if (row !== undefined) {
           if (row.version) {
+            // 同 .statusTag：18 高 / 左右 7 / 10 号 / 圆角 999（此前 11 号 + 上下 2 + 圆角 5）。
             Text($r('app.string.desktop_plugin_detail_version', row.version)).key('desktopPluginDetailVersion')
-              .fontSize(11).fontColor($r('sys.color.font_secondary')).borderRadius(5)
-              .backgroundColor($r('app.color.workspace_panel')).padding({ left: 6, right: 6, top: 2, bottom: 2 })
+              .fontSize(10).lineHeight(18).fontColor($r('sys.color.font_secondary')).borderRadius(999)
+              .backgroundColor($r('app.color.workspace_panel')).height(18).padding({ left: 7, right: 7 })
           }
           if (row.beta) {
             Text($r('app.string.desktop_plugin_list_experimental_tag')).key('desktopPluginDetailBeta')
@@ -4125,8 +4186,11 @@ export struct DesktopPluginsPane {
               .onKeyEvent((event: KeyEvent): boolean =>
                 this.activateOnEnter(event, (): void => { this.openMarketDetail(entry); }))
             ForEach(this.marketEntryLabels(entry), (row: DesktopMarketDeclaration): void => {
-              Text(row.title).fontSize(11).padding({ left: 6, right: 6, top: 3, bottom: 3 })
-                .margin({ right: 4 }).borderRadius(6).backgroundColor($r('app.color.workspace_selection'))
+              // 声明标签与插件状态标签同一套形状（.statusTag：18 高 / 左右 7 / 10 号）
+              // + 通用 Tag 的药丸圆角 999；此前 11 号 + 上下 3 + 圆角 6。
+              Text(row.title).fontSize(10).lineHeight(18).height(18)
+                .padding({ left: 7, right: 7 }).margin({ right: 4 }).borderRadius(999)
+                .backgroundColor($r('app.color.workspace_selection'))
             }, (row: DesktopMarketDeclaration): string => row.id)
           }
           Text(desktopLocalizedText(entry, 'description', this.marketLocale())).fontSize(13)
@@ -4209,8 +4273,9 @@ export struct DesktopPluginsPane {
             String(this.versionScanState.total)) : $r('app.string.desktop_plugin_updates_refresh'))
           .enabled(!this.busy && !this.catalogBusy && !this.catalogUnavailable && !this.versionScanState.scanning)
           .onClick((): void => { this.refreshInstalledPlugins(); })
-        Button($r('app.string.desktop_settings_open_web_label'), { buttonStyle: ButtonStyleMode.TEXTUAL }).key('desktopPluginOpenWeb')
-          .enabled(!this.busy).onClick((): void => { this.onWeb(this.webPluginLocation()); })
+        Button(this.pluginOpenLabel(), { buttonStyle: ButtonStyleMode.TEXTUAL }).key('desktopPluginOpenWeb')
+          .accessibilityText(this.pluginOpenLabel())
+          .enabled(!this.busy).onClick((): void => { this.openPluginLocation(); })
         // WebUI 的 PluginManagerPage.module.css：添加插件属于页头 .headerActions，与标题同一行；已安装视图切换在下方单独一行。
         if (this.canManageCatalog() && this.installer.phase !== 'idle') {
           Button($r('app.string.desktop_plugin_install_task'), { type: ButtonType.Normal, buttonStyle: ButtonStyleMode.NORMAL })

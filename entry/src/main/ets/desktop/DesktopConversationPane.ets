@@ -1341,6 +1341,22 @@ export struct DesktopConversationPane {
 
   private historyRowOffset(): number { return (this.startupHistory ?? this.snapshot)?.wasPartialHistory === true ? 1 : 0; }
 
+  /**
+   * WebUI 的 flow 行只在助手响应节点上打 data-chat-group-part="response"（ChatView.module.css:89-98），
+   * 该节点的自身间距取 12、其后继同样 12。原生按"承载助手正文/附件（含挂着操作尾巴的行）"来判定。
+   */
+  private isTranscriptResponseRow(cell: DesktopTranscriptListItem): boolean {
+    const item: DesktopTranscriptItem | undefined = cell.row.item;
+    if (item === undefined) { return false; }
+    if (item.replyTail !== undefined) { return true; }
+    const blocks: DesktopSettledAssistantBlock[] | undefined = item.assistantBlocks;
+    if (blocks !== undefined) {
+      return blocks.some((block: DesktopSettledAssistantBlock): boolean =>
+        block.kind !== 'reasoning' && (block.kind !== 'text' || block.text.trim().length > 0));
+    }
+    return item.message?.speaker === Speaker.ASSISTANT && (item.message?.body.trim().length ?? 0) > 0;
+  }
+
   private onTranscriptRestoreRatioChanged(): void {
     if (this.transcriptRestoreRatio < 0) { return; }
     setTimeout((): void => { this.restoreTranscriptRatio(8); }, 60);
@@ -4523,10 +4539,11 @@ export struct DesktopConversationPane {
         if (this.showsNewSessionHero()) {
           this.NewSessionHeroStack()
         }
-        // WebUI 的流式行间距按行种类取值（ChatView.module.css）：响应行之间 12px、Turn 过程行
-        // 前 16px、其余 4px。原生原先统一 16，逐轮纵向节距比 WebUI 松约 13vp，这里取响应行的 12，
-        // 过程行再由下面的 margin 补回 4（见 ListItem 的 process 分支）。
-        List({ space: 12, scroller: this.scroller }) {
+        // WebUI 的流式行间距完全由 --dsh-chat-flow-gap 决定（ChatView.module.css:82-86）：默认 4px，
+        // 助手响应节点前后是 12px（同文件 :89-98 的 .flowItem[data-chat-group-part="response"]）。
+        // 原生此前统一 12 并在过程行上额外补 4，导致过程行之间 20、其余 16，比 WebUI 松 8~16vp；
+        // 这里取默认 4，响应行再单向下补 8（4 + 8 = 12）还原 WebUI 的节距。
+        List({ space: 4, scroller: this.scroller }) {
           if (this.historyRowOffset() > 0) {
             ListItem() {
               DesktopChatHistoryEdge({
@@ -4553,11 +4570,11 @@ export struct DesktopConversationPane {
                 .key((this.embedded ? 'desktopEmbeddedConversationBody-' : 'desktopConversationWidthBody-') + cell.key)
                 .justifyContent(FlexAlign.Center)
             }
-            // Turn 过程行在 WebUI 里前后各 16px（.flowItem[data-chat-flow-kind="turn-process"]，ChatView.module.css:140-143），
-            // 列表统一按响应行的 12 之后，这里给过程行上下各补 4；回复尾部操作行同样按 .actions 的 16 补 4。
+            // WebUI 只有响应节点带 12px 节距：列表 space 4 之上给响应行上下各补 8 即可对齐，
+            // 过程行不再叠加任何额外 margin（ChatView.module.css:82-98）。
             .margin({
-              top: cell.row.process !== undefined || cell.row.item?.replyTail !== undefined ? 4 : 0,
-              bottom: cell.row.process !== undefined ? 4 : 0
+              top: this.isTranscriptResponseRow(cell) ? 8 : 0,
+              bottom: this.isTranscriptResponseRow(cell) ? 8 : 0
             })
           }, (cell: DesktopTranscriptListItem): string => cell.key)
           this.SubmissionRows('transcript')

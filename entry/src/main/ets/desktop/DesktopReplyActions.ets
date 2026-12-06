@@ -43,6 +43,7 @@ export struct DesktopReplyActions {
   @State private ratingFailure: DesktopRatingFailure = DesktopRatingFailure.NONE;
   @State private ratingPending: boolean = false;
   @State private barHovered: boolean = false;
+  @State private hoveredAction: string = '';
   @State private focusDepth: number = 0;
   @State private usageFocused: boolean = false;
   @State private now: number = Date.now();
@@ -84,6 +85,7 @@ export struct DesktopReplyActions {
     this.resetCopyFeedback();
     this.focusDepth = 0;
     this.usageFocused = false;
+    this.hoveredAction = '';
     this.stopObservingMedia?.();
     this.stopObservingMedia = undefined;
     if (!this.mounted) { return; }
@@ -207,6 +209,32 @@ export struct DesktopReplyActions {
     }
   }
 
+  /**
+   * WebUI 的 .action:hover 底色是 --dsw-alias-interactive-bg-hover（MessageIconActions.module.css:90-93）；
+   * 原生暂无该 token，按审计 H-2 复用同族最接近的 workspace_selection。
+   */
+  private actionBackground(id: string): ResourceColor {
+    if (this.hoveredAction !== id) { return Color.Transparent; }
+    return $r('app.color.workspace_selection');
+  }
+
+  /** WebUI 的 .action 前景 label-tertiary，悬停升到 label-secondary（MessageIconActions.module.css:63-68 / 90-93）。 */
+  private actionInk(id: string): ResourceColor {
+    if (this.hoveredAction !== id) { return $r('sys.color.font_tertiary'); }
+    return $r('sys.color.font_secondary');
+  }
+
+  /** 与 U-2/A-3 一致：悬停底色和前景走 hoverTransition（80ms）过渡，避免指针进入时跳变。 */
+  private noteActionHover(id: string, hovered: boolean): void {
+    this.hoverTransition((): void => {
+      if (hovered) {
+        this.hoveredAction = id;
+      } else if (this.hoveredAction === id) {
+        this.hoveredAction = '';
+      }
+    });
+  }
+
   private resetCopyFeedback(): void {
     if (this.resetCopy !== -1) {
       clearTimeout(this.resetCopy);
@@ -268,21 +296,27 @@ export struct DesktopReplyActions {
   }
 
   @Builder
-  private Icon(resource: Resource) {
+  private Icon(resource: Resource, actionId: string) {
+    // WebUI 的 .action 前景是 label-tertiary，悬停升到 label-secondary（MessageIconActions.module.css:63-68 / 90-93）。
     Image(resource).width(16).height(16).supportSvg2(true).draggable(false).accessibilityLevel('no')
+      .fillColor(this.actionInk(actionId))
   }
 
   @Builder
   private Rate(rating: DesktopRating, icon: Resource, activeIcon: Resource, label: Resource, keyPrefix: string) {
     Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-      this.Icon(this.selected(rating) ? activeIcon : icon)
+      this.Icon(this.selected(rating) ? activeIcon : icon, keyPrefix)
     }.width(28).height(28).padding(0).borderRadius(8).enabled(!this.choosing && !this.ratingPending).focusOnTouch(false)
       .key(keyPrefix + (this.selected(rating) ? 'Active-' : '-') + this.messageId)
       .accessibilityText(this.selected(rating) ? $r('app.string.desktop_reply_rating_remove') : label)
       .accessibilitySelected(this.selected(rating))
+      .backgroundColor(this.actionBackground(keyPrefix))
       .onFocus((): void => { this.noteFocus(true); this.warmRating(); })
       .onBlur((): void => { this.noteFocus(false); })
-      .onHover((hovered: boolean): void => { if (hovered) { this.warmRating(); } })
+      .onHover((hovered: boolean): void => {
+        this.noteActionHover(keyPrefix, hovered);
+        if (hovered) { this.warmRating(); }
+      })
       .onClick((): void => { this.chooseRating(rating); })
   }
 
@@ -290,11 +324,13 @@ export struct DesktopReplyActions {
     // WebUI 的 .actions 有 margin-left:-6，让 28 的命中区与正文光学对齐（AssistantMarkdown.module.css:87-90）。
     Row({ space: 8 }) {
       Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-        this.Icon(this.copied ? $r('app.media.dsh_dock_check') : $r('app.media.dsh_session_copy'))
+        this.Icon(this.copied ? $r('app.media.dsh_dock_check') : $r('app.media.dsh_session_copy'), 'copy')
       }.width(28).height(28).padding(0).borderRadius(8).focusOnTouch(false)
         .key('desktopReplyCopy-' + this.messageId).accessibilityText(this.copyLabel())
+        .backgroundColor(this.actionBackground('copy'))
         .onFocus((): void => { this.noteFocus(true); })
         .onBlur((): void => { this.noteFocus(false); })
+        .onHover((hovered: boolean): void => { this.noteActionHover('copy', hovered); })
         .onClick((): void => { this.copyReply(); })
       this.Rate(DesktopRating.POSITIVE, $r('app.media.dsh_feedback_like_outline'),
         $r('app.media.dsh_feedback_like_fill'), $r('app.string.desktop_reply_rating_good'), 'desktopReplyLike')
@@ -307,12 +343,17 @@ export struct DesktopReplyActions {
       }
       if (this.forkAllowed) {
         Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-          this.Icon($r('app.media.dsh_session_branch_outline'))
+          this.Icon($r('app.media.dsh_session_branch_outline'), 'fork')
         }.width(28).height(28).padding(0).borderRadius(8).focusOnTouch(false)
           .enabled(!this.forking).key('desktopReplyFork-' + this.messageId)
           .opacity(this.canFork && !this.forking ? 1 : 0.4)
+          // WebUI 的 [data-unavailable]（透明度 0.4）悬停时不换底色（MessageIconActions.module.css:97）。
+          .backgroundColor(this.canFork && !this.forking ? this.actionBackground('fork') : Color.Transparent)
           .accessibilityText(this.forkHintText())
-          .onHover((hovered: boolean): void => { this.forkHintInteraction(hovered); })
+          .onHover((hovered: boolean): void => {
+            this.noteActionHover('fork', hovered && this.canFork && !this.forking);
+            this.forkHintInteraction(hovered);
+          })
           .onFocus((): void => { this.noteFocus(true); this.forkHintInteraction(true); })
           .onBlur((): void => { this.noteFocus(false); this.forkHintInteraction(false); })
           .onKeyEvent((event: KeyEvent): boolean => this.forkHintKey(event))
@@ -323,22 +364,26 @@ export struct DesktopReplyActions {
             onStateChange: (event): void => { if (!event.isVisible) { this.hideForkHint(); } } })
       }
       Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-        this.Icon(this.reading ? $r('app.media.dsh_cordis_stop_fill') : $r('app.media.dsh_reply_read_aloud'))
+        this.Icon(this.reading ? $r('app.media.dsh_cordis_stop_fill') : $r('app.media.dsh_reply_read_aloud'), 'read')
       }.width(28).height(28).padding(0).borderRadius(8).focusOnTouch(false)
         .enabled(this.replyMedia !== undefined && (this.mediaTextAvailable || this.reading))
         .key('desktopReplyReadAloud-' + this.messageId)
+        .backgroundColor(this.actionBackground('read'))
         .accessibilityText(this.reading ? $r('app.string.desktop_reply_stop_reading') : $r('app.string.desktop_reply_read_aloud'))
         .onFocus((): void => { this.noteFocus(true); })
         .onBlur((): void => { this.noteFocus(false); })
+        .onHover((hovered: boolean): void => { this.noteActionHover('read', hovered); })
         .onClick((): void => { this.toggleReading(); })
       Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-        this.Icon($r('app.media.dsh_reply_share'))
+        this.Icon($r('app.media.dsh_reply_share'), 'share')
       }.width(28).height(28).padding(0).borderRadius(8).focusOnTouch(false)
         .enabled(this.mediaTextAvailable && !this.sharing)
         .key('desktopReplyShare-' + this.messageId)
+        .backgroundColor(this.actionBackground('share'))
         .accessibilityText($r('app.string.desktop_reply_share'))
         .onFocus((): void => { this.noteFocus(true); })
         .onBlur((): void => { this.noteFocus(false); })
+        .onHover((hovered: boolean): void => { this.noteActionHover('share', hovered); })
         .onClick((): void => { this.shareReply(); })
       if (!this.compactUsage && this.turnUsage !== undefined) {
         DesktopChatUsageTurn({ usage: this.turnUsage, compact: this.compactUsage,

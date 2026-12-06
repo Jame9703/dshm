@@ -19,7 +19,8 @@ export struct DesktopSessionFeedbackToast {
 
   private fade(): void {
     if (this.fading) {
-      this.getUIContext().animateTo({ duration: DESKTOP_FEEDBACK_FADE_MS, curve: Curve.Linear }, (): void => {
+      // 淡出曲线与 WebUI Toast.module.css:37 的 1000ms `ease` 对齐（原 Linear 在 t=0 起步过硬）。
+      this.getUIContext().animateTo({ duration: DESKTOP_FEEDBACK_FADE_MS, curve: Curve.Ease }, (): void => {
         this.noticeOpacity = 0;
       });
     }

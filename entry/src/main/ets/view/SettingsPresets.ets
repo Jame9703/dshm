@@ -369,7 +369,11 @@ export struct SettingsPresets {
       }
       if (this.desktopViewer) {
         Column({ space: 4 }) {
-          Text($r('app.string.desktop_preset_section_title')).fontSize(20).fontWeight(FontWeight.Medium)
+          // WebUI 的分区标题是 16/24、字重 500（dsh-client-ui-agent-preset/src/client/
+          // AgentPresetSection.module.css:9 的 .title）；此前 20 号，比内容里的卡片名还大，
+          // 和「引言 14/22」并列时层级过重。
+          Text($r('app.string.desktop_preset_section_title')).fontSize(16).lineHeight(24)
+            .fontWeight(FontWeight.Medium)
           Text($r('app.string.desktop_preset_section_intro')).fontSize(14).lineHeight(22)
             .fontColor($r('sys.color.font_secondary'))
         }.width('100%').alignItems(HorizontalAlign.Start)
@@ -498,8 +502,10 @@ export struct SettingsPresets {
       }
     }
     .width('100%')
-    .padding(Sp.M)
-    .borderRadius(this.desktopViewer ? 20 : Radius.M)
+    // WebUI 的卡片正文是 padding 14px 16px 12px（AgentPresetSection.module.css:178 的 .cardMain）、
+    // 外框恒为 radius-xl(20)（同文件 :53 的 .card）；此前是 12 全边 + 随 viewer 在 20/12 之间变。
+    .padding({ left: 16, right: 16, top: 14, bottom: 12 })
+    .borderRadius(20)
     .border(this.desktopViewer ? { width: 0.5, color: p.broken !== undefined ? $r('app.color.workspace_status_error') :
       p.isDefault ? $r('sys.color.brand') : $r('app.color.workspace_border') } : { width: 0 })
     .backgroundColor(this.desktopViewer && p.isDefault ? $r('app.color.workspace_selection') :
@@ -510,8 +516,10 @@ export struct SettingsPresets {
   private PresetCardDetails(p: AgentPresetRow) {
     Column({ space: 2 }) {
       Row({ space: Sp.S }) {
+        // WebUI 的卡片名是 15 / 600 / 1.4（AgentPresetSection.module.css:222 的 .cardName），
+        // 换算行高 15×1.4 = 21；此前 16/Medium（500），与分区标题、正文都拉不开差距。
         Text(this.desktopViewer ? desktopAgentPresetName(p.id, p.name || undefined) : p.name || p.id)
-          .fontSize(Fs.BODY).fontWeight(FontWeight.Medium).layoutWeight(1)
+          .fontSize(15).lineHeight(21).fontWeight(600).layoutWeight(1)
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         if (this.desktopViewer && p.broken !== undefined) {
           Text($r('app.string.desktop_preset_default_broken')).fontSize(Fs.CAPTION)
@@ -531,9 +539,20 @@ export struct SettingsPresets {
         }
       }.width('100%')
       if (p.description.length > 0) {
-        Text(p.description).fontSize(Fs.CAPTION).fontColor($r('sys.color.font_secondary')).width('100%')
+        /*
+         * WebUI 的卡片描述是 13 / 1.55（AgentPresetSection.module.css:237 的 .cardDesc，
+         * line-clamp 4）；换算行高 13×1.55 ≈ 20。此前 12 号且不限行，长描述会把卡片撑得很高。
+         */
+        Text(p.description).fontSize(13).lineHeight(20).fontColor($r('sys.color.font_secondary')).width('100%')
+          .maxLines(4).textOverflow({ overflow: TextOverflow.Ellipsis })
       }
-      Text(p.id).fontSize(Fs.CAPTION).fontColor($r('sys.color.font_tertiary')).width('100%')
+      /*
+       * 预设 id：WebUI 是 11 / 21 / 等宽 / 最宽 35%（AgentPresetSection.module.css:256 的 .cardId），
+       * 文字用三级色；此前 12 号、比例字体，与上面 13 号正文几乎同宽，看不出它是标识符。
+       */
+      Text(p.id).fontSize(11).lineHeight(21).fontFamily('monospace')
+        .fontColor($r('sys.color.font_tertiary')).constraintSize({ maxWidth: '35%' })
+        .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
       if (this.desktopViewer && p.broken) {
         Text(p.broken).key('desktopPresetBrokenReason-' + p.id)
           .fontSize(Fs.CAPTION).fontColor($r('app.color.workspace_status_error')).width('100%')

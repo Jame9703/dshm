@@ -408,10 +408,11 @@ export struct DesktopApprovalCard {
       justifyContent: FlexAlign.End, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
       Button($r('app.string.desktop_approval_reject'), { type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL })
         .key(this.application === undefined ? 'desktopApprovalReject' : 'desktopCuaApprovalReject')
-        .height(36).padding({ left: 14, right: 14 }).fontSize(14).borderRadius(8).constraintSize({ maxWidth: '100%' })
+        .height(36).padding({ left: 14, right: 14 }).fontSize(14).borderRadius(12).constraintSize({ maxWidth: '100%' })
         .fontColor(this.rejectHoverActive() ? $r('app.color.desktop_approval_reject_hover_ink') : $r('sys.color.font_primary'))
         .backgroundColor(this.rejectHoverActive() ? $r('app.color.desktop_approval_reject_hover_background') : Color.Transparent)
-        .border({ width: 0.5, radius: 8, color: this.rejectHoverActive() ? Color.Transparent : $r('app.color.workspace_border') })
+        // WebUI 的 Button 统一 --dsw-radius-md = 12（Button.module.css .button），描边分支同圆角。
+        .border({ width: 0.5, radius: 12, color: this.rejectHoverActive() ? Color.Transparent : $r('app.color.workspace_border') })
         .enabled(this.canAnswer()).focusOnTouch(false)
         .hoverEffect(HoverEffect.None)
         .onHover((hovered: boolean): void => {
@@ -423,10 +424,10 @@ export struct DesktopApprovalCard {
       Button(this.applicationAllowLabel || $r('app.string.desktop_approval_allow'), {
         type: ButtonType.Normal, buttonStyle: this.allowPrimary() ? ButtonStyleMode.EMPHASIZED : ButtonStyleMode.TEXTUAL
       }).key(this.application === undefined ? 'desktopApprovalAllow' : 'desktopCuaApprovalAllow')
-        .height(36).padding({ left: 14, right: 14 }).fontSize(14).borderRadius(8).constraintSize({ maxWidth: '100%' })
+        .height(36).padding({ left: 14, right: 14 }).fontSize(14).borderRadius(12).constraintSize({ maxWidth: '100%' })
         .fontColor(this.allowPrimary() ? $r('app.color.desktop_approval_primary_ink') : $r('app.color.desktop_approval_primary_fill'))
         .backgroundColor(this.approveFill(this.allowPrimary(), this.allowHovered))
-        .border({ width: this.allowPrimary() ? 0 : 0.5, radius: 8, color: $r('app.color.desktop_approval_outline_border') })
+        .border({ width: this.allowPrimary() ? 0 : 0.5, radius: 12, color: $r('app.color.desktop_approval_outline_border') })
         .enabled(this.canAnswer()).focusOnTouch(false)
         .hoverEffect(HoverEffect.None).onHover((hovered: boolean): void => {
           this.hoverTransition((): void => { this.allowHovered = hovered; });
@@ -437,7 +438,7 @@ export struct DesktopApprovalCard {
       if (this.application?.always) {
         Button($r('app.string.desktop_cua_approval_always'), {
           type: ButtonType.Normal, buttonStyle: ButtonStyleMode.EMPHASIZED
-        }).key('desktopCuaApprovalAlways').height(36).padding({ left: 14, right: 14 }).fontSize(14).borderRadius(8)
+        }).key('desktopCuaApprovalAlways').height(36).padding({ left: 14, right: 14 }).fontSize(14).borderRadius(12)
           .constraintSize({ maxWidth: '100%' })
           .fontColor($r('app.color.desktop_approval_primary_ink')).backgroundColor(this.approveFill(true, this.alwaysHovered))
           .enabled(this.canAnswer()).focusOnTouch(false)

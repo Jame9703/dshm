@@ -32,7 +32,9 @@ export struct DesktopTranscriptDisclosureRow {
       if (this.disclosure?.canToggle) {
         Image(this.disclosure.open ? $r('app.media.dsh_queue_chevron_up_outline') :
           $r('app.media.dsh_queue_chevron_down_outline')).width(14).height(14)
-          .fillColor($r('sys.color.font_tertiary')).accessibilityLevel('no')
+          // WebUI 的 .chevron 是 color:inherit，随 .root 的 hover 一并从 tertiary 升到 secondary
+          // （TurnProcessNodeView.module.css:43-50 的 .root:hover 与 .chevron 定义）。
+          .fillColor(this.hovered ? $r('sys.color.font_secondary') : $r('sys.color.font_tertiary')).accessibilityLevel('no')
       }
     }.width('100%').justifyContent(FlexAlign.Start)
   }

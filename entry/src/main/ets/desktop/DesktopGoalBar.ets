@@ -127,7 +127,8 @@ export struct DesktopGoalBar {
             (): void => { this.cancel(); })
         }.width('100%').alignItems(VerticalAlign.Bottom)
       } else {
-        Row({ space: 8 }) {
+        // WebUI 的 GoalBar .bar 是 gap:10px（GoalBar.module.css），原生此前沿用 4 的倍数栅格取了 8。
+        Row({ space: 10 }) {
           this.Glyph($r('app.media.dsh_dock_goal'))
           Text(this.phaseLabel()).fontSize(13).fontWeight(FontWeight.Medium).fontColor($r('sys.color.font_primary'))
           Text(this.goal.objective).fontSize(13).fontColor($r('sys.color.font_secondary')).layoutWeight(1)
@@ -140,7 +141,8 @@ export struct DesktopGoalBar {
             this.continuationLabel(), 'desktopGoalContinuation',
             this.canResume() || this.goal.activation === 'armed',
             (): void => { this.run(this.canResume() ? DesktopGoalAction.RESUME : DesktopGoalAction.PAUSE); })
-        }.width('100%').height(30)
+        // WebUI 的 .bar 是 border-box 高 36、上下内距各 4，内容区即 28（= 两个 28×28 的图标按钮）。
+        }.width('100%').height(28)
       }
       if (this.notice || this.goal.blocker) {
         Text(this.notice || this.goal.blocker).fontSize(12).fontColor($r('sys.color.warning')).width('100%')
@@ -148,7 +150,9 @@ export struct DesktopGoalBar {
       }
     }
     .width('100%').constraintSize({ maxWidth: this.contentMaxWidth }).alignItems(HorizontalAlign.Start)
-    .padding({ left: 12, right: 4, top: 3, bottom: 3 }).borderRadius(12)
-    .backgroundColor($r('app.color.workspace_panel')).border({ width: 1, color: $r('app.color.workspace_border') })
+    // WebUI 的 .bar 是 padding: 4px 5px 4px 12px + border:0 + box-shadow: --dsw-elevation-panel（GoalBar.module.css）。
+    // 原生此前是 4/4/3/3 + 1px 描边；仓库暂无阴影 token，按现有面板浮层的统一做法取系统 elevation。
+    .padding({ left: 12, right: 5, top: 4, bottom: 4 }).borderRadius(12)
+    .backgroundColor($r('app.color.workspace_panel')).shadow(ShadowStyle.OUTER_DEFAULT_MD)
   }
 }

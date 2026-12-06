@@ -459,18 +459,71 @@ export struct SettingsPane {
 
   @Builder
   private desktopNavigation() {
+    if (this.settingsCompact) {
+      // 紧凑形态是一条横向胶囊导航（无标题、固定 66 高），与桌面左栏不是同一个几何。
+      this.desktopNavStrip()
+    } else {
+      Column() {
+        // WebUI 的左栏顶部有一行「设置」标题（dsh-client-ui-settings-general/src/client/
+        // SettingsRoot.module.css 的 .navTitle：padding 22px 12px 8px 24px / 16 / 24 / w500）。
+        // 原生此前 List 直接从 top:10 起排，标题整条缺失。
+        Text($r('app.string.desktop_workspace_settings'))
+          .fontSize(16)
+          .lineHeight(24)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('sys.color.font_primary'))
+          .width('100%')
+          .padding({ left: 24, right: 12, top: 22, bottom: 8 })
+        this.desktopNavRail()
+      }
+      .width(212)
+      .height('100%')
+      .alignItems(HorizontalAlign.Start)
+    }
+  }
+
+  /**
+   * 桌面左栏的导航轨道。
+   *
+   * 与 `desktopNavStrip()` 分开写而不是靠三元复用：两者的高度来源不同——
+   * 这里靠 `layoutWeight(1)` 吃掉标题以下的剩余高度（父 Column 是 100% 高），
+   * 横条则是固定 66。ArkTS 的声明式写法不能在一条链上按条件挂 `height` / `layoutWeight`。
+   */
+  @Builder
+  private desktopNavRail() {
     List({ space: 4, scroller: this.desktopNavScroller }) {
       ForEach(this.sections, (descriptor: PanelDescriptor, index: number): void => {
         ListItem() { this.desktopNavCell(descriptor.id, index) }
       }, (descriptor: PanelDescriptor): string => descriptor.id)
-    }.key(this.settingsCompact ? 'desktopSettingsNavStrip' : 'desktopSettingsNavRail')
-      .listDirection(this.settingsCompact ? Axis.Horizontal : Axis.Vertical)
+    }.key('desktopSettingsNavRail')
+      .listDirection(Axis.Vertical)
       // WebUI 的设置导航列在网格里是 212px（SettingsRoot.module.css .panel 的 grid-template-columns），
       // 轨道自身左右 12px 内边距，正好容下 40 高、12/16 内边距的导航格。
-      .width(this.settingsCompact ? '100%' : 212).height(this.settingsCompact ? 66 : '100%')
-      .padding(this.settingsCompact ? { top: 12, bottom: 14 } : { left: 12, right: 12, top: 10 })
-      .contentStartOffset(this.settingsCompact ? 16 : 0).contentEndOffset(this.settingsCompact ? 16 : 0)
-      .edgeEffect(EdgeEffect.None).scrollBar(this.settingsCompact ? BarState.On : BarState.Auto)
+      // 上内边距原为 10，让位给上面标题的 bottom:8（.nav 的 padding 是 10px 12px 0）。
+      .width('100%')
+      .layoutWeight(1)
+      .padding({ left: 12, right: 12, top: 0 })
+      .edgeEffect(EdgeEffect.None).scrollBar(BarState.Auto)
+      .onAreaChange((previous: Area, current: Area): void => {
+        if (previous.width !== current.width || previous.height !== current.height) {
+          const selected = this.sections.findIndex((descriptor: PanelDescriptor): boolean => descriptor.id === this.section);
+          if (selected >= 0) { this.desktopNavScroller.scrollToIndex(selected, false, ScrollAlign.AUTO); }
+        }
+      })
+  }
+
+  @Builder
+  private desktopNavStrip() {
+    List({ space: 4, scroller: this.desktopNavScroller }) {
+      ForEach(this.sections, (descriptor: PanelDescriptor, index: number): void => {
+        ListItem() { this.desktopNavCell(descriptor.id, index) }
+      }, (descriptor: PanelDescriptor): string => descriptor.id)
+    }.key('desktopSettingsNavStrip')
+      .listDirection(Axis.Horizontal)
+      .width('100%').height(66)
+      .padding({ top: 12, bottom: 14 })
+      .contentStartOffset(16).contentEndOffset(16)
+      .edgeEffect(EdgeEffect.None).scrollBar(BarState.On)
       .onAreaChange((previous: Area, current: Area): void => {
         if (previous.width !== current.width || previous.height !== current.height) {
           const selected = this.sections.findIndex((descriptor: PanelDescriptor): boolean => descriptor.id === this.section);

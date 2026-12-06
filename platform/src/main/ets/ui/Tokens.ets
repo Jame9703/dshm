@@ -60,8 +60,10 @@ export class Lh {
 
 /** 动效时长（毫秒，D3 §8） */
 export class Dur {
-  static readonly FAST: number = 150;
-  static readonly NORMAL: number = 200;
+  /** 状态切换：120ms（对齐 WebUI 组件实际档 ModelSelect:85 / PlanPreview:21 的 120ms） */
+  static readonly FAST: number = 120;
+  /** 常规过渡：160ms（对齐 WebUI 会话面板/折叠让位 SessionPanel:96 / ChatView:115） */
+  static readonly NORMAL: number = 160;
   static readonly PAGE: number = 250;
 }
 

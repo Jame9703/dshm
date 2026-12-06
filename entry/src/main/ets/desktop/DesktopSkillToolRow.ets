@@ -56,9 +56,9 @@ export struct DesktopSkillToolRow {
     return $r('sys.color.font_tertiary');
   }
 
-  /** Hover paint eases over 80ms（WebUI MessageIconActions.module.css:42-49）。 */
+  /** Hover paint eases over 100ms（WebUI SkillRow.module.css:16 / ToolRow.module.css:203）。 */
   private hoverTransition(update: () => void): void {
-    this.getUIContext().animateTo({ duration: 80, curve: curves.cubicBezierCurve(0.4, 0, 0.2, 1) }, update);
+    this.getUIContext().animateTo({ duration: 100, curve: curves.cubicBezierCurve(0.4, 0, 0.2, 1) }, update);
   }
 
   @Builder

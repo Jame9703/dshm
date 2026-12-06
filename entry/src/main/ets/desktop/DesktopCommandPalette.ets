@@ -65,18 +65,20 @@ export struct DesktopCommandPalette {
           .fontColor($r('sys.color.font_secondary')).padding({ left: 7 })
       }
       Row({ space: 2 }) {
+        // WebUI `.row{padding:5px 7px;...}` 不写死行高；这里去掉 34，取 28 承接 5/5 padding 与 17 行盒。
         Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
           Row({ space: 6 }) {
             Image(row.icon).width(14).height(14).supportSvg2(true).accessibilityLevel('no')
-            // @ 文件菜单在 WebUI 是 MenuView（13/20），不是 / 面板的 12 号行。
-            Text(row.title).fontSize(13).lineHeight(20).fontColor($r('sys.color.font_primary')).maxLines(1)
+            // 结果行取 / 面板规格：PopupSelectView.module.css `.row{font-size:12px}`，
+            // 12px 字号对应 17 的行盒；不再沿用 13/20。
+            Text(row.title).fontSize(12).lineHeight(17).fontColor($r('sys.color.font_primary')).maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
             if (this.detailVisible(row)) {
               Text(row.detail).fontSize(11).fontColor($r('sys.color.font_secondary')).maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ maxWidth: '31%' })
             }
           }.width('100%')
-        }.key('desktopPaletteChoice-' + index).layoutWeight(1).height(34)
+        }.key('desktopPaletteChoice-' + index).layoutWeight(1).height(28)
           .padding({ left: 7, right: 7, top: 5, bottom: 5 }).borderRadius(12).focusOnTouch(false)
           .onClick((): void => { this.onPick(row.id); })
         if (row.drill === true) {

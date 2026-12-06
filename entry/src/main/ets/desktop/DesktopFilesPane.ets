@@ -160,6 +160,8 @@ export struct DesktopFilesPane {
 
   @State private navigatorView: DesktopFileNavigatorView = emptyDesktopFileNavigatorView();
   @State private searchSettingsOpen: boolean = false;
+  // 搜索字段聚焦态（WebUI FilesBody.module.css:333-334 `.searchField:focus-within` 换 brand 描边）。
+  @State private searchFieldFocused: boolean = false;
   @State private draftSearchRules: DesktopFileSearchRule[] = [];
   @State private emptyHintOpen: boolean = false;
   @State private selected?: DesktopFileNavigatorRow = undefined;
@@ -987,7 +989,8 @@ export struct DesktopFilesPane {
           this.searchComposing = (preview?.value.length ?? 0) > 0;
           this.queueSearch(value);
         })
-        .onBlur((): void => { this.searchComposing = false; })
+        .onFocus((): void => { this.searchFieldFocused = true; })
+        .onBlur((): void => { this.searchComposing = false; this.searchFieldFocused = false; })
         .onKeyPreIme((event: KeyEvent): boolean => this.moveNavigatorFocus(event))
         .onKeyEvent((event: KeyEvent): boolean => {
           if (event.type === KeyType.Down && event.keyCode === KeyCode.KEYCODE_ESCAPE && this.navigatorView.query) {
@@ -1013,8 +1016,10 @@ export struct DesktopFilesPane {
           })
       }
     }.width('100%').height(30).padding({ left: 2, right: 2 }).borderRadius(12)
-      .backgroundColor($r('app.color.workspace_panel'))
-      .border({ width: 0.5, color: $r('app.color.workspace_border') })
+      // WebUI FilesBody.module.css:326-334 `.searchField{background:var(--dsw-alias-bg-layer-1);
+      // border:0.5px solid var(--dsw-alias-border-l4)}`，聚焦 `:333-334` 换 state-business-primary（brand）。
+      .backgroundColor($r('app.color.workspace_canvas'))
+      .border({ width: 0.5, color: this.searchFieldFocused ? $r('sys.color.brand') : $r('app.color.workspace_border') })
   }
 
   @Builder
@@ -1758,7 +1763,9 @@ export struct DesktopFilesPane {
   @Builder
   private FileNavigatorContents() {
     Column() {
-      Column() { this.SearchBar() }.width('100%').padding({ top: 8, right: 8, bottom: 4, left: 8 })
+      // WebUI FilesBody.module.css:319-324 `.searchBar{height:var(--files-search-bar-height);padding:8px 8px 4px}`
+      // → 栏块固定 42（= 8 + 30 字段 + 4），与 FIELD 的 30 净高相加正好 42。
+      Column() { this.SearchBar() }.width('100%').height(42).padding({ top: 8, right: 8, bottom: 4, left: 8 })
       if (this.navigatorView.searching || (!this.navigatorView.query.trim() && this.navigatorView.rootLoading && this.navigatorView.rows.length === 0)) {
         LoadingProgress().width(22).height(22).margin(6)
       }

@@ -12,12 +12,16 @@ struct DesktopBrowserTool {
   label: Resource = $r('app.string.desktop_browser_title');
   nodeKey: string = '';
   @Prop usable: boolean = false;
+  // WebUI Browser.module.css:72-83 `.addressGo{visibility:hidden}` + `.addressBox:focus-within .addressGo{visibility:visible}`：
+  // 用 Visibility.Hidden 而不是 None，保留 28vp 占位，地址文字不会被撑宽。
+  @Prop shown: boolean = true;
   activate: () => void = (): void => {};
 
   build() {
     Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
       Image(this.icon).width(15).height(15).supportSvg2(true).accessibilityLevel('no')
     }.key(this.nodeKey).width(28).height(28).padding(0).borderRadius(8)
+      .visibility(this.shown ? Visibility.Visible : Visibility.Hidden)
       .accessibilityText(this.label).enabled(this.usable).onClick(this.activate)
   }
 }
@@ -40,6 +44,7 @@ export struct DesktopBrowserPane {
   @State private problem: ResourceStr = '';
   @State private canBack: boolean = false;
   @State private canForward: boolean = false;
+  @State private addressFocused: boolean = false;
   private controller: webview.WebviewController = new webview.WebviewController();
   private unbindRefresh?: () => void;
   private history: DesktopBrowserHistory = { entries: [], index: -1 };
@@ -220,15 +225,25 @@ export struct DesktopBrowserPane {
           nodeKey: 'desktopBrowserReload', usable: !!this.source || (this.restore && !!this.savedAddress),
           activate: (): void => { this.refresh(); } })
         Row() {
+          // WebUI Browser.module.css:54-70 `.address{font:var(--dsw-font-xxs-12)}` → 字号 12（原 13）。
           TextInput({ text: this.draft, placeholder: $r('app.string.desktop_browser_address') }).key('desktopBrowserAddress')
-            .layoutWeight(1).height(28).fontSize(13).padding({ left: 9, right: 3 })
+            .layoutWeight(1).height(28).fontSize(12).padding({ left: 9, right: 3 })
             .backgroundColor(Color.Transparent).enterKeyType(EnterKeyType.Go)
+            .onFocus((): void => { this.addressFocused = true; })
+            .onBlur((): void => { this.addressFocused = false; })
             .onKeyPreIme((event: KeyEvent): boolean => this.onPageShortcut(event))
             .onChange((text: string): void => { this.draft = text; })
             .onSubmit((): void => { this.navigate(this.draft); })
+          // Go 只在地址栏聚焦（或已有输入）时可见，同 Browser.module.css:72-83。
           DesktopBrowserTool({ icon: $r('app.media.dsh_browser_link_outline'), label: $r('app.string.desktop_browser_go'),
-            nodeKey: 'desktopBrowserGo', usable: !!this.draft.trim(), activate: (): void => { this.navigate(this.draft); } })
-        }.layoutWeight(1).borderRadius(8).backgroundColor($r('app.color.workspace_selection'))
+            nodeKey: 'desktopBrowserGo', usable: !!this.draft.trim(),
+            shown: this.addressFocused || this.draft.trim().length > 0,
+            activate: (): void => { this.navigate(this.draft); } })
+        }.layoutWeight(1).borderRadius(8)
+          // WebUI 同处 `background:var(--dsw-alias-bg-layer-1)` + `border:0.5px solid var(--dsw-alias-border-l2)`
+          // → 底色改用 workspace_canvas（白），补 0.5 描边（原为常驻 workspace_selection 灰底、无描边）。
+          .backgroundColor($r('app.color.workspace_canvas'))
+          .border({ width: 0.5, color: $r('app.color.workspace_border') })
         DesktopBrowserTool({ icon: $r('app.media.dsh_browser_right_up_outline'), label: $r('app.string.desktop_browser_external'),
           nodeKey: 'desktopBrowserExternal', usable: !!(this.current || this.savedAddress), activate: (): void => {
             openExternalUrl(this.current || this.savedAddress).then((ok: boolean): void => {
@@ -236,6 +251,9 @@ export struct DesktopBrowserPane {
             });
           } })
       }.width('100%').padding({ top: 5, bottom: 5, left: 6, right: 6 })
+        // WebUI Browser.module.css:11-19 `.toolbar{border-bottom:0.5px solid var(--dsw-alias-border-l3)}`
+        // → 工具栏补 0.5 底部分隔线（高度 28+5+5=38 已一致）。
+        .border({ width: { bottom: 0.5 }, color: $r('app.color.workspace_border') })
       if (this.hasProblem()) {
         Text(this.problem).key('desktopBrowserProblem').fontSize(12).width('100%').padding(7)
           .fontColor($r('sys.color.font_secondary'))

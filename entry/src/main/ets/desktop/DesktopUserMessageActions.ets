@@ -121,12 +121,18 @@ export struct DesktopUserMessageActions {
         Image(this.copied ? $r('app.media.dsh_dock_check') : $r('app.media.dsh_session_copy'))
           .key((this.copied ? 'desktopUserCopied-' : 'desktopUserCopyGlyph-') + this.messageId)
           .width(this.bodySize + 1).height(this.bodySize + 1).supportSvg2(true)
+          // WebUI 的 .action 前景是 label-tertiary，悬停升到 label-secondary
+          // （MessageIconActions.module.css:63-68 与 :90-93 的 .action:hover）。
+          .fillColor(this.actionHovered ? $r('sys.color.font_secondary') : $r('sys.color.font_tertiary'))
           .draggable(false).accessibilityLevel('no')
       }.key('desktopUserCopy-' + this.messageId)
         .width(this.bodySize + 14).height(this.bodySize + 14).padding(0).borderRadius(8)
+        // WebUI 的 .action:hover 底色是 --dsw-alias-interactive-bg-hover（MessageIconActions.module.css:90-93）；
+        // 原生没有该 token，按审计 H-2 复用同族最接近的 workspace_selection。
+        .backgroundColor(this.actionHovered ? $r('app.color.workspace_selection') : Color.Transparent)
         .enabled(this.text.length > 0).focusOnTouch(false).accessibilityText(this.actionLabel())
         .onHover((hovered: boolean): void => {
-          this.actionHovered = hovered;
+          this.hoverTransition((): void => { this.actionHovered = hovered; });
           this.syncTooltip();
         })
         .onFocus((): void => {

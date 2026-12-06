@@ -277,7 +277,8 @@ export struct DesktopContextMessageRow {
           .supportSvg2(true).draggable(false).accessibilityLevel('no')
       }.width(this.bodySize + 2).justifyContent(FlexAlign.Center).margin({ right: 6 })
       Text(this.title()).fontSize(this.bodySize - 1).fontFamily(this.textFamily).maxLines(1)
-        .fontColor($r('sys.color.font_secondary')).textOverflow({ overflow: TextOverflow.Ellipsis })
+        // WebUI 的 .source 是 label-tertiary（ContextInjectionRow.module.css），标题与后面的 summary 同档。
+        .fontColor($r('sys.color.font_tertiary')).textOverflow({ overflow: TextOverflow.Ellipsis })
       if (this.row.mutations !== undefined && this.expandable()) {
         this.Dot()
         Text(this.toolSummary()).fontSize(this.bodySize - 1).fontFamily(this.textFamily).maxLines(1)

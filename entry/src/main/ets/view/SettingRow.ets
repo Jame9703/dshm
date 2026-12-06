@@ -17,7 +17,7 @@
  * 键盘取消恢复按钮焦点，触摸关闭不抢焦点。
  */
 
-import { Fs, Radius, SettingChoice, SettingItem, SettingKind, SettingOrigin, Sp, splitSettingKey } from 'appstate';
+import { Fs, SettingChoice, SettingItem, SettingKind, SettingOrigin, Sp, splitSettingKey } from 'appstate';
 import { KeyCode } from '@kit.InputKit';
 import { StartupFrameCallback } from '../common/DesktopStartup';
 import { desktopMenuOptions } from '../desktop/DesktopMenuOptions';
@@ -523,26 +523,38 @@ export struct SettingRow {
             .fontSize(13)
             .lineHeight(19.5)
             .fontWeight(FontWeight.Medium)
+          /*
+           * 两个徽标都是 WebUI 的通用 Tag（dsh-client-ui-primitives/src/Tag.module.css:4）：
+           * `radius 999px / padding 1px 8px / 11px / line-height 17px / weight 500`，
+           * 且 fields.tsx 里 overridden 用的是 `tone="neutral"`（同文件 :26——
+           * label-secondary 文字 + bg-module-platform 底），**不是品牌色**。
+           * 原生此前是 12 号、左右 6、圆角 6 的方角小签，底色又是页面底色，
+           * 于是既不成药丸、也和背景糊在一起。
+           */
           // 【来源标记是必需信息，不是装饰】本客户端的通知 / 离线缓存等偏好
           // 在上游根本没有对应命名空间；不标出来，用户会以为改它也会影响 Host。
           if (this.item.origin === SettingOrigin.LOCAL) {
             Text($r('app.string.settings_machine_local'))
-              .fontSize(Fs.CAPTION)
-              .fontColor($r('sys.color.font_tertiary'))
-              .padding({ left: 6, right: 6, top: 1, bottom: 1 })
-              .borderRadius(Radius.S)
-              .backgroundColor($r('sys.color.background_primary'))
+              .fontSize(11)
+              .lineHeight(17)
+              .fontWeight(FontWeight.Medium)
+              .fontColor($r('sys.color.font_secondary'))
+              .padding({ left: 8, right: 8, top: 1, bottom: 1 })
+              .borderRadius(999)
+              .backgroundColor($r('sys.color.background_secondary'))
           }
           // 实测 value 是「默认 → 基线 → 用户层」三层合并的结果，
           // 只看 value 无法区分「继承默认」与「用户设成了同一个值」。
           // E114 对齐官方：官方在这一行标明"用户覆盖过哪些值"，并允许**重置为部署默认**。
           if (this.item.userSet) {
             Text($r('app.string.badge_overridden'))
-              .fontSize(Fs.CAPTION)
-              .fontColor($r('sys.color.brand'))
-              .padding({ left: 6, right: 6, top: 1, bottom: 1 })
-              .borderRadius(Radius.S)
-              .backgroundColor($r('sys.color.background_primary'))
+              .fontSize(11)
+              .lineHeight(17)
+              .fontWeight(FontWeight.Medium)
+              .fontColor($r('sys.color.font_secondary'))
+              .padding({ left: 8, right: 8, top: 1, bottom: 1 })
+              .borderRadius(999)
+              .backgroundColor($r('sys.color.background_secondary'))
           }
           // 「默认」徽标不再渲染：WebUI 的设置行只在用户覆盖过时给一个 Tag（fields.module.css 的
           // .badges），未覆盖的行头上什么都没有。每行挂一个灰药丸会把标题挤窄，也和「这里可以改」的语义相反。
@@ -580,9 +592,12 @@ export struct SettingRow {
 
       // 重置为部署默认（只对"已覆盖"的项出现，见 `onResetSetting` 的说明）
       if (this.item.userSet && this.item.hostWritable && !this.item.readOnly) {
+        // WebUI 的复位按钮是纯文字链、用次要文字色（settings-form/fields.module.css:94 的 .reset：
+        // font-size 12px / color label-secondary / 无底色无边框）；此前常驻品牌色，
+        // 让「复位」看起来像主操作，抢了下面真正的主控件。
         Text($r('app.string.action_reset'))
           .fontSize(Fs.CAPTION)
-          .fontColor($r('sys.color.brand'))
+          .fontColor($r('sys.color.font_secondary'))
           .onClick(() => {
             this.onResetSetting(this.item.key);
           })

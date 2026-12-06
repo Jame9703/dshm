@@ -19,6 +19,7 @@
  * 不在构件里写 `if (设备是手机)`——设备差异属于布局层（`LayoutController`）与输入层（P3）。
  */
 
+import { curves } from '@kit.ArkUI';
 import type { ShadowLevel } from 'appstate';
 import {
   HarmonyBorder,
@@ -91,7 +92,8 @@ export struct NativeChip {
       })
       .borderRadius(HarmonyRadius.CHIP)
       .backgroundColor(this.active ? HarmonyColor.SURFACE_TERTIARY : HarmonyColor.SURFACE_RAISED)
-      .animation({ duration: HarmonyMotion.STATE })
+      // 状态切换 120ms + 设计曲线（WebUI ModelSelect:85 / PlanPreview:21 同档同曲线）
+      .animation({ duration: HarmonyMotion.STATE, curve: curves.cubicBezierCurve(0.4, 0, 0.2, 1) })
       // 触控底线：文字 chip 的高度由内距撑起，这里确保可点高度不缩水
       .constraintSize({ minHeight: HarmonyTouch.MIN_TARGET })
       .textAlign(TextAlign.Center)
@@ -374,7 +376,9 @@ export struct NativeCard {
       color: HarmonyColor.SURFACE,
       offsetY: this.shadowOf().offsetY
     })
-    .animation({ duration: HarmonyMotion.TRANSITION })
+    // 展开/收起 160ms + 设计曲线（WebUI SessionPanel:96 / ChatView:115 同档）；
+    // 底色、描边与阴影的过渡属"沉浸光感"，保留原样，只换时长与曲线。
+    .animation({ duration: HarmonyMotion.TRANSITION, curve: curves.cubicBezierCurve(0.4, 0, 0.2, 1) })
     .accessibilityText(this.a11y.length > 0 ? this.a11y : `${this.title}，${this.badge}`)
   }
 }

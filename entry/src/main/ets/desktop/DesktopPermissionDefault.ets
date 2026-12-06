@@ -198,21 +198,24 @@ export struct DesktopPermissionDefault {
   }
 
   build() {
-    Row({ space: 12 }) {
+    // WebUI PermissionRow.module.css `.row{gap:8px}`：文字列与选择器间距 8px（非 12）。
+    Row({ space: 8 }) {
       Column({ space: 4 }) {
         Text($r('app.string.desktop_default_permission_title')).fontSize(14).width('100%')
+        // `.desc{font-size:12px;line-height:18px}`——说明行取 12/18。
         Text(this.problem || (this.currentModeUnavailable() ?
           $r('app.string.desktop_sandbox_workspace_unavailable_desc') :
-          $r('app.string.desktop_default_permission_description'))).fontSize(13)
+          $r('app.string.desktop_default_permission_description'))).fontSize(12).lineHeight(18)
           .key('desktopDefaultPermissionDescription').width('100%')
           .fontColor(this.problem ? $r('app.color.workspace_status_error') : $r('sys.color.font_secondary'))
       }.layoutWeight(1)
+      // `.selector{height:36px;padding:0 14px;border-radius:var(--dsw-radius-md)}`：高 36、左右 14。
       Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
         Row({ space: 8 }) {
           Text(this.selectedLabel()).fontSize(14)
           Image($r('app.media.dsh_queue_chevron_down_outline')).width(12).height(12).supportSvg2(true).accessibilityLevel('no')
         }
-      }.key('desktopDefaultPermission').height(34).borderRadius(12).enabled(this.canChooseDefault())
+      }.key('desktopDefaultPermission').height(36).padding({ left: 14, right: 14 }).borderRadius(12).enabled(this.canChooseDefault())
         .onClick((): void => { if (this.canChooseDefault()) { this.menuOpen = !this.menuOpen; } })
         .bindMenu(this.menuOpen, this.choices(), this.menuOptions())
     }.width('100%').constraintSize({ minHeight: 44 })

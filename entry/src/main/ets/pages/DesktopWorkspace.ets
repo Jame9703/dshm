@@ -8247,7 +8247,8 @@ struct DesktopWorkspace {
   @Builder
   private SidebarNewSession() {
     Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-      Row({ space: 8 }) {
+      // WebUI SidebarRoot.module.css:544 `.newSessionContent{gap:6px}` → 图标与文字间距 6vp。
+      Row({ space: 6 }) {
         Image(this.sidebarCollapsed ? $r('app.media.dsh_sidebar_launcher_chat_regular') :
           $r('app.media.dsh_sidebar_launcher_chat_medium'))
           .key('desktopSidebarNewSessionGlyph').width(this.sidebarCollapsed ? 18 : 14)
@@ -8419,7 +8420,9 @@ struct DesktopWorkspace {
       Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
         this.MenuDots()
       }
-      .width(28).height(24).borderRadius(4).backgroundColor(Color.Transparent).focusOnTouch(false)
+      // WebUI HeaderLeadingControls.module.css:12-21 `.iconButton{width:28px;height:28px;border-radius:var(--dsw-radius-sm)}`
+      // radius-sm=8px → 高度 28、圆角 8（原 28×24 / r4）。
+      .width(28).height(28).borderRadius(8).backgroundColor(Color.Transparent).focusOnTouch(false)
       .accessibilityText($r('app.string.desktop_experiment_title'))
       .bindMenu(this.sidebarActions(true), desktopMenuOptions(Placement.BottomLeft))
       Blank()
@@ -8557,7 +8560,9 @@ struct DesktopWorkspace {
         }
         .width('100%')
       }
-      .layoutWeight(1).height(32).padding({ left: 9, right: 8 }).borderRadius(12)
+      // WebUI Rows.module.css:2-11 用 border-inline:3px solid transparent + background-clip:padding-box
+      // 让行底色左右各内缩 3vp；这里用 margin 3 等效，并把左内边距 9→6，保持文字左缘 8+3+6=17 不变。
+      .layoutWeight(1).height(32).margin({ left: 3, right: 3 }).padding({ left: 6, right: 8 }).borderRadius(12)
       .key(this.sidebarRowBodyId(true, group.id)).id(this.sidebarRowBodyId(true, group.id))
       .backgroundColor(Color.Transparent).focusOnTouch(false).accessibilityText(this.accessibilityLabel(this.sidebarLiveWorkspace(group).title))
       .onHover((hovered: boolean): void => { if (hovered && group.id) { this.requestSessionRowAccess(); } })
@@ -8843,7 +8848,8 @@ struct DesktopWorkspace {
             }))
           if (this.sessionRowReveal(session, archived).showResting) {
             Text(this.sidebarSessionLabel(session, archived)).key('desktopSessionTrailing-' + session.id)
-              .fontSize(11).fontColor(!archived && this.sidebarPending.has(session.id) ?
+              // WebUI Rows.module.css:219-224 `.time{font-size:10px;line-height:16px}`（原 11px 无行高）。
+              .fontSize(10).lineHeight(16).fontColor(!archived && this.sidebarPending.has(session.id) ?
                 $r('sys.color.font_secondary') : $r('sys.color.font_tertiary')).maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ maxWidth: 76 }).accessibilityLevel('no')
           }
@@ -8854,7 +8860,8 @@ struct DesktopWorkspace {
         }
         .width('100%')
       }
-      .layoutWeight(1).height(32).padding({ left: 9, right: 8 }).borderRadius(12)
+      // 同上（Rows.module.css:2-11 的 paint-inset 3px）：底色左右各内缩 3vp，文字左缘仍为 17。
+      .layoutWeight(1).height(32).margin({ left: 3, right: 3 }).padding({ left: 6, right: 8 }).borderRadius(12)
       .key(this.sidebarRowBodyId(false, session.id)).id(this.sidebarRowBodyId(false, session.id))
       .backgroundColor(Color.Transparent).focusOnTouch(false)
       .accessibilityText(this.accessibilityLabel(this.sessionLabel(this.sidebarLiveSession(session))))
@@ -9240,10 +9247,14 @@ struct DesktopWorkspace {
               .fontColor($r('sys.color.font_primary')).layoutWeight(1)
           }
           Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-            Image($r('app.media.sidebar_toggle')).width(16).height(16).fillColor($r('sys.color.font_secondary'))
+            // WebUI SidebarRoot.module.css:380-386 收起态 36×36 / radius-md(12)；:412-414 收起态图标 label-primary；
+            // 展开态对照 :351-365 28×28 / radius-sm(8) / label-secondary。
+            Image($r('app.media.sidebar_toggle')).width(16).height(16)
+              .fillColor(this.sidebarCollapsed ? $r('sys.color.font_primary') : $r('sys.color.font_secondary'))
               .accessibilityLevel('no')
           }
-          .width(28).height(28).borderRadius(8).backgroundColor(Color.Transparent).focusOnTouch(false)
+          .width(this.sidebarCollapsed ? 36 : 28).height(this.sidebarCollapsed ? 36 : 28)
+          .borderRadius(this.sidebarCollapsed ? 12 : 8).backgroundColor(Color.Transparent).focusOnTouch(false)
           .accessibilityText(this.sidebarCollapsed ? $r('app.string.desktop_experiment_expand_sidebar') :
             $r('app.string.desktop_experiment_collapse_sidebar'))
           .onClick((): void => { this.toggleSidebar(); })
