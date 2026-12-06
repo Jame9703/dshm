@@ -213,6 +213,10 @@ const TAG: string = 'DshDesktopWorkspace';
 const DOCK_HANDLE_WIDTH: number = 7;
 // WebUI 收起后的图标轨道是 56px：24px 图标列 + 两侧 16px 内边距（ui-layout 的 columns.ts SIDEBAR_COLLAPSED）。
 const SIDEBAR_COLLAPSED_WIDTH: number = 56;
+// WebUI SidebarRoot.module.css 的 rail-in 关键帧：收起落布局后图标轨道从轨道右缘 49px 处滑入并淡入。
+const SIDEBAR_RAIL_ENTER_LIFT: number = 49;
+// 落布局点后让出一帧，收起态内容先以 49px 位移画出来，再把位移归位到 0。
+const SIDEBAR_RAIL_FRAME_MS: number = 16;
 // 侧栏可拖宽的范围取自 ui-layout 的 columns.ts：SIDEBAR_MIN 264 / SIDEBAR_MAX 420。
 const SIDEBAR_MIN_WIDTH: number = 264;
 const SIDEBAR_MAX_WIDTH: number = 420;
@@ -529,6 +533,17 @@ struct DesktopWorkspace {
   @State private sidebarGripHover: boolean = false;
   private sidebarDragStart: number = 0;
   private sidebarManualCollapsed: boolean = false;
+  /** 收起第一段：整列内容在冻结宽度上淡出（对应 WebUI .fading > * 的 150ms opacity 过渡）。 */
+  @State private sidebarFading: boolean = false;
+  /** 收起第二段：图标轨道相对轨道右缘的横向吸附位移，落布局点后从 49 归位到 0。 */
+  @State private sidebarRailLift: number = 0;
+  /** 收起开始 150ms 后落布局点的定时器。 */
+  private sidebarFadeTimer: number = -1;
+  /** 落布局点后再等一帧才启动轨道入场的定时器。 */
+  private sidebarRailTimer: number = -1;
+  private sidebarAnimating: boolean = false;
+  /** 正在进行的收展动画要去向的目标收起态；用于重复触发时判断忽略还是先收敛。 */
+  private sidebarAnimTarget: boolean = false;
   @State private sidebarWidth: number = 280;
   @State private defaultDockWidth: number = 340;
   @State private rightDock: DesktopDockLayout = emptyDesktopDock();
@@ -1039,6 +1054,7 @@ struct DesktopWorkspace {
   }
 
   aboutToDisappear(): void {
+    this.cancelSidebarAnimation();
     this.detachKnockReceiver();
     this.draftSend.cancel();
     this.clearDirectWorkspaceRead();
@@ -3784,6 +3800,7 @@ struct DesktopWorkspace {
   }
 
   private setArchiveFilter(filter: DesktopArchiveFilter, sessionId: string = ''): void {
+    this.cancelSidebarAnimation();
     this.sidebarCollapsed = false;
     this.archiveFilter = filter;
     const group = sessionId ? this.groups.find((item: DesktopWorkspaceGroup): boolean =>
@@ -4726,6 +4743,7 @@ struct DesktopWorkspace {
   }
 
   private focusSearch(): void {
+    this.cancelSidebarAnimation();
     this.sidebarCollapsed = false;
     this.searchOpen = true;
     this.focusSidebarSearchControl('desktopWorkspaceSearch', true);
@@ -4903,21 +4921,93 @@ struct DesktopWorkspace {
   }
 
   /**
-   * 随包 WebUI 只在离散的收起/展开上给侧栏轨道做过渡（AppFrame.module.css 的
-   * .frame[data-animating] 走 grid-template-columns + --ds-transition-duration-slow），
-   * 时长与缓动取自 ui-theme 的 base.css：0.3s、cubic-bezier(0.4, 0, 0.2, 1)。
-   * 拖动与窗口缩放不加动画，原生同样只在按钮 / 快捷键这条路径上过渡，沉浸光感的材质不动。
+   * WebUI 的侧栏收展是两段式（SidebarRoot.module.css 的 .fading / .wide / .railIn）：
+   * 收起 0-150ms 内容在冻结宽度上淡出，150ms 落布局点，150-300ms 轨道从右缘 49px
+   * 滑入并淡入；展开约 200ms 宽内容淡入，收起态轨道随布局切换直接退出。缓动沿用
+   * ui-theme 的 cubic-bezier(0.4, 0, 0.2, 1)。拖动与窗口缩放不加动画，只有按钮 /
+   * 快捷键这条手动路径走两段式。
    */
   private toggleSidebar(): void {
     const next: boolean = !this.sidebarCollapsed;
+    if (this.sidebarAnimating) {
+      // 动效期间重复触发：同向忽略，反向先收敛到当前目标再反向播放，避免两段定时器互相覆盖。
+      if (this.sidebarAnimTarget === next) { return; }
+      this.settleSidebarAnimation();
+    }
     this.sidebarManualCollapsed = next;
     this.sidebarAutoCollapsed = false;
+    if (next) { this.collapseSidebarAnimated(); } else { this.expandSidebarAnimated(); }
+  }
+
+  private sidebarAnimate(duration: number, apply: () => void, finish: () => void): void {
+    const params: AnimateParam = {
+      duration: duration,
+      curve: curves.cubicBezierCurve(0.4, 0, 0.2, 1),
+      onFinish: finish
+    };
     try {
-      this.getUIContext().animateTo({ duration: 300, curve: curves.cubicBezierCurve(0.4, 0, 0.2, 1) },
-        (): void => { this.sidebarCollapsed = next; });
+      this.getUIContext().animateTo(params, apply);
     } catch (_) {
-      this.sidebarCollapsed = next;
+      apply();
+      finish();
     }
+  }
+
+  private collapseSidebarAnimated(): void {
+    this.sidebarAnimating = true;
+    this.sidebarAnimTarget = true;
+    // 第一段：列宽仍是展开态，整列内容原地淡出 150ms。
+    this.sidebarAnimate(150, (): void => { this.sidebarFading = true; }, (): void => {});
+    this.sidebarFadeTimer = setTimeout((): void => {
+      this.sidebarFadeTimer = -1;
+      // 落布局点：宽度在 150ms 内落到 56vp；内容此刻仍不可见，先把它预置到右缘 49px。
+      this.sidebarRailLift = SIDEBAR_RAIL_ENTER_LIFT;
+      this.sidebarAnimate(150, (): void => { this.sidebarCollapsed = true; }, (): void => {});
+      // 让出一帧，等收起态以 49px 位移真正画出来，再在剩余 150ms 内归位到 0 并淡入。
+      this.sidebarRailTimer = setTimeout((): void => {
+        this.sidebarRailTimer = -1;
+        this.sidebarAnimate(150, (): void => {
+          this.sidebarRailLift = 0;
+          this.sidebarFading = false;
+        }, (): void => { this.sidebarAnimating = false; });
+      }, SIDEBAR_RAIL_FRAME_MS);
+    }, 150);
+  }
+
+  private expandSidebarAnimated(): void {
+    this.sidebarAnimating = true;
+    this.sidebarAnimTarget = false;
+    // 收起态轨道随布局切换直接退出；先让当前内容不可见，下一帧再把宽内容 200ms 淡入。
+    this.sidebarFading = true;
+    this.sidebarRailTimer = setTimeout((): void => {
+      this.sidebarRailTimer = -1;
+      this.sidebarAnimate(200, (): void => {
+        this.sidebarCollapsed = false;
+        this.sidebarRailLift = 0;
+        this.sidebarFading = false;
+      }, (): void => { this.sidebarAnimating = false; });
+    }, SIDEBAR_RAIL_FRAME_MS);
+  }
+
+  /** 中断收展动效：清掉定时器并回到可见的稳定态，但不改 collapsed 本身。 */
+  private cancelSidebarAnimation(): void {
+    if (this.sidebarFadeTimer !== -1) {
+      clearTimeout(this.sidebarFadeTimer);
+      this.sidebarFadeTimer = -1;
+    }
+    if (this.sidebarRailTimer !== -1) {
+      clearTimeout(this.sidebarRailTimer);
+      this.sidebarRailTimer = -1;
+    }
+    this.sidebarAnimating = false;
+    this.sidebarFading = false;
+    this.sidebarRailLift = 0;
+  }
+
+  /** 反向重复触发时，先把在途动效直接收敛到它的目标态，再从稳定态反向播放。 */
+  private settleSidebarAnimation(): void {
+    this.cancelSidebarAnimation();
+    this.sidebarCollapsed = this.sidebarAnimTarget;
   }
 
   private workspaceShortcut(key: DesktopShortcut): boolean {
@@ -7017,6 +7107,7 @@ struct DesktopWorkspace {
     }
     this.workspaceId = group.id;
     this.selectedWorkspaceTitle = group.title;
+    this.cancelSidebarAnimation();
     this.sidebarCollapsed = false;
     this.closeSearch();
     this.filterGroups();
@@ -9127,59 +9218,69 @@ struct DesktopWorkspace {
 
   @Builder
   private SidebarContent() {
-    Column({ space: 2 }) {
-      Row({ space: 8 }) {
-        if (!this.sidebarCollapsed) {
-          Image($r('app.media.logo_dark')).width(24).height(24).objectFit(ImageFit.Contain)
-          Text($r('app.string.app_name')).fontSize(16).fontWeight(FontWeight.Medium)
-            .fontColor($r('sys.color.font_primary')).layoutWeight(1)
-        }
-        Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-          Image($r('app.media.sidebar_toggle')).width(16).height(16).fillColor($r('sys.color.font_secondary'))
-        }
-        .width(28).height(28).borderRadius(8).backgroundColor(Color.Transparent).focusOnTouch(false)
-        .accessibilityText(this.sidebarCollapsed ? $r('app.string.desktop_experiment_expand_sidebar') :
-          $r('app.string.desktop_experiment_collapse_sidebar'))
-        .onClick((): void => { this.toggleSidebar(); })
-      }
-      .width('100%').height(60).padding({ left: this.sidebarCollapsed ? 0 : 8 })
-      .justifyContent(this.sidebarCollapsed ? FlexAlign.Center : FlexAlign.Start)
-      this.SidebarNewSession()
-      Blank().height(this.sidebarCollapsed ? 8 : 2)
-      Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-        this.SidebarIconLabel($r('app.media.dsh_plugin_pinwheel_outline'), $r('app.string.desktop_experiment_plugins'))
-      }.key('desktopSidebarPluginLauncher').width('100%').height(this.sidebarCollapsed ? 36 : 32)
-        .borderRadius(this.sidebarCollapsed ? 12 : 8)
-        .margin({ bottom: this.sidebarCollapsed ? 10 : 0 })
-        .padding({ left: this.sidebarCollapsed ? 0 : 8, right: this.sidebarCollapsed ? 0 : 8 })
-        .align(this.sidebarCollapsed ? Alignment.Center : Alignment.Start)
-        .backgroundColor(this.panel === 'plugins' ? $r('app.color.workspace_selection') : Color.Transparent)
-        .accessibilityText($r('app.string.desktop_experiment_plugins')).accessibilitySelected(this.panel === 'plugins')
-        .enabled(!this.switching).focusOnTouch(false).onClick((): void => { this.openPlugins(); })
-      if (this.scheduleLauncherPinned) { this.SidebarScheduleLauncher() }
-      this.SidebarShortcut($r('sys.symbol.gearshape'), $r('app.string.desktop_workspace_settings'),
-        (): void => { this.openSettings(); }, false)
-      this.SidebarPanelMenu()
-      if (!this.sidebarCollapsed) {
-        this.WorkspaceTree()
-      } else {
-        this.WorkspaceSearchButton()
-        Blank()
-      }
-      if (this.ready && this.data !== undefined) {
-        DesktopCordisControl({
-          runtime: this.data.cordis, sessionId: this.sessionId, collapsed: this.sidebarCollapsed,
-          viewportWidth: this.workbenchWidth, viewportHeight: this.workbenchHeight,
-          requestedRestore: this.cordisRestore,
-          onRestoreConsumed: (id: number): void => {
-            if (this.cordisRestore?.id === id) { this.cordisRestore = undefined; }
-          },
-          onWeb: (session: string, location: DesktopCordisWebLocation): void => {
-            this.openWeb(false, 'cordis', session, undefined, undefined, location);
+    // 外层只承载 56vp 轨道底色与内边距（收起态 10 + 内容 36 + 10），内层内容整体做
+    // 淡出 / 淡入与轨道入场位移，所以 opacity 不会把侧栏底色一起淡掉，translate 也不会撑宽布局。
+    Column() {
+      Column({ space: 2 }) {
+        Row({ space: 8 }) {
+          if (!this.sidebarCollapsed) {
+            Image($r('app.media.logo_dark')).width(24).height(24).objectFit(ImageFit.Contain)
+            Text($r('app.string.app_name')).fontSize(16).fontWeight(FontWeight.Medium)
+              .fontColor($r('sys.color.font_primary')).layoutWeight(1)
           }
-        })
+          Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+            Image($r('app.media.sidebar_toggle')).width(16).height(16).fillColor($r('sys.color.font_secondary'))
+          }
+          .width(28).height(28).borderRadius(8).backgroundColor(Color.Transparent).focusOnTouch(false)
+          .accessibilityText(this.sidebarCollapsed ? $r('app.string.desktop_experiment_expand_sidebar') :
+            $r('app.string.desktop_experiment_collapse_sidebar'))
+          .onClick((): void => { this.toggleSidebar(); })
+        }
+        .width('100%').height(60).padding({ left: this.sidebarCollapsed ? 0 : 8 })
+        .justifyContent(this.sidebarCollapsed ? FlexAlign.Center : FlexAlign.Start)
+        this.SidebarNewSession()
+        Blank().height(this.sidebarCollapsed ? 8 : 2)
+        Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+          this.SidebarIconLabel($r('app.media.dsh_plugin_pinwheel_outline'), $r('app.string.desktop_experiment_plugins'))
+        }.key('desktopSidebarPluginLauncher').width('100%').height(this.sidebarCollapsed ? 36 : 32)
+          .borderRadius(this.sidebarCollapsed ? 12 : 8)
+          .margin({ bottom: this.sidebarCollapsed ? 10 : 0 })
+          .padding({ left: this.sidebarCollapsed ? 0 : 8, right: this.sidebarCollapsed ? 0 : 8 })
+          .align(this.sidebarCollapsed ? Alignment.Center : Alignment.Start)
+          .backgroundColor(this.panel === 'plugins' ? $r('app.color.workspace_selection') : Color.Transparent)
+          .accessibilityText($r('app.string.desktop_experiment_plugins')).accessibilitySelected(this.panel === 'plugins')
+          .enabled(!this.switching).focusOnTouch(false).onClick((): void => { this.openPlugins(); })
+        if (this.scheduleLauncherPinned) { this.SidebarScheduleLauncher() }
+        this.SidebarShortcut($r('sys.symbol.gearshape'), $r('app.string.desktop_workspace_settings'),
+          (): void => { this.openSettings(); }, false)
+        this.SidebarPanelMenu()
+        if (!this.sidebarCollapsed) {
+          this.WorkspaceTree()
+        } else {
+          this.WorkspaceSearchButton()
+          Blank()
+        }
+        if (this.ready && this.data !== undefined) {
+          DesktopCordisControl({
+            runtime: this.data.cordis, sessionId: this.sessionId, collapsed: this.sidebarCollapsed,
+            viewportWidth: this.workbenchWidth, viewportHeight: this.workbenchHeight,
+            requestedRestore: this.cordisRestore,
+            onRestoreConsumed: (id: number): void => {
+              if (this.cordisRestore?.id === id) { this.cordisRestore = undefined; }
+            },
+            onWeb: (session: string, location: DesktopCordisWebLocation): void => {
+              this.openWeb(false, 'cordis', session, undefined, undefined, location);
+            }
+          })
+        }
+        this.SidebarAccountMenu()
       }
-      this.SidebarAccountMenu()
+      .width('100%')
+      .height('100%')
+      .opacity(this.sidebarFading ? 0 : 1)
+      // 位移无条件挂上：展开态与稳定收起态都归 0，只有落布局点时在不可见状态下预置到 49，
+      // 下一帧再动画回 0；这样 49px 入场不会在宽度过渡里被提前吃掉。
+      .translate({ x: this.sidebarRailLift })
     }
     .width('100%')
     .height('100%')
@@ -10886,6 +10987,7 @@ struct DesktopWorkspace {
         const narrow: boolean = Number(area.width) > 0 && Number(area.width) < SIDEBAR_AUTO_COLLAPSE_WIDTH;
         if (narrow !== this.sidebarAutoCollapsed) {
           this.sidebarAutoCollapsed = narrow;
+          this.cancelSidebarAnimation();
           this.sidebarCollapsed = narrow ? true : this.sidebarManualCollapsed;
         }
         // 初始宽 0.45 ×（窗口 − 侧栏），对齐 columns.ts 的 RIGHTBAR_DEFAULT_RATIO；上限交给 clampDockWidth 的可用宽度。
