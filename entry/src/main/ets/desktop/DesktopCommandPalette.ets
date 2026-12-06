@@ -64,7 +64,7 @@ export struct DesktopCommandPalette {
             }
           }.width('100%')
         }.key('desktopPaletteChoice-' + index).layoutWeight(1).height(34)
-          .padding({ left: 7, right: 7 }).borderRadius(7).focusOnTouch(false)
+          .padding({ left: 7, right: 7 }).borderRadius(8).focusOnTouch(false)
           .onClick((): void => { this.onPick(row.id); })
         if (row.drill === true) {
           Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
@@ -73,7 +73,7 @@ export struct DesktopCommandPalette {
           }.key('desktopReferenceDrill-' + index).width(28).height(28).padding(0).focusOnTouch(false)
             .accessibilityText($r('app.string.desktop_palette_open_folder', row.title)).onClick((): void => { this.onDrill(row.id); })
         }
-      }.width('100%').borderRadius(7)
+      }.width('100%').borderRadius(8)
         .backgroundColor(this.highlight === index ? $r('app.color.workspace_selection') : Color.Transparent)
     }.width('100%')
   }
@@ -182,7 +182,7 @@ export struct DesktopCommandPalette {
                       }
                     }.width('100%')
                   }.key('desktopSlashOption-' + row.id).width('100%').height(row.detail || row.userOnly ? 41 : 34)
-                  .padding({ left: 7, right: 7 }).borderRadius(7)
+                  .padding({ left: 7, right: 7 }).borderRadius(8)
                   .backgroundColor(this.highlight === index ? $r('app.color.workspace_selection') : Color.Transparent)
                   .onClick((): void => { this.onPick(row.id); })
                 }.width('100%')
