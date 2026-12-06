@@ -176,3 +176,5 @@ JD/**/*-evidence/
 /docs/19[0-9]-*.md
 /docs/2[0-9][0-9]-*.md
 /docs/HarmonyOS生态能力接入/
+tools/qa-identity/backup/
+tools/qa-identity/qa-signing.json
