@@ -253,7 +253,12 @@ export struct DesktopDockChatPane {
 
   build() {
     Column() {
-      if (this.snapshot !== undefined && this.target !== undefined) {
+      /*
+       * 隐藏的聊天标签不建转写树：WebUI 的右坞同样按 `active` 卸载（SidebarRight.tsx:193-195/371），
+       * 原生此前 `visibility` 藏着但仍整棵构建 ⇒ N 个标签 = N 棵转写树。
+       * `shown` 是 @Prop + @Watch('syncVisibility')，切标签会立刻重建/拆除。
+       */
+      if (this.shown && this.snapshot !== undefined && this.target !== undefined) {
         DesktopConversationPane({ host: this.data?.actions, cordis: this.data?.cordis, replyMedia: this.replyMedia,
           developerTools: this.developerTools,
           snapshot: this.snapshot, embedded: true, sessionTitleActions: this.sessionTitleActions,

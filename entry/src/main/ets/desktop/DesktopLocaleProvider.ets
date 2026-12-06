@@ -10,8 +10,8 @@ import { DESKTOP_LOCALE_PROVIDER_READ, DESKTOP_LOCALE_PROVIDER_SCRIPT } from './
 const DOMAIN: number = 0xD5D1;
 const TAG: string = 'DshLocaleProvider';
 const PROBE_SIZE: number = 1;
-/** 就绪文档上的采样周期：语言目录变化少，1.2s 足够跟手，又不会把渲染进程压满。 */
-const POLL_MS: number = 1200;
+/** 就绪文档上的采样周期：语言目录只在宿主重载时变，5s 足够跟手，比 1.2s 少 4/5 次跨进程读。 */
+const POLL_MS: number = 5000;
 /** 连续读不到目录后的退避周期（插件还没挂上 / 快照形状不认时用）。 */
 const IDLE_MS: number = 5000;
 /** 连续多少次非 live 读数后切到退避周期。 */

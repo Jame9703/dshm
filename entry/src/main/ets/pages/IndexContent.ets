@@ -1973,8 +1973,19 @@ export struct IndexContent {
   // ───────────────────── 形态判定（D3 §2.2） ─────────────────────
 
   private watchWindowSize(): void {
+    /*
+     * 防在飞竞态：`onPageShow` 与形态变化都可能重复调用，`getLastWindow` 是异步的，
+     * 两次进入会在同一窗口上挂两条 listener（旧 listener 又被后一次覆盖，`off` 就摘不干净）。
+     * 已有监听直接返回；`then` 里再判一次，防止页在 await 期间被销毁。
+     */
+    if (this.widthListener !== undefined) {
+      return;
+    }
     try {
       window.getLastWindow(getContext(this)).then((win: window.Window) => {
+        if (this.widthListener !== undefined) {
+          return;
+        }
         const rect = win.getWindowProperties().windowRect;
         this.applySize(px2vp(rect.width), px2vp(rect.height));
         const listener = (size: window.Size) => {

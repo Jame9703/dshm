@@ -5505,6 +5505,14 @@ struct WebApp {
           const v: Uint8Array = new Uint8Array(buf);
           const cp: Uint8Array = new Uint8Array(v.length);
           cp.set(v);
+          /*
+           * 缓冲封顶 1.92 MB ≈ 60s @ 16k/16bit（WebUI 只留快照状态，不无限攒 PCM）。
+           * 超限后**只停止入库**、不中断采集：用户仍按原入口停止，拿到的是一段被截断的音频；
+           * 若在这里 cancel/取走，会把正在进行的识别流程打断成空结果。
+           */
+          if (natBytes >= 1920000) {
+            return;
+          }
           natChunks.push(cp);
           natBytes += cp.length;
           /*
