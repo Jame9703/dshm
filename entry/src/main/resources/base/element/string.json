@@ -8963,6 +8963,30 @@
     {
       "name": "desktop_schedule_time_second",
       "value": "秒"
+    },
+    {
+      "name": "desktop_schedule_target_session_hint",
+      "value": "首次运行时创建，之后沿用这个会话"
+    },
+    {
+      "name": "desktop_schedule_target_new_hint",
+      "value": "每次运行都创建独立会话"
+    },
+    {
+      "name": "desktop_schedule_session_pick",
+      "value": "选择会话"
+    },
+    {
+      "name": "desktop_schedule_workspace_pick",
+      "value": "选择工作区"
+    },
+    {
+      "name": "desktop_schedule_workspace_ungrouped",
+      "value": "未分组"
+    },
+    {
+      "name": "desktop_schedule_preset_pick",
+      "value": "选择 Agent 预设"
     }
   ]
 }

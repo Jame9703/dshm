@@ -8963,6 +8963,30 @@
     {
       "name": "desktop_schedule_time_second",
       "value": "Second"
+    },
+    {
+      "name": "desktop_schedule_target_session_hint",
+      "value": "Created on the first run, then reused"
+    },
+    {
+      "name": "desktop_schedule_target_new_hint",
+      "value": "A fresh session on every run"
+    },
+    {
+      "name": "desktop_schedule_session_pick",
+      "value": "Choose a session"
+    },
+    {
+      "name": "desktop_schedule_workspace_pick",
+      "value": "Choose a workspace"
+    },
+    {
+      "name": "desktop_schedule_workspace_ungrouped",
+      "value": "Ungrouped"
+    },
+    {
+      "name": "desktop_schedule_preset_pick",
+      "value": "Choose an agent preset"
     }
   ]
 }

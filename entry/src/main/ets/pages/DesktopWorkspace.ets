@@ -93,6 +93,8 @@ import { DesktopMenuRow } from '../desktop/DesktopMenuList';
 import type { DesktopMenuEntry } from '../desktop/DesktopMenuList';
 import lazy { DesktopPluginsPane } from '../desktop/DesktopPluginsPane';
 import lazy { DesktopSchedulePane } from '../desktop/DesktopSchedulePane';
+import type { DesktopScheduleTargetSessionChoice, DesktopScheduleTargetWorkspaceChoice }
+  from '../desktop/DesktopSchedulePane';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { followSessionAddress, followSubagentAddress, projectSessionPage, sessionListStoredTitle, SessionHub, Speaker } from 'appstate';
 import type { ModelSelection, QueueActionBody, SessionListItem } from 'appstate';
@@ -11045,6 +11047,40 @@ struct DesktopWorkspace {
     .width('100%').height('100%').padding({ left: 26, right: 26 }).justifyContent(FlexAlign.Center)
   }
 
+  /**
+   * 「定时任务 → 执行位置 → 会话」的候选。侧栏的分组（this.groups）就是现成的会话来源：
+   * 只取非空、未归档的会话（空会话还没落库，选它只是占位）。DesktopSchedulePane 用标题做
+   * 触发器，找不到时回落到它的「选择会话」文案。
+   */
+  private scheduleTargetSessions(): DesktopScheduleTargetSessionChoice[] {
+    const choices: DesktopScheduleTargetSessionChoice[] = [];
+    this.groups.forEach((group: DesktopWorkspaceGroup): void => {
+      group.sessions.forEach((session: SessionListItem): void => {
+        if (session.blank || this.archivedIds.has(session.id)) { return; }
+        const row: DesktopScheduleTargetSessionChoice = {
+          id: session.id,
+          title: session.title || $r('app.string.desktop_experiment_unnamed')
+        };
+        choices.push(row);
+      });
+    });
+    return choices;
+  }
+
+  /**
+   * 「定时任务 → 新建 → 工作区」的候选：同一份分组表，跳过 id/path 为空的「未分组」组
+   * （WebUI 的 workspaceItems 也只列注册工作区，DesktopSchedulePane 自己补禁用的未分组末项）。
+   */
+  private scheduleTargetWorkspaces(): DesktopScheduleTargetWorkspaceChoice[] {
+    const choices: DesktopScheduleTargetWorkspaceChoice[] = [];
+    this.groups.forEach((group: DesktopWorkspaceGroup): void => {
+      if (group.id.length === 0 || group.path.length === 0) { return; }
+      const row: DesktopScheduleTargetWorkspaceChoice = { id: group.id, title: group.title, path: group.path };
+      choices.push(row);
+    });
+    return choices;
+  }
+
   @Builder
   private WorkbenchContent() {
       Stack({ alignContent: Alignment.Bottom }) {
@@ -11077,6 +11113,11 @@ struct DesktopWorkspace {
                   sessionId: this.sessionId,
                   workspacePath: this.data.workspacePath(this.workspaceId),
                   draftBusy: this.creating,
+                  // 执行位置的两个菜单来源：侧栏分组里的会话与工作区（见 scheduleTargetSessions/
+                  // scheduleTargetWorkspaces）。预设名单本页不持有，targetPresets 走组件默认空表，
+                  // 组件据此回退成原来的 preset 输入框。
+                  targetSessions: this.scheduleTargetSessions(),
+                  targetWorkspaces: this.scheduleTargetWorkspaces(),
                   requestedLocation: this.scheduleRestore,
                   onRouteChange: (location: DesktopScheduleLocation): void => {
                     this.rememberedSchedule = location;
