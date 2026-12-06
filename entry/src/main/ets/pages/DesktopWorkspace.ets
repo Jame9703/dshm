@@ -212,9 +212,9 @@ const TAG: string = 'DshDesktopWorkspace';
 const DOCK_HANDLE_WIDTH: number = 7;
 // WebUI 收起后的图标轨道是 56px：24px 图标列 + 两侧 16px 内边距（ui-layout 的 columns.ts SIDEBAR_COLLAPSED）。
 const SIDEBAR_COLLAPSED_WIDTH: number = 56;
-// 右侧坞最窄 300px、会话区至少留 400px：ui-layout 的 columns.ts 里 RIGHTBAR_MIN / CENTER_MIN。
+// 右侧坞最窄 300px、最多占窗口 70%：ui-layout 的 columns.ts 里 RIGHTBAR_MIN / RIGHTBAR_MAX_RATIO。
 const DOCK_MIN_WIDTH: number = 300;
-const CENTER_MIN_WIDTH: number = 400;
+const DOCK_MAX_WIDTH_RATIO: number = 0.7;
 const DOCK_SPLIT_MIN_WIDTH: number = 540;
 const DOCK_TAB_TITLE_HEIGHT: number = 28;
 const DOCK_TAB_TITLE_MAX_WIDTH: number = 126;
@@ -6452,7 +6452,18 @@ struct DesktopWorkspace {
   }
 
   private dockAvailableWidth(): number {
-    return this.workbenchWidth - (this.sidebarCollapsed ? SIDEBAR_COLLAPSED_WIDTH : this.sidebarWidth) - CENTER_MIN_WIDTH - DOCK_HANDLE_WIDTH;
+    return this.workbenchWidth - (this.sidebarCollapsed ? SIDEBAR_COLLAPSED_WIDTH : this.sidebarWidth) - DOCK_HANDLE_WIDTH;
+  }
+
+  /** 坞自身的最小宽度：一个窗格 300、两窗格 540（拆分后每格不薄于 270）。 */
+  private dockMinimumWidth(): number {
+    return this.rightDock.panes.length === 1 ? DOCK_MIN_WIDTH : DOCK_SPLIT_MIN_WIDTH;
+  }
+
+  /** 坞最宽取「可用轨道」和「窗口 70%」的较小值，对齐 columns.ts 的 RIGHTBAR_MAX_RATIO。 */
+  private dockMaxWidth(): number {
+    const minimum = this.dockMinimumWidth();
+    return Math.max(minimum, Math.min(this.dockAvailableWidth(), this.workbenchWidth * DOCK_MAX_WIDTH_RATIO));
   }
 
   /** 右侧坞是否该出现在会话区右侧。panes 可能为空（布局刚重建），此时不能直接取 panes[0]。 */
@@ -6467,8 +6478,7 @@ struct DesktopWorkspace {
   }
 
   private clampDockWidth(width: number): number {
-    const minimum = this.rightDock.panes.length === 1 ? DOCK_MIN_WIDTH : DOCK_SPLIT_MIN_WIDTH;
-    return Math.min(Math.max(minimum, width), Math.max(minimum, this.dockAvailableWidth()));
+    return Math.min(Math.max(this.dockMinimumWidth(), width), this.dockMaxWidth());
   }
 
   private dockPaneWeight(index: number): number {
@@ -6481,8 +6491,9 @@ struct DesktopWorkspace {
   }
 
   private dockAutoFullscreen(): boolean {
-    const minimum = this.rightDock.panes.length === 1 ? DOCK_MIN_WIDTH : DOCK_SPLIT_MIN_WIDTH;
-    return this.dockAvailableWidth() < minimum;
+    // WebUI 在可用宽度不足 RIGHTBAR_MIN 时干脆不给右侧栏留轨道；原生没有「不占轨道」这一档，
+    // 改成整坞全屏，至少内容还能用。
+    return this.dockAvailableWidth() < this.dockMinimumWidth();
   }
 
   private startDockResize(split: boolean): void {
