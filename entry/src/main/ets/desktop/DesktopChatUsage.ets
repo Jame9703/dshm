@@ -445,7 +445,9 @@ export struct DesktopChatUsageDock {
   }
 
   private dockMaxWidth(): number {
-    return Math.max(48, Math.min(320, this.availableWidth / 2 - 16));
+    // 两枚胶囊并排时各占一半；半宽若按「可用宽度的一半再减 16」算就会把「缓存命中」这类
+    // 较长的标签挤成省略号（WebUI 是整行纯文本，不会截断），所以这里只给整行留出边距。
+    return Math.max(48, Math.min(320, this.availableWidth - 16));
   }
 
   private pillMaxWidth(): number {
