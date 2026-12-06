@@ -7539,6 +7539,986 @@
     {
       "name": "conversation_trajectory_empty_hint",
       "value": "The time distribution appears here once the assistant starts working"
+    },
+    {
+      "name": "core_phase_unwired",
+      "value": "Runtime not wired"
+    },
+    {
+      "name": "core_phase_empty",
+      "value": "No core installed"
+    },
+    {
+      "name": "core_phase_idle",
+      "value": "Not started"
+    },
+    {
+      "name": "core_phase_extracting",
+      "value": "Extracting"
+    },
+    {
+      "name": "core_phase_starting",
+      "value": "Starting"
+    },
+    {
+      "name": "core_phase_ready",
+      "value": "Ready"
+    },
+    {
+      "name": "core_phase_degraded",
+      "value": "Degraded"
+    },
+    {
+      "name": "core_phase_failed",
+      "value": "Failed to start"
+    },
+    {
+      "name": "core_badge_current",
+      "value": "Current"
+    },
+    {
+      "name": "core_badge_previous",
+      "value": "Previous"
+    },
+    {
+      "name": "core_badge_installed",
+      "value": "Installed"
+    },
+    {
+      "name": "core_version_already_current",
+      "value": "Already the current version"
+    },
+    {
+      "name": "core_reason_busy",
+      "value": "In progress"
+    },
+    {
+      "name": "core_action_start",
+      "value": "Start core"
+    },
+    {
+      "name": "core_action_restart",
+      "value": "Restart core"
+    },
+    {
+      "name": "core_action_stop",
+      "value": "Stop core"
+    },
+    {
+      "name": "core_action_rollback",
+      "value": "Roll back to previous version"
+    },
+    {
+      "name": "core_action_install_bundled",
+      "value": "Install bundled core"
+    },
+    {
+      "name": "core_action_import",
+      "value": "Import core package"
+    },
+    {
+      "name": "core_action_diagnose",
+      "value": "Export diagnostics"
+    },
+    {
+      "name": "core_reason_unwired",
+      "value": "The runtime carrier is not wired yet, so the core cannot start (see the runtime facts on this page)"
+    },
+    {
+      "name": "core_reason_no_core",
+      "value": "No core version is installed yet"
+    },
+    {
+      "name": "core_reason_no_previous",
+      "value": "No previous version is available to roll back to"
+    },
+    {
+      "name": "core_plugin_badge_installable",
+      "value": "Installable"
+    },
+    {
+      "name": "core_plugin_badge_native",
+      "value": "Requires app release"
+    },
+    {
+      "name": "core_plugin_badge_unknown",
+      "value": "Unconfirmed"
+    },
+    {
+      "name": "core_plugin_reason_native",
+      "value": "Contains native modules (.node). HarmonyOS only loads native libraries that are packaged and signed with the HAP, so they cannot be installed at runtime — they must ship with an app release."
+    },
+    {
+      "name": "core_plugin_reason_unknown",
+      "value": "Cannot tell whether this plugin depends on native modules. The on-device manifest is resolved from the dependency closure at package time and written into the core tree, so seeing “Unconfirmed” here means this core package carries no manifest (an older package), or this plugin's package cannot be resolved in the tree."
+    },
+    {
+      "name": "core_fact_unprobed",
+      "value": "Not probed"
+    },
+    {
+      "name": "core_empty_title",
+      "value": "On-device core is not wired yet"
+    },
+    {
+      "name": "core_empty_detail",
+      "value": "The app already has the core-management skeleton (version store, activation transactions, on-device profile), but the runtime carrier is not wired yet, so the Host cannot be started on the device."
+    },
+    {
+      "name": "core_fact_node_runtime",
+      "value": "Node runtime"
+    },
+    {
+      "name": "core_fact_node_runtime_hint",
+      "value": "Once the runtime carrier is wired, the actual version appears here (requires ≥ 22.17.0)"
+    },
+    {
+      "name": "core_fact_zstd",
+      "value": "zlib zstd support"
+    },
+    {
+      "name": "core_fact_zstd_hint",
+      "value": "Session persistence relies on zstd from node:zlib; it is detected automatically once wired"
+    },
+    {
+      "name": "core_fact_jit",
+      "value": "JIT status"
+    },
+    {
+      "name": "core_fact_jit_hint",
+      "value": "This project always runs jitless and requests no special permissions"
+    },
+    {
+      "name": "core_fact_native",
+      "value": "Native module loading"
+    },
+    {
+      "name": "core_fact_native_hint",
+      "value": "Load results for the three HarmonyOS ports: koffi / node-pty / sharp"
+    },
+    {
+      "name": "core_fact_listen",
+      "value": "Listen address"
+    },
+    {
+      "name": "core_fact_listen_hint",
+      "value": "Once the core is up it should listen only on 127.0.0.1"
+    },
+    {
+      "name": "core_sessions_empty_unwired_title",
+      "value": "Local core is not wired yet"
+    },
+    {
+      "name": "core_sessions_empty_unwired_hint",
+      "value": "The runtime carrier is not connected yet, so sessions are unavailable. Open the Core page to see the real runtime and version state."
+    },
+    {
+      "name": "core_sessions_empty_empty_title",
+      "value": "No core installed yet"
+    },
+    {
+      "name": "core_sessions_empty_empty_hint",
+      "value": "The core ships with the app and is unpacked automatically on first launch. You can also import a core package on the Core page."
+    },
+    {
+      "name": "core_sessions_empty_extracting_title",
+      "value": "Unpacking the core"
+    },
+    {
+      "name": "core_sessions_empty_extracting_hint",
+      "value": "The first launch needs a one-time unpack (about 63 MB of archives / 25,000 files); sessions appear here when it finishes."
+    },
+    {
+      "name": "core_sessions_empty_starting_title",
+      "value": "Starting the local core"
+    },
+    {
+      "name": "core_sessions_empty_starting_hint",
+      "value": "Once the core is up it connects to the local loopback address automatically; no address has to be entered by hand."
+    },
+    {
+      "name": "core_sessions_empty_failed_title",
+      "value": "Local core failed to start"
+    },
+    {
+      "name": "core_sessions_empty_failed_hint",
+      "value": "Open the Core page for the runtime facts and the failure reason; it gives actionable advice instead of just “it failed”."
+    },
+    {
+      "name": "core_sessions_empty_idle_title",
+      "value": "No sessions yet"
+    },
+    {
+      "name": "core_sessions_empty_idle_hint",
+      "value": "Sessions created on the local core appear here automatically."
+    },
+    {
+      "name": "core_fact_plugin_inventory",
+      "value": "Plugin inventory"
+    },
+    {
+      "name": "core_plugin_inventory_value",
+      "value": "%s rows · pure JS %s · native-dependent %s"
+    },
+    {
+      "name": "core_plugin_inventory_value_disabled",
+      "value": "%s rows · pure JS %s · native-dependent %s · disabled by default %s"
+    },
+    {
+      "name": "core_plugin_inventory_hint",
+      "value": "From core %s; %s packages contain native modules. “Native-dependent” plugins are bound by the signing policy and can only ship with an app release."
+    },
+    {
+      "name": "preset_note_empty",
+      "value": "The host reported no available presets."
+    },
+    {
+      "name": "settings_action_cards_enabled",
+      "value": "Personalized recommendations"
+    },
+    {
+      "name": "settings_editor_hint_number",
+      "value": "Enter a number"
+    },
+    {
+      "name": "settings_editor_hint_range",
+      "value": "Range"
+    },
+    {
+      "name": "settings_editor_hint_step",
+      "value": "Must use a step of"
+    },
+    {
+      "name": "settings_editor_hint_text",
+      "value": "Enter text"
+    },
+    {
+      "name": "settings_editor_placeholder_current",
+      "value": "Current: %s"
+    },
+    {
+      "name": "settings_editor_placeholder_empty",
+      "value": "Not set"
+    },
+    {
+      "name": "settings_hint_credential_ref",
+      "value": "Credential reference (not plaintext; managed on the Credentials page)"
+    },
+    {
+      "name": "settings_hint_host_key",
+      "value": "Host setting"
+    },
+    {
+      "name": "settings_hint_pattern",
+      "value": "Must match"
+    },
+    {
+      "name": "settings_hint_range",
+      "value": "Range"
+    },
+    {
+      "name": "settings_hint_required",
+      "value": "Required"
+    },
+    {
+      "name": "settings_hint_sentence_sep",
+      "value": "; "
+    },
+    {
+      "name": "settings_hint_step",
+      "value": "Step"
+    },
+    {
+      "name": "settings_hint_unlimited",
+      "value": "unlimited"
+    },
+    {
+      "name": "settings_hint_write_merge",
+      "value": "Writes merge key by key (keys you omit are kept)"
+    },
+    {
+      "name": "settings_hint_write_replace",
+      "value": "Writes replace the whole value (elements you omit are removed)"
+    },
+    {
+      "name": "settings_plugin_summary",
+      "value": "%d entries · %d enabled · %d running"
+    },
+    {
+      "name": "settings_recommendation_hint",
+      "value": "Shows recommendation cards below answers based on your personalized DSH needs"
+    },
+    {
+      "name": "settings_struct_value_summary",
+      "value": "%s · %s chars"
+    },
+    {
+      "name": "index_panel_cloud_sync",
+      "value": "Cloud sync"
+    },
+    {
+      "name": "index_panel_account_balance",
+      "value": "Account & balance"
+    },
+    {
+      "name": "index_panel_remote_connection",
+      "value": "Remote connection"
+    },
+    {
+      "name": "index_theme_system",
+      "value": "System"
+    },
+    {
+      "name": "index_theme_light",
+      "value": "Light"
+    },
+    {
+      "name": "index_theme_dark",
+      "value": "Dark"
+    },
+    {
+      "name": "index_theme_mode",
+      "value": "Theme mode"
+    },
+    {
+      "name": "index_theme_hint",
+      "value": "Local preference: overrides system light/dark, applies to this device only (not a Host setting)"
+    },
+    {
+      "name": "index_theme_hint_apply_failed",
+      "value": "Local preference: overrides system light/dark. **Last apply failed** (rejected by the system or unsupported in the current window mode)"
+    },
+    {
+      "name": "index_local_preferences",
+      "value": "Local preferences"
+    },
+    {
+      "name": "index_theme_switched_not_saved",
+      "value": "Theme switched, but **could not be saved**: the next launch will revert to the previous value."
+    },
+    {
+      "name": "index_theme_saved_not_applied",
+      "value": "Theme saved, but **this apply failed** (rejected by the system or unsupported in the current window mode)."
+    },
+    {
+      "name": "index_theme_saved_applied",
+      "value": "Theme mode saved and applied now."
+    },
+    {
+      "name": "index_tree_empty_title",
+      "value": "No files in this workspace"
+    },
+    {
+      "name": "index_tree_empty_hint_default",
+      "value": "Select a workspace to browse its files"
+    },
+    {
+      "name": "index_tree_empty_no_session_title",
+      "value": "No sessions in this workspace yet"
+    },
+    {
+      "name": "index_tree_empty_no_session_hint",
+      "value": "File browsing is session-scoped (workspaceFileScopeId = session id); create a session in this directory first."
+    },
+    {
+      "name": "index_tree_empty_no_files_title",
+      "value": "No files in this directory"
+    },
+    {
+      "name": "index_tree_empty_no_files_hint",
+      "value": "The directory is empty, or the Host refused to list it (see Connection diagnostics)."
+    },
+    {
+      "name": "index_stats_counts",
+      "value": "%s turns · %s steps"
+    },
+    {
+      "name": "index_stats_cache_hit",
+      "value": "Cache hit %s%%"
+    },
+    {
+      "name": "index_stats_preset",
+      "value": "Preset %s"
+    },
+    {
+      "name": "index_picker_substituted",
+      "value": "%s\n(Using: %s)"
+    },
+    {
+      "name": "index_diag_table_stats",
+      "value": "%s endpoints / %s streaming / %s capabilities"
+    },
+    {
+      "name": "index_diag_report_title",
+      "value": "# %s diagnostics report (%s)"
+    },
+    {
+      "name": "index_diag_report_host",
+      "value": "Host: %s"
+    },
+    {
+      "name": "index_diag_report_unconfigured",
+      "value": "Not configured"
+    },
+    {
+      "name": "index_diag_report_phase",
+      "value": "Phase: %s · connected=%s"
+    },
+    {
+      "name": "index_diag_report_passed",
+      "value": "Passed"
+    },
+    {
+      "name": "index_diag_report_failed",
+      "value": "Failed"
+    },
+    {
+      "name": "index_diag_report_entry",
+      "value": "%s  %s: %s"
+    },
+    {
+      "name": "index_diag_report_advice",
+      "value": "      Advice: %s"
+    },
+    {
+      "name": "index_diag_report_version",
+      "value": "Version verdict: %s — %s"
+    },
+    {
+      "name": "index_diag_report_surface",
+      "value": "Endpoint surface: %s"
+    },
+    {
+      "name": "index_diag_report_trace",
+      "value": "## Protocol bypass log"
+    },
+    {
+      "name": "index_diag_copy_done",
+      "value": "Diagnostics report copied to clipboard (credentials and message contents removed)."
+    },
+    {
+      "name": "index_diag_copy_failed",
+      "value": "Copy failed: clipboard unavailable."
+    },
+    {
+      "name": "index_diag_modality_name",
+      "value": "Input modality (keyboard & mouse / pointer)"
+    },
+    {
+      "name": "index_diag_modality_flags",
+      "value": "keyboard=%s pointer=%s"
+    },
+    {
+      "name": "index_yes",
+      "value": "Yes"
+    },
+    {
+      "name": "index_no",
+      "value": "No"
+    },
+    {
+      "name": "index_diag_modality_no_enum",
+      "value": "Input device enumeration unavailable; falling back to device form factor. Hover and right-click may not work when a mouse is attached to a phone or a stylus is used on a tablet"
+    },
+    {
+      "name": "index_diag_modality_enumerated",
+      "value": "Facts come from system enumeration; plugging or unplugging a mouse/keyboard re-enumerates automatically"
+    },
+    {
+      "name": "index_attach_detail_width_not_saved",
+      "value": "The detail panel width could not be remembered; the next open will use the default width."
+    },
+    {
+      "name": "index_attach_offline_files",
+      "value": "Currently offline: cannot read or upload Host-side files."
+    },
+    {
+      "name": "index_attach_reading_file",
+      "value": "Reading and uploading \"%s\"…"
+    },
+    {
+      "name": "index_attach_feed_failed",
+      "value": "Failed to feed \"%s\": %s"
+    },
+    {
+      "name": "index_attach_uploading",
+      "value": "Uploading attachment…"
+    },
+    {
+      "name": "index_attach_add_failed",
+      "value": "Failed to add attachment \"%s\": %s"
+    },
+    {
+      "name": "index_plan_toggle_failed",
+      "value": "Failed to toggle plan mode: %s"
+    },
+    {
+      "name": "index_quote_empty",
+      "value": "This message has no body to quote."
+    },
+    {
+      "name": "index_resend_empty",
+      "value": "This message has no body to resend."
+    },
+    {
+      "name": "index_resent",
+      "value": "Resent."
+    },
+    {
+      "name": "index_resend_failed",
+      "value": "Resend failed: the message was not sent (connection or session unavailable)."
+    },
+    {
+      "name": "index_resend_failed_reason",
+      "value": "Resend failed: %s"
+    },
+    {
+      "name": "index_search_needs_session",
+      "value": "In-session search requires an open session first."
+    },
+    {
+      "name": "index_toggle_nav_unavailable",
+      "value": "Sidebar visibility is currently determined by window width (yield chain); manual collapse is not implemented yet."
+    },
+    {
+      "name": "index_copy_code_block_unavailable",
+      "value": "\"Copy selected code block\" requires a selection inside a message; not implemented yet."
+    },
+    {
+      "name": "index_prev_next_unavailable",
+      "value": "\"Previous / next message\" navigation is not implemented yet."
+    },
+    {
+      "name": "index_setting_writing",
+      "value": "Writing %s…"
+    },
+    {
+      "name": "index_local_setting_no_write_path",
+      "value": "Local preference \"%s\" has no write path yet (the option is selected but has not taken effect)."
+    },
+    {
+      "name": "index_folder_picker_error",
+      "value": "Folder picker error: %s"
+    },
+    {
+      "name": "index_workspace_setting_progress",
+      "value": "Setting %s as the workspace…"
+    },
+    {
+      "name": "index_workspace_started_here",
+      "value": "Work started here: %s"
+    },
+    {
+      "name": "index_folder_pick_failed",
+      "value": "Folder selection failed: %s"
+    },
+    {
+      "name": "index_credential_clearing",
+      "value": "Clearing %s…"
+    },
+    {
+      "name": "index_piai_provider_missing",
+      "value": "Provider \"%s\" is no longer in the Host settings (it may have just been deleted). Refreshed; please try again."
+    },
+    {
+      "name": "index_piai_adding",
+      "value": "Adding provider…"
+    },
+    {
+      "name": "index_piai_saving",
+      "value": "Saving…"
+    },
+    {
+      "name": "index_piai_original_lost",
+      "value": "The original value is gone; this save was abandoned (please reopen)."
+    },
+    {
+      "name": "index_piai_write_no_effect",
+      "value": "The write did not take effect."
+    },
+    {
+      "name": "index_piai_profile_saved_key_failed",
+      "value": "Provider saved, but the key was not written: %s"
+    },
+    {
+      "name": "index_piai_provider_added",
+      "value": "Provider \"%s\" added. %s"
+    },
+    {
+      "name": "index_piai_provider_saved",
+      "value": "Provider \"%s\" saved. %s"
+    },
+    {
+      "name": "index_piai_key_written",
+      "value": "Key written."
+    },
+    {
+      "name": "index_piai_key_not_configured",
+      "value": "No key configured yet."
+    },
+    {
+      "name": "index_piai_deleting",
+      "value": "Deleting provider \"%s\"…"
+    },
+    {
+      "name": "index_piai_provider_deleted",
+      "value": "Provider \"%s\" deleted."
+    },
+    {
+      "name": "index_piai_key_ref_kept",
+      "value": "Its credential reference %s is kept (it may be used elsewhere); you can clear it separately under \"Credentials\"."
+    },
+    {
+      "name": "index_struct_draft_restored",
+      "value": "Restored to the current value on the Host (not yet written back)."
+    },
+    {
+      "name": "index_setting_restoring_default",
+      "value": "Restoring the default for %s…"
+    },
+    {
+      "name": "index_auto_reconnecting",
+      "value": "Reconnecting to %s automatically…"
+    },
+    {
+      "name": "index_auto_reconnected",
+      "value": "Reconnected to %s automatically; %s sessions received"
+    },
+    {
+      "name": "index_auto_reconnect_failed_check",
+      "value": "Automatic reconnect failed. Check whether the Host is still running."
+    },
+    {
+      "name": "index_auto_reconnect_failed_token",
+      "value": "Automatic reconnect failed. If the Host restarted, its token has been regenerated; paste the launch link again."
+    },
+    {
+      "name": "index_remembered_token_unreadable",
+      "value": "Remembered Host %s, but this access token could not be read (usually caused by a device lock state or a storage policy change). The token was not deleted; unlocking the device and restarting the app usually recovers it, or you can paste the launch link again to overwrite it."
+    },
+    {
+      "name": "index_remembered_token_absent",
+      "value": "Remembered Host %s, but no access token is available. Get the launch link with its token from the Host again and paste it below."
+    },
+    {
+      "name": "index_core_repo_dir",
+      "value": "Core tree directory: %s"
+    },
+    {
+      "name": "index_core_repo_dir_failed",
+      "value": "Failed to read the core tree directory (see hilog)"
+    },
+    {
+      "name": "index_core_fact_node_runtime",
+      "value": "Node runtime"
+    },
+    {
+      "name": "index_core_fact_node_runtime_hint",
+      "value": "Shows the actual version once the runtime carrier is wired (requires ≥ 22.17.0)"
+    },
+    {
+      "name": "index_core_fact_zstd",
+      "value": "zlib zstd support"
+    },
+    {
+      "name": "index_core_fact_zstd_hint",
+      "value": "Session persistence relies on node:zlib zstd; detected automatically once wired"
+    },
+    {
+      "name": "index_core_value_available",
+      "value": "Available"
+    },
+    {
+      "name": "index_core_value_unavailable",
+      "value": "Unavailable"
+    },
+    {
+      "name": "index_core_fact_zstd_missing",
+      "value": "Without zstd, session persistence is unavailable"
+    },
+    {
+      "name": "index_core_fact_jit",
+      "value": "JIT status"
+    },
+    {
+      "name": "index_core_fact_jit_hint",
+      "value": "This project always runs jitless and requests no special permissions"
+    },
+    {
+      "name": "index_core_value_disabled",
+      "value": "Disabled"
+    },
+    {
+      "name": "index_core_value_enabled",
+      "value": "Enabled"
+    },
+    {
+      "name": "index_core_fact_jit_required",
+      "value": "This project requires jitless: no special permissions are requested so the app can be published smoothly (D6 §4.4)"
+    },
+    {
+      "name": "index_core_fact_listen",
+      "value": "Listen address"
+    },
+    {
+      "name": "index_core_fact_listen_loopback",
+      "value": "The on-device core should only listen on the loopback address"
+    },
+    {
+      "name": "index_core_fact_listen_hint",
+      "value": "Once the core is up, it should only listen on 127.0.0.1"
+    },
+    {
+      "name": "index_core_fact_repo",
+      "value": "Core repository"
+    },
+    {
+      "name": "index_core_fact_repo_installed",
+      "value": "%s versions installed"
+    },
+    {
+      "name": "index_core_fact_repo_empty",
+      "value": "Empty"
+    },
+    {
+      "name": "index_core_fact_native",
+      "value": "Native module loading"
+    },
+    {
+      "name": "index_core_fact_native_hint",
+      "value": "Load results for the three HarmonyOS ports: koffi / node-pty / sharp"
+    },
+    {
+      "name": "index_core_native_reason_missing",
+      "value": "Reason not recorded"
+    },
+    {
+      "name": "index_core_native_missing_item",
+      "value": "%s: %s"
+    },
+    {
+      "name": "index_core_native_loaded",
+      "value": "%s/%s loaded"
+    },
+    {
+      "name": "index_core_native_loaded_missing",
+      "value": "%s/%s loaded · missing %s"
+    },
+    {
+      "name": "index_core_native_missing_hint",
+      "value": "Not loaded: %s"
+    },
+    {
+      "name": "index_core_extracting_title",
+      "value": "Extracting the bundled core (only needed on first launch)"
+    },
+    {
+      "name": "index_core_unwired_detail",
+      "value": "Version repository and runtime facts are visible now; once the carrier is wired, you can start the Host here."
+    },
+    {
+      "name": "index_core_install_progress",
+      "value": "Installing the bundled core: extracting about 25,000 files, please do not exit the app…"
+    },
+    {
+      "name": "index_core_install_failed",
+      "value": "Failed to install the bundled core: %s"
+    },
+    {
+      "name": "index_core_import_not_wired",
+      "value": "\"Import core package\" is not wired yet: it needs a file picker, container validation, and signature checks (see the container contract in hostcore/README.md). Importing now cannot guarantee a usable package."
+    },
+    {
+      "name": "index_core_diagnose_not_wired",
+      "value": "\"Export diagnostics\" is not wired yet: once the runtime is connected, this will export runtime facts and core status."
+    },
+    {
+      "name": "index_core_action_failed",
+      "value": "Core operation failed (see hilog)"
+    },
+    {
+      "name": "index_core_stopped",
+      "value": "Core stopped"
+    },
+    {
+      "name": "index_core_not_started",
+      "value": "Not started: %s"
+    },
+    {
+      "name": "index_core_rollback_failed",
+      "value": "Rollback failed (see hilog)"
+    },
+    {
+      "name": "index_core_rollback_progress",
+      "value": "Rolling back: stopping the current core, then starting the previous version…"
+    },
+    {
+      "name": "index_core_switch_progress",
+      "value": "Switching to %s: stopping the current core, then starting the candidate for a health check…"
+    },
+    {
+      "name": "index_core_switch_failed",
+      "value": "Failed to switch the core (see hilog)"
+    },
+    {
+      "name": "index_setting_resetting",
+      "value": "Resetting %s…"
+    },
+    {
+      "name": "index_setting_reset_failed",
+      "value": "Reset failed: %s"
+    },
+    {
+      "name": "index_host_forgotten",
+      "value": "This Host has been forgotten; the next launch will reconnect to the local core, or you can paste a new launch link now."
+    },
+    {
+      "name": "index_default_model_writing",
+      "value": "Writing the default model %s / %s…"
+    },
+    {
+      "name": "index_default_model_write_failed",
+      "value": "Failed to write the default model: %s"
+    },
+    {
+      "name": "index_plugin_not_wired_toggle",
+      "value": "The core is not wired yet; cannot save plugin enable/disable"
+    },
+    {
+      "name": "index_plugin_not_wired_reset",
+      "value": "The core is not wired yet; cannot restore defaults"
+    },
+    {
+      "name": "index_plugin_note_restart_required",
+      "value": "%s; takes effect after the core restarts"
+    },
+    {
+      "name": "index_core_restart_no_launch_url",
+      "value": "The core restarted, but the new launch link (host-ready.json) could not be read; reconnect to the local Host from Settings."
+    },
+    {
+      "name": "index_core_restart_bad_launch_url",
+      "value": "The core restarted, but the new launch link is malformed and could not be connected automatically."
+    },
+    {
+      "name": "index_session_offline_create",
+      "value": "Not connected to a Host; cannot create a session."
+    },
+    {
+      "name": "index_workspace_setting_default",
+      "value": "Setting %s as the current workspace…"
+    },
+    {
+      "name": "index_session_create_failed_hint",
+      "value": "Failed to create the session: see the reason in the status bar."
+    },
+    {
+      "name": "index_session_created_in",
+      "value": "Session created in %s."
+    },
+    {
+      "name": "index_session_create_failed",
+      "value": "Failed to create the session: %s"
+    },
+    {
+      "name": "index_detail_fallback",
+      "value": "Details"
+    },
+    {
+      "name": "index_delete_workspace_confirm",
+      "value": "Press \"Confirm delete\" again to remove this workspace registration; directories and files on disk will not be deleted."
+    },
+    {
+      "name": "index_name_in_parens",
+      "value": "(%s)"
+    },
+    {
+      "name": "index_preset_copied",
+      "value": "Copied as preset \"%s\". The preset is fixed when a session is created; changing the default only affects sessions created afterwards."
+    },
+    {
+      "name": "index_preset_deleted",
+      "value": "Preset \"%s\" deleted; sessions already created from it keep running."
+    },
+    {
+      "name": "index_command_executed",
+      "value": "Executed \"%s\"."
+    },
+    {
+      "name": "index_command_failed",
+      "value": "Command failed: %s"
+    },
+    {
+      "name": "index_command_not_loaded",
+      "value": "The command catalog has not loaded yet (select a session so the host reports commands), please try again later."
+    },
+    {
+      "name": "index_command_no_name",
+      "value": "No command selected to run."
+    },
+    {
+      "name": "index_model_selected",
+      "value": "This session now uses \"%s\"."
+    },
+    {
+      "name": "index_model_select_failed",
+      "value": "Failed to switch this session's model: %s"
+    },
+    {
+      "name": "index_model_needs_session",
+      "value": "Select a session in the workspace first, then switch the model."
+    },
+    {
+      "name": "index_model_incomplete",
+      "value": "Switching the model requires both a provider and a model name."
+    },
+    {
+      "name": "index_preset_copy_failed",
+      "value": "Failed to copy the preset: %s"
+    },
+    {
+      "name": "index_preset_delete_failed",
+      "value": "Failed to delete the preset: %s"
+    },
+    {
+      "name": "index_preset_copy_missing",
+      "value": "Copying a preset requires all three: source + new id + name (the host schema requires it)."
+    },
+    {
+      "name": "index_preset_delete_missing",
+      "value": "No preset specified to delete."
+    },
+    {
+      "name": "index_separator_semicolon",
+      "value": "; "
+    },
+    {
+      "name": "index_core_title_unwired",
+      "value": "Runtime not wired"
+    },
+    {
+      "name": "index_core_title_empty",
+      "value": "No Core version installed"
+    },
+    {
+      "name": "index_core_title_starting",
+      "value": "Starting Core"
+    },
+    {
+      "name": "index_core_title_ready",
+      "value": "Core is running"
+    },
+    {
+      "name": "index_core_title_degraded",
+      "value": "Core is running in degraded mode"
+    },
+    {
+      "name": "index_core_title_failed",
+      "value": "Core failed to start"
+    },
+    {
+      "name": "index_core_title_idle",
+      "value": "Core is installed but not running"
     }
   ]
 }

@@ -7539,6 +7539,986 @@
     {
       "name": "conversation_trajectory_empty_hint",
       "value": "助手开始工作后，这里会给出时间分布"
+    },
+    {
+      "name": "core_phase_unwired",
+      "value": "运行时未接线"
+    },
+    {
+      "name": "core_phase_empty",
+      "value": "尚未安装核心"
+    },
+    {
+      "name": "core_phase_idle",
+      "value": "待启动"
+    },
+    {
+      "name": "core_phase_extracting",
+      "value": "正在解包"
+    },
+    {
+      "name": "core_phase_starting",
+      "value": "正在启动"
+    },
+    {
+      "name": "core_phase_ready",
+      "value": "就绪"
+    },
+    {
+      "name": "core_phase_degraded",
+      "value": "降级可用"
+    },
+    {
+      "name": "core_phase_failed",
+      "value": "启动失败"
+    },
+    {
+      "name": "core_badge_current",
+      "value": "当前"
+    },
+    {
+      "name": "core_badge_previous",
+      "value": "上一版"
+    },
+    {
+      "name": "core_badge_installed",
+      "value": "已安装"
+    },
+    {
+      "name": "core_version_already_current",
+      "value": "已经是当前版本"
+    },
+    {
+      "name": "core_reason_busy",
+      "value": "正在进行中"
+    },
+    {
+      "name": "core_action_start",
+      "value": "启动核心"
+    },
+    {
+      "name": "core_action_restart",
+      "value": "重启核心"
+    },
+    {
+      "name": "core_action_stop",
+      "value": "停止核心"
+    },
+    {
+      "name": "core_action_rollback",
+      "value": "回滚到上一版"
+    },
+    {
+      "name": "core_action_install_bundled",
+      "value": "安装内置核心"
+    },
+    {
+      "name": "core_action_import",
+      "value": "导入核心包"
+    },
+    {
+      "name": "core_action_diagnose",
+      "value": "导出诊断"
+    },
+    {
+      "name": "core_reason_unwired",
+      "value": "运行时载体尚未接线，无法启动（见核心页的运行时事实）"
+    },
+    {
+      "name": "core_reason_no_core",
+      "value": "还没有安装任何核心版本"
+    },
+    {
+      "name": "core_reason_no_previous",
+      "value": "没有可回滚的上一版本"
+    },
+    {
+      "name": "core_plugin_badge_installable",
+      "value": "可安装"
+    },
+    {
+      "name": "core_plugin_badge_native",
+      "value": "需发版"
+    },
+    {
+      "name": "core_plugin_badge_unknown",
+      "value": "待确认"
+    },
+    {
+      "name": "core_plugin_reason_native",
+      "value": "含原生模块（.node）。鸿蒙只允许加载随 HAP 打包且已签名的原生库，无法在运行时安装——需随应用发版提供。"
+    },
+    {
+      "name": "core_plugin_reason_unknown",
+      "value": "无法判断该插件是否依赖原生模块。端侧清单由打包时沿依赖闭包判定并写进核心树，因此这里出现「待确认」说明该版本的核心包没有带清单（旧包），或该插件的包在树里解析不到。"
+    },
+    {
+      "name": "core_fact_unprobed",
+      "value": "未探测"
+    },
+    {
+      "name": "core_empty_title",
+      "value": "端侧核心尚未接线"
+    },
+    {
+      "name": "core_empty_detail",
+      "value": "应用已具备核心管理的骨架（版本仓库、激活事务、端侧 profile），但运行时载体还没接上，因此现在还不能在设备上起 Host。"
+    },
+    {
+      "name": "core_fact_node_runtime",
+      "value": "Node 运行时"
+    },
+    {
+      "name": "core_fact_node_runtime_hint",
+      "value": "接上运行时载体后，这里会显示实际版本（要求 ≥ 22.17.0）"
+    },
+    {
+      "name": "core_fact_zstd",
+      "value": "zlib zstd 能力"
+    },
+    {
+      "name": "core_fact_zstd_hint",
+      "value": "会话持久化依赖 node:zlib 的 zstd，接线后自动探测"
+    },
+    {
+      "name": "core_fact_jit",
+      "value": "JIT 状态"
+    },
+    {
+      "name": "core_fact_jit_hint",
+      "value": "本项目统一按 jitless 运行，不申请任何特殊权限"
+    },
+    {
+      "name": "core_fact_native",
+      "value": "原生件加载"
+    },
+    {
+      "name": "core_fact_native_hint",
+      "value": "koffi / node-pty / sharp 三个鸿蒙移植件的加载结果"
+    },
+    {
+      "name": "core_fact_listen",
+      "value": "监听地址"
+    },
+    {
+      "name": "core_fact_listen_hint",
+      "value": "核心起来后应只监听 127.0.0.1"
+    },
+    {
+      "name": "core_sessions_empty_unwired_title",
+      "value": "本机核心尚未接线"
+    },
+    {
+      "name": "core_sessions_empty_unwired_hint",
+      "value": "运行时载体还没接上，会话暂时不可用。到「核心」页可以看到运行时与版本的真实状态。"
+    },
+    {
+      "name": "core_sessions_empty_empty_title",
+      "value": "还没有安装核心"
+    },
+    {
+      "name": "core_sessions_empty_empty_hint",
+      "value": "核心随应用内置，首次启动会自动解包；也可以在「核心」页导入核心包。"
+    },
+    {
+      "name": "core_sessions_empty_extracting_title",
+      "value": "正在解包核心"
+    },
+    {
+      "name": "core_sessions_empty_extracting_hint",
+      "value": "首次启动需要解包一次（约 63 MB 压缩包 / 2.5 万个文件），完成后这里会出现会话。"
+    },
+    {
+      "name": "core_sessions_empty_starting_title",
+      "value": "正在启动本机核心"
+    },
+    {
+      "name": "core_sessions_empty_starting_hint",
+      "value": "核心起来后会自动连上本机回环地址，无需手填任何地址。"
+    },
+    {
+      "name": "core_sessions_empty_failed_title",
+      "value": "本机核心启动失败"
+    },
+    {
+      "name": "core_sessions_empty_failed_hint",
+      "value": "到「核心」页看运行时事实与失败原因，那里给出的是可执行建议而不是一句\"失败了\"。"
+    },
+    {
+      "name": "core_sessions_empty_idle_title",
+      "value": "还没有会话"
+    },
+    {
+      "name": "core_sessions_empty_idle_hint",
+      "value": "在本机核心上新建会话后会自动出现在这里。"
+    },
+    {
+      "name": "core_fact_plugin_inventory",
+      "value": "插件清单"
+    },
+    {
+      "name": "core_plugin_inventory_value",
+      "value": "%s 行 · 纯 JS %s · 依赖原生 %s"
+    },
+    {
+      "name": "core_plugin_inventory_value_disabled",
+      "value": "%s 行 · 纯 JS %s · 依赖原生 %s · 默认禁用 %s"
+    },
+    {
+      "name": "core_plugin_inventory_hint",
+      "value": "来自核心 %s；含原生模块的包 %s 个。「依赖原生」的插件受签名策略约束，只能随应用发版。"
+    },
+    {
+      "name": "preset_note_empty",
+      "value": "宿主报告没有可用预设。"
+    },
+    {
+      "name": "settings_action_cards_enabled",
+      "value": "个性化推荐"
+    },
+    {
+      "name": "settings_editor_hint_number",
+      "value": "请输入数字"
+    },
+    {
+      "name": "settings_editor_hint_range",
+      "value": "范围"
+    },
+    {
+      "name": "settings_editor_hint_step",
+      "value": "必须为步长"
+    },
+    {
+      "name": "settings_editor_hint_text",
+      "value": "请输入文本"
+    },
+    {
+      "name": "settings_editor_placeholder_current",
+      "value": "当前：%s"
+    },
+    {
+      "name": "settings_editor_placeholder_empty",
+      "value": "当前未设置"
+    },
+    {
+      "name": "settings_hint_credential_ref",
+      "value": "凭据引用（不是明文；值由「凭据」页管理）"
+    },
+    {
+      "name": "settings_hint_host_key",
+      "value": "Host 设置项"
+    },
+    {
+      "name": "settings_hint_pattern",
+      "value": "须匹配"
+    },
+    {
+      "name": "settings_hint_range",
+      "value": "取值范围"
+    },
+    {
+      "name": "settings_hint_required",
+      "value": "必填"
+    },
+    {
+      "name": "settings_hint_sentence_sep",
+      "value": "；"
+    },
+    {
+      "name": "settings_hint_step",
+      "value": "步长"
+    },
+    {
+      "name": "settings_hint_unlimited",
+      "value": "不限"
+    },
+    {
+      "name": "settings_hint_write_merge",
+      "value": "写回为逐键合并（未提到的键保留）"
+    },
+    {
+      "name": "settings_hint_write_replace",
+      "value": "写回为整体替换（未列出的元素会被删除）"
+    },
+    {
+      "name": "settings_plugin_summary",
+      "value": "%d 个条目 · %d 已启用 · %d 运行中"
+    },
+    {
+      "name": "settings_recommendation_hint",
+      "value": "针对你对 DSH 的个性化需求，在回答下方展示推荐卡片"
+    },
+    {
+      "name": "settings_struct_value_summary",
+      "value": "%s · %s 字符"
+    },
+    {
+      "name": "index_panel_cloud_sync",
+      "value": "云同步"
+    },
+    {
+      "name": "index_panel_account_balance",
+      "value": "账号与余额"
+    },
+    {
+      "name": "index_panel_remote_connection",
+      "value": "远程连接"
+    },
+    {
+      "name": "index_theme_system",
+      "value": "跟随系统"
+    },
+    {
+      "name": "index_theme_light",
+      "value": "浅色"
+    },
+    {
+      "name": "index_theme_dark",
+      "value": "深色"
+    },
+    {
+      "name": "index_theme_mode",
+      "value": "主题模式"
+    },
+    {
+      "name": "index_theme_hint",
+      "value": "本机偏好：覆盖系统深浅色，只在端侧生效（Host 设置里没有这一项）"
+    },
+    {
+      "name": "index_theme_hint_apply_failed",
+      "value": "本机偏好：覆盖系统深浅色。**上次应用未成功**（系统拒绝或当前窗口模式不支持）"
+    },
+    {
+      "name": "index_local_preferences",
+      "value": "本机偏好"
+    },
+    {
+      "name": "index_theme_switched_not_saved",
+      "value": "主题已切换，但**没能保存**：下次启动会回到上次的值。"
+    },
+    {
+      "name": "index_theme_saved_not_applied",
+      "value": "主题已保存，但**本次应用未成功**（系统拒绝或当前窗口模式不支持）。"
+    },
+    {
+      "name": "index_theme_saved_applied",
+      "value": "主题模式已保存并在本次生效。"
+    },
+    {
+      "name": "index_tree_empty_title",
+      "value": "该工作区暂无文件"
+    },
+    {
+      "name": "index_tree_empty_hint_default",
+      "value": "选择一个工作区以浏览它的文件"
+    },
+    {
+      "name": "index_tree_empty_no_session_title",
+      "value": "该工作区下还没有会话"
+    },
+    {
+      "name": "index_tree_empty_no_session_hint",
+      "value": "文件浏览的作用域是会话级（workspaceFileScopeId = 会话 id），请先在这个目录里新建一个会话。"
+    },
+    {
+      "name": "index_tree_empty_no_files_title",
+      "value": "该目录暂无文件"
+    },
+    {
+      "name": "index_tree_empty_no_files_hint",
+      "value": "目录确实为空，或 Host 拒绝列出它的内容（详见连接诊断）。"
+    },
+    {
+      "name": "index_stats_counts",
+      "value": "%s 轮 %s 步"
+    },
+    {
+      "name": "index_stats_cache_hit",
+      "value": "缓存命中 %s%%"
+    },
+    {
+      "name": "index_stats_preset",
+      "value": "预设 %s"
+    },
+    {
+      "name": "index_picker_substituted",
+      "value": "%s\n（实际使用：%s）"
+    },
+    {
+      "name": "index_diag_table_stats",
+      "value": "%s 个端点 / %s 个流式 / %s 个能力"
+    },
+    {
+      "name": "index_diag_report_title",
+      "value": "# %s 诊断报告（%s）"
+    },
+    {
+      "name": "index_diag_report_host",
+      "value": "Host: %s"
+    },
+    {
+      "name": "index_diag_report_unconfigured",
+      "value": "未配置"
+    },
+    {
+      "name": "index_diag_report_phase",
+      "value": "阶段: %s · 连接=%s"
+    },
+    {
+      "name": "index_diag_report_passed",
+      "value": "通过"
+    },
+    {
+      "name": "index_diag_report_failed",
+      "value": "失败"
+    },
+    {
+      "name": "index_diag_report_entry",
+      "value": "%s  %s: %s"
+    },
+    {
+      "name": "index_diag_report_advice",
+      "value": "      建议: %s"
+    },
+    {
+      "name": "index_diag_report_version",
+      "value": "版本判定: %s — %s"
+    },
+    {
+      "name": "index_diag_report_surface",
+      "value": "端点上表: %s"
+    },
+    {
+      "name": "index_diag_report_trace",
+      "value": "## 协议旁路日志"
+    },
+    {
+      "name": "index_diag_copy_done",
+      "value": "诊断报告已复制到剪贴板（已剔除凭据与消息内容）。"
+    },
+    {
+      "name": "index_diag_copy_failed",
+      "value": "复制失败：剪贴板不可用。"
+    },
+    {
+      "name": "index_diag_modality_name",
+      "value": "输入模态（键鼠 / 指针）"
+    },
+    {
+      "name": "index_diag_modality_flags",
+      "value": "键盘=%s 指针=%s"
+    },
+    {
+      "name": "index_yes",
+      "value": "是"
+    },
+    {
+      "name": "index_no",
+      "value": "否"
+    },
+    {
+      "name": "index_diag_modality_no_enum",
+      "value": "输入设备枚举不可用，已退回按设备形态猜测：手机插鼠标、平板用触控笔时可能画不出 hover 与右键"
+    },
+    {
+      "name": "index_diag_modality_enumerated",
+      "value": "真实事实来自系统枚举；插拔鼠标/键盘会自动重新枚举"
+    },
+    {
+      "name": "index_attach_detail_width_not_saved",
+      "value": "详情栏宽度这次没能记住：下次打开会回到默认宽度。"
+    },
+    {
+      "name": "index_attach_offline_files",
+      "value": "当前离线：无法读取与上传 Host 侧文件。"
+    },
+    {
+      "name": "index_attach_reading_file",
+      "value": "正在读取并上传「%s」…"
+    },
+    {
+      "name": "index_attach_feed_failed",
+      "value": "投喂「%s」失败：%s"
+    },
+    {
+      "name": "index_attach_uploading",
+      "value": "正在上传附件…"
+    },
+    {
+      "name": "index_attach_add_failed",
+      "value": "附件「%s」添加失败：%s"
+    },
+    {
+      "name": "index_plan_toggle_failed",
+      "value": "切换计划模式失败：%s"
+    },
+    {
+      "name": "index_quote_empty",
+      "value": "这条消息没有可引用的正文。"
+    },
+    {
+      "name": "index_resend_empty",
+      "value": "这条消息没有可重发的正文。"
+    },
+    {
+      "name": "index_resent",
+      "value": "已重发。"
+    },
+    {
+      "name": "index_resend_failed",
+      "value": "重发失败：消息未发出（连接或会话不可用）。"
+    },
+    {
+      "name": "index_resend_failed_reason",
+      "value": "重发失败：%s"
+    },
+    {
+      "name": "index_search_needs_session",
+      "value": "会话内搜索需要先打开一个会话。"
+    },
+    {
+      "name": "index_toggle_nav_unavailable",
+      "value": "导航栏的显隐当前由窗口宽度自动决定（让步链），手动折叠尚未实现。"
+    },
+    {
+      "name": "index_copy_code_block_unavailable",
+      "value": "「复制选中代码块」需要消息内的选中状态，尚未实现。"
+    },
+    {
+      "name": "index_prev_next_unavailable",
+      "value": "「上一条 / 下一条消息」跳转尚未实现。"
+    },
+    {
+      "name": "index_setting_writing",
+      "value": "正在写入 %s…"
+    },
+    {
+      "name": "index_local_setting_no_write_path",
+      "value": "本机偏好「%s」尚未实现写入路径（选项已选中，但没有生效）。"
+    },
+    {
+      "name": "index_folder_picker_error",
+      "value": "文件夹选择器异常：%s"
+    },
+    {
+      "name": "index_workspace_setting_progress",
+      "value": "正在把 %s 设为工作区…"
+    },
+    {
+      "name": "index_workspace_started_here",
+      "value": "已在这里开始工作：%s"
+    },
+    {
+      "name": "index_folder_pick_failed",
+      "value": "选择文件夹失败：%s"
+    },
+    {
+      "name": "index_credential_clearing",
+      "value": "正在清除 %s…"
+    },
+    {
+      "name": "index_piai_provider_missing",
+      "value": "提供方「%s」已不在 Host 的设置里（可能刚被删除）。已刷新，请重试。"
+    },
+    {
+      "name": "index_piai_adding",
+      "value": "正在添加提供方…"
+    },
+    {
+      "name": "index_piai_saving",
+      "value": "正在保存…"
+    },
+    {
+      "name": "index_piai_original_lost",
+      "value": "原始值已丢失，已放弃本次保存（请重新打开）。"
+    },
+    {
+      "name": "index_piai_write_no_effect",
+      "value": "写入未生效。"
+    },
+    {
+      "name": "index_piai_profile_saved_key_failed",
+      "value": "提供方已保存，但密钥没有写入：%s"
+    },
+    {
+      "name": "index_piai_provider_added",
+      "value": "已添加提供方「%s」。%s"
+    },
+    {
+      "name": "index_piai_provider_saved",
+      "value": "已保存提供方「%s」。%s"
+    },
+    {
+      "name": "index_piai_key_written",
+      "value": "密钥已写入。"
+    },
+    {
+      "name": "index_piai_key_not_configured",
+      "value": "尚未配置密钥。"
+    },
+    {
+      "name": "index_piai_deleting",
+      "value": "正在删除提供方「%s」…"
+    },
+    {
+      "name": "index_piai_provider_deleted",
+      "value": "已删除提供方「%s」。"
+    },
+    {
+      "name": "index_piai_key_ref_kept",
+      "value": "它的凭据引用 %s 仍保留（可能被别处使用），可在「凭据」里单独清除。"
+    },
+    {
+      "name": "index_struct_draft_restored",
+      "value": "已恢复为 Host 上的当前值（尚未写回）。"
+    },
+    {
+      "name": "index_setting_restoring_default",
+      "value": "正在恢复 %s 的默认值…"
+    },
+    {
+      "name": "index_auto_reconnecting",
+      "value": "正在自动重连 %s…"
+    },
+    {
+      "name": "index_auto_reconnected",
+      "value": "已自动重连 %s，收到 %s 个会话"
+    },
+    {
+      "name": "index_auto_reconnect_failed_check",
+      "value": "自动重连失败，请检查 Host 是否仍在运行。"
+    },
+    {
+      "name": "index_auto_reconnect_failed_token",
+      "value": "自动重连失败。若 Host 已重启，它的 token 会重新生成，请重新粘贴启动链接。"
+    },
+    {
+      "name": "index_remembered_token_unreadable",
+      "value": "已记住 Host %s，但这次的访问令牌读不出来（通常是设备锁屏状态或存储策略变化导致的）。令牌没有被删除，解锁设备后重启应用通常即可恢复；也可以现在重新粘贴启动链接覆盖它。"
+    },
+    {
+      "name": "index_remembered_token_absent",
+      "value": "已记住 Host %s，但没有可用的访问令牌。请在 Host 上重新获取带 token 的启动链接并粘贴到下方。"
+    },
+    {
+      "name": "index_core_repo_dir",
+      "value": "核心树目录：%s"
+    },
+    {
+      "name": "index_core_repo_dir_failed",
+      "value": "读取核心树目录失败（详见 hilog）"
+    },
+    {
+      "name": "index_core_fact_node_runtime",
+      "value": "Node 运行时"
+    },
+    {
+      "name": "index_core_fact_node_runtime_hint",
+      "value": "运行时载体接线后显示实际版本（要求 ≥ 22.17.0）"
+    },
+    {
+      "name": "index_core_fact_zstd",
+      "value": "zlib zstd 能力"
+    },
+    {
+      "name": "index_core_fact_zstd_hint",
+      "value": "会话持久化依赖 node:zlib 的 zstd，接线后自动探测"
+    },
+    {
+      "name": "index_core_value_available",
+      "value": "可用"
+    },
+    {
+      "name": "index_core_value_unavailable",
+      "value": "不可用"
+    },
+    {
+      "name": "index_core_fact_zstd_missing",
+      "value": "缺少 zstd 会让会话持久化不可用"
+    },
+    {
+      "name": "index_core_fact_jit",
+      "value": "JIT 状态"
+    },
+    {
+      "name": "index_core_fact_jit_hint",
+      "value": "本项目统一按 jitless 运行，不申请任何特殊权限"
+    },
+    {
+      "name": "index_core_value_disabled",
+      "value": "未启用"
+    },
+    {
+      "name": "index_core_value_enabled",
+      "value": "已启用"
+    },
+    {
+      "name": "index_core_fact_jit_required",
+      "value": "本项目要求 jitless：不申请特殊权限以保证顺利上架（D6 §4.4）"
+    },
+    {
+      "name": "index_core_fact_listen",
+      "value": "监听地址"
+    },
+    {
+      "name": "index_core_fact_listen_loopback",
+      "value": "端侧核心只应监听回环地址"
+    },
+    {
+      "name": "index_core_fact_listen_hint",
+      "value": "核心起来后应只监听 127.0.0.1"
+    },
+    {
+      "name": "index_core_fact_repo",
+      "value": "核心仓库"
+    },
+    {
+      "name": "index_core_fact_repo_installed",
+      "value": "已安装 %s 个版本"
+    },
+    {
+      "name": "index_core_fact_repo_empty",
+      "value": "空"
+    },
+    {
+      "name": "index_core_fact_native",
+      "value": "原生件加载"
+    },
+    {
+      "name": "index_core_fact_native_hint",
+      "value": "koffi / node-pty / sharp 三个鸿蒙移植件的加载结果"
+    },
+    {
+      "name": "index_core_native_reason_missing",
+      "value": "原因未记录"
+    },
+    {
+      "name": "index_core_native_missing_item",
+      "value": "%s：%s"
+    },
+    {
+      "name": "index_core_native_loaded",
+      "value": "%s/%s 已加载"
+    },
+    {
+      "name": "index_core_native_loaded_missing",
+      "value": "%s/%s 已加载 · 缺 %s"
+    },
+    {
+      "name": "index_core_native_missing_hint",
+      "value": "未加载：%s"
+    },
+    {
+      "name": "index_core_extracting_title",
+      "value": "正在解包内置核心（首次启动只需一次）"
+    },
+    {
+      "name": "index_core_unwired_detail",
+      "value": "版本仓库与运行时事实现在就能看；载体接线后即可在这里起 Host。"
+    },
+    {
+      "name": "index_core_install_progress",
+      "value": "正在安装内置核心：解包约 2.5 万个文件，请勿退出应用……"
+    },
+    {
+      "name": "index_core_install_failed",
+      "value": "安装内置核心失败：%s"
+    },
+    {
+      "name": "index_core_import_not_wired",
+      "value": "「导入核心包」尚未接线：需要文件选择器、容器校验与签名检查（校验规则见 hostcore/README.md 的容器契约），现在导入无法保证包可用。"
+    },
+    {
+      "name": "index_core_diagnose_not_wired",
+      "value": "「诊断导出」尚未接线：运行时接上后，这里会导出运行时事实与核心状态。"
+    },
+    {
+      "name": "index_core_action_failed",
+      "value": "核心操作失败（详见 hilog）"
+    },
+    {
+      "name": "index_core_stopped",
+      "value": "核心已停止"
+    },
+    {
+      "name": "index_core_not_started",
+      "value": "未启动：%s"
+    },
+    {
+      "name": "index_core_rollback_failed",
+      "value": "回滚失败（详见 hilog）"
+    },
+    {
+      "name": "index_core_rollback_progress",
+      "value": "正在回滚：先停当前核心，再把上一版本起回来…"
+    },
+    {
+      "name": "index_core_switch_progress",
+      "value": "正在切换到 %s：先停当前核心，再起候选做健康检查…"
+    },
+    {
+      "name": "index_core_switch_failed",
+      "value": "切换核心失败（详见 hilog）"
+    },
+    {
+      "name": "index_setting_resetting",
+      "value": "正在重置 %s…"
+    },
+    {
+      "name": "index_setting_reset_failed",
+      "value": "重置失败：%s"
+    },
+    {
+      "name": "index_host_forgotten",
+      "value": "已忘记这个 Host；下次启动会重新接入本机核心，也可以现在粘贴新的启动链接。"
+    },
+    {
+      "name": "index_default_model_writing",
+      "value": "正在写入默认模型 %s / %s…"
+    },
+    {
+      "name": "index_default_model_write_failed",
+      "value": "写入默认模型失败：%s"
+    },
+    {
+      "name": "index_plugin_not_wired_toggle",
+      "value": "核心尚未接线，无法保存插件启停"
+    },
+    {
+      "name": "index_plugin_not_wired_reset",
+      "value": "核心尚未接线，无法恢复默认"
+    },
+    {
+      "name": "index_plugin_note_restart_required",
+      "value": "%s；重启核心后生效"
+    },
+    {
+      "name": "index_core_restart_no_launch_url",
+      "value": "核心已重启，但没能读到新的启动链接（host-ready.json）；请到「设置」页重新接入本机 Host。"
+    },
+    {
+      "name": "index_core_restart_bad_launch_url",
+      "value": "核心已重启，但新的启动链接形态不合法，未能自动接入。"
+    },
+    {
+      "name": "index_session_offline_create",
+      "value": "尚未连接 Host，无法新建会话。"
+    },
+    {
+      "name": "index_workspace_setting_default",
+      "value": "正在把 %s 设为当前工作区…"
+    },
+    {
+      "name": "index_session_create_failed_hint",
+      "value": "新建会话失败：见状态条上的原因。"
+    },
+    {
+      "name": "index_session_created_in",
+      "value": "已在 %s 里新建会话。"
+    },
+    {
+      "name": "index_session_create_failed",
+      "value": "新建会话失败：%s"
+    },
+    {
+      "name": "index_detail_fallback",
+      "value": "详情"
+    },
+    {
+      "name": "index_delete_workspace_confirm",
+      "value": "再按一次「确认删除」即移除该工作区的登记；磁盘上的目录与文件不会被删除。"
+    },
+    {
+      "name": "index_name_in_parens",
+      "value": "（%s）"
+    },
+    {
+      "name": "index_preset_copied",
+      "value": "已复制为预设「%s」。会话创建时固定用哪一份，改默认只影响此后新建的会话。"
+    },
+    {
+      "name": "index_preset_deleted",
+      "value": "已删除预设「%s」；已据它组装的会话继续运行。"
+    },
+    {
+      "name": "index_command_executed",
+      "value": "已执行「%s」。"
+    },
+    {
+      "name": "index_command_failed",
+      "value": "命令执行失败：%s"
+    },
+    {
+      "name": "index_command_not_loaded",
+      "value": "命令目录尚未加载（需要先选中一个会话让宿主报告命令），请稍后重试。"
+    },
+    {
+      "name": "index_command_no_name",
+      "value": "未选择要执行的命令。"
+    },
+    {
+      "name": "index_model_selected",
+      "value": "本会话已改用「%s」。"
+    },
+    {
+      "name": "index_model_select_failed",
+      "value": "切换本会话模型失败：%s"
+    },
+    {
+      "name": "index_model_needs_session",
+      "value": "请先在工作区里选中一个会话，再切换模型。"
+    },
+    {
+      "name": "index_model_incomplete",
+      "value": "切换模型需要提供方与模型名两者。"
+    },
+    {
+      "name": "index_preset_copy_failed",
+      "value": "复制预设失败：%s"
+    },
+    {
+      "name": "index_preset_delete_failed",
+      "value": "删除预设失败：%s"
+    },
+    {
+      "name": "index_preset_copy_missing",
+      "value": "复制预设需要\"来源 + 新标识 + 名称\"三项，缺一不可（宿主 schema 如此）。"
+    },
+    {
+      "name": "index_preset_delete_missing",
+      "value": "未指定要删除的预设。"
+    },
+    {
+      "name": "index_separator_semicolon",
+      "value": "；"
+    },
+    {
+      "name": "index_core_title_unwired",
+      "value": "运行时未接线"
+    },
+    {
+      "name": "index_core_title_empty",
+      "value": "尚未安装核心"
+    },
+    {
+      "name": "index_core_title_starting",
+      "value": "正在启动核心"
+    },
+    {
+      "name": "index_core_title_ready",
+      "value": "核心已在运行"
+    },
+    {
+      "name": "index_core_title_degraded",
+      "value": "核心降级可用"
+    },
+    {
+      "name": "index_core_title_failed",
+      "value": "核心启动失败"
+    },
+    {
+      "name": "index_core_title_idle",
+      "value": "核心已安装但未启动"
     }
   ]
 }
