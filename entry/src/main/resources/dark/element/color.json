@@ -50,6 +50,10 @@
       "value": "#FF9794"
     },
     {
+      "name": "desktop_error_background",
+      "value": "#1AFF9794"
+    },
+    {
       "name": "desktop_connector_connected",
       "value": "#7FCE9C"
     },

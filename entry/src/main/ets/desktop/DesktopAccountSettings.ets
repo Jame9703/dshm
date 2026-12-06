@@ -147,8 +147,10 @@ export struct DesktopAccountSettings {
 
   @Builder
   private AccountDetails() {
+    // WebUI dsh-client-ui-settings-account/src/client/AccountSection.module.css:19-25
+    // `.card{justify-content:space-between;gap:16px}`；原主向 12，这里对齐 16（窄栏仍可 FlexWrap 折行）。
     Flex({ alignItems: ItemAlign.Center, wrap: FlexWrap.Wrap,
-      space: { main: LengthMetrics.vp(12), cross: LengthMetrics.vp(8) } }) {
+      space: { main: LengthMetrics.vp(16), cross: LengthMetrics.vp(8) } }) {
       Row({ space: 10 }) {
         this.Avatar()
         Column({ space: 3 }) {
@@ -162,7 +164,9 @@ export struct DesktopAccountSettings {
         }.alignItems(HorizontalAlign.Start)
       }.flexGrow(1).flexShrink(1).constraintSize({ minHeight: 44 })
       Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-        Row({ space: 4 }) {
+        // WebUI AccountSection.module.css:217 `.accountInfo{gap:2px;font-size:13;line-height:22}`；
+        // 原间距 4 → 2。外层 Button 的 32 高 / r8 是本地命中区（TEXTUAL 透明底，不可见），保留。
+        Row({ space: 2 }) {
           Text($r('app.string.desktop_account_settings_info')).fontSize(13).fontColor($r('sys.color.font_secondary'))
           Image($r('app.media.dsh_browser_right_up_outline')).width(12).height(12)
             .supportSvg2(true).draggable(false).accessibilityLevel('no')
@@ -206,7 +210,8 @@ export struct DesktopAccountSettings {
         Text($r('app.string.desktop_account_settings_loading')).key(key + 'Loading')
           .fontSize(13).fontColor($r('sys.color.font_tertiary'))
       }
-    }.width('100%').constraintSize({ minHeight: 40 }).padding({ top: 4, bottom: 4 })
+      // WebUI AccountSection.module.css:71-75 `.row{min-height:40px;padding:6px 0}`；原上下 4 → 6。
+    }.width('100%').constraintSize({ minHeight: 40 }).padding({ top: 6, bottom: 6 })
   }
 
   private showBonusWallet(): boolean {
@@ -227,7 +232,8 @@ export struct DesktopAccountSettings {
       Flex({ alignItems: ItemAlign.Center, justifyContent: FlexAlign.SpaceBetween, wrap: FlexWrap.Wrap,
         space: { main: LengthMetrics.vp(12), cross: LengthMetrics.vp(8) } }) {
         Text($r('app.string.desktop_account_settings_more')).fontSize(13).fontColor($r('sys.color.font_tertiary'))
-        Row({ space: 8 }) {
+        // WebUI AccountSection.module.css:81-88 `.links,.actions{justify-content:flex-end;gap:10px}`；原 8 → 10。
+        Row({ space: 10 }) {
           // WebUI AccountSection.module.css:90-105 `.linkButton{height:36;min-width:58;padding:0 14px;
           // border:0.5px border-l3;border-radius:md(12);font-size:14;line-height:22}`，正文颜色 label-primary；
           // AccountSection.tsx:209-212 里 Usage 是 outline（无主填充），TopUp 叠加 `.primary`（填充 + 500 字重）。

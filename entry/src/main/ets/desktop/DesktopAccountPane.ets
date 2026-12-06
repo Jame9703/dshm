@@ -451,8 +451,10 @@ export struct DesktopAccountPane {
 
   @Builder
   private Outlined(label: Resource, id: string, enabled: () => boolean, action: () => void) {
+    // WebUI dsh-client-ui-settings-account/src/client/SignInDialog.module.css:10-12
+    // `.primaryButton,.secondaryButton{min-width:72;height:36;border-radius:var(--dsw-radius-md)=12}`；原 r8 → 12。
     Button(label, { buttonStyle: ButtonStyleMode.TEXTUAL }).key(id)
-      .fontSize(14).height(36).borderRadius(8).padding({ left: 14, right: 14 })
+      .fontSize(14).height(36).borderRadius(12).padding({ left: 14, right: 14 })
       .border({ width: 0.5, color: $r('app.color.workspace_border') }).enabled(enabled()).onClick(action)
   }
 
@@ -481,14 +483,15 @@ export struct DesktopAccountPane {
       this.Outlined($r('app.string.desktop_account_quota_cancel'), 'desktopAccountCancelSignOut', (): boolean => !this.busy,
         (): void => { this.dismiss(); })
       if (this.stateUnconfirmed()) {
+        // 同 SignInDialog.module.css:10-12：主按钮 r12。
         Button($r('app.string.desktop_account_sign_out_retry'), { buttonStyle: ButtonStyleMode.EMPHASIZED })
-          .key('desktopAccountRetryState').constraintSize({ minWidth: 72, maxWidth: '100%' }).height(36).borderRadius(8)
+          .key('desktopAccountRetryState').constraintSize({ minWidth: 72, maxWidth: '100%' }).height(36).borderRadius(12)
           .fontSize(14).fontColor(Color.White)
           .enabled(!this.busy && !this.retryingState)
           .onClick((): void => { this.retryState(); })
       }
       Button($r('app.string.desktop_account_sign_out')).key('desktopAccountConfirmSignOut')
-        .fontSize(14).height(36).borderRadius(8).constraintSize({ maxWidth: '100%' })
+        .fontSize(14).height(36).borderRadius(12).constraintSize({ maxWidth: '100%' })
         .enabled(!this.busy && !this.stateUnconfirmed() && this.status === 'credential-stored' &&
           !!this.signOutImpact).onClick((): void => {
           this.changeAccount('account/signOut', { 'client': this.clientMetadata() });
@@ -518,13 +521,14 @@ export struct DesktopAccountPane {
 
   @Builder
   private WaitingButton() {
+    // 同 SignInDialog.module.css:10-12：主按钮（含等待态）r12。
     Stack() {
       Button($r('app.string.desktop_account_continue_in_browser'), { buttonStyle: ButtonStyleMode.TEXTUAL })
         .key('desktopAccountSignIn').fontColor(Color.Transparent)
-        .width('100%').height('100%').borderRadius(8).backgroundColor(Color.Transparent)
+        .width('100%').height('100%').borderRadius(12).backgroundColor(Color.Transparent)
         .enabled(false).accessibilityText($r('app.string.desktop_account_continue_in_browser'))
       DesktopLoadingOutline()
-    }.width(72).height(36).borderRadius(8).backgroundColor($r('sys.color.brand'))
+    }.width(72).height(36).borderRadius(12).backgroundColor($r('sys.color.brand'))
   }
 
   @Builder
@@ -543,10 +547,11 @@ export struct DesktopAccountPane {
       if (this.waitingForSignIn()) {
         this.WaitingButton()
       } else {
+        // 同 SignInDialog.module.css:10-12：主按钮 r12。
         Button(this.failedSignIn() || this.phase === 'expired' ?
           $r('app.string.desktop_account_retry') : $r('app.string.desktop_account_sign_in'),
           { buttonStyle: ButtonStyleMode.EMPHASIZED }).key('desktopAccountSignIn')
-          .constraintSize({ minWidth: 72 }).height(36).borderRadius(8).fontSize(14).fontColor(Color.White)
+          .constraintSize({ minWidth: 72 }).height(36).borderRadius(12).fontSize(14).fontColor(Color.White)
           .enabled(!this.busy && this.status === 'signed-out' && this.phase !== 'committing' &&
             (!this.activeAttempt() || this.failedSignIn()))
           .onClick((): void => { this.signIn(); })

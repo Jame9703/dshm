@@ -83,18 +83,36 @@ export struct DesktopRemoteConnection {
   }
 
   @Builder
+  private OutlineButton(label: Resource, id: string, enabled: boolean, action: () => void) {
+    // WebUI 的复制/取消/重试都是 `<Button variant="outline" size="sm">`。尺寸取
+    // dsh-client-ui-primitives/src/Button.module.css:28-34 `.sm{height:28;font-size:12;line-height:18;
+    // padding:0 10;border-radius:radius-sm(8)}`，描边取 :56-60 `.outline{0.5px solid border-l3}`
+    // （原生对应 workspace_border），底色透明。
+    Button(label, { buttonStyle: ButtonStyleMode.NORMAL }).key(id)
+      .fontSize(12).height(28).padding({ left: 10, right: 10 }).borderRadius(8)
+      .backgroundColor(Color.Transparent)
+      .border({ width: 0.5, color: $r('app.color.workspace_border') })
+      .fontColor($r('sys.color.font_primary')).enabled(enabled).onClick(action)
+  }
+
+  @Builder
   private StatusProblem() {
-    Text(this.statusProblem()).fontSize(13).lineHeight(19).fontColor($r('app.color.workspace_status_error'))
+    // WebUI RemoteConnectionSection.module.css:226-230 `.error{padding:10px 12px;border-radius:md(12);
+    // background:color-mix(in srgb, state-error-primary 10%, transparent)}`，字号行高取 :58-67 的 13/20。
+    Text(this.statusProblem()).fontSize(13).lineHeight(20).fontColor($r('app.color.workspace_status_error'))
       .key('desktopRemoteConnectionStatusError').width('100%')
+      .padding({ left: 12, right: 12, top: 10, bottom: 10 }).borderRadius(12)
+      .backgroundColor($r('app.color.desktop_error_background'))
     if (this.view.statusError === 'load' || this.view.statusError === 'status') {
-      Button($r('app.string.desktop_remote_connection_retry'), { buttonStyle: ButtonStyleMode.TEXTUAL })
-        .key('desktopRemoteConnectionRetry').onClick((): void => { this.model?.reload(); })
+      this.OutlineButton($r('app.string.desktop_remote_connection_retry'), 'desktopRemoteConnectionRetry', true,
+        (): void => { this.model?.reload(); })
     }
   }
 
   @Builder
   private Address() {
-    Column({ space: 10 }) {
+    // WebUI RemoteConnectionSection.module.css:74-84 `.card{gap:16}`；原 10 → 16。
+    Column({ space: 16 }) {
       Text($r('app.string.desktop_remote_connection_address_title')).fontSize(14).fontWeight(FontWeight.Medium)
       if (this.view.phase === 'loading' && !this.view.address) {
         LoadingProgress().width(20).height(20).key('desktopRemoteConnectionLoading')
@@ -102,12 +120,18 @@ export struct DesktopRemoteConnection {
       }
       if (this.view.availability !== 'available' && this.view.statusError) { this.StatusProblem() }
       if (this.view.address) {
-        Row({ space: 8 }) {
-          Text(this.view.address).key('desktopRemoteConnectionAddress').fontSize(13).fontFamily(this.codeFamily)
-            .layoutWeight(1).maxLines(2).wordBreak(WordBreak.BREAK_ALL).textOverflow({ overflow: TextOverflow.Ellipsis })
-          Button($r('app.string.desktop_remote_connection_copy'), { buttonStyle: ButtonStyleMode.TEXTUAL })
-            .key('desktopRemoteConnectionCopy').enabled(!this.view.linkBusy)
-            .onClick((): void => { this.model?.copy(); })
+        // WebUI RemoteConnectionSection.module.css:139-157 `.linkRow{gap:12}`、`.linkPreview{height:28;
+        // padding:0 10;border:0.5px border-l2;border-radius:sm(8)}`、`.linkUrl{13/20}`。
+        // 报告“不建议改”保留 maxLines(2) 替代右渐变遮罩，所以预览盒用 minHeight 28，折行时随行高长高。
+        Row({ space: 12 }) {
+          Row() {
+            Text(this.view.address).key('desktopRemoteConnectionAddress').fontSize(13).lineHeight(20)
+              .fontFamily(this.codeFamily).layoutWeight(1).maxLines(2).wordBreak(WordBreak.BREAK_ALL)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+          }.layoutWeight(1).constraintSize({ minHeight: 28 }).padding({ left: 10, right: 10 })
+            .border({ width: 0.5, color: $r('app.color.workspace_border') }).borderRadius(8)
+          this.OutlineButton($r('app.string.desktop_remote_connection_copy'), 'desktopRemoteConnectionCopy',
+            !this.view.linkBusy, (): void => { this.model?.copy(); })
         }.width('100%')
       }
       if (this.view.linkWarning) { this.CredentialWarning(true) }
@@ -119,12 +143,14 @@ export struct DesktopRemoteConnection {
 
   @Builder
   private InvitationPreview() {
-    Column({ space: 10 }) {
+    // WebUI RemoteConnectionSection.module.css:86-91 `.cardBody{gap:12}`；原 10 → 12。
+    Column({ space: 12 }) {
       Row() {
         Stack({ alignContent: Alignment.Center }) {
           if (this.view.ticketAddress) {
             QRCode(this.view.ticketAddress).width('100%').height('100%').color(Color.Black).backgroundColor(Color.White)
-              .borderRadius(8).key('desktopRemoteConnectionQr')
+              // WebUI RemoteConnectionSection.module.css:103-109 `.qr{border-radius:md(12)}`；原 8 → 12。
+              .borderRadius(12).key('desktopRemoteConnectionQr')
               .accessibilityText($r('app.string.desktop_remote_connection_qr'))
           } else {
             LoadingProgress().width(20).height(20).key('desktopRemoteConnectionQrBusy')
@@ -134,11 +160,15 @@ export struct DesktopRemoteConnection {
           }
         }.key('desktopRemoteConnectionQrFrame').width('100%').constraintSize({ maxWidth: 240 }).aspectRatio(1)
       }.width('100%').justifyContent(FlexAlign.Center)
-      Column({ space: 10 }) {
+      // WebUI RemoteConnectionSection.module.css:111-116 `.field{gap:12}`；原 10 → 12。
+      Column({ space: 12 }) {
         Text($r('app.string.desktop_remote_connection_expires', String(this.view.seconds)))
           .key('desktopRemoteConnectionExpiry').fontSize(13).fontColor($r('sys.color.font_secondary'))
         this.CredentialWarning(false)
-      }.key('desktopRemoteConnectionQrDetails').width('100%').alignItems(HorizontalAlign.Start)
+      }.key('desktopRemoteConnectionQrDetails').width('100%')
+        // 同 :170-175 `.qrDetails{justify-content:center;margin-block-end:16}`；到期文字居中，
+        // 警示块自身 width 100% 不受影响。
+        .alignItems(HorizontalAlign.Center).margin({ bottom: 16 })
         .visibility(this.view.ticketAddress || this.view.retainDetails ? Visibility.Visible : Visibility.Hidden)
         .accessibilityLevel(this.view.ticketAddress || this.view.retainDetails ? 'auto' : 'no-hide-descendants')
     }.width('100%').alignItems(HorizontalAlign.Start)
@@ -146,7 +176,8 @@ export struct DesktopRemoteConnection {
 
   @Builder
   private Invitation() {
-    Column({ space: 10 }) {
+    // WebUI RemoteConnectionSection.module.css:74-84 `.card{gap:16}`；原 10 → 16。
+    Column({ space: 16 }) {
       Row({ space: 8 }) {
         Text($r('app.string.desktop_remote_connection_qr_title')).fontSize(14).lineHeight(22).fontWeight(FontWeight.Medium).layoutWeight(1)
         Button(this.view.hasTicket || this.view.retainDetails || this.view.phase === 'used' ||
@@ -155,9 +186,8 @@ export struct DesktopRemoteConnection {
           { buttonStyle: ButtonStyleMode.EMPHASIZED }).key('desktopRemoteConnectionGenerate').enabled(!this.waiting())
           .onClick((): void => { this.model?.create(); })
         if (this.view.hasTicket || this.view.phase === 'creating') {
-          Button($r('app.string.desktop_remote_connection_cancel'), { buttonStyle: ButtonStyleMode.TEXTUAL })
-            .key('desktopRemoteConnectionCancel').enabled(!this.waiting())
-            .onClick((): void => { this.model?.cancel(); })
+          this.OutlineButton($r('app.string.desktop_remote_connection_cancel'), 'desktopRemoteConnectionCancel',
+            !this.waiting(), (): void => { this.model?.cancel(); })
         }
       }.width('100%')
       if (this.view.ticketAddress || this.waiting()) {
@@ -175,7 +205,9 @@ export struct DesktopRemoteConnection {
 
   @Builder
   private Pairing() {
-    Column({ space: 10 }) {
+    // WebUI PairingRequests.tsx:38 复用 RemoteConnectionSection.module.css:74-84 的 `.card`（gap 16）；
+    // 原 10 → 16。
+    Column({ space: 16 }) {
       Text($r('app.string.desktop_remote_connection_pairing_title')).fontSize(14).fontWeight(FontWeight.Medium)
       Text($r('app.string.desktop_remote_connection_pairing_description')).fontSize(13).lineHeight(19)
         .fontColor($r('sys.color.font_secondary'))
@@ -183,8 +215,8 @@ export struct DesktopRemoteConnection {
       if (this.view.pairingError) {
         Text($r('app.string.desktop_remote_connection_pairing_read_failed')).fontSize(13)
           .fontColor($r('app.color.workspace_status_error'))
-        Button($r('app.string.desktop_remote_connection_pairing_retry'), { buttonStyle: ButtonStyleMode.TEXTUAL })
-          .key('desktopRemoteConnectionPairRetry').onClick((): void => { this.model?.readPairing(); })
+        this.OutlineButton($r('app.string.desktop_remote_connection_pairing_retry'), 'desktopRemoteConnectionPairRetry',
+          true, (): void => { this.model?.readPairing(); })
       } else if (this.view.pairingLoading && !this.view.pairingVisible) {
         LoadingProgress().width(20).height(20).accessibilityText($r('app.string.desktop_remote_connection_pairing_loading'))
       }

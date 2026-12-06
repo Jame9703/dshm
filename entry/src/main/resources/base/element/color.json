@@ -51,6 +51,10 @@
       "value": "#B33232"
     },
     {
+      "name": "desktop_error_background",
+      "value": "#1AB33232"
+    },
+    {
       "name": "desktop_connector_connected",
       "value": "#23854A"
     },

@@ -2549,7 +2549,9 @@ export struct DesktopPluginsPane {
 
   @Builder
   private BundleEnableToggle(row: DesktopPluginRow, detail: boolean) {
-    Toggle({ type: ToggleType.Switch, isOn: row.enabled }).width(36).height(22)
+    // WebUI dsh-client-ui-primitives/src/Switch.module.css:5-17 `.switch{width:36;height:20;padding:2}`、
+    // :33-41 `.thumb{16×16}`；原生 36×22 的轨道高改 20（缩略块由系统实现，需真机复核视觉）。
+    Toggle({ type: ToggleType.Switch, isOn: row.enabled }).width(36).height(20)
       .key(this.bundleToggleId(row.id, detail))
       .id(this.bundleToggleId(row.id, detail))
       .accessibilityText($r('app.string.desktop_plugin_list_toggle', row.title))
@@ -2588,7 +2590,8 @@ export struct DesktopPluginsPane {
               .key('desktopPluginBundleArtwork-' + row.id)
               .border({ width: 0.5, color: $r('app.color.workspace_border') })
             Column({ space: 4 }) {
-              Row({ space: 6 }) {
+              // WebUI PluginManagerPage.module.css:435-441 `.titleRow{gap:8px}`；原 6 → 8。
+              Row({ space: 8 }) {
                 Text(row.title).fontSize(14).lineHeight(20).fontWeight(FontWeight.Medium)
                   .fontColor($r('sys.color.font_primary'))
                   .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1)
@@ -4136,107 +4139,119 @@ export struct DesktopPluginsPane {
 
   @Builder
   private Discover() {
-    Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center,
-      space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
-      this.MarketSearchFields()
-      this.MarketControls()
-      Button($r('app.string.desktop_plugin_discover_manage_sources'), { buttonStyle: ButtonStyleMode.TEXTUAL })
-        .key(MARKET_MANAGE_ID).id(MARKET_MANAGE_ID).nextFocus(this.marketToolbarFocus(MARKET_MANAGE_ID))
-        .focusable(true).tabIndex(0)
-        .constraintSize({ maxWidth: Math.max(1, this.paneWidth - 40) })
-        .labelStyle({ overflow: TextOverflow.Ellipsis, maxLines: this.paneWidth < MARKET_TOOLBAR_COMPACT_WIDTH ? 2 : 1 })
-        .enabled(desktopPluginTextEmpty(this.marketError) && !this.busy)
-        .onClick((): void => { this.openMarketSources(); })
-    }.width('100%')
-    if (this.marketDeclarations.categories.length > 0) {
-      Scroll() {
-        Row({ space: 6 }) {
-          this.MarketCategory('', $r('app.string.desktop_plugin_discover_all'))
-          ForEach(this.marketDeclarations.categories, (row: DesktopMarketDeclaration): void => {
-            this.MarketCategory(row.id, row.title)
-          }, (row: DesktopMarketDeclaration): string => row.id)
-        }
-      }.key('desktopPluginDiscoverCategories').width('100%').scrollable(ScrollDirection.Horizontal)
-        .scrollBar(BarState.Off).align(Alignment.Start)
-    }
-    if (!desktopPluginTextEmpty(this.marketError)) {
-      if (this.canEnableMarket()) {
-        Row({ space: 8 }) {
-          Text($r('app.string.desktop_plugin_discover_market_disabled')).fontColor($r('sys.color.font_secondary')).layoutWeight(1)
-          Button($r('app.string.desktop_plugin_discover_enable_market'), { buttonStyle: ButtonStyleMode.TEXTUAL }).enabled(!this.busy)
-            .onClick((): void => {
-              this.toggleBundle(MARKET_BUNDLE, true);
-            })
-        }
-        .width('100%')
-      } else {
-        Text(this.marketError).fontColor($r('sys.color.warning'))
-      }
-    } else if (this.sources.length === 0) {
-      Text($r('app.string.desktop_plugin_discover_no_index')).fontColor($r('sys.color.font_secondary'))
-    }
-    if (!desktopPluginTextEmpty(this.marketListError)) {
-      Row({ space: 8 }) {
-        Text(this.marketListError).key('desktopPluginDiscoverError').fontColor($r('sys.color.warning')).layoutWeight(1)
-        Button($r('app.string.desktop_plugin_discover_retry'), { buttonStyle: ButtonStyleMode.TEXTUAL })
-          .key('desktopPluginDiscoverRetry').enabled(!this.marketLoading)
-          .onClick((): void => { this.searchMarket(this.marketRetryAppend, this.marketRetryRefresh, this.marketRetryCount); })
+    // WebUI dsh-client-ui-plugin-market/src/client/DiscoverSection.module.css:4-8 `.section{gap:16}`：
+    // 工具栏、分类、状态条、条目列表、更多按钮之间统一 16；条目之间由 :103-110 `.cards{gap:2}` 负责。
+    // 原先整套是滚动列的直接子项（space 8），工具栏到列表、列表到“更多”都只有 8。
+    Column({ space: 16 }) {
+      Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center,
+        space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
+        this.MarketSearchFields()
+        this.MarketControls()
+        Button($r('app.string.desktop_plugin_discover_manage_sources'), { buttonStyle: ButtonStyleMode.TEXTUAL })
+          .key(MARKET_MANAGE_ID).id(MARKET_MANAGE_ID).nextFocus(this.marketToolbarFocus(MARKET_MANAGE_ID))
+          .focusable(true).tabIndex(0)
+          .constraintSize({ maxWidth: Math.max(1, this.paneWidth - 40) })
+          .labelStyle({ overflow: TextOverflow.Ellipsis, maxLines: this.paneWidth < MARKET_TOOLBAR_COMPACT_WIDTH ? 2 : 1 })
+          .enabled(desktopPluginTextEmpty(this.marketError) && !this.busy)
+          .onClick((): void => { this.openMarketSources(); })
       }.width('100%')
-    } else if (this.marketMatched && !this.marketLoading && this.market.length === 0) {
-      Text(desktopMarketUnfiltered(this.marketQuery) ? $r('app.string.desktop_plugin_discover_empty') :
-        $r('app.string.desktop_plugin_discover_no_matches')).key('desktopPluginDiscoverEmpty')
-        .fontColor($r('sys.color.font_secondary'))
-    }
-    ForEach(this.market, (entry: Object) => {
-      // WebUI DiscoverSection.module.css:112-126 `.card{gap:14px;margin:0 -8px;padding:8px;
-      // border-radius:xl(20)}`（底色只在 :122-126 `:hover` 给）；:128-138 `.icon{48×48;
-      // border:0.5px border-l3;border-radius:lg(16)}`。
-      // 本仓暂无行悬停基建，常驻底色暂留（与 WebUI 默认态有差异，已登记）。
-      Row({ space: 14 }) {
-        Column() {
-          DesktopPluginArtwork({ icon: desktopPluginIcon(getString(entry, 'icon') ?? ''),
-            packageName: getString(entry, 'name') ?? '' })
-        }.width(48).height(48).justifyContent(FlexAlign.Center).borderRadius(16)
-          .border({ width: 0.5, color: $r('app.color.workspace_border') })
-        Column({ space: 4 }) {
-          Flex({ wrap: FlexWrap.Wrap }) {
-            Button(desktopLocalizedText(entry, 'title', this.marketLocale()) || getString(entry, 'name') || '',
-              { buttonStyle: ButtonStyleMode.TEXTUAL })
-              .key(this.marketEntryId(getString(entry, 'name') ?? ''))
-              .id(this.marketEntryId(getString(entry, 'name') ?? ''))
-              .fontSize(14).padding(0).margin({ right: 6 })
-              .onClick((): void => { this.openMarketDetail(entry); })
-              .onKeyEvent((event: KeyEvent): boolean =>
-                this.activateOnEnter(event, (): void => { this.openMarketDetail(entry); }))
-            ForEach(this.marketEntryLabels(entry), (row: DesktopMarketDeclaration): void => {
-              // 声明标签与插件状态标签同一套形状（.statusTag：18 高 / 左右 7 / 10 号）
-              // + 通用 Tag 的药丸圆角 999；此前 11 号 + 上下 3 + 圆角 6。
-              Text(row.title).fontSize(10).lineHeight(18).height(18)
-                .padding({ left: 7, right: 7 }).margin({ right: 4 }).borderRadius(999)
-                .backgroundColor($r('app.color.workspace_selection'))
+      if (this.marketDeclarations.categories.length > 0) {
+        Scroll() {
+          Row({ space: 6 }) {
+            this.MarketCategory('', $r('app.string.desktop_plugin_discover_all'))
+            ForEach(this.marketDeclarations.categories, (row: DesktopMarketDeclaration): void => {
+              this.MarketCategory(row.id, row.title)
             }, (row: DesktopMarketDeclaration): string => row.id)
           }
-          Text(desktopLocalizedText(entry, 'description', this.marketLocale())).fontSize(13)
-            .fontColor($r('sys.color.font_secondary'))
-        }
-        .layoutWeight(1).alignItems(HorizontalAlign.Start)
-        if (desktopMarketInstalled(entry) || desktopMarketPrimaryUpdate(entry) !== undefined) {
-          this.MarketInstalledCardAction(entry, getString(entry, 'name') ?? '', this.source)
-        } else if (this.marketVersionChoices(getString(entry, 'name') ?? '').length > 0) {
-          this.MarketVersionButton(getString(entry, 'name') ?? '', this.source, this.host)
-        }
+        }.key('desktopPluginDiscoverCategories').width('100%').scrollable(ScrollDirection.Horizontal)
+          .scrollBar(BarState.Off).align(Alignment.Start)
       }
-      .width('100%').padding(8).borderRadius(20)
-        // 同 DiscoverSection.module.css:112 `.card{margin:0 -8px}`：只补左侧，让图标框左缘对齐页头 x=48，
-        // 右侧不外扩以免被 Scroll 的水平裁剪切到圆角。
-        .margin({ left: -8 })
-        .backgroundColor($r('app.color.workspace_panel'))
-    }, (entry: Object): string => this.marketCardKey(entry))
-    if (this.nextOffset >= 0 && this.marketMatched) {
-      Button($r('app.string.desktop_plugin_discover_more'), { buttonStyle: ButtonStyleMode.TEXTUAL })
-        .key('desktopPluginDiscoverMore').enabled(!this.busy && !this.marketLoading)
-        .onClick((): void => { this.searchMarket(true); })
-    }
+      if (!desktopPluginTextEmpty(this.marketError)) {
+        if (this.canEnableMarket()) {
+          Row({ space: 8 }) {
+            Text($r('app.string.desktop_plugin_discover_market_disabled')).fontColor($r('sys.color.font_secondary')).layoutWeight(1)
+            Button($r('app.string.desktop_plugin_discover_enable_market'), { buttonStyle: ButtonStyleMode.TEXTUAL }).enabled(!this.busy)
+              .onClick((): void => {
+                this.toggleBundle(MARKET_BUNDLE, true);
+              })
+          }
+          .width('100%')
+        } else {
+          Text(this.marketError).fontColor($r('sys.color.warning'))
+        }
+      } else if (this.sources.length === 0) {
+        Text($r('app.string.desktop_plugin_discover_no_index')).fontColor($r('sys.color.font_secondary'))
+      }
+      if (!desktopPluginTextEmpty(this.marketListError)) {
+        Row({ space: 8 }) {
+          Text(this.marketListError).key('desktopPluginDiscoverError').fontColor($r('sys.color.warning')).layoutWeight(1)
+          Button($r('app.string.desktop_plugin_discover_retry'), { buttonStyle: ButtonStyleMode.TEXTUAL })
+            .key('desktopPluginDiscoverRetry').enabled(!this.marketLoading)
+            .onClick((): void => { this.searchMarket(this.marketRetryAppend, this.marketRetryRefresh, this.marketRetryCount); })
+        }.width('100%')
+      } else if (this.marketMatched && !this.marketLoading && this.market.length === 0) {
+        Text(desktopMarketUnfiltered(this.marketQuery) ? $r('app.string.desktop_plugin_discover_empty') :
+          $r('app.string.desktop_plugin_discover_no_matches')).key('desktopPluginDiscoverEmpty')
+          .fontColor($r('sys.color.font_secondary'))
+      }
+      // 同 DiscoverSection.module.css:103-110 `.cards{gap:2}`：条目是 2 间距的列表，不是区段。
+      Column({ space: 2 }) {
+        ForEach(this.market, (entry: Object) => {
+          // WebUI DiscoverSection.module.css:112-126 `.card{gap:14px;margin:0 -8px;padding:8px;
+          // border-radius:xl(20)}`（底色只在 :122-126 `:hover` 给）；:128-138 `.icon{48×48;
+          // border:0.5px border-l3;border-radius:lg(16)}`。
+          // 本仓暂无行悬停基建，常驻底色暂留（与 WebUI 默认态有差异，已登记）。
+          Row({ space: 14 }) {
+            Column() {
+              DesktopPluginArtwork({ icon: desktopPluginIcon(getString(entry, 'icon') ?? ''),
+                packageName: getString(entry, 'name') ?? '' })
+            }.width(48).height(48).justifyContent(FlexAlign.Center).borderRadius(16)
+              .border({ width: 0.5, color: $r('app.color.workspace_border') })
+            // WebUI DiscoverSection.module.css:144-150 `.main{gap:2}`；原 4 → 2。
+            Column({ space: 2 }) {
+              Flex({ wrap: FlexWrap.Wrap }) {
+                Button(desktopLocalizedText(entry, 'title', this.marketLocale()) || getString(entry, 'name') || '',
+                  { buttonStyle: ButtonStyleMode.TEXTUAL })
+                  .key(this.marketEntryId(getString(entry, 'name') ?? ''))
+                  .id(this.marketEntryId(getString(entry, 'name') ?? ''))
+                  .fontSize(14).padding(0).margin({ right: 6 })
+                  .onClick((): void => { this.openMarketDetail(entry); })
+                  .onKeyEvent((event: KeyEvent): boolean =>
+                    this.activateOnEnter(event, (): void => { this.openMarketDetail(entry); }))
+                ForEach(this.marketEntryLabels(entry), (row: DesktopMarketDeclaration): void => {
+                  // 声明标签与插件状态标签同一套形状（.statusTag：18 高 / 左右 7 / 10 号）
+                  // + 通用 Tag 的药丸圆角 999；此前 11 号 + 上下 3 + 圆角 6。
+                  Text(row.title).fontSize(10).lineHeight(18).height(18)
+                    .padding({ left: 7, right: 7 }).margin({ right: 4 }).borderRadius(999)
+                    .backgroundColor($r('app.color.workspace_selection'))
+                }, (row: DesktopMarketDeclaration): string => row.id)
+              }
+              // WebUI DiscoverSection.module.css:194-202 `.description{13/18;label-tertiary;
+              // -webkit-line-clamp:1}`；原生此前 13 secondary、不限行。
+              Text(desktopLocalizedText(entry, 'description', this.marketLocale())).fontSize(13).lineHeight(18)
+                .fontColor($r('sys.color.font_tertiary')).maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+            }
+            .layoutWeight(1).alignItems(HorizontalAlign.Start)
+            if (desktopMarketInstalled(entry) || desktopMarketPrimaryUpdate(entry) !== undefined) {
+              this.MarketInstalledCardAction(entry, getString(entry, 'name') ?? '', this.source)
+            } else if (this.marketVersionChoices(getString(entry, 'name') ?? '').length > 0) {
+              this.MarketVersionButton(getString(entry, 'name') ?? '', this.source, this.host)
+            }
+          }
+          .width('100%').padding(8).borderRadius(20)
+            // 同 DiscoverSection.module.css:112 `.card{margin:0 -8px}`：只补左侧，让图标框左缘对齐页头 x=48，
+            // 右侧不外扩以免被 Scroll 的水平裁剪切到圆角。
+            .margin({ left: -8 })
+            .backgroundColor($r('app.color.workspace_panel'))
+        }, (entry: Object): string => this.marketCardKey(entry))
+      }.width('100%').alignItems(HorizontalAlign.Start)
+      if (this.nextOffset >= 0 && this.marketMatched) {
+        Button($r('app.string.desktop_plugin_discover_more'), { buttonStyle: ButtonStyleMode.TEXTUAL })
+          .key('desktopPluginDiscoverMore').enabled(!this.busy && !this.marketLoading)
+          .onClick((): void => { this.searchMarket(true); })
+      }
+    }.width('100%').alignItems(HorizontalAlign.Start)
   }
 
   @Builder
@@ -4323,6 +4338,10 @@ export struct DesktopPluginsPane {
        }.width('100%').constraintSize({ maxWidth: PLUGIN_CONTENT_MAX_WIDTH }).alignItems(HorizontalAlign.Start)
       }
       if (!this.showingMore() && !this.detailName && !this.settingsDetail && this.marketDetail === undefined) {
+        // WebUI PluginManagerPage.module.css:1737-1741 `.pageTabs{display:flex;flex:1 1 100%}` +
+        // :1795-1798 `.pageTabList{width:fit-content;min-width:240px}` 是四段 tab 条。
+        // 原生这里是设置二级页的窄分栏（<640 时左右只留 20），240 的 tab 条会挤掉标题行；
+        // 故刻意降级为下拉菜单（报告 P10：若为窄栏降级需在此写明，不列为必改）。
         Row({ space: 8 }) {
           Button(this.tab === 'bundles' ? $r('app.string.desktop_plugin_list_tab') : this.tab === 'entries' ?
             $r('app.string.desktop_plugin_list_running') : this.tab === 'settings' ?
