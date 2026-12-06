@@ -6,6 +6,7 @@ export struct DesktopTranscriptNoticeRow {
   @Prop contentMaxWidth: number = 712;
   @Prop @Watch('updateCountdown') notice: DesktopTranscriptNotice | undefined = undefined;
   @Prop fontSize: number = 13;
+  @Prop codeFamily: string = 'monospace';
   @State private detailsOpen: boolean = false;
   @State private seconds: number = 1;
   private timer: number = -1;
@@ -132,7 +133,7 @@ export struct DesktopTranscriptNoticeRow {
         Span(this.statusMessage()).fontColor($r('sys.color.font_secondary'))
       }.fontSize(this.fontSize).layoutWeight(1).copyOption(CopyOptions.LocalDevice)
       if (this.statusCode().length > 0) {
-        Text(this.statusCode()).fontFamily('monospace').fontSize(Math.max(10, this.fontSize - 1))
+        Text(this.statusCode()).fontFamily(this.codeFamily).fontSize(Math.max(10, this.fontSize - 1))
           .fontColor($r('sys.color.font_tertiary')).constraintSize({ maxWidth: '30%' })
           .copyOption(CopyOptions.LocalDevice)
       }

@@ -4,6 +4,7 @@ import { DesktopPluginCompatibilityNotice } from './DesktopPluginCompatibility';
 @Component
 export struct DesktopPluginMaintenanceDialog {
   @ObjectLink model: DesktopPluginMaintenance;
+  @Prop codeFamily: string = 'monospace';
   onConfirm: () => void = (): void => {};
   onClose: () => void = (): void => {};
   @State private showOutput: boolean = false;
@@ -116,7 +117,7 @@ export struct DesktopPluginMaintenanceDialog {
           .onClick((): void => { this.showOutput = !this.showOutput; })
         if (this.showOutput) {
           Scroll() {
-            Text(this.model.output).width('100%').fontFamily('monospace').fontSize(12).copyOption(CopyOptions.LocalDevice)
+            Text(this.model.output).width('100%').fontFamily(this.codeFamily).fontSize(12).copyOption(CopyOptions.LocalDevice)
           }.width('100%').constraintSize({ maxHeight: 160 })
         }
       }

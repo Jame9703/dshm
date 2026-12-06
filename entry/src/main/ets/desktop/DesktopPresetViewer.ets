@@ -5,6 +5,7 @@ export struct DesktopPresetViewer {
   @Prop presetName: string = '';
   @Prop yaml: string = '';
   @Prop maxCodeHeight: number = 560;
+  @Prop codeFamily: string = 'monospace';
   onClose: () => void = (): void => {};
 
   build() {
@@ -21,7 +22,7 @@ export struct DesktopPresetViewer {
           .accessibilityText($r('app.string.a11y_close_preset_viewer')).onClick(this.onClose)
       }.width('100%')
       Scroll() {
-        Text(this.yaml).key('desktopPresetViewerYaml').fontFamily('monospace').fontSize(12.5).lineHeight(18.75)
+        Text(this.yaml).key('desktopPresetViewerYaml').fontFamily(this.codeFamily).fontSize(12.5).lineHeight(18.75)
           .fontColor($r('sys.color.font_secondary')).copyOption(CopyOptions.LocalDevice)
           .textSelectable(TextSelectableMode.SELECTABLE_FOCUSABLE).draggable(false)
       }.key('desktopPresetViewerScroll').width('100%').constraintSize({ maxHeight: this.maxCodeHeight })

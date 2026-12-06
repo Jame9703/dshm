@@ -36,6 +36,7 @@ export struct DesktopChangesPane {
   @Prop @Watch('onTarget') target: DesktopChangeTarget | undefined = undefined;
   @Prop @Watch('onTarget') shown: boolean = false;
   @Prop locale: string = 'en';
+  @Prop codeFamily: string = 'monospace';
   onClose: () => void = (): void => {};
   onFile: (path: string, name: string, target: DesktopChangeTarget) => void =
     (_path: string, _name: string, _target: DesktopChangeTarget): void => {};
@@ -286,10 +287,10 @@ export struct DesktopChangesPane {
   @Builder
   private DiffCode(text: string) {
     if (this.wrap) {
-      Text(text).fontFamily('monospace').fontSize(12).width('100%').layoutWeight(1)
+      Text(text).fontFamily(this.codeFamily).fontSize(12).width('100%').layoutWeight(1)
         .copyOption(CopyOptions.LocalDevice).wordBreak(WordBreak.BREAK_ALL)
     } else {
-      Text(text).fontFamily('monospace').fontSize(12).maxLines(1).layoutWeight(1).copyOption(CopyOptions.LocalDevice)
+      Text(text).fontFamily(this.codeFamily).fontSize(12).maxLines(1).layoutWeight(1).copyOption(CopyOptions.LocalDevice)
     }
   }
 
@@ -297,10 +298,10 @@ export struct DesktopChangesPane {
   private Side(cell?: DesktopDiffCell) {
     Row({ space: 3 }) {
       if (this.diff?.showNumbers) {
-        Text(cell === undefined ? '' : String(cell.number)).fontFamily('monospace').fontSize(11).width(33)
+        Text(cell === undefined ? '' : String(cell.number)).fontFamily(this.codeFamily).fontSize(11).width(33)
           .textAlign(TextAlign.End).fontColor($r('sys.color.font_tertiary'))
       }
-      Text(cell?.kind ?? '').fontFamily('monospace').fontSize(12).width(12).textAlign(TextAlign.Center)
+      Text(cell?.kind ?? '').fontFamily(this.codeFamily).fontSize(12).width(12).textAlign(TextAlign.Center)
       this.DiffCode(cell?.text ?? '')
     }
     .padding({ left: 4, right: 7, top: 2, bottom: 2 }).alignItems(VerticalAlign.Top).layoutWeight(1)
@@ -310,7 +311,7 @@ export struct DesktopChangesPane {
   @Builder
   private DiffLine(row: DesktopDiffRow) {
     if (row.title) {
-      Text(row.title).width('100%').fontFamily('monospace').fontSize(11)
+      Text(row.title).width('100%').fontFamily(this.codeFamily).fontSize(11)
         .fontColor($r('sys.color.font_secondary')).backgroundColor($r('app.color.workspace_panel'))
         .padding({ left: 8, top: 6, bottom: 6 })
     } else if (this.split && this.diff?.allowSplit) {
@@ -322,12 +323,12 @@ export struct DesktopChangesPane {
     } else {
       Row({ space: 3 }) {
         if (this.diff?.showNumbers) {
-          Text(row.left === undefined ? '' : String(row.left.number)).fontFamily('monospace').fontSize(11).width(31)
+          Text(row.left === undefined ? '' : String(row.left.number)).fontFamily(this.codeFamily).fontSize(11).width(31)
             .fontColor($r('sys.color.font_tertiary')).textAlign(TextAlign.End)
-          Text(row.right === undefined ? '' : String(row.right.number)).fontFamily('monospace').fontSize(11).width(31)
+          Text(row.right === undefined ? '' : String(row.right.number)).fontFamily(this.codeFamily).fontSize(11).width(31)
             .fontColor($r('sys.color.font_tertiary')).textAlign(TextAlign.End)
         }
-        Text(row.left?.kind ?? row.right?.kind ?? '').fontFamily('monospace').fontSize(12).width(12)
+        Text(row.left?.kind ?? row.right?.kind ?? '').fontFamily(this.codeFamily).fontSize(12).width(12)
         this.DiffCode(row.left?.text ?? row.right?.text ?? '')
       }
       .width('100%').padding({ left: 4, right: 6, top: 2, bottom: 2 }).alignItems(VerticalAlign.Top)
@@ -360,9 +361,9 @@ export struct DesktopChangesPane {
                 .fontColor($r('sys.color.font_tertiary'))
             } else {
               Text(desktopChangesReviewCount(this.selectedFile()?.added ?? 0, true)).id('desktopReviewAddedCount')
-                .fontSize(12).fontFamily('monospace').fontColor($r('app.color.desktop_diff_add_count'))
+                .fontSize(12).fontFamily(this.codeFamily).fontColor($r('app.color.desktop_diff_add_count'))
               Text(desktopChangesReviewCount(this.selectedFile()?.deleted ?? 0, false)).id('desktopReviewDeletedCount')
-                .fontSize(12).fontFamily('monospace').fontColor($r('app.color.desktop_diff_delete_count'))
+                .fontSize(12).fontFamily(this.codeFamily).fontColor($r('app.color.desktop_diff_delete_count'))
             }
           }
         }

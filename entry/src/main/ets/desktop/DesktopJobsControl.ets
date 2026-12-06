@@ -40,6 +40,7 @@ export struct DesktopJobsControl {
   @Prop @Watch('resetSession') sessionId: string = '';
   @Prop @Watch('panelChanged') panelVisible: boolean = false;
   @Prop appearance: string = 'system';
+  @Prop codeFamily: string = 'monospace';
   onRunningCount: (count: number) => void = (_count: number): void => {};
   onRowsChanged: (hasRows: boolean) => void = (_hasRows: boolean): void => {};
   @State private jobs: DesktopJob[] = [];
@@ -486,6 +487,7 @@ export struct DesktopJobsControl {
       output: this.observed === job.id ? this.output : '',
       outputGap: this.observed === job.id && this.outputGap,
       outputError: this.observed === job.id ? this.outputError : '',
+      codeFamily: this.codeFamily,
       onToggle: (): void => { this.toggleOutput(job); },
       onStop: (): void => { this.kill(job); }
     })
@@ -579,6 +581,7 @@ struct DesktopJobPanelRow {
   @Prop @Watch('scheduleOutputRender') output: string = '';
   @Prop outputGap: boolean = false;
   @Prop outputError: string = '';
+  @Prop codeFamily: string = 'monospace';
   onToggle: () => void = (): void => {};
   onStop: () => void = (): void => {};
   @State private hover: boolean = false;
@@ -783,7 +786,7 @@ struct DesktopJobPanelRow {
       }
       Column() {
         Row({ space: 4 }) {
-          Text(this.outputCommand()).fontFamily('monospace').fontSize(12).lineHeight(18).layoutWeight(1)
+          Text(this.outputCommand()).fontFamily(this.codeFamily).fontSize(12).lineHeight(18).layoutWeight(1)
             .copyOption(CopyOptions.LocalDevice)
           Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
             Image(this.copied ? $r('app.media.dsh_dock_check') : $r('app.media.dsh_session_copy'))
@@ -797,11 +800,11 @@ struct DesktopJobPanelRow {
           Scroll() {
             if (this.outputHasText) {
               Text(undefined, { controller: this.outputController }).key('desktopJobsOutputText-' + this.job.id)
-                .fontFamily('monospace').fontSize(12).lineHeight(18).width('100%')
+                .fontFamily(this.codeFamily).fontSize(12).lineHeight(18).width('100%')
                 .copyOption(CopyOptions.LocalDevice).padding(12)
                 .onAppear((): void => { this.outputController.setStyledString(this.formattedOutput); })
             } else {
-              Text($r('app.string.desktop_jobs_output_empty')).fontFamily('monospace')
+              Text($r('app.string.desktop_jobs_output_empty')).fontFamily(this.codeFamily)
                 .fontSize(12).lineHeight(18).width('100%').padding(12)
             }
           }.width('100%').constraintSize({ maxHeight: 288 }).align(Alignment.TopStart).scrollBar(BarState.Auto)

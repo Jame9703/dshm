@@ -15,6 +15,7 @@ const LAST_REGISTRY: string = 'lastRegistry';
 @Component
 export struct DesktopPluginInstallDialog {
   @ObjectLink installer: DesktopPluginInstall;
+  @Prop codeFamily: string = 'monospace';
   onClose: () => void = (): void => {};
   onHide: () => void = (): void => {};
   onEnable: () => void = (): void => {};
@@ -180,7 +181,7 @@ export struct DesktopPluginInstallDialog {
         .fontColor($r('sys.color.font_secondary'))
       Row({ space: 6 }) {
         Text($r('app.string.desktop_plugin_install_github_example_label')).fontSize(12)
-        Text($r('app.string.desktop_plugin_install_github_example')).fontFamily('monospace').fontSize(12).layoutWeight(1)
+        Text($r('app.string.desktop_plugin_install_github_example')).fontFamily(this.codeFamily).fontSize(12).layoutWeight(1)
         Button($r('app.string.desktop_plugin_install_github_fill'), { buttonStyle: ButtonStyleMode.TEXTUAL })
           .height(28).fontSize(12).key('desktopPluginInstallGithubFillExample').enabled(this.installer.phase === 'idle')
           .onClick((): void => {
@@ -293,7 +294,7 @@ export struct DesktopPluginInstallDialog {
       Scroll() {
         Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(6), cross: LengthMetrics.vp(6) } }) {
           ForEach(this.installer.pendingBuilds, (name: string, index: number): void => {
-            Text(name).key('desktopPluginInstallPendingBuild-' + index).fontFamily('monospace').fontSize(12)
+            Text(name).key('desktopPluginInstallPendingBuild-' + index).fontFamily(this.codeFamily).fontSize(12)
               .padding({ left: 8, right: 8, top: 2, bottom: 2 }).borderRadius(8)
               .backgroundColor($r('app.color.workspace_panel')).constraintSize({ maxWidth: '100%' })
           }, (name: string, index: number): string => index + ':' + name)
@@ -345,7 +346,7 @@ export struct DesktopPluginInstallDialog {
       }
       Row({ space: 6 }) {
         Text(run.command).key('desktopPluginInstallRunCommand-' + run.jobId).fontSize(12)
-          .fontFamily('monospace').layoutWeight(1).copyOption(CopyOptions.InApp)
+          .fontFamily(this.codeFamily).layoutWeight(1).copyOption(CopyOptions.InApp)
         Text(this.installRunStatus(run.exitCode)).key('desktopPluginInstallRunExit-' + run.jobId).fontSize(11)
           .fontColor($r('sys.color.font_secondary'))
         Button($r('app.string.desktop_plugin_install_run_copy'), { buttonStyle: ButtonStyleMode.TEXTUAL })
@@ -355,15 +356,15 @@ export struct DesktopPluginInstallDialog {
       if (!run.output && run.exitCode !== undefined) {
         Text($r('app.string.desktop_plugin_install_run_no_output')).fontSize(12).fontColor($r('sys.color.font_secondary'))
       } else if (lines.length > 12 && !this.expandedRuns.includes(run.jobId)) {
-        Text(lines.slice(0, 6).join('\n')).fontSize(12).fontFamily('monospace').width('100%')
+        Text(lines.slice(0, 6).join('\n')).fontSize(12).fontFamily(this.codeFamily).width('100%')
         Button($r('app.string.desktop_plugin_install_run_more', String(lines.length - 12)),
           { buttonStyle: ButtonStyleMode.TEXTUAL }).key('desktopPluginInstallRunFold-' + run.jobId)
           .height(26).fontSize(11).onClick((): void => { this.showRun(run.jobId); })
         Text(lines.slice(-6).join('\n')).key('desktopPluginInstallRunOutput-' + run.jobId)
-          .fontSize(12).fontFamily('monospace').width('100%')
+          .fontSize(12).fontFamily(this.codeFamily).width('100%')
       } else if (run.output) {
         Text(run.output).key('desktopPluginInstallRunOutput-' + run.jobId).fontSize(12)
-          .fontFamily('monospace').width('100%').copyOption(CopyOptions.InApp)
+          .fontFamily(this.codeFamily).width('100%').copyOption(CopyOptions.InApp)
         if (lines.length > 12) {
           Button($r('app.string.desktop_plugin_install_run_fold'), { buttonStyle: ButtonStyleMode.TEXTUAL })
             .key('desktopPluginInstallRunFold-' + run.jobId).height(26).fontSize(11)
@@ -393,7 +394,7 @@ export struct DesktopPluginInstallDialog {
                 this.InstallRun(run, index + 1, run.output.trimEnd().split('\n'))
               }, (run: DesktopPluginInstallRun): string => run.jobId + ':' + String(run.revision))
             } else if (this.installer.output) {
-              Text(this.installer.output).fontSize(12).fontFamily('monospace').key('desktopPluginInstallOutput')
+              Text(this.installer.output).fontSize(12).fontFamily(this.codeFamily).key('desktopPluginInstallOutput')
                 .copyOption(CopyOptions.InApp).width('100%')
             } else if (!this.installer.busy()) {
               Text($r('app.string.desktop_plugin_install_run_missing')).fontSize(12)

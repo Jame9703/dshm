@@ -24,6 +24,7 @@ import { NativeButton } from './NativePrimitives';
 @Component
 export struct PendingPane {
   @Prop items: PendingItem[] = [];
+  @Prop codeFamily: string = 'monospace';
 
   /**
    * 答复审批。`choiceId` 取值来自 `appstate` 的审批选项目契约
@@ -211,7 +212,7 @@ export struct PendingPane {
       if (this.rawExpanded === item.id) {
         Text(item.raw)
           .fontSize(Fs.CAPTION)
-          .fontFamily('monospace')
+          .fontFamily(this.codeFamily)
           .width('100%')
           .padding(Sp.S)
           .borderRadius(Radius.S)

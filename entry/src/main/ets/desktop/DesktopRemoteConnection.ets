@@ -16,6 +16,7 @@ async function copyRemoteAddress(text: string): Promise<boolean> {
 export struct DesktopRemoteConnection {
   host?: DesktopHostActions;
   feedback?: DesktopRemoteFeedbackAccess;
+  @Prop codeFamily: string = 'monospace';
   @State private view: DesktopRemoteConnectionView = emptyDesktopRemoteConnection();
   private model?: DesktopRemoteConnectionModel;
 
@@ -92,7 +93,7 @@ export struct DesktopRemoteConnection {
       if (this.view.availability !== 'available' && this.view.statusError) { this.StatusProblem() }
       if (this.view.address) {
         Row({ space: 8 }) {
-          Text(this.view.address).key('desktopRemoteConnectionAddress').fontSize(13).fontFamily('monospace')
+          Text(this.view.address).key('desktopRemoteConnectionAddress').fontSize(13).fontFamily(this.codeFamily)
             .layoutWeight(1).maxLines(2).wordBreak(WordBreak.BREAK_ALL).textOverflow({ overflow: TextOverflow.Ellipsis })
           Button($r('app.string.desktop_remote_connection_copy'), { buttonStyle: ButtonStyleMode.TEXTUAL })
             .key('desktopRemoteConnectionCopy').enabled(!this.view.linkBusy)
@@ -179,7 +180,7 @@ export struct DesktopRemoteConnection {
           Column({ space: 4 }) {
             Text($r('app.string.desktop_remote_connection_pairing_code')).fontSize(12)
               .fontColor($r('sys.color.font_secondary'))
-            Text(row.code.slice(0, 4) + ' ' + row.code.slice(4)).fontSize(14).fontFamily('monospace')
+            Text(row.code.slice(0, 4) + ' ' + row.code.slice(4)).fontSize(14).fontFamily(this.codeFamily)
               .key('desktopRemoteConnectionPairCode-' + row.id)
             Row({ space: 5 }) {
               Text($r('app.string.desktop_remote_connection_pairing_source')).fontSize(12)

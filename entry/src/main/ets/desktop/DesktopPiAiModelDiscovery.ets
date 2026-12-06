@@ -20,6 +20,7 @@ export struct DesktopPiAiModelDiscovery {
   @Prop @Watch('probeChanged') keyDraft: string = '';
   @Prop models: PiAiModelRow[] = [];
   @Prop unavailable: boolean = false;
+  @Prop codeFamily: string = 'monospace';
   onAdopt: (models: PiAiModelRow[]) => void = (_models: PiAiModelRow[]): void => {};
   onFetchingChange: (fetching: boolean) => void = (_fetching: boolean): void => {};
   onCatalog: (provider: string, models: PiAiModelRow[]) => void = (_provider: string, _models: PiAiModelRow[]): void => {};
@@ -292,7 +293,7 @@ export struct DesktopPiAiModelDiscovery {
                   .key('desktopModelDiscoveryOption-' + model.id).select(this.selected.includes(model.id))
                   .accessibilityText(model.id).accessibilityDescription(model.name)
                   .onChange((checked: boolean): void => { this.selectModel(model.id, checked); })
-                Text(model.id).fontFamily('monospace').fontSize(13).maxLines(1)
+                Text(model.id).fontFamily(this.codeFamily).fontSize(13).maxLines(1)
                   .textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
                   .onClick((): void => { this.selectModel(model.id, !this.selected.includes(model.id)); })
               }.width('100%').height(34).padding({ left: 8, right: 8 }).borderRadius(12)

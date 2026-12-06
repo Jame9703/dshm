@@ -330,6 +330,7 @@ export struct DesktopPluginsPane {
   @Prop @Watch('requestedLocationChanged') requestedLocation: DesktopPluginLocation = { kind: 'list', name: '', rowId: '' };
   @Prop requestedTitle: string = '';
   @Prop requestedDescription: string = '';
+  @Prop codeFamily: string = 'monospace';
   onWeb: (location: DesktopPluginLocation) => void = (_location: DesktopPluginLocation): void => {};
   onRouteChange: (location: DesktopPluginLocation) => void = (_location: DesktopPluginLocation): void => {};
   private routeTimer: number = -1;
@@ -1501,7 +1502,8 @@ export struct DesktopPluginsPane {
 
   @Builder
   private InstallDialog() {
-    DesktopPluginInstallDialog({ installer: this.installer, onClose: (): void => { this.dismissInstall(); },
+    DesktopPluginInstallDialog({ installer: this.installer, codeFamily: this.codeFamily,
+      onClose: (): void => { this.dismissInstall(); },
       onHide: (): void => { this.installRestoreFocus = true; this.closeInstall(); },
       onEnable: (): void => { this.enableInstalled(); } })
   }
@@ -1579,8 +1581,8 @@ export struct DesktopPluginsPane {
 
   @Builder
   private MarketInstallConfirmation(choice: DesktopMarketInstallChoice, decide: (confirmed: boolean) => void) {
-    DesktopMarketInstallConfirm({ choice: choice, onCancel: (): void => { decide(false); },
-      onConfirm: (): void => { decide(true); } })
+    DesktopMarketInstallConfirm({ choice: choice, codeFamily: this.codeFamily,
+      onCancel: (): void => { decide(false); }, onConfirm: (): void => { decide(true); } })
   }
 
   private restoreMarketVersionFocus(origin: DesktopMarketInstallFocusIntent, attempt: number): void {
@@ -2097,7 +2099,8 @@ export struct DesktopPluginsPane {
 
   @Builder
   private MaintenanceDialog() {
-    DesktopPluginMaintenanceDialog({ model: this.maintenance, onClose: (): void => { this.closeMaintenance(); },
+    DesktopPluginMaintenanceDialog({ model: this.maintenance, codeFamily: this.codeFamily,
+      onClose: (): void => { this.closeMaintenance(); },
       onConfirm: (): void => { this.confirmMaintenance(); } })
   }
 
@@ -2825,7 +2828,7 @@ export struct DesktopPluginsPane {
               }
             }.width('100%')
             if (attempt.reason !== undefined) {
-              Text(attempt.reason).key('desktopPluginVersionAttemptReason-' + index).fontSize(12).fontFamily('monospace')
+              Text(attempt.reason).key('desktopPluginVersionAttemptReason-' + index).fontSize(12).fontFamily(this.codeFamily)
                 .fontColor($r('sys.color.font_secondary')).copyOption(CopyOptions.LocalDevice)
             }
           }.width('100%').alignItems(HorizontalAlign.Start).padding({ left: 16, right: 16, top: 8, bottom: 8 })
@@ -3346,7 +3349,7 @@ export struct DesktopPluginsPane {
             phase: this.connectorAccounts.byBundle(this.detailName)?.phase ?? '' })
         }
       }.key('desktopPluginDetailTitleRow').width('100%').margin({ top: 12 })
-      Text(this.detailName).key('desktopPluginBundleIdentity').fontSize(12).fontFamily('monospace')
+      Text(this.detailName).key('desktopPluginBundleIdentity').fontSize(12).fontFamily(this.codeFamily)
         .lineHeight(18).fontColor($r('sys.color.font_secondary')).copyOption(CopyOptions.LocalDevice).wordBreak(WordBreak.BREAK_ALL)
       if (this.bundleDescription(row)) {
         Text(this.bundleDescription(row)).key('desktopPluginBundleDescription').fontSize(14).lineHeight(22)

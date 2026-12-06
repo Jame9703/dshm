@@ -147,6 +147,7 @@ export struct DesktopArtifactsPane {
   @Prop @Watch('deliveryDirectoryChanged') directory: string = '';
   @Prop canAddReference: boolean = false;
   @Prop locale: string = 'en';
+  @Prop codeFamily: string = 'monospace';
   @Prop @Watch('reload') artifacts: DesktopTurnArtifacts | undefined = undefined;
   @Prop @Watch('reload') showCodeDiff: boolean = true;
   onFile: (path: string, name: string) => void = (_path: string, _name: string): void => {};
@@ -317,8 +318,8 @@ export struct DesktopArtifactsPane {
 
   @Builder
   private ChangeCounts(added: number, deleted: number) {
-    Text(`+${added}`).fontSize(12).fontFamily('monospace').fontColor($r('app.color.desktop_diff_add_count'))
-    Text(`−${deleted}`).fontSize(12).fontFamily('monospace').fontColor($r('app.color.desktop_diff_delete_count'))
+    Text(`+${added}`).fontSize(12).fontFamily(this.codeFamily).fontColor($r('app.color.desktop_diff_add_count'))
+    Text(`−${deleted}`).fontSize(12).fontFamily(this.codeFamily).fontColor($r('app.color.desktop_diff_delete_count'))
   }
 
   @Builder

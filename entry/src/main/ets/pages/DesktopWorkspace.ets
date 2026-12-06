@@ -10251,6 +10251,7 @@ struct DesktopWorkspace {
         shown: this.dockTabShown(index, tab.id),
         directoryOpenTarget: this.workspaceFilesOpenTarget(index, tab, this.workspaceOpenInAppChoice),
         fileOpenOrigin: this.browserOrigin(), fileOpenLocale: this.sessionMenuLanguage,
+        codeFamily: this.typography.codeFamily,
         interactiveHtml: this.codingTools.enabled,
         preferenceBook: this.fileSearchPreferences(),
         readDocumentView: tab.kind === DesktopDockKind.PREVIEW ? this.documentViewReader(tab.id) : undefined,
@@ -10361,7 +10362,7 @@ struct DesktopWorkspace {
     } else {
       DesktopChangesPane({ host: this.data?.actions, sessionId: tab.sourceSessionId ?? this.sessionId,
         target: this.dockStoredTab(index, tab.id)?.changes, changeLocation: this.dockStoredTab(index, tab.id)?.changeLocation,
-        shown: this.dockTabShown(index, tab.id), locale: this.sessionMenuLanguage,
+        shown: this.dockTabShown(index, tab.id), locale: this.sessionMenuLanguage, codeFamily: this.typography.codeFamily,
         onViewChange: (owner: string, location: DesktopChangeLocation): void => {
           if (!this.pageActive || !this.dockTabShown(index, tab.id)) { return; }
           this.setDock(desktopDockUpdateChangeLocation(this.rightDock, index, tab.id, this.sessionId, owner, location));
@@ -10822,7 +10823,7 @@ struct DesktopWorkspace {
                 host: this.data.actions, installer: this.data.pluginInstall, maintenance: this.data.pluginMaintenance,
                 connectorAccounts: this.data.connectorAccounts, localePreference: this.data.accountLanguagePreference(),
                 requestedBundle: this.pluginName, requestedLocation: this.pluginLocation, requestedTitle: this.pluginTitle,
-                requestedDescription: this.pluginDescription,
+                requestedDescription: this.pluginDescription, codeFamily: this.typography.codeFamily,
                 onRouteChange: (location: DesktopPluginLocation): void => {
                   this.rememberedPlugin = location;
                   this.rememberLocalPage();

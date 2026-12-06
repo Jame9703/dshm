@@ -9,6 +9,7 @@ export struct DesktopCompactionRow {
   @Prop @Watch('syncPreviewIdentity') previewAvailable: boolean = false;
   @Prop bodySize: number = 14;
   @Prop fontFamily: string = '';
+  @Prop codeFamily: string = 'monospace';
   @Prop expanded: boolean = false;
   onExpand: () => void = (): void => {};
   onOpenSummary: (summarySequence: number, isCurrent: () => boolean) => Promise<ResourceStr | undefined> =
@@ -210,7 +211,7 @@ export struct DesktopCompactionRow {
       if (this.expanded && this.details() !== undefined) {
         Scroll() {
           Text(this.details()).key('desktopCompactionOutput-' + this.row.id).fontSize(this.bodySize - 2)
-            .fontFamily('monospace').fontColor(this.failed() ? $r('app.color.workspace_status_error') :
+            .fontFamily(this.codeFamily).fontColor(this.failed() ? $r('app.color.workspace_status_error') :
               $r('sys.color.font_primary')).width('100%')
             .copyOption(CopyOptions.LocalDevice)
         }.constraintSize({ maxHeight: 260 }).width('100%').padding({ left: 16, right: 16, top: 12, bottom: 12 })

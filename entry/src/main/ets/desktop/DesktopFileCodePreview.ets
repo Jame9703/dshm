@@ -50,6 +50,7 @@ export struct DesktopFileCodePreview {
   @Prop @Watch('refresh') ownerKey: string = '';
   @Prop @Watch('refresh') shown: boolean = true;
   @Prop wrap: boolean = true;
+  @Prop codeFamily: string = 'monospace';
 
   @State private copied: boolean = false;
   @State private viewWidth: number = 0;
@@ -102,7 +103,7 @@ export struct DesktopFileCodePreview {
     const measure = ui.getMeasureUtils();
     this.numberWidth = Math.max(2, String(this.firstLine + rows.length - 1).length) * 9;
     this.codeWidth = Math.ceil(ui.px2vp(measure.measureText({ textContent: longest,
-      fontFamily: 'monospace', fontSize: CODE_SIZE }))) + this.numberWidth + 48;
+      fontFamily: this.codeFamily, fontSize: CODE_SIZE }))) + this.numberWidth + 48;
     this.data.reset(rows);
     this.darkCode = this.isDark();
     const manager = ui.getHostContext()?.resourceManager;
@@ -150,7 +151,7 @@ export struct DesktopFileCodePreview {
         ListItem() {
           Row({ space: 12 }) {
             Text(String(line.number)).key('desktopFileCodeNumber-' + line.number).width(this.numberWidth)
-              .fontSize(CODE_SIZE).fontFamily('monospace').lineHeight(CODE_LINE).textAlign(TextAlign.End)
+              .fontSize(CODE_SIZE).fontFamily(this.codeFamily).lineHeight(CODE_LINE).textAlign(TextAlign.End)
               .fontColor($r('sys.color.font_tertiary'))
             Text() {
               if (line.tokens !== undefined) {
@@ -162,7 +163,7 @@ export struct DesktopFileCodePreview {
               } else {
                 Span(line.text || ' ')
               }
-            }.key('desktopFileCodeLine-' + line.number).layoutWeight(1).fontSize(CODE_SIZE).fontFamily('monospace')
+            }.key('desktopFileCodeLine-' + line.number).layoutWeight(1).fontSize(CODE_SIZE).fontFamily(this.codeFamily)
               .lineHeight(CODE_LINE).fontColor($r('sys.color.font_primary')).copyOption(CopyOptions.LocalDevice)
               .wordBreak(this.wrap ? WordBreak.BREAK_ALL : WordBreak.NORMAL)
           }.width('100%').padding({ left: 16, right: 16 }).alignItems(VerticalAlign.Top)

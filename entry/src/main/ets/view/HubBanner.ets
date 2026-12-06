@@ -36,6 +36,7 @@ export struct HubBanner {
   @Prop streams: number = 0;
   /** 协议旁路日志尾部（可为空数组） */
   @Prop traceTail: string[] = [];
+  @Prop codeFamily: string = 'monospace';
 
   onOpenDiagnostics: () => void = () => {
   };
@@ -80,7 +81,7 @@ export struct HubBanner {
       ForEach(this.traceTail, (line: string) => {
         Text(line)
           .fontSize(Fs.CAPTION_XS)
-          .fontFamily('monospace')
+          .fontFamily(this.codeFamily)
           .fontColor($r('sys.color.font_tertiary'))
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })

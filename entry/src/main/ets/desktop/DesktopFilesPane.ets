@@ -148,6 +148,7 @@ export struct DesktopFilesPane {
   @Prop directoryOpenTarget: DesktopDirectoryOpenTarget | undefined = undefined;
   @Prop @Watch('fileOpenOriginChanged') fileOpenOrigin: string = '';
   @Prop fileOpenLocale: string = 'en';
+  @Prop codeFamily: string = 'monospace';
   bindPreviewRefresh?: (refresh: () => boolean) => (() => void);
   onHide: () => void = (): void => {};
   onOpenFile?: (path: string, name: string) => void;
@@ -1729,7 +1730,7 @@ export struct DesktopFilesPane {
         Column() {
           DesktopFileCodePreview({ source: this.preview.text, language: desktopFilePreviewCodeLanguage(this.preview.name),
             firstLine: this.previewOffset, ownerKey: this.sessionId + ':' + this.preview.path, shown: this.shown,
-            wrap: this.previewWrap })
+            wrap: this.previewWrap, codeFamily: this.codeFamily })
         }.width('100%').layoutWeight(1)
       } else {
         Scroll() {
@@ -1737,13 +1738,13 @@ export struct DesktopFilesPane {
             if (this.preview.kind === PreviewKind.MARKDOWN && !this.rawMarkdown) {
               DesktopDocumentMarkdown({ text: this.preview.text, firstPage: this.previewOffset === 1, host: this.host,
                 sessionId: this.sessionId, directory: this.markdownPreviewDirectory(),
-                keyboardLinkScope: this.markdownPreviewLinkScope() })
+                keyboardLinkScope: this.markdownPreviewLinkScope(), codeFamily: this.codeFamily })
             } else if (this.previewWrap) {
-              Text(this.preview.text).fontSize(13).fontFamily('monospace').copyOption(CopyOptions.LocalDevice)
+              Text(this.preview.text).fontSize(13).fontFamily(this.codeFamily).copyOption(CopyOptions.LocalDevice)
                 .key('desktopFilePreviewWrapped').width('100%')
             } else {
               Scroll() {
-                Text(this.preview.text).fontSize(13).fontFamily('monospace').copyOption(CopyOptions.LocalDevice)
+                Text(this.preview.text).fontSize(13).fontFamily(this.codeFamily).copyOption(CopyOptions.LocalDevice)
               }.key('desktopFilePreviewUnwrapped').width('100%').scrollable(ScrollDirection.Horizontal)
                 .align(Alignment.TopStart).scrollBar(BarState.Auto)
             }

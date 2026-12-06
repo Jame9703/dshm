@@ -199,6 +199,8 @@ export struct NativeCard {
   @Prop meta: string = '';
   /** 参数摘要（等宽单行，超出省略） */
   @Prop summary: string = '';
+  /** 等宽正文的字体族（跟随主题 codeFamily） */
+  @Prop codeFamily: string = 'monospace';
   /** 结果正文（已由调用方截断/预览；空串表示没有结果） */
   @Prop bodyText: string = '';
   /**
@@ -311,7 +313,7 @@ export struct NativeCard {
       if (this.summary.length > 0) {
         Text(this.summary)
           .fontSize(HarmonyType.LABEL.size)
-          .fontFamily('monospace')
+          .fontFamily(this.codeFamily)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .width('100%')
@@ -325,7 +327,7 @@ export struct NativeCard {
                 ForEach(this.diffLines, (line: string, index: number) => {
                   Text(line)
                     .fontSize(HarmonyType.LABEL.size)
-                    .fontFamily('monospace')
+                    .fontFamily(this.codeFamily)
                     .fontColor(this.diffColorOf(index))
                     .width('100%')
                     .textAlign(TextAlign.Start)
@@ -336,7 +338,7 @@ export struct NativeCard {
             } else {
               Text(this.bodyText)
                 .fontSize(HarmonyType.LABEL.size)
-                .fontFamily('monospace')
+                .fontFamily(this.codeFamily)
                 .width('100%')
                 .textAlign(TextAlign.Start)
                 .copyOption(CopyOptions.LocalDevice)

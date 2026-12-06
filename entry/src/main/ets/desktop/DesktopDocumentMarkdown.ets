@@ -22,6 +22,7 @@ export struct DesktopDocumentMarkdown {
   @Prop sessionId: string = '';
   @Prop directory: string = '';
   @Prop keyboardLinkScope: string = '';
+  @Prop codeFamily: string = 'monospace';
   host?: DesktopHostActions;
 
   @State private frontmatter?: DesktopMarkdownFrontmatter = undefined;
@@ -63,7 +64,7 @@ export struct DesktopDocumentMarkdown {
       let width = 0;
       for (const field of fields) {
         width = Math.max(width, ui.px2vp(measure.measureText({ textContent: field.key,
-          fontSize: FIELD_SIZE, fontFamily: 'monospace' })));
+          fontSize: FIELD_SIZE, fontFamily: this.codeFamily })));
       }
       this.keyWidth = Math.ceil(width);
       this.fields = fields;
@@ -77,15 +78,15 @@ export struct DesktopDocumentMarkdown {
     Column({ space: 4 }) {
       if (this.fields === undefined) {
         Text(this.frontmatter?.source ?? '').key('desktopMarkdownFrontmatterSource').width('100%')
-          .fontSize(FIELD_SIZE).fontFamily('monospace').wordBreak(WordBreak.BREAK_ALL).copyOption(CopyOptions.LocalDevice)
+          .fontSize(FIELD_SIZE).fontFamily(this.codeFamily).wordBreak(WordBreak.BREAK_ALL).copyOption(CopyOptions.LocalDevice)
       } else {
         ForEach(this.fields, (field: DesktopMarkdownYamlField, index: number): void => {
           Row({ space: 16 }) {
             Text(field.key).key('desktopMarkdownFrontmatterKey-' + index).width(this.keyWidth)
-              .constraintSize({ maxWidth: '42%' }).fontSize(FIELD_SIZE).fontFamily('monospace')
+              .constraintSize({ maxWidth: '42%' }).fontSize(FIELD_SIZE).fontFamily(this.codeFamily)
               .fontColor($r('sys.color.font_secondary')).wordBreak(WordBreak.BREAK_ALL).copyOption(CopyOptions.LocalDevice)
             Text(field.value).key('desktopMarkdownFrontmatterValue-' + index).layoutWeight(1)
-              .fontSize(FIELD_SIZE).fontFamily(field.block ? 'monospace' : '')
+              .fontSize(FIELD_SIZE).fontFamily(field.block ? this.codeFamily : '')
               .fontColor($r('sys.color.font_primary')).wordBreak(WordBreak.BREAK_ALL).copyOption(CopyOptions.LocalDevice)
           }.width('100%').alignItems(VerticalAlign.Top)
         }, (_field: DesktopMarkdownYamlField, index: number): string => String(index))

@@ -5,6 +5,7 @@ import type { DesktopMarketInstallChoice } from './DesktopMarketInstallChoice';
 export struct DesktopMarketInstallConfirm {
   choice: DesktopMarketInstallChoice = { indexUrl: '', name: '', title: '', author: '', artwork: '', version: '',
     spec: '', registry: '', sourceType: '', sourceRegistry: '', repository: '', commit: '', directory: '', exempted: false };
+  @Prop codeFamily: string = 'monospace';
   onCancel: () => void = (): void => {};
   onConfirm: () => void = (): void => {};
 
@@ -13,7 +14,7 @@ export struct DesktopMarketInstallConfirm {
     if (value) {
       Row({ space: 8 }) {
         Text(label).fontSize(12).fontColor($r('sys.color.font_secondary')).width(74)
-        Text(value).key(key).fontSize(13).fontFamily('monospace').layoutWeight(1).wordBreak(WordBreak.BREAK_ALL)
+        Text(value).key(key).fontSize(13).fontFamily(this.codeFamily).layoutWeight(1).wordBreak(WordBreak.BREAK_ALL)
           .copyOption(CopyOptions.LocalDevice)
       }.width('100%').alignItems(VerticalAlign.Top)
     }

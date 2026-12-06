@@ -40,6 +40,7 @@ export struct DiagnosticsPane {
   /** 是否允许展示协议旁路日志（默认关闭，D1 §7.8.3） */
   @Prop traceEnabled: boolean = false;
   @Prop traceLines: string[] = [];
+  @Prop codeFamily: string = 'monospace';
 
   onRerun: () => void = () => {
   };
@@ -322,7 +323,7 @@ export struct DiagnosticsPane {
             ForEach(this.traceLines, (line: string, index: number) => {
               Text(line)
                 .fontSize(Fs.CAPTION_XS)
-                .fontFamily('monospace')
+                .fontFamily(this.codeFamily)
                 .fontColor($r('sys.color.font_secondary'))
                 .width('100%')
             }, (line: string, index: number) => `trace-${index}`)
