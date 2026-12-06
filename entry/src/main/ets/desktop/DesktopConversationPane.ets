@@ -151,7 +151,8 @@ const COMPOSER_TOOLBAR_GAP: number = 4;
 const COMPOSER_TOOLBAR_BUTTON: number = 32;
 const COMPOSER_PERMISSION_COMPACT_WIDTH: number = 220;
 const COMPOSER_MAX_HEIGHT: number = 336;
-const EMBEDDED_CONTENT_MAX: number = 712;
+// WebUI 的 --dsh-chat-content-width 默认 748px；正文列宽与它取齐。
+const EMBEDDED_CONTENT_MAX: number = 748;
 const EMBEDDED_DOCK_MAX: number = 688;
 let nextComposerFocusId: number = 0;
 const SESSION_PANEL_END: number = 8;
