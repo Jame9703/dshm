@@ -369,9 +369,12 @@ export struct SettingsGeneral {
   }
 
   /**
-   * 把用户在这里选定的语言落到**应用资源层**：`$r('app.string.*')` 只按应用/系统配置
-   * 解析，不认宿主里的 `locale.preference`。宿主那笔写入只让 WebUI 换语言；原生这一笔
-   * 让同一进程里的 $r 文案立即跟上（此前桌面壳从不写这一笔，只有平板壳在写）。
+   * 把用户在这里选定的语言落到端侧，并交给系统作为「本应用语言」（此前桌面壳从不写这一笔，
+   * 只有平板壳在写）。
+   *
+   * 资源在应用启动时按这个语言加载：进程内换语言改不动已构建的 `$r` 文案（真机实测：选完
+   * 中文后导航仍是 English，重启才变），所以走资源的文字下次启动生效；随包八语字典由宿主
+   * 那笔 `locale.preference` 写入驱动，会当场换——这也是为什么同一次切换里两半不同步。
    */
   private applyAppLanguage(locale: string): void {
     const context: common.Context | undefined = this.getUIContext().getHostContext();
