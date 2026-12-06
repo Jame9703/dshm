@@ -230,14 +230,17 @@ export struct DesktopAccountOnboarding {
             .border({ width: 1, color: this.chosen(card.id, false) ? card.accent : $r('app.color.workspace_border') })
             .backgroundColor(this.chosen(card.id, false) ? card.accent : Color.Transparent)
           }
-        }.width('100%')
-        Text(card.title).width('100%').fontSize(20).lineHeight(28).fontWeight(FontWeight.Medium)
+        }.width('100%').height(40).margin({ bottom: 4 })
+        // WebUI 卡片标题 20/28/400，说明 15/21/300（DesktopOnboarding.module.css:228-229）。
+        Text(card.title).width('100%').fontSize(20).lineHeight(28)
           .fontColor($r('sys.color.font_primary'))
-        Text(card.description).width('100%').fontSize(14).lineHeight(21)
+        Text(card.description).width('100%').fontSize(15).lineHeight(21)
           .fontColor($r('sys.color.font_tertiary'))
-      }.width('100%').padding(this.wide() ? 27 : 16).alignItems(HorizontalAlign.Start)
-    }.key(card.key).id(card.key).width(width).constraintSize({ minHeight: this.wide() ? 176 : 116 })
-    .padding(0).borderRadius(this.wide() ? 28 : 18).focusOnTouch(false)
+      }.width('100%')
+        .padding(this.wide() ? { left: 32.5, right: 32.5, top: 48.5, bottom: 64.5 } : 16)
+        .alignItems(HorizontalAlign.Start)
+    }.key(card.key).id(card.key).width(width).constraintSize({ minHeight: this.wide() ? 222 : 116 })
+    .padding(0).borderRadius(this.wide() ? 32 : 18).focusOnTouch(false)
     .backgroundColor(this.hoveredCard === card.key ? $r('app.color.workspace_selection') : $r('app.color.workspace_panel'))
     .border({ width: this.chosen(card.id, radio) ? 2 : 0.5,
       color: this.chosen(card.id, radio) ? card.accent : $r('app.color.workspace_border') })
