@@ -260,7 +260,8 @@ export struct DesktopReplyActions {
   private ForkHint() {
     Text(this.forkHintText())
       .key((this.canFork ? 'desktopReplyForkHint-' : 'desktopReplyForkReason-') + this.messageId)
-      .fontSize(12).lineHeight(18).fontColor($r('sys.color.font_primary'))
+      // 对齐 WebUI 字号阶：12 号说明文字行高 17。
+      .fontSize(12).lineHeight(17).fontColor($r('sys.color.font_primary'))
       .constraintSize({ maxWidth: 240 }).padding({ left: 9, right: 9, top: 5, bottom: 5 })
       .hitTestBehavior(HitTestMode.None).accessibilityText(this.forkHintText())
   }
@@ -299,7 +300,8 @@ export struct DesktopReplyActions {
         $r('app.media.dsh_feedback_dislike_fill'), $r('app.string.desktop_reply_rating_bad'), 'desktopReplyDislike')
       if (this.ratingFailure !== DesktopRatingFailure.NONE || this.feedbackLoadFailed) {
         Text(this.ratingNotice()).key('desktopReplyRatingNotice-' + this.messageId)
-          .fontSize(12).fontColor($r('app.color.workspace_status_error')).maxLines(2)
+          // 对齐 WebUI 字号阶：12 号错误说明行高 17。
+          .fontSize(12).lineHeight(17).fontColor($r('app.color.workspace_status_error')).maxLines(2)
       }
       if (this.forkAllowed) {
         Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {

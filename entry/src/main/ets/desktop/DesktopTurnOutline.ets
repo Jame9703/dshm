@@ -148,7 +148,8 @@ export struct DesktopTurnOutline {
         .fontSize(13).fontWeight(FontWeight.Medium).fontColor($r('sys.color.font_primary'))
         .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
       if (this.previewResponse) {
-        Text(this.previewResponse).fontSize(12).fontColor($r('sys.color.font_secondary'))
+        // 对齐 WebUI 字号阶：12 号预览正文行高 17。
+        Text(this.previewResponse).fontSize(12).lineHeight(17).fontColor($r('sys.color.font_secondary'))
           .maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
       }
     }.key('desktopTurnOutlinePreview-' + turn).width(300).constraintSize({ maxHeight: 100 })
