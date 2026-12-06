@@ -10652,12 +10652,26 @@ struct DesktopWorkspace {
   @Builder
   private RightDock() {
     Row() {
-      this.DockPane(0)
-      if (this.rightDock.panes.length === 2) {
-        this.DockResizeHandle(true)
-        this.DockPane(1)
+      Column() {
+        Column() {
+          this.DockPane(0)
+          if (this.rightDock.panes.length === 2) {
+            this.DockResizeHandle(true)
+            this.DockPane(1)
+          }
+        }
+        .width('100%').height('100%')
+        .borderRadius(this.dockFullscreen() ? 0 : 16).clip(!this.dockFullscreen())
+        .backgroundColor($r('app.color.workspace_panel'))
       }
-    }.key('desktopRightDock').width('100%').height('100%').backgroundColor($r('app.color.workspace_canvas'))
+      .width('100%').height('100%')
+      .borderRadius(this.dockFullscreen() ? 0 : 16)
+      .shadow({ radius: this.dockFullscreen() ? 0 : 8,
+        color: this.dockFullscreen() ? Color.Transparent : '#0A000000', offsetX: 0,
+        offsetY: this.dockFullscreen() ? 0 : 3 })
+    }.key('desktopRightDock').width('100%').height('100%')
+      .padding({ top: this.dockFullscreen() ? 0 : 12, right: this.dockFullscreen() ? 0 : 8, bottom: 0, left: 0 })
+      .backgroundColor($r('app.color.start_window_background'))
       .onAreaChange((_, area: Area): void => { this.dockBounds = area; })
   }
 
