@@ -93,7 +93,7 @@ interface PendingWorkspaceFileAction {
 
 const FILE_MENU_ASSOCIATION_WAIT_MS: number = 300;
 const PREVIEW_LINES: number = 400;
-const FILE_ROW_HEIGHT: number = 34;
+const FILE_ROW_HEIGHT: number = 30;
 const FILE_HEADER_HEIGHT: number = 38;
 const FILE_PATH_TOOLTIP_DELAY_MS: number = 350;
 const FILE_PREVIEW_TOOL_TIPS: TipsOptions = { appearingTime: 500, disappearingTime: 0, enableArrow: false };
@@ -1509,7 +1509,7 @@ export struct DesktopFilesPane {
           this.PreviewPathLabel()
         } else {
           Text((this.selected === undefined ? this.headerFileTarget().name : '') || $r('app.string.desktop_dock_file_tab'))
-            .fontSize(14).fontWeight(FontWeight.Medium).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+            .fontSize(13).fontWeight(FontWeight.Medium).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         }
       }.width('100%').height(FILE_HEADER_HEIGHT).hitTestBehavior(HitTestMode.None)
     }.layoutWeight(1).height(FILE_HEADER_HEIGHT)
@@ -1517,7 +1517,7 @@ export struct DesktopFilesPane {
 
   @Builder
   private FileLineDecoration(row: DesktopFileNavigatorRow) {
-    Row({ space: 4 }) {
+    Row({ space: 6 }) {
       if (row.directory) {
         Image(row.expanded ? $r('app.media.dsh_sidebar_folder_open') : $r('app.media.dsh_sidebar_workspace'))
           .width(16).height(16).supportSvg2(true).draggable(false).accessibilityLevel('no')
@@ -1535,17 +1535,18 @@ export struct DesktopFilesPane {
                 Span(span.text)
               }
             }, (_span: DesktopFileNameSpan, index: number): string => String(index))
-          }.fontSize(14).fontColor($r('sys.color.font_primary'))
+          }.fontSize(13).fontColor($r('sys.color.font_primary'))
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
         } else {
-          Text(row.name).fontSize(14).fontColor($r('sys.color.font_primary'))
+          Text(row.name).fontSize(13).fontColor($r('sys.color.font_primary'))
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
         }
       }.layoutWeight(1).alignItems(HorizontalAlign.Start)
       if (row.loading) {
         LoadingProgress().width(14).height(14)
       }
-    }.width('100%').height(FILE_ROW_HEIGHT).padding({ left: 8 + Math.min(row.depth, 12) * 12, right: 8 })
+    }.width('100%').height(FILE_ROW_HEIGHT).padding({ left: 10 + Math.min(row.depth, 8) * 22, right: 10 })
+      .borderRadius(12)
       .hitTestBehavior(HitTestMode.BLOCK_DESCENDANTS).accessibilityLevel('no-hide-descendants')
   }
 
@@ -1557,7 +1558,7 @@ export struct DesktopFilesPane {
         .key((row.spans === undefined ? 'desktopWorkspaceFile-' : 'desktopFileSearchResult-') + row.path)
         .id(this.navigatorRowFocusId(row.path))
         .width('100%').height(FILE_ROW_HEIGHT).padding(0).fontColor(Color.Transparent)
-        .borderRadius(8).backgroundColor(this.navigatorCurrent === row.path ?
+        .borderRadius(12).backgroundColor(this.navigatorCurrent === row.path ?
           $r('app.color.workspace_selection') : Color.Transparent)
         .accessibilityText(row.name).accessibilitySelected(this.navigatorCurrent === row.path).focusable(true).tabIndex(0).focusOnTouch(false)
         .onFocus((): void => { this.navigatorFocusedRow = row.path; })
@@ -1788,7 +1789,8 @@ export struct DesktopFilesPane {
               .fontColor($r('sys.color.font_secondary')).padding(8)
           }
         }
-      }.width('100%').layoutWeight(1).onScrollStop((): void => { this.captureNavigatorScroll(); })
+      }.width('100%').layoutWeight(1).padding({ left: 8, right: 8, bottom: 8 })
+        .onScrollStop((): void => { this.captureNavigatorScroll(); })
     }.width('100%').height('100%')
   }
 
