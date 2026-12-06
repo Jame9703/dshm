@@ -5329,6 +5329,8 @@ struct DesktopWorkspace {
       this.resetSessionFeedbackNotices();
       this.closeImagePreview();
       this.draft = this.readDraft(session.id);
+      this.transcriptAnchorFirst = -1;
+      this.transcriptAnchorCount = 0;
       this.attachments = this.attachmentsBySession.get(session.id) ?? [];
       this.chatError = '';
     }
@@ -7930,6 +7932,10 @@ struct DesktopWorkspace {
     }
   }
 
+  /** 会话面板上报的当前滚动锚点：首个可见条目序号与条目总数。 */
+  private transcriptAnchorFirst: number = -1;
+  private transcriptAnchorCount: number = 0;
+
   private async openWeb(leaveExperiment: boolean, action: string = '', session: string = this.sessionId,
     plugin?: DesktopPluginLocation, child?: DesktopSubagentEntry, cordis?: DesktopCordisWebLocation,
     settings?: string, schedule?: DesktopScheduleLocation): Promise<void> {
@@ -7944,6 +7950,10 @@ struct DesktopWorkspace {
     // 文字草稿会随交接一起带进 WebUI；只有引用、附件、待发送这类无法跨端还原的内容才需要确认。
     const carriesDraft = !leaveExperiment && session.length > 0 && session === visibleSession &&
       visibleDraft.text.length > 0 && visibleDraft.text.length <= 200000;
+    // 界面位置按「首个可见条目的相对位置」折算成 0–1 的比例：两端列表的消息粒度不同
+    // （原生按 transcript 块、WebUI 按 DOM 行），只能按比例对齐到相近的一段。
+    const carriesAnchor = !leaveExperiment && session.length > 0 && session === visibleSession &&
+      this.transcriptAnchorCount > 1 && this.transcriptAnchorFirst >= 0;
     if (visibleDraft.references.length > 0 ||
       this.draftSendAttachments(visibleSession).length > 0 || waitingSend ||
       (visibleDraft.text.length > 0 && !carriesDraft)) {
@@ -7983,6 +7993,9 @@ struct DesktopWorkspace {
       schedule: schedule, terminalShell: terminalShell
     };
     if (carriesDraft) { target.draft = visibleDraft.text; }
+    if (carriesAnchor) {
+      target.scrollRatio = Math.min(1, Math.max(0, this.transcriptAnchorFirst / (this.transcriptAnchorCount - 1)));
+    }
     const subagent = child ?? this.subagentAddresses.get(sessionId) ??
       (sessionId === this.sessionId ? this.selectedSubagent : undefined);
     if (subagent !== undefined && subagent.id === sessionId && subagent.mode !== 'external') {
@@ -9108,6 +9121,10 @@ struct DesktopWorkspace {
             sessionOpenInApp: this.workbenchSessionOpenInApp(),
           onTimelineReceipt: (owner: string, tree: string, task: string): void => {
             this.requestTimeline(owner, tree, task);
+          },
+          onTranscriptAnchor: (first: number, count: number): void => {
+            this.transcriptAnchorFirst = first;
+            this.transcriptAnchorCount = count;
           },
           sessionSummaries: this.sessionSummaries,
           onSubagent: (entry: DesktopSubagentEntry, parents: DesktopSubagentEntry[]): void => {

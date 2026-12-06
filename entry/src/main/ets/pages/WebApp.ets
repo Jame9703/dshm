@@ -33,7 +33,8 @@
 import { DESKTOP_WORKSPACE_PAGE, desktopWorkspaceAppearance, desktopWorkspaceEnabled,
   setDesktopWorkspaceEnabled } from '../desktop/DesktopWorkspacePreference';
 import { buildDesktopCordisPanelScript, buildDesktopPluginDetailScript, buildDesktopPluginViewScript, buildDesktopScheduleViewScript,
-  buildDesktopConversationDraftScript, buildDesktopSettingsViewScript, buildDesktopTerminalShellScript,
+  buildDesktopConversationDraftScript,
+  buildDesktopTranscriptScrollScript, buildDesktopSettingsViewScript, buildDesktopTerminalShellScript,
   buildDesktopWebContextScript,
   buildDesktopWorkspaceDiagScript, buildDesktopWorkspaceRowScript, buildDesktopWorkspaceSessionCheckScript,
   buildDesktopWorkspaceSessionScript, readDesktopWebContext, readDesktopWebDestination } from '../desktop/DesktopWorkspaceHandoff';
@@ -5946,6 +5947,18 @@ struct WebApp {
     } else { afterDraft(); }
   }
 
+  /**
+   * 交接只按比例还原列表位置：两端消息条目不同，算不出逐条对应的偏移。
+   * 脚本自己会在 0 / 600 / 1500ms 各试一次，外层只需给足首绘时间。
+   */
+  private applyDesktopHandoffScroll(target: DesktopWebDestination, document: number): void {
+    if (target.scrollRatio === undefined) { return; }
+    this.runDesktopWorkspaceScript(buildDesktopTranscriptScrollScript(target.scrollRatio), target.host, document,
+      (applied: boolean): void => {
+        hilog.warn(DOMAIN, TAG, 'DSHM-TRACE 交接滚动位置 applied=' + applied);
+      }, 30);
+  }
+
   private openDesktopWorkspaceDestination(target: DesktopWebDestination, document: number): void {
     if (!this.currentDesktopWebDocument(target.host, document)) { return; }
     const openAction = (): void => {
@@ -5975,6 +5988,7 @@ struct WebApp {
         if (opened) {
           hilog.warn(DOMAIN, TAG, 'DSHM-TRACE WebUI 已打开 ArkUI 所选会话');
           this.settleDesktopWorkspaceSession(target, document, 3);
+          this.applyDesktopHandoffScroll(target, document);
         }
         if (opened || (target.action && target.action !== 'cordis')) {
           openAction();

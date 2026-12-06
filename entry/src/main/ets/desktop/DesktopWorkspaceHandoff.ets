@@ -74,6 +74,8 @@ export interface DesktopWebDestination {
   bundle: string;
   /** 输入框里已提交的文字；切换后由 WebUI 恢复成该会话的草稿。 */
   draft?: string;
+  /** 会话列表的滚动位置（0–1）：首个可见条目的相对位置，切换后按比例还原。 */
+  scrollRatio?: number;
   terminalShell?: string;
   plugin?: DesktopPluginLocation;
   cordis?: DesktopCordisWebLocation;
@@ -191,6 +193,10 @@ function readHandoffDraft(value: string | undefined): string | undefined {
   return value !== undefined && value.trim().length > 0 && value.length <= HANDOFF_DRAFT_LIMIT ? value : undefined;
 }
 
+function readHandoffScrollRatio(value: number | undefined): number | undefined {
+  return value !== undefined && Number.isFinite(value) && value >= 0 && value <= 1 ? value : undefined;
+}
+
 export function readDesktopWebDestination(value: string): DesktopWebDestination | undefined {
   if (!value) { return undefined; }
   const raw = parseJson(value);
@@ -201,6 +207,8 @@ export function readDesktopWebDestination(value: string): DesktopWebDestination 
     bundle: getString(raw, 'bundle') ?? '' };
   const draft = readHandoffDraft(getString(raw, 'draft'));
   if (draft !== undefined) { destination.draft = draft; }
+  const ratio = readHandoffScrollRatio(getNumber(raw, 'scrollRatio'));
+  if (ratio !== undefined) { destination.scrollRatio = ratio; }
   const terminalShell = desktopTerminalShellHint(getString(raw, 'terminalShell'));
   if (terminalShell !== undefined) { destination.terminalShell = terminalShell; }
   const plugin = readPluginLocation(getRecord(raw, 'plugin'));
@@ -592,6 +600,41 @@ export function buildDesktopConversationDraftScript(sessionId: string, text: str
     ' if (!store || typeof store !== "object") store = {};' +
     ' store.draft = { text: ' + value + ', references: [] };' +
     ' localStorage.setItem(key, JSON.stringify(store));' +
+    ' return true; } catch (_) { return false; } })()';
+}
+
+/**
+ * 按比例把 WebUI 的会话列表滚到相近位置。
+ * 原生与 WebUI 的消息粒度不同（原生按 transcript 块、WebUI 按 DOM 行），只能按
+ * 「首个可见条目的相对位置」对齐。WebUI 自己也会恢复上次的滚动位置，所以这里
+ * 在 0 / 600 / 1500ms 各试一次，用最后一次把还原值盖掉；找不到可滚动容器时
+ * 视为未生效（外层会重试），不抛错。
+ */
+export function buildDesktopTranscriptScrollScript(ratio: number): string {
+  if (!Number.isFinite(ratio)) { return 'false'; }
+  const value = Math.min(1, Math.max(0, ratio)).toFixed(4);
+  return '(function () { try {' +
+    ' var ratio = ' + value + ';' +
+    ' var apply = function () {' +
+    '  var best = null, extra = 0;' +
+    '  var nodes = document.querySelectorAll("div");' +
+    '  for (var i = 0; i < nodes.length; i++) {' +
+    '   var el = nodes[i];' +
+    '   var style = window.getComputedStyle(el);' +
+    '   if (style.overflowY !== "auto" && style.overflowY !== "scroll") continue;' +
+    '   var room = el.scrollHeight - el.clientHeight;' +
+    '   if (room < 200) continue;' +
+    '   var rect = el.getBoundingClientRect();' +
+    '   if (rect.left < 360 || rect.width < 400 || rect.height < 240) continue;' +
+    '   if (room > extra) { extra = room; best = el; }' +
+    '  }' +
+    '  if (!best) return false;' +
+    '  best.scrollTop = Math.round(ratio * (best.scrollHeight - best.clientHeight));' +
+    '  return true;' +
+    ' };' +
+    ' apply();' +
+    ' window.setTimeout(apply, 600);' +
+    ' window.setTimeout(apply, 1500);' +
     ' return true; } catch (_) { return false; } })()';
 }
 

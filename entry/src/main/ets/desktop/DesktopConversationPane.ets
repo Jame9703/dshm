@@ -302,10 +302,14 @@ export struct DesktopConversationPane {
   onArtifactAction: (path: string, name: string, reveal: boolean) => void =
     (_path: string, _name: string, _reveal: boolean): void => {};
   onChanges: (target: DesktopChangeTarget) => void = (_target: DesktopChangeTarget): void => {};
+  /** 滚动时把「首个可见消息序号 / 消息总数」报给外层，供跨端交接还原滚动位置。 */
+  onTranscriptAnchor: (first: number, count: number) => void = (_first: number, _count: number): void => {};
 
   private readonly scroller: Scroller = new Scroller();
   private readonly reasoningStickyScroll: DesktopReasoningStickyScroll = new DesktopReasoningStickyScroll(TRANSCRIPT_VERTICAL_INSET);
   private readonly transcriptList = new DesktopTranscriptListSource();
+  /** 上次上报的锚点，避免每次滚动都回调外层。 */
+  private reportedAnchor: string = '';
   private transcriptListSession: string = '';
   @State private transcriptEmpty: boolean = true;
   @State private outlineWide: boolean = false;
@@ -4429,6 +4433,11 @@ export struct DesktopConversationPane {
           if (this.outlineBusyTurn < 0 && last - offset < this.messageCount - 1) { this.outlineEndOffset = 0; }
           this.outlineFirstVisible = this.visibleItemIndices[Math.max(0, first - offset)] ??
             Math.max(0, this.visibleTranscript.length - 1);
+          const anchor = this.outlineFirstVisible + '/' + this.messageCount;
+          if (anchor !== this.reportedAnchor) {
+            this.reportedAnchor = anchor;
+            this.onTranscriptAnchor(this.outlineFirstVisible, this.messageCount);
+          }
           if (this.outlineWide) {
             this.outlineActiveTurn = desktopTurnOutlineActiveTurn(this.outlineItems, this.outlineFirstVisible);
           }
