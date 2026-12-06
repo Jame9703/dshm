@@ -778,8 +778,10 @@ export struct DesktopThemeSettings {
     }
     .key('desktopThemeAppearance-' + value).layoutWeight(1)
     .padding({ top: 20, bottom: 20, left: 32, right: 32 }).borderRadius(20)
-    .borderWidth(0.5).borderColor(this.appearanceValue() === value ? $r('sys.color.brand') : $r('app.color.workspace_border'))
-    .backgroundColor(this.appearanceValue() === value ? $r('app.color.workspace_selection') : Color.Transparent)
+    // E2 D-M1：未选中 0.5 l4；选中 bg-module-platform + border-selected
+    // （AppearanceRow.module.css:38、:55-58）。border-selected = neutral-bluish-400 = #ADB2B8，明暗两档同值。
+    .borderWidth(0.5).borderColor(this.appearanceValue() === value ? '#ADB2B8' : $r('app.color.workspace_border'))
+    .backgroundColor(this.appearanceValue() === value ? $r('app.color.composer_selector_fill') : Color.Transparent)
     .accessibilityText(this.appearanceLabel(value)).accessibilitySelected(this.appearanceValue() === value)
     .enabled(this.canWrite('preference') && this.item('preference')?.options.includes(value) === true)
     .onClick((): void => { this.write('preference', value); })

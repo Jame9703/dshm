@@ -367,40 +367,51 @@ export struct DesktopActionCardPane {
 
   @Builder
   private Plugin() {
+    // 顶栏通栏：Card.module.css:1 `.header`（padding 10 20、bg-module-platform、font 12、secondary）。
     Row({ space: 8 }) {
-      Text($r('app.string.desktop_action_recommended')).fontSize(13).fontWeight(FontWeight.Medium)
-      Text($r('app.string.desktop_action_official')).fontSize(11).fontColor($r('sys.color.font_secondary'))
-    }
-    Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-      Column({ space: 4 }) {
-        Text(this.pluginTitle || this.card.title).fontSize(14).lineHeight(22).fontWeight(FontWeight.Medium).width('100%')
-        if (this.pluginDescription) { Text(this.pluginDescription).fontSize(13).width('100%') }
-        if (!this.lookup || this.lookup === 'loading') { LoadingProgress().width(18).height(18) }
-      }.width('100%').alignItems(HorizontalAlign.Start)
-    }.key('desktopActionCardPluginDetails').width('100%').padding(4).borderRadius(8)
-      .accessibilityText($r('app.string.desktop_action_view_details', this.pluginTitle || this.card.title))
-      .onClick((): void => { this.onPlugin(getString(this.card.details, 'name') ?? '',
-        this.pluginTitle || this.card.title, this.pluginDescription); })
-    if (this.card.phase || this.pluginEnabled) {
-      Text(this.pluginStateText()).key('desktopActionCardPhase').fontSize(13)
-    }
-    if (this.card.phase === 'failed' && getString(this.card.data, 'errorCode')) {
-      Text(this.pluginErrorText()).fontSize(13)
-    }
-    if (this.pluginOffered()) {
-      if (this.lookup && this.lookup !== 'loading' && this.lookup !== 'available') { Text(this.lookup).fontSize(13) }
-      Row({ space: 8 }) {
-        Text($r('app.string.desktop_action_scope')).fontSize(12).layoutWeight(1).fontColor($r('sys.color.font_secondary'))
-        if (this.lookup && this.lookup !== 'loading' && this.lookup !== 'available') {
-          Button($r('app.string.desktop_action_retry'), { buttonStyle: ButtonStyleMode.TEXTUAL }).key('desktopActionCardRetryLookup')
-            .enabled(!this.busy).onClick((): void => { this.describe(); })
-        }
-        this.Action('dismiss')
-        if (!this.lookup || this.lookup === 'loading' || this.lookup === 'available') {
-          this.Action('enable', true)
-        }
-      }.width('100%')
-    }
+      Text($r('app.string.desktop_action_recommended')).fontSize(12)
+      Text($r('app.string.desktop_action_official')).fontSize(12).fontColor($r('sys.color.font_secondary'))
+    }.width('100%').padding({ left: 20, right: 20, top: 10, bottom: 10 })
+      .borderRadius({ topLeft: 12, topRight: 12 }).backgroundColor($r('app.color.composer_selector_fill'))
+    // 主体：Card.module.css:3 `.body`（padding 20）、:7 `.title`（16/1.5/500）、:8 `.description`（13/1.7 + 上 8）。
+    Column({ space: 8 }) {
+      Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+        Column({ space: 8 }) {
+          Text(this.pluginTitle || this.card.title).fontSize(16).lineHeight(24).fontWeight(FontWeight.Medium).width('100%')
+          if (this.pluginDescription) {
+            Text(this.pluginDescription).fontSize(13).lineHeight(22).width('100%')
+              .fontColor($r('sys.color.font_secondary'))
+          }
+          if (!this.lookup || this.lookup === 'loading') { LoadingProgress().width(18).height(18) }
+        }.width('100%').alignItems(HorizontalAlign.Start)
+      }.key('desktopActionCardPluginDetails').width('100%').padding(4).borderRadius(8)
+        .accessibilityText($r('app.string.desktop_action_view_details', this.pluginTitle || this.card.title))
+        .onClick((): void => { this.onPlugin(getString(this.card.details, 'name') ?? '',
+          this.pluginTitle || this.card.title, this.pluginDescription); })
+      if (this.card.phase || this.pluginEnabled) {
+        Text(this.pluginStateText()).key('desktopActionCardPhase').fontSize(13)
+      }
+      if (this.card.phase === 'failed' && getString(this.card.data, 'errorCode')) {
+        Text(this.pluginErrorText()).fontSize(13)
+      }
+      if (this.pluginOffered()) {
+        if (this.lookup && this.lookup !== 'loading' && this.lookup !== 'available') { Text(this.lookup).fontSize(13) }
+        Row({ space: 8 }) {
+          Text($r('app.string.desktop_action_scope')).fontSize(12).layoutWeight(1).fontColor($r('sys.color.font_secondary'))
+          if (this.lookup && this.lookup !== 'loading' && this.lookup !== 'available') {
+            Button($r('app.string.desktop_action_retry'), { buttonStyle: ButtonStyleMode.TEXTUAL }).key('desktopActionCardRetryLookup')
+              .enabled(!this.busy).onClick((): void => { this.describe(); })
+          }
+          this.Action('dismiss')
+          if (!this.lookup || this.lookup === 'loading' || this.lookup === 'available') {
+            this.Action('enable', true)
+          }
+        }.width('100%')
+        // footer：Card.module.css:10（上 16 + padding-top 16 + 0.5 上分隔），Column gap 8 折算成 margin 8。
+        .margin({ top: 8 }).padding({ top: 16 })
+        .border({ width: { top: 0.5 }, color: $r('app.color.workspace_border') })
+      }
+    }.width('100%').padding(20).alignItems(HorizontalAlign.Start)
   }
 
   @Builder
@@ -411,18 +422,26 @@ export struct DesktopActionCardPane {
   }
 
   build() {
-    Column({ space: 8 }) {
+    // 卡片本体不再统一 12 内距：插件卡走通栏顶栏 + body 20（Card.module.css:1-3），其余卡保留原 12 内距。
+    Column() {
       if (this.isPage()) {
-        this.Page()
+        Column({ space: 8 }) {
+          this.Page()
+        }.width('100%').padding(12).alignItems(HorizontalAlign.Start)
       } else if (this.isPlugin()) {
         this.Plugin()
       } else {
-        this.Summary()
-        if (this.card.phase === 'dismissed') { Text($r('app.string.desktop_action_phase_dismissed')).fontSize(13) }
-        if (!this.card.phase) { this.Action('dismiss') }
+        Column({ space: 8 }) {
+          this.Summary()
+          if (this.card.phase === 'dismissed') { Text($r('app.string.desktop_action_phase_dismissed')).fontSize(13) }
+          if (!this.card.phase) { this.Action('dismiss') }
+        }.width('100%').padding(12).alignItems(HorizontalAlign.Start)
       }
-      if (this.problem) { Text(this.problem).fontSize(13).fontColor($r('app.color.workspace_status_error')) }
-    }.key('desktopActionCard-' + this.card.id).width('100%').padding(12).alignItems(HorizontalAlign.Start)
+      if (this.problem) {
+        Text(this.problem).fontSize(13).fontColor($r('app.color.workspace_status_error')).width('100%')
+          .padding({ left: this.isPlugin() ? 20 : 12, right: this.isPlugin() ? 20 : 12, top: 8, bottom: 12 })
+      }
+    }.key('desktopActionCard-' + this.card.id).width('100%').alignItems(HorizontalAlign.Start)
       .borderRadius(12).border({ width: 1, color: $r('app.color.workspace_border') })
       .backgroundColor($r('app.color.workspace_panel'))
       .onVisibleAreaChange([0.01], (visible: boolean): void => {

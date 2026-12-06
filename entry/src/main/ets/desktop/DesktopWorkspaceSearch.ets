@@ -99,7 +99,8 @@ struct DesktopWorkspaceSearchResult {
         }.width('100%').alignItems(HorizontalAlign.Start)
       }
       .key('desktopWorkspaceSearchResult-' + this.row.id)
-      .layoutWeight(1).height(48).padding({ left: 8, right: 4 }).borderRadius(8)
+      // 结果行：Rows.module.css:32-48（min-h48、radius-lg=16、padding 4 calc(12-3)=9）。
+      .layoutWeight(1).height(48).padding({ left: 9, right: 4 }).borderRadius(16)
       .backgroundColor(this.selected ? $r('app.color.workspace_selection') : Color.Transparent)
       .focusOnTouch(false).accessibilitySelected(this.selected).accessibilityDescription(this.stateDescription())
       .onClick((): void => { this.onOpen(this.row.id); })
@@ -109,7 +110,8 @@ struct DesktopWorkspaceSearchResult {
             .draggable(false).accessibilityLevel('no')
         }
         .key('desktopWorkspaceSearchRestore-' + this.row.id)
-        .width(30).height(30).padding(0).borderRadius(7)
+        // 取消归档靶：Rows.module.css:438-448（24×24、r-xs=4、icon14）。
+        .width(24).height(24).padding(0).borderRadius(4)
         .focusOnTouch(false).enabled(this.restoreEnabled)
         .accessibilityText($r('app.string.desktop_workspace_search_restore'))
         .onClick((): void => { this.onRestore(this.row.id); })

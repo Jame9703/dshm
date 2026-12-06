@@ -8889,7 +8889,8 @@ struct DesktopWorkspace {
   private SessionRowQuickAction(session: SessionListItem, endpoint: string, key: string, icon: Resource, label: Resource) {
     Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
       Image(icon).width(14).height(14).supportSvg2(true).draggable(false).accessibilityLevel('no')
-    }.key(key + session.id).width(30).height(30).padding(0).borderRadius(8)
+    // 行尾紧凑图标靶：Rows.module.css:438-458 `.iconButton`（24×24、r-xs=4、icon14、hover 只改色）。
+    }.key(key + session.id).width(24).height(24).padding(0).borderRadius(4)
       .backgroundColor(Color.Transparent).focusOnTouch(false).enabled(!this.workspaceBusy)
       .accessibilityText(label)
       .onFocus((): void => { this.sessionRowFocus(session.id, true); })
@@ -8965,7 +8966,9 @@ struct DesktopWorkspace {
         Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
           Image($r('app.media.dsh_session_unarchive_outline')).width(14).height(14).supportSvg2(true)
             .draggable(false).accessibilityLevel('no')
-        }.key('desktopRestoreSession-' + session.id).width(30).height(30).padding(0).borderRadius(8)
+        // 恢复靶：Rows.module.css:438-458（24×24、r4、margin -4 补偿，保持 16 的布局占位）。
+        }.key('desktopRestoreSession-' + session.id).width(24).height(24).padding(0).borderRadius(4)
+          .margin({ left: -4, right: -4, top: -4, bottom: -4 })
           .enabled(!this.workspaceBusy).focusOnTouch(false).accessibilityText(this.menuLabels().restoreAction)
           .onFocus((): void => { this.sessionRowFocus(session.id, true); })
           .onBlur((): void => { this.sessionRowFocus(session.id, false); })
@@ -8980,7 +8983,8 @@ struct DesktopWorkspace {
           this.MenuDots()
         }
         .key('desktopSessionMenu-' + session.id).id(this.sidebarRowMenuId(false, session.id))
-        .width(28).height(28).borderRadius(8)
+        // 菜单靶：Rows.module.css:438-458（24×24、r4、icon14、hover 只改色不铺底）。
+        .width(24).height(24).padding(0).borderRadius(4)
         .backgroundColor(Color.Transparent).focusOnTouch(false).enabled(!this.workspaceBusy)
         .visibility(this.sessionRowReveal(session, archived).showMenu ? Visibility.Visible : Visibility.None)
         .accessibilityText(desktopWorkspaceActionName(this.menuLabels().sessionActions,

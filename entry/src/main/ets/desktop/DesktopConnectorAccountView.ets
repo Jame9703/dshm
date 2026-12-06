@@ -34,10 +34,14 @@ export struct DesktopConnectorAccountView {
 
   @Builder
   private Action(action: DesktopConnectorAction) {
-    Button(action.label, { buttonStyle: action.variant === 'primary' ? ButtonStyleMode.EMPHASIZED :
-      (action.variant === 'ghost' ? ButtonStyleMode.TEXTUAL : ButtonStyleMode.NORMAL) })
+    // 动作钮：components.tsx:121 `item.variant ?? 'outline'` + size="sm" → Button.module.css:28-30（28/12/r8/pad 0 10）;
+    // 默认态是 outline（透明底 + 0.5 描边，`:56-59`），原生无 outline 模式，用 TEXTUAL 底 + 0.5 描边等价。
+    Button(action.label, { buttonStyle: action.variant === 'primary' ? ButtonStyleMode.EMPHASIZED : ButtonStyleMode.TEXTUAL })
       .key('desktopConnectorAction-' + action.kind + (action.operation ? '-' + action.operation : ''))
-      .height(30).borderRadius(8).enabled(this.actionsEnabled)
+      .height(28).borderRadius(8).fontSize(12).padding({ left: 10, right: 10 })
+      .borderWidth(action.variant === 'primary' || action.variant === 'ghost' ? 0 : 0.5)
+      .borderColor($r('app.color.workspace_border'))
+      .enabled(this.actionsEnabled)
       .onClick((): void => {
         const account = this.account;
         if (account !== undefined) { this.onAction(account, action); }
@@ -47,14 +51,16 @@ export struct DesktopConnectorAccountView {
   build() {
     if (this.account !== undefined) {
       Column({ space: 8 }) {
-        Text(this.account.title).fontSize(14).fontWeight(FontWeight.Medium)
+        // 标题：ConnectorAccount.module.css:7-12（14/20/500 + margin-bottom 4）；Column gap 8 由 margin -4 压到 4。
+        Text(this.account.title).fontSize(14).lineHeight(20).fontWeight(FontWeight.Medium).margin({ bottom: -4 })
         Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center,
           space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(6) } }) {
           Row({ space: 8 }) {
             Blank().width(8).height(8).borderRadius(4).backgroundColor(stateColor(this.account.phase)).accessibilityLevel('no')
             Text(this.account.status).key('desktopConnectorStatus').fontSize(13).layoutWeight(1)
               .fontColor($r('sys.color.font_primary'))
-          }.layoutWeight(1)
+          // 状态行最小高 28（ConnectorAccount.module.css:14-20）。
+          }.layoutWeight(1).constraintSize({ minHeight: 28 })
           ForEach(this.account.actions, (action: DesktopConnectorAction): void => {
             this.Action(action)
           }, (action: DesktopConnectorAction): string => JSON.stringify(action))

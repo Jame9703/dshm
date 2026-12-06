@@ -263,13 +263,14 @@ export struct DesktopModelPicker {
   @Builder
   private DrillRow(id: string, label: ResourceStr, value: ResourceStr) {
     Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-      Row({ space: 8 }) {
-        Text(label).fontSize(14).fontColor($r('sys.color.font_primary'))
+      // 二级入口行：ModelSelect.module.css:344-362 `.cell`（h34、r12、gap6、13/20、pad 0 8）。
+      Row({ space: 6 }) {
+        Text(label).fontSize(13).lineHeight(20).fontColor($r('sys.color.font_primary'))
         Text(value).fontSize(13).layoutWeight(1).maxLines(1).textAlign(TextAlign.End)
           .textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor($r('sys.color.font_secondary'))
         Image($r('app.media.dsh_browser_chevron_right_outline')).width(14).height(14).supportSvg2(true).accessibilityLevel('no')
       }.width('100%')
-    }.key(this.pickerKey(id + '-entry')).width('100%').height(36).padding({ left: 8, right: 8 }).borderRadius(8)
+    }.key(this.pickerKey(id + '-entry')).width('100%').height(34).padding({ left: 8, right: 8 }).borderRadius(12)
       .focusable(true).defaultFocus(id === 'models').enabled(!this.saving && !this.busy).onClick((): void => { this.drill(id); })
   }
 
@@ -381,20 +382,23 @@ export struct DesktopModelPicker {
   @Builder
   private EffortRow(id: string, label: ResourceStr) {
     Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-      Row() {
-        Text(label).fontSize(14).layoutWeight(1).fontColor($r('sys.color.font_primary'))
+      // 推理强度行：ModelSelect.module.css:251-261（min-h34、r12、pad 5 7、gap6）+ `:295-306`（13/18）。
+      Row({ space: 6 }) {
+        Text(label).fontSize(13).lineHeight(18).layoutWeight(1).fontColor($r('sys.color.font_primary'))
         if ((this.selection?.effort || this.selectedModel()?.defaultEffort || '') === id) {
           Image($r('app.media.dsh_dock_check')).width(14).height(14).supportSvg2(true).accessibilityLevel('no')
         }
       }.width('100%')
-    }.key(this.pickerKey('effort-' + (id || 'default'))).width('100%').height(34).borderRadius(8).padding({ left: 8, right: 8 })
+    }.key(this.pickerKey('effort-' + (id || 'default'))).width('100%').height(34).borderRadius(12)
+      .padding({ left: 7, right: 7, top: 5, bottom: 5 })
       .accessibilitySelected((this.selection?.effort || this.selectedModel()?.defaultEffort || '') === id)
       .enabled(!this.saving && !this.busy).onClick((): void => { this.chooseEffort(id); })
   }
 
   @Builder
   private TeamPane() {
-    this.PaneTitle('智能体团队协作')
+    // 标题走资源（ModelSelect.tsx:544-578 全部 t()），不再写死中文。
+    this.PaneTitle($r('app.string.desktop_model_team'))
     Row({ space: 8 }) {
       Text($r('app.string.desktop_model_team')).fontSize(14).layoutWeight(1)
       Toggle({ type: ToggleType.Switch, isOn: this.teamEnabled }).key(this.pickerKey('team-switch'))

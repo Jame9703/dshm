@@ -55,13 +55,14 @@ struct WorkflowStatusIndicator {
   @Prop status: DesktopWorkflowStatus = DesktopWorkflowStatus.RUNNING;
 
   build() {
+    // 前导槽 16×16（WorkflowRunPanel.module.css:6-7 `--workflow-leading`、:29-42 `.runLeading`/`.phaseLeading`）。
     Row() {
       if (this.status === DesktopWorkflowStatus.RUNNING) {
-        LoadingProgress().width(14).height(14).color($r('sys.color.brand'))
+        LoadingProgress().width(16).height(16).color($r('sys.color.brand'))
       } else {
         Circle().width(6).height(6).fill(dotColor(this.status))
       }
-    }.width(14).height(14).justifyContent(FlexAlign.Center).accessibilityLevel('no')
+    }.width(16).height(16).justifyContent(FlexAlign.Center).accessibilityLevel('no')
   }
 }
 
@@ -85,12 +86,14 @@ struct WorkflowMemberRow {
 
   @Builder
   private Label() {
-    Row({ space: 5 }) {
+    // 成员行：WorkflowRunPanel.module.css:167-182（min-h24、gap12、14/24），:250-260（状态 13/20、宽 64、右对齐）。
+    Row({ space: 12 }) {
       WorkflowStatusIndicator({ status: this.member.status })
-      Text(this.member.label || $r('app.string.desktop_workflow_empty_member')).fontSize(13).layoutWeight(1)
+      Text(this.member.label || $r('app.string.desktop_workflow_empty_member')).fontSize(14).lineHeight(24).layoutWeight(1)
         .fontColor($r('sys.color.font_primary')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-      Text(statusLabel(this.member.status)).fontSize(11).fontColor($r('sys.color.font_secondary'))
-    }.width('100%').height(27)
+      Text(statusLabel(this.member.status)).fontSize(13).lineHeight(20).width(64).textAlign(TextAlign.End)
+        .fontColor($r('sys.color.font_secondary')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+    }.width('100%').height(24)
   }
 
   build() {
@@ -98,7 +101,7 @@ struct WorkflowMemberRow {
       if (this.target() !== undefined || this.focused) {
         Button({ buttonStyle: ButtonStyleMode.TEXTUAL, type: ButtonType.Normal }) {
           this.Label()
-        }.key('desktopWorkflowMemberOpen-' + this.member.sequence).height(27).width('100%')
+        }.key('desktopWorkflowMemberOpen-' + this.member.sequence).height(24).width('100%')
           .padding({ left: 4, right: 4 }).borderRadius(6).focusOnTouch(false)
           .onFocus((): void => { this.focused = true; this.onFocused(); })
           .onBlur((): void => { this.focused = false; this.onBlurred(); })
@@ -272,7 +275,8 @@ export struct DesktopWorkflowPane {
             .fontColor($r('sys.color.font_primary'))
         }.width('100%')
       }.key('desktopWorkflowRun-' + this.runId).width('100%').height(32).padding({ left: 8, right: 8 })
-        .borderRadius(8).backgroundColor($r('app.color.workspace_panel')).accessibilitySelected(this.expanded)
+        // 运行头 r8→12（WorkflowRunPanel.module.css:8-19 `.runHeader`，radius-md）。
+        .borderRadius(12).backgroundColor($r('app.color.workspace_panel')).accessibilitySelected(this.expanded)
         .focusOnTouch(false).onClick((): void => { this.toggleRun(); })
       if (this.expanded) {
         if (this.view.phases.length === 0) {
