@@ -53,17 +53,27 @@ export struct GoalBar {
   }
 
   build() {
-    Row({ space: Sp.S }) {
+    // WebUI 的目标条是一张 36 高的菜单材质卡片（GoalBar.module.css .bar：gap 10、padding 4 5 4 12、
+    // radius md、elevation-panel 描边；.label 13/24/500 主色、.objective 13/20 dimmed 单行省略）。
+    Row({ space: 10 }) {
+      Image($r('app.media.dsh_dock_goal')).width(16).height(16).supportSvg2(true)
+        .fillColor($r('sys.color.font_tertiary')).accessibilityLevel('no')
       Text($r('app.string.desktop_goal_title'))
-        .fontSize(Fs.CAPTION)
-        .layoutWeight(1)
+        .fontSize(13).lineHeight(24).fontWeight(FontWeight.Medium)
+        .fontColor($r('sys.color.font_primary'))
+        .maxLines(1)
       Text(this.goalLine())
-        .fontSize(Fs.CAPTION)
+        .fontSize(13).lineHeight(20)
         .fontColor(this.goalColor())
-        .layoutWeight(2)
-        .maxLines(3)
+        .layoutWeight(1)
+        .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
     }
     .width('100%')
+    .height(36)
+    .padding({ left: 12, right: 5, top: 4, bottom: 4 })
+    .borderRadius(12)
+    .backgroundColor($r('app.color.workspace_panel'))
+    .border({ width: 0.5, color: $r('app.color.workspace_border') })
   }
 }
