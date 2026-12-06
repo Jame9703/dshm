@@ -196,7 +196,7 @@ const WEB_CONTEXT_MENU_COMPAT: WebContextMenuCompat = new WebContextMenuCompat()
  * label 进 MenuItem.content，run 由 runWebMenuItem 统一收尾。
  */
 interface WebContextMenuItem {
-  label: string;
+  label: ResourceStr;
   run: () => void;
   enabled?: boolean;
   selected?: boolean;
@@ -256,7 +256,7 @@ function WebContextMenuPanel(params: WebContextMenuPanelParams) {
           .onClick((): void => {
             item.run();
           })
-      }, (item: WebContextMenuItem, index: number): string => `${index}:${item.label}`)
+      }, (_item: WebContextMenuItem, index: number): string => `${index}`)
     }
   }
 }
@@ -3674,7 +3674,7 @@ interface WorkspaceBrowserPickResult {
 
 /** 内置工作区浏览器的根节点（只列应用当前确实可读写的范围）。 */
 interface WorkspaceBrowserRoot {
-  label: string;
+  label: ResourceStr;
   path: string;
 }
 
@@ -4548,14 +4548,15 @@ struct WebApp {
     try {
       const pub: PickedFolder = await publicDownloadFolder(ctx);
       if (pub.outcome === PickOutcome.PICKED && pub.path.length > 0) {
-        roots.push({ label: '应用下载目录', path: pub.path });
+        roots.push({ label: $r('app.string.desktop_webapp_root_downloads'), path: pub.path });
       } else {
-        note = `应用下载目录不可用：${pub.reason}`;
+        note = this.textRes($r('app.string.desktop_webapp_root_downloads_unavailable'), pub.reason);
       }
     } catch (err) {
-      note = `应用下载目录不可用：${(err as Error).message}`;
+      note = this.textRes($r('app.string.desktop_webapp_root_downloads_unavailable'),
+        (err as Error).message);
     }
-    roots.push({ label: '应用沙箱', path: `${ctx.filesDir}/workspace` });
+    roots.push({ label: $r('app.string.desktop_webapp_root_sandbox'), path: `${ctx.filesDir}/workspace` });
     this.workspaceBrowserRoots = roots;
     this.workspaceBrowserRootIndex = 0;
     this.workspaceBrowserPath = roots[0].path;
@@ -4591,7 +4592,8 @@ struct WebApp {
       this.workspaceBrowserDirs = dirs;
     } catch (err) {
       this.workspaceBrowserDirs = [];
-      this.workspaceBrowserNote = `读取目录失败：${(err as Error).message}`;
+      this.workspaceBrowserNote = this.textRes($r('app.string.desktop_webapp_list_dir_failed'),
+        (err as Error).message);
     }
   }
 
@@ -4618,7 +4620,7 @@ struct WebApp {
     }
     const root: string = this.workspaceBrowserRoots[this.workspaceBrowserRootIndex].path;
     if (this.workspaceBrowserPath === root) {
-      this.workspaceBrowserNote = '已经在当前可访问范围的根目录。';
+      this.workspaceBrowserNote = this.textRes($r('app.string.desktop_webapp_at_root'));
       return;
     }
     const cut: number = this.workspaceBrowserPath.lastIndexOf('/');
@@ -4639,7 +4641,8 @@ struct WebApp {
       this.workspaceBrowserNote = '';
       this.workspaceBrowserList();
     } catch (err) {
-      this.workspaceBrowserNote = `新建目录失败：${(err as Error).message}`;
+      this.workspaceBrowserNote = this.textRes($r('app.string.desktop_webapp_create_dir_failed'),
+        (err as Error).message);
     }
   }
 
@@ -4871,7 +4874,7 @@ struct WebApp {
     if (ctx === undefined || text.trim().length === 0) {
       return 'unavailable';
     }
-    shareText(ctx, { content: text, title: 'DSHM 回答' }).then((ok: boolean): void => {
+    shareText(ctx, { content: text, title: this.textRes($r('app.string.desktop_webapp_share_title')) }).then((ok: boolean): void => {
       hilog.info(DOMAIN, TAG, '系统分享面板：%{public}s', ok ? '已拉起' : '未拉起');
     }).catch((err: BusinessError): void => {
       hilog.warn(DOMAIN, TAG, '系统分享失败：%{public}s', err.message);
@@ -4901,20 +4904,18 @@ struct WebApp {
   private confirmCloudLogin(): void {
     try {
       this.getUIContext().showAlertDialog({
-        title: '登录华为账号',
-        message: '登录后可把会话、附件与插件清单同步到华为账号。'
-          + '继续后将使用华为账号登录以确定同步归属；若尚未登录，系统会打开华为账号登录/授权页面，'
-          + '完成后返回本应用。应用还会请求 profile 授权以显示昵称或脱敏手机号/邮箱；可以取消，取消后不会登录。',
+        title: $r('app.string.desktop_cloud_login'),
+        message: $r('app.string.desktop_cloud_login_confirm'),
         autoCancel: true,
         systemMaterial: dialogMaterial(),
         primaryButton: {
-          value: '取消',
+          value: $r('app.string.desktop_common_cancel'),
           action: (): void => {
             /* 取消：什么都不做（弹窗自动关闭） */
           }
         },
         secondaryButton: {
-          value: '登录',
+          value: $r('app.string.desktop_cloud_login_submit'),
           action: (): void => {
             this.runSilentLogin();
           }
@@ -4933,7 +4934,7 @@ struct WebApp {
       }
       if (result.kind === SilentSignInKind.OK) {
         SyncEngine.adoptLogin(result.unionId);
-        this.cloudToast('已登录华为账号');
+        this.cloudToast($r('app.string.desktop_cloud_login_done'));
         /*
          * docs/378：登录成功后**尽力**读取账号展示名（昵称 / 匿名手机号 / 匿名邮箱）。
          * 这是独立的一步：拒绝授权、设备不支持、Client ID 未生效都不影响已登录态，
@@ -4950,12 +4951,12 @@ struct WebApp {
         this.cloudToast(result.reason);
       }
     }).catch((): void => {
-      this.cloudToast('登录失败');
+      this.cloudToast($r('app.string.desktop_cloud_login_failed'));
     });
   }
 
   /** 云同步用的轻量提示（本壳没有通用 toast，单独一个，避免与其它提示语义混用）。 */
-  private cloudToast(message: string): void {
+  private cloudToast(message: ResourceStr): void {
     try {
       this.getUIContext().getPromptAction().showToast({ message: message, duration: 2500 });
     } catch (e) {
@@ -5040,7 +5041,9 @@ struct WebApp {
     }).catch((e: BusinessError): void => {
       if (generation !== SyncEngine.currentGeneration()) { return; }
       try {
-        this.getUIContext().getPromptAction().showToast({ message: `同步失败：${e.message}`, duration: 3000 });
+        this.getUIContext().getPromptAction().showToast({
+          message: this.textRes($r('app.string.desktop_webapp_sync_failed'), e.message), duration: 3000
+        });
       } catch (e2) {
         /* 同上 */
       }
@@ -5255,18 +5258,18 @@ struct WebApp {
   /** 弹二次确认框；确认后才 openLink。取消则什么都不做。 */
   private confirmOpenExternal(url: string): void {
     this.getUIContext().showAlertDialog({
-      title: '打开外部浏览器？',
+      title: $r('app.string.desktop_webapp_open_browser_title'),
       message: url,
       autoCancel: true,
       systemMaterial: dialogMaterial(),
       primaryButton: {
-        value: '取消',
+        value: $r('app.string.desktop_common_cancel'),
         action: (): void => {
           // 空实现即全部行为：取消按钮点击后自动关闭弹窗
         }
       },
       secondaryButton: {
-        value: '打开',
+        value: $r('app.string.desktop_webapp_open_action'),
         action: (): void => {
           this.launchExternal(url);
         }
@@ -5286,11 +5289,11 @@ struct WebApp {
       if (!ok) {
         this.dirPickerBridge.writeDiagMarkerPublic('diag-openlink', `failed ${url}`);
         this.getUIContext().showAlertDialog({
-          title: '无法打开外部浏览器',
-          message: `系统未受理该链接，请确认已安装浏览器。\n\n${url}`,
+          title: $r('app.string.desktop_webapp_open_browser_failed_title'),
+          message: this.textRes($r('app.string.desktop_webapp_open_browser_failed_message'), url),
           systemMaterial: dialogMaterial(),
           confirm: {
-            value: '知道了',
+            value: $r('app.string.desktop_common_close'),
             action: (): void => {
               // 空实现即全部行为：确认后自动关闭弹窗
             }
@@ -5365,11 +5368,11 @@ struct WebApp {
       }
       this.dirPickerBridge.writeDiagMarkerPublic('diag-file-preview', `failed ${uri}`);
       this.getUIContext().showAlertDialog({
-        title: '系统预览未受理',
-        message: `系统未能打开这个文件的预览窗。\n\n${leaf}`,
+        title: $r('app.string.desktop_webapp_preview_failed_title'),
+        message: this.textRes($r('app.string.desktop_webapp_preview_failed_message'), leaf),
         systemMaterial: dialogMaterial(),
         confirm: {
-          value: '知道了',
+          value: $r('app.string.desktop_common_close'),
           action: (): void => {
             // 空实现即全部行为：确认后自动关闭弹窗
           }
@@ -6781,7 +6784,7 @@ struct WebApp {
       this.controller.loadUrl(url);
       this.preparedLaunchUrl = url;
     } catch (e) {
-      this.fail('未能打开本地核心页面');
+      this.fail(this.textRes($r('app.string.desktop_webapp_error_open_core')));
     }
     return true;
   }
@@ -7838,12 +7841,12 @@ struct WebApp {
         }
       }
       if (versions.length === 0) {
-        return '（核心树为空）';
+        return this.textRes($r('app.string.desktop_webapp_core_tree_empty'));
       }
       versions.sort();
       return versions[versions.length - 1];
     } catch (e) {
-      return '（未知）';
+      return this.textRes($r('app.string.desktop_webapp_core_unknown'));
     }
   }
 
@@ -7968,11 +7971,11 @@ struct WebApp {
    */
   private aboutMenu(): Array<MenuElement> {
     const items: Array<MenuElement> = [
-      { value: '版本信息', action: (): void => {
+      { value: $r('app.string.desktop_about_version'), action: (): void => {
         this.aboutTab = 'version';
         this.aboutOpen = true;
       } },
-      { value: '开源组件声明', action: (): void => {
+      { value: $r('app.string.desktop_about_oss'), action: (): void => {
         this.aboutTab = 'oss';
         this.aboutOpen = true;
       } }
@@ -8409,7 +8412,7 @@ struct WebApp {
       if (link.length > 0) {
         // 打开链接不二次确认：菜单点击即明确意图，与 onLoadIntercept 直开口径一致
         items.push({
-          label: '打开链接',
+          label: $r('app.string.desktop_webapp_menu_open_link'),
           run: (): void => {
             this.runWebMenuItem('打开链接', undefined, (): void => {
               this.launchExternal(link);
@@ -8417,7 +8420,7 @@ struct WebApp {
           }
         });
         items.push({
-          label: '复制链接',
+          label: $r('app.string.desktop_webapp_menu_copy_link'),
           run: (): void => {
             this.runWebMenuItem('复制链接', undefined, (): void => {
               copyText(link).then((): void => {
@@ -8431,7 +8434,7 @@ struct WebApp {
       }
       if (isImage) {
         items.push({
-          label: '复制图片',
+          label: $r('app.string.desktop_webapp_menu_copy_image'),
           run: (): void => {
             this.runWebMenuItem('复制图片', (): void => {
               result.copyImage();
@@ -8441,7 +8444,7 @@ struct WebApp {
         // saveImage 是 API 24 起：API 23 设备上字段不存在，typeof 守卫
         if (typeof result.saveImage === 'function') {
           items.push({
-            label: '保存图片',
+            label: $r('app.string.desktop_webapp_menu_save_image'),
             run: (): void => {
               this.runWebMenuItem('保存图片', (): void => {
                 result.saveImage();
@@ -8453,7 +8456,7 @@ struct WebApp {
       if (editable) {
         if ((flags & ContextMenuEditStateFlags.CAN_CUT) !== 0) {
           items.push({
-            label: '剪切',
+            label: $r('app.string.desktop_webapp_menu_cut'),
             run: (): void => {
               this.runWebMenuItem('剪切', (): void => {
                 result.cut();
@@ -8463,7 +8466,7 @@ struct WebApp {
         }
         if ((flags & ContextMenuEditStateFlags.CAN_COPY) !== 0) {
           items.push({
-            label: '复制',
+            label: $r('app.string.desktop_webapp_menu_copy'),
             run: (): void => {
               this.runWebMenuItem('复制', (): void => {
                 result.copy();
@@ -8473,7 +8476,7 @@ struct WebApp {
         }
         if ((flags & ContextMenuEditStateFlags.CAN_PASTE) !== 0) {
           items.push({
-            label: '粘贴',
+            label: $r('app.string.desktop_webapp_menu_paste'),
             run: (): void => {
               this.runWebMenuItem('粘贴', (): void => {
                 result.paste();
@@ -8483,7 +8486,7 @@ struct WebApp {
         }
         if ((flags & ContextMenuEditStateFlags.CAN_SELECT_ALL) !== 0) {
           items.push({
-            label: '全选',
+            label: $r('app.string.desktop_webapp_menu_select_all'),
             run: (): void => {
               this.runWebMenuItem('全选', (): void => {
                 result.selectAll();
@@ -8494,7 +8497,7 @@ struct WebApp {
       } else {
         if ((flags & ContextMenuEditStateFlags.CAN_COPY) !== 0 && selText.length > 0) {
           items.push({
-            label: '复制',
+            label: $r('app.string.desktop_webapp_menu_copy'),
             run: (): void => {
               this.runWebMenuItem('复制', (): void => {
                 result.copy();
@@ -8504,7 +8507,7 @@ struct WebApp {
         }
         if ((flags & ContextMenuEditStateFlags.CAN_SELECT_ALL) !== 0) {
           items.push({
-            label: '全选',
+            label: $r('app.string.desktop_webapp_menu_select_all'),
             run: (): void => {
               this.runWebMenuItem('全选', (): void => {
                 result.selectAll();
@@ -8695,16 +8698,34 @@ struct WebApp {
     return this.bottomInsetVp > 0 ? [SafeAreaEdge.BOTTOM] : [];
   }
 
+  /**
+   * 把资源键取成本地化**字符串**。
+   *
+   * 只给「必须是 string」的落点用（@State 文案、ShareOptions.title、版本读数）：
+   * Text / Button / AlertDialog 这类接受 ResourceStr 的属性仍直接传 `$r`，
+   * 本地化与格式化交给系统。
+   */
+  private textRes(res: Resource, arg?: string | number): string {
+    try {
+      const manager = this.getUIContext().getHostContext()?.resourceManager;
+      if (manager === undefined) {
+        return '';
+      }
+      return arg === undefined ? manager.getStringSync(res.id) : manager.getStringSync(res.id, arg);
+    } catch (e) {
+      return '';
+    }
+  }
+
   @Builder
   WorkspaceBrowserOverlay() {
     Column() {
       Column({ space: Sp.S }) {
-        Text('选择工作区')
+        Text($r('app.string.desktop_webapp_pick_workspace'))
           .fontSize(Fs.TITLE_M)
           .fontWeight(FontWeight.Bold)
           .width('100%')
-        Text(`当前系统 API ${deviceInfo.sdkApiVersion} 不提供任意文件夹选择能力。`
-          + '下面是本应用实际可读写的目录范围，可进入子目录或新建目录后选定。')
+        Text($r('app.string.desktop_webapp_api_no_folder_picker', String(deviceInfo.sdkApiVersion)))
           .fontSize(Fs.CAPTION)
           .fontColor($r('sys.color.font_tertiary'))
           .width('100%')
@@ -8734,7 +8755,7 @@ struct WebApp {
         Scroll() {
           Column({ space: Sp.XS }) {
             if (this.workspaceBrowserDirs.length === 0) {
-              Text('（这一层没有子目录）')
+              Text($r('app.string.desktop_webapp_no_subfolders'))
                 .fontSize(Fs.CAPTION)
                 .fontColor($r('sys.color.font_tertiary'))
                 .width('100%')
@@ -8775,14 +8796,14 @@ struct WebApp {
         }
 
         Row({ space: Sp.S }) {
-          Button('上一级')
+          Button($r('app.string.desktop_webapp_up_one_level'))
             .layoutWeight(1)
             .backgroundColor($r('sys.color.background_primary'))
             .fontColor($r('sys.color.font_primary'))
             .onClick(() => {
               this.workspaceBrowserUp();
             })
-          Button('新建目录')
+          Button($r('app.string.desktop_webapp_new_folder'))
             .layoutWeight(1)
             .backgroundColor($r('sys.color.background_primary'))
             .fontColor($r('sys.color.font_primary'))
@@ -8793,14 +8814,14 @@ struct WebApp {
         .width('100%')
 
         Row({ space: Sp.S }) {
-          Button('取消')
+          Button($r('app.string.desktop_common_cancel'))
             .layoutWeight(1)
             .backgroundColor($r('sys.color.background_secondary'))
             .fontColor($r('sys.color.font_primary'))
             .onClick(() => {
               this.closeWorkspaceBrowser({ path: null, error: '' });
             })
-          Button('就选这个目录')
+          Button($r('app.string.desktop_webapp_use_this_folder'))
             .layoutWeight(1)
             .onClick(() => {
               this.closeWorkspaceBrowser({ path: this.workspaceBrowserPath, error: '' });
@@ -9142,7 +9163,8 @@ struct WebApp {
               this.isStartupBlankNavigation(event.request.getRequestUrl())) {
               return;
             }
-            this.fail(`主资源加载失败：${event.error.getErrorInfo()}`);
+            this.fail(this.textRes($r('app.string.desktop_webapp_error_main_resource'),
+              event.error.getErrorInfo()));
           })
           .onHttpErrorReceive((event?: OnHttpErrorReceiveEvent) => {
             if (event === undefined || !event.request.isMainFrame() ||
@@ -9151,9 +9173,9 @@ struct WebApp {
             }
             const code: number = event.response.getResponseCode();
             if (code === 401) {
-              this.fail('Host 拒绝了本次令牌（401）：核心可能已重启，请重试。');
+              this.fail(this.textRes($r('app.string.desktop_webapp_error_token_rejected')));
             } else {
-              this.fail(`Host 返回 HTTP ${code}`);
+              this.fail(this.textRes($r('app.string.desktop_webapp_error_http_status'), code));
             }
           })
           .onAreaChange((_oldValue: Area, newValue: Area) => {
