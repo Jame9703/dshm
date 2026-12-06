@@ -175,6 +175,20 @@ function clearDesktopStartupLocalOrigin(storage: LocalStorage | undefined = desk
 const RESTART_FALLBACK_MS: number = 5000;
 
 /**
+ * 冷启动通道的轮询周期（ms，qP2-2）。
+ *
+ * 原先 1500ms（0.67 次/秒）且每拍都是 `fs.accessSync + readTextSync` 同步落盘，全压在
+ * ArkTS 线程上；而这条通道只服务"Host 已停、需要整机冷启动"这一种低频事件。放宽到
+ * 4000ms 并把文件读改成异步 `fs.readText`，真机可见的代价只是重启晚几秒。
+ */
+const RESTART_WATCH_INTERVAL_MS: number = 4000;
+
+/** 宠物配置轮询：Host 在线时的间隔（ms，qP2-8：保持 2s 的发现时延）。 */
+const PET_POLL_MS: number = 2000;
+/** 宠物配置轮询：Host 未起（没有 Host 地址 / 请求失败）时的退避间隔（ms，qP2-8）。 */
+const PET_POLL_IDLE_MS: number = 10000;
+
+/**
  * 冷启动监视器是否已挂（报告 4 ②）。
  *
  * 【为什么是模块级而不是实例字段】`launchType = specified` 下同一个 UIAbility 会被
@@ -182,6 +196,28 @@ const RESTART_FALLBACK_MS: number = 5000;
  * 且可能对同一个 host-exit-mode 并发触发多次冷启动。模块级只挂一个。
  */
 let restartWatcherStarted: boolean = false;
+/**
+ * 冷启动监视器的计时器句柄（qP2-2）。
+ *
+ * 【为什么要有】原实现把 `setInterval` 的返回值放在 `startRestartWatcher` 的局部变量
+ * `timer` 里，只用来判 `timer < 0` 就丢掉了 —— 于是这条监视器在**任何路径**下都停不掉
+ * （连 Ability 销毁后还在跑）。句柄放模块级，由 `stopRestartWatcher` 与
+ * `restartWatcherStarted` 一起复位，主窗重建时可重新挂上。
+ */
+let restartWatcherTimer: number = -1;
+/** 上一拍还在等异步 `fs.readText` 回来：跳过这一拍，避免重叠读取与重复触发冷启动。 */
+let restartWatcherBusy: boolean = false;
+
+/** 冷启动通道停表（只在主窗 `onDestroy` 调用：本 Ability 就是通道的宿主）。 */
+function stopRestartWatcher(): void {
+  if (restartWatcherTimer >= 0) {
+    clearInterval(restartWatcherTimer);
+    restartWatcherTimer = -1;
+  }
+  restartWatcherBusy = false;
+  // 复位"已挂"标志，让随后重建的主窗还能重新挂上（而不是永远挂不上）
+  restartWatcherStarted = false;
+}
 
 /**
  * ArkWeb 引擎是否已预热（2026-11-15 冷启动优化）。
@@ -580,6 +616,10 @@ export default class EntryAbility extends UIAbility {
   /** dsh-pet 桌面宿主只启动一次；插件未装时 PetAbility 会因页面 404 自行退出。 */
   private petStarted: boolean = false;
   private petWatchTimer: number = -1;
+  /** 轮询链是否在跑（qP2-8：`stopPetWatcher` 置 false，在飞的请求回来也不会再排下一拍）。 */
+  private petWatchActive: boolean = false;
+  /** 连续失败拍数（qP2-8：Host 未起时据此退避到 `PET_POLL_IDLE_MS`）。 */
+  private petPollFailures: number = 0;
   private petQueryBusy: boolean = false;
   private petHttp: http.HttpRequest = http.createHttp();
   private pendingAuthReturnWant: Want | undefined = undefined;
@@ -1034,35 +1074,52 @@ export default class EntryAbility extends UIAbility {
     restartWatcherStarted = true;
     const exitModePath: string = `${this.context.filesDir}/dsh/home/host-exit-mode`;
     hilog.info(DOMAIN, TAG, '冷启动通道已就绪，监视 %{public}s', exitModePath);
-    const timer: number = setInterval(() => {
-      let mode: string = '';
-      try {
-        if (!fs.accessSync(exitModePath)) {
-          return; // 文件不在：一切正常
-        }
-        mode = fs.readTextSync(exitModePath).trim();
-      } catch (e) {
-        return; // 读失败下轮再试
-      }
+    /*
+     * 【qP2-2：同步 fs + 1.5s 常驻 → 4s + 异步 fs + 可停句柄】
+     * 原实现每 1500ms 做一次 `fs.accessSync + readTextSync`（0.67 次/秒，全在 ArkTS 线程），
+     * 而这条通道只服务"Host 已停"这一种低频事件。现在：周期 4000ms、文件读改异步
+     * `fs.readText`（不占 UI 线程），句柄进模块字段 `restartWatcherTimer`（原先的局部
+     * `timer` 谁都没保存 ⇒ 任何路径都停不掉，`onDestroy` 也不清）。
+     */
+    restartWatcherTimer = setInterval((): void => {
+      this.restartTick(exitModePath);
+    }, RESTART_WATCH_INTERVAL_MS);
+    // 与 Host 侧 poller 同为 unref 语义（ArkTS 无 unref：作为模块级计时器存活，随进程结束而止）
+    if (restartWatcherTimer < 0) {
+      hilog.warn(DOMAIN, TAG, '冷启动监视器未能启动');
+    }
+  }
+
+  /**
+   * 冷启动通道的一拍（qP2-2：异步版，不再在 UI 线程上做同步读盘）。
+   *
+   * 读不到文件 = 一切正常（这也是常态），不记日志；读失败与文件不在按同一处置
+   * （下一拍再试）。`restartWatcherBusy` 保证上一拍没回来时不会重叠、也不会对同一个
+   * host-exit-mode 并发触发两次冷启动。
+   */
+  private restartTick(exitModePath: string): void {
+    if (restartWatcherBusy) {
+      return;
+    }
+    restartWatcherBusy = true;
+    fs.readText(exitModePath, { length: 128 }).then((raw: string): void => {
+      restartWatcherBusy = false;
+      const mode: string = raw.trim();
       if (mode !== 'app-restart') {
         // 其它取值（未来的模式）暂不处理，但清掉标记避免反复命中
-        try { fs.unlinkSync(exitModePath); } catch (e) { /* 下轮再试 */ }
+        fs.unlink(exitModePath).catch((): void => { /* 下轮再试 */ });
         hilog.info(DOMAIN, TAG, 'host-exit-mode=%{public}s：非 app-restart，忽略', mode);
         return;
       }
       // 先清标记再冷启动：否则新实例起来立刻又命中，变成重启风暴。
-      try {
-        fs.unlinkSync(exitModePath);
-      } catch (e) {
-        hilog.warn(DOMAIN, TAG, '清 host-exit-mode 失败（可能反复重启）：%{public}s', String(e));
-      }
+      fs.unlink(exitModePath).catch((err: BusinessError): void => {
+        hilog.warn(DOMAIN, TAG, '清 host-exit-mode 失败（可能反复重启）：%{public}s', err.message);
+      });
       hilog.info(DOMAIN, TAG, 'DSHM-RESTART 收到整机冷启动请求，转入整机冷启动');
       this.restartWholeApp();
-    }, 1500);
-    // 与 Host 侧 poller 同为 unref 语义（ArkTS 无 unref：作为模块级计时器存活，随进程结束而止）
-    if (timer < 0) {
-      hilog.warn(DOMAIN, TAG, '冷启动监视器未能启动');
-    }
+    }).catch((): void => {
+      restartWatcherBusy = false; // 文件不在：一切正常；读失败下轮再试
+    });
   }
 
   /**
@@ -1458,6 +1515,10 @@ const dataDir: string = resolveHostDataDir(ctx.filesDir, !isHandheldForm());
     this.releaseStartupHostPublication = undefined;
     this.context.eventHub.off(DESKTOP_WORKBENCH_PAINTED_EVENT, this.onDesktopWorkbenchPainted);
     this.stopTaskWatch();
+    // qP2-6：Host 连接事件按同一具名回调摘除（原先只 on 不 off ⇒ 主窗每重建一次叠一个）
+    emitter.off(EVENT_HOST_CONNECTED, this.onHostConnected);
+    // qP2-8：宠物配置轮询表随本 Ability 一起停（原先 setInterval 句柄没清，销毁后照跑）
+    this.stopPetWatcher();
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onDestroy');
     /*
      * 释放长时任务。
@@ -1473,6 +1534,8 @@ const dataDir: string = resolveHostDataDir(ctx.filesDir, !isHandheldForm());
       this.keepAlive.forceRelease().catch((err: BusinessError) => {
         hilog.warn(DOMAIN, TAG, '释放后台保活失败（任务可能残留）：%{public}s', err.message);
       });
+      // qP2-2：冷启动通道也是主窗独有的（申请与释放对称），句柄在模块级，销毁即停表并复位标志
+      stopRestartWatcher();
     }
   }
 
@@ -2683,24 +2746,60 @@ const dataDir: string = resolveHostDataDir(ctx.filesDir, !isHandheldForm());
    *
    * 两者都失败时只记日志：此时窗口仍是用户自己的状态，不会比"唤不回来"更糟。
    */
-  /** 轮询 dsh-pet 配置：只有存在 desktop/both 宠物才启动桌面宿主，避免无宠时多出黑框。 */
+  /**
+   * 轮询 dsh-pet 配置：只有存在 desktop/both 宠物才启动桌面宿主，避免无宠时多出黑框。
+   *
+   * 【qP2-8：2s 常驻 `setInterval` → 自调度 `setTimeout` 链 + 可停】
+   * 功能不变（照旧按 `/dsh-pet-7340/config` 判断是否要起 PetAbility），但：
+   *   · Host 在线时保持 2s 的发现时延；Host 未起（没有 Host 地址或请求失败）退避到 10s，
+   *     避免 Host 掉线时每秒半次失败请求照打（原先 2s 一拍、3s 超时，等于 1800 次/小时）；
+   *   · 句柄由 `stopPetWatcher` 显式清掉并在 `onDestroy` 调用 —— 原先 `setInterval` 的返回值
+   *     只存不清，主窗销毁后这条轮询还在跑，闭包里的 Ability 也一直活着。
+   * 用 `setTimeout` 自调度而不是 `setInterval`，是因为间隔要按成败动态变；反过来改间隔
+   * 还得重建 `setInterval`，反而更容易漏清句柄。
+   */
   private startPetWatcher(): void {
-    if (isHandheldForm() || this.petWatchTimer >= 0) {
+    if (isHandheldForm() || this.petWatchActive) {
       return;
     }
-    this.pollPetConfig();
-    this.petWatchTimer = setInterval((): void => {
+    this.petWatchActive = true;
+    this.schedulePetPoll(0);
+  }
+
+  /** 排下一拍（qP2-8）。销毁后（`petWatchActive === false`）不再排，串行化只留一条链。 */
+  private schedulePetPoll(delayMs: number): void {
+    if (!this.petWatchActive) {
+      return;
+    }
+    if (this.petWatchTimer >= 0) {
+      clearTimeout(this.petWatchTimer);
+    }
+    this.petWatchTimer = setTimeout((): void => {
+      this.petWatchTimer = -1;
       this.pollPetConfig();
-    }, 2000);
+    }, delayMs);
+  }
+
+  /** 停表（qP2-8）：清句柄 + 关链；`onDestroy` 调用，之后在飞的请求回来也不会再排下一拍。 */
+  private stopPetWatcher(): void {
+    this.petWatchActive = false;
+    if (this.petWatchTimer >= 0) {
+      clearTimeout(this.petWatchTimer);
+      this.petWatchTimer = -1;
+    }
   }
 
   private pollPetConfig(): void {
     if (this.petQueryBusy) {
+      this.schedulePetPoll(PET_POLL_MS);
       return;
     }
     const base: string = AppStorage.get<string>('dshLastHostUrl') ?? '';
     const token: string = AppStorage.get<string>('dshLastHostToken') ?? '';
     if (base.length === 0) {
+      // Host 未起：退避，等地址被发布出来再回到正常节奏
+      this.petPollFailures = this.petPollFailures + 1;
+      this.schedulePetPoll(PET_POLL_IDLE_MS);
       return;
     }
     this.petQueryBusy = true;
@@ -2715,7 +2814,10 @@ const dataDir: string = resolveHostDataDir(ctx.filesDir, !isHandheldForm());
     }).then((resp: http.HttpResponse): void => {
       this.petQueryBusy = false;
       const body: string = String(resp.result ?? '');
-      const hasDesktop: boolean = resp.responseCode === 200
+      const answered: boolean = resp.responseCode === 200;
+      // 200 = Host 在答（插件装没装都能从这里看出来）；非 200（如插件未装的 404）= 退避
+      this.petPollFailures = answered ? 0 : this.petPollFailures + 1;
+      const hasDesktop: boolean = answered
         && /"display"\s*:\s*"(desktop|both)"/.test(body);
       if (hasDesktop && !this.petStarted) {
         // 注意：不要在这里先置 petStarted——startPetAbility 自带同一守卫，
@@ -2725,8 +2827,12 @@ const dataDir: string = resolveHostDataDir(ctx.filesDir, !isHandheldForm());
         // PetAbility 自己也会轮询并在无桌面宠物时退出；这里复位，便于用户再次开启。
         this.petStarted = false;
       }
+      this.schedulePetPoll(this.petPollFailures > 0 ? PET_POLL_IDLE_MS : PET_POLL_MS);
     }).catch((_e: BusinessError): void => {
       this.petQueryBusy = false;
+      // 请求失败通常就是 Host 不在（连接被拒/超时）：退避，别在 2s 上死磕
+      this.petPollFailures = this.petPollFailures + 1;
+      this.schedulePetPoll(PET_POLL_IDLE_MS);
     });
   }
 
@@ -3574,6 +3680,23 @@ return host.stop('EntryAbility.stopHostThenExit：应用退出流程').then((res
   }
 
   /**
+   * 「刚连上的 Host」事件（qP2-6：具名成员回调）。
+   *
+   * 【为什么必须具名】原实现把匿名箭头直接写进 `publishRememberedHost` 的 `emitter.on`，
+   * `onDestroy` 里没有对应的 `off`（`off` 又必须拿到**同一个函数引用**，匿名箭头做不到）
+   * ⇒ 主窗每重建一次就多一个常驻监听，且每个监听都用闭包抓住一个已销毁的 Ability。
+   * 提为成员回调后，`onDestroy` 能精确摘除；注册前先 `off` 一次，重复进入也不会叠。
+   */
+  private readonly onHostConnected: (data: emitter.EventData) => void = (data: emitter.EventData): void => {
+    const payload: Record<string, Object> = (data.data ?? {}) as Record<string, Object>;
+    const url: string = typeof payload[EVENT_KEY_HOST_URL] === 'string'
+      ? payload[EVENT_KEY_HOST_URL] as string : '';
+    const token: string = typeof payload[EVENT_KEY_HOST_TOKEN] === 'string'
+      ? payload[EVENT_KEY_HOST_TOKEN] as string : '';
+    this.persistConnectedHost(url, token);
+  };
+
+  /**
    * 读取「上次连上的 Host」并发布给页面，供自动重连使用。
    *
    * 【为什么必须先发布 `autoConnect = false`】页面可能比这次异步读取更早就绪。
@@ -3604,14 +3727,9 @@ return host.stop('EntryAbility.stopHostThenExit：应用退出流程').then((res
 
     // 页面连上之后会发事件报告「刚连上的 Host」，这里订阅并落盘
     // （地址走 preferences，token 走加密存储）。
-    emitter.on({ eventId: EVENT_HOST_CONNECTED }, (data: emitter.EventData) => {
-      const payload: Record<string, Object> = (data.data ?? {}) as Record<string, Object>;
-      const url: string = typeof payload[EVENT_KEY_HOST_URL] === 'string'
-        ? payload[EVENT_KEY_HOST_URL] as string : '';
-      const token: string = typeof payload[EVENT_KEY_HOST_TOKEN] === 'string'
-        ? payload[EVENT_KEY_HOST_TOKEN] as string : '';
-      this.persistConnectedHost(url, token);
-    });
+    // 先摘再挂（qP2-6）：同一实例重复走到这里时不会叠出第二个监听。
+    emitter.off(EVENT_HOST_CONNECTED, this.onHostConnected);
+    emitter.on({ eventId: EVENT_HOST_CONNECTED }, this.onHostConnected);
 
     const ready: Promise<void> = this.prepareHostStore();
     ready.then(async () => {

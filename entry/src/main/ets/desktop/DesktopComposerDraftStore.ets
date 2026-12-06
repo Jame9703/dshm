@@ -7,6 +7,16 @@ import { desktopNormalizeDraftCommand, EMPTY_DESKTOP_DRAFT, sameDesktopDraft } f
 import type { DesktopComposerDraft, DesktopDraftReference } from './DesktopDraftReferences';
 
 const PREFERENCES: string = 'dshm_desktop_composer_drafts';
+/**
+ * 键入路径的去抖窗口（ms，qP2-1）。
+ *
+ * 原先 `write` 每敲一个字符就 `JSON.stringify + putSync`（同步序列化在 UI 线程上）
+ * 加一次 `flush()` 请求（`flush` 是把整个 `dshm_desktop_composer_drafts` 落盘），
+ * 8 字符/秒就是 8 次 putSync + 最多 8 次落盘请求。改成 400ms 尾随去抖后，
+ * 键入期写盘 ≤2.5 次/秒，且松手 400ms 内必落盘；仍在 `flush()` 调用点
+ * （onPageHide / aboutToDisappear / 失焦）同步排空，所以"停手即落盘"的保证不变。
+ */
+const DRAFT_WRITE_DEBOUNCE_MS: number = 400;
 const FENCE_PREFIX: string = 'draftFence:';
 const SHA256_HEX: RegExp = new RegExp('^[0-9a-f]{64}$');
 const REFERENCE_KINDS: Set<string> = new Set<string>(['file', 'directory', 'session', 'skill', 'quote', 'command']);
@@ -99,6 +109,10 @@ export class DesktopComposerDraftStore {
   private prefs?: preferences.Preferences;
   private pendingFlush: boolean = false;
   private flushing: boolean = false;
+  /** 去抖窗口内待落盘的草稿（key → 该键的最新值）；读回一律走 `cache`，与是否已落盘无关。 */
+  private pendingDrafts: Map<string, DesktopComposerDraft> = new Map<string, DesktopComposerDraft>();
+  /** 去抖计时器句柄（-1 = 没有挂着的窗口）。 */
+  private pendingTimer: number = -1;
 
   constructor(context?: common.Context) { this.context = context; }
 
@@ -240,28 +254,75 @@ export class DesktopComposerDraftStore {
     return draft;
   }
 
+  /**
+   * 记账式写入：内存态（`cache`）当场更新，磁盘写在 400ms 尾随去抖后统一落（qP2-1）。
+   *
+   * 读回一致性由 `cache` 保证 —— `read()` 先看 `cache`，所以窗口内"刚写进去还没落盘"
+   * 的草稿读回来与写入值完全一致；进程在去抖窗口内被杀，最坏是丢最后 ≤400ms 的键入，
+   * 而 `onPageHide` / `aboutToDisappear` / 失焦都会调 `flush()` 同步排空，正常路径不丢。
+   * 内容与上次相同时不再排队（原先不必要地又 `flush` 一次）。
+   */
   write(host: string, session: string, draft: DesktopComposerDraft): void {
     if (!host || !session) { return; }
     const key = this.draftKey(host, session);
     const previous = this.cache.get(key);
     this.cache.set(key, draft);
-    if (previous !== undefined && sameDesktopDraft(previous, draft)) { this.flush(); return; }
-    const local = this.storage();
-    if (local === undefined) { return; }
-    try {
-      if (draft.text) {
-        // Recalled prompt position and attachment handles only belong to the live editor.
-        const saved: StoredDesktopComposerDraft = { version: 1, text: draft.text, references: draft.references };
-        local.putSync(key, JSON.stringify(saved));
-      } else {
-        local.deleteSync(key);
-      }
-      this.pendingFlush = true;
+    if (previous !== undefined && sameDesktopDraft(previous, draft)) { return; }
+    this.pendingDrafts.set(key, draft);
+    this.scheduleDraftWrite();
+  }
+
+  /** 尾随去抖：每次写入都重置窗口，松手 400ms 后一次落盘（qP2-1）。 */
+  private scheduleDraftWrite(): void {
+    if (this.pendingTimer >= 0) {
+      clearTimeout(this.pendingTimer);
+    }
+    this.pendingTimer = setTimeout((): void => {
+      this.pendingTimer = -1;
       this.flush();
-    } catch (_) {}
+    }, DRAFT_WRITE_DEBOUNCE_MS);
+  }
+
+  /**
+   * 同步排空去抖窗口（qP2-1）。
+   *
+   * 返回"是否真的写了盘"。`flush()` 调它之前先把待写同步落掉，所以
+   * `onPageHide`/`aboutToDisappear` 调用 `flush()` 的语义仍是"此刻就落盘"。
+   * 单键失败（putSync 抛）时把该键放回待写集并重排窗口，绝不丢内存态。
+   */
+  private drainPendingDrafts(): boolean {
+    const entries: Map<string, DesktopComposerDraft> = this.pendingDrafts;
+    if (entries.size === 0) { return false; }
+    const local = this.storage();
+    if (local === undefined) { return false; }
+    this.pendingDrafts = new Map<string, DesktopComposerDraft>();
+    let wrote: boolean = false;
+    entries.forEach((draft: DesktopComposerDraft, key: string): void => {
+      try {
+        if (draft.text) {
+          // Recalled prompt position and attachment handles only belong to the live editor.
+          const saved: StoredDesktopComposerDraft = { version: 1, text: draft.text, references: draft.references };
+          local.putSync(key, JSON.stringify(saved));
+        } else {
+          local.deleteSync(key);
+        }
+        wrote = true;
+      } catch (_) {
+        this.pendingDrafts.set(key, draft);
+        this.scheduleDraftWrite();
+      }
+    });
+    return wrote;
   }
 
   async flush(): Promise<void> {
+    // 先把去抖窗口关掉并同步落掉待写，再走 preferences 的异步落盘。
+    // 顺序很重要：先清计时器再排空 —— 排空里的单键失败会重排一个新窗口，不能被这里再清掉。
+    if (this.pendingTimer >= 0) {
+      clearTimeout(this.pendingTimer);
+      this.pendingTimer = -1;
+    }
+    if (this.drainPendingDrafts()) { this.pendingFlush = true; }
     const local = this.prefs;
     if (local === undefined || this.flushing || !this.pendingFlush) { return; }
     this.flushing = true;
