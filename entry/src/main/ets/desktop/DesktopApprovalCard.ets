@@ -4,6 +4,7 @@ import { desktopMenuOptions } from './DesktopMenuOptions';
 import { desktopApprovalKeyFenced, desktopApprovalKeyWindow, fenceDesktopApprovalKey,
   observeDesktopApprovalKeyRelease } from './DesktopApprovalKeyFence';
 import type { DesktopApplicationApproval } from './DesktopInteractions';
+import { motionDuration } from 'platform';
 
 type DesktopApprovalFocus = 'detail' | 'reject' | 'allow' | 'always';
 let nextRiskFocusInstance: number = 1;
@@ -72,7 +73,7 @@ export struct DesktopApprovalCard {
 
   /** Hover paint changes ease over 100ms so the card does not flash on pointer entry. */
   private hoverTransition(update: () => void): void {
-    this.getUIContext().animateTo({ duration: 100, curve: curves.cubicBezierCurve(0.4, 0, 0.2, 1) }, update);
+    this.getUIContext().animateTo({ duration: motionDuration(100, this.getUIContext().getHostContext()), curve: curves.cubicBezierCurve(0.4, 0, 0.2, 1) }, update);
   }
 
   private allowPrimary(): boolean {

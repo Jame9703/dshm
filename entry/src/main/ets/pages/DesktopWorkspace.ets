@@ -87,7 +87,7 @@ import { DesktopAccountQuotaDialog, DesktopQuotaToast, DESKTOP_QUOTA_TOAST_HOLD_
   from '../desktop/DesktopQuotaNotice';
 import type { DesktopQuotaNotice } from '../desktop/DesktopQuotaNoticeModel';
 import { controlMaterial, copyText, dialogMaterial, mimeTypeForName, openExternalUrl, openFileLocation, openSystemPreview, PickOutcome,
-  pickDocumentUris, pickFolder, readDeviceFacts, readDocumentBytes, uriFromPath } from 'platform';
+  pickDocumentUris, pickFolder, readDeviceFacts, readDocumentBytes, uriFromPath, motionDuration } from 'platform';
 import { desktopMenuOptions, desktopPluginEntryItems } from '../desktop/DesktopMenuOptions';
 import { DesktopMenuRow } from '../desktop/DesktopMenuList';
 import type { DesktopMenuEntry } from '../desktop/DesktopMenuList';
@@ -5028,7 +5028,7 @@ struct DesktopWorkspace {
 
   /** Hover paint eases over 100ms so the row highlight does not jump on pointer entry. */
   private hoverTransition(update: () => void): void {
-    this.getUIContext().animateTo({ duration: 100, curve: curves.cubicBezierCurve(0.4, 0, 0.2, 1) }, update);
+    this.getUIContext().animateTo({ duration: motionDuration(100, this.getUIContext().getHostContext()), curve: curves.cubicBezierCurve(0.4, 0, 0.2, 1) }, update);
   }
 
   /**
@@ -6656,7 +6656,7 @@ struct DesktopWorkspace {
         this.dockWithGuide(next, next.focus) : next);
     };
     try {
-      this.getUIContext().animateTo({ duration: 300, curve: curves.cubicBezierCurve(0.4, 0, 0.2, 1) }, apply);
+      this.getUIContext().animateTo({ duration: motionDuration(300, this.getUIContext().getHostContext()), curve: curves.cubicBezierCurve(0.4, 0, 0.2, 1) }, apply);
     } catch (_) {
       apply();
     }

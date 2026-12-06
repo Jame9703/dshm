@@ -2,7 +2,7 @@ import { curves } from '@kit.ArkUI';
 import { common } from '@kit.AbilityKit';
 import { KeyCode } from '@kit.InputKit';
 import { FeedbackRow } from 'appstate';
-import { copyText, shareText } from 'platform';
+import { copyText, shareText, motionDuration } from 'platform';
 import { DesktopRating, DesktopRatingFailure } from './DesktopFeedback';
 import { DesktopReplyMedia, desktopReplyMediaText } from './DesktopReplyMedia';
 import { DesktopChatUsageTurn } from './DesktopChatUsage';
@@ -198,7 +198,7 @@ export struct DesktopReplyActions {
 
   /** Hover paint eases over 80ms（WebUI MessageIconActions.module.css:42-49）。 */
   private hoverTransition(update: () => void): void {
-    this.getUIContext().animateTo({ duration: 80, curve: curves.cubicBezierCurve(0.4, 0, 0.2, 1) }, update);
+    this.getUIContext().animateTo({ duration: motionDuration(80, this.getUIContext().getHostContext()), curve: curves.cubicBezierCurve(0.4, 0, 0.2, 1) }, update);
   }
 
   private noteFocus(focused: boolean): void {

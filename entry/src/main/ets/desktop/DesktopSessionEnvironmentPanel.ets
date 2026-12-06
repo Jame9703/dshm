@@ -2,6 +2,7 @@ import { curves } from '@kit.ArkUI';
 import { KeyCode } from '@kit.InputKit';
 import { resourceManager } from '@kit.LocalizationKit';
 import { desktopMenuOptions } from './DesktopMenuOptions';
+import { motionDuration } from 'platform';
 
 const DIRECTORY_ROW_HEIGHT: number = 28;
 const DIRECTORY_FONT_SIZE: number = 13;
@@ -81,7 +82,7 @@ export struct DesktopSessionEnvironmentPanel {
 
   /** Hover paint eases over 100ms so the row highlight does not jump on pointer entry. */
   private hoverTransition(update: () => void): void {
-    this.getUIContext().animateTo({ duration: 100, curve: curves.cubicBezierCurve(0.4, 0, 0.2, 1) }, update);
+    this.getUIContext().animateTo({ duration: motionDuration(100, this.getUIContext().getHostContext()), curve: curves.cubicBezierCurve(0.4, 0, 0.2, 1) }, update);
   }
 
   private openMenu(anchor: DirectoryMenuAnchor, offset: Position): void {

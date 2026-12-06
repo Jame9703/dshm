@@ -1,6 +1,7 @@
 import { accessibility } from '@kit.AccessibilityKit';
 import { curves } from '@kit.ArkUI';
 import { desktopMenuOptions } from './DesktopMenuOptions';
+import { motionDuration } from 'platform';
 
 @Component
 export struct DesktopPlanModeChip {
@@ -58,7 +59,7 @@ export struct DesktopPlanModeChip {
 
   /** Hover paint eases over 100ms so the chip highlight does not jump on pointer entry. */
   private hoverTransition(update: () => void): void {
-    this.getUIContext().animateTo({ duration: 100, curve: curves.cubicBezierCurve(0.4, 0, 0.2, 1) }, update);
+    this.getUIContext().animateTo({ duration: motionDuration(100, this.getUIContext().getHostContext()), curve: curves.cubicBezierCurve(0.4, 0, 0.2, 1) }, update);
   }
 
   @Builder

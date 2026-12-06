@@ -8,7 +8,7 @@ import { pasteboard } from '@kit.BasicServicesKit';
 import { i18n, resourceManager } from '@kit.LocalizationKit';
 import { getRecord, getString } from 'connection';
 import { FILE_UPLOAD_ENDPOINT, SESSION_CANCEL_ENDPOINT, SESSION_PROMPT_ENDPOINT } from 'dshcompat';
-import { copyText, dialogMaterial, openFileLocation } from 'platform';
+import { copyText, dialogMaterial, openFileLocation, motionDuration } from 'platform';
 import { DESKTOP_ATTACHMENT_DROP_TYPES, desktopClipboardHasAttachments, desktopClipboardHasText,
   desktopDroppedFiles } from './DesktopAttachmentIntake';
 import type { DesktopDroppedFiles } from './DesktopAttachmentIntake';
@@ -929,7 +929,7 @@ export struct DesktopConversationPane {
         this.updateConversationWidth();
       };
       try {
-        this.getUIContext().animateTo({ duration: 160, curve: curves.cubicBezierCurve(0.4, 0, 0.2, 1) }, flip);
+        this.getUIContext().animateTo({ duration: motionDuration(160, this.getUIContext().getHostContext()), curve: curves.cubicBezierCurve(0.4, 0, 0.2, 1) }, flip);
       } catch (_) {
         flip();
       }
@@ -1269,7 +1269,7 @@ export struct DesktopConversationPane {
       .accessibilityDescription($r('app.string.desktop_session_environment_panel'))
       .onAreaChange((_previous: Area, area: Area): void => { this.sessionPanelViewport = area; })
       .transition(TransitionEffect.OPACITY.combine(TransitionEffect.translate({ x: 8, y: 0 }))
-        .animation({ duration: 160, curve: curves.cubicBezierCurve(0.4, 0, 0.2, 1) }))
+        .animation({ duration: motionDuration(160, this.getUIContext().getHostContext()), curve: curves.cubicBezierCurve(0.4, 0, 0.2, 1) }))
       .position({ x: Math.max(0, this.transcriptWidth - SESSION_PANEL_END - this.sessionPanelWidth()),
         y: this.transcriptTop + SESSION_PANEL_TOP })
     }
@@ -1571,7 +1571,7 @@ export struct DesktopConversationPane {
       this.refreshTranscript(true);
     };
     try {
-      this.getUIContext().animateTo({ duration: 160, curve: curves.cubicBezierCurve(0.4, 0, 0.2, 1) }, apply);
+      this.getUIContext().animateTo({ duration: motionDuration(160, this.getUIContext().getHostContext()), curve: curves.cubicBezierCurve(0.4, 0, 0.2, 1) }, apply);
     } catch (_) {
       apply();
     }

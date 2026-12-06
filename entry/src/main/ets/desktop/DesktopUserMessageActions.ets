@@ -1,5 +1,5 @@
 import { curves } from '@kit.ArkUI';
-import { copyText } from 'platform';
+import { copyText, motionDuration } from 'platform';
 import { desktopMenuOptions } from './DesktopMenuOptions';
 import { desktopUserMessageClipboardText } from './DesktopUserMessageActionsModel';
 import { desktopMessageChromeCopy, desktopMessageClockText, observeDesktopMessageClock,
@@ -59,7 +59,7 @@ export struct DesktopUserMessageActions {
 
   /** Hover paint eases over 100ms so the action bar does not jump on pointer entry. */
   private hoverTransition(update: () => void): void {
-    this.getUIContext().animateTo({ duration: 100, curve: curves.cubicBezierCurve(0.4, 0, 0.2, 1) }, update);
+    this.getUIContext().animateTo({ duration: motionDuration(100, this.getUIContext().getHostContext()), curve: curves.cubicBezierCurve(0.4, 0, 0.2, 1) }, update);
   }
 
   private dismissTooltip(): void {

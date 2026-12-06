@@ -1,6 +1,7 @@
 import { curves } from '@kit.ArkUI';
 import { KeyCode } from '@kit.InputKit';
 import { desktopAccountLocale } from './DesktopAccountClient';
+import { motionDuration } from 'platform';
 
 export type DesktopAccountOnboardingStep = 'welcome' | 'credit' | 'purpose' | 'process';
 export type DesktopAccountOnboardingPurpose = '' | 'office' | 'development' | 'both';
@@ -75,7 +76,7 @@ export struct DesktopAccountOnboarding {
 
   /** Hover paint eases over 100ms so the row highlight does not jump on pointer entry. */
   private hoverTransition(update: () => void): void {
-    this.getUIContext().animateTo({ duration: 100, curve: curves.cubicBezierCurve(0.4, 0, 0.2, 1) }, update);
+    this.getUIContext().animateTo({ duration: motionDuration(100, this.getUIContext().getHostContext()), curve: curves.cubicBezierCurve(0.4, 0, 0.2, 1) }, update);
   }
 
   private illustration(): Resource {

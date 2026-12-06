@@ -13,6 +13,7 @@ import type { DesktopProcessDiffFile, DesktopProcessDiffPreview, DesktopProcessD
 import { DesktopSkillToolRow } from './DesktopSkillToolRow';
 import type { DesktopExitedQuestion, DesktopQuestionExit } from './DesktopQuestionExit';
 import type { DesktopQuestionHistoryAnswer, DesktopQuestionHistoryQuestion, DesktopQuestionHistoryRow } from './DesktopQuestionHistory';
+import { motionDuration } from 'platform';
 
 export interface DesktopProcessQuestionPanel {
   label: Resource;
@@ -62,7 +63,7 @@ export struct DesktopProcessPane {
   private setRowHover(id: string, active: boolean): void {
     if (this.hoveredRow === id) { return; }
     const context = this.getUIContext();
-    context.animateTo({ duration: 100, curve: curves.cubicBezierCurve(0.4, 0, 0.2, 1) },
+    context.animateTo({ duration: motionDuration(100, this.getUIContext().getHostContext()), curve: curves.cubicBezierCurve(0.4, 0, 0.2, 1) },
       (): void => { this.hoveredRow = active ? id : ''; });
   }
 

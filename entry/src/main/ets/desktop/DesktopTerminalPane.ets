@@ -4,7 +4,7 @@ import { LengthMetrics, curves, window } from '@kit.ArkUI';
 import { inputMethod } from '@kit.IMEKit';
 import { KeyCode, pointer } from '@kit.InputKit';
 import { resourceManager } from '@kit.LocalizationKit';
-import { dialogMaterial, openExternalUrl } from 'platform';
+import { dialogMaterial, openExternalUrl, motionDuration } from 'platform';
 import { DesktopHostActions } from './DesktopHostActions';
 import { desktopMenuOptions } from './DesktopMenuOptions';
 import { DesktopTerminalCloseConfirmation, DesktopTerminalGuide } from './DesktopTerminalChrome';
@@ -1630,7 +1630,7 @@ export struct DesktopTerminalPane {
 
   /** Hover paint eases over 100ms so the row highlight does not jump on pointer entry. */
   private hoverTransition(update: () => void): void {
-    this.getUIContext().animateTo({ duration: 100, curve: curves.cubicBezierCurve(0.4, 0, 0.2, 1) }, update);
+    this.getUIContext().animateTo({ duration: motionDuration(100, this.getUIContext().getHostContext()), curve: curves.cubicBezierCurve(0.4, 0, 0.2, 1) }, update);
   }
 
   private beginScrollbackDrag(y: number): void {
