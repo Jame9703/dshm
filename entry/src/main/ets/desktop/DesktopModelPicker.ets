@@ -1,4 +1,5 @@
 // 间距收敛到 4 的倍数：padding / margin / space 统一取 4/8/12/16/20/24
+import { curves } from '@kit.ArkUI';
 import { KeyCode } from '@kit.InputKit';
 import type { ModelOption, ModelSelection } from 'appstate';
 import { desktopLocalizedText } from './DesktopHostActions';
@@ -174,7 +175,7 @@ export struct DesktopModelPicker {
 
   /** Hover paint eases over 100ms so the row highlight does not jump on pointer entry. */
   private hoverTransition(update: () => void): void {
-    this.getUIContext().animateTo({ duration: 100, curve: Curve.EaseInOut }, update);
+    this.getUIContext().animateTo({ duration: 100, curve: curves.cubicBezierCurve(0.4, 0, 0.2, 1) }, update);
   }
 
   private groupModels(id: string): ModelOption[] {

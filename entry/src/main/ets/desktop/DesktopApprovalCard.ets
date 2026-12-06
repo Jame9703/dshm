@@ -1,5 +1,5 @@
 import { KeyCode } from '@kit.InputKit';
-import { LengthMetrics, window } from '@kit.ArkUI';
+import { LengthMetrics, curves, window } from '@kit.ArkUI';
 import { desktopMenuOptions } from './DesktopMenuOptions';
 import { desktopApprovalKeyFenced, desktopApprovalKeyWindow, fenceDesktopApprovalKey,
   observeDesktopApprovalKeyRelease } from './DesktopApprovalKeyFence';
@@ -72,7 +72,7 @@ export struct DesktopApprovalCard {
 
   /** Hover paint changes ease over 100ms so the card does not flash on pointer entry. */
   private hoverTransition(update: () => void): void {
-    this.getUIContext().animateTo({ duration: 100, curve: Curve.EaseInOut }, update);
+    this.getUIContext().animateTo({ duration: 100, curve: curves.cubicBezierCurve(0.4, 0, 0.2, 1) }, update);
   }
 
   private allowPrimary(): boolean {
