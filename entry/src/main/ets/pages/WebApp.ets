@@ -6715,13 +6715,40 @@ struct WebApp {
       rounded, this.bottomInsetVp > 0 ? '沉浸扩展' : '不接管');
   }
 
+  /**
+   * AI 标识：Web 垫片里的文案按当前语言注入。模板里的中文字面量是
+   * tools/check-ai-disclosure-scope.mjs 的判据（模板上不能插值），所以只在注入时改写。
+   */
+  private localizedShimScripts(items: Array<ScriptItem>): Array<ScriptItem> {
+    const text: string = this.textRes($r('app.string.desktop_ai_disclosure')).split("'").join("\\'");
+    if (text.length === 0) {
+      return items;
+    }
+    const mark: string = "var TEXT = '";
+    return items.map((item: ScriptItem): ScriptItem => {
+      const start: number = item.script.indexOf(mark);
+      if (start < 0) {
+        return item;
+      }
+      const from: number = start + mark.length;
+      const end: number = item.script.indexOf("';", from);
+      if (end < 0) {
+        return item;
+      }
+      return {
+        script: item.script.slice(0, from) + text + item.script.slice(end),
+        scriptRules: item.scriptRules
+      };
+    });
+  }
+
   private prepareDesktopWebAfterFrame(): void {
     const prepare = (): void => {
       this.startupWebPrepareTimer = -1;
       if (!this.startupPageActive || this.phase !== WebPhase.BOOTING || this.launchUrl.length > 0) {
         return;
       }
-      this.startupDocumentScripts = this.pickerShimScripts.map((item: ScriptItem): ScriptItem => {
+      this.startupDocumentScripts = this.localizedShimScripts(this.pickerShimScripts).map((item: ScriptItem): ScriptItem => {
         return {
           script: "if (location.href.indexOf('about:blank') !== 0) {\n" + item.script + "\n}",
           scriptRules: item.scriptRules
@@ -6774,9 +6801,9 @@ struct WebApp {
       });
     };
     if (this.startupWebPrepared) return wrap(this.startupDocumentScripts);
-    if (!this.usesDesktopStartup() || this.rawDeviceType !== 'tablet') return wrap(this.pickerShimScripts);
+    if (!this.usesDesktopStartup() || this.rawDeviceType !== 'tablet') return wrap(this.localizedShimScripts(this.pickerShimScripts));
     const handoff: ScriptItem = { script: TABLET_STARTUP_WEB_HANDOFF, scriptRules: ['*'] };
-    return wrap(this.pickerShimScripts.concat(handoff));
+    return wrap(this.localizedShimScripts(this.pickerShimScripts).concat(handoff));
   }
 
   private isStartupBlankNavigation(url: string): boolean {

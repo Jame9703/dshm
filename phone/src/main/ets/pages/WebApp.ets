@@ -5795,12 +5795,43 @@ struct WebApp {
    * 包一层 `location.href 以 about:blank 开头则不执行` 的护栏：空页不跑垫片
    * （白白污染 about:blank 的 DOM），loadUrl 导航到真实页面时照常生效。
    */
+  /**
+   * AI 标识：Web 垫片里的文案按当前语言注入。模板里的中文字面量是
+   * tools/check-ai-disclosure-scope.mjs 的判据（模板上不能插值），所以只在注入时改写。
+   */
+  private localizedShimScripts(items: Array<ScriptItem>): Array<ScriptItem> {
+    let text: string = '';
+    const manager = this.getUIContext().getHostContext()?.resourceManager;
+    if (manager !== undefined) {
+      text = manager.getStringSync($r('app.string.desktop_ai_disclosure').id).split("'").join("\\'");
+    }
+    if (text.length === 0) {
+      return items;
+    }
+    const mark: string = "var TEXT = '";
+    return items.map((item: ScriptItem): ScriptItem => {
+      const start: number = item.script.indexOf(mark);
+      if (start < 0) {
+        return item;
+      }
+      const from: number = start + mark.length;
+      const end: number = item.script.indexOf("';", from);
+      if (end < 0) {
+        return item;
+      }
+      return {
+        script: item.script.slice(0, from) + text + item.script.slice(end),
+        scriptRules: item.scriptRules
+      };
+    });
+  }
+
   private preparePhoneWebAfterFrame(): void {
     const prepare = (): void => {
       if (!this.startupPageActive || this.phase !== WebPhase.BOOTING || this.launchUrl.length > 0) {
         return;
       }
-      this.startupDocumentScripts = this.pickerShimScripts.map((item: ScriptItem): ScriptItem => {
+      this.startupDocumentScripts = this.localizedShimScripts(this.pickerShimScripts).map((item: ScriptItem): ScriptItem => {
         return {
           script: "if (location.href.indexOf('about:blank') !== 0) {\n" + item.script + "\n}",
           scriptRules: item.scriptRules
@@ -5849,7 +5880,7 @@ struct WebApp {
     if (this.startupWebPrepared) {
       return wrap(this.startupDocumentScripts);
     }
-    return wrap(this.pickerShimScripts);
+    return wrap(this.localizedShimScripts(this.pickerShimScripts));
   }
 
   /** 预挂期的 about:blank 导航不算「整页加载」：阶段机/就绪标记全程绕过。 */

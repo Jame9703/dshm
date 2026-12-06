@@ -275,6 +275,10 @@
     {
       "name": "desktop_account_onboarding_retry",
       "value": "重试"
+    },
+    {
+      "name": "desktop_ai_disclosure",
+      "value": "（内容由AI生成）"
     }
   ]
 }
