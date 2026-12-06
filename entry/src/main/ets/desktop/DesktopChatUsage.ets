@@ -8,6 +8,8 @@ import { desktopMenuOptions } from './DesktopMenuOptions';
 
 const READING_FONT_SIZE: number = 12;
 const READING_TIP_DELAY_MS: number = 200;
+const DOCK_MIN_HEIGHT: number = 22;
+const DOCK_PILL_GAP: number = 12;
 
 interface ChatUsageDetail {
   id: string;
@@ -452,11 +454,11 @@ export struct DesktopChatUsageDock {
 
   private pillMaxWidth(): number {
     const width = this.dockMaxWidth();
-    return this.showsActivity() && this.showsUsage() ? (width - 2) / 2 : width;
+    return this.showsActivity() && this.showsUsage() ? (width - DOCK_PILL_GAP) / 2 : width;
   }
 
   build() {
-    Row({ space: 2 }) {
+    Row({ space: DOCK_PILL_GAP }) {
       if (this.showsActivity()) {
         DesktopChatUsagePill({ glyph: $r('app.media.dsh_chat_usage_gauge'), ownerKey: this.sessionId, enableReadingTip: true,
           simpleReading: this.isPlainActivity(), triggerKey: 'desktopChatActivity', popupKey: 'desktopChatActivityPopup',
@@ -475,7 +477,7 @@ export struct DesktopChatUsageDock {
           triggerMaxWidth: this.pillMaxWidth() })
       }
     }.key('desktopChatUsageDock').flexShrink(1)
-      .constraintSize({ maxWidth: this.dockMaxWidth() })
+      .constraintSize({ maxWidth: this.dockMaxWidth(), minHeight: DOCK_MIN_HEIGHT })
   }
 }
 

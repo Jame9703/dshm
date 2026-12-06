@@ -92,14 +92,14 @@ export struct DesktopModelPicker {
     const badge = desktopLocalizedText(this.selectedModel()?.badge, 'text');
     const effort = this.triggerEffortCaption();
     const width = 16 + (this.saving ? 13 : 12) + 13 + 10 +
-      Math.min(160, this.triggerTextWidth(this.modelCaption(), 13)) +
+      Math.min(360, this.triggerTextWidth(this.modelCaption(), 13)) +
       (badge ? 15 + this.triggerTextWidth(badge, 10) : 0) +
       (effort ? 5 + this.triggerTextWidth(effort, 12) : 0);
     return Math.ceil(width) > this.availableTriggerWidth;
   }
 
   private triggerSize(): SizeOptions {
-    return this.compactTrigger() ? { width: 32, height: 32 } : { height: 30 };
+    return this.compactTrigger() ? { width: 32, height: 32 } : { height: 28 };
   }
 
   private triggerAccessibilityText(): string {
@@ -441,7 +441,7 @@ export struct DesktopModelPicker {
           Image($r('app.media.dsh_model_data_outline')).width(16).height(16).supportSvg2(true).accessibilityLevel('no')
           this.Badge(this.selectedModel())
           Text(this.modelCaption()).fontSize(13).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-            .fontColor($r('sys.color.font_primary')).constraintSize({ maxWidth: 160 })
+            .fontColor($r('sys.color.font_primary')).constraintSize({ maxWidth: 360 })
           if (this.triggerEffortCaption()) {
             Text(this.triggerEffortCaption()).fontSize(12).maxLines(1).fontColor($r('sys.color.font_secondary'))
           }
@@ -453,7 +453,7 @@ export struct DesktopModelPicker {
         }
       }
     }.key(this.pickerKey('trigger')).size(this.triggerSize())
-      .padding({ left: 8, right: 6 }).borderRadius(8).focusOnTouch(false)
+      .padding({ left: 8, right: 4 }).borderRadius(8).focusOnTouch(false)
       .accessibilityText(this.triggerAccessibilityText())
       .backgroundColor(this.opened ? $r('app.color.workspace_selection') : Color.Transparent)
       .enabled(!this.busy || this.opened).accessibilitySelected(this.opened)

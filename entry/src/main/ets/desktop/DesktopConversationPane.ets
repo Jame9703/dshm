@@ -3928,8 +3928,9 @@ export struct DesktopConversationPane {
   }
 
   private composerPermissionPadding(): Padding {
-    const inset = this.composerPermissionCompact(this.composerToolbarInnerWidth()) ? 8 : 16;
-    return { left: inset, right: inset };
+    // WebUI 的权限药丸是 padding 0 4px 0 12px（PermissionSelect.module.css:8），窄态左侧收到 8，右侧保持 4。
+    const left: number = this.composerPermissionCompact(this.composerToolbarInnerWidth()) ? 8 : 12;
+    return { left: left, right: 4 };
   }
 
   private composerHasPermission(): boolean { return (this.snapshot?.permissions.length ?? 0) > 0; }
@@ -3993,15 +3994,20 @@ export struct DesktopConversationPane {
         systemMaterial: desktopMenuOptions(Placement.TopLeft).systemMaterial,
         onStateChange: (event): void => { this.composerPopupChanged(true, event.isVisible); } })
       if (this.composerHasPermission()) {
-        Button(this.permissionLabel(this.snapshot?.permission ?? '',
-          this.snapshot?.permissions.find((row: DesktopPermissionOption): boolean =>
-            row.value === this.snapshot?.permission)?.title) || (this.snapshot?.permission === undefined ?
-          this.conversationCopy.accessMode : this.permissionLabel(this.snapshot?.permission, undefined) ||
-          this.conversationCopy.accessMode),
-          { buttonStyle: ButtonStyleMode.TEXTUAL })
-          .height(31).flexShrink(0).borderRadius(8).enabled(!this.busy).focusOnTouch(false)
+        // WebUI 的权限药丸是 28 高、padding 0 4px 0 12px，标签 13/20、字重 500（PermissionSelect.module.css:7-17）；
+        // Button 的字符串 label 不能设行高，这里换成 Text 标签，颜色沿用 TEXTUAL 按钮原本的强调色。
+        Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+          Text(this.permissionLabel(this.snapshot?.permission ?? '',
+            this.snapshot?.permissions.find((row: DesktopPermissionOption): boolean =>
+              row.value === this.snapshot?.permission)?.title) || (this.snapshot?.permission === undefined ?
+            this.conversationCopy.accessMode : this.permissionLabel(this.snapshot?.permission, undefined) ||
+            this.conversationCopy.accessMode))
+            .fontSize(13).lineHeight(20).fontWeight(FontWeight.Medium)
+            .fontColor($r('sys.color.font_emphasize'))
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
+          .height(28).flexShrink(0).borderRadius(8).enabled(!this.busy).focusOnTouch(false)
           .padding(this.composerPermissionPadding()).constraintSize({ maxWidth: this.composerPermissionMaxWidth() })
-          .labelStyle({ overflow: TextOverflow.Ellipsis, maxLines: 1 })
           .key('desktopComposerPermission')
           .onSizeChange((_old: SizeOptions, size: SizeOptions): void => {
             const width = Math.ceil(Number(size.width));
@@ -4086,7 +4092,7 @@ export struct DesktopConversationPane {
     Column({ space: 12 }) {
       if (this.attachments.length > 0) {
         Scroll() {
-          Row({ space: 6 }) {
+          Row({ space: 8 }) {
             ForEach(this.attachments, (item: DesktopDraftAttachment, index: number) => {
               Row({ space: 3 }) {
                 if (item.picture !== undefined) {
@@ -4105,14 +4111,14 @@ export struct DesktopConversationPane {
             }, (item: DesktopDraftAttachment, index: number): string => item.receiptId + index)
           }
         }
-        .scrollable(ScrollDirection.Horizontal).width('100%').padding({ left: 8, right: 8 })
+        .scrollable(ScrollDirection.Horizontal).width('100%').padding({ left: 12, right: 12, top: 10 })
       }
       Stack({ alignContent: Alignment.TopStart }) {
         RichEditor({ controller: this.composer.controller })
         .placeholder(this.composerPlaceholder(), { font: { size: this.typography.textSize, family: this.typography.textFamily } })
         .key('desktopSlashComposer').id(this.composerFocusTarget()).enterKeyType(EnterKeyType.Send)
         .width('100%').constraintSize({ minHeight: COMPOSER_MIN_HEIGHT, maxHeight: COMPOSER_MAX_HEIGHT })
-        .borderRadius(16).padding({ left: 14, right: 8, top: 4 }).barState(BarState.Auto)
+        .borderRadius(16).padding({ left: 14, right: 12, top: 4 }).barState(BarState.Auto)
         .backgroundColor(Color.Transparent)
         .allowDrop(DESKTOP_ATTACHMENT_DROP_TYPES)
         .onDragEnter((): void => { this.attachmentOver = this.composerAttachmentIntakeAvailable(); })
@@ -4242,11 +4248,11 @@ export struct DesktopConversationPane {
           }.flexShrink(0)
         }
       }
-      .width('100%').constraintSize({ minHeight: this.snapshot?.coldPaint ? COMPOSER_MIN_HEIGHT + 7 : Math.max(COMPOSER_MIN_HEIGHT + 7, this.startupToolbarHeight) })
-      // WebUI 的工具行是 .toolbar（padding 10px 12px 0，gap 8）；原生这一行是可换行 Flex，左右加到 12 后
-      // 发送键会被挤到第二行（实测 submit 比其它控件低 70 设备像素），所以只补 WebUI 的 10px 顶部内边距，
-      // 左右仍沿用卡片自己的 COMPOSER_DOCK_INSET。
-      .padding({ left: COMPOSER_DOCK_INSET, right: COMPOSER_DOCK_INSET, top: 10, bottom: 7 })
+      .width('100%').constraintSize({ minHeight: this.snapshot?.coldPaint ? COMPOSER_MIN_HEIGHT + 8 : Math.max(COMPOSER_MIN_HEIGHT + 8, this.startupToolbarHeight) })
+      // WebUI 的工具行是 .row（padding 4px 8px 8px，InputBar.module.css:279，行高 44 由内容撑开、没有 min-height）；
+      // 原生这一行是可换行 Flex，左右加到 12 后发送键会被挤到第二行（实测 submit 比其它控件低 70 设备像素），
+      // 所以只补 WebUI 的上下内边距（4/8，下沿 36+8=44），左右仍沿用卡片自己的 COMPOSER_DOCK_INSET。
+      .padding({ left: COMPOSER_DOCK_INSET, right: COMPOSER_DOCK_INSET, top: 4, bottom: 8 })
       .onSizeChange((_old: SizeOptions, size: SizeOptions): void => {
         const height = Number(size.height);
         if (this.snapshot?.coldPaint && height > 0 && height !== this.startupToolbarHeight) { this.startupToolbarHeight = height; }
@@ -4715,7 +4721,8 @@ export struct DesktopConversationPane {
       }.width('100%').padding({
         left: this.hasConversationWidthAxis() ? COMPOSER_SIDE_INSET : TRANSCRIPT_SIDE_INSET,
         right: (this.hasConversationWidthAxis() ? COMPOSER_SIDE_INSET : TRANSCRIPT_SIDE_INSET) + this.sessionPanelInset(),
-        bottom: 16
+        // WebUI 的 .root 底部只留 4px（InputBar.module.css:10），输入卡到视口底边的间距此前是 16。
+        bottom: 4
       }).alignItems(HorizontalAlign.Center)
       }
     }
