@@ -333,7 +333,18 @@ function testSources() {
     'PC 端顶栏以三点菜单提供关于入口（含开源许可与版权）');
   ok(!entryWebSrc.includes('this.appMenu') && !entryWebSrc.includes('function goHome') && !entryWebSrc.includes('function refreshView'),
     '「应用」菜单（主页 / 刷新）及其实现在顶栏删除');
-  ok(entryWebSrc.includes("value: '版本信息'") && entryWebSrc.includes("value: '开源组件声明'"),
+  /*
+   * 【2026-12-06 两壳文案双语化】菜单项也从代码字面量搬进了资源（英文界面要显示英文），
+   * 判据跟「关于页署名」同口径：代码字面量或 base 资源其一在位即可。
+   */
+  const aboutMenuFromCode = entryWebSrc.includes("value: '版本信息'")
+    && entryWebSrc.includes("value: '开源组件声明'");
+  const aboutMenuStrings = read('entry/src/main/resources/base/element/string.json');
+  const aboutMenuFromResource = entryWebSrc.includes("$r('app.string.desktop_about_version')")
+    && entryWebSrc.includes("$r('app.string.desktop_about_oss')")
+    && aboutMenuStrings.includes('"desktop_about_version", "value": "版本信息"')
+    && aboutMenuStrings.includes('"desktop_about_oss", "value": "开源组件声明"');
+  ok(aboutMenuFromCode || aboutMenuFromResource,
     '「关于」菜单含「版本信息 / 开源组件声明」两个子项');
   /*
    * 【同日二次裁决】两个子项各自单页：点哪个入口只显示哪一页，面板内不再并列页签。
