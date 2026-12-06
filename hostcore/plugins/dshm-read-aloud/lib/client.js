@@ -30,6 +30,65 @@ window.__ModuleLoader__.load({
 /** 本插件的模块 id / 包名。 */
 const PKG = '@deepseek-ai/dshm-read-aloud';
 
+/**
+ * 文案命名空间：用自有 ns，避免与别的插件撞名（`locale.register` 对同一 ns 的
+ * 同一语言重复注册会直接抛错，撞名会让两个插件互相顶掉）。
+ */
+const NS = 'dshm.readaloud';
+
+/** 中文文案。key 扁平，占位统一写 `{name}`。 */
+const zh = {
+	"action.read": "朗读",
+	"action.share": "分享",
+	"a11y.read": "朗读这条回答",
+	"a11y.share": "分享这条回答",
+	"a11y.noText": "这条回答没有可朗读的正文",
+	"a11y.readUnavailable": "当前无法调用系统朗读",
+	"a11y.shareUnavailable": "当前无法调用系统分享",
+	"speech.tableSeparator": "，"
+};
+
+/** 英文文案。key 与中文一一对应，占位同样写 `{name}`。 */
+const en = {
+	"action.read": "Read aloud",
+	"action.share": "Share",
+	"a11y.read": "Read this answer aloud",
+	"a11y.share": "Share this answer",
+	"a11y.noText": "This answer has no text that can be read aloud",
+	"a11y.readUnavailable": "System read-aloud is not available here",
+	"a11y.shareUnavailable": "System sharing is not available here",
+	"speech.tableSeparator": ", "
+};
+
+/**
+ * 纯函数兜底取词：只用 zh，按字典里的 `{name}` 占位做替换。
+ * locale 服务不可用（或注册失败）时就用它，保证界面仍是中文而不是 key 名。
+ */
+function fallbackTranslate(key, params) {
+	const template = Object.prototype.hasOwnProperty.call(zh, key) ? zh[key] : key;
+	if (!params) {
+		return template;
+	}
+	return template.replace(/\{(\w+)\}/g, function (match, name) {
+		return Object.prototype.hasOwnProperty.call(params, name) ? String(params[name]) : match;
+	});
+}
+
+/**
+ * 取词时再校验一次：绑定版在 ns 没注册上时会原样返回 key，
+ * 这种情况退回 zh 兜底，不让界面露出 `action.read` 这种 key。
+ */
+function pickText(source, key, params) {
+	const value = source(key, params);
+	if (typeof value === 'string' && value !== key) {
+		return value;
+	}
+	return fallbackTranslate(key, params);
+}
+
+/** 当前取词函数；`apply()` 里 locale 可用时替换为绑定版（每次调用按当前语言取词）。 */
+let t = fallbackTranslate;
+
 /** 动作条按钮的通用内联样式（官方 action strip 用 hashed CSS，插件不复制它）。 */
 const BUTTON_STYLE = {
 	display: 'inline-flex',
@@ -83,7 +142,7 @@ function speechTextOf(markdown) {
 	text = text.replace(/<\/?[a-zA-Z][^>]*>/g, '');
 	text = text.replace(/^[ \t]{0,3}(#{1,6}|>|[-*+]|\d+\.)\s+/gm, '');
 	text = text.replace(/^\s*\|?[\s:|-]+\|[\s:|-]*$/gm, '');
-	text = text.replace(/\|/g, '，');
+	text = text.replace(/\|/g, t('speech.tableSeparator'));
 	text = text.replace(/(\*\*|__|~~|\*|_|`)/g, '');
 	text = text.replace(/[ \t]+\n/g, '\n');
 	text = text.replace(/\n{3,}/g, '\n\n');
@@ -163,16 +222,33 @@ function ReadAloudButtons(props) {
 	const canShare = hasText && bridge && typeof bridge.shareText === 'function';
 
 	const onRead = React.useCallback(function () {
-		if (canRead) {
+		if (!canRead) {
+			return;
+		}
+		try {
 			bridge.readAloud(spoken);
+		} catch (error) {
+			// 桥异常由平台层记日志；动作条不加回执，避免破坏官方按钮行的排版
 		}
 	}, [bridge, canRead, spoken]);
 
 	const onShare = React.useCallback(function () {
-		if (canShare) {
+		if (!canShare) {
+			return;
+		}
+		try {
 			bridge.shareText(spoken);
+		} catch (error) {
+			// 同上：分享失败只在平台层留痕
 		}
 	}, [bridge, canShare, spoken]);
+
+	const readLabel = canRead
+		? t('a11y.read')
+		: hasText ? t('a11y.readUnavailable') : t('a11y.noText');
+	const shareLabel = canShare
+		? t('a11y.share')
+		: hasText ? t('a11y.shareUnavailable') : t('a11y.noText');
 
 	return React.createElement('span', {
 		'data-dshm-read-aloud': '1',
@@ -180,16 +256,16 @@ function ReadAloudButtons(props) {
 	},
 		React.createElement('button', {
 			type: 'button',
-			title: '朗读',
-			'aria-label': '朗读这条回答',
+			title: t('action.read'),
+			'aria-label': readLabel,
 			disabled: !canRead,
 			onClick: onRead,
 			style: canRead ? BUTTON_STYLE : Object.assign({}, BUTTON_STYLE, DISABLED_STYLE)
 		}, speakerIcon()),
 		React.createElement('button', {
 			type: 'button',
-			title: '分享',
-			'aria-label': '分享这条回答',
+			title: t('action.share'),
+			'aria-label': shareLabel,
 			disabled: !canShare,
 			onClick: onShare,
 			style: canShare ? BUTTON_STYLE : Object.assign({}, BUTTON_STYLE, DISABLED_STYLE)
@@ -199,6 +275,23 @@ function ReadAloudButtons(props) {
 
 /** 注册动作条入口（官方 list slot；插件卸载时由 cordis 回收）。 */
 function apply(ctx) {
+	/*
+	 * 文案跟随界面语言（与 dshm-office-system-preview 同序）：先注册字典，再取绑定版。
+	 * 整段 try/catch —— locale 不可用或 ns 被占用时 t 保持 zh 纯函数兜底，
+	 * 动作条照常注册，朗读/分享功能不受影响。
+	 */
+	try {
+		ctx.effect(() => ctx.locale.register(NS, {
+			zh,
+			en
+		}), 'dshm-read-aloud: dictionaries');
+		const bound = ctx.locale.bind(NS);
+		t = function (key, params) {
+			return pickText(bound, key, params);
+		};
+	} catch (error) {
+		// 文案失败不影响动作条：t 仍是上面的 zh 兜底
+	}
 	ctx.slots.inject('conversation.chat.assistant-actions', function () {
 		return ctx.slots.register({
 			name: 'conversation.chat.assistant-actions',
@@ -209,7 +302,7 @@ function apply(ctx) {
 }
 
 /** 本插件依赖的客户端服务。 */
-const inject = ['slots'];
+const inject = ['slots', 'locale'];
 
 		exports.apply = apply;
 		exports.inject = inject;

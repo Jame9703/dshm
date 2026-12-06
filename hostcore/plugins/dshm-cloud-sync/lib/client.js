@@ -57,6 +57,214 @@ const jsx = React.createElement;
 const NS = 'settings.cloudsync';
 
 /**
+ * 两份扁平字典（与 office-system-preview 同风格：小写点分 key、中文不当 key）。
+ *
+ * 占位用花括号名（`{count}` / `{size}` / `{time}` / `{label}`），由下面的
+ * `fillParams` 在运行时替换；未替换到的占位保持原样（不吞字、不编造）。
+ */
+const zh = {
+	'section.title': '云同步',
+	'section.notReady': '云同步尚未就绪（原生桥未挂载）。',
+
+	'account.group': '华为账号',
+	'account.signedOut': '未登录',
+	'account.signedOutHint': '登录后，换到另一台设备用同一个华为账号即可拉取并导入，继续之前的工作。',
+	'account.login': '登录华为账号',
+	'account.loginOk': '已打开登录面板',
+	'account.signedIn': '已登录',
+	'account.label': '华为账号 {label}',
+	'account.logout': '退出登录',
+	'account.logoutOk': '已退出华为账号',
+	'account.defaultName': '华为账号用户',
+
+	'cloud.service': '云服务',
+	'cloud.detecting': '尚未检测',
+	'cloud.undetected': '未检测',
+
+	'sync.group': '云同步',
+	'sync.enable': '开启云同步',
+	'sync.onHint': '数据变更后可同步到云端',
+	'sync.offHint': '关闭后仅在本机保存，不会上传',
+	'sync.on': '已开启',
+	'sync.off': '已关闭',
+	'sync.last': '最近一次：{time}',
+	'sync.never': '还没有同步过',
+
+	'action.busy': '进行中…',
+	'action.upload': '上传本机数据',
+	'action.pull': '拉取并导入',
+	'action.restore': '从云端恢复插件',
+	'action.restoreOk': '已打开插件恢复',
+	'action.notAccepted': '操作未受理',
+
+	'content.group': '同步内容',
+	'content.sessions': '会话记录与附件',
+	'content.sessionsHint': '会话记录与附件会随华为账号同步',
+	'content.skills': '技能',
+	'content.skillsHint': '技能文件（体积小，随账号走）',
+	'content.plugins': '插件清单',
+	'content.pending': '{count} 个 · {size}',
+	'content.notInstalled': '未安装',
+	'content.count': '{count} 个',
+
+	'plugin.none': '本机没有安装用户插件',
+	'plugin.gitSuffix': '（GitHub）',
+	'plugin.more': '…另有 {count} 个',
+
+	'unit.never': '尚未同步',
+	'unit.synced': '已同步 {count} 项 · {size}',
+
+	'progress.fallback': '同步进度',
+	'progress.success': '成功 {count}',
+	'progress.failed': '失败 {count}',
+	'progress.skipped': '跳过 {count}',
+
+	'scope.head': '将同步这些内容',
+	'scope.yes.sessions': '会话记录与附件',
+	'scope.yes.skills': '技能',
+	'scope.yes.plugins': '插件清单（只记安装地址）',
+	'scope.no.runtime': '核心运行库与缓存',
+	'scope.no.credentials': '账号凭据与授权码',
+	'scope.no.paths': '本机绝对路径',
+
+	'task.phase.scan': '扫描',
+	'task.phase.stage_file': '准备文件',
+	'task.phase.write_db': '写入同步表',
+	'task.phase.cloud_sync': '云端同步',
+	'task.phase.verify': '核对',
+	'task.phase.discover': '发现变更',
+	'task.phase.fetch_meta': '取元数据',
+	'task.phase.fetch_asset': '下载内容',
+	'task.phase.ready': '待导入',
+	'task.phase.map_workspace': '映射工作区',
+	'task.phase.stage': '暂存',
+	'task.phase.commit': '落位',
+	'task.phase.verify_usable': '可用性验收',
+	'task.phase.done': '完成',
+
+	'task.title.upload': '上传进度',
+	'task.title.pull': '拉取进度',
+	'task.title.import': '导入进度',
+	'task.title.plugins': '插件安装',
+	'task.title.fallback': '同步进度',
+
+	'bridge.notReady': '原生桥未就绪',
+	'bridge.actionFailed': '动作调用失败',
+	'bridge.noReply': '原生侧没有回执',
+	'bridge.badReply': '回执格式不可读'
+};
+
+const en = {
+	'section.title': 'Cloud Sync',
+	'section.notReady': 'Cloud Sync is not ready yet (the native bridge is not attached).',
+
+	'account.group': 'Huawei Account',
+	'account.signedOut': 'Not signed in',
+	'account.signedOutHint': 'After signing in, use the same Huawei account on another device to pull and import, and continue where you left off.',
+	'account.login': 'Sign in with Huawei Account',
+	'account.loginOk': 'Sign-in panel opened',
+	'account.signedIn': 'Signed in',
+	'account.label': 'Huawei account {label}',
+	'account.logout': 'Sign out',
+	'account.logoutOk': 'Signed out of Huawei account',
+	'account.defaultName': 'Huawei account user',
+
+	'cloud.service': 'Cloud service',
+	'cloud.detecting': 'Not detected yet',
+	'cloud.undetected': 'Undetected',
+
+	'sync.group': 'Cloud Sync',
+	'sync.enable': 'Enable cloud sync',
+	'sync.onHint': 'Changes can be synced to the cloud',
+	'sync.offHint': 'Stored only on this device; nothing is uploaded',
+	'sync.on': 'Enabled',
+	'sync.off': 'Disabled',
+	'sync.last': 'Last sync: {time}',
+	'sync.never': 'No syncs yet',
+
+	'action.busy': 'Working…',
+	'action.upload': "Upload this device's data",
+	'action.pull': 'Pull and import',
+	'action.restore': 'Restore plugins from cloud',
+	'action.restoreOk': 'Plugin restore opened',
+	'action.notAccepted': 'The action was not accepted',
+
+	'content.group': 'Synced content',
+	'content.sessions': 'Sessions and attachments',
+	'content.sessionsHint': 'Sessions and attachments sync with your Huawei account',
+	'content.skills': 'Skills',
+	'content.skillsHint': 'Skill files (small; travel with your account)',
+	'content.plugins': 'Plugin list',
+	'content.pending': '{count} items · {size}',
+	'content.notInstalled': 'Not installed',
+	'content.count': '{count} items',
+
+	'plugin.none': 'No user plugins installed on this device',
+	'plugin.gitSuffix': ' (GitHub)',
+	'plugin.more': '…and {count} more',
+
+	'unit.never': 'Not synced yet',
+	'unit.synced': 'Synced {count} items · {size}',
+
+	'progress.fallback': 'Sync progress',
+	'progress.success': 'Succeeded {count}',
+	'progress.failed': 'Failed {count}',
+	'progress.skipped': 'Skipped {count}',
+
+	'scope.head': 'These will be synced',
+	'scope.yes.sessions': 'Sessions and attachments',
+	'scope.yes.skills': 'Skills',
+	'scope.yes.plugins': 'Plugin list (install source only)',
+	'scope.no.runtime': 'Core runtime and caches',
+	'scope.no.credentials': 'Account credentials and authorization codes',
+	'scope.no.paths': 'Absolute local paths',
+
+	'task.phase.scan': 'Scanning',
+	'task.phase.stage_file': 'Preparing files',
+	'task.phase.write_db': 'Writing sync table',
+	'task.phase.cloud_sync': 'Cloud sync',
+	'task.phase.verify': 'Verifying',
+	'task.phase.discover': 'Discovering changes',
+	'task.phase.fetch_meta': 'Fetching metadata',
+	'task.phase.fetch_asset': 'Downloading content',
+	'task.phase.ready': 'Ready to import',
+	'task.phase.map_workspace': 'Mapping workspace',
+	'task.phase.stage': 'Staging',
+	'task.phase.commit': 'Committing',
+	'task.phase.verify_usable': 'Usability check',
+	'task.phase.done': 'Done',
+
+	'task.title.upload': 'Upload progress',
+	'task.title.pull': 'Pull progress',
+	'task.title.import': 'Import progress',
+	'task.title.plugins': 'Plugin installation',
+	'task.title.fallback': 'Sync progress',
+
+	'bridge.notReady': 'Native bridge is not ready',
+	'bridge.actionFailed': 'Action call failed',
+	'bridge.noReply': 'No reply from the native side',
+	'bridge.badReply': 'Reply format is unreadable'
+};
+
+/** 把 `{name}` 占位替换成 `params[name]`；缺参时保留原占位（不吞字）。 */
+function fillParams(text, params) {
+	if (params === undefined || params === null) {
+		return text;
+	}
+	return String(text).replace(/\{([a-zA-Z0-9_]+)\}/g, (whole, name) =>
+		params[name] === undefined || params[name] === null ? whole : String(params[name])
+	);
+}
+
+/**
+ * 当前语言的取词器（组件与纯函数共用）。
+ *
+ * 默认实现读 zh 字典；`apply()` 里 locale 就绪后替换成带 bind 的版本。
+ * 读不到 key 时回退到 key 本身（与官方 locale 的降级口径一致，不抛错）。
+ */
+let t = (key, params) => fillParams(zh[key] === undefined ? key : zh[key], params);
+
+/**
  * 轮询周期（ms）。
  *
  * 【2026-10-31 性能收口（docs/322）】旧值是 1000ms，且**页面不可见时照跑**：
@@ -103,10 +311,10 @@ function emptyState() {
 		maskedUnionId: '',
 		/* docs/378：账号展示名（昵称 / 匿名手机号 / 匿名邮箱）；老壳无此字段时回退「已登录」 */
 		accountLabel: '',
-		displayName: '华为账号用户',
-		cloudText: '尚未检测',
+		displayName: t('account.defaultName'),
+		cloudText: t('cloud.detecting'),
 		cloudOk: false,
-		cloudBadge: '未检测',
+		cloudBadge: t('cloud.undetected'),
 		enabled: false,
 		lastSyncText: '',
 		pendingSessions: 0,
@@ -197,22 +405,22 @@ function readState() {
 function sendAction(action) {
 	const b = bridge();
 	if (b === null || typeof b.cloudSyncAction !== 'function') {
-		return { ok: false, message: '原生桥未就绪' };
+		return { ok: false, message: t('bridge.notReady') };
 	}
 	let raw = '';
 	try {
 		raw = b.cloudSyncAction(action);
 	} catch (e) {
-		return { ok: false, message: '动作调用失败' };
+		return { ok: false, message: t('bridge.actionFailed') };
 	}
 	if (typeof raw !== 'string' || raw.length === 0) {
-		return { ok: false, message: '原生侧没有回执' };
+		return { ok: false, message: t('bridge.noReply') };
 	}
 	try {
 		const r = JSON.parse(raw);
 		return { ok: r.ok === true, message: typeof r.message === 'string' ? r.message : '' };
 	} catch (e) {
-		return { ok: false, message: '回执格式不可读' };
+		return { ok: false, message: t('bridge.badReply') };
 	}
 }
 
@@ -238,31 +446,31 @@ function unitText(units, kind) {
 		return '';
 	}
 	if (u.count === 0) {
-		return '尚未同步';
+		return t('unit.never');
 	}
-	return '已同步 ' + u.count + ' 项 · ' + bytesText(Number(u.bytes) || 0);
+	return t('unit.synced', { count: u.count, size: bytesText(Number(u.bytes) || 0) });
 }
 
 /** 阶段码 → 用户能懂的词（与原生 `SyncProgressCard.stageText` 同一口径）。 */
-const STAGE_TEXT = {
-	scan: '扫描',
-	stage_file: '准备文件',
-	write_db: '写入同步表',
-	cloud_sync: '云端同步',
-	verify: '核对',
-	discover: '发现变更',
-	fetch_meta: '取元数据',
-	fetch_asset: '下载内容',
-	ready: '待导入',
-	map_workspace: '映射工作区',
-	stage: '暂存',
-	commit: '落位',
-	verify_usable: '可用性验收',
-	done: '完成'
+const STAGE_KEY = {
+	scan: 'task.phase.scan',
+	stage_file: 'task.phase.stage_file',
+	write_db: 'task.phase.write_db',
+	cloud_sync: 'task.phase.cloud_sync',
+	verify: 'task.phase.verify',
+	discover: 'task.phase.discover',
+	fetch_meta: 'task.phase.fetch_meta',
+	fetch_asset: 'task.phase.fetch_asset',
+	ready: 'task.phase.ready',
+	map_workspace: 'task.phase.map_workspace',
+	stage: 'task.phase.stage',
+	commit: 'task.phase.commit',
+	verify_usable: 'task.phase.verify_usable',
+	done: 'task.phase.done'
 };
 
 /** 任务码 → 进度条标题。 */
-const TASK_TEXT = { upload: '上传进度', pull: '拉取进度', import: '导入进度', plugins: '插件安装' };
+const TASK_KEY = { upload: 'task.title.upload', pull: 'task.title.pull', import: 'task.title.import', plugins: 'task.title.plugins' };
 
 /** 进度比例：失败的也算"已处理"，不然进度条永远停在 99%。 */
 function ratio(p) {
@@ -390,8 +598,8 @@ function ProgressBlock(props) {
 		return null;
 	}
 	const pct = Math.round(ratio(p) * 100);
-	const stage = STAGE_TEXT[p.stage] || p.stage || '';
-	const title = TASK_TEXT[p.task] || '同步进度';
+	const stage = STAGE_KEY[p.stage] !== undefined ? t(STAGE_KEY[p.stage]) : (p.stage || '');
+	const title = TASK_KEY[p.task] !== undefined ? t(TASK_KEY[p.task]) : t('task.title.fallback');
 	return jsx('div', {
 		className: 'dshmCloud_rowMain',
 		children: [
@@ -416,9 +624,9 @@ function ProgressBlock(props) {
 				key: 'counts',
 				className: 'dshmCloud_counts',
 				children: [
-					jsx('span', { key: 'ok', children: '成功 ' + p.succeeded }),
-					p.failed > 0 ? jsx('span', { key: 'fail', children: '失败 ' + p.failed }) : null,
-					p.skipped > 0 ? jsx('span', { key: 'skip', children: '跳过 ' + p.skipped }) : null,
+					jsx('span', { key: 'ok', children: t('progress.success', { count: p.succeeded }) }),
+					p.failed > 0 ? jsx('span', { key: 'fail', children: t('progress.failed', { count: p.failed }) }) : null,
+					p.skipped > 0 ? jsx('span', { key: 'skip', children: t('progress.skipped', { count: p.skipped }) }) : null,
 					jsx('span', { key: 'all', children: (p.succeeded + p.failed + p.skipped) + '/' + p.total })
 				]
 			})
@@ -428,14 +636,14 @@ function ProgressBlock(props) {
 
 /** 同步范围：正反两面都写清（用户要做的决定是"要不要把数据交给云端"）。 */
 function ScopeList() {
-	const yes = ['会话记录与附件', '技能', '插件清单（只记安装地址）'];
-	const no = ['核心运行库与缓存', '账号凭据与授权码', '本机绝对路径'];
+	const yes = ['scope.yes.sessions', 'scope.yes.skills', 'scope.yes.plugins'];
+	const no = ['scope.no.runtime', 'scope.no.credentials', 'scope.no.paths'];
 	const kids = [];
 	for (let i = 0; i < yes.length; i++) {
-		kids.push(jsx('span', { key: 'y' + i, children: '✓ ' + yes[i] }));
+		kids.push(jsx('span', { key: 'y' + i, children: '✓ ' + t(yes[i]) }));
 	}
 	for (let i = 0; i < no.length; i++) {
-		kids.push(jsx('span', { key: 'n' + i, className: 'dshmCloud_scopeNo', children: '✕ ' + no[i] }));
+		kids.push(jsx('span', { key: 'n' + i, className: 'dshmCloud_scopeNo', children: '✕ ' + t(no[i]) }));
 	}
 	return jsx('div', { className: 'dshmCloud_scope', children: kids });
 }
@@ -515,7 +723,7 @@ function CloudSyncSection(ownerProps) {
 	const act = (action, okText) => {
 		const r = sendAction(action);
 		if (!r.ok) {
-			setNotice({ text: r.message || '操作未受理', error: true });
+			setNotice({ text: r.message || t('action.notAccepted'), error: true });
 			return;
 		}
 		setNotice({ text: okText || r.message, error: false });
@@ -528,37 +736,37 @@ function CloudSyncSection(ownerProps) {
 	if (!state.signedIn) {
 		groups.push(jsx(Group, {
 			key: 'account',
-			title: '华为账号',
+			title: t('account.group'),
 			children: [
 				jsx(Row, {
 					key: 'r',
-					title: '未登录',
-					hint: '登录后，换到另一台设备用同一个华为账号即可拉取并导入，继续之前的工作。'
+					title: t('account.signedOut'),
+					hint: t('account.signedOutHint')
 				}),
 				jsx('div', {
 					key: 'a',
 					className: 'dshmCloud_actions',
-					children: [jsx(Button, { label: '登录华为账号', primary: true, onClick: () => act('login', '已打开登录面板') })]
+					children: [jsx(Button, { label: t('account.login'), primary: true, onClick: () => act('login', t('account.loginOk')) })]
 				})
 			]
 		}));
 	} else {
 		groups.push(jsx(Group, {
 			key: 'account',
-			title: '华为账号',
+			title: t('account.group'),
 			children: [
 				jsx(Row, {
 					key: 'id',
 				title: state.displayName,
 				/* docs/378：不再用 ****abcd（脱敏 UnionID）冒充账号；老壳无该字段时说人话 */
-				hint: '华为账号 ' + (state.accountLabel || '已登录'),
+				hint: t('account.label', { label: state.accountLabel || t('account.signedIn') }),
 					value: state.cloudBadge,
 					valueClass: state.cloudOk ? 'dshmCloud_ok' : 'dshmCloud_warn'
 				}),
 				jsx('div', {
 					key: 'a',
 					className: 'dshmCloud_actions',
-					children: [jsx(Button, { label: '退出登录', onClick: () => act('signout', '已退出华为账号') })]
+					children: [jsx(Button, { label: t('account.logout'), onClick: () => act('signout', t('account.logoutOk')) })]
 				})
 			]
 		}));
@@ -570,9 +778,9 @@ function CloudSyncSection(ownerProps) {
 		const children = [
 			jsx(Row, {
 				key: 'sw',
-				title: '开启云同步',
-				hint: state.enabled ? '数据变更后可同步到云端' : '关闭后仅在本机保存，不会上传',
-				value: state.enabled ? '已开启' : '已关闭',
+				title: t('sync.enable'),
+				hint: state.enabled ? t('sync.onHint') : t('sync.offHint'),
+				value: state.enabled ? t('sync.on') : t('sync.off'),
 				valueClass: state.enabled ? 'dshmCloud_ok' : undefined
 			}),
 			jsx('div', {
@@ -581,13 +789,13 @@ function CloudSyncSection(ownerProps) {
 				children: jsx(Switch, {
 					checked: state.enabled,
 					disabled: busy,
-					label: '开启云同步',
+					label: t('sync.enable'),
 					onChange: (on) => act(on ? 'enable' : 'disable')
 				})
 			}),
 			jsx(Row, {
 				key: 'svc',
-				title: '云服务',
+				title: t('cloud.service'),
 				hint: state.cloudText,
 				value: state.cloudBadge,
 				valueClass: state.cloudOk ? 'dshmCloud_ok' : 'dshmCloud_warn'
@@ -600,18 +808,18 @@ function CloudSyncSection(ownerProps) {
 				key: 'acts',
 				className: 'dshmCloud_actions',
 				children: [
-					jsx(Button, { key: 'up', label: busy ? '进行中…' : '上传本机数据', primary: true, disabled: busy || !state.enabled, onClick: () => act('upload') }),
-					jsx(Button, { key: 'pull', label: busy ? '进行中…' : '拉取并导入', disabled: busy, onClick: () => act('pull') })
+					jsx(Button, { key: 'up', label: busy ? t('action.busy') : t('action.upload'), primary: true, disabled: busy || !state.enabled, onClick: () => act('upload') }),
+					jsx(Button, { key: 'pull', label: busy ? t('action.busy') : t('action.pull'), disabled: busy, onClick: () => act('pull') })
 				]
 			}),
 			jsx('p', {
 				key: 'last',
 				className: 'dshmCloud_hint',
-				children: state.lastSyncText.length > 0 ? '最近一次：' + state.lastSyncText : '还没有同步过'
+				children: state.lastSyncText.length > 0 ? t('sync.last', { time: state.lastSyncText }) : t('sync.never')
 			}),
 			busy ? jsx(ProgressBlock, { key: 'prog', p: state.progress }) : null
 		];
-		groups.push(jsx(Group, { key: 'sync', title: '云同步', children: children }));
+		groups.push(jsx(Group, { key: 'sync', title: t('sync.group'), children: children }));
 	}
 
 	/* ── ③ 同步内容（真实计数：本机多少个 + 同步表里多少条）────────────── */
@@ -621,43 +829,43 @@ function CloudSyncSection(ownerProps) {
 		const pluginSynced = unitText(state.units, 'plugin_manifest');
 		const pluginHints = [];
 		if (state.pluginCount === 0) {
-			pluginHints.push('本机没有安装用户插件');
+			pluginHints.push(t('plugin.none'));
 		} else {
 			for (let i = 0; i < state.plugins.length; i++) {
 				const item = state.plugins[i];
 				/* 只给"装的是什么"：npm 版本号原样、GitHub 地址只留 owner/repo（不显示凭据型 URL） */
-				pluginHints.push(item.name + (item.kind === 'git' ? '（GitHub）' : ''));
+				pluginHints.push(item.name + (item.kind === 'git' ? t('plugin.gitSuffix') : ''));
 			}
 			if (state.pluginCount > state.plugins.length) {
-				pluginHints.push('…另有 ' + (state.pluginCount - state.plugins.length) + ' 个');
+				pluginHints.push(t('plugin.more', { count: state.pluginCount - state.plugins.length }));
 			}
 		}
 		groups.push(jsx(Group, {
 			key: 'content',
-			title: '同步内容',
+			title: t('content.group'),
 			children: [
 				jsx(Row, {
 					key: 'sess',
-					title: '会话记录与附件',
-					hint: sessionSynced === '' ? '会话记录与附件会随华为账号同步' : sessionSynced,
-					value: state.pendingSessions === 0 ? '—' : state.pendingSessions + ' 个 · ' + bytesText(state.pendingBytes)
+					title: t('content.sessions'),
+					hint: sessionSynced === '' ? t('content.sessionsHint') : sessionSynced,
+					value: state.pendingSessions === 0 ? '—' : t('content.pending', { count: state.pendingSessions, size: bytesText(state.pendingBytes) })
 				}),
 				jsx(Row, {
 					key: 'skill',
-					title: '技能',
-					hint: skillSynced === '' ? '技能文件（体积小，随账号走）' : skillSynced,
+					title: t('content.skills'),
+					hint: skillSynced === '' ? t('content.skillsHint') : skillSynced,
 					value: ''
 				}),
 				jsx(Row, {
 					key: 'plug',
-					title: '插件清单',
+					title: t('content.plugins'),
 					hint: pluginHints.join(' · '),
-					value: pluginSynced === '' ? (state.pluginCount === 0 ? '未安装' : state.pluginCount + ' 个') : pluginSynced
+					value: pluginSynced === '' ? (state.pluginCount === 0 ? t('content.notInstalled') : t('content.count', { count: state.pluginCount })) : pluginSynced
 				}),
 				jsx('div', {
 					key: 'restore',
 					className: 'dshmCloud_actions',
-					children: jsx(Button, { label: '从云端恢复插件', onClick: () => act('restore', '已打开插件恢复') })
+					children: jsx(Button, { label: t('action.restore'), onClick: () => act('restore', t('action.restoreOk')) })
 				}),
 				jsx(ScopeList, { key: 'scope' })
 			]
@@ -668,7 +876,7 @@ function CloudSyncSection(ownerProps) {
 		return jsx('div', {
 			className: 'dshmCloud_hint',
 			style: { padding: '16px 0' },
-			children: '云同步尚未就绪（原生桥未挂载）。'
+			children: t('section.notReady')
 		});
 	}
 
@@ -692,7 +900,7 @@ function CloudSyncSection(ownerProps) {
 			key: 'scopeIntro',
 			className: 'dshmCloud_scope',
 			children: [
-				jsx('span', { key: 'head', children: '将同步这些内容' }),
+				jsx('span', { key: 'head', children: t('scope.head') }),
 				jsx(ScopeList, { key: 'list' })
 			]
 		}));
@@ -723,17 +931,42 @@ function apply(ctx) {
 		tag.textContent = CSS;
 		document.head.appendChild(tag);
 	}
+	/*
+	 * 先登记字典、再拿绑定器（与 office-system-preview 同序）。
+	 * 整段 try/catch：locale 服务不在时 `t` 保持 zh 默认实现，界面照旧可用，
+	 * 只是不跟随语言切换 —— 不能因为取词失败就让整个分区消失。
+	 */
+	try {
+		ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'dshm-cloud-sync: dictionaries');
+		const bound = ctx.locale.bind(NS);
+		if (typeof bound === 'function') {
+			t = (key, params) => {
+				let text = '';
+				try {
+					text = bound(key);
+				} catch (e) {
+					text = '';
+				}
+				if (typeof text !== 'string' || text.length === 0) {
+					text = zh[key] === undefined ? key : zh[key];
+				}
+				return fillParams(text, params);
+			};
+		}
+	} catch (e) {
+		/* locale 不可用：t 保持 zh 默认实现，功能照旧 */
+	}
 	ctx.effect(() => ctx.slots.inject('settings.section', () => ctx.slots.register({
 		name: 'settings.section',
 		id: 'dshm-cloud-sync',
 		order: 50,
-		label: () => '云同步',
+		label: () => t('section.title'),
 		locale: NS
 	}, CloudSyncSection)), 'dshm-cloud-sync: settings section');
 }
 
 /** 声明依赖的客户端服务（由 dsh 的 client 加载器注入）。 */
-const inject = ['slots'];
+const inject = ['slots', 'locale'];
 
 		/* ── 生成内容结束 ── */
 
