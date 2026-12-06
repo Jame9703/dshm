@@ -172,6 +172,11 @@ export struct SettingRow {
   @Prop @Watch('onLinkItemChanged') item: SettingItem;
   @Prop desktopBusySend: boolean = false;
   /**
+   * 是否在该行底部画 0.5 的 hairline。默认 true；组内最后一行由调用侧传 false，
+   * 避免组尾多出一条重复的线（行组件自己不知道是不是末行）。
+   */
+  divider: boolean = true;
+  /**
    * 应用内语言（`SettingsGeneral` 用 `locale.preference` 实时解析的结果）。
    * 只有 `ui-chat.linkOpening` 消费它；通用页之外的调用点保持 `zh`，不改变既有中文措辞。
    */
@@ -562,7 +567,7 @@ export struct SettingRow {
   private BusySendSetting() {
     Row({ space: 8 }) {
       Column({ space: 4 }) {
-        Text($r('app.string.desktop_busy_send_title')).fontSize(14).fontColor($r('sys.color.font_primary')).width('100%')
+        Text($r('app.string.desktop_busy_send_title')).fontSize(14).lineHeight(22).fontColor($r('sys.color.font_primary')).width('100%')
         Text($r('app.string.desktop_busy_send_description')).fontSize(12)
           .fontColor($r('sys.color.font_tertiary')).width('100%')
       }.layoutWeight(1)
@@ -580,7 +585,7 @@ export struct SettingRow {
         .enabled(this.item.hostWritable && !this.item.readOnly && this.busySendChoices().length > 0)
         .bindMenu(this.BusySendMenu, desktopMenuOptions(Placement.BottomRight))
     }.key('desktopBusySendPreference').width('100%').padding({ top: 16, bottom: 16 })
-      .borderWidth({ bottom: 0.5 }).borderColor($r('sys.color.comp_divider'))
+      .borderWidth({ bottom: this.divider ? 0.5 : 0 }).borderColor($r('sys.color.comp_divider'))
   }
 
   @Builder
@@ -615,7 +620,8 @@ export struct SettingRow {
       Column({ space: 2 }) {
         Row({ space: Sp.XS }) {
           Text(this.labelOf(this.item))
-            .fontSize(Fs.BODY)
+            .fontSize(Fs.SECONDARY)
+            .lineHeight(22)
           // 【来源标记是必需信息，不是装饰】本客户端的通知 / 离线缓存等偏好
           // 在上游根本没有对应命名空间；不标出来，用户会以为改它也会影响 Host。
           if (this.item.origin === SettingOrigin.LOCAL) {
@@ -740,9 +746,8 @@ export struct SettingRow {
       }
     }
     .width('100%')
-    .padding(Sp.M)
-    .borderRadius(Radius.M)
-    .backgroundColor($r('sys.color.background_secondary'))
+    .padding({ top: 16, bottom: 16 })
+    .border({ width: { bottom: this.divider ? 0.5 : 0 }, color: $r('sys.color.comp_divider') })
     .accessibilityText(this.accessibilityLabel())
   }
 

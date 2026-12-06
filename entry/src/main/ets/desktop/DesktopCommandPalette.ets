@@ -51,21 +51,21 @@ export struct DesktopCommandPalette {
     Column() {
       if (index === 0 || this.rows[index - 1].section !== row.section) {
         Text(this.sectionText(row.section)).height(24).fontSize(11).width('100%')
-          .fontColor($r('sys.color.font_secondary')).padding({ left: 4 })
+          .fontColor($r('sys.color.font_secondary')).padding({ left: 7 })
       }
       Row({ space: 2 }) {
         Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
-          Row({ space: 8 }) {
+          Row({ space: 6 }) {
             Image(row.icon).width(14).height(14).supportSvg2(true).accessibilityLevel('no')
-            Text(row.title).fontSize(13).fontColor($r('sys.color.font_primary')).maxLines(1)
+            Text(row.title).fontSize(12).fontColor($r('sys.color.font_primary')).maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
             if (row.detail) {
               Text(row.detail).fontSize(11).fontColor($r('sys.color.font_secondary')).maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ maxWidth: 95 })
+                .textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ maxWidth: '31%' })
             }
           }.width('100%')
         }.key('desktopPaletteChoice-' + index).layoutWeight(1).height(34)
-          .padding({ left: 8, right: 8 }).borderRadius(8).focusOnTouch(false)
+          .padding({ left: 7, right: 5, top: 5, bottom: 5 }).borderRadius(12).focusOnTouch(false)
           .onClick((): void => { this.onPick(row.id); })
         if (row.drill === true) {
           Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
@@ -74,7 +74,7 @@ export struct DesktopCommandPalette {
           }.key('desktopReferenceDrill-' + index).width(28).height(28).padding(0).focusOnTouch(false)
             .accessibilityText($r('app.string.desktop_palette_open_folder', row.title)).onClick((): void => { this.onDrill(row.id); })
         }
-      }.width('100%').borderRadius(8)
+      }.width('100%').borderRadius(12)
         .backgroundColor(this.highlight === index ? $r('app.color.workspace_selection') : Color.Transparent)
     }.width('100%')
   }
@@ -147,7 +147,7 @@ export struct DesktopCommandPalette {
                 this.ReferenceRow(row, index)
               }, (row: DesktopPaletteRow): string => row.id + ':' + row.detail)
             }.width('100%')
-          }.width('100%').constraintSize({ maxHeight: 244 }).scrollBar(BarState.Auto)
+          }.width('100%').constraintSize({ maxHeight: 320 }).scrollBar(BarState.Auto)
           .align(Alignment.TopStart)
         } else if (this.rows.length > 0) {
           List({ scroller: this.scroller }) {
@@ -156,16 +156,16 @@ export struct DesktopCommandPalette {
                 Column({ space: 2 }) {
                   if (row.section && (index === 0 || this.rows[index - 1].section !== row.section)) {
                     Text(this.sectionText(row.section))
-                      .fontSize(11).width('100%').fontColor($r('sys.color.font_secondary')).padding(4)
+                      .fontSize(11).width('100%').fontColor($r('sys.color.font_secondary')).padding({ left: 7, right: 7, top: 4, bottom: 4 })
                   }
                   Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
-                    Row({ space: 8 }) {
+                    Row({ space: 6 }) {
                       if (row.section !== 'skill') {
                         SymbolGlyph(this.viewMode === 'commands' ? $r('sys.symbol.chevron_right') : $r('sys.symbol.circle'))
                           .fontSize(11).fontColor([$r('sys.color.font_secondary')])
                       }
                       Column({ space: 2 }) {
-                        Text(row.title).fontSize(13).fontColor($r('sys.color.font_primary')).maxLines(1)
+                        Text(row.title).fontSize(12).fontColor($r('sys.color.font_primary')).maxLines(1)
                           .textOverflow({ overflow: TextOverflow.Ellipsis })
                         if (row.detail || row.userOnly === true) {
                           Text() {
@@ -183,15 +183,18 @@ export struct DesktopCommandPalette {
                       }
                     }.width('100%')
                   }.key('desktopSlashOption-' + row.id).width('100%').height(row.detail || row.userOnly ? 41 : 34)
-                  .padding({ left: 8, right: 8 }).borderRadius(8)
+                  .padding({ left: 7, right: 5, top: 5, bottom: 5 }).borderRadius(12)
                   .backgroundColor(this.highlight === index ? $r('app.color.workspace_selection') : Color.Transparent)
                   .onClick((): void => { this.onPick(row.id); })
                 }.width('100%')
               }
             }, (row: DesktopPaletteRow): string => row.id + ':' + row.section + ':' + row.detail + ':' + row.userOnly)
-          }.width('100%').constraintSize({ maxHeight: 244 }).scrollBar(BarState.Auto)
+          }.width('100%').constraintSize({ maxHeight: 320 }).scrollBar(BarState.Auto)
         }
       }
-    }.alignItems(HorizontalAlign.Start).width(316).padding(8)
+    }.alignItems(HorizontalAlign.Start).width(316)
+    // WebUI 卡片 padding:4px、min-width:min(220px,100%)、max-width:100%：宽度仍由固定 316 对齐
+    // 输入框栏宽，只补 220 下限与不越过父容器的上限。
+    .constraintSize({ minWidth: 220, maxWidth: '100%' }).padding(4)
   }
 }
