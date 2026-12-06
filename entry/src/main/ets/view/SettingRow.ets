@@ -603,9 +603,21 @@ export struct SettingRow {
             .key('desktopPerformanceUsage')
             .fontSize(Fs.SECONDARY).bindMenu(this.inlineChoices(), desktopMenuOptions(Placement.BottomRight))
         } else {
-          Text(this.valueLabelOf(this.item))
-          .fontSize(Fs.SECONDARY)
-          .fontColor(this.item.readOnly ? $r('sys.color.font_tertiary') : $r('sys.color.brand'))
+          // WebUI 的设置表单把值画成 34 高、0.5 描边的输入盒（fields.module.css:115-125 .input：
+          // height 34 / padding 0 12 / border 0.5 l4 / radius md / 13 号），选择项右侧还有 12 的箭头。
+          Row({ space: 4 }) {
+            Text(this.valueLabelOf(this.item)).fontSize(13).lineHeight(20)
+              .fontColor(this.item.readOnly ? $r('sys.color.font_tertiary') : $r('sys.color.font_primary'))
+              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+            if (!this.item.readOnly) {
+              Image($r('app.media.dsh_queue_chevron_down_outline')).width(12).height(12).supportSvg2(true)
+                .fillColor($r('sys.color.font_tertiary')).accessibilityLevel('no')
+            }
+          }
+          .constraintSize({ minWidth: 96, maxWidth: 240, minHeight: 34 })
+          .padding({ left: 12, right: 12 })
+          .borderRadius(12)
+          .border({ width: 0.5, color: $r('app.color.workspace_border') })
           .onClick(() => {
             if (!this.item.readOnly) {
               this.onPickChoice(this.item.key, this.item.textValue);
@@ -616,10 +628,13 @@ export struct SettingRow {
         // 结构化值（数组 / 嵌套对象 / 复杂 union）：整值编辑。
         // 与 TEXT 一样**必须可点**——不可点的控件等于没有这个功能。
         Text(this.structValueText(this.item))
-          .fontSize(Fs.SECONDARY)
-          .fontColor(this.item.readOnly ? ('sys.color.font_tertiary') : ('sys.color.brand'))
-          .maxLines(1)
-          .constraintSize({ maxWidth: 160 })
+          .fontSize(13).lineHeight(20)
+          .fontColor(this.item.readOnly ? $r('sys.color.font_tertiary') : $r('sys.color.font_primary'))
+          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          .constraintSize({ maxWidth: 216, minHeight: 34 })
+          .padding({ left: 12, right: 12 })
+          .borderRadius(12)
+          .border({ width: 0.5, color: $r('app.color.workspace_border') })
           .onClick(() => {
             if (!this.item.readOnly) {
               this.onEditStruct(this.item);
@@ -632,10 +647,13 @@ export struct SettingRow {
         // 界面上看不出可以点（UI 导出里该节点没有 clickable 标记）。
         // 一个不可点的控件等于没有这个功能。
         Text(this.item.textValue.length > 0 ? this.item.textValue : this.resText($r('app.string.settings_not_set')))
-          .fontSize(Fs.SECONDARY)
-          .fontColor(this.item.readOnly ? $r('sys.color.font_tertiary') : $r('sys.color.brand'))
-          .maxLines(1)
-          .constraintSize({ maxWidth: 160 })
+          .fontSize(13).lineHeight(20)
+          .fontColor(this.item.readOnly ? $r('sys.color.font_tertiary') : $r('sys.color.font_primary'))
+          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          .constraintSize({ maxWidth: 216, minHeight: 34 })
+          .padding({ left: 12, right: 12 })
+          .borderRadius(12)
+          .border({ width: 0.5, color: $r('app.color.workspace_border') })
           .onClick(() => {
             if (!this.item.readOnly) {
               this.onEditText(this.item);
