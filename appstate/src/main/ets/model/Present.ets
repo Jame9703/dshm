@@ -45,6 +45,32 @@ export function formatClock(atMs: number): string {
   return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
 }
 
+/**
+ * 消息时间戳：同一天只给 HH:MM，同年给 M/D HH:MM，跨年给 YYYY/M/D HH:MM。
+ *
+ * WebUI 的 message-chrome 按这三档同理（同一屏里跨天的消息不能都读成钟点）。
+ * 月份与日期用数字而非资源里的「年月日」字样：资源只有中文与英文两套，其余语种会
+ * 回退成中文，数字模板对每种语言都成立。
+ */
+export function formatStamp(atMs: number, nowMs: number): string {
+  if (atMs <= 0) {
+    return '';
+  }
+  const at: Date = new Date(atMs);
+  const now: Date = new Date(nowMs);
+  const clock: string = formatClock(atMs);
+  const sameDay: boolean = at.getFullYear() === now.getFullYear() && at.getMonth() === now.getMonth() &&
+    at.getDate() === now.getDate();
+  if (sameDay) {
+    return clock;
+  }
+  const monthDay: string = `${at.getMonth() + 1}/${at.getDate()}`;
+  if (at.getFullYear() === now.getFullYear()) {
+    return `${monthDay} ${clock}`;
+  }
+  return `${at.getFullYear()}/${monthDay} ${clock}`;
+}
+
 function pad2(v: number): string {
   return v < 10 ? `0${v}` : `${v}`;
 }

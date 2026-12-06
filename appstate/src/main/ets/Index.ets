@@ -57,6 +57,7 @@ export {
   formatClock,
   formatDate,
   formatDuration,
+  formatStamp,
   LARGE_OUTPUT_BYTES,
   LARGE_OUTPUT_PREVIEW,
   pendingSortKey,

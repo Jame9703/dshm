@@ -34,7 +34,7 @@
 
 import {
   Fs, HarmonyColor, MenuGesture, Radius, Sp, Speaker,
-  TrajectoryItem, contextMenuGestures, formatClock, formatDuration, hoverEnabled
+  TrajectoryItem, contextMenuGestures, formatClock, formatDuration, formatStamp, hoverEnabled
 } from 'appstate';
 /** 类型单独 import type（本仓约定：值与类型分开写） */
 import type { InputModality } from 'appstate';
@@ -153,12 +153,12 @@ export struct MessageRow {
         Text(this.speakerLabel())
           .fontSize(Fs.CAPTION)
           .fontColor($r('sys.color.font_tertiary'))
-        Text(formatClock(this.item.at))
+        Text(formatStamp(this.item.at, Date.now()))
           .fontSize(Fs.CAPTION)
           .fontColor($r('sys.color.font_tertiary'))
         if (this.item.elapsedMs > 0) {
           // E204：钟点 + 时长并列（官方"实际时间"的信息，不额外做开关）
-          Text(`${formatClock(this.item.at)} · ${formatDuration(this.item.elapsedMs)}`)
+          Text(`${formatStamp(this.item.at, Date.now())} · ${formatDuration(this.item.elapsedMs)}`)
             .fontSize(Fs.CAPTION)
             .fontColor($r('sys.color.font_tertiary'))
         }
