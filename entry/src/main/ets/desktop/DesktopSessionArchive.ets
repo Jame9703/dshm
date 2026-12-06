@@ -1,3 +1,4 @@
+import { accessibility } from '@kit.AccessibilityKit';
 import { getArray, getString, parseJson } from 'connection';
 
 export enum DesktopArchiveFilter {
@@ -42,10 +43,49 @@ export function desktopArchiveActivity(details: string, sessionId: string): Desk
 export struct DesktopArchiveDialog {
   @Prop title: string = '';
   @Prop activity: DesktopArchiveActivity[] = [];
-  @Prop busy: boolean = false;
-  @Prop problem: string = '';
+  @Prop @Watch('statusChanged') busy: boolean = false;
+  @Prop @Watch('statusChanged') problem: string = '';
   onConfirm: () => void = (): void => {};
   onClose: () => void = (): void => {};
+  private announcedBusy: boolean = false;
+  private announcedProblem: string = '';
+
+  /**
+   * WebUI `ArchiveSession.tsx:119-120`（dsh-client-ui-workspace 的 session-actions）把进行中那行标成
+   * `role="status"`、失败标成 `role="alert"`。弹出层开着时焦点还停在「停止并归档」上，所以这里各公告一次；
+   * 重复的状态不再重播。
+   */
+  private statusChanged(propertyName: string = ''): void {
+    if (this.busy && !this.announcedBusy) {
+      this.announcedBusy = true;
+      // 重试是新的一次归档，同一句失败文案要能再播一遍。
+      this.announcedProblem = '';
+      this.announceResource($r('app.string.desktop_archive_busy'));
+    }
+    if (!this.busy) { this.announcedBusy = false; }
+    if (this.problem.length > 0 && this.problem !== this.announcedProblem) {
+      this.announcedProblem = this.problem;
+      this.announceText(this.problem);
+    }
+  }
+
+  private announceResource(text: Resource): void {
+    const bundle: string | undefined = this.getUIContext().getHostContext()?.applicationInfo.name;
+    if (bundle === undefined) { return; }
+    const event: accessibility.EventInfo =
+      new accessibility.EventInfo('announceForAccessibilityNotInterrupt', bundle, 'common');
+    event.textResourceAnnouncedForAccessibility = text;
+    accessibility.sendAccessibilityEvent(event).catch((): void => {});
+  }
+
+  private announceText(text: string): void {
+    const bundle: string | undefined = this.getUIContext().getHostContext()?.applicationInfo.name;
+    if (bundle === undefined) { return; }
+    const event: accessibility.EventInfo =
+      new accessibility.EventInfo('announceForAccessibilityNotInterrupt', bundle, 'common');
+    event.textAnnouncedForAccessibility = text;
+    accessibility.sendAccessibilityEvent(event).catch((): void => {});
+  }
 
   /** Copy follows the app language, so the label stays a Resource instead of a resolved string. */
   private activityLabel(row: DesktopArchiveActivity): ResourceStr {

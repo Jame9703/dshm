@@ -10583,6 +10583,8 @@ struct DesktopWorkspace {
     if (tab.kind === DesktopDockKind.CHAT && tab.title === '分叉会话') { return $r('app.string.desktop_frame_dock_forked_tab'); }
     if (tab.kind === DesktopDockKind.TERMINAL && tab.title === '终端') { return $r('app.string.desktop_terminal_title'); }
     if (tab.kind === DesktopDockKind.BROWSER && tab.title === '浏览器') { return $r('app.string.desktop_browser_title'); }
+    // 时间线 tab 的 title 是模型层常量，展示层与可读名都要跟着界面语言走。
+    if (tab.kind === DesktopDockKind.TIMELINE) { return $r('app.string.desktop_timeline_title'); }
     return tab.title;
   }
 
@@ -10660,11 +10662,13 @@ struct DesktopWorkspace {
           // WebUI SidebarRight.module.css:174-178 `.iconButton:hover{background:interactive-bg-hover}`：关闭钮补 hover，圆角 6。
           .borderRadius(6).backgroundColor(this.chromeHoverFill('dockClose-' + index + '-' + tab.id))
           .onHover((hovered: boolean): void => { this.chromeHover('dockClose-' + index + '-' + tab.id, hovered); })
-          .accessibilityText($r('app.string.desktop_dock_close_tab_label', tab.title)).onClick((): void => this.closeDockTab(index, tab.id))
+          .accessibilityText($r('app.string.desktop_dock_close_tab_label',
+            this.accessibilityLabel(this.dockTabTitle(tab)))).onClick((): void => this.closeDockTab(index, tab.id))
       }
       if (this.rightDock.panes[index]?.active === tab.id) {
         Button('···', { buttonStyle: ButtonStyleMode.TEXTUAL }).width(DOCK_TAB_MORE_WIDTH).height(24).padding(0)
-          .key('desktopDockTabMenu-' + index + '-' + tab.id).accessibilityText($r('app.string.desktop_dock_tab_actions', tab.title))
+          .key('desktopDockTabMenu-' + index + '-' + tab.id).accessibilityText($r('app.string.desktop_dock_tab_actions',
+            this.accessibilityLabel(this.dockTabTitle(tab))))
           .borderRadius(6).backgroundColor(this.chromeHoverFill('dockMore-' + index + '-' + tab.id))
           .onHover((hovered: boolean): void => { this.chromeHover('dockMore-' + index + '-' + tab.id, hovered); })
           .bindMenu(this.dockTabMenu(index, tab), desktopMenuOptions(Placement.BottomLeft))
@@ -10912,7 +10916,8 @@ struct DesktopWorkspace {
             Image($r('app.media.dsh_dock_close')).width(13).height(13)
               .fillColor($r('sys.color.font_primary')).accessibilityLevel('no')
           }.width(29).height(30).padding(0).key('desktopDockFloatClose-' + panel.tab.id)
-            .accessibilityText($r('app.string.desktop_dock_close_float', panel.tab.title)).onClick((): void => { this.closeDockTab(-1, panel.tab.id); })
+            .accessibilityText($r('app.string.desktop_dock_close_float',
+              this.accessibilityLabel(this.dockTabTitle(panel.tab)))).onClick((): void => { this.closeDockTab(-1, panel.tab.id); })
         }.height(36).width('100%').padding({ right: 4 })
           .backgroundColor(controlMaterial() === undefined ? $r('app.color.workspace_panel') : undefined)
           .systemMaterial(controlMaterial())
