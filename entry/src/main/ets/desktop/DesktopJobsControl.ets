@@ -644,7 +644,7 @@ struct DesktopJobPanelRow {
       const parser = await import('./terminal/DesktopJobAnsiOutput');
       if (!this.mounted || !this.expanded || generation !== this.outputGeneration) { return; }
       const view = formatDesktopJobOutput(this.getUIContext(), parser.desktopJobAnsiLines(this.output),
-        parser.desktopJobAnsiHiddenText);
+        parser.desktopJobAnsiHiddenText, this.codeFamily);
       this.presentOutput(view.text, view.styles);
     } catch (_) {
       if (this.mounted && this.expanded && generation === this.outputGeneration) { this.presentOutput(''); }

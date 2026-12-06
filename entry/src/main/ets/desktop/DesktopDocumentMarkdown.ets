@@ -103,7 +103,8 @@ export struct DesktopDocumentMarkdown {
         this.Metadata()
       }
       MarkdownRenderer({ text: this.frontmatter?.body ?? this.text, assetHost: this.host,
-        assetSessionId: this.sessionId, assetDirectory: this.directory, previewLinkFocusScope: this.keyboardLinkScope })
+        assetSessionId: this.sessionId, assetDirectory: this.directory, previewLinkFocusScope: this.keyboardLinkScope,
+        codeFamily: this.codeFamily })
     }.width('100%').alignItems(HorizontalAlign.Start)
   }
 }

@@ -39,10 +39,10 @@ function dimColor(ui: UIContext, color: ResourceColor): ResourceColor {
 }
 
 function appendStyles(ui: UIContext, styles: StyleOptions[], start: number, length: number,
-  style: DesktopJobAnsiStyle): void {
+  style: DesktopJobAnsiStyle, codeFamily: string): void {
   const color = outputColor(style.color);
   styles.push({ start: start, length: length, styledKey: StyledStringKey.FONT,
-    styledValue: new TextStyle({ fontFamily: 'monospace', fontSize: LengthMetrics.fp(12),
+    styledValue: new TextStyle({ fontFamily: codeFamily, fontSize: LengthMetrics.fp(12),
       fontColor: style.opacity === undefined ? color : dimColor(ui, color),
       fontWeight: style.fontWeight ?? FontWeight.Normal,
       fontStyle: style.fontStyle === 'italic' ? FontStyle.Italic : FontStyle.Normal }) });
@@ -58,7 +58,7 @@ function appendStyles(ui: UIContext, styles: StyleOptions[], start: number, leng
 }
 
 export function formatDesktopJobOutput(ui: UIContext, lines: DesktopJobAnsiRun[][],
-  hiddenText: (text: string) => string): DesktopJobOutputText {
+  hiddenText: (text: string) => string, codeFamily: string = 'monospace'): DesktopJobOutputText {
   const count = lines.length > 1 && lines[lines.length - 1].length === 0 ? lines.length - 1 : lines.length;
   let text = '';
   const styles: StyleOptions[] = [];
@@ -68,7 +68,9 @@ export function formatDesktopJobOutput(ui: UIContext, lines: DesktopJobAnsiRun[]
       const start = text.length;
       const style = run.style;
       text += style?.visibility === 'hidden' ? hiddenText(run.text) : run.text;
-      if (text.length > start && style !== undefined) { appendStyles(ui, styles, start, text.length - start, style); }
+      if (text.length > start && style !== undefined) {
+        appendStyles(ui, styles, start, text.length - start, style, codeFamily);
+      }
     }
   }
   return { text: text, styles: styles };
