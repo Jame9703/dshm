@@ -70,6 +70,11 @@ export struct DesktopApprovalCard {
     return this.rejectHovered && this.canAnswer();
   }
 
+  /** Hover paint changes ease over 100ms so the card does not flash on pointer entry. */
+  private hoverTransition(update: () => void): void {
+    this.getUIContext().animateTo({ duration: 100, curve: Curve.EaseInOut }, update);
+  }
+
   private allowPrimary(): boolean {
     return !this.application?.always;
   }
@@ -325,7 +330,7 @@ export struct DesktopApprovalCard {
         Text($r('app.string.desktop_cua_approval_risks')).fontSize(12)
           .fontColor($r('app.color.desktop_approval_warning_ink'))
       }
-    }.key('desktopCuaApprovalRisk').id(this.riskFocusId).height(26).padding({ left: 7, right: 7 }).borderRadius(6)
+    }.key('desktopCuaApprovalRisk').id(this.riskFocusId).height(26).padding({ left: 7, right: 7 }).borderRadius(8)
       .backgroundColor($r('app.color.desktop_approval_warning_background')).focusOnTouch(false)
       .accessibilityText($r('app.string.desktop_cua_approval_risks'))
       .onHover((hovered: boolean): void => { this.riskHover(hovered); })
@@ -410,7 +415,9 @@ export struct DesktopApprovalCard {
         .border({ width: 0.5, radius: 8, color: this.rejectHoverActive() ? Color.Transparent : $r('app.color.workspace_border') })
         .enabled(this.canAnswer()).focusOnTouch(false)
         .hoverEffect(HoverEffect.None)
-        .onHover((hovered: boolean): void => { this.rejectHovered = hovered; })
+        .onHover((hovered: boolean): void => {
+          this.hoverTransition((): void => { this.rejectHovered = hovered; });
+        })
         .onBlur((): void => { this.cancelApprovalKey(); })
         .onKeyEvent((event: KeyEvent): boolean => this.handleApprovalKey(event, 'reject'))
         .onClick((event: ClickEvent): void => { this.handleApprovalClick(event, 'reject'); })
@@ -422,7 +429,9 @@ export struct DesktopApprovalCard {
         .backgroundColor(this.approveFill(this.allowPrimary(), this.allowHovered))
         .border({ width: this.allowPrimary() ? 0 : 0.5, radius: 8, color: $r('app.color.desktop_approval_outline_border') })
         .enabled(this.canAnswer()).focusOnTouch(false)
-        .hoverEffect(HoverEffect.None).onHover((hovered: boolean): void => { this.allowHovered = hovered; })
+        .hoverEffect(HoverEffect.None).onHover((hovered: boolean): void => {
+          this.hoverTransition((): void => { this.allowHovered = hovered; });
+        })
         .onBlur((): void => { this.cancelApprovalKey(); })
         .onKeyEvent((event: KeyEvent): boolean => this.handleApprovalKey(event, 'allow'))
         .onClick((event: ClickEvent): void => { this.handleApprovalClick(event, 'allow'); })
@@ -433,7 +442,9 @@ export struct DesktopApprovalCard {
           .constraintSize({ maxWidth: '100%' })
           .fontColor($r('app.color.desktop_approval_primary_ink')).backgroundColor(this.approveFill(true, this.alwaysHovered))
           .enabled(this.canAnswer()).focusOnTouch(false)
-          .hoverEffect(HoverEffect.None).onHover((hovered: boolean): void => { this.alwaysHovered = hovered; })
+          .hoverEffect(HoverEffect.None).onHover((hovered: boolean): void => {
+            this.hoverTransition((): void => { this.alwaysHovered = hovered; });
+          })
           .onBlur((): void => { this.cancelApprovalKey(); })
           .onKeyEvent((event: KeyEvent): boolean => this.handleApprovalKey(event, 'always'))
           .onClick((event: ClickEvent): void => { this.handleApprovalClick(event, 'always'); })

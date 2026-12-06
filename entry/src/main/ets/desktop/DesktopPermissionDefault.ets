@@ -112,7 +112,7 @@ export struct DesktopPermissionDefault {
     try {
       const material = dialogMaterial();
       const id = await prompt.openCustomDialog({ builder: (): void => { this.Confirmation(); },
-        alignment: DialogAlignment.Center, width: 440, cornerRadius: 20, autoCancel: true, systemMaterial: material,
+        alignment: DialogAlignment.Center, width: 440, cornerRadius: 16, autoCancel: true, systemMaterial: material,
         backgroundColor: material === undefined ? $r('app.color.desktop_settings_surface') : undefined,
         onDidDisappear: (): void => {
           if (version === this.dialogVersion) {

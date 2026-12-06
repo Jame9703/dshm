@@ -560,7 +560,7 @@ export struct DesktopInteractionPane {
     Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
       Image(icon).width(size).height(size).supportSvg2(true).draggable(false).accessibilityLevel('no')
         .fillColor($r('sys.color.font_secondary'))
-    }.width(24).height(24).borderRadius(6).padding(0).key(id)
+    }.width(24).height(24).borderRadius(8).padding(0).key(id)
     .accessibilityText(label).accessibilityDescription(description)
     .enabled(enabled && (!lockWithQuestion || !this.questionLocked()))
     .onClick((): void => {

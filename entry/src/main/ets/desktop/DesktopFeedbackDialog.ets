@@ -38,7 +38,7 @@ export struct DesktopFeedbackDialog {
           Button(option.label, { type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }).height(28)
             .key('desktopFeedbackCategory-' + option.id)
             .padding({ left: 12, right: 12 }).margin({ right: 8, bottom: 8 })
-            .border({ width: 0.5, radius: 7, color: this.category === option.id ? $r('sys.color.brand') :
+            .border({ width: 0.5, radius: 8, color: this.category === option.id ? $r('sys.color.brand') :
               $r('app.color.workspace_border') })
             .backgroundColor(this.category === option.id ? $r('sys.color.brand') : Color.Transparent)
             .fontColor(this.category === option.id ? Color.White : $r('sys.color.font_primary'))
@@ -50,11 +50,11 @@ export struct DesktopFeedbackDialog {
       TextArea({ text: this.note, placeholder: $r('app.string.desktop_feedback_placeholder') })
         .key('desktopFeedbackNote').accessibilityText($r('app.string.desktop_feedback_detail')).width('100%').height(116).fontSize(14).lineHeight(22)
         .padding({ left: 14, right: 14, top: 12, bottom: 12 })
-        .border({ width: 0.5, radius: 12, color: $r('app.color.workspace_border') })
+        .border({ width: 0.5, radius: 16, color: $r('app.color.workspace_border') })
         .backgroundColor($r('app.color.workspace_panel')).enabled(!this.sending)
         .onChange((value: string): void => { this.note = value; })
       Button(this.submitLabel(), { type: ButtonType.Normal }).width('100%').height(44)
-        .fontWeight(FontWeight.Medium).fontSize(14).borderRadius(12)
+        .fontWeight(FontWeight.Medium).fontSize(14).borderRadius(16)
         .key('desktopFeedbackSubmit').enabled(!this.sending).onClick((): void => { this.submit(); })
     }.padding(22).width('100%').alignItems(HorizontalAlign.Start)
   }
