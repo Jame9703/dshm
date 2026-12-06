@@ -178,3 +178,13 @@ JD/**/*-evidence/
 /docs/HarmonyOS生态能力接入/
 tools/qa-identity/backup/
 tools/qa-identity/qa-signing.json
+
+# 本地 QA 临时产物（截图、dump、只读报告）不入库
+qa-*.json
+qa-*.jpeg
+qa-*.jpg
+qa-*.png
+qa-*.md
+qa-*.log
+qa-*.py
+qa-*.txt
