@@ -171,6 +171,11 @@ export struct DesktopModelPicker {
     return active?.provider === row.provider && active?.modelId === row.modelId;
   }
 
+  /** Hover paint eases over 100ms so the row highlight does not jump on pointer entry. */
+  private hoverTransition(update: () => void): void {
+    this.getUIContext().animateTo({ duration: 100, curve: Curve.EaseInOut }, update);
+  }
+
   private groupModels(id: string): ModelOption[] {
     return this.groups.find((group: DesktopModelGroup): boolean => group.id === id)?.models ?? [];
   }
@@ -299,7 +304,9 @@ export struct DesktopModelPicker {
     }.key(this.pickerKey(this.rowPart(row))).width('100%').height(34).borderRadius(7).padding({ left: 8, right: 8 })
       .backgroundColor(this.isHighlighted(row) ? $r('app.color.workspace_selection') : Color.Transparent)
       .accessibilitySelected(desktopModelMatches(row, this.selection)).enabled(!this.saving && !this.busy)
-      .onHover((hovered: boolean): void => { if (hovered) { this.highlighted = this.indexOfRow(row); } })
+      .onHover((hovered: boolean): void => {
+        if (hovered) { this.hoverTransition((): void => { this.highlighted = this.indexOfRow(row); }); }
+      })
       .onFocus((): void => { if (!this.canSearch()) { this.highlighted = this.indexOfRow(row); } })
       .onClick((): void => { this.chooseModel(row); })
   }

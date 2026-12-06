@@ -1901,7 +1901,7 @@ export struct DesktopFilesPane {
           .accessibilityText($r('app.string.desktop_files_close_panel')).onClick(this.onHide)
       }
       .height(42).padding({ left: 9, right: 4 }).width('100%')
-      .border({ width: { bottom: 1 }, color: $r('app.color.workspace_border') })
+      .border({ width: { bottom: 0.5 }, color: $r('app.color.workspace_border') })
       .onKeyEvent((event: KeyEvent): boolean => this.fileMenuKey(event, this.headerFileTarget()))
       if (this.selected !== undefined) {
         if (this.previewOnly) { this.PreviewWithNavigator() }
@@ -1911,6 +1911,6 @@ export struct DesktopFilesPane {
       }
     }
     .height('100%').width('100%').backgroundColor($r('app.color.workspace_canvas'))
-    .border({ width: { left: 1 }, color: $r('app.color.workspace_border') })
+    .border({ width: { left: 0.5 }, color: $r('app.color.workspace_border') })
   }
 }
