@@ -2789,7 +2789,7 @@ export struct DesktopConversationPane {
             this.expandedTeamCommands.filter((id: string): boolean => id !== row.id) : this.expandedTeamCommands.concat([row.id]);
         })
       if (this.expandedTeamCommands.includes(row.id)) {
-        Text(row.text).fontSize(13).width('100%').copyOption(CopyOptions.LocalDevice)
+        Text(row.text).fontSize(13).lineHeight(20).width('100%').copyOption(CopyOptions.LocalDevice)
           .fontColor(row.outcome === 'error' ? $r('sys.color.warning') : $r('sys.color.font_secondary'))
       }
     }.width('100%').constraintSize({ maxWidth: this.transcriptContentWidth() }).alignItems(HorizontalAlign.Start)
@@ -2924,7 +2924,7 @@ export struct DesktopConversationPane {
       Row({ space: 9 }) {
         SymbolGlyph($r('sys.symbol.doc_text')).fontSize(20).fontColor([$r('sys.color.font_secondary')])
         Column({ space: 3 }) {
-          Text(plan.title).fontSize(15).fontColor($r('sys.color.font_primary')).maxLines(1)
+          Text(plan.title).fontSize(14).fontColor($r('sys.color.font_primary')).maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
           Text(this.conversationCopy.planDocument).fontSize(12).fontColor($r('sys.color.font_secondary'))
         }
@@ -2986,10 +2986,10 @@ export struct DesktopConversationPane {
         }.width(30).height(30).padding(0).accessibilityText(this.conversationCopy.close).enabled(!this.teamSaving)
           .onClick((): void => { this.closeTeamDialog(); })
       }.width('100%')
-      Text(this.conversationCopy.disableTeamEffect).fontSize(14)
-      Text(this.conversationCopy.disableTeamCost).fontSize(14)
+      Text(this.conversationCopy.disableTeamEffect).fontSize(14).lineHeight(22)
+      Text(this.conversationCopy.disableTeamCost).fontSize(14).lineHeight(22)
         .fontColor($r('sys.color.font_secondary'))
-      if (this.teamProblem) { Text(this.teamProblem).key('desktopTeamDisableError').fontSize(13).fontColor($r('sys.color.warning')) }
+      if (this.teamProblem) { Text(this.teamProblem).key('desktopTeamDisableError').fontSize(13).lineHeight(20).fontColor($r('sys.color.warning')) }
       Row({ space: 8 }) {
         Button(this.conversationCopy.cancel, { buttonStyle: ButtonStyleMode.TEXTUAL })
           .key('desktopTeamDisableCancel').defaultFocus(true)
@@ -3257,13 +3257,13 @@ export struct DesktopConversationPane {
       Row({ space: 7 }) {
         if (this.heroHeadline() !== '') {
           Text(this.heroHeadline())
-            .fontSize(26).lineHeight(32).fontWeight(FontWeight.Medium)
+            .fontSize(24).lineHeight(32).fontWeight(FontWeight.Medium)
             .fontFamily(this.typography.textFamily).fontColor($r('sys.color.font_primary'))
             .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
             .accessibilityText(this.heroHeadline())
         } else {
           Text($r('app.string.desktop_new_session_hero_headline'))
-            .fontSize(26).lineHeight(32).fontWeight(FontWeight.Medium)
+            .fontSize(24).lineHeight(32).fontWeight(FontWeight.Medium)
             .fontFamily(this.typography.textFamily).fontColor($r('sys.color.font_primary'))
             .accessibilityText($r('app.string.desktop_new_session_hero_headline'))
           Text($r('app.string.desktop_new_session_hero_preview'))
@@ -4578,12 +4578,12 @@ export struct DesktopConversationPane {
         Row({ space: 8 }) {
           Column({ space: 2 }) {
             Text(this.sendNoticeValue())
-              .fontSize(13).fontColor($r('sys.color.warning')).width('100%')
+              .fontSize(13).lineHeight(20).fontColor($r('sys.color.warning')).width('100%')
               .maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis })
               .key('desktopComposerSendNotice')
             if (this.sendProblem.length > 0) {
               Text(this.sendProblem)
-                .fontSize(12).fontColor($r('sys.color.font_secondary')).width('100%')
+                .fontSize(12).lineHeight(17).fontColor($r('sys.color.font_secondary')).width('100%')
                 .maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis })
                 .key('desktopComposerSendProblem')
             }
@@ -4644,7 +4644,7 @@ export struct DesktopConversationPane {
               .fontSize(14).fontWeight(FontWeight.Medium)
             Text(this.snapshot?.subagent?.mode === 'one-shot' ?
               this.conversationCopy.oneShotSubagentHint : this.conversationCopy.readOnlySubagentHint)
-              .fontSize(12).fontColor($r('sys.color.font_secondary'))
+              .fontSize(12).lineHeight(17).fontColor($r('sys.color.font_secondary'))
           }.key('desktopSubagentReadOnly').width('100%').constraintSize({ maxWidth: this.composerContentWidth() }).padding(12)
             .alignItems(HorizontalAlign.Start).borderRadius(12).backgroundColor($r('app.color.workspace_panel'))
         }
