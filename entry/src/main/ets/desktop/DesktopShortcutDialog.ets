@@ -453,17 +453,36 @@ struct DesktopShortcutReference {
         // E2 D-H2：命令名 13/18（Reference.module.css:179-188 .row 的 font-size/line-height）。
         Text(label).fontSize(13).lineHeight(18).layoutWeight(1).fontColor($r('sys.color.font_primary'))
         if (this.editing === row.id) {
-          Button(this.preview.length > 0 ? this.previewText() : this.text('record'), { buttonStyle: ButtonStyleMode.TEXTUAL })
-            .key('desktopShortcutRecorder')
-            .defaultFocus(true).onAppear((): void => {
-              setTimeout((): void => {
-                if (this.active && this.editing === row.id) {
-                  this.getUIContext().getFocusController().requestFocus('desktopShortcutRecorder');
-                }
-              }, 0);
-            })
-            .onBlur((): void => { this.discardHeldShortcut(row.id); })
-            .onKeyPreIme((event: KeyEvent): boolean => this.recorderKey(event, row))
+          // E2 D-M7：清除 / 复位与录制器同排、间距 8（Reference.module.css:214 .inlineControls gap:8），
+          // 动作字 12 号 tertiary（:215 .inlineAction 12/18 tertiary）。
+          Row({ space: 8 }) {
+            Button(this.text('reset'), { buttonStyle: ButtonStyleMode.TEXTUAL }).fontSize(12)
+              .fontColor($r('sys.color.font_tertiary'))
+              .enabled(!this.busy && !this.needsReview && this.readable && row.modified)
+              .key('desktopShortcutRestore').onClick((): void => { this.saveRow(row.id); })
+            Button(this.text('clear'), { buttonStyle: ButtonStyleMode.TEXTUAL }).fontSize(12)
+              .fontColor($r('sys.color.font_tertiary'))
+              .enabled(!this.busy && !this.needsReview && this.readable && row.binding.code !== 0)
+              .key('desktopShortcutRemove').onClick((): void => { this.saveRow(row.id, EMPTY_DESKTOP_SHORTCUT); })
+            // E2 D-M7：录制器是 96 / 26 高 / r10 / 0.5 描边盒、12 号 secondary、模块底
+            // （Reference.module.css:216 .recorder：min-width 96 / height 26 / padding 3 14 / border 0.5 l4 / radius 10 / bg module-platform）。
+            Button(this.preview.length > 0 ? this.previewText() : this.text('record'),
+              { type: ButtonType.Normal, buttonStyle: ButtonStyleMode.NORMAL })
+              .key('desktopShortcutRecorder')
+              .constraintSize({ minWidth: 96 }).height(26).padding({ left: 14, right: 14 })
+              .borderRadius(10).fontSize(12).fontColor($r('sys.color.font_secondary'))
+              .backgroundColor($r('app.color.composer_selector_fill'))
+              .border({ width: 0.5, color: $r('app.color.workspace_border') })
+              .defaultFocus(true).onAppear((): void => {
+                setTimeout((): void => {
+                  if (this.active && this.editing === row.id) {
+                    this.getUIContext().getFocusController().requestFocus('desktopShortcutRecorder');
+                  }
+                }, 0);
+              })
+              .onBlur((): void => { this.discardHeldShortcut(row.id); })
+              .onKeyPreIme((event: KeyEvent): boolean => this.recorderKey(event, row))
+          }
         } else {
           if (row.occupiedBy || row.binding.code === 0) {
             // E2 D-M6：「未绑定 / 冲突」是 26 高 r10 药丸、字 tertiary（Reference.module.css:211 .unbound）。
@@ -485,22 +504,18 @@ struct DesktopShortcutReference {
       }.width('100%').constraintSize({ minHeight: 42 }).padding(8).borderRadius(12)
         .onClick((): void => { if (this.editing !== row.id && !this.busy && this.readable) { this.startRecording(row.id); } })
       if (this.editing === row.id) {
-        Row({ space: 3 }) {
-          Text(this.text('record-help')).fontSize(11).fontColor($r('sys.color.font_secondary')).layoutWeight(1)
-          Button(this.text('clear'), { buttonStyle: ButtonStyleMode.TEXTUAL }).fontSize(12)
-            .enabled(!this.busy && !this.needsReview && this.readable && row.binding.code !== 0)
-            .key('desktopShortcutRemove').onClick((): void => this.saveRow(row.id, EMPTY_DESKTOP_SHORTCUT))
-          Button(this.text('reset'), { buttonStyle: ButtonStyleMode.TEXTUAL }).fontSize(12)
-            .enabled(!this.busy && !this.needsReview && this.readable && row.modified)
-            .key('desktopShortcutRestore').onClick((): void => this.saveRow(row.id))
-        }.width('100%')
+        // E2 D-M7 / D-M8：录制说明 12/18 tertiary（Reference.module.css:192 .hint 12/18 tertiary）。
+        Text(this.text('record-help')).fontSize(12).lineHeight(18).fontColor($r('sys.color.font_tertiary'))
+          .width('100%')
         if (this.needsReview) {
           Button(this.text('review'), { buttonStyle: ButtonStyleMode.TEXTUAL })
-            .key('desktopShortcutReviewLatest').fontSize(12).enabled(!this.busy && this.readable)
+            .key('desktopShortcutReviewLatest').fontSize(12).fontColor($r('sys.color.font_tertiary'))
+            .enabled(!this.busy && this.readable)
             .onClick((): void => this.reviewLatest())
         } else if (this.retryBinding !== undefined) {
           Button(this.text('retry-save'), { buttonStyle: ButtonStyleMode.TEXTUAL })
-            .key('desktopShortcutRetrySave').fontSize(12).enabled(!this.busy && this.readable)
+            .key('desktopShortcutRetrySave').fontSize(12).fontColor($r('sys.color.font_tertiary'))
+            .enabled(!this.busy && this.readable)
             .onClick((): void => this.retrySave(row.id))
         }
       }
@@ -570,8 +585,12 @@ struct DesktopShortcutReference {
               }.key('desktopShortcutClearSearch').width(24).height(24).padding(0).borderRadius(12)
                 .accessibilityText(this.text('clear-search')).onClick((): void => { this.clearSearch(); })
             }
-          }.width('100%').height(36).padding({ left: 13, right: 10 }).borderRadius(12)
-            .backgroundColor($r('app.color.workspace_canvas')).border({ width: 0.5, color: $r('app.color.workspace_border') })
+          // E2 D-L5：搜索框 8/14 内距、r12、`markdown-code-block` 底（Reference.module.css:106-117 .searchField：
+          // height 36 / padding 8px 14px / border 0.5 l2 / radius 12 / background markdown-code-block）。
+          // 原生的单档 workspace_border ≈ border-l2，底色用同名 markdown_code_block_fill。
+          }.width('100%').height(36).padding({ left: 14, right: 14 }).borderRadius(12)
+            .backgroundColor($r('app.color.markdown_code_block_fill'))
+            .border({ width: 0.5, color: $r('app.color.workspace_border') })
         }.width('100%').padding({ left: 20, right: 20, top: 14, bottom: 10 })
         Scroll() {
           Column() {
@@ -588,7 +607,9 @@ struct DesktopShortcutReference {
                 (entry.row.modified ? '1' : '0') + entry.row.occupiedBy))
             }, (group: string): string => group)
             if (this.visible.length === 0 && !this.searchPending) {
-              Text(this.text('empty')).fontSize(13).fontColor($r('sys.color.font_secondary')).padding({ top: 14 })
+              // E2 D-L6：空搜索提示 12/18 tertiary、上下 6（Reference.module.css:192-193 .hint + p.hint{margin:6px 0}）。
+              Text(this.text('empty')).fontSize(12).lineHeight(18).fontColor($r('sys.color.font_tertiary'))
+                .padding({ top: 6, bottom: 6 })
             }
           }.width('100%').alignItems(HorizontalAlign.Start)
         // E2 D-L5：列表左右 16、下 18（Reference.module.css:132-140 .list）。

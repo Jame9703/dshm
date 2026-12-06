@@ -316,9 +316,15 @@ struct DesktopFontFamilyRow {
   build() {
     Column({ space: 5 }) {
       Text(this.label).fontSize(14)
-      Text(this.hint).fontSize(12).fontColor($r('sys.color.font_secondary'))
+      // E2 D-M8：说明 12/18 tertiary（FontFamilyRow.module.css:1 复用 FontSizeRow.module.css:46-51 .desc 的行文字档）。
+      Text(this.hint).fontSize(12).lineHeight(18).fontColor($r('sys.color.font_tertiary'))
       TextInput({ text: $$this.draft, placeholder: this.placeholder })
-        .key('desktopThemeField-' + this.field).width('100%').height(36).borderRadius(8).maxLength(200)
+        // E2 D-M14：输入框 32 高 / 0 8 内距 / r12 / 0.5 描边 / layer-1 底（Input.module.css:1-10 .wrap）。
+        // 底色取报告 §0 的 layer-1 对应位 workspace_canvas（深色比 layer-1 深一档，原生无更近的 token）；
+        // 单档 workspace_border ≈ border-l4 的下限，属报告「不建议改」的全局 token 缺口。
+        .key('desktopThemeField-' + this.field).width('100%').height(32).padding({ left: 8, right: 8 })
+        .borderRadius(12).border({ width: 0.5, color: $r('app.color.workspace_border') })
+        .backgroundColor($r('app.color.workspace_canvas')).maxLength(200)
         .fontSize(14).enabled(!this.locked).accessibilityText(this.label)
         .onChange((value: string, preview?: PreviewText): void => { this.changeDraft(value, preview); })
         .onFocus((): void => { this.onFontInputFocus(); })
@@ -798,7 +804,8 @@ export struct DesktopThemeSettings {
     Row({ space: 8 }) {
       Column({ space: 3 }) {
         Text(this.sizeTitle(spec)).fontSize(14)
-        Text(this.sizeHint(spec)).fontSize(12).fontColor($r('sys.color.font_secondary'))
+        // E2 D-M8：说明 12/18 tertiary（FontSizeRow.module.css:46-51 .desc）。
+        Text(this.sizeHint(spec)).fontSize(12).lineHeight(18).fontColor($r('sys.color.font_tertiary'))
       }.layoutWeight(1).alignItems(HorizontalAlign.Start)
       Row({ space: 4 }) {
         Text(String(this.currentSize(spec))).key('desktopThemeSize-' + spec.field).fontSize(14).textAlign(TextAlign.Center)

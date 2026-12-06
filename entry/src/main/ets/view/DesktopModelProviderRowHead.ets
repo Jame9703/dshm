@@ -66,11 +66,13 @@ export struct DesktopModelProviderRowHead {
         this.CredentialBadge()
       }.layoutWeight(1).alignItems(VerticalAlign.Center)
       if (this.editable || this.removable) {
+        // E2 D-M15：行内按钮圆角 r8（radius-sm）——ModelsSection.module.css:205-213 .rowActions
+        // secondaryButton/dangerButton{height:28; padding:0 10; border-radius:var(--dsw-radius-sm=8); font-size:12}。
         Row({ space: 4 }) {
           if (this.editable) {
             Button($r('app.string.desktop_model_provider_row_edit'),
               { type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL })
-              .key('desktopModelProviderEdit-' + this.rowKey).height(28).borderRadius(6)
+              .key('desktopModelProviderEdit-' + this.rowKey).height(28).borderRadius(8)
               .padding({ left: 10, right: 10 }).fontSize(12).fontColor($r('sys.color.font_primary'))
               .border({ width: 0.5, color: $r('app.color.workspace_border') })
               .accessibilityText($r('app.string.desktop_model_provider_row_edit_named', this.providerName()))
@@ -79,7 +81,7 @@ export struct DesktopModelProviderRowHead {
           if (this.removable) {
             Button($r('app.string.desktop_model_provider_row_remove'),
               { type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL })
-              .key('desktopModelProviderRemove-' + this.rowKey).height(28).borderRadius(6)
+              .key('desktopModelProviderRemove-' + this.rowKey).height(28).borderRadius(8)
               .padding({ left: 10, right: 10 }).fontSize(12).fontColor($r('sys.color.alert'))
               .accessibilityText($r('app.string.desktop_model_provider_row_remove_named', this.providerName()))
               .enabled(this.writable).onClick((): void => { if (this.writable) { this.onRemove(); } })

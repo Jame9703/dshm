@@ -982,8 +982,11 @@ export struct SettingsModels {
            * 这是 E212 换来的纪律：**先搬后拆，不先拆后搬**。
            * 语义：模型名 + 「当前」标记 + 档位数量 + 描述；**点选 = 设为新会话默认**。
            */
+          // E2 D-L7：目录计数行是说明档 12/18 tertiary（ModelsSection.module.css:498-504 .modelCatalogMeta
+          // = 12/18 tertiary；同节的 .modelCatalogTitle 才是 500 + secondary，本行是计数、按 meta 走）。
           Text($r('app.string.desktop_settings_models_catalog_count', g.models.length))
             .fontSize(Fs.CAPTION)
+            .lineHeight(18)
             .fontColor($r('sys.color.font_tertiary'))
             .width('100%')
           ForEach(g.models, (m: ModelOption) => {

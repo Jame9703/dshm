@@ -741,17 +741,24 @@ export struct DesktopSchedulePane {
             .onChange((value: string): void => { this.preset = value; })
         }
       }.width('100%').alignItems(HorizontalAlign.Start)
-      Row({ space: 10 }) {
-        Button($r('app.string.desktop_schedule_save')).key('desktopScheduleSave')
-          .enabled(!this.busy && !this.conflict).onClick((): void => { this.save(); })
-        if (this.conflict) {
-          Button($r('app.string.desktop_schedule_rebase'), { buttonStyle: ButtonStyleMode.TEXTUAL })
-            .key('desktopScheduleRebase').enabled(!this.busy).onClick((): void => { this.rebaseDraft(); })
-        }
-        Button($r('app.string.desktop_schedule_cancel'), { buttonStyle: ButtonStyleMode.TEXTUAL }).enabled(!this.busy)
-          .onClick((): void => { this.closeDetail(); })
-      }
     }.width('100%').alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  private SaveFooter() {
+    // E2 D-M12：保存区是独立底栏——20/24 内距、0.5 上描边、右对齐、按钮 32 高 13 号
+    // （TaskManagerPage.module.css:1295-1310 .saveFooter + .saveFooter > button{height:32; font-size:13}）。
+    Row({ space: 8 }) {
+      Button($r('app.string.desktop_schedule_save')).key('desktopScheduleSave').height(32).fontSize(13)
+        .enabled(!this.busy && !this.conflict).onClick((): void => { this.save(); })
+      if (this.conflict) {
+        Button($r('app.string.desktop_schedule_rebase'), { buttonStyle: ButtonStyleMode.TEXTUAL }).height(32).fontSize(13)
+          .key('desktopScheduleRebase').enabled(!this.busy).onClick((): void => { this.rebaseDraft(); })
+      }
+      Button($r('app.string.desktop_schedule_cancel'), { buttonStyle: ButtonStyleMode.TEXTUAL }).height(32).fontSize(13)
+        .enabled(!this.busy).onClick((): void => { this.closeDetail(); })
+    }.width('100%').justifyContent(FlexAlign.End).padding({ left: 24, right: 24, top: 20, bottom: 20 })
+      .borderWidth({ top: 0.5 }).borderColor($r('app.color.workspace_border'))
   }
 
   @Builder
@@ -788,16 +795,27 @@ export struct DesktopSchedulePane {
     // 标题 500 权重 + 23px 行距（.rowTitle），摘要与元信息都是 13/21（.rowSummary / .metadata）。
     Row({ space: 12 }) {
       Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
-        Column({ space: 0 }) {
-          Text(getString(row, 'title') || getString(row, 'prompt') || '').width('100%').fontSize(14).lineHeight(23)
-            .fontWeight(FontWeight.Medium).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-          Text(getString(row, 'prompt') ?? '').width('100%').fontSize(13).lineHeight(21).maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor($r('sys.color.font_tertiary')).margin({ top: 2 })
-          Row({ space: 7 }) {
-            Text(this.statusLabel(getString(row, 'status') ?? '')).fontSize(13).lineHeight(21).fontColor($r('sys.color.font_tertiary'))
-            Text(formatTime(desktopScheduleNextTime(row))).fontSize(13).lineHeight(21).fontColor($r('sys.color.font_tertiary'))
-          }.width('100%')
-        }.width('100%').alignItems(HorizontalAlign.Start)
+        Row({ space: 12 }) {
+          // E2 D-L4：行首 16×20 时钟 glyph、上留 2（TaskManagerPage.module.css:328-334 .rowGlyph；
+          // TSX 用 IconClockOutlineRegular，对应本仓库 dsh_clock_outline，线色沿用 svg 自带的 caption 灰）。
+          Image($r('app.media.dsh_clock_outline')).width(16).height(20).margin({ top: 2 })
+            .objectFit(ImageFit.Contain).accessibilityLevel('no')
+          Column({ space: 0 }) {
+            Text(getString(row, 'title') || getString(row, 'prompt') || '').width('100%').fontSize(14).lineHeight(23)
+              .fontWeight(FontWeight.Medium).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+            Text(getString(row, 'prompt') ?? '').width('100%').fontSize(13).lineHeight(21).maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor($r('sys.color.font_tertiary')).margin({ top: 2 })
+            // E2 D-L2：元信息之间是同一行的「 · 」分隔（TaskManagerPage.module.css:364-374 .metadata + ::before
+            // content:' · '; padding:0 2px），不再用 7 的容器间距。
+            Row() {
+              Text(this.statusLabel(getString(row, 'status') ?? '')).fontSize(13).lineHeight(21)
+                .fontColor($r('sys.color.font_tertiary'))
+              Text('·').fontSize(13).lineHeight(21).fontColor($r('sys.color.font_tertiary')).padding({ left: 4, right: 4 })
+              Text(formatTime(desktopScheduleNextTime(row))).fontSize(13).lineHeight(21).fontColor($r('sys.color.font_tertiary'))
+            }.width('100%')
+          }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+        // E2 D-L3：行内容与 WebUI 一样左对齐到行首（.row align-items:flex-start，:309-320）。
+        }.width('100%').alignItems(VerticalAlign.Top)
       }.key('desktopScheduleTask-' + (getString(row, 'id') ?? '')).layoutWeight(1).borderRadius(16)
         .accessibilitySelected(this.detailId() === getString(row, 'id')).enabled(!this.busy)
         .onClick((): void => { this.chooseEditor(row); })
@@ -806,28 +824,34 @@ export struct DesktopSchedulePane {
       }.key('desktopScheduleTaskMenu-' + (getString(row, 'id') ?? '')).width(32).height(32).padding(0)
         .accessibilityText($r('app.string.desktop_schedule_task_options')).enabled(!this.busy)
         .bindMenu(this.rowActions(row), desktopMenuOptions(Placement.BottomRight))
+    // E2 D-L3：行本身透明（TaskManagerPage.module.css:309-320 .row 无底色），选中才铺一层淡底
+    // （:376-378 .selectedRow = interactive-bg-hover 6%/8%，原生无这一档，取最近的一档 workspace_selection）。
     }.width('100%').padding(8).borderRadius(16)
-      .backgroundColor(this.detailId() === getString(row, 'id') ? $r('app.color.workspace_selection') :
-        $r('app.color.workspace_panel'))
+      .backgroundColor(this.detailId() === getString(row, 'id') ? $r('app.color.workspace_selection') : Color.Transparent)
   }
 
   @Builder
   private EmptyCatalog() {
-    Column({ space: 12 }) {
+    // E2 D-M11：空态 48/20 内距、图下 12、标题下 8、按钮上 16、按钮回到 md 档 36/r12（TaskManagerPage.module.css:
+    // :455-463 .empty、:472-480 标题 margin-bottom 8、:489-495 图 margin-bottom 12、:499-501 .emptyAction margin-top 16）。
+    Column({ space: 0 }) {
       Image($r('app.media.dsh_schedule_empty')).width(110).height(110).supportSvg2(true).accessibilityLevel('no')
+        .margin({ bottom: 12 })
       Text(this.emptyTitle()).fontSize(14).textAlign(TextAlign.Center).fontColor($r('sys.color.font_tertiary'))
+        .margin({ bottom: 8 })
       Button($r('app.string.desktop_schedule_creation_empty_action'), {
         type: ButtonType.Normal, buttonStyle: ButtonStyleMode.NORMAL
-      }).key('desktopScheduleEmptyCreate').height(34).borderRadius(8).margin({ top: 4 })
+      }).key('desktopScheduleEmptyCreate').height(36).borderRadius(12).fontSize(14).margin({ top: 16 })
         .enabled(!this.busy && !this.draftBusy).onClick((): void => { this.chooseEditor(); })
-    }.width('100%').padding({ left: 20, right: 20, top: 42, bottom: 28 })
+    }.width('100%').padding({ left: 20, right: 20, top: 48, bottom: 48 })
       .alignItems(HorizontalAlign.Center)
   }
 
   @Builder
   private List() {
-    // WebUI 的行距是 2（.listRows gap:2），不是 10。
-    Column({ space: 2 }) {
+    // E2 D-M9：列间距归 0，筛选行下 14、搜索行下 16（TaskManagerPage.module.css:148-154 .filters margin-bottom:14、
+    // :196-202 .searchTools margin-bottom:16），不再用容器 2 顶替；行距 2 由 .listRows 自己承担（见内层 Column）。
+    Column({ space: 0 }) {
       // WebUI 的 TaskManagerPage.module.css：.filterTab 高 28、左右内边距 10、圆角 radius-sm(8)、
       // 14/22 字号，选中项用 interactive-bg-hover 底色；.filterTabs 的 chip 间距 12，整组左对齐。
       Row({ space: 12 }) {
@@ -842,7 +866,8 @@ export struct DesktopSchedulePane {
               this.refilter();
             })
         }, (item: string): string => item)
-      }.width('100%').justifyContent(FlexAlign.Start)
+      // E2 D-M9：筛选行下留 14（TaskManagerPage.module.css:148-154 .filters margin-bottom:14）。
+      }.width('100%').justifyContent(FlexAlign.Start).margin({ bottom: 14 })
       Row({ space: 8 }) {
         // WebUI 的 .searchField：高 36、radius-md(12)、0.5 的 border-l3 描边。
         Search({ value: this.search, placeholder: $r('app.string.desktop_schedule_search') })
@@ -856,7 +881,8 @@ export struct DesktopSchedulePane {
             .accessibilityText($r('app.string.desktop_schedule_catalog_options')).enabled(!this.busy)
             .bindMenu(this.catalogActions(), desktopMenuOptions(Placement.BottomRight))
         }
-      }.width('100%')
+      // E2 D-M9：搜索行下留 16（TaskManagerPage.module.css:196-202 .searchTools margin-bottom:16）。
+      }.width('100%').margin({ bottom: 16 })
       if (this.catalogLoading) { LoadingProgress().width(18).height(18) }
       if (this.catalogError) {
         Row({ space: 7 }) {
@@ -866,7 +892,8 @@ export struct DesktopSchedulePane {
         }.width('100%')
       }
       Scroll() {
-        Column({ space: 7 }) {
+        // E2 D-M10：任务行行距 2（TaskManagerPage.module.css:298-305 .listRows gap:2）。
+        Column({ space: 2 }) {
           ForEach(this.rows, (row: Object): void => {
             this.Task(row)
           }, (row: Object): string => (getString(row, 'id') ?? '') + ':' + (getString(row, 'updatedAt') ?? '') +
@@ -935,6 +962,9 @@ export struct DesktopSchedulePane {
         // E2 D-H4：详情滚动区 24/24/24/28 内距（TaskManagerPage.module.css:718-727 .detailScroll，--detail-gutter 24 见 :506）。
         }.width('100%').alignItems(HorizontalAlign.Start).padding({ left: 24, right: 24, top: 24, bottom: 28 })
       }.width('100%').layoutWeight(1).align(Alignment.TopStart)
+      // E2 D-M12：编辑器（规则 tab）把保存区留成滚动区之外的底栏（TaskManagerPage.module.css:1294-1310，
+      // TaskDetail.tsx:413 的 footer 就在滚动视图之后）。
+      if (this.historyId.length === 0) { this.SaveFooter() }
     }.layoutWeight(1).height('100%').key('desktopScheduleDetail')
   }
 
