@@ -121,7 +121,7 @@ export struct DesktopUserMessageActions {
           .width(this.bodySize + 1).height(this.bodySize + 1).supportSvg2(true)
           .draggable(false).accessibilityLevel('no')
       }.key('desktopUserCopy-' + this.messageId)
-        .width(this.bodySize + 14).height(this.bodySize + 14).padding(0).borderRadius(7)
+        .width(this.bodySize + 14).height(this.bodySize + 14).padding(0).borderRadius(8)
         .enabled(this.text.length > 0).focusOnTouch(false).accessibilityText(this.actionLabel())
         .onHover((hovered: boolean): void => {
           this.actionHovered = hovered;

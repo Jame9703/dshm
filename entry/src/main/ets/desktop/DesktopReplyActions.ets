@@ -275,7 +275,7 @@ export struct DesktopReplyActions {
   private Rate(rating: DesktopRating, icon: Resource, activeIcon: Resource, label: Resource, keyPrefix: string) {
     Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
       this.Icon(this.selected(rating) ? activeIcon : icon)
-    }.width(28).height(28).padding(0).borderRadius(7).enabled(!this.choosing && !this.ratingPending).focusOnTouch(false)
+    }.width(28).height(28).padding(0).borderRadius(8).enabled(!this.choosing && !this.ratingPending).focusOnTouch(false)
       .key(keyPrefix + (this.selected(rating) ? 'Active-' : '-') + this.messageId)
       .accessibilityText(this.selected(rating) ? $r('app.string.desktop_reply_rating_remove') : label)
       .accessibilitySelected(this.selected(rating))
@@ -286,10 +286,10 @@ export struct DesktopReplyActions {
   }
 
   build() {
-    Row({ space: 3 }) {
+    Row({ space: 8 }) {
       Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
         this.Icon(this.copied ? $r('app.media.dsh_dock_check') : $r('app.media.dsh_session_copy'))
-      }.width(28).height(28).padding(0).borderRadius(7).focusOnTouch(false)
+      }.width(28).height(28).padding(0).borderRadius(8).focusOnTouch(false)
         .key('desktopReplyCopy-' + this.messageId).accessibilityText(this.copyLabel())
         .onFocus((): void => { this.noteFocus(true); })
         .onBlur((): void => { this.noteFocus(false); })
@@ -306,7 +306,7 @@ export struct DesktopReplyActions {
       if (this.forkAllowed) {
         Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
           this.Icon($r('app.media.dsh_session_branch_outline'))
-        }.width(28).height(28).padding(0).borderRadius(7).focusOnTouch(false)
+        }.width(28).height(28).padding(0).borderRadius(8).focusOnTouch(false)
           .enabled(!this.forking).key('desktopReplyFork-' + this.messageId)
           .opacity(this.canFork && !this.forking ? 1 : 0.45)
           .accessibilityText(this.forkHintText())
@@ -322,7 +322,7 @@ export struct DesktopReplyActions {
       }
       Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
         this.Icon(this.reading ? $r('app.media.dsh_cordis_stop_fill') : $r('app.media.dsh_reply_read_aloud'))
-      }.width(24).height(24).padding(0).borderRadius(6).focusOnTouch(false)
+      }.width(28).height(28).padding(0).borderRadius(8).focusOnTouch(false)
         .enabled(this.replyMedia !== undefined && (this.mediaTextAvailable || this.reading))
         .key('desktopReplyReadAloud-' + this.messageId)
         .accessibilityText(this.reading ? $r('app.string.desktop_reply_stop_reading') : $r('app.string.desktop_reply_read_aloud'))
@@ -331,7 +331,7 @@ export struct DesktopReplyActions {
         .onClick((): void => { this.toggleReading(); })
       Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
         this.Icon($r('app.media.dsh_reply_share'))
-      }.width(24).height(24).padding(0).borderRadius(6).focusOnTouch(false)
+      }.width(28).height(28).padding(0).borderRadius(8).focusOnTouch(false)
         .enabled(this.mediaTextAvailable && !this.sharing)
         .key('desktopReplyShare-' + this.messageId)
         .accessibilityText($r('app.string.desktop_reply_share'))
