@@ -13,6 +13,35 @@
  * 【为什么用 `Text > Span` 而不是每段一个组件】行内强调必须**跟着文字流换行**
  * （`**很长的一段粗体**` 在窄栏里要正常折行）。ArkUI 里只有 `Text > Span` 能做到；
  * `Row` 拼小块会在每块之间断开，窄栏下会变成一列碎块。
+ *
+ * 【流式块的 key 不带正文（qP1-1）】`blockKey` 原先在 `streaming` 时把 `block.text`
+ * 拼进 key：每帧重算全部块的 key 等于对全文做一遍字符串拼接 + 哈希比较，长回复
+ * 与长代码块都是 O(正文长度) 的固定开销；更糟的是 key 一变 ForEach 就销毁重建该块子树，
+ * 连滚动位置、`TextController` 这些节点状态也跟着丢。
+ *
+ * 现在分两路：
+ *   1. **纯文本块**（标题/段落，行内只有文字、链接与强调）交给独立 `MarkdownBlockView`，
+ *      用 `@Prop block` 承接块数据。列表键只含 `位置:类别:级别`（`view:` 前缀），**不含正文**；
+ *      正文变化经 `@Prop` 单向下发，节点复用、只重绘内容。
+ *   2. **其余块**（代码块 / 表格 / 列表项 / 引用 / 脚注）仍由本组件绘制，列表键是
+ *      `位置:类别:<内容版本号>`：`blockStamps` 按位置记一份内容指纹（`text`/`marker`/
+ *      `ordered`/`level`/`closed`/内嵌媒体标识 + 资源会话），只有指纹真的变化才把该块
+ *      版本 +1；未变的块（含流式里被重解析但内容一致的尾块）沿用旧键，节点继续复用。
+ *      正文刷新仍走"重解析 → 该块版本 +1 → 该块重建"这条既有通道，因此 copy/wrap 这类
+ *      按路径保存的局部状态（`copiedCode`/`unwrappedCode`/`codeHighlights`/`tableViewports`）
+ *      在正文刷新时保持原样。
+ *
+ * 【第 2 路为什么必须依赖 key 重建，而不能也塞进子组件】这几条分支的绘制要读本组件
+ * **按路径持有**的状态：copy/wrap 的 `Set<string>`、`codeHighlights`/`diffLayouts`、
+ * 表格列宽与横向视口、预览态链接命中矩形、跨块 `SelectionContainer` 与 `TextController`
+ * 缓存。把它们搬进子组件等于重写本文件的状态归属关系（同一份状态出现两套真值），
+ * 而本仓真机上又踩过「`@BuilderParam` 注入父 Builder → JS 崩溃」（`NativePrimitives.ets`、
+ * `SettingsPane.ets` 的 D4/E118 记载，`IndexContent.ets` 同款注释），父 Builder 无法安全注入
+ * 子组件；本轮也没有构建/真机条件验证一次大搬移。因此第 2 路保持"块子树由本组件绘制 +
+ * 内容版本号进 key"：视觉与交互行为不变，只让纯文本块（流式正文的主体）拿到节点复用。
+ *
+ * 代码块/表格的 Span 级 ForEach 键（`JSON.stringify(span)`、token 内容）属另一条
+ * （qP1-13），本轮不动，保持该分支原行为。
  */
 
 import { Fs, Lh, MarkdownStreamParser, MdBlock, MdBlockKind, MdSpan, Radius, SemanticColor, Sp,
@@ -68,6 +97,8 @@ const FILE_MENTION_GESTURE: string = 'markdownFileMentionMenu';
 type MarkdownTextWeight = FontWeight | number;
 /** 粗体（WebUI `strong`）字重：600，不是 700。 */
 const STRONG_WEIGHT: number = 600;
+/** 正文常态字重 400（`FontWeight.Normal`）：`@Prop` 只能传数值，子组件按同一个数还原。 */
+const NORMAL_WEIGHT: number = 400;
 /** WebUI 的 Markdown 标题阶梯（--dsw-font-markdown-h1..h4）：21/30、19/28、18/26、14/24。 */
 const HEADING1_SIZE: number = 21;
 const HEADING1_LINE_HEIGHT: number = 30;
@@ -128,6 +159,24 @@ interface MarkdownInlineProjection {
   quote: string;
   decoration: boolean;
   image: boolean;
+}
+
+/**
+ * 块的内容指纹（qP1-1）。
+ *
+ * 【为什么不把正文存进 key】key 里塞正文会让每帧对全文做一遍字符串拼接；这里按位置
+ * 比对指纹，只有真的变了才递增 `version`，未变的块继续按旧 key 复用节点。
+ */
+interface MarkdownBlockStamp {
+  block: MdBlock;
+  text: string;
+  marker: string;
+  ordered: boolean;
+  level: number;
+  closed: boolean;
+  media: string;
+  assets: string;
+  version: number;
 }
 const TAG: string = 'dshm/markdown';
 const DETAIL_PREVIEW_EDGE: number = 2048;
@@ -299,6 +348,133 @@ function markdownPreviewLinkId(scope: string, key: string, span: number): string
   return scope + '-' + key + '-' + span;
 }
 
+/** 空块：`@Prop block` 的本地初始化值（ArkTS 的 @Prop 必须给初值）。 */
+function emptyMarkdownBlock(): MdBlock {
+  return { kind: MdBlockKind.PARAGRAPH, level: 0, ordered: false, marker: '', lang: '', closed: true,
+    spans: [], text: '' };
+}
+
+/** 片段拼成纯文本（引用块按整段渲染：引用里再分行会显得碎）。 */
+function spansTextOf(spans: MdSpan[]): string {
+  let out: string = '';
+  for (let index = 0; index < spans.length; index++) {
+    out += spans[index].text;
+  }
+  return out;
+}
+
+/**
+ * 纯文本块（标题 / 段落）的渲染单元（qP1-1）。
+ *
+ * 【为什么抽成独立 @Component】列表项的数据入口是 `@Prop block`：流式追加时块对象换新，
+ * ArkUI 按 `@Prop` 单向下发，ForEach 靠 `位置:类别:级别` 复用节点，只有真正变了的内容重绘。
+ * 原先这条分支把正文拼进 key，每帧都要销毁重建整段正文的子树。
+ * （同仓 `TurnView` 在 `ForEach` 里用 `@Prop turn` + 稳定键，就是这条口径的先例。）
+ *
+ * 【为什么只画纯文本】带图片 / 公式 / 脚注 / 行内 `code` 药丸的块要读父组件按路径持有的
+ * 图片与公式缓存、mention 命中几何、预览态链接覆盖层，搬过来会变成两套真值；
+ * 这类块继续由父组件绘制（见文件头 qP1-1 的两条口径）。
+ *
+ * 【没有搬过来的交互回调】父组件的 `onMouse` / mention 长按手势 / `bindContextMenu` 与
+ * `onTextSelectionChange` 在纯文本分支上恒为空操作（没有图片、没有 `code` 路径 chip，
+ * 因而没有可命中的 mention 与图片区域），所以这里不挂它们；跨块选中仍由父组件的
+ * `SelectionContainer` 汇总，不受影响。
+ */
+@Component
+struct MarkdownBlockView {
+  /** 块数据：本组件唯一的数据入口（正文变化只更新这个 @Prop，不换 key）。 */
+  @Prop block: MdBlock = emptyMarkdownBlock();
+  /** 与上一块的间距（块间距规则仍在父组件里，算好传进来）。 */
+  @Prop topGap: number = 0;
+  @Prop textSize: number = Fs.BODY;
+  /** 行高：标题按阶梯、段落是 size+10 / compact 20（都由父组件算好）。 */
+  @Prop lineHeight: number = 0;
+  /** 常态字重：段落 400、标题 600；`boldHeading` 时改取 `FontWeight.Bold`（h1–h3 非 compact）。 */
+  @Prop textWeight: number = 400;
+  @Prop boldHeading: boolean = false;
+  @Prop textColor: Resource = SemanticColor.TEXT_PRIMARY;
+  @Prop textFamily: string = '';
+  @Prop alignment: TextAlign = TextAlign.Start;
+  @Prop streaming: boolean = false;
+  @Prop localOnly: boolean = false;
+  /** 行内菜单口径与父组件的 `quoteOptions` 一致：非跨块选中共存、且宿主给了 quoteSourceKey。 */
+  @Prop quoteEnabled: boolean = false;
+  @Prop quoteOwner: string = '';
+  onOpenLink: (href: string) => void = () => {};
+  /** 引用菜单的两个判定：能不能引用（宿主策略）与真的引用（副作用在宿主）。 */
+  mayQuote: (owner: string) => boolean = () => false;
+  requestQuote: (owner: string, excerpt: string) => boolean = () => false;
+
+  private quoteControllerValue?: TextController;
+  private textOptionsValue?: TextOptions;
+
+  private quoteController(): TextController {
+    if (this.quoteControllerValue === undefined) { this.quoteControllerValue = new TextController(); }
+    return this.quoteControllerValue;
+  }
+
+  private textOptions(): TextOptions {
+    if (this.textOptionsValue === undefined) {
+      this.textOptionsValue = { controller: this.quoteController() };
+    }
+    return this.textOptionsValue;
+  }
+
+  private baseWeight(): MarkdownTextWeight {
+    return this.boldHeading ? FontWeight.Bold : this.textWeight;
+  }
+
+  /** 链接地址：与父组件的 `inlineLink` 同口径（本地模式不外跳、流式只认 http）。 */
+  private hrefOf(span: MdSpan): string {
+    if (this.localOnly) { return ''; }
+    if (span.href) { return this.streaming ? desktopInlineCodeHttpUrl(span.href.trim()) : span.href; }
+    return '';
+  }
+
+  private quoteMenu(): EditMenuOptions {
+    return desktopTranscriptQuoteMenu((): string => spansTextOf(this.block.spans),
+      (): boolean => this.mayQuote(this.quoteOwner),
+      (excerpt: string): boolean => this.requestQuote(this.quoteOwner, excerpt),
+      (): void => { clearDesktopTranscriptTextSelection(this.quoteController()); });
+  }
+
+  build() {
+    Column() {
+      Text(undefined, this.quoteEnabled ? this.textOptions() : undefined) {
+        ForEach(this.block.spans, (span: MdSpan, item: number): void => {
+          this.inlineSpan(span)
+        }, (span: MdSpan, item: number): string => item + ':' + JSON.stringify(span))
+      }
+      .fontSize(this.textSize)
+      .lineHeight(this.lineHeight)
+      .width('100%')
+      .textAlign(this.alignment)
+      // 长 URL 撑出列：对齐 MarkdownText.module.css:7 的 overflow-wrap:anywhere。
+      .wordBreak(WordBreak.BREAK_WORD)
+      .copyOption(CopyOptions.LocalDevice)
+      .editMenuOptions(this.quoteMenu())
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
+    .margin({ top: this.topGap })
+  }
+
+  @Builder
+  private inlineSpan(span: MdSpan) {
+    Span(span.text)
+      .fontSize(this.textSize)
+      // 链接字重 500（MarkdownText.module.css:66 `a{font-weight:500}`），粗体仍 600（:12-14）。
+      .fontWeight(span.bold ? STRONG_WEIGHT : (this.hrefOf(span).length > 0 ? LINK_WEIGHT : this.baseWeight()))
+      .fontStyle(span.italic ? FontStyle.Italic : FontStyle.Normal)
+      // 链接取 --dsw-alias-link（MarkdownText.module.css:65 `a{color:var(--dsw-alias-link)}`）。
+      .fontColor(this.hrefOf(span).length > 0 ? $r('app.color.desktop_reference_text') : this.textColor)
+      .decoration({ type: span.strike ? TextDecorationType.LineThrough : TextDecorationType.None,
+        color: this.hrefOf(span).length > 0 ? $r('app.color.desktop_reference_text') : this.textColor })
+      .fontFamily(this.textFamily)
+      .onClick((): void => { if (this.hrefOf(span).length > 0) { this.onOpenLink(this.hrefOf(span)); } })
+  }
+}
+
 @Component
 export struct MarkdownRenderer {
   /**
@@ -395,10 +571,15 @@ export struct MarkdownRenderer {
   private streamOwner: string = '';
   private measuredTableStyle: string = '';
   private mounted: boolean = false;
+  /** 按位置（`blockPath`）记的块渲染指纹；只在内容真的变化时递增版本号（qP1-1）。 */
+  private readonly blockStamps: Map<string, MarkdownBlockStamp> = new Map();
+  /** 内嵌媒体（图片/脚注/行内公式）依赖的资源会话 + 目录；随 @Prop 变化，参与 key 指纹。 */
+  private assetStamp: string = '';
 
   aboutToAppear(): void {
     this.mounted = true;
     this.blocks = this.readMarkdownBlocks();
+    this.syncBlockStamps();
     this.refreshQuoteSelection();
   }
 
@@ -432,6 +613,7 @@ export struct MarkdownRenderer {
       this.resetCodeHighlights();
     }
     this.blocks = this.readMarkdownBlocks();
+    this.syncBlockStamps();
     this.pruneInlineImages();
     this.releaseFormulas();
     this.refreshQuoteSelection();
@@ -615,11 +797,80 @@ export struct MarkdownRenderer {
   @Builder
   private Blocks() {
     ForEach(this.blocks, (block: MdBlock, index: number): void => {
-      Column() {
-        this.blockView(block, String(index), false)
-      }.width('100%').alignItems(HorizontalAlign.Start)
-        .margin({ top: this.blockGap(this.blocks, index) })
-    }, (block: MdBlock, index: number): string => this.blockKey(block, index))
+      if (this.plainTextBlock(block)) {
+        // 纯文本块：正文经 @Prop 下发，列表键不随正文变化（qP1-1 第 1 路）。
+        MarkdownBlockView({
+          block: block,
+          topGap: this.blockGap(this.blocks, index),
+          textSize: this.inlineSize(block),
+          lineHeight: this.plainViewLineHeight(block, this.inlineSize(block)),
+          textWeight: this.plainViewWeight(block),
+          boldHeading: this.plainViewBold(block),
+          textColor: this.bodyColor(),
+          textFamily: this.typography?.textFamily ?? '',
+          alignment: TextAlign.Start,
+          streaming: this.streaming,
+          localOnly: this.localOnly,
+          quoteEnabled: this.quoteMenuEnabled(),
+          quoteOwner: this.quoteOwner,
+          onOpenLink: (href: string): void => { this.openLink(href); },
+          mayQuote: (owner: string): boolean => this.mayQuote(owner),
+          requestQuote: (owner: string, excerpt: string): boolean => this.onQuote?.(owner, excerpt) ?? false
+        })
+      } else {
+        Column() {
+          this.blockView(block, String(index), false)
+        }.width('100%').alignItems(HorizontalAlign.Start)
+          .margin({ top: this.blockGap(this.blocks, index) })
+      }
+    }, (block: MdBlock, index: number): string => this.blockListKey(block, index))
+  }
+
+  /**
+   * 纯文本块：标题 / 段落，行内只有文字、链接与强调（无图片、公式、脚注、行内 `code`）。
+   *
+   * 【边界】带这些行内物件的块要读本组件按路径持有的图片/公式缓存、mention 命中几何
+   * 与预览态链接覆盖层，所以继续走本组件的 `blockView`（键里带内容版本号）。
+   */
+  private plainTextBlock(block: MdBlock): boolean {
+    if (block.kind !== MdBlockKind.HEADING && block.kind !== MdBlockKind.PARAGRAPH) { return false; }
+    if (block.math !== undefined || block.table !== undefined || block.children !== undefined) { return false; }
+    if (this.previewLinkFocusScope.length > 0) { return false; }
+    for (const span of block.spans) {
+      if (span.image !== undefined || span.math !== undefined || span.footnote !== undefined ||
+        span.footnoteReturn === true || span.code) { return false; }
+    }
+    return true;
+  }
+
+  /**
+   * `Blocks()` 的逐块键（qP1-1）：纯文本块只含 `位置:类别:级别`（正文走 `@Prop`，不换键）；
+   * 其余块由本组件绘制，内容一变就必须换键（`blockKey` 里的内容版本号）。
+   */
+  private blockListKey(block: MdBlock, index: number): string {
+    if (!this.plainTextBlock(block)) { return this.blockKey(block, index, ''); }
+    return 'view:' + String(index) + ':' + block.kind + ':' + block.level;
+  }
+
+  /** 标题按阶梯、段落按正文口径的行高（`proseRun` 里 `lineHeight > 0` 的判断在此先做掉）。 */
+  private plainViewLineHeight(block: MdBlock, size: number): number {
+    const heading = this.headingLineHeight(block);
+    return heading > 0 ? heading : this.inlineLineHeight(size);
+  }
+
+  /** 纯文本块的常态字重：标题 600、段落 400（`FontWeight.Normal` 的数值口径）。 */
+  private plainViewWeight(block: MdBlock): number {
+    return block.kind === MdBlockKind.HEADING ? STRONG_WEIGHT : NORMAL_WEIGHT;
+  }
+
+  /** h1–h3 且非 compact 的标题字重是 `FontWeight.Bold`（MarkdownText.module.css:67-88）。 */
+  private plainViewBold(block: MdBlock): boolean {
+    return block.kind === MdBlockKind.HEADING && !this.compact && block.level <= 3;
+  }
+
+  /** 行内是否挂引用菜单：与 `quoteOptions` 的创建口径一致（非跨块选中且宿主给了 quoteSourceKey）。 */
+  private quoteMenuEnabled(): boolean {
+    return !this.crossBlockSelection && this.quoteSourceKey.length > 0;
   }
 
   private blockGap(blocks: MdBlock[], index: number): number {
@@ -652,26 +903,110 @@ export struct MarkdownRenderer {
   private contentBlocks(blocks: MdBlock[], containerPath: string, inQuote: boolean) {
     ForEach(blocks, (b: MdBlock, index: number) => {
       this.blockView(b, this.blockPath(containerPath, index), inQuote)
-    }, (b: MdBlock, index: number): string => this.blockKey(b, index))
+    }, (b: MdBlock, index: number): string => this.blockKey(b, index, containerPath))
   }
 
-  private blockKey(block: MdBlock, index: number): string {
-    const prefix = (this.previewLinkFocusScope ? this.previewLinkGeneration + ':' : '') + index + ':' + block.kind + ':';
-    if (block.math !== undefined) { return prefix + block.text; }
+  /**
+   * 块的 ForEach 键（qP1-1）。
+   *
+   * 【口径】`位置:类别:<内容版本号>`，代码块再补 `lang` / `closed`。**不含正文**：
+   * 正文变化只让该块版本号 +1，于是只有真正变化的那一块重建，其余块（含长篇回复里的
+   * 上百个块）节点复用 —— 每帧不再对全文做一遍字符串拼接与哈希比较。
+   *
+   * 【`streaming` 位保留】收尾那一刻整段从「流式」切到「定稿」：光标消失、图片/公式要
+   * 继续重挂一次（原先 key 由 `block.text` 切到 `length` 恰好也触发这一次全量重建）。
+   * 一次/轮，不是每帧。
+   *
+   * 【`previewLinkGeneration` 前缀保留】预览链接的命中矩形按 generation 记账，
+   * 换 generation 时整块重挂是有意为之（与改动前一致）。
+   */
+  private blockKey(block: MdBlock, index: number, containerPath: string): string {
+    const path = this.blockPath(containerPath, index);
+    const mode = this.streaming ? '' : 'f:';
+    const generation = this.previewLinkFocusScope ? this.previewLinkGeneration + ':' : '';
+    const prefix = mode + generation + path + ':' + block.kind + ':' + this.blockStampVersion(path);
     if (block.kind === MdBlockKind.CODE) {
-      return prefix + block.lang + (block.closed ? ':closed:' : ':open:') +
-        (this.streaming ? block.text : String(block.text.length));
+      return prefix + ':' + block.lang + (block.closed ? ':closed' : ':open');
     }
-    if (block.table === undefined && block.children === undefined &&
-      !block.spans.some((span: MdSpan): boolean =>
-        span.image !== undefined || span.footnote !== undefined || span.math !== undefined)) {
-      return prefix + (this.streaming ? block.text : block.text.length);
+    return prefix;
+  }
+
+  private blockStampVersion(path: string): number {
+    return this.blockStamps.get(path)?.version ?? 0;
+  }
+
+  private currentAssetStamp(): string {
+    return this.assetSessionId + '\u0000' + this.assetDirectory;
+  }
+
+  /**
+   * 重算块指纹（在 `aboutToAppear` / 文本变化 / 资源会话变化时调用）。
+   *
+   * 【为什么按引用先短路】流式解析里已冻结的前缀块是同一批对象，比对引用即 O(1)；
+   * 只有尾部被重解析的新对象才退化成一次字符串比较，整帧成本与块数同阶、与正文长度无关。
+   */
+  private syncBlockStamps(): void {
+    this.assetStamp = this.currentAssetStamp();
+    const live: Set<string> = new Set<string>();
+    this.syncBlockStampsAt(this.blocks, '', live);
+    const stale: string[] = [];
+    this.blockStamps.forEach((_stamp: MarkdownBlockStamp, path: string): void => {
+      if (!live.has(path)) { stale.push(path); }
+    });
+    for (const path of stale) { this.blockStamps.delete(path); }
+  }
+
+  private syncBlockStampsAt(blocks: MdBlock[], containerPath: string, live: Set<string>): void {
+    for (let index = 0; index < blocks.length; index++) {
+      const block = blocks[index];
+      const path = this.blockPath(containerPath, index);
+      live.add(path);
+      this.stampBlock(path, block);
+      const children = block.children;
+      // 引用/列表项/脚注的子块沿用 `contentBlocks` 的同一套路径，key 与状态键因此对齐。
+      if (children !== undefined) { this.syncBlockStampsAt(children, path, live); }
     }
+  }
+
+  private stampBlock(path: string, block: MdBlock): void {
+    const previous = this.blockStamps.get(path);
+    if (previous !== undefined && previous.block === block && previous.assets === this.assetStamp) {
+      // 同一对象、同一资源会话：内容不可能变，直接跳过（流式冻结的前缀块走这条）。
+      return;
+    }
+    const media = this.blockMediaIdentity(block);
+    if (previous !== undefined && previous.text === block.text && previous.closed === block.closed &&
+      previous.marker === block.marker && previous.ordered === block.ordered && previous.level === block.level &&
+      previous.media === media) {
+      // 新对象但内容一致（尾部被重解析）：沿用版本号，节点继续复用，避免每帧重建。
+      previous.block = block;
+      previous.assets = this.assetStamp;
+      return;
+    }
+    this.blockStamps.set(path, {
+      block: block,
+      text: block.text,
+      marker: block.marker,
+      ordered: block.ordered,
+      level: block.level,
+      closed: block.closed,
+      media: media,
+      assets: this.assetStamp,
+      version: previous === undefined ? 1 : previous.version + 1
+    });
+  }
+
+  /**
+   * 块的内嵌媒体标识：图片/脚注/行内公式 + 资源会话。
+   *
+   * 【为什么它进 key 而不只进版本号】资源会话切换后这些子块必须重新挂载，
+   * `onVisibleAreaChange` 才会重拉图片/公式；纯行内文本块不受影响，不参与重建。
+   */
+  private blockMediaIdentity(block: MdBlock): string {
     const inlineKeys: string[] = [];
     this.inlineIdentity(block, inlineKeys);
-    const assetKey = inlineKeys.length === 0 ? '' :
-      ':' + JSON.stringify([this.assetSessionId, this.assetDirectory, ...inlineKeys]);
-    return prefix + block.text + assetKey;
+    if (inlineKeys.length === 0) { return ''; }
+    return JSON.stringify([this.assetStamp, ...inlineKeys]);
   }
 
   private inlineIdentity(block: MdBlock, keys: string[]): void {
@@ -725,9 +1060,11 @@ export struct MarkdownRenderer {
     Column({ space: 6 }) {
       ForEach(notes, (note: MdBlock, row: number): void => {
         this.footnoteItem(note, this.blockPath(index, row), this.typography?.textSize ?? Fs.BODY)
-      }, (note: MdBlock, row: number): string => this.blockKey(note, row))
+      }, (note: MdBlock, row: number): string => this.blockKey(note, row, index))
     }.key('desktopMarkdownFootnotes-' + index).width('100%').alignItems(HorizontalAlign.Start)
-      .accessibilityDescription($r('app.string.desktop_markdown_footnote_section'))
+      // accessibilityDescription 只收 string（不收 Resource）：走资源管理器取一次文案。
+      .accessibilityDescription(this.getUIContext().getHostContext()?.resourceManager.getStringSync(
+        $r('app.string.desktop_markdown_footnote_section').id) ?? '')
   }
 
   @Builder
@@ -973,6 +1310,9 @@ export struct MarkdownRenderer {
       asset.preparedDrag?.clear();
     });
     this.inlineImages = undefined;
+    // 资源会话/目录变了：内嵌图片块的 key 指纹跟着变，节点重建后 onVisibleAreaChange
+    // 才会重新拉图（与原先「资源标识进 key」的时机一致）。
+    if (this.mounted) { this.syncBlockStamps(); }
   }
 
   private clearInlineImageGeometry(): void {
@@ -2757,7 +3097,7 @@ export struct MarkdownRenderer {
           child.kind === MdBlockKind.LIST_ITEM && child.ordered)
       }.width('100%').alignItems(HorizontalAlign.Start)
         .margin({ top: this.listItemGap(blocks, row) })
-    }, (child: MdBlock, row: number): string => this.blockKey(child, row))
+    }, (child: MdBlock, row: number): string => this.blockKey(child, row, containerPath))
   }
 
   private listItemGap(blocks: MdBlock[], row: number): number {
@@ -2857,11 +3197,7 @@ export struct MarkdownRenderer {
 
   /** 片段拼成纯文本（引用块按整段渲染：引用里再分行会显得碎） */
   private spansText(spans: MdSpan[]): string {
-    let out: string = '';
-    for (let i = 0; i < spans.length; i++) {
-      out += spans[i].text;
-    }
-    return out;
+    return spansTextOf(spans);
   }
 
   private blockTextOptions(index: string, spans?: MdSpan[]): TextOptions | undefined {
