@@ -117,6 +117,20 @@ function terminalImeAnchor(column: number, row: number, columns: number, rows: n
   return width > 0 && height > 0 ? { x: x, y: y, width: width, height: height } : undefined;
 }
 
+/**
+ * 一行的绘制签名：任一字形、颜色或装饰变化都让签名改变，从而只重画这一行。
+ * 只比较像素相关字段，不掺入 time / revision 之类每帧都会变的输入。
+ */
+function terminalRowSignature(cells: TerminalCellPaint[]): string {
+  let signature: string = '';
+  for (const cell of cells) {
+    signature += `${cell.column},${cell.cells},${cell.text},${cell.foreground},${cell.background},` +
+      `${cell.foregroundRgb},${cell.backgroundRgb},${cell.dim ? 1 : 0},${cell.glyph},${cell.underlineStyle},` +
+      `${cell.overline ? 1 : 0},${cell.strike ? 1 : 0},${cell.foregroundIsRgb ? 1 : 0};`;
+  }
+  return signature;
+}
+
 @Component
 export struct DesktopTerminalPane {
   host?: DesktopHostActions;
@@ -190,6 +204,9 @@ export struct DesktopTerminalPane {
   private client?: DesktopTerminalClient;
   private frame?: TerminalPaintFrame;
   private active: boolean = false;
+  /** 行级脏检查：上一帧每行的绘制签名与整屏重画的判据（见 draw()）。 */
+  private paintedRows: string[] = [];
+  private paintedState: string = '';
   private measured: boolean = false;
   private canvasWidth: number = 0;
   private canvasHeight: number = 0;
@@ -1357,6 +1374,8 @@ export struct DesktopTerminalPane {
     if (frame === undefined) {
       this.syncScrollback();
       this.setCursorPaint(undefined);
+      this.paintedRows = [];
+      this.paintedState = '';
       return;
     }
     const themeInk = dark ? '#e1e2e5' : '#202124';
@@ -1370,21 +1389,40 @@ export struct DesktopTerminalPane {
     const highlight = themeInk;
     const highlightRgb = Number.parseInt(highlight.slice(1), 16);
     const selectionTextRgb = Number.parseInt(themePaper.slice(1), 16);
-    canvas.fillStyle = paper;
-    canvas.fillRect(0, 0, this.canvasWidth, this.canvasHeight);
     canvas.textBaseline = 'top';
     const lineHeight = this.lineHeight();
     const baseFont = this.fontSpec();
     const ranges: DesktopTerminalSelectionSpan[] = this.selectionActive ? this.selection.spans(frame) : [];
     const hoveredLink = this.hoveredLink;
+    // 行级脏检查：每帧全量 fillText（120×30 ≈ 3600 cell）是端侧最贵的一步，而流式输出通常只改末几行。
+    // 选区、链接悬停、主题/尺寸/滚动基点变化会改变整屏观感，一律整屏重画。
+    const paintState: string = `${ink}|${paper}|${themeInk}|${highlight}|${lineHeight}|${this.charWidth}|` +
+      `${this.canvasWidth}x${this.canvasHeight}|${frame.selection.viewportTop}|${frame.selection.epoch}|` +
+      `${frame.rows.length}x${frame.selection.columns}`;
+    const full: boolean = this.selectionActive || this.hoveredLink !== undefined || this.paintedState !== paintState;
+    if (full) {
+      canvas.fillStyle = paper;
+      canvas.fillRect(0, 0, this.canvasWidth, this.canvasHeight);
+    }
+    const painted: string[] = [];
     let rangeIndex = 0;
-    let font = '';
-    let foreground = '';
     for (let row = 0; row < frame.rows.length; row++) {
       const y = INSET + row * lineHeight;
       if (y >= this.canvasHeight) {
         break;
       }
+      const signature: string = terminalRowSignature(frame.rows[row]);
+      painted.push(signature);
+      if (!full && this.paintedRows[row] === signature) {
+        continue;
+      }
+      if (!full) {
+        canvas.clearRect(0, y, this.canvasWidth, lineHeight);
+        canvas.fillStyle = paper;
+        canvas.fillRect(0, y, this.canvasWidth, lineHeight);
+      }
+      let font: string = '';
+      let foreground: string = '';
       const range = ranges[rangeIndex]?.row === row ? ranges[rangeIndex++] : undefined;
       const rowLink = hoveredLink?.row === row + frame.selection.viewportTop ? hoveredLink : undefined;
       if (range !== undefined) {
@@ -1437,6 +1475,8 @@ export struct DesktopTerminalPane {
         if (dimmed) { canvas.globalAlpha = 1.0; }
       }
     }
+    this.paintedRows = painted;
+    this.paintedState = paintState;
     this.updateCursorPaint(frame, ranges, ink, paper, themeInk, highlight, lineHeight);
   }
 
