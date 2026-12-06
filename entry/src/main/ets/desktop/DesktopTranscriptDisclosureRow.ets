@@ -6,6 +6,7 @@ export struct DesktopTranscriptDisclosureRow {
   @Prop disclosure: DesktopTranscriptDisclosure | undefined = undefined;
   @Prop fontSize: number = 14;
   onToggle: () => void = (): void => {};
+  @State private hovered: boolean = false;
 
   private label(): Resource {
     if (this.disclosure?.status === 'failed') { return $r('app.string.desktop_transcript_process_failed'); }
@@ -23,7 +24,9 @@ export struct DesktopTranscriptDisclosureRow {
   @Builder
   private Status() {
     Row({ space: 4 }) {
-      Text(this.label()).fontSize(this.fontSize).fontColor($r('sys.color.font_tertiary')).maxLines(1)
+      // WebUI 的 .label 行高 24，且悬停时 tertiary → secondary（TurnProcessNodeView.module.css:24-28/43-50）。
+      Text(this.label()).fontSize(this.fontSize).lineHeight(this.fontSize + 10).maxLines(1)
+        .fontColor(this.hovered ? $r('sys.color.font_secondary') : $r('sys.color.font_tertiary'))
         .textOverflow({ overflow: TextOverflow.Ellipsis })
         .key(`desktopTranscriptDisclosureLabel-${this.disclosure?.turn ?? 0}`)
       if (this.disclosure?.canToggle) {
@@ -44,6 +47,7 @@ export struct DesktopTranscriptDisclosureRow {
         }.key(`desktopTranscriptDisclosure-${this.disclosure.turn}`).width('100%')
           .height(this.fontSize + 19).padding({ bottom: 8 }).borderRadius(6)
           .accessibilityText(this.label()).accessibilitySelected(this.disclosure.open).focusOnTouch(false)
+          .onHover((value: boolean): void => { this.hovered = value; })
           .onClick(this.onToggle)
       } else {
         Row() { this.Status() }.key(`desktopTranscriptDisclosure-${this.disclosure?.turn ?? 0}`).width('100%')
