@@ -2592,6 +2592,24 @@ export struct DesktopPluginsPane {
       })
   }
 
+  /**
+   * 插件行的业务键：bundle id + 这一行真正会显示出来的标量字段。
+   * 旧写法 `JSON.stringify(row)` 每次 build 都把整行序列化一遍（含 components 数组与图标 data url），
+   * 任何一个与界面无关的字段（如新组件的 entryId）变化都会换 key，把图标解码、Toggle、
+   * 上下文菜单整棵子树重建。这里只拼接标量：显示内容变了才换 key，和原来的重建时机一致。
+   */
+  private bundleRowKey(row: DesktopPluginRow): string {
+    return row.id + (row.enabled ? ':on' : ':off') + (row.toggle ? ':toggle' : '') +
+      (row.installed ? ':installed' : '') + (row.removable ? ':removable' : '') + (row.readOnly ? ':readonly' : '') +
+      ':' + row.readOnlyReason + (row.beta ? ':beta' : '') + (row.unsupportedPlatform ? ':unsupported' : '') +
+      (row.hasError ? ':error' : '') + (row.catalogUpdate ? ':catalog' : '') +
+      ':' + row.availability + ':' + row.update + ':' + row.phase + ':' + row.version + ':' + row.installVersion +
+      ':' + row.installSpec + ':' + row.source + ':' + row.errorCode + ':' + row.errorDiagnostic + ':' + row.diagnostic +
+      ':' + (row.metadataError ?? '') + (row.errorCompatibility === undefined ? '' : ':compat') +
+      ':' + row.title + ':' + row.description + ':' + row.artwork +
+      ':' + (row.sourceFacts?.source ?? '') + ':' + (row.sourceFacts?.version ?? '')
+  }
+
   @Builder
   private BundleCard(row: DesktopPluginRow, group: 'mine' | 'extensions' | 'more') {
     Column({ space: 5 }) {
@@ -2651,7 +2669,7 @@ export struct DesktopPluginsPane {
       ForEach(group === 'more' ? this.bundleCards.more :
         group === 'extensions' ? this.bundleCards.extensions : this.bundleCards.mine, (row: DesktopPluginRow): void => {
         this.BundleCard(row, group)
-      }, (row: DesktopPluginRow): string => JSON.stringify(row))
+      }, (row: DesktopPluginRow): string => this.bundleRowKey(row))
     }.width('100%').alignItems(HorizontalAlign.Start)
       // WebUI PluginManagerPage.module.css:386-403 `.card{margin:0 -8px;padding:8px}`：卡片悬停面向外扩 8，
       // 内容（图标左缘）落在页头 x=48 上；清单卡片本身已有 padding 8（:2617），这里给列表补 -8 外边距。
@@ -3480,7 +3498,7 @@ export struct DesktopPluginsPane {
           this.BundleVersionSection(row)
           this.BundleDocument()
         }.width('100%').alignItems(HorizontalAlign.Start)
-      }, (row: DesktopPluginRow): string => JSON.stringify(row))
+      }, (row: DesktopPluginRow): string => this.bundleRowKey(row))
       ForEach(this.bundles.filter((row: DesktopPluginRow): boolean =>
         row.id === this.detailName && row.components.length > 0), (bundle: DesktopPluginRow): void => {
           this.BundleComponents(bundle.id)

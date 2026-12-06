@@ -9593,11 +9593,13 @@ struct DesktopWorkspace {
         .onAreaChange((_previous: Area, area: Area): void => {
           if (Number(area.width) > 0 && Number(area.height) > 0) { this.noteSeedConversationFrame(); }
         })
-        if (this.dockBranchVisible()) {
-          if (this.rightDock.expanded && !this.dockFullscreen()) { this.DockResizeHandle(false) }
+        // 折叠时整个右坞不再构建：以前只把整棵树挂成 Visibility.None，坞里的会话、终端、
+        // 文件树、预览照样常驻并跟着会话快照重跑。折叠本身没有过渡（visibility 不是动画属性，
+        // animateTo 只动可动画的宽高/位移），展开时按 this.rightDock 全量重建，恢复态不依赖旧节点。
+        if (this.dockBranchVisible() && this.rightDock.expanded) {
+          if (!this.dockFullscreen()) { this.DockResizeHandle(false) }
           Column() { this.RightDock() }
             .width(this.dockFullscreen() ? '100%' : this.dockWidth()).height('100%')
-            .visibility(this.rightDock.expanded ? Visibility.Visible : Visibility.None)
         }
       } else {
         this.SessionPane()
@@ -10755,9 +10757,14 @@ struct DesktopWorkspace {
           this.DockGuide(index)
         } else {
           ForEach(this.rightDock.panes[index]?.tabs ?? [], (tab: DesktopDockTab): void => {
-            Column() { this.DockBody(index, tab) }
-              .width('100%').height('100%')
-              .visibility(this.rightDock.panes[index]?.active === tab.id ? Visibility.Visible : Visibility.None)
+            // 非活动的 CHAT 标签不再挂着整棵会话面板（以前即使藏起来也照样挂在栈里）。
+            // 其余类型保留旧的 Visibility.None 常驻：终端、浏览器、文件树、预览都要留着现场，
+            // 拆掉会丢 Webview / PTY 视图和文件树状态。
+            if (tab.kind !== DesktopDockKind.CHAT || this.rightDock.panes[index]?.active === tab.id) {
+              Column() { this.DockBody(index, tab) }
+                .width('100%').height('100%')
+                .visibility(this.rightDock.panes[index]?.active === tab.id ? Visibility.Visible : Visibility.None)
+            }
           }, (tab: DesktopDockTab): string => this.sessionId + ':' + tab.id)
         }
         if (this.dockDropCue === 'split-left' || this.dockDropCue === 'split-right') {
