@@ -784,7 +784,7 @@ export struct DesktopSchedulePane {
       }.key('desktopScheduleTaskMenu-' + (getString(row, 'id') ?? '')).width(32).height(32).padding(0)
         .accessibilityText($r('app.string.desktop_schedule_task_options')).enabled(!this.busy)
         .bindMenu(this.rowActions(row), desktopMenuOptions(Placement.BottomRight))
-    }.width('100%').padding({ left: 2, right: 5 }).borderRadius(10)
+    }.width('100%').padding({ left: 2, right: 5 }).borderRadius(12)
       .backgroundColor(this.detailId() === getString(row, 'id') ? $r('app.color.workspace_selection') :
         $r('app.color.workspace_panel'))
   }

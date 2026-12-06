@@ -177,7 +177,7 @@ export struct DesktopCompactionRow {
         Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
           this.Header()
         }.key((this.canOpen() ? 'desktopCompactionOpen-' : 'desktopCompactionDetails-') + this.row.id)
-          .width('100%').height(this.bodySize + 10).padding(0).borderRadius(6).focusOnTouch(false)
+          .width('100%').height(this.bodySize + 10).padding(0).borderRadius(8).focusOnTouch(false)
           .enabled(!this.opening).accessibilityGroup(true)
           .accessibilityDescription(this.actionDescription())
           .accessibilitySelected(this.expanded)

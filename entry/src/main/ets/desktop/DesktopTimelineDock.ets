@@ -85,7 +85,7 @@ export struct DesktopTimelineDock {
             .enabled(!this.removing).focusOnTouch(false)
             .accessibilityText($r('app.string.desktop_timeline_dock_remove')).onClick((): void => { this.removeDraft(); })
         }
-      }.height(36).width('100%').borderRadius(10).border({ width: 0.5, color: $r('app.color.workspace_border') })
+      }.height(36).width('100%').borderRadius(12).border({ width: 0.5, color: $r('app.color.workspace_border') })
         .backgroundColor(controlMaterial() === undefined ? $r('app.color.workspace_panel') : Color.Transparent)
         .systemMaterial(controlMaterial())
       if (this.failed) {

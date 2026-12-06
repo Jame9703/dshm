@@ -275,7 +275,7 @@ export struct DesktopTrajectoryPane {
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
           Text(this.stamp(row)).fontSize(11).fontColor($r('sys.color.font_tertiary'))
         }.width('100%').padding({ left: 7 + Math.min(row.depth, 8) * 11, right: 7 })
-      }.key('desktopTraceRow-' + row.id).width('100%').height(33).padding(0).borderRadius(6)
+      }.key('desktopTraceRow-' + row.id).width('100%').height(33).padding(0).borderRadius(8)
         .accessibilitySelected(this.selected === row.id)
         .backgroundColor(this.selected === row.id || this.focused === row.id ?
           $r('app.color.workspace_selection') : Color.Transparent)

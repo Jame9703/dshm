@@ -100,7 +100,7 @@ struct DesktopPluginBundleComponentRow {
           onToggle: (id: string, enabled: boolean): Promise<boolean | undefined> => this.onToggle(id, enabled)
         })
       }
-    }.key('desktopPluginComponent-' + this.row.component.rowId).width('100%').padding(10).borderRadius(10)
+    }.key('desktopPluginComponent-' + this.row.component.rowId).width('100%').padding(10).borderRadius(12)
       .backgroundColor($r('app.color.workspace_panel'))
   }
 }

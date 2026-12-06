@@ -214,7 +214,7 @@ export struct DesktopTrajectoryInspector {
     if (content.length > 0) {
       this.CopyButton((): void => { copyText(content); })
       Text(content).key(key).fontSize(this.codeSize).fontFamily(this.codeFamily).copyOption(CopyOptions.LocalDevice)
-        .fontColor($r('sys.color.font_primary')).width('100%').padding(8).borderRadius(6)
+        .fontColor($r('sys.color.font_primary')).width('100%').padding(8).borderRadius(8)
         .backgroundColor($r('app.color.workspace_panel'))
     } else {
       Text($r('app.string.desktop_trace_unavailable')).fontSize(12).fontColor($r('sys.color.font_tertiary'))
@@ -227,7 +227,7 @@ export struct DesktopTrajectoryInspector {
       this.CopyButton((): void => { copyText(this.resultText()); })
       Text(this.resultText()).key('desktopTraceToolOutput').fontSize(this.codeSize).fontFamily(this.codeFamily)
         .copyOption(CopyOptions.LocalDevice).fontColor($r('sys.color.font_primary'))
-        .width('100%').padding(8).borderRadius(6).backgroundColor($r('app.color.workspace_panel'))
+        .width('100%').padding(8).borderRadius(8).backgroundColor($r('app.color.workspace_panel'))
     } else {
       Text($r('app.string.desktop_trace_unavailable')).fontSize(12).fontColor($r('sys.color.font_tertiary'))
     }
@@ -306,7 +306,7 @@ export struct DesktopTrajectoryInspector {
                 .copyOption(CopyOptions.LocalDevice).padding({ left: 6, right: 6 })
                 .backgroundColor(this.diffColor(line.kind))
             }, (_line: DiffLine, offset: number): string => String(offset))
-          }.width('100%').borderRadius(6).clip(true).backgroundColor($r('app.color.workspace_panel'))
+          }.width('100%').borderRadius(8).clip(true).backgroundColor($r('app.color.workspace_panel'))
         }, (hunk: DesktopPromptHunk, index: number): string => hunk.header + ':' + index)
       }.key('desktopTracePromptDiff-' + section.id).width('100%').alignItems(HorizontalAlign.Start)
     }, (section: DesktopPromptDiffSection): string => section.id + ':' + this.diffRevision)

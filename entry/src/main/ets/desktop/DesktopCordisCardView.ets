@@ -171,7 +171,7 @@ export struct DesktopCordisCardView {
             .fontFamily(this.codeFamily).copyOption(CopyOptions.LocalDevice).padding(6)
         }.width('100%').scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Auto).align(Alignment.Start)
       }
-    }.width('100%').padding(6).borderRadius(7).backgroundColor($r('app.color.workspace_panel'))
+    }.width('100%').padding(6).borderRadius(8).backgroundColor($r('app.color.workspace_panel'))
   }
 
   @Builder

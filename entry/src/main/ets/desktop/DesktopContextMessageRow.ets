@@ -302,7 +302,7 @@ export struct DesktopContextMessageRow {
         Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
           this.Header()
         }.key('desktopContextDisclosure-' + this.row.id).width('100%').height(this.bodySize + 10).padding(0)
-          .borderRadius(6).focusOnTouch(false).accessibilityGroup(true).accessibilitySelected(this.open)
+          .borderRadius(8).focusOnTouch(false).accessibilityGroup(true).accessibilitySelected(this.open)
           .accessibilityDescription(this.open ? $r('app.string.desktop_question_collapse') :
             $r('app.string.desktop_question_expand'))
           .backgroundColor(this.hovered || this.pressed ? $r('app.color.workspace_selection') : Color.Transparent)

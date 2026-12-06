@@ -418,7 +418,7 @@ export struct DesktopCloudSyncSettings {
         Text($r('app.string.desktop_cloud_not_ready')).fontSize(13).fontColor($r('sys.color.font_tertiary'))
       } else {
         if (this.notice !== '') {
-          Text(this.notice).key('desktopCloudNotice').fontSize(13).width('100%').padding(8).borderRadius(7)
+          Text(this.notice).key('desktopCloudNotice').fontSize(13).width('100%').padding(8).borderRadius(8)
             .fontColor(this.noticeError ? $r('sys.color.warning') : $r('sys.color.font_secondary'))
             .backgroundColor($r('app.color.workspace_panel'))
         }

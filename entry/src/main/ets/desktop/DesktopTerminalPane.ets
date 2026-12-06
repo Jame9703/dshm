@@ -443,7 +443,7 @@ export struct DesktopTerminalPane {
           Text($r('app.string.desktop_terminal_view_readonly')).fontSize(13).fontColor($r('sys.color.font_primary'))
           Button($r('app.string.desktop_terminal_take_input'), { type: ButtonType.Normal,
             buttonStyle: ButtonStyleMode.TEXTUAL })
-            .key('desktopTerminalTakeInput').height(28).padding({ left: 8, right: 8 }).borderRadius(6)
+            .key('desktopTerminalTakeInput').height(28).padding({ left: 8, right: 8 }).borderRadius(8)
             .border({ width: 1, color: $r('app.color.workspace_border') })
             .onClick((): void => { this.client?.reconnect(); })
         }
@@ -451,7 +451,7 @@ export struct DesktopTerminalPane {
           Button(this.state.issue === 'attach' ? $r('app.string.desktop_terminal_reconnect') :
             $r('app.string.desktop_terminal_chrome_retry'), { type: ButtonType.Normal,
             buttonStyle: ButtonStyleMode.TEXTUAL })
-            .key('desktopTerminalRecoveryRetry').height(28).padding({ left: 8, right: 8 }).borderRadius(6)
+            .key('desktopTerminalRecoveryRetry').height(28).padding({ left: 8, right: 8 }).borderRadius(8)
             .border({ width: 1, color: $r('app.color.workspace_border') }).enabled(!this.state.busy)
             .onClick((): void => { this.retryTerminal(); })
         }

@@ -64,7 +64,7 @@ export struct DesktopChatHistoryEdge {
             this.Label(DesktopChatHistoryStatus.START)
           }
         }
-        .height(26).padding({ left: 12, right: 12 }).borderRadius(7)
+        .height(26).padding({ left: 12, right: 12 }).borderRadius(8)
         .backgroundColor($r('app.color.workspace_panel'))
         .focusOnTouch(false)
         .enabled(desktopChatCanLoadHistory(this.status))

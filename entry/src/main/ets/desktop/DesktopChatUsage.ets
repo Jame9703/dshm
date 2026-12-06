@@ -362,7 +362,7 @@ struct DesktopChatUsagePill {
         } else {
           Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
             this.Content()
-          }.height(this.triggerHeight).padding(0).borderRadius(6).flexShrink(1).focusOnTouch(false)
+          }.height(this.triggerHeight).padding(0).borderRadius(8).flexShrink(1).focusOnTouch(false)
             .accessibilityGroup(true).accessibilityText(this.title)
             .backgroundColor(this.popupVisible || this.hovering ? $r('app.color.workspace_selection') : Color.Transparent)
             .onFocus((): void => { this.focusChanged(true); })

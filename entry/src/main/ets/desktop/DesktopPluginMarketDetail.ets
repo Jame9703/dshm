@@ -275,7 +275,7 @@ export struct DesktopPluginMarketDetail {
           .key('desktopPluginMarketDetailInstall-' + row.version)
           .enabled(!this.busy).onClick((): void => this.onInstall(row.version))
       }
-    }.key('desktopPluginMarketDetailVersion-' + row.version).width('100%').padding(10).borderRadius(10)
+    }.key('desktopPluginMarketDetailVersion-' + row.version).width('100%').padding(10).borderRadius(12)
       .backgroundColor($r('app.color.workspace_panel'))
   }
 

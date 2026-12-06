@@ -224,7 +224,7 @@ export struct DesktopAccountOnboarding {
                 Image($r('app.media.dsh_dock_check')).width(14).height(14).supportSvg2(true)
                   .fillColor(Color.White).accessibilityLevel('no')
               }
-            }.width(22).height(22).borderRadius(6).accessibilityLevel('no')
+            }.width(22).height(22).borderRadius(8).accessibilityLevel('no')
             .border({ width: 1, color: this.chosen(card.id, false) ? card.accent : $r('app.color.workspace_border') })
             .backgroundColor(this.chosen(card.id, false) ? card.accent : Color.Transparent)
           }

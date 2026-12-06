@@ -328,7 +328,7 @@ export struct DesktopWorkspacePicker {
         }
       }.width('100%')
     }.key('desktopWorkspacePickerRow-' + entry.row.id).id('desktopWorkspacePickerRow-' + entry.row.id)
-      .width('100%').height(ROW_HEIGHT).borderRadius(7)
+      .width('100%').height(ROW_HEIGHT).borderRadius(8)
       .padding({ left: 8, right: 8 }).focusOnTouch(false).enabled(!this.snapshot.disabled)
       .backgroundColor(this.keyboard && this.highlighted === index ? $r('app.color.workspace_selection') : Color.Transparent)
       .accessibilityDescription(entry.row.path).accessibilitySelected(entry.row.id === this.snapshot.selectedId)
@@ -397,7 +397,7 @@ export struct DesktopWorkspacePicker {
           .rotate({ angle: this.opened ? 180 : 0 }).accessibilityLevel('no')
       }
     }.key('desktopWorkspaceLandingPicker').id('desktopWorkspaceLandingPicker').constraintSize({ maxWidth: '80%' })
-      .height(30).padding({ left: 8, right: 8 }).borderRadius(7).focusOnTouch(false)
+      .height(30).padding({ left: 8, right: 8 }).borderRadius(8).focusOnTouch(false)
       .backgroundColor(this.opened ? $r('app.color.workspace_selection') : Color.Transparent)
       .enabled(this.canOpen()).accessibilitySelected(this.opened)
       .onClick((event: ClickEvent): void => { this.requestOpen(event.source !== SourceType.TouchScreen); })

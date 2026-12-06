@@ -53,7 +53,7 @@ export struct DesktopPlanModeChip {
           Text($r('app.string.desktop_plan_mode_label')).fontSize(13).fontWeight(FontWeight.Medium)
             .fontColor($r('sys.color.brand')).accessibilityLevel('no')
         }
-      }.key('desktopComposerPlanExit').height(28).constraintSize({ minWidth: 34 }).borderRadius(6)
+      }.key('desktopComposerPlanExit').height(28).constraintSize({ minWidth: 34 }).borderRadius(8)
         .padding({ left: 8, right: 8 }).focusOnTouch(false).enabled(!this.locked && !this.leaving)
         .backgroundColor(this.hovered && !this.locked && !this.leaving ?
           $r('app.color.desktop_plan_mode_hover') : $r('app.color.desktop_plan_mode_fill'))

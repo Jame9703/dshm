@@ -275,7 +275,7 @@ export struct DesktopVoiceSettingsPreparation {
       if (this.problem !== '') {
         Text(this.problem).fontSize(13).fontColor($r('app.color.workspace_status_error'))
       }
-    }.width('100%').alignItems(HorizontalAlign.Start).padding(12).borderRadius(10)
+    }.width('100%').alignItems(HorizontalAlign.Start).padding(12).borderRadius(12)
       .border({ width: 1, color: $r('app.color.workspace_border') })
   }
 }

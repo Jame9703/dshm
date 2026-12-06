@@ -150,7 +150,7 @@ export struct DesktopQueueDock {
   private InlineEdit(id: string) {
     TextArea({ text: this.draft }).key(this.draftKey(id)).id(this.draftKey(id)).layoutWeight(1)
       .fontSize(13).constraintSize({ minHeight: 30, maxHeight: 100 }).padding(5)
-      .backgroundColor($r('app.color.workspace_canvas')).borderRadius(6)
+      .backgroundColor($r('app.color.workspace_canvas')).borderRadius(8)
       .border({ width: 0.5, color: $r('app.color.workspace_border') })
       .accessibilityText($r('app.string.desktop_queue_edit')).enabled(!this.working).enterKeyType(EnterKeyType.NEW_LINE)
       .onChange((text: string, preview?: PreviewText): void => {
@@ -174,7 +174,7 @@ export struct DesktopQueueDock {
         .textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor($r('sys.color.font_secondary'))
       Text(desktopQueueFileSize(file.bytes)).fontSize(10).maxLines(1).fontColor($r('sys.color.font_tertiary'))
     }.height(24).constraintSize({ minWidth: 74, maxWidth: 180 }).padding({ left: 6, right: 6 })
-      .borderRadius(6).border({ width: 0.5, color: $r('app.color.workspace_border') })
+      .borderRadius(8).border({ width: 0.5, color: $r('app.color.workspace_border') })
       .backgroundColor($r('app.color.workspace_canvas')).clip(true)
       .accessibilityDescription($r('app.string.desktop_queue_file', file.name))
   }

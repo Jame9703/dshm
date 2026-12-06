@@ -2528,7 +2528,7 @@ export struct DesktopPluginsPane {
           Row({ space: 14 }) {
             Column() {
               DesktopPluginArtwork({ icon: row.artwork, packageName: row.id })
-            }.width(48).height(48).justifyContent(FlexAlign.Center).borderRadius(10)
+            }.width(48).height(48).justifyContent(FlexAlign.Center).borderRadius(12)
               .key('desktopPluginBundleArtwork-' + row.id)
               .border({ width: 0.5, color: $r('app.color.workspace_border') })
             Column({ space: 4 }) {
@@ -3311,7 +3311,7 @@ export struct DesktopPluginsPane {
       Row({ space: 12 }) {
         Column() {
           DesktopPluginArtwork({ icon: row?.artwork ?? '', packageName: this.detailName })
-        }.width(48).height(48).justifyContent(FlexAlign.Center).borderRadius(10)
+        }.width(48).height(48).justifyContent(FlexAlign.Center).borderRadius(12)
           .border({ width: 0.5, color: $r('app.color.workspace_border') }).key('desktopPluginDetailArtwork-' + this.detailName)
         if (row !== undefined) { this.BundleDetailActions(row) }
       }.key('desktopPluginDetailHead').width('100%').margin({ top: 24 })
@@ -3851,7 +3851,7 @@ export struct DesktopPluginsPane {
     }.width(this.paneWidth < MARKET_SEARCH_STACK_WIDTH ? '100%' : MARKET_SEARCH_ROW_MIN_WIDTH)
       .flexGrow(1).flexShrink(0)
       .constraintSize({ minWidth: this.paneWidth < MARKET_SEARCH_STACK_WIDTH ? 0 : MARKET_SEARCH_ROW_MIN_WIDTH })
-      .padding({ left: 6 }).backgroundColor($r('app.color.workspace_panel')).borderRadius(6)
+      .padding({ left: 6 }).backgroundColor($r('app.color.workspace_panel')).borderRadius(8)
   }
 
   @Builder
@@ -3918,7 +3918,7 @@ export struct DesktopPluginsPane {
       .key('desktopPluginDiscoverCategory-' + id)
       .accessibilitySelected(this.marketQuery.category === id)
       .backgroundColor(this.marketQuery.category === id ? $r('app.color.workspace_panel') : Color.Transparent)
-      .fontSize(13).height(32).padding({ left: 10, right: 10 }).borderRadius(10).enabled(!this.busy)
+      .fontSize(13).height(32).padding({ left: 10, right: 10 }).borderRadius(12).enabled(!this.busy)
       .onClick((): void => { this.selectMarketCategory(id); })
   }
 

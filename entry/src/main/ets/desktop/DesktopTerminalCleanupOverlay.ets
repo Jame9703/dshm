@@ -37,7 +37,7 @@ export struct DesktopTerminalCleanupOverlay {
               .fontSize(13).fontColor($r('sys.color.font_primary')).layoutWeight(1).wordBreak(WordBreak.BREAK_ALL)
             Button($r('app.string.desktop_terminal_chrome_retry'), {
               type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL
-            }).key('desktopTerminalCleanupRetry-' + failure.id).fontSize(13).borderRadius(6)
+            }).key('desktopTerminalCleanupRetry-' + failure.id).fontSize(13).borderRadius(8)
               .padding({ left: 8, right: 8, top: 4, bottom: 4 })
               .border({ width: 0.5, color: $r('app.color.workspace_border') })
               .accessibilityDescription(this.notice(failure)).enabled(this.canRetry)
