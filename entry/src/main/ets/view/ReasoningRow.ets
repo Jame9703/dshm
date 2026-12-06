@@ -42,12 +42,21 @@ export struct ReasoningRow {
   /** 标题：流式 > 有耗时 > 通用措辞（不编读数） */
   private title(): string {
     if (this.item.streaming) {
-      return '思考中…';
+      return this.res($r('app.string.desktop_reasoning_streaming'));
     }
     if (this.item.elapsedMs > 0) {
-      return `已思考 ${formatDuration(this.item.elapsedMs)}`;
+      return this.res1($r('app.string.desktop_reasoning_elapsed'), formatDuration(this.item.elapsedMs));
     }
-    return '思考过程';
+    return this.res($r('app.string.desktop_transcript_reasoning'));
+  }
+
+  /** 资源文案 → 字符串（标题是纯文本拼装，先落成当前语言文本） */
+  private res(res: Resource): string {
+    return this.getUIContext().getHostContext()?.resourceManager.getStringSync(res.id) ?? '';
+  }
+
+  private res1(res: Resource, a: string): string {
+    return this.getUIContext().getHostContext()?.resourceManager.getStringSync(res.id, a) ?? '';
   }
 
   build() {
@@ -61,7 +70,9 @@ export struct ReasoningRow {
           .fontSize(Fs.CAPTION)
           .fontColor($r('sys.color.font_tertiary'))
           .layoutWeight(1)
-        Text(this.expanded ? '收起' : '展开')
+        Text(this.expanded
+          ? $r('app.string.desktop_action_fold_collapse')
+          : $r('app.string.desktop_action_fold_expand'))
           .fontSize(Fs.CAPTION)
           .fontColor($r('sys.color.brand'))
       }

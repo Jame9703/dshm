@@ -94,7 +94,7 @@ export struct WorkspaceBrowser {
          * 现在入口在每个工作区组头（见 `workspaceGroup`），建会话时会把该工作区注册成目标 ⇒
          * "给哪个工作区加会话"从"猜"变成"看得见"。
          */
-        Text('选择工作区后，在其组头点「+ 会话」')
+        Text($r('app.string.workspace_select_hint'))
           .fontSize(Fs.CAPTION)
           .fontColor($r('sys.color.font_tertiary'))
       }
@@ -112,7 +112,7 @@ export struct WorkspaceBrowser {
 
       if (this.f.pending.length > 0) {
         Column({ space: Sp.XS }) {
-          Text(`待你决定 · ${this.f.pending.length}`)
+          Text($r('app.string.workspace_pending_decide', this.f.pending.length))
             .fontSize(Fs.CAPTION)
             .fontColor($r('sys.color.warning'))
             .width('100%')
@@ -147,7 +147,8 @@ export struct WorkspaceBrowser {
             .fontSize(Fs.CAPTION)
             .fontColor($r('sys.color.font_tertiary'))
             .layoutWeight(1)
-          Text(this.f.archiveOpen ? '收起' : '展开')
+          Text(this.f.archiveOpen
+            ? $r('app.string.workspace_collapse') : $r('app.string.workspace_expand'))
             .fontSize(Fs.CAPTION)
             .fontColor($r('sys.color.brand'))
         }
@@ -247,7 +248,7 @@ export struct WorkspaceBrowser {
             .width('100%')
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
-          Text(`${w.path} · ${w.sessionCount} 会话`)
+          Text($r('app.string.workspace_meta_count', w.path, w.sessionCount))
             .fontSize(Fs.CAPTION)
             .fontColor($r('sys.color.font_tertiary'))
             .width('100%')
@@ -256,7 +257,7 @@ export struct WorkspaceBrowser {
         }
         .layoutWeight(1)
         // E163：**在该工作区里建会话**（反馈①：入口挂在工作区上，用户看得见"给谁加"）
-        Text('+ 会话')
+        Text($r('app.string.workspace_new_session'))
           .fontSize(Fs.CAPTION)
           .fontColor($r('sys.color.brand'))
           .onClick(() => {
@@ -378,14 +379,14 @@ export struct WorkspaceBrowser {
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .layoutWeight(1)
-        Text(`${w.sessionCount} 会话`)
+        Text($r('app.string.workspace_session_total', w.sessionCount))
           .fontSize(Fs.CAPTION)
           .fontColor($r('sys.color.font_tertiary'))
       }
       .width('100%')
 
       Row({ space: Sp.M }) {
-        Text('+ 会话')
+        Text($r('app.string.workspace_new_session'))
           .fontSize(Fs.CAPTION)
           .fontColor($r('sys.color.brand'))
           .height(Sz.TOUCH_MIN)

@@ -56,7 +56,7 @@ export struct TimelineOverview {
         Text(timelineTotalLabel(this.timelineScale()))
           .fontSize(Fs.CAPTION)
           .fontColor($r('sys.color.font_secondary'))
-        Text(`${this.timelineScale().count} 格`)
+        Text($r('app.string.desktop_timeline_cells', this.timelineScale().count))
           .fontSize(Fs.CAPTION)
           .fontColor($r('sys.color.font_tertiary'))
         Blank()
@@ -120,7 +120,7 @@ export struct TimelineOverview {
         }
       } else {
         // 官方 `timeline.noTimingData` 的情形：如实说"无计时数据"，而不是画一条空条
-        Text('这一轮的条目没有计时数据，无法给出时间分布。')
+        Text($r('app.string.desktop_timeline_no_timing'))
           .fontSize(Fs.CAPTION)
           .fontColor($r('sys.color.font_tertiary'))
       }

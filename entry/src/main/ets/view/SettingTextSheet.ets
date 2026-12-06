@@ -76,14 +76,14 @@ export struct SettingTextSheet {
     if (this.item !== undefined) {
       Column() {
         Column({ space: Sp.S }) {
-            Text(`编辑「${this.label}」`)
+            Text($r('app.string.desktop_settings_struct_edit_title', this.label))
             .fontSize(Fs.BODY)
             .width('100%')
           Text(this.hints().hint)
             .fontSize(Fs.CAPTION)
             .fontColor($r('sys.color.font_tertiary'))
             .width('100%')
-          Text(`上游设置项 ${this.item.key}`)
+          Text($r('app.string.desktop_settings_struct_upstream_key', this.item.key))
             .fontSize(Fs.CAPTION)
             .fontColor($r('sys.color.font_tertiary'))
             .width('100%')
@@ -96,14 +96,14 @@ export struct SettingTextSheet {
             })
 
           Row({ space: Sp.S }) {
-            Button('取消')
+            Button($r('app.string.desktop_common_cancel'))
               .layoutWeight(1)
               .backgroundColor($r('sys.color.background_secondary'))
               .fontColor($r('sys.color.font_primary'))
               .onClick(() => {
                 this.onClose();
               })
-            Button('写入 Host')
+            Button($r('app.string.desktop_settings_struct_write_host'))
               .layoutWeight(1)
               .enabled(this.draft.length > 0 && !this.busy)
               .onClick(() => {

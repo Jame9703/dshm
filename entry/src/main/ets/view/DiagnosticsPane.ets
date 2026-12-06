@@ -35,7 +35,7 @@ export struct DiagnosticsPane {
    */
   @Prop entries: DiagEntry[] = [];
   /** 模式化标题与说明（本地核心 / 远程 Host / 未接线） */
-  @Prop modeTitle: string = '连接诊断';
+  @Prop modeTitle: string = '';
   @Prop modeHint: string = '';
   /** 是否允许展示协议旁路日志（默认关闭，D1 §7.8.3） */
   @Prop traceEnabled: boolean = false;
@@ -75,11 +75,11 @@ export struct DiagnosticsPane {
         .onClick(() => {
           this.onBack();
         })
-        Text(this.modeTitle)
+        Text(this.modeTitle.length > 0 ? this.modeTitle : this.resText($r('app.string.diagnostics_title')))
           .fontSize(Fs.TITLE_S)
           .fontWeight(FontWeight.Medium)
           .layoutWeight(1)
-        Button(this.running ? '诊断中…' : '重新诊断')
+        Button(this.running ? $r('app.string.diagnostics_running') : $r('app.string.diagnostics_rerun'))
           .buttonStyle(ButtonStyleMode.NORMAL)
           .fontSize(Fs.CAPTION)
           .enabled(!this.running)
@@ -120,13 +120,13 @@ export struct DiagnosticsPane {
         .fontSize(28)
         .fontColor([this.report.healthy ? $r('sys.color.confirm') : $r('sys.color.alert')])
       Column({ space: 2 }) {
-        Text(this.report.healthy ? '连接健康' : '连接存在问题')
+        Text(this.report.healthy ? $r('app.string.diagnostics_healthy') : $r('app.string.diagnostics_unhealthy'))
           .fontSize(Fs.BODY)
           .fontWeight(FontWeight.Medium)
           .width('100%')
         Text(this.report.generatedAt > 0
-          ? `生成于 ${formatClock(this.report.generatedAt)}`
-          : '尚未诊断')
+          ? $r('app.string.diagnostics_generated_at', formatClock(this.report.generatedAt))
+          : $r('app.string.diagnostics_not_run'))
           .fontSize(Fs.CAPTION)
           .fontColor($r('sys.color.font_tertiary'))
           .width('100%')
@@ -152,7 +152,7 @@ export struct DiagnosticsPane {
               .fontSize(Fs.SECONDARY)
               .fontWeight(FontWeight.Medium)
               .layoutWeight(1)
-            Text(entry.passed ? '通过' : '未通过')
+            Text(entry.passed ? $r('app.string.diagnostics_passed') : $r('app.string.diagnostics_failed'))
               .fontSize(Fs.CAPTION)
               .fontColor(entry.passed ? $r('sys.color.confirm') : $r('sys.color.alert'))
           }
@@ -165,7 +165,7 @@ export struct DiagnosticsPane {
 
           if (!entry.passed && entry.advice.length > 0) {
             Row({ space: Sp.XS }) {
-              Text('建议：')
+              Text($r('app.string.diagnostics_advice'))
                 .fontSize(Fs.CAPTION)
                 .fontColor($r('sys.color.brand'))
               Text(entry.advice)
@@ -186,7 +186,7 @@ export struct DiagnosticsPane {
       }, (entry: DiagEntry) => entry.name)
 
       if (this.entries.length === 0) {
-        Text(this.modeHint.length > 0 ? this.modeHint : '点「重新诊断」开始五项判定。')
+        Text(this.modeHint.length > 0 ? this.modeHint : this.resText($r('app.string.diagnostics_start_hint')))
           .fontSize(Fs.CAPTION)
           .fontColor($r('sys.color.font_tertiary'))
           .width('100%')
@@ -200,13 +200,13 @@ export struct DiagnosticsPane {
   @Builder
   compatCard() {
     Column({ space: Sp.XS }) {
-      Text('兼容面自检')
+      Text($r('app.string.diagnostics_compat_title'))
         .fontSize(Fs.CAPTION)
         .fontColor($r('sys.color.font_tertiary'))
         .width('100%')
 
       Row({ space: Sp.S }) {
-        Text('版本判定')
+        Text($r('app.string.diagnostics_version_verdict'))
           .fontSize(Fs.CAPTION)
           .fontColor($r('sys.color.font_secondary'))
           .layoutWeight(1)
@@ -231,7 +231,7 @@ export struct DiagnosticsPane {
       Divider().color($r('sys.color.comp_divider'))
 
       Row({ space: Sp.S }) {
-        Text('接口面')
+        Text($r('app.string.diagnostics_surface'))
           .fontSize(Fs.CAPTION)
           .fontColor($r('sys.color.font_secondary'))
           .layoutWeight(1)
@@ -243,7 +243,7 @@ export struct DiagnosticsPane {
       .width('100%')
 
       Row({ space: Sp.S }) {
-        Text('端点上表')
+        Text($r('app.string.diagnostics_table'))
           .fontSize(Fs.CAPTION)
           .fontColor($r('sys.color.font_secondary'))
           .layoutWeight(1)
@@ -261,15 +261,19 @@ export struct DiagnosticsPane {
 
   private verdictLabel(): string {
     if (this.report.versionVerdict === 'supported') {
-      return '受支持';
+      return this.resText($r('app.string.diagnostics_verdict_supported'));
     }
     if (this.report.versionVerdict === 'unverified') {
-      return '未验证';
+      return this.resText($r('app.string.diagnostics_verdict_unverified'));
     }
     if (this.report.versionVerdict === 'incompatible') {
-      return '不兼容';
+      return this.resText($r('app.string.diagnostics_verdict_incompatible'));
     }
-    return '未知';
+    return this.resText($r('app.string.diagnostics_verdict_unknown'));
+  }
+
+  private resText(res: Resource): string {
+    return this.getUIContext().getHostContext()?.resourceManager.getStringSync(res.id) ?? '';
   }
 
   private verdictColor(): ResourceColor {
@@ -291,10 +295,10 @@ export struct DiagnosticsPane {
     Column({ space: Sp.S }) {
       Row({ space: Sp.S }) {
         Column({ space: 2 }) {
-          Text('协议旁路日志')
+          Text($r('app.string.diagnostics_trace_title'))
             .fontSize(Fs.SECONDARY)
             .width('100%')
-          Text('只记录 RPC 方法名与耗时、WS 帧类型与大小，不含消息内容')
+          Text($r('app.string.diagnostics_trace_hint'))
             .fontSize(Fs.CAPTION)
             .fontColor($r('sys.color.font_tertiary'))
             .width('100%')
@@ -310,7 +314,7 @@ export struct DiagnosticsPane {
       if (this.traceEnabled) {
         Column({ space: 2 }) {
           if (this.traceLines.length === 0) {
-            Text('暂无记录。触发一次会话操作后再回来查看。')
+            Text($r('app.string.diagnostics_trace_empty'))
               .fontSize(Fs.CAPTION)
               .fontColor($r('sys.color.font_tertiary'))
               .width('100%')
@@ -341,14 +345,14 @@ export struct DiagnosticsPane {
   actionsCard() {
     Column({ space: Sp.S }) {
       Row({ space: Sp.S }) {
-        Button('导出日志')
+        Button($r('app.string.diagnostics_export'))
           .buttonStyle(ButtonStyleMode.NORMAL)
           .fontSize(Fs.CAPTION)
           .layoutWeight(1)
           .onClick(() => {
             this.onExportLog();
           })
-        Button('清理离线缓存')
+        Button($r('app.string.diagnostics_clear_cache'))
           .buttonStyle(ButtonStyleMode.NORMAL)
           .fontSize(Fs.CAPTION)
           .layoutWeight(1)
@@ -356,7 +360,7 @@ export struct DiagnosticsPane {
             this.onClearCache();
           })
         // 本地调试第二步：从"哪一项没过"下钻到"哪一步错了"（token→cookie→/api→WS 逐步证据）
-        Button('协议往返验证')
+        Button($r('app.string.diagnostics_roundtrip'))
           .buttonStyle(ButtonStyleMode.NORMAL)
           .fontSize(Fs.CAPTION)
           .layoutWeight(1)
@@ -366,7 +370,7 @@ export struct DiagnosticsPane {
       }
       .width('100%')
 
-      Text('导出日志已做脱敏处理：不含 token、cookie、设备密钥与消息内容（D1 §11.5 S4）。')
+      Text($r('app.string.diagnostics_export_note'))
         .fontSize(Fs.CAPTION)
         .fontColor($r('sys.color.font_tertiary'))
         .width('100%')

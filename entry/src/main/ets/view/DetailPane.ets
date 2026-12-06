@@ -59,7 +59,9 @@ export struct DetailPane {
           .padding({ left: 6, right: 6, top: 1, bottom: 1 })
           .borderRadius(Radius.XS)
           .backgroundColor($r('sys.color.background_primary'))
-        Text(this.isCollapsed(section.title) ? '展开' : '收起')
+        Text(this.isCollapsed(section.title)
+          ? $r('app.string.desktop_action_fold_expand')
+          : $r('app.string.desktop_action_fold_collapse'))
           .fontSize(Fs.CAPTION)
           .fontColor($r('sys.color.brand'))
       }

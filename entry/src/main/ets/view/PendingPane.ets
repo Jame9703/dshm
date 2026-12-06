@@ -60,7 +60,7 @@ export struct PendingPane {
           SymbolGlyph($r('sys.symbol.checkmark_circle'))
             .fontSize(40)
             .fontColor([$r('sys.color.confirm')])
-          Text('没有待处理事项')
+          Text($r('app.string.pending_empty'))
             .fontSize(Fs.BODY)
             .fontColor($r('sys.color.font_secondary'))
         }
@@ -96,7 +96,8 @@ export struct PendingPane {
           .fontColor([item.kind === PendingKind.APPROVAL
             ? $r('sys.color.warning')
             : $r('sys.color.brand')])
-        Text(item.kind === PendingKind.APPROVAL ? '需要你的批准' : '有问题需要你回答')
+        Text(item.kind === PendingKind.APPROVAL
+          ? $r('app.string.pending_approval_title') : $r('app.string.pending_question_title'))
           .fontSize(Fs.SECONDARY)
           .fontWeight(FontWeight.Medium)
           .layoutWeight(1)
@@ -145,7 +146,7 @@ export struct PendingPane {
         // 主操作按钮走原语（P1.5）：实底 + 品牌语气，禁用态也由原语统一表达
         Row() {
           NativeButton({
-            label: '提交选择',
+            label: this.resText($r('app.string.pending_submit_choice')),
             emphasis: 'solid',
             tone: 'brand',
             disabled: this.chosen.length === 0,
@@ -182,6 +183,10 @@ export struct PendingPane {
     return this.freeTextFor === item.id ? this.freeText : '';
   }
 
+  private resText(res: Resource): string {
+    return this.getUIContext().getHostContext()?.resourceManager.getStringSync(res.id) ?? '';
+  }
+
   /** 把选中的 choice id 映射成选项 label 原文（上游要 label，不要 id） */
   private labelsOf(item: PendingItem, ids: string[]): string[] {
     const out: string[] = [];
@@ -197,7 +202,7 @@ export struct PendingPane {
   @Builder
   rawBlock(item: PendingItem) {
     Column({ space: Sp.XS }) {
-      Text('▸ 查看原始请求')
+      Text($r('app.string.pending_view_raw'))
         .fontSize(Fs.CAPTION)
         .fontColor($r('sys.color.brand'))
         .onClick(() => {
@@ -278,13 +283,15 @@ export struct PendingPane {
   @Builder
   freeTextBlock(item: PendingItem) {
     Column({ space: Sp.XS }) {
-      Text(item.kind === PendingKind.APPROVAL ? '拒绝理由（可选）' : '其他（自定义回答）')
+      Text(item.kind === PendingKind.APPROVAL
+        ? $r('app.string.pending_deny_reason') : $r('app.string.pending_other_answer'))
         .fontSize(Fs.CAPTION)
         .fontColor($r('sys.color.font_tertiary'))
         .width('100%')
       TextInput({
         text: this.freeTextFor === item.id ? this.freeText : '',
-        placeholder: item.kind === PendingKind.APPROVAL ? '说明为什么拒绝…' : '输入你的回答…'
+        placeholder: item.kind === PendingKind.APPROVAL
+          ? $r('app.string.pending_deny_placeholder') : $r('app.string.pending_answer_placeholder')
       })
         .onChange((value: string) => {
           this.freeTextFor = item.id;

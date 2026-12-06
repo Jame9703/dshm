@@ -52,119 +52,17 @@ interface DesktopChatLinkPicker {
 }
 
 /**
- * 选择项的显示文案：优先用选项自带的显示名，找不到就回退到取值本身。
- *
- * 上游实测**没有**枚举显示名（`const.value` 就是取值），所以 `label` 与
- * `value` 目前相同；但契约里两者是分开的，界面按「优先 label」渲染，
- * 将来上游补上显示名时不需要改这里。
- */
-function choiceLabel(item: SettingItem): string {
-  for (let i = 0; i < item.choices.length; i++) {
-    if (item.choices[i].value === item.textValue) {
-      return item.choices[i].label;
-    }
-  }
-  return item.textValue.length > 0 ? item.textValue : '未设置';
-}
-
-/**
- * 设置项的**官方中文措辞**（E120）。
+ * 设置项的**官方措辞**（E120）。
  *
  * 【为什么需要一张表】设置项的 label / 选项值是 **Host 给的**（真机上是英文：
  * `Preference` / `Font size` / `Busy enter` / `Transcript view`，选项 `system` / `compact`），
- * 而官方 web 显示的是它自己内嵌的中文文案。用户要求"设置-通用里默认中文、措辞与官方一致"，
+ * 而官方 web 显示的是它自己内嵌的文案。用户要求"设置-通用里默认中文、措辞与官方一致"，
  * 所以这里按 `命名空间.键` 覆盖成官方译名——文案取自官方客户端包内嵌的 locale 表
  * （`dsh-client-ui-theme/lib/client.js` 的 `"appearance.title": "外观"` 等，同一批还给了
  * 选项值「浅色/深色/跟随系统」「字号大小」「语言」「对话显示/标准/紧凑」）。
  * 覆盖不到的键**保持 Host 原文**：宁可显示英文，也不自创一个官方没有的说法。
+ * 译文改走资源，跟随应用内语言。
  */
-function officialSettingLabel(ns: string, key: string): string {
-  if (ns === 'ui-chat' && key === 'performanceUsage') { return '性能与用量'; }
-  if (ns === 'ui-theme' && key === 'preference') {
-    return '外观';
-  }
-  if (ns === 'ui-theme' && key === 'fontSize') {
-    return '字号大小';
-  }
-  if (ns === 'locale' && key === 'preference') {
-    return '语言';
-  }
-  if (ns === 'ui-chat' && key === 'transcriptView') {
-    return '对话显示';
-  }
-  if (ns === 'ui-conversation' && key === 'busyEnter') {
-    return '回车键行为';
-  }
-  if (ns === 'ui-onboarding' && key === 'welcomeNoticeVersion') {
-    return '欢迎提示版本';
-  }
-  /*
-   * E155（用户反馈③）：**预设分区**此前直接显示宿主给的英文键，中文界面里很突兀。
-   * 键名取自真机截图（`agent-default-model` / `agent-loop` / `agent-presets`）。
-   */
-  if (ns === 'agent-default-model' && key === 'provider') {
-    return '提供方';
-  }
-  if (ns === 'agent-default-model' && key === 'model') {
-    return '模型';
-  }
-  if (ns === 'agent-default-model' && key === 'reasoningEffort') {
-    return '推理强度';
-  }
-  if (ns === 'agent-loop' && key === 'maxParallelToolCalls') {
-    return '最大并行工具调用数';
-  }
-  if (ns === 'agent-presets' && key === 'default') {
-    return '默认预设';
-  }
-  if (ns === 'subagent-model-selection' && key === 'enabled') {
-    return '允许子代理选模型';
-  }
-  if (ns === 'subagent-model-selection' && key === 'allowedModels') {
-    return '允许的模型';
-  }
-  return '';
-}
-
-/** 官方对**选项值**的中文措辞（取不到就返回空串，由调用方回落原值） */
-function officialSettingValue(ns: string, key: string, value: string): string {
-  if (ns === 'ui-chat' && key === 'performanceUsage') {
-    if (value === 'compact') { return '简洁'; }
-    if (value === 'detailed') { return '详细'; }
-  }
-  if (ns === 'ui-theme' && key === 'preference') {
-    if (value === 'light') {
-      return '浅色';
-    }
-    if (value === 'dark') {
-      return '深色';
-    }
-    if (value === 'system') {
-      return '跟随系统';
-    }
-  }
-  if (ns === 'ui-chat' && key === 'transcriptView') {
-    if (value === 'normal') {
-      return '标准';
-    }
-    if (value === 'compact') {
-      return '紧凑';
-    }
-  }
-  return '';
-}
-
-/** 官方对**说明文字**的中文措辞（同上，取不到返回空串） */
-function officialSettingHint(ns: string, key: string): string {
-  if (ns === 'ui-chat' && key === 'performanceUsage') { return '选择性能与用量信息展示的详细程度'; }
-  if (ns === 'ui-theme' && key === 'fontSize') {
-    return '仅影响会话内容的字号';
-  }
-  if (ns === 'ui-chat' && key === 'transcriptView') {
-    return '控制已完成轮次的过程内容';
-  }
-  return '';
-}
 
 @Component
 export struct SettingRow {
@@ -246,7 +144,7 @@ export struct SettingRow {
   private inlineChoices(): MenuElement[] {
     const parts = splitSettingKey(this.item.key);
     return this.item.choices.map((choice: SettingChoice): MenuElement => {
-      const label = (parts === undefined ? '' : officialSettingValue(parts.ns, parts.fieldPath, choice.value)) || choice.label;
+      const label = (parts === undefined ? '' : this.officialSettingValue(parts.ns, parts.fieldPath, choice.value)) || choice.label;
       return { value: (choice.value === this.item.textValue ? '✓  ' : '') + label,
         action: (): void => { this.onPickChoice(this.item.key, this.item.textValue, choice.value); } };
     });
@@ -262,7 +160,7 @@ export struct SettingRow {
 
   private linkValueLabel(): string {
     const localized: string = desktopChatLinkValueLabel(this.locale, this.item.textValue);
-    return localized.length > 0 ? localized : choiceLabel(this.item);
+    return localized.length > 0 ? localized : this.choiceLabel(this.item);
   }
 
   private linkOptionLabel(value: string): string {
@@ -625,7 +523,7 @@ export struct SettingRow {
           // 【来源标记是必需信息，不是装饰】本客户端的通知 / 离线缓存等偏好
           // 在上游根本没有对应命名空间；不标出来，用户会以为改它也会影响 Host。
           if (this.item.origin === SettingOrigin.LOCAL) {
-            Text('本机')
+            Text($r('app.string.settings_machine_local'))
               .fontSize(Fs.CAPTION)
               .fontColor($r('sys.color.font_tertiary'))
               .padding({ left: 6, right: 6, top: 1, bottom: 1 })
@@ -661,7 +559,7 @@ export struct SettingRow {
         // `applies: 'restart'` 的命名空间改完需要重启 Host 才生效。
         // 不提示就是骗用户「已经生效了」。
         if (!this.item.appliesLive) {
-          Text('需重启 Host 后生效')
+          Text($r('app.string.settings_restart_host_hint'))
             .fontSize(Fs.CAPTION)
             .fontColor($r('sys.color.warning'))
             .width('100%')
@@ -672,7 +570,7 @@ export struct SettingRow {
         //   - 本客户端还没做该形态的编辑器 → 是我们的功能缺口，不是 Host 的限制。
         // 把后者写成前者会误导用户去 Host 上找权限开关。
         if (this.item.readOnly) {
-          Text(this.item.hostWritable ? '此形态暂不支持在本客户端编辑（只读展示）' : 'Host 不接受对此项写入')
+          Text(this.readOnlyReasonText())
             .fontSize(Fs.CAPTION)
             .fontColor($r('sys.color.font_tertiary'))
             .width('100%')
@@ -733,7 +631,7 @@ export struct SettingRow {
         // 但没有任何点击处理，于是「文本/数字项可编辑」这件事**只存在于代码里**，
         // 界面上看不出可以点（UI 导出里该节点没有 clickable 标记）。
         // 一个不可点的控件等于没有这个功能。
-        Text(this.item.textValue.length > 0 ? this.item.textValue : '未设置')
+        Text(this.item.textValue.length > 0 ? this.item.textValue : this.resText($r('app.string.settings_not_set')))
           .fontSize(Fs.SECONDARY)
           .fontColor(this.item.readOnly ? $r('sys.color.font_tertiary') : $r('sys.color.brand'))
           .maxLines(1)
@@ -759,13 +657,127 @@ export struct SettingRow {
     return `${this.item.label}。${this.item.hint}`;
   }
 
+  private resText(res: Resource): string {
+    return this.getUIContext().getHostContext()?.resourceManager.getStringSync(res.id) ?? '';
+  }
+
+  private readOnlyReasonText(): string {
+    return this.item.hostWritable
+      ? this.resText($r('app.string.settings_read_only_form_unsupported'))
+      : this.resText($r('app.string.settings_host_write_rejected'));
+  }
+
+  /**
+   * 选择项的显示文案：优先用选项自带的显示名，找不到就回退到取值本身。
+   *
+   * 上游实测**没有**枚举显示名（`const.value` 就是取值），所以 `label` 与
+   * `value` 目前相同；但契约里两者是分开的，界面按「优先 label」渲染，
+   * 将来上游补上显示名时不需要改这里。
+   */
+  private choiceLabel(item: SettingItem): string {
+    for (let i = 0; i < item.choices.length; i++) {
+      if (item.choices[i].value === item.textValue) {
+        return item.choices[i].label;
+      }
+    }
+    return item.textValue.length > 0 ? item.textValue : this.resText($r('app.string.settings_not_set'));
+  }
+
+  private officialSettingLabel(ns: string, key: string): string {
+    if (ns === 'ui-chat' && key === 'performanceUsage') { return this.resText($r('app.string.settings_ui_chat_performance_usage')); }
+    if (ns === 'ui-theme' && key === 'preference') {
+      return this.resText($r('app.string.settings_ui_theme_preference'));
+    }
+    if (ns === 'ui-theme' && key === 'fontSize') {
+      return this.resText($r('app.string.settings_ui_theme_font_size'));
+    }
+    if (ns === 'locale' && key === 'preference') {
+      return this.resText($r('app.string.settings_locale_preference'));
+    }
+    if (ns === 'ui-chat' && key === 'transcriptView') {
+      return this.resText($r('app.string.settings_ui_chat_transcript_view'));
+    }
+    if (ns === 'ui-conversation' && key === 'busyEnter') {
+      return this.resText($r('app.string.settings_ui_conversation_busy_enter'));
+    }
+    if (ns === 'ui-onboarding' && key === 'welcomeNoticeVersion') {
+      return this.resText($r('app.string.settings_ui_onboarding_welcome_notice_version'));
+    }
+    /*
+     * E155（用户反馈③）：**预设分区**此前直接显示宿主给的英文键，中文界面里很突兀。
+     * 键名取自真机截图（`agent-default-model` / `agent-loop` / `agent-presets`）。
+     */
+    if (ns === 'agent-default-model' && key === 'provider') {
+      return this.resText($r('app.string.settings_agent_default_model_provider'));
+    }
+    if (ns === 'agent-default-model' && key === 'model') {
+      return this.resText($r('app.string.settings_agent_default_model_model'));
+    }
+    if (ns === 'agent-default-model' && key === 'reasoningEffort') {
+      return this.resText($r('app.string.settings_agent_default_model_reasoning_effort'));
+    }
+    if (ns === 'agent-loop' && key === 'maxParallelToolCalls') {
+      return this.resText($r('app.string.settings_agent_loop_max_parallel_tool_calls'));
+    }
+    if (ns === 'agent-presets' && key === 'default') {
+      return this.resText($r('app.string.settings_agent_presets_default'));
+    }
+    if (ns === 'subagent-model-selection' && key === 'enabled') {
+      return this.resText($r('app.string.settings_subagent_model_enabled'));
+    }
+    if (ns === 'subagent-model-selection' && key === 'allowedModels') {
+      return this.resText($r('app.string.settings_subagent_allowed_models'));
+    }
+    return '';
+  }
+
+  /** 官方对**选项值**的措辞（取不到就返回空串，由调用方回落原值） */
+  private officialSettingValue(ns: string, key: string, value: string): string {
+    if (ns === 'ui-chat' && key === 'performanceUsage') {
+      if (value === 'compact') { return this.resText($r('app.string.settings_performance_compact')); }
+      if (value === 'detailed') { return this.resText($r('app.string.settings_performance_detailed')); }
+    }
+    if (ns === 'ui-theme' && key === 'preference') {
+      if (value === 'light') {
+        return this.resText($r('app.string.settings_theme_light'));
+      }
+      if (value === 'dark') {
+        return this.resText($r('app.string.settings_theme_dark'));
+      }
+      if (value === 'system') {
+        return this.resText($r('app.string.settings_theme_system'));
+      }
+    }
+    if (ns === 'ui-chat' && key === 'transcriptView') {
+      if (value === 'normal') {
+        return this.resText($r('app.string.settings_transcript_normal'));
+      }
+      if (value === 'compact') {
+        return this.resText($r('app.string.settings_transcript_compact'));
+      }
+    }
+    return '';
+  }
+
+  /** 官方对**说明文字**的措辞（同上，取不到返回空串） */
+  private officialSettingHint(ns: string, key: string): string {
+    if (ns === 'ui-chat' && key === 'performanceUsage') { return this.resText($r('app.string.settings_performance_hint')); }
+    if (ns === 'ui-theme' && key === 'fontSize') {
+      return this.resText($r('app.string.settings_font_size_hint'));
+    }
+    if (ns === 'ui-chat' && key === 'transcriptView') {
+      return this.resText($r('app.string.settings_transcript_hint'));
+    }
+    return '';
+  }
+
   private labelOf(item: SettingItem): string {
     if (item.key === 'ui-chat.linkOpening') { return this.linkCopy().title; }
     const parts = splitSettingKey(item.key);
     if (parts === undefined) {
       return item.label;
     }
-    const official: string = officialSettingLabel(parts.ns, parts.fieldPath);
+    const official: string = this.officialSettingLabel(parts.ns, parts.fieldPath);
     return official.length > 0 ? official : item.label;
   }
 
@@ -773,7 +785,7 @@ export struct SettingRow {
     if (item.key === 'ui-chat.linkOpening') { return this.linkCopy().description; }
     const parts = splitSettingKey(item.key);
     if (parts !== undefined) {
-      const official: string = officialSettingHint(parts.ns, parts.fieldPath);
+      const official: string = this.officialSettingHint(parts.ns, parts.fieldPath);
       if (official.length > 0) {
         return `${official} · ${item.hint}`;
       }
@@ -785,15 +797,15 @@ export struct SettingRow {
     if (item.key === 'ui-chat.linkOpening') {
       const localized: string = desktopChatLinkValueLabel(this.locale, item.textValue);
       if (localized.length > 0) { return localized; }
-      return choiceLabel(item);
+      return this.choiceLabel(item);
     }
     const parts = splitSettingKey(item.key);
     if (parts !== undefined) {
-      const official: string = officialSettingValue(parts.ns, parts.fieldPath, item.textValue);
+      const official: string = this.officialSettingValue(parts.ns, parts.fieldPath, item.textValue);
       if (official.length > 0) {
         return official;
       }
     }
-    return choiceLabel(item);
+    return this.choiceLabel(item);
   }
 }

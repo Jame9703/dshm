@@ -154,19 +154,19 @@ export struct ConversationHeader {
         Blank()
         if (this.view === 'trajectory') {
           // E197：官方的"展开/收起所有"（`toolbar.expandTurns`/`collapseTurns`、`expandCalls`/`collapseCalls`）
-          Text('展开全部')
+          Text($r('app.string.conversation_expand_all'))
             .fontSize(Fs.CAPTION)
             .fontColor($r('sys.color.brand'))
             .onClick(() => {
               this.onExpandAll();
             })
-          Text('收起全部')
+          Text($r('app.string.conversation_collapse_all'))
             .fontSize(Fs.CAPTION)
             .fontColor($r('sys.color.brand'))
             .onClick(() => {
               this.onCollapseAll();
             })
-          Text(`${this.items.length} 条事件`)
+          Text($r('app.string.conversation_event_count', this.items.length))
             .fontSize(Fs.CAPTION)
             .fontColor($r('sys.color.font_tertiary'))
         }
@@ -224,7 +224,7 @@ export struct ConversationHeader {
   @Builder
   searchBar() {
     Row({ space: Sp.S }) {
-      TextInput({ text: this.searchQuery, placeholder: '在本次会话中搜索…' })
+      TextInput({ text: this.searchQuery, placeholder: $r('app.string.conversation_search_placeholder') })
         .layoutWeight(1)
         .constraintSize({ minHeight: Sz.TOUCH_MIN - 8 })
         .onChange((value: string) => {
@@ -280,7 +280,7 @@ export struct ConversationHeader {
           .fontSize(Fs.CAPTION)
           .fontColor($r('sys.color.font_tertiary'))
           .layoutWeight(1)
-        Text('展开收起全部任务在「轨迹」')
+        Text($r('app.string.conversation_jobs_hint'))
           .fontSize(Fs.CAPTION_XS)
           .fontColor($r('sys.color.font_tertiary'))
       }

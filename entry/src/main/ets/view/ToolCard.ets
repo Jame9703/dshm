@@ -68,13 +68,13 @@ export struct ToolCard {
           : ''),
       bodyTruncatedHint: this.diffTextLines().length > 0
         ? (this.diffOf() !== null && this.diffOf()!.truncated
-          ? '▸ 对照较长，已按上限截断' : '')
+          ? this.res($r('app.string.desktop_tool_diff_truncated')) : '')
         : (previewOutput(this.item.toolOutput).truncated
-          ? `▸ 查看完整输出（共 ${previewOutput(this.item.toolOutput).totalLength} 字符）`
+          ? this.resNum($r('app.string.desktop_tool_output_full'), previewOutput(this.item.toolOutput).totalLength)
           : ''),
       collapsedHint: this.diffOf() !== null
-        ? `▸ 查看改动 +${this.diffOf()!.added} −${this.diffOf()!.removed}`
-        : (this.item.toolOutput.length > 0 ? '▸ 查看结果' : ''),
+        ? this.resPair($r('app.string.desktop_tool_view_diff'), this.diffOf()!.added, this.diffOf()!.removed)
+        : (this.item.toolOutput.length > 0 ? this.res($r('app.string.desktop_tool_view_result')) : ''),
       expanded: this.expanded
         || presentTool(this.item, toolStateLabel(this.item.toolState)).defaultExpanded,
       a11y: presentTool(this.item, toolStateLabel(this.item.toolState)).a11y,
@@ -82,6 +82,20 @@ export struct ToolCard {
         this.onToggle();
       }
     })
+  }
+
+  // ── 资源文案 → 字符串（`NativeCard` 的各段只收 string）────────────────────
+
+  private res(res: Resource): string {
+    return this.getUIContext().getHostContext()?.resourceManager.getStringSync(res.id) ?? '';
+  }
+
+  private resNum(res: Resource, n: number): string {
+    return this.getUIContext().getHostContext()?.resourceManager.getStringSync(res.id, n) ?? '';
+  }
+
+  private resPair(res: Resource, a: number, b: number): string {
+    return this.getUIContext().getHostContext()?.resourceManager.getStringSync(res.id, a, b) ?? '';
   }
 
   private diffOf(): DiffPresentation | null {
@@ -107,7 +121,7 @@ export struct ToolCard {
       } else if (kind === 'removed') {
         out.push('- ' + p.lines[i].text);
       } else if (kind === 'skipped') {
-        out.push(`  ⋯ 省略 ${p.lines[i].skipped} 行未改动`);
+        out.push('  ' + this.resNum($r('app.string.desktop_tool_diff_skipped'), p.lines[i].skipped));
       } else {
         out.push('  ' + p.lines[i].text);
       }

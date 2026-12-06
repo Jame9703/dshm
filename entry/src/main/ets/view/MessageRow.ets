@@ -89,6 +89,16 @@ export struct MessageRow {
     return { hasKeyboard: this.hasKeyboard, hasPointer: this.hasPointer };
   }
 
+  private speakerLabel(): string {
+    if (this.item.speaker === Speaker.USER) { return this.resText($r('app.string.message_speaker_me')); }
+    if (this.item.speaker === Speaker.SYSTEM) { return this.resText($r('app.string.message_speaker_system')); }
+    return this.resText($r('app.string.message_speaker_assistant'));
+  }
+
+  private resText(res: Resource): string {
+    return this.getUIContext().getHostContext()?.resourceManager.getStringSync(res.id) ?? '';
+  }
+
   /** 悬停态（只有指针设备才可能有"悬停"这个概念） */
   private isHovered(): boolean {
     return hoverEnabled(this.modality()) && this.hovered;
@@ -103,8 +113,7 @@ export struct MessageRow {
     Column({ space: Sp.XS }) {
       // ── 表头：谁 · 钟点 · 时长 · 模型 ──
       Row({ space: Sp.S }) {
-        Text(this.item.speaker === Speaker.USER ? '我'
-          : (this.item.speaker === Speaker.SYSTEM ? '系统' : '助手'))
+        Text(this.speakerLabel())
           .fontSize(Fs.CAPTION)
           .fontColor($r('sys.color.font_tertiary'))
         Text(formatClock(this.item.at))

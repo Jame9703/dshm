@@ -55,18 +55,22 @@ export struct CredentialSheet {
   onClose: () => void = () => {
   };
 
+  private resText1(res: Resource, a: string): string {
+    return this.getUIContext().getHostContext()?.resourceManager.getStringSync(res.id, a) ?? '';
+  }
+
   build() {
     Column() {
       Column({ space: Sp.S }) {
-        Text(`配置 ${this.credentialRef}`)
+        Text(this.resText1($r('app.string.settings_credential_title'), this.credentialRef))
           .fontSize(Fs.BODY)
           .width('100%')
-        Text('值会写入 Host 的凭据存储；本客户端只在这一次请求里持有明文，不会保存副本。')
+        Text($r('app.string.settings_credential_hint'))
           .fontSize(Fs.CAPTION)
           .fontColor($r('sys.color.font_tertiary'))
           .width('100%')
 
-        TextInput({ placeholder: '粘贴凭据值', text: this.draft })
+        TextInput({ placeholder: $r('app.string.settings_credential_placeholder'), text: this.draft })
           .type(InputType.Password)
           .enableAutoFill(false)
           .width('100%')
@@ -78,7 +82,7 @@ export struct CredentialSheet {
           })
 
         Row({ space: Sp.S }) {
-          Button('取消')
+          Button($r('app.string.desktop_common_cancel'))
             .layoutWeight(1)
             .backgroundColor($r('sys.color.background_secondary'))
             .fontColor($r('sys.color.font_primary'))
@@ -86,7 +90,8 @@ export struct CredentialSheet {
             .onClick(() => {
               this.onClose();
             })
-          Button(this.busy ? '写入中…' : '保存到 Host')
+          Button(this.busy
+            ? $r('app.string.settings_credential_saving') : $r('app.string.settings_credential_save'))
             .layoutWeight(1)
             .enabled(this.draft.length > 0 && !this.busy)
             .onClick(() => {
@@ -96,7 +101,7 @@ export struct CredentialSheet {
         .width('100%')
 
         if (this.configured) {
-          Button('清除 Host 上的这项凭据')
+          Button($r('app.string.settings_credential_clear'))
             .width('100%')
             .enabled(!this.busy)
             .backgroundColor($r('sys.color.background_secondary'))

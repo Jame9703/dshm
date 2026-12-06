@@ -189,11 +189,12 @@ export struct PiAiProviderSheet {
   private Fields() {
     Column({ space: this.isInlineEdit() ? 14 : Sp.S }) {
       if (!this.inline) {
-          Text(this.isCreate() ? '添加自定义模型 API' : `编辑提供方「${this.draft.route}」`)
+          Text(this.isCreate()
+            ? $r('app.string.settings_provider_add_custom_api')
+            : this.resText1($r('app.string.settings_provider_edit_title'), this.draft.route))
             .fontSize(Fs.BODY)
             .width('100%')
-          Text('为 pi-ai 目录里没有的路由（中转站、自部署服务）声明端点与协议。'
-            + '这些字段没有任何东西能兜底，所以端点、协议与至少一个模型都是必填。')
+          Text($r('app.string.settings_provider_intro'))
             .fontSize(Fs.CAPTION)
             .fontColor($r('sys.color.font_tertiary'))
             .width('100%')
@@ -240,17 +241,18 @@ export struct PiAiProviderSheet {
         this.ExistingFooter()
       } else {
         Row({ space: Sp.S }) {
-          Button('取消')
+          Button($r('app.string.desktop_common_cancel'))
             .key('desktopPiAiProviderCancel').layoutWeight(1).enabled(!this.inline || (!this.busy && !this.discovering))
             .backgroundColor($r('sys.color.background_secondary')).fontColor($r('sys.color.font_primary'))
             .onClick((): void => { this.onClose(); })
-          Button(this.isCreate() ? '添加' : '保存')
+          Button(this.isCreate()
+            ? $r('app.string.settings_provider_add') : $r('app.string.settings_provider_save'))
             .key('desktopPiAiProviderSubmit').layoutWeight(1).enabled(this.canSubmit())
             .onClick((): void => { this.onSubmit(); })
         }.width('100%')
       }
       if (!this.inline && this.mode === PiAiSheetMode.EDIT) {
-        Button('删除这个提供方').width('100%').enabled(!this.busy && !this.discovering)
+        Button($r('app.string.settings_provider_delete')).width('100%').enabled(!this.busy && !this.discovering)
           .backgroundColor($r('sys.color.background_secondary')).fontColor($r('sys.color.warning'))
           .onClick((): void => { this.onDelete(); })
       }
@@ -497,6 +499,14 @@ export struct PiAiProviderSheet {
     return this.mode === PiAiSheetMode.CREATE;
   }
 
+  private resText(res: Resource): string {
+    return this.getUIContext().getHostContext()?.resourceManager.getStringSync(res.id) ?? '';
+  }
+
+  private resText1(res: Resource, a: string): string {
+    return this.getUIContext().getHostContext()?.resourceManager.getStringSync(res.id, a) ?? '';
+  }
+
   private isInlineEdit(): boolean { return this.inline && this.mode === PiAiSheetMode.EDIT; }
 
   private existingTitle(): string { return this.existingDisplayName || this.draft.displayName || this.draft.route; }
@@ -550,12 +560,12 @@ export struct PiAiProviderSheet {
         .onChange((v: string) => {
           this.onRouteChange(v);
         })
-      Text('只能用小写字母、数字与连字符，并以字母开头。它同时是设置键与凭据引用名（<ID>_API_KEY）。')
+      Text($r('app.string.settings_provider_id_hint'))
         .fontSize(Fs.CAPTION)
         .fontColor($r('sys.color.font_tertiary'))
         .width('100%')
 
-      Text('显示名（可选）')
+      Text($r('app.string.settings_provider_display_name_optional'))
         .fontSize(Fs.CAPTION)
         .fontColor($r('sys.color.font_secondary'))
         .width('100%')
@@ -573,7 +583,7 @@ export struct PiAiProviderSheet {
        * 是其它每个命名空间与已记录会话引用的名字、也是搬不走的凭据引用词干——
        * 改它等于换一个提供方，而不是编辑这一个。
        */
-      Text(`Provider ID：${this.draft.route}（创建后不可改）`)
+      Text(this.resText1($r('app.string.settings_provider_id_immutable'), this.draft.route))
         .fontSize(Fs.CAPTION)
         .fontColor($r('sys.color.font_tertiary'))
         .width('100%')
@@ -583,7 +593,9 @@ export struct PiAiProviderSheet {
   /** 端点 */
   @Builder
   baseURLField() {
-    Text(this.isInlineEdit() ? $r('app.string.desktop_model_provider_editor_endpoint') : 'API 地址（端点）')
+    Text(this.isInlineEdit()
+      ? $r('app.string.desktop_model_provider_editor_endpoint')
+      : $r('app.string.settings_provider_endpoint'))
       .fontSize(Fs.CAPTION)
       .fontColor($r('sys.color.font_secondary'))
       .width('100%')
@@ -601,13 +613,15 @@ export struct PiAiProviderSheet {
   /** API 协议（官方 `customApi`，中文文案即「API 协议」） */
   @Builder
   protocolField() {
-    Text(this.isInlineEdit() ? $r('app.string.desktop_model_provider_editor_protocol') : 'API 协议')
+    Text(this.isInlineEdit()
+      ? $r('app.string.desktop_model_provider_editor_protocol')
+      : $r('app.string.settings_provider_protocol'))
       .fontSize(Fs.CAPTION)
       .fontColor($r('sys.color.font_secondary'))
       .width('100%')
     if (this.protocols.length === 0) {
       // 读不到候选时**如实说明并禁用**，而不是给一个点了没用的下拉
-      Text('Host 没有报告可声明的协议（schema 未读到），暂时无法保存。请确认核心版本后重试。')
+      Text($r('app.string.settings_provider_no_protocol'))
         .fontSize(Fs.CAPTION)
         .fontColor($r('sys.color.warning'))
         .width('100%')
@@ -656,8 +670,9 @@ export struct PiAiProviderSheet {
   modelsField() {
     Row({ space: Sp.S }) {
       Column({ space: 4 }) {
-        Text(this.isInlineEdit() ? $r('app.string.desktop_model_provider_editor_models') :
-          `模型目录（${this.draft.models.length} 个）`).fontSize(Fs.CAPTION)
+        Text(this.isInlineEdit()
+          ? $r('app.string.desktop_model_provider_editor_models')
+          : $r('app.string.settings_provider_models_count', this.draft.models.length)).fontSize(Fs.CAPTION)
           .fontColor($r('sys.color.font_secondary'))
         if (this.catalogStandard || this.isInlineEdit()) {
           Text(this.modelsOverridden ? $r('app.string.desktop_model_catalog_customized') :
@@ -699,7 +714,7 @@ export struct PiAiProviderSheet {
         } })
     }
     if (!this.isInlineEdit()) {
-      Text('模型 id 是"这个路由提供什么"的唯一依据；显示名可不填（不填就沿用适配器默认）。')
+      Text($r('app.string.settings_provider_models_hint'))
         .fontSize(Fs.CAPTION).fontColor($r('sys.color.font_tertiary')).width('100%')
     }
     Column({ space: 12 }) {
@@ -716,7 +731,7 @@ export struct PiAiProviderSheet {
         .enabled(this.canChangeModelFields() && !this.discovering)
         .onClick((): void => { if (this.canChangeModelFields() && !this.discovering) { this.onAddModel(); } })
     } else {
-      Button('加一个模型')
+      Button($r('app.string.settings_provider_add_model'))
         .key('desktopPiAiProviderModelAdd').width('100%').enabled(this.canChangeModelFields() && !this.discovering)
         .backgroundColor($r('sys.color.background_secondary')).fontColor($r('sys.color.font_primary'))
         .onClick((): void => { this.onAddModel(); })
@@ -780,17 +795,21 @@ export struct PiAiProviderSheet {
   /** 密钥（官方 `keyInput`：只写不读） */
   @Builder
   keyField() {
-    Text(this.keyRef.length > 0 ? `API 密钥（存入 ${this.keyRef}）` : 'API 密钥')
+    Text(this.keyRef.length > 0
+      ? this.resText1($r('app.string.settings_provider_key_with_ref'), this.keyRef)
+      : this.resText($r('app.string.settings_provider_key')))
       .fontSize(Fs.CAPTION)
       .fontColor($r('sys.color.font_secondary'))
       .width('100%')
     DesktopProviderSecret({ draft: this.keyDraft, fieldKey: 'desktopPiAiProviderKey',
       fieldHeight: Sz.TOUCH_MIN, fieldFontSize: Fs.SECONDARY,
       accessibleLabel: $r('app.string.desktop_model_provider_editor_key'),
-      placeholder: this.keyPlaceholder !== '' ? this.keyPlaceholder : this.keyConfigured ? '已配置；留空表示不改动' : '粘贴密钥',
+      placeholder: this.keyPlaceholder !== '' ? this.keyPlaceholder
+        : (this.keyConfigured ? $r('app.string.settings_provider_key_configured_placeholder')
+          : $r('app.string.settings_provider_key_paste_placeholder')),
       editable: !this.locked && !this.busy, onEdit: (value: string): void => { this.onKeyChange(value); } })
     if (!this.inline) {
-      Text('已保存的密钥无法读回。留空可保留宿主上的密钥。')
+      Text($r('app.string.settings_provider_key_note'))
         .fontSize(Fs.CAPTION).fontColor($r('sys.color.font_tertiary')).width('100%')
     }
   }

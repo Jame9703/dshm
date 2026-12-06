@@ -124,7 +124,8 @@ export struct AboutPanel {
         const upLic = up['license'] as string;
         const upCopy = up['copyright'] as string;
         const upSrc = up['source'] as string;
-        this.upstreamLine = `${upName}（${upLic}，${upCopy}）\n上游源码：${upSrc}`;
+        const upMeta: string = this.resText2($r('app.string.about_upstream_meta'), upLic, upCopy);
+        this.upstreamLine = this.resText3($r('app.string.about_upstream_line'), upName, upMeta, upSrc);
       }
 
       const selfLibs = root['selfLibs'] as Object[];
@@ -172,7 +173,10 @@ export struct AboutPanel {
             continue;
           }
           seen.push(key);
-          rows.push(`${name} —— ${lic}\n    源码：${src}${note !== null && note !== undefined && note.length > 0 ? `（${note}）` : ''}`);
+          const licenseLine: string = `${name} —— ${lic}`;
+          rows.push(note !== null && note !== undefined && note.length > 0
+            ? this.resText3($r('app.string.about_copyleft_row_note'), licenseLine, src, note)
+            : this.resText2($r('app.string.about_copyleft_row'), licenseLine, src));
         }
         this.copyleftRows = rows;
       }
@@ -200,7 +204,7 @@ export struct AboutPanel {
         this.npmRows.length, this.nativeRows.length, this.runtimeRows.length);
     } catch (err) {
       const e = err as BusinessError;
-      this.loadError = `开源声明读取失败：${e.message}`;
+      this.loadError = this.resText1($r('app.string.about_load_failed'), e.message);
       hilog.error(DOMAIN, TAG, '开源声明读取失败：code=%{public}d msg=%{public}s', e.code, e.message);
     }
   }
@@ -217,7 +221,7 @@ export struct AboutPanel {
       const name = (withVersion ? item['name'] : item['project']) as string;
       const ver = withVersion ? (item['version'] as string) : (item['file'] as string);
       const lic = item['license'] as string;
-      const shownName = name !== null && name !== undefined ? name : '（未知）';
+      const shownName = name !== null && name !== undefined ? name : this.resText($r('app.string.about_unknown_name'));
       const shownVer = ver !== null && ver !== undefined && ver.length > 0 ? ` ${ver}` : '';
       rows.push(`${shownName}${shownVer} - ${lic}`);
     }
@@ -241,7 +245,7 @@ export struct AboutPanel {
         const name = item['name'] as string;
         const ver = item['version'] as string;
         const lic = item['license'] as string;
-        const shownName = name !== null && name !== undefined ? name : '（未知）';
+        const shownName = name !== null && name !== undefined ? name : this.resText($r('app.string.about_unknown_name'));
         const shownVer = ver !== null && ver !== undefined && ver.length > 0 ? ` ${ver}` : '';
         const row = `${shownName}${shownVer} - ${lic}`;
         if (shownName.startsWith('@deepseek-ai/')) {
@@ -253,6 +257,22 @@ export struct AboutPanel {
     }
     this.upstreamRows = upstream;
     this.npmRows = rest;
+  }
+
+  private resText(res: Resource): string {
+    return this.getUIContext().getHostContext()?.resourceManager.getStringSync(res.id) ?? '';
+  }
+
+  private resText1(res: Resource, a: string): string {
+    return this.getUIContext().getHostContext()?.resourceManager.getStringSync(res.id, a) ?? '';
+  }
+
+  private resText2(res: Resource, a: string, b: string): string {
+    return this.getUIContext().getHostContext()?.resourceManager.getStringSync(res.id, a, b) ?? '';
+  }
+
+  private resText3(res: Resource, a: string, b: string, c: string): string {
+    return this.getUIContext().getHostContext()?.resourceManager.getStringSync(res.id, a, b, c) ?? '';
   }
 
   @Builder
@@ -394,9 +414,7 @@ export struct AboutPanel {
                * 上游产品名（那属于上游，不是我们的品牌面）。商标归属声明
                * **照旧成立**，只是改为"相关名称与标识"来引述，法务含义不减。
                */
-              Text('上游相关名称与标识归其权利人所有；MIT 许可只授予版权权利，'
-                + '不授予商标、服务标记、标识、背书或官方隶属关系。DSHM与 DeepSeek 不存在隶属、授权、代理、'
-                + '背书或其他特定关系。')
+              Text($r('app.string.about_brand_disclaimer'))
                 .fontSize(11)  // token-exempt: 关于页紧随官方信息面板的排版密度，无对应 token（颜色无 token 体系）
                 .fontColor('#FF666666')  // token-exempt: 关于面板固定浅色（与 Web 白底统一，不跟系统深浅）
                 .width('100%')
@@ -473,16 +491,16 @@ export struct AboutPanel {
                 .width('100%')
                 .padding({ top: Sp.S })
 
-              this.SectionTitle('源码与版权信息',
-                '采用 GPL / LGPL / MPL 等需要提供源码的组件，逐一列明上游获取地址')
+              this.SectionTitle($r('app.string.about_source_section_title'),
+                $r('app.string.about_source_section_subtitle'))
               /*
                * 【必须同时保留上游版权与本地修改版权（2026-10-29 审核补）】漏掉上游那句等于
                * 抹掉 MIT 要求的版权归属（`check-brand-surface` 的「关于页保留上游版权归属」正是守这条）。
                */
-              Text('上游项目：MIT License，Copyright (c) 2026 DeepSeek')
+              Text($r('app.string.about_upstream_license'))
                 .fontSize(11)  // token-exempt: 关于页紧随官方信息面板的排版密度，无对应 token（颜色无 token 体系）
                 .width('100%')
-              Text('DSHM应用与鸿蒙适配：MIT License，Copyright (c) 2026 sol')
+              Text($r('app.string.about_app_license'))
                 .fontSize(11)  // token-exempt: 关于页紧随官方信息面板的排版密度，无对应 token（颜色无 token 体系）
                 .width('100%')
               this.PlainList(this.copyleftRows)

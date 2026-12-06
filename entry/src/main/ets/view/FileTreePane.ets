@@ -103,7 +103,7 @@ export struct FileTreePane {
         .textOverflow({ overflow: TextOverflow.Ellipsis })
 
       if (node.deliverable) {
-        Text('交付物')
+        Text($r('app.string.desktop_filetree_deliverable'))
           .fontSize(Fs.CAPTION_XS)
           .fontColor($r('sys.color.brand'))
           .padding({ left: 5, right: 5 })   // token-exempt: 徽标药丸的内边距

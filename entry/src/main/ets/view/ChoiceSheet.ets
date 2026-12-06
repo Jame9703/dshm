@@ -44,11 +44,11 @@ export struct ChoiceSheet {
 
   build() {
     Column({ space: Sp.S }) {
-      Text(`选择「${this.label}」`)
+      Text($r('app.string.desktop_choice_title', this.label))
         .fontSize(HarmonyType.SUBTITLE.size)
         .fontColor(HarmonyColor.TEXT_PRIMARY)
         .width('100%')
-      Text(`上游设置项 ${this.settingKey}`)
+      Text($r('app.string.desktop_settings_struct_upstream_key', this.settingKey))
         .fontSize(HarmonyType.LABEL.size)
         .fontColor(HarmonyColor.TEXT_TERTIARY)
         .width('100%')
@@ -62,7 +62,7 @@ export struct ChoiceSheet {
                   ? HarmonyColor.BRAND : HarmonyColor.TEXT_PRIMARY)
                 .layoutWeight(1)
               if (choice.value === this.current) {
-                Text('当前')
+                Text($r('app.string.desktop_choice_current'))
                   .fontSize(HarmonyType.LABEL.size)
                   .fontColor(HarmonyColor.BRAND)
               }
@@ -83,7 +83,7 @@ export struct ChoiceSheet {
       .align(Alignment.Top)
 
       NativeButton({
-        label: '取消',
+        label: this.res($r('app.string.desktop_common_cancel')),
         emphasis: 'tonal',
         tone: 'neutral',
         a11y: $r('app.string.a11y_choice_cancel'),
@@ -95,5 +95,10 @@ export struct ChoiceSheet {
     .width('100%')
     .height('100%')
     .padding(HarmonySpacing.CONTAINER)
+  }
+
+  /** 资源文案 → 字符串（`NativeButton` 的 label 只收 string） */
+  private res(res: Resource): string {
+    return this.getUIContext().getHostContext()?.resourceManager.getStringSync(res.id) ?? '';
   }
 }

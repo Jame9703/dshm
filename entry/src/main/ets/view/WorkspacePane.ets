@@ -43,8 +43,8 @@ export struct WorkspacePane {
    * 写死一句「在 Host 侧确认目录可读」会把前两种都误诊成第三种——
    * 用户按错误的方向去查，而真正的动作（选工作区/建会话）就在眼前。
    */
-  @Prop treeEmptyTitle: string = '该工作区暂无文件';
-  @Prop treeEmptyHint: string = '选择其他工作区，或在 Host 侧确认目录可读';
+  @Prop treeEmptyTitle: string = '';
+  @Prop treeEmptyHint: string = '';
 
   onSelectWorkspace: (id: string) => void = () => {
   };
@@ -119,7 +119,7 @@ export struct WorkspacePane {
           .onClick(() => {
             this.onBack();
           })
-          Text('文件').fontSize(Fs.TITLE_S).fontWeight(FontWeight.Medium).layoutWeight(1)
+          Text($r('app.string.action_files')).fontSize(Fs.TITLE_S).fontWeight(FontWeight.Medium).layoutWeight(1)
         }
         .width('100%')
         .height(Sz.TOUCH_MIN)
@@ -136,7 +136,7 @@ export struct WorkspacePane {
           .onClick(() => {
             this.onBack();
           })
-          Text(this.preview === undefined ? '预览' : this.preview.name)
+          Text(this.preview === undefined ? $r('app.string.desktop_files_preview') : this.preview.name)
             .fontSize(Fs.TITLE_S)
             .fontWeight(FontWeight.Medium)
             .layoutWeight(1)
@@ -160,11 +160,11 @@ export struct WorkspacePane {
   workspaceList() {
     Column() {
       Row({ space: Sp.S }) {
-        Text('工作区')
+        Text($r('app.string.tab_workspaces'))
           .fontSize(Fs.SECONDARY)
           .fontWeight(FontWeight.Medium)
           .layoutWeight(1)
-        Text('选择文件夹')
+        Text($r('app.string.action_choose_folder'))
           .fontSize(Fs.CAPTION)
           .fontColor($r('sys.color.brand'))
           // 【为什么是"选择文件夹"而不是"添加"（E100）】原来这里是个**点了没反应的**「添加」——
@@ -192,7 +192,7 @@ export struct WorkspacePane {
                   .maxLines(1)
                   .textOverflow({ overflow: TextOverflow.Ellipsis })
                 if (w.primary) {
-                  Text('主')
+                  Text($r('app.string.workspace_primary'))
                     .fontSize(Fs.CAPTION)
                     .fontColor($r('sys.color.brand'))
                     .padding({ left: 5, right: 5 })
@@ -201,7 +201,7 @@ export struct WorkspacePane {
                 }
               }
               .width('100%')
-              Text(`${w.path} · ${w.sessionCount} 会话`)
+              Text($r('app.string.workspace_meta_count', w.path, w.sessionCount))
                 .fontSize(Fs.CAPTION)
                 .fontColor($r('sys.color.font_tertiary'))
                 .maxLines(1)
@@ -224,7 +224,7 @@ export struct WorkspacePane {
 
       // 空态：说明可以做什么（D3 §4）
       if (this.workspaces.length === 0) {
-        Text('还没有工作区。添加后它会成为 agent 的工作目录。')
+        Text($r('app.string.workspace_empty'))
           .fontSize(Fs.CAPTION)
           .fontColor($r('sys.color.font_tertiary'))
           .padding(Sp.M)
@@ -243,8 +243,10 @@ export struct WorkspacePane {
       f: {
         tree: this.tree,
         selectedPath: this.selectedPath,
-        emptyTitle: this.treeEmptyTitle,
-        emptyHint: this.treeEmptyHint,
+        emptyTitle: this.treeEmptyTitle.length > 0
+          ? this.treeEmptyTitle : this.resText($r('app.string.workspace_tree_default_title')),
+        emptyHint: this.treeEmptyHint.length > 0
+          ? this.treeEmptyHint : this.resText($r('app.string.workspace_tree_default_hint')),
         onToggleDirectory: (path: string) => {
           this.onToggleDirectory(path);
         },
@@ -272,5 +274,8 @@ export struct WorkspacePane {
 
 
 
-  /** 预览对应的节点（用于"投喂"动作） */
+  /** 资源文案 → 当前语言字符串（用于需要拼进 string 的上下文） */
+  private resText(res: Resource): string {
+    return this.getUIContext().getHostContext()?.resourceManager.getStringSync(res.id) ?? '';
+  }
 }

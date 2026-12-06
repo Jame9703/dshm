@@ -44,18 +44,6 @@ function attachmentLabel(item: PendingAttachment): string {
  * 猜错会让用户以为点下"插话"才生效，而它其实已经会插话了。
  * 因此未知取值一律**原样带上**，让用户与日志都能看到真实值。
  */
-function placementLabel(placement: string): string {
-  if (placement === 'queued') {
-    return '轮次结束后发送';
-  }
-  if (placement === 'steering') {
-    return '插话（已在打断中）';
-  }
-  if (placement === 'context') {
-    return '作为上下文';
-  }
-  return placement.length > 0 ? placement : '位置未知';
-}
 
 @Component
 export struct Composer {
@@ -213,8 +201,8 @@ export struct Composer {
         .fontSize(14)
         .fontColor([$r('sys.color.warning')])
       Text(this.queuedCount > 0
-        ? `离线中：已排队 ${this.queuedCount} 条，连接恢复后按序发送`
-        : '离线中：发送的消息将在连接恢复后按序发送')
+        ? $r('app.string.composer_offline_queued', this.queuedCount)
+        : $r('app.string.composer_offline'))
         .fontSize(Fs.CAPTION)
         .fontColor($r('sys.color.warning'))
         .layoutWeight(1)
@@ -229,11 +217,11 @@ export struct Composer {
   queuePanel() {
     Column({ space: Sp.XS }) {
       Row({ space: Sp.S }) {
-        Text(`待发队列 ${this.queued.length} 条`)
+        Text($r('app.string.composer_queue_count', this.queued.length))
           .fontSize(Fs.CAPTION)
           .fontColor($r('sys.color.font_tertiary'))
           .layoutWeight(1)
-        Text('由 Host 维护')
+        Text($r('app.string.composer_queue_host'))
           .fontSize(Fs.CAPTION_XS)
           .fontColor($r('sys.color.font_tertiary'))
       }
@@ -248,23 +236,23 @@ export struct Composer {
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .width('100%')
           Row({ space: Sp.L }) {
-            Text('取回编辑')
+            Text($r('app.string.composer_pull_edit'))
               .fontSize(Fs.CAPTION_XS)
               .fontColor($r('sys.color.brand'))
               .onClick(() => {
                 this.onPullQueued(item.id, item.text);
               })
-            Text(placementLabel(item.placement))
+            Text(this.placementLabel(item.placement))
               .fontSize(Fs.CAPTION_XS)
               .fontColor($r('sys.color.font_tertiary'))
             Blank()
-            Text('插话')
+            Text($r('app.string.composer_steer'))
               .fontSize(Fs.CAPTION_XS)
               .fontColor($r('sys.color.brand'))
               .onClick(() => {
                 this.onSteerQueued(item.id);
               })
-            Text('移除')
+            Text($r('app.string.composer_remove'))
               .fontSize(Fs.CAPTION_XS)
               .fontColor($r('sys.color.alert'))
               .onClick(() => {
@@ -343,7 +331,7 @@ export struct Composer {
   toolRow() {
     Row({ space: Sp.XS }) {
       NativeChip({
-        label: '@ 引用',
+        label: this.resText($r('app.string.composer_ref_chip')),
         active: this.panel === 'ref',
         a11y: $r('app.string.a11y_composer_insert_ref'),
         onTap: () => {
@@ -353,7 +341,7 @@ export struct Composer {
       })
 
       NativeChip({
-        label: '/ 命令',
+        label: this.resText($r('app.string.composer_command_chip')),
         active: this.panel === 'cmd',
         a11y: $r('app.string.a11y_composer_run_command'),
         onTap: () => {
@@ -374,7 +362,7 @@ export struct Composer {
 
       // ── 计划模式（官方 ui-plan：输入区的一级 chip；E202 的判据）──
       NativeChip({
-        label: '计划',
+        label: this.resText($r('app.string.composer_plan_chip')),
         active: this.planOn(),
         a11y: this.planOn()
           ? $r('app.string.a11y_composer_plan')
@@ -389,7 +377,7 @@ export struct Composer {
       // 真正的切换端点尚未接线（矩阵 permission-presets 行为 PARTIAL），所以不做假入口。
       if (this.permissionLabel.length > 0) {
         NativeChip({
-          label: `权限：${this.permissionLabel}`,
+          label: this.resText1($r('app.string.composer_permission_chip'), this.permissionLabel),
           disabled: true,
           maxWidth: 160,
           a11y: $r('app.string.a11y_composer_permission', this.permissionLabel)
@@ -413,7 +401,8 @@ export struct Composer {
   @Builder
   overlayPanel() {
     Column() {
-      Text(this.panel === 'ref' ? '插入引用' : '运行命令')
+      Text(this.panel === 'ref'
+        ? $r('app.string.composer_insert_ref') : $r('app.string.composer_run_command'))
         .fontSize(Fs.CAPTION)
         .fontColor($r('sys.color.font_tertiary'))
         .width('100%')
@@ -566,6 +555,27 @@ export struct Composer {
       }
     }
     return out;
+  }
+
+  private placementLabel(placement: string): string {
+    if (placement === 'queued') {
+      return this.resText($r('app.string.composer_placement_queued'));
+    }
+    if (placement === 'steering') {
+      return this.resText($r('app.string.composer_placement_steering'));
+    }
+    if (placement === 'context') {
+      return this.resText($r('app.string.composer_placement_context'));
+    }
+    return placement.length > 0 ? placement : this.resText($r('app.string.composer_placement_unknown'));
+  }
+
+  private resText(res: Resource): string {
+    return this.getUIContext().getHostContext()?.resourceManager.getStringSync(res.id) ?? '';
+  }
+
+  private resText1(res: Resource, a: string): string {
+    return this.getUIContext().getHostContext()?.resourceManager.getStringSync(res.id, a) ?? '';
   }
 
   private modelLabel(): string {

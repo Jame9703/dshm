@@ -339,11 +339,23 @@ function testSources() {
    */
   const aboutMenuFromCode = entryWebSrc.includes("value: '版本信息'")
     && entryWebSrc.includes("value: '开源组件声明'");
-  const aboutMenuStrings = read('entry/src/main/resources/base/element/string.json');
+  /*
+   * 资源 JSON 里 name 与 value 是分行书写的，按单行文本匹配会被格式一改就打回；
+   * 这里解析成对象再按键取文案。
+   */
+  const baseStringValue = (name) => {
+    try {
+      const list = JSON.parse(read('entry/src/main/resources/base/element/string.json')).string;
+      const hit = list.find((row) => row.name === name);
+      return hit === undefined ? '' : String(hit.value);
+    } catch {
+      return '';
+    }
+  };
   const aboutMenuFromResource = entryWebSrc.includes("$r('app.string.desktop_about_version')")
     && entryWebSrc.includes("$r('app.string.desktop_about_oss')")
-    && aboutMenuStrings.includes('"desktop_about_version", "value": "版本信息"')
-    && aboutMenuStrings.includes('"desktop_about_oss", "value": "开源组件声明"');
+    && baseStringValue('desktop_about_version') === '版本信息'
+    && baseStringValue('desktop_about_oss') === '开源组件声明';
   ok(aboutMenuFromCode || aboutMenuFromResource,
     '「关于」菜单含「版本信息 / 开源组件声明」两个子项');
   /*
@@ -352,8 +364,11 @@ function testSources() {
    */
   ok(!aboutPanel.includes('TabButton') && aboutPanel.includes("this.initialTab === 'version'"),
     '关于面板两个入口各自单页（面板内不再并列页签）');
-  ok(aboutPanel.includes("Copyright (c) 2026 DeepSeek"), 'PC 关于页保留上游版权归属');
-  ok(aboutPanel.includes('不存在隶属、授权、代理'),
+  ok(aboutPanel.includes("Copyright (c) 2026 DeepSeek")
+    || baseStringValue('about_upstream_license').includes("Copyright (c) 2026 DeepSeek"),
+    'PC 关于页保留上游版权归属');
+  ok(aboutPanel.includes('不存在隶属、授权、代理')
+    || baseStringValue('about_brand_disclaimer').includes('不存在隶属、授权、代理'),
     'PC 关于页明确无隶属/授权关系');
   /*
    * 【2026-12-06 关于页双语化】署名从代码字面量搬进了资源文件（英文界面要显示英文），

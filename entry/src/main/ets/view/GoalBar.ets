@@ -20,20 +20,38 @@ import { Fs, SessionHub, Sp } from 'appstate';
 
 @Component
 export struct GoalBar {
+  /**
+   * 三种情况合成的**一行文本**：目标正文 / 中枢给的说明 / 「未读取」。
+   *
+   * 单独抽方法是为了让 build() 里只出现一个实参——嵌套三元 + 资源收窄写在 JSX
+   * 参数位置会让 ArkTS 解析器把链式 .fontSize 挂到三元分支上（实测报
+   * 「',' expected」与「Property 'fontSize' does not exist on type 'string | Resource'」）。
+   */
+  private goalLine(): ResourceStr {
+    const snap = SessionHub.shared().snapshot();
+    if (snap.goalText.length > 0) {
+      return snap.goalText;
+    }
+    if (snap.goalNote.length > 0) {
+      return snap.goalNote;
+    }
+    return $r('app.string.desktop_goal_unread');
+  }
+
+  private goalColor(): Resource {
+    return SessionHub.shared().snapshot().goalText.length > 0
+      ? $r('sys.color.font_secondary')
+      : $r('sys.color.font_tertiary');
+  }
+
   build() {
     Row({ space: Sp.S }) {
-      Text('长期目标')
+      Text($r('app.string.desktop_goal_title'))
         .fontSize(Fs.CAPTION)
         .layoutWeight(1)
-      Text(SessionHub.shared().snapshot().goalText.length > 0
-        ? SessionHub.shared().snapshot().goalText
-        : (SessionHub.shared().snapshot().goalNote.length > 0
-          ? SessionHub.shared().snapshot().goalNote
-          : '未读取'))
+      Text(this.goalLine())
         .fontSize(Fs.CAPTION)
-        .fontColor(SessionHub.shared().snapshot().goalText.length > 0
-          ? $r('sys.color.font_secondary')
-          : $r('sys.color.font_tertiary'))
+        .fontColor(this.goalColor())
         .layoutWeight(2)
         .maxLines(3)
         .textOverflow({ overflow: TextOverflow.Ellipsis })

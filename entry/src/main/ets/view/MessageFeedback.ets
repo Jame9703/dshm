@@ -56,7 +56,7 @@ export struct MessageFeedback {
 
   build() {
     Column({ space: Sp.XS }) {
-      Text('为什么？可留空')
+      Text($r('app.string.message_feedback_why'))
         .fontSize(Fs.CAPTION_XS)
         .fontColor($r('sys.color.font_tertiary'))
         .width('100%')
@@ -79,7 +79,7 @@ export struct MessageFeedback {
       }
       .width('100%')
 
-      TextInput({ text: this.note, placeholder: '补充说明（可选）' })
+      TextInput({ text: this.note, placeholder: $r('app.string.message_feedback_note_placeholder') })
         .fontSize(Fs.CAPTION)
         .height(Sz.TOUCH_MIN)
         .onChange((v: string) => {
@@ -94,13 +94,13 @@ export struct MessageFeedback {
       }
 
       Row({ space: Sp.L }) {
-        Text('提交')
+        Text($r('app.string.message_feedback_submit'))
           .fontSize(Fs.CAPTION)
           .fontColor($r('sys.color.brand'))
           .onClick(() => {
             this.onSubmit(this.category, this.note);
           })
-        Text('取消')
+        Text($r('app.string.desktop_common_cancel'))
           .fontSize(Fs.CAPTION)
           .fontColor($r('sys.color.font_tertiary'))
           .onClick(() => {
@@ -114,6 +114,6 @@ export struct MessageFeedback {
     .padding(Sp.S)
     .borderRadius(Radius.S)
     .backgroundColor($r('sys.color.background_secondary'))
-    .accessibilityText('消息反馈：选择原因后可提交，也可留空')
+    .accessibilityText($r('app.string.message_feedback_a11y'))
   }
 }

@@ -80,7 +80,7 @@ export struct MainHeaderShell {
         .layoutWeight(1)
 
       if (this.showDetailEntry) {
-        Text('详情')
+        Text($r('app.string.shell_detail'))
           .fontSize(HarmonyType.LABEL.size)
           .fontColor(HarmonyColor.BRAND)
           .padding({ left: Sp.S, right: Sp.S, top: Sp.XS, bottom: Sp.XS })

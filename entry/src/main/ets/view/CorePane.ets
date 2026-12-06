@@ -157,7 +157,7 @@ export struct CorePane {
   @Builder
   factsCard() {
     Column({ space: Sp.S }) {
-      Text('运行时')
+      Text($r('app.string.core_runtime'))
         .fontSize(Fs.SECONDARY)
         .fontWeight(FontWeight.Medium)
         .width('100%')
@@ -193,12 +193,12 @@ export struct CorePane {
   @Builder
   versionsCard() {
     Column({ space: Sp.S }) {
-      Text('核心版本')
+      Text($r('app.string.core_versions'))
         .fontSize(Fs.SECONDARY)
         .fontWeight(FontWeight.Medium)
         .width('100%')
       if (this.view.versions.length === 0) {
-        Text('还没有安装任何核心版本。核心随应用内置，首次启动会自动解包；也可以在这里导入核心包。')
+        Text($r('app.string.core_no_versions'))
           .fontSize(Fs.CAPTION)
           .fontColor($r('sys.color.font_tertiary'))
           .width('100%')
@@ -227,7 +227,8 @@ export struct CorePane {
                  * 在找到正确实现（热切换不重启 Node，或把切换做成"退出 + 重拉应用进程"）之前，
                  * 这里**不给可点的入口**，改为一行说明——点了就崩的按钮比没有按钮更糟。
                  */
-                Text(CORE_SWITCH_AVAILABLE ? '切换' : '切换暂不可用')
+                Text(CORE_SWITCH_AVAILABLE
+                  ? $r('app.string.core_switch') : $r('app.string.core_switch_unavailable'))
                   .fontSize(Fs.CAPTION)
                   .fontColor(CORE_SWITCH_AVAILABLE ? $r('sys.color.brand') : $r('sys.color.font_tertiary'))
                   .onClick(() => {
@@ -260,7 +261,7 @@ export struct CorePane {
   @Builder
   pluginsCard() {
     Column({ space: Sp.S }) {
-      Text('插件')
+      Text($r('app.string.core_plugins'))
         .fontSize(Fs.SECONDARY)
         .fontWeight(FontWeight.Medium)
         .width('100%')
@@ -268,13 +269,13 @@ export struct CorePane {
       // 而它的实现就是创建进程：`dsh/lib/plugin-Ddi42qoW.js:109` → `spawnSync("pnpm", …)`。
       // 鸿蒙不允许应用创建进程（D6 E15），所以"运行时安装/卸载插件"在端侧**永远不成立**——
       // 无论插件是纯 JS 还是含 .node。这里如实说清，并指出真正能改插件的地方在打包侧。
-      Text('插件不能在端侧运行时安装或卸载：上游安装通道 `dsh plugin add` 的实现是创建子进程执行 pnpm，而鸿蒙不允许应用创建进程（D6 E15）。下面列出的是随核心包发版提供的插件；**可以开/关**，改动在重启核心后生效。')
+      Text($r('app.string.core_plugins_explainer'))
         .fontSize(Fs.CAPTION)
         .fontColor($r('sys.color.font_tertiary'))
         .width('100%')
       // 恢复默认 + 结果提示：把"改了哪一行、要不要重启"讲清楚，不留需要用户猜的状态
       Row({ space: Sp.S }) {
-        Button('恢复默认启停')
+        Button($r('app.string.core_reset_plugins'))
           .fontSize(Fs.CAPTION)
           .height(28)
           .backgroundColor($r('sys.color.background_secondary'))
@@ -291,7 +292,7 @@ export struct CorePane {
       }
       .width('100%')
       if (this.view.plugins.length === 0) {
-        Text('未读取到插件清单。清单由核心包携带（打包时算好，端侧只读一份清单，不遍历目录）；装上带清单的核心版本后，这里会列出实际的行。')
+        Text($r('app.string.core_no_plugins'))
           .fontSize(Fs.CAPTION)
           .fontColor($r('sys.color.font_tertiary'))
           .width('100%')
@@ -304,7 +305,7 @@ export struct CorePane {
                 .fontSize(Fs.CAPTION)
                 .layoutWeight(1)
               if (p.disabled) {
-                Text('已禁用')
+                Text($r('app.string.core_plugin_disabled'))
                   .fontSize(Fs.CAPTION)
                   .fontColor($r('sys.color.font_tertiary'))
               }
