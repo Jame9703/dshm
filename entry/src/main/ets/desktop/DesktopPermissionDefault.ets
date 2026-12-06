@@ -88,7 +88,6 @@ export struct DesktopPermissionDefault {
       const unavailable = desktopWorkspaceWriteUnavailable(option.id);
       return {
         value: this.optionText(option) + (unavailable ? this.unavailableSuffix() : ''),
-        enabled: !unavailable,
         action: (): void => {
           this.menuOpen = false;
           if (this.view === view) { this.pick(option.id); }

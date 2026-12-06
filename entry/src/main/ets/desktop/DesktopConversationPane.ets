@@ -1690,7 +1690,6 @@ export struct DesktopConversationPane {
       return {
         value: (row.value === snapshot.permission ? '✓ ' : '') +
           (this.permissionLabel(row.value, row.title) || row.title) + (unavailable ? this.permissionUnavailableSuffix() : ''),
-        enabled: !unavailable,
         action: (): void => { this.chooseFooterPermission(owner, version, row.value); }
       };
     });
@@ -2006,9 +2005,7 @@ export struct DesktopConversationPane {
             token: current?.provider === row.provider && current?.modelId === row.modelId ? '✓' : '' };
         });
     }
-    // 没有沙箱后端时不在 /permission 里列出 workspace-write：选中它只会让命令与终端一起失效。
     return (this.snapshot?.permissions ?? []).filter((row: DesktopPermissionOption): boolean =>
-      !desktopWorkspaceWriteUnavailable(row.value) &&
       `${row.title} ${row.detail} ${row.value}`.toLowerCase().includes(needle))
       .map((row: DesktopPermissionOption): DesktopPaletteRow => ({ id: row.value, title: row.title, detail: row.detail,
         section: '', token: this.snapshot?.permission === row.value ? '✓' : '' }));
