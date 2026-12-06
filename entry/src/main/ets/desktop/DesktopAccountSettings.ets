@@ -170,7 +170,9 @@ export struct DesktopAccountSettings {
       }.key('desktopAccountSettingsInfo').enabled(this.infoUrl.length > 0).height(32).borderRadius(8)
         .onClick((): void => { this.followLink(this.infoUrl, false); })
     }.key('desktopAccountSettingsIdentity').width('100%').padding({ left: 16, right: 16, top: 12, bottom: 12 })
-      .borderRadius(12).border({ width: 0.5, color: $r('app.color.workspace_border') })
+      // WebUI dsh-client-ui-settings-account/src/client/AccountSection.module.css:11-17
+      // .card,.balanceCard{border-radius:var(--dsw-radius-xl)=20px}；原生无 20 令牌，按既有做法写字面量。
+      .borderRadius(20).border({ width: 0.5, color: $r('app.color.workspace_border') })
       .backgroundColor($r('app.color.workspace_panel'))
   }
 
@@ -226,17 +228,47 @@ export struct DesktopAccountSettings {
         space: { main: LengthMetrics.vp(12), cross: LengthMetrics.vp(8) } }) {
         Text($r('app.string.desktop_account_settings_more')).fontSize(13).fontColor($r('sys.color.font_tertiary'))
         Row({ space: 8 }) {
+          // WebUI AccountSection.module.css:90-105 `.linkButton{height:36;min-width:58;padding:0 14px;
+          // border:0.5px border-l3;border-radius:md(12);font-size:14;line-height:22}`，正文颜色 label-primary；
+          // AccountSection.tsx:209-212 里 Usage 是 outline（无主填充），TopUp 叠加 `.primary`（填充 + 500 字重）。
           Button($r('app.string.desktop_account_settings_usage'), { buttonStyle: ButtonStyleMode.NORMAL })
-            .key('desktopAccountSettingsUsage').height(36).borderRadius(8)
+            .key('desktopAccountSettingsUsage').height(36).fontSize(14)
+            .constraintSize({ minWidth: 58 }).padding({ left: 14, right: 14 }).borderRadius(12)
+            .backgroundColor(Color.Transparent).border({ width: 0.5, color: $r('app.color.workspace_border') })
+            .fontColor($r('sys.color.font_primary'))
             .enabled(this.usageUrl.length > 0).onClick((): void => { this.followLink(this.usageUrl, false); })
           Button($r('app.string.desktop_account_settings_top_up'), { buttonStyle: ButtonStyleMode.EMPHASIZED })
-            .key('desktopAccountSettingsTopUp').height(36).borderRadius(8)
+            .key('desktopAccountSettingsTopUp').height(36).fontSize(14).fontWeight(500)
+            .constraintSize({ minWidth: 58 }).padding({ left: 14, right: 14 }).borderRadius(12)
             .enabled(this.topUpUrl.length > 0).onClick((): void => { this.followLink(this.topUpUrl, true); })
         }
       }.width('100%').constraintSize({ minHeight: 40 })
     }.width('100%').padding({ left: 16, right: 16, top: 12, bottom: 12 })
-      .borderRadius(12).border({ width: 0.5, color: $r('app.color.workspace_border') })
+      // 同上 AccountSection.module.css:11-17 `.balanceCard{border-radius:xl(20)}`。
+      .borderRadius(20).border({ width: 0.5, color: $r('app.color.workspace_border') })
       .backgroundColor($r('app.color.workspace_panel'))
+  }
+
+  @Builder
+  private SignedOut() {
+    // WebUI AccountSection.tsx:141-154 + AccountSection.module.css:168-196：
+    // `.signedOutContent{min-height:60;padding:12px 0;gap:20;居中}`、`.signedOutCopy{gap:4;居中}`、
+    // `.signedOutTitle{14/22}`、`.signedOutDescription{12/18;label-tertiary}`。
+    // `.signInButton{min-width:72}`（主按钮）需要宿主登录动作：本组件无 sign-in 通道
+    // （登录弹窗 DesktopAccountPane 由 DesktopWorkspace 打开），故此处只补文案空态，不画空转按钮。
+    Column({ space: 20 }) {
+      Column({ space: 4 }) {
+        Text($r('app.string.desktop_account_settings_signed_out_title')).key('desktopAccountSettingsSignedOutTitle')
+          .fontSize(14).lineHeight(22).fontColor($r('sys.color.font_primary'))
+          .width('100%').textAlign(TextAlign.Center)
+        Text($r('app.string.desktop_account_settings_signed_out_description'))
+          .key('desktopAccountSettingsSignedOutDescription')
+          .fontSize(12).lineHeight(18).fontColor($r('sys.color.font_tertiary'))
+          .width('100%').textAlign(TextAlign.Center)
+      }.width('100%').alignItems(HorizontalAlign.Center)
+    }.key('desktopAccountSettingsSignedOut').width('100%').constraintSize({ minHeight: 60 })
+      .padding({ top: 12, bottom: 12 }).justifyContent(FlexAlign.Center)
+      .alignItems(HorizontalAlign.Center)
   }
 
   build() {
@@ -248,6 +280,8 @@ export struct DesktopAccountSettings {
           Text($r('app.string.desktop_account_settings_open_failed')).key('desktopAccountSettingsLinkError')
             .fontSize(13).fontColor($r('sys.color.warning'))
         }
+      } else {
+        this.SignedOut()
       }
     }.key('desktopAccountSettings').width('100%').padding({ top: 8, bottom: 8 }).alignItems(HorizontalAlign.Start)
   }

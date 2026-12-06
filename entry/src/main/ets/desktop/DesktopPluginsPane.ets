@@ -2636,6 +2636,10 @@ export struct DesktopPluginsPane {
         this.BundleCard(row, group)
       }, (row: DesktopPluginRow): string => JSON.stringify(row))
     }.width('100%').alignItems(HorizontalAlign.Start)
+      // WebUI PluginManagerPage.module.css:386-403 `.card{margin:0 -8px;padding:8px}`：卡片悬停面向外扩 8，
+      // 内容（图标左缘）落在页头 x=48 上；清单卡片本身已有 padding 8（:2617），这里给列表补 -8 外边距。
+      // 只补左侧：右缘保持原位置，不把开关推到内容区边缘。
+      .margin({ left: -8 })
   }
 
   @Builder
@@ -2808,10 +2812,14 @@ export struct DesktopPluginsPane {
       if (!this.versionListed) {
         this.VersionFailure(row)
       } else if (this.versions.length > 0) {
+        // WebUI dsh-client-ui-plugin-manager/src/client/PluginManagerPage.module.css:1878-1885
+        // `.versionPanel{border:0.5px settings-card-stroke;border-radius:xl(20);background:settings-card-fill;
+        // overflow:hidden}`：原生 r12 → 20，并补卡片填充 workspace_panel。
         Column() {
           this.VersionSummary()
           if (this.versionExpanded) { this.VersionRows(row) }
-        }.width('100%').borderRadius(12).border({ width: 0.5, color: $r('app.color.workspace_border') }).clip(true)
+        }.width('100%').borderRadius(20).border({ width: 0.5, color: $r('app.color.workspace_border') })
+          .backgroundColor($r('app.color.workspace_panel')).clip(true)
       } else {
         this.VersionRows(row)
       }
@@ -2841,6 +2849,7 @@ export struct DesktopPluginsPane {
 
   @Builder
   private VersionFailure(row: DesktopPluginRow) {
+    // 与版本面板同一容器造型（PluginManagerPage.module.css:1878-1885 .versionPanel：r20 + settings-card-fill）。
     Column() {
       Row({ space: 12 }) {
         Stack() {
@@ -2890,7 +2899,8 @@ export struct DesktopPluginsPane {
           }.width('100%').alignItems(HorizontalAlign.Start).padding({ left: 16, right: 16, top: 8, bottom: 8 })
         }, (_attempt: DesktopPluginRegistryAttempt, index: number): string => String(index))
       }
-    }.width('100%').borderRadius(12).border({ width: 0.5, color: $r('app.color.workspace_border') }).clip(true)
+    }.width('100%').borderRadius(20).border({ width: 0.5, color: $r('app.color.workspace_border') })
+      .backgroundColor($r('app.color.workspace_panel')).clip(true)
   }
 
   @Builder
@@ -2936,8 +2946,10 @@ export struct DesktopPluginsPane {
       if (!desktopPluginTextEmpty(this.versionStatus) && this.versions.length === 0) {
         Text(this.versionStatus).fontSize(13).fontColor($r('sys.color.font_secondary'))
       }
-      ForEach(this.visibleVersions(), (version: DesktopPluginVersionEntry): void => {
-        Row({ space: 8 }) {
+      ForEach(this.visibleVersions(), (version: DesktopPluginVersionEntry, index: number): void => {
+        // WebUI PluginManagerPage.module.css:2003-2011 `.versionRow{padding:12px 0;gap:16px;min-height:28px;
+        // border-bottom:0.5px border-l2}`，:2013-2015 `.versionRow:last-child{border-bottom:0}`。
+        Row({ space: 16 }) {
           Column({ space: 4 }) {
             Text(version.version).key('desktopPluginListedVersion-' + version.version).fontSize(14)
             if (!version.installable) {
@@ -2959,10 +2971,14 @@ export struct DesktopPluginsPane {
               .enabled(!row.readOnly && !this.busy && !this.installer.busy() && this.maintenance.phase !== 'running')
               .onClick((): void => { this.offerRegistryUpdate(row, version.version); })
           }
-        }.width('100%').padding(8)
+        }.width('100%').padding({ top: 12, bottom: 12 })
+          .border({ width: { bottom: index < this.visibleVersions().length - 1 ? 0.5 : 0 },
+            color: $r('app.color.workspace_border') })
       }, (version: DesktopPluginVersionEntry): string => version.version)
       if (this.versionListed) {
-        Row({ space: 8 }) {
+        // 已安装版本行与上面的版本行同属 `.versionRow` 族（PluginManagerPage.module.css:2003-2011：
+        // padding 12px 0 / gap 16）；它排在列表末位，不再补分隔线。
+        Row({ space: 16 }) {
           Text(this.versionInstalled).key('desktopPluginInstalledVersion').fontSize(14)
           // 状态标签按 WebUI 的 .statusTag 定形（PluginManagerPage.module.css:339：
           // height 18 / padding 0 7 / font-size 10），圆角取通用 Tag 的药丸 999；
@@ -2970,7 +2986,7 @@ export struct DesktopPluginsPane {
           Text($r('app.string.desktop_plugin_versions_installed_tag')).fontSize(10).lineHeight(18)
             .fontColor($r('sys.color.font_secondary')).backgroundColor($r('app.color.workspace_canvas'))
             .height(18).padding({ left: 7, right: 7 }).borderRadius(999)
-        }.width('100%').padding(8)
+        }.width('100%').padding({ top: 12, bottom: 12 })
       }
       if (this.versionOmitted > 0) {
         Text($r('app.string.desktop_plugin_updates_omitted', String(this.versionOmitted)))
@@ -4172,9 +4188,16 @@ export struct DesktopPluginsPane {
         .fontColor($r('sys.color.font_secondary'))
     }
     ForEach(this.market, (entry: Object) => {
-      Row({ space: 8 }) {
-        DesktopPluginArtwork({ icon: desktopPluginIcon(getString(entry, 'icon') ?? ''),
-          packageName: getString(entry, 'name') ?? '' })
+      // WebUI DiscoverSection.module.css:112-126 `.card{gap:14px;margin:0 -8px;padding:8px;
+      // border-radius:xl(20)}`（底色只在 :122-126 `:hover` 给）；:128-138 `.icon{48×48;
+      // border:0.5px border-l3;border-radius:lg(16)}`。
+      // 本仓暂无行悬停基建，常驻底色暂留（与 WebUI 默认态有差异，已登记）。
+      Row({ space: 14 }) {
+        Column() {
+          DesktopPluginArtwork({ icon: desktopPluginIcon(getString(entry, 'icon') ?? ''),
+            packageName: getString(entry, 'name') ?? '' })
+        }.width(48).height(48).justifyContent(FlexAlign.Center).borderRadius(16)
+          .border({ width: 0.5, color: $r('app.color.workspace_border') })
         Column({ space: 4 }) {
           Flex({ wrap: FlexWrap.Wrap }) {
             Button(desktopLocalizedText(entry, 'title', this.marketLocale()) || getString(entry, 'name') || '',
@@ -4203,7 +4226,11 @@ export struct DesktopPluginsPane {
           this.MarketVersionButton(getString(entry, 'name') ?? '', this.source, this.host)
         }
       }
-      .width('100%').padding(10).borderRadius(12).backgroundColor($r('app.color.workspace_panel'))
+      .width('100%').padding(8).borderRadius(20)
+        // 同 DiscoverSection.module.css:112 `.card{margin:0 -8px}`：只补左侧，让图标框左缘对齐页头 x=48，
+        // 右侧不外扩以免被 Scroll 的水平裁剪切到圆角。
+        .margin({ left: -8 })
+        .backgroundColor($r('app.color.workspace_panel'))
     }, (entry: Object): string => this.marketCardKey(entry))
     if (this.nextOffset >= 0 && this.marketMatched) {
       Button($r('app.string.desktop_plugin_discover_more'), { buttonStyle: ButtonStyleMode.TEXTUAL })

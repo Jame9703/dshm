@@ -4329,6 +4329,14 @@
       "value": "充值"
     },
     {
+      "name": "desktop_account_settings_signed_out_title",
+      "value": "当前未登录 DSHM 账号"
+    },
+    {
+      "name": "desktop_account_settings_signed_out_description",
+      "value": "登录 DSHM 账号获取专属 API Key"
+    },
+    {
       "name": "desktop_account_quota_title",
       "value": "当前无可用余额"
     },
