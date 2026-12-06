@@ -1,5 +1,5 @@
 import { dialogMaterial } from 'platform';
-import { getArray, getNumber, getRecord, getString } from 'connection';
+import { getArray, getBoolean, getNumber, getRecord, getString } from 'connection';
 import type { RpcResult } from 'connection';
 import { DesktopHostActions, desktopHostProblem } from './DesktopHostActions';
 import { desktopMenuOptions } from './DesktopMenuOptions';
@@ -51,9 +51,22 @@ const WEEKDAYS: Resource[] = [
   $r('app.string.desktop_schedule_weekday_7')
 ];
 
+// WebUI 的 next run / delivered occurrence 都走 formatScheduleNextRun：月 + 日 + 两位时:分，
+// 不带秒，跨年时才补年份（schedule-format.ts:357-369、:413-425）。toLocaleString() 默认带秒，
+// 会把「12月8日 09:00」写成「2026/12/8 09:00:00」，这里按同一字段集重排。
 function formatTime(iso: string): string {
   const value = Date.parse(iso);
-  return Number.isNaN(value) ? iso : new Date(value).toLocaleString();
+  if (Number.isNaN(value)) {
+    return iso;
+  }
+  const at = new Date(value);
+  return at.getFullYear() === new Date().getFullYear() ?
+    at.toLocaleString(undefined, {
+      month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false
+    }) :
+    at.toLocaleString(undefined, {
+      year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false
+    });
 }
 
 @Component
@@ -308,6 +321,51 @@ export struct DesktopSchedulePane {
 
   private detailId(): string { return this.historyId || this.editId; }
 
+  /** 当前详情对应的目录行；新建草稿还没有目录行，返回 undefined。 */
+  private detailRow(): Object | undefined {
+    const id = this.detailId();
+    return id.length > 0 ? this.taskById(id) : undefined;
+  }
+
+  /** WebUI 的两栏：详情 flex 0 0 47%，列表吃剩下的 53%，≤760 只留详情（CSS:505、:1403-1413）。 */
+  private splitPane(): boolean { return this.hasDetail() && this.paneWidth >= 760; }
+
+  private executionActive(row?: Object): boolean {
+    return getBoolean(row, 'executionActive') === true;
+  }
+
+  /**
+   * WebUI TaskDetail.tsx:247-260 的运行门控：执行中、最小运行间隔未满、有未保存修改、
+   * 目录未就绪时「立即执行」不可用；本轮只做禁用，未满间隔的说明文案需要新资源键。
+   */
+  private runHeld(row?: Object): boolean {
+    if (row === undefined || this.busy || !this.catalogReady || this.hasDraftChanges() || this.executionActive(row)) {
+      return true;
+    }
+    const end = Date.parse(getString(row, 'deliveryFloorEndsAt') ?? '');
+    return Number.isFinite(end) && end > Date.now();
+  }
+
+  private detailToggleEnabled(row?: Object): boolean {
+    return row !== undefined && !this.busy && !this.hasDraftChanges() && !this.executionActive(row) &&
+      getString(row, 'status') !== 'ended' && this.catalogReady;
+  }
+
+  private storedTitle(): string {
+    return getString(this.detailRow(), 'title') ?? this.title;
+  }
+
+  /**
+   * 详情头部：active 行给下次运行的绝对时间，其余状态改显状态词
+   * （TaskDetail.tsx:365-369）；「下次运行」前缀与相对时间是资源键，本轮未落。
+   */
+  private headLine(): ResourceStr {
+    const row = this.detailRow();
+    if (row === undefined) { return ''; }
+    const status = getString(row, 'status') ?? '';
+    return status === 'active' ? formatTime(desktopScheduleNextTime(row)) : this.statusLabel(status);
+  }
+
   private closeDetail(): void {
     this.editing = false;
     this.historyId = '';
@@ -462,8 +520,16 @@ export struct DesktopSchedulePane {
     const result = this.editId.length === 0 ? await this.invoke('schedule/create', patch) :
       await this.invoke('schedule/edit', request);
     if (result !== undefined) {
+      const created = this.editId.length === 0;
       const savedId = this.editId || getString(result.value, 'id') || getString(getRecord(result.value, 'task'), 'id') || '';
       this.closeDetail();
+      // 新建成功后回到「全部」并清空搜索，否则在「已结束」筛选或带搜索串时新任务不可见
+      // （TaskManagerPage.tsx:346 的 onCreated）。
+      if (created) {
+        this.search = '';
+        this.filter = 'all';
+        this.refilter();
+      }
       if (await this.refresh() && this.active && savedId) {
         const row = this.taskById(savedId);
         if (row !== undefined) { this.chooseEditor(row); }
@@ -565,7 +631,7 @@ export struct DesktopSchedulePane {
 
   private async history(append: boolean): Promise<void> {
     const id = this.historyId;
-    const query: Record<string, Object> = { 'id': id, 'limit': 25 };
+    const query: Record<string, Object> = { 'id': id, 'limit': 20 };
     if (append) {
       query['before'] = this.nextBefore;
     }
@@ -613,12 +679,20 @@ export struct DesktopSchedulePane {
         .width('100%').fontSize(18).lineHeight(26).fontWeight(600)
       Text(row === undefined ? $r('app.string.desktop_schedule_clear_message', this.endedCount()) :
         (getString(row, 'title') ?? '')).width('100%').fontSize(14)
+      // WebUI 的删除确认在标题/说明之外再放一段指令节选，3 行截断（TaskDetail.tsx:439、CSS:1363-1385）。
+      if (row !== undefined) {
+        Text(getString(row, 'prompt') ?? '').width('100%').fontSize(13).lineHeight(22).maxLines(3)
+          .textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor($r('sys.color.font_secondary'))
+      }
       Row({ space: 10 }) {
         Button($r('app.string.desktop_schedule_cancel'), { buttonStyle: ButtonStyleMode.TEXTUAL })
           .key('desktopScheduleDeleteCancel').onClick((): void => { this.closeConfirm(); })
-        Button(row === undefined ? $r('app.string.desktop_schedule_clear_action') : $r('app.string.desktop_schedule_delete_action'))
-          .key('desktopScheduleDeleteConfirm').fontColor(Color.White)
-          .backgroundColor($r('app.color.workspace_status_error')).onClick((): void => {
+        // WebUI Modal 的破坏性动作是 outline 描边红字，不是实底红（CSS:1360-1366）。
+        Button(row === undefined ? $r('app.string.desktop_schedule_clear_action') : $r('app.string.desktop_schedule_delete_action'),
+          { buttonStyle: ButtonStyleMode.NORMAL })
+          .key('desktopScheduleDeleteConfirm').backgroundColor(Color.Transparent)
+          .fontColor($r('app.color.workspace_status_error'))
+          .border({ width: 0.5, color: $r('app.color.workspace_status_error'), radius: 12 }).onClick((): void => {
             this.closeConfirm();
             this.deleteConfirmed(row);
           })
@@ -669,6 +743,56 @@ export struct DesktopSchedulePane {
     return actions;
   }
 
+  // WebUI TaskDetail.tsx:336-354：详情头部右侧的「⋯」只有「立即执行」与「删除任务」两条，
+  // 运行受最小运行间隔/执行中/未保存修改/目录就绪约束。
+  private detailActions(row?: Object): DesktopMenuEntry[] {
+    return [
+      { value: $r('app.string.desktop_schedule_action_run'), icon: $r('app.media.dsh_dock_play'),
+        enabled: !this.runHeld(row), 'action': (): void => {
+          if (row !== undefined) { this.taskAction('run', row); }
+        } },
+      { value: $r('app.string.desktop_schedule_delete_action'), icon: $r('app.media.dsh_dock_trash'),
+        danger: true, separatorBefore: true,
+        enabled: row !== undefined && !this.busy && !this.hasDraftChanges() && !this.executionActive(row),
+        'action': (): void => {
+          if (row !== undefined) { this.confirmDelete(row); }
+        } }
+    ];
+  }
+
+  @Builder
+  private DetailMore(row?: Object) {
+    Menu() {
+      DesktopMenuRows(this.detailActions(row), 'desktopScheduleDetailMenu-', (index: number): void => {
+        this.detailActions(row)[index]?.action();
+      })
+    }
+    .width(Math.min(240, Math.max(144, this.paneWidth - 24)))
+  }
+
+  // WebUI 的 .detailActions：28×28 纯图标按钮，间距 8、右缘比 gutter 多 8（CSS:662-677）。
+  @Builder
+  private DetailActions(row?: Object) {
+    Row({ space: 8 }) {
+      if (row !== undefined) {
+        Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+          Image(getString(row, 'status') === 'active' ? $r('app.media.dsh_dock_pause') : $r('app.media.dsh_dock_play'))
+            .width(16).height(16).supportSvg2(true).accessibilityLevel('no')
+        }.key('desktopScheduleDetailToggle').width(28).height(28).padding(0).focusOnTouch(false)
+          .accessibilityText(getString(row, 'status') === 'active' ? $r('app.string.desktop_schedule_action_pause') :
+            $r('app.string.desktop_schedule_action_resume'))
+          .enabled(this.detailToggleEnabled(row)).onClick((): void => {
+            this.taskAction(getString(row, 'status') === 'active' ? 'pause' : 'resume', row);
+          })
+        Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+          Image($r('app.media.dsh_session_ellipsis')).width(16).height(16).supportSvg2(true).accessibilityLevel('no')
+        }.key('desktopScheduleDetailMore').width(28).height(28).padding(0).focusOnTouch(false)
+          .accessibilityText($r('app.string.desktop_schedule_task_options'))
+          .bindMenu(this.DetailMore(row), desktopMenuOptions(Placement.BottomRight))
+      }
+    }.margin({ right: -8 })
+  }
+
   @Builder
   private RowMenu(row: Object) {
     Menu() {
@@ -678,6 +802,19 @@ export struct DesktopSchedulePane {
       })
     }
     .width(Math.min(240, Math.max(144, this.paneWidth - 24)))
+  }
+
+  // WebUI 的规则页最前面是任务名 h2（20/28/500）与下面 13/20 的下次运行行，间 4、下留 20
+  // （TaskDetail.tsx:365-369、CSS:569-601）。此前滚动区第一项直接是 14 号的「编辑任务/新建」。
+  @Builder
+  private DetailHead() {
+    Column({ space: 0 }) {
+      Text(this.storedTitle()).width('100%').fontSize(20).lineHeight(28).fontWeight(FontWeight.Medium)
+        .fontColor($r('sys.color.font_primary')).padding({ top: 2, bottom: 2 })
+      Text(this.headLine()).width('100%').fontSize(13).lineHeight(20).maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .fontColor($r('sys.color.font_tertiary')).margin({ top: 4, bottom: 12 })
+    }.width('100%').alignItems(HorizontalAlign.Start)
   }
 
   @Builder
@@ -770,8 +907,9 @@ export struct DesktopSchedulePane {
     // E2 D-M12：保存区是独立底栏——20/24 内距、0.5 上描边、右对齐、按钮 32 高 13 号
     // （TaskManagerPage.module.css:1295-1310 .saveFooter + .saveFooter > button{height:32; font-size:13}）。
     Row({ space: 8 }) {
+      // WebUI 的保存只在 dirty 时可点（TaskDetail.tsx:415-419），此前恒可点、非 dirty 时点了没副作用。
       Button($r('app.string.desktop_schedule_save')).key('desktopScheduleSave').height(32).fontSize(13)
-        .enabled(!this.busy && !this.conflict).onClick((): void => { this.save(); })
+        .enabled(!this.busy && !this.conflict && this.hasDraftChanges()).onClick((): void => { this.save(); })
       if (this.conflict) {
         Button($r('app.string.desktop_schedule_rebase'), { buttonStyle: ButtonStyleMode.TEXTUAL }).height(32).fontSize(13)
           .key('desktopScheduleRebase').enabled(!this.busy).onClick((): void => { this.rebaseDraft(); })
@@ -787,22 +925,30 @@ export struct DesktopSchedulePane {
     if (!this.busy && this.deliveries.length === 0) {
       Text($r('app.string.desktop_schedule_history_empty')).fontColor($r('sys.color.font_secondary'))
     }
-    ForEach(this.deliveries, (record: Object) => {
-      Row({ space: 10 }) {
-        Column({ space: 4 }) {
-          Text(formatTime(getString(record, 'deliveredAt') ?? '')).fontSize(14)
+    ForEach(this.deliveries, (record: Object, index: number) => {
+      // WebUI 的投递行（DeliveryHistory.tsx:159-169、CSS:1150-1245）：时钟 glyph 自成一列、
+      // 时间 14/22 500、会话按钮与时间同一行、提示词 13/22 两行截断；行是左右 8 + 上下 14、圆角 16。
+      Row({ space: 12 }) {
+        Image($r('app.media.dsh_clock_outline')).width(16).height(16).objectFit(ImageFit.Contain)
+          .margin({ top: 6 }).accessibilityLevel('no')
+        Column({ space: 0 }) {
+          Row({ space: 10 }) {
+            Text(formatTime(getString(record, 'deliveredAt') ?? '')).fontSize(14).lineHeight(22)
+              .fontWeight(FontWeight.Medium)
+            if (getString(record, 'targetSessionId')) {
+              Button($r('app.string.desktop_schedule_open_session'), { buttonStyle: ButtonStyleMode.TEXTUAL }).onClick((): void => {
+                this.onOpenSession(getString(record, 'targetSessionId') ?? '');
+              })
+            }
+          }.width('100%')
           if (getString(record, 'prompt')) {
-            Text(getString(record, 'prompt')).fontSize(13).fontColor($r('sys.color.font_secondary'))
+            Text(getString(record, 'prompt')).width('100%').fontSize(13).lineHeight(22).maxLines(2)
+              .textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor($r('sys.color.font_tertiary'))
+              .margin({ top: 6 })
           }
-        }
-        .layoutWeight(1).alignItems(HorizontalAlign.Start)
-        if (getString(record, 'targetSessionId')) {
-          Button($r('app.string.desktop_schedule_open_session'), { buttonStyle: ButtonStyleMode.TEXTUAL }).onClick((): void => {
-            this.onOpenSession(getString(record, 'targetSessionId') ?? '');
-          })
-        }
+        }.layoutWeight(1).alignItems(HorizontalAlign.Start).padding({ top: 2, bottom: 2 })
       }
-      .width('100%').padding(10).borderRadius(12).backgroundColor($r('app.color.workspace_panel'))
+      .width('100%').padding({ left: 8, right: 8, top: index === 0 ? 0 : 14, bottom: 14 }).borderRadius(16)
     }, (record: Object): string => getString(record, 'messageId') ?? '')
     if (this.nextBefore.length > 0) {
       Button($r('app.string.desktop_schedule_load_earlier'), { buttonStyle: ButtonStyleMode.TEXTUAL }).enabled(!this.busy)
@@ -828,11 +974,17 @@ export struct DesktopSchedulePane {
               .textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor($r('sys.color.font_tertiary')).margin({ top: 2 })
             // E2 D-L2：元信息之间是同一行的「 · 」分隔（TaskManagerPage.module.css:364-374 .metadata + ::before
             // content:' · '; padding:0 2px），不再用 7 的容器间距。
+            // 状态词只在非 active 行出现（TaskManagerPage.tsx:323-332）；频率与
+            // 「下次计划时间：」前缀、相对时间都还没有现成 desktop_* 键，本轮只落条件与去秒。
             Row() {
-              Text(this.statusLabel(getString(row, 'status') ?? '')).fontSize(13).lineHeight(21)
-                .fontColor($r('sys.color.font_tertiary'))
-              Text('·').fontSize(13).lineHeight(21).fontColor($r('sys.color.font_tertiary')).padding({ left: 4, right: 4 })
-              Text(formatTime(desktopScheduleNextTime(row))).fontSize(13).lineHeight(21).fontColor($r('sys.color.font_tertiary'))
+              if (getString(row, 'status') !== 'active') {
+                Text(this.statusLabel(getString(row, 'status') ?? '')).fontSize(13).lineHeight(21)
+                  .fontColor($r('sys.color.font_tertiary'))
+                Text('·').fontSize(13).lineHeight(21).fontColor($r('sys.color.font_tertiary')).padding({ left: 4, right: 4 })
+              }
+              Text(formatTime(desktopScheduleNextTime(row))).fontSize(13).lineHeight(21).maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .fontColor($r('sys.color.font_tertiary')).layoutWeight(1)
             }.width('100%')
           }.layoutWeight(1).alignItems(HorizontalAlign.Start)
         // E2 D-L3：行内容与 WebUI 一样左对齐到行首（.row align-items:flex-start，:309-320）。
@@ -932,14 +1084,15 @@ export struct DesktopSchedulePane {
           }
           if (desktopScheduleShowsRecommendations(this.catalogReady, this.rows.length, this.search, this.filter)) {
             DesktopScheduleRecommendations({
-              twoColumns: (this.paneWidth >= 840 && this.hasDetail() ? this.paneWidth * 0.39 : this.paneWidth) > 600,
+              twoColumns: (this.splitPane() ? this.paneWidth * 0.53 : this.paneWidth) > 600,
               disabled: this.busy || this.draftBusy,
               onChoose: (prompt: Resource): void => { this.openDraft(prompt); }
             })
           }
         }.width('100%').alignItems(HorizontalAlign.Start)
       }.width('100%').layoutWeight(1).align(Alignment.TopStart).key('desktopScheduleCatalog')
-    }.width(this.paneWidth >= 840 && this.hasDetail() ? '39%' : '100%').height('100%')
+    // WebUI 的列表吃详情之外的 53%（详情 flex 0 0 47%，CSS:505）。
+    }.width(this.splitPane() ? '53%' : '100%').height('100%')
       .alignItems(HorizontalAlign.Start)
   }
 
@@ -961,25 +1114,35 @@ export struct DesktopSchedulePane {
     // E2 D-H6：tab 条 44 高、0 24 内距、0.5 底线（TaskManagerPage.module.css:628-638 .detailTabsBar）。
     Column({ space: 0 }) {
       Row({ space: 20 }) {
-        if (this.detailId()) {
-          this.DetailTab('desktopScheduleRuleTab', $r('app.string.desktop_schedule_rules'), this.historyId.length === 0, (): void => {
-            if (!this.busy) { this.historyId = ''; }
-          })
-          this.DetailTab('desktopScheduleHistoryTab', $r('app.string.desktop_schedule_records'), this.historyId.length > 0, (): void => {
-            const row = this.taskById(this.detailId());
-            if (row !== undefined && !this.busy) { this.taskAction('history', row); }
-          })
-        }
+        // WebUI 的 tab 组内部间距 36、底对齐（CSS:642-656）。
+        Row({ space: 36 }) {
+          if (this.detailId()) {
+            this.DetailTab('desktopScheduleRuleTab', $r('app.string.desktop_schedule_rules'), this.historyId.length === 0, (): void => {
+              if (!this.busy) { this.historyId = ''; }
+            })
+            this.DetailTab('desktopScheduleHistoryTab', $r('app.string.desktop_schedule_records'), this.historyId.length > 0, (): void => {
+              const row = this.taskById(this.detailId());
+              if (row !== undefined && !this.busy) { this.taskAction('history', row); }
+            })
+          }
+        }.alignItems(VerticalAlign.Bottom)
         Blank()
-        Button($r('app.string.desktop_schedule_close'), { buttonStyle: ButtonStyleMode.TEXTUAL })
-          .key('desktopScheduleCloseDetail').fontSize(13).fontColor($r('sys.color.font_tertiary'))
-          .height(44).enabled(!this.busy).onClick((): void => { this.closeDetail(); })
+        this.DetailActions(this.detailRow())
+        // WebUI 的关闭是 28×28 图标按钮（aria「关闭详情」），此前是占满 44 高的 13 号文字按钮（CSS:671-677）。
+        Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+          Image($r('app.media.dsh_dock_close')).width(16).height(16).supportSvg2(true).accessibilityLevel('no')
+        }.key('desktopScheduleCloseDetail').width(28).height(28).padding(0).focusOnTouch(false)
+          .accessibilityText($r('app.string.desktop_schedule_close'))
+          .enabled(!this.busy).onClick((): void => { this.closeDetail(); })
       }.width('100%').height(44).padding({ left: 24, right: 24 })
         .borderWidth({ bottom: 0.5 }).borderColor($r('app.color.workspace_border'))
       Scroll() {
         Column({ space: 8 }) {
           if (this.historyId) { this.History() }
-          else { this.Editor() }
+          else {
+            if (this.editId.length > 0) { this.DetailHead() }
+            this.Editor()
+          }
         // E2 D-H4：详情滚动区 24/24/24/28 内距（TaskManagerPage.module.css:718-727 .detailScroll，--detail-gutter 24 见 :506）。
         }.width('100%').alignItems(HorizontalAlign.Start).padding({ left: 24, right: 24, top: 24, bottom: 28 })
       }.width('100%').layoutWeight(1).align(Alignment.TopStart)
