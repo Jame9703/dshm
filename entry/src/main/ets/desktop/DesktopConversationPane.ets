@@ -142,7 +142,8 @@ import type { DesktopSessionDirectory } from './DesktopSessionDirectory';
 import { DesktopSessionEnvironmentPanel } from './DesktopSessionEnvironmentPanel';
 
 const TRANSCRIPT_SIDE_INSET: number = 20;
-const TRANSCRIPT_VERTICAL_INSET: number = 12;
+// WebUI 的 .scroll 上下内边距是 16px（ChatView.module.css:32）；reasoning 吸附点共用此值，随之上移 4。
+const TRANSCRIPT_VERTICAL_INSET: number = 16;
 const COMPOSER_SIDE_INSET: number = 16;
 const COMPOSER_FRAME_EXTRA: number = 32;
 const COMPOSER_DOCK_INSET: number = 8;
@@ -1170,7 +1171,7 @@ export struct DesktopConversationPane {
         panelVisible: this.sessionPanelShown() })
     } else {
       DesktopJobsControl({ host: this.host, sessionId: this.snapshot?.sessionId ?? '',
-        panelVisible: this.sessionPanelShown(), appearance: this.appearance,
+        panelVisible: this.sessionPanelShown(), appearance: this.appearance, codeFamily: this.typography.codeFamily,
         onRunningCount: (count: number): void => { this.sessionPanelJobCount = count; },
         onRowsChanged: (hasRows: boolean): void => { this.sessionPanelHasJobs = hasRows; } })
     }
@@ -3392,10 +3393,12 @@ export struct DesktopConversationPane {
       this.ContextMessage(this.transcriptStatusRows.get(item.id)?.contextMessage ?? item.contextMessage)
     } else if (item.notice !== undefined) {
       DesktopTranscriptNoticeRow({ notice: this.transcriptStatusRows.get(item.id)?.notice ?? item.notice,
-        contentMaxWidth: this.transcriptContentWidth(), fontSize: this.typography.textSize })
+        contentMaxWidth: this.transcriptContentWidth(), fontSize: this.typography.textSize,
+        codeFamily: this.typography.codeFamily })
     } else if (item.compaction !== undefined) {
       DesktopCompactionRow({ row: this.transcriptStatusRows.get(item.id)?.compaction ?? item.compaction,
         previewAvailable: true, bodySize: this.typography.textSize, fontFamily: this.typography.textFamily,
+        codeFamily: this.typography.codeFamily,
         expanded: this.expandedTranscriptDetails.includes(item.id), onExpand: (): void => this.toggleTranscriptDetails(item.id),
         onOpenSummary: (sequence: number): Promise<ResourceStr | undefined> => this.openTranscriptCompaction(sequence) })
     } else if (item.plan !== undefined) {
@@ -3404,7 +3407,8 @@ export struct DesktopConversationPane {
       if (item.command.name === 'team') { this.TeamCommand(item.command) }
       else if (item.command.name === 'compact') {
         DesktopCompactionRow({ row: this.compactionCommand(item.command), bodySize: this.typography.textSize,
-          fontFamily: this.typography.textFamily, expanded: this.expandedTranscriptDetails.includes(item.id),
+          fontFamily: this.typography.textFamily, codeFamily: this.typography.codeFamily,
+          expanded: this.expandedTranscriptDetails.includes(item.id),
           onExpand: (): void => this.toggleTranscriptDetails(item.id) })
       }
       else { this.CommandCard(item.command) }
@@ -3416,7 +3420,8 @@ export struct DesktopConversationPane {
           this.onSubagent(child, parent === undefined ? [] : [parent]);
         } })
     } else if (item.replyTail !== undefined) {
-      Column({ space: 10 }) {
+      // WebUI 的 turn 尾部栈 gap 是 16px（TurnTailNodeView.module.css:1-5 的 .root）。
+      Column({ space: 16 }) {
         DesktopReplyActions({ messageId: item.replyTail.messageId, scopeId: this.snapshot?.sessionId ?? '',
           contentMaxWidth: this.transcriptContentWidth(), replyMedia: this.replyMedia,
           text: desktopHideActionCardFences(item.replyTail.text),
@@ -3470,7 +3475,7 @@ export struct DesktopConversationPane {
         directory: this.snapshot?.workingDirectory ?? this.sessionDirectory,
         canAddReference: this.subagentCanSend() && this.acceptsAttachments() && this.composerControlsVisible(),
         contentMaxWidth: this.transcriptContentWidth(), artifacts: item.artifacts, showCodeDiff: this.developerTools,
-        locale: this.sessionLocale,
+        locale: this.sessionLocale, codeFamily: this.typography.codeFamily,
         onFile: this.onArtifactFile, onFileAction: this.onArtifactAction,
         onReferenceAction: (owner: string, action: DesktopReferenceAction, path: string, name: string): void => {
           if (owner === this.sessionId && owner === this.snapshot?.sessionId && !this.showTrajectory) {
@@ -3747,7 +3752,9 @@ export struct DesktopConversationPane {
   private Message(item: TrajectoryItem, attachments: DesktopMediaAttachment[], referenceLabels: string[],
     showReasoning: boolean, previewReasoning: boolean, userCopyText: string, interrupted: boolean,
     fileMentions?: DesktopReplyFileVocabulary, assistantBlocks?: DesktopSettledAssistantBlock[], pendingInbox: boolean = false) {
-    Column({ space: 7 }) {
+    // WebUI：assistant 块间距 16px（AssistantMarkdown.module.css:21 的 --dsh-assistant-block-gap），
+    // 用户行的气泡 → 操作行、附件 → 气泡是 8px（MessageItem.module.css:13 的 .userStack gap）。
+    Column({ space: item.speaker === Speaker.USER ? 8 : 16 }) {
       if (item.speaker === Speaker.USER) {
         if (attachments.length > 0) {
           Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.End }) {
@@ -3851,6 +3858,15 @@ export struct DesktopConversationPane {
     }
   }
 
+  // WebUI 的 max-width 是 min(内容宽 * 0.702, 82%)（MessageItem.module.css:20）；ArkUI 的 constraintSize
+  // 只吃单值、不能对百分比和 px 取 min，所以在调用处按 0.702 算成数值，只有它超过 82% 时才回落到 82%。
+  private userBubbleMaxWidth(): number {
+    const width = this.transcriptContentWidth();
+    const scaled = Math.round(width * 0.702);
+    const percent = Math.round(width * 0.82);
+    return scaled > percent ? percent : scaled;
+  }
+
   @Builder
   private PlainUserMessage(item: TrajectoryItem, owner: string, controller: TextController) {
     Text(item.body, { controller: controller }).key('desktopUserMessage-' + item.id)
@@ -3861,7 +3877,7 @@ export struct DesktopConversationPane {
         (excerpt: string): boolean => this.insertTranscriptQuote(owner, excerpt),
         (): void => { clearDesktopTranscriptTextSelection(controller); }))
       .padding({ left: 14, right: 14, top: 10, bottom: 10 })
-      .constraintSize({ maxWidth: '82%' }).borderRadius(16)
+      .constraintSize({ maxWidth: this.userBubbleMaxWidth() }).borderRadius(16)
       .backgroundColor($r('app.color.workspace_panel'))
   }
 
@@ -4409,14 +4425,18 @@ export struct DesktopConversationPane {
                 .key((this.embedded ? 'desktopEmbeddedConversationBody-' : 'desktopConversationWidthBody-') + cell.key)
                 .justifyContent(FlexAlign.Center)
             }
-            // Turn 过程行在 WebUI 里是 16px（.flowItem[data-chat-flow-kind="turn-process"]），
-            // 列表统一按响应行的 12 之后，这里补回差出的 4。
-            .margin({ top: cell.row.process !== undefined ? 4 : 0 })
+            // Turn 过程行在 WebUI 里前后各 16px（.flowItem[data-chat-flow-kind="turn-process"]，ChatView.module.css:140-143），
+            // 列表统一按响应行的 12 之后，这里给过程行上下各补 4；回复尾部操作行同样按 .actions 的 16 补 4。
+            .margin({
+              top: cell.row.process !== undefined || cell.row.item?.replyTail !== undefined ? 4 : 0,
+              bottom: cell.row.process !== undefined ? 4 : 0
+            })
           }, (cell: DesktopTranscriptListItem): string => cell.key)
           this.SubmissionRows('transcript')
           if (this.liveBlocks.length > 0 || this.partial.length > 0 || this.hostStartupSendNotice !== '') {
             ListItem() {
-              Column({ space: 6 }) {
+              // WebUI 的 assistant 块间距 16px（AssistantMarkdown.module.css:21），流式态同样取 16。
+              Column({ space: 16 }) {
                 if (this.liveBlocks.length > 0) {
                   ForEach(this.liveBlocks, (block: DesktopLiveAssistantBlock): void => {
                     if (block.kind === 'reasoning') {

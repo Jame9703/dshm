@@ -35,17 +35,19 @@ export struct DesktopTranscriptDisclosureRow {
   }
 
   build() {
+    // WebUI 的 TurnProcessNodeView 是 border-box：height 33px、padding 0 0 8px、.5px 分隔线落在 33 之内
+    // （TurnProcessNodeView.module.css:7-10）；这里 bottom padding 6 → 8，折叠/展开两态取同值。
     Column() {
       if (this.disclosure?.canToggle) {
         Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
           this.Status()
         }.key(`desktopTranscriptDisclosure-${this.disclosure.turn}`).width('100%')
-          .height(this.fontSize + 19).padding({ bottom: 6 }).borderRadius(6)
+          .height(this.fontSize + 19).padding({ bottom: 8 }).borderRadius(6)
           .accessibilityText(this.label()).accessibilitySelected(this.disclosure.open).focusOnTouch(false)
           .onClick(this.onToggle)
       } else {
         Row() { this.Status() }.key(`desktopTranscriptDisclosure-${this.disclosure?.turn ?? 0}`).width('100%')
-          .height(this.fontSize + 19).padding({ bottom: 6 })
+          .height(this.fontSize + 19).padding({ bottom: 8 })
       }
       Divider().width('100%').strokeWidth(0.5).color($r('sys.color.comp_divider'))
     }.width('100%').constraintSize({ maxWidth: this.contentMaxWidth }).alignItems(HorizontalAlign.Start)
