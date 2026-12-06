@@ -441,18 +441,21 @@ export struct DesktopTerminalPane {
         }
         if (this.state.canTakeInput) {
           Text($r('app.string.desktop_terminal_view_readonly')).fontSize(13).fontColor($r('sys.color.font_primary'))
+          // WebUI terminal.tsx:64-70 用 `variant=outline size=sm`；Button.module.css:28-34 sm:
+          // h28 / 12·18 / padding 0 10 / r8，:56-59 outline 为 0.5px 边 + inset 描边
+          // → 补字号 12、左右内边距 10、描边 1→0.5。
           Button($r('app.string.desktop_terminal_take_input'), { type: ButtonType.Normal,
             buttonStyle: ButtonStyleMode.TEXTUAL })
-            .key('desktopTerminalTakeInput').height(28).padding({ left: 8, right: 8 }).borderRadius(8)
-            .border({ width: 1, color: $r('app.color.workspace_border') })
+            .key('desktopTerminalTakeInput').height(28).fontSize(12).padding({ left: 10, right: 10 }).borderRadius(8)
+            .border({ width: 0.5, color: $r('app.color.workspace_border') })
             .onClick((): void => { this.client?.reconnect(); })
         }
         if (this.offersTerminalRetry(this.state)) {
           Button(this.state.issue === 'attach' ? $r('app.string.desktop_terminal_reconnect') :
             $r('app.string.desktop_terminal_chrome_retry'), { type: ButtonType.Normal,
             buttonStyle: ButtonStyleMode.TEXTUAL })
-            .key('desktopTerminalRecoveryRetry').height(28).padding({ left: 8, right: 8 }).borderRadius(8)
-            .border({ width: 1, color: $r('app.color.workspace_border') }).enabled(!this.state.busy)
+            .key('desktopTerminalRecoveryRetry').height(28).fontSize(12).padding({ left: 10, right: 10 }).borderRadius(8)
+            .border({ width: 0.5, color: $r('app.color.workspace_border') }).enabled(!this.state.busy)
             .onClick((): void => { this.retryTerminal(); })
         }
       }.width('100%').padding({ left: 12, right: 12, top: 5, bottom: 5 })

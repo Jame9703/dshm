@@ -93,6 +93,14 @@
     {
       "name": "desktop_diff_delete_count",
       "value": "#B33232"
+    },
+    {
+      "name": "desktop_card_fill",
+      "value": "#FAFAFA"
+    },
+    {
+      "name": "desktop_card_tile_fill",
+      "value": "#FCFCFC"
     }
   ]
 }

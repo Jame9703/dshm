@@ -243,7 +243,10 @@ export struct DesktopBrowserPane {
           // WebUI 同处 `background:var(--dsw-alias-bg-layer-1)` + `border:0.5px solid var(--dsw-alias-border-l2)`
           // → 底色改用 workspace_canvas（白），补 0.5 描边（原为常驻 workspace_selection 灰底、无描边）。
           .backgroundColor($r('app.color.workspace_canvas'))
-          .border({ width: 0.5, color: $r('app.color.workspace_border') })
+          // WebUI Browser.module.css:115-118 `.address:focus{outline:1px solid state-business-primary;outline-offset:-1}`
+          // → 聚焦时整圈描边换品牌色并加粗到 1（offset -1 即描边压在内缘），失焦回 0.5 发丝线。
+          .border({ width: this.addressFocused ? 1 : 0.5,
+            color: this.addressFocused ? $r('sys.color.brand') : $r('app.color.workspace_border') })
         DesktopBrowserTool({ icon: $r('app.media.dsh_browser_right_up_outline'), label: $r('app.string.desktop_browser_external'),
           nodeKey: 'desktopBrowserExternal', usable: !!(this.current || this.savedAddress), activate: (): void => {
             openExternalUrl(this.current || this.savedAddress).then((ok: boolean): void => {
@@ -255,8 +258,13 @@ export struct DesktopBrowserPane {
         // → 工具栏补 0.5 底部分隔线（高度 28+5+5=38 已一致）。
         .border({ width: { bottom: 0.5 }, color: $r('app.color.workspace_border') })
       if (this.hasProblem()) {
-        Text(this.problem).key('desktopBrowserProblem').fontSize(12).width('100%').padding(7)
-          .fontColor($r('sys.color.font_secondary'))
+        // WebUI Browser.module.css:218-224 `.failure{padding:6px 12px;color:var(--dsw-alias-state-error-primary);
+        // font:11px/14px;background:color-mix(in srgb,error 8%,transparent)}`
+        // → 12 号 secondary 改 11 号 error 色、7 内边距改 6·12，并补错误底色（复用 desktop_error_background 的 10% 透红，不新增色值）。
+        Text(this.problem).key('desktopBrowserProblem').fontSize(11).width('100%')
+          .padding({ top: 6, bottom: 6, left: 12, right: 12 })
+          .fontColor($r('app.color.workspace_status_error'))
+          .backgroundColor($r('app.color.desktop_error_background'))
       }
       if (this.source) {
         if (this.loading) { Progress({ value: 25, total: 100, type: ProgressType.Linear }).width('100%') }

@@ -317,46 +317,56 @@ export struct DesktopArtifactsPane {
   }
 
   @Builder
-  private ChangeCounts(added: number, deleted: number) {
-    Text(`+${added}`).fontSize(12).fontFamily(this.codeFamily).fontColor($r('app.color.desktop_diff_add_count'))
-    Text(`−${deleted}`).fontSize(12).fontFamily(this.codeFamily).fontColor($r('app.color.desktop_diff_delete_count'))
+  private ChangeCounts(added: number, deleted: number, size: number) {
+    // WebUI ChangedFiles.module.css:16 `.stat{font-size:10px;line-height:16px;color:tertiary}`、
+    // :17 `.statCounts{gap:6;font-family:code}`，:33 行内计数 11 → 由调用处传 size（头部 10 / 行 11）。
+    Text(`+${added}`).fontSize(size).fontFamily(this.codeFamily).fontColor($r('app.color.desktop_diff_add_count'))
+    Text(`−${deleted}`).fontSize(size).fontFamily(this.codeFamily).fontColor($r('app.color.desktop_diff_delete_count'))
   }
 
   @Builder
   private Changes(summary: DesktopChangeSummary) {
     Column({ space: 2 }) {
+      // WebUI ChangedFiles.module.css:4 `.header{height:60px;padding:8px 10px;gap:10}`、:13 40×40 底板、
+      // :15 `.title{13/20/500}`、:16 计数 10/16 tertiary、:47 chevron 14 → 头部定高 60、8·10 内边距、图标上底板。
       Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
-        Row({ space: 8 }) {
-          SymbolGlyph($r('sys.symbol.doc_text')).fontSize(17).fontColor([$r('sys.color.font_secondary')])
+        Row({ space: 10 }) {
+          Stack({ alignContent: Alignment.Center }) {
+            SymbolGlyph($r('sys.symbol.doc_text')).fontSize(20).fontColor([$r('sys.color.font_secondary')])
+          }.width(40).height(40).borderRadius(10)
+            .border({ width: 0.5, color: $r('app.color.workspace_border') })
+            .backgroundColor($r('app.color.desktop_card_tile_fill'))
           Text(summary.applied ? $r('app.string.desktop_artifacts_change_summary', summary.total) :
             summary.total === 1 ? $r('app.string.desktop_artifacts_edited_one', summary.files[0].display) :
               $r('app.string.desktop_artifacts_edited_many', summary.total))
-            .fontSize(14).fontWeight(FontWeight.Medium).maxLines(1)
+            .fontSize(13).fontWeight(500).lineHeight(20).maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
           if (!summary.applied) {
-            this.ChangeCounts(summary.added, summary.deleted)
+            this.ChangeCounts(summary.added, summary.deleted, 10)
           }
-          SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(10).fontColor([$r('sys.color.font_tertiary')])
+          SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(14).fontColor([$r('sys.color.font_tertiary')])
         }.width('100%')
       }
-      .width('100%').padding({ left: 12, right: 12, top: 6, bottom: 6 }).borderRadius(8)
+      .width('100%').height(60).padding({ left: 10, right: 10, top: 8, bottom: 8 }).borderRadius(8)
       .accessibilityDescription($r('app.string.desktop_artifacts_open_review')).onClick((): void => { this.openReview(0); })
       if (summary.total > 1) {
         ForEach(this.expandedChanges ? summary.files : summary.files.slice(0, COLLAPSED_FILES),
           (file: DesktopChangedFile, index: number): void => {
+            // WebUI ChangedFiles.module.css:33 `.row{min-height:24px;padding:7px 18px 7px 14px;font:11/18}`
+            // :41 `.path{12px}`、:42 计数 11 → 行高 30→32（7+18+7）、左 14 右 18、路径 12/18、计数 11，去掉 r8。
             Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
               Row({ space: 8 }) {
-                Text(file.display).fontSize(13).fontColor($r('sys.color.font_primary')).maxLines(1)
+                Text(file.display).fontSize(12).lineHeight(18).fontColor($r('sys.color.font_primary')).maxLines(1)
                   .textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
                 if (file.binary || file.oversized) {
                   Text(file.binary ? $r('app.string.desktop_artifacts_binary') : $r('app.string.desktop_artifacts_oversized'))
-                    .fontSize(12).fontColor($r('sys.color.font_secondary'))
+                    .fontSize(11).fontColor($r('sys.color.font_tertiary'))
                 } else if (!summary.applied) {
-                  this.ChangeCounts(file.added, file.deleted)
+                  this.ChangeCounts(file.added, file.deleted, 11)
                 }
               }.width('100%')
             }
-            .width('100%').height(30).padding({ left: 12, right: 12 }).borderRadius(8)
+            .width('100%').height(32).padding({ top: 7, bottom: 7, left: 14, right: 18 })
             .accessibilityDescription($r('app.string.desktop_artifacts_view_change', file.display))
             .onClick((): void => { this.openReview(index); })
           }, (file: DesktopChangedFile): string => file.path)
@@ -400,32 +410,43 @@ export struct DesktopArtifactsPane {
 
   @Builder
   private Delivered(file: DesktopDeliveredFile) {
-    Row({ space: 3 }) {
+    // WebUI Deliverables.module.css:9 `.file{height:60px;padding:8px 10px;gap:10;border:0.5px solid border-l1;
+    // border-radius:lg(16);background:card-fill}`、:15 `.fileIcon{40×40;r10;border:0.5px;
+    // background:card-tile-fill}` → 卡定高 60、8·10 内边距、r16 + 0.5 描边、底色换 card_fill，图标加 40×40 底板。
+    // 高度用 minHeight 60 而非定高：本仓无目录时说明允许 2 行（:443），定高 60 会裁掉第二行。
+    Row({ space: 10 }) {
       Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
-        Row({ space: 8 }) {
-          SymbolGlyph($r('sys.symbol.doc_text')).fontSize(20).fontColor([$r('sys.color.font_secondary')])
+        Row({ space: 10 }) {
+          Stack({ alignContent: Alignment.Center }) {
+            SymbolGlyph($r('sys.symbol.doc_text')).fontSize(20).fontColor([$r('sys.color.font_secondary')])
+          }.width(40).height(40).borderRadius(10)
+            .border({ width: 0.5, color: $r('app.color.workspace_border') })
+            .backgroundColor($r('app.color.desktop_card_tile_fill'))
           Column({ space: 3 }) {
-            Text(file.name).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).fontSize(14)
+            // WebUI Deliverables.module.css:18 `.fileName{13px/20px;500}`、:19 `.description{10px/16px;tertiary}`
+            // → 名称 14 改 13/20/500，说明统一 10/16 tertiary。
+            Text(file.name).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+              .fontSize(13).fontWeight(500).lineHeight(20)
             if (this.deliveryDirectory(file)) {
               Column() {
                 Text(this.deliveryDirectoryCaption(file)).key('desktopDeliveredFileDirectory-' + file.id)
                   .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
                   .ellipsisMode(file.description ? EllipsisMode.END : EllipsisMode.CENTER)
-                  .fontSize(12).fontColor($r('sys.color.font_secondary'))
+                  .fontSize(10).lineHeight(16).fontColor($r('sys.color.font_tertiary'))
                 if (file.description) {
                   Text(file.description).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-                    .fontSize(12).fontColor($r('sys.color.font_secondary'))
+                    .fontSize(10).lineHeight(16).fontColor($r('sys.color.font_tertiary'))
                 }
               }.width('100%').alignItems(HorizontalAlign.Start)
             } else {
               Text(this.deliveryCaptionOrType(file))
                 .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-                .fontSize(12).fontColor($r('sys.color.font_secondary'))
+                .fontSize(10).lineHeight(16).fontColor($r('sys.color.font_tertiary'))
             }
           }.layoutWeight(1).alignItems(HorizontalAlign.Start)
         }.width('100%')
       }
-      .key('desktopDeliveredFile-' + file.id).layoutWeight(1).borderRadius(8).padding(8)
+      .key('desktopDeliveredFile-' + file.id).layoutWeight(1).borderRadius(8).padding(0)
       .accessibilityDescription($r('app.string.desktop_artifacts_preview_path', file.path))
       .onMouse((event: MouseEvent): void => { this.deliveryMenuMouse(event, file); })
       .onKeyEvent((event: KeyEvent): boolean => this.deliveryMenuKey(event, file))
@@ -447,7 +468,10 @@ export struct DesktopArtifactsPane {
         .accessibilityDescription(this.deliveryMenuDescription(file))
         .bindMenu(this.fileOptions(file), desktopMenuOptions(Placement.BottomRight))
     }
-    .width('100%').padding(4).borderRadius(12).backgroundColor($r('app.color.workspace_panel'))
+    .width('100%').constraintSize({ minHeight: 60 }).padding({ left: 10, right: 10, top: 8, bottom: 8 })
+      .borderRadius(16)
+      .border({ width: 0.5, color: $r('app.color.workspace_border') })
+      .backgroundColor($r('app.color.desktop_card_fill'))
   }
 
   build() {

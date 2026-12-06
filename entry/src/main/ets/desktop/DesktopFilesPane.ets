@@ -1038,8 +1038,11 @@ export struct DesktopFilesPane {
           .key('desktopFileSearchRetry').height(28).onClick((): void => { this.queueSearch(this.navigatorView.query, true); })
       }.alignItems(HorizontalAlign.Start).width('100%').padding(8)
     } else if (this.navigatorView.found !== undefined) {
+      // WebUI FilesBody.module.css:375-385 `.searchStatus{min-height:18;padding:2px 18px 0;color:tertiary}`
+      // → 计数行左缩进 18、tertiary、下内边距 0，行高下限 18。
       Text($r('app.string.desktop_file_results_count', String(this.navigatorView.found.count))).key('desktopFileSearchCount')
-        .fontSize(12).fontColor($r('sys.color.font_secondary')).padding({ left: 8, top: 2, bottom: 3 })
+        .fontSize(12).fontColor($r('sys.color.font_tertiary')).padding({ left: 18, top: 2, bottom: 0 })
+        .constraintSize({ minHeight: 18 })
       if (this.navigatorView.found.count === 0) {
         Row({ space: 6 }) {
           Text($r('app.string.desktop_file_results_empty')).key('desktopFileSearchEmpty')
@@ -1535,7 +1538,9 @@ export struct DesktopFilesPane {
           Text() {
             ForEach(row.spans, (span: DesktopFileNameSpan): void => {
               if (span.highlight) {
-                Span(span.text).textBackgroundStyle({ color: $r('app.color.workspace_selection'), radius: 3 })
+                // WebUI FileTree.module.css:116-119 `.match{color:var(--dsw-alias-state-business-primary);background:transparent}`
+                // → 命中片段只换品牌色，去掉灰底色块（对齐 `<mark>` 的 match 样式）。
+                Span(span.text).fontColor($r('sys.color.brand'))
               } else {
                 Span(span.text)
               }
@@ -1832,10 +1837,13 @@ export struct DesktopFilesPane {
           Column() { this.FileNavigatorContents() }
             .key('desktopFilePreviewNavigator').height('100%')
             .width(this.navigatorMode() === DesktopFileNavigatorMode.FILL ? '100%' : this.navigatorPanelWidth())
+            // WebUI FilesBody.module.css:121-141 `.push{border:0;border-radius:var(--dsw-radius-lg)=16;box-shadow:prominent}`
+            // → 半径 12→16，描边 1→0.5（WebUI 用 0 描边 + elevation 的 inset 0.5px hairline，原生保留 0.5 发丝线等效）。
+            // 底色按 D8 换 `--dsw-alias-card-fill`（design-platform.css:49 #FAFAFA / :135 neutral-850 #212123）。
             .backgroundColor(this.navigatorMode() === DesktopFileNavigatorMode.FILL ?
-              $r('app.color.workspace_canvas') : $r('app.color.workspace_panel'))
-            .borderRadius(this.navigatorMode() === DesktopFileNavigatorMode.FILL ? 0 : 12)
-            .border({ width: this.navigatorMode() === DesktopFileNavigatorMode.FILL ? 0 : 1,
+              $r('app.color.workspace_canvas') : $r('app.color.desktop_card_fill'))
+            .borderRadius(this.navigatorMode() === DesktopFileNavigatorMode.FILL ? 0 : 16)
+            .border({ width: this.navigatorMode() === DesktopFileNavigatorMode.FILL ? 0 : 0.5,
               color: $r('app.color.workspace_border') })
             .shadow(this.navigatorMode() === DesktopFileNavigatorMode.FILL ?
               { radius: 0 } : { radius: 15, color: '#33000000', offsetY: 4 })
