@@ -58,14 +58,16 @@ import type { DesktopModelProviderRemovalTarget } from './DesktopModelProviderRe
  * 这与「条件渲染各分支结构相同时会被复用」是同一类问题的两种表现：
  * ArkUI 只在它**看得见的**表达式上建立依赖。
  */
-function credentialActionLabel(c: CredentialItem): string {
+function credentialActionLabel(c: CredentialItem): Resource {
   if (c.interactive) {
-    return c.configured ? '重新授权' : '授权';
+    return c.configured ? $r('app.string.desktop_settings_models_credential_reauth') :
+      $r('app.string.desktop_settings_models_credential_authorize');
   }
   if (!c.writable) {
-    return '只读';
+    return $r('app.string.desktop_settings_models_credential_read_only');
   }
-  return c.configured ? '更换' : '配置';
+  return c.configured ? $r('app.string.desktop_settings_models_credential_replace') :
+    $r('app.string.desktop_settings_models_credential_configure');
 }
 
 
@@ -540,13 +542,13 @@ export struct SettingsModels {
           if (this.orphanCredentials().length > 0 || this.providerKeyRefs().length > 0) {
           Column({ space: Sp.XS }) {
             if (this.orphanCredentials().length > 0) {
-              Text('模型凭据')
+              Text($r('app.string.desktop_settings_models_credentials_title'))
                 .fontSize(Fs.CAPTION)
                 .fontColor($r('sys.color.font_tertiary'))
                 .width('100%')
             }
             if (this.credentials.length === 0) {
-              Text('Host 没有报告任何凭据引用')
+              Text($r('app.string.desktop_settings_models_credentials_empty'))
                 .fontSize(Fs.CAPTION)
                 .fontColor($r('sys.color.font_tertiary'))
                 .width('100%')
@@ -614,14 +616,14 @@ export struct SettingsModels {
                     .width('100%')
                     .maxLines(1)
                     .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  Text('模型适配器默认读取的引用（Host 报 MISSING_CREDENTIAL 时说的就是它）')
+                  Text($r('app.string.desktop_settings_models_adapter_key_hint'))
                     .fontSize(Fs.CAPTION)
                     .fontColor($r('sys.color.font_tertiary'))
                     .width('100%')
                     .maxLines(2)
                 }
                 .layoutWeight(1)
-                Text('配置')
+                Text($r('app.string.desktop_settings_models_key_configure'))
                   .fontSize(Fs.CAPTION)
                   .fontColor($r('sys.color.brand'))
                   .onClick(() => {
@@ -674,18 +676,17 @@ export struct SettingsModels {
    */
   @Builder
   piAiCards() {
-    Text('自定义模型 API（pi-ai 路由）')
+    Text($r('app.string.desktop_settings_models_piai_title'))
       .fontSize(Fs.CAPTION)
       .fontColor($r('sys.color.font_tertiary'))
       .width('100%')
-    Text('中转站、自部署服务这类 pi-ai 目录里没有的提供方在这里声明；'
-      + '端点、API 协议与模型目录都可逐项编辑。')
+    Text($r('app.string.desktop_settings_models_piai_intro'))
       .fontSize(Fs.CAPTION)
       .fontColor($r('sys.color.font_tertiary'))
       .width('100%')
 
     if (!this.nativeProviderAdd && this.piAiProviders.length === 0) {
-      Text('还没有声明任何路由。点下面的「添加自定义模型 API」开始。')
+      Text($r('app.string.desktop_settings_models_piai_empty'))
         .fontSize(Fs.CAPTION)
         .fontColor($r('sys.color.font_tertiary'))
         .width('100%')
@@ -707,7 +708,13 @@ export struct SettingsModels {
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
             // 逐字段摘要：端点 + API 协议（官方卡片头部也是这两条线索）
-            Text(`${p.route} · ${this.piAiProtocolText(p)} · ${p.models.length} 个模型`)
+            Text() {
+              Span(p.route)
+              Span(' · ')
+              Span(this.piAiProtocolText(p))
+              Span(' · ')
+              Span($r('app.string.desktop_settings_models_piai_model_count', p.models.length))
+            }
               .fontSize(Fs.CAPTION)
               .fontColor($r('sys.color.font_tertiary'))
               .width('100%')
@@ -715,7 +722,7 @@ export struct SettingsModels {
               .textOverflow({ overflow: TextOverflow.Ellipsis })
           }
           .layoutWeight(1)
-          Text('编辑')
+          Text($r('app.string.desktop_settings_models_piai_edit'))
             .fontSize(Fs.CAPTION)
             .fontColor($r('sys.color.brand'))
             .onClick(() => {
@@ -724,7 +731,13 @@ export struct SettingsModels {
         }
         .width('100%')
 
-        Text(p.baseURL.length > 0 ? p.baseURL : '未设置端点')
+        Text() {
+          if (p.baseURL.length > 0) {
+            Span(p.baseURL)
+          } else {
+            Span($r('app.string.desktop_settings_models_piai_endpoint_unset'))
+          }
+        }
           .fontSize(Fs.CAPTION)
           .fontColor(p.baseURL.length > 0 ? $r('sys.color.font_secondary') : $r('sys.color.warning'))
           .width('100%')
@@ -732,7 +745,7 @@ export struct SettingsModels {
           .textOverflow({ overflow: TextOverflow.Ellipsis })
 
         Row({ space: Sp.S }) {
-          Text('配置密钥')
+          Text($r('app.string.desktop_settings_models_piai_configure_key'))
             .fontSize(Fs.CAPTION)
             .fontColor($r('sys.color.brand'))
             .onClick(() => {
@@ -763,7 +776,7 @@ export struct SettingsModels {
     }, (p: PiAiProviderView) => p.route)
 
     if (!this.nativeProviderAdd) {
-      Button('添加自定义模型 API').width('100%').backgroundColor($r('sys.color.background_secondary'))
+      Button($r('app.string.desktop_settings_models_piai_add')).width('100%').backgroundColor($r('sys.color.background_secondary'))
         .fontColor($r('sys.color.brand')).onClick((): void => { this.onAddProvider(); })
     }
   }
@@ -774,8 +787,9 @@ export struct SettingsModels {
    * 【为什么未设置要显式说出来】`api` 是路由**唯一的线协议声明**，空值意味着
    * 这个路由目前不可用。显示成空白会让人以为"配好了只是没显示"。
    */
-  private piAiProtocolText(p: PiAiProviderView): string {
-    return p.api.length > 0 ? protocolLabel(p.api) : '未选择 API 协议';
+  private piAiProtocolText(p: PiAiProviderView): ResourceStr {
+    return p.api.length > 0 ? protocolLabel(p.api) :
+      $r('app.string.desktop_settings_models_piai_protocol_unset');
   }
 
   /**
@@ -791,7 +805,7 @@ export struct SettingsModels {
 
   @Builder
   providerCards() {
-    Text('提供方')
+    Text($r('app.string.desktop_settings_models_providers_title'))
       .fontSize(Fs.CAPTION)
       .fontColor($r('sys.color.font_tertiary'))
       .width('100%')
@@ -806,12 +820,12 @@ export struct SettingsModels {
      * 分区不存在时**如实说明**——不凭猜测往一个不存在的命名空间里写。
      */
     if (!this.nativeProviderAdd && this.providerCandidates().length > 0) {
-      Text('可添加的提供方')
+      Text($r('app.string.desktop_settings_models_candidates_title'))
         .fontSize(Fs.CAPTION)
         .fontColor($r('sys.color.font_tertiary'))
         .width('100%')
       // E211：候选搜索（官方 candidateSearch）。纯前端过滤——候选多时不必翻找
-      TextInput({ text: this.candidateQuery, placeholder: '搜索提供方' })
+      TextInput({ text: this.candidateQuery, placeholder: $r('app.string.desktop_settings_models_candidates_search_placeholder') })
         .fontSize(Fs.CAPTION)
         .height(Sz.TOUCH_MIN)
         .width('100%')
@@ -827,7 +841,8 @@ export struct SettingsModels {
             .layoutWeight(1)
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
-          Text(this.providerSettingGroup(id) === undefined ? '设置分区未声明' : '配置')
+          Text(this.providerSettingGroup(id) === undefined ? $r('app.string.desktop_settings_models_candidates_no_section') :
+            $r('app.string.desktop_settings_models_candidates_configure'))
             .fontSize(Fs.CAPTION)
             .fontColor(this.providerSettingGroup(id) === undefined
               ? $r('sys.color.font_tertiary')
@@ -887,7 +902,7 @@ export struct SettingsModels {
               .width('100%')
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
-            Text(`${g.provider} · ${g.models.length} 个模型`)
+            Text($r('app.string.desktop_settings_models_provider_summary', g.provider, g.models.length))
               .fontSize(Fs.CAPTION)
               .fontColor($r('sys.color.font_tertiary'))
               .width('100%')
@@ -895,7 +910,7 @@ export struct SettingsModels {
               .textOverflow({ overflow: TextOverflow.Ellipsis })
           }
           .layoutWeight(1)
-          Text('配置密钥')
+          Text($r('app.string.desktop_settings_models_provider_configure_key'))
             .fontSize(Fs.CAPTION)
             .fontColor($r('sys.color.brand'))
             .onClick(() => {
@@ -905,11 +920,12 @@ export struct SettingsModels {
         .width('100%')
 
         Row({ space: Sp.XS }) {
-          Text('自定义设置')
+          Text($r('app.string.desktop_settings_models_provider_custom_settings'))
             .fontSize(Fs.CAPTION)
             .fontColor($r('sys.color.font_secondary'))
           Blank()
-          Text(this.expandedProvider === g.provider ? '收起' : '展开')
+          Text(this.expandedProvider === g.provider ? $r('app.string.desktop_settings_models_provider_collapse') :
+            $r('app.string.desktop_settings_models_provider_expand'))
             .fontSize(Fs.CAPTION)
             .fontColor($r('sys.color.brand'))
         }
@@ -921,7 +937,7 @@ export struct SettingsModels {
 
         if (this.expandedProvider === g.provider) {
           if (this.providerSettingGroup(g.provider) === undefined) {
-            Text('宿主没有为这个提供方暴露可编辑的设置分区——端侧只显示它确实报告的东西，不造一个空编辑器。')
+            Text($r('app.string.desktop_settings_models_provider_no_section_hint'))
               .fontSize(Fs.CAPTION)
               .fontColor($r('sys.color.font_tertiary'))
               .width('100%')
@@ -961,7 +977,7 @@ export struct SettingsModels {
            * 这是 E212 换来的纪律：**先搬后拆，不先拆后搬**。
            * 语义：模型名 + 「当前」标记 + 档位数量 + 描述；**点选 = 设为新会话默认**。
            */
-          Text(`模型目录 · ${g.models.length}`)
+          Text($r('app.string.desktop_settings_models_catalog_count', g.models.length))
             .fontSize(Fs.CAPTION)
             .fontColor($r('sys.color.font_tertiary'))
             .width('100%')
@@ -974,12 +990,12 @@ export struct SettingsModels {
                   .maxLines(1)
                   .textOverflow({ overflow: TextOverflow.Ellipsis })
                 if (m.provider === this.selection.provider && m.modelId === this.selection.modelId) {
-                  Text('当前')
+                  Text($r('app.string.desktop_settings_models_model_current'))
                     .fontSize(Fs.CAPTION)
                     .fontColor($r('sys.color.brand'))
                 }
                 if (m.efforts.length > 0) {
-                  Text(`${m.efforts.length} 档推理`)
+                  Text($r('app.string.desktop_settings_models_model_effort_levels', m.efforts.length))
                     .fontSize(Fs.CAPTION)
                     .fontColor($r('sys.color.font_tertiary'))
                 }
@@ -1002,7 +1018,7 @@ export struct SettingsModels {
               this.onSelectModel(m.provider, m.modelId, this.effortFor(m));
             })
           }, (m: ModelOption) => `${m.provider}/${m.modelId}`)
-          Text('推理等级属于**模型的能力**，官方也不在提供方级编辑（会被部分模型拒绝）；请在下面「新会话默认」里按模型选择。')
+          Text($r('app.string.desktop_settings_models_reasoning_hint'))
             .fontSize(Fs.CAPTION)
             .fontColor($r('sys.color.font_tertiary'))
             .width('100%')
@@ -1129,12 +1145,23 @@ export struct SettingsModels {
     return $r('sys.color.font_tertiary');
   }
 
-  private credentialHint(c: CredentialItem): string {
+  private credentialHint(c: CredentialItem): Resource {
     if (c.configured) {
-      const source: string = c.source.length > 0 ? `来源：${c.source}` : '已配置';
-      return c.writable ? `${source} · 可修改` : `${source} · 只读`;
+      if (c.source.length > 0) {
+        const fromSource: Resource = c.writable ?
+          $r('app.string.desktop_settings_models_cred_hint_source_modifiable', c.source) :
+          $r('app.string.desktop_settings_models_cred_hint_source_read_only', c.source);
+        return fromSource;
+      }
+      const configured: Resource = c.writable ?
+        $r('app.string.desktop_settings_models_cred_hint_configured_modifiable') :
+        $r('app.string.desktop_settings_models_cred_hint_configured_read_only');
+      return configured;
     }
-    return c.writable ? '未配置 · 可在此授权或设置' : '未配置 · 端侧不可写';
+    const unconfigured: Resource = c.writable ?
+      $r('app.string.desktop_settings_models_cred_hint_unconfigured_editable') :
+      $r('app.string.desktop_settings_models_cred_hint_unconfigured_read_only');
+    return unconfigured;
   }
 
   private effortFor(m: ModelOption): string {

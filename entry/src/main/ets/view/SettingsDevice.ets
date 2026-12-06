@@ -34,13 +34,13 @@ export struct SettingsDevice {
   build() {
     Column({ space: Sp.L }) {
           Row({ space: Sp.S }) {
-            Text('已配置 Host')
+            Text($r('app.string.desktop_settings_device_configured_hosts'))
               .fontSize(Fs.CAPTION)
               .fontColor($r('sys.color.font_tertiary'))
               .layoutWeight(1)
             // 措辞刻意写全「远程」：端侧自足运行后，本机核心是默认路径，
             // 连别人的 Host 是**可选能力**，不是"添加 Host 才能用"（D7 §3）
-            Text('远程 Host（可选）')
+            Text($r('app.string.desktop_settings_device_remote_host'))
               .fontSize(Fs.CAPTION)
               .fontColor($r('sys.color.brand'))
               .onClick(() => {
@@ -62,7 +62,8 @@ export struct SettingsDevice {
                   .layoutWeight(1)
                   .maxLines(1)
                   .textOverflow({ overflow: TextOverflow.Ellipsis })
-                Text(h.authorized ? '已授权' : '未授权')
+                Text(h.authorized ? $r('app.string.desktop_settings_device_authorized') :
+                  $r('app.string.desktop_settings_device_unauthorized'))
                   .fontSize(Fs.CAPTION)
                   .fontColor(h.authorized ? $r('sys.color.confirm') : $r('sys.color.warning'))
               }
@@ -72,14 +73,15 @@ export struct SettingsDevice {
                 .fontSize(Fs.CAPTION)
                 .fontColor($r('sys.color.font_secondary'))
                 .width('100%')
-              Text(`核心包版本 ${h.version.length > 0 ? h.version : '未知'}`)
+              Text(h.version.length > 0 ? $r('app.string.desktop_settings_device_core_version', h.version) :
+                $r('app.string.desktop_settings_device_core_version_unknown'))
                 .fontSize(Fs.CAPTION)
                 .fontColor($r('sys.color.font_tertiary'))
                 .width('100%')
 
               if (!h.isLoopback) {
                 Row({ space: Sp.L }) {
-                  Text('忘记此 Host')
+                  Text($r('app.string.desktop_settings_device_forget_host'))
                     .fontSize(Fs.CAPTION)
                     .fontColor($r('sys.color.alert'))
                     .onClick(() => {
@@ -97,14 +99,14 @@ export struct SettingsDevice {
 
           // 版本与兼容面信息（关于）
           Column({ space: Sp.XS }) {
-            Text('关于')
+            Text($r('app.string.desktop_settings_device_about'))
               .fontSize(Fs.CAPTION)
               .fontColor($r('sys.color.font_tertiary'))
               .width('100%')
-            this.aboutRow('客户端版本', this.about.appVersion)
-            this.aboutRow('受支持的上游版本', this.about.supportedUpstream)
-            this.aboutRow('兼容面上表', this.about.endpointStats)
-            this.aboutRow('兼容面采集时间', this.about.compatCapturedAt)
+            this.aboutRow($r('app.string.desktop_settings_device_client_version'), this.about.appVersion)
+            this.aboutRow($r('app.string.desktop_settings_device_supported_upstream'), this.about.supportedUpstream)
+            this.aboutRow($r('app.string.desktop_settings_device_endpoint_stats'), this.about.endpointStats)
+            this.aboutRow($r('app.string.desktop_settings_device_compat_captured_at'), this.about.compatCapturedAt)
           }
           .width('100%')
           .padding(Sp.M)
@@ -115,7 +117,7 @@ export struct SettingsDevice {
   }
 
   @Builder
-  aboutRow(label: string, value: string) {
+  aboutRow(label: ResourceStr, value: string) {
     Row({ space: Sp.S }) {
       Text(label)
         .fontSize(Fs.CAPTION)

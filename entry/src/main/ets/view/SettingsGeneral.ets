@@ -49,15 +49,15 @@ const RECOMMENDATIONS_KEY: string = DESKTOP_RECOMMENDATIONS_SETTINGS_NS + '.enab
  */
 
 /** 访问模式的中文名（官方译名，取自 `dsh-client-ui-permission-presets` 的 README） */
-function permissionModeLabel(value: string): string {
+function permissionModeLabel(value: string): ResourceStr {
   if (value === 'read-only') {
-    return '仅可查看';
+    return $r('app.string.desktop_settings_general_permission_mode_read_only');
   }
   if (value === 'workspace-write') {
-    return '工作区内修改';
+    return $r('app.string.desktop_settings_general_permission_mode_workspace_write');
   }
   if (value === 'danger-full-access') {
-    return '完全权限';
+    return $r('app.string.desktop_settings_general_permission_mode_full_access');
   }
   return value;
 }
@@ -456,9 +456,10 @@ export struct SettingsGeneral {
           if (!this.desktopShortcuts) {
           Column({ space: 2 }) {
             Row({ space: Sp.XS }) {
-              Text('权限模式')
+              Text($r('app.string.desktop_settings_general_permission_mode_title'))
                 .fontSize(Fs.BODY)
-              Text(this.permissionCurrent.length > 0 ? '宿主报告' : '未报告')
+              Text(this.permissionCurrent.length > 0 ? $r('app.string.desktop_settings_general_permission_reported') :
+                $r('app.string.desktop_settings_general_permission_unreported_badge'))
                 .fontSize(Fs.CAPTION)
                 .fontColor($r('sys.color.font_tertiary'))
                 .padding({ left: 6, right: 6, top: 1, bottom: 1 })
@@ -467,32 +468,43 @@ export struct SettingsGeneral {
             }
             .width('100%')
             // E124：显示**宿主真正报告的**当前模式（此前这里是我写死的字符串）
-            Text(this.permissionCurrent.length > 0
-              ? `${permissionModeLabel(this.permissionCurrent)}（${this.permissionCurrent}）`
-              : '宿主暂未报告当前访问模式')
+            Text() {
+              if (this.permissionCurrent.length > 0) {
+                Span(permissionModeLabel(this.permissionCurrent))
+                Span($r('app.string.desktop_settings_general_permission_current_suffix', this.permissionCurrent))
+              } else {
+                Span($r('app.string.desktop_settings_general_permission_unreported'))
+              }
+            }
               .fontSize(Fs.SECONDARY)
               .fontColor($r('sys.color.font_secondary'))
               .width('100%')
             if (this.permissionOptions.length > 0) {
-              Text(`宿主给出的可选集合：${this.permissionOptions.map((v: string) => permissionModeLabel(v)).join(' / ')}`)
+              Text() {
+                Span($r('app.string.desktop_settings_general_permission_options_prefix'))
+                ForEach(this.permissionOptions, (v: string, index: number) => {
+                  if (index > 0) {
+                    Span(' / ')
+                  }
+                  Span(permissionModeLabel(v))
+                }, (_v: string, index: number): string => String(index))
+              }
                 .fontSize(Fs.CAPTION)
                 .fontColor($r('sys.color.font_tertiary'))
                 .width('100%')
             }
-            Text('端侧暂不可切换：把这几档捆绑成可切换预设的插件需要 shell 服务，而鸿蒙不允许应用创建进程（E15）。这里显示的是宿主当前生效的访问模式。')
+            Text($r('app.string.desktop_settings_general_permission_switch_unavailable'))
               .fontSize(Fs.CAPTION)
               .fontColor($r('sys.color.font_tertiary'))
               .width('100%')
           }
           .width('100%')
-          .padding(Sp.M)
-          .borderRadius(Radius.M)
-          .backgroundColor($r('sys.color.background_secondary'))
+          .padding({ top: 16, bottom: 16 })
           }
 
           ForEach(this.otherGroups().filter((group: SettingGroup): boolean => !this.usesTranscriptRows(group)),
             (group: SettingGroup) => {
-            Column({ space: Sp.XS }) {
+            Column({ space: 0 }) {
               Text(group.title)
                 .fontSize(Fs.CAPTION)
                 .fontColor($r('sys.color.font_tertiary'))
@@ -500,10 +512,11 @@ export struct SettingsGeneral {
               if (this.usesTranscriptRows(group)) {
                 DesktopTranscriptPreferences({ items: this.currentGroupItems(group), onPickChoice: this.onPickChoice })
               }
-              ForEach(this.currentGroupItems(group), (item: SettingItem) => {
+              ForEach(this.currentGroupItems(group), (item: SettingItem, index: number) => {
                 if (!this.usesTranscriptRows(group) || !isDesktopTranscriptPreference(item.key)) {
                   SettingRow({
                       item: item,
+                      divider: index < this.currentGroupItems(group).length - 1,
                       desktopBusySend: this.desktopShortcuts,
                       /*
                        * 应用内语言实时值：只给链接打开方式这一行，与外观段同源，

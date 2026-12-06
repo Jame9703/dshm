@@ -105,7 +105,7 @@ export struct SettingsPlugins {
       // dshm-installer 直接下载并解包（见上方组件头注释），下方安装区块就是这个
       // 通道的入口。原生插件（含 .node）依旧装不了——沙箱禁 symlink/hardlink
       // （13900012），tar 里的链接条目会被如实跳过并在结果里报告。
-      Text('端侧没有 pnpm/npm/git，上游安装通道 `dsh plugin add` 在此不可用；本页安装走 Host 进程内安装器（D26）：下载 npm 包或 GitHub 仓库并解包到当前 profile，重启应用后生效。含原生模块的插件（.node）不受支持；上游清单不含「是否含原生模块」，故徽标一律标注「待确认」。')
+      Text($r('app.string.desktop_settings_plugin_channel_notice'))
         .fontSize(Fs.CAPTION)
         .fontColor($r('sys.color.font_tertiary'))
         .width('100%')
@@ -123,14 +123,14 @@ export struct SettingsPlugins {
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .width('100%')
-            Text(`${p.entryId} · ${p.enabled ? '已启用' : '已禁用'}${p.phase.length > 0 ? ` · ${p.phase}` : ''}`)
+            Text(this.pluginSubtitle(p))
               .fontSize(Fs.CAPTION)
               .fontColor($r('sys.color.font_tertiary'))
               .width('100%')
           }
           .layoutWeight(1)
           if (p.firstParty) {
-            Text('第一方')
+            Text($r('app.string.desktop_settings_plugin_first_party'))
               .fontSize(Fs.CAPTION_XS)
               .fontColor($r('sys.color.font_tertiary'))
               .padding({ left: 5, right: 5 })   // token-exempt: 徽标药丸内边距
@@ -153,20 +153,20 @@ export struct SettingsPlugins {
 
       // ── D26 安装区块：文件队列（.req → .done/.fail），与模型 skill 同一通道 ──
       Column({ space: Sp.S }) {
-        Text('安装插件')
+        Text($r('app.string.desktop_settings_plugins_install_title'))
           .fontSize(Fs.SECONDARY)
           .width('100%')
-        Text('npm 包名（可带 @version / @range）或 GitHub 仓库地址；依赖会递归安装（深度 ≤3），同名已装则跳过。')
+        Text($r('app.string.desktop_settings_plugins_install_hint'))
           .fontSize(Fs.CAPTION)
           .fontColor($r('sys.color.font_tertiary'))
           .width('100%')
         Row({ space: Sp.S }) {
-          TextInput({ text: this.installSpecInput, placeholder: '如 @deepseek-ai/xxx 或 github.com/owner/repo' })
+          TextInput({ text: this.installSpecInput, placeholder: $r('app.string.desktop_settings_plugins_install_placeholder') })
             .layoutWeight(1)
             .onChange((v: string) => {
               this.installSpecInput = v;
             })
-          Button(this.installPhase === 'busy' ? '安装中…' : '安装')
+          Button(this.installButtonLabel())
             .enabled(this.installPhase !== 'busy')
             .onClick(() => this.startInstall())
         }
@@ -187,24 +187,23 @@ export struct SettingsPlugins {
 
       // ── P1-3 兼容性豁免区块：文件队列（.compat-req → .done/.fail）──
       Column({ space: Sp.S }) {
-        Text('兼容性豁免（风险自负）')
+        Text($r('app.string.desktop_settings_compat_title'))
           .fontSize(Fs.SECONDARY)
           .width('100%')
-        Text('核心 0.2.0 起会拒绝挂载 peerDependencies 仍锁 0.1.x 的插件（如 dshmarket / dsh-better-sidebar）。'
-          + '豁免的粒度是**一对精确版本**：必须填 `<包名>@<精确版本>`（不接受 ^ 或 range），且只对当前运行的核心版本生效。')
+        Text($r('app.string.desktop_settings_compat_hint'))
           .fontSize(Fs.CAPTION)
           .fontColor($r('sys.color.font_tertiary'))
           .width('100%')
         Row({ space: Sp.S }) {
-          TextInput({ text: this.compatPkgInput, placeholder: '如 dshmarket@1.66.2' })
+          TextInput({ text: this.compatPkgInput, placeholder: $r('app.string.desktop_settings_compat_placeholder') })
             .layoutWeight(1)
             .onChange((v: string) => {
               this.compatPkgInput = v;
             })
-          Button('授予')
+          Button($r('app.string.desktop_settings_compat_grant'))
             .enabled(this.compatPhase !== 'busy' && this.compatAcceptRisk)
             .onClick(() => this.startCompat(true))
-          Button('撤销')
+          Button($r('app.string.desktop_settings_compat_revoke'))
             .enabled(this.compatPhase !== 'busy')
             .onClick(() => this.startCompat(false))
         }
@@ -217,7 +216,7 @@ export struct SettingsPlugins {
             .onChange((isOn: boolean) => {
               this.compatAcceptRisk = isOn;
             })
-          Text('我了解：不兼容的插件可能导致崩溃或数据丢失')
+          Text($r('app.string.desktop_settings_compat_risk_confirm'))
             .fontSize(Fs.CAPTION)
             .fontColor($r('sys.color.font_tertiary'))
             .layoutWeight(1)
@@ -237,7 +236,7 @@ export struct SettingsPlugins {
       .borderRadius(Radius.M)
       .backgroundColor($r('sys.color.background_secondary'))
 
-      Text('插件的安装与卸载由 Host 侧执行；端侧只展示状态与触发操作（D1 §7.6.4）。')
+      Text($r('app.string.desktop_settings_plugins_host_note'))
         .fontSize(Fs.CAPTION)
         .fontColor($r('sys.color.font_tertiary'))
         .width('100%')
@@ -258,7 +257,7 @@ export struct SettingsPlugins {
       fileIo.mkdirSync(queueDir, true);
     } catch (e) {
       this.installPhase = 'fail';
-      this.installMsg = `创建安装队列目录失败：${queueDir}`;
+      this.installMsg = this.resText1($r('app.string.desktop_settings_install_queue_mkdir_failed'), queueDir);
       return;
     }
     this.installReqBase = `ui-${Date.now()}`;
@@ -270,11 +269,11 @@ export struct SettingsPlugins {
       fileIo.closeSync(file);
     } catch (e) {
       this.installPhase = 'fail';
-      this.installMsg = `写入安装请求失败：${reqPath}`;
+      this.installMsg = this.resText1($r('app.string.desktop_settings_install_request_write_failed'), reqPath);
       return;
     }
     this.installPhase = 'busy';
-    this.installMsg = `已提交「${spec}」，等待 Host 安装…`;
+    this.installMsg = this.resText1($r('app.string.desktop_settings_install_submitted'), spec);
     const startedAt: number = Date.now();
     this.stopInstallPolling();
     this.installTimerId = setInterval((): void => {
@@ -301,7 +300,7 @@ export struct SettingsPlugins {
       this.deleteQuietly(failPath);
       this.stopInstallPolling();
       this.installPhase = 'fail';
-      this.installMsg = `安装失败：${this.describeError(text)}`;
+      this.installMsg = this.resText1($r('app.string.desktop_settings_install_failed'), this.describeError(text));
       return;
     } catch (e) {
       // .fail 也不存在：Host 还在装，继续等
@@ -309,7 +308,8 @@ export struct SettingsPlugins {
     if (Date.now() - startedAt > INSTALL_TIMEOUT_MS) {
       this.stopInstallPolling();
       this.installPhase = 'fail';
-      this.installMsg = `等待超时（${INSTALL_TIMEOUT_MS / 1000}s）：Host 未回报「${spec}」的安装结果。请确认 Host 在运行（或查 dshm-host.log）后重试。`;
+      this.installMsg = this.resTextNum($r('app.string.desktop_settings_install_timeout'),
+        INSTALL_TIMEOUT_MS / 1000, spec);
     }
   }
 
@@ -320,9 +320,11 @@ export struct SettingsPlugins {
       const installed = r['installed'] as Object[];
       const note = r['note'] as string;
       const count: number = installed !== null && installed !== undefined ? installed.length : 0;
-      return `安装完成：「${spec}」共 ${count} 个包。${note !== null && note !== undefined ? note : '重启应用后生效。'}`;
+      const noteText: string = note !== null && note !== undefined
+        ? note : this.resText($r('app.string.desktop_settings_install_restart_note'));
+      return this.resTextSpecCount($r('app.string.desktop_settings_install_done'), spec, count, noteText);
     } catch (e) {
-      return `安装完成：「${spec}」。重启应用后生效。`;
+      return this.resText1($r('app.string.desktop_settings_install_done_simple'), spec);
     }
   }
 
@@ -337,7 +339,7 @@ export struct SettingsPlugins {
     } catch (e) {
       // 非 JSON：原样返回
     }
-    return text.length > 0 ? text : '未知错误';
+    return text.length > 0 ? text : this.resText($r('app.string.desktop_settings_unknown_error'));
   }
 
   private stopInstallPolling(): void {
@@ -373,7 +375,7 @@ export struct SettingsPlugins {
       fileIo.mkdirSync(queueDir, true);
     } catch (e) {
       this.compatPhase = 'fail';
-      this.compatMsg = `创建安装队列目录失败：${queueDir}`;
+      this.compatMsg = this.resText1($r('app.string.desktop_settings_install_queue_mkdir_failed'), queueDir);
       return;
     }
     const payload: Record<string, Object> = {};
@@ -391,13 +393,13 @@ export struct SettingsPlugins {
       fileIo.closeSync(file);
     } catch (e) {
       this.compatPhase = 'fail';
-      this.compatMsg = `写入豁免请求失败：${reqPath}`;
+      this.compatMsg = this.resText1($r('app.string.desktop_settings_compat_request_write_failed'), reqPath);
       return;
     }
     this.compatPhase = 'busy';
     this.compatMsg = enable
-      ? `已提交授予「${pkg}」，等待 Host 处理…`
-      : `已提交撤销「${pkg}」，等待 Host 处理…`;
+      ? this.resText1($r('app.string.desktop_settings_compat_submit_grant'), pkg)
+      : this.resText1($r('app.string.desktop_settings_compat_submit_revoke'), pkg);
     const startedAt: number = Date.now();
     this.stopCompatPolling();
     this.compatTimerId = setInterval((): void => {
@@ -424,7 +426,7 @@ export struct SettingsPlugins {
       this.deleteQuietly(failPath);
       this.stopCompatPolling();
       this.compatPhase = 'fail';
-      this.compatMsg = `豁免未生效：${this.describeError(text)}`;
+      this.compatMsg = this.resText1($r('app.string.desktop_settings_compat_failed'), this.describeError(text));
       return;
     } catch (e) {
       // .fail 也不存在：Host 还在处理，继续等
@@ -432,7 +434,8 @@ export struct SettingsPlugins {
     if (Date.now() - startedAt > INSTALL_TIMEOUT_MS) {
       this.stopCompatPolling();
       this.compatPhase = 'fail';
-      this.compatMsg = `等待超时（${INSTALL_TIMEOUT_MS / 1000}s）：Host 未回报「${pkg}」的豁免结果。请确认 Host 在运行（或查 dshm-host.log）后重试。`;
+      this.compatMsg = this.resTextNum($r('app.string.desktop_settings_compat_timeout'),
+        INSTALL_TIMEOUT_MS / 1000, pkg);
     }
   }
 
@@ -449,15 +452,22 @@ export struct SettingsPlugins {
       const r = JSON.parse(text) as Record<string, Object>;
       const note = r['note'] as string;
       const profileDir = r['profileDir'] as string;
-      const where: string = profileDir !== null && profileDir !== undefined && profileDir.length > 0
-        ? `（写入 ${profileDir}）` : '';
-      const base: string = enable ? `已授予「${pkg}」的精确版本豁免` : `已撤销「${pkg}」的豁免`;
+      const hasDir: boolean = profileDir !== null && profileDir !== undefined && profileDir.length > 0;
+      const base: string = enable
+        ? this.resText1($r('app.string.desktop_settings_compat_granted'), pkg)
+        : this.resText1($r('app.string.desktop_settings_compat_revoked'), pkg);
       if (note !== null && note !== undefined && note.length > 0) {
-        return `${base}。${note}${where}`;
+        return hasDir
+          ? this.resText3($r('app.string.desktop_settings_compat_done_note_where'), base, note, profileDir)
+          : this.resText2($r('app.string.desktop_settings_compat_done_note'), base, note);
       }
-      return `${base}。重启应用后生效。${where}`;
+      return hasDir
+        ? this.resText2($r('app.string.desktop_settings_compat_done_restart_where'), base, profileDir)
+        : this.resText1($r('app.string.desktop_settings_compat_done_restart'), base);
     } catch (e) {
-      return enable ? `已授予「${pkg}」。重启应用后生效。` : `已撤销「${pkg}」。`;
+      return enable
+        ? this.resText1($r('app.string.desktop_settings_compat_granted_done'), pkg)
+        : this.resText1($r('app.string.desktop_settings_compat_revoked_done'), pkg);
     }
   }
 
@@ -474,6 +484,50 @@ export struct SettingsPlugins {
     } catch (e) {
       // 删不掉不阻塞结果展示（下次同名提交会覆盖）
     }
+  }
+
+  // ── 资源文案 → 字符串（状态消息需要带参数拼接，故先落成当前语言文本）──────
+
+  private resText(res: Resource): string {
+    return this.getUIContext().getHostContext()?.resourceManager.getStringSync(res.id) ?? '';
+  }
+
+  private resText1(res: Resource, a: string): string {
+    return this.getUIContext().getHostContext()?.resourceManager.getStringSync(res.id, a) ?? '';
+  }
+
+  private resText2(res: Resource, a: string, b: string): string {
+    return this.getUIContext().getHostContext()?.resourceManager.getStringSync(res.id, a, b) ?? '';
+  }
+
+  private resText3(res: Resource, a: string, b: string, c: string): string {
+    return this.getUIContext().getHostContext()?.resourceManager.getStringSync(res.id, a, b, c) ?? '';
+  }
+
+  /** %d + %s：超时秒数 + 目标名。 */
+  private resTextNum(res: Resource, seconds: number, name: string): string {
+    return this.getUIContext().getHostContext()?.resourceManager.getStringSync(res.id, seconds, name) ?? '';
+  }
+
+  /** %s + %d + %s：包名 + 包数 + Host note。 */
+  private resTextSpecCount(res: Resource, spec: string, count: number, note: string): string {
+    return this.getUIContext().getHostContext()?.resourceManager.getStringSync(res.id, spec, count, note) ?? '';
+  }
+
+  /** 插件行副标题：entryId · 启用状态[ · phase]。 */
+  private pluginSubtitle(p: PluginItem): string {
+    const state: string = p.enabled
+      ? this.resText($r('app.string.desktop_settings_plugin_enabled'))
+      : this.resText($r('app.string.desktop_settings_plugin_disabled'));
+    const suffix: string = p.phase.length > 0 ? ` · ${p.phase}` : '';
+    return `${p.entryId} · ${state}${suffix}`;
+  }
+
+  /** 安装按钮文案：busy 阶段显示"安装中…"。 */
+  private installButtonLabel(): Resource {
+    return this.installPhase === 'busy'
+      ? $r('app.string.desktop_settings_plugins_install_busy')
+      : $r('app.string.desktop_settings_plugins_install_action');
   }
 
   private pluginRowOf(p: PluginItem): PluginRow {

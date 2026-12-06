@@ -63,18 +63,18 @@ export struct SettingStructSheet {
   build() {
     Column() {
       Column({ space: Sp.S }) {
-        Text(`编辑「${this.label}」`)
+        Text($r('app.string.desktop_settings_struct_edit_title', this.label))
           .fontSize(Fs.BODY)
           .width('100%')
-        Text('写回是**逐键合并**：这里没提到的键会保留 Host 上已有的值，不会被删除。')
+        Text($r('app.string.desktop_settings_struct_merge_hint'))
           .fontSize(Fs.CAPTION)
           .fontColor($r('sys.color.font_tertiary'))
           .width('100%')
-        Text('本客户端暂不提供「删除某个键」的入口（那需要 unset 操作；实测顶层与嵌套路径都可用）。')
+        Text($r('app.string.desktop_settings_struct_no_delete_hint'))
           .fontSize(Fs.CAPTION)
           .fontColor($r('sys.color.font_tertiary'))
           .width('100%')
-        Text(`上游设置项 ${this.settingKey}`)
+        Text($r('app.string.desktop_settings_struct_upstream_key', this.settingKey))
           .fontSize(Fs.CAPTION)
           .fontColor($r('sys.color.font_tertiary'))
           .width('100%')
@@ -87,14 +87,14 @@ export struct SettingStructSheet {
           })
 
         Row({ space: Sp.S }) {
-          Button('恢复为当前值')
+          Button($r('app.string.desktop_settings_struct_restore_current'))
             .layoutWeight(1)
             .backgroundColor($r('sys.color.background_secondary'))
             .fontColor($r('sys.color.font_primary'))
             .onClick(() => {
               this.onRestore();
             })
-          Button('取消')
+          Button($r('app.string.desktop_settings_struct_cancel'))
             .layoutWeight(1)
             .backgroundColor($r('sys.color.background_secondary'))
             .fontColor($r('sys.color.font_primary'))
@@ -104,7 +104,7 @@ export struct SettingStructSheet {
         }
         .width('100%')
 
-        Button('写入 Host')
+        Button($r('app.string.desktop_settings_struct_write_host'))
           .width('100%')
           .enabled(this.draft.length > 0 && !this.busy)
           .onClick(() => {
@@ -114,7 +114,7 @@ export struct SettingStructSheet {
         // 只有**已被用户覆盖**的项才显示这个入口：对继承默认的项执行 unset 是无操作，
         // 给它一个按钮等于让用户白点一次。
         if (this.item.userSet) {
-          Button('恢复默认（移除这里的设置）')
+          Button($r('app.string.desktop_settings_struct_reset_default'))
             .width('100%')
             .enabled(!this.busy)
             .backgroundColor($r('sys.color.background_secondary'))

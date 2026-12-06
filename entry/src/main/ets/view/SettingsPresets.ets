@@ -100,7 +100,7 @@ export struct SettingsPresets {
   /** 正在查看的预设 id（空 = 未查看） */
   @State viewedId: string = '';
   /** 只读查看器当前展示的预设内容（E173） */
-  @State viewedContent: string = '';
+  @State viewedContent: ResourceStr = '';
   @State private viewerProblem: string = '';
   @State private savingDefault: boolean = false;
   @State private defaultProblem: ResourceStr = '';
@@ -249,13 +249,13 @@ export struct SettingsPresets {
    */
   private readPreset(id: string): void {
     this.viewedId = id;
-    this.viewedContent = '正在读取…';
+    this.viewedContent = $r('app.string.desktop_settings_presets_reading');
     SessionHub.shared().readAgentPreset(id).then((text: string) => {
       this.viewedContent = text.length > 0
         ? text
-        : '宿主没有返回内容（可能该预设没有可读的组装文本，或读取被拒）。';
+        : $r('app.string.desktop_settings_presets_empty_response');
     }).catch((e: Object) => {
-      this.viewedContent = `读取失败：${(e as Error).message}`;
+      this.viewedContent = $r('app.string.desktop_settings_presets_read_failed', (e as Error).message);
     });
   }
 
@@ -376,20 +376,20 @@ export struct SettingsPresets {
         this.DesktopPresetGroup(true)
         this.DesktopPresetGroup(false)
       } else if (this.presets.length > 0) {
-        Text('Agent 预设')
+        Text($r('app.string.desktop_settings_presets_legacy_title'))
           .fontSize(Fs.CAPTION)
           .fontColor($r('sys.color.font_tertiary'))
           .width('100%')
         ForEach(this.presets, (p: AgentPresetRow) => {
           this.presetCard(p)
         }, (p: AgentPresetRow) => p.id)
-        Text('预设是"这个会话的 Agent 跑哪些插件"的组装；会话创建时固定，改默认只影响此后新建的会话。复制 / 打开位置 / 删除待接线（形状需先探针确证）。')
+        Text($r('app.string.desktop_settings_presets_legacy_intro'))
           .fontSize(Fs.CAPTION)
           .fontColor($r('sys.color.font_tertiary'))
           .width('100%')
       }
       if (this.agentGroups().length === 0) {
-        Text('宿主没有暴露 agent-* 设置分区（端侧只显示它确实报告的东西）。')
+        Text($r('app.string.desktop_settings_presets_no_groups'))
           .fontSize(Fs.CAPTION)
           .fontColor($r('sys.color.font_tertiary'))
           .width('100%')
@@ -399,7 +399,7 @@ export struct SettingsPresets {
         }, (group: SettingGroup) => group.title)
       }
       if (!this.desktopViewer) {
-        Text('预设**在会话创建时固定**（官方原话），所以这里设置的是**此后新建会话**用的默认值；已存在的会话不受影响。')
+        Text($r('app.string.desktop_settings_presets_fixed_at_creation'))
           .fontSize(Fs.CAPTION)
           .fontColor($r('sys.color.font_tertiary'))
           .width('100%')
@@ -430,13 +430,14 @@ export struct SettingsPresets {
       }
       Row({ space: Sp.M }) {
         if (!this.desktopViewer) {
-          Text('复制')
+          Text($r('app.string.desktop_settings_presets_copy'))
             .fontSize(Fs.CAPTION)
             .fontColor($r('sys.color.brand'))
             .onClick(() => {
               this.onCopy(p.id, p.name);
             })
-          Text(this.viewedId === p.id ? '收起内容' : '查看')
+          Text(this.viewedId === p.id ? $r('app.string.desktop_settings_presets_collapse') :
+            $r('app.string.desktop_settings_presets_view'))
             .fontSize(Fs.CAPTION)
             .fontColor($r('sys.color.brand'))
             .onClick(() => {
@@ -449,7 +450,8 @@ export struct SettingsPresets {
             })
         }
         if (!this.desktopViewer && !presetIsBundled(p)) {
-          Text(this.confirmingId === p.id ? '确认删除' : '删除')
+          Text(this.confirmingId === p.id ? $r('app.string.desktop_settings_presets_confirm_delete') :
+            $r('app.string.desktop_settings_presets_delete'))
             .fontSize(Fs.CAPTION)
             .fontColor($r('sys.color.alert'))
             .onClick(() => {
@@ -461,7 +463,7 @@ export struct SettingsPresets {
               }
             })
           if (this.confirmingId === p.id) {
-            Text('取消')
+            Text($r('app.string.desktop_settings_presets_cancel'))
               .fontSize(Fs.CAPTION)
               .fontColor($r('sys.color.font_tertiary'))
               .onClick(() => {
@@ -516,12 +518,15 @@ export struct SettingsPresets {
             .fontColor($r('app.color.workspace_status_error'))
         }
         if (p.isDefault) {
-          Text(this.desktopViewer ? $r('app.string.desktop_preset_default_in_use') : '默认')
+          Text(this.desktopViewer ? $r('app.string.desktop_preset_default_in_use') :
+            $r('app.string.desktop_settings_presets_default_badge'))
             .fontSize(Fs.CAPTION).fontColor($r('sys.color.brand'))
         }
         if (!this.desktopViewer || !p.isDefault) {
           Text(this.desktopViewer ? (this.desktopBuiltIn(p) ? $r('app.string.desktop_preset_group_built_in') :
-            $r('app.string.desktop_preset_group_custom')) : (presetIsBundled(p) ? '随附' : '自定义'))
+            $r('app.string.desktop_preset_group_custom')) : (presetIsBundled(p) ?
+            $r('app.string.desktop_settings_presets_bundled_badge') :
+            $r('app.string.desktop_settings_presets_custom_badge')))
             .fontSize(Fs.CAPTION).fontColor($r('sys.color.font_tertiary'))
         }
       }.width('100%')
