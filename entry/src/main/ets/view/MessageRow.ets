@@ -193,6 +193,19 @@ export struct MessageRow {
     })
   }
 
+  /** 菜单项的无障碍文案：NativeAction.a11y 可以是字符串或资源，统一解析成最终文本 */
+  private actionA11y(a: NativeAction): string {
+    const value = a.a11y;
+    if (value === undefined) {
+      return a.label;
+    }
+    if (typeof value === 'string') {
+      return value.length > 0 ? value : a.label;
+    }
+    const context = this.getUIContext().getHostContext();
+    return context === undefined ? a.label : context.resourceManager.getStringSync(value.id);
+  }
+
   /** 上下文菜单内容：与行内操作条同一份动作清单（不显示空气泡） */
   @Builder
   contextMenu() {
@@ -202,7 +215,7 @@ export struct MessageRow {
           .selectIcon(a.active === true)
           .selected(a.active === true)
           .enabled(a.disabled !== true)
-          .accessibilityText(a.a11y ?? a.label)
+          .accessibilityText(this.actionA11y(a))
           .onClick(() => {
             if (a.id === 'like' || a.id === 'dislike') {
               this.onOpenFeedback(this.item, a.id === 'like' ? 'positive' : 'negative');

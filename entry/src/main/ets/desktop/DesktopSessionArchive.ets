@@ -66,7 +66,7 @@ export struct DesktopArchiveDialog {
           .fontColor($r('sys.color.font_primary')).layoutWeight(1)
         Button({ type: ButtonType.Circle, buttonStyle: ButtonStyleMode.TEXTUAL }) {
           Image($r('app.media.dsh_dock_close')).width(14).height(14).supportSvg2(true).accessibilityLevel('no')
-        }.width(30).height(30).padding(0).accessibilityText($r('app.string.desktop_common_close')).enabled(!this.busy).onClick(this.onClose)
+        }.width(30).height(30).padding(0).accessibilityText($r('app.string.a11y_close_session_archive')).enabled(!this.busy).onClick(this.onClose)
       }.width('100%')
       Text($r('app.string.desktop_archive_body', this.title))
         .fontSize(14).lineHeight(21).fontColor($r('sys.color.font_secondary')).width('100%')

@@ -9327,6 +9327,7 @@ struct WebApp {
               SymbolGlyph($r('sys.symbol.arrow_left'))
                 .fontSize(13)
                 .fontColor([$r('sys.color.font_on_primary')])
+                .accessibilityLevel('no')
               Text($r('app.string.desktop_back_to_native'))
                 .fontSize(12)
                 .fontColor($r('sys.color.font_on_primary'))

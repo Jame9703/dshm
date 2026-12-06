@@ -4024,7 +4024,7 @@ export struct DesktopPluginsPane {
           Image($r('app.media.dsh_dock_close')).width(14).height(14).supportSvg2(true).draggable(false)
             .accessibilityLevel('no')
         }.key('desktopPluginMarketSourceClose').width(30).height(30).padding(0)
-          .accessibilityText($r('app.string.desktop_plugin_install_close')).onClick((): void => { this.closeMarketSources(); })
+          .accessibilityText($r('app.string.a11y_close_market_sources')).onClick((): void => { this.closeMarketSources(); })
       }.width('100%')
       Text($r('app.string.desktop_plugin_discover_sources_description')).fontSize(14).lineHeight(21)
         .fontColor($r('sys.color.font_secondary')).width('100%')

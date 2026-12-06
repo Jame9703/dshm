@@ -67,7 +67,7 @@ export struct MessageFeedback {
             NativeChip({
               label: c.label,
               active: this.category === c.id,
-              a11y: `评价原因：${c.label}`,
+              a11y: $r('app.string.a11y_feedback_reason', c.label),
               onTap: () => {
                 // 再点一次取消选择 ⇒ 回到"未分类"（契约里 category 可选，不强迫分类）
                 this.category = this.category === c.id ? '' : c.id;

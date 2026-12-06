@@ -102,7 +102,7 @@ export struct DesktopConnectorDialog {
           Image($r('app.media.dsh_dock_close')).width(16).height(16).supportSvg2(true).draggable(false)
             .accessibilityLevel('no')
         }.key('desktopConnectorDialogClose').width(32).height(32).padding(0)
-        .accessibilityText($r('app.string.desktop_plugin_install_close')).onClick(this.onDismiss)
+        .accessibilityText($r('app.string.a11y_close_connector_account')).onClick(this.onDismiss)
       }.width('100%')
       if (this.prompt.body) {
         Text(this.prompt.body).width('100%').fontSize(14).fontColor($r('sys.color.font_secondary'))

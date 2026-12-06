@@ -194,7 +194,7 @@ export struct Composer {
           })
           .layoutWeight(1)
           .constraintSize({ minHeight: Sz.TOUCH_MIN, maxHeight: Sz.TOUCH_MIN * 5 })
-          .accessibilityText('消息输入框')
+          .accessibilityText($r('app.string.a11y_composer_input'))
 
         this.sendButton()
       }
@@ -315,6 +315,7 @@ export struct Composer {
             Text('×')
               .fontSize(Fs.CAPTION)
               .fontColor($r('sys.color.alert'))
+              .accessibilityText($r('app.string.a11y_remove_attachment_named', attachmentLabel(item)))
               .onClick(() => {
                 // 以**回执**为键移除，而不是文件名：同名文件可以加两次，
                 // 按名字移除会一次删掉两个（用户以为只删了一个）。
@@ -344,7 +345,7 @@ export struct Composer {
       NativeChip({
         label: '@ 引用',
         active: this.panel === 'ref',
-        a11y: '插入文件或会话引用',
+        a11y: $r('app.string.a11y_composer_insert_ref'),
         onTap: () => {
           this.panel = this.panel === 'ref' ? '' : 'ref';
           this.filter = '';
@@ -354,7 +355,7 @@ export struct Composer {
       NativeChip({
         label: '/ 命令',
         active: this.panel === 'cmd',
-        a11y: '运行命令',
+        a11y: $r('app.string.a11y_composer_run_command'),
         onTap: () => {
           this.panel = this.panel === 'cmd' ? '' : 'cmd';
           this.filter = '';
@@ -363,9 +364,10 @@ export struct Composer {
 
       Button() {
         SymbolGlyph($r('sys.symbol.paperclip')).fontSize(Sz.TOUCH_MIN / 2)
+          .accessibilityLevel('no')
       }
       .buttonStyle(ButtonStyleMode.TEXTUAL)
-      .accessibilityText('添加附件')
+      .accessibilityText($r('app.string.a11y_composer_attach'))
       .onClick(() => {
         this.onAddAttachment();
       })
@@ -374,7 +376,9 @@ export struct Composer {
       NativeChip({
         label: '计划',
         active: this.planOn(),
-        a11y: `计划模式：${this.planOn() ? '已开启' : '已关闭'}，点击切换`,
+        a11y: this.planOn()
+          ? $r('app.string.a11y_composer_plan')
+          : $r('app.string.a11y_composer_plan_off'),
         onTap: () => {
           this.onTogglePlan();
         }
@@ -388,7 +392,7 @@ export struct Composer {
           label: `权限：${this.permissionLabel}`,
           disabled: true,
           maxWidth: 160,
-          a11y: `当前权限模式：${this.permissionLabel}（只读，暂不支持在此切换）`
+          a11y: $r('app.string.a11y_composer_permission', this.permissionLabel)
         })
       }
 
@@ -397,7 +401,7 @@ export struct Composer {
       NativeChip({
         label: this.modelLabel(),
         maxWidth: 160,
-        a11y: `当前模型：${this.modelLabel()}，点击切换`,
+        a11y: $r('app.string.a11y_composer_model', this.modelLabel()),
         onTap: () => {
           this.onPickModel();
         }
@@ -499,7 +503,9 @@ export struct Composer {
       emphasis: 'solid',
       tone: this.running ? 'danger' : 'brand',
       disabled: !(this.running || this.draft.trim().length > 0),
-      a11y: this.running ? '停止当前轮次' : '发送消息',
+      a11y: this.running
+        ? $r('app.string.desktop_chat_stop')
+        : $r('app.string.desktop_chat_send'),
       onTap: () => {
         if (this.running) {
           this.onStop();

@@ -408,6 +408,7 @@ export struct DesktopReferenceMessage {
         .key(this.nodeKey + '-skill-' + run.start).onClick((): void => { this.open(run); })
     } else if (run.kind === 'file') {
       ImageSpan(this.icon(run.kind)).size({ width: 15, height: 15 }).verticalAlign(ImageSpanAlignment.CENTER)
+        .accessibilityText($r('app.string.a11y_open_ref_named', run.label))
         .onClick((): void => { this.open(run); })
       Span('\u00a0' + run.label).fontColor($r('app.color.desktop_reference_text')).fontWeight(FontWeight.Medium)
         .onClick((): void => { this.open(run); })
@@ -463,6 +464,7 @@ export struct DesktopReferenceMessage {
                 .onClick((): void => { this.toggleSecret(run); })
             } else if (run.kind === 'quote') {
               ImageSpan($r('app.media.dsh_message_quote')).size({ width: 16, height: 16 }).verticalAlign(ImageSpanAlignment.CENTER)
+                .accessibilityText($r('app.string.a11y_open_quote'))
                 .onClick((event: ClickEvent): void => { this.showQuote(run, event); })
               Span(this.quotePreviewLabel(run)).key('desktopUserQuote-' + run.start)
                 .fontColor($r('sys.color.font_secondary')).textBackgroundStyle({ color: $r('app.color.workspace_selection'), radius: 5 })

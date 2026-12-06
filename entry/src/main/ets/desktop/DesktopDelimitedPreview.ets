@@ -810,7 +810,7 @@ export struct DesktopDelimitedPreview {
         }
         if (this.formulas && this.sheet !== undefined) {
           Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-            Image($r('app.media.dsh_quota_warning_outline')).width(14).height(14).supportSvg2(true)
+            Image($r('app.media.dsh_quota_warning_outline')).width(14).height(14).supportSvg2(true).accessibilityLevel('no')
           }.width(20).height(20).padding(0).borderRadius(4).focusOnTouch(false).key('desktopWorkbookFormulaWarning')
             .accessibilityText($r('app.string.desktop_table_formula_warning'))
             .onClick((): void => { this.formulaNoticeVisible = !this.formulaNoticeVisible; })

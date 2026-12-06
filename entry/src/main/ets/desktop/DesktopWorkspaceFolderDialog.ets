@@ -12,7 +12,7 @@ export struct DesktopWorkspaceFolderDialog {
           .fontSize(18).fontWeight(FontWeight.Medium).layoutWeight(1)
         Button({ type: ButtonType.Circle, buttonStyle: ButtonStyleMode.TEXTUAL }) {
           Image($r('app.media.dsh_dock_close')).width(14).height(14).supportSvg2(true).accessibilityLevel('no')
-        }.width(30).height(30).padding(0).accessibilityText($r('app.string.desktop_workspace_rename_close'))
+        }.width(30).height(30).padding(0).accessibilityText($r('app.string.a11y_close_rename'))
           .onClick(this.onClose)
       }.width('100%')
       Text(this.message).key('desktopWorkspaceFolderErrorMessage').fontSize(14).lineHeight(21)

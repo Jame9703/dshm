@@ -164,7 +164,7 @@ export struct SidebarShell {
           SymbolGlyph($r('sys.symbol.chevron_left'))
             .fontSize(HarmonyIconSize.NAV)
             .fontColor([$r('sys.color.font_secondary')])
-            .accessibilityText('收起侧栏')
+            .accessibilityText($r('app.string.a11y_sidebar_collapse'))
             .onClick(() => {
               this.onToggleExpanded();
             })
@@ -267,12 +267,13 @@ export struct SidebarShell {
           SymbolGlyph($r('sys.symbol.chevron_right'))
             .fontSize(HarmonyIconSize.NAV_RAIL)
             .fontColor([$r('sys.color.font_secondary')])
+            .accessibilityLevel('no')
         }
         .width(Sz.NAV_RAIL)
         .height(Sz.TOUCH_MIN)
         .justifyContent(FlexAlign.Center)
         .borderRadius(Radius.S)
-        .accessibilityText('展开侧栏')
+        .accessibilityText($r('app.string.a11y_sidebar_expand'))
         .onClick(() => {
           this.onToggleExpanded();
         })
@@ -290,6 +291,7 @@ export struct SidebarShell {
         SymbolGlyph($r('sys.symbol.plus_circle'))
           .fontSize(HarmonyIconSize.NAV_RAIL)
           .fontColor([$r('sys.color.brand')])
+          .accessibilityLevel('no')
       }
       .width(Sz.NAV_RAIL)
       .height(Sz.TOUCH_MIN)
@@ -306,6 +308,7 @@ export struct SidebarShell {
             SymbolGlyph(sidebarPanelSymbol(d.id))
               .fontSize(HarmonyIconSize.NAV_RAIL)
               .fontColor([this.selectedPanelId === d.id ? $r('sys.color.brand') : $r('sys.color.font_secondary')])
+              .accessibilityLevel('no')
             if (this.badgeFor(d.id).length > 0) {
               this.cornerBadge(this.badgeFor(d.id))
             }
@@ -315,7 +318,7 @@ export struct SidebarShell {
         .height(Sz.TOUCH_MIN)
         .justifyContent(FlexAlign.Center)
         .borderRadius(Radius.S)
-        .accessibilityText(`${d.label}标签`)
+        .accessibilityText($r('app.string.a11y_sidebar_tab', d.label))
         .onClick(() => {
           this.onSelectPanel(d.id);
         })
@@ -343,6 +346,7 @@ export struct SidebarShell {
         SymbolGlyph($r('sys.symbol.plus_circle'))
           .fontSize(HarmonyIconSize.NAV_RAIL)
           .fontColor([$r('sys.color.brand')])
+          .accessibilityLevel('no')
         Text($r('app.string.action_new_session'))
           .fontSize(Fs.CAPTION)
           .fontColor($r('sys.color.brand'))
@@ -361,6 +365,7 @@ export struct SidebarShell {
             SymbolGlyph(sidebarPanelSymbol(d.id))
               .fontSize(HarmonyIconSize.NAV_RAIL)
               .fontColor([this.selectedPanelId === d.id ? $r('sys.color.brand') : $r('sys.color.font_secondary')])
+              .accessibilityLevel('no')
             if (this.badgeFor(d.id).length > 0) {
               this.cornerBadge(this.badgeFor(d.id))
             }
@@ -372,7 +377,7 @@ export struct SidebarShell {
         .layoutWeight(1)
         .height('100%')
         .justifyContent(FlexAlign.Center)
-        .accessibilityText(`${d.label}标签`)
+        .accessibilityText($r('app.string.a11y_sidebar_tab', d.label))
         .onClick(() => {
           this.onSelectPanel(d.id);
         })

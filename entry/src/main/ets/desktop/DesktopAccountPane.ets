@@ -561,7 +561,7 @@ export struct DesktopAccountPane {
         Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
           Image($r('app.media.dsh_dock_close')).width(14).height(14).supportSvg2(true).accessibilityLevel('no')
         }.key('desktopAccountDialogClose').width(28).height(28).padding(0)
-          .accessibilityText($r('app.string.desktop_account_quota_close'))
+          .accessibilityText($r('app.string.a11y_close_account_dialog'))
           .enabled(!this.busy && this.phase !== 'committing').onClick((): void => { this.dismiss(); })
       }.width('100%')
       if (this.signOutMode) {

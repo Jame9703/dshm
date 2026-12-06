@@ -354,7 +354,7 @@ export struct RightbarShell {
           NativeChip({
             label: d.label,
             active: d.id === this.f.panelId,
-            a11y: `右栏面板：${d.label}`,
+            a11y: $r('app.string.a11y_right_panel', d.label),
             onTap: () => {
               this.f.onSelectPanel(d.id);
             }
@@ -376,9 +376,10 @@ export struct RightbarShell {
         this.panelSwitcher()
         Button() {
           SymbolGlyph($r('sys.symbol.xmark')).fontSize(HarmonyIconSize.INLINE)
+            .accessibilityLevel('no')
         }
         .buttonStyle(ButtonStyleMode.TEXTUAL)
-        .accessibilityText(`关闭${this.f.panelLabel}面板`)
+        .accessibilityText($r('app.string.a11y_close_panel', this.f.panelLabel))
         .onClick(() => {
           this.onClose();
         })

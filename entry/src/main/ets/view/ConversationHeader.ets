@@ -230,7 +230,7 @@ export struct ConversationHeader {
         .onChange((value: string) => {
           this.onQueryChange(value);
         })
-        .accessibilityText('会话内搜索输入框')
+        .accessibilityText($r('app.string.a11y_search_input'))
       Text(matchCounterText(this.matchPos, this.hitCount))
         .fontSize(Fs.CAPTION)
         .fontColor($r('sys.color.font_tertiary'))
@@ -238,6 +238,7 @@ export struct ConversationHeader {
         .fontSize(Fs.SECONDARY)
         .fontColor($r('sys.color.brand'))
         .padding(Sp.XS)
+        .accessibilityText($r('app.string.a11y_search_previous'))
         .onClick(() => {
           this.onStep(-1);
         })
@@ -245,6 +246,7 @@ export struct ConversationHeader {
         .fontSize(Fs.SECONDARY)
         .fontColor($r('sys.color.brand'))
         .padding(Sp.XS)
+        .accessibilityText($r('app.string.a11y_search_next'))
         .onClick(() => {
           this.onStep(1);
         })
@@ -252,6 +254,7 @@ export struct ConversationHeader {
         .fontSize(Fs.SECONDARY)
         .fontColor($r('sys.color.font_secondary'))
         .padding(Sp.XS)
+        .accessibilityText($r('app.string.a11y_search_close'))
         .onClick(() => {
           this.onCloseSearch();
         })
@@ -289,6 +292,7 @@ export struct ConversationHeader {
             SymbolGlyph($r('sys.symbol.circle'))
               .fontSize(Fs.CAPTION_XS)
               .fontColor([this.jobDotColor(job.status)])
+              .accessibilityLevel('no')
             Text(job.label.length > 0 ? job.label : job.kind)
               .fontSize(Fs.CAPTION)
               .fontColor($r('sys.color.font_secondary'))

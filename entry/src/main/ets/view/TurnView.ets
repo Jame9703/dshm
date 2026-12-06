@@ -230,7 +230,7 @@ export struct TurnView {
         NativeChip({
           label: `${this.processExpanded() ? '▾' : '▸'} ${processSummary(turn)}`,
           active: this.processExpanded(),
-          a11y: `${processSummary(turn)}，${this.processExpanded() ? '点击收起' : '点击展开'}`,
+          a11y: $r('app.string.a11y_process_group', processSummary(turn)),
           onTap: () => {
             this.toggle(this.turn.id);
           }
@@ -445,28 +445,28 @@ export struct TurnView {
    */
   private messageActionsOf(item: TrajectoryItem): NativeAction[] {
     const out: NativeAction[] = [];
-    out.push({ id: 'copy', label: '复制', a11y: '复制这条消息的正文' });
+    out.push({ id: 'copy', label: '复制', a11y: $r('app.string.a11y_msg_copy') });
     out.push({
       id: 'like',
       label: '有帮助',
       active: this.myRating(item.id) === 'positive',
-      a11y: '评价为有帮助，可选择原因'
+      a11y: $r('app.string.a11y_msg_like')
     });
     out.push({
       id: 'dislike',
       label: '没帮助',
       active: this.myRating(item.id) === 'negative',
-      a11y: '评价为没帮助，可选择原因'
+      a11y: $r('app.string.a11y_msg_dislike')
     });
-    out.push({ id: 'quote', label: '引用', a11y: '把这条消息引用到输入框' });
+    out.push({ id: 'quote', label: '引用', a11y: $r('app.string.a11y_msg_quote') });
     if (item.speaker === Speaker.USER) {
       // 【为什么只给用户消息】"重发"对用户消息是**把同一句再发一次**（有真实协议面：
       // `session/prompt`）；对助手消息则是"重跑那一轮"，本仓没有对应端点 ⇒ 不给，避免假入口。
-      out.push({ id: 'resend', label: '重发', a11y: '重新发送这条消息' });
+      out.push({ id: 'resend', label: '重发', a11y: $r('app.string.a11y_msg_resend') });
     }
     // 已评才给"撤回"：没评就没有可撤的（按钮不该假装有事可做）
     if (this.myRating(item.id).length > 0) {
-      out.push({ id: 'withdraw', label: '撤回评价', a11y: '撤回这条消息的反馈' });
+      out.push({ id: 'withdraw', label: '撤回评价', a11y: $r('app.string.a11y_msg_withdraw') });
     }
     return out;
   }

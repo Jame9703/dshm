@@ -624,6 +624,7 @@ export struct SettingsGeneral {
       Row({ space: Sp.S }) {
         SymbolGlyph($r('sys.symbol.bell')).fontSize(16)   // token-exempt: 行内图标尺寸（搬迁不改视觉）
           .fontColor([$r('sys.color.brand')])
+          .accessibilityLevel('no')
         Column({ space: 2 }) {
           // 原「连接诊断」与「POC 协议验证」合并（E96）：它们都在回答"这台设备上的核心通不通"，
           // 一个给结论、一个给逐步证据；进同一个页面就能从结论下钻到证据。

@@ -30,7 +30,7 @@ export struct DesktopSessionLogDialog {
           .fontColor($r('sys.color.font_primary')).layoutWeight(1)
         Button({ type: ButtonType.Circle, buttonStyle: ButtonStyleMode.TEXTUAL }) {
           Image($r('app.media.dsh_dock_close')).width(14).height(14).supportSvg2(true).accessibilityLevel('no')
-        }.width(30).height(30).padding(0).accessibilityText($r('app.string.desktop_log_close'))
+        }.width(30).height(30).padding(0).accessibilityText($r('app.string.a11y_close_session_log'))
           .onClick((): void => { this.onClose(this.sessionId); })
       }.width('100%')
       Column({ space: 4 }) {

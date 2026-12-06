@@ -18,7 +18,7 @@ export struct DesktopPresetViewer {
           Image($r('app.media.dsh_settings_close')).width(14).height(14).supportSvg2(true)
             .draggable(false).accessibilityLevel('no')
         }.key('desktopPresetViewerHeaderClose').width(28).height(28).padding(0).borderRadius(8)
-          .accessibilityText($r('app.string.desktop_preset_view_close')).onClick(this.onClose)
+          .accessibilityText($r('app.string.a11y_close_preset_viewer')).onClick(this.onClose)
       }.width('100%')
       Scroll() {
         Text(this.yaml).key('desktopPresetViewerYaml').fontFamily('monospace').fontSize(12.5).lineHeight(18.75)

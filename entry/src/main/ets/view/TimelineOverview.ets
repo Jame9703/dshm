@@ -84,8 +84,10 @@ export struct TimelineOverview {
           .height(Sp.M)
           .borderRadius(Radius.XS)
           .clip(true)
+          .accessibilityLevel('no')
         }
         .width('100%')
+        .accessibilityText($r('app.string.a11y_timeline_seek'))
         .onAreaChange((_oldArea: Area, newArea: Area) => {
           this.barWidth = Number(newArea.width);
         })

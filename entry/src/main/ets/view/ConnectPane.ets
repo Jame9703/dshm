@@ -52,6 +52,7 @@ export struct ConnectPane {
           SymbolGlyph($r('sys.symbol.chevron_left')).fontSize(18)
         }
         .buttonStyle(ButtonStyleMode.TEXTUAL)
+        .accessibilityText($r('app.string.a11y_go_back'))
         .onClick(() => {
           this.onBack();
         })
@@ -105,7 +106,7 @@ export struct ConnectPane {
           this.onAddressChange(v);
         })
         .width('100%')
-        .accessibilityText('Host 启动 URL')
+        .accessibilityText($r('app.string.a11y_connect_url'))
 
       Button(this.busy ? '正在连接…' : '连接并授权')
         .width('100%')
@@ -143,7 +144,7 @@ export struct ConnectPane {
           this.onTokenChange(v);
         })
         .width('100%')
-        .accessibilityText('访问 token')
+        .accessibilityText($r('app.string.a11y_connect_token'))
     }
     .width('100%')
     .padding(Sp.M)

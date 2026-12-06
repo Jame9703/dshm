@@ -149,7 +149,9 @@ export struct PendingPane {
             emphasis: 'solid',
             tone: 'brand',
             disabled: this.chosen.length === 0,
-            a11y: this.chosen.length === 0 ? '提交选择（先选至少一项）' : '提交选择',
+            a11y: this.chosen.length === 0
+              ? $r('app.string.a11y_submit_choice_hint')
+              : $r('app.string.a11y_submit_choice'),
             onTap: () => {
               const labels: string[] = this.labelsOf(item, this.chosen);
               this.chosen = [];

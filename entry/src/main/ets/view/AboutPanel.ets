@@ -335,6 +335,7 @@ export struct AboutPanel {
         .width('100%')
         .height('100%')
         .backgroundColor('#00000000')  // token-exempt: 遮罩透明 —— 只接点击，不改变背景观感
+        .accessibilityText($r('app.string.a11y_close_about'))
         .onClick((): void => {
           this.onClose();
         })

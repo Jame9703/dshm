@@ -47,11 +47,20 @@ export struct NativeChip {
   /** 是否禁用（不可用时也**说明原因**由调用方给 accessibilityText） */
   @Prop disabled: boolean = false;
   /** 无障碍文案（缺省用 label；调用方应给出"点击会发生什么"） */
-  @Prop a11y: string = '';
+  @Prop a11y: ResourceStr = '';
   /** 最宽（长模型名/长路径要截断，而不是把工具栏顶开） */
   @Prop maxWidth: number = 180;
   onTap: () => void = () => {
   };
+
+  private a11yText(): string {
+    const value = this.a11y;
+    if (typeof value === 'string') {
+      return value.length > 0 ? value : this.label;
+    }
+    const context = this.getUIContext().getHostContext();
+    return context === undefined ? this.label : context.resourceManager.getStringSync(value.id);
+  }
 
   private textColor(): Resource {
     if (this.disabled) {
@@ -86,7 +95,7 @@ export struct NativeChip {
       // 触控底线：文字 chip 的高度由内距撑起，这里确保可点高度不缩水
       .constraintSize({ minHeight: HarmonyTouch.MIN_TARGET })
       .textAlign(TextAlign.Center)
-      .accessibilityText(this.a11y.length > 0 ? this.a11y : this.label)
+      .accessibilityText(this.a11yText())
       .enabled(!this.disabled)
       .onClick(() => {
         if (!this.disabled) {
@@ -397,13 +406,22 @@ export struct NativeButton {
   /** 语气：brand | danger | warning | success | neutral */
   @Prop tone: string = 'brand';
   @Prop disabled: boolean = false;
-  @Prop a11y: string = '';
+  @Prop a11y: ResourceStr = '';
   /** 是否为方形图标按钮（如发送键：图标居中、不给文字） */
   @Prop square: boolean = false;
   @Prop iconSize: number = HarmonyIconSize.INLINE;
 
   onTap: () => void = () => {
   };
+
+  private a11yText(): string {
+    const value = this.a11y;
+    if (typeof value === 'string') {
+      return value.length > 0 ? value : this.label;
+    }
+    const context = this.getUIContext().getHostContext();
+    return context === undefined ? this.label : context.resourceManager.getStringSync(value.id);
+  }
 
   private toneColor(): Resource {
     if (this.tone === 'danger') {
@@ -455,6 +473,7 @@ export struct NativeButton {
           SymbolGlyph(this.iconSymbol)
             .fontSize(this.iconSize)
             .fontColor([this.foregroundRes()])
+            .accessibilityLevel('no')
         }
         if (this.label.length > 0) {
           Text(this.label)
@@ -478,7 +497,7 @@ export struct NativeButton {
     .borderWidth(this.emphasis === 'outline' ? HarmonyBorder.HAIRLINE : 0)
     .borderColor(this.toneColor())
     .enabled(!this.disabled)
-    .accessibilityText(this.a11y.length > 0 ? this.a11y : this.label)
+    .accessibilityText(this.a11yText())
     .onClick(() => {
       if (!this.disabled) {
         this.onTap();
@@ -497,7 +516,7 @@ export interface NativeAction {
   /** 语气：neutral | alert */
   tone?: string;
   disabled?: boolean;
-  a11y?: string;
+  a11y?: ResourceStr;
 }
 
 /**

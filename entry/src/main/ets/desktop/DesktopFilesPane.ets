@@ -1841,7 +1841,7 @@ export struct DesktopFilesPane {
       Row({ space: 6 }) {
         if (this.selected !== undefined && !this.previewOnly) {
           Button('‹', { buttonStyle: ButtonStyleMode.TEXTUAL }).width(32).padding(0)
-            .accessibilityText($r('app.string.desktop_files_back')).onClick((): void => { this.closePreview(); })
+            .accessibilityText($r('app.string.a11y_back_to_files')).onClick((): void => { this.closePreview(); })
         }
         this.FileContextHeading()
         if (this.selected !== undefined) {

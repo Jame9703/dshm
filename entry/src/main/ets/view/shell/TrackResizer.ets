@@ -54,7 +54,7 @@ export struct TrackResizer {
     // 只扩大命中，不改布局：视觉仍是一条细线
     .responseRegion({ x: -(this.hitWidthVp - this.gripWidthVp) / 2, y: 0,
       width: this.hitWidthVp, height: '100%' })
-    .accessibilityText('调整详情栏宽度')
+    .accessibilityText($r('app.string.a11y_track_resize'))
     .gesture(
       PanGesture({ direction: PanDirection.Horizontal })
         .onActionStart(() => {

@@ -86,7 +86,7 @@ export struct ChoiceSheet {
         label: '取消',
         emphasis: 'tonal',
         tone: 'neutral',
-        a11y: '取消选择',
+        a11y: $r('app.string.a11y_choice_cancel'),
         onTap: () => {
           this.onCancel();
         }

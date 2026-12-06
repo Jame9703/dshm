@@ -4350,7 +4350,7 @@ export struct DesktopConversationPane {
           Image($r('app.media.dsh_session_ellipsis')).width(18).height(18).supportSvg2(true).draggable(false)
             .accessibilityLevel('no')
         }.key('desktopSessionMore').width(28).height(28).padding(0).focusOnTouch(false)
-          .accessibilityText(this.sessionMenuCopy.more).enabled(this.snapshot?.loading === false)
+          .accessibilityText($r('app.string.a11y_more_session_actions')).enabled(this.snapshot?.loading === false)
           .bindMenu(this.sessionMenu(), desktopMenuOptions(Placement.BottomRight))
         Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
           Image($r('app.media.sidebar_toggle')).width(16).height(16).rotate({ angle: 180 })

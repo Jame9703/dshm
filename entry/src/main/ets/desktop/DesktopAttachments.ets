@@ -435,7 +435,8 @@ export struct DesktopAttachmentViewer {
           .onClick((): void => { this.adjustZoom(this.zoom * 1.5); })
         Button({ type: ButtonType.Circle, buttonStyle: ButtonStyleMode.TEXTUAL }) {
           Image($r('app.media.dsh_dock_close')).width(14).height(14).supportSvg2(true).accessibilityLevel('no')
-        }.key('desktopImageViewerClose').width(34).height(34).padding(0).accessibilityText($r('app.string.desktop_common_close')).onClick(this.onClose)
+        }.key('desktopImageViewerClose').width(34).height(34).padding(0)
+        .accessibilityText($r('app.string.a11y_close_image_viewer')).onClick(this.onClose)
       }.width('100%')
       Stack() {
         if (this.attachment?.draftImageSource || this.picture !== undefined) {

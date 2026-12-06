@@ -31,7 +31,8 @@ export struct DesktopFeedbackDialog {
           .fontColor($r('sys.color.font_primary')).key('desktopFeedbackDialogTitle')
         Button({ type: ButtonType.Circle, buttonStyle: ButtonStyleMode.TEXTUAL }) {
           Image($r('app.media.dsh_dock_close')).width(14).height(14).supportSvg2(true).accessibilityLevel('no')
-        }.width(30).height(30).padding(0).key('desktopFeedbackClose').accessibilityText($r('app.string.desktop_common_close')).onClick(this.onClose)
+        }.width(30).height(30).padding(0).key('desktopFeedbackClose')
+          .accessibilityText($r('app.string.a11y_close_feedback')).onClick(this.onClose)
       }.width('100%')
       Flex({ wrap: FlexWrap.Wrap }) {
         ForEach(FEEDBACK_CATEGORIES, (option: FeedbackCategory) => {

@@ -56,6 +56,7 @@ export struct ReasoningRow {
         SymbolGlyph($r('sys.symbol.lightbulb'))
           .fontSize(14)   // token-exempt: 行内图标尺寸（搬迁不改视觉；与 Fs.CAPTION 同值但语义不同）
           .fontColor([$r('sys.color.font_tertiary')])
+          .accessibilityLevel('no')
         Text(this.title())
           .fontSize(Fs.CAPTION)
           .fontColor($r('sys.color.font_tertiary'))
@@ -75,7 +76,7 @@ export struct ReasoningRow {
     .borderRadius(Radius.S)
     .borderWidth(Border.HAIRLINE)
     .borderColor($r('sys.color.comp_divider'))
-    .accessibilityText(`思考过程，${this.expanded ? '点击收起' : '点击展开'}`)
+    .accessibilityText($r('app.string.a11y_thinking_toggle'))
     .onClick(() => {
       this.onToggle();
     })

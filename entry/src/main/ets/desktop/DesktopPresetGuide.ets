@@ -108,7 +108,7 @@ export struct DesktopPresetGuide {
             Image($r('app.media.dsh_settings_close')).width(18).height(18).supportSvg2(true)
               .draggable(false).accessibilityLevel('no')
           }.key('desktopPresetGuideClose').width(32).height(32).padding(0).borderRadius(12)
-            .accessibilityText($r('app.string.desktop_preset_view_close')).onClick(this.onClose)
+            .accessibilityText($r('app.string.a11y_close_preset_guide')).onClick(this.onClose)
         }.width('100%')
         if (this.copy !== undefined) {
           Text(this.copy.intro).fontSize(14).lineHeight(22).fontColor($r('sys.color.font_secondary')).width('100%')

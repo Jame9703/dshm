@@ -37,7 +37,7 @@ export struct DesktopMarketInstallConfirm {
           Image($r('app.media.dsh_dock_close')).width(14).height(14).supportSvg2(true)
             .draggable(false).accessibilityLevel('no')
         }.key('desktopMarketInstallConfirmClose').width(28).height(28).padding(0)
-          .accessibilityText($r('app.string.desktop_market_confirm_close')).onClick(this.onCancel)
+          .accessibilityText($r('app.string.a11y_close_market_install')).onClick(this.onCancel)
       }.width('100%')
       Row({ space: 10 }) {
         Column() {

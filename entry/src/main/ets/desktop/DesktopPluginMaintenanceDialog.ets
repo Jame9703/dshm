@@ -51,7 +51,7 @@ export struct DesktopPluginMaintenanceDialog {
           Image($r('app.media.dsh_dock_close')).width(14).height(14).supportSvg2(true)
             .draggable(false).accessibilityLevel('no')
         }.key('desktopPluginRemoveClose').width(30).height(30).padding(0)
-          .accessibilityText($r('app.string.desktop_plugin_install_close')).onClick(this.onClose)
+          .accessibilityText($r('app.string.a11y_close_plugin_maintenance')).onClick(this.onClose)
       }.width('100%')
       Text($r('app.string.desktop_plugin_remove_description')).key('desktopPluginRemoveDescription')
         .width('100%').fontSize(14).lineHeight(21).fontColor($r('sys.color.font_secondary'))

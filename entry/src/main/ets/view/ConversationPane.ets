@@ -538,22 +538,22 @@ export struct ConversationPane {
   /** 条目动作清单（与 `TurnView` 同一份规则：复制 / 评价 / 引用 / 重发 / 撤回） */
   private flatActionsOf(item: TrajectoryItem): NativeAction[] {
     const out: NativeAction[] = [];
-    out.push({ id: 'copy', label: '复制', a11y: '复制这条消息的正文' });
+    out.push({ id: 'copy', label: '复制', a11y: $r('app.string.a11y_msg_copy') });
     out.push({
       id: 'like', label: '有帮助',
-      active: this.storedRatingOf(item.id) === 'positive', a11y: '评价为有帮助'
+      active: this.storedRatingOf(item.id) === 'positive', a11y: $r('app.string.a11y_msg_like')
     });
     out.push({
       id: 'dislike', label: '没帮助',
-      active: this.storedRatingOf(item.id) === 'negative', a11y: '评价为没帮助'
+      active: this.storedRatingOf(item.id) === 'negative', a11y: $r('app.string.a11y_msg_dislike')
     });
-    out.push({ id: 'quote', label: '引用', a11y: '把这条消息引用到输入框' });
+    out.push({ id: 'quote', label: '引用', a11y: $r('app.string.a11y_msg_quote') });
     if (item.speaker === Speaker.USER) {
       // 只有用户消息能"重发"（助手消息重发需要"重跑那一轮"的端点，本仓没有 ⇒ 不给假入口）
-      out.push({ id: 'resend', label: '重发', a11y: '重新发送这条消息' });
+      out.push({ id: 'resend', label: '重发', a11y: $r('app.string.a11y_msg_resend') });
     }
     if (this.storedRatingOf(item.id).length > 0) {
-      out.push({ id: 'withdraw', label: '撤回评价', a11y: '撤回这条消息的反馈' });
+      out.push({ id: 'withdraw', label: '撤回评价', a11y: $r('app.string.a11y_msg_withdraw') });
     }
     return out;
   }

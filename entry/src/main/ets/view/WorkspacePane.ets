@@ -115,6 +115,7 @@ export struct WorkspacePane {
             SymbolGlyph($r('sys.symbol.chevron_left')).fontSize(18)
           }
           .buttonStyle(ButtonStyleMode.TEXTUAL)
+          .accessibilityText($r('app.string.a11y_go_back'))
           .onClick(() => {
             this.onBack();
           })
@@ -131,6 +132,7 @@ export struct WorkspacePane {
             SymbolGlyph($r('sys.symbol.chevron_left')).fontSize(18)
           }
           .buttonStyle(ButtonStyleMode.TEXTUAL)
+          .accessibilityText($r('app.string.a11y_go_back'))
           .onClick(() => {
             this.onBack();
           })
