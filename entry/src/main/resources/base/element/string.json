@@ -9051,6 +9051,62 @@
     {
       "name": "desktop_settings_unset_failed",
       "value": "未生效：%1$s"
+    },
+    {
+      "name": "desktop_settings_credential_empty",
+      "value": "凭据引用或值不能为空。"
+    },
+    {
+      "name": "desktop_settings_credential_offline",
+      "value": "尚未连接 Host，值没有写入。请先完成连接后重试。"
+    },
+    {
+      "name": "desktop_settings_credential_ok",
+      "value": "已写入 %1$s。明文没有留在本机。"
+    },
+    {
+      "name": "desktop_settings_credential_rejected",
+      "value": "%1$s 被 Host 拒绝：可能是只读来源（例如环境变量）遮蔽了这个引用。"
+    },
+    {
+      "name": "desktop_settings_credential_empty_path",
+      "value": "写入路径为空，已拒绝（这属于本客户端的缺陷，请提交诊断报告）。"
+    },
+    {
+      "name": "desktop_settings_queue_host_switched",
+      "value": "宿主或账号已切换，这次改动没有提交到当前宿主/账号。请在新宿主或新账号上重新确认这项设置。"
+    },
+    {
+      "name": "desktop_settings_queue_unconfirmed",
+      "value": "上一条写入的版本尚未成功回读确认。为避免在未知版本上继续写，本次改动没有提交；请重新打开设置或稍后重试。"
+    },
+    {
+      "name": "desktop_settings_path_invalid",
+      "value": "设置路径或操作无效，已拒绝。"
+    },
+    {
+      "name": "desktop_settings_path_no_namespace",
+      "value": "Host 上没有名为「%1$s」的设置命名空间，未做改动。"
+    },
+    {
+      "name": "desktop_settings_path_batch_rejected",
+      "value": "Host 拒绝了这批设置。已重新读取最新值。"
+    },
+    {
+      "name": "desktop_settings_credential_ref_empty",
+      "value": "凭据引用不能为空。"
+    },
+    {
+      "name": "desktop_settings_credential_clear_ok",
+      "value": "已清除 %1$s。"
+    },
+    {
+      "name": "desktop_settings_credential_clear_rejected",
+      "value": "%1$s 被 Host 拒绝删除：该引用由只读来源提供。"
+    },
+    {
+      "name": "desktop_settings_credential_clear_failed",
+      "value": "清除未生效：%1$s"
     }
   ]
 }

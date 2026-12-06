@@ -1620,7 +1620,8 @@ export class SessionHub {
     if (!this.unaryReady) {
       return {
         outcome: SettingsWriteOutcome.FAILED, actualRevision: state.revision,
-        message: '尚未连接 Host，改动没有生效。请先完成连接后重试。'
+        message: uiText('尚未连接 Host，改动没有生效。请先完成连接后重试。',
+          'desktop_settings_write_offline', [])
       };
     }
 
@@ -1846,10 +1847,11 @@ export class SessionHub {
    */
   async setCredential(ref: string, value: string): Promise<CredentialWriteResult> {
     if (ref.length === 0 || value.length === 0) {
-      return { ok: false, message: '凭据引用或值不能为空。' };
+      return { ok: false, message: uiText('凭据引用或值不能为空。', 'desktop_settings_credential_empty', []) };
     }
     if (!this.unaryReady) {
-      return { ok: false, message: '尚未连接 Host，值没有写入。请先完成连接后重试。' };
+      return { ok: false, message: uiText('尚未连接 Host，值没有写入。请先完成连接后重试。',
+          'desktop_settings_credential_offline', []) };
     }
     const args: Record<string, Object> = {};
     args['ref'] = ref;
@@ -1861,7 +1863,7 @@ export class SessionHub {
       await this.refreshCredentials();
       this.record(`credentials/set ok ${ref} 快照已配置=${this.countConfiguredCredentials()}`);
       this.notify();
-      return { ok: true, message: `已写入 ${ref}。明文没有留在本机。` };
+      return { ok: true, message: uiText(`已写入 ${ref}。明文没有留在本机。`, 'desktop_settings_credential_ok', [ref]) };
     }
     const failure: RemoteFailure | undefined = result.error;
     const code: string = failure === undefined ? 'unknown' : failure.code;
@@ -1870,7 +1872,8 @@ export class SessionHub {
       // 上游只回传 `ref`，不回传任何值——这里也不能把它打印出来
       return {
         ok: false,
-        message: `${ref} 被 Host 拒绝：可能是只读来源（例如环境变量）遮蔽了这个引用。`
+        message: uiText(`${ref} 被 Host 拒绝：可能是只读来源（例如环境变量）遮蔽了这个引用。`,
+          'desktop_settings_credential_rejected', [ref])
           + '请在 Host 侧检查该引用的来源后重试。'
       };
     }
@@ -1898,7 +1901,8 @@ export class SessionHub {
     if (ns.length === 0 || path.length === 0) {
       return {
         outcome: SettingsWriteOutcome.FAILED, actualRevision: -1,
-        message: '写入路径为空，已拒绝（这属于本客户端的缺陷，请提交诊断报告）。'
+        message: uiText('写入路径为空，已拒绝（这属于本客户端的缺陷，请提交诊断报告）。',
+          'desktop_settings_credential_empty_path', [])
       };
     }
     // 【为什么必须排队】同一命名空间的所有写共用同一个 revision。并发发出
@@ -2030,7 +2034,8 @@ export class SessionHub {
   private settingWriteStaleHost(): SettingsWriteResult {
     return {
       outcome: SettingsWriteOutcome.FAILED, actualRevision: -1,
-      message: '宿主或账号已切换，这次改动没有提交到当前宿主/账号。请在新宿主或新账号上重新确认这项设置。'
+      message: uiText('宿主或账号已切换，这次改动没有提交到当前宿主/账号。请在新宿主或新账号上重新确认这项设置。',
+          'desktop_settings_queue_host_switched', [])
     };
   }
 
@@ -2051,14 +2056,16 @@ export class SessionHub {
     if (this.settingsDescribes.needsRefresh(ns)) {
       return {
         outcome: SettingsWriteOutcome.FAILED, actualRevision: -1,
-        message: '上一条写入的版本尚未成功回读确认。为避免在未知版本上继续写，本次改动没有提交；请重新打开设置或稍后重试。'
+        message: uiText('上一条写入的版本尚未成功回读确认。为避免在未知版本上继续写，本次改动没有提交；请重新打开设置或稍后重试。',
+          'desktop_settings_queue_unconfirmed', [])
       };
     }
     const state: SettingsNamespaceState | undefined = this.namespaceState(ns);
     if (state === undefined) {
       return {
         outcome: SettingsWriteOutcome.FAILED, actualRevision: -1,
-        message: `Host 上没有名为「${ns}」的设置命名空间，已拒绝写入。请重新连接以刷新设置清单。`
+        message: uiText(`Host 上没有名为「${ns}」的设置命名空间，已拒绝写入。请重新连接以刷新设置清单。`,
+          'desktop_settings_write_no_namespace', [ns])
       };
     }
     if (!state.writable) {
@@ -2071,7 +2078,8 @@ export class SessionHub {
     if (!this.unaryReady) {
       return {
         outcome: SettingsWriteOutcome.FAILED, actualRevision: state.revision,
-        message: '尚未连接 Host，改动没有生效。请先完成连接后重试。'
+        message: uiText('尚未连接 Host，改动没有生效。请先完成连接后重试。',
+          'desktop_settings_write_offline', [])
       };
     }
     const op: Record<string, Object> = {};
@@ -2179,13 +2187,14 @@ export class SessionHub {
       return path === undefined || path.length === 0 || path.some(part => typeof part !== 'string' || !part) ||
         (action !== 'set' && action !== 'unset') || (action === 'set' && operation['value'] === undefined);
     })) {
-      return { outcome: SettingsWriteOutcome.FAILED, actualRevision: -1, message: '设置路径或操作无效，已拒绝。' };
+      return { outcome: SettingsWriteOutcome.FAILED, actualRevision: -1, message: uiText('设置路径或操作无效，已拒绝。', 'desktop_settings_path_invalid', []) };
     }
     const state: SettingsNamespaceState | undefined = this.namespaceState(ns);
     if (state === undefined) {
       return {
         outcome: SettingsWriteOutcome.FAILED, actualRevision: -1,
-        message: `Host 上没有名为「${ns}」的设置命名空间，未做改动。`
+        message: uiText(`Host 上没有名为「${ns}」的设置命名空间，未做改动。`,
+          'desktop_settings_path_no_namespace', [ns])
       };
     }
     if (!state.writable) {
@@ -2225,14 +2234,15 @@ export class SessionHub {
       await this.refreshSettings();
       return {
         outcome: SettingsWriteOutcome.CONFLICT, actualRevision: actual,
-        message: '这项设置已被其他客户端改过，你的界面是旧的。已为你重新读取最新值，请确认后再操作。'
+        message: uiText('这项设置已被其他客户端改过，你的界面是旧的。已为你重新读取最新值，请确认后再操作。',
+          'desktop_settings_unset_conflict', [])
       };
     }
     if (code === SETTINGS_REJECTED) {
       await this.refreshSettings();
       return {
         outcome: SettingsWriteOutcome.REJECTED, actualRevision: state.revision,
-        message: 'Host 拒绝了这批设置。已重新读取最新值。'
+        message: uiText('Host 拒绝了这批设置。已重新读取最新值。', 'desktop_settings_path_batch_rejected', [])
       };
     }
     return {
@@ -2250,7 +2260,7 @@ export class SessionHub {
    */
   async unsetCredential(ref: string): Promise<CredentialWriteResult> {
     if (ref.length === 0) {
-      return { ok: false, message: '凭据引用不能为空。' };
+      return { ok: false, message: uiText('凭据引用不能为空。', 'desktop_settings_credential_ref_empty', []) };
     }
     if (!this.unaryReady) {
       return { ok: false, message: uiText('尚未连接 Host，未做改动。请先完成连接后重试。',
@@ -2263,15 +2273,23 @@ export class SessionHub {
       await this.refreshCredentials();
       this.record(`credentials/unset ok ${ref} 快照已配置=${this.countConfiguredCredentials()}`);
       this.notify();
-      return { ok: true, message: `已清除 ${ref}。` };
+      return { ok: true, message: uiText(`已清除 ${ref}。`, 'desktop_settings_credential_clear_ok', [ref]) };
     }
     const failure: RemoteFailure | undefined = result.error;
     const code: string = failure === undefined ? 'unknown' : failure.code;
     this.record(`credentials/unset fail ${ref} ${code}`);
     if (code === CREDENTIAL_REJECTED) {
-      return { ok: false, message: `${ref} 被 Host 拒绝删除：该引用由只读来源提供。` };
+      return {
+        ok: false,
+        message: uiText(`${ref} 被 Host 拒绝删除：该引用由只读来源提供。`,
+          'desktop_settings_credential_clear_rejected', [ref])
+      };
     }
-    return { ok: false, message: `清除未生效：${friendlyFailure(code, failure === undefined ? '' : failure.message)}` };
+    return {
+      ok: false,
+      message: uiText(`清除未生效：${friendlyFailure(code, failure === undefined ? '' : failure.message)}`,
+        'desktop_settings_credential_clear_failed', [friendlyFailure(code, failure === undefined ? '' : failure.message)])
+    };
   }
 
   /** 已配置的凭据数（诊断用；凭据写入后界面没变时靠它区分「Host 说没配置」与「我们没刷新」） */

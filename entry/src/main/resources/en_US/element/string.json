@@ -9051,6 +9051,62 @@
     {
       "name": "desktop_settings_unset_failed",
       "value": "That did not take effect: %1$s"
+    },
+    {
+      "name": "desktop_settings_credential_empty",
+      "value": "A credential reference or value is required."
+    },
+    {
+      "name": "desktop_settings_credential_offline",
+      "value": "The host is not connected, so the value was not written. Connect first and try again."
+    },
+    {
+      "name": "desktop_settings_credential_ok",
+      "value": "Wrote %1$s. The plaintext was not kept on this device."
+    },
+    {
+      "name": "desktop_settings_credential_rejected",
+      "value": "The host rejected %1$s; a read-only source such as an environment variable may shadow this reference."
+    },
+    {
+      "name": "desktop_settings_credential_empty_path",
+      "value": "The write path was empty, so the write was refused. This is a client defect; please file a diagnostic report."
+    },
+    {
+      "name": "desktop_settings_queue_host_switched",
+      "value": "The host or account changed, so this edit was not submitted to it. Confirm the setting again on the new host or account."
+    },
+    {
+      "name": "desktop_settings_queue_unconfirmed",
+      "value": "The previous write revision was not confirmed by a read-back, so this edit was not submitted to avoid writing onto an unknown revision. Reopen the settings or try again later."
+    },
+    {
+      "name": "desktop_settings_path_invalid",
+      "value": "The settings path or operation was invalid, so it was refused."
+    },
+    {
+      "name": "desktop_settings_path_no_namespace",
+      "value": "The host has no settings namespace named \"%1$s\", so nothing changed."
+    },
+    {
+      "name": "desktop_settings_path_batch_rejected",
+      "value": "The host rejected this batch of settings. The latest values have been reloaded."
+    },
+    {
+      "name": "desktop_settings_credential_ref_empty",
+      "value": "A credential reference is required."
+    },
+    {
+      "name": "desktop_settings_credential_clear_ok",
+      "value": "Cleared %1$s."
+    },
+    {
+      "name": "desktop_settings_credential_clear_rejected",
+      "value": "The host refused to delete %1$s; this reference comes from a read-only source."
+    },
+    {
+      "name": "desktop_settings_credential_clear_failed",
+      "value": "That clear did not take effect: %1$s"
     }
   ]
 }
