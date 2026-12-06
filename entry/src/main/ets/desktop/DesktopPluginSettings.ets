@@ -811,9 +811,11 @@ export struct DesktopPluginSettings {
 
   @Builder
   private Field(namespace: string, field: string, label: ResourceStr, number: boolean = true, hint?: Resource) {
-    Column({ space: 5 }) {
+    // WebUI 的表单字段是「label 13/500 → gap 6 → 控件 34 高、13 号、圆角 12」，
+    // 说明 12/1.6（dsh-client-ui-primitives/src/settings-form/fields.module.css 的 .field/.label/.help/.input）。
+    Column({ space: 6 }) {
       Row({ space: 8 }) {
-        Text(label).fontSize(14)
+        Text(label).fontSize(13).fontWeight(FontWeight.Medium)
         if (namespace === SUBAGENT_SETTINGS) { this.LimitHelp(field, label) }
         if (hint !== undefined && this.overridden(namespace, field)) {
           Text($r('app.string.desktop_shell_settings_overridden')).key('pluginSettingOverridden-' + field)
@@ -832,7 +834,8 @@ export struct DesktopPluginSettings {
         .key('pluginSetting-' + field)
         .id(this.isAgentLoopParallelField(namespace, field) ? DESKTOP_AGENT_LOOP_PARALLEL_INPUT_ID : 'pluginSetting-' + field)
         .nextFocus(this.agentLoopParallelFieldFocus(namespace, field))
-        .width('100%').height(36).fontSize(14).enabled(this.canEdit())
+        .width('100%').height(34).fontSize(13).borderRadius(12).padding({ left: 12, right: 12 })
+        .enabled(this.canEdit())
         .type(number ? InputType.Number : InputType.Normal)
         .onChange((text: string): void => {
           if (text !== this.field(namespace, field)) { this.stage(namespace, field, text); }
@@ -855,7 +858,7 @@ export struct DesktopPluginSettings {
         Text(this.effectiveValue(namespace, field)).fontSize(12).fontColor($r('sys.color.font_secondary'))
       }
       if (hint !== undefined) {
-        Text(hint).key('pluginSettingFieldHint-' + field).fontSize(12).lineHeight(18).width('100%')
+        Text(hint).key('pluginSettingFieldHint-' + field).fontSize(12).lineHeight(19).width('100%')
           .fontColor($r('sys.color.font_secondary'))
       }
     }.width('100%').alignItems(HorizontalAlign.Start)
@@ -896,16 +899,16 @@ export struct DesktopPluginSettings {
 
   @Builder
   private Provider(capability: string, field: string, title: ResourceStr) {
-    Column({ space: 5 }) {
-      Text(title).fontSize(14).width('100%')
+    Column({ space: 6 }) {
+      Text(title).fontSize(13).fontWeight(FontWeight.Medium).width('100%')
       Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
         Row({ space: 8 }) {
-          Text(this.providerName(capability, field)).fontSize(14).layoutWeight(1)
+          Text(this.providerName(capability, field)).fontSize(13).layoutWeight(1)
             .fontColor($r('sys.color.font_primary')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
           Image($r('app.media.dsh_queue_chevron_down_outline')).width(14).height(14).supportSvg2(true)
             .draggable(false).accessibilityLevel('no')
         }.width('100%')
-      }.width('100%').height(36).padding({ left: 10, right: 10 }).borderRadius(8)
+      }.width('100%').height(34).padding({ left: 12, right: 12 }).borderRadius(12)
         .backgroundColor($r('app.color.workspace_selection'))
         .accessibilityText(this.localized(title)).accessibilityDescription(this.localized(this.providerName(capability, field)))
         .key(this.providerButtonId(field)).id(this.providerButtonId(field)).enabled(this.canChooseWebProvider())
@@ -940,7 +943,7 @@ export struct DesktopPluginSettings {
   private Billing(capability: string) {
     Column({ space: 6 }) {
       Row({ space: 8 }) {
-        Text($r('app.string.desktop_web_billing')).fontSize(14).fontWeight(FontWeight.Medium)
+        Text($r('app.string.desktop_web_billing')).fontSize(13).fontWeight(FontWeight.Medium)
         if (desktopPluginBillingLocked(this.document(WEB_API_SETTINGS), capability)) {
           Text($r('app.string.desktop_web_billing_override', this.billingOverrideFields(capability)))
             .key('pluginSettingBillingOverride-' + capability).fontSize(12).layoutWeight(1)
@@ -963,7 +966,7 @@ export struct DesktopPluginSettings {
         }
       }.width('100%')
       Text(this.billingHint(this.field(WEB_API_SETTINGS, capability + 'Billing')))
-        .key('pluginSettingBillingHint-' + capability).fontSize(12).lineHeight(18).width('100%')
+        .key('pluginSettingBillingHint-' + capability).fontSize(12).lineHeight(19).width('100%')
         .fontColor($r('sys.color.font_secondary'))
     }.width('100%').alignItems(HorizontalAlign.Start)
   }
@@ -980,11 +983,12 @@ export struct DesktopPluginSettings {
         this.Field(WEB_API_SETTINGS, 'count', $r('app.string.desktop_plugin_settings_search_result_count'))
       } else if (this.legacyRef()) {
         Row({ space: 8 }) {
-          Text('API Key').fontSize(14)
+          Text('API Key').fontSize(13).fontWeight(FontWeight.Medium)
           Text(this.keyStatus).fontSize(12).fontColor($r('sys.color.font_secondary'))
         }.width('100%')
         TextInput({ text: this.keyDraft, placeholder: $r('app.string.desktop_plugin_settings_api_key_placeholder') })
           .key('pluginSetting-legacyApiKey')
+          .width('100%').height(34).fontSize(13).borderRadius(12).padding({ left: 12, right: 12 })
           .type(InputType.Password).showPasswordIcon(false).enabled(this.canEdit() && this.keyWritable)
           .onChange((value: string): void => { this.keyDraft = value; })
         this.Field(WEB_LEGACY_SETTINGS, 'baseURL', 'Base URL', false)
