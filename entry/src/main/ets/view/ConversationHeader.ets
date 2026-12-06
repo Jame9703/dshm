@@ -32,6 +32,7 @@ import {
   relativeTime, sessionContextLine
 } from 'appstate';
 import type { SessionJob, SessionStatsInput, TrajectoryItem } from 'appstate';
+import { activateOnKey } from './KeyboardActivation';
 import { TimelineOverview } from './TimelineOverview';
 
 /** 会话头的呈现（视图切换 / 任务条 / 时间总览 / 搜索） */
@@ -157,12 +158,16 @@ export struct ConversationHeader {
           Text($r('app.string.conversation_expand_all'))
             .fontSize(Fs.CAPTION)
             .fontColor($r('sys.color.brand'))
+            .focusable(true)
+            .onKeyEvent((event: KeyEvent): boolean => activateOnKey(event, (): void => { this.onExpandAll(); }))
             .onClick(() => {
               this.onExpandAll();
             })
           Text($r('app.string.conversation_collapse_all'))
             .fontSize(Fs.CAPTION)
             .fontColor($r('sys.color.brand'))
+            .focusable(true)
+            .onKeyEvent((event: KeyEvent): boolean => activateOnKey(event, (): void => { this.onCollapseAll(); }))
             .onClick(() => {
               this.onCollapseAll();
             })

@@ -53,6 +53,7 @@ import {
   Sz,
   TrackPresentation,
 } from 'appstate';
+import { activateOnKey } from '../KeyboardActivation';
 import { WorkspaceBrowser } from '../WorkspaceBrowser';
 import type { WorkspaceBrowserFacade } from '../WorkspaceBrowser';
 
@@ -138,6 +139,8 @@ export struct SidebarShell {
       .height(Sz.TOUCH_MIN - 8)
       .padding({ left: Sp.M })
       .textAlign(TextAlign.Start)
+      .focusable(true)
+      .onKeyEvent((event: KeyEvent): boolean => activateOnKey(event, (): void => { this.onOpenDiagnostics(); }))
       .onClick(() => {
         this.onOpenDiagnostics();
       })

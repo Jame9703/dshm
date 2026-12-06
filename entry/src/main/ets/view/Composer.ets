@@ -22,6 +22,7 @@ import {
   Sp,
   Sz
 } from 'appstate';
+import { activateOnKey } from './KeyboardActivation';
 import { NativeButton, NativeChip } from './NativePrimitives';
 
 /**
@@ -239,6 +240,8 @@ export struct Composer {
             Text($r('app.string.composer_pull_edit'))
               .fontSize(Fs.CAPTION_XS)
               .fontColor($r('sys.color.brand'))
+              .focusable(true)
+              .onKeyEvent((event: KeyEvent): boolean => activateOnKey(event, (): void => { this.onPullQueued(item.id, item.text); }))
               .onClick(() => {
                 this.onPullQueued(item.id, item.text);
               })
@@ -249,12 +252,16 @@ export struct Composer {
             Text($r('app.string.composer_steer'))
               .fontSize(Fs.CAPTION_XS)
               .fontColor($r('sys.color.brand'))
+              .focusable(true)
+              .onKeyEvent((event: KeyEvent): boolean => activateOnKey(event, (): void => { this.onSteerQueued(item.id); }))
               .onClick(() => {
                 this.onSteerQueued(item.id);
               })
             Text($r('app.string.composer_remove'))
               .fontSize(Fs.CAPTION_XS)
               .fontColor($r('sys.color.alert'))
+              .focusable(true)
+              .onKeyEvent((event: KeyEvent): boolean => activateOnKey(event, (): void => { this.onRemoveQueued(item.id); }))
               .onClick(() => {
                 this.onRemoveQueued(item.id);
               })
