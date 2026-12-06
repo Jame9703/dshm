@@ -465,6 +465,8 @@ export struct DesktopApprovalCard {
     }.key(this.application === undefined ? 'desktopApprovalCard' : 'desktopCuaApprovalCard')
       .width('100%').constraintSize({ maxWidth: this.contentMaxWidth })
       .alignItems(HorizontalAlign.Start).backgroundColor($r('app.color.workspace_panel'))
-      .border({ width: 1, radius: 20, color: $r('app.color.desktop_approval_status_border') }).clip(true)
+      .border({ width: 1, radius: 20, color: $r('app.color.desktop_approval_status_border') })
+      // ApprovalPanel.module.css:8-18 的 box-shadow: lv2；沿用 TodoDock 的 OUTER_DEFAULT_MD，写在 clip 之前。
+      .shadow(ShadowStyle.OUTER_DEFAULT_MD).clip(true)
   }
 }

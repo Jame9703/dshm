@@ -1,5 +1,6 @@
 // 间距收敛到 4 的倍数：padding / margin / space 统一取 4/8/12/16/20/24
-import { DiffLineKind, presentTool, ToolKind, ToolState, toolStateLabel, toolSummaryOf } from 'appstate';
+import { curves } from '@kit.ArkUI';
+import { DiffLineKind, presentTool, ToolKind, ToolState, toolSummaryOf } from 'appstate';
 import type { DiffLine } from 'appstate';
 import { getString, parseJson } from 'connection';
 import { DesktopProcessGroup, DesktopToolStep } from './DesktopToolLog';
@@ -42,6 +43,50 @@ export struct DesktopProcessPane {
   onSkillInspect: (id: string) => void = (_id: string): void => {};
   onFile: (path: string, name: string) => void = (_path: string, _name: string): void => {};
   onOpenQuestion: (id: string) => boolean = (_id: string): boolean => false;
+  @State private hoveredRow: string = '';
+
+  /** WebUI DisclosureRow：行默认 label-tertiary，hover 才升到 secondary，100ms 过渡。 */
+  private rowInk(row: DesktopToolStep): ResourceColor {
+    return this.hoveredRow === row.id ? $r('sys.color.font_secondary') : $r('sys.color.font_tertiary');
+  }
+
+  /** 失败/中止的行由色泽表达状态，摘要不再追加可见状态词（ToolRow.module.css:166-173）。 */
+  private summaryInk(row: DesktopToolStep): ResourceColor {
+    if (row.questionExit?.interrupted) { return $r('sys.color.warning'); }
+    if (row.item.toolState === ToolState.FAILED || row.item.toolState === ToolState.REJECTED) {
+      return $r('app.color.workspace_status_error');
+    }
+    return this.rowInk(row);
+  }
+
+  private setRowHover(id: string, active: boolean): void {
+    if (this.hoveredRow === id) { return; }
+    const context = this.getUIContext();
+    context.animateTo({ duration: 100, curve: curves.cubicBezierCurve(0.4, 0, 0.2, 1) },
+      (): void => { this.hoveredRow = active ? id : ''; });
+  }
+
+  /** 状态词只留给读屏（ToolRow.tsx:461 的 visuallyHidden）。 */
+  private stateResource(row: DesktopToolStep): Resource {
+    if (row.interrupted) { return $r('app.string.model_tool_state_interrupted'); }
+    const state = row.item.toolState;
+    if (state === ToolState.PENDING) { return $r('app.string.model_tool_state_pending'); }
+    if (state === ToolState.RUNNING) { return $r('app.string.model_tool_state_running'); }
+    if (state === ToolState.FAILED) { return $r('app.string.model_tool_state_failed'); }
+    if (state === ToolState.REJECTED) { return $r('app.string.model_tool_state_rejected'); }
+    return $r('app.string.model_tool_state_success');
+  }
+
+  private statusText(row: DesktopToolStep): string {
+    const manager = this.getUIContext().getHostContext()?.resourceManager;
+    return manager === undefined ? '' : manager.getStringSync(this.stateResource(row).id);
+  }
+
+  private titleText(row: DesktopToolStep): string {
+    if (!this.structuredQuestion(row)) { return row.item.toolName; }
+    const manager = this.getUIContext().getHostContext()?.resourceManager;
+    return manager === undefined ? '' : manager.getStringSync($r('app.string.desktop_question_tool_title').id);
+  }
 
   private runningStep(): DesktopToolStep | undefined {
     return this.group?.steps.find((step: DesktopToolStep): boolean =>
@@ -61,10 +106,6 @@ export struct DesktopProcessPane {
     if (kind === ToolKind.WRITE || kind === ToolKind.EDIT) { return $r('sys.symbol.square_and_pencil'); }
     if (kind === ToolKind.WEB) { return $r('sys.symbol.link'); }
     return $r('sys.symbol.doc_text');
-  }
-
-  private status(row: DesktopToolStep): ResourceStr {
-    return row.interrupted ? $r('app.string.model_tool_state_interrupted') : toolStateLabel(row.item.toolState);
   }
 
   private stepSummary(row: DesktopToolStep): ResourceStr {
@@ -127,8 +168,21 @@ export struct DesktopProcessPane {
   }
 
   private diffLineBackground(kind: DiffLineKind): ResourceColor {
-    if (kind === DiffLineKind.ADDED) { return $r('app.color.desktop_diff_added'); }
-    if (kind === DiffLineKind.REMOVED) { return $r('app.color.desktop_diff_deleted'); }
+    if (kind === DiffLineKind.ADDED) { return $r('app.color.desktop_process_diff_add_fill'); }
+    if (kind === DiffLineKind.REMOVED) { return $r('app.color.desktop_process_diff_del_fill'); }
+    return Color.Transparent;
+  }
+
+  /** DiffBlock.module.css:38-56：新增/删除行用状态色文字 + 3px 左色条。 */
+  private diffInk(kind: DiffLineKind): ResourceColor {
+    if (kind === DiffLineKind.ADDED) { return $r('app.color.desktop_process_diff_add_ink'); }
+    if (kind === DiffLineKind.REMOVED) { return $r('app.color.desktop_process_diff_del_ink'); }
+    return $r('sys.color.font_secondary');
+  }
+
+  private diffBar(kind: DiffLineKind): ResourceColor {
+    if (kind === DiffLineKind.ADDED) { return $r('app.color.desktop_process_diff_add_ink'); }
+    if (kind === DiffLineKind.REMOVED) { return $r('app.color.desktop_process_diff_del_ink'); }
     return Color.Transparent;
   }
 
@@ -136,16 +190,17 @@ export struct DesktopProcessPane {
   private PreviewLine(line: DiffLine, key: string) {
     Row({ space: 4 }) {
       if (line.kind === DiffLineKind.SKIPPED) {
-        Text($r('app.string.desktop_process_diff_context', line.skipped)).fontSize(11)
+        Text($r('app.string.desktop_process_diff_context', line.skipped)).fontSize(11).lineHeight(16)
           .fontColor($r('sys.color.font_secondary'))
       } else {
         Text(line.kind === DiffLineKind.ADDED ? '+' : line.kind === DiffLineKind.REMOVED ? '-' : ' ')
-          .fontFamily(this.codeFamily).fontSize(this.codeSize).width(13)
-        Text(line.text).fontFamily(this.codeFamily).fontSize(this.codeSize).layoutWeight(1)
-          .wordBreak(WordBreak.BREAK_ALL).copyOption(CopyOptions.LocalDevice)
+          .fontFamily(this.codeFamily).fontSize(this.codeSize).lineHeight(16).width(13).fontColor(this.diffInk(line.kind))
+        Text(line.text).fontFamily(this.codeFamily).fontSize(this.codeSize).lineHeight(16).layoutWeight(1)
+          .fontColor(this.diffInk(line.kind)).wordBreak(WordBreak.BREAK_ALL).copyOption(CopyOptions.LocalDevice)
       }
-    }.key(key).width('100%').padding({ left: 6, right: 6, top: 2, bottom: 2 })
-    .alignItems(VerticalAlign.Top).backgroundColor(this.diffLineBackground(line.kind))
+    }.key(key).width('100%').padding({ left: 22, right: 22 })
+    .alignItems(VerticalAlign.Top).border({ width: { left: 3 }, color: this.diffBar(line.kind) })
+    .backgroundColor(this.diffLineBackground(line.kind))
   }
 
   @Builder
@@ -196,33 +251,52 @@ export struct DesktopProcessPane {
             .fontColor($r('sys.color.font_secondary'))
         }
       }.key((preview.stage === 'planned-files' ? 'desktopProcessPatchFiles-' : 'desktopProcessDiff-') + row.id)
-      .alignItems(HorizontalAlign.Start).width('100%').padding(8).borderRadius(8)
-      .backgroundColor($r('app.color.workspace_panel'))
+      .alignItems(HorizontalAlign.Start).width('100%').padding(8).borderRadius(16)
+      .border({ width: 0.5, color: $r('app.color.workspace_border') })
+      .backgroundColor($r('app.color.markdown_code_block_fill'))
     }, (preview: DesktopProcessDiffPreview): string => row.id + ':' + preview.stage + ':' + (row.diffRevision ?? 0))
   }
 
   @Builder
   private Details(row: DesktopToolStep) {
-    Column({ space: 6 }) {
-      if (row.item.toolArgs) {
-        Text($r('app.string.desktop_process_arguments')).fontSize(12).fontColor($r('sys.color.font_secondary'))
-        Text(row.item.toolArgs.slice(0, 16000)).fontFamily(this.codeFamily).fontSize(this.codeSize).width('100%')
-          .copyOption(CopyOptions.LocalDevice)
-      }
-      if (row.item.toolOutput || row.error) {
-        Text($r('app.string.desktop_process_result')).fontSize(12).fontColor($r('sys.color.font_secondary'))
-        Text((row.item.toolOutput || row.error).slice(0, 24000)).fontFamily(this.codeFamily).fontSize(this.codeSize)
-          .width('100%').copyOption(CopyOptions.LocalDevice)
-      }
-      if (row.item.toolOutput.length > 24000 || row.item.toolArgs.length > 16000) {
-        Text($r('app.string.desktop_process_truncated')).fontSize(12).fontColor($r('sys.color.font_secondary'))
-      }
+    Column({ space: 4 }) {
+      // WebUI ToolRow.module.css:247-268 的 ioCard：两列 grid（max-content + 1fr，gap 14）、
+      // 0.5 边、16 圆角、markdown-code-block 面；两段各自 150 上限独立滚动（126 = 150 − 上下 12 内边距，
+      // WebUI 的 150 是 border-box 的整段高度），IN/OUT 之间 0.5 分隔。
+      Column() {
+        if (row.item.toolArgs) {
+          Row({ space: 14 }) {
+            Text($r('app.string.desktop_process_arguments')).fontSize(12)
+              .fontColor($r('app.color.desktop_code_caption_ink'))
+            Scroll() {
+              Text(row.item.toolArgs).fontFamily(this.codeFamily).fontSize(this.codeSize).lineHeight(16)
+                .fontColor($r('sys.color.font_secondary')).width('100%').copyOption(CopyOptions.LocalDevice)
+            }.layoutWeight(1).constraintSize({ maxHeight: 126 }).scrollBar(BarState.Auto).align(Alignment.TopStart)
+          }.width('100%').alignItems(VerticalAlign.Top).padding({ left: 16, right: 16, top: 12, bottom: 12 })
+        }
+        if (row.item.toolArgs && (row.item.toolOutput || row.error)) {
+          Divider().strokeWidth(0.5).color($r('app.color.workspace_border')).width('100%')
+        }
+        if (row.item.toolOutput || row.error) {
+          Row({ space: 14 }) {
+            Text($r('app.string.desktop_process_result')).fontSize(12)
+              .fontColor($r('app.color.desktop_code_caption_ink'))
+            Scroll() {
+              Text(row.item.toolOutput || row.error).fontFamily(this.codeFamily).fontSize(this.codeSize).lineHeight(16)
+                .fontColor(row.item.toolState === ToolState.FAILED || row.item.toolState === ToolState.REJECTED ?
+                  $r('app.color.workspace_status_error') : $r('sys.color.font_secondary'))
+                .width('100%').copyOption(CopyOptions.LocalDevice)
+            }.layoutWeight(1).constraintSize({ maxHeight: 126 }).scrollBar(BarState.Auto).align(Alignment.TopStart)
+          }.width('100%').alignItems(VerticalAlign.Top).padding({ left: 16, right: 16, top: 12, bottom: 12 })
+        }
+      }.alignItems(HorizontalAlign.Start).width('100%').borderRadius(16).clip(true)
+      .border({ width: 0.5, color: $r('app.color.workspace_border') })
+      .backgroundColor($r('app.color.markdown_code_block_fill')).margin({ top: 4, bottom: 4, left: 4 })
       if (!this.localOnly && this.filePath(row)) {
         Button($r('app.string.desktop_process_open_file'), { buttonStyle: ButtonStyleMode.TEXTUAL })
           .onClick((): void => { this.open(row); })
       }
-    }.alignItems(HorizontalAlign.Start).width('100%').padding(8).borderRadius(8)
-    .backgroundColor($r('app.color.workspace_panel'))
+    }.alignItems(HorizontalAlign.Start).width('100%')
   }
 
   private percent(value: number): string {
@@ -422,24 +496,31 @@ export struct DesktopProcessPane {
     Column({ space: 3 }) {
       Row({ space: 4 }) {
         Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
+          // DisclosureRow：24 行高、16px 图标槽内 14px 图形、6 槽后距、标题/摘要同属 secondary 层（13）。
           Row({ space: 6 }) {
-            if (!this.structuredQuestion(row)) {
-              SymbolGlyph(this.icon(this.kind(row))).fontSize(15).fontColor([$r('sys.color.font_secondary')])
-            } else {
-              Image($r('app.media.dsh_question_outline')).width(15).height(15).supportSvg2(true)
-                .draggable(false).accessibilityLevel('no').fillColor($r('sys.color.font_secondary'))
-            }
+            Stack({ alignContent: Alignment.Center }) {
+              if (!this.structuredQuestion(row)) {
+                SymbolGlyph(this.icon(this.kind(row))).fontSize(14).fontColor([this.rowInk(row)])
+              } else {
+                Image($r('app.media.dsh_question_outline')).width(14).height(14).supportSvg2(true)
+                  .draggable(false).accessibilityLevel('no').fillColor(this.rowInk(row))
+              }
+            }.width(16).height(16).accessibilityLevel('no')
             Text(this.structuredQuestion(row) ? $r('app.string.desktop_question_tool_title') : row.item.toolName)
-              .fontSize(13).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-            Text(this.stepSummary(row)).fontSize(12).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-              .layoutWeight(1).fontColor(row.questionExit?.interrupted ? $r('sys.color.warning') : $r('sys.color.font_secondary'))
-            if (!this.structuredQuestion(row)) { Text(this.status(row)).fontSize(12).fontColor($r('sys.color.font_secondary')) }
+              .fontSize(13).fontColor(this.rowInk(row)).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+            // ToolRow.module.css:26-33 的 2×2 分隔点：与 Row space 6 叠加成两侧 8。
+            Circle().width(2).height(2).fill($r('sys.color.font_tertiary'))
+              .margin({ left: 2, right: 2 }).accessibilityLevel('no')
+            Text(this.stepSummary(row)).fontSize(13).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+              .layoutWeight(1).fontColor(this.summaryInk(row))
             SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(9)
               .rotate({ angle: this.inspected === row.id ? 90 : 0 }).fontColor([$r('sys.color.font_tertiary')])
           }.width('100%')
-        }.key('desktopProcessStep-' + row.id).padding({ left: 6, right: 6 }).layoutWeight(1).height(34).borderRadius(8)
+        }.key('desktopProcessStep-' + row.id).padding(0).layoutWeight(1).height(24).borderRadius(8)
+        .accessibilityText(this.titleText(row) + (this.structuredQuestion(row) ? '' : ' ' + this.statusText(row)))
         .accessibilityDescription(this.inspected === row.id ?
           $r('app.string.desktop_question_collapse') : $r('app.string.desktop_question_expand'))
+        .onHover((active: boolean): void => { this.setRowHover(row.id, active); })
         .onClick((): void => {
           if (row.questionExit !== undefined || this.questionPanels?.has(row.id)) { this.onInspect(row.id); }
           else { this.inspect(row.id); }
@@ -465,19 +546,20 @@ export struct DesktopProcessPane {
     Column({ space: 2 }) {
       if (this.grouped) {
         Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
-          Row({ space: 6 }) {
-            SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(10)
-              .rotate({ angle: this.expanded ? 90 : 0 })
+          Row({ space: 4 }) {
             if (this.runningStep() !== undefined) { LoadingProgress().width(15).height(15) }
             Text(this.runningStep() !== undefined ? '工具执行中' : `执行了 ${this.group?.steps.length ?? 0} 个工具`)
-              .fontSize(13).fontColor($r('sys.color.font_secondary'))
+              .fontSize(14).lineHeight(24).fontColor($r('sys.color.font_tertiary'))
+            SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(14).fontColor([$r('sys.color.font_tertiary')])
+              .rotate({ angle: this.expanded ? 90 : 0 })
             if (this.liveProcessDetail && this.runningSummary()) {
               Text(this.runningSummary()).key('desktopLiveProcessDetail').layoutWeight(1).maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis }).fontSize(12).fontColor($r('sys.color.font_tertiary'))
             } else { Blank() }
           }.width('100%')
-        }.key('desktopProcessGroup-' + (this.group?.id ?? '')).padding({ left: 4, right: 4 })
-          .width('100%').height(33).borderRadius(8).onClick(this.onToggle)
+        }.key('desktopProcessGroup-' + (this.group?.id ?? '')).padding({ left: 0, right: 0, bottom: 8 })
+          .width('100%').height(33).borderRadius(8)
+          .border({ width: { bottom: 0.5 }, color: $r('sys.color.comp_divider') }).onClick(this.onToggle)
       }
       if (this.expanded || !this.grouped) {
         ForEach(this.group?.steps ?? [], (row: DesktopToolStep): void => { this.Step(row) },

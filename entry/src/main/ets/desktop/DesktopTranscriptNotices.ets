@@ -96,7 +96,7 @@ export struct DesktopTranscriptNoticeRow {
   private Retry() {
     Column({ space: 3 }) {
       Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-        Row({ space: 6 }) {
+        Row({ space: 7 }) {
           Text(this.retrySummary()).fontSize(this.fontSize)
             .fontColor(this.notice?.retryState === 'scheduled' ? $r('sys.color.font_secondary') :
               $r('sys.color.font_tertiary'))
@@ -105,7 +105,7 @@ export struct DesktopTranscriptNoticeRow {
         }
       }.key(`desktopTranscriptRetry-${this.notice?.id ?? ''}`)
         .constraintSize({ maxWidth: '100%', minHeight: this.fontSize + 10 })
-        .padding({ left: 0, right: 3 }).borderRadius(6).focusOnTouch(false)
+        .padding({ left: 0, right: 3 }).borderRadius(8).focusOnTouch(false)
         .accessibilityText(this.retrySummary()).accessibilitySelected(this.detailsOpen)
         .onClick((): void => { this.detailsOpen = !this.detailsOpen; })
       if (this.detailsOpen) {
@@ -125,15 +125,19 @@ export struct DesktopTranscriptNoticeRow {
   @Builder
   private TerminalStatus() {
     Row({ space: 8 }) {
-      Circle().width(7).height(7).fill(this.statusColor()).margin({ top: Math.max(3, this.fontSize / 2 - 1) })
-        .accessibilityLevel('no')
-      Text() {
-        Span(this.statusTitle()).fontWeight(FontWeight.Medium).fontColor(this.statusColor())
-        Span(' ')
-        Span(this.statusMessage()).fontColor($r('sys.color.font_secondary'))
-      }.fontSize(this.fontSize).layoutWeight(1).copyOption(CopyOptions.LocalDevice)
+      // MessageItem.module.css:266-278：首列 10px 内居中 6px 状态点，margin-top 5。
+      Stack({ alignContent: Alignment.Center }) {
+        Circle({ width: 6, height: 6 }).fill(this.statusColor())
+      }.width(10).height(10).margin({ top: 5 }).accessibilityLevel('no')
+      Row() {
+        // :285-293 标题独立成段：error-primary / 600 / 右 6，消息 label-secondary。
+        Text(this.statusTitle()).fontSize(this.fontSize).fontWeight(600).fontColor(this.statusColor())
+          .margin({ right: 6 }).copyOption(CopyOptions.LocalDevice)
+        Text(this.statusMessage()).fontSize(this.fontSize).layoutWeight(1)
+          .fontColor($r('sys.color.font_secondary')).copyOption(CopyOptions.LocalDevice)
+      }.layoutWeight(1).alignItems(VerticalAlign.Top)
       if (this.statusCode().length > 0) {
-        Text(this.statusCode()).fontFamily(this.codeFamily).fontSize(Math.max(10, this.fontSize - 1))
+        Text(this.statusCode()).fontFamily(this.codeFamily).fontSize(11).lineHeight(16)
           .fontColor($r('sys.color.font_tertiary')).constraintSize({ maxWidth: '30%' })
           .copyOption(CopyOptions.LocalDevice)
       }

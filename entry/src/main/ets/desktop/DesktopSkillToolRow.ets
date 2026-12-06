@@ -64,16 +64,20 @@ export struct DesktopSkillToolRow {
   @Builder
   private Header() {
     Row({ space: 6 }) {
-      Image(this.view.output && (this.open || this.hovered) ? $r('app.media.dsh_queue_chevron_down_outline') :
-        $r('app.media.dsh_skill_outline'))
-        .width(this.bodySize).height(this.bodySize).supportSvg2(true).draggable(false).accessibilityLevel('no')
-      Text($r('app.string.desktop_skill_tool_title')).fontSize(Math.max(10, this.bodySize - 1)).fontFamily(this.bodyFamily)
+      Stack({ alignContent: Alignment.Center }) {
+        Image(this.view.output && (this.open || this.hovered) ? $r('app.media.dsh_queue_chevron_down_outline') :
+          $r('app.media.dsh_skill_outline'))
+          .width(14).height(14).supportSvg2(true).draggable(false).accessibilityLevel('no')
+      }.width(16).height(16).accessibilityLevel('no')
+      Text($r('app.string.desktop_skill_tool_title')).fontSize(Math.max(10, this.bodySize - 1)).lineHeight(this.bodySize + 10)
+        .fontFamily(this.bodyFamily)
         .fontColor(this.hovered ? $r('sys.color.font_secondary') : $r('sys.color.font_tertiary')).opacity(this.intensity)
       if (this.view.state !== 'preparing') {
         Circle().width(2).height(2).fill($r('sys.color.font_tertiary')).margin({ left: 2, right: 2 })
           .accessibilityLevel('no')
         Text(this.view.state === 'stopped' ? $r('app.string.desktop_skill_tool_stopped') : this.view.summary)
-          .fontSize(Math.max(10, this.bodySize - 1)).fontFamily(this.bodyFamily).fontColor(this.summaryColor())
+          .fontSize(Math.max(10, this.bodySize - 1)).lineHeight(this.bodySize + 10).fontFamily(this.bodyFamily)
+          .fontColor(this.summaryColor())
           .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).opacity(this.intensity)
       }
     }.width('100%').height(this.bodySize + 10).accessibilityDescription(this.status())
@@ -83,17 +87,20 @@ export struct DesktopSkillToolRow {
   @Builder
   private Instructions() {
     Column() {
-      Text($r('app.string.desktop_skill_tool_instructions')).width('100%').fontSize(11).fontWeight(FontWeight.Medium)
-        .fontColor($r('sys.color.font_tertiary')).padding({ left: 12, right: 12, top: 8, bottom: 8 })
-        .border({ width: { bottom: 0.5 }, color: $r('app.color.workspace_border') })
+      // SkillRow.module.css:123-134：banner 面 + 0.5 底线 + 11/16/500 caption 色。
+      Text($r('app.string.desktop_skill_tool_instructions')).width('100%').fontSize(11).lineHeight(16)
+        .fontWeight(500)
+        .fontColor($r('app.color.desktop_code_caption_ink')).padding({ left: 12, right: 12, top: 8, bottom: 8 })
+        .backgroundColor($r('app.color.desktop_code_block_banner_fill'))
+        .border({ width: { bottom: 0.5 }, color: $r('sys.color.comp_divider') })
       Scroll() {
         Text(this.view.output).key('desktopSkillInstructions-' + this.callId)
           .width('100%').fontSize(this.codeSize).fontFamily(this.codeFamily).copyOption(CopyOptions.LocalDevice)
           .fontColor(this.view.state === 'failed' ? $r('app.color.workspace_status_error') : $r('sys.color.font_secondary'))
-          .padding({ left: 16, right: 16, top: 10, bottom: 12 })
-      }.width('100%').constraintSize({ maxHeight: 150 }).scrollBar(BarState.Auto)
+          .padding({ left: 12, right: 12, top: 10, bottom: 12 })
+      }.width('100%').constraintSize({ maxHeight: 260 }).scrollBar(BarState.Auto)
     }.width('100%').borderRadius(16).clip(true).border({ width: 0.5, color: $r('app.color.workspace_border') })
-      .backgroundColor($r('app.color.workspace_panel')).margin({ top: 4, bottom: 4 })
+      .backgroundColor($r('app.color.markdown_code_block_fill')).margin({ top: 4, bottom: 4, left: 4 })
   }
 
   build() {
@@ -116,9 +123,11 @@ export struct DesktopSkillToolRow {
             Row({ space: 4 }) {
               Image($r('app.media.dsh_cordis_inspect_outline')).width(14).height(14).supportSvg2(true)
                 .draggable(false).accessibilityLevel('no')
-              Text($r('app.string.desktop_skill_tool_inspect')).fontSize(11).fontColor($r('sys.color.font_secondary'))
+              Text($r('app.string.desktop_skill_tool_inspect')).fontSize(11).lineHeight(16)
+                .fontColor($r('sys.color.font_secondary'))
             }
-          }.key('desktopSkillInspect-' + this.callId).height(23).padding({ left: 8, right: 8 }).borderRadius(40)
+          }.key('desktopSkillInspect-' + this.callId).height(20).padding({ left: 8, right: 8 }).borderRadius(999)
+            .margin({ top: 4, bottom: 2, left: 4 })
             .border({ width: 0.5, color: $r('app.color.workspace_border') }).focusOnTouch(false).onClick(this.onInspect)
         }
       }

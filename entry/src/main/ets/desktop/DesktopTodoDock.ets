@@ -63,8 +63,9 @@ export struct DesktopTodoDock {
       if (item.status === 'in_progress') {
         LoadingProgress().width(14).height(14).color($r('sys.color.font_tertiary')).accessibilityLevel('no')
       } else {
-        Circle({ width: 10, height: 10 }).fill(item.status === 'completed' ?
-          $r('app.color.desktop_diff_add_count') : $r('sys.color.font_tertiary')).accessibilityLevel('no')
+        // StateDot.module.css:8-19：10 框内 6 可见核心；完成绿 #22C55E，待办 idle #D4D4D4/#545557。
+        Circle({ width: 6, height: 6 }).fill(item.status === 'completed' ?
+          $r('app.color.desktop_todo_done') : $r('app.color.desktop_todo_idle')).accessibilityLevel('no')
       }
     }.key('desktopTodoStatus-' + index).width(16).height(16)
       .accessibilityText(this.statusLabel(item.status)).accessibilityLevel('yes')

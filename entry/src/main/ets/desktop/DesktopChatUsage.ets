@@ -9,7 +9,7 @@ import { desktopMenuOptions } from './DesktopMenuOptions';
 const READING_FONT_SIZE: number = 12;
 const READING_TIP_DELAY_MS: number = 200;
 const DOCK_MIN_HEIGHT: number = 22;
-const DOCK_PILL_GAP: number = 12;
+const DOCK_PILL_GAP: number = 8;
 
 interface ChatUsageDetail {
   id: string;
@@ -279,13 +279,13 @@ struct DesktopChatUsagePill {
   @Builder
   private Reading() {
     Row({ space: 6 }) {
-      Text(this.label).fontSize(READING_FONT_SIZE).fontColor($r('sys.color.font_tertiary'))
+      Text(this.label).fontSize(READING_FONT_SIZE).lineHeight(20).fontColor($r('sys.color.font_tertiary'))
         .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1)
         .constraintSize({ maxWidth: this.labelMaxWidth(false) })
         .onSizeChange((_old: SizeOptions, size: SizeOptions): void => { this.readingSized(Number(size.width), false); })
       if (this.secondLabel !== '') {
-        Text('·').fontSize(12).fontColor($r('sys.color.font_tertiary')).accessibilityLevel('no')
-        Text(this.secondLabel).fontSize(READING_FONT_SIZE).fontColor($r('sys.color.font_tertiary'))
+        Text('·').fontSize(12).lineHeight(20).fontColor($r('sys.color.font_tertiary')).accessibilityLevel('no')
+        Text(this.secondLabel).fontSize(READING_FONT_SIZE).lineHeight(20).fontColor($r('sys.color.font_tertiary'))
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1)
           .constraintSize({ maxWidth: this.labelMaxWidth(true) })
           .onSizeChange((_old: SizeOptions, size: SizeOptions): void => { this.readingSized(Number(size.width), true); })
@@ -296,37 +296,41 @@ struct DesktopChatUsagePill {
   @Builder
   private Panel() {
     Scroll() {
-      Column({ space: 7 }) {
+      // stat-dialog.module.css:44-57：标题下 8 → 标题分隔线 0.5 → 分隔线下 10，正文 12/18。
+      Column() {
         Row({ space: 10 }) {
           Row({ space: 6 }) {
             this.Glyph()
-            Text(this.title).fontSize(13).fontWeight(FontWeight.Medium)
+            Text(this.title).fontSize(12).fontWeight(FontWeight.Medium)
               .fontColor($r('sys.color.font_primary')).flexShrink(1)
           }.layoutWeight(1)
-          Text(this.titleValue).fontSize(13).fontWeight(FontWeight.Medium)
+          Text(this.titleValue).fontSize(12).fontWeight(FontWeight.Medium)
             .fontColor($r('sys.color.font_primary'))
-        }.width('100%').alignItems(VerticalAlign.Top)
-        Divider().color($r('app.color.workspace_border'))
-        ForEach(this.detailRows, (row: ChatUsageDetail): void => {
-          Row({ space: 16 }) {
-            Text(row.label).fontSize(12).fontColor($r('sys.color.font_tertiary'))
-              .layoutWeight(1).maxLines(2)
-            Text(this.detailValue(row.id)).key(this.popupKey + '-' + row.id)
-              .fontSize(12).fontColor($r('sys.color.font_secondary')).textAlign(TextAlign.End)
-              .constraintSize({ maxWidth: Math.max(100, Math.min(220, this.availableWidth * 0.56)) })
-              .wordBreak(WordBreak.BREAK_WORD)
-          }.width('100%').alignItems(VerticalAlign.Top)
-        }, (row: ChatUsageDetail): string => row.id)
+        }.width('100%').alignItems(VerticalAlign.Top).margin({ bottom: 8 })
+        Divider().strokeWidth(0.5).color($r('app.color.workspace_border'))
+        Column({ space: 6 }) {
+          ForEach(this.detailRows, (row: ChatUsageDetail): void => {
+            Row({ space: 16 }) {
+              Text(row.label).fontSize(12).lineHeight(18).fontColor($r('sys.color.font_tertiary'))
+                .layoutWeight(1).maxLines(2)
+              Text(this.detailValue(row.id)).key(this.popupKey + '-' + row.id)
+                .fontSize(12).lineHeight(18).fontColor($r('sys.color.font_secondary')).textAlign(TextAlign.End)
+                .constraintSize({ maxWidth: Math.max(100, Math.min(220, this.availableWidth * 0.56)) })
+                .wordBreak(WordBreak.BREAK_WORD)
+            }.width('100%').alignItems(VerticalAlign.Top)
+          }, (row: ChatUsageDetail): string => row.id)
+        }.width('100%').alignItems(HorizontalAlign.Start).margin({ top: 10 })
       }.padding(16).width('100%').alignItems(HorizontalAlign.Start)
     }.key(this.popupKey).accessibilityText(this.title)
       .width(Math.max(300, Math.min(440, this.availableWidth - 24))).constraintSize({ maxHeight: 440 })
+      .borderRadius(16).clip(true)
       .align(Alignment.TopStart).focusable(true).defaultFocus(true)
       .onKeyEvent((event: KeyEvent): boolean => this.handleKey(event))
   }
 
   @Builder
   private Content() {
-    Row({ space: 4 }) {
+    Row({ space: 6 }) {
       this.Glyph()
       if (!this.labelHidden) { this.Reading() }
     }.padding({ left: this.labelHidden ? 6 : 8, right: this.labelHidden ? 6 : 8 }).flexShrink(1)

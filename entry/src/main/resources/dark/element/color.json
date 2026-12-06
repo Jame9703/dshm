@@ -116,6 +116,14 @@
     {
       "name": "desktop_toast_label",
       "value": "#FFFFFF"
-    }
+    },
+    { "name": "desktop_todo_done", "value": "#22C55E" },
+    { "name": "desktop_todo_idle", "value": "#545557" },
+    { "name": "desktop_code_caption_ink", "value": "#81858C" },
+    { "name": "desktop_code_block_banner_fill", "value": "#2C2C2E" },
+    { "name": "desktop_process_diff_add_ink", "value": "#22C55E" },
+    { "name": "desktop_process_diff_del_ink", "value": "#F25A5A" },
+    { "name": "desktop_process_diff_add_fill", "value": "#1F22C55E" },
+    { "name": "desktop_process_diff_del_fill", "value": "#1FF25A5A" }
   ]
 }
