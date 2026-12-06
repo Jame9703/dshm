@@ -81,6 +81,8 @@ const MARKET_MANAGE_ID: string = 'desktopPluginDiscoverManageSources';
 const MARKET_SOURCE_TRIGGER_WIDTH: number = 210;
 const MARKET_SOURCE_FONT_SIZE: number = 13;
 const PLUGIN_HEADER_STACK_WIDTH: number = 390;
+// WebUI 的 .page > * / .pageBody > * 都是 width:100% + max-width:960px，页面列本身居中（PluginManagerPage.module.css:38-42/87-91）。
+const PLUGIN_CONTENT_MAX_WIDTH: number = 960;
 const MARKET_TOOLBAR_COMPACT_WIDTH: number = 680;
 const MARKET_SEARCH_STACK_WIDTH: number = 420;
 // Reserve 120vp for the editor plus the leading icon, gap and inset.
@@ -4226,7 +4228,7 @@ export struct DesktopPluginsPane {
             .fontSize(13).lineHeight(20).fontColor($r('sys.color.font_secondary'))
             .width('100%').margin({ top: 4 })
         }
-       }.width('100%').alignItems(HorizontalAlign.Start)
+       }.width('100%').constraintSize({ maxWidth: PLUGIN_CONTENT_MAX_WIDTH }).alignItems(HorizontalAlign.Start)
       }
       if (!this.showingMore() && !this.detailName && !this.settingsDetail && this.marketDetail === undefined) {
         Row({ space: 8 }) {
@@ -4245,7 +4247,7 @@ export struct DesktopPluginsPane {
           if (this.busy) {
             LoadingProgress().width(24).height(24)
           }
-        }.width('100%')
+        }.width('100%').constraintSize({ maxWidth: PLUGIN_CONTENT_MAX_WIDTH })
       }
       if (this.operationCompatibility !== undefined) {
         DesktopPluginCompatibilityNotice({ problem: this.operationCompatibility })
@@ -4260,7 +4262,7 @@ export struct DesktopPluginsPane {
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .copyOption(CopyOptions.LocalDevice).wordBreak(WordBreak.BREAK_ALL)
           }
-        }.width('100%').alignItems(HorizontalAlign.Start)
+        }.width('100%').constraintSize({ maxWidth: PLUGIN_CONTENT_MAX_WIDTH }).alignItems(HorizontalAlign.Start)
       }
       Scroll(this.pageScroller) {
         Column({ space: 8 }) {
@@ -4290,12 +4292,15 @@ export struct DesktopPluginsPane {
         }
         .width('100%').alignItems(HorizontalAlign.Start)
       }
-      .width('100%').layoutWeight(1).align(Alignment.TopStart)
+      // WebUI 的 .page > :not(.pageBody) + .pageBody 给正文 32px 的上间距（PluginManagerPage.module.css:83-85）；
+      // 根 Column 的 space 是 14，这里补 18 凑成 32。
+      .width('100%').constraintSize({ maxWidth: PLUGIN_CONTENT_MAX_WIDTH }).layoutWeight(1).align(Alignment.TopStart)
+      .margin({ top: 18 })
     }
     // PluginManagerPage.module.css 的页面内边距是 clamp(24px,4vw,48px)，顶 28（--plugin-page-top-inset）、
     // 底 48（.pageBody padding-bottom），标题行 gap 16（.pageHead）。*
     .padding({ left: this.pageInset(), right: this.pageInset(), top: 28, bottom: 48 })
-    .height('100%').layoutWeight(1).alignItems(HorizontalAlign.Start)
+    .height('100%').layoutWeight(1).alignItems(HorizontalAlign.Center)
     .onAreaChange((_previous: Area, current: Area): void => { this.paneWidth = Number(current.width); })
   }
 }
