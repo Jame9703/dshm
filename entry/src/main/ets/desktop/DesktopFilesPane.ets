@@ -1765,13 +1765,14 @@ export struct DesktopFilesPane {
       if (this.navigatorView.query.trim()) {
         this.SearchStatus()
       } else if (this.navigatorView.notice) {
-        Text(this.navigatorView.notice).fontSize(12).fontColor($r('sys.color.warning')).padding(8)
+        Text(this.navigatorView.notice).fontSize(12).fontColor($r('sys.color.warning')).padding({ top: 3, bottom: 3, left: 10, right: 10 })
       }
       if (!this.navigatorView.query.trim() && this.navigatorView.rootTruncated) {
-        Text($r('app.string.desktop_files_list_truncated')).fontSize(12).padding(8)
+        Text($r('app.string.desktop_files_list_truncated')).fontSize(12).padding({ top: 3, bottom: 3, left: 10, right: 10 })
       }
       if (!this.navigatorView.query.trim() && !this.navigatorView.rootLoading && this.navigatorView.rows.length === 0 && !this.navigatorView.notice) {
-        Text($r('app.string.desktop_files_empty')).fontSize(13).fontColor($r('sys.color.font_secondary')).padding(12)
+        Text($r('app.string.desktop_files_empty')).fontSize(13).fontColor($r('sys.color.font_secondary'))
+          .padding({ top: 12, bottom: 12, left: 10, right: 10 })
       }
       List({ scroller: this.navigatorScroller }) {
         ForEach(this.navigatorRows(), (row: DesktopFileNavigatorRow): void => {
@@ -1780,13 +1781,13 @@ export struct DesktopFilesPane {
         if (this.navigatorView.query.trim() && this.navigatorView.found?.truncated) {
           ListItem() {
             Text($r('app.string.desktop_file_results_truncated', String(this.navigatorView.found.count))).fontSize(12)
-              .fontColor($r('sys.color.font_secondary')).padding(8)
+              .fontColor($r('sys.color.font_secondary')).padding({ top: 3, bottom: 3, left: 10, right: 10 })
           }
         }
         if (this.navigatorView.query.trim() && this.navigatorView.found?.incomplete) {
           ListItem() {
             Text($r('app.string.desktop_file_results_incomplete')).fontSize(12)
-              .fontColor($r('sys.color.font_secondary')).padding(8)
+              .fontColor($r('sys.color.font_secondary')).padding({ top: 3, bottom: 3, left: 10, right: 10 })
           }
         }
       }.width('100%').layoutWeight(1).padding({ left: 8, right: 8, bottom: 8 })
