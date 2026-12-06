@@ -5867,6 +5867,12 @@ struct DesktopWorkspace {
     return this.mainComposerActionGuard(data, id)(id, FILE_UPLOAD_ENDPOINT);
   }
 
+  /** 碰一碰的用户可见错误要按当前语言渲染：`chatError` 是 string（宿主回填的错误也是 string），
+   *  所以资源在这里就地取字符串。与 WebUI 的 `t('tapShare.unsupported')` 同类，遵循 DesktopAccountPane.ets:322 的既有写法。 */
+  private localized(key: Resource): string {
+    return this.getUIContext().getHostContext()?.resourceManager.getStringSync(key.id) ?? '';
+  }
+
   private knockDestination(id: string): string {
     const generation = this.draftStore().generation(this.composerDraftHost);
     return JSON.stringify([this.hostUrl, this.selectionHost, this.workspaceId, id, generation]);
@@ -5884,7 +5890,7 @@ struct DesktopWorkspace {
     if (data === undefined) { return; }
     const id: string = this.sessionId;
     if (id.length > 0 && this.subagentAddresses.has(id)) {
-      if (receiver.hasPending()) { this.chatError = '当前会话不支持碰一碰附件'; }
+      if (receiver.hasPending()) { this.chatError = this.localized($r('app.string.desktop_knock_unsupported')); }
       return;
     }
     if (!this.knockComposerValid(receiver)) {
@@ -5918,7 +5924,7 @@ struct DesktopWorkspace {
         } catch (_) {
           if (!stillCurrent()) { break; }
           receiver.ackClaimed(this.knockOwner, file);
-          this.chatError = '碰一碰附件读取失败';
+          this.chatError = this.localized($r('app.string.desktop_knock_read_failed'));
           receiver.diag('decode fail');
           continue;
         }
@@ -5934,7 +5940,7 @@ struct DesktopWorkspace {
         if (problem.length > 0) {
           if (!stillCurrent()) { break; }
           receiver.ackClaimed(this.knockOwner, file);
-          this.chatError = '碰一碰附件上传失败';
+          this.chatError = this.localized($r('app.string.desktop_knock_upload_failed'));
           receiver.diag('stage fail');
           continue; // 只提示，不因失败再触发排水
         }

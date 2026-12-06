@@ -8,6 +8,9 @@
     { "name": "desktop_frame_dock_split_right", "value": "Split right" },
     { "name": "desktop_frame_dock_float_panel", "value": "Float panel" },
     { "name": "desktop_frame_dock_changes_tab", "value": "Review changes" },
-    { "name": "desktop_frame_dock_forked_tab", "value": "Forked session" }
+    { "name": "desktop_frame_dock_forked_tab", "value": "Forked session" },
+    { "name": "desktop_knock_unsupported", "value": "This session cannot take a Tap-to-share attachment" },
+    { "name": "desktop_knock_read_failed", "value": "Could not read the Tap-to-share attachment" },
+    { "name": "desktop_knock_upload_failed", "value": "Could not upload the Tap-to-share attachment" }
   ]
 }
