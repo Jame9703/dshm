@@ -8551,7 +8551,7 @@ struct DesktopWorkspace {
         }
         .width('100%')
       }
-      .layoutWeight(1).height(34).padding({ left: 8, right: 4 }).borderRadius(12)
+      .layoutWeight(1).height(34).padding({ left: 9, right: 8 }).borderRadius(12)
       .key(this.sidebarRowBodyId(true, group.id)).id(this.sidebarRowBodyId(true, group.id))
       .backgroundColor(Color.Transparent).focusOnTouch(false).accessibilityText(this.accessibilityLabel(this.sidebarLiveWorkspace(group).title))
       .onHover((hovered: boolean): void => { if (hovered && group.id) { this.requestSessionRowAccess(); } })
@@ -8848,7 +8848,7 @@ struct DesktopWorkspace {
         }
         .width('100%')
       }
-      .layoutWeight(1).height(32).padding({ left: 10, right: 4 }).borderRadius(12)
+      .layoutWeight(1).height(32).padding({ left: 9, right: 8 }).borderRadius(12)
       .key(this.sidebarRowBodyId(false, session.id)).id(this.sidebarRowBodyId(false, session.id))
       .backgroundColor(Color.Transparent).focusOnTouch(false)
       .accessibilityText(this.accessibilityLabel(this.sessionLabel(this.sidebarLiveSession(session))))
