@@ -1,3 +1,4 @@
+// 间距收敛到 4 的倍数：padding / margin / space 统一取 4/8/12/16/20/24
 import { KeyCode } from '@kit.InputKit';
 import type { ModelOption, ModelSelection } from 'appstate';
 import { desktopLocalizedText } from './DesktopHostActions';
@@ -251,7 +252,7 @@ export struct DesktopModelPicker {
   @Builder
   private Badge(model?: ModelOption) {
     if (desktopLocalizedText(model?.badge, 'text')) {
-      Text(desktopLocalizedText(model?.badge, 'text')).fontSize(10).padding({ left: 5, right: 5, top: 2, bottom: 2 })
+      Text(desktopLocalizedText(model?.badge, 'text')).fontSize(10).padding({ left: 4, right: 4, top: 2, bottom: 2 })
         .maxLines(1).borderRadius(4).backgroundColor($r('app.color.workspace_selection'))
         .fontColor($r('sys.color.font_secondary'))
     }
@@ -266,7 +267,7 @@ export struct DesktopModelPicker {
           .textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor($r('sys.color.font_secondary'))
         Image($r('app.media.dsh_browser_chevron_right_outline')).width(14).height(14).supportSvg2(true).accessibilityLevel('no')
       }.width('100%')
-    }.key(this.pickerKey(id + '-entry')).width('100%').height(36).padding({ left: 10, right: 8 }).borderRadius(8)
+    }.key(this.pickerKey(id + '-entry')).width('100%').height(36).padding({ left: 8, right: 8 }).borderRadius(8)
       .focusable(true).defaultFocus(id === 'models').enabled(!this.saving && !this.busy).onClick((): void => { this.drill(id); })
   }
 
@@ -301,7 +302,7 @@ export struct DesktopModelPicker {
           Image($r('app.media.dsh_dock_check')).width(14).height(14).supportSvg2(true).accessibilityLevel('no')
         }
       }.width('100%')
-    }.key(this.pickerKey(this.rowPart(row))).width('100%').height(34).borderRadius(7).padding({ left: 8, right: 8 })
+    }.key(this.pickerKey(this.rowPart(row))).width('100%').height(34).borderRadius(8).padding({ left: 8, right: 8 })
       .backgroundColor(this.isHighlighted(row) ? $r('app.color.workspace_selection') : Color.Transparent)
       .accessibilitySelected(desktopModelMatches(row, this.selection)).enabled(!this.saving && !this.busy)
       .onHover((hovered: boolean): void => {
@@ -313,14 +314,14 @@ export struct DesktopModelPicker {
 
   @Builder
   private CatalogIssue(name: ResourceStr, message: ResourceStr) {
-    Row({ space: 5 }) {
+    Row({ space: 4 }) {
       Column({ space: 3 }) {
         Text(name).fontSize(12).fontWeight(FontWeight.Medium)
         Text(message).fontSize(11).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
       }.layoutWeight(1).alignItems(HorizontalAlign.Start)
       Button($r('app.string.desktop_chat_model_reload'), { buttonStyle: ButtonStyleMode.TEXTUAL })
         .height(30).enabled(!this.loading && !this.saving).onClick((): void => { this.onLoad(true); })
-    }.width('100%').padding(6).borderRadius(7).backgroundColor($r('app.color.workspace_selection'))
+    }.width('100%').padding(6).borderRadius(8).backgroundColor($r('app.color.workspace_selection'))
   }
 
   @Builder
@@ -381,7 +382,7 @@ export struct DesktopModelPicker {
           Image($r('app.media.dsh_dock_check')).width(14).height(14).supportSvg2(true).accessibilityLevel('no')
         }
       }.width('100%')
-    }.key(this.pickerKey('effort-' + (id || 'default'))).width('100%').height(34).borderRadius(7).padding({ left: 8, right: 8 })
+    }.key(this.pickerKey('effort-' + (id || 'default'))).width('100%').height(34).borderRadius(8).padding({ left: 8, right: 8 })
       .accessibilitySelected((this.selection?.effort || this.selectedModel()?.defaultEffort || '') === id)
       .enabled(!this.saving && !this.busy).onClick((): void => { this.chooseEffort(id); })
   }
@@ -430,7 +431,7 @@ export struct DesktopModelPicker {
 
   build() {
     Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-      Row({ space: 5 }) {
+      Row({ space: 4 }) {
         if (this.compactTrigger()) {
           if (this.saving) { LoadingProgress().width(13).height(13) }
           else {
@@ -452,7 +453,7 @@ export struct DesktopModelPicker {
         }
       }
     }.key(this.pickerKey('trigger')).size(this.triggerSize())
-      .padding({ left: 7, right: 6 }).borderRadius(8).focusOnTouch(false)
+      .padding({ left: 8, right: 6 }).borderRadius(8).focusOnTouch(false)
       .accessibilityText(this.triggerAccessibilityText())
       .backgroundColor(this.opened ? $r('app.color.workspace_selection') : Color.Transparent)
       .enabled(!this.busy || this.opened).accessibilitySelected(this.opened)

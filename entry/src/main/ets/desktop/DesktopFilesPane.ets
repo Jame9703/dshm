@@ -1,3 +1,4 @@
+// 间距收敛到 4 的倍数：padding / margin / space 统一取 4/8/12/16/20/24
 import { common } from '@kit.AbilityKit';
 import { taskpool } from '@kit.ArkTS';
 import { pasteboard } from '@kit.BasicServicesKit';
@@ -1016,7 +1017,7 @@ export struct DesktopFilesPane {
 
   @Builder
   private EmptyHintPopup() {
-    Text(this.searchEmptyHint()).fontSize(12).padding(10).constraintSize({ maxWidth: 280 })
+    Text(this.searchEmptyHint()).fontSize(12).padding(8).constraintSize({ maxWidth: 280 })
       .fontColor($r('sys.color.font_primary'))
   }
 
@@ -1031,7 +1032,7 @@ export struct DesktopFilesPane {
       }.alignItems(HorizontalAlign.Start).width('100%').padding(8)
     } else if (this.navigatorView.found !== undefined) {
       Text($r('app.string.desktop_file_results_count', String(this.navigatorView.found.count))).key('desktopFileSearchCount')
-        .fontSize(12).fontColor($r('sys.color.font_secondary')).padding({ left: 10, top: 2, bottom: 3 })
+        .fontSize(12).fontColor($r('sys.color.font_secondary')).padding({ left: 8, top: 2, bottom: 3 })
       if (this.navigatorView.found.count === 0) {
         Row({ space: 6 }) {
           Text($r('app.string.desktop_file_results_empty')).key('desktopFileSearchEmpty')
@@ -1046,7 +1047,7 @@ export struct DesktopFilesPane {
                 enableArrow: false, systemMaterial: desktopMenuOptions(Placement.Bottom).systemMaterial,
                 onStateChange: (event): void => { if (!event.isVisible) { this.emptyHintOpen = false; } } })
           }
-        }.padding({ left: 10, top: 6 })
+        }.padding({ left: 8, top: 6 })
       }
     }
   }
@@ -1469,7 +1470,7 @@ export struct DesktopFilesPane {
     Text(this.previewPathHint).key('desktopFilePreviewPathTooltip').fontSize(12)
       .wordBreak(WordBreak.BREAK_ALL).constraintSize({ maxWidth: 360 })
       .maxLines(8).textOverflow({ overflow: TextOverflow.Ellipsis })
-      .fontColor($r('sys.color.font_primary')).padding({ left: 10, right: 10, top: 6, bottom: 6 })
+      .fontColor($r('sys.color.font_primary')).padding({ left: 8, right: 8, top: 6, bottom: 6 })
       .accessibilityLevel('no').hitTestBehavior(HitTestMode.None)
   }
 
@@ -1514,7 +1515,7 @@ export struct DesktopFilesPane {
 
   @Builder
   private FileLineDecoration(row: DesktopFileNavigatorRow) {
-    Row({ space: 5 }) {
+    Row({ space: 4 }) {
       if (row.directory) {
         Image(row.expanded ? $r('app.media.dsh_sidebar_folder_open') : $r('app.media.dsh_sidebar_workspace'))
           .width(16).height(16).supportSvg2(true).draggable(false).accessibilityLevel('no')
@@ -1542,7 +1543,7 @@ export struct DesktopFilesPane {
       if (row.loading) {
         LoadingProgress().width(14).height(14)
       }
-    }.width('100%').height(FILE_ROW_HEIGHT).padding({ left: 10 + Math.min(row.depth, 12) * 12, right: 8 })
+    }.width('100%').height(FILE_ROW_HEIGHT).padding({ left: 8 + Math.min(row.depth, 12) * 12, right: 8 })
       .hitTestBehavior(HitTestMode.BLOCK_DESCENDANTS).accessibilityLevel('no-hide-descendants')
   }
 
@@ -1633,7 +1634,7 @@ export struct DesktopFilesPane {
             })
         }
       }.width('100%')
-    }.width('100%').padding(14)
+    }.width('100%').padding(16)
   }
 
   @Builder
@@ -1644,7 +1645,7 @@ export struct DesktopFilesPane {
         if (desktopDelimitedFormat(this.selected?.name ?? '') || desktopWorkbookFormat(this.selected?.name ?? '')) {
           Text($r('app.string.desktop_table_loading')).fontSize(13).fontColor($r('sys.color.font_secondary'))
         }
-      }.margin(15)
+      }.margin(16)
     } else if (this.previewError) {
       if (this.previewTextFailure !== undefined) {
         Column({ space: 8 }) {
@@ -1685,7 +1686,7 @@ export struct DesktopFilesPane {
     } else if (desktopIsHtmlFile(this.selected?.name ?? '') && !this.sourceHtml) {
       if (this.htmlFile === undefined) {
         Text($r('app.string.desktop_html_preview_failed')).key('desktopHtmlPreviewProblem')
-          .fontSize(13).fontColor($r('sys.color.warning')).padding(14)
+          .fontSize(13).fontColor($r('sys.color.warning')).padding(16)
       } else if (this.shown) {
         Column() {
           ForEach([`${this.sessionId}:${this.fileRoot()}:${this.previewAssetVersion}:${this.interactiveHtml}`],
@@ -1713,7 +1714,7 @@ export struct DesktopFilesPane {
       if (this.fileOpen !== undefined) {
         DesktopDirectoryOpenButton({ target: this.previewFileOpenTarget(), scope: this.focusScope + '-empty', prominent: true })
       } else {
-        Button($r('app.string.desktop_file_preview_system'), { buttonStyle: ButtonStyleMode.TEXTUAL }).margin(10)
+        Button($r('app.string.desktop_file_preview_system'), { buttonStyle: ButtonStyleMode.TEXTUAL }).margin(8)
           .onClick((): void => {
             const row = this.selected;
             if (row !== undefined) { this.openSystem(row); }
@@ -1900,7 +1901,7 @@ export struct DesktopFilesPane {
         Button('×', { buttonStyle: ButtonStyleMode.TEXTUAL }).width(32).padding(0)
           .accessibilityText($r('app.string.desktop_files_close_panel')).onClick(this.onHide)
       }
-      .height(42).padding({ left: 9, right: 4 }).width('100%')
+      .height(42).padding({ left: 8, right: 4 }).width('100%')
       .border({ width: { bottom: 0.5 }, color: $r('app.color.workspace_border') })
       .onKeyEvent((event: KeyEvent): boolean => this.fileMenuKey(event, this.headerFileTarget()))
       if (this.selected !== undefined) {

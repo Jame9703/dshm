@@ -1,3 +1,4 @@
+// 间距收敛到 4 的倍数：padding / margin / space 统一取 4/8/12/16/20/24
 import { pasteboard } from '@kit.BasicServicesKit';
 import { LengthMetrics, window } from '@kit.ArkUI';
 import { inputMethod } from '@kit.IMEKit';
@@ -407,12 +408,12 @@ export struct DesktopTerminalPane {
   @Builder
   private ReplaceTerminalButton(compact: boolean) {
     Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.EMPHASIZED }) {
-      Row({ space: 5 }) {
+      Row({ space: 4 }) {
         Image($r('app.media.dsh_reference_menu_plus')).width(15).height(15).supportSvg2(true)
           .fillColor(Color.White).accessibilityLevel('no')
         Text($r('app.string.desktop_terminal_chrome_new')).fontSize(13).fontColor(Color.White)
       }.justifyContent(FlexAlign.Center)
-    }.key('desktopTerminalReplace').height(compact ? 28 : 36).padding({ left: 10, right: 10 })
+    }.key('desktopTerminalReplace').height(compact ? 28 : 36).padding({ left: 8, right: 8 })
       .accessibilityText($r('app.string.desktop_terminal_chrome_new'))
       .enabled(this.state?.canCreate === true)
       .onClick((): void => { this.client?.replace(); })
@@ -442,7 +443,7 @@ export struct DesktopTerminalPane {
           Text($r('app.string.desktop_terminal_view_readonly')).fontSize(13).fontColor($r('sys.color.font_primary'))
           Button($r('app.string.desktop_terminal_take_input'), { type: ButtonType.Normal,
             buttonStyle: ButtonStyleMode.TEXTUAL })
-            .key('desktopTerminalTakeInput').height(28).padding({ left: 10, right: 10 }).borderRadius(6)
+            .key('desktopTerminalTakeInput').height(28).padding({ left: 8, right: 8 }).borderRadius(6)
             .border({ width: 1, color: $r('app.color.workspace_border') })
             .onClick((): void => { this.client?.reconnect(); })
         }
@@ -450,11 +451,11 @@ export struct DesktopTerminalPane {
           Button(this.state.issue === 'attach' ? $r('app.string.desktop_terminal_reconnect') :
             $r('app.string.desktop_terminal_chrome_retry'), { type: ButtonType.Normal,
             buttonStyle: ButtonStyleMode.TEXTUAL })
-            .key('desktopTerminalRecoveryRetry').height(28).padding({ left: 10, right: 10 }).borderRadius(6)
+            .key('desktopTerminalRecoveryRetry').height(28).padding({ left: 8, right: 8 }).borderRadius(6)
             .border({ width: 1, color: $r('app.color.workspace_border') }).enabled(!this.state.busy)
             .onClick((): void => { this.retryTerminal(); })
         }
-      }.width('100%').padding({ left: 12, right: 12, top: 5, bottom: 5 })
+      }.width('100%').padding({ left: 12, right: 12, top: 4, bottom: 4 })
     }
   }
 
@@ -464,7 +465,7 @@ export struct DesktopTerminalPane {
       (this.state.error.length > 0 || this.state.processError)) {
       Text(this.state.error || $r('app.string.desktop_terminal_process_error', this.state.processError ?? ''))
         .key('desktopTerminalProblem').fontSize(13).fontColor($r('sys.color.font_primary'))
-        .width('100%').padding({ left: 12, right: 12, top: 10, bottom: 10 })
+        .width('100%').padding({ left: 12, right: 12, top: 8, bottom: 8 })
     }
   }
 
@@ -1861,7 +1862,7 @@ export struct DesktopTerminalPane {
             onCreate: (): void => { this.createTerminal(); }, onRetry: (): void => { this.retryTerminal(); },
             onShellCreate: (shellPath: string): void => { this.client?.create(shellPath); } })
         }
-        .layoutWeight(1).width('100%').padding(10).justifyContent(FlexAlign.Center)
+        .layoutWeight(1).width('100%').padding(8).justifyContent(FlexAlign.Center)
       }
     }
     .width('100%').height('100%').padding({ top: 8 }).backgroundColor($r('app.color.workspace_canvas'))

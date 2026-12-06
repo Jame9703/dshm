@@ -1,3 +1,4 @@
+// 间距收敛到 4 的倍数：padding / margin / space 统一取 4/8/12/16/20/24
 import { KeyCode } from '@kit.InputKit';
 import { getString } from 'connection';
 import { WORKSPACE_FILES_STAT_ENDPOINT } from 'dshcompat';
@@ -324,7 +325,7 @@ export struct DesktopArtifactsPane {
   private Changes(summary: DesktopChangeSummary) {
     Column({ space: 2 }) {
       Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
-        Row({ space: 7 }) {
+        Row({ space: 8 }) {
           SymbolGlyph($r('sys.symbol.doc_text')).fontSize(17).fontColor([$r('sys.color.font_secondary')])
           Text(summary.applied ? $r('app.string.desktop_artifacts_change_summary', summary.total) :
             summary.total === 1 ? $r('app.string.desktop_artifacts_edited_one', summary.files[0].display) :
@@ -337,13 +338,13 @@ export struct DesktopArtifactsPane {
           SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(10).fontColor([$r('sys.color.font_tertiary')])
         }.width('100%')
       }
-      .width('100%').padding({ left: 11, right: 11, top: 6, bottom: 6 }).borderRadius(8)
+      .width('100%').padding({ left: 12, right: 12, top: 6, bottom: 6 }).borderRadius(8)
       .accessibilityDescription($r('app.string.desktop_artifacts_open_review')).onClick((): void => { this.openReview(0); })
       if (summary.total > 1) {
         ForEach(this.expandedChanges ? summary.files : summary.files.slice(0, COLLAPSED_FILES),
           (file: DesktopChangedFile, index: number): void => {
             Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
-              Row({ space: 7 }) {
+              Row({ space: 8 }) {
                 Text(file.display).fontSize(13).fontColor($r('sys.color.font_primary')).maxLines(1)
                   .textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
                 if (file.binary || file.oversized) {
@@ -354,7 +355,7 @@ export struct DesktopArtifactsPane {
                 }
               }.width('100%')
             }
-            .width('100%').height(30).padding({ left: 12, right: 13 }).borderRadius(8)
+            .width('100%').height(30).padding({ left: 12, right: 12 }).borderRadius(8)
             .accessibilityDescription($r('app.string.desktop_artifacts_view_change', file.display))
             .onClick((): void => { this.openReview(index); })
           }, (file: DesktopChangedFile): string => file.path)
@@ -400,7 +401,7 @@ export struct DesktopArtifactsPane {
   private Delivered(file: DesktopDeliveredFile) {
     Row({ space: 3 }) {
       Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
-        Row({ space: 9 }) {
+        Row({ space: 8 }) {
           SymbolGlyph($r('sys.symbol.doc_text')).fontSize(20).fontColor([$r('sys.color.font_secondary')])
           Column({ space: 3 }) {
             Text(file.name).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).fontSize(14)
@@ -423,7 +424,7 @@ export struct DesktopArtifactsPane {
           }.layoutWeight(1).alignItems(HorizontalAlign.Start)
         }.width('100%')
       }
-      .key('desktopDeliveredFile-' + file.id).layoutWeight(1).borderRadius(8).padding(9)
+      .key('desktopDeliveredFile-' + file.id).layoutWeight(1).borderRadius(8).padding(8)
       .accessibilityDescription($r('app.string.desktop_artifacts_preview_path', file.path))
       .onMouse((event: MouseEvent): void => { this.deliveryMenuMouse(event, file); })
       .onKeyEvent((event: KeyEvent): boolean => this.deliveryMenuKey(event, file))

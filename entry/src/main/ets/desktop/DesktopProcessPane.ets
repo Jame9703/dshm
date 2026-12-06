@@ -1,3 +1,4 @@
+// 间距收敛到 4 的倍数：padding / margin / space 统一取 4/8/12/16/20/24
 import { DiffLineKind, presentTool, ToolKind, ToolState, toolStateLabel, toolSummaryOf } from 'appstate';
 import type { DiffLine } from 'appstate';
 import { getString, parseJson } from 'connection';
@@ -183,7 +184,7 @@ export struct DesktopProcessPane {
   @Builder
   private FileReview(row: DesktopToolStep) {
     ForEach(this.filePreviews(row), (preview: DesktopProcessDiffPreview): void => {
-      Column({ space: 5 }) {
+      Column({ space: 4 }) {
         Text(this.diffTitle(preview.stage)).key('desktopProcessDiffStatus-' + row.id).fontSize(12)
           .fontWeight(FontWeight.Medium).fontColor($r('sys.color.font_secondary'))
         ForEach(preview.files, (file: DesktopProcessDiffFile, index: number): void => {
@@ -290,20 +291,20 @@ export struct DesktopProcessPane {
   @Builder
   private Receipt(callId: string, receipt: DesktopTimelineReceipt) {
     Column({ space: 4 }) {
-      Row({ space: 7 }) {
+      Row({ space: 8 }) {
         Image($r('app.media.dsh_timeline_icon')).width(14).height(14).supportSvg2(true).accessibilityLevel('no')
         Text(receipt.title).fontSize(13).fontWeight(FontWeight.Medium).maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
         Text(this.progressChange(receipt.before, receipt.after)).fontSize(15).fontWeight(FontWeight.Medium)
-      }.width('100%').padding({ left: 7, right: 7, top: 6 })
-      Row({ space: 7 }) {
+      }.width('100%').padding({ left: 8, right: 8, top: 6 })
+      Row({ space: 8 }) {
         Text(receipt.branch).fontSize(11).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
           .layoutWeight(1).fontColor($r('sys.color.font_tertiary'))
         Text(this.receiptTime(receipt)).fontSize(11).fontColor($r('sys.color.font_tertiary'))
-      }.width('100%').padding({ left: 7, right: 7, bottom: 4 })
+      }.width('100%').padding({ left: 8, right: 8, bottom: 4 })
       ForEach(receipt.tasks, (task: DesktopTimelineReceiptTask): void => {
         Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
-          Row({ space: 7 }) {
+          Row({ space: 8 }) {
             this.ReceiptIcon(task.status)
             Column({ space: 2 }) {
               Text(task.title).fontSize(12).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -318,12 +319,12 @@ export struct DesktopProcessPane {
             Text(this.progressChange(task.before, task.after)).fontSize(12).fontColor($r('sys.color.font_secondary'))
           }.width('100%')
         }.key('desktopTimelineReceiptTask-' + callId + '-' + task.id).width('100%').height(task.note ? 40 : 29)
-        .padding({ left: 9, right: 9 }).borderRadius(8)
+        .padding({ left: 8, right: 8 }).borderRadius(8)
         .onClick((): void => { this.onTimelineReceipt(receipt.tree, task.id); })
       }, (task: DesktopTimelineReceiptTask): string => task.id)
       if (receipt.total > receipt.tasks.length) {
         Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
-          Row({ space: 5 }) {
+          Row({ space: 4 }) {
             Text($r('app.string.desktop_timeline_receipt_more', receipt.total - receipt.tasks.length)).fontSize(12)
             Image($r('app.media.dsh_browser_right_up_outline')).width(14).height(14).supportSvg2(true).accessibilityLevel('no')
           }
@@ -347,7 +348,7 @@ export struct DesktopProcessPane {
       } else {
         this.GenericStep(row)
       }
-    }.width('100%').padding({ left: 9 + Math.min(4, row.depth) * 13 })
+    }.width('100%').padding({ left: 8 + Math.min(4, row.depth) * 12 })
   }
 
   @Builder
@@ -475,7 +476,7 @@ export struct DesktopProcessPane {
                 .textOverflow({ overflow: TextOverflow.Ellipsis }).fontSize(12).fontColor($r('sys.color.font_tertiary'))
             } else { Blank() }
           }.width('100%')
-        }.key('desktopProcessGroup-' + (this.group?.id ?? '')).padding({ left: 5, right: 5 })
+        }.key('desktopProcessGroup-' + (this.group?.id ?? '')).padding({ left: 4, right: 4 })
           .width('100%').height(33).borderRadius(8).onClick(this.onToggle)
       }
       if (this.expanded || !this.grouped) {

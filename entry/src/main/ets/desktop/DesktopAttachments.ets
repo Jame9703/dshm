@@ -1,3 +1,4 @@
+// 间距收敛到 4 的倍数：padding / margin / space 统一取 4/8/12/16/20/24
 import { util } from '@kit.ArkTS';
 import { image } from '@kit.ImageKit';
 import { formatBytes } from 'appstate';
@@ -355,13 +356,13 @@ export struct DesktopAttachmentFile {
   @Prop bytes: number = 0;
 
   build() {
-    Row({ space: 5 }) {
+    Row({ space: 4 }) {
       Image(desktopFileTypeIcon(this.filename)).width(16).height(16).supportSvg2(true)
         .draggable(false).accessibilityLevel('no')
       Text(this.filename).fontSize(12).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         .constraintSize({ maxWidth: 138 })
       Text(formatBytes(this.bytes)).fontSize(11).fontColor($r('sys.color.font_tertiary'))
-    }.padding(5).borderRadius(8).border({ width: 1, color: $r('app.color.workspace_border') })
+    }.padding(4).borderRadius(8).border({ width: 1, color: $r('app.color.workspace_border') })
   }
 }
 

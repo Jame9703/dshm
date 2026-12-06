@@ -1,3 +1,4 @@
+// 间距收敛到 4 的倍数：padding / margin / space 统一取 4/8/12/16/20/24
 import { KeyCode } from '@kit.InputKit';
 import { DesktopGoal, DesktopGoalAction, DesktopGoalRef } from './DesktopGoal';
 
@@ -114,7 +115,7 @@ export struct DesktopGoalBar {
         Row({ space: 8 }) {
           TextArea({ text: this.draft, placeholder: $r('app.string.desktop_goal_content') }).key('desktopGoalDraft')
             .accessibilityText($r('app.string.desktop_goal_content')).layoutWeight(1).fontSize(13).lineHeight(20)
-            .constraintSize({ minHeight: 36, maxHeight: 116 }).padding({ left: 4, right: 4, top: 7, bottom: 5 })
+            .constraintSize({ minHeight: 36, maxHeight: 116 }).padding({ left: 4, right: 4, top: 8, bottom: 4 })
             .backgroundColor(Color.Transparent).enabled(!this.busy).defaultFocus(true)
             .enterKeyType(EnterKeyType.NEW_LINE)
             .onChange((value: string, preview?: PreviewText): void => { this.goalDraftChanged(value, preview); })
@@ -147,7 +148,7 @@ export struct DesktopGoalBar {
       }
     }
     .width('100%').constraintSize({ maxWidth: this.contentMaxWidth }).alignItems(HorizontalAlign.Start)
-    .padding({ left: 12, right: 5, top: 3, bottom: 3 }).borderRadius(12)
+    .padding({ left: 12, right: 4, top: 3, bottom: 3 }).borderRadius(12)
     .backgroundColor($r('app.color.workspace_panel')).border({ width: 1, color: $r('app.color.workspace_border') })
   }
 }

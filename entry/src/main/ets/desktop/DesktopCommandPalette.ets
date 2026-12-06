@@ -1,3 +1,4 @@
+// 间距收敛到 4 的倍数：padding / margin / space 统一取 4/8/12/16/20/24
 import type { DesktopReferenceCrumb } from './DesktopReferences';
 
 export interface DesktopPaletteRow {
@@ -50,11 +51,11 @@ export struct DesktopCommandPalette {
     Column() {
       if (index === 0 || this.rows[index - 1].section !== row.section) {
         Text(this.sectionText(row.section)).height(24).fontSize(11).width('100%')
-          .fontColor($r('sys.color.font_secondary')).padding({ left: 5 })
+          .fontColor($r('sys.color.font_secondary')).padding({ left: 4 })
       }
       Row({ space: 2 }) {
         Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
-          Row({ space: 7 }) {
+          Row({ space: 8 }) {
             Image(row.icon).width(14).height(14).supportSvg2(true).accessibilityLevel('no')
             Text(row.title).fontSize(13).fontColor($r('sys.color.font_primary')).maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
@@ -64,7 +65,7 @@ export struct DesktopCommandPalette {
             }
           }.width('100%')
         }.key('desktopPaletteChoice-' + index).layoutWeight(1).height(34)
-          .padding({ left: 7, right: 7 }).borderRadius(8).focusOnTouch(false)
+          .padding({ left: 8, right: 8 }).borderRadius(8).focusOnTouch(false)
           .onClick((): void => { this.onPick(row.id); })
         if (row.drill === true) {
           Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
@@ -86,7 +87,7 @@ export struct DesktopCommandPalette {
         Text(this.riskPreset === 'auto' ? $r('app.string.desktop_permission_auto_risk') :
           $r('app.string.desktop_permission_full_risk')).fontSize(13)
           .fontColor($r('sys.color.font_secondary')).width('100%')
-        Row({ space: 5 }) {
+        Row({ space: 4 }) {
           Checkbox().key('desktopPermissionRiskAck').select(this.agreed).onChange(this.onAgree)
           Text($r('app.string.desktop_permission_risk_ack')).fontSize(13)
         }.width('100%')
@@ -123,7 +124,7 @@ export struct DesktopCommandPalette {
             .width(20).height(20).margin(4)
         }
         if (this.error || this.skillError) {
-          Row({ space: 5 }) {
+          Row({ space: 4 }) {
             Text(this.error || $r('app.string.desktop_skills_failed'))
               .key(this.viewMode === 'permission' ? 'desktopPermissionCatalogError' : 'desktopSlashLoadError')
               .fontSize(12).fontColor($r('sys.color.warning')).layoutWeight(1)
@@ -155,10 +156,10 @@ export struct DesktopCommandPalette {
                 Column({ space: 2 }) {
                   if (row.section && (index === 0 || this.rows[index - 1].section !== row.section)) {
                     Text(this.sectionText(row.section))
-                      .fontSize(11).width('100%').fontColor($r('sys.color.font_secondary')).padding(5)
+                      .fontSize(11).width('100%').fontColor($r('sys.color.font_secondary')).padding(4)
                   }
                   Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
-                    Row({ space: 7 }) {
+                    Row({ space: 8 }) {
                       if (row.section !== 'skill') {
                         SymbolGlyph(this.viewMode === 'commands' ? $r('sys.symbol.chevron_right') : $r('sys.symbol.circle'))
                           .fontSize(11).fontColor([$r('sys.color.font_secondary')])
@@ -182,7 +183,7 @@ export struct DesktopCommandPalette {
                       }
                     }.width('100%')
                   }.key('desktopSlashOption-' + row.id).width('100%').height(row.detail || row.userOnly ? 41 : 34)
-                  .padding({ left: 7, right: 7 }).borderRadius(8)
+                  .padding({ left: 8, right: 8 }).borderRadius(8)
                   .backgroundColor(this.highlight === index ? $r('app.color.workspace_selection') : Color.Transparent)
                   .onClick((): void => { this.onPick(row.id); })
                 }.width('100%')
@@ -191,6 +192,6 @@ export struct DesktopCommandPalette {
           }.width('100%').constraintSize({ maxHeight: 244 }).scrollBar(BarState.Auto)
         }
       }
-    }.alignItems(HorizontalAlign.Start).width(316).padding(9)
+    }.alignItems(HorizontalAlign.Start).width(316).padding(8)
   }
 }
