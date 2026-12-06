@@ -3752,44 +3752,48 @@ export struct DesktopConversationPane {
   private Message(item: TrajectoryItem, attachments: DesktopMediaAttachment[], referenceLabels: string[],
     showReasoning: boolean, previewReasoning: boolean, userCopyText: string, interrupted: boolean,
     fileMentions?: DesktopReplyFileVocabulary, assistantBlocks?: DesktopSettledAssistantBlock[], pendingInbox: boolean = false) {
-    // WebUI：assistant 块间距 16px（AssistantMarkdown.module.css:21 的 --dsh-assistant-block-gap），
-    // 用户行的气泡 → 操作行、附件 → 气泡是 8px（MessageItem.module.css:13 的 .userStack gap）。
-    Column({ space: item.speaker === Speaker.USER ? 8 : 16 }) {
+    // WebUI：assistant 块间距 16px（AssistantMarkdown.module.css:21 的 --dsh-assistant-block-gap）；
+    // 用户行外层 .userRow 的 gap 是 6px（MessageItem.module.css:7）。
+    Column({ space: item.speaker === Speaker.USER ? 6 : 16 }) {
       if (item.speaker === Speaker.USER) {
-        if (attachments.length > 0) {
-          Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.End }) {
-            ForEach(attachments, (row: DesktopMediaAttachment, index: number): void => {
-              Row() {
-                if (row.image) {
-                  DesktopAttachmentThumbnail({ attachment: row, sessionId: this.sessionId, host: this.host,
-                    maxEdge: 150, nodeKey: 'desktopHistoryImage-' + item.id + '-' + index, onOpen: this.onOpenImage,
-                    retainsDragOwner: (id: string): boolean => this.sessionId === id && this.snapshot?.sessionId === id })
-                } else {
-                  DesktopMessageFileCard({ filename: row.name, bytes: row.bytes,
-                    nodeKey: 'desktopMessageFile-' + item.id + '-' + index })
-                }
-              }.margin({ left: 6, top: 4 })
-            }, (row: DesktopMediaAttachment, index: number): string => row.id + ':' + index)
-          }.width('100%').constraintSize({ maxWidth: '82%' })
+        // .userStack gap：附件 / 气泡 / 引用摘要之间保持 8px（MessageItem.module.css:14）。
+        Column({ space: 8 }) {
+          if (attachments.length > 0) {
+            Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.End }) {
+              ForEach(attachments, (row: DesktopMediaAttachment, index: number): void => {
+                Row() {
+                  if (row.image) {
+                    DesktopAttachmentThumbnail({ attachment: row, sessionId: this.sessionId, host: this.host,
+                      maxEdge: 150, nodeKey: 'desktopHistoryImage-' + item.id + '-' + index, onOpen: this.onOpenImage,
+                      retainsDragOwner: (id: string): boolean => this.sessionId === id && this.snapshot?.sessionId === id })
+                  } else {
+                    DesktopMessageFileCard({ filename: row.name, bytes: row.bytes,
+                      nodeKey: 'desktopMessageFile-' + item.id + '-' + index })
+                  }
+                }.margin({ left: 6, top: 4 })
+              }, (row: DesktopMediaAttachment, index: number): string => row.id + ':' + index)
+            }.width('100%').constraintSize({ maxWidth: '82%' })
+          }
+          if (item.body.includes('@') || referenceLabels.length > 0 || desktopSecretRanges(item.body).length > 0 ||
+            desktopMessageQuotes(item.body).length > 0 ||
+            (this.snapshot?.subagent === undefined && desktopMayHaveSkillReference(item.body))) {
+            DesktopReferenceMessage({ text: item.body, referenceLabels: referenceLabels,
+              skills: this.snapshot?.skills, skillLookupEnabled: !pendingInbox && this.snapshot?.subagent === undefined,
+              onSkillsNeeded: (): void => { this.requestSkillCatalog(); },
+              bodySize: this.typography.textSize, bodyFamily: this.typography.textFamily,
+              codeFamily: this.typography.codeFamily,
+              sessionId: this.sessionId, host: pendingInbox ? undefined : this.host,
+              nodeKey: (item.body.includes('@') || referenceLabels.length > 0 ?
+                'desktopInlineReferences-' : 'desktopUserMessage-') + item.id,
+              quoteOwner: this.snapshot?.sessionId ?? '',
+              canQuote: (owner: string): boolean => !pendingInbox && this.canInsertTranscriptQuote(owner),
+              onQuote: (owner: string, excerpt: string): boolean => !pendingInbox && this.insertTranscriptQuote(owner, excerpt),
+              canAddReference: !pendingInbox && this.acceptsAttachments(), onFile: this.onArtifactFile, onAction: this.onReferenceFileAction })
+          } else if (item.body) {
+            this.PlainUserMessage(item, pendingInbox ? '' : this.snapshot?.sessionId ?? '', new TextController())
+          }
         }
-        if (item.body.includes('@') || referenceLabels.length > 0 || desktopSecretRanges(item.body).length > 0 ||
-          desktopMessageQuotes(item.body).length > 0 ||
-          (this.snapshot?.subagent === undefined && desktopMayHaveSkillReference(item.body))) {
-          DesktopReferenceMessage({ text: item.body, referenceLabels: referenceLabels,
-            skills: this.snapshot?.skills, skillLookupEnabled: !pendingInbox && this.snapshot?.subagent === undefined,
-            onSkillsNeeded: (): void => { this.requestSkillCatalog(); },
-            bodySize: this.typography.textSize, bodyFamily: this.typography.textFamily,
-            codeFamily: this.typography.codeFamily,
-            sessionId: this.sessionId, host: pendingInbox ? undefined : this.host,
-            nodeKey: (item.body.includes('@') || referenceLabels.length > 0 ?
-              'desktopInlineReferences-' : 'desktopUserMessage-') + item.id,
-            quoteOwner: this.snapshot?.sessionId ?? '',
-            canQuote: (owner: string): boolean => !pendingInbox && this.canInsertTranscriptQuote(owner),
-            onQuote: (owner: string, excerpt: string): boolean => !pendingInbox && this.insertTranscriptQuote(owner, excerpt),
-            canAddReference: !pendingInbox && this.acceptsAttachments(), onFile: this.onArtifactFile, onAction: this.onReferenceFileAction })
-        } else if (item.body) {
-          this.PlainUserMessage(item, pendingInbox ? '' : this.snapshot?.sessionId ?? '', new TextController())
-        }
+        .width('100%').alignItems(HorizontalAlign.End)
         DesktopUserMessageActions({ messageId: item.id, timestamp: item.at, text: userCopyText,
           bodySize: this.typography.textSize, locale: this.sessionLocale,
           revealOnHover: this.hoverPointer && this.messageReveal.latestInputId !== item.id,

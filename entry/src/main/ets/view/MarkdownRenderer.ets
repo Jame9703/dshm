@@ -512,11 +512,12 @@ export struct MarkdownRenderer {
 
   build() {
     // 兄弟块间距 16：对齐 WebUI 段落 margin 16px 0（MarkdownText.module.css:46）。
-    Column({ space: Sp.L }) {
+    // 间距改成 Blocks 里的逐块上边距，连续列表项才能单独降到 6（MarkdownText.module.css:118）。
+    Column() {
       if (this.crossBlockSelection) {
         SelectionContainer(this.selectionOptions()) {
-          // 同一内容栈的选中分支，块间距同为 16。
-          Column({ space: Sp.L }) {
+          // 同一内容栈的选中分支，块间距由 Blocks 的逐块上边距统一给出。
+          Column() {
             this.Blocks()
           }.width('100%').alignItems(HorizontalAlign.Start)
         }
@@ -536,8 +537,20 @@ export struct MarkdownRenderer {
   @Builder
   private Blocks() {
     ForEach(this.blocks, (block: MdBlock, index: number): void => {
-      this.blockView(block, String(index), false)
+      Column() {
+        this.blockView(block, String(index), false)
+      }.width('100%').alignItems(HorizontalAlign.Start)
+        .margin({ top: this.blockGap(this.blocks, index) })
     }, (block: MdBlock, index: number): string => this.blockKey(block, index))
+  }
+
+  private blockGap(blocks: MdBlock[], index: number): number {
+    if (index <= 0) { return 0; }
+    // 连续列表项之间 6px（MarkdownText.module.css:118）；其余块仍是 16px（:46）。
+    if (blocks[index - 1].kind === MdBlockKind.LIST_ITEM && blocks[index].kind === MdBlockKind.LIST_ITEM) {
+      return 6;
+    }
+    return Sp.L;
   }
 
   private blockPath(containerPath: string, index: number): string {
@@ -2607,6 +2620,31 @@ export struct MarkdownRenderer {
       .editMenuOptions(this.quoteMenu(block, this.quoteOwner, index))
   }
 
+  /**
+   * 列表项内的子块：间距不能靠 Column 的 space 一刀切——WebUI 只给列表项之间 6px，
+   * 嵌套列表距父项内容 4px，其余子块仍是 8px，所以改成逐子块的上边距。
+   */
+  @Builder
+  private listItemBlocks(blocks: MdBlock[], containerPath: string, inQuote: boolean) {
+    ForEach(blocks, (child: MdBlock, row: number): void => {
+      Column() {
+        this.blockView(child, this.blockPath(containerPath, row), inQuote)
+      }.width('100%').alignItems(HorizontalAlign.Start)
+        .margin({ top: this.listItemGap(blocks, row) })
+    }, (child: MdBlock, row: number): string => this.blockKey(child, row))
+  }
+
+  private listItemGap(blocks: MdBlock[], row: number): number {
+    if (row <= 0) { return 0; }
+    if (blocks[row].kind === MdBlockKind.LIST_ITEM) {
+      // 连续列表项之间 6px（MarkdownText.module.css:118）。
+      if (blocks[row - 1].kind === MdBlockKind.LIST_ITEM) { return 6; }
+      // 父项内容与嵌套列表之间 4px（MarkdownText.module.css:122）。
+      return 4;
+    }
+    return Sp.S;
+  }
+
   /** 列表项：标记 + 内容（标记固定宽度，多行内容左对齐成一列） */
   @Builder
   listRow(b: MdBlock, index: string, inQuote: boolean) {
@@ -2618,8 +2656,8 @@ export struct MarkdownRenderer {
         .textAlign(TextAlign.End)
         .width(Sp.XL)
         .copyOption(CopyOptions.None)
-      Column({ space: Sp.S }) {
-        if (b.children !== undefined) { this.contentBlocks(b.children, index, inQuote) }
+      Column() {
+        if (b.children !== undefined) { this.listItemBlocks(b.children, index, inQuote) }
         else { this.inlineOrMedia(b, FontWeight.Normal, index) }
       }
       .layoutWeight(1)
