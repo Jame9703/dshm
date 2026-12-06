@@ -212,6 +212,8 @@ const TAG: string = 'DshDesktopWorkspace';
 const DOCK_HANDLE_WIDTH: number = 7;
 // WebUI 收起后的图标轨道是 56px：24px 图标列 + 两侧 16px 内边距（ui-layout 的 columns.ts SIDEBAR_COLLAPSED）。
 const SIDEBAR_COLLAPSED_WIDTH: number = 56;
+// 窗口窄于 1024px 时侧栏自动收起（ui-layout 的 columns.ts SIDEBAR_AUTO_COLLAPSE）。
+const SIDEBAR_AUTO_COLLAPSE_WIDTH: number = 1024;
 // 右侧坞最窄 300px、最多占窗口 70%：ui-layout 的 columns.ts 里 RIGHTBAR_MIN / RIGHTBAR_MAX_RATIO。
 const DOCK_MIN_WIDTH: number = 300;
 const DOCK_MAX_WIDTH_RATIO: number = 0.7;
@@ -515,6 +517,9 @@ struct DesktopWorkspace {
   private manualOrders: Map<string, string[]> = new Map<string, string[]>();
   private sidebarExpansionLoaded: boolean = false;
   @State private sidebarCollapsed: boolean = false;
+  /** 当前是否因为窗口太窄而被自动收起；窗口变宽时按用户上次的手动选择恢复。 */
+  @State private sidebarAutoCollapsed: boolean = false;
+  private sidebarManualCollapsed: boolean = false;
   @State private sidebarWidth: number = 280;
   @State private defaultDockWidth: number = 340;
   @State private rightDock: DesktopDockLayout = emptyDesktopDock();
@@ -4891,6 +4896,8 @@ struct DesktopWorkspace {
    */
   private toggleSidebar(): void {
     const next: boolean = !this.sidebarCollapsed;
+    this.sidebarManualCollapsed = next;
+    this.sidebarAutoCollapsed = false;
     try {
       this.getUIContext().animateTo({ duration: 300, curve: curves.cubicBezierCurve(0.4, 0, 0.2, 1) },
         (): void => { this.sidebarCollapsed = next; });
@@ -10812,6 +10819,11 @@ struct DesktopWorkspace {
         this.resizeSettingsSurface();
         this.openFirstTimelineTree();
         this.sidebarWidth = Math.max(160, Math.min(280, Number(area.width) * 0.48));
+        const narrow: boolean = Number(area.width) > 0 && Number(area.width) < SIDEBAR_AUTO_COLLAPSE_WIDTH;
+        if (narrow !== this.sidebarAutoCollapsed) {
+          this.sidebarAutoCollapsed = narrow;
+          this.sidebarCollapsed = narrow ? true : this.sidebarManualCollapsed;
+        }
         // 初始宽 0.45 ×（窗口 − 侧栏），对齐 columns.ts 的 RIGHTBAR_DEFAULT_RATIO；上限交给 clampDockWidth 的可用宽度。
         this.defaultDockWidth = Math.max(DOCK_MIN_WIDTH, (Number(area.width) - this.sidebarWidth) * 0.45);
       })
