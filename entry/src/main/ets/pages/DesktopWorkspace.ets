@@ -210,6 +210,8 @@ import lazy { AboutPanel } from '../view/AboutPanel';
 const DOMAIN: number = 0xD000;
 const TAG: string = 'DshDesktopWorkspace';
 const DOCK_HANDLE_WIDTH: number = 7;
+// WebUI 收起后的图标轨道是 56px：24px 图标列 + 两侧 16px 内边距（ui-layout 的 columns.ts SIDEBAR_COLLAPSED）。
+const SIDEBAR_COLLAPSED_WIDTH: number = 56;
 const DOCK_MIN_WIDTH: number = 220;
 const DOCK_SPLIT_MIN_WIDTH: number = 540;
 const DOCK_TAB_TITLE_HEIGHT: number = 28;
@@ -6448,7 +6450,7 @@ struct DesktopWorkspace {
   }
 
   private dockAvailableWidth(): number {
-    return this.workbenchWidth - (this.sidebarCollapsed ? 52 : this.sidebarWidth) - 275 - DOCK_HANDLE_WIDTH;
+    return this.workbenchWidth - (this.sidebarCollapsed ? SIDEBAR_COLLAPSED_WIDTH : this.sidebarWidth) - 275 - DOCK_HANDLE_WIDTH;
   }
 
   /** 右侧坞是否该出现在会话区右侧。panes 可能为空（布局刚重建），此时不能直接取 panes[0]。 */
@@ -9041,7 +9043,7 @@ struct DesktopWorkspace {
           }, (notice: DesktopAccountNotice): string => notice.id)
         }.width(Math.min(280, this.sidebarWidth - 20)).margin({ left: 10, bottom: this.accountLauncherSignedIn ? 58 : 48 })
       }
-    }.width(this.sidebarCollapsed ? 52 : this.sidebarWidth).height('100%')
+    }.width(this.sidebarCollapsed ? SIDEBAR_COLLAPSED_WIDTH : this.sidebarWidth).height('100%')
   }
 
   @Builder
