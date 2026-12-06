@@ -77,7 +77,8 @@ export enum ActivationAction {
 
 export interface ActivationDecision {
   action: ActivationAction;
-  reason: string;
+  /** 用户可见的原因（资源化：跟随系统语言；可直接由 Text 渲染，也可由视图取值） */
+  reason: ResourceStr;
   next: CoreState;
 }
 
@@ -93,13 +94,13 @@ export interface ActivationDecision {
  */
 export function decideActivation(state: CoreState, candidate: string, health: string, note: string): ActivationDecision {
   if (candidate.length === 0) {
-    return { action: ActivationAction.REFUSE, reason: '候选版本号为空', next: state };
+    return { action: ActivationAction.REFUSE, reason: $r('app.string.host_core_candidate_empty'), next: state };
   }
   if (health !== CoreHealth.PASS) {
-    return { action: ActivationAction.REFUSE, reason: `健康检查未通过（${health}）：${note}`, next: state };
+    return { action: ActivationAction.REFUSE, reason: $r('app.string.host_core_health_failed', health, note), next: state };
   }
   if (state.current === candidate) {
-    return { action: ActivationAction.ACTIVATE, reason: '候选已是当前版本（幂等）', next: state };
+    return { action: ActivationAction.ACTIVATE, reason: $r('app.string.host_core_candidate_current'), next: state };
   }
   const history: string[] = [candidate];
   for (const v of state.history) {
@@ -112,7 +113,7 @@ export function decideActivation(state: CoreState, candidate: string, health: st
     previous: state.current.length > 0 ? state.current : state.previous,
     history: history,
   };
-  return { action: ActivationAction.ACTIVATE, reason: '健康检查通过，切为当前版本', next: next };
+  return { action: ActivationAction.ACTIVATE, reason: $r('app.string.host_core_health_pass_activate'), next: next };
 }
 
 /**
@@ -124,20 +125,20 @@ export function decideActivation(state: CoreState, candidate: string, health: st
 export function decideRollback(state: CoreState, installed: string[]): ActivationDecision {
   const prev: string = state.previous;
   if (prev.length === 0) {
-    return { action: ActivationAction.REFUSE, reason: '没有可回滚的上一版本', next: state };
+    return { action: ActivationAction.REFUSE, reason: $r('app.string.host_core_no_previous'), next: state };
   }
   if (prev === state.current) {
-    return { action: ActivationAction.REFUSE, reason: '上一版本与当前版本相同', next: state };
+    return { action: ActivationAction.REFUSE, reason: $r('app.string.host_core_previous_same'), next: state };
   }
   if (!installed.includes(prev)) {
-    return { action: ActivationAction.REFUSE, reason: `上一版本目录已不存在：${prev}`, next: state };
+    return { action: ActivationAction.REFUSE, reason: $r('app.string.host_core_previous_missing', prev), next: state };
   }
   const next: CoreState = {
     current: prev,
     previous: state.current,
     history: state.history,
   };
-  return { action: ActivationAction.ROLLBACK, reason: `当前版本启动失败，回滚到 ${prev}`, next: next };
+  return { action: ActivationAction.ROLLBACK, reason: $r('app.string.host_core_rollback_reason', prev), next: next };
 }
 
 /**

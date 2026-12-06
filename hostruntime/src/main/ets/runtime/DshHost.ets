@@ -95,8 +95,12 @@ export interface HostPluginReport {
 /** 状态快照。全部字段都是"事实或空值"，没有默认假值。 */
 export interface HostStatus {
   state: HostState;
-  /** 一句话原因/结论（用于核心页标题下方） */
-  note: string;
+  /**
+   * 一句话原因/结论（用于核心页标题下方）。
+   * **已放宽为 `ResourceStr`**：这句话显示在核心页上，必须跟随系统语言；
+   * `Text()` 可直接渲染，string 上下文由调用点按 `typeof === 'string'` 收窄。
+   */
+  note: ResourceStr;
   installed: string[];
   currentVersion: string;
   previousVersion: string;
@@ -115,8 +119,14 @@ export function hostStateIsTransient(state: HostState): boolean {
 
 export interface HostStartResult {
   ok: boolean;
-  note: string;
+  /** 结果说明（资源化：核心页直接显示这句话，跟随系统语言） */
+  note: ResourceStr;
   handle: HostHandle | null;
+}
+
+/** 资源化文案的"有话说"判据：字符串看长度，资源引用一律视为有内容（与 CorePane.hasText 同款）。 */
+function hasText(value: ResourceStr): boolean {
+  return typeof value === 'string' ? value.length > 0 : true;
 }
 
 export class DshHost {
@@ -127,7 +137,7 @@ export class DshHost {
   private readonly port: RuntimePort;
   private handle: HostHandle | null = null;
   private transient: HostState | null = null;
-  private lastFailureNote: string = '';
+  private lastFailureNote: ResourceStr = '';
 
   constructor(filesDir: string, port: RuntimePort, profile?: string, portOverride?: number) {
     this.store = new CoreStore(filesDir);
@@ -164,29 +174,29 @@ export class DshHost {
     const installed: string[] = this.store.listInstalled();
 
     let phase: HostState;
-    let note: string;
+    let note: ResourceStr;
 
     if (this.transient !== null) {
       phase = this.transient;
-      note = this.lastFailureNote.length > 0 ? this.lastFailureNote : '正在进行中';
+      note = hasText(this.lastFailureNote) ? this.lastFailureNote : $r('app.string.host_core_phase_in_progress');
     } else if (!probe.available) {
       phase = HostState.UNWIRED;
-      note = probe.note.length > 0 ? probe.note : `运行时载体（${this.port.label()}）尚未接线`;
+      note = probe.note.length > 0 ? probe.note : $r('app.string.host_core_runtime_unwired', this.port.label());
     } else if (installed.length === 0) {
       phase = HostState.EMPTY;
-      note = '运行时已就绪，但还没有安装任何核心版本';
+      note = $r('app.string.host_core_runtime_empty');
     } else if (this.handle !== null || this.port.isRunning()) {
       // 【为什么必须带上 `port.isRunning()`】`handle` 是**本实例**的记忆，而 Host 是
       // 进程级事实：页面每次刷新都会 new 一个 DshHost，用 handle 判断就会在
       // "端口已经在监听"的情况下报"未启动"（端侧实测症状：端口通了，页面说没有启动核心）。
       phase = HostState.READY;
-      note = '核心已在运行';
-    } else if (this.lastFailureNote.length > 0) {
+      note = $r('app.string.host_core_core_running');
+    } else if (hasText(this.lastFailureNote)) {
       phase = HostState.FAILED;
       note = this.lastFailureNote;
     } else {
       phase = HostState.IDLE;
-      note = '核心已安装但未启动';
+      note = $r('app.string.host_core_core_installed_not_started');
     }
 
     return {
@@ -397,14 +407,14 @@ export class DshHost {
       return {
         ok: true,
         note: this.handle === null
-          ? '核心已在运行（启动链接尚未落盘，稍后可从 host-ready.json 取回）'
-          : '核心已在运行',
+          ? $r('app.string.host_core_running_without_link')
+          : $r('app.string.host_core_core_running'),
         handle: this.handle,
       };
     }
     const probe: RuntimeProbe = await this.port.probe();
     if (!probe.available) {
-      const note: string = probe.note.length > 0 ? probe.note : '运行时载体尚未接线，无法启动核心';
+      const note: ResourceStr = probe.note.length > 0 ? probe.note : $r('app.string.host_core_start_unwired');
       this.lastFailureNote = note;
       return { ok: false, note: note, handle: null };
     }
@@ -415,7 +425,7 @@ export class DshHost {
     }
     const installed: string[] = this.store.listInstalled();
     if (installed.length === 0) {
-      const note: string = '还没有安装任何核心版本，无法启动';
+      const note: ResourceStr = $r('app.string.host_core_start_no_core');
       this.lastFailureNote = note;
       return { ok: false, note: note, handle: null };
     }
@@ -440,10 +450,10 @@ export class DshHost {
         this.store.coreDir(target), this.store.homeDir(), this.profile, this.portOverride);
       this.handle = handle;
       this.transient = null;
-      return { ok: true, note: `核心 ${target} 已启动`, handle: handle };
+      return { ok: true, note: $r('app.string.host_core_started', target), handle: handle };
     } catch (e) {
       const err = e as Error;
-      const note: string = `启动失败：${err.message}`;
+      const note: ResourceStr = $r('app.string.host_core_start_failed', err.message);
       this.handle = null;
       this.transient = null;
       this.lastFailureNote = note;
@@ -466,7 +476,12 @@ export class DshHost {
   async switchTo(version: string): Promise<OpResult> {
     const installed: string[] = this.store.listInstalled();
     if (!installed.includes(version)) {
-      return { ok: false, message: `版本 ${version} 不在已安装列表里（${installed.length > 0 ? installed.join('、') : '空'}）` };
+      return {
+        ok: false,
+        message: installed.length > 0
+          ? $r('app.string.host_core_version_not_installed', version, installed.join('、'))
+          : $r('app.string.host_core_version_not_installed_empty', version)
+      };
     }
     /*
      * 【E151：端侧切换改为"安排激活 + 重启应用生效"】
@@ -483,23 +498,24 @@ export class DshHost {
     if (this.port.isRunning()) {
       const before: string = this.store.readState().current;
       if (before === version) {
-        return { ok: true, message: `当前已是 ${version}，无需切换。` };
+        return { ok: true, message: $r('app.string.host_core_already_current', version) };
       }
       const decision: ActivationDecision = this.store.activate(version, CoreHealth.PASS,
         '端侧：同进程二次启动 Node 会崩，改为重启应用生效（E151）');
       if (decision.action === ActivationAction.REFUSE) {
-        return { ok: false, message: `拒绝激活 ${version}：${decision.reason}` };
+        // 拒绝原因本身就是一句完整的话（资源化文案），单独返回即自洽
+        return { ok: false, message: decision.reason };
       }
       return {
         ok: true,
-        message: `已安排切换到 ${version}（当前 ${before}）：请完全退出应用后重新打开，新版本即生效。`
+        message: $r('app.string.host_core_switch_scheduled', version, before)
       };
     }
 const wasRunning: boolean = this.handle !== null || this.port.isRunning();
 if (wasRunning) {
 const stopped: OpResult = await this.stop('DshHost.switchCore：切换前停当前核心');
 if (!stopped.ok) {
-return { ok: false, message: `切换前必须停下当前核心，但停止失败：${stopped.message}` };
+return { ok: false, message: stopped.message };
       }
       /*
        * 【必须确认它真的退了（E99）】原生层只允许一个 Node 实例；若上一个实例还在退出过程中，
@@ -509,8 +525,7 @@ return { ok: false, message: `切换前必须停下当前核心，但停止失�
       if (this.port.isRunning()) {
         return {
           ok: false,
-          message: '上一个核心实例还在退出（原生层同一进程只允许一个 Node 实例），'
-            + '请稍等几秒后重试切换。'
+          message: $r('app.string.host_core_switch_wait_exit')
         };
       }
     }
@@ -531,26 +546,26 @@ return { ok: false, message: `切换前必须停下当前核心，但停止失�
         this.store.activate(version, CoreHealth.PASS, '端侧已实起一次并确认端口应答');
       if (decision.action !== ActivationAction.REFUSE) {
         this.lastFailureNote = '';
-        return { ok: true, message: `已切换到 ${version} 并已在运行（${decision.reason}）` };
+        return { ok: true, message: $r('app.string.host_core_switch_done', version) };
       }
 // 极少见：起得来但激活被拒（例如状态写盘失败）。此时**必须**把候选停下，
 // 否则会出现"在跑的不是 current"这种自相矛盾的状态。
 await this.stop('DshHost.switchCore：激活被拒后收掉候选');
-      return { ok: false, message: `拒绝激活 ${version}：${decision.reason}` };
+      return { ok: false, message: decision.reason };
     }
 
-    this.lastFailureNote = `候选 ${version} 启动失败：${failure}`;
+    this.lastFailureNote = $r('app.string.host_core_candidate_start_failed', version, failure);
     if (wasRunning && currentBefore.length > 0 && installed.includes(currentBefore)) {
       try {
         this.handle = await this.port.start(this.store.coreDir(currentBefore), this.store.homeDir(), DshHost.PROFILE);
-        return { ok: false, message: `切换失败（${failure}）；已把 ${currentBefore} 起回来，当前仍是 ${currentBefore}` };
+        return { ok: false, message: $r('app.string.host_core_switch_failed_restored', failure, currentBefore, currentBefore) };
       } catch (e) {
         this.handle = null;
-        return { ok: false, message: `切换失败（${failure}），且旧版本 ${currentBefore} 也起不来：${(e as Error).message}` };
+        return { ok: false, message: $r('app.string.host_core_switch_failed_unrecoverable', failure, currentBefore, (e as Error).message) };
       }
     }
     this.handle = null;
-    return { ok: false, message: `切换失败：${failure}（未激活新版本，也没有可自动恢复的运行中版本）` };
+    return { ok: false, message: $r('app.string.host_core_switch_failed', failure) };
   }
 
   /**
@@ -570,27 +585,27 @@ await this.stop('DshHost.switchCore：激活被拒后收掉候选');
     if (this.port.isRunning()) {
       const pendingDecision: ActivationDecision = this.store.rollback();
       if (pendingDecision.action === ActivationAction.REFUSE) {
-        return { ok: false, message: `未回滚：${pendingDecision.reason}` };
+        return { ok: false, message: pendingDecision.reason };
       }
       return {
         ok: true,
-        message: `已安排回滚到 ${pendingDecision.next.current}（退回的版本：${pendingDecision.next.previous}）：`
-          + '请完全退出应用后重新打开，新版本即生效。'
+        message: $r('app.string.host_core_rollback_scheduled',
+          pendingDecision.next.current, pendingDecision.next.previous)
       };
     }
 const wasRunning: boolean = this.handle !== null || this.port.isRunning();
 if (wasRunning) {
 const stopped: OpResult = await this.stop('DshHost.rollbackTo：回滚前停当前核心');
 if (!stopped.ok) {
-return { ok: false, message: `回滚前停止当前核心失败：${stopped.message}` };
+return { ok: false, message: stopped.message };
       }
       if (this.port.isRunning()) {
-        return { ok: false, message: '上一个核心实例还在退出，请稍等几秒后重试回滚。' };
+        return { ok: false, message: $r('app.string.host_core_rollback_wait_exit') };
       }
     }
     const decision: ActivationDecision = this.store.rollback();
     if (decision.action === ActivationAction.REFUSE) {
-      return { ok: false, message: `未回滚：${decision.reason}` };
+      return { ok: false, message: decision.reason };
     }
     const target: string = decision.next.current;
     this.transient = HostState.STARTING;
@@ -598,11 +613,11 @@ return { ok: false, message: `回滚前停止当前核心失败：${stopped.mess
       this.handle = await this.port.start(this.store.coreDir(target), this.store.homeDir(), DshHost.PROFILE);
       this.transient = null;
       this.lastFailureNote = '';
-      return { ok: true, message: `已回滚到 ${target} 并已在运行（退回的版本：${decision.next.previous}）` };
+      return { ok: true, message: $r('app.string.host_core_rollback_done', target, decision.next.previous) };
     } catch (e) {
       this.transient = null;
       this.handle = null;
-      this.lastFailureNote = `回滚后启动 ${target} 失败：${(e as Error).message}`;
+      this.lastFailureNote = $r('app.string.host_core_rollback_start_failed', target, (e as Error).message);
       return { ok: false, message: this.lastFailureNote };
     }
   }
@@ -779,7 +794,7 @@ fs.writeSync(f.fd, `${Date.now()} ${reason}\n`);
       this.handle = null;
       this.transient = null;
       this.lastFailureNote = '';
-      return { ok: true, message: '核心已停止' };
+      return { ok: true, message: $r('app.string.host_core_stopped') };
     } catch (e) {
       const err = e as Error;
       if (wrote) {
@@ -792,7 +807,7 @@ fs.writeSync(f.fd, `${Date.now()} ${reason}\n`);
           hilog.warn(DOMAIN, TAG, '清理停止请求失败，请留意下次启动行为');
         }
       }
-      this.lastFailureNote = `停止失败：${err.message}`;
+      this.lastFailureNote = $r('app.string.host_core_stop_failed', err.message);
       return { ok: false, message: this.lastFailureNote };
     }
   }

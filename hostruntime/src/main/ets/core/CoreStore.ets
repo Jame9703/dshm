@@ -36,7 +36,12 @@ const ON_DEVICE_PROFILE: string = 'ondevice';
 
 export interface OpResult {
   ok: boolean;
-  message: string;
+  /**
+   * 结果说明。**已放宽为 `ResourceStr`**：核心状态/切换结果这句话要跟随系统语言，
+   * 由调用方按语言取值（`Text` 可直接渲染；string 上下文用 `typeof === 'string'` 收窄）。
+   * 内部错误文本仍以 `string` 赋值（`string ⊂ ResourceStr`）。
+   */
+  message: ResourceStr;
 }
 
 function ok(message: string): OpResult {
@@ -495,7 +500,9 @@ export class CoreStore {
     const state: CoreState = this.readState();
     const decision: ActivationDecision = decideActivation(state, candidate, health, note);
     if (decision.action === ActivationAction.REFUSE) {
-      hilog.warn(DOMAIN, TAG, '拒绝激活 %{public}s：%{public}s', candidate, decision.reason);
+      // reason 已资源化：日志里能拿到字符串就打原文，拿不到就标注"资源化"（文案在界面上）
+      hilog.warn(DOMAIN, TAG, '拒绝激活 %{public}s：%{public}s', candidate,
+        typeof decision.reason === 'string' ? decision.reason : '资源化原因（见界面）');
       return decision;
     }
     if (decision.next.current === state.current && decision.next.previous === state.previous) {
@@ -503,7 +510,8 @@ export class CoreStore {
     }
     const w: OpResult = this.writeState(decision.next);
     if (!w.ok) {
-      return { action: ActivationAction.REFUSE, reason: `状态写入失败，保持原版本：${w.message}`, next: state };
+      const why: string = typeof w.message === 'string' ? w.message : '';
+      return { action: ActivationAction.REFUSE, reason: $r('app.string.host_core_state_write_failed', why), next: state };
     }
     return decision;
   }
@@ -517,7 +525,8 @@ export class CoreStore {
     }
     const w: OpResult = this.writeState(decision.next);
     if (!w.ok) {
-      return { action: ActivationAction.REFUSE, reason: `状态写入失败，保持原版本：${w.message}`, next: state };
+      const why: string = typeof w.message === 'string' ? w.message : '';
+      return { action: ActivationAction.REFUSE, reason: $r('app.string.host_core_state_write_failed', why), next: state };
     }
     return decision;
   }

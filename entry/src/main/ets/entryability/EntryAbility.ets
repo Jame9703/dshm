@@ -1211,12 +1211,13 @@ const dataDir: string = resolveHostDataDir(ctx.filesDir, !isHandheldForm());
         if (this.exiting || this.startupOwnerDestroyed || desktopStartupExternalHostRequested) { return; }
       }
       hilog.warn(DOMAIN, TAG, 'DSHM-AUTO 启动 Host：ok=%{public}s url=%{public}s note=%{public}s',
-        s.ok ? 'true' : 'false', s.handle === null ? '' : s.handle.url, s.note);
+        s.ok ? 'true' : 'false', s.handle === null ? '' : s.handle.url, this.hostNoteText(s.note));
       if (s.ok && s.handle !== null) {
         AppStorage.setOrCreate<string>(KEY_HOST_BOOT_ERROR, '');
         this.adoptLocalHost(s.handle.url, dataDir);
       } else {
-        const message: string = s.note.length > 0 ? s.note : '核心启动失败：未返回可用 Host';
+        const note: string = this.hostNoteText(s.note);
+        const message: string = note.length > 0 ? note : '核心启动失败：未返回可用 Host';
         AppStorage.setOrCreate<string>(KEY_HOST_BOOT_ERROR, message);
         hilog.error(DOMAIN, TAG, 'DSHM-AUTO 失败已发布到页面：%{public}s', message);
       }
@@ -1254,25 +1255,25 @@ const dataDir: string = resolveHostDataDir(ctx.filesDir, !isHandheldForm());
         if (s.ok && s.handle !== null) {
           if (round > 1) {
             hilog.warn(DOMAIN, TAG, 'DSHM-AUTO 第 %{public}d 轮重试后拿到可用 Host（%{public}s）',
-              round, s.note);
+              round, this.hostNoteText(s.note));
           }
           return Promise.resolve(s);
         }
         const alive: boolean = runtime.isRunning();
         if (!alive) {
           hilog.error(DOMAIN, TAG, 'DSHM-AUTO 第 %{public}d 轮失败且宿主线程已退出，不再重试：%{public}s',
-            round, s.note);
+            round, this.hostNoteText(s.note));
           return Promise.resolve(s);
         }
         if (Date.now() >= deadline) {
           hilog.error(DOMAIN, TAG,
             'DSHM-AUTO 第 %{public}d 轮仍未就绪，恢复窗口 %{public}d ms 已用尽：%{public}s',
-            round, HOST_BOOT_RECOVERY_MS, s.note);
+            round, HOST_BOOT_RECOVERY_MS, this.hostNoteText(s.note));
           return Promise.resolve(s);
         }
         hilog.warn(DOMAIN, TAG,
           'DSHM-AUTO 第 %{public}d 轮未就绪，但宿主仍在运行 ⇒ 等 %{public}d ms 后重试：%{public}s',
-          round, HOST_BOOT_RETRY_INTERVAL_MS, s.note);
+          round, HOST_BOOT_RETRY_INTERVAL_MS, this.hostNoteText(s.note));
         return new Promise<void>((resolve: () => void) => {
           setTimeout(() => {
             resolve();
@@ -1281,6 +1282,24 @@ const dataDir: string = resolveHostDataDir(ctx.filesDir, !isHandheldForm());
       });
     };
     return attempt(1);
+  }
+
+  /**
+   * 把 hostruntime 的 `ResourceStr` 取成当前语言文本。
+   *
+   * 【为什么需要它】`HostStartResult.note` 已放宽为 `ResourceStr`（跟随系统语言），
+   * 而 `AppStorage<string>` 与 hilog 只收 string —— 这里经资源管理器取值（带 `%s` 的
+   * Resource 也一并携带参数），取不到返回空串，**不抛**（文案取不到不该影响启动流程）。
+   */
+  private hostNoteText(value: ResourceStr): string {
+    if (typeof value === 'string') {
+      return value;
+    }
+    try {
+      return this.context.resourceManager.getStringSync(value);
+    } catch (e) {
+      return '';
+    }
   }
 
   /**
@@ -2945,9 +2964,11 @@ const dataDir: string = resolveHostDataDir(ctx.filesDir, !isHandheldForm());
     }
 return host.stop('EntryAbility.stopHostThenExit：应用退出流程').then((res: OpResult) => {
       if (res.ok) {
-        hilog.info(DOMAIN, TAG, '核心已停止：%{public}s', res.message);
+        hilog.info(DOMAIN, TAG, '核心已停止：%{public}s',
+          typeof res.message === 'string' ? res.message : '资源化文案（见界面）');
       } else {
-        hilog.warn(DOMAIN, TAG, '停止核心失败（仍继续退出）：%{public}s', res.message);
+        hilog.warn(DOMAIN, TAG, '停止核心失败（仍继续退出）：%{public}s',
+          typeof res.message === 'string' ? res.message : '资源化文案（见界面）');
       }
     }).catch((err: BusinessError) => {
       hilog.warn(DOMAIN, TAG, '停止核心异常（仍继续退出）：%{public}s', err.message);
