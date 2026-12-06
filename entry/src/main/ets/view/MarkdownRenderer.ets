@@ -284,6 +284,7 @@ export struct MarkdownRenderer {
    */
   @Prop @Watch('onFormulaAppearanceChanged') muted: boolean = false;
   @Prop @Watch('refreshPreviewLinkLayout') typography: DesktopTypography | undefined = undefined;
+  @Prop codeFamily: string = 'monospace';
   @Prop @Watch('resetPreviewLinkFocus') previewLinkFocusScope: string = '';
   @Prop @Watch('onQuoteOwnerChanged') quoteOwner: string = '';
   @Prop quoteSourceKey: string = '';
@@ -510,10 +511,12 @@ export struct MarkdownRenderer {
   }
 
   build() {
-    Column({ space: Sp.S }) {
+    // 兄弟块间距 16：对齐 WebUI 段落 margin 16px 0（MarkdownText.module.css:46）。
+    Column({ space: Sp.L }) {
       if (this.crossBlockSelection) {
         SelectionContainer(this.selectionOptions()) {
-          Column({ space: Sp.S }) {
+          // 同一内容栈的选中分支，块间距同为 16。
+          Column({ space: Sp.L }) {
             this.Blocks()
           }.width('100%').alignItems(HorizontalAlign.Start)
         }
@@ -806,7 +809,7 @@ export struct MarkdownRenderer {
     } else {
       Text(block.text, this.blockTextOptions(index))
         .key('desktopMarkdownMathSource-' + index).fontSize(size).width('100%')
-        .fontFamily(this.typography?.codeFamily ?? 'monospace').copyOption(CopyOptions.LocalDevice)
+        .fontFamily(this.typography?.codeFamily ?? this.codeFamily).copyOption(CopyOptions.LocalDevice)
         .editMenuOptions(this.textQuoteMenu((): string => block.text, this.quoteOwner, index))
         .onVisibleAreaChange([0.01], (visible: boolean): void => {
           if (visible) { this.loadMath(block.math ?? '', true, size); }
@@ -1861,7 +1864,7 @@ export struct MarkdownRenderer {
       .fontWeight(span.bold ? STRONG_WEIGHT : weight)
       .fontStyle(span.italic ? FontStyle.Italic : FontStyle.Normal)
       .fontColor(SemanticColor.BRAND)
-      .fontFamily(this.typography?.codeFamily ?? 'monospace')
+      .fontFamily(this.typography?.codeFamily ?? this.codeFamily)
       .decoration({ type: span.strike ? TextDecorationType.LineThrough : TextDecorationType.Underline,
         color: SemanticColor.BRAND })
       .accessibilityText($r('app.string.desktop_reply_file_mention_open', path))
@@ -2023,7 +2026,7 @@ export struct MarkdownRenderer {
           (href.length > 0 ? TextDecorationType.Underline : TextDecorationType.None),
         color: href.length > 0 ? SemanticColor.BRAND : this.bodyColor()
       })
-      .fontFamily(span.code ? this.typography?.codeFamily ?? 'monospace' : this.typography?.textFamily ?? '')
+      .fontFamily(span.code ? this.typography?.codeFamily ?? this.codeFamily : this.typography?.textFamily ?? '')
       .onClick((): void => { if (href.length > 0) { this.openLink(href); } })
   }
 
@@ -2289,8 +2292,9 @@ export struct MarkdownRenderer {
       }
     }
     .key('desktopMarkdownCodeBlock-' + index).width('100%').alignItems(HorizontalAlign.Start)
-    .padding({ top: Sp.S, bottom: Sp.S, left: desktopMarkdownDiffFence(b.lang) ? 0 : Sp.S,
-      right: desktopMarkdownDiffFence(b.lang) ? 0 : Sp.S })
+    // 内距 16：对齐 WebUI 代码块 pre padding 16px（CodeBlock.module.css:80）；diff 围栏保持 8/16 与左右 0。
+    .padding({ top: desktopMarkdownDiffFence(b.lang) ? Sp.S : Sp.L, bottom: Sp.L,
+      left: desktopMarkdownDiffFence(b.lang) ? 0 : Sp.L, right: desktopMarkdownDiffFence(b.lang) ? 0 : Sp.L })
     .borderRadius(Radius.S)
     .backgroundColor(SemanticColor.BG_SECONDARY)
     .borderWidth(Border.HAIRLINE)
@@ -2575,7 +2579,7 @@ export struct MarkdownRenderer {
         }, (row: DesktopMarkdownDiffRow, position: number): string => `${position}:${row.kind}:${row.raw}`)
         if (this.streaming && !block.closed) { Span(' ▌') }
       }.key('desktopMarkdownDiffBody-' + index).fontSize(this.typography?.codeSize ?? Fs.SECONDARY)
-        .fontFamily(this.typography?.codeFamily ?? 'monospace').fontColor(this.bodyColor())
+        .fontFamily(this.typography?.codeFamily ?? this.codeFamily).fontColor(this.bodyColor())
         .width(wrapped ? '100%' : undefined).padding({ left: 16, right: 16 })
         .textAlign(TextAlign.Start).copyOption(CopyOptions.LocalDevice).editMenuOptions(this.quoteMenu(block, this.quoteOwner, index))
         .onAreaChange((_old: Area, _next: Area): void => { this.measureDiff(block, index, wrapped); })
@@ -2597,7 +2601,7 @@ export struct MarkdownRenderer {
       }, (token: DesktopMarkdownCodeToken, position: number): string =>
         `${position}:${token.light}:${token.dark}:${token.fontStyle}:${token.text}`)
     }.fontSize(this.typography?.codeSize ?? Fs.SECONDARY)
-      .fontFamily(this.typography?.codeFamily ?? 'monospace')
+      .fontFamily(this.typography?.codeFamily ?? this.codeFamily)
       .fontColor(this.bodyColor()).width(wrapped ? '100%' : undefined)
       .textAlign(TextAlign.Start).copyOption(CopyOptions.LocalDevice)
       .editMenuOptions(this.quoteMenu(block, this.quoteOwner, index))

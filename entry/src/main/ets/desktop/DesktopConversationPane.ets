@@ -3876,8 +3876,10 @@ export struct DesktopConversationPane {
         (): boolean => this.canInsertTranscriptQuote(owner),
         (excerpt: string): boolean => this.insertTranscriptQuote(owner, excerpt),
         (): void => { clearDesktopTranscriptTextSelection(controller); }))
-      .padding({ left: 14, right: 14, top: 10, bottom: 10 })
-      .constraintSize({ maxWidth: this.userBubbleMaxWidth() }).borderRadius(16)
+      // 气泡左右内距 16：对齐 WebUI padding 10px 16px（UserMessageBubble.module.css:5）。
+      .padding({ left: 16, right: 16, top: 10, bottom: 10 })
+      // 气泡圆角 20：对齐 WebUI --dsw-radius-xl（UserMessageBubble.module.css:4）。
+      .constraintSize({ maxWidth: this.userBubbleMaxWidth() }).borderRadius(20)
       .backgroundColor($r('app.color.workspace_panel'))
   }
 
