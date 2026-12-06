@@ -790,6 +790,13 @@ export struct DesktopSchedulePane {
           .accessibilityText($r('app.string.desktop_schedule_task_options'))
           .bindMenu(this.DetailMore(row), desktopMenuOptions(Placement.BottomRight))
       }
+      // WebUI 的关闭也是这一组里的 28×28 图标按钮（aria「关闭详情」），此前是占满 44 高的 13 号文字按钮
+      // （TaskDetail.tsx:355-357、CSS:671-677）。
+      Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+        Image($r('app.media.dsh_dock_close')).width(16).height(16).supportSvg2(true).accessibilityLevel('no')
+      }.key('desktopScheduleCloseDetail').width(28).height(28).padding(0).focusOnTouch(false)
+        .accessibilityText($r('app.string.desktop_schedule_close'))
+        .enabled(!this.busy).onClick((): void => { this.closeDetail(); })
     }.margin({ right: -8 })
   }
 
@@ -1128,12 +1135,6 @@ export struct DesktopSchedulePane {
         }.alignItems(VerticalAlign.Bottom)
         Blank()
         this.DetailActions(this.detailRow())
-        // WebUI 的关闭是 28×28 图标按钮（aria「关闭详情」），此前是占满 44 高的 13 号文字按钮（CSS:671-677）。
-        Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-          Image($r('app.media.dsh_dock_close')).width(16).height(16).supportSvg2(true).accessibilityLevel('no')
-        }.key('desktopScheduleCloseDetail').width(28).height(28).padding(0).focusOnTouch(false)
-          .accessibilityText($r('app.string.desktop_schedule_close'))
-          .enabled(!this.busy).onClick((): void => { this.closeDetail(); })
       }.width('100%').height(44).padding({ left: 24, right: 24 })
         .borderWidth({ bottom: 0.5 }).borderColor($r('app.color.workspace_border'))
       Scroll() {
@@ -1198,7 +1199,8 @@ export struct DesktopSchedulePane {
         Text(this.status).key('desktopScheduleStatus').fontSize(13).fontColor($r('sys.color.font_secondary')).width('100%')
       }
       Row({ space: 14 }) {
-        if (!this.hasDetail() || this.paneWidth >= 840) { this.List() }
+        // WebUI 到 760 才收起列表、只留详情（CSS:1408-1416），此前是 840。
+        if (!this.splitPane()) { this.List() }
         if (this.hasDetail()) { this.Detail() }
       }.width('100%').layoutWeight(1).alignItems(VerticalAlign.Top)
     }.padding({ left: this.pageInset(), right: this.pageInset(), top: 28, bottom: 48 })
