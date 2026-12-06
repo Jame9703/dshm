@@ -486,15 +486,16 @@ export struct SettingsModels {
               }
             }.key('desktopModelProviderInlineEditor-' + provider).width('100%')
           }
-        }.width('100%').padding({ left: 16, right: 16, top: 12, bottom: 12 }).borderRadius(16)
+        }.width('100%').padding({ left: 14, right: 14, top: 12, bottom: 12 }).borderRadius(20)
           .backgroundColor($r('sys.color.background_secondary'))
+          .border({ width: 0.5, color: $r('app.color.workspace_border') })
       }
     }.key('desktopModelProviderRow-' + provider).width('100%')
   }
 
   @Builder
   private NativeProviderCards() {
-    Column({ space: 8 }) {
+    Column({ space: 12 }) {
       ForEach(Array.from(this.providerRows.keys()), (provider: string) => {
         this.NativeProviderRow(provider)
       }, (provider: string): string => provider)
