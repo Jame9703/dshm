@@ -1,3 +1,4 @@
+import { accessibility } from '@kit.AccessibilityKit';
 import { curves } from '@kit.ArkUI';
 import { desktopMenuOptions } from './DesktopMenuOptions';
 
@@ -25,12 +26,34 @@ export struct DesktopPlanModeChip {
     this.problem = '';
     this.errorHovered = false;
     let failure = '';
+    let threw = false;
     try { failure = await this.onExit(owner); }
-    catch (error) { failure = error instanceof Error ? error.message : 'plan exit failed'; }
+    catch (error) {
+      threw = true;
+      failure = error instanceof Error ? error.message : '';
+    }
     if (this.mounted && this.sessionId === owner) {
       this.leaving = false;
       this.problem = failure;
+      if (threw || failure.length > 0) { this.announceFailure(failure); }
     }
+  }
+
+  /**
+   * 失败要能被读屏感知（WebUI `PlanModeControl` 把失败放进 `role="status"`）。
+   * 有 Host 原文时报原文，没有时报本地化短句；两者都只播一次，不逐帧重复。
+   */
+  private announceFailure(failure: string): void {
+    const bundle: string | undefined = this.getUIContext().getHostContext()?.applicationInfo.name;
+    if (bundle === undefined) { return; }
+    const event: accessibility.EventInfo =
+      new accessibility.EventInfo('announceForAccessibilityNotInterrupt', bundle, 'common');
+    if (failure.length === 0) {
+      event.textResourceAnnouncedForAccessibility = $r('app.string.desktop_plan_mode_failure');
+    } else {
+      event.textAnnouncedForAccessibility = failure;
+    }
+    accessibility.sendAccessibilityEvent(event).catch((): void => {});
   }
 
   /** Hover paint eases over 100ms so the chip highlight does not jump on pointer entry. */
@@ -40,8 +63,9 @@ export struct DesktopPlanModeChip {
 
   @Builder
   private ErrorTip() {
-    Text(this.problem).fontSize(12).fontColor($r('sys.color.font_primary')).constraintSize({ maxWidth: 320 })
-      .padding({ left: 8, right: 8, top: 5, bottom: 5 }).accessibilityLevel('no').hitTestBehavior(HitTestMode.None)
+    Text(this.problem.length > 0 ? this.problem : $r('app.string.desktop_plan_mode_failure'))
+      .fontSize(12).fontColor($r('sys.color.font_primary')).constraintSize({ maxWidth: 320 })
+      .padding({ left: 8, right: 8, top: 5, bottom: 5 }).hitTestBehavior(HitTestMode.None)
   }
 
   build() {
@@ -69,7 +93,8 @@ export struct DesktopPlanModeChip {
       if (this.problem) {
         Text($r('app.string.desktop_plan_mode_failure')).key('desktopComposerPlanExitError')
           // WebUI 的 .error 是 12/18（PlanModeControl.module.css），原生此前只设了字号。
-          .fontSize(12).lineHeight(18).fontColor($r('app.color.workspace_status_error')).accessibilityDescription(this.problem)
+          .fontSize(12).lineHeight(18).fontColor($r('app.color.workspace_status_error'))
+          .accessibilityDescription(this.problem)
           .onHover((hovered: boolean): void => { this.errorHovered = hovered; })
           .bindPopup(this.active && this.errorHovered, { builder: this.ErrorTip(), placement: Placement.Top,
             enableArrow: false, focusable: false, mask: false, systemMaterial: desktopMenuOptions(Placement.Top).systemMaterial,

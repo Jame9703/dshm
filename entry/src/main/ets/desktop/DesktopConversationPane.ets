@@ -346,6 +346,8 @@ export struct DesktopConversationPane {
   @State private hoverPointer: boolean = false;
   @State private hoveredRow: string = '';
   @State private touchedActionRow: string = '';
+  @State private planCardHover: string = '';
+  @State private draftAttachmentHover: string = '';
   private revealedRows?: DesktopTranscriptRow[];
   private revealedEchoes?: DesktopSubmissionEcho[];
   private revealedSteering?: DesktopSubmissionEcho[];
@@ -2910,8 +2912,19 @@ export struct DesktopConversationPane {
             this.expandedTeamCommands.filter((id: string): boolean => id !== row.id) : this.expandedTeamCommands.concat([row.id]);
         })
       if (this.expandedTeamCommands.includes(row.id)) {
-        Text(row.text).fontSize(13).lineHeight(20).width('100%').copyOption(CopyOptions.LocalDevice)
-          .fontColor(row.outcome === 'error' ? $r('sys.color.warning') : $r('sys.color.font_secondary'))
+        // 展开体是代码块面：padding 12·16、r16、0.5 l1 边、markdown-code-block 底、11/16 等宽字、
+        // 最高 260 内部滚动（TeamCommandRow.module.css:32-44）。
+        Scroll() {
+          Text(row.text).fontSize(this.typography.codeSize).lineHeight(this.typography.codeSize + 5)
+            .fontFamily(this.typography.codeFamily)
+            .wordBreak(WordBreak.BREAK_WORD).width('100%').copyOption(CopyOptions.LocalDevice)
+            .fontColor(row.outcome === 'error' ? $r('sys.color.warning') : $r('sys.color.font_primary'))
+        }.width('100%').constraintSize({ maxHeight: 260 }).align(Alignment.TopStart)
+        .scrollable(ScrollDirection.Vertical).scrollBar(BarState.Auto)
+        .padding({ left: 16, right: 16, top: 12, bottom: 12 })
+        .margin({ left: 4, top: 4, bottom: 4 })
+        .borderRadius(16).border({ width: 0.5, color: $r('app.color.desktop_hairline_l1') })
+        .backgroundColor($r('app.color.markdown_code_block_fill'))
       }
     }.width('100%').constraintSize({ maxWidth: this.transcriptContentWidth() }).alignItems(HorizontalAlign.Start)
   }
@@ -3041,20 +3054,41 @@ export struct DesktopConversationPane {
 
   @Builder
   private PlanCard(plan: DesktopPlanDocument) {
+    // 计划卡：60 高、padding 8·10、gap 10、r16、0.5 l1 边、card-fill 底，hover 换 card-fill-hover
+    // （PlanPreview.module.css:2-25）。
     Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-      Row({ space: 9 }) {
-        SymbolGlyph($r('sys.symbol.doc_text')).fontSize(20).fontColor([$r('sys.color.font_secondary')])
-        Column({ space: 3 }) {
-          Text(plan.title).fontSize(14).fontColor($r('sys.color.font_primary')).maxLines(1)
+      Row({ space: 10 }) {
+        Stack({ alignContent: Alignment.Center }) {
+          SymbolGlyph($r('sys.symbol.doc_text')).fontSize(20).fontColor([$r('sys.color.font_secondary')])
+        }.width(40).height(40).borderRadius(10)
+        .border({ width: 0.5, color: $r('app.color.desktop_hairline_l1') })
+        .backgroundColor($r('app.color.desktop_card_tile_fill'))
+        Column({ space: 2 }) {
+          Text(plan.title).fontSize(13).lineHeight(20).fontWeight(FontWeight.Medium)
+            .fontColor($r('sys.color.font_primary')).maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
-          Text(this.conversationCopy.planDocument).fontSize(12).fontColor($r('sys.color.font_secondary'))
+          Text(this.conversationCopy.planDocument).fontSize(10).lineHeight(16)
+            .fontColor($r('sys.color.font_tertiary')).maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
         }
         .layoutWeight(1).alignItems(HorizontalAlign.Start)
-        Text(this.conversationCopy.open).fontSize(13).fontColor($r('sys.color.brand'))
+        // 「打开」是 28 高的胶囊：12/18、padding 4·8、r8、0.5 l3 边、floating-fill 底。
+        Text(this.conversationCopy.open).fontSize(12).lineHeight(18).height(28).maxLines(1)
+          .fontColor($r('sys.color.font_primary')).padding({ left: 8, right: 8, top: 4, bottom: 4 })
+          .borderRadius(8).border({ width: 0.5, color: $r('app.color.desktop_hairline_l3') })
+          .backgroundColor($r('app.color.desktop_workspace_landing_fill'))
       }.width('100%')
     }
-    .width('100%').constraintSize({ maxWidth: this.transcriptContentWidth() }).padding(12).borderRadius(12)
-    .backgroundColor($r('app.color.workspace_panel')).onClick((): void => { this.onPlanPreview(plan); })
+    .width('100%').height(60).constraintSize({ maxWidth: this.transcriptContentWidth() })
+    .padding({ left: 10, right: 10, top: 8, bottom: 8 }).borderRadius(16)
+    .border({ width: 0.5, color: $r('app.color.desktop_hairline_l1') })
+    .backgroundColor(this.planCardHover === plan.callId ?
+      $r('app.color.desktop_card_fill_hover') : $r('app.color.desktop_card_fill'))
+    .onHover((active: boolean): void => {
+      if (active) { this.planCardHover = plan.callId; }
+      else if (this.planCardHover === plan.callId) { this.planCardHover = ''; }
+    })
+    .onClick((): void => { this.onPlanPreview(plan); })
   }
 
   private teamAvailable(): boolean {
@@ -3879,8 +3913,12 @@ export struct DesktopConversationPane {
               ForEach(attachments, (row: DesktopMediaAttachment, index: number): void => {
                 Row() {
                   if (row.image) {
+                    // 用户消息图片走消息相册：单图 240（clamp .25–4）、多图 64 瓦片（UserContent.tsx:26-31、
+                    // MessageImage.tsx:36-48、MessageImage.module.css:18-44），与助手图片一致。
                     DesktopAttachmentThumbnail({ attachment: row, sessionId: this.sessionId, host: this.host,
-                      maxEdge: 150, nodeKey: 'desktopHistoryImage-' + item.id + '-' + index, onOpen: this.onOpenImage,
+                      maxEdge: this.userImageCount(attachments) > 1 ? 64 : 240,
+                      messageGallery: this.userImageCount(attachments) > 1 ? 'tile' : 'single',
+                      nodeKey: 'desktopHistoryImage-' + item.id + '-' + index, onOpen: this.onOpenImage,
                       retainsDragOwner: (id: string): boolean => this.sessionId === id && this.snapshot?.sessionId === id })
                   } else {
                     DesktopMessageFileCard({ filename: row.name, bytes: row.bytes,
@@ -3936,8 +3974,11 @@ export struct DesktopConversationPane {
           if (item.body) { this.AssistantText(item, item.body, item.id, fileMentions) }
         }
         if (interrupted) {
+          // 中断标记是安静的小标签：11/18、左右 6、r8、interactive-bg-hover 底（AssistantMarkdown.module.css:76-84）。
           Text($r('app.string.desktop_transcript_process_stopped')).key('desktopInterruptedReply-' + item.id)
-            .fontSize(this.typography.textSize - 1).fontColor($r('sys.color.font_tertiary'))
+            .fontSize(11).lineHeight(18).fontColor($r('sys.color.font_tertiary'))
+            .padding({ left: 6, right: 6 }).borderRadius(8)
+            .backgroundColor($r('app.color.desktop_hover_fill'))
         }
       }
     }
@@ -3988,6 +4029,11 @@ export struct DesktopConversationPane {
     const scaled = Math.round(width * 0.702);
     const percent = Math.round(width * 0.82);
     return scaled > percent ? percent : scaled;
+  }
+
+  /** 用户消息里的图片张数决定相册形态：1 张走 single（240 上限），多张走 tile（64 瓦片）。 */
+  private userImageCount(attachments: DesktopMediaAttachment[]): number {
+    return attachments.filter((row: DesktopMediaAttachment): boolean => row.image).length;
   }
 
   @Builder
@@ -4258,21 +4304,38 @@ export struct DesktopConversationPane {
     Column({ space: 12 }) {
       if (this.attachments.length > 0) {
         Scroll() {
-          Row({ space: 8 }) {
+          // 输入卡附件条：间距 10、缩略 64 方图、删除钮 18 圆叠在右上 4·4（AttachmentRail.module.css:6-9,25-83）。
+          // 删除钮在桌面上随条目 hover 出现，触屏（无 hover 指针）常显。
+          Row({ space: 10 }) {
             ForEach(this.attachments, (item: DesktopDraftAttachment, index: number) => {
-              Row({ space: 3 }) {
-                if (item.picture !== undefined) {
+              if (item.picture !== undefined) {
+                Stack({ alignContent: Alignment.TopEnd }) {
                   DesktopAttachmentThumbnail({ attachment: item.picture, sessionId: this.sessionId, host: this.host,
-                    maxEdge: 68, nodeKey: 'desktopDraftImage-' + item.receiptId, onOpen: this.onOpenImage })
-                } else {
+                    maxEdge: 64, messageGallery: 'tile', nodeKey: 'desktopDraftImage-' + item.receiptId,
+                    onOpen: this.onOpenImage })
+                  Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+                    Image($r('app.media.dsh_dock_close')).width(10).height(10).supportSvg2(true)
+                      .fillColor($r('app.color.desktop_attachment_remove_ink')).accessibilityLevel('no')
+                  }.key('desktopRemoveAttachment-' + item.receiptId).width(18).height(18).padding(0).borderRadius(9)
+                    .margin({ top: 4, right: 4 }).backgroundColor($r('app.color.desktop_attachment_remove_fill'))
+                    .opacity(this.hoverPointer && this.draftAttachmentHover !== item.receiptId ? 0 : 1)
+                    .enabled(!this.busy)
+                    .accessibilityText(desktopConversationTemplate(this.conversationCopy.removeAttachment, item.name))
+                    .onClick((): void => { this.onRemoveAttachment(item.receiptId); })
+                }.onHover((active: boolean): void => {
+                  if (active) { this.draftAttachmentHover = item.receiptId; }
+                  else if (this.draftAttachmentHover === item.receiptId) { this.draftAttachmentHover = ''; }
+                })
+              } else {
+                Row({ space: 3 }) {
                   DesktopAttachmentFile({ filename: item.name, bytes: item.bytes })
+                  Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+                    Image($r('app.media.dsh_dock_close')).width(13).height(13).supportSvg2(true).accessibilityLevel('no')
+                  }.key('desktopRemoveAttachment-' + item.receiptId).width(26).height(26).padding(0).borderRadius(6)
+                    .enabled(!this.busy)
+                    .accessibilityText(desktopConversationTemplate(this.conversationCopy.removeAttachment, item.name))
+                    .onClick((): void => { this.onRemoveAttachment(item.receiptId); })
                 }
-                Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-                  Image($r('app.media.dsh_dock_close')).width(13).height(13).supportSvg2(true).accessibilityLevel('no')
-                }.key('desktopRemoveAttachment-' + item.receiptId).width(26).height(26).padding(0).borderRadius(6)
-                  .enabled(!this.busy)
-                  .accessibilityText(desktopConversationTemplate(this.conversationCopy.removeAttachment, item.name))
-                  .onClick((): void => { this.onRemoveAttachment(item.receiptId); })
               }
             }, (item: DesktopDraftAttachment, index: number): string => item.receiptId + index)
           }
@@ -4946,15 +5009,22 @@ export struct DesktopConversationPane {
             .padding({ top: 4, right: 8 })
           }
         } else {
-          Column({ space: 4 }) {
-            Text(this.snapshot?.subagent?.mode === 'one-shot' ?
-              this.conversationCopy.oneShotSubagent : this.conversationCopy.readOnlySubagent)
-              .fontSize(14).fontWeight(FontWeight.Medium)
-            Text(this.snapshot?.subagent?.mode === 'one-shot' ?
-              this.conversationCopy.oneShotSubagentHint : this.conversationCopy.readOnlySubagentHint)
-              .fontSize(12).lineHeight(17).fontColor($r('sys.color.font_secondary'))
-          }.key('desktopSubagentReadOnly').width('100%').constraintSize({ maxWidth: this.composerContentWidth() }).padding(12)
-            .alignItems(HorizontalAlign.Start).borderRadius(12).backgroundColor($r('app.color.workspace_panel'))
+          // 子代理只读条：单行居中、13/20，strong 主色 510 + 正文 tertiary；min-h 54、padding 10·16、
+          // r16、0.5 l4 边、layer-1 底、左右各留 24 / 下 20（SubagentReadOnlyComposer.module.css:1-19）。
+          Column() {
+            Row({ space: 8 }) {
+              Text(this.snapshot?.subagent?.mode === 'one-shot' ?
+                this.conversationCopy.oneShotSubagent : this.conversationCopy.readOnlySubagent)
+                .fontSize(13).lineHeight(20).fontWeight(510).fontColor($r('sys.color.font_primary'))
+              Text(this.snapshot?.subagent?.mode === 'one-shot' ?
+                this.conversationCopy.oneShotSubagentHint : this.conversationCopy.readOnlySubagentHint)
+                .fontSize(13).lineHeight(20).fontColor($r('sys.color.font_tertiary'))
+            }.width('100%').justifyContent(FlexAlign.Center).alignItems(VerticalAlign.Center)
+            .constraintSize({ minHeight: 54 }).padding({ left: 16, right: 16, top: 10, bottom: 10 })
+            .borderRadius(16).border({ width: 0.5, color: $r('app.color.desktop_hairline_l4') })
+            .backgroundColor($r('app.color.desktop_workspace_landing_fill'))
+          }.key('desktopSubagentReadOnly').width('100%').constraintSize({ maxWidth: this.composerContentWidth() })
+            .padding({ left: 24, right: 24, bottom: 20 })
         }
       }.width('100%').padding({
         left: this.hasConversationWidthAxis() ? COMPOSER_SIDE_INSET : TRANSCRIPT_SIDE_INSET,

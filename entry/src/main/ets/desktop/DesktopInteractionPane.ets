@@ -15,9 +15,26 @@ let nextQuestionFocusInstance: number = 0;
 const QUESTION_PROMPT_DETAIL: number = -1;
 const QUESTION_COPY_TOGGLE_WIDTH: number = 24;
 const QUESTION_COPY_INSET: number = 28;
-const QUESTION_CARD_PADDING: number = 14;
+const QUESTION_CARD_PADDING: number = 0;
 const QUESTION_CARD_GAP: number = 10;
-const QUESTION_CARD_BORDER: number = 1;
+const QUESTION_CARD_BORDER: number = 0.5;
+// 卡片自身零内距，各段自带 inset（QuestionComposer.module.css:12-36）：
+// 头 20·20·0·24、选项 4·12、脚 0·24·0·19 + 上距 12，卡底 10。
+const QUESTION_CARD_BOTTOM: number = 10;
+const QUESTION_HEADER_TOP: number = 20;
+const QUESTION_HEADER_LEFT: number = 24;
+const QUESTION_HEADER_RIGHT: number = 20;
+const QUESTION_HEADER_COLLAPSED_BOTTOM: number = 14;
+const QUESTION_COPY_INSET_SIDE: number = 24;
+const QUESTION_COPY_TOP: number = 5;
+const QUESTION_DETAIL_BOTTOM: number = 8;
+const QUESTION_OPTIONS_TOP: number = 8;
+const QUESTION_OPTIONS_SIDE: number = 12;
+const QUESTION_OPTIONS_PAD: number = 4;
+const QUESTION_OPTIONS_GAP: number = 1;
+const QUESTION_FOOTER_TOP: number = 12;
+const QUESTION_FOOTER_LEFT: number = 19;
+const QUESTION_FOOTER_RIGHT: number = 24;
 type DesktopQuestionValidation = '' | 'unanswered' | 'incomplete' | 'unavailable';
 
 @Component
@@ -198,7 +215,9 @@ export struct DesktopInteractionPane {
   private questionBodyMaxHeight(): number {
     if (this.questionViewportHeight <= 0) { return 260; }
     const card = Math.min(this.questionViewportHeight * 0.6, 520);
+    // questionHeaderHeight 是带 20 上距的实测行高；页脚列只量内容，上距 12 与卡底 10 另行计入。
     const controls = this.questionHeaderHeight + this.questionFooterHeight +
+      QUESTION_FOOTER_TOP + QUESTION_CARD_BOTTOM + QUESTION_OPTIONS_TOP +
       2 * (QUESTION_CARD_PADDING + QUESTION_CARD_GAP + QUESTION_CARD_BORDER);
     return Math.max(1, card - controls);
   }
@@ -285,6 +304,7 @@ export struct DesktopInteractionPane {
       }.width('100%')
       this.QuestionReceipt()
     }.width('100%').alignItems(HorizontalAlign.Start).key('desktopPlanReviewCard')
+      .padding({ left: QUESTION_HEADER_LEFT, right: QUESTION_HEADER_RIGHT, top: QUESTION_HEADER_TOP })
       .accessibilityDescription(this.request?.planReview?.question ?? '')
   }
 
@@ -609,7 +629,10 @@ export struct DesktopInteractionPane {
       this.IconButton($r('app.media.dsh_dock_close'), 15, this.request?.callId ? $r('app.string.desktop_question_hide') :
         $r('app.string.desktop_question_cancel'), 'desktopQuestionClose', true, true,
         (): void => { this.onQuestionClose(this.request?.id ?? ''); })
-    }.width('100%').alignItems(VerticalAlign.Top).onSizeChange((_old: SizeOptions, size: SizeOptions): void => {
+    }.width('100%').alignItems(VerticalAlign.Top)
+    .padding({ left: QUESTION_HEADER_LEFT, right: QUESTION_HEADER_RIGHT, top: QUESTION_HEADER_TOP,
+      bottom: this.collapsed ? QUESTION_HEADER_COLLAPSED_BOTTOM : 0 })
+    .onSizeChange((_old: SizeOptions, size: SizeOptions): void => {
       const height = Number(size.height);
       if (Number.isFinite(height) && height > 0) { this.questionHeaderHeight = height; }
     })
@@ -639,15 +662,19 @@ export struct DesktopInteractionPane {
           } else {
             Text(String(index + 1)).key('desktopQuestionOptionNumber-' + index)
               .width(20).height(20).margin({ top: 2 }).textAlign(TextAlign.Center)
-              .fontSize(12).fontWeight(FontWeight.Medium).fontColor($r('sys.color.font_secondary'))
-              .borderRadius(4).backgroundColor($r('app.color.workspace_action')).accessibilityLevel('no')
+              .fontSize(12).fontWeight(FontWeight.Medium).lineHeight(18).fontColor($r('sys.color.font_secondary'))
+              .borderRadius(4).backgroundColor($r('app.color.composer_selector_fill')).accessibilityLevel('no')
           }
           Column({ space: 2 }) {
             Row({ space: 6 }) {
               Text(option.caption).fontSize(14).lineHeight(24).fontWeight(FontWeight.Medium)
                 .fontColor($r('sys.color.font_primary'))
               if (option.recommended) {
-                Text($r('app.string.desktop_question_recommended')).fontSize(11).fontColor($r('sys.color.font_secondary'))
+                // 「推荐」是 11/18·600 的小胶囊：0·4 内距、r6、浅蓝底、品牌字（QuestionComposer.module.css:368-376）。
+                Text($r('app.string.desktop_question_recommended')).fontSize(11).lineHeight(18)
+                  .fontWeight(600).fontColor($r('app.color.desktop_reference_text'))
+                  .padding({ left: 4, right: 4 }).borderRadius(6)
+                  .backgroundColor($r('app.color.desktop_question_recommend_fill'))
               }
             }
             if (option.detail.trim()) {
@@ -662,10 +689,11 @@ export struct DesktopInteractionPane {
           }.layoutWeight(1).alignItems(HorizontalAlign.Start)
         }.width('100%').alignItems(VerticalAlign.Top)
       }
-      .width('100%').padding(8).borderRadius(8).key('desktopQuestionOption-' + index)
-      .backgroundColor(!question.multi && this.selected(option.label) ? $r('app.color.workspace_selection') : Color.Transparent)
+      .width('100%').padding({ left: 8, right: 12, top: 8, bottom: 8 }).borderRadius(12)
+      .key('desktopQuestionOption-' + index)
+      .backgroundColor(!question.multi && this.selected(option.label) ? $r('app.color.desktop_hover_fill') : Color.Transparent)
       .border({ width: 0.5, color: !question.multi && this.selected(option.label) ?
-        $r('app.color.workspace_border') : Color.Transparent })
+        $r('app.color.desktop_hairline_l2') : Color.Transparent })
       .accessibilityText(option.caption).accessibilityDescription(option.detail.trim() ? option.detail : '')
       .accessibilityRole(question.multi ? AccessibilityRoleType.CHECKBOX : AccessibilityRoleType.RADIO)
       .accessibilityChecked(this.selected(option.label)).enabled(!this.questionLocked())
@@ -740,8 +768,8 @@ export struct DesktopInteractionPane {
         .onSubmit((_key: EnterKeyType, event?: SubmitEvent): void => this.customSubmitted(question, event))
     }.key(question.options.length > 0 ? 'desktopQuestionCustomInline' : 'desktopQuestionCustomBlock')
       .width('100%').alignItems(VerticalAlign.Top).padding({ left: 8, right: 12, top: 8, bottom: 8 })
-      .borderRadius(8).backgroundColor(question.options.length === 0 ? $r('app.color.workspace_canvas') :
-        this.customHighlighted(question) ? $r('app.color.workspace_selection') : Color.Transparent)
+      .borderRadius(12).backgroundColor(question.options.length === 0 ? $r('app.color.workspace_canvas') :
+        this.customHighlighted(question) ? $r('app.color.desktop_hover_fill') : Color.Transparent)
       .border({ width: 0.5, color: this.customBorder(question) })
   }
 
@@ -750,7 +778,8 @@ export struct DesktopInteractionPane {
     this.QuestionHeader(question)
     if (!this.collapsed) {
       Scroll() {
-        Column({ space: 7 }) {
+        Column() {
+          // 标题块 24 侧距 + 5 上距，与头部的 24 左 inset 对齐（QuestionComposer.module.css:116-121）。
           Stack({ alignContent: Alignment.BottomEnd }) {
             Text(question.prompt).fontSize(16).fontWeight(FontWeight.Medium).width('100%')
               .key('desktopQuestionPromptCopy')
@@ -767,14 +796,25 @@ export struct DesktopInteractionPane {
               this.DetailToggle(question.id, QUESTION_PROMPT_DETAIL, 'desktopQuestionPromptDetail', question.prompt)
             }
           }.width('100%')
-          if (question.detail) { MarkdownRenderer({ text: question.detail, onLink: this.onLink,
-            typography: this.typography }) }
-          ForEach(question.options, (option: DesktopQuestionOption, index: number) => {
-            this.Choice(question, option, index)
-          }, (option: DesktopQuestionOption, index: number): string => question.id + ':' + option.label + ':' + index)
-          if (question.custom) {
-            this.CustomAnswer(question)
+          .padding({ left: QUESTION_COPY_INSET_SIDE, right: QUESTION_COPY_INSET_SIDE, top: QUESTION_COPY_TOP })
+          if (question.detail) {
+            Column() {
+              MarkdownRenderer({ text: question.detail, onLink: this.onLink, typography: this.typography })
+            }.width('100%')
+            .padding({ left: QUESTION_COPY_INSET_SIDE, right: QUESTION_COPY_INSET_SIDE, bottom: QUESTION_DETAIL_BOTTOM })
           }
+          // 选项区 gap 1、padding 4·12、上距 8；自定义行随选项同宽收口（QuestionComposer.module.css:233-239）。
+          Column({ space: QUESTION_OPTIONS_GAP }) {
+            ForEach(question.options, (option: DesktopQuestionOption, index: number) => {
+              this.Choice(question, option, index)
+            }, (option: DesktopQuestionOption, index: number): string => question.id + ':' + option.label + ':' + index)
+            if (question.custom) {
+              this.CustomAnswer(question)
+            }
+          }.width('100%')
+          .padding({ left: QUESTION_OPTIONS_SIDE, right: QUESTION_OPTIONS_SIDE,
+            top: QUESTION_OPTIONS_PAD, bottom: QUESTION_OPTIONS_PAD })
+          .margin({ top: QUESTION_OPTIONS_TOP })
         }.width('100%').alignItems(HorizontalAlign.Start)
       }.key('desktopQuestionAnswerSurface').initialOffset({ xOffset: 0, yOffset: 0 })
       .width('100%').constraintSize({ maxHeight: this.questionBodyMaxHeight() }).align(Alignment.TopStart)
@@ -795,7 +835,9 @@ export struct DesktopInteractionPane {
         }
         this.QuestionReceipt()
         this.QuestionFooter(question)
-      }.width('100%').alignItems(HorizontalAlign.Start).onSizeChange((_old: SizeOptions, size: SizeOptions): void => {
+      }.width('100%').alignItems(HorizontalAlign.Start)
+      .padding({ left: QUESTION_FOOTER_LEFT, right: QUESTION_FOOTER_RIGHT }).margin({ top: QUESTION_FOOTER_TOP })
+      .onSizeChange((_old: SizeOptions, size: SizeOptions): void => {
         const height = Number(size.height);
         if (Number.isFinite(height) && height > 0) { this.questionFooterHeight = height; }
       })
@@ -860,9 +902,11 @@ export struct DesktopInteractionPane {
               (question: DesktopQuestion): string => `${this.questionIndex}:${question.id}`)
           }
         }.key(this.request?.planReview === undefined ? 'desktopQuestionCard' : 'desktopPlanReviewFrame')
-          .padding(QUESTION_CARD_PADDING).width('100%').alignItems(HorizontalAlign.Start)
-          .borderRadius(16).backgroundColor($r('app.color.workspace_panel'))
-          .border({ width: QUESTION_CARD_BORDER, color: $r('app.color.workspace_border') })
+          .padding({ left: QUESTION_CARD_PADDING, right: QUESTION_CARD_PADDING, top: QUESTION_CARD_PADDING,
+            bottom: QUESTION_CARD_BOTTOM })
+          .width('100%').alignItems(HorizontalAlign.Start)
+          .borderRadius(20).backgroundColor($r('app.color.workspace_panel'))
+          .border({ width: QUESTION_CARD_BORDER, color: $r('app.color.desktop_hairline_l2') })
       }
     }.width('100%').constraintSize({ maxWidth: this.contentMaxWidth })
   }
