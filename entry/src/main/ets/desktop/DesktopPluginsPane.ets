@@ -2528,7 +2528,7 @@ export struct DesktopPluginsPane {
           Row({ space: 14 }) {
             Column() {
               DesktopPluginArtwork({ icon: row.artwork, packageName: row.id })
-            }.width(48).height(48).justifyContent(FlexAlign.Center).borderRadius(12)
+            }.width(48).height(48).justifyContent(FlexAlign.Center).borderRadius(16)
               .key('desktopPluginBundleArtwork-' + row.id)
               .border({ width: 0.5, color: $r('app.color.workspace_border') })
             Column({ space: 4 }) {
@@ -2555,7 +2555,7 @@ export struct DesktopPluginsPane {
               }
             }.layoutWeight(1).alignItems(HorizontalAlign.Start)
           }.width('100%')
-        }.padding(8).borderRadius(10).layoutWeight(1).key('desktopPluginBundle-' + row.id)
+        }.padding(8).borderRadius(20).layoutWeight(1).key('desktopPluginBundle-' + row.id)
           .id(this.bundleCardId(row.id))
           .onClick((): void => { this.openBundleFromCard(row, group); })
           .onKeyEvent((event: KeyEvent): boolean =>
