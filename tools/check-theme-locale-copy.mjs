@@ -510,8 +510,13 @@ export function collectProblems(sources = readAll(), web = undefined) {
       problems.push(`字体行的 ${field} 不是 @Prop 字符串（语言变化不会刷新）`);
     }
   }
-  if (!row.includes('TextInput({ text: this.draft, placeholder: this.placeholder })')) {
-    problems.push('字体输入框没有吃字典占位符');
+  /*
+   * 输入框必须**双向**绑定草稿（`$$`）。单向 `text: this.draft` 在输入法组合期间
+   * 会把控件里的组合文本按旧的 draft 重置回去：真机上表现为"屏上有候选词、
+   * 输入框仍是空的"（用户报的「字体输入为空」），住手再敲一遍又变成重复文本。
+   */
+  if (!row.includes('TextInput({ text: $$this.draft, placeholder: this.placeholder })')) {
+    problems.push('字体输入框没有吃字典占位符，或草稿不是双向绑定（输入法组合会被重置）');
   }
   for (const contract of ['.key(\'desktopThemeField-\' + this.field)', '.onChange(', '.onBlur(', '.onSubmit(',
     '.enabled(!this.locked)']) {
@@ -584,6 +589,12 @@ if (process.argv.includes('--self-test')) {
       mutate: (value) => ({ ...value,
         general: value.general.replace('DesktopThemeSettings({ items: this.themeItems(), locale: this.settingsLocale() })',
           'DesktopThemeSettings({ items: this.themeItems() })') }),
+    },
+    {
+      name: '字体输入框退回单向绑定（输入法组合被重置）',
+      mutate: (value) => ({ ...value,
+        settings: value.settings.replace('TextInput({ text: $$this.draft, placeholder: this.placeholder })',
+          'TextInput({ text: this.draft, placeholder: this.placeholder })') }),
     },
     {
       name: '字体行标签退回普通成员（语言变化不刷新）',

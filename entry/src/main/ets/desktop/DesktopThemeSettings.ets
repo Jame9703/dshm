@@ -317,7 +317,7 @@ struct DesktopFontFamilyRow {
     Column({ space: 5 }) {
       Text(this.label).fontSize(14)
       Text(this.hint).fontSize(12).fontColor($r('sys.color.font_secondary'))
-      TextInput({ text: this.draft, placeholder: this.placeholder })
+      TextInput({ text: $$this.draft, placeholder: this.placeholder })
         .key('desktopThemeField-' + this.field).width('100%').height(36).borderRadius(8).maxLength(200)
         .fontSize(14).enabled(!this.locked).accessibilityText(this.label)
         .onChange((value: string, preview?: PreviewText): void => { this.changeDraft(value, preview); })
