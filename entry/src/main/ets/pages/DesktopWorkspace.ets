@@ -8223,8 +8223,9 @@ struct DesktopWorkspace {
     Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
       this.ShortcutLabel(icon, label)
     }
-    .width('100%').height(accent ? 38 : (this.sidebarCollapsed ? 36 : 32))
-    .borderRadius(accent ? 9 : (this.sidebarCollapsed ? 12 : 8))
+    // 设置入口在 WebUI 是 42 高的行（SettingsRoot.module.css:30-52），其余快捷行仍 32。
+    .width('100%').height(accent ? 38 : (this.sidebarCollapsed ? 36 : (label === $r('app.string.desktop_workspace_settings') ? 42 : 32)))
+    .borderRadius(12)
     .padding({ left: this.sidebarCollapsed ? 0 : 8, right: this.sidebarCollapsed ? 0 : 8 })
     .align(accent || this.sidebarCollapsed ? Alignment.Center : Alignment.Start)
     .backgroundColor(accent ? $r('app.color.workspace_action') : Color.Transparent)
@@ -8279,7 +8280,7 @@ struct DesktopWorkspace {
       Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
         this.SidebarIconLabel($r('app.media.dsh_clock_outline'), $r('app.string.desktop_experiment_schedule'))
       }.key('desktopSidebarScheduleLauncher').width('100%').height(this.sidebarCollapsed ? 36 : 32)
-        .borderRadius(this.sidebarCollapsed ? 12 : 8)
+        .borderRadius(12)
         .padding({ left: this.sidebarCollapsed ? 0 : 8, right: this.sidebarCollapsed ? 0 : 36 })
         .align(this.sidebarCollapsed ? Alignment.Center : Alignment.Start)
         .backgroundColor(this.panel === 'schedule' ? $r('app.color.workspace_selection') : Color.Transparent)
@@ -8357,7 +8358,7 @@ struct DesktopWorkspace {
     Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
       this.SidebarIconLabel($r('app.media.dsh_sidebar_launcher_more'), $r('app.string.desktop_experiment_more'))
     }.key('desktopSidebarPanelMenu').width('100%').height(this.sidebarCollapsed ? 36 : 32)
-      .borderRadius(this.sidebarCollapsed ? 12 : 8)
+      .borderRadius(12)
       .padding({ left: this.sidebarCollapsed ? 0 : 8, right: this.sidebarCollapsed ? 0 : 8 })
       .align(this.sidebarCollapsed ? Alignment.Center : Alignment.Start).focusOnTouch(false)
       .accessibilityText($r('app.string.desktop_experiment_more')).accessibilitySelected(this.sidebarPanelMenuOpen)
@@ -8381,7 +8382,7 @@ struct DesktopWorkspace {
       }
     }
     .width('100%').height(this.sidebarCollapsed ? 36 : this.accountLauncherSignedIn ? 44 : 32)
-    .borderRadius(this.sidebarCollapsed ? 12 : 8).backgroundColor(Color.Transparent)
+    .borderRadius(12).backgroundColor(Color.Transparent)
     .padding({ left: this.sidebarCollapsed ? 0 : 8, right: this.sidebarCollapsed ? 0 : 8 })
     .align(this.sidebarCollapsed ? Alignment.Center : Alignment.Start)
     .focusOnTouch(false)
@@ -8556,7 +8557,7 @@ struct DesktopWorkspace {
         }
         .width('100%')
       }
-      .layoutWeight(1).height(34).padding({ left: 9, right: 8 }).borderRadius(12)
+      .layoutWeight(1).height(32).padding({ left: 9, right: 8 }).borderRadius(12)
       .key(this.sidebarRowBodyId(true, group.id)).id(this.sidebarRowBodyId(true, group.id))
       .backgroundColor(Color.Transparent).focusOnTouch(false).accessibilityText(this.accessibilityLabel(this.sidebarLiveWorkspace(group).title))
       .onHover((hovered: boolean): void => { if (hovered && group.id) { this.requestSessionRowAccess(); } })
@@ -9089,7 +9090,7 @@ struct DesktopWorkspace {
         }.width(28).height(28).enabled(this.directoryAccessGranted)
           .visibility(this.directoryAccessGranted ? Visibility.Visible : Visibility.Hidden)
       }
-      .width('100%').padding({ left: 8 }).margin({ top: 14 })
+      .width('100%').height(36).padding({ left: 12 }).margin({ top: 14 })
     }
     if (this.ready && this.query.trim().length > 0) {
       DesktopWorkspaceSearchResults({ host: this.data?.actions, query: this.query, sessions: this.sessionSummaries,
@@ -9102,8 +9103,8 @@ struct DesktopWorkspace {
         onOpen: (id: string): void => { this.openSearchResult(id); },
         onRestore: (id: string): void => { this.restoreSession(id); } })
     } else {
-      // WebUI 的会话行间距 6 设备像素（行高 62、节距 68），原生原先 2vp（4 像素）。
-      List({ space: 3 }) {
+      // WebUI 的会话行是 32 高、行间 margin-top 2（WorkspaceBrowser.module.css:396-400、Rows.module.css:112-116）。
+      List({ space: 2 }) {
         if (this.ready && this.sidebarGrouping === DesktopSessionGrouping.FLAT) {
           LazyForEach(this.flatSessions, (row: DesktopFlatSessionRow): void => {
             ListItem() { this.SessionRow('', 0, row.session, row.archived) }
@@ -9234,7 +9235,8 @@ struct DesktopWorkspace {
         Row({ space: 8 }) {
           if (!this.sidebarCollapsed) {
             Image($r('app.media.logo_dark')).width(24).height(24).objectFit(ImageFit.Contain)
-            Text($r('app.string.app_name')).fontSize(16).fontWeight(FontWeight.Medium)
+            // WebUI 侧栏品牌名 18/24/600、字距 0.04em（SidebarRoot.module.css:308-318）。
+            Text($r('app.string.app_name')).fontSize(18).fontWeight(600).lineHeight(24).letterSpacing(0.72)
               .fontColor($r('sys.color.font_primary')).layoutWeight(1)
           }
           Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
@@ -9254,7 +9256,7 @@ struct DesktopWorkspace {
         Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
           this.SidebarIconLabel($r('app.media.dsh_plugin_pinwheel_outline'), $r('app.string.desktop_experiment_plugins'))
         }.key('desktopSidebarPluginLauncher').width('100%').height(this.sidebarCollapsed ? 36 : 32)
-          .borderRadius(this.sidebarCollapsed ? 12 : 8)
+          .borderRadius(12)
           .padding({ left: this.sidebarCollapsed ? 0 : 8, right: this.sidebarCollapsed ? 0 : 8 })
           .align(this.sidebarCollapsed ? Alignment.Center : Alignment.Start)
           .backgroundColor(this.panel === 'plugins' ? $r('app.color.workspace_selection') : Color.Transparent)

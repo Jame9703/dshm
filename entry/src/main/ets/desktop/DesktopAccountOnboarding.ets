@@ -121,7 +121,8 @@ export struct DesktopAccountOnboarding {
   @Builder
   private Heading(title: Resource, description: Resource, centered: boolean) {
     Column({ space: centered ? 15 : 22 }) {
-      Text(title).key('desktopAccountOnboardingTitle').width('100%').fontSize(28).lineHeight(40)
+      // WebUI 的引导标题 28/48（DesktopOnboarding.module.css:30-36）。
+      Text(title).key('desktopAccountOnboardingTitle').width('100%').fontSize(28).lineHeight(48)
         .fontWeight(300).textAlign(centered ? TextAlign.Center : TextAlign.Start)
         .fontColor($r('sys.color.font_primary'))
       Text(description).width('100%').fontSize(16).lineHeight(centered ? 23 : 28)
