@@ -324,7 +324,8 @@ struct DesktopFontFamilyRow {
         .onFocus((): void => { this.onFontInputFocus(); })
         .onBlur((): void => { this.onFontInputBlur(); })
         .onSubmit((_enter: EnterKeyType, event: SubmitEvent): void => { this.submit(event); })
-    }.width('100%').alignItems(HorizontalAlign.Start)
+    // E2 D-M1：字体行自带 16/0 上下内距，与外观 / 字号行同节距（FontSizeRow.module.css:5-9 .row）。
+    }.width('100%').alignItems(HorizontalAlign.Start).padding({ top: 16, bottom: 16 })
   }
 }
 
@@ -785,7 +786,8 @@ export struct DesktopThemeSettings {
         $r('app.media.dsh_queue_chevron_down_outline')).width(12).height(12).supportSvg2(true).draggable(false)
         .accessibilityLevel('no')
     }.key('desktopThemeStep-' + spec.field + (delta > 0 ? '-increase' : '-decrease'))
-    .width(27).height(21).padding(0).borderRadius(5).accessibilityText(this.sizeStepLabel(spec, delta))
+    // E2 D-H7：箭头 17×12、r4（FontSizeRow.module.css:116-126 .arrow）。
+    .width(17).height(12).padding(0).borderRadius(4).accessibilityText(this.sizeStepLabel(spec, delta))
     .enabled(this.canWrite(spec.field) && (delta > 0 ? this.currentSize(spec) < spec.maximum :
       this.currentSize(spec) > spec.minimum))
     .onClick((): void => { this.step(spec, delta); })
@@ -801,26 +803,32 @@ export struct DesktopThemeSettings {
       Row({ space: 4 }) {
         Text(String(this.currentSize(spec))).key('desktopThemeSize-' + spec.field).fontSize(14).textAlign(TextAlign.Center)
           .width(26)
-        Column() {
+        // E2 D-H7：箭头列 gap 2（FontSizeRow.module.css:83-89 .arrows）。
+        Column({ space: 2 }) {
           this.FontStep(spec, 1)
           this.FontStep(spec, -1)
         }
-      }.borderRadius(8).backgroundColor($r('app.color.workspace_selection'))
+      }.height(36).constraintSize({ minWidth: 72 }).justifyContent(FlexAlign.Center).borderRadius(12)
+        // E2 D-H7：步进器 36 / min72 / r12 + bg-module-platform（FontSizeRow.module.css:60-68 .stepper）；原生无该 token，取最接近的 composer_selector_fill。
+        .backgroundColor($r('app.color.composer_selector_fill'))
       Text(this.copy().sizeUnit).fontSize(12).fontColor($r('sys.color.font_secondary'))
       if (spec.field === DESKTOP_TEXT_SIZE.field) {
         Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
           Image(this.expanded ? $r('app.media.dsh_queue_chevron_up_outline') :
             $r('app.media.dsh_queue_chevron_down_outline')).width(16).height(16).supportSvg2(true).draggable(false)
             .accessibilityLevel('no')
-        }.width(32).height(32).padding(0).borderRadius(7).key('desktopThemeMoreFonts')
+        // E2 D-H7：展开箭头 24×24、r4（FontSizeRow.module.css:142-151 .expander）。
+        }.width(24).height(24).padding(0).borderRadius(4).key('desktopThemeMoreFonts')
         .accessibilityText(this.copy().moreFonts).accessibilitySelected(this.expanded)
         .onClick((): void => { this.expanded = !this.expanded; })
       }
-    }.width('100%')
+    // E2 D-M1：字号行自带 16/0 上下内距，与外观行成 32 节距（FontSizeRow.module.css:5-9 .row）。
+    }.width('100%').padding({ top: 16, bottom: 16 })
   }
 
   build() {
-    Column({ space: 10 }) {
+    // E2 D-M1：块根不再叠加间距，行与行靠各自 16/0 内距成 32（AppearanceRow.module.css:4-8 .group）。
+    Column({ space: 0 }) {
       if (this.item('preference') !== undefined) {
         Column({ space: 8 }) {
           Text(this.copy().appearanceTitle).fontSize(14)
@@ -829,7 +837,8 @@ export struct DesktopThemeSettings {
             this.AppearanceOption('dark', $r('app.media.dsh_theme_dark_outline'))
             this.AppearanceOption('system', $r('app.media.dsh_theme_followsystem_outline'))
           }.width('100%').key('desktopThemeAppearance')
-        }.width('100%').alignItems(HorizontalAlign.Start)
+        // E2 D-M1：外观组 16/0 上下内距（AppearanceRow.module.css:4-8 .group）。
+        }.width('100%').alignItems(HorizontalAlign.Start).padding({ top: 16, bottom: 16 })
       }
       if (this.item(DESKTOP_TEXT_SIZE.field) !== undefined) {
         this.SizeRow(DESKTOP_TEXT_SIZE)
@@ -920,9 +929,11 @@ export struct DesktopThemeSettings {
         }
       }
       if (this.problem) {
-        Text(this.problem).fontSize(12).fontColor($r('app.color.workspace_status_error'))
+        // E2 D-M1：错误行补上下内距，避免贴住卡片边（AppearanceRow.module.css:4-8 .group 的 16/0 同档）。
+        Text(this.problem).fontSize(12).fontColor($r('app.color.workspace_status_error')).padding({ top: 8, bottom: 16 })
       }
-    }.width('100%').alignItems(HorizontalAlign.Start).padding(12).borderRadius(12)
+    // E2 D-H1：块只留左右 12 的卡片内缩，上下内距由各行自带（DesktopChannelRow.module.css:7-12 .row）。
+    }.width('100%').alignItems(HorizontalAlign.Start).padding({ left: 12, right: 12, top: 0, bottom: 0 }).borderRadius(12)
     .backgroundColor($r('app.color.workspace_panel'))
   }
 }

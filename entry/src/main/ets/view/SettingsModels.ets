@@ -400,9 +400,10 @@ export struct SettingsModels {
           }
           .key('desktopModelProviderCatalog-' + provider + '-' + m.modelId)
           .width('100%')
-          .padding({ left: Sp.S, right: Sp.S, top: 6, bottom: 6 })
-          .borderRadius(Radius.S)
-          .backgroundColor($r('sys.color.background_primary'))
+          // E2 D-H8：目录行 0.5 描边 + r16 + padding 6，去掉底色（ModelsSection.module.css:521-530 .modelEntry；l4 用单档 workspace_border 近似）。
+          .padding(6)
+          .borderRadius(Radius.L)
+          .borderWidth(0.5).borderColor($r('app.color.workspace_border'))
           .accessibilityRole(AccessibilityRoleType.BUTTON)
           .accessibilityText($r('app.string.desktop_model_provider_models_row',
             m.modelName.length > 0 ? m.modelName : m.modelId,

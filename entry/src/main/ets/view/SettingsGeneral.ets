@@ -427,7 +427,8 @@ export struct SettingsGeneral {
 
   // 【ArkUI 约束】组件的 build() 只能有一个根节点 ⇒ 多段内容包进 Column
   build() {
-    Column({ space: Sp.L }) {
+    // E2 D-H1：页面不再叠加 16 间距，相邻块靠各自 16/16 内距成 32（DesktopChannelRow.module.css:7-12 .row）。
+    Column({ space: 0 }) {
           // 桌面通用设置从新会话的默认权限开始，与随包 WebUI 的阅读顺序一致。
           if (this.desktopShortcuts && this.permissionServed) {
             DesktopPermissionDefault({ view: this.permissionView, writable: this.writable, loading: this.permissionLoading,

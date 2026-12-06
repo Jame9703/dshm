@@ -417,13 +417,15 @@ struct DesktopShortcutReference {
       ForEach(keys, (key: string, index: number): void => {
         // 双主键：最后一枚主键紧贴前一枚，其余修饰键仍用 + 连接。
         if (combine && index > 0 && !(pair && index === keys.length - 1)) {
-          Text('+').fontSize(10).fontColor($r('sys.color.font_tertiary'))
+          // E2 D-H3：分隔符退回纯文本 12/16（ShortcutKeys.module.css:30 .separator）。
+          Text('+').fontSize(12).lineHeight(16).fontColor($r('sys.color.font_tertiary'))
         }
-        Text(key).fontSize(11).fontWeight(FontWeight.Medium).textAlign(TextAlign.Center)
-          .fontColor($r('sys.color.font_secondary')).padding({ left: 5, right: 5, top: 2, bottom: 2 })
-          .constraintSize({ minWidth: 20 }).borderRadius(4).backgroundColor($r('app.color.workspace_canvas'))
+        // E2 D-H3：内层键无盒子，字 12/16（ShortcutKeys.module.css:12-18 .key）。
+        Text(key).fontSize(12).lineHeight(16).fontColor($r('sys.color.font_secondary'))
       }, (key: string): string => key)
-    }
+    // E2 D-H3：整组一枚 26 高 / r10 / 0 12 药丸（Reference.module.css:210 .keyBadge，底色 bg-module-platform ⇒ 取最接近的 composer_selector_fill）。
+    }.height(26).padding({ left: 12, right: 12 }).borderRadius(10)
+      .backgroundColor($r('app.color.composer_selector_fill'))
   }
 
   /** 录制按钮上的文本：双主键贴在一起（Ctrl+AB），单键保持 Ctrl+A。 */
@@ -448,7 +450,8 @@ struct DesktopShortcutReference {
   private EditableRow(row: DesktopShortcutRow, label: string) {
     Column() {
       Row({ space: 8 }) {
-        Text(label).fontSize(14).layoutWeight(1).fontColor($r('sys.color.font_primary'))
+        // E2 D-H2：命令名 13/18（Reference.module.css:179-188 .row 的 font-size/line-height）。
+        Text(label).fontSize(13).lineHeight(18).layoutWeight(1).fontColor($r('sys.color.font_primary'))
         if (this.editing === row.id) {
           Button(this.preview.length > 0 ? this.previewText() : this.text('record'), { buttonStyle: ButtonStyleMode.TEXTUAL })
             .key('desktopShortcutRecorder')
@@ -463,8 +466,11 @@ struct DesktopShortcutReference {
             .onKeyPreIme((event: KeyEvent): boolean => this.recorderKey(event, row))
         } else {
           if (row.occupiedBy || row.binding.code === 0) {
+            // E2 D-M6：「未绑定 / 冲突」是 26 高 r10 药丸、字 tertiary（Reference.module.css:211 .unbound）。
             Text(row.occupiedBy ? this.text('conflict', this.conflictOwner(row)) : this.text('unbound'))
-              .fontSize(12).fontColor($r('sys.color.font_secondary'))
+              .fontSize(12).lineHeight(14).fontColor($r('sys.color.font_tertiary'))
+              .padding({ left: 16, right: 16, top: 6, bottom: 6 }).borderRadius(10)
+              .backgroundColor($r('app.color.composer_selector_fill'))
           } else {
             this.Keys(desktopShortcutLabels(row.binding), true, desktopShortcutIsChord(row.binding))
           }
@@ -475,7 +481,8 @@ struct DesktopShortcutReference {
             .accessibilityText(this.text('edit-label', label)).enabled(!this.busy && this.readable)
             .onClick((): void => this.startRecording(row.id))
         }
-      }.width('100%').height(36)
+      // E2 D-H2：行 42 高（min-height）、8 内距、r12（Reference.module.css:179-188 .row）。
+      }.width('100%').constraintSize({ minHeight: 42 }).padding(8).borderRadius(12)
         .onClick((): void => { if (this.editing !== row.id && !this.busy && this.readable) { this.startRecording(row.id); } })
       if (this.editing === row.id) {
         Row({ space: 3 }) {
@@ -503,9 +510,10 @@ struct DesktopShortcutReference {
   @Builder
   private FixedEntry(entry: DesktopShortcutReferenceEntry) {
     Row() {
-      Text(entry.label).fontSize(14).fontColor($r('sys.color.font_primary')).layoutWeight(1)
+      // E2 D-H2：固定行与可编辑行同值（Reference.module.css:179-188 .row）。
+      Text(entry.label).fontSize(13).lineHeight(18).fontColor($r('sys.color.font_primary')).layoutWeight(1)
       this.Keys(entry.keys, entry.combine, entry.pair)
-    }.width('100%').height(34)
+    }.width('100%').constraintSize({ minHeight: 42 }).padding(8).borderRadius(12)
   }
 
   @Builder
@@ -531,37 +539,47 @@ struct DesktopShortcutReference {
   }
 
   build() {
-    Column({ space: 10 }) {
+    // E2 D-M5：各段自带内距，列间距归 0（Reference.module.css:67-152 header/searchRow/list/footer 相接）。
+    Column({ space: 0 }) {
       if (this.resetReview !== undefined) {
-        this.Confirmation()
+        // E2 D-M5：确认态仍是整层 20/18 内距（Reference.module.css:54-63 .dialog）。
+        Column({ space: 10 }) { this.Confirmation() }.width('100%')
+          .padding({ left: 20, right: 20, top: 18, bottom: 12 })
       } else {
         Row() {
-          Text(this.text('title')).fontSize(16).fontWeight(FontWeight.Medium).layoutWeight(1)
+          Text(this.text('title')).fontSize(16).lineHeight(24).fontWeight(500).layoutWeight(1)
+          // E2 D-M5：关闭 28×28 + r28（Reference.module.css:80-95 .close）。
           Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
             Image($r('app.media.dsh_dock_close')).width(14).height(14).accessibilityLevel('no')
-          }.key('desktopShortcutClose').width(30).height(30).padding(0)
+          }.key('desktopShortcutClose').width(28).height(28).padding(0).borderRadius(28)
             .accessibilityText(this.text('close')).enabled(!this.busy).onClick((): void => this.dismiss())
-        }.width('100%')
-        Row({ space: 8 }) {
-          Image($r('app.media.dsh_shortcut_search')).width(14).height(14)
-            .fillColor($r('sys.color.font_tertiary')).accessibilityLevel('no')
-          TextInput({ text: this.query, placeholder: this.text('search') }).key('desktopShortcutSearch')
-            .defaultFocus(true).layoutWeight(1).height(36).fontSize(13).padding(0).backgroundColor(Color.Transparent)
-            .onChange((value: string): void => { this.changeQuery(value); })
-            .onKeyPreIme((event: KeyEvent): boolean => this.referenceKey(event))
-          if (this.query.length > 0) {
-            Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
-              Image($r('app.media.dsh_dock_close')).width(10).height(10).accessibilityLevel('no')
-            }.key('desktopShortcutClearSearch').width(24).height(24).padding(0).borderRadius(12)
-              .accessibilityText(this.text('clear-search')).onClick((): void => { this.clearSearch(); })
-          }
-        }.width('100%').height(36).padding({ left: 13, right: 10 }).borderRadius(12)
-          .backgroundColor($r('app.color.workspace_canvas')).border({ width: 0.5, color: $r('app.color.workspace_border') })
+        // E2 D-M5：头部上 22、左 24（Reference.module.css:67-72 .header）。
+        }.width('100%').padding({ left: 24, right: 14, top: 22, bottom: 0 })
+        // E2 D-L5：搜索行外层 14/20/10 内距（Reference.module.css:99-105 .searchRow）。
+        Column() {
+          Row({ space: 8 }) {
+            Image($r('app.media.dsh_shortcut_search')).width(14).height(14)
+              .fillColor($r('sys.color.font_tertiary')).accessibilityLevel('no')
+            TextInput({ text: this.query, placeholder: this.text('search') }).key('desktopShortcutSearch')
+              .defaultFocus(true).layoutWeight(1).height(36).fontSize(13).padding(0).backgroundColor(Color.Transparent)
+              .onChange((value: string): void => { this.changeQuery(value); })
+              .onKeyPreIme((event: KeyEvent): boolean => this.referenceKey(event))
+            if (this.query.length > 0) {
+              Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
+                Image($r('app.media.dsh_dock_close')).width(10).height(10).accessibilityLevel('no')
+              }.key('desktopShortcutClearSearch').width(24).height(24).padding(0).borderRadius(12)
+                .accessibilityText(this.text('clear-search')).onClick((): void => { this.clearSearch(); })
+            }
+          }.width('100%').height(36).padding({ left: 13, right: 10 }).borderRadius(12)
+            .backgroundColor($r('app.color.workspace_canvas')).border({ width: 0.5, color: $r('app.color.workspace_border') })
+        }.width('100%').padding({ left: 20, right: 20, top: 14, bottom: 10 })
         Scroll() {
           Column() {
             ForEach(DESKTOP_SHORTCUT_GROUP_ORDER, (group: string): void => {
               if (group !== DESKTOP_SHORTCUT_GROUP_APPLICATION && this.grouped(group).length > 0) {
-                Text(this.text(group)).fontSize(12).fontColor($r('sys.color.font_secondary')).padding({ top: 12, bottom: 4 })
+                // E2 D-M3：分组标题 12/18、tertiary、上 18 左右 8 下 4（Reference.module.css:171-177 .group）。
+                Text(this.text(group)).fontSize(12).lineHeight(18).fontColor($r('sys.color.font_tertiary'))
+                  .padding({ left: 8, right: 8, top: 18, bottom: 4 })
               }
               ForEach(this.grouped(group), (entry: DesktopShortcutReferenceEntry): void => {
                 this.RowEntry(entry)
@@ -573,24 +591,29 @@ struct DesktopShortcutReference {
               Text(this.text('empty')).fontSize(13).fontColor($r('sys.color.font_secondary')).padding({ top: 14 })
             }
           }.width('100%').alignItems(HorizontalAlign.Start)
-        }.width('100%').layoutWeight(1).scrollBar(BarState.Auto)
+        // E2 D-L5：列表左右 16、下 18（Reference.module.css:132-140 .list）。
+        }.width('100%').layoutWeight(1).padding({ left: 16, right: 16, bottom: 18 }).scrollBar(BarState.Auto)
         Row() {
+          // E2 D-M4：底栏字 12/18（Reference.module.css:141-152 .footer）。
           Button(this.text('reset-all'), { buttonStyle: ButtonStyleMode.TEXTUAL }).key('desktopShortcutResetAll')
-            .fontSize(13).fontColor($r('sys.color.font_secondary')).enabled(this.count > 0 && !this.busy && this.readable)
+            .fontSize(12).fontColor($r('sys.color.font_secondary')).enabled(this.count > 0 && !this.busy && this.readable)
             .onClick((): void => { this.openResetConfirmation(); })
           Blank().layoutWeight(1)
           if (this.count > 0) {
             Text(this.text('modified-count', this.count.toString())).fontSize(12)
               .fontColor($r('sys.color.font_secondary'))
           }
-        }.width('100%')
+        // E2 D-M4：底栏 52 高、0 24 内距、0.5 上描边（Reference.module.css:141-152 .footer）。
+        }.width('100%').constraintSize({ minHeight: 52 }).padding({ left: 24, right: 24 })
+          .borderWidth({ top: 0.5 }).borderColor($r('app.color.workspace_border'))
       }
       if (this.feedback) {
         Text(this.feedback).key('desktopShortcutFeedback').fontSize(12)
           .fontColor(this.failed ? $r('sys.color.warning') : $r('sys.color.font_secondary'))
+          .padding({ left: 24, right: 24, top: 8 })
       }
     }.key('desktopShortcutReference').height(this.resetReview !== undefined ? 154 : '100%').width('100%')
-      .padding({ left: 20, right: 20, top: 18, bottom: 12 })
+      // E2 D-M5：弹层本身不再统一内距，各段自带（Reference.module.css:54-98 .dialog 的 0 padding）。
       .onKeyEvent((event: KeyEvent): boolean => this.referenceKey(event))
   }
 }
@@ -636,7 +659,8 @@ export struct DesktopShortcutDialog {
     const material = dialogMaterial();
     try {
       const id = await prompt.openCustomDialog({ builder: (): void => { this.Content(); }, alignment: DialogAlignment.Center,
-        width: this.panelWidth, height: '78%', autoCancel: true, systemMaterial: material, cornerRadius: 24,
+        // E2 D-M5：高度固定 600、r24（Reference.module.css:54-63 .dialog）。
+        width: this.panelWidth, height: 600, autoCancel: true, systemMaterial: material, cornerRadius: 24,
         backgroundColor: material === undefined ? $r('app.color.workspace_panel') : undefined,
         onDidDisappear: (): void => {
           if (this.generation === version) { this.current = -1; this.onClose(); }
@@ -666,13 +690,20 @@ export struct DesktopShortcutSettingsRow {
   build() {
     Row({ space: 12 }) {
       Column({ space: 4 }) {
-        Text(desktopShortcutText(this.locale, 'settings')).fontSize(14).fontColor($r('sys.color.font_primary'))
-        Text(desktopShortcutText(this.locale, 'description')).fontSize(12)
-          .fontColor($r('sys.color.font_secondary'))
+        // E2 D-M2：标题 14/22、说明 12/18 tertiary（Reference.module.css:21-31 .settingTitle/.settingDescription）。
+        Text(desktopShortcutText(this.locale, 'settings')).fontSize(14).lineHeight(22).fontColor($r('sys.color.font_primary'))
+        Text(desktopShortcutText(this.locale, 'description')).fontSize(12).lineHeight(18)
+          .fontColor($r('sys.color.font_tertiary'))
       }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-      Button(desktopShortcutText(this.locale, 'view'), { buttonStyle: ButtonStyleMode.TEXTUAL })
-        .key('desktopSettingsEditShortcuts').accessibilityText(desktopShortcutText(this.locale, 'view'))
+      // E2 D-M2：按钮回到 36 / min90 / 0 14 / r12 的模块底（Reference.module.css:32-49 .button）。
+      Button(desktopShortcutText(this.locale, 'view'), { type: ButtonType.Normal, buttonStyle: ButtonStyleMode.NORMAL })
+        .key('desktopSettingsEditShortcuts').height(36).constraintSize({ minWidth: 90 }).padding({ left: 14, right: 14 })
+        .borderRadius(12).backgroundColor($r('app.color.composer_selector_fill'))
+        .fontSize(14).fontColor($r('sys.color.font_primary'))
+        .accessibilityText(desktopShortcutText(this.locale, 'view'))
         .onClick(this.onOpen)
-    }.width('100%').height(64)
+    // E2 D-M2：行 min-height 60、16/0 内距 + 0.5 底线（Reference.module.css:7-12 .setting）。
+    }.width('100%').constraintSize({ minHeight: 60 }).padding({ top: 16, bottom: 16 })
+      .borderWidth({ bottom: 0.5 }).borderColor($r('app.color.workspace_border'))
   }
 }

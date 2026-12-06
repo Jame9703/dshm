@@ -661,77 +661,97 @@ export struct DesktopSchedulePane {
 
   @Builder
   private Editor() {
-    Text(this.editId.length > 0 ? $r('app.string.desktop_schedule_editor_edit') : $r('app.string.desktop_schedule_new')).fontSize(18).fontWeight(FontWeight.Medium)
-    TextInput({ text: this.title, placeholder: $r('app.string.desktop_schedule_field_title') })
-      .key('desktopScheduleTitle').maxLength(120).enabled(!this.busy)
-      .onChange((value: string): void => { this.title = value; })
-    TextArea({ text: this.prompt, placeholder: $r('app.string.desktop_schedule_field_prompt') })
-      .key('desktopSchedulePrompt').height(92).enabled(!this.busy)
-      .onChange((value: string): void => { this.prompt = value; })
-    Button(RULES.find((row: ScheduleRuleChoice): boolean => row.id === this.kind)?.title ?? $r('app.string.desktop_schedule_rule_fallback'),
-      { buttonStyle: ButtonStyleMode.TEXTUAL })
-      .key('desktopScheduleRulePicker')
-      .bindMenu(RULES.map((row: ScheduleRuleChoice): MenuElement => {
-        return { value: row.title, 'action': (): void => {
-          if (this.kind !== row.id) {
-            this.kind = row.id;
-            this.rule = '';
+    // E2 D-H5：字段列 gap 20（TaskManagerPage.module.css:137 .taskEditor）；标题 14/500（:620 .createTitle）。
+    Column({ space: 20 }) {
+      Text(this.editId.length > 0 ? $r('app.string.desktop_schedule_editor_edit') : $r('app.string.desktop_schedule_new'))
+        .fontSize(14).fontWeight(500)
+      // E2 D-H5：字段 = 14 号 label + 8 间隙（TaskManagerPage.module.css:138-139 .editorField）。
+      Column({ space: 8 }) {
+        Text($r('app.string.desktop_schedule_field_title')).fontSize(14)
+        TextInput({ text: this.title, placeholder: $r('app.string.desktop_schedule_field_title') })
+          .key('desktopScheduleTitle').maxLength(120).enabled(!this.busy)
+          .onChange((value: string): void => { this.title = value; })
+      }.width('100%').alignItems(HorizontalAlign.Start)
+      Column({ space: 8 }) {
+        Text($r('app.string.desktop_schedule_field_prompt')).fontSize(14)
+        // E2 D-H5：指令框 112（可长到 160）/12 内距/0.5 描边/r16/14-24（TaskManagerPage.module.css:1104-1140 .instruction）。
+        TextArea({ text: this.prompt, placeholder: $r('app.string.desktop_schedule_field_prompt') })
+          .key('desktopSchedulePrompt').width('100%').constraintSize({ minHeight: 112, maxHeight: 160 })
+          .padding(12).borderRadius(16).border({ width: 0.5, color: $r('app.color.workspace_border') })
+          .backgroundColor($r('app.color.workspace_canvas')).fontSize(14).lineHeight(24).enabled(!this.busy)
+          .onChange((value: string): void => { this.prompt = value; })
+      }.width('100%').alignItems(HorizontalAlign.Start)
+      Column({ space: 8 }) {
+        Text($r('app.string.desktop_schedule_rule_fallback')).fontSize(14)
+        Button(RULES.find((row: ScheduleRuleChoice): boolean => row.id === this.kind)?.title ?? $r('app.string.desktop_schedule_rule_fallback'),
+          { buttonStyle: ButtonStyleMode.TEXTUAL })
+          .key('desktopScheduleRulePicker')
+          .bindMenu(RULES.map((row: ScheduleRuleChoice): MenuElement => {
+            return { value: row.title, 'action': (): void => {
+              if (this.kind !== row.id) {
+                this.kind = row.id;
+                this.rule = '';
+              }
+            } };
+          }), desktopMenuOptions(Placement.BottomLeft))
+        if (this.kind === 'rrule') {
+          TextArea({ text: this.rule, placeholder: $r('app.string.desktop_schedule_rrule_placeholder') }).height(86)
+            .onChange((value: string): void => { this.rule = value; })
+        } else {
+          TextInput({ text: this.rule,
+            placeholder: RULES.find((row: ScheduleRuleChoice): boolean => row.id === this.kind)?.placeholder ?? '' })
+            .onChange((value: string): void => { this.rule = value; })
+        }
+        if (this.kind === 'at') {
+          TextInput({ text: this.time, placeholder: $r('app.string.desktop_schedule_field_time') })
+            .onChange((value: string): void => { this.time = value; })
+        }
+        if (this.kind === 'at' || this.kind === 'daily' || this.kind === 'weekly' || this.kind === 'cron') {
+          TextInput({ text: this.zone, placeholder: $r('app.string.desktop_schedule_zone_placeholder') })
+            .onChange((value: string): void => { this.zone = value; })
+        }
+        if (this.kind === 'weekly') {
+          Row({ space: 6 }) {
+            ForEach([1, 2, 3, 4, 5, 6, 7], (day: number) => {
+              Button(WEEKDAYS[day - 1], {
+                buttonStyle: this.weekday.includes(day) ? ButtonStyleMode.NORMAL : ButtonStyleMode.TEXTUAL
+              }).onClick((): void => {
+                this.weekday = this.weekday.includes(day) ?
+                  this.weekday.filter((value: number): boolean => value !== day) : [...this.weekday, day];
+              })
+            }, (day: number): string => '' + day)
           }
-        } };
-      }), desktopMenuOptions(Placement.BottomLeft))
-    if (this.kind === 'rrule') {
-      TextArea({ text: this.rule, placeholder: $r('app.string.desktop_schedule_rrule_placeholder') }).height(86)
-        .onChange((value: string): void => { this.rule = value; })
-    } else {
-      TextInput({ text: this.rule,
-        placeholder: RULES.find((row: ScheduleRuleChoice): boolean => row.id === this.kind)?.placeholder ?? '' })
-        .onChange((value: string): void => { this.rule = value; })
-    }
-    if (this.kind === 'at') {
-      TextInput({ text: this.time, placeholder: $r('app.string.desktop_schedule_field_time') })
-        .onChange((value: string): void => { this.time = value; })
-    }
-    if (this.kind === 'at' || this.kind === 'daily' || this.kind === 'weekly' || this.kind === 'cron') {
-      TextInput({ text: this.zone, placeholder: $r('app.string.desktop_schedule_zone_placeholder') })
-        .onChange((value: string): void => { this.zone = value; })
-    }
-    if (this.kind === 'weekly') {
-      Row({ space: 6 }) {
-        ForEach([1, 2, 3, 4, 5, 6, 7], (day: number) => {
-          Button(WEEKDAYS[day - 1], {
-            buttonStyle: this.weekday.includes(day) ? ButtonStyleMode.NORMAL : ButtonStyleMode.TEXTUAL
-          }).onClick((): void => {
-            this.weekday = this.weekday.includes(day) ?
-              this.weekday.filter((value: number): boolean => value !== day) : [...this.weekday, day];
-          })
-        }, (day: number): string => '' + day)
+        }
+      }.width('100%').alignItems(HorizontalAlign.Start)
+      Column({ space: 8 }) {
+        Text($r('app.string.desktop_schedule_target_fallback')).fontSize(14)
+        Button(TARGETS.find((row: ScheduleRuleChoice): boolean => row.id === this.targetKind)?.title ?? $r('app.string.desktop_schedule_target_fallback'),
+          { buttonStyle: ButtonStyleMode.TEXTUAL })
+          .key('desktopScheduleTargetPicker')
+          .bindMenu(TARGETS.map((row: ScheduleRuleChoice): MenuElement => {
+            return { value: row.title, 'action': (): void => { this.targetKind = row.id; } };
+          }), desktopMenuOptions(Placement.BottomLeft))
+        if (this.targetKind === 'session') {
+          TextInput({ text: this.targetSession, placeholder: $r('app.string.desktop_schedule_field_session') })
+            .onChange((value: string): void => { this.targetSession = value; })
+        } else {
+          TextInput({ text: this.cwd, placeholder: $r('app.string.desktop_schedule_field_cwd') })
+            .onChange((value: string): void => { this.cwd = value; })
+          TextInput({ text: this.preset, placeholder: $r('app.string.desktop_schedule_field_preset') })
+            .onChange((value: string): void => { this.preset = value; })
+        }
+      }.width('100%').alignItems(HorizontalAlign.Start)
+      Row({ space: 10 }) {
+        Button($r('app.string.desktop_schedule_save')).key('desktopScheduleSave')
+          .enabled(!this.busy && !this.conflict).onClick((): void => { this.save(); })
+        if (this.conflict) {
+          Button($r('app.string.desktop_schedule_rebase'), { buttonStyle: ButtonStyleMode.TEXTUAL })
+            .key('desktopScheduleRebase').enabled(!this.busy).onClick((): void => { this.rebaseDraft(); })
+        }
+        Button($r('app.string.desktop_schedule_cancel'), { buttonStyle: ButtonStyleMode.TEXTUAL }).enabled(!this.busy)
+          .onClick((): void => { this.closeDetail(); })
       }
-    }
-    Button(TARGETS.find((row: ScheduleRuleChoice): boolean => row.id === this.targetKind)?.title ?? $r('app.string.desktop_schedule_target_fallback'),
-      { buttonStyle: ButtonStyleMode.TEXTUAL })
-      .key('desktopScheduleTargetPicker')
-      .bindMenu(TARGETS.map((row: ScheduleRuleChoice): MenuElement => {
-        return { value: row.title, 'action': (): void => { this.targetKind = row.id; } };
-      }), desktopMenuOptions(Placement.BottomLeft))
-    if (this.targetKind === 'session') {
-      TextInput({ text: this.targetSession, placeholder: $r('app.string.desktop_schedule_field_session') })
-        .onChange((value: string): void => { this.targetSession = value; })
-    } else {
-      TextInput({ text: this.cwd, placeholder: $r('app.string.desktop_schedule_field_cwd') })
-        .onChange((value: string): void => { this.cwd = value; })
-      TextInput({ text: this.preset, placeholder: $r('app.string.desktop_schedule_field_preset') })
-        .onChange((value: string): void => { this.preset = value; })
-    }
-    Row({ space: 10 }) {
-      Button($r('app.string.desktop_schedule_save')).key('desktopScheduleSave')
-        .enabled(!this.busy && !this.conflict).onClick((): void => { this.save(); })
-      if (this.conflict) {
-        Button($r('app.string.desktop_schedule_rebase'), { buttonStyle: ButtonStyleMode.TEXTUAL })
-          .key('desktopScheduleRebase').enabled(!this.busy).onClick((): void => { this.rebaseDraft(); })
-      }
-      Button($r('app.string.desktop_schedule_cancel'), { buttonStyle: ButtonStyleMode.TEXTUAL }).enabled(!this.busy)
-        .onClick((): void => { this.closeDetail(); })
-    }
+    }.width('100%').alignItems(HorizontalAlign.Start)
   }
 
   @Builder
@@ -876,29 +896,44 @@ export struct DesktopSchedulePane {
   }
 
   @Builder
+  private DetailTab(tabKey: string, label: Resource, selected: boolean, onChoose: () => void) {
+    // E2 D-H6：13/16、500、下留 13 + 2 高下划线（TaskManagerPage.module.css:682-712 .detailTab/::after）。
+    Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+      Column() {
+        Text(label).fontSize(13).lineHeight(16).fontWeight(500)
+          .fontColor(selected ? $r('sys.color.brand') : $r('sys.color.font_tertiary'))
+          .padding({ bottom: 13 })
+        Divider().strokeWidth(2).width('100%').color(selected ? $r('sys.color.brand') : Color.Transparent)
+      }.height(44).justifyContent(FlexAlign.End)
+    }.key(tabKey).height(44).padding(0).borderRadius(0).accessibilitySelected(selected).onClick(onChoose)
+  }
+
+  @Builder
   private Detail() {
-    Column({ space: 8 }) {
-      Row({ space: 6 }) {
+    // E2 D-H6：tab 条 44 高、0 24 内距、0.5 底线（TaskManagerPage.module.css:628-638 .detailTabsBar）。
+    Column({ space: 0 }) {
+      Row({ space: 20 }) {
         if (this.detailId()) {
-          Button($r('app.string.desktop_schedule_rules'), {
-            buttonStyle: this.historyId ? ButtonStyleMode.TEXTUAL : ButtonStyleMode.NORMAL
-          }).key('desktopScheduleRuleTab').onClick((): void => { if (!this.busy) { this.historyId = ''; } })
-          Button($r('app.string.desktop_schedule_records'), {
-            buttonStyle: this.historyId ? ButtonStyleMode.NORMAL : ButtonStyleMode.TEXTUAL
-          }).key('desktopScheduleHistoryTab').onClick((): void => {
+          this.DetailTab('desktopScheduleRuleTab', $r('app.string.desktop_schedule_rules'), this.historyId.length === 0, (): void => {
+            if (!this.busy) { this.historyId = ''; }
+          })
+          this.DetailTab('desktopScheduleHistoryTab', $r('app.string.desktop_schedule_records'), this.historyId.length > 0, (): void => {
             const row = this.taskById(this.detailId());
             if (row !== undefined && !this.busy) { this.taskAction('history', row); }
           })
         }
         Blank()
         Button($r('app.string.desktop_schedule_close'), { buttonStyle: ButtonStyleMode.TEXTUAL })
-          .key('desktopScheduleCloseDetail').enabled(!this.busy).onClick((): void => { this.closeDetail(); })
-      }.width('100%')
+          .key('desktopScheduleCloseDetail').fontSize(13).fontColor($r('sys.color.font_tertiary'))
+          .height(44).enabled(!this.busy).onClick((): void => { this.closeDetail(); })
+      }.width('100%').height(44).padding({ left: 24, right: 24 })
+        .borderWidth({ bottom: 0.5 }).borderColor($r('app.color.workspace_border'))
       Scroll() {
         Column({ space: 8 }) {
           if (this.historyId) { this.History() }
           else { this.Editor() }
-        }.width('100%').alignItems(HorizontalAlign.Start)
+        // E2 D-H4：详情滚动区 24/24/24/28 内距（TaskManagerPage.module.css:718-727 .detailScroll，--detail-gutter 24 见 :506）。
+        }.width('100%').alignItems(HorizontalAlign.Start).padding({ left: 24, right: 24, top: 24, bottom: 28 })
       }.width('100%').layoutWeight(1).align(Alignment.TopStart)
     }.layoutWeight(1).height('100%').key('desktopScheduleDetail')
   }
