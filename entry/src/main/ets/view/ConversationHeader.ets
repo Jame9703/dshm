@@ -29,7 +29,7 @@ import {
   Fs, JobDot, Radius, SemanticColor, Sp, Sz,
   jobCountLabel, jobDotState, jobDurationText, jobDurationTitle, jobElapsedMs,
   jobListA11y, jobListVisible, jobRowStatusText, matchCounterText, orderedJobs,
-  relativeTime, sessionContextLine
+  relativeTime, relativeTimeText, sessionContextLine
 } from 'appstate';
 import type { SessionJob, SessionStatsInput, TrajectoryItem } from 'appstate';
 import { activateOnKey } from './KeyboardActivation';
@@ -106,7 +106,7 @@ export struct ConversationHeader {
    */
   private contextLine(): string {
     const updated: string = this.sessionUpdatedAt > 0
-      ? relativeTime(this.sessionUpdatedAt, Date.now())
+      ? this.plainText(relativeTimeText(this.sessionUpdatedAt, Date.now()))
       : '';
     return sessionContextLine(this.workspaceName, this.modelLabel, updated);
   }
@@ -274,6 +274,11 @@ export struct ConversationHeader {
    * 这里做一次收窄：字符串直接用，资源按当前语言解析。
    */
   private a11yText(value: ResourceStr): string {
+    return this.plainText(value);
+  }
+
+  /** 资源或字符串 → 当前语言下的纯字符串（要拼进复合文案时用）。 */
+  private plainText(value: ResourceStr): string {
     if (typeof value === 'string') { return value; }
     const context = this.getUIContext().getHostContext();
     return context === undefined ? '' : context.resourceManager.getStringSync(value.id);

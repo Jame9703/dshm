@@ -63,6 +63,7 @@ export {
   pendingSortKey,
   previewOutput,
   relativeTime,
+  relativeTimeText,
   riskLabel,
   sessionSubtitle,
   sortPending,

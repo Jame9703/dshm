@@ -30,6 +30,19 @@ export function relativeTime(atMs: number, nowMs: number): string {
   return formatDate(atMs);
 }
 
+/**
+ * 相对时间的可渲染结果：一分钟以内用资源里的「刚刚」/ "now"，其余沿用 `relativeTime`。
+ *
+ * `relativeTime` 是纯计算函数（有 fixture 覆盖），拿不到资源环境；而 `'now'` 是英文字面量，
+ * 中文界面上会直接露出来。这里只在最近一分钟这一档做替换，其余档位是数字模板，跨语言成立。
+ */
+export function relativeTimeText(atMs: number, nowMs: number): ResourceStr {
+  if (atMs > 0 && nowMs - atMs < 60 * 1000) {
+    return $r('app.string.desktop_sidebar_time_now');
+  }
+  return relativeTime(atMs, nowMs);
+}
+
 /** 绝对日期 YYYY-MM-DD */
 export function formatDate(atMs: number): string {
   const d: Date = new Date(atMs);
@@ -231,9 +244,13 @@ export function speakable(item: TrajectoryItem): ResourceStr[] {
 
 /** 会话列表项的副信息行（D3 §3.1） */
 export function sessionSubtitle(workspace: string, updatedAt: number, nowMs: number): ResourceStr {
-  const time: string = relativeTime(updatedAt, nowMs);
+  const raw: string = relativeTime(updatedAt, nowMs);
+  if (raw.length === 0) {
+    return workspace;
+  }
+  const time: ResourceStr = relativeTimeText(updatedAt, nowMs);
   if (workspace.length === 0) {
     return time;
   }
-  return time.length === 0 ? workspace : $r('app.string.model_session_subtitle', workspace, time);
+  return $r('app.string.model_session_subtitle', workspace, time);
 }

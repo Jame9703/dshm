@@ -19,7 +19,7 @@
 
 import { HubBanner } from './HubBanner';
 import { PendingPane } from './PendingPane';
-import { CoreViewState, Fs, HarmonyIconSize, HubPhase, PendingItem, Radius, SessionListItem, Sp, Sz, WorkspaceItem, formatClock, relativeTime, sessionEmptyCopy } from 'appstate';
+import { CoreViewState, Fs, HarmonyIconSize, HubPhase, PendingItem, Radius, SessionListItem, Sp, Sz, WorkspaceItem, formatClock, relativeTimeText, sessionEmptyCopy } from 'appstate';
 
 export interface WorkspaceBrowserFacade {
   answerPending: (item: PendingItem, selected: string[], custom: string) => void;
@@ -62,6 +62,19 @@ export struct WorkspaceBrowser {
   /** 是否紧凑（由挂载方按轨道宽度给） */
 
   @Prop compact: boolean = false;
+
+  /** 会话行的「相对时间 · 钟点」：一分钟以内换成资源里的「刚刚」/ "now"，其余是数字模板。 */
+  private sessionTimeText(item: SessionListItem): string {
+    const relative: string = this.plainText(relativeTimeText(item.updatedAt, Date.now()));
+    return `${relative} · ${formatClock(item.updatedAt)}`;
+  }
+
+  /** 资源或字符串 → 当前语言下的纯字符串（要拼进复合文案时用）。 */
+  private plainText(value: ResourceStr): string {
+    if (typeof value === 'string') { return value; }
+    const context = this.getUIContext().getHostContext();
+    return context === undefined ? '' : context.resourceManager.getStringSync(value.id);
+  }
 
   @Builder
   workspaceHub(compact: boolean) {
@@ -349,8 +362,7 @@ export struct WorkspaceBrowser {
               })
           }
           .width('100%')
-          Text(s.blank ? $r('app.string.status_not_started')
-            : `${relativeTime(s.updatedAt, Date.now())} · ${formatClock(s.updatedAt)}`)
+          Text(s.blank ? $r('app.string.status_not_started') : this.sessionTimeText(s))
             .fontSize(Fs.CAPTION)
             .fontColor($r('sys.color.font_tertiary'))
             .width('100%')
