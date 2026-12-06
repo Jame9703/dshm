@@ -8220,7 +8220,6 @@ struct DesktopWorkspace {
     }
     .width('100%').height(accent ? 38 : (this.sidebarCollapsed ? 36 : 32))
     .borderRadius(accent ? 9 : (this.sidebarCollapsed ? 12 : 8))
-    .margin({ bottom: this.sidebarCollapsed ? 10 : 0 })
     .padding({ left: this.sidebarCollapsed ? 0 : 8, right: this.sidebarCollapsed ? 0 : 8 })
     .align(accent || this.sidebarCollapsed ? Alignment.Center : Alignment.Start)
     .backgroundColor(accent ? $r('app.color.workspace_action') : Color.Transparent)
@@ -8276,7 +8275,6 @@ struct DesktopWorkspace {
         this.SidebarIconLabel($r('app.media.dsh_clock_outline'), $r('app.string.desktop_experiment_schedule'))
       }.key('desktopSidebarScheduleLauncher').width('100%').height(this.sidebarCollapsed ? 36 : 32)
         .borderRadius(this.sidebarCollapsed ? 12 : 8)
-        .margin({ bottom: this.sidebarCollapsed ? 10 : 0 })
         .padding({ left: this.sidebarCollapsed ? 0 : 8, right: this.sidebarCollapsed ? 0 : 36 })
         .align(this.sidebarCollapsed ? Alignment.Center : Alignment.Start)
         .backgroundColor(this.panel === 'schedule' ? $r('app.color.workspace_selection') : Color.Transparent)
@@ -8355,7 +8353,6 @@ struct DesktopWorkspace {
       this.SidebarIconLabel($r('app.media.dsh_sidebar_launcher_more'), $r('app.string.desktop_experiment_more'))
     }.key('desktopSidebarPanelMenu').width('100%').height(this.sidebarCollapsed ? 36 : 32)
       .borderRadius(this.sidebarCollapsed ? 12 : 8)
-        .margin({ bottom: this.sidebarCollapsed ? 10 : 0 })
       .padding({ left: this.sidebarCollapsed ? 0 : 8, right: this.sidebarCollapsed ? 0 : 8 })
       .align(this.sidebarCollapsed ? Alignment.Center : Alignment.Start).focusOnTouch(false)
       .accessibilityText($r('app.string.desktop_experiment_more')).accessibilitySelected(this.sidebarPanelMenuOpen)
@@ -9228,7 +9225,7 @@ struct DesktopWorkspace {
     // 外层只承载 56vp 轨道底色与内边距（收起态 10 + 内容 36 + 10），内层内容整体做
     // 淡出 / 淡入与轨道入场位移，所以 opacity 不会把侧栏底色一起淡掉，translate 也不会撑宽布局。
     Column() {
-      Column({ space: 2 }) {
+      Column({ space: this.sidebarCollapsed ? 12 : 2 }) {
         Row({ space: 8 }) {
           if (!this.sidebarCollapsed) {
             Image($r('app.media.logo_dark')).width(24).height(24).objectFit(ImageFit.Contain)
@@ -9243,15 +9240,15 @@ struct DesktopWorkspace {
             $r('app.string.desktop_experiment_collapse_sidebar'))
           .onClick((): void => { this.toggleSidebar(); })
         }
-        .width('100%').height(60).padding({ left: this.sidebarCollapsed ? 0 : 8 })
+        .width('100%').height(this.sidebarCollapsed ? 36 : 60).padding({ left: this.sidebarCollapsed ? 0 : 8 })
         .justifyContent(this.sidebarCollapsed ? FlexAlign.Center : FlexAlign.Start)
+        .alignItems(this.sidebarCollapsed ? VerticalAlign.Top : VerticalAlign.Center)
         this.SidebarNewSession()
-        Blank().height(this.sidebarCollapsed ? 8 : 2)
+        if (!this.sidebarCollapsed) { Blank().height(2) }
         Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
           this.SidebarIconLabel($r('app.media.dsh_plugin_pinwheel_outline'), $r('app.string.desktop_experiment_plugins'))
         }.key('desktopSidebarPluginLauncher').width('100%').height(this.sidebarCollapsed ? 36 : 32)
           .borderRadius(this.sidebarCollapsed ? 12 : 8)
-          .margin({ bottom: this.sidebarCollapsed ? 10 : 0 })
           .padding({ left: this.sidebarCollapsed ? 0 : 8, right: this.sidebarCollapsed ? 0 : 8 })
           .align(this.sidebarCollapsed ? Alignment.Center : Alignment.Start)
           .backgroundColor(this.panel === 'plugins' ? $r('app.color.workspace_selection') : Color.Transparent)
@@ -9289,9 +9286,9 @@ struct DesktopWorkspace {
       // 下一帧再动画回 0；这样 49px 入场不会在宽度过渡里被提前吃掉。
       .translate({ x: this.sidebarRailLift })
     }
-    .width('100%')
-    .height('100%')
-    .padding({ left: this.sidebarCollapsed ? 10 : 8, right: this.sidebarCollapsed ? 10 : 8, bottom: 8 })
+    .width('100%').height('100%')
+    .padding({ top: this.sidebarCollapsed ? 18 : 6, bottom: 6,
+      left: this.sidebarCollapsed ? 10 : 8, right: this.sidebarCollapsed ? 10 : 8 })
     .backgroundColor($r('app.color.workspace_sidebar'))
     .border({ width: { right: 1 }, color: $r('app.color.workspace_border') })
   }
