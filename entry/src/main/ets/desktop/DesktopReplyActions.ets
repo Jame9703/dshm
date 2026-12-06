@@ -287,6 +287,7 @@ export struct DesktopReplyActions {
   }
 
   build() {
+    // WebUI 的 .actions 有 margin-left:-6，让 28 的命中区与正文光学对齐（AssistantMarkdown.module.css:87-90）。
     Row({ space: 8 }) {
       Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
         this.Icon(this.copied ? $r('app.media.dsh_dock_check') : $r('app.media.dsh_session_copy'))
@@ -350,6 +351,7 @@ export struct DesktopReplyActions {
           .fontSize(12).fontColor($r('sys.color.font_tertiary')).margin({ left: 8 })
       }
     }.width('100%').constraintSize({ maxWidth: this.contentMaxWidth })
+      .margin({ left: -6 })
       .onHover((hovered: boolean): void => {
         this.hoverTransition((): void => { this.barHovered = hovered; });
       })

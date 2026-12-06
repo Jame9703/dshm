@@ -764,19 +764,21 @@ export struct DesktopSchedulePane {
 
   @Builder
   private Task(row: Object) {
-    Row({ space: 7 }) {
+    // WebUI 的 .row 是 padding 8、radius lg(16)、高度自适应（TaskManagerPage.module.css:309-320）；
+    // 标题 500 权重 + 23px 行距（.rowTitle），摘要与元信息都是 13/21（.rowSummary / .metadata）。
+    Row({ space: 12 }) {
       Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
-        Column({ space: 5 }) {
-          Text(getString(row, 'title') || getString(row, 'prompt') || '').width('100%').fontSize(14)
+        Column({ space: 0 }) {
+          Text(getString(row, 'title') || getString(row, 'prompt') || '').width('100%').fontSize(14).lineHeight(23)
             .fontWeight(FontWeight.Medium).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-          Text(getString(row, 'prompt') ?? '').width('100%').fontSize(12).maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor($r('sys.color.font_secondary'))
+          Text(getString(row, 'prompt') ?? '').width('100%').fontSize(13).lineHeight(21).maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor($r('sys.color.font_tertiary')).margin({ top: 2 })
           Row({ space: 7 }) {
-            Text(this.statusLabel(getString(row, 'status') ?? '')).fontSize(11).fontColor($r('sys.color.font_secondary'))
-            Text(formatTime(desktopScheduleNextTime(row))).fontSize(11).fontColor($r('sys.color.font_secondary'))
+            Text(this.statusLabel(getString(row, 'status') ?? '')).fontSize(13).lineHeight(21).fontColor($r('sys.color.font_tertiary'))
+            Text(formatTime(desktopScheduleNextTime(row))).fontSize(13).lineHeight(21).fontColor($r('sys.color.font_tertiary'))
           }.width('100%')
         }.width('100%').alignItems(HorizontalAlign.Start)
-      }.key('desktopScheduleTask-' + (getString(row, 'id') ?? '')).layoutWeight(1).height(76).borderRadius(8)
+      }.key('desktopScheduleTask-' + (getString(row, 'id') ?? '')).layoutWeight(1).borderRadius(16)
         .accessibilitySelected(this.detailId() === getString(row, 'id')).enabled(!this.busy)
         .onClick((): void => { this.chooseEditor(row); })
       Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
@@ -784,7 +786,7 @@ export struct DesktopSchedulePane {
       }.key('desktopScheduleTaskMenu-' + (getString(row, 'id') ?? '')).width(32).height(32).padding(0)
         .accessibilityText($r('app.string.desktop_schedule_task_options')).enabled(!this.busy)
         .bindMenu(this.rowActions(row), desktopMenuOptions(Placement.BottomRight))
-    }.width('100%').padding({ left: 2, right: 5 }).borderRadius(12)
+    }.width('100%').padding(8).borderRadius(16)
       .backgroundColor(this.detailId() === getString(row, 'id') ? $r('app.color.workspace_selection') :
         $r('app.color.workspace_panel'))
   }
@@ -804,7 +806,8 @@ export struct DesktopSchedulePane {
 
   @Builder
   private List() {
-    Column({ space: 10 }) {
+    // WebUI 的行距是 2（.listRows gap:2），不是 10。
+    Column({ space: 2 }) {
       // WebUI 的 TaskManagerPage.module.css：.filterTab 高 28、左右内边距 10、圆角 radius-sm(8)、
       // 14/22 字号，选中项用 interactive-bg-hover 底色；.filterTabs 的 chip 间距 12，整组左对齐。
       Row({ space: 12 }) {
@@ -932,7 +935,9 @@ export struct DesktopSchedulePane {
   }
 
   build() {
-    Column({ space: 14 }) {
+    // TaskManagerPage.module.css：.pageContent 底 48、标题行 padding-top 28 且 margin-bottom 24、
+    // .listRows 行距 2（.pageHeading:57-67、:40-48、:298-305）。
+    Column({ space: 24 }) {
       Row({ space: 16 }) {
         Text($r('app.string.desktop_experiment_schedule')).fontSize(20).lineHeight(28).fontWeight(FontWeight.Medium).layoutWeight(1)
         this.CreateButtons()
@@ -947,7 +952,7 @@ export struct DesktopSchedulePane {
         if (!this.hasDetail() || this.paneWidth >= 840) { this.List() }
         if (this.hasDetail()) { this.Detail() }
       }.width('100%').layoutWeight(1).alignItems(VerticalAlign.Top)
-    }.padding({ left: this.pageInset(), right: this.pageInset(), top: 20, bottom: 24 })
+    }.padding({ left: this.pageInset(), right: this.pageInset(), top: 28, bottom: 48 })
       .height('100%').layoutWeight(1).alignItems(HorizontalAlign.Start)
       .onAreaChange((_old: Area, area: Area): void => {
         const width = Number(area.width);

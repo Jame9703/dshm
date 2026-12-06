@@ -100,7 +100,8 @@ export struct DesktopModelPicker {
   }
 
   private triggerSize(): SizeOptions {
-    return this.compactTrigger() ? { width: 32, height: 32 } : { height: 28 };
+    // WebUI 的触发器恒定 28 高（ModelSelect.module.css:20）；窄到放不下文字时只剩图标，宽度也按 28 算。
+    return this.compactTrigger() ? { width: 28, height: 28 } : { height: 28 };
   }
 
   private triggerAccessibilityText(): string {
@@ -439,16 +440,18 @@ export struct DesktopModelPicker {
             Image($r('app.media.dsh_model_data_outline')).width(16).height(16).supportSvg2(true).accessibilityLevel('no')
           }
         } else {
-          Image($r('app.media.dsh_model_data_outline')).width(16).height(16).supportSvg2(true).accessibilityLevel('no')
+          // 宽态只显示文字：WebUI 的 .triggerIcon 默认 display:none，只有放不下文字时才用图标替换
+          // （ModelSelect.module.css:69-80）。原先宽态也挂了一枚常驻的数据图标，比参考多一个元素。
           this.Badge(this.selectedModel())
           Text(this.modelCaption()).fontSize(13).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-            .fontColor($r('sys.color.font_primary')).constraintSize({ maxWidth: 360 })
+            .fontColor($r('sys.color.font_secondary')).constraintSize({ maxWidth: 360 })
           if (this.triggerEffortCaption()) {
-            Text(this.triggerEffortCaption()).fontSize(12).maxLines(1).fontColor($r('sys.color.font_secondary'))
+            Text(this.triggerEffortCaption()).fontSize(13).maxLines(1).fontColor($r('sys.color.font_tertiary'))
           }
           if (this.saving) { LoadingProgress().width(13).height(13) }
           else {
             Image($r('app.media.dsh_queue_chevron_down_outline')).width(12).height(12).supportSvg2(true)
+              .fillColor($r('sys.color.font_tertiary'))
               .rotate({ angle: this.opened ? 180 : 0 }).accessibilityLevel('no')
           }
         }

@@ -113,7 +113,8 @@ export struct DesktopUserMessageActions {
     Row({ space: 8 }) {
       if (this.clock() !== '') {
         Text(this.clock()).key('desktopUserMessageTime-' + this.messageId)
-          .fontSize(this.bodySize - 1).fontColor($r('sys.color.font_tertiary'))
+          // WebUI 的时钟是 13/24、右内距 12（MessageIconActions.module.css:13-18）。
+          .fontSize(this.bodySize - 1).lineHeight(24).fontColor($r('sys.color.font_tertiary'))
           .margin({ right: 12 }).maxLines(1)
       }
       Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {

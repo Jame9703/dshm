@@ -3931,8 +3931,13 @@ export struct DesktopConversationPane {
       // 气泡左右内距 16：对齐 WebUI padding 10px 16px（UserMessageBubble.module.css:5）。
       .padding({ left: 16, right: 16, top: 10, bottom: 10 })
       // 气泡圆角 20：对齐 WebUI --dsw-radius-xl（UserMessageBubble.module.css:4）。
+      // 用户气泡的底色是专用 token --dsw-specific-bubble（UserMessageBubble.module.css:3）：
+      // 浅色 #EDF3FE（design-platform.css:29 的 deepseek-50）、暗色 #2C2C2E（:461 的 neutral-bluish-850）。
+      // 原先借用 workspace_panel（浅色 #F4F5F6），在白色画布上几乎看不出气泡。
       .constraintSize({ maxWidth: this.userBubbleMaxWidth() }).borderRadius(20)
-      .backgroundColor($r('app.color.workspace_panel'))
+      // 行高 22：UserMessageBubble.module.css:7 的 line-height，多行消息的气泡高度才一致。
+      .lineHeight(22)
+      .backgroundColor($r('app.color.user_bubble_fill'))
   }
 
   private assistantQuoteOwner(item: TrajectoryItem): string {
@@ -4203,7 +4208,10 @@ export struct DesktopConversationPane {
       }
       Stack({ alignContent: Alignment.TopStart }) {
         RichEditor({ controller: this.composer.controller })
-        .placeholder(this.composerPlaceholder(), { font: { size: this.typography.textSize, family: this.typography.textFamily } })
+        // 占位文字走 label-caption 色（InputBar.module.css:235-238），否则默认占位色比参考更淡。
+        .placeholder(this.composerPlaceholder(),
+          { font: { size: this.typography.textSize, family: this.typography.textFamily },
+            fontColor: $r('sys.color.font_tertiary') })
         .key('desktopSlashComposer').id(this.composerFocusTarget()).enterKeyType(EnterKeyType.Send)
         .width('100%').constraintSize({ minHeight: this.showsNewSessionHero() ? COMPOSER_HERO_MIN_HEIGHT : COMPOSER_MIN_HEIGHT,
           maxHeight: COMPOSER_MAX_HEIGHT })

@@ -4179,7 +4179,7 @@ export struct DesktopPluginsPane {
       else {
        Column({ space: 0 }) {
        Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center,
-        space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
+        space: { main: LengthMetrics.vp(16), cross: LengthMetrics.vp(8) } }) {
         // WebUI 的 PluginManagerPage.module.css：.pageTitle 为 20/28、字重 500。
         Text($r('app.string.desktop_plugin_detail_crumb')).key('desktopPluginPageTitle')
           .fontSize(20).lineHeight(28).fontWeight(FontWeight.Medium)
@@ -4292,7 +4292,9 @@ export struct DesktopPluginsPane {
       }
       .width('100%').layoutWeight(1).align(Alignment.TopStart)
     }
-    .padding({ left: this.pageInset(), right: this.pageInset(), top: 20, bottom: 24 })
+    // PluginManagerPage.module.css 的页面内边距是 clamp(24px,4vw,48px)，顶 28（--plugin-page-top-inset）、
+    // 底 48（.pageBody padding-bottom），标题行 gap 16（.pageHead）。*
+    .padding({ left: this.pageInset(), right: this.pageInset(), top: 28, bottom: 48 })
     .height('100%').layoutWeight(1).alignItems(HorizontalAlign.Start)
     .onAreaChange((_previous: Area, current: Area): void => { this.paneWidth = Number(current.width); })
   }

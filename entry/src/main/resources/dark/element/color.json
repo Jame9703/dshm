@@ -30,6 +30,10 @@
       "value": "#353638"
     },
     {
+      "name": "user_bubble_fill",
+      "value": "#2C2C2E"
+    },
+    {
       "name": "workspace_selection",
       "value": "#2D2D2E"
     },
