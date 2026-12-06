@@ -323,10 +323,12 @@ export struct DesktopContextMessageRow {
           Blank().width(this.bodySize + 8)
           Scroll() {
             DesktopContextMessageBody({ row: this.row, codeSize: this.codeSize, codeFamily: this.codeFamily })
+          // WebUI 的 ContextInjectionRow.module.css：.body 是 141 上限的代码块，padding 10/16/12/12、
+          // 圆角 --dsw-radius-md（12）、底色 --dsw-alias-markdown-code-block（柔蓝 50 / 900）。
           }.key('desktopContextBody-' + this.row.id).layoutWeight(1).constraintSize({ maxHeight: 141 })
-            .padding({ left: 12, right: 16, top: 10, bottom: 12 }).borderRadius(8)
+            .padding({ left: 12, right: 16, top: 10, bottom: 12 }).borderRadius(12)
             .nestedScroll({ scrollForward: NestedScrollMode.SELF_FIRST, scrollBackward: NestedScrollMode.SELF_FIRST })
-            .backgroundColor($r('app.color.workspace_panel'))
+            .backgroundColor($r('app.color.markdown_code_block_fill'))
         }.width('100%')
       }
     }.key('desktopContextMessage-' + this.row.id).width('100%').padding({ bottom: this.open ? 4 : 0 })

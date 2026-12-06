@@ -35,6 +35,10 @@
       "value": "#EDF3FE"
     },
     {
+      "name": "markdown_code_block_fill",
+      "value": "#F9FAFB"
+    },
+    {
       "name": "workspace_selection",
       "value": "#ECEEF0"
     },

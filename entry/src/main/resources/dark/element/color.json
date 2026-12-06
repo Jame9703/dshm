@@ -34,6 +34,10 @@
       "value": "#2C2C2E"
     },
     {
+      "name": "markdown_code_block_fill",
+      "value": "#1B1B1C"
+    },
+    {
       "name": "workspace_selection",
       "value": "#2D2D2E"
     },
