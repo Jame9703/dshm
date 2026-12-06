@@ -212,6 +212,14 @@ import lazy { AboutPanel } from '../view/AboutPanel';
 
 const DOMAIN: number = 0xD000;
 const TAG: string = 'DshDesktopWorkspace';
+/**
+ * 窗口标题事件（页面 → EntryAbility 的 eventHub 通道）。
+ *
+ * 与 `entryability/EntryAbility.ets` 的 `EVENT_DESKTOP_WINDOW_TITLE` 逐字一致：页面拿不到
+ * `windowStage`，只能把「当前会话名 / 面板是否打开」交给能力层，由它调 `setWindowTitle`
+ * 落成 WebUI 的标题口径（`会话名 — 产品名`，面板打开时只显示产品名）。
+ */
+const EVENT_DESKTOP_WINDOW_TITLE: string = 'dshDesktopWindowTitle';
 const DOCK_HANDLE_WIDTH: number = 7;
 // WebUI 收起后的图标轨道是 56px：24px 图标列 + 两侧 16px 内边距（ui-layout 的 columns.ts SIDEBAR_COLLAPSED）。
 const SIDEBAR_COLLAPSED_WIDTH: number = 56;
@@ -615,7 +623,7 @@ struct DesktopWorkspace {
   @State private shortcutsOpen: boolean = false;
   @State private shortcutBindings: DesktopShortcutRow[] = desktopShortcutRows([]);
   @State private terminalCreateRequest?: DesktopTerminalLaunchRequest = undefined;
-  @State private selectedTitle: ResourceStr = '';
+  @State @Watch('publishWindowTitle') private selectedTitle: ResourceStr = '';
   @State private selectedSessionDirectory: string = '';
   @State private referenceOffer: DesktopFileReferenceOffer | undefined = undefined;
   @State private ready: boolean = false;
@@ -623,9 +631,11 @@ struct DesktopWorkspace {
   @State private switching: boolean = false;
   // Nonreactive guard for the native draft-switch prompt; no rendering change while it is up.
   private webSwitchConfirming: boolean = false;
-  @State private settingsOpen: boolean = false;
+  @State @Watch('publishWindowTitle') private settingsOpen: boolean = false;
   /* 开源声明浮层：仅点击页脚菜单后置真、条件挂载 AboutPanel（点开才读 rawfile）。 */
-  @State private aboutOpen: boolean = false;
+  @State @Watch('publishWindowTitle') private aboutOpen: boolean = false;
+  /** 「关于」打开时定位的页签（`version` / `oss`）：页脚菜单两个入口各自给值，见 sidebarActions。 */
+  @State private aboutTab: string = 'oss';
   private settingsSurface?: ComponentContent<DesktopSettingsSurfaceParams>;
   private remoteFeedback?: DesktopRemoteFeedback;
   private remoteFeedbackAccess?: DesktopRemoteFeedbackAccess;
@@ -1130,6 +1140,8 @@ struct DesktopWorkspace {
     this.syncArchivedAccess();
     this.startKnockReceiver();
     this.syncDraftSend();
+    // 回到前台补一次标题：页面在后台期间的会话切换 / 面板开关不会漏到系统标题
+    this.publishWindowTitle();
   }
 
   onPageHide(): void {
@@ -1195,6 +1207,41 @@ struct DesktopWorkspace {
     }
     this.syncReading();
     this.syncAgentTerminalWatch();
+    // 面板开合是标题的判据之一（面板打开 ⇒ 只显示产品名），见 publishWindowTitle。
+    this.publishWindowTitle();
+  }
+
+  /**
+   * 把「当前会话名 / 面板是否打开」交给能力层去设系统窗口标题。
+   *
+   * WebUI 口径（`dsh-client-ui-layout/src/client/DocumentTitle.tsx:18-26`）：有主视图会话时
+   * `会话名 — 产品名`；面板打开（`activePanelId !== null`）或没有会话时只显示产品名。
+   * 产品名在能力层取（`app.string.app_name`），页面只负责送判据 —— 会话标题是 `ResourceStr`，
+   * 这里就地取成字符串。
+   *
+   * 【为什么走 eventHub】页面拿不到 `windowStage`；eventHub 是既有的跨层通道
+   * （同 `dshDesktopWorkbenchPainted`），且只发给本窗口那个 Ability 实例。
+   */
+  private publishWindowTitle(): void {
+    try {
+      // 两个参数：会话名（string）+ 面板态（'1'/'0'，布尔不进 `Object`）；判据与 build 里的浮层条件同源
+      this.getUIContext().getHostContext()?.eventHub.emit(EVENT_DESKTOP_WINDOW_TITLE,
+        this.windowTitleText(this.selectedTitle),
+        this.panel !== 'session' || this.aboutOpen || this.settingsOpen ? '1' : '0');
+    } catch (err) {
+      // 标题只是观感：发不出去不影响工作台，也绝不进渲染主链
+      hilog.warn(DOMAIN, TAG, '窗口标题广播失败（不影响标题以外的任何行为）');
+    }
+  }
+
+  /** `ResourceStr` → 纯文本（系统标题只收 string）；取不到按空串（能力层会退回产品名）。 */
+  private windowTitleText(value: ResourceStr): string {
+    if (typeof value === 'string') { return value; }
+    try {
+      return this.getUIContext().getHostContext()?.resourceManager.getStringSync(value) ?? '';
+    } catch (err) {
+      return '';
+    }
   }
 
   private clearAgentTerminalWatch(): void {
@@ -8083,8 +8130,17 @@ struct DesktopWorkspace {
             if (signedIn) { this.requestAccountSignOut(); }
             else { this.openAccount(false); }
           } },
-        /* 与 WebApp.aboutMenu 同一入口文案：点开才挂载 AboutPanel（initialTab='oss'）。 */
-        { value: this.menuLabels().ossNotices, action: (): void => { this.aboutOpen = true; } },
+        /* 与 WebApp.aboutMenu（`WebApp.ets:7972-7982`）同一口径的两个入口：
+           版本信息 / 开源组件声明各开各的页（AboutPanel 的 `initialTab` 只读）。
+           原先这里只有「开源组件声明」，版本信息得绕道设置 → 通用页底部。 */
+        { value: $r('app.string.desktop_about_version'), action: (): void => {
+          this.aboutTab = 'version';
+          this.aboutOpen = true;
+        } },
+        { value: this.menuLabels().ossNotices, action: (): void => {
+          this.aboutTab = 'oss';
+          this.aboutOpen = true;
+        } },
         { value: $r('app.string.desktop_experiment_open_web_home'), action: (): void => { this.openWeb(false); } },
         { value: $r('app.string.desktop_experiment_exit'), action: (): void => { this.openWeb(true); } }
       ];
@@ -11087,10 +11143,11 @@ struct DesktopWorkspace {
         if (!this.settingsOpen && this.remoteFeedbackNotices.length > 0) {
           DesktopRemoteFeedbackToast({ notices: this.remoteFeedbackNotices })
         }
-        /* 开源声明浮层：点开页脚菜单才挂载（工作台保持在场），关闭/返回/Esc 只置假 aboutOpen。 */
+        /* 关于浮层：点开页脚菜单才挂载（工作台保持在场），关闭/返回/Esc 只置假 aboutOpen。
+           页签由菜单项决定（版本信息 / 开源组件声明），见 sidebarActions。 */
         if (this.aboutOpen) {
           AboutPanel({
-            initialTab: 'oss',
+            initialTab: this.aboutTab,
             onClose: (): void => { this.aboutOpen = false; }
           })
         }

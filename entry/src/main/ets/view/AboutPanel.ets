@@ -39,6 +39,7 @@
  * @module AboutPanel
  */
 import { Sp, Fs } from 'appstate';
+import { openExternalUrl } from 'platform';
 import { bundleManager, common } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
@@ -52,6 +53,21 @@ interface OssRow {
   name: string;
   version: string;
   license: string;
+}
+
+/**
+ * 技术支持行（反馈 / 文档 / 隐私）。
+ *
+ * 【为什么要有 url】这三行原先只是 `Text`，看着像入口却点不动——本仓最忌讳的**假入口**。
+ * 现在每行带自己的地址，点击走系统浏览器（`openExternalUrl` → `ctx.openLink`）。
+ */
+interface SupportLinkRow {
+  /** 显示文本（与旧版逐字一致：`desktop_about_support_*` 资源，参数是 URL）。 */
+  text: ResourceStr;
+  /** 无障碍朗读文本（纯 string，去掉资源里的 `%s` 占位符）。 */
+  label: string;
+  /** 点击打开的目标地址。 */
+  url: string;
 }
 
 @Component
@@ -86,7 +102,7 @@ export struct AboutPanel {
   @State private copyleftRows: string[] = [];
   @State private selfLibsLine: ResourceStr = '';
   @State private selfLibsPresent: boolean = false;
-  @State private supportRows: ResourceStr[] = [];
+  @State private supportRows: SupportLinkRow[] = [];
 
   aboutToAppear(): void {
     this.loadNotices();
@@ -186,15 +202,28 @@ export struct AboutPanel {
         const fb = support['feedback'] as string;
         const docs = support['docs'] as string;
         const pv = support['privacy'] as string;
-        const rows: ResourceStr[] = [];
+        const rows: SupportLinkRow[] = [];
+        /* 显示文本沿用原资源与参数（一个字都不改），并另存一份纯文本给无障碍朗读。 */
         if (fb !== null && fb !== undefined && fb.length > 0) {
-          rows.push($r('app.string.desktop_about_support_feedback', fb));
+          rows.push({
+            text: $r('app.string.desktop_about_support_feedback', fb),
+            label: this.resText1($r('app.string.desktop_about_support_feedback'), fb),
+            url: fb
+          });
         }
         if (docs !== null && docs !== undefined && docs.length > 0) {
-          rows.push($r('app.string.desktop_about_support_docs', docs));
+          rows.push({
+            text: $r('app.string.desktop_about_support_docs', docs),
+            label: this.resText1($r('app.string.desktop_about_support_docs'), docs),
+            url: docs
+          });
         }
         if (pv !== null && pv !== undefined && pv.length > 0) {
-          rows.push($r('app.string.desktop_about_support_privacy', pv));
+          rows.push({
+            text: $r('app.string.desktop_about_support_privacy', pv),
+            label: this.resText1($r('app.string.desktop_about_support_privacy'), pv),
+            url: pv
+          });
         }
         this.supportRows = rows;
       }
@@ -343,6 +372,44 @@ export struct AboutPanel {
     .width('100%')
   }
 
+  /**
+   * 技术支持行（反馈 / 文档 / 隐私）：与 `PlainList` 同一排版密度，但**可点** ——
+   * 点击用系统浏览器打开该行自己的地址（`openExternalUrl` → `ctx.openLink`）。
+   *
+   * 【为什么不能只染色】看着像入口却点不动，是本仓最忌讳的假入口；资源键与文案一个字不改，
+   * 只补「地址 + 点击 + 无障碍朗读」三件事。
+   */
+  @Builder
+  private SupportLinks(rows: SupportLinkRow[]) {
+    Column({ space: 4 }) {
+      ForEach(rows, (row: SupportLinkRow, index: number) => {
+        Text(row.text)
+          .fontSize(11)  // token-exempt: 关于页紧随官方信息面板的排版密度，无对应 token（颜色无 token 体系）
+          .fontColor('#FF0A59F7')  // token-exempt: 关于面板固定浅色，链接色用固定品牌蓝（不跟系统深浅）
+          .decoration({ type: TextDecorationType.Underline, color: '#FF0A59F7' })  // token-exempt: 同上
+          .width('100%')
+          .textAlign(TextAlign.Start)
+          .accessibilityText(row.label)
+          .onClick((): void => {
+            this.openSupportLink(row.url);
+          })
+      }, (row: SupportLinkRow, index: number) => `${index}-${row.url}`)
+    }
+    .width('100%')
+  }
+
+  /** 技术支持地址走系统默认浏览器；失败只记日志（面板不因此报错、不弹窗）。 */
+  private openSupportLink(url: string): void {
+    if (url.length === 0) {
+      return;
+    }
+    openExternalUrl(url).then((ok: boolean): void => {
+      if (!ok) {
+        hilog.warn(DOMAIN, TAG, '技术支持链接打开失败：%{public}s', url);
+      }
+    });
+  }
+
   build() {
     Stack() {
       /*
@@ -407,7 +474,7 @@ export struct AboutPanel {
               }
 
               this.SectionTitle($r('app.string.desktop_about_support'), '')
-              this.PlainList(this.supportRows)
+              this.SupportLinks(this.supportRows)
 
               /*
                * 【措辞必须避让品牌红线】本仓 `check-brand-surface` 规定**用户可见文案**不得出现

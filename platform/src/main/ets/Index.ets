@@ -193,6 +193,9 @@ export {
   // 非折叠屏早退，既有行为不变。见 WindowRegistry 里的策略说明。
   applyFoldableOrientation,
   releaseFoldableOrientation,
+  // 【2026-12-07】系统窗口标题（「会话名 — 产品名」/ 面板打开时只显示产品名）。
+  // 只在 WindowRegistry 里实现一份；EntryAbility 在会话切换与面板开合处调用。
+  setWindowTitle,
   WindowKind
 } from './window/WindowRegistry';
 export type { WindowParams } from './window/WindowRegistry';

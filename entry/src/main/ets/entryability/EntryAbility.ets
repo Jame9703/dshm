@@ -97,6 +97,7 @@ import {
   relabelWindow,
   restoreFolderGrants,
   SecretLoadState,
+  setWindowTitle,
   ThemeMode,
   unregisterWindow,
   windowCount,
@@ -138,6 +139,16 @@ const BUNDLE_NAME: string = 'com.dshm.dshclient';
 const ENTRY_ABILITY_NAME: string = 'EntryAbility';
 /** DeepSeek 账号授权完成页回到原生客户端的固定 URI。 */
 const AUTH_RETURN_URI: string = 'dsh://open';
+/**
+ * 页面 → 能力层的窗口标题通道（`eventHub`）。
+ *
+ * 【为什么走 eventHub】页面拿不到 `windowStage`，而系统标题必须在「会话切换 / 面板开合」
+ * 时跟着变（WebUI 口径：`会话名 — 产品名`，面板打开时只显示产品名）。eventHub 是本仓
+ * 已有的跨层通道（同 `DESKTOP_WORKBENCH_PAINTED_EVENT`），且每个窗口的页面只发给
+ * 自己这个 Ability 实例，不会串到别的会话窗。
+ * 载荷：两个参数 `(sessionTitle: string, panelOpen: '1' | '0')`（布尔不进 `Object`，故用字符串）。
+ */
+const EVENT_DESKTOP_WINDOW_TITLE: string = 'dshDesktopWindowTitle';
 const KEY_DESKTOP_STARTUP_LOCAL_ORIGIN: string = 'dshDesktopStartupLocalOrigin';
 const KEY_DESKTOP_STARTUP_LOCAL_SCOPE: string = 'dshDesktopStartupLocalScope';
 // Explicit Host Wants can change the shared connection from a different window.
@@ -874,6 +885,8 @@ export default class EntryAbility extends UIAbility {
     startupMarks.mark('S0', StartupPhase.PROCESS, 'onCreate_enter',
       `kind=${launchParam.launchReason}`);
     this.context.eventHub.on(DESKTOP_WORKBENCH_PAINTED_EVENT, this.onDesktopWorkbenchPainted);
+    // 窗口标题：页面（原生工作台）在会话切换 / 面板开合时发来，见 onDesktopWindowTitle
+    this.context.eventHub.on(EVENT_DESKTOP_WINDOW_TITLE, this.onDesktopWindowTitle);
     if (typeof want.uri === 'string' && want.uri.trim().toLowerCase() === AUTH_RETURN_URI) {
       this.pendingAuthReturnWant = want;
     }
@@ -1514,6 +1527,7 @@ const dataDir: string = resolveHostDataDir(ctx.filesDir, !isHandheldForm());
     this.releaseStartupHostPublication?.();
     this.releaseStartupHostPublication = undefined;
     this.context.eventHub.off(DESKTOP_WORKBENCH_PAINTED_EVENT, this.onDesktopWorkbenchPainted);
+    this.context.eventHub.off(EVENT_DESKTOP_WINDOW_TITLE, this.onDesktopWindowTitle);
     this.stopTaskWatch();
     // qP2-6：Host 连接事件按同一具名回调摘除（原先只 on 不 off ⇒ 主窗每重建一次叠一个）
     emitter.off(EVENT_HOST_CONNECTED, this.onHostConnected);
@@ -1642,6 +1656,57 @@ const dataDir: string = resolveHostDataDir(ctx.filesDir, !isHandheldForm());
   }
 
   /**
+   * 页面（`DesktopWorkspace`）发来的「会话切换 / 面板开合」：把系统窗口标题跟着改。
+   *
+   * 与 `onDesktopWorkbenchPainted` 同一套纪律：`on` 与 `off` 用**同一个具名引用**，
+   * 否则窗口重建会一次次往上叠监听。
+   */
+  private readonly onDesktopWindowTitle: (sessionTitle: Object, panelOpen: Object) => void =
+    (sessionTitle: Object, panelOpen: Object): void => {
+      const title: string = typeof sessionTitle === 'string' ? sessionTitle as string : '';
+      const open: boolean = (typeof panelOpen === 'string' ? panelOpen as string : '') === '1';
+      this.applyWindowTitle(title, open);
+    };
+
+  /**
+   * 系统窗口标题：`会话名 — 产品名`；**面板打开（或没有会话）时只显示产品名**。
+   *
+   * 依据 WebUI `dsh-client-ui-layout/src/client/DocumentTitle.tsx:18-26`：
+   * `activePanelId !== null` 或没有主视图会话时只显示产品名。原生此前从未设置过
+   * 系统标题（`PARAM_TITLE` 只进台账），任务栏里永远显示 app label——这里补上。
+   *
+   * 空标题不在这里造文案，交给 `setWindowTitle` 忽略（取不到产品名时不至于把标题擦空）。
+   */
+  private applyWindowTitle(sessionTitle: string, panelOpen: boolean): void {
+    const win: window.Window | undefined = this.mainWindow;
+    if (win === undefined) {
+      // 还没拿到"自己这个"窗口：宁可不设，也不让 platform 退回 getLastWindow ——
+      // 多窗进程里那可能正好是别的窗口的标题。
+      return;
+    }
+    try {
+      const product: string = this.productTitle();
+      const title: string = sessionTitle.trim();
+      setWindowTitle(panelOpen || title.length === 0 ? product : `${title} — ${product}`, win);
+    } catch (err) {
+      // 标题只是观感：任何一步失败都不该冒到生命周期里（门禁的桩环境同样走这条兜底）
+      const e = err as BusinessError;
+      hilog.warn(DOMAIN, TAG, '设置窗口标题失败（不影响任何功能）：%{public}s', e.message);
+    }
+  }
+
+  /** 产品名（`AppScope` 的 `app_name`，与任务栏 app label 同源）；取不到返回空串。 */
+  private productTitle(): string {
+    try {
+      return this.context.resourceManager.getStringSync($r('app.string.app_name'));
+    } catch (err) {
+      const e = err as BusinessError;
+      hilog.warn(DOMAIN, TAG, '读产品名失败，本次不设窗口标题：%{public}s', e.message);
+      return '';
+    }
+  }
+
+  /**
    * specified 模式**复用**已有实例时的入口——「第二次打开同一会话只聚焦、不新开」的落点。
    *
    * 复用实例时页面不会重建，只有 AppStorage 这条通道能把新路由/新标题送进已有窗口，
@@ -1657,6 +1722,9 @@ const dataDir: string = resolveHostDataDir(ctx.filesDir, !isHandheldForm());
       // 会话被改名后再从通知点进来，任务栏/诊断页里的标签要跟上
       relabelWindow(this.windowId, this.ledgerLabel());
     }
+    // 复用实例 = 同一个窗口换到别的会话（通知/快捷方式点进来）：系统标题跟着换。
+    // 面板态在这里必为"无"——新目标就是主视图，覆盖掉上一次遗留的面板态。
+    this.applyWindowTitle(this.launchParams.title, false);
   }
 
   /**
@@ -1882,6 +1950,12 @@ const dataDir: string = resolveHostDataDir(ctx.filesDir, !isHandheldForm());
       // 内容加载完成后再登记台账：台账是「窗口已可用」的证据面，登记过早会给出假阳性。
       // 加载失败也照常登记——台账要反映的是**窗口**，不是页面加载成功与否。
       this.afterWindowStageReady(windowStage);
+      /*
+       * 首个系统标题：会话窗取启动参数里的会话名，主窗（此刻还没有会话）只显产品名。
+       * 放在 loadContent 回调里是硬要求——`setWindowTitle` 明写「必须等 loadContent 生效」；
+       * 失败由 `applyWindowTitle` 自己吞掉（标题只是观感）。
+       */
+      this.applyWindowTitle(this.launchParams.title, false);
       /* 【启动链埋点 2026-11-01】W 级：info 在端侧导出的日志里看不到（实证：本应用 0 条 I 级）。
        * 这一行是「页面树建好、准备调度宿主链」的证据点；没有它 ⇒ 连 loadContent 回调都没到。 */
       hilog.warn(DOMAIN, TAG, 'DSHM-TRACE loadContent 回调到达，准备调度宿主链');
