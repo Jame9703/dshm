@@ -891,6 +891,8 @@ export interface SessionFollowRequest {
   maxMessages?: number;
   /** 是否附带进程内的助手流帧（仅 `true` 是合法值；不传即关闭） */
   assistantStream?: boolean;
+  /** 是否把只在存储里的会话提升为 live（仅 `true` 是合法值；不传即不提） */
+  activate?: boolean;
 }
 
 /**
@@ -910,6 +912,9 @@ export function sessionFollowPayload(address: Object, maxMessages: number,
   if (assistantStream) {
     body.assistantStream = true;
   }
+  // WebUI 打开的每个会话都带 activate：只读历史不会让 Host 持有 live session，
+  // 之后切权限（permissionPresets/set）就会被 Host 拒成 no live session。
+  body.activate = true;
   return argsFor(SESSION_FOLLOW_ENDPOINT, body);
 }
 
