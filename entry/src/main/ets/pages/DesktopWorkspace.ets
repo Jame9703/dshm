@@ -9983,7 +9983,7 @@ struct DesktopWorkspace {
 
   private dockDropSide(x: number, y: number): string {
     const bounds = this.dockBounds;
-    if (!this.canSplitDock() || bounds === undefined || y < Number(bounds.globalPosition.y) + 39) { return ''; }
+    if (!this.canSplitDock() || bounds === undefined || y < Number(bounds.globalPosition.y) + 38) { return ''; }
     const width = Number(bounds.width);
     const offset = x - Number(bounds.globalPosition.x);
     const edge = Math.min(60, width * 0.2);
@@ -10594,7 +10594,7 @@ struct DesktopWorkspace {
           .enableScrollInteraction(!this.dockDragTitle).layoutWeight(1)
         if (!this.rightDock.panes[index]?.tabs.some((tab: DesktopDockTab): boolean => tab.kind === DesktopDockKind.GUIDE)) {
           Button('＋', { buttonStyle: ButtonStyleMode.TEXTUAL }).key('desktopDockAdd-' + index)
-            .height(30).width(28).padding(0).accessibilityText($r('app.string.desktop_dock_guide_add_tab'))
+            .height(28).width(28).padding(0).borderRadius(8).accessibilityText($r('app.string.desktop_dock_guide_add_tab'))
             .onClick((): void => { this.setDock(this.dockWithGuide(this.rightDock, index)); })
         }
         if (this.canSplitDock() || this.rightDock.panes.length === 2) {
@@ -10602,7 +10602,7 @@ struct DesktopWorkspace {
             Image($r('app.media.dsh_right_split_pane')).width(16).height(16).supportSvg2(true)
               .fillColor($r('sys.color.font_primary')).draggable(false).accessibilityLevel('no')
           }.key((this.rightDock.panes.length === 2 ? 'desktopDockMerge-' : 'desktopDockSplit-') + index)
-            .height(30).width(28).padding(0)
+            .height(28).width(28).padding(0).borderRadius(8)
             .accessibilityText(this.rightDock.panes.length === 2 ? $r('app.string.desktop_dock_guide_merge') :
               $r('app.string.desktop_dock_guide_split'))
             .onClick((): void => {
@@ -10614,18 +10614,18 @@ struct DesktopWorkspace {
           Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
             Image(this.dockFullscreen() ? $r('app.media.dsh_right_restore') : $r('app.media.dsh_right_fullscreen'))
               .width(16).height(16).fillColor($r('sys.color.font_primary')).accessibilityLevel('no')
-          }.key('desktopDockFullscreen').width(28).height(30).padding(0)
+          }.key('desktopDockFullscreen').width(28).height(28).padding(0).borderRadius(8)
             .accessibilityText(this.dockFullscreenLabel(this.dockFullscreen())).enabled(!this.dockAutoFullscreen())
             .onClick((): void => this.toggleDockFullscreen())
           Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
             Image($r('app.media.sidebar_toggle')).width(16).height(16).rotate({ angle: 180 })
               .fillColor($r('sys.color.font_primary')).accessibilityLevel('no')
-          }.key('desktopDockCollapse').width(28).height(30).padding(0).accessibilityText($r('app.string.desktop_dock_collapse'))
+          }.key('desktopDockCollapse').width(28).height(28).padding(0).borderRadius(8).accessibilityText($r('app.string.desktop_dock_collapse'))
             .onClick((): void => this.toggleRightDock())
         }
-      }.width('100%').height(39).padding({ left: 5, right: 5 })
+      }.width('100%').height(38).padding({ left: 10, right: 6 })
         .backgroundColor(this.dockDropCue === 'pane-' + index ? $r('app.color.workspace_selection') : Color.Transparent)
-        .border({ width: { bottom: 1 }, color: $r('app.color.workspace_border') })
+        .border({ width: { bottom: 0.5 }, color: $r('app.color.workspace_border') })
       Stack() {
         if (!this.rightDock.panes[index]?.tabs.length) {
           this.DockGuide(index)

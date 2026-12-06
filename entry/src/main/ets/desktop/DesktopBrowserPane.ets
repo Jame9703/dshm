@@ -17,7 +17,7 @@ struct DesktopBrowserTool {
   build() {
     Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
       Image(this.icon).width(15).height(15).supportSvg2(true).accessibilityLevel('no')
-    }.key(this.nodeKey).width(24).height(28).padding(0).borderRadius(8)
+    }.key(this.nodeKey).width(28).height(28).padding(0).borderRadius(8)
       .accessibilityText(this.label).enabled(this.usable).onClick(this.activate)
   }
 }
@@ -211,7 +211,7 @@ export struct DesktopBrowserPane {
 
   build() {
     Column() {
-      Row({ space: 2 }) {
+      Row({ space: 4 }) {
         DesktopBrowserTool({ icon: $r('app.media.dsh_browser_chevron_left_outline'), label: $r('app.string.desktop_browser_back'),
           nodeKey: 'desktopBrowserBack', usable: this.canBack && !this.loading, activate: (): void => { this.moveHistory(-1); } })
         DesktopBrowserTool({ icon: $r('app.media.dsh_browser_chevron_right_outline'), label: $r('app.string.desktop_browser_forward'),
@@ -221,7 +221,7 @@ export struct DesktopBrowserPane {
           activate: (): void => { this.refresh(); } })
         Row() {
           TextInput({ text: this.draft, placeholder: $r('app.string.desktop_browser_address') }).key('desktopBrowserAddress')
-            .layoutWeight(1).height(28).fontSize(13).padding({ left: 7, right: 3 })
+            .layoutWeight(1).height(28).fontSize(13).padding({ left: 9, right: 3 })
             .backgroundColor(Color.Transparent).enterKeyType(EnterKeyType.Go)
             .onKeyPreIme((event: KeyEvent): boolean => this.onPageShortcut(event))
             .onChange((text: string): void => { this.draft = text; })
@@ -235,7 +235,7 @@ export struct DesktopBrowserPane {
               if (!ok) { this.problem = $r('app.string.desktop_browser_open_failed'); }
             });
           } })
-      }.width('100%').padding(5)
+      }.width('100%').padding({ top: 5, bottom: 5, left: 6, right: 6 })
       if (this.hasProblem()) {
         Text(this.problem).key('desktopBrowserProblem').fontSize(12).width('100%').padding(7)
           .fontColor($r('sys.color.font_secondary'))

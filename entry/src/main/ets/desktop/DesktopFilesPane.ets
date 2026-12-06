@@ -94,7 +94,7 @@ interface PendingWorkspaceFileAction {
 const FILE_MENU_ASSOCIATION_WAIT_MS: number = 300;
 const PREVIEW_LINES: number = 400;
 const FILE_ROW_HEIGHT: number = 34;
-const FILE_HEADER_HEIGHT: number = 42;
+const FILE_HEADER_HEIGHT: number = 38;
 const FILE_PATH_TOOLTIP_DELAY_MS: number = 350;
 const FILE_PREVIEW_TOOL_TIPS: TipsOptions = { appearingTime: 500, disappearingTime: 0, enableArrow: false };
 const FILE_PATH_CONTROL = new RegExp('[\\x00-\\x1f\\x7f]');
@@ -968,9 +968,9 @@ export struct DesktopFilesPane {
   private SearchBar() {
     Row({ space: 3 }) {
       Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
-        Image($r('app.media.dsh_workspace_search_outline')).width(16).height(16).supportSvg2(true).accessibilityLevel('no')
+        Image($r('app.media.dsh_workspace_search_outline')).width(14).height(14).supportSvg2(true).accessibilityLevel('no')
       }.key('desktopFileSearchSettingsToggle').id(this.fileFocusId('desktopFileSearchSettingsToggle'))
-        .width(30).height(32).padding(0).borderRadius(8)
+        .width(24).height(24).padding(0).borderRadius(8)
         .accessibilityText($r('app.string.desktop_file_search_settings_trigger')).accessibilitySelected(this.searchSettingsOpen)
         .onFocus((): void => { this.searchTriggerFocused = true; })
         .onBlur((): void => { this.searchTriggerFocused = false; })
@@ -981,7 +981,7 @@ export struct DesktopFilesPane {
           onStateChange: (event): void => { if (!event.isVisible) { this.closeSearchSettings(false); } } })
       TextInput({ text: this.navigatorView.query, placeholder: $r('app.string.desktop_file_results_placeholder') })
         .key('desktopFileSearchInput').id(this.fileFocusId('desktopFileSearchInput'))
-        .height(32).layoutWeight(1).backgroundColor(Color.Transparent)
+        .height(30).layoutWeight(1).backgroundColor(Color.Transparent)
         .padding({ left: 1, right: 1 }).onChange((value: string, preview?: PreviewText): void => {
           this.searchComposing = (preview?.value.length ?? 0) > 0;
           this.queueSearch(value);
@@ -997,22 +997,23 @@ export struct DesktopFilesPane {
         })
       Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
         Image(this.navigatorView.preferences.showHidden ? $r('app.media.dsh_secret_eye') : $r('app.media.dsh_secret_eye_off'))
-          .width(16).height(16).supportSvg2(true).accessibilityLevel('no')
-      }.key('desktopFileSearchHidden').width(30).height(32).padding(0).borderRadius(8)
+          .width(14).height(14).supportSvg2(true).accessibilityLevel('no')
+      }.key('desktopFileSearchHidden').width(24).height(24).padding(0).borderRadius(8)
         .accessibilityText($r('app.string.desktop_file_results_hidden')).accessibilitySelected(this.navigatorView.preferences.showHidden)
         .focusOnTouch(false).onClick((): void => { this.updateSearchPreferences({ showHidden: !this.navigatorView.preferences.showHidden }); })
       if (this.navigatorView.query) {
         Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
           Image($r('app.media.dsh_workspace_search_clear')).width(14).height(14).supportSvg2(true).accessibilityLevel('no')
-        }.key('desktopFileSearchClear').width(28).height(32).padding(0).borderRadius(8)
+        }.key('desktopFileSearchClear').width(24).height(24).padding(0).borderRadius(8)
           .accessibilityText($r('app.string.desktop_file_results_clear')).focusOnTouch(false)
           .onClick((): void => {
             this.queueSearch('');
             this.getUIContext().getFocusController().requestFocus(this.fileFocusId('desktopFileSearchInput'));
           })
       }
-    }.width('100%').padding({ left: 2, right: 2 }).borderRadius(8)
+    }.width('100%').height(30).padding({ left: 2, right: 2 }).borderRadius(12)
       .backgroundColor($r('app.color.workspace_panel'))
+      .border({ width: 0.5, color: $r('app.color.workspace_border') })
   }
 
   @Builder
@@ -1755,7 +1756,7 @@ export struct DesktopFilesPane {
   @Builder
   private FileNavigatorContents() {
     Column() {
-      Column() { this.SearchBar() }.width('100%').padding(8)
+      Column() { this.SearchBar() }.width('100%').padding({ top: 8, right: 8, bottom: 4, left: 8 })
       if (this.navigatorView.searching || (!this.navigatorView.query.trim() && this.navigatorView.rootLoading && this.navigatorView.rows.length === 0)) {
         LoadingProgress().width(22).height(22).margin(6)
       }
@@ -1838,7 +1839,7 @@ export struct DesktopFilesPane {
 
   build() {
     Column() {
-      Row({ space: 6 }) {
+      Row({ space: 4 }) {
         if (this.selected !== undefined && !this.previewOnly) {
           Button('‹', { buttonStyle: ButtonStyleMode.TEXTUAL }).width(32).padding(0)
             .accessibilityText($r('app.string.a11y_back_to_files')).onClick((): void => { this.closePreview(); })
@@ -1864,7 +1865,7 @@ export struct DesktopFilesPane {
             Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
               Image(this.previewWrap ? $r('app.media.dsh_file_preview_nowrap') : $r('app.media.dsh_file_preview_wrap'))
                 .width(15).height(15).supportSvg2(true).accessibilityLevel('no')
-            }.key('desktopFilePreviewWrap').width(30).height(30).padding(0).borderRadius(8)
+            }.key('desktopFilePreviewWrap').width(28).height(28).padding(0).borderRadius(8)
               .accessibilityText($r('app.string.desktop_file_preview_wrap')).accessibilitySelected(this.previewWrap)
               .bindTips(this.previewWrap ? $r('app.string.desktop_markdown_code_unwrap') :
                 $r('app.string.desktop_markdown_code_wrap'), FILE_PREVIEW_TOOL_TIPS)
@@ -1872,7 +1873,7 @@ export struct DesktopFilesPane {
           }
           Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
             Image($r('app.media.dsh_browser_refresh_outline')).width(15).height(15).supportSvg2(true).accessibilityLevel('no')
-          }.key('desktopFilePreviewReload').width(30).height(30).padding(0).borderRadius(8).enabled(!this.previewLoading)
+          }.key('desktopFilePreviewReload').width(28).height(28).padding(0).borderRadius(8).enabled(!this.previewLoading)
             .accessibilityText($r('app.string.desktop_file_preview_reload'))
             .bindTips($r('app.string.desktop_file_preview_reload'), FILE_PREVIEW_TOOL_TIPS).onClick((): void => {
               this.reloadPreview();
@@ -1882,7 +1883,7 @@ export struct DesktopFilesPane {
               Image(this.navigatorView.open ? $r('app.media.dsh_sidebar_folder_open') : $r('app.media.dsh_sidebar_workspace'))
                 .width(16).height(16).supportSvg2(true).accessibilityLevel('no')
             }.key('desktopFilePreviewNavigatorToggle').id(this.fileFocusId('desktopFilePreviewNavigatorToggle'))
-              .width(30).height(30).padding(0).borderRadius(8).accessibilitySelected(this.navigatorView.open)
+              .width(28).height(28).padding(0).borderRadius(8).accessibilitySelected(this.navigatorView.open)
               .accessibilityText(this.navigatorView.open ? $r('app.string.desktop_file_navigator_hide') :
                 $r('app.string.desktop_file_navigator_show'))
               .bindTips(this.navigatorView.open ? $r('app.string.desktop_file_navigator_hide') :
@@ -1901,7 +1902,7 @@ export struct DesktopFilesPane {
         Button('×', { buttonStyle: ButtonStyleMode.TEXTUAL }).width(32).padding(0)
           .accessibilityText($r('app.string.desktop_files_close_panel')).onClick(this.onHide)
       }
-      .height(42).padding({ left: 8, right: 4 }).width('100%')
+      .height(38).padding({ left: 16, right: 6 }).width('100%')
       .border({ width: { bottom: 0.5 }, color: $r('app.color.workspace_border') })
       .onKeyEvent((event: KeyEvent): boolean => this.fileMenuKey(event, this.headerFileTarget()))
       if (this.selected !== undefined) {
