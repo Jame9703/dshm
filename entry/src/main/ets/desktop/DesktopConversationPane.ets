@@ -3506,14 +3506,17 @@ export struct DesktopConversationPane {
         .parallelGesture(TapGesture().allowedTypes([SourceTool.Finger, SourceTool.Pen])
           .onAction((): void => { this.touchedActionRow = item.id; }))
     } else if (item.inheritedHistory === true) {
-      Row({ space: 8 }) {
+      // WebUI 的 MessageItem.module.css：.inheritedHistoryRow 是 gap 12、padding 2 0 20 的
+      // 分隔行；.inheritedHistoryLabel 为 13/24 tertiary，图标 14。底部 20 让分隔行不贴住下一条消息。
+      Row({ space: 12 }) {
         Divider().layoutWeight(1).color($r('app.color.workspace_border'))
         Image($r('app.media.dsh_session_branch_outline')).width(14).height(14)
           .supportSvg2(true).draggable(false).accessibilityLevel('no')
         Text(this.conversationCopy.inheritedHistory).key('desktopInheritedHistory')
-          .fontSize(12).fontColor($r('sys.color.font_tertiary'))
+          .fontSize(13).lineHeight(24).fontColor($r('sys.color.font_tertiary'))
         Divider().layoutWeight(1).color($r('app.color.workspace_border'))
-      }.width('100%').constraintSize({ maxWidth: this.transcriptContentWidth() })
+      }.width('100%').padding({ top: 2, bottom: 20 })
+        .constraintSize({ maxWidth: this.transcriptContentWidth() })
     } else if (item.message !== undefined) {
       this.Message(item.message, item.attachments ?? [], item.referenceLabels ?? [],
         row.showReasoning, row.previewReasoning, item.userCopyText ?? '', item.interrupted === true, item.fileMentions,
