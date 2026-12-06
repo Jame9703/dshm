@@ -3220,10 +3220,13 @@ export struct DesktopConversationPane {
     // WebUI 的页签是「文字 + 左右各 10px 点击区」再带一条 2px 下划线（.tab 的 inline padding 10 +
     // active 的 state-business-primary 下划线），没有固定宽度。原生原先按 54/83 写死宽度，
     // 这里改成文字撑开、下划线用按钮自身的底边框，宽度随文案变化（英文页签不会截断）。
+    // 按钮高 25 对齐 WebUI `.viewTabs { min-height: 25px }`（ConversationRoot.module.css:251）；
+    // `.tab { min-height: 35px; padding: 10px 10px 9px }`（同文件:265-267）的 35 含上下负 margin，
+    // 占位行仍是 25，2px 激活条（.tab::after，:277-286）留在 25 高盒内。
     Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
       Text(label).fontSize(13).fontWeight(FontWeight.Medium)
         .fontColor(this.showTrajectory === trajectory ? $r('sys.color.brand') : $r('sys.color.font_tertiary'))
-    }.key(key).height(32).padding({ left: 10, right: 10 }).backgroundColor(Color.Transparent)
+    }.key(key).height(25).padding({ left: 10, right: 10 }).backgroundColor(Color.Transparent)
       .border({ width: { bottom: 2 }, color: this.showTrajectory === trajectory ? $r('sys.color.brand') : Color.Transparent })
       .accessibilityText(label).accessibilitySelected(this.showTrajectory === trajectory).focusOnTouch(false)
       .onClick((): void => { this.selectView(trajectory); })
@@ -3339,9 +3342,18 @@ export struct DesktopConversationPane {
     })
   }
 
+  // WebUI 的 .header 是「拥有底部分隔线」的整条，页签只是它内部一行（ConversationRoot.module.css:23-31）。
+  // 页签在渲染时这条带子的 10+30+10 由头部行承担、25 由页签行承担，分隔线只画在页签行上；
+  // 反之头部行自己画线、没有页签行。两处共用这一个布尔，避免叠出两条 hairline。
+  private showsViewTabs(): boolean {
+    return (this.snapshot?.sessionId ?? '') !== '' && this.developerTools;
+  }
+
   @Builder
   private ConversationTabs() {
     // WebUI 的 .viewTabs gap 是 32px；原生此前用 13。
+    // 高度 25 对齐 `.viewTabs { min-height: 25px }`（同文件:251）；右侧 8 内边距去掉，
+    // 由 .header 的 28 右侧内边距统一收边（:29），不改变 More 按钮在行内的位置。
     Row({ space: 32 }) {
       this.ViewTab($r('app.string.desktop_trace_chat'), false, 'desktopViewChat')
       if (this.developerTools && !this.trajectoryInMenu()) {
@@ -3356,8 +3368,9 @@ export struct DesktopConversationPane {
           .accessibilitySelected(this.trajectoryInMenu() && this.showTrajectory)
           .bindMenu(this.viewMenu(), desktopMenuOptions(Placement.BottomLeft))
       }
-    }.key('desktopConversationTabs').height(36).width('100%').padding({ left: this.compactHeader ? 8 : 20, right: 8 })
-      .border({ width: { bottom: 0.5 }, color: $r('app.color.workspace_border') })
+    }.key('desktopConversationTabs').height(25).width('100%').padding({ left: this.compactHeader ? 8 : 20 })
+      // 唯一的那条 hairline：只在页签行渲染时由它画（.header 的 border-bottom，:30）。
+      .border({ width: { bottom: this.showsViewTabs() ? 0.5 : 0 }, color: $r('app.color.workspace_border') })
   }
 
   private transcriptRowKey(row: DesktopTranscriptRow): string {
@@ -4432,15 +4445,18 @@ export struct DesktopConversationPane {
       }
       .width('100%').height(50)
       .padding({ top: 10, bottom: 10, left: this.compactHeader ? 8 : 20, right: this.compactHeader ? 8 : 28 })
-      // WebUI 的 .header 带一条 0.5px 的 border-bottom（--dsw-alias-border-l3），原生头部原先没有分隔线。
-      .border({ width: { bottom: 0.5 }, color: $r('app.color.workspace_border') })
+      // WebUI 的 .header 带一条 0.5px 的 border-bottom（--dsw-alias-border-l3，ConversationRoot.module.css:30），
+      // 但 `.header:where(:not(:has(.tabs)))` 之外的带子不画线（同文件:33-36）。页签行是唯一的那条分隔线，
+      // 所以头部行只在没有页签行时才画线，避免叠成两条 hairline。
+      .border({ width: { bottom: this.showsViewTabs() ? 0 : 0.5 }, color: $r('app.color.workspace_border') })
       .onAreaChange((_, area: Area): void => {
         this.paneWidth = Number(area.width);
         this.compactHeader = this.paneWidth < 500;
       })
       // WebUI 只在存在第二个视图时才渲染这行页签（ConversationSession 的 showTabs = tabs.length > 1）；
       // 原生此前只要打开了插件入口就常驻一行只有「对话」的页签，与随包 WebUI 的行数不一致。
-      if (this.snapshot?.sessionId && this.developerTools) {
+      // 与头部行边框共用 showsViewTabs()，保证任何时刻只有一条 0.5 分隔线。
+      if (this.showsViewTabs()) {
         this.ConversationTabs()
       }
       if (this.snapshot?.loading) {
