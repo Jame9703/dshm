@@ -17,22 +17,26 @@ function check(text) {
   for (const api of [23, 25, 26]) {
     for (const available of [false, true]) {
       let constructed = 0;
+      const materialClass = class { constructor(value) { constructed++; this.style = value.style; } };
       const options = vm.runInNewContext(`${optionsCode}\nmenuMaterialOptions`, {
-        deviceInfo: { sdkApiVersion: api }, uiMaterial: {
-          ImmersiveStyle: available ? { THIN: 'thin' } : undefined,
-          ImmersiveMaterial: class { constructor(value) { constructed++; this.style = value.style; } }
-        }
+        deviceInfo: { sdkApiVersion: api },
+        uiMaterial: {
+          ImmersiveStyle: available ? { THIN: 'thin', THICK: 'thick' } : undefined,
+          ImmersiveMaterial: materialClass,
+          isImmersiveMaterialSupported: () => available
+        },
+        immersiveMaterialOf: (style, subWindow) => style === undefined ? undefined : new materialClass({ style })
       })();
       assert.equal(constructed, api >= 26 && available ? 1 : 0);
       if (api < 26 || !available) assert.equal(options, undefined);
       else {
-        assert.equal(options.systemMaterial.style, 'thin');
+        assert.equal(options.systemMaterial.style, 'thick');
         assert.equal(options.showInSubWindow, undefined);
       }
     }
   }
   const menuCode = method(text, 'aboutMenu', '\n  /**');
-  const menu = vm.runInNewContext(`${menuCode}\naboutMenu`);
+  const menu = vm.runInNewContext(`${menuCode}\naboutMenu`, { $r: (name) => ({ id: name }) });
   for (const [index, tab] of [[0, 'version'], [1, 'oss']]) {
     const state = { aboutOpen: false, aboutTab: '', themeMode: 'light', topBarBg: '#FFFFFF' };
     menu.call(state)[index].action();
@@ -50,7 +54,7 @@ function check(text) {
   assert(panel.includes(".backgroundColor('#F7FFFFFF')"));
 }
 check(source);
-console.log('PASS native menu options: API/capability fallback, THIN material, default subwindow policy; About actions/close preserve theme');
+console.log('PASS native menu options: API/capability fallback, THICK material, default subwindow policy; About actions/close preserve theme');
 if (process.argv.includes('--self-test')) {
   const mutants = [
     text => text.replace('private menuMaterialOptions(): MenuOptions | undefined {\n    if (deviceInfo.sdkApiVersion < 26)', 'private menuMaterialOptions(): MenuOptions | undefined {\n    if (deviceInfo.sdkApiVersion < 23)'),
