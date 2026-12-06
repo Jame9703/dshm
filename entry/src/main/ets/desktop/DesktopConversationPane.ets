@@ -4339,8 +4339,10 @@ export struct DesktopConversationPane {
             })
         }
         // 随包 WebUI 的标题行只有一行 14/20 的会话面包屑（工作区名不进标题行，靠侧栏分组表达），
-        // 行高 30；原生此前把工作区名放在第二行，整行被撑到 50。改成单行后头部 40，
-        // 与 WebUI 的 10 上边距 + 30 行 + 10 下边距对齐。
+        // 文字行高 20，行容器最小高 30（ConversationRoot.module.css 的 .titleRow min-height: 30px）。
+        // 不带页签的头部条带高度是 10 上 + 30 行 + 10 下 = 50（.header 的 padding: 10px 28px 0 20px
+        // 叠加 .header:where(:not(:has(.tabs))) 的 padding-bottom: 10px），左右内边距 20 / 28；
+        // 原生头部行现在与这组数值一致（原先 40 的说法是 10+30+10 的算错结果）。
         Row() {
           Text(this.title).fontSize(14).fontWeight(FontWeight.Medium).lineHeight(20)
             .fontColor($r('sys.color.font_primary')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -4359,13 +4361,14 @@ export struct DesktopConversationPane {
               this.sessionTitleContextOptions())
         }
         .alignItems(VerticalAlign.Center).layoutWeight(1)
+        .constraintSize({ minHeight: 30 })
         if (this.showAgentPreset()) {
           DesktopAgentPresetPicker({ host: this.host, sessionId: this.snapshot?.sessionId ?? '',
             presetId: this.agentPresetId(), editable: this.canSelectAgentPreset(), developerTools: this.developerTools })
             .constraintSize({ maxWidth: this.compactHeader ? 85 : 180 })
             .visibility(this.blankHeaderChrome() ? Visibility.Hidden : Visibility.Visible)
         }
-        // WebUI 头部右侧的工具按钮在 40 高的标题行里是 28（ConversationSession 的 headerUtilities
+        // WebUI 头部右侧的工具按钮在 50 高的头部条带、30 高的标题行里是 28（ConversationSession 的 headerUtilities
         // 插槽与 contextMenu.button 实测 54 设备像素 ≈ 28vp）；原生原先一律 34，比 WebUI 大一号。
         if (this.embedded) {
           Button(this.conversationCopy.mainArea, { buttonStyle: ButtonStyleMode.TEXTUAL })
@@ -4427,7 +4430,8 @@ export struct DesktopConversationPane {
             this.conversationCopy.expandRightDock)
           .accessibilitySelected(this.rightDockOpen).onClick(this.onRightDock)
       }
-      .width('100%').height(40).padding({ left: this.compactHeader ? 8 : 20, right: this.compactHeader ? 8 : 16 })
+      .width('100%').height(50)
+      .padding({ top: 10, bottom: 10, left: this.compactHeader ? 8 : 20, right: this.compactHeader ? 8 : 28 })
       // WebUI 的 .header 带一条 0.5px 的 border-bottom（--dsw-alias-border-l3），原生头部原先没有分隔线。
       .border({ width: { bottom: 0.5 }, color: $r('app.color.workspace_border') })
       .onAreaChange((_, area: Area): void => {
