@@ -6401,6 +6401,10 @@
       "value": "撤回评价"
     },
     {
+      "name": "a11y_message_actions_hint",
+      "value": "更多消息操作可从操作菜单选择"
+    },
+    {
       "name": "a11y_nav_open",
       "value": "打开导航"
     },

@@ -44,6 +44,43 @@ import { NativeActionBar } from './NativePrimitives';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { MessageFeedback } from './MessageFeedback';
 
+/**
+ * 长按菜单的**无障碍第二入口**（审计 b1-i18n-a11y.md B3）。
+ *
+ * ## 为什么需要它
+ *
+ * 本行的菜单只有两条手势入口：触控长按、指针右键。读屏用户既没有稳定的
+ * "长按"（双指长按在部分读屏下会被拦截），也没有右键；菜单里的复制 / 引用 /
+ * 重发对他们等于不存在。把**同一份动作清单**映射成无障碍「自定义操作」后，
+ * 读屏的操作菜单（TalkBack 的"操作"、VoiceOver 的 rotor）可以直接执行同一批动作。
+ *
+ * ## 为什么包成 `AttributeModifier`
+ *
+ * `accessibilityCustomActions` 从 API 26 才有；旧设备上在属性链里直接调用会得到
+ * `undefined is not callable`（与 `view/shell/TrackResizer.ets` 同一类事故）。
+ * `typeof` 探针把调用挡在能力存在之后：旧设备只是没有这条捷径，长按与朗读不受影响。
+ */
+class MessageRowMenuActions implements AttributeModifier<ColumnAttribute> {
+  private readonly actions: AccessibilityCustomAction[];
+
+  constructor(actions: AccessibilityCustomAction[]) {
+    this.actions = actions;
+  }
+
+  applyNormalAttribute(instance: ColumnAttribute): void {
+    // 没有动作（助手消息走可见操作条，见 `customActions`）时不出空节点
+    if (this.actions.length === 0) {
+      return;
+    }
+    if (typeof instance.accessibilityCustomActions !== 'function') {
+      return;
+    }
+    // 整组节点要能被读屏命中，才轮得到它的「自定义操作」；与 TrackResizer 同一条链
+    instance.accessibilityLevel('yes');
+    instance.accessibilityCustomActions(this.actions);
+  }
+}
+
 /** 一条消息的卡片（表头 + 正文 + 动作条 + 上下文菜单 + 反馈表单） */
 @Component
 export struct MessageRow {
@@ -182,6 +219,10 @@ export struct MessageRow {
       this.hovered = isHover;
     })
     .accessibilityText(this.a11yText)
+    // 读屏第二入口：用户消息没有可见操作条，靠整组节点 + 自定义操作把长按菜单的动作暴露出来
+    .accessibilityDescription(this.menuHint())
+    .accessibilityGroup(this.menuEntryGrouped())
+    .attributeModifier(new MessageRowMenuActions(this.customActions()))
     // 触控：长按；指针：右键。**两者唤起同一个菜单**（P3「同一套交互语义」）——
     // 手势集合由输入策略模型决定（`contextMenuGestures`），此处只做映射。
     .gesture(LongPressGesture().onAction(() => {
@@ -215,6 +256,61 @@ export struct MessageRow {
     return context === undefined ? a.label : context.resourceManager.getStringSync(value.id);
   }
 
+  /**
+   * 是否把整行收成一个无障碍节点。
+   *
+   * 【只对用户消息】助手消息的行内操作条（`NativeActionBar` → `NativeChip`）本身就是
+   * `Text` + `onClick` + `accessibilityText`，读屏可单独聚焦、逐个触发，已经可达；
+   * 再收成整组反而会吞掉正文里的代码复制 / 文件引用等子控件。
+   *
+   * 【反馈表单开着时也必须放开】面板里的类别 chip 与说明输入要能被逐个聚焦，
+   * 整组会把它们并进父节点，等于让表单不可填。
+   */
+  private menuEntryGrouped(): boolean {
+    return this.item.speaker === Speaker.USER && !this.feedbackOpen;
+  }
+
+  /** 给整行读一句"更多操作在哪"，只在真正提供自定义操作的场合给，避免助手消息多读一句 */
+  private menuHint(): string {
+    return this.menuEntryGrouped() ? this.resText($r('app.string.a11y_message_actions_hint')) : '';
+  }
+
+  /**
+   * 菜单动作 → 无障碍自定义操作（**同一份 `actions`、同一个出口**）。
+   *
+   * 只有用户消息需要：助手消息的同一批动作已经由可见操作条暴露（见 `menuEntryGrouped`）。
+   */
+  private customActions(): AccessibilityCustomAction[] {
+    const out: AccessibilityCustomAction[] = [];
+    if (!this.menuEntryGrouped()) {
+      return out;
+    }
+    this.actions.forEach((a: NativeAction): void => {
+      // 与菜单一致：禁用的项不给出口（MenuItem 会灰掉，自定义操作不该还能触发）
+      if (a.disabled === true) {
+        return;
+      }
+      out.push({
+        // 名字必须是给人读的：沿用菜单项的 a11y 文案（已资源化，随语言切换）
+        name: this.actionA11y(a),
+        onAction: (): void => {
+          this.runAction(a.id);
+        }
+      });
+    });
+    return out;
+  }
+
+  /** 菜单动作的统一出口（菜单点击与无障碍自定义操作都走这里） */
+  private runAction(id: string): void {
+    if (id === 'like' || id === 'dislike') {
+      // 评价要开表单：取向先记在父组件（它管"哪条开着"），表单本身在这里
+      this.onOpenFeedback(this.item, id === 'like' ? 'positive' : 'negative');
+      return;
+    }
+    this.onAction(this.item, id);
+  }
+
   /** 上下文菜单内容：与行内操作条同一份动作清单（不显示空气泡） */
   @Builder
   contextMenu() {
@@ -226,11 +322,7 @@ export struct MessageRow {
           .enabled(a.disabled !== true)
           .accessibilityText(this.actionA11y(a))
           .onClick(() => {
-            if (a.id === 'like' || a.id === 'dislike') {
-              this.onOpenFeedback(this.item, a.id === 'like' ? 'positive' : 'negative');
-              return;
-            }
-            this.onAction(this.item, a.id);
+            this.runAction(a.id);
           })
       }, (a: NativeAction) => a.id)
     }

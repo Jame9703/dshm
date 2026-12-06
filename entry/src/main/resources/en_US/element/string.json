@@ -6401,6 +6401,10 @@
       "value": "Withdraw rating"
     },
     {
+      "name": "a11y_message_actions_hint",
+      "value": "More message actions are available in the actions menu"
+    },
+    {
       "name": "a11y_nav_open",
       "value": "Open navigation"
     },
