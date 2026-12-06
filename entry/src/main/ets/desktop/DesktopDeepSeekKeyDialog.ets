@@ -150,7 +150,7 @@ export struct DesktopDeepSeekKeyDialog {
           Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
             Image(this.revealed ? $r('app.media.dsh_secret_eye_off') : $r('app.media.dsh_secret_eye'))
               .width(16).height(16).supportSvg2(true).draggable(false).accessibilityLevel('no')
-          }.key('desktopDeepSeekKeyReveal').width(32).height(30).padding(0).borderRadius(7)
+          }.key('desktopDeepSeekKeyReveal').width(32).height(30).padding(0).borderRadius(8)
             .accessibilityText(this.revealed ? $r('app.string.desktop_deepseek_setup_key_hide') :
               $r('app.string.desktop_deepseek_setup_key_reveal')).accessibilitySelected(this.revealed)
             .onClick((): void => { this.revealed = !this.revealed; })

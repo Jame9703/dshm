@@ -337,7 +337,7 @@ export struct DesktopArtifactsPane {
           SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(10).fontColor([$r('sys.color.font_tertiary')])
         }.width('100%')
       }
-      .width('100%').padding({ left: 11, right: 11, top: 6, bottom: 6 }).borderRadius(7)
+      .width('100%').padding({ left: 11, right: 11, top: 6, bottom: 6 }).borderRadius(8)
       .accessibilityDescription($r('app.string.desktop_artifacts_open_review')).onClick((): void => { this.openReview(0); })
       if (summary.total > 1) {
         ForEach(this.expandedChanges ? summary.files : summary.files.slice(0, COLLAPSED_FILES),
@@ -354,7 +354,7 @@ export struct DesktopArtifactsPane {
                 }
               }.width('100%')
             }
-            .width('100%').height(30).padding({ left: 12, right: 13 }).borderRadius(6)
+            .width('100%').height(30).padding({ left: 12, right: 13 }).borderRadius(8)
             .accessibilityDescription($r('app.string.desktop_artifacts_view_change', file.display))
             .onClick((): void => { this.openReview(index); })
           }, (file: DesktopChangedFile): string => file.path)

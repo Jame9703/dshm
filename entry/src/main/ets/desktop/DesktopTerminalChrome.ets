@@ -34,7 +34,7 @@ export struct DesktopTerminalTitle {
           $r('app.string.desktop_terminal_chrome_sandbox')).key(this.keyPrefix + 'TitleBadge')
           .fontSize(11).lineHeight(17)
           .fontColor(this.agentControlled ? $r('app.color.desktop_chat_running_label') : $r('sys.color.font_secondary'))
-          .padding({ left: 8, right: 8, top: 1, bottom: 1 }).borderRadius(10)
+          .padding({ left: 8, right: 8, top: 1, bottom: 1 }).borderRadius(12)
           .backgroundColor(this.agentControlled ? $r('app.color.desktop_terminal_agent_fill') : $r('app.color.workspace_selection'))
           .accessibilityDescription(this.badgeHint())
       }
@@ -334,7 +334,7 @@ export struct DesktopTerminalCloseConfirmation {
         Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
           Image($r('app.media.dsh_dock_close')).width(14).height(14)
             .supportSvg2(true).draggable(false).accessibilityLevel('no')
-        }.key('desktopTerminalCloseDismiss').width(28).height(28).padding(0).borderRadius(6)
+        }.key('desktopTerminalCloseDismiss').width(28).height(28).padding(0).borderRadius(8)
           .focusOnTouch(false).accessibilityText($r('app.string.desktop_terminal_chrome_dismiss'))
           .onClick(this.onCancel).onKeyEvent((event: KeyEvent): boolean => this.dismissFromKeyboard(event))
       }.width('100%').padding({ top: 22, bottom: 12 })

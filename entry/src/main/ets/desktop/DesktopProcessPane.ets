@@ -277,11 +277,11 @@ export struct DesktopProcessPane {
           Image($r('app.media.dsh_browser_chevron_right_outline')).width(10).height(10).supportSvg2(true)
             .rotate({ angle: this.inspected === callId ? 90 : 0 }).accessibilityLevel('no')
         }.width('100%')
-      }.key('desktopProcessStep-' + callId).padding({ left: 6, right: 6 }).layoutWeight(1).height(34).borderRadius(7)
+      }.key('desktopProcessStep-' + callId).padding({ left: 6, right: 6 }).layoutWeight(1).height(34).borderRadius(8)
       .onClick((): void => { this.inspect(callId); })
       Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
         Image($r('app.media.dsh_browser_right_up_outline')).width(14).height(14).supportSvg2(true).accessibilityLevel('no')
-      }.key('desktopTimelineReceiptTree-' + callId).width(32).height(32).padding(0).borderRadius(7)
+      }.key('desktopTimelineReceiptTree-' + callId).width(32).height(32).padding(0).borderRadius(8)
       .accessibilityText($r('app.string.desktop_timeline_task_tree'))
       .onClick((): void => { this.onTimelineReceipt(receipt.tree, ''); })
     }.width('100%')
@@ -318,7 +318,7 @@ export struct DesktopProcessPane {
             Text(this.progressChange(task.before, task.after)).fontSize(12).fontColor($r('sys.color.font_secondary'))
           }.width('100%')
         }.key('desktopTimelineReceiptTask-' + callId + '-' + task.id).width('100%').height(task.note ? 40 : 29)
-        .padding({ left: 9, right: 9 }).borderRadius(6)
+        .padding({ left: 9, right: 9 }).borderRadius(8)
         .onClick((): void => { this.onTimelineReceipt(receipt.tree, task.id); })
       }, (task: DesktopTimelineReceiptTask): string => task.id)
       if (receipt.total > receipt.tasks.length) {
@@ -358,7 +358,7 @@ export struct DesktopProcessPane {
           .draggable(false).accessibilityLevel('no').fillColor($r('sys.color.font_secondary'))
         Text(this.questionActionLabel(id)).fontSize(12).fontColor($r('sys.color.font_secondary'))
       }
-    }.key('desktopProcessQuestionPanel-' + id).height(30).padding({ left: 6, right: 6 }).borderRadius(7)
+    }.key('desktopProcessQuestionPanel-' + id).height(30).padding({ left: 6, right: 6 }).borderRadius(8)
       .accessibilityText(this.questionActionLabel(id)).onClick((): void => { this.inspect(id); })
   }
 
@@ -436,7 +436,7 @@ export struct DesktopProcessPane {
             SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(9)
               .rotate({ angle: this.inspected === row.id ? 90 : 0 }).fontColor([$r('sys.color.font_tertiary')])
           }.width('100%')
-        }.key('desktopProcessStep-' + row.id).padding({ left: 6, right: 6 }).layoutWeight(1).height(34).borderRadius(7)
+        }.key('desktopProcessStep-' + row.id).padding({ left: 6, right: 6 }).layoutWeight(1).height(34).borderRadius(8)
         .accessibilityDescription(this.inspected === row.id ?
           $r('app.string.desktop_question_collapse') : $r('app.string.desktop_question_expand'))
         .onClick((): void => {
@@ -476,7 +476,7 @@ export struct DesktopProcessPane {
             } else { Blank() }
           }.width('100%')
         }.key('desktopProcessGroup-' + (this.group?.id ?? '')).padding({ left: 5, right: 5 })
-          .width('100%').height(33).borderRadius(7).onClick(this.onToggle)
+          .width('100%').height(33).borderRadius(8).onClick(this.onToggle)
       }
       if (this.expanded || !this.grouped) {
         ForEach(this.group?.steps ?? [], (row: DesktopToolStep): void => { this.Step(row) },

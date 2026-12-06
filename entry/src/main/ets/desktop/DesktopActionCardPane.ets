@@ -375,7 +375,7 @@ export struct DesktopActionCardPane {
         if (this.pluginDescription) { Text(this.pluginDescription).fontSize(13).width('100%') }
         if (!this.lookup || this.lookup === 'loading') { LoadingProgress().width(18).height(18) }
       }.width('100%').alignItems(HorizontalAlign.Start)
-    }.key('desktopActionCardPluginDetails').width('100%').padding(4).borderRadius(6)
+    }.key('desktopActionCardPluginDetails').width('100%').padding(4).borderRadius(8)
       .accessibilityText($r('app.string.desktop_action_view_details', this.pluginTitle || this.card.title))
       .onClick((): void => { this.onPlugin(getString(this.card.details, 'name') ?? '',
         this.pluginTitle || this.card.title, this.pluginDescription); })

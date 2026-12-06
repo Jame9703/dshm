@@ -421,7 +421,7 @@ struct DesktopShortcutReference {
         }
         Text(key).fontSize(11).fontWeight(FontWeight.Medium).textAlign(TextAlign.Center)
           .fontColor($r('sys.color.font_secondary')).padding({ left: 5, right: 5, top: 2, bottom: 2 })
-          .constraintSize({ minWidth: 20 }).borderRadius(5).backgroundColor($r('app.color.workspace_canvas'))
+          .constraintSize({ minWidth: 20 }).borderRadius(4).backgroundColor($r('app.color.workspace_canvas'))
       }, (key: string): string => key)
     }
   }

@@ -4939,6 +4939,11 @@ struct DesktopWorkspace {
     if (next) { this.collapseSidebarAnimated(); } else { this.expandSidebarAnimated(); }
   }
 
+  /** Hover paint eases over 100ms so the row highlight does not jump on pointer entry. */
+  private hoverTransition(update: () => void): void {
+    this.getUIContext().animateTo({ duration: 100, curve: Curve.EaseInOut }, update);
+  }
+
   private sidebarAnimate(duration: number, apply: () => void, finish: () => void): void {
     const params: AnimateParam = {
       duration: duration,
@@ -8294,7 +8299,7 @@ struct DesktopWorkspace {
     }.width('100%')
       .onHover((hovered: boolean): void => {
         if (hovered) { this.scheduleMouseInput = true; }
-        this.scheduleLauncherHover = hovered;
+        this.hoverTransition((): void => { this.scheduleLauncherHover = hovered; });
       })
       .onTouch((event: TouchEvent): void => {
         if (event.type === TouchType.Down && event.source === SourceType.TouchScreen) { this.scheduleMouseInput = false; }
@@ -8411,7 +8416,7 @@ struct DesktopWorkspace {
       Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
         this.MenuDots()
       }
-      .width(28).height(24).borderRadius(5).backgroundColor(Color.Transparent).focusOnTouch(false)
+      .width(28).height(24).borderRadius(4).backgroundColor(Color.Transparent).focusOnTouch(false)
       .accessibilityText($r('app.string.desktop_experiment_title'))
       .bindMenu(this.sidebarActions(true), desktopMenuOptions(Placement.BottomLeft))
       Blank()
@@ -9208,7 +9213,9 @@ struct DesktopWorkspace {
       .width(SIDEBAR_HANDLE_WIDTH).height('100%')
       .backgroundColor(this.sidebarGripHover ? $r('app.color.workspace_selection') : Color.Transparent)
       .accessibilityText($r('app.string.desktop_sidebar_resize'))
-      .onHover((hover: boolean): void => { this.sidebarGripHover = hover; })
+      .onHover((hover: boolean): void => {
+        this.hoverTransition((): void => { this.sidebarGripHover = hover; });
+      })
       .gesture(PanGesture({ direction: PanDirection.Horizontal, distance: 1 })
         .onActionStart((): void => { this.startSidebarResize(); })
         .onActionUpdate((event: GestureEvent): void => { this.updateSidebarResize(event.offsetX); })
@@ -10033,7 +10040,9 @@ struct DesktopWorkspace {
       .width(DOCK_HANDLE_WIDTH).height('100%')
       .backgroundColor(this.dockGripHover === (split ? 2 : 1) ? $r('app.color.workspace_selection') : Color.Transparent)
       .accessibilityText(split ? $r('app.string.desktop_dock_split_width') : $r('app.string.desktop_dock_resize_width'))
-      .onHover((hover: boolean): void => { this.dockGripHover = hover ? (split ? 2 : 1) : 0; })
+      .onHover((hover: boolean): void => {
+        this.hoverTransition((): void => { this.dockGripHover = hover ? (split ? 2 : 1) : 0; });
+      })
       .gesture(PanGesture({ direction: PanDirection.Horizontal, distance: 1 })
         .onActionStart((): void => { this.startDockResize(split); })
         .onActionUpdate((event: GestureEvent): void => { this.updateDockResize(split, event.offsetX); })

@@ -52,7 +52,7 @@ export struct DesktopAccountQuotaDialog {
         Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
           Image($r('app.media.dsh_dock_close')).width(14).height(14)
             .draggable(false).supportSvg2(true).accessibilityLevel('no')
-        }.key('desktopAccountQuotaClose').width(28).height(28).padding(0).borderRadius(6)
+        }.key('desktopAccountQuotaClose').width(28).height(28).padding(0).borderRadius(8)
           .focusOnTouch(false).accessibilityText($r('app.string.desktop_account_quota_close'))
           .onClick(this.onDismiss)
       }.width('100%').padding({ top: 22, bottom: 12 })

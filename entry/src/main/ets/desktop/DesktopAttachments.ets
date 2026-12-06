@@ -361,7 +361,7 @@ export struct DesktopAttachmentFile {
       Text(this.filename).fontSize(12).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         .constraintSize({ maxWidth: 138 })
       Text(formatBytes(this.bytes)).fontSize(11).fontColor($r('sys.color.font_tertiary'))
-    }.padding(5).borderRadius(6).border({ width: 1, color: $r('app.color.workspace_border') })
+    }.padding(5).borderRadius(8).border({ width: 1, color: $r('app.color.workspace_border') })
   }
 }
 
@@ -465,7 +465,7 @@ export struct DesktopAttachmentViewer {
         } else {
           Text($r('app.string.desktop_image_failed')).fontSize(14).fontColor($r('sys.color.font_secondary'))
         }
-      }.width('100%').height(this.viewportHeight).clip(true).borderRadius(10)
+      }.width('100%').height(this.viewportHeight).clip(true).borderRadius(12)
     }.width('100%').padding(16)
   }
 }

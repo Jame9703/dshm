@@ -17,7 +17,7 @@ struct DesktopBrowserTool {
   build() {
     Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
       Image(this.icon).width(15).height(15).supportSvg2(true).accessibilityLevel('no')
-    }.key(this.nodeKey).width(24).height(28).padding(0).borderRadius(6)
+    }.key(this.nodeKey).width(24).height(28).padding(0).borderRadius(8)
       .accessibilityText(this.label).enabled(this.usable).onClick(this.activate)
   }
 }
@@ -228,7 +228,7 @@ export struct DesktopBrowserPane {
             .onSubmit((): void => { this.navigate(this.draft); })
           DesktopBrowserTool({ icon: $r('app.media.dsh_browser_link_outline'), label: $r('app.string.desktop_browser_go'),
             nodeKey: 'desktopBrowserGo', usable: !!this.draft.trim(), activate: (): void => { this.navigate(this.draft); } })
-        }.layoutWeight(1).borderRadius(6).backgroundColor($r('app.color.workspace_selection'))
+        }.layoutWeight(1).borderRadius(8).backgroundColor($r('app.color.workspace_selection'))
         DesktopBrowserTool({ icon: $r('app.media.dsh_browser_right_up_outline'), label: $r('app.string.desktop_browser_external'),
           nodeKey: 'desktopBrowserExternal', usable: !!(this.current || this.savedAddress), activate: (): void => {
             openExternalUrl(this.current || this.savedAddress).then((ok: boolean): void => {
