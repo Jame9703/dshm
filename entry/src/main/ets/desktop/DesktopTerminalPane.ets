@@ -455,7 +455,7 @@ export struct DesktopTerminalPane {
             .border({ width: 1, color: $r('app.color.workspace_border') }).enabled(!this.state.busy)
             .onClick((): void => { this.retryTerminal(); })
         }
-      }.width('100%').padding({ left: 12, right: 12, top: 4, bottom: 4 })
+      }.width('100%').padding({ left: 12, right: 12, top: 5, bottom: 5 })
     }
   }
 
@@ -465,7 +465,7 @@ export struct DesktopTerminalPane {
       (this.state.error.length > 0 || this.state.processError)) {
       Text(this.state.error || $r('app.string.desktop_terminal_process_error', this.state.processError ?? ''))
         .key('desktopTerminalProblem').fontSize(13).fontColor($r('sys.color.font_primary'))
-        .width('100%').padding({ left: 12, right: 12, top: 8, bottom: 8 })
+        .width('100%').padding({ left: 12, right: 12, top: 10, bottom: 10 })
     }
   }
 
@@ -1847,7 +1847,8 @@ export struct DesktopTerminalPane {
         Column({ space: 16 }) {
           Image($r('app.media.dsh_terminal_missing')).width(36).height(36).accessibilityLevel('no')
           Text($r('app.string.desktop_terminal_missing')).key('desktopTerminalMissing')
-            .fontSize(14).fontColor($r('sys.color.font_secondary')).textAlign(TextAlign.Center)
+            .fontSize(14).lineHeight(22).fontColor($r('sys.color.font_secondary')).textAlign(TextAlign.Center)
+            .constraintSize({ maxWidth: 320 })
           this.ReplaceTerminalButton(false)
         }.width('100%').layoutWeight(1).justifyContent(FlexAlign.Center).padding(24)
       } else if (this.state?.selected) {
