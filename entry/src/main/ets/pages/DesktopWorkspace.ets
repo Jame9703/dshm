@@ -4699,7 +4699,7 @@ struct DesktopWorkspace {
           })
       }
     }.padding({ left: 14, right: 10, top: 4, bottom: 4 }).constraintSize({ maxWidth: '95%' })
-      .borderRadius(14).margin({ bottom: 28 })
+      .borderRadius(16).margin({ bottom: 28 })
       .backgroundColor(controlMaterial() === undefined ? $r('app.color.workspace_panel') : undefined)
       .systemMaterial(controlMaterial()).shadow({ radius: 14, color: '#26000000', offsetY: 4 })
       .onHover((hovered: boolean): void => this.pauseArchiveNotice(hovered))
@@ -8102,7 +8102,7 @@ struct DesktopWorkspace {
     Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
       SymbolGlyph(icon).fontSize(16).fontColor([$r('sys.color.font_secondary')])
     }
-    .width(32).height(32).borderRadius(7).backgroundColor(Color.Transparent)
+    .width(28).height(28).borderRadius(8).backgroundColor(Color.Transparent)
     .focusOnTouch(false).accessibilityText(this.accessibilityLabel(label)).onClick(action)
   }
 
@@ -8122,7 +8122,8 @@ struct DesktopWorkspace {
     Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
       this.ShortcutLabel(icon, label)
     }
-    .width('100%').height(accent ? 38 : (this.sidebarCollapsed ? 36 : 32)).borderRadius(accent ? 9 : 7)
+    .width('100%').height(accent ? 38 : (this.sidebarCollapsed ? 36 : 32))
+    .borderRadius(accent ? 9 : (this.sidebarCollapsed ? 12 : 8))
     .margin({ bottom: this.sidebarCollapsed ? 10 : 0 })
     .padding({ left: this.sidebarCollapsed ? 0 : 8, right: this.sidebarCollapsed ? 0 : 8 })
     .align(accent || this.sidebarCollapsed ? Alignment.Center : Alignment.Start)
@@ -8177,7 +8178,8 @@ struct DesktopWorkspace {
     Stack({ alignContent: Alignment.End }) {
       Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
         this.SidebarIconLabel($r('app.media.dsh_clock_outline'), $r('app.string.desktop_experiment_schedule'))
-      }.key('desktopSidebarScheduleLauncher').width('100%').height(this.sidebarCollapsed ? 36 : 32).borderRadius(7)
+      }.key('desktopSidebarScheduleLauncher').width('100%').height(this.sidebarCollapsed ? 36 : 32)
+        .borderRadius(this.sidebarCollapsed ? 12 : 8)
         .margin({ bottom: this.sidebarCollapsed ? 10 : 0 })
         .padding({ left: this.sidebarCollapsed ? 0 : 8, right: this.sidebarCollapsed ? 0 : 36 })
         .align(this.sidebarCollapsed ? Alignment.Center : Alignment.Start)
@@ -8255,7 +8257,8 @@ struct DesktopWorkspace {
   private SidebarPanelMenu() {
     Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
       this.SidebarIconLabel($r('app.media.dsh_sidebar_launcher_more'), $r('app.string.desktop_experiment_more'))
-    }.key('desktopSidebarPanelMenu').width('100%').height(this.sidebarCollapsed ? 36 : 32).borderRadius(7)
+    }.key('desktopSidebarPanelMenu').width('100%').height(this.sidebarCollapsed ? 36 : 32)
+      .borderRadius(this.sidebarCollapsed ? 12 : 8)
         .margin({ bottom: this.sidebarCollapsed ? 10 : 0 })
       .padding({ left: this.sidebarCollapsed ? 0 : 8, right: this.sidebarCollapsed ? 0 : 8 })
       .align(this.sidebarCollapsed ? Alignment.Center : Alignment.Start).focusOnTouch(false)
@@ -8280,7 +8283,7 @@ struct DesktopWorkspace {
       }
     }
     .width('100%').height(this.sidebarCollapsed ? 36 : this.accountLauncherSignedIn ? 44 : 32)
-    .borderRadius(7).backgroundColor(Color.Transparent)
+    .borderRadius(this.sidebarCollapsed ? 12 : 8).backgroundColor(Color.Transparent)
     .padding({ left: this.sidebarCollapsed ? 0 : 8, right: this.sidebarCollapsed ? 0 : 8 })
     .align(this.sidebarCollapsed ? Alignment.Center : Alignment.Start)
     .focusOnTouch(false)
@@ -8455,7 +8458,7 @@ struct DesktopWorkspace {
         }
         .width('100%')
       }
-      .layoutWeight(1).height(34).padding({ left: 8, right: 4 }).borderRadius(8)
+      .layoutWeight(1).height(34).padding({ left: 8, right: 4 }).borderRadius(12)
       .key(this.sidebarRowBodyId(true, group.id)).id(this.sidebarRowBodyId(true, group.id))
       .backgroundColor(Color.Transparent).focusOnTouch(false).accessibilityText(this.accessibilityLabel(this.sidebarLiveWorkspace(group).title))
       .onHover((hovered: boolean): void => { if (hovered && group.id) { this.requestSessionRowAccess(); } })
@@ -8493,7 +8496,7 @@ struct DesktopWorkspace {
         Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
           Image($r('app.media.dsh_sidebar_workspace_new_chat')).width(14).height(14).supportSvg2(true)
             .draggable(false).accessibilityLevel('no')
-        }.key('desktopWorkspaceNewSession-' + group.id).width(28).height(30).padding(0).borderRadius(7)
+        }.key('desktopWorkspaceNewSession-' + group.id).width(28).height(30).padding(0).borderRadius(8)
           .visibility(this.workspaceRowActionsVisible(group) ? Visibility.Visible : Visibility.None)
           .focusOnTouch(false).enabled(this.canStartNewSession())
           .accessibilityStateDescription(this.newSessionEntryState())
@@ -8717,7 +8720,7 @@ struct DesktopWorkspace {
   private SessionRowQuickAction(session: SessionListItem, endpoint: string, key: string, icon: Resource, label: Resource) {
     Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
       Image(icon).width(14).height(14).supportSvg2(true).draggable(false).accessibilityLevel('no')
-    }.key(key + session.id).width(30).height(30).padding(0).borderRadius(7)
+    }.key(key + session.id).width(30).height(30).padding(0).borderRadius(8)
       .backgroundColor(Color.Transparent).focusOnTouch(false).enabled(!this.workspaceBusy)
       .accessibilityText(label)
       .onFocus((): void => { this.sessionRowFocus(session.id, true); })
@@ -8752,7 +8755,7 @@ struct DesktopWorkspace {
         }
         .width('100%')
       }
-      .layoutWeight(1).height(32).padding({ left: 10, right: 4 }).borderRadius(8)
+      .layoutWeight(1).height(32).padding({ left: 10, right: 4 }).borderRadius(12)
       .key(this.sidebarRowBodyId(false, session.id)).id(this.sidebarRowBodyId(false, session.id))
       .backgroundColor(Color.Transparent).focusOnTouch(false)
       .accessibilityText(this.accessibilityLabel(this.sessionLabel(this.sidebarLiveSession(session))))
@@ -8791,7 +8794,7 @@ struct DesktopWorkspace {
         Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
           Image($r('app.media.dsh_session_unarchive_outline')).width(14).height(14).supportSvg2(true)
             .draggable(false).accessibilityLevel('no')
-        }.key('desktopRestoreSession-' + session.id).width(30).height(30).padding(0).borderRadius(7)
+        }.key('desktopRestoreSession-' + session.id).width(30).height(30).padding(0).borderRadius(8)
           .enabled(!this.workspaceBusy).focusOnTouch(false).accessibilityText(this.menuLabels().restoreAction)
           .onFocus((): void => { this.sessionRowFocus(session.id, true); })
           .onBlur((): void => { this.sessionRowFocus(session.id, false); })
@@ -8806,7 +8809,7 @@ struct DesktopWorkspace {
           this.MenuDots()
         }
         .key('desktopSessionMenu-' + session.id).id(this.sidebarRowMenuId(false, session.id))
-        .width(32).height(32).borderRadius(7)
+        .width(28).height(28).borderRadius(8)
         .backgroundColor(Color.Transparent).focusOnTouch(false).enabled(!this.workspaceBusy)
         .visibility(this.sessionRowReveal(session, archived).showMenu ? Visibility.Visible : Visibility.None)
         .accessibilityText(desktopWorkspaceActionName(this.menuLabels().sessionActions,
@@ -8826,7 +8829,7 @@ struct DesktopWorkspace {
         }
       }
     }
-    .width('100%').borderRadius(8).padding({ left: Math.min(7, depth) * 12 })
+    .width('100%').borderRadius(12).padding({ left: Math.min(7, depth) * 12 })
     .border({ width: { top: this.sessionInsertion?.id === session.id && !this.sessionInsertion?.after ? 2 : 0,
       bottom: this.sessionInsertion?.id === session.id && this.sessionInsertion?.after ? 2 : 0 },
       color: $r('sys.color.ohos_id_color_activated') })
@@ -8860,7 +8863,7 @@ struct DesktopWorkspace {
       this.MenuDots()
     }
     .key(this.sidebarRowMenuId(true, group.id)).id(this.sidebarRowMenuId(true, group.id))
-    .width(32).height(32).borderRadius(7).backgroundColor(Color.Transparent)
+    .width(28).height(28).borderRadius(8).backgroundColor(Color.Transparent)
     .focusOnTouch(false).accessibilityText(label).enabled(!this.workspaceBusy)
     .visibility(this.workspaceRowActionsVisible(group) || this.focusedWorkspaceMenu === group.id ?
       Visibility.Visible : Visibility.None)
@@ -8934,8 +8937,8 @@ struct DesktopWorkspace {
       Image($r('app.media.dsh_workspace_search_outline')).width(this.sidebarCollapsed ? 18 : 14)
         .height(this.sidebarCollapsed ? 18 : 14).supportSvg2(true).accessibilityLevel('no')
     }.key('desktopWorkspaceSearchToggle').id('desktopWorkspaceSearchToggle')
-      .width(this.sidebarCollapsed ? 36 : 32).height(this.sidebarCollapsed ? 36 : 32)
-      .padding(0).borderRadius(7).focusOnTouch(false).enabled(this.ready)
+      .width(this.sidebarCollapsed ? 36 : 28).height(this.sidebarCollapsed ? 36 : 28)
+      .padding(0).borderRadius(this.sidebarCollapsed ? 12 : 8).focusOnTouch(false).enabled(this.ready)
       .accessibilityText($r('app.string.desktop_experiment_search')).onClick((): void => { this.focusSearch(); })
   }
 
@@ -8960,7 +8963,7 @@ struct DesktopWorkspace {
       Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
         Image($r('app.media.dsh_workspace_search_clear')).width(14).height(14)
           .supportSvg2(true).accessibilityLevel('no')
-      }.key('desktopWorkspaceSearchClear').width(26).height(26).padding(0).borderRadius(6).focusOnTouch(false)
+      }.key('desktopWorkspaceSearchClear').width(26).height(26).padding(0).borderRadius(8).focusOnTouch(false)
         .accessibilityText($r('app.string.desktop_workspace_search_clear')).onClick((): void => { this.closeSearch(); })
     }.width('100%').height(32).margin({ top: 14 }).padding({ left: 9, right: 4 }).borderRadius(8)
       .backgroundColor($r('app.color.workspace_selection'))
@@ -8978,14 +8981,14 @@ struct DesktopWorkspace {
         Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
           Image($r('app.media.dsh_session_sliders_two_outline')).width(16).height(16)
             .supportSvg2(true).accessibilityLevel('no')
-        }.key('desktopWorkspaceArchiveFilter').width(32).height(32).padding(0).borderRadius(7)
+        }.key('desktopWorkspaceArchiveFilter').width(28).height(28).padding(0).borderRadius(8)
           .focusOnTouch(false).accessibilityText($r('app.string.desktop_dock_view_options')).enabled(this.ready)
           .bindMenu(this.SidebarViewMenu, desktopMenuOptions(Placement.BottomRight))
         this.WorkspaceSearchButton()
         Row() {
           this.IconButton($r('sys.symbol.plus'), $r('app.string.desktop_experiment_add_workspace'),
             (): void => { this.addWorkspace(); })
-        }.width(32).height(32).enabled(this.directoryAccessGranted)
+        }.width(28).height(28).enabled(this.directoryAccessGranted)
           .visibility(this.directoryAccessGranted ? Visibility.Visible : Visibility.Hidden)
       }
       .width('100%').padding({ left: 8 }).margin({ top: 14 })
@@ -9125,7 +9128,7 @@ struct DesktopWorkspace {
   @Builder
   private SidebarContent() {
     Column({ space: 2 }) {
-      Row({ space: 9 }) {
+      Row({ space: 8 }) {
         if (!this.sidebarCollapsed) {
           Image($r('app.media.logo_dark')).width(24).height(24).objectFit(ImageFit.Contain)
           Text($r('app.string.app_name')).fontSize(16).fontWeight(FontWeight.Medium)
@@ -9134,18 +9137,19 @@ struct DesktopWorkspace {
         Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
           Image($r('app.media.sidebar_toggle')).width(16).height(16).fillColor($r('sys.color.font_secondary'))
         }
-        .width(32).height(32).borderRadius(7).backgroundColor(Color.Transparent).focusOnTouch(false)
+        .width(28).height(28).borderRadius(8).backgroundColor(Color.Transparent).focusOnTouch(false)
         .accessibilityText(this.sidebarCollapsed ? $r('app.string.desktop_experiment_expand_sidebar') :
           $r('app.string.desktop_experiment_collapse_sidebar'))
         .onClick((): void => { this.toggleSidebar(); })
       }
-      .width('100%').height(64).padding({ left: this.sidebarCollapsed ? 0 : 6 })
+      .width('100%').height(60).padding({ left: this.sidebarCollapsed ? 0 : 8 })
       .justifyContent(this.sidebarCollapsed ? FlexAlign.Center : FlexAlign.Start)
       this.SidebarNewSession()
       Blank().height(this.sidebarCollapsed ? 8 : 2)
       Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
         this.SidebarIconLabel($r('app.media.dsh_plugin_pinwheel_outline'), $r('app.string.desktop_experiment_plugins'))
-      }.key('desktopSidebarPluginLauncher').width('100%').height(this.sidebarCollapsed ? 36 : 32).borderRadius(7)
+      }.key('desktopSidebarPluginLauncher').width('100%').height(this.sidebarCollapsed ? 36 : 32)
+        .borderRadius(this.sidebarCollapsed ? 12 : 8)
         .margin({ bottom: this.sidebarCollapsed ? 10 : 0 })
         .padding({ left: this.sidebarCollapsed ? 0 : 8, right: this.sidebarCollapsed ? 0 : 8 })
         .align(this.sidebarCollapsed ? Alignment.Center : Alignment.Start)
@@ -9179,7 +9183,7 @@ struct DesktopWorkspace {
     }
     .width('100%')
     .height('100%')
-    .padding({ left: this.sidebarCollapsed ? 8 : 10, right: this.sidebarCollapsed ? 8 : 10, bottom: 8 })
+    .padding({ left: this.sidebarCollapsed ? 10 : 8, right: this.sidebarCollapsed ? 10 : 8, bottom: 8 })
     .backgroundColor($r('app.color.workspace_sidebar'))
     .border({ width: { right: 1 }, color: $r('app.color.workspace_border') })
   }
@@ -9915,7 +9919,7 @@ struct DesktopWorkspace {
   private DockDragPreview(title: string) {
     Text(title).fontSize(12).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
       .fontColor($r('sys.color.font_primary')).padding({ left: 9, right: 9, top: 5, bottom: 5 })
-      .constraintSize({ maxWidth: 160 }).borderRadius(7).backgroundColor($r('app.color.workspace_selection'))
+      .constraintSize({ maxWidth: 160 }).borderRadius(8).backgroundColor($r('app.color.workspace_selection'))
       .position({ x: this.dockDragX, y: this.dockDragY }).zIndex(this.rightDock.floats.length + 1)
       .hitTestBehavior(HitTestMode.None).accessibilityLevel('no')
   }
@@ -10375,7 +10379,7 @@ struct DesktopWorkspace {
           .key('desktopDockTabMenu-' + index + '-' + tab.id).accessibilityText($r('app.string.desktop_dock_tab_actions', tab.title))
           .bindMenu(this.dockTabMenu(index, tab), desktopMenuOptions(Placement.BottomLeft))
       }
-    }.height(30).borderRadius(7)
+    }.height(30).borderRadius(8)
       .border({ width: { left: DOCK_TAB_START_BORDER }, color: this.dockDropCue === tab.id ? $r('sys.color.ohos_id_color_activated') : Color.Transparent })
       .backgroundColor(this.rightDock.panes[index]?.active === tab.id ? $r('app.color.workspace_selection') : Color.Transparent)
       .onAreaChange((_, area: Area): void => { this.observeDockTabArea(index, tab.id, area); })
