@@ -67,10 +67,10 @@ export struct DesktopArchiveDialog {
           .fontColor($r('sys.color.font_primary')).layoutWeight(1)
         Button({ type: ButtonType.Circle, buttonStyle: ButtonStyleMode.TEXTUAL }) {
           Image($r('app.media.dsh_dock_close')).width(14).height(14).supportSvg2(true).accessibilityLevel('no')
-        }.width(30).height(30).padding(0).accessibilityText($r('app.string.a11y_close_session_archive')).enabled(!this.busy).onClick(this.onClose)
+        }.width(28).height(28).padding(0).borderRadius(8).accessibilityText($r('app.string.a11y_close_session_archive')).enabled(!this.busy).onClick(this.onClose)
       }.width('100%')
       Text($r('app.string.desktop_archive_body', this.title))
-        .fontSize(14).lineHeight(21).fontColor($r('sys.color.font_secondary')).width('100%')
+        .fontSize(14).lineHeight(22).fontColor($r('sys.color.font_secondary')).width('100%')
       if (this.activity.length > 0) {
         Scroll() {
           Column({ space: 5 }) {
@@ -93,6 +93,6 @@ export struct DesktopArchiveDialog {
         Button($r('app.string.desktop_archive_confirm'), { buttonStyle: ButtonStyleMode.NORMAL, role: ButtonRole.ERROR })
           .key('desktopArchiveConfirm').enabled(!this.busy).onClick(this.onConfirm)
       }.width('100%').justifyContent(FlexAlign.End)
-    }.padding(22).width('100%').alignItems(HorizontalAlign.Start)
+    }.padding({ left: 24, right: 24, top: 22, bottom: 24 }).width('100%').alignItems(HorizontalAlign.Start)
   }
 }

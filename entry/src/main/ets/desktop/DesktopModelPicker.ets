@@ -288,15 +288,17 @@ export struct DesktopModelPicker {
 
   @Builder
   private ProviderHeading(group: DesktopModelGroup) {
-    Text(this.providerName(group.id, group.name)).fontSize(11).width('100%').height(23).padding({ left: 8 })
-      .fontColor($r('sys.color.font_secondary')).backgroundColor($r('app.color.workspace_panel'))
+    // WebUI 的分组标题不带底色：MenuGroup.module.css:19-29 .heading padding 4 7 2 / 11-16-500 / tertiary。
+    Text(this.providerName(group.id, group.name)).fontSize(11).lineHeight(16).width('100%')
+      .padding({ left: 7, right: 7, top: 4, bottom: 2 }).fontWeight(FontWeight.Medium)
+      .fontColor($r('sys.color.font_tertiary'))
   }
 
   @Builder
   private ModelRow(row: ModelOption) {
     Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
       Row({ space: 6 }) {
-        Text(row.modelName).fontSize(14).fontColor($r('sys.color.font_primary')).maxLines(1)
+        Text(row.modelName).fontSize(13).lineHeight(18).fontColor($r('sys.color.font_primary')).maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
         this.Badge(row)
         Blank()
@@ -304,7 +306,7 @@ export struct DesktopModelPicker {
           Image($r('app.media.dsh_dock_check')).width(14).height(14).supportSvg2(true).accessibilityLevel('no')
         }
       }.width('100%')
-    }.key(this.pickerKey(this.rowPart(row))).width('100%').height(34).borderRadius(8).padding({ left: 8, right: 8 })
+    }.key(this.pickerKey(this.rowPart(row))).width('100%').height(34).borderRadius(12).padding({ left: 7, right: 7 })
       .backgroundColor(this.isHighlighted(row) ? $r('app.color.workspace_selection') : Color.Transparent)
       .accessibilitySelected(desktopModelMatches(row, this.selection)).enabled(!this.saving && !this.busy)
       .onHover((hovered: boolean): void => {
@@ -323,7 +325,8 @@ export struct DesktopModelPicker {
       }.layoutWeight(1).alignItems(HorizontalAlign.Start)
       Button($r('app.string.desktop_chat_model_reload'), { buttonStyle: ButtonStyleMode.TEXTUAL })
         .height(30).enabled(!this.loading && !this.saving).onClick((): void => { this.onLoad(true); })
-    }.width('100%').padding(6).borderRadius(8).backgroundColor($r('app.color.workspace_selection'))
+    }.width('100%').padding({ left: 7, right: 7, top: 6, bottom: 6 }).borderRadius(12)
+      .backgroundColor($r('app.color.workspace_selection'))
   }
 
   @Builder
@@ -338,7 +341,7 @@ export struct DesktopModelPicker {
         if (this.query) {
           Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
             Image($r('app.media.dsh_dock_close')).width(12).height(12).accessibilityLevel('no')
-          }.key(this.pickerKey('clear')).width(30).height(30).padding(0)
+          }.key(this.pickerKey('clear')).width(24).height(24).padding(0)
             .accessibilityText($r('app.string.desktop_chat_model_search_clear'))
             .onClick((): void => { this.updateResults(''); this.focusAfterRender('search'); })
         }
@@ -354,11 +357,11 @@ export struct DesktopModelPicker {
               (row: ModelOption): string => row.modelId + ':' + row.modelName + ':' + desktopLocalizedText(row.badge, 'text'))
           }
         }, (group: DesktopModelGroup): string => group.id + ':' + group.name)
-      }.width('100%').height(Math.min(245, this.rows.length * 34 + this.groups.length * 23))
+      }.width('100%').constraintSize({ maxHeight: 360 })
         .sticky(StickyStyle.Header).scrollBar(BarState.Auto)
     } else if (!this.loading) {
       Text(this.query ? $r('app.string.desktop_chat_model_search_empty') : $r('app.string.desktop_chat_model_empty'))
-        .fontSize(13).padding(8).fontColor($r('sys.color.font_secondary'))
+        .fontSize(12).lineHeight(18).padding(8).fontColor($r('sys.color.font_tertiary'))
     }
     if ((this.catalog?.failures.length ?? 0) > 0) {
       Scroll() {
@@ -426,7 +429,7 @@ export struct DesktopModelPicker {
       } else {
         this.TeamPane()
       }
-    }.key(this.pickerKey('popup')).width(280).padding(6).alignItems(HorizontalAlign.Start)
+    }.key(this.pickerKey('popup')).constraintSize({ minWidth: 240, maxWidth: 420 }).padding(4).alignItems(HorizontalAlign.Start)
       .onAppear((): void => { if (this.keyboard) { this.focusCurrentPane(); } })
       .onKeyEvent((event: KeyEvent): boolean => this.popupKey(event))
   }

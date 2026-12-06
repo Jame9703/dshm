@@ -68,7 +68,8 @@ export struct DesktopCommandPalette {
         Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
           Row({ space: 6 }) {
             Image(row.icon).width(14).height(14).supportSvg2(true).accessibilityLevel('no')
-            Text(row.title).fontSize(12).fontColor($r('sys.color.font_primary')).maxLines(1)
+            // @ 文件菜单在 WebUI 是 MenuView（13/20），不是 / 面板的 12 号行。
+            Text(row.title).fontSize(13).lineHeight(20).fontColor($r('sys.color.font_primary')).maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
             if (this.detailVisible(row)) {
               Text(row.detail).fontSize(11).fontColor($r('sys.color.font_secondary')).maxLines(1)
@@ -76,13 +77,13 @@ export struct DesktopCommandPalette {
             }
           }.width('100%')
         }.key('desktopPaletteChoice-' + index).layoutWeight(1).height(34)
-          .padding({ left: 7, right: 5, top: 5, bottom: 5 }).borderRadius(12).focusOnTouch(false)
+          .padding({ left: 7, right: 7, top: 5, bottom: 5 }).borderRadius(12).focusOnTouch(false)
           .onClick((): void => { this.onPick(row.id); })
         if (row.drill === true) {
           Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
             SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(12)
               .fontColor([$r('sys.color.font_secondary')]).accessibilityLevel('no')
-          }.key('desktopReferenceDrill-' + index).width(28).height(28).padding(0).focusOnTouch(false)
+          }.key('desktopReferenceDrill-' + index).width(28).height(28).padding(0).borderRadius(4).focusOnTouch(false)
             .accessibilityText($r('app.string.desktop_palette_open_folder', this.textValue(row.title))).onClick((): void => { this.onDrill(row.id); })
         }
       }.width('100%').borderRadius(12)
@@ -118,16 +119,20 @@ export struct DesktopCommandPalette {
                 if (index > 0) {
                   SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(10).accessibilityLevel('no')
                 }
-                Button(crumb.label, { buttonStyle: ButtonStyleMode.TEXTUAL }).height(26).fontSize(11).padding(4)
+                Button(crumb.label, { buttonStyle: ButtonStyleMode.TEXTUAL }).fontSize(11)
+                  .padding({ left: 5, right: 5, top: 2, bottom: 2 }).borderRadius(8)
                   .focusOnTouch(false).enabled(index < this.crumbs.length - 1)
                   .onClick((): void => { this.onCrumb(crumb.text); })
               }, (crumb: DesktopReferenceCrumb): string => crumb.text)
             }
-          }.width('100%').scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off)
+          }.width('100%').padding({ left: 3, right: 3, top: 3, bottom: 5 })
+          .border({ width: { bottom: 0.5 }, color: $r('app.color.workspace_border') })
+          .scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off)
         }
         if (this.viewMode === 'model' || this.viewMode === 'permission') {
           TextInput({ text: this.filter, placeholder: this.viewMode === 'model' ? $r('app.string.desktop_palette_search_model') : $r('app.string.desktop_palette_search_permission') })
-            .height(35).width('100%').fontSize(13).key('desktopSlashSearch')
+            .width('100%').fontSize(12).key('desktopSlashSearch')
+            .padding({ left: 7, right: 7, top: 5, bottom: 5 }).margin({ top: 2, bottom: 3 })
             .onChange(this.onFilter).onKeyPreIme(this.onKey)
         }
         if (this.loading) {
@@ -138,17 +143,19 @@ export struct DesktopCommandPalette {
           Row({ space: 4 }) {
             Text(this.error || $r('app.string.desktop_skills_failed'))
               .key(this.viewMode === 'permission' ? 'desktopPermissionCatalogError' : 'desktopSlashLoadError')
-              .fontSize(12).fontColor($r('sys.color.warning')).layoutWeight(1)
+              .fontSize(11).fontColor($r('sys.color.warning')).layoutWeight(1).padding({ left: 7, right: 7, top: 5, bottom: 5 })
             Button($r('app.string.desktop_common_retry'), { buttonStyle: ButtonStyleMode.TEXTUAL })
               .key(this.viewMode === 'permission' ? 'desktopPermissionCatalogRetry' : 'desktopSlashRetry')
-              .onClick(this.onRetry)
+              .onClick(this.onRetry).padding({ left: 7, right: 7, top: 2, bottom: 2 })
+              .border({ width: 0.5, color: $r('app.color.workspace_border'), radius: 8 })
           }.width('100%')
         } else if (!this.loading && this.rows.length === 0) {
           if (this.viewMode === 'model' && !this.filter.trim()) {
             Button($r('app.string.desktop_chat_model_settings'), { buttonStyle: ButtonStyleMode.TEXTUAL })
               .onClick(this.onModelsSettings)
           } else {
-            Text(this.viewMode === 'reference' ? $r('app.string.desktop_palette_no_reference') : $r('app.string.desktop_palette_no_option')).fontSize(13).fontColor($r('sys.color.font_secondary')).padding(8)
+            Text(this.viewMode === 'reference' ? $r('app.string.desktop_palette_no_reference') : $r('app.string.desktop_palette_no_option')).fontSize(12).lineHeight(18)
+              .fontColor($r('sys.color.font_tertiary')).padding(8)
           }
         }
         if (this.rows.length > 0 && this.viewMode === 'reference') {
@@ -158,7 +165,7 @@ export struct DesktopCommandPalette {
                 this.ReferenceRow(row, index)
               }, (row: DesktopPaletteRow): string => row.id + ':' + this.textValue(row.detail))
             }.width('100%')
-          }.width('100%').constraintSize({ maxHeight: 320 }).scrollBar(BarState.Auto)
+          }.width('100%').constraintSize({ maxHeight: 400 }).scrollBar(BarState.Auto)
           .align(Alignment.TopStart)
         } else if (this.rows.length > 0) {
           List({ scroller: this.scroller }) {
@@ -194,7 +201,7 @@ export struct DesktopCommandPalette {
                       }
                     }.width('100%')
                   }.key('desktopSlashOption-' + row.id).width('100%').height(this.detailVisible(row) || row.userOnly ? 41 : 34)
-                  .padding({ left: 7, right: 5, top: 5, bottom: 5 }).borderRadius(12)
+                  .padding({ left: 7, right: 7, top: 5, bottom: 5 }).borderRadius(12)
                   .backgroundColor(this.highlight === index ? $r('app.color.workspace_selection') : Color.Transparent)
                   .onClick((): void => { this.onPick(row.id); })
                 }.width('100%')

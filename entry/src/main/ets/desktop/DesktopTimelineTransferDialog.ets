@@ -160,6 +160,7 @@ export struct DesktopTimelineTransferDialog {
           .enabled(!this.busy && this.preview !== undefined && !this.running)
           .onClick((): void => { this.commitImport(); })
       }.width('100%')
-    }.key('desktopTimelineTransfer').width('100%').padding(22).alignItems(HorizontalAlign.Start)
+    }.key('desktopTimelineTransfer').width('100%')
+      .padding({ left: 24, right: 24, top: 22, bottom: 24 }).alignItems(HorizontalAlign.Start)
   }
 }

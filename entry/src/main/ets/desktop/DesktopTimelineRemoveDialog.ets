@@ -60,6 +60,7 @@ export struct DesktopTimelineRemoveDialog {
           .fontColor($r('app.color.workspace_status_error')).key('desktopTimelineRemoveConfirm')
           .enabled(!this.busy && !this.disabled).onClick((): void => { this.perform(true); })
       }.width('100%')
-    }.key('desktopTimelineRemoveDialog').width('100%').padding(22).alignItems(HorizontalAlign.Start)
+    }.key('desktopTimelineRemoveDialog').width('100%')
+      .padding({ left: 24, right: 24, top: 22, bottom: 24 }).alignItems(HorizontalAlign.Start)
   }
 }

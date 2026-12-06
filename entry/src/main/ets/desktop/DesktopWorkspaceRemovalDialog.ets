@@ -28,11 +28,11 @@ export struct DesktopWorkspaceRemovalDialog {
         Button({ type: ButtonType.Circle, buttonStyle: ButtonStyleMode.TEXTUAL }) {
           Image($r('app.media.dsh_dock_close')).width(14).height(14).supportSvg2(true)
             .accessibilityLevel('no')
-        }.width(30).height(30).padding(0).enabled(!this.pending)
+        }.width(28).height(28).padding(0).borderRadius(8).enabled(!this.pending)
           .accessibilityText(this.labels().close).onClick(this.onCancel)
       }.width('100%')
       Text(desktopWorkspaceActionName(this.labels().removeDescription, this.title))
-        .key('desktopWorkspaceRemovalDescription').fontSize(14).lineHeight(21)
+        .key('desktopWorkspaceRemovalDescription').fontSize(14).lineHeight(22)
         .fontColor($r('sys.color.font_secondary')).width('100%')
       if (this.pending) {
         Row({ space: 8 }) {
@@ -51,6 +51,6 @@ export struct DesktopWorkspaceRemovalDialog {
           { buttonStyle: ButtonStyleMode.NORMAL, role: ButtonRole.ERROR })
           .key('desktopWorkspaceRemovalConfirm').enabled(!this.pending).onClick(this.onConfirm)
       }.width('100%').justifyContent(FlexAlign.End)
-    }.padding(22).width('100%').alignItems(HorizontalAlign.Start)
+    }.padding({ left: 24, right: 24, top: 22, bottom: 24 }).width('100%').alignItems(HorizontalAlign.Start)
   }
 }

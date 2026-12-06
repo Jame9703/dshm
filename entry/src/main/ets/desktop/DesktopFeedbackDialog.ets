@@ -32,7 +32,7 @@ export struct DesktopFeedbackDialog {
           .fontColor($r('sys.color.font_primary')).key('desktopFeedbackDialogTitle')
         Button({ type: ButtonType.Circle, buttonStyle: ButtonStyleMode.TEXTUAL }) {
           Image($r('app.media.dsh_dock_close')).width(14).height(14).supportSvg2(true).accessibilityLevel('no')
-        }.width(30).height(30).padding(0).key('desktopFeedbackClose')
+        }.width(28).height(28).padding(0).borderRadius(8).key('desktopFeedbackClose')
           .accessibilityText($r('app.string.a11y_close_feedback')).onClick(this.onClose)
       }.width('100%')
       Flex({ wrap: FlexWrap.Wrap }) {
@@ -58,6 +58,6 @@ export struct DesktopFeedbackDialog {
       Button(this.submitLabel(), { type: ButtonType.Normal }).width('100%').height(44)
         .fontWeight(FontWeight.Medium).fontSize(14).borderRadius(16)
         .key('desktopFeedbackSubmit').enabled(!this.sending).onClick((): void => { this.submit(); })
-    }.padding(22).width('100%').alignItems(HorizontalAlign.Start)
+    }.padding({ left: 24, right: 24, top: 22, bottom: 24 }).width('100%').alignItems(HorizontalAlign.Start)
   }
 }

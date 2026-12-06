@@ -30,19 +30,19 @@ export struct DesktopSessionLogDialog {
           .fontColor($r('sys.color.font_primary')).layoutWeight(1)
         Button({ type: ButtonType.Circle, buttonStyle: ButtonStyleMode.TEXTUAL }) {
           Image($r('app.media.dsh_dock_close')).width(14).height(14).supportSvg2(true).accessibilityLevel('no')
-        }.width(30).height(30).padding(0).accessibilityText($r('app.string.a11y_close_session_log'))
+        }.width(28).height(28).padding(0).borderRadius(8).accessibilityText($r('app.string.a11y_close_session_log'))
           .onClick((): void => { this.onClose(this.sessionId); })
       }.width('100%')
       Column({ space: 4 }) {
         Text($r('app.string.desktop_log_session', this.sessionId)).key('desktopLogDialogSession')
-          .fontSize(14).lineHeight(21).fontColor($r('sys.color.font_secondary')).width('100%')
-        Text(this.description()).key('desktopLogDialogProblem').fontSize(14).lineHeight(21)
+          .fontSize(14).lineHeight(22).fontColor($r('sys.color.font_secondary')).width('100%')
+        Text(this.description()).key('desktopLogDialogProblem').fontSize(14).lineHeight(22)
           .fontColor($r('sys.color.font_secondary')).width('100%')
       }.width('100%').alignItems(HorizontalAlign.Start)
       Row() {
         Button($r('app.string.desktop_log_close')).key('desktopLogDialogClose')
           .onClick((): void => { this.onClose(this.sessionId); })
       }.width('100%').justifyContent(FlexAlign.End)
-    }.padding(22).width('100%').alignItems(HorizontalAlign.Start)
+    }.padding({ left: 24, right: 24, top: 22, bottom: 24 }).width('100%').alignItems(HorizontalAlign.Start)
   }
 }

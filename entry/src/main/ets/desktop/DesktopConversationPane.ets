@@ -3070,7 +3070,7 @@ export struct DesktopConversationPane {
         Button(this.conversationCopy.confirmClose).key('desktopTeamDisableConfirm').enabled(!this.teamSaving)
           .onClick((): void => { this.applyTeamMode(owner, false); })
       }.width('100%').justifyContent(FlexAlign.End)
-    }.key('desktopTeamDisableDialog').width('100%').padding(22).alignItems(HorizontalAlign.Start)
+    }.key('desktopTeamDisableDialog').width('100%').padding({ left: 24, right: 24, top: 22, bottom: 24 }).alignItems(HorizontalAlign.Start)
   }
 
   private async confirmTeamDisable(owner: string): Promise<void> {

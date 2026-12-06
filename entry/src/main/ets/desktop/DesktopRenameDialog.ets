@@ -76,7 +76,7 @@ export struct DesktopRenameDialog {
           .fontSize(16).lineHeight(24).fontWeight(FontWeight.Medium).layoutWeight(1)
         Button({ type: ButtonType.Circle, buttonStyle: ButtonStyleMode.TEXTUAL }) {
           Image($r('app.media.dsh_dock_close')).width(14).height(14).supportSvg2(true).accessibilityLevel('no')
-        }.width(30).height(30).padding(0).enabled(!this.pending)
+        }.width(28).height(28).padding(0).borderRadius(8).enabled(!this.pending)
           .accessibilityText(this.labels().close).onClick(this.onCancel)
       }.width('100%')
       TextInput({ text: this.draft, controller: this.controller })
@@ -112,6 +112,6 @@ export struct DesktopRenameDialog {
         Button(this.menuLabels().rename).key('desktopWorkspaceRenameConfirm')
           .enabled(this.ready()).onClick((): void => { this.submit(); })
       }.width('100%').justifyContent(FlexAlign.End)
-    }.padding(22).width('100%').alignItems(HorizontalAlign.Start)
+    }.padding({ left: 24, right: 24, top: 22, bottom: 24 }).width('100%').alignItems(HorizontalAlign.Start)
   }
 }
