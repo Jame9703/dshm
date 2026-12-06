@@ -286,7 +286,12 @@ export function collectProblems(sources = readAll()) {
   if (!workspace.includes(`AppStorage.setOrCreate<string>('dshLaunchRouteJson', '{"page":"diagnostics"}')`)) {
     problems.push('诊断路由未交给索引壳消费（设置壳看不到诊断面板）');
   }
-  if (!workspace.includes("message: '会话暂不可用'")) {
+  /*
+   * 失败打开的用户反馈在 i18n 批次里从字面量换成了资源（字面量只剩注释）。
+   * 判据跟着实现走：Toast 必须用 desktop_frame_session_unavailable 这个键，
+   * 且 openSessionById 仍把「会话暂不可用」作为注释里的行为约定。
+   */
+  if (!workspace.includes("$r('app.string.desktop_frame_session_unavailable')")) {
     problems.push('丢失既有失败打开反馈');
   }
   const groups = methodBody(workspace,

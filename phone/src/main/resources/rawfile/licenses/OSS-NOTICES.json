@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-25T16:42:19.591Z",
+  "generatedAt": "2026-12-06T22:23:37.340Z",
   "coreVersion": "0.2.3-alpha.2+dshm.1",
   "app": {
     "name": "DSHM",
@@ -16,7 +16,7 @@
   "summary": [
     {
       "license": "MIT",
-      "count": 615
+      "count": 616
     },
     {
       "license": "Apache-2.0",
@@ -106,7 +106,7 @@
     },
     {
       "name": "@aws-sdk/credential-provider-node",
-      "version": "3.972.99",
+      "version": "3.972.82",
       "license": "Apache-2.0"
     },
     {
@@ -1910,6 +1910,11 @@
       "license": "MIT"
     },
     {
+      "name": "@deepseek-ai/dshm-boot-extras",
+      "version": "0.0.0",
+      "license": "MIT"
+    },
+    {
       "name": "@deepseek-ai/dshm-boot-rescue",
       "version": "1.0.0",
       "license": "MIT"
@@ -1996,17 +2001,17 @@
     },
     {
       "name": "@earendil-works/pi-ai",
-      "version": "1.6.0",
+      "version": "1.6.1",
       "license": "MIT"
     },
     {
       "name": "@earendil-works/pi-schema",
-      "version": "1.6.0",
+      "version": "1.6.1",
       "license": "MIT"
     },
     {
       "name": "@earendil-works/pi-telemetry",
-      "version": "1.6.0",
+      "version": "1.6.1",
       "license": "MIT"
     },
     {
@@ -2016,7 +2021,7 @@
     },
     {
       "name": "@google/genai",
-      "version": "2.32.0",
+      "version": "3.6.1",
       "license": "Apache-2.0"
     },
     {
@@ -2261,7 +2266,7 @@
     },
     {
       "name": "@types/node",
-      "version": "26.6.10",
+      "version": "26.6.11",
       "license": "MIT"
     },
     {
@@ -3742,12 +3747,6 @@
       "note": ""
     },
     {
-      "file": "libc++_shared.so",
-      "project": "LLVM libc++",
-      "license": "Apache-2.0 WITH LLVM-exception",
-      "note": ""
-    },
-    {
       "file": "libcairo.so",
       "project": "cairo",
       "license": "LGPL-2.1-or-later OR MPL-1.1",
@@ -3838,12 +3837,6 @@
       "note": ""
     },
     {
-      "file": "libkoffi.so",
-      "project": "koffi（@ohos-ports 移植件）",
-      "license": "MIT",
-      "note": ""
-    },
-    {
       "file": "liblcms2.so",
       "project": "Little CMS 2",
       "license": "MIT",
@@ -3887,6 +3880,12 @@
     },
     {
       "file": "libpcre2-8.so",
+      "project": "PCRE2",
+      "license": "BSD-3-Clause",
+      "note": ""
+    },
+    {
+      "file": "libpcre2-8.so.0",
       "project": "PCRE2",
       "license": "BSD-3-Clause",
       "note": ""
@@ -4019,17 +4018,11 @@
     }
   ],
   "nativeLibsSource": {
-    "dirCount": 51,
-    "builtApp": "DSHM-beta-1.1.8-1010020-20261125T150452/DSHM-beta-1.1.8-1010020-combined-debug.app",
-    "builtCount": 58
+    "dirCount": 52,
+    "builtApp": "",
+    "builtCount": 0
   },
-  "selfLibs": [
-    "libdshhost.so",
-    "libdshm-gitcompat.so",
-    "libentryprobe.so",
-    "libpython_runner.so",
-    "libsystem.so"
-  ],
+  "selfLibs": [],
   "copyleft": [
     {
       "name": "Git",
@@ -4077,6 +4070,12 @@
       "name": "bash (Alpine guest)",
       "license": "GPL-3.0-or-later",
       "source": "https://www.gnu.org/software/bash/",
+      "note": ""
+    },
+    {
+      "name": "ca-certificates-bundle (Alpine guest)",
+      "license": "MPL-2.0",
+      "source": "https://www.mozilla.org/en-US/about/governance/policies/security-group/certs/",
       "note": ""
     },
     {

@@ -352,6 +352,14 @@ jobs:
         if: ${{ !cancelled() }}
         run: node tools/check-brand-surface.mjs
 
+      - name: 门禁 · gen-oss-notices --check（随包原生库 / guest 包 / npm 组件的许可证登记必须完整）
+        if: ${{ !cancelled() }}
+        run: node tools/gen-oss-notices.mjs --check
+
+      - name: 门禁 · check-desktop-launch-route（深链接 route 白名单与冷启动参数解析）
+        if: ${{ !cancelled() }}
+        run: node tools/check-desktop-launch-route.mjs
+
       - name: 门禁 · check-deveco-paths（tools/ 下不许写死 DevEco Studio 安装根 · 带 4 个变异体）
         if: ${{ !cancelled() }}
         run: node tools/check-deveco-paths.mjs

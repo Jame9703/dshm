@@ -2452,7 +2452,8 @@ const AI_DISCLOSURE_SHIM_JS: string = `(function () {
     found.setAttribute('data-dshm-ai-disclosure', key);
     found.setAttribute('role', 'note');
     found.setAttribute('aria-label', TEXT);
-    found.style.cssText = 'display:block;flex:none;font-size:11px;line-height:16px;opacity:0.62;margin-top:-12px;pointer-events:none;user-select:none';
+    /* 与原生会话区的 AI 标识同值：12/16 + label-tertiary（DesktopConversationPane 的 12/16/tertiary）。 */
+    found.style.cssText = 'display:block;flex:none;font-size:12px;line-height:16px;color:var(--dsw-alias-label-tertiary);margin-top:-12px;pointer-events:none;user-select:none';
     nodes.set(key, found);
     return found;
   }
