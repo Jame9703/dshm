@@ -72,9 +72,21 @@ export function commandInvocation(text: string): DesktopCommandInvocation | unde
   return match === null ? undefined : { token: match[1], suffix: line.slice(match[0].length) };
 }
 
+/**
+ * 解析斜杠命令：先按中文 alias 匹配（保留历史输入），再按 ASCII name 兜底。
+ * token 允许带前导 '/'，name 比较大小写不敏感。
+ */
+export function findDesktopCommand(commands: DesktopCommand[], token: string): DesktopCommand | undefined {
+  const trimmed = token.trim();
+  const name = trimmed.startsWith('/') ? trimmed.slice(1) : trimmed;
+  const byAlias = commands.find((item: DesktopCommand): boolean => item.alias === name);
+  if (byAlias !== undefined) { return byAlias; }
+  const lower = name.toLowerCase();
+  return commands.find((item: DesktopCommand): boolean => item.name.toLowerCase() === lower);
+}
+
 export function resolveDesktopCommand(commands: DesktopCommand[], token: string): DesktopCommand | undefined {
-  return commands.find((item: DesktopCommand): boolean => item.name === token) ??
-    commands.find((item: DesktopCommand): boolean => item.alias === token);
+  return findDesktopCommand(commands, token);
 }
 
 export function desktopComposerArgumentToken(draft: string): string {

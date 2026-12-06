@@ -1934,6 +1934,13 @@ export struct DesktopConversationPane {
     }
   }
 
+  /** 内置命令的面板 token 用 ASCII name（host 命令或 name 不合规时退回 alias）。 */
+  private commandToken(row: DesktopCommand): string {
+    const builtin = ['goal', 'plan', 'feedback', 'compact', 'permission', 'export', 'file', 'model'];
+    if (!builtin.includes(row.kind)) { return `/${row.alias}`; }
+    return new RegExp('^[a-z][a-z0-9_-]*$').test(row.name) ? `/${row.name}` : `/${row.alias}`;
+  }
+
   private paletteRows(): DesktopPaletteRow[] {
     if (this.palette === 'reference') {
       return this.referenceRows.map((row: DesktopReferenceChoice): DesktopPaletteRow => ({
@@ -1946,7 +1953,7 @@ export struct DesktopConversationPane {
     }
     if (this.palette === 'commands') {
       const commands = this.paletteCommands().map((row: DesktopCommand): DesktopPaletteRow => {
-        return { id: row.name, title: this.commandTitle(row), detail: this.commandDetail(row), token: `/${row.alias}`,
+        return { id: row.name, title: this.commandTitle(row), detail: this.commandDetail(row), token: this.commandToken(row),
           section: ['file', 'goal', 'plan', 'feedback'].includes(row.kind) ? 'add' : 'command' };
       });
       if (this.commandLauncherDraft !== undefined) { return commands; }
@@ -2336,7 +2343,7 @@ export struct DesktopConversationPane {
         }
         return;
       } else if (row.hint !== undefined) {
-        const label = `/${row.alias}`;
+        const label = this.commandToken(row);
         if (token.start === 0) {
           const chip: DesktopDraftReference = { start: 0, end: label.length, kind: 'command', label: label };
           this.replaceComposerRange(original, token.start, token.end, label + ' ', true, false, chip);
