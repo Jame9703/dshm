@@ -202,7 +202,8 @@ import { DesktopSessionGrouping, DesktopSessionOrdering, desktopReorderSessions,
   desktopSessionOrder, desktopSessionOrdersEqual, desktopSessionRows, desktopSidebarSections,
   desktopWorkspaceMove, desktopWorkspaceParents } from '../desktop/DesktopSessionOrder';
 import type { DesktopSessionInsertion, DesktopSidebarSection, DesktopWorkspaceGroup } from '../desktop/DesktopSessionOrder';
-import { readDesktopSidebarView, saveDesktopSidebarView } from '../desktop/DesktopSidebarPreference';
+import { readDesktopSidebarView, readDesktopSidebarWidth, saveDesktopSidebarView,
+  saveDesktopSidebarWidth } from '../desktop/DesktopSidebarPreference';
 import { desktopRunningSidebarChildren, desktopSidebarAge, DesktopSidebarAgeUnit, DesktopSidebarPending,
   desktopSidebarRequired, desktopSidebarRevealDepth, desktopSidebarPrefixLength, SIDEBAR_SESSION_PAGE } from '../desktop/DesktopSidebarStatus';
 import lazy { AboutPanel } from '../view/AboutPanel';
@@ -922,6 +923,11 @@ struct DesktopWorkspace {
       this.manualOrders = view.orders;
       this.sidebarExpansionLoaded = view.expanded !== undefined;
       this.expandedIds = view.expanded ?? [];
+      // 拖过的宽度优先于按窗口比例算出来的默认宽度，重启后仍然生效。
+      const savedWidth = readDesktopSidebarWidth(context);
+      if (savedWidth > 0) {
+        this.sidebarUserWidth = this.clampSidebarWidth(savedWidth);
+      }
     }
     if (context !== undefined && this.startupLocalOrigin && !this.hostUrl && !this.nativeHandoff &&
       this.pendingDesktopLaunch === undefined) {
@@ -6529,6 +6535,12 @@ struct DesktopWorkspace {
   private finishSidebarResize(commit: boolean): void {
     const width = this.sidebarUserWidth > 0 ? this.clampSidebarWidth(this.sidebarUserWidth) : this.sidebarDragStart;
     this.sidebarWidth = commit ? width : this.sidebarDragStart;
+    if (commit) {
+      const context = this.getUIContext().getHostContext();
+      if (context !== undefined) { saveDesktopSidebarWidth(context, width); }
+    } else {
+      this.sidebarUserWidth = this.sidebarWidth;
+    }
   }
 
   private startDockResize(split: boolean): void {

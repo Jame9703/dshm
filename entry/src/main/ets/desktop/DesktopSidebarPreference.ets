@@ -6,6 +6,8 @@ import { DesktopSessionGrouping, DesktopSessionOrdering } from './DesktopSession
 
 const PREFERENCES: string = 'dshm_desktop_workspace';
 const KEY_SIDEBAR_VIEW: string = 'sidebarView';
+// 用户拖出来的侧栏宽度。WebUI 把它存在布局偏好里，原生沿用同一份 workspace 偏好。
+const KEY_SIDEBAR_WIDTH: string = 'sidebarWidth';
 
 interface DesktopSavedOrder {
   account: string;
@@ -55,6 +57,25 @@ export function readDesktopSidebarView(context: common.Context): DesktopSidebarV
   } catch (_) {
     return decodeDesktopSidebarView('');
   }
+}
+
+export function readDesktopSidebarWidth(context: common.Context): number {
+  try {
+    const raw = preferences.getPreferencesSync(context, { name: PREFERENCES }).getSync(KEY_SIDEBAR_WIDTH, 0);
+    const width = typeof raw === 'number' ? raw : Number(raw);
+    return Number.isFinite(width) && width > 0 ? width : 0;
+  } catch (_) {
+    return 0;
+  }
+}
+
+export function saveDesktopSidebarWidth(context: common.Context, width: number): void {
+  if (!Number.isFinite(width) || width <= 0) { return; }
+  try {
+    const prefs = preferences.getPreferencesSync(context, { name: PREFERENCES });
+    prefs.putSync(KEY_SIDEBAR_WIDTH, Math.round(width));
+    prefs.flush().catch((): void => {});
+  } catch (_) {}
 }
 
 export function saveDesktopSidebarView(context: common.Context, view: DesktopSidebarView): void {
