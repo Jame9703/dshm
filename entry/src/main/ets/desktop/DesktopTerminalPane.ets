@@ -26,7 +26,7 @@ import type { DesktopTerminalLaunchRequest } from './DesktopTerminalShells';
 import type { TerminalCellPaint, TerminalCursorStyle, TerminalLinkRange, TerminalMouseInput, TerminalMouseTracking,
   TerminalPaintFrame } from './terminal/TerminalEmulator';
 
-const INSET: number = 10;
+const INSET: number = 8;
 const INPUT_ID: string = 'desktopNativeTerminalInput';
 const MULTI_CLICK_MS: number = 400;
 const SCROLL_INTERVAL_MS: number = 70;
@@ -489,7 +489,7 @@ export struct DesktopTerminalPane {
     try {
       const material = dialogMaterial();
       const id = await prompt.openCustomDialog({ builder: (): void => { this.CloseTerminalDialog(row, client); },
-        alignment: DialogAlignment.Center, width: 380, cornerRadius: 16, isModal: true, autoCancel: true,
+        alignment: DialogAlignment.Center, width: 380, cornerRadius: 28, isModal: true, autoCancel: true,
         systemMaterial: material, backgroundColor: material === undefined ? $r('app.color.workspace_panel') : undefined,
         onDidDisappear: (): void => {
           if (version === this.closeDialogVersion) {
@@ -885,7 +885,7 @@ export struct DesktopTerminalPane {
     try {
       const material = dialogMaterial();
       const id = await prompt.openCustomDialog({ builder: (): void => { this.TerminalLinkDialog(request); },
-        width: 440, alignment: DialogAlignment.Center, cornerRadius: 16, isModal: true, autoCancel: true,
+        width: 440, alignment: DialogAlignment.Center, cornerRadius: 28, isModal: true, autoCancel: true,
         systemMaterial: material, backgroundColor: material === undefined ? $r('app.color.workspace_panel') : undefined,
         onDidDisappear: (): void => {
           if (this.linkDialog === request) { this.linkDialog = undefined; this.linkDialogId = -1; }

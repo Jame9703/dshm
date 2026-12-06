@@ -194,9 +194,9 @@ export struct DesktopReplyActions {
       this.usageFocused || this.copied;
   }
 
-  /** Hover paint eases over 100ms so the action bar does not jump on pointer entry. */
+  /** Hover paint eases over 80ms（WebUI MessageIconActions.module.css:42-49）。 */
   private hoverTransition(update: () => void): void {
-    this.getUIContext().animateTo({ duration: 100, curve: curves.cubicBezierCurve(0.4, 0, 0.2, 1) }, update);
+    this.getUIContext().animateTo({ duration: 80, curve: curves.cubicBezierCurve(0.4, 0, 0.2, 1) }, update);
   }
 
   private noteFocus(focused: boolean): void {
@@ -310,7 +310,7 @@ export struct DesktopReplyActions {
           this.Icon($r('app.media.dsh_session_branch_outline'))
         }.width(28).height(28).padding(0).borderRadius(8).focusOnTouch(false)
           .enabled(!this.forking).key('desktopReplyFork-' + this.messageId)
-          .opacity(this.canFork && !this.forking ? 1 : 0.45)
+          .opacity(this.canFork && !this.forking ? 1 : 0.4)
           .accessibilityText(this.forkHintText())
           .onHover((hovered: boolean): void => { this.forkHintInteraction(hovered); })
           .onFocus((): void => { this.noteFocus(true); this.forkHintInteraction(true); })
@@ -348,7 +348,7 @@ export struct DesktopReplyActions {
       }
       if (this.clock() !== '') {
         Text(this.clock()).key('desktopReplyTime-' + this.messageId)
-          .fontSize(12).fontColor($r('sys.color.font_tertiary')).margin({ left: 8 })
+          .fontSize(12).lineHeight(24).fontColor($r('sys.color.font_tertiary')).margin({ left: 8 })
       }
     }.width('100%').constraintSize({ maxWidth: this.contentMaxWidth })
       .margin({ left: -6 })

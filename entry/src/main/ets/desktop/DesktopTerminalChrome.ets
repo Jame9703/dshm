@@ -26,15 +26,15 @@ export struct DesktopTerminalTitle {
   }
 
   build() {
-    Row({ space: 6 }) {
+    Row({ space: 4 }) {
       Image($r('app.media.dsh_compaction_api_outline')).width(16).height(16)
         .supportSvg2(true).draggable(false).accessibilityLevel('no')
       if (this.agentControlled || this.sandboxed()) {
         Text(this.agentControlled ? $r('app.string.desktop_terminal_chrome_agent') :
           $r('app.string.desktop_terminal_chrome_sandbox')).key(this.keyPrefix + 'TitleBadge')
-          .fontSize(11).lineHeight(17)
+          .fontSize(12).lineHeight(18)
           .fontColor(this.agentControlled ? $r('app.color.desktop_chat_running_label') : $r('sys.color.font_secondary'))
-          .padding({ left: 8, right: 8, top: 1, bottom: 1 }).borderRadius(12)
+          .height(24).padding({ left: 8, right: 8 }).borderRadius(999)
           .backgroundColor(this.agentControlled ? $r('app.color.desktop_terminal_agent_fill') : $r('app.color.workspace_selection'))
           .accessibilityDescription(this.badgeHint())
       }
@@ -94,7 +94,7 @@ struct DesktopTerminalNameInput {
   build() {
     TextInput({ text: this.initialTitle, controller: this.controller })
       .key('desktopTerminalRenameInput').accessibilityText($r('app.string.desktop_terminal_chrome_name'))
-      .width(120).constraintSize({ minWidth: 48 }).flexShrink(1).height(23).borderRadius(4)
+      .width(120).constraintSize({ minWidth: 48 }).flexShrink(1).height(23).borderRadius(8)
       .padding({ left: 4, right: 4, top: 0, bottom: 0 }).fontSize(this.compact ? 12 : 13)
       .backgroundColor($r('app.color.workspace_canvas')).border({ width: 0.5, color: $r('app.color.workspace_border') })
       .maxLength(120).enterKeyType(EnterKeyType.Done)
@@ -337,8 +337,8 @@ export struct DesktopTerminalCloseConfirmation {
         }.key('desktopTerminalCloseDismiss').width(28).height(28).padding(0).borderRadius(8)
           .focusOnTouch(false).accessibilityText($r('app.string.desktop_terminal_chrome_dismiss'))
           .onClick(this.onCancel).onKeyEvent((event: KeyEvent): boolean => this.dismissFromKeyboard(event))
-      }.width('100%').padding({ top: 22, bottom: 12 })
-      Text(this.terminalName).key('desktopTerminalCloseDescription').width('100%')
+      }.width('100%').padding({ top: 22 })
+      Text(this.terminalName).key('desktopTerminalCloseDescription').margin({ top: 20 }).width('100%')
         .fontSize(14).lineHeight(22).fontColor($r('sys.color.font_primary')).wordBreak(WordBreak.BREAK_ALL)
       Row({ space: 8 }) {
         Button($r('app.string.desktop_terminal_chrome_cancel'), { type: ButtonType.Normal })

@@ -42,9 +42,10 @@ export struct DesktopTerminalCleanupOverlay {
               .border({ width: 0.5, color: $r('app.color.workspace_border') })
               .accessibilityDescription(this.notice(failure)).enabled(this.canRetry)
               .onClick((): void => { this.onRetry(failure.sessionId, failure.id); })
-          }.width('100%').padding({ left: 16, right: 16, top: 12, bottom: 12 }).borderRadius(8)
+          }.width('100%').padding({ left: 16, right: 16, top: 12, bottom: 12 }).borderRadius(12)
             .border({ width: 0.5, color: $r('app.color.workspace_border') })
-            .backgroundColor($r('app.color.workspace_panel')).shadow(ShadowStyle.OUTER_DEFAULT_SM)
+            .backgroundColor($r('app.color.workspace_panel'))
+            .shadow({ radius: 20, color: '#33000000', offsetX: 0, offsetY: 4 })
             .onAppear((): void => { this.announce(failure); })
         }, (failure: DesktopTerminalCloseFailure): string =>
           JSON.stringify([failure.sessionId, failure.id, failure.message, failure.saveFailed]))

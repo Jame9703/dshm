@@ -56,9 +56,9 @@ export struct DesktopSkillToolRow {
     return $r('sys.color.font_tertiary');
   }
 
-  /** Hover paint eases over 100ms so the row highlight does not jump on pointer entry. */
+  /** Hover paint eases over 80ms（WebUI MessageIconActions.module.css:42-49）。 */
   private hoverTransition(update: () => void): void {
-    this.getUIContext().animateTo({ duration: 100, curve: curves.cubicBezierCurve(0.4, 0, 0.2, 1) }, update);
+    this.getUIContext().animateTo({ duration: 80, curve: curves.cubicBezierCurve(0.4, 0, 0.2, 1) }, update);
   }
 
   @Builder
@@ -90,9 +90,9 @@ export struct DesktopSkillToolRow {
         Text(this.view.output).key('desktopSkillInstructions-' + this.callId)
           .width('100%').fontSize(this.codeSize).fontFamily(this.codeFamily).copyOption(CopyOptions.LocalDevice)
           .fontColor(this.view.state === 'failed' ? $r('app.color.workspace_status_error') : $r('sys.color.font_secondary'))
-          .padding({ left: 12, right: 12, top: 10, bottom: 12 })
-      }.width('100%').constraintSize({ maxHeight: 224 }).scrollBar(BarState.Auto)
-    }.width('100%').borderRadius(12).clip(true).border({ width: 0.5, color: $r('app.color.workspace_border') })
+          .padding({ left: 16, right: 16, top: 10, bottom: 12 })
+      }.width('100%').constraintSize({ maxHeight: 150 }).scrollBar(BarState.Auto)
+    }.width('100%').borderRadius(16).clip(true).border({ width: 0.5, color: $r('app.color.workspace_border') })
       .backgroundColor($r('app.color.workspace_panel')).margin({ top: 4, bottom: 4 })
   }
 

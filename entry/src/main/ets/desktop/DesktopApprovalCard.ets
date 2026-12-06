@@ -330,8 +330,7 @@ export struct DesktopApprovalCard {
         Text($r('app.string.desktop_cua_approval_risks')).fontSize(12)
           .fontColor($r('app.color.desktop_approval_warning_ink'))
       }
-    }.key('desktopCuaApprovalRisk').id(this.riskFocusId).height(26).padding({ left: 7, right: 7 }).borderRadius(8)
-      .backgroundColor($r('app.color.desktop_approval_warning_background')).focusOnTouch(false)
+    }.key('desktopCuaApprovalRisk').id(this.riskFocusId).padding(0).focusOnTouch(false)
       .accessibilityText($r('app.string.desktop_cua_approval_risks'))
       .onHover((hovered: boolean): void => { this.riskHover(hovered); })
       .onFocus((): void => { this.riskFocusChanged(false, true); })
@@ -382,7 +381,7 @@ export struct DesktopApprovalCard {
         }
         Row({ space: 8 }) {
           Text(this.reason || $r('app.string.desktop_approval_tool', this.tool))
-            .key('desktopApprovalReason').layoutWeight(1).fontSize(14).lineHeight(24).fontWeight(FontWeight.Medium)
+            .key('desktopApprovalReason').layoutWeight(1).fontSize(15).lineHeight(24).fontWeight(FontWeight.Medium)
             .fontColor($r('sys.color.font_primary')).copyOption(CopyOptions.InApp)
           if (this.application?.warns) { this.RiskTrigger() }
         }.width('100%').alignItems(VerticalAlign.Top)

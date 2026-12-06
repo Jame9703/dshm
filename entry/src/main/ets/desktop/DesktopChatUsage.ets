@@ -308,7 +308,7 @@ struct DesktopChatUsagePill {
         }.width('100%').alignItems(VerticalAlign.Top)
         Divider().color($r('app.color.workspace_border'))
         ForEach(this.detailRows, (row: ChatUsageDetail): void => {
-          Row({ space: 12 }) {
+          Row({ space: 16 }) {
             Text(row.label).fontSize(12).fontColor($r('sys.color.font_tertiary'))
               .layoutWeight(1).maxLines(2)
             Text(this.detailValue(row.id)).key(this.popupKey + '-' + row.id)
@@ -317,16 +317,16 @@ struct DesktopChatUsagePill {
               .wordBreak(WordBreak.BREAK_WORD)
           }.width('100%').alignItems(VerticalAlign.Top)
         }, (row: ChatUsageDetail): string => row.id)
-      }.padding(14).width('100%').alignItems(HorizontalAlign.Start)
+      }.padding(16).width('100%').alignItems(HorizontalAlign.Start)
     }.key(this.popupKey).accessibilityText(this.title)
-      .width(Math.max(180, Math.min(360, this.availableWidth - 24))).constraintSize({ maxHeight: 315 })
+      .width(Math.max(300, Math.min(440, this.availableWidth - 24))).constraintSize({ maxHeight: 440 })
       .align(Alignment.TopStart).focusable(true).defaultFocus(true)
       .onKeyEvent((event: KeyEvent): boolean => this.handleKey(event))
   }
 
   @Builder
   private Content() {
-    Row({ space: 5 }) {
+    Row({ space: 4 }) {
       this.Glyph()
       if (!this.labelHidden) { this.Reading() }
     }.padding({ left: this.labelHidden ? 6 : 8, right: this.labelHidden ? 6 : 8 }).flexShrink(1)
