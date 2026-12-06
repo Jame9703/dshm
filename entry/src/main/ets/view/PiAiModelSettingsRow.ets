@@ -1,4 +1,4 @@
-import { emptyModelRow, Fs, invalidPiAiCapacity, Radius, Sp, Sz } from 'appstate';
+import { emptyModelRow, Fs, invalidPiAiCapacity, Sp, Sz } from 'appstate';
 import type { PiAiModelRow, PiAiReasoningProtocol } from 'appstate';
 import { PiAiModelReasoning } from './PiAiModelReasoning';
 import { desktopDeepSeekEditedInput, desktopDeepSeekModelInput } from '../desktop/DesktopDeepSeekCatalog';
@@ -104,7 +104,8 @@ export struct PiAiModelSettingsRow {
   @Builder
   private CapacityField(field: DesktopPiAiCapacityField) {
     Column({ space: 4 }) {
-      Text(this.fieldLabel(field)).fontSize(Fs.CAPTION).width('100%').fontColor($r('sys.color.font_secondary'))
+      Text(this.fieldLabel(field)).fontSize(Fs.CAPTION).lineHeight(18).width('100%')
+        .fontColor($r('sys.color.font_tertiary'))
       TextInput({ text: desktopPiAiCapacityText(this.model, field), placeholder: this.capacityPlaceholder(field) })
         .key(this.fieldKey('Capacity-' + field, 'ModelCapacity-' + field))
         .accessibilityText(this.fieldLabel(field)).fontSize(Fs.SECONDARY).height(Sz.TOUCH_MIN).width('100%')
@@ -150,13 +151,13 @@ export struct PiAiModelSettingsRow {
         Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
           Image(this.expanded ? $r('app.media.dsh_queue_chevron_down_outline') :
             $r('app.media.dsh_browser_chevron_right_outline')).width(16).height(16).supportSvg2(true).accessibilityLevel('no')
-        }.key(this.fieldKey('Options', 'ModelOptions')).width(32).height(32).padding(0).borderRadius(8)
+        }.key(this.fieldKey('Options', 'ModelOptions')).width(28).height(28).padding(0).borderRadius(8)
           .accessibilityText($r('app.string.desktop_model_option_title', (this.rowIndex + 1).toString()))
           .accessibilitySelected(this.expanded).onClick((): void => { this.expanded = !this.expanded; })
         if (this.removable) {
           Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
             Image($r('app.media.dsh_dock_trash')).width(14).height(14).supportSvg2(true).accessibilityLevel('no')
-          }.key(this.fieldKey('Remove', 'ModelRemove')).width(32).height(32).padding(0).borderRadius(8)
+          }.key(this.fieldKey('Remove', 'ModelRemove')).width(28).height(28).padding(0).borderRadius(8)
             .accessibilityText($r('app.string.desktop_model_option_remove', (this.rowIndex + 1).toString()))
             .enabled(this.editingEnabled).onClick(this.onRemove)
         }
@@ -169,7 +170,8 @@ export struct PiAiModelSettingsRow {
           this.CapacityField('contextWindow')
           this.CapacityField('maxTokens')
         }.width('100%').alignItems(VerticalAlign.Top)
-        Text($r('app.string.desktop_model_option_input')).fontSize(Fs.CAPTION).fontColor($r('sys.color.font_secondary'))
+        Text($r('app.string.desktop_model_option_input')).fontSize(Fs.CAPTION).lineHeight(18)
+          .fontColor($r('sys.color.font_tertiary'))
           .width('100%')
         Row({ space: 12 }) {
           this.InputChoice('text', $r('app.string.desktop_model_option_text'))
@@ -180,6 +182,7 @@ export struct PiAiModelSettingsRow {
             editingEnabled: this.editingEnabled, onChange: (model: PiAiModelRow): void => { this.update(model); } })
         }
       }
-    }.width('100%').padding(Sp.S).borderRadius(Radius.S).backgroundColor($r('sys.color.background_primary'))
+    }.width('100%').padding(6).borderRadius(16)
+      .borderWidth(0.5).borderColor($r('app.color.workspace_border'))
   }
 }

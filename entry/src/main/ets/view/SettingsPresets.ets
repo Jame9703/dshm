@@ -316,7 +316,8 @@ export struct SettingsPresets {
       }) {
         GridCol({ span: { xs: 1, sm: 2 } }) {
           Text(builtIn ? $r('app.string.desktop_preset_group_built_in') : $r('app.string.desktop_preset_group_custom'))
-            .fontSize(14).fontWeight(FontWeight.Medium).width('100%')
+            .fontSize(12).lineHeight(16).fontWeight(FontWeight.Medium).fontColor($r('sys.color.font_tertiary'))
+            .width('100%')
         }
         ForEach(this.desktopPresetRows(builtIn), (row: AgentPresetRow): void => {
           GridCol({ span: 1 }) {
@@ -340,6 +341,8 @@ export struct SettingsPresets {
         }
       }
       .width('100%')
+      // D-11：两组之间再加 8（W:AgentPresetSection.module.css:32-34 .group + .group margin-top:8）；根 space 12 不动。
+      .margin({ top: builtIn ? 0 : 8 })
       .id('desktopPresetGrid-' + (builtIn ? 'builtIn' : 'custom'))
     }
   }
@@ -432,18 +435,21 @@ export struct SettingsPresets {
       } else {
         this.PresetCardDetails(p)
       }
+      // D-10：卡脚做成独立操作条（0.5 上边线 + padding 6/10 + 动作文字三级色；
+      // WebUI `AgentPresetSection.module.css:268-301` 的 .cardFoot）。
+      Column() {
       Row({ space: Sp.M }) {
         if (!this.desktopViewer) {
           Text($r('app.string.desktop_settings_presets_copy'))
             .fontSize(Fs.CAPTION)
-            .fontColor($r('sys.color.brand'))
+            .fontColor($r('sys.color.font_tertiary'))
             .onClick(() => {
               this.onCopy(p.id, p.name);
             })
           Text(this.viewedId === p.id ? $r('app.string.desktop_settings_presets_collapse') :
             $r('app.string.desktop_settings_presets_view'))
             .fontSize(Fs.CAPTION)
-            .fontColor($r('sys.color.brand'))
+            .fontColor($r('sys.color.font_tertiary'))
             .onClick(() => {
               if (this.viewedId === p.id) {
                 this.viewedId = '';
@@ -491,6 +497,10 @@ export struct SettingsPresets {
         }
       }
       .width('100%')
+      }
+      .width('100%')
+      .border({ width: { top: 0.5 }, color: $r('app.color.workspace_border') })
+      .padding({ left: 10, right: 10, top: 6, bottom: 6 })
       if (this.viewedId === p.id) {
         Text(this.viewedContent)
           .fontSize(Fs.CAPTION)

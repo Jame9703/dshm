@@ -16,7 +16,8 @@
  *  · 【一处例外，如实记录】`providerCandidates()` 直接读中枢的 `snapshot().providerCatalog`
  *    （提供方目录是**只读查询**，宿主当前没有现成投影）。将来若把目录投影到宿主，这里应改成 prop。
  */
-import { CredentialItem, Fs, ModelOption, Radius, SessionHub, SettingGroup, SettingItem, Sp, Sz } from 'appstate';
+import { CredentialItem, Fs, ModelOption, Radius, SessionHub, SettingGroup, SettingItem, Sp, Sz,
+  settingsSectionLabelRes } from 'appstate';
 import type { ModelSelection, PiAiProviderView } from 'appstate';
 import { deriveKeyRef, protocolLabel } from 'appstate';
 import { SettingRow } from './SettingRow';
@@ -522,9 +523,15 @@ export struct SettingsModels {
            * 下面的「模型凭据」「新会话默认」「全部模型」是我们已有的补充信息，保持向后兼容。
            */
           if (this.nativeProviderAdd) {
-            Text($r('app.string.desktop_model_provider_intro')).width('100%').fontSize(Fs.SECONDARY)
-              .lineHeight(22)
-              .fontColor($r('sys.color.font_secondary'))
+            // D-04：模型页补分区标题（16/24/500），标题块与引言间距 4，引言改三级色
+            // （W:dsh-client-ui-settings-models ModelsSection.module.css:14-27 + .sectionHeader gap:4）。
+            Column({ space: 4 }) {
+              Text(settingsSectionLabelRes('settings.models')).width('100%').fontSize(16).lineHeight(24)
+                .fontWeight(FontWeight.Medium)
+              Text($r('app.string.desktop_model_provider_intro')).width('100%').fontSize(Fs.SECONDARY)
+                .lineHeight(22)
+                .fontColor($r('sys.color.font_tertiary'))
+            }.width('100%').alignItems(HorizontalAlign.Start)
             this.ProviderFeedback()
             this.NativeProviderCards()
           } else { this.providerCards() }

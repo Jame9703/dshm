@@ -120,12 +120,12 @@ export struct DesktopAccountOnboarding {
 
   @Builder
   private Heading(title: Resource, description: Resource, centered: boolean) {
-    Column({ space: centered ? 15 : 22 }) {
-      // WebUI 的引导标题 28/48（DesktopOnboarding.module.css:30-36）。
-      Text(title).key('desktopAccountOnboardingTitle').width('100%').fontSize(28).lineHeight(48)
+    Column({ space: centered ? 16 : 24 }) {
+      // WebUI 的引导标题 28/48（DesktopOnboarding.module.css:30-36）；用途/流程页是 28/39（:126-143）。
+      Text(title).key('desktopAccountOnboardingTitle').width('100%').fontSize(28).lineHeight(centered ? 39 : 48)
         .fontWeight(300).textAlign(centered ? TextAlign.Center : TextAlign.Start)
         .fontColor($r('sys.color.font_primary'))
-      Text(description).width('100%').fontSize(16).lineHeight(centered ? 23 : 28)
+      Text(description).width('100%').fontSize(16).lineHeight(centered ? 22 : 28)
         .fontWeight(300).textAlign(centered ? TextAlign.Center : TextAlign.Start)
         .fontColor($r('sys.color.font_secondary'))
     }.width('100%')
@@ -150,7 +150,7 @@ export struct DesktopAccountOnboarding {
 
   @Builder
   private CreditActions() {
-    Row({ space: 15 }) {
+    Row({ space: 24 }) {
       Column() {
         if (this.funded) {
           this.Action($r('app.string.desktop_account_onboarding_continue'), CONTINUE_KEY, true, true, this.onContinue)
@@ -170,7 +170,7 @@ export struct DesktopAccountOnboarding {
 
   @Builder
   private HeroCopy() {
-    Column({ space: this.wide() ? 34 : 20 }) {
+    Column({ space: this.wide() ? 60 : 20 }) {
       if (this.step === 'welcome') {
         this.Heading($r('app.string.desktop_account_onboarding_welcome_title'),
           $r('app.string.desktop_account_onboarding_intro'), false)
@@ -226,11 +226,11 @@ export struct DesktopAccountOnboarding {
                 Image($r('app.media.dsh_dock_check')).width(14).height(14).supportSvg2(true)
                   .fillColor(Color.White).accessibilityLevel('no')
               }
-            }.width(22).height(22).borderRadius(8).accessibilityLevel('no')
-            .border({ width: 1, color: this.chosen(card.id, false) ? card.accent : $r('app.color.workspace_border') })
+            }.width(24).height(24).borderRadius(6).accessibilityLevel('no')
+            .border({ width: 2, color: this.chosen(card.id, false) ? card.accent : $r('app.color.workspace_border') })
             .backgroundColor(this.chosen(card.id, false) ? card.accent : Color.Transparent)
           }
-        }.width('100%').height(40).margin({ bottom: 4 })
+        }.width('100%').height(40).margin({ bottom: 12 })
         // WebUI 卡片标题 20/28/400，说明 15/21/300（DesktopOnboarding.module.css:228-229）。
         Text(card.title).width('100%').fontSize(20).lineHeight(28)
           .fontColor($r('sys.color.font_primary'))
@@ -262,7 +262,7 @@ export struct DesktopAccountOnboarding {
 
   @Builder
   private Choices(radio: boolean) {
-    Column({ space: this.wide() ? 36 : 22 }) {
+    Column({ space: this.wide() ? 48 : 22 }) {
       if (radio) {
         this.Heading($r('app.string.desktop_account_onboarding_process_title'),
           $r('app.string.desktop_account_onboarding_process_description'), true)
@@ -289,7 +289,7 @@ export struct DesktopAccountOnboarding {
             $r('app.string.desktop_account_onboarding_continue'), CONTINUE_KEY, true, true, this.onContinue)
         }.width('100%').constraintSize({ maxWidth: 240 })
       }
-    }.width('100%').constraintSize({ maxWidth: radio ? 1080 : 830 })
+    }.width('100%').constraintSize({ maxWidth: radio ? 1130 : 843 })
   }
 
   @Builder
@@ -299,14 +299,15 @@ export struct DesktopAccountOnboarding {
         Row({ space: 10 }) {
           Image($r('app.media.dsh_account_onboarding_back')).width(17).height(14).supportSvg2(true)
             .fillColor($r('sys.color.font_secondary')).accessibilityLevel('no')
-          Text($r('app.string.desktop_account_onboarding_back')).fontSize(14).fontColor($r('sys.color.font_secondary'))
+          Text($r('app.string.desktop_account_onboarding_back')).fontSize(16).lineHeight(32)
+            .fontColor($r('sys.color.font_secondary'))
         }
       }.key('desktopAccountOnboardingBack').height(40).borderRadius(8).enabled(!this.finishing)
       .accessibilityText($r('app.string.desktop_account_onboarding_back')).onClick(this.onBack)
       Blank()
       Button($r('app.string.desktop_account_onboarding_skip'),
         { type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL })
-        .key('desktopAccountOnboardingSkip').height(40).borderRadius(8).fontSize(14)
+        .key('desktopAccountOnboardingSkip').height(40).borderRadius(8).fontSize(16)
         .fontColor($r('sys.color.font_secondary')).enabled(!this.finishing).onClick(this.onSkip)
     }.width('100%').height(52).constraintSize({ maxWidth: 1210 }).padding({ left: 16, right: 16 })
   }

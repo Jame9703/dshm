@@ -158,7 +158,7 @@ export struct DesktopPluginInstallDialog {
           Image($r('app.media.dsh_queue_chevron_down_outline')).width(16).height(16).supportSvg2(true)
             .draggable(false).accessibilityLevel('no')
         }
-      }.height(36).constraintSize({ maxWidth: '46%' }).padding({ left: 8, right: 8 }).borderRadius(8)
+      }.height(28).constraintSize({ maxWidth: '46%' }).padding({ left: 10, right: 8 }).borderRadius(12)
       .key('desktopPluginInstallRegistryOptions')
       .accessibilityText($r('app.string.desktop_plugin_registry_label')).enabled(this.installer.phase !== 'checking')
       .onClick((): void => { this.registryMenuOpen = !this.registryMenuOpen; })
@@ -197,7 +197,8 @@ export struct DesktopPluginInstallDialog {
   @Builder
   private GithubRecovery() {
     Column({ space: 14 }) {
-      Text($r('app.string.desktop_plugin_install_github_description')).fontSize(14).lineHeight(22).width('100%')
+      Text($r('app.string.desktop_plugin_install_github_description')).fontSize(13).lineHeight(20)
+        .fontColor($r('sys.color.font_secondary')).width('100%')
       Row({ space: 8 }) {
         Blank().layoutWeight(1)
         Button($r('app.string.desktop_plugin_install_github_cancel'),
@@ -217,22 +218,29 @@ export struct DesktopPluginInstallDialog {
 
   @Builder
   private Identity() {
+    // D-13：包身份块改居中卡（16 内距、0.5 描边、r16），名 15/22/600、spec 12/18 等宽三级色；
+    // WebUI `PluginManagerPage.module.css:1217-1252` 的 .subject / .subjectName / .subjectSpec。
     Column({ space: 6 }) {
-      Text(this.installer.name || this.installer.spec).fontSize(16).fontWeight(FontWeight.Medium)
+      Text(this.installer.name || this.installer.spec).fontSize(15).lineHeight(22).fontWeight(600)
+        .textAlign(TextAlign.Center)
         .key('desktopPluginInstallName').copyOption(CopyOptions.InApp)
       if (this.installer.version) {
-        Text(this.installer.version).key('desktopPluginInstallVersion').fontSize(13).fontColor($r('sys.color.font_secondary'))
+        Text(this.installer.version).key('desktopPluginInstallVersion').fontSize(13).lineHeight(20)
+          .fontColor($r('sys.color.font_secondary'))
       }
       if (this.installer.description && this.installer.phase === 'review') {
-        Text(this.installer.description).fontSize(14).lineHeight(22).maxLines(5).textOverflow({ overflow: TextOverflow.Ellipsis })
+        Text(this.installer.description).fontSize(13).lineHeight(20).maxLines(5)
+          .textOverflow({ overflow: TextOverflow.Ellipsis }).textAlign(TextAlign.Center)
+          .fontColor($r('sys.color.font_secondary'))
           .copyOption(CopyOptions.InApp)
       }
       if (this.installer.source) {
-        Text(this.installer.source).key('desktopPluginInstallSource').fontSize(12)
-          .fontColor($r('sys.color.font_secondary')).copyOption(CopyOptions.InApp)
+        Text(this.installer.source).key('desktopPluginInstallSource').fontSize(12).lineHeight(18)
+          .fontFamily(this.codeFamily).fontColor($r('sys.color.font_tertiary'))
+          .copyOption(CopyOptions.InApp)
       }
-    }.width('100%').alignItems(HorizontalAlign.Start).padding(10).borderRadius(9)
-    .backgroundColor($r('app.color.workspace_selection'))
+    }.width('100%').alignItems(HorizontalAlign.Center).padding(16).borderRadius(16)
+      .border({ width: 0.5, color: $r('app.color.workspace_border') })
   }
 
   private restartReason(): Resource | undefined {
@@ -492,9 +500,9 @@ export struct DesktopPluginInstallDialog {
         if (this.installer.canRecoverGithub()) {
           Text(this.installer.githubTimedOut() ? $r('app.string.desktop_plugin_install_github_timeout_title') :
             $r('app.string.desktop_plugin_install_github_failed_title')).key('desktopPluginInstallGithubTitle')
-            .fontSize(20).fontWeight(FontWeight.Medium)
+            .fontSize(18).lineHeight(26).fontWeight(600)
         } else {
-          Text($r('app.string.desktop_plugin_install_add')).fontSize(20).fontWeight(FontWeight.Medium)
+          Text($r('app.string.desktop_plugin_install_add')).fontSize(18).lineHeight(26).fontWeight(600)
         }
         Blank()
         Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {

@@ -27,7 +27,7 @@
  * （校验结论由宿主演算后随 `fieldError` 传入）。
  */
 
-import { checkPiAiModelReasoning, emptyModelRow, Fs, invalidPiAiCapacity, piAiReasoningProtocol, Radius, Sp, Sz } from 'appstate';
+import { checkPiAiModelReasoning, emptyModelRow, Fs, invalidPiAiCapacity, piAiReasoningProtocol, Radius, Sp } from 'appstate';
 import { image } from '@kit.ImageKit';
 import { KeyCode } from '@kit.InputKit';
 import { HarmonySpacing } from 'appstate';
@@ -187,7 +187,8 @@ export struct PiAiProviderSheet {
 
   @Builder
   private Fields() {
-    Column({ space: this.isInlineEdit() ? 14 : Sp.S }) {
+    // D-07：字段组之间 14，组内标签→输入 6（ModelsSection.module.css:239-246 .editor gap:14 / .field gap:6）。
+    Column({ space: 14 }) {
       if (!this.inline) {
           Text(this.isCreate()
             ? $r('app.string.settings_provider_add_custom_api')
@@ -206,7 +207,7 @@ export struct PiAiProviderSheet {
         Button($r('app.string.desktop_catalog_provider_advanced'), { buttonStyle: ButtonStyleMode.TEXTUAL })
           .key('desktopCatalogProviderAdvanced').accessibilitySelected(this.advanced)
           .onClick((): void => { this.advanced = !this.advanced; })
-        Column({ space: Sp.S }) {
+        Column({ space: 14 }) {
           this.baseURLField()
           this.RetryField()
           this.modelsField()
@@ -286,10 +287,11 @@ export struct PiAiProviderSheet {
       Column({ space: 12 }) {
         if (this.existingDeclared) {
           Column({ space: 6 }) {
-            Text($r('app.string.desktop_model_provider_editor_display_name')).fontSize(12).width('100%')
+            Text($r('app.string.desktop_model_provider_editor_display_name')).fontSize(12).lineHeight(18)
+              .fontWeight(FontWeight.Medium).width('100%')
               .fontColor($r('sys.color.font_secondary'))
             TextInput({ text: this.draft.displayName, placeholder: this.existingDisplayNamePlaceholder || this.draft.route })
-              .key('desktopPiAiProviderDisplayName').width('100%').height(Sz.TOUCH_MIN).fontSize(Fs.SECONDARY)
+              .key('desktopPiAiProviderDisplayName').width('100%').height(34).fontSize(Fs.SECONDARY)
               .accessibilityText($r('app.string.desktop_model_provider_editor_display_name'))
               .enabled(this.canChangeModelFields())
               .onChange((value: string): void => {
@@ -513,8 +515,8 @@ export struct PiAiProviderSheet {
 
   private fieldsPadding(): Padding {
     if (this.isInlineEdit()) { return { top: 14, bottom: 14, left: 16, right: 16 }; }
-    const space = this.inline ? Sp.S : Sp.L;
-    return { top: space, bottom: space, left: space, right: space };
+    // D-07：内距 14/16（ModelsSection.module.css:239-246 .editor padding:14px 16px）。
+    return { top: 14, bottom: 14, left: 16, right: 16 };
   }
 
   private canChangeModelFields(): boolean { return !this.locked && !this.busy && !this.profileCommitted; }
@@ -547,36 +549,44 @@ export struct PiAiProviderSheet {
   @Builder
   idField() {
     if (this.isCreate()) {
-      Text('Provider ID')
-        .fontSize(Fs.CAPTION)
-        .fontColor($r('sys.color.font_secondary'))
-        .width('100%')
-      TextInput({ text: this.draft.route, placeholder: 'my-gateway' })
-        .key('desktopPiAiProviderRoute').id('desktopPiAiProviderRoute')
-        .fontSize(Fs.SECONDARY)
-        .height(Sz.TOUCH_MIN)
-        .width('100%')
-        .enabled(!this.locked && !this.busy && !this.profileCommitted)
-        .onChange((v: string) => {
-          this.onRouteChange(v);
-        })
-      Text($r('app.string.settings_provider_id_hint'))
-        .fontSize(Fs.CAPTION)
-        .fontColor($r('sys.color.font_tertiary'))
-        .width('100%')
+      Column({ space: 6 }) {
+        Text('Provider ID')
+          .fontSize(Fs.CAPTION)
+          .lineHeight(18)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('sys.color.font_secondary'))
+          .width('100%')
+        TextInput({ text: this.draft.route, placeholder: 'my-gateway' })
+          .key('desktopPiAiProviderRoute').id('desktopPiAiProviderRoute')
+          .fontSize(Fs.SECONDARY)
+          .height(34)
+          .width('100%')
+          .enabled(!this.locked && !this.busy && !this.profileCommitted)
+          .onChange((v: string) => {
+            this.onRouteChange(v);
+          })
+        Text($r('app.string.settings_provider_id_hint'))
+          .fontSize(Fs.CAPTION)
+          .fontColor($r('sys.color.font_tertiary'))
+          .width('100%')
+      }.width('100%').alignItems(HorizontalAlign.Start)
 
-      Text($r('app.string.settings_provider_display_name_optional'))
-        .fontSize(Fs.CAPTION)
-        .fontColor($r('sys.color.font_secondary'))
-        .width('100%')
-      TextInput({ text: this.draft.displayName, placeholder: this.draft.route })
-        .fontSize(Fs.SECONDARY)
-        .height(Sz.TOUCH_MIN)
-        .width('100%')
-        .enabled(!this.locked && !this.busy && !this.profileCommitted)
-        .onChange((v: string) => {
-          this.onDisplayNameChange(v);
-        })
+      Column({ space: 6 }) {
+        Text($r('app.string.settings_provider_display_name_optional'))
+          .fontSize(Fs.CAPTION)
+          .lineHeight(18)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('sys.color.font_secondary'))
+          .width('100%')
+        TextInput({ text: this.draft.displayName, placeholder: this.draft.route })
+          .fontSize(Fs.SECONDARY)
+          .height(34)
+          .width('100%')
+          .enabled(!this.locked && !this.busy && !this.profileCommitted)
+          .onChange((v: string) => {
+            this.onDisplayNameChange(v);
+          })
+      }.width('100%').alignItems(HorizontalAlign.Start)
     } else {
       /*
        * 编辑模式下 id 与显示名**不可改**。理由同官方注释：Provider ID 是 settings 的键、
@@ -593,76 +603,84 @@ export struct PiAiProviderSheet {
   /** 端点 */
   @Builder
   baseURLField() {
-    Text(this.isInlineEdit()
-      ? $r('app.string.desktop_model_provider_editor_endpoint')
-      : $r('app.string.settings_provider_endpoint'))
-      .fontSize(Fs.CAPTION)
-      .fontColor($r('sys.color.font_secondary'))
-      .width('100%')
-    TextInput({ text: this.draft.baseURL, placeholder: this.baseURLPlaceholder })
-      .key('desktopPiAiProviderBaseURL')
-      .fontSize(Fs.SECONDARY)
-      .height(Sz.TOUCH_MIN)
-      .width('100%')
-      .enabled(!this.locked && !this.busy && !this.profileCommitted)
-      .onChange((v: string) => {
-        if (this.canChangeModelFields() && (!this.isInlineEdit() || v !== this.draft.baseURL)) { this.onBaseURLChange(v); }
-      })
+    Column({ space: 6 }) {
+      Text(this.isInlineEdit()
+        ? $r('app.string.desktop_model_provider_editor_endpoint')
+        : $r('app.string.settings_provider_endpoint'))
+        .fontSize(Fs.CAPTION)
+        .lineHeight(18)
+        .fontWeight(FontWeight.Medium)
+        .fontColor($r('sys.color.font_secondary'))
+        .width('100%')
+      TextInput({ text: this.draft.baseURL, placeholder: this.baseURLPlaceholder })
+        .key('desktopPiAiProviderBaseURL')
+        .fontSize(Fs.SECONDARY)
+        .height(34)
+        .width('100%')
+        .enabled(!this.locked && !this.busy && !this.profileCommitted)
+        .onChange((v: string) => {
+          if (this.canChangeModelFields() && (!this.isInlineEdit() || v !== this.draft.baseURL)) { this.onBaseURLChange(v); }
+        })
+    }.width('100%').alignItems(HorizontalAlign.Start)
   }
 
   /** API 协议（官方 `customApi`，中文文案即「API 协议」） */
   @Builder
   protocolField() {
-    Text(this.isInlineEdit()
-      ? $r('app.string.desktop_model_provider_editor_protocol')
-      : $r('app.string.settings_provider_protocol'))
-      .fontSize(Fs.CAPTION)
-      .fontColor($r('sys.color.font_secondary'))
-      .width('100%')
-    if (this.protocols.length === 0) {
-      // 读不到候选时**如实说明并禁用**，而不是给一个点了没用的下拉
-      Text($r('app.string.settings_provider_no_protocol'))
+    Column({ space: 6 }) {
+      Text(this.isInlineEdit()
+        ? $r('app.string.desktop_model_provider_editor_protocol')
+        : $r('app.string.settings_provider_protocol'))
         .fontSize(Fs.CAPTION)
-        .fontColor($r('sys.color.warning'))
+        .lineHeight(18)
+        .fontWeight(FontWeight.Medium)
+        .fontColor($r('sys.color.font_secondary'))
         .width('100%')
-    } else if (this.isInlineEdit()) {
-      Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-        Row({ space: 8 }) {
-          Text(this.draft.api ? protocolLabel(this.draft.api) : $r('app.string.desktop_model_provider_editor_protocol_unset'))
-            .fontSize(14).layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-          Image($r('app.media.dsh_queue_chevron_down_outline')).width(14).height(14)
-            .supportSvg2(true).draggable(false).accessibilityLevel('no')
-        }.width('100%')
-      }.key('desktopPiAiProviderProtocol').width('100%').height(36).borderRadius(8)
-        .padding({ left: 10, right: 10 }).backgroundColor($r('sys.color.background_primary'))
-        .enabled(this.canChangeModelFields()).bindMenu(this.protocolMenu(), desktopMenuOptions(Placement.BottomLeft))
-    } else if (this.inline) {
-      Button(protocolLabel(this.draft.api), { buttonStyle: ButtonStyleMode.TEXTUAL })
-        .key('desktopPiAiProviderProtocol').width('100%').enabled(!this.locked && !this.busy && !this.profileCommitted)
-        .bindMenu(this.protocolMenu(), desktopMenuOptions(Placement.BottomLeft))
-    } else {
-      ForEach(this.protocols, (api: string) => {
-        Row({ space: Sp.S }) {
-          SymbolGlyph(this.draft.api === api
-            ? $r('sys.symbol.checkmark_circle') : $r('sys.symbol.circle'))
-            .fontSize(16)   // token-exempt: 行内图标尺寸
-            .fontColor([this.draft.api === api ? $r('sys.color.brand') : $r('sys.color.font_tertiary')])
-          Text(protocolLabel(api))
-            .fontSize(Fs.SECONDARY)
-            .layoutWeight(1)
-          Text(api)
-            .fontSize(Fs.CAPTION)
-            .fontColor($r('sys.color.font_tertiary'))
-        }
-        .width('100%')
-        .padding(Sp.S)
-        .borderRadius(Radius.S)
-        .backgroundColor($r('sys.color.background_primary'))
-        .onClick(() => {
-          this.onApiChange(api);
-        })
-      }, (api: string) => api)
-    }
+      if (this.protocols.length === 0) {
+        // 读不到候选时**如实说明并禁用**，而不是给一个点了没用的下拉
+        Text($r('app.string.settings_provider_no_protocol'))
+          .fontSize(Fs.CAPTION)
+          .fontColor($r('sys.color.warning'))
+          .width('100%')
+      } else if (this.isInlineEdit()) {
+        Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+          Row({ space: 8 }) {
+            Text(this.draft.api ? protocolLabel(this.draft.api) : $r('app.string.desktop_model_provider_editor_protocol_unset'))
+              .fontSize(14).layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+            Image($r('app.media.dsh_queue_chevron_down_outline')).width(14).height(14)
+              .supportSvg2(true).draggable(false).accessibilityLevel('no')
+          }.width('100%')
+        }.key('desktopPiAiProviderProtocol').width('100%').height(36).borderRadius(8)
+          .padding({ left: 10, right: 10 }).backgroundColor($r('sys.color.background_primary'))
+          .enabled(this.canChangeModelFields()).bindMenu(this.protocolMenu(), desktopMenuOptions(Placement.BottomLeft))
+      } else if (this.inline) {
+        Button(protocolLabel(this.draft.api), { buttonStyle: ButtonStyleMode.TEXTUAL })
+          .key('desktopPiAiProviderProtocol').width('100%').enabled(!this.locked && !this.busy && !this.profileCommitted)
+          .bindMenu(this.protocolMenu(), desktopMenuOptions(Placement.BottomLeft))
+      } else {
+        ForEach(this.protocols, (api: string) => {
+          Row({ space: Sp.S }) {
+            SymbolGlyph(this.draft.api === api
+              ? $r('sys.symbol.checkmark_circle') : $r('sys.symbol.circle'))
+              .fontSize(16)   // token-exempt: 行内图标尺寸
+              .fontColor([this.draft.api === api ? $r('sys.color.brand') : $r('sys.color.font_tertiary')])
+            Text(protocolLabel(api))
+              .fontSize(Fs.SECONDARY)
+              .layoutWeight(1)
+            Text(api)
+              .fontSize(Fs.CAPTION)
+              .fontColor($r('sys.color.font_tertiary'))
+          }
+          .width('100%')
+          .padding(Sp.S)
+          .borderRadius(Radius.S)
+          .backgroundColor($r('sys.color.background_primary'))
+          .onClick(() => {
+            this.onApiChange(api);
+          })
+        }, (api: string) => api)
+      }
+    }.width('100%').alignItems(HorizontalAlign.Start)
   }
 
   /** 模型目录（官方 `ModelListEditor`） */
@@ -759,10 +777,11 @@ export struct PiAiProviderSheet {
   @Builder
   private ExistingKeyField() {
     Column({ space: 6 }) {
-      Text($r('app.string.desktop_model_provider_editor_key')).fontSize(12).width('100%')
+      Text($r('app.string.desktop_model_provider_editor_key')).fontSize(12).lineHeight(18)
+        .fontWeight(FontWeight.Medium).width('100%')
         .fontColor($r('sys.color.font_secondary'))
       DesktopProviderSecret({ draft: this.keyDraft, placeholder: this.existingKeyPlaceholder(),
-        fieldKey: 'desktopPiAiProviderKey', fieldHeight: Sz.TOUCH_MIN, fieldFontSize: Fs.SECONDARY,
+        fieldKey: 'desktopPiAiProviderKey', fieldHeight: 34, fieldFontSize: Fs.SECONDARY,
         accessibleLabel: $r('app.string.desktop_model_provider_editor_key'), editable: this.canTypeExistingKey(),
         onEdit: (value: string): void => {
           if (this.canTypeExistingKey() && value !== this.keyDraft) { this.onKeyChange(value); }
@@ -795,22 +814,26 @@ export struct PiAiProviderSheet {
   /** 密钥（官方 `keyInput`：只写不读） */
   @Builder
   keyField() {
-    Text(this.keyRef.length > 0
-      ? this.resText1($r('app.string.settings_provider_key_with_ref'), this.keyRef)
-      : this.resText($r('app.string.settings_provider_key')))
-      .fontSize(Fs.CAPTION)
-      .fontColor($r('sys.color.font_secondary'))
-      .width('100%')
-    DesktopProviderSecret({ draft: this.keyDraft, fieldKey: 'desktopPiAiProviderKey',
-      fieldHeight: Sz.TOUCH_MIN, fieldFontSize: Fs.SECONDARY,
-      accessibleLabel: $r('app.string.desktop_model_provider_editor_key'),
-      placeholder: this.keyPlaceholder !== '' ? this.keyPlaceholder
-        : (this.keyConfigured ? $r('app.string.settings_provider_key_configured_placeholder')
-          : $r('app.string.settings_provider_key_paste_placeholder')),
-      editable: !this.locked && !this.busy, onEdit: (value: string): void => { this.onKeyChange(value); } })
-    if (!this.inline) {
-      Text($r('app.string.settings_provider_key_note'))
-        .fontSize(Fs.CAPTION).fontColor($r('sys.color.font_tertiary')).width('100%')
-    }
+    Column({ space: 6 }) {
+      Text(this.keyRef.length > 0
+        ? this.resText1($r('app.string.settings_provider_key_with_ref'), this.keyRef)
+        : this.resText($r('app.string.settings_provider_key')))
+        .fontSize(Fs.CAPTION)
+        .lineHeight(18)
+        .fontWeight(FontWeight.Medium)
+        .fontColor($r('sys.color.font_secondary'))
+        .width('100%')
+      DesktopProviderSecret({ draft: this.keyDraft, fieldKey: 'desktopPiAiProviderKey',
+        fieldHeight: 34, fieldFontSize: Fs.SECONDARY,
+        accessibleLabel: $r('app.string.desktop_model_provider_editor_key'),
+        placeholder: this.keyPlaceholder !== '' ? this.keyPlaceholder
+          : (this.keyConfigured ? $r('app.string.settings_provider_key_configured_placeholder')
+            : $r('app.string.settings_provider_key_paste_placeholder')),
+        editable: !this.locked && !this.busy, onEdit: (value: string): void => { this.onKeyChange(value); } })
+      if (!this.inline) {
+        Text($r('app.string.settings_provider_key_note'))
+          .fontSize(Fs.CAPTION).fontColor($r('sys.color.font_tertiary')).width('100%')
+      }
+    }.width('100%').alignItems(HorizontalAlign.Start)
   }
 }

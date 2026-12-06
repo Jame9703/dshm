@@ -476,7 +476,7 @@ export struct SettingRow {
           Image($r('app.media.dsh_queue_chevron_down_outline')).width(12).height(12)
             .supportSvg2(true).draggable(false).accessibilityLevel('no')
         }
-      }.key('desktopBusySendBehavior').height(36).padding({ left: 14, right: 14 }).borderRadius(8)
+      }.key('desktopBusySendBehavior').height(36).padding({ left: 14, right: 14 }).borderRadius(12)
         .constraintSize({ maxWidth: '48%' })
         .accessibilityText($r('app.string.desktop_busy_send_title'))
         .accessibilityDescription(this.busySendLabel(this.busySendValue()))

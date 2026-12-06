@@ -321,7 +321,9 @@ export struct SettingsGeneral {
           .key('desktopSessionLogUpload').accessibilityText($r('app.string.desktop_session_log_upload_title'))
           .enabled(this.writable && !this.uploadSaving).onChange((enabled: boolean): void => { this.saveUpload(enabled); })
       }, (epoch: number): string => epoch.toString())
-    }.width('100%').constraintSize({ minHeight: 44 })
+    }.width('100%').padding({ top: 16, bottom: 16 })
+      // D-02：行外壳 16/0 + 底部 0.5 分隔线（W:UploadRow.module.css:6-7）。
+      .borderWidth({ bottom: 0.5 }).borderColor($r('sys.color.comp_divider'))
   }
 
   private async saveRecommendations(enabled: boolean): Promise<void> {
