@@ -8,6 +8,8 @@
  */
 
 import {
+  DetailKind,
+  DetailLine,
   DetailSection,
   Fs,
   Radius,
@@ -31,7 +33,7 @@ export struct DetailPane {
           ListItem() {
             this.sectionCard(section)
           }
-        }, (section: DetailSection) => section.title)
+        }, (section: DetailSection) => section.kind)
       }
       .layoutWeight(1)
       .width('100%')
@@ -46,7 +48,7 @@ export struct DetailPane {
   sectionCard(section: DetailSection) {
     Column({ space: Sp.XS }) {
       Row({ space: Sp.S }) {
-        SymbolGlyph(this.sectionSymbol(section.title))
+        SymbolGlyph(this.sectionSymbol(section.kind))
           .fontSize(16)
           .fontColor([$r('sys.color.font_secondary')])
         Text(section.title)
@@ -59,7 +61,7 @@ export struct DetailPane {
           .padding({ left: 6, right: 6, top: 1, bottom: 1 })
           .borderRadius(Radius.XS)
           .backgroundColor($r('sys.color.background_primary'))
-        Text(this.isCollapsed(section.title)
+        Text(this.isCollapsed(section.kind)
           ? $r('app.string.desktop_action_fold_expand')
           : $r('app.string.desktop_action_fold_collapse'))
           .fontSize(Fs.CAPTION)
@@ -68,10 +70,10 @@ export struct DetailPane {
       .width('100%')
       .height(Sz.TOUCH_MIN)
       .onClick(() => {
-        this.toggle(section.title);
+        this.toggle(section.kind);
       })
 
-      if (!this.isCollapsed(section.title)) {
+      if (!this.isCollapsed(section.kind)) {
         if (section.lines.length === 0) {
           Text(section.emptyHint)
             .fontSize(Fs.CAPTION)
@@ -79,8 +81,8 @@ export struct DetailPane {
             .width('100%')
             .padding({ left: Sp.S, bottom: Sp.XS })
         } else {
-          ForEach(section.lines, (line: string, index: number) => {
-            Text(line)
+          ForEach(section.lines, (line: DetailLine, index: number) => {
+            Text(this.lineText(line))
               .fontSize(Fs.CAPTION)
               .fontColor($r('sys.color.font_secondary'))
               .maxLines(2)
@@ -90,9 +92,9 @@ export struct DetailPane {
               .borderRadius(Radius.XS)
               .onClick(() => {
                 // E130：这一行的**文本**直接给宿主（视图知道自己渲染了什么）
-                this.onLineTap(section.title, line);
+                this.onLineTap(section.kind, this.lineText(line));
               })
-          }, (line: string, index: number) => `${section.title}-${index}`)
+          }, (line: DetailLine, index: number) => `${section.kind}-${index}`)
         }
       }
     }
@@ -102,37 +104,54 @@ export struct DetailPane {
     .backgroundColor($r('sys.color.background_primary'))
   }
 
-  private isCollapsed(title: string): boolean {
-    return this.collapsed.indexOf(title) >= 0;
+  private lineText(line: DetailLine): string {
+    let out: string = '';
+    for (let i = 0; i < line.parts.length; i++) {
+      out += this.resText(line.parts[i]);
+    }
+    return out;
   }
 
-  private toggle(title: string): void {
+  /** 片段可能是纯字符串（名字 / 数字）或资源；统一解析成最终文本 */
+  private resText(value: ResourceStr): string {
+    if (typeof value === 'string') {
+      return value;
+    }
+    const context = this.getUIContext().getHostContext();
+    return context === undefined ? '' : context.resourceManager.getStringSync(value.id);
+  }
+
+  private isCollapsed(kind: string): boolean {
+    return this.collapsed.indexOf(kind) >= 0;
+  }
+
+  private toggle(kind: string): void {
     const out: string[] = [];
     let found: boolean = false;
     for (let i = 0; i < this.collapsed.length; i++) {
-      if (this.collapsed[i] === title) {
+      if (this.collapsed[i] === kind) {
         found = true;
       } else {
         out.push(this.collapsed[i]);
       }
     }
     if (!found) {
-      out.push(title);
+      out.push(kind);
     }
     this.collapsed = out;
   }
 
-  private sectionSymbol(title: string): Resource {
-    if (title === '工具调用') {
+  private sectionSymbol(kind: DetailKind): Resource {
+    if (kind === DetailKind.TOOL) {
       return $r('sys.symbol.wrench_and_screwdriver');
     }
-    if (title === '子代理') {
+    if (kind === DetailKind.SUBAGENT) {
       return $r('sys.symbol.person_2');
     }
-    if (title === '交付物') {
+    if (kind === DetailKind.DELIVERABLE) {
       return $r('sys.symbol.doc_text');
     }
-    if (title === '目标') {
+    if (kind === DetailKind.GOAL) {
       return $r('sys.symbol.checkmark_circle');
     }
     return $r('sys.symbol.list_bullet');

@@ -63,8 +63,8 @@ export struct DesktopProcessPane {
     return $r('sys.symbol.doc_text');
   }
 
-  private status(row: DesktopToolStep): string {
-    return row.interrupted ? '已中断' : toolStateLabel(row.item.toolState);
+  private status(row: DesktopToolStep): ResourceStr {
+    return row.interrupted ? $r('app.string.model_tool_state_interrupted') : toolStateLabel(row.item.toolState);
   }
 
   private stepSummary(row: DesktopToolStep): ResourceStr {

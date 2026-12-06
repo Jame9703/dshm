@@ -8519,6 +8519,322 @@
     {
       "name": "index_core_title_idle",
       "value": "Core is installed but not running"
+    },
+    {
+      "name": "model_detail_tool_call",
+      "value": "Tool calls"
+    },
+    {
+      "name": "model_detail_subagent",
+      "value": "Subagents"
+    },
+    {
+      "name": "model_detail_deliverable",
+      "value": "Deliverables"
+    },
+    {
+      "name": "model_detail_goal",
+      "value": "Goal"
+    },
+    {
+      "name": "model_detail_job",
+      "value": "Jobs"
+    },
+    {
+      "name": "model_detail_tool_empty",
+      "value": "No tool calls in this session yet"
+    },
+    {
+      "name": "model_detail_subagent_empty",
+      "value": "No subagents in this session yet"
+    },
+    {
+      "name": "model_detail_deliverable_empty",
+      "value": "No files produced in this session yet"
+    },
+    {
+      "name": "model_detail_goal_empty",
+      "value": "No goal set in this session yet"
+    },
+    {
+      "name": "model_detail_job_empty",
+      "value": "No background jobs in this session yet"
+    },
+    {
+      "name": "model_detail_unnamed_tool",
+      "value": "(Unnamed tool)"
+    },
+    {
+      "name": "model_detail_unnamed_subagent",
+      "value": "(Unnamed subagent)"
+    },
+    {
+      "name": "model_detail_untitled",
+      "value": "(Untitled)"
+    },
+    {
+      "name": "model_input_hint_long_press_or_right_click",
+      "value": "Long-press or right-click"
+    },
+    {
+      "name": "model_input_hint_long_press",
+      "value": "Long-press"
+    },
+    {
+      "name": "model_job_status_running",
+      "value": "Running"
+    },
+    {
+      "name": "model_job_status_stopping",
+      "value": "Stopping"
+    },
+    {
+      "name": "model_job_status_completed",
+      "value": "Completed"
+    },
+    {
+      "name": "model_job_status_killed",
+      "value": "Cancelled"
+    },
+    {
+      "name": "model_job_status_failed",
+      "value": "Failed"
+    },
+    {
+      "name": "model_job_count_live",
+      "value": "%d background jobs running"
+    },
+    {
+      "name": "model_job_count_total",
+      "value": "%d background jobs"
+    },
+    {
+      "name": "model_job_duration_running",
+      "value": "Running for %s"
+    },
+    {
+      "name": "model_job_duration_total",
+      "value": "Total %s"
+    },
+    {
+      "name": "model_job_list_a11y_live",
+      "value": "Background jobs: %d running"
+    },
+    {
+      "name": "model_job_list_a11y_total",
+      "value": "Background jobs: %d"
+    },
+    {
+      "name": "model_tool_state_pending",
+      "value": "Pending"
+    },
+    {
+      "name": "model_tool_state_running",
+      "value": "Running"
+    },
+    {
+      "name": "model_tool_state_success",
+      "value": "Success"
+    },
+    {
+      "name": "model_tool_state_failed",
+      "value": "Failed"
+    },
+    {
+      "name": "model_tool_state_rejected",
+      "value": "Rejected"
+    },
+    {
+      "name": "model_tool_state_interrupted",
+      "value": "Interrupted"
+    },
+    {
+      "name": "model_risk_high",
+      "value": "High risk"
+    },
+    {
+      "name": "model_risk_elevated",
+      "value": "Elevated"
+    },
+    {
+      "name": "model_risk_regular",
+      "value": "Normal"
+    },
+    {
+      "name": "model_speak_message_user",
+      "value": "Me: %s (%d chars)"
+    },
+    {
+      "name": "model_speak_message_assistant",
+      "value": "Assistant: %s (%d chars)"
+    },
+    {
+      "name": "model_speak_tool_word",
+      "value": "Tool"
+    },
+    {
+      "name": "model_speak_state_prefix",
+      "value": ", status "
+    },
+    {
+      "name": "model_speak_subagent",
+      "value": "Subagent %s"
+    },
+    {
+      "name": "model_speak_deliverable",
+      "value": "Deliverable %s"
+    },
+    {
+      "name": "model_speak_reasoning",
+      "value": "Reasoning"
+    },
+    {
+      "name": "model_speak_error",
+      "value": "Error: %s"
+    },
+    {
+      "name": "model_speak_item",
+      "value": "Item"
+    },
+    {
+      "name": "model_session_subtitle",
+      "value": "%s · %s"
+    },
+    {
+      "name": "model_workspace_items",
+      "value": "%d items"
+    },
+    {
+      "name": "model_workspace_directory",
+      "value": "Folder"
+    },
+    {
+      "name": "model_workspace_file",
+      "value": "File"
+    },
+    {
+      "name": "model_tool_kind_terminal",
+      "value": "Terminal"
+    },
+    {
+      "name": "model_tool_kind_read",
+      "value": "Read"
+    },
+    {
+      "name": "model_tool_kind_write",
+      "value": "Write"
+    },
+    {
+      "name": "model_tool_kind_edit",
+      "value": "Edit"
+    },
+    {
+      "name": "model_tool_kind_search",
+      "value": "Search"
+    },
+    {
+      "name": "model_tool_kind_web",
+      "value": "Web"
+    },
+    {
+      "name": "model_tool_kind_image",
+      "value": "Image"
+    },
+    {
+      "name": "model_tool_kind_ask",
+      "value": "Ask"
+    },
+    {
+      "name": "model_tool_kind_generic",
+      "value": "Generic"
+    },
+    {
+      "name": "model_tool_a11y_kind_suffix",
+      "value": " tool"
+    },
+    {
+      "name": "model_tool_a11y_state_prefix",
+      "value": ", status "
+    },
+    {
+      "name": "model_timeline_kind_system",
+      "value": "System"
+    },
+    {
+      "name": "model_timeline_kind_user",
+      "value": "User"
+    },
+    {
+      "name": "model_timeline_kind_context",
+      "value": "Context"
+    },
+    {
+      "name": "model_timeline_kind_compacted",
+      "value": "Compacted"
+    },
+    {
+      "name": "model_timeline_kind_assistant",
+      "value": "Assistant"
+    },
+    {
+      "name": "model_timeline_kind_tool",
+      "value": "Tool"
+    },
+    {
+      "name": "model_timeline_kind_subtool",
+      "value": "Subtool"
+    },
+    {
+      "name": "model_timeline_no_timing",
+      "value": "No timing data"
+    },
+    {
+      "name": "model_timeline_total",
+      "value": "Total %s"
+    },
+    {
+      "name": "model_timeline_started",
+      "value": "Started at %s"
+    },
+    {
+      "name": "model_stats_llm_time",
+      "value": "Model time"
+    },
+    {
+      "name": "model_stats_tool_time",
+      "value": "Tool time"
+    },
+    {
+      "name": "model_stats_ttft",
+      "value": "Avg first token (TTFT)"
+    },
+    {
+      "name": "model_stats_tps",
+      "value": "Output speed (TPS)"
+    },
+    {
+      "name": "model_goal_note_unconnected",
+      "value": "Not connected to the Host; the goal has not been read."
+    },
+    {
+      "name": "model_goal_note_no_session",
+      "value": "The goal depends on the session; select one first."
+    },
+    {
+      "name": "model_goal_note_no_contract",
+      "value": "The compatibility layer is missing the parameter contract for the goals endpoint."
+    },
+    {
+      "name": "model_goal_note_read_failed",
+      "value": "Failed to read the goal: %s"
+    },
+    {
+      "name": "model_goal_note_shape_unknown",
+      "value": "Unrecognized goal shape from the Host (top-level keys: %s); logged for tightening against the real shape."
+    },
+    {
+      "name": "model_goal_note_none",
+      "value": "This session has no long-running goal."
     }
   ]
 }

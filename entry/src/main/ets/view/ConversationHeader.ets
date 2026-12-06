@@ -265,6 +265,16 @@ export struct ConversationHeader {
   }
 
   /**
+   * 无障碍文本只接受 `string` 或 `Resource` 两个重载，模型层把它们扩宽成了 `ResourceStr`。
+   * 这里做一次收窄：字符串直接用，资源按当前语言解析。
+   */
+  private a11yText(value: ResourceStr): string {
+    if (typeof value === 'string') { return value; }
+    const context = this.getUIContext().getHostContext();
+    return context === undefined ? '' : context.resourceManager.getStringSync(value.id);
+  }
+
+  /**
    * 后台任务条（P2-2：官方会话头的 `conversation.header.jobs`）。
    *
    * 【为什么把整段判定都放在模型里】"有没有任务要显示"（`jobListVisible`）、
@@ -309,7 +319,7 @@ export struct ConversationHeader {
           .margin({ right: Sp.XS, bottom: Sp.XS })
           .borderRadius(Radius.S)
           .backgroundColor($r('sys.color.background_secondary'))
-          .accessibilityText(jobDurationTitle(job, Date.now()))
+          .accessibilityText(this.a11yText(jobDurationTitle(job, Date.now())))
           // key 带上"每秒刻度"：live 任务的耗时才会走字（读 `jobsTick` 也让刻度成为本组件的真实依赖）
         }, (job: SessionJob) => `${job.id}:${this.jobsTick}`)
       }
@@ -317,6 +327,6 @@ export struct ConversationHeader {
     }
     .width('100%')
     .padding({ left: Sp.M, right: Sp.M, top: Sp.XS })
-    .accessibilityText(jobListA11y(this.jobs))
+    .accessibilityText(this.a11yText(jobListA11y(this.jobs)))
   }
 }

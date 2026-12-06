@@ -32,10 +32,18 @@ export struct GoalBar {
     if (snap.goalText.length > 0) {
       return snap.goalText;
     }
-    if (snap.goalNote.length > 0) {
+    if (this.hasText(snap.goalNote)) {
       return snap.goalNote;
     }
     return $r('app.string.desktop_goal_unread');
+  }
+
+  /** `goalNote` 是 `ResourceStr`：纯字符串要判空，资源一律视为有内容 */
+  private hasText(value: ResourceStr): boolean {
+    if (typeof value === 'string') {
+      return value.length > 0;
+    }
+    return true;
   }
 
   private goalColor(): Resource {

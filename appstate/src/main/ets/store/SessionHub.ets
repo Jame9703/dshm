@@ -398,7 +398,7 @@ export interface HubSnapshot {
   commands: CommandCandidate[];
   /** 长期任务目标（E242：`goals/get`；空串=该会话没有目标） */
   goalText: string;
-  goalNote: string;
+  goalNote: ResourceStr;
   /** 计划模式（E201：`plan` 投影的 active/pending） */
   planActive: boolean;
   planPending: boolean;
@@ -709,7 +709,7 @@ export class SessionHub {
    * （`agentId` + `ref`/`request`）。**回复形状未确证** ⇒ 解析容忍多种可能，都不中就把真实顶层键记账（不猜）。
    */
   private goalText: string = '';
-  private goalNote: string = '';
+  private goalNote: ResourceStr = '';
   /** 消息级反馈（E253：`messageFeedback/list`；按 messageId 查） */
   private feedbackRows: FeedbackRow[] = [];
   private feedbackFor: string = '';
@@ -3711,14 +3711,14 @@ export class SessionHub {
    */
   async refreshGoal(): Promise<void> {
     if (!this.unaryReady) {
-      this.goalNote = '尚未连接 Host，目标未读取。';
+      this.goalNote = $r('app.string.model_goal_note_unconnected');
       this.notify();
       return;
     }
     const agent: string = this.commandsFor;
     if (agent.length === 0) {
       this.goalText = '';
-      this.goalNote = '目标取决于具体会话：请先选中一个会话。';
+      this.goalNote = $r('app.string.model_goal_note_no_session');
       this.notify();
       return;
     }
@@ -3726,7 +3726,7 @@ export class SessionHub {
     inner['agentId'] = agent;
     const args: Object | undefined = argsFor(GOALS_GET_ENDPOINT, inner as Object);
     if (args === undefined) {
-      this.goalNote = '兼容面缺少目标端点的参数契约。';
+      this.goalNote = $r('app.string.model_goal_note_no_contract');
       this.notify();
       return;
     }
@@ -3735,7 +3735,7 @@ export class SessionHub {
       const f = result.error;
       const code: string = f === undefined ? 'unknown' : f.code;
       this.goalText = '';
-      this.goalNote = '目标读取失败：' + friendlyFailure(code, f === undefined ? '' : f.message);
+      this.goalNote = $r('app.string.model_goal_note_read_failed', friendlyFailure(code, f === undefined ? '' : f.message));
       this.record('goals/get fail ' + code);
       this.notify();
       return;
@@ -3743,16 +3743,16 @@ export class SessionHub {
     const value: Object | undefined = result.value;
     const parsed: string | undefined = goalTextFromReply(value);
     if (parsed === undefined) {
-      const keys: string = value === undefined ? '(空回复)' : Object.keys(value as Record<string, Object>).join(', ');
+      const keys: string = value === undefined ? '—' : Object.keys(value as Record<string, Object>).join(', ');
       this.goalText = '';
-      this.goalNote = '宿主返回的目标形状未识别（顶层键：' + keys + '）；已记账，待按真实形状收紧解析。';
+      this.goalNote = $r('app.string.model_goal_note_shape_unknown', keys);
       this.record('goals/get shape unknown keys=' + keys);
       this.notify();
       return;
     }
     this.goalText = parsed;
     // 空串是**合法结果**（该会话没有设定目标），不是错误——如实说明，别让用户以为坏了
-    this.goalNote = parsed.length === 0 ? '该会话当前没有长期目标。' : '';
+    this.goalNote = parsed.length === 0 ? $r('app.string.model_goal_note_none') : '';
     this.record('goals/get ok len=' + parsed.length);
     this.notify();
   }

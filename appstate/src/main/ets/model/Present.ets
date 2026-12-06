@@ -12,23 +12,20 @@ export function relativeTime(atMs: number, nowMs: number): string {
     return '';
   }
   const diff = nowMs - atMs;
-  if (diff < 0) {
-    return '刚刚';
+  if (diff < 60 * 1000) {
+    return 'now';
   }
   const minute = 60 * 1000;
   const hour = 60 * minute;
   const day = 24 * hour;
-  if (diff < minute) {
-    return '刚刚';
-  }
   if (diff < hour) {
-    return `${Math.floor(diff / minute)} 分钟前`;
+    return `${Math.floor(diff / minute)}m`;
   }
   if (diff < day) {
-    return `${Math.floor(diff / hour)} 小时前`;
+    return `${Math.floor(diff / hour)}h`;
   }
   if (diff < 30 * day) {
-    return `${Math.floor(diff / day)} 天前`;
+    return `${Math.floor(diff / day)}d`;
   }
   return formatDate(atMs);
 }
@@ -66,7 +63,7 @@ export function formatDuration(ms: number): string {
   const totalSeconds: number = Math.floor(ms / 1000);
   const minutes: number = Math.floor(totalSeconds / 60);
   const seconds: number = totalSeconds % 60;
-  return `${minutes} 分 ${seconds} 秒`;
+  return `${minutes}m ${seconds}s`;
 }
 
 /** 文件大小 */
@@ -85,20 +82,20 @@ export function formatBytes(bytes: number): string {
 }
 
 /** 工具状态徽标文字（D3 §3.3） */
-export function toolStateLabel(state: ToolState): string {
+export function toolStateLabel(state: ToolState): ResourceStr {
   if (state === ToolState.PENDING) {
-    return '等待';
+    return $r('app.string.model_tool_state_pending');
   }
   if (state === ToolState.RUNNING) {
-    return '运行中';
+    return $r('app.string.model_tool_state_running');
   }
   if (state === ToolState.SUCCESS) {
-    return '成功';
+    return $r('app.string.model_tool_state_success');
   }
   if (state === ToolState.FAILED) {
-    return '失败';
+    return $r('app.string.model_tool_state_failed');
   }
-  return '被拒';
+  return $r('app.string.model_tool_state_rejected');
 }
 
 /** 工具状态是否属于「需要注意」的状态（决定是否默认展开结果） */
@@ -157,47 +154,60 @@ export function sortPending(items: PendingItem[]): PendingItem[] {
 }
 
 /** 风险等级文案 */
-export function riskLabel(risk: RiskLevel): string {
+export function riskLabel(risk: RiskLevel): ResourceStr {
   if (risk === RiskLevel.DANGEROUS) {
-    return '高风险';
+    return $r('app.string.model_risk_high');
   }
   if (risk === RiskLevel.ELEVATED) {
-    return '需留意';
+    return $r('app.string.model_risk_elevated');
   }
-  return '常规';
+  return $r('app.string.model_risk_regular');
 }
 
-/** 轨迹条目的无障碍朗读文本（D3 §7） */
-export function speakable(item: TrajectoryItem): string {
+/** 轨迹条目的无障碍朗读文本（D3 §7）：片段按顺序拼接，视图解析后朗读 */
+export function speakable(item: TrajectoryItem): ResourceStr[] {
+  const parts: ResourceStr[] = [];
   if (item.kind === TrajectoryKind.MESSAGE) {
-    const who: string = item.speaker === 'user' ? '我说' : '助手回复';
     const len: number = item.body.length;
     const head: string = item.body.length > 60 ? `${item.body.substring(0, 60)}…` : item.body;
-    return `${who}：${head}（共 ${len} 字）`;
+    parts.push(item.speaker === 'user'
+      ? $r('app.string.model_speak_message_user', head, len)
+      : $r('app.string.model_speak_message_assistant', head, len));
+    return parts;
   }
   if (item.kind === TrajectoryKind.TOOL) {
-    return `工具 ${item.toolName}，状态 ${toolStateLabel(item.toolState)}`;
+    parts.push($r('app.string.model_speak_tool_word'));
+    parts.push(' ');
+    parts.push(item.toolName);
+    parts.push($r('app.string.model_speak_state_prefix'));
+    parts.push(toolStateLabel(item.toolState));
+    return parts;
   }
   if (item.kind === TrajectoryKind.SUBAGENT) {
-    return `子代理 ${item.subagentName}`;
+    parts.push($r('app.string.model_speak_subagent', item.subagentName));
+    return parts;
   }
   if (item.kind === TrajectoryKind.DELIVERABLE) {
-    return `交付物 ${item.fileName}`;
+    parts.push($r('app.string.model_speak_deliverable', item.fileName));
+    return parts;
   }
   if (item.kind === TrajectoryKind.REASONING) {
-    return '思考过程';
+    parts.push($r('app.string.model_speak_reasoning'));
+    return parts;
   }
   if (item.kind === TrajectoryKind.ERROR) {
-    return `错误：${item.body}`;
+    parts.push($r('app.string.model_speak_error', item.body));
+    return parts;
   }
-  return item.title.length > 0 ? item.title : '条目';
+  parts.push(item.title.length > 0 ? item.title : $r('app.string.model_speak_item'));
+  return parts;
 }
 
 /** 会话列表项的副信息行（D3 §3.1） */
-export function sessionSubtitle(workspace: string, updatedAt: number, nowMs: number): string {
+export function sessionSubtitle(workspace: string, updatedAt: number, nowMs: number): ResourceStr {
   const time: string = relativeTime(updatedAt, nowMs);
   if (workspace.length === 0) {
     return time;
   }
-  return time.length === 0 ? workspace : `${workspace} · ${time}`;
+  return time.length === 0 ? workspace : $r('app.string.model_session_subtitle', workspace, time);
 }

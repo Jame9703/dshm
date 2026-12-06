@@ -75,32 +75,32 @@ export function toolKindOf(toolName: string): ToolKind {
 }
 
 /** 类别的中文名（用于卡片徽标与无障碍文案） */
-export function toolKindLabel(kind: ToolKind): string {
+export function toolKindLabel(kind: ToolKind): ResourceStr {
   if (kind === ToolKind.TERMINAL) {
-    return '终端';
+    return $r('app.string.model_tool_kind_terminal');
   }
   if (kind === ToolKind.READ) {
-    return '读取';
+    return $r('app.string.model_tool_kind_read');
   }
   if (kind === ToolKind.WRITE) {
-    return '写入';
+    return $r('app.string.model_tool_kind_write');
   }
   if (kind === ToolKind.EDIT) {
-    return '编辑';
+    return $r('app.string.model_tool_kind_edit');
   }
   if (kind === ToolKind.SEARCH) {
-    return '搜索';
+    return $r('app.string.model_tool_kind_search');
   }
   if (kind === ToolKind.WEB) {
-    return '网络';
+    return $r('app.string.model_tool_kind_web');
   }
   if (kind === ToolKind.IMAGE) {
-    return '图像';
+    return $r('app.string.model_tool_kind_image');
   }
   if (kind === ToolKind.ASK) {
-    return '提问';
+    return $r('app.string.model_tool_kind_ask');
   }
-  return '工具';
+  return $r('app.string.model_tool_kind_generic');
 }
 
 /**
@@ -141,20 +141,28 @@ export function toolDefaultExpanded(state: ToolState): boolean {
  * 读屏用户看不到图标与颜色，所以**类别与状态都必须写进文字**——
  * 否则"一个扳手图标 + 绿色小字"对他们等于什么都没说。
  */
-export function toolA11y(kind: ToolKind, toolName: string, state: ToolState, stateLabel: string): string {
-  return `${toolKindLabel(kind)}工具 ${toolName}，状态 ${stateLabel}`;
+export function toolA11y(kind: ToolKind, toolName: string, state: ToolState, stateLabel: ResourceStr): ResourceStr[] {
+  const parts: ResourceStr[] = [];
+  parts.push(toolKindLabel(kind));
+  parts.push($r('app.string.model_tool_a11y_kind_suffix'));
+  parts.push(' ');
+  parts.push(toolName);
+  parts.push($r('app.string.model_tool_a11y_state_prefix'));
+  parts.push(stateLabel);
+  return parts;
 }
 
 /** 一次算好给视图用的呈现信息（避免视图里重复调用同一组纯函数） */
 export interface ToolPresentation {
   kind: ToolKind;
-  kindLabel: string;
+  kindLabel: ResourceStr;
   tone: string;
   defaultExpanded: boolean;
-  a11y: string;
+  /** 无障碍文案片段：视图按顺序解析并拼接（片段之间自带空格/标点） */
+  a11y: ResourceStr[];
 }
 
-export function presentTool(item: TrajectoryItem, stateLabel: string): ToolPresentation {
+export function presentTool(item: TrajectoryItem, stateLabel: ResourceStr): ToolPresentation {
   const kind: ToolKind = toolKindOf(item.toolName);
   return {
     kind: kind,

@@ -127,10 +127,10 @@ export function languageOf(name: string): string {
 }
 
 /** 文件大小与类型的可读摘要 */
-export function fileSummary(node: FileNode, formatBytes: (n: number) => string): string {
+export function fileSummary(node: FileNode, formatBytes: (n: number) => string): ResourceStr {
   if (node.kind === NodeKind.DIRECTORY) {
-    return node.loaded ? `${node.children.length} 项` : '目录';
+    return node.loaded ? $r('app.string.model_workspace_items', node.children.length) : $r('app.string.model_workspace_directory');
   }
   const size: string = formatBytes(node.size);
-  return size.length > 0 ? size : '文件';
+  return size.length > 0 ? size : $r('app.string.model_workspace_file');
 }

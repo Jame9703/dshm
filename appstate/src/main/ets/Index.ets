@@ -195,8 +195,8 @@ export { DiagMode, diagHintOf, diagModeOf, diagTitleOf, filterDiagEntries } from
 export { chatRowOfItemIndex, matchConversationIndices, matchCounterText, matchTrajectoryIndices, stepMatch } from './model/Search';
 
 // ── 详情栏分区（从真实轨迹派生，D3 §3.6） ──
-export { projectDetailSections } from './model/Detail';
-export type { DetailSection } from './model/Detail';
+export { DetailKind, projectDetailSections } from './model/Detail';
+export type { DetailLine, DetailSection } from './model/Detail';
 
 // ── 端侧核心的呈现契约（D6 §2/§6）：阶段、运行时事实、版本行、插件分类、动作可用性 ──
 export {
