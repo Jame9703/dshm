@@ -144,6 +144,8 @@ export struct DesktopReferenceMessage {
   @Prop bodySize: number = 14;
   @Prop bodyFamily: string = '';
   @Prop codeFamily: string = 'monospace';
+  /** 气泡宽度上限（数值，与纯文本气泡的 min(0.702W,82%) 同值）；0 表示回落到 82%（MessageItem.module.css:20）。 */
+  @Prop bubbleMaxWidth: number = 0;
   host?: DesktopHostActions;
   onSkillsNeeded: () => void = (): void => {};
   onFile: (path: string, name: string) => void = (_path: string, _name: string): void => {};
@@ -477,6 +479,10 @@ export struct DesktopReferenceMessage {
           }, (run: DesktopReferenceRun): string => this.runKey(run))
         }.key(this.nodeKey).fontSize(this.bodySize).fontFamily(this.bodyFamily)
         .fontColor($r('sys.color.font_primary')).copyOption(CopyOptions.LocalDevice)
+          // 气泡行高 22 与纯文本气泡一致（UserMessageBubble.module.css:7）。
+          .lineHeight(22)
+          // 长 chip / 长 URL 断行：UserMessageBubble.module.css:9-10 的 word-break: break-word。
+          .wordBreak(WordBreak.BREAK_WORD)
           .editMenuOptions(this.quoteSelection())
           .onMouse((event: MouseEvent): void => {
             if (event.button !== MouseButton.Right) { return; }
@@ -510,13 +516,15 @@ export struct DesktopReferenceMessage {
             popupColor: desktopMenuOptions(Placement.TopLeft).systemMaterial === undefined ?
               $r('app.color.workspace_panel') : undefined,
             onStateChange: (event): void => { if (!event.isVisible) { this.quoteOpen = false; } } })
-      }.padding({ left: 14, right: 14, top: 10, bottom: 10 }).borderRadius(16)
-        .backgroundColor($r('app.color.workspace_panel'))
+      }.padding({ left: 16, right: 16, top: 10, bottom: 10 }).borderRadius(20)
+        // 整条气泡与纯文本气泡同规格：内距 10/16、圆角 20、底色 --dsw-specific-bubble
+        // （UserMessageBubble.module.css:3-5 对含 @/chip/quote 的引用气泡同样生效）。
+        .backgroundColor($r('app.color.user_bubble_fill'))
       if (this.referenceLabels.length > 0) {
         Text($r('app.string.desktop_reference_sessions', this.referenceLabels.join(', '))).fontSize(12).fontColor($r('sys.color.font_secondary'))
           .padding({ left: 4, right: 4 })
       }
-    }.constraintSize({ maxWidth: '82%' }).alignItems(HorizontalAlign.End)
+    }.constraintSize({ maxWidth: this.bubbleMaxWidth > 0 ? this.bubbleMaxWidth : '82%' }).alignItems(HorizontalAlign.End)
   }
 
   build() {

@@ -312,7 +312,8 @@ export struct DesktopAttachmentThumbnail {
     } else if (this.attachment?.draftImageSource || this.picture !== undefined) {
       Image(this.attachment?.draftImageSource ?? this.picture).key(this.nodeKey + '-image').width('100%').height('100%')
         .objectFit(this.compactPreview || this.messageGallery !== 'none' ? ImageFit.Cover : ImageFit.Contain)
-        .borderRadius(this.messageGallery === 'none' ? 0 : 12)
+        // 消息内图片帧圆角 20：single/tile 都是 radius-xl（MessageImage.module.css:27,82）；正文内联图仍是 12。
+        .borderRadius(this.messageGallery === 'none' ? 0 : 20)
         .draggable(!this.compactPreview && this.picture !== undefined && this.attachment?.reference !== undefined)
         .onDragStart((event: DragEvent): void => { this.dragImage(event); }).accessibilityLevel('no')
     }
@@ -336,7 +337,8 @@ export struct DesktopAttachmentThumbnail {
             .textAlign(TextAlign.Center).padding(2)
         }
       }.key(this.nodeKey).width(this.extent(true)).height(this.extent(false)).padding(0)
-        .borderRadius(this.messageGallery === 'none' ? 8 : 12)
+        // 外框与内图同心：消息内图片帧 20（MessageImage.module.css:27,82），非消息场景仍是 8。
+        .borderRadius(this.messageGallery === 'none' ? 8 : 20)
         .border({ width: this.messageGallery === 'none' ? 0 : 0.5, color: $r('app.color.workspace_border') })
         .backgroundColor($r('app.color.workspace_panel')).clip(true).focusOnTouch(false)
         .accessibilityText(this.thumbnailAccessibilityLabel())

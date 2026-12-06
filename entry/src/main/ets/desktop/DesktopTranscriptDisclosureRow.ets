@@ -55,7 +55,9 @@ export struct DesktopTranscriptDisclosureRow {
         Row() { this.Status() }.key(`desktopTranscriptDisclosure-${this.disclosure?.turn ?? 0}`).width('100%')
           .height(this.fontSize + 19).padding({ bottom: 8 })
       }
-      Divider().width('100%').strokeWidth(0.5).color($r('sys.color.comp_divider'))
+      // 发丝线 .5px + border-l2（10% 黑）：TurnProcessNodeView.module.css:47 的 border-l2 对应
+      // app.color.workspace_border（#1A191C20）；系统 comp_divider 是 20% 黑，会偏深一档。
+      Divider().width('100%').strokeWidth(0.5).color($r('app.color.workspace_border'))
     }.width('100%').constraintSize({ maxWidth: this.contentMaxWidth }).alignItems(HorizontalAlign.Start)
   }
 }

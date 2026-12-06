@@ -696,13 +696,13 @@ export struct MarkdownRenderer {
   }
 
   @Builder
-  blockView(b: MdBlock, index: string, inQuote: boolean) {
+  blockView(b: MdBlock, index: string, inQuote: boolean, inlineMarker: boolean = false) {
     if (b.kind === MdBlockKind.HEADING) {
       this.inlineOrMedia(b, this.headingWeight(b.level), index)
     } else if (b.kind === MdBlockKind.CODE) {
       this.codeBlock(b, index)
     } else if (b.kind === MdBlockKind.LIST_ITEM) {
-      this.listRow(b, index, inQuote)
+      this.listRow(b, index, inQuote, inlineMarker)
     } else if (b.kind === MdBlockKind.QUOTE) {
       this.quoteBlock(b, index)
     } else if (b.kind === MdBlockKind.TABLE && b.table !== undefined) {
@@ -721,7 +721,8 @@ export struct MarkdownRenderer {
 
   @Builder
   private footnoteSection(notes: MdBlock[], index: string) {
-    Column({ space: Sp.S }) {
+    // 脚注项之间 6px：ol{margin:16px 0} + li{margin-top:6px}（MarkdownText.module.css:113,118）。
+    Column({ space: 6 }) {
       ForEach(notes, (note: MdBlock, row: number): void => {
         this.footnoteItem(note, this.blockPath(index, row), this.typography?.textSize ?? Fs.BODY)
       }, (note: MdBlock, row: number): string => this.blockKey(note, row))
@@ -731,11 +732,12 @@ export struct MarkdownRenderer {
 
   @Builder
   private footnoteItem(note: MdBlock, index: string, size: number) {
-    Row({ space: Sp.S }) {
-      Text(note.marker).fontSize(size).fontColor(this.bodyColor())
+    // marker 槽 18、正文随即从 18 起（MarkdownText.module.css:113-115 ul,ol{padding-left:18px}）。
+    Row({ space: 0 }) {
+      Text(note.marker).fontSize(size).fontColor(SemanticColor.TEXT_SECONDARY)
         .lineHeight(this.typography === undefined ? size * Lh.BODY : size + 10)
         .fontFamily(this.typography?.textFamily ?? '').textAlign(TextAlign.End)
-        .width(Sp.XL).copyOption(CopyOptions.None)
+        .width(LIST_MARKER_SLOT).copyOption(CopyOptions.None)
       Column({ space: Sp.S }) {
         this.contentBlocks(note.children ?? [], index, false)
       }.layoutWeight(1).alignItems(HorizontalAlign.Start)
@@ -1904,6 +1906,8 @@ export struct MarkdownRenderer {
     .lineHeight(lineHeight > 0 ? lineHeight : this.inlineLineHeight(size))
     .width('100%')
     .textAlign(alignment)
+    // 长 URL 撑出列：对齐 MarkdownText.module.css:7 的 overflow-wrap:anywhere。
+    .wordBreak(WordBreak.BREAK_WORD)
     .copyOption(CopyOptions.LocalDevice)
     .editMenuOptions(this.richInlineMenu(spans, index))
     .onTextSelectionChange((start: number, end: number): void => this.rememberMentionSelection(index, spans, start, end))
@@ -2732,6 +2736,8 @@ export struct MarkdownRenderer {
     }.fontSize(this.typography?.codeSize ?? Fs.SECONDARY)
       .fontFamily(this.typography?.codeFamily ?? this.codeFamily)
       .fontColor(this.bodyColor()).width(wrapped ? '100%' : undefined)
+      // wrap 态断词，超长 token 不再横溢（CodeBlock.module.css:83-84 pre-wrap + break-all）；展开态仍横向滚动。
+      .wordBreak(wrapped ? WordBreak.BREAK_ALL : WordBreak.NORMAL)
       // 正文内距：上/下 16（CodeBlock.module.css:80 pre padding:16px）、左右 22（CodeCard.module.css:81-85 body 6px 22px 20px）。
       .padding({ top: CODE_BODY_PAD_Y, bottom: CODE_BODY_PAD_Y, left: CODE_BODY_PAD_X, right: CODE_BODY_PAD_X })
       .textAlign(TextAlign.Start).copyOption(CopyOptions.LocalDevice)
@@ -2746,7 +2752,9 @@ export struct MarkdownRenderer {
   private listItemBlocks(blocks: MdBlock[], containerPath: string, inQuote: boolean) {
     ForEach(blocks, (child: MdBlock, row: number): void => {
       Column() {
-        this.blockView(child, this.blockPath(containerPath, row), inQuote)
+        // 父块是列表项、子块是有序列表：marker 内嵌（MarkdownText.module.css:131-138）。
+        this.blockView(child, this.blockPath(containerPath, row), inQuote,
+          child.kind === MdBlockKind.LIST_ITEM && child.ordered)
       }.width('100%').alignItems(HorizontalAlign.Start)
         .margin({ top: this.listItemGap(blocks, row) })
     }, (child: MdBlock, row: number): string => this.blockKey(child, row))
@@ -2764,21 +2772,33 @@ export struct MarkdownRenderer {
     return this.compact ? COMPACT_BLOCK_GAP : Sp.S;
   }
 
-  /** 列表项：标记 + 内容（标记固定宽度，多行内容左对齐成一列） */
+  /** 列表项：标记 + 内容（标记固定宽度，多行内容左对齐成一列）；嵌套 ordered 列表的 marker 内嵌。 */
   @Builder
-  listRow(b: MdBlock, index: string, inQuote: boolean) {
+  listRow(b: MdBlock, index: string, inQuote: boolean, inlineMarker: boolean = false) {
     // 正文起点 18px：marker 槽 18 + 零间距（MarkdownText.module.css:112-115 ul,ol{padding-left:18px}）。
     Row() {
-      Text(b.marker)
-        .fontSize(this.compact ? this.compactTextSize() : this.typography?.textSize ?? Fs.BODY)
-        .fontFamily(this.typography?.textFamily ?? '')
-        // marker 色 label-secondary（MarkdownText.module.css:125-128 li::marker{color:label-secondary}）；compact 继承（:380-383）。
-        .fontColor(this.compact ? this.bodyColor() : SemanticColor.TEXT_SECONDARY)
-        // marker 行高 24px 与正文对齐（MarkdownText.module.css:126 li::marker{line-height:24px}）。
-        .lineHeight(this.inlineLineHeight(this.compact ? this.compactTextSize() : this.typography?.textSize ?? Fs.BODY))
-        .textAlign(TextAlign.End)
-        .width(LIST_MARKER_SLOT)
-        .copyOption(CopyOptions.None)
+      if (inlineMarker) {
+        // 嵌套 ol：marker 内嵌（list-style-position:inside、padding-left:0，MarkdownText.module.css:131-138），
+        // 序号取自然宽并左对齐，续行不再多占 18 的槽位。
+        Text(b.marker)
+          .fontSize(this.compact ? this.compactTextSize() : this.typography?.textSize ?? Fs.BODY)
+          .fontFamily(this.typography?.textFamily ?? '')
+          .fontColor(this.compact ? this.bodyColor() : SemanticColor.TEXT_SECONDARY)
+          .lineHeight(this.inlineLineHeight(this.compact ? this.compactTextSize() : this.typography?.textSize ?? Fs.BODY))
+          .textAlign(TextAlign.Start)
+          .copyOption(CopyOptions.None)
+      } else {
+        Text(b.marker)
+          .fontSize(this.compact ? this.compactTextSize() : this.typography?.textSize ?? Fs.BODY)
+          .fontFamily(this.typography?.textFamily ?? '')
+          // marker 色 label-secondary（MarkdownText.module.css:125-128 li::marker{color:label-secondary}）；compact 继承（:380-383）。
+          .fontColor(this.compact ? this.bodyColor() : SemanticColor.TEXT_SECONDARY)
+          // marker 行高 24px 与正文对齐（MarkdownText.module.css:126 li::marker{line-height:24px}）。
+          .lineHeight(this.inlineLineHeight(this.compact ? this.compactTextSize() : this.typography?.textSize ?? Fs.BODY))
+          .textAlign(TextAlign.End)
+          .width(LIST_MARKER_SLOT)
+          .copyOption(CopyOptions.None)
+      }
       Column() {
         if (b.children !== undefined) { this.listItemBlocks(b.children, index, inQuote) }
         else { this.inlineOrMedia(b, FontWeight.Normal, index) }

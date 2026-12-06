@@ -1362,6 +1362,27 @@ export struct DesktopConversationPane {
     return item.message?.speaker === Speaker.ASSISTANT && (item.message?.body.trim().length ?? 0) > 0;
   }
 
+  /**
+   * WebUI 的 turn-tail 是独立 kind：只吃 12 上距、不吃 12 下距（ChatView.module.css:82-98）。
+   * 原生把 tail 归进 response，所以 tail 行的下距要单独退回 flow 的默认 4。
+   */
+  private isTranscriptTailRow(cell: DesktopTranscriptListItem): boolean {
+    return cell.row.item?.replyTail !== undefined;
+  }
+
+  /** 进程头行上距 16：flow space 4 + 12（ChatView.module.css:140-143 自身 16）。 */
+  private transcriptRowTopMargin(cell: DesktopTranscriptListItem): number {
+    if (cell.row.process !== undefined) { return 12; }
+    return this.isTranscriptResponseRow(cell) ? 8 : 0;
+  }
+
+  /** 进程头行下距 16 由「自身 4 + 紧随响应行的 8」凑成（ChatView.module.css:140-143 后继 16）。 */
+  private transcriptRowBottomMargin(cell: DesktopTranscriptListItem): number {
+    if (cell.row.process !== undefined) { return 4; }
+    if (this.isTranscriptTailRow(cell)) { return 0; }
+    return this.isTranscriptResponseRow(cell) ? 8 : 0;
+  }
+
   private onTranscriptRestoreRatioChanged(): void {
     if (this.transcriptRestoreRatio < 0) { return; }
     setTimeout((): void => { this.restoreTranscriptRatio(8); }, 60);
@@ -3551,12 +3572,14 @@ export struct DesktopConversationPane {
       // WebUI 的 MessageItem.module.css：.inheritedHistoryRow 是 gap 12、padding 2 0 20 的
       // 分隔行；.inheritedHistoryLabel 为 13/24 tertiary，图标 14。底部 20 让分隔行不贴住下一条消息。
       Row({ space: 12 }) {
-        Divider().layoutWeight(1).color($r('app.color.workspace_border'))
+        // 发丝线 .5px（MessageItem.module.css:44 border-top 0.5px）；ArkUI 的 Divider 默认 1vp，须显式给值。
+        Divider().layoutWeight(1).strokeWidth(0.5).color($r('app.color.workspace_border'))
         Image($r('app.media.dsh_session_branch_outline')).width(14).height(14)
           .supportSvg2(true).draggable(false).accessibilityLevel('no')
         Text(this.conversationCopy.inheritedHistory).key('desktopInheritedHistory')
           .fontSize(13).lineHeight(24).fontColor($r('sys.color.font_tertiary'))
-        Divider().layoutWeight(1).color($r('app.color.workspace_border'))
+        // 发丝线 .5px（MessageItem.module.css:44 border-top 0.5px）；ArkUI 的 Divider 默认 1vp，须显式给值。
+        Divider().layoutWeight(1).strokeWidth(0.5).color($r('app.color.workspace_border'))
       }.width('100%').padding({ top: 2, bottom: 20 })
         .constraintSize({ maxWidth: this.transcriptContentWidth() })
     } else if (item.message !== undefined) {
@@ -3863,9 +3886,10 @@ export struct DesktopConversationPane {
                     DesktopMessageFileCard({ filename: row.name, bytes: row.bytes,
                       nodeKey: 'desktopMessageFile-' + item.id + '-' + index })
                   }
-                }.margin({ left: 6, top: 4 })
+                // 网格间距：图片 10（MessageImage.module.css:4 .grid gap 10）、文件卡 8（attachmentRow gap 8）。
+                }.margin({ left: row.image ? 10 : 8, top: row.image ? 10 : 8 })
               }, (row: DesktopMediaAttachment, index: number): string => row.id + ':' + index)
-            }.width('100%').constraintSize({ maxWidth: '82%' })
+            }.width('100%').constraintSize({ maxWidth: this.userBubbleMaxWidth() })
           }
           if (item.body.includes('@') || referenceLabels.length > 0 || desktopSecretRanges(item.body).length > 0 ||
             desktopMessageQuotes(item.body).length > 0 ||
@@ -3875,6 +3899,8 @@ export struct DesktopConversationPane {
               onSkillsNeeded: (): void => { this.requestSkillCatalog(); },
               bodySize: this.typography.textSize, bodyFamily: this.typography.textFamily,
               codeFamily: this.typography.codeFamily,
+              // 引用气泡与纯文本气泡同宽：min(0.702W, 82%)（MessageItem.module.css:20 的 userStack）。
+              bubbleMaxWidth: this.userBubbleMaxWidth(),
               sessionId: this.sessionId, host: pendingInbox ? undefined : this.host,
               nodeKey: (item.body.includes('@') || referenceLabels.length > 0 ?
                 'desktopInlineReferences-' : 'desktopUserMessage-') + item.id,
@@ -3969,6 +3995,8 @@ export struct DesktopConversationPane {
     Text(item.body, { controller: controller }).key('desktopUserMessage-' + item.id)
       .fontSize(this.typography.textSize).fontFamily(this.typography.textFamily)
       .fontColor($r('sys.color.font_primary')).copyOption(CopyOptions.LocalDevice)
+      // 长 URL / 长串断行：对齐 UserMessageBubble.module.css:9-10 的 word-break: break-word。
+      .wordBreak(WordBreak.BREAK_WORD)
       .editMenuOptions(desktopTranscriptQuoteMenu((): string => item.body,
         (): boolean => this.canInsertTranscriptQuote(owner),
         (excerpt: string): boolean => this.insertTranscriptQuote(owner, excerpt),
@@ -4627,11 +4655,11 @@ export struct DesktopConversationPane {
                 .key((this.embedded ? 'desktopEmbeddedConversationBody-' : 'desktopConversationWidthBody-') + cell.key)
                 .justifyContent(FlexAlign.Center)
             }
-            // WebUI 只有响应节点带 12px 节距：列表 space 4 之上给响应行上下各补 8 即可对齐，
-            // 过程行不再叠加任何额外 margin（ChatView.module.css:82-98）。
+            // WebUI 只有响应节点带 12px 节距：列表 space 4 之上给响应行上下各补 8 即可对齐；
+            // 进程头行自身 16（：140-143），tail 行不吃下距（ChatView.module.css:82-98）。
             .margin({
-              top: this.isTranscriptResponseRow(cell) ? 8 : 0,
-              bottom: this.isTranscriptResponseRow(cell) ? 8 : 0
+              top: this.transcriptRowTopMargin(cell),
+              bottom: this.transcriptRowBottomMargin(cell)
             })
           }, (cell: DesktopTranscriptListItem): string => cell.key)
           this.SubmissionRows('transcript')
@@ -4693,6 +4721,8 @@ export struct DesktopConversationPane {
                   textFamily: this.typography.textFamily })
               }.width('100%').constraintSize({ maxWidth: this.transcriptContentWidth() }).justifyContent(FlexAlign.Center)
             }
+            // 运行状态行上距 12：flow space 4 + 8（ChatView.module.css:218-223；内部再留 4 达内容顶距 16）。
+            .margin({ top: 8 })
           }
           this.SubmissionRows('steering')
         }
