@@ -856,7 +856,7 @@ export struct DesktopTimelinePane {
           Image($r('app.media.dsh_browser_chevron_right_outline')).width(12).height(12).supportSvg2(true)
             .rotate({ angle: this.isFolded(task.id) ? 0 : 90 }).accessibilityLevel('no')
         }.width(24).height(30).padding(0).key('desktopTimelineFold-' + task.id)
-          .accessibilityText(task.title).onClick((): void => { this.fold(task.id); })
+          .accessibilityText($r('app.string.desktop_a11y_timeline_fold', task.title)).onClick((): void => { this.fold(task.id); })
       } else {
         Circle({ width: 6, height: 6 }).fill(task.status === 'done' ? $r('sys.color.brand') : $r('sys.color.font_secondary'))
           .margin({ left: 9, right: 9 }).accessibilityLevel('no')

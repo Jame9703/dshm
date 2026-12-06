@@ -1978,6 +1978,13 @@
     { "name": "desktop_command_file_title", "value": "File" },
     { "name": "desktop_command_file_detail", "value": "Add an attachment" },
     { "name": "desktop_command_model_title", "value": "Model" },
-    { "name": "desktop_command_model_detail", "value": "Switch the session model" }
+    { "name": "desktop_command_model_detail", "value": "Switch the session model" },
+    { "name": "desktop_a11y_dock_enter_fullscreen", "value": "Full screen" },
+    { "name": "desktop_a11y_dock_exit_fullscreen", "value": "Exit full screen" },
+    { "name": "desktop_a11y_timeline_fold", "value": "Expand or collapse task %s" },
+    { "name": "desktop_a11y_cordis_definition_toggle", "value": "Expand or collapse card details" },
+    { "name": "desktop_a11y_agent_preset_picker", "value": "Choose agent preset" },
+    { "name": "desktop_a11y_open_in_more", "value": "More ways to open" },
+    { "name": "desktop_a11y_open_external", "value": "Open in a new window" }
   ]
 }

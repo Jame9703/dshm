@@ -197,6 +197,7 @@ export struct DesktopCordisCardView {
       }.width('100%')
     }.key('desktopCordisDefinitionToggle-' + this.card?.id).width('100%').height(33)
       .padding({ left: 6, right: 6 }).borderRadius(7).accessibilitySelected(this.expanded)
+      .accessibilityText($r('app.string.desktop_a11y_cordis_definition_toggle'))
       .onClick((): void => { if (this.expandable()) { this.expanded = !this.expanded; } })
     if (this.expanded) {
       Column({ space: 6 }) {

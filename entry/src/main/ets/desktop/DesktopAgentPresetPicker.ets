@@ -188,6 +188,7 @@ export struct DesktopAgentPresetPicker {
             }
           }.key('desktopAgentPresetPicker').height(30).padding({ left: 6, right: 6 }).borderRadius(7).focusOnTouch(false)
           .accessibilityGroup(true).accessibilitySelected(this.open)
+          .accessibilityText($r('app.string.desktop_a11y_agent_preset_picker'))
           .enabled(!this.busy && this.available().length > 0).onClick((): void => {
             this.open = !this.open;
             if (this.open) { this.load(); }

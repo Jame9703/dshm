@@ -204,7 +204,7 @@ export struct DesktopTrajectoryInspector {
     Row() {
       Blank()
       Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-        Image($r('app.media.dsh_session_copy')).width(14).height(14).supportSvg2(true)
+        Image($r('app.media.dsh_session_copy')).width(14).height(14).supportSvg2(true).accessibilityLevel('no')
       }.width(30).height(28).padding(0).accessibilityText($r('app.string.desktop_trace_copy')).onClick(copy)
     }.width('100%')
   }
@@ -376,7 +376,7 @@ export struct DesktopTrajectoryInspector {
             .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         }
         Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-          Image($r('app.media.dsh_dock_close')).width(14).height(14).supportSvg2(true)
+          Image($r('app.media.dsh_dock_close')).width(14).height(14).supportSvg2(true).accessibilityLevel('no')
         }.key('desktopTraceInspectorClose').width(32).height(32).padding(0)
           .accessibilityText($r('app.string.desktop_trace_close_details')).onClick(this.onClose)
       }.width('100%').height(38)

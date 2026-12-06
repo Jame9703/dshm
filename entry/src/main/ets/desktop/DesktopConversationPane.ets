@@ -4319,6 +4319,7 @@ export struct DesktopConversationPane {
           }
           Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
             SymbolGlyph($r('sys.symbol.folder')).fontSize(18).fontColor([$r('sys.color.font_primary')])
+              .accessibilityLevel('no')
           }
             .key('desktopWorkspaceFiles').width(28).height(28).padding(0).focusOnTouch(false)
             .accessibilityText(this.conversationCopy.workspaceFiles).accessibilitySelected(this.filesOpen).onClick(this.onFiles)

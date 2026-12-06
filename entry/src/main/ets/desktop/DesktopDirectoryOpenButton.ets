@@ -58,6 +58,15 @@ export struct DesktopDirectoryOpenButton {
     return this.scope + '\u0000' + (target === undefined ? '' : target.origin + '\u0000' + target.path);
   }
 
+  private resourceText(label: Resource): string {
+    return this.getUIContext().getHostContext()?.resourceManager.getStringSync(label) ?? '';
+  }
+
+  private moreLabel(): string {
+    return this.target === undefined ? this.resourceText($r('app.string.desktop_a11y_open_in_more')) :
+      desktopOpenInAppMoreLabel(this.target.locale);
+  }
+
   /** Every delayed callback and focus retry carries the key and generation it was scheduled for. */
   private isCurrent(key: string, generation: number): boolean {
     return !this.disposed && this.generation === generation && this.targetKey() === key;
@@ -511,7 +520,7 @@ export struct DesktopDirectoryOpenButton {
           .width(24).height(this.prominent ? 36 : 24).padding(0).borderRadius(4).backgroundColor(Color.Transparent)
           .border({ width: { left: 0.5 }, color: $r('app.color.workspace_border') })
           .focusOnTouch(false).enabled(!this.isDisabled())
-          .accessibilityText(this.target === undefined ? '' : desktopOpenInAppMoreLabel(this.target.locale))
+          .accessibilityText(this.moreLabel())
           .onClick((): void => {
             const key = this.targetKey();
             const generation = this.generation;

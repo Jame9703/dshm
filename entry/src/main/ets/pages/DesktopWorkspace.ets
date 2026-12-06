@@ -6607,6 +6607,11 @@ struct DesktopWorkspace {
     return this.rightDock.expanded && (this.rightDock.fullscreen || this.dockAutoFullscreen());
   }
 
+  private dockFullscreenLabel(active: boolean): Resource {
+    return active ? $r('app.string.desktop_a11y_dock_exit_fullscreen') :
+      $r('app.string.desktop_a11y_dock_enter_fullscreen');
+  }
+
   private dockAutoFullscreen(): boolean {
     // WebUI 在可用宽度不足 RIGHTBAR_MIN 时干脆不给右侧栏留轨道；原生没有「不占轨道」这一档，
     // 改成整坞全屏，至少内容还能用。
@@ -8196,7 +8201,7 @@ struct DesktopWorkspace {
   @Builder
   private IconButton(icon: Resource, label: ResourceStr, action: () => void) {
     Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-      SymbolGlyph(icon).fontSize(16).fontColor([$r('sys.color.font_secondary')])
+      SymbolGlyph(icon).fontSize(16).fontColor([$r('sys.color.font_secondary')]).accessibilityLevel('no')
     }
     .width(28).height(28).borderRadius(8).backgroundColor(Color.Transparent)
     .focusOnTouch(false).accessibilityText(this.accessibilityLabel(label)).onClick(action)
@@ -9234,6 +9239,7 @@ struct DesktopWorkspace {
           }
           Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
             Image($r('app.media.sidebar_toggle')).width(16).height(16).fillColor($r('sys.color.font_secondary'))
+              .accessibilityLevel('no')
           }
           .width(28).height(28).borderRadius(8).backgroundColor(Color.Transparent).focusOnTouch(false)
           .accessibilityText(this.sidebarCollapsed ? $r('app.string.desktop_experiment_expand_sidebar') :
@@ -10609,7 +10615,7 @@ struct DesktopWorkspace {
             Image(this.dockFullscreen() ? $r('app.media.dsh_right_restore') : $r('app.media.dsh_right_fullscreen'))
               .width(16).height(16).fillColor($r('sys.color.font_primary')).accessibilityLevel('no')
           }.key('desktopDockFullscreen').width(28).height(30).padding(0)
-            .accessibilityText(this.dockFullscreen() ? '退出全屏' : '全屏').enabled(!this.dockAutoFullscreen())
+            .accessibilityText(this.dockFullscreenLabel(this.dockFullscreen())).enabled(!this.dockAutoFullscreen())
             .onClick((): void => this.toggleDockFullscreen())
           Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
             Image($r('app.media.sidebar_toggle')).width(16).height(16).rotate({ angle: 180 })

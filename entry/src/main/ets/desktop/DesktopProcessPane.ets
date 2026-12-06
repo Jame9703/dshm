@@ -283,7 +283,7 @@ export struct DesktopProcessPane {
       Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
         Image($r('app.media.dsh_browser_right_up_outline')).width(14).height(14).supportSvg2(true).accessibilityLevel('no')
       }.key('desktopTimelineReceiptTree-' + callId).width(32).height(32).padding(0).borderRadius(8)
-      .accessibilityText($r('app.string.desktop_timeline_task_tree'))
+      .accessibilityText($r('app.string.desktop_a11y_open_external'))
       .onClick((): void => { this.onTimelineReceipt(receipt.tree, ''); })
     }.width('100%')
   }
