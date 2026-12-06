@@ -8915,6 +8915,10 @@
     {
       "name": "desktop_settings_other_overrides",
       "value": "其他已修改项"
+    },
+    {
+      "name": "desktop_schedule_session_tasks",
+      "value": "%1$d 个自动化任务"
     }
   ]
 }

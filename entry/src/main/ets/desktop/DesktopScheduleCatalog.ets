@@ -104,3 +104,68 @@ export function desktopScheduleRows(tasks: Object[], filter: string): Object[] {
         (Number.isFinite(later) ? later : Number.MAX_SAFE_INTEGER);
     });
 }
+
+/**
+ * 自动化任务目录的「归属会话」：`target.kind === 'new'`（每次新开会话、无固定归属）
+ * 一律返回空串，与 WebUI `selectSessionScheduleFacts`（session-schedule-state.ts:37-45）一致。
+ */
+export function desktopScheduleTargetSession(row: Object): string {
+  const target = getRecord(row, 'target');
+  if (getString(target, 'kind') === 'new') { return ''; }
+  return getString(target, 'sessionId') ?? '';
+}
+
+function desktopScheduleActiveRows(tasks: Object[]): Object[] {
+  const rows: Object[] = tasks.filter((row: Object): boolean => getString(row, 'status') === 'active');
+  rows.sort((left: Object, right: Object): number => {
+    const earlier = Date.parse(desktopScheduleNextTime(left));
+    const later = Date.parse(desktopScheduleNextTime(right));
+    return (Number.isFinite(earlier) ? earlier : Number.MAX_SAFE_INTEGER) -
+      (Number.isFinite(later) ? later : Number.MAX_SAFE_INTEGER);
+  });
+  return rows;
+}
+
+/** 目录里所有 active 任务的 id，按「下次运行」升序（WebUI 任务列表同序）。 */
+export function desktopScheduleOrderedIds(tasks: Object[]): string[] {
+  const ids: string[] = [];
+  desktopScheduleActiveRows(tasks).forEach((row: Object): void => {
+    const id = getString(row, 'id') ?? '';
+    if (id.length > 0 && ids.indexOf(id) < 0) { ids.push(id); }
+  });
+  return ids;
+}
+
+/** 某个会话名下的 active 任务 id（下一次运行最早的排最前）。 */
+export function desktopScheduleSessionTaskIds(tasks: Object[], sessionId: string): string[] {
+  if (sessionId.length === 0) { return []; }
+  const ids: string[] = [];
+  desktopScheduleActiveRows(tasks).forEach((row: Object): void => {
+    if (desktopScheduleTargetSession(row) !== sessionId) { return; }
+    const id = getString(row, 'id') ?? '';
+    if (id.length > 0 && ids.indexOf(id) < 0) { ids.push(id); }
+  });
+  return ids;
+}
+
+/** 「会话 id → 名下 active 任务条数」，供侧栏行描述投影。 */
+export function desktopScheduleSessionTaskCounts(tasks: Object[]): Map<string, number> {
+  const counts: Map<string, number> = new Map<string, number>();
+  desktopScheduleActiveRows(tasks).forEach((row: Object): void => {
+    const session = desktopScheduleTargetSession(row);
+    if (session.length === 0) { return; }
+    counts.set(session, (counts.get(session) ?? 0) + 1);
+  });
+  return counts;
+}
+
+/** 两份条数表是否等值（等值时不重建、不触发刷新）。 */
+export function desktopScheduleTaskCountsEqual(left: Map<string, number>, right: Map<string, number>): boolean {
+  if (left.size !== right.size) { return false; }
+  let equal = true;
+  left.forEach((count: number, session: string): void => {
+    if (right.get(session) !== count) { equal = false; }
+  });
+  return equal;
+}
+

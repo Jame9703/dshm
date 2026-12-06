@@ -8915,6 +8915,10 @@
     {
       "name": "desktop_settings_other_overrides",
       "value": "Other overridden settings"
+    },
+    {
+      "name": "desktop_schedule_session_tasks",
+      "value": "%1$d automation tasks"
     }
   ]
 }

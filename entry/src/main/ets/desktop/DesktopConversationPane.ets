@@ -141,6 +141,8 @@ import type { DesktopSessionPanelLayout } from './DesktopSessionPanelLayout';
 import { desktopSessionDirectory } from './DesktopSessionDirectory';
 import type { DesktopSessionDirectory } from './DesktopSessionDirectory';
 import { DesktopSessionEnvironmentPanel } from './DesktopSessionEnvironmentPanel';
+import { DesktopScheduleCatalog, desktopScheduleNextTime, desktopScheduleSessionTaskIds } from './DesktopScheduleCatalog';
+import type { DesktopScheduleCatalogSnapshot } from './DesktopScheduleCatalog';
 
 // WebUI 的 .scroll 左右内边距 = composer 侧边留白 16px + 16px = 32px（ChatView.module.css:32）。
 const TRANSCRIPT_SIDE_INSET: number = 32;
@@ -286,6 +288,10 @@ export struct DesktopConversationPane {
   onTerminal: () => void = () => {};
   onFiles: () => void = () => {};
   onRightDock: () => void = () => {};
+  /** 自动化任务目录（与排程面板共用同一份 `DesktopWorkspaceData.scheduleCatalog`）。 */
+  scheduleCatalog?: DesktopScheduleCatalog;
+  /** 点击会话头 chip：焦点任务 id（下一次运行最早的那条）。 */
+  onScheduleTask: (taskId: string) => void = (_taskId: string): void => {};
   onSessionPanelBackChanged?: (dismiss: (() => void) | undefined) => void;
   onPermission: (preset: string) => void = () => {};
   onDecision: (id: string, allow: boolean) => void = (_id: string, _allow: boolean): void => {};
@@ -490,6 +496,11 @@ export struct DesktopConversationPane {
   private teamDialogVersion: number = 0;
   private teamActionVersion: number = 0;
   private paneWidth: number = 472;
+  /** 本会话名下的 active 自动化任务 id（按下次运行升序）。 */
+  @State private scheduleTaskIds: string[] = [];
+  private scheduleCatalogTasks: Object[] = [];
+  private scheduleCatalogOwner?: DesktopScheduleCatalog;
+  private stopScheduleWatch?: () => void;
 
   private canRemoveTimelineDraft(): boolean {
     const snapshot = this.snapshot;
@@ -542,6 +553,8 @@ export struct DesktopConversationPane {
       }
       this.updateConversationWidth();
     }
+    // 目录 watch 会立即回调一次当前快照，并顺带触发一次刷新（首个订阅者）。
+    this.bindScheduleCatalog();
     observeDesktopHoverPointer(this.onHoverPointer);
     this.syncSessionMenuLocale();
     this.onSnapshotChanged();
@@ -550,6 +563,10 @@ export struct DesktopConversationPane {
   }
 
   aboutToDisappear(): void {
+    this.stopScheduleWatch?.();
+    this.stopScheduleWatch = undefined;
+    this.scheduleCatalogOwner = undefined;
+    this.scheduleCatalogTasks = [];
     releaseDesktopHoverPointer(this.onHoverPointer);
     this.stopSequence.reset();
     this.closeSessionTitleContext();
@@ -580,6 +597,8 @@ export struct DesktopConversationPane {
   }
 
   private onSnapshotChanged(): void {
+    // 父级换宿/重建后目录实例可能变化（非 @Prop 的普通成员）：跟着重订。
+    if (this.scheduleCatalog !== this.scheduleCatalogOwner) { this.bindScheduleCatalog(); }
     const id = this.snapshot?.sessionId ?? '';
     const sameSession = id === this.sessionId;
 
@@ -613,6 +632,7 @@ export struct DesktopConversationPane {
       this.teamSaving = false;
       this.teamProblem = '';
       this.sessionId = id;
+      this.applyScheduleSessionTasks();
       this.outlineJumpGeneration++;
       this.outlineBusyTurn = -1;
       this.outlineFirstVisible = 0;
@@ -4524,6 +4544,63 @@ export struct DesktopConversationPane {
     .onDrop((event: DragEvent): void => { this.dropAttachments(event); })
   }
 
+  /** 订阅（或换订）自动化任务目录；watch 会立即回调一次当前快照。 */
+  private bindScheduleCatalog(): void {
+    const catalog = this.scheduleCatalog;
+    this.stopScheduleWatch?.();
+    this.stopScheduleWatch = undefined;
+    this.scheduleCatalogOwner = catalog;
+    this.scheduleCatalogTasks = [];
+    if (catalog === undefined) {
+      this.applyScheduleSessionTasks();
+      return;
+    }
+    this.stopScheduleWatch = catalog.watch((snapshot: DesktopScheduleCatalogSnapshot): void => {
+      this.scheduleCatalogTasks = snapshot.tasks;
+      this.applyScheduleSessionTasks();
+    });
+  }
+
+  /** 重算本会话的 active 任务 id；结果逐项相同就不重建数组（避免无谓刷新）。 */
+  private applyScheduleSessionTasks(): void {
+    const ids = desktopScheduleSessionTaskIds(this.scheduleCatalogTasks, this.sessionId);
+    let same = ids.length === this.scheduleTaskIds.length;
+    if (same) {
+      for (let index = 0; index < ids.length; index++) {
+        if (ids[index] !== this.scheduleTaskIds[index]) { same = false; break; }
+      }
+    }
+    if (same) { return; }
+    this.scheduleTaskIds = ids;
+  }
+
+  private scheduleChipLabel(): string {
+    const count = this.scheduleTaskIds.length;
+    if (count <= 0) { return ''; }
+    const title = this.getUIContext().getHostContext()?.resourceManager.getStringSync(
+      $r('app.string.desktop_schedule_session_tasks'), count);
+    return title ?? '';
+  }
+
+  /**
+   * 会话头的自动化任务 chip（WebUI `ScheduleCatalogAction` 的 order −5，坐在溢出菜单左侧）：
+   * 28×28 图标钮、16 的时钟 glyph、margin-left 4；语义只走 accessibilityText（带条数），
+   * 0 条不挂载、不占位。点击聚焦「下次运行最早」的那条任务详情。
+   */
+  @Builder
+  private SessionScheduleChip() {
+    Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+      Image($r('app.media.dsh_clock_outline')).width(16).height(16).supportSvg2(true)
+        .accessibilityLevel('no')
+    }
+    .key('desktopSessionScheduleChip').width(28).height(28).padding(0).margin({ left: 4 }).focusOnTouch(false)
+    .accessibilityText(this.scheduleChipLabel())
+    .onClick((): void => {
+      const taskId = this.scheduleTaskIds.length > 0 ? this.scheduleTaskIds[0] : '';
+      if (taskId.length > 0) { this.onScheduleTask(taskId); }
+    })
+  }
+
   @Builder
   private ConversationContents() {
     Column() {
@@ -4631,6 +4708,9 @@ export struct DesktopConversationPane {
                 .accessibilityLevel('no')
             }.key('desktopOpenCompatSession').width(28).height(28).padding(0).focusOnTouch(false)
               .accessibilityText($r('app.string.desktop_experiment_open_web')).onClick(this.onWeb)
+          }
+          if (!this.embedded && !this.blankHeaderChrome() && this.scheduleTaskIds.length > 0) {
+            this.SessionScheduleChip()
           }
           // WebUI 的 .headerMenuButton svg 是 15×15（ConversationRoot.module.css:203-206），钮 28。
           Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {

@@ -97,6 +97,9 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { followSessionAddress, followSubagentAddress, projectSessionPage, sessionListStoredTitle, SessionHub, Speaker } from 'appstate';
 import type { ModelSelection, QueueActionBody, SessionListItem } from 'appstate';
 import { DesktopConversationPane } from '../desktop/DesktopConversationPane';
+import { desktopScheduleSessionTaskCounts, desktopScheduleTaskCountsEqual, DesktopScheduleCatalog }
+  from '../desktop/DesktopScheduleCatalog';
+import type { DesktopScheduleCatalogSnapshot } from '../desktop/DesktopScheduleCatalog';
 import { DesktopDirectTranscriptExpansion, desktopDirectTranscript, desktopDirectTranscriptDetailsMatch }
   from '../desktop/DesktopDirectTranscript';
 import type { DesktopDirectTranscript } from '../desktop/DesktopDirectTranscript';
@@ -523,6 +526,8 @@ struct DesktopWorkspace {
   private nativeSelectionVersion: number = 0;
   @State private cordisRestore?: DesktopCordisRestoreRequest = undefined;
   @State private scheduleRestore?: DesktopScheduleLocation = undefined;
+  /** 会话 id → 名下 active 自动化任务条数（侧栏行标记 / 行描述共用）。 */
+  @State private scheduleSessionTaskCounts: Map<string, number> = new Map<string, number>();
   private cordisRestoreId: number = 0;
 
   @State private visibleGroups: DesktopWorkspaceGroup[] = [];
@@ -1118,6 +1123,7 @@ struct DesktopWorkspace {
     this.pendingWorkspaceOpen = undefined;
     this.stopLinkWatch?.();
     this.stopLinkWatch = undefined;
+    this.scheduleSessionTaskCounts = new Map<string, number>();
     this.data?.stop();
     this.data = undefined;
     this.workspaceApplicationOwner = undefined;
@@ -1403,6 +1409,7 @@ struct DesktopWorkspace {
     const previousOwner = this.data;
     this.stopLinkWatch?.();
     this.stopLinkWatch = undefined;
+    this.scheduleSessionTaskCounts = new Map<string, number>();
     previousOwner?.stop();
     this.data = undefined;
     this.workspaceApplicationOwner = undefined;
@@ -1579,6 +1586,15 @@ struct DesktopWorkspace {
      },
     localDesktopQuestionDrafts(this.getUIContext().getHostContext()?.filesDir));
     const data = this.data;
+    // 与排程面板共用同一份目录；投影成「会话 id → 条数」，等值时不重建 Map。
+    /* 目录实例与 data 同寿命：data.stop() 会释放它，这里不必另存退订句柄。 */
+    const scheduleCatalog: DesktopScheduleCatalog = data.scheduleCatalog;
+    scheduleCatalog.watch((snapshot: DesktopScheduleCatalogSnapshot): void => {
+      if (this.data !== data) { return; }
+      const counts = desktopScheduleSessionTaskCounts(snapshot.tasks);
+      if (desktopScheduleTaskCountsEqual(counts, this.scheduleSessionTaskCounts)) { return; }
+      this.scheduleSessionTaskCounts = counts;
+    });
     this.stopLinkWatch = data.watchLink((ready: boolean): void => {
       // A lost link keeps the last answers; the stream's own end decides what a
       // non-owner may still do, exactly as before the subscription was moved.
@@ -7357,6 +7373,14 @@ struct DesktopWorkspace {
     if (dialog >= 0) { this.getUIContext().getPromptAction().closeCustomDialog(dialog); }
   }
 
+  /** 会话头 chip / 会话行入口：直接打开排程面板里该任务的详情（复用既有 requestedLocation 跳转）。 */
+  private openScheduleTask(taskId: string): void {
+    if (taskId.length === 0) { return; }
+    this.rememberedSchedule = undefined;
+    this.scheduleRestore = { taskId: taskId };
+    this.panel = 'schedule';
+  }
+
   private openPlugins(name: string = '', title: string = '', description: string = '', location?: DesktopPluginLocation): void {
     this.pluginTitle = title;
     this.pluginDescription = description;
@@ -8909,6 +8933,10 @@ struct DesktopWorkspace {
     return this.sidebarSessionTime(this.sidebarLiveSession(session));
   }
 
+  private scheduleSessionTaskCount(sessionId: string): number {
+    return this.scheduleSessionTaskCounts.get(sessionId) ?? 0;
+  }
+
   private sidebarSessionDescription(session: SessionListItem, archived: boolean): string {
     if (archived) { return this.accessibilityLabel($r('app.string.desktop_sidebar_session_archived')); }
     if (session.blank) { return ''; }
@@ -8928,6 +8956,12 @@ struct DesktopWorkspace {
       parts.push(this.accessibilityLabel(unread.failed ? $r('app.string.desktop_sidebar_session_failed') :
         $r('app.string.desktop_sidebar_session_unread')));
     }
+    const tasks = this.scheduleSessionTaskCount(session.id);
+    if (tasks > 0) {
+      const title = this.getUIContext().getHostContext()?.resourceManager.getStringSync(
+        $r('app.string.desktop_schedule_session_tasks'), tasks);
+      if (title !== undefined) { parts.push(title); }
+    }
     return parts.join(' · ');
   }
 
@@ -8942,6 +8976,10 @@ struct DesktopWorkspace {
         } else if (this.unreadSession(session.id) !== undefined) {
           Circle().width(7).height(7).fill(this.unreadSession(session.id)?.failed === true ?
             $r('app.color.workspace_status_error') : $r('sys.color.brand')).key('desktopSessionUnread-' + session.id)
+        } else if (this.scheduleSessionTaskCount(session.id) > 0) {
+          // 行首 14 宽格里的 14×20 时钟（WebUI `SessionScheduleMark` 同位置）；条数只经行描述到达辅助技术。
+          Image($r('app.media.dsh_clock_outline')).width(14).height(20).supportSvg2(true)
+            .accessibilityLevel('no').key('desktopSessionSchedule-' + session.id)
         }
       }
     }.width(14).accessibilityLevel('no')
@@ -9470,6 +9508,8 @@ struct DesktopWorkspace {
             developerTools: this.codingTools.enabled,
             host: this.data?.actions, replyMedia: this.replyMedia,
             cordis: this.data?.cordis,
+            scheduleCatalog: this.data?.scheduleCatalog,
+            onScheduleTask: (taskId: string): void => { this.openScheduleTask(taskId); },
             snapshot: this.workbenchSnapshot(),
             sessionTitleActions: this.workbenchSessionTitleActions(),
             sessionOpenInApp: this.workbenchSessionOpenInApp(),
