@@ -371,12 +371,12 @@ export struct DesktopApprovalCard {
     Scroll() {
       Column({ space: 6 }) {
         if (this.application?.subject) {
-          Row({ space: 8 }) {
+          Row({ space: 12 }) {
             if (this.application?.icon) {
               Image(this.application?.icon ?? '').key('desktopCuaApprovalIcon').width(40).height(40)
                 .objectFit(ImageFit.Contain).draggable(false).accessibilityLevel('no')
             }
-            Text(this.application?.subject ?? '').key('desktopCuaApprovalSubject').fontSize(14)
+            Text(this.application?.subject ?? '').key('desktopCuaApprovalSubject').fontSize(16)
               .fontWeight(FontWeight.Medium).fontColor($r('sys.color.font_primary'))
           }.width('100%')
         }
@@ -396,7 +396,7 @@ export struct DesktopApprovalCard {
             .copyOption(CopyOptions.InApp)
         }
       }.width('100%').alignItems(HorizontalAlign.Start)
-    }.key('desktopApprovalDetails').width('100%').constraintSize({ maxHeight: 180 })
+    }.key('desktopApprovalDetails').width('100%').constraintSize({ maxHeight: 336 })
       .padding({ left: 16, right: 16, top: 12 }).align(Alignment.TopStart)
       .focusable(true).accessibilityDescription($r('app.string.desktop_approval_details'))
       .onBlur((): void => { this.cancelApprovalKey(); })
@@ -465,6 +465,6 @@ export struct DesktopApprovalCard {
     }.key(this.application === undefined ? 'desktopApprovalCard' : 'desktopCuaApprovalCard')
       .width('100%').constraintSize({ maxWidth: this.contentMaxWidth })
       .alignItems(HorizontalAlign.Start).backgroundColor($r('app.color.workspace_panel'))
-      .border({ width: 1, radius: 16, color: $r('app.color.desktop_approval_status_border') }).clip(true)
+      .border({ width: 1, radius: 20, color: $r('app.color.desktop_approval_status_border') }).clip(true)
   }
 }
