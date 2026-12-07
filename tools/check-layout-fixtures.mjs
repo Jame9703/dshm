@@ -1475,12 +1475,12 @@ console.log('\n## P0 页面框架：面板注册表 + 导航状态（页面 ≠ 
   const sections = reg.descriptors(PanelLocation.SETTINGS).map((d) => d.id);
   t.eq('官方四段排在最前（通用 / 模型 / 插件 / 插件清单）', sections.slice(0, 4).join(','),
     'settings.general,settings.models,settings.plugins,settings.plugin-inventory');
-  t.eq('本仓特有四项排在后面（核心 / 预设 / 技能 / 设备）', sections.slice(4).join(','),
-    'settings.core,settings.presets,settings.skills,settings.device');
-  t.eq('分区总量 8（官方 4 + 本仓 4）', settingsSections().length, 8);
+  t.eq('本仓特有七项排在后面（核心 / 预设 / 技能 / 设备 / 关于 / 开源声明 / 兼容模式）', sections.slice(4).join(','),
+    'settings.core,settings.presets,settings.skills,settings.device,settings.about,settings.licenses,settings.compatibility');
+  t.eq('分区总量 11（官方 4 + 本仓 7）', settingsSections().length, 11);
   t.eq('owner 能区分"官方对齐项"与"端侧补充"',
     settingsSections().filter((d) => d.owner === 'dshm').map((d) => d.id).join(','),
-    'settings.core,settings.presets,settings.skills,settings.device');
+    'settings.core,settings.presets,settings.skills,settings.device,settings.about,settings.licenses,settings.compatibility');
   t.eq('默认分区是通用（初值）', initialNavigationState().settingsSection, 'settings.general');
   t.eq('切分区经注册表校验后写入', openSettings(initialNavigationState(), 'settings.skills', reg).settingsSection,
     'settings.skills');

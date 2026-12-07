@@ -217,7 +217,6 @@ import { readDesktopSidebarView, readDesktopSidebarWidth, saveDesktopSidebarView
   saveDesktopSidebarWidth } from '../desktop/DesktopSidebarPreference';
 import { desktopRunningSidebarChildren, desktopSidebarAge, DesktopSidebarAgeUnit, DesktopSidebarPending,
   desktopSidebarRequired, desktopSidebarRevealDepth, desktopSidebarPrefixLength, SIDEBAR_SESSION_PAGE } from '../desktop/DesktopSidebarStatus';
-import lazy { AboutPanel } from '../view/AboutPanel';
 
 const DOMAIN: number = 0xD000;
 const TAG: string = 'DshDesktopWorkspace';
@@ -655,10 +654,6 @@ struct DesktopWorkspace {
   // Nonreactive guard for the native draft-switch prompt; no rendering change while it is up.
   private webSwitchConfirming: boolean = false;
   @State @Watch('publishWindowTitle') private settingsOpen: boolean = false;
-  /* 开源声明浮层：仅点击页脚菜单后置真、条件挂载 AboutPanel（点开才读 rawfile）。 */
-  @State @Watch('publishWindowTitle') private aboutOpen: boolean = false;
-  /** 「关于」打开时定位的页签（`version` / `oss`）：页脚菜单两个入口各自给值，见 sidebarActions。 */
-  @State private aboutTab: string = 'oss';
   private settingsSurface?: ComponentContent<DesktopSettingsSurfaceParams>;
   private remoteFeedback?: DesktopRemoteFeedback;
   private remoteFeedbackAccess?: DesktopRemoteFeedbackAccess;
@@ -680,6 +675,11 @@ struct DesktopWorkspace {
   private rememberedSchedule?: DesktopScheduleLocation;
   private settingsOpeningPlugins: boolean = false;
   private settingsWebSection: string = '';
+  /**
+   * 设置「兼容模式」分区点了哪个动作（`compat` / `default`）。
+   * 与 `settingsWebSection` 同一个套路：bindSheet 关闭是异步的，先记意图，`settingsDismissed` 里再切页。
+   */
+  private settingsWebIntent: string = '';
   @State @Watch('onPanelChanged') private panel: string = 'session';
   @State private pluginName: string = '';
   @State private pluginLocation: DesktopPluginLocation = { kind: 'list', name: '', rowId: '' };
@@ -1268,7 +1268,7 @@ struct DesktopWorkspace {
       // 两个参数：会话名（string）+ 面板态（'1'/'0'，布尔不进 `Object`）；判据与 build 里的浮层条件同源
       this.getUIContext().getHostContext()?.eventHub.emit(EVENT_DESKTOP_WINDOW_TITLE,
         this.windowTitleText(this.selectedTitle),
-        this.panel !== 'session' || this.aboutOpen || this.settingsOpen ? '1' : '0');
+        this.panel !== 'session' || this.settingsOpen ? '1' : '0');
     } catch (err) {
       // 标题只是观感：发不出去不影响工作台，也绝不进渲染主链
       hilog.warn(DOMAIN, TAG, '窗口标题广播失败（不影响标题以外的任何行为）');
@@ -1323,8 +1323,6 @@ struct DesktopWorkspace {
   }
 
   onBackPress(): boolean {
-    /* 关于浮层是页内组件（工作台保持在场）；返回键先收起它，不触发切页。 */
-    if (this.aboutOpen) { this.aboutOpen = false; return true; }
     const sidebarMenu = this.sidebarRowContext;
     if (sidebarMenu !== undefined) {
       if (this.sidebarApplicationBranch === sidebarMenu.serial) { this.closeSidebarApplicationBranch(sidebarMenu, true); }
@@ -1364,6 +1362,7 @@ struct DesktopWorkspace {
     this.pressedFontSizeKeys.clear();
     this.resetShortcutChord();
     this.settingsWebSection = '';
+    this.settingsWebIntent = '';
     const host = desktopWorkspaceSelectionHost(this.hostUrl);
     this.clearDirectWorkspaceBodyHandoff();
     const directLease = getDesktopDirectWorkspaceLease(this.directWorkspaceTicket);
@@ -4331,9 +4330,17 @@ struct DesktopWorkspace {
       }, (item: DesktopSidebarMenuItem, index: number): string => this.sidebarRowMenuItemId(index))
     }
     .width(Math.min(240, Math.max(1, this.workbenchWidth - 24)))
-    .backgroundColor(workspace ? Color.Transparent : $r('app.color.workspace_panel'))
-    // WebUI MenuSurface.module.css:1-4 `.surface{border-radius:var(--dsw-radius-lg)}`，radius-lg=16。
-    .borderRadius(workspace ? 0 : 16)
+    /*
+     * 【2026-12-07 回归修复（用户反馈"弹出菜单不是沉浸光感、圆角也没了"）】
+     * 这里原来是 `backgroundColor(workspace ? Transparent : workspace_panel)` + `borderRadius(workspace ? 0 : 16)`：
+     * 工作区行菜单被画成 0 圆角的方角，会话行菜单则整块盖了不透明底色——而 popup 本身
+     * （`sidebarRowMenuPopup`）已经挂了 `systemMaterial`，不透明底直接把它盖掉，于是"只有会话菜单
+     * 不是光感材质、工作区菜单是方角"这两件事同时出现。
+     * 现在菜单体一律透明 + 统一 16 圆角（WebUI MenuSurface 的 radius-lg），底色/阴影/材质交给 popup：
+     * API≥26 出沉浸光感，API<26 由 popup 的默认底色兜底，文字照样可读。
+     */
+    .backgroundColor(Color.Transparent)
+    .borderRadius(16)
   }
 
   @Builder
@@ -4353,9 +4360,10 @@ struct DesktopWorkspace {
           })
       }, (option: DesktopOpenInAppOption): string => option.id + (option.icon ? ":resolved" : ""))
     }
-    .width(Math.min(240, Math.max(1, this.workbenchWidth - 24))).backgroundColor($r('app.color.workspace_panel'))
-    // WebUI MenuSurface.module.css:1-4 `.surface{border-radius:var(--dsw-radius-lg)}`，radius-lg=16。
-    .borderRadius(16).shadow(ShadowStyle.OUTER_DEFAULT_MD)
+    .width(Math.min(240, Math.max(1, this.workbenchWidth - 24)))
+    // 同 SidebarRowMenuBody：菜单体透明 + 16 圆角，材质/阴影由 popup 给（2026-12-07 回归修复）。
+    .backgroundColor(Color.Transparent)
+    .borderRadius(16)
   }
 
   private openSidebarApplicationBranch(id: string, serial: number, keyboard: boolean): boolean {
@@ -4470,8 +4478,11 @@ struct DesktopWorkspace {
     const context = this.sidebarRowContext;
     const options = this.sidebarRowMenuPopup(false, context?.id ?? '', context?.anchor ?? '', Placement.BottomLeft);
     options.builder = (): void => { this.SidebarSessionContextMenu(); };
-    options.systemMaterial = undefined;
-    options.popupColor = Color.Transparent;
+    // 菜单体已改为透明（材质由 popup 提供），这里不能再用"透明 popup + 无材质"的组合，
+    // 否则整个菜单会没有底面。材质拿得到就交给系统材质，拿不到退回面板底色。
+    const material = desktopMenuOptions(Placement.BottomLeft).systemMaterial;
+    options.systemMaterial = material;
+    options.popupColor = material === undefined ? $r('app.color.workspace_panel') : Color.Transparent;
     return options;
   }
 
@@ -5027,7 +5038,7 @@ struct DesktopWorkspace {
   }
 
   private workspaceShortcutsAvailable(): boolean {
-    return this.pageActive && this.pageVisible && !this.aboutOpen && !this.settingsOpen && !this.shortcutsOpen && !this.renameOpen &&
+    return this.pageActive && this.pageVisible && !this.settingsOpen && !this.shortcutsOpen && !this.renameOpen &&
       !this.accountOpening && this.accountDialog < 0 && !this.openingFeedback && this.feedbackDialog < 0 &&
       this.logDialog < 0 && this.archiveRequest === undefined && this.workspaceRemoval === undefined &&
       this.workspaceFolderErrorScope === undefined &&
@@ -7587,6 +7598,7 @@ struct DesktopWorkspace {
       fontSizeKey: (event: KeyEvent): boolean => this.settingsFontSizeShortcut(event),
       selectSection: (section: string): void => { this.settingsSection = section; this.rememberLocalPage(); },
       openWebSection: (section: string): void => { this.openSettingsWebSection(section); },
+      openWebCompatibility: (asDefault: boolean): void => { this.openWebFromSettings(asDefault); },
       openPlugins: (): void => { this.settingsOpeningPlugins = true; } };
   }
 
@@ -7706,12 +7718,26 @@ struct DesktopWorkspace {
     this.closeSettings();
   }
 
+  /**
+   * 设置「兼容模式」分区的动作（2026-12-07 从侧栏底部账号菜单迁入）。
+   *
+   * 【为什么先记意图再关面板】bindSheet 的关闭是异步的（`onDisappear` 才走到 `settingsDismissed`），
+   * 在这里直接 `openWeb()` 会和面板收起的动画抢同一帧，而且此时 `settingsOpen` 还是真。
+   * 与 `openSettingsWebSection` 同一套做法：记下意图 → 关面板 → 收尾时再切页。
+   */
+  private openWebFromSettings(asDefault: boolean): void {
+    if (!this.pageActive || this.switching || this.settingsClosing || this.settingsSurface === undefined) { return; }
+    this.settingsWebIntent = asDefault ? 'default' : 'compat';
+    this.closeSettings();
+  }
+
   private dismissSettingsSurface(content: ComponentContent<DesktopSettingsSurfaceParams>): void {
     this.getUIContext().closeBindSheet(content).catch((): void => {
       if (this.settingsSurface === content) {
         this.settingsClosing = false;
         this.settingsClosingByUser = false;
         this.settingsWebSection = '';
+        this.settingsWebIntent = '';
       }
     });
   }
@@ -7738,13 +7764,20 @@ struct DesktopWorkspace {
     this.resetShortcutChord();
     const showPlugins = this.settingsOpeningPlugins;
     const webSection = this.settingsWebSection;
+    const webIntent = this.settingsWebIntent;
     this.settingsOpeningPlugins = false;
     this.settingsWebSection = '';
+    this.settingsWebIntent = '';
     if (this.pageActive) {
-      if (!webSection && showPlugins) { this.openPlugins(); }
+      if (!webSection && !webIntent && showPlugins) { this.openPlugins(); }
       this.reloadShortcutBindings();
       this.syncReading();
-      if (webSection) { this.openWeb(false, 'settings', this.sessionId, undefined, undefined, undefined, webSection); }
+      if (webSection) {
+        this.openWeb(false, 'settings', this.sessionId, undefined, undefined, undefined, webSection);
+      } else if (webIntent) {
+        // `default` = 把 WebUI 设为默认（leaveExperiment），`compat` = 只这次以 WebUI 打开当前工作台。
+        this.openWeb(webIntent === 'default');
+      }
     }
   }
 
@@ -8279,19 +8312,9 @@ struct DesktopWorkspace {
             if (signedIn) { this.requestAccountSignOut(); }
             else { this.openAccount(false); }
           } },
-        /* 与 WebApp.aboutMenu（`WebApp.ets:7972-7982`）同一口径的两个入口：
-           版本信息 / 开源组件声明各开各的页（AboutPanel 的 `initialTab` 只读）。
-           原先这里只有「开源组件声明」，版本信息得绕道设置 → 通用页底部。 */
-        { value: $r('app.string.desktop_about_version'), action: (): void => {
-          this.aboutTab = 'version';
-          this.aboutOpen = true;
-        } },
-        { value: this.menuLabels().ossNotices, action: (): void => {
-          this.aboutTab = 'oss';
-          this.aboutOpen = true;
-        } },
-        { value: $r('app.string.desktop_experiment_open_web_home'), action: (): void => { this.openWeb(false); } },
-        { value: $r('app.string.desktop_experiment_exit'), action: (): void => { this.openWeb(true); } }
+        /* 2026-12-07：版本信息 / 开源组件声明 / WebUI 兼容模式**迁进设置**（「关于 / 开源声明 / 兼容模式」
+           三个原生分区）。账号菜单只留账号与设置本身——同一入口不再有第二处，
+           也避免"关于"继续以浮层盖在工作台上（AboutPanel 现在以 embedded 形态挂在设置里）。 */
       ];
     }
     return [
@@ -11297,7 +11320,7 @@ struct DesktopWorkspace {
             this.SessionDropZone(this.rightDock.focus, this.sessionDropRect(this.sessionContentBounds, true), false)
           }
         }
-        if (this.pageVisible && !this.shortcutsOpen && !this.settingsOpen && !this.aboutOpen) {
+        if (this.pageVisible && !this.shortcutsOpen && !this.settingsOpen) {
           Row() {
             ForEach(this.shortcutBindings, (row: DesktopShortcutRow): void => {
               // 双主键在这里挂不上（keyboardShortcut 只认单键），交给 onKeyEvent 里的 tracker。
@@ -11361,14 +11384,8 @@ struct DesktopWorkspace {
         if (!this.settingsOpen && this.remoteFeedbackNotices.length > 0) {
           DesktopRemoteFeedbackToast({ notices: this.remoteFeedbackNotices })
         }
-        /* 关于浮层：点开页脚菜单才挂载（工作台保持在场），关闭/返回/Esc 只置假 aboutOpen。
-           页签由菜单项决定（版本信息 / 开源组件声明），见 sidebarActions。 */
-        if (this.aboutOpen) {
-          AboutPanel({
-            initialTab: this.aboutTab,
-            onClose: (): void => { this.aboutOpen = false; }
-          })
-        }
+        /* 2026-12-07：关于浮层已退役——版本信息 / 开源组件声明改为设置里的原生分区
+           （`settings.about` / `settings.licenses`，AboutPanel 以 embedded 形态挂载）。 */
         if (!this.accountOnboarding.visible && !this.settingsOpen && this.terminalCloseFailures.length > 0) {
           DesktopTerminalCleanupOverlay({ failures: this.terminalCloseFailures, viewportWidth: this.workbenchWidth,
             canRetry: this.ready && !this.hostError, onRetry: (sessionId: string, id: string): void => {
@@ -11388,14 +11405,6 @@ struct DesktopWorkspace {
         }
       }.width('100%').height('100%')
       .onKeyEvent((event: KeyEvent): boolean => {
-        if (this.aboutOpen) {
-          if (event.type === KeyType.Down && event.keyCode === KeyCode.KEYCODE_ESCAPE) {
-            this.aboutOpen = false;
-            event.stopPropagation();
-            return true;
-          }
-          return false;
-        }
         this.noteKeyboardModality(event);
         if (this.desktopFontSizeShortcut(event)) { return true; }
         if (event.type === KeyType.Up) {

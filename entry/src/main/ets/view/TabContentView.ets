@@ -73,6 +73,8 @@ export interface TabContentFacade {
   settingsSections: PanelDescriptor[];
   /** 切设置分区（宿主经注册表校验后写进 `settingsSection`） */
   onSelectSettingsSection: (sectionId: string) => void;
+  /** 「兼容模式」分区的动作：`asDefault` 为真时把 WebUI 设为默认入口（2026-12-07 从账号菜单迁入）。 */
+  onOpenWebCompatibility?: (asDefault: boolean) => void;
   choosing: SettingChoice[] | undefined;
   setChoosing: (value: SettingChoice[] | undefined) => void;
   choosingCurrent: string;
@@ -264,6 +266,7 @@ export struct TabContentView {
         onSelectSection: (sectionId: string) => {
           this.f.onSelectSettingsSection(sectionId);
         },
+        onOpenWebCompatibility: this.f.onOpenWebCompatibility,
         // E118：核心分区的内容直接由属性传入（不再用 @BuilderParam 注入父 Builder——
         // 真机上点开该分区会 JS 崩溃）
         coreView: this.f.coreView,

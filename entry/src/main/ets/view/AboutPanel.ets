@@ -76,9 +76,39 @@ export struct AboutPanel {
   @Prop coreVersion: string = '';
   /** 打开时定位的页签：`version`（版本信息）/ `oss`（开源组件声明）。 */
   @Prop initialTab: string = 'version';
-  /** 关闭回调（父组件把 `aboutOpen` 置假）。 */
+  /**
+   * 是否作为**设置分区的内容**渲染（2026-12-07）。
+   *
+   * 【为什么要这个开关】关于/开源声明已从"盖在工作台上的浮层"迁进设置的「关于 / 开源声明」分区。
+   * 浮层形态自带遮罩、标题栏、关闭按钮与固定浅色底（给 Web 壳用，见文件头的 token-exempt 说明）；
+   * 设置分区里这几样都不该出现——标题由设置导航承担，底色与文字必须跟设置面板的深浅色走。
+   * `embedded = false` 时行为与旧版逐字一致（Web 壳仍在用）。
+   */
+  @Prop embedded: boolean = false;
+  /** 关闭回调（浮层形态用；设置分区形态不显示关闭按钮，因此不会被调用）。 */
   onClose: () => void = (): void => {
   };
+
+  /* 颜色随形态切换：浮层固定浅色（与 Web 白底统一）；设置分区用系统 token 跟深浅色。 */
+  private textStrong(): ResourceColor {
+    return this.embedded ? $r('sys.color.font_primary') : '#FF1A1A1A';
+  }
+
+  private textMuted(): ResourceColor {
+    return this.embedded ? $r('sys.color.font_secondary') : '#FF666666';
+  }
+
+  private textFaint(): ResourceColor {
+    return this.embedded ? $r('sys.color.font_tertiary') : '#FF999999';
+  }
+
+  private linkTone(): ResourceColor {
+    return this.embedded ? $r('sys.color.font_emphasize') : '#FF0A59F7';
+  }
+
+  private errorTone(): ResourceColor {
+    return this.embedded ? $r('sys.color.alert') : '#FFCC3333';
+  }
 
   /** 上游核心组件（`@deepseek-ai/*`）是否展开 —— 默认收起，避免 340 行把页面压满。 */
   @State private upstreamExpanded: boolean = false;
@@ -310,12 +340,12 @@ export struct AboutPanel {
       Text(title)
         .fontSize(Fs.TITLE_S) /* was 15 */
         .fontWeight(FontWeight.Bold)
-        .fontColor('#FF1A1A1A')  // token-exempt: 关于面板固定浅色（与 Web 白底统一，不跟系统深浅）
+        .fontColor(this.textStrong())
         .width('100%')
       if (hasSubtitle) {
         Text(subtitle)
           .fontSize(11)  // token-exempt: 关于页紧随官方信息面板的排版密度，无对应 token（颜色无 token 体系）
-          .fontColor('#FF666666')  // token-exempt: 关于面板固定浅色（与 Web 白底统一，不跟系统深浅）
+          .fontColor(this.textMuted())
           .width('100%')
       }
     }
@@ -333,11 +363,11 @@ export struct AboutPanel {
     Row({ space: 10 }) {
       Text(label)
         .fontSize(Fs.CAPTION) /* was 12 */
-        .fontColor('#FF666666')  // token-exempt: 关于面板固定浅色（与 Web 白底统一，不跟系统深浅）
+        .fontColor(this.textMuted())
         .width(96)
       Text(this.hasValue(value) ? value : '—')
         .fontSize(Fs.CAPTION) /* was 12 */
-        .fontColor('#FF1A1A1A')  // token-exempt: 关于面板固定浅色（与 Web 白底统一，不跟系统深浅）
+        .fontColor(this.textStrong())
         .layoutWeight(1)
     }
     .width('100%')
@@ -350,7 +380,7 @@ export struct AboutPanel {
       ForEach(rows, (row: string, index: number) => {
         Text(`${index + 1}. ${row}`)
           .fontSize(11)  // token-exempt: 关于页紧随官方信息面板的排版密度，无对应 token（颜色无 token 体系）
-          .fontColor('#FF1A1A1A')  // token-exempt: 关于面板固定浅色（与 Web 白底统一，不跟系统深浅）
+          .fontColor(this.textStrong())
           .width('100%')
           .textAlign(TextAlign.Start)
       }, (row: string, index: number) => `${index}-${row}`)
@@ -364,7 +394,7 @@ export struct AboutPanel {
       ForEach(rows, (row: ResourceStr, index: number) => {
         Text(row)
           .fontSize(11)  // token-exempt: 关于页紧随官方信息面板的排版密度，无对应 token（颜色无 token 体系）
-          .fontColor('#FF1A1A1A')  // token-exempt: 关于面板固定浅色（与 Web 白底统一，不跟系统深浅）
+          .fontColor(this.textStrong())
           .width('100%')
           .textAlign(TextAlign.Start)
       }, (row: ResourceStr, index: number) => `${index}`)
@@ -385,8 +415,8 @@ export struct AboutPanel {
       ForEach(rows, (row: SupportLinkRow, index: number) => {
         Text(row.text)
           .fontSize(11)  // token-exempt: 关于页紧随官方信息面板的排版密度，无对应 token（颜色无 token 体系）
-          .fontColor('#FF0A59F7')  // token-exempt: 关于面板固定浅色，链接色用固定品牌蓝（不跟系统深浅）
-          .decoration({ type: TextDecorationType.Underline, color: '#FF0A59F7' })  // token-exempt: 同上
+          .fontColor(this.linkTone())
+          .decoration({ type: TextDecorationType.Underline, color: this.linkTone() })
           .width('100%')
           .textAlign(TextAlign.Start)
           .accessibilityText(row.label)
@@ -410,8 +440,156 @@ export struct AboutPanel {
     });
   }
 
+  /** 设置分区与浮层共用的内容主体（不含遮罩、标题栏与外壳几何）。 */
+  @Builder
+  private Content() {
+    Column() {
+            if (this.initialTab === 'version') {
+              this.SectionTitle($r('app.string.desktop_about_version'), '')
+              this.KeyValueRow($r('app.string.desktop_about_app'), $r('app.string.desktop_about_app_name'))
+              this.KeyValueRow($r('app.string.desktop_about_app_version'), this.appVersion)
+              this.KeyValueRow($r('app.string.desktop_about_bundle'), this.bundleName)
+              this.KeyValueRow($r('app.string.desktop_about_build_mode'), this.buildMode)
+              this.KeyValueRow($r('app.string.desktop_about_core_version'), this.coreVersion)
+              if (this.upstreamLine.length > 0) {
+                Text(this.upstreamLine)
+                  .fontSize(11)  // token-exempt: 关于页紧随官方信息面板的排版密度，无对应 token（颜色无 token 体系）
+                  .fontColor(this.textMuted())
+                  .width('100%')
+                  .padding({ top: Sp.XS })
+              }
+
+              this.SectionTitle($r('app.string.desktop_about_support'), '')
+              this.SupportLinks(this.supportRows)
+
+              /*
+               * 【措辞必须避让品牌红线】本仓 `check-brand-surface` 规定**用户可见文案**不得出现
+               * 上游产品名（那属于上游，不是我们的品牌面）。商标归属声明
+               * **照旧成立**，只是改为"相关名称与标识"来引述，法务含义不减。
+               */
+              Text($r('app.string.about_brand_disclaimer'))
+                .fontSize(11)  // token-exempt: 关于页紧随官方信息面板的排版密度，无对应 token（颜色无 token 体系）
+                .fontColor(this.textMuted())
+                .width('100%')
+                .padding({ top: 10, bottom: 18 })  // token-exempt: 关于页紧随官方信息面板的排版密度，无对应 token（颜色无 token 体系）
+            } else {
+              this.SectionTitle($r('app.string.desktop_about_oss'), $r('app.string.desktop_about_oss_subtitle'), true)
+              if (this.summaryRows.length > 0) {
+                Text($r('app.string.desktop_about_license_summary'))
+                  .fontSize(Fs.CAPTION) /* was 12 */
+                  .fontWeight(FontWeight.Medium)
+                  .width('100%')
+                  .padding({ top: Sp.XS, bottom: 2 })  // token-exempt: 关于页紧随官方信息面板的排版密度，无对应 token（颜色无 token 体系）
+                this.PlainList(this.summaryRows)
+              }
+              Text($r('app.string.desktop_about_runtimes', this.runtimeRows.length))
+                .fontSize(Fs.CAPTION) /* was 12 */
+                .fontWeight(FontWeight.Medium)
+                .width('100%')
+                .padding({ top: Sp.S, bottom: 2 })  // token-exempt: 关于页紧随官方信息面板的排版密度，无对应 token（颜色无 token 体系）
+              this.NumberedList(this.runtimeRows)
+              Text($r('app.string.desktop_about_native_libs', this.nativeRows.length))
+                .fontSize(Fs.CAPTION) /* was 12 */
+                .fontWeight(FontWeight.Medium)
+                .width('100%')
+                .padding({ top: Sp.S, bottom: 2 })  // token-exempt: 关于页紧随官方信息面板的排版密度，无对应 token（颜色无 token 体系）
+              this.NumberedList(this.nativeRows)
+              if (this.selfLibsPresent) {
+                Text(this.selfLibsLine)
+                  .fontSize(11)  // token-exempt: 关于页紧随官方信息面板的排版密度，无对应 token（颜色无 token 体系）
+                  .fontColor(this.textMuted())
+                  .width('100%')
+                  .padding({ top: Sp.XS })
+              }
+              Text($r('app.string.desktop_about_ohpm', this.ohpmRows.length))
+                .fontSize(Fs.CAPTION) /* was 12 */
+                .fontWeight(FontWeight.Medium)
+                .width('100%')
+                .padding({ top: Sp.S, bottom: 2 })  // token-exempt: 关于页紧随官方信息面板的排版密度，无对应 token（颜色无 token 体系）
+              this.NumberedList(this.ohpmRows)
+
+              /*
+               * 【上游核心组件默认收起（2026-11-11）】`@deepseek-ai/*` 占 npm 清单 340 条，
+               * 全部随 dsh 核心分发；平铺会把它下面 322 条真正的第三方库淹掉。
+               * 收起只是降噪，点开仍逐条可核对，信息没有删除。
+               */
+              Row() {
+                Text($r('app.string.desktop_about_upstream_fold', this.upstreamRows.length))
+                  .fontSize(Fs.CAPTION) /* was 12 */
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.textStrong())
+                Blank()
+                Text(this.upstreamExpanded ? $r('app.string.desktop_about_collapse') : $r('app.string.desktop_about_expand'))
+                  .fontSize(11)  // token-exempt: 关于页紧随官方信息面板的排版密度，无对应 token（颜色无 token 体系）
+                  .fontColor(this.textMuted())
+              }
+              .width('100%')
+              .padding({ top: Sp.S, bottom: 2 })  // token-exempt: 关于页紧随官方信息面板的排版密度，无对应 token（颜色无 token 体系）
+              .onClick((): void => {
+                this.upstreamExpanded = !this.upstreamExpanded;
+              })
+              if (this.upstreamExpanded) {
+                this.NumberedList(this.upstreamRows)
+              }
+
+              Text($r('app.string.desktop_about_npm', this.npmRows.length))
+                .fontSize(Fs.CAPTION) /* was 12 */
+                .fontWeight(FontWeight.Medium)
+                .width('100%')
+                .padding({ top: Sp.S, bottom: 2 })  // token-exempt: 关于页紧随官方信息面板的排版密度，无对应 token（颜色无 token 体系）
+              this.NumberedList(this.npmRows)
+              Text($r('app.string.desktop_about_footer'))
+                .fontSize(11)  // token-exempt: 关于页紧随官方信息面板的排版密度，无对应 token（颜色无 token 体系）
+                .fontColor(this.textMuted())
+                .width('100%')
+                .padding({ top: Sp.S })
+
+              this.SectionTitle($r('app.string.about_source_section_title'),
+                $r('app.string.about_source_section_subtitle'))
+              /*
+               * 【必须同时保留上游版权与本地修改版权（2026-10-29 审核补）】漏掉上游那句等于
+               * 抹掉 MIT 要求的版权归属（`check-brand-surface` 的「关于页保留上游版权归属」正是守这条）。
+               */
+              Text($r('app.string.about_upstream_license'))
+                .fontSize(11)  // token-exempt: 关于页紧随官方信息面板的排版密度，无对应 token（颜色无 token 体系）
+                .width('100%')
+              Text($r('app.string.about_app_license'))
+                .fontSize(11)  // token-exempt: 关于页紧随官方信息面板的排版密度，无对应 token（颜色无 token 体系）
+                .width('100%')
+              this.PlainList(this.copyleftRows)
+
+              if (this.generatedAt.length > 0) {
+                Text($r('app.string.desktop_about_generated', this.generatedAt))
+                  .fontSize(10)  // token-exempt: 关于页紧随官方信息面板的排版密度，无对应 token（颜色无 token 体系）
+                  .fontColor(this.textFaint())
+                  .width('100%')
+                  .padding({ top: Sp.S, bottom: 20 })  // token-exempt: 关于页紧随官方信息面板的排版密度，无对应 token（颜色无 token 体系）
+              }
+            }
+    }
+    .width('100%')
+    .padding({ left: Sp.L, right: Sp.L, top: Sp.S })
+    .alignItems(HorizontalAlign.Start)
+  }
+
   build() {
-    Stack() {
+    if (this.embedded) {
+      // 设置分区形态：标题由设置导航承担，不画遮罩/标题栏/关闭按钮；底色与文字跟设置面板的深浅色。
+      Column() {
+        if (this.loadError.length > 0) {
+          Text(this.loadError)
+            .fontSize(Fs.CAPTION) /* was 12 */
+            .fontColor(this.errorTone())
+            .width('100%')
+            .padding({ top: Sp.S })
+        }
+        this.Content()
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start)
+      .padding({ bottom: Sp.L })
+    } else {
+      Stack() {
       /*
        * 遮罩：**完全透明**，只用来接"点外面关闭"。
        * 【2026-11-11 用户反馈「子菜单呼出后 web 背景就有点黑，背景不要做其他的变化」】
@@ -457,133 +635,7 @@ export struct AboutPanel {
         }
 
         Scroll() {
-          Column() {
-            if (this.initialTab === 'version') {
-              this.SectionTitle($r('app.string.desktop_about_version'), '')
-              this.KeyValueRow($r('app.string.desktop_about_app'), $r('app.string.desktop_about_app_name'))
-              this.KeyValueRow($r('app.string.desktop_about_app_version'), this.appVersion)
-              this.KeyValueRow($r('app.string.desktop_about_bundle'), this.bundleName)
-              this.KeyValueRow($r('app.string.desktop_about_build_mode'), this.buildMode)
-              this.KeyValueRow($r('app.string.desktop_about_core_version'), this.coreVersion)
-              if (this.upstreamLine.length > 0) {
-                Text(this.upstreamLine)
-                  .fontSize(11)  // token-exempt: 关于页紧随官方信息面板的排版密度，无对应 token（颜色无 token 体系）
-                  .fontColor('#FF666666')  // token-exempt: 关于面板固定浅色（与 Web 白底统一，不跟系统深浅）
-                  .width('100%')
-                  .padding({ top: Sp.XS })
-              }
-
-              this.SectionTitle($r('app.string.desktop_about_support'), '')
-              this.SupportLinks(this.supportRows)
-
-              /*
-               * 【措辞必须避让品牌红线】本仓 `check-brand-surface` 规定**用户可见文案**不得出现
-               * 上游产品名（那属于上游，不是我们的品牌面）。商标归属声明
-               * **照旧成立**，只是改为"相关名称与标识"来引述，法务含义不减。
-               */
-              Text($r('app.string.about_brand_disclaimer'))
-                .fontSize(11)  // token-exempt: 关于页紧随官方信息面板的排版密度，无对应 token（颜色无 token 体系）
-                .fontColor('#FF666666')  // token-exempt: 关于面板固定浅色（与 Web 白底统一，不跟系统深浅）
-                .width('100%')
-                .padding({ top: 10, bottom: 18 })  // token-exempt: 关于页紧随官方信息面板的排版密度，无对应 token（颜色无 token 体系）
-            } else {
-              this.SectionTitle($r('app.string.desktop_about_oss'), $r('app.string.desktop_about_oss_subtitle'), true)
-              if (this.summaryRows.length > 0) {
-                Text($r('app.string.desktop_about_license_summary'))
-                  .fontSize(Fs.CAPTION) /* was 12 */
-                  .fontWeight(FontWeight.Medium)
-                  .width('100%')
-                  .padding({ top: Sp.XS, bottom: 2 })  // token-exempt: 关于页紧随官方信息面板的排版密度，无对应 token（颜色无 token 体系）
-                this.PlainList(this.summaryRows)
-              }
-              Text($r('app.string.desktop_about_runtimes', this.runtimeRows.length))
-                .fontSize(Fs.CAPTION) /* was 12 */
-                .fontWeight(FontWeight.Medium)
-                .width('100%')
-                .padding({ top: Sp.S, bottom: 2 })  // token-exempt: 关于页紧随官方信息面板的排版密度，无对应 token（颜色无 token 体系）
-              this.NumberedList(this.runtimeRows)
-              Text($r('app.string.desktop_about_native_libs', this.nativeRows.length))
-                .fontSize(Fs.CAPTION) /* was 12 */
-                .fontWeight(FontWeight.Medium)
-                .width('100%')
-                .padding({ top: Sp.S, bottom: 2 })  // token-exempt: 关于页紧随官方信息面板的排版密度，无对应 token（颜色无 token 体系）
-              this.NumberedList(this.nativeRows)
-              if (this.selfLibsPresent) {
-                Text(this.selfLibsLine)
-                  .fontSize(11)  // token-exempt: 关于页紧随官方信息面板的排版密度，无对应 token（颜色无 token 体系）
-                  .fontColor('#FF666666')  // token-exempt: 关于面板固定浅色（与 Web 白底统一，不跟系统深浅）
-                  .width('100%')
-                  .padding({ top: Sp.XS })
-              }
-              Text($r('app.string.desktop_about_ohpm', this.ohpmRows.length))
-                .fontSize(Fs.CAPTION) /* was 12 */
-                .fontWeight(FontWeight.Medium)
-                .width('100%')
-                .padding({ top: Sp.S, bottom: 2 })  // token-exempt: 关于页紧随官方信息面板的排版密度，无对应 token（颜色无 token 体系）
-              this.NumberedList(this.ohpmRows)
-
-              /*
-               * 【上游核心组件默认收起（2026-11-11）】`@deepseek-ai/*` 占 npm 清单 340 条，
-               * 全部随 dsh 核心分发；平铺会把它下面 322 条真正的第三方库淹掉。
-               * 收起只是降噪，点开仍逐条可核对，信息没有删除。
-               */
-              Row() {
-                Text($r('app.string.desktop_about_upstream_fold', this.upstreamRows.length))
-                  .fontSize(Fs.CAPTION) /* was 12 */
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor('#FF1A1A1A')  // token-exempt: 关于面板固定浅色（与 Web 白底统一，不跟系统深浅）
-                Blank()
-                Text(this.upstreamExpanded ? $r('app.string.desktop_about_collapse') : $r('app.string.desktop_about_expand'))
-                  .fontSize(11)  // token-exempt: 关于页紧随官方信息面板的排版密度，无对应 token（颜色无 token 体系）
-                  .fontColor('#FF666666')  // token-exempt: 关于面板固定浅色（与 Web 白底统一，不跟系统深浅）
-              }
-              .width('100%')
-              .padding({ top: Sp.S, bottom: 2 })  // token-exempt: 关于页紧随官方信息面板的排版密度，无对应 token（颜色无 token 体系）
-              .onClick((): void => {
-                this.upstreamExpanded = !this.upstreamExpanded;
-              })
-              if (this.upstreamExpanded) {
-                this.NumberedList(this.upstreamRows)
-              }
-
-              Text($r('app.string.desktop_about_npm', this.npmRows.length))
-                .fontSize(Fs.CAPTION) /* was 12 */
-                .fontWeight(FontWeight.Medium)
-                .width('100%')
-                .padding({ top: Sp.S, bottom: 2 })  // token-exempt: 关于页紧随官方信息面板的排版密度，无对应 token（颜色无 token 体系）
-              this.NumberedList(this.npmRows)
-              Text($r('app.string.desktop_about_footer'))
-                .fontSize(11)  // token-exempt: 关于页紧随官方信息面板的排版密度，无对应 token（颜色无 token 体系）
-                .fontColor('#FF666666')  // token-exempt: 关于面板固定浅色（与 Web 白底统一，不跟系统深浅）
-                .width('100%')
-                .padding({ top: Sp.S })
-
-              this.SectionTitle($r('app.string.about_source_section_title'),
-                $r('app.string.about_source_section_subtitle'))
-              /*
-               * 【必须同时保留上游版权与本地修改版权（2026-10-29 审核补）】漏掉上游那句等于
-               * 抹掉 MIT 要求的版权归属（`check-brand-surface` 的「关于页保留上游版权归属」正是守这条）。
-               */
-              Text($r('app.string.about_upstream_license'))
-                .fontSize(11)  // token-exempt: 关于页紧随官方信息面板的排版密度，无对应 token（颜色无 token 体系）
-                .width('100%')
-              Text($r('app.string.about_app_license'))
-                .fontSize(11)  // token-exempt: 关于页紧随官方信息面板的排版密度，无对应 token（颜色无 token 体系）
-                .width('100%')
-              this.PlainList(this.copyleftRows)
-
-              if (this.generatedAt.length > 0) {
-                Text($r('app.string.desktop_about_generated', this.generatedAt))
-                  .fontSize(10)  // token-exempt: 关于页紧随官方信息面板的排版密度，无对应 token（颜色无 token 体系）
-                  .fontColor('#FF999999')  // token-exempt: 关于面板固定浅色（与 Web 白底统一，不跟系统深浅）
-                  .width('100%')
-                  .padding({ top: Sp.S, bottom: 20 })  // token-exempt: 关于页紧随官方信息面板的排版密度，无对应 token（颜色无 token 体系）
-              }
-            }
-          }
-          .width('100%')
-          .padding({ left: Sp.L, right: Sp.L, top: Sp.S })
-          .alignItems(HorizontalAlign.Start)
+          this.Content()
         }
         /*
          * 【必须显式 TopStart】Scroll 的 align 默认是 Center —— 内容比面板短时（版本页
@@ -615,8 +667,10 @@ export struct AboutPanel {
       .border({ width: 1, color: '#80FFFFFF' })  // token-exempt: 压住模糊在圆角处的暗边
       .shadow({ radius: 28, color: '#33000000', offsetY: 10 })
       .clip(true)
+      }
+      .width('100%')
+      .height('100%')
     }
-    .width('100%')
-    .height('100%')
   }
 }
+

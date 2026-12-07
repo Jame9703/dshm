@@ -169,6 +169,38 @@
       "value": "Skills"
     },
     {
+      "name": "settings_about",
+      "value": "About"
+    },
+    {
+      "name": "settings_licenses",
+      "value": "Open-source notices"
+    },
+    {
+      "name": "settings_compatibility",
+      "value": "Compatibility"
+    },
+    {
+      "name": "settings_compatibility_intro",
+      "value": "Compatibility opens the current workbench in the bundled WebUI so it can be compared with the web client item by item. The native workbench stays the default entry on this device; return here after closing the WebUI."
+    },
+    {
+      "name": "settings_compatibility_default_intro",
+      "value": "Make WebUI the default: subsequent launches go straight to the WebUI and the native workbench no longer opens automatically."
+    },
+    {
+      "name": "settings_compatibility_hint",
+      "value": "Switching carries the current session and position across. Drafts, references and attachments that cannot be restored across ends are confirmed with you first."
+    },
+    {
+      "name": "settings_compatibility_open",
+      "value": "Open WebUI in compatibility mode"
+    },
+    {
+      "name": "settings_compatibility_default",
+      "value": "Make WebUI the default"
+    },
+    {
       "name": "action_new_session",
       "value": "New session"
     },

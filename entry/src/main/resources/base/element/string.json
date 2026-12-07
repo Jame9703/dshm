@@ -185,6 +185,38 @@
       "value": "技能"
     },
     {
+      "name": "settings_about",
+      "value": "关于"
+    },
+    {
+      "name": "settings_licenses",
+      "value": "开源声明"
+    },
+    {
+      "name": "settings_compatibility",
+      "value": "兼容模式"
+    },
+    {
+      "name": "settings_compatibility_intro",
+      "value": "兼容模式用随包的 WebUI 打开当前工作台，便于与 Web 端逐项对照。原生工作台仍是这台设备的默认入口，关闭 WebUI 后回到这里。"
+    },
+    {
+      "name": "settings_compatibility_default_intro",
+      "value": "把 WebUI 设为默认：以后启动直接进入 WebUI，原生工作台不再自动打开。"
+    },
+    {
+      "name": "settings_compatibility_hint",
+      "value": "切换会把当前会话与位置一起带过去；输入框草稿、引用和附件无法跨端还原时会先向你确认。"
+    },
+    {
+      "name": "settings_compatibility_open",
+      "value": "以兼容模式打开 WebUI"
+    },
+    {
+      "name": "settings_compatibility_default",
+      "value": "将 WebUI 设为默认"
+    },
+    {
       "name": "action_new_session",
       "value": "新建会话"
     },

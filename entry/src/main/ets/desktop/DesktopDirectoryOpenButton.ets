@@ -454,8 +454,14 @@ export struct DesktopDirectoryOpenButton {
           .onChange((): void => { this.chooseReveal(key, generation); })
       }
     }
-    .width(240).backgroundColor($r('app.color.workspace_panel'))
-      .borderRadius(12).shadow(ShadowStyle.OUTER_DEFAULT_MD)
+    .width(240)
+    /*
+     * 【2026-12-07】此前整块 `workspace_panel` 底 + 自绘阴影：popup 已挂 `systemMaterial`，
+     * 不透明底把沉浸光感盖掉，观感上是"白卡片"。菜单体改为透明 + 16 圆角，
+     * 底色/阴影/材质统一交给 popup（`choicePopup`），API<26 时 popup 用默认底色兜底。
+     */
+    .backgroundColor(Color.Transparent)
+    .borderRadius(16)
   }
 
   build() {

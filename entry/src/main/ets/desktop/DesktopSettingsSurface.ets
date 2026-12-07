@@ -45,6 +45,8 @@ export interface DesktopSettingsSurfaceParams {
   fontSizeKey: (event: KeyEvent) => boolean;
   selectSection: (section: string) => void;
   openWebSection: (section: string) => void;
+  /** 「兼容模式」分区：`asDefault` 为真 = 把 WebUI 设为默认入口。 */
+  openWebCompatibility: (asDefault: boolean) => void;
   openPlugins: () => void;
 }
 
@@ -136,6 +138,7 @@ export function buildDesktopSettingsSurface(params: DesktopSettingsSurfaceParams
           capturePresetDefaultSync: params.capturePresetDefaultSync,
           onDesktopFontSizeKey: params.fontSizeKey,
           onSettingsSection: params.selectSection, onOpenWebSettingsSection: params.openWebSection,
+          onOpenWebCompatibility: params.openWebCompatibility,
           onOpenPlugins: params.openPlugins })
         if (params.remoteFeedback !== undefined) {
           DesktopRemoteFeedbackSheetToast({ feedback: params.remoteFeedback })

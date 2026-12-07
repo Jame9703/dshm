@@ -401,6 +401,8 @@ export struct IndexContent {
   onDesktopFontSizeKey?: (event: KeyEvent) => boolean;
   onSettingsSection: (section: string) => void = (_section: string): void => {};
   onOpenWebSettingsSection?: (section: string) => void;
+  /** 设置「兼容模式」分区的动作（2026-12-07 从侧栏底部账号菜单迁入）。 */
+  onOpenWebCompatibility?: (asDefault: boolean) => void;
   onOpenPlugins: () => void = (): void => {};
   // ── 形态 ──
   @State mode: LayoutMode = LayoutMode.SINGLE;
@@ -5107,6 +5109,7 @@ const stopped: OpResult = await host.stop(`Index 核心操作：${id}`);
     capturePresetDefaultSync: this.capturePresetDefaultSync,
     settingsSections: this.panelRegistry.descriptors(PanelLocation.SETTINGS),
     onSelectSettingsSection: (sectionId: string) => this.selectSettingsSection(sectionId),
+    onOpenWebCompatibility: this.onOpenWebCompatibility,
     browser: this.buildBrowserFacade(),
     answerPending: (item: PendingItem, selected: string[], custom: string) => this.answerPending(item, selected, custom),
     applyDefaultModel: (provider: string, model: string, effort: string) => this.applyDefaultModel(provider, model, effort),

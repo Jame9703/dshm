@@ -41,6 +41,7 @@ import { SettingsPresets } from './SettingsPresets';
 import { SettingsSkills } from './SettingsSkills';
 import { SettingsCore } from './SettingsCore';
 import { DesktopCloudSyncSettings } from '../desktop/DesktopCloudSyncSettings';
+import { AboutPanel } from './AboutPanel';
 import { DesktopAccountSettings } from '../desktop/DesktopAccountSettings';
 import { DesktopRemoteConnection } from '../desktop/DesktopRemoteConnection';
 import { DESKTOP_REMOTE_CONNECTION } from '../desktop/DesktopRemoteConnectionModel';
@@ -157,9 +158,21 @@ export struct SettingsPane {
   @Prop codingTools: DesktopCodingToolsSnapshot = emptyDesktopCodingToolsSnapshot();
   onCodingToolsChange: (enabled: boolean) => void = (_enabled: boolean): void => {};
   private desktopNavScroller: Scroller = new Scroller();
+  /**
+   * 「已为哪个分区对齐过导航轨道」。
+   *
+   * 【为什么要这个字段】轨道原来在 `onAreaChange` 里无条件 `scrollToIndex(选中项, AUTO)`。
+   * 列表溢出后用户一滑，滚动条从 Auto 显现 → 内容区宽度变化 → `onAreaChange` 再触发 →
+   * 又滚回选中项，表现就是「导航滑不动、最后一项永远被面板裁掉」（真机 2026-12-07 复现，
+   * 深色、sheet 高 618vp、14 项时最后一项「兼容模式」不可达）。
+   * 改成只在分区真正变化时对齐一次，滚动就不再被拉回。
+   */
+  private navAlignedFor: string = '';
   private settingsBodyScroller: Scroller = new Scroller();
   @State private modelViewport: Area | undefined = undefined;
   onOpenShortcuts: () => void = () => {};
+  /** 「兼容模式」分区的两个动作：`asDefault = true` 表示把 WebUI 设为默认入口。 */
+  onOpenWebCompatibility?: (asDefault: boolean) => void;
   onStartPresetCreator?: () => void;
   capturePresetDefaultSync?: () => DesktopPresetDefaultSync | undefined;
   /** 可用分区清单（注册表给；切换器按它画，顺序也由它定） */
@@ -202,7 +215,16 @@ export struct SettingsPane {
 
       Scroll(this.settingsBodyScroller) {
         Column({ space: Sp.L }) {
-          if (this.section === 'settings.skills') {
+          if (this.section === 'settings.about') {
+            // 版本信息（2026-12-07 从侧栏底部账号菜单迁入）：复用 AboutPanel 的内容主体，
+            // `embedded` 形态不画遮罩/标题栏/关闭按钮，颜色跟设置面板的深浅色走。
+            AboutPanel({ embedded: true, initialTab: 'version', coreVersion: this.localCoreVersion() })
+          } else if (this.section === 'settings.licenses') {
+            // 开源组件声明：同一组件、同一份 OSS-NOTICES.json，只切换页签。
+            AboutPanel({ embedded: true, initialTab: 'oss', coreVersion: this.localCoreVersion() })
+          } else if (this.section === 'settings.compatibility') {
+            this.compatibilitySection()
+          } else if (this.section === 'settings.skills') {
             // 技能段归 SettingsSkills（P4-5 拆出的域组件）：它只吃清单 + 读取结论两个 prop，
             // 没有任何写入动作与组件内状态——「读不到就说读不到」的判定留在数据层（E135）。
             SettingsSkills({
@@ -454,7 +476,43 @@ export struct SettingsPane {
     if (id === 'settings.models') { return $r('app.media.dsh_settings_data'); }
     if (id === 'settings.presets') { return $r('app.media.dsh_settings_presets'); }
     if (id === 'settings.plugins') { return $r('app.media.dsh_settings_plugins'); }
+    if (id === 'settings.about') { return $r('app.media.dsh_settings_info'); }
+    if (id === 'settings.licenses') { return $r('app.media.dsh_settings_licenses'); }
+    if (id === 'settings.compatibility') { return $r('app.media.dsh_browser_globe_outline'); }
     return $r('app.media.dsh_settings_general');
+  }
+
+  /**
+   * 「兼容模式」分区：两个动作都在设置里完成（此前是侧栏底部账号菜单里的两条）。
+   * 深浅色由设置面板的 `WithTheme` 承担，这里只用系统 token，不写死颜色。
+   */
+  @Builder
+  private compatibilitySection() {
+    Column({ space: Sp.M }) {
+      Text($r('app.string.settings_compatibility_intro'))
+        .fontSize(Fs.SECONDARY).fontColor($r('sys.color.font_primary'))
+        .width('100%').textAlign(TextAlign.Start)
+      Button($r('app.string.settings_compatibility_open'), { buttonStyle: ButtonStyleMode.EMPHASIZED })
+        .key('desktopSettingsOpenWebCompatibility').height(36).fontSize(Fs.SECONDARY).fontWeight(500)
+        .constraintSize({ minWidth: 58 }).padding({ left: 14, right: 14 }).borderRadius(Radius.M)
+        .enabled(this.onOpenWebCompatibility !== undefined)
+        .onClick((): void => { this.onOpenWebCompatibility?.(false); })
+      Divider().color($r('sys.color.comp_divider'))
+      Text($r('app.string.settings_compatibility_default_intro'))
+        .fontSize(Fs.SECONDARY).fontColor($r('sys.color.font_secondary'))
+        .width('100%').textAlign(TextAlign.Start)
+      Button($r('app.string.settings_compatibility_default'), { buttonStyle: ButtonStyleMode.NORMAL })
+        .key('desktopSettingsMakeWebDefault').height(36).fontSize(Fs.SECONDARY)
+        .constraintSize({ minWidth: 58 }).padding({ left: 14, right: 14 }).borderRadius(Radius.M)
+        .backgroundColor(Color.Transparent).border({ width: 0.5, color: $r('app.color.workspace_border') })
+        .fontColor($r('sys.color.font_primary'))
+        .enabled(this.onOpenWebCompatibility !== undefined)
+        .onClick((): void => { this.onOpenWebCompatibility?.(true); })
+      Text($r('app.string.settings_compatibility_hint'))
+        .fontSize(Fs.CAPTION).fontColor($r('sys.color.font_tertiary'))
+        .width('100%').textAlign(TextAlign.Start)
+    }
+    .width('100%').constraintSize({ maxWidth: 560 }).alignItems(HorizontalAlign.Start)
   }
 
   @Builder
@@ -504,12 +562,16 @@ export struct SettingsPane {
       .layoutWeight(1)
       .padding({ left: 12, right: 12, top: 0 })
       .edgeEffect(EdgeEffect.None).scrollBar(BarState.Auto)
-      .onAreaChange((previous: Area, current: Area): void => {
-        if (previous.width !== current.width || previous.height !== current.height) {
-          const selected = this.sections.findIndex((descriptor: PanelDescriptor): boolean => descriptor.id === this.section);
-          if (selected >= 0) { this.desktopNavScroller.scrollToIndex(selected, false, ScrollAlign.AUTO); }
-        }
-      })
+      .onAreaChange((): void => { this.alignNavRail(); })
+  }
+
+  /** 只在「当前分区」和上次对齐的分区不同时滚一次；见 `navAlignedFor` 的注释。 */
+  private alignNavRail(): void {
+    if (this.navAlignedFor === this.section) { return; }
+    const selected: number = this.sections.findIndex((descriptor: PanelDescriptor): boolean => descriptor.id === this.section);
+    if (selected < 0) { return; }
+    this.navAlignedFor = this.section;
+    this.desktopNavScroller.scrollToIndex(selected, false, ScrollAlign.AUTO);
   }
 
   @Builder
@@ -524,12 +586,7 @@ export struct SettingsPane {
       .padding({ top: 12, bottom: 14 })
       .contentStartOffset(16).contentEndOffset(16)
       .edgeEffect(EdgeEffect.None).scrollBar(BarState.On)
-      .onAreaChange((previous: Area, current: Area): void => {
-        if (previous.width !== current.width || previous.height !== current.height) {
-          const selected = this.sections.findIndex((descriptor: PanelDescriptor): boolean => descriptor.id === this.section);
-          if (selected >= 0) { this.desktopNavScroller.scrollToIndex(selected, false, ScrollAlign.AUTO); }
-        }
-      })
+      .onAreaChange((): void => { this.alignNavRail(); })
   }
 
   @Builder
