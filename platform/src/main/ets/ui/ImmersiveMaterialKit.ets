@@ -103,20 +103,18 @@ export function controlMaterial(): uiMaterial.ImmersiveMaterial | undefined {
   }
 }
 
-/**
- * 会话输入卡用的沉浸材质（REGULAR + 交互触点 + 半透明底色）。
- *
- * 【为什么带 tint】输入卡坐在会话页的纯色底上，若只挂材质、不带上色，
- * 浅色页面上材质与页面同色 ⇒ 卡片边界消失（2026-12-07 真机实测）。
- * SDK 明确"需要底色用 materialColor"，故由调用方传入带透明度的 ResourceColor；
- * 完全不透明会彻底挡住材质过滤，颜色值必须保留透明度。
- */
-export function composerMaterial(tint: ResourceColor): uiMaterial.ImmersiveMaterial | undefined {
+/** 会话输入卡使用薄材质，使滚过卡片背后的正文仍能为材质提供颜色。 */
+export function composerMaterial(): uiMaterial.ImmersiveMaterial | undefined {
   if (deviceInfo.sdkApiVersion < 26) {
     return undefined;
   }
   try {
-    return immersiveMaterialOf(uiMaterial.ImmersiveStyle.REGULAR, true, tint);
+    if (!uiMaterial.isImmersiveMaterialSupported()) { return undefined; }
+    return new uiMaterial.ImmersiveMaterial({
+      style: uiMaterial.ImmersiveStyle.THIN,
+      interactive: true,
+      lightEffect: {}
+    });
   } catch (e) {
     return undefined;
   }

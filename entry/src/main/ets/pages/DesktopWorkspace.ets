@@ -11439,92 +11439,91 @@ struct DesktopWorkspace {
   }
 
   build() {
-    WithTheme({ colorMode: this.workspaceColorMode() }) {
-      Stack() {
-        this.WorkbenchContent()
-        if (this.accountOnboarding.visible) {
-          DesktopAccountOnboardingLayer({ view: this.accountOnboarding, contentWidth: this.workbenchWidth,
-            controller: this.data?.onboarding, localePreference: this.data?.accountLanguagePreference() ?? 'system',
-            onTopUp: (href: string): void => { this.openOnboardingTopUp(href); }
-          })
-        }
-        if (!this.settingsOpen && this.remoteFeedbackNotices.length > 0) {
-          DesktopRemoteFeedbackToast({ notices: this.remoteFeedbackNotices })
-        }
-        /* 2026-12-07：关于浮层已退役——版本信息 / 开源组件声明改为设置里的原生分区
-           （`settings.about` / `settings.licenses`，AboutPanel 以 embedded 形态挂载）。 */
-        if (!this.accountOnboarding.visible && !this.settingsOpen && this.terminalCloseFailures.length > 0) {
-          DesktopTerminalCleanupOverlay({ failures: this.terminalCloseFailures, viewportWidth: this.workbenchWidth,
-            canRetry: this.ready && !this.hostError, onRetry: (sessionId: string, id: string): void => {
-              this.data?.terminalClosures.retry(sessionId, id);
-            } })
-        }
-        /* 深浅色过渡：盖住切换前的一帧，颜色落定后淡出（系统没有给三方应用做这件事）。
-           不参与命中测试，键盘/指针事件继续落到下面的真实界面。 */
-        if (this.themeFadePixel !== undefined) {
-          Image(this.themeFadePixel)
-            .width('100%').height('100%')
-            .objectFit(ImageFit.Fill)
-            .interpolation(ImageInterpolation.Medium)
-            .opacity(this.themeFadeOpacity)
-            .hitTestBehavior(HitTestMode.None)
-            .accessibilityLevel('no-hide-descendants')
-        }
-      }.width('100%').height('100%')
-      .onKeyEvent((event: KeyEvent): boolean => {
-        this.noteKeyboardModality(event);
-        if (this.desktopFontSizeShortcut(event)) { return true; }
-        if (event.type === KeyType.Up) {
-          this.sidebarContextKeys.delete(event.keyCode);
-          observeDesktopApprovalKeyRelease(this.getUIContext(), event);
-        }
-        if (this.sidebarRowContext !== undefined && event.type === KeyType.Down && event.keyCode === KeyCode.KEYCODE_ESCAPE) {
-          const context = this.sidebarRowContext;
-          this.markSidebarRowRestore(context);
-          this.finishSidebarRowDismiss(context);
-          event.stopPropagation();
-          return true;
-        }
-        if (this.workspaceOpenLocalKey(event)) { return true; }
-        if (this.workspaceChordShortcut(event)) { return true; }
-        if (this.dockOccurrenceShortcut(event)) { return true; }
-        if (this.workspaceEnterShortcut(event)) {
-          event.stopPropagation();
-          return true;
-        }
-        if (!this.settingsOpen && this.accountDialog < 0 && event.type === KeyType.Down &&
-            event.keyCode === KeyCode.KEYCODE_ESCAPE && this.dismissSessionEnvironment()) {
-          event.stopPropagation();
-          return true;
-        }
-        this.updateTimelineWheelModifier(event);
-        return false;
-      })
-      .onTouch((event: TouchEvent): void => {
-        if (event.type === TouchType.Down) { this.notePointerModality(); this.resetShortcutChord(); }
-      })
-      .onMouse((event: MouseEvent): void => {
-        if (!this.hoverPointer && (event.source === SourceType.Mouse || event.sourceTool === SourceTool.MOUSE ||
-          event.sourceTool === SourceTool.TOUCHPAD)) { this.hoverPointer = true; }
-        if (event.action === MouseAction.Press) { this.notePointerModality(); this.resetShortcutChord(); }
-      })
-      .onAreaChange((_, area: Area): void => {
-        this.workbenchBounds = area;
-        this.workbenchWidth = Number(area.width);
-        this.workbenchHeight = Number(area.height);
-        this.resizeSettingsSurface();
-        this.openFirstTimelineTree();
-        this.sidebarWidth = this.sidebarUserWidth > 0 ? this.clampSidebarWidth(this.sidebarUserWidth) :
-          Math.max(160, Math.min(280, Number(area.width) * 0.48));
-        const narrow: boolean = Number(area.width) > 0 && Number(area.width) < SIDEBAR_AUTO_COLLAPSE_WIDTH;
-        if (narrow !== this.sidebarAutoCollapsed) {
-          this.sidebarAutoCollapsed = narrow;
-          this.cancelSidebarAnimation();
-          this.sidebarCollapsed = narrow ? true : this.sidebarManualCollapsed;
-        }
-        // 初始宽 0.45 ×（窗口 − 侧栏），对齐 columns.ts 的 RIGHTBAR_DEFAULT_RATIO；上限交给 clampDockWidth 的可用宽度。
-        this.defaultDockWidth = Math.max(DOCK_MIN_WIDTH, (Number(area.width) - this.sidebarWidth) * 0.45);
-      })
-    }
+    // The ability color mode drives the workspace and its native material surfaces.
+    Stack() {
+      this.WorkbenchContent()
+      if (this.accountOnboarding.visible) {
+        DesktopAccountOnboardingLayer({ view: this.accountOnboarding, contentWidth: this.workbenchWidth,
+          controller: this.data?.onboarding, localePreference: this.data?.accountLanguagePreference() ?? 'system',
+          onTopUp: (href: string): void => { this.openOnboardingTopUp(href); }
+        })
+      }
+      if (!this.settingsOpen && this.remoteFeedbackNotices.length > 0) {
+        DesktopRemoteFeedbackToast({ notices: this.remoteFeedbackNotices })
+      }
+      /* 2026-12-07：关于浮层已退役——版本信息 / 开源组件声明改为设置里的原生分区
+         （`settings.about` / `settings.licenses`，AboutPanel 以 embedded 形态挂载）。 */
+      if (!this.accountOnboarding.visible && !this.settingsOpen && this.terminalCloseFailures.length > 0) {
+        DesktopTerminalCleanupOverlay({ failures: this.terminalCloseFailures, viewportWidth: this.workbenchWidth,
+          canRetry: this.ready && !this.hostError, onRetry: (sessionId: string, id: string): void => {
+            this.data?.terminalClosures.retry(sessionId, id);
+          } })
+      }
+      /* 深浅色过渡：盖住切换前的一帧，颜色落定后淡出（系统没有给三方应用做这件事）。
+         不参与命中测试，键盘/指针事件继续落到下面的真实界面。 */
+      if (this.themeFadePixel !== undefined) {
+        Image(this.themeFadePixel)
+          .width('100%').height('100%')
+          .objectFit(ImageFit.Fill)
+          .interpolation(ImageInterpolation.Medium)
+          .opacity(this.themeFadeOpacity)
+          .hitTestBehavior(HitTestMode.None)
+          .accessibilityLevel('no-hide-descendants')
+      }
+    }.width('100%').height('100%')
+    .onKeyEvent((event: KeyEvent): boolean => {
+      this.noteKeyboardModality(event);
+      if (this.desktopFontSizeShortcut(event)) { return true; }
+      if (event.type === KeyType.Up) {
+        this.sidebarContextKeys.delete(event.keyCode);
+        observeDesktopApprovalKeyRelease(this.getUIContext(), event);
+      }
+      if (this.sidebarRowContext !== undefined && event.type === KeyType.Down && event.keyCode === KeyCode.KEYCODE_ESCAPE) {
+        const context = this.sidebarRowContext;
+        this.markSidebarRowRestore(context);
+        this.finishSidebarRowDismiss(context);
+        event.stopPropagation();
+        return true;
+      }
+      if (this.workspaceOpenLocalKey(event)) { return true; }
+      if (this.workspaceChordShortcut(event)) { return true; }
+      if (this.dockOccurrenceShortcut(event)) { return true; }
+      if (this.workspaceEnterShortcut(event)) {
+        event.stopPropagation();
+        return true;
+      }
+      if (!this.settingsOpen && this.accountDialog < 0 && event.type === KeyType.Down &&
+          event.keyCode === KeyCode.KEYCODE_ESCAPE && this.dismissSessionEnvironment()) {
+        event.stopPropagation();
+        return true;
+      }
+      this.updateTimelineWheelModifier(event);
+      return false;
+    })
+    .onTouch((event: TouchEvent): void => {
+      if (event.type === TouchType.Down) { this.notePointerModality(); this.resetShortcutChord(); }
+    })
+    .onMouse((event: MouseEvent): void => {
+      if (!this.hoverPointer && (event.source === SourceType.Mouse || event.sourceTool === SourceTool.MOUSE ||
+        event.sourceTool === SourceTool.TOUCHPAD)) { this.hoverPointer = true; }
+      if (event.action === MouseAction.Press) { this.notePointerModality(); this.resetShortcutChord(); }
+    })
+    .onAreaChange((_, area: Area): void => {
+      this.workbenchBounds = area;
+      this.workbenchWidth = Number(area.width);
+      this.workbenchHeight = Number(area.height);
+      this.resizeSettingsSurface();
+      this.openFirstTimelineTree();
+      this.sidebarWidth = this.sidebarUserWidth > 0 ? this.clampSidebarWidth(this.sidebarUserWidth) :
+        Math.max(160, Math.min(280, Number(area.width) * 0.48));
+      const narrow: boolean = Number(area.width) > 0 && Number(area.width) < SIDEBAR_AUTO_COLLAPSE_WIDTH;
+      if (narrow !== this.sidebarAutoCollapsed) {
+        this.sidebarAutoCollapsed = narrow;
+        this.cancelSidebarAnimation();
+        this.sidebarCollapsed = narrow ? true : this.sidebarManualCollapsed;
+      }
+      // 初始宽 0.45 ×（窗口 − 侧栏），对齐 columns.ts 的 RIGHTBAR_DEFAULT_RATIO；上限交给 clampDockWidth 的可用宽度。
+      this.defaultDockWidth = Math.max(DOCK_MIN_WIDTH, (Number(area.width) - this.sidebarWidth) * 0.45);
+    })
   }
 }
