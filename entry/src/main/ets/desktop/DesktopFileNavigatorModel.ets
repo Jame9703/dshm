@@ -29,3 +29,19 @@ export function desktopFileNavigatorRelativePath(path: string, workspace: string
     path.slice(root.length + 1) : path;
   return desktopWorkspaceRelativePath(relative) ? relative : '';
 }
+
+/** `path:line` 引用拆成路径与 1-based 行号；没有行号时 line = 0。 */
+export interface DesktopArtifactLineTarget {
+  path: string;
+  line: number;
+}
+
+const ARTIFACT_LINE: RegExp = new RegExp('^(.+):(\\d{1,7})$');
+
+export function desktopArtifactLine(value: string): DesktopArtifactLineTarget {
+  const match = ARTIFACT_LINE.exec(value);
+  if (match === null) { return { path: value, line: 0 }; }
+  const line = Number(match[2]);
+  return match[1].length > 0 && Number.isSafeInteger(line) && line > 0 ?
+    { path: match[1], line: line } : { path: value, line: 0 };
+}

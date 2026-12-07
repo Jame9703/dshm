@@ -344,14 +344,26 @@ export function desktopDockBrowserAddress(layout: DesktopDockLayout, id: string,
 }
 
 export function desktopDockNavigatePreview(layout: DesktopDockLayout, path: string, name: string,
-  sourceSessionId?: string, replaceId?: string): DesktopDockLayout {
+  sourceSessionId?: string, replaceId?: string, line?: number): DesktopDockLayout {
   if (!path) { return layout; }
   const tabs = layout.panes.flatMap((pane: DesktopDockPane): DesktopDockTab[] => pane.tabs)
     .concat(layout.floats.map((panel: DesktopDockFloat): DesktopDockTab => panel.tab));
   const existing = tabs.find((tab: DesktopDockTab): boolean => tab.kind === DesktopDockKind.PREVIEW &&
     tab.sourceSessionId === sourceSessionId && tab.file?.path === path);
   if (existing !== undefined) {
-    return existing.id === replaceId ? layout : desktopDockOpen(layout, existing, false);
+    if (existing.id === replaceId) { return layout; }
+    // 同一文件带新的行号进来：保留页签身份，只把行号换成这次的目标，让面板重新定位。
+    if (line === undefined || existing.file?.line === line) { return desktopDockOpen(layout, existing, false); }
+    const next = copyDock(layout);
+    const retarget: DesktopDockTab = { id: existing.id, kind: DesktopDockKind.PREVIEW, title: existing.title,
+      file: { path: path, name: name, line: line }, sourceSessionId: existing.sourceSessionId };
+    for (const pane of next.panes) {
+      const index = pane.tabs.findIndex((candidate: DesktopDockTab): boolean => candidate.id === existing.id);
+      if (index >= 0) { pane.tabs[index] = retarget; return next; }
+    }
+    const floating = next.floats.findIndex((panel: DesktopDockFloat): boolean => panel.tab.id === existing.id);
+    if (floating >= 0) { next.floats[floating] = { tab: retarget, rect: next.floats[floating].rect }; }
+    return next;
   }
   const replace = tabs.find((tab: DesktopDockTab): boolean =>
     tab.id === replaceId && tab.kind === DesktopDockKind.PREVIEW && tab.sourceSessionId === sourceSessionId);
@@ -365,7 +377,8 @@ export function desktopDockNavigatePreview(layout: DesktopDockLayout, path: stri
     } while (used.has(id));
   }
   const preview: DesktopDockTab = { id: id, kind: DesktopDockKind.PREVIEW, title: name || path,
-    file: { path: path, name: name }, sourceSessionId: sourceSessionId };
+    file: line === undefined ? { path: path, name: name } : { path: path, name: name, line: line },
+    sourceSessionId: sourceSessionId };
   if (replace === undefined) { return desktopDockOpen(layout, preview, false); }
   const next = copyDock(layout);
   for (const pane of next.panes) {

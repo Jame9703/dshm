@@ -51,6 +51,12 @@ export struct DesktopFileCodePreview {
   @Prop @Watch('refresh') shown: boolean = true;
   @Prop wrap: boolean = true;
   @Prop codeFamily: string = 'monospace';
+  /** 1-based source line to reveal; `targetToken` re-triggers the jump for a repeated request. */
+  @Prop @Watch('jumpToTarget') targetLine: number = 0;
+  @Prop @Watch('jumpToTarget') targetToken: number = 0;
+
+  @State private markedLine: number = 0;
+  @State private markHighlight: boolean = false;
 
   @State private copied: boolean = false;
   @State private viewWidth: number = 0;
@@ -64,10 +70,13 @@ export struct DesktopFileCodePreview {
   private mounted: boolean = false;
   private darkCode: boolean = false;
   private copyTimer: number = -1;
+  private jumpTimer: number = -1;
+  private markTimer: number = -1;
 
   aboutToAppear(): void {
     this.mounted = true;
     this.refresh();
+    this.jumpToTarget();
   }
 
   aboutToDisappear(): void {
@@ -75,6 +84,41 @@ export struct DesktopFileCodePreview {
     this.generation++;
     this.highlighter?.reset();
     clearTimeout(this.copyTimer);
+    clearTimeout(this.jumpTimer);
+    clearTimeout(this.markTimer);
+  }
+
+  /**
+   * Scroll a `path:line` navigation into view and flash the line.
+   * WebUI TextPreview.tsx:173-175 的 scrollToLine + markLine：只认已加载的行，
+   * 行不在当前页时由面板负责换页，这里不改页。
+   */
+  private jumpToTarget(): void {
+    if (!this.mounted || !this.shown || this.targetLine <= 0) { return; }
+    const index = this.targetLine - this.firstLine;
+    if (index < 0) { return; }
+    clearTimeout(this.jumpTimer);
+    // 等数据源重置后的第一帧建出行，再滚动到该行。
+    this.jumpTimer = setTimeout((): void => {
+      this.jumpTimer = -1;
+      if (!this.mounted || !this.shown) { return; }
+      try { this.vertical.scrollToIndex(index, true, ScrollAlign.CENTER); } catch (_) {}
+      this.markLine(this.targetLine);
+    }, 40);
+  }
+
+  /** 2s 渐隐高亮，节奏对齐 WebUI `line-mark-fade`（前 30% 保持，再淡出）。 */
+  private markLine(line: number): void {
+    clearTimeout(this.markTimer);
+    this.markedLine = line;
+    this.markHighlight = true;
+    this.markTimer = setTimeout((): void => {
+      this.getUIContext().animateTo({ duration: 1200, curve: Curve.EaseIn }, (): void => { this.markHighlight = false; });
+      this.markTimer = setTimeout((): void => {
+        this.markTimer = -1;
+        if (this.mounted) { this.markedLine = 0; }
+      }, 1300);
+    }, 600);
   }
 
   private isDark(): boolean {
@@ -167,6 +211,8 @@ export struct DesktopFileCodePreview {
               .lineHeight(CODE_LINE).fontColor($r('sys.color.font_primary')).copyOption(CopyOptions.LocalDevice)
               .wordBreak(this.wrap ? WordBreak.BREAK_ALL : WordBreak.NORMAL)
           }.width('100%').padding({ left: 16, right: 16 }).alignItems(VerticalAlign.Top)
+            .backgroundColor(line.number === this.markedLine && this.markHighlight ?
+              $r('app.color.workspace_selection') : Color.Transparent)
         }
       }, (line: DesktopFileCodeRow): string => line.key)
     }.width(width).height('100%').padding({ top: 12, bottom: 12 }).scrollBar(BarState.Auto)

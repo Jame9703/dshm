@@ -48,6 +48,8 @@ import { DesktopReferenceSource } from './DesktopReferenceActions';
 export interface DesktopFileNavigation {
   path: string;
   name: string;
+  /** 1-based source line to reveal, from `path:line` references (WebUI open-in-app `params.line`). */
+  line?: number;
 }
 
 interface WorkspaceFileMenuTarget {
@@ -127,7 +129,9 @@ function pdfName(name: string): boolean { return name.toLowerCase().endsWith('.p
 function nextNavigatorFocus(rows: DesktopFileNavigatorRow[], path: string | undefined, down: boolean): number | undefined {
   const current = path === undefined ? -1 : rows.findIndex((row: DesktopFileNavigatorRow): boolean => row.path === path);
   if (path !== undefined && current === -1) { return undefined; }
-  const next = current + (down ? 1 : -1);
+  let next = current + (down ? 1 : -1);
+  // 目录状态提示行不可聚焦、不可选中。
+  while (next >= 0 && next < rows.length && rows[next].note !== undefined) { next += down ? 1 : -1; }
   return next >= -1 && next < rows.length ? next : undefined;
 }
 
@@ -197,6 +201,10 @@ export struct DesktopFilesPane {
   @State private previewWrap: boolean = true;
   @State private previewOffset: number = 1;
   @State private previewLines: number = 0;
+  // 行号定位：待落地的目标行与下发给代码预览的跳转标记（token 让同一行再次打开也能重新跳）。
+  @State private previewTargetLine: number = 0;
+  @State private previewTargetToken: number = 0;
+  private pendingPreviewLine: number = 0;
   @State private navigatorRowWidth: number = 0;
   @State private navigatorCurrent: string = '';
   @State private fileMenu?: WorkspaceFileMenu = undefined;
@@ -257,12 +265,36 @@ export struct DesktopFilesPane {
   private openRequested(): void {
     const file = this.requested;
     if (this.active && file !== undefined && file.path.length > 0) {
-      if (this.selected?.path === file.path && this.selected?.name === file.name) { return; }
+      const line = file.line !== undefined && file.line > 0 ? Math.floor(file.line) : 0;
+      if (this.selected?.path === file.path && this.selected?.name === file.name) {
+        // 同一个文件再次带行号打开：不重载，直接定位。
+        if (line > 0) { this.revealPreviewLine(line); }
+        return;
+      }
+      this.pendingPreviewLine = line;
       const navigation = this.filledPreviewNavigation(file.path);
       this.openPreview({ path: file.path, name: file.name, directory: false, depth: 0, expanded: false, loading: false },
         navigation);
       if (this.navigatorView.open) { this.locatePreviewInNavigator(); }
     }
+  }
+
+  /** 让首页覆盖目标行：行落在页面中部，代码预览随后按标记滚到该行并短暂高亮。 */
+  private previewPageStart(line: number): number {
+    return line > 0 ? Math.max(1, line - Math.floor(PREVIEW_LINES / 2)) : 1;
+  }
+
+  private revealPreviewLine(line: number): void {
+    if (line <= 0) { return; }
+    if (line >= this.previewOffset && line < this.previewOffset + Math.max(this.previewLines, 1)) {
+      this.previewTargetLine = line;
+      this.previewTargetToken++;
+      return;
+    }
+    const row = this.selected;
+    if (row === undefined) { return; }
+    this.pendingPreviewLine = line;
+    this.loadPreview(row, this.previewPageStart(line)).catch((): void => {});
   }
 
   private args(path: string): Record<string, Object> {
@@ -562,6 +594,7 @@ export struct DesktopFilesPane {
     this.cancelPreviewWatch = undefined;
     this.previewRevision++;
     this.selected = undefined;
+    this.previewTargetLine = 0;
     this.preview = undefined;
     this.htmlFile = undefined;
     this.delimitedTable = undefined;
@@ -628,7 +661,7 @@ export struct DesktopFilesPane {
     this.previewWrap = true;
     this.selected = row;
     this.prepareFileOpen(row);
-    const loaded = this.loadPreview(row);
+    const loaded = this.loadPreview(row, this.previewPageStart(this.pendingPreviewLine));
     if (navigation !== undefined) {
       const revision = this.previewRevision;
       loaded.then((): void => { this.finishFilledPreviewNavigation(navigation, revision); }).catch((): void => {});
@@ -717,6 +750,11 @@ export struct DesktopFilesPane {
         this.previewOffset = offset;
         this.previewLines = getNumber(result.value, 'lines') ?? 0;
         this.preview = projectWorkspaceText(result.value, row.path, row.name, 0);
+        const target = this.pendingPreviewLine;
+        if (target > 0) {
+          this.pendingPreviewLine = 0;
+          this.revealPreviewLine(target);
+        }
       } else {
         const code = result.error?.code ?? '';
         this.previewError = desktopHostProblem(result);
@@ -1598,7 +1636,10 @@ export struct DesktopFilesPane {
 
   @Builder
   private FileLine(row: DesktopFileNavigatorRow) {
-    Stack({ alignContent: Alignment.Start }) {
+    if (row.note !== undefined) {
+      this.FileNote(row)
+    } else {
+      Stack({ alignContent: Alignment.Start }) {
       // Use a labeled Button for focus. Draw the richer row as its sibling.
       Button(row.name, { type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL })
         .key((row.spans === undefined ? 'desktopWorkspaceFile-' : 'desktopFileSearchResult-') + row.path)
@@ -1627,12 +1668,35 @@ export struct DesktopFilesPane {
           else { this.onOpenFile(row.path, row.name); }
         })
       this.FileLineDecoration(row)
-    }.width('100%').height(FILE_ROW_HEIGHT)
+      }.width('100%').height(FILE_ROW_HEIGHT)
+    }
+  }
+
+  /** WebUI FileTree.tsx:285-296 的提示行：与条目同缩进、13 号次要色、不参与命中与键盘遍历。 */
+  @Builder
+  private FileNote(row: DesktopFileNavigatorRow) {
+    Text(this.noteLabel(row))
+      .key('desktopFileNote-' + this.rowKey(row))
+      .fontSize(12)
+      .fontColor(row.note === 'failed' ? $r('sys.color.warning') : $r('sys.color.font_secondary'))
+      .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+      .width('100%').height(FILE_ROW_HEIGHT)
+      .padding({ left: 10 + Math.min(row.depth, 8) * 22 + 22, right: 10 })
+      .accessibilityLevel('no')
+  }
+
+  private noteLabel(row: DesktopFileNavigatorRow): ResourceStr {
+    if (row.note === 'loading') { return $r('app.string.desktop_files_loading'); }
+    if (row.note === 'failed') { return row.noteText ?? ''; }
+    if (row.note === 'emptyHidden') { return $r('app.string.desktop_files_empty_hidden'); }
+    if (row.note === 'truncated') { return $r('app.string.desktop_files_list_truncated'); }
+    return $r('app.string.desktop_files_empty');
   }
 
   private rowKey(row: DesktopFileNavigatorRow): string {
     const view = row.spans === undefined ? '' : this.navigatorView.query.trim() + ':';
-    return `${view}${row.path}:${row.depth}:${row.directory}:${row.expanded}:${row.loading}`;
+    const note = row.note === undefined ? '' : `:note:${row.note}:${row.noteText ?? ''}`;
+    return `${view}${row.path}:${row.depth}:${row.directory}:${row.expanded}:${row.loading}${note}`;
   }
 
   /** Button takes string or Resource, not the ResourceStr union a ternary produces. */
@@ -1780,7 +1844,8 @@ export struct DesktopFilesPane {
         Column() {
           DesktopFileCodePreview({ source: this.preview.text, language: desktopFilePreviewCodeLanguage(this.preview.name),
             firstLine: this.previewOffset, ownerKey: this.sessionId + ':' + this.preview.path, shown: this.shown,
-            wrap: this.previewWrap, codeFamily: this.codeFamily })
+            wrap: this.previewWrap, codeFamily: this.codeFamily,
+            targetLine: this.previewTargetLine, targetToken: this.previewTargetToken })
         }.width('100%').layoutWeight(1)
       } else {
         Scroll() {
@@ -1813,20 +1878,11 @@ export struct DesktopFilesPane {
       if (this.previewOnly || this.searchBarOpen) {
         Column() { this.SearchBar() }.width('100%').height(42).padding({ top: 8, right: 8, bottom: 4, left: 8 })
       }
-      if (this.navigatorView.searching || (!this.navigatorView.query.trim() && this.navigatorView.rootLoading && this.navigatorView.rows.length === 0)) {
+      if (this.navigatorView.searching) {
         LoadingProgress().width(22).height(22).margin(6)
       }
       if (this.navigatorView.query.trim()) {
         this.SearchStatus()
-      } else if (this.navigatorView.notice) {
-        Text(this.navigatorView.notice).fontSize(12).fontColor($r('sys.color.warning')).padding({ top: 3, bottom: 3, left: 10, right: 10 })
-      }
-      if (!this.navigatorView.query.trim() && this.navigatorView.rootTruncated) {
-        Text($r('app.string.desktop_files_list_truncated')).fontSize(12).padding({ top: 3, bottom: 3, left: 10, right: 10 })
-      }
-      if (!this.navigatorView.query.trim() && !this.navigatorView.rootLoading && this.navigatorView.rows.length === 0 && !this.navigatorView.notice) {
-        Text($r('app.string.desktop_files_empty')).fontSize(13).fontColor($r('sys.color.font_secondary'))
-          .padding({ top: 12, bottom: 12, left: 10, right: 10 })
       }
       List({ scroller: this.navigatorScroller }) {
         ForEach(this.navigatorRows(), (row: DesktopFileNavigatorRow): void => {

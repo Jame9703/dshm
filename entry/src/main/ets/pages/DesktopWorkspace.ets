@@ -37,6 +37,8 @@ import { desktopBrowserAddress } from '../desktop/DesktopBrowserAddress';
 import lazy { DesktopFilesPane } from '../desktop/DesktopFilesPane';
 import { DesktopFileNavigatorBook, DesktopFileNavigatorLink, desktopFileNavigatorKey } from '../desktop/DesktopFileNavigator';
 import { desktopFileTypeIcon } from '../desktop/DesktopFileType';
+import { desktopArtifactLine } from '../desktop/DesktopFileNavigatorModel';
+import type { DesktopArtifactLineTarget } from '../desktop/DesktopFileNavigatorModel';
 import { DesktopFileSearchPreferenceBook } from '../desktop/DesktopFileSearchPreference';
 import type { DesktopDocumentViewState } from '../desktop/DesktopDocumentZoomModel';
 import lazy { DesktopChangesPane } from '../desktop/DesktopChangesPane';
@@ -890,6 +892,9 @@ struct DesktopWorkspace {
   @State private accountLauncherSignedIn: boolean = false;
   @State private accountLauncherName: string = '';
   @State private accountLauncherAvatar: string = '';
+  @State private accountLauncherAvatarReady: boolean = false;
+  @State private accountLauncherAvatarStale: boolean = false;
+  private accountLauncherAvatarEpoch: number = 0;
   private accountLauncherUid: string = '';
   private accountLauncherProfileRevision: number = -1;
   @State private accountNotices: DesktopAccountNotice[] = [];
@@ -1454,6 +1459,9 @@ struct DesktopWorkspace {
     this.accountLauncherSignedIn = false;
     this.accountLauncherName = '';
     this.accountLauncherAvatar = '';
+    this.accountLauncherAvatarReady = false;
+    this.accountLauncherAvatarStale = false;
+    this.accountLauncherAvatarEpoch++;
     this.accountLauncherUid = '';
     this.accountLauncherProfileRevision = -1;
     this.subagentAddresses.clear();
@@ -7154,9 +7162,14 @@ struct DesktopWorkspace {
     return true;
   }
 
-  private showArtifact(path: string, name: string, sessionId: string = this.sessionId): void {
+  private showArtifact(path: string, name: string, sessionId: string = this.sessionId, line?: number): void {
     const source = sessionId === this.sessionId ? undefined : sessionId;
-    const next = desktopDockNavigatePreview(this.rightDock, path, name, source);
+    // `path:12` 形式的引用（聊天里的文件行引用、诊断定位）把行号带到预览里。
+    const target: DesktopArtifactLineTarget = line !== undefined && line > 0 ?
+      { path: path, line: Math.floor(line) } : desktopArtifactLine(path);
+    const suffix = ':' + target.line.toString();
+    const title = target.line > 0 && name.endsWith(suffix) ? name.slice(0, name.length - suffix.length) : name;
+    const next = desktopDockNavigatePreview(this.rightDock, target.path, title, source, undefined, target.line);
     if (next !== this.rightDock) { this.setDock(next); }
   }
 
@@ -7940,7 +7953,14 @@ struct DesktopWorkspace {
     this.accountLauncherProfileRevision = snapshot.profileRevision;
     this.accountLauncherName = snapshot.profileLoaded ? snapshot.profile?.name || snapshot.profile?.contact ||
       this.accessibilityLabel($r('app.string.desktop_account_settings_signed_in')) : '';
-    this.accountLauncherAvatar = snapshot.profile?.avatarUrl ?? '';
+    const avatar = snapshot.profile?.avatarUrl ?? '';
+    if (avatar !== this.accountLauncherAvatar || this.accountLauncherAvatarStale) {
+      // 与 WebUI AccountAvatarLoader 一致：换 URL 或上次加载失败时重试，先回到图标兜底，加载成功再显示图片。
+      this.accountLauncherAvatarEpoch++;
+      this.accountLauncherAvatarReady = false;
+      this.accountLauncherAvatarStale = false;
+    }
+    this.accountLauncherAvatar = avatar;
     this.accountLauncherUid = snapshot.profileId;
   }
 
@@ -8621,7 +8641,7 @@ struct DesktopWorkspace {
     Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
       Row({ space: 8 }) {
         if (this.accountLauncherSignedIn) {
-          this.AccountLauncherAvatar(this.accountLauncherAvatar)
+          this.AccountLauncherAvatar()
         } else {
           Image($r('app.media.dsh_account_menu_dots')).width(14).height(14).supportSvg2(true).accessibilityLevel('no')
         }
@@ -8646,15 +8666,24 @@ struct DesktopWorkspace {
   }
 
   @Builder
-  private AccountLauncherAvatar(href: string) {
+  private AccountLauncherAvatar() {
+    // 状态必须在 Builder 体内读取：@Builder 的按值入参不会随状态变化刷新，
+    // 之前 `AccountLauncherAvatar(this.accountLauncherAvatar)` 在资料就绪前渲染了一次，
+    // 之后 URL 变化时 `if (href.length > 0)` 分支不再重算，于是永远停在人形图标。
     Stack() {
-      if (href.length > 0) {
-        Image(href).width(24).height(24).borderRadius(12).objectFit(ImageFit.Cover).draggable(false).accessibilityLevel('no')
-          .onError((): void => { if (this.accountLauncherAvatar === href) { this.accountLauncherAvatar = ''; } })
-      } else {
-        Image($r('app.media.dsh_settings_account')).width(16).height(16).supportSvg2(true).accessibilityLevel('no')
+      // WebUI AccountAvatar.tsx：只有图片 ready 才显示，否则用 person 图标兜底。
+      Image($r('app.media.dsh_settings_account')).width(16).height(16).supportSvg2(true).accessibilityLevel('no')
+      if (this.accountLauncherAvatar.length > 0 && !this.accountLauncherAvatarStale) {
+        Image(this.accountLauncherAvatar).key('desktopSidebarAccountAvatar-' + this.accountLauncherAvatarEpoch.toString())
+          .width(24).height(24).objectFit(ImageFit.Cover).draggable(false).accessibilityLevel('no')
+          .opacity(this.accountLauncherAvatarReady ? 1 : 0)
+          .onComplete((): void => { this.accountLauncherAvatarReady = true; })
+          .onError((): void => {
+            this.accountLauncherAvatarReady = false;
+            this.accountLauncherAvatarStale = true;
+          })
       }
-    }.width(24).height(24).borderRadius(12).backgroundColor($r('app.color.workspace_selection'))
+    }.width(24).height(24).borderRadius(12).clip(true).backgroundColor($r('app.color.workspace_selection'))
   }
 
   @Builder

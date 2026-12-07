@@ -4741,8 +4741,32 @@
       "value": "Too many entries, showing only some of them."
     },
     {
+      "name": "desktop_trace_lane_input",
+      "value": "Input"
+    },
+    {
+      "name": "desktop_trace_lane_model",
+      "value": "Model"
+    },
+    {
+      "name": "desktop_trace_lane_tools",
+      "value": "Tools"
+    },
+    {
+      "name": "desktop_trace_range_clear",
+      "value": "Clear range"
+    },
+    {
       "name": "desktop_files_empty",
       "value": "Empty directory"
+    },
+    {
+      "name": "desktop_files_empty_hidden",
+      "value": "Hidden entries are not shown"
+    },
+    {
+      "name": "desktop_files_loading",
+      "value": "Reading…"
     },
     {
       "name": "desktop_files_back",

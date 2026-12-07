@@ -4873,8 +4873,32 @@
       "value": "条目太多，只显示了一部分。"
     },
     {
+      "name": "desktop_trace_lane_input",
+      "value": "输入"
+    },
+    {
+      "name": "desktop_trace_lane_model",
+      "value": "模型"
+    },
+    {
+      "name": "desktop_trace_lane_tools",
+      "value": "工具"
+    },
+    {
+      "name": "desktop_trace_range_clear",
+      "value": "清除范围"
+    },
+    {
       "name": "desktop_files_empty",
       "value": "空目录"
+    },
+    {
+      "name": "desktop_files_empty_hidden",
+      "value": "隐藏项未显示"
+    },
+    {
+      "name": "desktop_files_loading",
+      "value": "正在读取…"
     },
     {
       "name": "desktop_files_back",

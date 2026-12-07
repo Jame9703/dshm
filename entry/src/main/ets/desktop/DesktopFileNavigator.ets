@@ -16,7 +16,17 @@ export interface DesktopFileNavigatorRow {
   expanded: boolean;
   loading: boolean;
   spans?: DesktopFileNameSpan[];
+  /** Note rows (loading / failure / empty / hidden-only / truncated) draw as text, not as entries. */
+  note?: string;
+  noteText?: string;
 }
+
+/** WebUI FileTree.tsx:285-296 note kinds, one set per directory level. */
+export const DESKTOP_FILE_NOTE_LOADING: string = 'loading';
+export const DESKTOP_FILE_NOTE_FAILED: string = 'failed';
+export const DESKTOP_FILE_NOTE_EMPTY: string = 'empty';
+export const DESKTOP_FILE_NOTE_EMPTY_HIDDEN: string = 'emptyHidden';
+export const DESKTOP_FILE_NOTE_TRUNCATED: string = 'truncated';
 
 export interface DesktopFileNavigatorView {
   open: boolean;
@@ -45,6 +55,7 @@ interface Directory {
   loading: boolean;
   again: boolean;
   truncated: boolean;
+  failure: string;
   stop?: () => void;
 }
 
@@ -277,7 +288,7 @@ export class DesktopFileNavigator {
   private args(path: string): Record<string, Object> { return { 'workspaceFileScopeId': this.sessionId, 'path': path }; }
 
   private expand(path: string): void {
-    const directory: Directory = { children: [], loading: false, again: false, truncated: false };
+    const directory: Directory = { children: [], loading: false, again: false, truncated: false, failure: '' };
     this.directories.set(path, directory);
     this.watch(path, directory);
     this.list(path, directory);
@@ -315,6 +326,7 @@ export class DesktopFileNavigator {
       const projection = projectWorkspaceListing(result.value, path === ROOT ? '' : path, []);
       directory.children = projection.nodes.filter((file: FileNode): boolean => desktopWorkspaceRelativePath(file.path));
       directory.truncated = projection.truncated;
+      directory.failure = '';
       for (const key of this.directories.keys()) {
         const parent = key.lastIndexOf('/');
         if (key !== ROOT && (parent < 0 ? ROOT : key.slice(0, parent)) === path &&
@@ -324,7 +336,9 @@ export class DesktopFileNavigator {
       }
       this.state.notice = '';
     } else {
-      this.state.notice = desktopHostProblem(result);
+      // WebUI workspace-tree.ts:110 把失败挂在目录层级上；原生同口径，失败提示跟着目录缩进。
+      directory.failure = desktopHostProblem(result);
+      this.state.notice = '';
     }
     if (directory.again && this.watching) {
       directory.again = false;
@@ -344,13 +358,34 @@ export class DesktopFileNavigator {
   }
 
   private append(path: string, depth: number, rows: DesktopFileNavigatorRow[]): void {
-    for (const file of this.directories.get(path)?.children ?? []) {
-      if (!this.state.preferences.showHidden && file.name.startsWith('.')) { continue; }
+    const level = this.directories.get(path);
+    if (level === undefined) { return; }
+    // WebUI FileTree.tsx:285：读取中的目录只画一行「正在读取…」，不再画别的。
+    if (level.loading && level.children.length === 0 && !level.failure) {
+      this.noteRow(path, depth, DESKTOP_FILE_NOTE_LOADING, '', rows);
+      return;
+    }
+    if (level.failure) { this.noteRow(path, depth, DESKTOP_FILE_NOTE_FAILED, level.failure, rows); }
+    const drawn = level.children.filter((file: FileNode): boolean =>
+      this.state.preferences.showHidden || !file.name.startsWith('.'));
+    if (drawn.length === 0 && !level.failure) {
+      // 有子项但都被隐藏项开关挡住时给「隐藏项未显示」，否则是真正的空目录。
+      const hiddenOnly = level.children.length > 0 && !this.state.preferences.showHidden;
+      this.noteRow(path, depth, hiddenOnly ? DESKTOP_FILE_NOTE_EMPTY_HIDDEN : DESKTOP_FILE_NOTE_EMPTY, '', rows);
+    }
+    for (const file of drawn) {
       const directory = this.directories.get(file.path);
       rows.push({ path: file.path, name: file.name, directory: file.kind === NodeKind.DIRECTORY, depth: depth,
         expanded: directory !== undefined, loading: directory?.loading ?? false });
       if (directory !== undefined) { this.append(file.path, depth + 1, rows); }
     }
+    if (level.truncated) { this.noteRow(path, depth, DESKTOP_FILE_NOTE_TRUNCATED, '', rows); }
+  }
+
+  private noteRow(_path: string, depth: number, note: string, noteText: string, rows: DesktopFileNavigatorRow[]): void {
+    // 提示行不带 path：选择、定位、键盘遍历都只认真实条目。
+    rows.push({ path: '', name: '', directory: false, depth: depth, expanded: false, loading: false,
+      note: note, noteText: noteText });
   }
 
   queueSearch(value: string, force: boolean = false): void {

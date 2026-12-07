@@ -10,6 +10,42 @@ interface TraceLabelRow {
   event?: DesktopTraceRow;
 }
 
+/** 时间轴投影：三泳道，横轴是序号（时长关闭）或压缩空闲后的时间（时长打开）。 */
+interface TraceDomain {
+  start: number;
+  end: number;
+}
+
+interface TraceSpan {
+  id: string;
+  kind: string;
+  start: number;
+  end: number;
+  lane: number;
+  failed: boolean;
+  turn: number;
+  row: DesktopTraceRow;
+}
+
+interface TraceSpanView {
+  key: string;
+  x: number;
+  width: number;
+  y: number;
+  color: ResourceColor;
+  active: boolean;
+}
+
+interface TraceRect {
+  x: number;
+  width: number;
+}
+
+const TIMELINE_LANE_HEIGHT: number = 14;
+const TIMELINE_BAR_HEIGHT: number = 8;
+const TIMELINE_TOP: number = 7;
+const TIMELINE_MAX_SPANS: number = 600;
+
 class TraceListSource implements IDataSource {
   private rows: TraceLabelRow[] = [];
   private listeners: DataChangeListener[] = [];
@@ -53,6 +89,17 @@ export struct DesktopTrajectoryPane {
   @State private wide: boolean = true;
   @State private focused: string = '';
   @State private matchesView: DesktopTraceRow[] = [];
+  // 时间轴视口与范围选择（WebUI TrajectoryTimeline.tsx:355-386 的滚轮缩放 / :432-569 的拖选）。
+  @State private zoom: number = 1;
+  @State private zoomCenter: number = 0.5;
+  @State private rangeStart: number = -1;
+  @State private rangeEnd: number = -1;
+  @State private dragAnchor: number = -1;
+  @State private dragPoint: number = -1;
+  @State private hoverAt: number = -1;
+  @State private trackWidth: number = 0;
+  private dragOriginX: number = -1;
+  private dragMoved: boolean = false;
   private readonly ledger: TraceListSource = new TraceListSource();
   private readonly scroller: Scroller = new Scroller();
   private inspectedCall: string = '';
@@ -67,6 +114,13 @@ export struct DesktopTrajectoryPane {
     this.selected = '';
     this.inspectedCall = '';
     this.focused = '';
+    this.zoom = 1;
+    this.zoomCenter = 0.5;
+    this.rangeStart = -1;
+    this.rangeEnd = -1;
+    this.dragAnchor = -1;
+    this.dragPoint = -1;
+    this.hoverAt = -1;
     this.reload();
   }
 
@@ -103,7 +157,10 @@ export struct DesktopTrajectoryPane {
     const result: TraceLabelRow[] = [];
     let previous = -1;
     const searching = this.query.trim().length > 0;
+    // 时间轴拖选的范围只收敛列表，不改变时间轴本身（WebUI trajectoryTimelineFocusIndexes）。
+    const focus = this.inRangeIds();
     for (const row of this.matchesView) {
+      if (focus !== undefined && !focus.has(row.id)) { continue; }
       if (!searching && this.hiddenCall(row)) { continue; }
       if (row.turn !== previous) {
         result.push({ id: 'turn-' + row.id, turn: row.turn });
@@ -117,7 +174,194 @@ export struct DesktopTrajectoryPane {
   }
 
   private timeline(): DesktopTraceRow[] {
-    return this.matchesView.slice(-50);
+    return this.matchesView.length > TIMELINE_MAX_SPANS ? this.matchesView.slice(-TIMELINE_MAX_SPANS) : this.matchesView;
+  }
+
+  /** WebUI timeline.ts:51 的泳道归属：工具 / 模型输出 / 其余（用户与系统输入）。 */
+  private laneOf(kind: string): number {
+    if (kind === 'tool' || kind === 'subtool') { return 2; }
+    if (kind === 'assistant' || kind === 'compaction') { return 1; }
+    return 0;
+  }
+
+  private traceSpans(): TraceSpan[] {
+    const rows = this.timeline();
+    const spans: TraceSpan[] = [];
+    if (this.actualDuration) {
+      for (const row of rows) {
+        if (row.started <= 0) { continue; }
+        spans.push({ id: row.id, kind: row.kind, start: row.started, end: row.started + Math.max(0, row.duration),
+          lane: this.laneOf(row.kind), failed: row.failed, turn: row.turn, row: row });
+      }
+      if (spans.length > 0) {
+        // WebUI deriveTimedTimeline 的 compressIdle：把没有记录的空闲段压掉，只留真实占用的时间。
+        let covered = -1;
+        let removed = 0;
+        for (const span of spans.slice().sort((left: TraceSpan, right: TraceSpan): number => left.start - right.start)) {
+          const start = span.start;
+          const end = span.end;
+          if (covered >= 0 && start > covered) { removed += start - covered; }
+          span.start = start - removed;
+          span.end = Math.max(span.start, end - removed);
+          if (end > covered) { covered = end; }
+        }
+        return spans;
+      }
+    }
+    rows.forEach((row: DesktopTraceRow, index: number): void => {
+      spans.push({ id: row.id, kind: row.kind, start: index, end: index + 1, lane: this.laneOf(row.kind),
+        failed: row.failed, turn: row.turn, row: row });
+    });
+    return spans;
+  }
+
+  private fullDomain(spans: TraceSpan[]): TraceDomain {
+    if (spans.length === 0) { return { start: 0, end: 1 }; }
+    let start = spans[0].start;
+    let end = spans[0].end;
+    for (const span of spans) {
+      if (span.start < start) { start = span.start; }
+      if (span.end > end) { end = span.end; }
+    }
+    return { start: start, end: end > start ? end : start + 1 };
+  }
+
+  private visibleDomain(full: TraceDomain): TraceDomain {
+    const width = (full.end - full.start) / Math.max(1, this.zoom);
+    const center = full.start + this.zoomCenter * (full.end - full.start);
+    const start = Math.min(Math.max(center - width / 2, full.start), Math.max(full.start, full.end - width));
+    return { start: start, end: start + width };
+  }
+
+  private spanColor(span: TraceSpan): ResourceColor {
+    return span.failed ? $r('sys.color.warning') : this.color(span.row);
+  }
+
+  private spanViews(domain: TraceDomain): TraceSpanView[] {
+    const width = this.trackWidth;
+    if (width <= 0) { return []; }
+    const span = Math.max(0.0001, domain.end - domain.start);
+    const views: TraceSpanView[] = [];
+    for (const item of this.traceSpans()) {
+      if (item.end < domain.start || item.start > domain.end) { continue; }
+      const x = (item.start - domain.start) / span * width;
+      const w = Math.max(2, (item.end - item.start) / span * width - 1);
+      views.push({ key: item.id, x: x, width: w, y: item.lane * TIMELINE_LANE_HEIGHT,
+        color: this.spanColor(item),
+        active: this.rangeStart >= 0 && item.start <= this.rangeEnd && item.end >= this.rangeStart });
+    }
+    return views;
+  }
+
+  /** 轮次分隔线：每轮第一条记录的位置。 */
+  private boundaryViews(domain: TraceDomain): number[] {
+    const width = this.trackWidth;
+    if (width <= 0) { return []; }
+    const span = Math.max(0.0001, domain.end - domain.start);
+    const seen = new Set<number>();
+    const lines: number[] = [];
+    for (const item of this.traceSpans()) {
+      if (seen.has(item.turn)) { continue; }
+      seen.add(item.turn);
+      if (item.start <= domain.start || item.start > domain.end) { continue; }
+      lines.push((item.start - domain.start) / span * width);
+    }
+    return lines;
+  }
+
+  private fractionX(x: number): number {
+    return this.trackWidth <= 0 ? 0 : Math.min(1, Math.max(0, x / this.trackWidth));
+  }
+
+  private valueAt(x: number): number {
+    const domain = this.visibleDomain(this.fullDomain(this.traceSpans()));
+    return domain.start + this.fractionX(x) * (domain.end - domain.start);
+  }
+
+  /** 点击：选中离该点最近的记录（落在条内优先），与 WebUI onPointerEnd 的 click 分支一致。 */
+  private pickAt(value: number): void {
+    let best: TraceSpan | undefined;
+    let bestDistance = Number.MAX_VALUE;
+    for (const item of this.traceSpans()) {
+      const distance = value < item.start ? item.start - value : value > item.end ? value - item.end : 0;
+      if (distance < bestDistance) { bestDistance = distance; best = item; }
+    }
+    if (best === undefined) { return; }
+    this.rangeStart = -1;
+    this.rangeEnd = -1;
+    this.focus(best.row);
+  }
+
+  private clearRange(): void {
+    if (this.rangeStart < 0 && this.rangeEnd < 0) { return; }
+    this.rangeStart = -1;
+    this.rangeEnd = -1;
+    this.updateLedger();
+  }
+
+  private inRangeIds(): Set<string> | undefined {
+    if (this.rangeStart < 0 || this.rangeEnd < 0) { return undefined; }
+    const ids = new Set<string>();
+    for (const item of this.traceSpans()) {
+      if (item.start <= this.rangeEnd && item.end >= this.rangeStart) { ids.add(item.id); }
+    }
+    return ids;
+  }
+
+  private onTrackTouch(event: TouchEvent): void {
+    if (this.trackWidth <= 0) { return; }
+    const x = event.touches.length > 0 ? event.touches[0].x : this.dragOriginX;
+    if (event.type === TouchType.Down) {
+      this.dragOriginX = x;
+      this.dragMoved = false;
+      this.dragAnchor = this.valueAt(x);
+      this.dragPoint = this.dragAnchor;
+      this.hoverAt = this.fractionX(x);
+      return;
+    }
+    if (event.type === TouchType.Move) {
+      this.hoverAt = this.fractionX(x);
+      if (this.dragAnchor < 0) { return; }
+      if (Math.abs(x - this.dragOriginX) > 4) { this.dragMoved = true; }
+      this.dragPoint = this.valueAt(x);
+      return;
+    }
+    if (event.type !== TouchType.Up && event.type !== TouchType.Cancel) { return; }
+    const anchor = this.dragAnchor;
+    const point = this.dragPoint;
+    this.dragAnchor = -1;
+    this.dragPoint = -1;
+    this.hoverAt = event.type === TouchType.Up ? this.fractionX(x) : -1;
+    if (anchor < 0 || point < 0) { return; }
+    if (!this.dragMoved) { this.pickAt(anchor); return; }
+    const start = Math.min(anchor, point);
+    const end = Math.max(anchor, point);
+    const span = this.fullDomain(this.traceSpans());
+    if (end - start < (span.end - span.start) / Math.max(1, this.traceSpans().length)) {
+      this.pickAt(start);
+      return;
+    }
+    this.rangeStart = start;
+    this.rangeEnd = end;
+    this.updateLedger();
+  }
+
+  /** 滚轮缩放：以指针位置为锚点，等同 WebUI TrajectoryTimeline.tsx:358-383。 */
+  private onTrackAxis(event: AxisEvent): void {
+    if (event.action !== AxisAction.UPDATE || this.trackWidth <= 0) { return; }
+    const delta = event.axisVertical ?? 0;
+    if (delta === 0) { return; }
+    const full = this.fullDomain(this.traceSpans());
+    const fullWidth = full.end - full.start;
+    const fraction = this.fractionX(event.x);
+    const current = this.visibleDomain(full);
+    const anchor = current.start + fraction * (current.end - current.start);
+    const nextZoom = Math.min(60, Math.max(1, this.zoom * Math.exp(delta * 0.08)));
+    const nextWidth = fullWidth / nextZoom;
+    const nextStart = anchor - fraction * nextWidth;
+    this.zoom = nextZoom;
+    this.zoomCenter = nextZoom <= 1.001 ? 0.5 :
+      Math.min(1, Math.max(0, (nextStart + nextWidth / 2 - full.start) / fullWidth));
   }
 
   private hiddenCall(row: DesktopTraceRow): boolean {
@@ -125,11 +369,9 @@ export struct DesktopTrajectoryPane {
     return this.callsCollapsed && row.kind === 'tool' && row.step > 0;
   }
 
-  private widthUnits(row: DesktopTraceRow): number {
-    return this.actualDuration ? Math.max(1, row.duration) : 1;
-  }
-
   private focus(row: DesktopTraceRow): void {
+    const focusIds = this.inRangeIds();
+    if (focusIds !== undefined && !focusIds.has(row.id)) { this.clearRange(); }
     if (this.hiddenCall(row)) { this.callsCollapsed = false; this.subcallsCollapsed = false; }
     const closed = new Set(this.closedTurns);
     closed.delete(row.turn);
@@ -215,16 +457,89 @@ export struct DesktopTrajectoryPane {
   }
 
   @Builder
+  private LaneLabels() {
+    Stack({ alignContent: Alignment.TopEnd }) {
+      Text($r('app.string.desktop_trace_lane_input')).fontSize(10).height(TIMELINE_BAR_HEIGHT)
+        .fontColor($r('sys.color.font_tertiary')).position({ x: 0, y: TIMELINE_TOP })
+      Text($r('app.string.desktop_trace_lane_model')).fontSize(10).height(TIMELINE_BAR_HEIGHT)
+        .fontColor($r('sys.color.font_tertiary')).position({ x: 0, y: TIMELINE_TOP + TIMELINE_LANE_HEIGHT })
+      Text($r('app.string.desktop_trace_lane_tools')).fontSize(10).height(TIMELINE_BAR_HEIGHT)
+        .fontColor($r('sys.color.font_tertiary')).position({ x: 0, y: TIMELINE_TOP + TIMELINE_LANE_HEIGHT * 2 })
+    }.width(40).height(50).padding({ right: 3 })
+      // WebUI TrajectoryTimeline.module.css:32-35 `.labels{border-right:0.5px solid var(--dsw-alias-border-l1)}`
+      .border({ width: { right: 0.5 }, color: $r('app.color.workspace_border') })
+  }
+
+  @Builder
+  private TimelineTrack() {
+    Stack({ alignContent: Alignment.TopStart }) {
+      if (this.traceSpans().length === 0) {
+        Text($r('app.string.desktop_trace_empty')).fontSize(11).fontColor($r('sys.color.font_tertiary'))
+          .width('100%').height(50).textAlign(TextAlign.Center)
+      } else {
+        // 已提交的选区（拖选过程中跟着手指走）。
+        if (this.rangeStart >= 0 && this.rangeEnd >= 0) {
+          Row()
+            .width(this.selectionX(this.rangeStart, this.rangeEnd).width)
+            .height(42).position({ x: this.selectionX(this.rangeStart, this.rangeEnd).x, y: 4 })
+            .backgroundColor('#1F4777E8').borderRadius(2)
+            .hitTestBehavior(HitTestMode.None)
+        }
+        if (this.dragAnchor >= 0 && this.dragPoint >= 0) {
+          Row()
+            .width(this.selectionX(Math.min(this.dragAnchor, this.dragPoint),
+              Math.max(this.dragAnchor, this.dragPoint)).width)
+            .height(42).position({ x: this.selectionX(Math.min(this.dragAnchor, this.dragPoint),
+              Math.max(this.dragAnchor, this.dragPoint)).x, y: 4 })
+            .backgroundColor('#334777E8').borderRadius(2)
+            .hitTestBehavior(HitTestMode.None)
+        }
+        // 轮次分隔线。
+        ForEach(this.boundaryViews(this.visibleDomain(this.fullDomain(this.traceSpans()))),
+          (x: number, index: number): void => {
+            Row().width(0.5).height(50).position({ x: x, y: 0 })
+              .backgroundColor($r('app.color.workspace_border')).hitTestBehavior(HitTestMode.None)
+          }, (x: number, index: number): string => 'turn-line-' + index.toString())
+        // 三泳道记录条：14 一条泳道，条高 8。
+        ForEach(this.spanViews(this.visibleDomain(this.fullDomain(this.traceSpans()))),
+          (span: TraceSpanView): void => {
+            Column().width(span.width).height(TIMELINE_BAR_HEIGHT)
+              .position({ x: span.x, y: TIMELINE_TOP + span.y })
+              .backgroundColor(span.color).opacity(span.active ? 1 : 0.78).borderRadius(1)
+              .hitTestBehavior(HitTestMode.None)
+          }, (span: TraceSpanView): string => span.key)
+        // 悬停指示线（拖动时不画，和 WebUI 一致）。
+        if (this.hoverAt >= 0 && this.dragAnchor < 0) {
+          Row().width(0.5).height(50).position({ x: this.hoverAt * this.trackWidth, y: 0 })
+            .backgroundColor($r('sys.color.brand')).opacity(0.4).hitTestBehavior(HitTestMode.None)
+        }
+      }
+    }.width('100%').height(50)
+      .onAreaChange((_previous: Area, next: Area): void => { this.trackWidth = Number(next.width); })
+      // 滚轮只在获得焦点的组件上派发（先例：DesktopTimelineRuler.ets 的 rulerWheel），
+      // 这里让时间轴可聚焦，否则滚轮会被下方记录列表吃掉。
+      .focusable(true).focusOnTouch(true)
+      .onTouch((event: TouchEvent): void => { this.onTrackTouch(event); })
+      .onAxisEvent((event: AxisEvent): void => { this.onTrackAxis(event); })
+      .gesture(TapGesture({ count: 2 }).onAction((): void => { this.clearRange(); }))
+  }
+
+  /** 选区在像素上的位置与宽度。 */
+  private selectionX(start: number, end: number): TraceRect {
+    const domain = this.visibleDomain(this.fullDomain(this.traceSpans()));
+    const width = Math.max(0.0001, domain.end - domain.start);
+    const left = Math.max(0, (start - domain.start) / width * this.trackWidth);
+    const right = Math.min(this.trackWidth, (end - domain.start) / width * this.trackWidth);
+    return { x: left, width: Math.max(1, right - left) };
+  }
+
+  @Builder
   private Overview() {
-    Row({ space: 2 }) {
-      ForEach(this.timeline(), (row: DesktopTraceRow): void => {
-        Column()
-          .key('desktopTracePoint-' + row.id).height(this.focused === row.id ? 15 : 11)
-          .backgroundColor(this.color(row)).borderRadius(2).layoutWeight(this.widthUnits(row))
-          .focusable(true).accessibilityText(this.label(row.kind)).accessibilitySelected(this.focused === row.id)
-          .onClick((): void => { this.focus(row); })
-      }, (row: DesktopTraceRow): string => row.id + ':' + row.revision)
-    }.width('100%').height(22)
+    Row() {
+      this.LaneLabels()
+      this.TimelineTrack()
+    }.width('100%').height(50)
+      .border({ width: { bottom: 0.5 }, color: $r('app.color.workspace_border') })
   }
 
   @Builder
@@ -254,6 +569,12 @@ export struct DesktopTrajectoryPane {
         Button($r('app.string.desktop_trace_subcalls'), { buttonStyle: ButtonStyleMode.TEXTUAL })
           .key('desktopTraceToggleSubcalls').height(30).fontSize(12).accessibilitySelected(this.subcallsCollapsed)
           .onClick((): void => { this.toggleCalls('subtool'); })
+        if (this.rangeStart >= 0 && this.rangeEnd >= 0) {
+          Button($r('app.string.desktop_trace_range_clear'), { buttonStyle: ButtonStyleMode.TEXTUAL })
+            .key('desktopTraceClearRange').height(30).fontSize(12)
+            .backgroundColor($r('app.color.workspace_selection'))
+            .onClick((): void => { this.clearRange(); })
+        }
       }.height(34)
     }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).align(Alignment.Start)
       .constraintSize({ minWidth: 96 }).layoutWeight(1)
