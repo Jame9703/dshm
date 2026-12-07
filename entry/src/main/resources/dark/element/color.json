@@ -33,6 +33,10 @@
       "value": "#353638"
     },
     {
+      "name": "desktop_composer_material_tint",
+      "value": "#B82A2C31"
+    },
+    {
       "name": "user_bubble_fill",
       "value": "#2C2C2E"
     },

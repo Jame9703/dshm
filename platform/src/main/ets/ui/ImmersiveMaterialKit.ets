@@ -34,7 +34,7 @@ import { deviceInfo } from '@kit.BasicServicesKit';
  * `deviceInfo.sdkApiVersion >= 26` 再进 try（下方三个包装即此范式）。
  */
 export function immersiveMaterialOf(style: uiMaterial.ImmersiveStyle,
-  interactive: boolean): uiMaterial.ImmersiveMaterial | undefined {
+  interactive: boolean, tint?: ResourceColor): uiMaterial.ImmersiveMaterial | undefined {
   if (deviceInfo.sdkApiVersion < 26) {
     return undefined;
   }
@@ -44,6 +44,10 @@ export function immersiveMaterialOf(style: uiMaterial.ImmersiveStyle,
       applyShadow: true,
       interactive: interactive
     };
+    /* 需要底色时只走 materialColor（SDK：材质不要与 backgroundColor 同点设置）。 */
+    if (tint !== undefined) {
+      opts.materialColor = tint;
+    }
     return new uiMaterial.ImmersiveMaterial(opts);
   } catch (e) {
     return undefined;
@@ -94,6 +98,25 @@ export function controlMaterial(): uiMaterial.ImmersiveMaterial | undefined {
   }
   try {
     return immersiveMaterialOf(uiMaterial.ImmersiveStyle.REGULAR, true);
+  } catch (e) {
+    return undefined;
+  }
+}
+
+/**
+ * 会话输入卡用的沉浸材质（REGULAR + 交互触点 + 半透明底色）。
+ *
+ * 【为什么带 tint】输入卡坐在会话页的纯色底上，若只挂材质、不带上色，
+ * 浅色页面上材质与页面同色 ⇒ 卡片边界消失（2026-12-07 真机实测）。
+ * SDK 明确"需要底色用 materialColor"，故由调用方传入带透明度的 ResourceColor；
+ * 完全不透明会彻底挡住材质过滤，颜色值必须保留透明度。
+ */
+export function composerMaterial(tint: ResourceColor): uiMaterial.ImmersiveMaterial | undefined {
+  if (deviceInfo.sdkApiVersion < 26) {
+    return undefined;
+  }
+  try {
+    return immersiveMaterialOf(uiMaterial.ImmersiveStyle.REGULAR, true, tint);
   } catch (e) {
     return undefined;
   }

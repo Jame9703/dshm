@@ -8,7 +8,7 @@ import { pasteboard } from '@kit.BasicServicesKit';
 import { i18n, resourceManager } from '@kit.LocalizationKit';
 import { getRecord, getString } from 'connection';
 import { FILE_UPLOAD_ENDPOINT, SESSION_CANCEL_ENDPOINT, SESSION_PROMPT_ENDPOINT } from 'dshcompat';
-import { copyText, dialogMaterial, openFileLocation, motionDuration } from 'platform';
+import { composerMaterial, copyText, dialogMaterial, openFileLocation, motionDuration } from 'platform';
 import { DESKTOP_ATTACHMENT_DROP_TYPES, desktopClipboardHasAttachments, desktopClipboardHasText,
   desktopDroppedFiles } from './DesktopAttachmentIntake';
 import type { DesktopDroppedFiles } from './DesktopAttachmentIntake';
@@ -4544,8 +4544,25 @@ export struct DesktopConversationPane {
     .padding({ top: 8 })
     .visibility(this.composerControlsVisible() ? Visibility.Visible : Visibility.None)
     .enabled(this.composerControlsVisible())
-    .border({ width: 1, radius: 28, color: this.attachmentOver ? $r('sys.color.brand') : Color.Transparent })
-    .backgroundColor($r('app.color.workspace_panel'))
+    .border({ width: 1, radius: 28,
+      color: this.attachmentOver ? $r('sys.color.brand') : $r('app.color.workspace_border') })
+    /*
+     * 沉浸光感（2026-12-07 用户要求：会话区下方的对话框改沉浸光感样式）。
+     * 输入卡本体挂系统材质，档位与浮层药丸 / 停靠条一致（REGULAR + 交互触点）。
+     *
+     * 三条纪律：
+     *   ① API<26 或材质构造失败时 composerMaterial() 返回 undefined ⇒ 退回原
+     *      workspace_panel 实色底，卡片照常可读可点（docs/196 闪退教训的兜底）。
+     *   ② 底色只走 materialColor（半透明 tint），不叠加 backgroundColor —— SDK
+     *      明确不建议材质与 backgroundColor 同点设置，且不透明底会挡住材质过滤。
+     *   ③ 描边保留 1px 发丝线：浅色页面上纯材质与页面同色，卡片边界会整块消失
+     *      （2026-12-07 真机实测），靠 workspace_border 维持可辨识轮廓。
+     */
+    .backgroundColor(composerMaterial($r('app.color.desktop_composer_material_tint')) === undefined ?
+      $r('app.color.workspace_panel') : undefined)
+    .systemMaterial(composerMaterial($r('app.color.desktop_composer_material_tint')))
+    /* 材质自带阴影在浅色底上几乎不可见；补一层很轻的悬浮阴影让卡片离纸面。 */
+    .shadow({ radius: 18, color: '#14000000', offsetY: 6 })
     .allowDrop(DESKTOP_ATTACHMENT_DROP_TYPES)
     .onKeyEvent((event: KeyEvent): boolean => this.stopShortcutKey(event, 'composer'))
     .onDragEnter((): void => { this.attachmentOver = this.composerAttachmentIntakeAvailable(); })
