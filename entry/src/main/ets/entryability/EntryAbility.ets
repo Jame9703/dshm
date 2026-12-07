@@ -54,7 +54,7 @@ import { DESKTOP_PROGRESSIVE_STARTUP, DesktopHostStartupStage, KEY_DESKTOP_HOST_
   DESKTOP_WORKBENCH_PAINTED_EVENT, StartupFrameCallback } from '../common/DesktopStartup';
 // 桌面卡片推送器（docs/178）：轮询宿主写出的 card-state.json → formProvider.updateForm
 import { startCardStateWatcher } from '../system/CardStateWatcher';
-import { desktopWorkspaceEnabled, desktopWorkspaceLocalPublicationKey, readDesktopWorkspaceSelection,
+import { desktopWorkspaceAppearance, desktopWorkspaceEnabled, desktopWorkspaceLocalPublicationKey, readDesktopWorkspaceSelection,
   DESKTOP_WORKSPACE_LOCAL_PUBLICATION, DESKTOP_WORKSPACE_PAGE, WEB_WORKSPACE_PAGE } from '../desktop/DesktopWorkspacePreference';
 import { createDesktopDirectWorkspaceLease, getDesktopDirectWorkspaceLease, dropDesktopDirectWorkspaceLease,
   DESKTOP_DIRECT_WORKSPACE_LEASE, installDesktopDirectWorkspaceAdapter } from '../desktop/DesktopDirectWorkspaceSeed';
@@ -99,6 +99,7 @@ import {
   SecretLoadState,
   setWindowTitle,
   ThemeMode,
+  themeModeOf,
   unregisterWindow,
   windowCount,
   WindowKind,
@@ -1061,9 +1062,19 @@ export default class EntryAbility extends UIAbility {
     startupMarks.mark('S1', StartupPhase.ABILITY, 'launch_params_published');
     this.prefs.attach(this.context).then(async () => {
       const mode: ThemeMode = await this.prefs.loadThemeMode();
+      /*
+       * 桌面强制档的外观权威在 Host `ui-theme`（原生设置“外观”写的就是它），
+       * 本机偏好里的 `themeMode` 在桌面设置里是被过滤掉的旧入口。
+       * 启动时若还按本机偏好（默认 system）应用 setColorMode，而落盘外观是
+       * light/dark，就会出现“先按系统色画一帧、Host 连上再纠正”的闪变；
+       * 这里直接用落盘外观，启动首帧就与工作台一致。
+       * 平板/手机壳仍以本机偏好为准。
+       */
+      const effectiveMode: ThemeMode = readDeviceFacts().desktopForced && desktopWorkspaceEnabled(this.context)
+        ? themeModeOf(desktopWorkspaceAppearance(this.context)) : mode;
       // 应用**并如实记录是否成功**：失败时页面会把这个事实说出来（见 Index 的主题写回路径），
       // 而不是让用户以为"设置生效了、只是看起来没变"。
-      AppStorage.setOrCreate<boolean>(KEY_THEME_APPLIED, applyThemeMode(this.context, mode));
+      AppStorage.setOrCreate<boolean>(KEY_THEME_APPLIED, applyThemeMode(this.context, effectiveMode));
       // 界面据此渲染「本机偏好」分组里的当前值
       AppStorage.setOrCreate<string>(KEY_THEME_MODE, mode as string);
     }).catch((_error: Object) => {

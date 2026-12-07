@@ -7,6 +7,9 @@ import type { DesktopHostActions } from './DesktopHostActions';
 import type { DesktopPresetDefaultSync } from './DesktopPresetDefaults';
 import type { DesktopRemoteFeedbackAccess } from './DesktopRemoteFeedback';
 import { DesktopRemoteFeedbackSheetToast } from './DesktopRemoteFeedbackToast';
+import { image } from '@kit.ImageKit';
+import { motionDuration } from 'platform';
+import { subscribeDesktopAppearance } from './DesktopAppearance';
 import lazy { IndexContent } from '../pages/IndexContent';
 
 export interface DesktopSettingsSize {
@@ -45,6 +48,80 @@ export interface DesktopSettingsSurfaceParams {
   openPlugins: () => void;
 }
 
+/**
+ * 设置面板自己的深浅色过渡遮罩。
+ *
+ * 【为什么不在工作台页面做】设置是 bindSheet：它盖在页面最上层，且面板打开
+ * 期间底下页面不重绘（真机实测：页面颜色要等面板关闭才更新）。页面级的窗口
+ * 快照被面板挡住，用户根本看不到。唯一可见的表面是面板本身，所以由
+ * DesktopThemeSettings 在点选项时先截面板、再发布外观；这里把旧面板截图
+ * 盖回面板上淡出，视觉上就是面板自己化开到新主题。
+ */
+@Component
+struct DesktopSettingsThemeFade {
+  @State private pixel?: image.PixelMap = undefined;
+  @State private fadeOpacity: number = 0;
+  private unsubscribe?: () => void;
+  private fadeEpoch: number = 0;
+
+  aboutToAppear(): void {
+    this.unsubscribe = subscribeDesktopAppearance(
+      (_value: string, snapshot?: image.PixelMap): void => {
+        if (snapshot === undefined) { return; }
+        this.play(snapshot);
+      });
+  }
+
+  aboutToDisappear(): void {
+    if (this.unsubscribe !== undefined) {
+      this.unsubscribe();
+      this.unsubscribe = undefined;
+    }
+    this.fadeEpoch++;
+    this.release();
+  }
+
+  private play(snapshot: image.PixelMap): void {
+    this.release();
+    this.fadeEpoch++;
+    this.pixel = snapshot;
+    this.fadeOpacity = 1;
+    const epoch: number = this.fadeEpoch;
+    this.getUIContext().animateTo({
+      // 跟随系统「减弱动效」：为 0 时直接落到新主题，不做淡出。
+      duration: motionDuration(260, this.getUIContext().getHostContext()),
+      curve: Curve.FastOutSlowIn,
+      onFinish: (): void => {
+        if (epoch !== this.fadeEpoch) { return; }
+        this.release();
+      }
+    }, (): void => {
+      this.fadeOpacity = 0;
+    });
+  }
+
+  private release(): void {
+    const pixel: image.PixelMap | undefined = this.pixel;
+    this.pixel = undefined;
+    this.fadeOpacity = 0;
+    if (pixel !== undefined) {
+      pixel.release().catch((): void => {});
+    }
+  }
+
+  build() {
+    if (this.pixel !== undefined) {
+      Image(this.pixel)
+        .width('100%').height('100%')
+        .objectFit(ImageFit.Fill)
+        .interpolation(ImageInterpolation.Medium)
+        .opacity(this.fadeOpacity)
+        .hitTestBehavior(HitTestMode.None)
+        .accessibilityLevel('no-hide-descendants')
+    }
+  }
+}
+
 @Builder
 export function buildDesktopSettingsSurface(params: DesktopSettingsSurfaceParams) {
   WithTheme({ colorMode: params.mode }) {
@@ -64,6 +141,8 @@ export function buildDesktopSettingsSurface(params: DesktopSettingsSurfaceParams
           DesktopRemoteFeedbackSheetToast({ feedback: params.remoteFeedback })
         }
       }, (epoch: number): string => epoch.toString())
-    }.width('100%').height('100%')
+      // 外观切换时旧面板截图盖在最上面；DesktopThemeSettings 截图靠这个 id。
+      DesktopSettingsThemeFade()
+    }.width('100%').height('100%').id('desktopSettingsSurfaceRoot')
   }
 }

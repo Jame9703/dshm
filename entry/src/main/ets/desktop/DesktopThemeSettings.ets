@@ -1,5 +1,7 @@
 import { SessionHub, SettingsWriteOutcome } from 'appstate';
 import type { SettingItem, SettingsWriteRecovery, SettingsWriteResult } from 'appstate';
+import { image } from '@kit.ImageKit';
+import { publishDesktopAppearance } from './DesktopAppearance';
 import { DESKTOP_CODE_SIZE, DESKTOP_TERMINAL_SIZE, DESKTOP_TEXT_SIZE, DESKTOP_THEME_NS,
   desktopAppearance, desktopFontDocumentValue, desktopFontInputValue, desktopFontSize } from './DesktopTheme';
 import type { DesktopFontSizeSpec } from './DesktopTheme';
@@ -711,6 +713,11 @@ export struct DesktopThemeSettings {
     // 当前快照已经是这个值，且没有本世代的未确认意图：这是一次空操作。
     if (!pendingFresh && item.textValue === text) { return; }
     this.setPending(field, text);
+    // 外观必须“点了就变”：Host 回包是异步的（本地 Node 往返常见几百毫秒），
+    // 等它回来再换色，用户看到的就是“切换卡顿”。这里先把外观发布出去，
+    // 工作台立即换色并 setColorMode；Host 随后回包同值时是空操作。
+    // 写失败时下面各失败分支会把它回滚到 Host 原值。
+    if (field === 'preference') { publishDesktopAppearance(text, this.captureSurfaceSnapshot()); }
     try {
       const result = await SessionHub.shared().writeSettingPath(DESKTOP_THEME_NS, [field], value);
       const currentGeneration: number = SessionHub.shared().settingWriteGeneration();
@@ -719,6 +726,7 @@ export struct DesktopThemeSettings {
       if (this.disposed) {
         // 页面已经关闭：结果不能塞回已销毁组件，也不能把它当成“无需告知”。
         if (result.outcome !== SettingsWriteOutcome.OK || result.confirmed === false) {
+          if (field === 'preference') { publishDesktopAppearance(desktopAppearance(item.textValue)); }
           SessionHub.shared().noteSettingWriteRecovery(DESKTOP_THEME_NS, [field], text,
             result.message, generation);
         }
@@ -730,6 +738,7 @@ export struct DesktopThemeSettings {
       // 失败文案也不能挂到新身份的界面上。
       if (generation !== currentGeneration) { return; }
       if (result.outcome !== SettingsWriteOutcome.OK) {
+        if (field === 'preference') { publishDesktopAppearance(desktopAppearance(item.textValue)); }
         this.clearPending(field, text);
         this.showProblem(field, result.message);
         return;
@@ -746,12 +755,14 @@ export struct DesktopThemeSettings {
     } catch (_) {
       const recoveredGeneration: number = SessionHub.shared().settingWriteGeneration();
       if (this.disposed) {
+        if (field === 'preference') { publishDesktopAppearance(desktopAppearance(item.textValue)); }
         SessionHub.shared().noteSettingWriteRecovery(DESKTOP_THEME_NS, [field], text,
           '写入没有完成：连接层返回了异常。', generation);
         return;
       }
       // 异常同样可能是旧世代的迟到回包；不清新 pending，也不把过期错误挂到新身份。
       if (generation !== recoveredGeneration) { return; }
+      if (field === 'preference') { publishDesktopAppearance(desktopAppearance(item.textValue)); }
       this.clearPending(field, text);
       this.showProblem(field, '写入没有完成：连接层返回了异常。请重试。');
     }
@@ -766,6 +777,18 @@ export struct DesktopThemeSettings {
 
   private appearanceValue(): string {
     return desktopAppearance(this.pendingText('preference'));
+  }
+
+  /**
+   * 切色前截一张设置面板：`getSync` 取的是上一帧，正好是旧主题。
+   * 面板根节点 id 在 DesktopSettingsSurface（`desktopSettingsSurfaceRoot`）。
+   */
+  private captureSurfaceSnapshot(): image.PixelMap | undefined {
+    try {
+      return this.getUIContext().getComponentSnapshot().getSync('desktopSettingsSurfaceRoot');
+    } catch (_) {
+      return undefined;
+    }
   }
 
   @Builder

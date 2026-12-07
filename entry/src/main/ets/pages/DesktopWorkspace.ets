@@ -197,6 +197,8 @@ import type { DesktopDraftSendCapability, DesktopDraftSendTarget, DesktopDraftSe
   from '../desktop/DesktopDraftSendCoordinator';
 import { DEFAULT_DESKTOP_TYPOGRAPHY, sameDesktopTypography } from '../desktop/DesktopTheme';
 import type { DesktopTheme, DesktopTypography } from '../desktop/DesktopTheme';
+import { applyDesktopColorMode, publishDesktopAppearance, subscribeDesktopAppearance }
+  from '../desktop/DesktopAppearance';
 import lazy { buildDesktopSettingsSurface, desktopSettingsSize } from '../desktop/DesktopSettingsSurface';
 import type { DesktopSettingsSize, DesktopSettingsSurfaceParams } from '../desktop/DesktopSettingsSurface';
 import lazy { DESKTOP_REMOTE_CONNECTION } from '../desktop/DesktopRemoteConnectionModel';
@@ -626,6 +628,18 @@ struct DesktopWorkspace {
   private searchFocusRevision: number = 0;
   @State private selectedWorkspaceTitle: ResourceStr = '';
   @State @Watch('refreshSettingsSurface') private appearance: string = 'system';
+  /**
+   * 切深浅色时的整窗快照遮罩。
+   *
+   * 系统自己切深浅色没有给三方应用留动画；工作台把切换前的一帧快照盖在最上层，
+   * 颜色切完后在 260ms 内淡出，视觉上就是“旧界面化开成新主题”，与系统设置页
+   * 的切换手感一致。`snapshotSync()` 取的是**上一帧**，所以必须在 `appearance`
+   * 与 `setColorMode` 生效之前抓图（见 launchAppearance）。
+   */
+  @State private themeFadePixel?: image.PixelMap = undefined;
+  @State private themeFadeOpacity: number = 0;
+  private themeFadeEpoch: number = 0;
+  private appearanceUnsubscribe?: () => void;
   @State private typography: DesktopTypography = DEFAULT_DESKTOP_TYPOGRAPHY;
   @State private shortcutsOpen: boolean = false;
   @State private shortcutBindings: DesktopShortcutRow[] = desktopShortcutRows([]);
@@ -956,6 +970,13 @@ struct DesktopWorkspace {
     const context = this.getUIContext().getHostContext();
     if (context !== undefined) {
       this.appearance = desktopWorkspaceAppearance(context);
+      // 启动即对齐：EntryAbility 已按同一份外观应用过 setColorMode（见其 prefs 段），
+      // 这里再落一次是幂等的，兜住“窗口晚于 ability 初始化”的会话子窗。
+      applyDesktopColorMode(context as common.UIAbilityContext, this.appearance);
+      this.appearanceUnsubscribe = subscribeDesktopAppearance(
+        (value: string, _snapshot?: image.PixelMap): void => {
+          this.launchAppearance(value);
+        });
       const view = readDesktopSidebarView(context);
       this.sidebarGrouping = view.grouping;
       this.sidebarOrdering = view.ordering;
@@ -1080,6 +1101,13 @@ struct DesktopWorkspace {
 
   aboutToDisappear(): void {
     this.cancelSidebarAnimation();
+    // 外观订阅与切色快照都属于本页面生命周期，销毁前必须收回，避免页面走掉后回调仍改状态。
+    if (this.appearanceUnsubscribe !== undefined) {
+      this.appearanceUnsubscribe();
+      this.appearanceUnsubscribe = undefined;
+    }
+    this.themeFadeEpoch++;
+    this.releaseThemeFade();
     this.detachKnockReceiver();
     this.draftSend.cancel();
     this.clearDirectWorkspaceRead();
@@ -3021,12 +3049,87 @@ struct DesktopWorkspace {
   private applyHostTheme(theme: DesktopTheme): void {
     if (!this.pageActive) { return; }
     if (!sameDesktopTypography(this.typography, theme.typography)) { this.typography = theme.typography; }
-    AppStorage.setOrCreate<string>('dshAppearanceMode', theme.appearance);
-    if (this.appearance === theme.appearance) { return; }
-    this.appearance = theme.appearance;
+    // 先发布：Markdown 公式 / 推理头订阅 AppStorage；设置页也走同一通道乐观更新。
+    publishDesktopAppearance(theme.appearance);
+    // 页面可能尚未订阅（极端启动顺序），再走一次值相同的幂等落点。
+    this.launchAppearance(theme.appearance);
+  }
+
+  /**
+   * 外观变化的唯一落点：状态、应用级颜色模式、持久化、过渡动画一起走。
+   *
+   * 调用方有两个：
+   *   1. Host `ui-theme` 回包（applyHostTheme → publish）；
+   *   2. 设置页点“浅色 / 深色 / 跟随系统”的乐观发布（DesktopThemeSettings.write）。
+   * 同值时直接返回，所以第 2 条先到时第 1 条不会重复切一次。
+   */
+  private launchAppearance(appearance: string): void {
+    if (appearance !== 'light' && appearance !== 'dark' && appearance !== 'system') { return; }
+    if (appearance === this.appearance) { return; }
+    // 【顺序不可换】快照必须在 appearance / setColorMode 生效前取：snapshotSync 取上一帧。
+    const shot: image.PixelMap | undefined = this.captureThemeSnapshot();
+    if (shot !== undefined) {
+      this.themeFadePixel = shot;
+      this.themeFadeOpacity = 1;
+    }
+    this.appearance = appearance;
     const context = this.getUIContext().getHostContext();
     if (context !== undefined) {
-      saveDesktopWorkspaceAppearance(context, theme.appearance).catch((): void => {});
+      // 应用级颜色模式与工作台外观同源：否则 $r('app.color.*')、系统弹窗/菜单
+      // 还停在系统色，浅色工作台里会冒出深色面板与深色弹窗。
+      applyDesktopColorMode(context as common.UIAbilityContext, appearance);
+      saveDesktopWorkspaceAppearance(context, appearance).catch((): void => {});
+    }
+    this.startThemeFade();
+  }
+
+  /** 取切色前的整窗一帧；失败（能力不支持 / 隐私态 / 无窗口）就不做动画。 */
+  private captureThemeSnapshot(): image.PixelMap | undefined {
+    if (this.themeFadePixel !== undefined) { return undefined; }
+    if (!this.pageActive || !this.pageVisible) { return undefined; }
+    // 设置面板（bindSheet）在窗口最上层，盖住本页；此时整页快照既看不见，
+    // 也会把面板一起拍进去。面板自己的过渡由 DesktopSettingsSurface 里的
+    // 覆盖层负责（它拿到的是面板自己的截图）。
+    if (this.settingsOpen) { return undefined; }
+    const owner: window.Window | undefined = this.readingWindow;
+    if (owner === undefined) { return undefined; }
+    try {
+      return owner.snapshotSync();
+    } catch (_) {
+      return undefined;
+    }
+  }
+
+  /** 快照覆盖层淡出；重复切色时沿用现有快照，避免把遮罩自己拍进去。 */
+  private startThemeFade(): void {
+    if (this.themeFadePixel === undefined) { return; }
+    this.themeFadeEpoch++;
+    const epoch: number = this.themeFadeEpoch;
+    /*
+     * 不能包 setTimeout：设置面板（bindSheet）打开时，底下页面的定时器会被挂起，
+     * 遮罩会一直停在“旧主题”上，直到面板关闭才继续 —— 真机表现就是“切完还是浅色”。
+     * animateTo 以调用时的当前值（刚设的 1）为起点、闭包里的 0 为终点，
+     * 同一拍调用也能正常补间。
+     */
+    this.getUIContext().animateTo({
+      // 系统「减弱动效」时长度为 0：状态照样更新，只是不再有可见过渡（与外壳其它过渡同源）。
+      duration: motionDuration(260, this.getUIContext().getHostContext()),
+      curve: Curve.FastOutSlowIn,
+      onFinish: (): void => {
+        if (epoch !== this.themeFadeEpoch) { return; }
+        this.releaseThemeFade();
+      }
+    }, (): void => {
+      this.themeFadeOpacity = 0;
+    });
+  }
+
+  private releaseThemeFade(): void {
+    const pixel: image.PixelMap | undefined = this.themeFadePixel;
+    this.themeFadePixel = undefined;
+    this.themeFadeOpacity = 0;
+    if (pixel !== undefined) {
+      pixel.release().catch((): void => {});
     }
   }
 
@@ -11242,6 +11345,17 @@ struct DesktopWorkspace {
             canRetry: this.ready && !this.hostError, onRetry: (sessionId: string, id: string): void => {
               this.data?.terminalClosures.retry(sessionId, id);
             } })
+        }
+        /* 深浅色过渡：盖住切换前的一帧，颜色落定后淡出（系统没有给三方应用做这件事）。
+           不参与命中测试，键盘/指针事件继续落到下面的真实界面。 */
+        if (this.themeFadePixel !== undefined) {
+          Image(this.themeFadePixel)
+            .width('100%').height('100%')
+            .objectFit(ImageFit.Fill)
+            .interpolation(ImageInterpolation.Medium)
+            .opacity(this.themeFadeOpacity)
+            .hitTestBehavior(HitTestMode.None)
+            .accessibilityLevel('no-hide-descendants')
         }
       }.width('100%').height('100%')
       .onKeyEvent((event: KeyEvent): boolean => {
