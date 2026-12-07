@@ -103,17 +103,27 @@ export function controlMaterial(): uiMaterial.ImmersiveMaterial | undefined {
   }
 }
 
-/** 会话输入卡使用薄材质，使滚过卡片背后的正文仍能为材质提供颜色。 */
+/** 厚材质压低底层正文的对比度，把输入文字和停靠条文字留在前景。 */
 export function composerMaterial(): uiMaterial.ImmersiveMaterial | undefined {
+  return composerImmersiveMaterial(false);
+}
+
+export function composerButtonMaterial(tint?: ResourceColor): uiMaterial.ImmersiveMaterial | undefined {
+  return composerImmersiveMaterial(true, tint);
+}
+
+function composerImmersiveMaterial(interactive: boolean, tint?: ResourceColor): uiMaterial.ImmersiveMaterial | undefined {
   if (deviceInfo.sdkApiVersion < 26) {
     return undefined;
   }
   try {
     if (!uiMaterial.isImmersiveMaterialSupported()) { return undefined; }
     return new uiMaterial.ImmersiveMaterial({
-      style: uiMaterial.ImmersiveStyle.THIN,
-      interactive: true,
-      lightEffect: {}
+      style: interactive ? uiMaterial.ImmersiveStyle.REGULAR : uiMaterial.ImmersiveStyle.THICK,
+      materialColor: tint,
+      applyShadow: false,
+      interactive: interactive,
+      lightEffect: interactive ? {} : null
     });
   } catch (e) {
     return undefined;

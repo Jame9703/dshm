@@ -1,10 +1,11 @@
-import { controlMaterial } from 'platform';
+import { composerMaterial } from 'platform';
 import type { DesktopTimelineTree } from './DesktopTimelineModel';
 import { desktopTimelinePercent } from './DesktopTimelinePreferences';
 import { DesktopTimelineProgressBar } from './DesktopTimelineProgressBar';
 
 @Component
 export struct DesktopTimelineDock {
+  private readonly dockMaterial = composerMaterial();
   @Prop contentMaxWidth: number = 688;
   @Prop owner: string = '';
   @Prop @Watch('targetChanged') tree?: DesktopTimelineTree = undefined;
@@ -86,8 +87,8 @@ export struct DesktopTimelineDock {
             .accessibilityText($r('app.string.desktop_timeline_dock_remove')).onClick((): void => { this.removeDraft(); })
         }
       }.height(36).width('100%').borderRadius(12).border({ width: 0.5, color: $r('app.color.workspace_border') })
-        .backgroundColor(controlMaterial() === undefined ? $r('app.color.workspace_panel') : Color.Transparent)
-        .systemMaterial(controlMaterial())
+        .backgroundColor(this.dockMaterial === undefined ? $r('app.color.workspace_panel') : Color.Transparent)
+        .systemMaterial(this.dockMaterial).clip(this.dockMaterial !== undefined)
       if (this.failed) {
         Text($r('app.string.desktop_timeline_dock_remove_failed')).fontSize(12).key('desktopTimelineDockRemoveError')
           .fontColor($r('app.color.workspace_status_error')).padding({ left: 12 })

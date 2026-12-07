@@ -1,9 +1,11 @@
 // 间距收敛到 4 的倍数：padding / margin / space 统一取 4/8/12/16/20/24
 import { KeyCode } from '@kit.InputKit';
+import { composerMaterial } from 'platform';
 import { DesktopGoal, DesktopGoalAction, DesktopGoalRef } from './DesktopGoal';
 
 @Component
 export struct DesktopGoalBar {
+  private readonly dockMaterial = composerMaterial();
   @Prop contentMaxWidth: number = 688;
   @Prop @Watch('goalChanged') goal: DesktopGoal = {
     id: '', revision: 0, objective: '', phase: '', blocker: '', activation: ''
@@ -153,6 +155,8 @@ export struct DesktopGoalBar {
     // WebUI 的 .bar 是 padding: 4px 5px 4px 12px + border:0 + box-shadow: --dsw-elevation-panel（GoalBar.module.css）。
     // 原生此前是 4/4/3/3 + 1px 描边；仓库暂无阴影 token，按现有面板浮层的统一做法取系统 elevation。
     .padding({ left: 12, right: 5, top: 4, bottom: 4 }).borderRadius(12)
-    .backgroundColor($r('app.color.workspace_panel')).shadow(ShadowStyle.OUTER_DEFAULT_MD)
+    .backgroundColor(this.dockMaterial === undefined ? $r('app.color.workspace_panel') : Color.Transparent)
+    .shadow(this.dockMaterial === undefined ? ShadowStyle.OUTER_DEFAULT_MD : undefined)
+    .systemMaterial(this.dockMaterial).clip(this.dockMaterial !== undefined)
   }
 }

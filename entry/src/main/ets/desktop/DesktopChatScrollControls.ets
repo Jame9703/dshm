@@ -1,4 +1,4 @@
-import { controlMaterial } from 'platform';
+import { composerButtonMaterial } from 'platform';
 
 export enum DesktopChatHistoryStatus {
   HIDDEN = 'hidden',
@@ -84,21 +84,44 @@ export struct DesktopChatHistoryEdge {
 
 @Component
 export struct DesktopChatReturnToTail {
+  private readonly returnMaterial = composerButtonMaterial();
   onReturn: () => void = (): void => {};
 
-  build() {
+  @Builder
+  private ReturnButton() {
     Button({ type: ButtonType.Circle, buttonStyle: ButtonStyleMode.NORMAL }) {
       Image($r('app.media.dsh_queue_chevron_down_outline')).width(16).height(16)
         .supportSvg2(true).draggable(false).accessibilityLevel('no')
     }
     .width(34).height(34).padding(0)
-    .backgroundColor(controlMaterial() === undefined ? $r('app.color.workspace_panel') : undefined)
-    .systemMaterial(controlMaterial())
-    .border({ width: 1, color: $r('app.color.workspace_border') })
-    .shadow({ radius: 8, color: '#20000000', offsetY: 2 })
+    .backgroundColor(this.returnMaterial === undefined ? $r('app.color.workspace_panel') : Color.Transparent)
+    .systemMaterial(this.returnMaterial)
+    .border({ width: 1, radius: 17, color: $r('app.color.workspace_border') })
+    .shadow(this.returnMaterial === undefined ? { radius: 8, color: '#20000000', offsetY: 2 } : undefined)
     .focusOnTouch(false)
     .key('desktopChatReturnToTail')
     .accessibilityText($r('app.string.desktop_chat_return_to_tail'))
     .onClick(this.onReturn)
+  }
+
+  @Builder
+  private ReturnTabBar() {
+    Row() {
+      this.ReturnButton()
+    }.width(42).height(42).justifyContent(FlexAlign.Center)
+  }
+
+  build() {
+    if (this.returnMaterial === undefined) {
+      this.ReturnButton()
+    } else {
+      Tabs({ barPosition: BarPosition.End }) {
+        TabContent() {
+          Column().height(0)
+        }.tabBar(this.ReturnTabBar)
+      }
+      .width(42).height(42).barHeight(42)
+      .scrollable(false).divider(null).barBackgroundColor(Color.Transparent)
+    }
   }
 }

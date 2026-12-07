@@ -8,7 +8,8 @@ import { pasteboard } from '@kit.BasicServicesKit';
 import { i18n, resourceManager } from '@kit.LocalizationKit';
 import { getRecord, getString } from 'connection';
 import { FILE_UPLOAD_ENDPOINT, SESSION_CANCEL_ENDPOINT, SESSION_PROMPT_ENDPOINT } from 'dshcompat';
-import { composerMaterial, copyText, dialogMaterial, openFileLocation, motionDuration } from 'platform';
+import { composerButtonMaterial, composerMaterial, copyText, dialogMaterial, openFileLocation, motionDuration }
+  from 'platform';
 import { DESKTOP_ATTACHMENT_DROP_TYPES, desktopClipboardHasAttachments, desktopClipboardHasText,
   desktopDroppedFiles } from './DesktopAttachmentIntake';
 import type { DesktopDroppedFiles } from './DesktopAttachmentIntake';
@@ -342,8 +343,10 @@ export struct DesktopConversationPane {
   @State private outlineEndOffset: number = 0;
   @State private conversationFooterHeight: number = 0;
   @State private conversationFooterTop: number = -1;
-  @State private composerCardTop: number = -1;
+  @State private composerDockTop: number = -1;
   private readonly composerSystemMaterial = composerMaterial();
+  private readonly composerAddMaterial = composerButtonMaterial($r('app.color.composer_selector_fill'));
+  private readonly composerSendMaterial = composerButtonMaterial($r('sys.color.brand'));
   @State private outlineItems: DesktopTurnOutlineItem[] = [];
   @State private outlineActiveTurn: number = -1;
   @State private outlineBusyTurn: number = -1;
@@ -4232,7 +4235,7 @@ export struct DesktopConversationPane {
   }
 
   @Builder
-  private ComposerControls() {
+  private ComposerControls(inTabBar: boolean) {
     Flex({ wrap: this.composerControlWrap(), alignItems: ItemAlign.Center,
       space: { main: LengthMetrics.vp(this.composerToolbarGap()), cross: LengthMetrics.vp(this.composerToolbarGap()) } }) {
       Button({ type: ButtonType.Circle, buttonStyle: ButtonStyleMode.TEXTUAL }) {
@@ -4241,7 +4244,10 @@ export struct DesktopConversationPane {
       }
       // WebUI 的加号用 `.add { background: var(--dsw-specific-selector) }`（InputBar.module.css:333-345）：
       // 亮色 bluish-60 #F5F6F7、暗色 bluish-800 #353638。卡片底色是 workspace_panel，用它会让按钮消失。
-      .width(32).height(32).flexShrink(0).focusOnTouch(false).backgroundColor($r('app.color.composer_selector_fill'))
+      .width(32).height(32).flexShrink(0).focusOnTouch(false)
+      .backgroundColor(inTabBar && this.composerAddMaterial !== undefined ?
+        Color.Transparent : $r('app.color.composer_selector_fill'))
+      .systemMaterial(inTabBar ? this.composerAddMaterial : undefined)
       .enabled(this.composerCommandsAvailable()).key('desktopComposerCommands')
       .accessibilityText($r('app.string.desktop_composer_commands'))
       .accessibilitySelected(this.launcherPopupOpen())
@@ -4454,7 +4460,7 @@ export struct DesktopConversationPane {
       Flex({ wrap: this.composerControlWrap(), justifyContent: FlexAlign.End, alignItems: ItemAlign.Center,
         space: { main: LengthMetrics.vp(this.composerToolbarGap()), cross: LengthMetrics.vp(this.composerToolbarGap()) } }) {
         if (!this.composerVoiceExpanded) {
-          this.ComposerControls()
+          this.ComposerControls(inTabBar)
         }
         // WebUI 把模型药丸放在 .trailing 组（InputBar.tsx:538-544），与发送/停止同处右端；
         // 这里把模型、语音、停止/发送收进一个右对齐的 trailing Flex，避免换行时被拆散。
@@ -4503,7 +4509,10 @@ export struct DesktopConversationPane {
                   }
                 }
                 .key('desktopComposerSubmit').width(32).height(32)
-                .backgroundColor($r('sys.color.brand')).focusOnTouch(false)
+                .backgroundColor(inTabBar && this.composerSendMaterial !== undefined ?
+                  Color.Transparent : $r('sys.color.brand'))
+                .systemMaterial(inTabBar ? this.composerSendMaterial : undefined)
+                .focusOnTouch(false)
                 .accessibilityText(this.primaryStops() ? $r('app.string.desktop_chat_stop') :
                   this.promptSending() ? $r('app.string.desktop_composer_sending') :
                     this.canContinue() ? $r('app.string.desktop_chat_continue') :
@@ -4551,13 +4560,9 @@ export struct DesktopConversationPane {
     .enabled(this.composerControlsVisible())
     .border({ width: 1, radius: 28,
       color: this.attachmentOver ? $r('sys.color.brand') : $r('app.color.workspace_border') })
-    .backgroundColor(inTabBar ? undefined : $r('app.color.workspace_panel'))
+    .backgroundColor(inTabBar ? Color.Transparent : $r('app.color.workspace_panel'))
     .systemMaterial(inTabBar ? this.composerSystemMaterial : undefined)
-    .onAreaChange((_previous: Area, current: Area): void => {
-      if (!this.showsNewSessionHero()) {
-        this.composerCardTop = Math.round(Number(current.globalPosition.y));
-      }
-    })
+    .clip(inTabBar)
     .allowDrop(DESKTOP_ATTACHMENT_DROP_TYPES)
     .onKeyEvent((event: KeyEvent): boolean => this.stopShortcutKey(event, 'composer'))
     .onDragEnter((): void => { this.attachmentOver = this.composerAttachmentIntakeAvailable(); })
@@ -4794,20 +4799,58 @@ export struct DesktopConversationPane {
   private composerTranscriptOverlap(): number {
     if (this.composerSystemMaterial === undefined || this.showsNewSessionHero() ||
       this.showTrajectory || !this.subagentCanSend() ||
-      !this.composerControlsVisible() || this.composerCardTop < 0) { return 0; }
-    // 输入卡是底栏首项时让正文滚到卡片背后。队列、任务和审核面板仍与正文分开排版。
-    return this.composerCardTop === this.conversationFooterTop ? this.conversationFooterHeight : 0;
+      !this.composerControlsVisible() || this.composerDockTop < 0) { return 0; }
+    // 审核、修复和发送提示等独立于 TabBar 的内容仍为正文留出空间。
+    return this.composerDockTop === this.conversationFooterTop ? this.conversationFooterHeight : 0;
+  }
+
+  @Builder
+  private ComposerDock(inTabBar: boolean) {
+    Column({ space: 6 }) {
+      if (this.subagentCanSend()) {
+        if (this.sessionId) {
+          DesktopTodoDock({ todos: this.snapshot?.todos ?? [], sessionId: this.sessionId,
+            panelVisible: this.composerControlsVisible(), contentMaxWidth: this.dockContentWidth(2 * COMPOSER_DOCK_INSET) })
+        }
+        if (this.snapshot?.goal !== undefined && this.snapshot.goal.phase !== 'complete') {
+          DesktopGoalBar({ goal: this.snapshot.goal, busy: this.busy, contentMaxWidth: this.dockContentWidth(4 * COMPOSER_DOCK_INSET),
+            onAction: this.onGoalAction })
+        }
+        if (this.snapshot?.timelineTree !== undefined) {
+          ForEach([this.snapshot?.sessionId ?? ''], (_owner: string): void => {
+            DesktopTimelineDock({ owner: this.snapshot?.sessionId ?? '', tree: this.snapshot?.timelineTree,
+              contentMaxWidth: this.dockContentWidth(2 * COMPOSER_DOCK_INSET),
+              showing: this.timelineRoot === this.snapshot?.timelineTree?.id, removable: this.canRemoveTimelineDraft(),
+              decimals: this.timelineDecimals, segmented: this.timelineSegmented,
+              onToggle: this.onTimelineDockToggle, onRemove: this.onTimelineDockRemove })
+          }, (owner: string): string => owner)
+        }
+      }
+      if ((this.snapshot?.queue.length ?? 0) > 0) {
+        DesktopQueueDock({ sessionId: this.sessionId, rows: this.snapshot?.queue ?? [],
+          contentMaxWidth: this.dockContentWidth(2 * COMPOSER_DOCK_INSET),
+          running: this.snapshot?.running === true, mutable: this.subagentCanSend(), host: this.host,
+          attached: this.subagentCanSend() && this.visibleInteraction().length === 0 && this.questionReview() === undefined,
+          skills: this.snapshot?.skills, skillLookupEnabled: this.snapshot?.subagent === undefined,
+          codeFamily: this.typography.codeFamily, onSkillsNeeded: this.onLoadSkills, onAction: this.onQueueAction })
+      }
+      if (this.subagentCanSend()) {
+        this.Composer(inTabBar)
+      }
+    }.width('100%')
+      .onAreaChange((_previous: Area, current: Area): void => {
+        this.composerDockTop = Math.round(Number(current.globalPosition.y));
+      })
   }
 
   @Builder
   private ComposerTabBar() {
-    this.Composer(true)
+    this.ComposerDock(true)
   }
 
   @Builder
   private ComposerTabs() {
-    // Only the editor belongs to TabBar. The transcript remains in the same
-    // scroll tree and renders behind this overlay.
+    // 正文仍由外层 Stack 叠放。底栏这里只承载使用系统材质的停靠卡和输入卡。
     Tabs({ barPosition: BarPosition.End }) {
       TabContent() {
         Column().height(0)
@@ -4817,7 +4860,6 @@ export struct DesktopConversationPane {
     .height('auto').barHeight('auto', true)
     .scrollable(false).divider(null)
     .barBackgroundColor(Color.Transparent)
-    .visibility(this.composerControlsVisible() ? Visibility.Visible : Visibility.None)
   }
 
   @Builder
@@ -5105,39 +5147,14 @@ export struct DesktopConversationPane {
       // 空会话首屏把输入卡抬进居中的 hero 栈（见 NewSessionHeroStack），底部座位不再渲染。
       if (!this.showsNewSessionHero()) {
       Column({ space: 6 }) {
-        if (this.subagentCanSend()) {
-          if (this.sessionId) {
-            DesktopTodoDock({ todos: this.snapshot?.todos ?? [], sessionId: this.sessionId,
-              panelVisible: this.composerControlsVisible(), contentMaxWidth: this.dockContentWidth(2 * COMPOSER_DOCK_INSET) })
-          }
-          if (this.snapshot?.goal !== undefined && this.snapshot.goal.phase !== 'complete') {
-            DesktopGoalBar({ goal: this.snapshot.goal, busy: this.busy, contentMaxWidth: this.dockContentWidth(4 * COMPOSER_DOCK_INSET),
-              onAction: this.onGoalAction })
-          }
-          if (this.snapshot?.timelineTree !== undefined) {
-            ForEach([this.snapshot?.sessionId ?? ''], (_owner: string): void => {
-              DesktopTimelineDock({ owner: this.snapshot?.sessionId ?? '', tree: this.snapshot?.timelineTree,
-                contentMaxWidth: this.dockContentWidth(2 * COMPOSER_DOCK_INSET),
-                showing: this.timelineRoot === this.snapshot?.timelineTree?.id, removable: this.canRemoveTimelineDraft(),
-                decimals: this.timelineDecimals, segmented: this.timelineSegmented,
-                onToggle: this.onTimelineDockToggle, onRemove: this.onTimelineDockRemove })
-            }, (owner: string): string => owner)
-          }
-        }
-        if ((this.snapshot?.queue.length ?? 0) > 0) {
-          DesktopQueueDock({ sessionId: this.sessionId, rows: this.snapshot?.queue ?? [],
-            contentMaxWidth: this.dockContentWidth(2 * COMPOSER_DOCK_INSET),
-            running: this.snapshot?.running === true, mutable: this.subagentCanSend(), host: this.host,
-            attached: this.subagentCanSend() && this.visibleInteraction().length === 0 && this.questionReview() === undefined,
-            skills: this.snapshot?.skills, skillLookupEnabled: this.snapshot?.subagent === undefined,
-            codeFamily: this.typography.codeFamily, onSkillsNeeded: this.onLoadSkills, onAction: this.onQueueAction })
-        }
-        if (this.subagentCanSend()) {
+        if (this.subagentCanSend() || (this.snapshot?.queue.length ?? 0) > 0) {
           if (this.composerSystemMaterial !== undefined) {
             this.ComposerTabs()
           } else {
-            this.Composer(false)
+            this.ComposerDock(false)
           }
+        }
+        if (this.subagentCanSend()) {
           // WebUI 的 .dock 行位于卡片下方（InputBar.module.css:13-29）：padding-top 4、
           // min-height 22、用量胶囊与上下文计量条 gap 12。
           if (this.composerControlsVisible()) {

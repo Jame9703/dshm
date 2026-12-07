@@ -1,8 +1,9 @@
-import { controlMaterial } from 'platform';
+import { composerMaterial } from 'platform';
 import { DesktopTodoItem, DesktopTodoStatus, desktopTodoCounts } from './DesktopTodoModel';
 
 @Component
 export struct DesktopTodoDock {
+  private readonly dockMaterial = composerMaterial();
   @Prop todos: DesktopTodoItem[] = [];
   @Prop @Watch('sessionChanged') sessionId: string = '';
   @Prop contentMaxWidth: number = 688;
@@ -99,9 +100,9 @@ export struct DesktopTodoDock {
           .padding({ top: 6, bottom: 6, left: 12, right: 12 }).borderRadius(16)
           // 仓库暂无阴影 token 资源，按现有面板浮层的统一做法取系统 elevation（ShadowStyle.OUTER_DEFAULT_MD），
           // 与 DesktopQuotaNotice / DesktopSessionFeedbackToast 的卡片阴影一致；写在 clip 之前（同 AboutPanel 的顺序）。
-          .shadow(ShadowStyle.OUTER_DEFAULT_MD).clip(true)
-          .backgroundColor(controlMaterial() === undefined ? $r('app.color.workspace_panel') : Color.Transparent)
-          .systemMaterial(controlMaterial())
+          .shadow(this.dockMaterial === undefined ? ShadowStyle.OUTER_DEFAULT_MD : undefined).clip(true)
+          .backgroundColor(this.dockMaterial === undefined ? $r('app.color.workspace_panel') : Color.Transparent)
+          .systemMaterial(this.dockMaterial)
       }
     }.width('100%').visibility(this.panelVisible && this.todos.length > 0 ? Visibility.Visible : Visibility.None)
   }

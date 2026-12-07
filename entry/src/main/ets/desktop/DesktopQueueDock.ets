@@ -1,7 +1,7 @@
 import { KeyCode } from '@kit.InputKit';
 import { queueEditAction, queueRemoveAction, queueSteerAction } from 'appstate';
 import type { QueueActionBody } from 'appstate';
-import { controlMaterial } from 'platform';
+import { composerMaterial } from 'platform';
 import { StartupFrameCallback } from '../common/DesktopStartup';
 import { DesktopHostActions } from './DesktopHostActions';
 import { DesktopQueuedPrompt, desktopQueueCollapseWhitespace, desktopQueueFileSize } from './DesktopPromptQueue';
@@ -18,6 +18,7 @@ interface DesktopQueueDockRow {
 
 @Component
 export struct DesktopQueueDock {
+  private readonly dockMaterial = composerMaterial();
   @Prop contentMaxWidth: number = 688;
   @Prop @Watch('sessionChanged') sessionId: string = '';
   @Prop @Watch('rowsChanged') rows: DesktopQueuedPrompt[] = [];
@@ -275,7 +276,7 @@ export struct DesktopQueueDock {
       .borderRadius({ topLeft: 12, topRight: 12, bottomLeft: this.attached ? 0 : 12, bottomRight: this.attached ? 0 : 12 })
       .borderWidth({ top: 0.5, right: 0.5, bottom: this.attached ? 0 : 0.5, left: 0.5 })
       .borderColor($r('app.color.workspace_border'))
-      .backgroundColor(controlMaterial() === undefined ? $r('app.color.workspace_panel') : Color.Transparent)
-      .systemMaterial(controlMaterial())
+      .backgroundColor(this.dockMaterial === undefined ? $r('app.color.workspace_panel') : Color.Transparent)
+      .systemMaterial(this.dockMaterial)
   }
 }
