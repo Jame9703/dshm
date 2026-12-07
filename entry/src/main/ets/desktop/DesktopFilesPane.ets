@@ -13,7 +13,7 @@ import { DesktopFilePreviewFailure, desktopFilePreviewFailureRecourse, desktopFi
   desktopFilePreviewRetryLabel } from './DesktopFilePreviewErrors';
 import { StartupFrameCallback } from '../common/DesktopStartup';
 import { DesktopHostActions, desktopHostProblem } from './DesktopHostActions';
-import { desktopMenuOptions } from './DesktopMenuOptions';
+import { DESKTOP_MENU_RADIUS, desktopMenuOptions } from './DesktopMenuOptions';
 import { DesktopFileSearchPreferencePatch, DesktopFileSearchRule } from './DesktopFileSearchModel';
 import { DesktopFileSearchPreferenceBook } from './DesktopFileSearchPreference';
 import { DesktopFileNameSpan, desktopWorkspaceRelativePath } from './DesktopFileSearchResults';
@@ -1338,11 +1338,12 @@ export struct DesktopFilesPane {
     const options: MenuOptions = desktopMenuOptions(Placement.BottomLeft);
     const visible = this.fileMenu;
     if (visible?.target.key !== key) {
-      return { placement: Placement.BottomLeft, systemMaterial: options.systemMaterial };
+      return { placement: Placement.BottomLeft, borderRadius: DESKTOP_MENU_RADIUS, systemMaterial: options.systemMaterial };
     }
     const serial = visible.serial;
-    return { placement: Placement.BottomLeft, systemMaterial: options.systemMaterial,
-      offset: visible.offset, onDisappear: (): void => { this.finishFileMenu(serial); } };
+    return { placement: Placement.BottomLeft, borderRadius: DESKTOP_MENU_RADIUS,
+      systemMaterial: options.systemMaterial, offset: visible.offset,
+      onDisappear: (): void => { this.finishFileMenu(serial); } };
   }
 
   private cancelFileMenu(): void {

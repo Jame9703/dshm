@@ -82,7 +82,7 @@ import { DesktopSkillToolRow } from './DesktopSkillToolRow';
 import type { DesktopCommand, DesktopCommandRecord, DesktopSlashToken } from './DesktopCommands';
 import { loadDesktopPluginComponentSearch } from './DesktopPluginComponentSearch';
 import type { DesktopPluginComponentSearchFactory } from './DesktopPluginComponentSearch';
-import { desktopMenuOptions, desktopPluginEntryItems } from './DesktopMenuOptions';
+import { DESKTOP_MENU_RADIUS, desktopMenuOptions, desktopPluginEntryItems } from './DesktopMenuOptions';
 import { DesktopModelPicker } from './DesktopModelPicker';
 import { activeDesktopReference, desktopDraftFileReferencePath, desktopReferenceChoices, desktopReferenceCrumbs, desktopReferenceText,
   desktopFileReferenceInsertion, desktopSettledReference } from './DesktopReferences';
@@ -4259,7 +4259,7 @@ export struct DesktopConversationPane {
       .accessibilitySelected(this.launcherPopupOpen())
       .onClick((): void => { this.toggleComposerCommands(); })
       .bindPopup(this.launcherPopupOpen(), { builder: this.CommandPopup(), placement: Placement.TopLeft,
-        enableArrow: false, mask: false, focusable: false,
+        enableArrow: false, mask: false, focusable: false, radius: DESKTOP_MENU_RADIUS,
         systemMaterial: desktopMenuOptions(Placement.TopLeft).systemMaterial,
         onStateChange: (event): void => { this.composerPopupChanged(true, event.isVisible); } })
       if (this.composerHasPermission()) {
@@ -4440,7 +4440,7 @@ export struct DesktopConversationPane {
         // hostWidth 接收输入卡实测宽度，效果等价于 width('100%') 的贴合目标。
         .bindPopup(this.palette !== '' && !this.launcherPopupOpen(), { builder: this.CommandPopup(), placement: Placement.TopLeft,
           enableArrow: false, mask: false, focusable: this.palette === 'model' || this.palette === 'permission',
-          systemMaterial: desktopMenuOptions(Placement.TopLeft).systemMaterial,
+          radius: DESKTOP_MENU_RADIUS, systemMaterial: desktopMenuOptions(Placement.TopLeft).systemMaterial,
           onStateChange: (event): void => { this.composerPopupChanged(false, event.isVisible); } })
         this.ComposerArgumentHint()
         ForEach(this.composerQuoteMarkers, (marker: DesktopDraftQuoteMarker): void => {

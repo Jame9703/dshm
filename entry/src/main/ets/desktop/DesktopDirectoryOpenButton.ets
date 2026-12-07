@@ -1,6 +1,6 @@
 import { KeyCode } from '@kit.InputKit';
 import { StartupFrameCallback } from '../common/DesktopStartup';
-import { desktopMenuOptions } from './DesktopMenuOptions';
+import { DESKTOP_MENU_RADIUS, desktopMenuOptions } from './DesktopMenuOptions';
 import { desktopOpenInAppTitle, desktopOpenInAppDefaultLabel, desktopOpenInAppMoreLabel,
   desktopFileOpenLabel, desktopFileRevealLabel, desktopFileAppsError } from './DesktopOpenInApp';
 import type { DesktopDirectoryOpenTarget, DesktopOpenInAppOption } from './DesktopOpenInApp';
@@ -411,6 +411,7 @@ export struct DesktopDirectoryOpenButton {
       mask: false,
       autoCancel: true,
       focusable: true,
+      radius: DESKTOP_MENU_RADIUS,
       systemMaterial: desktopMenuOptions(placement).systemMaterial,
       onWillDismiss: (action: DismissPopupAction): void => {
         if (this.isCurrent(key, generation) && action.reason === DismissReason.PRESS_BACK) {

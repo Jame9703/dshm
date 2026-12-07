@@ -3,7 +3,7 @@ import { curves } from '@kit.ArkUI';
 import { KeyCode } from '@kit.InputKit';
 import type { ModelOption, ModelSelection } from 'appstate';
 import { desktopLocalizedText } from './DesktopHostActions';
-import { desktopMenuOptions } from './DesktopMenuOptions';
+import { DESKTOP_MENU_RADIUS, desktopMenuOptions } from './DesktopMenuOptions';
 import { desktopFilterModelGroups, desktopModelEffort, desktopModelMatches } from './DesktopModelCatalog';
 import type { DesktopModelCatalog, DesktopModelFailure, DesktopModelGroup } from './DesktopModelCatalog';
 import { motionDuration } from 'platform';
@@ -478,7 +478,8 @@ export struct DesktopModelPicker {
         return false;
       })
       .bindPopup(this.opened, { builder: this.Popup(), placement: this.placement, focusable: true, mask: false,
-        enableArrow: false, systemMaterial: desktopMenuOptions(this.placement).systemMaterial,
+        enableArrow: false, radius: DESKTOP_MENU_RADIUS,
+        systemMaterial: desktopMenuOptions(this.placement).systemMaterial,
         onStateChange: (event): void => { if (!event.isVisible) { this.opened = false; } } })
   }
 }

@@ -2,7 +2,7 @@ import { text } from '@kit.ArkGraphics2D';
 import { mimeTypeForName } from 'platform';
 import { DesktopHostActions } from './DesktopHostActions';
 import { DesktopReferenceAction } from './DesktopReferenceActions';
-import { desktopMenuOptions } from './DesktopMenuOptions';
+import { DESKTOP_MENU_RADIUS, desktopMenuOptions } from './DesktopMenuOptions';
 import { desktopMessageQuotes, desktopQuoteDisplay, desktopQuoteLabel } from './DesktopMessageQuotes';
 import { clearDesktopTranscriptTextSelection, desktopTranscriptQuoteMenu } from '../view/DesktopTranscriptQuoteSelection';
 import { DesktopSecretRange, desktopSecretRanges } from './DesktopSecretMask';
@@ -505,7 +505,7 @@ export struct DesktopReferenceMessage {
           .onVisibleAreaChange([0.01], (visible: boolean): void => { this.visibleChanged(visible); })
         Row().width(1).height(1).position(this.menuAnchor).hitTestBehavior(HitTestMode.None)
           .bindContextMenu(this.menuShown, this.FileMenu(), {
-            placement: Placement.BottomLeft,
+            placement: Placement.BottomLeft, borderRadius: DESKTOP_MENU_RADIUS,
             systemMaterial: desktopMenuOptions(Placement.BottomLeft).systemMaterial,
             onDisappear: (): void => { this.closeFileMenu(); }
           })

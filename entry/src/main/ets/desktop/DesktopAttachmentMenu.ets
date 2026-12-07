@@ -1,7 +1,7 @@
 import { KeyCode } from '@kit.InputKit';
 import { DesktopAttachmentAction, runDesktopAttachmentAction } from './DesktopAttachmentTransfer';
 import type { DesktopImageReveal, DesktopImageTransferSource } from './DesktopAttachmentTransfer';
-import { desktopMenuOptions } from './DesktopMenuOptions';
+import { DESKTOP_MENU_RADIUS, desktopMenuOptions } from './DesktopMenuOptions';
 
 type DesktopAttachmentMenuAction = DesktopAttachmentAction | 'prepare-drag';
 
@@ -53,7 +53,7 @@ export class DesktopAttachmentMenuState {
   options(ui: UIContext): ContextMenuOptions {
     const material = desktopMenuOptions(Placement.BottomLeft).systemMaterial;
     const serial = this.serial;
-    return { placement: Placement.BottomLeft, systemMaterial: material, offset: this.anchor,
+    return { placement: Placement.BottomLeft, borderRadius: DESKTOP_MENU_RADIUS, systemMaterial: material, offset: this.anchor,
       onDisappear: (): void => { this.finish(ui, serial); } };
   }
 

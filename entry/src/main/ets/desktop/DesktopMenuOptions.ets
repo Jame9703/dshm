@@ -2,6 +2,9 @@ import { deviceInfo } from '@kit.BasicServicesKit';
 import { uiMaterial } from '@kit.ArkUI';
 import { immersiveMaterialOf } from 'platform';
 
+/** WebUI 菜单外框圆角：`--dsw-radius-md` = 12（MenuView.module.css 的 .menu）。 */
+export const DESKTOP_MENU_RADIUS: number = 12;
+
 export function desktopPluginEntryItems(browse: (() => void) | undefined, create: () => void): MenuElement[] {
   const items: MenuElement[] = [];
   if (browse !== undefined) {
@@ -16,10 +19,11 @@ export function desktopPluginEntryItems(browse: (() => void) | undefined, create
 export function desktopMenuOptions(placement: Placement): MenuOptions {
   if (deviceInfo.sdkApiVersion >= 26) {
     try {
-      return { placement: placement, systemMaterial: immersiveMaterialOf(uiMaterial.ImmersiveStyle.THICK, false) };
+      return { placement: placement, borderRadius: DESKTOP_MENU_RADIUS,
+        systemMaterial: immersiveMaterialOf(uiMaterial.ImmersiveStyle.THICK, false) };
     } catch (_) {
-      return { placement: placement };
+      return { placement: placement, borderRadius: DESKTOP_MENU_RADIUS };
     }
   }
-  return { placement: placement };
+  return { placement: placement, borderRadius: DESKTOP_MENU_RADIUS };
 }

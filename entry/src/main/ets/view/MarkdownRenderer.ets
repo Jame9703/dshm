@@ -82,7 +82,7 @@ import { desktopFileContextCopyPath, desktopFileContextPathItems, desktopFileCon
 import { desktopFileName } from '../desktop/DesktopArtifacts';
 import { desktopMarkdownFileGlyph, desktopMarkdownFileMenuTitle, desktopMarkdownFileMenuIcon,
   desktopMarkdownReferenceAction } from '../desktop/DesktopMarkdownFileMenu';
-import { desktopMenuOptions } from '../desktop/DesktopMenuOptions';
+import { DESKTOP_MENU_RADIUS, desktopMenuOptions } from '../desktop/DesktopMenuOptions';
 import { DesktopReferenceAction } from '../desktop/DesktopReferenceActions';
 import type { DesktopHostActions, DesktopPluginDetailImageLoader } from '../desktop/DesktopHostActions';
 import type { DesktopTypography } from '../desktop/DesktopTheme';
@@ -2411,9 +2411,9 @@ export struct MarkdownRenderer {
   private mentionMenuOptions(key: string): ContextMenuOptions {
     const material = desktopMenuOptions(Placement.BottomLeft).systemMaterial;
     const menu = this.mentionMenu;
-    if (menu === undefined || menu.key !== key) { return { placement: Placement.BottomLeft, systemMaterial: material }; }
+    if (menu === undefined || menu.key !== key) { return { placement: Placement.BottomLeft, borderRadius: DESKTOP_MENU_RADIUS, systemMaterial: material }; }
     const serial = menu.serial;
-    return { placement: Placement.BottomLeft, systemMaterial: material, offset: menu.offset,
+    return { placement: Placement.BottomLeft, borderRadius: DESKTOP_MENU_RADIUS, systemMaterial: material, offset: menu.offset,
       onDisappear: (): void => { this.finishMentionMenu(serial); } };
   }
 

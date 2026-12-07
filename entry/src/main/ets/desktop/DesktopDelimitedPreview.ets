@@ -2,7 +2,7 @@ import { pasteboard } from '@kit.BasicServicesKit';
 import { KeyCode } from '@kit.InputKit';
 import { LengthMetrics } from '@kit.ArkUI';
 import { DesktopDelimitedTable, desktopTableColumn } from './DesktopDelimitedTable';
-import { desktopMenuOptions } from './DesktopMenuOptions';
+import { DESKTOP_MENU_RADIUS, desktopMenuOptions } from './DesktopMenuOptions';
 import { DesktopWorkbookBorder, DesktopWorkbookCell, DesktopWorkbookMerge, DesktopWorkbookRun, DesktopWorkbookSheet,
   DesktopWorkbookTextStyle } from './DesktopWorkbookModel';
 import { desktopRangeContains, desktopSpreadsheetCopyGrid, desktopSpreadsheetLogicalRange,
@@ -702,7 +702,8 @@ export struct DesktopDelimitedPreview {
       .priorityGesture(LongPressGesture({ duration: 420 }).allowedTypes([SourceTool.Finger, SourceTool.Pen])
         .onAction((): void => { this.showCellMenu(row, part.column); }))
       .bindContextMenu(this.menuCell === String(row) + ':' + String(part.column), this.CopyMenu(), {
-        placement: Placement.BottomLeft, systemMaterial: desktopMenuOptions(Placement.BottomLeft).systemMaterial,
+        placement: Placement.BottomLeft, borderRadius: DESKTOP_MENU_RADIUS,
+        systemMaterial: desktopMenuOptions(Placement.BottomLeft).systemMaterial,
         onDisappear: (): void => { this.menuCell = ''; }
       })
   }

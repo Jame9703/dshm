@@ -1,6 +1,6 @@
 import { KeyCode } from '@kit.InputKit';
 import { resourceManager } from '@kit.LocalizationKit';
-import { desktopMenuOptions } from './DesktopMenuOptions';
+import { DESKTOP_MENU_RADIUS, desktopMenuOptions } from './DesktopMenuOptions';
 
 const DIRECTORY_ROW_HEIGHT: number = 28;
 const DIRECTORY_FONT_SIZE: number = 13;
@@ -100,7 +100,7 @@ export struct DesktopSessionEnvironmentPanel {
   private rowMenuOptions(): ContextMenuOptions {
     const menu = desktopMenuOptions(Placement.BottomLeft);
     const serial = this.menuSerial;
-    return { placement: Placement.BottomLeft, offset: this.menuOffset, systemMaterial: menu.systemMaterial,
+    return { placement: Placement.BottomLeft, borderRadius: DESKTOP_MENU_RADIUS, offset: this.menuOffset, systemMaterial: menu.systemMaterial,
       onDisappear: (): void => { this.menuEnded(serial); } };
   }
 

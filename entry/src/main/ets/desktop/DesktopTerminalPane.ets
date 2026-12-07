@@ -6,7 +6,7 @@ import { KeyCode, pointer } from '@kit.InputKit';
 import { resourceManager } from '@kit.LocalizationKit';
 import { dialogMaterial, openExternalUrl, motionDuration } from 'platform';
 import { DesktopHostActions } from './DesktopHostActions';
-import { desktopMenuOptions } from './DesktopMenuOptions';
+import { DESKTOP_MENU_RADIUS, desktopMenuOptions } from './DesktopMenuOptions';
 import { DesktopTerminalCloseConfirmation, DesktopTerminalGuide } from './DesktopTerminalChrome';
 import { DesktopTerminalClient } from './DesktopTerminalClient';
 import { desktopTerminalCursorColors } from './DesktopTerminalCursor';
@@ -1874,7 +1874,7 @@ export struct DesktopTerminalPane {
       }, (surface: number): string => surface.toString())
       Row().width(1).height(1).position(this.selectionMenuAnchor).hitTestBehavior(HitTestMode.None)
         .bindContextMenu(this.selectionMenu, this.SelectionMenu(), {
-          placement: Placement.BottomLeft,
+          placement: Placement.BottomLeft, borderRadius: DESKTOP_MENU_RADIUS,
           systemMaterial: desktopMenuOptions(Placement.BottomLeft).systemMaterial,
           onDisappear: (): void => { this.selectionMenu = false; }
         })

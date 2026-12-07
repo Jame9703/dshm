@@ -39,6 +39,7 @@ import {
 /** 类型单独 import type（本仓约定：值与类型分开写） */
 import type { InputModality } from 'appstate';
 import { dialogMaterial } from 'platform';
+import { DESKTOP_MENU_RADIUS } from '../desktop/DesktopMenuOptions';
 import type { NativeAction } from './NativePrimitives';
 import { NativeActionBar } from './NativePrimitives';
 import { MarkdownRenderer } from './MarkdownRenderer';
@@ -234,7 +235,7 @@ export struct MessageRow {
       }
     })
     .bindContextMenu(this.menuShown, this.contextMenu(), {
-      placement: Placement.BottomLeft,
+      placement: Placement.BottomLeft, borderRadius: DESKTOP_MENU_RADIUS,
       systemMaterial: dialogMaterial(),
       // 原生关闭（点空白/返回）时要复位，否则菜单再也打不开（与 Sheet 同一个坑）
       onDisappear: () => {

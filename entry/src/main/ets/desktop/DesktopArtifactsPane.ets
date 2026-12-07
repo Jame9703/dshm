@@ -10,7 +10,7 @@ import {
 import { DesktopArtifactFileOpenButton } from './DesktopArtifactFileOpenButton';
 import { desktopFileTypeIcon } from './DesktopFileType';
 import { DesktopHostActions } from './DesktopHostActions';
-import { desktopMenuOptions } from './DesktopMenuOptions';
+import { DESKTOP_MENU_RADIUS, desktopMenuOptions } from './DesktopMenuOptions';
 import { DesktopFileContextAction, DesktopFileContextItem, desktopFileContextCopyPath,
   desktopFileContextPathItems, desktopFileContextTransferItems } from './DesktopFileContextModel';
 import { desktopMarkdownFileMenuIcon, desktopMarkdownFileMenuTitle,
@@ -231,8 +231,8 @@ export struct DesktopArtifactsPane {
   private deliveryMenuOptions(file: DesktopDeliveredFile): ContextMenuOptions {
     const material = desktopMenuOptions(Placement.BottomLeft).systemMaterial;
     const menu = this.deliveryContext;
-    if (menu === undefined || menu.file.id !== file.id) { return { placement: Placement.BottomLeft, systemMaterial: material }; }
-    return { placement: Placement.BottomLeft, systemMaterial: material, offset: menu.offset,
+    if (menu === undefined || menu.file.id !== file.id) { return { placement: Placement.BottomLeft, borderRadius: DESKTOP_MENU_RADIUS, systemMaterial: material }; }
+    return { placement: Placement.BottomLeft, borderRadius: DESKTOP_MENU_RADIUS, systemMaterial: material, offset: menu.offset,
       onDisappear: (): void => { this.finishDeliveryContext(menu.generation); } };
   }
 
