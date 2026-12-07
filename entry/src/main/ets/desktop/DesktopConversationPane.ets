@@ -4763,10 +4763,10 @@ export struct DesktopConversationPane {
             .fontColor($r('sys.color.font_tertiary'))
         }.width('100%').justifyContent(FlexAlign.Center).padding({ top: TRANSCRIPT_VERTICAL_INSET })
       }
+      // 顺序要紧：空会话的 hero 栈必须排在 transcript 列表【之后】，才能压在列表上层拿到点击。
+      // 早前 hero 在前、列表在后，列表是 height 100% 的滚动容器，即使没有一行也会吃掉整块内容区的
+      // 触摸测试（点模型选择器 / 输入框 / 发送全无反应，侧栏不受影响）。
       Stack({ alignContent: this.showsNewSessionHero() ? Alignment.Center : Alignment.Start }) {
-        if (this.showsNewSessionHero()) {
-          this.NewSessionHeroStack()
-        }
         // WebUI 的流式行间距完全由 --dsh-chat-flow-gap 决定（ChatView.module.css:82-86）：默认 4px，
         // 助手响应节点前后是 12px（同文件 :89-98 的 .flowItem[data-chat-group-part="response"]）。
         // 原生此前统一 12 并在过程行上额外补 4，导致过程行之间 20、其余 16，比 WebUI 松 8~16vp；
@@ -4904,6 +4904,9 @@ export struct DesktopConversationPane {
             this.outlineActiveTurn = desktopTurnOutlineActiveTurn(this.outlineItems, this.outlineFirstVisible);
           }
         })
+        if (this.showsNewSessionHero()) {
+          this.NewSessionHeroStack()
+        }
         if (!this.showTrajectory && this.hasConversationWidthAxis()) {
           this.ConversationWidthHandle('left')
           this.ConversationWidthHandle('right')
