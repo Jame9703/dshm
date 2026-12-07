@@ -1,24 +1,28 @@
 import { accessibility } from '@kit.AccessibilityKit';
 
+/**
+ * 加载指示器：直接用系统 LoadingProgress（原生环形动画，支持 .color(tint)）。
+ * 不再自绘 SVG 旋转弧——ArkUI 只能改 SVG 的填充色，描边弧会被 fillColor 填成实心扇形；
+ * 这里两端用色不同（品牌按钮反白、正文行内用正文色），只能走系统组件。
+ * 系统“减弱动态效果”开启时用 enableLoading(false) 停在静态帧。
+ */
 @Component
 export struct DesktopLoadingOutline {
   @Prop iconEdge: number = 16;
   @Prop tint: ResourceColor = Color.White;
-  @State private angle: number = 0;
-  @State private reducedMotion: boolean = true;
+  @State private spinning: boolean = true;
   private observingMotion: boolean = false;
   private readonly motionChanged = (enabled: boolean): void => {
-    this.angle = 0;
-    this.reducedMotion = enabled;
+    this.spinning = !enabled;
   };
 
   aboutToAppear(): void {
     try {
-      this.reducedMotion = accessibility.isAnimationReduceEnabledSync();
+      this.spinning = !accessibility.isAnimationReduceEnabledSync();
       accessibility.onAnimationReduceStateChange(this.motionChanged);
       this.observingMotion = true;
     } catch (_) {
-      this.reducedMotion = true;
+      this.spinning = false;
     }
   }
 
@@ -29,25 +33,8 @@ export struct DesktopLoadingOutline {
     }
   }
 
-  @Builder
-  private Icon() {
-    Image($r('app.media.dsh_account_loading_outline')).width(this.iconEdge).height(this.iconEdge)
-      .fillColor(this.tint).draggable(false).supportSvg2(true)
-  }
-
   build() {
-    Stack() {
-      if (this.reducedMotion) {
-        this.Icon()
-      } else {
-        Stack() { this.Icon() }
-          .rotate({ angle: this.angle })
-          .onAppear((): void => {
-            this.getUIContext().animateTo({ duration: 1000, curve: Curve.Linear, iterations: -1 }, (): void => {
-              this.angle = 360;
-            });
-          })
-      }
-    }.width(this.iconEdge).height(this.iconEdge).accessibilityLevel('no').hitTestBehavior(HitTestMode.None)
+    LoadingProgress().width(this.iconEdge).height(this.iconEdge).color(this.tint)
+      .enableLoading(this.spinning).accessibilityLevel('no').hitTestBehavior(HitTestMode.None)
   }
 }
