@@ -458,7 +458,7 @@ struct DesktopPanelSubagentRow {
           if (this.row.settledMs !== undefined) {
             Row({ space: 4 }) {
               Image($r('app.media.dsh_trace_duration_outline')).width(14).height(14).supportSvg2(true)
-                .fillColor(HOVER_TERTIARY).draggable(false).accessibilityLevel('no')
+                .draggable(false).accessibilityLevel('no')
               Text(subagentPanelDuration(this.row, this.nowMs, true)).fontSize(12).fontColor(HOVER_TERTIARY)
             }
           }

@@ -140,8 +140,7 @@ export struct DesktopQuestionHistoryView {
         .backgroundColor(checked ? $r('sys.color.font_primary') : Color.Transparent)
         .border({ width: 0.5, color: checked ? $r('sys.color.font_primary') : $r('app.color.workspace_border') })
       if (checked) {
-        Image($r('app.media.dsh_dock_check')).width(12).height(12).supportSvg2(true).draggable(false)
-          .fillColor($r('app.color.workspace_canvas'))
+        Image($r('app.media.dsh_dock_check_inverse')).width(12).height(12).supportSvg2(true).draggable(false)
       }
     }.width(20).height(20).margin({ top: 2 }).accessibilityLevel('no')
   }
@@ -213,7 +212,7 @@ export struct DesktopQuestionHistoryView {
               if (question.multiSelect && (question.options?.length ?? 0) > 0) { this.ChoiceBox(true) }
               else if ((question.options?.length ?? 0) > 0) {
                 Image($r('app.media.dsh_dock_edit')).width(12).height(12).supportSvg2(true).draggable(false)
-                  .fillColor($r('sys.color.font_secondary')).accessibilityLevel('no')
+                  .accessibilityLevel('no')
               }
               Text(this.recorded(question.id)?.custom ?? '').fontSize(14).layoutWeight(1).copyOption(CopyOptions.InApp)
             }.key('desktopQuestionHistoryReviewCustom').width('100%').padding(8).borderRadius(8)

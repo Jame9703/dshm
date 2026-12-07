@@ -1288,7 +1288,6 @@ export struct DesktopConversationPane {
       // WebUI 的 SessionPanelToggle 图标平时是 label-secondary，展开后升到 label-primary
       // （SessionPanelToggle.module.css:9-16）。
       Image($r('app.media.dsh_session_environment_outline')).width(16).height(16)
-        .fillColor(this.sessionPanelShown() ? $r('sys.color.font_primary') : $r('sys.color.font_secondary'))
         .supportSvg2(true).accessibilityLevel('no')
       if (!this.sessionPanelShown() && (this.sessionPanelJobCount > 0 || this.sessionPanelSubagentCounts.active > 0)) {
         // 角标 6px 落在 28 按钮的 (5,5)：28 钮里居中一个 24 盒，盒内偏移 = 5 - 2 = 3
@@ -4233,7 +4232,7 @@ export struct DesktopConversationPane {
       space: { main: LengthMetrics.vp(this.composerToolbarGap()), cross: LengthMetrics.vp(this.composerToolbarGap()) } }) {
       Button({ type: ButtonType.Circle, buttonStyle: ButtonStyleMode.TEXTUAL }) {
         Image($r('app.media.dsh_composer_add')).width(14).height(14).supportSvg2(true)
-          .fillColor($r('sys.color.font_primary')).draggable(false).accessibilityLevel('no')
+          .draggable(false).accessibilityLevel('no')
       }
       // WebUI 的加号用 `.add { background: var(--dsw-specific-selector) }`（InputBar.module.css:333-345）：
       // 亮色 bluish-60 #F5F6F7、暗色 bluish-800 #353638。卡片底色是 workspace_panel，用它会让按钮消失。
@@ -4347,8 +4346,8 @@ export struct DesktopConversationPane {
                     maxEdge: 64, messageGallery: 'tile', nodeKey: 'desktopDraftImage-' + item.receiptId,
                     onOpen: this.onOpenImage })
                   Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-                    Image($r('app.media.dsh_dock_close')).width(10).height(10).supportSvg2(true)
-                      .fillColor($r('app.color.desktop_attachment_remove_ink')).accessibilityLevel('no')
+                    Image($r('app.media.dsh_dock_close_inverse')).width(10).height(10).supportSvg2(true)
+                      .accessibilityLevel('no')
                   }.key('desktopRemoveAttachment-' + item.receiptId).width(18).height(18).padding(0).borderRadius(9)
                     .margin({ top: 4, right: 4 }).backgroundColor($r('app.color.desktop_attachment_remove_fill'))
                     .opacity(this.hoverPointer && this.draftAttachmentHover !== item.receiptId ? 0 : 1)

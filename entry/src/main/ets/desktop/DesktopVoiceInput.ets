@@ -186,7 +186,7 @@ export struct DesktopVoiceInput {
       if (this.phase === 'idle') {
         Button({ type: ButtonType.Circle, buttonStyle: ButtonStyleMode.TEXTUAL }) {
           Image($r('app.media.dsh_voice_microphone_outline')).width(18).height(18)
-            .fillColor($r('sys.color.font_secondary')).supportSvg2(true).draggable(false).accessibilityLevel('no')
+            .supportSvg2(true).draggable(false).accessibilityLevel('no')
         }.width(32).height(32).padding(0).focusOnTouch(false).enabled(!this.locked && this.host !== undefined)
           .key('desktopVoiceStart').accessibilityText($r('app.string.desktop_voice_start'))
           .onClick((): void => { this.start(); })

@@ -2816,8 +2816,8 @@ export struct DesktopPluginsPane {
       if (row.installed || row.removable) {
         Button({ buttonStyle: ButtonStyleMode.NORMAL, role: ButtonRole.ERROR }) {
           Row({ space: 5 }) {
-            Image($r('app.media.dsh_dock_trash')).width(13).height(13).supportSvg2(true).draggable(false)
-              .accessibilityLevel('no').fillColor($r('app.color.workspace_status_error'))
+            Image($r('app.media.dsh_dock_trash_danger')).width(13).height(13).supportSvg2(true).draggable(false)
+              .accessibilityLevel('no')
             Text($r('app.string.desktop_plugin_maintenance_remove_action')).fontSize(13)
               .fontColor($r('app.color.workspace_status_error'))
           }
@@ -2888,8 +2888,8 @@ export struct DesktopPluginsPane {
     Column() {
       Row({ space: 12 }) {
         Stack() {
-          Image($r('app.media.dsh_dock_close')).width(14).height(14).supportSvg2(true).draggable(false)
-            .fillColor($r('app.color.workspace_status_error')).accessibilityLevel('no')
+          Image($r('app.media.dsh_dock_close_danger')).width(14).height(14).supportSvg2(true).draggable(false)
+            .accessibilityLevel('no')
         }.width(32).height(32).borderRadius(16).backgroundColor($r('app.color.workspace_selection'))
         Column({ space: 4 }) {
           Text(this.versionFailureProblem === 'network' ? $r('app.string.desktop_plugin_versions_failed_network') :
@@ -2942,8 +2942,8 @@ export struct DesktopPluginsPane {
   private RecommendedVersionAction(row: DesktopPluginRow, version: string) {
     Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.EMPHASIZED }) {
       Row({ space: 5 }) {
-        Image($r('app.media.dsh_browser_refresh_outline')).width(13).height(13).supportSvg2(true)
-          .fillColor(Color.White).draggable(false).accessibilityLevel('no')
+        Image($r('app.media.dsh_browser_refresh_outline_inverse')).width(13).height(13).supportSvg2(true)
+          .draggable(false).accessibilityLevel('no')
         Text($r('app.string.desktop_plugin_maintenance_update_to', version)).fontSize(13).fontColor(Color.White)
       }
     }.key('desktopPluginRecommendedUpdate-' + row.id).height(32).borderRadius(8)
@@ -4092,8 +4092,8 @@ export struct DesktopPluginsPane {
       Row() {
         Button({ buttonStyle: ButtonStyleMode.EMPHASIZED }) {
           Row({ space: 5 }) {
-            Image($r('app.media.dsh_reference_menu_plus')).width(13).height(13).supportSvg2(true)
-              .fillColor(Color.White).draggable(false).accessibilityLevel('no')
+            Image($r('app.media.dsh_reference_menu_plus_inverse')).width(13).height(13).supportSvg2(true)
+              .draggable(false).accessibilityLevel('no')
             Text($r('app.string.desktop_plugin_discover_source_add')).fontSize(13).fontColor(Color.White)
           }
         }.key('desktopPluginMarketSourceAdd').height(32).borderRadius(8)

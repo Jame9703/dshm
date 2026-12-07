@@ -427,8 +427,8 @@ export struct DesktopTerminalPane {
   private ReplaceTerminalButton(compact: boolean) {
     Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.EMPHASIZED }) {
       Row({ space: 4 }) {
-        Image($r('app.media.dsh_reference_menu_plus')).width(15).height(15).supportSvg2(true)
-          .fillColor(Color.White).accessibilityLevel('no')
+        Image($r('app.media.dsh_reference_menu_plus_inverse')).width(15).height(15).supportSvg2(true)
+          .accessibilityLevel('no')
         Text($r('app.string.desktop_terminal_chrome_new')).fontSize(13).fontColor(Color.White)
       }.justifyContent(FlexAlign.Center)
     }.key('desktopTerminalReplace').height(compact ? 28 : 36).padding({ left: 8, right: 8 })

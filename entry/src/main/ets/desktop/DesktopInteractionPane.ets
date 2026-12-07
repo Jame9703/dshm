@@ -646,8 +646,7 @@ export struct DesktopInteractionPane {
         .backgroundColor(checked ? $r('sys.color.font_primary') : Color.Transparent)
         .border({ width: 0.5, color: checked ? $r('sys.color.font_primary') : $r('app.color.workspace_border') })
       if (checked) {
-        Image($r('app.media.dsh_dock_check')).width(12).height(12).supportSvg2(true).draggable(false)
-          .fillColor($r('app.color.workspace_canvas'))
+        Image($r('app.media.dsh_dock_check_inverse')).width(12).height(12).supportSvg2(true).draggable(false)
       }
     }.width(20).height(20).margin({ top: 2 }).accessibilityLevel('no')
   }
@@ -739,7 +738,6 @@ export struct DesktopInteractionPane {
         } else {
           Stack({ alignContent: Alignment.Center }) {
             Image($r('app.media.dsh_dock_edit')).width(12).height(12).supportSvg2(true).draggable(false)
-              .fillColor($r('sys.color.font_secondary'))
           }.key('desktopQuestionCustomEdit').width(20).height(20).margin({ top: 2 })
             .borderRadius(4).backgroundColor($r('app.color.workspace_action')).accessibilityLevel('no')
         }

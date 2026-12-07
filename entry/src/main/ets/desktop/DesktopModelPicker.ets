@@ -459,7 +459,6 @@ export struct DesktopModelPicker {
           if (this.saving) { LoadingProgress().width(13).height(13) }
           else {
             Image($r('app.media.dsh_queue_chevron_down_outline')).width(12).height(12).supportSvg2(true)
-              .fillColor($r('sys.color.font_tertiary'))
               .rotate({ angle: this.opened ? 180 : 0 }).accessibilityLevel('no')
           }
         }

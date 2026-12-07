@@ -225,7 +225,7 @@ export struct DesktopCuaPermissionSettings {
             .fontSize(13).fontColor(this.grant(permission) === false ? Color.White : $r('sys.color.font_primary'))
           if (this.grant(permission) !== false) {
             Image($r('app.media.dsh_account_menu_settings')).width(14).height(14)
-              .fillColor($r('sys.color.font_secondary')).accessibilityLevel('no')
+              .accessibilityLevel('no')
           }
         }
       }.key('desktopCuaPermission-' + permission).height(32).constraintSize({ minWidth: 168 })

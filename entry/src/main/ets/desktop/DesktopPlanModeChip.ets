@@ -75,7 +75,7 @@ export struct DesktopPlanModeChip {
         Row({ space: 4 }) {
           Image(!this.locked && !this.leaving && (this.hovered || this.focused) ?
             $r('app.media.dsh_plan_mode_close') : $r('app.media.dsh_plan_mode_icon'))
-            .width(14).height(14).supportSvg2(true).fillColor($r('sys.color.brand')).draggable(false).accessibilityLevel('no')
+            .width(14).height(14).supportSvg2(true).draggable(false).accessibilityLevel('no')
           Text($r('app.string.desktop_plan_mode_label')).fontSize(13).fontWeight(FontWeight.Medium)
             .fontColor($r('sys.color.brand')).accessibilityLevel('no')
         }

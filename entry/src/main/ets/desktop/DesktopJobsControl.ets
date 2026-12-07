@@ -727,7 +727,7 @@ struct DesktopJobPanelRow {
       }
       Row({ space: 4 }) {
         Image($r('app.media.dsh_trace_duration_outline')).width(14).height(14).supportSvg2(true).draggable(false)
-          .fillColor('#ADB2B8').accessibilityLevel('no')
+          .accessibilityLevel('no')
         Text(this.duration()).fontSize(12).fontColor('#ADB2B8')
       }
     }.alignItems(HorizontalAlign.Start).padding(10).constraintSize({ maxWidth: 240 })

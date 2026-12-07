@@ -168,7 +168,7 @@ export struct DesktopSessionEnvironmentPanel {
   private DirectoryRow() {
     Row({ space: 8 }) {
       Image($r('app.media.dsh_reference_folder')).width(16).height(16).supportSvg2(true).draggable(false)
-        .fillColor(this.dark() ? '#F9FAFB' : '#0F1115').accessibilityLevel('no')
+        .accessibilityLevel('no')
       Row({ space: 0 }) {
         Text(this.shownName()).fontSize(DIRECTORY_FONT_SIZE).lineHeight(20).maxLines(1)
           .fontColor(this.dark() ? '#F9FAFB' : '#0F1115')

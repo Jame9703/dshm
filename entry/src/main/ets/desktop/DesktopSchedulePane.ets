@@ -2023,8 +2023,8 @@ export struct DesktopSchedulePane {
     Row() {
       Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.EMPHASIZED }) {
         Row({ space: 6 }) {
-          Image($r('app.media.dsh_reference_menu_plus')).width(13).height(13).supportSvg2(true)
-            .fillColor(Color.White).accessibilityLevel('no')
+          Image($r('app.media.dsh_reference_menu_plus_inverse')).width(13).height(13).supportSvg2(true)
+            .accessibilityLevel('no')
           Text($r('app.string.desktop_schedule_creation_new')).fontSize(13).fontColor(Color.White)
         }
       }.key('desktopScheduleNew').height(32).padding({ left: 12, right: 12 })
@@ -2032,8 +2032,8 @@ export struct DesktopSchedulePane {
         .enabled(!this.busy && !this.draftBusy)
         .onClick((): void => { this.openDraft($r('app.string.desktop_schedule_creation_create_prompt')); })
       Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.EMPHASIZED }) {
-        Image($r('app.media.dsh_queue_chevron_down_outline')).width(12).height(12).supportSvg2(true)
-          .fillColor(Color.White).accessibilityLevel('no')
+        Image($r('app.media.dsh_queue_chevron_down_outline_inverse')).width(12).height(12).supportSvg2(true)
+          .accessibilityLevel('no')
       }.key('desktopScheduleCreateOptions').height(32).width(30).padding(0)
         .borderRadius({ topLeft: 0, bottomLeft: 0, topRight: 12, bottomRight: 12 })
         .borderWidth({ left: 1 }).borderColor('#40FFFFFF')

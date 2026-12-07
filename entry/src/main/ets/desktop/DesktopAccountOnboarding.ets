@@ -224,8 +224,8 @@ export struct DesktopAccountOnboarding {
           if (!radio) {
             Stack({ alignContent: Alignment.Center }) {
               if (this.chosen(card.id, false)) {
-                Image($r('app.media.dsh_dock_check')).width(14).height(14).supportSvg2(true)
-                  .fillColor(Color.White).accessibilityLevel('no')
+                Image($r('app.media.dsh_dock_check_inverse')).width(14).height(14).supportSvg2(true)
+                  .accessibilityLevel('no')
               }
             }.width(24).height(24).borderRadius(6).accessibilityLevel('no')
             .border({ width: 2, color: this.chosen(card.id, false) ? card.accent : $r('app.color.workspace_border') })
@@ -299,7 +299,7 @@ export struct DesktopAccountOnboarding {
       Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
         Row({ space: 10 }) {
           Image($r('app.media.dsh_account_onboarding_back')).width(17).height(14).supportSvg2(true)
-            .fillColor($r('sys.color.font_secondary')).accessibilityLevel('no')
+            .accessibilityLevel('no')
           Text($r('app.string.desktop_account_onboarding_back')).fontSize(16).lineHeight(32)
             .fontColor($r('sys.color.font_secondary'))
         }

@@ -171,7 +171,7 @@ export struct DesktopAgentPresetPicker {
   @Builder
   private Caption() {
     Image($r('app.media.dsh_agent_preset_outline')).width(14).height(14).supportSvg2(true)
-      .fillColor($r('sys.color.font_secondary')).draggable(false).accessibilityLevel('no')
+      .draggable(false).accessibilityLevel('no')
     Text(this.currentName()).fontSize(13).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
       .fontColor($r('sys.color.font_secondary')).flexShrink(1)
   }

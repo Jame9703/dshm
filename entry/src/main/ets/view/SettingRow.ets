@@ -630,7 +630,7 @@ export struct SettingRow {
               .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
             if (!this.item.readOnly) {
               Image($r('app.media.dsh_queue_chevron_down_outline')).width(12).height(12).supportSvg2(true)
-                .fillColor($r('sys.color.font_tertiary')).accessibilityLevel('no')
+                .accessibilityLevel('no')
             }
           }
           .constraintSize({ minWidth: 96, maxWidth: 240, minHeight: 34 })

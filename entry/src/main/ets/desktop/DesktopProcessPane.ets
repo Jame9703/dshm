@@ -428,7 +428,7 @@ export struct DesktopProcessPane {
     Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
       Row({ space: 4 }) {
         Image($r('app.media.dsh_question_outline')).width(14).height(14).supportSvg2(true)
-          .draggable(false).accessibilityLevel('no').fillColor($r('sys.color.font_secondary'))
+          .draggable(false).accessibilityLevel('no')
         Text(this.questionActionLabel(id)).fontSize(12).fontColor($r('sys.color.font_secondary'))
       }
     }.key('desktopProcessQuestionPanel-' + id).height(30).padding({ left: 6, right: 6 }).borderRadius(8)

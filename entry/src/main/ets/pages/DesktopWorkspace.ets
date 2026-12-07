@@ -11179,7 +11179,7 @@ struct DesktopWorkspace {
             })
           Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
             Image($r('app.media.dsh_dock_close')).width(13).height(13)
-              .fillColor($r('sys.color.font_primary')).accessibilityLevel('no')
+              .accessibilityLevel('no')
           }.width(29).height(30).padding(0).key('desktopDockFloatClose-' + panel.tab.id)
             .accessibilityText($r('app.string.desktop_dock_close_float',
               this.accessibilityLabel(this.dockTabTitle(panel.tab)))).onClick((): void => { this.closeDockTab(-1, panel.tab.id); })

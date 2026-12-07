@@ -119,7 +119,7 @@ export struct DesktopPluginAddMenu {
       Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.EMPHASIZED }) {
         Row({ space: 6 }) {
           Image($r('app.media.dsh_reference_menu_plus')).width(13).height(13).supportSvg2(true)
-            .fillColor($r('app.color.desktop_plugin_add_ink')).draggable(false).accessibilityLevel('no')
+            .draggable(false).accessibilityLevel('no')
           Text($r('app.string.desktop_plugin_install_add')).fontSize(13).lineHeight(20)
             .fontColor($r('app.color.desktop_plugin_add_ink'))
         }
@@ -129,7 +129,7 @@ export struct DesktopPluginAddMenu {
         .accessibilityText($r('app.string.desktop_plugin_install_add')).onClick((): void => { this.install(); })
       Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.EMPHASIZED }) {
         Image($r('app.media.dsh_queue_chevron_down_outline')).width(12).height(12).supportSvg2(true)
-          .fillColor($r('app.color.desktop_plugin_add_ink')).draggable(false).accessibilityLevel('no')
+          .draggable(false).accessibilityLevel('no')
       }.key('desktopPluginAddMore').width(32).height(32).padding(0)
         .backgroundColor($r('app.color.desktop_plugin_add_fill'))
         .border({ width: { left: 0.5 }, color: $r('app.color.desktop_plugin_add_divider') })

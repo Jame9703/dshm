@@ -81,7 +81,7 @@ export struct DesktopScheduleRecommendations {
         Stack() {
           if (this.hoveredId === item.id || this.focusedId === item.id) {
             Image($r('app.media.dsh_reference_menu_plus')).width(18).height(18).supportSvg2(true)
-              .fillColor($r('app.color.desktop_schedule_glyph')).accessibilityLevel('no')
+              .accessibilityLevel('no')
           } else {
             Image(item.icon).width(20).height(20).supportSvg2(true).accessibilityLevel('no')
           }

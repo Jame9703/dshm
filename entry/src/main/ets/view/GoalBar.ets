@@ -57,7 +57,7 @@ export struct GoalBar {
     // radius md、elevation-panel 描边；.label 13/24/500 主色、.objective 13/20 dimmed 单行省略）。
     Row({ space: 10 }) {
       Image($r('app.media.dsh_dock_goal')).width(16).height(16).supportSvg2(true)
-        .fillColor($r('sys.color.font_tertiary')).accessibilityLevel('no')
+        .accessibilityLevel('no')
       Text($r('app.string.desktop_goal_title'))
         .fontSize(13).lineHeight(24).fontWeight(FontWeight.Medium)
         .fontColor($r('sys.color.font_primary'))

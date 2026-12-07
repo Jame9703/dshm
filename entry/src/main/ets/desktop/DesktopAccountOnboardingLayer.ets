@@ -69,7 +69,7 @@ export struct DesktopAccountOnboardingLayer {
           .layoutWeight(1)
         Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
           Image($r('app.media.dsh_dock_close')).width(14).height(14).supportSvg2(true).draggable(false)
-            .fillColor($r('sys.color.font_secondary')).accessibilityLevel('no')
+            .accessibilityLevel('no')
         }.key('desktopAccountOnboardingConfirmClose').width(28).height(28).padding(0).borderRadius(6)
         .accessibilityText($r('app.string.desktop_account_onboarding_confirm_close'))
         .onClick((): void => { this.closeConfirmation(); })
