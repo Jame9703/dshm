@@ -34,8 +34,16 @@
       "value": "#F5F6F7"
     },
     {
-      "name": "desktop_composer_material_tint",
-      "value": "#B8E9EFF7"
+      "name": "desktop_composer_glass_tint",
+      "value": "#32F8FAFF"
+    },
+    {
+      "name": "desktop_composer_glass_highlight",
+      "value": "#40FFFFFF"
+    },
+    {
+      "name": "desktop_composer_glass_focus",
+      "value": "#80FFFFFF"
     },
     {
       "name": "user_bubble_fill",

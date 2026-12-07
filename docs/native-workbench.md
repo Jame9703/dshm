@@ -12,6 +12,10 @@
 | 关于 / 开源组件声明 | 工作台菜单里的「开源组件声明」按需打开[随包声明面板](../entry/src/main/ets/view/AboutPanel.ets)；版本信息可在设置查看 | WebUI 顶栏的关于菜单保留版本和开源声明两个入口 |
 | 独立会话子窗 | 带 `dshWindow=session` 的会话窗冷启动直接落原生工作台（页面判定见 `entryability/EntryAbility.ets` 的 sessionNativeWorkspace 分支），会话 id 由窗口参数给出；窗口内按同一宿主打开该会话，主工作台内的子智能体按父子会话地址打开，支持的切换可带上祖先链 | 原生侧目前只有通知与外部 want 会发起会话窗（`platform/src/main/ets/window/WindowRegistry.ets` 的 openSessionWindow / openRoutedWindow），应用内没有「在新窗口打开」入口，因为 WebUI 也没有该入口；缺少会话 id 或窗口不是 MAIN / SESSION 时仍保持既有 Web 兼容路径 |
 
+## 会话输入卡
+
+输入卡使用内容区的 ArkUI 背景模糊、随主题调整的半透明底色和聚焦高光。底栏从输入卡开始时，正文可滚过卡片下方，列表按底栏实际高度预留末尾空间。队列、任务和审核面板占用独立布局空间。
+
 ## 切换与草稿（当前行为）
 
 - 从工作台切到 WebUI 时，若当前会话有草稿文字、引用、附件或正在等待的发送，先弹确认「切换到 WebUI？」：草稿不会带入 WebUI；已保存的草稿可回原生工作台继续；未保存的内容可能丢失，附件可能需要重新添加；仍在等待的发送会在切换后取消。

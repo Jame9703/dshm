@@ -8,7 +8,7 @@ import { pasteboard } from '@kit.BasicServicesKit';
 import { i18n, resourceManager } from '@kit.LocalizationKit';
 import { getRecord, getString } from 'connection';
 import { FILE_UPLOAD_ENDPOINT, SESSION_CANCEL_ENDPOINT, SESSION_PROMPT_ENDPOINT } from 'dshcompat';
-import { composerMaterial, copyText, dialogMaterial, openFileLocation, motionDuration } from 'platform';
+import { copyText, dialogMaterial, openFileLocation, motionDuration } from 'platform';
 import { DESKTOP_ATTACHMENT_DROP_TYPES, desktopClipboardHasAttachments, desktopClipboardHasText,
   desktopDroppedFiles } from './DesktopAttachmentIntake';
 import type { DesktopDroppedFiles } from './DesktopAttachmentIntake';
@@ -340,6 +340,10 @@ export struct DesktopConversationPane {
   @State private conversationCopy: DesktopConversationLabels = desktopConversationLabels('en');
   @State private outlineHeight: number = 0;
   @State private outlineEndOffset: number = 0;
+  @State private conversationFooterHeight: number = 0;
+  @State private conversationFooterTop: number = -1;
+  @State private composerCardTop: number = -1;
+  @State private composerHasFocus: boolean = false;
   @State private outlineItems: DesktopTurnOutlineItem[] = [];
   @State private outlineActiveTurn: number = -1;
   @State private outlineBusyTurn: number = -1;
@@ -1662,7 +1666,8 @@ export struct DesktopConversationPane {
     const gap = position.y - 12;
     if (position.height <= 0 || gap <= 6) { return; }
     // Extend the end only when the list clipped start alignment for a short trailing turn.
-    this.outlineEndOffset = Math.ceil(Math.max(0, Math.min(this.outlineHeight - 24, this.outlineEndOffset + gap)));
+    this.outlineEndOffset = Math.ceil(Math.max(0, Math.min(
+      this.outlineHeight - this.composerTranscriptOverlap() - 24, this.outlineEndOffset + gap)));
     await new Promise<void>((resolve: () => void): void => { setTimeout(resolve, 20); });
     if (requested()) { this.scroller.scrollToIndex(index, false, ScrollAlign.START); }
   }
@@ -4411,7 +4416,9 @@ export struct DesktopConversationPane {
           this.releaseComposerEnter(event);
           return this.stopShortcutKey(event, 'composer');
         })
+        .onFocus((): void => { this.composerHasFocus = true; })
         .onBlur((): void => {
+          this.composerHasFocus = false;
           this.stopSequence.reset();
           this.resetComposerEnter();
           this.composerArgumentPreedit = false;
@@ -4546,23 +4553,17 @@ export struct DesktopConversationPane {
     .enabled(this.composerControlsVisible())
     .border({ width: 1, radius: 28,
       color: this.attachmentOver ? $r('sys.color.brand') : $r('app.color.workspace_border') })
-    /*
-     * 沉浸光感（2026-12-07 用户要求：会话区下方的对话框改沉浸光感样式）。
-     * 输入卡本体挂系统材质，档位与浮层药丸 / 停靠条一致（REGULAR + 交互触点）。
-     *
-     * 三条纪律：
-     *   ① API<26 或材质构造失败时 composerMaterial() 返回 undefined ⇒ 退回原
-     *      workspace_panel 实色底，卡片照常可读可点（docs/196 闪退教训的兜底）。
-     *   ② 底色只走 materialColor（半透明 tint），不叠加 backgroundColor —— SDK
-     *      明确不建议材质与 backgroundColor 同点设置，且不透明底会挡住材质过滤。
-     *   ③ 描边保留 1px 发丝线：浅色页面上纯材质与页面同色，卡片边界会整块消失
-     *      （2026-12-07 真机实测），靠 workspace_border 维持可辨识轮廓。
-     */
-    .backgroundColor(composerMaterial($r('app.color.desktop_composer_material_tint')) === undefined ?
-      $r('app.color.workspace_panel') : undefined)
-    .systemMaterial(composerMaterial($r('app.color.desktop_composer_material_tint')))
-    /* 材质自带阴影在浅色底上几乎不可见；补一层很轻的悬浮阴影让卡片离纸面。 */
+    .backdropBlur(12)
+    .backgroundColor($r('app.color.desktop_composer_glass_tint'))
+    .linearGradient({ direction: GradientDirection.Bottom,
+      colors: [[this.composerHasFocus ? $r('app.color.desktop_composer_glass_focus') :
+        $r('app.color.desktop_composer_glass_highlight'), 0], [Color.Transparent, 0.8]] })
     .shadow({ radius: 18, color: '#14000000', offsetY: 6 })
+    .onAreaChange((_previous: Area, current: Area): void => {
+      if (!this.showsNewSessionHero()) {
+        this.composerCardTop = Math.round(Number(current.globalPosition.y));
+      }
+    })
     .allowDrop(DESKTOP_ATTACHMENT_DROP_TYPES)
     .onKeyEvent((event: KeyEvent): boolean => this.stopShortcutKey(event, 'composer'))
     .onDragEnter((): void => { this.attachmentOver = this.composerAttachmentIntakeAvailable(); })
@@ -4789,6 +4790,23 @@ export struct DesktopConversationPane {
             .fontColor($r('sys.color.font_tertiary'))
         }.width('100%').justifyContent(FlexAlign.Center).padding({ top: TRANSCRIPT_VERTICAL_INSET })
       }
+      Stack({ alignContent: Alignment.Bottom }) {
+        this.ConversationBody()
+        this.ConversationFooter()
+      }.width('100%').layoutWeight(1)
+    }.width('100%').height('100%')
+  }
+
+  private composerTranscriptOverlap(): number {
+    if (this.showsNewSessionHero() || this.showTrajectory || !this.subagentCanSend() ||
+      !this.composerControlsVisible() || this.composerCardTop < 0) { return 0; }
+    // 输入卡是底栏首项时让正文滚到卡片背后。队列、任务和审核面板仍与正文分开排版。
+    return this.composerCardTop === this.conversationFooterTop ? this.conversationFooterHeight : 0;
+  }
+
+  @Builder
+  private ConversationBody() {
+    Column() {
       // 顺序要紧：空会话的 hero 栈必须排在 transcript 列表【之后】，才能压在列表上层拿到点击。
       // 早前 hero 在前、列表在后，列表是 height 100% 的滚动容器，即使没有一行也会吃掉整块内容区的
       // 触摸测试（点模型选择器 / 输入框 / 发送全无反应，侧栏不受影响）。
@@ -4898,7 +4916,7 @@ export struct DesktopConversationPane {
         .id(this.reasoningStickyScroll.viewportId).height('100%').width('100%').padding({ left: TRANSCRIPT_SIDE_INSET,
           right: TRANSCRIPT_SIDE_INSET + this.sessionPanelInset(), top: TRANSCRIPT_VERTICAL_INSET, bottom: TRANSCRIPT_VERTICAL_INSET })
         .alignListItem(ListItemAlign.Center)
-        .contentEndOffset(this.outlineEndOffset)
+        .contentEndOffset(this.outlineEndOffset + this.composerTranscriptOverlap())
         .cachedCount(2)
         .maintainVisibleContentPosition(true)
         .scrollBar(BarState.Auto)
@@ -4939,7 +4957,7 @@ export struct DesktopConversationPane {
         }
         if (!this.showTrajectory && this.outlineWide && this.snapshot?.loading === false && this.outlineItems.length >= 2) {
           DesktopTurnOutline({ items: this.outlineItems, activeTurn: this.outlineActiveTurn,
-            busyTurn: this.outlineBusyTurn, transcriptHeight: this.outlineHeight,
+            busyTurn: this.outlineBusyTurn, transcriptHeight: this.outlineHeight - this.composerTranscriptOverlap(),
             onNavigate: (item: DesktopTurnOutlineItem): void => { this.navigateTurn(item); } })
             .margin({ left: this.sessionPanelDocked() ? Math.max(0, Math.min(12, this.widthGeometry.contentLeft - 32)) : 12 })
         }
@@ -4947,7 +4965,7 @@ export struct DesktopConversationPane {
           DesktopChatReturnToTail({ onReturn: (): void => { this.returnToTail(); } })
             .position({ right: Math.max(this.embedded ? 24 : 32, this.hasConversationWidthAxis() ?
               this.transcriptWidth - this.widthGeometry.contentRight : (this.transcriptWidth - this.transcriptContentWidth()) / 2),
-              bottom: 16 })
+              bottom: 16 + this.composerTranscriptOverlap() })
         }
       }.width('100%').layoutWeight(1)
         .visibility(this.showTrajectory ? Visibility.None : Visibility.Visible)
@@ -4971,6 +4989,14 @@ export struct DesktopConversationPane {
           loading: this.snapshot?.loading ?? false, codeFamily: this.typography.codeFamily,
           codeSize: this.typography.codeSize, onEarlier: this.onEarlier })
       }
+    }.width('100%').height('100%').padding({
+      bottom: this.conversationFooterHeight - this.composerTranscriptOverlap()
+    })
+  }
+
+  @Builder
+  private ConversationFooter() {
+    Column() {
       if (!this.showTrajectory && this.snapshot?.historyRepair !== undefined) {
         Row() {
           Row({ space: 8 }) {
@@ -5139,7 +5165,15 @@ export struct DesktopConversationPane {
       }).alignItems(HorizontalAlign.Center)
       }
     }
-    .width('100%').height('100%')
+    .width('100%')
+    .onAreaChange((_previous: Area, current: Area): void => {
+      this.conversationFooterTop = Math.round(Number(current.globalPosition.y));
+      const height = Math.round(Number(current.height));
+      if (height !== this.conversationFooterHeight) {
+        this.conversationFooterHeight = height;
+        if (!this.showTrajectory) { this.scheduleTailFollow(); }
+      }
+    })
   }
 
   build() {
