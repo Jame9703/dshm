@@ -41,7 +41,7 @@ import { SettingsPresets } from './SettingsPresets';
 import { SettingsSkills } from './SettingsSkills';
 import { SettingsCore } from './SettingsCore';
 import { DesktopCloudSyncSettings } from '../desktop/DesktopCloudSyncSettings';
-import { AboutPanel } from './AboutPanel';
+import lazy { AboutPanel } from './AboutPanel';
 import { DesktopAccountSettings } from '../desktop/DesktopAccountSettings';
 import { DesktopRemoteConnection } from '../desktop/DesktopRemoteConnection';
 import { DESKTOP_REMOTE_CONNECTION } from '../desktop/DesktopRemoteConnectionModel';
@@ -159,6 +159,18 @@ export struct SettingsPane {
   onCodingToolsChange: (enabled: boolean) => void = (_enabled: boolean): void => {};
   private desktopNavScroller: Scroller = new Scroller();
   /**
+   * 右栏正文是否已经进入「第二帧」。
+   *
+   * 【为什么分两帧】设置面板是 bindSheet + ComponentContent，首帧要一次性把整棵子树
+   * 建完才会显示：左栏 14 项导航 + 当前分区的正文（插件 / 技能 / 模型这些分区一次
+   * 要建几十个卡片）。真机测得「点设置 → 面板出现」里约 100–150ms 花在这棵树的
+   * 首次构建上，全压在出现动画那一帧里，用户就是「点了要等一下」。
+   * 拆成两帧：第一帧只建标题 + 导航（轻），面板先出现；`onAppear` 里再把
+   * `bodyReady` 置真，正文在下一帧（≈16ms 后）补上——用户看到的是「面板马上出来，
+   * 内容随即到位」，而不是「点了半天没反应」。
+   */
+  @State private bodyReady: boolean = false;
+  /**
    * 「已为哪个分区对齐过导航轨道」。
    *
    * 【为什么要这个字段】轨道原来在 `onAreaChange` 里无条件 `scrollToIndex(选中项, AUTO)`。
@@ -186,14 +198,18 @@ export struct SettingsPane {
       if (this.desktopShortcuts) {
         Flex({ direction: this.settingsCompact ? FlexDirection.Column : FlexDirection.Row, alignItems: ItemAlign.Stretch }) {
           this.desktopNavigation()
-          this.options()
+          if (this.bodyReady) { this.options() }
         }.layoutWeight(1).width('100%')
       } else {
         this.tabBar()
         Divider().color($r('sys.color.comp_divider'))
-        this.options()
+        if (this.bodyReady) { this.options() }
       }
     }.width('100%').height('100%')
+      .onAppear((): void => {
+        // 见 `bodyReady`：面板先出来，正文下一帧再建。
+        if (!this.bodyReady) { this.bodyReady = true; }
+      })
   }
 
   @Builder
