@@ -1,8 +1,6 @@
 import type { AnimatorOptions, AnimatorResult, Theme } from '@kit.ArkUI';
-import { curves } from '@kit.ArkUI';
 import { settings } from '@kit.BasicServicesKit';
 import { resourceManager } from '@kit.LocalizationKit';
-import { motionDuration } from 'platform';
 
 const SUMMARY_FADE_WIDTH: number = 48;
 const SEPARATOR_WIDTH: number = 2;
@@ -144,11 +142,6 @@ export struct DesktopReasoningHeader {
     return this.hovered ? LIGHT_HOVER_INK : LIGHT_INK;
   }
 
-  /** Hover paint eases over 100ms so the row highlight does not jump on pointer entry. */
-  private hoverTransition(update: () => void): void {
-    this.getUIContext().animateTo({ duration: motionDuration(100, this.getUIContext().getHostContext()), curve: curves.cubicBezierCurve(0.4, 0, 0.2, 1) }, update);
-  }
-
   private shader(preview: boolean): ShaderStyle {
     const width = preview ? this.previewWidth : this.titleWidth;
     const moving = this.running && this.step >= 0;
@@ -189,11 +182,14 @@ export struct DesktopReasoningHeader {
   build() {
     Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
       Row({ space: 6 }) {
+        // 三个图形叠放在一起、只切 opacity：悬停换图标时不再重新解码 SVG，指针进出不会闪。
         Stack() {
-          Image(this.expanded ? $r('app.media.dsh_queue_chevron_up_outline') : this.hovered ?
-            $r('app.media.dsh_queue_chevron_down_outline') : $r('app.media.dsh_chat_think_outline'))
-            .width(this.bodySize).height(this.bodySize).supportSvg2(true).fillColor(this.ink())
-            .draggable(false).accessibilityLevel('no')
+          Image($r('app.media.dsh_chat_think_outline')).width(this.bodySize).height(this.bodySize).supportSvg2(true)
+            .draggable(false).accessibilityLevel('no').opacity(this.expanded || this.hovered ? 0 : 1)
+          Image($r('app.media.dsh_queue_chevron_down_outline')).width(this.bodySize).height(this.bodySize)
+            .supportSvg2(true).draggable(false).accessibilityLevel('no').opacity(this.expanded || !this.hovered ? 0 : 1)
+          Image($r('app.media.dsh_queue_chevron_up_outline')).width(this.bodySize).height(this.bodySize)
+            .supportSvg2(true).draggable(false).accessibilityLevel('no').opacity(this.expanded ? 1 : 0)
         }.width(this.bodySize + 2).height(this.bodySize + 2)
         Text($r('app.string.desktop_transcript_reasoning')).fontSize(this.secondarySize()).fontFamily(this.bodyFamily)
           .fontColor(this.ink()).shaderStyle(this.shader(false)).onAreaChange((_previous: Area, current: Area): void => {
@@ -218,8 +214,7 @@ export struct DesktopReasoningHeader {
         this.visible = visible && ratio > 0;
         this.syncAnimation();
       })
-      .onHover((hovered: boolean): void => {
-        this.hoverTransition((): void => { this.hovered = hovered; });
-      }).onClick(this.onToggle)
+      // 直接切状态：animateTo 会让整行逐帧重建，SVG 反复解码，指针进出时闪。
+      .onHover((hovered: boolean): void => { this.hovered = hovered; }).onClick(this.onToggle)
   }
 }

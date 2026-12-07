@@ -376,7 +376,7 @@ export struct DesktopChangesPane {
         }
         Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
           Image($r('app.media.dsh_right_split_pane')).width(15).height(15).supportSvg2(true)
-            .fillColor($r('sys.color.font_secondary')).rotate({ angle: this.split ? 0 : 90 })
+            .rotate({ angle: this.split ? 0 : 90 })
             .draggable(false).accessibilityLevel('no')
         }
         .key('desktopDiffSplit').width(28).height(28).padding(0).borderRadius(7).enabled(this.diff?.allowSplit === true)

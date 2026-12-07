@@ -1,6 +1,4 @@
-import { curves } from '@kit.ArkUI';
 import type { DesktopContextMessage, DesktopContextToolMutations } from './DesktopContextMessageModel';
-import { motionDuration } from 'platform';
 import {
   DESKTOP_CONTEXT_MAX_CHARS, DesktopContextBodyData, DesktopContextCatalogEntry, DesktopContextField,
   DesktopContextInstruction, DesktopContextRecall, DesktopContextSnapshotSection, DesktopContextTextRun,
@@ -228,9 +226,15 @@ export struct DesktopContextMessageRow {
     return mutations === undefined || mutations.added.length + mutations.removed.length !== 1;
   }
 
-  /** Hover paint eases over 100ms so the row highlight does not jump on pointer entry. */
-  private hoverTransition(update: () => void): void {
-    this.getUIContext().animateTo({ duration: motionDuration(100, this.getUIContext().getHostContext()), curve: curves.cubicBezierCurve(0.4, 0, 0.2, 1) }, update);
+  /** 悬停换图标只切 opacity：整行 hover 不再走 animateTo，避免指针进出时 SVG 反复解码闪动。 */
+  private baseLeadingIcon(): Resource {
+    if (this.row.mutations !== undefined) { return $r('app.media.dsh_reference_file'); }
+    return this.row.producerRole === 'recall' ? $r('app.media.dsh_reference_session') :
+      $r('app.media.dsh_context_injection_outline');
+  }
+
+  private revealChevron(): boolean {
+    return this.expandable() && (this.hovered || this.focused || this.pressed);
   }
 
   private title(): Resource {
@@ -254,16 +258,6 @@ export struct DesktopContextMessageRow {
       $r('app.string.desktop_context_tools_removed_count', String(removed));
   }
 
-  private leadingIcon(): Resource {
-    if (this.open) { return $r('app.media.dsh_queue_chevron_up_outline'); }
-    if (this.expandable() && (this.hovered || this.focused || this.pressed)) {
-      return $r('app.media.dsh_queue_chevron_down_outline');
-    }
-    if (this.row.mutations !== undefined) { return $r('app.media.dsh_reference_file'); }
-    return this.row.producerRole === 'recall' ? $r('app.media.dsh_reference_session') :
-      $r('app.media.dsh_context_injection_outline');
-  }
-
   @Builder
   private Dot() {
     Circle({ width: 2, height: 2 }).fill($r('sys.color.font_tertiary')).margin({ left: 8, right: 8 })
@@ -271,11 +265,29 @@ export struct DesktopContextMessageRow {
   }
 
   @Builder
+  private Leading() {
+    Stack({ alignContent: Alignment.Center }) {
+      if (this.open) {
+        Image($r('app.media.dsh_queue_chevron_up_outline')).width(this.bodySize).height(this.bodySize)
+          .supportSvg2(true).draggable(false).accessibilityLevel('no')
+      } else {
+        Image(this.baseLeadingIcon()).width(this.bodySize).height(this.bodySize)
+          .supportSvg2(true).draggable(false).accessibilityLevel('no')
+          .opacity(this.revealChevron() ? 0 : 1)
+        if (this.expandable()) {
+          Image($r('app.media.dsh_queue_chevron_down_outline')).width(this.bodySize).height(this.bodySize)
+            .supportSvg2(true).draggable(false).accessibilityLevel('no')
+            .opacity(this.revealChevron() ? 1 : 0)
+        }
+      }
+    }.width(this.bodySize + 2).height(this.bodySize + 2)
+  }
+
+  @Builder
   private Header() {
     Row() {
       Row() {
-        Image(this.leadingIcon()).width(this.bodySize).height(this.bodySize)
-          .supportSvg2(true).draggable(false).accessibilityLevel('no')
+        this.Leading()
       }.width(this.bodySize + 2).justifyContent(FlexAlign.Center).margin({ right: 6 })
       Text(this.title()).fontSize(this.bodySize - 1).fontFamily(this.textFamily).maxLines(1)
         // WebUI 的 .source 是 label-tertiary（ContextInjectionRow.module.css），标题与后面的 summary 同档。
@@ -310,9 +322,7 @@ export struct DesktopContextMessageRow {
             $r('app.string.desktop_question_expand'))
           .backgroundColor(this.hovered || this.pressed ? $r('app.color.workspace_selection') : Color.Transparent)
           .onFocus((): void => { this.focused = true; }).onBlur((): void => { this.focused = false; })
-          .onHover((hovered: boolean): void => {
-            this.hoverTransition((): void => { this.hovered = hovered; });
-          })
+          .onHover((hovered: boolean): void => { this.hovered = hovered; })
           .onTouch((event: TouchEvent): void => {
             this.pressed = event.type === TouchType.Down || event.type === TouchType.Move;
           })

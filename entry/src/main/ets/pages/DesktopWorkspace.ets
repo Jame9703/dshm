@@ -10811,7 +10811,7 @@ struct DesktopWorkspace {
   private DockTitleIcon(kind: DesktopDockKind, key: string, title: string) {
     if (kind === DesktopDockKind.GUIDE) {
       Image($r('app.media.dsh_right_guide_compass')).key(key).width(16).height(16).supportSvg2(true)
-        .fillColor($r('sys.color.font_primary')).draggable(false).accessibilityLevel('no')
+        .draggable(false).accessibilityLevel('no')
     } else if (kind === DesktopDockKind.FILES) {
       Image($r('app.media.dsh_file_folder')).key(key).width(16).height(16).supportSvg2(true).accessibilityLevel('no')
     } else if (kind === DesktopDockKind.BROWSER) {
@@ -11049,7 +11049,7 @@ struct DesktopWorkspace {
         if (this.canSplitDock() || this.rightDock.panes.length === 2) {
           Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
             Image($r('app.media.dsh_right_split_pane')).width(16).height(16).supportSvg2(true)
-              .fillColor($r('sys.color.font_primary')).draggable(false).accessibilityLevel('no')
+              .draggable(false).accessibilityLevel('no')
           }.key((this.rightDock.panes.length === 2 ? 'desktopDockMerge-' : 'desktopDockSplit-') + index)
             .height(28).width(28).padding(0).borderRadius(8)
             // WebUI SidebarRight.module.css:174-178：图标钮 hover 用 interactive-bg-hover 填充。

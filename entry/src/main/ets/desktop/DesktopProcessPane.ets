@@ -1,5 +1,4 @@
 // 间距收敛到 4 的倍数：padding / margin / space 统一取 4/8/12/16/20/24
-import { curves } from '@kit.ArkUI';
 import { DiffLineKind, presentTool, ToolKind, ToolState, toolSummaryOf } from 'appstate';
 import type { DiffLine } from 'appstate';
 import { getString, parseJson } from 'connection';
@@ -13,7 +12,6 @@ import type { DesktopProcessDiffFile, DesktopProcessDiffPreview, DesktopProcessD
 import { DesktopSkillToolRow } from './DesktopSkillToolRow';
 import type { DesktopExitedQuestion, DesktopQuestionExit } from './DesktopQuestionExit';
 import type { DesktopQuestionHistoryAnswer, DesktopQuestionHistoryQuestion, DesktopQuestionHistoryRow } from './DesktopQuestionHistory';
-import { motionDuration } from 'platform';
 
 export interface DesktopProcessQuestionPanel {
   label: Resource;
@@ -60,11 +58,10 @@ export struct DesktopProcessPane {
     return this.rowInk(row);
   }
 
+  /** 直接切状态：animateTo 逐帧重建整行会让 14px SVG 反复解码，指针在行间移动时闪。 */
   private setRowHover(id: string, active: boolean): void {
-    if (this.hoveredRow === id) { return; }
-    const context = this.getUIContext();
-    context.animateTo({ duration: motionDuration(100, this.getUIContext().getHostContext()), curve: curves.cubicBezierCurve(0.4, 0, 0.2, 1) },
-      (): void => { this.hoveredRow = active ? id : ''; });
+    const next = active ? id : '';
+    if (this.hoveredRow !== next) { this.hoveredRow = next; }
   }
 
   /** 状态词只留给读屏（ToolRow.tsx:461 的 visuallyHidden）。 */
@@ -504,7 +501,7 @@ export struct DesktopProcessPane {
                 Image(this.icon(this.kind(row))).width(14).height(14).supportSvg2(true)
               } else {
                 Image($r('app.media.dsh_question_outline')).width(14).height(14).supportSvg2(true)
-                  .draggable(false).accessibilityLevel('no').fillColor(this.rowInk(row))
+                  .draggable(false).accessibilityLevel('no')
               }
             }.width(16).height(16).accessibilityLevel('no')
             Text(this.structuredQuestion(row) ? $r('app.string.desktop_question_tool_title') : row.item.toolName)

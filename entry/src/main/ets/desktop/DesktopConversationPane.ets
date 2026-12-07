@@ -4700,7 +4700,7 @@ export struct DesktopConversationPane {
               .accessibilityText(this.conversationCopy.workspaceFiles).accessibilitySelected(this.filesOpen).onClick(this.onFiles)
             if (this.snapshot?.timeline !== undefined) {
               Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-                Image($r('app.media.dsh_timeline_icon')).width(16).height(16).fillColor($r('sys.color.font_secondary'))
+                Image($r('app.media.dsh_timeline_icon')).width(16).height(16)
                   .supportSvg2(true).accessibilityLevel('no')
               }.key('desktopConversationTimeline').width(28).height(28).padding(0).focusOnTouch(false)
                 .accessibilityText($r('app.string.desktop_timeline_title')).accessibilitySelected(this.timelineOpen)

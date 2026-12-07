@@ -1,4 +1,3 @@
-import { curves } from '@kit.ArkUI';
 import { settings } from '@kit.BasicServicesKit';
 import { desktopPreparingSkillTool } from './DesktopSkillToolModel';
 import type { DesktopSkillToolView } from './DesktopSkillToolModel';
@@ -56,11 +55,6 @@ export struct DesktopSkillToolRow {
     return $r('sys.color.font_tertiary');
   }
 
-  /** Hover paint eases over 100ms（WebUI SkillRow.module.css:16 / ToolRow.module.css:203）。 */
-  private hoverTransition(update: () => void): void {
-    this.getUIContext().animateTo({ duration: 100, curve: curves.cubicBezierCurve(0.4, 0, 0.2, 1) }, update);
-  }
-
   @Builder
   private Header() {
     Row({ space: 6 }) {
@@ -110,9 +104,7 @@ export struct DesktopSkillToolRow {
           this.Header()
         }.key('desktopSkillToolRow-' + this.callId).width('100%').height(this.bodySize + 10).padding(0)
           .borderRadius(6).focusOnTouch(false).accessibilitySelected(this.open)
-          .onHover((active: boolean): void => {
-            this.hoverTransition((): void => { this.hovered = active; });
-          }).onClick(this.onToggle)
+          .onHover((active: boolean): void => { this.hovered = active; }).onClick(this.onToggle)
       } else {
         this.Header()
       }

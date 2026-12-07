@@ -1,8 +1,6 @@
-import { curves } from '@kit.ArkUI';
 import { KeyCode } from '@kit.InputKit';
 import { resourceManager } from '@kit.LocalizationKit';
 import { desktopMenuOptions } from './DesktopMenuOptions';
-import { motionDuration } from 'platform';
 
 const DIRECTORY_ROW_HEIGHT: number = 28;
 const DIRECTORY_FONT_SIZE: number = 13;
@@ -78,11 +76,6 @@ export struct DesktopSessionEnvironmentPanel {
         this.showTip = true;
       }, DIRECTORY_TIP_DELAY);
     }
-  }
-
-  /** Hover paint eases over 100ms so the row highlight does not jump on pointer entry. */
-  private hoverTransition(update: () => void): void {
-    this.getUIContext().animateTo({ duration: motionDuration(100, this.getUIContext().getHostContext()), curve: curves.cubicBezierCurve(0.4, 0, 0.2, 1) }, update);
   }
 
   private openMenu(anchor: DirectoryMenuAnchor, offset: Position): void {
@@ -218,7 +211,7 @@ export struct DesktopSessionEnvironmentPanel {
       .padding({ left: 6, right: 6 })
       .backgroundColor(this.hovered || this.menuAnchor !== DirectoryMenuAnchor.CLOSED ?
         (this.dark() ? '#14FFFFFF' : '#0F263148') : Color.Transparent)
-      .onHover((hovered: boolean): void => { this.hoverTransition((): void => { this.hovered = hovered; }); })
+      .onHover((hovered: boolean): void => { this.hovered = hovered; })
       .onMouse((event: MouseEvent): void => { this.handleMouse(event); })
       .bindContextMenu(this.menuAnchor === DirectoryMenuAnchor.ROW, this.DirectoryMenu, this.rowMenuOptions())
   }

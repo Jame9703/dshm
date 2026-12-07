@@ -327,7 +327,7 @@ export struct DesktopApprovalCard {
     Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
       Row({ space: 4 }) {
         Image($r('app.media.dsh_quota_warning_outline')).width(12).height(12).supportSvg2(true)
-          .fillColor($r('app.color.desktop_approval_warning_ink')).accessibilityLevel('no')
+          .accessibilityLevel('no')
         Text($r('app.string.desktop_cua_approval_risks')).fontSize(12)
           .fontColor($r('app.color.desktop_approval_warning_ink'))
       }
