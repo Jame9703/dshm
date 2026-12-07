@@ -28,6 +28,7 @@ import type { DesktopQuestionProgress } from './DesktopQuestionDrafts';
 import type { DesktopPlanDocument } from './DesktopPlan';
 import { MarkdownRenderer } from '../view/MarkdownRenderer';
 import { DesktopArtifactsPane } from './DesktopArtifactsPane';
+import { desktopFileTypeIcon } from './DesktopFileType';
 import { DesktopAgentPresetPicker } from './DesktopAgentPresetPicker';
 import { desktopFileName, DesktopChangeTarget } from './DesktopArtifacts';
 import { DesktopReplyFileVocabulary } from './DesktopReplyFileMentions';
@@ -3078,7 +3079,7 @@ export struct DesktopConversationPane {
     Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
       Row({ space: 10 }) {
         Stack({ alignContent: Alignment.Center }) {
-          SymbolGlyph($r('sys.symbol.doc_text')).fontSize(20).fontColor([$r('sys.color.font_secondary')])
+          Image(desktopFileTypeIcon('plan.md')).width(20).height(20).supportSvg2(true).accessibilityLevel('no')
         }.width(40).height(40).borderRadius(10)
         .border({ width: 0.5, color: $r('app.color.desktop_hairline_l1') })
         .backgroundColor($r('app.color.desktop_card_tile_fill'))
@@ -3470,6 +3471,16 @@ export struct DesktopConversationPane {
   private NewSessionHeroStack() {
     Column({ space: 8 }) {
       this.NewSessionHero()
+      // WebUI 把预设 chip 放在 HeroShell 的工作区行里（ConversationContent.tsx:141）；
+      // 空白会话的头部行按 hideChrome 收起，原生若只挂头部就永远看不到预设入口。
+      if (this.showAgentPreset()) {
+        Row() {
+          DesktopAgentPresetPicker({ host: this.host, sessionId: this.snapshot?.sessionId ?? '',
+            presetId: this.agentPresetId(), editable: this.canSelectAgentPreset(),
+            developerTools: this.developerTools })
+            .constraintSize({ maxWidth: 180 })
+        }.width('100%').justifyContent(FlexAlign.Center)
+      }
       this.Composer()
     }
     .key('desktopNewSessionComposerStack')
@@ -3505,6 +3516,7 @@ export struct DesktopConversationPane {
         // ConversationRoot.module.css:299-310；原生此前 29×30 比它大一圈，把 More 往右顶。
         Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
           Image($r('app.media.dsh_session_ellipsis')).width(13).height(13).supportSvg2(true).draggable(false)
+
             .accessibilityLevel('no')
         }.key('desktopConversationViewsMore').width(22).height(22).padding(0).margin({ top: -3 }).focusOnTouch(false)
           .accessibilityText($r('app.string.desktop_plugin_entry_more_views')).enabled(this.snapshot?.loading === false)
@@ -3516,7 +3528,7 @@ export struct DesktopConversationPane {
     // （ConversationRoot.module.css:29、:237）：文字落在 20 + 8 + 10 = 38，原生此前只补了 20。
     .key('desktopConversationTabs').height(25).width('100%').padding({ left: this.compactHeader ? 8 : 28 })
       // 唯一的那条 hairline：只在页签行渲染时由它画（.header 的 border-bottom，:30）。
-      .border({ width: { bottom: this.showsViewTabs() ? 0.5 : 0 }, color: $r('app.color.workspace_border') })
+      .border({ width: { bottom: this.showsViewTabs() ? 0.5 : 0 }, color: $r('app.color.desktop_chrome_divider') })
   }
 
   private transcriptRowKey(row: DesktopTranscriptRow): string {
@@ -4610,7 +4622,7 @@ export struct DesktopConversationPane {
         if (this.snapshot?.subagent !== undefined) {
           Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
             Row({ space: 4 }) {
-              SymbolGlyph($r('sys.symbol.chevron_left')).fontSize(12).accessibilityLevel('no')
+              Image($r('app.media.dsh_browser_chevron_left_outline')).width(12).height(12).supportSvg2(true)
               if (!this.compactHeader) {
                 Text(this.subagentParentTitle()).fontSize(13).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
               }
@@ -4682,8 +4694,7 @@ export struct DesktopConversationPane {
                 .onClick((): void => { this.toggleSessionPanel(); })
             }
             Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-              SymbolGlyph($r('sys.symbol.folder')).fontSize(18).fontColor([$r('sys.color.font_secondary')])
-                .accessibilityLevel('no')
+              Image($r('app.media.dsh_file_folder')).width(18).height(18).supportSvg2(true)
             }
               .key('desktopWorkspaceFiles').width(28).height(28).padding(0).focusOnTouch(false)
               .accessibilityText(this.conversationCopy.workspaceFiles).accessibilitySelected(this.filesOpen).onClick(this.onFiles)
@@ -4705,8 +4716,7 @@ export struct DesktopConversationPane {
             // 这颗「用旧 WebUI 打开当前会话」的文本按钮要占 400 多 px，把会话标题挤成省略号；
             // 改成图标按钮后标题拿回整段宽度，语义仍由 accessibilityText 提供。
             Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-              SymbolGlyph($r('sys.symbol.link')).fontSize(16).fontColor([$r('sys.color.font_secondary')])
-                .accessibilityLevel('no')
+              Image($r('app.media.dsh_browser_link_outline')).width(16).height(16).supportSvg2(true)
             }.key('desktopOpenCompatSession').width(28).height(28).padding(0).focusOnTouch(false)
               .accessibilityText($r('app.string.desktop_experiment_open_web')).onClick(this.onWeb)
           }
@@ -4722,7 +4732,6 @@ export struct DesktopConversationPane {
             .bindMenu(this.sessionMenu(), desktopMenuOptions(Placement.BottomRight))
           Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
             Image($r('app.media.sidebar_toggle')).width(16).height(16).rotate({ angle: 180 })
-              .fillColor($r('sys.color.font_secondary')).accessibilityLevel('no')
           }.key('desktopToggleRightDock').width(28).height(28).padding(0).focusOnTouch(false)
             .accessibilityText(this.rightDockOpen ? this.conversationCopy.collapseRightDock :
               this.conversationCopy.expandRightDock)

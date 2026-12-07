@@ -44,9 +44,9 @@ export struct HubBanner {
   build() {
     Column({ space: Sp.XS }) {
       Row({ space: Sp.S }) {
-        SymbolGlyph($r('sys.symbol.exclamationmark_triangle'))
-          .fontSize(HarmonyIconSize.STATUS)
-          .fontColor([$r('sys.color.warning')])
+        Image($r('app.media.dsh_action_card_warning')).width(16).height(16)
+          .width(HarmonyIconSize.STATUS).height(HarmonyIconSize.STATUS)
+
         Column({ space: 2 }) {
           Text(this.errorText)
             .fontSize(Fs.CAPTION)

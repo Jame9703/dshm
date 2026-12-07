@@ -239,25 +239,22 @@ export struct ConversationHeader {
       Text(matchCounterText(this.matchPos, this.hitCount))
         .fontSize(Fs.CAPTION)
         .fontColor($r('sys.color.font_tertiary'))
-      Text('↑')
-        .fontSize(Fs.SECONDARY)
-        .fontColor($r('sys.color.brand'))
+      Image($r('app.media.dsh_queue_chevron_up_outline')).width(14).height(14).supportSvg2(true)
+
         .padding(Sp.XS)
         .accessibilityText($r('app.string.a11y_search_previous'))
         .onClick(() => {
           this.onStep(-1);
         })
-      Text('↓')
-        .fontSize(Fs.SECONDARY)
-        .fontColor($r('sys.color.brand'))
+      Image($r('app.media.dsh_queue_chevron_down_outline')).width(14).height(14).supportSvg2(true)
+
         .padding(Sp.XS)
         .accessibilityText($r('app.string.a11y_search_next'))
         .onClick(() => {
           this.onStep(1);
         })
-      Text('×')
-        .fontSize(Fs.SECONDARY)
-        .fontColor($r('sys.color.font_secondary'))
+      Image($r('app.media.dsh_dock_close_fill')).width(14).height(14).supportSvg2(true)
+
         .padding(Sp.XS)
         .accessibilityText($r('app.string.a11y_search_close'))
         .onClick(() => {
@@ -309,9 +306,9 @@ export struct ConversationHeader {
       Flex({ wrap: FlexWrap.Wrap }) {
         ForEach(orderedJobs(this.jobs), (job: SessionJob) => {
           Row({ space: Sp.XS }) {
-            SymbolGlyph($r('sys.symbol.circle'))
-              .fontSize(Fs.CAPTION_XS)
-              .fontColor([this.jobDotColor(job.status)])
+            Image($r('app.media.dsh_account_loading_outline')).width(16).height(16)
+              .width(Fs.CAPTION_XS).height(Fs.CAPTION_XS)
+
               .accessibilityLevel('no')
             Text(job.label.length > 0 ? job.label : job.kind)
               .fontSize(Fs.CAPTION)

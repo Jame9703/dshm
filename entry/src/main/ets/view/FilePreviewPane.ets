@@ -30,8 +30,8 @@ export struct FilePreviewPane {
     Column() {
       if (this.preview === undefined) {
         Column({ space: Sp.S }) {
-          SymbolGlyph($r('sys.symbol.doc_text')).fontSize(32)   // token-exempt: 空态插画尺寸，不属于排版层级
-            .fontColor([$r('sys.color.font_tertiary')])
+          Image($r('app.media.dsh_file_type_markdown')).width(32).height(32)   // token-exempt: 空态插画尺寸，不属于排版层级
+
           Text($r('app.string.preview_select_file'))
             .fontSize(Fs.SECONDARY)
             .fontColor($r('sys.color.font_secondary'))
@@ -85,8 +85,8 @@ export struct FilePreviewPane {
   previewBody() {
     if (this.preview!.kind === PreviewKind.TOO_LARGE) {
       Column({ space: Sp.S }) {
-        SymbolGlyph($r('sys.symbol.exclamationmark_triangle')).fontSize(28)   // token-exempt: 空态插画尺寸，不属于排版层级
-          .fontColor([$r('sys.color.warning')])
+        Image($r('app.media.dsh_action_card_warning')).width(28).height(28)   // token-exempt: 空态插画尺寸，不属于排版层级
+
         Text($r('app.string.preview_too_large'))
           .fontSize(Fs.SECONDARY)
         Text(this.resText1($r('app.string.preview_too_large_hint'), formatBytes(this.preview!.size)))
@@ -100,8 +100,8 @@ export struct FilePreviewPane {
       .justifyContent(FlexAlign.Center)
     } else if (this.preview!.kind === PreviewKind.BINARY) {
       Column({ space: Sp.S }) {
-        SymbolGlyph($r('sys.symbol.doc_text')).fontSize(28)   // token-exempt: 空态插画尺寸，不属于排版层级
-          .fontColor([$r('sys.color.font_tertiary')])
+        Image($r('app.media.dsh_file_type_markdown')).width(28).height(28)   // token-exempt: 空态插画尺寸，不属于排版层级
+
         Text($r('app.string.preview_binary'))
           .fontSize(Fs.SECONDARY)
           .fontColor($r('sys.color.font_secondary'))

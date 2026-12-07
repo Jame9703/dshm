@@ -488,7 +488,7 @@ export struct SettingsPane {
 
   private sectionGlyph(id: string): Resource {
     if (id === 'account') { return $r('app.media.dsh_settings_nav_account'); }
-    if (id === DESKTOP_REMOTE_CONNECTION) { return $r('app.media.dsh_browser_globe_outline'); }
+    if (id === DESKTOP_REMOTE_CONNECTION) { return $r('app.media.dsh_remote_connection_outline'); }
     if (id === 'settings.models') { return $r('app.media.dsh_settings_data'); }
     if (id === 'settings.presets') { return $r('app.media.dsh_settings_presets'); }
     if (id === 'settings.plugins') { return $r('app.media.dsh_settings_plugins'); }

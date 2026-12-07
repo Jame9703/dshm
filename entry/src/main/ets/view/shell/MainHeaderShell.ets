@@ -51,7 +51,7 @@ export struct MainHeaderShell {
       if (this.showNav) {
         Button() {
           // 用"列表"符号表达"另一条轨道在这里"——手机侧栏抽屉（官方同位置也是这个语义）
-          SymbolGlyph($r('sys.symbol.list_bullet')).fontSize(HarmonyIconSize.NAV)
+          Image($r('app.media.dsh_plan_mode_icon')).width(HarmonyIconSize.NAV).height(HarmonyIconSize.NAV)
             .accessibilityLevel('no')
         }
         .buttonStyle(ButtonStyleMode.TEXTUAL)
@@ -62,7 +62,7 @@ export struct MainHeaderShell {
       }
       if (this.showBack) {
         Button() {
-          SymbolGlyph($r('sys.symbol.chevron_left')).fontSize(HarmonyIconSize.NAV)
+          Image($r('app.media.dsh_browser_chevron_left_outline')).width(HarmonyIconSize.NAV).height(HarmonyIconSize.NAV)
             .accessibilityLevel('no')
         }
         .buttonStyle(ButtonStyleMode.TEXTUAL)

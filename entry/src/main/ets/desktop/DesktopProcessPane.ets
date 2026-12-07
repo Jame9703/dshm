@@ -102,11 +102,11 @@ export struct DesktopProcessPane {
   private kind(row: DesktopToolStep): ToolKind { return presentTool(row.item, '').kind; }
 
   private icon(kind: ToolKind): Resource {
-    if (kind === ToolKind.TERMINAL) { return $r('sys.symbol.code'); }
-    if (kind === ToolKind.SEARCH) { return $r('sys.symbol.magnifyingglass'); }
-    if (kind === ToolKind.WRITE || kind === ToolKind.EDIT) { return $r('sys.symbol.square_and_pencil'); }
-    if (kind === ToolKind.WEB) { return $r('sys.symbol.link'); }
-    return $r('sys.symbol.doc_text');
+    if (kind === ToolKind.TERMINAL) { return $r('app.media.dsh_file_type_code'); }
+    if (kind === ToolKind.SEARCH) { return $r('app.media.dsh_workspace_search_outline'); }
+    if (kind === ToolKind.WRITE || kind === ToolKind.EDIT) { return $r('app.media.dsh_dock_edit'); }
+    if (kind === ToolKind.WEB) { return $r('app.media.dsh_browser_link_outline'); }
+    return $r('app.media.dsh_file_type_markdown');
   }
 
   private stepSummary(row: DesktopToolStep): ResourceStr {
@@ -501,7 +501,7 @@ export struct DesktopProcessPane {
           Row({ space: 6 }) {
             Stack({ alignContent: Alignment.Center }) {
               if (!this.structuredQuestion(row)) {
-                SymbolGlyph(this.icon(this.kind(row))).fontSize(14).fontColor([this.rowInk(row)])
+                Image(this.icon(this.kind(row))).width(14).height(14).supportSvg2(true)
               } else {
                 Image($r('app.media.dsh_question_outline')).width(14).height(14).supportSvg2(true)
                   .draggable(false).accessibilityLevel('no').fillColor(this.rowInk(row))
@@ -514,8 +514,9 @@ export struct DesktopProcessPane {
               .margin({ left: 2, right: 2 }).accessibilityLevel('no')
             Text(this.stepSummary(row)).fontSize(13).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
               .layoutWeight(1).fontColor(this.summaryInk(row))
-            SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(9)
-              .rotate({ angle: this.inspected === row.id ? 90 : 0 }).fontColor([$r('sys.color.font_tertiary')])
+            Image($r('app.media.dsh_browser_chevron_right_outline')).width(9).height(9).supportSvg2(true)
+              .rotate({ angle: this.inspected === row.id ? 90 : 0 })
+              .accessibilityLevel('no')
           }.width('100%')
         }.key('desktopProcessStep-' + row.id).padding(0).layoutWeight(1).height(24).borderRadius(8)
         .accessibilityText(this.titleText(row) + (this.structuredQuestion(row) ? '' : ' ' + this.statusText(row)))
@@ -551,7 +552,8 @@ export struct DesktopProcessPane {
             if (this.runningStep() !== undefined) { LoadingProgress().width(15).height(15) }
             Text(this.runningStep() !== undefined ? '工具执行中' : `执行了 ${this.group?.steps.length ?? 0} 个工具`)
               .fontSize(14).lineHeight(24).fontColor($r('sys.color.font_tertiary'))
-            SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(14).fontColor([$r('sys.color.font_tertiary')])
+            Image($r('app.media.dsh_browser_chevron_right_outline')).width(14).height(14).supportSvg2(true)
+              .accessibilityLevel('no')
               .rotate({ angle: this.expanded ? 90 : 0 })
             if (this.liveProcessDetail && this.runningSummary()) {
               Text(this.runningSummary()).key('desktopLiveProcessDetail').layoutWeight(1).maxLines(1)

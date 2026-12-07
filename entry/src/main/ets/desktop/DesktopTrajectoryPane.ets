@@ -8,6 +8,7 @@ interface TraceLabelRow {
   id: string;
   turn: number;
   event?: DesktopTraceRow;
+  dimmed?: boolean;
 }
 
 /** 时间轴投影：三泳道，横轴是序号（时长关闭）或压缩空闲后的时间（时长打开）。 */
@@ -34,6 +35,7 @@ interface TraceSpanView {
   y: number;
   color: ResourceColor;
   active: boolean;
+  matched: boolean;
 }
 
 interface TraceRect {
@@ -157,24 +159,25 @@ export struct DesktopTrajectoryPane {
     const result: TraceLabelRow[] = [];
     let previous = -1;
     const searching = this.query.trim().length > 0;
-    // 时间轴拖选的范围只收敛列表，不改变时间轴本身（WebUI trajectoryTimelineFocusIndexes）。
+    // WebUI 的选区不移除列表行，只把选区外行降到 0.24 透明度，保留上下文。
     const focus = this.inRangeIds();
     for (const row of this.matchesView) {
-      if (focus !== undefined && !focus.has(row.id)) { continue; }
       if (!searching && this.hiddenCall(row)) { continue; }
       if (row.turn !== previous) {
         result.push({ id: 'turn-' + row.id, turn: row.turn });
         previous = row.turn;
       }
       if (searching || !this.closedTurns.has(row.turn)) {
-        result.push({ id: row.id + ':' + row.revision, turn: row.turn, event: row });
+        result.push({ id: row.id + ':' + row.revision, turn: row.turn, event: row,
+          dimmed: focus !== undefined && !focus.has(row.id) });
       }
     }
     this.ledger.reset(result);
   }
 
+  /** WebUI 的时间轴用全量投影，搜索只做命中高亮/降透明，不重排时间轴。 */
   private timeline(): DesktopTraceRow[] {
-    return this.matchesView.length > TIMELINE_MAX_SPANS ? this.matchesView.slice(-TIMELINE_MAX_SPANS) : this.matchesView;
+    return this.rows.length > TIMELINE_MAX_SPANS ? this.rows.slice(-TIMELINE_MAX_SPANS) : this.rows;
   }
 
   /** WebUI timeline.ts:51 的泳道归属：工具 / 模型输出 / 其余（用户与系统输入）。 */
@@ -242,13 +245,15 @@ export struct DesktopTrajectoryPane {
     if (width <= 0) { return []; }
     const span = Math.max(0.0001, domain.end - domain.start);
     const views: TraceSpanView[] = [];
+    const query = this.query.trim().toLowerCase();
     for (const item of this.traceSpans()) {
       if (item.end < domain.start || item.start > domain.end) { continue; }
       const x = (item.start - domain.start) / span * width;
       const w = Math.max(2, (item.end - item.start) / span * width - 1);
       views.push({ key: item.id, x: x, width: w, y: item.lane * TIMELINE_LANE_HEIGHT,
         color: this.spanColor(item),
-        active: this.rangeStart >= 0 && item.start <= this.rangeEnd && item.end >= this.rangeStart });
+        active: this.rangeStart >= 0 && item.start <= this.rangeEnd && item.end >= this.rangeStart,
+        matched: this.matches(item.row, query) });
     }
     return views;
   }
@@ -505,7 +510,7 @@ export struct DesktopTrajectoryPane {
           (span: TraceSpanView): void => {
             Column().width(span.width).height(TIMELINE_BAR_HEIGHT)
               .position({ x: span.x, y: TIMELINE_TOP + span.y })
-              .backgroundColor(span.color).opacity(span.active ? 1 : 0.78).borderRadius(1)
+              .backgroundColor(span.color).opacity(!span.matched ? 0.14 : (span.active ? 1 : 0.78)).borderRadius(1)
               .hitTestBehavior(HitTestMode.None)
           }, (span: TraceSpanView): string => span.key)
         // 悬停指示线（拖动时不画，和 WebUI 一致）。
@@ -557,10 +562,6 @@ export struct DesktopTrajectoryPane {
           .accessibilityText($r('app.string.desktop_trace_duration'))
           .backgroundColor(this.actualDuration ? $r('app.color.workspace_selection') : Color.Transparent)
           .onClick((): void => { this.actualDuration = !this.actualDuration; })
-        Button($r('app.string.desktop_trace_actual_time'), { buttonStyle: ButtonStyleMode.TEXTUAL })
-          .key('desktopTraceActualTime').height(30).fontSize(12).accessibilitySelected(this.actualTime)
-          .backgroundColor(this.actualTime ? $r('app.color.workspace_selection') : Color.Transparent)
-          .onClick((): void => { this.actualTime = !this.actualTime; })
         Button($r('app.string.desktop_trace_turns'), { buttonStyle: ButtonStyleMode.TEXTUAL })
           .key('desktopTraceToggleTurns').height(30).fontSize(12).onClick((): void => { this.toggleTurns(); })
         Button($r('app.string.desktop_trace_calls'), { buttonStyle: ButtonStyleMode.TEXTUAL })
@@ -581,7 +582,7 @@ export struct DesktopTrajectoryPane {
   }
 
   @Builder
-  private EventRow(row: DesktopTraceRow) {
+  private EventRow(row: DesktopTraceRow, dimmed: boolean = false) {
     Column({ space: 3 }) {
       Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
         Row({ space: 8 }) {
@@ -601,7 +602,8 @@ export struct DesktopTrajectoryPane {
         .backgroundColor(this.selected === row.id || this.focused === row.id ?
           $r('app.color.workspace_selection') : Color.Transparent)
         .onClick((): void => { this.selected = row.id; })
-    }.width('100%').border({ width: { bottom: 0.5 }, color: $r('app.color.workspace_border') })
+    }.width('100%').opacity(dimmed ? 0.24 : 1)
+      .border({ width: { bottom: 0.5 }, color: $r('app.color.workspace_border') })
   }
 
   build() {
@@ -628,7 +630,7 @@ export struct DesktopTrajectoryPane {
           LazyForEach(this.ledger, (item: TraceLabelRow): void => {
             ListItem() {
               if (item.event !== undefined) {
-                this.EventRow(item.event)
+                this.EventRow(item.event, item.dimmed === true)
               } else {
                 Button(item.turn > 0 ? $r('app.string.desktop_trace_turn', item.turn) :
                   $r('app.string.desktop_trace_between'), { buttonStyle: ButtonStyleMode.TEXTUAL })

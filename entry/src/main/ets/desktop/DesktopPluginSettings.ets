@@ -795,8 +795,8 @@ export struct DesktopPluginSettings {
   @Builder
   private LimitHelp(field: string, label: ResourceStr) {
     Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
-      SymbolGlyph($r('sys.symbol.questionmark_circle')).fontSize(15)
-        .fontColor([$r('sys.color.font_secondary')]).accessibilityLevel('no')
+      Image($r('app.media.dsh_question_outline')).width(15).height(15).supportSvg2(true)
+        .accessibilityLevel('no')
     }.width(28).height(28).padding(0).focusOnTouch(false)
       .accessibilityText($r('app.string.desktop_plugin_settings_help_label',
         typeof label === 'string' ? label : this.localized(label)))

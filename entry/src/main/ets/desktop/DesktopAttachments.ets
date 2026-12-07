@@ -426,17 +426,24 @@ export struct DesktopAttachmentViewer {
       Row({ space: 6 }) {
         Text(this.attachment?.name ?? $r('app.string.desktop_image_view_original')).key('desktopImageViewerTitle').fontSize(16)
           .fontWeight(FontWeight.Medium).layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-        Button('−', { buttonStyle: ButtonStyleMode.TEXTUAL }).width(34).height(34).padding(0).fontSize(18)
+        Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
+          Image($r('app.media.dsh_document_zoom_minus')).width(16).height(16).supportSvg2(true)
+            .accessibilityLevel('no')
+        }.width(34).height(34).padding(0)
           .key('desktopImageZoomOut').accessibilityText($r('app.string.desktop_image_zoom_out')).enabled((!!this.attachment?.draftImageSource || this.picture !== undefined) && this.zoom > 1)
           .onClick((): void => { this.adjustZoom(this.zoom / 1.5); })
         Button(`${Math.round(this.zoom * 100)}%`, { buttonStyle: ButtonStyleMode.TEXTUAL }).height(34)
           .key('desktopImageZoomReset').accessibilityText($r('app.string.desktop_image_zoom_reset'))
           .onClick((): void => { this.adjustZoom(1); })
-        Button('+', { buttonStyle: ButtonStyleMode.TEXTUAL }).width(34).height(34).padding(0).fontSize(18)
+        Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
+          Image($r('app.media.dsh_reference_menu_plus')).width(16).height(16).supportSvg2(true)
+            .accessibilityLevel('no')
+        }.width(34).height(34).padding(0)
           .key('desktopImageZoomIn').accessibilityText($r('app.string.desktop_image_zoom_in')).enabled((!!this.attachment?.draftImageSource || this.picture !== undefined) && this.zoom < 4)
           .onClick((): void => { this.adjustZoom(this.zoom * 1.5); })
         Button({ type: ButtonType.Circle, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-          Image($r('app.media.dsh_dock_close')).width(14).height(14).supportSvg2(true).accessibilityLevel('no')
+          Image($r('app.media.dsh_dock_close_fill')).width(14).height(14).supportSvg2(true)
+            .accessibilityLevel('no')
         }.key('desktopImageViewerClose').width(34).height(34).padding(0)
         .accessibilityText($r('app.string.a11y_close_image_viewer')).onClick(this.onClose)
       }.width('100%')

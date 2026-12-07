@@ -9191,6 +9191,42 @@
     {
       "name": "desktop_toast_reveal_failed",
       "value": "无法在系统文件中定位"
+    },
+    {
+      "name": "desktop_timeline_panel_guide",
+      "value": "任务树与定时报告"
+    },
+    {
+      "name": "desktop_timeline_reports_disabled",
+      "value": "定时报告已关闭，可在插件详情页的时间线设置里重新开启"
+    },
+    {
+      "name": "desktop_timeline_scroll_hint",
+      "value": "竖轴是时间，越往下越早 · 滚动查看更早的报告 · 按住 Ctrl/⌘ 滚动可缩放"
+    },
+    {
+      "name": "desktop_timeline_plan_hint",
+      "value": "把需要多步完成的任务交给智能体，它会在这里列出任务和进度；简单回复不会建任务树"
+    },
+    {
+      "name": "desktop_trace_throughput",
+      "value": "吞吐"
+    },
+    {
+      "name": "desktop_trace_copied",
+      "value": "已复制"
+    },
+    {
+      "name": "desktop_trace_copy_failed",
+      "value": "复制失败"
+    },
+    {
+      "name": "desktop_trace_unix_time",
+      "value": "Unix 时间戳"
+    },
+    {
+      "name": "desktop_toast_preview_open_failed",
+      "value": "系统未能打开此文件的预览"
     }
   ]
 }

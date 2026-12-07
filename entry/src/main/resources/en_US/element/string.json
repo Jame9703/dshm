@@ -9191,6 +9191,42 @@
     {
       "name": "desktop_toast_reveal_failed",
       "value": "Could not show this file in the system file manager"
+    },
+    {
+      "name": "desktop_timeline_panel_guide",
+      "value": "Task trees and timed reports"
+    },
+    {
+      "name": "desktop_timeline_reports_disabled",
+      "value": "Timed reports are off. Turn them on in Timeline settings on the plugin page."
+    },
+    {
+      "name": "desktop_timeline_scroll_hint",
+      "value": "Time runs down, newest first · Scroll for earlier reports · Ctrl/⌘ + scroll to zoom"
+    },
+    {
+      "name": "desktop_timeline_plan_hint",
+      "value": "Multi-step work gets a plan here automatically. Simple replies do not need one."
+    },
+    {
+      "name": "desktop_trace_throughput",
+      "value": "Throughput"
+    },
+    {
+      "name": "desktop_trace_copied",
+      "value": "Copied"
+    },
+    {
+      "name": "desktop_trace_copy_failed",
+      "value": "Copy failed"
+    },
+    {
+      "name": "desktop_trace_unix_time",
+      "value": "Unix timestamp"
+    },
+    {
+      "name": "desktop_toast_preview_open_failed",
+      "value": "Could not open the preview of this file"
     }
   ]
 }

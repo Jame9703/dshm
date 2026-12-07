@@ -166,9 +166,9 @@ export struct SidebarShell {
         // 「收起侧栏」：官方 AppFrame 的这个动作在本仓此前**做不到**（侧栏呈现完全由形态决定）。
         // 单栏不给（那个档位是抽屉，没有"展开的侧栏"这个状态）。
         if (this.showExpandToggle) {
-          SymbolGlyph($r('sys.symbol.chevron_left'))
-            .fontSize(HarmonyIconSize.NAV)
-            .fontColor([$r('sys.color.font_secondary')])
+          Image($r('app.media.dsh_browser_chevron_left_outline')).width(16).height(16)
+            .width(HarmonyIconSize.NAV).height(HarmonyIconSize.NAV)
+
             .accessibilityText($r('app.string.a11y_sidebar_collapse'))
             .onClick(() => {
               this.onToggleExpanded();
@@ -180,9 +180,9 @@ export struct SidebarShell {
 
       // New Session：官方侧栏的一级入口（放在品牌行下面，不藏在某个工作区里）
       Row({ space: Sp.S }) {
-        SymbolGlyph($r('sys.symbol.plus_circle'))
-          .fontSize(HarmonyIconSize.NAV)
-          .fontColor([$r('sys.color.brand')])
+        Image($r('app.media.dsh_reference_menu_plus')).width(16).height(16)
+          .width(HarmonyIconSize.NAV).height(HarmonyIconSize.NAV)
+
         Text($r('app.string.action_new_session'))
           .fontSize(Fs.SECONDARY)
           .fontColor($r('sys.color.brand'))
@@ -230,9 +230,9 @@ export struct SidebarShell {
   @Builder
   panelEntry(d: PanelDescriptor) {
     Row({ space: Sp.M }) {
-      SymbolGlyph(sidebarPanelSymbol(d.id))
-        .fontSize(HarmonyIconSize.NAV)
-        .fontColor([this.selectedPanelId === d.id ? $r('sys.color.brand') : $r('sys.color.font_secondary')])
+      Image(sidebarPanelSymbol(d.id)).width(16).height(16)
+        .width(HarmonyIconSize.NAV).height(HarmonyIconSize.NAV)
+
       Text(sidebarPanelLabelRes(d.id))
         .fontSize(Fs.SECONDARY)
         .fontColor(this.selectedPanelId === d.id ? $r('sys.color.brand') : $r('sys.color.font_primary'))
@@ -269,9 +269,9 @@ export struct SidebarShell {
       // 一对（页头返回键与文件树都用它），"左=收起、右=展开"也自洽。
       if (this.showExpandToggle) {
         Column() {
-          SymbolGlyph($r('sys.symbol.chevron_right'))
-            .fontSize(HarmonyIconSize.NAV_RAIL)
-            .fontColor([$r('sys.color.font_secondary')])
+          Image($r('app.media.dsh_browser_chevron_right_outline')).width(16).height(16)
+            .width(HarmonyIconSize.NAV_RAIL).height(HarmonyIconSize.NAV_RAIL)
+
             .accessibilityLevel('no')
         }
         .width(Sz.NAV_RAIL)
@@ -293,9 +293,9 @@ export struct SidebarShell {
        * 排在一起读起来是一组；顺序上"展开侧栏"是恢复轨道形状，"新建会话"是常用动作。
        */
       Column() {
-        SymbolGlyph($r('sys.symbol.plus_circle'))
-          .fontSize(HarmonyIconSize.NAV_RAIL)
-          .fontColor([$r('sys.color.brand')])
+        Image($r('app.media.dsh_reference_menu_plus')).width(16).height(16)
+          .width(HarmonyIconSize.NAV_RAIL).height(HarmonyIconSize.NAV_RAIL)
+
           .accessibilityLevel('no')
       }
       .width(Sz.NAV_RAIL)
@@ -310,9 +310,9 @@ export struct SidebarShell {
       ForEach(this.panelRegistry.descriptors(PanelLocation.SIDEBAR), (d: PanelDescriptor) => {
         Column() {
           Stack({ alignContent: Alignment.TopEnd }) {
-            SymbolGlyph(sidebarPanelSymbol(d.id))
-              .fontSize(HarmonyIconSize.NAV_RAIL)
-              .fontColor([this.selectedPanelId === d.id ? $r('sys.color.brand') : $r('sys.color.font_secondary')])
+            Image(sidebarPanelSymbol(d.id)).width(16).height(16)
+              .width(HarmonyIconSize.NAV_RAIL).height(HarmonyIconSize.NAV_RAIL)
+
               .accessibilityLevel('no')
             if (this.badgeFor(d.id).length > 0) {
               this.cornerBadge(this.badgeFor(d.id))
@@ -348,9 +348,9 @@ export struct SidebarShell {
        // 而单栏走的是这一份 ⇒ 手机用户只能靠空态里那个按钮开新会话）。
       // 官方在手机上把这个动作放在导航面的首项，与"侧栏一级入口"是同一个语义。
       Column({ space: 2 }) {
-        SymbolGlyph($r('sys.symbol.plus_circle'))
-          .fontSize(HarmonyIconSize.NAV_RAIL)
-          .fontColor([$r('sys.color.brand')])
+        Image($r('app.media.dsh_reference_menu_plus')).width(16).height(16)
+          .width(HarmonyIconSize.NAV_RAIL).height(HarmonyIconSize.NAV_RAIL)
+
           .accessibilityLevel('no')
         Text($r('app.string.action_new_session'))
           .fontSize(Fs.CAPTION)
@@ -367,9 +367,9 @@ export struct SidebarShell {
       ForEach(this.panelRegistry.descriptors(PanelLocation.SIDEBAR), (d: PanelDescriptor) => {
         Column({ space: 2 }) {
           Stack({ alignContent: Alignment.TopEnd }) {
-            SymbolGlyph(sidebarPanelSymbol(d.id))
-              .fontSize(HarmonyIconSize.NAV_RAIL)
-              .fontColor([this.selectedPanelId === d.id ? $r('sys.color.brand') : $r('sys.color.font_secondary')])
+            Image(sidebarPanelSymbol(d.id)).width(16).height(16)
+              .width(HarmonyIconSize.NAV_RAIL).height(HarmonyIconSize.NAV_RAIL)
+
               .accessibilityLevel('no')
             if (this.badgeFor(d.id).length > 0) {
               this.cornerBadge(this.badgeFor(d.id))

@@ -181,8 +181,8 @@ export struct WorkspaceBrowser {
             .width('100%')
           ForEach(this.f.archivedSessions(), (s: SessionListItem) => {
             Row({ space: Sp.S }) {
-              SymbolGlyph($r('sys.symbol.archivebox')).fontSize(HarmonyIconSize.STATUS)
-                .fontColor([$r('sys.color.font_secondary')])
+              Image($r('app.media.dsh_session_archive_outline')).width(HarmonyIconSize.STATUS).height(HarmonyIconSize.STATUS)
+
               Text(s.title.length > 0 ? s.title : $r('app.string.label_unnamed_session'))
                 .fontSize(Fs.SECONDARY)
                 .maxLines(1)
@@ -211,9 +211,9 @@ export struct WorkspaceBrowser {
       if (this.f.workspaces.length === 0) {
         // 空态按核心阶段分档（D7 §3 第 7 项）：把"看不到会话"引向正确的排查方向
         Column({ space: Sp.S }) {
-          SymbolGlyph($r('sys.symbol.folder'))
-            .fontSize(36)   // token-exempt: 空态大图标，仅此一处，不属于排版层级
-            .fontColor([$r('sys.color.font_tertiary')])
+          Image($r('app.media.dsh_file_folder')).width(16).height(16)
+            .width(36).height(36)   // token-exempt: 空态大图标，仅此一处，不属于排版层级
+
           Text(sessionEmptyCopy(this.f.coreView.phase).title)
             .fontSize(Fs.BODY)
             .fontColor($r('sys.color.font_secondary'))
@@ -252,8 +252,8 @@ export struct WorkspaceBrowser {
   workspaceGroup(w: WorkspaceItem) {
     Column({ space: Sp.XS }) {
       Row({ space: Sp.S }) {
-        SymbolGlyph($r('sys.symbol.folder')).fontSize(HarmonyIconSize.STATUS)
-          .fontColor([w.primary ? $r('sys.color.brand') : $r('sys.color.font_secondary')])
+        Image($r('app.media.dsh_file_folder')).width(HarmonyIconSize.STATUS).height(HarmonyIconSize.STATUS)
+
         Column({ space: 2 }) {
           Text(w.name.length > 0 ? w.name : w.path)
             .fontSize(Fs.BODY)
@@ -383,8 +383,8 @@ export struct WorkspaceBrowser {
   narrowGroup(w: WorkspaceItem) {
     Column({ space: Sp.XS }) {
       Row({ space: Sp.S }) {
-        SymbolGlyph($r('sys.symbol.folder')).fontSize(HarmonyIconSize.STATUS)
-          .fontColor([w.primary ? $r('sys.color.brand') : $r('sys.color.font_secondary')])
+        Image($r('app.media.dsh_file_folder')).width(HarmonyIconSize.STATUS).height(HarmonyIconSize.STATUS)
+
         Text(w.name.length > 0 ? w.name : w.path)
           .fontSize(Fs.BODY)
           .fontWeight(FontWeight.Medium)

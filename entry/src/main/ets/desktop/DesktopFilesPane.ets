@@ -2027,7 +2027,10 @@ export struct DesktopFilesPane {
           this.fileRoot() === this.directoryOpenTarget.path) {
           DesktopDirectoryOpenButton({ target: this.directoryOpenTarget, scope: this.focusScope })
         }
-        Button('×', { buttonStyle: ButtonStyleMode.TEXTUAL }).width(32).padding(0)
+        Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
+          Image($r('app.media.dsh_dock_close_fill')).width(16).height(16).supportSvg2(true)
+            .accessibilityLevel('no')
+        }.width(32).padding(0)
           .accessibilityText($r('app.string.desktop_files_close_panel')).onClick(this.onHide)
       }
       .height(38).padding({ left: 16, right: 6 }).width('100%')

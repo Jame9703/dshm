@@ -191,7 +191,7 @@ export function harmonySheetOptions(onGone: () => void, height: SheetSize = Shee
 @Component
 export struct NativeCard {
   /** 图标（系统符号；调用方按事件类型给） */
-  @Prop iconSymbol: Resource = $r('sys.symbol.circle');
+  @Prop iconSymbol: Resource = $r('app.media.dsh_account_loading_outline');
   /** 名称（工具名 / 子代理名 / 文件名） */
   @Prop title: string = '';
   /** 状态徽标文字（运行中 / 成功 / 失败 / 被拒…） */
@@ -284,9 +284,9 @@ export struct NativeCard {
   build() {
     Column({ space: HarmonySpacing.INLINE }) {
       Row({ space: HarmonySpacing.CONTROL_INNER }) {
-        SymbolGlyph(this.iconSymbol)
-          .fontSize(HarmonyIconSize.INLINE)
-          .fontColor([this.accent()])
+        Image(this.iconSymbol).width(16).height(16)
+          .width(HarmonyIconSize.INLINE).height(HarmonyIconSize.INLINE)
+
         Text(this.title)
           .fontSize(HarmonyType.CAPTION.size)
           .fontWeight(HarmonyType.CAPTION.weight + 100)
@@ -406,7 +406,7 @@ export struct NativeCard {
 export struct NativeButton {
   @Prop label: string = '';
   /** 可选图标（与 label 二选一或同时给） */
-  @Prop iconSymbol: Resource = $r('sys.symbol.circle');
+  @Prop iconSymbol: Resource = $r('app.media.dsh_account_loading_outline');
   @Prop showIcon: boolean = false;
   /** 强调：solid | tonal | outline | text */
   @Prop emphasis: string = 'solid';
@@ -477,9 +477,9 @@ export struct NativeButton {
     Button({ type: ButtonType.Normal, stateEffect: !this.disabled }) {
       Row({ space: HarmonySpacing.INLINE }) {
         if (this.showIcon) {
-          SymbolGlyph(this.iconSymbol)
-            .fontSize(this.iconSize)
-            .fontColor([this.foregroundRes()])
+          Image(this.iconSymbol).width(16).height(16)
+            .width(this.iconSize).height(this.iconSize)
+
             .accessibilityLevel('no')
         }
         if (this.label.length > 0) {

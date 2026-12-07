@@ -219,20 +219,13 @@ export struct DesktopReplyActions {
   }
 
   /** WebUI 的 .action 前景 label-tertiary，悬停升到 label-secondary（MessageIconActions.module.css:63-68 / 90-93）。 */
-  private actionInk(id: string): ResourceColor {
-    if (this.hoveredAction !== id) { return $r('sys.color.font_tertiary'); }
-    return $r('sys.color.font_secondary');
-  }
-
-  /** 与 U-2/A-3 一致：悬停底色和前景走 hoverTransition（80ms）过渡，避免指针进入时跳变。 */
+  /** 图标改为 SVG Image 后，hover 动画会让整排按钮逐帧重建并反复解码，直接切换状态。 */
   private noteActionHover(id: string, hovered: boolean): void {
-    this.hoverTransition((): void => {
-      if (hovered) {
-        this.hoveredAction = id;
-      } else if (this.hoveredAction === id) {
-        this.hoveredAction = '';
-      }
-    });
+    if (hovered) {
+      this.hoveredAction = id;
+    } else if (this.hoveredAction === id) {
+      this.hoveredAction = '';
+    }
   }
 
   private resetCopyFeedback(): void {
@@ -299,7 +292,6 @@ export struct DesktopReplyActions {
   private Icon(resource: Resource, actionId: string) {
     // WebUI 的 .action 前景是 label-tertiary，悬停升到 label-secondary（MessageIconActions.module.css:63-68 / 90-93）。
     Image(resource).width(16).height(16).supportSvg2(true).draggable(false).accessibilityLevel('no')
-      .fillColor(this.actionInk(actionId))
   }
 
   @Builder
@@ -398,7 +390,7 @@ export struct DesktopReplyActions {
     }.width('100%').constraintSize({ maxWidth: this.contentMaxWidth })
       .margin({ left: -6 })
       .onHover((hovered: boolean): void => {
-        this.hoverTransition((): void => { this.barHovered = hovered; });
+        this.barHovered = hovered;
       })
       .opacity(this.revealed() ? 1 : 0)
   }

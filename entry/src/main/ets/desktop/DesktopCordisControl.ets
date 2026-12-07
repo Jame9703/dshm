@@ -21,6 +21,7 @@ export struct DesktopCordisControl {
   @State private rows: DesktopCordisRow[] = [];
   @State private problem: string = '';
   @State private opened: boolean = false;
+  @State private hovered: boolean = false;
   @State private versions: Map<string, string> = new Map();
   @State private pending: Set<string> = new Set();
   @State private errors: Map<string, string> = new Map();
@@ -369,10 +370,14 @@ export struct DesktopCordisControl {
         }.width(this.collapsed ? 18 : '100%')
       }
       .key('desktopCordisToggle').width(this.collapsed ? 36 : '100%').height(this.collapsed ? 36 : 42)
-      .borderRadius(this.collapsed ? 18 : 12)
+      .borderRadius(this.collapsed ? 12 : 12)
       .padding({ left: this.collapsed ? 0 : 8, right: this.collapsed ? 0 : 10 })
-      .backgroundColor(this.opened || this.rows.some((row: DesktopCordisRow): boolean => !!row.approval) ?
+      // WebUI `.panelEntry:hover / [aria-expanded]` 共用 interactive-bg-hover（8% 白）。
+      .backgroundColor(this.opened || this.hovered ||
+        this.rows.some((row: DesktopCordisRow): boolean => !!row.approval) ?
         $r('app.color.workspace_selection') : Color.Transparent)
+      .hoverEffect(HoverEffect.None)
+      .onHover((hovered: boolean): void => { this.hovered = hovered; })
       .focusOnTouch(false).accessibilityText($r('app.string.desktop_cordis_title')).accessibilitySelected(this.opened)
       .onClick((): void => {
         // ArkUI can dismiss the popup on pointer down and then deliver the anchor's click on release.

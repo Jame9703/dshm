@@ -102,7 +102,8 @@ export struct DesktopFileCodePreview {
     this.jumpTimer = setTimeout((): void => {
       this.jumpTimer = -1;
       if (!this.mounted || !this.shown) { return; }
-      try { this.vertical.scrollToIndex(index, true, ScrollAlign.CENTER); } catch (_) {}
+      // WebUI text/lines.ts:46-54 把目标行滚到滚动口顶部，不做居中。
+      try { this.vertical.scrollToIndex(index, true, ScrollAlign.START); } catch (_) {}
       this.markLine(this.targetLine);
     }, 40);
   }
@@ -113,11 +114,12 @@ export struct DesktopFileCodePreview {
     this.markedLine = line;
     this.markHighlight = true;
     this.markTimer = setTimeout((): void => {
-      this.getUIContext().animateTo({ duration: 1200, curve: Curve.EaseIn }, (): void => { this.markHighlight = false; });
+      // WebUI TextPreview.module.css:150-162 的 line-mark-fade 是 600ms 保持 + 1400ms 淡出。
+      this.getUIContext().animateTo({ duration: 1400, curve: Curve.EaseIn }, (): void => { this.markHighlight = false; });
       this.markTimer = setTimeout((): void => {
         this.markTimer = -1;
         if (this.mounted) { this.markedLine = 0; }
-      }, 1300);
+      }, 1400);
     }, 600);
   }
 

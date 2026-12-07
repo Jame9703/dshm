@@ -11,6 +11,7 @@ struct DesktopBrowserTool {
   icon: Resource = $r('app.media.dsh_browser_globe_outline');
   label: Resource = $r('app.string.desktop_browser_title');
   nodeKey: string = '';
+  iconSize: number = 14;
   @Prop usable: boolean = false;
   // WebUI Browser.module.css:72-83 `.addressGo{visibility:hidden}` + `.addressBox:focus-within .addressGo{visibility:visible}`：
   // 用 Visibility.Hidden 而不是 None，保留 28vp 占位，地址文字不会被撑宽。
@@ -19,8 +20,11 @@ struct DesktopBrowserTool {
 
   build() {
     Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
-      Image(this.icon).width(15).height(15).supportSvg2(true).accessibilityLevel('no')
+      Image(this.icon).width(this.iconSize).height(this.iconSize).supportSvg2(true)
+
+        .accessibilityLevel('no')
     }.key(this.nodeKey).width(28).height(28).padding(0).borderRadius(8)
+      .hoverEffect(HoverEffect.None)
       .visibility(this.shown ? Visibility.Visible : Visibility.Hidden)
       .accessibilityText(this.label).enabled(this.usable).onClick(this.activate)
   }
@@ -218,11 +222,13 @@ export struct DesktopBrowserPane {
     Column() {
       Row({ space: 4 }) {
         DesktopBrowserTool({ icon: $r('app.media.dsh_browser_chevron_left_outline'), label: $r('app.string.desktop_browser_back'),
-          nodeKey: 'desktopBrowserBack', usable: this.canBack && !this.loading, activate: (): void => { this.moveHistory(-1); } })
+          nodeKey: 'desktopBrowserBack', iconSize: 14, usable: this.canBack && !this.loading,
+          activate: (): void => { this.moveHistory(-1); } })
         DesktopBrowserTool({ icon: $r('app.media.dsh_browser_chevron_right_outline'), label: $r('app.string.desktop_browser_forward'),
-          nodeKey: 'desktopBrowserForward', usable: this.canForward && !this.loading, activate: (): void => { this.moveHistory(1); } })
+          nodeKey: 'desktopBrowserForward', iconSize: 14, usable: this.canForward && !this.loading,
+          activate: (): void => { this.moveHistory(1); } })
         DesktopBrowserTool({ icon: $r('app.media.dsh_browser_refresh_outline'), label: $r('app.string.desktop_browser_reload'),
-          nodeKey: 'desktopBrowserReload', usable: !!this.source || (this.restore && !!this.savedAddress),
+          nodeKey: 'desktopBrowserReload', iconSize: 16, usable: !!this.source || (this.restore && !!this.savedAddress),
           activate: (): void => { this.refresh(); } })
         Row() {
           // WebUI Browser.module.css:54-70 `.address{font:var(--dsw-font-xxs-12)}` → 字号 12（原 13）。
@@ -236,7 +242,7 @@ export struct DesktopBrowserPane {
             .onSubmit((): void => { this.navigate(this.draft); })
           // Go 只在地址栏聚焦（或已有输入）时可见，同 Browser.module.css:72-83。
           DesktopBrowserTool({ icon: $r('app.media.dsh_browser_link_outline'), label: $r('app.string.desktop_browser_go'),
-            nodeKey: 'desktopBrowserGo', usable: !!this.draft.trim(),
+            nodeKey: 'desktopBrowserGo', iconSize: 16, usable: !!this.draft.trim(),
             shown: this.addressFocused || this.draft.trim().length > 0,
             activate: (): void => { this.navigate(this.draft); } })
         }.layoutWeight(1).borderRadius(8)
@@ -248,7 +254,7 @@ export struct DesktopBrowserPane {
           .border({ width: this.addressFocused ? 1 : 0.5,
             color: this.addressFocused ? $r('sys.color.brand') : $r('app.color.workspace_border') })
         DesktopBrowserTool({ icon: $r('app.media.dsh_browser_right_up_outline'), label: $r('app.string.desktop_browser_external'),
-          nodeKey: 'desktopBrowserExternal', usable: !!(this.current || this.savedAddress), activate: (): void => {
+          nodeKey: 'desktopBrowserExternal', iconSize: 14, usable: !!(this.current || this.savedAddress), activate: (): void => {
             openExternalUrl(this.current || this.savedAddress).then((ok: boolean): void => {
               if (!ok) { this.problem = $r('app.string.desktop_browser_open_failed'); }
             });

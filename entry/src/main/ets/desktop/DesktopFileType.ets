@@ -26,6 +26,7 @@ const FILENAME_TYPES: Map<string, string> = new Map<string, string>([
   ['docker-compose.yaml', 'docker'],
   ['docker-compose.yml', 'docker'],
   ['dockerfile', 'docker'],
+  ['pubspec.yaml', 'flutter'],
   ['gemfile', 'ruby'],
   ['gnumakefile', 'makefile'],
   ['guardfile', 'ruby'],
@@ -235,6 +236,7 @@ export function desktopFileTypeIcon(path: string): Resource {
     case 'env': return $r('app.media.dsh_file_type_env');
     case 'erlang': return $r('app.media.dsh_file_type_erlang');
     case 'excel': return $r('app.media.dsh_file_type_excel');
+    case 'flutter': return $r('app.media.dsh_file_type_flutter');
     case 'git': return $r('app.media.dsh_file_type_git');
     case 'go': return $r('app.media.dsh_file_type_go');
     case 'graphql': return $r('app.media.dsh_file_type_graphql');

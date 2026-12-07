@@ -198,9 +198,9 @@ export struct Composer {
   @Builder
   offlineNotice() {
     Row({ space: Sp.S }) {
-      SymbolGlyph($r('sys.symbol.wifi_slash'))
-        .fontSize(14)
-        .fontColor([$r('sys.color.warning')])
+      Image($r('app.media.dsh_account_notice')).width(16).height(16)
+        .width(14).height(14)
+
       Text(this.queuedCount > 0
         ? $r('app.string.composer_offline_queued', this.queuedCount)
         : $r('app.string.composer_offline'))
@@ -280,9 +280,9 @@ export struct Composer {
   @Builder
   capabilityNotice() {
     Row({ space: Sp.S }) {
-      SymbolGlyph($r('sys.symbol.exclamationmark_circle'))
-        .fontSize(14)
-        .fontColor([$r('sys.color.font_secondary')])
+      Image($r('app.media.dsh_action_card_warning')).width(16).height(16)
+        .width(14).height(14)
+
       Text(this.notice)
         .fontSize(Fs.CAPTION)
         .fontColor($r('sys.color.font_secondary'))
@@ -301,15 +301,14 @@ export struct Composer {
       Row({ space: Sp.S }) {
         ForEach(this.attachments, (item: PendingAttachment) => {
           Row({ space: Sp.XS }) {
-            SymbolGlyph($r('sys.symbol.paperclip')).fontSize(12)
-              .fontColor([$r('sys.color.font_secondary')])
+            Image($r('app.media.dsh_reference_file')).width(12).height(12)
+
             Text(attachmentLabel(item))
               .fontSize(Fs.CAPTION)
               .maxLines(1)
               .constraintSize({ maxWidth: 160 })
-            Text('×')
-              .fontSize(Fs.CAPTION)
-              .fontColor($r('sys.color.alert'))
+            Image($r('app.media.dsh_dock_close_fill')).width(12).height(12).supportSvg2(true)
+
               .accessibilityText($r('app.string.a11y_remove_attachment_named', attachmentLabel(item)))
               .onClick(() => {
                 // 以**回执**为键移除，而不是文件名：同名文件可以加两次，
@@ -358,7 +357,7 @@ export struct Composer {
       })
 
       Button() {
-        SymbolGlyph($r('sys.symbol.paperclip')).fontSize(Sz.TOUCH_MIN / 2)
+        Image($r('app.media.dsh_reference_file')).width(Sz.TOUCH_MIN / 2).height(Sz.TOUCH_MIN / 2)
           .accessibilityLevel('no')
       }
       .buttonStyle(ButtonStyleMode.TEXTUAL)
@@ -493,7 +492,7 @@ export struct Composer {
     // 图标色用系统"底色之上"的语义色（此前写死 Color.White，换品牌色/深色模式就不一定对）。
     NativeButton({
       showIcon: true,
-      iconSymbol: this.running ? $r('sys.symbol.xmark') : $r('sys.symbol.arrow_up'),
+      iconSymbol: this.running ? $r('app.media.dsh_dock_close_fill') : $r('app.media.dsh_feedback_paper_plane_outline'),
       iconSize: 18,
       square: true,
       emphasis: 'solid',

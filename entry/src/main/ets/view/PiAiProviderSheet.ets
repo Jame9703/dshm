@@ -660,10 +660,10 @@ export struct PiAiProviderSheet {
       } else {
         ForEach(this.protocols, (api: string) => {
           Row({ space: Sp.S }) {
-            SymbolGlyph(this.draft.api === api
-              ? $r('sys.symbol.checkmark_circle') : $r('sys.symbol.circle'))
-              .fontSize(16)   // token-exempt: 行内图标尺寸
-              .fontColor([this.draft.api === api ? $r('sys.color.brand') : $r('sys.color.font_tertiary')])
+            Image(this.draft.api === api
+              ? $r('app.media.dsh_remote_feedback_check') : $r('app.media.dsh_account_loading_outline')).width(16).height(16)
+              .width(16).height(16)   // token-exempt: 行内图标尺寸
+
             Text(protocolLabel(api))
               .fontSize(Fs.SECONDARY)
               .layoutWeight(1)

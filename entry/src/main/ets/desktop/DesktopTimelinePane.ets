@@ -65,6 +65,7 @@ export struct DesktopTimelinePane {
   onBrowse: (session: string, state: DesktopTimelineBrowseState) => void = (): void => {};
   @Prop progressDecimals: number = 2;
   @Prop segmentedProgress: boolean = true;
+  @Prop reportsEnabled: boolean = true;
   @Prop linkLost: boolean = false;
   @Prop wheelModifierHeld: boolean = false;
   onRetry: () => void = (): void => {};
@@ -842,8 +843,16 @@ export struct DesktopTimelinePane {
   }
 
   @Builder
-  private Tab(label: Resource, id: string, key: string) {
-    Button(label, { buttonStyle: this.tab === id ? ButtonStyleMode.NORMAL : ButtonStyleMode.TEXTUAL })
+  private Tab(label: Resource, id: string, key: string, count?: number) {
+    Button({ buttonStyle: this.tab === id ? ButtonStyleMode.NORMAL : ButtonStyleMode.TEXTUAL }) {
+      Row({ space: 4 }) {
+        Text(label)
+        if (count !== undefined) {
+          Text(String(count)).fontSize(11).fontColor($r('sys.color.font_secondary'))
+            .accessibilityLevel('no')
+        }
+      }
+    }
       .key(key).height(32).layoutWeight(1).accessibilitySelected(this.tab === id)
       .onClick((): void => { this.selectTab(id); })
   }
@@ -1259,7 +1268,10 @@ export struct DesktopTimelinePane {
         }.layoutWeight(1)
         if (this.view.trees.length > 1 || tree === undefined) { this.TreeArrow(false, this.treeIndex(tree) + 1) }
         if (tree !== undefined) {
-          Button('···', { buttonStyle: ButtonStyleMode.TEXTUAL }).width(30).height(30).padding(0)
+          Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
+            Image($r('app.media.dsh_session_ellipsis')).width(16).height(16).supportSvg2(true)
+              .accessibilityLevel('no')
+          }.width(30).height(30).padding(0)
             .key('desktopTimelineTreeMenu').accessibilityText($r('app.string.desktop_timeline_tree_options'))
             .bindMenu(this.treeTransferOptions(tree), desktopMenuOptions(Placement.BottomRight))
         }
@@ -1281,6 +1293,8 @@ export struct DesktopTimelinePane {
       } else {
         Text($r('app.string.desktop_timeline_no_tasks')).width('100%').fontSize(13)
           .fontColor($r('sys.color.font_secondary'))
+        Text($r('app.string.desktop_timeline_plan_hint')).width('100%').fontSize(12)
+          .fontColor($r('sys.color.font_tertiary'))
         if (this.writable) {
           Button($r('app.string.desktop_timeline_import_tree'), { buttonStyle: ButtonStyleMode.TEXTUAL })
             .key('desktopTimelineTreeImport').enabled(this.canImport()).onClick((): void => { this.openTransfer(); })
@@ -1441,11 +1455,18 @@ export struct DesktopTimelinePane {
 
   build() {
     Column({ space: 8 }) {
+      Column({ space: 2 }) {
+        Text($r('app.string.desktop_timeline_title')).fontSize(15).fontWeight(FontWeight.Medium)
+        Text($r('app.string.desktop_timeline_panel_guide')).fontSize(12)
+          .fontColor($r('sys.color.font_secondary'))
+      }.key('desktopTimelinePanelHeader').width('100%').alignItems(HorizontalAlign.Start)
       Row({ space: 6 }) {
         this.Tab($r('app.string.desktop_timeline_task_tree'), 'tasks', 'desktopTimelineTasksTab')
-        this.Tab($r('app.string.desktop_timeline_report_label'), 'reports', 'desktopTimelineReportsTab')
+        this.Tab($r('app.string.desktop_timeline_report_label'), 'reports', 'desktopTimelineReportsTab',
+          this.view.reports.filter((row: DesktopTimelineReport): boolean => row.source !== 'no-activity').length)
         Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
-          SymbolGlyph($r('sys.symbol.link')).fontSize(16).fontColor([$r('sys.color.font_secondary')]).accessibilityLevel('no')
+          Image($r('app.media.dsh_browser_link_outline')).width(16).height(16).supportSvg2(true)
+            .accessibilityLevel('no')
         }.width(28).height(30).padding(0).key('desktopTimelineOpenWeb')
           .accessibilityText($r('app.string.desktop_timeline_web_actions')).onClick(this.onWeb)
       }.width('100%')
@@ -1461,6 +1482,10 @@ export struct DesktopTimelinePane {
           Button($r('app.string.desktop_experiment_retry'), { buttonStyle: ButtonStyleMode.TEXTUAL })
             .key('desktopTimelineRetry').onClick((): void => { this.onRetry(); this.refreshEditedTimeline(); })
         }.width('100%')
+      }
+      if (!this.reportsEnabled) {
+        Text($r('app.string.desktop_timeline_reports_disabled')).key('desktopTimelineReportsDisabled')
+          .width('100%').fontSize(12).fontColor($r('sys.color.font_secondary'))
       }
       if (this.view.error) { Text(this.view.error).fontSize(12).fontColor($r('app.color.workspace_status_error')) }
       if (this.transferStatus) {

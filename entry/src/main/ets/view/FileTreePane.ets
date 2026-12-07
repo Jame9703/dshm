@@ -43,8 +43,8 @@ export struct FileTreePane {
     Column() {
       if (this.f.tree.length === 0) {
         Column({ space: Sp.S }) {
-          SymbolGlyph($r('sys.symbol.folder')).fontSize(32)   // token-exempt: 空态插画尺寸，不属于排版层级
-            .fontColor([$r('sys.color.font_tertiary')])
+          Image($r('app.media.dsh_file_folder')).width(32).height(32)   // token-exempt: 空态插画尺寸，不属于排版层级
+
           Text(this.f.emptyTitle)
             .fontSize(Fs.SECONDARY)
             .fontColor($r('sys.color.font_secondary'))
@@ -87,11 +87,11 @@ export struct FileTreePane {
     Row({ space: Sp.S }) {
       Text('　'.repeat(depth))
         .fontSize(Fs.CAPTION)
-      SymbolGlyph(node.kind === NodeKind.DIRECTORY
-        ? (node.loaded ? $r('sys.symbol.folder') : $r('sys.symbol.folder'))
-        : $r('sys.symbol.doc_text'))
-        .fontSize(14)   // token-exempt: 树行内图标的几何尺寸（与 HarmonyIconSize.STATUS 同档，未收敛）
-        .fontColor([node.deliverable ? $r('sys.color.brand') : $r('sys.color.font_secondary')])
+      Image(node.kind === NodeKind.DIRECTORY
+        ? (node.loaded ? $r('app.media.dsh_file_folder') : $r('app.media.dsh_file_folder'))
+        : $r('app.media.dsh_file_type_markdown')).width(16).height(16)
+        .width(14).height(14)   // token-exempt: 树行内图标的几何尺寸（与 HarmonyIconSize.STATUS 同档，未收敛）
+
 
       Text(node.name)
         .fontSize(Fs.SECONDARY)

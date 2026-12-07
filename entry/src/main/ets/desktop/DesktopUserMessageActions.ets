@@ -121,9 +121,7 @@ export struct DesktopUserMessageActions {
         Image(this.copied ? $r('app.media.dsh_dock_check') : $r('app.media.dsh_session_copy'))
           .key((this.copied ? 'desktopUserCopied-' : 'desktopUserCopyGlyph-') + this.messageId)
           .width(this.bodySize + 1).height(this.bodySize + 1).supportSvg2(true)
-          // WebUI 的 .action 前景是 label-tertiary，悬停升到 label-secondary
-          // （MessageIconActions.module.css:63-68 与 :90-93 的 .action:hover）。
-          .fillColor(this.actionHovered ? $r('sys.color.font_secondary') : $r('sys.color.font_tertiary'))
+          // 图标资源已烘焙 label-tertiary；SVG 是描边型，调用点不能再 fillColor，否则会实心。
           .draggable(false).accessibilityLevel('no')
       }.key('desktopUserCopy-' + this.messageId)
         .width(this.bodySize + 14).height(this.bodySize + 14).padding(0).borderRadius(8)
@@ -132,7 +130,7 @@ export struct DesktopUserMessageActions {
         .backgroundColor(this.actionHovered ? $r('app.color.workspace_selection') : Color.Transparent)
         .enabled(this.text.length > 0).focusOnTouch(false).accessibilityText(this.actionLabel())
         .onHover((hovered: boolean): void => {
-          this.hoverTransition((): void => { this.actionHovered = hovered; });
+          this.actionHovered = hovered;
           this.syncTooltip();
         })
         .onFocus((): void => {

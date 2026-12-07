@@ -58,9 +58,9 @@ export struct PendingPane {
     Column() {
       if (this.items.length === 0) {
         Column({ space: Sp.M }) {
-          SymbolGlyph($r('sys.symbol.checkmark_circle'))
-            .fontSize(40)
-            .fontColor([$r('sys.color.confirm')])
+          Image($r('app.media.dsh_remote_feedback_check')).width(16).height(16)
+            .width(40).height(40)
+
           Text($r('app.string.pending_empty'))
             .fontSize(Fs.BODY)
             .fontColor($r('sys.color.font_secondary'))
@@ -90,13 +90,11 @@ export struct PendingPane {
     Column({ space: Sp.S }) {
       // 头部：类型 + 风险徽标
       Row({ space: Sp.S }) {
-        SymbolGlyph(item.kind === PendingKind.APPROVAL
-          ? $r('sys.symbol.exclamationmark_triangle')
-          : $r('sys.symbol.questionmark_circle'))
-          .fontSize(18)
-          .fontColor([item.kind === PendingKind.APPROVAL
-            ? $r('sys.color.warning')
-            : $r('sys.color.brand')])
+        Image(item.kind === PendingKind.APPROVAL
+          ? $r('app.media.dsh_action_card_warning')
+          : $r('app.media.dsh_question_outline')).width(16).height(16)
+          .width(18).height(18)
+
         Text(item.kind === PendingKind.APPROVAL
           ? $r('app.string.pending_approval_title') : $r('app.string.pending_question_title'))
           .fontSize(Fs.SECONDARY)

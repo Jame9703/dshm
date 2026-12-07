@@ -565,6 +565,8 @@ export struct DesktopJobsControl {
           }
         }
       }.key('desktopJobsSection').width('100%').alignItems(HorizontalAlign.Start)
+        .accessibilityGroup(true)
+        .accessibilityText($r('app.string.model_job_list_a11y_live', this.live().length))
     }
   }
 }

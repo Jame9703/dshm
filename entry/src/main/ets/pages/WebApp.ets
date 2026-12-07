@@ -4845,8 +4845,9 @@ struct WebApp {
       }
       return encodeCloudActionReply(decision);
     } catch (e) {
-      const msg: string = e === undefined || e === null ? '未知错误' : String((e as BusinessError).message);
-      return JSON.stringify({ ok: false, message: '执行失败：' + msg });
+      const msg: string = e === undefined || e === null ?
+        this.textRes($r('app.string.desktop_settings_unknown_error')) : String((e as BusinessError).message);
+      return JSON.stringify({ ok: false, message: this.textRes($r('app.string.desktop_cloud_action_failed')) + ': ' + msg });
     }
   }
 
@@ -6721,22 +6722,23 @@ struct WebApp {
    */
   private localizedShimScripts(items: Array<ScriptItem>): Array<ScriptItem> {
     const text: string = this.textRes($r('app.string.desktop_ai_disclosure')).split("'").join("\\'");
-    if (text.length === 0) {
-      return items;
-    }
+    const sync: string = this.textRes($r('app.string.index_panel_cloud_sync')).split("'").join("\\'");
     const mark: string = "var TEXT = '";
     return items.map((item: ScriptItem): ScriptItem => {
-      const start: number = item.script.indexOf(mark);
-      if (start < 0) {
-        return item;
+      // 右键菜单里的「云同步」同样只保留模板中文字面量，注入时按界面语言替换。
+      let script: string = sync.length === 0 ? item.script :
+        item.script.split("</svg><span>云同步</span>").join("</svg><span>" + sync + "</span>");
+      const start: number = script.indexOf(mark);
+      if (start < 0 || text.length === 0) {
+        return start < 0 && script === item.script ? item : { script: script, scriptRules: item.scriptRules };
       }
       const from: number = start + mark.length;
-      const end: number = item.script.indexOf("';", from);
+      const end: number = script.indexOf("';", from);
       if (end < 0) {
-        return item;
+        return { script: script, scriptRules: item.scriptRules };
       }
       return {
-        script: item.script.slice(0, from) + text + item.script.slice(end),
+        script: script.slice(0, from) + text + script.slice(end),
         scriptRules: item.scriptRules
       };
     });
@@ -8798,17 +8800,17 @@ struct WebApp {
             }
             ForEach(this.workspaceBrowserDirs, (name: string) => {
               Row({ space: Sp.S }) {
-                SymbolGlyph($r('sys.symbol.folder'))
-                  .fontSize(16) // token-exempt: 目录行图标尺寸
-                  .fontColor([$r('sys.color.brand')])
+                Image($r('app.media.dsh_file_folder'))
+                  .width(16).height(16).supportSvg2(true) // token-exempt: 目录行图标尺寸
+
                 Text(name)
                   .fontSize(Fs.SECONDARY)
                   .layoutWeight(1)
                   .maxLines(1)
                   .textOverflow({ overflow: TextOverflow.Ellipsis })
-                SymbolGlyph($r('sys.symbol.chevron_right'))
-                  .fontSize(14) // token-exempt: 目录行箭头尺寸
-                  .fontColor([$r('sys.color.font_tertiary')])
+                Image($r('app.media.dsh_browser_chevron_right_outline'))
+                  .width(14).height(14).supportSvg2(true) // token-exempt: 目录行箭头尺寸
+
               }
               .width('100%')
               .padding(Sp.S)
@@ -9360,9 +9362,9 @@ struct WebApp {
         Column() {
           Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
             Row({ space: 6 }) {
-              SymbolGlyph($r('sys.symbol.arrow_left'))
-                .fontSize(13)
-                .fontColor([$r('sys.color.font_on_primary')])
+              Image($r('app.media.dsh_browser_chevron_left_outline'))
+                .width(13).height(13).supportSvg2(true)
+
                 .accessibilityLevel('no')
               Text($r('app.string.desktop_back_to_native'))
                 .fontSize(12)

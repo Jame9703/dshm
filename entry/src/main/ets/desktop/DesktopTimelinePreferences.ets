@@ -6,17 +6,19 @@ export interface DesktopTimelinePreferences {
   decimals: number;
   autoOpenSidebar: boolean;
   segmentedProgress: boolean;
+  reportsEnabled: boolean;
 }
 
 export const DEFAULT_DESKTOP_TIMELINE_PREFERENCES: DesktopTimelinePreferences = {
-  decimals: 2, autoOpenSidebar: false, segmentedProgress: true
+  decimals: 2, autoOpenSidebar: false, segmentedProgress: true, reportsEnabled: true
 };
 
 export function desktopTimelinePreferences(value?: Object): DesktopTimelinePreferences {
   const decimals = getNumber(value, 'progressDecimals') ?? 2;
   return { decimals: Number.isInteger(decimals) && decimals >= 0 && decimals <= 3 ? decimals : 2,
     autoOpenSidebar: getBoolean(value, 'autoOpenSidebar') === true,
-    segmentedProgress: getBoolean(value, 'segmentedProgress') !== false };
+    segmentedProgress: getBoolean(value, 'segmentedProgress') !== false,
+    reportsEnabled: getBoolean(value, 'reportsEnabled') !== false };
 }
 
 export function desktopTimelinePercent(value: number, decimals: number): string {

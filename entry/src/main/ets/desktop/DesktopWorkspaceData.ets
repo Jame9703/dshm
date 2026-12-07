@@ -627,7 +627,8 @@ export class DesktopWorkspaceData {
   private applyTimelinePreferences(value: DesktopTimelinePreferences): void {
     const previous = this.timelinePreferences;
     if (previous?.decimals === value.decimals && previous?.autoOpenSidebar === value.autoOpenSidebar &&
-        previous?.segmentedProgress === value.segmentedProgress) { return; }
+        previous?.segmentedProgress === value.segmentedProgress &&
+        previous?.reportsEnabled === value.reportsEnabled) { return; }
     this.timelinePreferences = value;
     this.onTimelinePreferences(value);
   }

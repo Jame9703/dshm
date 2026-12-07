@@ -404,8 +404,8 @@ export struct TurnView {
   goalItem(item: TrajectoryItem) {
     NativeCard({
       iconSymbol: item.kind === TrajectoryKind.GOAL
-        ? $r('sys.symbol.checkmark_circle')
-        : $r('sys.symbol.list_bullet'),
+        ? $r('app.media.dsh_remote_feedback_check')
+        : $r('app.media.dsh_plan_mode_icon'),
       title: item.title,
       badge: item.kind === TrajectoryKind.GOAL
         ? this.resText($r('app.string.message_goal')) : this.resText($r('app.string.message_job_task')),

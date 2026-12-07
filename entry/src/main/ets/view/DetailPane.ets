@@ -48,9 +48,9 @@ export struct DetailPane {
   sectionCard(section: DetailSection) {
     Column({ space: Sp.XS }) {
       Row({ space: Sp.S }) {
-        SymbolGlyph(this.sectionSymbol(section.kind))
-          .fontSize(16)
-          .fontColor([$r('sys.color.font_secondary')])
+        Image(this.sectionSymbol(section.kind)).width(16).height(16)
+          .width(16).height(16)
+
         Text(section.title)
           .fontSize(Fs.SECONDARY)
           .fontWeight(FontWeight.Medium)
@@ -143,17 +143,17 @@ export struct DetailPane {
 
   private sectionSymbol(kind: DetailKind): Resource {
     if (kind === DetailKind.TOOL) {
-      return $r('sys.symbol.wrench_and_screwdriver');
+      return $r('app.media.dsh_settings_plugins');
     }
     if (kind === DetailKind.SUBAGENT) {
-      return $r('sys.symbol.person_2');
+      return $r('app.media.dsh_team_users_outline');
     }
     if (kind === DetailKind.DELIVERABLE) {
-      return $r('sys.symbol.doc_text');
+      return $r('app.media.dsh_file_type_markdown');
     }
     if (kind === DetailKind.GOAL) {
-      return $r('sys.symbol.checkmark_circle');
+      return $r('app.media.dsh_remote_feedback_check');
     }
-    return $r('sys.symbol.list_bullet');
+    return $r('app.media.dsh_plan_mode_icon');
   }
 }

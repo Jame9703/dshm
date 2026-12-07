@@ -49,7 +49,7 @@ export struct ConnectPane {
     Column() {
       Row({ space: Sp.S }) {
         Button() {
-          SymbolGlyph($r('sys.symbol.chevron_left')).fontSize(18)
+          Image($r('app.media.dsh_browser_chevron_left_outline')).width(18).height(18)
         }
         .buttonStyle(ButtonStyleMode.TEXTUAL)
         .accessibilityText($r('app.string.a11y_go_back'))
@@ -156,9 +156,9 @@ export struct ConnectPane {
   resultBlock() {
     Column({ space: Sp.XS }) {
       Row({ space: Sp.S }) {
-        SymbolGlyph(this.resultOk ? $r('sys.symbol.checkmark_circle') : $r('sys.symbol.xmark_circle'))
-          .fontSize(16)
-          .fontColor([this.resultOk ? $r('sys.color.confirm') : $r('sys.color.alert')])
+        Image(this.resultOk ? $r('app.media.dsh_remote_feedback_check') : $r('app.media.dsh_plan_mode_close')).width(16).height(16)
+          .width(16).height(16)
+
         Text(this.resultText)
           .fontSize(Fs.CAPTION)
           .fontColor(this.resultOk ? $r('sys.color.confirm') : $r('sys.color.alert'))
@@ -224,9 +224,9 @@ export struct ConnectPane {
   securityCard() {
     Column({ space: Sp.XS }) {
       Row({ space: Sp.S }) {
-        SymbolGlyph($r('sys.symbol.exclamationmark_triangle'))
-          .fontSize(16)
-          .fontColor([$r('sys.color.warning')])
+        Image($r('app.media.dsh_action_card_warning')).width(16).height(16)
+          .width(16).height(16)
+
         Text($r('app.string.connect_cross_device_title'))
           .fontSize(Fs.SECONDARY)
           .fontWeight(FontWeight.Medium)

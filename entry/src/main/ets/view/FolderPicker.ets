@@ -227,15 +227,15 @@ export struct FolderPicker {
               }
               ForEach(this.dirs, (name: string) => {
                 Row({ space: Sp.S }) {
-                  SymbolGlyph($r('sys.symbol.folder')).fontSize(16)   // token-exempt: 列表行内图标尺寸（搬迁不改视觉）
-                    .fontColor([$r('sys.color.brand')])
+                  Image($r('app.media.dsh_file_folder')).width(16).height(16)   // token-exempt: 列表行内图标尺寸（搬迁不改视觉）
+
                   Text(name)
                     .fontSize(Fs.SECONDARY)
                     .layoutWeight(1)
                     .maxLines(1)
                     .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(14)   // token-exempt: 行内箭头尺寸（搬迁不改视觉）
-                    .fontColor([$r('sys.color.font_tertiary')])
+                  Image($r('app.media.dsh_browser_chevron_right_outline')).width(14).height(14)   // token-exempt: 行内箭头尺寸（搬迁不改视觉）
+
                 }
                 .width('100%')
                 .padding(Sp.S)

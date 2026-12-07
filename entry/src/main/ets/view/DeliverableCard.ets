@@ -26,9 +26,9 @@ export struct DeliverableCard {
     // 【ArkUI 约束】组件的 `build()` 只能有一个根节点（`@Builder` 可以多个）⇒ 两行包进 Column
     Column({ space: Sp.XS }) {
       Row({ space: Sp.M }) {
-      SymbolGlyph($r('sys.symbol.doc_text'))
-        .fontSize(20)   // token-exempt: 卡片图标尺寸（搬迁不改视觉；与 Fs.TITLE_L 同值但语义不同）
-        .fontColor([$r('sys.color.brand')])
+      Image($r('app.media.dsh_file_type_markdown')).width(16).height(16)
+        .width(20).height(20)   // token-exempt: 卡片图标尺寸（搬迁不改视觉；与 Fs.TITLE_L 同值但语义不同）
+
       Column({ space: 2 }) {
         Text(this.item.fileName)
           .fontSize(Fs.SECONDARY)

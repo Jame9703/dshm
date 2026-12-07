@@ -579,9 +579,9 @@ export struct SettingsModels {
                */
               ForEach(this.orphanCredentials(), (c: CredentialItem) => {
                 Row({ space: Sp.M }) {
-                  SymbolGlyph(c.configured ? $r('sys.symbol.checkmark_circle') : $r('sys.symbol.exclamationmark_triangle'))
-                    .fontSize(16)   // token-exempt: 行内图标尺寸（搬迁不改视觉）
-                    .fontColor([c.configured ? $r('sys.color.confirm') : $r('sys.color.warning')])
+                  Image(c.configured ? $r('app.media.dsh_remote_feedback_check') : $r('app.media.dsh_action_card_warning')).width(16).height(16)
+                    .width(16).height(16)   // token-exempt: 行内图标尺寸（搬迁不改视觉）
+
                   Column({ space: 2 }) {
                     Text(c.ref)
                       .fontSize(Fs.SECONDARY)
@@ -620,8 +620,8 @@ export struct SettingsModels {
              */
             ForEach(this.providerKeyRefs(), (ref: string) => {
               Row({ space: Sp.M }) {
-                SymbolGlyph($r('sys.symbol.key')).fontSize(16)   // token-exempt: 行内图标尺寸
-                  .fontColor([$r('sys.color.brand')])
+                Image($r('app.media.dsh_settings_nav_account')).width(16).height(16)   // token-exempt: 行内图标尺寸
+
                 Column({ space: 2 }) {
                   Text(ref)
                     .fontSize(Fs.SECONDARY)
@@ -846,8 +846,8 @@ export struct SettingsModels {
         })
       ForEach(this.filteredCandidates(), (id: string) => {
         Row({ space: Sp.S }) {
-          SymbolGlyph($r('sys.symbol.plus_circle')).fontSize(16)   // token-exempt: 行内图标尺寸
-            .fontColor([$r('sys.color.brand')])
+          Image($r('app.media.dsh_reference_menu_plus')).width(16).height(16)   // token-exempt: 行内图标尺寸
+
           Text(id)
             .fontSize(Fs.SECONDARY)
             .layoutWeight(1)

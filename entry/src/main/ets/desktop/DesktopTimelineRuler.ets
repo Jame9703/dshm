@@ -521,14 +521,22 @@ export struct DesktopTimelineRuler {
 
   build() {
     Column({ space: 7 }) {
+      Text($r('app.string.desktop_timeline_scroll_hint')).key('desktopTimelineScrollHint')
+        .width('100%').fontSize(11).fontColor($r('sys.color.font_tertiary'))
       Row({ space: 5 }) {
-        Button('−', { buttonStyle: ButtonStyleMode.TEXTUAL }).key('desktopTimelineRulerZoomOut')
+        Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
+          Image($r('app.media.dsh_document_zoom_minus')).width(14).height(14).supportSvg2(true)
+            .accessibilityLevel('no')
+        }.key('desktopTimelineRulerZoomOut')
           .width(30).height(30).padding(0).enabled(this.zoom > 0)
           .accessibilityText($r('app.string.desktop_timeline_zoom_out'))
           .onClick((): void => { this.adjustZoom(-1, this.viewport / 2); })
         Text($r('app.string.desktop_timeline_zoom_value', Math.round(this.timeScale().density)))
           .key('desktopTimelineRulerZoomValue').fontSize(11).fontColor($r('sys.color.font_secondary'))
-        Button('+', { buttonStyle: ButtonStyleMode.TEXTUAL }).key('desktopTimelineRulerZoomIn')
+        Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
+          Image($r('app.media.dsh_reference_menu_plus')).width(14).height(14).supportSvg2(true)
+            .accessibilityLevel('no')
+        }.key('desktopTimelineRulerZoomIn')
           .width(30).height(30).padding(0).enabled(this.zoom < TIMELINE_RULER_MAX_ZOOM)
           .accessibilityText($r('app.string.desktop_timeline_zoom_in'))
           .onClick((): void => { this.adjustZoom(1, this.viewport / 2); })

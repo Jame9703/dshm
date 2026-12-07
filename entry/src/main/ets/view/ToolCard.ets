@@ -166,29 +166,29 @@ export struct ToolCard {
 
   private toolIcon(kind: ToolKind): Resource {
     if (kind === ToolKind.TERMINAL) {
-      return $r('sys.symbol.code');
+      return $r('app.media.dsh_file_type_code');
     }
     if (kind === ToolKind.READ) {
-      return $r('sys.symbol.doc_text');
+      return $r('app.media.dsh_file_type_markdown');
     }
     if (kind === ToolKind.WRITE) {
-      return $r('sys.symbol.square_and_pencil');
+      return $r('app.media.dsh_dock_edit');
     }
     if (kind === ToolKind.EDIT) {
-      return $r('sys.symbol.pencil_line');
+      return $r('app.media.dsh_dock_edit');
     }
     if (kind === ToolKind.SEARCH) {
-      return $r('sys.symbol.magnifyingglass');
+      return $r('app.media.dsh_workspace_search_outline');
     }
     if (kind === ToolKind.WEB) {
-      return $r('sys.symbol.link');
+      return $r('app.media.dsh_browser_link_outline');
     }
     if (kind === ToolKind.IMAGE) {
-      return $r('sys.symbol.picture');
+      return $r('app.media.dsh_file_type_image');
     }
     if (kind === ToolKind.ASK) {
-      return $r('sys.symbol.questionmark_circle');
+      return $r('app.media.dsh_question_outline');
     }
-    return $r('sys.symbol.wrench_and_screwdriver');
+    return $r('app.media.dsh_settings_plugins');
   }
 }

@@ -100,8 +100,9 @@ export struct DesktopTranscriptNoticeRow {
           Text(this.retrySummary()).fontSize(this.fontSize)
             .fontColor(this.notice?.retryState === 'scheduled' ? $r('sys.color.font_secondary') :
               $r('sys.color.font_tertiary'))
-          SymbolGlyph(this.detailsOpen ? $r('sys.symbol.chevron_down') : $r('sys.symbol.chevron_right')).fontSize(9)
-            .fontColor([$r('sys.color.font_tertiary')]).accessibilityLevel('no')
+          Image(this.detailsOpen ? $r('app.media.dsh_queue_chevron_down_outline') :
+            $r('app.media.dsh_browser_chevron_right_outline')).width(9).height(9).supportSvg2(true)
+            .accessibilityLevel('no')
         }
       }.key(`desktopTranscriptRetry-${this.notice?.id ?? ''}`)
         .constraintSize({ maxWidth: '100%', minHeight: this.fontSize + 10 })

@@ -24,7 +24,7 @@ export struct SubagentCard {
 
   build() {
     NativeCard({
-      iconSymbol: $r('sys.symbol.person_2'),
+      iconSymbol: $r('app.media.dsh_team_users_outline'),
       title: this.namedTitle(),
       tone: 'brand',
       meta: this.item.elapsedMs > 0

@@ -353,7 +353,8 @@ export struct DesktopChangesPane {
             Row({ space: 4 }) {
               Text(this.selectedFile()?.display ?? '')
                 .fontSize(13).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
-              SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(10).rotate({ angle: 90 })
+              Image($r('app.media.dsh_queue_chevron_down_outline')).width(10).height(10).supportSvg2(true)
+                .accessibilityLevel('no')
             }.width('100%')
           }
           .layoutWeight(1).borderRadius(7).padding({ left: 8, right: 5 }).id('desktopChangesFileSelector')
@@ -403,7 +404,9 @@ export struct DesktopChangesPane {
           .bindTips(this.reviewCopy().openFileHint, REVIEW_TOOL_TIPS).onClick((): void => { this.openFile(); })
         }
         this.FileOpenButton(this.fileOpenTarget())
-        Button('×', { buttonStyle: ButtonStyleMode.TEXTUAL }).width(29).padding(0)
+        Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
+          Image($r('app.media.dsh_dock_close_fill')).width(14).height(14).supportSvg2(true)
+        }.width(29).padding(0)
           .key('desktopCloseChanges').accessibilityText(this.reviewCopy().close).onClick(this.onClose)
       }
       .width('100%').height(42).padding({ left: 6, right: 4 })

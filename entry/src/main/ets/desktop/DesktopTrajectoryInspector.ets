@@ -1,6 +1,6 @@
 import { DiffLineKind, formatClock, formatDuration } from 'appstate';
 import type { DiffLine } from 'appstate';
-import { getBoolean, getField } from 'connection';
+import { getBoolean, getField, getNumber } from 'connection';
 import { copyText } from 'platform';
 import { MarkdownRenderer } from '../view/MarkdownRenderer';
 import { DesktopHostActions } from './DesktopHostActions';
@@ -24,6 +24,8 @@ export struct DesktopTrajectoryInspector {
   onClose: () => void = (): void => {};
   onRecord: (id: string) => void = (_id: string): void => {};
   @State private active: string = 'overview';
+  @State private copyFeedback: ResourceStr = '';
+  @State private startedAsUnix: boolean = false;
   @State private liveOutput: string | undefined = undefined;
   @State private diff: DesktopPromptDiffSection[] = [];
   private diffRevision: number = 0;
@@ -31,12 +33,17 @@ export struct DesktopTrajectoryInspector {
   private selectedSession: string = '';
   private watchingSeq: number = -1;
   private generation: number = 0;
+  private copyTimer: number = -1;
   private retry: number = -1;
   private stopResult?: () => void;
   private mounted: boolean = false;
 
   aboutToAppear(): void { this.mounted = true; this.updateSelection(); }
-  aboutToDisappear(): void { this.mounted = false; this.releaseResult(); }
+  aboutToDisappear(): void {
+    this.mounted = false;
+    clearTimeout(this.copyTimer);
+    this.releaseResult();
+  }
 
   private tool(): boolean { return this.row?.kind === 'tool' || this.row?.kind === 'subtool'; }
 
@@ -58,8 +65,9 @@ export struct DesktopTrajectoryInspector {
       return tabs;
     }
     if (row?.kind === 'compaction') { return ['overview', 'raw']; }
-    return row?.usage !== undefined ? ['overview', 'preview', 'raw', 'source', 'usage'] :
-      ['overview', 'preview', 'raw', 'source'];
+    // WebUI 的普通记录也有计时页（TrajectoryTable.tsx:1661-1677），原生此前只给请求/工具。
+    return row?.usage !== undefined ? ['overview', 'preview', 'raw', 'source', 'usage', 'timing'] :
+      ['overview', 'preview', 'raw', 'source', 'timing'];
   }
 
   private updateSelection(): void {
@@ -199,20 +207,39 @@ export struct DesktopTrajectoryInspector {
     }.width('100%')
   }
 
+  private markCopied(ok: boolean): void {
+    if (!this.mounted) { return; }
+    this.copyFeedback = ok ? $r('app.string.desktop_trace_copied') : $r('app.string.desktop_trace_copy_failed');
+    clearTimeout(this.copyTimer);
+    // WebUI TrajectoryTable.tsx:1903-1925 的复制回执 1.5 秒后复位。
+    this.copyTimer = setTimeout((): void => {
+      this.copyTimer = -1;
+      if (this.mounted) { this.copyFeedback = ''; }
+    }, 1500);
+  }
+
   @Builder
-  private CopyButton(copy: () => void) {
-    Row() {
+  private CopyButton(copy: () => Promise<boolean>) {
+    Row({ space: 6 }) {
       Blank()
+      if (this.copyFeedback !== '') {
+        Text(this.copyFeedback).fontSize(11).fontColor($r('sys.color.font_secondary'))
+      }
       Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
         Image($r('app.media.dsh_session_copy')).width(14).height(14).supportSvg2(true).accessibilityLevel('no')
-      }.width(30).height(28).padding(0).accessibilityText($r('app.string.desktop_trace_copy')).onClick(copy)
+      }.width(30).height(28).padding(0)
+        .accessibilityText($r('app.string.desktop_trace_copy'))
+        .onClick((): void => {
+          void copy().then((ok: boolean): void => { this.markCopied(ok); },
+            (): void => { this.markCopied(false); });
+        })
     }.width('100%')
   }
 
   @Builder
   private Code(content: string, key: string) {
     if (content.length > 0) {
-      this.CopyButton((): void => { copyText(content); })
+      this.CopyButton((): Promise<boolean> => copyText(content))
       Text(content).key(key).fontSize(this.codeSize).fontFamily(this.codeFamily).copyOption(CopyOptions.LocalDevice)
         .fontColor($r('sys.color.font_primary')).width('100%').padding(8).borderRadius(8)
         .backgroundColor($r('app.color.workspace_panel'))
@@ -224,7 +251,7 @@ export struct DesktopTrajectoryInspector {
   @Builder
   private Result() {
     if (this.resultText().length > 0) {
-      this.CopyButton((): void => { copyText(this.resultText()); })
+      this.CopyButton((): Promise<boolean> => copyText(this.resultText()))
       Text(this.resultText()).key('desktopTraceToolOutput').fontSize(this.codeSize).fontFamily(this.codeFamily)
         .copyOption(CopyOptions.LocalDevice).fontColor($r('sys.color.font_primary'))
         .width('100%').padding(8).borderRadius(8).backgroundColor($r('app.color.workspace_panel'))
@@ -312,10 +339,28 @@ export struct DesktopTrajectoryInspector {
     }, (section: DesktopPromptDiffSection): string => section.id + ':' + this.diffRevision)
   }
 
+  private throughputText(request?: DesktopTraceRequest): string {
+    if (request === undefined || request.firstToken <= 0 || request.completed <= request.firstToken) { return ''; }
+    const output: number | undefined = getNumber(request.usage, 'outputTokens');
+    if (output === undefined || output <= 0) { return ''; }
+    return (output / ((request.completed - request.firstToken) / 1000)).toFixed(1) + ' tokens/s';
+  }
+
+  private startedText(): string {
+    const started: number = this.row?.started ?? 0;
+    if (this.startedAsUnix) { return ((started / 1000).toFixed(3) + 's'); }
+    return formatClock(started);
+  }
+
   @Builder
   private Timing(request?: DesktopTraceRequest) {
     if ((this.row?.started ?? 0) > 0) {
-      this.Fact($r('app.string.desktop_trace_started'), formatClock(this.row?.started ?? 0))
+      Row({ space: 8 }) {
+        Text($r('app.string.desktop_trace_started')).fontSize(12).fontColor($r('sys.color.font_tertiary'))
+        Text(this.startedText()).fontSize(12).fontColor($r('sys.color.font_primary')).layoutWeight(1)
+          .accessibilityText($r('app.string.desktop_trace_unix_time'))
+          .onClick((): void => { this.startedAsUnix = !this.startedAsUnix; })
+      }.width('100%')
     }
     if ((this.row?.duration ?? 0) > 0) {
       this.Fact($r('app.string.desktop_trace_duration'), formatDuration(this.row?.duration ?? 0))
@@ -324,6 +369,9 @@ export struct DesktopTrajectoryInspector {
       this.Fact($r('app.string.desktop_trace_ttft'), formatDuration(request.firstToken - request.started))
       if (request.completed > 0) {
         this.Fact($r('app.string.desktop_trace_generation'), formatDuration(request.completed - request.firstToken))
+        if (this.throughputText(request) !== '') {
+          this.Fact($r('app.string.desktop_trace_throughput'), this.throughputText(request));
+        }
       }
     }
     if ((this.row?.duration ?? 0) <= 0 && request?.status !== 'running') {

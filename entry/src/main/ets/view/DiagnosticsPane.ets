@@ -66,8 +66,8 @@ export struct DiagnosticsPane {
     Column() {
       Row({ space: Sp.S }) {
         Button() {
-          SymbolGlyph($r('sys.symbol.chevron_left')).fontSize(18)
-            .fontColor([$r('sys.color.font_primary')]).accessibilityLevel('no')
+          Image($r('app.media.dsh_browser_chevron_left_outline')).width(18).height(18)
+            .accessibilityLevel('no')
         }
         .buttonStyle(ButtonStyleMode.TEXTUAL)
         .id('desktopDiagnosticsBack').key('desktopDiagnosticsBack')
@@ -117,9 +117,9 @@ export struct DiagnosticsPane {
   @Builder
   summaryCard() {
     Row({ space: Sp.M }) {
-      SymbolGlyph(this.report.healthy ? $r('sys.symbol.checkmark_circle') : $r('sys.symbol.exclamationmark_triangle'))
-        .fontSize(28)
-        .fontColor([this.report.healthy ? $r('sys.color.confirm') : $r('sys.color.alert')])
+      Image(this.report.healthy ? $r('app.media.dsh_remote_feedback_check') : $r('app.media.dsh_action_card_warning')).width(16).height(16)
+        .width(28).height(28)
+
       Column({ space: 2 }) {
         Text(this.report.healthy ? $r('app.string.diagnostics_healthy') : $r('app.string.diagnostics_unhealthy'))
           .fontSize(Fs.BODY)
@@ -146,9 +146,9 @@ export struct DiagnosticsPane {
       ForEach(this.entries, (entry: DiagEntry) => {
         Column({ space: Sp.XS }) {
           Row({ space: Sp.S }) {
-            SymbolGlyph(entry.passed ? $r('sys.symbol.checkmark_circle') : $r('sys.symbol.xmark_circle'))
-              .fontSize(16)
-              .fontColor([entry.passed ? $r('sys.color.confirm') : $r('sys.color.alert')])
+            Image(entry.passed ? $r('app.media.dsh_remote_feedback_check') : $r('app.media.dsh_plan_mode_close')).width(16).height(16)
+              .width(16).height(16)
+
             Text(entry.name)
               .fontSize(Fs.SECONDARY)
               .fontWeight(FontWeight.Medium)

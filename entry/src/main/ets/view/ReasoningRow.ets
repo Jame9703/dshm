@@ -62,9 +62,9 @@ export struct ReasoningRow {
   build() {
     Column({ space: Sp.XS }) {
       Row({ space: Sp.S }) {
-        SymbolGlyph($r('sys.symbol.lightbulb'))
-          .fontSize(14)   // token-exempt: 行内图标尺寸（搬迁不改视觉；与 Fs.CAPTION 同值但语义不同）
-          .fontColor([$r('sys.color.font_tertiary')])
+        Image($r('app.media.dsh_chat_think_outline')).width(16).height(16)
+          .width(14).height(14)   // token-exempt: 行内图标尺寸（搬迁不改视觉；与 Fs.CAPTION 同值但语义不同）
+
           .accessibilityLevel('no')
         Text(this.title())
           .fontSize(Fs.CAPTION)

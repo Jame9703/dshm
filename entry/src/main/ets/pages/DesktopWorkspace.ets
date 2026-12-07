@@ -251,7 +251,7 @@ const DOCK_TAB_TITLE_MAX_WIDTH: number = 126;
 const DOCK_TAB_CHIP_PADDING: number = 20;
 /** 改前 chip 是 7/2（合计 9），用于折算加宽后的宽度扣减。 */
 const DOCK_TAB_CHIP_PADDING_LEGACY: number = 9;
-const DOCK_TAB_CLOSE_WIDTH: number = 21;
+const DOCK_TAB_CLOSE_WIDTH: number = 20;
 const DOCK_TAB_MORE_WIDTH: number = 22;
 const DOCK_TAB_ACTION_GAP: number = 2;
 const DOCK_TAB_START_BORDER: number = 2;
@@ -4149,6 +4149,12 @@ struct DesktopWorkspace {
     });
   }
 
+  /** WebUI `.projectRow:hover / .selected / [aria-expanded]` 共用的整行 8% 填充。 */
+  private workspaceRowFilled(id: string): boolean {
+    return this.hoveredWorkspaceRow === id || this.focusedWorkspaceRow === id ||
+      this.menuWorkspaceRow === id || this.sidebarRowContextMatches(true, id);
+  }
+
   private workspaceRowHover(id: string, hovered: boolean): void {
     if (!id) { return; }
     if (hovered) {
@@ -5161,12 +5167,27 @@ struct DesktopWorkspace {
   private chromeHover(id: string, hovered: boolean): void {
     if (!this.hoverPointer) { return; }
     if (!hovered && this.hoveredChromeButton !== id) { return; }
-    this.hoverTransition((): void => { this.hoveredChromeButton = hovered ? id : ''; });
+    // 图标改为 SVG Image 后，hover 动画会让整颗按钮逐帧重建并反复解码 SVG，
+    // 在控件间移动时表现为闪。底色仍按 WebUI 8% 白取值，但状态直接切换。
+    this.hoveredChromeButton = hovered ? id : '';
   }
 
-  /** hover 底色统一用会话行已有的 workspace_selection。 */
+  /** hover 底色统一用会话行已有的 workspace_selection（8% 白，WebUI interactive-bg-hover）。 */
   private chromeHoverFill(id: string): ResourceColor {
     return this.hoveredChromeButton === id ? $r('app.color.workspace_selection') : Color.Transparent;
+  }
+
+  /**
+   * WebUI `.newSession:hover` 用 button-floating-hover（深色 rgb(53,54,56)），比静止的
+   * button-elevated-fill 更暗；收起态轨道按钮则用 interactive-bg-hover。
+   */
+  private newSessionFill(): ResourceColor {
+    const hovered: boolean = this.hoveredChromeButton === 'newSession';
+    if (this.sidebarCollapsed) {
+      return hovered ? $r('app.color.workspace_selection') : Color.Transparent;
+    }
+    return hovered ? $r('app.color.desktop_sidebar_new_session_hover') :
+      $r('app.color.desktop_sidebar_new_session_fill');
   }
 
   private sidebarAnimate(duration: number, apply: () => void, finish: () => void): void {
@@ -7301,7 +7322,8 @@ struct DesktopWorkspace {
       openFileLocation(ability, absolute) === 'ok' :
       await openSystemPreview(ability, uriFromPath(absolute), name, mimeTypeForName(name)));
     if (!ok) {
-      this.getUIContext().getPromptAction().showToast({ message: reveal ? '无法在系统文件中定位' : '系统未能打开此文件的预览' });
+      this.getUIContext().getPromptAction().showToast({ message: reveal ?
+        $r('app.string.desktop_toast_reveal_failed') : $r('app.string.desktop_toast_preview_open_failed') });
     }
   }
 
@@ -8476,10 +8498,12 @@ struct DesktopWorkspace {
   @Builder
   private IconButton(icon: Resource, label: ResourceStr, action: () => void) {
     Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-      SymbolGlyph(icon).fontSize(16).fontColor([$r('sys.color.font_secondary')]).accessibilityLevel('no')
+      Image(icon).width(16).height(16).supportSvg2(true)
     }
     // WebUI HeaderLeadingControls.module.css:27-31 `.iconButton:hover{background:var(--dsw-alias-interactive-bg-hover)}`。
     .width(28).height(28).borderRadius(8).backgroundColor(this.chromeHoverFill('iconButton'))
+    // WebUI 的 hover 只有 8% 白；ArkUI Button 默认再叠一层 20% 白，必须关掉内建 hover 效果。
+    .hoverEffect(HoverEffect.None)
     .focusOnTouch(false).accessibilityText(this.accessibilityLabel(label)).onClick(action)
     .onHover((hovered: boolean): void => { this.chromeHover('iconButton', hovered); })
   }
@@ -8487,7 +8511,7 @@ struct DesktopWorkspace {
   @Builder
   private ShortcutLabel(icon: Resource, label: ResourceStr) {
     Row({ space: 8 }) {
-      SymbolGlyph(icon).fontSize(16).fontColor([$r('sys.color.font_primary')])
+      Image(icon).width(16).height(16).supportSvg2(true).accessibilityLevel('no')
       if (!this.sidebarCollapsed) {
         Text(label).fontSize(14).fontFamily(this.typography.textFamily).fontColor($r('sys.color.font_primary'))
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -8503,13 +8527,14 @@ struct DesktopWorkspace {
     // 设置入口在 WebUI 是 42 高的行（SettingsRoot.module.css:30-52），其余快捷行仍 32。
     .width('100%').height(accent ? 38 : (this.sidebarCollapsed ? 36 : (label === $r('app.string.desktop_workspace_settings') ? 42 : 32)))
     .borderRadius(12)
-    // WebUI SidebarRoot.module.css:749-767 `.panelRow`：border-inline 3px 透明 + padding calc(12px-3px)，
-    // 文字左缘落在 8+3+9=20（ArkUI 无 background-clip，底色仍铺满整行）。
+    // WebUI SidebarRoot.module.css:749-767 `.panelRow`：border-inline 3px 透明 + background-clip:padding-box。
+    // ArkUI 没有 background-clip，用 margin 3 让底色真正内缩 3vp，并用 padding 9 把文字左缘保持在 8+3+9=20。
+    .width(this.sidebarCollapsed ? '100%' : 'calc(100% - 6vp)')
+    .margin({ left: this.sidebarCollapsed ? 0 : 3, right: this.sidebarCollapsed ? 0 : 3 })
     .padding({ left: this.sidebarCollapsed ? 0 : 9, right: this.sidebarCollapsed ? 0 : 9 })
-    .border({ width: { left: this.sidebarCollapsed ? 0 : 3, right: this.sidebarCollapsed ? 0 : 3 },
-      color: Color.Transparent })
     .align(accent || this.sidebarCollapsed ? Alignment.Center : Alignment.Start)
     .backgroundColor(accent ? $r('app.color.workspace_action') : this.chromeHoverFill('sidebarShortcut'))
+    .hoverEffect(HoverEffect.None)
     .focusOnTouch(false).accessibilityText(this.accessibilityLabel(label)).enabled(!this.switching).onClick(action)
     .onHover((hovered: boolean): void => { this.chromeHover('sidebarShortcut', hovered); })
   }
@@ -8540,10 +8565,17 @@ struct DesktopWorkspace {
             .fontWeight(FontWeight.Medium).fontFamily(this.typography.textFamily).fontColor($r('sys.color.font_primary'))
         }
       }
-    }.key('desktopSidebarNewSession').width('100%').height(38)
+    }.key('desktopSidebarNewSession')
+      // WebUI `.newSessionRow{margin:0 4px 6px}`：展开态横向内缩 4vp；收起态是 36×36 轨道按钮。
+      .width(this.sidebarCollapsed ? '100%' : 'calc(100% - 8vp)')
+      .height(this.sidebarCollapsed ? 36 : 38)
+      .margin({ left: this.sidebarCollapsed ? 0 : 4, right: this.sidebarCollapsed ? 0 : 4 })
       .padding({ left: 12, right: 12, top: 8, bottom: 8 })
-      .border({ width: this.sidebarCollapsed ? 0 : 0.5, radius: 12, color: $r('app.color.desktop_dock_guide_border') })
-      .backgroundColor(this.sidebarCollapsed ? Color.Transparent : $r('app.color.desktop_sidebar_new_session_fill'))
+      .border({ width: this.sidebarCollapsed ? 0 : 0.5, radius: 12,
+        color: $r('app.color.desktop_sidebar_new_session_border') })
+      .backgroundColor(this.newSessionFill())
+      .hoverEffect(HoverEffect.None)
+      .onHover((hovered: boolean): void => { this.chromeHover('newSession', hovered); })
       .accessibilityText($r('app.string.action_new_session')).enabled(this.canStartNewSession()).focusOnTouch(false)
       .accessibilityStateDescription(this.newSessionEntryState())
       .onClick((): void => { this.newSession(); })
@@ -8562,14 +8594,15 @@ struct DesktopWorkspace {
     Stack({ alignContent: Alignment.End }) {
       Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
         this.SidebarIconLabel($r('app.media.dsh_clock_outline'), $r('app.string.desktop_experiment_schedule'))
-      }.key('desktopSidebarScheduleLauncher').width('100%').height(this.sidebarCollapsed ? 36 : 32)
+      }.key('desktopSidebarScheduleLauncher').height(this.sidebarCollapsed ? 36 : 32)
         .borderRadius(12)
-        // WebUI SidebarRoot.module.css:749-767 `.panelRow`：border-inline 3px 透明 + padding 9，右侧留 36 给钉住钮。
+        // WebUI SidebarRoot.module.css:749-767 `.panelRow`：3vp paint inset + padding 9，右侧留 36 给钉住钮。
+        .width(this.sidebarCollapsed ? '100%' : 'calc(100% - 6vp)')
+        .margin({ left: this.sidebarCollapsed ? 0 : 3, right: this.sidebarCollapsed ? 0 : 3 })
         .padding({ left: this.sidebarCollapsed ? 0 : 9, right: this.sidebarCollapsed ? 0 : 36 })
-        .border({ width: { left: this.sidebarCollapsed ? 0 : 3, right: this.sidebarCollapsed ? 0 : 3 },
-          color: Color.Transparent })
         .align(this.sidebarCollapsed ? Alignment.Center : Alignment.Start)
         .backgroundColor(this.panel === 'schedule' ? $r('app.color.workspace_selection') : this.chromeHoverFill('navSchedule'))
+        .hoverEffect(HoverEffect.None)
         .accessibilityText($r('app.string.desktop_experiment_schedule')).accessibilitySelected(this.panel === 'schedule')
         .focusOnTouch(false).onFocus((): void => { this.scheduleLauncherFocus = true; })
         .onBlur((): void => { this.scheduleLauncherFocus = false; })
@@ -8644,15 +8677,16 @@ struct DesktopWorkspace {
   private SidebarPanelMenu() {
     Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
       this.SidebarIconLabel($r('app.media.dsh_sidebar_launcher_more'), $r('app.string.desktop_experiment_more'))
-    }.key('desktopSidebarPanelMenu').width('100%').height(this.sidebarCollapsed ? 36 : 32)
+    }.key('desktopSidebarPanelMenu').height(this.sidebarCollapsed ? 36 : 32)
       .borderRadius(12)
       // WebUI SidebarRoot.module.css:749-767 `.panelRow` 的 3vp 绘制内缩 + padding 9；
       // 展开态（aria-expanded）与 hover 用同一个 interactive-bg-hover 底色（:769-773、:786-788）。
+      .width(this.sidebarCollapsed ? '100%' : 'calc(100% - 6vp)')
+      .margin({ left: this.sidebarCollapsed ? 0 : 3, right: this.sidebarCollapsed ? 0 : 3 })
       .padding({ left: this.sidebarCollapsed ? 0 : 9, right: this.sidebarCollapsed ? 0 : 9 })
-      .border({ width: { left: this.sidebarCollapsed ? 0 : 3, right: this.sidebarCollapsed ? 0 : 3 },
-        color: Color.Transparent })
       .align(this.sidebarCollapsed ? Alignment.Center : Alignment.Start).focusOnTouch(false)
       .backgroundColor(this.sidebarPanelMenuOpen ? $r('app.color.workspace_selection') : this.chromeHoverFill('navMore'))
+      .hoverEffect(HoverEffect.None)
       .accessibilityText($r('app.string.desktop_experiment_more')).accessibilitySelected(this.sidebarPanelMenuOpen)
       .onHover((hovered: boolean): void => { this.chromeHover('navMore', hovered); })
       .onClick((): void => { this.sidebarPanelMenuOpen = !this.sidebarPanelMenuOpen; })
@@ -8674,12 +8708,13 @@ struct DesktopWorkspace {
         }
       }
     }
-    .width('100%').height(this.sidebarCollapsed ? 36 : this.accountLauncherSignedIn ? 44 : 32)
+    .height(this.sidebarCollapsed ? 36 : this.accountLauncherSignedIn ? 44 : 32)
     .borderRadius(12).backgroundColor(this.chromeHoverFill('navAccount'))
     // WebUI SidebarRoot.module.css:749-767 `.panelRow` 的 3vp 绘制内缩 + padding 9。
+    .width(this.sidebarCollapsed ? '100%' : 'calc(100% - 6vp)')
+    .margin({ left: this.sidebarCollapsed ? 0 : 3, right: this.sidebarCollapsed ? 0 : 3 })
     .padding({ left: this.sidebarCollapsed ? 0 : 9, right: this.sidebarCollapsed ? 0 : 9 })
-    .border({ width: { left: this.sidebarCollapsed ? 0 : 3, right: this.sidebarCollapsed ? 0 : 3 },
-      color: Color.Transparent })
+    .hoverEffect(HoverEffect.None)
     .align(this.sidebarCollapsed ? Alignment.Center : Alignment.Start)
     .focusOnTouch(false)
     .onHover((hovered: boolean): void => { this.chromeHover('navAccount', hovered); })
@@ -8728,7 +8763,8 @@ struct DesktopWorkspace {
       // WebUI HeaderLeadingControls.module.css:12-21 `.iconButton{width:28px;height:28px;border-radius:var(--dsw-radius-sm)}`
       // radius-sm=8px → 高度 28、圆角 8（原 28×24 / r4）。
       // WebUI AppFrame.module.css:27-32 整窗外壳（含顶条）是 sidebar-fill 底色（:40-47 顶条同色）。
-      .width(28).height(28).borderRadius(8).backgroundColor(this.chromeHoverFill('titleMenu')).focusOnTouch(false)
+      .width(28).height(28).borderRadius(8).backgroundColor(this.chromeHoverFill('titleMenu'))
+      .hoverEffect(HoverEffect.None).focusOnTouch(false)
       .accessibilityText($r('app.string.desktop_experiment_title'))
       .onHover((hovered: boolean): void => { this.chromeHover('titleMenu', hovered); })
       .bindMenu(this.sidebarActions(true), desktopMenuOptions(Placement.BottomLeft))
@@ -8868,11 +8904,12 @@ struct DesktopWorkspace {
         }
         .width('100%')
       }
-      // WebUI Rows.module.css:2-11 用 border-inline:3px solid transparent + background-clip:padding-box
-      // 让行底色左右各内缩 3vp；这里用 margin 3 等效，并把左内边距 9→6，保持文字左缘 8+3+6=17 不变。
-      .layoutWeight(1).height(32).margin({ left: 3, right: 3 }).padding({ left: 6, right: 8 }).borderRadius(12)
+      // WebUI Rows.module.css:2-11 的 3vp paint inset 由父行承担；这里只负责标题按钮本体，
+      // 内边距 9 让文字左缘保持 8+3+9=20（父行已内缩 3vp）。
+      .layoutWeight(1).height(32).padding({ left: 9, right: 8 }).borderRadius(12)
       .key(this.sidebarRowBodyId(true, group.id)).id(this.sidebarRowBodyId(true, group.id))
-      .backgroundColor(Color.Transparent).focusOnTouch(false).accessibilityText(this.accessibilityLabel(this.sidebarLiveWorkspace(group).title))
+      .backgroundColor(Color.Transparent).hoverEffect(HoverEffect.None).focusOnTouch(false)
+      .accessibilityText(this.accessibilityLabel(this.sidebarLiveWorkspace(group).title))
       .onHover((hovered: boolean): void => { if (hovered && group.id) { this.requestSessionRowAccess(); } })
       .onFocus((): void => { this.workspaceRowFocus(group.id, true); })
       .onBlur((): void => { this.workspaceRowFocus(group.id, false); })
@@ -8909,6 +8946,7 @@ struct DesktopWorkspace {
           Image($r('app.media.dsh_sidebar_workspace_new_chat')).width(14).height(14).supportSvg2(true)
             .draggable(false).accessibilityLevel('no')
         }.key('desktopWorkspaceNewSession-' + group.id).width(28).height(30).padding(0).borderRadius(8)
+          .hoverEffect(HoverEffect.None)
           .visibility(this.workspaceRowActionsVisible(group) ? Visibility.Visible : Visibility.None)
           .focusOnTouch(false).enabled(this.canStartNewSession())
           .accessibilityStateDescription(this.newSessionEntryState())
@@ -8919,7 +8957,12 @@ struct DesktopWorkspace {
           .onBlur((): void => { this.workspaceRowFocus(group.id, false); })
       }
     }
-    .width('100%').padding({ left: Math.min(7, depth) * 12 })
+    // WebUI `.projectRow:hover` 整行铺 interactive-bg-hover，且 border-inline 3px 内缩。
+    // 底色放在父行而不是各按钮上，避免悬停时行被拆成三段、填充只剩标题区（D07/D08）。
+    .width('calc(100% - 6vp)').margin({ left: 3, right: 3 })
+    .padding({ left: Math.min(7, depth) * 12 }).borderRadius(12)
+    .backgroundColor(this.workspaceRowFilled(group.id) ? $r('app.color.workspace_selection') : Color.Transparent)
+    .hoverEffect(HoverEffect.None)
     .onHover((hovered: boolean): void => { this.workspaceRowHover(group.id, hovered); })
     .onAreaChange((_, area: Area): void => { this.workspaceHeaderBounds.set(group.id, area); })
     .onDisAppear((): void => {
@@ -9049,7 +9092,6 @@ struct DesktopWorkspace {
           Column({ space: 8 }) {
             Image($r('app.media.dsh_sidebar_panel_outline')).width(20).height(20).rotate({ angle: 180 })
               .supportSvg2(true).draggable(false)
-              .fillColor($r('sys.color.font_secondary')).accessibilityLevel('no')
             Text($r('app.string.desktop_session_drop')).fontSize(13).fontWeight(FontWeight.Medium)
               .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor($r('sys.color.font_secondary'))
           }.width('100%').height('100%').padding(12).justifyContent(FlexAlign.Center)
@@ -9148,7 +9190,7 @@ struct DesktopWorkspace {
       Image(icon).width(14).height(14).supportSvg2(true).draggable(false).accessibilityLevel('no')
     // 行尾紧凑图标靶：Rows.module.css:438-458 `.iconButton`（24×24、r-xs=4、icon14、hover 只改色）。
     }.key(key + session.id).width(24).height(24).padding(0).borderRadius(4)
-      .backgroundColor(Color.Transparent).focusOnTouch(false).enabled(!this.workspaceBusy)
+      .backgroundColor(Color.Transparent).hoverEffect(HoverEffect.None).focusOnTouch(false).enabled(!this.workspaceBusy)
       .accessibilityText(label)
       .onFocus((): void => { this.sessionRowFocus(session.id, true); })
       .onBlur((): void => { this.sessionRowFocus(session.id, false); })
@@ -9183,10 +9225,10 @@ struct DesktopWorkspace {
         }
         .width('100%')
       }
-      // 同上（Rows.module.css:2-11 的 paint-inset 3px）：底色左右各内缩 3vp，文字左缘仍为 17。
-      .layoutWeight(1).height(32).margin({ left: 3, right: 3 }).padding({ left: 6, right: 8 }).borderRadius(12)
+      // WebUI Rows.module.css:2-11 的 3vp paint inset 由父行承担；内边距 9 保持文字左缘 8+3+9=20。
+      .layoutWeight(1).height(32).padding({ left: 9, right: 8 }).borderRadius(12)
       .key(this.sidebarRowBodyId(false, session.id)).id(this.sidebarRowBodyId(false, session.id))
-      .backgroundColor(Color.Transparent).focusOnTouch(false)
+      .backgroundColor(Color.Transparent).hoverEffect(HoverEffect.None).focusOnTouch(false)
       .accessibilityText(this.accessibilityLabel(this.sessionLabel(this.sidebarLiveSession(session))))
       .accessibilityDescription(this.sidebarSessionDescription(session, archived))
       .accessibilitySelected(this.sessionId === session.id || this.seedRowSelected(session.id))
@@ -9242,7 +9284,7 @@ struct DesktopWorkspace {
         .key('desktopSessionMenu-' + session.id).id(this.sidebarRowMenuId(false, session.id))
         // 菜单靶：Rows.module.css:438-458（24×24、r4、icon14、hover 只改色不铺底）。
         .width(24).height(24).padding(0).borderRadius(4)
-        .backgroundColor(Color.Transparent).focusOnTouch(false).enabled(!this.workspaceBusy)
+        .backgroundColor(Color.Transparent).hoverEffect(HoverEffect.None).focusOnTouch(false).enabled(!this.workspaceBusy)
         .visibility(this.sessionRowReveal(session, archived).showMenu ? Visibility.Visible : Visibility.None)
         .accessibilityText(desktopWorkspaceActionName(this.menuLabels().sessionActions,
           this.accessibilityLabel(this.sessionLabel(this.sidebarLiveSession(session)))))
@@ -9261,13 +9303,17 @@ struct DesktopWorkspace {
         }
       }
     }
-    .width('100%').borderRadius(12).padding({ left: Math.min(7, depth) * 12 })
+    // WebUI `.sessionRow` 3vp paint inset + 12vp 圆角：底色挂在父行，内缩由 margin 实现。
+    .width('calc(100% - 6vp)').margin({ left: 3, right: 3 })
+    .borderRadius(12).padding({ left: Math.min(7, depth) * 12 })
     .border({ width: { top: this.sessionInsertion?.id === session.id && !this.sessionInsertion?.after ? 2 : 0,
       bottom: this.sessionInsertion?.id === session.id && this.sessionInsertion?.after ? 2 : 0 },
       color: $r('sys.color.ohos_id_color_activated') })
+    // WebUI `.sessionRow.selected` 与 hover 共用 interactive-bg-hover，不再叠系统 Button 的 20% 白。
     .backgroundColor(this.sessionId === session.id || this.seedRowSelected(session.id) ||
       this.sessionRowHighlighted(session.id) ?
       $r('app.color.workspace_selection') : Color.Transparent)
+    .hoverEffect(HoverEffect.None)
     .onHover((hovered: boolean): void => { if (!session.blank) { this.sessionRowHover(session.id, hovered); } })
     .onAreaChange((_, area: Area): void => { this.sessionRowBounds.set(session.id, area); })
     .onDisAppear((): void => {
@@ -9295,7 +9341,7 @@ struct DesktopWorkspace {
       this.MenuDots()
     }
     .key(this.sidebarRowMenuId(true, group.id)).id(this.sidebarRowMenuId(true, group.id))
-    .width(28).height(28).borderRadius(8).backgroundColor(Color.Transparent)
+    .width(28).height(28).borderRadius(8).backgroundColor(Color.Transparent).hoverEffect(HoverEffect.None)
     .focusOnTouch(false).accessibilityText(label).enabled(!this.workspaceBusy)
     .visibility(this.workspaceRowActionsVisible(group) || this.focusedWorkspaceMenu === group.id ?
       Visibility.Visible : Visibility.None)
@@ -9371,7 +9417,13 @@ struct DesktopWorkspace {
     }.key('desktopWorkspaceSearchToggle').id('desktopWorkspaceSearchToggle')
       .width(this.sidebarCollapsed ? 36 : 28).height(this.sidebarCollapsed ? 36 : 28)
       .padding(0).borderRadius(this.sidebarCollapsed ? 12 : 8).focusOnTouch(false).enabled(this.ready)
+      // WebUI WorkspaceBrowser.module.css:53-54 `:hover{interactive-bg-hover}`（8% 白）。
+      .backgroundColor(this.chromeHoverFill(this.sidebarCollapsed ? 'railSearch' : 'workspaceSearch'))
+      .hoverEffect(HoverEffect.None)
       .accessibilityText($r('app.string.desktop_experiment_search')).onClick((): void => { this.focusSearch(); })
+      .onHover((hovered: boolean): void => {
+        this.chromeHover(this.sidebarCollapsed ? 'railSearch' : 'workspaceSearch', hovered);
+      })
   }
 
   @Builder
@@ -9420,11 +9472,13 @@ struct DesktopWorkspace {
           Image($r('app.media.dsh_session_sliders_two_outline')).width(16).height(16)
             .supportSvg2(true).accessibilityLevel('no')
         }.key('desktopWorkspaceArchiveFilter').width(28).height(28).padding(0).borderRadius(8)
+          .backgroundColor(this.chromeHoverFill('workspaceFilter')).hoverEffect(HoverEffect.None)
           .focusOnTouch(false).accessibilityText($r('app.string.desktop_dock_view_options')).enabled(this.ready)
+          .onHover((hovered: boolean): void => { this.chromeHover('workspaceFilter', hovered); })
           .bindMenu(this.SidebarViewMenu, desktopMenuOptions(Placement.BottomRight))
         this.WorkspaceSearchButton()
         Row() {
-          this.IconButton($r('sys.symbol.plus'), $r('app.string.desktop_experiment_add_workspace'),
+          this.IconButton($r('app.media.dsh_reference_menu_plus'), $r('app.string.desktop_experiment_add_workspace'),
             (): void => { this.addWorkspace(); })
         }.width(28).height(28).enabled(this.directoryAccessGranted)
           .visibility(this.directoryAccessGranted ? Visibility.Visible : Visibility.Hidden)
@@ -9454,7 +9508,7 @@ struct DesktopWorkspace {
         if (this.ready && this.visibleGroups.length === 0) {
           ListItem() {
             Column({ space: 8 }) {
-              SymbolGlyph($r('sys.symbol.folder')).fontSize(24).fontColor([$r('sys.color.font_tertiary')])
+              Image($r('app.media.dsh_file_folder')).width(24).height(24).supportSvg2(true)
               if (!this.query && this.archiveFilter === DesktopArchiveFilter.ONLY) {
                 Text(this.menuLabels().archivedSessionsEmpty).fontSize(14).fontColor($r('sys.color.font_secondary'))
                 Button(this.menuLabels().viewOtherSessions, { buttonStyle: ButtonStyleMode.TEXTUAL })
@@ -9479,7 +9533,7 @@ struct DesktopWorkspace {
         Text(this.error || this.hostError).width('100%').padding({ left: 8, right: 8, top: 12 })
           .fontSize(13).fontColor($r('sys.color.font_secondary'))
         if (this.error && this.hostUrl) {
-          this.SidebarShortcut($r('sys.symbol.arrow_clockwise'), $r('app.string.desktop_experiment_retry'),
+          this.SidebarShortcut($r('app.media.dsh_browser_refresh_outline'), $r('app.string.desktop_experiment_retry'),
             (): void => this.onHostChanged(), false)
         }
       }
@@ -9550,7 +9604,8 @@ struct DesktopWorkspace {
   @Builder
   private SidebarResizeHandle() {
     Stack() {
-      Divider().vertical(true).height('100%').color($r('app.color.workspace_border'))
+      // WebUI AppFrame.module.css:65 `.sidebar{border-right:.5px solid border-l3}`（16% 白）。
+      Divider().vertical(true).height('100%').color($r('app.color.desktop_chrome_divider'))
     }.key('desktopSidebarResize')
       .width(SIDEBAR_HANDLE_WIDTH).height('100%')
       .backgroundColor(this.sidebarGripHover ? $r('app.color.workspace_selection') : Color.Transparent)
@@ -9596,24 +9651,27 @@ struct DesktopWorkspace {
         .width('100%').height(this.sidebarCollapsed ? 36 : 40).padding({ left: this.sidebarCollapsed ? 0 : 8 })
         .justifyContent(this.sidebarCollapsed ? FlexAlign.Center : FlexAlign.Start)
         .alignItems(this.sidebarCollapsed ? VerticalAlign.Top : VerticalAlign.Center)
-        this.SidebarNewSession()
+        // WebUI `.newSessionRow{margin:0 4px 6px}` + 顶部 6px；Column 自带 2vp 间距，补 2/4vp 的 Blank。
         if (!this.sidebarCollapsed) { Blank().height(2) }
+        this.SidebarNewSession()
+        if (!this.sidebarCollapsed) { Blank().height(4) }
         Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
           this.SidebarIconLabel($r('app.media.dsh_plugin_pinwheel_outline'), $r('app.string.desktop_experiment_plugins'))
-        }.key('desktopSidebarPluginLauncher').width('100%').height(this.sidebarCollapsed ? 36 : 32)
+        }.key('desktopSidebarPluginLauncher').height(this.sidebarCollapsed ? 36 : 32)
           .borderRadius(12)
-          // WebUI SidebarRoot.module.css:749-767 `.panelRow`：border-inline 3px 透明 + padding 9；
+          // WebUI SidebarRoot.module.css:749-767 `.panelRow`：3vp paint inset + padding 9；
           // hover/选中都用 interactive-bg-hover 底色（:769-773）。
+          .width(this.sidebarCollapsed ? '100%' : 'calc(100% - 6vp)')
+          .margin({ left: this.sidebarCollapsed ? 0 : 3, right: this.sidebarCollapsed ? 0 : 3 })
           .padding({ left: this.sidebarCollapsed ? 0 : 9, right: this.sidebarCollapsed ? 0 : 9 })
-          .border({ width: { left: this.sidebarCollapsed ? 0 : 3, right: this.sidebarCollapsed ? 0 : 3 },
-            color: Color.Transparent })
           .align(this.sidebarCollapsed ? Alignment.Center : Alignment.Start)
           .backgroundColor(this.panel === 'plugins' ? $r('app.color.workspace_selection') : this.chromeHoverFill('navPlugins'))
+          .hoverEffect(HoverEffect.None)
           .accessibilityText($r('app.string.desktop_experiment_plugins')).accessibilitySelected(this.panel === 'plugins')
           .enabled(!this.switching).focusOnTouch(false).onClick((): void => { this.openPlugins(); })
           .onHover((hovered: boolean): void => { this.chromeHover('navPlugins', hovered); })
         if (this.scheduleLauncherPinned) { this.SidebarScheduleLauncher() }
-        this.SidebarShortcut($r('sys.symbol.gearshape'), $r('app.string.desktop_workspace_settings'),
+        this.SidebarShortcut($r('app.media.dsh_settings_trigger'), $r('app.string.desktop_workspace_settings'),
           (): void => { this.openSettings(); }, false)
         this.SidebarPanelMenu()
         if (!this.sidebarCollapsed) {
@@ -10586,6 +10644,7 @@ struct DesktopWorkspace {
           }
         },
         progressDecimals: this.timelinePreferences.decimals, segmentedProgress: this.timelinePreferences.segmentedProgress,
+        reportsEnabled: this.timelinePreferences.reportsEnabled,
         linkLost: this.chat?.sessionId === this.sessionId && this.chat?.timelineLinkLost === true,
         onRetry: (): void => { this.data?.conversation.retryTimeline(); },
         onTaskRoot: (owner: string, tree: string): void => {
@@ -10854,19 +10913,26 @@ struct DesktopWorkspace {
       }
       if (this.dockTabMayClose(index, tab)) {
         Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
-          Image($r('app.media.dsh_dock_close')).width(11).height(11).accessibilityLevel('no')
+          Image($r('app.media.dsh_dock_close_fill')).width(14).height(14).supportSvg2(true)
+            .opacity(this.hoveredChromeButton === 'dockClose-' + index + '-' + tab.id ||
+              this.rightDock.panes[index]?.active === tab.id ? 1 : 0)
+            .accessibilityLevel('no')
         }.key('desktopDockClose-' + index + '-' + tab.id).width(DOCK_TAB_CLOSE_WIDTH).height(24).padding(0)
-          // WebUI SidebarRight.module.css:174-178 `.iconButton:hover{background:interactive-bg-hover}`：关闭钮补 hover，圆角 6。
+          // WebUI dockkit `.tabClose`：14px close-fill、label-tertiary，常态透明，hover/active 才显。
           .borderRadius(6).backgroundColor(this.chromeHoverFill('dockClose-' + index + '-' + tab.id))
+          .hoverEffect(HoverEffect.None)
           .onHover((hovered: boolean): void => { this.chromeHover('dockClose-' + index + '-' + tab.id, hovered); })
           .accessibilityText($r('app.string.desktop_dock_close_tab_label',
             this.accessibilityLabel(this.dockTabTitle(tab)))).onClick((): void => this.closeDockTab(index, tab.id))
       }
       if (this.rightDock.panes[index]?.active === tab.id) {
-        Button('···', { buttonStyle: ButtonStyleMode.TEXTUAL }).width(DOCK_TAB_MORE_WIDTH).height(24).padding(0)
+        Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
+          Image($r('app.media.dsh_session_ellipsis')).width(16).height(16).supportSvg2(true)
+        }.width(DOCK_TAB_MORE_WIDTH).height(24).padding(0)
           .key('desktopDockTabMenu-' + index + '-' + tab.id).accessibilityText($r('app.string.desktop_dock_tab_actions',
             this.accessibilityLabel(this.dockTabTitle(tab))))
           .borderRadius(6).backgroundColor(this.chromeHoverFill('dockMore-' + index + '-' + tab.id))
+          .hoverEffect(HoverEffect.None)
           .onHover((hovered: boolean): void => { this.chromeHover('dockMore-' + index + '-' + tab.id, hovered); })
           .bindMenu(this.dockTabMenu(index, tab), desktopMenuOptions(Placement.BottomLeft))
       }
@@ -10971,10 +11037,12 @@ struct DesktopWorkspace {
           .onAreaChange((previous: Area, area: Area): void => { this.observeDockTabViewport(index, previous, area); })
           .enableScrollInteraction(!this.dockDragTitle).layoutWeight(1)
         if (!this.rightDock.panes[index]?.tabs.some((tab: DesktopDockTab): boolean => tab.kind === DesktopDockKind.GUIDE)) {
-          Button('＋', { buttonStyle: ButtonStyleMode.TEXTUAL }).key('desktopDockAdd-' + index)
-            // WebUI SidebarRight.module.css:174-178 / TaskManagerPage.module.css:668：28px 方靶图标钮有 hover 填充。
+          Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
+            Image($r('app.media.dsh_reference_menu_plus')).width(14).height(14).supportSvg2(true)
+          }.key('desktopDockAdd-' + index)
+            // WebUI dockkit `IconPlusOutlineRegular size={14}`：产品描边加号，28px 方靶 + hover 填充。
             .height(28).width(28).padding(0).borderRadius(8).accessibilityText($r('app.string.desktop_dock_guide_add_tab'))
-            .backgroundColor(this.chromeHoverFill('dockAdd-' + index))
+            .backgroundColor(this.chromeHoverFill('dockAdd-' + index)).hoverEffect(HoverEffect.None)
             .onHover((hovered: boolean): void => { this.chromeHover('dockAdd-' + index, hovered); })
             .onClick((): void => { this.setDock(this.dockWithGuide(this.rightDock, index)); })
         }
@@ -10985,7 +11053,7 @@ struct DesktopWorkspace {
           }.key((this.rightDock.panes.length === 2 ? 'desktopDockMerge-' : 'desktopDockSplit-') + index)
             .height(28).width(28).padding(0).borderRadius(8)
             // WebUI SidebarRight.module.css:174-178：图标钮 hover 用 interactive-bg-hover 填充。
-            .backgroundColor(this.chromeHoverFill('dockSplit-' + index))
+            .backgroundColor(this.chromeHoverFill('dockSplit-' + index)).hoverEffect(HoverEffect.None)
             .onHover((hovered: boolean): void => { this.chromeHover('dockSplit-' + index, hovered); })
             .accessibilityText(this.rightDock.panes.length === 2 ? $r('app.string.desktop_dock_guide_merge') :
               $r('app.string.desktop_dock_guide_split'))
@@ -11000,7 +11068,7 @@ struct DesktopWorkspace {
               .width(16).height(16).fillColor($r('sys.color.font_primary')).accessibilityLevel('no')
           }.key('desktopDockFullscreen').width(28).height(28).padding(0).borderRadius(8)
             // WebUI SidebarRight.module.css:174-178：图标钮 hover 用 interactive-bg-hover 填充。
-            .backgroundColor(this.chromeHoverFill('dockFullscreen'))
+            .backgroundColor(this.chromeHoverFill('dockFullscreen')).hoverEffect(HoverEffect.None)
             .onHover((hovered: boolean): void => { this.chromeHover('dockFullscreen', hovered); })
             .accessibilityText(this.dockFullscreenLabel(this.dockFullscreen())).enabled(!this.dockAutoFullscreen())
             .onClick((): void => this.toggleDockFullscreen())
@@ -11008,7 +11076,7 @@ struct DesktopWorkspace {
             Image($r('app.media.sidebar_toggle')).width(16).height(16).rotate({ angle: 180 })
               .fillColor($r('sys.color.font_primary')).accessibilityLevel('no')
           }.key('desktopDockCollapse').width(28).height(28).padding(0).borderRadius(8).accessibilityText($r('app.string.desktop_dock_collapse'))
-            .backgroundColor(this.chromeHoverFill('dockCollapse'))
+            .backgroundColor(this.chromeHoverFill('dockCollapse')).hoverEffect(HoverEffect.None)
             .onHover((hovered: boolean): void => { this.chromeHover('dockCollapse', hovered); })
             .onClick((): void => this.toggleRightDock())
         }
@@ -11124,7 +11192,6 @@ struct DesktopWorkspace {
       }.width('100%').height('100%')
       Stack() {
         Image($r('app.media.dsh_right_fullscreen')).width(11).height(11)
-          .fillColor($r('sys.color.font_tertiary')).accessibilityLevel('no')
       }.width(21).height(21).backgroundColor($r('app.color.workspace_panel'))
         .key('desktopDockFloatResize-' + panel.tab.id).accessibilityText($r('app.string.desktop_dock_float_resize'))
         .gesture(PanGesture({ direction: PanDirection.All, distance: 1 })

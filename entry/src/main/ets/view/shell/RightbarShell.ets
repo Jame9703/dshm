@@ -375,7 +375,7 @@ export struct RightbarShell {
           .layoutWeight(1)
         this.panelSwitcher()
         Button() {
-          SymbolGlyph($r('sys.symbol.xmark')).fontSize(HarmonyIconSize.INLINE)
+          Image($r('app.media.dsh_dock_close_fill')).width(HarmonyIconSize.INLINE).height(HarmonyIconSize.INLINE)
             .accessibilityLevel('no')
         }
         .buttonStyle(ButtonStyleMode.TEXTUAL)

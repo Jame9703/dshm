@@ -112,7 +112,7 @@ export struct WorkspacePane {
       } else if (this.drillLevel === 1) {
         Row({ space: Sp.S }) {
           Button() {
-            SymbolGlyph($r('sys.symbol.chevron_left')).fontSize(18)
+            Image($r('app.media.dsh_browser_chevron_left_outline')).width(18).height(18)
           }
           .buttonStyle(ButtonStyleMode.TEXTUAL)
           .accessibilityText($r('app.string.a11y_go_back'))
@@ -129,7 +129,7 @@ export struct WorkspacePane {
       } else {
         Row({ space: Sp.S }) {
           Button() {
-            SymbolGlyph($r('sys.symbol.chevron_left')).fontSize(18)
+            Image($r('app.media.dsh_browser_chevron_left_outline')).width(18).height(18)
           }
           .buttonStyle(ButtonStyleMode.TEXTUAL)
           .accessibilityText($r('app.string.a11y_go_back'))
@@ -183,8 +183,8 @@ export struct WorkspacePane {
           ListItem() {
             Column({ space: 2 }) {
               Row({ space: Sp.S }) {
-                SymbolGlyph($r('sys.symbol.folder')).fontSize(16)
-                  .fontColor([w.primary ? $r('sys.color.brand') : $r('sys.color.font_secondary')])
+                Image($r('app.media.dsh_file_folder')).width(16).height(16)
+
                 Text(w.name)
                   .fontSize(Fs.SECONDARY)
                   .fontWeight(w.primary ? FontWeight.Medium : FontWeight.Normal)

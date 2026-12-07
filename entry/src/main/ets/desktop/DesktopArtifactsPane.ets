@@ -8,6 +8,7 @@ import {
   DesktopTurnArtifacts
 } from './DesktopArtifacts';
 import { DesktopArtifactFileOpenButton } from './DesktopArtifactFileOpenButton';
+import { desktopFileTypeIcon } from './DesktopFileType';
 import { DesktopHostActions } from './DesktopHostActions';
 import { desktopMenuOptions } from './DesktopMenuOptions';
 import { DesktopFileContextAction, DesktopFileContextItem, desktopFileContextCopyPath,
@@ -332,7 +333,8 @@ export struct DesktopArtifactsPane {
       Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
         Row({ space: 10 }) {
           Stack({ alignContent: Alignment.Center }) {
-            SymbolGlyph($r('sys.symbol.doc_text')).fontSize(20).fontColor([$r('sys.color.font_secondary')])
+            Image(desktopFileTypeIcon(summary.files[0]?.path ?? '')).width(20).height(20).supportSvg2(true)
+              .accessibilityLevel('no')
           }.width(40).height(40).borderRadius(10)
             .border({ width: 0.5, color: $r('app.color.workspace_border') })
             .backgroundColor($r('app.color.desktop_card_tile_fill'))
@@ -344,7 +346,8 @@ export struct DesktopArtifactsPane {
           if (!summary.applied) {
             this.ChangeCounts(summary.added, summary.deleted, 10)
           }
-          SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(14).fontColor([$r('sys.color.font_tertiary')])
+          Image($r('app.media.dsh_browser_chevron_right_outline')).width(14).height(14).supportSvg2(true)
+            .accessibilityLevel('no')
         }.width('100%')
       }
       .width('100%').height(60).padding({ left: 10, right: 10, top: 8, bottom: 8 }).borderRadius(8)
@@ -414,12 +417,13 @@ export struct DesktopArtifactsPane {
     // border-radius:lg(16);background:card-fill}`、:15 `.fileIcon{40×40;r10;border:0.5px;
     // background:card-tile-fill}` → 卡定高 60、8·10 内边距、r16 + 0.5 描边、底色换 card_fill，图标加 40×40 底板。
     // 高度用 minHeight 60 而非定高：本仓无目录时说明允许 2 行（:443），定高 60 会裁掉第二行。
-    Row({ space: 10 }) {
-      Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
         Row({ space: 10 }) {
-          Stack({ alignContent: Alignment.Center }) {
-            SymbolGlyph($r('sys.symbol.doc_text')).fontSize(20).fontColor([$r('sys.color.font_secondary')])
-          }.width(40).height(40).borderRadius(10)
+          Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
+            Row({ space: 10 }) {
+              Stack({ alignContent: Alignment.Center }) {
+                Image(desktopFileTypeIcon(file.path)).width(20).height(20).supportSvg2(true)
+                  .accessibilityLevel('no')
+              }.width(40).height(40).borderRadius(10)
             .border({ width: 0.5, color: $r('app.color.workspace_border') })
             .backgroundColor($r('app.color.desktop_card_tile_fill'))
           Column({ space: 3 }) {
@@ -463,7 +467,10 @@ export struct DesktopArtifactsPane {
         host: this.host, sessionId: this.sessionId, sequence: file.sequence, index: file.index,
         changed: false, locale: this.locale, shown: this.mounted, scope: 'presented-' + file.id
       })
-      Button('⋯', { buttonStyle: ButtonStyleMode.TEXTUAL }).width(32).padding(0)
+      Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
+        Image($r('app.media.dsh_session_ellipsis')).width(16).height(16).supportSvg2(true)
+          .accessibilityLevel('no')
+      }.width(32).padding(0)
         .accessibilityText($r('app.string.a11y_more_actions'))
         .accessibilityDescription(this.deliveryMenuDescription(file))
         .bindMenu(this.fileOptions(file), desktopMenuOptions(Placement.BottomRight))

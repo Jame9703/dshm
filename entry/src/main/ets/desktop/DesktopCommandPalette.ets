@@ -90,8 +90,8 @@ export struct DesktopCommandPalette {
           .onClick((): void => { this.onPick(row.id); })
         if (row.drill === true) {
           Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
-            SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(14)
-              .fontColor([$r('sys.color.font_secondary')]).accessibilityLevel('no')
+            Image($r('app.media.dsh_browser_chevron_right_outline')).width(14).height(14).supportSvg2(true)
+              .accessibilityLevel('no')
           }.key('desktopReferenceDrill-' + index).width(28).height(28).padding(0).borderRadius(4).focusOnTouch(false)
             .accessibilityText($r('app.string.desktop_palette_open_folder', this.textValue(row.title))).onClick((): void => { this.onDrill(row.id); })
         }
@@ -131,7 +131,8 @@ export struct DesktopCommandPalette {
             Row({ space: 2 }) {
               ForEach(this.crumbs, (crumb: DesktopReferenceCrumb, index: number): void => {
                 if (index > 0) {
-                  SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(10).accessibilityLevel('no')
+                  Image($r('app.media.dsh_browser_chevron_right_outline')).width(10).height(10).supportSvg2(true)
+                    .accessibilityLevel('no')
                 }
                 Button(crumb.label, { buttonStyle: ButtonStyleMode.TEXTUAL }).fontSize(11).height(20)
                   .padding({ left: 5, right: 5, top: 2, bottom: 2 }).borderRadius(8)
@@ -205,8 +206,12 @@ export struct DesktopCommandPalette {
                   Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
                     Row({ space: 6 }) {
                       if (row.section !== 'skill') {
-                        SymbolGlyph(this.viewMode === 'commands' ? $r('sys.symbol.chevron_right') : $r('sys.symbol.circle'))
-                          .fontSize(11).fontColor([$r('sys.color.font_secondary')])
+                        if (this.viewMode === 'commands') {
+                          Image($r('app.media.dsh_browser_chevron_right_outline')).width(11).height(11).supportSvg2(true)
+                            .accessibilityLevel('no')
+                        } else {
+                          Circle().width(6).height(6).fill($r('sys.color.font_secondary')).accessibilityLevel('no')
+                        }
                       }
                       Text(row.title).fontSize(13).lineHeight(20).fontColor($r('sys.color.font_primary')).maxLines(1)
                         .textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ maxWidth: '40%' })
