@@ -1,7 +1,7 @@
 import { window } from '@kit.ArkUI';
 import { KeyCode } from '@kit.InputKit';
 import { resourceManager } from '@kit.LocalizationKit';
-import { desktopMenuOptions } from './DesktopMenuOptions';
+import { DESKTOP_PANEL_RADIUS, desktopMenuOptions } from './DesktopMenuOptions';
 import { desktopCompactContextTokens, desktopContextOccupancy, desktopContextSegments } from './DesktopContextMeterModel';
 import type { DesktopContextBreakdown, DesktopContextOccupancy, DesktopContextPressure,
   DesktopContextSegment } from './DesktopContextMeterModel';
@@ -237,7 +237,7 @@ export struct DesktopContextMeter {
             onStateChange: (event): void => { if (!event.isVisible) { this.readingTip = false; } } })
       }.flexShrink(0)
         .bindPopup(this.detailsOpen, { builder: this.DetailPanel(), placement: Placement.TopLeft, targetSpace: 8,
-          enableArrow: false, focusable: true, mask: false, autoCancel: true,
+          enableArrow: false, focusable: true, mask: false, autoCancel: true, radius: DESKTOP_PANEL_RADIUS,
           systemMaterial: desktopMenuOptions(Placement.TopLeft).systemMaterial, popupColor: this.popupFallback(Placement.TopLeft),
           onStateChange: (event): void => { if (!event.isVisible) { this.detailsOpen = false; } } })
     }

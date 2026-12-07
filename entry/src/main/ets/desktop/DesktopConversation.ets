@@ -74,6 +74,9 @@ import type { DesktopDraftAttachment, DesktopMediaAttachment } from './DesktopAt
 import { commandInvocation, desktopCommandCatalog, DesktopCommand, DesktopCommandRecord, observeDesktopCommand,
   resolveDesktopCommand } from './DesktopCommands';
 
+/** 同一会话/同一投影请求并发打开时共用一次 Host 往返（主窗与停靠窗会各订阅一次）。 */
+const projectionInflight: Map<string, Promise<RpcResult>> = new Map();
+
 const STATE_ENDPOINT: string = 'session/state';
 const PROJECTIONS_ENDPOINT: string = 'session/projections';
 const PAGE_MESSAGES: number = 50;
@@ -1653,7 +1656,23 @@ export class DesktopConversation {
     const followVersion = this.followVersion;
     const request: Record<string, Object> = { 'sessionId': this.sessionId };
     const args = argsFor(PROJECTIONS_ENDPOINT, request);
-    const result = args === undefined ? undefined : await this.connection.call(PROJECTIONS_ENDPOINT, args);
+    let sharedProjection = false;
+    let pendingProjection: Promise<RpcResult> | undefined = undefined;
+    if (args !== undefined) {
+      const key: string = PROJECTIONS_ENDPOINT + ':' + stringifyJson(args);
+      pendingProjection = projectionInflight.get(key);
+      if (pendingProjection === undefined) {
+        pendingProjection = this.connection.call(PROJECTIONS_ENDPOINT, args);
+        projectionInflight.set(key, pendingProjection);
+        const tracked: Promise<RpcResult> = pendingProjection;
+        tracked.finally((): void => {
+          if (projectionInflight.get(key) === tracked) { projectionInflight.delete(key); }
+        });
+      } else {
+        sharedProjection = true;
+      }
+    }
+    const result = pendingProjection === undefined ? undefined : await pendingProjection;
     if (result?.ok && this.current(generation) && followVersion === this.followVersion) {
       const projectionCursor = getNumber(result.value, 'asOfSeq');
       if (projectionCursor !== undefined && projectionCursor < this.fullProjectionCursor) { return; }

@@ -5,6 +5,9 @@ import { immersiveMaterialOf } from 'platform';
 /** WebUI 菜单外框圆角：`--dsw-radius-md` = 12（MenuView.module.css 的 .menu）。 */
 export const DESKTOP_MENU_RADIUS: number = 12;
 
+/** 使用量/上下文等统计弹层的圆角：WebUI stat-dialog 的 --dsw-radius-lg = 16。 */
+export const DESKTOP_PANEL_RADIUS: number = 16;
+
 export function desktopPluginEntryItems(browse: (() => void) | undefined, create: () => void): MenuElement[] {
   const items: MenuElement[] = [];
   if (browse !== undefined) {

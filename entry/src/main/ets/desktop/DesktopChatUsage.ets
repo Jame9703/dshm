@@ -4,7 +4,7 @@ import {
   DesktopChatSessionUsage, DesktopChatTurnUsage, DesktopChatUsageRoute, DesktopChatUsageSnapshot, emptyDesktopChatUsage
 } from './DesktopChatUsageModel';
 import { desktopChatCachePercent, desktopChatCompactTokens, desktopChatExactTokens, desktopChatTokensPerSecond } from './DesktopChatUsageFormat';
-import { desktopMenuOptions } from './DesktopMenuOptions';
+import { DESKTOP_PANEL_RADIUS, desktopMenuOptions } from './DesktopMenuOptions';
 
 const READING_FONT_SIZE: number = 12;
 const READING_TIP_DELAY_MS: number = 200;
@@ -386,7 +386,7 @@ struct DesktopChatUsagePill {
           } })
     }.key(this.triggerKey).flexShrink(1).constraintSize({ maxWidth: this.triggerMaxWidth })
       .bindPopup(this.popupVisible, { builder: this.Panel(), placement: Placement.TopLeft, targetSpace: 8,
-        enableArrow: false, focusable: true, mask: false, autoCancel: true,
+        enableArrow: false, focusable: true, mask: false, autoCancel: true, radius: DESKTOP_PANEL_RADIUS,
         systemMaterial: desktopMenuOptions(Placement.TopLeft).systemMaterial,
         onStateChange: (event): void => { if (!event.isVisible) { this.closePopup(); } } })
   }

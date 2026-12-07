@@ -20,7 +20,8 @@
 
 菜单统一走 `desktopMenuOptions`：THICK 系统沉浸材质 + WebUI 的 `--dsw-radius-md`（12px）外框。
 命令面板和模型选择弹层用 `CustomPopupOptions.radius = 12`；右键、选区、附件、文件与终端菜单补齐 `borderRadius: 12`。
-真机核过输入卡加号命令菜单和会话「更多」菜单的材质与圆角。
+使用量/上下文统计弹层按 WebUI stat-dialog 用 `--dsw-radius-lg`（16px）。
+真机核过输入卡加号命令菜单、会话「更多」菜单、会话标题长按菜单（12）与上下文 1% 弹层（16）的材质和圆角。
 
 ## 长会话性能（2026-12-08 本轮）
 
@@ -28,6 +29,11 @@
 但宿主会话索引不接受这条无索引记录，工作区列表连接断连。改用夹具自带的 `session.v4.jsonl.zstd`（1 MB）后，
 会话被索引并可在原生工作台打开（末尾为「V25 MatePad cold-read tail reply」），事件量仍为 818。
 结论：长会话测试数据要落压缩代；裸 JSONL 会拖坏列表。该会话留在设备上供后续性能对照。
+
+分段计时（真机 hilog，三次冷启动）：客户端 `desktopTranscriptRows` 为 0–1ms（只有 6 个可见行），
+打开会话时出现两次相同的投影 RPC（冷 147ms + 32ms，约 180ms 的宿主往返）。`DesktopConversation.loadSelection`
+增加按 endpoint+args 的并发单飞后，两次调用合并到同一 Promise，真机日志显示 `shared=1`、两者同一时刻完成，
+一次 RPC 冷约 155ms（等待方 54–63ms），宿主投影工作量减半。Native C++ 在这条路径上没有收益：重活在宿主投影，客户端投影不到 1ms。
 
 ## 切换与草稿（当前行为）
 
