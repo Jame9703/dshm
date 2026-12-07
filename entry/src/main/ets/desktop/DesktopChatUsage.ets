@@ -465,19 +465,19 @@ export struct DesktopChatUsageDock {
     Row({ space: DOCK_PILL_GAP }) {
       if (this.showsActivity()) {
         DesktopChatUsagePill({ glyph: $r('app.media.dsh_chat_usage_gauge'), ownerKey: this.sessionId, enableReadingTip: true,
-          simpleReading: this.isPlainActivity(), triggerKey: 'desktopChatActivity', popupKey: 'desktopChatActivityPopup',
+          simpleReading: false, triggerKey: 'desktopChatActivity', popupKey: 'desktopChatActivityPopup',
           title: $r('app.string.desktop_chat_usage_activity_title'), titleValue: this.counts(),
           label: this.activityLabel(), secondLabel: this.detailSpeed(),
-          detailRows: this.compact ? [] : activityRows(this.stats.activity), availableWidth: this.availableWidth,
+          detailRows: activityRows(this.stats.activity), availableWidth: this.availableWidth,
           triggerMaxWidth: this.pillMaxWidth() })
       }
       if (this.showsUsage()) {
-        DesktopChatUsagePill({ ownerKey: this.sessionId, simpleReading: this.compact, enableReadingTip: true,
+        DesktopChatUsagePill({ ownerKey: this.sessionId, simpleReading: false, enableReadingTip: true,
           triggerKey: 'desktopChatUsage', popupKey: 'desktopChatUsagePopup',
           title: $r('app.string.desktop_chat_usage_session_title'), titleValue: exactTokens(this.tokenTotal()),
           label: this.compact ? this.cacheLabel() : compactTokens(this.tokenTotal()),
           secondLabel: this.compact ? '' : this.cacheLabel(),
-          detailRows: this.compact ? [] : this.usageRows(), availableWidth: this.availableWidth,
+          detailRows: this.usageRows(), availableWidth: this.availableWidth,
           triggerMaxWidth: this.pillMaxWidth() })
       }
     }.key('desktopChatUsageDock').flexShrink(1)
