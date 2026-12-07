@@ -160,6 +160,11 @@ export struct DesktopFilesPane {
 
   @State private navigatorView: DesktopFileNavigatorView = emptyDesktopFileNavigatorView();
   @State private searchSettingsOpen: boolean = false;
+  /**
+   * 搜索栏显隐。WebUI 的 `FileNavigator.tsx:191` 是 `!page || state?.searchBarOpen === true`：
+   * 文件页（FILES 页签）默认收起、由头部搜索按钮展开；预览页签里并排的导航器（!page）常显。
+   */
+  @State private searchBarOpen: boolean = false;
   // 搜索字段聚焦态（WebUI FilesBody.module.css:333-334 `.searchField:focus-within` 换 brand 描边）。
   @State private searchFieldFocused: boolean = false;
   @State private draftSearchRules: DesktopFileSearchRule[] = [];
@@ -362,6 +367,27 @@ export struct DesktopFilesPane {
     this.draftSearchRules = this.navigatorView.preferences.rules;
     this.draftChanged = false;
     this.searchSettingsOpen = true;
+  }
+
+  /**
+   * 文件页头部的搜索开关（WebUI FilesBody.tsx:98-114）。
+   *
+   * 收起时把查询一并清掉：WebUI 只关栏不清 query，列表会停在「过滤后但没有任何筛选入口」
+   * 的状态；原生这里选择关栏即恢复完整列表（差异已记入 docs/HANDOFF.md）。
+   */
+  private toggleSearchBar(): void {
+    const open: boolean = !this.searchBarOpen;
+    this.searchBarOpen = open;
+    if (!open) {
+      if (this.navigatorView.query.length > 0) { this.queueSearch(''); }
+      this.getUIContext().getFocusController().requestFocus(this.fileFocusId('desktopFileSearchToggle'));
+      return;
+    }
+    // 输入框要等这一帧渲染完才存在，下一拍再抢焦点。
+    setTimeout((): void => {
+      if (!this.active || !this.shown || !this.searchBarOpen) { return; }
+      this.getUIContext().getFocusController().requestFocus(this.fileFocusId('desktopFileSearchInput'));
+    }, 16);
   }
 
   private closeSearchSettings(refocus: boolean): void {
@@ -1783,7 +1809,10 @@ export struct DesktopFilesPane {
     Column() {
       // WebUI FilesBody.module.css:319-324 `.searchBar{height:var(--files-search-bar-height);padding:8px 8px 4px}`
       // → 栏块固定 42（= 8 + 30 字段 + 4），与 FIELD 的 30 净高相加正好 42。
-      Column() { this.SearchBar() }.width('100%').height(42).padding({ top: 8, right: 8, bottom: 4, left: 8 })
+      // 显隐同 WebUI：文件页收起时整块不占位（否则列表顶部会空出一条），预览页签的导航器常显。
+      if (this.previewOnly || this.searchBarOpen) {
+        Column() { this.SearchBar() }.width('100%').height(42).padding({ top: 8, right: 8, bottom: 4, left: 8 })
+      }
       if (this.navigatorView.searching || (!this.navigatorView.query.trim() && this.navigatorView.rootLoading && this.navigatorView.rows.length === 0)) {
         LoadingProgress().width(22).height(22).margin(6)
       }
@@ -1923,6 +1952,17 @@ export struct DesktopFilesPane {
               .onClick((): void => { this.togglePreviewNavigator(); })
           }
         } else {
+          // WebUI FilesBody.tsx:98-114 的搜索开关：`aria-expanded={searchBarOpen}`，点一下展开/收起。
+          if (!this.previewOnly) {
+            Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
+              Image($r('app.media.dsh_workspace_search_outline')).width(15).height(15).supportSvg2(true).accessibilityLevel('no')
+            }.key('desktopFileSearchToggle').id(this.fileFocusId('desktopFileSearchToggle'))
+              .width(28).height(28).padding(0).borderRadius(8)
+              .accessibilityText($r('app.string.desktop_file_results_placeholder'))
+              .accessibilitySelected(this.searchBarOpen)
+              .bindTips($r('app.string.desktop_file_results_placeholder'), FILE_PREVIEW_TOOL_TIPS)
+              .onClick((): void => { this.toggleSearchBar(); })
+          }
           Button($r('app.string.desktop_common_refresh'), { buttonStyle: ButtonStyleMode.TEXTUAL }).onClick((): void => { this.refresh(); })
         }
         if (this.selected !== undefined && this.fileOpen !== undefined) {
