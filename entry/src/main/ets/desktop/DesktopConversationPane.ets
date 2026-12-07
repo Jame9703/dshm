@@ -446,7 +446,6 @@ export struct DesktopConversationPane {
   @State private composerToolbarWidth: number = 0;
   @State private composerPermissionWidth: number = 0;
   @State private composerPlanWidth: number = 0;
-  @State private composerUsageWidth: number = 0;
   private composerVoiceTimer: number = -1;
   private composerSession: string = '';
   @State private startupToolbarHeight: number = 0;
@@ -4197,9 +4196,11 @@ export struct DesktopConversationPane {
       snapshot.loading || snapshot.subagent !== undefined) {
       return FlexWrap.Wrap;
     }
+    // 用量胶囊已经挪到卡片下方的 .dock 行（见 Composer 之后的 Row），不再占工具行宽度，
+    // 所以这里不能再等 composerUsageWidth：空会话首屏根本不渲染那行，宽度永远是 0，
+    // 工具行会被判成「放不下模型」而折成两行——加号/权限跑到第一行居中，看着就是错的。
     if ((this.composerHasPermission() && this.composerPermissionWidth === 0) ||
-      (this.composerPlanActive() && this.composerPlanWidth === 0) ||
-      (snapshot.chatUsage !== undefined && this.composerUsageWidth === 0)) {
+      (this.composerPlanActive() && this.composerPlanWidth === 0)) {
       return FlexWrap.Wrap;
     }
     // A measured single row can use native linear traversal across both control groups.
@@ -5067,18 +5068,14 @@ export struct DesktopConversationPane {
         if (this.subagentCanSend()) {
           this.Composer()
           // WebUI 的 .dock 行位于卡片下方（InputBar.module.css:13-29）：padding-top 4、
-          // min-height 22、用量胶囊与上下文计量条 gap 12。用量胶囊仍用原来的 Row 测量宽度，
-          // 所以 composerUsageWidth 报告的值不变。
+          // min-height 22、用量胶囊与上下文计量条 gap 12。
           if (this.composerControlsVisible()) {
             Row({ space: 12 }) {
               if (this.snapshot?.chatUsage !== undefined) {
                 Row() {
                   DesktopChatUsageDock({ stats: this.snapshot.chatUsage, compact: this.snapshot.compactUsage,
                     sessionId: this.snapshot.sessionId, availableWidth: this.transcriptWidth })
-                }.flexShrink(0).onSizeChange((_old: SizeOptions, size: SizeOptions): void => {
-                  const width = Math.ceil(Number(size.width));
-                  if (width >= 0 && width !== this.composerUsageWidth) { this.composerUsageWidth = width; }
-                })
+                }.flexShrink(0)
               }
               if (!this.composerVoiceExpanded && this.snapshot?.contextPressure !== undefined) {
                 Row() {
