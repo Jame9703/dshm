@@ -1,6 +1,6 @@
 import { Speaker, TrajectoryItem } from 'appstate';
 import { KeyCode } from '@kit.InputKit';
-import { curves, LengthMetrics } from '@kit.ArkUI';
+import { CommonModifier, curves, LengthMetrics } from '@kit.ArkUI';
 import { unifiedDataChannel } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
@@ -345,6 +345,7 @@ export struct DesktopConversationPane {
   @State private conversationFooterTop: number = -1;
   @State private composerDockTop: number = -1;
   private readonly composerSystemMaterial = composerMaterial();
+  private readonly composerBarModifier: CommonModifier = new CommonModifier();
   private readonly composerAddMaterial = composerButtonMaterial($r('app.color.composer_selector_fill'));
   private readonly composerSendMaterial = composerButtonMaterial($r('sys.color.brand'));
   @State private outlineItems: DesktopTurnOutlineItem[] = [];
@@ -551,6 +552,7 @@ export struct DesktopConversationPane {
   }
 
   aboutToAppear(): void {
+    this.composerBarModifier.clip(false);
     if (!this.embedded) {
       const context = this.getUIContext().getHostContext();
       if (context !== undefined) {
@@ -4234,6 +4236,10 @@ export struct DesktopConversationPane {
     return !(this.canContinue() || (this.hasDraft() && this.snapshot?.loading === false));
   }
 
+  private primaryShowsDisabledStyle(): boolean {
+    return !this.promptSending() && this.primaryDisabled();
+  }
+
   @Builder
   private ComposerControls(inTabBar: boolean) {
     Flex({ wrap: this.composerControlWrap(), alignItems: ItemAlign.Center,
@@ -4506,12 +4512,14 @@ export struct DesktopConversationPane {
                   } else {
                     Image(this.primaryStops() ? $r('app.media.dsh_composer_stop') : $r('app.media.dsh_composer_send'))
                       .width(16).height(16).draggable(false).accessibilityLevel('no')
+                      .fillColor(this.primaryShowsDisabledStyle() ? $r('sys.color.icon_tertiary') :
+                        $r('sys.color.font_on_primary'))
                   }
                 }
                 .key('desktopComposerSubmit').width(32).height(32)
-                .backgroundColor(inTabBar && this.composerSendMaterial !== undefined ?
-                  Color.Transparent : $r('sys.color.brand'))
-                .systemMaterial(inTabBar ? this.composerSendMaterial : undefined)
+                .backgroundColor(this.primaryShowsDisabledStyle() ? $r('app.color.composer_selector_fill') :
+                  (inTabBar && this.composerSendMaterial !== undefined ? Color.Transparent : $r('sys.color.brand')))
+                .systemMaterial(inTabBar && !this.primaryShowsDisabledStyle() ? this.composerSendMaterial : undefined)
                 .focusOnTouch(false)
                 .accessibilityText(this.primaryStops() ? $r('app.string.desktop_chat_stop') :
                   this.promptSending() ? $r('app.string.desktop_composer_sending') :
@@ -4520,9 +4528,6 @@ export struct DesktopConversationPane {
                     $r('app.string.desktop_chat_steer') : $r('app.string.desktop_chat_queue')) :
                     $r('app.string.desktop_chat_send')))
                 .enabled(!this.primaryDisabled())
-                // WebUI 的发送键禁用时 `.primary:disabled { opacity: 0.4 }`，发送中等回执时保持 1
-                // （InputBar.module.css:421-431）。原生此前只有 enabled，禁用态只是点不动、外观不变。
-                .opacity(this.promptSending() ? 1 : (this.primaryDisabled() ? 0.4 : 1))
                 .onClick((): void => {
                   if (this.primaryStops()) {
                     this.stopFromComposer();
@@ -4561,6 +4566,7 @@ export struct DesktopConversationPane {
     .border({ width: 1, radius: 28,
       color: this.attachmentOver ? $r('sys.color.brand') : $r('app.color.workspace_border') })
     .backgroundColor(inTabBar ? Color.Transparent : $r('app.color.workspace_panel'))
+    .shadow({ radius: 14, offsetY: 4, color: $r('app.color.desktop_composer_shadow'), fill: false })
     .systemMaterial(inTabBar ? this.composerSystemMaterial : undefined)
     .clip(inTabBar)
     .allowDrop(DESKTOP_ATTACHMENT_DROP_TYPES)
@@ -4851,7 +4857,7 @@ export struct DesktopConversationPane {
   @Builder
   private ComposerTabs() {
     // 正文仍由外层 Stack 叠放。底栏这里只承载使用系统材质的停靠卡和输入卡。
-    Tabs({ barPosition: BarPosition.End }) {
+    Tabs({ barPosition: BarPosition.End, barModifier: this.composerBarModifier }) {
       TabContent() {
         Column().height(0)
       }.tabBar(this.ComposerTabBar)
@@ -4860,6 +4866,7 @@ export struct DesktopConversationPane {
     .height('auto').barHeight('auto', true)
     .scrollable(false).divider(null)
     .barBackgroundColor(Color.Transparent)
+    .clip(false)
   }
 
   @Builder

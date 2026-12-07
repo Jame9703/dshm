@@ -33,6 +33,10 @@
       "value": "#353638"
     },
     {
+      "name": "desktop_composer_shadow",
+      "value": "#64000000"
+    },
+    {
       "name": "user_bubble_fill",
       "value": "#2C2C2E"
     },
