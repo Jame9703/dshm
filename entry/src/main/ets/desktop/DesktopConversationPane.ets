@@ -447,6 +447,8 @@ export struct DesktopConversationPane {
   @State private composerToolbarWidth: number = 0;
   @State private composerPermissionWidth: number = 0;
   @State private composerPlanWidth: number = 0;
+  /** 底部 TabBar 的实测高度：输入卡与停靠条都在这条栏里，正文按它做下沿避让。 */
+  @State private composerBarHeight: number = 0;
   private composerVoiceTimer: number = -1;
   private composerSession: string = '';
   @State private startupToolbarHeight: number = 0;
@@ -3480,7 +3482,7 @@ export struct DesktopConversationPane {
             .constraintSize({ maxWidth: 180 })
         }.width('100%').justifyContent(FlexAlign.Center)
       }
-      this.Composer()
+      this.Composer(false)
     }
     .key('desktopNewSessionComposerStack')
     .width('100%').alignItems(HorizontalAlign.Center)
@@ -4330,7 +4332,7 @@ export struct DesktopConversationPane {
   }
 
   @Builder
-  private Composer() {
+  private Composer(inBottomBar: boolean) {
     // WebUI 的输入卡（InputBar.module.css 的 .card）用 gap: 12px 分隔文本区与按钮行，
     // 卡片圆角取 --dsw-radius-panel（base.css 里是 28px）。原生此前是 6 与 20。
     Column({ space: 12 }) {
@@ -4547,20 +4549,20 @@ export struct DesktopConversationPane {
     .border({ width: 1, radius: 28,
       color: this.attachmentOver ? $r('sys.color.brand') : $r('app.color.workspace_border') })
     /*
-     * 沉浸光感（2026-12-07 用户要求：会话区下方的对话框改沉浸光感样式）。
-     * 输入卡本体挂系统材质，档位与浮层药丸 / 停靠条一致（REGULAR + 交互触点）。
+     * 沉浸光感（2026-12-07）：只有底部 TabBar 作用域内的输入卡才真正吃到系统材质。
+     * `inBottomBar` 由 Tabs 的自定义 tabBar 传入；hero 输入卡仍在内容区，那里系统会判
+     * `Material inactive: out of scope`，所以退回 workspace_panel 实色底，不假装有材质。
      *
      * 三条纪律：
-     *   ① API<26 或材质构造失败时 composerMaterial() 返回 undefined ⇒ 退回原
-     *      workspace_panel 实色底，卡片照常可读可点（docs/196 闪退教训的兜底）。
+     *   ① API<26 或材质构造失败时 composerMaterial() 返回 undefined ⇒ 退回实色底，
+     *      卡片照常可读可点（docs/196 闪退教训的兜底）。
      *   ② 底色只走 materialColor（半透明 tint），不叠加 backgroundColor —— SDK
      *      明确不建议材质与 backgroundColor 同点设置，且不透明底会挡住材质过滤。
-     *   ③ 描边保留 1px 发丝线：浅色页面上纯材质与页面同色，卡片边界会整块消失
-     *      （2026-12-07 真机实测），靠 workspace_border 维持可辨识轮廓。
+     *   ③ 描边保留 1px 发丝线：浅色页面上纯材质与页面同色，卡片边界会整块消失。
      */
-    .backgroundColor(composerMaterial($r('app.color.desktop_composer_material_tint')) === undefined ?
-      $r('app.color.workspace_panel') : undefined)
-    .systemMaterial(composerMaterial($r('app.color.desktop_composer_material_tint')))
+    .backgroundColor(inBottomBar && composerMaterial($r('app.color.desktop_composer_material_tint')) !== undefined ?
+      undefined : $r('app.color.workspace_panel'))
+    .systemMaterial(inBottomBar ? composerMaterial($r('app.color.desktop_composer_material_tint')) : undefined)
     /* 材质自带阴影在浅色底上几乎不可见；补一层很轻的悬浮阴影让卡片离纸面。 */
     .shadow({ radius: 18, color: '#14000000', offsetY: 6 })
     .allowDrop(DESKTOP_ATTACHMENT_DROP_TYPES)
@@ -4628,6 +4630,384 @@ export struct DesktopConversationPane {
       const taskId = this.scheduleTaskIds.length > 0 ? this.scheduleTaskIds[0] : '';
       if (taskId.length > 0) { this.onScheduleTask(taskId); }
     })
+  }
+
+  @Builder
+  private ConversationScroller() {
+    Column() {
+      if (this.snapshot?.loading) {
+        // WebUI 的打开中状态是历史列首的一行 13/18 label-tertiary 文案（ChatView.tsx:252、
+        // ChatView.module.css:212-216 的 .hint，列顶 16 是 .scroll 的 padding，:32）；
+        // 原生此前是一个贴左缘的 22 转圈，形态与位置都与参考不同。
+        Row() {
+          Text($r('app.string.desktop_chat_open_loading')).fontSize(13).lineHeight(18)
+            .fontColor($r('sys.color.font_tertiary'))
+        }.width('100%').justifyContent(FlexAlign.Center).padding({ top: TRANSCRIPT_VERTICAL_INSET })
+      }
+      // 顺序要紧：空会话的 hero 栈必须排在 transcript 列表【之后】，才能压在列表上层拿到点击。
+      // 早前 hero 在前、列表在后，列表是 height 100% 的滚动容器，即使没有一行也会吃掉整块内容区的
+      // 触摸测试（点模型选择器 / 输入框 / 发送全无反应，侧栏不受影响）。
+      Stack({ alignContent: this.showsNewSessionHero() ? Alignment.Center : Alignment.Start }) {
+        // WebUI 的流式行间距完全由 --dsh-chat-flow-gap 决定（ChatView.module.css:82-86）：默认 4px，
+        // 助手响应节点前后是 12px（同文件 :89-98 的 .flowItem[data-chat-group-part="response"]）。
+        // 原生此前统一 12 并在过程行上额外补 4，导致过程行之间 20、其余 16，比 WebUI 松 8~16vp；
+        // 这里取默认 4，响应行再单向下补 8（4 + 8 = 12）还原 WebUI 的节距。
+        List({ space: 4, scroller: this.scroller }) {
+          if (this.historyRowOffset() > 0) {
+            ListItem() {
+              DesktopChatHistoryEdge({
+                status: desktopChatHistoryState(this.snapshot?.trajectoryHasEarlier === true,
+                  this.snapshot?.wasPartialHistory === true, this.snapshot?.historyPaging === true,
+                  this.historyProcessing, (this.snapshot?.historyError ?? '').length > 0),
+                onLoad: (): void => { this.loadOlderMessages(); }
+              })
+            }
+          }
+          LazyForEach(this.transcriptList, (cell: DesktopTranscriptListItem): void => {
+            ListItem() {
+              Row() {
+                if (cell.row.process !== undefined) {
+                  DesktopTranscriptDisclosureRow({ disclosure: this.transcriptDisclosure(cell.row.process.turn),
+                    contentMaxWidth: this.transcriptContentWidth(), fontSize: this.typography.textSize,
+                    onToggle: (): void => {
+                      this.toggleTranscriptDisclosure(cell.row.process?.turn ?? -1);
+                    } })
+                } else if (cell.row.item !== undefined) {
+                  this.TranscriptContent(cell.row.item, cell.row)
+                }
+              }.width('100%').constraintSize({ maxWidth: this.transcriptContentWidth() })
+                .key((this.embedded ? 'desktopEmbeddedConversationBody-' : 'desktopConversationWidthBody-') + cell.key)
+                .justifyContent(FlexAlign.Center)
+            }
+            // WebUI 只有响应节点带 12px 节距：列表 space 4 之上给响应行上下各补 8 即可对齐；
+            // 进程头行自身 16（：140-143），tail 行不吃下距（ChatView.module.css:82-98）。
+            .margin({
+              top: this.transcriptRowTopMargin(cell),
+              bottom: this.transcriptRowBottomMargin(cell)
+            })
+          }, (cell: DesktopTranscriptListItem): string => cell.key)
+          this.SubmissionRows('transcript')
+          if (this.liveBlocks.length > 0 || this.partial.length > 0 || this.hostStartupSendNotice !== '') {
+            ListItem() {
+              // WebUI 的 assistant 块间距 16px（AssistantMarkdown.module.css:21），流式态同样取 16。
+              Column({ space: 16 }) {
+                if (this.liveBlocks.length > 0) {
+                  ForEach(this.liveBlocks, (block: DesktopLiveAssistantBlock): void => {
+                    if (block.kind === 'reasoning') {
+                      this.LiveReasoning(block.index)
+                    } else {
+                      MarkdownRenderer({ text: this.liveBlockText(block.index), streaming: this.liveBlockRunning(block.index),
+                        typography: this.typography, assetHost: this.host, assetSessionId: this.sessionId,
+                        assetDirectory: this.sessionDirectory, onLink: this.onLink })
+                    }
+                  }, (block: DesktopLiveAssistantBlock): string => `${this.liveAttemptId}:${block.index}:${block.kind}`)
+                } else if (this.partial.length > 0) {
+                  MarkdownRenderer({ text: this.partial, streaming: true, typography: this.typography,
+                    assetSessionId: this.sessionId, onLink: this.onLink })
+                } else {
+                  this.HostStartupSendRow()
+                }
+              }
+              .key('desktopConversationLiveMarkdown').width('100%')
+              .constraintSize({ maxWidth: this.transcriptContentWidth() }).alignItems(HorizontalAlign.Start)
+              .onAreaChange((previous: Area, current: Area): void => {
+                if (previous.height !== current.height) { this.scheduleTailFollow(); }
+              })
+            }
+          }
+          if (this.snapshot?.preparingTool) {
+            ListItem() {
+              Row({ space: 7 }) {
+                if (this.snapshot?.preparingTool === 'skill') {
+                  DesktopSkillToolRow({ view: desktopPreparingSkillTool(), callId: 'preparing',
+                    bodySize: this.typography.textSize, bodyFamily: this.typography.textFamily })
+                } else if (desktopCordisAction(this.snapshot?.preparingTool ?? '')) {
+                  Image(desktopCordisCardIcon(desktopCordisAction(this.snapshot?.preparingTool ?? '')))
+                    .width(14).height(14).supportSvg2(true).accessibilityLevel('no')
+                  Text(desktopCordisCardTitle(desktopCordisAction(this.snapshot?.preparingTool ?? ''))).fontSize(14)
+                    .fontColor($r('sys.color.brand'))
+                  LoadingProgress().key('desktopCordisPreparing-' + this.snapshot?.preparingTool).width(14).height(14)
+                    .accessibilityText($r('app.string.desktop_cordis_card_preparing'))
+                } else {
+                  LoadingProgress().width(16).height(16)
+                  Text(desktopConversationTemplate(this.conversationCopy.preparing,
+                    this.snapshot?.preparingTool ?? '')).fontSize(13)
+                }
+              }.width('100%').constraintSize({ maxWidth: this.transcriptContentWidth() }).padding({ left: 7 })
+            }
+          }
+          if (this.snapshot?.running || this.snapshot?.runningHolding) {
+            ListItem() {
+              Row() {
+                DesktopChatRunningStatus({ startTime: this.snapshot?.runningStartedAt,
+                  paused: this.snapshot?.runningPaused === true, holding: this.snapshot?.runningHolding === true,
+                  showDivider: this.runningDivider(), bodySize: this.typography.textSize,
+                  textFamily: this.typography.textFamily })
+              }.width('100%').constraintSize({ maxWidth: this.transcriptContentWidth() }).justifyContent(FlexAlign.Center)
+            }
+            // 运行状态行上距 12：flow space 4 + 8（ChatView.module.css:218-223；内部再留 4 达内容顶距 16）。
+            .margin({ top: 8 })
+          }
+          this.SubmissionRows('steering')
+        }
+        .id(this.reasoningStickyScroll.viewportId).height('100%').width('100%').padding({ left: TRANSCRIPT_SIDE_INSET,
+          right: TRANSCRIPT_SIDE_INSET + this.sessionPanelInset(), top: TRANSCRIPT_VERTICAL_INSET, bottom: TRANSCRIPT_VERTICAL_INSET })
+        .alignListItem(ListItemAlign.Center)
+        .contentEndOffset(this.outlineEndOffset +
+          (this.showsNewSessionHero() ? 0 : this.composerBarHeight))
+        .cachedCount(2)
+        .maintainVisibleContentPosition(true)
+        .scrollBar(BarState.Auto)
+        .onKeyEvent((event: KeyEvent): boolean => this.stopShortcutKey(event, 'transcript'))
+        .onBlur((): void => { this.stopSequence.reset(); })
+        .onWillScroll((offset: number, _state: ScrollState, source: ScrollSource): void => {
+          this.yieldTailToReader(offset, source);
+        })
+        .onDidScroll((_offset: number, _state: ScrollState): void => {
+          this.reasoningStickyScroll.refresh(this.getUIContext());
+          this.trackChatScroll();
+        })
+        .onAreaChange((_previous: Area, _current: Area): void => {
+          this.reasoningStickyScroll.refresh(this.getUIContext());
+        })
+        .onScrollIndex((first: number, last: number): void => {
+          if (this.showTrajectory) { return; }
+          const offset = this.historyRowOffset();
+
+          if (this.outlineBusyTurn < 0 && last - offset < this.messageCount - 1) { this.outlineEndOffset = 0; }
+          this.outlineFirstVisible = this.visibleItemIndices[Math.max(0, first - offset)] ??
+            Math.max(0, this.visibleTranscript.length - 1);
+          const anchor = this.outlineFirstVisible + '/' + this.messageCount;
+          if (anchor !== this.reportedAnchor) {
+            this.reportedAnchor = anchor;
+            this.onTranscriptAnchor(this.outlineFirstVisible, this.messageCount);
+          }
+          if (this.outlineWide) {
+            this.outlineActiveTurn = desktopTurnOutlineActiveTurn(this.outlineItems, this.outlineFirstVisible);
+          }
+        })
+        if (this.showsNewSessionHero()) {
+          this.NewSessionHeroStack()
+        }
+        if (!this.showTrajectory && this.hasConversationWidthAxis()) {
+          this.ConversationWidthHandle('left')
+          this.ConversationWidthHandle('right')
+        }
+        if (!this.showTrajectory && this.outlineWide && this.snapshot?.loading === false && this.outlineItems.length >= 2) {
+          DesktopTurnOutline({ items: this.outlineItems, activeTurn: this.outlineActiveTurn,
+            busyTurn: this.outlineBusyTurn, transcriptHeight: this.outlineHeight,
+            onNavigate: (item: DesktopTurnOutlineItem): void => { this.navigateTurn(item); } })
+            .margin({ left: this.sessionPanelDocked() ? Math.max(0, Math.min(12, this.widthGeometry.contentLeft - 32)) : 12 })
+        }
+        if (!this.showTrajectory && this.snapshot?.historyLoaded && !this.following && this.messageCount > 0) {
+          DesktopChatReturnToTail({ onReturn: (): void => { this.returnToTail(); } })
+            .position({ right: Math.max(this.embedded ? 24 : 32, this.hasConversationWidthAxis() ?
+              this.transcriptWidth - this.widthGeometry.contentRight : (this.transcriptWidth - this.transcriptContentWidth()) / 2),
+              bottom: this.showsNewSessionHero() ? 16 : this.composerBarHeight + 16 })
+        }
+      }.width('100%').layoutWeight(1)
+        .visibility(this.showTrajectory ? Visibility.None : Visibility.Visible)
+        .onAreaChange((_old: Area, area: Area): void => {
+          const width = Number(area.width);
+          this.transcriptTop = Number(area.position.y);
+          if (width > 0 && width !== this.transcriptWidth) {
+            this.transcriptWidth = width;
+            this.updateConversationWidth();
+          }
+          this.outlineWide = this.transcriptWidth > 900;
+          this.outlineHeight = Number(area.height);
+          this.refreshTurnOutline();
+        })
+      if (this.showTrajectory) {
+        DesktopTrajectoryPane({ host: this.host, readRecords: this.snapshot?.readTrajectory,
+          inspectCall: this.inspectTrajectoryCall,
+          revision: this.snapshot?.trajectoryRevision ?? 0,
+          sessionId: this.snapshot?.sessionId ?? '', hasEarlier: this.snapshot?.hasEarlier ?? false,
+          historyIncomplete: this.snapshot?.trajectoryHasEarlier ?? false,
+          loading: this.snapshot?.loading ?? false, codeFamily: this.typography.codeFamily,
+          codeSize: this.typography.codeSize, onEarlier: this.onEarlier })
+      }
+      if (!this.showTrajectory && this.snapshot?.historyRepair !== undefined) {
+        Row() {
+          Row({ space: 8 }) {
+            if (this.snapshot?.historyRepair === 'loading') {
+              LoadingProgress().width(14).height(14).accessibilityLevel('no')
+              Text($r('app.string.desktop_history_repair_loading')).fontSize(13).fontColor($r('sys.color.font_secondary'))
+            } else {
+              Text($r('app.string.desktop_history_repair_failed')).fontSize(13).fontColor($r('sys.color.font_secondary'))
+              Button($r('app.string.desktop_experiment_retry'), { buttonStyle: ButtonStyleMode.TEXTUAL })
+                .key('desktopHistoryRepairRetry').fontSize(13)
+                .onClick((): void => { this.snapshot?.retryHistoryRepair?.(); })
+            }
+          }.width('100%').constraintSize({ maxWidth: this.transcriptContentWidth() })
+        }.key('desktopHistoryRepair').width('100%').padding({ left: 24, right: 24 + this.sessionPanelInset(), bottom: 6 })
+          .justifyContent(FlexAlign.Center)
+      }
+      if (this.questionReview() !== undefined) {
+        Row() {
+          DesktopQuestionHistoryView({ row: this.questionReview(), review: true,
+            reviewPage: this.reviewedQuestion?.page ?? 0,
+            contentMaxWidth: this.transcriptContentWidth(), bodySize: this.typography.textSize,
+            bodyFamily: this.typography.textFamily, typography: this.typography, locale: this.sessionLocale,
+            onLink: this.onLink,
+            onReviewPage: (sessionId: string, callId: string, page: number): void => {
+              this.setQuestionReviewPage(sessionId, callId, page);
+            },
+            onClose: (): void => { this.reviewedQuestion = undefined; } })
+        }.width('100%').padding({ left: TRANSCRIPT_SIDE_INSET, right: TRANSCRIPT_SIDE_INSET + this.sessionPanelInset(), bottom: 8 })
+          .justifyContent(FlexAlign.Center)
+      } else if (this.visibleInteraction().length > 0) {
+        Row() {
+          ForEach(this.visibleInteraction(), (row: DesktopInteraction) => {
+            DesktopInteractionPane({
+              request: this.liveInteraction(row.id),
+              contentMaxWidth: this.transcriptContentWidth(),
+              approvalCommand: row.kind === 'approval' ? this.approvalCommand(row.id) : '',
+              onAnswer: this.onAnswer,
+              onDecision: (id: string, allow: boolean): void => { this.decideApproval(id, allow); },
+              typography: this.typography,
+              onPlanDecision: this.onPlanDecision, onPlanPreview: this.onPlanPreview,
+              onPlanReviewMounted: this.onPlanReviewMounted, onLink: this.onLink,
+              onQuestionProgress: this.onQuestionProgress, onQuestionHold: this.onQuestionHold,
+              onQuestionFocus: this.onQuestionFocus,
+              onQuestionClose: this.onQuestionClose
+            })
+          }, (row: DesktopInteraction): string => row.sessionId + ':' + row.id)
+        }
+        .width('100%').padding({ left: TRANSCRIPT_SIDE_INSET, right: TRANSCRIPT_SIDE_INSET + this.sessionPanelInset(), bottom: 8 })
+        .justifyContent(FlexAlign.Center)
+      } else if (this.interactions.some((row: DesktopInteraction): boolean => row.reviewHidden === true)) {
+        Button(this.conversationCopy.continueReview, { buttonStyle: ButtonStyleMode.TEXTUAL }).onClick((): void => {
+          const review = this.interactions.find((row: DesktopInteraction): boolean => row.reviewHidden === true);
+          if (review !== undefined) {
+            this.onPlanResume(review.id);
+          }
+        })
+      } else if (this.hiddenQuestions().length > 0) {
+        ForEach(this.hiddenQuestions(), (row: DesktopInteraction) => {
+          Button($r('app.string.desktop_question_resume'), { buttonStyle: ButtonStyleMode.TEXTUAL })
+            .key('desktopQuestionResume-' + row.callId).onClick((): void => { this.onQuestionResume(row.id); })
+        }, (row: DesktopInteraction): string => row.id)
+      } else if (this.snapshot?.waitingForInput) {
+        Text(this.conversationCopy.waitingForInput).fontSize(13).fontColor($r('sys.color.font_secondary')).padding(8)
+      }
+      if (this.sendNotice || this.sendNoticeKey || this.paletteNotice || this.paletteNoticeKey ||
+        this.commandError || this.snapshot?.error) {
+        Row({ space: 8 }) {
+          Column({ space: 2 }) {
+            Text(this.sendNoticeValue())
+              .fontSize(13).lineHeight(20).fontColor($r('sys.color.warning')).width('100%')
+              .maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis })
+              .key('desktopComposerSendNotice')
+            if (this.sendProblem.length > 0) {
+              Text(this.sendProblem)
+                .fontSize(12).lineHeight(17).fontColor($r('sys.color.font_secondary')).width('100%')
+                .maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis })
+                .key('desktopComposerSendProblem')
+            }
+          }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+          if (this.sendCancelVisible && this.sendNotice) {
+            Button($r('app.string.desktop_schedule_cancel'), { buttonStyle: ButtonStyleMode.TEXTUAL })
+              .key('desktopComposerSendCancel').height(26).fontSize(12).focusOnTouch(false)
+              .accessibilityText(this.conversationCopy.cancelSend)
+              .onClick((): void => { this.onSendCancel(); })
+          }
+        }
+        .width('100%').padding({ left: 16, right: 16, bottom: 6 })
+        .alignItems(VerticalAlign.Center)
+      }
+    }.width('100%').height('100%')
+  }
+
+  @Builder
+  private ComposerDock() {
+      // 空会话首屏把输入卡抬进居中的 hero 栈（见 NewSessionHeroStack），底部座位不再渲染。
+      if (!this.showsNewSessionHero()) {
+      Column({ space: 6 }) {
+        if (this.subagentCanSend()) {
+          if (this.sessionId) {
+            DesktopTodoDock({ todos: this.snapshot?.todos ?? [], sessionId: this.sessionId,
+              panelVisible: this.composerControlsVisible(), contentMaxWidth: this.dockContentWidth(2 * COMPOSER_DOCK_INSET) })
+          }
+          if (this.snapshot?.goal !== undefined && this.snapshot.goal.phase !== 'complete') {
+            DesktopGoalBar({ goal: this.snapshot.goal, busy: this.busy, contentMaxWidth: this.dockContentWidth(4 * COMPOSER_DOCK_INSET),
+              onAction: this.onGoalAction })
+          }
+          if (this.snapshot?.timelineTree !== undefined) {
+            ForEach([this.snapshot?.sessionId ?? ''], (_owner: string): void => {
+              DesktopTimelineDock({ owner: this.snapshot?.sessionId ?? '', tree: this.snapshot?.timelineTree,
+                contentMaxWidth: this.dockContentWidth(2 * COMPOSER_DOCK_INSET),
+                showing: this.timelineRoot === this.snapshot?.timelineTree?.id, removable: this.canRemoveTimelineDraft(),
+                decimals: this.timelineDecimals, segmented: this.timelineSegmented,
+                onToggle: this.onTimelineDockToggle, onRemove: this.onTimelineDockRemove })
+            }, (owner: string): string => owner)
+          }
+        }
+        if ((this.snapshot?.queue.length ?? 0) > 0) {
+          DesktopQueueDock({ sessionId: this.sessionId, rows: this.snapshot?.queue ?? [],
+            contentMaxWidth: this.dockContentWidth(2 * COMPOSER_DOCK_INSET),
+            running: this.snapshot?.running === true, mutable: this.subagentCanSend(), host: this.host,
+            attached: this.subagentCanSend() && this.visibleInteraction().length === 0 && this.questionReview() === undefined,
+            skills: this.snapshot?.skills, skillLookupEnabled: this.snapshot?.subagent === undefined,
+            codeFamily: this.typography.codeFamily, onSkillsNeeded: this.onLoadSkills, onAction: this.onQueueAction })
+        }
+        if (this.subagentCanSend()) {
+          this.Composer(true)
+          // WebUI 的 .dock 行位于卡片下方（InputBar.module.css:13-29）：padding-top 4、
+          // min-height 22、用量胶囊与上下文计量条 gap 12。
+          if (this.composerControlsVisible()) {
+            Row({ space: 12 }) {
+              if (this.snapshot?.chatUsage !== undefined) {
+                Row() {
+                  DesktopChatUsageDock({ stats: this.snapshot.chatUsage, compact: this.snapshot.compactUsage,
+                    sessionId: this.snapshot.sessionId, availableWidth: this.transcriptWidth })
+                }.flexShrink(0)
+              }
+              if (!this.composerVoiceExpanded && this.snapshot?.contextPressure !== undefined) {
+                Row() {
+                  DesktopContextMeter({ pressure: this.snapshot?.contextPressure, breakdown: this.snapshot?.contextBreakdown,
+                    sessionId: this.sessionId, appearance: this.appearance })
+                }.flexShrink(0)
+              }
+            }
+            .width('100%').constraintSize({ maxWidth: this.composerContentWidth(), minHeight: 22 })
+            .justifyContent(FlexAlign.End).alignItems(VerticalAlign.Center)
+            .padding({ top: 4, right: 8 })
+          }
+        } else {
+          // 子代理只读条：单行居中、13/20，strong 主色 510 + 正文 tertiary；min-h 54、padding 10·16、
+          // r16、0.5 l4 边、layer-1 底、左右各留 24 / 下 20（SubagentReadOnlyComposer.module.css:1-19）。
+          Column() {
+            Row({ space: 8 }) {
+              Text(this.snapshot?.subagent?.mode === 'one-shot' ?
+                this.conversationCopy.oneShotSubagent : this.conversationCopy.readOnlySubagent)
+                .fontSize(13).lineHeight(20).fontWeight(510).fontColor($r('sys.color.font_primary'))
+              Text(this.snapshot?.subagent?.mode === 'one-shot' ?
+                this.conversationCopy.oneShotSubagentHint : this.conversationCopy.readOnlySubagentHint)
+                .fontSize(13).lineHeight(20).fontColor($r('sys.color.font_tertiary'))
+            }.width('100%').justifyContent(FlexAlign.Center).alignItems(VerticalAlign.Center)
+            .constraintSize({ minHeight: 54 }).padding({ left: 16, right: 16, top: 10, bottom: 10 })
+            .borderRadius(16).border({ width: 0.5, color: $r('app.color.desktop_hairline_l4') })
+            .backgroundColor($r('app.color.desktop_workspace_landing_fill'))
+          }.key('desktopSubagentReadOnly').width('100%').constraintSize({ maxWidth: this.composerContentWidth() })
+            .padding({ left: 24, right: 24, bottom: 20 })
+        }
+      }.width('100%').padding({
+        left: this.hasConversationWidthAxis() ? COMPOSER_SIDE_INSET : TRANSCRIPT_SIDE_INSET,
+        right: (this.hasConversationWidthAxis() ? COMPOSER_SIDE_INSET : TRANSCRIPT_SIDE_INSET) + this.sessionPanelInset(),
+        // WebUI 的 .root 底部只留 4px（InputBar.module.css:10），输入卡到视口底边的间距此前是 16。
+        bottom: 4
+      })
+      // 底栏是 Tabs 的自定义 tabBar：这里量它的自然高度回写给 barHeight，
+      // 输入卡长高（换行 / 附件）或停靠条出现时，栏高与正文避让一起跟随。
+      .onAreaChange((_old: Area, area: Area): void => {
+        const height = Number(area.height);
+        if (height > 0 && Math.abs(height - this.composerBarHeight) > 0.5) {
+          this.composerBarHeight = height;
+        }
+      })
+      .alignItems(HorizontalAlign.Center)
+      }
   }
 
   @Builder
@@ -4780,363 +5160,29 @@ export struct DesktopConversationPane {
       if (this.showsViewTabs()) {
         this.ConversationTabs()
       }
-      if (this.snapshot?.loading) {
-        // WebUI 的打开中状态是历史列首的一行 13/18 label-tertiary 文案（ChatView.tsx:252、
-        // ChatView.module.css:212-216 的 .hint，列顶 16 是 .scroll 的 padding，:32）；
-        // 原生此前是一个贴左缘的 22 转圈，形态与位置都与参考不同。
-        Row() {
-          Text($r('app.string.desktop_chat_open_loading')).fontSize(13).lineHeight(18)
-            .fontColor($r('sys.color.font_tertiary'))
-        }.width('100%').justifyContent(FlexAlign.Center).padding({ top: TRANSCRIPT_VERTICAL_INSET })
-      }
-      // 顺序要紧：空会话的 hero 栈必须排在 transcript 列表【之后】，才能压在列表上层拿到点击。
-      // 早前 hero 在前、列表在后，列表是 height 100% 的滚动容器，即使没有一行也会吃掉整块内容区的
-      // 触摸测试（点模型选择器 / 输入框 / 发送全无反应，侧栏不受影响）。
-      Stack({ alignContent: this.showsNewSessionHero() ? Alignment.Center : Alignment.Start }) {
-        // WebUI 的流式行间距完全由 --dsh-chat-flow-gap 决定（ChatView.module.css:82-86）：默认 4px，
-        // 助手响应节点前后是 12px（同文件 :89-98 的 .flowItem[data-chat-group-part="response"]）。
-        // 原生此前统一 12 并在过程行上额外补 4，导致过程行之间 20、其余 16，比 WebUI 松 8~16vp；
-        // 这里取默认 4，响应行再单向下补 8（4 + 8 = 12）还原 WebUI 的节距。
-        List({ space: 4, scroller: this.scroller }) {
-          if (this.historyRowOffset() > 0) {
-            ListItem() {
-              DesktopChatHistoryEdge({
-                status: desktopChatHistoryState(this.snapshot?.trajectoryHasEarlier === true,
-                  this.snapshot?.wasPartialHistory === true, this.snapshot?.historyPaging === true,
-                  this.historyProcessing, (this.snapshot?.historyError ?? '').length > 0),
-                onLoad: (): void => { this.loadOlderMessages(); }
-              })
-            }
+      if (this.showsNewSessionHero()) {
+        Column() {
+          this.ConversationScroller()
+        }.width('100%').layoutWeight(1)
+      } else {
+        /*
+         * 沉浸光感的作用域（官方约束）：普通组件只在 Navigation/NavDestination 标题栏，
+         * 或横向 Tabs 且 barPosition=End 的底部 TabBar 里生效；内容区一律 Material inactive。
+         * 这里把整个会话底栏（停靠条 + 输入卡 + 用量行）放进 Tabs 的自定义 tabBar，
+         * 再用 barOverlap 让正文滚到卡片下层，输入卡才真正吃到系统材质。
+         */
+        Tabs({ barPosition: BarPosition.End }) {
+          TabContent() {
+            this.ConversationScroller()
           }
-          LazyForEach(this.transcriptList, (cell: DesktopTranscriptListItem): void => {
-            ListItem() {
-              Row() {
-                if (cell.row.process !== undefined) {
-                  DesktopTranscriptDisclosureRow({ disclosure: this.transcriptDisclosure(cell.row.process.turn),
-                    contentMaxWidth: this.transcriptContentWidth(), fontSize: this.typography.textSize,
-                    onToggle: (): void => {
-                      this.toggleTranscriptDisclosure(cell.row.process?.turn ?? -1);
-                    } })
-                } else if (cell.row.item !== undefined) {
-                  this.TranscriptContent(cell.row.item, cell.row)
-                }
-              }.width('100%').constraintSize({ maxWidth: this.transcriptContentWidth() })
-                .key((this.embedded ? 'desktopEmbeddedConversationBody-' : 'desktopConversationWidthBody-') + cell.key)
-                .justifyContent(FlexAlign.Center)
-            }
-            // WebUI 只有响应节点带 12px 节距：列表 space 4 之上给响应行上下各补 8 即可对齐；
-            // 进程头行自身 16（：140-143），tail 行不吃下距（ChatView.module.css:82-98）。
-            .margin({
-              top: this.transcriptRowTopMargin(cell),
-              bottom: this.transcriptRowBottomMargin(cell)
-            })
-          }, (cell: DesktopTranscriptListItem): string => cell.key)
-          this.SubmissionRows('transcript')
-          if (this.liveBlocks.length > 0 || this.partial.length > 0 || this.hostStartupSendNotice !== '') {
-            ListItem() {
-              // WebUI 的 assistant 块间距 16px（AssistantMarkdown.module.css:21），流式态同样取 16。
-              Column({ space: 16 }) {
-                if (this.liveBlocks.length > 0) {
-                  ForEach(this.liveBlocks, (block: DesktopLiveAssistantBlock): void => {
-                    if (block.kind === 'reasoning') {
-                      this.LiveReasoning(block.index)
-                    } else {
-                      MarkdownRenderer({ text: this.liveBlockText(block.index), streaming: this.liveBlockRunning(block.index),
-                        typography: this.typography, assetHost: this.host, assetSessionId: this.sessionId,
-                        assetDirectory: this.sessionDirectory, onLink: this.onLink })
-                    }
-                  }, (block: DesktopLiveAssistantBlock): string => `${this.liveAttemptId}:${block.index}:${block.kind}`)
-                } else if (this.partial.length > 0) {
-                  MarkdownRenderer({ text: this.partial, streaming: true, typography: this.typography,
-                    assetSessionId: this.sessionId, onLink: this.onLink })
-                } else {
-                  this.HostStartupSendRow()
-                }
-              }
-              .key('desktopConversationLiveMarkdown').width('100%')
-              .constraintSize({ maxWidth: this.transcriptContentWidth() }).alignItems(HorizontalAlign.Start)
-              .onAreaChange((previous: Area, current: Area): void => {
-                if (previous.height !== current.height) { this.scheduleTailFollow(); }
-              })
-            }
-          }
-          if (this.snapshot?.preparingTool) {
-            ListItem() {
-              Row({ space: 7 }) {
-                if (this.snapshot?.preparingTool === 'skill') {
-                  DesktopSkillToolRow({ view: desktopPreparingSkillTool(), callId: 'preparing',
-                    bodySize: this.typography.textSize, bodyFamily: this.typography.textFamily })
-                } else if (desktopCordisAction(this.snapshot?.preparingTool ?? '')) {
-                  Image(desktopCordisCardIcon(desktopCordisAction(this.snapshot?.preparingTool ?? '')))
-                    .width(14).height(14).supportSvg2(true).accessibilityLevel('no')
-                  Text(desktopCordisCardTitle(desktopCordisAction(this.snapshot?.preparingTool ?? ''))).fontSize(14)
-                    .fontColor($r('sys.color.brand'))
-                  LoadingProgress().key('desktopCordisPreparing-' + this.snapshot?.preparingTool).width(14).height(14)
-                    .accessibilityText($r('app.string.desktop_cordis_card_preparing'))
-                } else {
-                  LoadingProgress().width(16).height(16)
-                  Text(desktopConversationTemplate(this.conversationCopy.preparing,
-                    this.snapshot?.preparingTool ?? '')).fontSize(13)
-                }
-              }.width('100%').constraintSize({ maxWidth: this.transcriptContentWidth() }).padding({ left: 7 })
-            }
-          }
-          if (this.snapshot?.running || this.snapshot?.runningHolding) {
-            ListItem() {
-              Row() {
-                DesktopChatRunningStatus({ startTime: this.snapshot?.runningStartedAt,
-                  paused: this.snapshot?.runningPaused === true, holding: this.snapshot?.runningHolding === true,
-                  showDivider: this.runningDivider(), bodySize: this.typography.textSize,
-                  textFamily: this.typography.textFamily })
-              }.width('100%').constraintSize({ maxWidth: this.transcriptContentWidth() }).justifyContent(FlexAlign.Center)
-            }
-            // 运行状态行上距 12：flow space 4 + 8（ChatView.module.css:218-223；内部再留 4 达内容顶距 16）。
-            .margin({ top: 8 })
-          }
-          this.SubmissionRows('steering')
+          .tabBar(this.ComposerDock)
         }
-        .id(this.reasoningStickyScroll.viewportId).height('100%').width('100%').padding({ left: TRANSCRIPT_SIDE_INSET,
-          right: TRANSCRIPT_SIDE_INSET + this.sessionPanelInset(), top: TRANSCRIPT_VERTICAL_INSET, bottom: TRANSCRIPT_VERTICAL_INSET })
-        .alignListItem(ListItemAlign.Center)
-        .contentEndOffset(this.outlineEndOffset)
-        .cachedCount(2)
-        .maintainVisibleContentPosition(true)
-        .scrollBar(BarState.Auto)
-        .onKeyEvent((event: KeyEvent): boolean => this.stopShortcutKey(event, 'transcript'))
-        .onBlur((): void => { this.stopSequence.reset(); })
-        .onWillScroll((offset: number, _state: ScrollState, source: ScrollSource): void => {
-          this.yieldTailToReader(offset, source);
-        })
-        .onDidScroll((_offset: number, _state: ScrollState): void => {
-          this.reasoningStickyScroll.refresh(this.getUIContext());
-          this.trackChatScroll();
-        })
-        .onAreaChange((_previous: Area, _current: Area): void => {
-          this.reasoningStickyScroll.refresh(this.getUIContext());
-        })
-        .onScrollIndex((first: number, last: number): void => {
-          if (this.showTrajectory) { return; }
-          const offset = this.historyRowOffset();
-
-          if (this.outlineBusyTurn < 0 && last - offset < this.messageCount - 1) { this.outlineEndOffset = 0; }
-          this.outlineFirstVisible = this.visibleItemIndices[Math.max(0, first - offset)] ??
-            Math.max(0, this.visibleTranscript.length - 1);
-          const anchor = this.outlineFirstVisible + '/' + this.messageCount;
-          if (anchor !== this.reportedAnchor) {
-            this.reportedAnchor = anchor;
-            this.onTranscriptAnchor(this.outlineFirstVisible, this.messageCount);
-          }
-          if (this.outlineWide) {
-            this.outlineActiveTurn = desktopTurnOutlineActiveTurn(this.outlineItems, this.outlineFirstVisible);
-          }
-        })
-        if (this.showsNewSessionHero()) {
-          this.NewSessionHeroStack()
-        }
-        if (!this.showTrajectory && this.hasConversationWidthAxis()) {
-          this.ConversationWidthHandle('left')
-          this.ConversationWidthHandle('right')
-        }
-        if (!this.showTrajectory && this.outlineWide && this.snapshot?.loading === false && this.outlineItems.length >= 2) {
-          DesktopTurnOutline({ items: this.outlineItems, activeTurn: this.outlineActiveTurn,
-            busyTurn: this.outlineBusyTurn, transcriptHeight: this.outlineHeight,
-            onNavigate: (item: DesktopTurnOutlineItem): void => { this.navigateTurn(item); } })
-            .margin({ left: this.sessionPanelDocked() ? Math.max(0, Math.min(12, this.widthGeometry.contentLeft - 32)) : 12 })
-        }
-        if (!this.showTrajectory && this.snapshot?.historyLoaded && !this.following && this.messageCount > 0) {
-          DesktopChatReturnToTail({ onReturn: (): void => { this.returnToTail(); } })
-            .position({ right: Math.max(this.embedded ? 24 : 32, this.hasConversationWidthAxis() ?
-              this.transcriptWidth - this.widthGeometry.contentRight : (this.transcriptWidth - this.transcriptContentWidth()) / 2),
-              bottom: 16 })
-        }
-      }.width('100%').layoutWeight(1)
-        .visibility(this.showTrajectory ? Visibility.None : Visibility.Visible)
-        .onAreaChange((_old: Area, area: Area): void => {
-          const width = Number(area.width);
-          this.transcriptTop = Number(area.position.y);
-          if (width > 0 && width !== this.transcriptWidth) {
-            this.transcriptWidth = width;
-            this.updateConversationWidth();
-          }
-          this.outlineWide = this.transcriptWidth > 900;
-          this.outlineHeight = Number(area.height);
-          this.refreshTurnOutline();
-        })
-      if (this.showTrajectory) {
-        DesktopTrajectoryPane({ host: this.host, readRecords: this.snapshot?.readTrajectory,
-          inspectCall: this.inspectTrajectoryCall,
-          revision: this.snapshot?.trajectoryRevision ?? 0,
-          sessionId: this.snapshot?.sessionId ?? '', hasEarlier: this.snapshot?.hasEarlier ?? false,
-          historyIncomplete: this.snapshot?.trajectoryHasEarlier ?? false,
-          loading: this.snapshot?.loading ?? false, codeFamily: this.typography.codeFamily,
-          codeSize: this.typography.codeSize, onEarlier: this.onEarlier })
-      }
-      if (!this.showTrajectory && this.snapshot?.historyRepair !== undefined) {
-        Row() {
-          Row({ space: 8 }) {
-            if (this.snapshot?.historyRepair === 'loading') {
-              LoadingProgress().width(14).height(14).accessibilityLevel('no')
-              Text($r('app.string.desktop_history_repair_loading')).fontSize(13).fontColor($r('sys.color.font_secondary'))
-            } else {
-              Text($r('app.string.desktop_history_repair_failed')).fontSize(13).fontColor($r('sys.color.font_secondary'))
-              Button($r('app.string.desktop_experiment_retry'), { buttonStyle: ButtonStyleMode.TEXTUAL })
-                .key('desktopHistoryRepairRetry').fontSize(13)
-                .onClick((): void => { this.snapshot?.retryHistoryRepair?.(); })
-            }
-          }.width('100%').constraintSize({ maxWidth: this.transcriptContentWidth() })
-        }.key('desktopHistoryRepair').width('100%').padding({ left: 24, right: 24 + this.sessionPanelInset(), bottom: 6 })
-          .justifyContent(FlexAlign.Center)
-      }
-      if (this.questionReview() !== undefined) {
-        Row() {
-          DesktopQuestionHistoryView({ row: this.questionReview(), review: true,
-            reviewPage: this.reviewedQuestion?.page ?? 0,
-            contentMaxWidth: this.transcriptContentWidth(), bodySize: this.typography.textSize,
-            bodyFamily: this.typography.textFamily, typography: this.typography, locale: this.sessionLocale,
-            onLink: this.onLink,
-            onReviewPage: (sessionId: string, callId: string, page: number): void => {
-              this.setQuestionReviewPage(sessionId, callId, page);
-            },
-            onClose: (): void => { this.reviewedQuestion = undefined; } })
-        }.width('100%').padding({ left: TRANSCRIPT_SIDE_INSET, right: TRANSCRIPT_SIDE_INSET + this.sessionPanelInset(), bottom: 8 })
-          .justifyContent(FlexAlign.Center)
-      } else if (this.visibleInteraction().length > 0) {
-        Row() {
-          ForEach(this.visibleInteraction(), (row: DesktopInteraction) => {
-            DesktopInteractionPane({
-              request: this.liveInteraction(row.id),
-              contentMaxWidth: this.transcriptContentWidth(),
-              approvalCommand: row.kind === 'approval' ? this.approvalCommand(row.id) : '',
-              onAnswer: this.onAnswer,
-              onDecision: (id: string, allow: boolean): void => { this.decideApproval(id, allow); },
-              typography: this.typography,
-              onPlanDecision: this.onPlanDecision, onPlanPreview: this.onPlanPreview,
-              onPlanReviewMounted: this.onPlanReviewMounted, onLink: this.onLink,
-              onQuestionProgress: this.onQuestionProgress, onQuestionHold: this.onQuestionHold,
-              onQuestionFocus: this.onQuestionFocus,
-              onQuestionClose: this.onQuestionClose
-            })
-          }, (row: DesktopInteraction): string => row.sessionId + ':' + row.id)
-        }
-        .width('100%').padding({ left: TRANSCRIPT_SIDE_INSET, right: TRANSCRIPT_SIDE_INSET + this.sessionPanelInset(), bottom: 8 })
-        .justifyContent(FlexAlign.Center)
-      } else if (this.interactions.some((row: DesktopInteraction): boolean => row.reviewHidden === true)) {
-        Button(this.conversationCopy.continueReview, { buttonStyle: ButtonStyleMode.TEXTUAL }).onClick((): void => {
-          const review = this.interactions.find((row: DesktopInteraction): boolean => row.reviewHidden === true);
-          if (review !== undefined) {
-            this.onPlanResume(review.id);
-          }
-        })
-      } else if (this.hiddenQuestions().length > 0) {
-        ForEach(this.hiddenQuestions(), (row: DesktopInteraction) => {
-          Button($r('app.string.desktop_question_resume'), { buttonStyle: ButtonStyleMode.TEXTUAL })
-            .key('desktopQuestionResume-' + row.callId).onClick((): void => { this.onQuestionResume(row.id); })
-        }, (row: DesktopInteraction): string => row.id)
-      } else if (this.snapshot?.waitingForInput) {
-        Text(this.conversationCopy.waitingForInput).fontSize(13).fontColor($r('sys.color.font_secondary')).padding(8)
-      }
-      if (this.sendNotice || this.sendNoticeKey || this.paletteNotice || this.paletteNoticeKey ||
-        this.commandError || this.snapshot?.error) {
-        Row({ space: 8 }) {
-          Column({ space: 2 }) {
-            Text(this.sendNoticeValue())
-              .fontSize(13).lineHeight(20).fontColor($r('sys.color.warning')).width('100%')
-              .maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis })
-              .key('desktopComposerSendNotice')
-            if (this.sendProblem.length > 0) {
-              Text(this.sendProblem)
-                .fontSize(12).lineHeight(17).fontColor($r('sys.color.font_secondary')).width('100%')
-                .maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis })
-                .key('desktopComposerSendProblem')
-            }
-          }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-          if (this.sendCancelVisible && this.sendNotice) {
-            Button($r('app.string.desktop_schedule_cancel'), { buttonStyle: ButtonStyleMode.TEXTUAL })
-              .key('desktopComposerSendCancel').height(26).fontSize(12).focusOnTouch(false)
-              .accessibilityText(this.conversationCopy.cancelSend)
-              .onClick((): void => { this.onSendCancel(); })
-          }
-        }
-        .width('100%').padding({ left: 16, right: 16, bottom: 6 })
-        .alignItems(VerticalAlign.Center)
-      }
-      // 空会话首屏把输入卡抬进居中的 hero 栈（见 NewSessionHeroStack），底部座位不再渲染。
-      if (!this.showsNewSessionHero()) {
-      Column({ space: 6 }) {
-        if (this.subagentCanSend()) {
-          if (this.sessionId) {
-            DesktopTodoDock({ todos: this.snapshot?.todos ?? [], sessionId: this.sessionId,
-              panelVisible: this.composerControlsVisible(), contentMaxWidth: this.dockContentWidth(2 * COMPOSER_DOCK_INSET) })
-          }
-          if (this.snapshot?.goal !== undefined && this.snapshot.goal.phase !== 'complete') {
-            DesktopGoalBar({ goal: this.snapshot.goal, busy: this.busy, contentMaxWidth: this.dockContentWidth(4 * COMPOSER_DOCK_INSET),
-              onAction: this.onGoalAction })
-          }
-          if (this.snapshot?.timelineTree !== undefined) {
-            ForEach([this.snapshot?.sessionId ?? ''], (_owner: string): void => {
-              DesktopTimelineDock({ owner: this.snapshot?.sessionId ?? '', tree: this.snapshot?.timelineTree,
-                contentMaxWidth: this.dockContentWidth(2 * COMPOSER_DOCK_INSET),
-                showing: this.timelineRoot === this.snapshot?.timelineTree?.id, removable: this.canRemoveTimelineDraft(),
-                decimals: this.timelineDecimals, segmented: this.timelineSegmented,
-                onToggle: this.onTimelineDockToggle, onRemove: this.onTimelineDockRemove })
-            }, (owner: string): string => owner)
-          }
-        }
-        if ((this.snapshot?.queue.length ?? 0) > 0) {
-          DesktopQueueDock({ sessionId: this.sessionId, rows: this.snapshot?.queue ?? [],
-            contentMaxWidth: this.dockContentWidth(2 * COMPOSER_DOCK_INSET),
-            running: this.snapshot?.running === true, mutable: this.subagentCanSend(), host: this.host,
-            attached: this.subagentCanSend() && this.visibleInteraction().length === 0 && this.questionReview() === undefined,
-            skills: this.snapshot?.skills, skillLookupEnabled: this.snapshot?.subagent === undefined,
-            codeFamily: this.typography.codeFamily, onSkillsNeeded: this.onLoadSkills, onAction: this.onQueueAction })
-        }
-        if (this.subagentCanSend()) {
-          this.Composer()
-          // WebUI 的 .dock 行位于卡片下方（InputBar.module.css:13-29）：padding-top 4、
-          // min-height 22、用量胶囊与上下文计量条 gap 12。
-          if (this.composerControlsVisible()) {
-            Row({ space: 12 }) {
-              if (this.snapshot?.chatUsage !== undefined) {
-                Row() {
-                  DesktopChatUsageDock({ stats: this.snapshot.chatUsage, compact: this.snapshot.compactUsage,
-                    sessionId: this.snapshot.sessionId, availableWidth: this.transcriptWidth })
-                }.flexShrink(0)
-              }
-              if (!this.composerVoiceExpanded && this.snapshot?.contextPressure !== undefined) {
-                Row() {
-                  DesktopContextMeter({ pressure: this.snapshot?.contextPressure, breakdown: this.snapshot?.contextBreakdown,
-                    sessionId: this.sessionId, appearance: this.appearance })
-                }.flexShrink(0)
-              }
-            }
-            .width('100%').constraintSize({ maxWidth: this.composerContentWidth(), minHeight: 22 })
-            .justifyContent(FlexAlign.End).alignItems(VerticalAlign.Center)
-            .padding({ top: 4, right: 8 })
-          }
-        } else {
-          // 子代理只读条：单行居中、13/20，strong 主色 510 + 正文 tertiary；min-h 54、padding 10·16、
-          // r16、0.5 l4 边、layer-1 底、左右各留 24 / 下 20（SubagentReadOnlyComposer.module.css:1-19）。
-          Column() {
-            Row({ space: 8 }) {
-              Text(this.snapshot?.subagent?.mode === 'one-shot' ?
-                this.conversationCopy.oneShotSubagent : this.conversationCopy.readOnlySubagent)
-                .fontSize(13).lineHeight(20).fontWeight(510).fontColor($r('sys.color.font_primary'))
-              Text(this.snapshot?.subagent?.mode === 'one-shot' ?
-                this.conversationCopy.oneShotSubagentHint : this.conversationCopy.readOnlySubagentHint)
-                .fontSize(13).lineHeight(20).fontColor($r('sys.color.font_tertiary'))
-            }.width('100%').justifyContent(FlexAlign.Center).alignItems(VerticalAlign.Center)
-            .constraintSize({ minHeight: 54 }).padding({ left: 16, right: 16, top: 10, bottom: 10 })
-            .borderRadius(16).border({ width: 0.5, color: $r('app.color.desktop_hairline_l4') })
-            .backgroundColor($r('app.color.desktop_workspace_landing_fill'))
-          }.key('desktopSubagentReadOnly').width('100%').constraintSize({ maxWidth: this.composerContentWidth() })
-            .padding({ left: 24, right: 24, bottom: 20 })
-        }
-      }.width('100%').padding({
-        left: this.hasConversationWidthAxis() ? COMPOSER_SIDE_INSET : TRANSCRIPT_SIDE_INSET,
-        right: (this.hasConversationWidthAxis() ? COMPOSER_SIDE_INSET : TRANSCRIPT_SIDE_INSET) + this.sessionPanelInset(),
-        // WebUI 的 .root 底部只留 4px（InputBar.module.css:10），输入卡到视口底边的间距此前是 16。
-        bottom: 4
-      }).alignItems(HorizontalAlign.Center)
+        .width('100%')
+        .layoutWeight(1)
+        .barOverlap(true)
+        .scrollable(false)
+        .barBackgroundColor(Color.Transparent)
+        .barHeight(this.composerBarHeight > 0 ? this.composerBarHeight : 420)
       }
     }
     .width('100%').height('100%')
