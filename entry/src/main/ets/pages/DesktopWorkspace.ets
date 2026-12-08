@@ -4198,6 +4198,15 @@ struct DesktopWorkspace {
       this.menuWorkspaceRow === id || this.sidebarRowContextMatches(true, id);
   }
 
+  /**
+   * WebUI `@media (hover:hover)`：`.projectRow:hover .chevron{display:inline-flex}` 且
+   * `.projectRow:hover .folder{display:none}`——同一个 16×16 图标槽在悬停时由文件夹换成展开箭头。
+   * 触屏没有 hover（`hoverPointer` 为假），保持文件夹。
+   */
+  private workspaceRowShowsChevron(group: DesktopWorkspaceGroup): boolean {
+    return this.hoverPointer && this.hoveredWorkspaceRow === group.id;
+  }
+
   private workspaceRowHover(id: string, hovered: boolean): void {
     if (!id) { return; }
     if (hovered) {
@@ -8989,9 +8998,17 @@ struct DesktopWorkspace {
     Row() {
       Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
         Row({ space: 8 }) {
-          // `.folderActive`（Rows.module.css:151-153）：当前会话所在工作区的文件夹图标走品牌色，
-          // 其余保持描线灰。描线图标不能用 fillColor（会涂成实心剪影），这里用整图 colorFilter。
-          if (this.workspaceContainsCurrent(group.id)) {
+          // Rows.module.css:156-161：工作区行只有一个 16×16 图标槽——默认是文件夹（展开 / 收起两态），
+          // 鼠标悬停整行时换成实心三角。两个状态互斥，所以标题左缘不随悬停移动。
+          if (this.workspaceRowShowsChevron(group)) {
+            // `.arrow{transition:transform 150ms}` + `.arrowOpen{rotate(90deg)}`：展开态朝下。
+            Image($r('app.media.dsh_sidebar_workspace_arrow')).width(16).height(16).supportSvg2(true)
+              .fillColor($r('sys.color.font_tertiary')).draggable(false).accessibilityLevel('no')
+              .rotate({ angle: this.workspaceExpanded(group.id) ? 90 : 0 })
+              .animation({ duration: 150, curve: curves.cubicBezierCurve(0.4, 0, 0.2, 1) })
+          } else if (this.workspaceContainsCurrent(group.id)) {
+            // `.folderActive`（Rows.module.css:151-153）：当前会话所在工作区的文件夹图标走品牌色，
+            // 其余保持描线灰。描线图标不能用 fillColor（会涂成实心剪影），这里用整图 colorFilter。
             Image(this.workspaceExpanded(group.id) ? $r('app.media.dsh_sidebar_folder_open') : $r('app.media.dsh_sidebar_workspace'))
               .width(16).height(16).supportSvg2(true).draggable(false).accessibilityLevel('no')
               .colorFilter($r('sys.color.brand'))
@@ -8999,9 +9016,6 @@ struct DesktopWorkspace {
             Image(this.workspaceExpanded(group.id) ? $r('app.media.dsh_sidebar_folder_open') : $r('app.media.dsh_sidebar_workspace'))
               .width(16).height(16).supportSvg2(true).draggable(false).accessibilityLevel('no')
           }
-          Image($r('app.media.dsh_sidebar_workspace_arrow')).width(10).height(10).supportSvg2(true)
-            .fillColor($r('sys.color.font_tertiary')).draggable(false).accessibilityLevel('no')
-            .rotate({ angle: this.workspaceExpanded(group.id) ? 90 : 0 })
           Text(this.sidebarLiveWorkspace(group).title).fontSize(14).fontFamily(this.typography.textFamily).fontColor($r('sys.color.font_primary'))
             .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         }
