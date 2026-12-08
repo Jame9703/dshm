@@ -9690,7 +9690,7 @@ struct DesktopWorkspace {
             ListItem() { this.SessionRow('', 0, row.session, row.archived) }
           }, (row: DesktopFlatSessionRow): string => row.key)
         } else {
-          this.SidebarSectionRows(this.ready ? this.sidebarSections() : this.seedSidebarSections())
+          this.SidebarSectionRows()
         }
         if (this.ready && this.visibleGroups.length === 0) {
           ListItem() {
@@ -9729,8 +9729,13 @@ struct DesktopWorkspace {
 
   /** The section body is shared: the host list and the seed list render through it. */
   @Builder
-  private SidebarSectionRows(sections: DesktopSidebarSection[]) {
-    ForEach(sections, (section: DesktopSidebarSection): void => {
+  private SidebarSectionRows() {
+    // 分组表必须在 @Builder **内部**现读 this 的状态，不能当值参数传进来：
+    // ArkUI 的 @Builder 值参数只在首次调用时被捕获，之后即使父组件重建、新数组里多出
+    // 一行也不会刷新 —— 现象是新建工作区 / 新建会话后，侧栏一直停在旧列表上，重启才出现
+    // （2026-12-08 真机定位：visibleGroups=6，侧栏仍只渲染 5 行）。
+    ForEach(this.ready ? this.sidebarSections() : this.seedSidebarSections(),
+      (section: DesktopSidebarSection): void => {
       if (section.header) {
         ListItem() { this.WorkspaceRow(this.sidebarSectionGroup(section), section.depth) }
           .onAppear((): void => { this.noteSeedWorkspaceFrame(); this.markSidebarVisible(true); })
