@@ -12,9 +12,13 @@
  * `MenuItem(CustomBuilder)` with the row drawn here. The separator is drawn at the top of the
  * following row, which keeps the 0.5 + 3/3 spacing without a selectable hairline item.
  */
+import { LengthMetrics } from '@kit.ArkUI';
+
 export interface DesktopMenuEntry extends MenuElement {
   /** Destructive row: the label and its icon use the error token. */
   danger?: boolean;
+  /** Baked error-token variant of `icon`; without it a danger row keeps the neutral artwork. */
+  dangerIcon?: ResourceStr;
   /** Draw the group hairline above this row, like the reference's `separatorBefore`. */
   separatorBefore?: boolean;
 }
@@ -41,11 +45,14 @@ export function DesktopMenuHeading(text: ResourceStr) {
 export struct DesktopMenuRow {
   label: ResourceStr = '';
   icon: ResourceStr | undefined = undefined;
+  dangerIcon: ResourceStr | undefined = undefined;
   endIcon: ResourceStr | undefined = undefined;
   rowEnabled: boolean = true;
   danger: boolean = false;
   separatorBefore: boolean = false;
   rowId: string = 'desktopMenuRow';
+  /** 系统焦点框只该在键盘导航时出现；指针打开的菜单把它藏掉。 */
+  focusRing: boolean = true;
   onChoose: () => void = (): void => {};
   onHoverRow: (hovered: boolean) => void = (hovered: boolean): void => {};
   onKeyRow: (event: KeyEvent) => boolean = (event: KeyEvent): boolean => false;
@@ -59,8 +66,10 @@ export struct DesktopMenuRow {
       }
       Row({ space: 6 }) {
         if (this.icon !== undefined) {
-          Image(this.icon).width(14).height(14).supportSvg2(true).draggable(false)
-            .fillColor(this.danger ? $r('app.color.workspace_status_error') : $r('sys.color.font_secondary'))
+          // 描线图标不能用 fillColor：它会覆盖 SVG 根 fill，把线条图标整块涂成实心剪影
+          // （2026-12-07 `82bd3a2` / `7e5ab89` 已按同一口径清理过其它调用点）。颜色走烘焙资源。
+          Image(this.danger && this.dangerIcon !== undefined ? this.dangerIcon : this.icon)
+            .width(14).height(14).supportSvg2(true).draggable(false)
             .accessibilityLevel('no')
         }
         Text(this.label).layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -68,7 +77,7 @@ export struct DesktopMenuRow {
           .fontColor(this.danger ? $r('app.color.workspace_status_error') : $r('sys.color.font_primary'))
         if (this.endIcon !== undefined) {
           Image(this.endIcon).width(14).height(14).supportSvg2(true).draggable(false)
-            .fillColor($r('sys.color.font_secondary')).accessibilityLevel('no')
+            .accessibilityLevel('no')
         }
       }
       .width('100%').constraintSize({ minHeight: 34 }).alignItems(VerticalAlign.Center)
@@ -77,14 +86,27 @@ export struct DesktopMenuRow {
   }
 
   build() {
-    MenuItem(this.Content)
-      .id(this.rowId)
-      .padding(0)
-      .enabled(this.rowEnabled)
-      .onHover((hovered: boolean): void => { this.onHoverRow(hovered); })
-      .onKeyPreIme((event: KeyEvent): boolean => this.onKeyRow(event))
-      .onAreaChange((_old: Area, area: Area): void => { this.onAreaRow(area); })
-      .onChange((_selected: boolean): void => { this.onChoose(); })
+    if (this.focusRing) {
+      MenuItem(this.Content)
+        .id(this.rowId)
+        .padding(0)
+        .enabled(this.rowEnabled)
+        .onHover((hovered: boolean): void => { this.onHoverRow(hovered); })
+        .onKeyPreIme((event: KeyEvent): boolean => this.onKeyRow(event))
+        .onAreaChange((_old: Area, area: Area): void => { this.onAreaRow(area); })
+        .onChange((_selected: boolean): void => { this.onChoose(); })
+    } else {
+      // 指针打开的菜单不画系统焦点框，避免一弹出就有一个蓝框；键盘导航时走上面的分支。
+      MenuItem(this.Content)
+        .id(this.rowId)
+        .padding(0)
+        .enabled(this.rowEnabled)
+        .focusBox({ strokeWidth: LengthMetrics.vp(0) })
+        .onHover((hovered: boolean): void => { this.onHoverRow(hovered); })
+        .onKeyPreIme((event: KeyEvent): boolean => this.onKeyRow(event))
+        .onAreaChange((_old: Area, area: Area): void => { this.onAreaRow(area); })
+        .onChange((_selected: boolean): void => { this.onChoose(); })
+    }
   }
 }
 
@@ -95,6 +117,7 @@ export function DesktopMenuRows(items: DesktopMenuEntry[], idPrefix: string, onC
     DesktopMenuRow({
       label: item.value,
       icon: item.icon,
+      dangerIcon: item.dangerIcon,
       rowEnabled: item.enabled !== false,
       danger: item.danger === true,
       separatorBefore: item.separatorBefore === true,

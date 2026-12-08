@@ -1423,6 +1423,7 @@ export struct DesktopSchedulePane {
         } });
     }
     actions.push({ value: $r('app.string.desktop_schedule_delete_action'), icon: $r('app.media.dsh_dock_trash'),
+      dangerIcon: $r('app.media.dsh_dock_trash_danger'),
       danger: true, separatorBefore: true, 'action': (): void => { this.confirmDelete(row); } });
     return actions;
   }
@@ -1436,6 +1437,7 @@ export struct DesktopSchedulePane {
           if (row !== undefined) { this.taskAction('run', row); }
         } },
       { value: $r('app.string.desktop_schedule_delete_action'), icon: $r('app.media.dsh_dock_trash'),
+        dangerIcon: $r('app.media.dsh_dock_trash_danger'),
         danger: true, separatorBefore: true,
         enabled: row !== undefined && !this.busy && !this.hasDraftChanges() && !this.executionActive(row),
         'action': (): void => {

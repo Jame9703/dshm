@@ -709,6 +709,8 @@ struct DesktopWorkspace {
   @State private hoveredChromeButton: string = '';
   /** The last input was a real key, so focus counts as keyboard focus. */
   @State private keyboardModality: boolean = false;
+  /** 侧栏行菜单的系统焦点框只在键盘导航时出现；指针打开的菜单一律不画。 */
+  @State private sidebarMenuKeyboard: boolean = false;
   private sidebarFocusAtKeyDown?: string;
   private readonly onHoverPointer: (hover: boolean) => void = (hover: boolean): void => {
     this.hoverPointer = hover;
@@ -4307,10 +4309,12 @@ struct DesktopWorkspace {
         DesktopMenuRow({
           label: item.value,
           icon: item.openInApp !== undefined ? $r('app.media.dsh_reference_menu_right_up') : item.icon,
+          dangerIcon: item.dangerIcon,
           endIcon: !workspace && item.openInApp !== undefined ? $r('app.media.dsh_browser_chevron_right_outline') : undefined,
           rowEnabled: item.enabled !== false,
           danger: item.danger === true,
           separatorBefore: item.separatorBefore === true,
+          focusRing: this.sidebarMenuKeyboard || this.keyboardModality,
           rowId: !workspace && item.openInApp !== undefined ? 'desktopSidebarSessionOpenInApp' : this.sidebarRowMenuItemId(index),
           onChoose: (): void => {
             if (!workspace && item.openInApp !== undefined) { this.openSidebarApplicationBranch(id, serial, false); }
@@ -4430,6 +4434,8 @@ struct DesktopWorkspace {
 
   private sidebarRowMenuBoundaryKey(event: KeyEvent, workspace: boolean, id: string,
     serial: number, index: number, value: ResourceStr): boolean {
+    // 菜单里只要按了键就按键盘导航对待：系统焦点框从这里开始显示。
+    if (event.type === KeyType.Down) { this.sidebarMenuKeyboard = true; }
     const context = this.sidebarRowContext;
     if (event.type !== KeyType.Down || event.metaKey === 1 ||
       event.getModifierKeyState?.(['Ctrl']) === true || event.getModifierKeyState?.(['Alt']) === true ||
@@ -4734,6 +4740,7 @@ struct DesktopWorkspace {
     if (this.sidebarRowContext !== undefined) { this.closeSidebarRowContext(); }
     // Opening any popup supersedes a pending Back restore, including on the same anchor.
     this.cancelSidebarRowRestore();
+    this.sidebarMenuKeyboard = this.keyboardModality;
     if (focus) { this.requestSidebarRowFocus(this.sidebarRowBodyId(workspace, id)); }
     this.sidebarRowContext = { workspace: workspace, id: id,
       serial: ++this.sidebarRowContextSerial, offset: menuOffset, anchor: target, owner: this.data };
@@ -4832,7 +4839,7 @@ struct DesktopWorkspace {
     // Each rendered wrapper keeps its render context and raw item; the live checks happen in choose.
     const items = this.sidebarRowRawItems(workspace, id).map((item: DesktopMenuEntry): DesktopSidebarMenuItem => ({
       value: item.value, icon: item.icon, symbolIcon: item.symbolIcon, enabled: item.enabled,
-      danger: item.danger, separatorBefore: item.separatorBefore,
+      danger: item.danger, dangerIcon: item.dangerIcon, separatorBefore: item.separatorBefore,
       action: (): void => this.chooseSidebarRowMenuItem(context, item)
     }));
     const applications = workspace ? undefined : this.sessionOpenInAppMenu(id);
