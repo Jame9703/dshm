@@ -1,4 +1,3 @@
-import { controlMaterial, dialogMaterial } from 'platform';
 import { DesktopCordisRuntime } from './DesktopCordisRuntime';
 import type { DesktopCordisPackage, DesktopCordisRow, DesktopCordisSnapshot } from './DesktopCordisRuntime';
 import { desktopMenuOptions } from './DesktopMenuOptions';
@@ -180,16 +179,11 @@ export struct DesktopCordisControl {
     });
   }
 
-  private versionOptions(row: DesktopCordisRow): SelectOption[] {
-    return row.packages.map((pkg: DesktopCordisPackage): SelectOption => {
-      return { value: pkg.name + ' · ' + pkg.id };
-    });
-  }
-
-  private versionIndex(row: DesktopCordisRow): number {
-    const selected = this.selected(row);
-    const index = row.packages.findIndex((pkg: DesktopCordisPackage): boolean => pkg.id === selected?.id);
-    return index < 0 ? 0 : index;
+  private versionMenu(row: DesktopCordisRow): MenuElement[] {
+    return row.packages.map((pkg: DesktopCordisPackage): MenuElement => ({
+      value: pkg.name + ' · ' + pkg.id,
+      action: (): void => { this.versions = new Map(this.versions).set(row.id, pkg.id); }
+    }));
   }
 
   private async act(row: DesktopCordisRow, action: (runtime: DesktopCordisRuntime) => Promise<string>,
@@ -261,17 +255,16 @@ export struct DesktopCordisControl {
       if (row.packages.length > 1) {
         Row({ space: 6 }) {
           Text($r('app.string.desktop_cordis_version')).fontSize(12).fontColor($r('sys.color.font_secondary'))
-          Select(this.versionOptions(row))
-            .key('desktopCordisVersions-' + row.id)
-            .selected(this.versionIndex(row)).value(this.selected(row)?.id ?? '')
-            .font({ size: 12 }).height(28).borderRadius(6)
-            .enabled(!row.approval && !this.pending.has(row.id))
-            .systemMaterial(controlMaterial()).menuSystemMaterial(dialogMaterial())
-            .onSelect((index: number, _value: string): void => {
-              if (index >= 0 && index < row.packages.length) {
-                this.versions = new Map(this.versions).set(row.id, row.packages[index].id);
-              }
-            })
+          Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+            Row({ space: 6 }) {
+              Text(this.selected(row)?.id ?? '').fontSize(12).maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+              Image($r('app.media.dsh_queue_chevron_down_outline')).width(12).height(12).supportSvg2(true)
+            }
+          }
+          .key('desktopCordisVersions-' + row.id).height(28).borderRadius(6)
+          .enabled(!row.approval && !this.pending.has(row.id))
+          .bindMenu(this.versionMenu(row), desktopMenuOptions(Placement.BottomLeft))
         }
       }
       if (this.selected(row)?.purpose) {

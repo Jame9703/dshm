@@ -1,11 +1,13 @@
 import { LengthMetrics } from '@kit.ArkUI';
 import { preferences } from '@kit.ArkData';
 import { KeyCode } from '@kit.InputKit';
-import { controlMaterial, copyText, dialogMaterial } from 'platform';
+import { controlMaterial, copyText } from 'platform';
+import { StartupFrameCallback } from '../common/DesktopStartup';
 import { DESKTOP_PLUGIN_PROBLEM_CANCEL_UNCONFIRMED, DESKTOP_PLUGIN_PROBLEM_RESULT_UNCONFIRMED,
   DESKTOP_PLUGIN_PROBLEM_RESULT_UNRETAINED, DESKTOP_PLUGIN_PROBLEM_UNRECOGNIZED, DesktopPluginInstall } from './DesktopPluginInstall';
 import type { DesktopPluginInstallRun } from './DesktopPluginInstall';
 import { DesktopPluginCompatibilityNotice } from './DesktopPluginCompatibility';
+import { desktopMenuOptions } from './DesktopMenuOptions';
 
 const REGISTRY_PREFERENCES: string = 'dsh_desktop_plugin_install';
 const LAST_REGISTRY: string = 'lastRegistry';
@@ -18,6 +20,9 @@ export struct DesktopPluginInstallDialog {
   onHide: () => void = (): void => {};
   onEnable: () => void = (): void => {};
   @State private expandedRuns: string[] = [];
+  @State private registryMenuOpen: boolean = false;
+  private openRegistryAfterEdit: boolean = false;
+  private registryAnchorEpoch: number = 0;
   private inputComposing: boolean = false;
   private compositionEscapeTime: number | undefined = undefined;
 
@@ -48,7 +53,7 @@ export struct DesktopPluginInstallDialog {
   }
 
   private installInputEscape(event: KeyEvent): boolean {
-    if (event.keyCode !== KeyCode.KEYCODE_ESCAPE || this.installer.phase !== 'idle') {
+    if (event.keyCode !== KeyCode.KEYCODE_ESCAPE || this.installer.phase !== 'idle' || this.registryMenuOpen) {
       return false;
     }
     if (!this.installPlainKey(event)) { return false; }
@@ -84,38 +89,32 @@ export struct DesktopPluginInstallDialog {
     }
   }
 
-  /** 候选源列表（宿主镜像 + 末尾的「自定义」项）；勾选走 icon。 */
-  private registryOptions(): SelectOption[] {
-    const options: SelectOption[] = [];
+  private registryActions(): MenuElement[] {
+    const options: MenuElement[] = [];
     for (const registry of this.installer.registries) {
       options.push({ value: this.registryLabel(registry),
-        icon: this.installer.registryIsSelected(registry) ? $r('app.media.dsh_dock_check') : undefined });
+        icon: this.installer.registryIsSelected(registry) ? $r('app.media.dsh_dock_check') : undefined,
+        action: (): void => { this.registryMenuOpen = false; this.installer.chooseRegistry(registry); } });
     }
     options.push({ value: $r('app.string.desktop_plugin_registry_custom'),
-      icon: this.installer.registryCustom ? $r('app.media.dsh_dock_check') : undefined });
+      icon: this.installer.registryCustom ? $r('app.media.dsh_dock_check') : undefined,
+      action: (): void => { this.registryMenuOpen = false; this.installer.chooseCustomRegistry(); } });
     return options;
   }
 
-  private registryIndex(): number {
-    const registries = this.installer.registries;
-    if (this.installer.registryCustom) { return registries.length; }
-    for (let i = 0; i < registries.length; i++) {
-      if (this.installer.registryIsSelected(registries[i])) { return i; }
-    }
-    return registries.length;
+  private registryMenuOptions(): MenuOptions {
+    const options = desktopMenuOptions(Placement.BottomRight);
+    options.onDisappear = (): void => { this.registryMenuOpen = false; };
+    return options;
   }
 
-  private registryValue(): ResourceStr {
-    return this.installer.registryCustom ? $r('app.string.desktop_plugin_registry_custom') :
-      this.registryLabel(this.installer.selectedRegistry());
-  }
-
-  /** 原 registryActions 的 action：选中镜像直接选它，选「自定义」回到手输草稿（与左侧输入框联动）。 */
-  private pickRegistry(index: number): void {
-    const registries = this.installer.registries;
-    if (index === registries.length) { this.installer.chooseCustomRegistry(); return; }
-    if (index < 0 || index > registries.length) { return; }
-    this.installer.chooseRegistry(registries[index]);
+  private registryAnchorAppeared(): void {
+    if (!this.openRegistryAfterEdit) { return; }
+    this.openRegistryAfterEdit = false;
+    const epoch = ++this.registryAnchorEpoch;
+    this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
+      if (this.registryAnchorEpoch === epoch && this.installer.phase === 'idle') { this.registryMenuOpen = true; }
+    }));
   }
 
   private registryLabel(registry: string | null): ResourceStr {
@@ -151,18 +150,22 @@ export struct DesktopPluginInstallDialog {
         })
         .onBlur((): void => { this.inputComposing = false; })
         .onKeyPreIme((event: KeyEvent): boolean => this.installInputEscape(event))
-      Select(this.registryOptions())
-        .key('desktopPluginInstallRegistryOptions')
-        .selected(this.registryIndex())
-        .value(this.registryValue())
-        .font({ size: 12 })
-        .height(28)
-        .constraintSize({ maxWidth: '46%' })
-        .accessibilityText($r('app.string.desktop_plugin_registry_label'))
-        .enabled(this.installer.phase !== 'checking')
-        .systemMaterial(controlMaterial())
-        .menuSystemMaterial(dialogMaterial())
-        .onSelect((index: number, _value: string): void => { this.pickRegistry(index); })
+      Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.NORMAL }) {
+        Row({ space: 5 }) {
+          Text(this.installer.registryCustom ? $r('app.string.desktop_plugin_registry_custom') :
+            this.registryLabel(this.installer.selectedRegistry())).fontSize(12).maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1).key('desktopPluginInstallSelectedRegistry')
+          Image($r('app.media.dsh_queue_chevron_down_outline')).width(16).height(16).supportSvg2(true)
+            .draggable(false).accessibilityLevel('no')
+        }
+      }.height(28).constraintSize({ maxWidth: '46%' }).padding({ left: 10, right: 8 }).borderRadius(12)
+      .systemMaterial(controlMaterial())
+      .key('desktopPluginInstallRegistryOptions')
+      .accessibilityText($r('app.string.desktop_plugin_registry_label')).enabled(this.installer.phase !== 'checking')
+      .onClick((): void => { this.registryMenuOpen = !this.registryMenuOpen; })
+      .onAppear((): void => { this.registryAnchorAppeared(); })
+      .onDisAppear((): void => { this.registryAnchorEpoch++; this.registryMenuOpen = false; })
+      .bindMenu(this.registryMenuOpen, this.registryActions(), this.registryMenuOptions())
     }.width('100%')
     if (this.installer.registryInvalid) {
       Text($r('app.string.desktop_plugin_registry_invalid')).key('desktopPluginInstallInvalidRegistry')
@@ -474,7 +477,8 @@ export struct DesktopPluginInstallDialog {
           if (this.installer.canChangeFailedRegistry()) {
             Button($r('app.string.desktop_plugin_registry_change'), { buttonStyle: ButtonStyleMode.TEXTUAL })
               .key('desktopPluginInstallChangeRegistry').onClick((): void => {
-                this.installer.changeFailedRegistry();
+                this.openRegistryAfterEdit = true;
+                if (!this.installer.changeFailedRegistry()) { this.openRegistryAfterEdit = false; }
               })
           }
           Button($r('app.string.desktop_plugin_install_retry'), { buttonStyle: ButtonStyleMode.TEXTUAL })

@@ -3,7 +3,8 @@ import { audio } from '@kit.AudioKit';
 import { DesktopVoiceCapture, DesktopVoiceMicrophoneUnavailable, describeDesktopVoiceMicrophone,
   resolveDesktopVoiceMicrophone } from '../speech/DesktopVoiceCapture';
 import type { DesktopVoiceMicrophone } from '../speech/DesktopVoiceCapture';
-import { controlMaterial, dialogMaterial } from 'platform';
+import { controlMaterial } from 'platform';
+import { desktopMenuOptions } from './DesktopMenuOptions';
 import { readDesktopVoiceMicrophone, saveDesktopVoiceMicrophone } from './DesktopVoiceSettingsPreferences';
 
 const MICROPHONE_PERMISSION: Permissions = 'ohos.permission.MICROPHONE';
@@ -162,27 +163,18 @@ export struct DesktopVoiceSettingsMicrophone {
       $r('app.string.desktop_voice_numbered_microphone', index + 1));
   }
 
-  private microphoneOptions(): SelectOption[] {
-    const choices: SelectOption[] = [{ value: this.deviceLabel(),
-      icon: this.selected === undefined ? $r('app.media.dsh_dock_check') : undefined }];
+  private microphoneChoices(): MenuElement[] {
+    const choices: MenuElement[] = [{
+      value: this.deviceLabel(),
+      icon: this.selected === undefined ? $r('app.media.dsh_dock_check') : undefined,
+      action: (): void => { this.select(); }
+    }];
     for (const device of this.devices) {
       choices.push({ value: this.deviceLabel(device),
-        icon: device.id === this.matchedId ? $r('app.media.dsh_dock_check') : undefined });
+        icon: device.id === this.matchedId ? $r('app.media.dsh_dock_check') : undefined,
+        action: (): void => { this.select(device); } });
     }
     return choices;
-  }
-
-  /** 第 0 项是「系统默认」，其后依次是 this.devices。 */
-  private microphoneIndex(): number {
-    if (this.selected === undefined) { return 0; }
-    const index = this.devices.findIndex((device: DesktopVoiceMicrophone): boolean => device.id === this.matchedId);
-    return index < 0 ? 0 : index + 1;
-  }
-
-  private chooseMicrophone(index: number): void {
-    if (index <= 0) { this.select(); return; }
-    const device = this.devices[index - 1];
-    if (device !== undefined) { this.select(device); }
   }
 
   build() {
@@ -190,26 +182,24 @@ export struct DesktopVoiceSettingsMicrophone {
       Row({ space: 12 }) {
         Text($r('app.string.desktop_voice_input_device')).fontSize(14)
           .fontColor($r('sys.color.font_primary')).layoutWeight(1)
-        // 实时电平条：Select 触发器不能自绘内容，所以留在 Select 旁边（原 key / 无障碍文案不变）。
-        if (this.live) {
-          Row({ space: 2 }) {
-            ForEach(SEGMENTS, (segment: number): void => {
-              Blank().width(2).height(10).borderRadius(1)
-                .backgroundColor(segment < this.level ? $r('sys.color.brand') : $r('app.color.workspace_border'))
-            }, (segment: number): string => segment.toString())
-          }.key('desktopVoiceMicLevel').accessibilityText($r('app.string.desktop_voice_input_level'))
-        }
-        Select(this.microphoneOptions())
-          .key('desktopVoiceMicrophone')
-          .selected(this.microphoneIndex())
-          .value(this.deviceLabel(this.selected))
-          .font({ size: 14 })
-          .height(34)
-          .constraintSize({ maxWidth: 250 })
-          .enabled(!this.saving && this.context !== undefined)
-          .systemMaterial(controlMaterial())
-          .menuSystemMaterial(dialogMaterial())
-          .onSelect((index: number, _value: string): void => { this.chooseMicrophone(index); })
+        Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.NORMAL }) {
+          Row({ space: 8 }) {
+            Text(this.deviceLabel(this.selected)).fontSize(14).maxLines(1)
+              .fontColor($r('sys.color.font_primary')).textOverflow({ overflow: TextOverflow.Ellipsis })
+            if (this.live) {
+              Row({ space: 2 }) {
+                ForEach(SEGMENTS, (segment: number): void => {
+                  Blank().width(2).height(10).borderRadius(1)
+                    .backgroundColor(segment < this.level ? $r('sys.color.brand') : $r('app.color.workspace_border'))
+                }, (segment: number): string => segment.toString())
+              }.key('desktopVoiceMicLevel').accessibilityText($r('app.string.desktop_voice_input_level'))
+            }
+            Image($r('app.media.dsh_queue_chevron_down_outline')).width(12).height(12).supportSvg2(true)
+              .accessibilityLevel('no')
+          }
+        }.height(34).borderRadius(8).constraintSize({ maxWidth: 250 }).systemMaterial(controlMaterial())
+          .key('desktopVoiceMicrophone').enabled(!this.saving && this.context !== undefined)
+          .bindMenu(this.microphoneChoices(), desktopMenuOptions(Placement.BottomRight))
       }.width('100%')
       if (this.unavailable()) {
         Text($r('app.string.desktop_voice_device_lost')).key('desktopVoiceMicrophoneUnavailable')

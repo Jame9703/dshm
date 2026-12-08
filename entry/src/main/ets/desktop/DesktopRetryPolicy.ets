@@ -1,7 +1,8 @@
 import type { RpcResult } from 'connection';
 import { SETTINGS_CONFLICT, SETTINGS_DESCRIBE_ENDPOINT, SETTINGS_MUTATE_ENDPOINT } from 'dshcompat';
 import { DesktopHostActions, desktopHostProblem } from './DesktopHostActions';
-import { controlMaterial, dialogMaterial } from 'platform';
+import { desktopMenuOptions } from './DesktopMenuOptions';
+import { controlMaterial } from 'platform';
 import { desktopNewRetryPolicy, desktopRetryChange, desktopRetryDraft, desktopRetryMode, readDesktopRetryDocument,
   switchDesktopRetryMode } from './DesktopRetryPolicyModel';
 import type { DesktopRetryChange, DesktopRetryDocument, DesktopRetryDraft,
@@ -123,21 +124,14 @@ export struct DesktopRetryPolicy {
     this.onOperations?.(this.currentChange());
   }
 
-  private modeIds(): string[] {
-    const ids: string[] = [''];
-    for (const mode of this.document?.modes ?? []) { ids.push(mode.id); }
-    return ids;
-  }
-
-  private modeOptions(): SelectOption[] {
-    return this.modeIds().map((id: string): SelectOption => {
-      return { value: this.modeText(id), icon: this.draft.mode === id ? $r('app.media.dsh_dock_check') : undefined };
-    });
-  }
-
-  private modeIndex(): number {
-    const index = this.modeIds().indexOf(this.draft.mode);
-    return index < 0 ? 0 : index;
+  private modeItems(): MenuElement[] {
+    const items: MenuElement[] = [{ value: this.modeText(''), action: (): void => { this.chooseMode(''); },
+      icon: this.draft.mode === '' ? $r('app.media.dsh_dock_check') : undefined }];
+    for (const mode of this.document?.modes ?? []) {
+      items.push({ value: modeLabel(mode.id), action: (): void => { this.chooseMode(mode.id); },
+        icon: this.draft.mode === mode.id ? $r('app.media.dsh_dock_check') : undefined });
+    }
+    return items;
   }
 
   private modeText(id: string): ResourceStr {
@@ -299,19 +293,14 @@ export struct DesktopRetryPolicy {
     Column({ space: 8 }) {
       Text($r('app.string.desktop_model_retry_title')).fontSize(14).fontWeight(FontWeight.Medium).width('100%')
       if (this.document !== undefined && !this.unsupported) {
-        Select(this.modeOptions())
-          .key('desktopRetryPolicyMode')
-          .selected(this.modeIndex())
-          .value(this.modeText(this.draft.mode))
-          .font({ size: 14 })
-          .enabled(this.canEdit())
-          .width('100%')
-          .systemMaterial(controlMaterial())
-          .menuSystemMaterial(dialogMaterial())
-          .onSelect((index: number, _value: string): void => {
-            const ids = this.modeIds();
-            if (index >= 0 && index < ids.length) { this.chooseMode(ids[index]); }
-          })
+        Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.NORMAL }) {
+          Row({ space: 8 }) {
+            Text(this.modeText(this.draft.mode)).fontSize(14).layoutWeight(1).textAlign(TextAlign.Start)
+            Image($r('app.media.dsh_queue_chevron_down_outline')).width(14).height(14)
+          }.width('100%')
+        }.key('desktopRetryPolicyMode').enabled(this.canEdit()).height(36).width('100%')
+          .borderRadius(8).padding({ left: 12, right: 12 }).systemMaterial(controlMaterial())
+          .bindMenu(this.modeItems(), desktopMenuOptions(Placement.BottomLeft))
         if (this.draft.mode === 'always') {
           Text($r('app.string.desktop_model_retry_always_hint')).fontSize(12)
             .fontColor($r('sys.color.font_secondary')).width('100%')

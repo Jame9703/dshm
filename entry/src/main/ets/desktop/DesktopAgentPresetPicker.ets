@@ -3,7 +3,7 @@ import type { RpcResult } from 'connection';
 import { desktopHostProblem } from './DesktopHostActions';
 import type { DesktopHostActions } from './DesktopHostActions';
 import { desktopPresetVisible } from './DesktopCodingTools';
-import { controlMaterial, dialogMaterial } from 'platform';
+import { desktopMenuOptions } from './DesktopMenuOptions';
 
 interface DesktopAgentPresetChoice {
   id: string;
@@ -83,6 +83,7 @@ export struct DesktopAgentPresetPicker {
   @Prop @Watch('closeMenu') developerTools: boolean = true;
   @State private choices: DesktopAgentPresetChoice[] = [];
   @State private accepted: string = '';
+  @State private open: boolean = false;
   @State private busy: boolean = false;
   private active: boolean = false;
   private version: number = 0;
@@ -106,8 +107,7 @@ export struct DesktopAgentPresetPicker {
 
   private projectionChanged(): void { this.accepted = ''; }
 
-  /** Select 自己管菜单开合；这里只负责让候选表跟上会话 / 可编辑 / 开发者工具开关的变化。 */
-  private closeMenu(): void { this.load(); }
+  private closeMenu(): void { this.open = false; }
 
   private async load(): Promise<void> {
     const host = this.host;
@@ -131,28 +131,14 @@ export struct DesktopAgentPresetPicker {
       desktopPresetVisible(choice.id, choice.name, this.developerTools));
   }
 
-  private optionText(label: ResourceStr): string {
-    return typeof label === 'string' ? label :
-      this.getUIContext().getHostContext()?.resourceManager.getStringSync(label.id) ?? '';
-  }
-
-  /** 候选表（含开发者工具过滤）→ Select 选项；副标题并进选项文案，勾选走 icon。 */
-  private presetOptions(): SelectOption[] {
-    return this.available().map((choice: DesktopAgentPresetChoice): SelectOption => {
-      const name = this.optionText(desktopAgentPresetName(choice.id, choice.name));
-      const hint = this.optionText(displayDescription(choice));
-      return { value: hint.length > 0 ? name + ' · ' + hint : name,
-        icon: this.currentId() === choice.id ? $r('app.media.dsh_dock_check') : undefined };
-    });
-  }
-
-  private presetIndex(): number {
-    const index = this.available().findIndex((choice: DesktopAgentPresetChoice): boolean =>
-      choice.id === this.currentId());
-    return index < 0 ? 0 : index;
+  private menuOptions(): MenuOptions {
+    const options = desktopMenuOptions(Placement.BottomLeft);
+    options.onDisappear = (): void => { this.closeMenu(); };
+    return options;
   }
 
   private async select(choice: DesktopAgentPresetChoice): Promise<void> {
+    this.closeMenu();
     const host = this.host;
     const owner = this.sessionId;
     if (!owner || !this.active || !this.editable || this.busy || host === undefined || this.currentId() === choice.id ||
@@ -171,10 +157,15 @@ export struct DesktopAgentPresetPicker {
     }
   }
 
-  private pickPreset(index: number): void {
-    const choices = this.available();
-    if (index < 0 || index >= choices.length) { return; }
-    this.select(choices[index]);
+  @Builder
+  private PresetMenu() {
+    Menu() {
+      ForEach(this.available(), (choice: DesktopAgentPresetChoice): void => {
+        MenuItem({ content: desktopAgentPresetName(choice.id, choice.name), labelInfo: displayDescription(choice) })
+          .key('desktopAgentPreset-' + choice.id).selectIcon(true).selected(this.currentId() === choice.id)
+          .onChange((): void => { this.select(choice); })
+      }, (choice: DesktopAgentPresetChoice): string => choice.id)
+    }
   }
 
   @Builder
@@ -189,19 +180,22 @@ export struct DesktopAgentPresetPicker {
     Row() {
       if (this.editable) {
         if (this.choices.length > 0 && this.currentId()) {
-          // WebUI 的 AgentPresetSeat：min-height 28、padding 0 8、radius-sm 8、gap 4、chevron 14
-          // （AgentPresetSeat.module.css:18-35）；原生此前 30 / 6 / 7 / 6 / 11，五处同时偏小。
-          Select(this.presetOptions())
-            .key('desktopAgentPresetPicker')
-            .selected(this.presetIndex())
-            .value(this.optionText(this.currentName()))
-            .font({ size: 13 })
-            .height(28)
-            .enabled(!this.busy && this.available().length > 0)
-            .accessibilityText($r('app.string.desktop_a11y_agent_preset_picker'))
-            .systemMaterial(controlMaterial())
-            .menuSystemMaterial(dialogMaterial())
-            .onSelect((index: number, _value: string): void => { this.pickPreset(index); })
+          Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+            // WebUI 的 AgentPresetSeat：min-height 28、padding 0 8、radius-sm 8、gap 4、chevron 14
+            // （AgentPresetSeat.module.css:18-35）；原生此前 30 / 6 / 7 / 6 / 11，五处同时偏小。
+            Row({ space: 4 }) {
+              this.Caption()
+              Image($r('app.media.dsh_queue_chevron_down_outline')).width(14).height(14).supportSvg2(true)
+                .accessibilityLevel('no')
+            }
+          }.key('desktopAgentPresetPicker').height(28).padding({ left: 8, right: 8 }).borderRadius(8).focusOnTouch(false)
+          .accessibilityGroup(true).accessibilitySelected(this.open)
+          .accessibilityText($r('app.string.desktop_a11y_agent_preset_picker'))
+          .enabled(!this.busy && this.available().length > 0).onClick((): void => {
+            this.open = !this.open;
+            if (this.open) { this.load(); }
+          })
+          .bindMenu(this.open, this.PresetMenu, this.menuOptions())
         }
       } else {
         Row({ space: 6 }) { this.Caption() }

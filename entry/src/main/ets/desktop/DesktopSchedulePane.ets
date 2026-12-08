@@ -1,4 +1,4 @@
-import { controlMaterial, dialogMaterial } from 'platform';
+import { dialogMaterial } from 'platform';
 import { getArray, getBoolean, getNumber, getRecord, getString } from 'connection';
 import type { RpcResult } from 'connection';
 import { DesktopHostActions, desktopHostProblem } from './DesktopHostActions';
@@ -40,6 +40,41 @@ export interface DesktopScheduleTargetWorkspaceChoice {
 export interface DesktopScheduleTargetPresetChoice {
   id: string;
   label: ResourceStr;
+}
+
+/**
+ * 菜单行：主标题 + 可选副标题。共享的 DesktopMenuRow 只画单行，而 WebUI 的
+ * targetMenuItem / workspaceMenuItem 是两行（TaskManagerPage.module.css:120、
+ * :134-135），目标项副标题还是 12 号（:121-131）。按要求不改共享菜单组件，
+ * 所以在 SchedulePane 内部自绘一条两行菜单项。
+ */
+@Component
+struct ScheduleMenuChoiceRow {
+  label: ResourceStr = '';
+  detail: ResourceStr = '';
+  hasDetail: boolean = false;
+  rowId: string = 'desktopScheduleMenuChoice';
+  rowEnabled: boolean = true;
+  rowSelected: boolean = false;
+  onChoose: () => void = (): void => {};
+
+  @Builder
+  private Content() {
+    Column({ space: 2 }) {
+      Text(this.label).width('100%').fontSize(13).lineHeight(20).maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor($r('sys.color.font_primary'))
+      if (this.hasDetail) {
+        Text(this.detail).width('100%').fontSize(12).lineHeight(18).maxLines(2)
+          .textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor($r('sys.color.font_tertiary'))
+      }
+    }.width('100%').alignItems(HorizontalAlign.Start).padding({ left: 12, right: 12, top: 6, bottom: 6 })
+  }
+
+  build() {
+    MenuItem(this.Content).id(this.rowId).padding(0).enabled(this.rowEnabled)
+      .selectIcon(true).selected(this.rowSelected)
+      .onChange((_selected: boolean): void => { if (this.rowEnabled) { this.onChoose(); } })
+  }
 }
 
 /** 规则档（预设层）：只是 UI 分组，落库仍是 timing() 的七种 payload。 */
@@ -266,12 +301,6 @@ export struct DesktopSchedulePane {
   private searchIndex?: DesktopPluginComponentSearch;
   private searchRevision: number = 0;
   @State private paneWidth: number = 0;
-  /**
-   * 工作区下拉的「丢弃选中」计数：原生 Select 选中任意一项都会把按钮文案换成该项并收起菜单，
-   * 而末项「未分组」是不可选、不能写回的，只能在 onSelect 里丢弃。丢掉时自增一次，
-   * 让下拉重绘把按钮文案拉回 targetWorkspaceLabel()（否则会停在「未分组」）。
-   */
-  @State private pickRevision: number = 0;
   @State private conflict: boolean = false;
   private stopCatalog?: () => void;
   private originalTitle: string = '';
@@ -684,21 +713,6 @@ export struct DesktopSchedulePane {
     return choice === undefined ? $r('app.string.desktop_schedule_rule_fallback') : choice.title;
   }
 
-  private presetOptions(): SelectOption[] {
-    return PRESETS.map((row: SchedulePreset): SelectOption => {
-      return { value: row.title };
-    });
-  }
-
-  private presetIndex(): number {
-    const index = PRESETS.findIndex((row: SchedulePreset): boolean => row.id === this.rulePreset());
-    return index < 0 ? 0 : index;
-  }
-
-  private choosePresetAt(index: number): void {
-    if (index >= 0 && index < PRESETS.length) { this.choosePreset(PRESETS[index].id); }
-  }
-
   /** 新建草稿的默认一次性时刻：UTC 的一小时后（WebUI defaultTiming，editor-timing.ts:50-61）。 */
   private oneShotDate(): string {
     const at = new Date(Date.now() + 3600000);
@@ -1062,101 +1076,6 @@ export struct DesktopSchedulePane {
   }
 
   private chooseTargetPreset(id: string): void { this.preset = id; }
-
-  /** `Select.value()` 只收 string / Resource，标签辅助函数返回的是 ResourceStr，这里统一解成字符串。 */
-  private labelText(value: ResourceStr): string {
-    if (typeof value === 'string') { return value; }
-    return this.getUIContext().getHostContext()?.resourceManager.getStringSync(value) ?? '';
-  }
-
-  /**
-   * 原生 Select 的选项只有一行文案（SelectOption 只有 value/icon），所以副标题拼在标题后面
-   * （「标题 · 副标题」）。原来的 ScheduleMenuChoiceRow 两行菜单项已随之删掉。
-   */
-  private resolveText(value: ResourceStr): string {
-    if (typeof value === 'string') { return value; }
-    return this.getUIContext().getHostContext()?.resourceManager.getStringSync(value) ?? '';
-  }
-
-  private optionText(title: ResourceStr, detail: ResourceStr): string {
-    const name = this.resolveText(title);
-    const sub = this.resolveText(detail);
-    return sub.length > 0 ? name + ' · ' + sub : name;
-  }
-
-  /** 菜单宽度随面板：WebUI 的 .targetMenu / .workspaceMenu 宽 320（TaskManagerPage.module.css:118/132）。 */
-  private targetMenuWidth(): number {
-    return Math.min(320, Math.max(200, this.paneWidth - 24));
-  }
-
-  private targetIds(): string[] {
-    return this.targetItems().map((row: ScheduleRuleChoice): string => row.id);
-  }
-
-  private targetOptions(): SelectOption[] {
-    return this.targetItems().map((row: ScheduleRuleChoice): SelectOption => {
-      return { value: this.optionText(row.title, row.hint ?? ''),
-        icon: this.targetKind === row.id ? $r('app.media.dsh_dock_check') : undefined };
-    });
-  }
-
-  private targetIndex(): number {
-    const index = this.targetIds().indexOf(this.targetKind);
-    return index < 0 ? 0 : index;
-  }
-
-  private sessionOptions(): SelectOption[] {
-    return this.targetSessions.map((row: DesktopScheduleTargetSessionChoice): SelectOption => {
-      return { value: this.optionText(row.title, this.targetSessionTail(row.id)),
-        icon: this.targetSession === row.id ? $r('app.media.dsh_dock_check') : undefined };
-    });
-  }
-
-  private sessionIndex(): number {
-    return this.targetSessions.findIndex((row: DesktopScheduleTargetSessionChoice): boolean =>
-      row.id === this.targetSession);
-  }
-
-  /** 末项固定是「未分组」（不可选）：它只是把 cwd 留空，选中时 onSelect 按 index 丢弃。 */
-  private workspaceOptions(): SelectOption[] {
-    const options: SelectOption[] = this.targetWorkspaces.map((row: DesktopScheduleTargetWorkspaceChoice): SelectOption => {
-      return { value: this.optionText(row.title, row.path),
-        icon: this.cwd.trim() === row.path ? $r('app.media.dsh_dock_check') : undefined };
-    });
-    options.push({ value: this.resolveText($r('app.string.desktop_schedule_workspace_ungrouped')) });
-    return options;
-  }
-
-  private workspaceIndex(): number {
-    const current = this.cwd.trim();
-    const index = this.targetWorkspaces.findIndex((row: DesktopScheduleTargetWorkspaceChoice): boolean =>
-      row.path === current);
-    // 读一次 pickRevision 只为建立依赖（值恒为 false 的分支）：命中被丢弃的「未分组」时靠它触发重绘。
-    return this.pickRevision < 0 ? -1 : index;
-  }
-
-  /** 「默认」= 不写 agentPreset（target() 里空字符串一律不写入），固定是首项。 */
-  private targetPresetIds(): string[] {
-    const ids: string[] = [''];
-    for (const row of this.targetPresets) { ids.push(row.id); }
-    return ids;
-  }
-
-  private targetPresetOptions(): SelectOption[] {
-    const options: SelectOption[] = [{
-      value: this.resolveText($r('app.string.desktop_settings_presets_default_badge')),
-      icon: this.preset.length === 0 ? $r('app.media.dsh_dock_check') : undefined
-    }];
-    for (const row of this.targetPresets) {
-      options.push({ value: this.resolveText(row.label),
-        icon: this.preset === row.id ? $r('app.media.dsh_dock_check') : undefined });
-    }
-    return options;
-  }
-
-  private targetPresetIndex(): number {
-    return this.targetPresetIds().indexOf(this.preset);
-  }
 
   private target(): Record<string, Object> {
     const result: Record<string, Object> = { 'kind': this.targetKind };
@@ -1573,15 +1492,12 @@ export struct DesktopSchedulePane {
         // 8 档预设：WebUI 的「重复」行是 RuleSelectRow（TaskEditorFields.tsx:193-198）。
         // 档位是从 kind/rule/weekday 派生的（schedulePresetId），所以这里显示的是「当前生效的档」，
         // 而不是「上次点过的档」。
-        Select(this.presetOptions())
+        Button(this.presetTitle(), { buttonStyle: ButtonStyleMode.TEXTUAL })
           .key('desktopScheduleRulePicker')
-          .selected(this.presetIndex())
-          .value(this.presetTitle())
-          .font({ size: 14 })
           .enabled(!this.busy)
-          .systemMaterial(controlMaterial())
-          .menuSystemMaterial(dialogMaterial())
-          .onSelect((index: number, _value: string): void => { this.choosePresetAt(index); })
+          .bindMenu(PRESETS.map((row: SchedulePreset): MenuElement => {
+            return { value: row.title, 'action': (): void => { this.choosePreset(row.id); } };
+          }), desktopMenuOptions(Placement.BottomLeft))
         // 规则卡：左右 12 内距 + 0.5 描边 + r16（TaskManagerPage.module.css:804-811 .ruleRows）。
         Column({ space: 0 }) {
           if (this.rulePreset() === 'minutely' || this.rulePreset() === 'hourly') {
@@ -1733,80 +1649,41 @@ export struct DesktopSchedulePane {
         Text($r('app.string.desktop_schedule_target_fallback')).fontSize(14)
         // 目标类型（WebUI TaskEditorFields.tsx:176-186）：会话 / 新建两项各带副标题，
         // 新建项副标题「每次运行都创建独立会话」，会话项「首次运行创建，之后沿用这个会话」。
-        // 原生 Select 的选项只有一行，副标题拼在标题后（optionText）。
-        Select(this.targetOptions())
+        Button(this.targetTitle(), { buttonStyle: ButtonStyleMode.TEXTUAL })
           .key('desktopScheduleTargetPicker')
-          .selected(this.targetIndex())
-          .value(this.targetTitle())
-          .font({ size: 14 })
-          .optionFont({ size: 13 })
           .accessibilityText(this.targetTitle())
           .enabled(!this.busy)
-          .optionWidth(this.targetMenuWidth())
-          .systemMaterial(controlMaterial())
-          .menuSystemMaterial(dialogMaterial())
-          .onSelect((index: number, _value: string): void => {
-            const ids = this.targetIds();
-            if (index >= 0 && index < ids.length) { this.chooseTarget(ids[index]); }
-          })
+          .bindMenu(this.TargetPickerMenu, desktopMenuOptions(Placement.BottomLeft))
         if (this.targetKind === 'session') {
           // 会话目标：WebUI 的 session 项就是「沿用当前会话」（:151、:178），本身没有会话清单；
           // 本仓原先把会话 id 摊成输入框，这里改成现存会话菜单（标题 + id 尾部）。
           // 没有候选会话时整项不显示（WebUI 在该情形连 session 选项都不列）。
           if (this.targetSessions.length > 0) {
-            Select(this.sessionOptions())
+            Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+              Text(this.targetSessionLabel()).fontSize(14)
+            }
               .key('desktopScheduleSessionPicker')
-              .selected(this.sessionIndex())
-              .value(this.labelText(this.targetSessionLabel()))
-              .font({ size: 14 })
-              .optionFont({ size: 13 })
-              .accessibilityText(this.labelText(this.targetSessionLabel()))
               .enabled(!this.busy)
-              .optionWidth(this.targetMenuWidth())
-              .systemMaterial(controlMaterial())
-              .menuSystemMaterial(dialogMaterial())
-              .onSelect((index: number, _value: string): void => {
-                const choices = this.targetSessions;
-                if (index >= 0 && index < choices.length) { this.chooseTargetSession(choices[index].id); }
-              })
+              .bindMenu(this.SessionPickerMenu, desktopMenuOptions(Placement.BottomLeft))
           }
         } else {
           // 工作区（WebUI :187-190）：菜单项「名称 + 路径」，末项「未分组」禁用不可选；
-          // 未分组时 cwd 保持空，payload 就不写 cwd。原生 Select 没有禁用项，末项在 onSelect 里丢弃。
-          Select(this.workspaceOptions())
+          // 未分组时 cwd 保持空，payload 就不写 cwd。
+          Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+              Text(this.targetWorkspaceLabel()).fontSize(14)
+            }
             .key('desktopScheduleWorkspacePicker')
-            .selected(this.workspaceIndex())
-            .value(this.labelText(this.targetWorkspaceLabel()))
-            .font({ size: 14 })
-            .optionFont({ size: 13 })
-            .accessibilityText(this.labelText(this.targetWorkspaceLabel()))
             .enabled(!this.busy)
-            .optionWidth(this.targetMenuWidth())
-            .systemMaterial(controlMaterial())
-            .menuSystemMaterial(dialogMaterial())
-            .onSelect((index: number, _value: string): void => {
-              const choices = this.targetWorkspaces;
-              if (index >= 0 && index < choices.length) { this.chooseTargetWorkspace(choices[index].path); }
-              else { this.pickRevision++; }
-            })
-          // 预设：有名单就给下拉（含「默认」= 不写 agentPreset），没有名单就保留原来的文本输入。
+            .bindMenu(this.WorkspacePickerMenu, desktopMenuOptions(Placement.BottomLeft))
+          // 预设：有名单就给菜单（含「默认」= 不写 agentPreset），没有名单就保留原来的文本输入。
           // 本页目前没有预设表（DesktopWorkspace 不持有 AgentPresetRow），见交付报告。
           if (this.targetPresets.length > 0) {
-            Select(this.targetPresetOptions())
+            Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+              Text(this.targetPresetLabel()).fontSize(14)
+            }
               .key('desktopSchedulePresetPicker')
-              .selected(this.targetPresetIndex())
-              .value(this.labelText(this.targetPresetLabel()))
-              .font({ size: 14 })
-              .optionFont({ size: 13 })
-              .accessibilityText(this.labelText(this.targetPresetLabel()))
               .enabled(!this.busy)
-              .optionWidth(this.targetMenuWidth())
-              .systemMaterial(controlMaterial())
-              .menuSystemMaterial(dialogMaterial())
-              .onSelect((index: number, _value: string): void => {
-                const ids = this.targetPresetIds();
-                if (index >= 0 && index < ids.length) { this.chooseTargetPreset(ids[index]); }
-              })
+              .bindMenu(this.PresetPickerMenu, desktopMenuOptions(Placement.BottomLeft))
           } else {
             TextInput({ text: this.preset, placeholder: $r('app.string.desktop_schedule_field_preset') })
               .key('desktopSchedulePresetInput').enabled(!this.busy)
@@ -1815,6 +1692,88 @@ export struct DesktopSchedulePane {
         }
       }.width('100%').alignItems(HorizontalAlign.Start)
     }.width('100%').alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  private TargetPickerMenu() {
+    Menu() {
+      ForEach(this.targetItems(), (row: ScheduleRuleChoice): void => {
+        ScheduleMenuChoiceRow({
+          label: row.title,
+          detail: row.hint === undefined ? '' : row.hint,
+          hasDetail: row.hint !== undefined,
+          rowId: 'desktopScheduleTarget-' + row.id,
+          rowSelected: this.targetKind === row.id,
+          onChoose: (): void => { this.chooseTarget(row.id); }
+        })
+      }, (row: ScheduleRuleChoice): string => row.id)
+    }
+    // WebUI 的 .targetMenu 宽 320（TaskManagerPage.module.css:118）；这里按面板宽度收一档。
+    .width(Math.min(320, Math.max(200, this.paneWidth - 24)))
+  }
+
+  @Builder
+  private SessionPickerMenu() {
+    Menu() {
+      ForEach(this.targetSessions, (choice: DesktopScheduleTargetSessionChoice): void => {
+        ScheduleMenuChoiceRow({
+          label: choice.title,
+          detail: this.targetSessionTail(choice.id),
+          hasDetail: this.targetSessionTail(choice.id).length > 0,
+          rowId: 'desktopScheduleSession-' + choice.id,
+          rowSelected: this.targetSession === choice.id,
+          onChoose: (): void => { this.chooseTargetSession(choice.id); }
+        })
+      }, (choice: DesktopScheduleTargetSessionChoice): string => choice.id)
+    }
+    .width(Math.min(320, Math.max(200, this.paneWidth - 24)))
+  }
+
+  @Builder
+  private WorkspacePickerMenu() {
+    Menu() {
+      ForEach(this.targetWorkspaces, (choice: DesktopScheduleTargetWorkspaceChoice): void => {
+        ScheduleMenuChoiceRow({
+          label: choice.title,
+          detail: choice.path,
+          hasDetail: choice.path.length > 0,
+          rowId: 'desktopScheduleWorkspace-' + choice.id,
+          rowSelected: this.cwd.trim() === choice.path,
+          onChoose: (): void => { this.chooseTargetWorkspace(choice.path); }
+        })
+      }, (choice: DesktopScheduleTargetWorkspaceChoice): string => choice.id)
+      // WebUI :189 的未分组项 `{ id: '', label: ungrouped, disabled: true }` 只在无工作区时出现；
+      // QE 第 5 条要求它固定作末项且不可选 —— 选了工作区才写 cwd，未分组就是 cwd 留空。
+      ScheduleMenuChoiceRow({
+        label: $r('app.string.desktop_schedule_workspace_ungrouped'),
+        rowId: 'desktopScheduleWorkspace-ungrouped',
+        rowEnabled: false
+      })
+    }
+    // WebUI 的 .workspaceMenu 宽 320（TaskManagerPage.module.css:132）。
+    .width(Math.min(320, Math.max(200, this.paneWidth - 24)))
+  }
+
+  @Builder
+  private PresetPickerMenu() {
+    Menu() {
+      // 「默认」= 不写 agentPreset（target() 里空字符串一律不写入）。
+      ScheduleMenuChoiceRow({
+        label: $r('app.string.desktop_settings_presets_default_badge'),
+        rowId: 'desktopSchedulePreset-default',
+        rowSelected: this.preset.length === 0,
+        onChoose: (): void => { this.chooseTargetPreset(''); }
+      })
+      ForEach(this.targetPresets, (choice: DesktopScheduleTargetPresetChoice): void => {
+        ScheduleMenuChoiceRow({
+          label: choice.label,
+          rowId: 'desktopSchedulePreset-' + choice.id,
+          rowSelected: this.preset === choice.id,
+          onChoose: (): void => { this.chooseTargetPreset(choice.id); }
+        })
+      }, (choice: DesktopScheduleTargetPresetChoice): string => choice.id)
+    }
+    .width(Math.min(320, Math.max(200, this.paneWidth - 24)))
   }
 
   @Builder

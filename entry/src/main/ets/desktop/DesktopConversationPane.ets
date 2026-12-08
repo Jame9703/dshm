@@ -8,7 +8,7 @@ import { pasteboard } from '@kit.BasicServicesKit';
 import { i18n, resourceManager } from '@kit.LocalizationKit';
 import { getRecord, getString } from 'connection';
 import { FILE_UPLOAD_ENDPOINT, SESSION_CANCEL_ENDPOINT, SESSION_PROMPT_ENDPOINT } from 'dshcompat';
-import { composerButtonMaterial, composerMaterial, controlMaterial, copyText, dialogMaterial, openFileLocation, motionDuration }
+import { composerButtonMaterial, composerMaterial, copyText, dialogMaterial, openFileLocation, motionDuration }
   from 'platform';
 import { DESKTOP_ATTACHMENT_DROP_TYPES, desktopClipboardHasAttachments, desktopClipboardHasText,
   desktopDroppedFiles } from './DesktopAttachmentIntake';
@@ -486,6 +486,7 @@ export struct DesktopConversationPane {
   @State private paletteFilter: string = '';
   @State private highlight: number = 0;
   @State private riskPreset: string = '';
+  @State private permissionMenuOpen: boolean = false;
   @State private sessionTitleContextOwner: string = '';
   private sessionTitleContextSerial: number = 0;
   private sessionTitleContextOffset: Position = { x: 0, y: 0 };
@@ -1708,6 +1709,7 @@ export struct DesktopConversationPane {
   }
 
   private closePermissionChoices(): void {
+    this.permissionMenuOpen = false;
     if (this.palette === 'permission') {
       if (this.slashToken !== undefined) { this.dismissedDraft = this.draft.text; }
       this.closePalette();
@@ -1754,34 +1756,19 @@ export struct DesktopConversationPane {
    * 选中后 bash 与终端一律抛 SandboxUnavailableError；这里把它标灰并挂上原因，
    * 免得用户在「看着能用」的菜单里把命令能力关掉却不知道为什么。
    */
-  /** 权限菜单条目的 Select 版本：不可用档照旧把原因并进文案，勾选走 icon。 */
-  private permissionOptions(): SelectOption[] {
+  private permissionMenuItems(): MenuElement[] {
     const snapshot = this.snapshot;
     if (snapshot === undefined) { return []; }
-    return snapshot.permissions.map((row: DesktopPermissionOption): SelectOption => {
+    const owner = snapshot.sessionId;
+    const version = snapshot.permissionCatalogVersion;
+    return snapshot.permissions.map((row: DesktopPermissionOption): MenuElement => {
       const unavailable = desktopWorkspaceWriteUnavailable(row.value);
       return {
-        value: (this.permissionLabel(row.value, row.title) || row.title) +
-          (unavailable ? this.permissionUnavailableSuffix() : ''),
-        icon: row.value === snapshot.permission ? $r('app.media.dsh_dock_check') : undefined
+        value: (row.value === snapshot.permission ? '✓ ' : '') +
+          (this.permissionLabel(row.value, row.title) || row.title) + (unavailable ? this.permissionUnavailableSuffix() : ''),
+        action: (): void => { this.chooseFooterPermission(owner, version, row.value); }
       };
     });
-  }
-
-  private permissionIndex(): number {
-    const snapshot = this.snapshot;
-    if (snapshot === undefined) { return 0; }
-    const index = snapshot.permissions.findIndex((row: DesktopPermissionOption): boolean =>
-      row.value === snapshot.permission);
-    return index < 0 ? 0 : index;
-  }
-
-  /** 原菜单项 action：仍走 chooseFooterPermission（版本 / 所有者复核 + 高危二次确认都在里面）。 */
-  private pickPermission(index: number): void {
-    const snapshot = this.snapshot;
-    if (snapshot === undefined || index < 0 || index >= snapshot.permissions.length) { return; }
-    this.chooseFooterPermission(snapshot.sessionId, snapshot.permissionCatalogVersion,
-      snapshot.permissions[index].value);
   }
 
   /** 输入卡上的权限药丸文案；当前档不可用时同样带上原因。 */
@@ -1795,7 +1782,14 @@ export struct DesktopConversationPane {
     return desktopWorkspaceWriteUnavailable(current ?? '') ? label + this.permissionUnavailableSuffix() : label;
   }
 
+  private permissionMenuOptions(): MenuOptions {
+    const options = desktopMenuOptions(this.menuOptions?.placement ?? Placement.TopLeft);
+    options.onDisappear = (): void => { this.permissionMenuOpen = false; };
+    return options;
+  }
+
   private chooseFooterPermission(owner: string, version: number, preset: string): void {
+    this.permissionMenuOpen = false;
     if (!this.canChoosePermission(owner, version, preset)) { return; }
     if (!this.requiresPermissionConsent(preset)) { this.onPermission(preset); return; }
     this.closePalette();
@@ -4269,23 +4263,30 @@ export struct DesktopConversationPane {
         systemMaterial: desktopMenuOptions(Placement.TopLeft).systemMaterial,
         onStateChange: (event): void => { this.composerPopupChanged(true, event.isVisible); } })
       if (this.composerHasPermission()) {
-        // WebUI 的权限药丸是 28 高、padding 0 4px 0 12px，标签 13/20、字重 500（PermissionSelect.module.css:7-17）。
-        Select(this.permissionOptions())
-          .key('desktopComposerPermission')
-          .selected(this.permissionIndex())
-          .value(this.permissionPillLabel())
-          .font({ size: 13, weight: FontWeight.Medium })
-          .fontColor($r('sys.color.font_secondary'))
+        // WebUI 的权限药丸是 28 高、padding 0 4px 0 12px，标签 13/20、字重 500（PermissionSelect.module.css:7-17）；
+        // Button 的字符串 label 不能设行高，这里换成 Text 标签。
+        Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+          // WebUI 的触发器是「标签 + 12px 下箭头、gap 4」（PermissionSelect.module.css:1-19/78-85），
+          // 文字用 label-secondary；此前原生只有标签且用强调色，看起来像链接而不是下拉。
+          Row({ space: 4 }) {
+            Text(this.permissionPillLabel())
+              .fontSize(13).lineHeight(20).fontWeight(FontWeight.Medium)
+              .fontColor($r('sys.color.font_secondary'))
+              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+            Image($r('app.media.dsh_queue_chevron_down_outline')).width(12).height(12).supportSvg2(true)
+              .draggable(false).accessibilityLevel('no')
+          }
+          .constraintSize({ minWidth: 0 })
+        }
           .height(28).flexShrink(0).borderRadius(8).enabled(!this.busy).focusOnTouch(false)
-          .padding(this.composerPermissionPadding())
-          .constraintSize({ maxWidth: this.composerPermissionMaxWidth() })
+          .padding(this.composerPermissionPadding()).constraintSize({ maxWidth: this.composerPermissionMaxWidth() })
+          .key('desktopComposerPermission')
           .onSizeChange((_old: SizeOptions, size: SizeOptions): void => {
             const width = Math.ceil(Number(size.width));
             if (width > 0 && width !== this.composerPermissionWidth) { this.composerPermissionWidth = width; }
           })
-          .systemMaterial(controlMaterial())
-          .menuSystemMaterial(dialogMaterial())
-          .onSelect((index: number, _value: string): void => { this.pickPermission(index); })
+          .onClick((): void => { this.permissionMenuOpen = !this.permissionMenuOpen; })
+          .bindMenu(this.permissionMenuOpen, this.permissionMenuItems(), this.permissionMenuOptions())
       }
       ForEach([this.sessionId], (owner: string): void => {
         Row() {

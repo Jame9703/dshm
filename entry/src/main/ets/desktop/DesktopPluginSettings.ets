@@ -1,7 +1,7 @@
 import { KeyCode } from '@kit.InputKit';
 import { projectModelCatalog } from 'appstate';
 import type { ModelOption } from 'appstate';
-import { controlMaterial, dialogMaterial, openExternalUrl } from 'platform';
+import { controlMaterial, openExternalUrl } from 'platform';
 import { getArray, getBoolean, getField, getRecord, getString } from 'connection';
 import { CREDENTIALS_DESCRIBE_ENDPOINT, CREDENTIALS_SET_ENDPOINT, MODEL_CATALOG_ENDPOINT, SETTINGS_CONFLICT, SETTINGS_DESCRIBE_ENDPOINT,
   SETTINGS_MUTATE_ENDPOINT } from 'dshcompat';
@@ -748,31 +748,16 @@ export struct DesktopPluginSettings {
     if (destination) { openExternalUrl(destination); }
   }
 
-  private billingModes(): string[] { return ['auto', 'account', 'api-key']; }
-
-  private billingOptions(capability: string): SelectOption[] {
-    const current = this.field(WEB_API_SETTINGS, capability + 'Billing') || 'auto';
-    return this.billingModes().map((mode: string): SelectOption => ({
-      value: this.billingLabel(mode),
-      icon: mode === current ? $r('app.media.dsh_dock_check') : undefined
-    }));
-  }
-
-  private billingIndex(capability: string): number {
-    const index = this.billingModes().indexOf(this.field(WEB_API_SETTINGS, capability + 'Billing') || 'auto');
-    return index < 0 ? 0 : index;
-  }
-
-  /** 原 billingChoices 的 action：可编辑、未锁定、且确实换档才写回。 */
-  private pickBilling(capability: string, index: number): void {
-    const modes = this.billingModes();
-    if (index < 0 || index >= modes.length) { return; }
+  private billingChoices(capability: string): MenuElement[] {
     const field = capability + 'Billing';
-    const mode = modes[index];
-    const current = this.field(WEB_API_SETTINGS, field) || 'auto';
-    if (this.canEdit() && current !== mode && !desktopPluginBillingLocked(this.document(WEB_API_SETTINGS), capability)) {
-      this.choose(WEB_API_SETTINGS, field, mode, 'auto');
-    }
+    return ['auto', 'account', 'api-key'].map((mode: string): MenuElement => ({
+      value: this.billingLabel(mode), action: (): void => {
+        const current = this.field(WEB_API_SETTINGS, field) || 'auto';
+        if (this.canEdit() && current !== mode && !desktopPluginBillingLocked(this.document(WEB_API_SETTINGS), capability)) {
+          this.choose(WEB_API_SETTINGS, field, mode, 'auto');
+        }
+      }
+    }));
   }
 
   private billingLabel(mode: string): Resource {
@@ -977,15 +962,12 @@ export struct DesktopPluginSettings {
         }
       }.width('100%')
       Row({ space: 8 }) {
-        Select(this.billingOptions(capability))
+        Button(this.billingLabel(this.field(WEB_API_SETTINGS, capability + 'Billing')), { buttonStyle: ButtonStyleMode.NORMAL })
           .key('pluginSetting-' + capability + 'Billing')
-          .selected(this.billingIndex(capability))
-          .value(this.billingLabel(this.field(WEB_API_SETTINGS, capability + 'Billing')))
-          .font({ size: 13 })
-          .enabled(this.canEdit() && !desktopPluginBillingLocked(this.document(WEB_API_SETTINGS), capability))
+          .height(34).padding({ left: 12, right: 12 }).borderRadius(8)
           .systemMaterial(controlMaterial())
-          .menuSystemMaterial(dialogMaterial())
-          .onSelect((index: number, _value: string): void => { this.pickBilling(capability, index); })
+          .enabled(this.canEdit() && !desktopPluginBillingLocked(this.document(WEB_API_SETTINGS), capability))
+          .bindMenu(this.billingChoices(capability), desktopMenuOptions(Placement.BottomLeft))
         if (desktopPluginBillingLocked(this.document(WEB_API_SETTINGS), capability) &&
           this.foundEdit(WEB_API_SETTINGS, capability + 'Billing') !== undefined) {
           Button($r('app.string.desktop_plugin_settings_revert'), { buttonStyle: ButtonStyleMode.TEXTUAL })

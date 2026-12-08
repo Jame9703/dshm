@@ -1,5 +1,5 @@
 import { DesktopDelimitedPreview, DesktopSheetSelection } from './DesktopDelimitedPreview';
-import { controlMaterial, dialogMaterial } from 'platform';
+import { desktopMenuOptions } from './DesktopMenuOptions';
 import { DesktopWorkbook, DesktopWorkbookSheet } from './DesktopWorkbookModel';
 
 const ZOOM_PRESETS: number[] = [10, 30, 50, 70, 100, 150, 200, 300, 400];
@@ -46,15 +46,11 @@ export struct DesktopWorkbookPreview {
     }).join(separator);
   }
 
-  private zoomOptions(): SelectOption[] {
-    return ZOOM_PRESETS.map((value: number): SelectOption => {
-      return { value: String(value) + '%' };
-    });
-  }
-
-  private zoomIndex(): number {
-    const index = ZOOM_PRESETS.findIndex((value: number): boolean => value === this.zoom);
-    return index < 0 ? 0 : index;
+  private zoomOptions(): MenuElement[] {
+    return ZOOM_PRESETS.map((value: number): MenuElement => ({
+      value: String(value) + '%',
+      action: (): void => { this.setZoom(value); }
+    }));
   }
 
   @Builder
@@ -95,15 +91,10 @@ export struct DesktopWorkbookPreview {
         })
       this.FooterButton($r('app.media.dsh_spreadsheet_minus'), $r('app.string.desktop_table_zoom_out'),
         'desktopWorkbookZoomOut', 16, this.zoom !== 10, (): void => { this.setZoom(this.zoom - 10); })
-      Select(this.zoomOptions())
-        .key('desktopWorkbookZoom')
-        .selected(this.zoomIndex()).value(String(this.zoom) + '%')
-        .font({ size: 12 }).fontColor('#222222')
-        .height(24).width(48).padding(0).borderRadius(4).focusOnTouch(false)
-        .systemMaterial(controlMaterial()).menuSystemMaterial(dialogMaterial())
-        .onSelect((index: number, _value: string): void => {
-          if (index >= 0 && index < ZOOM_PRESETS.length) { this.setZoom(ZOOM_PRESETS[index]); }
-        })
+      Button(String(this.zoom) + '%', { type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL })
+        .height(24).width(48).fontSize(12).padding(0).borderRadius(4).focusOnTouch(false)
+        .fontColor('#222222').key('desktopWorkbookZoom')
+        .bindMenu(this.zoomOptions(), desktopMenuOptions(Placement.Top))
       this.FooterButton($r('app.media.dsh_spreadsheet_plus'), $r('app.string.desktop_table_zoom_in'),
         'desktopWorkbookZoomIn', 16, this.zoom !== 400, (): void => { this.setZoom(this.zoom + 10); })
     }.width('100%').height(29).backgroundColor('#f7f7f7').border({ width: { top: 0.5 }, color: '#dedede' })

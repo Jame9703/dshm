@@ -4,7 +4,7 @@ import { desktopMenuOptions } from '../desktop/DesktopMenuOptions';
 import { desktopPiAiAddReasoningLevel, desktopPiAiChangeReasoningLevel, desktopPiAiChangeReasoningWire,
   desktopPiAiReasoningChoices, desktopPiAiReasoningEnabled, desktopPiAiReasoningLabel, desktopPiAiReasoningModel }
   from '../desktop/DesktopPiAiReasoning';
-import { controlMaterial, dialogMaterial } from 'platform';
+import { controlMaterial } from 'platform';
 
 @Component
 export struct PiAiModelReasoning {
@@ -36,28 +36,16 @@ export struct PiAiModelReasoning {
     this.onChange(desktopPiAiReasoningEnabled(this.model, enabled, this.protocol.levels));
   }
 
-  private levelChoices(index: number): string[] {
-    return desktopPiAiReasoningChoices(this.entries(), this.levelAt(index), this.protocol.levels);
-  }
-
-  private levelOptions(index: number): SelectOption[] {
+  private levelMenu(index: number): MenuElement[] {
     const selected = this.levelAt(index);
-    return this.levelChoices(index).map((level: string): SelectOption => {
-      return { value: level, icon: level === selected ? $r('app.media.dsh_dock_check') : undefined };
-    });
-  }
-
-  private levelIndex(index: number): number {
-    const at = this.levelChoices(index).indexOf(this.levelAt(index));
-    return at < 0 ? 0 : at;
-  }
-
-  /** 原 levelMenu 的 action：不可编辑直接返回，否则写回新的推理档。 */
-  private pickLevel(index: number, at: number): void {
-    const levels = this.levelChoices(index);
-    if (at < 0 || at >= levels.length || !this.editingEnabled) { return; }
-    this.typingLevel = '';
-    this.onChange(desktopPiAiChangeReasoningLevel(this.model, index, levels[at], this.protocol));
+    return desktopPiAiReasoningChoices(this.entries(), selected, this.protocol.levels).map((level: string): MenuElement => ({
+      value: level, icon: level === selected ? $r('app.media.dsh_dock_check') : undefined,
+      action: (): void => {
+        if (!this.editingEnabled) { return; }
+        this.typingLevel = '';
+        this.onChange(desktopPiAiChangeReasoningLevel(this.model, index, level, this.protocol));
+      }
+    }));
   }
 
   private canEditWire(index: number): boolean {
@@ -104,16 +92,16 @@ export struct PiAiModelReasoning {
   @Builder
   private EffortRow(index: number) {
     Row({ space: 6 }) {
-      Select(this.levelOptions(index))
-        .key(this.keyFor('level', index)).layoutWeight(1).height(32).borderRadius(8)
-        .selected(this.levelIndex(index))
-        .value(this.levelAt(index))
-        .font({ size: 13 })
-        .accessibilityText($r('app.string.desktop_model_reasoning_level_at', (index + 1).toString()))
-        .enabled(this.editingEnabled)
+      Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.NORMAL }) {
+        Row({ space: 6 }) {
+          Text(this.levelAt(index)).fontSize(13).layoutWeight(1).maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+          Image($r('app.media.dsh_queue_chevron_down_outline')).width(12).height(12).supportSvg2(true).accessibilityLevel('no')
+        }.width('100%')
+      }.key(this.keyFor('level', index)).layoutWeight(1).height(32).borderRadius(8)
         .systemMaterial(controlMaterial())
-        .menuSystemMaterial(dialogMaterial())
-        .onSelect((at: number, _value: string): void => { this.pickLevel(index, at); })
+        .accessibilityText($r('app.string.desktop_model_reasoning_level_at', (index + 1).toString()))
+        .enabled(this.editingEnabled).bindMenu(this.levelMenu(index), desktopMenuOptions(Placement.BottomLeft))
       TextInput({ text: this.wireAt(index), placeholder: this.levelAt(index) === 'off' ?
         $r('app.string.desktop_model_reasoning_off') : this.levelAt(index) })
         .key(this.keyFor('wire', index)).fontSize(13).height(34).layoutWeight(1)
