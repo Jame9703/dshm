@@ -9065,8 +9065,9 @@ struct DesktopWorkspace {
           .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
       }
       // WebUI Rows.module.css:2-11 的 3vp paint inset 由父行承担；这里只负责标题按钮本体，
-      // 内边距 8 接住图标槽的 8vp 间距（9+16+8=33，与图标槽口径一致）。
-      .layoutWeight(1).height(32).padding({ left: 8, right: 8 }).borderRadius(12)
+      // 内边距 6 接住图标槽的 6vp 间距（9+16+6=31，与 WebUI `.projectRow` 的 label-gap 一致，
+      // 也和会话行「状态点 16 + 间距 6」后的文字左缘对齐）。
+      .layoutWeight(1).height(32).padding({ left: 6, right: 8 }).borderRadius(12)
       .align(Alignment.Start)
       .key(this.sidebarRowBodyId(true, group.id)).id(this.sidebarRowBodyId(true, group.id))
       .backgroundColor(Color.Transparent).hoverEffect(HoverEffect.None).stateEffect(false).focusOnTouch(false)
@@ -9357,7 +9358,9 @@ struct DesktopWorkspace {
             .accessibilityLevel('no').key('desktopSessionSchedule-' + session.id)
         }
       }
-    }.width(14).accessibilityLevel('no')
+    // WebUI `.slot` 是 16 宽：会话行文字要落在「9 内边距 + 16 槽 + 6 间距 = 31」，
+    // 和工作区行标题左缘对齐（原来 14 宽会左偏约 4vp）。
+    }.width(16).accessibilityLevel('no')
   }
 
   @Builder
