@@ -718,6 +718,8 @@ struct DesktopWorkspace {
   @State private hoveredWorkspaceRow: string = '';
   @State private focusedWorkspaceRow: string = '';
   @State private menuWorkspaceRow: string = '';
+  /** 工作区行按下态：底色铺在整行（含右侧更多 / 新建），按下时左右两段颜色一致。 */
+  @State private pressedWorkspaceRow: string = '';
   /** Whole-window `@media (hover: hover)`, resolved by DesktopHoverPointer. */
   @State private hoverPointer: boolean = false;
   /** 顶栏/侧栏/坞条图标钮当前 hover 的控件 id（同一时刻只会有一个）。 */
@@ -4194,7 +4196,8 @@ struct DesktopWorkspace {
 
   /** WebUI `.projectRow:hover / .selected / [aria-expanded]` 共用的整行 8% 填充。 */
   private workspaceRowFilled(id: string): boolean {
-    return this.hoveredWorkspaceRow === id || this.focusedWorkspaceRow === id ||
+    const pressed: boolean = this.pressedWorkspaceRow.length > 0 && this.pressedWorkspaceRow === id;
+    return this.hoveredWorkspaceRow === id || pressed || this.focusedWorkspaceRow === id ||
       this.menuWorkspaceRow === id || this.sidebarRowContextMatches(true, id);
   }
 
@@ -4207,13 +4210,35 @@ struct DesktopWorkspace {
     return this.hoverPointer && this.hoveredWorkspaceRow === group.id;
   }
 
+  /**
+   * 工作区行的展开 / 折叠：图标按钮与标题按钮共用同一口径。
+   * 未就绪时只切种子态（`toggleSeedWorkspace`），不再让点击落空。
+   */
+  private toggleWorkspaceEntry(id: string): void {
+    if (!this.ready) { this.toggleSeedWorkspace(id); return; }
+    this.toggleWorkspace(id);
+  }
+
   private workspaceRowHover(id: string, hovered: boolean): void {
     if (!id) { return; }
     if (hovered) {
       this.hoveredWorkspaceRow = id;
       this.requestSessionRowAccess();
       this.requestWorkspaceApplications();
-    } else if (this.hoveredWorkspaceRow === id) { this.hoveredWorkspaceRow = ''; }
+    } else if (this.hoveredWorkspaceRow === id) {
+      this.hoveredWorkspaceRow = '';
+      if (this.pressedWorkspaceRow === id) { this.pressedWorkspaceRow = ''; }
+    }
+  }
+
+  /**
+   * 整行按下态：按下即铺满整行底色（含右侧更多 / 新建），松开或离开行时清掉。
+   * 各按钮自己关掉 stateEffect，避免只有标题那一段变深。
+   */
+  private workspaceRowPress(id: string, down: boolean): void {
+    if (!id) { return; }
+    if (down) { this.pressedWorkspaceRow = id; return; }
+    if (this.pressedWorkspaceRow === id) { this.pressedWorkspaceRow = ''; }
   }
 
   /** Keyboard focus in the row body or one of its own buttons keeps the strip revealed. */
@@ -8996,36 +9021,42 @@ struct DesktopWorkspace {
   @Builder
   private WorkspaceRow(group: DesktopWorkspaceGroup, depth: number) {
     Row() {
+      // 图标槽 = 展开 / 折叠按钮：无论有没有 hover（触屏没有）都点得动，
+      // 鼠标悬停时文件夹换成箭头。WebUI Rows.module.css:156-161 的两态互斥结构见下面三个分支。
       Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-        Row({ space: 8 }) {
-          // Rows.module.css:156-161：工作区行只有一个 16×16 图标槽——默认是文件夹（展开 / 收起两态），
-          // 鼠标悬停整行时换成实心三角。两个状态互斥，所以标题左缘不随悬停移动。
-          if (this.workspaceRowShowsChevron(group)) {
-            // `.arrow{transition:transform 150ms}` + `.arrowOpen{rotate(90deg)}`：展开态朝下。
-            Image($r('app.media.dsh_sidebar_workspace_arrow')).width(16).height(16).supportSvg2(true)
-              .fillColor($r('sys.color.font_tertiary')).draggable(false).accessibilityLevel('no')
-              .rotate({ angle: this.workspaceExpanded(group.id) ? 90 : 0 })
-              .animation({ duration: 150, curve: curves.cubicBezierCurve(0.4, 0, 0.2, 1) })
-          } else if (this.workspaceContainsCurrent(group.id)) {
-            // `.folderActive`（Rows.module.css:151-153）：当前会话所在工作区的文件夹图标走品牌色，
-            // 其余保持描线灰。描线图标不能用 fillColor（会涂成实心剪影），这里用整图 colorFilter。
-            Image(this.workspaceExpanded(group.id) ? $r('app.media.dsh_sidebar_folder_open') : $r('app.media.dsh_sidebar_workspace'))
-              .width(16).height(16).supportSvg2(true).draggable(false).accessibilityLevel('no')
-              .colorFilter($r('sys.color.brand'))
-          } else {
-            Image(this.workspaceExpanded(group.id) ? $r('app.media.dsh_sidebar_folder_open') : $r('app.media.dsh_sidebar_workspace'))
-              .width(16).height(16).supportSvg2(true).draggable(false).accessibilityLevel('no')
-          }
-          Text(this.sidebarLiveWorkspace(group).title).fontSize(14).fontFamily(this.typography.textFamily).fontColor($r('sys.color.font_primary'))
-            .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        if (this.workspaceRowShowsChevron(group)) {
+          // `.arrow{transition:transform 150ms}` + `.arrowOpen{rotate(90deg)}`：展开态朝下。
+          Image($r('app.media.dsh_sidebar_workspace_arrow')).width(16).height(16).supportSvg2(true)
+            .fillColor($r('sys.color.font_tertiary')).draggable(false).accessibilityLevel('no')
+            .rotate({ angle: this.workspaceExpanded(group.id) ? 90 : 0 })
+            .animation({ duration: 150, curve: curves.cubicBezierCurve(0.4, 0, 0.2, 1) })
+        } else if (this.workspaceContainsCurrent(group.id)) {
+          // `.folderActive`（Rows.module.css:151-153）：当前会话所在工作区的文件夹图标走品牌色，
+          // 其余保持描线灰。描线图标不能用 fillColor（会涂成实心剪影），这里用整图 colorFilter。
+          Image(this.workspaceExpanded(group.id) ? $r('app.media.dsh_sidebar_folder_open') : $r('app.media.dsh_sidebar_workspace'))
+            .width(16).height(16).supportSvg2(true).draggable(false).accessibilityLevel('no')
+            .colorFilter($r('sys.color.brand'))
+        } else {
+          Image(this.workspaceExpanded(group.id) ? $r('app.media.dsh_sidebar_folder_open') : $r('app.media.dsh_sidebar_workspace'))
+            .width(16).height(16).supportSvg2(true).draggable(false).accessibilityLevel('no')
         }
-        .width('100%')
+      }
+      .key('desktopWorkspaceToggle-' + group.id)
+      // 内边距 9 承接父行 3vp 内缩，文字仍从 9+16+8=33 起排。
+      .width(16).height(32).padding(0).margin({ left: 9 })
+      .backgroundColor(Color.Transparent).hoverEffect(HoverEffect.None).stateEffect(false)
+      .focusable(false).focusOnTouch(false).accessibilityLevel('no')
+      .onClick((): void => { this.toggleWorkspaceEntry(group.id); })
+      Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+        Text(this.sidebarLiveWorkspace(group).title).fontSize(14).fontFamily(this.typography.textFamily).fontColor($r('sys.color.font_primary'))
+          .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
       }
       // WebUI Rows.module.css:2-11 的 3vp paint inset 由父行承担；这里只负责标题按钮本体，
-      // 内边距 9 让文字左缘保持 8+3+9=20（父行已内缩 3vp）。
-      .layoutWeight(1).height(32).padding({ left: 9, right: 8 }).borderRadius(12)
+      // 内边距 8 接住图标槽的 8vp 间距（9+16+8=33，与图标槽口径一致）。
+      .layoutWeight(1).height(32).padding({ left: 8, right: 8 }).borderRadius(12)
+      .align(Alignment.Start)
       .key(this.sidebarRowBodyId(true, group.id)).id(this.sidebarRowBodyId(true, group.id))
-      .backgroundColor(Color.Transparent).hoverEffect(HoverEffect.None).focusOnTouch(false)
+      .backgroundColor(Color.Transparent).hoverEffect(HoverEffect.None).stateEffect(false).focusOnTouch(false)
       .accessibilityText(this.accessibilityLabel(this.sidebarLiveWorkspace(group).title))
       .onHover((hovered: boolean): void => { if (hovered && group.id) { this.requestSessionRowAccess(); } })
       .onFocus((): void => { this.workspaceRowFocus(group.id, true); })
@@ -9050,11 +9081,7 @@ struct DesktopWorkspace {
             .onActionCancel((): void => { this.clearWorkspaceDrag(); }))))
       .onClick((event: ClickEvent): void => {
         if (this.sidebarRowClickBlocked(true, group.id, event)) { return; }
-        if (!this.ready) {
-          this.toggleSeedWorkspace(group.id);
-          return;
-        }
-        this.toggleWorkspace(group.id);
+        this.toggleWorkspaceEntry(group.id);
       })
       if (group.id) {
         this.RowMenu(group, desktopWorkspaceActionName(this.menuLabels().workspaceActions,
@@ -9068,8 +9095,12 @@ struct DesktopWorkspace {
               .draggable(false).accessibilityLevel('no')
           }
         }.key('desktopWorkspaceNewSession-' + group.id).width(28).height(30).padding(0).borderRadius(8)
-          .hoverEffect(HoverEffect.None)
-          .onHover((hovered: boolean): void => { this.chromeHover('desktopWorkspaceNewSession-' + group.id, hovered); })
+          .hoverEffect(HoverEffect.None).stateEffect(false)
+          // 悬停右半段时也把整行点亮：左右共用同一块行底色。
+          .onHover((hovered: boolean): void => {
+            this.chromeHover('desktopWorkspaceNewSession-' + group.id, hovered);
+            if (hovered) { this.workspaceRowHover(group.id, true); }
+          })
           .visibility(this.workspaceRowActionsVisible(group) ? Visibility.Visible : Visibility.None)
           .focusOnTouch(false).enabled(this.canStartNewSession())
           .accessibilityStateDescription(this.newSessionEntryState())
@@ -9087,11 +9118,20 @@ struct DesktopWorkspace {
     .backgroundColor(this.workspaceRowFilled(group.id) ? $r('app.color.workspace_selection') : Color.Transparent)
     .hoverEffect(HoverEffect.None)
     .onHover((hovered: boolean): void => { this.workspaceRowHover(group.id, hovered); })
+    // 按下铺满整行：左（展开 / 折叠）与右（更多 / 新建）同一块底色。
+    .onTouch((event: TouchEvent): void => {
+      this.workspaceRowPress(group.id, event.type === TouchType.Down);
+    })
+    .onMouse((event: MouseEvent): void => {
+      if (event.action === MouseAction.Press) { this.workspaceRowPress(group.id, true); }
+      else if (event.action === MouseAction.Release) { this.workspaceRowPress(group.id, false); }
+    })
     .onAreaChange((_, area: Area): void => { this.workspaceHeaderBounds.set(group.id, area); })
     .onDisAppear((): void => {
       this.workspaceHeaderBounds.delete(group.id);
       this.dropSidebarRowHold(true, group.id);
       if (this.hoveredWorkspaceRow === group.id) { this.hoveredWorkspaceRow = ''; }
+      if (this.pressedWorkspaceRow === group.id) { this.pressedWorkspaceRow = ''; }
       if (this.focusedWorkspaceRow === group.id) { this.focusedWorkspaceRow = ''; }
       if (this.menuWorkspaceRow === group.id) { this.menuWorkspaceRow = ''; }
       if (this.sidebarRowContextMatches(true, group.id)) { this.closeSidebarRowContext(); }
@@ -9483,11 +9523,15 @@ struct DesktopWorkspace {
     }
     .key(this.sidebarRowMenuId(true, group.id)).id(this.sidebarRowMenuId(true, group.id))
     .width(28).height(28).borderRadius(8).backgroundColor(Color.Transparent).hoverEffect(HoverEffect.None)
+    .stateEffect(false)
     .focusOnTouch(false).accessibilityText(label).enabled(!this.workspaceBusy)
     .visibility(this.workspaceRowActionsVisible(group) || this.focusedWorkspaceMenu === group.id ?
       Visibility.Visible : Visibility.None)
-    // `.iconButton:hover` 只改图标颜色，不铺底。
-    .onHover((hovered: boolean): void => { this.chromeHover(this.sidebarRowMenuId(true, group.id), hovered); })
+    // `.iconButton:hover` 只改图标颜色，不铺底；悬停右半段时整行一起点亮。
+    .onHover((hovered: boolean): void => {
+      this.chromeHover(this.sidebarRowMenuId(true, group.id), hovered);
+      if (hovered) { this.workspaceRowHover(group.id, true); }
+    })
     .onFocus((): void => { this.focusedWorkspaceMenu = group.id; this.workspaceRowFocus(group.id, true); })
     .onBlur((): void => {
       if (this.focusedWorkspaceMenu === group.id) { this.focusedWorkspaceMenu = ''; }
