@@ -4376,16 +4376,19 @@ export struct DesktopPluginsPane {
         // 页头（标题 / 刷新 / 添加插件）挪进 Navigation 标题栏：沉浸材质只在系统表面出层
         // （真机实测：内容区挂 systemMaterial 完全不出层，导航标题栏里立刻有材质）。
         // Navigation 只当标题条用，内容区留空，正文仍由外层 Column 承担。
-        Navigation() {
-          Column() {}
-        }
-        .title(this.PageHeader())
-        .titleMode(NavigationTitleMode.Mini)
-        .hideBackButton(true)
-        .hideTitleBar(false)
-        .mode(NavigationMode.Stack)
-        .width('100%').height(56)
+        //
+        // 进入某个插件的详情 / 组件配置 / 市场条目后，详情页自带返回钮与标题，
+        // 这一条页头（含「插件」文字、刷新、添加插件）就整条收起，不再压在详情上方。
         if (!this.detailName && !this.settingsDetail && this.marketDetail === undefined) {
+          Navigation() {
+            Column() {}
+          }
+          .title(this.PageHeader())
+          .titleMode(NavigationTitleMode.Mini)
+          .hideBackButton(true)
+          .hideTitleBar(false)
+          .mode(NavigationMode.Stack)
+          .width('100%').height(56)
           // WebUI 的 .pageIntro：13/20 次级文字色，与标题间距 4（.pageIntro 的 margin-top）。
           Text($r('app.string.desktop_plugin_page_intro')).key('desktopPluginPageIntro')
             .fontSize(13).lineHeight(20).fontColor($r('sys.color.font_secondary'))
