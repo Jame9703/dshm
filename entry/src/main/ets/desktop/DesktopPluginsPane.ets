@@ -5,7 +5,7 @@ import { KeyCode } from '@kit.InputKit';
 import { LengthMetrics } from '@kit.ArkUI';
 import { url } from '@kit.ArkTS';
 import { PLUGIN_INVENTORY_ENDPOINT, SETTINGS_DESCRIBE_ENDPOINT } from 'dshcompat';
-import { controlMaterial, dialogMaterial } from 'platform';
+import { actionButtonMaterial, controlMaterial, dialogMaterial } from 'platform';
 import { DesktopHostActions, desktopHostItems, desktopLocalizedText } from './DesktopHostActions';
 import type { DesktopPluginDetailImageLoader } from './DesktopHostActions';
 import { desktopMenuOptions } from './DesktopMenuOptions';
@@ -373,6 +373,8 @@ export struct DesktopPluginsPane {
   @State private bundleCards: DesktopPluginCards = { mine: [], extensions: [], more: [] };
   /** 插件卡片（含右侧开关）整行悬停时的高亮归属：卡片与开关共用一块底色，不再各画各的。 */
   @State private hoveredBundleCard: string = '';
+  /** 二级详情页导航栏的沉浸材质（带透明度的中性 tint，材质只在 Navigation 标题栏里出层）。 */
+  private navMaterial?: SystemUiMaterial = undefined;
   @State private sources: DesktopMarketSource[] = [];
   @State private source: string = '';
   @State private marketSourcePickerOpen: boolean = false;
@@ -493,6 +495,7 @@ export struct DesktopPluginsPane {
 
   aboutToAppear(): void {
     this.active = true;
+    this.navMaterial = actionButtonMaterial('#1FFFFFFF');
     this.versionScanState = emptyDesktopPluginVersionScanSnapshot();
     const host = this.host;
     if (host !== undefined) {
@@ -3358,6 +3361,10 @@ export struct DesktopPluginsPane {
       if (!this.componentDetail) { this.BundleOverview() }
       if (this.worktreeVisited && this.detailName === DESKTOP_FORGE_BUNDLE) { this.WorktreeDetail() }
     }.width('100%').alignItems(HorizontalAlign.Start)
+      // 二级页从右侧滑入、返回时向右滑出（进入比退出略慢一点，收尾更利落）。
+      .transition(TransitionEffect.asymmetric(
+        TransitionEffect.translate({ x: '100%' }).animation({ duration: 240, curve: Curve.FastOutSlowIn }),
+        TransitionEffect.translate({ x: '100%' }).animation({ duration: 200, curve: Curve.FastOutSlowIn })))
   }
 
   private bundleDescription(row: DesktopPluginRow | undefined): string {
@@ -3420,18 +3427,8 @@ export struct DesktopPluginsPane {
   @Builder
   private BundleDetailHeader(row: DesktopPluginRow | undefined) {
     Column({ space: 8 }) {
-      Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-        Row({ space: 6 }) {
-          Image($r('app.media.dsh_queue_chevron_down_outline')).width(13).height(13).rotate({ angle: 90 })
-            .supportSvg2(true).draggable(false).accessibilityLevel('no')
-          Text(this.moreOpen ? $r('app.string.desktop_plugin_list_experimental') : $r('app.string.desktop_plugin_detail_crumb'))
-            .key('desktopPluginDetailCrumb').fontSize(13).fontColor($r('sys.color.font_secondary'))
-        }
-      }.key(BUNDLE_DETAIL_BACK_ID).id(BUNDLE_DETAIL_BACK_ID).height(28).padding(0)
-        .accessibilityText(this.moreOpen ? $r('app.string.desktop_plugin_list_back_more') : $r('app.string.desktop_plugin_detail_back'))
-        .onClick((): void => { this.backFromBundleDetail(); })
-        .onKeyEvent((event: KeyEvent): boolean =>
-          this.activateOnEnter(event, (): void => { this.backFromBundleDetail(); }))
+      // 返回按钮已经上移到二级页自己的导航栏（DetailPageHeader，带沉浸材质），
+      // 这里只留图标 / 操作 / 标题。
       Row({ space: 12 }) {
         Column() {
           DesktopPluginArtwork({ icon: row?.artwork ?? '', packageName: this.detailName })
@@ -3441,7 +3438,7 @@ export struct DesktopPluginsPane {
           .width(48).height(48).justifyContent(FlexAlign.Center).borderRadius(16)
           .border({ width: 0.5, color: $r('app.color.workspace_border') }).key('desktopPluginDetailArtwork-' + this.detailName)
         if (row !== undefined) { this.BundleDetailActions(row) }
-      }.key('desktopPluginDetailHead').width('100%').margin({ top: 24 })
+      }.key('desktopPluginDetailHead').width('100%')
       Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center,
         space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(4) } }) {
         Text((this.detailName === this.requestedBundle ? this.requestedTitle : '') || row?.title || this.detailName)
@@ -4369,10 +4366,65 @@ export struct DesktopPluginsPane {
     .padding({ left: this.pageInset(), right: this.pageInset(), top: 6, bottom: 6 })
   }
 
+  /** 二级详情页导航栏的标题：Host 指定名优先，其次插件列表里的标题，最后退回 id。 */
+  private detailBarTitle(): string {
+    if (this.detailName === this.requestedBundle && this.requestedTitle.length > 0) { return this.requestedTitle; }
+    const row: DesktopPluginRow | undefined =
+      this.bundles.find((item: DesktopPluginRow): boolean => item.id === this.detailName);
+    return row === undefined || row.title.length === 0 ? this.detailName : row.title;
+  }
+
+  /**
+   * 二级详情页的导航栏：返回（‹ 插件）+ 插件名。
+   * 整条挂在 Navigation 的标题栏里并带沉浸材质 —— 材质只在系统表面出层（真机实测），
+   * 内容区自己画一条是出不了光感的。
+   */
+  @Builder
+  private DetailPageHeader() {
+    Row({ space: 10 }) {
+      Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+        Row({ space: 4 }) {
+          Image($r('app.media.dsh_queue_chevron_down_outline')).width(13).height(13).rotate({ angle: 90 })
+            .fillColor($r('sys.color.font_primary'))
+            .supportSvg2(true).draggable(false).accessibilityLevel('no')
+          Text(this.moreOpen ? $r('app.string.desktop_plugin_list_experimental') : $r('app.string.desktop_plugin_detail_crumb'))
+            .fontSize(13).fontColor($r('sys.color.font_primary'))
+        }
+      }.key(BUNDLE_DETAIL_BACK_ID).id(BUNDLE_DETAIL_BACK_ID)
+        .height(32).padding({ left: 10, right: 12 }).borderRadius(16)
+        .backgroundColor($r('sys.color.background_secondary')).hoverEffect(HoverEffect.None)
+        .accessibilityText(this.moreOpen ? $r('app.string.desktop_plugin_list_back_more') : $r('app.string.desktop_plugin_detail_back'))
+        .onClick((): void => { this.backFromBundleDetail(); })
+        .onKeyEvent((event: KeyEvent): boolean =>
+          this.activateOnEnter(event, (): void => { this.backFromBundleDetail(); }))
+      Text(this.detailBarTitle()).fontSize(16).lineHeight(22).fontWeight(FontWeight.Medium)
+        .fontColor($r('sys.color.font_primary')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        .layoutWeight(1)
+    }
+    .width('100%').constraintSize({ maxWidth: PLUGIN_CONTENT_MAX_WIDTH })
+    // 沉浸光感：8% 的中性 tint + 材质，只在 Navigation 标题栏这类系统表面出层。
+    .systemMaterial(this.navMaterial)
+    .padding({ left: this.pageInset(), right: this.pageInset(), top: 6, bottom: 6 })
+  }
+
   build() {
     Column({ space: 14 }) {
       if (this.showingMore()) { this.MoreHeader() }
-      else {
+      else if (this.detailName) {
+        // 二级页自己的导航栏（返回 + 插件名）：同样放进 Navigation 标题栏，
+        // 这样它和列表页页头一样是「系统表面」，能吃到沉浸材质。
+        Navigation() {
+          Column() {}
+        }
+        .title(this.DetailPageHeader())
+        .titleMode(NavigationTitleMode.Mini)
+        .hideBackButton(true)
+        .hideTitleBar(false)
+        .mode(NavigationMode.Stack)
+        .width('100%').height(56)
+      } else if (this.settingsDetail || this.marketDetail !== undefined) {
+        // 组件配置 / 市场条目：页面自带返回与标题，这里什么都不加。
+      } else {
         // 页头（标题 / 刷新 / 添加插件）挪进 Navigation 标题栏：沉浸材质只在系统表面出层
         // （真机实测：内容区挂 systemMaterial 完全不出层，导航标题栏里立刻有材质）。
         // Navigation 只当标题条用，内容区留空，正文仍由外层 Column 承担。

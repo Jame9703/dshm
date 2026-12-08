@@ -11,6 +11,7 @@
     { "name": "desktop_sidebar_new_session_border", "value": "#1F000000" },
     { "name": "desktop_chrome_divider", "value": "#1F000000" },
     { "name": "desktop_workspace_glyph", "value": "#81858C" },
+    { "name": "desktop_plugin_nav_fill", "value": "#14000000" },
     { "name": "desktop_action_fill", "value": "#E60A59F7" },
     { "name": "desktop_dock_guide_border", "value": "#1F000000" },
     {"value":"#3367E3","name":"desktop_chat_running_label"},
