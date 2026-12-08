@@ -88,7 +88,7 @@ import { desktopAccountContactUrl } from '../desktop/DesktopAccountContact';
 import { DesktopAccountQuotaDialog, DesktopQuotaToast, DESKTOP_QUOTA_TOAST_HOLD_MS, DESKTOP_QUOTA_TOAST_FADE_MS }
   from '../desktop/DesktopQuotaNotice';
 import type { DesktopQuotaNotice } from '../desktop/DesktopQuotaNoticeModel';
-import { controlMaterial, copyText, dialogMaterial, glassSheetMaterial, mimeTypeForName, openExternalUrl, openFileLocation, openSystemPreview, PickOutcome,
+import { controlMaterial, copyText, dialogMaterial, mimeTypeForName, openExternalUrl, openFileLocation, openSystemPreview, PickOutcome,
   pickDocumentUris, pickFolder, readDeviceFacts, readDocumentBytes, uriFromPath, motionDuration } from 'platform';
 import { desktopMenuOptions, desktopPluginEntryItems } from '../desktop/DesktopMenuOptions';
 import { DesktopMenuRow } from '../desktop/DesktopMenuList';
@@ -7833,9 +7833,7 @@ struct DesktopWorkspace {
         this.settingsSurfaceParams());
       this.settingsSurface = content;
       opening = content;
-      // 设置面板用更通透的玻璃材质（THIN + 白 tint）：THICK 叠在深色页面上几乎不透明，
-      // 看起来就是一块黑板。取不到再退回普通弹窗材质。
-      const material = glassSheetMaterial() ?? dialogMaterial();
+      const material = dialogMaterial();
       await ui.openBindSheet(content, {
         preferType: SheetType.CENTER, width: size.width, height: size.height,
         dragBar: false, showClose: false, radius: LengthMetrics.vp(size.compact ? 0 : 28), systemMaterial: material,

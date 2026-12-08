@@ -652,7 +652,7 @@ export struct SettingsGeneral {
           }
         })
     }.key('desktopCodingToolsRow').width('100%').padding(Sp.M).borderRadius(Radius.M)
-      .backgroundColor($r('sys.color.background_secondary'))
+      .backgroundColor($r('app.color.desktop_settings_panel'))
   }
 
   @Builder
@@ -685,7 +685,7 @@ export struct SettingsGeneral {
     .width('100%')
     .padding(Sp.M)
     .borderRadius(Radius.M)
-    .backgroundColor($r('sys.color.background_secondary'))
+    .backgroundColor($r('app.color.desktop_settings_panel'))
     .accessibilityText($r('app.string.desktop_general_diagnostics_title'))
     .accessibilityDescription($r('app.string.desktop_general_diagnostics_description'))
     .onClick(() => {

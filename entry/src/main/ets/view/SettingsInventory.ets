@@ -95,7 +95,7 @@ export struct SettingsInventory {
         .width('100%')
         .padding(Sp.M)
         .borderRadius(Radius.M)
-        .backgroundColor($r('sys.color.background_secondary'))
+        .backgroundColor($r('app.color.desktop_settings_panel'))
       }, (p: PluginItem) => p.entryId)
 
       Text($r('app.string.desktop_settings_inventory_read_only_note'))

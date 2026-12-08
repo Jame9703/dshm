@@ -387,7 +387,7 @@ export struct SettingsPresets {
           .width('100%')
           .padding(Sp.M)
           .borderRadius(Radius.M)
-          .backgroundColor($r('sys.color.background_secondary'))
+          .backgroundColor($r('app.color.desktop_settings_panel'))
       }
       if (this.desktopViewer) {
         Column({ space: 4 }) {

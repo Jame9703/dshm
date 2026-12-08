@@ -491,7 +491,7 @@ export struct SettingsModels {
             }.key('desktopModelProviderInlineEditor-' + provider).width('100%')
           }
         }.width('100%').padding({ left: 14, right: 14, top: 12, bottom: 12 }).borderRadius(20)
-          .backgroundColor($r('sys.color.background_secondary'))
+          .backgroundColor($r('app.color.desktop_settings_panel'))
           .border({ width: 0.5, color: $r('app.color.workspace_border') })
       }
     }.key('desktopModelProviderRow-' + provider).width('100%')
@@ -566,7 +566,7 @@ export struct SettingsModels {
                 .width('100%')
                 .padding(Sp.M)
                 .borderRadius(Radius.M)
-                .backgroundColor($r('sys.color.background_secondary'))
+                .backgroundColor($r('app.color.desktop_settings_panel'))
             } else {
               /*
                * E157（用户反馈④）：**只列出提供方卡片没有覆盖的凭据引用**。
@@ -608,7 +608,7 @@ export struct SettingsModels {
                 .width('100%')
                 .padding(Sp.M)
                 .borderRadius(Radius.M)
-                .backgroundColor($r('sys.color.background_secondary'))
+                .backgroundColor($r('app.color.desktop_settings_panel'))
               }, (c: CredentialItem) => credentialRowKey(c))
             }
             /*
@@ -645,7 +645,7 @@ export struct SettingsModels {
               .width('100%')
               .padding(Sp.M)
               .borderRadius(Radius.M)
-              .backgroundColor($r('sys.color.background_secondary'))
+              .backgroundColor($r('app.color.desktop_settings_panel'))
             }, (ref: string) => ref)
           }
           .width('100%')
@@ -784,11 +784,11 @@ export struct SettingsModels {
       .width('100%')
       .padding(Sp.M)
       .borderRadius(Radius.M)
-      .backgroundColor($r('sys.color.background_secondary'))
+      .backgroundColor($r('app.color.desktop_settings_panel'))
     }, (p: PiAiProviderView) => p.route)
 
     if (!this.nativeProviderAdd) {
-      Button($r('app.string.desktop_settings_models_piai_add')).width('100%').backgroundColor($r('sys.color.background_secondary'))
+      Button($r('app.string.desktop_settings_models_piai_add')).width('100%').backgroundColor($r('app.color.desktop_settings_panel'))
         .fontColor($r('sys.color.brand')).onClick((): void => { this.onAddProvider(); })
     }
   }
@@ -871,7 +871,7 @@ export struct SettingsModels {
         .width('100%')
         .padding(Sp.M)
         .borderRadius(Radius.M)
-        .backgroundColor($r('sys.color.background_secondary'))
+        .backgroundColor($r('app.color.desktop_settings_panel'))
       }, (id: string) => id)
     }
     /*
@@ -893,7 +893,7 @@ export struct SettingsModels {
         Text($r('app.string.desktop_deepseek_signed_in')).fontSize(Fs.CAPTION)
           .fontColor($r('sys.color.font_secondary'))
       }.key('desktopDeepSeekAccountProvider').width('100%').padding(Sp.M).borderRadius(Radius.M)
-        .backgroundColor($r('sys.color.background_secondary'))
+        .backgroundColor($r('app.color.desktop_settings_panel'))
     }
     if (this.showsDeepSeekProvider()) {
       DesktopDeepSeekProvider({ credentials: this.credentials })
@@ -1042,7 +1042,7 @@ export struct SettingsModels {
       .width('100%')
       .padding(Sp.M)
       .borderRadius(Radius.M)
-      .backgroundColor($r('sys.color.background_secondary'))
+      .backgroundColor($r('app.color.desktop_settings_panel'))
     }, (g: ModelProviderGroup) => g.provider)
   }
 

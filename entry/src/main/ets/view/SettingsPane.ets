@@ -226,7 +226,7 @@ export struct SettingsPane {
           .fontColor($r('sys.color.font_secondary'))
           .width('100%')
           .padding({ left: Sp.M, right: Sp.M, top: Sp.S, bottom: Sp.S })
-          .backgroundColor($r('sys.color.background_secondary'))
+          .backgroundColor($r('app.color.desktop_settings_panel'))
       }
 
       Scroll(this.settingsBodyScroller) {
@@ -539,16 +539,8 @@ export struct SettingsPane {
       this.desktopNavStrip()
     } else {
       Column() {
-        // WebUI 的左栏顶部有一行「设置」标题（dsh-client-ui-settings-general/src/client/
-        // SettingsRoot.module.css 的 .navTitle：padding 22px 12px 8px 24px / 16 / 24 / w500）。
-        // 原生此前 List 直接从 top:10 起排，标题整条缺失。
-        Text($r('app.string.desktop_workspace_settings'))
-          .fontSize(16)
-          .lineHeight(24)
-          .fontWeight(FontWeight.Medium)
-          .fontColor($r('sys.color.font_primary'))
-          .width('100%')
-          .padding({ left: 24, right: 12, top: 22, bottom: 8 })
+        // 弹窗顶部已经有「设置」标题；这里不再重复一遍（用户要求删掉下面这处），
+        // 只留一点上间距给左栏列表。
         this.desktopNavRail()
       }
       .width(212)
@@ -575,10 +567,10 @@ export struct SettingsPane {
       .listDirection(Axis.Vertical)
       // WebUI 的设置导航列在网格里是 212px（SettingsRoot.module.css .panel 的 grid-template-columns），
       // 轨道自身左右 12px 内边距，正好容下 40 高、12/16 内边距的导航格。
-      // 上内边距原为 10，让位给上面标题的 bottom:8（.nav 的 padding 是 10px 12px 0）。
+      // 标题行删掉后，列表自己补一点上内边距（与原来标题的底边距同量级）。
       .width('100%')
       .layoutWeight(1)
-      .padding({ left: 12, right: 12, top: 0 })
+      .padding({ left: 12, right: 12, top: 12 })
       .edgeEffect(EdgeEffect.None).scrollBar(BarState.Auto)
       .onAreaChange((): void => { this.alignNavRail(); })
   }

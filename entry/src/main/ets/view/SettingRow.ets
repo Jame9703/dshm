@@ -549,7 +549,7 @@ export struct SettingRow {
               .fontColor($r('sys.color.font_secondary'))
               .padding({ left: 8, right: 8, top: 1, bottom: 1 })
               .borderRadius(999)
-              .backgroundColor($r('sys.color.background_secondary'))
+              .backgroundColor($r('app.color.desktop_settings_panel'))
           }
           // 实测 value 是「默认 → 基线 → 用户层」三层合并的结果，
           // 只看 value 无法区分「继承默认」与「用户设成了同一个值」。
@@ -562,7 +562,7 @@ export struct SettingRow {
               .fontColor($r('sys.color.font_secondary'))
               .padding({ left: 8, right: 8, top: 1, bottom: 1 })
               .borderRadius(999)
-              .backgroundColor($r('sys.color.background_secondary'))
+              .backgroundColor($r('app.color.desktop_settings_panel'))
           }
           // 「默认」徽标不再渲染：WebUI 的设置行只在用户覆盖过时给一个 Tag（fields.module.css 的
           // .badges），未覆盖的行头上什么都没有。每行挂一个灰药丸会把标题挤窄，也和「这里可以改」的语义相反。
