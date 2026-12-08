@@ -574,6 +574,12 @@ struct DesktopWorkspace {
   private sidebarAnimating: boolean = false;
   /** 正在进行的收展动画要去向的目标收起态；用于重复触发时判断忽略还是先收敛。 */
   private sidebarAnimTarget: boolean = false;
+  /**
+   * 收展动画期间内容的布局宽度；0 表示跟随轨道（稳定态）。
+   * 冻结在展开宽度时，宽度过渡只改变裁切区域、宽内容不再逐帧按新宽度重排——文字被挤成
+   * 竖排与逐帧重新测量都出在这里（WebUI 同样冻结 lastWideWidth + overflow 裁切）。
+   */
+  @State private sidebarContentWidth: number = 0;
   /** 侧栏轨道宽度与拖拽手柄独立成状态：动画中它由 t=0 起的 300ms 过渡驱动，不与子节点切换绑定。 */
   @State private sidebarTrackWidth: number = 280;
   @State private sidebarHandleWidth: number = SIDEBAR_HANDLE_WIDTH;
@@ -5245,9 +5251,23 @@ struct DesktopWorkspace {
     }
   }
 
+  /** 内容布局宽度：动画期间冻结成固定值，稳定态跟随轨道（'100%'）。 */
+  private sidebarContentLayoutWidth(): Length {
+    return this.sidebarContentWidth > 0 ? this.sidebarContentWidth : '100%';
+  }
+
+  /** 收展动效结束：解除冻结宽度（数值与冻结时一致，不会跳）。 */
+  private finishSidebarAnimation(): void {
+    this.sidebarAnimating = false;
+    this.sidebarContentWidth = 0;
+  }
+
   private collapseSidebarAnimated(): void {
     this.sidebarAnimating = true;
     this.sidebarAnimTarget = true;
+    // 冻结在展开宽度：整列内容按展开态排版，轨道收窄只裁切不重排，
+    // 「新会话」等单行文案不会随轨道变窄被挤成竖排。
+    this.sidebarContentWidth = Math.max(this.sidebarWidth, this.sidebarTrackWidth);
     // WebUI AppFrame 的 grid 轨道从 t=0 起过渡 300ms；内容同时在冻结宽度上淡出 150ms。
     // 之前先淡出再缩宽，动画被拆成两段停顿；现在宽度 / 手柄与淡出并行，落布局点只剩轨道入场。
     this.sidebarAnimate(SIDEBAR_FADE_OUT_MS, (): void => { this.sidebarFading = true; }, (): void => {});
@@ -5257,16 +5277,17 @@ struct DesktopWorkspace {
     }, (): void => {});
     this.sidebarFadeTimer = setTimeout((): void => {
       this.sidebarFadeTimer = -1;
-      // 150ms 落布局点：内容此刻不可见，切到轨道子节点并预置到右缘 49px，不额外触动宽度。
+      // 150ms 落布局点：内容此刻不可见，切到轨道子节点、按 56vp 重新排版，并预置到右缘 49vp。
       this.sidebarRailLift = SIDEBAR_RAIL_ENTER_LIFT;
       this.sidebarCollapsed = true;
-      // 让出一帧，等收起态以 49px 位移真正画出来，再在剩余 150ms 内归位到 0 并淡入。
+      this.sidebarContentWidth = SIDEBAR_COLLAPSED_WIDTH;
+      // 让出一帧，等收起态以 49vp 位移真正画出来，再在剩余 150ms 内归位到 0 并淡入。
       this.sidebarRailTimer = setTimeout((): void => {
         this.sidebarRailTimer = -1;
         this.sidebarAnimate(SIDEBAR_RAIL_IN_MS, (): void => {
           this.sidebarRailLift = 0;
           this.sidebarFading = false;
-        }, (): void => { this.sidebarAnimating = false; });
+        }, (): void => { this.finishSidebarAnimation(); });
       }, SIDEBAR_RAIL_FRAME_MS);
     }, SIDEBAR_FADE_OUT_MS);
   }
@@ -5274,19 +5295,19 @@ struct DesktopWorkspace {
   private expandSidebarAnimated(): void {
     this.sidebarAnimating = true;
     this.sidebarAnimTarget = false;
-    // 展开同样从 t=0 起过渡轨道与手柄；宽内容下一帧淡入 200ms，收起态轨道随布局切换直接退出。
+    // 展开：宽内容在 t=0 就按展开宽度挂载，由轨道变宽逐步揭示并从 0 淡入（对应 WebUI
+    // .wide 的 wide-in）。不再等一帧才切子节点，宽度起步不再停顿，也不会先看到挤扁的宽内容。
+    this.sidebarFading = true;
+    this.sidebarCollapsed = false;
+    this.sidebarRailLift = 0;
+    this.sidebarContentWidth = this.sidebarWidth;
     this.sidebarAnimate(SIDEBAR_TRACK_TRANSITION_MS, (): void => {
       this.sidebarTrackWidth = this.sidebarWidth;
       this.sidebarHandleWidth = SIDEBAR_HANDLE_WIDTH;
-    }, (): void => { this.sidebarAnimating = false; });
-    this.sidebarFading = true;
+    }, (): void => { this.finishSidebarAnimation(); });
     this.sidebarRailTimer = setTimeout((): void => {
       this.sidebarRailTimer = -1;
-      this.sidebarAnimate(SIDEBAR_WIDE_IN_MS, (): void => {
-        this.sidebarCollapsed = false;
-        this.sidebarRailLift = 0;
-        this.sidebarFading = false;
-      }, (): void => {});
+      this.sidebarAnimate(SIDEBAR_WIDE_IN_MS, (): void => { this.sidebarFading = false; }, (): void => {});
     }, SIDEBAR_RAIL_FRAME_MS);
   }
 
@@ -5303,6 +5324,7 @@ struct DesktopWorkspace {
     this.sidebarAnimating = false;
     this.sidebarFading = false;
     this.sidebarRailLift = 0;
+    this.sidebarContentWidth = 0;
   }
 
   /** 直接切换收起态（窗口缩放 / 搜索 / 归档等非按钮路径）：轨道与手柄同步落位，不走动画。 */
@@ -8626,8 +8648,11 @@ struct DesktopWorkspace {
           .key('desktopSidebarNewSessionGlyph').width(this.sidebarCollapsed ? 18 : 14)
           .height(this.sidebarCollapsed ? 18 : 14).supportSvg2(true).draggable(false).accessibilityLevel('no')
         if (!this.sidebarCollapsed) {
+          // WebUI `.newSessionLabel{white-space:nowrap;max-width:200px;overflow:hidden}`：
+          // 单行 + 200 上限，窄侧栏 / 拖动中最坏也只是省略，不会折行。
           Text($r('app.string.desktop_sidebar_new_session_label')).fontSize(14).lineHeight(22)
             .fontWeight(FontWeight.Medium).fontFamily(this.typography.textFamily).fontColor($r('sys.color.font_primary'))
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ maxWidth: 200 })
         }
       }
     }.key('desktopSidebarNewSession')
@@ -8638,7 +8663,9 @@ struct DesktopWorkspace {
       // WebUI `.collapsed .newSession{padding:0}`：收起态必须把 12vp 内边距撤掉，
       // 否则 18vp 图标在 36vp 控制盒里被内边距顶偏，和插件 / 设置 / 更多不在一条中心线上。
       .padding(this.sidebarCollapsed ? 0 : { left: 12, right: 12, top: 8, bottom: 8 })
-      .align(this.sidebarCollapsed ? Alignment.Center : Alignment.Start)
+      // WebUI `.newSession{justify-content:center;align-items:center}` + `.newSessionContent{justify-content:center}`：
+      // 展开态图标与文字作为一组整体居中，不是左对齐。
+      .align(Alignment.Center)
       .border({ width: this.sidebarCollapsed ? 0 : 0.5, radius: 12,
         color: $r('app.color.desktop_sidebar_new_session_border') })
       .backgroundColor(this.newSessionFill())
@@ -9701,6 +9728,10 @@ struct DesktopWorkspace {
         }.width(Math.min(280, this.sidebarWidth - 20)).margin({ left: 10, bottom: this.accountLauncherSignedIn ? 58 : 48 })
       }
     }.width(this.sidebarTrackWidth).height('100%')
+      // 底色挂在轨道上：收起第二段内容已按 56vp 排版（比轨道窄），剩下这段仍要是侧栏色。
+      .backgroundColor($r('app.color.workspace_sidebar'))
+      // 收展动画期间内容是冻结宽度、比轨道宽：必须裁掉，否则会画到会话区上。
+      .clip(true)
   }
 
   @Builder
@@ -9806,7 +9837,7 @@ struct DesktopWorkspace {
       // 下一帧再动画回 0；这样 49px 入场不会在宽度过渡里被提前吃掉。
       .translate({ x: this.sidebarRailLift })
     }
-    .width('100%').height('100%')
+    .width(this.sidebarContentLayoutWidth()).height('100%')
     .padding({ top: this.sidebarCollapsed ? 18 : 6, bottom: 6,
       left: this.sidebarCollapsed ? 10 : 8, right: this.sidebarCollapsed ? 10 : 8 })
     .backgroundColor($r('app.color.workspace_sidebar'))
