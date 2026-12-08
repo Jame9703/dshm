@@ -141,6 +141,7 @@ export struct DesktopCommandPalette {
               }, (crumb: DesktopReferenceCrumb): string => crumb.text)
             }
           }.width('100%').padding({ left: 3, right: 3, top: 3, bottom: 5 }).margin({ bottom: 2 })
+          .fadingEdge(true)
           .border({ width: { bottom: 0.5 }, color: $r('app.color.workspace_border') })
           .scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off)
         }
@@ -187,6 +188,7 @@ export struct DesktopCommandPalette {
               }, (row: DesktopPaletteRow): string => row.id + ':' + this.textValue(row.detail))
             }.width('100%')
           }.width('100%').constraintSize({ maxHeight: 400 }).scrollBar(BarState.Auto)
+          .fadingEdge(true)
           .align(Alignment.TopStart)
         } else if (this.rows.length > 0) {
           List({ scroller: this.scroller }) {
@@ -240,6 +242,7 @@ export struct DesktopCommandPalette {
               }
             }, (row: DesktopPaletteRow): string => row.id + ':' + row.section + ':' + this.textValue(row.detail) + ':' + row.userOnly)
           }.width('100%').constraintSize({ maxHeight: 320 }).scrollBar(BarState.Auto)
+          .fadingEdge(true)
         }
       }
     }.alignItems(HorizontalAlign.Start).width(this.hostWidth > 0 ? this.hostWidth : '100%')

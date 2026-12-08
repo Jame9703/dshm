@@ -1867,6 +1867,7 @@ export struct DesktopFilesPane {
             }
           }.alignItems(HorizontalAlign.Start).padding(12).width('100%')
         }.align(Alignment.TopStart).width('100%').layoutWeight(1)
+        .fadingEdge(true)
       }
     }
   }
@@ -1903,6 +1904,7 @@ export struct DesktopFilesPane {
           }
         }
       }.width('100%').layoutWeight(1).padding({ left: 8, right: 8, bottom: 8 })
+      .fadingEdge(true)
         .onScrollStop((): void => { this.captureNavigatorScroll(); })
     }.width('100%').height('100%')
   }

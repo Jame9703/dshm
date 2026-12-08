@@ -1249,6 +1249,7 @@ export struct MarkdownRenderer {
             this.rememberDisplaySelection(block, index, start, end);
           })
       }.width('100%').scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Auto).edgeEffect(EdgeEffect.None)
+      .fadingEdge(true)
     } else {
       Text(block.text, this.blockTextOptions(index))
         .key('desktopMarkdownMathSource-' + index).fontSize(size).width('100%')
@@ -2750,6 +2751,7 @@ export struct MarkdownRenderer {
         Scroll() {
           this.codeContent(b, index, false)
         }.key('desktopMarkdownCodeUnwrapped-' + index).width('100%')
+        .fadingEdge(true)
           .scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Auto).align(Alignment.TopStart)
       } else {
         this.codeContent(b, index, true)

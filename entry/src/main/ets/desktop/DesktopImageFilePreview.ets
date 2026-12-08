@@ -269,6 +269,7 @@ export struct DesktopImageFilePreview {
         .height(Math.max(this.viewportHeight, this.pictureHeight() + FRAME_INSET))
         .onAreaChange((): void => { this.applyPendingOffset(); })
     }.key('desktopImageFileScrollport').width('100%').height('100%')
+    .fadingEdge(true)
       .scrollable(ScrollDirection.FREE).edgeEffect(EdgeEffect.None).scrollBar(BarState.Auto)
       .parallelGesture(PinchGesture({ fingers: 2 }).onActionStart((): void => { this.startPinch(); })
         .onActionUpdate((event: GestureEvent): void => { this.pinch(event); })

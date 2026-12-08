@@ -172,6 +172,7 @@ export struct DesktopCloudSyncRestore {
           }
         }.width('100%').alignItems(HorizontalAlign.Start)
       }.width('100%').layoutWeight(1).align(Alignment.TopStart)
+      .fadingEdge(true)
     }.key('desktopCloudRestoreDialog').width('100%').height('100%').padding(20)
       .alignItems(HorizontalAlign.Start)
   }

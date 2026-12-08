@@ -300,6 +300,7 @@ export struct DesktopPiAiModelDiscovery {
             }
           }, (model: PiAiModelRow): string => model.id)
         }.width('100%').height(Math.min(320, this.visibleCandidates.length * 36)).scrollBar(BarState.Auto)
+        .fadingEdge(true)
       }
       if (this.wouldClear()) {
         Text($r('app.string.desktop_model_discover_keep_one')).fontSize(13).width('100%')

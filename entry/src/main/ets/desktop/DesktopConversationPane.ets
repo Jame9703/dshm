@@ -1269,6 +1269,7 @@ export struct DesktopConversationPane {
         }, (section: DesktopSessionPanelSectionId): string => section)
       }.width('100%').padding({ top: 6, bottom: 6, left: 8, right: 8 })
     }.key(this.sessionPanelFloating() ? 'desktopSessionEnvironmentOverlay' : 'desktopSessionEnvironmentDocked')
+      .fadingEdge(true)
       .width(this.sessionPanelWidth()).constraintSize({ maxHeight: Math.max(0, this.outlineHeight - 2 * SESSION_PANEL_TOP) })
       .align(Alignment.TopStart).scrollBar(BarState.Auto).edgeEffect(EdgeEffect.None).borderRadius(16)
       .backgroundColor(this.sessionPanelDark() ? '#232324' : '#FFFFFF')
@@ -2949,6 +2950,7 @@ export struct DesktopConversationPane {
             .wordBreak(WordBreak.BREAK_WORD).width('100%').copyOption(CopyOptions.LocalDevice)
             .fontColor(row.outcome === 'error' ? $r('sys.color.warning') : $r('sys.color.font_primary'))
         }.width('100%').constraintSize({ maxHeight: 260 }).align(Alignment.TopStart)
+        .fadingEdge(true)
         .scrollable(ScrollDirection.Vertical).scrollBar(BarState.Auto)
         .padding({ left: 16, right: 16, top: 12, bottom: 12 })
         .margin({ left: 4, top: 4, bottom: 4 })
@@ -4389,6 +4391,7 @@ export struct DesktopConversationPane {
             }, (item: DesktopDraftAttachment, index: number): string => item.receiptId + index)
           }
         }
+        .fadingEdge(true)
         .scrollable(ScrollDirection.Horizontal).width('100%').padding({ left: 12, right: 12, top: 10 })
       }
       Stack({ alignContent: Alignment.TopStart }) {
@@ -4978,6 +4981,7 @@ export struct DesktopConversationPane {
           }
           this.SubmissionRows('steering')
         }
+        .fadingEdge(true)
         .id(this.reasoningStickyScroll.viewportId).height('100%').width('100%').padding({ left: TRANSCRIPT_SIDE_INSET,
           right: TRANSCRIPT_SIDE_INSET + this.sessionPanelInset(), top: TRANSCRIPT_VERTICAL_INSET, bottom: TRANSCRIPT_VERTICAL_INSET })
         .alignListItem(ListItemAlign.Center)

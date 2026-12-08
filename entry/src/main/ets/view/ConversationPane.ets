@@ -876,6 +876,7 @@ export struct ConversationPane {
           }, (turn: Turn) => turn.id)
         }
       }
+      .fadingEdge(true)
       .layoutWeight(1)
       .width('100%')
       // 列表 → 条：滚动时让条上的聚焦跟着走（拖动条期间由 `timelineDragging` 关掉这一路）

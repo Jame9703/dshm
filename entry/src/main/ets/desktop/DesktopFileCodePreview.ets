@@ -218,6 +218,7 @@ export struct DesktopFileCodePreview {
         }
       }, (line: DesktopFileCodeRow): string => line.key)
     }.width(width).height('100%').padding({ top: 12, bottom: 12 }).scrollBar(BarState.Auto)
+    .fadingEdge(true)
   }
 
   build() {
@@ -230,6 +231,7 @@ export struct DesktopFileCodePreview {
           Scroll(this.horizontal) {
             this.SourceLines(Math.max(this.viewWidth, this.codeWidth))
           }.key('desktopFileCodeHorizontal').width('100%').height('100%').scrollable(ScrollDirection.Horizontal)
+          .fadingEdge(true)
             .align(Alignment.TopStart).scrollBar(BarState.Auto)
         }
       }.width('100%').layoutWeight(1).clip(true)

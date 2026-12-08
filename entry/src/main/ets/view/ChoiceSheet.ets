@@ -79,6 +79,7 @@ export struct ChoiceSheet {
         }
         .width('100%')
       }
+      .fadingEdge(true)
       .layoutWeight(1)
       .align(Alignment.Top)
 

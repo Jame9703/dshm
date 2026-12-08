@@ -285,6 +285,7 @@ export struct DesktopReferenceMessage {
       Text(this.quoteText).fontSize(this.bodySize).fontFamily(this.bodyFamily)
         .fontColor($r('sys.color.font_primary')).copyOption(CopyOptions.LocalDevice).width('100%')
     }.key('desktopQuotePreview').width(360).constraintSize({ maxHeight: 260 }).padding(14)
+    .fadingEdge(true)
   }
 
   private open(run: DesktopReferenceRun): void {

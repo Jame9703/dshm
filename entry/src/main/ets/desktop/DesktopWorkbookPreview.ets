@@ -84,6 +84,7 @@ export struct DesktopWorkbookPreview {
           if (width !== this.tabStripWidth) { this.tabStripWidth = width; }
         })
       }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).edgeEffect(EdgeEffect.None)
+      .fadingEdge(true)
         .align(Alignment.Start).layoutWeight(1).height(29).key('desktopWorkbookSheets')
         .onSizeChange((_old: SizeOptions, next: SizeOptions): void => {
           const width = Number(next.width);

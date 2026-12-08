@@ -180,6 +180,7 @@ export struct RightbarShell {
           }
         }, (item: TrajectoryItem) => item.id)
       }
+      .fadingEdge(true)
       .width('100%')
       .layoutWeight(1)
       .padding(Sp.S)
@@ -212,6 +213,7 @@ export struct RightbarShell {
           }
         }, (item: TrajectoryItem) => item.id)
       }
+      .fadingEdge(true)
       .width('100%')
       .layoutWeight(1)
       .padding(Sp.S)
@@ -252,6 +254,7 @@ export struct RightbarShell {
           }
         }, (item: TrajectoryItem) => item.id)
       }
+      .fadingEdge(true)
       .width('100%')
       .layoutWeight(1)
       .padding(Sp.S)

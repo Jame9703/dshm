@@ -119,6 +119,7 @@ export struct DesktopPluginMaintenanceDialog {
           Scroll() {
             Text(this.model.output).width('100%').fontFamily(this.codeFamily).fontSize(12).copyOption(CopyOptions.LocalDevice)
           }.width('100%').constraintSize({ maxHeight: 160 })
+          .fadingEdge(true)
         }
       }
       if (this.model.phase !== 'running') {

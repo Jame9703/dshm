@@ -447,6 +447,7 @@ export struct DesktopChangesPane {
           }
           .width(this.wrap ? this.viewport : Math.max(this.viewport, this.lineWidth)).height('100%')
         }
+        .fadingEdge(true)
         .width('100%').layoutWeight(1).align(Alignment.TopStart).scrollable(ScrollDirection.Horizontal)
         .onAreaChange((_old: Area, area: Area): void => {
           const next = Number(area.width);

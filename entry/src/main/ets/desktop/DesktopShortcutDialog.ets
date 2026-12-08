@@ -614,6 +614,7 @@ struct DesktopShortcutReference {
           }.width('100%').alignItems(HorizontalAlign.Start)
         // E2 D-L5：列表左右 16、下 18（Reference.module.css:132-140 .list）。
         }.width('100%').layoutWeight(1).padding({ left: 16, right: 16, bottom: 18 }).scrollBar(BarState.Auto)
+        .fadingEdge(true)
         Row() {
           // E2 D-M4：底栏字 12/18（Reference.module.css:141-152 .footer）。
           Button(this.text('reset-all'), { buttonStyle: ButtonStyleMode.TEXTUAL }).key('desktopShortcutResetAll')

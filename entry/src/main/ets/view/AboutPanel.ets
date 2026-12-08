@@ -647,6 +647,7 @@ export struct AboutPanel {
         Scroll() {
           this.Content()
         }
+        .fadingEdge(true)
         /*
          * 【必须显式 TopStart】Scroll 的 align 默认是 Center —— 内容比面板短时（版本页
          * 就是这样）整块内容会垂直居中，看起来"没有左上对齐"。用户 2026-11-11 反馈

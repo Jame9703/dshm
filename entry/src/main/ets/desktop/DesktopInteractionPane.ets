@@ -815,6 +815,7 @@ export struct DesktopInteractionPane {
           .margin({ top: QUESTION_OPTIONS_TOP })
         }.width('100%').alignItems(HorizontalAlign.Start)
       }.key('desktopQuestionAnswerSurface').initialOffset({ xOffset: 0, yOffset: 0 })
+      .fadingEdge(true)
       .width('100%').constraintSize({ maxHeight: this.questionBodyMaxHeight() }).align(Alignment.TopStart)
       .onFocus((): void => { this.enterAnswerFocus(); }).onBlur((): void => { this.releaseAnswerFocus(); })
       Column({ space: QUESTION_CARD_GAP }) {

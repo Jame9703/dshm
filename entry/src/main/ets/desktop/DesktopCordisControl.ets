@@ -351,6 +351,7 @@ export struct DesktopCordisControl {
           }
         }.alignItems(HorizontalAlign.Start).width('100%').padding({ left: 12, right: 12, bottom: 12 })
       }.width('100%').constraintSize({ maxHeight: this.panelBodyHeight() })
+      .fadingEdge(true)
     }.key('desktopCordisPanel').width(this.panelWidth())
   }
 

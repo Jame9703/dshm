@@ -270,6 +270,7 @@ export struct DesktopQueueDock {
             }, (entry: DesktopQueueDockRow): string => entry.key)
           }.width('100%')
         }.width('100%').constraintSize({ maxHeight: 180 }).scrollBar(BarState.Auto)
+        .fadingEdge(true)
       }
     }.key('desktopQueueDock').width('100%').constraintSize({ maxWidth: this.contentMaxWidth })
       .padding({ top: 2, bottom: 2 }).margin({ bottom: this.attached ? -9 : 0 }).clip(true)

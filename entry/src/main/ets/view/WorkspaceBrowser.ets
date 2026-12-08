@@ -238,6 +238,7 @@ export struct WorkspaceBrowser {
             }
           }, (w: WorkspaceItem) => w.path)
         }
+        .fadingEdge(true)
         .width('100%')
         .layoutWeight(1)
         .scrollBar(BarState.Off)

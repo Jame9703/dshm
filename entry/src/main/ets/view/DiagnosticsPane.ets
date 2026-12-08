@@ -106,6 +106,7 @@ export struct DiagnosticsPane {
         .width('100%')
         .padding(Sp.M)
       }
+      .fadingEdge(true)
       .layoutWeight(1)
       .width('100%')
       .align(Alignment.TopStart)

@@ -75,6 +75,7 @@ export struct CorePane {
       .padding(Sp.M)
       .alignItems(HorizontalAlign.Start)
     }
+    .fadingEdge(true)
     .width('100%')
     .height('100%')
     .scrollBar(BarState.Auto)

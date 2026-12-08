@@ -103,6 +103,7 @@ export struct DesktopTurnTriggerRow {
                 DesktopContextMessageBody({ row: this.row, forceNotice: true,
                   codeSize: this.typography.codeSize, codeFamily: this.typography.codeFamily })
               }.width('100%').constraintSize({ maxHeight: 240 }).scrollBar(BarState.Auto)
+              .fadingEdge(true)
                 .nestedScroll({ scrollForward: NestedScrollMode.SELF_FIRST, scrollBackward: NestedScrollMode.SELF_FIRST })
             }.key('desktopTurnTriggerBody-' + this.row.id)
               .width('100%').alignItems(HorizontalAlign.Start).padding({ left: 40, right: 16, bottom: 12 })

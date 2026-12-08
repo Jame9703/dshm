@@ -322,6 +322,7 @@ struct DesktopChatUsagePill {
         }.width('100%').alignItems(HorizontalAlign.Start).margin({ top: 10 })
       }.padding(16).width('100%').alignItems(HorizontalAlign.Start)
     }.key(this.popupKey).accessibilityText(this.title)
+    .fadingEdge(true)
       .width(Math.max(300, Math.min(440, this.availableWidth - 24))).constraintSize({ maxHeight: 440 })
       .borderRadius(16).clip(true)
       .align(Alignment.TopStart).focusable(true).defaultFocus(true)

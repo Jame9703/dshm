@@ -886,6 +886,7 @@ export struct DesktopTerminalPane {
         Text(request.target.href).key('desktopTerminalLinkTarget').fontSize(13).lineHeight(20)
           .fontColor($r('sys.color.font_secondary')).wordBreak(WordBreak.BREAK_ALL).width('100%')
       }.width('100%').constraintSize({ maxHeight: 160 }).scrollBar(BarState.Auto)
+      .fadingEdge(true)
       Row({ space: 8 }) {
         Button($r('app.string.desktop_terminal_link_cancel'), { buttonStyle: ButtonStyleMode.NORMAL })
           .key('desktopTerminalLinkCancel').height(36).borderRadius(8).defaultFocus(true)

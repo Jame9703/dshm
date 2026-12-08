@@ -1021,6 +1021,7 @@ export struct DesktopTimelinePane {
             Scroll() {
               this.DiscussionRows(this.discussionHistory(), true)
             }.width('100%').height(185).key('desktopTimelineDiscussionHistory')
+            .fadingEdge(true)
           } else {
             Column() {
               this.DiscussionRows(this.discussionHistory(), true)
@@ -1523,6 +1524,7 @@ export struct DesktopTimelinePane {
               this.scheduleScrollRestore();
             })
         }.key('desktopTimelineDetailViewport').layoutWeight(1).width('100%').align(Alignment.TopStart)
+        .fadingEdge(true)
           .onDidScroll((_offset: number, _state: ScrollState): void => {
             if (this.active && this.scrollMeasured && this.pendingScroll === undefined) {
               this.saveScroll(this.recordedScrollOffset());

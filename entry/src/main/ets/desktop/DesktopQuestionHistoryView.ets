@@ -223,6 +223,7 @@ export struct DesktopQuestionHistoryView {
           }
         }.width('100%').alignItems(HorizontalAlign.Start)
       }.key('desktopQuestionHistoryReviewBody').width('100%').constraintSize({ maxHeight: 260 }).align(Alignment.TopStart)
+      .fadingEdge(true)
       Row({ space: 6 }) {
         this.IconButton($r('app.media.dsh_browser_chevron_left_outline'), 14, $r('app.string.desktop_question_previous'),
           'desktopQuestionHistoryReviewPrevious', this.page() > 0, (): void => { this.changePage(this.page() - 1); })

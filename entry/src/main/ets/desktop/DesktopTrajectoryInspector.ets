@@ -439,11 +439,13 @@ export struct DesktopTrajectoryInspector {
           }, (tab: string): string => tab)
         }
       }.width('100%').scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).align(Alignment.Start)
+      .fadingEdge(true)
       Scroll() {
         Column({ space: 6 }) {
           this.Body()
         }.key('desktopTraceInspectorBody').alignItems(HorizontalAlign.Start).width('100%').padding({ top: 6, bottom: 10 })
       }.layoutWeight(1).width('100%').scrollBar(BarState.Auto).align(Alignment.TopStart)
+      .fadingEdge(true)
     }.key('desktopTraceInspector').width('100%').height('100%').padding({ left: 10, right: 10 })
       .border({ width: { left: 0.5 }, color: $r('app.color.workspace_border') })
   }

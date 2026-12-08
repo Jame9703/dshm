@@ -338,6 +338,7 @@ export struct DesktopContextMessageRow {
           // WebUI 的 ContextInjectionRow.module.css：.body 是 141 上限的代码块，padding 10/16/12/12、
           // 圆角 --dsw-radius-md（12）、底色 --dsw-alias-markdown-code-block（柔蓝 50 / 900）。
           }.key('desktopContextBody-' + this.row.id).layoutWeight(1).constraintSize({ maxHeight: 141 })
+          .fadingEdge(true)
             .padding({ left: 12, right: 16, top: 10, bottom: 12 }).borderRadius(12)
             .nestedScroll({ scrollForward: NestedScrollMode.SELF_FIRST, scrollBackward: NestedScrollMode.SELF_FIRST })
             .backgroundColor($r('app.color.markdown_code_block_fill'))

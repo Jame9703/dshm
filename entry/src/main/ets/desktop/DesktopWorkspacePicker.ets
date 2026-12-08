@@ -355,6 +355,7 @@ export struct DesktopWorkspacePicker {
               ListItem() { this.WorkspaceRow(entry, index) }
             }, (entry: DesktopWorkspacePickerEntry): string => entry.row.id + '|' + entry.row.title + '|' + entry.suffix)
           }.width('100%').height(Math.min(VISIBLE_WORKSPACE_ROWS, this.visibleRows.length) * ROW_HEIGHT)
+          .fadingEdge(true)
             .scrollBar(BarState.Auto)
         } else if (this.snapshot.rows.length > 0) {
           Text(this.labels().noResults).key('desktopWorkspacePickerEmpty')

@@ -93,6 +93,7 @@ export struct DesktopSkillToolRow {
           .fontColor(this.view.state === 'failed' ? $r('app.color.workspace_status_error') : $r('sys.color.font_secondary'))
           .padding({ left: 12, right: 12, top: 10, bottom: 12 })
       }.width('100%').constraintSize({ maxHeight: 260 }).scrollBar(BarState.Auto)
+      .fadingEdge(true)
     }.width('100%').borderRadius(16).clip(true).border({ width: 0.5, color: $r('app.color.workspace_border') })
       .backgroundColor($r('app.color.markdown_code_block_fill')).margin({ top: 4, bottom: 4, left: 4 })
   }

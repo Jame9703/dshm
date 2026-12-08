@@ -215,6 +215,7 @@ export struct DesktopCompactionRow {
               $r('sys.color.font_primary')).width('100%')
             .copyOption(CopyOptions.LocalDevice)
         }.constraintSize({ maxHeight: 260 }).width('100%').padding({ left: 16, right: 16, top: 12, bottom: 12 })
+        .fadingEdge(true)
           .borderRadius(8).backgroundColor($r('app.color.workspace_panel'))
           .borderWidth(0.5).borderColor($r('sys.color.comp_divider'))
       }

@@ -408,6 +408,7 @@ export struct SettingsPane {
           left: this.settingsCompact ? 16 : 24, right: this.settingsCompact ? 16 : 24, bottom: 24
         } : Sp.M)
       }
+      .fadingEdge(true)
       .layoutWeight(1)
       .width('100%')
       .align(Alignment.TopStart)
@@ -570,6 +571,7 @@ export struct SettingsPane {
         ListItem() { this.desktopNavCell(descriptor.id, index) }
       }, (descriptor: PanelDescriptor): string => descriptor.id)
     }.key('desktopSettingsNavRail')
+    .fadingEdge(true)
       .listDirection(Axis.Vertical)
       // WebUI 的设置导航列在网格里是 212px（SettingsRoot.module.css .panel 的 grid-template-columns），
       // 轨道自身左右 12px 内边距，正好容下 40 高、12/16 内边距的导航格。
@@ -597,6 +599,7 @@ export struct SettingsPane {
         ListItem() { this.desktopNavCell(descriptor.id, index) }
       }, (descriptor: PanelDescriptor): string => descriptor.id)
     }.key('desktopSettingsNavStrip')
+    .fadingEdge(true)
       .listDirection(Axis.Horizontal)
       .width('100%').height(66)
       .padding({ top: 12, bottom: 14 })
@@ -636,6 +639,7 @@ export struct SettingsPane {
       }
       .padding({ left: Sp.M, right: Sp.M })
     }
+    .fadingEdge(true)
     .scrollable(ScrollDirection.Horizontal)
     .scrollBar(BarState.Off)
     .width('100%')

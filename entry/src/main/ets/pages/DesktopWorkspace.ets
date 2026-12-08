@@ -9748,6 +9748,7 @@ struct DesktopWorkspace {
           }
         }
       }
+      .fadingEdge(true)
       .width('100%').layoutWeight(1).scrollBar(BarState.Auto).maintainVisibleContentPosition(true)
       .enableScrollInteraction(this.sessionDrag === undefined && !this.workspaceDragId)
       .onAreaChange((_, area: Area): void => {
@@ -11256,6 +11257,7 @@ struct DesktopWorkspace {
             desktopMenuOptions(Placement.BottomRight))
       }.width('100%').padding({ top: 14, right: 24, bottom: 14, left: 24 }).alignItems(HorizontalAlign.Center)
     }.key('desktopDockGuideScroll-' + index).width('100%').height('100%').align(Alignment.Center)
+    .fadingEdge(true)
       .scrollBar(BarState.Auto)
   }
 
@@ -11270,6 +11272,7 @@ struct DesktopWorkspace {
             }, (tab: DesktopDockTab): string => this.sessionId + ':' + tab.id + ':' + tab.title)
           }
         }.key('desktopDockTabStrip-' + index).scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off)
+        .fadingEdge(true)
           .align(Alignment.Start)
           .onAreaChange((previous: Area, area: Area): void => { this.observeDockTabViewport(index, previous, area); })
           .enableScrollInteraction(!this.dockDragTitle).layoutWeight(1)

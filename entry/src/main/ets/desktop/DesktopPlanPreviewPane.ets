@@ -122,6 +122,7 @@ export struct DesktopPlanPreviewPane {
           .width('100%').padding({ top: this.compact ? 16 : 20, bottom: this.compact ? 32 : 40,
             left: this.compact ? 18 : 24, right: this.compact ? 18 : 24 }).alignItems(HorizontalAlign.Start)
         }
+        .fadingEdge(true)
         .key('desktopPlanPreviewDocument').width('100%').layoutWeight(1).align(Alignment.TopStart)
       }
     }

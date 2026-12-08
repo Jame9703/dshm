@@ -360,6 +360,7 @@ export struct DesktopModelPicker {
           }
         }, (group: DesktopModelGroup): string => group.id + ':' + group.name)
       }.width('100%').constraintSize({ maxHeight: 360 })
+      .fadingEdge(true)
         .sticky(StickyStyle.Header).scrollBar(BarState.Auto)
     } else if (!this.loading) {
       Text(this.query ? $r('app.string.desktop_chat_model_search_empty') : $r('app.string.desktop_chat_model_empty'))
@@ -373,6 +374,7 @@ export struct DesktopModelPicker {
           }, (entry: DesktopModelFailure): string => entry.id + entry.message)
         }.width('100%')
       }.width('100%').constraintSize({ maxHeight: 104 }).scrollBar(BarState.Auto)
+      .fadingEdge(true)
     }
     if (!this.catalog?.models.length) {
       Button($r('app.string.desktop_chat_model_settings'), { buttonStyle: ButtonStyleMode.TEXTUAL })

@@ -123,6 +123,7 @@ export struct DesktopPresetGuide {
         Scroll() {
           MarkdownRenderer({ text: this.explanation }).padding({ left: 28, right: 24, bottom: 24 })
         }.key('desktopPresetGuideExplanationPage').width('100%').height('100%').scrollBar(BarState.Auto)
+        .fadingEdge(true)
           .visibility(this.showingUsage ? Visibility.Hidden : Visibility.Visible)
           .focusable(!this.showingUsage).align(Alignment.TopStart).edgeEffect(EdgeEffect.None)
         Scroll() {
@@ -131,6 +132,7 @@ export struct DesktopPresetGuide {
               (example: DesktopPresetGuideExample): string => example.title)
           }.width('100%').padding({ left: 28, right: 24, bottom: 24 })
         }.key('desktopPresetGuideUsagePage').width('100%').height('100%').scrollBar(BarState.Auto)
+        .fadingEdge(true)
           .visibility(this.showingUsage ? Visibility.Visible : Visibility.Hidden)
           .focusable(this.showingUsage).align(Alignment.TopStart).edgeEffect(EdgeEffect.None)
       }.width('100%').layoutWeight(1)

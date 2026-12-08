@@ -1635,6 +1635,7 @@ export struct DesktopSchedulePane {
                   // 时区清单会到 22 行，列表自己滚（WebUI .zoneMenu 高度上限 420，CSS:815-818）；
                   // 外层详情也是 Scroll，所以先滚自己（NestedScrollMode.SELF_FIRST）。
                   }.width('100%').constraintSize({ maxHeight: 240 }).scrollBar(BarState.Auto)
+                  .fadingEdge(true)
                     .nestedScroll({ scrollForward: NestedScrollMode.SELF_FIRST, scrollBackward: NestedScrollMode.SELF_FIRST })
                 }.width('100%').padding(8).borderRadius(12)
                   .backgroundColor($r('app.color.workspace_canvas'))
@@ -1965,6 +1966,7 @@ export struct DesktopSchedulePane {
           }
         }.width('100%').alignItems(HorizontalAlign.Start)
       }.width('100%').layoutWeight(1).align(Alignment.TopStart).key('desktopScheduleCatalog')
+      .fadingEdge(true)
     // WebUI 的列表吃详情之外的 53%（详情 flex 0 0 47%，CSS:505）。
     }.width(this.splitPane() ? '53%' : '100%').height('100%')
       .alignItems(HorizontalAlign.Start)
@@ -2014,6 +2016,7 @@ export struct DesktopSchedulePane {
         // E2 D-H4：详情滚动区 24/24/24/28 内距（TaskManagerPage.module.css:718-727 .detailScroll，--detail-gutter 24 见 :506）。
         }.width('100%').alignItems(HorizontalAlign.Start).padding({ left: 24, right: 24, top: 24, bottom: 28 })
       }.width('100%').layoutWeight(1).align(Alignment.TopStart)
+      .fadingEdge(true)
       // E2 D-M12：编辑器（规则 tab）把保存区留成滚动区之外的底栏（TaskManagerPage.module.css:1294-1310，
       // TaskDetail.tsx:413 的 footer 就在滚动视图之后）。
       if (this.historyId.length === 0) { this.SaveFooter() }

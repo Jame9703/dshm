@@ -332,6 +332,7 @@ export struct DesktopAccountOnboarding {
           .padding({ left: this.wide() ? 40 : 20, right: this.wide() ? 40 : 20, top: 22, bottom: 22 })
           .justifyContent(FlexAlign.Center)
         }.width('100%').layoutWeight(1).scrollBar(BarState.Auto).edgeEffect(EdgeEffect.None)
+        .fadingEdge(true)
       }, (step: DesktopAccountOnboardingStep): string => step)
       if (this.step !== 'welcome') { this.Footer() }
     }.key('desktopAccountOnboarding').width('100%').height('100%')

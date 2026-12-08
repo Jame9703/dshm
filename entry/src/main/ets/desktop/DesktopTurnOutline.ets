@@ -185,6 +185,7 @@ export struct DesktopTurnOutline {
         ListItem() { this.Mark(row) }.height(MARK_PITCH)
       }, (row: DesktopTurnOutlineItem): string => String(row.turn))
     }.key('desktopTurnOutline').accessibilityText($r('app.string.desktop_turn_outline_label'))
+    .fadingEdge(true)
       .width(RAIL_WIDTH).height(this.lengthVp()).padding({ top: 1, bottom: 1 })
       .scrollBar(BarState.Off).edgeEffect(EdgeEffect.None).cachedCount(3)
       .fadingEdge(true, { fadingEdgeLength: LengthMetrics.vp(FADE_LENGTH) })

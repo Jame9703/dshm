@@ -76,6 +76,7 @@ export struct PendingPane {
             }
           }, (item: PendingItem) => item.id)
         }
+        .fadingEdge(true)
         .layoutWeight(1)
         .width('100%')
         .padding(Sp.M)

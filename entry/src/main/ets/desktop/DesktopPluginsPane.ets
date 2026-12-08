@@ -4175,6 +4175,7 @@ export struct DesktopPluginsPane {
             .alignItems(VerticalAlign.Top).backgroundColor($r('app.color.workspace_canvas'))
         }.width('100%').padding({ right: 14 })
       }.width('100%').constraintSize({ maxHeight: 460 }).scrollBar(BarState.Auto)
+      .fadingEdge(true)
     }.key('desktopPluginMarketSourcesDialog').width('100%').padding(24).alignItems(HorizontalAlign.Start)
       .onKeyEvent((event: KeyEvent): boolean => this.marketSourcesDialogEscape(event, version))
   }
@@ -4206,6 +4207,7 @@ export struct DesktopPluginsPane {
             }, (row: DesktopMarketDeclaration): string => row.id)
           }
         }.key('desktopPluginDiscoverCategories').width('100%').scrollable(ScrollDirection.Horizontal)
+        .fadingEdge(true)
           .scrollBar(BarState.Off).align(Alignment.Start)
       }
       if (!desktopPluginTextEmpty(this.marketError)) {
@@ -4456,6 +4458,7 @@ export struct DesktopPluginsPane {
         }
         .width('100%').alignItems(HorizontalAlign.Start)
       }
+      .fadingEdge(true)
       // WebUI 的 .page > :not(.pageBody) + .pageBody 给正文 32px 的上间距（PluginManagerPage.module.css:83-85）；
       // 根 Column 的 space 是 14，这里补 18 凑成 32。
       .width('100%').constraintSize({ maxWidth: PLUGIN_CONTENT_MAX_WIDTH }).layoutWeight(1).align(Alignment.TopStart)

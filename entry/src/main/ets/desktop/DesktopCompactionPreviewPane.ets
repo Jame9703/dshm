@@ -22,6 +22,7 @@ export struct DesktopCompactionPreviewPane {
         }
       }.width('100%').alignItems(HorizontalAlign.Start).padding(16)
     }.width('100%').height('100%').align(Alignment.TopStart).scrollBar(BarState.Auto)
+    .fadingEdge(true)
       .key('desktopCompactionPreview').accessibilityText($r('app.string.desktop_compaction_preview_title'))
       .backgroundColor($r('app.color.workspace_canvas'))
   }

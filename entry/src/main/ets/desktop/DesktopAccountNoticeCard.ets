@@ -47,6 +47,7 @@ export struct DesktopAccountNoticeCard {
             Text(this.notice.body).key('desktopAccountNoticeBody').width('100%')
               .fontSize(14).lineHeight(22).fontColor($r('sys.color.font_secondary'))
           }.width('100%').constraintSize({ maxHeight: this.copyHeight }).scrollBar(BarState.Auto)
+          .fadingEdge(true)
         }
         if (this.notice.actions.length > 0) {
           Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(6) } }) {

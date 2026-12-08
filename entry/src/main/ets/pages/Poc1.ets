@@ -408,6 +408,7 @@ struct Poc1 {
           }
         }, (line: LogLine, index: number) => `${index}-${line.time}-${line.level}`)
       }
+      .fadingEdge(true)
       .layoutWeight(1)
       .width('100%')
       .borderWidth(Border.HAIRLINE)

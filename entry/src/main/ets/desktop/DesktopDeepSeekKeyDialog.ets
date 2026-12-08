@@ -185,6 +185,7 @@ export struct DesktopDeepSeekKeyDialog {
         }.width('100%').justifyContent(FlexAlign.End).margin({ top: 24 })
       }.width('100%').alignItems(HorizontalAlign.Start).padding(this.compact ? 24 : 28)
     }.key('desktopDeepSeekKeyDialog').width('100%').align(Alignment.TopStart)
+    .fadingEdge(true)
       .scrollBar(BarState.Auto).constraintSize({ maxHeight: this.availableHeight })
       .accessibilityRole(AccessibilityRoleType.DIALOG)
   }

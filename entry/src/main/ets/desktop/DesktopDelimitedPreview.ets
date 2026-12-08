@@ -846,6 +846,7 @@ export struct DesktopDelimitedPreview {
           }.width('100%').layoutWeight(1).cachedCount(3).scrollBar(BarState.Off)
         }.width(this.measuredWidth()).height('100%')
       }.width('100%').layoutWeight(1).scrollable(ScrollDirection.Horizontal).align(Alignment.TopStart)
+      .fadingEdge(true)
         .onMouse((event: MouseEvent): void => { this.rememberPointer(event); })
         .priorityGesture(PanGesture({ direction: PanDirection.All, distance: 4 })
           .allowedTypes([SourceTool.MOUSE, SourceTool.TOUCHPAD])

@@ -322,6 +322,7 @@ export struct Composer {
         }, (item: PendingAttachment) => item.receiptId)
       }
     }
+    .fadingEdge(true)
     .scrollable(ScrollDirection.Horizontal)
     .scrollBar(BarState.Off)
     .width('100%')
@@ -476,6 +477,7 @@ export struct Composer {
           }, (c: CommandCandidate) => c.name)
         }
       }
+      .fadingEdge(true)
       .height(180)
       .width('100%')
       .scrollBar(BarState.Auto)

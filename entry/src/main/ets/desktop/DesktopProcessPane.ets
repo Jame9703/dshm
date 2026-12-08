@@ -270,6 +270,7 @@ export struct DesktopProcessPane {
               Text(row.item.toolArgs).fontFamily(this.codeFamily).fontSize(this.codeSize).lineHeight(16)
                 .fontColor($r('sys.color.font_secondary')).width('100%').copyOption(CopyOptions.LocalDevice)
             }.layoutWeight(1).constraintSize({ maxHeight: 126 }).scrollBar(BarState.Auto).align(Alignment.TopStart)
+            .fadingEdge(true)
           }.width('100%').alignItems(VerticalAlign.Top).padding({ left: 16, right: 16, top: 12, bottom: 12 })
         }
         if (row.item.toolArgs && (row.item.toolOutput || row.error)) {
@@ -285,6 +286,7 @@ export struct DesktopProcessPane {
                   $r('app.color.workspace_status_error') : $r('sys.color.font_secondary'))
                 .width('100%').copyOption(CopyOptions.LocalDevice)
             }.layoutWeight(1).constraintSize({ maxHeight: 126 }).scrollBar(BarState.Auto).align(Alignment.TopStart)
+            .fadingEdge(true)
           }.width('100%').alignItems(VerticalAlign.Top).padding({ left: 16, right: 16, top: 12, bottom: 12 })
         }
       }.alignItems(HorizontalAlign.Start).width('100%').borderRadius(16).clip(true)
@@ -454,6 +456,7 @@ export struct DesktopProcessPane {
         }.width('100%').alignItems(HorizontalAlign.Start).padding({ left: 6 })
       }.width('100%').alignItems(HorizontalAlign.Start)
     }.key('desktopProcessUnansweredQuestions-' + id).width('100%').constraintSize({ maxHeight: 360 })
+    .fadingEdge(true)
       .align(Alignment.TopStart).padding({ left: 20, right: 20, top: 16, bottom: 16 })
       .border({ width: 0.5, color: $r('app.color.workspace_border'), radius: 12 })
       .backgroundColor($r('app.color.workspace_panel'))
@@ -483,6 +486,7 @@ export struct DesktopProcessPane {
           }, (question: DesktopQuestionHistoryQuestion): string => row.callId + ':' + question.id)
         }.width('100%').alignItems(HorizontalAlign.Start)
       }.key('desktopProcessQueuedAnswers-' + row.callId).width('100%').constraintSize({ maxHeight: 360 })
+      .fadingEdge(true)
         .align(Alignment.TopStart).padding({ left: 20, right: 20, top: 16, bottom: 16 })
         .border({ width: 0.5, color: $r('app.color.workspace_border'), radius: 12 })
         .backgroundColor($r('app.color.workspace_panel'))

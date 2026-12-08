@@ -248,6 +248,7 @@ export struct FolderPicker {
             }
             .width('100%')
           }
+          .fadingEdge(true)
           .height(220)
           .width('100%')
 

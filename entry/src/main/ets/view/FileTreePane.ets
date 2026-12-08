@@ -72,6 +72,7 @@ export struct FileTreePane {
             }
           }, (node: FileNode) => node.path)
         }
+        .fadingEdge(true)
         .layoutWeight(1)
         .width('100%')
         .padding(Sp.S)

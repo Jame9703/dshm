@@ -309,6 +309,7 @@ export struct DesktopPluginInstallDialog {
           }, (name: string, index: number): string => index + ':' + name)
         }.width('100%')
       }.width('100%').constraintSize({ maxHeight: 144 }).align(Alignment.TopStart).scrollBar(BarState.Auto)
+      .fadingEdge(true)
       Text($r('app.string.desktop_plugin_install_build_approval_consequence'))
         .key('desktopPluginInstallBuildApprovalWarning').width('100%').fontSize(12.5).lineHeight(18)
         .fontColor($r('sys.color.font_secondary'))
@@ -416,6 +417,7 @@ export struct DesktopPluginInstallDialog {
             }
           }.width('100%').alignItems(HorizontalAlign.Start).padding(8)
         }.width('100%').constraintSize({ maxHeight: 230 }).align(Alignment.TopStart).borderRadius(8)
+        .fadingEdge(true)
         .backgroundColor($r('app.color.workspace_canvas'))
       }
     }

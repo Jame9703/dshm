@@ -210,6 +210,7 @@ export struct DesktopContextMeter {
         }
       }.width('100%').padding(12).alignItems(HorizontalAlign.Start)
     }.key('desktopContextMeterPopup').width(this.panelWidth).constraintSize({ maxHeight: this.panelHeightLimit })
+    .fadingEdge(true)
       .scrollBar(BarState.Auto).edgeEffect(EdgeEffect.None).borderRadius(16).align(Alignment.TopStart)
       .accessibilityRole(AccessibilityRoleType.DIALOG).accessibilityDescription($r('app.string.desktop_context_meter_used'))
       .focusable(true).defaultFocus(true).onKeyPreIme((event: KeyEvent): boolean => this.dismissKey(event))

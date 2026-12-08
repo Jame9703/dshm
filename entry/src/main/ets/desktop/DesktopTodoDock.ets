@@ -85,6 +85,7 @@ export struct DesktopTodoDock {
         }, (item: DesktopTodoItem, index: number): string => index + ':' + item.status + ':' + item.content)
       }.width('100%')
     }.key('desktopTodoRows').width('100%').constraintSize({ maxHeight: 180 })
+    .fadingEdge(true)
       .scrollBar(BarState.Auto).align(Alignment.TopStart)
   }
 

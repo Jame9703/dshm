@@ -581,6 +581,7 @@ export struct DesktopTimelineRuler {
             .onKeyEvent((event: KeyEvent): boolean => this.rulerKey(event))
         }.width(this.rulerWidth()).height('100%')
       }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Auto).width('100%').layoutWeight(1)
+      .fadingEdge(true)
         .key('desktopTimelineRulerHorizontalViewport')
         .onAreaChange((_old: Area, area: Area): void => { this.measureWidth(Number(area.width)); })
         .onDidScroll((_offset: number, _state: ScrollState): void => { this.saveHorizontal(); })

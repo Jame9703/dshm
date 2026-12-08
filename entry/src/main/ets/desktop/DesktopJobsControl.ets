@@ -811,6 +811,7 @@ struct DesktopJobPanelRow {
                 .fontSize(12).lineHeight(18).width('100%').padding(12)
             }
           }.width('100%').constraintSize({ maxHeight: 288 }).align(Alignment.TopStart).scrollBar(BarState.Auto)
+          .fadingEdge(true)
         }
       }.width('100%').borderRadius(8).border({ width: 0.5, color: $r('app.color.workspace_border') })
         .backgroundColor($r('app.color.workspace_panel')).clip(true)

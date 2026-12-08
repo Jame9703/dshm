@@ -254,6 +254,7 @@ export struct DesktopFileSearchSettings {
           }, (rule: DesktopFileSearchRule): string => rule.path)
         }.width('100%')
       }.key('desktopFileSearchRuleList').width('100%').constraintSize({ maxHeight: this.maxListHeight })
+      .fadingEdge(true)
         .edgeEffect(EdgeEffect.None).scrollBar(BarState.Auto)
     }.key('desktopFileSearchSettings').width('100%').padding({ top: 6, bottom: 6, left: 10, right: 4 })
       .alignItems(HorizontalAlign.Start)

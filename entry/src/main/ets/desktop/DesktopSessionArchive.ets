@@ -122,6 +122,7 @@ export struct DesktopArchiveDialog {
             }, (row: DesktopArchiveActivity, index: number): string => row.kind + ':' + index)
           }.width('100%').padding({ left: 18 }).margin({ bottom: 8 })
         }.width('100%').constraintSize({ maxHeight: 160 }).accessibilityDescription($r('app.string.desktop_archive_pending'))
+        .fadingEdge(true)
       }
       if (this.busy || this.problem) {
         Text(this.busy ? $r('app.string.desktop_archive_busy') : this.problem).fontSize(13).width('100%')

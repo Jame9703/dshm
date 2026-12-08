@@ -170,6 +170,7 @@ export struct DesktopCordisCardView {
           Text(this.source()).key('desktopCordisSourceText-' + this.card?.id).fontSize(this.codeSize)
             .fontFamily(this.codeFamily).copyOption(CopyOptions.LocalDevice).padding(6)
         }.width('100%').scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Auto).align(Alignment.Start)
+        .fadingEdge(true)
       }
     }.width('100%').padding(6).borderRadius(8).backgroundColor($r('app.color.workspace_panel'))
   }

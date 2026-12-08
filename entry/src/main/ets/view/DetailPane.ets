@@ -35,6 +35,7 @@ export struct DetailPane {
           }
         }, (section: DetailSection) => section.kind)
       }
+      .fadingEdge(true)
       .layoutWeight(1)
       .width('100%')
       .padding(Sp.M)

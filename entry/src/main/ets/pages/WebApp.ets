@@ -9237,6 +9237,7 @@ struct WebApp {
           }
           .width('100%')
         }
+        .fadingEdge(true)
         .height(240) // token-exempt: 工作区浏览器目录列表固定高度
         .width('100%')
 

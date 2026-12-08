@@ -313,6 +313,7 @@ export struct DesktopApprovalCard {
           }, (_paragraph: ApprovalRiskParagraph, index: number): string => String(index))
         }.width('100%').padding(24).alignItems(HorizontalAlign.Start)
       }.key('desktopCuaApprovalRiskScroll').width('100%').constraintSize({ maxHeight: this.riskViewportHeight })
+      .fadingEdge(true)
         .scrollBar(BarState.Auto).focusable(false)
     }.key('desktopCuaApprovalRiskNotice')
       .width(Math.max(1, Math.min(420, this.riskViewportWidth || this.contentMaxWidth - 24)))
@@ -397,6 +398,7 @@ export struct DesktopApprovalCard {
         }
       }.width('100%').alignItems(HorizontalAlign.Start)
     }.key('desktopApprovalDetails').width('100%').constraintSize({ maxHeight: 336 })
+    .fadingEdge(true)
       .padding({ left: 16, right: 16, top: 12 }).align(Alignment.TopStart)
       .focusable(true).accessibilityDescription($r('app.string.desktop_approval_details'))
       .onBlur((): void => { this.cancelApprovalKey(); })

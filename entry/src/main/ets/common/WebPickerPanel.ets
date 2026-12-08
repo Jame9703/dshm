@@ -128,6 +128,7 @@ struct WebPickerPanel {
           }
           .width('100%')
         }
+        .fadingEdge(true)
         .align(Alignment.TopStart)
         .width('100%')
         .constraintSize({ maxHeight: this.panelHeight })

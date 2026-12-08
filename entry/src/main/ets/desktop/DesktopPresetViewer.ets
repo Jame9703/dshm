@@ -26,6 +26,7 @@ export struct DesktopPresetViewer {
           .fontColor($r('sys.color.font_secondary')).copyOption(CopyOptions.LocalDevice)
           .textSelectable(TextSelectableMode.SELECTABLE_FOCUSABLE).draggable(false)
       }.key('desktopPresetViewerScroll').width('100%').constraintSize({ maxHeight: this.maxCodeHeight })
+      .fadingEdge(true)
         .scrollable(ScrollDirection.FREE).scrollBar(BarState.Auto).edgeEffect(EdgeEffect.None)
         .align(Alignment.TopStart).padding(12).clip(true).borderRadius(16)
         .border({ width: 0.5, color: $r('app.color.workspace_border') })

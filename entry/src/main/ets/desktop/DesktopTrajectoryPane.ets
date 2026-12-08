@@ -578,6 +578,7 @@ export struct DesktopTrajectoryPane {
         }
       }.height(34)
     }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).align(Alignment.Start)
+    .fadingEdge(true)
       .constraintSize({ minWidth: 96 }).layoutWeight(1)
   }
 
@@ -641,6 +642,7 @@ export struct DesktopTrajectoryPane {
             }
           }, (item: TraceLabelRow): string => item.id)
         }.key('desktopTraceLedger').layoutWeight(1).scrollBar(BarState.Auto)
+        .fadingEdge(true)
         if (this.selectedRow() !== undefined) {
           DesktopTrajectoryInspector({ host: this.host, row: this.selectedRow(), sessionId: this.sessionId,
             historyIncomplete: this.historyIncomplete,

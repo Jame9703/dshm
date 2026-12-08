@@ -218,6 +218,7 @@ export struct WorkspacePane {
           }
         }, (w: WorkspaceItem) => w.id)
       }
+      .fadingEdge(true)
       .layoutWeight(1)
       .width('100%')
       .padding({ left: Sp.S, right: Sp.S })
