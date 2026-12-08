@@ -1,20 +1,19 @@
-import { KeyCode } from '@kit.InputKit';
 import { StartupFrameCallback } from '../common/DesktopStartup';
-import { DESKTOP_MENU_RADIUS, desktopMenuOptions } from './DesktopMenuOptions';
+import { desktopMenuOptions } from './DesktopMenuOptions';
 import { desktopOpenInAppTitle, desktopOpenInAppDefaultLabel, desktopOpenInAppMoreLabel,
   desktopFileOpenLabel, desktopFileRevealLabel, desktopFileAppsError } from './DesktopOpenInApp';
 import type { DesktopDirectoryOpenTarget, DesktopOpenInAppOption } from './DesktopOpenInApp';
+import { controlMaterial, dialogMaterial } from 'platform';
 
 const DIRECTORY_OPEN_TOOLTIP_DELAY_MS: number = 500;
 
-/** Compact split open control: an icon-only default action plus an optional flat application menu. */
+/** Compact split open control: an icon-only default action plus an optional native application menu. */
 @Component
 export struct DesktopDirectoryOpenButton {
   @Prop @Watch('targetChanged') target?: DesktopDirectoryOpenTarget = undefined;
   @Prop @Watch('targetChanged') scope: string = '';
   @Prop prominent: boolean = false;
 
-  @State private menuOpen: boolean = false;
   @State private tooltipVisible: boolean = false;
   @State private tooltipText: string = '';
   @State private pending: boolean = false;
@@ -25,8 +24,6 @@ export struct DesktopDirectoryOpenButton {
   private mountedKey: string = '';
   private mountedFile: boolean = false;
   private tooltipTimer: number = -1;
-  private restoreOnDismiss: boolean = false;
-  private keyboardActive: boolean = false;
   private mainHovered: boolean = false;
   private mainFocused: boolean = false;
 
@@ -40,10 +37,7 @@ export struct DesktopDirectoryOpenButton {
   aboutToDisappear(): void {
     this.generation++;
     this.disposed = true;
-    this.menuOpen = false;
     this.pending = false;
-    this.restoreOnDismiss = false;
-    this.releaseKeyboard(false);
     this.cancelTooltip();
   }
 
@@ -79,10 +73,7 @@ export struct DesktopDirectoryOpenButton {
       this.mountedKey = key;
       this.mountedFile = file;
       this.generation++;
-      this.menuOpen = false;
       this.pending = false;
-      this.restoreOnDismiss = false;
-      this.releaseKeyboard(false);
       this.cancelTooltip();
     }
     if (this.target === undefined) { this.preparedKey = ''; }
@@ -100,11 +91,6 @@ export struct DesktopDirectoryOpenButton {
     const target = this.target;
     if (this.busy()) { return true; }
     return this.isFile() && target !== undefined && target.loading === true;
-  }
-
-  private popupOpen(): boolean {
-    if (!this.menuOpen) { return false; }
-    return this.isFile() ? this.hasMenu() && !this.busy() : true;
   }
 
   /** Host icons are resolved lazily; ask once when a target first becomes available. */
@@ -161,18 +147,6 @@ export struct DesktopDirectoryOpenButton {
     return (this.isFile() ? 'desktopFileOpenMore-' : 'desktopDirectoryOpenMore-') + this.scope;
   }
 
-  private choiceId(appId: string): string {
-    return (this.isFile() ? 'desktopFileOpenChoice-' : 'desktopDirectoryOpenChoice-') + this.scope + '-' + appId;
-  }
-
-  private revealId(): string {
-    return 'desktopFileOpenReveal-' + this.scope;
-  }
-
-  private errorId(): string {
-    return 'desktopFileOpenAppsError-' + this.scope;
-  }
-
   private isDefaultChoice(option: DesktopOpenInAppOption): boolean {
     const target = this.target;
     if (target === undefined) { return false; }
@@ -214,7 +188,7 @@ export struct DesktopDirectoryOpenButton {
   }
 
   private syncTooltip(): void {
-    if (this.menuOpen || this.isDisabled() || (!this.mainHovered && !this.mainFocused)) { this.cancelTooltip(); return; }
+    if (this.isDisabled() || (!this.mainHovered && !this.mainFocused)) { this.cancelTooltip(); return; }
     if (this.tooltipVisible || this.tooltipTimer !== -1) { return; }
     const shortcut = this.target?.shortcut ?? '';
     this.tooltipText = this.titleText() + (shortcut === '' ? '' : ' ' + shortcut);
@@ -222,7 +196,7 @@ export struct DesktopDirectoryOpenButton {
     const generation = this.generation;
     this.tooltipTimer = setTimeout((): void => {
       this.tooltipTimer = -1;
-      if (this.isCurrent(key, generation) && !this.menuOpen) { this.tooltipVisible = true; }
+      if (this.isCurrent(key, generation)) { this.tooltipVisible = true; }
     }, DIRECTORY_OPEN_TOOLTIP_DELAY_MS);
   }
 
@@ -236,77 +210,6 @@ export struct DesktopDirectoryOpenButton {
     Text(this.tooltipText).fontSize(12).fontColor($r('sys.color.font_primary'))
       .padding({ left: 8, right: 8, top: 5, bottom: 5 })
       .accessibilityLevel('no').hitTestBehavior(HitTestMode.None)
-  }
-
-  private requestChoiceFocusById(id: string): boolean {
-    try {
-      this.getUIContext().getFocusController().requestFocus(id);
-      return true;
-    } catch (_) {
-      return false;
-    }
-  }
-
-  private requestChoiceFocus(appId: string): boolean {
-    return this.requestChoiceFocusById(this.choiceId(appId));
-  }
-
-  private releaseKeyboard(active: boolean): void {
-    if (!this.keyboardActive) { return; }
-    this.keyboardActive = false;
-    try {
-      this.getUIContext().getFocusController().activate(active, true);
-    } catch (_) {}
-  }
-
-  /** Apps first in host order, then the focusable reveal footer; the disabled error row is never a target. */
-  private menuIds(key: string, generation: number): string[] {
-    const target = this.target;
-    if (!this.isCurrent(key, generation) || target === undefined) { return []; }
-    const ids: string[] = [];
-    for (const app of target.apps) { ids.push(this.choiceId(app.id)); }
-    if (this.isFile() && target.onReveal !== undefined) { ids.push(this.revealId()); }
-    return ids;
-  }
-
-  /** The popup does not focus its items; retry a few frames, then hold keyboard-active focus. */
-  private focusFirstChoice(key: string, generation: number, attempt: number): void {
-    this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
-      if (!this.isCurrent(key, generation) || !this.menuOpen) { return; }
-      const ids = this.menuIds(key, generation);
-      if (ids.length === 0) { return; }
-      if (!this.requestChoiceFocusById(ids[0])) {
-        if (attempt < 2) { this.focusFirstChoice(key, generation, attempt + 1); }
-        return;
-      }
-      this.keyboardActive = true;
-      try {
-        this.getUIContext().getFocusController().activate(true, false);
-      } catch (_) {
-        this.keyboardActive = false;
-      }
-    }));
-  }
-
-  /** Only an Esc/Back dismissal travels back to the More button; pointer dismissal does not. */
-  private restoreMoreFocus(key: string, generation: number, id: string, attempt: number): void {
-    this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
-      if (!this.isCurrent(key, generation)) { return; }
-      try {
-        this.getUIContext().getFocusController().requestFocus(id);
-      } catch (_) {
-        if (attempt < 2) { this.restoreMoreFocus(key, generation, id, attempt + 1); }
-      }
-    }));
-  }
-
-  private finishDismiss(key: string, generation: number, moreId: string): void {
-    if (!this.isCurrent(key, generation)) { return; }
-    this.menuOpen = false;
-    const restore = this.restoreOnDismiss;
-    this.restoreOnDismiss = false;
-    this.releaseKeyboard(restore);
-    if (restore) { this.restoreMoreFocus(key, generation, moreId, 0); }
   }
 
   private markPending(key: string, generation: number): void {
@@ -337,58 +240,27 @@ export struct DesktopDirectoryOpenButton {
   }
 
   private choose(key: string, generation: number, appId: string): void {
-    if (!this.menuOpen || !this.isCurrent(key, generation)) { return; }
-    this.menuOpen = false;
-    this.restoreOnDismiss = false;
-    this.releaseKeyboard(false);
+    if (!this.isCurrent(key, generation)) { return; }
     this.open(appId, true, key, generation);
   }
 
   private chooseReveal(key: string, generation: number): void {
-    if (!this.menuOpen || !this.isCurrent(key, generation)) { return; }
-    this.menuOpen = false;
-    this.restoreOnDismiss = false;
-    this.releaseKeyboard(false);
+    if (!this.isCurrent(key, generation)) { return; }
     this.reveal(key, generation);
   }
 
-  private choiceKey(event: KeyEvent, key: string, generation: number, index: number): boolean {
-    if (event.type !== KeyType.Down || !this.isCurrent(key, generation)) { return false; }
-    const code = event.keyCode;
-    if (code === KeyCode.KEYCODE_ESCAPE) {
-      this.restoreOnDismiss = true;
-      this.menuOpen = false;
-      event.stopPropagation();
-      return true;
-    }
-    const ids = this.menuIds(key, generation);
-    if (ids.length === 0) { return false; }
-    let next = index;
-    if (code === KeyCode.KEYCODE_DPAD_DOWN) { next = (index + 1) % ids.length; }
-    else if (code === KeyCode.KEYCODE_DPAD_UP) { next = (index + ids.length - 1) % ids.length; }
-    else if (code === KeyCode.KEYCODE_MOVE_HOME) { next = 0; }
-    else if (code === KeyCode.KEYCODE_MOVE_END) { next = ids.length - 1; }
-    else { return false; }
-    if (!this.requestChoiceFocusById(ids[next])) { return false; }
-    event.stopPropagation();
-    return true;
-  }
-
-  private choiceApps(key: string, generation: number): DesktopOpenInAppOption[] {
-    if (!this.isCurrent(key, generation)) { return []; }
+  private choiceApps(): DesktopOpenInAppOption[] {
     return this.target === undefined ? [] : this.target.apps;
   }
 
-  private hasAppsError(key: string, generation: number): boolean {
-    if (!this.isCurrent(key, generation)) { return false; }
+  private hasAppsError(): boolean {
     const target = this.target;
-    return target !== undefined && target.failed === true;
+    return this.isFile() && target !== undefined && target.failed === true;
   }
 
-  private hasRevealChoice(key: string, generation: number): boolean {
-    if (!this.isCurrent(key, generation)) { return false; }
+  private hasRevealChoice(): boolean {
     const target = this.target;
-    return target !== undefined && target.onReveal !== undefined;
+    return this.isFile() && target !== undefined && target.onReveal !== undefined;
   }
 
   private choiceLabel(option: DesktopOpenInAppOption): string {
@@ -399,70 +271,63 @@ export struct DesktopDirectoryOpenButton {
       : option.label;
   }
 
-  private choicePopup(placement: Placement): CustomPopupOptions {
-    const key = this.targetKey();
-    const generation = this.generation;
-    const moreId = this.moreId();
-    const options: CustomPopupOptions = {
-      builder: (): void => { this.ChoicesMenu(key, generation); },
-      placement: placement,
-      targetSpace: 4,
-      enableArrow: false,
-      mask: false,
-      autoCancel: true,
-      focusable: true,
-      radius: DESKTOP_MENU_RADIUS,
-      systemMaterial: desktopMenuOptions(placement).systemMaterial,
-      onWillDismiss: (action: DismissPopupAction): void => {
-        if (this.isCurrent(key, generation) && action.reason === DismissReason.PRESS_BACK) {
-          this.restoreOnDismiss = true;
-        }
-        action.dismiss();
-      },
-      onStateChange: (event: PopupStateChangeParam): void => {
-        if (!this.isCurrent(key, generation)) { return; }
-        if (event.isVisible) { this.focusFirstChoice(key, generation, 0); }
-        else { this.finishDismiss(key, generation, moreId); }
-      }
-    };
+  /** Apps first in host order, then the disabled error row, then the focusable reveal footer. */
+  private errorIndex(): number {
+    return this.hasAppsError() ? this.choiceApps().length : -1;
+  }
+
+  private revealIndex(): number {
+    if (!this.hasRevealChoice()) { return -1; }
+    return this.choiceApps().length + (this.hasAppsError() ? 1 : 0);
+  }
+
+  /**
+   * Native option rows: the default row carries the check in the icon slot, every other row keeps its own
+   * application icon; the error row and the reveal footer are plain options (Select has no per-row enabled flag).
+   */
+  private choiceOptions(): SelectOption[] {
+    const options: SelectOption[] = [];
+    for (const app of this.choiceApps()) {
+      const option: SelectOption = {
+        value: this.choiceLabel(app),
+        icon: this.isDefaultChoice(app) ? $r('app.media.dsh_dock_check') :
+          (app.icon ?? $r('app.media.dsh_reference_menu_right_up'))
+      };
+      options.push(option);
+    }
+    if (this.hasAppsError()) {
+      const option: SelectOption = {
+        value: desktopFileAppsError(this.target?.locale ?? ''),
+        icon: $r('app.media.dsh_reference_menu_folder_open')
+      };
+      options.push(option);
+    }
+    if (this.hasRevealChoice()) {
+      const option: SelectOption = {
+        value: this.revealLabel(),
+        icon: $r('app.media.dsh_reference_menu_folder_open')
+      };
+      options.push(option);
+    }
     return options;
   }
 
-  @Builder
-  private ChoicesMenu(key: string, generation: number) {
-    Menu() {
-      ForEach(this.choiceApps(key, generation), (option: DesktopOpenInAppOption, index: number): void => {
-        MenuItem({ content: this.choiceLabel(option),
-          startIcon: option.icon ?? $r('app.media.dsh_reference_menu_right_up') })
-          .id(this.choiceId(option.id)).key(this.choiceId(option.id))
-          .selected(this.isDefaultChoice(option))
-          .onKeyPreIme((event: KeyEvent): boolean => this.choiceKey(event, key, generation, index))
-          .onChange((): void => { this.choose(key, generation, option.id); })
-      }, (option: DesktopOpenInAppOption): string =>
-        option.id + ':' + this.choiceLabel(option) + (option.icon ? ':icon' : ''))
-      if (this.isFile() && this.hasAppsError(key, generation)) {
-        MenuItem({ content: desktopFileAppsError(this.target?.locale ?? ''),
-          startIcon: $r('app.media.dsh_reference_menu_folder_open') })
-          .id(this.errorId()).key(this.errorId())
-          .enabled(false)
-      }
-      if (this.isFile() && this.hasRevealChoice(key, generation)) {
-        MenuItem({ content: this.revealLabel(),
-          startIcon: $r('app.media.dsh_reference_menu_folder_open') })
-          .id(this.revealId()).key(this.revealId())
-          .onKeyPreIme((event: KeyEvent): boolean =>
-            this.choiceKey(event, key, generation, this.choiceApps(key, generation).length))
-          .onChange((): void => { this.chooseReveal(key, generation); })
-      }
-    }
-    .width(240)
-    /*
-     * 【2026-12-07】此前整块 `workspace_panel` 底 + 自绘阴影：popup 已挂 `systemMaterial`，
-     * 不透明底把沉浸光感盖掉，观感上是"白卡片"。菜单体改为透明 + 16 圆角，
-     * 底色/阴影/材质统一交给 popup（`choicePopup`），API<26 时 popup 用默认底色兜底。
-     */
-    .backgroundColor(Color.Transparent)
-    .borderRadius(16)
+  private defaultIndex(): number {
+    const target = this.target;
+    if (target === undefined) { return 0; }
+    const index = this.choiceApps().findIndex((app: DesktopOpenInAppOption): boolean => app.id === target.preferredId);
+    return index < 0 ? 0 : index;
+  }
+
+  /** The error row is swallowed by index: no write-back, no open. Everything else routes to the old chain. */
+  private pickChoice(index: number): void {
+    const key = this.targetKey();
+    const generation = this.generation;
+    if (!this.isCurrent(key, generation)) { return; }
+    const apps = this.choiceApps();
+    if (index >= 0 && index < apps.length) { this.choose(key, generation, apps[index].id); return; }
+    if (index === this.errorIndex()) { return; }
+    if (index === this.revealIndex()) { this.chooseReveal(key, generation); }
   }
 
   build() {
@@ -508,7 +373,7 @@ export struct DesktopDirectoryOpenButton {
           const app = this.preferred();
           if (app !== undefined) { this.open(app.id, false, key, generation); }
         })
-        .bindPopup(this.tooltipVisible && !this.menuOpen, {
+        .bindPopup(this.tooltipVisible, {
           builder: this.OpenTooltip(), placement: Placement.Bottom, targetSpace: 6, enableArrow: false,
           focusable: false, mask: false, autoCancel: false,
           systemMaterial: desktopMenuOptions(Placement.Bottom).systemMaterial,
@@ -518,28 +383,38 @@ export struct DesktopDirectoryOpenButton {
         })
 
         if (this.hasMenu()) {
-          Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-            Image($r('app.media.dsh_queue_chevron_down_outline'))
-              .width(this.prominent ? 14 : 13).height(this.prominent ? 14 : 13)
-              .supportSvg2(true).draggable(false).accessibilityLevel('no')
+          /*
+           * 【原生化】分裂按钮的 chevron 触发器由 `Button + bindPopup(ChoicesMenu)` 换成 ArkUI 原生 `Select`：
+           * 菜单体、键盘上下/Enter/Esc、焦点回到触发器全部交给 Select 默认行为（自定义的
+           * `focusFirstChoice` / `restoreMoreFocus` / `choiceKey` 焦点编排因此删除）；
+           * 材质按沉浸光感纪律挂 `controlMaterial()`（控件）+ `menuSystemMaterial(dialogMaterial())`（菜单）。
+           * 外层 Row 只保留原来的左侧分隔线——材质节点自身不再与 borderWidth/backgroundColor 同点设置。
+           */
+          Row() {
+            Select(this.choiceOptions())
+              .key(this.moreId()).id(this.moreId())
+              .selected(this.defaultIndex())
+              .value('')
+              .font({ size: 12 })
+              .controlSize(ControlSize.SMALL)
+              .width(24).height(this.prominent ? 36 : 24)
+              .optionWidth(240)
+              .menuAlign(MenuAlignType.END)
+              .focusOnTouch(false)
+              .enabled(!this.isDisabled())
+              .accessibilityText(this.moreLabel())
+              .systemMaterial(controlMaterial())
+              .menuSystemMaterial(dialogMaterial())
+              .onClick((): void => {
+                const key = this.targetKey();
+                if (!this.isCurrent(key, this.generation) || this.isDisabled()) { return; }
+                this.cancelTooltip();
+                const generation = ++this.generation;
+                if (this.isFile()) { this.refreshAssociations(key, generation); }
+              })
+              .onSelect((index: number, _value: string): void => { this.pickChoice(index); })
           }
-          .key(this.moreId()).id(this.moreId())
-          .width(24).height(this.prominent ? 36 : 24).padding(0).borderRadius(4).backgroundColor(Color.Transparent)
           .border({ width: { left: 0.5 }, color: $r('app.color.workspace_border') })
-          .focusOnTouch(false).enabled(!this.isDisabled())
-          .accessibilityText(this.moreLabel())
-          .onClick((): void => {
-            const key = this.targetKey();
-            const generation = this.generation;
-            if (!this.isCurrent(key, generation) || this.isDisabled()) { return; }
-            this.cancelTooltip();
-            if (this.menuOpen) { this.menuOpen = false; return; }
-            this.generation++;
-            this.restoreOnDismiss = false;
-            if (this.isFile()) { this.refreshAssociations(key, this.generation); }
-            this.menuOpen = true;
-          })
-          .bindPopup(this.popupOpen(), this.choicePopup(Placement.BottomRight))
         }
       }
     }
