@@ -1,4 +1,4 @@
-import { dialogMaterial } from 'platform';
+import { composerButtonMaterial, dialogMaterial } from 'platform';
 import { getArray, getBoolean, getNumber, getRecord, getString } from 'connection';
 import type { RpcResult } from 'connection';
 import { DesktopHostActions, desktopHostProblem } from './DesktopHostActions';
@@ -286,6 +286,11 @@ export struct DesktopSchedulePane {
   onLocationRestored: () => void = (): void => {};
   onRouteChange: (location: DesktopScheduleLocation) => void = (_location: DesktopScheduleLocation): void => {};
   private routeTimer: number = -1;
+  /**
+   * 顶部「新建」按钮组的沉浸光感材质（REGULAR + 按压触点光感 + 品牌色 tint）。
+   * 取不到（API<26 / 设备不支持）时是 undefined ⇒ 退回原来的品牌纯色底，按钮照样可用。
+   */
+  private readonly createMaterial = composerButtonMaterial($r('sys.color.brand'));
   @State private tasks: Object[] = [];
   @State private rows: Object[] = [];
   @State private catalogError: string = '';
@@ -2031,6 +2036,10 @@ export struct DesktopSchedulePane {
         }
       }.key('desktopScheduleNew').height(32).padding({ left: 12, right: 12 })
         .borderRadius({ topLeft: 12, bottomLeft: 12, topRight: 0, bottomRight: 0 })
+        // 沉浸光感：材质不能与 backgroundColor / borderWidth 同点设置（ImmersiveMaterialKit 纪律③），
+        // 取到材质时把底色让给材质（品牌色走 materialColor）；取不到就保持原来的品牌纯色底。
+        .backgroundColor(this.createMaterial === undefined ? $r('sys.color.brand') : Color.Transparent)
+        .systemMaterial(this.createMaterial)
         .enabled(!this.busy && !this.draftBusy)
         .onClick((): void => { this.openDraft($r('app.string.desktop_schedule_creation_create_prompt')); })
       Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.EMPHASIZED }) {
@@ -2038,7 +2047,8 @@ export struct DesktopSchedulePane {
           .accessibilityLevel('no')
       }.key('desktopScheduleCreateOptions').height(32).width(30).padding(0)
         .borderRadius({ topLeft: 0, bottomLeft: 0, topRight: 12, bottomRight: 12 })
-        .borderWidth({ left: 1 }).borderColor('#40FFFFFF')
+        .backgroundColor(this.createMaterial === undefined ? $r('sys.color.brand') : Color.Transparent)
+        .systemMaterial(this.createMaterial)
         .accessibilityText($r('app.string.desktop_schedule_creation_create_method'))
         .enabled(!this.busy && !this.draftBusy)
         .bindMenu(this.creationActions(), desktopMenuOptions(Placement.BottomRight))
