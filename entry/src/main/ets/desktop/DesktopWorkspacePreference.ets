@@ -43,10 +43,13 @@ export function readDesktopSavedChildSelection(value: string): DesktopSavedChild
 }
 
 export function desktopWorkspaceEnabled(context: common.Context): boolean {
+  // codex/arkts-ui 的桌面/2in1 档默认就是原生 ArkUI 工作台；只有用户在设置里主动
+  // 「在 WebUI 打开」才落 false。缺失偏好或读失败时按原生档兜底，避免新装/迁移后的
+  // 设备一上来掉进 WebUI（平板由 entry 产品承载时同样适用）。
   try {
-    return preferences.getPreferencesSync(context, { name: PREFERENCES }).getSync(KEY_ENABLED, false) === true;
+    return preferences.getPreferencesSync(context, { name: PREFERENCES }).getSync(KEY_ENABLED, true) !== false;
   } catch (_) {
-    return false;
+    return true;
   }
 }
 
