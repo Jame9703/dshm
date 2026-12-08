@@ -2,6 +2,7 @@ import { KeyCode } from '@kit.InputKit';
 import { desktopCreatorAvailability } from './DesktopAgentPresetPicker';
 import type { DesktopHostActions } from './DesktopHostActions';
 import { desktopMenuOptions } from './DesktopMenuOptions';
+import { actionButtonMaterial } from 'platform';
 
 enum DesktopPluginCreatorState {
   CHECKING,
@@ -21,6 +22,14 @@ export struct DesktopPluginAddMenu {
   private revision: number = 0;
   private focusTimer: number = -1;
   private keyboard: boolean = false;
+  /** 与自动化任务「新建」同款的沉浸材质（按压挤压形变 + 点光源）。 */
+  private addMaterial?: SystemUiMaterial = undefined;
+  /** 整颗按钮宽度：用来把右侧 30vp 箭头命中区从「直接安装」里排掉。 */
+  @State private buttonWidth: number = 0;
+
+  aboutToAppear(): void {
+    this.addMaterial = actionButtonMaterial('#E60A59F7');
+  }
 
   aboutToDisappear(): void {
     this.revision++;
@@ -115,39 +124,38 @@ export struct DesktopPluginAddMenu {
   }
 
   build() {
-    Row() {
-      Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.EMPHASIZED }) {
-        Row({ space: 6 }) {
-          Image($r('app.media.dsh_reference_menu_plus')).width(13).height(13).supportSvg2(true)
-            .draggable(false).accessibilityLevel('no')
-          Text($r('app.string.desktop_plugin_install_add')).fontSize(13).lineHeight(20)
-            .fontColor($r('app.color.desktop_plugin_add_ink'))
-        }
-      }.key('desktopPluginOpenInstall').id('desktopPluginOpenInstall').height(32).padding({ left: 12, right: 12 })
-        .backgroundColor($r('app.color.desktop_plugin_add_fill'))
-        .borderRadius({ topLeft: 12, bottomLeft: 12, topRight: 0, bottomRight: 0 }).enabled(this.canAdd)
-        .accessibilityText($r('app.string.desktop_plugin_install_add')).onClick((): void => { this.install(); })
-      Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.EMPHASIZED }) {
-        Image($r('app.media.dsh_queue_chevron_down_outline')).width(12).height(12).supportSvg2(true)
+    // 一整颗按钮（与自动化任务「新建」同款）：材质只挂一个节点，按压时整颗一起挤压形变；
+    // 右侧 30vp 箭头区点开「添加方式」弹层，其余区域直接安装。
+    Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+      Row({ space: 6 }) {
+        Image($r('app.media.dsh_reference_menu_plus_inverse')).width(13).height(13).supportSvg2(true)
           .draggable(false).accessibilityLevel('no')
-      }.key('desktopPluginAddMore').width(32).height(32).padding(0)
-        .backgroundColor($r('app.color.desktop_plugin_add_fill'))
-        .border({ width: { left: 0.5 }, color: $r('app.color.desktop_plugin_add_divider') })
-        .borderRadius({ topLeft: 0, bottomLeft: 0, topRight: 12, bottomRight: 12 }).enabled(this.canAdd)
-        .accessibilityText($r('app.string.desktop_plugin_add_method')).accessibilitySelected(this.open)
-        .onClick((): void => { this.toggle(); })
-        .onKeyEvent((event: KeyEvent): boolean => {
-          if (event.type !== KeyType.Down) { return false; }
-          if (event.keyCode === KeyCode.KEYCODE_ENTER || event.keyCode === KeyCode.KEYCODE_SPACE ||
-            (!this.open && event.keyCode === KeyCode.KEYCODE_DPAD_DOWN)) {
-            this.toggle(true);
-            return true;
-          }
-          return false;
-        })
-        .bindPopup(this.open, { builder: this.Popup(), placement: Placement.BottomRight,
-          focusable: true, mask: false, enableArrow: false, systemMaterial: desktopMenuOptions(Placement.BottomRight).systemMaterial,
-          onStateChange: (event): void => { if (!event.isVisible && this.open) { this.close(); } } })
-    }
+        Text($r('app.string.desktop_plugin_install_add')).fontSize(13).lineHeight(20).fontColor(Color.White)
+        Image($r('app.media.dsh_queue_chevron_down_outline_inverse')).width(12).height(12).supportSvg2(true)
+          .draggable(false).accessibilityLevel('no').margin({ left: 2 })
+      }
+    }.key('desktopPluginOpenInstall').id('desktopPluginOpenInstall').height(32).padding({ left: 12, right: 10 })
+      .borderRadius(12)
+      // 半透明品牌底兜底 + 沉浸材质（材质只在 Navigation 标题栏这类系统表面出层）。
+      .backgroundColor($r('app.color.desktop_action_fill'))
+      .systemMaterial(this.addMaterial)
+      .enabled(this.canAdd)
+      .accessibilityText($r('app.string.desktop_plugin_install_add')).accessibilitySelected(this.open)
+      .onAreaChange((_old: Area, area: Area): void => { this.buttonWidth = Number(area.width); })
+      .onClick((event: ClickEvent): void => {
+        if (this.buttonWidth > 0 && Number(event.x) > this.buttonWidth - 30) { this.toggle(); return; }
+        this.install();
+      })
+      .onKeyEvent((event: KeyEvent): boolean => {
+        if (event.type !== KeyType.Down) { return false; }
+        if (!this.open && event.keyCode === KeyCode.KEYCODE_DPAD_DOWN) {
+          this.toggle(true);
+          return true;
+        }
+        return false;
+      })
+      .bindPopup(this.open, { builder: this.Popup(), placement: Placement.BottomRight,
+        focusable: true, mask: false, enableArrow: false, systemMaterial: desktopMenuOptions(Placement.BottomRight).systemMaterial,
+        onStateChange: (event): void => { if (!event.isVisible && this.open) { this.close(); } } })
   }
 }

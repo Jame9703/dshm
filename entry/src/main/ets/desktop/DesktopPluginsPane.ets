@@ -2733,10 +2733,6 @@ export struct DesktopPluginsPane {
           .fontWeight(FontWeight.Medium)
       }.width(this.paneWidth < PLUGIN_HEADER_STACK_WIDTH ? '100%' : 'auto')
         .flexGrow(this.paneWidth < PLUGIN_HEADER_STACK_WIDTH ? 0 : 1).flexShrink(0)
-      Button(this.pluginOpenLabel(), { buttonStyle: ButtonStyleMode.TEXTUAL })
-        .key('desktopPluginOpenWeb').enabled(!this.busy)
-        .accessibilityText(this.pluginOpenLabel())
-        .onClick((): void => { this.openPluginLocation(); })
     }.width('100%')
   }
 
@@ -4313,61 +4309,73 @@ export struct DesktopPluginsPane {
     return this.paneWidth >= 640 ? 48 : 20;
   }
 
+  @Builder
+  private PageHeader() {
+    Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center,
+      space: { main: LengthMetrics.vp(16), cross: LengthMetrics.vp(8) } }) {
+      // WebUI 的 PluginManagerPage.module.css：.pageTitle 为 20/28、字重 500。
+      Text($r('app.string.desktop_plugin_detail_crumb')).key('desktopPluginPageTitle')
+        .fontSize(20).lineHeight(28).fontWeight(FontWeight.Medium)
+        .width(this.paneWidth < PLUGIN_HEADER_STACK_WIDTH ? '100%' : 'auto')
+        .flexGrow(this.paneWidth < PLUGIN_HEADER_STACK_WIDTH ? 0 : 1).flexShrink(0)
+      if (this.onBundleList() && this.versionScanState.finished && !this.versionScanState.scanning && !this.catalogBusy) {
+        Text(this.versionScanState.available > 0 ?
+          $r('app.string.desktop_plugin_updates_available', String(this.versionScanState.available)) :
+          (this.versionScanState.refused > 0 ? $r('app.string.desktop_plugin_updates_failed') :
+            $r('app.string.desktop_plugin_updates_current')))
+          .key('desktopPluginVersionScanStatus').fontSize(12).fontColor($r('sys.color.font_secondary'))
+      }
+      Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
+        Row({ space: 5 }) {
+          if (this.catalogBusy || this.versionScanState.scanning) {
+            LoadingProgress().width(14).height(14).accessibilityLevel('no')
+          } else {
+            Image($r('app.media.dsh_browser_refresh_outline')).width(14).height(14).supportSvg2(true)
+              .draggable(false).accessibilityLevel('no')
+          }
+          Text($r('app.string.desktop_plugin_updates_refresh')).fontSize(14)
+        }
+      }.key('desktopPluginRefresh').accessibilityText(this.versionScanState.scanning ?
+        $r('app.string.desktop_plugin_updates_progress', String(this.versionScanState.completed),
+          String(this.versionScanState.total)) : $r('app.string.desktop_plugin_updates_refresh'))
+        .enabled(!this.busy && !this.catalogBusy && !this.catalogUnavailable && !this.versionScanState.scanning)
+        .onClick((): void => { this.refreshInstalledPlugins(); })
+      // WebUI 的 PluginManagerPage.module.css：添加插件属于页头 .headerActions，与标题同一行。
+      if (this.canManageCatalog() && this.installer.phase !== 'idle') {
+        Button($r('app.string.desktop_plugin_install_task'), { type: ButtonType.Normal, buttonStyle: ButtonStyleMode.NORMAL })
+          .height(34).borderRadius(8).padding({ left: 10, right: 10 }).key(INSTALL_TRIGGER_ID).id(INSTALL_TRIGGER_ID)
+          .enabled(!this.catalogBusy || this.catalogLoaded).onClick((): void => { this.openInstall(); })
+      } else if (this.canManageCatalog() && this.tab === 'bundles') {
+        DesktopPluginAddMenu({ host: this.host, canAdd: !this.catalogBusy || this.catalogLoaded,
+          onInstall: (): void => { this.openInstall(); }, onCreate: (): void => { this.onCreatePlugin(); } })
+      }
+    }
+    .width('100%').constraintSize({ maxWidth: PLUGIN_CONTENT_MAX_WIDTH })
+    .padding({ left: this.pageInset(), right: this.pageInset(), top: 6, bottom: 6 })
+  }
+
   build() {
     Column({ space: 14 }) {
       if (this.showingMore()) { this.MoreHeader() }
       else {
-       Column({ space: 0 }) {
-       Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center,
-        space: { main: LengthMetrics.vp(16), cross: LengthMetrics.vp(8) } }) {
-        // WebUI 的 PluginManagerPage.module.css：.pageTitle 为 20/28、字重 500。
-        Text($r('app.string.desktop_plugin_detail_crumb')).key('desktopPluginPageTitle')
-          .fontSize(20).lineHeight(28).fontWeight(FontWeight.Medium)
-          .width(this.paneWidth < PLUGIN_HEADER_STACK_WIDTH ? '100%' : 'auto')
-          .flexGrow(this.paneWidth < PLUGIN_HEADER_STACK_WIDTH ? 0 : 1).flexShrink(0)
-        if (this.onBundleList() && this.versionScanState.finished && !this.versionScanState.scanning && !this.catalogBusy) {
-          Text(this.versionScanState.available > 0 ?
-            $r('app.string.desktop_plugin_updates_available', String(this.versionScanState.available)) :
-            (this.versionScanState.refused > 0 ? $r('app.string.desktop_plugin_updates_failed') :
-              $r('app.string.desktop_plugin_updates_current')))
-            .key('desktopPluginVersionScanStatus').fontSize(12).fontColor($r('sys.color.font_secondary'))
+        // 页头（标题 / 刷新 / 添加插件）挪进 Navigation 标题栏：沉浸材质只在系统表面出层
+        // （真机实测：内容区挂 systemMaterial 完全不出层，导航标题栏里立刻有材质）。
+        // Navigation 只当标题条用，内容区留空，正文仍由外层 Column 承担。
+        Navigation() {
+          Column() {}
         }
-        Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
-          Row({ space: 5 }) {
-            if (this.catalogBusy || this.versionScanState.scanning) {
-              LoadingProgress().width(14).height(14).accessibilityLevel('no')
-            } else {
-              Image($r('app.media.dsh_browser_refresh_outline')).width(14).height(14).supportSvg2(true)
-                .draggable(false).accessibilityLevel('no')
-            }
-            Text($r('app.string.desktop_plugin_updates_refresh')).fontSize(14)
-          }
-        }.key('desktopPluginRefresh').accessibilityText(this.versionScanState.scanning ?
-          $r('app.string.desktop_plugin_updates_progress', String(this.versionScanState.completed),
-            String(this.versionScanState.total)) : $r('app.string.desktop_plugin_updates_refresh'))
-          .enabled(!this.busy && !this.catalogBusy && !this.catalogUnavailable && !this.versionScanState.scanning)
-          .onClick((): void => { this.refreshInstalledPlugins(); })
-        Button(this.pluginOpenLabel(), { buttonStyle: ButtonStyleMode.TEXTUAL }).key('desktopPluginOpenWeb')
-          .accessibilityText(this.pluginOpenLabel())
-          .enabled(!this.busy).onClick((): void => { this.openPluginLocation(); })
-        // WebUI 的 PluginManagerPage.module.css：添加插件属于页头 .headerActions，与标题同一行；已安装视图切换在下方单独一行。
-        if (this.canManageCatalog() && this.installer.phase !== 'idle') {
-          Button($r('app.string.desktop_plugin_install_task'), { type: ButtonType.Normal, buttonStyle: ButtonStyleMode.NORMAL })
-            .height(34).borderRadius(8).padding({ left: 10, right: 10 }).key(INSTALL_TRIGGER_ID).id(INSTALL_TRIGGER_ID)
-            .enabled(!this.catalogBusy || this.catalogLoaded).onClick((): void => { this.openInstall(); })
-        } else if (this.canManageCatalog() && this.tab === 'bundles') {
-          DesktopPluginAddMenu({ host: this.host, canAdd: !this.catalogBusy || this.catalogLoaded,
-            onInstall: (): void => { this.openInstall(); }, onCreate: (): void => { this.onCreatePlugin(); } })
-        }
-      }
-      .width('100%')
-        if (!this.showingMore() && !this.detailName && !this.settingsDetail && this.marketDetail === undefined) {
+        .title(this.PageHeader())
+        .titleMode(NavigationTitleMode.Mini)
+        .hideBackButton(true)
+        .hideTitleBar(false)
+        .mode(NavigationMode.Stack)
+        .width('100%').height(56)
+        if (!this.detailName && !this.settingsDetail && this.marketDetail === undefined) {
           // WebUI 的 .pageIntro：13/20 次级文字色，与标题间距 4（.pageIntro 的 margin-top）。
           Text($r('app.string.desktop_plugin_page_intro')).key('desktopPluginPageIntro')
             .fontSize(13).lineHeight(20).fontColor($r('sys.color.font_secondary'))
             .width('100%').margin({ top: 4 })
         }
-       }.width('100%').constraintSize({ maxWidth: PLUGIN_CONTENT_MAX_WIDTH }).alignItems(HorizontalAlign.Start)
       }
       if (!this.showingMore() && !this.detailName && !this.settingsDetail && this.marketDetail === undefined) {
         // WebUI PluginManagerPage.module.css:1737-1741 `.pageTabs{display:flex;flex:1 1 100%}` +
