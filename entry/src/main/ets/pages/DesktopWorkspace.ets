@@ -153,6 +153,7 @@ import { DesktopWorkspaceRemovalDialog } from '../desktop/DesktopWorkspaceRemova
 import { DesktopRenameDialog } from '../desktop/DesktopRenameDialog';
 import { DesktopWorkspaceFolderDialog } from '../desktop/DesktopWorkspaceFolderDialog';
 import { DesktopSessionRowAccess } from '../desktop/DesktopSessionRowAccess';
+import { DesktopSidebarMarquee } from '../desktop/DesktopSidebarMarquee';
 import { SidebarRowHold } from '../desktop/DesktopSidebarHold';
 import { observeDesktopHoverPointer, releaseDesktopHoverPointer } from '../desktop/DesktopHoverPointer';
 import { desktopSidebarRowReveal, desktopWorkspaceRowActionsVisible } from '../desktop/DesktopSidebarRowReveal';
@@ -4138,6 +4139,30 @@ struct DesktopWorkspace {
   private sessionRowHighlighted(id: string): boolean {
     return this.hoveredSessionRow === id || this.menuSessionRow === id ||
       (this.keyboardModality && this.focusedSessionRow === id);
+  }
+
+  /**
+   * WebUI `Rows.tsx` 的 `ProjectRow`：`active = containsCurrentDescendant ||
+   * (expanded && containsCurrent)`，只给「当前会话所在工作区」的文件夹图标上品牌色
+   * （`Rows.module.css:151-153` 的 `.folderActive`）。
+   */
+  private workspaceContainsCurrent(id: string): boolean {
+    if (!id) { return false; }
+    const group = this.groups.find((row: DesktopWorkspaceGroup): boolean => row.id === id);
+    if (group === undefined) { return false; }
+    return group.sessions.some((session: SessionListItem): boolean =>
+      session.id === this.sessionId || this.seedRowSelected(session.id));
+  }
+
+  /** WebUI 标题跑马灯只在行悬停或该行菜单展开时跑（`useHoverMarquee(..., { hold: menuOpen })`）。 */
+  private sessionTitleMarquee(id: string): boolean {
+    return this.hoveredSessionRow === id || this.menuSessionRow === id ||
+      this.sidebarRowContextMatches(false, id);
+  }
+
+  /** 行内图标靶的悬停色：WebUI `.iconButton:hover` 只把图标从 tertiary 改成 primary。 */
+  private rowIconHovered(id: string): boolean {
+    return this.hoveredChromeButton === id;
   }
 
   private workspaceRowActionsVisible(group: DesktopWorkspaceGroup): boolean {
@@ -8757,11 +8782,11 @@ struct DesktopWorkspace {
   }
 
   @Builder
-  private MenuDots() {
+  private MenuDots(tone: ResourceColor) {
     Row({ space: 2.5 }) {
-      Circle().width(2.5).height(2.5).fill($r('sys.color.font_primary'))
-      Circle().width(2.5).height(2.5).fill($r('sys.color.font_primary'))
-      Circle().width(2.5).height(2.5).fill($r('sys.color.font_primary'))
+      Circle().width(2.5).height(2.5).fill(tone)
+      Circle().width(2.5).height(2.5).fill(tone)
+      Circle().width(2.5).height(2.5).fill(tone)
     }
     .width(16).justifyContent(FlexAlign.Center)
   }
@@ -8770,7 +8795,7 @@ struct DesktopWorkspace {
   private TopBar() {
     Row() {
       Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-        this.MenuDots()
+        this.MenuDots($r('sys.color.font_primary'))
       }
       // WebUI HeaderLeadingControls.module.css:12-21 `.iconButton{width:28px;height:28px;border-radius:var(--dsw-radius-sm)}`
       // radius-sm=8px → 高度 28、圆角 8（原 28×24 / r4）。
@@ -8906,8 +8931,16 @@ struct DesktopWorkspace {
     Row() {
       Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
         Row({ space: 8 }) {
-          Image(this.workspaceExpanded(group.id) ? $r('app.media.dsh_sidebar_folder_open') : $r('app.media.dsh_sidebar_workspace'))
-            .width(16).height(16).supportSvg2(true).draggable(false).accessibilityLevel('no')
+          // `.folderActive`（Rows.module.css:151-153）：当前会话所在工作区的文件夹图标走品牌色，
+          // 其余保持描线灰。描线图标不能用 fillColor（会涂成实心剪影），这里用整图 colorFilter。
+          if (this.workspaceContainsCurrent(group.id)) {
+            Image(this.workspaceExpanded(group.id) ? $r('app.media.dsh_sidebar_folder_open') : $r('app.media.dsh_sidebar_workspace'))
+              .width(16).height(16).supportSvg2(true).draggable(false).accessibilityLevel('no')
+              .colorFilter($r('sys.color.brand'))
+          } else {
+            Image(this.workspaceExpanded(group.id) ? $r('app.media.dsh_sidebar_folder_open') : $r('app.media.dsh_sidebar_workspace'))
+              .width(16).height(16).supportSvg2(true).draggable(false).accessibilityLevel('no')
+          }
           Image($r('app.media.dsh_sidebar_workspace_arrow')).width(10).height(10).supportSvg2(true)
             .fillColor($r('sys.color.font_tertiary')).draggable(false).accessibilityLevel('no')
             .rotate({ angle: this.workspaceExpanded(group.id) ? 90 : 0 })
@@ -8955,10 +8988,16 @@ struct DesktopWorkspace {
         this.RowMenu(group, desktopWorkspaceActionName(this.menuLabels().workspaceActions,
           this.accessibilityLabel(this.sidebarLiveWorkspace(group).title)))
         Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-          Image($r('app.media.dsh_sidebar_workspace_new_chat')).width(14).height(14).supportSvg2(true)
-            .draggable(false).accessibilityLevel('no')
+          if (this.rowIconHovered('desktopWorkspaceNewSession-' + group.id)) {
+            Image($r('app.media.dsh_sidebar_workspace_new_chat')).width(14).height(14).supportSvg2(true)
+              .draggable(false).accessibilityLevel('no').colorFilter($r('sys.color.font_primary'))
+          } else {
+            Image($r('app.media.dsh_sidebar_workspace_new_chat')).width(14).height(14).supportSvg2(true)
+              .draggable(false).accessibilityLevel('no')
+          }
         }.key('desktopWorkspaceNewSession-' + group.id).width(28).height(30).padding(0).borderRadius(8)
           .hoverEffect(HoverEffect.None)
+          .onHover((hovered: boolean): void => { this.chromeHover('desktopWorkspaceNewSession-' + group.id, hovered); })
           .visibility(this.workspaceRowActionsVisible(group) ? Visibility.Visible : Visibility.None)
           .focusOnTouch(false).enabled(this.canStartNewSession())
           .accessibilityStateDescription(this.newSessionEntryState())
@@ -9199,11 +9238,17 @@ struct DesktopWorkspace {
   @Builder
   private SessionRowQuickAction(session: SessionListItem, endpoint: string, key: string, icon: Resource, label: Resource) {
     Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-      Image(icon).width(14).height(14).supportSvg2(true).draggable(false).accessibilityLevel('no')
+      if (this.rowIconHovered(key + session.id)) {
+        Image(icon).width(14).height(14).supportSvg2(true).draggable(false).accessibilityLevel('no')
+          .colorFilter($r('sys.color.font_primary'))
+      } else {
+        Image(icon).width(14).height(14).supportSvg2(true).draggable(false).accessibilityLevel('no')
+      }
     // 行尾紧凑图标靶：Rows.module.css:438-458 `.iconButton`（24×24、r-xs=4、icon14、hover 只改色）。
     }.key(key + session.id).width(24).height(24).padding(0).borderRadius(4)
       .backgroundColor(Color.Transparent).hoverEffect(HoverEffect.None).focusOnTouch(false).enabled(!this.workspaceBusy)
       .accessibilityText(label)
+      .onHover((hovered: boolean): void => { this.chromeHover(key + session.id, hovered); })
       .onFocus((): void => { this.sessionRowFocus(session.id, true); })
       .onBlur((): void => { this.sessionRowFocus(session.id, false); })
       .onClick((): void => { this.activateSessionRowAction(session, endpoint); })
@@ -9215,14 +9260,17 @@ struct DesktopWorkspace {
       Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
         Row({ space: 6 }) {
           this.SidebarSessionDot(session, archived)
-          Text(this.sessionLabel(this.sidebarLiveSession(session))).fontSize(14).fontFamily(this.typography.textFamily).fontColor(archived ?
-            $r('sys.color.font_tertiary') : $r('sys.color.font_primary'))
-            .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-            .parallelGesture(TapGesture({ count: 2 }).onAction((event: GestureEvent): void => {
+          DesktopSidebarMarquee({
+            text: this.sessionLabel(this.sidebarLiveSession(session)),
+            active: this.sessionTitleMarquee(session.id),
+            tone: archived ? $r('sys.color.font_tertiary') : $r('sys.color.font_primary'),
+            textFamily: this.typography.textFamily,
+            onTitleDoubleTap: (event: GestureEvent): void => {
               if (!session.blank && !this.seedRow(session.id) && !this.sidebarRowClickBlocked(false, session.id, event)) {
                 this.showRename(session.id, false, sessionListStoredTitle(this.sidebarLiveSession(session)));
               }
-            }))
+            }
+          }).layoutWeight(1)
           if (this.sessionRowReveal(session, archived).showResting) {
             Text(this.sidebarSessionLabel(session, archived)).key('desktopSessionTrailing-' + session.id)
               // WebUI Rows.module.css:219-224 `.time{font-size:10px;line-height:16px}`（原 11px 无行高）。
@@ -9275,12 +9323,18 @@ struct DesktopWorkspace {
       })
       if (this.sessionRowReveal(session, archived).showQuickRestore) {
         Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-          Image($r('app.media.dsh_session_unarchive_outline')).width(14).height(14).supportSvg2(true)
-            .draggable(false).accessibilityLevel('no')
+          if (this.rowIconHovered('desktopRestoreSession-' + session.id)) {
+            Image($r('app.media.dsh_session_unarchive_outline')).width(14).height(14).supportSvg2(true)
+              .draggable(false).accessibilityLevel('no').colorFilter($r('sys.color.font_primary'))
+          } else {
+            Image($r('app.media.dsh_session_unarchive_outline')).width(14).height(14).supportSvg2(true)
+              .draggable(false).accessibilityLevel('no')
+          }
         // 恢复靶：Rows.module.css:438-458（24×24、r4、margin -4 补偿，保持 16 的布局占位）。
         }.key('desktopRestoreSession-' + session.id).width(24).height(24).padding(0).borderRadius(4)
           .margin({ left: -4, right: -4, top: -4, bottom: -4 })
           .enabled(!this.workspaceBusy).focusOnTouch(false).accessibilityText(this.menuLabels().restoreAction)
+          .onHover((hovered: boolean): void => { this.chromeHover('desktopRestoreSession-' + session.id, hovered); })
           .onFocus((): void => { this.sessionRowFocus(session.id, true); })
           .onBlur((): void => { this.sessionRowFocus(session.id, false); })
           .onClick((): void => { this.restoreSession(session.id); })
@@ -9291,7 +9345,8 @@ struct DesktopWorkspace {
         }
         // Keep the menu binding mounted when the row switches between resting and revealed.
         Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-          this.MenuDots()
+          this.MenuDots(this.rowIconHovered('desktopSessionMenu-' + session.id) ?
+            $r('sys.color.font_primary') : $r('sys.color.font_tertiary'))
         }
         .key('desktopSessionMenu-' + session.id).id(this.sidebarRowMenuId(false, session.id))
         // 菜单靶：Rows.module.css:438-458（24×24、r4、icon14、hover 只改色不铺底）。
@@ -9302,6 +9357,7 @@ struct DesktopWorkspace {
           this.accessibilityLabel(this.sessionLabel(this.sidebarLiveSession(session)))))
         .onFocus((): void => { this.sessionRowFocus(session.id, true); })
         .onBlur((): void => { this.sessionRowFocus(session.id, false); })
+        .onHover((hovered: boolean): void => { this.chromeHover('desktopSessionMenu-' + session.id, hovered); })
         .onClick((): void => { this.toggleSidebarRowMenu(false, session.id); })
         .onAreaChange((_previous: Area, area: Area): void => {
           if (Number(area.width) > 0) { this.sidebarSessionMenuAnchors.set(this.sidebarRowMenuId(false, session.id), area); }
@@ -9350,13 +9406,16 @@ struct DesktopWorkspace {
   @Builder
   private RowMenu(group: DesktopWorkspaceGroup, label: string) {
     Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-      this.MenuDots()
+      this.MenuDots(this.rowIconHovered(this.sidebarRowMenuId(true, group.id)) ?
+        $r('sys.color.font_primary') : $r('sys.color.font_tertiary'))
     }
     .key(this.sidebarRowMenuId(true, group.id)).id(this.sidebarRowMenuId(true, group.id))
     .width(28).height(28).borderRadius(8).backgroundColor(Color.Transparent).hoverEffect(HoverEffect.None)
     .focusOnTouch(false).accessibilityText(label).enabled(!this.workspaceBusy)
     .visibility(this.workspaceRowActionsVisible(group) || this.focusedWorkspaceMenu === group.id ?
       Visibility.Visible : Visibility.None)
+    // `.iconButton:hover` 只改图标颜色，不铺底。
+    .onHover((hovered: boolean): void => { this.chromeHover(this.sidebarRowMenuId(true, group.id), hovered); })
     .onFocus((): void => { this.focusedWorkspaceMenu = group.id; this.workspaceRowFocus(group.id, true); })
     .onBlur((): void => {
       if (this.focusedWorkspaceMenu === group.id) { this.focusedWorkspaceMenu = ''; }
