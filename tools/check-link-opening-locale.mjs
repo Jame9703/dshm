@@ -820,8 +820,8 @@ export function collectProblems(sources = readAll(), web = undefined) {
     if (countInEntry('this.LinkOpeningButton()') !== 1) {
       problems.push('链接打开方式出现了重复按钮渲染点');
     }
-    if (countInEntry('bindMenu(this.inlineChoices()') !== 1) {
-      problems.push('仍有链接行或其他行共用旧 bindMenu 渲染点');
+    if (countInEntry('bindMenu(this.inlineChoices()') !== 0) {
+      problems.push('generic 选择行仍在用旧 bindMenu 渲染点（应改为原生 Select）');
     }
     return problems;
   }

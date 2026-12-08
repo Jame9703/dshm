@@ -34,7 +34,7 @@ import { HarmonySpacing } from 'appstate';
 import { protocolLabel } from 'appstate';
 import type { PiAiModelRow, PiAiProviderView, PiAiReasoningProtocol } from 'appstate';
 import { DesktopRetryPolicy } from '../desktop/DesktopRetryPolicy';
-import { desktopMenuOptions } from '../desktop/DesktopMenuOptions';
+import { controlMaterial, dialogMaterial } from 'platform';
 import { DesktopPiAiModelDiscovery } from '../desktop/DesktopPiAiModelDiscovery';
 import { desktopPiAiCatalogInput } from '../desktop/DesktopPiAiDiscoveryModel';
 import { PiAiModelSettingsRow } from './PiAiModelSettingsRow';
@@ -539,10 +539,22 @@ export struct PiAiProviderSheet {
       this.draft.models.every((row: PiAiModelRow): boolean => checkPiAiModelReasoning(row, protocol) === '');
   }
 
-  private protocolMenu(): MenuElement[] {
-    return this.protocols.map((id: string): MenuElement => ({ value: protocolLabel(id),
-      icon: id === this.draft.api ? $r('app.media.dsh_dock_check') : undefined,
-      action: (): void => { if (this.canChangeModelFields()) { this.onApiChange(id); } } }));
+  private protocolOptions(): SelectOption[] {
+    return this.protocols.map((id: string): SelectOption => {
+      return { value: protocolLabel(id),
+        icon: id === this.draft.api ? $r('app.media.dsh_dock_check') : undefined };
+    });
+  }
+
+  private protocolIndex(): number {
+    const index = this.protocols.indexOf(this.draft.api);
+    return index < 0 ? 0 : index;
+  }
+
+  /** 原 protocolMenu 的 action：字段被锁定 / 忙 / 已提交时不改。 */
+  private pickProtocol(index: number): void {
+    if (index < 0 || index >= this.protocols.length) { return; }
+    if (this.canChangeModelFields()) { this.onApiChange(this.protocols[index]); }
   }
 
   /** Provider ID / 显示名 */
@@ -643,20 +655,26 @@ export struct PiAiProviderSheet {
           .fontColor($r('sys.color.warning'))
           .width('100%')
       } else if (this.isInlineEdit()) {
-        Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-          Row({ space: 8 }) {
-            Text(this.draft.api ? protocolLabel(this.draft.api) : $r('app.string.desktop_model_provider_editor_protocol_unset'))
-              .fontSize(14).layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-            Image($r('app.media.dsh_queue_chevron_down_outline')).width(14).height(14)
-              .supportSvg2(true).draggable(false).accessibilityLevel('no')
-          }.width('100%')
-        }.key('desktopPiAiProviderProtocol').width('100%').height(36).borderRadius(8)
-          .padding({ left: 10, right: 10 }).backgroundColor($r('sys.color.background_primary'))
-          .enabled(this.canChangeModelFields()).bindMenu(this.protocolMenu(), desktopMenuOptions(Placement.BottomLeft))
+        Select(this.protocolOptions())
+          .key('desktopPiAiProviderProtocol').width('100%').height(36).borderRadius(8)
+          .padding({ left: 10, right: 10 })
+          .selected(this.protocolIndex())
+          .value(this.draft.api ? protocolLabel(this.draft.api) : $r('app.string.desktop_model_provider_editor_protocol_unset'))
+          .font({ size: 14 })
+          .enabled(this.canChangeModelFields())
+          .systemMaterial(controlMaterial())
+          .menuSystemMaterial(dialogMaterial())
+          .onSelect((index: number, _value: string): void => { this.pickProtocol(index); })
       } else if (this.inline) {
-        Button(protocolLabel(this.draft.api), { buttonStyle: ButtonStyleMode.TEXTUAL })
-          .key('desktopPiAiProviderProtocol').width('100%').enabled(!this.locked && !this.busy && !this.profileCommitted)
-          .bindMenu(this.protocolMenu(), desktopMenuOptions(Placement.BottomLeft))
+        Select(this.protocolOptions())
+          .key('desktopPiAiProviderProtocol').width('100%')
+          .selected(this.protocolIndex())
+          .value(protocolLabel(this.draft.api))
+          .font({ size: 14 })
+          .enabled(!this.locked && !this.busy && !this.profileCommitted)
+          .systemMaterial(controlMaterial())
+          .menuSystemMaterial(dialogMaterial())
+          .onSelect((index: number, _value: string): void => { this.pickProtocol(index); })
       } else {
         ForEach(this.protocols, (api: string) => {
           Row({ space: Sp.S }) {

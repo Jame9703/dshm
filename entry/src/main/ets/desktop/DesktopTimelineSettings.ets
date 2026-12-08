@@ -1,8 +1,7 @@
 import { getArray, getBoolean, getField, getString } from 'connection';
-import { controlMaterial } from 'platform';
+import { controlMaterial, dialogMaterial } from 'platform';
 import { SETTINGS_CONFLICT, SETTINGS_DESCRIBE_ENDPOINT, SETTINGS_MUTATE_ENDPOINT } from 'dshcompat';
 import { DesktopHostActions, desktopHostProblem } from './DesktopHostActions';
-import { desktopMenuOptions } from './DesktopMenuOptions';
 import { desktopPluginInteger, desktopPluginPathOps, readDesktopPluginDocument } from './DesktopPluginSettingsModel';
 import type { DesktopPluginDocument, DesktopPluginEdit } from './DesktopPluginSettingsModel';
 import { DESKTOP_TIMELINE_NS, desktopTimelineMilliseconds, desktopTimelinePeriod, desktopTimelinePeriodEdits,
@@ -212,16 +211,43 @@ export struct DesktopTimelineSettings {
     }
   }
 
-  private languageOptions(): MenuElement[] {
-    return TIMELINE_LANGUAGES.map((id: string): MenuElement => ({
-      value: this.languageLabel(id), action: (): void => { this.stage('language', id); }
-    }));
+  private languageOptions(): SelectOption[] {
+    return TIMELINE_LANGUAGES.map((id: string): SelectOption => ({ value: this.languageLabel(id) }));
   }
 
-  private decimalOptions(): MenuElement[] {
-    return [0, 1, 2, 3].map((value: number): MenuElement => ({
-      value: String(value), action: (): void => { this.stage('progressDecimals', value); }
-    }));
+  private languageIndex(): number {
+    const index = TIMELINE_LANGUAGES.indexOf(String(this.value('language')));
+    return index < 0 ? 0 : index;
+  }
+
+  private chooseLanguage(index: number): void {
+    if (index >= 0 && index < TIMELINE_LANGUAGES.length) { this.stage('language', TIMELINE_LANGUAGES[index]); }
+  }
+
+  private decimalValues(): number[] { return [0, 1, 2, 3]; }
+
+  private decimalOptions(): SelectOption[] {
+    return this.decimalValues().map((value: number): SelectOption => ({ value: String(value) }));
+  }
+
+  private decimalIndex(): number {
+    const index = this.decimalValues().indexOf(Number(this.value('progressDecimals')));
+    return index < 0 ? 0 : index;
+  }
+
+  private chooseDecimals(index: number): void {
+    const values = this.decimalValues();
+    if (index >= 0 && index < values.length) { this.stage('progressDecimals', values[index]); }
+  }
+
+  private unitOptions(hour: boolean): SelectOption[] {
+    const choices: SelectOption[] = [
+      { value: $r('app.string.desktop_timeline_minutes'),
+        icon: hour ? undefined : $r('app.media.dsh_dock_check') },
+      { value: $r('app.string.desktop_timeline_hours'),
+        icon: hour ? $r('app.media.dsh_dock_check') : undefined }
+    ];
+    return choices;
   }
 
   @Builder
@@ -245,12 +271,18 @@ export struct DesktopTimelineSettings {
         .key('desktopTimelinePeriod-' + index).enabled(this.canEdit())
         .accessibilityText($r('app.string.desktop_timeline_period', index + 1))
         .onChange((text: string): void => { this.onPeriodText(row.id, text); })
-      Button(row.hour ? $r('app.string.desktop_timeline_hours') : $r('app.string.desktop_timeline_minutes'),
-        { buttonStyle: ButtonStyleMode.TEXTUAL })
-        .enabled(this.canEdit()).key('desktopTimelinePeriodUnit-' + index).bindMenu([
-          { value: $r('app.string.desktop_timeline_minutes'), action: (): void => { this.changeUnit(row.id, false); } },
-          { value: $r('app.string.desktop_timeline_hours'), action: (): void => { this.changeUnit(row.id, true); } }
-        ], desktopMenuOptions(Placement.BottomLeft))
+      Select(this.unitOptions(row.hour))
+        .key('desktopTimelinePeriodUnit-' + index)
+        .selected(row.hour ? 1 : 0)
+        .value(row.hour ? $r('app.string.desktop_timeline_hours') : $r('app.string.desktop_timeline_minutes'))
+        .font({ size: 14 })
+        .enabled(this.canEdit())
+        .systemMaterial(controlMaterial())
+        .menuSystemMaterial(dialogMaterial())
+        .onSelect((index: number, _value: string): void => {
+          if (index === 0) { this.changeUnit(row.id, false); }
+          else if (index === 1) { this.changeUnit(row.id, true); }
+        })
       Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
         Image($r('app.media.dsh_dock_trash')).width(16).height(16).supportSvg2(true).accessibilityLevel('no')
       }.width(32).padding(0).enabled(this.canEdit() && this.periods.length > 1)
@@ -318,15 +350,27 @@ export struct DesktopTimelineSettings {
         Text($r('app.string.desktop_timeline_general')).fontSize(16).fontWeight(FontWeight.Medium)
         Row({ space: 8 }) {
           Text($r('app.string.desktop_timeline_language')).fontSize(14).layoutWeight(1)
-          Button(this.languageLabel(String(this.value('language'))), { buttonStyle: ButtonStyleMode.TEXTUAL })
-            .key('desktopTimelineLanguage').enabled(this.canEdit())
-            .bindMenu(this.languageOptions(), desktopMenuOptions(Placement.BottomLeft))
+          Select(this.languageOptions())
+            .key('desktopTimelineLanguage')
+            .selected(this.languageIndex())
+            .value(this.languageLabel(String(this.value('language'))))
+            .font({ size: 14 })
+            .enabled(this.canEdit())
+            .systemMaterial(controlMaterial())
+            .menuSystemMaterial(dialogMaterial())
+            .onSelect((index: number, _value: string): void => { this.chooseLanguage(index); })
         }.width('100%')
         Row({ space: 8 }) {
           Text($r('app.string.desktop_timeline_decimals')).fontSize(14).layoutWeight(1)
-          Button(String(this.value('progressDecimals')), { buttonStyle: ButtonStyleMode.TEXTUAL })
-            .key('desktopTimelineDecimals').enabled(this.canEdit())
-            .bindMenu(this.decimalOptions(), desktopMenuOptions(Placement.BottomLeft))
+          Select(this.decimalOptions())
+            .key('desktopTimelineDecimals')
+            .selected(this.decimalIndex())
+            .value(String(this.value('progressDecimals')))
+            .font({ size: 14 })
+            .enabled(this.canEdit())
+            .systemMaterial(controlMaterial())
+            .menuSystemMaterial(dialogMaterial())
+            .onSelect((index: number, _value: string): void => { this.chooseDecimals(index); })
         }.width('100%')
         this.SwitchField('segmentedProgress', $r('app.string.desktop_timeline_segmented'))
         Text($r('app.string.desktop_timeline_task_tracking')).fontSize(16).fontWeight(FontWeight.Medium)

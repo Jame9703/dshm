@@ -1,5 +1,5 @@
 import { KeyCode } from '@kit.InputKit';
-import { desktopMenuOptions } from './DesktopMenuOptions';
+import { controlMaterial, dialogMaterial } from 'platform';
 import { DesktopHostActions } from './DesktopHostActions';
 import { DesktopTerminalShellPreference, desktopTerminalLaunchShell, readDesktopTerminalShells } from './DesktopTerminalShells';
 import type { DesktopShell } from './DesktopTerminalShells';
@@ -123,43 +123,62 @@ struct DesktopTerminalNameInput {
 @Component
 export struct DesktopTerminalShellPicker {
   host?: DesktopHostActions;
-  @Prop @Watch('invalidate') sessionId: string = '';
-  @Prop @Watch('invalidate') origin: string = '';
+  @Prop @Watch('reset') sessionId: string = '';
+  @Prop @Watch('reset') origin: string = '';
   @Prop @Watch('checkEnabled') pickerEnabled: boolean = true;
   @Prop controlKey: string = '';
   @Prop buttonWidth: number = 24;
   @Prop buttonHeight: number = 24;
   onLaunch: (shellPath: string) => void = (_shellPath: string): void => {};
 
-  @State private open: boolean = false;
   @State private loading: boolean = false;
   @State private choices: DesktopShell[] = [];
   @State private preferred: string = '';
   @State private problem: string = '';
   private generation: number = 0;
   private active: boolean = false;
+  private loaded: boolean = false;
 
-  aboutToAppear(): void { this.active = true; }
+  aboutToAppear(): void {
+    this.active = true;
+    this.reload();
+  }
 
   aboutToDisappear(): void {
     this.active = false;
-    this.invalidate();
+    this.cancel();
   }
 
-  private invalidate(): void {
+  private usable(): boolean {
+    return this.pickerEnabled && this.host !== undefined && this.sessionId.length > 0;
+  }
+
+  /** Select 没有菜单打开 / 关闭回调，只能在可用时预取，选项数组先空再填。 */
+  private reload(): void {
+    if (this.active && this.usable() && !this.loaded) { this.load(); }
+  }
+
+  private cancel(): void {
     this.generation++;
-    this.open = false;
     this.loading = false;
   }
 
-  private checkEnabled(): void {
-    if (!this.pickerEnabled) { this.invalidate(); }
+  private clear(): void {
+    this.cancel();
+    this.loaded = false;
+    this.choices = [];
+    this.preferred = '';
+    this.problem = '';
   }
 
-  private menuOptions(): MenuOptions {
-    const options = desktopMenuOptions(Placement.BottomRight);
-    options.onDisappear = (): void => { if (this.open) { this.invalidate(); } };
-    return options;
+  private reset(): void {
+    this.clear();
+    this.reload();
+  }
+
+  private checkEnabled(): void {
+    if (!this.pickerEnabled) { this.clear(); return; }
+    this.reload();
   }
 
   private async load(): Promise<void> {
@@ -172,14 +191,16 @@ export struct DesktopTerminalShellPicker {
     this.choices = [];
     try {
       const catalog = await readDesktopTerminalShells(host, session);
-      if (!this.active || !this.open || this.generation !== generation || this.host !== host) { return; }
+      if (!this.active || this.generation !== generation || this.host !== host) { return; }
       const preference = new DesktopTerminalShellPreference(this.getUIContext().getHostContext(), this.origin);
       this.choices = catalog.choices;
       this.problem = catalog.problem;
       this.preferred = desktopTerminalLaunchShell(catalog.choices, preference.read());
+      this.loaded = true;
     } catch (_) {
-      if (this.active && this.open && this.generation === generation && this.host === host) {
+      if (this.active && this.generation === generation && this.host === host) {
         this.problem = 'terminal/shells';
+        this.loaded = true;
       }
     } finally {
       if (this.generation === generation) { this.loading = false; }
@@ -187,52 +208,59 @@ export struct DesktopTerminalShellPicker {
   }
 
   private launch(path: string): void {
-    if (!this.active || !this.open || this.loading || this.problem ||
+    if (!this.active || this.loading || this.problem ||
       !this.choices.some((choice: DesktopShell): boolean => choice.path === path)) { return; }
     const preference = new DesktopTerminalShellPreference(this.getUIContext().getHostContext(), this.origin);
     preference.remember(path);
-    this.invalidate();
     this.onLaunch(path);
   }
 
-  @Builder
-  private ShellMenu() {
-    Menu() {
-      if (this.loading) {
-        MenuItem({ content: $r('app.string.desktop_terminal_chrome_shell_loading') }).enabled(false)
-      } else if (this.problem) {
-        MenuItem({ content: $r('app.string.desktop_terminal_chrome_failed', this.problem) }).enabled(false)
-        MenuItem({ content: $r('app.string.desktop_terminal_chrome_retry') })
-          .key(this.controlKey + 'Retry').onChange((): void => { this.load(); })
-      } else if (this.choices.length === 0) {
-        MenuItem({ content: $r('app.string.desktop_terminal_chrome_shell_empty') }).enabled(false)
-      } else {
-        ForEach(this.choices, (choice: DesktopShell): void => {
-          MenuItem({ content: choice.name })
-            .key(this.controlKey + '-' + choice.path).selectIcon(true).selected(this.preferred === choice.path)
-            .accessibilitySelected(this.preferred === choice.path)
-            .onChange((): void => { this.launch(choice.path); })
-        }, (choice: DesktopShell): string => choice.path)
-      }
+  /** 加载中 / 失败 / 空态是「不可选行」，只有重试行与真实 shell 行可点（onSelect 里按 index 拦截）。 */
+  private shellOptions(): SelectOption[] {
+    if (this.loading) {
+      const loading: SelectOption = { value: $r('app.string.desktop_terminal_chrome_shell_loading') };
+      return [loading];
     }
+    if (this.problem) {
+      const failed: SelectOption = { value: $r('app.string.desktop_terminal_chrome_failed', this.problem) };
+      const retry: SelectOption = { value: $r('app.string.desktop_terminal_chrome_retry') };
+      return [failed, retry];
+    }
+    if (this.choices.length === 0) {
+      const empty: SelectOption = { value: $r('app.string.desktop_terminal_chrome_shell_empty') };
+      return [empty];
+    }
+    return this.choices.map((choice: DesktopShell): SelectOption => {
+      return { value: choice.name, icon: this.preferred === choice.path ? $r('app.media.dsh_dock_check') : undefined };
+    });
+  }
+
+  private shellIndex(): number {
+    if (this.loading || this.problem || this.choices.length === 0) { return 0; }
+    const index = this.choices.findIndex((choice: DesktopShell): boolean => choice.path === this.preferred);
+    return index < 0 ? 0 : index;
+  }
+
+  private choose(index: number): void {
+    if (this.loading) { return; }
+    if (this.problem) {
+      if (index === 1) { this.load(); }
+      return;
+    }
+    if (index >= 0 && index < this.choices.length) { this.launch(this.choices[index].path); }
   }
 
   build() {
-    Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-      Image($r('app.media.dsh_queue_chevron_down_outline')).width(14).height(14)
-        .supportSvg2(true).draggable(false).accessibilityLevel('no')
-    }.key(this.controlKey).width(this.buttonWidth).height(this.buttonHeight).padding(0).borderRadius(4)
-      .focusOnTouch(false).enabled(this.pickerEnabled && this.host !== undefined && this.sessionId.length > 0)
-      .accessibilityText($r('app.string.desktop_terminal_chrome_shell')).accessibilitySelected(this.open)
+    Select(this.shellOptions())
+      .key(this.controlKey)
+      .selected(this.shellIndex()).value('')
+      .font({ size: 12 })
+      .width(this.buttonWidth).height(this.buttonHeight).padding(0).borderRadius(4)
+      .enabled(this.pickerEnabled && this.host !== undefined && this.sessionId.length > 0)
+      .accessibilityText($r('app.string.desktop_terminal_chrome_shell'))
       .hitTestBehavior(HitTestMode.Block)
-      .onClick((): void => {
-        if (this.open) { this.invalidate(); }
-        else {
-          this.open = true;
-          this.load();
-        }
-      })
-      .bindMenu(this.open, this.ShellMenu, this.menuOptions())
+      .systemMaterial(controlMaterial()).menuSystemMaterial(dialogMaterial())
+      .onSelect((index: number, _value: string): void => { this.choose(index); })
   }
 }
 

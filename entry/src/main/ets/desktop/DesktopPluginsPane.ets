@@ -1482,31 +1482,66 @@ export struct DesktopPluginsPane {
     return key?.title || this.marketText($r('app.string.desktop_plugin_discover_index_order'));
   }
 
-  private marketSortItems(): MenuElement[] {
+  /** 市场排序候选（含方向翻转项）；勾选走 icon。 */
+  private marketSortOptions(): SelectOption[] {
     const sort = this.marketQuery.sort;
-    const items: MenuElement[] = [];
+    const options: SelectOption[] = [];
     if (this.marketQuery.text.trim()) {
-      items.push({ value: $r('app.string.desktop_plugin_discover_relevance'),
-        icon: sort.kind === 'relevance' ? $r('app.media.dsh_dock_check') : undefined,
-        action: (): void => { this.chooseMarketSort({ kind: 'relevance' }); } });
+      options.push({ value: $r('app.string.desktop_plugin_discover_relevance'),
+        icon: sort.kind === 'relevance' ? $r('app.media.dsh_dock_check') : undefined });
     }
-    items.push({ value: $r('app.string.desktop_plugin_discover_index_order'),
-      icon: sort.kind === 'index' ? $r('app.media.dsh_dock_check') : undefined,
-      action: (): void => { this.chooseMarketSort({ kind: 'index' }); } });
-    items.push({ value: $r('app.string.desktop_plugin_discover_published'),
-      icon: sort.kind === 'published' ? $r('app.media.dsh_dock_check') : undefined,
-      action: (): void => { this.chooseMarketSort({ kind: 'published', direction: 'desc' }); } });
+    options.push({ value: $r('app.string.desktop_plugin_discover_index_order'),
+      icon: sort.kind === 'index' ? $r('app.media.dsh_dock_check') : undefined });
+    options.push({ value: $r('app.string.desktop_plugin_discover_published'),
+      icon: sort.kind === 'published' ? $r('app.media.dsh_dock_check') : undefined });
     for (const row of this.marketDeclarations.sortKeys) {
-      items.push({ value: row.title, icon: sort.kind === 'key' && row.id === sort.id ? $r('app.media.dsh_dock_check') : undefined,
-        action: (): void => { this.chooseMarketSort({ kind: 'key', id: row.id, direction: row.direction }); } });
+      options.push({ value: row.title,
+        icon: sort.kind === 'key' && row.id === sort.id ? $r('app.media.dsh_dock_check') : undefined });
     }
     if (sort.kind === 'published' || sort.kind === 'key') {
-      items.push({ value: sort.direction === 'asc' ? $r('app.string.desktop_plugin_discover_descending') :
-        $r('app.string.desktop_plugin_discover_ascending'), action: (): void => {
-          this.chooseMarketSort({ kind: sort.kind, id: sort.id, direction: sort.direction === 'asc' ? 'desc' : 'asc' });
-        } });
+      options.push({ value: sort.direction === 'asc' ? $r('app.string.desktop_plugin_discover_descending') :
+        $r('app.string.desktop_plugin_discover_ascending') });
     }
-    return items;
+    return options;
+  }
+
+  private marketSortIndex(): number {
+    const sort = this.marketQuery.sort;
+    if (sort.kind === 'relevance') { return this.marketQuery.text.trim() ? 0 : -1; }
+    let index = this.marketQuery.text.trim() ? 1 : 0;
+    if (sort.kind === 'index') { return index; }
+    index += 1;
+    if (sort.kind === 'published') { return index; }
+    index += 1;
+    for (const row of this.marketDeclarations.sortKeys) {
+      if (row.id === sort.id) { return index; }
+      index += 1;
+    }
+    return -1;
+  }
+
+  /** 原 marketSortItems 的 action 逐项对应；方向翻转项不改变「当前档」，因此不参与 selected。 */
+  private chooseMarketSortAt(index: number): void {
+    const sort = this.marketQuery.sort;
+    if (index < 0) { return; }
+    let at = index;
+    if (this.marketQuery.text.trim()) {
+      if (at === 0) { this.chooseMarketSort({ kind: 'relevance' }); return; }
+      at -= 1;
+    }
+    if (at === 0) { this.chooseMarketSort({ kind: 'index' }); return; }
+    at -= 1;
+    if (at === 0) { this.chooseMarketSort({ kind: 'published', direction: 'desc' }); return; }
+    at -= 1;
+    const keys = this.marketDeclarations.sortKeys;
+    if (at < keys.length) {
+      const row = keys[at];
+      this.chooseMarketSort({ kind: 'key', id: row.id, direction: row.direction });
+      return;
+    }
+    if ((sort.kind === 'published' || sort.kind === 'key') && at === keys.length) {
+      this.chooseMarketSort({ kind: sort.kind, id: sort.id, direction: sort.direction === 'asc' ? 'desc' : 'asc' });
+    }
   }
 
   private marketEntryLabels(entry: Object): DesktopMarketDeclaration[] {
@@ -3996,21 +4031,19 @@ export struct DesktopPluginsPane {
       }
     }
     if (this.source) {
-      Stack({ alignContent: Alignment.End }) {
-        Button($r('app.string.desktop_plugin_discover_sort', this.marketSortLabel()),
-          { buttonStyle: ButtonStyleMode.TEXTUAL })
-          .key(MARKET_SORT_ID).id(MARKET_SORT_ID).nextFocus(this.marketToolbarFocus(MARKET_SORT_ID))
-          .focusable(true).tabIndex(0)
-          .constraintSize({ maxWidth: Math.max(1, Math.min(220, this.paneWidth - 40)) })
-          .height(this.paneWidth < MARKET_TOOLBAR_COMPACT_WIDTH ? 36 : 18)
-          .labelStyle({ overflow: TextOverflow.Ellipsis, maxLines: this.paneWidth < MARKET_TOOLBAR_COMPACT_WIDTH ? 2 : 1,
-            font: MARKET_SORT_FONT })
-          .padding({ left: 8, right: 25 }).enabled(!this.busy)
-          .bindMenu(this.marketSortItems(), desktopMenuOptions(Placement.BottomRight))
-        Image($r('app.media.dsh_queue_chevron_down_outline')).width(12).height(12)
-          .margin({ right: 8 }).supportSvg2(true).focusable(false).hitTestBehavior(HitTestMode.None)
-          .accessibilityLevel('no').draggable(false)
-      }
+      Select(this.marketSortOptions())
+        .key(MARKET_SORT_ID).id(MARKET_SORT_ID).nextFocus(this.marketToolbarFocus(MARKET_SORT_ID))
+        .focusable(true).tabIndex(0)
+        .selected(this.marketSortIndex())
+        .value($r('app.string.desktop_plugin_discover_sort', this.marketSortLabel()))
+        .font(MARKET_SORT_FONT)
+        .optionFont({ size: 13, weight: FontWeight.Normal })
+        .constraintSize({ maxWidth: Math.max(1, Math.min(220, this.paneWidth - 40)) })
+        .height(this.paneWidth < MARKET_TOOLBAR_COMPACT_WIDTH ? 36 : 18)
+        .enabled(!this.busy)
+        .systemMaterial(controlMaterial())
+        .menuSystemMaterial(dialogMaterial())
+        .onSelect((index: number, _value: string): void => { this.chooseMarketSortAt(index); })
       Stack({ alignContent: Alignment.Center }) {
         Button($r('app.string.desktop_plugin_discover_refresh'), { buttonStyle: ButtonStyleMode.TEXTUAL })
           .key(MARKET_REFRESH_ID).id(MARKET_REFRESH_ID).nextFocus(this.marketToolbarFocus(MARKET_REFRESH_ID))

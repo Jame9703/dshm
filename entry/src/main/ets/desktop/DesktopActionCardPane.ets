@@ -1,7 +1,7 @@
 import { preferences } from '@kit.ArkData';
 import { getBoolean, getString } from 'connection';
+import { controlMaterial, dialogMaterial } from 'platform';
 import { DesktopHostActions, desktopLocalizedText } from './DesktopHostActions';
-import { desktopMenuOptions } from './DesktopMenuOptions';
 import { PAGE_CARD, PLUGIN_CARD } from './DesktopActionCards';
 import type { DesktopActionCard } from './DesktopActionCards';
 
@@ -279,15 +279,29 @@ export struct DesktopActionCardPane {
     }
   }
 
-  @Builder
-  private LocationMenu() {
-    Menu() {
-      ForEach(PLACES, (place: string, index: number): void => {
-        MenuItem({ content: this.placeText(place), labelInfo: this.placeHint(index) })
-          .key('desktopActionCardPlace-' + place).selectIcon(true).selected(this.location() === place)
-          .onChange((): void => { this.selected = place; })
-      }, (place: string): string => place)
-    }
+  private resText(res: Resource): string {
+    return this.getUIContext().getHostContext()?.resourceManager.getStringSync(res) ?? '';
+  }
+
+  /** 位置选项；原 MenuItem 的 labelInfo 副标题并进选项文案，勾选走 icon。 */
+  private placeOptions(): SelectOption[] {
+    return PLACES.map((place: string, index: number): SelectOption => {
+      const name = this.resText(this.placeText(place));
+      const hint = this.resText(this.placeHint(index));
+      return { value: hint.length > 0 ? name + ' · ' + hint : name,
+        icon: this.location() === place ? $r('app.media.dsh_dock_check') : undefined };
+    });
+  }
+
+  private placeIndex(): number {
+    const index = PLACES.indexOf(this.location());
+    return index < 0 ? 0 : index;
+  }
+
+  /** 原 LocationMenu 的 onChange：只改本地选择，提交时由 act('create') 带上。 */
+  private pickPlace(index: number): void {
+    if (index < 0 || index >= PLACES.length) { return; }
+    this.selected = PLACES[index];
   }
 
   @Builder
@@ -330,14 +344,17 @@ export struct DesktopActionCardPane {
     if (this.pageOffered()) {
       Row({ space: 8 }) {
         Text($r('app.string.desktop_action_add_to')).fontSize(13)
-        Button({ buttonStyle: ButtonStyleMode.NORMAL }) {
-          Row({ space: 6 }) {
-            Text(this.placeText(this.location())).fontSize(13)
-            Image($r('app.media.dsh_queue_chevron_down_outline')).width(14).height(14).supportSvg2(true).accessibilityLevel('no')
-          }
-        }.key('desktopActionCardLocation').height(32).enabled(!this.busy)
+        Select(this.placeOptions())
+          .key('desktopActionCardLocation')
+          .selected(this.placeIndex())
+          .value(this.placeText(this.location()))
+          .font({ size: 13 })
+          .height(32)
+          .enabled(!this.busy)
           .accessibilityText(this.addToText())
-          .bindMenu(this.LocationMenu, desktopMenuOptions(Placement.BottomLeft))
+          .systemMaterial(controlMaterial())
+          .menuSystemMaterial(dialogMaterial())
+          .onSelect((index: number, _value: string): void => { this.pickPlace(index); })
       }
       if (this.location() === 'custom') {
         Text($r('app.string.desktop_action_where')).fontSize(13)

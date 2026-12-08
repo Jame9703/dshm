@@ -1,6 +1,5 @@
-import { dialogMaterial } from 'platform';
+import { controlMaterial, dialogMaterial } from 'platform';
 import { KeyCode } from '@kit.InputKit';
-import { desktopMenuOptions } from './DesktopMenuOptions';
 import { allowsDesktopPermissionDefault, DESKTOP_FULL_ACCESS_PRESET } from './DesktopGeneralHostPreferences';
 import { desktopWorkspaceWriteUnavailable } from './DesktopSandboxCapacity';
 import type { DesktopPermissionDefaultOption, DesktopPermissionDefaultView } from './DesktopGeneralHostPreferences';
@@ -31,7 +30,6 @@ export struct DesktopPermissionDefault {
   onSelect: (id: string, acknowledged: boolean) => void = (_id: string, _acknowledged: boolean): void => {};
   @State private confirming: boolean = false;
   @State private acknowledged: boolean = false;
-  @State private menuOpen: boolean = false;
   private active: boolean = false;
   private dialogId: number = -1;
   private dialogVersion: number = 0;
@@ -45,7 +43,6 @@ export struct DesktopPermissionDefault {
 
   private availabilityChanged(): void {
     if (this.writable && !this.loading) { return; }
-    this.menuOpen = false;
     if (this.confirming) { this.closeConfirmation(); }
   }
 
@@ -82,25 +79,26 @@ export struct DesktopPermissionDefault {
     return desktopWorkspaceWriteUnavailable(this.view?.current ?? '');
   }
 
-  private choices(): MenuElement[] {
+  private choiceOptions(): SelectOption[] {
     const view = this.view;
-    return (view?.options ?? []).map((option: DesktopPermissionDefaultOption): MenuElement => {
+    return (view?.options ?? []).map((option: DesktopPermissionDefaultOption): SelectOption => {
       const unavailable = desktopWorkspaceWriteUnavailable(option.id);
-      return {
-        value: this.optionText(option) + (unavailable ? this.unavailableSuffix() : ''),
-        action: (): void => {
-          this.menuOpen = false;
-          if (this.view === view) { this.pick(option.id); }
-        },
-        icon: option.id === view?.current ? $r('app.media.dsh_dock_check') : undefined
-      };
+      return { value: this.optionText(option) + (unavailable ? this.unavailableSuffix() : ''),
+        icon: option.id === view?.current ? $r('app.media.dsh_dock_check') : undefined };
     });
   }
 
-  private menuOptions(): MenuOptions {
-    const options = desktopMenuOptions(Placement.BottomRight);
-    options.onDisappear = (): void => { this.menuOpen = false; };
-    return options;
+  private choiceIndex(): number {
+    const options = this.view?.options ?? [];
+    const index = options.findIndex((option: DesktopPermissionDefaultOption): boolean => option.id === this.view?.current);
+    return index < 0 ? 0 : index;
+  }
+
+  /** 原菜单项 action：仍然走 pick()，危险档的二次确认与不可用档的原因都由 pick() 决定。 */
+  private pickOption(index: number): void {
+    const options = this.view?.options ?? [];
+    if (index < 0 || index >= options.length) { return; }
+    this.pick(options[index].id);
   }
 
   private pick(id: string): void {
@@ -210,14 +208,16 @@ export struct DesktopPermissionDefault {
           .fontColor(this.problem ? $r('app.color.workspace_status_error') : $r('sys.color.font_secondary'))
       }.layoutWeight(1)
       // `.selector{height:36px;padding:0 14px;border-radius:var(--dsw-radius-md)}`：高 36、左右 14。
-      Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-        Row({ space: 8 }) {
-          Text(this.selectedLabel()).fontSize(14)
-          Image($r('app.media.dsh_queue_chevron_down_outline')).width(12).height(12).supportSvg2(true).accessibilityLevel('no')
-        }
-      }.key('desktopDefaultPermission').height(36).padding({ left: 14, right: 14 }).borderRadius(12).enabled(this.canChooseDefault())
-        .onClick((): void => { if (this.canChooseDefault()) { this.menuOpen = !this.menuOpen; } })
-        .bindMenu(this.menuOpen, this.choices(), this.menuOptions())
+      Select(this.choiceOptions())
+        .key('desktopDefaultPermission')
+        .selected(this.choiceIndex())
+        .value(this.selectedLabel())
+        .font({ size: 14 })
+        .height(36)
+        .enabled(this.canChooseDefault())
+        .systemMaterial(controlMaterial())
+        .menuSystemMaterial(dialogMaterial())
+        .onSelect((index: number, _value: string): void => { this.pickOption(index); })
     }.width('100%').constraintSize({ minHeight: 44 })
   }
 }

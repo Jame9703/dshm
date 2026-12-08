@@ -22,7 +22,7 @@ import { KeyCode } from '@kit.InputKit';
 import { StartupFrameCallback } from '../common/DesktopStartup';
 import { desktopMenuOptions } from '../desktop/DesktopMenuOptions';
 import { DesktopChatLinkCopy, desktopChatLinkCopy, desktopChatLinkValueLabel } from '../desktop/DesktopChatLinkCopy';
-import { controlMaterial } from 'platform';
+import { controlMaterial, dialogMaterial } from 'platform';
 
 const LINK_OPENING_KEY: string = 'ui-chat.linkOpening';
 const LINK_BUTTON_ID: string = 'desktopLinkOpening';
@@ -142,13 +142,38 @@ export struct SettingRow {
     return desktopChatLinkCopy(this.locale);
   }
 
-  private inlineChoices(): MenuElement[] {
+  private choiceValues(): string[] {
+    return this.item.choices.map((choice: SettingChoice): string => choice.value);
+  }
+
+  /** 选项显示文案：官方措辞优先，其次选项自带显示名，最后回落到取值本身。 */
+  private choiceOptionLabel(value: string): string {
     const parts = splitSettingKey(this.item.key);
-    return this.item.choices.map((choice: SettingChoice): MenuElement => {
-      const label = (parts === undefined ? '' : this.officialSettingValue(parts.ns, parts.fieldPath, choice.value)) || choice.label;
-      return { value: (choice.value === this.item.textValue ? '✓  ' : '') + label,
-        action: (): void => { this.onPickChoice(this.item.key, this.item.textValue, choice.value); } };
+    const official = parts === undefined ? '' : this.officialSettingValue(parts.ns, parts.fieldPath, value);
+    if (official.length > 0) { return official; }
+    for (let i = 0; i < this.item.choices.length; i++) {
+      if (this.item.choices[i].value === value) { return this.item.choices[i].label; }
+    }
+    return value;
+  }
+
+  private choiceOptions(): SelectOption[] {
+    return this.choiceValues().map((value: string): SelectOption => {
+      return { value: this.choiceOptionLabel(value),
+        icon: value === this.item.textValue ? $r('app.media.dsh_dock_check') : undefined };
     });
+  }
+
+  private choiceIndex(): number {
+    const index = this.choiceValues().indexOf(this.item.textValue);
+    return index < 0 ? 0 : index;
+  }
+
+  /** 通用选择行的写入：带上 selection，由父级直接落盘（与原 inlineChoices 的 action 同参）。 */
+  private pickChoice(index: number): void {
+    const values = this.choiceValues();
+    if (index < 0 || index >= values.length || this.item.readOnly) { return; }
+    this.onPickChoice(this.item.key, this.item.textValue, values[index]);
   }
 
   private linkWritable(): boolean {
@@ -444,21 +469,26 @@ export struct SettingRow {
       this.item.choices.some((choice: SettingChoice): boolean => choice.value === value));
   }
 
-  @Builder
-  private BusySendMenu() {
-    Menu() {
-      ForEach(this.busySendChoices(), (value: string): void => {
-        MenuItem({ content: this.busySendLabel(value) })
-          .key('desktopBusySendBehavior-' + value)
-          .selectIcon(true)
-          .selected(this.busySendValue() === value)
-          .onChange((): void => {
-            const current: string = this.busySendValue();
-            if (this.item.hostWritable && !this.item.readOnly && current !== value) {
-              this.onPickChoice(this.item.key, current, value);
-            }
-          })
-      }, (value: string): string => value)
+  private busySendOptions(): SelectOption[] {
+    return this.busySendChoices().map((value: string): SelectOption => {
+      return { value: this.busySendLabel(value),
+        icon: this.busySendValue() === value ? $r('app.media.dsh_dock_check') : undefined };
+    });
+  }
+
+  private busySendIndex(): number {
+    const index = this.busySendChoices().indexOf(this.busySendValue());
+    return index < 0 ? 0 : index;
+  }
+
+  /** 原 BusySendMenu 的 onChange：Host 可写、非只读、且确实换了值才写回。 */
+  private pickBusySend(index: number): void {
+    const choices = this.busySendChoices();
+    if (index < 0 || index >= choices.length) { return; }
+    const current: string = this.busySendValue();
+    const value: string = choices[index];
+    if (this.item.hostWritable && !this.item.readOnly && current !== value) {
+      this.onPickChoice(this.item.key, current, value);
     }
   }
 
@@ -470,19 +500,19 @@ export struct SettingRow {
         Text($r('app.string.desktop_busy_send_description')).fontSize(12)
           .fontColor($r('sys.color.font_tertiary')).width('100%')
       }.layoutWeight(1)
-      Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.NORMAL }) {
-        Row({ space: 12 }) {
-          Text(this.busySendLabel(this.busySendValue())).fontSize(14)
-            .fontColor($r('sys.color.font_primary')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-          Image($r('app.media.dsh_queue_chevron_down_outline')).width(12).height(12)
-            .supportSvg2(true).draggable(false).accessibilityLevel('no')
-        }
-      }.key('desktopBusySendBehavior').height(36).padding({ left: 14, right: 14 }).borderRadius(12)
+      Select(this.busySendOptions())
+        .key('desktopBusySendBehavior')
+        .selected(this.busySendIndex())
+        .value(this.busySendLabel(this.busySendValue()))
+        .font({ size: 14 })
+        .height(36)
         .constraintSize({ maxWidth: '48%' })
         .accessibilityText($r('app.string.desktop_busy_send_title'))
         .accessibilityDescription(this.busySendLabel(this.busySendValue()))
         .enabled(this.item.hostWritable && !this.item.readOnly && this.busySendChoices().length > 0)
-        .bindMenu(this.BusySendMenu, desktopMenuOptions(Placement.BottomRight))
+        .systemMaterial(controlMaterial())
+        .menuSystemMaterial(dialogMaterial())
+        .onSelect((index: number, _value: string): void => { this.pickBusySend(index); })
     }.key('desktopBusySendPreference').width('100%').padding({ top: 12, bottom: 12 })
       .borderWidth({ bottom: this.divider ? 0.5 : 0 }).borderColor($r('sys.color.comp_divider'))
   }
@@ -619,12 +649,30 @@ export struct SettingRow {
           this.LinkOpeningButton()
         } else if (this.item.key === 'ui-chat.performanceUsage' &&
           !this.item.readOnly && this.item.choices.length > 0) {
-          Button(this.valueLabelOf(this.item), { buttonStyle: ButtonStyleMode.TEXTUAL })
+          Select(this.choiceOptions())
             .key('desktopPerformanceUsage')
-            .fontSize(Fs.SECONDARY).bindMenu(this.inlineChoices(), desktopMenuOptions(Placement.BottomRight))
-        } else {
+            .selected(this.choiceIndex())
+            .value(this.valueLabelOf(this.item))
+            .font({ size: Fs.SECONDARY })
+            .enabled(!this.item.readOnly)
+            .systemMaterial(controlMaterial())
+            .menuSystemMaterial(dialogMaterial())
+            .onSelect((index: number, _value: string): void => { this.pickChoice(index); })
+        } else if (this.item.choices.length > 0) {
           // WebUI 的设置表单把值画成 34 高、0.5 描边的输入盒（fields.module.css:115-125 .input：
           // height 34 / padding 0 12 / border 0.5 l4 / radius md / 13 号），选择项右侧还有 12 的箭头。
+          Select(this.choiceOptions())
+            .selected(this.choiceIndex())
+            .value(this.valueLabelOf(this.item))
+            .font({ size: 13 })
+            .enabled(!this.item.readOnly)
+            .constraintSize({ minWidth: 96, maxWidth: 240, minHeight: 34 })
+            .systemMaterial(controlMaterial())
+            .menuSystemMaterial(dialogMaterial())
+            .onSelect((index: number, _value: string): void => { this.pickChoice(index); })
+        } else {
+          // 宿主没有投影出任何枚举候选：Select 无从下手，保留原来的「点开交给父级」入口
+          //（父级在 choices 为空时会改开文本编辑浮层）。
           Row({ space: 4 }) {
             Text(this.valueLabelOf(this.item)).fontSize(13).lineHeight(20)
               .fontColor(this.item.readOnly ? $r('sys.color.font_tertiary') : $r('sys.color.font_primary'))

@@ -6,10 +6,9 @@ import {
 import { DesktopArtifactFileOpenButton } from './DesktopArtifactFileOpenButton';
 import { DesktopChangesDiffCopy, desktopChangesDiffCopy } from './DesktopChangesDiffLocales';
 import { DesktopHostActions } from './DesktopHostActions';
-import { dialogMaterial } from 'platform';
+import { controlMaterial, dialogMaterial } from 'platform';
 import { RpcCancellation } from 'connection';
 import { DesktopChangesReviewCopy, desktopChangesReviewCopy, desktopChangesReviewCount } from './DesktopChangesReviewLocales';
-import { desktopMenuOptions } from './DesktopMenuOptions';
 
 const REVIEW_TOOL_TIPS: TipsOptions = { appearingTime: 500, systemMaterial: dialogMaterial() };
 /** WebUI 的改动视图渲染上限（FileDiff.tsx 的 MAX_RENDERED_LINES）。 */
@@ -199,17 +198,26 @@ export struct DesktopChangesPane {
     return file?.binary ? copy.binary : file?.oversized ? copy.oversized : '';
   }
 
-  private fileOptions(): MenuElement[] {
+  private fileCount(): number {
+    return this.resolvedTarget()?.summary.files.length ?? 0;
+  }
+
+  private fileSelectOptions(): SelectOption[] {
     const target = this.resolvedTarget();
-    return target?.summary.files.map((file: DesktopChangedFile, index: number): MenuElement => {
+    return target?.summary.files.map((file: DesktopChangedFile, index: number): SelectOption => {
       const status = this.fileStatus(file);
       const counts = status || (target.summary.applied ? '' :
         desktopChangesReviewCount(file.added, true) + ' ' + desktopChangesReviewCount(file.deleted, false));
-      return { value: (this.selected === index ? '✓ ' : '') + file.display + (counts ? '   ' + counts : ''),
-        action: (): void => {
-          if (index !== this.selected) { this.select(index); this.publishView(); }
-        } };
+      return { value: file.display + (counts ? '   ' + counts : ''),
+        icon: this.selected === index ? $r('app.media.dsh_dock_check') : undefined };
     }) ?? [];
+  }
+
+  /** 原 fileOptions 的 action：换文件才重新拉 diff 并回写视图位置。 */
+  private pickFile(index: number): void {
+    if (index < 0 || index >= this.fileCount() || index === this.selected) { return; }
+    this.select(index);
+    this.publishView();
   }
 
   private async select(index: number): Promise<void> {
@@ -350,17 +358,16 @@ export struct DesktopChangesPane {
           Text(this.reviewTitle()).layoutWeight(1).fontSize(13).maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
         } else {
-          Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
-            Row({ space: 4 }) {
-              Text(this.selectedFile()?.display ?? '')
-                .fontSize(13).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
-              Image($r('app.media.dsh_queue_chevron_down_outline')).width(10).height(10).supportSvg2(true)
-                .accessibilityLevel('no')
-            }.width('100%')
-          }
-          .layoutWeight(1).borderRadius(7).padding({ left: 8, right: 5 }).id('desktopChangesFileSelector')
-          .accessibilityDescription(this.reviewCopy().selectFile)
-          .bindMenu(this.fileOptions(), desktopMenuOptions(Placement.BottomLeft))
+          Select(this.fileSelectOptions())
+            .id('desktopChangesFileSelector')
+            .selected(this.selected)
+            .value(this.selectedFile()?.display ?? '')
+            .font({ size: 13 })
+            .layoutWeight(1)
+            .accessibilityDescription(this.reviewCopy().selectFile)
+            .systemMaterial(controlMaterial())
+            .menuSystemMaterial(dialogMaterial())
+            .onSelect((index: number, _value: string): void => { this.pickFile(index); })
         }
         if (this.selectedFile() !== undefined && this.resolvedTarget()?.summary.applied !== true) {
           Row({ space: 6 }) {

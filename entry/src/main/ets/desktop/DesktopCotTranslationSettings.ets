@@ -3,7 +3,7 @@ import { SETTINGS_CONFLICT, SETTINGS_DESCRIBE_ENDPOINT, SETTINGS_MUTATE_ENDPOINT
 import { desktopPluginPathOps, readDesktopPluginDocument } from './DesktopPluginSettingsModel';
 import type { DesktopPluginDocument, DesktopPluginEdit } from './DesktopPluginSettingsModel';
 import type { DesktopHostActions } from './DesktopHostActions';
-import { desktopMenuOptions } from './DesktopMenuOptions';
+import { controlMaterial, dialogMaterial } from 'platform';
 import { COT_TRANSLATION_LIMITS_ENDPOINT, DESKTOP_COT_TRANSLATION_NS, desktopCotTranslationLanguage,
   readDesktopCotTranslationLimits } from './DesktopCotTranslationSettingsModel';
 import type { DesktopCotTranslationProvider, DesktopCotTranslationSnapshot } from './DesktopCotTranslationSettingsModel';
@@ -173,9 +173,17 @@ export struct DesktopCotTranslationSettings {
     return $r('app.string.desktop_cot_translation_unavailable_provider', text);
   }
 
-  private providerItems(): MenuElement[] {
-    return (this.limits?.availableProviders ?? []).map((provider: DesktopCotTranslationProvider): MenuElement =>
-      ({ value: this.providerLabel(provider), action: (): void => { this.edit('provider', provider); } }));
+  private providerOptions(): SelectOption[] {
+    return (this.limits?.availableProviders ?? []).map((provider: DesktopCotTranslationProvider): SelectOption => {
+      return { value: this.providerLabel(provider) };
+    });
+  }
+
+  private providerIndex(): number {
+    const providers = this.limits?.availableProviders ?? [];
+    const index = providers.findIndex((provider: DesktopCotTranslationProvider): boolean =>
+      provider === this.text('provider'));
+    return index < 0 ? 0 : index;
   }
 
   private paidProvider(): boolean {
@@ -215,17 +223,17 @@ export struct DesktopCotTranslationSettings {
       if (this.document !== undefined) {
         if (!this.writable) { this.Note($r('app.string.desktop_cot_translation_read_only'), 'desktopCotTranslationReadOnly') }
         this.FieldHeader('provider', $r('app.string.desktop_cot_translation_provider'))
-        Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.NORMAL }) {
-          Row({ space: 6 }) {
-            Text(this.providerCaption()).fontSize(13).layoutWeight(1)
-            Image($r('app.media.dsh_queue_chevron_down_outline')).width(13).height(13).supportSvg2(true)
-              .draggable(false).accessibilityLevel('no')
-          }.width('100%')
-        }.key('desktopCotTranslationProvider').width('100%').height(32).borderRadius(8)
-          .border({ width: 0.5, color: $r('app.color.workspace_border') })
+        Select(this.providerOptions())
+          .key('desktopCotTranslationProvider')
+          .selected(this.providerIndex()).value(this.providerCaption())
+          .font({ size: 13 }).width('100%').height(32).borderRadius(8)
           .accessibilityText($r('app.string.desktop_cot_translation_provider'))
           .enabled(this.canEdit() && (this.limits?.availableProviders.length ?? 0) > 0)
-          .bindMenu(this.providerItems(), desktopMenuOptions(Placement.BottomLeft))
+          .systemMaterial(controlMaterial()).menuSystemMaterial(dialogMaterial())
+          .onSelect((index: number, _value: string): void => {
+            const providers = this.limits?.availableProviders ?? [];
+            if (index >= 0 && index < providers.length) { this.edit('provider', providers[index]); }
+          })
         if (this.limits !== undefined && !this.available(this.text('provider'))) {
           this.Note($r('app.string.desktop_cot_translation_unavailable_provider_note'), 'desktopCotTranslationProviderUnavailable')
         }

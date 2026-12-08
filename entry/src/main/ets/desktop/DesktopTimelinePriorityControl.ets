@@ -1,4 +1,4 @@
-import { desktopMenuOptions } from './DesktopMenuOptions';
+import { controlMaterial, dialogMaterial } from 'platform';
 import { TIMELINE_PRIORITIES } from './DesktopTimelineActions';
 
 @Component
@@ -28,43 +28,57 @@ export struct DesktopTimelinePriorityControl {
     return $r('sys.color.font_secondary');
   }
 
-  private menuOptions(): MenuOptions {
-    const options = desktopMenuOptions(Placement.TopLeft);
-    options.showInSubWindow = false;
+  private describeText(priority: string): string {
+    return this.getUIContext().getHostContext()?.resourceManager.getStringSync(this.description(priority).id) ?? '';
+  }
+
+  /** SelectOption 没有 labelInfo 副标题位：把副标题拼进选项文本（触发器仍只显示 currentLabel()）。 */
+  private optionText(priority: string): string {
+    const detail = this.describeText(priority);
+    return detail ? priority + ' · ' + detail : priority;
+  }
+
+  private priorityOptions(): SelectOption[] {
+    const options: SelectOption[] = TIMELINE_PRIORITIES.map((priority: string): SelectOption => {
+      return { value: this.optionText(priority),
+        icon: this.own === priority ? $r('app.media.dsh_dock_check') : undefined };
+    });
+    options.push({ value: this.inherited ?
+      $r('app.string.desktop_timeline_priority_inherit', this.inherited) :
+      $r('app.string.desktop_timeline_priority_none'),
+      icon: !this.own ? $r('app.media.dsh_dock_check') : undefined });
     return options;
   }
 
-  @Builder
-  private PriorityMenu() {
-    Menu() {
-      ForEach(TIMELINE_PRIORITIES, (priority: string): void => {
-        MenuItem({ content: priority, labelInfo: this.description(priority) })
-          .key('desktopTimelinePriority-' + priority).selectIcon(true).selected(this.own === priority)
-          .onChange((): void => { this.onSelect(priority); })
-      }, (priority: string): string => priority)
-      MenuItem({ content: this.inherited ?
-        $r('app.string.desktop_timeline_priority_inherit', this.inherited) :
-        $r('app.string.desktop_timeline_priority_none') })
-        .key('desktopTimelinePriority-Inherit').selectIcon(true).selected(!this.own)
-        .onChange((): void => { this.onSelect(null); })
-    }
+  /** 「继承」项排在四项之后。 */
+  private priorityIndex(): number {
+    const index = this.own ? TIMELINE_PRIORITIES.indexOf(this.own) : -1;
+    return index < 0 ? TIMELINE_PRIORITIES.length : index;
+  }
+
+  private choosePriority(index: number): void {
+    if (index >= 0 && index < TIMELINE_PRIORITIES.length) { this.onSelect(TIMELINE_PRIORITIES[index]); }
+    else if (index === TIMELINE_PRIORITIES.length) { this.onSelect(null); }
   }
 
   build() {
-    Row() {
-      Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
-        Row({ space: 4 }) {
-          Image($r('app.media.dsh_queue_queue_outline')).width(16).height(16).supportSvg2(true).accessibilityLevel('no')
-          Text($r('app.string.desktop_timeline_priority_label')).fontSize(12)
-          Text(this.currentLabel()).key('desktopTimelineTaskPriorityBadge').fontSize(12).fontColor(this.tone())
-          Image($r('app.media.dsh_timeline_priority_chevrons')).width(12).height(12).supportSvg2(true)
-            .accessibilityLevel('no')
-        }
-      }.key('desktopTimelineTaskPriority').height(30).enabled(this.allowed)
+    Row({ space: 4 }) {
+      Image($r('app.media.dsh_queue_queue_outline')).width(16).height(16).supportSvg2(true).accessibilityLevel('no')
+      Text($r('app.string.desktop_timeline_priority_label')).fontSize(12)
+      Select(this.priorityOptions())
+        .key('desktopTimelineTaskPriority')
+        .selected(this.priorityIndex())
+        .value(this.currentLabel())
+        .font({ size: 12 })
+        .fontColor(this.tone())
+        .height(30)
+        .enabled(this.allowed)
         .accessibilityText($r('app.string.desktop_timeline_priority_value', this.currentLabel()))
         .accessibilityDescription($r('app.string.desktop_timeline_priority_hint'))
-        .bindMenu(this.PriorityMenu, this.menuOptions())
+        .systemMaterial(controlMaterial())
+        .menuSystemMaterial(dialogMaterial())
+        .onSelect((index: number, _value: string): void => { this.choosePriority(index); })
     }.bindTips($r('app.string.desktop_timeline_priority_hint'), { appearingTime: 480, enableArrow: false,
-      systemMaterial: desktopMenuOptions(Placement.Top).systemMaterial })
+      systemMaterial: dialogMaterial() })
   }
 }

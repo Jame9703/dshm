@@ -1,4 +1,4 @@
-import { desktopMenuOptions } from './DesktopMenuOptions';
+import { controlMaterial, dialogMaterial } from 'platform';
 import { DesktopVoiceSettingsMicrophone } from './DesktopVoiceSettingsMicrophone';
 import { DesktopVoiceSettingsPreparation } from './DesktopVoiceSettingsPreparation';
 import { desktopVoiceProviderPatch, desktopVoiceSelectedProvider, readDesktopVoiceCatalog } from './DesktopVoiceSettingsModel';
@@ -116,32 +116,53 @@ export struct DesktopVoiceSettings {
     else { this.configurationProblem = result.error?.message || $r('app.string.desktop_voice_config_failed'); }
   }
 
-  private providerChoices(): MenuElement[] {
+  private providerIds(): string[] {
+    const catalog = this.catalog;
+    return catalog === undefined ? [] :
+      catalog.providers.map((provider: DesktopVoiceProvider): string => provider.id);
+  }
+
+  private providerOptions(): SelectOption[] {
     const catalog = this.catalog;
     if (catalog === undefined) { return []; }
-    return catalog.providers.map((provider: DesktopVoiceProvider): MenuElement => {
-      return {
-        value: provider.name,
-        icon: provider.id === catalog.providerId ? $r('app.media.dsh_dock_check') : undefined,
-        action: (): void => {
-          if (provider.id !== this.catalog?.providerId) {
-            this.configure(desktopVoiceProviderPatch(provider, this.catalog?.language ?? ''));
-          }
-        }
-      };
+    return catalog.providers.map((provider: DesktopVoiceProvider): SelectOption => {
+      return { value: provider.name,
+        icon: provider.id === catalog.providerId ? $r('app.media.dsh_dock_check') : undefined };
     });
   }
 
-  private languageChoices(): MenuElement[] {
-    return desktopVoiceSelectedProvider(this.catalog)?.languages.map((language: string): MenuElement => {
-      return {
-        value: languageName(language),
-        icon: language === this.catalog?.language ? $r('app.media.dsh_dock_check') : undefined,
-        action: (): void => {
-          if (language !== this.catalog?.language) { this.configure({ 'language': language }); }
-        }
-      };
-    }) ?? [];
+  private providerIndex(): number {
+    const index = this.providerIds().indexOf(this.catalog?.providerId ?? '');
+    return index < 0 ? 0 : index;
+  }
+
+  private chooseProvider(id: string): void {
+    const provider = this.providerById(id);
+    if (provider === undefined) { return; }
+    if (id !== this.catalog?.providerId) {
+      this.configure(desktopVoiceProviderPatch(provider, this.catalog?.language ?? ''));
+    }
+  }
+
+  private languageIds(): string[] {
+    return desktopVoiceSelectedProvider(this.catalog)?.languages ?? [];
+  }
+
+  private languageOptions(): SelectOption[] {
+    const current = this.catalog?.language;
+    return this.languageIds().map((language: string): SelectOption => {
+      return { value: languageName(language),
+        icon: language === current ? $r('app.media.dsh_dock_check') : undefined };
+    });
+  }
+
+  private languageIndex(): number {
+    const index = this.languageIds().indexOf(this.catalog?.language ?? '');
+    return index < 0 ? 0 : index;
+  }
+
+  private chooseLanguage(id: string): void {
+    if (id !== this.catalog?.language) { this.configure({ 'language': id }); }
   }
 
   private providerName(): ResourceStr {
@@ -152,31 +173,46 @@ export struct DesktopVoiceSettings {
     return this.catalog?.providers.find((provider: DesktopVoiceProvider): boolean => provider.id === id);
   }
 
-  @Builder
-  private Selector(label: Resource, value: ResourceStr, choices: MenuElement[], key: string) {
-    Row({ space: 12 }) {
-      Text(label).fontSize(14).fontColor($r('sys.color.font_primary')).layoutWeight(1)
-      Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-        Row({ space: 8 }) {
-          Text(value).fontSize(14).fontColor($r('sys.color.font_primary')).maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-          Image($r('app.media.dsh_queue_chevron_down_outline')).width(12).height(12)
-            .supportSvg2(true).accessibilityLevel('no')
-        }
-      }.key(key).height(34).borderRadius(8).constraintSize({ maxWidth: 250 })
-        .enabled(this.connected && !this.saving && choices.length > 0)
-        .bindMenu(choices, desktopMenuOptions(Placement.BottomRight))
-    }.width('100%')
-  }
-
   build() {
     Column({ space: 10 }) {
       if (this.catalog !== undefined) {
         DesktopVoiceSettingsMicrophone()
-        this.Selector($r('app.string.desktop_voice_recognition_provider'), this.providerName(),
-          this.providerChoices(), 'desktopVoiceProvider')
-        this.Selector($r('app.string.desktop_voice_recognition_language'), languageName(this.catalog.language),
-          this.languageChoices(), 'desktopVoiceLanguage')
+        Row({ space: 12 }) {
+          Text($r('app.string.desktop_voice_recognition_provider')).fontSize(14)
+            .fontColor($r('sys.color.font_primary')).layoutWeight(1)
+          Select(this.providerOptions())
+            .key('desktopVoiceProvider')
+            .selected(this.providerIndex())
+            .value(this.providerName())
+            .font({ size: 14 })
+            .height(34)
+            .constraintSize({ maxWidth: 250 })
+            .enabled(this.connected && !this.saving && this.providerOptions().length > 0)
+            .systemMaterial(controlMaterial())
+            .menuSystemMaterial(dialogMaterial())
+            .onSelect((index: number, _value: string): void => {
+              const ids = this.providerIds();
+              if (index >= 0 && index < ids.length) { this.chooseProvider(ids[index]); }
+            })
+        }.width('100%')
+        Row({ space: 12 }) {
+          Text($r('app.string.desktop_voice_recognition_language')).fontSize(14)
+            .fontColor($r('sys.color.font_primary')).layoutWeight(1)
+          Select(this.languageOptions())
+            .key('desktopVoiceLanguage')
+            .selected(this.languageIndex())
+            .value(languageName(this.catalog.language))
+            .font({ size: 14 })
+            .height(34)
+            .constraintSize({ maxWidth: 250 })
+            .enabled(this.connected && !this.saving && this.languageOptions().length > 0)
+            .systemMaterial(controlMaterial())
+            .menuSystemMaterial(dialogMaterial())
+            .onSelect((index: number, _value: string): void => {
+              const ids = this.languageIds();
+              if (index >= 0 && index < ids.length) { this.chooseLanguage(ids[index]); }
+            })
+        }.width('100%')
         if (desktopVoiceSelectedProvider(this.catalog)?.location === 'cloud') {
           Text($r('app.string.desktop_voice_recognition_cloud')).fontSize(12).fontColor($r('sys.color.font_secondary'))
         } else if (desktopVoiceSelectedProvider(this.catalog)?.location === 'host-local') {

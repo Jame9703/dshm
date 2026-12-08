@@ -1,4 +1,4 @@
-import { desktopMenuOptions } from '../desktop/DesktopMenuOptions';
+import { controlMaterial, dialogMaterial } from 'platform';
 
 export interface DesktopAddModelProviderOption {
   provider: string;
@@ -124,12 +124,19 @@ export struct DesktopAddModelProvider {
     }.width('100%').alignItems(HorizontalAlign.Start)
   }
 
-  private catalogMenu(): MenuElement[] {
-    return this.options.map((option: DesktopAddModelProviderOption): MenuElement => ({
-      value: option.displayName,
-      icon: this.selectedProvider === option.provider ? $r('app.media.dsh_dock_check') : undefined,
-      action: (): void => { this.choose(option.provider); }
-    }));
+  private catalogOptions(): SelectOption[] {
+    return this.options.map((option: DesktopAddModelProviderOption): SelectOption => {
+      return {
+        value: option.displayName,
+        icon: this.selectedProvider === option.provider ? $r('app.media.dsh_dock_check') : undefined
+      };
+    });
+  }
+
+  private catalogIndex(): number {
+    const index = this.options.findIndex((option: DesktopAddModelProviderOption): boolean =>
+      option.provider === this.selectedProvider);
+    return index < 0 ? 0 : index;
   }
 
   @Builder
@@ -137,18 +144,16 @@ export struct DesktopAddModelProvider {
     Column({ space: 6 }) {
       Text($r('app.string.desktop_model_add_provider')).fontSize(12)
         .fontColor($r('sys.color.font_secondary'))
-      Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-        Row({ space: 8 }) {
-          Text(this.selectedDisplayName || this.selectedProvider).fontSize(14).layoutWeight(1)
-            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor($r('sys.color.font_primary'))
-          Image($r('app.media.dsh_queue_chevron_down_outline')).width(14).height(14).supportSvg2(true)
-            .draggable(false).accessibilityLevel('no')
-        }.width('100%')
-      }.key('desktopModelProviderAddCatalogSelect').id('desktopModelProviderAddCatalogSelect').width('100%').height(36)
-        .borderRadius(10).padding({ left: 10, right: 10 }).backgroundColor($r('sys.color.background_primary'))
-        .accessibilityGroup(true).accessibilityDescription($r('app.string.desktop_model_add_provider'))
+      Select(this.catalogOptions())
+        .key('desktopModelProviderAddCatalogSelect').id('desktopModelProviderAddCatalogSelect')
+        .selected(this.catalogIndex()).value(this.selectedDisplayName || this.selectedProvider)
+        .font({ size: 14 }).width('100%').height(36).borderRadius(10)
+        .accessibilityDescription($r('app.string.desktop_model_add_provider'))
         .enabled(!this.catalogBusy && this.options.length > 0)
-        .bindMenu(this.catalogMenu(), desktopMenuOptions(Placement.BottomLeft))
+        .systemMaterial(controlMaterial()).menuSystemMaterial(dialogMaterial())
+        .onSelect((index: number, _value: string): void => {
+          if (index >= 0 && index < this.options.length) { this.choose(this.options[index].provider); }
+        })
     }.width('100%').alignItems(HorizontalAlign.Start)
   }
 

@@ -1,4 +1,4 @@
-import { desktopMenuOptions } from './DesktopMenuOptions';
+import { controlMaterial, dialogMaterial } from 'platform';
 import {
   DESKTOP_DOCUMENT_ZOOM_MAXIMUM, DESKTOP_DOCUMENT_ZOOM_MINIMUM, DESKTOP_DOCUMENT_ZOOM_PRESETS,
   steppedDesktopDocumentZoom
@@ -23,14 +23,13 @@ export struct DesktopDocumentZoomControls {
 
   @State private hovered: boolean = false;
   @State private focused: boolean = false;
-  @State private menuOpen: boolean = false;
 
   aboutToDisappear(): void {
     this.onActiveChange(false);
   }
 
   private active(): boolean {
-    return this.hovered || this.focused || this.menuOpen;
+    return this.hovered || this.focused;
   }
 
   private focusChanged(focused: boolean): void {
@@ -38,42 +37,39 @@ export struct DesktopDocumentZoomControls {
     this.onActiveChange(this.active());
   }
 
-  private menuChanged(open: boolean): void {
-    this.menuOpen = open;
-    this.onActiveChange(this.active());
-  }
-
-  private options(): MenuOptions {
-    const options: MenuOptions = desktopMenuOptions(Placement.TopLeft);
-    options.onAppear = (): void => { this.menuChanged(true); };
-    options.onDisappear = (): void => { this.menuChanged(false); };
-    return options;
-  }
-
   private presets(): number[] {
     return DESKTOP_DOCUMENT_ZOOM_PRESETS.filter((scale: number): boolean =>
       scale >= this.minimumScale && scale <= this.maximumScale);
   }
 
-  @Builder
-  private ZoomMenu() {
-    Menu() {
-      if (this.showFit) {
-        MenuItemGroup() {
-          MenuItem({ content: $r('app.string.desktop_document_zoom_fit') })
-            .key(this.keyPrefix + 'Fit').selectIcon(true).selected(this.fitWidth)
-            .onChange((): void => this.onFit())
-        }
-      }
-      MenuItemGroup() {
-        ForEach(this.presets(), (scale: number): void => {
-          MenuItem({ content: zoomPercent(scale) })
-            .key(this.keyPrefix + 'Preset-' + String(Math.round(scale * 100)))
-            .selectIcon(true).selected(!this.fitWidth && this.zoomScale === scale)
-            .onChange((): void => this.onZoom(scale))
-        }, (scale: number): string => String(scale))
-      }
+  private zoomOptions(): SelectOption[] {
+    const options: SelectOption[] = [];
+    if (this.showFit) {
+      const fit: SelectOption = { value: $r('app.string.desktop_document_zoom_fit'),
+        icon: this.fitWidth ? $r('app.media.dsh_dock_check') : undefined };
+      options.push(fit);
     }
+    for (const scale of this.presets()) {
+      const preset: SelectOption = { value: zoomPercent(scale),
+        icon: !this.fitWidth && this.zoomScale === scale ? $r('app.media.dsh_dock_check') : undefined };
+      options.push(preset);
+    }
+    return options;
+  }
+
+  private zoomIndex(): number {
+    const offset = this.showFit ? 1 : 0;
+    if (this.showFit && this.fitWidth) { return 0; }
+    const index = this.presets().findIndex((scale: number): boolean => scale === this.zoomScale);
+    return index < 0 ? offset : index + offset;
+  }
+
+  private chooseZoom(index: number): void {
+    const scales = this.presets();
+    const offset = this.showFit ? 1 : 0;
+    if (this.showFit && index === 0) { this.onFit(); return; }
+    const position = index - offset;
+    if (position >= 0 && position < scales.length) { this.onZoom(scales[position]); }
   }
 
   @Builder
@@ -92,18 +88,16 @@ export struct DesktopDocumentZoomControls {
     Row({ space: 2 }) {
       this.Tool(-1, $r('app.media.dsh_document_zoom_minus'), $r('app.string.desktop_document_zoom_out'), 'Out',
         this.zoomScale > this.minimumScale)
-      Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-        Row({ space: 2 }) {
-          Text(zoomPercent(this.zoomScale)).fontSize(12).fontColor($r('sys.color.font_primary'))
-          Image($r('app.media.dsh_queue_chevron_down_outline')).width(12).height(12)
-            .supportSvg2(true).draggable(false).accessibilityLevel('no')
-        }
-      }.key(this.keyPrefix + 'Menu').height(28).constraintSize({ minWidth: 58 })
-        .padding({ left: 6, right: 6 }).borderRadius(6).focusOnTouch(false)
+      Select(this.zoomOptions())
+        .key(this.keyPrefix + 'Menu')
+        .selected(this.zoomIndex()).value(zoomPercent(this.zoomScale))
+        .font({ size: 12 }).fontColor($r('sys.color.font_primary'))
+        .height(28).constraintSize({ minWidth: 58 }).borderRadius(6)
         .accessibilityText($r('app.string.desktop_document_zoom_menu'))
         .accessibilityDescription(zoomPercent(this.zoomScale))
         .onFocus((): void => { this.focusChanged(true); }).onBlur((): void => { this.focusChanged(false); })
-        .bindMenu(this.ZoomMenu, this.options())
+        .systemMaterial(controlMaterial()).menuSystemMaterial(dialogMaterial())
+        .onSelect((index: number, _value: string): void => { this.chooseZoom(index); })
       this.Tool(1, $r('app.media.dsh_reference_menu_plus'), $r('app.string.desktop_document_zoom_in'), 'In',
         this.zoomScale < this.maximumScale)
     }.key(this.keyPrefix + 'Controls').padding({ left: 6, right: 6, top: 4, bottom: 4 })

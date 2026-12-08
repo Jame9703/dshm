@@ -1,4 +1,4 @@
-import { dialogMaterial } from 'platform';
+import { controlMaterial, dialogMaterial } from 'platform';
 import { getArray, getBoolean, getNumber, getRecord, getString } from 'connection';
 import type { RpcResult } from 'connection';
 import { DesktopHostActions, desktopHostProblem } from './DesktopHostActions';
@@ -711,6 +711,21 @@ export struct DesktopSchedulePane {
   private presetTitle(): Resource {
     const choice = PRESETS.find((row: SchedulePreset): boolean => row.id === this.rulePreset());
     return choice === undefined ? $r('app.string.desktop_schedule_rule_fallback') : choice.title;
+  }
+
+  private presetOptions(): SelectOption[] {
+    return PRESETS.map((row: SchedulePreset): SelectOption => {
+      return { value: row.title };
+    });
+  }
+
+  private presetIndex(): number {
+    const index = PRESETS.findIndex((row: SchedulePreset): boolean => row.id === this.rulePreset());
+    return index < 0 ? 0 : index;
+  }
+
+  private choosePresetAt(index: number): void {
+    if (index >= 0 && index < PRESETS.length) { this.choosePreset(PRESETS[index].id); }
   }
 
   /** 新建草稿的默认一次性时刻：UTC 的一小时后（WebUI defaultTiming，editor-timing.ts:50-61）。 */
@@ -1490,12 +1505,15 @@ export struct DesktopSchedulePane {
         // 8 档预设：WebUI 的「重复」行是 RuleSelectRow（TaskEditorFields.tsx:193-198）。
         // 档位是从 kind/rule/weekday 派生的（schedulePresetId），所以这里显示的是「当前生效的档」，
         // 而不是「上次点过的档」。
-        Button(this.presetTitle(), { buttonStyle: ButtonStyleMode.TEXTUAL })
+        Select(this.presetOptions())
           .key('desktopScheduleRulePicker')
+          .selected(this.presetIndex())
+          .value(this.presetTitle())
+          .font({ size: 14 })
           .enabled(!this.busy)
-          .bindMenu(PRESETS.map((row: SchedulePreset): MenuElement => {
-            return { value: row.title, 'action': (): void => { this.choosePreset(row.id); } };
-          }), desktopMenuOptions(Placement.BottomLeft))
+          .systemMaterial(controlMaterial())
+          .menuSystemMaterial(dialogMaterial())
+          .onSelect((index: number, _value: string): void => { this.choosePresetAt(index); })
         // 规则卡：左右 12 内距 + 0.5 描边 + r16（TaskManagerPage.module.css:804-811 .ruleRows）。
         Column({ space: 0 }) {
           if (this.rulePreset() === 'minutely' || this.rulePreset() === 'hourly') {

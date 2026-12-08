@@ -1,4 +1,4 @@
-import { desktopMenuOptions } from './DesktopMenuOptions';
+import { controlMaterial, dialogMaterial } from 'platform';
 import type { DesktopVoicePreparationFailure, DesktopVoicePreparationStep, DesktopVoiceProvider } from './DesktopVoiceSettingsModel';
 import type { DesktopHostActions } from './DesktopHostActions';
 
@@ -97,17 +97,31 @@ export struct DesktopVoiceSettingsPreparation {
     return sources.length === 1 ? sources[0] : '';
   }
 
-  private sourceChoices(): MenuElement[] {
+  private sourceIds(): string[] {
+    const ids: string[] = [''];
+    for (const url of this.provider?.downloadSources ?? []) { ids.push(url); }
+    return ids;
+  }
+
+  private sourceOptions(): SelectOption[] {
     const source = this.selectedSource();
-    const choices: MenuElement[] = [{
-      value: sourceLabel(''), icon: !source ? $r('app.media.dsh_dock_check') : undefined,
-      action: (): void => { this.source = ''; }
-    }];
+    const choices: SelectOption[] = [{ value: sourceLabel(''),
+      icon: !source ? $r('app.media.dsh_dock_check') : undefined }];
     for (const url of this.provider?.downloadSources ?? []) {
-      choices.push({ value: sourceLabel(url), icon: url === source ? $r('app.media.dsh_dock_check') : undefined,
-        action: (): void => { this.source = url; } });
+      choices.push({ value: sourceLabel(url),
+        icon: url === source ? $r('app.media.dsh_dock_check') : undefined });
     }
     return choices;
+  }
+
+  private sourceIndex(): number {
+    const index = this.sourceIds().indexOf(this.selectedSource());
+    return index < 0 ? 0 : index;
+  }
+
+  private chooseSource(index: number): void {
+    const ids = this.sourceIds();
+    if (index >= 0 && index < ids.length) { this.source = ids[index]; }
   }
 
   private summary(): ResourceStr {
@@ -160,17 +174,16 @@ export struct DesktopVoiceSettingsPreparation {
   private SourcePicker() {
     Row({ space: 12 }) {
       Text($r('app.string.desktop_voice_download_source')).fontSize(13).layoutWeight(1)
-      Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-        Row({ space: 8 }) {
-          Text(sourceLabel(this.selectedSource())).fontSize(13).maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-          Image($r('app.media.dsh_queue_chevron_down_outline')).width(12).height(12)
-            .supportSvg2(true).accessibilityLevel('no')
-        }
-      }.height(34).constraintSize({ maxWidth: 250 }).borderRadius(8)
+      Select(this.sourceOptions())
         .key('desktopVoicePreparationSource-' + (this.provider?.id ?? ''))
+        .selected(this.sourceIndex())
+        .value(sourceLabel(this.selectedSource()))
+        .font({ size: 13 })
+        .height(34).constraintSize({ maxWidth: 250 })
         .enabled(this.connected && !this.working && (this.provider?.downloadSources.length ?? 0) > 1)
-        .bindMenu(this.sourceChoices(), desktopMenuOptions(Placement.BottomRight))
+        .systemMaterial(controlMaterial())
+        .menuSystemMaterial(dialogMaterial())
+        .onSelect((index: number, _value: string): void => { this.chooseSource(index); })
     }.width('100%')
     Text(this.selectedSource() ? $r('app.string.desktop_voice_source_manual_help') :
       $r('app.string.desktop_voice_source_auto_help')).fontSize(12).fontColor($r('sys.color.font_secondary'))
