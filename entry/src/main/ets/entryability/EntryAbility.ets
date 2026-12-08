@@ -31,7 +31,7 @@
  *   4. 窗口生命周期里**只清理本实例自己的东西**——关任一窗口不得影响其他窗口。
  */
 
-import { AbilityConstant, bundleManager, common, ConfigurationConstant, UIAbility, Want } from '@kit.AbilityKit';
+import { AbilityConstant, bundleManager, common, Configuration, ConfigurationConstant, UIAbility, Want } from '@kit.AbilityKit';
 import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
 import { webview } from '@kit.ArkWeb';
 import { hilog } from '@kit.PerformanceAnalysisKit';
@@ -1798,6 +1798,15 @@ const dataDir: string = resolveHostDataDir(ctx.filesDir, !isHandheldForm());
     const seconds: number = parsed > 0 ? parsed : 30;
     requestSpeechProbe(mode, seconds);
     hilog.info(DOMAIN, TAG, '语音探针请求：mode=%{public}s seconds=%{public}d', mode, seconds);
+  }
+
+  /**
+   * 应用外观变化（setColorMode / 系统深浅色）后重放窗口外观：窗口底色、状态栏与
+   * 右上角三键配色。缺这一跳时，实时切浅色后三键仍是深色外观的白色图标，
+   * 落在浅色标题栏上就是“三个按钮看不见”（2026-12-08 用户复报）。
+   */
+  onConfigurationUpdate(_newConfig: Configuration): void {
+    this.reassertWindowChrome('configuration');
   }
 
   onWindowStageCreate(windowStage: window.WindowStage): void {
