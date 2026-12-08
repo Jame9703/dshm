@@ -1,4 +1,4 @@
-import { desktopMenuOptions } from './DesktopMenuOptions';
+import { DesktopSettingsChoiceItem, desktopMenuOptions, desktopSettingsChoiceMenu } from './DesktopMenuOptions';
 import { controlMaterial } from 'platform';
 import { DesktopVoiceSettingsMicrophone } from './DesktopVoiceSettingsMicrophone';
 import { DesktopVoiceSettingsPreparation } from './DesktopVoiceSettingsPreparation';
@@ -117,32 +117,28 @@ export struct DesktopVoiceSettings {
     else { this.configurationProblem = result.error?.message || $r('app.string.desktop_voice_config_failed'); }
   }
 
-  private providerChoices(): MenuElement[] {
+  private providerChoices(): DesktopSettingsChoiceItem[] {
     const catalog = this.catalog;
     if (catalog === undefined) { return []; }
-    return catalog.providers.map((provider: DesktopVoiceProvider): MenuElement => {
-      return {
-        value: provider.name,
-        icon: provider.id === catalog.providerId ? $r('app.media.dsh_dock_check') : undefined,
-        action: (): void => {
-          if (provider.id !== this.catalog?.providerId) {
-            this.configure(desktopVoiceProviderPatch(provider, this.catalog?.language ?? ''));
-          }
+    return catalog.providers.map((provider: DesktopVoiceProvider): DesktopSettingsChoiceItem => ({
+      key: 'desktopVoiceProvider-' + provider.id, label: provider.name,
+      selected: provider.id === catalog.providerId,
+      action: (): void => {
+        if (provider.id !== this.catalog?.providerId) {
+          this.configure(desktopVoiceProviderPatch(provider, this.catalog?.language ?? ''));
         }
-      };
-    });
+      }
+    }));
   }
 
-  private languageChoices(): MenuElement[] {
-    return desktopVoiceSelectedProvider(this.catalog)?.languages.map((language: string): MenuElement => {
-      return {
-        value: languageName(language),
-        icon: language === this.catalog?.language ? $r('app.media.dsh_dock_check') : undefined,
-        action: (): void => {
-          if (language !== this.catalog?.language) { this.configure({ 'language': language }); }
-        }
-      };
-    }) ?? [];
+  private languageChoices(): DesktopSettingsChoiceItem[] {
+    return desktopVoiceSelectedProvider(this.catalog)?.languages.map((language: string): DesktopSettingsChoiceItem => ({
+      key: 'desktopVoiceLanguage-' + language, label: languageName(language),
+      selected: language === this.catalog?.language,
+      action: (): void => {
+        if (language !== this.catalog?.language) { this.configure({ 'language': language }); }
+      }
+    })) ?? [];
   }
 
   private providerName(): ResourceStr {
@@ -154,7 +150,7 @@ export struct DesktopVoiceSettings {
   }
 
   @Builder
-  private Selector(label: Resource, value: ResourceStr, choices: MenuElement[], key: string) {
+  private Selector(label: Resource, value: ResourceStr, choices: DesktopSettingsChoiceItem[], key: string) {
     Row({ space: 12 }) {
       Text(label).fontSize(14).fontColor($r('sys.color.font_primary')).layoutWeight(1)
       Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.NORMAL }) {
@@ -167,7 +163,7 @@ export struct DesktopVoiceSettings {
       }.key(key).height(34).borderRadius(8).constraintSize({ maxWidth: 250 })
         .systemMaterial(controlMaterial())
         .enabled(this.connected && !this.saving && choices.length > 0)
-        .bindMenu(choices, desktopMenuOptions(Placement.BottomRight))
+        .bindMenu(desktopSettingsChoiceMenu(choices), desktopMenuOptions(Placement.BottomLeft))
     }.width('100%')
   }
 

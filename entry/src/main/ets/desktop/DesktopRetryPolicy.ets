@@ -1,7 +1,7 @@
 import type { RpcResult } from 'connection';
 import { SETTINGS_CONFLICT, SETTINGS_DESCRIBE_ENDPOINT, SETTINGS_MUTATE_ENDPOINT } from 'dshcompat';
 import { DesktopHostActions, desktopHostProblem } from './DesktopHostActions';
-import { desktopMenuOptions } from './DesktopMenuOptions';
+import { DesktopSettingsChoiceItem, desktopMenuOptions, desktopSettingsChoiceMenu } from './DesktopMenuOptions';
 import { controlMaterial } from 'platform';
 import { desktopNewRetryPolicy, desktopRetryChange, desktopRetryDraft, desktopRetryMode, readDesktopRetryDocument,
   switchDesktopRetryMode } from './DesktopRetryPolicyModel';
@@ -124,12 +124,12 @@ export struct DesktopRetryPolicy {
     this.onOperations?.(this.currentChange());
   }
 
-  private modeItems(): MenuElement[] {
-    const items: MenuElement[] = [{ value: this.modeText(''), action: (): void => { this.chooseMode(''); },
-      icon: this.draft.mode === '' ? $r('app.media.dsh_dock_check') : undefined }];
+  private modeItems(): DesktopSettingsChoiceItem[] {
+    const items: DesktopSettingsChoiceItem[] = [{ key: 'desktopRetryMode-inherit', label: this.modeText(''),
+      selected: this.draft.mode === '', action: (): void => { this.chooseMode(''); } }];
     for (const mode of this.document?.modes ?? []) {
-      items.push({ value: modeLabel(mode.id), action: (): void => { this.chooseMode(mode.id); },
-        icon: this.draft.mode === mode.id ? $r('app.media.dsh_dock_check') : undefined });
+      items.push({ key: 'desktopRetryMode-' + mode.id, label: modeLabel(mode.id),
+        selected: this.draft.mode === mode.id, action: (): void => { this.chooseMode(mode.id); } });
     }
     return items;
   }
@@ -300,7 +300,7 @@ export struct DesktopRetryPolicy {
           }.width('100%')
         }.key('desktopRetryPolicyMode').enabled(this.canEdit()).height(36).width('100%')
           .borderRadius(8).padding({ left: 12, right: 12 }).systemMaterial(controlMaterial())
-          .bindMenu(this.modeItems(), desktopMenuOptions(Placement.BottomLeft))
+          .bindMenu(desktopSettingsChoiceMenu(this.modeItems()), desktopMenuOptions(Placement.BottomLeft))
         if (this.draft.mode === 'always') {
           Text($r('app.string.desktop_model_retry_always_hint')).fontSize(12)
             .fontColor($r('sys.color.font_secondary')).width('100%')

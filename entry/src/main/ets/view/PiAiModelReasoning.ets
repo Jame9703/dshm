@@ -1,6 +1,6 @@
 import { checkPiAiModelReasoning, emptyModelRow, piAiReasoningWireValid, readPiAiReasoningEntries } from 'appstate';
 import type { PiAiModelRow, PiAiReasoningEntry, PiAiReasoningProtocol } from 'appstate';
-import { desktopMenuOptions } from '../desktop/DesktopMenuOptions';
+import { DesktopSettingsChoiceItem, desktopMenuOptions, desktopSettingsChoiceMenu } from '../desktop/DesktopMenuOptions';
 import { desktopPiAiAddReasoningLevel, desktopPiAiChangeReasoningLevel, desktopPiAiChangeReasoningWire,
   desktopPiAiReasoningChoices, desktopPiAiReasoningEnabled, desktopPiAiReasoningLabel, desktopPiAiReasoningModel }
   from '../desktop/DesktopPiAiReasoning';
@@ -36,10 +36,10 @@ export struct PiAiModelReasoning {
     this.onChange(desktopPiAiReasoningEnabled(this.model, enabled, this.protocol.levels));
   }
 
-  private levelMenu(index: number): MenuElement[] {
+  private levelMenu(index: number): DesktopSettingsChoiceItem[] {
     const selected = this.levelAt(index);
-    return desktopPiAiReasoningChoices(this.entries(), selected, this.protocol.levels).map((level: string): MenuElement => ({
-      value: level, icon: level === selected ? $r('app.media.dsh_dock_check') : undefined,
+    return desktopPiAiReasoningChoices(this.entries(), selected, this.protocol.levels).map((level: string): DesktopSettingsChoiceItem => ({
+      key: 'desktopReasoningLevel-' + level, label: level, selected: level === selected,
       action: (): void => {
         if (!this.editingEnabled) { return; }
         this.typingLevel = '';
@@ -101,7 +101,7 @@ export struct PiAiModelReasoning {
       }.key(this.keyFor('level', index)).layoutWeight(1).height(32).borderRadius(8)
         .systemMaterial(controlMaterial())
         .accessibilityText($r('app.string.desktop_model_reasoning_level_at', (index + 1).toString()))
-        .enabled(this.editingEnabled).bindMenu(this.levelMenu(index), desktopMenuOptions(Placement.BottomLeft))
+        .enabled(this.editingEnabled).bindMenu(desktopSettingsChoiceMenu(this.levelMenu(index)), desktopMenuOptions(Placement.BottomLeft))
       TextInput({ text: this.wireAt(index), placeholder: this.levelAt(index) === 'off' ?
         $r('app.string.desktop_model_reasoning_off') : this.levelAt(index) })
         .key(this.keyFor('wire', index)).fontSize(13).height(34).layoutWeight(1)

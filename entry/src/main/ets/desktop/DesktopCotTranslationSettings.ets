@@ -4,7 +4,7 @@ import { SETTINGS_CONFLICT, SETTINGS_DESCRIBE_ENDPOINT, SETTINGS_MUTATE_ENDPOINT
 import { desktopPluginPathOps, readDesktopPluginDocument } from './DesktopPluginSettingsModel';
 import type { DesktopPluginDocument, DesktopPluginEdit } from './DesktopPluginSettingsModel';
 import type { DesktopHostActions } from './DesktopHostActions';
-import { desktopMenuOptions } from './DesktopMenuOptions';
+import { DesktopSettingsChoiceItem, desktopMenuOptions, desktopSettingsChoiceMenu } from './DesktopMenuOptions';
 import { COT_TRANSLATION_LIMITS_ENDPOINT, DESKTOP_COT_TRANSLATION_NS, desktopCotTranslationLanguage,
   readDesktopCotTranslationLimits } from './DesktopCotTranslationSettingsModel';
 import type { DesktopCotTranslationProvider, DesktopCotTranslationSnapshot } from './DesktopCotTranslationSettingsModel';
@@ -174,9 +174,11 @@ export struct DesktopCotTranslationSettings {
     return $r('app.string.desktop_cot_translation_unavailable_provider', text);
   }
 
-  private providerItems(): MenuElement[] {
-    return (this.limits?.availableProviders ?? []).map((provider: DesktopCotTranslationProvider): MenuElement =>
-      ({ value: this.providerLabel(provider), action: (): void => { this.edit('provider', provider); } }));
+  private providerItems(): DesktopSettingsChoiceItem[] {
+    return (this.limits?.availableProviders ?? []).map((provider: DesktopCotTranslationProvider): DesktopSettingsChoiceItem =>
+      ({ key: 'desktopCotTranslationProvider-' + provider, label: this.providerLabel(provider),
+        selected: this.text('provider') === provider,
+        action: (): void => { this.edit('provider', provider); } }));
   }
 
   private paidProvider(): boolean {
@@ -227,7 +229,7 @@ export struct DesktopCotTranslationSettings {
           .systemMaterial(controlMaterial())
           .accessibilityText($r('app.string.desktop_cot_translation_provider'))
           .enabled(this.canEdit() && (this.limits?.availableProviders.length ?? 0) > 0)
-          .bindMenu(this.providerItems(), desktopMenuOptions(Placement.BottomLeft))
+          .bindMenu(desktopSettingsChoiceMenu(this.providerItems()), desktopMenuOptions(Placement.BottomLeft))
         if (this.limits !== undefined && !this.available(this.text('provider'))) {
           this.Note($r('app.string.desktop_cot_translation_unavailable_provider_note'), 'desktopCotTranslationProviderUnavailable')
         }

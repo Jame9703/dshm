@@ -8,6 +8,15 @@ export const DESKTOP_MENU_RADIUS: number = 12;
 /** 使用量/上下文等统计弹层的圆角：WebUI stat-dialog 的 --dsw-radius-lg = 16。 */
 export const DESKTOP_PANEL_RADIUS: number = 16;
 
+/** WebUI 设置下拉的一行：勾选在末尾，文案不携带 `✓` 前缀。 */
+export interface DesktopSettingsChoiceItem {
+  key: string;
+  label: ResourceStr;
+  selected: boolean;
+  enabled?: boolean;
+  action: () => void;
+}
+
 export function desktopPluginEntryItems(browse: (() => void) | undefined, create: () => void): MenuElement[] {
   const items: MenuElement[] = [];
   if (browse !== undefined) {
@@ -29,4 +38,17 @@ export function desktopMenuOptions(placement: Placement): MenuOptions {
     }
   }
   return { placement: placement, borderRadius: DESKTOP_MENU_RADIUS };
+}
+
+/** 设置页下拉的统一菜单体：触发框左对齐、勾选落在右侧，不带 `✓` 文本前缀。 */
+@Builder
+export function desktopSettingsChoiceMenu(items: DesktopSettingsChoiceItem[]): void {
+  Menu() {
+    ForEach(items, (item: DesktopSettingsChoiceItem): void => {
+      MenuItem({ content: item.label,
+        endIcon: item.selected ? $r('app.media.dsh_dock_check') : undefined })
+        .key(item.key).id(item.key).enabled(item.enabled ?? true)
+        .onChange((): void => { item.action(); })
+    }, (item: DesktopSettingsChoiceItem): string => item.key)
+  }
 }

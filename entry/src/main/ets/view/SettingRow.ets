@@ -20,7 +20,7 @@
 import { Fs, SettingChoice, SettingItem, SettingKind, SettingOrigin, Sp, splitSettingKey } from 'appstate';
 import { KeyCode } from '@kit.InputKit';
 import { StartupFrameCallback } from '../common/DesktopStartup';
-import { desktopMenuOptions } from '../desktop/DesktopMenuOptions';
+import { DesktopSettingsChoiceItem, desktopMenuOptions, desktopSettingsChoiceMenu } from '../desktop/DesktopMenuOptions';
 import { DesktopChatLinkCopy, desktopChatLinkCopy, desktopChatLinkValueLabel } from '../desktop/DesktopChatLinkCopy';
 import { controlMaterial } from 'platform';
 
@@ -142,11 +142,11 @@ export struct SettingRow {
     return desktopChatLinkCopy(this.locale);
   }
 
-  private inlineChoices(): MenuElement[] {
+  private inlineChoices(): DesktopSettingsChoiceItem[] {
     const parts = splitSettingKey(this.item.key);
-    return this.item.choices.map((choice: SettingChoice): MenuElement => {
+    return this.item.choices.map((choice: SettingChoice): DesktopSettingsChoiceItem => {
       const label = (parts === undefined ? '' : this.officialSettingValue(parts.ns, parts.fieldPath, choice.value)) || choice.label;
-      return { value: (choice.value === this.item.textValue ? '✓  ' : '') + label,
+      return { key: choice.value, label: label, selected: choice.value === this.item.textValue,
         action: (): void => { this.onPickChoice(this.item.key, this.item.textValue, choice.value); } };
     });
   }
@@ -389,9 +389,9 @@ export struct SettingRow {
     const picker = this.linkPicker;
     const options: CustomPopupOptions = {
       builder: (): void => { this.LinkOpeningMenu(picker); },
-      placement: Placement.BottomRight, targetSpace: 4, focusable: true, mask: false,
+      placement: Placement.BottomLeft, targetSpace: 4, focusable: true, mask: false,
       enableArrow: false, autoCancel: true,
-      systemMaterial: desktopMenuOptions(Placement.BottomRight).systemMaterial,
+      systemMaterial: desktopMenuOptions(Placement.BottomLeft).systemMaterial,
       onWillDismiss: (action: DismissPopupAction): void => {
         if (picker !== undefined && this.linkPicker === picker) {
           if (action.reason === DismissReason.TOUCH_OUTSIDE) { picker.returnFocus = false; }
@@ -417,10 +417,10 @@ export struct SettingRow {
           .onKeyPreIme((event: KeyEvent): boolean => this.linkPickerKey(event, picker, ''))
         Menu() {
           ForEach(this.item.choices, (choice: SettingChoice): void => {
-            MenuItem({ content: this.linkOptionLabel(choice.value) })
+            MenuItem({ content: this.linkOptionLabel(choice.value),
+              endIcon: this.item.textValue === choice.value ? $r('app.media.dsh_dock_check') : undefined })
               .key(this.linkOptionId(choice.value)).id(this.linkOptionId(choice.value))
-              .focusable(this.linkItemsFocusable).selectIcon(true)
-              .selected(this.item.textValue === choice.value)
+              .focusable(this.linkItemsFocusable)
               .onKeyPreIme((event: KeyEvent): boolean => this.linkPickerKey(event, picker, choice.value))
               .onChange((): void => { this.chooseLinkOption(picker, choice.value); })
           }, (choice: SettingChoice): string =>
@@ -444,22 +444,23 @@ export struct SettingRow {
       this.item.choices.some((choice: SettingChoice): boolean => choice.value === value));
   }
 
+  private busySendRows(): DesktopSettingsChoiceItem[] {
+    return this.busySendChoices().map((value: string): DesktopSettingsChoiceItem => ({
+      key: 'desktopBusySendBehavior-' + value, label: this.busySendLabel(value),
+      selected: this.busySendValue() === value,
+      enabled: this.item.hostWritable && !this.item.readOnly && this.busySendValue() !== value,
+      action: (): void => {
+        const current: string = this.busySendValue();
+        if (this.item.hostWritable && !this.item.readOnly && current !== value) {
+          this.onPickChoice(this.item.key, current, value);
+        }
+      }
+    }));
+  }
+
   @Builder
   private BusySendMenu() {
-    Menu() {
-      ForEach(this.busySendChoices(), (value: string): void => {
-        MenuItem({ content: this.busySendLabel(value) })
-          .key('desktopBusySendBehavior-' + value)
-          .selectIcon(true)
-          .selected(this.busySendValue() === value)
-          .onChange((): void => {
-            const current: string = this.busySendValue();
-            if (this.item.hostWritable && !this.item.readOnly && current !== value) {
-              this.onPickChoice(this.item.key, current, value);
-            }
-          })
-      }, (value: string): string => value)
-    }
+    desktopSettingsChoiceMenu(this.busySendRows())
   }
 
   @Builder
@@ -484,7 +485,7 @@ export struct SettingRow {
         .accessibilityText($r('app.string.desktop_busy_send_title'))
         .accessibilityDescription(this.busySendLabel(this.busySendValue()))
         .enabled(this.item.hostWritable && !this.item.readOnly && this.busySendChoices().length > 0)
-        .bindMenu(this.BusySendMenu, desktopMenuOptions(Placement.BottomRight))
+        .bindMenu(this.BusySendMenu, desktopMenuOptions(Placement.BottomLeft))
     }.key('desktopBusySendPreference').width('100%').padding({ top: 12, bottom: 12 })
       .borderWidth({ bottom: this.divider ? 0.5 : 0 }).borderColor($r('sys.color.comp_divider'))
   }
@@ -626,7 +627,7 @@ export struct SettingRow {
             .fontSize(Fs.SECONDARY)
             .height(34).padding({ left: 12, right: 12 }).borderRadius(12)
             .systemMaterial(controlMaterial())
-            .bindMenu(this.inlineChoices(), desktopMenuOptions(Placement.BottomRight))
+            .bindMenu(desktopSettingsChoiceMenu(this.inlineChoices()), desktopMenuOptions(Placement.BottomLeft))
         } else {
           // WebUI 的设置表单把值画成 34 高、0.5 描边的输入盒（fields.module.css:115-125 .input：
           // height 34 / padding 0 12 / border 0.5 l4 / radius md / 13 号），选择项右侧还有 12 的箭头。
@@ -645,11 +646,8 @@ export struct SettingRow {
           // 材质自带底与描边：取不到材质（API<26/不支持）时才画描边盒，避免两套底叠在一起。
           .border({ width: 0.5, color: $r('app.color.workspace_border') })
           .systemMaterial(controlMaterial())
-          .onClick(() => {
-            if (!this.item.readOnly) {
-              this.onPickChoice(this.item.key, this.item.textValue);
-            }
-          })
+          // WebUI 的 CHOICE 是贴着值框展开的 select；原生此前走居中 Sheet，离控件很远且层级突兀。
+          .bindMenu(desktopSettingsChoiceMenu(this.inlineChoices()), desktopMenuOptions(Placement.BottomLeft))
         }
       } else if (this.item.kind === SettingKind.STRUCT) {
         // 结构化值（数组 / 嵌套对象 / 复杂 union）：整值编辑。

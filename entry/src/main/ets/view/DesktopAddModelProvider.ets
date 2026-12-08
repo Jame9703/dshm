@@ -1,5 +1,5 @@
 import { controlMaterial } from 'platform';
-import { desktopMenuOptions } from '../desktop/DesktopMenuOptions';
+import { DesktopSettingsChoiceItem, desktopMenuOptions, desktopSettingsChoiceMenu } from '../desktop/DesktopMenuOptions';
 
 export interface DesktopAddModelProviderOption {
   provider: string;
@@ -125,10 +125,10 @@ export struct DesktopAddModelProvider {
     }.width('100%').alignItems(HorizontalAlign.Start)
   }
 
-  private catalogMenu(): MenuElement[] {
-    return this.options.map((option: DesktopAddModelProviderOption): MenuElement => ({
-      value: option.displayName,
-      icon: this.selectedProvider === option.provider ? $r('app.media.dsh_dock_check') : undefined,
+  private catalogMenu(): DesktopSettingsChoiceItem[] {
+    return this.options.map((option: DesktopAddModelProviderOption): DesktopSettingsChoiceItem => ({
+      key: 'desktopAddProvider-' + option.provider, label: option.displayName,
+      selected: this.selectedProvider === option.provider,
       action: (): void => { this.choose(option.provider); }
     }));
   }
@@ -156,7 +156,7 @@ export struct DesktopAddModelProvider {
         .systemMaterial(controlMaterial())
         .accessibilityGroup(true).accessibilityDescription($r('app.string.desktop_model_add_provider'))
         .enabled(!this.catalogBusy && this.options.length > 0)
-        .bindMenu(this.catalogMenu(), desktopMenuOptions(Placement.BottomLeft))
+        .bindMenu(desktopSettingsChoiceMenu(this.catalogMenu()), desktopMenuOptions(Placement.BottomLeft))
     }.width('100%').alignItems(HorizontalAlign.Start)
   }
 

@@ -4,7 +4,7 @@ import { DesktopVoiceCapture, DesktopVoiceMicrophoneUnavailable, describeDesktop
   resolveDesktopVoiceMicrophone } from '../speech/DesktopVoiceCapture';
 import type { DesktopVoiceMicrophone } from '../speech/DesktopVoiceCapture';
 import { controlMaterial } from 'platform';
-import { desktopMenuOptions } from './DesktopMenuOptions';
+import { DesktopSettingsChoiceItem, desktopMenuOptions, desktopSettingsChoiceMenu } from './DesktopMenuOptions';
 import { readDesktopVoiceMicrophone, saveDesktopVoiceMicrophone } from './DesktopVoiceSettingsPreferences';
 
 const MICROPHONE_PERMISSION: Permissions = 'ohos.permission.MICROPHONE';
@@ -163,15 +163,15 @@ export struct DesktopVoiceSettingsMicrophone {
       $r('app.string.desktop_voice_numbered_microphone', index + 1));
   }
 
-  private microphoneChoices(): MenuElement[] {
-    const choices: MenuElement[] = [{
-      value: this.deviceLabel(),
-      icon: this.selected === undefined ? $r('app.media.dsh_dock_check') : undefined,
+  private microphoneChoices(): DesktopSettingsChoiceItem[] {
+    const choices: DesktopSettingsChoiceItem[] = [{
+      key: 'desktopVoiceMic-system', label: this.deviceLabel(),
+      selected: this.selected === undefined,
       action: (): void => { this.select(); }
     }];
     for (const device of this.devices) {
-      choices.push({ value: this.deviceLabel(device),
-        icon: device.id === this.matchedId ? $r('app.media.dsh_dock_check') : undefined,
+      choices.push({ key: 'desktopVoiceMic-' + device.id, label: this.deviceLabel(device),
+        selected: device.id === this.matchedId,
         action: (): void => { this.select(device); } });
     }
     return choices;
@@ -199,7 +199,7 @@ export struct DesktopVoiceSettingsMicrophone {
           }
         }.height(34).borderRadius(8).constraintSize({ maxWidth: 250 }).systemMaterial(controlMaterial())
           .key('desktopVoiceMicrophone').enabled(!this.saving && this.context !== undefined)
-          .bindMenu(this.microphoneChoices(), desktopMenuOptions(Placement.BottomRight))
+          .bindMenu(desktopSettingsChoiceMenu(this.microphoneChoices()), desktopMenuOptions(Placement.BottomLeft))
       }.width('100%')
       if (this.unavailable()) {
         Text($r('app.string.desktop_voice_device_lost')).key('desktopVoiceMicrophoneUnavailable')

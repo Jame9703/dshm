@@ -1,7 +1,7 @@
 import { dialogMaterial } from 'platform';
 import { KeyCode } from '@kit.InputKit';
 import { controlMaterial } from 'platform';
-import { desktopMenuOptions } from './DesktopMenuOptions';
+import { DesktopSettingsChoiceItem, desktopMenuOptions, desktopSettingsChoiceMenu } from './DesktopMenuOptions';
 import { allowsDesktopPermissionDefault, DESKTOP_FULL_ACCESS_PRESET } from './DesktopGeneralHostPreferences';
 import { desktopWorkspaceWriteUnavailable } from './DesktopSandboxCapacity';
 import type { DesktopPermissionDefaultOption, DesktopPermissionDefaultView } from './DesktopGeneralHostPreferences';
@@ -83,23 +83,24 @@ export struct DesktopPermissionDefault {
     return desktopWorkspaceWriteUnavailable(this.view?.current ?? '');
   }
 
-  private choices(): MenuElement[] {
+  private choices(): DesktopSettingsChoiceItem[] {
     const view = this.view;
-    return (view?.options ?? []).map((option: DesktopPermissionDefaultOption): MenuElement => {
+    return (view?.options ?? []).map((option: DesktopPermissionDefaultOption): DesktopSettingsChoiceItem => {
       const unavailable = desktopWorkspaceWriteUnavailable(option.id);
       return {
-        value: this.optionText(option) + (unavailable ? this.unavailableSuffix() : ''),
+        key: 'desktopDefaultPermission-' + option.id,
+        label: this.optionText(option) + (unavailable ? this.unavailableSuffix() : ''),
+        selected: option.id === view?.current,
         action: (): void => {
           this.menuOpen = false;
           if (this.view === view) { this.pick(option.id); }
-        },
-        icon: option.id === view?.current ? $r('app.media.dsh_dock_check') : undefined
+        }
       };
     });
   }
 
   private menuOptions(): MenuOptions {
-    const options = desktopMenuOptions(Placement.BottomRight);
+    const options = desktopMenuOptions(Placement.BottomLeft);
     options.onDisappear = (): void => { this.menuOpen = false; };
     return options;
   }
@@ -220,7 +221,7 @@ export struct DesktopPermissionDefault {
       }.key('desktopDefaultPermission').height(36).padding({ left: 14, right: 14 }).borderRadius(12)
         .systemMaterial(controlMaterial()).enabled(this.canChooseDefault())
         .onClick((): void => { if (this.canChooseDefault()) { this.menuOpen = !this.menuOpen; } })
-        .bindMenu(this.menuOpen, this.choices(), this.menuOptions())
+        .bindMenu(this.menuOpen, desktopSettingsChoiceMenu(this.choices()), this.menuOptions())
     }.width('100%').constraintSize({ minHeight: 44 })
   }
 }

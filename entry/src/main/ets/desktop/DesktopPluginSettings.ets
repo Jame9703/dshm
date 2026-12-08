@@ -892,9 +892,10 @@ export struct DesktopPluginSettings {
     Menu() {
       if (picker !== undefined) {
         ForEach(picker.items, (item: DesktopProviderPickerOption, index: number): void => {
-          MenuItem({ content: item.label }).id(this.providerOptionId(picker, index))
+          MenuItem({ content: item.label,
+            endIcon: item.id === this.field(WEB_SETTINGS, picker.field) ? $r('app.media.dsh_dock_check') : undefined })
+            .id(this.providerOptionId(picker, index))
             .key(this.providerOptionId(picker, index))
-            .selected(item.id === this.field(WEB_SETTINGS, picker.field)).selectIcon(true)
             .defaultFocus(index === 0)
             .onKeyPreIme((event: KeyEvent): boolean => this.providerOptionKey(event, picker, index))
             .onChange((): void => { this.chooseProviderOption(picker, item.id, false); })

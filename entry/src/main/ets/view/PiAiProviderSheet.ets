@@ -35,7 +35,7 @@ import { protocolLabel } from 'appstate';
 import type { PiAiModelRow, PiAiProviderView, PiAiReasoningProtocol } from 'appstate';
 import { DesktopRetryPolicy } from '../desktop/DesktopRetryPolicy';
 import { controlMaterial } from 'platform';
-import { desktopMenuOptions } from '../desktop/DesktopMenuOptions';
+import { DesktopSettingsChoiceItem, desktopMenuOptions, desktopSettingsChoiceMenu } from '../desktop/DesktopMenuOptions';
 import { DesktopPiAiModelDiscovery } from '../desktop/DesktopPiAiModelDiscovery';
 import { desktopPiAiCatalogInput } from '../desktop/DesktopPiAiDiscoveryModel';
 import { PiAiModelSettingsRow } from './PiAiModelSettingsRow';
@@ -540,9 +540,9 @@ export struct PiAiProviderSheet {
       this.draft.models.every((row: PiAiModelRow): boolean => checkPiAiModelReasoning(row, protocol) === '');
   }
 
-  private protocolMenu(): MenuElement[] {
-    return this.protocols.map((id: string): MenuElement => ({ value: protocolLabel(id),
-      icon: id === this.draft.api ? $r('app.media.dsh_dock_check') : undefined,
+  private protocolMenu(): DesktopSettingsChoiceItem[] {
+    return this.protocols.map((id: string): DesktopSettingsChoiceItem => ({ key: 'desktopPiAiApi-' + id, label: protocolLabel(id),
+      selected: id === this.draft.api,
       action: (): void => { if (this.canChangeModelFields()) { this.onApiChange(id); } } }));
   }
 
@@ -660,11 +660,11 @@ export struct PiAiProviderSheet {
         }.key('desktopPiAiProviderProtocol').width('100%').height(36).borderRadius(8)
           .padding({ left: 10, right: 10 })
           .systemMaterial(controlMaterial())
-          .enabled(this.canChangeModelFields()).bindMenu(this.protocolMenu(), desktopMenuOptions(Placement.BottomLeft))
+          .enabled(this.canChangeModelFields()).bindMenu(desktopSettingsChoiceMenu(this.protocolMenu()), desktopMenuOptions(Placement.BottomLeft))
       } else if (this.inline) {
         Button(protocolLabel(this.draft.api), { buttonStyle: ButtonStyleMode.TEXTUAL })
           .key('desktopPiAiProviderProtocol').width('100%').enabled(!this.locked && !this.busy && !this.profileCommitted)
-          .bindMenu(this.protocolMenu(), desktopMenuOptions(Placement.BottomLeft))
+          .bindMenu(desktopSettingsChoiceMenu(this.protocolMenu()), desktopMenuOptions(Placement.BottomLeft))
       } else {
         ForEach(this.protocols, (api: string) => {
           Row({ space: Sp.S }) {

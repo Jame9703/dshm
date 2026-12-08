@@ -2,7 +2,7 @@ import { getArray, getBoolean, getField, getString } from 'connection';
 import { controlMaterial } from 'platform';
 import { SETTINGS_CONFLICT, SETTINGS_DESCRIBE_ENDPOINT, SETTINGS_MUTATE_ENDPOINT } from 'dshcompat';
 import { DesktopHostActions, desktopHostProblem } from './DesktopHostActions';
-import { desktopMenuOptions } from './DesktopMenuOptions';
+import { DesktopSettingsChoiceItem, desktopMenuOptions, desktopSettingsChoiceMenu } from './DesktopMenuOptions';
 import { desktopPluginInteger, desktopPluginPathOps, readDesktopPluginDocument } from './DesktopPluginSettingsModel';
 import type { DesktopPluginDocument, DesktopPluginEdit } from './DesktopPluginSettingsModel';
 import { DESKTOP_TIMELINE_NS, desktopTimelineMilliseconds, desktopTimelinePeriod, desktopTimelinePeriodEdits,
@@ -212,15 +212,19 @@ export struct DesktopTimelineSettings {
     }
   }
 
-  private languageOptions(): MenuElement[] {
-    return TIMELINE_LANGUAGES.map((id: string): MenuElement => ({
-      value: this.languageLabel(id), action: (): void => { this.stage('language', id); }
+  private languageOptions(): DesktopSettingsChoiceItem[] {
+    return TIMELINE_LANGUAGES.map((id: string): DesktopSettingsChoiceItem => ({
+      key: 'desktopTimelineLanguage-' + id, label: this.languageLabel(id),
+      selected: this.value('language') === id,
+      action: (): void => { this.stage('language', id); }
     }));
   }
 
-  private decimalOptions(): MenuElement[] {
-    return [0, 1, 2, 3].map((value: number): MenuElement => ({
-      value: String(value), action: (): void => { this.stage('progressDecimals', value); }
+  private decimalOptions(): DesktopSettingsChoiceItem[] {
+    return [0, 1, 2, 3].map((value: number): DesktopSettingsChoiceItem => ({
+      key: 'desktopTimelineDecimals-' + value.toString(), label: String(value),
+      selected: this.value('progressDecimals') === value,
+      action: (): void => { this.stage('progressDecimals', value); }
     }));
   }
 
@@ -247,10 +251,12 @@ export struct DesktopTimelineSettings {
         .onChange((text: string): void => { this.onPeriodText(row.id, text); })
       Button(row.hour ? $r('app.string.desktop_timeline_hours') : $r('app.string.desktop_timeline_minutes'),
         { buttonStyle: ButtonStyleMode.TEXTUAL })
-        .enabled(this.canEdit()).key('desktopTimelinePeriodUnit-' + index).bindMenu([
-          { value: $r('app.string.desktop_timeline_minutes'), action: (): void => { this.changeUnit(row.id, false); } },
-          { value: $r('app.string.desktop_timeline_hours'), action: (): void => { this.changeUnit(row.id, true); } }
-        ], desktopMenuOptions(Placement.BottomLeft))
+        .enabled(this.canEdit()).key('desktopTimelinePeriodUnit-' + index).bindMenu(desktopSettingsChoiceMenu([
+          { key: 'desktopTimelineUnit-' + index + '-minutes', label: $r('app.string.desktop_timeline_minutes'),
+            selected: !row.hour, action: (): void => { this.changeUnit(row.id, false); } },
+          { key: 'desktopTimelineUnit-' + index + '-hours', label: $r('app.string.desktop_timeline_hours'),
+            selected: row.hour, action: (): void => { this.changeUnit(row.id, true); } }
+        ]), desktopMenuOptions(Placement.BottomLeft))
       Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
         Image($r('app.media.dsh_dock_trash')).width(16).height(16).supportSvg2(true).accessibilityLevel('no')
       }.width(32).padding(0).enabled(this.canEdit() && this.periods.length > 1)
@@ -322,7 +328,7 @@ export struct DesktopTimelineSettings {
             .key('desktopTimelineLanguage').enabled(this.canEdit())
             .height(34).padding({ left: 12, right: 12 }).borderRadius(8)
             .systemMaterial(controlMaterial())
-            .bindMenu(this.languageOptions(), desktopMenuOptions(Placement.BottomLeft))
+            .bindMenu(desktopSettingsChoiceMenu(this.languageOptions()), desktopMenuOptions(Placement.BottomLeft))
         }.width('100%')
         Row({ space: 8 }) {
           Text($r('app.string.desktop_timeline_decimals')).fontSize(14).layoutWeight(1)
@@ -330,7 +336,7 @@ export struct DesktopTimelineSettings {
             .key('desktopTimelineDecimals').enabled(this.canEdit())
             .height(34).padding({ left: 12, right: 12 }).borderRadius(8)
             .systemMaterial(controlMaterial())
-            .bindMenu(this.decimalOptions(), desktopMenuOptions(Placement.BottomLeft))
+            .bindMenu(desktopSettingsChoiceMenu(this.decimalOptions()), desktopMenuOptions(Placement.BottomLeft))
         }.width('100%')
         this.SwitchField('segmentedProgress', $r('app.string.desktop_timeline_segmented'))
         Text($r('app.string.desktop_timeline_task_tracking')).fontSize(16).fontWeight(FontWeight.Medium)

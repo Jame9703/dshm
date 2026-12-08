@@ -1,5 +1,5 @@
 import { controlMaterial } from 'platform';
-import { desktopMenuOptions } from './DesktopMenuOptions';
+import { DesktopSettingsChoiceItem, desktopMenuOptions, desktopSettingsChoiceMenu } from './DesktopMenuOptions';
 import type { DesktopVoicePreparationFailure, DesktopVoicePreparationStep, DesktopVoiceProvider } from './DesktopVoiceSettingsModel';
 import type { DesktopHostActions } from './DesktopHostActions';
 
@@ -98,14 +98,14 @@ export struct DesktopVoiceSettingsPreparation {
     return sources.length === 1 ? sources[0] : '';
   }
 
-  private sourceChoices(): MenuElement[] {
+  private sourceChoices(): DesktopSettingsChoiceItem[] {
     const source = this.selectedSource();
-    const choices: MenuElement[] = [{
-      value: sourceLabel(''), icon: !source ? $r('app.media.dsh_dock_check') : undefined,
+    const choices: DesktopSettingsChoiceItem[] = [{
+      key: 'desktopVoiceSource-auto', label: sourceLabel(''), selected: !source,
       action: (): void => { this.source = ''; }
     }];
     for (const url of this.provider?.downloadSources ?? []) {
-      choices.push({ value: sourceLabel(url), icon: url === source ? $r('app.media.dsh_dock_check') : undefined,
+      choices.push({ key: 'desktopVoiceSource-' + url, label: sourceLabel(url), selected: url === source,
         action: (): void => { this.source = url; } });
     }
     return choices;
@@ -171,7 +171,7 @@ export struct DesktopVoiceSettingsPreparation {
       }.height(34).constraintSize({ maxWidth: 250 }).borderRadius(8).systemMaterial(controlMaterial())
         .key('desktopVoicePreparationSource-' + (this.provider?.id ?? ''))
         .enabled(this.connected && !this.working && (this.provider?.downloadSources.length ?? 0) > 1)
-        .bindMenu(this.sourceChoices(), desktopMenuOptions(Placement.BottomRight))
+        .bindMenu(desktopSettingsChoiceMenu(this.sourceChoices()), desktopMenuOptions(Placement.BottomLeft))
     }.width('100%')
     Text(this.selectedSource() ? $r('app.string.desktop_voice_source_manual_help') :
       $r('app.string.desktop_voice_source_auto_help')).fontSize(12).fontColor($r('sys.color.font_secondary'))

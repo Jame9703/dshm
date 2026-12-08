@@ -329,8 +329,8 @@ export struct DesktopLanguagePreference {
     const picker = this.picker;
     const options: CustomPopupOptions = {
       builder: (): void => { this.LanguageMenu(picker); },
-      placement: Placement.BottomRight, targetSpace: 4, focusable: true, mask: false,
-      enableArrow: false, autoCancel: true, systemMaterial: desktopMenuOptions(Placement.BottomRight).systemMaterial,
+      placement: Placement.BottomLeft, targetSpace: 4, focusable: true, mask: false,
+      enableArrow: false, autoCancel: true, systemMaterial: desktopMenuOptions(Placement.BottomLeft).systemMaterial,
       onWillDismiss: (action: DismissPopupAction): void => {
         if (picker !== undefined && this.picker === picker) {
           if (action.reason === DismissReason.TOUCH_OUTSIDE) { picker.returnFocus = false; }
@@ -357,8 +357,10 @@ export struct DesktopLanguagePreference {
           .onKeyPreIme((event: KeyEvent): boolean => this.pickerKey(event, picker, ''))
         Menu() {
           ForEach(this.menuOptions(), (option: DesktopLanguageOption): void => {
-            MenuItem({ content: option.label }).key(this.optionId(option.id)).id(this.optionId(option.id))
-              .focusable(this.itemsFocusable).selectIcon(true).selected(this.locale() === option.id)
+            MenuItem({ content: option.label,
+              endIcon: this.locale() === option.id ? $r('app.media.dsh_dock_check') : undefined })
+              .key(this.optionId(option.id)).id(this.optionId(option.id))
+              .focusable(this.itemsFocusable)
               .onKeyPreIme((event: KeyEvent): boolean => this.pickerKey(event, picker, option.id))
               .onChange((): void => { this.chooseOption(picker, option.id); })
           }, (option: DesktopLanguageOption): string =>
