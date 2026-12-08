@@ -1,6 +1,9 @@
 {
   "$comment": "DSHM 端侧 dsh 核心树的配方（唯一事实来源）。tools/pack-core.mjs 读它来物化、裁剪、校验、打包。改版本/换移植件都只改这里。",
-  "coreVersion": "0.2.3-alpha.2+dshm.1",
+  "coreVersion": "0.2.3-alpha.3+dshm.28",
+  "dependencies": {
+    "@deepseek-ai/libreoffice-kit-wasm": "0.2.4"
+  },
   "platform": {
     "os": "openharmony",
     "cpu": "arm64"
@@ -20,7 +23,8 @@
       "keepGlobs": [
         "**/assets/**",
         "**/devtools/**",
-        "@deepseek-ai/dsh-*/docs/DETAIL*.md"
+        "@deepseek-ai/dsh-*/docs/DETAIL*.md",
+        "**/skills/**/*.md"
       ]
     },
     {

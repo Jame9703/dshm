@@ -108,6 +108,12 @@ import { readFileSync, statSync } from "node:fs";
 import { dirname, isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import z from "@deepseek-ai/schemastery";
+/*
+ * 【0.2.3 alpha.2/alpha.3 的导出变更（PTC 起不来的根因）】
+ * 上游删除了 `DUNDER_MEMBER`（0.2.2 里就是 `/^__.+__$/`）与 `PORTABLE_RESERVED_WORDS`，
+ * 新增 `RESERVED_BINDING_WORDS`。这里用命名空间导入 + 下面按需回退，
+ * 避免 ESM 链接期直接抛 `does not provide an export named '...'`（那会让插件永远挂不上）。
+ */
 import * as ptcContract from "@deepseek-ai/dsh-ptc-runtime";
 import { MAX_TIMER_DELAY_MS, clampTimeout } from "@deepseek-ai/dsh-timeout";
 import { OutputLedger, jsonValueBytes, startProgram } from "./vm-run.js";
@@ -277,6 +283,36 @@ function fitFailure(failure, ledger, limitFailure) {
  * 同进程 PTC 运行时：`ctx.ptcRuntime` 的实现，注册在**根层**（profile ⑦ 把它
  * `insert` 在根层，而 cordis 服务注册在根 ctx ⇒ `ctx.ptcRuntime` 即本实现）。
  */
+/**
+ * 【2026-12-01 PTC run_code flatMap 修复】上游 `@deepseek-ai/dsh-tool-registry-ptc`
+ * 读取 `result.output`（内容块数组）做 `output.flatMap(...)` / `output.some(...)`。
+ * 本运行时早期返回的是 `{ logs, value?, error? }`（无 `output`）——新核心下
+ * `result.output` 为 undefined ⇒ **任何程序**（含 `return "ok"`）都在返回前抛
+ * `Cannot read properties of undefined (reading 'flatMap')`。这里把内部结果装配成
+ * 上游契约 `{ output, error?, outputTruncated? }`：
+ *   - logs（字符串数组）→ 每条一个 `{ type:'text', text }` 块；
+ *   - 程序返回值 `value` → 追加一个 text 块（字符串原样 / 其它 JSON），使其可见；
+ *   - `error` 原样透传（kind=abort/timeout/output-limit 上游按名识别）；
+ *   - `output-limit` 时置 `outputTruncated`。
+ */
+function toRuntimeOutput(result) {
+	const logs = Array.isArray(result?.logs) ? result.logs : [];
+	const output = logs.map((t) => ({ type: "text", text: typeof t === "string" ? t : String(t) }));
+	if (result && result.value !== undefined) {
+		let text;
+		try {
+			text = typeof result.value === "string" ? result.value : JSON.stringify(result.value);
+		} catch {
+			text = String(result.value);
+		}
+		if (text !== undefined) output.push({ type: "text", text });
+	}
+	const out = { output };
+	if (result && result.error !== undefined) out.error = result.error;
+	if (result && result.error && result.error.kind === "output-limit") out.outputTruncated = true;
+	return out;
+}
+
 export class DshmPtcRuntime extends PtcRuntime {
 	/**
 	 * 配置 schema。三个默认值来源：官方 `dsh-ptc-runtime-node/lib/index.js:771-781`
@@ -502,7 +538,7 @@ export class DshmPtcRuntime extends PtcRuntime {
 		const entry = { controller: new AbortController(), finished: finished.promise };
 		this.live.add(entry);
 		try {
-			return await this.execute(spec, bindings, entry.controller, ledger);
+			return toRuntimeOutput(await this.execute(spec, bindings, entry.controller, ledger));
 		} finally {
 			this.live.delete(entry);
 			finished.resolve();

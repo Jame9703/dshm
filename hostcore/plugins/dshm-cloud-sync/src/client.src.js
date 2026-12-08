@@ -60,6 +60,7 @@ const zh = {
 	'account.group': '华为账号',
 	'account.signedOut': '未登录',
 	'account.signedOutHint': '登录后，换到另一台设备用同一个华为账号即可拉取并导入，继续之前的工作。',
+	'account.expired': '需重新登录',
 	'account.login': '登录华为账号',
 	'account.loginOk': '已打开登录面板',
 	'account.signedIn': '已登录',
@@ -87,6 +88,8 @@ const zh = {
 	'action.restore': '从云端恢复插件',
 	'action.restoreOk': '已打开插件恢复',
 	'action.notAccepted': '操作未受理',
+	'action.retry': '重试上次任务',
+	'action.cancel': '取消当前任务',
 
 	'content.group': '同步内容',
 	'content.sessions': '会话记录与附件',
@@ -132,11 +135,13 @@ const zh = {
 	'task.phase.commit': '落位',
 	'task.phase.verify_usable': '可用性验收',
 	'task.phase.done': '完成',
+	'task.phase.failed': '失败，可重试',
 
 	'task.title.upload': '上传进度',
 	'task.title.pull': '拉取进度',
 	'task.title.import': '导入进度',
 	'task.title.plugins': '插件安装',
+	'task.title.uploadLocal': '本地处理进度（云端结果见下方）',
 	'task.title.fallback': '同步进度',
 
 	'bridge.notReady': '原生桥未就绪',
@@ -152,6 +157,7 @@ const en = {
 	'account.group': 'Huawei Account',
 	'account.signedOut': 'Not signed in',
 	'account.signedOutHint': 'After signing in, use the same Huawei account on another device to pull and import, and continue where you left off.',
+	'account.expired': 'Sign-in expired',
 	'account.login': 'Sign in with Huawei Account',
 	'account.loginOk': 'Sign-in panel opened',
 	'account.signedIn': 'Signed in',
@@ -179,6 +185,8 @@ const en = {
 	'action.restore': 'Restore plugins from cloud',
 	'action.restoreOk': 'Plugin restore opened',
 	'action.notAccepted': 'The action was not accepted',
+	'action.retry': 'Retry last task',
+	'action.cancel': 'Cancel current task',
 
 	'content.group': 'Synced content',
 	'content.sessions': 'Sessions and attachments',
@@ -224,11 +232,13 @@ const en = {
 	'task.phase.commit': 'Committing',
 	'task.phase.verify_usable': 'Usability check',
 	'task.phase.done': 'Done',
+	'task.phase.failed': 'Failed; retry available',
 
 	'task.title.upload': 'Upload progress',
 	'task.title.pull': 'Pull progress',
 	'task.title.import': 'Import progress',
 	'task.title.plugins': 'Plugin installation',
+	'task.title.uploadLocal': 'Local processing progress (cloud result below)',
 	'task.title.fallback': 'Sync progress',
 
 	'bridge.notReady': 'Native bridge is not ready',
@@ -369,6 +379,8 @@ function readState() {
 	return {
 		ready: true,
 		signedIn: parsed.signedIn === true,
+		authExpired: parsed.authExpired === true,
+		restoreNote: typeof parsed.restoreNote === 'string' ? parsed.restoreNote : '',
 		maskedUnionId: String(pick('maskedUnionId')),
 		accountLabel: String(pick('accountLabel')),
 		displayName: String(pick('displayName')),
@@ -383,6 +395,8 @@ function readState() {
 		plugins: plugins,
 		units: units,
 		busy: parsed.busy === true,
+		supportsCancel: parsed.supportsCancel === true,
+		retryAction: ['upload', 'pull'].includes(parsed.retryAction) ? parsed.retryAction : '',
 		progress: progress
 	};
 }
@@ -409,7 +423,7 @@ function sendAction(action) {
 	}
 	try {
 		const r = JSON.parse(raw);
-		return { ok: r.ok === true, message: typeof r.message === 'string' ? r.message : '' };
+		return { ok: r.ok === true, code: typeof r.code === 'string' ? r.code : '', message: typeof r.message === 'string' ? r.message : '' };
 	} catch (e) {
 		return { ok: false, message: t('bridge.badReply') };
 	}
@@ -457,7 +471,8 @@ const STAGE_KEY = {
 	stage: 'task.phase.stage',
 	commit: 'task.phase.commit',
 	verify_usable: 'task.phase.verify_usable',
-	done: 'task.phase.done'
+	done: 'task.phase.done',
+	failed: 'task.phase.failed'
 };
 
 /** 任务码 → 进度条标题。 */
@@ -590,7 +605,9 @@ function ProgressBlock(props) {
 	}
 	const pct = Math.round(ratio(p) * 100);
 	const stage = STAGE_KEY[p.stage] !== undefined ? t(STAGE_KEY[p.stage]) : (p.stage || '');
-	const title = TASK_KEY[p.task] !== undefined ? t(TASK_KEY[p.task]) : t('task.title.fallback');
+	const title = p.task === 'upload' && p.stage !== 'done'
+		? t('task.title.uploadLocal')
+		: (TASK_KEY[p.task] !== undefined ? t(TASK_KEY[p.task]) : t('task.title.fallback'));
 	return jsx('div', {
 		className: 'dshmCloud_rowMain',
 		children: [
@@ -717,7 +734,7 @@ function CloudSyncSection(ownerProps) {
 			setNotice({ text: r.message || t('action.notAccepted'), error: true });
 			return;
 		}
-		setNotice({ text: okText || r.message, error: false });
+		setNotice({ text: r.message || okText, error: false });
 		setState(readState());
 	};
 
@@ -731,8 +748,8 @@ function CloudSyncSection(ownerProps) {
 			children: [
 				jsx(Row, {
 					key: 'r',
-					title: t('account.signedOut'),
-					hint: t('account.signedOutHint')
+					title: state.authExpired ? t('account.expired') : t('account.signedOut'),
+					hint: state.restoreNote || t('account.signedOutHint')
 				}),
 				jsx('div', {
 					key: 'a',
@@ -800,7 +817,9 @@ function CloudSyncSection(ownerProps) {
 				className: 'dshmCloud_actions',
 				children: [
 					jsx(Button, { key: 'up', label: busy ? t('action.busy') : t('action.upload'), primary: true, disabled: busy || !state.enabled, onClick: () => act('upload') }),
-					jsx(Button, { key: 'pull', label: busy ? t('action.busy') : t('action.pull'), disabled: busy, onClick: () => act('pull') })
+					jsx(Button, { key: 'pull', label: busy ? t('action.busy') : t('action.pull'), disabled: busy, onClick: () => act('pull') }),
+					!busy && state.retryAction ? jsx(Button, { key: 'retry', label: t('action.retry'), disabled: state.retryAction === 'upload' && !state.enabled, onClick: () => act(state.retryAction) }) : null,
+					busy && state.supportsCancel && !state.progress?.finished ? jsx(Button, { key: 'cancel', label: t('action.cancel'), onClick: () => act('cancel') }) : null
 				]
 			}),
 			jsx('p', {
@@ -808,7 +827,7 @@ function CloudSyncSection(ownerProps) {
 				className: 'dshmCloud_hint',
 				children: state.lastSyncText.length > 0 ? t('sync.last', { time: state.lastSyncText }) : t('sync.never')
 			}),
-			busy ? jsx(ProgressBlock, { key: 'prog', p: state.progress }) : null
+			(busy || (state.progress && state.progress.finished && state.progress.note)) ? jsx(ProgressBlock, { key: 'prog', p: state.progress }) : null
 		];
 		groups.push(jsx(Group, { key: 'sync', title: t('sync.group'), children: children }));
 	}

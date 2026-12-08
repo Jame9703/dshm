@@ -1934,6 +1934,7 @@ export struct IndexContent {
   private exportDiagnostics(): void {
     const lines: string[] = [];
     lines.push(this.resText2($r('app.string.index_diag_report_title'), APP_NAME, new Date().toISOString()));
+    lines.push(this.localized($r('app.string.index_diag_report_source')));
     lines.push(this.resText1($r('app.string.index_diag_report_host'), this.hubAuthority.length > 0
       ? this.hubAuthority : this.localized($r('app.string.index_diag_report_unconfigured'))));
     lines.push(this.resText2($r('app.string.index_diag_report_phase'), this.hubPhase,

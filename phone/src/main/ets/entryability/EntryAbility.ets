@@ -1005,7 +1005,8 @@ export default class EntryAbility extends UIAbility {
       return this.startHostWithRecovery(host, runtime);
     }).then((s: HostStartResult) => {
       hilog.warn(DOMAIN, TAG, 'DSHM-AUTO 启动 Host：ok=%{public}s url=%{public}s note=%{public}s',
-        s.ok ? 'true' : 'false', s.handle === null ? '' : s.handle.url, this.hostNoteText(s.note));
+        s.ok ? 'true' : 'false',
+        s.handle === null ? '' : s.handle.url.split('?')[0].split('#')[0], this.hostNoteText(s.note));
       if (s.ok && s.handle !== null) {
         AppStorage.setOrCreate<string>(KEY_HOST_BOOT_ERROR, '');
         this.adoptLocalHost(s.handle.url);

@@ -1,5 +1,5 @@
 /**
- * 「关于」面板（顶栏「关于」菜单 → 版本信息 / 开源组件声明）。
+ * 「关于」面板（顶栏三点菜单 → 版本信息 / 开源组件声明）。
  *
  * ── 它显示什么（上架规范口径）──────────────────────────────────────────────
  *   入口一「版本信息」：应用版本 / 包名 / 构建模式 / dsh 核心版本、上游归属、技术支持；
@@ -21,18 +21,16 @@
  * 单独成组、默认收起（可展开、可逐条核对），其余第三方仍平铺。
  * 合规口径不变：**所有**第三方库仍完整列出，只是默认收起一组。
  *
- * ── 视觉口径（2026-11-11 第三次收口：两个入口必须"是同一个面板"）──────
- * 宽度 / 高度 / 圆角 / 阴影 / 底色两页完全一致（92% × 72%，最宽 560vp）。
- * 底色 = `#F7FFFFFF`（96% 白）+ `backdropBlur(12)`：
- *   · **不用** `backgroundBlurStyle` —— 它按系统 colorMode 取材质色，深色系统下会把
- *     整面板染成深灰（用户两次反馈的"黑黑的"就是这个）；
- *   · **不用** `sys.color.*` —— 本应用 `setColorMode(COLOR_MODE_NOT_SET)` 跟随系统，
- *     深色系统下 `background_primary` 就是深灰，同样会变黑。
- *   `backdropBlur` 只做纯高斯模糊、不掺主题色，卡片颜色由这里的常量决定
- *   ⇒ 深浅系统下都是同一张与 Web 白底一致的浅色卡片。
- *   模糊半径取 12：面板外面那层"点空白关闭"的遮罩已改为**全透明**（用户 2026-11-11
- *   要求"背景不要做其他的变化"），不再有 30% 黑可吸，圆角暗角问题从根上消失；
- *   12px 仍保留一点透光，配 1px 白描边压住边缘。
+ * ── 视觉口径（2026-12-08 晚第五次收口：实底卡，可读性优先）─────────────────
+ * 【当天两轮】上午曾按"沉浸光感"给面板挂 THICK 材质（uiMaterial），真机反馈**太透、
+ * 字看不清**（自绘 Column 没有 AlertDialog 那层系统底衬，材质透出 Web 内容压不住字）；
+ * 按用户裁决回退为**实底卡**——即原「版本声明」页样式：96% 白（深色外观给 96% 深灰
+ * `#F71C1C1E`）+ `backdropBlur(12)` + 1px 描边 + 阴影，底实字清。
+ * 保留当天的两项改进：①深浅**跟随应用外观**（`themeDark` 由父组件按 `themeMode`
+ * 传入，深色外观给深色卡与深色文字；不走系统 colorMode）；②鸿蒙化排版（圆角 24、
+ * 圆形「×」关闭钮、版本信息五项归组圆角卡）。
+ * 仍然**不用** `backgroundBlurStyle`/`sys.color.*`：两者按系统 colorMode 取色，
+ * 与"跟随应用外观"口径不一致。
  * 内容一律靠左上：`Scroll.align(Alignment.TopStart)`（默认是 Center，内容短时会居中）
  * + `Column.alignItems(Start)`；版本页内容少，下方留白，不单独缩小整卡。
  *
@@ -80,34 +78,46 @@ export struct AboutPanel {
    * 是否作为**设置分区的内容**渲染（2026-12-07）。
    *
    * 【为什么要这个开关】关于/开源声明已从"盖在工作台上的浮层"迁进设置的「关于 / 开源声明」分区。
-   * 浮层形态自带遮罩、标题栏、关闭按钮与固定浅色底（给 Web 壳用，见文件头的 token-exempt 说明）；
+   * 浮层形态自带遮罩、标题栏、关闭按钮与实底卡（给 Web 壳用，见文件头的 token-exempt 说明）；
    * 设置分区里这几样都不该出现——标题由设置导航承担，底色与文字必须跟设置面板的深浅色走。
    * `embedded = false` 时行为与旧版逐字一致（Web 壳仍在用）。
    */
   @Prop embedded: boolean = false;
+  /** 应用当前是否深色外观（父组件按 `themeMode` 传入）——决定实底卡与浮层文字的深浅。 */
+  @Prop themeDark: boolean = false;
   /** 关闭回调（浮层形态用；设置分区形态不显示关闭按钮，因此不会被调用）。 */
   onClose: () => void = (): void => {
   };
 
-  /* 颜色随形态切换：浮层固定浅色（与 Web 白底统一）；设置分区用系统 token 跟深浅色。 */
+  /* 颜色随形态切换：设置分区用系统 token；浮层实底卡随应用外观给浅/深两套。 */
   private textStrong(): ResourceColor {
-    return this.embedded ? $r('sys.color.font_primary') : '#FF1A1A1A';
+    if (this.embedded) { return $r('sys.color.font_primary'); }
+    return this.themeDark ? '#FFF1F1F1' : '#FF1A1A1A';
   }
 
   private textMuted(): ResourceColor {
-    return this.embedded ? $r('sys.color.font_secondary') : '#FF666666';
+    if (this.embedded) { return $r('sys.color.font_secondary'); }
+    return this.themeDark ? '#FF9C9C9C' : '#FF666666';
   }
 
   private textFaint(): ResourceColor {
-    return this.embedded ? $r('sys.color.font_tertiary') : '#FF999999';
+    if (this.embedded) { return $r('sys.color.font_tertiary'); }
+    return this.themeDark ? '#FF7A7A7A' : '#FF999999';
   }
 
   private linkTone(): ResourceColor {
-    return this.embedded ? $r('sys.color.font_emphasize') : '#FF0A59F7';
+    if (this.embedded) { return $r('sys.color.font_emphasize'); }
+    return this.themeDark ? '#FF8AB4F8' : '#FF0A59F7';
   }
 
   private errorTone(): ResourceColor {
-    return this.embedded ? $r('sys.color.alert') : '#FFCC3333';
+    if (this.embedded) { return $r('sys.color.alert'); }
+    return this.themeDark ? '#FFFF7B72' : '#FFCC3333';
+  }
+
+  private dividerTone(): ResourceColor {
+    if (this.embedded) { return $r('app.color.workspace_border'); }
+    return this.themeDark ? '#26FFFFFF' : '#FFE6E6E6';
   }
 
   /** 上游核心组件（`@deepseek-ai/*`）是否展开 —— 默认收起，避免 340 行把页面压满。 */
@@ -344,13 +354,13 @@ export struct AboutPanel {
         .width('100%')
       if (hasSubtitle) {
         Text(subtitle)
-          .fontSize(11)  // token-exempt: 关于页紧随官方信息面板的排版密度，无对应 token（颜色无 token 体系）
+          .fontSize(11)  // token-exempt: 关于页紧随官方信息面板的排版密度，无对应 token
           .fontColor(this.textMuted())
           .width('100%')
       }
     }
     .width('100%')
-    .padding({ top: 14, bottom: 6 })  // token-exempt: 关于页紧随官方信息面板的排版密度，无对应 token（颜色无 token 体系）
+    .padding({ top: 14, bottom: 6 })  // token-exempt: 关于页紧随官方信息面板的排版密度，无对应 token
   }
 
   /** Resource 没有 length：只有字符串才需要判空。 */
@@ -371,7 +381,7 @@ export struct AboutPanel {
         .layoutWeight(1)
     }
     .width('100%')
-    .padding({ top: 3, bottom: 3 })  // token-exempt: 关于页紧随官方信息面板的排版密度，无对应 token（颜色无 token 体系）
+    .padding({ top: 6, bottom: 6 })  // token-exempt: 关于页紧随官方信息面板的排版密度，无对应 token
   }
 
   @Builder
@@ -379,7 +389,7 @@ export struct AboutPanel {
     Column({ space: 2 }) {
       ForEach(rows, (row: string, index: number) => {
         Text(`${index + 1}. ${row}`)
-          .fontSize(11)  // token-exempt: 关于页紧随官方信息面板的排版密度，无对应 token（颜色无 token 体系）
+          .fontSize(11)  // token-exempt: 关于页紧随官方信息面板的排版密度，无对应 token
           .fontColor(this.textStrong())
           .width('100%')
           .textAlign(TextAlign.Start)
@@ -393,7 +403,7 @@ export struct AboutPanel {
     Column({ space: 4 }) {
       ForEach(rows, (row: ResourceStr, index: number) => {
         Text(row)
-          .fontSize(11)  // token-exempt: 关于页紧随官方信息面板的排版密度，无对应 token（颜色无 token 体系）
+          .fontSize(11)  // token-exempt: 关于页紧随官方信息面板的排版密度，无对应 token
           .fontColor(this.textStrong())
           .width('100%')
           .textAlign(TextAlign.Start)
@@ -594,7 +604,7 @@ export struct AboutPanel {
        * 遮罩：**完全透明**，只用来接"点外面关闭"。
        * 【2026-11-11 用户反馈「子菜单呼出后 web 背景就有点黑，背景不要做其他的变化」】
        * 原来是 30% 黑（#4D000000），整块 Web 被压暗一档；现在不压暗、不加模糊，
-       * 背景保持原样，面板靠自身 96% 白 + 1px 描边 + 阴影区分层级。
+       * 背景保持原样，面板靠自身实底 + 描边 + 阴影区分层级。
        */
       Column()
         .width('100%')
@@ -610,13 +620,13 @@ export struct AboutPanel {
           Text($r('app.string.desktop_about_title'))
             .fontSize(16).lineHeight(24)  // token-exempt: 关于页紧随官方信息面板的排版密度，无对应 token（颜色无 token 体系）
             .fontWeight(FontWeight.Bold)
-            .fontColor('#FF1A1A1A')  // token-exempt: 关于面板固定浅色（与 Web 白底统一，不跟系统深浅）
+            .fontColor(this.textStrong())
             .layoutWeight(1)
           Button($r('app.string.desktop_about_close'))
             .fontSize(13)  // token-exempt: 关于页紧随官方信息面板的排版密度，无对应 token（颜色无 token 体系）
             .height(30)
-            .backgroundColor('#FFF0F0F0')  // token-exempt: 关于面板固定浅色（与 Web 白底统一，不跟系统深浅）
-            .fontColor('#FF1A1A1A')  // token-exempt: 关于面板固定浅色（与 Web 白底统一，不跟系统深浅）
+            .backgroundColor(this.themeDark ? '#1FFFFFFF' : '#FFF0F0F0')
+            .fontColor(this.textStrong())
             .onClick((): void => {
               this.onClose();
             })
@@ -624,12 +634,12 @@ export struct AboutPanel {
         .width('100%')
         .padding({ left: Sp.L, right: Sp.L, top: Sp.M, bottom: 10 })  // token-exempt: 关于页紧随官方信息面板的排版密度，无对应 token（颜色无 token 体系）
 
-        Divider().color('#FFE6E6E6')  // token-exempt: 关于面板固定浅色（与 Web 白底统一，不跟系统深浅）
+        Divider().color(this.dividerTone())
 
         if (this.loadError.length > 0) {
           Text(this.loadError)
             .fontSize(Fs.CAPTION) /* was 12 */
-            .fontColor('#FFCC3333')  // token-exempt: 关于面板固定浅色（与 Web 白底统一，不跟系统深浅）
+            .fontColor(this.errorTone())
             .width('100%')
             .padding(12)
         }
@@ -646,26 +656,17 @@ export struct AboutPanel {
         .layoutWeight(1)
         .scrollBar(BarState.Auto)
       }
-      /*
-       * 【2026-11-11 用户裁决（第二次）：两个入口必须"看起来是同一个面板"】
-       * 宽度、高度、圆角、阴影、底色全部统一 —— 不再按页签给不同尺寸；版本页内容少，
-       * 内容靠左上排，下方留白即可。
-       *
-       * 底色 = 96% 白 + 轻模糊（`backdropBlur(12)`），**不用** `backgroundBlurStyle`：
-       * 后者的材质色由系统 colorMode 决定，深色系统下会把整面板染成深灰（真机就是
-       * 这个"黑黑的"）。`backdropBlur` 只做模糊、不掺主题色。
-       *
-       * 【为什么模糊半径是 12】面板外的"点空白关闭"遮罩已改为全透明，不再有 30% 黑
-       * 可被圆角采样（那正是旧版"左右上角发黑"的成因）；12px 只留轻透光。
-       */
       .width('92%')
       .height('72%')
       .constraintSize({ maxWidth: 560 })
-      .borderRadius(22)  // token-exempt: 关于页紧随官方信息面板的排版密度，无对应 token（颜色无 token 体系）
-      .backgroundColor('#F7FFFFFF')  // token-exempt: 关于面板固定浅色（与 Web 白底统一，不跟系统深浅）
+      .borderRadius(24)  // token-exempt: 鸿蒙弹窗圆角（两页统一的容器圆角）
+      .backgroundColor(this.themeDark ? '#F71C1C1E' : '#F7FFFFFF')  // token-exempt: 实底卡——可读性优先（96% 白/深灰），随应用外观双套
       .backdropBlur(12)
-      .border({ width: 1, color: '#80FFFFFF' })  // token-exempt: 压住模糊在圆角处的暗边
-      .shadow({ radius: 28, color: '#33000000', offsetY: 10 })
+      .border({
+        width: 1,
+        color: this.themeDark ? '#26FFFFFF' : '#80FFFFFF'
+      })  // token-exempt: 压住模糊在圆角处的暗边，随应用外观双套
+      .shadow({ radius: 28, color: '#33000000', offsetY: 10 })  // token-exempt: 层级投影（实底卡无材质自带投影，须显式给）
       .clip(true)
       }
       .width('100%')
@@ -673,4 +674,3 @@ export struct AboutPanel {
     }
   }
 }
-
