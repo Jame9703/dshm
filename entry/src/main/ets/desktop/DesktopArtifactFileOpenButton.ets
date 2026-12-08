@@ -159,10 +159,12 @@ export struct DesktopArtifactFileOpenButton {
   /** Only an explicit choice carries an app id; default and reveal persist nothing. */
   private async launch(site: ArtifactOpenSite, reveal: boolean, application: string): Promise<void> {
     if (!this.current(site) || this.busy || this.loading) { return; }
-    const available: boolean | undefined = await site.host.artifactDesktop();
-    if (!this.current(site) || this.busy || this.loading || available !== true) { return; }
+    // WebUI OpenTargetButton.tsx:62-66 在 await execute 之前同步置 inFlight/pending：
+    // 这里也先占住 busy，避免 artifactDesktop() 往返期间的第二次点击越过检查。
     this.busy = true;
     try {
+      const available: boolean | undefined = await site.host.artifactDesktop();
+      if (!this.current(site) || this.loading || available !== true) { return; }
       const outcome: DesktopArtifactOpenOutcome = await site.host.openArtifactFile(
         site.changed, site.sessionId, site.sequence, site.index, reveal, application);
       if (!this.current(site) || outcome === DesktopArtifactOpenOutcome.SUCCESS ||

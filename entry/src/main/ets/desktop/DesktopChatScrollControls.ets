@@ -20,8 +20,14 @@ export function desktopChatHistoryState(hasEarlier: boolean, wasPartial: boolean
   return processing ? DesktopChatHistoryStatus.PROCESSING : DesktopChatHistoryStatus.MORE;
 }
 
+/**
+ * WebUI 只在 `!hasMore` 时把按钮 disabled（ChatView.tsx:258-261），loading / processing 仍可点，
+ * 点击会取消并重新排队一次加载（use-chat-navigation.ts:117-125）。
+ * 因此这里只挡 START（已无更早页、只剩起始提示）与不渲染的 HIDDEN；
+ * 原来的 MORE/RETRY 判据会把 loading/processing 误灰并挡住点击。
+ */
 export function desktopChatCanLoadHistory(status: DesktopChatHistoryStatus): boolean {
-  return status === DesktopChatHistoryStatus.MORE || status === DesktopChatHistoryStatus.RETRY;
+  return status !== DesktopChatHistoryStatus.HIDDEN && status !== DesktopChatHistoryStatus.START;
 }
 
 function historyLabel(status: DesktopChatHistoryStatus): Resource {

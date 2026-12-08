@@ -102,6 +102,8 @@ export struct SettingsPresets {
   /** 只读查看器当前展示的预设内容（E173） */
   @State viewedContent: ResourceStr = '';
   @State private viewerProblem: string = '';
+  /** 当前悬停的预设卡 id：WebUI `.card:hover:not(.cardActive)` 只给非当前预设铺 hover 底。 */
+  @State private hoveredPresetId: string = '';
   @State private savingDefault: boolean = false;
   @State private defaultProblem: ResourceStr = '';
   private viewerActive: boolean = false;
@@ -122,7 +124,24 @@ export struct SettingsPresets {
   aboutToDisappear(): void {
     this.viewerActive = false;
     this.viewerRequest++;
+    this.hoveredPresetId = '';
     this.closePresetViewer();
+  }
+
+  /**
+   * WebUI `AgentPresetSection.module.css:63-67` 的 `.card:hover:not(.cardActive)`：
+   * 静止 bg = settings-card-fill（`sys.color.background_secondary`），悬停 bg =
+   * interactive-bg-hover（`app.color.workspace_selection`，与侧栏同一枚 8% 白 token）；
+   * 当前预设卡 `.cardActive`（:71-74）本来就是 platform 底，悬停不再改色。
+   */
+  private presetCardFill(p: AgentPresetRow): ResourceColor {
+    if (this.desktopViewer && p.isDefault) { return $r('app.color.workspace_selection'); }
+    return this.hoveredPresetId === p.id ? $r('app.color.workspace_selection') : $r('sys.color.background_secondary');
+  }
+
+  private presetHover(id: string, hovered: boolean): void {
+    if (hovered) { this.hoveredPresetId = id; }
+    else if (this.hoveredPresetId === id) { this.hoveredPresetId = ''; }
   }
 
   private closePresetViewer(): void {
@@ -425,6 +444,9 @@ export struct SettingsPresets {
         }.key('desktopPresetMakeDefault-' + p.id).width('100%').height(LayoutPolicy.wrapContent)
           .padding({ left: 2, right: 2, top: 6, bottom: 6 }).borderRadius(12)
           .backgroundColor(Color.Transparent)
+          // WebUI `.cardMain` 是 appearance:none 的裸按钮，hover 只由卡片背景表达；
+          // 不关掉 ArkUI Button 内建高亮，会和下面 8% 白的 hover 底叠成两层。
+          .hoverEffect(HoverEffect.None)
           .enabled((!this.savingDefault && !this.correctingDefault) || p.broken !== undefined)
           .accessibilitySelected(p.isDefault)
           .accessibilityDescription(p.broken ?? '')
@@ -518,8 +540,9 @@ export struct SettingsPresets {
     .borderRadius(20)
     .border(this.desktopViewer ? { width: 0.5, color: p.broken !== undefined ? $r('app.color.workspace_status_error') :
       p.isDefault ? $r('sys.color.brand') : $r('app.color.workspace_border') } : { width: 0 })
-    .backgroundColor(this.desktopViewer && p.isDefault ? $r('app.color.workspace_selection') :
-      $r('sys.color.background_secondary'))
+    .backgroundColor(this.presetCardFill(p))
+    .hoverEffect(HoverEffect.None)
+    .onHover((hovered: boolean): void => { this.presetHover(p.id, hovered); })
   }
 
   @Builder
