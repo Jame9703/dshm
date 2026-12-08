@@ -715,6 +715,8 @@ struct DesktopWorkspace {
   @State private hoveredSessionRow: string = '';
   @State private focusedSessionRow: string = '';
   @State private menuSessionRow: string = '';
+  /** 会话行按下态：与工作区行一致，底色铺满整行（含右侧置顶 / 归档 / 更多）。 */
+  @State private pressedSessionRow: string = '';
   @State private hoveredWorkspaceRow: string = '';
   @State private focusedWorkspaceRow: string = '';
   @State private menuWorkspaceRow: string = '';
@@ -4155,7 +4157,8 @@ struct DesktopWorkspace {
 
   /** Selection/hover fill; no-hover rows stay unhighlighted although their actions are permanent. */
   private sessionRowHighlighted(id: string): boolean {
-    return this.hoveredSessionRow === id || this.menuSessionRow === id ||
+    const pressed: boolean = this.pressedSessionRow.length > 0 && this.pressedSessionRow === id;
+    return this.hoveredSessionRow === id || pressed || this.menuSessionRow === id ||
       (this.keyboardModality && this.focusedSessionRow === id);
   }
 
@@ -4287,7 +4290,17 @@ struct DesktopWorkspace {
     if (hovered) {
       this.hoveredSessionRow = id;
       this.requestSessionRowAccess();
-    } else if (this.hoveredSessionRow === id) { this.hoveredSessionRow = ''; }
+    } else if (this.hoveredSessionRow === id) {
+      this.hoveredSessionRow = '';
+      if (this.pressedSessionRow === id) { this.pressedSessionRow = ''; }
+    }
+  }
+
+  /** 会话行按下态：按下即铺满整行，松开或离开行时清掉（与工作区行同一口径）。 */
+  private sessionRowPress(id: string, down: boolean): void {
+    if (!id) { return; }
+    if (down) { this.pressedSessionRow = id; return; }
+    if (this.pressedSessionRow === id) { this.pressedSessionRow = ''; }
   }
 
   private sessionRowFocus(id: string, focused: boolean): void {
@@ -9358,9 +9371,14 @@ struct DesktopWorkspace {
       }
     // 行尾紧凑图标靶：Rows.module.css:438-458 `.iconButton`（24×24、r-xs=4、icon14、hover 只改色）。
     }.key(key + session.id).width(24).height(24).padding(0).borderRadius(4)
-      .backgroundColor(Color.Transparent).hoverEffect(HoverEffect.None).focusOnTouch(false).enabled(!this.workspaceBusy)
+      .backgroundColor(Color.Transparent).hoverEffect(HoverEffect.None).stateEffect(false)
+      .focusOnTouch(false).enabled(!this.workspaceBusy)
       .accessibilityText(label)
-      .onHover((hovered: boolean): void => { this.chromeHover(key + session.id, hovered); })
+      // 悬停右半段时整行一起点亮：左右共用同一块行底色。
+      .onHover((hovered: boolean): void => {
+        this.chromeHover(key + session.id, hovered);
+        if (hovered && !session.blank) { this.sessionRowHover(session.id, true); }
+      })
       .onFocus((): void => { this.sessionRowFocus(session.id, true); })
       .onBlur((): void => { this.sessionRowFocus(session.id, false); })
       .onClick((): void => { this.activateSessionRowAction(session, endpoint); })
@@ -9400,7 +9418,7 @@ struct DesktopWorkspace {
       // WebUI Rows.module.css:2-11 的 3vp paint inset 由父行承担；内边距 9 保持文字左缘 8+3+9=20。
       .layoutWeight(1).height(32).padding({ left: 9, right: 8 }).borderRadius(12)
       .key(this.sidebarRowBodyId(false, session.id)).id(this.sidebarRowBodyId(false, session.id))
-      .backgroundColor(Color.Transparent).hoverEffect(HoverEffect.None).focusOnTouch(false)
+      .backgroundColor(Color.Transparent).hoverEffect(HoverEffect.None).stateEffect(false).focusOnTouch(false)
       .accessibilityText(this.accessibilityLabel(this.sessionLabel(this.sidebarLiveSession(session))))
       .accessibilityDescription(this.sidebarSessionDescription(session, archived))
       .accessibilitySelected(this.sessionId === session.id || this.seedRowSelected(session.id))
@@ -9445,8 +9463,12 @@ struct DesktopWorkspace {
         // 恢复靶：Rows.module.css:438-458（24×24、r4、margin -4 补偿，保持 16 的布局占位）。
         }.key('desktopRestoreSession-' + session.id).width(24).height(24).padding(0).borderRadius(4)
           .margin({ left: -4, right: -4, top: -4, bottom: -4 })
+          .hoverEffect(HoverEffect.None).stateEffect(false)
           .enabled(!this.workspaceBusy).focusOnTouch(false).accessibilityText(this.menuLabels().restoreAction)
-          .onHover((hovered: boolean): void => { this.chromeHover('desktopRestoreSession-' + session.id, hovered); })
+          .onHover((hovered: boolean): void => {
+            this.chromeHover('desktopRestoreSession-' + session.id, hovered);
+            if (hovered) { this.sessionRowHover(session.id, true); }
+          })
           .onFocus((): void => { this.sessionRowFocus(session.id, true); })
           .onBlur((): void => { this.sessionRowFocus(session.id, false); })
           .onClick((): void => { this.restoreSession(session.id); })
@@ -9463,13 +9485,17 @@ struct DesktopWorkspace {
         .key('desktopSessionMenu-' + session.id).id(this.sidebarRowMenuId(false, session.id))
         // 菜单靶：Rows.module.css:438-458（24×24、r4、icon14、hover 只改色不铺底）。
         .width(24).height(24).padding(0).borderRadius(4)
-        .backgroundColor(Color.Transparent).hoverEffect(HoverEffect.None).focusOnTouch(false).enabled(!this.workspaceBusy)
+        .backgroundColor(Color.Transparent).hoverEffect(HoverEffect.None).stateEffect(false)
+        .focusOnTouch(false).enabled(!this.workspaceBusy)
         .visibility(this.sessionRowReveal(session, archived).showMenu ? Visibility.Visible : Visibility.None)
         .accessibilityText(desktopWorkspaceActionName(this.menuLabels().sessionActions,
           this.accessibilityLabel(this.sessionLabel(this.sidebarLiveSession(session)))))
         .onFocus((): void => { this.sessionRowFocus(session.id, true); })
         .onBlur((): void => { this.sessionRowFocus(session.id, false); })
-        .onHover((hovered: boolean): void => { this.chromeHover('desktopSessionMenu-' + session.id, hovered); })
+        .onHover((hovered: boolean): void => {
+          this.chromeHover('desktopSessionMenu-' + session.id, hovered);
+          if (hovered) { this.sessionRowHover(session.id, true); }
+        })
         .onClick((): void => { this.toggleSidebarRowMenu(false, session.id); })
         .onAreaChange((_previous: Area, area: Area): void => {
           if (Number(area.width) > 0) { this.sidebarSessionMenuAnchors.set(this.sidebarRowMenuId(false, session.id), area); }
@@ -9495,6 +9521,14 @@ struct DesktopWorkspace {
       $r('app.color.workspace_selection') : Color.Transparent)
     .hoverEffect(HoverEffect.None)
     .onHover((hovered: boolean): void => { if (!session.blank) { this.sessionRowHover(session.id, hovered); } })
+    // 按下铺满整行：左（标题）与右（置顶 / 归档 / 更多）同一块底色，和工作区行一致。
+    .onTouch((event: TouchEvent): void => {
+      this.sessionRowPress(session.id, event.type === TouchType.Down);
+    })
+    .onMouse((event: MouseEvent): void => {
+      if (event.action === MouseAction.Press) { this.sessionRowPress(session.id, true); }
+      else if (event.action === MouseAction.Release) { this.sessionRowPress(session.id, false); }
+    })
     .onAreaChange((_, area: Area): void => { this.sessionRowBounds.set(session.id, area); })
     .onDisAppear((): void => {
       this.sessionRowBounds.delete(session.id);
@@ -9503,6 +9537,7 @@ struct DesktopWorkspace {
       this.sessionRowHover(session.id, false);
       this.sessionRowFocus(session.id, false);
       this.dropSidebarRowHold(false, session.id);
+      if (this.pressedSessionRow === session.id) { this.pressedSessionRow = ''; }
       if (this.sidebarRowContextMatches(false, session.id)) { this.closeSidebarRowContext(); }
       if (this.menuSessionRow === session.id) { this.menuSessionRow = ''; }
     })
