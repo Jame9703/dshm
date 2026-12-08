@@ -1,4 +1,6 @@
-import { composerButtonMaterial, dialogMaterial } from 'platform';
+import { dialogMaterial } from 'platform';
+import { uiMaterial } from '@kit.ArkUI';
+import { deviceInfo } from '@kit.BasicServicesKit';
 import { getArray, getBoolean, getNumber, getRecord, getString } from 'connection';
 import type { RpcResult } from 'connection';
 import { DesktopHostActions, desktopHostProblem } from './DesktopHostActions';
@@ -266,6 +268,37 @@ function formatTime(iso: string): string {
     });
 }
 
+/**
+ * 顶部「新建」按钮的沉浸光感材质：REGULAR 档 + **按压挤压形变** + **点光源反馈**。
+ *  - `interactive: true`  → 按下时材质层（连同组件）做挤压形变；
+ *  - `lightEffect: {}`    → 点光源交互反馈（默认白色），`null` 等于关掉；
+ *  - `materialColor`      → 必须带透明度的纯色，否则把材质过滤层整个挡住。
+ * 取不到材质（API<26 / 设备不支持）时返回 undefined，调用方退回纯色底。
+ * 必须在调用点先判 API：低版本 `uiMaterial.ImmersiveStyle` 是 undefined，裸求值会抛错。
+ */
+function scheduleCreateMaterial(): uiMaterial.ImmersiveMaterial | undefined {
+  if (deviceInfo.sdkApiVersion < 26) {
+    return undefined;
+  }
+  try {
+    const supported: boolean = uiMaterial.isImmersiveMaterialSupported();
+    if (!supported) {
+      return undefined;
+    }
+    return new uiMaterial.ImmersiveMaterial({
+      style: uiMaterial.ImmersiveStyle.REGULAR,
+      materialColor: '#E60A59F7',
+      // 挤压形变作用在材质层上：层里没有可见内容时形变也看不见，所以保留材质自带的阴影，
+      // 让按下时轮廓确实有一圈跟着收缩/回弹的投影。
+      applyShadow: true,
+      interactive: true,
+      lightEffect: {}
+    });
+  } catch (_) {
+    return undefined;
+  }
+}
+
 @Component
 export struct DesktopSchedulePane {
   host?: DesktopHostActions;
@@ -286,11 +319,6 @@ export struct DesktopSchedulePane {
   onLocationRestored: () => void = (): void => {};
   onRouteChange: (location: DesktopScheduleLocation) => void = (_location: DesktopScheduleLocation): void => {};
   private routeTimer: number = -1;
-  /**
-   * 顶部「新建」按钮组的沉浸光感材质（REGULAR + 按压触点光感 + 品牌色 tint）。
-   * 取不到（API<26 / 设备不支持）时是 undefined ⇒ 退回原来的品牌纯色底，按钮照样可用。
-   */
-  private readonly createMaterial = composerButtonMaterial($r('sys.color.brand'));
   @State private tasks: Object[] = [];
   @State private rows: Object[] = [];
   @State private catalogError: string = '';
@@ -350,8 +378,11 @@ export struct DesktopSchedulePane {
   private active: boolean = false;
   private pendingLocation?: DesktopScheduleLocation;
 
+  private createMaterial?: uiMaterial.ImmersiveMaterial = undefined;
+
   aboutToAppear(): void {
     this.active = true;
+    this.createMaterial = scheduleCreateMaterial();
     this.pendingLocation = this.requestedLocation;
     if (this.pendingLocation !== undefined) {
       this.filter = this.pendingLocation.filter ?? this.filter;
@@ -2028,7 +2059,7 @@ export struct DesktopSchedulePane {
   @Builder
   private CreateButtons() {
     Row() {
-      Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.EMPHASIZED }) {
+      Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
         Row({ space: 6 }) {
           Image($r('app.media.dsh_reference_menu_plus_inverse')).width(13).height(13).supportSvg2(true)
             .accessibilityLevel('no')
@@ -2036,18 +2067,20 @@ export struct DesktopSchedulePane {
         }
       }.key('desktopScheduleNew').height(32).padding({ left: 12, right: 12 })
         .borderRadius({ topLeft: 12, bottomLeft: 12, topRight: 0, bottomRight: 0 })
-        // 沉浸光感：材质不能与 backgroundColor / borderWidth 同点设置（ImmersiveMaterialKit 纪律③），
-        // 取到材质时把底色让给材质（品牌色走 materialColor）；取不到就保持原来的品牌纯色底。
-        .backgroundColor(this.createMaterial === undefined ? $r('sys.color.brand') : Color.Transparent)
+        // 沉浸光感：真机实测「内容区」里 systemMaterial 完全不出层——把同一份材质挂到普通
+        // Column 上，采样像素与页面底色一模一样；改成 aboutToAppear 里再构造也一样（排除构造时机）。
+        // 系统只在菜单 / 弹层这类系统表面渲染材质，页面内容里的按钮拿不到光感层与按压形变。
+        // 所以底色用半透明品牌色兜底；材质继续挂着，换到能出层的场景/设备上会自动叠加。
+        .backgroundColor($r('app.color.desktop_schedule_create_fill'))
         .systemMaterial(this.createMaterial)
         .enabled(!this.busy && !this.draftBusy)
         .onClick((): void => { this.openDraft($r('app.string.desktop_schedule_creation_create_prompt')); })
-      Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.EMPHASIZED }) {
+      Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
         Image($r('app.media.dsh_queue_chevron_down_outline_inverse')).width(12).height(12).supportSvg2(true)
           .accessibilityLevel('no')
       }.key('desktopScheduleCreateOptions').height(32).width(30).padding(0)
         .borderRadius({ topLeft: 0, bottomLeft: 0, topRight: 12, bottomRight: 12 })
-        .backgroundColor(this.createMaterial === undefined ? $r('sys.color.brand') : Color.Transparent)
+        .backgroundColor($r('app.color.desktop_schedule_create_fill'))
         .systemMaterial(this.createMaterial)
         .accessibilityText($r('app.string.desktop_schedule_creation_create_method'))
         .enabled(!this.busy && !this.draftBusy)
@@ -2062,29 +2095,44 @@ export struct DesktopSchedulePane {
   }
 
   build() {
-    // TaskManagerPage.module.css：.pageContent 底 48、标题行 padding-top 28 且 margin-bottom 24、
-    // .listRows 行距 2（.pageHeading:57-67、:40-48、:298-305）。
-    Column({ space: 24 }) {
-      Row({ space: 16 }) {
-        Text($r('app.string.desktop_experiment_schedule')).fontSize(20).lineHeight(28).fontWeight(FontWeight.Medium).layoutWeight(1)
-        this.CreateButtons()
-        Button($r('app.string.desktop_schedule_web'), { buttonStyle: ButtonStyleMode.TEXTUAL })
-          .key('desktopScheduleOpenWeb').enabled(!this.busy).onClick((): void => { this.openWebLocation(); })
-      }.width('100%')
-      if (this.busy) { LoadingProgress().width(20).height(20) }
-      if (this.status !== '') {
-        Text(this.status).key('desktopScheduleStatus').fontSize(13).fontColor($r('sys.color.font_secondary')).width('100%')
-      }
-      Row({ space: 14 }) {
-        // WebUI 到 760 才收起列表、只留详情（CSS:1408-1416），此前是 840。
-        if (!this.splitPane()) { this.List() }
-        if (this.hasDetail()) { this.Detail() }
-      }.width('100%').layoutWeight(1).alignItems(VerticalAlign.Top)
-    }.padding({ left: this.pageInset(), right: this.pageInset(), top: 28, bottom: 48 })
-      .height('100%').layoutWeight(1).alignItems(HorizontalAlign.Start)
-      .onAreaChange((_old: Area, area: Area): void => {
-        const width = Number(area.width);
-        if (Number.isFinite(width) && Math.abs(width - this.paneWidth) >= 1) { this.paneWidth = width; }
-      })
+    // 标题行挪进 Navigation 的标题栏：内容区里的 systemMaterial 不出层（真机实测），
+    // 只有标题栏 / tabBar / 菜单 / 弹层这类系统表面才可能吃到沉浸材质。
+    // 正文继续放在内容区里，内边距与行距不变。
+    Navigation() {
+      // TaskManagerPage.module.css：.pageContent 底 48、.listRows 行距 2（:40-48、:298-305）。
+      Column({ space: 24 }) {
+        if (this.busy) { LoadingProgress().width(20).height(20) }
+        if (this.status !== '') {
+          Text(this.status).key('desktopScheduleStatus').fontSize(13).fontColor($r('sys.color.font_secondary')).width('100%')
+        }
+        Row({ space: 14 }) {
+          // WebUI 到 760 才收起列表、只留详情（CSS:1408-1416），此前是 840。
+          if (!this.splitPane()) { this.List() }
+          if (this.hasDetail()) { this.Detail() }
+        }.width('100%').layoutWeight(1).alignItems(VerticalAlign.Top)
+      }.padding({ left: this.pageInset(), right: this.pageInset(), top: 12, bottom: 48 })
+        .width('100%').height('100%').alignItems(HorizontalAlign.Start)
+        .onAreaChange((_old: Area, area: Area): void => {
+          const width = Number(area.width);
+          if (Number.isFinite(width) && Math.abs(width - this.paneWidth) >= 1) { this.paneWidth = width; }
+        })
+    }
+    .title(this.PageHeader())
+    .titleMode(NavigationTitleMode.Mini)
+    .hideBackButton(true)
+    .hideTitleBar(false)
+    .mode(NavigationMode.Stack)
+    .width('100%').height('100%')
+  }
+
+  @Builder
+  private PageHeader() {
+    Row({ space: 16 }) {
+      Text($r('app.string.desktop_experiment_schedule')).fontSize(20).lineHeight(28).fontWeight(FontWeight.Medium).layoutWeight(1)
+      this.CreateButtons()
+      Button($r('app.string.desktop_schedule_web'), { buttonStyle: ButtonStyleMode.TEXTUAL })
+        .key('desktopScheduleOpenWeb').enabled(!this.busy).onClick((): void => { this.openWebLocation(); })
+    }
+    .width('100%').padding({ left: this.pageInset(), right: this.pageInset(), top: 8, bottom: 8 })
   }
 }
