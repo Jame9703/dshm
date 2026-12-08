@@ -334,6 +334,10 @@ export struct DesktopSchedulePane {
   private searchIndex?: DesktopPluginComponentSearch;
   private searchRevision: number = 0;
   @State private paneWidth: number = 0;
+  /** 「新建」整颗按钮的宽度：用来把右侧箭头的 30vp 命中区从「直接新建」里排掉。 */
+  @State private createButtonWidth: number = 0;
+  /** 「创建方式」菜单是否展开（整颗按钮共用一个菜单）。 */
+  @State private createMenuOpen: boolean = false;
   @State private conflict: boolean = false;
   private stopCatalog?: () => void;
   private originalTitle: string = '';
@@ -2058,34 +2062,51 @@ export struct DesktopSchedulePane {
 
   @Builder
   private CreateButtons() {
-    Row() {
-      Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+    // 一整颗按钮，不再拆左右两段：沉浸材质的按压挤压形变作用在**整颗控件**上，
+    // 拆成两个 Button 会各形各的、接缝处很割裂。右侧箭头只是「创建方式」的命中区，
+    // 点它开菜单（bindMenu），其余部分直接新建。
+    Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+      Row() {
         Row({ space: 6 }) {
           Image($r('app.media.dsh_reference_menu_plus_inverse')).width(13).height(13).supportSvg2(true)
             .accessibilityLevel('no')
           Text($r('app.string.desktop_schedule_creation_new')).fontSize(13).fontColor(Color.White)
         }
-      }.key('desktopScheduleNew').height(32).padding({ left: 12, right: 12 })
-        .borderRadius({ topLeft: 12, bottomLeft: 12, topRight: 0, bottomRight: 0 })
-        // 沉浸光感：真机实测「内容区」里 systemMaterial 完全不出层——把同一份材质挂到普通
-        // Column 上，采样像素与页面底色一模一样；改成 aboutToAppear 里再构造也一样（排除构造时机）。
-        // 系统只在菜单 / 弹层这类系统表面渲染材质，页面内容里的按钮拿不到光感层与按压形变。
-        // 所以底色用半透明品牌色兜底；材质继续挂着，换到能出层的场景/设备上会自动叠加。
-        .backgroundColor($r('app.color.desktop_schedule_create_fill'))
-        .systemMaterial(this.createMaterial)
-        .enabled(!this.busy && !this.draftBusy)
-        .onClick((): void => { this.openDraft($r('app.string.desktop_schedule_creation_create_prompt')); })
-      Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
         Image($r('app.media.dsh_queue_chevron_down_outline_inverse')).width(12).height(12).supportSvg2(true)
-          .accessibilityLevel('no')
-      }.key('desktopScheduleCreateOptions').height(32).width(30).padding(0)
-        .borderRadius({ topLeft: 0, bottomLeft: 0, topRight: 12, bottomRight: 12 })
-        .backgroundColor($r('app.color.desktop_schedule_create_fill'))
-        .systemMaterial(this.createMaterial)
-        .accessibilityText($r('app.string.desktop_schedule_creation_create_method'))
-        .enabled(!this.busy && !this.draftBusy)
-        .bindMenu(this.creationActions(), desktopMenuOptions(Placement.BottomRight))
+          .accessibilityLevel('no').margin({ left: 8 })
+      }
+    }.key('desktopScheduleNew').height(32).padding({ left: 12, right: 10 }).borderRadius(12)
+      // 底色兜底 + 材质（材质在 Navigation 标题栏这类系统表面才出层，见 build() 头注）。
+      .backgroundColor($r('app.color.desktop_schedule_create_fill'))
+      .systemMaterial(this.createMaterial)
+      .enabled(!this.busy && !this.draftBusy)
+      .onAreaChange((_old: Area, area: Area): void => { this.createButtonWidth = Number(area.width); })
+      .accessibilityText($r('app.string.desktop_schedule_creation_new'))
+      // 整颗按钮只挂一个菜单：右侧箭头区点开「创建方式」，其余区域直接新建。
+      .bindMenu(this.createMenuOpen, this.CreationMenu, this.createMenuOptions())
+      .onClick((event: ClickEvent): void => {
+        if (this.createButtonWidth > 0 && Number(event.x) > this.createButtonWidth - 30) {
+          this.createMenuOpen = true;
+          return;
+        }
+        this.openDraft($r('app.string.desktop_schedule_creation_create_prompt'));
+      })
+  }
+
+  @Builder
+  private CreationMenu() {
+    Menu() {
+      DesktopMenuRows(this.creationActions(), 'desktopScheduleCreateMenu-', (index: number): void => {
+        this.createMenuOpen = false;
+        this.creationActions()[index]?.action();
+      })
     }
+  }
+
+  private createMenuOptions(): MenuOptions {
+    const options = desktopMenuOptions(Placement.BottomRight);
+    options.onDisappear = (): void => { this.createMenuOpen = false; };
+    return options;
   }
 
   // WebUI 的 .pageContent 用 clamp(24px, 4vw, 48px) 做左右内边距、max-width 为 960 加两侧内边距；
