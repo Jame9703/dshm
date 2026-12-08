@@ -10,8 +10,13 @@
  * 实现取「静止=Text 省略号 / 悬停=横向 Scroll 单向滚动」两条分支：
  * 静止分支保留省略号，悬停分支让 Text 拿到自身宽度再滚到 `content - viewport`。
  * Scroll 关掉交互（`enableScrollInteraction(false)`），滚轮/拖动不会抢行内点击与拖拽手势。
+ *
+ * 注意：这里只能滚出**标题字符串本身**的内容。宿主给的 `title` 若被截断（例如
+ * 会话标题生成失败时按固定长度截断），侧栏就只会显示那段短标题——不要试图在这里补全，
+ * 标题来源在 `session/list` 的 `projections.values.title`。
  */
 import { motionDuration } from 'platform';
+import { LengthMetrics } from '@kit.ArkUI';
 
 /** WebUI 观感是匀速；这里取 36vp/s，短标题再给一个下限，避免一帧闪过去。 */
 const MARQUEE_SPEED: number = 36;
@@ -28,12 +33,13 @@ export struct DesktopSidebarMarquee {
   @State private contentWidth: number = 0;
   @State private viewportWidth: number = 0;
   private readonly scroller: Scroller = new Scroller();
-  private started: boolean = false;
+  /** 上一次真正下发的滚动距离：可视宽度变化时据此判断要不要续跑。 */
+  private applied: number = 0;
 
   private activeChanged(): void {
     if (!this.active) {
       // 回到静止分支：Scroll 卸载后本身就在起点，清掉测量值让下一次悬停重新起跑。
-      this.started = false;
+      this.applied = 0;
       this.contentWidth = 0;
       this.viewportWidth = 0;
     }
@@ -44,12 +50,21 @@ export struct DesktopSidebarMarquee {
   }
 
   private start(): void {
+    // 两个宽度都量到才起跑：只拿到一半（例如内容已量到、视口还是 0）时算出的距离是错的，
+    // 之后视口补齐又要按新距离重跑，肉眼就是「忽快忽慢」。等齐再跑，一次到位。
+    if (!this.active || this.contentWidth <= 0 || this.viewportWidth <= 0) { return; }
     const distance = this.distance();
-    if (!this.active || this.started || distance <= 0) { return; }
-    this.started = true;
-    // 减动效开启时 duration=0：直接落到末端，不再做位移动画。
-    const duration = motionDuration(Math.max(MARQUEE_MIN_MS, Math.round(distance / MARQUEE_SPEED * 1000)),
+    if (distance <= 0) { return; }
+    // 悬停后行尾动作（置顶 / 归档 / 更多）出现会挤窄标题：按**剩余**距离续跑，
+    // 时长 = 剩余距离 / 速度，匀速观感不变（首跑用更长的下限，避免短标题一帧闪过去）。
+    const previous = this.applied;
+    const delta = Math.abs(distance - previous);
+    if (previous > 0 && delta < 1) { return; }
+    const floor = previous > 0 ? 120 : MARQUEE_MIN_MS;
+    const duration = motionDuration(Math.max(floor, Math.round(delta / MARQUEE_SPEED * 1000)),
       this.getUIContext().getHostContext());
+    this.applied = distance;
+    // 减动效开启时 duration=0：直接落到末端，不再做位移动画。
     const animation: ScrollAnimationOptions = { duration: duration, curve: Curve.Linear };
     const options: ScrollOptions = { xOffset: distance, yOffset: 0, animation: animation };
     this.scroller.scrollTo(options);
@@ -71,6 +86,9 @@ export struct DesktopSidebarMarquee {
       }
       .scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off)
       .edgeEffect(EdgeEffect.None).enableScrollInteraction(false)
+      // WebUI「跑马灯把还在藏字的左右两端渐隐」用系统能力：Scroll 自带的边缘渐隐，
+      // 只在内容真的越过该边时出现（左端滚出后才淡出左缘），不需要自己画渐变。
+      .fadingEdge(true, { fadingEdgeLength: LengthMetrics.vp(8) })
       .width('100%').height(20).align(Alignment.Start)
       .onAreaChange((_old: Area, area: Area): void => {
         this.viewportWidth = Number(area.width);
