@@ -999,7 +999,9 @@ export struct DesktopPluginsPane {
   }
 
   private scrollToTop(): void {
-    try { this.pageScroller.scrollEdge(Edge.Top); } catch (_) {}
+    // 【不要用 scrollEdge(Edge.Top)】它默认带动画：进二级页时列表会被"吸"着往上滚一段，
+    // 看起来像打开后自己滚动。二级页要一打开就在顶部，所以直接无动画归零。
+    try { this.pageScroller.scrollTo({ xOffset: 0, yOffset: 0, animation: false }); } catch (_) {}
   }
 
   private async loadBasicScopes(host: DesktopHostActions): Promise<void> {
@@ -4392,7 +4394,10 @@ export struct DesktopPluginsPane {
         }
       }.key(BUNDLE_DETAIL_BACK_ID).id(BUNDLE_DETAIL_BACK_ID)
         .height(32).padding({ left: 10, right: 12 }).borderRadius(16)
-        .backgroundColor($r('sys.color.background_secondary')).hoverEffect(HoverEffect.None)
+        // 沉浸光感只给返回按钮：材质不能与 backgroundColor 同点设置，取到材质时底色让位。
+        .backgroundColor(this.navMaterial === undefined ? $r('sys.color.background_secondary') : Color.Transparent)
+        .systemMaterial(this.navMaterial)
+        .hoverEffect(HoverEffect.None)
         .accessibilityText(this.moreOpen ? $r('app.string.desktop_plugin_list_back_more') : $r('app.string.desktop_plugin_detail_back'))
         .onClick((): void => { this.backFromBundleDetail(); })
         .onKeyEvent((event: KeyEvent): boolean =>
@@ -4402,8 +4407,7 @@ export struct DesktopPluginsPane {
         .layoutWeight(1)
     }
     .width('100%').constraintSize({ maxWidth: PLUGIN_CONTENT_MAX_WIDTH })
-    // 沉浸光感：8% 的中性 tint + 材质，只在 Navigation 标题栏这类系统表面出层。
-    .systemMaterial(this.navMaterial)
+    // 条带本身不挂材质（用户要求只让返回按钮有光感），保持页面底色。
     .padding({ left: this.pageInset(), right: this.pageInset(), top: 6, bottom: 6 })
   }
 
