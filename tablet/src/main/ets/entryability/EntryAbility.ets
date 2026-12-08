@@ -1244,12 +1244,13 @@ export default class EntryAbility extends UIAbility {
       return this.startHostWithRecovery(host, runtime);
     }).then((s: HostStartResult) => {
       hilog.warn(DOMAIN, TAG, 'DSHM-AUTO 启动 Host：ok=%{public}s url=%{public}s note=%{public}s',
-        s.ok ? 'true' : 'false', s.handle === null ? '' : s.handle.url.split('?')[0].split('#')[0], s.note);
+        s.ok ? 'true' : 'false', s.handle === null ? '' : s.handle.url.split('?')[0].split('#')[0], this.hostNoteText(s.note));
       if (s.ok && s.handle !== null) {
         AppStorage.setOrCreate<string>(KEY_HOST_BOOT_ERROR, '');
         this.adoptLocalHost(s.handle.url);
       } else {
-        const message: string = s.note.length > 0 ? s.note : '核心启动失败：未返回可用 Host';
+        const note: string = this.hostNoteText(s.note);
+        const message: string = note.length > 0 ? note : '核心启动失败：未返回可用 Host';
         AppStorage.setOrCreate<string>(KEY_HOST_BOOT_ERROR, message);
         hilog.error(DOMAIN, TAG, 'DSHM-AUTO 失败已发布到页面：%{public}s', message);
       }
@@ -1283,25 +1284,25 @@ export default class EntryAbility extends UIAbility {
         if (s.ok && s.handle !== null) {
           if (round > 1) {
             hilog.warn(DOMAIN, TAG, 'DSHM-AUTO 第 %{public}d 轮重试后拿到可用 Host（%{public}s）',
-              round, s.note);
+              round, this.hostNoteText(s.note));
           }
           return Promise.resolve(s);
         }
         const alive: boolean = runtime.isRunning();
         if (!alive) {
           hilog.error(DOMAIN, TAG, 'DSHM-AUTO 第 %{public}d 轮失败且宿主线程已退出，不再重试：%{public}s',
-            round, s.note);
+            round, this.hostNoteText(s.note));
           return Promise.resolve(s);
         }
         if (Date.now() >= deadline) {
           hilog.error(DOMAIN, TAG,
             'DSHM-AUTO 第 %{public}d 轮仍未就绪，恢复窗口 %{public}d ms 已用尽：%{public}s',
-            round, HOST_BOOT_RECOVERY_MS, s.note);
+            round, HOST_BOOT_RECOVERY_MS, this.hostNoteText(s.note));
           return Promise.resolve(s);
         }
         hilog.warn(DOMAIN, TAG,
           'DSHM-AUTO 第 %{public}d 轮未就绪，但宿主仍在运行 ⇒ 等 %{public}d ms 后重试：%{public}s',
-          round, HOST_BOOT_RETRY_INTERVAL_MS, s.note);
+          round, HOST_BOOT_RETRY_INTERVAL_MS, this.hostNoteText(s.note));
         return new Promise<void>((resolve: () => void) => {
           setTimeout(() => {
             resolve();
@@ -1324,6 +1325,17 @@ export default class EntryAbility extends UIAbility {
    *
    * 启动参数给的 Host 优先级更高：那种情况下**不覆盖**用户明确指定的目标。
    */
+  private hostNoteText(value: ResourceStr): string {
+    if (typeof value === 'string') {
+      return value;
+    }
+    try {
+      return this.context.resourceManager.getStringSync(value);
+    } catch (e) {
+      return '';
+    }
+  }
+
   private adoptLocalHost(handleUrl: string): void {
     if (this.launchHostProvided) {
       hilog.info(DOMAIN, TAG, '本端 Host 已起，但启动参数指定了别的 Host：不覆盖');
