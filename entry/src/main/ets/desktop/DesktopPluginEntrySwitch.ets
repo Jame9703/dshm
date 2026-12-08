@@ -1,4 +1,5 @@
 import { KeyCode } from '@kit.InputKit';
+import { controlMaterial } from 'platform';
 
 export function desktopActivateOnEnter(event: KeyEvent, activate: () => void): boolean {
   const key = event.keyCode;
@@ -68,7 +69,7 @@ export struct DesktopPluginEntrySwitch {
   }
 
   build() {
-    Toggle({ type: ToggleType.Switch, isOn: $$this.checked }).width(36).height(22)
+    Toggle({ type: ToggleType.Switch, isOn: $$this.checked }).systemMaterial(controlMaterial()).width(36).height(22)
       .key(this.controlId)
       .id(this.controlId)
       .accessibilityText($r('app.string.desktop_plugin_list_toggle', this.title))

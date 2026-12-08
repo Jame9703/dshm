@@ -1,7 +1,7 @@
 import { KeyCode } from '@kit.InputKit';
 import { projectModelCatalog } from 'appstate';
 import type { ModelOption } from 'appstate';
-import { openExternalUrl } from 'platform';
+import { controlMaterial, openExternalUrl } from 'platform';
 import { getArray, getBoolean, getField, getRecord, getString } from 'connection';
 import { CREDENTIALS_DESCRIBE_ENDPOINT, CREDENTIALS_SET_ENDPOINT, MODEL_CATALOG_ENDPOINT, SETTINGS_CONFLICT, SETTINGS_DESCRIBE_ENDPOINT,
   SETTINGS_MUTATE_ENDPOINT } from 'dshcompat';
@@ -1048,7 +1048,7 @@ export struct DesktopPluginSettings {
       Text($r('app.string.desktop_plugin_settings_model_selection')).fontSize(14).lineHeight(22).fontWeight(600)
       Row({ space: 12 }) {
         Text($r('app.string.desktop_plugin_settings_allow_subagent_model')).fontSize(14).layoutWeight(1)
-        Toggle({ type: ToggleType.Switch, isOn: this.subagentAuthorization().enabled })
+        Toggle({ type: ToggleType.Switch, isOn: this.subagentAuthorization().enabled }).systemMaterial(controlMaterial())
           .key('pluginSetting-subagentModelToggle')
           .accessibilityText($r('app.string.desktop_plugin_settings_allow_subagent_model'))
           .enabled(this.canEdit()).onChange((enabled: boolean): void => {
@@ -1242,7 +1242,7 @@ export struct DesktopPluginSettings {
     Column({ space: 10 }) {
       Row({ space: 10 }) {
         Text($r('app.string.desktop_worktree_retain_on_archive')).fontSize(14).lineHeight(22).layoutWeight(1)
-        Toggle({ type: ToggleType.Switch, isOn: this.retainOnArchive() })
+        Toggle({ type: ToggleType.Switch, isOn: this.retainOnArchive() }).systemMaterial(controlMaterial())
           .key(DESKTOP_WORKTREE_RETAIN_INPUT_ID).id(DESKTOP_WORKTREE_RETAIN_INPUT_ID)
           .enabled(this.canEdit()).accessibilityText($r('app.string.desktop_worktree_retain_on_archive'))
           .onChange((enabled: boolean): void => { this.changeRetainOnArchive(enabled); })

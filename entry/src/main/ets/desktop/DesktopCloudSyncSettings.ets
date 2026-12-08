@@ -3,7 +3,7 @@ import { LengthMetrics } from '@kit.ArkUI';
 import {
   CLOUD_ACTION_DISABLE, CLOUD_ACTION_ENABLE, CLOUD_ACTION_LOGIN, CLOUD_ACTION_PULL, CLOUD_ACTION_RESTORE,
   CLOUD_ACTION_SIGNOUT, CLOUD_ACTION_UPLOAD, KindStat, TaskProgress, decideCloudAction, dialogMaterial, initialProgress,
-  progressRatio
+  progressRatio, controlMaterial
 } from 'platform';
 import { DesktopCloudSyncActivity, DesktopCloudSyncOverview, DesktopCloudSyncPort, DesktopCloudPlugin,
   createDesktopCloudSyncPort } from './DesktopCloudSyncPort';
@@ -378,7 +378,7 @@ export struct DesktopCloudSyncSettings {
     this.Fact($r('app.string.desktop_cloud_enable'), this.view?.enabled ? $r('app.string.desktop_cloud_enable_hint') :
       $r('app.string.desktop_cloud_disable_hint'), this.view?.enabled ? $r('app.string.desktop_cloud_enabled') :
       $r('app.string.desktop_cloud_disabled'), this.view?.enabled ? $r('sys.color.confirm') : $r('sys.color.font_secondary'))
-    Toggle({ type: ToggleType.Switch, isOn: this.view?.enabled === true }).key('desktopCloudToggle')
+    Toggle({ type: ToggleType.Switch, isOn: this.view?.enabled === true }).systemMaterial(controlMaterial()).key('desktopCloudToggle')
       .accessibilityText($r('app.string.desktop_cloud_enable')).enabled(!this.busy && !this.running)
       .onChange((on: boolean): void => { this.setEnabled(on); })
     this.Fact($r('app.string.desktop_cloud_service'), this.view?.cloudText ?? '', this.view?.cloudBadge ?? '',

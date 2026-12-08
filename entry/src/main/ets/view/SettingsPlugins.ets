@@ -46,6 +46,7 @@ import { PluginNative } from 'appstate';
 import type { PluginRow } from 'appstate';
 import { fileIo } from '@kit.CoreFileKit';
 import { common } from '@kit.AbilityKit';
+import { controlMaterial } from 'platform';
 
 /** 安装结果轮询间隔（ms），与 Host 队列轮询同拍。 */
 const INSTALL_POLL_MS = 2000;
@@ -212,7 +213,7 @@ export struct SettingsPlugins {
         // acceptRisk !== true 时会直接抛错（不是端侧加的装饰性确认），所以这里
         // 默认 false 且「授予」按钮在未勾选时禁用——避免点了才被上游拒绝。
         Row({ space: Sp.S }) {
-          Toggle({ type: ToggleType.Switch, isOn: this.compatAcceptRisk })
+          Toggle({ type: ToggleType.Switch, isOn: this.compatAcceptRisk }).systemMaterial(controlMaterial())
             .onChange((isOn: boolean) => {
               this.compatAcceptRisk = isOn;
             })

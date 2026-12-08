@@ -3,6 +3,7 @@ import { desktopTimelinePercent } from './DesktopTimelinePreferences';
 import { previewDesktopTimelineCheckpoint } from './DesktopTimelineCheckpoint';
 import type { DesktopTimelineCheckpointPreview } from './DesktopTimelineCheckpoint';
 import { pickDesktopTimelineCheckpoint } from './DesktopTimelineTransferIO';
+import { controlMaterial } from 'platform';
 
 export interface DesktopTimelineImportRequest {
   id: string;
@@ -125,7 +126,7 @@ export struct DesktopTimelineTransferDialog {
       }
       Row({ space: 8 }) {
         Text($r('app.string.desktop_timeline_transfer_continue')).fontSize(14).layoutWeight(1)
-        Toggle({ type: ToggleType.Switch, isOn: this.proceed }).key('desktopTimelineTransferContinue')
+        Toggle({ type: ToggleType.Switch, isOn: this.proceed }).systemMaterial(controlMaterial()).key('desktopTimelineTransferContinue')
           .accessibilityText($r('app.string.desktop_timeline_transfer_continue')).enabled(!this.busy)
           .onChange((value: boolean): void => {
             if (this.busy || value === this.proceed) { return; }
@@ -135,7 +136,7 @@ export struct DesktopTimelineTransferDialog {
       }.width('100%')
       Row({ space: 8 }) {
         Text($r('app.string.desktop_timeline_transfer_copy')).fontSize(14).layoutWeight(1)
-        Toggle({ type: ToggleType.Switch, isOn: this.copy }).key('desktopTimelineTransferCopy')
+        Toggle({ type: ToggleType.Switch, isOn: this.copy }).systemMaterial(controlMaterial()).key('desktopTimelineTransferCopy')
           .accessibilityText($r('app.string.desktop_timeline_transfer_copy')).enabled(!this.busy)
           .onChange((value: boolean): void => {
             if (this.busy || value === this.copy) { return; }

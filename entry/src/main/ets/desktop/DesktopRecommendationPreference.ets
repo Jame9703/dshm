@@ -1,6 +1,7 @@
 import { KeyCode } from '@kit.InputKit';
 import { StartupFrameCallback } from '../common/DesktopStartup';
 import { desktopMenuOptions } from './DesktopMenuOptions';
+import { controlMaterial } from 'platform';
 
 const DETAILS_BUTTON_ID: string = 'desktopRecommendationsInfo';
 const DETAILS_POPUP_ID: string = 'desktopRecommendationsDetailsPopup';
@@ -216,7 +217,7 @@ export struct DesktopRecommendationPreference {
           }
         }.layoutWeight(1).alignItems(HorizontalAlign.Start)
         ForEach([this.toggleEpoch], (_epoch: number): void => {
-          Toggle({ type: ToggleType.Switch, isOn: this.checked }).width(36).height(22)
+          Toggle({ type: ToggleType.Switch, isOn: this.checked }).systemMaterial(controlMaterial()).width(36).height(22)
             .key('desktopRecommendationsToggle').accessibilityText($r('app.string.desktop_recommendations_title'))
             .enabled(this.controlAvailable).onChange((enabled: boolean): void => { this.onChoose(enabled); })
         }, (epoch: number): string => epoch.toString())

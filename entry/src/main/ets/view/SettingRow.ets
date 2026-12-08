@@ -22,6 +22,7 @@ import { KeyCode } from '@kit.InputKit';
 import { StartupFrameCallback } from '../common/DesktopStartup';
 import { desktopMenuOptions } from '../desktop/DesktopMenuOptions';
 import { DesktopChatLinkCopy, desktopChatLinkCopy, desktopChatLinkValueLabel } from '../desktop/DesktopChatLinkCopy';
+import { controlMaterial } from 'platform';
 
 const LINK_OPENING_KEY: string = 'ui-chat.linkOpening';
 const LINK_BUTTON_ID: string = 'desktopLinkOpening';
@@ -608,7 +609,7 @@ export struct SettingRow {
       }
 
       if (this.item.kind === SettingKind.TOGGLE) {
-        Toggle({ type: ToggleType.Switch, isOn: this.item.boolValue })
+        Toggle({ type: ToggleType.Switch, isOn: this.item.boolValue }).systemMaterial(controlMaterial())
           .enabled(!this.item.readOnly)
           .onChange((on: boolean) => {
             this.onToggleSetting(this.item.key, on);

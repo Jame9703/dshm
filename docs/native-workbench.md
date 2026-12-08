@@ -22,6 +22,15 @@
 
 每次打开设置浮层都会在打开动作开始时预取第一项「账号与余额」（`account/getProfile` 与 `account/getBalance` 并发），与弹窗动画并行，不排在弹层完全展开之后，打开失败也不丢这次加载。飞行中的请求会复用；结果与当前快照一致时不再发布，设置卡片与侧栏账号入口不会因此重绘。开设置不再强制立刻读一次账号通知，通知沿用宿主给出的 `nextPollAfterSeconds` 调度，只在轮询链未运行时补启动。
 
+## 原生控件材质
+
+entry 里全部 17 个 `Toggle({ type: ToggleType.Switch })` 声明点显式挂 `systemMaterial(controlMaterial())`
+（API < 26 时 `controlMaterial()` 返回 undefined，等于走组件默认效果）。官方口径：`ToggleType.Switch` 传入的材质参数
+只作开启标记，实际视觉由组件内部预设（滑块大小 / 样式 / 阴影），随设备算力档位变化；`ToggleType.Checkbox` 未适配；
+`Button` / `ChipGroup` / `SegmentButton` 的材质只在 Navigation 标题栏或横向 Tabs 底部 TabBar 生效，内容区设置不生效。
+真机（MateBook 14 2in1，API 26）实测 `uiMaterial.isImmersiveMaterialSupported()=false`、`getMaterialInfo().state=DEFAULT`、
+`getGlobalMaterialLevel()=SMOOTH`，该机当前不出任何沉浸材质（现有弹窗 / 菜单 / 输入卡同样无材质），因此开关外观无变化。
+
 ## 会话输入卡
 
 支持系统沉浸材质的设备上，已有会话的输入卡和目标、待办、时间线、队列停靠条位于横向底部 TabBar。卡片使用 ArkUI 厚材质，输入卡的圆角边界由独立外阴影勾勒。交互形变用于加号、可用的发送主键和返回最新按钮。发送主键以灰色呈现禁用态，以品牌蓝呈现可用态和发送进度。正文列表在 TabBar 外，可以滚到卡片下方，并按底栏实测高度预留末尾空间。审核、修复和发送提示为正文单独留位。工作台使用应用级深浅色配置。

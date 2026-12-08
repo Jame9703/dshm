@@ -4,6 +4,7 @@ import { desktopMenuOptions } from '../desktop/DesktopMenuOptions';
 import { desktopPiAiAddReasoningLevel, desktopPiAiChangeReasoningLevel, desktopPiAiChangeReasoningWire,
   desktopPiAiReasoningChoices, desktopPiAiReasoningEnabled, desktopPiAiReasoningLabel, desktopPiAiReasoningModel }
   from '../desktop/DesktopPiAiReasoning';
+import { controlMaterial } from 'platform';
 
 @Component
 export struct PiAiModelReasoning {
@@ -126,7 +127,7 @@ export struct PiAiModelReasoning {
             systemMaterial: desktopMenuOptions(Placement.Right).systemMaterial,
             onStateChange: (event): void => { if (!event.isVisible) { this.helpVisible = false; } } })
         Blank()
-        Toggle({ type: ToggleType.Switch, isOn: this.reasoningOn() })
+        Toggle({ type: ToggleType.Switch, isOn: this.reasoningOn() }).systemMaterial(controlMaterial())
           .key('desktopPiAiReasoningToggle-' + this.rowIndex)
           .accessibilityText($r('app.string.desktop_model_reasoning_title_at', (this.rowIndex + 1).toString()))
           .enabled(this.editingEnabled).onChange((enabled: boolean): void => { this.changeOn(enabled); })

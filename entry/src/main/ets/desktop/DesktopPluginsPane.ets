@@ -5,7 +5,7 @@ import { KeyCode } from '@kit.InputKit';
 import { LengthMetrics } from '@kit.ArkUI';
 import { url } from '@kit.ArkTS';
 import { PLUGIN_INVENTORY_ENDPOINT, SETTINGS_DESCRIBE_ENDPOINT } from 'dshcompat';
-import { dialogMaterial } from 'platform';
+import { controlMaterial, dialogMaterial } from 'platform';
 import { DesktopHostActions, desktopHostItems, desktopLocalizedText } from './DesktopHostActions';
 import type { DesktopPluginDetailImageLoader } from './DesktopHostActions';
 import { desktopMenuOptions } from './DesktopMenuOptions';
@@ -2565,7 +2565,7 @@ export struct DesktopPluginsPane {
   private BundleEnableToggle(row: DesktopPluginRow, detail: boolean) {
     // WebUI dsh-client-ui-primitives/src/Switch.module.css:5-17 `.switch{width:36;height:20;padding:2}`、
     // :33-41 `.thumb{16×16}`；原生 36×22 的轨道高改 20（缩略块由系统实现，需真机复核视觉）。
-    Toggle({ type: ToggleType.Switch, isOn: row.enabled }).width(36).height(20)
+    Toggle({ type: ToggleType.Switch, isOn: row.enabled }).systemMaterial(controlMaterial()).width(36).height(20)
       .key(this.bundleToggleId(row.id, detail))
       .id(this.bundleToggleId(row.id, detail))
       .accessibilityText($r('app.string.desktop_plugin_list_toggle', row.title))

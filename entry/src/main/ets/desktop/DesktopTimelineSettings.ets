@@ -1,4 +1,5 @@
 import { getArray, getBoolean, getField, getString } from 'connection';
+import { controlMaterial } from 'platform';
 import { SETTINGS_CONFLICT, SETTINGS_DESCRIBE_ENDPOINT, SETTINGS_MUTATE_ENDPOINT } from 'dshcompat';
 import { DesktopHostActions, desktopHostProblem } from './DesktopHostActions';
 import { desktopMenuOptions } from './DesktopMenuOptions';
@@ -227,7 +228,7 @@ export struct DesktopTimelineSettings {
   private SwitchField(field: string, title: Resource, invert: boolean = false) {
     Row({ space: 10 }) {
       Text(title).layoutWeight(1).fontSize(14)
-      Toggle({ type: ToggleType.Switch, isOn: this.value(field) === !invert }).enabled(this.canEdit())
+      Toggle({ type: ToggleType.Switch, isOn: this.value(field) === !invert }).systemMaterial(controlMaterial()).enabled(this.canEdit())
         .key('desktopTimelineSetting-' + field).accessibilityText(title)
         .onChange((value: boolean): void => { this.stage(field, invert ? !value : value); })
     }.width('100%')

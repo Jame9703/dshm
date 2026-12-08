@@ -31,7 +31,7 @@ import { DESKTOP_THEME_NS } from '../desktop/DesktopTheme';
 import { DesktopCodingToolsSnapshot, emptyDesktopCodingToolsSnapshot } from '../desktop/DesktopCodingTools';
 import { getBoolean, getString } from 'connection';
 import { SETTINGS_CONFLICT, SETTINGS_DESCRIBE_ENDPOINT } from 'dshcompat';
-import { readAppVersionText } from 'platform';
+import { controlMaterial, readAppVersionText } from 'platform';
 import { DesktopPermissionDefault } from '../desktop/DesktopPermissionDefault';
 import { DesktopRecommendationPreference } from '../desktop/DesktopRecommendationPreference';
 import { allowsDesktopPermissionDefault, DESKTOP_FULL_ACCESS_PRESET, DESKTOP_RECOMMENDATIONS_SETTINGS_NS,
@@ -319,7 +319,7 @@ export struct SettingsGeneral {
           .fontColor($r('sys.color.font_secondary'))
       }.layoutWeight(1)
       ForEach([this.uploadToggleEpoch], (_epoch: number): void => {
-        Toggle({ type: ToggleType.Switch, isOn: getBoolean(this.uploadDocument?.value, 'enabled') === true })
+        Toggle({ type: ToggleType.Switch, isOn: getBoolean(this.uploadDocument?.value, 'enabled') === true }).systemMaterial(controlMaterial())
           .key('desktopSessionLogUpload').accessibilityText($r('app.string.desktop_session_log_upload_title'))
           .enabled(this.writable && !this.uploadSaving).onChange((enabled: boolean): void => { this.saveUpload(enabled); })
       }, (epoch: number): string => epoch.toString())
@@ -642,7 +642,7 @@ export struct SettingsGeneral {
             .fontSize(Fs.CAPTION).fontColor($r('sys.color.warning')).width('100%')
         }
       }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-      Toggle({ type: ToggleType.Switch, isOn: this.codingTools.enabled })
+      Toggle({ type: ToggleType.Switch, isOn: this.codingTools.enabled }).systemMaterial(controlMaterial())
         .key('desktopCodingToolsSwitch').enabled(this.codingTools.writable && !this.codingTools.busy)
         .accessibilityText($r('app.string.desktop_coding_tools_title'))
         .accessibilityDescription($r('app.string.desktop_coding_tools_description'))

@@ -6,7 +6,7 @@ import { desktopLocalizedText } from './DesktopHostActions';
 import { DESKTOP_MENU_RADIUS, desktopMenuOptions } from './DesktopMenuOptions';
 import { desktopFilterModelGroups, desktopModelEffort, desktopModelMatches } from './DesktopModelCatalog';
 import type { DesktopModelCatalog, DesktopModelFailure, DesktopModelGroup } from './DesktopModelCatalog';
-import { motionDuration } from 'platform';
+import { controlMaterial, motionDuration } from 'platform';
 
 @Component
 export struct DesktopModelPicker {
@@ -402,7 +402,7 @@ export struct DesktopModelPicker {
     this.PaneTitle($r('app.string.desktop_model_team'))
     Row({ space: 8 }) {
       Text($r('app.string.desktop_model_team')).fontSize(14).layoutWeight(1)
-      Toggle({ type: ToggleType.Switch, isOn: this.teamEnabled }).key(this.pickerKey('team-switch'))
+      Toggle({ type: ToggleType.Switch, isOn: this.teamEnabled }).systemMaterial(controlMaterial()).key(this.pickerKey('team-switch'))
         .accessibilityText($r('app.string.desktop_model_team')).enabled(this.teamReady && !this.busy && !this.teamSaving)
         .onChange((enabled: boolean): void => {
           if (!enabled && this.teamUsed) { this.close(); }
