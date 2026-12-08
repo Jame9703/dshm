@@ -9040,7 +9040,7 @@ struct DesktopWorkspace {
         if (this.workspaceRowShowsChevron(group)) {
           // `.arrow{transition:transform 150ms}` + `.arrowOpen{rotate(90deg)}`：展开态朝下。
           Image($r('app.media.dsh_sidebar_workspace_arrow')).width(16).height(16).supportSvg2(true)
-            .fillColor($r('sys.color.font_tertiary')).draggable(false).accessibilityLevel('no')
+            .fillColor($r('app.color.desktop_workspace_glyph')).draggable(false).accessibilityLevel('no')
             .rotate({ angle: this.workspaceExpanded(group.id) ? 90 : 0 })
             .animation({ duration: 150, curve: curves.cubicBezierCurve(0.4, 0, 0.2, 1) })
         } else if (this.workspaceContainsCurrent(group.id)) {
@@ -9052,10 +9052,11 @@ struct DesktopWorkspace {
         } else {
           Image(this.workspaceExpanded(group.id) ? $r('app.media.dsh_sidebar_folder_open') : $r('app.media.dsh_sidebar_workspace'))
             .width(16).height(16).supportSvg2(true).draggable(false).accessibilityLevel('no')
+            .colorFilter($r('app.color.desktop_workspace_glyph'))
         }
       }
       .key('desktopWorkspaceToggle-' + group.id)
-      // 内边距 9 承接父行 3vp 内缩，文字仍从 9+16+8=33 起排。
+      // 图标槽 9 内缩 + 16 宽，标题按钮另有 6 间距。
       .width(16).height(32).padding(0).margin({ left: 9 })
       .backgroundColor(Color.Transparent).hoverEffect(HoverEffect.None).stateEffect(false)
       .focusable(false).focusOnTouch(false).accessibilityLevel('no')

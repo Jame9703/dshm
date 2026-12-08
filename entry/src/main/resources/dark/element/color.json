@@ -9,6 +9,7 @@
     { "name": "desktop_sidebar_new_session_hover", "value": "#353638" },
     { "name": "desktop_sidebar_new_session_border", "value": "#2AFFF9F0" },
     { "name": "desktop_chrome_divider", "value": "#29FFFFFF" },
+    { "name": "desktop_workspace_glyph", "value": "#ADB2B8" },
     { "name": "desktop_action_fill", "value": "#E60A59F7" },
     { "name": "desktop_dock_guide_border", "value": "#29FFFFFF" },
     {"value":"#7397F7","name":"desktop_chat_running_label"},
