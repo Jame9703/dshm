@@ -286,25 +286,29 @@ export struct SettingsPlugins {
   private pollInstallResult(queueDir: string, spec: string, startedAt: number): void {
     const donePath: string = `${queueDir}/${this.installReqBase}.done`;
     const failPath: string = `${queueDir}/${this.installReqBase}.fail`;
-    try {
-      const text: string = fileIo.readTextSync(donePath);
-      this.deleteQuietly(donePath);
-      this.stopInstallPolling();
-      this.installPhase = 'done';
-      this.installMsg = this.describeDone(text, spec);
-      return;
-    } catch (e) {
-      // .done 不存在：继续看 .fail
+    if (fileIo.accessSync(donePath)) {
+      try {
+        const text: string = fileIo.readTextSync(donePath);
+        this.deleteQuietly(donePath);
+        this.stopInstallPolling();
+        this.installPhase = 'done';
+        this.installMsg = this.describeDone(text, spec);
+        return;
+      } catch (e) {
+        // .done 存在但读失败：继续看 .fail，下一拍重试
+      }
     }
-    try {
-      const text: string = fileIo.readTextSync(failPath);
-      this.deleteQuietly(failPath);
-      this.stopInstallPolling();
-      this.installPhase = 'fail';
-      this.installMsg = `安装失败：${this.describeError(text)}`;
-      return;
-    } catch (e) {
-      // .fail 也不存在：Host 还在装，继续等
+    if (fileIo.accessSync(failPath)) {
+      try {
+        const text: string = fileIo.readTextSync(failPath);
+        this.deleteQuietly(failPath);
+        this.stopInstallPolling();
+        this.installPhase = 'fail';
+        this.installMsg = `安装失败：${this.describeError(text)}`;
+        return;
+      } catch (e) {
+        // .fail 存在但读失败：下一拍重试
+      }
     }
     if (Date.now() - startedAt > INSTALL_TIMEOUT_MS) {
       this.stopInstallPolling();
@@ -409,25 +413,29 @@ export struct SettingsPlugins {
   private pollCompatResult(queueDir: string, pkg: string, enable: boolean, startedAt: number): void {
     const donePath: string = `${queueDir}/${this.compatReqBase}.done`;
     const failPath: string = `${queueDir}/${this.compatReqBase}.fail`;
-    try {
-      const text: string = fileIo.readTextSync(donePath);
-      this.deleteQuietly(donePath);
-      this.stopCompatPolling();
-      this.compatPhase = 'done';
-      this.compatMsg = this.describeCompatDone(text, pkg, enable);
-      return;
-    } catch (e) {
-      // .done 不存在：继续看 .fail
+    if (fileIo.accessSync(donePath)) {
+      try {
+        const text: string = fileIo.readTextSync(donePath);
+        this.deleteQuietly(donePath);
+        this.stopCompatPolling();
+        this.compatPhase = 'done';
+        this.compatMsg = this.describeCompatDone(text, pkg, enable);
+        return;
+      } catch (e) {
+        // .done 存在但读失败：继续看 .fail，下一拍重试
+      }
     }
-    try {
-      const text: string = fileIo.readTextSync(failPath);
-      this.deleteQuietly(failPath);
-      this.stopCompatPolling();
-      this.compatPhase = 'fail';
-      this.compatMsg = `豁免未生效：${this.describeError(text)}`;
-      return;
-    } catch (e) {
-      // .fail 也不存在：Host 还在处理，继续等
+    if (fileIo.accessSync(failPath)) {
+      try {
+        const text: string = fileIo.readTextSync(failPath);
+        this.deleteQuietly(failPath);
+        this.stopCompatPolling();
+        this.compatPhase = 'fail';
+        this.compatMsg = `豁免未生效：${this.describeError(text)}`;
+        return;
+      } catch (e) {
+        // .fail 存在但读失败：下一拍重试
+      }
     }
     if (Date.now() - startedAt > INSTALL_TIMEOUT_MS) {
       this.stopCompatPolling();

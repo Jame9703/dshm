@@ -2619,13 +2619,16 @@ export default class EntryAbility extends UIAbility {
         home + '/dsh-pet/main-config.json',
       ];
       for (const path of paths) {
+        if (!fs.accessSync(path)) {
+          continue;
+        }
         try {
           const text: string = fs.readTextSync(path);
           if (text.length > 0) {
             return text;
           }
         } catch (e) {
-          // 该候选不存在：继续下一个
+          // 该候选存在但读失败：继续下一个
         }
       }
     } catch (e) {
