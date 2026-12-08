@@ -2001,7 +2001,7 @@ const dataDir: string = resolveHostDataDir(ctx.filesDir, !isHandheldForm());
     // 每个 WindowStage 各有一份，后开的会话窗不会覆盖主窗的启动角色。
     const pageStorage: LocalStorage = new LocalStorage();
     pageStorage.setOrCreate<boolean>('dshStartupMainWindow', this.launchParams.kind === WindowKind.MAIN);
-    if (desktopForced && this.launchParams.kind === WindowKind.MAIN) {
+    if (this.launchParams.kind === WindowKind.MAIN) {
       pageStorage.setOrCreate<common.UIAbilityContext>('dshDesktopPreviewContext', this.context);
     }
     // 冷路径同样把校验通过的 MAIN 启动目标交给原生工作台：过去这里把任何带
@@ -2009,7 +2009,9 @@ const dataDir: string = resolveHostDataDir(ctx.filesDir, !isHandheldForm());
     // 落到 Web 页。校验不通过的动作/路由仍走 Web，保持未知行为的既有兼容性。
     const launchRequest = validateDesktopLaunch(this.launchParams.kind, this.launchParams.action,
       this.launchParams.routeJson, this.launchParams.sessionId, this.desktopLaunchSerial);
-    const mainNativeWorkspace: boolean = desktopForced && this.launchParams.kind === WindowKind.MAIN &&
+    // default / tablet / phone 三端共用这个入口：默认 ArkUI，偏好持久化到设置开关；
+    // 不再用 desktopForced 把平板/手机挡回 WebUI。
+    const mainNativeWorkspace: boolean = this.launchParams.kind === WindowKind.MAIN &&
       desktopWorkspaceEnabled(this.context) &&
       (launchRequest !== undefined ||
         (this.launchParams.action.length === 0 && this.launchParams.routeJson.length === 0));
@@ -2019,7 +2021,7 @@ const dataDir: string = resolveHostDataDir(ctx.filesDir, !isHandheldForm());
     // KEY_HOST_LAUNCH_URL 等它发布。过去这里以「host URL 是否已发布」为条件，导致通知/
     // 桌面快捷方式冷启会话窗时整窗落到 Web 壳（同一会话在原生里打开却看不到原生 UI）。
     // 重复宿主由 hostruntime 既有单实例判定兜底（宿主已在跑时启动链只等端口应答）。
-    const sessionNativeWorkspace: boolean = desktopForced && this.launchParams.kind === WindowKind.SESSION &&
+    const sessionNativeWorkspace: boolean = this.launchParams.kind === WindowKind.SESSION &&
       this.launchParams.sessionId.length > 0 && desktopWorkspaceEnabled(this.context);
     const nativeWorkspace: boolean = mainNativeWorkspace || sessionNativeWorkspace;
     if (sessionNativeWorkspace) {
