@@ -1008,7 +1008,7 @@ struct DesktopWorkspace {
             if (this.startupPage === page && this.earlyGeneralOwnerCurrent(page) &&
               !this.switching && !this.settingsOpen && !this.ready && this.panel === 'session') {
               this.earlyGeneralPage = page;
-              this.openSettings('settings.general');
+              this.openSettings();
             }
           }));
         }
@@ -7686,12 +7686,15 @@ struct DesktopWorkspace {
   private async openSettings(section: string = ''): Promise<void> {
     if (!this.pageActive || this.switching || this.settingsOpen) { return; }
     this.clearDirectWorkspaceBodyHandoff();
-    // 无显式分区（侧栏/菜单入口）一律从通用开始；沿用上次的 account 会每次都落在账号页。
-    this.settingsSection = section.length > 0 ? section : 'settings.general';
+    // 无显式分区（侧栏/菜单/快捷键入口）一律落在第一项「账号与余额」；显式入口（模型、插件、通知卡等）仍直达目标分区。
+    this.settingsSection = section.length > 0 ? section : 'account';
     this.settingsOpen = true;
     this.rememberLocalPage();
     this.resetShortcutChord();
     this.syncReading();
+    // 每次打开设置都预取第一项（账号与余额）：与弹窗动画并行，不排在 openBindSheet 之后，
+    // 也不会因为打开失败或中途关闭而丢掉这次加载。
+    this.data?.accountNotices.refreshForSettings();
     const ui = this.getUIContext();
     let opening: ComponentContent<DesktopSettingsSurfaceParams> | undefined;
     try {
@@ -7715,7 +7718,6 @@ struct DesktopWorkspace {
       if (this.settingsClosing || !this.pageActive) { this.dismissSettingsSurface(content); }
       else {
         if (ownerEpoch !== this.settingsOwnerEpoch) { this.refreshSettingsSurface(); }
-        this.data?.accountNotices.refreshForSettings();
         this.resizeSettingsSurface();
       }
     } catch (_) {

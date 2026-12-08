@@ -3,8 +3,32 @@ import { desktopAccountLocale, desktopAccountMetadata } from './DesktopAccountCl
 import { desktopAccountSettingsBalances, desktopAccountSettingsProfile,
   emptyDesktopAccountSettingsIdentity } from './DesktopAccountSettingsModel';
 import type { DesktopAccountSettingsBalances, DesktopAccountSettingsIdentity,
-  DesktopAccountSettingsProfile } from './DesktopAccountSettingsModel';
+  DesktopAccountSettingsProfile, DesktopAccountSettingsWallet } from './DesktopAccountSettingsModel';
 import type { DesktopHostActions } from './DesktopHostActions';
+
+// A settings open re-reads the account on every visit; most visits return the same payload.
+// Publishing an unchanged snapshot would re-render the account card and the launcher for nothing.
+function sameProfile(a: DesktopAccountSettingsProfile | undefined,
+  b: DesktopAccountSettingsProfile | undefined): boolean {
+  if (a === b) { return true; }
+  if (a === undefined || b === undefined) { return false; }
+  return a.name === b.name && a.contact === b.contact && a.avatarUrl === b.avatarUrl;
+}
+
+function sameWallets(a: DesktopAccountSettingsWallet[], b: DesktopAccountSettingsWallet[]): boolean {
+  if (a.length !== b.length) { return false; }
+  for (let index = 0; index < a.length; index++) {
+    if (a[index].currency !== b[index].currency || a[index].text !== b[index].text) { return false; }
+  }
+  return true;
+}
+
+function sameBalances(a: DesktopAccountSettingsBalances | undefined,
+  b: DesktopAccountSettingsBalances | undefined): boolean {
+  if (a === b) { return true; }
+  if (a === undefined || b === undefined) { return false; }
+  return sameWallets(a.normal, b.normal) && sameWallets(a.bonus, b.bonus);
+}
 
 export interface DesktopAccountDetailsSnapshot {
   identity: DesktopAccountSettingsIdentity;
@@ -95,9 +119,12 @@ export class DesktopAccountDetails {
       }
     } catch (_) {}
     if (!this.active || generation !== this.generation) { return; }
+    const changed = !this.state.profileLoaded || this.state.profileId !== id ||
+      !sameProfile(this.state.profile, profile);
     this.state.profile = profile;
     this.state.profileId = id;
     this.state.profileLoaded = true;
+    if (!changed) { return; }
     this.state.profileRevision++;
     this.publish();
   }
@@ -110,9 +137,10 @@ export class DesktopAccountDetails {
       if (result.ok) { balances = desktopAccountSettingsBalances(result.value); }
     } catch (_) {}
     if (!this.active || generation !== this.generation) { return; }
+    const changed = !this.state.balanceLoaded || !sameBalances(this.state.balances, balances);
     this.state.balances = balances;
     this.state.balanceLoaded = true;
-    this.publish();
+    if (changed) { this.publish(); }
   }
 
   stop(): void {

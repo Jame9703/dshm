@@ -57,6 +57,7 @@ export class DesktopAccountNotices {
   private locale: string = desktopAccountLocale();
   private stopWatch?: () => void;
   private poll: number = -1;
+  private polling: boolean = false;
   private pollVersion: number = 0;
   private expiry: number = -1;
   private interval: number = DEFAULT_POLL_MS;
@@ -171,6 +172,7 @@ export class DesktopAccountNotices {
     this.accountVersion++;
     clearTimeout(this.poll);
     clearTimeout(this.expiry);
+    this.polling = false;
     this.interval = DEFAULT_POLL_MS;
     this.displayed.clear();
     this.dismissed.clear();
@@ -183,11 +185,14 @@ export class DesktopAccountNotices {
   refreshForSettings(): void {
     if (!this.active) { return; }
     this.details.refresh();
-    if (this.signedIn) { this.restartNotificationPoll(); }
+    // Notices already follow the Host's nextPollAfterSeconds schedule; opening settings only has to
+    // restart a chain that is not running, not force an extra account/getNotifications per open.
+    if (this.signedIn && !this.polling) { this.restartNotificationPoll(); }
   }
 
   private restartNotificationPoll(): void {
     clearTimeout(this.poll);
+    this.polling = true;
     this.interval = DEFAULT_POLL_MS;
     this.read(this.accountVersion, ++this.pollVersion);
   }
