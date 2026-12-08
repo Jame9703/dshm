@@ -39,6 +39,29 @@ export type DesktopAppearanceListener = (appearance: string, snapshot?: image.Pi
 
 const listeners: DesktopAppearanceListener[] = [];
 
+/**
+ * 待消费的面板截图：设置面板换主题时会整块重建（`ComponentContent.update`），
+ * 旧遮罩连同它的像素一起被销毁，新内容起来的那一帧没有任何东西盖住 ⇒ 面板黑一下。
+ * 这里把截图暂存下来，让**重建后的**遮罩（`DesktopSettingsThemeFade`）在挂载时自取，
+ * 于是重建那一帧就已经被旧样子盖住，用户看不到中间的空帧。
+ */
+let pendingSettingsFade: image.PixelMap | undefined = undefined;
+
+function rememberSettingsFadeSnapshot(snapshot: image.PixelMap): void {
+  const previous: image.PixelMap | undefined = pendingSettingsFade;
+  pendingSettingsFade = snapshot;
+  if (previous !== undefined && previous !== snapshot) {
+    previous.release().catch((): void => {});
+  }
+}
+
+/** 取走待消费的面板截图（取走后由调用方负责释放）。 */
+export function takeSettingsFadeSnapshot(): image.PixelMap | undefined {
+  const snapshot: image.PixelMap | undefined = pendingSettingsFade;
+  pendingSettingsFade = undefined;
+  return snapshot;
+}
+
 /** 订阅外观变化；返回取消订阅函数（页面销毁时必须调用）。 */
 export function subscribeDesktopAppearance(listener: DesktopAppearanceListener): () => void {
   if (listeners.indexOf(listener) < 0) {
@@ -64,9 +87,12 @@ export function publishDesktopAppearance(raw: string, snapshot?: image.PixelMap)
   if (current !== value) {
     AppStorage.setOrCreate<string>(DESKTOP_APPEARANCE_KEY, value);
   }
+  // 面板截图交给「重建后的」遮罩消费（见 rememberSettingsFadeSnapshot）：这里不再分发给
+  // 监听者，避免旧遮罩与新遮罩共用同一张 PixelMap、旧的在淡出结束时把它释放掉。
+  if (snapshot !== undefined) { rememberSettingsFadeSnapshot(snapshot); }
   const listenersSnapshot: DesktopAppearanceListener[] = listeners.slice();
   for (let index = 0; index < listenersSnapshot.length; index++) {
-    listenersSnapshot[index](value, snapshot);
+    listenersSnapshot[index](value);
   }
 }
 

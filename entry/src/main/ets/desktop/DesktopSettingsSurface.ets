@@ -9,7 +9,7 @@ import type { DesktopRemoteFeedbackAccess } from './DesktopRemoteFeedback';
 import { DesktopRemoteFeedbackSheetToast } from './DesktopRemoteFeedbackToast';
 import { image } from '@kit.ImageKit';
 import { motionDuration } from 'platform';
-import { subscribeDesktopAppearance } from './DesktopAppearance';
+import { subscribeDesktopAppearance, takeSettingsFadeSnapshot } from './DesktopAppearance';
 import lazy { IndexContent } from '../pages/IndexContent';
 
 export interface DesktopSettingsSize {
@@ -67,6 +67,10 @@ struct DesktopSettingsThemeFade {
   private fadeEpoch: number = 0;
 
   aboutToAppear(): void {
+    // 换主题会让设置面板整块重建，旧遮罩与它的像素一起销毁。先取走暂存的面板截图，
+    // 让**新的**遮罩从第一帧就盖着旧样子淡出；否则重建那一帧没有任何东西遮挡，面板黑一下。
+    const pending: image.PixelMap | undefined = takeSettingsFadeSnapshot();
+    if (pending !== undefined) { this.play(pending); }
     this.unsubscribe = subscribeDesktopAppearance(
       (_value: string, snapshot?: image.PixelMap): void => {
         if (snapshot === undefined) { return; }
