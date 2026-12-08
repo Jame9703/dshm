@@ -108,6 +108,32 @@ export function composerMaterial(): uiMaterial.ImmersiveMaterial | undefined {
   return composerImmersiveMaterial(false);
 }
 
+/**
+ * 交互按钮用的「品牌玻璃」材质：REGULAR + 按压挤压形变（`interactive`）+ 点光源（`lightEffect`）。
+ *
+ * 纪律：`tint` **必须带 alpha**（材质是过滤层，纯色会挡住过滤），且本材质只在**系统表面**
+ * （Navigation 标题栏 / 菜单 / 弹层）里出层；挂到普通内容区组件上是不渲染的（2026-12-08 真机实测）。
+ */
+export function actionButtonMaterial(tint: ResourceColor): uiMaterial.ImmersiveMaterial | undefined {
+  if (deviceInfo.sdkApiVersion < 26) {
+    return undefined;
+  }
+  try {
+    if (!uiMaterial.isImmersiveMaterialSupported()) {
+      return undefined;
+    }
+    return new uiMaterial.ImmersiveMaterial({
+      style: uiMaterial.ImmersiveStyle.REGULAR,
+      materialColor: tint,
+      applyShadow: true,
+      interactive: true,
+      lightEffect: {}
+    });
+  } catch (e) {
+    return undefined;
+  }
+}
+
 export function composerButtonMaterial(tint?: ResourceColor): uiMaterial.ImmersiveMaterial | undefined {
   return composerImmersiveMaterial(true, tint);
 }

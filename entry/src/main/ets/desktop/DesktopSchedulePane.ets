@@ -1,6 +1,4 @@
-import { dialogMaterial } from 'platform';
-import { uiMaterial } from '@kit.ArkUI';
-import { deviceInfo } from '@kit.BasicServicesKit';
+import { actionButtonMaterial, dialogMaterial } from 'platform';
 import { getArray, getBoolean, getNumber, getRecord, getString } from 'connection';
 import type { RpcResult } from 'connection';
 import { DesktopHostActions, desktopHostProblem } from './DesktopHostActions';
@@ -268,37 +266,6 @@ function formatTime(iso: string): string {
     });
 }
 
-/**
- * 顶部「新建」按钮的沉浸光感材质：REGULAR 档 + **按压挤压形变** + **点光源反馈**。
- *  - `interactive: true`  → 按下时材质层（连同组件）做挤压形变；
- *  - `lightEffect: {}`    → 点光源交互反馈（默认白色），`null` 等于关掉；
- *  - `materialColor`      → 必须带透明度的纯色，否则把材质过滤层整个挡住。
- * 取不到材质（API<26 / 设备不支持）时返回 undefined，调用方退回纯色底。
- * 必须在调用点先判 API：低版本 `uiMaterial.ImmersiveStyle` 是 undefined，裸求值会抛错。
- */
-function scheduleCreateMaterial(): uiMaterial.ImmersiveMaterial | undefined {
-  if (deviceInfo.sdkApiVersion < 26) {
-    return undefined;
-  }
-  try {
-    const supported: boolean = uiMaterial.isImmersiveMaterialSupported();
-    if (!supported) {
-      return undefined;
-    }
-    return new uiMaterial.ImmersiveMaterial({
-      style: uiMaterial.ImmersiveStyle.REGULAR,
-      materialColor: '#E60A59F7',
-      // 挤压形变作用在材质层上：层里没有可见内容时形变也看不见，所以保留材质自带的阴影，
-      // 让按下时轮廓确实有一圈跟着收缩/回弹的投影。
-      applyShadow: true,
-      interactive: true,
-      lightEffect: {}
-    });
-  } catch (_) {
-    return undefined;
-  }
-}
-
 @Component
 export struct DesktopSchedulePane {
   host?: DesktopHostActions;
@@ -382,11 +349,11 @@ export struct DesktopSchedulePane {
   private active: boolean = false;
   private pendingLocation?: DesktopScheduleLocation;
 
-  private createMaterial?: uiMaterial.ImmersiveMaterial = undefined;
+  private createMaterial?: SystemUiMaterial = undefined;
 
   aboutToAppear(): void {
     this.active = true;
-    this.createMaterial = scheduleCreateMaterial();
+    this.createMaterial = actionButtonMaterial('#E60A59F7');
     this.pendingLocation = this.requestedLocation;
     if (this.pendingLocation !== undefined) {
       this.filter = this.pendingLocation.filter ?? this.filter;
@@ -421,13 +388,6 @@ export struct DesktopSchedulePane {
       if (location.records === true) { this.taskAction('history', row); }
       else { this.chooseEditor(row); }
     }
-  }
-
-  private openWebLocation(): void {
-    const id = this.detailId();
-    const taskId = id && this.taskById(id) !== undefined ? id : undefined;
-    this.onWeb({ filter: this.filter, query: this.search, taskId: taskId,
-      records: taskId ? this.historyId === taskId : undefined });
   }
 
   private reportRoute(): void {
@@ -2077,7 +2037,7 @@ export struct DesktopSchedulePane {
       }
     }.key('desktopScheduleNew').height(32).padding({ left: 12, right: 10 }).borderRadius(12)
       // 底色兜底 + 材质（材质在 Navigation 标题栏这类系统表面才出层，见 build() 头注）。
-      .backgroundColor($r('app.color.desktop_schedule_create_fill'))
+      .backgroundColor($r('app.color.desktop_action_fill'))
       .systemMaterial(this.createMaterial)
       .enabled(!this.busy && !this.draftBusy)
       .onAreaChange((_old: Area, area: Area): void => { this.createButtonWidth = Number(area.width); })
@@ -2101,6 +2061,8 @@ export struct DesktopSchedulePane {
         this.creationActions()[index]?.action();
       })
     }
+    // 菜单宽度按 WebUI 的 popup 口径收窄：默认会跟着行内容撑满整行。
+    .width(184)
   }
 
   private createMenuOptions(): MenuOptions {
@@ -2151,8 +2113,6 @@ export struct DesktopSchedulePane {
     Row({ space: 16 }) {
       Text($r('app.string.desktop_experiment_schedule')).fontSize(20).lineHeight(28).fontWeight(FontWeight.Medium).layoutWeight(1)
       this.CreateButtons()
-      Button($r('app.string.desktop_schedule_web'), { buttonStyle: ButtonStyleMode.TEXTUAL })
-        .key('desktopScheduleOpenWeb').enabled(!this.busy).onClick((): void => { this.openWebLocation(); })
     }
     .width('100%').padding({ left: this.pageInset(), right: this.pageInset(), top: 8, bottom: 8 })
   }
