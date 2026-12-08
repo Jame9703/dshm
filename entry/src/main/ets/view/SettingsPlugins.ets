@@ -136,7 +136,7 @@ export struct SettingsPlugins {
               .fontColor($r('sys.color.font_tertiary'))
               .padding({ left: 5, right: 5 })   // token-exempt: 徽标药丸内边距
               .borderRadius(5)   // token-exempt: 徽标药丸圆角
-              .backgroundColor($r('sys.color.background_primary'))
+              .backgroundColor($r('app.color.desktop_settings_badge_fill'))
           }
           // 可安装性徽标：取值由 appstate 的三态契约给出（纯 JS / 需发版 / 待确认）
           Text(this.pluginRowOf(p).badge)
@@ -144,7 +144,7 @@ export struct SettingsPlugins {
             .fontColor($r('sys.color.font_tertiary'))
             .padding({ left: 5, right: 5 })   // token-exempt: 徽标药丸内边距
             .borderRadius(5)   // token-exempt: 徽标药丸圆角
-            .backgroundColor($r('sys.color.background_primary'))
+            .backgroundColor($r('app.color.desktop_settings_badge_fill'))
         }
         .width('100%')
         .padding(Sp.M)

@@ -501,7 +501,7 @@ export struct SettingsGeneral {
                 .fontColor($r('sys.color.font_tertiary'))
                 .padding({ left: 6, right: 6, top: 1, bottom: 1 })
                 .borderRadius(Radius.S)
-                .backgroundColor($r('sys.color.background_primary'))
+                .backgroundColor($r('app.color.desktop_settings_badge_fill'))
             }
             .width('100%')
             // E124：显示**宿主真正报告的**当前模式（此前这里是我写死的字符串）

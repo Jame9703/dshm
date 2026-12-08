@@ -155,3 +155,20 @@ function composerImmersiveMaterial(interactive: boolean, tint?: ResourceColor): 
     return undefined;
   }
 }
+
+/**
+ * 设置弹窗这类大面板用的「玻璃」材质：THIN + 20% 白 tint。
+ *
+ * 【为什么不用 dialogMaterial()】THICK 叠在纯色深色页面上几乎不透明，看起来就是一块黑板；
+ * 用户要求「半透明」，用更薄的 THIN 档 + 一点点白色 tint，面板才会像玻璃而不是实心色。
+ */
+export function glassSheetMaterial(): uiMaterial.ImmersiveMaterial | undefined {
+  if (deviceInfo.sdkApiVersion < 26) {
+    return undefined;
+  }
+  try {
+    return immersiveMaterialOf(uiMaterial.ImmersiveStyle.THIN, false, '#26FFFFFF');
+  } catch (e) {
+    return undefined;
+  }
+}

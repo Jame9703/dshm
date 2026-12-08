@@ -89,7 +89,7 @@ export struct SettingsInventory {
               .fontColor($r('sys.color.font_tertiary'))
               .padding({ left: 5, right: 5 })   // token-exempt: 徽标药丸内边距
               .borderRadius(5)   // token-exempt: 徽标药丸圆角
-              .backgroundColor($r('sys.color.background_primary'))
+              .backgroundColor($r('app.color.desktop_settings_badge_fill'))
           }
         }
         .width('100%')

@@ -530,7 +530,7 @@ export struct SettingsPresets {
           .width('100%')
           .padding(Sp.S)
           .borderRadius(Radius.S)
-          .backgroundColor($r('sys.color.background_primary'))
+          .backgroundColor($r('app.color.desktop_settings_badge_fill'))
       }
     }
     .width('100%')
