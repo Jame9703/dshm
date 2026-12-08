@@ -234,6 +234,11 @@ const DOCK_HANDLE_WIDTH: number = 7;
 const SIDEBAR_COLLAPSED_WIDTH: number = 56;
 // WebUI SidebarRoot.module.css 的 rail-in 关键帧：收起落布局后图标轨道从轨道右缘 49px 处滑入并淡入。
 const SIDEBAR_RAIL_ENTER_LIFT: number = 49;
+// WebUI AppFrame.module.css:16-17 的 grid 轨道过渡 300ms；淡出 150ms、轨道入场 150ms 与其同拍。
+const SIDEBAR_TRACK_TRANSITION_MS: number = 300;
+const SIDEBAR_FADE_OUT_MS: number = 150;
+const SIDEBAR_RAIL_IN_MS: number = 150;
+const SIDEBAR_WIDE_IN_MS: number = 200;
 // 落布局点后让出一帧，收起态内容先以 49px 位移画出来，再把位移归位到 0。
 const SIDEBAR_RAIL_FRAME_MS: number = 16;
 // 侧栏可拖宽的范围取自 ui-layout 的 columns.ts：SIDEBAR_MIN 264 / SIDEBAR_MAX 420。
@@ -569,6 +574,9 @@ struct DesktopWorkspace {
   private sidebarAnimating: boolean = false;
   /** 正在进行的收展动画要去向的目标收起态；用于重复触发时判断忽略还是先收敛。 */
   private sidebarAnimTarget: boolean = false;
+  /** 侧栏轨道宽度与拖拽手柄独立成状态：动画中它由 t=0 起的 300ms 过渡驱动，不与子节点切换绑定。 */
+  @State private sidebarTrackWidth: number = 280;
+  @State private sidebarHandleWidth: number = SIDEBAR_HANDLE_WIDTH;
   @State private sidebarWidth: number = 280;
   @State private defaultDockWidth: number = 340;
   @State private rightDock: DesktopDockLayout = emptyDesktopDock();
@@ -996,7 +1004,10 @@ struct DesktopWorkspace {
       const savedWidth = readDesktopSidebarWidth(context);
       if (savedWidth > 0) {
         this.sidebarUserWidth = this.clampSidebarWidth(savedWidth);
+        this.sidebarWidth = this.sidebarUserWidth;
       }
+      this.sidebarTrackWidth = this.sidebarCollapsed ? SIDEBAR_COLLAPSED_WIDTH : this.sidebarWidth;
+      this.sidebarHandleWidth = this.sidebarCollapsed ? 0 : SIDEBAR_HANDLE_WIDTH;
     }
     if (context !== undefined && this.startupLocalOrigin && !this.hostUrl && !this.nativeHandoff &&
       this.pendingDesktopLaunch === undefined) {
@@ -3989,8 +4000,7 @@ struct DesktopWorkspace {
   }
 
   private setArchiveFilter(filter: DesktopArchiveFilter, sessionId: string = ''): void {
-    this.cancelSidebarAnimation();
-    this.sidebarCollapsed = false;
+    this.setSidebarCollapsedNow(false);
     this.archiveFilter = filter;
     const group = sessionId ? this.groups.find((item: DesktopWorkspaceGroup): boolean =>
       item.sessions.some((row: SessionListItem): boolean => row.id === sessionId)) : undefined;
@@ -4990,8 +5000,7 @@ struct DesktopWorkspace {
   }
 
   private focusSearch(): void {
-    this.cancelSidebarAnimation();
-    this.sidebarCollapsed = false;
+    this.setSidebarCollapsedNow(false);
     this.searchOpen = true;
     this.focusSidebarSearchControl('desktopWorkspaceSearch', true);
   }
@@ -5239,36 +5248,45 @@ struct DesktopWorkspace {
   private collapseSidebarAnimated(): void {
     this.sidebarAnimating = true;
     this.sidebarAnimTarget = true;
-    // 第一段：列宽仍是展开态，整列内容原地淡出 150ms。
-    this.sidebarAnimate(150, (): void => { this.sidebarFading = true; }, (): void => {});
+    // WebUI AppFrame 的 grid 轨道从 t=0 起过渡 300ms；内容同时在冻结宽度上淡出 150ms。
+    // 之前先淡出再缩宽，动画被拆成两段停顿；现在宽度 / 手柄与淡出并行，落布局点只剩轨道入场。
+    this.sidebarAnimate(SIDEBAR_FADE_OUT_MS, (): void => { this.sidebarFading = true; }, (): void => {});
+    this.sidebarAnimate(SIDEBAR_TRACK_TRANSITION_MS, (): void => {
+      this.sidebarTrackWidth = SIDEBAR_COLLAPSED_WIDTH;
+      this.sidebarHandleWidth = 0;
+    }, (): void => {});
     this.sidebarFadeTimer = setTimeout((): void => {
       this.sidebarFadeTimer = -1;
-      // 落布局点：宽度在 150ms 内落到 56vp；内容此刻仍不可见，先把它预置到右缘 49px。
+      // 150ms 落布局点：内容此刻不可见，切到轨道子节点并预置到右缘 49px，不额外触动宽度。
       this.sidebarRailLift = SIDEBAR_RAIL_ENTER_LIFT;
-      this.sidebarAnimate(150, (): void => { this.sidebarCollapsed = true; }, (): void => {});
+      this.sidebarCollapsed = true;
       // 让出一帧，等收起态以 49px 位移真正画出来，再在剩余 150ms 内归位到 0 并淡入。
       this.sidebarRailTimer = setTimeout((): void => {
         this.sidebarRailTimer = -1;
-        this.sidebarAnimate(150, (): void => {
+        this.sidebarAnimate(SIDEBAR_RAIL_IN_MS, (): void => {
           this.sidebarRailLift = 0;
           this.sidebarFading = false;
         }, (): void => { this.sidebarAnimating = false; });
       }, SIDEBAR_RAIL_FRAME_MS);
-    }, 150);
+    }, SIDEBAR_FADE_OUT_MS);
   }
 
   private expandSidebarAnimated(): void {
     this.sidebarAnimating = true;
     this.sidebarAnimTarget = false;
-    // 收起态轨道随布局切换直接退出；先让当前内容不可见，下一帧再把宽内容 200ms 淡入。
+    // 展开同样从 t=0 起过渡轨道与手柄；宽内容下一帧淡入 200ms，收起态轨道随布局切换直接退出。
+    this.sidebarAnimate(SIDEBAR_TRACK_TRANSITION_MS, (): void => {
+      this.sidebarTrackWidth = this.sidebarWidth;
+      this.sidebarHandleWidth = SIDEBAR_HANDLE_WIDTH;
+    }, (): void => { this.sidebarAnimating = false; });
     this.sidebarFading = true;
     this.sidebarRailTimer = setTimeout((): void => {
       this.sidebarRailTimer = -1;
-      this.sidebarAnimate(200, (): void => {
+      this.sidebarAnimate(SIDEBAR_WIDE_IN_MS, (): void => {
         this.sidebarCollapsed = false;
         this.sidebarRailLift = 0;
         this.sidebarFading = false;
-      }, (): void => { this.sidebarAnimating = false; });
+      }, (): void => {});
     }, SIDEBAR_RAIL_FRAME_MS);
   }
 
@@ -5287,10 +5305,17 @@ struct DesktopWorkspace {
     this.sidebarRailLift = 0;
   }
 
+  /** 直接切换收起态（窗口缩放 / 搜索 / 归档等非按钮路径）：轨道与手柄同步落位，不走动画。 */
+  private setSidebarCollapsedNow(collapsed: boolean): void {
+    this.cancelSidebarAnimation();
+    this.sidebarCollapsed = collapsed;
+    this.sidebarTrackWidth = collapsed ? SIDEBAR_COLLAPSED_WIDTH : this.sidebarWidth;
+    this.sidebarHandleWidth = collapsed ? 0 : SIDEBAR_HANDLE_WIDTH;
+  }
+
   /** 反向重复触发时，先把在途动效直接收敛到它的目标态，再从稳定态反向播放。 */
   private settleSidebarAnimation(): void {
-    this.cancelSidebarAnimation();
-    this.sidebarCollapsed = this.sidebarAnimTarget;
+    this.setSidebarCollapsedNow(this.sidebarAnimTarget);
   }
 
   private workspaceShortcut(key: DesktopShortcut): boolean {
@@ -6914,11 +6939,14 @@ struct DesktopWorkspace {
     const width = this.clampSidebarWidth(this.sidebarDragStart + offset);
     this.sidebarUserWidth = width;
     this.sidebarWidth = width;
+    // 拖动不加动画：轨道宽度直接跟随，避免动画状态残留导致下一次点击从旧宽度起跳。
+    this.sidebarTrackWidth = width;
   }
 
   private finishSidebarResize(commit: boolean): void {
     const width = this.sidebarUserWidth > 0 ? this.clampSidebarWidth(this.sidebarUserWidth) : this.sidebarDragStart;
     this.sidebarWidth = commit ? width : this.sidebarDragStart;
+    this.sidebarTrackWidth = this.sidebarWidth;
     if (commit) {
       const context = this.getUIContext().getHostContext();
       if (context !== undefined) { saveDesktopSidebarWidth(context, width); }
@@ -7410,8 +7438,7 @@ struct DesktopWorkspace {
     }
     this.workspaceId = group.id;
     this.selectedWorkspaceTitle = group.title;
-    this.cancelSidebarAnimation();
-    this.sidebarCollapsed = false;
+    this.setSidebarCollapsedNow(false);
     this.closeSearch();
     this.filterGroups();
     this.revealWorkspace(group.id);
@@ -8559,7 +8586,8 @@ struct DesktopWorkspace {
   @Builder
   private SidebarShortcut(icon: Resource, label: ResourceStr, action: () => void, accent: boolean) {
     Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-      this.ShortcutLabel(icon, label)
+      // 收起态轨道与插件 / 更多 / 日程共用 18vp 图标；展开态沿用 SidebarIconLabel 的 WebUI 文本节奏。
+      this.SidebarIconLabel(icon, label)
     }
     // 设置入口在 WebUI 是 42 高的行（SettingsRoot.module.css:30-52），其余快捷行仍 32。
     .width('100%').height(accent ? 38 : (this.sidebarCollapsed ? 36 : (label === $r('app.string.desktop_workspace_settings') ? 42 : 32)))
@@ -8607,7 +8635,10 @@ struct DesktopWorkspace {
       .width(this.sidebarCollapsed ? '100%' : 'calc(100% - 8vp)')
       .height(this.sidebarCollapsed ? 36 : 38)
       .margin({ left: this.sidebarCollapsed ? 0 : 4, right: this.sidebarCollapsed ? 0 : 4 })
-      .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+      // WebUI `.collapsed .newSession{padding:0}`：收起态必须把 12vp 内边距撤掉，
+      // 否则 18vp 图标在 36vp 控制盒里被内边距顶偏，和插件 / 设置 / 更多不在一条中心线上。
+      .padding(this.sidebarCollapsed ? 0 : { left: 12, right: 12, top: 8, bottom: 8 })
+      .align(this.sidebarCollapsed ? Alignment.Center : Alignment.Start)
       .border({ width: this.sidebarCollapsed ? 0 : 0.5, radius: 12,
         color: $r('app.color.desktop_sidebar_new_session_border') })
       .backgroundColor(this.newSessionFill())
@@ -9669,7 +9700,7 @@ struct DesktopWorkspace {
           }, (notice: DesktopAccountNotice): string => notice.id)
         }.width(Math.min(280, this.sidebarWidth - 20)).margin({ left: 10, bottom: this.accountLauncherSignedIn ? 58 : 48 })
       }
-    }.width(this.sidebarCollapsed ? SIDEBAR_COLLAPSED_WIDTH : this.sidebarWidth).height('100%')
+    }.width(this.sidebarTrackWidth).height('100%')
   }
 
   @Builder
@@ -9678,7 +9709,9 @@ struct DesktopWorkspace {
       // WebUI AppFrame.module.css:65 `.sidebar{border-right:.5px solid border-l3}`（16% 白）。
       Divider().vertical(true).height('100%').color($r('app.color.desktop_chrome_divider'))
     }.key('desktopSidebarResize')
-      .width(SIDEBAR_HANDLE_WIDTH).height('100%')
+      .width(this.sidebarHandleWidth).height('100%')
+      .enabled(this.sidebarHandleWidth > 0)
+      .hitTestBehavior(this.sidebarHandleWidth > 0 ? HitTestMode.Default : HitTestMode.None)
       .backgroundColor(this.sidebarGripHover ? $r('app.color.workspace_selection') : Color.Transparent)
       .accessibilityText($r('app.string.desktop_sidebar_resize'))
       .onHover((hover: boolean): void => {
@@ -11382,7 +11415,8 @@ struct DesktopWorkspace {
           Row() {
             if (this.panel !== 'session' || !this.dockFullscreen()) {
               this.Sidebar()
-              if (!this.sidebarCollapsed) { this.SidebarResizeHandle() }
+              // 手柄常驻但宽度随轨道过渡收缩到 0；避免收起末端再摘除节点造成 7vp 跳变。
+              this.SidebarResizeHandle()
             }
             // WebUI AppFrame.module.css:34-38 `.centerCol{border-radius:16px 0 0 0}`：内容列左上 16vp 圆角；
             // 圆角缺口露出下条 Row 的外壳底色（:27-32 整窗外壳是 sidebar-fill）。
@@ -11587,11 +11621,11 @@ struct DesktopWorkspace {
       this.openFirstTimelineTree();
       this.sidebarWidth = this.sidebarUserWidth > 0 ? this.clampSidebarWidth(this.sidebarUserWidth) :
         Math.max(160, Math.min(280, Number(area.width) * 0.48));
+      this.sidebarTrackWidth = this.sidebarCollapsed ? SIDEBAR_COLLAPSED_WIDTH : this.sidebarWidth;
       const narrow: boolean = Number(area.width) > 0 && Number(area.width) < SIDEBAR_AUTO_COLLAPSE_WIDTH;
       if (narrow !== this.sidebarAutoCollapsed) {
         this.sidebarAutoCollapsed = narrow;
-        this.cancelSidebarAnimation();
-        this.sidebarCollapsed = narrow ? true : this.sidebarManualCollapsed;
+        this.setSidebarCollapsedNow(narrow ? true : this.sidebarManualCollapsed);
       }
       // 初始宽 0.45 ×（窗口 − 侧栏），对齐 columns.ts 的 RIGHTBAR_DEFAULT_RATIO；上限交给 clampDockWidth 的可用宽度。
       this.defaultDockWidth = Math.max(DOCK_MIN_WIDTH, (Number(area.width) - this.sidebarWidth) * 0.45);
