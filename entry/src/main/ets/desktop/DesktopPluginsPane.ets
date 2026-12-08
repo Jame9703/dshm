@@ -360,6 +360,8 @@ export struct DesktopPluginsPane {
   @State @Watch('reportRoute') private tab: string = 'bundles';
   @State @Watch('reportRoute') private moreOpen: boolean = false;
   private readonly pageScroller: Scroller = new Scroller();
+  /** 二级页自己的滚动器：与列表分开，滑入时是一个独立图层，且天然从顶部开始。 */
+  private readonly detailScroller: Scroller = new Scroller();
   @State private settingsVisited: boolean = false;
   @State private basicScopes: string[] = [];
   @State private optionalNamespaces: string[] = [];
@@ -3363,13 +3365,6 @@ export struct DesktopPluginsPane {
       if (!this.componentDetail) { this.BundleOverview() }
       if (this.worktreeVisited && this.detailName === DESKTOP_FORGE_BUNDLE) { this.WorktreeDetail() }
     }.width('100%').alignItems(HorizontalAlign.Start)
-      // 返回动画里插件图标会出现「百叶窗」条纹：滑动期间节点没有独立合成层，
-      // 图片被按条带重绘。renderGroup 让它整块离屏合成，条纹消失。
-      .renderGroup(true)
-      // 二级页从右侧滑入、返回时向右滑出（进入比退出略慢一点，收尾更利落）。
-      .transition(TransitionEffect.asymmetric(
-        TransitionEffect.translate({ x: '100%' }).animation({ duration: 240, curve: Curve.FastOutSlowIn }),
-        TransitionEffect.translate({ x: '100%' }).animation({ duration: 200, curve: Curve.FastOutSlowIn })))
   }
 
   private bundleDescription(row: DesktopPluginRow | undefined): string {
@@ -4492,39 +4487,55 @@ export struct DesktopPluginsPane {
           }
         }.width('100%').constraintSize({ maxWidth: PLUGIN_CONTENT_MAX_WIDTH }).alignItems(HorizontalAlign.Start)
       }
-      Scroll(this.pageScroller) {
-        Column({ space: 8 }) {
-          if (this.detailName) {
+      if (this.detailName) {
+        // 二级页放在**自己的 Scroll** 里，滑入 / 滑出套在这个 Scroll 节点上：
+        // 动画只搬运一整层，不会在滚动视口里按条带重绘（图标「百叶窗」的根因），
+        // 同时新的 Scroll 天然从顶部开始，进入二级页就是页首。
+        Scroll(this.detailScroller) {
+          Column({ space: 8 }) {
             this.BundleDetail()
-          } else if (this.settingsDetail && this.canManageCatalog()) {
-            this.BasicSettingsDetail()
-          } else if (this.marketDetail !== undefined) {
-            this.MarketDetail()
-          } else if (this.showingMore()) {
-            Column() {
-              this.BundleCards('more')
-            }.key('desktopPluginMorePage').width('100%').alignItems(HorizontalAlign.Start)
-          } else {
-            if (this.settingsVisited && this.canManageCatalog()) {
-              DesktopPluginSettings({ host: this.host, localePreference: this.localePreference }).visibility(this.tab === 'settings' ? Visibility.Visible : Visibility.None)
-            }
-            if (this.tab === 'market') {
-              this.Discover()
-            } else if (this.tab === 'bundles') {
-              this.InstalledBundleGroups()
-            } else if (this.tab === 'entries') {
-              this.RuntimeRows()
-            }
-          }
-          if (this.tab !== 'market') { this.CatalogState() }
+            if (this.tab !== 'market') { this.CatalogState() }
+          }.width('100%').alignItems(HorizontalAlign.Start)
         }
-        .width('100%').alignItems(HorizontalAlign.Start)
+        .fadingEdge(true)
+        .width('100%').constraintSize({ maxWidth: PLUGIN_CONTENT_MAX_WIDTH }).layoutWeight(1).align(Alignment.TopStart)
+        .margin({ top: 18 })
+        .transition(TransitionEffect.asymmetric(
+          TransitionEffect.translate({ x: '100%' }).animation({ duration: 240, curve: Curve.FastOutSlowIn }),
+          TransitionEffect.translate({ x: '100%' }).animation({ duration: 200, curve: Curve.FastOutSlowIn })))
+      } else {
+        Scroll(this.pageScroller) {
+          Column({ space: 8 }) {
+            if (this.settingsDetail && this.canManageCatalog()) {
+              this.BasicSettingsDetail()
+            } else if (this.marketDetail !== undefined) {
+              this.MarketDetail()
+            } else if (this.showingMore()) {
+              Column() {
+                this.BundleCards('more')
+              }.key('desktopPluginMorePage').width('100%').alignItems(HorizontalAlign.Start)
+            } else {
+              if (this.settingsVisited && this.canManageCatalog()) {
+                DesktopPluginSettings({ host: this.host, localePreference: this.localePreference }).visibility(this.tab === 'settings' ? Visibility.Visible : Visibility.None)
+              }
+              if (this.tab === 'market') {
+                this.Discover()
+              } else if (this.tab === 'bundles') {
+                this.InstalledBundleGroups()
+              } else if (this.tab === 'entries') {
+                this.RuntimeRows()
+              }
+            }
+            if (this.tab !== 'market') { this.CatalogState() }
+          }
+          .width('100%').alignItems(HorizontalAlign.Start)
+        }
+        .fadingEdge(true)
+        // WebUI 的 .page > :not(.pageBody) + .pageBody 给正文 32px 的上间距（PluginManagerPage.module.css:83-85）；
+        // 根 Column 的 space 是 14，这里补 18 凑成 32。
+        .width('100%').constraintSize({ maxWidth: PLUGIN_CONTENT_MAX_WIDTH }).layoutWeight(1).align(Alignment.TopStart)
+        .margin({ top: 18 })
       }
-      .fadingEdge(true)
-      // WebUI 的 .page > :not(.pageBody) + .pageBody 给正文 32px 的上间距（PluginManagerPage.module.css:83-85）；
-      // 根 Column 的 space 是 14，这里补 18 凑成 32。
-      .width('100%').constraintSize({ maxWidth: PLUGIN_CONTENT_MAX_WIDTH }).layoutWeight(1).align(Alignment.TopStart)
-      .margin({ top: 18 })
     }
     // PluginManagerPage.module.css 的页面内边距是 clamp(24px,4vw,48px)，顶 28（--plugin-page-top-inset）、
     // 底 48（.pageBody padding-bottom），标题行 gap 16（.pageHead）。*
