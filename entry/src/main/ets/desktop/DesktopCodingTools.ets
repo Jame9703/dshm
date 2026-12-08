@@ -41,6 +41,8 @@ export class DesktopCodingTools {
   private epoch: number = 0;
   private writable: boolean = false;
   private saving: boolean = false;
+  /** 写入在途时的乐观值：开关点下去要立刻动，Host 回执再纠正。 */
+  private pendingEnabled?: boolean = undefined;
   private error: string = '';
   private presetProblem: ResourceStr = '';
   private presetCorrection: number = 0;
@@ -105,6 +107,8 @@ export class DesktopCodingTools {
     const edit: DesktopPluginEdit = { namespace: DESKTOP_CODING_TOOLS_NS, field: 'enabled', value: enabled };
     this.saving = true;
     this.error = '';
+    // 乐观：先让开关翻过去，Host 回执（或回读纠正）再定稿。
+    this.pendingEnabled = enabled;
     this.publish();
     try {
       const result = await this.host.call(SETTINGS_MUTATE_ENDPOINT, { 'ns': DESKTOP_CODING_TOOLS_NS,
@@ -121,6 +125,7 @@ export class DesktopCodingTools {
     } finally {
       if (epoch === this.epoch) {
         this.saving = false;
+        this.pendingEnabled = undefined;
         this.publish();
         this.recheckPresetDefault();
       }
@@ -226,7 +231,7 @@ export class DesktopCodingTools {
     if (!this.alive) { return; }
     const available = this.document !== undefined;
     const next: DesktopCodingToolsSnapshot = {
-      enabled: this.ready && (getBoolean(this.document?.value, 'enabled') ?? true), available: available,
+      enabled: this.pendingEnabled ?? (this.ready && (getBoolean(this.document?.value, 'enabled') ?? true)), available: available,
       writable: available && !this.waitingForSettings && this.writable, busy: this.saving, error: this.error,
       presetProblem: this.presetProblem, presetCorrection: this.presetCorrection, presetSaving: this.presetSaving
     };

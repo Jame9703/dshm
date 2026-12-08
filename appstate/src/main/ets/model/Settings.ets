@@ -182,6 +182,39 @@ export interface SettingGroup {
 }
 
 /**
+ * 复制一项设置并换成新的值：**用于写入在途期间的乐观显示**。
+ *
+ * 为什么必须换新对象而不是就地改：视图拿的是 `@Prop item`，ArkUI 只在**引用**
+ * 变化时重建这一行；就地改字段会让开关停在旧值上，直到 Host 回读把整页换掉
+ * （那正是「点一下要等一会才动」的成因）。
+ *
+ * 只改「当前值」相关字段，其余（标签、约束、来源…）原样带过。
+ */
+export function withSettingValue(item: SettingItem, value: Object): SettingItem {
+  const next: SettingItem = {
+    key: item.key, label: item.label, hint: item.hint, hintParts: item.hintParts,
+    kind: item.kind, boolValue: item.boolValue, textValue: item.textValue,
+    options: item.options, choices: item.choices,
+    readOnly: item.readOnly, hostWritable: item.hostWritable, appliesLive: item.appliesLive,
+    origin: item.origin, userSet: item.userSet, credentialRef: item.credentialRef,
+    valueType: item.valueType,
+    minValue: item.minValue, maxValue: item.maxValue, stepValue: item.stepValue,
+    hasMin: item.hasMin, hasMax: item.hasMax, pattern: item.pattern, required: item.required,
+    rawJson: item.rawJson, structType: item.structType
+  };
+  if (typeof value === 'boolean') {
+    next.boolValue = value;
+  } else if (typeof value === 'string') {
+    next.textValue = value;
+    next.rawJson = JSON.stringify(value) ?? '';
+  } else if (typeof value === 'number') {
+    next.textValue = `${value}`;
+    next.rawJson = JSON.stringify(value) ?? '';
+  }
+  return next;
+}
+
+/**
  * 「其他已修改项」分组的**稳定标识**（不是可显示文案）。
  *
  * 组标题平时就是宿主命名空间名（英文标识，直接显示）；只有这一组是端侧自己造的，

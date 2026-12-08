@@ -2361,6 +2361,10 @@ export struct DesktopPluginsPane {
     const tab = this.tab;
     const moreOpen = this.moreOpen;
     const detailName = this.detailName;
+    // 开关立刻动：先本地把这一行的值换掉，宿主目录刷新回来后再以宿主为准覆盖。
+    // （此前只在 mutate 的整轮刷新之后才变，肉眼就是「点了要等一会」。）
+    row.enabled = enabled;
+    this.bundles = this.bundles.slice();
     await this.mutate('pluginManager/setBundleEnabled', { 'name': row.id, 'enabled': enabled }, enabled ? row.id : '');
     if (!this.active || generation !== this.bundleToggleFocusGeneration || focusedToggle.length === 0) { return; }
     // Do not restore here unconditionally: mutate awaits refresh(), which returns false immediately

@@ -137,7 +137,8 @@ import {
   settingsMutateArgs,
   settingsUnsetArgs,
   SettingsWriteOutcome,
-  splitSettingKey
+  splitSettingKey,
+  withSettingValue
 } from '../model/Settings';
 import {
   PIAI_SETTINGS_NS,
@@ -154,6 +155,7 @@ import type {
   ModelSelection,
   PluginItem,
   SettingGroup,
+  SettingItem,
   SettingsGroupEntry,
   SettingsKeyParts,
   SettingsNamespaceState,
@@ -1611,6 +1613,37 @@ export class SessionHub {
    * @param value - 新值（布尔 / 字符串 / 数字，按 schema 类型由调用方给对）
    * @returns 面向界面的结果（含可执行建议）
    */
+  /**
+   * 开关 / 输入类设置点下去要**立刻动**：写入在途时先把界面值换成目标值。
+   *
+   * 原来只在写成功后整页回读，肉眼就是「点一下要等一会」——一次 mutate + 一次 describe
+   * 才让开关翻过去。这里先乐观替换（换新对象，@Prop 引用变了才会重建那一行），
+   * 被拒 / 冲突 / 失败分支本来就会 `refreshSettings()`，界面会自动回到 Host 的真实值。
+   */
+  private applyPendingSettingValue(key: string, value: Object): void {
+    let changed = false;
+    const groups: SettingGroup[] = [];
+    for (let g = 0; g < this.settingsGroups.length; g++) {
+      const group: SettingGroup = this.settingsGroups[g];
+      let groupChanged = false;
+      const items: SettingItem[] = [];
+      for (let i = 0; i < group.items.length; i++) {
+        const item: SettingItem = group.items[i];
+        if (item.key === key) {
+          items.push(withSettingValue(item, value));
+          groupChanged = true;
+        } else {
+          items.push(item);
+        }
+      }
+      groups.push(groupChanged ? { title: group.title, items: items } : group);
+      changed = changed || groupChanged;
+    }
+    if (!changed) { return; }
+    this.settingsGroups = groups;
+    this.notify();
+  }
+
   async writeSetting(key: string, value: Object): Promise<SettingsWriteResult> {
     const parts: SettingsKeyParts | undefined = splitSettingKey(key);
     if (parts === undefined) {
@@ -1643,6 +1676,7 @@ export class SessionHub {
       };
     }
 
+    this.applyPendingSettingValue(key, value);
     const args: Object = settingsMutateArgs(parts.ns, parts.fieldPath, value, state.revision);
     this.settingsDescribes.markWriteIntent(parts.ns);
     const result: RpcResult = await this.conn.call(SETTINGS_MUTATE_ENDPOINT, args);
@@ -1689,6 +1723,8 @@ export class SessionHub {
       };
     }
     this.record(`settings/mutate fail ${key} ${code}`);
+    // 乐观值已经换到界面上了，这里必须回读一次把它撤回去（否则失败的写入看起来像成功了）。
+    await this.refreshSettings();
     return {
       outcome: SettingsWriteOutcome.FAILED, actualRevision: state.revision,
       message: uiText(`写入未生效：${friendlyFailure(code, failure === undefined ? '' : failure.message)}`,
