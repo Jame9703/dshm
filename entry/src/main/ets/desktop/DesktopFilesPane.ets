@@ -5,7 +5,7 @@ import { pasteboard } from '@kit.BasicServicesKit';
 import { KeyCode } from '@kit.InputKit';
 import { FilePreview, PreviewKind, previewKindOf, projectWorkspaceText } from 'appstate';
 import { getArray, getBoolean, getField, getNumber, getRecord, getString, parseJson, RpcCancellation } from 'connection';
-import { isSystemPreviewableName, mimeTypeForName, openFileLocation, openSystemPreview, uriFromPath } from 'platform';
+import { dialogMaterial, isSystemPreviewableName, mimeTypeForName, openFileLocation, openSystemPreview, uriFromPath } from 'platform';
 import { DesktopDocumentMarkdown } from './DesktopDocumentMarkdown';
 import { DesktopFileCodePreview } from './DesktopFileCodePreview';
 import { desktopFilePreviewCodeLanguage } from './DesktopFileCodePreviewModel';
@@ -98,7 +98,8 @@ const PREVIEW_LINES: number = 400;
 const FILE_ROW_HEIGHT: number = 30;
 const FILE_HEADER_HEIGHT: number = 38;
 const FILE_PATH_TOOLTIP_DELAY_MS: number = 350;
-const FILE_PREVIEW_TOOL_TIPS: TipsOptions = { appearingTime: 500, disappearingTime: 0, enableArrow: false };
+const FILE_PREVIEW_TOOL_TIPS: TipsOptions = { appearingTime: 500, disappearingTime: 0, enableArrow: false,
+  systemMaterial: dialogMaterial() };
 const FILE_PATH_CONTROL = new RegExp('[\\x00-\\x1f\\x7f]');
 const FILE_PATH_SCHEME = new RegExp('^[A-Za-z][A-Za-z0-9+.-]*:');
 const FILE_PATH_DRIVE = new RegExp('^[A-Za-z]:[/\\\\]');

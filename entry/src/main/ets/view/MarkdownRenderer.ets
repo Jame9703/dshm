@@ -55,7 +55,7 @@ import { image } from '@kit.ImageKit';
 import { KeyCode } from '@kit.InputKit';
 import { resourceManager } from '@kit.LocalizationKit';
 import { text } from '@kit.ArkGraphics2D';
-import { copyText, isOpenableUrl, mimeTypeForName, openExternalUrl } from 'platform';
+import { copyText, dialogMaterial, isOpenableUrl, mimeTypeForName, openExternalUrl } from 'platform';
 import { getString, RpcCancellation } from 'connection';
 import { WORKSPACE_FILES_STAT_ENDPOINT } from 'dshcompat';
 import { DesktopMarkdownImage, DesktopMarkdownImageDialog, DesktopMarkdownImagePreviewContent,
@@ -2945,7 +2945,8 @@ export struct MarkdownRenderer {
         .borderRadius(Radius.S)
         .accessibilityText($r('app.string.desktop_markdown_code_wrap')).accessibilitySelected(!this.unwrappedCode.has(index))
         .focusOnTouch(false).bindTips(this.unwrappedCode.has(index) ? $r('app.string.desktop_markdown_code_wrap') :
-          $r('app.string.desktop_markdown_code_unwrap'), { appearingTime: 480, enableArrow: false })
+          $r('app.string.desktop_markdown_code_unwrap'),
+          { appearingTime: 480, enableArrow: false, systemMaterial: dialogMaterial() })
         .onClick((): void => { this.toggleCodeWrap(index); })
       Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
         Image(this.copiedCode.has(index) ? $r('app.media.dsh_dock_check') : $r('app.media.dsh_session_copy'))
@@ -2953,7 +2954,7 @@ export struct MarkdownRenderer {
       }.key('desktopMarkdownCodeCopy-' + index).width(CODE_ACTION_SIZE).height(CODE_ACTION_SIZE).padding(0)
         .borderRadius(Radius.S)
         .accessibilityText(this.copyCodeLabel(index)).focusOnTouch(false)
-        .bindTips(this.copyCodeLabel(index), { appearingTime: 480, enableArrow: false })
+        .bindTips(this.copyCodeLabel(index), { appearingTime: 480, enableArrow: false, systemMaterial: dialogMaterial() })
         .onClick((): void => { this.copyCode(block, index); })
     }.width('100%')
     // 头部贴边自持内距 10/18/8/22（CodeCard.module.css:15 .header padding）；diff 围栏沿用 16 以包住 diff 行内距。

@@ -31,6 +31,13 @@ entry 里全部 17 个 `Toggle({ type: ToggleType.Switch })` 声明点显式挂 
 真机（MateBook 14 2in1，API 26）实测 `uiMaterial.isImmersiveMaterialSupported()=false`、`getMaterialInfo().state=DEFAULT`、
 `getGlobalMaterialLevel()=SMOOTH`，该机当前不出任何沉浸材质（现有弹窗 / 菜单 / 输入卡同样无材质），因此开关外观无变化。
 
+浮层材质已补齐到四类声明点：自定义弹窗（`openCustomDialog` / `showAlertDialog`）、半模态（`bindSheet`，含
+`harmonySheetOptions` 助手）、气泡（`bindPopup`）、悬浮提示（`bindTips`）全部带 `systemMaterial`
+（弹窗 / 半模态 / 气泡 / 提示用 `dialogMaterial()`；菜单类沿用 `desktopMenuOptions(...).systemMaterial`）。
+弹窗的底部按钮与关闭按钮坐在材质面上；bindSheet 的系统关闭按钮跟随 sheet 材质。官方口径下普通 `Button`
+自身挂 `systemMaterial` 只在标题栏 / 底部 TabBar 生效，弹窗内容区里的按钮不生效（超出范围时日志会打
+`Material inactive: out of scope`）。
+
 ## 会话输入卡
 
 支持系统沉浸材质的设备上，已有会话的输入卡和目标、待办、时间线、队列停靠条位于横向底部 TabBar。卡片使用 ArkUI 厚材质，输入卡的圆角边界由独立外阴影勾勒。交互形变用于加号、可用的发送主键和返回最新按钮。发送主键以灰色呈现禁用态，以品牌蓝呈现可用态和发送进度。正文列表在 TabBar 外，可以滚到卡片下方，并按底栏实测高度预留末尾空间。审核、修复和发送提示为正文单独留位。工作台使用应用级深浅色配置。

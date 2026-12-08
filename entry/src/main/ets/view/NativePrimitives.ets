@@ -21,7 +21,7 @@
 
 import { curves } from '@kit.ArkUI';
 import type { ShadowLevel } from 'appstate';
-import { motionDuration } from 'platform';
+import { dialogMaterial, motionDuration } from 'platform';
 import {
   HarmonyBorder,
   HarmonyColor,
@@ -159,6 +159,7 @@ export function harmonySheetOptions(onGone: () => void, height: SheetSize = Shee
     height: height,
     dragBar: true,
     showClose: true,
+    systemMaterial: dialogMaterial(),
     // 关闭路径统一在这里收敛：拖拽/关闭按钮/点击遮罩都会走到它
     shouldDismiss: (dismiss: SheetDismiss) => {
       onGone();

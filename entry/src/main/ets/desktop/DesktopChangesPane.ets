@@ -6,11 +6,12 @@ import {
 import { DesktopArtifactFileOpenButton } from './DesktopArtifactFileOpenButton';
 import { DesktopChangesDiffCopy, desktopChangesDiffCopy } from './DesktopChangesDiffLocales';
 import { DesktopHostActions } from './DesktopHostActions';
+import { dialogMaterial } from 'platform';
 import { RpcCancellation } from 'connection';
 import { DesktopChangesReviewCopy, desktopChangesReviewCopy, desktopChangesReviewCount } from './DesktopChangesReviewLocales';
 import { desktopMenuOptions } from './DesktopMenuOptions';
 
-const REVIEW_TOOL_TIPS: TipsOptions = { appearingTime: 500 };
+const REVIEW_TOOL_TIPS: TipsOptions = { appearingTime: 500, systemMaterial: dialogMaterial() };
 /** WebUI 的改动视图渲染上限（FileDiff.tsx 的 MAX_RENDERED_LINES）。 */
 const MAX_RENDERED_DIFF_LINES: number = 5000;
 

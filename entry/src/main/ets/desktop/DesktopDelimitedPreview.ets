@@ -1,6 +1,7 @@
 import { pasteboard } from '@kit.BasicServicesKit';
 import { KeyCode } from '@kit.InputKit';
 import { LengthMetrics } from '@kit.ArkUI';
+import { dialogMaterial } from 'platform';
 import { DesktopDelimitedTable, desktopTableColumn } from './DesktopDelimitedTable';
 import { DESKTOP_MENU_RADIUS, desktopMenuOptions } from './DesktopMenuOptions';
 import { DesktopWorkbookBorder, DesktopWorkbookCell, DesktopWorkbookMerge, DesktopWorkbookRun, DesktopWorkbookSheet,
@@ -816,7 +817,7 @@ export struct DesktopDelimitedPreview {
             .accessibilityText($r('app.string.desktop_table_formula_warning'))
             .onClick((): void => { this.formulaNoticeVisible = !this.formulaNoticeVisible; })
             .bindPopup(this.formulaNoticeVisible, { builder: this.FormulaNotice(), placement: Placement.Bottom,
-              enableArrow: false, autoCancel: true,
+              enableArrow: false, autoCancel: true, systemMaterial: dialogMaterial(),
               onStateChange: (event: PopupStateChangeParam): void => {
                 if (!event.isVisible) { this.formulaNoticeVisible = false; }
               } })

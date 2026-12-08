@@ -1,4 +1,5 @@
 import { KeyCode } from '@kit.InputKit';
+import { dialogMaterial } from 'platform';
 import type { SessionListItem } from 'appstate';
 import { getNumber, getRecord, getString } from 'connection';
 import { DesktopHostActions } from './DesktopHostActions';
@@ -514,12 +515,14 @@ struct DesktopPanelSubagentRow {
           .accessibilityText($r('app.string.desktop_subagent_panel_open_sidebar_aria', this.row.title)).onClick(this.onAside)
           .onHover((value: boolean): void => { this.asideHovering = value; this.updateHover(); })
           .bindPopup(this.showAsideTip, { builder: this.AsideTip(), placement: Placement.BottomRight, targetSpace: 4,
-            popupColor: HOVER_COLOR, enableArrow: false, focusable: false, mask: false, autoCancel: false })
+            popupColor: HOVER_COLOR, enableArrow: false, focusable: false, mask: false, autoCancel: false,
+            systemMaterial: dialogMaterial() })
       }
     }.width('100%').height(28).padding({ left: 6, right: 6 }).borderRadius(8)
       .onHover((value: boolean): void => { this.hovering = value; this.updateHover(); })
       .bindPopup(this.showDetails, { builder: this.Details(), placement: Placement.Left, targetSpace: 8,
-        popupColor: HOVER_COLOR, enableArrow: false, focusable: false, mask: false, autoCancel: false })
+        popupColor: HOVER_COLOR, enableArrow: false, focusable: false, mask: false, autoCancel: false,
+        systemMaterial: dialogMaterial() })
   }
 }
 
@@ -667,7 +670,8 @@ struct DesktopPanelTeamTaskRow {
         .accessibilityText(this.task.subject).accessibilityDescription(this.status()).accessibilitySelected(this.expanded)
         .onClick(this.onToggle).onHover((value: boolean): void => { this.hover(value); })
         .bindPopup(this.showDetails, { builder: this.Details(), placement: Placement.Left, targetSpace: 8,
-          popupColor: HOVER_COLOR, enableArrow: false, focusable: false, mask: false, autoCancel: false })
+          popupColor: HOVER_COLOR, enableArrow: false, focusable: false, mask: false, autoCancel: false,
+          systemMaterial: dialogMaterial() })
       if (this.expanded) {
         Column({ space: 6 }) {
           if (this.task.description) {

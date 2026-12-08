@@ -2,7 +2,7 @@ import { resourceManager } from '@kit.LocalizationKit';
 import { JobDot, jobDotState, jobDurationText, jobElapsedMs, jobIsLive, jobStatusLabel, orderedJobs, SessionJob } from 'appstate';
 import { getArray, getBoolean, getNumber, getRecord, getString } from 'connection';
 import { JOB_FOLLOW_ENDPOINT, JOB_KILL_ENDPOINT, JOB_LIST_ENDPOINT } from 'dshcompat';
-import { copyText } from 'platform';
+import { copyText, dialogMaterial } from 'platform';
 import { DesktopHostActions } from './DesktopHostActions';
 import { formatDesktopJobOutput } from './DesktopJobOutputText';
 import { desktopMenuOptions } from './DesktopMenuOptions';
@@ -772,6 +772,7 @@ struct DesktopJobPanelRow {
       .onHover((hover: boolean): void => { this.stopHover = hover; this.updateTips(); })
       .bindPopup(this.showStopTip, { builder: this.StopTip(), placement: Placement.BottomRight, targetSpace: 4,
         popupColor: '#29292A', enableArrow: false, focusable: false, mask: false, autoCancel: false,
+        systemMaterial: dialogMaterial(),
         onStateChange: (event): void => { if (!event.isVisible) { this.showStopTip = false; } } })
   }
 
@@ -848,6 +849,7 @@ struct DesktopJobPanelRow {
         })
         .bindPopup(this.showDetails, { builder: this.CardDetails(), placement: Placement.Left, targetSpace: 8,
           popupColor: '#29292A', enableArrow: false, focusable: false, mask: false, autoCancel: false,
+          systemMaterial: dialogMaterial(),
           onStateChange: (event): void => { if (!event.isVisible) { this.showDetails = false; } } })
       if (this.expanded) { this.OutputPanel() }
     }.width('100%')
