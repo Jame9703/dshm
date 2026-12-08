@@ -3363,6 +3363,9 @@ export struct DesktopPluginsPane {
       if (!this.componentDetail) { this.BundleOverview() }
       if (this.worktreeVisited && this.detailName === DESKTOP_FORGE_BUNDLE) { this.WorktreeDetail() }
     }.width('100%').alignItems(HorizontalAlign.Start)
+      // 返回动画里插件图标会出现「百叶窗」条纹：滑动期间节点没有独立合成层，
+      // 图片被按条带重绘。renderGroup 让它整块离屏合成，条纹消失。
+      .renderGroup(true)
       // 二级页从右侧滑入、返回时向右滑出（进入比退出略慢一点，收尾更利落）。
       .transition(TransitionEffect.asymmetric(
         TransitionEffect.translate({ x: '100%' }).animation({ duration: 240, curve: Curve.FastOutSlowIn }),
@@ -4365,7 +4368,7 @@ export struct DesktopPluginsPane {
       }
     }
     .width('100%').constraintSize({ maxWidth: PLUGIN_CONTENT_MAX_WIDTH })
-    .padding({ left: this.pageInset(), right: this.pageInset(), top: 6, bottom: 6 })
+    .padding({ left: 0, right: this.pageInset(), top: 4, bottom: 4 })
   }
 
   /** 二级详情页导航栏的标题：Host 指定名优先，其次插件列表里的标题，最后退回 id。 */
@@ -4408,7 +4411,7 @@ export struct DesktopPluginsPane {
     }
     .width('100%').constraintSize({ maxWidth: PLUGIN_CONTENT_MAX_WIDTH })
     // 条带本身不挂材质（用户要求只让返回按钮有光感），保持页面底色。
-    .padding({ left: this.pageInset(), right: this.pageInset(), top: 6, bottom: 6 })
+    .padding({ left: 0, right: this.pageInset(), top: 4, bottom: 4 })
   }
 
   build() {
@@ -4425,7 +4428,7 @@ export struct DesktopPluginsPane {
         .hideBackButton(true)
         .hideTitleBar(false)
         .mode(NavigationMode.Stack)
-        .width('100%').height(56)
+        .width('100%').height(44)
       } else if (this.settingsDetail || this.marketDetail !== undefined) {
         // 组件配置 / 市场条目：页面自带返回与标题，这里什么都不加。
       } else {
@@ -4444,7 +4447,7 @@ export struct DesktopPluginsPane {
           .hideBackButton(true)
           .hideTitleBar(false)
           .mode(NavigationMode.Stack)
-          .width('100%').height(56)
+          .width('100%').height(44)
           // WebUI 的 .pageIntro：13/20 次级文字色，与标题间距 4（.pageIntro 的 margin-top）。
           Text($r('app.string.desktop_plugin_page_intro')).key('desktopPluginPageIntro')
             .fontSize(13).lineHeight(20).fontColor($r('sys.color.font_secondary'))
