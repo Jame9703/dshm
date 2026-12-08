@@ -371,6 +371,8 @@ export struct DesktopPluginsPane {
   @State private plugins: DesktopPluginRow[] = [];
   @State private runtimeFilter: string = '';
   @State private bundleCards: DesktopPluginCards = { mine: [], extensions: [], more: [] };
+  /** 插件卡片（含右侧开关）整行悬停时的高亮归属：卡片与开关共用一块底色，不再各画各的。 */
+  @State private hoveredBundleCard: string = '';
   @State private sources: DesktopMarketSource[] = [];
   @State private source: string = '';
   @State private marketSourcePickerOpen: boolean = false;
@@ -2653,8 +2655,10 @@ export struct DesktopPluginsPane {
               }
             }.layoutWeight(1).alignItems(HorizontalAlign.Start)
           }.width('100%')
-        }.padding(8).borderRadius(20).layoutWeight(1).key('desktopPluginBundle-' + row.id)
+        }.padding({ top: 8, bottom: 8, right: 8 }).borderRadius(20).layoutWeight(1).key('desktopPluginBundle-' + row.id)
           .id(this.bundleCardId(row.id))
+          // 悬停 / 按压底色由外层卡片统一承担（连右侧开关一起），这里关掉按钮自带的那一层。
+          .hoverEffect(HoverEffect.None)
           .onClick((): void => { this.openBundleFromCard(row, group); })
           .onKeyEvent((event: KeyEvent): boolean =>
             this.activateOnEnter(event, (): void => { this.openBundleFromCard(row, group); }))
@@ -2662,9 +2666,16 @@ export struct DesktopPluginsPane {
       }.width('100%').padding({ right: 8 })
       if (row.unsupportedPlatform) {
         Text($r('app.string.desktop_plugin_unsupported_platform')).key('desktopPluginUnavailable-' + row.id)
-          .fontSize(12).fontColor($r('sys.color.font_secondary')).margin({ left: 70, bottom: 6 })
+          .fontSize(12).fontColor($r('sys.color.font_secondary')).margin({ left: 62, bottom: 6 })
       }
     }.key('desktopPluginCard-' + row.id).width('100%').alignItems(HorizontalAlign.Start)
+      .borderRadius(20)
+      // 整行（左侧图标 / 标题 / 右侧开关）共用一块悬停底色：开关不再像浮在外面。
+      .backgroundColor(this.hoveredBundleCard === row.id ? $r('app.color.workspace_selection') : Color.Transparent)
+      .onHover((hovered: boolean): void => {
+        if (hovered && row.id) { this.hoveredBundleCard = row.id; return; }
+        if (this.hoveredBundleCard === row.id) { this.hoveredBundleCard = ''; }
+      })
   }
 
   @Builder
@@ -2675,10 +2686,9 @@ export struct DesktopPluginsPane {
         this.BundleCard(row, group)
       }, (row: DesktopPluginRow): string => this.bundleRowKey(row))
     }.width('100%').alignItems(HorizontalAlign.Start)
-      // WebUI PluginManagerPage.module.css:386-403 `.card{margin:0 -8px;padding:8px}`：卡片悬停面向外扩 8，
-      // 内容（图标左缘）落在页头 x=48 上；清单卡片本身已有 padding 8（:2617），这里给列表补 -8 外边距。
-      // 只补左侧：右缘保持原位置，不把开关推到内容区边缘。
-      .margin({ left: -8 })
+      // WebUI 用 `margin:0 -8px` 让卡片悬停面向外扩 8；ArkUI 这边外层是 Scroll，负外边距会被裁掉
+      // （真机表现：卡片左侧连同图标被切一条）。改为卡片贴齐内容区，靠条目内的 padding 对齐图标，
+      // 于是整行（图标 / 标题 / 右侧开关）是一块完整的悬停面，左右都不再被裁。
   }
 
   @Builder
@@ -4271,10 +4281,9 @@ export struct DesktopPluginsPane {
               this.MarketVersionButton(getString(entry, 'name') ?? '', this.source, this.host)
             }
           }
-          .width('100%').padding(8).borderRadius(20)
-            // 同 DiscoverSection.module.css:112 `.card{margin:0 -8px}`：只补左侧，让图标框左缘对齐页头 x=48，
-            // 右侧不外扩以免被 Scroll 的水平裁剪切到圆角。
-            .margin({ left: -8 })
+          .width('100%').padding({ top: 8, bottom: 8, right: 8 }).borderRadius(20)
+            // 同上面插件卡片：外层是 Scroll，负外边距会被裁掉一条左缘，改为贴齐内容区、
+            // 用零左内边距保持图标左缘仍在页头 x=48 上。
             .backgroundColor($r('app.color.workspace_panel'))
         }, (entry: Object): string => this.marketCardKey(entry))
       }.width('100%').alignItems(HorizontalAlign.Start)
