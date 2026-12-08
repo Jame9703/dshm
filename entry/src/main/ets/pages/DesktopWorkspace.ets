@@ -7546,7 +7546,9 @@ struct DesktopWorkspace {
     if (!this.pageActive || !this.ready || !origin || this.selectionHost !== origin ||
       desktopWorkspaceSelectionHost(this.hostUrl) !== origin || context === undefined) { return; }
     const page: DesktopNativeDestination = { host: origin, sessionId: '', parentId: '', mode: '', preserveSession: true };
-    if (this.settingsOpen) { page.settings = this.settingsSection; }
+    if (this.settingsOpen) {
+      page.settings = this.settingsSection === 'account' ? 'settings.general' : this.settingsSection;
+    }
     if (this.panel === 'plugins') { page.plugin = this.rememberedPlugin ?? this.pluginLocation; }
     if (this.panel === 'schedule') { page.schedule = this.rememberedSchedule ?? this.scheduleRestore ?? {}; }
     saveDesktopLastPage(context, page, this.startupLocalScope);
@@ -7684,7 +7686,8 @@ struct DesktopWorkspace {
   private async openSettings(section: string = ''): Promise<void> {
     if (!this.pageActive || this.switching || this.settingsOpen) { return; }
     this.clearDirectWorkspaceBodyHandoff();
-    if (section) { this.settingsSection = section; }
+    // 无显式分区（侧栏/菜单入口）一律从通用开始；沿用上次的 account 会每次都落在账号页。
+    this.settingsSection = section.length > 0 ? section : 'settings.general';
     this.settingsOpen = true;
     this.rememberLocalPage();
     this.resetShortcutChord();

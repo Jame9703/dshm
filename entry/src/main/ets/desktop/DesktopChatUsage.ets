@@ -380,14 +380,14 @@ struct DesktopChatUsagePill {
         .onHover((inside: boolean): void => { this.hoverChanged(inside); })
         .bindPopup(this.readingTip && !this.popupVisible, { builder: this.ReadingTip(), placement: Placement.Top,
           targetSpace: 8, enableArrow: false, focusable: this.readingPinned, mask: false, autoCancel: this.readingPinned,
-          systemMaterial: desktopMenuOptions(Placement.Top).systemMaterial,
+          popupColor: undefined, systemMaterial: desktopMenuOptions(Placement.Top).systemMaterial,
           onStateChange: (event): void => {
             if (!event.isVisible && this.readingTip) { this.dismissTip(); }
           } })
     }.key(this.triggerKey).flexShrink(1).constraintSize({ maxWidth: this.triggerMaxWidth })
       .bindPopup(this.popupVisible, { builder: this.Panel(), placement: Placement.TopLeft, targetSpace: 8,
         enableArrow: false, focusable: true, mask: false, autoCancel: true, radius: DESKTOP_PANEL_RADIUS,
-        systemMaterial: desktopMenuOptions(Placement.TopLeft).systemMaterial,
+        popupColor: undefined, systemMaterial: desktopMenuOptions(Placement.TopLeft).systemMaterial,
         onStateChange: (event): void => { if (!event.isVisible) { this.closePopup(); } } })
   }
 }
