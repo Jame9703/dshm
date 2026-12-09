@@ -124,3 +124,19 @@ WebUI 里那个开关只在 **纯 iframe 渲染提供方**上出现。它的类�
 后果：此前很多次"点了没反应"其实是**在空窗口上点**——空窗口没有 `终端`/`文件` 工具栏按钮，dump 里自然找不到它们，点击坐标也就落在空白处。同一时期在正确的窗口上操作（终端、文件坞、图片预览）全部成功，就是证据。
 
 所以设备 QA 的前置动作应当是：先确认 `dumpLayout` 里出现了工作区内容（`工作区` 树 + `新会话`），否则先把空窗口关掉（`×` 在它自己的标题栏），或直接在空窗口里点「选择工作区」建立工作区，不要盲目按坐标点。
+
+追记四：既然设备上的入口在自动化下不可达，本轮把 #9 的**接线契约**钉进门禁，避免"实现悄悄退化成不可拖"。
+
+`tools/check-desktop-continuation.mjs` 新增第三块判据（`DesktopImageFilePreview.ets`）：
+
+| 判据 | 防的回退 |
+|---|---|
+| `.draggable(this.path.length > 0)` | 有人把它改回 `draggable(false)`（= 拖不出） |
+| `onDragStart` + `unifiedDataChannel.File` + `record.uri = uriFromPath(this.path)` | 载荷从文件 URI 退回纯文本/空载荷（外部应用收不到文件） |
+| `event.setData(data)` + `DragResult.DROP_ENABLED` / `DROP_DISABLED` | 构造失败时给空拖拽（无任何提示） |
+| 平移 `allowedTypes([SourceTool.Finger])` 且不得出现 `MOUSE` | 鼠标左键被平移重新占用（与拖出抢手势） |
+| 右键三项 `copy_image` / `download` / `show_in_folder` 在源码与中英资源里都在 | 菜单少一项（不报错，只是消失） |
+
+自检 13 个变异体全红，覆盖上面每一条。
+
+**证据等级仍要分清**：这是**接线级**（静态契约）证据，不等于"设备上真拖成功"。像素级证据仍缺那一次手势。

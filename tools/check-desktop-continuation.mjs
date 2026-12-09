@@ -27,8 +27,19 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const PANE = 'entry/src/main/ets/desktop/DesktopSchedulePane.ets';
 const CODE = 'entry/src/main/ets/desktop/DesktopFileCodePreview.ets';
 const FILES = 'entry/src/main/ets/desktop/DesktopFilesPane.ets';
+const IMAGE = 'entry/src/main/ets/desktop/DesktopImageFilePreview.ets';
 const STRINGS = 'entry/src/main/resources/base/element/string.json';
 const STRINGS_EN = 'entry/src/main/resources/en_US/element/string.json';
+
+/**
+ * 图片预览右键菜单的三项（对齐 WebUI ImageBody.tsx:162-164 的复制/下载/在文件夹显示）。
+ * 任一缺失都不会报错，只是菜单少一项 —— 只能靠门禁发现。
+ */
+const IMAGE_MENU_KEYS = [
+  'desktop_file_preview_copy_image',
+  'desktop_reference_download',
+  'desktop_reference_show_in_folder',
+];
 
 const LIMIT_KEYS = [
   'desktop_schedule_limit_minutes',
@@ -84,6 +95,41 @@ export function analyze(input) {
   if (!input.code.includes('append(rows')) { problems.push(`${CODE}: 缺增量追加（append）`); }
   if (!/\blastSource\b/.test(input.code)) { problems.push(`${CODE}: 缺续读识别（lastSource）`); }
 
+  // ③ 图片拖出与右键菜单
+  if (!input.image.includes('.draggable(this.path.length > 0)')) {
+    problems.push(`${IMAGE}: 图片不是可拖出状态（draggable 未按 path 打开）`);
+  }
+  if (!input.image.includes('.onDragStart(')) {
+    problems.push(`${IMAGE}: 缺 onDragStart（拖起来没有载荷）`);
+  }
+  if (!input.image.includes('new unifiedDataChannel.File()') || !input.image.includes('record.uri = uriFromPath(this.path)')) {
+    problems.push(`${IMAGE}: 拖拽载荷不是文件 URI（外部应用收不到文件）`);
+  }
+  if (!input.image.includes('event.setData(data)') || !input.image.includes('DragResult.DROP_ENABLED')) {
+    problems.push(`${IMAGE}: 没有把载荷交给系统（setData / DROP_ENABLED）`);
+  }
+  if (!input.image.includes('DragResult.DROP_DISABLED')) {
+    problems.push(`${IMAGE}: 构造载荷失败时没有置 DROP_DISABLED（会给出空拖拽）`);
+  }
+  // 左键归拖出，平移只能走触摸：留着 MOUSE 会让拖出与平移互相抢手势。
+  if (input.image.includes('allowedTypes([SourceTool.MOUSE])')) {
+    problems.push(`${IMAGE}: 平移仍占用鼠标左键（与拖出冲突）`);
+  }
+  if (!input.image.includes('allowedTypes([SourceTool.Finger])')) {
+    problems.push(`${IMAGE}: 平移未限定为触摸（触摸拖不动画布）`);
+  }
+  for (const key of IMAGE_MENU_KEYS) {
+    if (!input.image.includes(`app.string.${key}`)) {
+      problems.push(`${IMAGE}: 右键菜单缺 ${key}`);
+    }
+    if (!input.base.includes(`"${key}"`)) {
+      problems.push(`${STRINGS}: 缺资源键 ${key}`);
+    }
+    if (!input.en.includes(`"${key}"`)) {
+      problems.push(`${STRINGS_EN}: 缺资源键 ${key}`);
+    }
+  }
+
   return problems;
 }
 
@@ -93,6 +139,7 @@ function collect() {
     pane: read(PANE),
     code: read(CODE),
     files: read(FILES),
+    image: read(IMAGE),
     base: read(STRINGS),
     en: read(STRINGS_EN),
   };
@@ -107,6 +154,12 @@ function selfTest(base) {
     ['去掉"已经到底"保护', (s) => { s.files = s.files.replace(/previewEnded/g, 'previewEndedRemoved'); }, '已经到底'],
     ['正文不再累加（回到整页替换）', (s) => { s.files = s.files.replace(/previewText/g, 'previewTextGone'); }, 'previewText'],
     ['视图侧改成全量重载（不再增量追加）', (s) => { s.code = s.code.replace(/append\(rows/g, 'reset(rows'); }, '增量追加'],
+    ['图片关掉拖出', (s) => { s.image = s.image.replace('.draggable(this.path.length > 0)', '.draggable(false)'); }, '可拖出'],
+    ['拖拽载荷退回非文件', (s) => { s.image = s.image.replace('record.uri = uriFromPath(this.path)', ''); }, '文件 URI'],
+    ['载荷失败不再置 DROP_DISABLED', (s) => { s.image = s.image.replace('DragResult.DROP_DISABLED', 'DragResult.DROP_ENABLED'); }, 'DROP_DISABLED'],
+    ['平移改回占用鼠标左键', (s) => { s.image = s.image.replace('SourceTool.Finger', 'SourceTool.MOUSE'); }, '鼠标左键'],
+    ['右键菜单丢掉「下载」', (s) => { s.image = s.image.replace('app.string.desktop_reference_download', 'app.string.desktop_reference_show_in_folder'); }, 'desktop_reference_download'],
+    ['英文丢掉「下载」文案', (s) => { s.en = s.en.replace('"desktop_reference_download"', '"desktop_reference_download_renamed"'); }, 'desktop_reference_download'],
   ];
   let passed = 0;
   for (const [label, mutate, expect] of cases) {
@@ -138,7 +191,7 @@ const input = collect();
 if (argv.includes('--self-test')) { process.exit(selfTest(input)); }
 const problems = analyze(input);
 if (problems.length === 0) {
-  console.log('✅ 通过：新会话准入间隔（三态 + 中英文案）与文件预览续读（含到底保护）接线完整。');
+  console.log('✅ 通过：新会话准入间隔（三态 + 中英文案）、文件预览续读（含到底保护）与图片拖出/右键三项接线完整。');
   process.exit(0);
 }
 console.error('❌ 接线缺失：');
