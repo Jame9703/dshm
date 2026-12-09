@@ -1,4 +1,5 @@
 import { LengthMetrics } from '@kit.ArkUI';
+import { hilog } from '@kit.PerformanceAnalysisKit';
 import type { RpcCancellation } from 'connection';
 import { MarkdownRenderer } from '../view/MarkdownRenderer';
 import { desktopCotTranslationLanguage, readDesktopCotTranslationLimits } from './DesktopCotTranslationSettingsModel';
@@ -67,11 +68,27 @@ export struct DesktopReasoningBody {
     const host = this.host;
     const owner = this.sessionId;
     const settings = host?.reasoningTranslationSetting();
-    if (!this.active || host === undefined || settings === undefined || !owner) { this.clear(); return; }
+    if (!this.active || host === undefined || settings === undefined || !owner) {
+      /*
+       * 这里以前是静默 clear()：插件已启用但宿主设置里没有 cotTranslation 行时，
+       * 用户看不出任何东西（既没有译文，也没有失败提示）。至少要留一条可诊断日志。
+       */
+      if (host !== undefined && settings === undefined && owner) {
+        hilog.info(0x0000, 'DSHM-COT', 'translation unavailable: host setting missing');
+      }
+      this.clear();
+      return;
+    }
     const result = await host.readReasoningTranslationLimits();
     if (!this.active || generation !== this.generation || owner !== this.sessionId || host !== this.host) { return; }
     const limits = result.ok ? readDesktopCotTranslationLimits(result.value) : undefined;
-    if (limits === undefined) { this.clear(); return; }
+    if (limits === undefined) {
+      /* 限额读不到时给出"失败 + 重试"，而不是静默什么都不显示。 */
+      hilog.info(0x0000, 'DSHM-COT', 'translation limits unavailable ok=%{public}s', String(result.ok));
+      this.clear();
+      this.view = { text: this.text, pending: false, failed: true };
+      return;
+    }
     const language = limits.targetLanguage === 'auto' ? settings.locale : limits.targetLanguage;
     if (!desktopCotTranslationLanguage(language) || !limits.availableProviders.includes(limits.provider)) {
       this.clear();
