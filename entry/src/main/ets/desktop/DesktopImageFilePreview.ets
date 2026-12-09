@@ -7,6 +7,7 @@ import { copyDesktopImageFile } from './DesktopReferenceActions';
 import { openFileLocation, saveCachedDownload, uriFromPath } from 'platform';
 import { unifiedDataChannel } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
+import { hilog } from '@kit.PerformanceAnalysisKit';
 
 const FRAME_INSET: number = 24;
 const CONTROLS_REVEAL_HEIGHT: number = 72;
@@ -298,8 +299,15 @@ export struct DesktopImageFilePreview {
           data.addRecord(record);
           event.setData(data);
           event.setResult(DragResult.DROP_ENABLED);
-        } catch (_) {
+          /*
+           * 拖出没有可见回执：成功时系统只显示拖影，失败时什么都不发生。
+           * 真机验收时靠这条日志区分"事件没到"与"载荷构造失败"。
+           */
+          hilog.info(0x0000, 'DSHM-DRAG', 'drag-out ready uri=%{public}s', record.uri);
+        } catch (error) {
           event.setResult(DragResult.DROP_DISABLED);
+          hilog.error(0x0000, 'DSHM-DRAG', 'drag-out failed %{public}s',
+            error instanceof Error ? error.message : String(error));
         }
       })
       .bindContextMenu(this.ImageContextMenu(), ResponseType.RightClick)

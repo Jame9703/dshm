@@ -140,3 +140,29 @@ WebUI 里那个开关只在 **纯 iframe 渲染提供方**上出现。它的类�
 自检 13 个变异体全红，覆盖上面每一条。
 
 **证据等级仍要分清**：这是**接线级**（静态契约）证据，不等于"设备上真拖成功"。像素级证据仍缺那一次手势。
+
+### #9 拖出：设备侧已能打开预览，但合成鼠标触发不了 `onDragStart`（2026-12-09 实测）
+
+这一轮把入口全部打通并做了埋点，结论分成两段：
+
+**能做的部分（已验证）**
+
+1. 右侧坞开关在**工具栏右端**（当前几何 `(2366,224)`），此前一直在标题栏 `y≈220` 上点，所以"没反应"；
+2. 坞内竖向图标条有 `收起右侧边栏` / `显示文件树`，`文件` 页签可切回列表；
+3. 文件列表里能看到 `config`、`drag-test-9x.png`、`RSSN_Logo.png`，点 `drag-test-9x.png` **预览正常打开**（`.screenshots/drag-44.jpeg`）；
+4. `uitest uiInput click` 与 `uinput -M`（绝对坐标）都能点原生控件，`uinput -M -m` 是相对移动，`-M -d/-u` 是按下/松开。
+
+**做不到的部分（确定性结论）**
+
+在预览上分别试了三种合成手势：`-M -g 图片中心→桌面 1200ms`、`-M -g` 到输入卡投放区、以及"按下 → 停 1s → 分 6 次相对移动 → 松开"。行为上都没有任何变化，且**`hilog` 里一条 `DSHM-DRAG` 都没有**（`hilog -x` 本身正常，能看到系统日志）。
+
+为此本轮给 `DesktopImageFilePreview.onDragStart` 加了埋点：
+
+```
+hilog.info(0x0000, 'DSHM-DRAG', 'drag-out ready uri=%{public}s', record.uri);
+hilog.error(0x0000, 'DSHM-DRAG', 'drag-out failed %{public}s', message);
+```
+
+于是结论是**确定**的：不是 `uriFromPath` 失败、也不是 `setResult` 走了 DISABLED，而是 **ArkUI 的拖拽没有被合成鼠标事件触发**（`onDragStart` 压根没跑）。所以自动化脚本无法闭合这一项；下次人工拖一次，`hilog -x | grep DSHM-DRAG` 会直接给出"事件到没到、载荷成不成"。
+
+证据等级：入口与预览是**像素级**（截图），拖拽本身仍是**未验证**；埋点让下一次人工验证变成一条命令。
