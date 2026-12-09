@@ -11,7 +11,7 @@ import { AGENT_PRESETS_SELECT_ENDPOINT, argsFor, EVENT_COMMANDS_CHANGE, EVENT_CR
   EVENT_CREDENTIALS_REFERENCE_UPDATED, EVENT_GOAL_ACTIVATION_CHANGED, EVENT_LLM_ADAPTERS_UPDATED,
   EVENT_PERMISSION_CATALOG_CHANGED, EVENT_PLUGIN_MANAGER_CHANGED, EVENT_SESSION_STATUS,
   EVENT_SETTINGS_DOCUMENT_UPDATED,
-  PROJECTION_AGENT_PRESET, SESSION_CREATE_ENDPOINT, SESSION_FORK_ENDPOINT, SESSION_PROMPT_ENDPOINT, SETTINGS_DESCRIBE_ENDPOINT,
+  PLUGIN_INVENTORY_ENDPOINT, PROJECTION_AGENT_PRESET, SESSION_CREATE_ENDPOINT, SESSION_FORK_ENDPOINT, SESSION_PROMPT_ENDPOINT, SETTINGS_DESCRIBE_ENDPOINT,
   SETTINGS_MUTATE_ENDPOINT,
   WORKSPACE_FOLLOW_ENDPOINT } from 'dshcompat';
 import { DesktopHostActions, desktopHostProblem } from './DesktopHostActions';
@@ -31,7 +31,7 @@ import { DESKTOP_PERMISSION_SETTINGS_NS, DESKTOP_RECOMMENDATIONS_SETTINGS_NS,
   DESKTOP_SESSION_LOG_SETTINGS_NS } from './DesktopGeneralHostPreferences';
 import type { DesktopCodingToolsSnapshot } from './DesktopCodingTools';
 import { desktopAccountLocale } from './DesktopAccountClient';
-import { DESKTOP_COT_TRANSLATION_NS } from './DesktopCotTranslationSettingsModel';
+import { DESKTOP_COT_TRANSLATION_BUNDLE, DESKTOP_COT_TRANSLATION_NS } from './DesktopCotTranslationSettingsModel';
 import type { DesktopAccountNotice } from './DesktopAccountNotices';
 import { DesktopInteractions } from './DesktopInteractions';
 import type { DesktopInteraction } from './DesktopInteractions';
@@ -604,8 +604,20 @@ export class DesktopWorkspaceData {
     }
     const language = getString(getRecord(locale, 'value'), 'preference') ?? 'system';
     this.reasoningSettingsRevision = Math.max(reasoningRevision, checkedReasoningRevision);
-    this.actions.setReasoningTranslation(reasoning === undefined ? undefined :
-      { revision: reasoningRevision, locale: desktopAccountLocale(language) });
+    /*
+     * 设置快照里没有 cot-translation 的 namespace 行时，不代表插件没装：它可能只"声明"了命名空间
+     * 而没有写入任何值。此时若插件确实启用，仍要给出 setting，否则 DesktopReasoningBody.refresh()
+     * 会在第一道判断就静默返回——用户看不到译文，也看不到任何失败提示（真机实测正是如此）。
+     */
+    let translationEnabled: boolean = reasoning !== undefined;
+    if (!translationEnabled) {
+      const inventory = await this.actions.call(PLUGIN_INVENTORY_ENDPOINT, {});
+      if (!this.active || version !== this.conversationPreferencesVersion) { return; }
+      translationEnabled = inventory.ok && (getArray(inventory.value, 'entries') ?? []).some((row: Object): boolean =>
+        getBoolean(row, 'enabled') === true && getString(row, 'moduleName') === DESKTOP_COT_TRANSLATION_BUNDLE);
+    }
+    this.actions.setReasoningTranslation(!translationEnabled ? undefined :
+      { revision: Math.max(reasoningRevision, 0), locale: desktopAccountLocale(language) });
     if (this.accountLocalePreference !== language) {
       this.accountLocalePreference = language;
       this.onSessionMenuLanguage(language);

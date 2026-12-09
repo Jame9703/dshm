@@ -538,3 +538,23 @@ this.actions.setReasoningTranslation(reasoning === undefined ? undefined :
 
 查宿主设置快照里是否包含 cotTranslation（插件设置是否发布到 host settings）；
 若缺，则插件设置没有回流到原生读的 `settings.cotTranslation`，需要补发布或在 `DesktopWorkspaceData` 侧容错（并在拿不到时给出"翻译不可用"提示，而不是静默）。
+
+### 修复进展（2026-12-09 夜）：设置门已打通，卡点后移到"限额解析"
+
+**改动**：`DesktopWorkspaceData` 在设置快照缺 `cot-translation` 行时，改为查插件清单
+（`PLUGIN_INVENTORY_ENDPOINT` 的 `entries`，`moduleName === dsh-experimental-cot-translation-bundle && enabled`），
+启用则用 `{ revision, locale }` 兜底构造 setting；未启用仍保持 `undefined`（不打扰没装插件的用户）。
+
+**真机验证（装机后）**：
+
+```
+hilog: DSHM-REQ POST .../api/cotTranslation/limits   ×2
+```
+
+- 修复前：`cotTranslation/*` **零调用**（`refresh()` 在第一道门判断就 return）；
+- 修复后：`limits` 被调用 ×2 → 设置门已通过；
+- 仍未出现 `cotTranslation/translate`，说明卡点后移到**限额解析**：`readDesktopCotTranslationLimits(result.value)` 返回 undefined，
+  于是走到新增的 failed 视图（"翻译失败 + 重试"）。
+
+**结论**：这一项从"静默不生效"推进为"设置门已通、限额解析待对齐"；仍不是已对齐，
+下一步是打印 `limits` 返回体的字段名，与 `readDesktopCotTranslationLimits` 期望的键逐一比对。
