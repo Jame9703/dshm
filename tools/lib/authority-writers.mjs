@@ -7,7 +7,7 @@ import { addWorkspaceMkdirReuse, workspaceBeforeMkdirReuseSha256 } from './works
 
 const modules = {
   workspace: { package: 'dsh-storage-json', sha256: '39e6857f984570267a96fc52c08c04e520b15c322336f6f95838554f6ce16dec' },
-  sessions: { package: 'dsh-session-persistence-jsonl', sha256: '88db96d742388a584632ef3972150b066bf4c174df6f3cb217f7aecf59a9ae74' },
+  sessions: { package: 'dsh-session-persistence-jsonl', sha256: '6f2ec2bf2cac034da70c646257935ff68d525cffd121b7e848b32d10de79a58b' },
 };
 const sha256 = value => createHash('sha256').update(value).digest('hex');
 const helper = readFileSync(new URL('./authority-writer-lease.txt', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
@@ -142,7 +142,7 @@ async function dshmWin32AuthorityPublish(beforeAuthorityWrite, publish) {
   return candidate.slice(0, boundary) + code + '\n' + candidate.slice(boundary);
 }
 
-const v3Sha256 = '64d678d9c7a89f15b585eaa8459203b4932bebfbd3c2a2f623627bd1467b6cb0';
+const v3Sha256 = 'c43f3e25aa6f5c8e18dc0c3a1805a778e1212e7b5da41a199f6fb80133cd4e1b';
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const atomicTail = readFileSync(new URL('./authority-atomic-tail.txt', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 
@@ -202,7 +202,7 @@ ${backendAnchor}`);
 
 const authorityPayloads = {
   workspace: '5bc05342db5d21dace5f7fb06c0f82826eaa2c6bce03c97772eb3e0a60156806',
-  sessions: 'f2257119d8419ed25f44a3212896679b8146e47b940891db638150698cf873c9',
+  sessions: 'df6ae8d50e1016af454b27bcbf81291afc0fdcf11c8eab5837bc91753c8d322d',
 };
 
 function readMember(file, member) {

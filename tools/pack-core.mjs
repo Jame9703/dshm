@@ -1725,7 +1725,9 @@ function ensureRipgrepPlatformPackage() {
   mkdirSync(tmp, { recursive: true });
   const tar = which('tar');
   if (!tar) die('ripgrep 平台包注入：找不到 tar');
-  const r2 = spawnSync(tar, ['-xzf', tgz, '-C', tmp], { stdio: 'inherit' });
+  // Windows 上 GNU tar 会把 `D:\...` 当远端主机名（`Cannot connect to D:`），必须显式 --force-local。
+  const tarArgs = process.platform === 'win32' ? ['--force-local', '-xzf', tgz, '-C', tmp] : ['-xzf', tgz, '-C', tmp];
+  const r2 = spawnSync(tar, tarArgs, { stdio: 'inherit' });
   if (r2.status !== 0) die('ripgrep tgz 解包失败');
   const srcPkg = join(tmp, 'package');
   const rgBin = join(srcPkg, 'bin', 'rg');

@@ -11,6 +11,23 @@ function replace(source, anchor, replacement, name) {
   return source.slice(0, at) + replacement + source.slice(at + anchor.length);
 }
 
+/**
+ * 同一语义位置在不同上游版本里的两种写法：恰好命中哪条就用哪条。
+ *
+ * 【为什么要两条】0.2.3-alpha.2 的模型菜单是 `react_dom.createPortal(...)` 直出；alpha.3
+ * 改成内置 `Portal` 组件包一层，primitives 的别名也从 `_primitives` 变成 `_primitives_client`。
+ * 只留旧锚点会在换版后直接抛错（本轮就是这样发现 alpha.3 已换形态的），所以把两种写法
+ * 都列上：命中数必须恰好 1 条，否则仍判红 —— 不允许"两条都命中"或"一条都没命中"。
+ */
+function replaceOneOf(source, anchors, replacement, name) {
+  const hits = anchors.filter((anchor) => source.split(anchor).length === 2);
+  if (hits.length !== 1) {
+    throw new Error(`[pack-core] Native picker anchor changed: ${name}（命中 ${hits.length}/${anchors.length}）`);
+  }
+  const at = source.indexOf(hits[0]);
+  return source.slice(0, at) + replacement + source.slice(at + hits[0].length);
+}
+
 function mode(source) {
   const body = 'if(!main)return null;const characters=Array.from(label);const stagger=';
   source = replace(source, body, `${MARK}
@@ -99,8 +116,10 @@ function model(source) {
     'model blur lifecycle');
   const body = 'return(0,react_jsx_runtime.jsxs)(`div`,{ref:rootRef,className:ModelSelect_module_css_default.root';
   source = replace(source, body, modelPage + body, 'model picker');
-  source = replace(source, 'open&&(0,react_dom.createPortal)((0,react_jsx_runtime.jsxs)(_deepseek_ai_dsh_client_ui_primitives.MenuSurface,',
-    'dshmModelMenu&&(0,react_dom.createPortal)((0,react_jsx_runtime.jsxs)(_deepseek_ai_dsh_client_ui_primitives.MenuSurface,',
+  source = replaceOneOf(source, [
+    'open&&(0,react_jsx_runtime.jsx)(Portal,{children:(0,react_jsx_runtime.jsxs)(_deepseek_ai_dsh_client_ui_primitives_client.MenuSurface,',
+    'open&&(0,react_dom.createPortal)((0,react_jsx_runtime.jsxs)(_deepseek_ai_dsh_client_ui_primitives.MenuSurface,'
+  ], 'dshmModelMenu&&(0,react_jsx_runtime.jsx)(Portal,{children:(0,react_jsx_runtime.jsxs)(_deepseek_ai_dsh_client_ui_primitives_client.MenuSurface,',
     'model visibility');
   source = replace(source, 'const zh={"provider.account":', 'const zh={"native.more":`更多模型选项`,"provider.account":', 'model Chinese label');
   return replace(source, 'const en={"provider.account":', 'const en={"native.more":`More model options`,"provider.account":', 'model English label');

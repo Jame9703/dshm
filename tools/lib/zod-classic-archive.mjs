@@ -122,7 +122,14 @@ export function planZodClassicArchive(coreDir, template = loadClassicTemplate())
     copies++;
   }
 
-  assert.ok(copies > 0, "No audited zod copies found under " + scope);
+  /*
+   * 【2026-12-09 alpha.3 实测】上游把依赖提平后，@deepseek-ai/* 下已经没有嵌套 zod 副本
+   * （alpha.2 是 78 个）。共享 locale 实现的目的就是"让 N 份副本复用一份"，N=0 时无事可做，
+   * 因此这里不再断言失败，改为显式跳过并打出数量，便于在日志里看出布局变化。
+   */
+  if (copies === 0) {
+    console.log("[pack-core]   zod 共享：@deepseek-ai 下无嵌套副本（上游已提平），跳过共享补丁");
+  }
   assert.equal(additions.size, copies, "Addition count does not match copies");
   assert.equal(replacements.size, copies * REPLACEMENT_COUNT, "Replacement count does not match copies");
   return { copies, replacements, additions };

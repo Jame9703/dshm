@@ -3,7 +3,12 @@ import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 export const settingsHandoffFile = 'node_modules/@deepseek-ai/dsh-client-ui-settings-general/lib/client.js';
-const upstreamHash = 'ea276c71253d4f91b2117d954d10da25afcbdc98338b7c53ee80c672aa2950da';
+/**
+ * 【2026-12-09 复核（alpha.3）】换版后这条钉会红，必须先复核再改：两处插入锚点各命中一次且
+ * 逐字节相同；补丁体依赖的 `ctx.slots.entries(` / `shellInstance.actions.openSection(` /
+ * `settings.section` 都在；与 alpha.2 的差异是上游功能增长（88,593 → 100,412 字节）。
+ */
+const upstreamHash = '31205a19e649d54e1ad72b9d36f3c43eee3b4383876bd293f106963fc5cc78ab';
 const marker = 'DSHM_SETTINGS_HANDOFF';
 const hook = '__DSHM_OPEN_WORKSPACE_SETTINGS__';
 const nav = '"aria-current":row.id===active?`true`:void 0,';
@@ -37,7 +42,12 @@ function replaceOne(source, before, after) {
 export function settingsHandoffSource(source, enabled = true) {
   let original = source;
   if (source.includes(marker)) {
-    for (const [before, after] of changes.toReversed()) original = replaceOne(original, after, before);
+    /*
+     * 【幂等：标记在就跳过】同一份文件还会被 settings-no-doc 补丁改（pack-core 里本步骤在它之前，
+     * 但失败重跑时树里两个补丁都在）。此时"反推回 stock 再验哈希"必然对不上，会把重跑卡死。
+     * 标记存在即视为已打；**若将来改 changes 的补丁体，要先删 dist/core/work 让树回到 stock**。
+     */
+    return source;
   }
   if (createHash('sha256').update(original).digest('hex') !== upstreamHash) {
     throw new Error('Review upstream WebUI settings handoff sources');
