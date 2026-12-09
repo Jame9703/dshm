@@ -4,7 +4,8 @@ import {
 import { DesktopDocumentZoomControls } from './DesktopDocumentZoomControls';
 import type { DesktopDocumentViewState } from './DesktopDocumentZoomModel';
 import { copyDesktopImageFile } from './DesktopReferenceActions';
-import { openFileLocation, saveCachedDownload } from 'platform';
+import { openFileLocation, saveCachedDownload, uriFromPath } from 'platform';
+import { unifiedDataChannel } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
 
 const FRAME_INSET: number = 24;
@@ -281,7 +282,26 @@ export struct DesktopImageFilePreview {
   private ImageSurface(identity: string, source: string) {
     Image(source).key('desktopImageFileSurface')
       .width(this.pictureWidth()).height(this.pictureHeight()).objectFit(ImageFit.Contain).borderRadius(8)
-      .supportSvg2(true).draggable(false).opacity(this.isLoaded() ? 1 : 0)
+      /*
+       * 拖出（WebUI 的 ImageBody 有 DraggableImage）：鼠标左键让给拖出，平移改由触摸承担，
+       * 桌面端仍可用滚轮与滚动条浏览。此前 draggable(false) 是为了保住鼠标左键平移，
+       * 二者只能选一个——按 WebUI 的行为，左键拖出优先。
+       */
+      .supportSvg2(true).draggable(this.path.length > 0).opacity(this.isLoaded() ? 1 : 0)
+      .onDragStart((event: DragEvent): void => {
+        if (this.path.length === 0) { return; }
+        try {
+          const record = new unifiedDataChannel.File();
+          record.uri = uriFromPath(this.path);
+          record.details = { 'name': this.name, 'type': 'image' };
+          const data = new unifiedDataChannel.UnifiedData();
+          data.addRecord(record);
+          event.setData(data);
+          event.setResult(DragResult.DROP_ENABLED);
+        } catch (_) {
+          event.setResult(DragResult.DROP_DISABLED);
+        }
+      })
       .bindContextMenu(this.ImageContextMenu(), ResponseType.RightClick)
       .accessibilityText($r('app.string.desktop_image_file_preview_name', this.name))
       .onComplete((event): void => {
@@ -292,7 +312,7 @@ export struct DesktopImageFilePreview {
       .onError((): void => {
         if (this.active && identity === this.identity()) { this.failed = true; }
       })
-      .parallelGesture(PanGesture({ direction: PanDirection.All, distance: 4 }).allowedTypes([SourceTool.MOUSE])
+      .parallelGesture(PanGesture({ direction: PanDirection.All, distance: 4 }).allowedTypes([SourceTool.Finger])
         .onActionStart((): void => { this.startPan(); })
         .onActionUpdate((event: GestureEvent): void => {
           this.scrollTo(this.panOrigin.x - event.offsetX, this.panOrigin.y - event.offsetY);
