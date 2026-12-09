@@ -421,6 +421,21 @@ jobs:
         if: ${{ !cancelled() }}
         run: node tools/check-bridge-methodlist.mjs
 
+      # 2026-12-09：entry / phone 两套壳对 WebUI 暴露的桥能力必须对齐（单端差异要显式声明）。
+      - name: 门禁 · check-bridge-parity（entry ↔ phone 桥能力矩阵）
+        if: ${{ !cancelled() }}
+        run: node tools/check-bridge-parity.mjs
+
+      # 2026-12-09：插件能力兼容层真源 ↔ 两壳注入垫片必须逐项一致（含行为断言与自检）。
+      - name: 门禁 · check-plugin-compat（插件能力表 / 注入垫片 / 两壳桥面三方对账）
+        if: ${{ !cancelled() }}
+        run: node tools/check-plugin-compat.mjs
+
+      # 2026-12-09：新会话准入间隔（三态 + 中英文案）与文件预览滚底续读（含到底保护）接线。
+      - name: 门禁 · check-desktop-continuation（准入间隔三态 / 预览续读与到底保护）
+        if: ${{ !cancelled() }}
+        run: node tools/check-desktop-continuation.mjs
+
       # 2026-11-16：工具落盘纪律（dry-run 不落盘 / 覆盖前备份）。
       - name: 门禁 · check-tool-dryrun（safe-apply 行为 + place-host-app 接线）
         if: ${{ !cancelled() }}

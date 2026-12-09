@@ -54,8 +54,8 @@ export function analyze(sources) {
     errors.push('platform Index 未导出 openFileLocation')
   }
 
-  if (!client.includes('bridges.openFileLocation')) {
-    errors.push('预览插件未调用 openFileLocation 桥')
+  if (!client.includes('compat.call("openFileLocation"')) {
+    errors.push('预览插件未通过适配层调用 openFileLocation 能力')
   }
   if (!client.includes('const root = "/storage/Users/currentUser/"')
     || !client.includes('target.startsWith(root)')) {
@@ -77,7 +77,9 @@ export function analyze(sources) {
     if (!app.source.includes("'openFileLocation': (path: string): string => this.openFileLocation(path)")) {
       errors.push(`${name}: bridges 未注册 openFileLocation`)
     }
-    if (count(app.source, "'openFileLocation'") < 2) {
+    // 只看 methodList 数组本身：垫片的能力表里也有同名字面量，数全文出现次数会被它干扰。
+    const list = app.source.match(/methodList:\s*\[([\s\S]*?)\]/)
+    if (list === null || !list[1].includes("'openFileLocation'")) {
       errors.push(`${name}: bridges 与 methodList 未同时接线`)
     }
     if (!app.source.includes("diag-file-location")) {

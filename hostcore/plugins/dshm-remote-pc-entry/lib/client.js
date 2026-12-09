@@ -15,15 +15,31 @@ window.__ModuleLoader__.load({
 			return Number.isInteger(value) && value >= 1 && value <= 65535;
 		}
 
+		/*
+		 * 安全取适配层（`__DSHM_COMPAT__`，由壳在文档开始时注入）。
+		 *
+		 * 【为什么每次现取】注入与插件脚本的加载时机不保证同序；浏览器里开更没有这个全局。
+		 * 能力名、壳归属与降级口径只在适配层维护，插件不再自己探原始桥对象。
+		 */
+		function compatLayer() {
+			try {
+				const layer = globalThis.__DSHM_COMPAT__;
+				return layer !== undefined && layer !== null && typeof layer.call === 'function' ? layer : null;
+			} catch (_) { return null; }
+		}
+
 		/* 读取原生侧缓存的网络类型（同步桥；读不到按 unknown 处理）。 */
 		function detectNetworkType() {
 			try {
-				const bridges = globalThis.__DSHM_BRIDGES__;
-				if (bridges !== null && typeof bridges === 'object' && typeof bridges.platformNetworkType === 'function') {
-					const value = String(bridges.platformNetworkType());
-					if (['wifi', 'cellular', 'ethernet', 'other', 'none'].includes(value)) return value;
+				const compat = compatLayer();
+				if (compat !== null) {
+					const result = compat.call('platformNetworkType');
+					if (result.ok === true) {
+						const value = String(result.value);
+						if (['wifi', 'cellular', 'ethernet', 'other', 'none'].includes(value)) return value;
+					}
 				}
-			} catch (_) { /* 桥不可用：按未知处理 */ }
+			} catch (_) { /* 适配层不可用：按未知处理 */ }
 			return 'unknown';
 		}
 
@@ -211,8 +227,11 @@ window.__ModuleLoader__.load({
 					setState(null);
 					let accepted = 'error';
 					try {
-						const bridges = globalThis.__DSHM_BRIDGES__;
-						accepted = invoke(bridges, id, page);
+						const compat = compatLayer();
+						if (compat !== null) {
+							const result = invoke(compat, id, page);
+							if (result.ok === true) accepted = String(result.value);
+						}
 					} catch (_) { accepted = 'error'; }
 					if (accepted !== 'ok') {
 						session.pending = 0;
@@ -284,10 +303,7 @@ window.__ModuleLoader__.load({
 						setAuthText('请输入 1–65535 之间的端口。');
 						return;
 					}
-					begin((bridges, id, page) => (
-						bridges !== null && typeof bridges === 'object' && typeof bridges.deviceControlProbe === 'function'
-							? bridges.deviceControlProbe(id, page, port) : 'error'
-					));
+					begin((compat, id, page) => compat.call('deviceControlProbe', id, page, port));
 				};
 				/*
 				 * 授权顺序（2026-12-07 用户要求）：
@@ -341,19 +357,19 @@ window.__ModuleLoader__.load({
 				};
 				const scanRemote = () => {
 					if (scanning || remoteBusy) return;
-					const bridge = globalThis.__DSHM_BRIDGES__;
-					if (bridge === null || typeof bridge !== 'object' || typeof bridge.deviceControlScanQr !== 'function') {
+					const compat = compatLayer();
+					if (compat === null || compat.has('deviceControlScanQr') !== true) {
 						setRemoteText('当前设备不支持扫码，请粘贴配对 URL');
 						return;
 					}
 					setScanning(true);
 					setRemoteText('正在打开扫码…');
-					try {
-						const accepted = bridge.deviceControlScanQr();
-						if (accepted !== 'ok') { setScanning(false); setRemoteText('扫码未启动，可粘贴配对 URL'); }
-					} catch (error) {
+					const started = compat.call('deviceControlScanQr');
+					if (started.ok !== true || started.value !== 'ok') {
 						setScanning(false);
-						setRemoteText('扫码失败：' + String(error && error.message ? error.message : error) + '；可粘贴配对 URL');
+						setRemoteText(started.reason === 'threw'
+							? '扫码失败：' + String(started.error) + '；可粘贴配对 URL'
+							: '扫码未启动，可粘贴配对 URL');
 					}
 				};
 				const disconnectRemote = async () => {
@@ -998,8 +1014,8 @@ window.__ModuleLoader__.load({
 					}
 				};
 				const runOcr = () => {
-					const bridge = globalThis.__DSHM_BRIDGES__;
-					if (bridge === null || typeof bridge !== 'object' || typeof bridge.platformOcrStart !== 'function') {
+					const compat = compatLayer();
+					if (compat === null || compat.has('platformOcrStart') !== true) {
 						setText('当前设备不支持图片文字识别');
 						return;
 					}
@@ -1008,12 +1024,10 @@ window.__ModuleLoader__.load({
 					setOcrBusy(true);
 					setOcrText('');
 					setText('');
-					try {
-						const accepted = bridge.platformOcrStart(id, ocrPage.current);
-						if (accepted !== 'ok') { setOcrBusy(false); setText('识别未启动，可重试'); }
-					} catch (error) {
+					const started = compat.call('platformOcrStart', id, ocrPage.current);
+					if (started.ok !== true || started.value !== 'ok') {
 						setOcrBusy(false);
-						setText('识别失败：' + String(error && error.message ? error.message : error));
+						setText(started.reason === 'threw' ? '识别失败：' + String(started.error) : '识别未启动，可重试');
 					}
 				};
 				const copyOcr = () => {
@@ -1126,17 +1140,16 @@ window.__ModuleLoader__.load({
 			};
 			const readForm = () => {
 				try {
-					const bridge = globalThis.__DSHM_BRIDGES__;
-					const form = bridge !== null && typeof bridge === 'object'
-						&& typeof bridge.platformForm === 'function' ? bridge.platformForm() : '';
-					return typeof form === 'string' ? form : '';
+					const compat = compatLayer();
+					if (compat === null) return '';
+					const result = compat.call('platformForm');
+					return result.ok === true && typeof result.value === 'string' ? result.value : '';
 				} catch (_) { return ''; }
 			};
 			const shellSupportsControl = () => {
 				try {
-					const bridge = globalThis.__DSHM_BRIDGES__;
-					return bridge !== null && typeof bridge === 'object'
-						&& typeof bridge.deviceControlDiscover === 'function';
+					const compat = compatLayer();
+					return compat !== null && compat.has('deviceControlDiscover') === true;
 				} catch (_) { return false; }
 			};
 			const mobile = (form) => form === 'phone' || form === 'foldable';

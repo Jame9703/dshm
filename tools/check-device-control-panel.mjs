@@ -7,10 +7,23 @@ const pkg = JSON.parse(fs.readFileSync('hostcore/plugins/dshm-remote-pc-entry/pa
 
 if (pkg.name !== '@deepseek-ai/dshm-remote-pc-entry') throw Error('historical package name must remain stable');
 if (!src.includes("/dshm-device-control/discover")
-  || !/bridges\.deviceControlProbe\(\s*id\s*,\s*page\s*,\s*port\s*\)/.test(src)
-  || /deviceControlProbe\s*\.\s*call\s*\(/.test(src)) {
-  throw Error('land discovery must use the host endpoint; manual probe must use the bridge');
+  || !/compat\.call\(\s*'deviceControlProbe'\s*,\s*id\s*,\s*page\s*,\s*port\s*\)/.test(src)
+  || /deviceControlProbe\s*\.\s*call\s*\(/.test(src)
+  || !src.includes("compat.has('deviceControlDiscover')")) {
+  throw Error('land discovery must use the host endpoint; manual probe must use the compat bridge');
 }
+
+/*
+ * 插件在 vm 里跑，能力入口是壳注入的 `__DSHM_COMPAT__`。这里装**真垫片**
+ * （从 entry 的 WebApp.ets 里取同一段文本），否则测的就不是设备上跑的代码路径。
+ */
+const SHELL_SRC = fs.readFileSync('entry/src/main/ets/pages/WebApp.ets', 'utf8');
+const SHIM_START = 'const PLUGIN_COMPAT_JS: string = ' + String.fromCharCode(96);
+const SHIM_BODY_END = '\n})();';
+const shimBegin = SHELL_SRC.indexOf(SHIM_START);
+const shimEnd = SHELL_SRC.indexOf(SHIM_BODY_END, shimBegin);
+if (shimBegin < 0 || shimEnd < 0) throw Error('PLUGIN_COMPAT_JS shim not found in entry WebApp.ets');
+const COMPAT_SHIM = SHELL_SRC.slice(shimBegin + SHIM_START.length, shimEnd + SHIM_BODY_END.length);
 if (!src.includes('打开无线调试指南')) throw Error('wireless debugging guide is missing');
 if (/openRemotePc|手机远程PC|Remote PC/.test(src)) {
   throw Error('remote PC UI code must be absent from the client');
@@ -73,6 +86,7 @@ function run(forms) {
   };
   ctx.window = ctx;
   ctx.globalThis = ctx;
+  vm.runInNewContext(COMPAT_SHIM, ctx);
   vm.runInNewContext(src, ctx);
   while (index < forms.length) {
     const fn = timers.shift();
@@ -198,6 +212,7 @@ async function checkDiscoveryUi() {
   };
   ctx.window = ctx;
   ctx.globalThis = ctx;
+  vm.runInNewContext(COMPAT_SHIM, ctx);
   vm.runInNewContext(src, ctx);
 
   function elements(node, out = []) {

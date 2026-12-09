@@ -11,8 +11,8 @@ window.__ModuleLoader__.load({
  *
  * 【入口】官方 `conversation.chat.assistant-actions` 列表槽（与点赞/点踩同一条动作条），
  * 只负责在**已完成**的助手消息上放两枚按钮：
- *   · 朗读 → `__DSHM_BRIDGES__.readAloud(text)` → Speech Kit TextReader（失败降级 TTS）
- *   · 分享 → `__DSHM_BRIDGES__.shareText(text)` → Share Kit 系统面板
+ *   · 朗读 → 能力 `readAloud`（适配层 `__DSHM_COMPAT__.call`）→ Speech Kit TextReader（失败降级 TTS）
+ *   · 分享 → 能力 `shareText` → Share Kit 系统面板
  *
  * 【为什么不在 Web 侧合成】Web 侧没有系统 TTS/TextReader；chat-demo 那套 WebAudio +
  * 服务端 TTS 在 DSHM 上既多一次网络与密钥，也绕开了系统的后台/通知/AVSession。
@@ -216,32 +216,27 @@ function ReadAloudButtons(props) {
 	const spoken = React.useMemo(function () {
 		return speechTextOf(text);
 	}, [text]);
-	const bridge = typeof globalThis !== 'undefined' ? globalThis.__DSHM_BRIDGES__ : undefined;
+	/* 能力探测走适配层：桥名与降级说明只在那里维护；compat 缺失（浏览器里开）按无能力处理。 */
+	const compat = typeof globalThis !== 'undefined' ? globalThis.__DSHM_COMPAT__ : undefined;
 	const hasText = spoken.length > 0;
-	const canRead = hasText && bridge && typeof bridge.readAloud === 'function';
-	const canShare = hasText && bridge && typeof bridge.shareText === 'function';
+	const canRead = hasText && compat !== undefined && compat.has('readAloud');
+	const canShare = hasText && compat !== undefined && compat.has('shareText');
 
 	const onRead = React.useCallback(function () {
 		if (!canRead) {
 			return;
 		}
-		try {
-			bridge.readAloud(spoken);
-		} catch (error) {
-			// 桥异常由平台层记日志；动作条不加回执，避免破坏官方按钮行的排版
-		}
-	}, [bridge, canRead, spoken]);
+		// call 永不抛：缺能力/抛错由兼容层记降级；动作条不加回执，避免破坏官方按钮行的排版
+		compat.call('readAloud', spoken);
+	}, [compat, canRead, spoken]);
 
 	const onShare = React.useCallback(function () {
 		if (!canShare) {
 			return;
 		}
-		try {
-			bridge.shareText(spoken);
-		} catch (error) {
-			// 同上：分享失败只在平台层留痕
-		}
-	}, [bridge, canShare, spoken]);
+		// 同上：分享失败只在平台层留痕，这里同样不抛
+		compat.call('shareText', spoken);
+	}, [compat, canShare, spoken]);
 
 	const readLabel = canRead
 		? t('a11y.read')

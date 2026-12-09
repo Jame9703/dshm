@@ -22,6 +22,7 @@
 import { readFileSync, existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
 
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const PLUGIN = join(ROOT, 'hostcore', 'plugins', 'dshm-cloud-sync', 'lib', 'client.js');
@@ -35,6 +36,24 @@ if (!existsSync(PLUGIN) || !existsSync(SRC)) {
   process.exit(2);
 }
 const CORE_AVAILABLE = existsSync(GENERAL);
+
+/*
+ * 插件不再自己探 `__DSHM_BRIDGES__`，统一走壳注入的能力适配层。这里用宿主侧同一份
+ * 能力表（`hostcore/app/dshm-plugin-compat.js`）现搭一个**惰性**适配层：
+ * 判据的变异臂会在运行中换掉 `__DSHM_BRIDGES__`，惰性取才能被换到。
+ */
+const requireHost = createRequire(import.meta.url);
+const { createPluginCompat } = requireHost('../hostcore/app/dshm-plugin-compat.js');
+function installCompat() {
+  const build = () => createPluginCompat(globalThis.__DSHM_BRIDGES__, { shell: 'entry', onWarn: () => {} });
+  globalThis.__DSHM_COMPAT__ = {
+    version: 2,
+    has: (name) => build().has(name),
+    call: (name, ...args) => build().call(name, ...args),
+    report: () => build().report(),
+    expect: (name) => null,
+  };
+}
 
 let passed = 0;
 const failures = [];
@@ -255,6 +274,8 @@ function buildRuntime(opts) {
       cloudSyncState: () => { calls.state += 1; return JSON.stringify(bridgeState); },
       cloudSyncAction: (action) => { calls.actions.push(action); return JSON.stringify(actionReply(action)); }
     };
+
+  installCompat();
 
   const runtime = { ctx, cloud, entries, registered, render: { text: textOf, clickables: clickablesOf }, calls };
   /* 对照臂的注入点：在主判定调用 body **之前**改坏运行时（见 --self-test 各臂） */

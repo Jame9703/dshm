@@ -447,6 +447,133 @@ const BRIDGE_CONTRACT_JS: string = `(function () {
   globalThis.__DSHM_BRIDGE_CONTRACT__ = api;
 })();`;
 
+
+/*
+ * 插件能力兼容垫片（2026-12-09）：给**插件**用的统一适配入口，是宿主侧
+ * `hostcore/app/dshm-plugin-compat.js` 的浏览器半边。
+ *
+ * 【为什么需要】插件是浏览器半边代码（`lib/client.js`），能力全在 `__DSHM_BRIDGES__`
+ * 上，而两个壳的 methodList 本来就不同（entry 31 / phone 27，差集 8 项）。插件今天各自
+ * 写 `typeof bridges.readAloud === 'function' ? bridges.readAloud() : 静默`，于是「哪台设备能做到什么」没有单源、
+ * 失败被吞、版本差异只能写死。
+ *
+ * 【口径】`__DSHM_COMPAT__.call(name, ...args)` **永不抛**：缺能力返回
+ * `{ ok:false, reason, fallback }`，reason ∈ missing（该设备没这个能力）/ api-level（系统版本不够）/
+ * threw（桥在但调用抛了）/ unknown（名字未登记）；
+ * `has(name)` 只探测；`report()` 给出本设备的可用与降级清单；`expect(name)` 返回静态声明
+ * （桥名 / 最低 API / 降级说明）。可用性一律按**运行时真实桥**判断，不猜壳。
+ *
+ * 【单一真源】下面的 TABLE 由 `hostcore/app/dshm-plugin-compat.js` 的
+ * `PLUGIN_BRIDGE_CAPABILITIES` 生成；`tools/check-plugin-compat.mjs` 逐项对账（键集 /
+ * 桥名 / minApi / fallback），并校验两个壳里的本常量逐字节一致。
+ */
+const PLUGIN_COMPAT_JS: string = `(function () {
+  if (globalThis.__DSHM_COMPAT__) { return; }
+  var COMPAT_VERSION = 2;
+  /* 能力名 → [桥方法名, 最低 API, 缺能力时的降级说明] */
+  var TABLE = {
+    readAloud: ['readAloud', 0, '不提供朗读入口（插件侧隐藏按钮）'],
+    stopReadAloud: ['stopReadAloud', 0, '朗读无法中止（不展示停止入口）'],
+    shareText: ['shareText', 0, '退化为复制文本'],
+    openFilePreview: ['openFilePreview', 0, '退化为在浏览器内打开链接'],
+    openFileLocation: ['openFileLocation', 0, '不提供「在文件夹显示」'],
+    openExternal: ['openExternal', 0, '退化为 window.open'],
+    cloudSyncState: ['cloudSyncState', 0, '不展示云同步状态'],
+    cloudSyncAction: ['cloudSyncAction', 0, '不提供云同步操作'],
+    platformForm: ['platformForm', 0, '按 desktop 布局兜底'],
+    platformViewWidth: ['platformViewWidth', 0, '回退到 window.innerWidth'],
+    platformPcMode: ['platformPcMode', 0, '按 false 兜底（不当成 PC 形态）'],
+    platformHandheld: ['platformHandheld', 0, '按 false 兜底'],
+    platformPhysicalKeyboard: ['platformPhysicalKeyboard', 0, '按 false 兜底（不假设有实体键盘）'],
+    platformNetworkType: ['platformNetworkType', 0, '返回空串（未知网络）'],
+    requestSystemBack: ['requestSystemBack', 0, '不接管返回键'],
+    deviceControlDiscover: ['deviceControlDiscover', 0, '不展示设备控制入口'],
+    deviceControlProbe: ['deviceControlProbe', 0, '不展示设备控制入口'],
+    deviceControlScanQr: ['deviceControlScanQr', 0, '退化为手输配对码'],
+    platformOcrStart: ['platformOcrStart', 0, '不提供图片取字'],
+    startNativeCapture: ['startNativeCapture', 0, '不提供原生截图'],
+    cancelNativeCapture: ['cancelNativeCapture', 0, '不提供原生截图'],
+    nativeCaptureState: ['nativeCaptureState', 0, '视为未在截图'],
+    takeNativeCapture: ['takeNativeCapture', 0, '不提供原生截图'],
+    openThemeMode: ['onThemeMode', 0, '跟随系统深浅色'],
+    startScan: ['startScan', 0, '退化为手输或粘贴'],
+    platformSingleScreen: ['platformSingleScreen', 0, '按非单屏兜底'],
+    openWebPicker: ['openWebPicker', 0, '退化为 <input type=file webkitdirectory> 或手输路径'],
+    updateWebPicker: ['updateWebPicker', 0, '无（只在原生面板打开期间有意义）'],
+    closeWebPicker: ['closeWebPicker', 0, '无（只在原生面板打开期间有意义）'],
+    openWebActionMenu: ['openWebActionMenu', 0, '退化为 WebUI 自身菜单'],
+    openCloudSync: ['openCloudSync', 0, '退化为 cloudSyncState/Action 两桥的状态展示'],
+    writeGlassDiag: ['writeGlassDiag', 0, '不写诊断（只影响沉浸材质排查）'],
+    startPick: ['startPick', 0, '退化为手输路径']
+  };
+  function entryOf(name) {
+    return Object.prototype.hasOwnProperty.call(TABLE, name) ? TABLE[name] : null;
+  }
+  /* API 级别由壳侧可选提供；拿不到就按 0 处理（只做存在性判定，不误杀）。 */
+  function apiLevel() {
+    var level = globalThis.__DSHM_API_LEVEL__;
+    return typeof level === 'number' && isFinite(level) ? level : 0;
+  }
+  function ownerOf(bridge) {
+    var bridges = globalThis.__DSHM_BRIDGES__;
+    if (!bridges) { return null; }
+    return typeof bridges[bridge] === 'function' ? bridges : null;
+  }
+  function reasonOf(name) {
+    var entry = entryOf(name);
+    if (!entry) { return 'unknown'; }
+    if (entry[1] > 0 && apiLevel() > 0 && apiLevel() < entry[1]) { return 'api-level'; }
+    return ownerOf(entry[0]) ? 'ok' : 'missing';
+  }
+  function expect(name) {
+    var entry = entryOf(name);
+    if (!entry) { return null; }
+    return { bridge: entry[0], minApi: entry[1], fallback: entry[2] };
+  }
+  function has(name) {
+    return reasonOf(name) === 'ok';
+  }
+  function call(name) {
+    var entry = entryOf(name);
+    var reason = reasonOf(name);
+    if (!entry) { return { ok: false, reason: 'unknown' }; }
+    if (reason !== 'ok') { return { ok: false, reason: reason, fallback: entry[2] }; }
+    var owner = ownerOf(entry[0]);
+    var args = Array.prototype.slice.call(arguments, 1);
+    try {
+      return { ok: true, value: owner[entry[0]].apply(owner, args) };
+    } catch (e) {
+      var message = e && e.message ? String(e.message) : String(e);
+      return { ok: false, reason: 'threw', fallback: entry[2], error: message };
+    }
+  }
+  function report() {
+    var available = [];
+    var degraded = [];
+    for (var name in TABLE) {
+      if (!Object.prototype.hasOwnProperty.call(TABLE, name)) { continue; }
+      var reason = reasonOf(name);
+      if (reason === 'ok') { available.push(name); }
+      else { degraded.push({ name: name, reason: reason, fallback: TABLE[name][2] }); }
+    }
+    return { compatVersion: COMPAT_VERSION, apiLevel: apiLevel(), available: available, degraded: degraded };
+  }
+  globalThis.__DSHM_COMPAT__ = {
+    version: COMPAT_VERSION, has: has, call: call, report: report, expect: expect
+  };
+})();`;
+
+
+/**
+ * 注入用的兼容层脚本：前面补一行本机 API 级别。
+ *
+ * 【为什么在注入时拼】`deviceInfo.sdkApiVersion` 是运行时值，静态垫片文本里写不了；
+ * 少了这一行，`__DSHM_COMPAT__` 只能判桥在不在，`minApi` 那条降级分支在真机上永远不触发。
+ */
+function pluginCompatScript(): string {
+  return 'globalThis.__DSHM_API_LEVEL__ = ' + String(deviceInfo.sdkApiVersion) + ';\n' + PLUGIN_COMPAT_JS;
+}
+
 const PICKER_SHIM_JS: string = `(function () {
   var pending = {};
   globalThis.__DSH_DIR_PICKER_RESOLVE__ = function (id, result) {
@@ -5230,6 +5357,8 @@ struct WebApp {
   private pickerShimScripts: Array<ScriptItem> = [
     /* 桥接契约层（2026-11-16）：必须最先注入，供后续垫片/页面统一调用。 */
     { script: BRIDGE_CONTRACT_JS, scriptRules: ['*'] },
+    /* 插件能力兼容层（2026-12-09）：紧随契约层，插件侧读 __DSHM_COMPAT__ 判能力与降级。 */
+    { script: pluginCompatScript(), scriptRules: ['*'] },
     { script: PICKER_SHIM_JS, scriptRules: ['*'] },
     { script: DESKTOP_CARRIER_JS, scriptRules: ['*'] },
     { script: BRAND_SHIM_JS, scriptRules: ['*'] },

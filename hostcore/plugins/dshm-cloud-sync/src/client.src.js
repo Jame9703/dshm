@@ -27,8 +27,8 @@
  * 仍会落到原生面板的只有**插件恢复**（要逐项多选，官方分区没有现成的多选控件）。
  *
  * ── 数据从哪来 ────────────────────────────────────────────────────────
- * `globalThis.__DSHM_BRIDGES__.cloudSyncState()` —— 同步返回一段 JSON；
- * 动作走 `__DSHM_BRIDGES__.cloudSyncAction(action)` —— 同步受理，结果回流到状态里
+ * 能力 `cloudSyncState`（`__DSHM_COMPAT__.call`）—— 同步返回一段 JSON；
+ * 动作走能力 `cloudSyncAction(action)` —— 同步受理，结果回流到状态里
  * （长任务不可能同步返回；插件每秒轮询状态，任务结束自然可见）。
  * 桥未就位时显示"尚未就绪"，**不编造状态**（docs/313 §12.3「不得假成功」）。
  *
@@ -290,15 +290,16 @@ const POLL_MS = 1500;
 const MIN_REFRESH_MS = 800;
 
 /**
- * 安全取桥。
+ * 安全取适配层。
  *
- * 【为什么每次现取】`__DSHM_BRIDGES__` 由 javaScriptProxy 在页面层注册，
+ * 【为什么每次现取】`__DSHM_COMPAT__` 由壳在文档开始时注入，
  * 与插件脚本的加载时机不保证同序（仓库既有插件的同一教训）。
+ * 有它就不必自己探原始桥对象：能力名与降级口径只在适配层维护。
  */
-function bridge() {
+function compatLayer() {
 	try {
-		const b = globalThis.__DSHM_BRIDGES__;
-		return b === undefined || b === null ? null : b;
+		const layer = globalThis.__DSHM_COMPAT__;
+		return layer !== undefined && layer !== null && typeof layer.call === 'function' ? layer : null;
 	} catch (e) {
 		return null;
 	}
@@ -330,19 +331,15 @@ function emptyState() {
 
 /** 读一次同步状态（同步桥，解析失败按未就绪处理）。 */
 function readState() {
-	const b = bridge();
-	if (b === null || typeof b.cloudSyncState !== 'function') {
+	const compat = compatLayer();
+	if (compat === null) {
 		return emptyState();
 	}
-	let raw = '';
-	try {
-		raw = b.cloudSyncState();
-	} catch (e) {
+	const result = compat.call('cloudSyncState');
+	if (result.ok !== true || typeof result.value !== 'string' || result.value.length === 0) {
 		return emptyState();
 	}
-	if (typeof raw !== 'string' || raw.length === 0) {
-		return emptyState();
-	}
+	const raw = result.value;
 	let parsed = null;
 	try {
 		parsed = JSON.parse(raw);
@@ -408,16 +405,16 @@ function readState() {
  * @returns `{ok, message}`；桥不在 ⇒ `{ok:false, message:'原生桥未就绪'}`
  */
 function sendAction(action) {
-	const b = bridge();
-	if (b === null || typeof b.cloudSyncAction !== 'function') {
+	const compat = compatLayer();
+	if (compat === null) {
 		return { ok: false, message: t('bridge.notReady') };
 	}
-	let raw = '';
-	try {
-		raw = b.cloudSyncAction(action);
-	} catch (e) {
-		return { ok: false, message: t('bridge.actionFailed') };
+	const result = compat.call('cloudSyncAction', action);
+	if (result.ok !== true) {
+		// threw = 桥在但调用失败；missing = 这台设备/这套壳没有该能力。
+		return { ok: false, message: result.reason === 'threw' ? t('bridge.actionFailed') : t('bridge.notReady') };
 	}
+	const raw = result.value;
 	if (typeof raw !== 'string' || raw.length === 0) {
 		return { ok: false, message: t('bridge.noReply') };
 	}
