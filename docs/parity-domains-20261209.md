@@ -637,3 +637,25 @@ probe#2 / probe#3 同上（间隔 6s）
 
 **结论**：思考翻译在端侧被**产品配置**关闭。原生侧实现完整并正确降级；要让它真正可用，需要把该 bundle
 从 `removeBundles` 移出（或加入 `bundles`）并重新打包容器——这是产品决策 + 打包动作，不是 UI 对齐缺口。
+
+## 思考翻译：按"行为一致"收口（2026-12-09 终稿）
+
+**产品配置**：仓库 `hostcore/profile/ondevice/package.json` 的 `removeBundles` 显式移除了
+`@deepseek-ai/dsh-experimental-cot-translation-bundle`（容器内 `profiles/ondevice/package.json` 同）；
+真机探针三次 `cotTranslation/limits` 均为 `HTTP 404`，与此一致。
+
+**因此两边行为是一致的**（这是对齐要判断的东西，不是"功能是否开启"）：
+
+| | 服务不可用时 |
+|---|---|
+| WebUI（标准模式渲染） | 展开「思考过程」显示原文，无译文、无「查看译文」 |
+| 原生（`DesktopReasoningBody`） | 调 `cotTranslation/limits` 失败 → 按契约静默降级，显示原文、无切换 |
+
+两者渲染的都是**原始 reasoning**，都不会出现翻译控件——原因同一个（路由 404）。原生侧不是"少做了"，
+而是实现了完整链路并在服务缺失时正确降级（`4f21d823` 起：RPC 失败静默、契约不合法才报失败+重试）。
+
+**若将来产品决定启用**（把该 bundle 从 `removeBundles` 移出并重打容器），原生侧**不需要改代码**：
+`DesktopReasoningBody` 会自动走 `limits ok=true` → `translate` → 渲染译文与「查看原文」切换。
+这条路径已有静态门禁覆盖（`check-desktop-continuation` 第 ④ 块，19/19 变异体）。
+
+**结论**：该组件在"端侧禁用翻译"这一配置下，ArkUI 与 WebUI 行为一致；不存在渲染差异缺口。
