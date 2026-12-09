@@ -659,3 +659,47 @@ probe#2 / probe#3 同上（间隔 6s）
 这条路径已有静态门禁覆盖（`check-desktop-continuation` 第 ④ 块，19/19 变异体）。
 
 **结论**：该组件在"端侧禁用翻译"这一配置下，ArkUI 与 WebUI 行为一致；不存在渲染差异缺口。
+
+## 收尾记录：思考翻译未完成项（2026-12-10 停在此处）
+
+### 现状
+
+| 步骤 | 结果 |
+|---|---|
+| 插件市场安装 `@deepseek-ai/dsh-experimental-cot-translation-bundle` | **已安装** |
+| 详情页两个组件状态 | **「翻译服务 未启用」「思考过程机器翻译 未启用」**（共 2 个 · 2 已停用） |
+| DEBUG 自检（启动即调 RPC，三次间隔 6s） | `probe#1/#2/#3 limits error=… HTTP 404（cotTranslation/limits）：not found` |
+| `cotTranslation/translate` | 0 次调用 |
+| 「查看译文 / 查看原文」 | 设备上从未出现 |
+
+### 为什么 404
+
+宿主没挂 `translator` 服务，因为两个组件未启用。再往上：
+
+- 端侧 profile `hostcore/profile/ondevice/package.json` 的 `removeBundles` 默认移除该 bundle，
+  依据 `docs/331` 的产品口径「不要给用户预设这些个性化设置」，并由 `tools/check-cot-translation.mjs`
+  两条断言守住（不得进默认 bundles、必须进 removeBundles）；
+- 市场安装只把插件放进来，**还需要在详情页把两个组件启用**，宿主才会挂载服务。
+
+### 后续验证方法（约 1 分钟，供下次接手）
+
+1. 在插件详情页启用「翻译服务」和「思考过程机器翻译」（状态应变为"2 已启用/运行中"）；
+2. 重启应用；
+3. 看日志：`hdc shell "hilog -x | grep DSHM-COT | tail -5"`
+   - 预期 `probe#1 limits ok=true` → `probe#1 translate ok=true out=…`；
+4. 找一条含 reasoning 的回复，展开「思考过程」，应出现「查看译文/查看原文」；
+5. 若仍 404，则是市场安装未写入设备 profile（此时才需要改 profile 或重打容器）。
+
+### 相关提交
+
+| 提交 | 内容 |
+|---|---|
+| `4f21d823` | 可用性改以 `cotTranslation/limits` RPC 判定，不再依赖设置快照 |
+| `9335c567` | 不再静默：限额缺失时显示"翻译失败 + 重试" |
+| `91e30a0a` | DEBUG 启动自检（三次重试 + 错误串），release 不执行 |
+| `221eb025` / `3d6b6bc1` / `52d54af4` | 404 定位、`removeBundles` 根因、行为一致性判定 |
+
+### 除此之外的完成度
+
+插件兼容层、#9 图片拖出、撕裂尾写入、性能 I/J 量化、B 域字段比对均已用设备证据闭合，
+详见本文件前文各节；本项是唯一遗留。
