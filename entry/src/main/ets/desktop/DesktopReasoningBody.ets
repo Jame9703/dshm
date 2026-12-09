@@ -90,6 +90,9 @@ export struct DesktopReasoningBody {
       return;
     }
     const language = limits.targetLanguage === 'auto' ? settings.locale : limits.targetLanguage;
+    /* 诊断：把 provider / 目标语言 / 可用 provider 打出来，用于定位"不发 translate"的原因。 */
+    hilog.info(0x0000, 'DSHM-COT', 'limits provider=%{public}s target=%{public}s lang=%{public}s available=%{public}s',
+      limits.provider, limits.targetLanguage, language, limits.availableProviders.join(','));
     if (!desktopCotTranslationLanguage(language) || !limits.availableProviders.includes(limits.provider)) {
       this.clear();
       this.view = { text: this.text, pending: false, failed: true };
