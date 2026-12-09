@@ -1,5 +1,6 @@
 import { LengthMetrics } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { i18n } from '@kit.LocalizationKit';
 import type { RpcCancellation } from 'connection';
 import { MarkdownRenderer } from '../view/MarkdownRenderer';
 import { desktopCotTranslationLanguage, readDesktopCotTranslationLimits } from './DesktopCotTranslationSettingsModel';
@@ -68,28 +69,32 @@ export struct DesktopReasoningBody {
     const host = this.host;
     const owner = this.sessionId;
     const settings = host?.reasoningTranslationSetting();
-    if (!this.active || host === undefined || settings === undefined || !owner) {
-      /*
-       * 这里以前是静默 clear()：插件已启用但宿主设置里没有 cotTranslation 行时，
-       * 用户看不出任何东西（既没有译文，也没有失败提示）。至少要留一条可诊断日志。
-       */
-      if (host !== undefined && settings === undefined && owner) {
-        hilog.info(0x0000, 'DSHM-COT', 'translation unavailable: host setting missing');
-      }
+    if (!this.active || host === undefined || !owner) { this.clear(); return; }
+    /*
+     * 可用性以**限额 RPC 是否成功**为准，而不是宿主设置快照里有没有 cotTranslation 行。
+     *
+     * 【为什么改】真机实测：插件已启用、设置页能读写 provider/目标语言，但设置快照里没有该
+     * namespace 行（插件只声明命名空间、没有写入值），旧代码在第一道判断就静默返回，于是
+     * 「查看译文」永远不出现、hilog 里也一条 cotTranslation 都没有。
+     * RPC 失败说明插件/服务确实不在，此时保持静默（不打扰没装插件的用户）。
+     */
+    const result = await host.readReasoningTranslationLimits();
+    if (!this.active || generation !== this.generation || owner !== this.sessionId || host !== this.host) { return; }
+    if (!result.ok) {
+      hilog.info(0x0000, 'DSHM-COT', 'translation service unavailable (limits rpc failed)');
       this.clear();
       return;
     }
-    const result = await host.readReasoningTranslationLimits();
-    if (!this.active || generation !== this.generation || owner !== this.sessionId || host !== this.host) { return; }
-    const limits = result.ok ? readDesktopCotTranslationLimits(result.value) : undefined;
+    const limits = readDesktopCotTranslationLimits(result.value);
     if (limits === undefined) {
-      /* 限额读不到时给出"失败 + 重试"，而不是静默什么都不显示。 */
-      hilog.info(0x0000, 'DSHM-COT', 'translation limits unavailable ok=%{public}s', String(result.ok));
+      /* 服务在、但返回体不合契约：给"失败 + 重试"，不要静默。 */
+      hilog.info(0x0000, 'DSHM-COT', 'translation limits malformed');
       this.clear();
       this.view = { text: this.text, pending: false, failed: true };
       return;
     }
-    const language = limits.targetLanguage === 'auto' ? settings.locale : limits.targetLanguage;
+    const fallbackLocale: string = settings?.locale ?? i18n.System.getSystemLanguage();
+    const language = limits.targetLanguage === 'auto' ? fallbackLocale : limits.targetLanguage;
     /* 诊断：把 provider / 目标语言 / 可用 provider 打出来，用于定位"不发 translate"的原因。 */
     hilog.info(0x0000, 'DSHM-COT', 'limits provider=%{public}s target=%{public}s lang=%{public}s available=%{public}s',
       limits.provider, limits.targetLanguage, language, limits.availableProviders.join(','));
