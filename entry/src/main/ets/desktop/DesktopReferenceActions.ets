@@ -112,6 +112,16 @@ export async function copyDesktopReferenceImage(source: DesktopReferenceSource):
   }
 }
 
+/** 按绝对路径复制图片到系统剪贴板（图片预览右键菜单用）。 */
+export async function copyDesktopImageFile(absolutePath: string): Promise<boolean> {
+  const file = await fileIo.open(absolutePath, fileIo.OpenMode.READ_ONLY);
+  try {
+    return await copyReferenceImageSource(image.createImageSource(file.fd));
+  } finally {
+    await fileIo.close(file);
+  }
+}
+
 export async function copyDesktopImageBytes(bytes: ArrayBuffer, current: () => boolean): Promise<void> {
   await copyReferenceImageSource(image.createImageSource(bytes), current);
 }

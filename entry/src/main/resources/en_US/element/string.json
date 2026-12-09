@@ -9229,6 +9229,34 @@
     {
       "name": "desktop_toast_preview_open_failed",
       "value": "Could not open the preview of this file"
+    },
+    {
+      "name": "desktop_schedule_limit_minutes",
+      "value": "Minimum run interval: %d minutes"
+    },
+    {
+      "name": "desktop_schedule_limit_hours",
+      "value": "Minimum run interval: %d hours"
+    },
+    {
+      "name": "desktop_schedule_limit_seconds",
+      "value": "Minimum run interval: %d seconds"
+    },
+    {
+      "name": "desktop_schedule_limit_loading",
+      "value": "Loading the run interval limit"
+    },
+    {
+      "name": "desktop_schedule_limit_error",
+      "value": "Could not load the run interval limit. Try again before saving."
+    },
+    {
+      "name": "desktop_schedule_limit_retry",
+      "value": "Retry"
+    },
+    {
+      "name": "desktop_cot_translation_native_scope",
+      "value": "This setting only shows translations in the WebUI conversation. The native conversation does not run the translation plugin and keeps the original reasoning text."
     }
   ]
 }

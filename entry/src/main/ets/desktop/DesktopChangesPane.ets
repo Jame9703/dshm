@@ -6,6 +6,10 @@ import {
 import { DesktopArtifactFileOpenButton } from './DesktopArtifactFileOpenButton';
 import { DesktopChangesDiffCopy, desktopChangesDiffCopy } from './DesktopChangesDiffLocales';
 import { DesktopHostActions } from './DesktopHostActions';
+import { resourceManager } from '@kit.LocalizationKit';
+import lazy { createDesktopMarkdownCodeHighlighter } from './DesktopMarkdownCodeClient';
+import type { DesktopMarkdownCodeHighlighter, DesktopMarkdownCodeToken } from './DesktopMarkdownCodeEngine';
+import { desktopFilePreviewCodeLanguage } from './DesktopFileCodePreviewModel';
 import { dialogMaterial } from 'platform';
 import { RpcCancellation } from 'connection';
 import { DesktopChangesReviewCopy, desktopChangesReviewCopy, desktopChangesReviewCount } from './DesktopChangesReviewLocales';
@@ -55,6 +59,19 @@ export struct DesktopChangesPane {
   @State private wrap: boolean = false;
   @State private viewport: number = 300;
   @State private truncatedCount: number = 0;
+  /**
+   * diff 正文的逐行高亮。WebUI 在 FileDiff.tsx:224 用 useCodeHighlighter(languageForPath(path))
+   * 给增删行上色；原生此前是纯 Text，长 diff 读起来全靠 +/- 底色。
+   */
+  private lineTokens: Map<string, DesktopMarkdownCodeToken[]> = new Map();
+  private leftOrdinal: Map<number, number> = new Map();
+  private rightOrdinal: Map<number, number> = new Map();
+  private leftHighlighter?: DesktopMarkdownCodeHighlighter;
+  private rightHighlighter?: DesktopMarkdownCodeHighlighter;
+  private tokenGeneration: number = 0;
+  private darkCode: boolean = false;
+  /** token 到达后让 LazyForEach 的 key 变一次，按新 token 重绘（高亮是异步的）。 */
+  @State private tokenEpoch: number = 0;
   @State private lineWidth: number = 300;
   @State private restored: DesktopChangeTarget | undefined = undefined;
   private loadedKey: string = '';
@@ -65,7 +82,12 @@ export struct DesktopChangesPane {
   private revision: number = 0;
 
   aboutToAppear(): void { this.onTarget(); }
-  aboutToDisappear(): void { this.revision++; }
+  aboutToDisappear(): void {
+    this.revision++;
+    this.tokenGeneration++;
+    this.leftHighlighter?.reset();
+    this.rightHighlighter?.reset();
+  }
 
   private onTarget(): void {
     if (!this.shown) { return; }
@@ -256,7 +278,79 @@ export struct DesktopChangesPane {
     // WebUI 的改动视图最多渲染 5000 行，超出给一条截断提示（FileDiff.tsx:14/230）；
     // 原生此前无限渲染，长 diff 会把列表条目数与测量成本一起推高。
     this.truncatedCount = rows.length > MAX_RENDERED_DIFF_LINES ? rows.length : 0;
-    this.rows.reset(this.truncatedCount > 0 ? rows.slice(0, MAX_RENDERED_DIFF_LINES) : rows);
+    const rendered: DesktopDiffRow[] = this.truncatedCount > 0 ? rows.slice(0, MAX_RENDERED_DIFF_LINES) : rows;
+    this.rows.reset(rendered);
+    this.highlightRows(rendered);
+  }
+
+  private isDarkTheme(): boolean {
+    try {
+      return this.getUIContext().getHostContext()?.resourceManager.getConfigurationSync().colorMode ===
+        resourceManager.ColorMode.DARK;
+    } catch (_) { return false; }
+  }
+
+  private tokenColor(token: DesktopMarkdownCodeToken): ResourceColor {
+    return (this.darkCode ? token.dark : token.light) || $r('sys.color.font_primary');
+  }
+
+  private tokensFor(rowId: number, side: string): DesktopMarkdownCodeToken[] | undefined {
+    const ordinal: number | undefined = (side === 'l' ? this.leftOrdinal : this.rightOrdinal).get(rowId);
+    return ordinal === undefined ? undefined : this.lineTokens.get(side + ':' + ordinal);
+  }
+
+  /**
+   * 给已渲染的 diff 行上色。
+   *
+   * 【为什么按"每一侧的序"取 token】高亮器一次吃一整篇文档、按行返回；而左右两栏是两份
+   * 独立文档（旧文件 / 新文件），行号在两篇里各自连号。这里按出现顺序记 ordinal，
+   * 渲染时用 row.id 反查，避免动 DesktopDiffCell/DesktopDiffRow 的公共结构。
+   *
+   * 【失败即纯文本】没有语法包 / 取不到 resourceManager 时什么都不做，面板保持原样。
+   */
+  private highlightRows(rows: DesktopDiffRow[]): void {
+    const generation = ++this.tokenGeneration;
+    this.lineTokens = new Map();
+    this.leftOrdinal.clear();
+    this.rightOrdinal.clear();
+    const left: string[] = [];
+    const right: string[] = [];
+    rows.forEach((row: DesktopDiffRow): void => {
+      if (row.left !== undefined) {
+        this.leftOrdinal.set(row.id, left.length);
+        left.push(row.left.text);
+      }
+      if (row.right !== undefined) {
+        this.rightOrdinal.set(row.id, right.length);
+        right.push(row.right.text);
+      }
+    });
+    this.tokenEpoch++;
+    const file = this.selectedFile();
+    const manager = this.getUIContext().getHostContext()?.resourceManager;
+    if (file === undefined || manager === undefined || (left.length === 0 && right.length === 0)) { return; }
+    const language = desktopFilePreviewCodeLanguage(file.path);
+    if (language.length === 0) { return; }
+    this.darkCode = this.isDarkTheme();
+    const load = (path: string): Promise<Uint8Array> => manager.getRawFileContent(path);
+    const leftHighlighter: DesktopMarkdownCodeHighlighter =
+      this.leftHighlighter !== undefined ? this.leftHighlighter : createDesktopMarkdownCodeHighlighter(load);
+    const rightHighlighter: DesktopMarkdownCodeHighlighter =
+      this.rightHighlighter !== undefined ? this.rightHighlighter : createDesktopMarkdownCodeHighlighter(load);
+    this.leftHighlighter = leftHighlighter;
+    this.rightHighlighter = rightHighlighter;
+    const apply = (target: DesktopMarkdownCodeHighlighter, doc: string[], side: string): void => {
+      if (doc.length === 0) { return; }
+      target.update(doc.join('\n'), language).then((tokens: DesktopMarkdownCodeToken[][] | undefined): void => {
+        if (tokens === undefined || generation !== this.tokenGeneration) { return; }
+        tokens.forEach((line: DesktopMarkdownCodeToken[], index: number): void => {
+          this.lineTokens.set(side + ':' + index, line);
+        });
+        if (generation === this.tokenGeneration) { this.tokenEpoch++; }
+      }).catch((): void => {});
+    };
+    apply(leftHighlighter, left, 'l');
+    apply(rightHighlighter, right, 'r');
   }
 
   private openFile(): void {
@@ -292,8 +386,19 @@ export struct DesktopChangesPane {
   }
 
   @Builder
-  private DiffCode(text: string) {
-    if (this.wrap) {
+  private DiffCode(text: string, tokens?: DesktopMarkdownCodeToken[]) {
+    if (tokens !== undefined && tokens.length > 0) {
+      Text() {
+        ForEach(tokens, (token: DesktopMarkdownCodeToken): void => {
+          Span(token.text).fontFamily(this.codeFamily).fontSize(12).fontColor(this.tokenColor(token))
+            .fontStyle(token.fontStyle % 2 === 1 ? FontStyle.Italic : FontStyle.Normal)
+            .fontWeight(token.fontStyle % 4 >= 2 ? FontWeight.Bold : FontWeight.Normal)
+        }, (token: DesktopMarkdownCodeToken, index: number): string => index + ':' + token.text)
+      }
+      .width('100%').layoutWeight(1).copyOption(CopyOptions.LocalDevice)
+      .wordBreak(this.wrap ? WordBreak.BREAK_ALL : WordBreak.NORMAL)
+      .maxLines(this.wrap ? 1000 : 1)
+    } else if (this.wrap) {
       Text(text).fontFamily(this.codeFamily).fontSize(12).width('100%').layoutWeight(1)
         .copyOption(CopyOptions.LocalDevice).wordBreak(WordBreak.BREAK_ALL)
     } else {
@@ -302,14 +407,14 @@ export struct DesktopChangesPane {
   }
 
   @Builder
-  private Side(cell?: DesktopDiffCell) {
+  private Side(cell: DesktopDiffCell | undefined, tokens: DesktopMarkdownCodeToken[] | undefined) {
     Row({ space: 3 }) {
       if (this.diff?.showNumbers) {
         Text(cell === undefined ? '' : String(cell.number)).fontFamily(this.codeFamily).fontSize(11).width(33)
           .textAlign(TextAlign.End).fontColor($r('sys.color.font_tertiary'))
       }
       Text(cell?.kind ?? '').fontFamily(this.codeFamily).fontSize(12).width(12).textAlign(TextAlign.Center)
-      this.DiffCode(cell?.text ?? '')
+      this.DiffCode(cell?.text ?? '', tokens)
     }
     .padding({ left: 4, right: 7, top: 2, bottom: 2 }).alignItems(VerticalAlign.Top).layoutWeight(1)
     .backgroundColor(this.lineBackground(cell?.kind))
@@ -323,8 +428,8 @@ export struct DesktopChangesPane {
         .padding({ left: 8, top: 6, bottom: 6 })
     } else if (this.split && this.diff?.allowSplit) {
       Row() {
-        this.Side(row.left)
-        this.Side(row.right)
+        this.Side(row.left, this.tokensFor(row.id, 'l'))
+        this.Side(row.right, this.tokensFor(row.id, 'r'))
       }
       .width('100%').alignItems(VerticalAlign.Top)
     } else {
@@ -336,7 +441,8 @@ export struct DesktopChangesPane {
             .fontColor($r('sys.color.font_tertiary')).textAlign(TextAlign.End)
         }
         Text(row.left?.kind ?? row.right?.kind ?? '').fontFamily(this.codeFamily).fontSize(12).width(12)
-        this.DiffCode(row.left?.text ?? row.right?.text ?? '')
+        this.DiffCode(row.left?.text ?? row.right?.text ?? '',
+          row.left !== undefined ? this.tokensFor(row.id, 'l') : this.tokensFor(row.id, 'r'))
       }
       .width('100%').padding({ left: 4, right: 6, top: 2, bottom: 2 }).alignItems(VerticalAlign.Top)
       .backgroundColor(this.lineBackground(row.left?.kind ?? row.right?.kind))
@@ -443,7 +549,7 @@ export struct DesktopChangesPane {
           List() {
             LazyForEach(this.rows, (row: DesktopDiffRow): void => {
               ListItem() { this.DiffLine(row) }
-            }, (row: DesktopDiffRow): string => `${this.selected}:${this.split}:${row.id}`)
+            }, (row: DesktopDiffRow): string => `${this.selected}:${this.split}:${row.id}:${this.tokenEpoch}`)
           }
           .width(this.wrap ? this.viewport : Math.max(this.viewport, this.lineWidth)).height('100%')
         }

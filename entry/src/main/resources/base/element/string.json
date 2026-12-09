@@ -9229,6 +9229,34 @@
     {
       "name": "desktop_toast_preview_open_failed",
       "value": "系统未能打开此文件的预览"
+    },
+    {
+      "name": "desktop_schedule_limit_minutes",
+      "value": "运行间隔至少 %d 分钟"
+    },
+    {
+      "name": "desktop_schedule_limit_hours",
+      "value": "运行间隔至少 %d 小时"
+    },
+    {
+      "name": "desktop_schedule_limit_seconds",
+      "value": "运行间隔至少 %d 秒"
+    },
+    {
+      "name": "desktop_schedule_limit_loading",
+      "value": "正在读取运行间隔限制"
+    },
+    {
+      "name": "desktop_schedule_limit_error",
+      "value": "无法读取运行间隔限制，请在保存前重试"
+    },
+    {
+      "name": "desktop_schedule_limit_retry",
+      "value": "重试"
+    },
+    {
+      "name": "desktop_cot_translation_native_scope",
+      "value": "此设置只在 WebUI 会话里显示译文；原生会话不与翻译插件联动，正文仍显示原始思考内容。"
     }
   ]
 }

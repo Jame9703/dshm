@@ -77,6 +77,15 @@ export struct DesktopTimelinePane {
 
   @State private view: DesktopTimelineView = readDesktopTimeline();
   @State private viewRevision: number = 0;
+  /**
+   * 报告页签计数缓存。
+   *
+   * 【为什么】原先在 build 里直接 `this.view.reports.filter(...).length`，每帧都要把报告列表
+   * 过一遍；报告多的会话里这是白白的 O(n) 重算。`view` 是 @State 对象、加载时整体替换，
+   * 所以按**对象身份**缓存即可：换对象就重算一次，同一对象重复 build 不再扫。
+   */
+  private reportCountView: DesktopTimelineView | undefined = undefined;
+  private reportCountValue: number = 0;
   @State private tab: string = 'tasks';
   @State private browse: DesktopTimelineBrowseState = emptyDesktopTimelineBrowse();
   @State private rulerVisited: boolean = false;
@@ -1454,6 +1463,15 @@ export struct DesktopTimelinePane {
     }.key('desktopTimelineReportDetail').width('100%').alignItems(HorizontalAlign.Start)
   }
 
+  private reportCount(): number {
+    if (this.reportCountView !== this.view) {
+      this.reportCountView = this.view;
+      this.reportCountValue = this.view.reports.filter((row: DesktopTimelineReport): boolean =>
+        row.source !== 'no-activity').length;
+    }
+    return this.reportCountValue;
+  }
+
   build() {
     Column({ space: 8 }) {
       Column({ space: 2 }) {
@@ -1464,7 +1482,7 @@ export struct DesktopTimelinePane {
       Row({ space: 6 }) {
         this.Tab($r('app.string.desktop_timeline_task_tree'), 'tasks', 'desktopTimelineTasksTab')
         this.Tab($r('app.string.desktop_timeline_report_label'), 'reports', 'desktopTimelineReportsTab',
-          this.view.reports.filter((row: DesktopTimelineReport): boolean => row.source !== 'no-activity').length)
+          this.reportCount())
         Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
           Image($r('app.media.dsh_browser_link_outline')).width(16).height(16).supportSvg2(true)
             .accessibilityLevel('no')

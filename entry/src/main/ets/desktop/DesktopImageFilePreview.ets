@@ -3,6 +3,9 @@ import {
 } from './DesktopDocumentZoomModel';
 import { DesktopDocumentZoomControls } from './DesktopDocumentZoomControls';
 import type { DesktopDocumentViewState } from './DesktopDocumentZoomModel';
+import { copyDesktopImageFile } from './DesktopReferenceActions';
+import { openFileLocation, saveCachedDownload } from 'platform';
+import { common } from '@kit.AbilityKit';
 
 const FRAME_INSET: number = 24;
 const CONTROLS_REVEAL_HEIGHT: number = 72;
@@ -19,6 +22,8 @@ export struct DesktopImageFilePreview {
   @Prop @Watch('restartImage') revision: number = 0;
   @Prop @Watch('activeChanged') active: boolean = true;
   @Prop name: string = '';
+  /** 绝对路径：右键菜单的「复制图片 / 在文件夹中显示」要用（source 是给 Image 的 URI）。 */
+  @Prop path: string = '';
   @Prop loading: boolean = false;
   @Prop supported: boolean = true;
   @Prop revealOnHover: boolean = false;
@@ -229,6 +234,44 @@ export struct DesktopImageFilePreview {
     this.updateZoom(clampDesktopDocumentZoom(this.pinchScale * event.scale), false, event.pinchCenterX, event.pinchCenterY);
   }
 
+  private copyImage(): void {
+    if (this.path.length === 0) { return; }
+    copyDesktopImageFile(this.path).catch((): void => {});
+  }
+
+  /** 下载：走平台的系统保存框（与网页下载同一条通道），用户自选落点。 */
+  private downloadImage(): void {
+    if (this.path.length === 0) { return; }
+    try {
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      saveCachedDownload(context, this.path, this.name || 'image').catch((): void => {});
+    } catch (_) {}
+  }
+
+  private revealImage(): void {
+    if (this.path.length === 0) { return; }
+    try {
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      openFileLocation(context, this.path);
+    } catch (_) {}
+  }
+
+  /**
+   * 图片正文的右键菜单。WebUI 的 ImageBody 给了「复制图片 / 下载 / 在文件夹显示」
+   * （ImageBody.tsx:162-164）；这里补齐前两条里不涉及下载目录授权的两项。
+   */
+  @Builder
+  private ImageContextMenu() {
+    Menu() {
+      MenuItem({ content: $r('app.string.desktop_file_preview_copy_image') })
+        .onClick((): void => { this.copyImage(); })
+      MenuItem({ content: $r('app.string.desktop_reference_download') })
+        .onClick((): void => { this.downloadImage(); })
+      MenuItem({ content: $r('app.string.desktop_reference_show_in_folder') })
+        .onClick((): void => { this.revealImage(); })
+    }
+  }
+
   private startPan(): void {
     const offset: OffsetResult = this.scroller.currentOffset();
     this.panOrigin = { x: offset.xOffset, y: offset.yOffset };
@@ -239,6 +282,7 @@ export struct DesktopImageFilePreview {
     Image(source).key('desktopImageFileSurface')
       .width(this.pictureWidth()).height(this.pictureHeight()).objectFit(ImageFit.Contain).borderRadius(8)
       .supportSvg2(true).draggable(false).opacity(this.isLoaded() ? 1 : 0)
+      .bindContextMenu(this.ImageContextMenu(), ResponseType.RightClick)
       .accessibilityText($r('app.string.desktop_image_file_preview_name', this.name))
       .onComplete((event): void => {
         if (event !== undefined) {

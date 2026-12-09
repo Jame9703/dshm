@@ -32,6 +32,20 @@ class DesktopFileCodeData implements IDataSource {
     this.listeners.forEach((listener: DataChangeListener): void => { listener.onDataReloaded(); });
   }
 
+  /**
+   * 尾部追加：续读时不重载整个列表，滚动位置才不会被拉回顶部。
+   * 逐条 onDataAdd 让 LazyForEach 只补新增的窗口。
+   */
+  append(rows: DesktopFileCodeRow[]): void {
+    if (rows.length === 0) { return; }
+    const start = this.rows.length;
+    this.rows = this.rows.concat(rows);
+    for (let index = 0; index < rows.length; index++) {
+      const at = start + index;
+      this.listeners.forEach((listener: DataChangeListener): void => { listener.onDataAdd(at); });
+    }
+  }
+
   colors(lines: DesktopMarkdownCodeToken[][]): void {
     this.rows.forEach((row: DesktopFileCodeRow, index: number): void => {
       const tokens = lines[index];
@@ -51,6 +65,8 @@ export struct DesktopFileCodePreview {
   @Prop @Watch('refresh') shown: boolean = true;
   @Prop wrap: boolean = true;
   @Prop codeFamily: string = 'monospace';
+  /** 滚到列表末尾时通知宿主继续取下一页（WebUI TextPreview 的"滚到底自动续读"，本轮先做续读触发本身）。 */
+  onReachEnd: () => void = (): void => {};
   /** 1-based source line to reveal; `targetToken` re-triggers the jump for a repeated request. */
   @Prop @Watch('jumpToTarget') targetLine: number = 0;
   @Prop @Watch('jumpToTarget') targetToken: number = 0;
@@ -70,6 +86,10 @@ export struct DesktopFileCodePreview {
   private mounted: boolean = false;
   private darkCode: boolean = false;
   private copyTimer: number = -1;
+  /** 上一次渲染用的正文/首行/语言：三者一致且新正文以旧正文开头时才走追加。 */
+  private lastSource: string = '';
+  private lastFirstLine: number = 0;
+  private lastLanguage: string = '';
   private jumpTimer: number = -1;
   private markTimer: number = -1;
 
@@ -150,7 +170,16 @@ export struct DesktopFileCodePreview {
     this.numberWidth = Math.max(2, String(this.firstLine + rows.length - 1).length) * 9;
     this.codeWidth = Math.ceil(ui.px2vp(measure.measureText({ textContent: longest,
       fontFamily: this.codeFamily, fontSize: CODE_SIZE }))) + this.numberWidth + 48;
-    this.data.reset(rows);
+    const continuing: boolean = this.lastSource.length > 0 && this.lastFirstLine === this.firstLine &&
+      this.lastLanguage === this.language && code.startsWith(this.lastSource);
+    if (continuing) {
+      this.data.append(rows.slice(this.lastSource.split('\n').length));
+    } else {
+      this.data.reset(rows);
+    }
+    this.lastSource = code;
+    this.lastFirstLine = this.firstLine;
+    this.lastLanguage = this.language;
     this.darkCode = this.isDark();
     const manager = ui.getHostContext()?.resourceManager;
     if (manager === undefined || !code || !this.language) { return; }
@@ -219,6 +248,7 @@ export struct DesktopFileCodePreview {
       }, (line: DesktopFileCodeRow): string => line.key)
     }.width(width).height('100%').padding({ top: 12, bottom: 12 }).scrollBar(BarState.Auto)
     .fadingEdge(true)
+    .onReachEnd((): void => { this.onReachEnd(); })
   }
 
   build() {

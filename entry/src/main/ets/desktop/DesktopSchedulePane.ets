@@ -335,6 +335,9 @@ export struct DesktopSchedulePane {
   @State private recentZones: string[] = [];
   @State private targetKind: string = 'new_once';
   @State private targetSession: string = '';
+  /** 宿主的新会话准入间隔（秒）：-1 读取中，-2 读取失败。对应 WebUI 的 NewSessionLimit.tsx 三态。 */
+  @State private limitSeconds: number = -1;
+  private limitGeneration: number = 0;
   @State private cwd: string = '';
   @State private preset: string = '';
   private originalKind: string = '';
@@ -370,6 +373,47 @@ export struct DesktopSchedulePane {
           !this.hasDraftChanges()) { this.closeDetail(); }
       if (!snapshot.loading && !snapshot.error && snapshot.ready) { this.restoreRequestedLocation(); }
     });
+    this.loadDeliveryLimits();
+  }
+
+  /**
+   * 读宿主的新会话准入间隔（`schedule/deliveryLimits` → `{ newSessionIntervalSeconds }`）。
+   *
+   * 【为什么要有这一行】WebUI 在 `target === 'new'` 时显示"运行间隔至少 N 分钟"
+   * （`TaskDetail.tsx:394` + `NewSessionLimit.tsx`）。原生此前没有任何提示，
+   * 用户被宿主限流时只看到保存失败，不知道原因。
+   *
+   * 【三态与作废】-1 读取中、-2 读取失败（可重试）、>=0 就绪；`limitGeneration` 让
+   * 面板销毁后到达的回调不再写状态。
+   */
+  private loadDeliveryLimits(): void {
+    const host = this.host;
+    if (host === undefined) { return; }
+    const generation = ++this.limitGeneration;
+    this.limitSeconds = -1;
+    host.call('schedule/deliveryLimits').then((result: RpcResult): void => {
+      if (generation !== this.limitGeneration) { return; }
+      if (desktopHostProblem(result).length > 0) {
+        this.limitSeconds = -2;
+        return;
+      }
+      const seconds = getNumber(result.value, 'newSessionIntervalSeconds');
+      this.limitSeconds = seconds === undefined || seconds < 0 ? -2 : seconds;
+    }).catch((): void => {
+      if (generation === this.limitGeneration) { this.limitSeconds = -2; }
+    });
+  }
+
+  /** 间隔文案：整小时 / 整分钟 / 秒三种粒度，与 WebUI `NewSessionLimit` 的 unit 选择一致。 */
+  private limitText(): ResourceStr {
+    const seconds = this.limitSeconds;
+    if (seconds >= 3600 && seconds % 3600 === 0) {
+      return $r('app.string.desktop_schedule_limit_hours', Math.round(seconds / 3600));
+    }
+    if (seconds >= 60 && seconds % 60 === 0) {
+      return $r('app.string.desktop_schedule_limit_minutes', Math.round(seconds / 60));
+    }
+    return $r('app.string.desktop_schedule_limit_seconds', seconds);
   }
 
   private takePendingLocation(): DesktopScheduleLocation | undefined {
@@ -403,6 +447,7 @@ export struct DesktopSchedulePane {
   }
 
   aboutToDisappear(): void {
+    this.limitGeneration++;
     clearTimeout(this.routeTimer);
     this.routeTimer = -1;
     this.active = false;
@@ -1689,6 +1734,27 @@ export struct DesktopSchedulePane {
             TextInput({ text: this.preset, placeholder: $r('app.string.desktop_schedule_field_preset') })
               .key('desktopSchedulePresetInput').enabled(!this.busy)
               .onChange((value: string): void => { this.preset = value; })
+          }
+        }
+        if (this.targetKind === 'new') {
+          // WebUI `TaskDetail.tsx:394`：目标为「每次运行都新建会话」时，在字段下方显示宿主准入间隔。
+          if (this.limitSeconds === -1) {
+            Row({ space: 6 }) {
+              LoadingProgress().width(14).height(14).color($r('sys.color.font_secondary'))
+              Text($r('app.string.desktop_schedule_limit_loading'))
+                .id('desktopScheduleLimitLoading').fontSize(12).fontColor($r('sys.color.font_secondary'))
+            }.width('100%')
+          } else if (this.limitSeconds < 0) {
+            Row({ space: 6 }) {
+              Text($r('app.string.desktop_schedule_limit_error'))
+                .id('desktopScheduleLimitError').fontSize(12).fontColor($r('sys.color.warning')).layoutWeight(1)
+              Button($r('app.string.desktop_schedule_limit_retry'), { buttonStyle: ButtonStyleMode.TEXTUAL })
+                .id('desktopScheduleLimitRetry').height(24).fontSize(12)
+                .onClick((): void => { this.loadDeliveryLimits(); })
+            }.width('100%')
+          } else if (this.limitSeconds > 0) {
+            Text(this.limitText()).id('desktopScheduleLimitValue')
+              .fontSize(12).fontColor($r('sys.color.font_secondary')).width('100%')
           }
         }
       }.width('100%').alignItems(HorizontalAlign.Start)

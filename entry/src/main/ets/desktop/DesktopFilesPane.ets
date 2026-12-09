@@ -201,6 +201,12 @@ export struct DesktopFilesPane {
   @State private rawMarkdown: boolean = false;
   @State private previewWrap: boolean = true;
   @State private previewOffset: number = 1;
+  /** 文本预览是否已经读到末页（滚到底续读的停止条件）。 */
+  private previewEnded: boolean = false;
+  /** 已加载的正文（续读时累加；换文件/跳行/刷新时重置）。 */
+  private previewText: string = '';
+  /** 已加载正文的首行号：续读时保持不变，行号才连续。 */
+  @State private previewFirst: number = 1;
   @State private previewLines: number = 0;
   // 行号定位：待落地的目标行与下发给代码预览的跳转标记（token 让同一行再次打开也能重新跳）。
   @State private previewTargetLine: number = 0;
@@ -693,6 +699,7 @@ export struct DesktopFilesPane {
       return;
     }
     this.stopDelimitedTask();
+    if (offset === 1) { this.previewEnded = false; }
     const revision = ++this.previewRevision;
     this.previewNeedsRefresh = false;
     const visualAsset = pdfName(row.name) || imageName(row.name);
@@ -748,9 +755,38 @@ export struct DesktopFilesPane {
     if (revision === this.previewRevision) {
       this.previewLoading = false;
       if (result.ok) {
-        this.previewOffset = offset;
-        this.previewLines = getNumber(result.value, 'lines') ?? 0;
-        this.preview = projectWorkspaceText(result.value, row.path, row.name, 0);
+        const lines: number = getNumber(result.value, 'lines') ?? 0;
+        const eof: boolean = getBoolean(result.value, 'eof') === true;
+        /*
+         * 已经到底：滚到末页后 onReachEnd 还会再请求一次，末尾正好整页时这一页是空的。
+         * 此时**不能**把空页盖到已加载内容上（否则正文被清空），只记"到底"并停止后续请求。
+         */
+        if (offset > 1 && lines === 0) {
+          this.previewEnded = true;
+          return;
+        }
+        const projected = projectWorkspaceText(result.value, row.path, row.name, 0);
+        /*
+         * 续读：WebUI 的文本预览是**累计追加**（滚到底 append 下一页），原生原先整页替换、
+         * 滚动位置回顶。这里在"同一文件 + 紧接着上一页 + 已有内容"三条同时成立时改成拼接；
+         * 其余路径（换文件、跳行、刷新、上一页）仍然替换并重置累加。
+         */
+        const continues: boolean = offset > 1 && this.previewText.length > 0 &&
+          this.preview !== undefined && this.preview.path === row.path &&
+          offset === this.previewOffset + this.previewLines;
+        if (continues) {
+          const separator: string = this.previewText.endsWith('\n') ? '' : '\n';
+          this.previewText = this.previewText + separator + projected.text;
+          projected.text = this.previewText;
+          this.previewLines = this.previewText.split('\n').length;
+        } else {
+          this.previewText = projected.text;
+          this.previewFirst = offset;
+          this.previewOffset = offset;
+          this.previewLines = lines;
+        }
+        this.previewEnded = eof;
+        this.preview = projected;
         const target = this.pendingPreviewLine;
         if (target > 0) {
           this.pendingPreviewLine = 0;
@@ -767,6 +803,20 @@ export struct DesktopFilesPane {
         this.previewUnpreviewable = desktopFilePreviewFailureRecourse(code) === 'open';
       }
     }
+  }
+
+  /**
+   * 滚到底续读：WebUI 的 TextPreview 在滚到 `scrollTop + clientHeight >= scrollHeight - 1` 时
+   * 自动加载下一页（TextPreview.tsx:384-385）。原生此前只有「下一页」按钮，滚到底就停住。
+   *
+   * 【边界】只在一整页取满（说明后面可能还有）且当前不在加载中时触发；末页取不满就不再请求，
+   * 避免到底后对每个滚动帧打一次空读。
+   */
+  private loadMorePreview(): void {
+    const row = this.selected;
+    if (!this.active || !this.shown || row === undefined || this.host === undefined || this.previewLoading) { return; }
+    if (this.preview === undefined || this.previewEnded || this.previewLines < PREVIEW_LINES) { return; }
+    this.loadPreview(row, this.previewOffset + this.previewLines).catch((): void => {});
   }
 
   private markdownPreviewLinkScope(): string {
@@ -1824,7 +1874,7 @@ export struct DesktopFilesPane {
       }.width('100%').layoutWeight(1)
     } else if (this.previewUri && imageName(this.selected?.name ?? '')) {
       Column() {
-        DesktopImageFilePreview({ source: this.previewUri, name: this.selected?.name ?? '', active: this.shown,
+        DesktopImageFilePreview({ source: this.previewUri, name: this.selected?.name ?? '', path: this.selected?.path ?? '', active: this.shown,
           revision: this.previewAssetVersion, initialView: this.documentView(),
           onViewChange: (view: DesktopDocumentViewState): void => { this.saveDocumentView(view); } })
       }.width('100%').layoutWeight(1)
@@ -1845,9 +1895,10 @@ export struct DesktopFilesPane {
       if (this.preview.kind !== PreviewKind.MARKDOWN && desktopFilePreviewCodeLanguage(this.preview.name)) {
         Column() {
           DesktopFileCodePreview({ source: this.preview.text, language: desktopFilePreviewCodeLanguage(this.preview.name),
-            firstLine: this.previewOffset, ownerKey: this.sessionId + ':' + this.preview.path, shown: this.shown,
+            firstLine: this.previewFirst, ownerKey: this.sessionId + ':' + this.preview.path, shown: this.shown,
             wrap: this.previewWrap, codeFamily: this.codeFamily,
-            targetLine: this.previewTargetLine, targetToken: this.previewTargetToken })
+            targetLine: this.previewTargetLine, targetToken: this.previewTargetToken,
+            onReachEnd: (): void => { this.loadMorePreview(); } })
         }.width('100%').layoutWeight(1)
       } else {
         Scroll() {
@@ -1973,8 +2024,23 @@ export struct DesktopFilesPane {
               .key('desktopHtmlPreviewSource').onClick((): void => { this.toggleHtmlSource(); })
           }
           if (this.preview?.kind === PreviewKind.MARKDOWN) {
+            /*
+             * WebUI 的「打开方式」是候选菜单（TextPreview.tsx:300-317），不是二态开关：
+             * 用户能看见这里一共只有两个查看器，而不是"点一下猜它切到哪"。
+             * 原生候选同样只有「预览 / 源码」两项，所以只把交互改成菜单，不新增查看器。
+             */
             Button(this.previewToggleLabel(), { buttonStyle: ButtonStyleMode.TEXTUAL })
-              .onClick((): void => { this.rawMarkdown = !this.rawMarkdown; })
+              .key('desktopFilePreviewViewer')
+              .bindMenu([
+                {
+                  value: $r('app.string.desktop_files_preview'),
+                  action: (): void => { this.rawMarkdown = false; }
+                },
+                {
+                  value: $r('app.string.desktop_files_source'),
+                  action: (): void => { this.rawMarkdown = true; }
+                }
+              ], desktopMenuOptions(Placement.BottomRight))
           }
           if ((this.workbook?.unsupported.length ?? 0) > 0) {
             Button($r('app.string.desktop_file_preview_system'), { buttonStyle: ButtonStyleMode.TEXTUAL })
