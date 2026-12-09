@@ -1,0 +1,49 @@
+# 右侧坞与预览：ArkUI ↔ WebUI 逐项复核（2026-12-09）
+
+> 范围：12-07 阶段审计里「右侧坞面板与预览」域的 14 条差异（`原生ArkUI与WebUI差异审查-阶段性-20261207.md` §2.1）。
+> 口径：逐条对照 **当前工作树**（`codex/arkts-ui`）与随包 WebUI 源码（`dist/core/work/dsh-core-0.2.3-alpha.2+dshm.1/node_modules/@deepseek-ai/`）。
+> 结论只写代码里查得到的，不引用历史报告的自述。
+
+## 结果表
+
+| # | 差异 | 当前状态 | 证据 |
+|---|---|---|---|
+| 1 | 文件树缺逐目录状态 | **已对齐** | `DesktopFileNavigator.ets:15-38` 定义 loading / failed / empty / emptyHidden / truncated 五种 note；`DesktopFilesPane.ets:1691-1696` 逐条映射到资源键 |
+| 2 | 预览不能按行号定位 | **已对齐** | `DesktopFilesPane.ets:285` `previewPageStart(line)` 居中换页；`DesktopFileCodePreview.ets:88-104` 滚到目标行并 600ms 保持 + 1400ms 淡出 |
+| 3 | 文本预览分页模型不同 | **已对齐（累计追加）** | `onReachEnd` 滚到底自动续读（WebUI `TextPreview.tsx:384-385`）；面板侧 `previewText` 累加正文、`previewFirst` 保持首行号；视图侧新增 `DesktopFileCodeData.append()`，用 `onDataAdd` 增量插入而不是 `onDataReloaded`，滚动位置不被拉回顶部。到底判定改用宿主回执的 `eof`；末尾正好整页时再请求会返回空页，用 `previewEnded` + 空页保护避免清空正文。换文件/跳行/刷新/上一页仍走替换并重置累加 |
+| 4 | diff 无语法高亮 / 无截断提示 / 无悬停预览 | **已对齐** | 截断：`DesktopChangesPane.ets` 的 `truncatedCount` + `desktopReviewDiffTruncated`；高亮：`highlightRows()` / `tokensFor()` 按文件语言上色（WebUI `FileDiff.tsx:224`）；悬停预览：`DesktopArtifactsPane.ets` 的 `ChangeHoverCard`（`onHover` + `bindPopup`，列出文件名与前 8 行，二进制/超大不弹），对齐 `ChangedFiles.tsx:79-80` 的 `HoverCard variant="preview"` |
+| 5 | 轨迹总览时间轴缩水 | **已对齐** | `DesktopTrajectoryPane.ets:14` 三泳道投影，`:95` 缩放与中心，`:184` 泳道归属按 WebUI `timeline.ts:51` |
+| 6 | 内置浏览器无沙箱开关 | **不实施（上游契约允许）** | WebUI 的沙箱是**可选的 iframe 嵌入策略**，不是进程沙箱（`BrowserFrame.ts:23` 原文 "Optional iframe policy control, not an Electron process-sandbox switch"）；`BrowserFrame.ts:19-20` 明确 `sandboxEnabled: boolean \| undefined`，"provider 不暴露该控件时为 undefined"，`BrowserController.ts:132` 也是 `if (sandbox !== undefined)` 才下发。原生 ArkWeb 不是 iframe、没有 `frame.sandbox`，按同一契约就是 `undefined` ⇒ 不该渲染开关。侧载页面仍受原生侧管：权限请求一律拒绝（`DesktopBrowserPane` 的权限处理），地址校验与恢复页在。结论见下节 |
+| 7 | 终端错误文案硬编码中文 | **已对齐** | `DesktopTerminalClient.ets:634` 等改用 `app.string.desktop_terminal_invalid_output`；值与 WebUI `sidebar-terminal/locales.ts:24` 逐字一致 |
+| 8 | Office 默认查看器不同 | **本轮补齐入口** | `SYSTEM_PREVIEW_SUFFIXES` 补 `odt/ods/odp`（`platform/src/main/ets/system/FilePreview.ets:54-70`）并对齐 9 项认领面；`xls/xlsx` 仍走原生内联表格（原生有实现，不降级成系统预览） |
+| 9 | 图片预览缺拖出与右键菜单 | **右键三项已齐，拖出保留** | `ImageContextMenu` 现有三项：复制图片（`copyDesktopImageFile`）、下载（`saveCachedDownload`，复用网页下载的系统保存框）、在文件夹中显示（`openFileLocation`）。WebUI 的三项至此对齐。**拖出仍 `draggable(false)`**：正文鼠标左键已被平移手势占用，开拖出会把平移变成拖拽 |
+| 10 | 查看器切换只有两态 | **已对齐（结构）** | 二态开关改为候选菜单（`DesktopFilesPane.ets` 的 `desktopFilePreviewViewer` + `bindMenu`），对齐 WebUI `TextPreview.tsx:300-317` 里"列出候选"的形态；候选集仍是「预览 / 源码」两项——WebUI 在 markdown 上也只有这两项 |
+| 11 | 时间线缺「定时报告已关闭」提示 | **已对齐** | `DesktopTimelinePane.ets:68` `reportsEnabled`，`:1487` 关闭时渲染提示 |
+| 12 | 文件页搜索栏常驻 | **已对齐** | `DesktopFilesPane.ets:172` `searchBarOpen`、`:411` 切换、`:1881` 按状态渲染 |
+| 13 | 时间线多一个 WebUI 逃生按钮 | **仍多（保留）** | `DesktopTimelinePane.ets:1471` `desktopTimelineOpenWeb`，点击切到 WebUI。`docs/native-workbench.md` 的有意边界没有列时间线，所以既不能算已对齐，也不能算已声明；删掉会少一条排障通道，等产品确认 |
+| 14 | 文件树空态/截断文案漂移 | **已对齐** | `desktop_files_empty` = 「空目录」、`desktop_files_list_truncated` = 「条目太多，只显示了一部分。」、`desktop_files_empty_hidden` = 「隐藏项未显示」，与 `sidebar-files/locales.ts:28-30` 逐字一致 |
+
+## 本轮的代码改动
+
+- `entry/src/main/ets/desktop/DesktopChangesPane.ets`：diff 正文按语言上色（#4）。左右两栏各按自己的行序取 token，`row.id → ordinal` 反查，不改 `DesktopDiffCell/Row` 的公共结构；取不到语法包或 resourceManager 时退回纯文本。
+- `entry/src/main/ets/desktop/DesktopArtifactsPane.ets`：改动文件行的悬停预览卡（#4）。
+- `entry/src/main/ets/desktop/DesktopImageFilePreview.ets` + `DesktopReferenceActions.ets`：图片右键菜单与 `copyDesktopImageFile`（#9）。
+- `entry/src/main/ets/desktop/DesktopFilesPane.ets`：查看器候选菜单（#10）、图片预览传入绝对路径。
+- `platform/src/main/ets/system/FilePreview.ets`：`SYSTEM_PREVIEW_SUFFIXES` 与 MIME 表补 `odt/ods/odp`（#8）。
+
+## #6 的产品结论：原生内置浏览器不提供"关闭沙箱"开关
+
+WebUI 里那个开关只在 **纯 iframe 渲染提供方**上出现。它的类型定义写得很直白：
+
+- `sidebar-browser/src/client/browser/BrowserFrame.ts:19-20`：`sandboxEnabled: boolean | undefined`，"provider 不暴露该控件时为 undefined"；
+- `BrowserFrame.ts:23`：注释原文 "Optional iframe policy control, not an Electron process-sandbox switch"；
+- `BrowserController.ts:132`：`const sandbox = this.page.frame.sandbox; if (sandbox !== undefined) ...`。
+
+原生用的是 ArkWeb 的 `Web` 组件，主页面不是本应用文档里的 iframe，没有 `frame.sandbox` 可以切；按同一契约它的 `sandboxEnabled` 就是 `undefined`，因此**不渲染开关、不显示"已关闭沙箱"警示条**才是契约要求的行为，而不是实现缺口。反过来做"关闭沙箱"意味着给侧载页面放开应用内嵌限制，与原生既有的权限一律拒绝策略直接冲突，属于安全回退，不做。
+
+若产品坚持要一个可见开关，可行路径是新增**"仅此页允许脚本/弹窗"**这类更窄、可审计的开关，而不是照搬 WebUI 的 sandbox 语义——那需要单独立项。
+
+## 仍然挂起的项
+
+| 项 | 性质 | 为什么没做 |
+|---|---|---|
