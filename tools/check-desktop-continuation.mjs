@@ -29,6 +29,9 @@ const CODE = 'entry/src/main/ets/desktop/DesktopFileCodePreview.ets';
 const FILES = 'entry/src/main/ets/desktop/DesktopFilesPane.ets';
 const IMAGE = 'entry/src/main/ets/desktop/DesktopImageFilePreview.ets';
 const COT = 'entry/src/main/ets/desktop/DesktopCotTranslationSettings.ets';
+const REASONING = 'entry/src/main/ets/desktop/DesktopReasoningBody.ets';
+const REASONING_STRINGS = 'entry/src/main/resources/base/element/desktop_reasoning_translation.json';
+const REASONING_STRINGS_EN = 'entry/src/main/resources/en_US/element/desktop_reasoning_translation.json';
 const STRINGS = 'entry/src/main/resources/base/element/string.json';
 const STRINGS_EN = 'entry/src/main/resources/en_US/element/string.json';
 
@@ -146,18 +149,28 @@ export function analyze(input) {
   }
 
   /*
-   * ④ 思考翻译的"生效范围"说明。
+   * ④ 思考翻译：原生**必须**真的渲染译文。
    *
-   * 原生不渲染译文（数据层没有 translation 字段），这条说明是**已接受的产品级偏差**的唯一
-   * 用户可见交代。被删掉就会退化成"开关有、效果无"的误导，而且不报错——只能靠门禁发现。
+   * 早前这里误判成"原生不渲染"，还加过一条"仅 WebUI 生效"的说明——那是假阴性：
+   * `DesktopReasoningBody` 本来就调 `cotTranslation/translate`，带译文/原文切换、加载态与
+   * 失败重试。门禁改为钉住这条渲染链路，并禁止把那条错误说明加回来。
    */
-  if (!input.cot.includes('desktop_cot_translation_native_scope')) {
-    problems.push(`${COT}: 缺"仅 WebUI 生效"的说明（会退化成开关无效但不提示）`);
+  if (!input.reasoning.includes('cotTranslation/translate')) {
+    problems.push(`${REASONING}: 没有调用 cotTranslation/translate（译文渲染链路断了）`);
   }
-  for (const [label, text] of [['base', input.base], ['en_US', input.en]]) {
-    if (!text.includes('"desktop_cot_translation_native_scope"')) {
-      problems.push(`${label}: 缺资源键 desktop_cot_translation_native_scope`);
+  if (!input.reasoning.includes('desktop_reasoning_show_translation')) {
+    problems.push(`${REASONING}: 缺"显示译文"切换`);
+  }
+  if (!input.reasoning.includes('desktop_reasoning_translation_retry')) {
+    problems.push(`${REASONING}: 缺失败重试入口`);
+  }
+  for (const key of ['desktop_reasoning_show_translation', 'desktop_reasoning_translation_failed', 'desktop_reasoning_translation_retry']) {
+    for (const [label, text] of [['base', input.reasoningBase], ['en_US', input.reasoningEn]]) {
+      if (!text.includes(`"${key}"`)) { problems.push(`${label}: 缺资源键 ${key}`); }
     }
+  }
+  if (input.cot.includes('desktop_cot_translation_native_scope')) {
+    problems.push(`${COT}: 仍写着"仅 WebUI 生效"——原生会渲染译文，这句是误导`);
   }
 
   return problems;
@@ -171,6 +184,9 @@ function collect() {
     files: read(FILES),
     image: read(IMAGE),
     cot: read(COT),
+    reasoning: read(REASONING),
+    reasoningBase: read(REASONING_STRINGS),
+    reasoningEn: read(REASONING_STRINGS_EN),
     base: read(STRINGS),
     en: read(STRINGS_EN),
   };
@@ -194,8 +210,9 @@ function selfTest(base) {
     ['预览回退成相对路径', (s) => { s.files = s.files.replace('path: this.absolutePathOf(', 'path: ('); }, '绝对路径'],
     ['用户文件不用 file://docs', (s) => { s.image = s.image.replace("'file://docs'", "''"); }, 'file://docs'],
     ['拖拽载荷去掉读权限', (s) => { s.image = s.image.replace('UriPermission.READ', 'UriPermission.NONE'); }, '读权限'],
-    ['删掉思考翻译的生效范围说明', (s) => { s.cot = s.cot.split('desktop_cot_translation_native_scope').join('desktop_cot_translation_scope_gone'); }, '仅 WebUI 生效'],
-    ['删掉英文的生效范围文案', (s) => { s.en = s.en.replace('"desktop_cot_translation_native_scope"', '"desktop_cot_translation_native_scope_renamed"'); }, 'desktop_cot_translation_native_scope'],
+    ['译文渲染不再调宿主', (s) => { s.reasoning = s.reasoning.split('cotTranslation/translate').join('reasoning/noop'); }, 'cotTranslation/translate'],
+    ['删掉失败重试入口', (s) => { s.reasoning = s.reasoning.split('desktop_reasoning_translation_retry').join('desktop_reasoning_retry_removed'); }, '失败重试'],
+    ['把"仅 WebUI 生效"的说明加回来', (s) => { s.cot = s.cot + '\n// desktop_cot_translation_native_scope\n'; }, '误导'],
   ];
   let passed = 0;
   for (const [label, mutate, expect] of cases) {

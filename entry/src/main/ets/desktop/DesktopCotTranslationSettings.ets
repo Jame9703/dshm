@@ -206,10 +206,10 @@ export struct DesktopCotTranslationSettings {
   build() {
     Column({ space: 8 }) {
       /*
-       * 先说明生效范围：原生会话不渲染译文（转写与数据层都没有 translation 字段），
-       * 只有 WebUI 会话里的插件会显示译文。不加这句就是"开关有、效果无"的误导。
+       * 注意：原生**会**渲染译文（DesktopReasoningBody 调 cotTranslation/translate，
+       * 带译文/原文切换、加载与失败重试），所以这里不能写"仅 WebUI 生效"之类的说明——
+       * 那样反而误导用户。
        */
-      this.Note($r('app.string.desktop_cot_translation_native_scope'), 'desktopCotTranslationNativeScope')
       this.Note($r('app.string.desktop_cot_translation_privacy'), 'desktopCotTranslationPrivacy')
       this.Note(this.paidProvider() ? $r('app.string.desktop_cot_translation_paid') :
         $r('app.string.desktop_cot_translation_anonymous'), 'desktopCotTranslationProviderNotice')

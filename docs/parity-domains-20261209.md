@@ -384,17 +384,24 @@ J 的量化：同步 IO 共 **11 个调用、分布在 3 个文件**（`DesktopL
 
 有些差异**不是待修缺口**，而是经判断后保留的偏差。这里正式登记，避免后续把它当成"忘了做"。
 
-### D1 · 思考翻译：原生不渲染译文
+### D1 · 思考翻译：**已对齐**（此前的"原生不渲染"是假阴性，已撤销）
 
-| 项 | 内容 |
+早前我据"`DesktopTranscriptPresentation` / `DesktopConversation` / `appstate` / `connection` 里搜不到
+`translat*`"判定"原生只有设置、没有渲染"，并在设置页加了一条"仅 WebUI 生效"的说明。**这个判断是错的**：
+
+| 项 | 事实 |
 |---|---|
-| 现象 | 设置里能配置 provider / 目标语言 / 限值，但原生会话正文只显示原始 reasoning；译文只在 WebUI 里出现 |
-| 证据 | `DesktopCotTranslationSettings` 只读写插件配置；`DesktopTranscriptPresentation`、`DesktopConversation`、`appstate`、`connection` 全仓 `translat*` 0 命中——数据层没有译文字段 |
-| 决定 | **接受为产品级偏差**：原生不渲染译文，但在设置分区顶部显式标注"仅 WebUI 生效"，消除"开关有、效果无"的误导 |
-| 理由 | 译文由 WebUI 侧插件在客户端生成并渲染；原生要显示就得给数据层引入字段并自己调翻译服务，属**新功能**而非对齐 |
-| 回归保护 | `check-desktop-continuation` 第 ④ 块断言该说明与中英文案都在（18/18 变异体，删掉即红） |
-| 复核触发条件 | 宿主或插件开始暴露译文字段；或产品要求原生侧提供翻译能力——此时改为原生渲染 |
+| 渲染实现 | `DesktopReasoningBody.ets` 里 `DesktopReasoningTranslation` 调 `host.call('cotTranslation/translate', …)`，把译文渲染进正文 |
+| 交互 | 「查看译文 / 查看原文」切换（`desktop_reasoning_show_translation`、`desktop_reasoning_show_original`） |
+| 状态 | 加载中（`desktopReasoningTranslationLoading`）、失败（`desktop_reasoning_translation_failed`）+ 重试（`desktop_reasoning_translation_retry`） |
+| 资源 | 中英文案在独立资源文件 `element/desktop_reasoning_translation.json`（不在 `string.json`，这也是我搜漏的原因之一） |
+| 生效范围 | 设置变更通过 `watchReasoningTranslation` / `invalidateReasoningTranslation` 实时生效 |
 
+**处理**：撤掉那条错误的"仅 WebUI 生效"说明（它反而误导用户）；门禁第 ④ 块改为钉住这条渲染链路——
+`cotTranslation/translate`、译文切换、失败重试入口，以及中英资源键；并且**禁止**再把那条错误说明加回来。
+自检 19/19 变异体全红。
+
+教训：按"某个字段名"在少数几个文件里搜不到就下结论，和之前 `command` 节点、`plugins` 分区两次假阴性是同一类错误。
 ### D2 · 写入原子性：停在行为级，不做字节级故障注入
 
 | 项 | 内容 |
