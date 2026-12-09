@@ -1,5 +1,7 @@
 import { KeyCode } from '@kit.InputKit';
 import { common } from '@kit.AbilityKit';
+import { fileIo } from '@kit.CoreFileKit';
+import BuildProfile from 'BuildProfile';
 import { ComponentContent, FrameCallback, LengthMetrics, curves, window } from '@kit.ArkUI';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { util } from '@kit.ArkTS';
@@ -11679,10 +11681,34 @@ struct DesktopWorkspace {
       .accessibilityLevel(this.accountOnboarding.visible ? 'no-hide-descendants' : 'auto')
   }
 
+  /**
+   * 调试专用：把一张内置 PNG 复制到 cacheDir 再打开预览。
+   *
+   * 【为什么需要】真机验收图片预览的拖出/右键菜单时，工作区里没有图片、左侧树在自动化下不展开、
+   * 用户目录也写不进去。这个入口只在 `BuildProfile.DEBUG` 为真时渲染，release 不出现。
+   */
+  private async openDebugSampleImage(): Promise<void> {
+    try {
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const bytes: Uint8Array = await context.resourceManager.getMediaContent(
+        $r('app.media.dsh_schedule_plugin_compat').id);
+      const path: string = context.cacheDir + '/dshm-debug-sample.png';
+      const file = fileIo.openSync(path, fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
+      fileIo.writeSync(file.fd, bytes);
+      fileIo.closeSync(file);
+      this.showArtifact(path, 'dshm-debug-sample.png');
+    } catch (_) {}
+  }
+
   build() {
     // The ability color mode drives the workspace and its native material surfaces.
     Stack() {
       this.WorkbenchContent()
+      if (BuildProfile.DEBUG) {
+        Button('示例图片')
+          .key('dshmDebugSampleImage').position({ x: 24, y: 132 }).height(28).fontSize(12)
+          .onClick((): void => { this.openDebugSampleImage(); })
+      }
       if (this.accountOnboarding.visible) {
         DesktopAccountOnboardingLayer({ view: this.accountOnboarding, contentWidth: this.workbenchWidth,
           controller: this.data?.onboarding, localePreference: this.data?.accountLanguagePreference() ?? 'system',
