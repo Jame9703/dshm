@@ -17,7 +17,7 @@
 | 7 | 终端错误文案硬编码中文 | **已对齐** | `DesktopTerminalClient.ets:634` 等改用 `app.string.desktop_terminal_invalid_output`；值与 WebUI `sidebar-terminal/locales.ts:24` 逐字一致 |
 | 8 | Office 默认查看器不同 | **本轮补齐入口** | `SYSTEM_PREVIEW_SUFFIXES` 补 `odt/ods/odp`（`platform/src/main/ets/system/FilePreview.ets:54-70`）并对齐 9 项认领面；`xls/xlsx` 仍走原生内联表格（原生有实现，不降级成系统预览） |
 | 9 | 图片预览缺拖出与右键菜单 | **右键三项已齐，拖出保留** | `ImageContextMenu` 现有三项：复制图片（`copyDesktopImageFile`）、下载（`saveCachedDownload`，复用网页下载的系统保存框）、在文件夹中显示（`openFileLocation`）。WebUI 的三项至此对齐。**拖出仍 `draggable(false)`**：正文鼠标左键已被平移手势占用，开拖出会把平移变成拖拽 |
-| 10 | 查看器切换只有两态 | **已对齐（结构）** | 二态开关改为候选菜单（`DesktopFilesPane.ets` 的 `desktopFilePreviewViewer` + `bindMenu`），对齐 WebUI `TextPreview.tsx:300-317` 里"列出候选"的形态；候选集仍是「预览 / 源码」两项——WebUI 在 markdown 上也只有这两项 |
+| 10 | 查看器切换只有两态 | **已对齐** | Markdown、HTML 和 HTM 使用查看器菜单。按钮显示当前模式，菜单列出渲染与源码，对应 WebUI 的查看器选单。MatePad Edge 已用合成 HTML 验证源码与预览往返。 |
 | 11 | 时间线缺「定时报告已关闭」提示 | **已对齐** | `DesktopTimelinePane.ets:68` `reportsEnabled`，`:1487` 关闭时渲染提示 |
 | 12 | 文件页搜索栏常驻 | **已对齐** | `DesktopFilesPane.ets:172` `searchBarOpen`、`:411` 切换、`:1881` 按状态渲染 |
 | 13 | 时间线多一个 WebUI 逃生按钮 | **仍多（保留）** | `DesktopTimelinePane.ets:1471` `desktopTimelineOpenWeb`，点击切到 WebUI。`docs/native-workbench.md` 的有意边界没有列时间线，所以既不能算已对齐，也不能算已声明；删掉会少一条排障通道，等产品确认 |

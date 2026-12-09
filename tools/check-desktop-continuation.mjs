@@ -99,6 +99,14 @@ export function analyze(input) {
   if (!input.code.includes('append(rows')) { problems.push(`${CODE}: 缺增量追加（append）`); }
   if (!/\blastSource\b/.test(input.code)) { problems.push(`${CODE}: 缺续读识别（lastSource）`); }
 
+  const htmlViewer = input.files.match(/\.key\('desktopHtmlPreviewSource'\)([\s\S]*?)desktopMenuOptions\(/)?.[1] ?? '';
+  if (!htmlViewer.includes('.bindMenu([') ||
+      !htmlViewer.includes('desktop_html_preview_rendered') || !htmlViewer.includes('desktop_html_preview_source') ||
+      !htmlViewer.includes('if (this.sourceHtml) { this.toggleHtmlSource(); }') ||
+      !htmlViewer.includes('if (!this.sourceHtml) { this.toggleHtmlSource(); }')) {
+    problems.push(FILES + ': 缺少 HTML 查看器菜单或按目标切换的动作');
+  }
+
   // ③ 图片拖出与右键菜单
   if (!input.image.includes('.draggable(this.path.length > 0)')) {
     problems.push(`${IMAGE}: 图片不是可拖出状态（draggable 未按 path 打开）`);
@@ -201,6 +209,7 @@ function selfTest(base) {
     ['去掉"已经到底"保护', (s) => { s.files = s.files.replace(/previewEnded/g, 'previewEndedRemoved'); }, '已经到底'],
     ['正文不再累加（回到整页替换）', (s) => { s.files = s.files.replace(/previewText/g, 'previewTextGone'); }, 'previewText'],
     ['视图侧改成全量重载（不再增量追加）', (s) => { s.code = s.code.replace(/append\(rows/g, 'reset(rows'); }, '增量追加'],
+    ['HTML 查看器回到直接切换', (s) => { s.files = s.files.replace(".key('desktopHtmlPreviewSource')", ".key('desktopHtmlPreviewToggle')"); }, 'HTML 查看器菜单'],
     ['图片关掉拖出', (s) => { s.image = s.image.replace('.draggable(this.path.length > 0)', '.draggable(false)'); }, '可拖出'],
     ['拖拽载荷退回非文件', (s) => { s.image = s.image.split('record.uri = ').join('record.uriSkipped = '); }, '文件 URI'],
     ['载荷失败不再置 DROP_DISABLED', (s) => { s.image = s.image.replace('DragResult.DROP_DISABLED', 'DragResult.DROP_ENABLED'); }, 'DROP_DISABLED'],

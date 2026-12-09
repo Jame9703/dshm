@@ -115,10 +115,11 @@ const zh = {
 	'plugin.more': '…另有 {count} 个',
 
 	'unit.never': '尚未同步',
-	'unit.synced': '已同步 {count} 项 · {size}',
+	'unit.synced': '同步表 {count} 项 · {size}',
 
 	'progress.fallback': '同步进度',
 	'progress.success': '成功 {count}',
+	'progress.prepared': '本地已准备 {count}',
 	'progress.failed': '失败 {count}',
 	'progress.skipped': '跳过 {count}',
 
@@ -212,10 +213,11 @@ const en = {
 	'plugin.more': '…and {count} more',
 
 	'unit.never': 'Not synced yet',
-	'unit.synced': 'Synced {count} items · {size}',
+	'unit.synced': 'Sync table {count} items · {size}',
 
 	'progress.fallback': 'Sync progress',
 	'progress.success': 'Succeeded {count}',
+	'progress.prepared': 'Prepared locally {count}',
 	'progress.failed': 'Failed {count}',
 	'progress.skipped': 'Skipped {count}',
 
@@ -638,7 +640,9 @@ function ProgressBlock(props) {
 				key: 'counts',
 				className: 'dshmCloud_counts',
 				children: [
-					jsx('span', { key: 'ok', children: t('progress.success', { count: p.succeeded }) }),
+					jsx('span', { key: 'ok', children: p.task === 'upload' && p.stage !== 'done'
+						? t('progress.prepared', { count: p.succeeded })
+						: t('progress.success', { count: p.succeeded }) }),
 					p.failed > 0 ? jsx('span', { key: 'fail', children: t('progress.failed', { count: p.failed }) }) : null,
 					p.skipped > 0 ? jsx('span', { key: 'skip', children: t('progress.skipped', { count: p.skipped }) }) : null,
 					jsx('span', { key: 'all', children: (p.succeeded + p.failed + p.skipped) + '/' + p.total })

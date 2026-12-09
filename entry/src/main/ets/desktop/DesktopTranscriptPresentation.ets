@@ -228,7 +228,7 @@ export function desktopTranscriptRows(items: DesktopTranscriptItem[], turns: Des
   policy: DesktopTranscriptPolicy, overrides: Map<number, boolean>, pendingTranscriptInput: boolean = false):
   DesktopTranscriptRow[] {
   const summaries = new Map<number, TurnPresentation>();
-  const rowTurns = new Map<string, TurnPresentation>();
+  const itemSummaries: Array<TurnPresentation | undefined> = [];
   const started = turns.filter((row: DesktopTranscriptTurn): boolean => row.startSequence >= 0)
     .sort((a: DesktopTranscriptTurn, b: DesktopTranscriptTurn): number => a.startSequence - b.startSequence);
   let current = -1;
@@ -251,7 +251,8 @@ export function desktopTranscriptRows(items: DesktopTranscriptItem[], turns: Des
     summaries.set(row.turn, summary);
   }
 
-  for (const item of items) {
+  for (let index = 0; index < items.length; index++) {
+    const item: DesktopTranscriptItem = items[index];
     while (current + 1 < started.length && started[current + 1].startSequence <= item.sequence) { current++; }
     const range = current < 0 ? undefined : started[current];
     const inRange = range !== undefined && (range.endSequence < 0 || item.sequence <= range.endSequence);
@@ -261,8 +262,8 @@ export function desktopTranscriptRows(items: DesktopTranscriptItem[], turns: Des
       lastInputSequence = item.sequence;
       lastInputTurn = turn;
     }
+    itemSummaries.push(summary);
     if (summary === undefined) { continue; }
-    rowTurns.set(item.id, summary);
     if (userInput(item)) {
       summary.lastInputSequence = Math.max(summary.lastInputSequence, item.sequence);
     }
@@ -282,8 +283,9 @@ export function desktopTranscriptRows(items: DesktopTranscriptItem[], turns: Des
   }
 
   if (policy.foldCompletedTurns) {
-    for (const item of items) {
-      const summary = rowTurns.get(item.id);
+    for (let index = 0; index < items.length; index++) {
+      const item: DesktopTranscriptItem = items[index];
+      const summary = itemSummaries[index];
       if (summary !== undefined && !summary.hasHiddenContent && !summary.protected &&
           summary.boundary.endSequence >= 0 && (hasReasoning(item) || hidesItem(item, summary, policy))) {
         summary.hasHiddenContent = true;
@@ -314,8 +316,9 @@ export function desktopTranscriptRows(items: DesktopTranscriptItem[], turns: Des
   });
 
   const rows: DesktopTranscriptRow[] = [];
-  for (const item of items) {
-    const summary = rowTurns.get(item.id);
+  for (let index = 0; index < items.length; index++) {
+    const item: DesktopTranscriptItem = items[index];
+    const summary = itemSummaries[index];
     const turn = summary?.boundary.turn;
     const disclosure = summary?.disclosure;
     if (disclosure !== undefined && summary?.firstAnchor === item) {

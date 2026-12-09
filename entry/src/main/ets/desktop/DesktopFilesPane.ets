@@ -2036,9 +2036,23 @@ export struct DesktopFilesPane {
         this.FileContextHeading()
         if (this.selected !== undefined) {
           if (desktopIsHtmlFile(this.selected.name)) {
-            Button(this.sourceHtml ? $r('app.string.desktop_html_preview_rendered') :
-              $r('app.string.desktop_html_preview_source'), { buttonStyle: ButtonStyleMode.TEXTUAL })
-              .key('desktopHtmlPreviewSource').onClick((): void => { this.toggleHtmlSource(); })
+            /*
+             * WebUI 的 HTML/HTM 预览同样是带标签的查看器候选菜单（TextPreview.tsx，内置 HTML + 源码两项），
+             * 不是二态盲切：锚点显示当前查看器，菜单里列出两个候选，只有点中另一项才切换。
+             */
+            Button(this.sourceHtml ? $r('app.string.desktop_html_preview_source') :
+              $r('app.string.desktop_html_preview_rendered'), { buttonStyle: ButtonStyleMode.TEXTUAL })
+              .key('desktopHtmlPreviewSource')
+              .bindMenu([
+                {
+                  value: $r('app.string.desktop_html_preview_rendered'),
+                  action: (): void => { if (this.sourceHtml) { this.toggleHtmlSource(); } }
+                },
+                {
+                  value: $r('app.string.desktop_html_preview_source'),
+                  action: (): void => { if (!this.sourceHtml) { this.toggleHtmlSource(); } }
+                }
+              ], desktopMenuOptions(Placement.BottomRight))
           }
           if (this.preview?.kind === PreviewKind.MARKDOWN) {
             /*

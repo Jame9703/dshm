@@ -431,6 +431,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: node tools/check-plugin-compat.mjs
 
+      - name: 门禁 · check-plugin-ui-acceptance（插件自定义界面和桥接动作）
+        if: ${{ !cancelled() }}
+        run: node tools/check-plugin-ui-acceptance.mjs --self-test
+
       # 2026-12-09：新会话准入间隔（三态 + 中英文案）与文件预览滚底续读（含到底保护）接线。
       - name: 门禁 · check-desktop-continuation（准入间隔三态 / 预览续读与到底保护）
         if: ${{ !cancelled() }}
