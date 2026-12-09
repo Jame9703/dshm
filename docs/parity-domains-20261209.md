@@ -582,3 +582,30 @@ DSHM-COT: probe#3 limits ok=false body={}      ← 再 6s
 **结论**：思考翻译的"原生不生效"根因不在原生侧，而在实验插件 `dsh-experimental-cot-translation-bundle`
 的宿主服务未注册/未启动。修它属于插件侧（或该实验包与当前核心版本的兼容），不是 ArkUI↔WebUI 渲染差异。
 原生侧现在的行为是**按契约降级**（缺服务则静默，契约坏了才报失败）。
+
+### 最终定位（2026-12-09 夜）：`cotTranslation/limits` 返回 HTTP 404
+
+自检把错误字符串也打出来了：
+
+```
+probe#1 limits error=carrier/transport: 传输失败：HTTP 404（cotTranslation/limits）：not found
+probe#2 / probe#3 同上（间隔 6s）
+```
+
+**404 = 该 RPC 路由在宿主侧根本没注册**，所以：
+
+- `DesktopReasoningBody` 调 limits 失败 → 按契约静默降级 → 界面没有译文、也没有「查看译文」；
+- WebUI 侧调用同一路由同样会 404；
+- 这不是 ArkUI↔WebUI 的渲染差异，而是**实验插件 `dsh-experimental-cot-translation-bundle` 的宿主侧没有生效**。
+
+已核对的线索：
+
+| 检查 | 结果 |
+|---|---|
+| 容器里 `@deepseek-ai/dsh-experimental-translator` | 存在 |
+| 插件 `cordis.patch.yml` | 注册了 `translator` + `cot-translation` 两个插件，`provider: bing, targetLanguage: auto` |
+| 源 profile `hostcore/profile/ondevice/package.json` | 含 `@deepseek-ai/dsh-experimental-cot-translation-bundle` |
+| 宿主日志 | 无 translator/cot-translation 相关记录（宿主 stdout 未进 hilog） |
+
+**下一步（插件侧，非原生 UI）**：确认运行时实际加载的 profile（可能与源 profile 不同）是否含该 bundle，
+以及 cordis patch 是否被应用；若插件在运行时被禁用，端点就不会注册。
