@@ -609,3 +609,31 @@ probe#2 / probe#3 同上（间隔 6s）
 
 **下一步（插件侧，非原生 UI）**：确认运行时实际加载的 profile（可能与源 profile 不同）是否含该 bundle，
 以及 cordis patch 是否被应用；若插件在运行时被禁用，端点就不会注册。
+
+### 真正的根因（2026-12-09 深夜，设备实测）：端侧 profile 主动移除了该插件
+
+在应用内终端逐层查证：
+
+```
+~/dsh/home/profiles/ondevice/package.json
+{
+  "dsh": { "profile": {
+      "bundles": ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app"],
+      "removeBundles": ["@deepseek-ai/dsh-experimental-cot-translation-bundle"],
+      "patchReload": "startup" } } }
+```
+
+`removeBundles` 里**显式移除了 cot-translation bundle**（容器内 `profiles/ondevice/package.json` 与源文件
+`hostcore/profile/ondevice/package.json` 完全一致，497 字节，均含这一行）。
+
+于是链条完全闭合：
+
+1. 宿主按 profile 组合时不加载该 bundle → `cotTranslation/*` 路由不注册；
+2. 原生自检三次拿到 `HTTP 404（cotTranslation/limits）：not found`；
+3. `DesktopReasoningBody` 因此走"服务不可用→静默降级"，界面没有译文/切换按钮；
+4. **WebUI 侧调用同一路由同样 404**——不是 ArkUI↔WebUI 的渲染差异。
+
+> 之前我误读为"profile 包含该 bundle"：`grep cot` 命中的第 14 行其实在 `removeBundles` 数组里，是**移除**而非包含。
+
+**结论**：思考翻译在端侧被**产品配置**关闭。原生侧实现完整并正确降级；要让它真正可用，需要把该 bundle
+从 `removeBundles` 移出（或加入 `bundles`）并重新打包容器——这是产品决策 + 打包动作，不是 UI 对齐缺口。
