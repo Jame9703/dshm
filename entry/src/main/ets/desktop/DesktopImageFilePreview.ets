@@ -9,6 +9,21 @@ import { unifiedDataChannel } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 
+/**
+ * 拖出用的文件 URI。
+ *
+ * `fileUri.getUriFromPath` 只对**应用沙箱内**的路径给得出可打开的相对 URI；文件在用户目录
+ * （`/storage/Users/...`）下时它会退化成 `file://<bundle>/<文件名>`（丢掉目录层级），
+ * 接收方打开直接报 13900002 No such file or directory。用户文件的正确形态是
+ * `file://docs/<绝对路径>`——真机上按此形态接收方才能读到。
+ */
+function dragFileUri(path: string): string {
+  if (path.startsWith('/storage/')) {
+    return 'file://docs' + path;
+  }
+  return uriFromPath(path);
+}
+
 const FRAME_INSET: number = 24;
 const CONTROLS_REVEAL_HEIGHT: number = 72;
 const CONTROLS_HIDE_DELAY: number = 420;
@@ -293,8 +308,13 @@ export struct DesktopImageFilePreview {
         if (this.path.length === 0) { return; }
         try {
           const record = new unifiedDataChannel.File();
-          record.uri = uriFromPath(this.path);
+          record.uri = dragFileUri(this.path);
           record.details = { 'name': this.name, 'type': 'image' };
+          /*
+           * 只给 URI 不够：接收方没有该文件的读权限，拖到桌面/文件管理器会被判为不可接收
+           * （真机上表现为"拖完什么都没发生"）。这里显式授予读权限（API 26+）。
+           */
+          record.uriAuthorizationPolicies = [unifiedDataChannel.UriPermission.READ];
           const data = new unifiedDataChannel.UnifiedData();
           data.addRecord(record);
           event.setData(data);
@@ -303,7 +323,7 @@ export struct DesktopImageFilePreview {
            * 拖出没有可见回执：成功时系统只显示拖影，失败时什么都不发生。
            * 真机验收时靠这条日志区分"事件没到"与"载荷构造失败"。
            */
-          hilog.info(0x0000, 'DSHM-DRAG', 'drag-out ready uri=%{public}s', record.uri);
+          hilog.info(0x0000, 'DSHM-DRAG', 'drag-out ready path=%{public}s uri=%{public}s', this.path, record.uri);
         } catch (error) {
           event.setResult(DragResult.DROP_DISABLED);
           hilog.error(0x0000, 'DSHM-DRAG', 'drag-out failed %{public}s',

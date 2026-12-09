@@ -310,6 +310,22 @@ export struct DesktopFilesPane {
 
   private fileRoot(): string { return this.navigatorLink?.root ?? ''; }
 
+  /**
+   * 预览行对应的绝对路径。
+   *
+   * 【为什么需要】文件坞的行只带工作区内的相对路径（row.path）。拖出、复制图片、
+   * 在文件夹中显示都要求绝对路径：真机上拖出曾因拿到裸文件名而生成
+   * file://<bundle>/<文件名>，接收方打开报 13900002（No such file or directory）。
+   */
+  private absolutePathOf(relative: string): string {
+    const rel: string = typeof relative === 'string' ? relative.trim() : '';
+    if (rel.length === 0) { return ''; }
+    if (rel.startsWith('/')) { return rel; }
+    const root: string = this.fileRoot();
+    if (root.length === 0) { return ''; }
+    return root.endsWith('/') ? root + rel : root + '/' + rel;
+  }
+
   private watchNavigator(): void {
     const link = this.navigatorLink;
     const book = this.navigatorBook;
@@ -1874,7 +1890,8 @@ export struct DesktopFilesPane {
       }.width('100%').layoutWeight(1)
     } else if (this.previewUri && imageName(this.selected?.name ?? '')) {
       Column() {
-        DesktopImageFilePreview({ source: this.previewUri, name: this.selected?.name ?? '', path: this.selected?.path ?? '', active: this.shown,
+        DesktopImageFilePreview({ source: this.previewUri, name: this.selected?.name ?? '',
+          path: this.absolutePathOf(this.selected?.path ?? ''), active: this.shown,
           revision: this.previewAssetVersion, initialView: this.documentView(),
           onViewChange: (view: DesktopDocumentViewState): void => { this.saveDocumentView(view); } })
       }.width('100%').layoutWeight(1)

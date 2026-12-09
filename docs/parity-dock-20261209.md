@@ -166,3 +166,35 @@ hilog.error(0x0000, 'DSHM-DRAG', 'drag-out failed %{public}s', message);
 于是结论是**确定**的：不是 `uriFromPath` 失败、也不是 `setResult` 走了 DISABLED，而是 **ArkUI 的拖拽没有被合成鼠标事件触发**（`onDragStart` 压根没跑）。所以自动化脚本无法闭合这一项；下次人工拖一次，`hilog -x | grep DSHM-DRAG` 会直接给出"事件到没到、载荷成不成"。
 
 证据等级：入口与预览是**像素级**（截图），拖拽本身仍是**未验证**；埋点让下一次人工验证变成一条命令。
+
+### #9 拖出：像素级验收通过（2026-12-09），过程中修掉两个真缺陷
+
+**结论：拖出可用。** 证据链：
+
+1. `uitest uiInput drag <预览图中心> <输入卡投放区> 200` 能触发 `onDragStart`（`hilog` 有 `DSHM-DRAG` 记录）；
+2. 首轮投放被接收方接受，但立刻报错：
+   `读取文件失败：No such file or directory. Open failed, path is: file://com***.../dr***9x.p**（code=13900002）`；
+3. 定位到**两个真缺陷**并修复后重测，输入卡出现图片附件缩略图、发送键变蓝、**无任何错误**（`.screenshots/drag-53.jpeg`）。
+
+**缺陷 1：传进预览的是相对路径**
+
+`DesktopFilesPane` 把 `selected.path`（工作区内相对路径，如 `drag-test-9x.png`）直接给了
+`DesktopImageFilePreview.path`，于是 `fileUri.getUriFromPath` 生成 `file://<bundle>/drag-test-9x.png`
+——目录层级全丢，接收方当然打不开。修法：面板新增 `absolutePathOf()`，用 `fileRoot()` 拼成绝对路径
+再传给预览。**同一处修复也顺手修好右键菜单**（复制图片、在文件夹中显示此前同样拿相对路径，必然失败）。
+
+**缺陷 2：URI 形态与读权限**
+
+- 用户目录文件（`/storage/Users/...`）必须用 `file://docs/storage/...` 形态；`getUriFromPath` 对它
+  不可靠，所以预览里加了 `dragFileUri()`：`/storage/` 开头一律拼 `file://docs`；
+- 载荷还要显式授予读权限，否则接收方即使拿到正确 URI 也读不到：
+  `record.uriAuthorizationPolicies = [unifiedDataChannel.UriPermission.READ]`（API 26）。
+
+修复后的日志：`path=/storage/Users/currentUser/Documents/ohos/drag-test-9x.png uri=file://docs/storage/Users/currentUser/Documents/ohos/drag-test-9x.png`。
+
+**门禁**：`check-desktop-continuation` 扩到 16 个变异体，新增"预览回退成相对路径""用户文件不用
+file://docs""载荷去掉读权限"三臂，全判红；判据锚点同时覆盖 `absolutePathOf(`、`'file://docs'`、
+`UriPermission.READ`。
+
+**边界**：本次投放目标是**应用自己的输入卡**（同一进程，天然可读）。跨应用（文件管理器/桌面）仍需
+一次实测——真机上桌面不接受应用拖入（拖完无反应，无报错），要用文件管理器窗口做目标才可判定。

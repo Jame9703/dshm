@@ -102,7 +102,7 @@ export function analyze(input) {
   if (!input.image.includes('.onDragStart(')) {
     problems.push(`${IMAGE}: 缺 onDragStart（拖起来没有载荷）`);
   }
-  if (!input.image.includes('new unifiedDataChannel.File()') || !input.image.includes('record.uri = uriFromPath(this.path)')) {
+  if (!input.image.includes('new unifiedDataChannel.File()') || /record\.uri = (uriFromPath|dragFileUri)\(this\.path\)/.test(input.image) === false) {
     problems.push(`${IMAGE}: 拖拽载荷不是文件 URI（外部应用收不到文件）`);
   }
   if (!input.image.includes('event.setData(data)') || !input.image.includes('DragResult.DROP_ENABLED')) {
@@ -117,6 +117,20 @@ export function analyze(input) {
   }
   if (!input.image.includes('allowedTypes([SourceTool.Finger])')) {
     problems.push(`${IMAGE}: 平移未限定为触摸（触摸拖不动画布）`);
+  }
+  /*
+   * 拖出的两个真机缺陷回归：
+   * ① 预览拿到的是工作区相对路径（裸文件名）⇒ 生成的 URI 丢掉目录层级，接收方报 13900002；
+   * ② 载荷没授予读权限 ⇒ 即使 URI 正确，接收方也读不到。
+   */
+  if (!input.files.includes('path: this.absolutePathOf(')) {
+    problems.push(`${FILES}: 预览没有把相对路径解析成绝对路径（拖出会生成不可打开的 URI）`);
+  }
+  if (!input.image.includes("'file://docs'")) {
+    problems.push(`${IMAGE}: 用户目录文件没有用 file://docs 形态的 URI`);
+  }
+  if (!input.image.includes('UriPermission.READ')) {
+    problems.push(`${IMAGE}: 拖拽载荷没有授予读权限（接收方打不开文件）`);
   }
   for (const key of IMAGE_MENU_KEYS) {
     if (!input.image.includes(`app.string.${key}`)) {
@@ -155,11 +169,14 @@ function selfTest(base) {
     ['正文不再累加（回到整页替换）', (s) => { s.files = s.files.replace(/previewText/g, 'previewTextGone'); }, 'previewText'],
     ['视图侧改成全量重载（不再增量追加）', (s) => { s.code = s.code.replace(/append\(rows/g, 'reset(rows'); }, '增量追加'],
     ['图片关掉拖出', (s) => { s.image = s.image.replace('.draggable(this.path.length > 0)', '.draggable(false)'); }, '可拖出'],
-    ['拖拽载荷退回非文件', (s) => { s.image = s.image.replace('record.uri = uriFromPath(this.path)', ''); }, '文件 URI'],
+    ['拖拽载荷退回非文件', (s) => { s.image = s.image.split('record.uri = ').join('record.uriSkipped = '); }, '文件 URI'],
     ['载荷失败不再置 DROP_DISABLED', (s) => { s.image = s.image.replace('DragResult.DROP_DISABLED', 'DragResult.DROP_ENABLED'); }, 'DROP_DISABLED'],
     ['平移改回占用鼠标左键', (s) => { s.image = s.image.replace('SourceTool.Finger', 'SourceTool.MOUSE'); }, '鼠标左键'],
     ['右键菜单丢掉「下载」', (s) => { s.image = s.image.replace('app.string.desktop_reference_download', 'app.string.desktop_reference_show_in_folder'); }, 'desktop_reference_download'],
     ['英文丢掉「下载」文案', (s) => { s.en = s.en.replace('"desktop_reference_download"', '"desktop_reference_download_renamed"'); }, 'desktop_reference_download'],
+    ['预览回退成相对路径', (s) => { s.files = s.files.replace('path: this.absolutePathOf(', 'path: ('); }, '绝对路径'],
+    ['用户文件不用 file://docs', (s) => { s.image = s.image.replace("'file://docs'", "''"); }, 'file://docs'],
+    ['拖拽载荷去掉读权限', (s) => { s.image = s.image.replace('UriPermission.READ', 'UriPermission.NONE'); }, '读权限'],
   ];
   let passed = 0;
   for (const [label, mutate, expect] of cases) {
