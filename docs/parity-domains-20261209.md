@@ -343,3 +343,22 @@ WebUI 独有的三个字符串**不是用户可见快捷键**，逐个核过：
 已修掉的三处（不再出现在基线里）：`DesktopTimelinePane` 报告计数（改对象身份缓存）、`DesktopSubagentsControl` 的树行 key、`DesktopWorkflowPane` 的阶段 key。
 
 J 的量化：同步 IO 共 **11 个调用、分布在 3 个文件**（`DesktopLogExport` / `DesktopTimelineTransferIO` / `pages/WebApp`），全部是用户触发的导出/导入/诊断；`sleep`/`Atomics.wait` **0 处**；定时器全部配对 `clearInterval`（前轮逐处核对）。
+
+## B 域单字段（补）：附件卡片
+
+上一轮只比了"上限在宿主"，这次比字段。WebUI 侧以打包产物为准
+（`dsh-client-ui-chat` 里的 `attachment.value.name / previewUrl / width / height / bytes / type`
+与 locale 键 `attachment.file.name / attachment.file.bytes / attachment.image`），原生侧以
+`DesktopAttachments.ets` 为准。
+
+| 字段 | WebUI | 原生 | 判定 |
+|---|---|---|---|
+| 文件名 | `attachment.value.name` + `attachment.file.name` | `Text(this.filename)`（`:364`） | 对齐 |
+| 大小 | `attachment.file.bytes` | `Text(formatBytes(this.bytes))`（`:366`） | 对齐 |
+| 图片预览 | `attachment.value.previewUrl` + `width/height` | `Image(picture)`，缩略图按 `maxEdge×3` / 查看器按 2048 取（`:219`、`:403`） | 对齐 |
+| 类型图标 | `attachment.type` | `desktopFileTypeIcon(this.filename)`（`:362`） | 对齐 |
+| 加载失败 | 无专门键，靠 `attachment.image` 占位 | `thumbnailFailed` + `desktop_attachment_image_retry` 可点重试（`:271`、`:335`） | **原生更严**（保留） |
+| 拖出 | 附件图可拖（DraggableImage） | `onDragStart` → `dragImage`（`:318`、`:295`） | 对齐（#9 修复后同一条通道） |
+
+结论：字段级无缺口；唯一差异是原生对"缩略图读取失败"给了显式重试入口，WebUI 只有占位。
+这与审批卡"原生更严"同类，属可保留的增强，不是不一致缺陷。
