@@ -497,3 +497,44 @@ DSHM-TORN: truncated … 24605 -> 24525
 本环境实测：`DeepSeek-V4.1-Flash` 的回复只有正文、没有思考段，会话里从不出现"思考"块；因此即便插件已装，也看不到按钮。
 
 **这不是实现缺口，是运行态前置条件未满足。** 要观察它需要：启用该实验插件 + 配置翻译 provider/目标语言 + 换用会输出 reasoning 的模型。
+
+## D1 更正（第二次，2026-12-09 夜）：这确实是缺口，不是"未验证"
+
+### 设备实测链条（有截图与日志）
+
+1. 插件页：**「思考过程机器翻译」已启用**（蓝色开关，描述写明"把展开的『思考』行翻译成你选择的语言，点击『查看原文』可切换回原文"）；
+2. 其详情页：**翻译服务 = Bing、目标语言 = auto**，点过「保存」；
+3. 会话里展开「已完成，用时 6 秒」→ 出现「思考过程」行，内容为**英文原文**；
+4. 该行**没有「查看译文」、没有「翻译中」、也没有失败提示**；
+5. `hilog -x | grep -i 'cotTranslation\|translate'` → **零条**，即翻译请求根本没发出。
+
+### 代码层面的断点
+
+`DesktopReasoningBody.refresh()` 的第一道判断：
+
+```ts
+const settings = host?.reasoningTranslationSetting();
+if (!this.active || host === undefined || settings === undefined || !owner) { this.clear(); return; }
+```
+
+`settings` 来自 `DesktopHostActions.setReasoningTranslation(...)`，而它只在
+`DesktopWorkspaceData.ets:607` 有值时才设置：
+
+```ts
+this.actions.setReasoningTranslation(reasoning === undefined ? undefined :
+  { revision: reasoningRevision, locale: desktopAccountLocale(language) });
+```
+
+即：**宿主设置快照里没有 cotTranslation 这一项时，`reasoning` 为 undefined** → 设置被清空 →
+`refresh()` 直接 `clear()`（静默，无任何 UI 提示）→ 译文永远不会出现。
+
+### 结论
+
+- 实现（组件、RPC、资源、切换、重试）都在，这是**接线存在**；
+- 但**运行态不生效**，且失败是静默的——与 12-07 审查里"配置有、效果无"的描述一致；
+- 因此 D1 不能记为"已对齐"。我此前"这是假阴性、原生已对齐"的更正**只对了代码存在那一半，行为那一半是错的**。
+
+### 下一步（定位所需）
+
+查宿主设置快照里是否包含 cotTranslation（插件设置是否发布到 host settings）；
+若缺，则插件设置没有回流到原生读的 `settings.cotTranslation`，需要补发布或在 `DesktopWorkspaceData` 侧容错（并在拿不到时给出"翻译不可用"提示，而不是静默）。
