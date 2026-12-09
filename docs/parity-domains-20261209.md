@@ -558,3 +558,27 @@ hilog: DSHM-REQ POST .../api/cotTranslation/limits   ×2
 
 **结论**：这一项从"静默不生效"推进为"设置门已通、限额解析待对齐"；仍不是已对齐，
 下一步是打印 `limits` 返回体的字段名，与 `readDesktopCotTranslationLimits` 期望的键逐一比对。
+
+### 决定性证据：`cotTranslation/limits` 在宿主侧返回失败
+
+用 DEBUG-only 自检（启动即调 RPC，不依赖界面）：
+
+```
+DSHM-COT: probe#1 limits ok=false body={}
+DSHM-COT: probe#2 limits ok=false body={}      ← 6s 后
+DSHM-COT: probe#3 limits ok=false body={}      ← 再 6s
+```
+
+三次、跨越 12 秒，全部 `ok=false`。这说明**不是启动时机问题，而是宿主侧没有可用的 cotTranslation 服务**：
+插件在设置页显示「Running」（客户端组件），但 `cotTranslation/limits` 这个 RPC 打不通。
+
+因此：
+
+- `DesktopReasoningBody.refresh()` 走「服务不可用 → 保持静默」分支（4f21d823 的设计），
+  界面上既没有译文，也没有「查看译文」；
+- 这不是原生渲染缺失——**没有服务可翻**，WebUI 侧调用同一端点同样会失败；
+- 之前 `probe limits unparsable` 是同一个原因（ok=false 时没有 body）。
+
+**结论**：思考翻译的"原生不生效"根因不在原生侧，而在实验插件 `dsh-experimental-cot-translation-bundle`
+的宿主服务未注册/未启动。修它属于插件侧（或该实验包与当前核心版本的兼容），不是 ArkUI↔WebUI 渲染差异。
+原生侧现在的行为是**按契约降级**（缺服务则静默，契约坏了才报失败）。
