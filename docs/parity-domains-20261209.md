@@ -449,3 +449,39 @@ J 的量化：同步 IO 共 **11 个调用、分布在 3 个文件**（`DesktopL
 **在应用内终端操作时的两个坑**：① 输入法会把"空格 + `-`/`/`/`.`"改写（`ls -lt` 变成 `ls.`、`cd *ohos*` 变成 `cd*`），所以要用逐键注入或在英文输入下粘贴；② 目录名以 `--` 开头，`cd ./*ohos--` 会因通配被吃掉而失败，用完整名或 `cd --%...` 之外的写法。
 
 注入步骤（待执行）：对目标 `.jsonl` 用 `dd if=… of=….t bs=1 count=$((n-80))` 截掉尾部 80 字节后覆盖原文件，再 `aa force-stop` + 重启，观察"旧消息完好 / 尾部半条被丢弃 / 无解析错误"。
+
+## 撕裂尾故障注入：已执行并通过（2026-12-09）
+
+### 实现
+
+`entry/src/main/ets/entryability/TornTailProbe.ets`，**仅 `BuildProfile.DEBUG`** 生效、由标记文件触发：
+
+1. 沙箱里存在 `files/dsh-torn-tail-probe` 时，启动即执行；
+2. 递归找最新的会话目录（`sessions/<项目>/session-<uuid>/`），挑**最大的非 `session.lock` 文件**；
+3. 把它截断 80 字节，删标记，打 `DSHM-TORN` 日志。
+
+release 构建里 `BuildProfile.DEBUG` 为假，整段不执行；无标记时函数立刻返回，不碰数据。
+
+### 执行记录
+
+```
+DSHM-TORN: probe check dir=/data/storage/el2/base/haps/entry/files armed=true
+DSHM-TORN: scan files=28 dir=…/--storage-Users-currentUser-Documents-ohos--/session-a8e484e6-…/
+DSHM-TORN: target=…/session.v4.jsonl.zstd size=24605
+DSHM-TORN: truncated … 24605 -> 24525
+```
+
+顺带确认了**会话存储的真实形态**：不是明文 `.jsonl`，而是 `session.v4.jsonl.zstd`（zstd 压缩的 JSONL），每个会话一个目录 `session-<uuid>/`，并带 `session.lock`。截掉压缩流的尾部 80 字节，比"截断明文最后一行"更苛刻。
+
+### 结果
+
+重启后（`.screenshots/torn-02.jpeg`）：
+
+- 应用正常启动，无崩溃、无"读取失败/损坏/解析错误"提示；
+- 会话「Soak probe 5」仍在列表并可打开；
+- 历史消息（`soak-probe-5`、两条助手回复、`soak-probe-6` 及其回复）**完整呈现**；
+- 尾部最新记录（`soak-probe-7` 与其中止提示）被丢弃——即"坏尾丢弃、历史保留"。
+
+### 边界
+
+只测了一个偏移（尾部 80 字节）。若要更严，可对同一文件再做 `count=$((n-500))`、`n-2000` 等偏移，或直接截到 zstd 帧中间；本轮按"能证明恢复路径生效"为准，未做偏移矩阵。

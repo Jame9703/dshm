@@ -41,6 +41,8 @@ import { process } from '@kit.ArkTS';
 import { http, connection } from '@kit.NetworkKit';
 import fs from '@ohos.file.fs';
 
+import BuildProfile from 'BuildProfile';
+import { runTornTailProbeOnce } from './TornTailProbe';
 import { applyDesktopAppLanguage, readDesktopAppLanguage } from '../desktop/DesktopAppLanguage';
 import { CoreStore, DshHost, NodeRuntime, probeNativeBindings, resolveHostDataDir, resolveHostModulePaths } from 'hostruntime';
 import { matchesBundledIdentity, parseArchiveName, preverifyBundledCore } from 'hostruntime';
@@ -931,6 +933,16 @@ export default class EntryAbility extends UIAbility {
   }
 
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
+    /*
+     * 【仅 DEBUG】撕裂尾故障注入：标记文件存在时截掉最新会话的尾部 80 字节，
+     * 用于验证重启后的恢复行为。release 不执行（BuildProfile.DEBUG 为假）。
+     */
+    if (BuildProfile.DEBUG) {
+      try {
+        runTornTailProbeOnce(this.context.filesDir);
+      } catch (error) {
+      }
+    }
     /* 网络自愈要尽早：见 bindDefaultNetwork 头注。 */
     this.bindDefaultNetwork();
     /*
