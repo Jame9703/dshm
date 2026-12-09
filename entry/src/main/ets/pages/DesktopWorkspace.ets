@@ -7,6 +7,7 @@ import { pasteboard } from '@kit.BasicServicesKit';
 import { util } from '@kit.ArkTS';
 import { i18n } from '@kit.LocalizationKit';
 import { image } from '@kit.ImageKit';
+import { DesktopImageFilePreview } from '../desktop/DesktopImageFilePreview';
 import { desktopAttachmentUri, desktopDroppedFiles, packDesktopClipboardPicture } from '../desktop/DesktopAttachmentIntake';
 import type { DesktopDroppedFiles } from '../desktop/DesktopAttachmentIntake';
 import { StartupFrameCallback } from '../common/DesktopStartup';
@@ -11696,9 +11697,14 @@ struct DesktopWorkspace {
       const file = fileIo.openSync(path, fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
       fileIo.writeSync(file.fd, bytes);
       fileIo.closeSync(file);
-      this.showArtifact(path, 'dshm-debug-sample.png');
+      this.debugSamplePath = path;
+      this.debugSampleUri = uriFromPath(path);
     } catch (_) {}
   }
+
+  /** 调试预览：cacheDir 里的示例图（宿主 workspaceFiles 读不到工作区外路径，所以本地渲染）。 */
+  @State private debugSampleUri: string = '';
+  @State private debugSamplePath: string = '';
 
   build() {
     // The ability color mode drives the workspace and its native material surfaces.
@@ -11706,8 +11712,23 @@ struct DesktopWorkspace {
       this.WorkbenchContent()
       if (BuildProfile.DEBUG) {
         Button('示例图片')
-          .key('dshmDebugSampleImage').position({ x: 24, y: 132 }).height(28).fontSize(12)
+          .key('dshmDebugSampleImage').position({ x: 900, y: 220 }).height(28).fontSize(12)
           .onClick((): void => { this.openDebugSampleImage(); })
+        if (this.debugSampleUri.length > 0) {
+          Column() {
+            Row() {
+              Text('dshm-debug-sample.png').fontSize(12).layoutWeight(1)
+              Button('×').height(24).fontSize(12)
+                .onClick((): void => { this.debugSampleUri = ''; this.debugSamplePath = ''; })
+            }.width('100%').padding(6)
+            DesktopImageFilePreview({ source: this.debugSampleUri, path: this.debugSamplePath,
+              name: 'dshm-debug-sample.png', active: true })
+              .width('100%').layoutWeight(1)
+          }
+          .width(560).height(440).position({ x: 620, y: 160 })
+          .backgroundColor($r('app.color.workspace_panel')).borderRadius(12)
+          .border({ width: 0.5, color: $r('app.color.workspace_border') })
+        }
       }
       if (this.accountOnboarding.visible) {
         DesktopAccountOnboardingLayer({ view: this.accountOnboarding, contentWidth: this.workbenchWidth,
