@@ -436,6 +436,11 @@ jobs:
         if: ${{ !cancelled() }}
         run: node tools/check-desktop-continuation.mjs
 
+      # 2026-12-09：build() 内的集合运算按（文件×算子）量化并冻结基线，只许减不许增。
+      - name: 门禁 · check-build-recompute（build 内重算量化基线）
+        if: ${{ !cancelled() }}
+        run: node tools/check-build-recompute.mjs
+
       # 2026-11-16：工具落盘纪律（dry-run 不落盘 / 覆盖前备份）。
       - name: 门禁 · check-tool-dryrun（safe-apply 行为 + place-host-app 接线）
         if: ${{ !cancelled() }}

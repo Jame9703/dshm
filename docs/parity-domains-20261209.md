@@ -320,3 +320,26 @@ WebUI 独有的三个字符串**不是用户可见快捷键**，逐个核过：
 结论修正：`新会话` 只是把主区域切到 hero 页，**不落盘**（列表未新增）。所以这三轮实际测的还是启动期中断，累计"启动期强杀"5 次（2 次上一轮 + 3 次本轮）+ 发送期强杀 1 次 = **6 次中断后数据完整可读**。
 
 **仍未证明**：写入进行中的原子性。要证明它，必须先让写盘真实发生（选模型后发送，或在终端里对 workspace 做写入），再在窗口内定点强杀。当前设备上没有可用模型（输入卡一直是「请选择模型」，发送键为灰），所以这条只能等有模型后重测。
+
+## 性能 I 的量化收口（2026-12-09）
+
+把此前"逐条定性"升级为**可复算、可回归**的数字：新增 `tools/check-build-recompute.mjs`，按（文件×算子）统计 `build() {}` 体内的 `filter/sort/map/reduce/join/stringify`，并冻结基线 `tools/build-recompute-baseline.json`，已接进 `gates.yml`——只许减不许增，任何新增都要先给出"有界"的量化依据再 `--update`。
+
+当前读数：**12 条（文件×算子）、14 次调用**
+
+| 文件 | 算子 | 次数 | 定性 |
+|---|---|---|---|
+| `DesktopConnectorAccountView` | join / stringify | 1 / 2 | 菜单动作 ≤5 条，有界 |
+| `DesktopDockChatPane` | filter | 1 | `onRemoveAttachment` 回调，不在每帧路径 |
+| `DesktopPluginCompatibility` | join | 1 | 要求清单短 |
+| `DesktopPluginInstallDialog` | join | 1 | 已批构建清单短 |
+| `DesktopShortcutDialog` | join | 1 | 约 20 行键位 |
+| `DesktopSubagentsControl` | stringify | 1 | `tasks().slice(0, FOLD_LIMIT)` 有界；key 用 `sessionId + JSON.stringify(task)`，task 字段少 |
+| `DesktopTerminalCleanupOverlay` | stringify | 1 | 仅在保存失败时出现 |
+| `view/DesktopPiAiAddProfile` | filter | 2 | 旧 PiAi 面板，非主路径 |
+| `view/MarkdownRenderer` | stringify | 1 | 块级 key，对象小 |
+| `view/SettingsGeneral` | filter / stringify | 1 / 1 | 组数小 |
+
+已修掉的三处（不再出现在基线里）：`DesktopTimelinePane` 报告计数（改对象身份缓存）、`DesktopSubagentsControl` 的树行 key、`DesktopWorkflowPane` 的阶段 key。
+
+J 的量化：同步 IO 共 **11 个调用、分布在 3 个文件**（`DesktopLogExport` / `DesktopTimelineTransferIO` / `pages/WebApp`），全部是用户触发的导出/导入/诊断；`sleep`/`Atomics.wait` **0 处**；定时器全部配对 `clearInterval`（前轮逐处核对）。
