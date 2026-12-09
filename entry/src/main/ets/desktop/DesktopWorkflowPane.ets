@@ -286,7 +286,7 @@ export struct DesktopWorkflowPane {
           Column() {
             ForEach(this.view.phases, (phase: DesktopWorkflowPhase): void => {
               this.Phase(phase)
-            }, (phase: DesktopWorkflowPhase): string => JSON.stringify(phase))
+            }, (phase: DesktopWorkflowPhase): string => phase.key)
           }.width('100%').padding({ left: 18 })
         }
       }

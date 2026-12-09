@@ -279,3 +279,26 @@ WebUI 独有的三个字符串**不是用户可见快捷键**，逐个核过：
 **不能声称"已验证写中断的原子性"**：探针消息未出现有两种解释——写入被中断且原子回滚（期望行为），或那次点击根本没触发发送（UI 点击在本机一直不稳，多次点偏到桌面）。区分这两者需要在发送回执上埋点或抓宿主日志，本轮没做到。
 
 可确证的只有：**两次启动期强杀 + 一次发送后强杀，会话数据均未损坏、应用可正常读回**。
+
+### I 的收尾：16 处逐条定性（2026-12-09）
+
+| 站点 | 实际代码 | 判定 |
+|---|---|---|
+| `DesktopTimelinePane` 报告计数 | `view.reports.filter(...).length` | **已修**：按 view 对象身份缓存 |
+| `DesktopSubagentsControl:348` | `JSON.stringify([node.row, ...])` 作 ForEach key | **已修**：改 `row.entry.id + parents.length + reserveDisclosure`，不再序列化整行 |
+| `DesktopWorkflowPane:289` | `JSON.stringify(phase)` 作 key | **已修**：phase 自带 `key`，直接用 |
+| `DesktopArtifactsPane:510` | `files.slice(0, COLLAPSED_FILES)` | 良性（固定 4 条） |
+| `DesktopContextMessageRow:16` | `text.slice(0, MAX_CHARS)` | 良性（有界常量） |
+| `DesktopInteractionPane:899` | `questions.slice(i, i+1)` | 良性（取一条） |
+| `DesktopPluginCompatibility:59` | `requirements.join(', ')` | 良性（短清单） |
+| `DesktopPluginInstallDialog:528` | `approvedBuilds.join(', ')` | 良性 |
+| `DesktopShortcutDialog:605` | key 拼接若干短字段 | 良性（约 20 行） |
+| `DesktopTerminalCleanupOverlay:51` | `JSON.stringify([sessionId, id, message, saveFailed])` | 良性（小对象、失败时才出现） |
+| `DesktopConnectorAccountView:66` | `JSON.stringify(action)` | 良性（菜单动作 ≤5 条） |
+| `DesktopDockChatPane:314` | `attachments.filter(...)` | 不在 build：是 `onRemoveAttachment` 事件回调 |
+| `DesktopSubagentsControl:578-579` | `tasks()` 调 3 次 | 良性：`tasks()` 只是字段读取 + 三元 |
+| `SettingsGeneral:451` | `otherGroups().find(...)` 每组一次 | 保持：组数小，缓存收益低于状态耦合成本 |
+| `view/MarkdownRenderer:441` | 块级 key（stringify 命中在别处） | 未发现大对象序列化，保留 |
+| `view/DesktopPiAiAddProfile:266` | filter×2 | 旧 PiAi 面板，未在主路径 |
+
+结论：16 处里 3 处已修（2 处去掉整对象序列化、1 处缓存派生计数），其余 13 处按"有界小集合 / 事件回调 / 非主路径"保留，没有为凑数做无收益改动。

@@ -345,7 +345,8 @@ export struct DesktopSubagentsControl {
     if (this.panelVisible && this.rootRows().length > 0) {
       Column() {
         ForEach(this.visibleRows(), (node: DesktopSubagentTreeRow): void => { this.TreeRow(node); },
-          (node: DesktopSubagentTreeRow): string => JSON.stringify([node.row, node.parents.length, node.reserveDisclosure]))
+          (node: DesktopSubagentTreeRow): string =>
+    node.row.entry.id + ':' + node.parents.length + ':' + node.reserveDisclosure)
         if (this.rootRows().length > FOLD_LIMIT + 1) {
           DesktopSessionPanelListFold({ rowKey: 'desktopSubagentFold', label: this.foldLabel(), accessibleLabel: this.foldName(),
             unfolded: this.unfolded, onToggle: (): void => {
