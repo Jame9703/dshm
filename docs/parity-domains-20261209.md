@@ -485,3 +485,15 @@ DSHM-TORN: truncated … 24605 -> 24525
 ### 边界
 
 只测了一个偏移（尾部 80 字节）。若要更严，可对同一文件再做 `count=$((n-500))`、`n-2000` 等偏移，或直接截到 zstd 帧中间；本轮按"能证明恢复路径生效"为准，未做偏移矩阵。
+
+### D1 运行态的前置条件（为什么设备上看不到「查看译文」）
+
+代码里那个切换按钮**不是无条件渲染**的，三个条件同时成立才出现：
+
+1. 实验插件 `@deepseek-ai/dsh-experimental-cot-translation-bundle` 已安装且启用；
+2. 该插件暴露命名空间 `DESKTOP_COT_TRANSLATION_NS`（`DesktopPluginsPane.ets:3527-3529` 的三重判断）；
+3. 当前这一轮回复**产出了 reasoning 内容**——`DesktopReasoningBody` 只在 `this.view !== undefined` 时渲染切换按钮。
+
+本环境实测：`DeepSeek-V4.1-Flash` 的回复只有正文、没有思考段，会话里从不出现"思考"块；因此即便插件已装，也看不到按钮。
+
+**这不是实现缺口，是运行态前置条件未满足。** 要观察它需要：启用该实验插件 + 配置翻译 provider/目标语言 + 换用会输出 reasoning 的模型。
