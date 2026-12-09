@@ -89,3 +89,30 @@ WebUI 里那个开关只在 **纯 iframe 渲染提供方**上出现。它的类�
 3. **`uinput -K -t` 会被系统输入法的拼音引擎改写**：`echo iVBOR…` 实际输入成中文，命令直接 `command not found`。要向终端注入 ASCII，必须先把输入法切到英文，或改用 `-K -d/-u <keycode>` 逐键注入。
 
 据此，拖出的一次性验证步骤收敛为：应用内终端 `cd ~/Documents/ohos && cp ~/Desktop/*.png .`（或用 `printf` 写一张 PNG）→ 文件坞刷新 → 点图片打开预览 → `uinput -M -g <图片中心> <桌面坐标> 800`。下一步只需把输入法切英文或逐键注入，链路本身已无未知环节。
+
+### #9 拖出：像素级验证的设备配方（2026-12-09 实测，已跑到"预览已打开"）
+
+**已确证（截图 `.screenshots/drag-27/31/33.jpeg`）**：工作区里被放进了一张真实 PNG，文件坞能列出并打开它的预览。
+剩下的只有"按住拖出去"这一个手势。
+
+**怎么把文件放进工作区**（`hdc shell` 是 uid 2000，看不到 `/storage/Users/**`，所以只能借应用内终端）：
+
+1. 工具栏 `终端` → 欢迎页卡片「**工作区文件 / 新建终端**」或 `>_zsh` 标签，得到 `zsh`；
+2. 提示符直接给出工作区绝对路径：`/storage/Users/currentUser/Documents/ohos`；
+3. 从桌面拷一张：`cp RSSN_Logo.png /storage/Users/currentUser/Desktop/` 反过来也行；本轮用的是
+   `cp RSSN_Logo.png <工作区绝对路径>/`（源在前，见下面第 2 条坑）。
+
+**四个必须知道的坑**（都踩过，记下来省时间）：
+
+| 坑 | 现象 | 对策 |
+|---|---|---|
+| 输入法拼音化 | `uinput -K -t` 把 `echo iVBOR…` 变成中文，`command not found` | 先 `uinput -K -d 2047 -u 2047`（Shift）把 IME 切到 `英`；或逐键注入 |
+| 空格被改写 | `cp /storage/...` 被输入成 `cp/ storage/...`（空格与斜杠换位）；`cd ../../Desktop` → `cd.` | 让 `/` 不紧跟空格：源路径在前、目标在后；或整条命令逐键注入 |
+| 大写打不出 | `CapsLock`(2074) 与 `Shift`(2047)+字母都不产生大写（2047 是 IME 中/英切换） | 只用小写 ASCII，路径里的大写段用 glob（`*sers`/`current*`/`*ocuments`）或直接用 `-K -t`（它能原样输入大写，只要避开坑 2） |
+| `..` 不可用 | 终端 cwd 是 bind-mount 视图，`ls ..` 报 `Operation not permitted` | 一律用绝对路径；绝对路径可读可写 |
+
+**逐键注入的键码**（`uinput -K -d <k> -u <k>`）：`a`-`z` = 2017-2042、`/` = 2064、`.` = 2044、`*` = 2010、空格 = 2050、回车 = 2054、Shift = 2047（切 IME）、CapsLock = 2074（无效）。
+
+**拖拽手势**：`uinput -M -g <x1> <y1> <x2> <y2> [ms]` 是绝对坐标拖拽（`-M -m` 是相对移动、`-M -q` 查指针）。下一步只需：打开文件坞 → 点 `drag-test-9x.png` → `uinput -M -g <图片中心> <桌面空地> 1200`，再回到终端 `ls /storage/Users/currentUser/desktop` 看是否多出该文件。
+
+**另一个已知不稳**：重启后窗口不会恢复文件坞（`aa start` 每次都新建窗口），需手动点 `终端` →「工作区文件」卡片才能回到文件列表；本轮最后一次重启后该路径没能稳定命中，故手势尚未执行。
