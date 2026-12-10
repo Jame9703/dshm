@@ -166,16 +166,23 @@ test('a feed batch reuses its observation and stops when foreground changes', as
 test('browse_feed checks the target feed and only counts observed video changes', async () => {
   const { browseFeed } = require('../hostcore/app/dshm-device-control.cjs');
   const bundle = 'com.ss.hm.ugc.aweme';
-  let gestures = 0, launches = 0, hold = false, modal = false;
+  let gestures = 0, launches = 0, focusReads = 0, hold = false, modal = false;
+  let losesFocusAfterSwipe = false;
+  let switchFocusOnRead = 0;
   const options = { uiSession: { exec: async (_port, cmd) => {
     if (cmd.startsWith('bm dump')) return {ok:true,output:'{"hapModuleInfos":[{"moduleType":1,"mainAbility":"MainAbility"}]}'};
     if (cmd.startsWith('aa start')) { launches++; return {ok:true,output:'start ability successfully.\n__dshm_ui_status__0'}; }
-    if (cmd.startsWith('hidumper')) return {ok:true,output:'aweme 0 52 91 1 102 0 4 0 [ 0 0 1200 800 ]\nFocus window: 91'};
+    if (cmd.startsWith('hidumper')) {
+      focusReads++;
+      const id = focusReads === switchFocusOnRead ? 92 : 91;
+      return {ok:true,output:`aweme 0 52 ${id} 1 102 0 4 0 [ 0 0 1200 800 ]\nFocus window: ${id}`};
+    }
     if (cmd.startsWith('uitest dumpLayout')) {
       const video = { attributes: { id: (hold ? 20 : 20 + gestures) + (hold || gestures % 2 ? 'o_feed_player_view' : 'o_feed_play') } };
       const feed = { attributes: { type:'Swiper',id:'homepage_hot_1',bounds:'[0,0][1200,800]' },children:[video] };
       const dialog = { attributes: { type:'Dialog' } };
-      return {ok:true,output:JSON.stringify({ attributes:{ focused:'true',hostWindowId:'91',bundleName:bundle },
+      const focused = losesFocusAfterSwipe && gestures ? 'false' : 'true';
+      return {ok:true,output:JSON.stringify({ attributes:{ focused,hostWindowId:'91',bundleName:bundle },
         children:modal ? [feed,dialog] : [feed] })};
     }
     gestures++;
@@ -185,6 +192,7 @@ test('browse_feed checks the target feed and only counts observed video changes'
   assert.equal(success.verified,3);
   assert.equal(success.attempted,3);
   assert.equal(launches,1);
+  assert.equal(focusReads,4);
   hold = true;
   const stalled = await browseFeed(4, { bundle,count:3 }, options);
   assert.equal(stalled.ok,false);
@@ -195,6 +203,19 @@ test('browse_feed checks the target feed and only counts observed video changes'
   assert.equal(blocked.attempted,0);
   assert.equal((await browseFeed(4, { bundle:'app.other',count:3 }, options)).ok,false);
   assert.equal(gestures,4);
+  gestures = 0;
+  modal = false;
+  losesFocusAfterSwipe = true;
+  const switched = await browseFeed(4, { bundle,count:3 }, options);
+  assert.equal(switched.attempted,1);
+  assert.equal(switched.verified,0);
+  assert.match(switched.error,/不在前台/);
+  gestures = 0;
+  losesFocusAfterSwipe = false;
+  switchFocusOnRead = focusReads + 2;
+  const switchedBeforeInput = await browseFeed(4, { bundle,count:3 }, options);
+  assert.equal(switchedBeforeInput.attempted,0);
+  assert.match(switchedBeforeInput.error,/前台窗口已变化/);
 });
 
 test('Panel close declares both the service and its client module dependency', () => {

@@ -767,20 +767,23 @@ async function browseFeed(port, params, options) {
   if (stopped()) return result(false, '操作已中止');
   const opened = await launch(port, bundle, undefined, opts);
   if (!opened.ok) return { ...result(false, opened.error), stage: opened.stage };
-  let windowId;
+  let windowId, display;
   async function waitForFeed(previous) {
     for (let tryIndex = 0; tryIndex < 3 && !stopped(); tryIndex++) {
-      const focus = await focusedWindow(port, opts);
-      if (!focus?.id || (windowId && focus.id !== windowId)) return { error: '前台窗口已变化' };
-      const dump = await dumpLayout(port, focus.id, opts);
+      if (!windowId) {
+        const focus = await focusedWindow(port, opts);
+        if (!focus?.id) return { error: '无法读取前台窗口' };
+        windowId = focus.id;
+        display = focus.display;
+      }
+      // A scoped layout carries the focus flag. Check that flag during
+      // readback and query WindowManager again immediately before input.
+      const dump = await dumpLayout(port, windowId, opts);
       if (!dump.ok) return { error: dump.error };
-      const feed = identifyDouyinFeed(dump.root, focus.id);
+      const feed = identifyDouyinFeed(dump.root, windowId);
       if (feed.state === 'blocked') return { error: '目标页面有弹窗' };
       if (feed.state === 'different-window') return { error: '抖音推荐流不在前台' };
-      if (feed.state === 'feed' && feed.item !== previous) {
-        windowId = focus.id;
-        return { ...feed, display: focus.display };
-      }
+      if (feed.state === 'feed' && feed.item !== previous) return feed;
       if (tryIndex < 2) await delay(180);
     }
     return { error: previous ? '未能确认视频已换页' : '未识别到抖音推荐流' };
@@ -791,7 +794,7 @@ async function browseFeed(port, params, options) {
     if (stopped()) return result(false, '操作已中止或达到时限');
     const focus = await focusedWindow(port, opts);
     if (stopped() || focus?.id !== windowId) return result(false, '操作已中止或前台窗口已变化');
-    const { area, display } = current;
+    const { area } = current;
     if (focus.display !== display || !(focus.width > 0 && focus.height > 0) ||
         area.x1 < focus.x || area.y1 < focus.y || area.x2 > focus.x + focus.width || area.y2 > focus.y + focus.height) {
       return result(false, '窗口位置已变化');
