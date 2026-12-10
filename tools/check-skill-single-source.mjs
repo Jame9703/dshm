@@ -22,6 +22,7 @@ const HSP_DIR = join(ROOT, 'hostruntime/src/main/resources/resfile/ohos-skills')
 const EXPECTED = [
   'ohos-pc.md',
   'ohos-device-control.md',
+  'ohos-local-dev.md',
   'ohos-plugin-install.md',
   'ohos-python.md',
   'ohos-shell.md',
