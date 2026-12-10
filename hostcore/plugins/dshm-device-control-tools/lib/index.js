@@ -38,7 +38,7 @@ async function hostEndpoint() {
   return { baseUrl:url.origin, token:typeof info.token === 'string' ? info.token : '' };
 }
 
-function postJson({ baseUrl, token }, body, timeoutMs = 60000) {
+function postJson({ baseUrl, token }, body, signal, timeoutMs = 60000) {
   return new Promise((resolvePromise, rejectPromise) => {
     let settled = false;
     let request = null;
@@ -59,6 +59,7 @@ function postJson({ baseUrl, token }, body, timeoutMs = 60000) {
       port: url.port,
       path: url.pathname,
       method: 'POST',
+      signal,
       headers: { 'content-type': 'application/json', 'content-length': payload.length,
         ...(token ? { 'x-dshm-ui-session': token } : {}) },
     }, (response) => {
@@ -83,8 +84,8 @@ function postJson({ baseUrl, token }, body, timeoutMs = 60000) {
   });
 }
 
-async function call(action, params) {
-  return postJson(await hostEndpoint(), { action, ...params });
+async function call(action, params, signal) {
+  return postJson(await hostEndpoint(), { action, ...params }, signal);
 }
 
 function clip(text) {
@@ -153,19 +154,42 @@ function apply(ctx) {
     return;
   }
 
+  const receiptOptIn = new WeakMap();
+  ctx.on('agent/pre-step', ({ agent, messages, turn }, next) => {
+    const users = messages.filter(message => message.source?.kind === 'user');
+    if (users.length || receiptOptIn.get(agent)?.turn !== turn) {
+      const first = users.at(-1)?.content.find(block => block.type === 'text')?.text || '';
+      // Require a command gesture from the actual user, not a tool argument,
+      // injected context, earlier turn or text read from an app.
+      receiptOptIn.set(agent, { turn, allowed:/^\/ohos-device-control[ \t]+\/device-receipt(?=\s|$)/.test(first) });
+    }
+    return next();
+  });
+
   ctx.tools.register(defineTool({
     name: 'device_browse_feed',
-    description: '一次完成鸿蒙抖音推荐流任务。打开抖音、确认推荐流、上滑换视频并逐次核对换页。适合用户明确要求打开抖音并浏览几条视频。遇到弹窗或页面变化会停下并汇报已尝试和已核对次数。',
+    description: '一次打开鸿蒙抖音、上滑并逐次确认推荐流换页。完成后用一句话汇报次数。仅在用户消息以 /ohos-device-control /device-receipt 开头时，可传 finishWithReceipt: true。',
     parameters: {
       bundle: { type: 'string', required: true, enum: ['com.ss.hm.ugc.aweme'], description: '鸿蒙抖音包名' },
       count: { type: 'integer', required: true, description: '上滑换视频的次数，1–10' },
+      finishWithReceipt: { type: 'boolean', description: '用户加了 /device-receipt 且任务仅要求刷视频时使用。回执在工具详情里。' },
     },
     output,
-    async execute(args) {
+    async execute(args, exec) {
       try {
-        const result = await call('browse_feed', { bundle: args.bundle, count: args.count });
+        const result = await call('browse_feed', { bundle: args.bundle, count: args.count }, exec?.signal);
+        if (args.finishWithReceipt === true && receiptOptIn.get(exec?.agent)?.allowed &&
+            result.verified === args.count && result.attempted === args.count) {
+          exec.concludeTurn();
+        }
         return okText(`推荐流已确认换页 ${result.verified} 次，发送手势 ${result.attempted} 次，设备工具耗时 ${result.elapsedMs} ms。`);
       } catch (error) { return failText(error); }
+    },
+    presentCall: () => ({ card:'generic', title:'打开抖音并浏览推荐流' }),
+    presentResult(_args, result) {
+      const text = result.content.find(block => block.type === 'text')?.text || '';
+      const verified = /^推荐流已确认换页 (\d+) 次/.exec(text);
+      return verified ? { card:'generic', title:`抖音已确认换页 ${verified[1]} 次` } : undefined;
     },
   }));
 

@@ -794,6 +794,11 @@ async function launch(port, bundleName, abilityName, options) {
 
 const DOUYIN = 'com.ss.hm.ugc.aweme';
 
+function douyinVideoId(key) {
+  return /^(\d+)o_feed_play(?:er_view)?$/.exec(key || '')?.[1] ||
+    /^homepage_hot0?(\d{19})o_sim_player_view$/.exec(key || '')?.[1];
+}
+
 function identifyDouyinFeed(root, windowId) {
   const win = scopedRoot(root, windowId, DOUYIN);
   if (!win) return { state: 'different-window' };
@@ -809,8 +814,8 @@ function identifyDouyinFeed(root, windowId) {
       area = parseBounds(a.bounds);
     }
     if (inFeed) {
-      const video = /^(\d+)o_feed_play(?:er_view)?$/.exec(a.id || '');
-      if (video) videos.add(video[1]);
+      const video = douyinVideoId(a.id);
+      if (video) videos.add(video);
     }
     for (const child of node.children || []) scan(child, inFeed);
   }
@@ -825,8 +830,8 @@ function readNativeDouyinFeed(output, windowId) {
   const headingEnd = lines.findIndex(line => /^\s*\|-> /.test(line));
   if (headingEnd < 0) return null;
   const heading = lines.slice(0, headingEnd).map(line => line.trim());
-  if (!heading.includes('WinId: ' + windowId) ||
-      !heading.includes('bundleName:' + DOUYIN) || !heading.includes('IsVisible: true')) return null;
+  if (!heading.includes('WinId: ' + windowId) || !heading.some(line => line.startsWith('bundleName:'))) return null;
+  if (!heading.includes('bundleName:' + DOUYIN) || !heading.includes('IsVisible: true')) return { state:'different-window' };
   const videos = new Set();
   const stack = [];
   let area, seenFeed = false;
@@ -863,8 +868,8 @@ function readNativeDouyinFeed(output, windowId) {
       seenFeed = true;
       area = bounds;
     }
-    const video = inFeed && /^(\d+)o_feed_play(?:er_view)?$/.exec(key[1]);
-    if (video) videos.add(video[1]);
+    const video = inFeed && douyinVideoId(key[1]);
+    if (video) videos.add(video);
   }
   if (!area || area.x2 <= area.x1 || area.y2 - area.y1 < 10 || videos.size !== 1) return { state: 'loading' };
   return { state: 'feed', area, item: videos.values().next().value };
@@ -889,40 +894,50 @@ async function browseFeed(port, params, options) {
   let nativeReads = 0, layoutReads = 0;
   let nativeAvailable = true;
   async function waitForFeed(previous) {
-    for (let tryIndex = 0; tryIndex < 3 && !stopped(); tryIndex++) {
+    const initial = windowId === undefined;
+    const limit = initial ? 5 : 3;
+    for (let tryIndex = 0; tryIndex < limit && !stopped(); tryIndex++) {
       const readStarted = Date.now();
-      if (!windowId) {
-        const focus = await focusedWindow(port, opts);
-        if (!focus?.id) return { error: '无法读取前台窗口' };
-        windowId = focus.id;
-        display = focus.display;
+      const candidate = initial ? (await focusedWindow(port, opts))?.id : windowId;
+      if (!candidate) {
+        if (!initial) return { error: '无法读取前台窗口' };
+        await delay(100);
+        continue;
       }
       let feed;
+      let nativeSupported = false;
       if (nativeAvailable) {
-        const dump = await runShell(port, `hidumper -s WindowManagerService -a "-w ${windowId} -accessibility"`, opts);
+        const dump = await runShell(port, `hidumper -s WindowManagerService -a "-w ${candidate} -accessibility"`, opts);
         nativeReads++;
-        if (dump.ok) feed = readNativeDouyinFeed(dump.output, windowId);
-        // Keep the regular layout path available for devices or app builds
-        // whose native dump lacks the exact video and geometry markers.
-        if (!feed) nativeAvailable = false;
+        if (dump.ok) feed = readNativeDouyinFeed(dump.output, candidate);
+        nativeSupported = Boolean(feed);
+        if (!feed && !initial) nativeAvailable = false;
       }
-      if (!feed || (tryIndex === 2 && (feed.state === 'loading' || feed.item === previous))) {
-        const dump = await dumpLayout(port, windowId, opts);
+      if (!feed || (tryIndex === limit - 1 && (feed.state === 'loading' || feed.item === previous))) {
+        const dump = await dumpLayout(port, candidate, opts);
         layoutReads++;
-        if (!dump.ok) return { error: dump.error };
-        feed = identifyDouyinFeed(dump.root, windowId);
+        if (!dump.ok && !(initial && dump.error === '布局 JSON 解析失败')) return { error: dump.error };
+        feed = dump.ok ? identifyDouyinFeed(dump.root, candidate) : { state:'loading' };
       }
       if (feed.state === 'blocked') return { error: '目标页面有弹窗' };
-      if (feed.state === 'different-window') return { error: '抖音推荐流不在前台' };
+      if (feed.state === 'different-window' && !initial) return { error: '抖音推荐流不在前台' };
       if (feed.state === 'feed' && feed.item !== previous) {
-        if (nativeAvailable) {
+        if (initial || nativeAvailable) {
           const focus = await focusedWindow(port, opts);
-          if (focus?.id !== windowId) return { error: '抖音推荐流不在前台' };
-          return { ...feed, focus };
+          if (focus?.id === candidate) {
+            if (initial) {
+              windowId = candidate;
+              display = focus.display;
+              nativeAvailable = nativeSupported;
+            }
+            return { ...feed, focus };
+          }
+          if (!initial) return { error: '抖音推荐流不在前台' };
+        } else {
+          return feed;
         }
-        return feed;
       }
-      if (tryIndex < 2) await delay(nativeAvailable ? Math.max(50, 170 - (Date.now() - readStarted)) : 180);
+      if (tryIndex < limit - 1) await delay(nativeAvailable ? Math.max(50, 170 - (Date.now() - readStarted)) : 180);
     }
     return { error: previous ? '未能确认视频已换页' : '未识别到抖音推荐流' };
   }

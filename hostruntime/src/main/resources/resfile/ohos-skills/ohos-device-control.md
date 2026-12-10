@@ -10,7 +10,7 @@ whenToUse: 用户要求操作本机 App，或任务需要读取本机 App 内的
 
 ## 选用最短的可验证路径
 
-- 抖音推荐流用 `device_browse_feed`，传 `bundle: "com.ss.hm.ugc.aweme"` 和 `count`（1–10）。用户未指定次数时，从 3 次开始并说明。工具会打开抖音、执行手势并逐次核对换页。全部确认时直接用回执汇报。需要识别视频内容时再观察。
+- 抖音推荐流用 `device_browse_feed`，传 `bundle: "com.ss.hm.ugc.aweme"` 和 `count`（1–10）。未指定次数时用 3。成功后按回执用一句话回复次数。仅当用户以 `/ohos-device-control /device-receipt` 开头且任务只是浏览时，传 `finishWithReceipt: true`，成功后查看工具详情。
 - 已知点击后应该看到什么时，用一次 `device_tap` 同时传 `bundle`、精确的 `text`、预期出现的 `expect`，重名时加 `role`。例如点「鸿蒙特性设置」并确认「配色」。如果预期已出现，工具会报告当前状态。
 - 未知页面先用 `device_observe`。知道控件关键词时用 `find`，翻页时沿用 `snapshotId`、`find` 和返回的 `offset`。选择目标应用的前台窗口，遇到系统提示或弹层先核对当前状态。
 - 启动其他应用用 `device_launch`，提供包名，按任务需要观察页面是否就绪。通用滑动用 `device_swipe`，方向表示手指移动方向。已确认可连续滑动的页面可提供包名、次数（1–10）和最近的 `snapshotId`，最后核对页面。旧版抖音也可走这条路径。

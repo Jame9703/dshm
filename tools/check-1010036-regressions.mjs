@@ -213,7 +213,7 @@ test('browse_feed checks the target feed and only counts observed video changes'
     if (cmd.includes('-accessibility"')) return {ok:true,output:'Unsupported native tree format'};
     if (cmd.startsWith('hidumper')) {
       focusReads++;
-      const id = focusReads === switchFocusOnRead ? 92 : 91;
+      const id = switchFocusOnRead > 0 && focusReads >= switchFocusOnRead ? 92 : 91;
       return {ok:true,output:`aweme 0 52 ${id} 1 102 0 4 0 [ 0 0 1200 800 ]\nFocus window: ${id}`};
     }
     if (cmd.startsWith('uitest dumpLayout')) {
@@ -254,7 +254,7 @@ test('browse_feed checks the target feed and only counts observed video changes'
   switchFocusOnRead = focusReads + 2;
   const switchedBeforeInput = await browseFeed(4, { bundle,count:3 }, options);
   assert.equal(switchedBeforeInput.attempted,0);
-  assert.match(switchedBeforeInput.error,/前台窗口已变化/);
+  assert.match(switchedBeforeInput.error,/未识别到抖音推荐流/);
 });
 
 test('native feed readback confirms the scoped item without a layout export', async () => {
@@ -294,6 +294,79 @@ test('native feed readback confirms the scoped item without a layout export', as
   const blocked = await browseFeed(4, { bundle,count:3 }, options);
   assert.equal(blocked.attempted,0);
   assert.match(blocked.error,/弹窗/);
+});
+
+test('browse_feed waits for the actual Douyin foreground after the launch acknowledgement', async () => {
+  const { browseFeed } = require('../hostcore/app/dshm-device-control.cjs');
+  const bundle = 'com.ss.hm.ugc.aweme';
+  let focusReads = 0, gestures = 0;
+  const options = { uiSession: { exec: async (_port, cmd) => {
+    if (cmd.startsWith('bm dump')) return {ok:true,output:'{"hapModuleInfos":[{"moduleType":1,"mainAbility":"MainAbility"}]}'};
+    if (cmd.startsWith('aa start')) return {ok:true,output:'start ability successfully.\n__dshm_ui_status__0'};
+    if (cmd.includes('-accessibility"')) return {ok:true,output:'Native component tree unavailable'};
+    if (cmd.startsWith('hidumper')) {
+      const id = ++focusReads === 1 ? 50 : 91;
+      return {ok:true,output:`window 0 52 ${id} 1 102 0 4 0 [ 0 0 1200 800 ]\nFocus window: ${id}`};
+    }
+    if (cmd.startsWith('uitest dumpLayout')) {
+      const id = / -w (\d+)/.exec(cmd)[1];
+      if (id === '50') return {ok:true,output:JSON.stringify({
+        attributes:{focused:'true',hostWindowId:id,bundleName:'app.previous'}
+      })};
+      const item = (7714275597589542794n + BigInt(gestures)).toString();
+      return {ok:true,output:JSON.stringify({
+        attributes:{focused:'true',hostWindowId:id,bundleName:bundle},
+        children:[{attributes:{type:'Swiper',id:'homepage_hot_1',bounds:'[0,0][1200,800]'},
+          children:[{attributes:{id:`homepage_hot0${item}o_sim_player_view`}}]}]
+      })};
+    }
+    assert.ok(focusReads > 2);
+    gestures++;
+    return {ok:true,output:'__dshm_ui_status__0'};
+  } } };
+  const result = await browseFeed(4,{bundle,count:3},options);
+  assert.equal(result.ok,true);
+  assert.equal(result.verified,3);
+  assert.equal(gestures,3);
+});
+
+test('browse_feed concludes only a successful complete receipt that was requested', async () => {
+  const code = source('hostcore/plugins/dshm-device-control-tools/lib/index.js')
+    .replace(/^import .*;$/gm, '')
+    .replace('async function call(action, params, signal)', 'async function originalCall(action, params, signal)')
+    .replace(/\nexport \{ apply, inject, name \};/, '\napply(context);');
+  const tools = new Map();
+  let preStep;
+  let result = { verified:3, attempted:3, elapsedMs:100 };
+  let ended = 0;
+  runInNewContext(code, {
+    defineTool: tool => tool,
+    process:{env:{DSHM_DEVICE_FORM:'tablet'}},
+    context:{tools:{register(tool){tools.set(tool.name,tool);}},on(name,listener){
+      assert.equal(name,'agent/pre-step');
+      preStep = listener;
+    }},
+    call:async () => result,
+  });
+  const tool = tools.get('device_browse_feed');
+  const args = {bundle:'com.ss.hm.ugc.aweme',count:3};
+  const exec = { agent:{}, concludeTurn(){ended++;} };
+  const message = (text, kind='user') => ({source:{kind},content:[{type:'text',text}]});
+  const next = () => ({kind:'enter'});
+  preStep({agent:exec.agent,turn:1,messages:[message('/ohos-device-control 打开抖音')]},next);
+  await tool.execute({...args,finishWithReceipt:true},exec);
+  assert.equal(ended,0);
+  preStep({agent:exec.agent,turn:2,messages:[message('/ohos-device-control /device-receipt 打开抖音')]},next);
+  result = { verified:2, attempted:3, elapsedMs:100 };
+  await tool.execute({...args,finishWithReceipt:true},exec);
+  assert.equal(ended,0);
+  result = { verified:3, attempted:3, elapsedMs:100 };
+  const output = await tool.execute({...args,finishWithReceipt:true},exec);
+  assert.equal(ended,1);
+  assert.equal(tool.presentResult(args,{content:[{type:'text',text:output.text}]}).title,'抖音已确认换页 3 次');
+  preStep({agent:exec.agent,turn:3,messages:[message('/ohos-device-control /device-receipt','skill-invocation')]},next);
+  await tool.execute({...args,finishWithReceipt:true},exec);
+  assert.equal(ended,1);
 });
 
 test('Panel close declares both the service and its client module dependency', () => {
