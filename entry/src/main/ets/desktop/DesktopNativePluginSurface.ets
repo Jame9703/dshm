@@ -1781,23 +1781,18 @@ export struct DesktopNativePluginSurface {
       $r('app.string.desktop_native_plugin_commands_title') : $r('app.string.desktop_native_plugin_shell_title'))
   }
 
-  /** 原生菜单浮层：铺满工作台视口但只有卡片参与命中，卡片外点击仍落到下面的页面 / 工作台。 */
-  @Builder
-  private nativeMenuOverlay() {
-    if (this.nativeMenuVisible()) {
-      Stack({ alignContent: Alignment.TopEnd }) {
-        this.nativeMenuCard()
-      }
-      .width('100%').height('100%')
-      .padding({ top: 56, right: 12, bottom: 12 })
-      .hitTestBehavior(HitTestMode.Transparent)
-    }
+  /** 原生菜单 / 命令投影共用浮层的可见性：两者各自沿用既有的可见性判定。 */
+  private menuOverlayVisible(): boolean {
+    return this.nativeMenuMode() ? this.nativeMenuVisible() : this.commandMenuVisible();
   }
 
-  /** 命令投影浮层：卡片外点击即关闭（显式外部关闭），卡片内仍由原生行处理。 */
+  /**
+   * 原生菜单 / 命令投影共用浮层：卡片外按下即关闭且不会落到下层，卡片内的原生行仍照常响应。
+   * 本层绘制在原版 Web 之下，页面提示 / 弹窗可交互时继续由 webHitTest 交给页面接管。
+   */
   @Builder
-  private commandMenuOverlay() {
-    if (this.commandMenuVisible()) {
+  private menuOverlay() {
+    if (this.menuOverlayVisible()) {
       Stack({ alignContent: Alignment.TopEnd }) {
         Column()
           .width('100%').height('100%')
@@ -1822,10 +1817,8 @@ export struct DesktopNativePluginSurface {
       }
       Stack({ alignContent: Alignment.TopStart }) {
         // 原生菜单行画在透明 ArkWeb 之下；页面只在上面的 Web 层里露出提示 / 弹窗。
-        if (this.nativeMenuMode()) {
-          this.nativeMenuOverlay()
-        } else if (this.commandMenuMode()) {
-          this.commandMenuOverlay()
+        if (this.nativeMenuMode() || this.commandMenuMode()) {
+          this.menuOverlay()
         }
         if (this.surfaceState !== STATE_UNAVAILABLE) {
           this.pageWeb()

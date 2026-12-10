@@ -71,6 +71,8 @@ MatePad Edge 的隔离 QA 包用合成会话验证了原版 Markdown 复制与 S
 
 本地验收记录位于 `dist/acceptance/20261210-native-sidebar-context`。
 
+2026-12-11：MatePad Edge 上的结构化原版菜单在外部点击时关闭，既不打开下层输入区的命令面板，也留在同一合成会话。原版重命名对话框可通过取消按钮退出，未改名。证据见 `dist/acceptance/20261211-native-menu-dismiss-device.json`。
+
 ### ArkUI 会话命令目录与命令面板（2026-12-11）
 
 WebUI 的权威服务在 `agent-preset/selected` 时只重置单个会话的命令目录。ArkUI 按同一口径刷新主会话与停靠会话各自的命令缓存，两者随预设切换保持一致，全局命令与 `commands/change` 仍走全局路径。
