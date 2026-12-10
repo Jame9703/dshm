@@ -79,6 +79,12 @@ export const DESKTOP_NATIVE_PLUGIN_MODE_COMMAND_MENU: string = 'command-menu';
  * 上报 `browse-plugins` / `create-plugin` 两个精确动作，原生不绘制任何“侧栏菜单”行。
  */
 export const DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_MORE: string = 'sidebar-more';
+/**
+ * 右侧「更多」浮层：与 `sidebar-more` 共用同一套外壳与 `onSidebarAction` 交接，
+ * 差别只在会话归属——右侧按当前会话定位，注入与上报都必须是同一段**非空**会话；
+ * 左侧（`sidebar-more`）仍允许真实的空串表示不绑定具体本地会话。
+ */
+export const DESKTOP_NATIVE_PLUGIN_MODE_RIGHT_GUIDE_MORE: string = 'right-guide-more';
 
 /** sidebar-more 允许的两个精确动作；其余字符串一律视为未知动作丢弃。 */
 export const DESKTOP_NATIVE_PLUGIN_SIDEBAR_ACTION_BROWSE: string = 'browse-plugins';
@@ -186,6 +192,9 @@ export function desktopNativePluginSurfaceMode(value: string): string {
   }
   if (value === DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_MORE) {
     return DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_MORE;
+  }
+  if (value === DESKTOP_NATIVE_PLUGIN_MODE_RIGHT_GUIDE_MORE) {
+    return DESKTOP_NATIVE_PLUGIN_MODE_RIGHT_GUIDE_MORE;
   }
   return DESKTOP_NATIVE_PLUGIN_MODE_SETTINGS;
 }
@@ -524,9 +533,10 @@ export struct DesktopNativePluginSurface {
    */
   onPickOriginalAttachment: (sessionId: string) => void = (_sessionId: string): void => {};
   /**
-   * 侧栏「更多」里的精确动作（仅 sidebar-more 调用）：
+   * 侧栏 / 右侧「更多」里的精确动作（仅 sidebar-more / right-guide-more 调用）：
    * `browse-plugins` 的 prompt 恒为空串；`create-plugin` 附带原版本地化纯文本草稿（≤4096）。
-   * sessionId 是页面上报且已与注入值逐字校验一致的会话（可为空串）；不携带任何其它页面数据。
+   * sessionId 是页面上报且已与注入值逐字校验一致的会话；sidebar-more 可为空串，
+   * right-guide-more 恒为非空精确会话。不携带任何其它页面数据。
    */
   onSidebarAction: (action: string, prompt: string, sessionId: string) => void =
     (_action: string, _prompt: string, _sessionId: string): void => {};
@@ -652,12 +662,14 @@ export struct DesktopNativePluginSurface {
     return mode === DESKTOP_NATIVE_PLUGIN_MODE_RIGHT_DOCK || mode === DESKTOP_NATIVE_PLUGIN_MODE_MAIN_PANEL ||
       mode === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_HEADER || mode === DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY ||
       mode === DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU || mode === DESKTOP_NATIVE_PLUGIN_MODE_COMMAND_MENU ||
-      mode === DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_MORE;
+      this.sidebarMoreMode();
   }
 
-  /** 侧栏「更多」浮层：原版弹出菜单由页面自己画，原生只垫透明底与加载 / 失败卡。 */
+  /** 侧栏 / 右侧「更多」浮层：原版弹出菜单由页面自己画，原生只垫透明底与加载 / 失败卡。 */
   private sidebarMoreMode(): boolean {
-    return desktopNativePluginSurfaceMode(this.mode) === DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_MORE;
+    const mode: string = desktopNativePluginSurfaceMode(this.mode);
+    return mode === DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_MORE ||
+      mode === DESKTOP_NATIVE_PLUGIN_MODE_RIGHT_GUIDE_MORE;
   }
 
   /** 工作台全局浮层：透明底、无原生标题 / 分区 chips，加载与失败走有界可关闭卡片。 */
@@ -740,8 +752,8 @@ export struct DesktopNativePluginSurface {
    * 文档开始注入：
    *   1) 模式写成字符串（settings / right-dock / main-panel / session-header / shell-overlay /
    *      native-menu / command-menu / sidebar-more）；
-   *   2) 会话归属形态（右侧坞、会话头部浮层、各工作台浮层）额外写入**精确**会话 id，
-   *      sidebar-more 允许写入空串；页面用它对上当前本地会话；
+   *   2) 会话归属形态（右侧坞、会话头部浮层、各工作台浮层、侧栏 / 右侧「更多」）额外写入**精确**会话 id，
+   *      sidebar-more 允许写入空串；right-guide-more 要求非空（宿主保证），页面用它对上当前本地会话；
    *   3) 两个工作台浮层再写入可信的 `__DSHM_NATIVE_PLUGIN_MENU_TARGET__ = { kind, value }`：
    *      侧栏会话 / 工作区行菜单在点击那一刻锁定目标，原生菜单与 shell-overlay 兜底读到同一份；
    *   4) 只对顶层文档生效，跨源文档 / 子帧不注入任何东西。
@@ -755,7 +767,8 @@ export struct DesktopNativePluginSurface {
       hostMode === DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY ||
       hostMode === DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU ||
       hostMode === DESKTOP_NATIVE_PLUGIN_MODE_COMMAND_MENU ||
-      hostMode === DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_MORE ?
+      hostMode === DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_MORE ||
+      hostMode === DESKTOP_NATIVE_PLUGIN_MODE_RIGHT_GUIDE_MORE ?
       `globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__ = ${session};` : '';
     const menuTarget: string = hostMode === DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY ||
       hostMode === DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU ?
@@ -986,7 +999,8 @@ export struct DesktopNativePluginSurface {
   }
 
   /**
-   * 侧栏「更多」的一次性动作交接：只认 sidebar-more、同源当前文档、与注入值完全一致的会话。
+   * 侧栏 / 右侧「更多」的一次性动作交接：只认 sidebar-more / right-guide-more、同源当前文档、
+   * 与注入值完全一致的会话。right-guide-more 额外要求注入与上报都非空（左侧仍允许空串）。
    * 动作只接受 `browse-plugins` / `create-plugin`；create 的草稿必须在解析处已净化且 ≤4096。
    * 观察到请求即标记已消费（挂载周期内不再重放），校验不过只丢弃、绝不回调。
    */
@@ -999,6 +1013,10 @@ export struct DesktopNativePluginSurface {
       return;
     }
     const session: string = snapshot.sessionId;
+    if (desktopNativePluginSurfaceMode(this.mode) === DESKTOP_NATIVE_PLUGIN_MODE_RIGHT_GUIDE_MORE &&
+      (this.sessionId.length === 0 || session.length === 0)) {
+      return;
+    }
     if (session !== this.sessionId) {
       return;
     }
@@ -1380,8 +1398,7 @@ export struct DesktopNativePluginSurface {
       return $r('app.string.desktop_native_plugin_commands_title');
     }
     if (mode === DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY ||
-      mode === DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU ||
-      mode === DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_MORE) {
+      mode === DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU || this.sidebarMoreMode()) {
       return $r('app.string.desktop_native_plugin_shell_title');
     }
     return $r('app.string.desktop_native_plugin_surface_title');
@@ -1399,8 +1416,7 @@ export struct DesktopNativePluginSurface {
       return $r('app.string.desktop_native_plugin_commands_loading');
     }
     if (mode === DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY ||
-      mode === DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU ||
-      mode === DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_MORE) {
+      mode === DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU || this.sidebarMoreMode()) {
       return $r('app.string.desktop_native_plugin_shell_loading');
     }
     return $r('app.string.desktop_native_plugin_surface_loading');
@@ -1418,8 +1434,7 @@ export struct DesktopNativePluginSurface {
       return $r('app.string.desktop_native_plugin_commands_unavailable');
     }
     if (mode === DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY ||
-      mode === DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU ||
-      mode === DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_MORE) {
+      mode === DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU || this.sidebarMoreMode()) {
       return $r('app.string.desktop_native_plugin_shell_unavailable');
     }
     return $r('app.string.desktop_native_plugin_surface_unavailable');
@@ -1437,8 +1452,7 @@ export struct DesktopNativePluginSurface {
       return $r('app.string.desktop_native_plugin_commands_failed');
     }
     if (mode === DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY ||
-      mode === DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU ||
-      mode === DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_MORE) {
+      mode === DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU || this.sidebarMoreMode()) {
       return $r('app.string.desktop_native_plugin_shell_failed');
     }
     return $r('app.string.desktop_native_plugin_surface_failed');

@@ -143,7 +143,7 @@ import { readDesktopDock, readDesktopDockTerminals, saveDesktopDock } from '../d
 import { DESKTOP_NATIVE_PLUGIN_MODE_COMMAND_MENU, DESKTOP_NATIVE_PLUGIN_MODE_MAIN_PANEL,
   DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU, DESKTOP_NATIVE_PLUGIN_MODE_RIGHT_DOCK,
   DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY, DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_MORE,
-  DesktopNativePluginSurface,
+  DESKTOP_NATIVE_PLUGIN_MODE_RIGHT_GUIDE_MORE, DesktopNativePluginSurface,
   desktopNativePluginTarget } from '../desktop/DesktopNativePluginSurface';
 import { DesktopBrowserHistory } from '../desktop/DesktopBrowserHistory';
 import { copyDesktopReferenceImage, DesktopReferenceAction, openDesktopReferenceFile, saveDesktopReferenceFile } from '../desktop/DesktopReferenceActions';
@@ -2889,6 +2889,10 @@ struct DesktopWorkspace {
     if (this.pluginShellTargetKind === 'sidebar-more') {
       return this.pluginShellSession === this.sessionId;
     }
+    if (this.pluginShellTargetKind === 'right-guide-more') {
+      return this.pluginShellMode === DESKTOP_NATIVE_PLUGIN_MODE_RIGHT_GUIDE_MORE &&
+        this.pluginShellSession.length > 0 && this.pluginShellSession === this.sessionId;
+    }
     if (this.pluginShellTargetKind === 'session' || this.pluginShellTargetKind === 'workspace') {
       return this.pluginShellRowLive(this.pluginShellTargetWorkspace, this.pluginShellTargetId);
     }
@@ -2983,9 +2987,13 @@ struct DesktopWorkspace {
    * 字段格式再复核一遍；先销毁宿主再走既有原生入口，避免两份界面同帧抢焦点。
    */
   private consumeOriginalSidebarAction(action: string, prompt: string, session: string): void {
-    if (this.pluginShellMode !== DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_MORE ||
-      this.pluginShellTargetKind !== 'sidebar-more' || this.pluginShellSession !== session ||
-      session !== this.sessionId || !this.pluginShellVisible() || !this.ready || !this.pageActive) {
+    const sidebarMore: boolean = this.pluginShellMode === DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_MORE &&
+      this.pluginShellTargetKind === 'sidebar-more';
+    const rightGuideMore: boolean = this.pluginShellMode === DESKTOP_NATIVE_PLUGIN_MODE_RIGHT_GUIDE_MORE &&
+      this.pluginShellTargetKind === 'right-guide-more';
+    if ((!sidebarMore && !rightGuideMore) || this.pluginShellSession !== session ||
+      session !== this.sessionId || (rightGuideMore && session.length === 0) ||
+      !this.pluginShellVisible() || !this.ready || !this.pageActive) {
       return;
     }
     const text: string = prompt.trim();
@@ -7552,6 +7560,29 @@ struct DesktopWorkspace {
     if (next !== this.rightDock) { this.setDock(next); }
   }
 
+  /** 右侧指南「更多」的原版入口：只在当前真实活跃会话、且该指南页仍是当前页时可点。 */
+  private openDockGuideOriginalMore(index: number, guideId: string): void {
+    if (!this.pluginShellAvailable(this.sessionId) ||
+      (guideId.length > 0 && !this.dockTabShown(index, guideId))) {
+      return;
+    }
+    this.openPluginShellTarget('{}', 'right-guide-more', this.sessionId, false, '',
+      DESKTOP_NATIVE_PLUGIN_MODE_RIGHT_GUIDE_MORE);
+  }
+
+  private dockGuideMoreItems(index: number, guideId: string): MenuElement[] {
+    const items: MenuElement[] = desktopPluginEntryItems((): void => { this.openPlugins(); },
+      (): void => { this.createPluginDraft($r('app.string.desktop_plugin_prompt_rightbar')); });
+    if (!this.pluginShellAvailable(this.sessionId) ||
+      (guideId.length > 0 && !this.dockTabShown(index, guideId))) {
+      return items;
+    }
+    items.push({ value: $r('app.string.desktop_native_plugin_sidebar_more'),
+      icon: $r('app.media.dsh_plugin_pinwheel_outline'),
+      action: (): void => { this.openDockGuideOriginalMore(index, guideId); } });
+    return items;
+  }
+
   private dockFilesShortcut(index: number | undefined, target?: DesktopDockTab): void {
     if (index === -1 && target?.kind === DesktopDockKind.FILES) {
       this.focusFloat(target.id);
@@ -11590,8 +11621,7 @@ struct DesktopWorkspace {
           .border({ width: 0.5, radius: 20, color: $r('app.color.desktop_dock_guide_border') })
           .backgroundColor($r('app.color.desktop_dock_guide_fill')).focusOnTouch(false)
           .accessibilityText($r('app.string.desktop_plugin_entry_more_tools'))
-          .bindMenu(desktopPluginEntryItems((): void => { this.openPlugins(); },
-            (): void => { this.createPluginDraft($r('app.string.desktop_plugin_prompt_rightbar')); }),
+          .bindMenu(this.dockGuideMoreItems(index, guideId),
             desktopMenuOptions(Placement.BottomRight))
       }.width('100%').padding({ top: 14, right: 24, bottom: 14, left: 24 }).alignItems(HorizontalAlign.Center)
     }.key('desktopDockGuideScroll-' + index).width('100%').height('100%').align(Alignment.Center)

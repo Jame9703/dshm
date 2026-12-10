@@ -57,20 +57,27 @@ export function settingsHandoffSource(source, enabled = true) {
 }
 
 /*
- * 原生嵌入的八种载体（settings 设置分区 / right-dock 右坞页签 / main-panel 原版 main 面板 /
+ * 原生嵌入的九种载体（settings 设置分区 / right-dock 右坞页签 / main-panel 原版 main 面板 /
  * session-header 会话头弹窗 / shell-overlay ROOT 浮层 / native-menu ArkUI 菜单投影 /
- * command-menu 浏览器伴随命令菜单 / sidebar-more 侧栏行 More 菜单）都不该在这块 WebView 里起
- * onboarding：它属于桌面工作区的首启引导，不是插件正文的一部分。模式字符串与
- * `hostcore/plugins/dshm-native-plugin-surface/lib/client.js` 的 MODE_* 一一对应。
+ * command-menu 浏览器伴随命令菜单 / sidebar-more 侧栏行 More 菜单 / right-guide-more 右栏
+ * guide More 菜单）都不该在这块 WebView 里起 onboarding：它属于桌面工作区的首启引导，不是插件
+ * 正文的一部分。模式字符串与 `hostcore/plugins/dshm-native-plugin-surface/lib/client.js` 的
+ * MODE_* 一一对应。
  */
 const onboardingHook = 'onboardingActive=useSessions(state=>{';
 const settingsOnlyGuard = '/* DSHM_EMBED_SKIP_ONBOARDING */if(globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__==="settings")return false;';
-const embeddedModes = '["settings","right-dock","main-panel","session-header","shell-overlay","native-menu","command-menu","sidebar-more"]';
+// 当前迁移起点（v8，八种载体）：已打过的树按整段精确字节替换成 v9，不叠第二条 guard。
+const embeddedModesV8 = '["settings","right-dock","main-panel","session-header","shell-overlay","native-menu","command-menu","sidebar-more"]';
+const embeddedModes = '["settings","right-dock","main-panel","session-header","shell-overlay","native-menu","command-menu","sidebar-more","right-guide-more"]';
 const onboardingGuard = '/* DSHM_EMBED_SKIP_ONBOARDING */if(' + embeddedModes + '.includes(globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__))return false;';
 
 export function settingsEmbedOnboardingSource(source) {
   const embedded = onboardingHook + onboardingGuard;
   if (source.includes(embedded)) return source;
+  // 已按上一轮（八种载体，含 sidebar-more）打过的树：整段替换成九模式版本。
+  const withSidebarMore = onboardingHook
+    + '/* DSHM_EMBED_SKIP_ONBOARDING */if(' + embeddedModesV8 + '.includes(globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__))return false;';
+  if (source.includes(withSidebarMore)) return replaceOne(source, withSidebarMore, embedded);
   // 已按上一轮（七种载体，含 command-menu）打过的树：整段替换成八模式版本，避免出现两条 guard。
   const withCommandMenu = onboardingHook
     + '/* DSHM_EMBED_SKIP_ONBOARDING */if(["settings","right-dock","main-panel","session-header","shell-overlay","native-menu","command-menu"].includes(globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__))return false;';

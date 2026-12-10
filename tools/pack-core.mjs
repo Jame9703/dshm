@@ -50,6 +50,7 @@ import { writeStorageAuthorityCapability } from './lib/authority-capability.mjs'
 import { patchNativeWebPickers } from './lib/native-web-pickers.mjs';
 import { patchNativePluginFilePick } from './lib/native-plugin-file-pick.mjs';
 import { patchNativePluginSidebarMore } from './lib/native-plugin-sidebar-more.mjs';
+import { patchNativePluginRightGuideServices } from './lib/native-plugin-right-guide-services.mjs';
 import { patchOpenInAppReveal } from './lib/open-in-app-reveal.mjs';
 import { prepareSpreadsheetPreview } from './lib/spreadsheet-preview.mjs';
 import { patchTerminalFont } from './lib/terminal-font.mjs';
@@ -6081,6 +6082,9 @@ patchNativePluginFilePick(STAGE, log);
 /* 原生插件面（mode `sidebar-more`）：侧栏「更多」菜单的稳定锚点（列表类名 + 原始按钮属性），
    以及 entry-customization 里「浏览/创建插件」两个入口的前置接管。锚点不唯一即 die。 */
 patchNativePluginSidebarMore(STAGE, log);
+/* 真实 Better Sidebar 右栏 guide「更多」：插件管理 openList 与工作区 startSession 两个共享服务的
+   作用域内前置交接；只在 mode `right-guide-more` 且伴随插件已见过真实菜单时提前返回。 */
+patchNativePluginRightGuideServices(STAGE, log);
 patchAccountContactDocument(STAGE);
 ensureRipgrepPlatformPackage();
 patchFsSearchFallback();
