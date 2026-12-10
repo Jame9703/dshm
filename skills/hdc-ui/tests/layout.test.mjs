@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { inspect, scope, resolveNode, center, newControls } from '../scripts/layout.mjs'
-import { select, quote, resolveEntry } from '../scripts/device.mjs'
+import { select, quote, resolveEntry, parseFocus, targetKey } from '../scripts/device.mjs'
+import { frameToken, readFrame } from '../scripts/frame.mjs'
 
 function node(type,attrs = {},children = []) {
   return {attributes:{type,visible:'true',enabled:'true',bounds:'[0,0][300,200]',...attrs},children}
@@ -67,6 +68,8 @@ test('installed entry module can be selected without an entryModuleName',()=>{
   const other = {...entry,moduleName:'phone',mainElementName:'Mobile'}
   assert.throws(()=>resolveEntry({hapModuleInfos:[entry,other]}),/unique/)
   assert.equal(resolveEntry({entryModuleName:'phone',hapModuleInfos:[entry,other]}),'Mobile')
+  const calculator = { ...entry, mainElementName:'app.CalculatorAbility', abilityInfos:[{name:'CalculatorAbility'}] }
+  assert.equal(resolveEntry({hapModuleInfos:[calculator]}),'CalculatorAbility')
 })
 
 test('fresh ArkWeb IDs preserve named refs only while identity and bounds match',()=>{
@@ -91,4 +94,27 @@ test('changed controls preserve additional occurrences and state changes',()=>{
   const old = read([nav,node('switch',{text:'选项'})])
   const next = read([nav,nav,node('switch',{text:'选项',checked:'true'}),node('Text',{text:'配色'})])
   assert.deepEqual(newControls(old.nodes,next.nodes).map(n=>n.names[0]),['设置','选项','配色'])
+})
+
+test('quick frame requires the same device, foreground geometry and dialog bounds',()=>{
+  const window = { bundle:'app.example',window:'50',focused:true,bounds:[20,10,90,80],
+    dialog:{bounds:[30,20,70,60]} }
+  const token = frameToken(window,'tablet')
+  const state = {window:'50',bounds:[20,10,90,80]}
+  assert.equal(readFrame(token,'tablet',[35,25],state),'app.example')
+  assert.throws(()=>readFrame(token,'tablet',[25,25],state),/outside/)
+  assert.throws(()=>readFrame(token,'other',[35,25],state),/another device/)
+  assert.throws(()=>readFrame(token,'tablet',[35,25],{...state,window:'51'}),/changed/)
+  assert.throws(()=>readFrame(token,'tablet',[35,25],{...state,bounds:[15,10,85,80]}),/changed/)
+  assert.throws(()=>readFrame(token,'tablet',[35,25],state,Date.now()+21000),/expired/)
+  assert.equal(frameToken({...window,focused:false},'tablet'),undefined)
+})
+
+test('focused window uses the primary display and ignores the all-focus summary',()=>{
+  const summary = 'System Settings 0 4923 17 1 102 0 117 0 [ -8 30 500 350 ]\r\n' +
+    'Focus window: 17\r\nAll Focus window:\r\nDisplayId: 0 WindowId: 17\r\n'
+  assert.deepEqual(parseFocus(summary),{window:'17',bounds:[-8,30,492,380]})
+  assert.equal(parseFocus(summary.replace('Settings 0','Settings 2')),null)
+  assert.equal(parseFocus(summary.replace('Focus window: 17','Focus window: 0')),null)
+  assert.throws(()=>targetKey('-s'),/device key/)
 })

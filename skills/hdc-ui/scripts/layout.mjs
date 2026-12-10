@@ -63,6 +63,7 @@ export function scope(view, bundle) {
 
 export function brief(n) {
   return { ref:n.ref, type:n.type, names:n.names.map(s=>s.slice(0,120)), bounds:n.bounds,
+    ...(n.enabled && n.actions.includes('clickable') ? {at:center(n.bounds).join(',')} : {}),
     ...(n.actions.length ? {actions:n.actions} : {}), ...(n.enabled ? {} : {disabled:true}),
     ...(n.state.length ? {state:n.state} : {}) }
 }
