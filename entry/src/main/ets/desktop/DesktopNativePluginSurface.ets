@@ -26,9 +26,11 @@ import { getArray, getBoolean, getString, parseJson } from 'connection';
 /** 该分区在设置轨道上的 id（IndexContent 注册、SettingsPane 取文案 / 图标）。 */
 export const DESKTOP_NATIVE_PLUGIN_SECTION: string = 'settings.native-plugin-interfaces';
 
-/** 内嵌页的两种宿主形态：设置分区（沿用旧协议）与右侧坞面板。 */
+/** 内嵌页的三种宿主形态：设置分区、右侧坞面板与主区插件面板。 */
 export const DESKTOP_NATIVE_PLUGIN_MODE_SETTINGS: string = 'settings';
 export const DESKTOP_NATIVE_PLUGIN_MODE_RIGHT_DOCK: string = 'right-dock';
+/** 主区插件面板：插件独立注册的 WebUI 主面板，嵌在原生工作台的内容区。 */
+export const DESKTOP_NATIVE_PLUGIN_MODE_MAIN_PANEL: string = 'main-panel';
 
 const STATE_UNAVAILABLE: string = 'unavailable';
 const STATE_LOADING: string = 'loading';
@@ -37,6 +39,8 @@ const STATE_FAILED: string = 'failed';
 
 /** 一个上限：分区清单来自页面，异常页面不能让我们建出无限行。 */
 const MAX_SECTIONS: number = 64;
+/** 分区按钮文案的字符上限：页面给的 label 只作为按钮文字，超长一律截断。 */
+const MAX_SECTION_LABEL_CHARS: number = 64;
 /** 就绪文档的轮询周期：页面内点击与原生点击都会改 selected，需要跟手。 */
 const POLL_MS: number = 900;
 /** 文档已加载但桥一直不就绪的容忍上限：超时落到失败卡，给出重试。 */
@@ -58,6 +62,42 @@ export interface DesktopNativePluginSnapshot {
 
 export function emptyDesktopNativePluginSnapshot(): DesktopNativePluginSnapshot {
   return { ready: false, sections: [], selected: '', closeRequested: false };
+}
+
+/**
+ * 宿主形态归一化：只放行三个显式取值，其余（含空串 / 未知值）一律按设置分区处理。
+ *
+ * 【为什么不让未知值透传】模式字符串会在文档开始写进页面全局，页面据此切形态；
+ * 透传任意字符串等于把"宿主长什么样"交给外部输入。
+ */
+export function desktopNativePluginSurfaceMode(value: string): string {
+  if (value === DESKTOP_NATIVE_PLUGIN_MODE_RIGHT_DOCK) {
+    return DESKTOP_NATIVE_PLUGIN_MODE_RIGHT_DOCK;
+  }
+  if (value === DESKTOP_NATIVE_PLUGIN_MODE_MAIN_PANEL) {
+    return DESKTOP_NATIVE_PLUGIN_MODE_MAIN_PANEL;
+  }
+  return DESKTOP_NATIVE_PLUGIN_MODE_SETTINGS;
+}
+
+/**
+ * 页面给出的分区名 → 可安全显示的按钮文案。
+ *
+ * 【为什么必须净化】label 是页面（含第三方插件）可控的字符串，会直接进原生外壳。
+ * 这里去掉控制字符、合并首尾空白并截断长度，空则退回 id；**标题栏本身**不用它，
+ * 只用原生常量（见标题资源），避免页面伪造原生标题。
+ */
+export function safeDesktopNativePluginLabel(label: string, fallback: string): string {
+  let out: string = '';
+  for (let i = 0; i < label.length && out.length < MAX_SECTION_LABEL_CHARS; i++) {
+    const code: number = label.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) {
+      continue;
+    }
+    out += label.charAt(i);
+  }
+  const trimmed: string = out.trim();
+  return trimmed.length > 0 ? trimmed : fallback;
 }
 
 /**
@@ -238,8 +278,14 @@ export struct DesktopNativePluginSurface {
     this.loadSurface();
   }
 
+  /** 宿主形态是否属于"整页宿主"（右侧坞 / 主区插件面板）：这类页面的首帧比设置分区慢。 */
+  private pageHost(): boolean {
+    const mode: string = desktopNativePluginSurfaceMode(this.mode);
+    return mode === DESKTOP_NATIVE_PLUGIN_MODE_RIGHT_DOCK || mode === DESKTOP_NATIVE_PLUGIN_MODE_MAIN_PANEL;
+  }
+
   private navigationTimeout(): number {
-    return this.mode === DESKTOP_NATIVE_PLUGIN_MODE_RIGHT_DOCK ? 20000 : 15000;
+    return this.pageHost() ? 20000 : 15000;
   }
 
   private loadSurface(): void {
@@ -300,10 +346,10 @@ export struct DesktopNativePluginSurface {
    *   3) 只对顶层文档生效，跨源文档 / 子帧不注入任何东西。
    */
   private startScripts(): Array<ScriptItem> {
-    const mode: string = JSON.stringify(this.mode === DESKTOP_NATIVE_PLUGIN_MODE_RIGHT_DOCK ?
-      DESKTOP_NATIVE_PLUGIN_MODE_RIGHT_DOCK : DESKTOP_NATIVE_PLUGIN_MODE_SETTINGS);
+    const mode: string = JSON.stringify(desktopNativePluginSurfaceMode(this.mode));
     const session: string = JSON.stringify(this.sessionId);
-    const sessionAssignment: string = this.mode === DESKTOP_NATIVE_PLUGIN_MODE_RIGHT_DOCK ?
+    const sessionAssignment: string = desktopNativePluginSurfaceMode(this.mode) ===
+      DESKTOP_NATIVE_PLUGIN_MODE_RIGHT_DOCK ?
       `globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__ = ${session};` : '';
     const script: string = `if (window === window.top) { try {
       globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__ = ${mode};
@@ -491,21 +537,56 @@ export struct DesktopNativePluginSurface {
     return this.getUIContext().getHostContext()?.resourceManager.getStringSync(res.id) ?? '';
   }
 
+  /**
+   * 标题栏文案：**只用原生常量**。
+   *
+   * 【为什么主区面板不复用页面 label】页面（尤其第三方插件）能改 label，若把它当标题，
+   * 就等于允许页面伪造原生外壳的标题。分区按钮用净化后的 label，标题始终由宿主决定。
+   */
+  private headerRes(): Resource {
+    const mode: string = desktopNativePluginSurfaceMode(this.mode);
+    if (mode === DESKTOP_NATIVE_PLUGIN_MODE_RIGHT_DOCK) {
+      return $r('app.string.desktop_native_plugin_dock_title');
+    }
+    if (mode === DESKTOP_NATIVE_PLUGIN_MODE_MAIN_PANEL) {
+      return $r('app.string.desktop_native_plugin_main_title');
+    }
+    return $r('app.string.desktop_native_plugin_surface_title');
+  }
+
+  private loadingRes(): Resource {
+    return desktopNativePluginSurfaceMode(this.mode) === DESKTOP_NATIVE_PLUGIN_MODE_MAIN_PANEL ?
+      $r('app.string.desktop_native_plugin_main_loading') : $r('app.string.desktop_native_plugin_surface_loading');
+  }
+
+  private unavailableRes(): Resource {
+    return desktopNativePluginSurfaceMode(this.mode) === DESKTOP_NATIVE_PLUGIN_MODE_MAIN_PANEL ?
+      $r('app.string.desktop_native_plugin_main_unavailable') : $r('app.string.desktop_native_plugin_surface_unavailable');
+  }
+
+  private failedRes(): Resource {
+    return desktopNativePluginSurfaceMode(this.mode) === DESKTOP_NATIVE_PLUGIN_MODE_MAIN_PANEL ?
+      $r('app.string.desktop_native_plugin_main_failed') : $r('app.string.desktop_native_plugin_surface_failed');
+  }
+
+  private emptyRes(): Resource {
+    return desktopNativePluginSurfaceMode(this.mode) === DESKTOP_NATIVE_PLUGIN_MODE_MAIN_PANEL ?
+      $r('app.string.desktop_native_plugin_main_empty') : $r('app.string.desktop_native_plugin_surface_empty');
+  }
+
   @Builder
   private statusOverlay() {
     if (this.surfaceState === STATE_LOADING) {
       Column({ space: 10 }) {
         Progress({ value: 25, total: 100, type: ProgressType.Linear }).width(160)
-        Text($r('app.string.desktop_native_plugin_surface_loading'))
+        Text(this.loadingRes())
           .fontSize(13).fontColor($r('sys.color.font_secondary')).textAlign(TextAlign.Center)
           .padding({ left: 24, right: 24 })
       }.width('100%').height('100%').justifyContent(FlexAlign.Center)
       .hitTestBehavior(HitTestMode.None)
     } else if (this.surfaceState === STATE_UNAVAILABLE || this.surfaceState === STATE_FAILED) {
       Column({ space: 12 }) {
-        Text(this.surfaceState === STATE_UNAVAILABLE
-          ? $r('app.string.desktop_native_plugin_surface_unavailable')
-          : $r('app.string.desktop_native_plugin_surface_failed'))
+        Text(this.surfaceState === STATE_UNAVAILABLE ? this.unavailableRes() : this.failedRes())
           .fontSize(13).fontColor($r('sys.color.font_secondary')).textAlign(TextAlign.Center)
           .padding({ left: 24, right: 24 })
         if (this.surfaceState === STATE_UNAVAILABLE) {
@@ -529,9 +610,7 @@ export struct DesktopNativePluginSurface {
   private selectorRow() {
     Column({ space: 8 }) {
       Row({ space: 12 }) {
-        Text(this.mode === DESKTOP_NATIVE_PLUGIN_MODE_RIGHT_DOCK
-          ? $r('app.string.desktop_native_plugin_dock_title')
-          : $r('app.string.desktop_native_plugin_surface_title'))
+        Text(this.headerRes())
           .fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('sys.color.font_primary'))
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
         Button($r('app.string.desktop_native_plugin_surface_reload'), { buttonStyle: ButtonStyleMode.TEXTUAL })
@@ -539,11 +618,18 @@ export struct DesktopNativePluginSurface {
           .padding({ left: 8, right: 8 }).borderRadius(8)
           .focusOnTouch(false)
           .onClick((): void => { this.reload(); })
+        if (desktopNativePluginSurfaceMode(this.mode) === DESKTOP_NATIVE_PLUGIN_MODE_MAIN_PANEL) {
+          Button($r('app.string.desktop_native_plugin_main_close'), { buttonStyle: ButtonStyleMode.TEXTUAL })
+            .key('desktopNativePluginMainClose').height(32).fontSize(12)
+            .padding({ left: 8, right: 8 }).borderRadius(8)
+            .focusOnTouch(false)
+            .onClick((): void => { this.onClose(); })
+        }
       }.width('100%').alignItems(VerticalAlign.Center)
       if (this.sections.length > 0) {
         Flex({ direction: FlexDirection.Row, wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start }) {
           ForEach(this.sections, (row: DesktopNativePluginSection): void => {
-            Button(row.label.length > 0 ? row.label : row.id, { buttonStyle: ButtonStyleMode.NORMAL })
+            Button(safeDesktopNativePluginLabel(row.label, row.id), { buttonStyle: ButtonStyleMode.NORMAL })
               .key('desktopNativePluginSurfaceSection-' + row.id)
               .height(32).fontSize(12).fontWeight(this.selected === row.id ? FontWeight.Medium : FontWeight.Normal)
               .constraintSize({ minWidth: 64, maxWidth: 220 })
@@ -552,12 +638,12 @@ export struct DesktopNativePluginSurface {
               .border({ width: this.selected === row.id ? 0 : 0.5, color: $r('app.color.workspace_border') })
               .fontColor(this.selected === row.id ? Color.White : $r('sys.color.font_primary'))
               .accessibilitySelected(this.selected === row.id)
-              .accessibilityText(row.label.length > 0 ? row.label : row.id)
+              .accessibilityText(safeDesktopNativePluginLabel(row.label, row.id))
               .onClick((): void => { this.choose(row.id); })
           }, (row: DesktopNativePluginSection): string => row.id)
         }.width('100%')
       } else if (this.catalogReady) {
-        Text($r('app.string.desktop_native_plugin_surface_empty'))
+        Text(this.emptyRes())
           .fontSize(12).fontColor($r('sys.color.font_tertiary')).width('100%')
       }
       if (this.notice.length > 0) {
@@ -575,7 +661,7 @@ export struct DesktopNativePluginSurface {
         if (this.surfaceState !== STATE_UNAVAILABLE) {
           Web({ src: 'about:blank', controller: this.controller, incognitoMode: true })
             .key('desktopNativePluginSurfacePage')
-            .accessibilityText($r('app.string.desktop_native_plugin_surface_title'))
+            .accessibilityText(this.headerRes())
             .width('100%').height('100%')
             .opacity(this.surfaceState === STATE_READY ? 1 : 0)
             .hitTestBehavior(this.surfaceState === STATE_READY ? HitTestMode.Default : HitTestMode.None)
@@ -609,7 +695,7 @@ export struct DesktopNativePluginSurface {
                 return;
               }
               this.readyDoc = true;
-              this.bridgeDeadline = Date.now() + (this.mode === DESKTOP_NATIVE_PLUGIN_MODE_RIGHT_DOCK ?
+              this.bridgeDeadline = Date.now() + (this.pageHost() ?
                 this.navigationTimeout() : BRIDGE_TIMEOUT_MS);
               this.startPolling();
               this.poll().catch((): void => {});
@@ -643,7 +729,8 @@ export struct DesktopNativePluginSurface {
       }.width('100%').layoutWeight(1)
     }
     .width('100%').height('100%')
-    .backgroundColor($r('app.color.desktop_settings_panel'))
+    .backgroundColor(desktopNativePluginSurfaceMode(this.mode) === DESKTOP_NATIVE_PLUGIN_MODE_MAIN_PANEL ?
+      $r('app.color.workspace_canvas') : $r('app.color.desktop_settings_panel'))
     .onVisibleAreaChange([0.0, 1.0], (isVisible: boolean, ratio: number): void => {
       this.hostVisible = isVisible || ratio > 0;
       if (this.hostVisible) {

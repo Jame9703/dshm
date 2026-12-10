@@ -56,9 +56,14 @@ export function settingsHandoffSource(source, enabled = true) {
   return changes.reduce((text, [before, after]) => replaceOne(text, before, after), original);
 }
 
+/*
+ * 原生嵌入的三种载体（settings 设置分区 / right-dock 右坞页签 / main-panel 原版 main 面板）
+ * 都不该在这块 WebView 里起 onboarding：它属于桌面工作区的首启引导，不是插件正文的一部分。
+ * 模式字符串与 `hostcore/plugins/dshm-native-plugin-surface/lib/client.js` 的 MODE_* 一一对应。
+ */
 const onboardingHook = 'onboardingActive=useSessions(state=>{';
 const settingsOnlyGuard = '/* DSHM_EMBED_SKIP_ONBOARDING */if(globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__==="settings")return false;';
-const onboardingGuard = '/* DSHM_EMBED_SKIP_ONBOARDING */if(["settings","right-dock"].includes(globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__))return false;';
+const onboardingGuard = '/* DSHM_EMBED_SKIP_ONBOARDING */if(["settings","right-dock","main-panel"].includes(globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__))return false;';
 
 export function settingsEmbedOnboardingSource(source) {
   const embedded = onboardingHook + onboardingGuard;

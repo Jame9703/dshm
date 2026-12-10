@@ -2,7 +2,7 @@
   "name": "@deepseek-ai/dshm-native-plugin-surface",
   "version": "0.0.0",
   "private": true,
-  "description": "DSHM 端侧插件：把官方插件面搬进原生表面（ArkUI 外壳 + 嵌入 WebView 正文）。原生在 document start 写入 __DSHM_NATIVE_PLUGIN_SURFACE_MODE__ 才生效：'settings' 注册官方 main 槽位，用 renderFactorySlot 渲染真实 settings.section.view；'right-dock' 不换页，只让上游 rightbar 显示并用 ctx.sidebarRight.openTabIn(sessionId, kind) 选中注册表里的原版页签（会话由 __DSHM_OPEN_WORKSPACE_SESSION__ 绑定）。两模式都经 __DSHM_NATIVE_PLUGIN_SURFACE__ 暴露 snapshot()/select()。",
+  "description": "DSHM 端侧插件：把官方插件面搬进原生表面（ArkUI 外壳 + 嵌入 WebView 正文）。原生在 document start 写入 __DSHM_NATIVE_PLUGIN_SURFACE_MODE__ 才生效：'settings' 注册官方 main 槽位，用 renderFactorySlot 渲染真实 settings.section.view；'right-dock' 不换页，只让上游 rightbar 显示并用 ctx.sidebarRight.openTabIn(sessionId, kind) 选中注册表里的原版页签（会话由 __DSHM_OPEN_WORKSPACE_SESSION__ 绑定）；'main-panel' 不注册槽位，从 ctx.slots.entries('main') 与 sidebar.panellist 的同名 id/key 发现插件自己的原版 main 面板，用 ctx.layout.selectPanel(id) 选中（目标由 __DSHM_NATIVE_PLUGIN_SURFACE_PANEL_ID__ 指定）。三模式都经 __DSHM_NATIVE_PLUGIN_SURFACE__ 暴露 snapshot()/select()。",
   "type": "module",
   "main": "lib/index.js",
   "exports": {

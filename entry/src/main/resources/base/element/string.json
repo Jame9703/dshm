@@ -647,6 +647,10 @@
       "value": "插件"
     },
     {
+      "name": "desktop_experiment_plugin_panels",
+      "value": "插件面板"
+    },
+    {
       "name": "desktop_experiment_schedule",
       "value": "自动化任务"
     },

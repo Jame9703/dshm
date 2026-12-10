@@ -627,6 +627,10 @@
       "value": "Plugins"
     },
     {
+      "name": "desktop_experiment_plugin_panels",
+      "value": "Plugin panels"
+    },
+    {
       "name": "desktop_experiment_schedule",
       "value": "Scheduled tasks"
     },

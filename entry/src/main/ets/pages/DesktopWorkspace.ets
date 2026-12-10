@@ -140,7 +140,8 @@ import { desktopDockCloseFloat, desktopDockCloseTab, desktopDockFloat, desktopDo
   DesktopDockKind, emptyDesktopDock } from '../desktop/DesktopRightDock';
 import type { DesktopDockChatTarget, DesktopDockFloat, DesktopDockLayout, DesktopDockPane, DesktopDockRect, DesktopDockTab } from '../desktop/DesktopRightDock';
 import { readDesktopDock, readDesktopDockTerminals, saveDesktopDock } from '../desktop/DesktopRightDockPreference';
-import { DESKTOP_NATIVE_PLUGIN_MODE_RIGHT_DOCK, DesktopNativePluginSurface } from '../desktop/DesktopNativePluginSurface';
+import { DESKTOP_NATIVE_PLUGIN_MODE_MAIN_PANEL, DESKTOP_NATIVE_PLUGIN_MODE_RIGHT_DOCK,
+  DesktopNativePluginSurface } from '../desktop/DesktopNativePluginSurface';
 import { DesktopBrowserHistory } from '../desktop/DesktopBrowserHistory';
 import { copyDesktopReferenceImage, DesktopReferenceAction, openDesktopReferenceFile, saveDesktopReferenceFile } from '../desktop/DesktopReferenceActions';
 import { DesktopReferenceSource } from '../desktop/DesktopReferenceActions';
@@ -9928,6 +9929,22 @@ struct DesktopWorkspace {
           .accessibilityText($r('app.string.desktop_experiment_plugins')).accessibilitySelected(this.panel === 'plugins')
           .enabled(!this.switching).focusOnTouch(false).onClick((): void => { this.openPlugins(); })
           .onHover((hovered: boolean): void => { this.chromeHover('navPlugins', hovered); })
+        // 插件自己注册的 WebUI 主面板入口：原生主区承载，仍是 ArkTS 外壳 + 同源沙箱页。
+        Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+          this.SidebarIconLabel($r('app.media.dsh_sidebar_panel_outline'), $r('app.string.desktop_experiment_plugin_panels'))
+        }.key('desktopSidebarPluginPanelsLauncher').height(this.sidebarCollapsed ? 36 : 32)
+          .borderRadius(12)
+          .width(this.sidebarCollapsed ? '100%' : 'calc(100% - 6vp)')
+          .margin({ left: this.sidebarCollapsed ? 0 : 3, right: this.sidebarCollapsed ? 0 : 3 })
+          .padding({ left: this.sidebarCollapsed ? 0 : 9, right: this.sidebarCollapsed ? 0 : 9 })
+          .align(this.sidebarCollapsed ? Alignment.Center : Alignment.Start)
+          .backgroundColor(this.panel === 'plugin-panels' ? $r('app.color.workspace_selection') :
+            this.chromeHoverFill('navPluginPanels'))
+          .hoverEffect(HoverEffect.None)
+          .accessibilityText($r('app.string.desktop_experiment_plugin_panels'))
+          .accessibilitySelected(this.panel === 'plugin-panels')
+          .enabled(!this.switching).focusOnTouch(false).onClick((): void => { this.panel = 'plugin-panels'; })
+          .onHover((hovered: boolean): void => { this.chromeHover('navPluginPanels', hovered); })
         if (this.scheduleLauncherPinned) { this.SidebarScheduleLauncher() }
         this.SidebarShortcut($r('app.media.dsh_settings_trigger'), $r('app.string.desktop_workspace_settings'),
           (): void => { this.openSettings(); }, false)
@@ -11629,6 +11646,12 @@ struct DesktopWorkspace {
                     this.openWeb(false, 'schedule', this.sessionId, undefined, undefined, undefined, undefined, location);
                   }
                 })
+              } else if (this.panel === 'plugin-panels') {
+                // 主区承载插件独立注册的 WebUI 主面板：原生标题 / 顶部操作 / 载入态 + 同源沙箱页。
+                // 侧栏、顶栏与右坞仍由原生工作台承担（保持非会话面板的既有行为）。
+                DesktopNativePluginSurface({ launchUrl: this.hostUrl, mode: DESKTOP_NATIVE_PLUGIN_MODE_MAIN_PANEL,
+                  compact: this.workbenchWidth < 768,
+                  onClose: (): void => { this.panel = 'session'; } })
               } else if (this.panel !== 'session') {
                 Column() {
                   Text(this.error || this.hostError || $r('app.string.desktop_experiment_loading'))

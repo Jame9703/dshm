@@ -11,6 +11,12 @@
     { "name": "desktop_native_plugin_surface_retry", "value": "重试" },
     { "name": "desktop_native_plugin_surface_reload", "value": "重新载入" },
     { "name": "desktop_native_plugin_surface_empty", "value": "插件尚未提供可切换的设置分区。" },
-    { "name": "desktop_native_plugin_surface_select_failed", "value": "插件设置页拒绝了这次分区切换。" }
+    { "name": "desktop_native_plugin_surface_select_failed", "value": "插件设置页拒绝了这次分区切换。" },
+    { "name": "desktop_native_plugin_main_title", "value": "插件面板" },
+    { "name": "desktop_native_plugin_main_loading", "value": "正在载入插件面板…" },
+    { "name": "desktop_native_plugin_main_unavailable", "value": "当前没有可用的宿主地址，无法打开插件面板。" },
+    { "name": "desktop_native_plugin_main_failed", "value": "插件面板加载失败，请重试。" },
+    { "name": "desktop_native_plugin_main_empty", "value": "插件尚未提供可切换的插件面板。" },
+    { "name": "desktop_native_plugin_main_close", "value": "返回会话" }
   ]
 }

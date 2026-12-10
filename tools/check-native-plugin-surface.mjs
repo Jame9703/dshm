@@ -118,10 +118,50 @@ function checkDock(source) {
   assert.equal(state.api.select('unregistered'), false);
 }
 
+function checkMainPanel(source) {
+  const mainId = 'original-qa-main';
+  const timers = [];
+  let selected = '';
+  let mounted = false;
+  const state = boot(source, 'main-panel', {
+    globals: { setTimeout: (run) => timers.push(run), clearTimeout() {} },
+    ctx: {
+      slots: {
+        subscribe: () => () => {},
+        entries: (name) => {
+          if (name === 'main') return [{ options: { key: mainId } }, { options: { key: 'plugins' } }];
+          if (name === 'sidebar.panellist') return [
+            { options: { id: mainId, label: () => 'Original main panel' } },
+            { options: { id: 'orphan' } },
+            { options: { id: 'plugins' } },
+          ];
+          return [];
+        },
+      },
+      layout: {
+        panelInfo: { getSnapshot: () => ({ activePanelId: selected }) },
+        selectPanel: (id) => { selected = id; },
+      },
+    },
+    querySelector: (selector) => mounted && selector === '[data-global-panel]' ? {} : null,
+  });
+  assert.equal(state.panel, undefined);
+  assert.equal(state.api.snapshot().sections.length, 1);
+  assert.equal(state.api.snapshot().sections[0].label, 'Original main panel');
+  assert.equal(state.api.select('orphan'), false);
+  assert.equal(state.api.select('plugins'), false);
+  assert.equal(state.api.select(mainId), true);
+  assert.equal(selected, mainId);
+  assert.equal(state.api.snapshot().ready, false);
+  mounted = true;
+  for (let i = 0; i < 4 && i < timers.length && !state.api.snapshot().ready; i++) timers[i]();
+  assert.equal(state.api.snapshot().ready, true);
+}
+
 const picker = 'const onboardingActive=useSessions(state=>{return true;}); onboardingActive';
 const adapted = settingsEmbedOnboardingSource(picker);
 assert.equal(settingsEmbedOnboardingSource(adapted), adapted);
-for (const mode of [undefined, 'settings', 'right-dock']) {
+for (const mode of [undefined, 'settings', 'right-dock', 'main-panel']) {
   const active = runInNewContext(adapted, {
     __DSHM_NATIVE_PLUGIN_SURFACE_MODE__: mode,
     useSessions: (use) => use({}),
@@ -131,6 +171,7 @@ for (const mode of [undefined, 'settings', 'right-dock']) {
 assert.throws(() => settingsEmbedOnboardingSource('changed upstream selector'));
 check(original);
 checkDock(original);
+checkMainPanel(original);
 if (process.argv.includes('--self-test')) {
   const mutants = [
     original.replace('if (mode === MODE_SETTINGS) {', 'if (true) {'),
@@ -140,9 +181,12 @@ if (process.argv.includes('--self-test')) {
   const noRetry = original.replace('dock.opened = openSessionOnce(dock.sessionId);', 'dock.opened = true;');
   assert.ok(noRetry !== original, 'expected dock retry mutation anchor was not found');
   assert.throws(() => checkDock(noRetry));
+  const withoutMainEntry = original.replace('RESERVED_MAIN_KEYS.has(id) || !mainKeys.has(id)', 'RESERVED_MAIN_KEYS.has(id)');
+  assert.ok(withoutMainEntry !== original, 'expected main panel registration mutation anchor was not found');
+  assert.throws(() => checkMainPanel(withoutMainEntry));
   mutants.forEach((source) => {
     assert.ok(source !== original, 'expected mutation anchor was not found');
     assert.throws(() => check(source));
   });
 }
-console.log('Native plugin settings surface passed.');
+console.log('Native plugin settings, right-dock and main panels passed.');

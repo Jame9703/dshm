@@ -9,14 +9,18 @@ window.__ModuleLoader__.load({
 /**
  * DSHM 端侧的 **原生插件面** —— 浏览器半边（嵌在原生表面的 WebView 里）。
  *
- * ── 两个载体，同一套桥 ─────────────────────────────────────────────
+ * ── 三个载体，同一套桥 ─────────────────────────────────────────────
  * · `settings`（第一轮，原生设置页）：把官方 `settings.section` 分区搬进原生设置外壳。
  *   注册一个专用 `main` 面板并 `ctx.layout.selectPanel()`，WebView 整块只剩分区正文。
  * · `right-dock`（第二轮，原生右侧坞页签）：**不碰布局、不换页**，只让上游 `rightbar`
  *   在 WebView 里显示，并用 CSS 把 dsh 其余列收起 ⇒ 原生坞里看到的就是插件自己的
  *   真实右侧页签（Better Sidebar 的 `files` 等），一个像素都不重画。
+ * · `main-panel`（第三轮，原生内容区）：**不注册任何槽位**，只从真实台账里发现
+ *   "插件自己的原版 main 面板"（`ctx.slots.entries('main')` 的 keyed key 与
+ *   `sidebar.panellist` 的 list id 同源对齐），再用真实 `ctx.layout.selectPanel()`
+ *   选中它，CSS 只放行这一块（原生标题栏 / 返回 / 导航仍是原生的）。
  *
- * 两模式都只在原生于 document start 写入 `globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__`
+ * 三模式都只在原生于 document start 写入 `globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__`
  * 时才生效；其它环境（桌面网页、普通壳）`apply()` 立即 return，零注册、零副作用。
  *
  * ── 核实的官方契约（本机 alpha.3，dist/core/work/dsh-core-0.2.3-alpha.3+dshm.28）────
@@ -45,10 +49,23 @@ window.__ModuleLoader__.load({
  *   （`data-sidebar-right-panel` 值是 `push|fullscreen`，展开时另有 `data-sidebar-right-open`）；
  *   页签体 `[data-sidebar-right-tab="<occurrence>"]`；帧 `div:has(> [data-shell-bottom])`。
  *   `RightbarRoot` 只为 `views` 里的会话渲染（`visible = panelInfo.activePanelId === null`）。
+ * · `main` 是 **keyed** 槽位（ui-layout `src/client/index.ts:75` / `:202`），保留 key
+ *   `conversation` 托管会话正文；`ctx.slots.entries('main')` 是原始注册（含被遮蔽项），
+ *   `entriesOfSlot('main')` 是每格赢家。`ctx.layout.selectPanel(id)` 的前置校验是
+ *   `ctx.slots.entries('main').some(e => e.options.key === id)`，未注册即抛
+ *   `layout.selectPanel: main panel "<id>" is not registered`（`service.ts:72-80`）。
+ * · `sidebar.panellist` 是 **list** 槽位（ui-sidebar `contract/slots.ts:53`）；它的
+ *   `options.id` 与 main 的 `options.key` 是同一个 `MainPanelId`
+ *   （`service.ts:15-16`：Identity shared by a sidebar panel entry and its main-slot
+ *   occupant）。原生侧栏清单与原生面板注册表就是按这个身份对齐的。
+ * · 布局锚点（CSS 只认这些，不认哈希类名）：main 面板包装 `[data-global-panel]`
+ *   （`AppFrame.tsx:57`，`activePanelId !== null` 时才出现），帧
+ *   `div:has(> [data-shell-bottom])`。
  *
  * ── 纪律 ──────────────────────────────────────────────────────────
- * · 不注册 `settings.section`、不改上游插件、不重画页签正文。
- * · 非显式模式零副作用；`settings` 模式行为与本轮之前逐字节等价。
+ * · 不注册 `settings.section`、不改上游插件、不重画页签正文；`main-panel` 模式连
+ *   `main` 槽位都不注册（正文就是插件自己的原版面板）。
+ * · 非显式模式零副作用；`settings` / `right-dock` 模式行为与本轮之前逐字节等价。
  * · 所有订阅与定时器都在 `ctx.effect` 的清理里撤掉，不留全局残留。
  *
  * @module dshm-native-plugin-surface/client
@@ -101,6 +118,34 @@ const MODE_SETTINGS = 'settings';
 /** 载体二：原生右侧坞页签（只显示上游 `rightbar`）。 */
 const MODE_RIGHT_DOCK = 'right-dock';
 
+/** 载体三：原生内容区里的**原版插件 main 面板**（不注册槽位，只选中别人的）。 */
+const MODE_MAIN_PANEL = 'main-panel';
+
+/** 原生在 document start 写入目标面板 id 的全局名（仅 main-panel 模式读）。 */
+const PANEL_GLOBAL = '__DSHM_NATIVE_PLUGIN_SURFACE_PANEL_ID__';
+
+/** keyed main 槽位名（ui-layout 声明，原生面板的落点）。 */
+const MAIN_SLOT = 'main';
+
+/** 侧栏面板清单槽位名（list，id 与 main 的 key 同源）。 */
+const PANEL_LIST_SLOT = 'sidebar.panellist';
+
+/**
+ * 根属性：本面已经在承载一个**已选中**的原版 main 面板。
+ * CSS 只在它和 `[data-global-panel]` 同时在场时才收列/pin，选中前不动布局。
+ */
+const SURFACE_PANEL_ATTR = 'data-dshm-native-surface-panel';
+
+/**
+ * 不是"插件自己的原版 main 面板"的保留 key（**只按 key 过滤**，不按包名白名单）：
+ * · `conversation`  —— stock 会话正文（`main` 的保留 key，AppFrame 的默认页）；
+ * · `plugins` / `schedules` / `forge-review` —— 随包内置面板（原生另有自己的宿主页，
+ *   不在这块内容区里重画一遍）；
+ * · `MAIN_KEY`     —— 本插件 `settings` 模式专用的伴生面板（不是第三方原版面板）。
+ * 这些 id 只用于"别把伴生面/内置面当插件面板"；任何第三方插件注册的 key 都放行。
+ */
+const RESERVED_MAIN_KEYS = new Set(['conversation', 'plugins', 'schedules', 'forge-review', MAIN_KEY]);
+
 /** 右坞：上游面板的 DOM 锚点（属性名，值见 module 文档）。 */
 const PANEL_ATTR = 'data-sidebar-right-panel';
 const PANEL_SESSION_ATTR = 'data-sidebar-right-session';
@@ -141,6 +186,23 @@ const dock = {
 	error: ''
 };
 
+/**
+ * 原版 main 面板面的状态。
+ * `target` 是原生写死的目标 id（可为空 ⇒ 取目录第一条）；
+ * `selected` 是**当前选中**的 id（已交给 `ctx.layout.selectPanel`）；
+ * `catalog` 是"既有 main 注册、又有侧栏词条"的插件面板（`{id,label}`，栏序）。
+ */
+const panel = {
+	target: '',
+	selected: '',
+	catalog: [],
+	ready: false,
+	error: ''
+};
+
+/** main-panel 的有界复查调度器（effect 作用域内装配；桥上的 `select()` 也用它）。 */
+let schedulePanelSettle = null;
+
 /** 订阅者（React 正文 + 不需要其它消费者；原生走轮询/native 回调）。 */
 const listeners = new Set();
 
@@ -177,6 +239,16 @@ function readMode() {
 function readSessionId() {
 	try {
 		const value = globalThis[SESSION_GLOBAL];
+		return typeof value === 'string' ? value : '';
+	} catch (error) {
+		return '';
+	}
+}
+
+/** 读原生写入的目标面板 id（main-panel 模式；空串 ⇒ 目录第一条）。 */
+function readPanelId() {
+	try {
+		const value = globalThis[PANEL_GLOBAL];
 		return typeof value === 'string' ? value : '';
 	} catch (error) {
 		return '';
@@ -591,6 +663,253 @@ function makeDockBridge(ctx) {
 }
 
 /**
+ * 台账读数：优先用 `entriesOfSlot()`（每格赢家，与侧栏清单同语义），
+ * 槽位未声明或旧实现没有该方法时退回 `entries()`（原始注册）。
+ * @param ctx - 客户端根上下文。
+ * @param name - 槽位名。
+ * @returns 条目数组（永不为 null）。
+ */
+function liveEntries(ctx, name) {
+	const slots = ctx.slots;
+	if (slots === null || slots === undefined) return [];
+	try {
+		if (typeof slots.entriesOfSlot === 'function') {
+			const winners = slots.entriesOfSlot(name);
+			if (winners !== null && winners !== undefined) return winners;
+		}
+	} catch (error) { /* 退回 entries() */ }
+	try {
+		if (typeof slots.entries === 'function') return slots.entries(name) || [];
+	} catch (error) { /* 槽位尚未声明 */ }
+	return [];
+}
+
+/** 当前 main 槽位里真实存在的 keyed key 集合（`selectPanel` 的准入集合，取自 `entries()`）。 */
+function readMainKeys(ctx) {
+	const keys = new Set();
+	let entries = [];
+	try {
+		// 与 `LayoutController.selectPanel` 的前置校验同一台账（ui-layout index.ts:193-194）
+		entries = ctx.slots.entries(MAIN_SLOT) || [];
+	} catch (error) {
+		entries = liveEntries(ctx, MAIN_SLOT);
+	}
+	for (const entry of entries) {
+		const options = entry !== null && entry !== undefined ? entry.options : undefined;
+		const key = options !== undefined && typeof options.key === 'string' ? options.key : '';
+		if (key.length > 0) keys.add(key);
+	}
+	return keys;
+}
+
+/**
+ * 从真实台账现读"插件自己的原版 main 面板"目录。
+ *
+ * 判据只有两条，**没有包名白名单**：
+ *   1. `sidebar.panellist` 有这一条（id 非空）——它是原生侧栏里的那个面板；
+ *   2. `main` 槽位有同名 key——`MainPanelId` 是两侧共享的身份
+ *      （ui-layout service.ts:15-16），所以 id === key。
+ * 另按 `RESERVED_MAIN_KEYS` 丢掉伴生面与内置面（只按 key，不按 module）。
+ *
+ * @param ctx - 客户端根上下文。
+ * @returns `[{id, label}]`，按侧栏 `order` 升序（同 order 保持注册顺序）。
+ */
+function readPanelCatalog(ctx) {
+	const mainKeys = readMainKeys(ctx);
+	const rows = [];
+	const seen = new Set();
+	for (const entry of liveEntries(ctx, PANEL_LIST_SLOT)) {
+		const options = entry !== null && entry !== undefined ? entry.options : undefined;
+		const id = options !== undefined && typeof options.id === 'string' ? options.id : '';
+		if (id.length === 0 || seen.has(id)) continue;
+		if (RESERVED_MAIN_KEYS.has(id) || !mainKeys.has(id)) continue;
+		seen.add(id);
+		const order = options !== undefined && typeof options.order === 'number' ? options.order : 0;
+		const label = resolveLabel(entry);
+		rows.push({ id, order, label: label.length > 0 ? label : id });
+	}
+	rows.sort((left, right) => left.order - right.order);
+	return rows.map((row) => ({ id: row.id, label: row.label }));
+}
+
+/** 根布局当前选中的 main 面板 id（`panelInfo.activePanelId`，null ⇒ 会话正文）。 */
+function activePanelId(ctx) {
+	try {
+		const info = ctx.layout !== null && ctx.layout !== undefined ? ctx.layout.panelInfo : undefined;
+		if (info !== null && info !== undefined && typeof info.getSnapshot === 'function') {
+			const value = info.getSnapshot();
+			return value !== null && value !== undefined && typeof value.activePanelId === 'string'
+				? value.activePanelId : '';
+		}
+	} catch (error) { /* 布局未就位 */ }
+	return '';
+}
+
+/**
+ * 用真实 `ctx.layout.selectPanel()` 选中一个 main 面板。
+ * 未注册 key 时上游抛错（service.ts:72-80）；这里吞掉并返回 false，由 `ready` 表达结果。
+ * @param ctx - 客户端根上下文。
+ * @param id - 目录里的 main key。
+ * @returns 是否成功发起选择。
+ */
+function selectMainPanel(ctx, id) {
+	try {
+		const layout = ctx.layout;
+		if (layout !== null && layout !== undefined && typeof layout.selectPanel === 'function') {
+			layout.selectPanel(id);
+			return true;
+		}
+	} catch (error) { /* 未注册 / 布局未就位 */ }
+	return false;
+}
+
+/** 根文档属性：arm / disarm 只在本面里做，卸载时一定撤掉。 */
+function setSurfacePanelAttr(id) {
+	try {
+		const root = typeof document !== 'undefined' && document !== null ? document.documentElement : null;
+		if (root !== null && root !== undefined && root.getAttribute(SURFACE_PANEL_ATTR) !== id) {
+			root.setAttribute(SURFACE_PANEL_ATTR, id);
+		}
+	} catch (error) { /* 没有文档根：CSS 不生效，功能不受影响 */ }
+}
+
+/** 撤掉根文档属性（只在是我们写的时候撤，避免踩到别处）。 */
+function clearSurfacePanelAttr() {
+	try {
+		const root = typeof document !== 'undefined' && document !== null ? document.documentElement : null;
+		if (root !== null && root !== undefined && root.hasAttribute(SURFACE_PANEL_ATTR)) {
+			root.removeAttribute(SURFACE_PANEL_ATTR);
+		}
+	} catch (error) { /* 同上 */ }
+}
+
+/** 上游 main 面板包装是否已经在屏（`[data-global-panel]` 只在选中全局面板时出现）。 */
+function mainPanelPresent() {
+	if (typeof document === 'undefined' || document === null) return false;
+	try {
+		return document.querySelector('[data-global-panel]') !== null;
+	} catch (error) {
+		return false;
+	}
+}
+
+/** 目标面板是否已经真正上屏：选中态与 DOM 锚点同时成立。 */
+function mainPanelVisible(ctx) {
+	return panel.selected.length > 0
+		&& activePanelId(ctx) === panel.selected
+		&& mainPanelPresent();
+}
+
+/**
+ * 维护一条状态：只同步、不重扫（重扫见 `syncPanel`）。
+ * @param ctx - 客户端根上下文。
+ * @param settleFailed - 有界复查已用尽，仍未上屏才判 `panel-not-visible`。
+ * @returns 是否有字段变化。
+ */
+function refreshPanel(ctx, settleFailed) {
+	let changed = false;
+	const visible = mainPanelVisible(ctx);
+	if (panel.ready !== visible) {
+		panel.ready = visible;
+		changed = true;
+	}
+	let next = '';
+	if (panel.selected.length > 0) {
+		if (!visible && settleFailed === true) next = 'panel-not-visible';
+	} else if (panel.target.length > 0) {
+		next = 'panel-not-ready';
+	} else if (panel.catalog.length === 0) {
+		next = 'no-main-panels';
+	}
+	if (panel.error !== next) {
+		panel.error = next;
+		changed = true;
+	}
+	return changed;
+}
+
+/**
+ * 重扫目录、维护选中、并按需发起真实选择。
+ *
+ * 选中语义：
+ *   · 原生给了目标 id（`__DSHM_NATIVE_PLUGIN_SURFACE_PANEL_ID__`）⇒ 只认它；
+ *     它还没注册就保持空选中（`ready` 假 + `error=panel-not-ready`），不擅自换成别的面板；
+ *   · 没给目标 ⇒ 初始取目录第一条；选中的 id 消失时回落到第一条。
+ *   · `select(id)` 与目录变化都不抢用户：只在"当前选中不在屏上"时才重新 `selectPanel`。
+ *
+ * @param ctx - 客户端根上下文。
+ * @param schedule - 有界复查的调度器（effect 作用域内）；null 表示这是一次复查，不再排表。
+ * @returns 是否有状态变化（调用方据此决定是否 notify）。
+ */
+function syncPanel(ctx, schedule) {
+	const next = readPanelCatalog(ctx);
+	let changed = !sameCatalog(panel.catalog, next);
+	if (changed) panel.catalog = next;
+
+	const has = (id) => next.some((row) => row.id === id);
+	let want = panel.selected;
+	if (panel.target.length > 0) {
+		want = has(panel.target) ? panel.target : '';
+	} else if (!has(want)) {
+		want = next.length > 0 ? next[0].id : '';
+	}
+	if (want !== panel.selected) {
+		panel.selected = want;
+		changed = true;
+	}
+
+	let applied = false;
+	if (panel.selected.length > 0) {
+		setSurfacePanelAttr(panel.selected);
+		if (activePanelId(ctx) !== panel.selected) applied = selectMainPanel(ctx, panel.selected);
+	} else {
+		clearSurfacePanelAttr();
+	}
+
+	if (refreshPanel(ctx, false)) changed = true;
+	if (applied && typeof schedule === 'function') schedule();
+	return changed;
+}
+
+/** main-panel 快照：与设置/右坞同字段（`sections` = 可嵌入的原版面板目录）。 */
+function panelSnapshot() {
+	return {
+		mode: MODE_MAIN_PANEL,
+		ready: panel.ready === true,
+		sections: panel.catalog.map((row) => ({ id: row.id, label: row.label })),
+		selected: panel.selected,
+		closeRequested: false,
+		panelId: panel.selected,
+		error: panel.error
+	};
+}
+
+/**
+ * 原版面板桥。`select(id)`：
+ *   · 空串 / 不在目录（= 既有侧栏词条又有 main key）⇒ `false`；
+ *   · 命中 ⇒ 记为目标与选中、真实 `selectPanel`，返回 `true`（上屏与否由 `ready` 表达）。
+ * @param ctx - 客户端根上下文。
+ */
+function makePanelBridge(ctx) {
+	return {
+		snapshot: panelSnapshot,
+		select(id) {
+			const target = typeof id === 'string' ? id : '';
+			if (target.length === 0) return false;
+			if (!panel.catalog.some((row) => row.id === target)) return false;
+			panel.target = target;
+			if (panel.selected !== target) panel.selected = target;
+			setSurfacePanelAttr(target);
+			const applied = selectMainPanel(ctx, target);
+			refreshPanel(ctx, false);
+			if (applied && typeof schedulePanelSettle === 'function') schedulePanelSettle();
+			notify();
+			return true;
+		}
+	};
+}
+
+/**
  * 注入样式（只做一次；按包名登记，卸载时由 dsh-client-modules 精确摘除）。
  *
  * 【为什么这么写 CSS】
@@ -608,6 +927,11 @@ function makeDockBridge(ctx) {
  *   侧栏宽度变量（`--dsh-sidebar-right-panel-width` 是行内 style，故必须 `!important`
  *   才能盖过它），再收起同帧其它列。`transform:none` 兜住"收起态 translateX"。
  *   面板仍是上游那棵 React 树 ⇒ 页签体、菜单、拖拽、滚动全是原版。
+ * · 原版 main 面板模式：同样**不重画**，把上游的 `[data-global-panel]`（选中全局面板
+ *   时才出现的 main 面板包装，AppFrame.tsx:57）铺满视口并清掉抽屉给它的
+ *   leading 内边距（原生标题栏/返回在原生侧，不在页面里再让一次位），再收起同帧
+ *   其它列。三道规则都挂在 `[data-dshm-native-surface-panel]`（本插件自己 arm 的根
+ *   属性）与 `:has([data-global-panel])` 上：选中前、或上游把面板切走时布局原样不动。
  * · 帧的 class 是 CSS modules 哈希名，不能硬编码；用结构定位：
  *   `div:has(> [data-shell-bottom])` 唯一命中 AppFrame 的帧
  *   （AppFrame.tsx:336 无条件渲染 `[data-shell-bottom]`）。
@@ -630,7 +954,13 @@ const CSS = [
 	// ── right-dock：让上游 rightbar 独占视口 ────────────────────────────
 	'html[data-dshm-native-plugin-surface="right-dock"] [data-sidebar-right-panel]{position:fixed!important;inset:0!important;z-index:80!important;width:100vw!important;max-width:100vw!important;height:100%!important;--dsh-sidebar-right-panel-width:100vw!important;transform:none!important;visibility:visible!important;box-shadow:none!important;border-radius:0!important;background:var(--dsw-alias-bg-base,#f5f6f8);overscroll-behavior:contain}',
 	'html[data-dshm-native-plugin-surface="right-dock"] [data-sidebar-right-panel]>*{min-width:0;width:100%}',
-	'html[data-dshm-native-plugin-surface="right-dock"] div:has(> [data-shell-bottom])>:not(:has([data-sidebar-right-panel])):not([data-shell-overlay]){display:none!important}'
+	'html[data-dshm-native-plugin-surface="right-dock"] div:has(> [data-shell-bottom])>:not(:has([data-sidebar-right-panel])):not([data-shell-overlay]){display:none!important}',
+	// ── main-panel：只放行被选中的原版 main 面板 ──────────────────────────
+	// 三道规则都以 arm 的根属性 + `[data-global-panel]` 为门：没有真正选中面板时
+	// 一行都不生效，页面保持原样（原生据此看到 ready=false）。
+	'html[data-dshm-native-plugin-surface="main-panel"][data-dshm-native-surface-panel]:has([data-global-panel]) [data-global-panel]{position:fixed!important;inset:0!important;z-index:80!important;width:auto!important;height:auto!important;min-width:0!important;min-height:0!important;padding-top:0!important;box-sizing:border-box;overflow:hidden;background:var(--dsw-alias-bg-base,#f5f6f8)}',
+	'html[data-dshm-native-plugin-surface="main-panel"][data-dshm-native-surface-panel]:has([data-global-panel]) div:has(> [data-shell-bottom]){grid-template-columns:0 minmax(0,1fr) 0!important}',
+	'html[data-dshm-native-plugin-surface="main-panel"][data-dshm-native-surface-panel]:has([data-global-panel]) div:has(> [data-shell-bottom])>:not(:has([data-global-panel])):not([data-shell-overlay]){display:none!important}'
 ].join('');
 
 /** 注入样式标签；已有同 id 标签就跳过（热重载/重复求值都安全）。 */
@@ -846,13 +1176,126 @@ function applyRightDockMode(ctx) {
 }
 
 /**
+ * 原版 main 面板模式（第三轮载体）：不注册槽位，只选中插件自己的 main 面板。
+ *
+ * 顺序：
+ *   1. 从真实台账现读目录（`sidebar.panellist` ∩ `main`，去掉保留 key）；
+ *   2. 定目标：原生写死的 `__DSHM_NATIVE_PLUGIN_SURFACE_PANEL_ID__` 优先，没有就取第一条；
+ *   3. 用真实 `ctx.layout.selectPanel(id)` 选中（keyed main 由 ui-layout 声明；未注册即抛错，
+ *      这里吞掉并留在 `ready=false`，等 `main` 槽位变更后重试）；
+ *   4. 有界复查：`panelInfo.activePanelId` 与 DOM `[data-global-panel]` 同时成立才置 ready。
+ * 任一环没到位：`snapshot().error` 给出原因，`ready` 保持 false。
+ *
+ * @param ctx - 客户端根上下文。
+ */
+function applyMainPanelMode(ctx) {
+	activeMode = MODE_MAIN_PANEL;
+	panel.target = readPanelId();
+
+	installStyles();
+	const bridge = makePanelBridge(ctx);
+
+	ctx.effect(() => {
+		const root = typeof document !== 'undefined' && document !== null ? document.documentElement : null;
+		if (root !== null) root.setAttribute(MODE_ATTR, MODE_MAIN_PANEL);
+		globalThis[SURFACE_GLOBAL] = bridge;
+
+		let settleTimer = -1;
+		let settleLeft = 0;
+		const stopSettle = () => {
+			if (settleTimer !== -1) { clearTimeout(settleTimer); settleTimer = -1; }
+			settleLeft = 0;
+		};
+		// 选中之后 React 还要走一轮才把 `[data-global-panel]` 写上屏：有界复查，不当场判失败。
+		const settle = () => {
+			stopSettle();
+			settleLeft = SETTLE_BUDGET;
+			const step = () => {
+				settleTimer = -1;
+				if (syncPanel(ctx, null)) notify();
+				if (panel.ready) { settleLeft = 0; return; }
+				if (settleLeft <= 0) {
+					// 复查用尽：把"始终没上屏"落成明确原因（若目录本身就没面板，原因已由 refresh 给出）
+					if (refreshPanel(ctx, true)) notify();
+					return;
+				}
+				settleLeft -= 1;
+				settleTimer = setTimeout(step, SETTLE_INTERVAL_MS);
+			};
+			settleTimer = setTimeout(step, SETTLE_INTERVAL_MS);
+		};
+		schedulePanelSettle = settle;
+
+		let offMain = () => {};
+		try {
+			if (ctx.slots && typeof ctx.slots.subscribe === 'function') {
+				// main 注册/注销（插件启用、重载）⇒ 重扫 + 重试选择
+				offMain = ctx.slots.subscribe(MAIN_SLOT, () => {
+					if (syncPanel(ctx, settle)) notify();
+				});
+			}
+		} catch (error) { /* 订阅失败：下面这次同步兜底 */ }
+		let offList = () => {};
+		try {
+			// 侧栏词条（label/order）变化 ⇒ 目录重扫（本模式两种槽位都要订）
+			if (ctx.slots && typeof ctx.slots.subscribe === 'function') {
+				offList = ctx.slots.subscribe(PANEL_LIST_SLOT, () => {
+					if (syncPanel(ctx, settle)) notify();
+				});
+			}
+		} catch (error) { /* 同上 */ }
+		let offLocale = () => {};
+		try {
+			// label 可能是 locale thunk（与设置/右坞同解析时机）
+			if (ctx.locale && typeof ctx.locale.subscribe === 'function') {
+				offLocale = ctx.locale.subscribe(() => {
+					if (syncPanel(ctx, settle)) notify();
+				});
+			}
+		} catch (error) { /* 同上 */ }
+		let offPanel = () => {};
+		try {
+			// 选中态变化：上游自己换页/布局复位时，把选择重新钉回目标面板（只认真实选择）
+			const info = ctx.layout !== null && ctx.layout !== undefined ? ctx.layout.panelInfo : undefined;
+			if (info !== null && info !== undefined && typeof info.subscribe === 'function') {
+				offPanel = info.subscribe(() => {
+					if (syncPanel(ctx, settle)) notify();
+				});
+			}
+		} catch (error) { /* 订阅失败：有界复查仍然会收敛 */ }
+
+		if (syncPanel(ctx, settle)) notify();
+
+		return () => {
+			stopSettle();
+			offMain();
+			offList();
+			offLocale();
+			offPanel();
+			if (schedulePanelSettle === settle) schedulePanelSettle = null;
+			if (globalThis[SURFACE_GLOBAL] === bridge) delete globalThis[SURFACE_GLOBAL];
+			if (root !== null) root.removeAttribute(MODE_ATTR);
+			clearSurfacePanelAttr();
+			panel.target = '';
+			panel.selected = '';
+			panel.catalog = [];
+			panel.ready = false;
+			panel.error = '';
+			removeStyles();
+		};
+	}, PKG + ': native main panel entry');
+}
+
+/**
  * 插件入口（浏览器半边）。
  *
  * **只有显式模式**才做任何事：原生在 document start 写入
  * `globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__`：
  *   · `"settings"`    → 原生设置页正文（注册专用 main 面板）；
  *   · `"right-dock"`  → 原生右坞页签（不换页，只显示上游 `rightbar`），
- *                       另读 `__DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__`。
+ *                       另读 `__DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__`；
+ *   · `"main-panel"`  → 原生内容区里的**原版插件 main 面板**（不注册槽位，只选中上游的），
+ *                       另读 `__DSHM_NATIVE_PLUGIN_SURFACE_PANEL_ID__`（空 ⇒ 目录第一条）。
  * 其它情况（含桌面网页）立即 return —— 零注册、零副作用。
  *
  * @param ctx - 客户端根上下文。
@@ -865,6 +1308,10 @@ function apply(ctx) {
 	}
 	if (mode === MODE_RIGHT_DOCK) {
 		applyRightDockMode(ctx);
+		return;
+	}
+	if (mode === MODE_MAIN_PANEL) {
+		applyMainPanelMode(ctx);
 	}
 }
 
