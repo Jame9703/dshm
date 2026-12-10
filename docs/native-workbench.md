@@ -65,6 +65,10 @@ ArkUI 侧栏的「更多」里新增「原版插件入口」，由它打开原�
 
 MatePad Edge 的隔离 QA 包已用原版 Better Sidebar 0.33.0 展开底部面板。原生会话和独立右侧坞保持打开。窄视图以实际展开状态标记右侧面板，折叠的右侧面板可以与原版底部面板共存。
 
+2026-12-11：会话标题栏菜单的「原版会话视图」把插件真实注册的视图投影为 ArkUI 选项，选中后使用未经改动的 WebUI 原版视图动作与真实内容，不经过 Web 编写器。隔离的原版浏览器验证了 `@deepseek-ai/dsh-experimental-client-ui-stats` 0.2.3-alpha.3 的表格及其「显示合计行」开关的开启与还原，并拒绝未知视图和不匹配的会话。普通 WebUI 回归通过，默认与手机未签名编译检查通过。MatePad Edge 的隔离平板以 compatqa 签名 default 覆盖安装，在合成会话中长按标题打开原版会话视图，0.2.3-alpha.3 与已装外观插件一同渲染，「显示合计行」开关按两次恢复，0 模型调用。证据见 `dist/acceptance/20261211-native-conversation-views/device-evidence.json`。
+
+2026-12-11 空视图恢复复核：在隔离浏览器中通过原版 Host 的 `pluginManager` 禁用唯一注册的统计视图，挂载目录随之清空，原版表格消失，已移除的目标不可再选择，重新启用后表格恢复。原版编码工具字段与夹具插件的启用状态均已复位，期间没有模型调用。ArkUI 侧在目录刷新期间清除过期选中并隐藏正文。会话归属与过期清理的检查由 VM 覆盖。MatePad Edge 上 Host 禁用与启用原版 inspector bundle 时，同一挂载视图内的入口和正文消失并恢复，随后恢复 QA 启用状态、返回原生会话，0 模型调用。证据见 `dist/acceptance/20261211-native-conversation-views/stock-empty-view-recovery.json` 与 `device-evidence.json`。
+
 ### ArkTS 会话中的原版全局菜单（2026-12-10）
 
 会话标题的上下文菜单提供「原版插件操作」。它将当前会话交给 WebUI 的 `contextMenus` 服务，由原版 `shell.overlay` 显示注册的操作。透明浮层叠在原生工作台上，菜单关闭后释放嵌入视图。

@@ -18,6 +18,8 @@ function boot(source, mode, fixture = {}) {
   const node = {
     setAttribute: (key, value) => attributes.set(key, value),
     removeAttribute: (key) => attributes.delete(key),
+    getAttribute: (key) => (attributes.has(key) ? attributes.get(key) : null),
+    hasAttribute: (key) => attributes.has(key),
   };
   let apply;
   let panel;
@@ -54,6 +56,7 @@ function boot(source, mode, fixture = {}) {
       head: { appendChild() {} },
       body: fixture.documentBody ?? null,
       querySelector: fixture.querySelector ?? (() => null),
+      querySelectorAll: fixture.querySelectorAll ?? (() => []),
       createElement: () => ({ dataset: {} }),
     },
   };
@@ -1659,6 +1662,67 @@ function checkSidebarMore(source) {
 }
 
 /*
+ * 原生会话视图目录（mode `conversation-views`）：
+ *   · 只投影精确注入会话里真实注册的插件视图，内置聊天按 id 排除；
+ *   · 别的会话送来任何事实都不得顶掉当前目录；
+ *   · 清理按"这次登记的事实对象"归属：晚到的旧清理不能清掉新登记；
+ *   · 清空后 ready=false，重新登记后 select 只走最近一次的 stock 回调。
+ */
+function checkConversationViews(source) {
+  const state = boot(source, 'conversation-views', {
+    globals: {
+      __DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__: 'scope-a',
+      __DSHM_OPEN_WORKSPACE_SESSION__: () => true,
+      setTimeout: () => 1,
+      clearTimeout: () => {},
+      innerWidth: 1200,
+      innerHeight: 800,
+    },
+    querySelectorAll: () => [],
+  });
+  const hook = state.sandbox.__DSHM_NATIVE_CONVERSATION_VIEWS__;
+  assert.equal(typeof hook, 'function', 'the conversation views hook must exist in its mode');
+  const api = state.api;
+  const calls = { a: [], b: [], c: [], d: [] };
+  const tab = (id) => ({ id, label: id.toUpperCase() });
+
+  // 精确会话：只留 stats，内置聊天按 id 排除；未知 id 不可选。
+  hook('scope-a', [{ id: 'chat', label: 'Chat' }, tab('stats')], '', (id) => calls.a.push(id));
+  let snapshot = api.snapshot();
+  assert.deepEqual(owned(snapshot.sections, (row) => [row.id, row.label]), [['stats', 'STATS']]);
+  assert.equal(snapshot.selected, 'stats');
+  assert.equal(api.select('unknown'), false);
+
+  // 别的会话：一律 no-op，目录保持原样。
+  hook('scope-b', [tab('other')], '', (id) => calls.b.push(id));
+  snapshot = api.snapshot();
+  assert.deepEqual(owned(snapshot.sections, (row) => row.id), ['stats']);
+
+  // 同一会话重登记 + 晚到的旧清理：C 必须还在（事实对象身份，不是可复用数字 token）。
+  const cleanupA = hook('scope-a', [tab('a1')], '', (id) => calls.a.push(id));
+  const cleanupB = hook('scope-a', [tab('b1')], '', (id) => calls.b.push(id));
+  cleanupB();
+  const cleanupC = hook('scope-a', [tab('c1')], '', (id) => calls.c.push(id));
+  cleanupA();
+  snapshot = api.snapshot();
+  assert.deepEqual(owned(snapshot.sections, (row) => row.id), ['c1'],
+    'a late stale cleanup must not clear the newer registration');
+
+  // 清空登记：ready=false、目录为空。
+  cleanupC();
+  assert.equal(api.snapshot().ready, false);
+  assert.equal(api.snapshot().sections.length, 0);
+
+  // 重新登记：select 只交给最近一次的 stock 回调，旧回调不再收到新选择。
+  hook('scope-a', [tab('one'), tab('two')], '', (id) => calls.d.push(id));
+  assert.equal(api.select('two'), true);
+  assert.deepEqual(calls.d, ['one', 'two'], 'select must use the latest registered callback');
+  snapshot = api.snapshot();
+  assert.equal(snapshot.selected, 'two');
+  assert.deepEqual(calls.a.filter((id) => id === 'two'), [], 'an old callback must not receive the new selection');
+}
+
+/*
  * pack 补丁 fixture：只给 `.headerUtilities` owner 加会话范围属性，锚点唯一。
  * 连带证明 idempotent（第二次原样返回）与 fail loudly（锚点/符号缺失即抛）。
  */
@@ -1734,6 +1798,7 @@ checkCommandMenuLateAdoption(original);
 checkCommandMenuDirectEffect(original);
 checkCommandMenuFilePick(original);
 checkSidebarMore(original);
+checkConversationViews(original);
 checkNativeMenuCapturedTargets(original);
 checkShellOverlayCapturedTargets(original);
 checkInvalidMenuTarget(original);
@@ -1873,9 +1938,15 @@ if (process.argv.includes('--self-test')) {
     '\t\tattachmentRequested: false,');
   assert.ok(fileNoSignal !== original, 'expected /file snapshot mutation anchor was not found');
   assert.throws(() => checkCommandMenuFilePick(fileNoSignal));
+  // 会话视图清理不再按登记身份归属 ⇒ 晚到的旧清理会清掉新登记，fixture 必须红。
+  const staleCleanupClears = original.replace(
+    'if (conversationViews.facts !== facts) return;',
+    'if (false) return;');
+  assert.ok(staleCleanupClears !== original, 'expected conversation views ownership mutation anchor was not found');
+  assert.throws(() => checkConversationViews(staleCleanupClears));
   mutants.forEach((source) => {
     assert.ok(source !== original, 'expected mutation anchor was not found');
     assert.throws(() => check(source));
   });
 }
-console.log('Native plugin settings, right-dock, main panels, session header, shell overlay, native menu, command menu and sidebar-more passed.');
+console.log('Native plugin settings, right-dock, main panels, session header, shell overlay, native menu, command menu, sidebar-more and conversation views passed.');

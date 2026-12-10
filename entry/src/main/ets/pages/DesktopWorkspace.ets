@@ -142,6 +142,7 @@ import type { DesktopDockChatTarget, DesktopDockFloat, DesktopDockLayout, Deskto
 import { readDesktopDock, readDesktopDockTerminals, saveDesktopDock } from '../desktop/DesktopRightDockPreference';
 import { DESKTOP_NATIVE_PLUGIN_MODE_COMMAND_MENU, DESKTOP_NATIVE_PLUGIN_MODE_MAIN_PANEL,
   DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU, DESKTOP_NATIVE_PLUGIN_MODE_RIGHT_DOCK,
+  DESKTOP_NATIVE_PLUGIN_MODE_CONVERSATION_VIEWS,
   DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY, DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_MORE,
   DESKTOP_NATIVE_PLUGIN_MODE_RIGHT_GUIDE_MORE, DesktopNativePluginSurface,
   desktopNativePluginTarget } from '../desktop/DesktopNativePluginSurface';
@@ -2844,6 +2845,14 @@ struct DesktopWorkspace {
       actions.push({ value: $r('app.string.desktop_native_plugin_shell_menu'), separatorBefore: true,
         icon: $r('app.media.dsh_plugin_pinwheel_outline'),
         action: (): void => { this.openPluginShellOverlay(target); } });
+      // 当前会话的原版会话视图：切换主区面板到 `conversation-views`，点击后再校验一次可用性，
+      // 会话 / 宿主在这期间变化就放弃，不把旧会话的归属带进新会话。
+      actions.push({ value: $r('app.string.desktop_native_plugin_conversation_views_title'),
+        icon: $r('app.media.dsh_sidebar_panel_outline'),
+        action: (): void => {
+          if (!this.pluginShellAvailable(target)) { return; }
+          this.panel = 'conversation-views';
+        } });
     }
     return actions;
   }
@@ -3091,11 +3100,17 @@ struct DesktopWorkspace {
   /** 会话切换 = 浮层宿主整棵销毁（页面里的"全局菜单"属于旧会话，不能接着画在新会话上）。 */
   private onPluginShellSessionChanged(): void {
     this.closePluginShellOverlay();
+    // 会话视图绑定的是旧会话：切会话即退回原生会话面板，不让新会话顶着旧会话的原版页面。
+    if (this.panel === 'conversation-views') { this.panel = 'session'; }
   }
 
   /** 宿主失联（ready 掉线）同样销毁：浮层没有宿主就没有可画的内容。 */
   private onPluginShellHostReadyChanged(): void {
-    if (!this.ready) { this.closePluginShellOverlay(); }
+    if (!this.ready) {
+      this.closePluginShellOverlay();
+      // 宿主掉线后会话视图没有可加载的页面，同样退回原生会话面板。
+      if (this.panel === 'conversation-views') { this.panel = 'session'; }
+    }
   }
 
   private workbenchSessionOpenInApp(): DesktopOpenInAppMenu | undefined {
@@ -11965,6 +11980,14 @@ struct DesktopWorkspace {
                 // 主区承载插件独立注册的 WebUI 主面板：原生标题 / 顶部操作 / 载入态 + 同源沙箱页。
                 // 侧栏、顶栏与右坞仍由原生工作台承担（保持非会话面板的既有行为）。
                 DesktopNativePluginSurface({ launchUrl: this.hostUrl, mode: DESKTOP_NATIVE_PLUGIN_MODE_MAIN_PANEL,
+                  compact: this.workbenchWidth < 768,
+                  onClose: (): void => { this.panel = 'session'; } })
+              } else if (this.panel === 'conversation-views' && this.ready && this.data !== undefined &&
+                this.sessionId.length > 0) {
+                // 当前会话的原版会话视图：与主区插件面板同一套原生外壳，会话归属精确注入。
+                // 会话为空 / 宿主掉线时走下面的非会话分支，不在这里加载一份无主的页面。
+                DesktopNativePluginSurface({ launchUrl: this.hostUrl,
+                  mode: DESKTOP_NATIVE_PLUGIN_MODE_CONVERSATION_VIEWS, sessionId: this.sessionId,
                   compact: this.workbenchWidth < 768,
                   onClose: (): void => { this.panel = 'session'; } })
               } else if (this.panel !== 'session') {

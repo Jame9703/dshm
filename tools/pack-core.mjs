@@ -51,6 +51,7 @@ import { patchNativeWebPickers } from './lib/native-web-pickers.mjs';
 import { patchNativePluginFilePick } from './lib/native-plugin-file-pick.mjs';
 import { patchNativePluginSidebarMore } from './lib/native-plugin-sidebar-more.mjs';
 import { patchNativePluginRightGuideServices } from './lib/native-plugin-right-guide-services.mjs';
+import { patchNativePluginConversationViews } from './lib/native-plugin-conversation-views.mjs';
 import { patchOpenInAppReveal } from './lib/open-in-app-reveal.mjs';
 import { prepareSpreadsheetPreview } from './lib/spreadsheet-preview.mjs';
 import { patchTerminalFont } from './lib/terminal-font.mjs';
@@ -6073,6 +6074,10 @@ patchSettingsHandoff(STAGE);
 /* 会话头弹窗（mode `session-header`）的稳定锚点：只给上游真实 `.headerUtilities`
    owner 加 `data-dshm-session-header-utilities=<sessionId>`，找不到锚点即 die。 */
 patchSessionHeaderUtilities(STAGE);
+/* 原生会话视图面（mode `conversation-views`）：会话头里挂无条件 `(0,react.useEffect)`（模式门
+   只在回调内，其它 mode 空操作），并在 `viewArea` 上按 viewId 输出 `data-dshm-conversation-view`；
+   锚点不唯一或不在 `ConversationSessionHeader` 里即 die。 */
+patchNativePluginConversationViews(STAGE, log);
 /* 会话头弹窗里右侧栏收起时，把 stock 的 `data-sidebar-right-panel="fullscreen"` 降为 `push`
    （原版 Better Sidebar 的 CSS 见 fullscreen 就隐藏底部工作台）；展开态与普通 WebUI 不变。 */
 patchSessionHeaderCollapsedPanel(STAGE);

@@ -35,11 +35,17 @@ import { getArray, getBoolean, getRecord, getString, parseJson } from 'connectio
 /** 该分区在设置轨道上的 id（IndexContent 注册、SettingsPane 取文案 / 图标）。 */
 export const DESKTOP_NATIVE_PLUGIN_SECTION: string = 'settings.native-plugin-interfaces';
 
-/** 内嵌页的显式宿主形态：设置分区、右侧坞面板、主区插件面板、会话头部与工作台浮层。 */
+/** 内嵌页的显式宿主形态：设置分区、右侧坞面板、主区插件面板、会话视图、会话头部与工作台浮层。 */
 export const DESKTOP_NATIVE_PLUGIN_MODE_SETTINGS: string = 'settings';
 export const DESKTOP_NATIVE_PLUGIN_MODE_RIGHT_DOCK: string = 'right-dock';
 /** 主区插件面板：插件独立注册的 WebUI 主面板，嵌在原生工作台的内容区。 */
 export const DESKTOP_NATIVE_PLUGIN_MODE_MAIN_PANEL: string = 'main-panel';
+/**
+ * 会话视图：当前会话的原版会话视图页，与 `main-panel` 共用同一套原生外壳
+ * （标题 / 分区选择器 / 原生返回 / 失败与重试），正文按页面 `snapshot()` 的
+ * `sections` 由既有 `select(id)` 切换。会话归属必须**非空**且精确注入。
+ */
+export const DESKTOP_NATIVE_PLUGIN_MODE_CONVERSATION_VIEWS: string = 'conversation-views';
 /**
  * 会话头部浮层：原生会话头部「插件工具」按需打开的**原版会话工具**页，
  * 锚在会话正文之上、原生会话本身不动（见 DesktopConversationPane 的浮层）。
@@ -177,6 +183,9 @@ export function desktopNativePluginSurfaceMode(value: string): string {
   }
   if (value === DESKTOP_NATIVE_PLUGIN_MODE_MAIN_PANEL) {
     return DESKTOP_NATIVE_PLUGIN_MODE_MAIN_PANEL;
+  }
+  if (value === DESKTOP_NATIVE_PLUGIN_MODE_CONVERSATION_VIEWS) {
+    return DESKTOP_NATIVE_PLUGIN_MODE_CONVERSATION_VIEWS;
   }
   if (value === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_HEADER) {
     return DESKTOP_NATIVE_PLUGIN_MODE_SESSION_HEADER;
@@ -547,6 +556,12 @@ export struct DesktopNativePluginSurface {
   @State private selected: string = '';
   /** 页面是否已经给出**可用**快照（ready=true）。未就绪时不显示"没有分区"的结论。 */
   @State private catalogReady: boolean = false;
+  /**
+   * 会话视图正文是否真的可用：快照 ready=true **且**归属精确注入的会话。
+   * Web 的透明度 / 可访问性 / 命中测试 / 键盘焦点都以它为准——伴生侧禁用后页面会露出
+   * 原版普通聊天，此时不能再让它可见、可点或可聚焦。
+   */
+  @State private bodyReady: boolean = false;
   /** 选择被页面拒绝时的提示；加载失败另有整块失败卡。 */
   @State private notice: string = '';
   /** 原版菜单模型（native-menu 形态）：是否打开、扁平行、浮层可见 / 可交互。 */
@@ -624,6 +639,7 @@ export struct DesktopNativePluginSurface {
     this.readyDoc = false;
     this.closedOnce = false;
     this.catalogReady = false;
+    this.bodyReady = false;
     this.bridgeDeadline = 0;
     this.sections = [];
     this.selected = '';
@@ -638,6 +654,14 @@ export struct DesktopNativePluginSurface {
     this.originalFallbackOnce = false;
     if (!this.alive) {
       this.origin = '';
+      this.surfaceState = STATE_UNAVAILABLE;
+      return;
+    }
+    // 会话视图必须绑定一段真实会话：空会话不注入、不加载，直接给出不可用态。
+    if (this.conversationViewsMode() && this.sessionId.trim().length === 0) {
+      this.origin = '';
+      this.shellUrl = 'about:blank';
+      this.controllerAttached = false;
       this.surfaceState = STATE_UNAVAILABLE;
       return;
     }
@@ -656,13 +680,19 @@ export struct DesktopNativePluginSurface {
     this.loadSurface();
   }
 
-  /** 宿主形态是否属于"整页宿主"（右侧坞 / 主区插件面板 / 会话头部浮层 / 工作台浮层）：这类页面的首帧比设置分区慢。 */
+  /** 宿主形态是否属于"整页宿主"（右侧坞 / 主区插件面板 / 会话视图 / 会话头部浮层 / 工作台浮层）：这类页面的首帧比设置分区慢。 */
   private pageHost(): boolean {
     const mode: string = desktopNativePluginSurfaceMode(this.mode);
     return mode === DESKTOP_NATIVE_PLUGIN_MODE_RIGHT_DOCK || mode === DESKTOP_NATIVE_PLUGIN_MODE_MAIN_PANEL ||
+      mode === DESKTOP_NATIVE_PLUGIN_MODE_CONVERSATION_VIEWS ||
       mode === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_HEADER || mode === DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY ||
       mode === DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU || mode === DESKTOP_NATIVE_PLUGIN_MODE_COMMAND_MENU ||
       this.sidebarMoreMode();
+  }
+
+  /** 会话视图：与主区插件面板同一套外壳，只承载当前会话的原版视图。 */
+  private conversationViewsMode(): boolean {
+    return desktopNativePluginSurfaceMode(this.mode) === DESKTOP_NATIVE_PLUGIN_MODE_CONVERSATION_VIEWS;
   }
 
   /** 侧栏 / 右侧「更多」浮层：原版弹出菜单由页面自己画，原生只垫透明底与加载 / 失败卡。 */
@@ -750,10 +780,10 @@ export struct DesktopNativePluginSurface {
 
   /**
    * 文档开始注入：
-   *   1) 模式写成字符串（settings / right-dock / main-panel / session-header / shell-overlay /
-   *      native-menu / command-menu / sidebar-more）；
-   *   2) 会话归属形态（右侧坞、会话头部浮层、各工作台浮层、侧栏 / 右侧「更多」）额外写入**精确**会话 id，
-   *      sidebar-more 允许写入空串；right-guide-more 要求非空（宿主保证），页面用它对上当前本地会话；
+   *   1) 模式写成字符串（settings / right-dock / main-panel / conversation-views / session-header /
+   *      shell-overlay / native-menu / command-menu / sidebar-more）；
+   *   2) 会话归属形态（右侧坞、主区会话视图、会话头部浮层、各工作台浮层、侧栏 / 右侧「更多」）额外写入**精确**会话 id，
+   *      sidebar-more 允许写入空串；conversation-views / right-guide-more 要求非空（宿主保证），页面用它对上当前本地会话；
    *   3) 两个工作台浮层再写入可信的 `__DSHM_NATIVE_PLUGIN_MENU_TARGET__ = { kind, value }`：
    *      侧栏会话 / 工作区行菜单在点击那一刻锁定目标，原生菜单与 shell-overlay 兜底读到同一份；
    *   4) 只对顶层文档生效，跨源文档 / 子帧不注入任何东西。
@@ -763,6 +793,7 @@ export struct DesktopNativePluginSurface {
     const session: string = JSON.stringify(this.sessionId);
     const hostMode: string = desktopNativePluginSurfaceMode(this.mode);
     const sessionAssignment: string = hostMode === DESKTOP_NATIVE_PLUGIN_MODE_RIGHT_DOCK ||
+      hostMode === DESKTOP_NATIVE_PLUGIN_MODE_CONVERSATION_VIEWS ||
       hostMode === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_HEADER ||
       hostMode === DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY ||
       hostMode === DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU ||
@@ -937,6 +968,12 @@ export struct DesktopNativePluginSurface {
       }
       return;
     }
+    // 会话视图走独立早分支：目录、正文闸门与就绪态全由 applyConversationViewsSnapshot 判定，
+    // 不再落到下面通用的 catalogReady / surfaceState / sections 更新。
+    if (this.conversationViewsMode()) {
+      this.applyConversationViewsSnapshot(snapshot);
+      return;
+    }
     if (!snapshot.ready) {
       // 原版表为空（无菜单可投影）：自动退回 `shell-overlay`，让原版 React 菜单照常可达。
       if (this.nativeMenuMode() && snapshot.error === 'menu-empty' && !this.originalFallbackOnce) {
@@ -962,6 +999,46 @@ export struct DesktopNativePluginSurface {
       // 页面确认了新的选中 ⇒ 之前"被拒绝"的提示已过期。
       this.notice = '';
     }
+  }
+
+  /**
+   * 会话视图正文快照：目录、正文闸门与会话归属一起判定。
+   *
+   * **会话 id 一致本身不能证明目录已出结论**：文档开始就注入了会话 id，React 注册之前
+   * 的启动快照同样带着它，但 `sections` 还空、`ready` 还是 false。若据此清空目录并把外壳
+   * 置成就绪，会把"尚未注册"误显示成"没有视图"，还会让启动超时失效（外壳不再停在
+   * 加载态，永远等不到失败卡）。
+   *
+   * 因此目录只在有可信结论时才消费：`ready`、`sections` 非空，或页面明确报告
+   * `conversation-views-empty`。首次结论之前保持当前选择器与加载态，交给超时兜底。
+   * 一旦目录曾被确认（`catalogReady` 已为真），后续**精确会话**的快照（含之后变空、
+   * 被禁用的空目录）都照常同步，选择器跟着清空而不是停在旧条目上；轮询不受影响，
+   * 重新启用时下一拍即可恢复。
+   *
+   * 归属不符（桥尚未挂上 / 别的会话 / 外源空页）时不动目录。正文能否露出只由
+   * `bodyReady = 精确会话 && ready` 决定，未就绪或不符时隐藏原版 Web 正文。
+   */
+  private applyConversationViewsSnapshot(snapshot: DesktopNativePluginSnapshot): void {
+    const exact: boolean = this.sessionId.trim().length > 0 && snapshot.sessionId === this.sessionId;
+    // 目录是否已有可信结论；会话 id 一致不算，启动快照同样带着注入的 id。
+    const known: boolean = snapshot.ready || snapshot.sections.length > 0 ||
+      snapshot.error === 'conversation-views-empty';
+    if (exact && (known || this.catalogReady)) {
+      if (!sameDesktopNativePluginSections(this.sections, snapshot.sections)) {
+        this.sections = snapshot.sections;
+      }
+      if (this.selected !== snapshot.selected) {
+        this.selected = snapshot.selected;
+        // 选中随页面清空 ⇒ 之前"被拒绝"的提示也一并过期。
+        this.notice = '';
+      }
+      // 目录已是页面给的已知值（含空目录）：外壳保持就绪，由轮询继续等待正文恢复。
+      this.catalogReady = true;
+      if (this.surfaceState === STATE_LOADING) {
+        this.surfaceState = STATE_READY;
+      }
+    }
+    this.bodyReady = exact && snapshot.ready;
   }
 
   /** 原生菜单 / 原版浮层的状态同步：只在实际变化时写 @State，避免每 900ms 一次全树重绘。 */
@@ -1129,6 +1206,7 @@ export struct DesktopNativePluginSurface {
     this.origin = '';
     this.shellUrl = 'about:blank';
     this.catalogReady = false;
+    this.bodyReady = false;
     this.bridgeDeadline = 0;
     this.sections = [];
     this.selected = '';
@@ -1391,6 +1469,9 @@ export struct DesktopNativePluginSurface {
     if (mode === DESKTOP_NATIVE_PLUGIN_MODE_MAIN_PANEL) {
       return $r('app.string.desktop_native_plugin_main_title');
     }
+    if (mode === DESKTOP_NATIVE_PLUGIN_MODE_CONVERSATION_VIEWS) {
+      return $r('app.string.desktop_native_plugin_conversation_views_title');
+    }
     if (mode === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_HEADER) {
       return $r('app.string.desktop_native_plugin_session_title');
     }
@@ -1406,7 +1487,8 @@ export struct DesktopNativePluginSurface {
 
   private loadingRes(): Resource {
     const mode: string = desktopNativePluginSurfaceMode(this.mode);
-    if (mode === DESKTOP_NATIVE_PLUGIN_MODE_MAIN_PANEL) {
+    if (mode === DESKTOP_NATIVE_PLUGIN_MODE_MAIN_PANEL ||
+      mode === DESKTOP_NATIVE_PLUGIN_MODE_CONVERSATION_VIEWS) {
       return $r('app.string.desktop_native_plugin_main_loading');
     }
     if (mode === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_HEADER) {
@@ -1424,7 +1506,8 @@ export struct DesktopNativePluginSurface {
 
   private unavailableRes(): Resource {
     const mode: string = desktopNativePluginSurfaceMode(this.mode);
-    if (mode === DESKTOP_NATIVE_PLUGIN_MODE_MAIN_PANEL) {
+    if (mode === DESKTOP_NATIVE_PLUGIN_MODE_MAIN_PANEL ||
+      mode === DESKTOP_NATIVE_PLUGIN_MODE_CONVERSATION_VIEWS) {
       return $r('app.string.desktop_native_plugin_main_unavailable');
     }
     if (mode === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_HEADER) {
@@ -1442,7 +1525,8 @@ export struct DesktopNativePluginSurface {
 
   private failedRes(): Resource {
     const mode: string = desktopNativePluginSurfaceMode(this.mode);
-    if (mode === DESKTOP_NATIVE_PLUGIN_MODE_MAIN_PANEL) {
+    if (mode === DESKTOP_NATIVE_PLUGIN_MODE_MAIN_PANEL ||
+      mode === DESKTOP_NATIVE_PLUGIN_MODE_CONVERSATION_VIEWS) {
       return $r('app.string.desktop_native_plugin_main_failed');
     }
     if (mode === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_HEADER) {
@@ -1463,7 +1547,8 @@ export struct DesktopNativePluginSurface {
     if (mode === DESKTOP_NATIVE_PLUGIN_MODE_COMMAND_MENU) {
       return $r('app.string.desktop_native_plugin_commands_empty');
     }
-    return mode === DESKTOP_NATIVE_PLUGIN_MODE_MAIN_PANEL ?
+    return mode === DESKTOP_NATIVE_PLUGIN_MODE_MAIN_PANEL ||
+      mode === DESKTOP_NATIVE_PLUGIN_MODE_CONVERSATION_VIEWS ?
       $r('app.string.desktop_native_plugin_main_empty') : $r('app.string.desktop_native_plugin_surface_empty');
   }
 
@@ -1547,6 +1632,25 @@ export struct DesktopNativePluginSurface {
     }
   }
 
+  /** 主区插件面板 / 会话视图 / 会话头部浮层都带原生返回；会话视图回到当前会话。 */
+  private showsBackButton(): boolean {
+    const mode: string = desktopNativePluginSurfaceMode(this.mode);
+    return mode === DESKTOP_NATIVE_PLUGIN_MODE_MAIN_PANEL ||
+      mode === DESKTOP_NATIVE_PLUGIN_MODE_CONVERSATION_VIEWS ||
+      mode === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_HEADER;
+  }
+
+  private backButtonId(): string {
+    const mode: string = desktopNativePluginSurfaceMode(this.mode);
+    if (mode === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_HEADER) {
+      return 'desktopNativePluginSessionClose';
+    }
+    if (mode === DESKTOP_NATIVE_PLUGIN_MODE_CONVERSATION_VIEWS) {
+      return 'desktopNativePluginConversationViewsBack';
+    }
+    return 'desktopNativePluginMainClose';
+  }
+
   @Builder
   private selectorRow() {
     Column({ space: 8 }) {
@@ -1559,11 +1663,9 @@ export struct DesktopNativePluginSurface {
           .padding({ left: 8, right: 8 }).borderRadius(8)
           .focusOnTouch(false)
           .onClick((): void => { this.reload(); })
-        if (desktopNativePluginSurfaceMode(this.mode) === DESKTOP_NATIVE_PLUGIN_MODE_MAIN_PANEL ||
-          desktopNativePluginSurfaceMode(this.mode) === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_HEADER) {
+        if (this.showsBackButton()) {
           Button($r('app.string.desktop_native_plugin_main_close'), { buttonStyle: ButtonStyleMode.TEXTUAL })
-            .key(desktopNativePluginSurfaceMode(this.mode) === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_HEADER ?
-              'desktopNativePluginSessionClose' : 'desktopNativePluginMainClose').height(32).fontSize(12)
+            .key(this.backButtonId()).height(32).fontSize(12)
             .padding({ left: 8, right: 8 }).borderRadius(8)
             .focusOnTouch(false)
             .onClick((): void => { this.onClose(); })
@@ -1604,7 +1706,8 @@ export struct DesktopNativePluginSurface {
     if (this.overlayMode()) {
       return Color.Transparent;
     }
-    return desktopNativePluginSurfaceMode(this.mode) === DESKTOP_NATIVE_PLUGIN_MODE_MAIN_PANEL ?
+    return desktopNativePluginSurfaceMode(this.mode) === DESKTOP_NATIVE_PLUGIN_MODE_MAIN_PANEL ||
+      this.conversationViewsMode() ?
       $r('app.color.workspace_canvas') : $r('app.color.desktop_settings_panel');
   }
 
@@ -1612,6 +1715,10 @@ export struct DesktopNativePluginSurface {
   private webOpacity(): number {
     if (this.nativeMenuMode() || this.commandMenuMode()) {
       return this.overlayVisible ? 1 : 0;
+    }
+    // 会话视图只看正文快照：禁用后页面回落到原版普通聊天，绝不能再露出这一层。
+    if (this.conversationViewsMode()) {
+      return this.bodyReady ? 1 : 0;
     }
     return this.surfaceState === STATE_READY ? 1 : 0;
   }
@@ -1621,6 +1728,9 @@ export struct DesktopNativePluginSurface {
     if (this.nativeMenuMode() || this.commandMenuMode()) {
       return this.overlayVisible && this.overlayInteractive ? HitTestMode.Default : HitTestMode.None;
     }
+    if (this.conversationViewsMode()) {
+      return this.bodyReady ? HitTestMode.Default : HitTestMode.None;
+    }
     return this.surfaceState === STATE_READY ? HitTestMode.Default : HitTestMode.None;
   }
 
@@ -1628,17 +1738,24 @@ export struct DesktopNativePluginSurface {
     if (this.nativeMenuMode() || this.commandMenuMode()) {
       return this.overlayVisible;
     }
+    if (this.conversationViewsMode()) {
+      return this.bodyReady;
+    }
     return this.surfaceState === STATE_READY;
   }
 
   /**
    * ArkWeb 是否允许被键盘聚焦：opacity / hitTest 都拦不住键盘焦点。
    * 原生菜单 / 命令投影里页面默认是隐藏、非交互的，此时必须让出焦点给原生行；
-   * 只有原版浮层真的接管输入时才允许页面聚焦。其它宿主形态保持默认可聚焦。
+   * 只有原版浮层真的接管输入时才允许页面聚焦。会话视图则只在正文快照就绪时允许聚焦，
+   * 其它宿主形态保持默认可聚焦。
    */
   private webFocusable(): boolean {
     if (this.nativeMenuMode() || this.commandMenuMode()) {
       return this.overlayVisible && this.overlayInteractive;
+    }
+    if (this.conversationViewsMode()) {
+      return this.bodyReady;
     }
     return true;
   }
@@ -1678,6 +1795,7 @@ export struct DesktopNativePluginSurface {
         this.documentEpoch++;
         this.busy = false;
         this.readyDoc = false;
+        this.bodyReady = false;
         this.surfaceState = STATE_LOADING;
       })
       .onPageEnd((event: OnPageEndEvent): void => {

@@ -13,6 +13,7 @@
     { "name": "desktop_native_plugin_surface_empty", "value": "The plugin does not expose any settings sections yet." },
     { "name": "desktop_native_plugin_surface_select_failed", "value": "The plugin settings page rejected this section switch." },
     { "name": "desktop_native_plugin_main_title", "value": "Plugin panels" },
+    { "name": "desktop_native_plugin_conversation_views_title", "value": "Original conversation views" },
     { "name": "desktop_native_plugin_main_loading", "value": "Loading plugin panels…" },
     { "name": "desktop_native_plugin_main_unavailable", "value": "No host address is available, so plugin panels cannot open." },
     { "name": "desktop_native_plugin_main_failed", "value": "Plugin panels failed to load. Please retry." },

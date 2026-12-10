@@ -9,7 +9,7 @@ window.__ModuleLoader__.load({
 /**
  * DSHM 端侧的 **原生插件面** —— 浏览器半边（嵌在原生表面的 WebView 里）。
  *
- * ── 五个载体，同一套桥 ─────────────────────────────────────────────
+ * ── 各载体，同一套桥 ───────────────────────────────────────────────
  * · `settings`（第一轮，原生设置页）：把官方 `settings.section` 分区搬进原生设置外壳。
  *   注册一个专用 `main` 面板并 `ctx.layout.selectPanel()`，WebView 整块只剩分区正文。
  * · `right-dock`（第二轮，原生右侧坞页签）：**不碰布局、不换页**，只让上游 `rightbar`
@@ -39,8 +39,13 @@ window.__ModuleLoader__.load({
  *   留给原版异步效果（modal `role=dialog[aria-modal]` 可交互 / toast `role=alert` 只读），
  *   效果消退再走与 `shell-overlay` 相同的有界宽限，最后 `closeRequested`。
  *   不抓 DOM 文本、不跨边界传回调；原版 Web 菜单仍可由原生另起 `shell-overlay` 得到。
+ * · `conversation-views`（第十轮，原生会话视图页）：**不注册槽位、不重画视图**，由 pack
+ *   编译钩子 `__DSHM_NATIVE_CONVERSATION_VIEWS__(sessionId, tabs, activeId, selectView)`
+ *   实时送入同一会话里真实注册的插件视图；本插件只投影目录、只用 stock 回调选中，
+ *   再用 pack 写在正文上的 `data-dshm-conversation-view=<id>` 独立确认可见后才放行 CSS。
+ *   内置聊天按 id 排除（原生会话页仍承载聊天）；空态不动布局，原生返回/重新挂载照常。
  *
- * 六模式都只在原生于 document start 写入 `globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__`
+ * 所有模式都只在原生于 document start 写入 `globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__`
  * 时才生效；其它环境（桌面网页、普通壳）`apply()` 立即 return，零注册、零副作用。
  *
  * ── 核实的官方契约（本机 alpha.3，dist/core/work/dsh-core-0.2.3-alpha.3+dshm.28）────
@@ -222,6 +227,38 @@ const MODE_SIDEBAR_MORE = 'sidebar-more';
  * 基线 + 唯一新鲜 `role=menu` 识别它自己的菜单（不重画、不误标既有菜单）。
  */
 const MODE_RIGHT_GUIDE_MORE = 'right-guide-more';
+
+/**
+ * 载体十：原生会话视图页。只显示**同一条注入会话**里上游真实注册、真实渲染的
+ * 插件会话视图（原版 trajectory、stats 等），不重画任何视图正文；内置聊天由原生
+ * 自己的会话页承载，所以从投影里排除。
+ *
+ * 事实由 pack 编译进上游 React 的钩子
+ * `__DSHM_NATIVE_CONVERSATION_VIEWS__(sessionId, tabs, activeId, selectView)` 实时送入：
+ * tabs 是真实注册的 `{id,label}`，activeId 是上游当前的视图 id，selectView 是上游
+ * 自己的切换回调。本页只登记这些事实、按快照投影，选中时也只调这个 stock 回调。
+ */
+const MODE_CONVERSATION_VIEWS = 'conversation-views';
+
+/** pack 编译进上游会话视图切换组件的同步登记钩子（只在本模式作用域内存在）。 */
+const CONVERSATION_VIEWS_GLOBAL = '__DSHM_NATIVE_CONVERSATION_VIEWS__';
+
+/**
+ * pack 补丁写在**真实视图正文**上的稳定属性，值就是视图 id。
+ * 本插件按它独立确认“选中的那一个视图正文真的上屏了”，不依赖 React 上报的 activeId。
+ */
+const CONVERSATION_VIEW_ATTR = 'data-dshm-conversation-view';
+
+/** 本插件独占的类：只给已确认可见的那一个视图正文打上，CSS 只放行它。 */
+const CONVERSATION_VIEW_ACTIVE_CLASS = 'dshm-conversation-view-active';
+
+/**
+ * 内置聊天的保留视图 id（**只按 id 过滤**，没有包名白名单）。
+ * 原生会话页本身承载聊天，Web 的聊天视图不需要也不能被投到原生视图条里；
+ * 其它任何真实注册的视图（trajectory / stats / 第三方）都原样放行。
+ * 旧构建用 `conversation` 作聊天视图 key，一并排除。
+ */
+const BUILTIN_CHAT_VIEW_IDS = new Set(['chat', 'conversation']);
 
 /** pack 给原版侧栏「更多」按钮写的稳定属性（本插件只按它找真实 toggle）。 */
 const SIDEBAR_MORE_TRIGGER_SELECTOR = '[data-dshm-sidebar-more-trigger]';
@@ -512,6 +549,27 @@ const sidebarMore = {
 
 /** 侧栏「更多」effect 内的 DOM 对齐函数（快照现读 DOM，避免只靠异步定时器）。 */
 let refreshSidebarMore = null;
+
+/**
+ * 会话视图页的状态。`tabs` 是 hook 送来的真实注册视图（已去掉内置聊天、已校验
+ * id/label）；`selected` 是投影里的当前视图 id（只可能是 tabs 里的 id）；
+ * `facts` 保存最近一次 React 事实与 stock `selectView` 回调，**对象本身同时是
+ * 登记身份**（只在仍是当前事实对象时使用，卸载/换代后一律不再调用）。
+ */
+const conversationViews = {
+	sessionId: '',
+	registered: false,
+	selectable: false,
+	tabs: [],
+	selected: '',
+	ready: false,
+	error: '',
+	facts: null,
+	tagged: null
+};
+
+/** 会话视图 effect 内的有界复查调度器（hook 登记与 `select()` 都借它收敛）。 */
+let scheduleConversationViewsSettle = null;
 
 /** 订阅者（React 正文 + 不需要其它消费者；原生走轮询/native 回调）。 */
 const listeners = new Set();
@@ -3341,6 +3399,484 @@ function applyRightGuideMoreMode(ctx) {
 }
 
 /**
+ * 只投影真实注册的插件会话视图：id/label 都是非空字符串、id 不重复、
+ * 且不是内置聊天。没有包名白名单——trajectory、stats 以及后续任何真实注册的
+ * 视图都按上游给的 label 原样放行。
+ */
+function projectConversationViews(tabs) {
+	const rows = [];
+	const seen = new Set();
+	if (!Array.isArray(tabs)) return rows;
+	for (const tab of tabs) {
+		if (!isRecord(tab)) continue;
+		const id = typeof tab.id === 'string' ? tab.id : '';
+		const label = typeof tab.label === 'string' ? tab.label : '';
+		if (id.length === 0 || label.length === 0) continue;
+		if (BUILTIN_CHAT_VIEW_IDS.has(id) || seen.has(id)) continue;
+		seen.add(id);
+		rows.push({ id, label });
+	}
+	return rows;
+}
+
+/** 两版投影的 id/label 是否完全一致（避免每帧 React 重渲染都触发通知）。 */
+function sameConversationCatalog(a, b) {
+	if (a.length !== b.length) return false;
+	for (let index = 0; index < a.length; index += 1) {
+		if (a[index].id !== b[index].id || a[index].label !== b[index].label) return false;
+	}
+	return true;
+}
+
+/**
+ * 独立确认“这个 id 的真实视图正文真的在屏”：只认 pack 写的
+ * `data-dshm-conversation-view=<id>`，再排除 aria-hidden / display:none /
+ * visibility:hidden / 零尺寸的隐藏副本。React 上报名与 DOM 事实现读互证。
+ */
+function conversationViewNode(id) {
+	if (typeof document === 'undefined' || document === null || id.length === 0) return null;
+	let escaped = id;
+	try {
+		if (typeof CSS !== 'undefined' && CSS !== null && typeof CSS.escape === 'function') {
+			escaped = CSS.escape(id);
+		}
+	} catch (error) { /* 没有 CSS.escape 就用原串：视图 id 是安全字符集 */ }
+	let list = null;
+	try {
+		list = document.querySelectorAll('[' + CONVERSATION_VIEW_ATTR + '="' + escaped + '"]');
+	} catch (error) { return null; }
+	if (list === null) return null;
+	for (const node of list) {
+		let hidden = false;
+		try { hidden = node.getAttribute('aria-hidden') === 'true'; } catch (error) { hidden = false; }
+		if (hidden) continue;
+		try {
+			const view = typeof window !== 'undefined' && window !== null ? window : globalThis;
+			const style = view !== null && view !== undefined && typeof view.getComputedStyle === 'function'
+				? view.getComputedStyle(node) : null;
+			if (style !== null && style !== undefined) {
+				if (style.display === 'none' || style.visibility === 'hidden') continue;
+			}
+		} catch (error) { /* 没有计算样式：退到尺寸判定 */ }
+		try {
+			if (typeof node.getBoundingClientRect === 'function') {
+				const rect = node.getBoundingClientRect();
+				if (rect.width <= 0 && rect.height <= 0) continue;
+			}
+		} catch (error) { /* 没有几何信息：属性 + aria 已足够区分 */ }
+		return node;
+	}
+	return null;
+}
+
+/** 给已确认可见的视图正文打上本插件独占类（幂等）；返回是否成功。 */
+function tagConversationView(node) {
+	try {
+		if (node === null || node === undefined) return false;
+		if (node.classList === undefined || node.classList === null) return false;
+		if (typeof node.classList.add !== 'function') return false;
+		if (typeof node.classList.contains !== 'function' || node.classList.contains(CONVERSATION_VIEW_ACTIVE_CLASS) !== true) {
+			node.classList.add(CONVERSATION_VIEW_ACTIVE_CLASS);
+		}
+		return true;
+	} catch (error) { return false; }
+}
+
+/** 摘掉本插件独占类（只动自己打的标记）。 */
+function untagConversationView(node) {
+	try {
+		if (node === null || node === undefined) return;
+		if (node.classList === undefined || node.classList === null) return;
+		if (typeof node.classList.remove === 'function') node.classList.remove(CONVERSATION_VIEW_ACTIVE_CLASS);
+	} catch (error) { /* 节点已销毁：类随之消失，无需补救 */ }
+}
+
+/** 清掉当前登记的正文档位标记。 */
+function clearTaggedConversationView() {
+	const node = conversationViews.tagged;
+	conversationViews.tagged = null;
+	if (node !== null) untagConversationView(node);
+}
+
+/**
+ * 把 hook 送来的 React 事实登记进来（**只接受精确注入会话**）。
+ *
+ * 约束：
+ *   · `sessionId` 必须与 `__DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__` 完全相等且非空；
+ *     不相等/为空一律 no-op，避免同一页面里别的会话把当前投影顶掉。
+ *   · 只收 id/label 都好的真实注册视图；内置聊天按 id 排除（原生会话页仍有聊天）。
+ *   · `activeId` 若在同一批投影里就沿用；否则经 stock `selectView` 选中第一条投影。
+ *   · 返回值是 **scoped cleanup**：只允许当前这次登记清账，旧 effect 的清理
+ *     （React 换代 / StrictMode 重放）不会误删新事实。
+ */
+function registerConversationViews(sessionId, tabs, activeId, selectView) {
+	const noop = () => {};
+	if (activeMode !== MODE_CONVERSATION_VIEWS) return noop;
+	if (conversationViews.sessionId.length === 0) return noop;
+	if (typeof sessionId !== 'string' || sessionId !== conversationViews.sessionId) return noop;
+
+	const rows = projectConversationViews(tabs);
+	const selectable = typeof selectView === 'function';
+	const nextActive = typeof activeId === 'string' ? activeId : '';
+	const wasRegistered = conversationViews.registered === true;
+	const prevSelectable = conversationViews.selectable;
+	const prevSelected = conversationViews.selected;
+	const prevTabs = conversationViews.tabs;
+	const prevError = conversationViews.error;
+
+	// 身份 = 这次登记的事实对象本身（唯一对象引用）。不用可回绕/可复用的数字
+	// token：一次有效清理之后重新登记，不会与延迟到达的旧清理撞号。
+	const facts = {
+		sessionId,
+		tabs: rows,
+		activeId: nextActive,
+		selectView: selectable ? selectView : null
+	};
+	conversationViews.registered = true;
+	conversationViews.selectable = selectable;
+	conversationViews.tabs = rows;
+	conversationViews.facts = facts;
+	conversationViews.selected = rows.some((row) => row.id === nextActive) ? nextActive : '';
+	if (conversationViews.error === 'conversation-views-not-ready'
+		|| conversationViews.error === 'conversation-view-not-visible'
+		|| conversationViews.error === 'conversation-view-select-failed') {
+		conversationViews.error = '';
+	}
+
+	// activeId 是内置聊天（或空）时不能拿它当投影值；原生要的是插件视图，
+	// 所以经同一个 stock 回调选中第一条真实注册视图（绝不点 DOM / 改 URL）。
+	if (conversationViews.selected.length === 0 && rows.length > 0 && selectable) {
+		const first = rows[0].id;
+		conversationViews.selected = first;
+		try {
+			selectView(first);
+		} catch (error) {
+			// 回调期间可能已经重登记：只回滚仍属于这次登记的状态。
+			if (conversationViews.facts === facts) {
+				conversationViews.selected = '';
+				conversationViews.error = 'conversation-view-select-failed';
+			}
+		}
+	}
+
+	// 只有仍持有事实对象的这次登记才推导一致性字段：回调里若已重登记，
+	// 新登记自己已经通知过，旧登记不再覆盖它。
+	if (conversationViews.facts === facts) {
+		// selected 就是 ready / 正文标记 / 根属性的所有者：真实插件登记被撤掉
+		// 或活动视图被换掉时，旧正文不能继续冒充“已就绪”，由 settle/snapshot
+		// 用 DOM 重新确认新 id。
+		if (conversationViews.selected !== prevSelected) {
+			conversationViews.ready = false;
+			clearTaggedConversationView();
+			clearSurfacePanelAttr();
+		}
+		if (conversationViews.selected.length === 0) {
+			conversationViews.ready = false;
+			clearTaggedConversationView();
+			clearSurfacePanelAttr();
+			if (conversationViews.error !== 'conversation-view-select-failed') {
+				conversationViews.error = rows.length === 0
+					? 'conversation-views-empty'
+					: selectable !== true
+						? 'conversation-view-select-unavailable'
+						: 'conversation-view-unselected';
+			}
+		}
+
+		if (wasRegistered !== true
+			|| prevSelectable !== selectable
+			|| prevSelected !== conversationViews.selected
+			|| prevError !== conversationViews.error
+			|| !sameConversationCatalog(prevTabs, rows)) {
+			notify();
+		}
+		if (typeof scheduleConversationViewsSettle === 'function') scheduleConversationViewsSettle();
+	}
+
+	return () => {
+		if (conversationViews.facts !== facts) return;
+		conversationViews.facts = null;
+		conversationViews.registered = false;
+		conversationViews.selectable = false;
+		conversationViews.tabs = [];
+		conversationViews.selected = '';
+		conversationViews.ready = false;
+		conversationViews.error = conversationViews.sessionId.length === 0 ? 'missing-session' : 'conversation-views-not-ready';
+		clearTaggedConversationView();
+		clearSurfacePanelAttr();
+		notify();
+	};
+}
+
+/**
+ * 对齐一次投影与真实 DOM：只给 `selected` 的精确正文档位打类、只在该 id 仍存在
+ * 时 armed 根属性。返回是否有快照可见字段变化。
+ */
+function refreshConversationViews(settleFailed) {
+	let changed = false;
+	const node = conversationViews.selected.length > 0 ? conversationViewNode(conversationViews.selected) : null;
+
+	if (node !== null) {
+		if (conversationViews.tagged !== node) {
+			clearTaggedConversationView();
+			conversationViews.tagged = node;
+			tagConversationView(node);
+			changed = true;
+		} else {
+			// React 换 className 时类可能被抹掉；快照现读时补回来，不依赖观察器。
+			tagConversationView(node);
+		}
+		setSurfacePanelAttr(conversationViews.selected);
+	} else {
+		clearTaggedConversationView();
+		// 根属性只在本插件真正确认到可见正文时 armed；空态 / 换面中撤掉，
+		// 让页面回到原版（原生外壳的重新挂载 / 返回不受影响）。
+		clearSurfacePanelAttr();
+	}
+
+	const ready = conversationViews.registered === true && node !== null;
+	if (conversationViews.ready !== ready) {
+		conversationViews.ready = ready;
+		changed = true;
+	}
+
+	let next = '';
+	if (conversationViews.sessionId.length === 0) next = 'missing-session';
+	else if (conversationViews.registered !== true) {
+		if (conversationViews.error === 'conversation-views-not-ready') next = conversationViews.error;
+	} else if (conversationViews.tabs.length === 0) next = 'conversation-views-empty';
+	else if (conversationViews.selectable !== true) next = 'conversation-view-select-unavailable';
+	else if (conversationViews.error === 'conversation-view-select-failed') next = conversationViews.error;
+	else if (conversationViews.selected.length === 0) next = 'conversation-view-unselected';
+	else if (node === null && settleFailed === true) next = 'conversation-view-not-visible';
+
+	if (conversationViews.error !== next) {
+		conversationViews.error = next;
+		changed = true;
+	}
+	return changed;
+}
+
+/** 本模式对原生暴露的快照：沿用统一字段，另带 sessionId / viewId 便于原生核对。 */
+function conversationViewsSnapshot() {
+	// 原生轮询即视为一次现读：视图正文被换掉/隐藏时 ready 会立刻转 false。
+	if (conversationViews.registered === true) refreshConversationViews(false);
+	return {
+		mode: MODE_CONVERSATION_VIEWS,
+		ready: conversationViews.ready,
+		sections: conversationViews.tabs.map((row) => ({ id: row.id, label: row.label })),
+		selected: conversationViews.selected,
+		closeRequested: false,
+		sessionId: conversationViews.sessionId,
+		viewId: conversationViews.selected,
+		error: conversationViews.error
+	};
+}
+
+/**
+ * 原生选中一个视图：只接受当前投影里的 id，且只调用**最近一次登记**的 stock
+ * `selectView`。先乐观投影 selected，notify 之后再把**同一个 id** 对到最新的
+ * facts/tabs 与会话上（插件可能在这一刻消失或重登记），才真正调用；随后由有界
+ * 复查用 `data-dshm-conversation-view` 独立确认。回调抛错则回退，不猜 DOM、
+ * 不合成点击、不换 id / 会话。
+ */
+function selectConversationView(id) {
+	const target = typeof id === 'string' ? id : '';
+	if (target.length === 0) return false;
+	if (conversationViews.registered !== true) return false;
+	if (!conversationViews.tabs.some((row) => row.id === target)) return false;
+	const facts = conversationViews.facts;
+	if (facts === null
+		|| facts.sessionId !== conversationViews.sessionId
+		|| typeof facts.selectView !== 'function'
+		|| !Array.isArray(facts.tabs)
+		|| !facts.tabs.some((row) => row.id === target)) return false;
+
+	if (conversationViews.selected === target) {
+		if (typeof scheduleConversationViewsSettle === 'function') scheduleConversationViewsSettle();
+		return true;
+	}
+
+	conversationViews.selected = target;
+	if (conversationViews.error === 'conversation-view-not-visible' || conversationViews.error === 'conversation-view-unselected') {
+		conversationViews.error = '';
+	}
+	notify();
+
+	// notify 有可能同步触发 React 换代 / 插件撤销：真正调用前再取一次最近登记
+	// 的事实，并把这个**同一个** id 重新对到最新 facts/tabs 与会话上；
+	// 不换成别的 id、不换会话，也不在旧闭包上切视图。
+	const live = conversationViews.facts;
+	const liveOwns = conversationViews.registered === true
+		&& live !== null
+		&& live.sessionId === conversationViews.sessionId
+		&& Array.isArray(live.tabs)
+		&& live.tabs.some((row) => row.id === target)
+		&& typeof live.selectView === 'function'
+		&& conversationViews.selected === target;
+	if (liveOwns !== true) {
+		// 只在乐观投影仍属于这次调用时回滚；新登记已经选了别的 id 就原样保留。
+		if (conversationViews.selected === target) {
+			conversationViews.selected = '';
+			conversationViews.error = 'conversation-view-select-unavailable';
+			notify();
+		}
+		return false;
+	}
+
+	try {
+		live.selectView(target);
+	} catch (error) {
+		// 回调里若已重登记，旧登记不得回滚新登记的状态。
+		if (conversationViews.facts === live) {
+			conversationViews.selected = '';
+			conversationViews.error = 'conversation-view-select-failed';
+			clearTaggedConversationView();
+			clearSurfacePanelAttr();
+			notify();
+		}
+		return false;
+	}
+
+	if (typeof scheduleConversationViewsSettle === 'function') scheduleConversationViewsSettle();
+	return true;
+}
+
+/**
+ * 第十轮：原生会话视图页。
+ *
+ * 顺序：
+ *   1. 读精确注入会话；为空报 `missing-session`，页面保持原样（原生外壳的
+ *      重新挂载 / 返回仍然可用），不猜活动会话。
+ *   2. `openSessionOnce` 有界重试同一条会话，直到 pack 编译钩子把真实 React
+ *      事实送进来；超时报 `conversation-views-not-ready`。
+ *   3. 只用 hook 的真实注册视图投影 sections；内置聊天排除，其它（trajectory /
+ *      stats / 第三方）按上游 label 全放行。
+ *   4. 选中只走 stock `selectView`；`ready` 另由 DOM 上的
+ *      `data-dshm-conversation-view=<selected>` 独立确认。
+ *   5. 确认可见后才给该正文打独占类并 armed 根属性，CSS 只放行这一块；
+ *      没有选中/没有可见正文时一条布局规则都不生效（空态保持原版页面）。
+ */
+function applyConversationViewsMode(ctx) {
+	activeMode = MODE_CONVERSATION_VIEWS;
+	conversationViews.sessionId = readSessionId();
+	conversationViews.registered = false;
+	conversationViews.selectable = false;
+	conversationViews.tabs = [];
+	conversationViews.selected = '';
+	conversationViews.ready = false;
+	conversationViews.error = conversationViews.sessionId.length === 0 ? 'missing-session' : '';
+	conversationViews.facts = null;
+	conversationViews.tagged = null;
+
+	installStyles();
+	const bridge = {
+		snapshot: conversationViewsSnapshot,
+		select: selectConversationView
+	};
+
+	ctx.effect(() => {
+		const root = typeof document !== 'undefined' && document !== null ? document.documentElement : null;
+		try {
+			if (root !== null && root !== undefined && typeof root.setAttribute === 'function') {
+				root.setAttribute(MODE_ATTR, MODE_CONVERSATION_VIEWS);
+			}
+		} catch (error) { /* 没有文档根：功能降级为 no-op */ }
+		globalThis[SURFACE_GLOBAL] = bridge;
+		globalThis[CONVERSATION_VIEWS_GLOBAL] = registerConversationViews;
+
+		let tickTimer = -1;
+		let settleTimer = -1;
+		let settleLeft = 0;
+		let attemptsLeft = Math.ceil(BIND_TIMEOUT_MS / OVERLAY_TICK_MS);
+		let opened = false;
+		let stopped = false;
+
+		const stopTick = () => {
+			if (tickTimer === -1) return;
+			clearTimeout(tickTimer);
+			tickTimer = -1;
+		};
+
+		const stopSettle = () => {
+			settleLeft = 0;
+			if (settleTimer === -1) return;
+			clearTimeout(settleTimer);
+			settleTimer = -1;
+		};
+
+		const setError = (code) => {
+			if (conversationViews.error === code) return;
+			conversationViews.error = code;
+			notify();
+		};
+
+		// 有界复查：只等真实正文上屏/换面，超时后如实报 not-visible，不无限轮询。
+		const settle = () => {
+			stopSettle();
+			settleLeft = SETTLE_BUDGET;
+			const step = () => {
+				settleTimer = -1;
+				if (stopped === true) return;
+				if (conversationViews.registered !== true) return;
+				const failed = settleLeft <= 0;
+				if (refreshConversationViews(failed)) notify();
+				if (conversationViews.ready === true || failed) {
+					settleLeft = 0;
+					return;
+				}
+				settleLeft -= 1;
+				settleTimer = setTimeout(step, SETTLE_INTERVAL_MS);
+			};
+			settleTimer = setTimeout(step, SETTLE_INTERVAL_MS);
+		};
+		scheduleConversationViewsSettle = settle;
+
+		const tick = () => {
+			tickTimer = -1;
+			if (stopped === true) return;
+			if (conversationViews.registered === true) return;
+			if (conversationViews.sessionId.length === 0) {
+				setError('missing-session');
+				return;
+			}
+			if (opened !== true) opened = openSessionOnce(conversationViews.sessionId) === true;
+			if (attemptsLeft <= 0) {
+				setError('conversation-views-not-ready');
+				return;
+			}
+			attemptsLeft -= 1;
+			tickTimer = setTimeout(tick, OVERLAY_TICK_MS);
+		};
+		tick();
+
+		return () => {
+			stopped = true;
+			stopTick();
+			stopSettle();
+			if (scheduleConversationViewsSettle === settle) scheduleConversationViewsSettle = null;
+			if (globalThis[CONVERSATION_VIEWS_GLOBAL] === registerConversationViews) delete globalThis[CONVERSATION_VIEWS_GLOBAL];
+			if (globalThis[SURFACE_GLOBAL] === bridge) delete globalThis[SURFACE_GLOBAL];
+			try {
+				if (root !== null && root !== undefined && typeof root.removeAttribute === 'function') {
+					root.removeAttribute(MODE_ATTR);
+				}
+			} catch (error) { /* 文档根已换：nothing to undo */ }
+			clearTaggedConversationView();
+			clearSurfacePanelAttr();
+			conversationViews.registered = false;
+			conversationViews.selectable = false;
+			conversationViews.tabs = [];
+			conversationViews.selected = '';
+			conversationViews.ready = false;
+			conversationViews.error = '';
+			conversationViews.facts = null;
+			removeStyles();
+		};
+	}, PKG + ': native conversation views entry');
+}
+
+/**
  * 浏览器伴随命令菜单（第七轮载体）：Workbench 保留原生会话与草稿，只在
  * 这次页面被原生主动加载时投影一次菜单；没有全局轮询。
  *
@@ -3624,6 +4160,22 @@ const CSS = [
 	'html[data-dshm-native-plugin-surface="main-panel"][data-dshm-native-surface-panel]:has([data-global-panel]) [data-global-panel]{position:fixed!important;inset:0!important;z-index:80!important;width:auto!important;height:auto!important;min-width:0!important;min-height:0!important;padding-top:0!important;box-sizing:border-box;overflow:hidden;background:var(--dsw-alias-bg-base,#f5f6f8)}',
 	'html[data-dshm-native-plugin-surface="main-panel"][data-dshm-native-surface-panel]:has([data-global-panel]) div:has(> [data-shell-bottom]){grid-template-columns:0 minmax(0,1fr) 0!important}',
 	'html[data-dshm-native-plugin-surface="main-panel"][data-dshm-native-surface-panel]:has([data-global-panel]) div:has(> [data-shell-bottom])>:not(:has([data-global-panel])):not([data-shell-overlay]){display:none!important}',
+	// ── conversation-views：只放行被选中的真实会话视图正文 ───────────────────
+	// 与 main-panel 同一套布局纪律：根属性由本页在“选中 id 非空”时 arm，真正的
+	// 正文只在 `data-dshm-conversation-view=<selected>` 被独立确认可见后才打上
+	// `.dshm-conversation-view-active`。因此没有选中、选中未上屏、空目录时这些
+	// 规则一条都不生效，原版页面原样保留（原生外壳的重新挂载 / 返回仍可用）。
+	// 视图正文是上游 React 树本身：不重画、不改内容，只把它铺到主工作区并给触屏滚动。
+	'html[data-dshm-native-plugin-surface="conversation-views"][data-dshm-native-surface-panel]:has(.dshm-conversation-view-active) .dshm-conversation-view-active{position:fixed!important;inset:0!important;z-index:80!important;width:auto!important;height:auto!important;min-width:0!important;min-height:0!important;box-sizing:border-box;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;touch-action:pan-y;background:var(--dsw-alias-bg-base,#f5f6f8);color:var(--dsw-alias-label-primary,#1f2328)}',
+	'html[data-dshm-native-plugin-surface="conversation-views"][data-dshm-native-surface-panel]:has(.dshm-conversation-view-active) .dshm-conversation-view-active>*{min-width:0}',
+	'html[data-dshm-native-plugin-surface="conversation-views"][data-dshm-native-surface-panel]:has(.dshm-conversation-view-active) div:has(> [data-shell-bottom]){grid-template-columns:0 minmax(0,1fr) 0!important}',
+	'html[data-dshm-native-plugin-surface="conversation-views"][data-dshm-native-surface-panel]:has(.dshm-conversation-view-active) div:has(> [data-shell-bottom])>:not(:has(.dshm-conversation-view-active)):not([data-shell-overlay]){display:none!important}',
+	// Web 页头 / 视图页签 / 输入区 / 右列：原生已有对应 chrome，这里不再显示。
+	// 只 display:none 页面 chrome，不碰草稿状态；真实 modal / toast 是 body portal，保留。
+	'html[data-dshm-native-plugin-surface="conversation-views"][data-dshm-native-surface-panel]:has(.dshm-conversation-view-active) div:has(> [data-conversation-header-leading]){display:none!important}',
+	'html[data-dshm-native-plugin-surface="conversation-views"][data-dshm-native-surface-panel]:has(.dshm-conversation-view-active) [data-conversation-tabs]{display:none!important}',
+	'html[data-dshm-native-plugin-surface="conversation-views"][data-dshm-native-surface-panel]:has(.dshm-conversation-view-active) [data-conversation-region="composer"],html[data-dshm-native-plugin-surface="conversation-views"][data-dshm-native-surface-panel]:has(.dshm-conversation-view-active) [data-composer-seat]{display:none!important}',
+	'html[data-dshm-native-plugin-surface="conversation-views"][data-dshm-native-surface-panel]:has(.dshm-conversation-view-active) [data-rightbar-col]{display:none!important}',
 	// ── session-header：只放行真实会话头工具条，其余会话 chrome 收起 ───────────
 	// 属性由 pack 补丁写入（值是会话 id）；规则全部挂在显式模式 + 属性存在上，
 	// 头没上屏时一行都不生效（其它页面/其它模式原样不动）。
@@ -4033,6 +4585,10 @@ function applyMainPanelMode(ctx) {
  *   · `"right-guide-more"` → 右侧 GuideMoreMenu：复用同一套 sidebar-more 生命周期，
  *                       先绑定**非空**注入会话并打开真实 `guide` 页签，再点开 pack 标记的
  *                       真实 GuideMoreMenu；同样只上报那两个精确动作。
+ *   · `"conversation-views"` → 原生会话视图页：只显示**同一注入会话**里真实注册的
+ *                       插件会话视图（内置聊天排除），读
+ *                       `__DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__`；视图事实由 pack 编译钩子
+ *                       `__DSHM_NATIVE_CONVERSATION_VIEWS__` 实时登记。
  * 其它情况（含桌面网页）立即 return —— 零注册、零副作用。
  *
  * @param ctx - 客户端根上下文。
@@ -4073,6 +4629,10 @@ function apply(ctx) {
 	}
 	if (mode === MODE_RIGHT_GUIDE_MORE) {
 		applyRightGuideMoreMode(ctx);
+		return;
+	}
+	if (mode === MODE_CONVERSATION_VIEWS) {
+		applyConversationViewsMode(ctx);
 	}
 }
 
