@@ -77,6 +77,8 @@ MatePad Edge 的隔离 QA 包已用原版 Better Sidebar 0.33.0 展开底部面�
 
 2026-12-11 原版会话插件详情。浏览器为未选中的合成会话创建了一周后的定时任务。原版侧栏悬浮卡和该会话专用的 ArkWeb 都显示了同一任务。主区仍停在原会话，详情视图渲染的侧栏行数为零。暂停任务后，详情实时转为空态。原生行菜单为目标会话打开一个按需 ArkWeb，复用原版 leading、trailing 和 hover 插槽。default 与 phone 签名构建通过。MatePad Edge 隔离真机在一个空白会话下长按另一条已开始的合成会话，打开原版定时任务详情，正常关闭回原空白会话，测试任务已暂停，零模型。证据见 `dist/acceptance/20261211-native-sidebar-session-details/browser-candidate.json` 与同目录 `device-evidence.json`。
 
+2026-12-11 原生环境面板。环境面板从当前会话打开原版 SessionPanel，显示插件注册的分区和环境信息。浏览器在 Windows 独立临时 Git 仓库中接入真实 Forge，`qa-main` 分支可见。原版「查看改动」打开同一嵌入 Web 的原版右坞，切到未提交范围能看到 `fixture-change.txt`。该 ArkWeb 渲染的聊天消息行数为零。测试使用合成会话，模型调用为零。default 与 phone 签名构建通过。MatePad Edge 隔离真机在合成会话中打开原生环境面板，再打开并关闭原版会话面板，回到原会话的环境面板。证据见 `dist/acceptance/20261211-native-session-panel/browser-candidate.json` 与同目录 `device-evidence.json`。
+
 ### ArkTS 会话中的原版全局菜单（2026-12-10）
 
 会话标题的上下文菜单提供「原版插件操作」。它将当前会话交给 WebUI 的 `contextMenus` 服务，由原版 `shell.overlay` 显示注册的操作。透明浮层叠在原生工作台上，菜单关闭后释放嵌入视图。

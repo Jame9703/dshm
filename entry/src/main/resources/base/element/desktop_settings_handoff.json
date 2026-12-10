@@ -45,6 +45,7 @@
     { "name": "desktop_native_plugin_hero_options_title", "value": "原版新会话选项" },
     { "name": "desktop_native_plugin_hero_options_empty", "value": "此会话暂无插件选项" },
     { "name": "desktop_native_plugin_sidebar_session_details_title", "value": "原版会话插件详情" },
-    { "name": "desktop_native_plugin_sidebar_session_details_empty", "value": "此会话暂无插件详情" }
+    { "name": "desktop_native_plugin_sidebar_session_details_empty", "value": "此会话暂无插件详情" },
+    { "name": "desktop_native_plugin_session_panel_title", "value": "原版会话面板" }
   ]
 }

@@ -25,6 +25,15 @@ window.__ModuleLoader__.load({
  *   钉到顶部；其余会话 chrome 收起。该落点由 pack 补丁写入稳定属性
  *   `data-dshm-session-header-utilities=<sessionId>`（见 `tools/lib/settings-handoff.mjs`
  *   `patchSessionHeaderUtilities`），本插件只按这个属性判定"这条会话的头真的上屏了"。
+ * · `session-panel`（原生会话面板面）：**不重画面板**。pack 的 `patchNativePluginSessionPanel`
+ *   已经把该会话的 `conversation.view` chat 项换成只渲染 stock `ChatAside` 的轻量组件，
+ *   所以 WebView 里已有原版 SessionPanel 结构。本插件按精确注入会话 `openSessionOnce`
+ *   把它打开，等真实 toggle（`dsh-session-panel-toggle-<id>`）出现后**只点一次**
+ *   （`aria-expanded` 已为 true 或真实 panel 已在屏时不点），再用
+ *   `dsh-session-panel-<id>` 上的 `data-session-panel` + 本页轻量 tag 判定 ready；
+ *   Esc / 外点收起仍走 stock，`aria-expanded=false` 且真实部件已隐藏/退场时报
+ *   `closeRequested`。CSS 只放行这块真实 panel 与相关 modal/menu/toast portal，
+ *   整个 stock chat/composer 不可见。
  * · `shell-overlay`（第五轮，原生 ROOT WebUI 浮层）：**不注册槽位、不改布局**，只调用
  *   stock 上下文菜单 provider 的 `ctx.contextMenus.open(<captured target>, point)` 让真实菜单
  *   上屏；Web 正文按 CSS 收起、底色透明，stock `[data-shell-overlay]` 层与 body 上的菜单
@@ -191,6 +200,12 @@ const MODE_MAIN_PANEL = 'main-panel';
 
 /** 载体四：原生会话头弹窗（只显示上游真实 `conversation.session.header.utilities`）。 */
 const MODE_SESSION_HEADER = 'session-header';
+
+/**
+ * 载体四·二：原生会话面板面。pack 已把该会话的 chat 视图换成 stock `ChatAside`，
+ * 本插件只点开真实 toggle、等真实 panel 上屏，收起仍交给 stock。
+ */
+const MODE_SESSION_PANEL = 'session-panel';
 
 /** 载体五：原生 ROOT WebUI 浮层（只让 stock `shell.overlay` + 门禁菜单上屏）。 */
 const MODE_SHELL_OVERLAY = 'shell-overlay';
@@ -1505,6 +1520,462 @@ function applySessionHeaderMode(ctx) {
 			removeStyles();
 		};
 	}, PKG + ': native session header entry');
+}
+
+/**
+ * stock 会话面板的固定 id 前缀与稳定属性名。它们都由原版 ChatAside / SessionPanel
+ * 自己写出，本插件不注入任何构建期锚点：
+ * · toggle：`dsh-session-panel-toggle-<sessionId>` + `data-session-panel-toggle`；
+ * · panel ：`dsh-session-panel-<sessionId>` + `data-session-panel`。
+ */
+const SESSION_PANEL_TOGGLE_PREFIX = 'dsh-session-panel-toggle-';
+const SESSION_PANEL_PREFIX = 'dsh-session-panel-';
+const SESSION_PANEL_TOGGLE_ATTR = 'data-session-panel-toggle';
+const SESSION_PANEL_ATTR = 'data-session-panel';
+
+/** 本页给“已确认同 id 的真实 panel”戴的轻量 tag（只在运行期存在，卸载即摘）。 */
+const SESSION_PANEL_TAG_ATTR = 'data-dshm-native-session-panel';
+
+/**
+ * 同会话右坞（`[data-sidebar-right-panel]`）上“保持当前页签容器”的 tag。
+ * 只在活跃页签 occurrence 与首态不同时戴；值就是该 occurrence，读回不一致即不认。
+ */
+const SESSION_PANEL_DOCK_ATTR = 'data-dshm-native-session-panel-dock';
+const SESSION_PANEL_DOCK_TAB_ATTR = 'data-sidebar-right-tab';
+const SESSION_PANEL_DOCK_OCCURRENCE_ATTR = 'data-sidebar-right-occurrence';
+
+/** DOM 交接宽限：panel 与 dock 都缺失、且 toggle 明确收起，超过它才报 closeRequested。 */
+const SESSION_PANEL_GRACE_MS = 400;
+
+const SESSION_PANEL_SCOPE = 'html[data-dshm-native-plugin-surface="' + MODE_SESSION_PANEL + '"]';
+
+/*
+ * 只露这块真实 panel（tag 只在同 id 真面板上），以及它交互出来的原版 portal：
+ * · body 用 visibility:hidden 收起整个 stock chat/composer，但不卸载布局；
+ * · panel 根置顶铺满并重新可见，内部重排、section 细节与主题 token 全是原版组件自己的；
+ * · modal / menu / listbox / toast 是 body 直挂 portal，单独放行；
+ * · `[data-shell-overlay]` 只在真的承载这些 portal 时放行，避免点亮同层无关内容。
+ */
+const SESSION_PANEL_CSS = [
+	SESSION_PANEL_SCOPE + '{background:transparent!important}',
+	SESSION_PANEL_SCOPE + ' body{visibility:hidden!important;background:transparent!important}',
+	SESSION_PANEL_SCOPE + ' [' + SESSION_PANEL_TAG_ATTR + ']{position:fixed!important;inset:0!important;z-index:80!important;width:100vw!important;max-width:100vw!important;height:100%!important;max-height:100%!important;margin:0!important;transform:none!important;visibility:visible!important;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;background:var(--dsw-alias-bg-base,#f5f6f8);color:var(--dsw-alias-label-primary,#1f2328);box-sizing:border-box}',
+	SESSION_PANEL_SCOPE + ' [' + SESSION_PANEL_TAG_ATTR + ']>*{min-width:0}',
+	/*
+	 * 换页签后保持当前 dock 容器：同样固定铺满、重新可见并透明，靠更高 z-index
+	 * 盖住原版 panel；内容仍是右坞自己的真实 DOM，本页只换显隐。
+	 */
+	SESSION_PANEL_SCOPE + ' [' + SESSION_PANEL_DOCK_ATTR + ']{position:fixed!important;inset:0!important;z-index:90!important;width:100vw!important;max-width:100vw!important;height:100%!important;max-height:100%!important;margin:0!important;transform:none!important;visibility:visible!important;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;background:transparent!important;color:var(--dsw-alias-label-primary,#1f2328);box-sizing:border-box}',
+	SESSION_PANEL_SCOPE + ' [' + SESSION_PANEL_DOCK_ATTR + ']>*{min-width:0}',
+	SESSION_PANEL_SCOPE + ' [data-shell-overlay]:has([role="dialog"],[role="listbox"],[role="menu"],[data-menu-material]){visibility:visible!important;z-index:100!important}',
+	SESSION_PANEL_SCOPE + ' [role="dialog"][aria-modal="true"],'
+		+ SESSION_PANEL_SCOPE + ' [role="listbox"],'
+		+ SESSION_PANEL_SCOPE + ' [role="menu"],'
+		+ SESSION_PANEL_SCOPE + ' [data-menu-material],'
+		+ SESSION_PANEL_SCOPE + ' [role="alert"][style*="--dsh-toast-hold"]{visibility:visible!important;z-index:100!important}'
+].join('');
+
+/**
+ * 会话面板面状态。`shown` 记录“这块同 id 真面板确实上屏过”，只有它之后转终态才报
+ * `closeRequested`；`clicked` 保证每个挂载周期最多点一次原版 toggle。
+ */
+const sessionPanel = {
+	sessionId: '',
+	opened: false,
+	shown: false,
+	clicked: false,
+	ready: false,
+	closeRequested: false,
+	startDockKey: '',
+	dockNode: null,
+	missingAt: 0,
+	error: ''
+};
+
+/** 读元素属性文本；缺节点/抛错都当空串。 */
+function sessionPanelAttr(node, name) {
+	try {
+		const value = node !== null && node !== undefined && typeof node.getAttribute === 'function'
+			? node.getAttribute(name) : null;
+		return typeof value === 'string' ? value : '';
+	} catch (error) {
+		return '';
+	}
+}
+
+/**
+ * 精确找原版 toggle：`getElementById` 天然按会话 id 精确匹配，再确认 stock 属性在场，
+ * 避免同页别处同名 id 或未来结构变化被误当成可点入口。
+ * @param sessionId - 原生注入的会话 id。
+ * @returns 真实 toggle 或 null。
+ */
+function sessionPanelToggleNode(sessionId) {
+	if (typeof document === 'undefined' || document === null || sessionId.length === 0) return null;
+	try {
+		const node = document.getElementById(SESSION_PANEL_TOGGLE_PREFIX + sessionId);
+		if (node === null || typeof node.getAttribute !== 'function') return null;
+		return node.getAttribute(SESSION_PANEL_TOGGLE_ATTR) !== null ? node : null;
+	} catch (error) {
+		return null;
+	}
+}
+
+/**
+ * 精确找原版 panel：id 精确 + `data-session-panel` 在场。不按前缀模糊匹配，
+ * 同会话的旧残留节点也过不了 id 这一关。
+ * @param sessionId - 原生注入的会话 id。
+ * @returns 真实 panel 或 null。
+ */
+function sessionPanelNode(sessionId) {
+	if (typeof document === 'undefined' || document === null || sessionId.length === 0) return null;
+	try {
+		const node = document.getElementById(SESSION_PANEL_PREFIX + sessionId);
+		if (node === null || typeof node.getAttribute !== 'function') return null;
+		return node.getAttribute(SESSION_PANEL_ATTR) !== null ? node : null;
+	} catch (error) {
+		return null;
+	}
+}
+
+/** 给已确认的同 id 真 panel 戴轻量 tag；值就是会话 id，读回不一致即不认。 */
+function tagSessionPanel(node, sessionId) {
+	if (node === null || sessionId.length === 0) return false;
+	try {
+		if (node.getAttribute(SESSION_PANEL_TAG_ATTR) !== sessionId) {
+			node.setAttribute(SESSION_PANEL_TAG_ATTR, sessionId);
+		}
+		return node.getAttribute(SESSION_PANEL_TAG_ATTR) === sessionId;
+	} catch (error) {
+		return false;
+	}
+}
+
+/** 现读同会话实际已展开的 dock；`rightGuidePanelNode` 已只返回可见展开的同会话那块。 */
+function sessionPanelDockNode(sessionId) {
+	return rightGuidePanelNode(sessionId);
+}
+
+/** 同会话右坞里活跃页签的 occurrence（优先 `data-sidebar-right-occurrence`，退回 tab 值）。 */
+function sessionPanelDockKey(dock) {
+	if (dock === null) return '';
+	let tabs = null;
+	try {
+		tabs = typeof dock.querySelectorAll === 'function'
+			? dock.querySelectorAll('[' + SESSION_PANEL_DOCK_TAB_ATTR + ']') : null;
+	} catch (error) {
+		return '';
+	}
+	if (tabs === null || tabs.length === 0) return '';
+	for (let index = 0; index < tabs.length; index += 1) {
+		const tab = tabs[index];
+		let key = sessionPanelAttr(tab, SESSION_PANEL_DOCK_OCCURRENCE_ATTR);
+		if (key.length === 0) key = sessionPanelAttr(tab, SESSION_PANEL_DOCK_TAB_ATTR);
+		if (key.length === 0) continue;
+		// 只认真正在屏的那块页签体；收起/零尺寸的同名旧容器跳过。
+		if (sessionPanelExited(tab) === true) continue;
+		return key;
+	}
+	return '';
+}
+
+/** 给保持中的 dock 戴 tag；值就是当前 occurrence，读回不一致即不认。 */
+function tagSessionPanelDock(node, key) {
+	if (node === null || key.length === 0) return false;
+	try {
+		if (node.getAttribute(SESSION_PANEL_DOCK_ATTR) !== key) {
+			node.setAttribute(SESSION_PANEL_DOCK_ATTR, key);
+		}
+		return node.getAttribute(SESSION_PANEL_DOCK_ATTR) === key;
+	} catch (error) {
+		return false;
+	}
+}
+
+/** dock 仍在 DOM 里且 tag 读回等于当前 key。 */
+function sessionPanelDockPresent(node, key) {
+	return node !== null && key.length > 0
+		&& sessionPanelAttr(node, SESSION_PANEL_DOCK_ATTR) === key;
+}
+
+/** ready 的独立证据：同 id 真 panel 在 DOM 里，且本页 tag 读回逐字等于会话 id。 */
+function sessionPanelPresent(sessionId) {
+	if (typeof document === 'undefined' || document === null || sessionId.length === 0) return false;
+	return tagSessionPanel(sessionPanelNode(sessionId), sessionId);
+}
+
+/** 真实部件是否已隐藏/退场（卸载、aria-hidden、hidden、或几何归零）。 */
+function sessionPanelExited(node) {
+	if (node === null) return true;
+	try {
+		if (node.getAttribute('aria-hidden') === 'true' || node.hasAttribute('hidden')) return true;
+		if (typeof node.getClientRects === 'function' && node.getClientRects().length === 0) return true;
+		if (typeof getComputedStyle === 'function' && getComputedStyle(node).display === 'none') return true;
+	} catch (error) { /* 读不到几何：交给 aria/hidden 判定 */ }
+	return false;
+}
+
+/** toggle 是否处于启用态（stock 用 `aria-disabled` 表达不可用，另兼容原生 disabled）。 */
+function sessionPanelToggleEnabled(toggle) {
+	if (toggle === null) return false;
+	try {
+		if (toggle.getAttribute('aria-disabled') === 'true') return false;
+		if (toggle.disabled === true) return false;
+	} catch (error) { /* 读不到就当启用，真正的点击失败另有原因码 */ }
+	return true;
+}
+
+/**
+ * 对齐一次真实状态：panel 上屏 ⇒ ready；之前上屏过、toggle 已 `aria-expanded=false`
+ * 且真实部件隐藏/退场 ⇒ `closeRequested`（Esc / 外点收起仍由 stock 自己完成）。
+ * @returns 是否有字段变化（调用方据此决定是否 notify）。
+ */
+function refreshSessionPanel(state) {
+	let changed = false;
+	if (state.sessionId.length === 0) return false;
+
+	const present = sessionPanelPresent(state.sessionId);
+	const dock = sessionPanelDockNode(state.sessionId);
+	const dockKey = sessionPanelDockKey(dock);
+	if (present === true && state.shown !== true) {
+		// 首态先记真实 dock 的当前页签；之后只有换到别的 occurrence 才接管容器。
+		state.startDockKey = dockKey;
+		state.shown = true;
+		changed = true;
+	}
+
+	const hold = dock !== null && state.shown === true
+		&& (state.dockNode === dock || (dockKey.length > 0 && dockKey !== state.startDockKey));
+	if (hold === true) {
+		tagSessionPanelDock(dock, dockKey);
+		state.dockNode = dock;
+	} else if (state.dockNode !== null) {
+		// 回到首态或 key 读不到：摘掉本页 dock tag，交还原版 panel。
+		try {
+			if (state.dockNode.getAttribute(SESSION_PANEL_DOCK_ATTR) !== null) {
+				state.dockNode.removeAttribute(SESSION_PANEL_DOCK_ATTR);
+			}
+		} catch (error) { /* 节点已随重挂移除 */ }
+		state.dockNode = null;
+		changed = true;
+	}
+	const dockReady = hold === true && state.dockNode === dock
+		&& sessionPanelDockPresent(dock, dockKey)
+		&& dock.isConnected !== false;
+
+	const ready = present === true || dockReady === true;
+	if (state.ready !== ready) {
+		state.ready = ready;
+		changed = true;
+	}
+	if (ready === true) {
+		if (state.error !== '') {
+			state.error = '';
+			changed = true;
+		}
+		if (state.missingAt !== 0) {
+			state.missingAt = 0;
+			changed = true;
+		}
+	} else if (state.shown === true && state.closeRequested !== true) {
+		if (state.missingAt === 0) {
+			state.missingAt = Date.now();
+			changed = true;
+		}
+		const toggle = sessionPanelToggleNode(state.sessionId);
+		if (toggle !== null
+			&& sessionPanelAttr(toggle, 'aria-expanded') === 'false'
+			&& state.missingAt !== 0
+			&& Date.now() - state.missingAt > SESSION_PANEL_GRACE_MS) {
+			state.closeRequested = true;
+			changed = true;
+		}
+	}
+	return changed;
+}
+
+/**
+ * 伴生快照：严格只有 `{sessionId, ready, closeRequested, error}` 四项（每次现读真实 DOM）。
+ * `ready` 只认同 id 真 panel + 本页 tag；正常收起后 `error` 保持空串。
+ */
+function sessionPanelSnapshot(state) {
+	refreshSessionPanel(state);
+	return {
+		sessionId: state.sessionId,
+		ready: state.ready === true,
+		closeRequested: state.closeRequested === true,
+		error: state.closeRequested === true ? '' : (state.ready === true ? '' : state.error)
+	};
+}
+
+/**
+ * 会话面板面（mode `session-panel`）：不注册槽位、不重画面板。
+ *
+ * 顺序：
+ *   1. 按精确注入会话 `openSessionOnce` 绑定（有界重试，不换成活动会话）；
+ *   2. 等原版 `dsh-session-panel-toggle-<id>` 出现；`aria-expanded` 已为 true 或真
+ *      panel 已在屏时不点，否则**只 click 一次**这个启用状态的 toggle；
+ *   3. `dsh-session-panel-<id>`（带 `data-session-panel`）挂载并戴上本页 tag 后
+ *      `ready=true`；CSS 只放行这块 panel 与相关 modal/menu/toast portal；
+ *   4. 之后收起完全交给 stock（Esc / 外点）；看到 `aria-expanded=false` 且真实部件
+ *      已隐藏/退场才报 `closeRequested`，随即停掉计时器与观察器。
+ * 所有等待都有界；会话 id 为空 ⇒ `session-panel-missing-session`，不进入等待。
+ *
+ * @param ctx - 客户端根上下文。
+ */
+function applySessionPanelMode(ctx) {
+	activeMode = MODE_SESSION_PANEL;
+	sessionPanel.sessionId = readSessionId();
+	sessionPanel.opened = false;
+	sessionPanel.shown = false;
+	sessionPanel.clicked = false;
+	sessionPanel.ready = false;
+	sessionPanel.closeRequested = false;
+	sessionPanel.startDockKey = '';
+	sessionPanel.dockNode = null;
+	sessionPanel.missingAt = 0;
+	sessionPanel.error = sessionPanel.sessionId.length === 0 ? 'session-panel-missing-session' : '';
+
+	const bridge = {
+		snapshot() { return sessionPanelSnapshot(sessionPanel); },
+		select() { return false; }
+	};
+
+	ctx.effect(() => {
+		const root = typeof document !== 'undefined' && document !== null ? document.documentElement : null;
+		if (root !== null) root.setAttribute(MODE_ATTR, MODE_SESSION_PANEL);
+		globalThis[SURFACE_GLOBAL] = bridge;
+
+		let cssTag = null;
+		if (typeof document !== 'undefined' && document !== null && document.head) {
+			cssTag = document.createElement('style');
+			cssTag.dataset.plugin = PKG;
+			cssTag.dataset.pluginCss = CSS_TAG + '/session-panel';
+			cssTag.textContent = SESSION_PANEL_CSS;
+			document.head.appendChild(cssTag);
+		}
+
+		let bindTimer = -1;
+		let observer = null;
+		let graceTimer = -1;
+		const deadline = Date.now() + BIND_TIMEOUT_MS;
+
+		const stopBind = () => {
+			if (bindTimer !== -1) { clearTimeout(bindTimer); bindTimer = -1; }
+		};
+		const stopWatch = () => {
+			if (observer !== null) {
+				try { observer.disconnect(); } catch (error) { /* 已断开 */ }
+				observer = null;
+			}
+		};
+		const stopGrace = () => {
+			if (graceTimer !== -1) { clearTimeout(graceTimer); graceTimer = -1; }
+		};
+		// 快照与观察器都走这里；一旦判定结束就收掉所有计时器与观察，关完不轮询。
+		const publish = () => {
+			const changed = refreshSessionPanel(sessionPanel);
+			if (changed === true) notify();
+			if (sessionPanel.closeRequested === true) {
+				stopBind();
+				stopWatch();
+				stopGrace();
+			} else if (sessionPanel.missingAt !== 0 && graceTimer === -1
+				&& Date.now() - sessionPanel.missingAt <= SESSION_PANEL_GRACE_MS + 200) {
+				// DOM 交接宽限：时间窗内再对一次账，回填会在下一轮清掉 missingAt。
+				graceTimer = setTimeout(() => { graceTimer = -1; publish(); }, SESSION_PANEL_GRACE_MS + 40);
+			}
+		};
+
+		const bind = () => {
+			bindTimer = -1;
+			if (sessionPanel.closeRequested === true) return;
+			if (sessionPanel.sessionId.length === 0) return;
+			if (sessionPanel.ready === true) { publish(); return; }
+			if (sessionPanel.opened !== true) {
+				sessionPanel.opened = openSessionOnce(sessionPanel.sessionId) === true;
+			}
+			const toggle = sessionPanelToggleNode(sessionPanel.sessionId);
+			const node = sessionPanelNode(sessionPanel.sessionId);
+			if (node !== null) {
+				// 原版可能已经打开（aria-expanded=true）或 panel 已在屏：不点，直接对账。
+				// shown/startDockKey 交给 refreshSessionPanel 记录（首态只在这里发生一次）。
+				if (refreshSessionPanel(sessionPanel)) notify();
+				if (sessionPanel.ready === true) return;
+			}
+			if (sessionPanel.clicked !== true
+				&& node === null
+				&& toggle !== null
+				&& sessionPanelAttr(toggle, 'aria-expanded') !== 'true'
+				&& sessionPanelToggleEnabled(toggle) === true) {
+				sessionPanel.clicked = true;
+				try {
+					toggle.click();
+				} catch (error) {
+					sessionPanel.error = 'session-panel-toggle-click-failed';
+					notify();
+				}
+				publish();
+				if (sessionPanel.ready === true) return;
+			}
+			if (Date.now() >= deadline) {
+				if (sessionPanel.opened !== true) sessionPanel.error = 'session-panel-session-not-ready';
+				else if (toggle === null) sessionPanel.error = 'session-panel-toggle-missing';
+				else if (sessionPanelToggleEnabled(toggle) !== true) sessionPanel.error = 'session-panel-toggle-disabled';
+				else sessionPanel.error = 'session-panel-not-ready';
+				notify();
+				return;
+			}
+			bindTimer = setTimeout(bind, OVERLAY_TICK_MS);
+		};
+
+		try {
+			if (typeof MutationObserver === 'function'
+				&& typeof document !== 'undefined' && document !== null && document.body) {
+				// 上屏后不再轮询：toggle 的 aria-expanded / panel 的隐藏与卸载都从 DOM 观察。
+				observer = new MutationObserver(() => { publish(); });
+				observer.observe(document.body, {
+					childList: true,
+					subtree: true,
+					attributes: true,
+					attributeFilter: ['aria-expanded', 'aria-hidden', 'hidden', SESSION_PANEL_ATTR]
+				});
+			}
+		} catch (error) { /* 没有观察器：退回有界轮询 */ }
+
+		bind();
+
+		return () => {
+			stopBind();
+			stopWatch();
+			stopGrace();
+			if (globalThis[SURFACE_GLOBAL] === bridge) delete globalThis[SURFACE_GLOBAL];
+			if (root !== null) root.removeAttribute(MODE_ATTR);
+			// 只摘本页戴的 tag；原版节点自己的属性一个都不动。
+			const node = sessionPanelNode(sessionPanel.sessionId);
+			try {
+				if (node !== null && node.getAttribute(SESSION_PANEL_TAG_ATTR) === sessionPanel.sessionId) {
+					node.removeAttribute(SESSION_PANEL_TAG_ATTR);
+				}
+			} catch (error) { /* 节点已随卸载移除 */ }
+			try {
+				const dock = sessionPanel.dockNode;
+				if (dock !== null && dock.getAttribute(SESSION_PANEL_DOCK_ATTR) !== null) {
+					dock.removeAttribute(SESSION_PANEL_DOCK_ATTR);
+				}
+			} catch (error) { /* 节点已随卸载移除 */ }
+			if (cssTag !== null && cssTag.parentNode) cssTag.parentNode.removeChild(cssTag);
+			sessionPanel.sessionId = '';
+			sessionPanel.opened = false;
+			sessionPanel.shown = false;
+			sessionPanel.clicked = false;
+			sessionPanel.ready = false;
+			sessionPanel.closeRequested = false;
+			sessionPanel.startDockKey = '';
+			sessionPanel.dockNode = null;
+			sessionPanel.missingAt = 0;
+			sessionPanel.error = '';
+		};
+	}, PKG + ': native session panel entry');
 }
 
 /**
@@ -5125,6 +5596,10 @@ function applySidebarSessionDetailsMode(ctx) {
  *                       另读 `__DSHM_NATIVE_PLUGIN_SURFACE_PANEL_ID__`（空 ⇒ 目录第一条）；
  *   · `"session-header"` → 原生会话头弹窗（不换页，只显示上游真实会话头工具条），
  *                       读 `__DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__`。
+ *   · `"session-panel"`  → 原生会话面板面（不换页、不重画）：按精确注入会话点开一次
+ *                       stock `ChatAside` 里的真实 SessionPanel，读
+ *                       `__DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__`；收起仍走 stock，
+ *                       快照只有 `{sessionId, ready, closeRequested, error}`。
  *   · `"shell-overlay"`  → 原生 ROOT WebUI 浮层（不注册槽位、不画自己的节点），只用 stock
  *                       `ctx.contextMenus.open({kind:'sessionHeader', ...})` 让真实菜单上屏，
  *                       读 `__DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__`（可选读
@@ -5166,6 +5641,10 @@ function apply(ctx) {
 	}
 	if (mode === MODE_SESSION_HEADER) {
 		applySessionHeaderMode(ctx);
+		return;
+	}
+	if (mode === MODE_SESSION_PANEL) {
+		applySessionPanelMode(ctx);
 		return;
 	}
 	if (mode === MODE_SHELL_OVERLAY) {

@@ -56,6 +56,7 @@ import { patchNativePluginHeroOptions } from './lib/native-plugin-hero-options.m
 import { patchNativePluginSidebarSessionDetails } from './lib/native-plugin-sidebar-session-details.mjs';
 import { patchNativePluginAssistantActions } from './lib/native-plugin-assistant-actions.mjs';
 import { patchNativePluginAssistantHistory } from './lib/native-plugin-assistant-history.mjs';
+import { patchNativePluginSessionPanel } from './lib/native-plugin-session-panel.mjs';
 import { patchOpenInAppReveal } from './lib/open-in-app-reveal.mjs';
 import { prepareSpreadsheetPreview } from './lib/spreadsheet-preview.mjs';
 import { patchTerminalFont } from './lib/terminal-font.mjs';
@@ -6095,6 +6096,11 @@ patchNativePluginSidebarSessionDetails(STAGE, log);
 patchNativePluginAssistantActions(STAGE, log);
 // 专用消息操作模式按真实地址加载目标所在 Turn，保留 stock 正常加载
 patchNativePluginAssistantHistory(STAGE, log);
+/* 原生会话面板面（mode `session-panel`）：注册 `conversation.view` 的 chat 项在模式精确为
+   `session-panel` 时改用 `DshmNativeSessionPanelView`，它只把 stock `renderSlot` 交给正版
+   `ChatAside`，由后者保留原 SessionPanel 结构/权限/Probe 与所有 section slots；普通情况
+   直接回落 `ChatView`，不创建 Chat 消息行。两处锚点都唯一，否则 die。 */
+patchNativePluginSessionPanel(STAGE, log);
 /* 会话头弹窗里右侧栏收起时，把 stock 的 `data-sidebar-right-panel="fullscreen"` 降为 `push`
    （原版 Better Sidebar 的 CSS 见 fullscreen 就隐藏底部工作台）；展开态与普通 WebUI 不变。 */
 patchSessionHeaderCollapsedPanel(STAGE);

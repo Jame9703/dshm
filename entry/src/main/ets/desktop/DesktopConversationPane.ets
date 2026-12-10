@@ -32,8 +32,8 @@ import { MarkdownRenderer } from '../view/MarkdownRenderer';
 import { DesktopArtifactsPane } from './DesktopArtifactsPane';
 import { desktopFileTypeIcon } from './DesktopFileType';
 import { DesktopAgentPresetPicker } from './DesktopAgentPresetPicker';
-import { DESKTOP_NATIVE_PLUGIN_MODE_SESSION_HEADER, DesktopNativePluginSurface, desktopNativePluginTarget }
-  from './DesktopNativePluginSurface';
+import { DESKTOP_NATIVE_PLUGIN_MODE_SESSION_HEADER, DESKTOP_NATIVE_PLUGIN_MODE_SESSION_PANEL,
+  DesktopNativePluginSurface, desktopNativePluginTarget } from './DesktopNativePluginSurface';
 import { desktopFileName, DesktopChangeTarget } from './DesktopArtifacts';
 import { DesktopReplyFileVocabulary } from './DesktopReplyFileMentions';
 import { DesktopHostActions } from './DesktopHostActions';
@@ -447,6 +447,8 @@ export struct DesktopConversationPane {
   @State private pluginToolsOpen: boolean = false;
   /** 打开浮层时锁定的会话 id（宿主按它注入 `__DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__`）。 */
   @State private pluginToolsSession: string = '';
+  /** 浮层当前模式：默认会话头部；从环境面板可切到原版会话面板。 */
+  @State private pluginToolsMode: string = DESKTOP_NATIVE_PLUGIN_MODE_SESSION_HEADER;
   @State private expandedProcesses: string[] = [];
   @State private expandedSkills: string[] = [];
   @State private workflowViews: Map<string, DesktopWorkflowView> = new Map();
@@ -1081,8 +1083,17 @@ export struct DesktopConversationPane {
   private togglePluginTools(): void {
     if (this.pluginToolsOpen) { this.closePluginTools(); return; }
     if (!this.pluginToolsAvailable()) { return; }
+    this.pluginToolsMode = DESKTOP_NATIVE_PLUGIN_MODE_SESSION_HEADER;
     this.pluginToolsSession = this.snapshot?.sessionId ?? '';
     this.pluginToolsOpen = this.pluginToolsSession.length > 0;
+  }
+
+  /** 原版「会话工具」全页：只在已有确定会话且不在新会话 Hero 上时打开。 */
+  private openOriginalSessionPanel(): void {
+    if (!this.pluginCommandEntryAvailable() || this.showsNewSessionHero()) { return; }
+    this.pluginToolsSession = this.sessionId;
+    this.pluginToolsMode = DESKTOP_NATIVE_PLUGIN_MODE_SESSION_PANEL;
+    this.pluginToolsOpen = true;
   }
 
   private closePluginTools(): void {
@@ -1330,16 +1341,20 @@ export struct DesktopConversationPane {
   private PluginToolsOverlay() {
     Column() {
       DesktopNativePluginSurface({ launchUrl: this.pluginLaunchUrl,
-        mode: DESKTOP_NATIVE_PLUGIN_MODE_SESSION_HEADER, sessionId: this.pluginToolsSession,
+        mode: this.pluginToolsMode, sessionId: this.pluginToolsSession,
         compact: this.compactHeader,
         onClose: (): void => { this.closePluginTools(); } })
     }
     .width(this.pluginToolsWidth()).height(this.pluginToolsHeight())
+    // 原版 SessionPanel 由 build() 后绘制，同层没有 zIndex 会盖住浮层；本模式抬到 2 让关闭钮可点。
+    .zIndex(this.pluginToolsMode === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_PANEL ? 2 : 0)
     .borderRadius(16).clip(true)
     .backgroundColor(this.sessionPanelDark() ? '#232324' : '#FFFFFF')
     .border({ width: 0.5, color: $r('app.color.workspace_border') })
     .shadow({ radius: 20, offsetX: 0, offsetY: 3, color: '#17000000' })
-    .accessibilityDescription($r('app.string.desktop_native_plugin_session_title'))
+    .accessibilityDescription(this.pluginToolsMode === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_PANEL
+      ? $r('app.string.desktop_native_plugin_session_panel_title')
+      : $r('app.string.desktop_native_plugin_session_title'))
     .transition(TransitionEffect.OPACITY.combine(TransitionEffect.translate({ x: 8, y: 0 }))
       .animation({ duration: motionDuration(160, this.getUIContext().getHostContext()),
         curve: curves.cubicBezierCurve(0.4, 0, 0.2, 1) }))
@@ -1365,6 +1380,13 @@ export struct DesktopConversationPane {
               onReveal: (path: string): void => { this.revealWorkingDirectory(path); },
               onClose: (): void => { this.closeSessionPanelOverlay(); } })
           }, (owner: string): string => owner)
+        }
+        if (this.pluginCommandEntryAvailable() && !this.showsNewSessionHero()) {
+          Button($r('app.string.desktop_native_plugin_session_panel_title'), { buttonStyle: ButtonStyleMode.TEXTUAL })
+            .key('desktopOpenOriginalSessionPanel')
+            .fontSize(12)
+            .height(30)
+            .onClick((): void => { this.openOriginalSessionPanel(); })
         }
         ForEach(this.sessionPanelOrder, (section: DesktopSessionPanelSectionId): void => {
           this.SessionPanelSection(section)
@@ -5396,6 +5418,8 @@ export struct DesktopConversationPane {
         Blank().key('desktopSessionPluginToolsOutside').width('100%').height('100%')
           // Block：浮层是"看完就收起"的一次性工具页，点空白只收起，不把这一下透给底下的会话。
           .backgroundColor(Color.Transparent).hitTestBehavior(HitTestMode.Block)
+          // 本模式的遮罩只压在原生环境面板之上、原版浮层之下；原 header 模式保持 0。
+          .zIndex(this.pluginToolsMode === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_PANEL ? 1 : 0)
           .onTouch((event: TouchEvent): void => {
             if (event.type === TouchType.Down) { this.closePluginTools(); }
           })
