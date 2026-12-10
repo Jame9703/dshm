@@ -71,6 +71,8 @@ MatePad Edge 的隔离 QA 包已用原版 Better Sidebar 0.33.0 展开底部面�
 
 2026-12-11 原版助手消息操作：原生为已完成助手回复提供原版注册的额外插件按钮，绑定真实 `conversation.chat.assistant-actions` 注册与真实 sessionId、messageId，只保留一块按需 ArkWeb 和一条原版 turn-tail。隔离浏览器用原版 `@deepseek-ai/dsh-client-ui-message-feedback` 的「有问题的回答」打开并取消对话框，未提交反馈。400 轮、20,000 个执行步骤的合成会话在首、中、末各只呈现一条操作，错误会话或错误消息不显示，全程无模型调用。早期消息沿原版分页加载，首、中、末实测 100、50、0 次请求。最终签名的 default 与 phone 构建通过；MatePad Edge 隔离 QA 真机通过，合成消息按钮打开原版有问题的回答、取消真实反馈对话框，移开的 ArkUI 关闭钮退出到同一条消息，未提交反馈、零模型。证据见 `dist/acceptance/20261211-native-assistant-actions/device-evidence.json` 与同目录的 `browser-history-candidate.json`。
 
+2026-12-11 旧消息历史优化。助手消息操作所用的按需 ArkWeb 内，早期消息改由 Host 针对同一真实 session 的 throughSeq 有界 Turn 定点读取，不再整段铺满历史。残缺窗口与请求失败都退回 stock 分页，普通 WebUI 未挂载这块扩展。同一 400 轮、20,000 个执行步骤的合成样本在浏览器实测，首条请求 100→1 次、2.886→1.800 秒，中段 50→1 次、2.092→1.272 秒，末尾 0 次，原版反馈对话框仍可开关，全程零模型。default 和 phone 签名构建通过。MatePad Edge 隔离 QA 用短合成会话复验原版反馈打开与取消，以及关闭面板返回原消息。400 轮样本在浏览器验收。证据见 `dist/acceptance/20261211-native-assistant-history-window/comparison.json` 及同目录 `browser-incomplete-fallback.json`、`browser-error-fallback.json`、`device-evidence.json`。
+
 ### ArkTS 会话中的原版全局菜单（2026-12-10）
 
 会话标题的上下文菜单提供「原版插件操作」。它将当前会话交给 WebUI 的 `contextMenus` 服务，由原版 `shell.overlay` 显示注册的操作。透明浮层叠在原生工作台上，菜单关闭后释放嵌入视图。

@@ -1,0 +1,728 @@
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import assert from 'node:assert/strict';
+
+/**
+ * 旧消息「原版插件操作」的定点历史读取（mode `assistant-actions`）。
+ *
+ * 背景：旧消息位于当前已加载窗口之外。原版 `loadThrough(seq)` 走 `consumeOlder()`
+ * 的分批翻页，翻到目标之前会不断把新页拼进同一个事件窗口；本垫片只在**可信目标**
+ * 上做一次定点读取（`throughSeq = target.seq`），把读到的完整 Turn 一次性装进
+ * 这个专用 WebView 的 Chat 事件窗口，随后阻止新 follow append/reset 把远期页与
+ * 旧锚做不连续拼接。
+ *
+ * 只改一份钉住的编译产物
+ * `@deepseek-ai/dsh-api-session-controller/lib/client.js`，三处窄锚点：
+ *
+ *   ① 唯一 `var Session=class{sessionId;remote;options;` 之前插入模块级 helper：
+ *      只读全局协议与 Session 自身字段，不注册槽位、不写 Host、不碰 scope /
+ *      真实插件 hooks / projections。
+ *
+ *   ② 唯一 `loadThrough(seq){this.consumeOlder();`：把原方法原样改名为
+ *      `dshmAssistantFullHistory(seq){this.consumeOlder();`，并加一层
+ *      `loadThrough` wrapper：
+ *        · 可信目标且目标是旧消息（`this.baseSeq > seq`）时，走定点读取；
+ *        · 其余情况（其它 mode、其它会话、seq 不匹配、会话未 open / 无 hasMore /
+ *          正在 loadingOlder / events 缺失 / address 不符）直接调用原方法；
+ *        · 内容未命中（缺 start/end/assistant append、seq 不连续或末 seq 不符）、
+ *          同步 throw、reject、ok:false、无效 wire event，都在本目标仍 live 时回退
+ *          原方法一次；只有 owner 过期（target / generation / events / open 状态变化）
+ *          才跳过、不回退；
+ *        · 同一 session 实例上的同一目标并发请求共享同一次 page（先查在途请求，
+ *          即使启动后置 busy 也共享，不重复发请求）。
+ *
+ *   ③ 唯一 `acceptEventChange(change){switch(change.type)`：仅在「该 mode + 该可信
+ *      目标 + 该代 + 该 events 身份」的保护生效后，忽略真实协议里的
+ *      `replace` / `prepend` / `append` / `assistant-stream` 四种后续变更，避免新
+ *      离散窗口被拼接或覆盖；其它变更与普通界面完全走原逻辑。
+ *
+ * 定点读取的真实调用形状：
+ *
+ *   this.remote.session.page({
+ *     address: { kind: 'session', sessionId }, // 只发 this.sessionAddress() 的这两个字段
+ *     throughSeq: seq,                          // seq === target.seq 且 safe int
+ *     maxMessages: 64,
+ *     turnWindow: { minMessages: 1, minTurns: 1 },
+ *   }, signal)
+ *
+ * 返回 `RemoteResult`：`{ ok: true, value: { records, hasMore } }` 或
+ * `{ ok: false, error }`。`records` 的每一项只存 `record.event`，事件本身是
+ * `{ seq, type, surfaceOp, data: { turn, message: { id } } }`；不兼容扁平 event，
+ * 也不兼容 `{ messages }` / `{ events }` 之类的假形状。
+ *
+ * 读到的 records 必须：
+ *   · 每一项 `record.event` 通过编译产物自带的 `assertSessionWireEvent`（返回 void，
+ *     非法即抛）；
+ *   · `seq` 严格连续，末条 `seq` 精确等于目标 seq；
+ *   · 含目标 Turn 的 `turn/start`、`turn/end`（end 的 seq 精确等于目标 seq）；
+ *   · 含同一 Turn、同一 `data.message.id` 的真实 `assistant/message` +
+ *     `surfaceOp: 'append'`。
+ * 全部满足后，才在 `openGeneration`、`events` 身份、全局目标与会话 id 都未变时，
+ * 调用原 `this.installWindow(historyEntries(records), hasMore)` 替换窗口。
+ * 读取失败、`ok:false`、abort 或无效 wire event 只在本目标仍 live 时回退一次原方法；
+ * owner 过期（generation / events / target / open 状态变化）则直接跳过。`installWindow`
+ * 自身抛错时不回退、也不拿已装一半的窗口去分页，而是把 rejection 原样抛给 ChatView
+ * 失败/重试；保护标记与在途请求都以 Session 实例为 WeakMap 键。
+ *
+ * 自检（无需 dist / 设备 / 网络）：
+ *   node tools/lib/native-plugin-assistant-history.mjs --self-test
+ */
+
+const HELPER_MARKER = '/* DSHM_NATIVE_ASSISTANT_HISTORY_HELPER */';
+const LOAD_MARKER = '/* DSHM_NATIVE_ASSISTANT_HISTORY_LOAD */';
+const ACCEPT_MARKER = '/* DSHM_NATIVE_ASSISTANT_HISTORY_ACCEPT */';
+
+export const nativePluginAssistantHistoryFile =
+  'node_modules/@deepseek-ai/dsh-api-session-controller/lib/client.js';
+
+const SESSION_ANCHOR = 'var Session=class{sessionId;remote;options;';
+const LOAD_ANCHOR = 'loadThrough(seq){this.consumeOlder();';
+const ACCEPT_ANCHOR = 'acceptEventChange(change){switch(change.type)';
+
+// 原方法改名后，wrapper 必须保持 `loadThrough` 这个对外方法名不变。
+const LOAD_WRAPPER = 'loadThrough(seq){'
+  + 'const dshm=__dshmNativeAssistantHistoryPlan(this,seq);'
+  + 'if(dshm===null)return this.dshmAssistantFullHistory(seq);'
+  + 'if(dshm.shared!==void 0)return dshm.shared;'
+  + 'return __dshmNativeAssistantHistoryRun(this,dshm)}';
+const LOAD_REPLACEMENT = LOAD_MARKER + LOAD_WRAPPER
+  + 'dshmAssistantFullHistory(seq){this.consumeOlder();';
+
+const ACCEPT_GUARD = 'if(__dshmNativeAssistantHistoryIgnore(this,change))return;';
+const ACCEPT_REPLACEMENT = ACCEPT_MARKER + 'acceptEventChange(change){'
+  + ACCEPT_GUARD + 'switch(change.type)';
+
+const HELPER_BODY = `${HELPER_MARKER}
+const __DSHM_NATIVE_ASSISTANT_HISTORY_INFLIGHT=new WeakMap();
+const __DSHM_NATIVE_ASSISTANT_HISTORY_PROTECTED=new WeakMap();
+function __dshmNativeAssistantHistoryConfig(){
+  if(globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__!=='assistant-actions')return null;
+  const target=globalThis.__DSHM_NATIVE_PLUGIN_ASSISTANT_TARGET__;
+  const sessionId=globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__;
+  if(target===null||typeof target!=='object')return null;
+  if(typeof sessionId!=='string'||sessionId.length===0)return null;
+  if(typeof target.messageId!=='string'||target.messageId.length===0)return null;
+  if(!Number.isSafeInteger(target.seq)||target.seq<0)return null;
+  if(!Number.isSafeInteger(target.turn)||target.turn<0)return null;
+  return {target,sessionId};
+}
+function __dshmNativeAssistantHistoryAddress(session){
+  if(typeof session.sessionAddress!=='function')return null;
+  let address=null;
+  try{address=session.sessionAddress()}catch(_dshm){return null}
+  if(address===null||typeof address!=='object')return null;
+  if(address.kind!=='session')return null;
+  if(address.sessionId!==session.sessionId)return null;
+  return {kind:'session',sessionId:session.sessionId};
+}
+function __dshmNativeAssistantHistoryPlan(session,seq){
+  const config=__dshmNativeAssistantHistoryConfig();
+  if(config===null)return null;
+  if(session===null||typeof session!=='object')return null;
+  if(!Number.isSafeInteger(seq)||seq!==config.target.seq)return null;
+  if(session.sessionId!==config.sessionId)return null;
+  if(!Number.isSafeInteger(session.baseSeq)||session.baseSeq<=seq)return null;
+  if(session.openState!=='open')return null;
+  if(session.events===null||session.events===void 0)return null;
+  if(session.remote===null||typeof session.remote!=='object')return null;
+  if(session.remote.session===null||typeof session.remote.session!=='object')return null;
+  if(typeof session.remote.session.page!=='function')return null;
+  if(typeof session.installWindow!=='function')return null;
+  if(typeof session.dshmAssistantFullHistory!=='function')return null;
+  const address=__dshmNativeAssistantHistoryAddress(session);
+  if(address===null)return null;
+  const existing=__DSHM_NATIVE_ASSISTANT_HISTORY_INFLIGHT.get(session);
+  if(existing!==void 0&&existing.seq===seq
+    &&existing.messageId===config.target.messageId
+    &&existing.turn===config.target.turn
+    &&existing.generation===session.openGeneration
+    &&existing.events===session.events)
+    return {shared:existing.promise};
+  if(session.hasMore!==true||session.loadingOlder===true)return null;
+  return {seq,sessionId:session.sessionId,target:config.target,
+    targetMessageId:config.target.messageId,targetTurn:config.target.turn,
+    generation:session.openGeneration,events:session.events,address};
+}
+function __dshmNativeAssistantHistoryLive(session,plan){
+  if(session===null||typeof session!=='object')return false;
+  if(session.sessionId!==plan.sessionId)return false;
+  if(session.openGeneration!==plan.generation)return false;
+  if(session.events!==plan.events)return false;
+  if(session.openState!=='open')return false;
+  const config=__dshmNativeAssistantHistoryConfig();
+  if(config===null||config.sessionId!==plan.sessionId)return false;
+  if(config.target.messageId!==plan.targetMessageId)return false;
+  if(config.target.seq!==plan.seq)return false;
+  if(config.target.turn!==plan.targetTurn)return false;
+  return true;
+}
+function __dshmNativeAssistantHistoryEvent(record){
+  if(record===null||typeof record!=='object')return null;
+  const event=record.event;
+  return event!==null&&typeof event==='object'?event:null;
+}
+function __dshmNativeAssistantHistoryPage(result){
+  if(result===null||typeof result!=='object')return null;
+  if(result.ok!==true)return null;
+  const value=result.value;
+  if(value===null||typeof value!=='object')return null;
+  if(!Array.isArray(value.records))return null;
+  if(typeof value.hasMore!=='boolean')return null;
+  return {records:value.records,hasMore:value.hasMore};
+}
+function __dshmNativeAssistantHistoryComplete(records,plan){
+  if(records.length===0)return false;
+  let previous=null;
+  for(const record of records){
+    const event=__dshmNativeAssistantHistoryEvent(record);
+    if(event===null||!Number.isSafeInteger(event.seq))return false;
+    if(previous!==null&&event.seq!==previous+1)return false;
+    previous=event.seq;
+  }
+  if(previous!==plan.seq)return false;
+  let start=false,end=false,message=false;
+  for(const record of records){
+    const event=__dshmNativeAssistantHistoryEvent(record);
+    const data=event.data!==null&&typeof event.data==='object'?event.data:null;
+    const turn=data!==null&&Number.isSafeInteger(data.turn)?data.turn:null;
+    if(event.type==='turn/start'&&turn===plan.targetTurn)start=true;
+    if(event.type==='turn/end'&&turn===plan.targetTurn&&event.seq===plan.seq)end=true;
+    const messageData=data!==null&&data.message!==null
+      &&typeof data.message==='object'?data.message:null;
+    if(event.type==='assistant/message'&&event.surfaceOp==='append'
+      &&messageData!==null&&messageData.id===plan.targetMessageId
+      &&turn===plan.targetTurn)message=true;
+  }
+  return start&&end&&message;
+}
+function __dshmNativeAssistantHistoryProtect(session,plan){
+  __DSHM_NATIVE_ASSISTANT_HISTORY_PROTECTED.set(session,{
+    generation:session.openGeneration,
+    events:session.events,
+    messageId:plan.targetMessageId,
+    seq:plan.seq,
+    turn:plan.targetTurn
+  });
+}
+function __dshmNativeAssistantHistoryIgnore(session,change){
+  if(session===null||typeof session!=='object')return false;
+  const config=__dshmNativeAssistantHistoryConfig();
+  if(config===null||config.sessionId!==session.sessionId)return false;
+  const mark=__DSHM_NATIVE_ASSISTANT_HISTORY_PROTECTED.get(session);
+  if(mark===void 0)return false;
+  if(mark.generation!==session.openGeneration||mark.events!==session.events)return false;
+  if(mark.messageId!==config.target.messageId||mark.seq!==config.target.seq
+    ||mark.turn!==config.target.turn)return false;
+  if(change===null||typeof change!=='object')return false;
+  return change.type==='replace'||change.type==='prepend'
+    ||change.type==='append'||change.type==='assistant-stream';
+}
+function __dshmNativeAssistantHistoryRead(session,plan){
+  const fallback=()=>__dshmNativeAssistantHistoryLive(session,plan)?'fallback':'skip';
+  let signal=void 0;
+  try{signal=typeof AbortController==='function'?new AbortController().signal:void 0}
+  catch(_dshm){signal=void 0}
+  let request;
+  try{
+    request=session.remote.session.page({
+      address:plan.address,
+      throughSeq:plan.seq,
+      maxMessages:64,
+      turnWindow:{minMessages:1,minTurns:1}
+    },signal);
+  }catch(_dshm){return Promise.resolve(fallback())}
+  return Promise.resolve(request).then((result)=>{
+    if(!__dshmNativeAssistantHistoryLive(session,plan))return 'skip';
+    const page=__dshmNativeAssistantHistoryPage(result);
+    if(page===null)return 'fallback';
+    try{
+      for(const record of page.records){
+        const event=__dshmNativeAssistantHistoryEvent(record);
+        if(event===null)return 'fallback';
+        assertSessionWireEvent(event);
+      }
+    }catch(_dshm){return 'fallback'}
+    if(!__dshmNativeAssistantHistoryComplete(page.records,plan))return 'fallback';
+    if(!__dshmNativeAssistantHistoryLive(session,plan))return 'skip';
+    session.installWindow(historyEntries(page.records),page.hasMore);
+    __dshmNativeAssistantHistoryProtect(session,plan);
+    return 'installed';
+  },()=>fallback());
+}
+function __dshmNativeAssistantHistoryRun(session,plan){
+  const existing=__DSHM_NATIVE_ASSISTANT_HISTORY_INFLIGHT.get(session);
+  if(existing!==void 0&&existing.seq===plan.seq
+    &&existing.messageId===plan.targetMessageId&&existing.turn===plan.targetTurn
+    &&existing.generation===plan.generation&&existing.events===plan.events)
+    return existing.promise;
+  const entry={seq:plan.seq,messageId:plan.targetMessageId,turn:plan.targetTurn,
+    generation:plan.generation,events:plan.events,promise:null};
+  entry.promise=__dshmNativeAssistantHistoryRead(session,plan).then((action)=>{
+    const owned=__DSHM_NATIVE_ASSISTANT_HISTORY_INFLIGHT.get(session)===entry;
+    if(owned)__DSHM_NATIVE_ASSISTANT_HISTORY_INFLIGHT.delete(session);
+    if(action==='fallback'&&owned&&__dshmNativeAssistantHistoryLive(session,plan))
+      return session.dshmAssistantFullHistory(plan.seq);
+    return void 0;
+  },(error)=>{
+    if(__DSHM_NATIVE_ASSISTANT_HISTORY_INFLIGHT.get(session)===entry)
+      __DSHM_NATIVE_ASSISTANT_HISTORY_INFLIGHT.delete(session);
+    throw error;
+  });
+  __DSHM_NATIVE_ASSISTANT_HISTORY_INFLIGHT.set(session,entry);
+  return entry.promise;
+}
+`;
+
+function countHits(source, anchor) {
+  return source.split(anchor).length - 1;
+}
+
+function patchOnce(source, marker, anchor, replacement, label) {
+  if (source.includes(marker)) return source;
+  const hits = countHits(source, anchor);
+  if (hits !== 1) {
+    throw new Error(
+      `[pack-core] Native plugin assistant history ${label} anchor changed: hits=${hits}, expected 1`,
+    );
+  }
+  return source.replace(anchor, () => replacement);
+}
+
+export function nativePluginAssistantHistorySource(source) {
+  const withHelper = patchOnce(
+    source,
+    HELPER_MARKER,
+    SESSION_ANCHOR,
+    HELPER_BODY + SESSION_ANCHOR,
+    'Session helper',
+  );
+  const withLoad = patchOnce(
+    withHelper,
+    LOAD_MARKER,
+    LOAD_ANCHOR,
+    LOAD_REPLACEMENT,
+    'loadThrough',
+  );
+  return patchOnce(
+    withLoad,
+    ACCEPT_MARKER,
+    ACCEPT_ANCHOR,
+    ACCEPT_REPLACEMENT,
+    'acceptEventChange',
+  );
+}
+
+export function patchNativePluginAssistantHistory(stage, log = () => {}) {
+  const file = join(stage, nativePluginAssistantHistoryFile);
+  if (!existsSync(file)) {
+    throw new Error(`[pack-core] Native plugin assistant history: missing ${file}`);
+  }
+  const source = readFileSync(file, 'utf8');
+  const patched = nativePluginAssistantHistorySource(source);
+  if (patched === source) return false;
+  writeFileSync(file, patched, 'utf8');
+  log('[pack-core] Native plugin assistant history: targeted old-message window + follow guard');
+  return true;
+}
+
+// ── 离线自检：真实锚点 + wrapper/guard 行为 + 去重/失效/普通界面 ─────────────
+const makeTarget = ({ messageId = 'msg-1', turn = 3, seq = 9 } = {}) => ({
+  messageId, turn, seq,
+});
+
+const recordsFor = ({ messageId = 'msg-1', turn = 3, seq = 9 } = {}) => [
+  { event: { seq: seq - 2, type: 'turn/start', data: { turn } } },
+  {
+    event: {
+      seq: seq - 1,
+      type: 'assistant/message',
+      surfaceOp: 'append',
+      data: { turn, message: { id: messageId, role: 'assistant' } },
+    },
+  },
+  { event: { seq, type: 'turn/end', data: { turn } } },
+];
+const pageFor = (records, hasMore) => ({ ok: true, value: { records, hasMore } });
+
+const setEnv = (mode, target, sessionId) => {
+  globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__ = mode;
+  globalThis.__DSHM_NATIVE_PLUGIN_ASSISTANT_TARGET__ = target;
+  globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__ = sessionId;
+};
+
+const clearEnv = () => {
+  delete globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__;
+  delete globalThis.__DSHM_NATIVE_PLUGIN_ASSISTANT_TARGET__;
+  delete globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__;
+};
+
+function makeSession(page, overrides = {}) {
+  const pageCalls = [];
+  const installs = [];
+  const stocks = [];
+  const session = {
+    sessionId: 'session-1',
+    baseSeq: 100,
+    openState: 'open',
+    hasMore: true,
+    loadingOlder: false,
+    openGeneration: 1,
+    events: ['live'],
+    remote: {
+      session: {
+        page: (request, signal) => {
+          pageCalls.push({ request, signal });
+          return page(request);
+        },
+      },
+    },
+    sessionAddress: () => ({ kind: 'session', sessionId: 'session-1' }),
+    installWindow: (entries, hasMore) => {
+      installs.push({ entries, hasMore });
+      session.events = ['installed'];
+    },
+    dshmAssistantFullHistory: function fullHistory(seq) {
+      stocks.push(seq);
+      return `stock:${seq}`;
+    },
+    ...overrides,
+  };
+  return { session, pageCalls, installs, stocks };
+}
+
+function makeLoad(runtime) {
+  return new Function(
+    '__dshmNativeAssistantHistoryPlan',
+    '__dshmNativeAssistantHistoryRun',
+    `return function ${LOAD_WRAPPER};`,
+  )(runtime.plan, runtime.run);
+}
+
+async function selfTest() {
+  const fixture = `${SESSION_ANCHOR}${LOAD_ANCHOR}}${ACCEPT_ANCHOR}}`;
+
+  // ── ① 锚点唯一、幂等、fail-loud、原 switch / consumeOlder 逐字保留 ───────
+  const patched = nativePluginAssistantHistorySource(fixture);
+  assert.notEqual(patched, fixture, 'anchors must be rewritten');
+  for (const marker of [HELPER_MARKER, LOAD_MARKER, ACCEPT_MARKER]) {
+    assert.equal(patched.split(marker).length - 1, 1, `${marker} must appear exactly once`);
+  }
+  assert.equal(patched.split('dshmAssistantFullHistory(seq){this.consumeOlder();').length - 1, 1,
+    'the stock method body must be renamed without edits');
+  assert.equal(patched.split('acceptEventChange(change){switch(change.type)').length - 1, 0,
+    'the guard must stay before the stock switch');
+  assert.equal(patched.split(ACCEPT_GUARD).length - 1, 1,
+    'the follow guard must be inserted exactly once');
+  assert.ok(patched.indexOf(ACCEPT_GUARD) < patched.indexOf('switch(change.type)'),
+    'the follow guard must run before the stock switch');
+  assert.equal(nativePluginAssistantHistorySource(patched), patched, 'transform must be idempotent');
+
+  assert.throws(
+    () => nativePluginAssistantHistorySource(`${SESSION_ANCHOR}${LOAD_ANCHOR}}`
+      .replace(SESSION_ANCHOR, 'var Session=class{sessionId;remote;opts;')),
+    /Session helper anchor changed: hits=0/, 'changed Session anchor must fail loud',
+  );
+  assert.throws(
+    () => nativePluginAssistantHistorySource(`${SESSION_ANCHOR}${SESSION_ANCHOR}${LOAD_ANCHOR}}`),
+    /Session helper anchor changed: hits=2/, 'duplicate Session anchor must fail loud',
+  );
+  assert.throws(
+    () => nativePluginAssistantHistorySource(`${SESSION_ANCHOR}${LOAD_ANCHOR}}`
+      .replace('this.consumeOlder();', 'this.consumeOlder()')),
+    /loadThrough anchor changed: hits=0/, 'changed loadThrough anchor must fail loud',
+  );
+  assert.throws(
+    () => nativePluginAssistantHistorySource(`${SESSION_ANCHOR}${LOAD_ANCHOR}}${LOAD_ANCHOR}}`),
+    /loadThrough anchor changed: hits=2/, 'duplicate loadThrough anchor must fail loud',
+  );
+  assert.throws(
+    () => nativePluginAssistantHistorySource(`${SESSION_ANCHOR}${LOAD_ANCHOR}}${ACCEPT_ANCHOR}}`
+      .replace('acceptEventChange(change){switch(change.type)', 'acceptEventChange(change){switch(change.kind)')),
+    /acceptEventChange anchor changed: hits=0/, 'changed acceptEventChange anchor must fail loud',
+  );
+
+  const runtime = new Function(
+    'assertSessionWireEvent',
+    'historyEntries',
+    `${HELPER_BODY}
+    return {
+      plan:__dshmNativeAssistantHistoryPlan,
+      run:__dshmNativeAssistantHistoryRun,
+      ignore:__dshmNativeAssistantHistoryIgnore,
+      inflight:__DSHM_NATIVE_ASSISTANT_HISTORY_INFLIGHT,
+      protected:__DSHM_NATIVE_ASSISTANT_HISTORY_PROTECTED
+    };`,
+  )((event) => { if (event.bad) throw new Error('bad wire event'); }, (records) => records.slice());
+  const load = makeLoad(runtime);
+  const target = makeTarget();
+
+  try {
+    // ── ② 短命中：seq 不等于目标 → 原方法直达，不发 page ──────────────────
+    setEnv('assistant-actions', target, 'session-1');
+    const short = makeSession(() => pageFor(recordsFor(), false));
+    assert.equal(load.call(short.session, 8), 'stock:8', 'a non-target seq must go straight to stock');
+    assert.equal(short.pageCalls.length, 0, 'a non-target seq must not page');
+    assert.equal(runtime.plan(short.session, 9.5), null, 'a non-integer seq must be rejected');
+    assert.equal(runtime.plan(short.session, Number.MAX_SAFE_INTEGER + 1), null,
+      'an unsafe seq must be rejected');
+
+    // ── ③ 旧直达：旧消息 + 精确 page 形状 + 完整 Turn 才 installWindow ────
+    const direct = makeSession(() => pageFor(recordsFor(), false));
+    const directResult = await load.call(direct.session, 9);
+    assert.equal(directResult, undefined, 'a complete targeted read must install silently');
+    assert.equal(direct.pageCalls.length, 1, 'exactly one targeted page');
+    assert.deepEqual(direct.pageCalls[0].request, {
+      address: { kind: 'session', sessionId: 'session-1' },
+      throughSeq: 9,
+      maxMessages: 64,
+      turnWindow: { minMessages: 1, minTurns: 1 },
+    }, 'the page request must match the verified Host shape');
+    assert.equal(direct.installs.length, 1, 'the targeted window must be installed once');
+    assert.equal(direct.installs[0].hasMore, false, 'the page hasMore flag must be forwarded');
+    assert.equal(direct.installs[0].entries.length, 3, 'historyEntries must receive every record');
+    assert.equal(direct.stocks.length, 0, 'a complete targeted read must not touch stock paging');
+
+    // ── ④ follow 保护：真实四种变更，且只在本 mode/目标/代/events 上 ──────
+    for (const type of ['replace', 'prepend', 'append', 'assistant-stream']) {
+      assert.equal(runtime.ignore(direct.session, { type }), true, `${type} must be blocked`);
+    }
+    assert.equal(runtime.ignore(direct.session, { type: 'patch' }), false, 'other changes must pass');
+    setEnv('settings', target, 'session-1');
+    assert.equal(runtime.ignore(direct.session, { type: 'append' }), false,
+      'ordinary UI must never be protected');
+    setEnv('assistant-actions', target, 'session-1');
+    direct.session.openGeneration = 2;
+    assert.equal(runtime.ignore(direct.session, { type: 'replace' }), false,
+      'a generation change must drop protection');
+    direct.session.openGeneration = 1;
+    setEnv('assistant-actions', makeTarget({ messageId: 'msg-2' }), 'session-1');
+    assert.equal(runtime.ignore(direct.session, { type: 'append' }), false,
+      'a changed target must drop protection');
+    setEnv('assistant-actions', target, 'session-2');
+    assert.equal(runtime.ignore(direct.session, { type: 'append' }), false,
+      'another session must never be protected');
+    setEnv('assistant-actions', target, 'session-1');
+
+    // ── ⑤ 已载普通界面 / 非旧消息 / 未 open：全部 stock，零 page ───────────
+    setEnv('settings', target, 'session-1');
+    assert.equal(load.call(short.session, 9), 'stock:9', 'ordinary mode must stay stock');
+    assert.equal(short.pageCalls.length, 0, 'ordinary mode must not page');
+    setEnv('assistant-actions', target, 'session-1');
+
+    const notOlder = makeSession(() => pageFor(recordsFor(), true),
+      { baseSeq: 9 });
+    assert.equal(load.call(notOlder.session, 9), 'stock:9',
+      'a message inside the loaded window must stay stock');
+    assert.equal(notOlder.pageCalls.length, 0, 'a non-old message must not page');
+
+    const closed = makeSession(() => pageFor(recordsFor(), true),
+      { openState: 'closed' });
+    assert.equal(load.call(closed.session, 9), 'stock:9',
+      'a closed session must go straight to stock (nothing to fall back from)');
+
+    const paging = makeSession(() => pageFor(recordsFor(), true),
+      { loadingOlder: true });
+    assert.equal(load.call(paging.session, 9), 'stock:9', 'an in-flight older read must stay stock');
+
+    const exhausted = makeSession(() => pageFor(recordsFor(), true),
+      { hasMore: false });
+    assert.equal(load.call(exhausted.session, 9), 'stock:9', 'hasMore=false must stay stock');
+
+    const wrongAddress = makeSession(() => pageFor(recordsFor(), true),
+      { sessionAddress: () => ({ kind: 'workspace', id: 'session-1' }) });
+    assert.equal(load.call(wrongAddress.session, 9), 'stock:9', 'a non-session address must stay stock');
+
+    // ── ⑥ 错目标 / 缺 Turn / 读取失败：live 时回退 stock 一次，owner 过期才 skip ──
+    const wrongMessage = makeSession(() => (
+      pageFor(recordsFor({ messageId: 'other' }), true)
+    ));
+    assert.equal(await load.call(wrongMessage.session, 9), 'stock:9',
+      'a mismatched assistant message must fall back');
+    assert.equal(wrongMessage.pageCalls.length, 1, 'the targeted read must be attempted once');
+    assert.equal(wrongMessage.installs.length, 0, 'an incomplete read must not install');
+    assert.deepEqual(wrongMessage.stocks, [9], 'fallback must call the stock method once');
+
+    const missingStart = makeSession(() => pageFor(
+      recordsFor().filter((record) => record.event.type !== 'turn/start'), true,
+    ));
+    assert.equal(await load.call(missingStart.session, 9), 'stock:9',
+      'a missing turn/start must fall back');
+    assert.equal(missingStart.installs.length, 0, 'a missing turn/start must not install');
+
+    const staleLastSeq = makeSession(() => pageFor(recordsFor().map((record) => (
+      record.event.type === 'turn/end'
+        ? { ...record, event: { ...record.event, seq: 8 } } : record
+    )), true));
+    assert.equal(await load.call(staleLastSeq.session, 9), 'stock:9',
+      'a last seq that misses the target must fall back');
+    assert.equal(staleLastSeq.installs.length, 0, 'a wrong last seq must not install');
+
+    const syncThrow = makeSession(() => pageFor(recordsFor(), true), {
+      remote: { session: { page: () => { throw new Error('sync'); } } },
+    });
+    assert.equal(await load.call(syncThrow.session, 9), 'stock:9',
+      'a synchronous page throw must fall back while live');
+    assert.deepEqual(syncThrow.stocks, [9], 'a synchronous page throw must call stock once');
+    assert.equal(syncThrow.installs.length, 0, 'a synchronous page throw must not install');
+
+    const rejected = makeSession(() => Promise.reject(new Error('network')));
+    assert.equal(await load.call(rejected.session, 9), 'stock:9',
+      'a rejected read must fall back while live');
+    assert.deepEqual(rejected.stocks, [9], 'a rejected read must call stock once');
+
+    const failedResult = makeSession(() => ({ ok: false, error: 'boom' }));
+    assert.equal(await load.call(failedResult.session, 9), 'stock:9',
+      'an ok:false RemoteResult must fall back while live');
+    assert.deepEqual(failedResult.stocks, [9], 'an ok:false result must call stock once');
+    assert.equal(failedResult.installs.length, 0, 'an ok:false result must not install');
+
+    const flatShape = makeSession(() => recordsFor());
+    assert.equal(await load.call(flatShape.session, 9), 'stock:9',
+      'a flat array page must fall back');
+    assert.deepEqual(flatShape.stocks, [9], 'a flat array page must call stock once');
+
+    const aliasShape = makeSession(() => (
+      { ok: true, value: { events: recordsFor(), hasMore: true } }
+    ));
+    assert.equal(await load.call(aliasShape.session, 9), 'stock:9',
+      'an events alias must fall back');
+    assert.deepEqual(aliasShape.stocks, [9], 'an events alias must call stock once');
+    assert.equal(aliasShape.installs.length, 0, 'an events alias must not install');
+
+    const badHasMore = makeSession(() => (
+      { ok: true, value: { records: recordsFor(), hasMore: 'no' } }
+    ));
+    assert.equal(await load.call(badHasMore.session, 9), 'stock:9',
+      'a non-boolean hasMore must fall back');
+    assert.deepEqual(badHasMore.stocks, [9], 'a non-boolean hasMore must call stock once');
+    assert.equal(badHasMore.installs.length, 0, 'a non-boolean hasMore must not install');
+
+    const badWire = makeSession(() => pageFor(recordsFor().map((record, index) => (
+      index === 1 ? { event: { ...record.event, bad: true } } : record
+    )), true));
+    assert.equal(await load.call(badWire.session, 9), 'stock:9',
+      'an assertSessionWireEvent throw must fall back while live');
+    assert.deepEqual(badWire.stocks, [9], 'an invalid wire event must call stock once');
+
+    const installThrows = makeSession(() => pageFor(recordsFor(), true), {
+      installWindow: () => { throw new Error('install'); },
+    });
+    let installError = null;
+    try {
+      await load.call(installThrows.session, 9);
+    } catch (error) {
+      installError = error;
+    }
+    assert.equal(installError?.message, 'install',
+      'an installWindow throw must reject to ChatView instead of being skipped');
+    assert.equal(installThrows.pageCalls.length, 1, 'a failed install must not page again');
+    assert.deepEqual(installThrows.stocks, [],
+      'a failed install must not page the half-installed window');
+
+    const gap = makeSession(() => pageFor([
+      { event: { seq: 6, type: 'turn/start', data: { turn: 3 } } },
+      {
+        event: {
+          seq: 8, type: 'assistant/message', surfaceOp: 'append',
+          data: { turn: 3, message: { id: 'msg-1' } },
+        },
+      },
+      { event: { seq: 9, type: 'turn/end', data: { turn: 3 } } },
+    ], true));
+    assert.equal(await load.call(gap.session, 9), 'stock:9', 'a seq gap must fall back');
+    assert.equal(gap.installs.length, 0, 'a seq gap must not install');
+
+    const wrongSurface = makeSession(() => pageFor(recordsFor().map((record) => (
+      record.event.type === 'assistant/message'
+        ? { event: { ...record.event, surfaceOp: 'replace' } } : record
+    )), true));
+    assert.equal(await load.call(wrongSurface.session, 9), 'stock:9',
+      'a non-append assistant message must fall back');
+    assert.equal(wrongSurface.installs.length, 0, 'a non-append message must not install');
+
+    // ── ⑦ 挂载变化：generation / events 变了就不发布、也不无条件 fallback ──
+    let releaseGeneration = null;
+    const mount = makeSession(() => new Promise((resolve) => { releaseGeneration = resolve; }));
+    const mountPromise = load.call(mount.session, 9);
+    assert.equal(mount.pageCalls.length, 1, 'the targeted read must start before the change');
+    mount.session.openGeneration = 2;
+    releaseGeneration(pageFor(recordsFor(), true));
+    assert.equal(await mountPromise, undefined, 'a stale generation response must be dropped');
+    assert.equal(mount.installs.length, 0, 'a stale generation response must not install');
+    assert.equal(mount.stocks.length, 0, 'a generation change must not trigger fallback');
+
+    let releaseEvents = null;
+    const events = makeSession(() => new Promise((resolve) => { releaseEvents = resolve; }));
+    const eventsPromise = load.call(events.session, 9);
+    events.session.events = ['replaced'];
+    releaseEvents(pageFor(recordsFor(), true));
+    assert.equal(await eventsPromise, undefined, 'a stale events response must be dropped');
+    assert.equal(events.installs.length, 0, 'a stale events response must not install');
+    assert.equal(events.stocks.length, 0, 'an events change must not trigger fallback');
+
+    setEnv('assistant-actions', target, 'session-1');
+    let releaseTarget = null;
+    const targetChange = makeSession(() => new Promise((resolve) => { releaseTarget = resolve; }));
+    const targetPromise = load.call(targetChange.session, 9);
+    setEnv('assistant-actions', makeTarget({ messageId: 'msg-9' }), 'session-1');
+    releaseTarget(pageFor(recordsFor(), true));
+    assert.equal(await targetPromise, undefined, 'a changed target response must be dropped');
+    assert.equal(targetChange.installs.length, 0, 'a changed target must not install');
+    assert.equal(targetChange.stocks.length, 0, 'a changed target must not trigger fallback');
+    setEnv('assistant-actions', target, 'session-1');
+
+    // ── ⑧ 同一目标并发去重：一次 page、一次 install ────────────────────────
+    let releaseDedupe = null;
+    const dedupe = makeSession(() => new Promise((resolve) => { releaseDedupe = resolve; }));
+    const first = load.call(dedupe.session, 9);
+    dedupe.session.loadingOlder = true;
+    const second = load.call(dedupe.session, 9);
+    assert.equal(second, first, 'a busy session must still share the in-flight request');
+    assert.equal(dedupe.pageCalls.length, 1, 'concurrent same-target reads must share one page');
+    releaseDedupe(pageFor(recordsFor(), true));
+    await Promise.all([first, second]);
+    assert.equal(dedupe.pageCalls.length, 1, 'concurrent reads must not page twice');
+    assert.equal(dedupe.installs.length, 1, 'concurrent reads must install once');
+  } finally {
+    clearEnv();
+  }
+
+  // ── ⑨ 钉住树在场时只读复核（dist 被 gitignore，缺失即跳过）──────────────
+  const root = fileURLToPath(new URL('../../', import.meta.url));
+  const recipe = join(root, 'hostcore', 'core-recipe.json');
+  if (existsSync(recipe)) {
+    const version = JSON.parse(readFileSync(recipe, 'utf8')).coreVersion;
+    const pinned = join(root, 'dist', 'core', 'work', `dsh-core-${version}`,
+      nativePluginAssistantHistoryFile);
+    if (!existsSync(pinned)) {
+      console.log('pinned assistant history: core tree absent (skipped)');
+    } else {
+      const source = readFileSync(pinned, 'utf8');
+      const pinnedPatched = nativePluginAssistantHistorySource(source);
+      for (const marker of [HELPER_MARKER, LOAD_MARKER, ACCEPT_MARKER]) {
+        assert.equal(pinnedPatched.split(marker).length - 1, 1,
+          `pinned assistant history: ${marker} must appear once`);
+      }
+      assert.equal(nativePluginAssistantHistorySource(pinnedPatched), pinnedPatched,
+        'pinned transform must be idempotent');
+      console.log('pinned assistant history: anchors unique and transform idempotent');
+    }
+  }
+
+  console.log('self-test: direct read + failure fallback (stale owner skips) + install throw + dedupe passed');
+}
+
+const invokedDirectly = process.argv[1] !== undefined
+  && pathToFileURL(process.argv[1]).href === import.meta.url;
+if (invokedDirectly) {
+  if (process.argv.includes('--self-test')) {
+    selfTest().catch((error) => {
+      console.error(error);
+      process.exitCode = 1;
+    });
+  } else {
+    console.error('usage: node tools/lib/native-plugin-assistant-history.mjs --self-test');
+    process.exitCode = 2;
+  }
+}

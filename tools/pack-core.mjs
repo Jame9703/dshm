@@ -53,6 +53,7 @@ import { patchNativePluginSidebarMore } from './lib/native-plugin-sidebar-more.m
 import { patchNativePluginRightGuideServices } from './lib/native-plugin-right-guide-services.mjs';
 import { patchNativePluginConversationViews } from './lib/native-plugin-conversation-views.mjs';
 import { patchNativePluginAssistantActions } from './lib/native-plugin-assistant-actions.mjs';
+import { patchNativePluginAssistantHistory } from './lib/native-plugin-assistant-history.mjs';
 import { patchOpenInAppReveal } from './lib/open-in-app-reveal.mjs';
 import { prepareSpreadsheetPreview } from './lib/spreadsheet-preview.mjs';
 import { patchTerminalFont } from './lib/terminal-font.mjs';
@@ -6084,6 +6085,8 @@ patchNativePluginConversationViews(STAGE, log);
    nav；TurnTailNodeView 在该模式只输出原版已绑定的 assistant-actions 容器。锚点不唯一或不
    在 ChatView / TurnTailNodeView 里即 die；dist 缺失时由调用方按既有规则失败。 */
 patchNativePluginAssistantActions(STAGE, log);
+// 专用消息操作模式按真实地址加载目标所在 Turn，保留 stock 正常加载
+patchNativePluginAssistantHistory(STAGE, log);
 /* 会话头弹窗里右侧栏收起时，把 stock 的 `data-sidebar-right-panel="fullscreen"` 降为 `push`
    （原版 Better Sidebar 的 CSS 见 fullscreen 就隐藏底部工作台）；展开态与普通 WebUI 不变。 */
 patchSessionHeaderCollapsedPanel(STAGE);
