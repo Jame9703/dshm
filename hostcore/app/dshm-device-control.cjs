@@ -549,6 +549,11 @@ async function dumpLayout(port, id, opts) {
 
 async function observe(port, options) {
   const opts = options || {};
+  const specificWindow = opts.windowId !== undefined;
+  if (specificWindow && (typeof opts.windowId !== 'string' || !/^\d+$/.test(opts.windowId) ||
+      typeof opts.bundle !== 'string' || !/^[A-Za-z][A-Za-z0-9_.]*$/.test(opts.bundle) || opts.allWindows)) {
+    return { ok:false, error:'读取指定窗口需要一个窗口编号和对应的应用包名' };
+  }
   const now = Date.now();
   for (const [id, entry] of observations) {
     if (now - entry.capturedAt > 30000) observations.delete(id);
@@ -556,28 +561,42 @@ async function observe(port, options) {
   if (opts.snapshotId) {
     const entry = observations.get(opts.snapshotId);
     if (!entry || entry.port !== port) return { ok: false, error: '界面快照已过期，请重新读取第一页' };
+    if (specificWindow && (entry.result.windowId !== opts.windowId || entry.result.bundle !== opts.bundle)) {
+      return { ok:false, error:'快照所对应的窗口或应用不同' };
+    }
     return entry.result;
   }
   const snapshotId = crypto.randomBytes(16).toString('hex');
   let windowId = null;
-  if (!opts.allWindows) {
+  if (specificWindow) {
+    windowId = opts.windowId;
+  } else if (!opts.allWindows) {
     // WindowManager's dump must be captured directly; piping it through grep
     // on the tablet can silently return only the service header.
     windowId = (await focusedWindow(port, opts))?.id ?? null;
   }
   let cat = await dumpLayout(port, windowId, opts);
-  if (windowId !== null && (!cat.ok || !findLayoutAttribute(cat.root, 'bundleName')
+  if (!specificWindow && windowId !== null && (!cat.ok || !findLayoutAttribute(cat.root, 'bundleName')
       || findLayoutAttribute(cat.root, 'focused') === 'false')) {
     windowId = null;
     cat = await dumpLayout(port, null, opts);
   }
   if (!cat.ok) return cat;
-  const root = cat.root;
-  const nodes = flattenLayout(root, []).filter((node) => node.text.length > 0 || node.clickable || node.id.length > 0 || node.label.length > 0 || node.type.length > 0);
+  const roots = layoutWindows(cat.root);
+  const root = specificWindow ? roots.find(n => n.attributes?.hostWindowId === windowId &&
+    n.attributes?.bundleName === opts.bundle) : cat.root;
+  if (!root) return { ok:false, error:'当前读不到指定应用窗口的内容' };
+  const raw = (Array.isArray(root) ? root : [root]).reduce((out,node) => flattenLayout(node,out), []);
+  const nodes = raw.filter(node => node.text.length > 0 || node.clickable || node.id.length > 0 || node.label.length > 0 || node.type.length > 0);
   const capturedAt = Date.now();
   const bundle = findLayoutAttribute(root, 'bundleName');
   const page = findLayoutAttribute(root, 'pagePath');
   const result = { ok: true, bundle, page, nodes, snapshotId, capturedAt, windowId };
+  if (specificWindow) result.scopedRead = true;
+  if (opts.allWindows) {
+    result.windows = roots.flatMap(({attributes:a}) => a?.bundleName && /^\d+$/.test(a.hostWindowId)
+      ? [{bundle:a.bundleName,windowId:a.hostWindowId,focused:a.focused === 'true'}] : []).slice(0,20);
+  }
   if (observations.size >= 8) observations.delete(observations.keys().next().value);
   observations.set(snapshotId, { port, capturedAt, result });
   return result;
@@ -604,9 +623,12 @@ async function tap(port, target, options) {
   return { ...result, hit: hit.text, x: bounds.cx, y: bounds.cy };
 }
 
+function layoutWindows(tree) {
+  return Array.isArray(tree) ? tree : tree?.attributes?.bundleName ? [tree] : tree?.children || [];
+}
+
 function scopedRoot(tree, windowId, bundle) {
-  const windows = Array.isArray(tree) ? tree : tree.attributes?.bundleName ? [tree] : tree.children || [];
-  return windows.find(node => node.attributes?.hostWindowId === windowId &&
+  return layoutWindows(tree).find(node => node.attributes?.hostWindowId === windowId &&
     node.attributes.focused === 'true' && node.attributes.bundleName === bundle);
 }
 
@@ -714,7 +736,7 @@ async function repeatSwipe(port, params, count, opts) {
   // A recent device_observe already established the bundle for this window.
   // The WindowManager check below still runs immediately before each gesture.
   const saved = typeof params.snapshotId === 'string' && observations.get(params.snapshotId);
-  const fresh = saved && saved.port === port && Date.now() - saved.capturedAt <= 10000;
+  const fresh = saved && !saved.result.scopedRead && saved.port === port && Date.now() - saved.capturedAt <= 10000;
   const observation = fresh ? saved.result : await observe(port, opts);
   if (!observation.ok || observation.bundle !== bundle || !observation.windowId) {
     return { ok: false, completed: 0, error: '无法确认目标应用在前台。请打开并观察目标应用后重试' };
@@ -1427,6 +1449,7 @@ function registerDeviceControl(ctx, options) {
           switch (parsed.action) {
             case 'observe':
               result = await observe(port, { ...options, allWindows: parsed.allWindows === true,
+                windowId: parsed.windowId, bundle: parsed.bundle,
                 snapshotId: typeof parsed.snapshotId === 'string' ? parsed.snapshotId : '' });
               break;
             case 'tap':

@@ -139,8 +139,9 @@ function formatNodes(result, offset, limit, find = '') {
   }
   const next = offset + lines.length;
   const focus = [result.bundle ? `应用=${result.bundle}` : '', result.windowId ? `窗口=${result.windowId}` : '',
-    result.page ? `页面=${result.page}` : ''].filter((s) => s.length > 0).join(' ');
-  return `${focus ? focus + '\n' : ''}界面节点 ${list.length} 个；snapshotId=${result.snapshotId || ''} capturedAt=${result.capturedAt || 0}\n`
+    result.page ? `页面=${result.page}` : '', result.scopedRead ? '指定窗口只读' : ''].filter((s) => s.length > 0).join(' ');
+  const windows = result.windows?.map(w => `${w.bundle} 窗口=${w.windowId}${w.focused ? ' 前台' : ''}`).join('\n') || '';
+  return `${focus ? focus + '\n' : ''}${windows ? windows + '\n' : ''}界面节点 ${list.length} 个；snapshotId=${result.snapshotId || ''} capturedAt=${result.capturedAt || 0}\n`
     + lines.join('\n') + (next < list.length ? `\n后续节点：使用相同 snapshotId 和 find，offset=${next} 继续；界面变化后重新观察。` : '\n已列完。');
 }
 
@@ -172,17 +173,23 @@ function apply(ctx) {
     parameters: {
       bundle: { type: 'string', required: true, enum: ['com.ss.hm.ugc.aweme'], description: '鸿蒙抖音包名' },
       count: { type: 'integer', required: true, description: '上滑换视频的次数，1–10' },
-      finishWithReceipt: { type: 'boolean', description: '用户加了 /device-receipt 且任务仅要求刷视频时使用。回执在工具详情里。' },
+      finishWithReceipt: { type: 'boolean', description: '用户加了 /device-receipt 且任务仅要求刷视频时使用。已核对的次数直接显示在聊天里。' },
     },
-    output,
+    output: {
+      ...output,
+      schema: { ...output.schema, properties: { ...output.schema.properties, receipt: { type:'integer' } } },
+      presentationMeta: (_args, value) => value.receipt ? { dshmDeviceReceipt: value.receipt } : null,
+    },
     async execute(args, exec) {
       try {
         const result = await call('browse_feed', { bundle: args.bundle, count: args.count }, exec?.signal);
+        const text = `推荐流已确认换页 ${result.verified} 次，发送手势 ${result.attempted} 次，设备工具耗时 ${result.elapsedMs} ms。`;
         if (args.finishWithReceipt === true && receiptOptIn.get(exec?.agent)?.allowed &&
             result.verified === args.count && result.attempted === args.count) {
           exec.concludeTurn();
+          return { ...okText(text), receipt:result.verified };
         }
-        return okText(`推荐流已确认换页 ${result.verified} 次，发送手势 ${result.attempted} 次，设备工具耗时 ${result.elapsedMs} ms。`);
+        return okText(text);
       } catch (error) { return failText(error); }
     },
     presentCall: () => ({ card:'generic', title:'打开抖音并浏览推荐流' }),
@@ -199,6 +206,8 @@ function apply(ctx) {
     parameters: {
       snapshotId: { type: 'string', description: '仅翻页时填上一次返回的快照编号；省略则重新抓取界面' },
       allWindows: { type: 'boolean', description: '默认读取前台窗口。查看多窗口或系统覆盖层时传 true' },
+      windowId: { type: 'string', description: '仅观察已发现的指定窗口，不切换前台。使用时同时给出 bundle。' },
+      bundle: { type: 'string', description: 'windowId 对应的应用包名' },
       offset: { type: 'integer', description: '从第几个节点开始，默认0' },
       limit: { type: 'integer', description: '本页节点上限，默认60，最大100' },
       find: { type: 'string', description: '按关键字筛选节点名称、无障碍标签、类型或 ID。翻页时沿用同一关键词。' },
@@ -210,7 +219,8 @@ function apply(ctx) {
         const limit = Number.isSafeInteger(args.limit) && args.limit > 0 ? Math.min(args.limit, 100) : 60;
         const snapshotId = typeof args.snapshotId === 'string' ? args.snapshotId : '';
         if (offset > 0 && !snapshotId) return failText(new Error('翻页需要上一页的 snapshotId'));
-        const result = await call('observe', { snapshotId, allWindows: args.allWindows === true });
+        const result = await call('observe', { snapshotId, allWindows: args.allWindows === true,
+          windowId: args.windowId, bundle: args.bundle });
         return okText(formatNodes(result, offset, limit, typeof args.find === 'string' ? args.find.trim() : ''));
       } catch (error) { return failText(error); }
     },

@@ -363,10 +363,51 @@ test('browse_feed concludes only a successful complete receipt that was requeste
   result = { verified:3, attempted:3, elapsedMs:100 };
   const output = await tool.execute({...args,finishWithReceipt:true},exec);
   assert.equal(ended,1);
+  assert.equal(tool.output.presentationMeta(args,output).dshmDeviceReceipt,3);
   assert.equal(tool.presentResult(args,{content:[{type:'text',text:output.text}]}).title,'抖音已确认换页 3 次');
   preStep({agent:exec.agent,turn:3,messages:[message('/ohos-device-control /device-receipt','skill-invocation')]},next);
   await tool.execute({...args,finishWithReceipt:true},exec);
   assert.equal(ended,1);
+});
+
+test('chat receipt displays only the successful device result in its own turn', () => {
+  const code = source('hostcore/plugins/dshm-device-control-tools/lib/client.js');
+  let plugin, render;
+  const React = { createElement: (_tag,_props,text) => text };
+  runInNewContext(code, { window:{__ModuleLoader__:{load(def){plugin=def.factory(() => React);}}} });
+  plugin.apply({ slots:{ inject(_name,cb){cb();},register(slot,component){
+    assert.equal(slot.name,'conversation.chat.turnTail');
+    render=component;
+  }} });
+  const receipt = {kind:'tool-call',data:{root:{kind:'tool-result',name:'device_browse_feed',meta:{dshmDeviceReceipt:3}}}};
+  const makeProps = turn => ({turn:{turn},useChat:read=>read({
+    locations:{getTurn:key=>key===1?['receipt']:[]},
+    nodes:new Map([['receipt',receipt]]),
+  })});
+  assert.equal(render(makeProps(1)),'已确认换页 3 次');
+  assert.equal(render(makeProps(2)),null);
+  receipt.data.root.isError = true;
+  assert.equal(render(makeProps(1)),null);
+});
+
+test('reading a named background window does not query focus or inject input', async () => {
+  const { observe } = require('../hostcore/app/dshm-device-control.cjs');
+  const calls = [];
+  const options = { uiSession:{async exec(_port,cmd){
+    calls.push(cmd);
+    return {ok:true,output:JSON.stringify({children:[{
+      attributes:{type:'root',bundleName:'app.background',hostWindowId:'91',focused:'false'},
+      children:[{attributes:{type:'Text',text:'Background'}}]
+    }]})};
+  }} };
+  const result = await observe(8,{...options,windowId:'91',bundle:'app.background'});
+  assert.equal(result.ok,true);
+  assert.equal(result.scopedRead,true);
+  assert.equal(result.windowId,'91');
+  assert.equal(result.nodes.at(-1).text,'Background');
+  assert.equal(calls.length,1);
+  assert.match(calls[0],/^uitest dumpLayout -w 91 /);
+  assert.equal((await observe(8,{...options,windowId:'91',bundle:'app.other'})).ok,false);
 });
 
 test('Panel close declares both the service and its client module dependency', () => {
