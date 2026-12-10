@@ -296,6 +296,8 @@
 
 平板上 `uitest dumpLayout` 的 ArkWeb 可见按钮可能带零透明度，祖先也可能是零尺寸的虚拟节点。原生侧栏收起时同样报告零透明度。处理布局时根据网页子树区分这两种情况，见 [回归用例](../skills/hdc-ui/tests/layout.test.mjs)。
 
+正式版 DSHM 在两次布局读取间会为同一个具名 ArkWeb 按钮分配不同的 accessibilityId。按引用重定位时核对窗口、节点路径、类型、名称和可见边界。设备包信息中的 entryModuleName 也可能为空，此时从已安装模块中读取唯一 entry 模块的入口。
+
 | 坑 | 一句话处置 |
 |---|---|
 | 裸 `hdc uninstall` | 永不；只 `install -r` |

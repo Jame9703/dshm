@@ -39,7 +39,10 @@ export function inspect(tree, target) {
       const names = [...new Set([a.text, a.description, a.id, a.key, a.hint].filter(Boolean))]
       const actions = ['clickable','longClickable','scrollable','checkable'].filter(k => a[k] === 'true')
       if (visible && (names.length || actions.length || /TextInput|TextArea|textField|EditText/i.test(a.type))) {
-        const identity = [target,win.bundle,win.window,path,a.accessibilityId,a.type,names,visible]
+        // ArkWeb can assign new accessibility IDs on every layout dump.
+        // Named web controls retain their window, tree path, label and hit box.
+        const id = web && names.length ? null : a.accessibilityId
+        const identity = [target,win.bundle,win.window,path,id,a.type,names,visible]
         const ref = createHash('sha256').update(JSON.stringify(identity)).digest('hex').slice(0,14)
         const state = ['checked','selected','focused'].filter(k => a[k] === 'true')
         nodes.push({ ref, type:a.type, names, actions, state, enabled, bounds:visible, win, dialog })
@@ -65,7 +68,8 @@ export function brief(n) {
 }
 
 export function resolveNode(nodes, options) {
-  const matches = nodes.filter(n => options.ref ? n.ref === options.ref : n.names.includes(options.name))
+  const matches = nodes.filter(n => options.ref ? n.ref === options.ref :
+    n.names.includes(options.name) && (!options.role || options.role === n.type))
   if (matches.length !== 1) {
     const error = Error(matches.length ? 'Multiple matches. Choose a ref from candidates.' : 'No current match. Inspect the window again.')
     error.candidates = matches.slice(0,10).map(brief)
@@ -76,3 +80,23 @@ export function resolveNode(nodes, options) {
 }
 
 export function center([l,t,r,b]) { return [Math.floor((l+r)/2),Math.floor((t+b)/2)] }
+
+export function newControls(before,after) {
+  // Count occurrences so that a second copy of a label is still reported.
+  const counts = new Map()
+  function signature(n) {
+    return JSON.stringify([n.win.bundle,n.win.window,n.type,n.names,n.enabled,n.state])
+  }
+  for (const n of before) {
+    const key = signature(n)
+    counts.set(key,(counts.get(key) || 0)+1)
+  }
+  return after.filter(n=>{
+    if (!n.names.length) return false
+    const key = signature(n)
+    const count = counts.get(key) || 0
+    if (!count) return true
+    counts.set(key,count-1)
+    return false
+  })
+}

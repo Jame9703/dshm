@@ -47,15 +47,22 @@ function shell(target,words) {
 
 export function input(target,...args) { shell(target,['uitest','uiInput',...args]) }
 
+export function resolveEntry(info) {
+  const modules = info.hapModuleInfos ?? []
+  const named = modules.filter(m=>info.entryModuleName && m.moduleName===info.entryModuleName)
+  const entries = named.length ? named : modules.filter(m=>m.moduleType===1 || m.moduleType==='entry')
+  if (entries.length===1) {
+    const ability = entries[0].mainElementName || entries[0].mainAbility
+    if (ability) return ability
+  }
+  throw Error('No unique entry ability. Supply --ability explicitly.')
+}
+
 export function entryAbility(target,bundle) {
   const out = shell(target,['bm','dump','-n',bundle])
   const start = out.indexOf('{')
   if (start < 0) throw Error('Bundle metadata unavailable. Check the bundle identifier.')
-  const info = JSON.parse(out.slice(start))
-  const entries = (info.hapModuleInfos ?? []).filter(m=>m.moduleName===info.entryModuleName)
-  const ability = entries[0]?.mainElementName || entries[0]?.mainAbility
-  if (entries.length!==1 || !ability) throw Error('No unique entry ability. Supply --ability explicitly.')
-  return ability
+  return resolveEntry(JSON.parse(out.slice(start)))
 }
 
 export function openApp(target,bundle,ability) {

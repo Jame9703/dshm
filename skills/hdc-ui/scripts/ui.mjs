@@ -3,13 +3,13 @@ import { writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { devices,select,capture,input,entryAbility,openApp } from './device.mjs'
-import { inspect,scope,brief,resolveNode,center } from './layout.mjs'
+import { inspect,scope,brief,resolveNode,center,newControls } from './layout.mjs'
 
 const usages = {
   devices:'', see:'[--find substring] [--limit 40]', shot:'--out new.png',
   open:'--bundle NAME [--ability NAME] [--expect exact]',
-  tap:'(--name exact | --ref id | --at X,Y --view WIDTHxHEIGHT)',
-  type:'(--name exact | --ref id | --at X,Y --view WIDTHxHEIGHT) --value text',
+  tap:'(--name exact [--role type] | --ref id | --at X,Y --view WIDTHxHEIGHT)',
+  type:'(--name exact [--role type] | --ref id | --at X,Y --view WIDTHxHEIGHT) --value text',
   swipe:'--direction up|down|left|right [--ref area]', key:'--key Back|Home',
   wait:'(--expect exact | --gone exact) [--timeout 6]'
 }
@@ -17,7 +17,7 @@ const help = Object.entries(usages).map(([k,v])=>'  '+k+' '+v).join('\n')+
   '\nDevice commands accept --device KEY. UI commands use the focused window or --bundle NAME.\n'+
   'Actions take --expect NAME or --gone NAME to verify, and never replay an input.'
 
-const actionKeys = {tap:['name','ref','at','view'],type:['name','ref','at','view','value'],
+const actionKeys = {tap:['name','role','ref','at','view'],type:['name','role','ref','at','view','value'],
   swipe:['direction','ref'],key:['key']}
 const actionNames = Object.keys(actionKeys)
 let target,attempted=false
@@ -40,6 +40,7 @@ function parse(command,args) {
   if (command === 'shot' && !o.out) throw Error('Specify a new PNG path using --out')
   if (command === 'open' && !o.bundle) throw Error('Specify the installed app with --bundle')
   if (['tap','type'].includes(command)) {
+    if (o.role && !o.name) throw Error('Use --role with --name')
     if ([o.name,o.ref,o.at].filter(Boolean).length!==1 || !!o.at!==!!o.view) throw Error('Choose one selector. Coordinates require --view WIDTHxHEIGHT.')
     if (command==='type' && !o.value) throw Error('Supply text using --value')
     if (o.value && /[\r\n]/.test(o.value)) throw Error('Only single-line input is supported')
@@ -113,6 +114,7 @@ async function main([command,...args]) {
     return {device:target,path:resolve(o.out),width:bytes.readUInt32BE(16),height:bytes.readUInt32BE(20)}
   }
   let frame = snapshot(o)
+  const before = frame.area.nodes
   if (command === 'see') return {device:target,...summary(frame,o)}
   const checking = !!(o.expect || o.gone)
   const alreadyMatched = checking && condition(frame,o)
@@ -139,7 +141,11 @@ async function main([command,...args]) {
     }
     return {device:target,action:command,result:checking ? 'condition-observed' : 'foreground-observed',alreadyMatched,expect:o.expect,gone:o.gone,windows:frame.area.windows}
   }
-  return {device:target,action:command,result:'input-issued',...summary(frame,{limit:20})}
+  const changed = newControls(before,frame.area.nodes)
+  const changedSet = new Set(changed)
+  const prioritized = [...changed,...frame.area.nodes.filter(n=>!changedSet.has(n))]
+  const result = summary({...frame,area:{...frame.area,nodes:prioritized}},{limit:20})
+  return {device:target,action:command,result:'input-issued',newOrChanged:changed.length,...result}
 }
 
 try { console.log(JSON.stringify(await main(process.argv.slice(2)))) }

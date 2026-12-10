@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { inspect, scope, resolveNode, center } from '../scripts/layout.mjs'
-import { select, quote } from '../scripts/device.mjs'
+import { inspect, scope, resolveNode, center, newControls } from '../scripts/layout.mjs'
+import { select, quote, resolveEntry } from '../scripts/device.mjs'
 
 function node(type,attrs = {},children = []) {
   return {attributes:{type,visible:'true',enabled:'true',bounds:'[0,0][300,200]',...attrs},children}
@@ -58,4 +58,37 @@ test('device selection requires a unique connected target',()=>{
 
 test('single quotes and shell metacharacters remain inside one remote argument',()=>{
   assert.equal(quote("a'b & $(date)"),"'a'\\''b & $(date)'")
+})
+
+test('installed entry module can be selected without an entryModuleName',()=>{
+  const entry = {moduleName:'tablet',moduleType:1,mainElementName:'Start'}
+  const shared = {moduleName:'runtime',moduleType:3}
+  assert.equal(resolveEntry({entryModuleName:'',hapModuleInfos:[shared,entry]}),'Start')
+  const other = {...entry,moduleName:'phone',mainElementName:'Mobile'}
+  assert.throws(()=>resolveEntry({hapModuleInfos:[entry,other]}),/unique/)
+  assert.equal(resolveEntry({entryModuleName:'phone',hapModuleInfos:[entry,other]}),'Mobile')
+})
+
+test('fresh ArkWeb IDs preserve named refs only while identity and bounds match',()=>{
+  const button = node('button',{text:'新建',accessibilityId:'100'})
+  const root = node('rootWebArea',{},[button])
+  const ref = read([root]).nodes[0].ref
+  button.attributes.accessibilityId='950'
+  assert.equal(resolveNode(read([root]).nodes,{ref}).names[0],'新建')
+  button.attributes.text='移除'
+  assert.throws(()=>resolveNode(read([root]).nodes,{ref}),/No current match/)
+})
+
+test('role disambiguates text and switch and ambiguous switches still stop',()=>{
+  const label = node('Text',{text:'允许'})
+  const toggle = node('switch',{text:'允许'})
+  assert.equal(resolveNode(read([label,toggle]).nodes,{name:'允许',role:'switch'}).type,'switch')
+  assert.throws(()=>resolveNode(read([label,toggle,toggle]).nodes,{name:'允许',role:'switch'}),/Multiple/)
+})
+
+test('changed controls preserve additional occurrences and state changes',()=>{
+  const nav = node('button',{text:'设置'})
+  const old = read([nav,node('switch',{text:'选项'})])
+  const next = read([nav,nav,node('switch',{text:'选项',checked:'true'}),node('Text',{text:'配色'})])
+  assert.deepEqual(newControls(old.nodes,next.nodes).map(n=>n.names[0]),['设置','选项','配色'])
 })

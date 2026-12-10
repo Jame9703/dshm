@@ -18,6 +18,8 @@ node $ui tap --name 取消 --gone 搜索对话名称
 
 打开已知包名的应用可直接用 `open --bundle com.mayun.dsh --expect 切换聊天角色`。脚本读取已安装应用的入口并确认前台窗口；有明确入口时可传 `--ability NAME`。
 
+弹窗里文字和开关同名时，用 `tap --name '允许 AI 操作手机' --role switch` 指定类型。操作返回 `input-issued` 时，`nodes` 会优先列出新出现或状态变化的控件，`newOrChanged` 是其数量。可直接从这些控件读值，需要确认完成时仍以任务指定的页面内容为准。
+
 - `see --find 关键词` 按文本、说明、组件 ID 或类型过滤。列表截断时用 `--limit 100` 或缩小查询。`tap --name` 精确匹配，重名时从候选的类型、边界选择 `--ref`。输入前会重新读取布局，过期引用需要重新定位。
 - 有可观察的结果时，把 `--expect 名称` 或 `--gone 名称` 写在同一条操作命令中。脚本只轮询页面。`alreadyMatched: true` 表示动作前条件已经成立，不能据此判定发生了页面切换。读页面也可以单独用 `wait --expect 名称 --timeout 8`。
 - `type` 在指定位置输入单行文字。覆盖、追加及可读回的内容由输入框决定。需要确认时观察字段值；密码等不可读字段改查下一步可见状态。`swipe --direction up` 表示手指向上滑，滚动区域可用 `--ref` 限定。`key --key Back` 和 `key --key Home` 适用于系统导航。
