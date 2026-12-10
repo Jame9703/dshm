@@ -12,6 +12,17 @@
 | 关于 / 开源组件声明 | 工作台菜单里的「开源组件声明」按需打开[随包声明面板](../entry/src/main/ets/view/AboutPanel.ets)；版本信息可在设置查看 | WebUI 顶栏的关于菜单保留版本和开源声明两个入口 |
 | 独立会话子窗 | 带 `dshWindow=session` 的会话窗冷启动直接落原生工作台（页面判定见 `entryability/EntryAbility.ets` 的 sessionNativeWorkspace 分支），会话 id 由窗口参数给出；窗口内按同一宿主打开该会话，主工作台内的子智能体按父子会话地址打开，支持的切换可带上祖先链 | 原生侧目前只有通知与外部 want 会发起会话窗（`platform/src/main/ets/window/WindowRegistry.ets` 的 openSessionWindow / openRoutedWindow），应用内没有「在新窗口打开」入口，因为 WebUI 也没有该入口；缺少会话 id 或窗口不是 MAIN / SESSION 时仍保持既有 Web 兼容路径 |
 
+## 第三方 WebUI 插件复核（2026-12-10）
+
+在 MatePad Edge 的独立 DSHM 调试应用中，通过原生插件页安装并启用原版发布包。
+
+| 插件 | 版本 | WebUI 兼容模式实测 |
+|---|---|---|
+| Better Sidebar | 0.33.0 | 从原生包详情进入 WebUI，保留 Better Sidebar 详情。打开原版设置中的「侧边卡片」，确认渲染说明和侧边栏工具开关。 |
+| 深海女仆工坊（Maid Atelier） | 0.2.0-alpha.1 | WebUI 插件页显示原版的装饰边框、侧栏插图和按钮样式。 |
+
+插件继续使用原版 WebUI 的 React 和 DOM。原生工作台负责插件管理和跳转。
+
 ## 窗口三键
 
 右上角最大化/最小化/关闭由系统装饰绘制，配色必须跟随当前外观。EntryAbility 的配置更新回调在收到外观变化后重放窗口外观（窗口底色、状态栏与三键配色）；实时深↔浅切换后三键分别变白/深，浅色标题栏上可见（2026-12-08 真机）。
