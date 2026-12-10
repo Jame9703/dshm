@@ -10074,6 +10074,8 @@ struct DesktopWorkspace {
           sessionDirectory: this.workbenchSessionDirectory(),
           workspaceDirectory: this.data?.workspacePath(this.workspaceId) ?? '',
           localSessionHost: parseTarget(this.hostUrl)?.address.isLoopback === true,
+          // 会话头部「插件工具」只在宿主**在线**时给地址：未就绪 / 出错时传空串，入口不出现。
+          pluginLaunchUrl: this.ready ? this.hostUrl : '',
           draft: this.workbenchDraft(this.workbenchSessionId()),
           appearance: this.appearance, typography: this.typography, locale: this.sessionMenuLanguage,
           referenceOffer: this.referenceOffer,

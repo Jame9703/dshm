@@ -26,11 +26,16 @@ import { getArray, getBoolean, getString, parseJson } from 'connection';
 /** 该分区在设置轨道上的 id（IndexContent 注册、SettingsPane 取文案 / 图标）。 */
 export const DESKTOP_NATIVE_PLUGIN_SECTION: string = 'settings.native-plugin-interfaces';
 
-/** 内嵌页的三种宿主形态：设置分区、右侧坞面板与主区插件面板。 */
+/** 内嵌页的四种宿主形态：设置分区、右侧坞面板、主区插件面板与会话头部浮层。 */
 export const DESKTOP_NATIVE_PLUGIN_MODE_SETTINGS: string = 'settings';
 export const DESKTOP_NATIVE_PLUGIN_MODE_RIGHT_DOCK: string = 'right-dock';
 /** 主区插件面板：插件独立注册的 WebUI 主面板，嵌在原生工作台的内容区。 */
 export const DESKTOP_NATIVE_PLUGIN_MODE_MAIN_PANEL: string = 'main-panel';
+/**
+ * 会话头部浮层：原生会话头部「插件工具」按需打开的**原版会话工具**页，
+ * 锚在会话正文之上、原生会话本身不动（见 DesktopConversationPane 的浮层）。
+ */
+export const DESKTOP_NATIVE_PLUGIN_MODE_SESSION_HEADER: string = 'session-header';
 
 const STATE_UNAVAILABLE: string = 'unavailable';
 const STATE_LOADING: string = 'loading';
@@ -65,7 +70,7 @@ export function emptyDesktopNativePluginSnapshot(): DesktopNativePluginSnapshot 
 }
 
 /**
- * 宿主形态归一化：只放行三个显式取值，其余（含空串 / 未知值）一律按设置分区处理。
+ * 宿主形态归一化：只放行四个显式取值，其余（含空串 / 未知值）一律按设置分区处理。
  *
  * 【为什么不让未知值透传】模式字符串会在文档开始写进页面全局，页面据此切形态；
  * 透传任意字符串等于把"宿主长什么样"交给外部输入。
@@ -76,6 +81,9 @@ export function desktopNativePluginSurfaceMode(value: string): string {
   }
   if (value === DESKTOP_NATIVE_PLUGIN_MODE_MAIN_PANEL) {
     return DESKTOP_NATIVE_PLUGIN_MODE_MAIN_PANEL;
+  }
+  if (value === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_HEADER) {
+    return DESKTOP_NATIVE_PLUGIN_MODE_SESSION_HEADER;
   }
   return DESKTOP_NATIVE_PLUGIN_MODE_SETTINGS;
 }
@@ -278,10 +286,11 @@ export struct DesktopNativePluginSurface {
     this.loadSurface();
   }
 
-  /** 宿主形态是否属于"整页宿主"（右侧坞 / 主区插件面板）：这类页面的首帧比设置分区慢。 */
+  /** 宿主形态是否属于"整页宿主"（右侧坞 / 主区插件面板 / 会话头部浮层）：这类页面的首帧比设置分区慢。 */
   private pageHost(): boolean {
     const mode: string = desktopNativePluginSurfaceMode(this.mode);
-    return mode === DESKTOP_NATIVE_PLUGIN_MODE_RIGHT_DOCK || mode === DESKTOP_NATIVE_PLUGIN_MODE_MAIN_PANEL;
+    return mode === DESKTOP_NATIVE_PLUGIN_MODE_RIGHT_DOCK || mode === DESKTOP_NATIVE_PLUGIN_MODE_MAIN_PANEL ||
+      mode === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_HEADER;
   }
 
   private navigationTimeout(): number {
@@ -341,15 +350,16 @@ export struct DesktopNativePluginSurface {
 
   /**
    * 文档开始注入：
-   *   1) 模式写成字符串（settings / right-dock），页面据此切形态；
-   *   2) 右侧坞形态额外写入**精确**会话 id，页面用它对上当前本地会话；
+   *   1) 模式写成字符串（settings / right-dock / main-panel / session-header），页面据此切形态；
+   *   2) 会话归属形态（右侧坞、会话头部浮层）额外写入**精确**会话 id，页面用它对上当前本地会话；
    *   3) 只对顶层文档生效，跨源文档 / 子帧不注入任何东西。
    */
   private startScripts(): Array<ScriptItem> {
     const mode: string = JSON.stringify(desktopNativePluginSurfaceMode(this.mode));
     const session: string = JSON.stringify(this.sessionId);
-    const sessionAssignment: string = desktopNativePluginSurfaceMode(this.mode) ===
-      DESKTOP_NATIVE_PLUGIN_MODE_RIGHT_DOCK ?
+    const hostMode: string = desktopNativePluginSurfaceMode(this.mode);
+    const sessionAssignment: string = hostMode === DESKTOP_NATIVE_PLUGIN_MODE_RIGHT_DOCK ||
+      hostMode === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_HEADER ?
       `globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__ = ${session};` : '';
     const script: string = `if (window === window.top) { try {
       globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__ = ${mode};
@@ -551,22 +561,43 @@ export struct DesktopNativePluginSurface {
     if (mode === DESKTOP_NATIVE_PLUGIN_MODE_MAIN_PANEL) {
       return $r('app.string.desktop_native_plugin_main_title');
     }
+    if (mode === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_HEADER) {
+      return $r('app.string.desktop_native_plugin_session_title');
+    }
     return $r('app.string.desktop_native_plugin_surface_title');
   }
 
   private loadingRes(): Resource {
-    return desktopNativePluginSurfaceMode(this.mode) === DESKTOP_NATIVE_PLUGIN_MODE_MAIN_PANEL ?
-      $r('app.string.desktop_native_plugin_main_loading') : $r('app.string.desktop_native_plugin_surface_loading');
+    const mode: string = desktopNativePluginSurfaceMode(this.mode);
+    if (mode === DESKTOP_NATIVE_PLUGIN_MODE_MAIN_PANEL) {
+      return $r('app.string.desktop_native_plugin_main_loading');
+    }
+    if (mode === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_HEADER) {
+      return $r('app.string.desktop_native_plugin_session_loading');
+    }
+    return $r('app.string.desktop_native_plugin_surface_loading');
   }
 
   private unavailableRes(): Resource {
-    return desktopNativePluginSurfaceMode(this.mode) === DESKTOP_NATIVE_PLUGIN_MODE_MAIN_PANEL ?
-      $r('app.string.desktop_native_plugin_main_unavailable') : $r('app.string.desktop_native_plugin_surface_unavailable');
+    const mode: string = desktopNativePluginSurfaceMode(this.mode);
+    if (mode === DESKTOP_NATIVE_PLUGIN_MODE_MAIN_PANEL) {
+      return $r('app.string.desktop_native_plugin_main_unavailable');
+    }
+    if (mode === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_HEADER) {
+      return $r('app.string.desktop_native_plugin_session_unavailable');
+    }
+    return $r('app.string.desktop_native_plugin_surface_unavailable');
   }
 
   private failedRes(): Resource {
-    return desktopNativePluginSurfaceMode(this.mode) === DESKTOP_NATIVE_PLUGIN_MODE_MAIN_PANEL ?
-      $r('app.string.desktop_native_plugin_main_failed') : $r('app.string.desktop_native_plugin_surface_failed');
+    const mode: string = desktopNativePluginSurfaceMode(this.mode);
+    if (mode === DESKTOP_NATIVE_PLUGIN_MODE_MAIN_PANEL) {
+      return $r('app.string.desktop_native_plugin_main_failed');
+    }
+    if (mode === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_HEADER) {
+      return $r('app.string.desktop_native_plugin_session_failed');
+    }
+    return $r('app.string.desktop_native_plugin_surface_failed');
   }
 
   private emptyRes(): Resource {
@@ -618,9 +649,11 @@ export struct DesktopNativePluginSurface {
           .padding({ left: 8, right: 8 }).borderRadius(8)
           .focusOnTouch(false)
           .onClick((): void => { this.reload(); })
-        if (desktopNativePluginSurfaceMode(this.mode) === DESKTOP_NATIVE_PLUGIN_MODE_MAIN_PANEL) {
+        if (desktopNativePluginSurfaceMode(this.mode) === DESKTOP_NATIVE_PLUGIN_MODE_MAIN_PANEL ||
+          desktopNativePluginSurfaceMode(this.mode) === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_HEADER) {
           Button($r('app.string.desktop_native_plugin_main_close'), { buttonStyle: ButtonStyleMode.TEXTUAL })
-            .key('desktopNativePluginMainClose').height(32).fontSize(12)
+            .key(desktopNativePluginSurfaceMode(this.mode) === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_HEADER ?
+              'desktopNativePluginSessionClose' : 'desktopNativePluginMainClose').height(32).fontSize(12)
             .padding({ left: 8, right: 8 }).borderRadius(8)
             .focusOnTouch(false)
             .onClick((): void => { this.onClose(); })
@@ -642,7 +675,10 @@ export struct DesktopNativePluginSurface {
               .onClick((): void => { this.choose(row.id); })
           }, (row: DesktopNativePluginSection): string => row.id)
         }.width('100%')
-      } else if (this.catalogReady) {
+      } else if (this.catalogReady &&
+        desktopNativePluginSurfaceMode(this.mode) !== DESKTOP_NATIVE_PLUGIN_MODE_SESSION_HEADER) {
+        // 会话工具页的可切换分区是可选项：页面 ready 而没有分区就只是"没有可切换项"，
+        // 不能把一句"尚未提供分区"盖在原版工具页上（会话头部浮层因此不显示这行）。
         Text(this.emptyRes())
           .fontSize(12).fontColor($r('sys.color.font_tertiary')).width('100%')
       }

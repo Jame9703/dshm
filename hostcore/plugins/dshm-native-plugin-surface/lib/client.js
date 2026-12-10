@@ -9,7 +9,7 @@ window.__ModuleLoader__.load({
 /**
  * DSHM 端侧的 **原生插件面** —— 浏览器半边（嵌在原生表面的 WebView 里）。
  *
- * ── 三个载体，同一套桥 ─────────────────────────────────────────────
+ * ── 四个载体，同一套桥 ─────────────────────────────────────────────
  * · `settings`（第一轮，原生设置页）：把官方 `settings.section` 分区搬进原生设置外壳。
  *   注册一个专用 `main` 面板并 `ctx.layout.selectPanel()`，WebView 整块只剩分区正文。
  * · `right-dock`（第二轮，原生右侧坞页签）：**不碰布局、不换页**，只让上游 `rightbar`
@@ -19,8 +19,14 @@ window.__ModuleLoader__.load({
  *   "插件自己的原版 main 面板"（`ctx.slots.entries('main')` 的 keyed key 与
  *   `sidebar.panellist` 的 list id 同源对齐），再用真实 `ctx.layout.selectPanel()`
  *   选中它，CSS 只放行这一块（原生标题栏 / 返回 / 导航仍是原生的）。
+ * · `session-header`（第四轮，原生会话头弹窗）：**不注册槽位、不换页**，只让上游
+ *   `ConversationSession` 渲染出来的**真实会话头工具条**（`renderSlot(
+ *   'conversation.session.header.utilities')` 的落点 `.headerUtilities`）在 WebView 里
+ *   钉到顶部；其余会话 chrome 收起。该落点由 pack 补丁写入稳定属性
+ *   `data-dshm-session-header-utilities=<sessionId>`（见 `tools/lib/settings-handoff.mjs`
+ *   `patchSessionHeaderUtilities`），本插件只按这个属性判定"这条会话的头真的上屏了"。
  *
- * 三模式都只在原生于 document start 写入 `globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__`
+ * 四模式都只在原生于 document start 写入 `globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__`
  * 时才生效；其它环境（桌面网页、普通壳）`apply()` 立即 return，零注册、零副作用。
  *
  * ── 核实的官方契约（本机 alpha.3，dist/core/work/dsh-core-0.2.3-alpha.3+dshm.28）────
@@ -121,6 +127,16 @@ const MODE_RIGHT_DOCK = 'right-dock';
 /** 载体三：原生内容区里的**原版插件 main 面板**（不注册槽位，只选中别人的）。 */
 const MODE_MAIN_PANEL = 'main-panel';
 
+/** 载体四：原生会话头弹窗（只显示上游真实 `conversation.session.header.utilities`）。 */
+const MODE_SESSION_HEADER = 'session-header';
+
+/**
+ * 上游会话头工具条落点的稳定属性（编译产物里的 `.headerUtilities` owner）。
+ * 由 `tools/lib/settings-handoff.mjs` 的 `patchSessionHeaderUtilities` 窄锚点补丁写入，
+ * **属性值就是会话 id** ⇒ 上屏判定天然带会话范围，旧会话的头不可能冒充新会话的 ready。
+ */
+const HEADER_UTILITIES_ATTR = 'data-dshm-session-header-utilities';
+
 /** 原生在 document start 写入目标面板 id 的全局名（仅 main-panel 模式读）。 */
 const PANEL_GLOBAL = '__DSHM_NATIVE_PLUGIN_SURFACE_PANEL_ID__';
 
@@ -202,6 +218,18 @@ const panel = {
 
 /** main-panel 的有界复查调度器（effect 作用域内装配；桥上的 `select()` 也用它）。 */
 let schedulePanelSettle = null;
+
+/**
+ * 会话头弹窗的状态：`ready` 只在**已 adopt 的目标会话的真实会话头**上屏后才置真
+ * （判定锚点是 pack 补丁写入的 `data-dshm-session-header-utilities=<sessionId>`）。
+ * 本模式没有可选列表，`snapshot()` 的 `sections` 恒为空、`selected` 恒为空串。
+ */
+const header = {
+	sessionId: '',
+	opened: false,
+	ready: false,
+	error: ''
+};
 
 /** 订阅者（React 正文 + 不需要其它消费者；原生走轮询/native 回调）。 */
 const listeners = new Set();
@@ -910,6 +938,123 @@ function makePanelBridge(ctx) {
 }
 
 /**
+ * 目标会话的真实会话头工具条是否已在屏。
+ *
+ * 只认 pack 补丁写入的稳定属性，而且**按会话 id 精确匹配**：别的会话（含上一个会话的
+ * 残留头）即使同屏也不会命中，因此 `ready` 不可能被旧会话的头点亮。
+ *
+ * @param sessionId - 目标会话 id。
+ * @returns 命中时为 true。
+ */
+function headerUtilitiesPresent(sessionId) {
+	if (typeof document === 'undefined' || document === null || sessionId.length === 0) return false;
+	let escaped = sessionId;
+	try {
+		if (typeof CSS !== 'undefined' && CSS !== null && typeof CSS.escape === 'function') {
+			escaped = CSS.escape(sessionId);
+		}
+	} catch (error) { /* 没有 CSS.escape 就用原串：会话 id 是安全字符集 */ }
+	try {
+		return document.querySelector(
+			'[' + HEADER_UTILITIES_ATTR + '="' + escaped + '"]') !== null;
+	} catch (error) {
+		return false;
+	}
+}
+
+/** 会话头弹窗快照：沿用 surface 的 `snapshot()` 形状（`sections=[]`、`selected=''`）。 */
+function headerSnapshot() {
+	return {
+		mode: MODE_SESSION_HEADER,
+		ready: header.ready === true,
+		sections: [],
+		selected: '',
+		closeRequested: false,
+		sessionId: header.sessionId,
+		error: header.error
+	};
+}
+
+/** 会话头弹窗桥：没有可选页，`select()` 恒 false（原生只需读 `snapshot()`）。 */
+function makeHeaderBridge() {
+	return {
+		snapshot: headerSnapshot,
+		select() {
+			return false;
+		}
+	};
+}
+
+/**
+ * 会话头弹窗模式（第四轮载体）：不注册槽位、不换页，只等上游真实会话头上屏。
+ *
+ * 顺序与右坞同一条纪律：
+ *   1. 用既有交接口 `__DSHM_OPEN_WORKSPACE_SESSION__` 让目标会话在 WebUI 上屏（只调一次）；
+ *   2. 有界等待 `data-dshm-session-header-utilities=<sessionId>` 出现（React 还要走一轮才渲染）；
+ *   3. 命中才把 `ready` 置真；超时给 `session-header-not-visible`，定时器立刻停。
+ * 会话 id 为空 ⇒ `missing-session`，同样不进入等待。
+ *
+ * @param ctx - 客户端根上下文。
+ */
+function applySessionHeaderMode(ctx) {
+	activeMode = MODE_SESSION_HEADER;
+	header.sessionId = readSessionId();
+
+	installStyles();
+	const bridge = makeHeaderBridge();
+
+	ctx.effect(() => {
+		const root = typeof document !== 'undefined' && document !== null ? document.documentElement : null;
+		if (root !== null) root.setAttribute(MODE_ATTR, MODE_SESSION_HEADER);
+		globalThis[SURFACE_GLOBAL] = bridge;
+
+		let bindTimer = -1;
+		const deadline = Date.now() + BIND_TIMEOUT_MS;
+
+		const check = () => {
+			const present = headerUtilitiesPresent(header.sessionId);
+			if (header.ready !== present) {
+				header.ready = present;
+				if (present) header.error = '';
+				notify();
+			}
+			return present;
+		};
+
+		const bind = () => {
+			bindTimer = -1;
+			if (header.sessionId.length === 0) {
+				header.error = 'missing-session';
+				notify();
+				return;
+			}
+			// 上屏接口成功一次就停，不再重复打开用户已经选中的会话。
+			if (!header.opened) header.opened = openSessionOnce(header.sessionId);
+			if (check()) return;
+			if (Date.now() >= deadline) {
+				header.error = 'session-header-not-visible';
+				notify();
+				return;
+			}
+			bindTimer = setTimeout(bind, BIND_INTERVAL_MS);
+		};
+
+		bind();
+
+		return () => {
+			if (bindTimer !== -1) { clearTimeout(bindTimer); bindTimer = -1; }
+			if (globalThis[SURFACE_GLOBAL] === bridge) delete globalThis[SURFACE_GLOBAL];
+			if (root !== null) root.removeAttribute(MODE_ATTR);
+			header.sessionId = '';
+			header.opened = false;
+			header.ready = false;
+			header.error = '';
+			removeStyles();
+		};
+	}, PKG + ': native session header entry');
+}
+
+/**
  * 注入样式（只做一次；按包名登记，卸载时由 dsh-client-modules 精确摘除）。
  *
  * 【为什么这么写 CSS】
@@ -960,7 +1105,26 @@ const CSS = [
 	// 一行都不生效，页面保持原样（原生据此看到 ready=false）。
 	'html[data-dshm-native-plugin-surface="main-panel"][data-dshm-native-surface-panel]:has([data-global-panel]) [data-global-panel]{position:fixed!important;inset:0!important;z-index:80!important;width:auto!important;height:auto!important;min-width:0!important;min-height:0!important;padding-top:0!important;box-sizing:border-box;overflow:hidden;background:var(--dsw-alias-bg-base,#f5f6f8)}',
 	'html[data-dshm-native-plugin-surface="main-panel"][data-dshm-native-surface-panel]:has([data-global-panel]) div:has(> [data-shell-bottom]){grid-template-columns:0 minmax(0,1fr) 0!important}',
-	'html[data-dshm-native-plugin-surface="main-panel"][data-dshm-native-surface-panel]:has([data-global-panel]) div:has(> [data-shell-bottom])>:not(:has([data-global-panel])):not([data-shell-overlay]){display:none!important}'
+	'html[data-dshm-native-plugin-surface="main-panel"][data-dshm-native-surface-panel]:has([data-global-panel]) div:has(> [data-shell-bottom])>:not(:has([data-global-panel])):not([data-shell-overlay]){display:none!important}',
+	// ── session-header：只放行真实会话头工具条，其余会话 chrome 收起 ───────────
+	// 属性由 pack 补丁写入（值是会话 id）；规则全部挂在显式模式 + 属性存在上，
+	// 头没上屏时一行都不生效（其它页面/其它模式原样不动）。
+	'html[data-dshm-native-plugin-surface="session-header"] [data-dshm-session-header-utilities]{position:fixed!important;top:0!important;left:0!important;right:0!important;z-index:80;display:flex;align-items:center;gap:6px;height:44px;padding:0 10px;box-sizing:border-box;flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden;background:var(--dsw-alias-bg-base,#f5f6f8);border-bottom:1px solid var(--dsw-alias-border-subtle,rgba(0,0,0,.08))}',
+	// 工具条里的按钮保持原尺寸（真实 header 按钮自带 padding，这里只做紧凑排列）
+	'html[data-dshm-native-plugin-surface="session-header"] [data-dshm-session-header-utilities]>*{flex:none;min-width:0}',
+	// 同一行里的内置 chrome（crumbs/标题簇、corner）在弹层里不再显示；工具条本身不动
+	'html[data-dshm-native-plugin-surface="session-header"] div:has(> [data-dshm-session-header-utilities])>*:not([data-dshm-session-header-utilities]){display:none!important}',
+	// 会话正文 / 输入区 / 页签：只在"这条会话的真实会话头已上屏"时才收
+	// 插件浮层会测量 WebUI 的会话正文。保留正文布局尺寸，避免原版面板拿到零宽度。
+	'html[data-dshm-native-plugin-surface="session-header"]:has([data-dshm-session-header-utilities]) [data-conversation-region]{visibility:hidden!important;pointer-events:none!important}',
+	'html[data-dshm-native-plugin-surface="session-header"]:has([data-dshm-session-header-utilities]) [data-conversation-tabs]{display:none!important}',
+	// 帧里的其它列（侧栏/底栏/拖拽手柄…）收起，但放行工具条所在列与 shell.overlay
+	'html[data-dshm-native-plugin-surface="session-header"]:has([data-dshm-session-header-utilities]) div:has(> [data-shell-bottom])>:not(:has([data-dshm-session-header-utilities],[data-sidebar-right-open])):not([data-shell-overlay],[data-sidebar-right-open]){display:none!important}',
+	// 内嵌的原版右停靠面板：从 44px 工具条下沿铺到视口底部，宽度沿用自身变量
+	// （Better Sidebar 的实测宽度不被改写），层级高于本页、低于插件浮层。
+	'html[data-dshm-native-plugin-surface="session-header"] [data-sidebar-right-panel][data-sidebar-right-open]{position:fixed!important;top:44px!important;right:0!important;bottom:0!important;left:auto!important;height:auto!important;max-height:none!important;width:var(--dsh-sidebar-right-panel-width,100vw)!important;max-width:100vw!important;z-index:90!important;transform:none!important;visibility:visible!important;box-sizing:border-box}',
+	// 插件自己的浮层（原版诊断弹窗等）仍画在工具条之上：只抬在这一种模式里
+	'html[data-dshm-native-plugin-surface="session-header"] [data-shell-overlay]{z-index:100}'
 ].join('');
 
 /** 注入样式标签；已有同 id 标签就跳过（热重载/重复求值都安全）。 */
@@ -1295,7 +1459,9 @@ function applyMainPanelMode(ctx) {
  *   · `"right-dock"`  → 原生右坞页签（不换页，只显示上游 `rightbar`），
  *                       另读 `__DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__`；
  *   · `"main-panel"`  → 原生内容区里的**原版插件 main 面板**（不注册槽位，只选中上游的），
- *                       另读 `__DSHM_NATIVE_PLUGIN_SURFACE_PANEL_ID__`（空 ⇒ 目录第一条）。
+ *                       另读 `__DSHM_NATIVE_PLUGIN_SURFACE_PANEL_ID__`（空 ⇒ 目录第一条）；
+ *   · `"session-header"` → 原生会话头弹窗（不换页，只显示上游真实会话头工具条），
+ *                       读 `__DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__`。
  * 其它情况（含桌面网页）立即 return —— 零注册、零副作用。
  *
  * @param ctx - 客户端根上下文。
@@ -1312,6 +1478,10 @@ function apply(ctx) {
 	}
 	if (mode === MODE_MAIN_PANEL) {
 		applyMainPanelMode(ctx);
+		return;
+	}
+	if (mode === MODE_SESSION_HEADER) {
+		applySessionHeaderMode(ctx);
 	}
 }
 

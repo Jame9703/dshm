@@ -17,6 +17,10 @@
     { "name": "desktop_native_plugin_main_unavailable", "value": "No host address is available, so plugin panels cannot open." },
     { "name": "desktop_native_plugin_main_failed", "value": "Plugin panels failed to load. Please retry." },
     { "name": "desktop_native_plugin_main_empty", "value": "The plugin does not expose any switchable panels yet." },
-    { "name": "desktop_native_plugin_main_close", "value": "Back to conversation" }
+    { "name": "desktop_native_plugin_main_close", "value": "Back to conversation" },
+    { "name": "desktop_native_plugin_session_title", "value": "Plugin tools" },
+    { "name": "desktop_native_plugin_session_loading", "value": "Loading session plugin tools…" },
+    { "name": "desktop_native_plugin_session_unavailable", "value": "No host address is available, so session plugin tools cannot open." },
+    { "name": "desktop_native_plugin_session_failed", "value": "Session plugin tools failed to load. Please retry." }
   ]
 }

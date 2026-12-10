@@ -41,7 +41,13 @@ MatePad Edge 上的原版 Better Sidebar 0.33.0 文件页签已列出并打开�
 
 MatePad Edge 的隔离 QA 包通过原生插件管理安装了 `@dr-co/dsh-skills` 0.1.2。在 ArkTS 工作台选择 Skills 后，原版技能页可见，原生侧栏仍在同一窗口。辅助功能树中没有启动授权参数。
 
-三种插件嵌入视图使用同一个 ArkWeb 主题配置。WebUI 跟随系统时可以读取系统配色，显式深色或浅色由现有 WebUI 主题设置渲染。MatePad Edge 上的 Skills 页面在跟随系统、深色和浅色三档均与原生外壳同向切换。
+插件嵌入视图使用同一个 ArkWeb 主题配置。WebUI 跟随系统时可以读取系统配色，显式深色或浅色由现有 WebUI 主题设置渲染。MatePad Edge 上的 Skills 页面在跟随系统、深色和浅色三档均与原生外壳同向切换。
+
+### ArkTS 会话标题栏中的原版插件工具（2026-12-10）
+
+会话标题栏的「插件工具」按需打开当前会话的原版 `conversation.session.header.utilities`，原生会话留在工作台。关闭浮层或切换会话时释放该嵌入视图。原版工具打开的右侧面板显示在工具条下方。
+
+MatePad Edge 的隔离 QA 包已用原版 Better Sidebar 0.33.0 展开底部面板。原生会话和独立右侧坞保持打开。窄视图以实际展开状态标记右侧面板，折叠的右侧面板可以与原版底部面板共存。
 
 整页 DOM 皮肤的装饰效果仍限于 WebUI 渲染区域。
 

@@ -57,13 +57,14 @@ export function settingsHandoffSource(source, enabled = true) {
 }
 
 /*
- * 原生嵌入的三种载体（settings 设置分区 / right-dock 右坞页签 / main-panel 原版 main 面板）
- * 都不该在这块 WebView 里起 onboarding：它属于桌面工作区的首启引导，不是插件正文的一部分。
+ * 原生嵌入的四种载体（settings 设置分区 / right-dock 右坞页签 / main-panel 原版 main 面板 /
+ * session-header 会话头弹窗）都不该在这块 WebView 里起 onboarding：它属于桌面工作区的首启引导，
+ * 不是插件正文的一部分。
  * 模式字符串与 `hostcore/plugins/dshm-native-plugin-surface/lib/client.js` 的 MODE_* 一一对应。
  */
 const onboardingHook = 'onboardingActive=useSessions(state=>{';
 const settingsOnlyGuard = '/* DSHM_EMBED_SKIP_ONBOARDING */if(globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__==="settings")return false;';
-const onboardingGuard = '/* DSHM_EMBED_SKIP_ONBOARDING */if(["settings","right-dock","main-panel"].includes(globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__))return false;';
+const onboardingGuard = '/* DSHM_EMBED_SKIP_ONBOARDING */if(["settings","right-dock","main-panel","session-header"].includes(globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__))return false;';
 
 export function settingsEmbedOnboardingSource(source) {
   const embedded = onboardingHook + onboardingGuard;
@@ -76,6 +77,108 @@ export function patchSettingsHandoff(stage) {
   const file = join(stage, settingsHandoffFile);
   const current = readFileSync(file, 'utf8');
   const next = settingsEmbedOnboardingSource(settingsHandoffSource(current));
+  if (current === next) return;
+  const pending = file + '.dshm-' + process.pid + '.tmp';
+  writeFileSync(pending, next);
+  renameSync(pending, file);
+}
+
+/*
+ * 【2026-12-10】原生会话头弹窗（mode `session-header`）显示的是上游**真实**会话头工具条：
+ * 编译产物 `dsh-client-ui-conversation/lib/client.js` 里 `ConversationSessionHeader` 的
+ * `className:…headerUtilities,children:[renderSlot('conversation.session.header.utilities',{}),…]`
+ * 那一行。这里只做**一处**窄锚点插入，给这个 owner 加稳定属性
+ * `data-dshm-session-header-utilities`，**值就是会话 id**（`sessionId` 是该函数的入参，
+ * 同一行紧邻的 contextMenu target 已在用），所以端侧的 ready 判定天然带会话范围：
+ * 旧会话残留的头不可能点亮新会话的 ready。
+ *
+ * 纪律：这条不钉整文件哈希（600 KB+ 编译产物换版必红、且与本轮无关），改用"锚点全文件
+ * 唯一 + 关键符号在场"，命中数不是 1 就**直接抛**（上游升级立刻暴露，绝不静默放过）。
+ */
+export const sessionHeaderUtilitiesFile = 'node_modules/@deepseek-ai/dsh-client-ui-conversation/lib/client.js';
+
+const sessionHeaderMarker = '/* DSHM_SESSION_HEADER_UTILITIES */';
+const sessionHeaderAttr = '"data-dshm-session-header-utilities":sessionId,';
+
+/**
+ * 锚点：`.headerUtilities` owner 的 props 开头 + 紧随其后的真实工具条槽位渲染。
+ * 两段都必须在场 ⇒ 不会误命中别处的 `.headerUtilities`（CSS module 表、样式类串）。
+ */
+export const sessionHeaderUtilitiesAnchor =
+  'className:ConversationRoot_module_css_default.headerUtilities,children:[renderSlot(`conversation.session.header.utilities`,{}),';
+
+/** 会话 id 绑定的在场证明（`ConversationSessionHeader` 之外也有，但足以证明该符号未被改名）。 */
+const sessionIdBinding = '"data-conversation-session":sessionId';
+
+/**
+ * 给会话头工具条 owner 打会话范围属性（幂等：标记在就跳过）。
+ * @param source - 编译产物体内文本。
+ * @param enabled - 关掉时仍做锚点校验（fail loudly），但不改文本。
+ * @returns 打补丁后的文本。
+ */
+export function sessionHeaderUtilitiesSource(source, enabled = true) {
+  if (source.includes(sessionHeaderMarker)) return source;
+  if (!source.includes(sessionIdBinding)) {
+    throw new Error('Review upstream WebUI conversation session header sources (sessionId binding missing)');
+  }
+  if (source.split(sessionHeaderUtilitiesAnchor).length !== 2) {
+    throw new Error('Review WebUI session header utilities anchor: ' + sessionHeaderUtilitiesAnchor.slice(0, 90));
+  }
+  if (!enabled) return source;
+  return source.replace(sessionHeaderUtilitiesAnchor, () =>
+    'className:ConversationRoot_module_css_default.headerUtilities,'
+    + sessionHeaderMarker + sessionHeaderAttr
+    + 'children:[renderSlot(`conversation.session.header.utilities`,{}),');
+}
+
+/** 把会话头工具条补丁落到 stage 树上（找不到锚点/命中多处即抛）。 */
+export function patchSessionHeaderUtilities(stage) {
+  const file = join(stage, sessionHeaderUtilitiesFile);
+  const current = readFileSync(file, 'utf8');
+  const next = sessionHeaderUtilitiesSource(current);
+  if (current === next) return;
+  const pending = file + '.dshm-' + process.pid + '.tmp';
+  writeFileSync(pending, next);
+  renameSync(pending, file);
+}
+
+/*
+ * 【2026-12-10 会话头右侧栏】真实浏览器验收（720px，原版 Better Sidebar 0.33.0）：它的按钮只
+ * 会 toggle `aria-pressed`，底部工作台永远不出现。原因是 stock `ui-sidebar-right` 在 <768px 时
+ * **即使收起**也发 `data-sidebar-right-panel="fullscreen"`，而 Better Sidebar 的原版 CSS 见到
+ * 任何 fullscreen 标记就 intentional 隐藏底部工作台。
+ *
+ * 这里只改**宿主标记的取值**，不碰任何插件：仅在显式 `session-header` 嵌入 且 `expanded` 为假
+ * 时把标记降成 `push`；真正展开仍发 `fullscreen`；普通 WebUI（无 mode）逐字节不变。
+ * 窄锚点 = 该属性取值表达式 + 紧随其后的 `data-sidebar-right-open`，全文件必须恰好命中一次。
+ */
+export const sidebarRightPanelFile = 'node_modules/@deepseek-ai/dsh-client-ui-sidebar-right/lib/client.js';
+
+const sessionHeaderPanelMarker = '/* DSHM_SESSION_HEADER_COLLAPSED_PANEL */';
+const sessionHeaderPanelAnchor = '"data-sidebar-right-panel":fullscreen?`fullscreen`:`push`,"data-sidebar-right-open":expanded||void 0,';
+
+/**
+ * 收起态下把 fullscreen 标记降级为 push（幂等：标记在就跳过；锚点数不是 1 即抛）。
+ * @param source - `ui-sidebar-right/lib/client.js` 文本。
+ * @param enabled - 关掉时仍校验锚点，但不改文本。
+ */
+export function sessionHeaderCollapsedPanelSource(source, enabled = true) {
+  if (source.includes(sessionHeaderPanelMarker)) return source;
+  if (source.split(sessionHeaderPanelAnchor).length !== 2) {
+    throw new Error('Review WebUI sidebar right panel marker anchor: ' + sessionHeaderPanelAnchor.slice(0, 90));
+  }
+  if (!enabled) return source;
+  return source.replace(sessionHeaderPanelAnchor, () =>
+    '"data-sidebar-right-panel":fullscreen&&(expanded||globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__!==`session-header`)?`fullscreen`:`push`,'
+    + sessionHeaderPanelMarker
+    + '"data-sidebar-right-open":expanded||void 0,');
+}
+
+/** 把收起态宿主标记补丁落到 stage 树上。 */
+export function patchSessionHeaderCollapsedPanel(stage) {
+  const file = join(stage, sidebarRightPanelFile);
+  const current = readFileSync(file, 'utf8');
+  const next = sessionHeaderCollapsedPanelSource(current);
   if (current === next) return;
   const pending = file + '.dshm-' + process.pid + '.tmp';
   writeFileSync(pending, next);

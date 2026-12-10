@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
-import { settingsEmbedOnboardingSource } from './lib/settings-handoff.mjs';
+import {
+  settingsEmbedOnboardingSource,
+  sessionHeaderCollapsedPanelSource,
+  sessionHeaderUtilitiesSource,
+} from './lib/settings-handoff.mjs';
 
 const client = new URL('../hostcore/plugins/dshm-native-plugin-surface/lib/client.js', import.meta.url);
 const original = readFileSync(client, 'utf8');
@@ -158,10 +162,122 @@ function checkMainPanel(source) {
   assert.equal(state.api.snapshot().ready, true);
 }
 
+/*
+ * 会话头弹窗（mode `session-header`）：
+ *   · 只认 pack 补丁写入的 `data-dshm-session-header-utilities="<sessionId>"`；
+ *   · `ready` 必须等到这条会话的真实头上屏才置真（旧会话的属性值不同 ⇒ 不命中）；
+ *   · `snapshot()` 沿用 surface 形状：`sections=[]`、`selected=''`。
+ */
+function checkSessionHeader(source) {
+  let attempts = 0;
+  const timers = [];
+  let mounted = '';
+  const fixture = {
+    globals: {
+      __DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__: 'fixture-session',
+      __DSHM_OPEN_WORKSPACE_SESSION__: (id) => {
+        assert.equal(id, 'fixture-session');
+        attempts++;
+        return attempts > 1;
+      },
+      setTimeout: (run) => timers.push(run),
+      clearTimeout: () => {},
+    },
+    querySelector: (selector) => mounted && selector.includes('data-dshm-session-header-utilities="' + mounted + '"') ? {} : null,
+  };
+  const state = boot(source, 'session-header', fixture);
+  assert.equal(state.panel, undefined);
+  let snapshot = state.api.snapshot();
+  assert.equal(snapshot.mode, 'session-header');
+  assert.equal(snapshot.ready, false);
+  assert.equal(snapshot.sections.length, 0);
+  assert.equal(snapshot.selected, '');
+  // 旧会话残留的头（另一个属性值）不能点亮 ready。
+  mounted = 'stale-session';
+  for (let i = 0; i < 8 && i < timers.length && !state.api.snapshot().ready; i++) timers[i]();
+  assert.equal(state.api.snapshot().ready, false);
+  // 目标会话真实头上屏后才有 ready；有界重试只调一次上屏接口。
+  mounted = 'fixture-session';
+  for (let i = 0; i < 8 && i < timers.length && !state.api.snapshot().ready; i++) timers[i]();
+  snapshot = state.api.snapshot();
+  assert.equal(attempts, 2);
+  assert.equal(snapshot.ready, true);
+  assert.equal(snapshot.sections.length, 0);
+  assert.equal(snapshot.selected, '');
+  assert.equal(snapshot.sessionId, 'fixture-session');
+  assert.equal(state.api.select('anything'), false);
+}
+
+/** 缺会话 id 的会话头弹窗：不进入等待，直接落 `missing-session`。 */
+function checkSessionHeaderMissing(source) {
+  const state = boot(source, 'session-header', {
+    globals: {
+      __DSHM_OPEN_WORKSPACE_SESSION__: () => true,
+      setTimeout: () => { throw new Error('missing-session must not schedule a retry'); },
+      clearTimeout() {},
+    },
+    querySelector: () => null,
+  });
+  const snapshot = state.api.snapshot();
+  assert.equal(snapshot.ready, false);
+  assert.equal(snapshot.error, 'missing-session');
+}
+
+/*
+ * pack 补丁 fixture：只给 `.headerUtilities` owner 加会话范围属性，锚点唯一。
+ * 连带证明 idempotent（第二次原样返回）与 fail loudly（锚点/符号缺失即抛）。
+ */
+function checkSessionHeaderPatch() {
+  const fixture = 'const a=(0,react_jsx_runtime.jsxs)(`div`,{className:ConversationRoot_module_css_default.headerUtilities,children:[renderSlot(`conversation.session.header.utilities`,{}),renderFactorySlot(`contextMenu.button`,{target:{kind:`sessionHeader`,value:{sessionId}},label:t(`header.more`),size:`sm`})]});'
+    + 'const b={className:ConversationRoot_module_css_default.body,"data-conversation-content":``,"data-conversation-session":sessionId};';
+  const adapted = sessionHeaderUtilitiesSource(fixture);
+  assert.ok(adapted.includes('"data-dshm-session-header-utilities":sessionId,'), 'session header attribute was not inserted');
+  assert.equal(adapted.split('data-dshm-session-header-utilities').length, 2, 'attribute must be inserted exactly once');
+  assert.equal(adapted.split('className:ConversationRoot_module_css_default.headerUtilities').length, 2, 'owner class must stay once');
+  assert.equal(sessionHeaderUtilitiesSource(adapted), adapted, 'patch must be idempotent');
+  assert.equal(sessionHeaderUtilitiesSource(fixture, false), fixture, 'disabled patch must not modify source');
+  assert.throws(() => sessionHeaderUtilitiesSource('changed upstream selector'), /anchor|Review/);
+  assert.throws(() => sessionHeaderUtilitiesSource(fixture.replace('"data-conversation-session":sessionId', '"data-conversation-session":other')), /sessionId/);
+}
+
+/*
+ * pack 补丁 fixture：sidebar-right 的宿主标记取值。原版 Better Sidebar 的 CSS 见到
+ * `data-sidebar-right-panel="fullscreen"` 就隐藏底部工作台，所以 session-header 嵌入且
+ * 收起时必须发 `push`；展开态仍 `fullscreen`，普通 WebUI 逐字节不变。
+ */
+function checkSessionHeaderPanelPatch() {
+  const fixture = 'const node={"data-sidebar-right-session":sessionId,"data-sidebar-right-panel":fullscreen?`fullscreen`:`push`,"data-sidebar-right-open":expanded||void 0,"data-sidebar-right-opening":opening||void 0,};';
+  const adapted = sessionHeaderCollapsedPanelSource(fixture);
+  assert.notEqual(adapted, fixture);
+  assert.equal(adapted.split('DSHM_SESSION_HEADER_COLLAPSED_PANEL').length, 2, 'marker must be inserted exactly once');
+  assert.equal(adapted.split('"data-sidebar-right-panel":').length, 2, 'panel marker must stay once');
+  assert.equal(sessionHeaderCollapsedPanelSource(adapted), adapted, 'patch must be idempotent');
+  assert.equal(sessionHeaderCollapsedPanelSource(fixture, false), fixture, 'disabled patch must not modify source');
+  assert.throws(() => sessionHeaderCollapsedPanelSource('"data-sidebar-right-panel":fullscreen?`x`:`y`,'), /anchor|Review/);
+
+  const panelOf = (text, mode, fullscreen, expanded) => runInNewContext(text + ';node["data-sidebar-right-panel"]', {
+    __DSHM_NATIVE_PLUGIN_SURFACE_MODE__: mode,
+    sessionId: 'fixture-session',
+    opening: undefined,
+    fullscreen,
+    expanded,
+  });
+  // session-header 且收起：fullscreen 标记必须降为 push（底部工作台才可见）。
+  assert.equal(panelOf(adapted, 'session-header', true, false), 'push');
+  assert.equal(panelOf(adapted, 'session-header', true, undefined), 'push');
+  // session-header 但真的展开：保持 stock 的 fullscreen。
+  assert.equal(panelOf(adapted, 'session-header', true, true), 'fullscreen');
+  // 其余嵌入载体与普通 WebUI：逐字节保持 stock 语义。
+  for (const mode of [undefined, 'settings', 'right-dock', 'main-panel']) {
+    assert.equal(panelOf(adapted, mode, true, false), 'fullscreen');
+    assert.equal(panelOf(adapted, mode, false, false), 'push');
+  }
+}
+
 const picker = 'const onboardingActive=useSessions(state=>{return true;}); onboardingActive';
 const adapted = settingsEmbedOnboardingSource(picker);
 assert.equal(settingsEmbedOnboardingSource(adapted), adapted);
-for (const mode of [undefined, 'settings', 'right-dock', 'main-panel']) {
+for (const mode of [undefined, 'settings', 'right-dock', 'main-panel', 'session-header']) {
   const active = runInNewContext(adapted, {
     __DSHM_NATIVE_PLUGIN_SURFACE_MODE__: mode,
     useSessions: (use) => use({}),
@@ -172,6 +288,10 @@ assert.throws(() => settingsEmbedOnboardingSource('changed upstream selector'));
 check(original);
 checkDock(original);
 checkMainPanel(original);
+checkSessionHeader(original);
+checkSessionHeaderMissing(original);
+checkSessionHeaderPatch();
+checkSessionHeaderPanelPatch();
 if (process.argv.includes('--self-test')) {
   const mutants = [
     original.replace('if (mode === MODE_SETTINGS) {', 'if (true) {'),
@@ -184,9 +304,15 @@ if (process.argv.includes('--self-test')) {
   const withoutMainEntry = original.replace('RESERVED_MAIN_KEYS.has(id) || !mainKeys.has(id)', 'RESERVED_MAIN_KEYS.has(id)');
   assert.ok(withoutMainEntry !== original, 'expected main panel registration mutation anchor was not found');
   assert.throws(() => checkMainPanel(withoutMainEntry));
+  // 会话头 ready 不再看真实头 ⇒ fixture 必须红。
+  const headerNoProbe = original.replace(
+    'const present = headerUtilitiesPresent(header.sessionId);',
+    'const present = true;');
+  assert.ok(headerNoProbe !== original, 'expected session header probe mutation anchor was not found');
+  assert.throws(() => checkSessionHeader(headerNoProbe));
   mutants.forEach((source) => {
     assert.ok(source !== original, 'expected mutation anchor was not found');
     assert.throws(() => check(source));
   });
 }
-console.log('Native plugin settings, right-dock and main panels passed.');
+console.log('Native plugin settings, right-dock, main panels and session header passed.');

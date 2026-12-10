@@ -40,7 +40,7 @@ import { patchWorkbenchStartupMode } from './lib/workbench-startup-mode.mjs';
 import { patchWorkbenchStartup } from './lib/workbench-startup.mjs';
 import { patchSettingsStartup } from './lib/settings-startup.mjs';
 import { patchSettingsController } from './lib/settings-controller.mjs';
-import { patchSettingsHandoff } from './lib/settings-handoff.mjs';
+import { patchSettingsHandoff, patchSessionHeaderUtilities, patchSessionHeaderCollapsedPanel } from './lib/settings-handoff.mjs';
 import { patchAccountContactDocument } from './lib/account-contact-document.mjs';
 import { patchCordisStartup } from './lib/cordis-startup.mjs';
 import { prepareBundledOverlayStartup } from './lib/core-overlay-startup.mjs';
@@ -6067,6 +6067,12 @@ patchWebFetchHeaders();
 patchSidebarTabIdLeak();
 patchDesktopWorkspaceSessionNavigation();
 patchSettingsHandoff(STAGE);
+/* 会话头弹窗（mode `session-header`）的稳定锚点：只给上游真实 `.headerUtilities`
+   owner 加 `data-dshm-session-header-utilities=<sessionId>`，找不到锚点即 die。 */
+patchSessionHeaderUtilities(STAGE);
+/* 会话头弹窗里右侧栏收起时，把 stock 的 `data-sidebar-right-panel="fullscreen"` 降为 `push`
+   （原版 Better Sidebar 的 CSS 见 fullscreen 就隐藏底部工作台）；展开态与普通 WebUI 不变。 */
+patchSessionHeaderCollapsedPanel(STAGE);
 patchDefaultWorkspaceToast();
 patchNativeWebPickers(STAGE, log);
 patchAccountContactDocument(STAGE);

@@ -31,6 +31,8 @@ import { MarkdownRenderer } from '../view/MarkdownRenderer';
 import { DesktopArtifactsPane } from './DesktopArtifactsPane';
 import { desktopFileTypeIcon } from './DesktopFileType';
 import { DesktopAgentPresetPicker } from './DesktopAgentPresetPicker';
+import { DESKTOP_NATIVE_PLUGIN_MODE_SESSION_HEADER, DesktopNativePluginSurface, desktopNativePluginTarget }
+  from './DesktopNativePluginSurface';
 import { desktopFileName, DesktopChangeTarget } from './DesktopArtifacts';
 import { DesktopReplyFileVocabulary } from './DesktopReplyFileMentions';
 import { DesktopHostActions } from './DesktopHostActions';
@@ -206,6 +208,11 @@ export struct DesktopConversationPane {
   @Prop sessionDirectory: string = '';
   @Prop workspaceDirectory: string = '';
   @Prop localSessionHost: boolean = false;
+  /**
+   * 会话头部「插件工具」入口的宿主启动链接：**只有宿主在线**时由 DesktopWorkspace 传入，
+   * 空串即入口不出现（宿主未就绪 / 未认证时不能凭空长出一颗钮）。
+   */
+  @Prop @Watch('pluginToolsChanged') pluginLaunchUrl: string = '';
   @Prop @Watch('scheduleComposerSync') draft: DesktopComposerDraft = EMPTY_DESKTOP_DRAFT;
   @Prop @Watch('scheduleComposerSync') appearance: string = 'system';
   @Prop @Watch('scheduleComposerSync') typography: DesktopTypography = DEFAULT_DESKTOP_TYPOGRAPHY;
@@ -425,6 +432,10 @@ export struct DesktopConversationPane {
   private scrollTimer: number = -1;
   @State private attachmentOver: boolean = false;
   @State private compactHeader: boolean = true;
+  /** 会话头部「插件工具」浮层是否打开：只有打开时才构建桌面插件宿主，关掉即销毁。 */
+  @State private pluginToolsOpen: boolean = false;
+  /** 打开浮层时锁定的会话 id（宿主按它注入 `__DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__`）。 */
+  @State private pluginToolsSession: string = '';
   @State private expandedProcesses: string[] = [];
   @State private expandedSkills: string[] = [];
   @State private workflowViews: Map<string, DesktopWorkflowView> = new Map();
@@ -610,6 +621,10 @@ export struct DesktopConversationPane {
     if (this.scheduleCatalog !== this.scheduleCatalogOwner) { this.bindScheduleCatalog(); }
     const id = this.snapshot?.sessionId ?? '';
     const sameSession = id === this.sessionId;
+    // 换会话 / 会话关闭（快照消失）/ 重新打开中：插件工具浮层连同宿主一起收起，不跨会话残留。
+    if (this.pluginToolsOpen && (!sameSession || id.length === 0 || this.snapshot?.loading === true)) {
+      this.closePluginTools();
+    }
 
     const catalogVersion = this.snapshot?.permissionCatalogVersion ?? -1;
     if (!sameSession || catalogVersion !== this.permissionCatalogVersion) {
@@ -1027,6 +1042,47 @@ export struct DesktopConversationPane {
     return this.sessionPanelVisibleSections().indexOf(id) > 0;
   }
 
+  /**
+   * 会话头部「插件工具」是否出现：宿主在线（启动链接可加载）+ 有真实会话 + 不在打开中，
+   * 且这是主区会话（嵌在右坞里的会话不再重复长这颗钮）。
+   */
+  private pluginToolsAvailable(): boolean {
+    if (this.embedded) { return false; }
+    const id: string = this.snapshot?.sessionId ?? '';
+    if (id.length === 0 || this.snapshot?.loading === true) { return false; }
+    return desktopNativePluginTarget(this.pluginLaunchUrl).length > 0;
+  }
+
+  private pluginToolsChanged(): void {
+    if (this.pluginToolsOpen && !this.pluginToolsAvailable()) { this.closePluginTools(); }
+  }
+
+  /**
+   * 打开时**锁定**当前会话 id 再建宿主：宿主拿到的必须是一个确定的值，
+   * 而不是"每次重绘再读一遍快照"——后者会在会话切换的中间态把旧工具接到新会话上。
+   */
+  private togglePluginTools(): void {
+    if (this.pluginToolsOpen) { this.closePluginTools(); return; }
+    if (!this.pluginToolsAvailable()) { return; }
+    this.pluginToolsSession = this.snapshot?.sessionId ?? '';
+    this.pluginToolsOpen = this.pluginToolsSession.length > 0;
+  }
+
+  private closePluginTools(): void {
+    this.pluginToolsOpen = false;
+  }
+
+  /** 浮层宽度：放得下原版会话工具页（含上下文诊断），又不越出会话正文列。 */
+  private pluginToolsWidth(): number {
+    const width: number = this.transcriptWidth > 0 ? this.transcriptWidth : this.paneWidth;
+    return Math.max(320, Math.min(720, width - 2 * SESSION_PANEL_END));
+  }
+
+  private pluginToolsHeight(): number {
+    const height: number = this.outlineHeight > 0 ? this.outlineHeight : 600;
+    return Math.max(240, Math.min(560, height - 2 * SESSION_PANEL_TOP));
+  }
+
   private sessionPanelSectionLabel(id: DesktopSessionPanelSectionId): Resource {
     if (id === 'subagents') { return $r('app.string.desktop_subagent_panel_title'); }
     if (id === 'shared-tasks') { return $r('app.string.desktop_team_panel_title'); }
@@ -1243,6 +1299,35 @@ export struct DesktopConversationPane {
         const top = Number(area.globalPosition.y);
         this.sessionPanelSectionBounds.set(id, { top: top, bottom: top + Number(area.height) });
       })
+  }
+
+  /**
+   * 会话头部「插件工具」浮层：锚在会话正文右上的**有界**原生浮层，内部按需挂原版插件宿主。
+   *
+   * 【为什么不进右坞 / 不占正文】入口是会话头部的一颗钮，用户要的是"原版会话工具"这一次
+   * 上下文诊断，看完还要接着聊——所以只盖住正文一角，原生会话本身不动。
+   * 【为什么要 `if` 包住】宿主是一份带 WebView 的沙箱页：只有浮层打开时才构建，
+   * 关闭 / 换会话即整棵销毁，避免常驻一份 WebView。
+   */
+  @Builder
+  private PluginToolsOverlay() {
+    Column() {
+      DesktopNativePluginSurface({ launchUrl: this.pluginLaunchUrl,
+        mode: DESKTOP_NATIVE_PLUGIN_MODE_SESSION_HEADER, sessionId: this.pluginToolsSession,
+        compact: this.compactHeader,
+        onClose: (): void => { this.closePluginTools(); } })
+    }
+    .width(this.pluginToolsWidth()).height(this.pluginToolsHeight())
+    .borderRadius(16).clip(true)
+    .backgroundColor(this.sessionPanelDark() ? '#232324' : '#FFFFFF')
+    .border({ width: 0.5, color: $r('app.color.workspace_border') })
+    .shadow({ radius: 20, offsetX: 0, offsetY: 3, color: '#17000000' })
+    .accessibilityDescription($r('app.string.desktop_native_plugin_session_title'))
+    .transition(TransitionEffect.OPACITY.combine(TransitionEffect.translate({ x: 8, y: 0 }))
+      .animation({ duration: motionDuration(160, this.getUIContext().getHostContext()),
+        curve: curves.cubicBezierCurve(0.4, 0, 0.2, 1) }))
+    .position({ x: Math.max(0, this.transcriptWidth - SESSION_PANEL_END - this.pluginToolsWidth()),
+      y: this.transcriptTop + SESSION_PANEL_TOP })
   }
 
   @Builder
@@ -4736,6 +4821,17 @@ export struct DesktopConversationPane {
               .labelStyle({ overflow: TextOverflow.Ellipsis, maxLines: 1 })
               .accessibilitySelected(this.terminalOpen)
               .onClick(this.onTerminal)
+            // 会话头部「插件工具」：宿主在线且有真实会话时才有，按需打开原版会话工具浮层。
+            if (this.pluginToolsAvailable()) {
+              Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+                Image($r('app.media.dsh_cordis_plugin_outline')).width(16).height(16).supportSvg2(true)
+                  .accessibilityLevel('no')
+              }.key('desktopSessionPluginTools').width(28).height(28).padding(0).focusOnTouch(false)
+                .backgroundColor(this.pluginToolsOpen ? $r('app.color.workspace_selection') : Color.Transparent)
+                .accessibilitySelected(this.pluginToolsOpen)
+                .accessibilityText($r('app.string.desktop_native_plugin_session_title'))
+                .onClick((): void => { this.togglePluginTools(); })
+            }
             // WebUI 头部右侧的工具按钮一律是 28~34 的纯图标按钮（ConversationSession 的
             // headerUtilities 插槽 + contextMenu.button），只有 Agent 预设带文字。原生长会话里
             // 这颗「用旧 WebUI 打开当前会话」的文本按钮要占 400 多 px，把会话标题挤成省略号；
@@ -5227,6 +5323,19 @@ export struct DesktopConversationPane {
   build() {
     Stack({ alignContent: Alignment.TopStart }) {
       this.ConversationContents()
+      // 会话头部「插件工具」浮层：盖住正文但不动会话本身；点空白处或 Esc 收起，关闭即销毁宿主。
+      if (this.pluginToolsOpen) {
+        Blank().key('desktopSessionPluginToolsOutside').width('100%').height('100%')
+          // Block：浮层是"看完就收起"的一次性工具页，点空白只收起，不把这一下透给底下的会话。
+          .backgroundColor(Color.Transparent).hitTestBehavior(HitTestMode.Block)
+          .onTouch((event: TouchEvent): void => {
+            if (event.type === TouchType.Down) { this.closePluginTools(); }
+          })
+          .onMouse((event: MouseEvent): void => {
+            if (event.action === MouseAction.Press) { this.closePluginTools(); }
+          })
+        this.PluginToolsOverlay()
+      }
       if (this.sessionPanelFloating()) {
         Blank().key('desktopSessionEnvironmentOutside').width('100%').height('100%')
           .backgroundColor(Color.Transparent).hitTestBehavior(HitTestMode.Transparent)
@@ -5248,6 +5357,11 @@ export struct DesktopConversationPane {
       else if (event.type === KeyType.Up && event.keyCode === KeyCode.KEYCODE_ESCAPE) { this.stopSequence.release(event.deviceId); }
       if (this.sessionPanelDragSection !== undefined && event.type === KeyType.Down && event.keyCode === KeyCode.KEYCODE_ESCAPE) {
         this.cancelSessionPanelDrag();
+        event.stopPropagation();
+        return true;
+      }
+      if (this.pluginToolsOpen && event.type === KeyType.Down && event.keyCode === KeyCode.KEYCODE_ESCAPE) {
+        this.closePluginTools();
         event.stopPropagation();
         return true;
       }
