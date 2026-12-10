@@ -12,11 +12,13 @@
  * 私钥只落应用沙箱（0700/0600），不写日志、不返回给网页。
  */
 const crypto = require('node:crypto');
+const { StringDecoder } = require('node:string_decoder');
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
+const { setTimeout: delay } = require('node:timers/promises');
 
 const HANDSHAKE_CMD = 1;
 const AUTH_NONE = 0;
@@ -227,7 +229,8 @@ function connectAndAuth(port, options) {
     let closed = false;
     let stage = 'connect';
     let buffer = Buffer.alloc(0);
-    let frameHandler = null;
+    const channels = new Map();
+    let nextChannel = 2;
     let socket = null;
     let timer = null;
     const finish = (result) => {
@@ -239,35 +242,37 @@ function connectAndAuth(port, options) {
       resolve(result);
     };
     const connection = {
+      get open() { return !closed; },
       exec(command, execTimeoutMs) {
         return new Promise((execResolve) => {
           if (closed || socket === null) { execResolve({ ok: false, error: '会话已关闭' }); return; }
-          const cmdChannel = 2;
+          const cmdChannel = nextChannel++;
+          const decoder = new StringDecoder('utf8');
           let output = '';
-          let done = false;
-          const execTimer = setTimeout(() => {
-            if (done) return;
-            done = true;
-            frameHandler = null;
-            execResolve({ ok: false, error: '命令执行超时', output });
-          }, Number.isFinite(execTimeoutMs) ? execTimeoutMs : 30000);
-          frameHandler = (protect, payload) => {
-            if (protect.channelId !== cmdChannel) return;
-            if (protect.commandFlag === 10) {
-              output += payload.toString('utf8');
-            } else if (protect.commandFlag === 2) {
-              if (done) return;
-              done = true;
-              clearTimeout(execTimer);
-              frameHandler = null;
-              execResolve({ ok: true, output });
-            }
+          const end = (error) => {
+            if (!channels.delete(cmdChannel)) return;
+            clearTimeout(execTimer);
+            output += decoder.end();
+            execResolve(error ? { ok: false, error, output } : { ok: true, output });
           };
+          const execTimer = setTimeout(() => {
+            end('命令执行超时');
+            connection.close();
+          }, Number.isFinite(execTimeoutMs) ? execTimeoutMs : 30000);
+          channels.set(cmdChannel, { end, receive(flag, payload) {
+            if (flag === 10) output += decoder.write(payload);
+            else if (flag === 2) {
+              // hdcd sends a close with a remaining peer notification count.
+              if (payload[0] > 0) socket.write(makeFrame(cmdChannel, 2, Buffer.from([payload[0] - 1])));
+              end();
+            }
+          } });
           const data = Buffer.isBuffer(command) ? command : Buffer.from(String(command), 'utf8');
           socket.write(makeFrame(cmdChannel, 1001, data));
         });
       },
       close() {
+        for (const channel of channels.values()) channel.end('设备会话已关闭，操作结果未知');
         if (closed) { try { if (socket) socket.destroy(); } catch (e) { /* ignore */ } return; }
         closed = true;
         settled = true;
@@ -319,7 +324,7 @@ function connectAndAuth(port, options) {
         const payload = buffer.subarray(FRAME_HEADER_SIZE + headSize, total);
         buffer = buffer.subarray(total);
         if (authed) {
-          if (frameHandler) frameHandler(protect, payload);
+          channels.get(protect.channelId)?.receive(protect.commandFlag, payload);
           continue;
         }
         // 认证阶段只看握手命令；通道关闭/状态帧一律忽略。
@@ -363,7 +368,7 @@ function connectAndAuth(port, options) {
       finish({ ok: false, stage, error: `连接失败：${error.code || error.message}` });
     });
     socket.on('close', () => {
-      if (authed) { closed = true; return; }
+      if (authed) { connection.close(); return; }
       finish({ ok: false, stage, error: '连接被对端关闭（未完成认证）' });
     });
   });
@@ -382,6 +387,7 @@ async function authenticate(port, options) {
 /** 认证并执行一条 shell 命令（每次独立短连接）。 */
 async function runShell(port, command, options) {
   const opts = options || {};
+  if (opts.uiSession) return opts.uiSession.exec(port, command, opts);
   const result = await connectAndAuth(port, opts);
   if (!result.ok) return result;
   try {
@@ -391,7 +397,77 @@ async function runShell(port, command, options) {
   }
 }
 
+// One authenticated transport for consecutive structured UI tools. The raw
+// command route remains independent. A failed write is never replayed.
+function createUiSession(connect = connectAndAuth, idleMs = 120000) {
+  let active;
+  function close() {
+    if (!active) return;
+    clearTimeout(active.timer);
+    active.connection?.close();
+    active = undefined;
+  }
+  function arm(slot) {
+    clearTimeout(slot.timer);
+    if (active === slot && !slot.busy) {
+      slot.timer = setTimeout(close, idleMs);
+      slot.timer.unref?.();
+    }
+  }
+  async function acquire(port, opts) {
+    if (!active || active.port !== port || active.connection?.open === false) {
+      close();
+      const slot = { port, busy: 0 };
+      active = slot;
+      slot.ready = connect(port, opts).then(result => {
+        if (active !== slot) {
+          result.connection?.close();
+          return { ok: false, error: '调试端口已切换' };
+        }
+        if (result.ok) slot.connection = result.connection;
+        else close();
+        return result;
+      }).catch(error => {
+        if (active === slot) close();
+        return { ok: false, error: error.message };
+      });
+    }
+    const slot = active;
+    const result = await slot.ready;
+    if (result.ok && active !== slot) return { ok: false, error: '设备会话已切换' };
+    if (result.ok) arm(slot);
+    return result;
+  }
+  return { close, acquire, async exec(port, cmd, opts) {
+    const result = await acquire(port, opts);
+    if (!result.ok) return result;
+    const slot = active;
+    if (!slot || slot.connection !== result.connection) return { ok: false, error: '设备会话已切换' };
+    clearTimeout(slot.timer);
+    slot.busy++;
+    try { return await slot.connection.exec(cmd, opts.commandTimeoutMs); }
+    finally { slot.busy--; arm(slot); }
+  } };
+}
+
 const observations = new Map();
+
+// hdcd signals channel closure, not the remote program's exit status.
+async function runAction(port, command, options) {
+  const marker = '__dshm_ui_status__';
+  const result = await runShell(port, command + '; echo ' + marker + '$?', options);
+  if (!result.ok) return result;
+  const match = result.output.match(/__dshm_ui_status__(\d+)\s*$/);
+  const output = result.output.slice(0, match ? match.index : undefined).trim();
+  if (!match || match[1] !== '0' || /^(?:error\s*:|error code\s*:|usage\s*:|invalid (?:command|parameter)|missing parameter)/im.test(output)) {
+    return { ok: false, error: output.slice(0, 500) || '设备未确认动作成功' };
+  }
+  return { ok: true, output };
+}
+
+function touch(port, x, y, opts) {
+  return runAction(port, `if command -v uinput >/dev/null; then uinput -T -c ${x} ${y} 25; else uitest uiInput click ${x} ${y}; fi`, opts);
+}
 
 function parseBounds(bounds) {
   const match = /^\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]$/.exec(String(bounds || ''));
@@ -419,7 +495,7 @@ function flattenLayout(node, out) {
   if (node === null || typeof node !== 'object') return out;
   const attributes = node.attributes && typeof node.attributes === 'object' ? node.attributes : {};
   const text = typeof attributes.text === 'string' ? attributes.text : '';
-  const label = [attributes.accessibilityText, attributes.description, attributes.contentDescription, attributes['content-desc']]
+  const label = [attributes.accessibilityText, attributes.description, attributes.contentDescription, attributes['content-desc'], attributes.hint]
     .find((value) => typeof value === 'string' && value.length > 0) || '';
   if (text.length > 0 || attributes.type || attributes.accessibilityId || label) {
     out.push({
@@ -437,6 +513,20 @@ function flattenLayout(node, out) {
 }
 
 /** 读取当前界面布局树（可见节点）。 */
+async function focusedWindow(port, opts) {
+  const wm = await runShell(port, 'hidumper -s WindowManagerService -a -a', opts);
+  const focus = wm.ok && /^Focus window:\s*(\d+)\s*$/m.exec(wm.output);
+  if (!focus) return null;
+  for (const line of wm.output.split('\n')) {
+    const row = /^.*?\s+(\d+)\s+\d+\s+(\d+)\s+-?\d+\s+-?\d+\s+-?\d+\s+-?\d+\s+-?\d+\s+\[\s*(-?\d+)\s+(-?\d+)\s+(\d+)\s+(\d+)\s*\]/.exec(line);
+    if (row && row[2] === focus[1]) {
+      return { id: focus[1], display: Number(row[1]), x: Number(row[3]), y: Number(row[4]),
+        width: Number(row[5]), height: Number(row[6]) };
+    }
+  }
+  return { id: focus[1] };
+}
+
 async function observe(port, options) {
   const opts = options || {};
   const now = Date.now();
@@ -450,16 +540,33 @@ async function observe(port, options) {
   }
   const snapshotId = crypto.randomBytes(16).toString('hex');
   const layoutPath = `/data/local/tmp/dshm_layout_${snapshotId}.json`;
-  const cat = await runShell(port,
-    `uitest dumpLayout -p ${layoutPath} > /dev/null && toybox cat ${layoutPath}; toybox rm -f ${layoutPath}`, opts);
+  let windowId = null;
+  if (!opts.allWindows) {
+    // WindowManager's dump must be captured directly; piping it through grep
+    // on the tablet can silently return only the service header.
+    windowId = (await focusedWindow(port, opts))?.id ?? null;
+  }
+  const dump = async id => {
+    const scope = id === null ? '' : ' -w ' + id;
+    const cat = await runShell(port,
+      `uitest dumpLayout${scope} -p ${layoutPath} > /dev/null && toybox cat ${layoutPath}; toybox rm -f ${layoutPath}`, opts);
+    if (!cat.ok) return cat;
+    try { return { ok: true, root: JSON.parse(cat.output) }; }
+    catch { return { ok: false, error: '布局 JSON 解析失败' }; }
+  };
+  let cat = await dump(windowId);
+  if (windowId !== null && (!cat.ok || !findLayoutAttribute(cat.root, 'bundleName')
+      || findLayoutAttribute(cat.root, 'focused') === 'false')) {
+    windowId = null;
+    cat = await dump(null);
+  }
   if (!cat.ok) return cat;
-  let root;
-  try { root = JSON.parse(cat.output); } catch (e) { return { ok: false, error: '布局 JSON 解析失败' }; }
+  const root = cat.root;
   const nodes = flattenLayout(root, []).filter((node) => node.text.length > 0 || node.clickable || node.id.length > 0 || node.label.length > 0 || node.type.length > 0);
   const capturedAt = Date.now();
   const bundle = findLayoutAttribute(root, 'bundleName');
   const page = findLayoutAttribute(root, 'pagePath');
-  const result = { ok: true, bundle, page, nodes, snapshotId, capturedAt };
+  const result = { ok: true, bundle, page, nodes, snapshotId, capturedAt, windowId };
   if (observations.size >= 8) observations.delete(observations.keys().next().value);
   observations.set(snapshotId, { port, capturedAt, result });
   return result;
@@ -469,34 +576,44 @@ async function observe(port, options) {
 async function tap(port, target, options) {
   const opts = options || {};
   if (Number.isInteger(target.x) && Number.isInteger(target.y)) {
-    return runShell(port, `uitest uiInput click ${target.x} ${target.y}`, opts);
+    return touch(port, target.x, target.y, opts);
   }
   const wanted = typeof target.text === 'string' ? target.text.trim() : '';
   if (wanted.length === 0) return { ok: false, error: '缺少 text 或坐标' };
   const observation = await observe(port, opts);
   if (!observation.ok) return observation;
-  const matches = observation.nodes.filter((node) => node.text.includes(wanted));
+  const exact = observation.nodes.filter(node => node.text === wanted || node.label === wanted);
+  const matches = exact.length ? exact : observation.nodes.filter(node => node.text.includes(wanted) || node.label.includes(wanted));
   const hit = matches.find((node) => node.clickable) || matches[0];
   if (!hit) return { ok: false, error: `未找到文本：${wanted}` };
   const bounds = parseBounds(hit.bounds);
   if (bounds === null) return { ok: false, error: '目标节点没有坐标' };
-  const result = await runShell(port, `uitest uiInput click ${bounds.cx} ${bounds.cy}`, opts);
+  const result = await touch(port, bounds.cx, bounds.cy, opts);
   return { ...result, hit: hit.text, x: bounds.cx, y: bounds.cy };
 }
 
 /** 滑动：方向式（up/down/left/right）或显式起止坐标。 */
 async function swipe(port, params, options) {
   const opts = options || {};
-  const screenWidth = 1280;
-  const screenHeight = 2832;
+  const count = params.count ?? 1;
+  if (!Number.isInteger(count) || count < 1 || count > 10) return { ok: false, error: 'count 必须是 1–10 的整数' };
+  if (count > 1) return repeatSwipe(port, params, count, opts);
+  return swipeOnce(port, params, opts);
+}
+
+async function swipeOnce(port, params, opts, window) {
+  let display = 0;
   let x1, y1, x2, y2;
   if ([params.x1, params.y1, params.x2, params.y2].every((v) => Number.isInteger(v))) {
     ({ x1, y1, x2, y2 } = params);
   } else {
-    const cx = Math.floor(screenWidth / 2);
-    const cy = Math.floor(screenHeight / 2);
-    const dx = Math.floor(screenWidth / 4);
-    const dy = Math.floor(screenHeight / 5);
+    const win = window ?? await focusedWindow(port, opts);
+    if (!win || !(win.width > 0 && win.height > 0)) return { ok:false, error:'无法确定前台窗口范围，请提供滑动起止坐标' };
+    display = win.display;
+    const cx = win.x + Math.floor(win.width / 2);
+    const cy = win.y + Math.floor(win.height / 2);
+    const dx = Math.floor(win.width / 4);
+    const dy = Math.floor(win.height / 5);
     const direction = String(params.direction || '').toLowerCase();
     if (direction === 'up') { x1 = cx; y1 = cy + dy; x2 = cx; y2 = cy - dy; }
     else if (direction === 'down') { x1 = cx; y1 = cy - dy; x2 = cx; y2 = cy + dy; }
@@ -504,14 +621,43 @@ async function swipe(port, params, options) {
     else if (direction === 'right') { x1 = cx - dx; y1 = cy; x2 = cx + dx; y2 = cy; }
     else return { ok: false, error: 'direction 必须是 up/down/left/right' };
   }
-  return runShell(port, `uitest uiInput swipe ${x1} ${y1} ${x2} ${y2}`, opts);
+  return runAction(port, `if command -v uinput >/dev/null; then uinput${display ? ' -D ' + display : ''} -T -m ${x1} ${y1} ${x2} ${y2} 160; else uitest uiInput swipe ${x1} ${y1} ${x2} ${y2} 1200 ${display}; fi`, opts);
+}
+
+async function repeatSwipe(port, params, count, opts) {
+  const { bundle, direction } = params;
+  if (typeof bundle !== 'string' || !/^[A-Za-z][A-Za-z0-9_.]*$/.test(bundle)
+      || !['up', 'down', 'left', 'right'].includes(direction)
+      || ['x1', 'y1', 'x2', 'y2'].some(key => params[key] !== undefined)) {
+    return { ok: false, completed: 0, error: '连续滑动需提供目标应用包名和方向' };
+  }
+  // A recent device_observe already established the bundle for this window.
+  // The WindowManager check below still runs immediately before each gesture.
+  const saved = typeof params.snapshotId === 'string' && observations.get(params.snapshotId);
+  const fresh = saved && saved.port === port && Date.now() - saved.capturedAt <= 10000;
+  const observation = fresh ? saved.result : await observe(port, opts);
+  if (!observation.ok || observation.bundle !== bundle || !observation.windowId) {
+    return { ok: false, completed: 0, error: '无法确认目标应用在前台。请打开并观察目标应用后重试' };
+  }
+  for (let completed = 0; completed < count; completed++) {
+    if (completed) await delay(900);
+    const win = await focusedWindow(port, opts);
+    if (win?.id !== observation.windowId) {
+      return { ok: false, completed, error: `已确认滑动 ${completed}/${count} 次，前台窗口已变化` };
+    }
+    const result = await swipeOnce(port, { direction }, opts, win);
+    if (!result.ok) {
+      return { ok: false, completed, error: `已确认滑动 ${completed}/${count} 次，当前动作未确认：${result.error}` };
+    }
+  }
+  return { ok: true, completed: count };
 }
 
 const ALLOWED_KEYS = new Set(['Back', 'Home', 'Power']);
 /** 按键。 */
 async function key(port, name, options) {
   if (!ALLOWED_KEYS.has(name)) return { ok: false, error: 'key 只允许 Back/Home/Power' };
-  return runShell(port, `uitest uiInput keyEvent ${name}`, options || {});
+  return runAction(port, `uitest uiInput keyEvent ${name}`, options || {});
 }
 
 /** 向当前焦点输入文本（禁止引号/组合符，避免命令注入）。 */
@@ -519,7 +665,7 @@ async function inputText(port, text, options) {
   const value = String(text || '');
   if (value.length === 0) return { ok: false, error: '文本为空' };
   if (/['"`;&|$<>]/.test(value)) return { ok: false, error: '文本含不支持的字符' };
-  return runShell(port, `uitest uiInput text '${value}'`, options || {});
+  return runAction(port, `uitest uiInput text '${value}'`, options || {});
 }
 
 /** 拉起应用。 */
@@ -528,8 +674,42 @@ async function launch(port, bundleName, abilityName, options) {
   if (abilityName !== undefined && !/^[A-Za-z][A-Za-z0-9_.]*$/.test(String(abilityName))) {
     return { ok: false, error: 'abilityName 非法' };
   }
-  const ability = abilityName ? ` -a ${abilityName}` : '';
-  return runShell(port, `aa start -b ${bundleName}${ability}`, options || {});
+  const opts = options || {};
+  const cache = opts.launchCache;
+  const key = port + '/' + bundleName;
+  let ability = abilityName || cache?.get(key);
+  if (!ability) {
+    const info = await runShell(port, `bm dump -n ${bundleName}`, opts);
+    if (!info.ok) return info;
+    try {
+      const bundle = JSON.parse(info.output.slice(info.output.indexOf('{')));
+      const modules = bundle.hapModuleInfos || [];
+      const named = modules.filter(m => bundle.entryModuleName && m.moduleName === bundle.entryModuleName);
+      const entries = named.length ? named : modules.filter(m => m.moduleType === 1 || m.moduleType === 'entry');
+      if (entries.length === 1) {
+        const entry = entries[0];
+        ability = entry.mainElementName || entry.mainAbility;
+        // Some system apps declare a qualified mainElementName while aa
+        // accepts only the short name registered in the module's abilityInfos.
+        const names = (entry.abilityInfos || []).map(item => item.name).filter(Boolean);
+        if (ability && names.length && !names.includes(ability)) {
+          const aliases = names.filter(name => ability.endsWith('.' + name) || name.endsWith('.' + ability));
+          if (aliases.length === 1) ability = aliases[0];
+        }
+      }
+    } catch { /* older devices may not supply structured package information */ }
+  }
+  if (ability && !/^[A-Za-z][A-Za-z0-9_.]*$/.test(ability)) return { ok: false, error: '无效的应用入口' };
+  const result = await runAction(port, `aa start -b ${bundleName}${ability ? ' -a ' + ability : ''} -W`, opts);
+  if (!result.ok || !/^start ability successfully\.?\s*$/im.test(result.output)) {
+    if (!abilityName) cache?.delete(key);
+    return result.ok ? { ok: false, error: result.output || '系统未确认应用启动' } : result;
+  }
+  if (cache && !abilityName && ability) {
+    if (cache.size >= 64 && !cache.has(key)) cache.delete(cache.keys().next().value);
+    cache.set(key, ability);
+  }
+  return result;
 }
 
 function sendJson(response, status, body) {
@@ -753,6 +933,8 @@ function registerDeviceControl(ctx, options) {
   const keyDir = path.join(home || os.tmpdir(), 'device-control', 'hdc');
   const portFile = path.join(home || os.tmpdir(), 'device-control', 'port');
   const settingsFile = path.join(home || os.tmpdir(), 'device-control', 'settings.json');
+  const launchCache = new Map();
+  const uiSession = createUiSession();
   let settings = { draftPort: 0, publicPort: 8798, autoReconnect: false };
   let authenticatedPort = 0;
   let reconnecting = false;
@@ -817,6 +999,7 @@ function registerDeviceControl(ctx, options) {
             settings = next;
             try { saveSettings(); } catch (error) { settings = prior; throw error; }
             if (prior.autoReconnect && !settings.autoReconnect) authEpoch++;
+            if (prior.draftPort !== next.draftPort || (prior.autoReconnect && !next.autoReconnect)) uiSession.close();
           } catch {
             sendJson(response, 500, { ok: false, error: '连接设置保存失败，请重试' }); return;
           }
@@ -856,7 +1039,7 @@ function registerDeviceControl(ctx, options) {
             return;
           }
           diag(`设备操控：开始 HDC 授权认证 127.0.0.1:${port}`);
-          const result = await authenticate(port, { keyDir, timeoutMs: DEFAULT_TIMEOUT_MS });
+          const result = await uiSession.acquire(port, { keyDir, timeoutMs: DEFAULT_TIMEOUT_MS });
           if (result.ok) {
             rememberPort(port);
             authenticatedPort = port;
@@ -864,7 +1047,7 @@ function registerDeviceControl(ctx, options) {
             try { saveSettings(); } catch {}
           }
           diag(`设备操控：认证结果 ok=${result.ok} stage=${result.stage}${result.ok ? '' : ' error=' + result.error}`);
-          sendJson(response, result.ok ? 200 : 502, result);
+            sendJson(response, result.ok ? 200 : 502, result.ok ? { ok: true, stage: 'ok' } : result);
         } catch (error) {
           sendJson(response, 500, { ok: false, error: String(error && error.message ? error.message : error) });
         }
@@ -975,11 +1158,25 @@ function registerDeviceControl(ctx, options) {
           const port = Number.isInteger(requestedPort) && requestedPort >= 1 && requestedPort <= 65535
             ? requestedPort : savedPort();
           if (port === 0) { sendJson(response, 400, { ok: false, error: '请先在“操控设备”完成端口确认或授权连接' }); return; }
-          const options = { keyDir, timeoutMs: DEFAULT_TIMEOUT_MS, commandTimeoutMs: 30000 };
+          // Legacy callers still need their own HDC handshake. Only the local
+          // tool plugin carrying the host credential may reuse panel approval.
+          const proof = request.headers['x-dshm-ui-session'];
+          if (proof !== undefined) {
+            let expected = '';
+            try { expected = JSON.parse(fs.readFileSync(path.join(home, 'host-ready.json'), 'utf8')).token; } catch {}
+            if (typeof expected !== 'string' || !expected || typeof proof !== 'string' ||
+                Buffer.byteLength(proof) !== Buffer.byteLength(expected) ||
+                !crypto.timingSafeEqual(Buffer.from(proof), Buffer.from(expected))) {
+              sendJson(response, 403, { ok: false, error: '宿主会话凭据无效' }); return;
+            }
+          }
+          const options = { keyDir, launchCache, uiSession: proof ? uiSession : undefined,
+            timeoutMs: DEFAULT_TIMEOUT_MS, commandTimeoutMs: 30000 };
           let result;
           switch (parsed.action) {
             case 'observe':
-              result = await observe(port, { ...options, snapshotId: typeof parsed.snapshotId === 'string' ? parsed.snapshotId : '' });
+              result = await observe(port, { ...options, allWindows: parsed.allWindows === true,
+                snapshotId: typeof parsed.snapshotId === 'string' ? parsed.snapshotId : '' });
               break;
             case 'tap':
               result = await tap(port, parsed, options);
@@ -1022,7 +1219,7 @@ function registerDeviceControl(ctx, options) {
 }
 
 module.exports = {
-  registerDeviceControl, authenticate, runShell,
+  registerDeviceControl, authenticate, runShell, createUiSession,
   observe, tap, swipe, key, inputText, launch,
   /* 供门禁/宿主自检直接调用（2026-12-07 无线调试端口发现）。 */
   discoverDebugPort, probeHdcPort, scanAndIdentifyHdc,

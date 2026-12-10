@@ -78,6 +78,8 @@ HAP `libs/` 下的 ELF 不能作为命令直接 `exec`。可写目录中的原�
 
 ## 架构
 
+本机 HDC 工具的窗口选择、启动回执和 MatePad 真机耗时见[设备操控的定位与耗时](docs/device-control-latency.md)。
+
 ```text
 ┌─ DSHM（一个 HAP）──────────────────────────────────────────────┐
 │  ArkUI 原生页面（客户端）                                       │

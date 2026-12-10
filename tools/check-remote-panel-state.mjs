@@ -34,17 +34,23 @@ console.log('Remote panel persistence: authorized local reconnect, one-time remo
 const home = mkdtempSync(join(tmpdir(), 'panel-settings-'));
 const routes = new Map();
 const ctx = { webServer: { register(route) { routes.set(route.path, route.handler); } } };
-async function request(route, url, body) {
+async function request(route, url, body, headers = {}, expectedStatus = 200) {
   const req = Readable.from(body ? [JSON.stringify(body)] : []);
   Object.assign(req, { method: body ? 'POST' : 'GET', url, socket: { remoteAddress: '127.0.0.1' },
-    headers: { host: '127.0.0.1:3121', origin: 'http://127.0.0.1:3121', 'content-type': 'application/json' } });
+    headers: { host: '127.0.0.1:3121', origin: 'http://127.0.0.1:3121', 'content-type': 'application/json', ...headers } });
   let result;
-  await routes.get(route)(req, { writeHead(status) { assert.equal(status, 200); }, end(text) { result = JSON.parse(text); } });
+  await routes.get(route)(req, { writeHead(status) { assert.equal(status, expectedStatus); }, end(text) { result = JSON.parse(text); } });
   return result;
 }
 try {
   const state = '/dshm-device-control/state';
   registerDeviceControl(ctx, { home });
+  const tool = '/dshm-device-control/tool';
+  writeFileSync(join(home, 'host-ready.json'), '{"token":"unit-test-token"}');
+  const denied = await request(tool, tool, { action:'unknown', port:32001 }, { 'x-dshm-ui-session':'wrong' }, 403);
+  assert.equal(denied.error, '宿主会话凭据无效');
+  const trusted = await request(tool, tool, { action:'unknown', port:32001 }, { 'x-dshm-ui-session':'unit-test-token' }, 502);
+  assert.equal(trusted.error, 'unknown action');
   await request(state, state, { draftPort: 40001, publicPort: 9043 });
   await request(state, state, { draftPort: 0, publicPort: 99999 });
   registerDeviceControl(ctx, { home });

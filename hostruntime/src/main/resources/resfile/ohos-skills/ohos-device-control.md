@@ -1,6 +1,6 @@
 ---
 name: ohos-device-control
-description: 在手机/折叠屏/平板/PC 上操控本机 App：先观察再操作，用 device_observe / device_tap / device_swipe / device_key / device_input / device_launch 完成打开应用、导航、填写与校验。
+description: 用 device_launch / device_observe / device_tap / device_swipe / device_key / device_input 操控本机 App，适用于启动应用、导航、连续刷视频、填写与校验。
 whenToUse: 用户明确要求操作本机 App，或任务必须读取 App 内个人数据，且「设备与连接」已完成授权连接时。
 ---
 
@@ -39,14 +39,20 @@ whenToUse: 用户明确要求操作本机 App，或任务必须读取 App 内个
 
 ## 3. 实操要点（来自真机验证）
 
-1. **确认焦点**：`device_observe` 首行给出 `应用=<包名> 页面=<pagePath>`。不是目标应用就先 `device_launch`（包名拉起，ability 可选），等 2–3 秒再观察，避免抓到启动中的空界面。
+1. 目标应用已知时可直接 `device_launch`，传包名，ability 可选。收到系统启动回执后立即 `device_observe` 一次，检查首行的应用、页面和可见控件。如果界面仍在加载，观察到目标页面后再操作。
 2. **忽略非目标窗口节点**：dump 会带上状态栏（时间、电量、网速）、输入法按键（KeyMenu/KeyCustom）、悬浮球（LiveMetaBall）等系统的窗口。它们不属于目标页面，**不要点**；用户说“别动那个球/别关窗口”时尤其注意。
 3. **文本节点常常不可点**：可点区域通常是包住它的父容器（Row/ListItem）。按文本点击点在其中心一般能落到父容器上；若界面没变化，改点同一行区域的中点（bounds 上下扩展），而不是继续重复点同一个像素。
 4. **一次观察拿全**：`device_observe` 默认返回 60 个节点；大界面用 `snapshotId` + `offset` 翻页（快照 30 秒有效），一次确认“当前页 + 下一步控件 + 有无弹窗”。
 5. **输入**：先 `device_tap` 聚焦输入框，再 `device_input`；不支持引号、分号、竖线、美元符号等组合字符，遇到就分段输入或换路径。软键盘会遮挡列表底部，必要时先 `device_key` Back 收起再观察。
-6. **滑动**：`device_swipe` 优先 `direction`（up/down/left/right）；长列表/长文章一次滚足够距离，每次滚动后重新 observe（旧快照的节点和坐标会失效）。
+6. 滑动优先用 `device_swipe.direction`（`up`、`down`、`left`、`right` 表示手指移动方向）。用户要求在同一列表或推荐流重复滑动时，可在一次调用中传 `count`（整数 1–10），以及目标应用的 `bundle`。宿主在每次手势前检查目标窗口，手势间默认等待 900 毫秒。超出单次上限时，按用户指定的总次数分段，每段结束后验证界面。
 7. **返回/回桌面**：`device_key` 的 Back / Home / Power；长按类操作先短按定位，确认无误再长按目标。
-8. **别重复观察**：坐标有效期内不要连续 observe；每次动作之后再观察验证。
+8. 最近一次观察已看见目标控件时，可以直接使用当前控件的 `tap=(x,y)`。界面变化后取新坐标，需要读结果或决定下一步时再观察。
+
+### 抖音推荐流
+
+1. 用 `device_launch` 打开 `com.ss.hm.ugc.aweme`，再用 `device_observe` 确认抖音在前台并显示推荐视频。遇到登录、权限、广告或其他弹窗时，按当前界面决定是否还能继续刷。
+2. 按用户给定次数调用 `device_swipe`，传 `direction: "up"`、`bundle: "com.ss.hm.ugc.aweme"`、对应的 `count` 和刚才的 `snapshotId`。用户只要求刷视频时，在推荐流内滑动即可。用户未给次数时，从 3 次开始并在汇报时说明。
+3. 滑动结束后用 `device_observe` 检查当前页面。根据工具回执汇报成功发出的手势数。能通过视频标题、创作者或当前项变化核实换页时，再汇报确认到的变化。遇到中断先读回回执和当前页，避免重复已发出的手势。
 
 ## 4. 危险动作（必须先确认）
 
@@ -54,7 +60,7 @@ whenToUse: 用户明确要求操作本机 App，或任务必须读取 App 内个
 
 ## 5. 执行循环与失败处理
 
-观察 → 动作 → 验证：**每次状态变更后必须重新 `device_observe`**，确认目标状态达成再继续。
+进入未知页面、选择控件或等待关键结果时，用 `device_observe` 验证当前状态。已确认推荐流等可连续滑动的页面后，把固定次数的一组连续手势视为一个操作，完成后再观察。
 
 | 现象 | 处理 |
 |---|---|

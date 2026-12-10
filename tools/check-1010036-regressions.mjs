@@ -35,8 +35,9 @@ test('Every observation uses a new dump and paging retains an explicit short-liv
   const code = source('hostcore/app/dshm-device-control.cjs').replace('async function runShell(', 'async function originalRunShell(');
   const sandbox = { require, module: { exports: {} }, Buffer, Date: class extends Date { static now() { return now; } },
     runShell: async (port, command) => {
+      if (command.startsWith('hidumper')) return { ok: true, output: 'Focus window: 91\n' };
       commands.push(command);
-      return { ok: true, output: failure ? '' : JSON.stringify({ attributes: { text: 'view-' + commands.length, type: 'Button', accessibilityText: 'Settings', bounds: '[0,0][30,40]' } }) };
+      return { ok: true, output: failure ? '' : JSON.stringify({ attributes: { bundleName:'test.app', focused:'true', text: 'view-' + commands.length, type: 'Button', accessibilityText: 'Settings', bounds: '[0,0][30,40]' } }) };
     } };
   runInNewContext(code, sandbox);
   const observe = sandbox.module.exports.observe;
@@ -44,14 +45,60 @@ test('Every observation uses a new dump and paging retains an explicit short-liv
   const second = await observe(1234);
   assert.notEqual(first.snapshotId, second.snapshotId);
   assert.notEqual(commands[0], commands[1]);
+  assert.match(commands[0], /dumpLayout -w 91/);
   assert.equal(first.nodes[0].label, 'Settings');
   assert.equal((await observe(1234, { snapshotId: first.snapshotId })).nodes[0].text, 'view-1');
   assert.equal(commands.length, 2);
   assert.equal((await observe(4321, { snapshotId: first.snapshotId })).ok, false);
   now += 31000;
   assert.equal((await observe(1234, { snapshotId: first.snapshotId })).ok, false);
+  const all = await observe(1234, { allWindows:true });
+  assert.equal(all.windowId, null);
+  assert.doesNotMatch(commands.at(-1), /dumpLayout -w/);
   failure = true;
   assert.equal((await observe(1234)).ok, false);
+});
+
+test('UI actions share one approved connection; failed inputs are never replayed', async () => {
+  const { createUiSession } = require('../hostcore/app/dshm-device-control.cjs');
+  const opened = [], writes = [];
+  const pool = createUiSession(async port => {
+    const connection = { open: true, close() { this.open = false; }, async exec(cmd) {
+      writes.push(cmd);
+      if (cmd === 'lost') { this.open = false; return { ok: false }; }
+      return { ok: true };
+    } };
+    opened.push([port, connection]);
+    return { ok: true, connection };
+  });
+  try {
+    await Promise.all([pool.acquire(11, {}), pool.exec(11, 'tap', {})]);
+    assert.equal(opened.length, 1);
+    assert.equal((await pool.exec(11, 'lost', {})).ok, false);
+    assert.deepEqual(writes, ['tap', 'lost']);
+    await pool.exec(11, 'next', {});
+    assert.equal(opened.length, 2);
+    await pool.acquire(22, {});
+    assert.equal(opened[1][1].open, false);
+  } finally { pool.close(); }
+  assert.equal(opened.at(-1)[1].open, false);
+});
+
+test('launch selects the unique entry, waits for system feedback and rejects textual errors', async () => {
+  const { launch } = require('../hostcore/app/dshm-device-control.cjs');
+  const calls = [];
+  let fail = false;
+  const options = { launchCache: new Map(), uiSession: { exec: async (_port, cmd) => {
+    calls.push(cmd);
+    if (cmd.startsWith('bm dump')) return { ok: true, output: 'app:\n{"hapModuleInfos":[{"moduleType":3},{"moduleType":1,"mainElementName":"app.x.Main","abilityInfos":[{"name":"Main"}]}]}' };
+    return { ok: true, output: (fail ? 'error: failed to start ability.' : 'start ability successfully.') + '\n__dshm_ui_status__0\n' };
+  } } };
+  assert.equal((await launch(1, 'app.x', undefined, options)).ok, true);
+  assert.match(calls[1], /-a Main -W;/);
+  fail = true;
+  assert.equal((await launch(1, 'app.x', undefined, options)).ok, false);
+  assert.equal(calls.filter(c => c.startsWith('bm dump')).length, 1);
+  assert.equal(options.launchCache.size, 0);
 });
 
 test('Observation pages can reach nodes after 100 and preserve type and label within output budget', () => {
@@ -63,8 +110,53 @@ test('Observation pages can reach nodes after 100 and preserve type and label wi
   const text = format(result, 300, 60);
   assert.ok(text.includes('LAST') && text.includes('type="Button"') && text.includes('Accessible label'));
   assert.ok(text.includes('338.') && text.includes('已列完'));
+  const button = format({ ...result, nodes:[{ type:'Button', text:'Open', bounds:'[11,21][30,32]', clickable:true }] }, 0, 1);
+  assert.match(button, /tap=\(20,26\)/);
   const long = format({ ...result, nodes: nodes.map((node) => ({ ...node, text: 'x'.repeat(500) })) }, 0, 100);
   assert.ok(long.length <= 12000 && long.includes('offset='));
+});
+
+test('directional swipe uses the actual foreground window on a landscape display', async () => {
+  const { swipe } = require('../hostcore/app/dshm-device-control.cjs');
+  let gesture;
+  const options = { uiSession: { exec: async (_port, cmd) => {
+    if (cmd.startsWith('hidumper')) return { ok:true, output:
+      'pref 0 138 55 1 102 0 111 0 [ 600 300 1600 800 ]\nFocus window: 55\n' };
+    gesture = cmd;
+    return {ok:true,output:'__dshm_ui_status__0'};
+  } } };
+  assert.equal((await swipe(2, { direction:'up' }, options)).ok, true);
+  assert.match(gesture, /-T -m 1400 860 1400 540 160/);
+});
+
+test('a feed batch reuses its observation and stops when foreground changes', async () => {
+  const { observe, swipe } = require('../hostcore/app/dshm-device-control.cjs');
+  let gestures = 0, dumps = 0, changeWindow = false;
+  const options = { uiSession: { exec: async (_port, cmd) => {
+    if (cmd.startsWith('hidumper')) {
+      const id = changeWindow && gestures ? '56' : '55';
+      return { ok:true, output:`feed 0 138 ${id} 1 102 0 111 0 [ 600 300 1600 800 ]\nFocus window: ${id}\n` };
+    }
+    if (cmd.startsWith('uitest dumpLayout')) {
+      dumps++;
+      return { ok:true, output:'{"attributes":{"bundleName":"app.feed","focused":"true"}}' };
+    }
+    gestures++;
+    return { ok:true, output:'__dshm_ui_status__0' };
+  } } };
+  const args = { direction:'up', bundle:'app.feed', count:2 };
+  assert.equal((await swipe(3, { ...args, bundle:'app.other' }, options)).completed, 0);
+  assert.equal(gestures, 0);
+  const observation = await observe(3, options);
+  const before = dumps;
+  assert.deepEqual(await swipe(3, { ...args, snapshotId:observation.snapshotId }, options), { ok:true, completed:2 });
+  assert.equal(dumps, before);
+  gestures = 0;
+  changeWindow = true;
+  const stopped = await swipe(3, { ...args, snapshotId:observation.snapshotId }, options);
+  assert.equal(stopped.completed, 1);
+  assert.equal(stopped.ok, false);
+  assert.equal(gestures, 1);
 });
 
 test('Panel close declares both the service and its client module dependency', () => {

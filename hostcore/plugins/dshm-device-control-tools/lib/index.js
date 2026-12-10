@@ -21,7 +21,7 @@ const inject = ['tools'];
 const TOOL_PATH = '/dshm-device-control/tool';
 const MAX_TEXT = 12000;
 
-async function hostBaseUrl() {
+async function hostEndpoint() {
   const home = String(process.env.DSHM_HOME ?? '').trim();
   if (home.length === 0) throw new Error('设备操控不可用：DSHM_HOME 未设置');
   let info;
@@ -32,10 +32,13 @@ async function hostBaseUrl() {
   }
   const baseUrl = typeof info.baseUrl === 'string' ? info.baseUrl : '';
   if (baseUrl.length === 0) throw new Error('设备操控不可用：host-ready.json 里没有 baseUrl');
-  return baseUrl.replace(/\/+$/, '');
+  const url = new URL(baseUrl);
+  if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || !url.port)
+    throw new Error('设备操控仅支持本机宿主');
+  return { baseUrl:url.origin, token:typeof info.token === 'string' ? info.token : '' };
 }
 
-function postJson(baseUrl, body, timeoutMs = 60000) {
+function postJson({ baseUrl, token }, body, timeoutMs = 60000) {
   return new Promise((resolvePromise, rejectPromise) => {
     let settled = false;
     let request = null;
@@ -56,7 +59,8 @@ function postJson(baseUrl, body, timeoutMs = 60000) {
       port: url.port,
       path: url.pathname,
       method: 'POST',
-      headers: { 'content-type': 'application/json', 'content-length': payload.length },
+      headers: { 'content-type': 'application/json', 'content-length': payload.length,
+        ...(token ? { 'x-dshm-ui-session': token } : {}) },
     }, (response) => {
       const chunks = [];
       response.on('data', (chunk) => chunks.push(chunk));
@@ -78,8 +82,7 @@ function postJson(baseUrl, body, timeoutMs = 60000) {
 }
 
 async function call(action, params) {
-  const baseUrl = await hostBaseUrl();
-  return postJson(baseUrl, { action, ...params });
+  return postJson(await hostEndpoint(), { action, ...params });
 }
 
 function clip(text) {
@@ -113,15 +116,22 @@ function formatNodes(result, offset, limit) {
   let size = 0;
   for (let i = offset; i < Math.min(list.length, offset + limit); i++) {
     const node = list[i];
+    const bounds = /^\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]$/.exec(node.bounds || '');
+    let point = '';
+    if (node.clickable && bounds) {
+      const [l, t, r, b] = bounds.slice(1).map(Number);
+      if (r > l && b > t) point = ` tap=(${Math.floor((l+r)/2)},${Math.floor((t+b)/2)})`;
+    }
     const row = `${i + 1}. ${JSON.stringify(String(node.text || node.label || '(无文本)').slice(0, 240))}`
       + ` type=${JSON.stringify(String(node.type || '').slice(0, 120))} id=${JSON.stringify(String(node.id || '').slice(0, 120))}`
-      + ` label=${JSON.stringify(String(node.label || '').slice(0, 240))}${node.clickable ? ' [可点击]' : ''} @ ${node.bounds || '无坐标'}`;
+      + ` label=${JSON.stringify(String(node.label || '').slice(0, 240))}${node.clickable ? ' [可点击]' : ''} @ ${node.bounds || '无坐标'}${point}`;
     if (size + row.length > MAX_TEXT - 500) break;
     lines.push(row);
     size += row.length + 1;
   }
   const next = offset + lines.length;
-  const focus = [result.bundle ? `应用=${result.bundle}` : '', result.page ? `页面=${result.page}` : ''].filter((s) => s.length > 0).join(' ');
+  const focus = [result.bundle ? `应用=${result.bundle}` : '', result.windowId ? `窗口=${result.windowId}` : '',
+    result.page ? `页面=${result.page}` : ''].filter((s) => s.length > 0).join(' ');
   return `${focus ? focus + '\n' : ''}界面节点 ${list.length} 个；snapshotId=${result.snapshotId || ''} capturedAt=${result.capturedAt || 0}\n`
     + lines.join('\n') + (next < list.length ? `\n后续节点：使用相同 snapshotId，offset=${next} 继续；界面变化后重新观察。` : '\n已列完。');
 }
@@ -141,6 +151,7 @@ function apply(ctx) {
     description: '重新抓取当前设备界面，返回节点文本、类型、无障碍标签、坐标和快照编号。大界面用返回的 snapshotId 与 offset 翻页，快照有效期30秒；操作或界面变化后重新观察。坐标使用设备物理像素。',
     parameters: {
       snapshotId: { type: 'string', description: '仅翻页时填上一次返回的快照编号；省略则重新抓取界面' },
+      allWindows: { type: 'boolean', description: '默认读取前台窗口。查看多窗口或系统覆盖层时传 true' },
       offset: { type: 'integer', description: '从第几个节点开始，默认0' },
       limit: { type: 'integer', description: '本页节点上限，默认60，最大100' },
     },
@@ -151,7 +162,7 @@ function apply(ctx) {
         const limit = Number.isSafeInteger(args.limit) && args.limit > 0 ? Math.min(args.limit, 100) : 60;
         const snapshotId = typeof args.snapshotId === 'string' ? args.snapshotId : '';
         if (offset > 0 && !snapshotId) return failText(new Error('翻页需要上一页的 snapshotId'));
-        const result = await call('observe', { snapshotId });
+        const result = await call('observe', { snapshotId, allWindows: args.allWindows === true });
         return okText(formatNodes(result, offset, limit));
       } catch (error) { return failText(error); }
     },
@@ -159,7 +170,7 @@ function apply(ctx) {
 
   ctx.tools.register(defineTool({
     name: 'device_tap',
-    description: '点击当前设备界面。优先用 text 按可见文本模糊匹配并点击其中心；也可直接给物理像素坐标 x/y。危险动作（删除/支付/转账/卸载/清空/退出登录）必须先向用户确认。',
+    description: '点击当前设备界面。目标来自刚读取的当前窗口且界面未变时，直接用该控件的 tap=(x,y)，省去重复抓树。需要实时定位时传 text。危险动作（删除/支付/转账/卸载/清空/退出登录）必须先向用户确认。',
     parameters: {
       text: { type: 'string', description: '目标文本（模糊匹配，优先可点击节点）' },
       x: { type: 'integer', description: '物理像素 x（与 text 二选一）' },
@@ -181,9 +192,12 @@ function apply(ctx) {
 
   ctx.tools.register(defineTool({
     name: 'device_swipe',
-    description: '在当前设备界面滑动。可用 direction（up/down/left/right），或显式起止物理像素坐标 x1/y1/x2/y2。',
+    description: '在前台界面滑动。需要在同一应用重复翻页或刷视频时，一次传 direction、count 和 bundle，省去每次滑动后的模型往返。先观察并确认页面，完成后用 device_observe 核对。单次可用方向或物理坐标。',
     parameters: {
       direction: { type: 'string', enum: ['up', 'down', 'left', 'right'], description: '滑动方向' },
+      count: { type: 'integer', description: '用户任务所需的滑动次数，默认 1，最大 10。多次滑动只支持 direction' },
+      bundle: { type: 'string', description: '多次滑动时必填目标应用包名，如鸿蒙抖音 com.ss.hm.ugc.aweme' },
+      snapshotId: { type: 'string', description: '多次滑动时可传刚确认目标页面的 device_observe 快照编号，节省再次抓树' },
       x1: { type: 'integer', description: '起点 x（显式坐标时必填）' },
       y1: { type: 'integer', description: '起点 y（显式坐标时必填）' },
       x2: { type: 'integer', description: '终点 x（显式坐标时必填）' },
@@ -194,12 +208,15 @@ function apply(ctx) {
       try {
         const result = await call('swipe', {
           direction: typeof args.direction === 'string' ? args.direction : undefined,
+          count: args.count,
+          bundle: args.bundle,
+          snapshotId: args.snapshotId,
           x1: Number.isInteger(args.x1) ? args.x1 : undefined,
           y1: Number.isInteger(args.y1) ? args.y1 : undefined,
           x2: Number.isInteger(args.x2) ? args.x2 : undefined,
           y2: Number.isInteger(args.y2) ? args.y2 : undefined,
         });
-        return okText('已滑动\n' + String(result.output || '').trim());
+        return okText('已滑动 ' + (result.completed ?? 1) + ' 次\n' + String(result.output || '').trim());
       } catch (error) { return failText(error); }
     },
   }));
@@ -236,7 +253,7 @@ function apply(ctx) {
 
   ctx.tools.register(defineTool({
     name: 'device_launch',
-    description: '在当前设备上拉起一个应用：bundle 为包名，ability 可选（默认应用入口）。',
+    description: '在当前设备上打开应用。bundle 为包名，例如鸿蒙抖音 com.ss.hm.ugc.aweme，ability 通常省略。系统确认启动后可观察页面。',
     parameters: {
       bundle: { type: 'string', required: true, description: '应用包名，例如 com.example.app' },
       ability: { type: 'string', description: 'Ability 名，可选' },
@@ -245,7 +262,7 @@ function apply(ctx) {
     async execute(args) {
       try {
         const result = await call('launch', { bundle: args.bundle, ability: args.ability });
-        return okText(`已尝试拉起 ${args.bundle}\n${String(result.output || '').trim()}`);
+        return okText(`系统已确认启动 ${args.bundle}\n${String(result.output || '').trim()}`);
       } catch (error) { return failText(error); }
     },
   }));
