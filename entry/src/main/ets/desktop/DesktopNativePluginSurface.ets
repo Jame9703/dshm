@@ -661,6 +661,8 @@ export struct DesktopNativePluginSurface {
         if (this.surfaceState !== STATE_UNAVAILABLE) {
           Web({ src: 'about:blank', controller: this.controller, incognitoMode: true })
             .key('desktopNativePluginSurfacePage')
+            .darkMode(WebDarkMode.Auto)
+            .forceDarkAccess(false)
             .accessibilityText(this.headerRes())
             .width('100%').height('100%')
             .opacity(this.surfaceState === STATE_READY ? 1 : 0)
