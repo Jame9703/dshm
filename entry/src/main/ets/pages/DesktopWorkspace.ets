@@ -140,6 +140,7 @@ import { desktopDockCloseFloat, desktopDockCloseTab, desktopDockFloat, desktopDo
   DesktopDockKind, emptyDesktopDock } from '../desktop/DesktopRightDock';
 import type { DesktopDockChatTarget, DesktopDockFloat, DesktopDockLayout, DesktopDockPane, DesktopDockRect, DesktopDockTab } from '../desktop/DesktopRightDock';
 import { readDesktopDock, readDesktopDockTerminals, saveDesktopDock } from '../desktop/DesktopRightDockPreference';
+import { DESKTOP_NATIVE_PLUGIN_MODE_RIGHT_DOCK, DesktopNativePluginSurface } from '../desktop/DesktopNativePluginSurface';
 import { DesktopBrowserHistory } from '../desktop/DesktopBrowserHistory';
 import { copyDesktopReferenceImage, DesktopReferenceAction, openDesktopReferenceFile, saveDesktopReferenceFile } from '../desktop/DesktopReferenceActions';
 import { DesktopReferenceSource } from '../desktop/DesktopReferenceActions';
@@ -7253,6 +7254,25 @@ struct DesktopWorkspace {
     return index < 0 ? this.floatingPanel(next.focusedFloat)?.tab : desktopDockTab(next, index);
   }
 
+  /**
+   * 右侧坞里的「原始插件面板」：插件自带页面跑在同源沙箱里，当前会话保持可见。
+   *
+   * 页签 id 固定为 kind（每个坞格只此一个）；会话 id 不落进页签，渲染时一律取当前会话，
+   * 免得会话切换后拿旧 id 去开 WebUI 里的会话（那会 no-op 成空白）。
+   */
+  private openDockPlugin(index: number, guideId: string = ''): void {
+    if (!this.pageActive || this.panel !== 'session' || !this.sessionId ||
+      (guideId && !this.dockTabShown(index, guideId))) { return; }
+    const existing = this.rightDock.panes.flatMap((pane: DesktopDockPane): DesktopDockTab[] => pane.tabs)
+      .find((tab: DesktopDockTab): boolean => tab.kind === DesktopDockKind.PLUGIN) ??
+      this.rightDock.floats.find((panel: DesktopDockFloat): boolean => panel.tab.kind === DesktopDockKind.PLUGIN)?.tab;
+    const tab: DesktopDockTab = { id: existing?.id ?? DesktopDockKind.PLUGIN, kind: DesktopDockKind.PLUGIN,
+      title: '' };
+    const next = guideId && existing === undefined ?
+      desktopDockReplaceGuide(this.rightDock, index, guideId, tab) : desktopDockOpen(this.rightDock, tab, true, index);
+    if (next !== this.rightDock) { this.setDock(next); }
+  }
+
   private dockFilesShortcut(index: number | undefined, target?: DesktopDockTab): void {
     if (index === -1 && target?.kind === DesktopDockKind.FILES) {
       this.focusFloat(target.id);
@@ -10975,6 +10995,12 @@ struct DesktopWorkspace {
         }, onHidePanel: (): void => {
           if (index < 0) { this.collapseFloatingTerminal(tab.id); } else { this.toggleRightDock(); }
         } })
+    } else if (tab.kind === DesktopDockKind.PLUGIN) {
+      // 只在活动槽里建 WebView：非活动页签由 DockPane 整列跳过，避免多份沙箱页常驻。
+      DesktopNativePluginSurface({ launchUrl: this.hostUrl, mode: DESKTOP_NATIVE_PLUGIN_MODE_RIGHT_DOCK,
+        sessionId: this.sessionId, compact: this.workbenchWidth < 768,
+        onClose: (): void => { this.closeDockTab(index, tab.id); } })
+        .width('100%').height('100%')
     } else if (tab.kind === DesktopDockKind.PLAN) {
       DesktopPlanPreviewPane({ host: this.data?.actions, sessionId: tab.sourceSessionId ?? this.sessionId,
         child: this.planSourceChild(tab.sourceSessionId ?? this.sessionId),
@@ -11062,6 +11088,9 @@ struct DesktopWorkspace {
     } else if (kind === DesktopDockKind.PREVIEW) {
       Image(desktopFileTypeIcon(title)).key(key).width(16).height(16).supportSvg2(true)
         .draggable(false).accessibilityLevel('no')
+    } else if (kind === DesktopDockKind.PLUGIN) {
+      Image($r('app.media.dsh_plugin_pinwheel_outline')).key(key).width(16).height(16).supportSvg2(true)
+        .draggable(false).accessibilityLevel('no')
     }
   }
 
@@ -11079,6 +11108,7 @@ struct DesktopWorkspace {
     if (tab.kind === DesktopDockKind.BROWSER && tab.title === '浏览器') { return $r('app.string.desktop_browser_title'); }
     // 时间线 tab 的 title 是模型层常量，展示层与可读名都要跟着界面语言走。
     if (tab.kind === DesktopDockKind.TIMELINE) { return $r('app.string.desktop_timeline_title'); }
+    if (tab.kind === DesktopDockKind.PLUGIN) { return $r('app.string.desktop_native_plugin_dock_title'); }
     return tab.title;
   }
 
@@ -11239,6 +11269,12 @@ struct DesktopWorkspace {
               this.openBrowser(index, '', this.accessibilityLabel($r('app.string.desktop_browser_title')), guideId);
             }
           })
+        // 原始插件面板：插件自带设置/交互在右侧坞里开，当前会话留在左边继续可见。
+        this.DockGuideEntry('desktopDockGuidePlugin-' + index, $r('app.string.desktop_native_plugin_dock_title'),
+          $r('app.media.dsh_plugin_pinwheel_outline'), $r('app.string.desktop_native_plugin_dock_hint'), '',
+          (): void => {
+            if (!guideId || this.dockTabShown(index, guideId)) { this.openDockPlugin(index, guideId); }
+          })
         if (this.hasTimeline()) {
           this.DockGuideEntry('desktopDockGuideTimeline', $r('app.string.desktop_timeline_title'),
             $r('app.media.dsh_timeline_icon'), $r('app.string.desktop_dock_guide_timeline_hint'), '',
@@ -11329,9 +11365,9 @@ struct DesktopWorkspace {
         } else {
           ForEach(this.rightDock.panes[index]?.tabs ?? [], (tab: DesktopDockTab): void => {
             // 非活动的 CHAT 标签不再挂着整棵会话面板（以前即使藏起来也照样挂在栈里）。
-            // 其余类型保留旧的 Visibility.None 常驻：终端、浏览器、文件树、预览都要留着现场，
-            // 拆掉会丢 Webview / PTY 视图和文件树状态。
-            if (tab.kind !== DesktopDockKind.CHAT || this.rightDock.panes[index]?.active === tab.id) {
+            // PLUGIN 更贵：一份沙箱 WebView + 同源页面；非活动时整列不建，只留页签。
+            if ((tab.kind !== DesktopDockKind.CHAT && tab.kind !== DesktopDockKind.PLUGIN) ||
+              this.rightDock.panes[index]?.active === tab.id) {
               Column() { this.DockBody(index, tab) }
                 .width('100%').height('100%')
                 .visibility(this.rightDock.panes[index]?.active === tab.id ? Visibility.Visible : Visibility.None)

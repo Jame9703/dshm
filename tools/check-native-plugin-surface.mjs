@@ -7,7 +7,7 @@ const client = new URL('../hostcore/plugins/dshm-native-plugin-surface/lib/clien
 const original = readFileSync(client, 'utf8');
 const addonId = 'original-qa-addon';
 
-function boot(source, mode) {
+function boot(source, mode, fixture = {}) {
   const attributes = new Map();
   const rows = [{ options: { id: addonId, label: () => 'QA controls', order: 9 } }];
   const node = {
@@ -31,6 +31,7 @@ function boot(source, mode) {
     },
     layout: { selectPanel: (id) => { active = id; } },
   };
+  Object.assign(ctx, fixture.ctx);
   const react = {
     createElement: (type, props, ...children) => ({ type, props, children }),
     useReducer: () => [0, () => {}],
@@ -43,10 +44,11 @@ function boot(source, mode) {
     document: {
       documentElement: node,
       head: { appendChild() {} },
-      querySelector: () => null,
+      querySelector: fixture.querySelector ?? (() => null),
       createElement: () => ({ dataset: {} }),
     },
   };
+  Object.assign(sandbox, fixture.globals);
   sandbox.window = sandbox;
   runInNewContext(source, sandbox, { timeout: 3000 });
   apply(ctx);
@@ -75,26 +77,71 @@ function check(source) {
   assert.equal(api.snapshot().closeRequested, true);
 }
 
+function checkDock(source) {
+  let attempts = 0;
+  let open = false;
+  const timers = [];
+  const tab = { id: 'third-party-files', kind: 'files', title: () => 'Original files' };
+  const fixture = {
+    globals: {
+      __DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__: 'fixture-session',
+      __DSHM_OPEN_WORKSPACE_SESSION__: (id) => {
+        assert.equal(id, 'fixture-session');
+        attempts++;
+        return attempts > 1;
+      },
+      setTimeout: (run) => timers.push(run),
+      clearTimeout: () => {},
+    },
+    ctx: {
+      sidebarRightTabs: { entries: () => [tab], get: kind => kind === 'files' ? tab : undefined },
+      sidebarRight: {
+        actionsFor: id => attempts > 1 && id === 'fixture-session' ? { setExpanded() {} } : undefined,
+        openTabIn: (id, kind) => {
+          assert.equal(id, 'fixture-session');
+          assert.equal(kind, 'files');
+          open = true;
+        },
+      },
+    },
+    querySelector: selector => open && selector.includes('data-sidebar-right-session="fixture-session"') ? {} : null,
+  };
+  const state = boot(source, 'right-dock', fixture);
+  assert.equal(state.panel, undefined);
+  assert.equal(state.api.snapshot().ready, false);
+  for (let i = 0; i < 8 && i < timers.length && !state.api.snapshot().ready; i++) timers[i]();
+  const snapshot = state.api.snapshot();
+  assert.equal(attempts, 2);
+  assert.equal(snapshot.ready, true);
+  assert.equal(snapshot.sections[0].label, 'Original files');
+  assert.equal(snapshot.selected, 'files');
+  assert.equal(state.api.select('unregistered'), false);
+}
+
 const picker = 'const onboardingActive=useSessions(state=>{return true;}); onboardingActive';
 const adapted = settingsEmbedOnboardingSource(picker);
 assert.equal(settingsEmbedOnboardingSource(adapted), adapted);
-for (const mode of [undefined, 'settings']) {
+for (const mode of [undefined, 'settings', 'right-dock']) {
   const active = runInNewContext(adapted, {
     __DSHM_NATIVE_PLUGIN_SURFACE_MODE__: mode,
     useSessions: (use) => use({}),
   });
-  assert.equal(active, mode !== 'settings');
+  assert.equal(active, mode === undefined);
 }
 assert.throws(() => settingsEmbedOnboardingSource('changed upstream selector'));
 check(original);
+checkDock(original);
 if (process.argv.includes('--self-test')) {
   const mutants = [
-    original.replace('if (mode !== MODE_SETTINGS) return;', 'if (false) return;'),
+    original.replace('if (mode === MODE_SETTINGS) {', 'if (true) {'),
     original.replace("const SECTION_VIEW_FACTORY = 'settings.section.view';",
       "const SECTION_VIEW_FACTORY = 'settings.invalid.view';"),
   ];
+  const noRetry = original.replace('dock.opened = openSessionOnce(dock.sessionId);', 'dock.opened = true;');
+  assert.ok(noRetry !== original, 'expected dock retry mutation anchor was not found');
+  assert.throws(() => checkDock(noRetry));
   mutants.forEach((source) => {
-    assert.notEqual(source, original);
+    assert.ok(source !== original, 'expected mutation anchor was not found');
     assert.throws(() => check(source));
   });
 }

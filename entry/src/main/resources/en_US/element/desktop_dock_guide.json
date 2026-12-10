@@ -7,6 +7,8 @@
     { "name": "desktop_dock_guide_files", "value": "Workspace files" },
     { "name": "desktop_dock_guide_files_hint", "value": "Browse files in this session's workspace" },
     { "name": "desktop_dock_guide_browser_hint", "value": "Browse web pages" },
-    { "name": "desktop_dock_guide_timeline_hint", "value": "Task trees and timed reports" }
+    { "name": "desktop_dock_guide_timeline_hint", "value": "Task trees and timed reports" },
+    { "name": "desktop_native_plugin_dock_title", "value": "Original plugin panels" },
+    { "name": "desktop_native_plugin_dock_hint", "value": "The plugin's own settings and panels, beside the current session" }
   ]
 }

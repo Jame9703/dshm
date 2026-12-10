@@ -26,6 +26,10 @@ import { getArray, getBoolean, getString, parseJson } from 'connection';
 /** 该分区在设置轨道上的 id（IndexContent 注册、SettingsPane 取文案 / 图标）。 */
 export const DESKTOP_NATIVE_PLUGIN_SECTION: string = 'settings.native-plugin-interfaces';
 
+/** 内嵌页的两种宿主形态：设置分区（沿用旧协议）与右侧坞面板。 */
+export const DESKTOP_NATIVE_PLUGIN_MODE_SETTINGS: string = 'settings';
+export const DESKTOP_NATIVE_PLUGIN_MODE_RIGHT_DOCK: string = 'right-dock';
+
 const STATE_UNAVAILABLE: string = 'unavailable';
 const STATE_LOADING: string = 'loading';
 const STATE_READY: string = 'ready';
@@ -143,6 +147,10 @@ export function parseDesktopNativePluginSnapshot(text: string): DesktopNativePlu
 export struct DesktopNativePluginSurface {
   /** 宿主启动链接（**已认证**，由 DesktopWorkspace 经设置面板传入）。 */
   @Prop @Watch('launchChanged') launchUrl: string = '';
+  /** 宿主形态：`settings`（设置分区）或 `right-dock`（右侧坞）。 */
+  @Prop @Watch('modeChanged') mode: string = DESKTOP_NATIVE_PLUGIN_MODE_SETTINGS;
+  /** 右侧坞形态归属的原生会话；由宿主按**当前**会话传入，切会话即重载，不沿用旧值。 */
+  @Prop @Watch('sessionChanged') sessionId: string = '';
   /** 页面请求关闭（closeRequested）时调用；由宿主决定退回哪个分区。 */
   onClose: () => void = (): void => {};
   @Prop compact: boolean = false;
@@ -190,6 +198,14 @@ export struct DesktopNativePluginSurface {
     this.restart();
   }
 
+  private modeChanged(): void {
+    this.restart();
+  }
+
+  private sessionChanged(): void {
+    this.restart();
+  }
+
   private restart(): void {
     this.stop();
     this.documentEpoch++;
@@ -222,6 +238,10 @@ export struct DesktopNativePluginSurface {
     this.loadSurface();
   }
 
+  private navigationTimeout(): number {
+    return this.mode === DESKTOP_NATIVE_PLUGIN_MODE_RIGHT_DOCK ? 20000 : 15000;
+  }
+
   private loadSurface(): void {
     if (!this.alive || !this.controllerAttached || this.surfaceState === STATE_UNAVAILABLE) { return; }
     const revision = this.revision;
@@ -239,7 +259,7 @@ export struct DesktopNativePluginSurface {
         hilog.warn(0x0D5A, 'DshNativePlugin', 'Embedded plugin settings did not become ready');
         this.fail();
       }
-    }, 15000);
+    }, this.navigationTimeout());
   }
 
   /** 主文档只认「与启动地址同源、且不是空页 / srcdoc」。 */
@@ -275,12 +295,19 @@ export struct DesktopNativePluginSurface {
 
   /**
    * 文档开始注入：
-   *   1) 先把模式写成字符串 "settings"（页面据此切形态，必须在**文档开始**就可见）；
-   *   2) 只对顶层同源文档生效，跨源文档 / 子帧不注入任何东西。
+   *   1) 模式写成字符串（settings / right-dock），页面据此切形态；
+   *   2) 右侧坞形态额外写入**精确**会话 id，页面用它对上当前本地会话；
+   *   3) 只对顶层文档生效，跨源文档 / 子帧不注入任何东西。
    */
   private startScripts(): Array<ScriptItem> {
+    const mode: string = JSON.stringify(this.mode === DESKTOP_NATIVE_PLUGIN_MODE_RIGHT_DOCK ?
+      DESKTOP_NATIVE_PLUGIN_MODE_RIGHT_DOCK : DESKTOP_NATIVE_PLUGIN_MODE_SETTINGS);
+    const session: string = JSON.stringify(this.sessionId);
+    const sessionAssignment: string = this.mode === DESKTOP_NATIVE_PLUGIN_MODE_RIGHT_DOCK ?
+      `globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__ = ${session};` : '';
     const script: string = `if (window === window.top) { try {
-      globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__ = "settings";
+      globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__ = ${mode};
+      ${sessionAssignment}
     } catch (err) {} }`;
     const item: ScriptItem = { script: script, scriptRules: ['*'] };
     return [item];
@@ -502,7 +529,9 @@ export struct DesktopNativePluginSurface {
   private selectorRow() {
     Column({ space: 8 }) {
       Row({ space: 12 }) {
-        Text($r('app.string.desktop_native_plugin_surface_title'))
+        Text(this.mode === DESKTOP_NATIVE_PLUGIN_MODE_RIGHT_DOCK
+          ? $r('app.string.desktop_native_plugin_dock_title')
+          : $r('app.string.desktop_native_plugin_surface_title'))
           .fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('sys.color.font_primary'))
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
         Button($r('app.string.desktop_native_plugin_surface_reload'), { buttonStyle: ButtonStyleMode.TEXTUAL })
@@ -580,7 +609,8 @@ export struct DesktopNativePluginSurface {
                 return;
               }
               this.readyDoc = true;
-              this.bridgeDeadline = Date.now() + BRIDGE_TIMEOUT_MS;
+              this.bridgeDeadline = Date.now() + (this.mode === DESKTOP_NATIVE_PLUGIN_MODE_RIGHT_DOCK ?
+                this.navigationTimeout() : BRIDGE_TIMEOUT_MS);
               this.startPolling();
               this.poll().catch((): void => {});
             })

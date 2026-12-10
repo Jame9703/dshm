@@ -57,11 +57,14 @@ export function settingsHandoffSource(source, enabled = true) {
 }
 
 const onboardingHook = 'onboardingActive=useSessions(state=>{';
-const onboardingGuard = '/* DSHM_EMBED_SKIP_ONBOARDING */if(globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__==="settings")return false;';
+const settingsOnlyGuard = '/* DSHM_EMBED_SKIP_ONBOARDING */if(globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__==="settings")return false;';
+const onboardingGuard = '/* DSHM_EMBED_SKIP_ONBOARDING */if(["settings","right-dock"].includes(globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__))return false;';
 
 export function settingsEmbedOnboardingSource(source) {
   const embedded = onboardingHook + onboardingGuard;
-  return source.includes(embedded) ? source : replaceOne(source, onboardingHook, embedded);
+  if (source.includes(embedded)) return source;
+  const previous = onboardingHook + settingsOnlyGuard;
+  return source.includes(previous) ? replaceOne(source, previous, embedded) : replaceOne(source, onboardingHook, embedded);
 }
 
 export function patchSettingsHandoff(stage) {

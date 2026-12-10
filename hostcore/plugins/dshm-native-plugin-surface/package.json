@@ -2,7 +2,7 @@
   "name": "@deepseek-ai/dshm-native-plugin-surface",
   "version": "0.0.0",
   "private": true,
-  "description": "DSHM 端侧插件：把官方 settings.section 分区搬进原生设置页（ArkUI 外壳 + 嵌入 WebView 正文）。原生在 document start 写入 __DSHM_NATIVE_PLUGIN_SURFACE_MODE__='settings' 才生效；浏览器半边注册官方 main 槽位、用 renderFactorySlot 渲染真实 settings.section.view，并经 __DSHM_NATIVE_PLUGIN_SURFACE__ 暴露 snapshot()/select()。",
+  "description": "DSHM 端侧插件：把官方插件面搬进原生表面（ArkUI 外壳 + 嵌入 WebView 正文）。原生在 document start 写入 __DSHM_NATIVE_PLUGIN_SURFACE_MODE__ 才生效：'settings' 注册官方 main 槽位，用 renderFactorySlot 渲染真实 settings.section.view；'right-dock' 不换页，只让上游 rightbar 显示并用 ctx.sidebarRight.openTabIn(sessionId, kind) 选中注册表里的原版页签（会话由 __DSHM_OPEN_WORKSPACE_SESSION__ 绑定）。两模式都经 __DSHM_NATIVE_PLUGIN_SURFACE__ 暴露 snapshot()/select()。",
   "type": "module",
   "main": "lib/index.js",
   "exports": {
@@ -24,7 +24,8 @@
       "platform": "web",
       "inject": [
         "@deepseek-ai/dsh-client-ui-slots",
-        "@deepseek-ai/dsh-client-ui-layout"
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-sidebar-right"
       ]
     }
   },

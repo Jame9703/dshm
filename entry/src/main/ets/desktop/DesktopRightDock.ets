@@ -8,7 +8,9 @@ import { DesktopBrowserHistory, sameDesktopBrowserHistory } from './DesktopBrows
 
 export enum DesktopDockKind {
   FILES = 'files', TERMINAL = 'terminal', PREVIEW = 'preview', PLAN = 'plan', CHANGES = 'changes', CHAT = 'chat',
-  BROWSER = 'browser', COMPACTION = 'compaction', TIMELINE = 'timeline', GUIDE = 'guide'
+  BROWSER = 'browser', COMPACTION = 'compaction', TIMELINE = 'timeline', GUIDE = 'guide',
+  /** 原始插件面板：WebUI 伴生页自带的设置 / 交互分区，跑在与宿主同源的沙箱页里。 */
+  PLUGIN = 'plugin'
 }
 
 export interface DesktopDockChatTarget {
@@ -288,7 +290,8 @@ export function desktopDockOpenPage(layout: DesktopDockLayout, pane: number, kin
 }
 
 export function desktopDockUniquePage(kind: DesktopDockKind): boolean {
-  return kind === DesktopDockKind.GUIDE || kind === DesktopDockKind.FILES || kind === DesktopDockKind.TIMELINE;
+  return kind === DesktopDockKind.GUIDE || kind === DesktopDockKind.FILES || kind === DesktopDockKind.TIMELINE ||
+    kind === DesktopDockKind.PLUGIN;
 }
 
 export function desktopDockResolvePlanTitle(layout: DesktopDockLayout, tabId: string, activeSession: string,

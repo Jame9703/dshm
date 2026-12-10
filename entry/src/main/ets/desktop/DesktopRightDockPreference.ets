@@ -91,7 +91,8 @@ function restorable(tab: DesktopDockTab): boolean {
     (tab.kind === DesktopDockKind.TERMINAL && tab.terminalLaunch !== true) ||
     tab.file !== undefined ||
     (tab.kind === DesktopDockKind.PLAN && !!tab.plan?.callId) || tab.changeLocation !== undefined || tab.chat !== undefined ||
-    tab.kind === DesktopDockKind.BROWSER || tab.kind === DesktopDockKind.COMPACTION || tab.kind === DesktopDockKind.TIMELINE;
+    tab.kind === DesktopDockKind.BROWSER || tab.kind === DesktopDockKind.COMPACTION ||
+    tab.kind === DesktopDockKind.TIMELINE || tab.kind === DesktopDockKind.PLUGIN;
 }
 
 function saveTab(tab: DesktopDockTab): SavedDockTab {
@@ -157,6 +158,9 @@ function restoreTab(row: Object | undefined): DesktopDockTab | undefined {
     const id = getString(row, 'filesTabId') ?? kind;
     return id === kind || new RegExp('^files:[a-zA-Z0-9-]{1,80}$').test(id) ?
       { id: id, kind: kind, title: '工作区文件' } : undefined;
+  }
+  if (kind === DesktopDockKind.PLUGIN) {
+    return { id: kind, kind: kind, title: '' };
   }
   if (kind === DesktopDockKind.TIMELINE) {
     const id = getString(row, 'timelineTabId') ?? kind;
