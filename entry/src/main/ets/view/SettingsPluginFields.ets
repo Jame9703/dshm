@@ -7,6 +7,14 @@
  *   · 字段：保留可呈现的开关、选项、文本与结构化值。`SettingRow` 沿用字段的只读状态。
  *   · 空组、以及过滤后没有可呈现字段的组，整组不出现。
  * 写入仍走宿主既有的 5 个回调（带命名空间 revision），回执由设置页顶部显示。
+ *
+ * ## 为什么选中组不再套一层组 ForEach
+ *
+ * `ForEach` 只按键复用节点：键不变时**生成器不会重跑**，里面绑的仍是旧分组快照。
+ * 真机实测（Host reset ACK）：值已经是 false，`userSet` 徽标却还停在旧快照的 true——
+ * 同一组换了快照，界面不换。所以选中组直接按投影渲染一次，字段行按 `item.key`
+ * 常驻、只换槽位里的 `SettingItem`：值 / 徽标 / reset / 可写元数据都跟新快照走，
+ * 不必重建整组，键盘焦点与滚动位置也不动。
  */
 
 import { Fs, PluginItem, SettingGroup, SettingItem, SettingKind, SettingValueType, Sp } from 'appstate';
@@ -108,11 +116,97 @@ export function desktopPluginFieldGroups(groups: SettingGroup[], plugins: Plugin
     Number(left.firstParty) - Number(right.firstParty));
 }
 
+/**
+ * 选中组里的一行槽位。
+ *
+ * 行不能直接绑 `SettingItem`：`ForEach` 在键不变时不会重跑生成器，新的分组快照
+ * 永远到不了旧节点。槽位对象按 `item.key` 常驻，重建投影时**原地**换掉 `item`，
+ * 行用 `@ObjectLink` 订阅它——值、徽标、reset 与可写元数据随最新快照更新，
+ * 行节点不重建，键盘焦点与滚动位置保留。
+ */
+@Observed
+class DesktopPluginFieldSlot {
+  /** 最新分组快照里的同一字段（键不变，快照可变） */
+  item: SettingItem;
+
+  constructor(item: SettingItem) {
+    this.item = item;
+  }
+}
+
+/**
+ * 选中组的实时投影：按展示顺序的槽位 + `item.key` 索引。
+ *
+ * 只有它挂在 `@State` 上（见 `SettingsPluginFields.refreshSelection`）；
+ * 行本身只换 `slot.item`，所以整组不会重挂。
+ */
+@Observed
+class DesktopPluginFieldProjection {
+  title: string = '';
+  entryId: string = '';
+  moduleName: string = '';
+  /** 展示顺序；键仍是 `item.key`，顺序变化只移动节点 */
+  rows: DesktopPluginFieldSlot[] = [];
+  /** `item.key` → 槽位：重建时按它原地换快照，键消失即丢弃 */
+  fields: Map<string, DesktopPluginFieldSlot> = new Map<string, DesktopPluginFieldSlot>();
+
+  /** 是否有选中的组（空标题 = 组列表） */
+  selected(): boolean {
+    return this.title.length > 0;
+  }
+}
+
+/** 一个原生字段行：订阅槽位，只换快照不换节点（见 `DesktopPluginFieldSlot`）。 */
+@Component
+struct DesktopPluginFieldRow {
+  @ObjectLink slot: DesktopPluginFieldSlot;
+  /** 组内末行由调用侧传 false，避免组尾多一条重复 hairline */
+  divider: boolean = true;
+
+  onToggleSetting: (key: string, value: boolean) => void = () => {
+  };
+  onPickChoice: (key: string, current: string, selection?: string) => void = () => {
+  };
+  onEditText: (item: SettingItem) => void = () => {
+  };
+  onEditStruct: (item: SettingItem) => void = () => {
+  };
+  onResetSetting: (key: string) => void = () => {
+  };
+
+  build() {
+    SettingRow({
+      item: this.slot.item,
+      divider: this.divider,
+      desktopBusySend: false,
+      onToggleSetting: (key: string, value: boolean): void => {
+        this.onToggleSetting(key, value);
+      },
+      onPickChoice: (key: string, current: string, selection?: string): void => {
+        this.onPickChoice(key, current, selection);
+      },
+      onEditText: (it: SettingItem): void => {
+        this.onEditText(it);
+      },
+      onEditStruct: (it: SettingItem): void => {
+        this.onEditStruct(it);
+      },
+      onResetSetting: (key: string): void => {
+        this.onResetSetting(key);
+      }
+    })
+  }
+}
+
 @Component
 export struct SettingsPluginFields {
-  @Prop groups: SettingGroup[] = [];
-  @Prop plugins: PluginItem[] = [];
-  @State private selectedGroup: string = '';
+  /** 分组 / 插件清单的快照由设置页每次重建传入；变化即重算选中投影 */
+  @Prop @Watch('onSourceChanged') groups: SettingGroup[] = [];
+  @Prop @Watch('onSourceChanged') plugins: PluginItem[] = [];
+  /** 选中的命名空间（空串 = 组列表）；投影的 id，保留既有语义 */
+  @State @Watch('onSelectionChanged') private selectedGroup: string = '';
+  /** 选中组的实时投影：行按 `item.key` 常驻，只换快照（见类注释） */
+  @State private selection: DesktopPluginFieldProjection = new DesktopPluginFieldProjection();
   private fieldsScroller: Scroller = new Scroller();
 
   onToggleSetting: (key: string, value: boolean) => void = () => {
@@ -126,12 +220,69 @@ export struct SettingsPluginFields {
   onResetSetting: (key: string) => void = () => {
   };
 
+  aboutToAppear(): void {
+    this.refreshSelection();
+  }
+
+  private onSourceChanged(): void {
+    this.refreshSelection();
+  }
+
+  private onSelectionChanged(): void {
+    this.refreshSelection();
+  }
+
   private groupsShown(): DesktopPluginFieldGroup[] {
     return desktopPluginFieldGroups(this.groups, this.plugins);
   }
 
-  private selectedGroups(): DesktopPluginFieldGroup[] {
-    return this.groupsShown().filter((group: DesktopPluginFieldGroup): boolean => group.title === this.selectedGroup);
+  /**
+   * 把选中组投影成槽位。
+   *
+   * 按 `item.key` 复用槽位、原地写入最新 `SettingItem`：值 / 徽标 / reset /
+   * 可写元数据随快照更新，行节点与键盘焦点、滚动位置都不动。只有键真的消失才
+   * 删行、新键才建行；选中组不存在（插件停用 / 字段被过滤干净）时清空投影。
+   */
+  private refreshSelection(): void {
+    const groups: DesktopPluginFieldGroup[] = this.groupsShown();
+    let found: DesktopPluginFieldGroup | undefined = undefined;
+    for (let i = 0; i < groups.length; i++) {
+      if (groups[i].title === this.selectedGroup) {
+        found = groups[i];
+        break;
+      }
+    }
+    if (found === undefined) {
+      this.clearSelection();
+      return;
+    }
+    const rows: DesktopPluginFieldSlot[] = [];
+    const fields: Map<string, DesktopPluginFieldSlot> = new Map<string, DesktopPluginFieldSlot>();
+    for (let i = 0; i < found.items.length; i++) {
+      const item: SettingItem = found.items[i];
+      let slot: DesktopPluginFieldSlot | undefined = this.selection.fields.get(item.key);
+      if (slot === undefined) {
+        slot = new DesktopPluginFieldSlot(item);
+      } else {
+        // 同一槽位换快照：@ObjectLink 行随之刷新，节点不重建。
+        slot.item = item;
+      }
+      rows.push(slot);
+      fields.set(item.key, slot);
+    }
+    this.selection.title = found.title;
+    this.selection.entryId = found.entryId;
+    this.selection.moduleName = found.moduleName;
+    this.selection.rows = rows;
+    this.selection.fields = fields;
+  }
+
+  private clearSelection(): void {
+    this.selection.title = '';
+    this.selection.entryId = '';
+    this.selection.moduleName = '';
+    this.selection.rows = [];
+    this.selection.fields = new Map<string, DesktopPluginFieldSlot>();
   }
 
   private resText(res: Resource): string {
@@ -141,13 +292,60 @@ export struct SettingsPluginFields {
   build() {
     Scroll(this.fieldsScroller) {
       Column({ space: Sp.L }) {
-        if (this.selectedGroups().length > 0) {
+        if (this.selection.selected()) {
           Button($r('app.string.desktop_plugin_fields_all'), { buttonStyle: ButtonStyleMode.TEXTUAL })
             .key('desktopPluginNativeGroupsBack')
             .onClick((): void => {
               this.fieldsScroller.scrollTo({ xOffset: 0, yOffset: 0, animation: false });
               this.selectedGroup = '';
             })
+          /*
+           * 选中组直接渲一次，不再套 `ForEach(selectedGroups())`：组键不变时生成器
+           * 不重跑，会一直显示选中当时的旧快照。字段行仍按 `item.key` 常驻，
+           * 只由槽位把最新 `SettingItem` 送进来（见 `DesktopPluginFieldSlot`）。
+           */
+          Column({ space: 0 }) {
+            Text(this.selection.title)
+              .key('desktopPluginNativeGroupTitle-' + this.selection.title)
+              .fontSize(Fs.CAPTION)
+              .fontColor($r('sys.color.font_tertiary'))
+              .width('100%')
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+            Text(this.resText($r('app.string.desktop_plugin_fields_scope')) + ' ' +
+              (this.selection.moduleName.length > 0 ? this.selection.moduleName : this.selection.entryId))
+              .fontSize(Fs.CAPTION)
+              .fontColor($r('sys.color.font_tertiary'))
+              .width('100%')
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+            ForEach(this.selection.rows, (slot: DesktopPluginFieldSlot, index: number): void => {
+              Column() {
+                DesktopPluginFieldRow({
+                  slot: slot,
+                  divider: index < this.selection.rows.length - 1,
+                  onToggleSetting: (key: string, value: boolean): void => {
+                    this.onToggleSetting(key, value);
+                  },
+                  onPickChoice: (key: string, current: string, selection?: string): void => {
+                    this.onPickChoice(key, current, selection);
+                  },
+                  onEditText: (it: SettingItem): void => {
+                    this.onEditText(it);
+                  },
+                  onEditStruct: (it: SettingItem): void => {
+                    this.onEditStruct(it);
+                  },
+                  onResetSetting: (key: string): void => {
+                    this.onResetSetting(key);
+                  }
+                })
+              }
+              .width('100%')
+              .key('desktopPluginNativeField-' + slot.item.key)
+            }, (slot: DesktopPluginFieldSlot): string => slot.item.key)
+          }
+          .width('100%')
         } else {
           ForEach(this.groupsShown(), (group: DesktopPluginFieldGroup): void => {
             Button(group.moduleName.length > 0 ? group.moduleName : group.title,
@@ -161,51 +359,6 @@ export struct SettingsPluginFields {
               })
           }, (group: DesktopPluginFieldGroup): string => group.title)
         }
-        ForEach(this.selectedGroups(), (group: DesktopPluginFieldGroup): void => {
-          Column({ space: 0 }) {
-            Text(group.title)
-              .key('desktopPluginNativeGroupTitle-' + group.title)
-              .fontSize(Fs.CAPTION)
-              .fontColor($r('sys.color.font_tertiary'))
-              .width('100%')
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-            Text(this.resText($r('app.string.desktop_plugin_fields_scope')) + ' ' +
-              (group.moduleName.length > 0 ? group.moduleName : group.entryId))
-              .fontSize(Fs.CAPTION)
-              .fontColor($r('sys.color.font_tertiary'))
-              .width('100%')
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-            ForEach(group.items, (item: SettingItem, index: number): void => {
-              Column() {
-                SettingRow({
-                  item: item,
-                  divider: index < group.items.length - 1,
-                  desktopBusySend: false,
-                  onToggleSetting: (key: string, value: boolean) => {
-                    this.onToggleSetting(key, value);
-                  },
-                  onPickChoice: (key: string, current: string, selection?: string) => {
-                    this.onPickChoice(key, current, selection);
-                  },
-                  onEditText: (it: SettingItem) => {
-                    this.onEditText(it);
-                  },
-                  onEditStruct: (it: SettingItem) => {
-                    this.onEditStruct(it);
-                  },
-                  onResetSetting: (key: string) => {
-                    this.onResetSetting(key);
-                  }
-                })
-              }
-              .width('100%')
-              .key('desktopPluginNativeField-' + item.key)
-            }, (item: SettingItem): string => item.key)
-          }
-          .width('100%')
-        }, (group: DesktopPluginFieldGroup): string => group.title)
       }
       .width('100%')
       .padding({ left: 20, right: 20, top: 12, bottom: 24 })

@@ -29,7 +29,9 @@
 
 MatePad Edge 的隔离 QA 包已验证原版 Better Sidebar 0.33.0 的「侧边卡片」出现在原生设置内。宿主自己的预览版说明在嵌入视图中跳过，普通 WebUI 沿用引导。辅助功能树验证了原生设置容器和插件正文同时存在，并且启动授权参数未出现在其中。
 
-2026-12-11，普通浏览器用未经改动的 Better Sidebar 验证 `agentOpenTools` 经宿主进入原生 ArkTS 模型，并复位到精确默认值，真机未验证反向 UI 呈现。证据见 `dist/acceptance/20261211-tool-log-perf/plugin-setting-browser-model.json`。真机开关已恢复关闭，复位后仍显示「已覆盖」。证据见 `dist/acceptance/20261211-tool-log-perf/plugin-setting-device-observation.json`。
+2026-12-11，普通浏览器用未经改动的 Better Sidebar 验证 `agentOpenTools` 经宿主进入原生 ArkTS 模型，并复位到精确默认值。该证据只覆盖原版控件写入经宿主到 ArkTS 模型这一段，不含真机 UI 呈现。证据见 `dist/acceptance/20261211-tool-log-perf/plugin-setting-browser-model.json`。
+
+2026-12-11 真机跟进（同一挂载的原生设置分组）：在 MatePad Edge 的隔离 QA 包中打开开关会显示「已覆盖」，复位后恢复关闭并移除该标记，当前页面保持不变。字段改为订阅实时快照并忽略 Toggle 回声，宿主复位不再产生第二次覆盖。证据见 `dist/acceptance/20261211-native-plugin-settings-refresh/device-evidence.json`、`device-toggle-visual.json` 与 `device-baseline.json`。
 
 ### ArkTS 右侧坞中的原版插件页签（2026-12-10）
 

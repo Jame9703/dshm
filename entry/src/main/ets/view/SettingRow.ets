@@ -615,6 +615,8 @@ export struct SettingRow {
         Toggle({ type: ToggleType.Switch, isOn: this.item.boolValue }).systemMaterial(controlMaterial())
           .enabled(!this.item.readOnly)
           .onChange((on: boolean) => {
+            // 同值回调来自宿主回显，跳过它以免复位后再写入用户覆盖。
+            if (on === this.item.boolValue) { return; }
             this.onToggleSetting(this.item.key, on);
           })
       } else if (this.item.kind === SettingKind.CHOICE) {
