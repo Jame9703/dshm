@@ -56,10 +56,18 @@ export function settingsHandoffSource(source, enabled = true) {
   return changes.reduce((text, [before, after]) => replaceOne(text, before, after), original);
 }
 
+const onboardingHook = 'onboardingActive=useSessions(state=>{';
+const onboardingGuard = '/* DSHM_EMBED_SKIP_ONBOARDING */if(globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__==="settings")return false;';
+
+export function settingsEmbedOnboardingSource(source) {
+  const embedded = onboardingHook + onboardingGuard;
+  return source.includes(embedded) ? source : replaceOne(source, onboardingHook, embedded);
+}
+
 export function patchSettingsHandoff(stage) {
   const file = join(stage, settingsHandoffFile);
   const current = readFileSync(file, 'utf8');
-  const next = settingsHandoffSource(current);
+  const next = settingsEmbedOnboardingSource(settingsHandoffSource(current));
   if (current === next) return;
   const pending = file + '.dshm-' + process.pid + '.tmp';
   writeFileSync(pending, next);

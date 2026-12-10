@@ -1,0 +1,34 @@
+{
+  "name": "@deepseek-ai/dshm-native-plugin-surface",
+  "version": "0.0.0",
+  "private": true,
+  "description": "DSHM 端侧插件：把官方 settings.section 分区搬进原生设置页（ArkUI 外壳 + 嵌入 WebView 正文）。原生在 document start 写入 __DSHM_NATIVE_PLUGIN_SURFACE_MODE__='settings' 才生效；浏览器半边注册官方 main 槽位、用 renderFactorySlot 渲染真实 settings.section.view，并经 __DSHM_NATIVE_PLUGIN_SURFACE__ 暴露 snapshot()/select()。",
+  "type": "module",
+  "main": "lib/index.js",
+  "exports": {
+    ".": {
+      "default": "./lib/index.js"
+    },
+    "./client": {
+      "default": "./lib/client.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib/index.js",
+    "lib/client.js"
+  ],
+  "license": "MIT",
+  "dsh": {
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-slots",
+        "@deepseek-ai/dsh-client-ui-layout"
+      ]
+    }
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "~4.2.0-alpha.3"
+  }
+}

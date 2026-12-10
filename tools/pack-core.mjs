@@ -1335,6 +1335,7 @@ const DSHM_PLUGIN_PACKAGES = [
    * `dsh.profile.bundles` 的每个条目都会被 `resolveBundleDir` 解析，任一失败启动即抛。
    */
   { name: '@deepseek-ai/dshm-cloud-sync', dir: 'dshm-cloud-sync' },
+  { name: '@deepseek-ai/dshm-native-plugin-surface', dir: 'dshm-native-plugin-surface' },
   /*
    * 手机远程PC 侧栏入口（2026-11-30）——【2026-12-01 暂时隐藏：功能未做完】
    * 隐藏手段在 profile：保留 insert + 紧随 `disabled: true` 关掉该条目（见 cordis.patch.yml

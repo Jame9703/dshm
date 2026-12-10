@@ -52,6 +52,7 @@ import type { DesktopGeneralHostAccess } from '../desktop/DesktopGeneralHostPref
 import type { DesktopModelProviderAccess } from '../desktop/DesktopModelProviderReadiness';
 import type { DesktopHostActions } from '../desktop/DesktopHostActions';
 import type { DesktopPresetDefaultSync } from '../desktop/DesktopPresetDefaults';
+import { DESKTOP_NATIVE_PLUGIN_SECTION, DesktopNativePluginSurface } from '../desktop/DesktopNativePluginSurface';
 
 /** 设置面板（E108/E110/E114/E120） */
 @Component
@@ -148,6 +149,7 @@ export struct SettingsPane {
    * 空串 = 手机 / 设置其他分区 / 隐藏 ⇒ 语言行沿用随包八语。
    */
   @Prop localeSourceUrl: string = '';
+  @Prop desktopPluginSurfaceUrl: string = '';
   @Prop settingsCompact: boolean = false;
   desktopAccountHost?: DesktopHostActions;
   desktopRemoteFeedback?: DesktopRemoteFeedbackAccess;
@@ -198,7 +200,14 @@ export struct SettingsPane {
       if (this.desktopShortcuts) {
         Flex({ direction: this.settingsCompact ? FlexDirection.Column : FlexDirection.Row, alignItems: ItemAlign.Stretch }) {
           this.desktopNavigation()
-          if (this.bodyReady) { this.options() }
+          if (this.bodyReady) {
+            if (this.section === DESKTOP_NATIVE_PLUGIN_SECTION) {
+              DesktopNativePluginSurface({ launchUrl: this.desktopPluginSurfaceUrl, compact: this.settingsCompact,
+                onClose: (): void => { this.onSelectSection('settings.general'); } }).layoutWeight(1)
+            } else {
+              this.options()
+            }
+          }
         }.layoutWeight(1).width('100%')
       } else {
         this.tabBar()
@@ -466,6 +475,7 @@ export struct SettingsPane {
   private sectionLabel(id: string): Resource {
     if (id === 'account') { return $r('app.string.desktop_account_settings_title'); }
     if (id === DESKTOP_REMOTE_CONNECTION) { return $r('app.string.desktop_remote_connection_title'); }
+    if (id === DESKTOP_NATIVE_PLUGIN_SECTION) { return $r('app.string.desktop_native_plugin_surface_section'); }
     return id === 'dshm-cloud-sync' ? $r('app.string.desktop_cloud_sync_section') : settingsSectionLabelRes(id);
   }
 
@@ -490,6 +500,7 @@ export struct SettingsPane {
   private sectionGlyph(id: string): Resource {
     if (id === 'account') { return $r('app.media.dsh_settings_nav_account'); }
     if (id === DESKTOP_REMOTE_CONNECTION) { return $r('app.media.dsh_remote_connection_outline'); }
+    if (id === DESKTOP_NATIVE_PLUGIN_SECTION) { return $r('app.media.dsh_settings_plugins'); }
     if (id === 'settings.models') { return $r('app.media.dsh_settings_data'); }
     if (id === 'settings.presets') { return $r('app.media.dsh_settings_presets'); }
     if (id === 'settings.plugins') { return $r('app.media.dsh_settings_plugins'); }

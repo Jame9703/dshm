@@ -31,6 +31,8 @@ export interface DesktopSettingsSurfaceParams {
   mode: ThemeColorMode;
   ownerEpoch: number;
   section: string;
+  /** 宿主启动链接（已认证）。「原始插件接口」分区用它做同源沙箱页的地址。 */
+  launchUrl: string;
   accountNotices?: DesktopAccountNotices;
   accountDetails?: DesktopAccountDetailsAccess;
   host?: DesktopHostActions;
@@ -135,6 +137,7 @@ export function buildDesktopSettingsSurface(params: DesktopSettingsSurfaceParams
       // Host handles are mount-only on the settings page and its descendants.
       ForEach([params.ownerEpoch], (_epoch: number): void => {
         IndexContent({ desktopSection: params.section, desktopSettingsCompact: params.compact,
+          desktopLaunchUrl: params.launchUrl,
           desktopAccountNotices: params.accountNotices, desktopAccountDetails: params.accountDetails,
           desktopAccountHost: params.host, desktopGeneralHost: params.generalHost, desktopModelProviders: params.modelProviders,
           desktopRemoteFeedback: params.remoteFeedback, desktopCodingTools: params.codingTools,

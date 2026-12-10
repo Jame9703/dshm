@@ -148,7 +148,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import { runInNewContext } from 'node:vm';
-import { settingsHandoffFile, settingsHandoffSource } from './lib/settings-handoff.mjs';
+import { settingsEmbedOnboardingSource, settingsHandoffFile, settingsHandoffSource } from './lib/settings-handoff.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, '..');
@@ -1792,6 +1792,7 @@ const INJECTED_PATCHES = [
 function auditSettingsHandoff(text) {
   try {
     if (settingsHandoffSource(text) !== text) return ['随包设置缺少交接补丁'];
+    if (settingsEmbedOnboardingSource(text) !== text) return ['随包设置缺少原生嵌入引导守卫'];
     const start = text.indexOf('function SettingsPanel(');
     const end = text.indexOf('function SettingsRoot(', start);
     assert(start >= 0 && end > start, '找不到随包 SettingsPanel');
@@ -1801,6 +1802,7 @@ function auditSettingsHandoff(text) {
       react: { useId: () => 'title', useRef: () => ({ current: null }) },
       react_dom: { createPortal: (value) => value },
       _deepseek_ai_dsh_client_ui_primitives: { useModalLayer: () => {} },
+      _deepseek_ai_dsh_client_ui_primitives_client: { useModalLayer: () => {} },
       SettingsRoot_module_css_default: {}, clsx: () => '', navIcon: () => null, document: { body: {} },
     });
     const activeSections = (node) => {

@@ -32,6 +32,7 @@ import type { DesktopAccountSettingsIdentity } from '../desktop/DesktopAccountSe
 import type { DesktopPresetDefaultSync } from '../desktop/DesktopPresetDefaults';
 import { desktopPiAiReasoningLabel } from '../desktop/DesktopPiAiReasoning';
 import { isDesktopPiAiCatalogRoute } from '../desktop/DesktopPiAiInheritance';
+import { DESKTOP_NATIVE_PLUGIN_SECTION } from '../desktop/DesktopNativePluginSurface';
 import type { SettingsNamespaceState, SettingsPathWrite } from 'appstate';
 import { emptyDesktopCodingToolsSnapshot } from '../desktop/DesktopCodingTools';
 import type { DesktopCodingToolsSnapshot } from '../desktop/DesktopCodingTools';
@@ -394,6 +395,11 @@ export struct IndexContent {
   private pendingDesktopAccountSection: boolean = false;
   pageLifecycle?: IndexPageLifecycle;
   desktopSection: string = '';
+  /**
+   * 宿主启动链接（**已认证**）：由 DesktopWorkspace 经 DesktopSettingsSurface 传入。
+   * 只用于「原始插件接口」分区的同源沙箱页；空串时该分区显示"没有可用地址"。
+   */
+  desktopLaunchUrl: string = '';
   @Prop desktopSettingsCompact: boolean = false;
   onCloseSettings: () => void = (): void => {};
   onStartPresetCreator?: () => void;
@@ -1142,6 +1148,14 @@ export struct IndexContent {
     if (this.desktopSection) {
       this.panelRegistry.register({ id: 'dshm-cloud-sync', location: PanelLocation.SETTINGS, owner: 'dshm',
         label: this.localized($r('app.string.index_panel_cloud_sync')), order: 50, available: (): boolean => true });
+      /*
+       * 「原始插件接口」：插件自带的设置页（WebUI 侧原版 settings）在桌面设置里的**显式入口**。
+       * 排序 45：紧跟官方「插件清单」之后、核心之前——它属于"官方插件体系"的延伸，
+       * 而不是端侧补充的运维段。正文由 DesktopNativePluginSurface 承担（原生选择器 + 同源沙箱页）。
+       */
+      this.panelRegistry.register({ id: DESKTOP_NATIVE_PLUGIN_SECTION, location: PanelLocation.SETTINGS, owner: 'dshm',
+        label: this.localized($r('app.string.desktop_native_plugin_surface_section')), order: 45,
+        available: (): boolean => true });
       this.desktopSettingsEntry = true;
       this.desktopSettingsVisible = true;
       this.observeSettingsChordWindow();
@@ -5097,6 +5111,7 @@ const stopped: OpResult = await host.stop(`Index 核心操作：${id}`);
     settingsSection: this.nav.settingsSection,
     desktopShortcuts: this.desktopSettingsEntry,
     localeSourceUrl: this.desktopSettingsLocaleSourceUrl(),
+    desktopPluginSurfaceUrl: this.desktopSettingsEntry && this.stackPage === StackPage.MAIN ? this.desktopLaunchUrl : '',
     desktopSettingsCompact: this.desktopSettingsCompact,
     desktopAccountHost: this.desktopAccountHost, desktopAccountIdentity: this.desktopAccountIdentity,
     desktopRemoteFeedback: this.desktopRemoteFeedback,

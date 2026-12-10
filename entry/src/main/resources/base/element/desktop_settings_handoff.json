@@ -1,6 +1,16 @@
 {
   "string": [
     { "name": "desktop_settings_open_web_section", "value": "在兼容 WebUI 中打开当前设置" },
-    { "name": "desktop_settings_open_web_label", "value": "在 WebUI 打开" }
+    { "name": "desktop_settings_open_web_label", "value": "在 WebUI 打开" },
+    { "name": "desktop_native_plugin_surface_section", "value": "插件接口" },
+    { "name": "desktop_native_plugin_surface_title", "value": "原始插件设置" },
+    { "name": "desktop_native_plugin_surface_loading", "value": "正在载入插件设置页…" },
+    { "name": "desktop_native_plugin_surface_unavailable", "value": "当前没有可用的宿主地址，无法打开插件设置页。" },
+    { "name": "desktop_native_plugin_surface_origin", "value": "只接受不带凭据的 HTTP/HTTPS 宿主地址。" },
+    { "name": "desktop_native_plugin_surface_failed", "value": "插件设置页加载失败，请重试。" },
+    { "name": "desktop_native_plugin_surface_retry", "value": "重试" },
+    { "name": "desktop_native_plugin_surface_reload", "value": "重新载入" },
+    { "name": "desktop_native_plugin_surface_empty", "value": "插件尚未提供可切换的设置分区。" },
+    { "name": "desktop_native_plugin_surface_select_failed", "value": "插件设置页拒绝了这次分区切换。" }
   ]
 }

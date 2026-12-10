@@ -1,6 +1,16 @@
 {
   "string": [
     { "name": "desktop_settings_open_web_section", "value": "Open this settings section in WebUI" },
-    { "name": "desktop_settings_open_web_label", "value": "Open in WebUI" }
+    { "name": "desktop_settings_open_web_label", "value": "Open in WebUI" },
+    { "name": "desktop_native_plugin_surface_section", "value": "Plugin interfaces" },
+    { "name": "desktop_native_plugin_surface_title", "value": "Original plugin settings" },
+    { "name": "desktop_native_plugin_surface_loading", "value": "Loading the plugin settings page…" },
+    { "name": "desktop_native_plugin_surface_unavailable", "value": "No host address is available, so the plugin settings page cannot open." },
+    { "name": "desktop_native_plugin_surface_origin", "value": "Only an HTTP or HTTPS host address without credentials is accepted." },
+    { "name": "desktop_native_plugin_surface_failed", "value": "The plugin settings page failed to load. Please retry." },
+    { "name": "desktop_native_plugin_surface_retry", "value": "Retry" },
+    { "name": "desktop_native_plugin_surface_reload", "value": "Reload" },
+    { "name": "desktop_native_plugin_surface_empty", "value": "The plugin does not expose any settings sections yet." },
+    { "name": "desktop_native_plugin_surface_select_failed", "value": "The plugin settings page rejected this section switch." }
   ]
 }

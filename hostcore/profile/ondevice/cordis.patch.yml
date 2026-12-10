@@ -800,6 +800,11 @@
     - id: dshm-cloud-sync
       name: '@deepseek-ai/dshm-cloud-sync'
 
+# 原生设置面板的插件槽。客户端只在原生嵌入容器指定模式时挂载界面。
+- insert:
+    - id: dshm-native-plugin-surface
+      name: '@deepseek-ai/dshm-native-plugin-surface'
+
 # ⑬c2 设备与连接面板（2026-12-07）
 #
 # 设备控制和远程连接由同一客户端插件提供；保持服务依赖与侧栏面板注册一致。

@@ -7741,7 +7741,7 @@ struct DesktopWorkspace {
       'settings.general' : this.settingsSection;
     return { compact: this.settingsSurfaceSize?.compact ?? false, mode: this.workspaceColorMode(),
       ownerEpoch: this.settingsOwnerEpoch,
-      section: section, accountNotices: this.data?.accountNotices, accountDetails: accountDetails,
+      section: section, launchUrl: this.hostUrl, accountNotices: this.data?.accountNotices, accountDetails: accountDetails,
       host: actions, remoteFeedback: this.remoteFeedbackAccess, generalHost: generalHost, modelProviders: modelProviders,
       codingTools: this.codingTools, changeCodingTools: (enabled: boolean): void => { this.data?.codingTools.setEnabled(enabled); },
       close: (): void => { this.closeSettings(true); },
