@@ -1,5 +1,6 @@
 ﻿import { webview } from '@kit.ArkWeb';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { KeyCode } from '@kit.InputKit';
 import { url } from '@kit.ArkTS';
 import { getArray, getBoolean, getString, parseJson } from 'connection';
 
@@ -45,6 +46,15 @@ export const DESKTOP_NATIVE_PLUGIN_MODE_SESSION_HEADER: string = 'session-header
  * 会话归属沿用 `session-header` 的注入（精确会话 id），页面据此判断"当前本地会话的全局菜单"。
  */
 export const DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY: string = 'shell-overlay';
+/**
+ * 工作台级「原生菜单」：同一份同源透明 ArkWeb 继续提供原版插件菜单模型（`menuItems`），
+ * 但菜单本身由原生 ArkUI 控件绘制；页面只保留选择之后的原版提示 / 弹窗。
+ *
+ * 与 `shell-overlay` 的差别：`shell-overlay` 把原版 React 菜单整页画出来；本形态把
+ * `menuOpen` / `menuItems` 渲染成原生行，原版菜单仍可通过原生兜底控件
+ * （`onShowOriginalMenu`）退回 `shell-overlay`。归属会话的注入与 `shell-overlay` 相同。
+ */
+export const DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU: string = 'native-menu';
 
 const STATE_UNAVAILABLE: string = 'unavailable';
 const STATE_LOADING: string = 'loading';
@@ -53,6 +63,8 @@ const STATE_FAILED: string = 'failed';
 
 /** 一个上限：分区清单来自页面，异常页面不能让我们建出无限行。 */
 const MAX_SECTIONS: number = 64;
+/** 菜单行上限：菜单模型同样来自页面，超量一律截断而不是无限建行。 */
+const MAX_MENU_ITEMS: number = 128;
 /** 分区按钮文案的字符上限：页面给的 label 只作为按钮文字，超长一律截断。 */
 const MAX_SECTION_LABEL_CHARS: number = 64;
 /** 就绪文档的轮询周期：页面内点击与原生点击都会改 selected，需要跟手。 */
@@ -66,20 +78,46 @@ export interface DesktopNativePluginSection {
   label: string;
 }
 
+/**
+ * 原版插件菜单的一行（扁平表，靠 `parentId` 表达层级）。
+ * 原生按已知图标键选择本地资源，文本使用统一的菜单标签校验。
+ */
+export interface DesktopNativePluginMenuItem {
+  id: string;
+  parentId: string;
+  label: string;
+  disabled: boolean;
+  checked: boolean;
+  separatorBefore: boolean;
+  hasChildren: boolean;
+  iconKey: string;
+}
+
 /** `snapshot()` 的归一化结果（字段缺失时一律按"未就绪"处理）。 */
 export interface DesktopNativePluginSnapshot {
   ready: boolean;
   sections: DesktopNativePluginSection[];
   selected: string;
   closeRequested: boolean;
+  /** 原版菜单是否打开；false 时不画原生行，只保留「原版菜单」兜底控件。 */
+  menuOpen: boolean;
+  /** 扁平原版菜单模型，顺序即页面给出的顺序。 */
+  menuItems: DesktopNativePluginMenuItem[];
+  /** 页面浮层（提示 / 弹窗）是否可见：原生形态只在这时露出透明 ArkWeb。 */
+  overlayVisible: boolean;
+  /** 页面浮层是否要接管输入；非模态提示为 false，输入仍交给原生控件。 */
+  overlayInteractive: boolean;
+  /** 页面给出的失败原因（如 `menu-empty`）；空串表示没有额外原因。 */
+  error: string;
 }
 
 export function emptyDesktopNativePluginSnapshot(): DesktopNativePluginSnapshot {
-  return { ready: false, sections: [], selected: '', closeRequested: false };
+  return { ready: false, sections: [], selected: '', closeRequested: false,
+    menuOpen: false, menuItems: [], overlayVisible: false, overlayInteractive: false, error: '' };
 }
 
 /**
- * 宿主形态归一化：只放行四个显式取值，其余（含空串 / 未知值）一律按设置分区处理。
+ * 宿主形态归一化：只放行五个显式取值，其余（含空串 / 未知值）一律按设置分区处理。
  *
  * 【为什么不让未知值透传】模式字符串会在文档开始写进页面全局，页面据此切形态；
  * 透传任意字符串等于把"宿主长什么样"交给外部输入。
@@ -96,6 +134,9 @@ export function desktopNativePluginSurfaceMode(value: string): string {
   }
   if (value === DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY) {
     return DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY;
+  }
+  if (value === DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU) {
+    return DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU;
   }
   return DESKTOP_NATIVE_PLUGIN_MODE_SETTINGS;
 }
@@ -172,6 +213,25 @@ export function sameDesktopNativePluginSections(left: DesktopNativePluginSection
   return true;
 }
 
+/** 两份菜单模型是否相同（逐字段、含顺序）。相同就不再整体替换 @State。 */
+export function sameDesktopNativePluginMenuItems(left: DesktopNativePluginMenuItem[],
+  right: DesktopNativePluginMenuItem[]): boolean {
+  if (left.length !== right.length) {
+    return false;
+  }
+  for (let i = 0; i < left.length; i++) {
+    const a: DesktopNativePluginMenuItem = left[i];
+    const b: DesktopNativePluginMenuItem = right[i];
+    if (a.id !== b.id || a.parentId !== b.parentId || a.label !== b.label ||
+      a.disabled !== b.disabled || a.checked !== b.checked ||
+      a.separatorBefore !== b.separatorBefore || a.hasChildren !== b.hasChildren ||
+      a.iconKey !== b.iconKey) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /**
  * 解析 `snapshot()` 的返回文本。
  *
@@ -187,6 +247,10 @@ export function parseDesktopNativePluginSnapshot(text: string): DesktopNativePlu
   const ready: boolean = getBoolean(root, 'ready') ?? false;
   const selected: string = getString(root, 'selected') ?? '';
   const closeRequested: boolean = getBoolean(root, 'closeRequested') ?? false;
+  const menuOpen: boolean = getBoolean(root, 'menuOpen') ?? false;
+  const overlayVisible: boolean = getBoolean(root, 'overlayVisible') ?? false;
+  const overlayInteractive: boolean = getBoolean(root, 'overlayInteractive') ?? false;
+  const error: string = getString(root, 'error') ?? '';
   const rows: Object[] = getArray(root, 'sections') ?? [];
   const sections: DesktopNativePluginSection[] = [];
   for (let i = 0; i < rows.length && sections.length < MAX_SECTIONS; i++) {
@@ -200,7 +264,35 @@ export function parseDesktopNativePluginSnapshot(text: string): DesktopNativePlu
     const section: DesktopNativePluginSection = { id: id, label: getString(rows[i], 'label') ?? '' };
     sections.push(section);
   }
-  return { ready: ready, sections: sections, selected: selected, closeRequested: closeRequested };
+  const menuRows: Object[] = getArray(root, 'menuItems') ?? [];
+  const menuItems: DesktopNativePluginMenuItem[] = [];
+  for (let i = 0; i < menuRows.length && menuItems.length < MAX_MENU_ITEMS; i++) {
+    const id: string = getString(menuRows[i], 'id') ?? '';
+    if (id.length === 0) {
+      continue;
+    }
+    if (menuItems.some((item: DesktopNativePluginMenuItem): boolean => item.id === id)) {
+      continue;
+    }
+    let parentId: string = getString(menuRows[i], 'parentId') ?? '';
+    if (parentId.length > 256) {
+      parentId = parentId.substring(0, 256);
+    }
+    const item: DesktopNativePluginMenuItem = {
+      id: id,
+      parentId: parentId,
+      label: safeDesktopNativePluginLabel(getString(menuRows[i], 'label') ?? '', ''),
+      disabled: getBoolean(menuRows[i], 'disabled') ?? false,
+      checked: getBoolean(menuRows[i], 'checked') ?? false,
+      separatorBefore: getBoolean(menuRows[i], 'separatorBefore') ?? false,
+      hasChildren: getBoolean(menuRows[i], 'hasChildren') ?? false,
+      iconKey: safeDesktopNativePluginLabel(getString(menuRows[i], 'iconKey') ?? '', '')
+    };
+    menuItems.push(item);
+  }
+  return { ready: ready, sections: sections, selected: selected, closeRequested: closeRequested,
+    menuOpen: menuOpen, menuItems: menuItems, overlayVisible: overlayVisible,
+    overlayInteractive: overlayInteractive, error: error };
 }
 
 @Component
@@ -213,6 +305,8 @@ export struct DesktopNativePluginSurface {
   @Prop @Watch('sessionChanged') sessionId: string = '';
   /** 页面请求关闭（closeRequested）时调用；由宿主决定退回哪个分区。 */
   onClose: () => void = (): void => {};
+  /** 原生菜单里的兜底控件：请求宿主退回 `shell-overlay`（原版 React 菜单）。 */
+  onShowOriginalMenu: () => void = (): void => {};
   @Prop compact: boolean = false;
 
   @State private surfaceState: string = STATE_UNAVAILABLE;
@@ -222,6 +316,18 @@ export struct DesktopNativePluginSurface {
   @State private catalogReady: boolean = false;
   /** 选择被页面拒绝时的提示；加载失败另有整块失败卡。 */
   @State private notice: string = '';
+  /** 原版菜单模型（native-menu 形态）：是否打开、扁平行、浮层可见 / 可交互。 */
+  @State private menuOpen: boolean = false;
+  @State private menuItems: DesktopNativePluginMenuItem[] = [];
+  @State private overlayVisible: boolean = false;
+  @State private overlayInteractive: boolean = false;
+  /** 原生菜单当前浏览的父级路径（空 = 顶层）；子菜单按 parentId 取。 */
+  @State private menuPath: string[] = [];
+  /** 原生菜单的焦点 / 悬停行，用于高亮与键盘导航。 */
+  @State private menuFocus: string = '';
+  @State private menuHover: string = '';
+  /** 页面给出 `menu-empty` 时只自动退回原版菜单一次，避免重启循环。 */
+  private originalFallbackOnce: boolean = false;
   private shellUrl: string = 'about:blank';
   private controllerAttached: boolean = false;
 
@@ -278,6 +384,14 @@ export struct DesktopNativePluginSurface {
     this.sections = [];
     this.selected = '';
     this.notice = '';
+    this.menuOpen = false;
+    this.menuItems = [];
+    this.overlayVisible = false;
+    this.overlayInteractive = false;
+    this.menuPath = [];
+    this.menuFocus = '';
+    this.menuHover = '';
+    this.originalFallbackOnce = false;
     if (!this.alive) {
       this.origin = '';
       this.surfaceState = STATE_UNAVAILABLE;
@@ -298,16 +412,27 @@ export struct DesktopNativePluginSurface {
     this.loadSurface();
   }
 
-  /** 宿主形态是否属于"整页宿主"（右侧坞 / 主区插件面板 / 会话头部浮层 / 全局浮层）：这类页面的首帧比设置分区慢。 */
+  /** 宿主形态是否属于"整页宿主"（右侧坞 / 主区插件面板 / 会话头部浮层 / 两个工作台浮层）：这类页面的首帧比设置分区慢。 */
   private pageHost(): boolean {
     const mode: string = desktopNativePluginSurfaceMode(this.mode);
     return mode === DESKTOP_NATIVE_PLUGIN_MODE_RIGHT_DOCK || mode === DESKTOP_NATIVE_PLUGIN_MODE_MAIN_PANEL ||
-      mode === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_HEADER || mode === DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY;
+      mode === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_HEADER || mode === DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY ||
+      mode === DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU;
   }
 
   /** 工作台全局浮层：透明底、无原生标题 / 分区 chips，加载与失败走有界可关闭卡片。 */
   private shellOverlayMode(): boolean {
     return desktopNativePluginSurfaceMode(this.mode) === DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY;
+  }
+
+  /** 工作台原生菜单：同一块透明 ArkWeb 只给快照 / 原版提示，菜单行由原生控件绘制。 */
+  private nativeMenuMode(): boolean {
+    return desktopNativePluginSurfaceMode(this.mode) === DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU;
+  }
+
+  /** 两个工作台浮层共用"无原生标题、透明底、失败卡"的外壳。 */
+  private overlayMode(): boolean {
+    return this.shellOverlayMode() || this.nativeMenuMode();
   }
 
   private navigationTimeout(): number {
@@ -367,8 +492,8 @@ export struct DesktopNativePluginSurface {
 
   /**
    * 文档开始注入：
-   *   1) 模式写成字符串（settings / right-dock / main-panel / session-header），页面据此切形态；
-   *   2) 会话归属形态（右侧坞、会话头部浮层）额外写入**精确**会话 id，页面用它对上当前本地会话；
+   *   1) 模式写成字符串（settings / right-dock / main-panel / session-header / shell-overlay / native-menu）；
+   *   2) 会话归属形态（右侧坞、会话头部浮层、两个工作台浮层）额外写入**精确**会话 id，页面用它对上当前本地会话；
    *   3) 只对顶层文档生效，跨源文档 / 子帧不注入任何东西。
    */
   private startScripts(): Array<ScriptItem> {
@@ -377,7 +502,8 @@ export struct DesktopNativePluginSurface {
     const hostMode: string = desktopNativePluginSurfaceMode(this.mode);
     const sessionAssignment: string = hostMode === DESKTOP_NATIVE_PLUGIN_MODE_RIGHT_DOCK ||
       hostMode === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_HEADER ||
-      hostMode === DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY ?
+      hostMode === DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY ||
+      hostMode === DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU ?
       `globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__ = ${session};` : '';
     const script: string = `if (window === window.top) { try {
       globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__ = ${mode};
@@ -389,18 +515,20 @@ export struct DesktopNativePluginSurface {
 
   private snapshotScript(): string {
     const origin: string = JSON.stringify(this.origin);
+    const empty: string = JSON.stringify({ ready: false, sections: [], selected: "", closeRequested: false,
+      menuOpen: false, menuItems: [], overlayVisible: false, overlayInteractive: false, error: "" });
     return `(function () {
       try {
         if (window.location.origin !== ${origin}) {
-          return JSON.stringify({ ready: false, sections: [], selected: "", closeRequested: false });
+          return ${JSON.stringify(empty)};
         }
         var api = globalThis.__DSHM_NATIVE_PLUGIN_SURFACE__;
         if (!api || typeof api.snapshot !== "function") {
-          return JSON.stringify({ ready: false, sections: [], selected: "", closeRequested: false });
+          return ${JSON.stringify(empty)};
         }
         var value = api.snapshot();
         if (!value || typeof value !== "object") {
-          return JSON.stringify({ ready: false, sections: [], selected: "", closeRequested: false });
+          return ${JSON.stringify(empty)};
         }
         var list = Array.isArray(value.sections) ? value.sections : [];
         var sections = [];
@@ -411,14 +539,37 @@ export struct DesktopNativePluginSurface {
           if (!id) { continue; }
           sections.push({ id: id, label: typeof row.label === "string" ? row.label : "" });
         }
+        var menuList = Array.isArray(value.menuItems) ? value.menuItems : [];
+        var menuItems = [];
+        for (var j = 0; j < menuList.length && menuItems.length < ${MAX_MENU_ITEMS}; j++) {
+          var entry = menuList[j];
+          if (!entry || typeof entry !== "object") { continue; }
+          var itemId = typeof entry.id === "string" ? entry.id : "";
+          if (!itemId) { continue; }
+          menuItems.push({
+            id: itemId,
+            parentId: typeof entry.parentId === "string" ? entry.parentId : "",
+            label: typeof entry.label === "string" ? entry.label : "",
+            disabled: entry.disabled === true,
+            checked: entry.checked === true,
+            separatorBefore: entry.separatorBefore === true,
+            hasChildren: entry.hasChildren === true,
+            iconKey: typeof entry.iconKey === "string" ? entry.iconKey : ""
+          });
+        }
         return JSON.stringify({
           ready: value.ready === true,
           sections: sections,
           selected: typeof value.selected === "string" ? value.selected : "",
-          closeRequested: value.closeRequested === true
+          closeRequested: value.closeRequested === true,
+          menuOpen: value.menuOpen === true,
+          menuItems: menuItems,
+          overlayVisible: value.overlayVisible === true,
+          overlayInteractive: value.overlayInteractive === true,
+          error: typeof value.error === "string" ? value.error : ""
         });
       } catch (err) {
-        return JSON.stringify({ ready: false, sections: [], selected: "", closeRequested: false });
+        return ${JSON.stringify(empty)};
       }
     })()`;
   }
@@ -495,8 +646,10 @@ export struct DesktopNativePluginSurface {
 
   private consume(text: string): void {
     const snapshot: DesktopNativePluginSnapshot = parseDesktopNativePluginSnapshot(text);
+    // 浮层 / 菜单字段即使在 ready=false 时也要跟手：原版提示换成原生输入时 ready 可能仍是 false。
+    this.applyOverlaySnapshot(snapshot);
     // 全局菜单退出后会上报 ready=false 和 closeRequested=true。先释放浮层，恢复原生工作台的输入。
-    if (snapshot.closeRequested && (snapshot.ready || this.shellOverlayMode())) {
+    if (snapshot.closeRequested && (snapshot.ready || this.overlayMode())) {
       if (!this.closedOnce) {
         this.closedOnce = true;
         this.onClose();
@@ -504,6 +657,11 @@ export struct DesktopNativePluginSurface {
       return;
     }
     if (!snapshot.ready) {
+      // 原版表为空（无菜单可投影）：自动退回 `shell-overlay`，让原版 React 菜单照常可达。
+      if (this.nativeMenuMode() && snapshot.error === 'menu-empty' && !this.originalFallbackOnce) {
+        this.originalFallbackOnce = true;
+        this.onShowOriginalMenu();
+      }
       return;
     }
     this.catalogReady = true;
@@ -517,6 +675,50 @@ export struct DesktopNativePluginSurface {
       // 页面确认了新的选中 ⇒ 之前"被拒绝"的提示已过期。
       this.notice = '';
     }
+  }
+
+  /** 原生菜单 / 原版浮层的状态同步：只在实际变化时写 @State，避免每 900ms 一次全树重绘。 */
+  private applyOverlaySnapshot(snapshot: DesktopNativePluginSnapshot): void {
+    const wasVisible: boolean = this.menuRowsVisible();
+    if (this.menuOpen !== snapshot.menuOpen) {
+      this.menuOpen = snapshot.menuOpen;
+    }
+    if (!sameDesktopNativePluginMenuItems(this.menuItems, snapshot.menuItems)) {
+      this.menuItems = snapshot.menuItems;
+      this.pruneMenuPath();
+    }
+    if (this.overlayVisible !== snapshot.overlayVisible) {
+      this.overlayVisible = snapshot.overlayVisible;
+    }
+    if (this.overlayInteractive !== snapshot.overlayInteractive) {
+      this.overlayInteractive = snapshot.overlayInteractive;
+    }
+    // 页面投影可能出现得比"打开菜单"早（同步空表 / 先给模型后开弹层）：两边任一为真即算打开。
+    const nowVisible: boolean = this.menuRowsVisible();
+    if (nowVisible && !wasVisible) {
+      this.menuPath = [];
+      this.menuFocus = '';
+      this.scheduleMenuFocus();
+    } else if (!nowVisible && this.menuPath.length > 0) {
+      this.menuPath = [];
+      this.menuFocus = '';
+    }
+  }
+
+  /** 原生行是否可见：页面投影有行且没有原版浮层盖住，或页面明确说菜单打开。 */
+  private menuRowsVisible(): boolean {
+    if (this.menuOpen) {
+      return true;
+    }
+    return this.menuItems.length > 0 && !this.overlayVisible;
+  }
+
+  /** 原生菜单卡片是否要出现：有行就画菜单；一行没有但页面已就绪时只保留兜底控件。 */
+  private nativeMenuVisible(): boolean {
+    if (this.surfaceState !== STATE_READY || this.overlayVisible) {
+      return false;
+    }
+    return this.menuRowsVisible() || this.menuItems.length === 0;
   }
 
   private choose(id: string): void {
@@ -562,11 +764,207 @@ export struct DesktopNativePluginSurface {
     this.bridgeDeadline = 0;
     this.sections = [];
     this.selected = '';
+    this.menuOpen = false;
+    this.menuItems = [];
+    this.overlayVisible = false;
+    this.overlayInteractive = false;
+    this.menuPath = [];
+    this.menuFocus = '';
+    this.menuHover = '';
+    this.originalFallbackOnce = false;
     this.surfaceState = STATE_FAILED;
   }
 
   private text(res: Resource): string {
     return this.getUIContext().getHostContext()?.resourceManager.getStringSync(res.id) ?? '';
+  }
+
+  private menuRowId(id: string): string {
+    return 'desktopNativePluginMenuRow-' + id;
+  }
+
+  /** 当前浏览层级的父 id；空串即顶层。 */
+  private currentMenuParent(): string {
+    return this.menuPath.length === 0 ? '' : this.menuPath[this.menuPath.length - 1];
+  }
+
+  /**
+   * 当前层级的可见行：按页面给出的顺序取 `parentId` 命中的项。
+   * 顶层 = `parentId` 为空 / 指向不存在的父（孤儿行不能消失）。
+   */
+  private currentMenuItems(): DesktopNativePluginMenuItem[] {
+    const parent: string = this.currentMenuParent();
+    const known: Set<string> = new Set<string>();
+    for (let i = 0; i < this.menuItems.length; i++) {
+      known.add(this.menuItems[i].id);
+    }
+    const rows: DesktopNativePluginMenuItem[] = [];
+    for (let i = 0; i < this.menuItems.length; i++) {
+      const item: DesktopNativePluginMenuItem = this.menuItems[i];
+      const orphan: boolean = item.parentId.length === 0 || !known.has(item.parentId);
+      if (parent.length === 0 ? orphan : item.parentId === parent) {
+        rows.push(item);
+      }
+    }
+    return rows;
+  }
+
+  /** 菜单模型换新后，丢掉已经消失的父级，避免停在空层级。 */
+  private pruneMenuPath(): void {
+    if (this.menuPath.length === 0) {
+      return;
+    }
+    const known: Set<string> = new Set<string>();
+    for (let i = 0; i < this.menuItems.length; i++) {
+      known.add(this.menuItems[i].id);
+    }
+    let keep: number = this.menuPath.length;
+    while (keep > 0 && !known.has(this.menuPath[keep - 1])) {
+      keep--;
+    }
+    if (keep !== this.menuPath.length) {
+      this.menuPath = this.menuPath.slice(0, keep);
+    }
+  }
+
+  private activateMenuRow(item: DesktopNativePluginMenuItem): void {
+    if (item.disabled) {
+      return;
+    }
+    if (item.hasChildren) {
+      this.enterMenu(item);
+      return;
+    }
+    // 只对叶子行回传 id；父行只做原生层级浏览。
+    this.choose(item.id);
+  }
+
+  private enterMenu(item: DesktopNativePluginMenuItem): void {
+    if (item.disabled || !item.hasChildren) {
+      return;
+    }
+    this.menuPath = this.menuPath.concat([item.id]);
+    this.menuFocus = '';
+    this.menuHover = '';
+    this.scheduleMenuFocus();
+  }
+
+  private backMenu(): void {
+    if (this.menuPath.length === 0) {
+      return;
+    }
+    this.menuPath = this.menuPath.slice(0, this.menuPath.length - 1);
+    this.menuFocus = '';
+    this.menuHover = '';
+    this.scheduleMenuFocus();
+  }
+
+  private requestMenuFocus(id: string): boolean {
+    try {
+      this.getUIContext().getFocusController().requestFocus(id);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /** 打开菜单 / 换层后把焦点放到第一行可用的行；原版弹窗接管输入时不抢焦点。 */
+  private scheduleMenuFocus(): void {
+    setTimeout((): void => {
+      if (!this.alive || !this.menuRowsVisible() ||
+        (this.overlayVisible && this.overlayInteractive)) {
+        return;
+      }
+      const rows: DesktopNativePluginMenuItem[] = this.currentMenuItems();
+      for (let i = 0; i < rows.length; i++) {
+        if (!rows[i].disabled) {
+          this.requestMenuFocus(this.menuRowId(rows[i].id));
+          return;
+        }
+      }
+    }, 80);
+  }
+
+  private menuKey(event: KeyEvent, item: DesktopNativePluginMenuItem, index: number): boolean {
+    if (event.type !== KeyType.Down || event.metaKey === 1 ||
+      event.getModifierKeyState?.(['Ctrl']) === true || event.getModifierKeyState?.(['Alt']) === true) {
+      return false;
+    }
+    const key: number = event.keyCode;
+    if (key === KeyCode.KEYCODE_ENTER || key === KeyCode.KEYCODE_NUMPAD_ENTER ||
+      key === KeyCode.KEYCODE_SPACE) {
+      this.activateMenuRow(item);
+      event.stopPropagation();
+      return true;
+    }
+    if (key === KeyCode.KEYCODE_DPAD_RIGHT && item.hasChildren) {
+      this.enterMenu(item);
+      event.stopPropagation();
+      return true;
+    }
+    if (key === KeyCode.KEYCODE_ESCAPE || key === KeyCode.KEYCODE_DPAD_LEFT) {
+      if (this.menuPath.length > 0) {
+        this.backMenu();
+        event.stopPropagation();
+        return true;
+      }
+      // 顶层 Esc / 左键交回宿主：宿主负责销毁整个浮层。
+      return false;
+    }
+    if (key !== KeyCode.KEYCODE_DPAD_UP && key !== KeyCode.KEYCODE_DPAD_DOWN &&
+      key !== KeyCode.KEYCODE_MOVE_HOME && key !== KeyCode.KEYCODE_MOVE_END) {
+      return false;
+    }
+    const rows: DesktopNativePluginMenuItem[] = this.currentMenuItems();
+    if (rows[index] === undefined || rows[index].id !== item.id || item.disabled) {
+      return false;
+    }
+    const enabled: number[] = [];
+    for (let i = 0; i < rows.length; i++) {
+      if (!rows[i].disabled) {
+        enabled.push(i);
+      }
+    }
+    if (enabled.length === 0) {
+      return false;
+    }
+    let position: number = 0;
+    for (let i = 0; i < enabled.length; i++) {
+      if (enabled[i] === index) {
+        position = i;
+        break;
+      }
+    }
+    let next: number = position;
+    if (key === KeyCode.KEYCODE_DPAD_DOWN) {
+      next = (position + 1) % enabled.length;
+    } else if (key === KeyCode.KEYCODE_DPAD_UP) {
+      next = (position + enabled.length - 1) % enabled.length;
+    } else if (key === KeyCode.KEYCODE_MOVE_HOME) {
+      next = 0;
+    } else {
+      next = enabled.length - 1;
+    }
+    if (!this.requestMenuFocus(this.menuRowId(rows[enabled[next]].id))) {
+      return false;
+    }
+    event.stopPropagation();
+    return true;
+  }
+
+  /** 兜底控件 / 返回行的键盘激活（Enter、空格）。 */
+  private menuActivationKey(event: KeyEvent, run: () => void): boolean {
+    if (event.type !== KeyType.Down || event.metaKey === 1) {
+      return false;
+    }
+    const key: number = event.keyCode;
+    if (key === KeyCode.KEYCODE_ENTER || key === KeyCode.KEYCODE_NUMPAD_ENTER ||
+      key === KeyCode.KEYCODE_SPACE) {
+      run();
+      event.stopPropagation();
+      return true;
+    }
+    return false;
   }
 
   /**
@@ -586,7 +984,8 @@ export struct DesktopNativePluginSurface {
     if (mode === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_HEADER) {
       return $r('app.string.desktop_native_plugin_session_title');
     }
-    if (mode === DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY) {
+    if (mode === DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY ||
+      mode === DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU) {
       return $r('app.string.desktop_native_plugin_shell_title');
     }
     return $r('app.string.desktop_native_plugin_surface_title');
@@ -600,7 +999,8 @@ export struct DesktopNativePluginSurface {
     if (mode === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_HEADER) {
       return $r('app.string.desktop_native_plugin_session_loading');
     }
-    if (mode === DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY) {
+    if (mode === DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY ||
+      mode === DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU) {
       return $r('app.string.desktop_native_plugin_shell_loading');
     }
     return $r('app.string.desktop_native_plugin_surface_loading');
@@ -614,7 +1014,8 @@ export struct DesktopNativePluginSurface {
     if (mode === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_HEADER) {
       return $r('app.string.desktop_native_plugin_session_unavailable');
     }
-    if (mode === DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY) {
+    if (mode === DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY ||
+      mode === DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU) {
       return $r('app.string.desktop_native_plugin_shell_unavailable');
     }
     return $r('app.string.desktop_native_plugin_surface_unavailable');
@@ -628,7 +1029,8 @@ export struct DesktopNativePluginSurface {
     if (mode === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_HEADER) {
       return $r('app.string.desktop_native_plugin_session_failed');
     }
-    if (mode === DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY) {
+    if (mode === DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY ||
+      mode === DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU) {
       return $r('app.string.desktop_native_plugin_shell_failed');
     }
     return $r('app.string.desktop_native_plugin_surface_failed');
@@ -687,7 +1089,7 @@ export struct DesktopNativePluginSurface {
 
   @Builder
   private statusOverlay() {
-    if (this.shellOverlayMode()) {
+    if (this.overlayMode()) {
       this.shellStateCard()
     } else if (this.surfaceState === STATE_LOADING) {
       Column({ space: 10 }) {
@@ -773,11 +1175,34 @@ export struct DesktopNativePluginSurface {
 
   /** 页面底色：全局浮层透明（露出原生工作台），其余形态沿用设置面板 / 主区画布底色。 */
   private pageBackground(): ResourceColor {
-    if (this.shellOverlayMode()) {
+    if (this.overlayMode()) {
       return Color.Transparent;
     }
     return desktopNativePluginSurfaceMode(this.mode) === DESKTOP_NATIVE_PLUGIN_MODE_MAIN_PANEL ?
       $r('app.color.workspace_canvas') : $r('app.color.desktop_settings_panel');
+  }
+
+  /** 原生菜单形态下页面只承载原版提示 / 弹窗：可见性完全由 overlayVisible 决定（即使 ready=false）。 */
+  private webOpacity(): number {
+    if (this.nativeMenuMode()) {
+      return this.overlayVisible ? 1 : 0;
+    }
+    return this.surfaceState === STATE_READY ? 1 : 0;
+  }
+
+  /** 输入默认交给原生菜单行；只有原版浮层声明可交互时才由页面接管。 */
+  private webHitTest(): HitTestMode {
+    if (this.nativeMenuMode()) {
+      return this.overlayVisible && this.overlayInteractive ? HitTestMode.Default : HitTestMode.None;
+    }
+    return this.surfaceState === STATE_READY ? HitTestMode.Default : HitTestMode.None;
+  }
+
+  private webAccessible(): boolean {
+    if (this.nativeMenuMode()) {
+      return this.overlayVisible;
+    }
+    return this.surfaceState === STATE_READY;
   }
 
   @Builder
@@ -789,9 +1214,9 @@ export struct DesktopNativePluginSurface {
       .accessibilityText(this.headerRes())
       .width('100%').height('100%')
       .backgroundColor(this.pageBackground())
-      .opacity(this.surfaceState === STATE_READY ? 1 : 0)
-      .hitTestBehavior(this.surfaceState === STATE_READY ? HitTestMode.Default : HitTestMode.None)
-      .accessibilityLevel(this.surfaceState === STATE_READY ? 'auto' : 'no-hide-descendants')
+      .opacity(this.webOpacity())
+      .hitTestBehavior(this.webHitTest())
+      .accessibilityLevel(this.webAccessible() ? 'auto' : 'no-hide-descendants')
       .javaScriptAccess(true)
       .domStorageAccess(true)
       .databaseAccess(false)
@@ -852,13 +1277,180 @@ export struct DesktopNativePluginSurface {
       .onPrompt((event: OnPromptEvent): boolean => { event.result.handleCancel(); return true; })
   }
 
+  private menuIcon(key: string): Resource | undefined {
+    switch (key) {
+      case 'workspace.copy':
+      case 'session-log-download.copy':
+        return $r('app.media.dsh_session_copy');
+      case 'session-log-download.download':
+        return $r('app.media.dsh_session_download');
+      case 'session-log-download.feedback':
+        return $r('app.media.dsh_feedback_paper_plane_outline');
+      default:
+        return undefined;
+    }
+  }
+
+  /** 原生菜单行沿用 WebUI 的行距、文字度量和圆角。 */
+  @Builder
+  private nativeMenuRow(item: DesktopNativePluginMenuItem, index: number) {
+    Column() {
+      if (item.separatorBefore) {
+        Divider().width('100%').strokeWidth(0.5).color($r('app.color.workspace_border'))
+          .margin({ left: 8, right: 8, top: 3, bottom: 3 })
+      }
+      Row({ space: 6 }) {
+        if (item.checked) {
+          Text('✓').width(14).fontSize(13).fontColor($r('sys.color.brand'))
+            .accessibilityLevel('no')
+        } else if (this.menuIcon(item.iconKey) !== undefined) {
+          Image(this.menuIcon(item.iconKey)).width(14).height(14)
+            .supportSvg2(true).draggable(false).accessibilityLevel('no')
+        } else {
+          Text(' ').width(14).accessibilityLevel('no')
+        }
+        Text(safeDesktopNativePluginLabel(item.label, item.id))
+          .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          .fontSize(13).lineHeight(20).fontWeight(400)
+          .fontColor($r('sys.color.font_primary'))
+        if (item.hasChildren) {
+          Image($r('app.media.dsh_browser_chevron_right_outline')).width(14).height(14)
+            .supportSvg2(true).draggable(false).accessibilityLevel('no')
+        }
+      }
+      .width('100%').constraintSize({ minHeight: 34 }).alignItems(VerticalAlign.Center)
+      .padding({ left: 8, right: 8, top: 6, bottom: 6 })
+      .borderRadius(12)
+      .backgroundColor(this.menuHover === item.id || this.menuFocus === item.id ?
+        $r('app.color.desktop_hover_fill') : Color.Transparent)
+    }
+    .width('100%')
+    .id(this.menuRowId(item.id))
+    .enabled(!item.disabled)
+    .focusable(!item.disabled)
+    .opacity(item.disabled ? 0.45 : 1)
+    .accessibilityText(safeDesktopNativePluginLabel(item.label, item.id))
+    .accessibilitySelected(item.checked)
+    .onHover((hovered: boolean): void => {
+      if (hovered) {
+        this.menuHover = item.id;
+      } else if (this.menuHover === item.id) {
+        this.menuHover = '';
+      }
+    })
+    .onFocus((): void => { this.menuFocus = item.id; })
+    .onBlur((): void => {
+      if (this.menuFocus === item.id) { this.menuFocus = ''; }
+    })
+    .onClick((): void => { this.activateMenuRow(item); })
+    .onKeyEvent((event: KeyEvent): boolean => this.menuKey(event, item, index))
+  }
+
+  /** 父级浏览的一条返回行；只做层级回退，不向页面回传 id。 */
+  @Builder
+  private nativeMenuBackRow() {
+    Row({ space: 6 }) {
+      Image($r('app.media.dsh_browser_chevron_left_outline')).width(14).height(14)
+        .supportSvg2(true).draggable(false).accessibilityLevel('no')
+      Text($r('app.string.desktop_native_plugin_menu_back'))
+        .layoutWeight(1).maxLines(1).fontSize(13).lineHeight(20)
+        .fontColor($r('sys.color.font_primary'))
+    }
+    .id('desktopNativePluginMenuBack')
+    .width('100%').constraintSize({ minHeight: 34 }).alignItems(VerticalAlign.Center)
+    .padding({ left: 8, right: 8, top: 6, bottom: 6 }).borderRadius(12)
+    .focusable(true)
+    .accessibilityText($r('app.string.desktop_native_plugin_menu_back'))
+    .onClick((): void => { this.backMenu(); })
+    .onKeyEvent((event: KeyEvent): boolean => this.menuActivationKey(event,
+      (): void => { this.backMenu(); }))
+  }
+
+  /**
+   * 原生菜单里的兜底控件：退回原版 React 菜单（宿主重挂 `shell-overlay`）。
+   * 就绪但页面没给菜单模型时也保留这一行，保证原版菜单始终可达。
+   */
+  @Builder
+  private nativeMenuFallbackRow() {
+    Row({ space: 6 }) {
+      Image($r('app.media.dsh_plugin_pinwheel_outline')).width(14).height(14)
+        .supportSvg2(true).draggable(false).accessibilityLevel('no')
+      Text($r('app.string.desktop_native_plugin_original_menu'))
+        .layoutWeight(1).maxLines(1).fontSize(13).lineHeight(20)
+        .fontColor($r('sys.color.font_primary'))
+    }
+    .id('desktopNativePluginOriginalMenu')
+    .width('100%').constraintSize({ minHeight: 34 }).alignItems(VerticalAlign.Center)
+    .padding({ left: 8, right: 8, top: 6, bottom: 6 }).borderRadius(12)
+    .focusable(true)
+    .accessibilityText($r('app.string.desktop_native_plugin_original_menu'))
+    .onClick((): void => { this.onShowOriginalMenu(); })
+    .onKeyEvent((event: KeyEvent): boolean => this.menuActivationKey(event,
+      (): void => { this.onShowOriginalMenu(); }))
+  }
+
+  /** 原生菜单卡片：层级行 + 返回行 + 原版兜底行；材质 / 圆角沿用工作台面板。 */
+  @Builder
+  private nativeMenuCard() {
+    Column({ space: 2 }) {
+      if (this.menuRowsVisible()) {
+        if (this.menuPath.length > 0) {
+          this.nativeMenuBackRow()
+          Divider().width('100%').strokeWidth(0.5).color($r('app.color.workspace_border'))
+            .margin({ left: 8, right: 8, top: 3, bottom: 3 })
+        }
+        Scroll() {
+          Column({ space: 0 }) {
+            ForEach(this.currentMenuItems(), (item: DesktopNativePluginMenuItem, index: number): void => {
+              this.nativeMenuRow(item, index)
+            }, (item: DesktopNativePluginMenuItem): string => item.id)
+          }.width('100%')
+        }
+        .width('100%').constraintSize({ maxHeight: 360 })
+        .scrollBar(BarState.Off)
+        if (this.notice.length > 0) {
+          Text(this.notice).width('100%').fontSize(11)
+            .fontColor($r('app.color.workspace_status_error'))
+            .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+        }
+        Divider().width('100%').strokeWidth(0.5).color($r('app.color.workspace_border'))
+          .margin({ left: 8, right: 8, top: 3, bottom: 3 })
+      }
+      this.nativeMenuFallbackRow()
+    }
+    .width(this.compact ? 208 : 232)
+    .padding(6)
+    .backgroundColor($r('app.color.workspace_panel'))
+    .border({ width: 0.5, color: $r('app.color.workspace_border') })
+    .borderRadius(16)
+    .shadow({ radius: 20, offsetX: 0, offsetY: 3, color: '#17000000' })
+    .accessibilityDescription($r('app.string.desktop_native_plugin_shell_title'))
+  }
+
+  /** 原生菜单浮层：铺满工作台视口但只有卡片参与命中，卡片外点击仍落到下面的页面 / 工作台。 */
+  @Builder
+  private nativeMenuOverlay() {
+    if (this.nativeMenuVisible()) {
+      Stack({ alignContent: Alignment.TopEnd }) {
+        this.nativeMenuCard()
+      }
+      .width('100%').height('100%')
+      .padding({ top: 56, right: 12, bottom: 12 })
+      .hitTestBehavior(HitTestMode.Transparent)
+    }
+  }
+
   build() {
     Column({ space: 0 }) {
-      if (!this.shellOverlayMode()) {
+      if (!this.overlayMode()) {
         this.selectorRow()
         Divider().color($r('sys.color.comp_divider'))
       }
       Stack({ alignContent: Alignment.TopStart }) {
+        // 原生菜单行画在透明 ArkWeb 之下；页面只在上面的 Web 层里露出提示 / 弹窗。
+        if (this.nativeMenuMode()) {
+          this.nativeMenuOverlay()
+        }
         if (this.surfaceState !== STATE_UNAVAILABLE) {
           this.pageWeb()
         }
@@ -867,8 +1459,8 @@ export struct DesktopNativePluginSurface {
     }
     .width('100%').height('100%')
     .backgroundColor(this.pageBackground())
-    // 全局浮层：就绪前整块不拦点击（下层原生工作台照常可用），就绪后由页面接管这一层。
-    .hitTestBehavior(this.shellOverlayMode() && this.surfaceState !== STATE_READY ?
+    // 浮层就绪前整块不拦点击（下层原生工作台照常可用），就绪后由页面 / 原生菜单接管这一层。
+    .hitTestBehavior(this.overlayMode() && this.surfaceState !== STATE_READY ?
       HitTestMode.Transparent : HitTestMode.Default)
     .onVisibleAreaChange([0.0, 1.0], (isVisible: boolean, ratio: number): void => {
       this.hostVisible = isVisible || ratio > 0;

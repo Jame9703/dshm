@@ -27,6 +27,8 @@
     { "name": "desktop_native_plugin_shell_loading", "value": "Opening original plugin actions…" },
     { "name": "desktop_native_plugin_shell_unavailable", "value": "No host address is available, so original plugin actions cannot open." },
     { "name": "desktop_native_plugin_shell_failed", "value": "Original plugin actions failed to load. Please retry." },
-    { "name": "desktop_native_plugin_shell_close", "value": "Close" }
+    { "name": "desktop_native_plugin_shell_close", "value": "Close" },
+    { "name": "desktop_native_plugin_menu_back", "value": "Back one level" },
+    { "name": "desktop_native_plugin_original_menu", "value": "Show original menu" }
   ]
 }

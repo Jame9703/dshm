@@ -30,8 +30,15 @@ window.__ModuleLoader__.load({
  *   value:{sessionId}}, point)` 让真实菜单上屏；Web 正文按 CSS 收起、底色透明，
  *   stock `[data-shell-overlay]` 层与 body 上的菜单 portal 原样保留。菜单本体、
  *   Esc / 外点关闭全由 stock provider 负责，本插件只读"是否真的上屏"。
+ * · `native-menu`（第六轮，ArkUI 原生菜单投影）：**不开 Web 菜单**，只用 stock
+ *   `ctx.contextMenus.resolve({kind:'sessionHeader', value:{sessionId}})` 拿同一份
+ *   `MenuActionView` 现算表，压平成 `menuItems` 交给原生绘制；选中一个启用叶子时
+ *   调**一次** `resolution.select(id)`（`void`，stock 内部自己 `dispose()`），随后本页
+ *   留给原版异步效果（modal `role=dialog[aria-modal]` 可交互 / toast `role=alert` 只读），
+ *   效果消退再走与 `shell-overlay` 相同的有界宽限，最后 `closeRequested`。
+ *   不抓 DOM 文本、不跨边界传回调；原版 Web 菜单仍可由原生另起 `shell-overlay` 得到。
  *
- * 五模式都只在原生于 document start 写入 `globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__`
+ * 六模式都只在原生于 document start 写入 `globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__`
  * 时才生效；其它环境（桌面网页、普通壳）`apply()` 立即 return，零注册、零副作用。
  *
  * ── 核实的官方契约（本机 alpha.3，dist/core/work/dsh-core-0.2.3-alpha.3+dshm.28）────
@@ -80,6 +87,13 @@ window.__ModuleLoader__.load({
  *   到 `document.body`（`Menu.tsx:650`）；上屏锚点是 `[data-context-menu][role="menu"]`
  *   （`Menu.tsx:589-591`，退出动画期间 role 已撤）。Esc / 外点关闭由 provider 自己的
  *   document 监听完成（index.ts:152-173），调用方不需要也不应该再接管。
+ * · `resolve` 契约（`registry.ts:68-171` / `types.ts:110-123`，**实测**）：返回每次独立的
+ *   occurrence `{source, ready, select(id): void, dispose()}`；`source` 是
+ *   `ObservableSnapshot<readonly MenuActionView[]>`（`getSnapshot/subscribe`），`ready`
+ *   在所有 provider settle 后 resolve，`select` 选中即内部 `dispose()`，且拒绝
+ *   disabled / 有 children 的项。`MenuActionView` 字段：`{id,label,commandId?,disabled?,
+ *   icon?{key,src?},danger?,separatorBefore?,afterContent?,children?}` —— **没有**
+ *   `checked`（native-menu 投影对它做宽松读取，缺省 false）。
  *
  * ── 纪律 ──────────────────────────────────────────────────────────
  * · 不注册 `settings.section`、不改上游插件、不重画页签正文；`main-panel` 模式连
@@ -145,6 +159,21 @@ const MODE_SESSION_HEADER = 'session-header';
 
 /** 载体五：原生 ROOT WebUI 浮层（只让 stock `shell.overlay` + 门禁菜单上屏）。 */
 const MODE_SHELL_OVERLAY = 'shell-overlay';
+
+/**
+ * 载体六：原生 ArkUI 菜单投影（**不开 Web 菜单**，只用 stock
+ * `ctx.contextMenus.resolve(target)` 把同一份动作解析结果交给原生绘制）。
+ */
+const MODE_NATIVE_MENU = 'native-menu';
+
+/** 选中叶子后等原版异步可见效果（modal / toast）出现的宽限。 */
+const MENU_SELECT_GRACE_MS = 3500;
+
+/** 原版弹窗锚点：`Modal` 是 `role=dialog` + `aria-modal`（Modal.tsx:68）。 */
+const OVERLAY_MODAL_SELECTOR = '[role="dialog"][aria-modal="true"]';
+
+/** 原版 toast 锚点：`Toast` 是 `role=alert`（Toast.tsx:78），`--dsh-toast-hold` 由组件给。 */
+const OVERLAY_TOAST_SELECTOR = '[role="alert"][style*="--dsh-toast-hold"]';
 
 /** stock 上下文菜单里"会话头"目标族的 kind（value 只有 `{sessionId}`）。 */
 const OVERLAY_MENU_KIND = 'sessionHeader';
@@ -272,6 +301,33 @@ const overlay = {
 	closeRequested: false,
 	error: ''
 };
+
+/**
+ * 原生菜单投影的状态。`items` 是 `MenuActionView` 树压平后的稳定顺序表
+ * （`parentId` 空串 = 根），原生按 `parentId` 重建层级、按 `separatorBefore` 画分隔线。
+ * `ready` 只表示"动作已经全部解析完并投影出至少一条项"，与是否打开 Web 菜单无关。
+ * `overlayVisible` / `overlayInteractive` 是选中之后原版效果（modal / toast）在屏与否。
+ */
+const menu = {
+	sessionId: '',
+	opened: false,
+	ready: false,
+	selecting: false,
+	selected: '',
+	closeRequested: false,
+	overlayVisible: false,
+	overlayInteractive: false,
+	overlayShown: false,
+	menuOpen: false,
+	items: [],
+	error: ''
+};
+
+/** 当前持有的一次 `MenuResolution`（只在 native-menu 的 effect 作用域内非空）。 */
+let activeMenuResolution = null;
+
+/** 选中之后启动"等原版可见效果"的调度器（effect 作用域内装配）。 */
+let scheduleMenuAfterSelect = null;
 
 /** 订阅者（React 正文 + 不需要其它消费者；原生走轮询/native 回调）。 */
 const listeners = new Set();
@@ -1145,6 +1201,17 @@ function overlayMenuPresent() {
  * @returns 目标匹配时为 true。
  */
 function overlayMenuActive(ctx) {
+	return menuPopupActive(ctx, overlay.sessionId);
+}
+
+/**
+ * stock 记的当前菜单目标是不是"这条会话的会话头"（`sessionHeader` 族）。
+ * 台账不可读时返回 true：此时只按 DOM 锚点判定。
+ * @param ctx - 客户端根上下文。
+ * @param sessionId - 目标会话 id。
+ * @returns 目标匹配时为 true。
+ */
+function menuPopupActive(ctx, sessionId) {
 	const menus = contextMenusOf(ctx);
 	const active = menus !== null && menus !== undefined ? menus.active : undefined;
 	if (active === undefined || active === null || typeof active.getSnapshot !== 'function') return true;
@@ -1157,7 +1224,7 @@ function overlayMenuActive(ctx) {
 	if (target === null || target === undefined || typeof target !== 'object') return false;
 	if (target.kind !== OVERLAY_MENU_KIND) return false;
 	const value = target.value;
-	return value !== null && value !== undefined && value.sessionId === overlay.sessionId;
+	return value !== null && value !== undefined && value.sessionId === sessionId;
 }
 
 /**
@@ -1398,6 +1465,386 @@ function applyShellOverlayMode(ctx) {
 }
 
 /**
+ * `MenuActionView` 树 ⇒ 原生扁平表（顺序即渲染顺序；`parentId` 空串 = 根）。
+ *
+ * 字段只来自 stock 的 `MenuActionView` 契约（types.ts:71-83）：
+ * `{id,label,disabled,icon?,separatorBefore?,children?}`。当前契约**没有** `checked` 字段
+ * （核实的 alpha.3 里菜单项没有勾选态），这里按同一名字宽松读取 `action.checked === true`，
+ * 上游日后加这一字段即可直接透出，不必改原生。分隔线由 `separatorBefore` 表达，
+ * 不把 stock 合成的 `id:separator` 伪项混进表里。
+ *
+ * @param views - `resolution.source.getSnapshot()`。
+ * @returns `[{id,parentId,label,disabled,checked,separatorBefore,hasChildren,iconKey}]`。
+ */
+function projectMenuItems(views) {
+	const rows = [];
+	const walk = (list, parentId) => {
+		for (const view of list) {
+			if (view === null || view === undefined) continue;
+			const id = typeof view.id === 'string' ? view.id : '';
+			if (id.length === 0) continue;
+			const icon = view.icon;
+			const children = Array.isArray(view.children) ? view.children : [];
+			rows.push({
+				id,
+				parentId,
+				label: typeof view.label === 'string' ? view.label : '',
+				disabled: view.disabled === true,
+				checked: view.checked === true,
+				separatorBefore: view.separatorBefore === true,
+				hasChildren: children.length > 0,
+				iconKey: icon !== null && icon !== undefined && typeof icon.key === 'string' ? icon.key : ''
+			});
+			if (children.length > 0) walk(children, id);
+		}
+	};
+	walk(Array.isArray(views) ? views : [], '');
+	return rows;
+}
+
+/** 两张扁平表是否等价（避免流式重解析把原生打成热路径）。 */
+function sameMenuItems(left, right) {
+	if (left.length !== right.length) return false;
+	for (let index = 0; index < left.length; index += 1) {
+		const a = left[index];
+		const b = right[index];
+		if (a.id !== b.id || a.parentId !== b.parentId || a.label !== b.label
+			|| a.disabled !== b.disabled || a.checked !== b.checked
+			|| a.separatorBefore !== b.separatorBefore || a.hasChildren !== b.hasChildren
+			|| a.iconKey !== b.iconKey) return false;
+	}
+	return true;
+}
+
+/** 原版可见效果在屏：modal 可交互，toast 只读（不挡原生输入）。 */
+function readOriginalOverlay() {
+	let modal = false;
+	let toast = false;
+	if (typeof document !== 'undefined' && document !== null) {
+		try { modal = document.querySelector(OVERLAY_MODAL_SELECTOR) !== null; } catch (error) { modal = false; }
+		try { toast = document.querySelector(OVERLAY_TOAST_SELECTOR) !== null; } catch (error) { toast = false; }
+	}
+	return { modal, toast, visible: modal || toast };
+}
+
+/** native-menu 快照：沿用 surface 形状，外加原生投影所需的四项。 */
+function menuSnapshot() {
+	return {
+		mode: MODE_NATIVE_MENU,
+		ready: menu.ready === true,
+		sections: [],
+		selected: menu.selected,
+		closeRequested: menu.closeRequested === true,
+		sessionId: menu.sessionId,
+		error: menu.error,
+		menuOpen: menu.menuOpen === true,
+		menuItems: menu.items.map((row) => ({
+			id: row.id,
+			parentId: row.parentId,
+			label: row.label,
+			disabled: row.disabled,
+			checked: row.checked,
+			separatorBefore: row.separatorBefore,
+			hasChildren: row.hasChildren,
+			iconKey: row.iconKey
+		})),
+		overlayVisible: menu.overlayVisible === true,
+		overlayInteractive: menu.overlayInteractive === true
+	};
+}
+
+/**
+ * 原生菜单投影桥。`select(id)` 沿用既有入口语义（`true` = 已交给原版动作）：
+ *   · 空串 / 不在表里 / 已禁用 / 有子项 ⇒ `false`（原生据此提示"这一项不可执行"）；
+ *   · 命中 ⇒ **只调一次** `resolution.select(id)`（stock 契约返回 void，且内部自己
+ *     `dispose()`；这里再 dispose 一次是幂等的保险），随后进入"等原版可见效果"的宽限。
+ * @returns 桥对象。
+ */
+function makeMenuBridge() {
+	return {
+		snapshot: menuSnapshot,
+		select(id) {
+			const target = typeof id === 'string' ? id : '';
+			if (target.length === 0 || menu.closeRequested === true) return false;
+			const row = menu.items.find((item) => item.id === target);
+			if (row === undefined || row.disabled === true || row.hasChildren === true) return false;
+			const resolution = activeMenuResolution;
+			if (resolution === null) return false;
+			activeMenuResolution = null;
+			menu.selected = target;
+			menu.menuOpen = false;
+			menu.items = [];
+			try { resolution.select(target); } catch (error) { /* 原版自己报告失败 */ }
+			try { resolution.dispose(); } catch (error) { /* 已释放 */ }
+			if (typeof scheduleMenuAfterSelect === 'function') scheduleMenuAfterSelect();
+			notify();
+			return true;
+		}
+	};
+}
+
+/**
+ * 原生 ArkUI 菜单投影模式（第六轮载体）：**不打开 Web 菜单**，只解析同一份 stock 动作。
+ *
+ * 纪律：
+ *   1. 只用 `ctx.contextMenus.resolve({kind:'sessionHeader', value:{sessionId}})`；
+ *      **不** `open()`（否则 Web 菜单会和 ArkUI 菜单叠在一起）；
+ *   2. `resolution.ready` + `source.subscribe()` ⇒ 原生拿到的永远是 stock 现算的表；
+ *      不抓 DOM 文本、不跨边界传回调函数；
+ *   3. `resolution.select(id)` 只在原生选中一个"启用且无子项"的叶子时调用一次
+ *      （stock `MenuOverlay` 的 select 同一条路径：选中即 `dispose()`）；
+ *   4. 选中之后保留本层，等原版异步可见效果上屏：modal（`role=dialog` + `aria-modal`）
+ *      可交互，toast（`role=alert`，`--dsh-toast-hold`）只读所以**原生输入不被占用**；
+ *      效果消退后再走 `shell-overlay` 同一个短宽限，然后 `closeRequested`；
+ *   5. Esc / 外点 / 关闭语义留给原生外壳（本模式没有 Web 弹层可关）。
+ *
+ * @param ctx - 客户端根上下文。
+ */
+function applyNativeMenuMode(ctx) {
+	activeMode = MODE_NATIVE_MENU;
+	menu.sessionId = readSessionId();
+
+	installStyles();
+	const bridge = makeMenuBridge();
+
+	ctx.effect(() => {
+		const root = typeof document !== 'undefined' && document !== null ? document.documentElement : null;
+		if (root !== null) root.setAttribute(MODE_ATTR, MODE_NATIVE_MENU);
+		globalThis[SURFACE_GLOBAL] = bridge;
+
+		let tickTimer = -1;
+		let graceTimer = -1;
+		let attemptsLeft = 0;
+		let offSource = () => {};
+		let offActive = () => {};
+		let observer = null;
+		let watching = false;
+		let probingGrace = false;
+
+		const stopTick = () => {
+			if (tickTimer !== -1) { clearTimeout(tickTimer); tickTimer = -1; }
+		};
+		const stopGrace = () => {
+			if (graceTimer !== -1) { clearTimeout(graceTimer); graceTimer = -1; }
+		};
+		const setError = (code) => {
+			if (menu.error === code) return;
+			menu.error = code;
+			notify();
+		};
+
+		const stopWatch = () => {
+			try { offSource(); } catch (error) { /* 订阅方已销毁 */ }
+			offSource = () => {};
+			try { offActive(); } catch (error) { /* 同上 */ }
+			offActive = () => {};
+			if (observer !== null) {
+				try { observer.disconnect(); } catch (error) { /* 同上 */ }
+				observer = null;
+			}
+			watching = false;
+		};
+
+		// 原版 modal / toast 都是 body 上的 portal：只看锚点属性变化，不抓内容。
+		const startWatch = () => {
+			if (watching) return;
+			watching = true;
+			try {
+				const menus = contextMenusOf(ctx);
+				const active = menus !== null && menus !== undefined ? menus.active : undefined;
+				if (active !== undefined && active !== null && typeof active.subscribe === 'function') {
+					offActive = active.subscribe(() => { reconcile(); });
+				}
+			} catch (error) { /* 没有台账：DOM 观察兜底 */ }
+			try {
+				if (typeof MutationObserver === 'function'
+					&& typeof document !== 'undefined' && document !== null && document.body) {
+					observer = new MutationObserver(() => { reconcile(); });
+					// modal / toast 都是 `document.body` 的直接 portal 子节点（Toast.tsx 的
+					// createPortal、Modal 同）：只看直接子层，避免会话正文把这里打成热路径。
+					observer.observe(document.body, {
+						childList: true,
+						attributes: true,
+						attributeFilter: ['role', 'aria-modal', 'data-context-menu']
+					});
+				}
+			} catch (error) { /* 同上 */ }
+		};
+
+		const finish = () => {
+			if (menu.closeRequested === true) return;
+			menu.closeRequested = true;
+			stopTick();
+			stopGrace();
+			stopWatch();
+			notify();
+		};
+
+		// 与 shell-overlay 同一个宽限：退出动画 / 效果换面期间先别判死。
+		const armGrace = (delay) => {
+			if (graceTimer !== -1 || menu.closeRequested === true) return;
+			graceTimer = setTimeout(() => {
+				graceTimer = -1;
+				if (menu.closeRequested === true) return;
+				probingGrace = true;
+				const live = reconcile();
+				probingGrace = false;
+				if (live) return;
+				finish();
+			}, delay);
+		};
+
+		/**
+		 * 对齐一次投影与可见效果。@returns 原版效果是否在屏。
+		 */
+		const reconcile = () => {
+			const overlayNow = readOriginalOverlay();
+			const popup = menu.selecting && overlayMenuPresent() && menuPopupActive(ctx, menu.sessionId);
+			const visible = menu.selecting && (overlayNow.visible || popup);
+			const interactive = menu.selecting && (overlayNow.modal || popup);
+			let changed = false;
+			if (menu.overlayVisible !== visible) { menu.overlayVisible = visible; changed = true; }
+			if (menu.overlayInteractive !== interactive) { menu.overlayInteractive = interactive; changed = true; }
+			if (visible) {
+				menu.overlayShown = true;
+				stopGrace();
+				if (menu.error !== '' && menu.selecting === true) { menu.error = ''; changed = true; }
+			} else if (menu.selecting === true && menu.overlayShown === true && probingGrace !== true) {
+				armGrace(CLOSE_GRACE_MS);
+			}
+			if (changed) notify();
+			return visible;
+		};
+
+		/** 把一次 `MenuResolution` 的现算结果投影到 `menu.items`。 */
+		const publish = (resolution) => {
+			if (activeMenuResolution !== resolution) return;
+			let rows = [];
+			try { rows = projectMenuItems(resolution.source.getSnapshot()); } catch (error) { rows = []; }
+			const ready = rows.length > 0;
+			let changed = false;
+			if (!sameMenuItems(menu.items, rows)) { menu.items = rows; changed = true; }
+			if (menu.ready !== ready) { menu.ready = ready; changed = true; }
+			if (menu.menuOpen !== ready) { menu.menuOpen = ready; changed = true; }
+			if (ready) {
+				if (menu.error !== '') { menu.error = ''; changed = true; }
+				stopTick();
+				startWatch();
+			} else if (menu.selecting !== true && menu.error !== 'menu-empty') {
+				// 解析完却没有一条项：原生该退回 shell-overlay（真实 Web 菜单）。
+				menu.error = 'menu-empty';
+				changed = true;
+			}
+			if (changed) notify();
+		};
+
+		/** 绑定 `ready` / `source`：stock 每次 provider 更新都会推新表。 */
+		const attach = (resolution) => {
+			try {
+				const off = resolution.source.subscribe(() => { publish(resolution); });
+				if (activeMenuResolution === resolution) offSource = off;
+				else off();
+			} catch (error) { /* 没有 source：ready 之后仍会投影一次 */ }
+			try {
+				void Promise.resolve(resolution.ready)
+					.then(() => { publish(resolution); })
+					.catch(() => { setError('menu-resolve-failed'); });
+			} catch (error) { setError('menu-resolve-failed'); }
+			// 同步盘里可能已经有初始表；异步 provider 由 source 订阅补齐。
+			publish(resolution);
+		};
+
+		/**
+		 * 发起一次解析。
+		 * @returns `fatal`（不再重试）/ `retry`（provider 迟到，按节拍再来）/ `done`。
+		 */
+		const attemptResolve = () => {
+			if (menu.sessionId.length === 0) {
+				setError('missing-session');
+				return 'fatal';
+			}
+			const menus = contextMenusOf(ctx);
+			if (menus === undefined || menus === null || typeof menus.resolve !== 'function') {
+				setError('context-menu-unavailable');
+				return 'retry';
+			}
+			const kinds = registeredKindsOf(menus);
+			if (kinds !== null && kinds.indexOf(OVERLAY_MENU_KIND) < 0) {
+				setError('session-header-menu-unavailable');
+				return 'retry';
+			}
+			// 与 shell-overlay 同一条前置：让目标会话在 WebUI 里上屏，动作才拿得到真实上下文。
+			if (!menu.opened) menu.opened = openSessionOnce(menu.sessionId);
+			if (!menu.opened) return 'retry';
+			let resolution;
+			try {
+				resolution = menus.resolve({ kind: OVERLAY_MENU_KIND, value: { sessionId: menu.sessionId } });
+			} catch (error) {
+				setError('menu-resolve-failed');
+				return 'fatal';
+			}
+			activeMenuResolution = resolution;
+			attach(resolution);
+			startWatch();
+			return 'done';
+		};
+
+		const tick = () => {
+			tickTimer = -1;
+			if (menu.closeRequested === true || menu.selecting === true || menu.ready === true) return;
+			if (attemptResolve() !== 'retry') return;
+			if (attemptsLeft <= 0) {
+				if (menu.error === '') setError('menu-not-ready');
+				return;
+			}
+			attemptsLeft -= 1;
+			tickTimer = setTimeout(tick, OVERLAY_TICK_MS);
+		};
+
+		/** 选中之后：等原版异步可见效果（modal / toast）出现，再按宽限收尾。 */
+		scheduleMenuAfterSelect = () => {
+			if (menu.closeRequested === true) return;
+			menu.selecting = true;
+			menu.overlayShown = false;
+			startWatch();
+			reconcile();
+			if (menu.overlayShown === true) return;
+			armGrace(MENU_SELECT_GRACE_MS);
+		};
+
+		attemptsLeft = Math.ceil(BIND_TIMEOUT_MS / OVERLAY_TICK_MS);
+		tick();
+
+		return () => {
+			stopTick();
+			stopGrace();
+			stopWatch();
+			scheduleMenuAfterSelect = null;
+			const resolution = activeMenuResolution;
+			activeMenuResolution = null;
+			if (resolution !== null) {
+				try { resolution.dispose(); } catch (error) { /* 已释放 */ }
+			}
+			if (globalThis[SURFACE_GLOBAL] === bridge) delete globalThis[SURFACE_GLOBAL];
+			if (root !== null) root.removeAttribute(MODE_ATTR);
+			menu.sessionId = '';
+			menu.opened = false;
+			menu.ready = false;
+			menu.selecting = false;
+			menu.selected = '';
+			menu.closeRequested = false;
+			menu.overlayVisible = false;
+			menu.overlayInteractive = false;
+			menu.overlayShown = false;
+			menu.menuOpen = false;
+			menu.items = [];
+			menu.error = '';
+			removeStyles();
+		};
+	}, PKG + ': native menu projection entry');
+}
+
+/**
  * 注入样式（只做一次；按包名登记，卸载时由 dsh-client-modules 精确摘除）。
  *
  * 【为什么这么写 CSS】
@@ -1481,7 +1928,15 @@ const CSS = [
 	'html[data-dshm-native-plugin-surface="shell-overlay"]{background:transparent!important}',
 	'html[data-dshm-native-plugin-surface="shell-overlay"] body{background:transparent!important}',
 	'html[data-dshm-native-plugin-surface="shell-overlay"] div:has(> [data-shell-bottom]){background:transparent!important;box-shadow:none!important}',
-	'html[data-dshm-native-plugin-surface="shell-overlay"] div:has(> [data-shell-bottom])>:not([data-shell-overlay]){display:none!important}'
+	'html[data-dshm-native-plugin-surface="shell-overlay"] div:has(> [data-shell-bottom])>:not([data-shell-overlay]){display:none!important}',
+	// ── native-menu：页面只是原版效果的承载层（菜单由 ArkUI 画） ───────────────
+	// 菜单投影期间 Web 侧一个菜单都不开，所以底色透明、帧里的列全收起；原版
+	// modal / toast 是 body 上的直接 portal，不受这些规则影响，`[data-shell-overlay]`
+	// 仍放行（插件自己的定位浮层需要它）。选中后到效果消退前，本页就是那层玻璃底。
+	'html[data-dshm-native-plugin-surface="native-menu"]{background:transparent!important}',
+	'html[data-dshm-native-plugin-surface="native-menu"] body{background:transparent!important}',
+	'html[data-dshm-native-plugin-surface="native-menu"] div:has(> [data-shell-bottom]){background:transparent!important;box-shadow:none!important}',
+	'html[data-dshm-native-plugin-surface="native-menu"] div:has(> [data-shell-bottom])>:not([data-shell-overlay]){display:none!important}'
 ].join('');
 
 /** 注入样式标签；已有同 id 标签就跳过（热重载/重复求值都安全）。 */
@@ -1847,6 +2302,10 @@ function apply(ctx) {
 	}
 	if (mode === MODE_SHELL_OVERLAY) {
 		applyShellOverlayMode(ctx);
+		return;
+	}
+	if (mode === MODE_NATIVE_MENU) {
+		applyNativeMenuMode(ctx);
 	}
 }
 

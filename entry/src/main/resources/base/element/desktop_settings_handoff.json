@@ -27,6 +27,8 @@
     { "name": "desktop_native_plugin_shell_loading", "value": "正在打开原版插件操作…" },
     { "name": "desktop_native_plugin_shell_unavailable", "value": "当前没有可用的宿主地址，无法打开原版插件操作。" },
     { "name": "desktop_native_plugin_shell_failed", "value": "原版插件操作加载失败，请重试。" },
-    { "name": "desktop_native_plugin_shell_close", "value": "关闭" }
+    { "name": "desktop_native_plugin_shell_close", "value": "关闭" },
+    { "name": "desktop_native_plugin_menu_back", "value": "返回上一级" },
+    { "name": "desktop_native_plugin_original_menu", "value": "显示原版菜单" }
   ]
 }

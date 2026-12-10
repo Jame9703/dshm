@@ -140,9 +140,9 @@ import { desktopDockCloseFloat, desktopDockCloseTab, desktopDockFloat, desktopDo
   DesktopDockKind, emptyDesktopDock } from '../desktop/DesktopRightDock';
 import type { DesktopDockChatTarget, DesktopDockFloat, DesktopDockLayout, DesktopDockPane, DesktopDockRect, DesktopDockTab } from '../desktop/DesktopRightDock';
 import { readDesktopDock, readDesktopDockTerminals, saveDesktopDock } from '../desktop/DesktopRightDockPreference';
-import { DESKTOP_NATIVE_PLUGIN_MODE_MAIN_PANEL, DESKTOP_NATIVE_PLUGIN_MODE_RIGHT_DOCK,
-  DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY, DesktopNativePluginSurface, desktopNativePluginTarget }
-  from '../desktop/DesktopNativePluginSurface';
+import { DESKTOP_NATIVE_PLUGIN_MODE_MAIN_PANEL, DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU,
+  DESKTOP_NATIVE_PLUGIN_MODE_RIGHT_DOCK, DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY,
+  DesktopNativePluginSurface, desktopNativePluginTarget } from '../desktop/DesktopNativePluginSurface';
 import { DesktopBrowserHistory } from '../desktop/DesktopBrowserHistory';
 import { copyDesktopReferenceImage, DesktopReferenceAction, openDesktopReferenceFile, saveDesktopReferenceFile } from '../desktop/DesktopReferenceActions';
 import { DesktopReferenceSource } from '../desktop/DesktopReferenceActions';
@@ -704,6 +704,8 @@ struct DesktopWorkspace {
    * 空串 = 未打开（组件整棵销毁，WebView 不常驻）。切会话 / 换宿主 / 面板切换都会清零。
    */
   @State private pluginShellSession: string = '';
+  /** 全局插件浮层的宿主形态：默认原生菜单；点兜底控件后重挂成原版 React 菜单。 */
+  @State private pluginShellMode: string = DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU;
   @State private pluginName: string = '';
   @State private pluginLocation: DesktopPluginLocation = { kind: 'list', name: '', rowId: '' };
   private pluginTitle: string = '';
@@ -2846,12 +2848,20 @@ struct DesktopWorkspace {
 
   private openPluginShellOverlay(id: string): void {
     if (!this.pluginShellAvailable(id)) { return; }
+    this.pluginShellMode = DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU;
     this.pluginShellSession = id;
+  }
+
+  /** 原生菜单的兜底控件：同一会话、同一宿主地址重挂成 `shell-overlay`（原版 React 菜单）。 */
+  private showOriginalPluginMenu(): void {
+    if (this.pluginShellSession.length === 0) { return; }
+    this.pluginShellMode = DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY;
   }
 
   private closePluginShellOverlay(): void {
     if (this.pluginShellSession.length === 0) { return; }
     this.pluginShellSession = '';
+    this.pluginShellMode = DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU;
   }
 
   /** 会话切换 = 浮层宿主整棵销毁（页面里的"全局菜单"属于旧会话，不能接着画在新会话上）。 */
@@ -11797,9 +11807,10 @@ struct DesktopWorkspace {
    */
   @Builder
   private PluginShellOverlay() {
-    DesktopNativePluginSurface({ launchUrl: this.hostUrl, mode: DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY,
+    DesktopNativePluginSurface({ launchUrl: this.hostUrl, mode: this.pluginShellMode,
       sessionId: this.pluginShellSession,
-      onClose: (): void => { this.closePluginShellOverlay(); } })
+      onClose: (): void => { this.closePluginShellOverlay(); },
+      onShowOriginalMenu: (): void => { this.showOriginalPluginMenu(); } })
       .width('100%').height('100%')
       // 容器自身不参与命中：等待期间原生工作台照常可点，就绪后由页面整页接管。
       .hitTestBehavior(HitTestMode.None)

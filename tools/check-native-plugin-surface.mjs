@@ -356,6 +356,210 @@ function checkShellOverlayErrors(source) {
 }
 
 /*
+ * ArkUI 菜单投影（mode `native-menu`）：
+ *   · 只用 `ctx.contextMenus.resolve(...)`，**绝不 open**（Web 菜单不能和 ArkUI 菜单叠）；
+ *   · `ready` 等 `resolution.ready` 落定且投影出至少一条项；`source.subscribe` 后现算表更新；
+ *   · `menuItems` 压平保留顺序 / 分隔标记 / 子项 parentId / disabled / checked / iconKey；
+ *   · 选中启用叶子只调一次 `resolution.select(id)` 并 `dispose()`（stock 也是选中即 dispose）；
+ *   · 选中后先等原版效果：toast（`role=alert`）只读 ⇒ `overlayInteractive=false`，
+ *     modal（`role=dialog[aria-modal]`）⇒ true；效果消退走短宽限后 `closeRequested`。
+ */
+function checkNativeMenu(source) {
+  const timers = [];
+  let nextId = 1;
+  let resolveCalls = 0;
+  let openCalls = 0;
+  let selectCalls = [];
+  let disposed = 0;
+  let toast = false;
+  let modal = false;
+  let menuPopup = false;
+  let observer = null;
+  const listeners = new Set();
+  const views = [
+    { id: 'p/rename', label: 'Rename' },
+    { id: 'p/export', label: 'Export', separatorBefore: true, children: [
+      { id: 'p/export/pdf', label: 'PDF', icon: { key: 'file' } },
+      { id: 'p/export/zip', label: 'Zip', disabled: true },
+    ] },
+    { id: 'p/archive', label: 'Archive', disabled: true, checked: true },
+  ];
+  const resolution = {
+    source: {
+      getSnapshot: () => views,
+      subscribe: (run) => { listeners.add(run); return () => { listeners.delete(run); }; },
+    },
+    ready: { then: (run) => { run(); } },
+    select: (id) => { selectCalls.push(id); },
+    dispose: () => { disposed += 1; },
+  };
+  const state = boot(source, 'native-menu', {
+    globals: {
+      __DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__: 'fixture-session',
+      __DSHM_OPEN_WORKSPACE_SESSION__: (id) => {
+        assert.equal(id, 'fixture-session');
+        return true;
+      },
+      setTimeout: (run) => { const id = nextId++; timers.push({ id, run, done: false }); return id; },
+      clearTimeout: (id) => { for (const timer of timers) if (timer.id === id) timer.done = true; },
+      MutationObserver: class {
+        constructor(run) { this.run = run; observer = this; }
+        observe() {}
+        disconnect() { observer = null; }
+      },
+    },
+    ctx: {
+      contextMenus: {
+        active: { getSnapshot: () => (menuPopup ? { kind: 'sessionHeader', value: { sessionId: 'fixture-session' } } : null) },
+        registeredKinds: { getSnapshot: () => ['sessionHeader'] },
+        open: () => { openCalls += 1; },
+        resolve: (target) => {
+          resolveCalls += 1;
+          assert.equal(target.kind, 'sessionHeader');
+          assert.equal(target.value.sessionId, 'fixture-session');
+          return resolution;
+        },
+      },
+    },
+    querySelector: (selector) => {
+      if (selector === '[role="dialog"][aria-modal="true"]') return modal ? {} : null;
+      if (selector === '[role="alert"][style*="--dsh-toast-hold"]') return toast ? {} : null;
+      if (selector === '[data-context-menu][role="menu"]') return menuPopup ? {} : null;
+      return null;
+    },
+    documentBody: {},
+  });
+  const runNext = () => {
+    const timer = timers.find((item) => !item.done);
+    if (timer === undefined) return false;
+    timer.done = true;
+    timer.run();
+    return true;
+  };
+
+  assert.equal(state.panel, undefined);
+  let snapshot = state.api.snapshot();
+  assert.equal(snapshot.mode, 'native-menu');
+  assert.equal(snapshot.ready, true, 'a synchronous source table must project immediately');
+  assert.equal(snapshot.sections.length, 0);
+  assert.equal(snapshot.selected, '');
+  assert.equal(snapshot.menuOpen, true);
+  assert.equal(snapshot.overlayVisible, false);
+  assert.equal(snapshot.overlayInteractive, false);
+  assert.equal(resolveCalls, 1, 'exactly one resolution per mount');
+  assert.equal(openCalls, 0, 'native projection must never open the Web menu');
+  assert.equal(runNext(), false, 'no retry timer once the menu resolved');
+  assert.equal(JSON.stringify(snapshot.menuItems.map((row) => [row.id, row.parentId, row.hasChildren])),
+    JSON.stringify([['p/rename', '', false], ['p/export', '', true], ['p/export/pdf', 'p/export', false],
+      ['p/export/zip', 'p/export', false], ['p/archive', '', false]]));
+  assert.equal(snapshot.menuItems[1].separatorBefore, true);
+  assert.equal(snapshot.menuItems[2].iconKey, 'file');
+  assert.equal(snapshot.menuItems[3].disabled, true);
+  assert.equal(snapshot.menuItems[4].checked, true);
+
+  // 子项、禁用项都不是可执行叶子。
+  assert.equal(state.api.select('p/export'), false);
+  assert.equal(state.api.select('p/export/zip'), false);
+  assert.equal(state.api.select('missing'), false);
+  assert.equal(selectCalls.length, 0);
+  assert.equal(menuPopup, false);
+
+  // toast 只读：原生输入不被占用。
+  toast = true;
+  assert.equal(state.api.select('p/rename'), true);
+  assert.deepEqual(selectCalls, ['p/rename']);
+  assert.equal(disposed, 1, 'selection must dispose the occurrence once');
+  snapshot = state.api.snapshot();
+  assert.equal(snapshot.selected, 'p/rename');
+  assert.equal(snapshot.menuOpen, false);
+  assert.equal(snapshot.menuItems.length, 0);
+  assert.equal(snapshot.overlayVisible, true);
+  assert.equal(snapshot.overlayInteractive, false);
+  assert.equal(snapshot.closeRequested, false);
+  // 宽限不该在 toast 还在时判死（先跑掉已排的宽限）。
+  while (runNext()) { if (state.api.snapshot().closeRequested === true) break; }
+  assert.equal(state.api.snapshot().closeRequested, false);
+  // toast 消退 ⇒ 短宽限后结束。
+  toast = false;
+  observer.run();
+  assert.equal(state.api.snapshot().overlayVisible, false);
+  assert.equal(runNext(), true, 'grace timer must be pending after the overlay leaves');
+  assert.equal(state.api.snapshot().closeRequested, true);
+  assert.equal(state.api.snapshot().overlayInteractive, false);
+  assert.equal(listeners.size, 0, 'watch must be released after close');
+
+  // 同一张表第二次选中不再执行（occurrence 已释放、已关闭）。
+  assert.equal(state.api.select('p/rename'), false);
+  assert.deepEqual(selectCalls, ['p/rename']);
+  assert.equal(runNext(), false, 'no polling after close');
+
+  // modal 是可交互的原版弹窗；空表给出 `menu-empty` 让原生回退 shell-overlay。
+  const modalState = boot(source, 'native-menu', {
+    globals: {
+      __DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__: 'fixture-session',
+      __DSHM_OPEN_WORKSPACE_SESSION__: () => true,
+      setTimeout: () => -1,
+      clearTimeout() {},
+    },
+    ctx: {
+      contextMenus: {
+        registeredKinds: { getSnapshot: () => ['sessionHeader'] },
+        resolve: () => ({
+          source: { getSnapshot: () => [{ id: 'p/open', label: 'Open' }], subscribe: () => () => {} },
+          ready: { then: (run) => { run(); } },
+          select: () => {},
+          dispose: () => {},
+        }),
+      },
+    },
+    querySelector: (selector) => selector === '[role="dialog"][aria-modal="true"]' ? {} : null,
+  });
+  assert.equal(modalState.api.snapshot().ready, true);
+  assert.equal(modalState.api.snapshot().overlayInteractive, false, 'no effects before selection');
+  assert.equal(modalState.api.select('p/open'), true);
+  assert.equal(modalState.api.snapshot().overlayVisible, true);
+  assert.equal(modalState.api.snapshot().overlayInteractive, true, 'an original modal stays interactive');
+  assert.equal(modalState.api.snapshot().closeRequested, false);
+
+  const emptyState = boot(source, 'native-menu', {
+    globals: {
+      __DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__: 'fixture-session',
+      __DSHM_OPEN_WORKSPACE_SESSION__: () => true,
+      setTimeout: () => -1,
+      clearTimeout() {},
+    },
+    ctx: {
+      contextMenus: {
+        registeredKinds: { getSnapshot: () => ['sessionHeader'] },
+        resolve: () => ({
+          source: { getSnapshot: () => [], subscribe: () => () => {} },
+          ready: { then: (run) => { run(); } },
+          select: () => {},
+          dispose: () => {},
+        }),
+      },
+    },
+  });
+  assert.equal(emptyState.api.snapshot().ready, false);
+  assert.equal(emptyState.api.snapshot().error, 'menu-empty');
+}
+
+/** 缺会话 / 缺 provider：落明确原因，不排表、不抛。 */
+function checkNativeMenuErrors(source) {
+  const missing = boot(source, 'native-menu', {
+    globals: {
+      setTimeout: () => { throw new Error('missing-session must not schedule a retry'); },
+      clearTimeout() {},
+    },
+    ctx: {},
+  });
+  assert.equal(missing.api.snapshot().ready, false);
+  assert.equal(missing.api.snapshot().error, 'missing-session');
+  assert.equal(missing.api.select('p/rename'), false);
+}
+
+
+/*
  * pack 补丁 fixture：只给 `.headerUtilities` owner 加会话范围属性，锚点唯一。
  * 连带证明 idempotent（第二次原样返回）与 fail loudly（锚点/符号缺失即抛）。
  */
@@ -409,7 +613,7 @@ function checkSessionHeaderPanelPatch() {
 const picker = 'const onboardingActive=useSessions(state=>{return true;}); onboardingActive';
 const adapted = settingsEmbedOnboardingSource(picker);
 assert.equal(settingsEmbedOnboardingSource(adapted), adapted);
-for (const mode of [undefined, 'settings', 'right-dock', 'main-panel', 'session-header', 'shell-overlay']) {
+for (const mode of [undefined, 'settings', 'right-dock', 'main-panel', 'session-header', 'shell-overlay', 'native-menu']) {
   const active = runInNewContext(adapted, {
     __DSHM_NATIVE_PLUGIN_SURFACE_MODE__: mode,
     useSessions: (use) => use({}),
@@ -424,6 +628,8 @@ checkSessionHeader(original);
 checkSessionHeaderMissing(original);
 checkShellOverlay(original);
 checkShellOverlayErrors(original);
+checkNativeMenu(original);
+checkNativeMenuErrors(original);
 checkSessionHeaderPatch();
 checkSessionHeaderPanelPatch();
 if (process.argv.includes('--self-test')) {
@@ -454,9 +660,23 @@ if (process.argv.includes('--self-test')) {
   const overlayNoShown = original.replace('overlay.shown = true;', 'overlay.shown = overlay.shown;');
   assert.ok(overlayNoShown !== original, 'expected shell overlay shown mutation anchor was not found');
   assert.throws(() => checkShellOverlay(overlayNoShown));
+  // ArkUI 菜单投影：改成打开 Web 菜单、或不再等原版效果 ⇒ fixture 必须红。
+  const menuOpens = original.replace(
+    'resolution = menus.resolve({ kind: OVERLAY_MENU_KIND, value: { sessionId: menu.sessionId } });',
+    'menus.open({ kind: OVERLAY_MENU_KIND, value: { sessionId: menu.sessionId } }, { x: 0, y: 0 }); resolution = undefined;');
+  assert.ok(menuOpens !== original, 'expected native menu resolve mutation anchor was not found');
+  assert.throws(() => checkNativeMenu(menuOpens));
+  const menuNoGrace = original.replace('if (menu.overlayShown === true) return;', 'if (menu.overlayShown === true) finish();');
+  assert.ok(menuNoGrace !== original, 'expected native menu grace mutation anchor was not found');
+  assert.throws(() => checkNativeMenu(menuNoGrace));
+  const menuNoLeafGuard = original.replace(
+    'if (row === undefined || row.disabled === true || row.hasChildren === true) return false;',
+    'if (row === undefined) return false;');
+  assert.ok(menuNoLeafGuard !== original, 'expected native menu leaf guard mutation anchor was not found');
+  assert.throws(() => checkNativeMenu(menuNoLeafGuard));
   mutants.forEach((source) => {
     assert.ok(source !== original, 'expected mutation anchor was not found');
     assert.throws(() => check(source));
   });
 }
-console.log('Native plugin settings, right-dock, main panels, session header and shell overlay passed.');
+console.log('Native plugin settings, right-dock, main panels, session header, shell overlay and native menu passed.');

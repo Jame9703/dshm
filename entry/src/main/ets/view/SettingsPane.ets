@@ -53,6 +53,8 @@ import type { DesktopModelProviderAccess } from '../desktop/DesktopModelProvider
 import type { DesktopHostActions } from '../desktop/DesktopHostActions';
 import type { DesktopPresetDefaultSync } from '../desktop/DesktopPresetDefaults';
 import { DESKTOP_NATIVE_PLUGIN_SECTION, DesktopNativePluginSurface } from '../desktop/DesktopNativePluginSurface';
+import { SettingsPluginFields, desktopPluginFieldGroups } from './SettingsPluginFields';
+import type { DesktopPluginFieldGroup } from './SettingsPluginFields';
 
 /** 设置面板（E108/E110/E114/E120） */
 @Component
@@ -173,6 +175,14 @@ export struct SettingsPane {
    */
   @State private bodyReady: boolean = false;
   /**
+   * 插件接口分区的视图选择：`true` = 原生字段，`false` = 原版 Web UI。
+   *
+   * 只是**用户选择**，真正的分支还要看当前是否能投影出可呈现字段：
+   * 没有字段时无论这个开关是什么，都退回原版 Web UI（见 `useNativePluginFields`）。
+   * 默认 native，符合"有字段就优先原生"的取向。
+   */
+  @State private pluginInterfaceNative: boolean = true;
+  /**
    * 「已为哪个分区对齐过导航轨道」。
    *
    * 【为什么要这个字段】轨道原来在 `onAreaChange` 里无条件 `scrollToIndex(选中项, AUTO)`。
@@ -202,8 +212,9 @@ export struct SettingsPane {
           this.desktopNavigation()
           if (this.bodyReady) {
             if (this.section === DESKTOP_NATIVE_PLUGIN_SECTION) {
-              DesktopNativePluginSurface({ launchUrl: this.desktopPluginSurfaceUrl, compact: this.settingsCompact,
-                onClose: (): void => { this.onSelectSection('settings.general'); } }).layoutWeight(1)
+              // 插件接口：有可原生投影的字段时默认原生；否则维持既有原版 Web UI。
+              // 两个分支互斥（if/else），任何时刻只挂载一个。
+              this.pluginInterfaceSection()
             } else {
               this.options()
             }
@@ -764,6 +775,115 @@ export struct SettingsPane {
    * 这是**记录事实**而不是偷懒——等能读到插件包清单（package.json / 是否存在 .node）后，
    * 再把真实取值传进来即可，界面与契约都不用改。
    */
+
+  // ───────────── 插件接口（原生字段 / 原版 Web UI） ─────────────
+
+  /**
+   * 原生字段的来源分组。
+   *
+   * `groups` 是「通用」的策展结果，`allGroups` 是全量命名空间：插件命名空间通常不在
+   * 策展结果里（如 `better-sidebar`），所以两者按标题合并去重后交给投影。
+   * 投影自己只认**已启用插件**的精确 entryId / `include:` 别名，别的分组一概丢弃。
+   */
+  private pluginFieldSourceGroups(): SettingGroup[] {
+    const out: SettingGroup[] = [];
+    for (let i = 0; i < this.groups.length; i++) {
+      out.push(this.groups[i]);
+    }
+    for (let i = 0; i < this.allGroups.length; i++) {
+      const group: SettingGroup = this.allGroups[i];
+      if (!out.some((row: SettingGroup): boolean => row.title === group.title)) {
+        out.push(group);
+      }
+    }
+    return out;
+  }
+
+  private pluginFieldGroups(): DesktopPluginFieldGroup[] {
+    return desktopPluginFieldGroups(this.pluginFieldSourceGroups(), this.plugins);
+  }
+
+  private nativePluginFieldsAvailable(): boolean {
+    return this.pluginFieldGroups().length > 0;
+  }
+
+  /** 实际挂载的分支：用户选了原生且当前字段非空时才走原生。 */
+  private useNativePluginFields(): boolean {
+    return this.pluginInterfaceNative && this.nativePluginFieldsAvailable();
+  }
+
+  @Builder
+  private pluginInterfaceSection() {
+    Column() {
+      Column({ space: 4 }) {
+        // 写入回执（成功 / 冲突 / 被拒）：原生字段与 Web UI 共用同一套回执来源。
+        // 命名空间判不出域时照常显示（宁可显示，不隐藏用户正需要的结果）。
+        if (this.writeNote.length > 0 && (this.writeDomain.length === 0 || this.writeDomain === this.section)) {
+          Text(this.writeNote)
+            .key('desktopPluginFieldWriteNote')
+            .fontSize(Fs.CAPTION)
+            .fontColor($r('sys.color.font_secondary'))
+            .width('100%')
+        }
+        Row({ space: 8 }) {
+          Button($r('app.string.desktop_plugin_fields_native'), { buttonStyle: ButtonStyleMode.NORMAL })
+            .key('desktopPluginViewNative').height(32).fontSize(12).focusOnTouch(false)
+            .constraintSize({ minWidth: 72 }).padding({ left: 12, right: 12 }).borderRadius(8)
+            .enabled(this.nativePluginFieldsAvailable())
+            .backgroundColor(this.useNativePluginFields() ? $r('sys.color.brand') : Color.Transparent)
+            .border({ width: this.useNativePluginFields() ? 0 : 0.5, color: $r('app.color.workspace_border') })
+            .fontColor(this.useNativePluginFields() ? Color.White : $r('sys.color.font_primary'))
+            .onClick((): void => { this.pluginInterfaceNative = true; })
+          Button($r('app.string.desktop_plugin_fields_web'), { buttonStyle: ButtonStyleMode.NORMAL })
+            .key('desktopPluginViewWeb').height(32).fontSize(12).focusOnTouch(false)
+            .constraintSize({ minWidth: 72 }).padding({ left: 12, right: 12 }).borderRadius(8)
+            .backgroundColor(!this.useNativePluginFields() ? $r('sys.color.brand') : Color.Transparent)
+            .border({ width: !this.useNativePluginFields() ? 0 : 0.5, color: $r('app.color.workspace_border') })
+            .fontColor(!this.useNativePluginFields() ? Color.White : $r('sys.color.font_primary'))
+            .onClick((): void => { this.pluginInterfaceNative = false; })
+        }
+        .width('100%')
+        if (!this.nativePluginFieldsAvailable()) {
+          Text($r('app.string.desktop_plugin_fields_empty'))
+            .fontSize(Fs.CAPTION)
+            .fontColor($r('sys.color.font_tertiary'))
+            .width('100%')
+        }
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start)
+      .padding({ left: this.settingsCompact ? 16 : 20, right: this.settingsCompact ? 16 : 20, top: 12, bottom: 12 })
+
+      Divider().color($r('sys.color.comp_divider'))
+
+      if (this.useNativePluginFields()) {
+        SettingsPluginFields({
+          groups: this.pluginFieldSourceGroups(),
+          plugins: this.plugins,
+          onToggleSetting: (key: string, value: boolean) => {
+            this.onToggleSetting(key, value);
+          },
+          onPickChoice: (key: string, current: string, selection?: string) => {
+            this.onPickChoice(key, current, selection);
+          },
+          onEditText: (item: SettingItem) => {
+            this.onEditText(item);
+          },
+          onEditStruct: (item: SettingItem) => {
+            this.onEditStruct(item);
+          },
+          onResetSetting: (key: string) => {
+            this.onResetSetting(key);
+          }
+        }).layoutWeight(1)
+      } else {
+        DesktopNativePluginSurface({ launchUrl: this.desktopPluginSurfaceUrl, compact: this.settingsCompact,
+          onClose: (): void => { this.onSelectSection('settings.general'); } }).layoutWeight(1)
+      }
+    }
+    .width('100%')
+    .layoutWeight(1)
+  }
 
   /**
    * 插件分区（E114 对齐官方：官方在这里分**配置**与**列表**两个子页签）。
