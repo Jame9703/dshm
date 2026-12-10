@@ -3003,6 +3003,33 @@ struct DesktopWorkspace {
     this.pluginShellMode = DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY;
   }
 
+  /**
+   * command-menu 浮层里的原版 `/file`：会话 / 宿主在打开浮层时已锁定，这里再按当前真实状态
+   * 复核一次；先销毁临时 Web 宿主，下一帧再走既有原生附件管线（用户仍可自行选择 / 取消）。
+   */
+  private pickOriginalAttachmentFromCommandMenu(session: string): void {
+    if (session.length === 0 || this.pluginShellMode !== DESKTOP_NATIVE_PLUGIN_MODE_COMMAND_MENU ||
+      this.pluginShellTargetKind !== 'commands' || this.pluginShellSession !== session ||
+      session !== this.sessionId || !this.pluginShellVisible()) {
+      return;
+    }
+    const owner = this.pluginShellSourceOwner;
+    if (owner === undefined || owner !== this.data || !this.ready || !this.pageVisible ||
+      this.panel !== 'session' || this.settingsOpen) {
+      return;
+    }
+    this.closePluginShellOverlay();
+    // 浮层宿主销毁与系统选择器不能同帧抢焦点；闭包只保留 owner/session，执行前再校验。
+    setTimeout((): void => {
+      if (!this.pageActive || !this.pageVisible || this.data !== owner || this.sessionId !== session ||
+        this.panel !== 'session' || this.settingsOpen || !this.ready || this.archivedIds.has(session) ||
+        this.subagentAddresses.has(session)) {
+        return;
+      }
+      this.attachDocument();
+    }, 0);
+  }
+
   private closePluginShellOverlay(): void {
     if (this.pluginShellTarget.length === 0) { return; }
     this.pluginShellTarget = '';
@@ -11966,6 +11993,7 @@ struct DesktopWorkspace {
     DesktopNativePluginSurface({ launchUrl: this.hostUrl, mode: this.pluginShellMode,
       sessionId: this.pluginShellSession, menuTarget: this.pluginShellTarget,
       onClose: (): void => { this.closePluginShellOverlay(); },
+      onPickOriginalAttachment: (session: string): void => { this.pickOriginalAttachmentFromCommandMenu(session); },
       onShowOriginalMenu: (): void => { this.showOriginalPluginMenu(); } })
       .width('100%').height('100%')
       // 容器自身不参与命中：等待期间原生工作台照常可点，就绪后由页面整页接管。

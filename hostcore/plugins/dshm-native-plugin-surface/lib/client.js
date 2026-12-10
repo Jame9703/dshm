@@ -148,6 +148,15 @@ const MENU_TARGET_FIELDS = {
 /** 既有会话交接口（`dsh-client-ui-workspace` 的 ArkUI 补丁）。 */
 const OPEN_SESSION_GLOBAL = '__DSHM_OPEN_WORKSPACE_SESSION__';
 
+/**
+ * ui-conversation `/file` 贡献的窄钩子（pack 侧补丁只在这一条贡献的
+ * `input.click()` 之前调用）。本插件只在 command-menu 作用域内注册它：
+ * 授权窗口是**同步**的 `controller.pick` 调用，命中原版 `name === 'file'`
+ * 且该行启用时才放行一次；返回 `true` ⇒ 原版跳过自己的 `input.click()`，
+ * 返回 `false` ⇒ 原版照常走自己的绑定/派发。不接收也不返回任何文件数据。
+ */
+const FILE_PICK_GLOBAL = '__DSHM_NATIVE_PLUGIN_FILE_PICK__';
+
 /** 原生读取快照、调用选择的桥对象名。 */
 const SURFACE_GLOBAL = '__DSHM_NATIVE_PLUGIN_SURFACE__';
 
@@ -377,6 +386,13 @@ let activeCommandController = null;
 let activeCommandPopup = null;
 
 /**
+ * `/file` 钩子的同步授权窗：只在一次真实的 `controller.pick` 调用期间为真，
+ * 且只对原版候选名恰好是 `file` 的启用行开启；钩子命中后立刻自清（一次授权
+ * 只放行一次）。`pick` 返回/抛错都在 `finally` 里清掉，绝不跨调用残留。
+ */
+let filePickArmed = false;
+
+/**
  * 浏览器伴随命令菜单的状态。`items` 是候选 / 选项 / 确认门的扁平投影，
  * `stage` 说明当前是哪一层；`opened` 只表示原版命令菜单真的开过一次，
  * `picked` 表示原生已选中一个授权行（用于区分"选完关闭"与"空列表自关"）。
@@ -400,6 +416,9 @@ const commandMenu = {
 	effectUntil: 0,
 	effectSeen: false,
 	hadPopup: false,
+	// `/file` 钩子确实在授权 pick 里被调用过一次（原生据此自行打开当前合格的选择器）。
+	// 只是布尔信号：不携带文件、路径或权限，也不从 WebUI 返回任何文件。
+	attachmentRequested: false,
 	overlayVisible: false,
 	overlayInteractive: false
 };
@@ -2157,6 +2176,7 @@ function commandCandidateRows(menuState) {
 				id: commandCandidateId(source, index),
 				source,
 				index,
+				name,
 				label,
 				detail,
 				disabled: ready !== true,
@@ -2440,6 +2460,8 @@ function commandMenuSnapshot() {
 		selected: commandMenu.selected,
 		closeRequested: commandMenu.closeRequested === true,
 		sessionId: commandMenu.sessionId,
+		// 只报"原版 /file 的授权 pick 里钩子被真正调用过一次"；不含文件、路径或权限。
+		attachmentRequested: commandMenu.attachmentRequested === true,
 		stage: commandMenu.stage,
 		menuOpen: commandMenu.menuOpen === true,
 		overlayVisible: commandMenu.overlayVisible === true,
@@ -2470,9 +2492,13 @@ function selectCommandCandidate(controller, menuState, target) {
 	commandMenu.selected = target;
 	commandMenu.selecting = true;
 	commandMenu.picked = true;
+	// 新一轮选择先清掉上一轮未被消费的请求，避免原生把旧信号当成这次附件意图。
+	commandMenu.attachmentRequested = false;
 	// 授权 pick 之前就开宽限：原版可能先关菜单、再过几帧才上屏 modal / toast。
 	commandMenu.effectUntil = Date.now() + MENU_SELECT_GRACE_MS;
 	notify();
+	const filePick = row.name === 'file';
+	if (filePick) filePickArmed = true;
 	try {
 		controller.pick(row.source, row.index);
 	} catch (error) {
@@ -2482,6 +2508,9 @@ function selectCommandCandidate(controller, menuState, target) {
 		commandMenu.error = 'command-select-failed';
 		notify();
 		return false;
+	} finally {
+		// 授权只覆盖这次同步 pick：原版若异步才走到 input.click，钩子会自然落下。
+		if (filePick) filePickArmed = false;
 	}
 	refreshCommandMenu(controller, activeCommandPopup);
 	return true;
@@ -2606,10 +2635,12 @@ function applyCommandMenuMode(ctx) {
 	commandMenu.effectUntil = 0;
 	commandMenu.effectSeen = false;
 	commandMenu.hadPopup = false;
+	commandMenu.attachmentRequested = false;
 	commandMenu.overlayVisible = false;
 	commandMenu.overlayInteractive = false;
 	activeCommandController = null;
 	activeCommandPopup = null;
+	filePickArmed = false;
 
 	installStyles();
 	const bridge = makeCommandMenuBridge();
@@ -2618,6 +2649,20 @@ function applyCommandMenuMode(ctx) {
 		const root = typeof document !== 'undefined' && document !== null ? document.documentElement : null;
 		if (root !== null) root.setAttribute(MODE_ATTR, MODE_COMMAND_MENU);
 		globalThis[SURFACE_GLOBAL] = bridge;
+
+		// pack 只在原版 `/file` 贡献的 `input.click()` 之前调用这个钩子。
+		// 授权窗由 selectCommandCandidate 的同步 pick 开关；命中即自清 ⇒ 一次授权
+		// 只放行一次，重复调用与其它候选都返回 false（原版照常走自己的路径）。
+		const filePickHook = () => {
+			if (filePickArmed !== true || commandMenu.closeRequested === true) return false;
+			filePickArmed = false;
+			if (commandMenu.attachmentRequested !== true) {
+				commandMenu.attachmentRequested = true;
+				notify();
+			}
+			return true;
+		};
+		globalThis[FILE_PICK_GLOBAL] = filePickHook;
 
 		let controller = null;
 		let popup = null;
@@ -2739,6 +2784,9 @@ function applyCommandMenuMode(ctx) {
 			offPopup();
 			offMenu = () => {};
 			offPopup = () => {};
+			// 钩子只活在本模式作用域里：退出即摘，别让别的页面看到残留授权入口。
+			if (globalThis[FILE_PICK_GLOBAL] === filePickHook) delete globalThis[FILE_PICK_GLOBAL];
+			filePickArmed = false;
 			if (activeCommandController === controller) activeCommandController = null;
 			if (activeCommandPopup === popup) activeCommandPopup = null;
 			if (globalThis[SURFACE_GLOBAL] === bridge) delete globalThis[SURFACE_GLOBAL];
@@ -2759,6 +2807,7 @@ function applyCommandMenuMode(ctx) {
 			commandMenu.effectUntil = 0;
 			commandMenu.effectSeen = false;
 			commandMenu.hadPopup = false;
+			commandMenu.attachmentRequested = false;
 			commandMenu.overlayVisible = false;
 			commandMenu.overlayInteractive = false;
 			removeStyles();

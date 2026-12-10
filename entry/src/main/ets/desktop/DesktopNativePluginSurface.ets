@@ -19,6 +19,10 @@ import { getArray, getBoolean, getRecord, getString, parseJson } from 'connectio
  *       snapshot(): { ready: boolean, sections: [{ id, label }], selected: string, closeRequested: boolean }
  *       select(id: string): boolean
  *   · 原生侧只在**挂载且文档就绪**时轮询 `snapshot()`；`select()` 也只在同源文档上执行。
+ *   · command-menu 额外读 `attachmentRequested` + `sessionId`：只有用户在**原版命令菜单**里
+ *     显式选中 `/file`、原版文件选择器绑定已被调用（先于原生系统选择器打开）时页面才置真，
+ *     且会话必须等于注入值；原生只在本组件挂载周期内消费一次，随即交给宿主走原生附件管线，
+ *     不向 ArkWeb 传任何文件数据。
  *
  * 安全边界：本组件**不注册任何 JavaScript 代理**、不开放文件 / 数据库 / 定位能力；
  * 主帧只允许与启动地址同源，外源主帧导航一律拒绝（`onLoadIntercept` 返回 true 即取消）。
@@ -120,11 +124,16 @@ export interface DesktopNativePluginSnapshot {
   overlayInteractive: boolean;
   /** 页面给出的失败原因（如 `menu-empty`）；空串表示没有额外原因。 */
   error: string;
+  /** 命令菜单里用户显式选中了原版 `/file` 且原版文件选择器绑定已调用（先于原生系统选择器打开）；仅 command-menu 消费。 */
+  attachmentRequested: boolean;
+  /** 该附件请求锁定的会话；必须与注入的会话完全一致才生效。 */
+  attachmentSessionId: string;
 }
 
 export function emptyDesktopNativePluginSnapshot(): DesktopNativePluginSnapshot {
   return { ready: false, sections: [], selected: '', closeRequested: false,
-    menuOpen: false, menuItems: [], overlayVisible: false, overlayInteractive: false, error: '' };
+    menuOpen: false, menuItems: [], overlayVisible: false, overlayInteractive: false, error: '',
+    attachmentRequested: false, attachmentSessionId: '' };
 }
 
 /**
@@ -369,6 +378,9 @@ export function parseDesktopNativePluginSnapshot(text: string): DesktopNativePlu
   const overlayVisible: boolean = getBoolean(root, 'overlayVisible') ?? false;
   const overlayInteractive: boolean = getBoolean(root, 'overlayInteractive') ?? false;
   const error: string = getString(root, 'error') ?? '';
+  const attachmentRequested: boolean = getBoolean(root, 'attachmentRequested') ?? false;
+  const rawAttachmentSession: string = getString(root, 'sessionId') ?? '';
+  const attachmentSessionId: string = menuTargetId(rawAttachmentSession, MAX_MENU_TARGET_ID_CHARS);
   const rows: Object[] = getArray(root, 'sections') ?? [];
   const sections: DesktopNativePluginSection[] = [];
   for (let i = 0; i < rows.length && sections.length < MAX_SECTIONS; i++) {
@@ -412,7 +424,8 @@ export function parseDesktopNativePluginSnapshot(text: string): DesktopNativePlu
   }
   return { ready: ready, sections: sections, selected: selected, closeRequested: closeRequested,
     menuOpen: menuOpen, menuItems: menuItems, overlayVisible: overlayVisible,
-    overlayInteractive: overlayInteractive, error: error };
+    overlayInteractive: overlayInteractive, error: error,
+    attachmentRequested: attachmentRequested, attachmentSessionId: attachmentSessionId };
 }
 
 @Component
@@ -432,6 +445,12 @@ export struct DesktopNativePluginSurface {
   onClose: () => void = (): void => {};
   /** 原生菜单里的兜底控件：请求宿主退回 `shell-overlay`（原版 React 菜单）。 */
   onShowOriginalMenu: () => void = (): void => {};
+  /**
+   * 命令菜单里的原版 `/file` 已调用原版文件选择器绑定（此时原生系统选择器尚未打开）：
+   * 宿主据此关闭临时浮层并走**既有原生附件管线**。
+   * 参数是本组件注入并已校验一致的精确会话 id；不携带任何文件数据。
+   */
+  onPickOriginalAttachment: (sessionId: string) => void = (_sessionId: string): void => {};
   @Prop compact: boolean = false;
 
   @State private surfaceState: string = STATE_UNAVAILABLE;
@@ -468,10 +487,14 @@ export struct DesktopNativePluginSurface {
   private busy: boolean = false;
   private timer: number = -1;
   private closedOnce: boolean = false;
+  /** 原版 `/file` 交接在本组件挂载周期内只允许一次（含重启文档）。 */
+  private attachmentRequestConsumed: boolean = false;
   private bridgeDeadline: number = 0;
 
   aboutToAppear(): void {
     this.alive = true;
+    // 挂载周期 = 一次交接额度；文档重启（模式 / 会话变化）不重置。
+    this.attachmentRequestConsumed = false;
     this.restart();
   }
 
@@ -659,7 +682,8 @@ export struct DesktopNativePluginSurface {
   private snapshotScript(): string {
     const origin: string = JSON.stringify(this.origin);
     const empty: string = JSON.stringify({ ready: false, sections: [], selected: "", closeRequested: false,
-      menuOpen: false, menuItems: [], overlayVisible: false, overlayInteractive: false, error: "" });
+      menuOpen: false, menuItems: [], overlayVisible: false, overlayInteractive: false, error: "",
+      attachmentRequested: false, sessionId: "" });
     return `(function () {
       try {
         if (window.location.origin !== ${origin}) {
@@ -711,7 +735,9 @@ export struct DesktopNativePluginSurface {
           menuItems: menuItems,
           overlayVisible: value.overlayVisible === true,
           overlayInteractive: value.overlayInteractive === true,
-          error: typeof value.error === "string" ? value.error : ""
+          error: typeof value.error === "string" ? value.error : "",
+          attachmentRequested: value.attachmentRequested === true,
+          sessionId: typeof value.sessionId === "string" ? value.sessionId : ""
         });
       } catch (err) {
         return ${JSON.stringify(empty)};
@@ -791,6 +817,8 @@ export struct DesktopNativePluginSurface {
 
   private consume(text: string): void {
     const snapshot: DesktopNativePluginSnapshot = parseDesktopNativePluginSnapshot(text);
+    // 原版 /file 交接要先于自动关闭消费：页面可能在同一个快照里同时给出请求与 closeRequested。
+    this.consumeAttachmentRequest(snapshot);
     // 浮层 / 菜单字段即使在 ready=false 时也要跟手：原版提示换成原生输入时 ready 可能仍是 false。
     this.applyOverlaySnapshot(snapshot);
     // 全局菜单退出后会上报 ready=false 和 closeRequested=true。先释放浮层，恢复原生工作台的输入。
@@ -860,6 +888,29 @@ export struct DesktopNativePluginSurface {
     if (nowVisible && !wasCloseNeeded && this.commandCloseFocusNeeded()) {
       this.scheduleMenuFocus();
     }
+  }
+
+  /**
+   * 原版 `/file` 的一次性交接：只认 command-menu、同源已就绪文档、与注入值完全一致的会话。
+   * 一旦观察到请求即标记已消费（挂载周期内不再重放），校验不过只丢弃、绝不回调。
+   */
+  private consumeAttachmentRequest(snapshot: DesktopNativePluginSnapshot): void {
+    if (this.attachmentRequestConsumed || !this.commandMenuMode() || !snapshot.attachmentRequested) {
+      return;
+    }
+    this.attachmentRequestConsumed = true;
+    if (!this.alive || !this.readyDoc) {
+      return;
+    }
+    const session: string = snapshot.attachmentSessionId;
+    if (this.sessionId.length === 0 || session.length === 0 || session !== this.sessionId) {
+      return;
+    }
+    if (this.origin.length === 0 || this.origin !== desktopNativePluginOrigin(this.launchUrl) ||
+      !this.acceptDocument(this.controller.getUrl())) {
+      return;
+    }
+    this.onPickOriginalAttachment(session);
   }
 
   /** 原生行是否可见：页面投影有行且没有原版浮层盖住，或页面明确说菜单打开。 */

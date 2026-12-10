@@ -13,6 +13,7 @@ const addonId = 'original-qa-addon';
 
 function boot(source, mode, fixture = {}) {
   const attributes = new Map();
+  const cleanups = [];
   const rows = [{ options: { id: addonId, label: () => 'QA controls', order: 9 } }];
   const node = {
     setAttribute: (key, value) => attributes.set(key, value),
@@ -22,7 +23,10 @@ function boot(source, mode, fixture = {}) {
   let panel;
   let active;
   const ctx = {
-    effect: (start) => start(),
+    effect: (start) => {
+      const stop = start();
+      if (typeof stop === 'function') cleanups.push(stop);
+    },
     slots: {
       entries: (name) => name === 'settings.section' ? rows : [],
       subscribe: () => () => {},
@@ -57,7 +61,7 @@ function boot(source, mode, fixture = {}) {
   sandbox.window = sandbox;
   runInNewContext(source, sandbox, { timeout: 3000 });
   apply(ctx);
-  return { api: sandbox.__DSHM_NATIVE_PLUGIN_SURFACE__, panel, active };
+  return { api: sandbox.__DSHM_NATIVE_PLUGIN_SURFACE__, panel, active, sandbox, cleanups };
 }
 
 function check(source) {
@@ -1125,6 +1129,104 @@ function checkCommandMenuDirectEffect(source) {
 }
 
 /*
+ * 原版 `/file` handoff（mode `command-menu`）：
+ *   · 钩子只在本模式作用域内注册，退出即摘；其它模式完全看不到；
+ *   · 只有原版候选名恰好是 `file` 的授权 `pick` 窗口内返回一次 true，重复调用必落下；
+ *   · 非 file 候选、pick 抛错（有无钩子）都不留授权；宽限/原版路径不受影响；
+ *   · 快照只多一个 `attachmentRequested` 布尔与既有 `sessionId`，不透出候选 name/文件数据。
+ */
+function checkCommandMenuFilePick(source) {
+  const hookName = '__DSHM_NATIVE_PLUGIN_FILE_PICK__';
+  for (const mode of ['settings', 'native-menu', 'shell-overlay']) {
+    const outside = boot(source, mode);
+    assert.equal(outside.sandbox[hookName], undefined, 'the /file hook may only exist in command-menu');
+  }
+
+  const contributions = [
+    { name: 'model', label: 'Switch model' },
+    { name: 'file', label: 'Attach file' },
+  ];
+
+  const makeFixture = (behavior = {}) => {
+    const listeners = new Set();
+    const pickCalls = [];
+    const hookCalls = [];
+    let menuState = { open: false, hit: null, generation: 0, groups: [], highlight: null };
+    let state;
+    const actx = { bail: () => { throw new Error('command-menu must not dispatch synthetic input'); } };
+    const controller = {
+      menu: {
+        getSnapshot: () => menuState,
+        subscribe: (run) => { listeners.add(run); return () => { listeners.delete(run); }; },
+      },
+      toggleSource: (name, hit) => {
+        assert.equal(name, 'command');
+        menuState = { open: true, hit, generation: 1, groups: [{ source: 'command', status: 'ready', items: contributions }], highlight: null };
+        for (const run of Array.from(listeners)) run();
+      },
+      pick: (group, index) => {
+        pickCalls.push([group, index]);
+        menuState = { open: false, hit: null, generation: 1, groups: [], highlight: null };
+        for (const run of Array.from(listeners)) run();
+        if (behavior.throwWithoutHook === true) throw new Error('original pick failed');
+        const hook = state.sandbox[hookName];
+        hookCalls.push(hook());
+        if (behavior.callTwice === true) hookCalls.push(hook());
+      },
+    };
+    state = boot(source, 'command-menu', {
+      globals: {
+        __DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__: 'fixture-session',
+        __DSHM_OPEN_WORKSPACE_SESSION__: () => true,
+        setTimeout: () => -1,
+        clearTimeout() {},
+      },
+      ctx: {
+        get: (name) => name === 'sessions' ? { scope: () => actx }
+          : name === 'inputTriggers' ? { sessionOf: () => controller }
+            : name === 'commandUi' ? { popupFor: () => null } : undefined,
+      },
+      querySelector: () => null,
+    });
+    return { state, pickCalls, hookCalls };
+  };
+
+  // 真实 /file 行：钩子恰放行一次，快照只报布尔 + 既有会话，第二次调用落下。
+  const attached = makeFixture({ callTwice: true });
+  assert.equal(typeof attached.state.sandbox[hookName], 'function');
+  let snapshot = attached.state.api.snapshot();
+  assert.equal(snapshot.attachmentRequested, false, 'no request before any pick');
+  assert.equal('name' in snapshot.menuItems[0], false, 'candidate internals must not leak into the snapshot');
+  assert.equal(attached.state.api.select('cmd:command:1'), true);
+  assert.deepEqual(attached.pickCalls, [['command', 1]]);
+  assert.deepEqual(attached.hookCalls, [true, false], 'one authorization must allow exactly one request');
+  snapshot = attached.state.api.snapshot();
+  assert.equal(snapshot.attachmentRequested, true);
+  assert.equal(snapshot.sessionId, 'fixture-session');
+  assert.equal(attached.state.sandbox[hookName](), false, 'a consumed request must not stay authorized');
+
+  // 非 file 候选：授权窗不开，钩子一律落下，快照不报附件请求。
+  const model = makeFixture({ callTwice: true });
+  assert.equal(model.state.api.select('cmd:command:0'), true);
+  assert.deepEqual(model.hookCalls, [false, false]);
+  assert.equal(model.state.api.snapshot().attachmentRequested, false);
+
+  // pick 抛错且没碰钩子：finally 必须清掉授权，之后调用仍落下。
+  const failed = makeFixture({ throwWithoutHook: true });
+  assert.equal(failed.state.api.select('cmd:command:1'), false);
+  assert.equal(failed.state.api.snapshot().error, 'command-select-failed');
+  assert.equal(failed.state.sandbox[hookName](), false, 'authorization must be cleared in finally');
+
+  // 作用域退出：钩子摘除，快照请求位复位。
+  const scoped = makeFixture();
+  assert.equal(typeof scoped.state.sandbox[hookName], 'function');
+  assert.equal(scoped.state.cleanups.length, 1);
+  scoped.state.cleanups[0]();
+  assert.equal(scoped.state.sandbox[hookName], undefined, 'the hook must be removed with the command-menu scope');
+  assert.equal(scoped.state.api.snapshot().attachmentRequested, false);
+}
+
+/*
  * 捕获目标（native-menu）：侧栏 `session` / `workspace` 行必须按原生写入的
  * `{kind,value}` 精确解析，不把活动会话换进来，也不调用嵌入接口。
  */
@@ -1412,6 +1514,7 @@ checkNativeMenuErrors(original);
 checkCommandMenu(original);
 checkCommandMenuLateAdoption(original);
 checkCommandMenuDirectEffect(original);
+checkCommandMenuFilePick(original);
 checkNativeMenuCapturedTargets(original);
 checkShellOverlayCapturedTargets(original);
 checkInvalidMenuTarget(original);
@@ -1527,6 +1630,30 @@ if (process.argv.includes('--self-test')) {
     'commandMenu.effectUntil = 0;');
   assert.ok(commandNoGrace !== original, 'expected command direct effect grace mutation anchor was not found');
   assert.throws(() => checkCommandMenuDirectEffect(commandNoGrace));
+  // /file 钩子：重复放行、非 file 也授权、抛错残留、退场不摘、快照不报 ⇒ fixture 必须红。
+  const fileTwice = original.replace(
+    '\t\t\tif (filePickArmed !== true || commandMenu.closeRequested === true) return false;\n\t\t\tfilePickArmed = false;',
+    '\t\t\tif (filePickArmed !== true || commandMenu.closeRequested === true) return false;');
+  assert.ok(fileTwice !== original, 'expected /file single-use mutation anchor was not found');
+  assert.throws(() => checkCommandMenuFilePick(fileTwice));
+  const fileAllRows = original.replace(
+    "const filePick = row.name === 'file';",
+    'const filePick = true;');
+  assert.ok(fileAllRows !== original, 'expected /file candidate mutation anchor was not found');
+  assert.throws(() => checkCommandMenuFilePick(fileAllRows));
+  const fileStale = original.replace('\t\tif (filePick) filePickArmed = false;', '');
+  assert.ok(fileStale !== original, 'expected /file finally mutation anchor was not found');
+  assert.throws(() => checkCommandMenuFilePick(fileStale));
+  const fileLeaks = original.replace(
+    'if (globalThis[FILE_PICK_GLOBAL] === filePickHook) delete globalThis[FILE_PICK_GLOBAL];',
+    'if (globalThis[FILE_PICK_GLOBAL] !== filePickHook) delete globalThis[FILE_PICK_GLOBAL];');
+  assert.ok(fileLeaks !== original, 'expected /file hook removal mutation anchor was not found');
+  assert.throws(() => checkCommandMenuFilePick(fileLeaks));
+  const fileNoSignal = original.replace(
+    '\t\tattachmentRequested: commandMenu.attachmentRequested === true,',
+    '\t\tattachmentRequested: false,');
+  assert.ok(fileNoSignal !== original, 'expected /file snapshot mutation anchor was not found');
+  assert.throws(() => checkCommandMenuFilePick(fileNoSignal));
   mutants.forEach((source) => {
     assert.ok(source !== original, 'expected mutation anchor was not found');
     assert.throws(() => check(source));
