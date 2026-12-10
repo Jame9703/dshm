@@ -140,9 +140,10 @@ import { desktopDockCloseFloat, desktopDockCloseTab, desktopDockFloat, desktopDo
   DesktopDockKind, emptyDesktopDock } from '../desktop/DesktopRightDock';
 import type { DesktopDockChatTarget, DesktopDockFloat, DesktopDockLayout, DesktopDockPane, DesktopDockRect, DesktopDockTab } from '../desktop/DesktopRightDock';
 import { readDesktopDock, readDesktopDockTerminals, saveDesktopDock } from '../desktop/DesktopRightDockPreference';
-import { DESKTOP_NATIVE_PLUGIN_MODE_MAIN_PANEL, DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU,
-  DESKTOP_NATIVE_PLUGIN_MODE_RIGHT_DOCK, DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY,
-  DesktopNativePluginSurface, desktopNativePluginTarget } from '../desktop/DesktopNativePluginSurface';
+import { DESKTOP_NATIVE_PLUGIN_MODE_COMMAND_MENU, DESKTOP_NATIVE_PLUGIN_MODE_MAIN_PANEL,
+  DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU, DESKTOP_NATIVE_PLUGIN_MODE_RIGHT_DOCK,
+  DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY, DesktopNativePluginSurface,
+  desktopNativePluginTarget } from '../desktop/DesktopNativePluginSurface';
 import { DesktopBrowserHistory } from '../desktop/DesktopBrowserHistory';
 import { copyDesktopReferenceImage, DesktopReferenceAction, openDesktopReferenceFile, saveDesktopReferenceFile } from '../desktop/DesktopReferenceActions';
 import { DesktopReferenceSource } from '../desktop/DesktopReferenceActions';
@@ -2881,7 +2882,7 @@ struct DesktopWorkspace {
       this.pluginShellSourceHost !== this.hostUrl || !this.pluginShellLaunchable()) {
       return false;
     }
-    if (this.pluginShellTargetKind === 'header') {
+    if (this.pluginShellTargetKind === 'header' || this.pluginShellTargetKind === 'commands') {
       return this.pluginShellSession.length > 0 && this.pluginShellSession === this.sessionId;
     }
     if (this.pluginShellTargetKind === 'session' || this.pluginShellTargetKind === 'workspace') {
@@ -2930,7 +2931,7 @@ struct DesktopWorkspace {
   }
 
   private openPluginShellTarget(target: string, kind: string, session: string,
-    workspace: boolean, id: string): void {
+    workspace: boolean, id: string, mode: string = DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU): void {
     if (target.length === 0) {
       return;
     }
@@ -2940,7 +2941,7 @@ struct DesktopWorkspace {
     this.pluginShellTargetId = id;
     this.pluginShellTargetWorkspace = workspace;
     this.pluginShellSession = session;
-    this.pluginShellMode = DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU;
+    this.pluginShellMode = mode;
     this.pluginShellTarget = target;
   }
 
@@ -2949,6 +2950,18 @@ struct DesktopWorkspace {
     const target: string = this.pluginShellHeaderTarget(id);
     if (target.length === 0) { return; }
     this.openPluginShellTarget(target, 'header', id, false, '');
+  }
+
+  /**
+   * 斜杠面板里的「原版插件命令」：锁定时会话就是主区当前真实会话，只挂一份按需宿主，
+   * 不改原生选中项、不写草稿；会话 / 宿主 / 面板变化沿用既有销毁路径。
+   */
+  private openPluginCommandMenu(session: string): void {
+    if (!this.pluginShellAvailable(session)) { return; }
+    const target: string = this.pluginShellHeaderTarget(session);
+    if (target.length === 0) { return; }
+    this.openPluginShellTarget(target, 'commands', session, false, '',
+      DESKTOP_NATIVE_PLUGIN_MODE_COMMAND_MENU);
   }
 
   /** 侧栏行菜单入口：选择项关闭菜单后，再用同一份已锁定的目标打开浮层。 */
@@ -10276,6 +10289,7 @@ struct DesktopWorkspace {
           localSessionHost: parseTarget(this.hostUrl)?.address.isLoopback === true,
           // 会话头部「插件工具」只在宿主**在线**时给地址：未就绪 / 出错时传空串，入口不出现。
           pluginLaunchUrl: this.ready ? this.hostUrl : '',
+          onOpenPluginCommandMenu: (session: string): void => { this.openPluginCommandMenu(session); },
           draft: this.workbenchDraft(this.workbenchSessionId()),
           appearance: this.appearance, typography: this.typography, locale: this.sessionMenuLanguage,
           referenceOffer: this.referenceOffer,

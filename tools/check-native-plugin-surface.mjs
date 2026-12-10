@@ -561,6 +561,415 @@ function checkNativeMenuErrors(source) {
   assert.equal(missing.api.select('p/rename'), false);
 }
 
+/*
+ * 跨 realm 数组归一：`runInNewContext` 里产生的数组属于另一个 realm，Node 24 的
+ * deepStrictEqual 会比较原型，结构相同也会判不等。这里一律在宿主 realm 用
+ * Array.from 重建普通数组再比对 —— 长度、顺序与逐项内容仍是全等断言，没有放宽。
+ */
+function owned(value, project = (item) => item) {
+  return Array.from(value, project);
+}
+
+/*
+ * 浏览器伴随命令菜单（mode `command-menu`）：
+ *   · 精确绑定 __DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__，采纳被拒时有界重发，
+ *     成功后不再重复 openSessionOnce；
+ *   · 用 toggleSource('command', hit) 开原版候选，pending 如实报 loading，空表报 menu-empty；
+ *   · 候选 / popup 选项 / 确认门三态都投影成同一张扁平行；
+ *   · 候选交 pick(source,index)，选项交 popup.select(filteredIndex)，确认门交原版方法；
+ *   · submitting 期间不提前 closeRequested；选项顺序遵守 pinned popup.ts 的 group 顺序；
+ *   · 全程不抓 DOM、不调输入事件（actx.bail 一调就抛）。
+ */
+function checkCommandMenu(source) {
+  const timers = [];
+  let nextId = 1;
+  const scopeCalls = [];
+  const adoptCalls = [];
+  const toggleCalls = [];
+  const pickCalls = [];
+  const selectCalls = [];
+  const confirmCalls = [];
+  let retryCalls = 0;
+  const menuListeners = new Set();
+  const popupListeners = new Set();
+  let menuState = { open: false, hit: null, generation: 0, groups: [], highlight: null };
+  let currentPopup = {
+    open: false, command: null, status: 'pending', options: [], search: '',
+    searchLabels: null, active: 0, submitting: false, confirming: null, acknowledged: false, error: null,
+  };
+  const fireMenu = () => { for (const run of Array.from(menuListeners)) run(); };
+  const firePopup = () => { for (const run of Array.from(popupListeners)) run(); };
+  const setMenu = (next) => { menuState = next; fireMenu(); };
+  const setPopup = (next) => { currentPopup = next; firePopup(); };
+
+  const actx = {
+    bail: () => { throw new Error('command-menu must not dispatch synthetic input'); },
+    get: () => undefined,
+  };
+  const controller = {
+    menu: {
+      getSnapshot: () => menuState,
+      subscribe: (run) => { menuListeners.add(run); return () => { menuListeners.delete(run); }; },
+    },
+    toggleSource: (name, hit) => {
+      toggleCalls.push({ name, hit });
+      setMenu({ open: true, hit, generation: 1, groups: [{ source: 'command', status: 'pending', items: [] }], highlight: null });
+    },
+    pick: (group, index) => {
+      pickCalls.push([group, index]);
+      if (index === 0) {
+        setPopup({ ...currentPopup, open: true, command: 'model', status: 'pending', options: [], search: '', submitting: false, confirming: null, acknowledged: false, error: null });
+        setMenu({ open: false, hit: null, generation: 1, groups: [], highlight: null });
+        return;
+      }
+      setMenu({ open: false, hit: null, generation: 1, groups: [], highlight: null });
+    },
+  };
+  const popup = {
+    state: {
+      getSnapshot: () => currentPopup,
+      subscribe: (run) => { popupListeners.add(run); return () => { popupListeners.delete(run); }; },
+    },
+    retry: () => { retryCalls += 1; setPopup({ ...currentPopup, status: 'pending', error: null }); },
+    acknowledge: (value) => { setPopup({ ...currentPopup, acknowledged: value === true }); },
+    cancelConfirmation: () => { setPopup({ ...currentPopup, confirming: null, acknowledged: false }); },
+    confirm: () => {
+      confirmCalls.push(true);
+      setPopup({ ...currentPopup, confirming: null, acknowledged: false, submitting: true });
+      return Promise.resolve();
+    },
+    select: (index) => {
+      selectCalls.push(index);
+      const option = orderedOptions(currentPopup.options)[index];
+      if (option !== undefined && option.confirmation !== undefined) {
+        setPopup({ ...currentPopup, confirming: option, acknowledged: false, error: null });
+        return;
+      }
+      setPopup({ ...currentPopup, submitting: true });
+    },
+  };
+  const sessions = {
+    scope: (id) => { scopeCalls.push(id); return id === 'fixture-session' ? actx : undefined; },
+  };
+  const inputTriggers = {
+    sessionOf: (candidate) => {
+      assert.equal(candidate, actx);
+      return controller;
+    },
+  };
+  const commandUi = {
+    popupFor: (candidate) => {
+      assert.equal(candidate, actx);
+      return popup;
+    },
+  };
+  const state = boot(source, 'command-menu', {
+    globals: {
+      __DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__: 'fixture-session',
+      __DSHM_OPEN_WORKSPACE_SESSION__: (id) => { adoptCalls.push(id); return true; },
+      setTimeout: (run) => { const id = nextId++; timers.push({ id, run, done: false }); return id; },
+      clearTimeout: (id) => { for (const timer of timers) if (timer.id === id) timer.done = true; },
+    },
+    ctx: {
+      get: (name) => name === 'sessions' ? sessions
+        : name === 'inputTriggers' ? inputTriggers
+          : name === 'commandUi' ? commandUi : undefined,
+    },
+    querySelector: (selector) => {
+      if (selector.startsWith('style[data-plugin-css=')) return null;
+      throw new Error('command-menu must not scrape the DOM');
+    },
+  });
+  assert.equal(state.panel, undefined);
+
+  const orderedOptions = (options) => {
+    const groups = new Map();
+    for (const option of options) {
+      const key = option.group === undefined ? '' : option.group.name;
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(option);
+    }
+    return [...groups.values()].flat();
+  };
+  const runNext = () => {
+    const timer = timers.find((item) => !item.done);
+    if (timer === undefined) return false;
+    timer.done = true;
+    timer.run();
+    return true;
+  };
+
+  // 精确会话 + 只 adopt 一次 + 候选已开但尚 loading（如实、不伪造行）。
+  assert.deepEqual(scopeCalls, ['fixture-session']);
+  assert.deepEqual(adoptCalls, ['fixture-session']);
+  assert.equal(toggleCalls.length, 1);
+  assert.equal(toggleCalls[0].name, 'command');
+  assert.equal(toggleCalls[0].hit.trigger, '/');
+  assert.equal(toggleCalls[0].hit.query, '');
+  assert.equal(toggleCalls[0].hit.position, 'leading');
+  assert.equal(toggleCalls[0].hit.span.draftRev, 0);
+  let snapshot = state.api.snapshot();
+  assert.equal(snapshot.mode, 'command-menu');
+  assert.equal(snapshot.menuOpen, true);
+  assert.equal(snapshot.ready, false);
+  assert.equal(snapshot.menuItems.length, 0);
+  assert.equal(snapshot.closeRequested, false);
+  assert.equal(timers.length, 1, 'only the single bounded load timer may be pending');
+
+  const contributions = [
+    { name: 'model', label: 'Switch model', description: 'Original /model row' },
+    { name: 'clear', label: 'Clear' },
+    { name: 'goal', label: 'Goal', section: 'Commands' },
+  ];
+  // pending 组保留旧行但一律不可选（stale-while-revalidate）。
+  setMenu({ ...menuState, groups: [{ source: 'command', status: 'pending', items: contributions }] });
+  snapshot = state.api.snapshot();
+  assert.equal(snapshot.menuItems.length, 3);
+  assert.equal(snapshot.menuItems[0].id, 'cmd:command:0');
+  assert.equal(snapshot.menuItems[1].id, 'cmd:command:1');
+  assert.equal(snapshot.menuItems[2].separatorBefore, true);
+  assert.equal(snapshot.menuItems.every((row) => row.disabled === true), true);
+  assert.equal(state.api.select('cmd:command:0'), false);
+  assert.equal(pickCalls.length, 0);
+
+  setMenu({ ...menuState, groups: [{ source: 'command', status: 'ready', items: contributions }] });
+  snapshot = state.api.snapshot();
+  assert.equal(snapshot.ready, true);
+  assert.equal(snapshot.menuItems[0].label, 'Switch model');
+  assert.equal(snapshot.menuItems[0].detail, 'Original /model row');
+  assert.equal(snapshot.menuItems[0].parentId, '');
+  assert.equal(snapshot.menuItems[0].hasChildren, false);
+  assert.equal(snapshot.menuItems.every((row) => row.disabled === false), true);
+  assert.equal(state.api.select('missing'), false);
+  assert.equal(state.api.select('cmd:command:9'), false);
+
+  // 选 /model：只走原版 pick；popup 原版控制器打开后投影选项（pending 为空）。
+  assert.equal(state.api.select('cmd:command:0'), true);
+  assert.deepEqual(pickCalls, [['command', 0]]);
+  snapshot = state.api.snapshot();
+  assert.equal(snapshot.stage, 'options');
+  assert.equal(snapshot.menuOpen, true);
+  assert.equal(snapshot.ready, false);
+  assert.equal(snapshot.menuItems.length, 0);
+
+  const options = [
+    { id: 'a', label: 'Alpha', detail: 'first', active: true, group: { name: 'g1', label: 'Group 1' } },
+    { id: 'b', label: 'Beta', detail: 'second', group: { name: 'g2', label: 'Group 2' }, confirmation: {
+      title: 'Risk', description: 'Original risk copy', acknowledgeLabel: 'I understand',
+      cancelLabel: 'Back', confirmLabel: 'Use Beta',
+    } },
+    { id: 'c', label: 'Gamma', group: { name: 'g1', label: 'Group 1' } },
+  ];
+  setPopup({ ...currentPopup, status: 'ready', options, search: '' });
+  snapshot = state.api.snapshot();
+  assert.equal(snapshot.ready, true);
+  // pinned popup.ts：g1 的 A/C 先成组，再是 g2 的 B；opt:2 必须指向 B。
+  assert.deepEqual(owned(snapshot.menuItems, (row) => row.label), ['Alpha', 'Gamma', 'Beta']);
+  assert.equal(snapshot.menuItems[0].checked, true);
+  assert.equal(snapshot.menuItems[1].separatorBefore, false);
+  assert.equal(snapshot.menuItems[2].separatorBefore, true);
+
+  // 授权行之外的 id / 前置确认未勾选时 confirm 都不可执行。
+  assert.equal(state.api.select('opt:9'), false);
+  assert.equal(state.api.select('opt:2'), true); // Beta 带确认门
+  assert.deepEqual(selectCalls, [2], 'the filtered index must follow the pinned group order');
+  snapshot = state.api.snapshot();
+  assert.equal(snapshot.stage, 'confirm');
+  assert.equal(snapshot.confirming, true);
+  assert.equal(snapshot.confirmTitle, 'Risk');
+  assert.deepEqual(owned(snapshot.menuItems, (row) => row.label), ['I understand', 'Back', 'Use Beta']);
+  assert.equal(snapshot.menuItems[0].checked, false);
+  assert.equal(snapshot.menuItems[2].disabled, true);
+  assert.equal(state.api.select('gate:confirm'), false);
+  assert.equal(confirmCalls.length, 0);
+
+  // 勾选是原版 acknowledge 的回写；取消只退确认门、回到选项。
+  assert.equal(state.api.select('gate:ack'), true);
+  assert.equal(state.api.snapshot().menuItems[0].checked, true);
+  assert.equal(state.api.snapshot().menuItems[2].disabled, false);
+  assert.equal(state.api.select('gate:cancel'), true);
+  assert.equal(state.api.snapshot().stage, 'options');
+  assert.equal(state.api.snapshot().menuItems.length, 3);
+
+  // 普通选项：submitting 期间保持打开；失败保留错误并可重试，成功后才 closeRequested。
+  assert.equal(state.api.select('opt:0'), true);
+  assert.deepEqual(selectCalls, [2, 0]);
+  snapshot = state.api.snapshot();
+  assert.equal(state.api.select('opt:1'), false, 'an in-flight original result must reject a second pick');
+  assert.equal(snapshot.closeRequested, false, 'an in-flight original result must not close');
+  assert.equal(snapshot.menuOpen, true);
+  setPopup({ ...currentPopup, submitting: false, error: 'original failed' });
+  snapshot = state.api.snapshot();
+  assert.equal(snapshot.error, 'original failed');
+  assert.equal(snapshot.closeRequested, false);
+  // 加载失败的重试行也走原版 retry()，不伪造选项。
+  setPopup({ ...currentPopup, status: 'failed', error: 'load failed' });
+  snapshot = state.api.snapshot();
+  assert.deepEqual(owned(snapshot.menuItems, (row) => row.id), ['popup:retry']);
+  assert.equal(state.api.select('popup:retry'), true);
+  assert.equal(retryCalls, 1);
+  setPopup({ ...currentPopup, status: 'ready', error: null, options, submitting: true });
+  assert.equal(state.api.snapshot().closeRequested, false);
+
+  // 原版结算成功：popup 关闭（没有菜单）才报 closeRequested。
+  setPopup({ ...currentPopup, open: false, submitting: false, status: 'pending', options: [], confirming: null, error: null });
+  snapshot = state.api.snapshot();
+  assert.equal(snapshot.menuOpen, false);
+  assert.equal(snapshot.ready, false);
+  assert.equal(snapshot.closeRequested, true);
+  assert.equal(state.api.select('opt:0'), false);
+  assert.equal(menuListeners.size, 1, 'subscription stays until the page tears down');
+
+  // 确认门 confirm：同样要等原版 submitting 落定。
+  const gateState = boot(source, 'command-menu', {
+    globals: {
+      __DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__: 'fixture-session',
+      __DSHM_OPEN_WORKSPACE_SESSION__: () => true,
+      setTimeout: () => -1,
+      clearTimeout() {},
+    },
+    ctx: {
+      get: (name) => name === 'sessions' ? { scope: () => actx }
+        : name === 'inputTriggers' ? inputTriggers
+          : name === 'commandUi' ? commandUi : undefined,
+    },
+    querySelector: () => null,
+  });
+  setMenu({ open: true, hit: null, generation: 1, groups: [{ source: 'command', status: 'ready', items: contributions }] });
+  gateState.api.select('cmd:command:0');
+  setPopup({ ...currentPopup, open: true, status: 'ready', options, search: '', submitting: false, confirming: null });
+  gateState.api.select('opt:2');
+  gateState.api.select('gate:ack');
+  assert.equal(gateState.api.snapshot().menuItems[2].disabled, false);
+  assert.equal(gateState.api.select('gate:confirm'), true);
+  assert.equal(confirmCalls.length, 1);
+  assert.equal(gateState.api.snapshot().closeRequested, false, 'confirm must wait for the original result');
+
+  // 空候选：原版菜单自动关闭 ⇒ 明确 menu-empty + 终态，不伪造行。
+  setPopup({ ...currentPopup, open: false, command: null, status: 'pending', options: [], search: '',
+    submitting: false, confirming: null, acknowledged: false, error: null });
+  const emptyState = boot(source, 'command-menu', {
+    globals: {
+      __DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__: 'fixture-session',
+      __DSHM_OPEN_WORKSPACE_SESSION__: () => true,
+      setTimeout: () => -1,
+      clearTimeout() {},
+    },
+    ctx: {
+      get: (name) => name === 'sessions' ? { scope: () => actx }
+        : name === 'inputTriggers' ? inputTriggers
+          : name === 'commandUi' ? commandUi : undefined,
+    },
+    querySelector: () => null,
+  });
+  setMenu({ open: false, hit: null, generation: 1, groups: [], highlight: null });
+  const empty = emptyState.api.snapshot();
+  assert.equal(empty.ready, false);
+  assert.equal(empty.menuItems.length, 0);
+  assert.equal(empty.error, 'menu-empty');
+  assert.equal(empty.closeRequested, true);
+
+  // 缺会话：直接报 missing-session，不排重试。
+  const missing = boot(source, 'command-menu', {
+    globals: {
+      setTimeout: () => { throw new Error('missing-session must not schedule a retry'); },
+      clearTimeout() {},
+    },
+    ctx: {},
+  });
+  assert.equal(missing.api.snapshot().error, 'missing-session');
+  assert.equal(missing.api.select('cmd:command:0'), false);
+}
+
+/*
+ * 迟到采纳（mode `command-menu`）：
+ *   · `__DSHM_OPEN_WORKSPACE_SESSION__` 首帧返回 false 不算"已采纳"，不能提前绑定
+ *     一个没上屏的 scope，必须停在同一有界窗口里重发；
+ *   · 第二次返回 true 后才有 scope 绑定与 toggleSource，候选照常投影；
+ *   · 两次重发都只认同一个精确会话 id。
+ */
+function checkCommandMenuLateAdoption(source) {
+  const timers = [];
+  let nextId = 1;
+  const adoptCalls = [];
+  const scopeCalls = [];
+  const toggleCalls = [];
+  const pickCalls = [];
+  const listeners = new Set();
+  let menuState = { open: false, hit: null, generation: 0, groups: [], highlight: null };
+  const actx = { bail: () => { throw new Error('command-menu must not dispatch synthetic input'); } };
+  const contributions = [
+    { name: 'model', label: 'Switch model' },
+    { name: 'clear', label: 'Clear' },
+  ];
+  const controller = {
+    menu: {
+      getSnapshot: () => menuState,
+      subscribe: (run) => { listeners.add(run); return () => { listeners.delete(run); }; },
+    },
+    toggleSource: (name, hit) => {
+      toggleCalls.push({ name, hit });
+      menuState = { open: true, hit, generation: 1, groups: [{ source: 'command', status: 'ready', items: contributions }] };
+      for (const run of Array.from(listeners)) run();
+    },
+    pick: (group, index) => { pickCalls.push([group, index]); },
+  };
+  const state = boot(source, 'command-menu', {
+    globals: {
+      __DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__: 'fixture-session',
+      __DSHM_OPEN_WORKSPACE_SESSION__: (id) => {
+        adoptCalls.push(id);
+        return adoptCalls.length > 1;
+      },
+      setTimeout: (run) => { const id = nextId++; timers.push({ id, run, done: false }); return id; },
+      clearTimeout: (id) => { for (const timer of timers) if (timer.id === id) timer.done = true; },
+    },
+    ctx: {
+      get: (name) => name === 'sessions' ? {
+        scope: (id) => { scopeCalls.push(id); return actx; },
+      } : name === 'inputTriggers' ? {
+        sessionOf: (candidate) => { assert.equal(candidate, actx); return controller; },
+      } : name === 'commandUi' ? { popupFor: () => null } : undefined,
+    },
+    querySelector: () => null,
+  });
+  const runNext = () => {
+    const timer = timers.find((item) => !item.done);
+    if (timer === undefined) return false;
+    timer.done = true;
+    timer.run();
+    return true;
+  };
+
+  // 首帧：只发一次采纳、拿到 false；不绑定 scope、不开候选，只留一个重试节拍。
+  assert.equal(state.panel, undefined);
+  assert.deepEqual(adoptCalls, ['fixture-session']);
+  assert.deepEqual(scopeCalls, [], 'a rejected adoption must not bind a scope');
+  assert.equal(toggleCalls.length, 0);
+  let snapshot = state.api.snapshot();
+  assert.equal(snapshot.menuOpen, false);
+  assert.equal(snapshot.ready, false);
+  assert.equal(snapshot.closeRequested, false);
+  assert.equal(timers.length, 1, 'one bounded adoption retry must be pending');
+
+  // 下一次节拍重发采纳并成功，之后才绑定、才开候选。
+  assert.equal(runNext(), true);
+  assert.deepEqual(adoptCalls, ['fixture-session', 'fixture-session']);
+  assert.deepEqual(scopeCalls, ['fixture-session']);
+  assert.equal(toggleCalls.length, 1);
+  assert.equal(toggleCalls[0].name, 'command');
+  snapshot = state.api.snapshot();
+  assert.equal(snapshot.stage, 'candidate');
+  assert.equal(snapshot.ready, true);
+  assert.equal(snapshot.menuOpen, true);
+  assert.deepEqual(owned(snapshot.menuItems, (row) => row.id), ['cmd:command:0', 'cmd:command:1']);
+  assert.deepEqual(owned(snapshot.menuItems, (row) => row.label), ['Switch model', 'Clear']);
+
+  // 采纳成功后候选行照常交原版 pick(source,index)。
+  assert.equal(state.api.select('cmd:command:1'), true);
+  assert.deepEqual(pickCalls, [['command', 1]]);
+}
+
 
 /*
  * 捕获目标（native-menu）：侧栏 `session` / `workspace` 行必须按原生写入的
@@ -830,7 +1239,7 @@ function checkSessionHeaderPanelPatch() {
 const picker = 'const onboardingActive=useSessions(state=>{return true;}); onboardingActive';
 const adapted = settingsEmbedOnboardingSource(picker);
 assert.equal(settingsEmbedOnboardingSource(adapted), adapted);
-for (const mode of [undefined, 'settings', 'right-dock', 'main-panel', 'session-header', 'shell-overlay', 'native-menu']) {
+for (const mode of [undefined, 'settings', 'right-dock', 'main-panel', 'session-header', 'shell-overlay', 'native-menu', 'command-menu']) {
   const active = runInNewContext(adapted, {
     __DSHM_NATIVE_PLUGIN_SURFACE_MODE__: mode,
     useSessions: (use) => use({}),
@@ -847,6 +1256,8 @@ checkShellOverlay(original);
 checkShellOverlayErrors(original);
 checkNativeMenu(original);
 checkNativeMenuErrors(original);
+checkCommandMenu(original);
+checkCommandMenuLateAdoption(original);
 checkNativeMenuCapturedTargets(original);
 checkShellOverlayCapturedTargets(original);
 checkInvalidMenuTarget(original);
@@ -914,9 +1325,51 @@ if (process.argv.includes('--self-test')) {
   const dangerDropped = original.replace('danger: view.danger === true,', 'danger: false,');
   assert.ok(dangerDropped !== original, 'expected menu danger mutation anchor was not found');
   assert.throws(() => checkNativeMenu(dangerDropped));
+  // 命令菜单：不按 pinned group 顺序、提前关闭、绕过确认门、候选 parameter 错、禁行可选 ⇒ 红。
+  const commandOrder = original.replace(
+    'const ordered = orderCommandOptions(popupState.options);',
+    'const ordered = Array.isArray(popupState.options) ? popupState.options : [];');
+  assert.ok(commandOrder !== original, 'expected command option order mutation anchor was not found');
+  assert.throws(() => checkCommandMenu(commandOrder));
+  const commandClosesEarly = original.replace(
+    'if (!popupOpen && !menuOpen && commandMenu.opened === true) {',
+    'if (!menuOpen && commandMenu.opened === true) {');
+  assert.ok(commandClosesEarly !== original, 'expected command close mutation anchor was not found');
+  assert.throws(() => checkCommandMenu(commandClosesEarly));
+  const commandBypassesGate = original.replace(
+    'if (popupState.acknowledged !== true) return false;',
+    'if (false) return false;');
+  assert.ok(commandBypassesGate !== original, 'expected command confirmation mutation anchor was not found');
+  assert.throws(() => checkCommandMenu(commandBypassesGate));
+  const commandBadPick = original.replace(
+    'controller.pick(row.source, row.index);',
+    'controller.pick(row.id, row.index);');
+  assert.ok(commandBadPick !== original, 'expected command pick mutation anchor was not found');
+  assert.throws(() => checkCommandMenu(commandBadPick));
+  const commandSelectsDisabled = original.replace(
+    'if (row === undefined || row.disabled === true) return false;',
+    'if (row === undefined) return false;');
+  assert.ok(commandSelectsDisabled !== original, 'expected command row guard mutation anchor was not found');
+  assert.throws(() => checkCommandMenu(commandSelectsDisabled));
+  const commandWrongSession = original.replace(
+    'adopted = openSessionOnce(commandMenu.sessionId) === true;',
+    "adopted = openSessionOnce('active-session') === true;");
+  assert.ok(commandWrongSession !== original, 'expected command session mutation anchor was not found');
+  assert.throws(() => checkCommandMenu(commandWrongSession));
+  // 采纳被拒也当成"已采纳" ⇒ 会提前绑定未上屏 scope，迟到采纳 fixture 必须红。
+  const commandSkipsAdoptionRetry = original.replace(
+    'adopted = openSessionOnce(commandMenu.sessionId) === true;',
+    'adopted = openSessionOnce(commandMenu.sessionId) === true || true;');
+  assert.ok(commandSkipsAdoptionRetry !== original, 'expected command adoption retry mutation anchor was not found');
+  assert.throws(() => checkCommandMenuLateAdoption(commandSkipsAdoptionRetry));
+  const commandWrongGateLabel = original.replace(
+    "row('gate:ack', label('acknowledgeLabel'), false, popupState.acknowledged === true),",
+    "row('gate:ack', label('confirmLabel'), false, popupState.acknowledged === true),");
+  assert.ok(commandWrongGateLabel !== original, 'expected command gate label mutation anchor was not found');
+  assert.throws(() => checkCommandMenu(commandWrongGateLabel));
   mutants.forEach((source) => {
     assert.ok(source !== original, 'expected mutation anchor was not found');
     assert.throws(() => check(source));
   });
 }
-console.log('Native plugin settings, right-dock, main panels, session header, shell overlay and native menu passed.');
+console.log('Native plugin settings, right-dock, main panels, session header, shell overlay, native menu and command menu passed.');

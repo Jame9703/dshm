@@ -55,6 +55,13 @@ export const DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY: string = 'shell-overlay';
  * （`onShowOriginalMenu`）退回 `shell-overlay`。归属会话的注入与 `shell-overlay` 相同。
  */
 export const DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU: string = 'native-menu';
+/**
+ * 原版客户端斜杠命令的按需投影：同一份同源透明 ArkWeb 读取原版命令控制器快照
+ * （`menuOpen` / `menuItems` / `ready` / `closeRequested`），菜单行仍由原生 ArkUI 绘制，
+ * 选择通过既有 `select(id)` 回到原版控制器。**不**显示「显示原版菜单」兜底，避免
+ * 把命令面板退回无关的会话头部菜单。
+ */
+export const DESKTOP_NATIVE_PLUGIN_MODE_COMMAND_MENU: string = 'command-menu';
 
 const STATE_UNAVAILABLE: string = 'unavailable';
 const STATE_LOADING: string = 'loading';
@@ -86,6 +93,8 @@ export interface DesktopNativePluginMenuItem {
   id: string;
   parentId: string;
   label: string;
+  /** 页面可选的行说明（如原版命令描述）；空串表示没有。 */
+  detail: string;
   disabled: boolean;
   checked: boolean;
   /** 页面标记的危险动作：原生行沿用既有的危险色，不另造视觉。 */
@@ -139,6 +148,9 @@ export function desktopNativePluginSurfaceMode(value: string): string {
   }
   if (value === DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU) {
     return DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU;
+  }
+  if (value === DESKTOP_NATIVE_PLUGIN_MODE_COMMAND_MENU) {
+    return DESKTOP_NATIVE_PLUGIN_MODE_COMMAND_MENU;
   }
   return DESKTOP_NATIVE_PLUGIN_MODE_SETTINGS;
 }
@@ -328,7 +340,7 @@ export function sameDesktopNativePluginMenuItems(left: DesktopNativePluginMenuIt
   for (let i = 0; i < left.length; i++) {
     const a: DesktopNativePluginMenuItem = left[i];
     const b: DesktopNativePluginMenuItem = right[i];
-    if (a.id !== b.id || a.parentId !== b.parentId || a.label !== b.label ||
+    if (a.id !== b.id || a.parentId !== b.parentId || a.label !== b.label || a.detail !== b.detail ||
       a.disabled !== b.disabled || a.checked !== b.checked || a.danger !== b.danger ||
       a.separatorBefore !== b.separatorBefore || a.hasChildren !== b.hasChildren ||
       a.iconKey !== b.iconKey) {
@@ -388,6 +400,7 @@ export function parseDesktopNativePluginSnapshot(text: string): DesktopNativePlu
       id: id,
       parentId: parentId,
       label: safeDesktopNativePluginLabel(getString(menuRows[i], 'label') ?? '', ''),
+      detail: safeDesktopNativePluginLabel(getString(menuRows[i], 'detail') ?? '', ''),
       disabled: getBoolean(menuRows[i], 'disabled') ?? false,
       checked: getBoolean(menuRows[i], 'checked') ?? false,
       danger: getBoolean(menuRows[i], 'danger') ?? false,
@@ -533,7 +546,7 @@ export struct DesktopNativePluginSurface {
     const mode: string = desktopNativePluginSurfaceMode(this.mode);
     return mode === DESKTOP_NATIVE_PLUGIN_MODE_RIGHT_DOCK || mode === DESKTOP_NATIVE_PLUGIN_MODE_MAIN_PANEL ||
       mode === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_HEADER || mode === DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY ||
-      mode === DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU;
+      mode === DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU || mode === DESKTOP_NATIVE_PLUGIN_MODE_COMMAND_MENU;
   }
 
   /** 工作台全局浮层：透明底、无原生标题 / 分区 chips，加载与失败走有界可关闭卡片。 */
@@ -546,9 +559,14 @@ export struct DesktopNativePluginSurface {
     return desktopNativePluginSurfaceMode(this.mode) === DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU;
   }
 
-  /** 两个工作台浮层共用"无原生标题、透明底、失败卡"的外壳。 */
+  /** 原版斜杠命令投影：与原生菜单共用行渲染，但**不**带「显示原版菜单」兜底。 */
+  private commandMenuMode(): boolean {
+    return desktopNativePluginSurfaceMode(this.mode) === DESKTOP_NATIVE_PLUGIN_MODE_COMMAND_MENU;
+  }
+
+  /** 三个工作台浮层共用"无原生标题、透明底、失败卡"的外壳。 */
   private overlayMode(): boolean {
-    return this.shellOverlayMode() || this.nativeMenuMode();
+    return this.shellOverlayMode() || this.nativeMenuMode() || this.commandMenuMode();
   }
 
   private navigationTimeout(): number {
@@ -621,7 +639,8 @@ export struct DesktopNativePluginSurface {
     const sessionAssignment: string = hostMode === DESKTOP_NATIVE_PLUGIN_MODE_RIGHT_DOCK ||
       hostMode === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_HEADER ||
       hostMode === DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY ||
-      hostMode === DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU ?
+      hostMode === DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU ||
+      hostMode === DESKTOP_NATIVE_PLUGIN_MODE_COMMAND_MENU ?
       `globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__ = ${session};` : '';
     const menuTarget: string = hostMode === DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY ||
       hostMode === DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU ?
@@ -674,6 +693,7 @@ export struct DesktopNativePluginSurface {
             id: itemId,
             parentId: typeof entry.parentId === "string" ? entry.parentId : "",
             label: typeof entry.label === "string" ? entry.label : "",
+            detail: typeof entry.detail === "string" ? entry.detail : "",
             disabled: entry.disabled === true,
             checked: entry.checked === true,
             danger: entry.danger === true,
@@ -790,7 +810,13 @@ export struct DesktopNativePluginSurface {
       return;
     }
     this.catalogReady = true;
+    const closeFocusNeededBefore: boolean = this.commandCloseFocusNeeded();
     this.surfaceState = STATE_READY;
+    // 命令卡片在 ready 之前画不出来：首份 ready 快照才是卡片真正可交互的时刻。
+    // 若此时没有任何可用行（如原版 /model 空态），把焦点交给原生 Close，物理 Esc 才有落点。
+    if (!closeFocusNeededBefore && this.commandCloseFocusNeeded()) {
+      this.scheduleMenuFocus();
+    }
     if (!sameDesktopNativePluginSections(this.sections, snapshot.sections)) {
       this.sections = snapshot.sections;
     }
@@ -805,6 +831,7 @@ export struct DesktopNativePluginSurface {
   /** 原生菜单 / 原版浮层的状态同步：只在实际变化时写 @State，避免每 900ms 一次全树重绘。 */
   private applyOverlaySnapshot(snapshot: DesktopNativePluginSnapshot): void {
     const wasVisible: boolean = this.menuRowsVisible();
+    const wasCloseNeeded: boolean = this.commandCloseFocusNeeded();
     if (this.menuOpen !== snapshot.menuOpen) {
       this.menuOpen = snapshot.menuOpen;
     }
@@ -828,6 +855,11 @@ export struct DesktopNativePluginSurface {
       this.menuPath = [];
       this.menuFocus = '';
     }
+    // 已打开的命令菜单整体换成"只剩禁用行"时 menuOpen 可能仍为 true，上面的可见性没有变化；
+    // 这里单独识别"可用行 → 无可用行"的切换（且菜单仍在显示），把焦点交给命令卡片上的 Close。
+    if (nowVisible && !wasCloseNeeded && this.commandCloseFocusNeeded()) {
+      this.scheduleMenuFocus();
+    }
   }
 
   /** 原生行是否可见：页面投影有行且没有原版浮层盖住，或页面明确说菜单打开。 */
@@ -844,6 +876,11 @@ export struct DesktopNativePluginSurface {
       return false;
     }
     return this.menuRowsVisible() || this.menuItems.length === 0;
+  }
+
+  /** 命令投影只在就绪后露出原生行；原版确认弹层期间让出整页给页面。 */
+  private commandMenuVisible(): boolean {
+    return this.commandMenuMode() && this.surfaceState === STATE_READY && !this.overlayVisible;
   }
 
   private choose(id: string): void {
@@ -986,18 +1023,40 @@ export struct DesktopNativePluginSurface {
 
   private requestMenuFocus(id: string): boolean {
     try {
-      this.getUIContext().getFocusController().requestFocus(id);
+      const focus = this.getUIContext().getFocusController();
+      focus.requestFocus(id);
+      // 命令投影的 ArkWeb 即使 opacity=0、hitTest=None 仍可能持有键盘目标；
+      // 沿用工作台既有的显式激活，让物理键真正落到原生行 / Close 上。其它形态不改原行为。
+      if (this.commandMenuMode()) {
+        focus.activate(true, false);
+      }
       return true;
     } catch (_) {
       return false;
     }
   }
 
+  /** 当前层级是否还有可聚焦的行。 */
+  private currentMenuHasEnabledRow(): boolean {
+    const rows: DesktopNativePluginMenuItem[] = this.currentMenuItems();
+    for (let i = 0; i < rows.length; i++) {
+      if (!rows[i].disabled) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** 命令卡片是否要把焦点交给原生 Close：卡片可见且当前层级没有可用行。 */
+  private commandCloseFocusNeeded(): boolean {
+    return this.commandMenuVisible() && !this.currentMenuHasEnabledRow();
+  }
+
   /** 打开菜单 / 换层后把焦点放到第一行可用的行；原版弹窗接管输入时不抢焦点。 */
   private scheduleMenuFocus(): void {
     setTimeout((): void => {
-      if (!this.alive || !this.menuRowsVisible() ||
-        (this.overlayVisible && this.overlayInteractive)) {
+      if (!this.alive || (this.overlayVisible && this.overlayInteractive) ||
+        (!this.menuRowsVisible() && !this.commandMenuMode())) {
         return;
       }
       const rows: DesktopNativePluginMenuItem[] = this.currentMenuItems();
@@ -1007,7 +1066,27 @@ export struct DesktopNativePluginSurface {
           return;
         }
       }
+      // 命令投影没有可用行时（例如原版 /model 的空态只剩禁用行，menuOpen 仍可能为 true），
+      // 没有行能承接按键；把焦点交给原生 Close，物理返回键 / Esc 才有落点。
+      if (this.commandMenuVisible()) {
+        this.requestMenuFocus('desktopNativePluginCommandClose');
+      }
     }, 80);
+  }
+
+  /** 命令卡片 Close 行的按键：Enter / 空格 / Esc 都请求宿主关闭。 */
+  private commandCloseKey(event: KeyEvent): boolean {
+    if (event.type !== KeyType.Down || event.metaKey === 1) {
+      return false;
+    }
+    const key: number = event.keyCode;
+    if (key === KeyCode.KEYCODE_ESCAPE || key === KeyCode.KEYCODE_ENTER ||
+      key === KeyCode.KEYCODE_NUMPAD_ENTER || key === KeyCode.KEYCODE_SPACE) {
+      this.onClose();
+      event.stopPropagation();
+      return true;
+    }
+    return false;
   }
 
   private menuKey(event: KeyEvent, item: DesktopNativePluginMenuItem, index: number): boolean {
@@ -1109,6 +1188,9 @@ export struct DesktopNativePluginSurface {
     if (mode === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_HEADER) {
       return $r('app.string.desktop_native_plugin_session_title');
     }
+    if (mode === DESKTOP_NATIVE_PLUGIN_MODE_COMMAND_MENU) {
+      return $r('app.string.desktop_native_plugin_commands_title');
+    }
     if (mode === DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY ||
       mode === DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU) {
       return $r('app.string.desktop_native_plugin_shell_title');
@@ -1123,6 +1205,9 @@ export struct DesktopNativePluginSurface {
     }
     if (mode === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_HEADER) {
       return $r('app.string.desktop_native_plugin_session_loading');
+    }
+    if (mode === DESKTOP_NATIVE_PLUGIN_MODE_COMMAND_MENU) {
+      return $r('app.string.desktop_native_plugin_commands_loading');
     }
     if (mode === DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY ||
       mode === DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU) {
@@ -1139,6 +1224,9 @@ export struct DesktopNativePluginSurface {
     if (mode === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_HEADER) {
       return $r('app.string.desktop_native_plugin_session_unavailable');
     }
+    if (mode === DESKTOP_NATIVE_PLUGIN_MODE_COMMAND_MENU) {
+      return $r('app.string.desktop_native_plugin_commands_unavailable');
+    }
     if (mode === DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY ||
       mode === DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU) {
       return $r('app.string.desktop_native_plugin_shell_unavailable');
@@ -1154,6 +1242,9 @@ export struct DesktopNativePluginSurface {
     if (mode === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_HEADER) {
       return $r('app.string.desktop_native_plugin_session_failed');
     }
+    if (mode === DESKTOP_NATIVE_PLUGIN_MODE_COMMAND_MENU) {
+      return $r('app.string.desktop_native_plugin_commands_failed');
+    }
     if (mode === DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY ||
       mode === DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU) {
       return $r('app.string.desktop_native_plugin_shell_failed');
@@ -1162,7 +1253,11 @@ export struct DesktopNativePluginSurface {
   }
 
   private emptyRes(): Resource {
-    return desktopNativePluginSurfaceMode(this.mode) === DESKTOP_NATIVE_PLUGIN_MODE_MAIN_PANEL ?
+    const mode: string = desktopNativePluginSurfaceMode(this.mode);
+    if (mode === DESKTOP_NATIVE_PLUGIN_MODE_COMMAND_MENU) {
+      return $r('app.string.desktop_native_plugin_commands_empty');
+    }
+    return mode === DESKTOP_NATIVE_PLUGIN_MODE_MAIN_PANEL ?
       $r('app.string.desktop_native_plugin_main_empty') : $r('app.string.desktop_native_plugin_surface_empty');
   }
 
@@ -1309,7 +1404,7 @@ export struct DesktopNativePluginSurface {
 
   /** 原生菜单形态下页面只承载原版提示 / 弹窗：可见性完全由 overlayVisible 决定（即使 ready=false）。 */
   private webOpacity(): number {
-    if (this.nativeMenuMode()) {
+    if (this.nativeMenuMode() || this.commandMenuMode()) {
       return this.overlayVisible ? 1 : 0;
     }
     return this.surfaceState === STATE_READY ? 1 : 0;
@@ -1317,17 +1412,29 @@ export struct DesktopNativePluginSurface {
 
   /** 输入默认交给原生菜单行；只有原版浮层声明可交互时才由页面接管。 */
   private webHitTest(): HitTestMode {
-    if (this.nativeMenuMode()) {
+    if (this.nativeMenuMode() || this.commandMenuMode()) {
       return this.overlayVisible && this.overlayInteractive ? HitTestMode.Default : HitTestMode.None;
     }
     return this.surfaceState === STATE_READY ? HitTestMode.Default : HitTestMode.None;
   }
 
   private webAccessible(): boolean {
-    if (this.nativeMenuMode()) {
+    if (this.nativeMenuMode() || this.commandMenuMode()) {
       return this.overlayVisible;
     }
     return this.surfaceState === STATE_READY;
+  }
+
+  /**
+   * ArkWeb 是否允许被键盘聚焦：opacity / hitTest 都拦不住键盘焦点。
+   * 原生菜单 / 命令投影里页面默认是隐藏、非交互的，此时必须让出焦点给原生行；
+   * 只有原版浮层真的接管输入时才允许页面聚焦。其它宿主形态保持默认可聚焦。
+   */
+  private webFocusable(): boolean {
+    if (this.nativeMenuMode() || this.commandMenuMode()) {
+      return this.overlayVisible && this.overlayInteractive;
+    }
+    return true;
   }
 
   @Builder
@@ -1341,6 +1448,7 @@ export struct DesktopNativePluginSurface {
       .backgroundColor(this.pageBackground())
       .opacity(this.webOpacity())
       .hitTestBehavior(this.webHitTest())
+      .focusable(this.webFocusable())
       .accessibilityLevel(this.webAccessible() ? 'auto' : 'no-hide-descendants')
       .javaScriptAccess(true)
       .domStorageAccess(true)
@@ -1434,10 +1542,22 @@ export struct DesktopNativePluginSurface {
         } else {
           Text(' ').width(14).accessibilityLevel('no')
         }
-        Text(safeDesktopNativePluginLabel(item.label, item.id))
-          .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-          .fontSize(13).lineHeight(20).fontWeight(400)
-          .fontColor(item.danger ? $r('app.color.workspace_status_error') : $r('sys.color.font_primary'))
+        if (item.detail.length > 0) {
+          Column({ space: 0 }) {
+            Text(safeDesktopNativePluginLabel(item.label, item.id))
+              .width('100%').maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+              .fontSize(13).lineHeight(20).fontWeight(400)
+              .fontColor(item.danger ? $r('app.color.workspace_status_error') : $r('sys.color.font_primary'))
+            Text(item.detail)
+              .width('100%').maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+              .fontSize(11).lineHeight(16).fontColor($r('sys.color.font_tertiary'))
+          }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+        } else {
+          Text(safeDesktopNativePluginLabel(item.label, item.id))
+            .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+            .fontSize(13).lineHeight(20).fontWeight(400)
+            .fontColor(item.danger ? $r('app.color.workspace_status_error') : $r('sys.color.font_primary'))
+        }
         if (item.hasChildren) {
           Image($r('app.media.dsh_browser_chevron_right_outline')).width(14).height(14)
             .supportSvg2(true).draggable(false).accessibilityLevel('no')
@@ -1455,6 +1575,7 @@ export struct DesktopNativePluginSurface {
     .focusable(!item.disabled)
     .opacity(item.disabled ? 0.45 : 1)
     .accessibilityText(safeDesktopNativePluginLabel(item.label, item.id))
+    .accessibilityDescription(item.detail)
     .accessibilitySelected(item.checked)
     .onHover((hovered: boolean): void => {
       if (hovered) {
@@ -1514,6 +1635,43 @@ export struct DesktopNativePluginSurface {
       (): void => { this.onShowOriginalMenu(); }))
   }
 
+  /**
+   * 命令卡片的显式关闭行：命令投影里没有可用行时，它是唯一能承接按键的焦点锚点；
+   * 点击 / Enter / 空格 / Esc 都直接请求宿主关闭。只在 command-menu 卡片里出现。
+   */
+  @Builder
+  private commandMenuCloseRow() {
+    Row({ space: 6 }) {
+      Text($r('app.string.desktop_native_plugin_shell_close'))
+        .layoutWeight(1).maxLines(1).fontSize(13).lineHeight(20)
+        .fontColor($r('sys.color.font_primary')).textAlign(TextAlign.Center)
+    }
+    .id('desktopNativePluginCommandClose')
+    .width('100%').constraintSize({ minHeight: 34 }).alignItems(VerticalAlign.Center)
+    .padding({ left: 8, right: 8, top: 6, bottom: 6 }).borderRadius(12)
+    .backgroundColor(this.menuHover === 'desktopNativePluginCommandClose' ||
+      this.menuFocus === 'desktopNativePluginCommandClose' ?
+      $r('app.color.desktop_hover_fill') : Color.Transparent)
+    .focusable(true)
+    .accessibilityText($r('app.string.desktop_native_plugin_shell_close'))
+    .onHover((hovered: boolean): void => {
+      if (hovered) {
+        this.menuHover = 'desktopNativePluginCommandClose';
+      } else if (this.menuHover === 'desktopNativePluginCommandClose') {
+        this.menuHover = '';
+      }
+    })
+    .onFocus((): void => { this.menuFocus = 'desktopNativePluginCommandClose'; })
+    .onBlur((): void => {
+      if (this.menuFocus === 'desktopNativePluginCommandClose') { this.menuFocus = ''; }
+    })
+    .onClick((): void => { this.onClose(); })
+    // 物理 Esc 在部分设备上先走 pre-IME，onKeyEvent 收不到；两条路径都接住。
+    .onKeyPreIme((event: KeyEvent): boolean => this.commandCloseKey(event))
+    .onKeyEvent((event: KeyEvent): boolean => this.commandCloseKey(event))
+    .keyboardShortcut(FunctionKey.ESC, [], () => { this.onClose(); })
+  }
+
   /** 原生菜单卡片：层级行 + 返回行 + 原版兜底行；材质 / 圆角沿用工作台面板。 */
   @Builder
   private nativeMenuCard() {
@@ -1540,8 +1698,16 @@ export struct DesktopNativePluginSurface {
         }
         Divider().width('100%').strokeWidth(0.5).color($r('app.color.workspace_border'))
           .margin({ left: 8, right: 8, top: 3, bottom: 3 })
+      } else if (this.commandMenuMode() && this.surfaceState === STATE_READY) {
+        Text(this.emptyRes()).width('100%').fontSize(12).lineHeight(18)
+          .fontColor($r('sys.color.font_tertiary')).padding({ left: 8, right: 8, top: 8, bottom: 8 })
       }
-      this.nativeMenuFallbackRow()
+      if (this.commandMenuMode()) {
+        this.commandMenuCloseRow()
+      }
+      if (!this.commandMenuMode()) {
+        this.nativeMenuFallbackRow()
+      }
     }
     .width(this.compact ? 208 : 232)
     .padding(6)
@@ -1549,7 +1715,8 @@ export struct DesktopNativePluginSurface {
     .border({ width: 0.5, color: $r('app.color.workspace_border') })
     .borderRadius(16)
     .shadow({ radius: 20, offsetX: 0, offsetY: 3, color: '#17000000' })
-    .accessibilityDescription($r('app.string.desktop_native_plugin_shell_title'))
+    .accessibilityDescription(this.commandMenuMode() ?
+      $r('app.string.desktop_native_plugin_commands_title') : $r('app.string.desktop_native_plugin_shell_title'))
   }
 
   /** 原生菜单浮层：铺满工作台视口但只有卡片参与命中，卡片外点击仍落到下面的页面 / 工作台。 */
@@ -1565,6 +1732,26 @@ export struct DesktopNativePluginSurface {
     }
   }
 
+  /** 命令投影浮层：卡片外点击即关闭（显式外部关闭），卡片内仍由原生行处理。 */
+  @Builder
+  private commandMenuOverlay() {
+    if (this.commandMenuVisible()) {
+      Stack({ alignContent: Alignment.TopEnd }) {
+        Column()
+          .width('100%').height('100%')
+          .accessibilityLevel('no')
+          .onClick((): void => { this.onClose(); })
+        Stack({ alignContent: Alignment.TopEnd }) {
+          this.nativeMenuCard()
+        }
+        .width('100%').height('100%')
+        .padding({ top: 56, right: 12, bottom: 12 })
+        .hitTestBehavior(HitTestMode.Transparent)
+      }
+      .width('100%').height('100%')
+    }
+  }
+
   build() {
     Column({ space: 0 }) {
       if (!this.overlayMode()) {
@@ -1575,6 +1762,8 @@ export struct DesktopNativePluginSurface {
         // 原生菜单行画在透明 ArkWeb 之下；页面只在上面的 Web 层里露出提示 / 弹窗。
         if (this.nativeMenuMode()) {
           this.nativeMenuOverlay()
+        } else if (this.commandMenuMode()) {
+          this.commandMenuOverlay()
         }
         if (this.surfaceState !== STATE_UNAVAILABLE) {
           this.pageWeb()

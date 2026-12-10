@@ -29,6 +29,13 @@
     { "name": "desktop_native_plugin_shell_failed", "value": "Original plugin actions failed to load. Please retry." },
     { "name": "desktop_native_plugin_shell_close", "value": "Close" },
     { "name": "desktop_native_plugin_menu_back", "value": "Back one level" },
-    { "name": "desktop_native_plugin_original_menu", "value": "Show original menu" }
+    { "name": "desktop_native_plugin_original_menu", "value": "Show original menu" },
+    { "name": "desktop_native_plugin_commands_entry", "value": "Original plugin commands" },
+    { "name": "desktop_native_plugin_commands_entry_detail", "value": "Browse commands registered by the original client" },
+    { "name": "desktop_native_plugin_commands_title", "value": "Original plugin commands" },
+    { "name": "desktop_native_plugin_commands_loading", "value": "Reading original plugin commands…" },
+    { "name": "desktop_native_plugin_commands_unavailable", "value": "No host address is available, so original plugin commands cannot open." },
+    { "name": "desktop_native_plugin_commands_failed", "value": "Original plugin commands failed to load. Please retry." },
+    { "name": "desktop_native_plugin_commands_empty", "value": "The original client has not registered any commands yet." }
   ]
 }

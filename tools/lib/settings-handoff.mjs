@@ -57,25 +57,30 @@ export function settingsHandoffSource(source, enabled = true) {
 }
 
 /*
- * 原生嵌入的六种载体（settings 设置分区 / right-dock 右坞页签 / main-panel 原版 main 面板 /
- * session-header 会话头弹窗 / shell-overlay ROOT 浮层 / native-menu ArkUI 菜单投影）都不该
- * 在这块 WebView 里起 onboarding：它属于桌面工作区的首启引导，不是插件正文的一部分。
- * 模式字符串与 `hostcore/plugins/dshm-native-plugin-surface/lib/client.js` 的 MODE_* 一一对应。
+ * 原生嵌入的七种载体（settings 设置分区 / right-dock 右坞页签 / main-panel 原版 main 面板 /
+ * session-header 会话头弹窗 / shell-overlay ROOT 浮层 / native-menu ArkUI 菜单投影 /
+ * command-menu 浏览器伴随命令菜单）都不该在这块 WebView 里起 onboarding：它属于桌面
+ * 工作区的首启引导，不是插件正文的一部分。模式字符串与
+ * `hostcore/plugins/dshm-native-plugin-surface/lib/client.js` 的 MODE_* 一一对应。
  */
 const onboardingHook = 'onboardingActive=useSessions(state=>{';
 const settingsOnlyGuard = '/* DSHM_EMBED_SKIP_ONBOARDING */if(globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__==="settings")return false;';
-const embeddedModes = '["settings","right-dock","main-panel","session-header","shell-overlay","native-menu"]';
+const embeddedModes = '["settings","right-dock","main-panel","session-header","shell-overlay","native-menu","command-menu"]';
 const onboardingGuard = '/* DSHM_EMBED_SKIP_ONBOARDING */if(' + embeddedModes + '.includes(globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__))return false;';
 
 export function settingsEmbedOnboardingSource(source) {
   const embedded = onboardingHook + onboardingGuard;
   if (source.includes(embedded)) return source;
-  // 已按上一轮（五种载体）打过的树：整段替换成六模式版本，避免出现两条 guard。
+  // 已按上一轮（六种载体）打过的树：整段替换成七模式版本，避免出现两条 guard。
   const previous = onboardingHook
-    + '/* DSHM_EMBED_SKIP_ONBOARDING */if(["settings","right-dock","main-panel","session-header","shell-overlay"].includes(globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__))return false;';
+    + '/* DSHM_EMBED_SKIP_ONBOARDING */if(["settings","right-dock","main-panel","session-header","shell-overlay","native-menu"].includes(globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__))return false;';
   if (source.includes(previous)) return replaceOne(source, previous, embedded);
-  const older = onboardingHook + settingsOnlyGuard;
-  return source.includes(older) ? replaceOne(source, older, embedded) : replaceOne(source, onboardingHook, embedded);
+  // 更早的五种载体版本，同样整段替换。
+  const older = onboardingHook
+    + '/* DSHM_EMBED_SKIP_ONBOARDING */if(["settings","right-dock","main-panel","session-header","shell-overlay"].includes(globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__))return false;';
+  if (source.includes(older)) return replaceOne(source, older, embedded);
+  const oldest = onboardingHook + settingsOnlyGuard;
+  return source.includes(oldest) ? replaceOne(source, oldest, embedded) : replaceOne(source, onboardingHook, embedded);
 }
 
 export function patchSettingsHandoff(stage) {

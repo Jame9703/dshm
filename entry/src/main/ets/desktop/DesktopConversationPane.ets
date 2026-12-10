@@ -177,6 +177,8 @@ const SESSION_PANEL_TOP: number = 12;
 const SESSION_PANEL_TOGGLE_ID: string = 'desktopSessionEnvironmentToggle';
 const STOP_MODIFIER_KEYS: number[] = [KeyCode.KEYCODE_SHIFT_LEFT, KeyCode.KEYCODE_SHIFT_RIGHT,
   KeyCode.KEYCODE_CTRL_LEFT, KeyCode.KEYCODE_CTRL_RIGHT, KeyCode.KEYCODE_ALT_LEFT, KeyCode.KEYCODE_ALT_RIGHT];
+/** 斜杠面板里的「原版插件命令」入口；独立于命令缓存，选取后只打开投影浮层。 */
+const DESKTOP_ORIGINAL_COMMAND_ENTRY: string = 'desktop-original-plugin-commands';
 
 interface DesktopQuestionReviewSelection {
   callId: string;
@@ -214,6 +216,8 @@ export struct DesktopConversationPane {
    * 空串即入口不出现（宿主未就绪 / 未认证时不能凭空长出一颗钮）。
    */
   @Prop @Watch('pluginToolsChanged') pluginLaunchUrl: string = '';
+  /** 打开原版客户端命令投影浮层；会话 id 在点击时锁定，原生草稿与会话都不切换。 */
+  onOpenPluginCommandMenu: (session: string) => void = (_session: string): void => {};
   @Prop @Watch('scheduleComposerSync') draft: DesktopComposerDraft = EMPTY_DESKTOP_DRAFT;
   @Prop @Watch('scheduleComposerSync') appearance: string = 'system';
   @Prop @Watch('scheduleComposerSync') typography: DesktopTypography = DEFAULT_DESKTOP_TYPOGRAPHY;
@@ -1052,6 +1056,12 @@ export struct DesktopConversationPane {
     const id: string = this.snapshot?.sessionId ?? '';
     if (id.length === 0 || this.snapshot?.loading === true) { return false; }
     return desktopNativePluginTarget(this.pluginLaunchUrl).length > 0;
+  }
+
+  /** 「原版插件命令」只在主区当前真实会话 + 宿主在线时出现，与插件工具入口同口径。 */
+  private pluginCommandEntryAvailable(): boolean {
+    const id: string = this.snapshot?.sessionId ?? '';
+    return id.length > 0 && id === this.sessionId && this.pluginToolsAvailable();
   }
 
   private pluginToolsChanged(): void {
@@ -2165,6 +2175,10 @@ export struct DesktopConversationPane {
         return { id: row.name, title: this.commandTitle(row), detail: this.commandDetail(row), token: this.commandToken(row),
           section: ['file', 'goal', 'plan', 'feedback'].includes(row.kind) ? 'add' : 'command' };
       });
+      if (this.pluginCommandEntryAvailable()) {
+        commands.push({ id: DESKTOP_ORIGINAL_COMMAND_ENTRY, title: $r('app.string.desktop_native_plugin_commands_entry'),
+          detail: $r('app.string.desktop_native_plugin_commands_entry_detail'), token: '', section: 'command' });
+      }
       if (this.commandLauncherDraft !== undefined) { return commands; }
       const skills = desktopSkillCandidates(this.snapshot?.skills ?? [], this.query)
         .map((skill: DesktopSkill): DesktopPaletteRow => ({ id: 'skill:' + skill.name, title: skill.name,
@@ -2520,6 +2534,13 @@ export struct DesktopConversationPane {
     const view = this.palette;
     let problem = '';
     if (view === 'commands') {
+      if (id === DESKTOP_ORIGINAL_COMMAND_ENTRY) {
+        if (!this.pluginCommandEntryAvailable()) { return; }
+        const owner: string = this.snapshot?.sessionId ?? '';
+        this.closePalette();
+        this.onOpenPluginCommandMenu(owner);
+        return;
+      }
       if (id.startsWith('skill:')) {
         const skill = this.snapshot?.skills?.find((item: DesktopSkill): boolean => 'skill:' + item.name === id);
         if (skill === undefined) { return; }

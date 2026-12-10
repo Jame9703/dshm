@@ -187,6 +187,29 @@ const MODE_SHELL_OVERLAY = 'shell-overlay';
  */
 const MODE_NATIVE_MENU = 'native-menu';
 
+/**
+ * 载体七：浏览器伴随命令菜单。Workbench 保留原生会话与草稿，只在用户
+ * 主动打开时把**原版命令候选**与 **popupSelect 选项**投影给 ArkUI；
+ * 选中仍走 `inputTriggers.sessionOf(actx)` / `commandUi.popupFor(actx)`
+ * 的原版控制器，不抓 DOM、不合成 submit/text。
+ */
+const MODE_COMMAND_MENU = 'command-menu';
+
+/** 命令候选的 source 名（ui-commands 注册的 '/' 源）。 */
+const COMMAND_SOURCE = 'command';
+
+/**
+ * 打开命令候选用的合成 hit：只带位置与 pick-time span（draftRev=0
+ * 表示不认任何 Web 草稿的 CAS）。本插件不输入文本，也不改动原生草稿。
+ */
+const COMMAND_HIT = {
+	trigger: '/',
+	query: '',
+	quoted: false,
+	position: 'leading',
+	span: { start: 0, end: 0, draftRev: 0 }
+};
+
 /** 选中叶子后等原版异步可见效果（modal / toast）出现的宽限。 */
 const MENU_SELECT_GRACE_MS = 3500;
 
@@ -348,6 +371,31 @@ const menu = {
 
 /** 当前持有的一次 `MenuResolution`（只在 native-menu 的 effect 作用域内非空）。 */
 let activeMenuResolution = null;
+
+/** command-menu 当前持有的原版控制器与 popupSelect 控制器（effect 结束后清空）。 */
+let activeCommandController = null;
+let activeCommandPopup = null;
+
+/**
+ * 浏览器伴随命令菜单的状态。`items` 是候选 / 选项 / 确认门的扁平投影，
+ * `stage` 说明当前是哪一层；`opened` 只表示原版命令菜单真的开过一次，
+ * `picked` 表示原生已选中一个授权行（用于区分"选完关闭"与"空列表自关"）。
+ */
+const commandMenu = {
+	sessionId: '',
+	opened: false,
+	picked: false,
+	ready: false,
+	menuOpen: false,
+	stage: '',
+	selecting: false,
+	selected: '',
+	closeRequested: false,
+	items: [],
+	error: '',
+	confirmTitle: '',
+	confirmDescription: ''
+};
 
 /** 选中之后启动"等原版可见效果"的调度器（effect 作用域内装配）。 */
 let scheduleMenuAfterSelect = null;
@@ -2007,6 +2055,657 @@ function applyNativeMenuMode(ctx) {
 	}, PKG + ': native menu projection entry');
 }
 
+/** 按名取客户端服务；缺失时返回 undefined（不写进 inject，避免其它载体被硬依赖卡住）。 */
+function clientService(ctx, name) {
+	try {
+		if (ctx !== null && ctx !== undefined && typeof ctx.get === 'function') {
+			const value = ctx.get(name);
+			if (value !== undefined && value !== null) return value;
+		}
+	} catch (error) { /* service 尚未 provide：继续走属性访问 */ }
+	try {
+		return ctx !== null && ctx !== undefined ? ctx[name] : undefined;
+	} catch (error) {
+		return undefined;
+	}
+}
+
+/** 读一个 SnapshotStore 的当前值；store 缺失/抛错都返回 null。 */
+function storeSnapshot(store) {
+	try {
+		return store !== null && store !== undefined && typeof store.getSnapshot === 'function'
+			? store.getSnapshot() : null;
+	} catch (error) {
+		return null;
+	}
+}
+
+/** 精确会话 scope：`sessions.scope(sessionId)`；scope 未建立时返回 null。 */
+function commandScopeOf(ctx, sessionId) {
+	const sessions = clientService(ctx, 'sessions');
+	if (sessions === undefined || sessions === null || typeof sessions.scope !== 'function') return null;
+	if (typeof sessionId !== 'string' || sessionId.length === 0) return null;
+	try {
+		return sessions.scope(sessionId) || null;
+	} catch (error) {
+		return null;
+	}
+}
+
+/** 原版每会话命令菜单控制器（scope 尚不 retained 时返回 null，由调用方有界重试）。 */
+function commandControllerOf(ctx, actx) {
+	const triggers = clientService(ctx, 'inputTriggers');
+	if (triggers === undefined || triggers === null || typeof triggers.sessionOf !== 'function') return null;
+	try {
+		return triggers.sessionOf(actx) || null;
+	} catch (error) {
+		return null;
+	}
+}
+
+/** 原版每会话 popupSelect 控制器（与 `controller.pick` 打开的是同一实例）。 */
+function commandPopupOf(ctx, actx) {
+	const ui = clientService(ctx, 'commandUi');
+	if (ui === undefined || ui === null || typeof ui.popupFor !== 'function') return null;
+	try {
+		return ui.popupFor(actx) || null;
+	} catch (error) {
+		return null;
+	}
+}
+
+/** 候选行 id：source 与组内索引共同定位原版 controller 的 pick 参数。 */
+function commandCandidateId(source, index) {
+	return 'cmd:' + source + ':' + String(index);
+}
+
+/**
+ * 命令候选 ⇒ 原生扁平行。组序即菜单组序、组内索引即 `pick(source,index)`
+ * 的索引；分隔线只表达"组/小节边界"，不合成伪行。pending 组的旧行保留但
+ * 禁用（原版 stale-while-revalidate 的渲染语义）。
+ * @param menuState - `controller.menu.getSnapshot()`。
+ * @returns 带内部 source/index 的扁平行。
+ */
+function commandCandidateRows(menuState) {
+	const rows = [];
+	let prior = null;
+	const groups = isRecord(menuState) && Array.isArray(menuState.groups) ? menuState.groups : [];
+	for (const group of groups) {
+		if (!isRecord(group)) continue;
+		const source = typeof group.source === 'string' ? group.source : '';
+		const ready = group.status === 'ready';
+		const items = Array.isArray(group.items) ? group.items : [];
+		const firstSection = items.length > 0 && typeof items[0].section === 'string'
+			? items[0].section : source;
+		for (let index = 0; index < items.length; index += 1) {
+			const item = items[index];
+			if (!isRecord(item)) continue;
+			const name = typeof item.name === 'string' ? item.name : '';
+			if (name.length === 0) continue;
+			const section = typeof item.section === 'string' ? item.section : firstSection;
+			const label = typeof item.label === 'string' && item.label.length > 0 ? item.label : name;
+			const detail = typeof item.description === 'string' ? item.description
+				: typeof item.hint === 'string' ? item.hint : '';
+			rows.push({
+				id: commandCandidateId(source, index),
+				source,
+				index,
+				label,
+				detail,
+				disabled: ready !== true,
+				checked: false,
+				danger: false,
+				separatorBefore: rows.length > 0 && (index === 0 || section !== prior),
+				hasChildren: false,
+				iconKey: typeof item.icon === 'string' ? item.icon : ''
+			});
+			prior = section;
+		}
+		if (items.length === 0) prior = firstSection;
+	}
+	return rows;
+}
+
+/**
+ * popupSelect 的显示顺序：与 pinned `option-groups.ts` 相同——按 group 名
+ * 首次出现分组、组内保持原序。空白 search 下 `filterOptions` 原样返回这个
+ * 顺序，所以该索引就是 `popup.select(index)` 的 filtered index。
+ * @param options - `popup.state.options`。
+ * @returns 重排后的选项数组。
+ */
+function orderCommandOptions(options) {
+	const groups = new Map();
+	if (!Array.isArray(options)) return [];
+	for (const option of options) {
+		if (!isRecord(option)) continue;
+		const group = option.group;
+		const name = isRecord(group) && typeof group.name === 'string' ? group.name : '';
+		const bucket = groups.get(name);
+		if (bucket === undefined) groups.set(name, [option]);
+		else bucket.push(option);
+	}
+	const rows = [];
+	for (const bucket of groups.values()) {
+		for (const option of bucket) rows.push(option);
+	}
+	return rows;
+}
+
+/**
+ * 原版 popup 已经 ready 且没有可显示选项。此时不能当成 loading（会超时自关），
+ * 而是原版真实的空态：有本地化 `searchLabels.empty` 就投影成禁用状态行，
+ * 没有则保持 ready 但零行，让原生沿用既有的命令菜单空态文案。
+ * @param popupState - `popup.state` 快照。
+ * @returns 是否为"已就绪但无选项"。
+ */
+function commandOptionsEmpty(popupState) {
+	return isRecord(popupState)
+		&& popupState.status === 'ready'
+		&& orderCommandOptions(popupState.options).length === 0;
+}
+
+/** 原版本地化的空态文案（`searchLabels.empty`）；缺省返回空串（不伪造文案）。 */
+function commandEmptyLabel(popupState) {
+	const labels = isRecord(popupState) && isRecord(popupState.searchLabels)
+		? popupState.searchLabels : null;
+	return labels !== null && typeof labels.empty === 'string' ? labels.empty : '';
+}
+
+/** popupSelect 选项 ⇒ 原生扁平行；`opt:<filteredIndex>` 可直接交给原版 `select`。 */
+function commandOptionRows(popupState) {
+	const ordered = orderCommandOptions(popupState.options);
+	const ready = popupState.status === 'ready'
+		&& (typeof popupState.search !== 'string' || popupState.search.length === 0);
+	const rows = [];
+	let prior = null;
+	for (let index = 0; index < ordered.length; index += 1) {
+		const option = ordered[index];
+		const group = option.group;
+		const name = isRecord(group) && typeof group.name === 'string' ? group.name : '';
+		rows.push({
+			id: 'opt:' + String(index),
+			index,
+			label: typeof option.label === 'string' ? option.label : '',
+			detail: typeof option.detail === 'string' ? option.detail : '',
+			disabled: ready !== true,
+			checked: option.active === true,
+			danger: false,
+			separatorBefore: index > 0 && name !== prior,
+			hasChildren: false,
+			iconKey: ''
+		});
+		prior = name;
+	}
+	if (ordered.length === 0 && popupState.status === 'ready') {
+		const label = commandEmptyLabel(popupState);
+		if (label.length > 0) {
+			// 真实的空态也是一行：禁用 ⇒ 原生不会把它交给原版 select。
+			rows.push({
+				id: 'popup:empty',
+				index: -1,
+				label,
+				detail: '',
+				disabled: true,
+				checked: false,
+				danger: false,
+				separatorBefore: false,
+				hasChildren: false,
+				iconKey: ''
+			});
+		}
+	}
+	return rows;
+}
+
+/** 原版风险确认门 ⇒ 原生行：三个标签原样取 `confirmation` 文案，勾选态取 `acknowledged`。 */
+function commandGateRows(popupState) {
+	const confirming = isRecord(popupState.confirming) ? popupState.confirming : {};
+	const confirmation = isRecord(confirming.confirmation) ? confirming.confirmation : {};
+	const label = (key) => typeof confirmation[key] === 'string' ? confirmation[key] : '';
+	const row = (id, text, disabled, checked) => ({
+		id,
+		label: text,
+		detail: '',
+		disabled,
+		checked,
+		danger: false,
+		separatorBefore: false,
+		hasChildren: false,
+		iconKey: ''
+	});
+	return [
+		row('gate:ack', label('acknowledgeLabel'), false, popupState.acknowledged === true),
+		row('gate:cancel', label('cancelLabel'), false, false),
+		row('gate:confirm', label('confirmLabel'), popupState.acknowledged !== true, false)
+	];
+}
+
+/** 选项加载失败 ⇒ 一行重试；detail 保留原版错误文案，不伪造选项。 */
+function commandRetryRows(popupState) {
+	return [{
+		id: 'popup:retry',
+		label: '重试',
+		detail: typeof popupState.error === 'string' ? popupState.error : '',
+		disabled: false,
+		checked: false,
+		danger: false,
+		separatorBefore: false,
+		hasChildren: false,
+		iconKey: ''
+	}];
+}
+
+/** 两张命令行表是否等价（避免订阅回调把原生打成热路径）。 */
+function sameCommandItems(left, right) {
+	if (left.length !== right.length) return false;
+	for (let index = 0; index < left.length; index += 1) {
+		const a = left[index];
+		const b = right[index];
+		if (a.id !== b.id || a.label !== b.label || a.detail !== b.detail
+			|| a.disabled !== b.disabled || a.checked !== b.checked || a.danger !== b.danger
+			|| a.separatorBefore !== b.separatorBefore || a.hasChildren !== b.hasChildren
+			|| a.iconKey !== b.iconKey) return false;
+	}
+	return true;
+}
+
+/**
+ * 对齐一次命令菜单投影。候选/选项/确认门三态互斥；只有原版 popup 真的
+ * 关闭（成功）或确认等待中才不判结束，`submitting` 期间绝不提前 close。
+ * @param controller - 原版命令控制器（可为 null）。
+ * @param popup - 原版 popupSelect 控制器（可为 null）。
+ */
+function refreshCommandMenu(controller, popup) {
+	const menuState = controller !== null ? storeSnapshot(controller.menu) : null;
+	const popupState = popup !== null ? storeSnapshot(popup.state) : null;
+	const menuOpen = isRecord(menuState) && menuState.open === true;
+	const popupOpen = isRecord(popupState) && popupState.open === true;
+
+	let stage = '';
+	let rows = [];
+	let error = '';
+	let selecting = false;
+	let confirmTitle = '';
+	let confirmDescription = '';
+	if (menuOpen) commandMenu.opened = true;
+
+	if (popupOpen) {
+		const confirming = isRecord(popupState.confirming) ? popupState.confirming : null;
+		if (confirming !== null) {
+			stage = 'confirm';
+			rows = commandGateRows(popupState);
+			const confirmation = isRecord(confirming.confirmation) ? confirming.confirmation : {};
+			confirmTitle = typeof confirmation.title === 'string' ? confirmation.title : '';
+			confirmDescription = typeof confirmation.description === 'string'
+				? confirmation.description : '';
+			selecting = popupState.submitting === true;
+		} else if (popupState.status === 'failed') {
+			stage = 'options';
+			rows = commandRetryRows(popupState);
+			error = typeof popupState.error === 'string' && popupState.error.length > 0
+				? popupState.error : 'popup-options-failed';
+		} else {
+			stage = 'options';
+			rows = commandOptionRows(popupState);
+			if (typeof popupState.error === 'string') error = popupState.error;
+			selecting = popupState.submitting === true;
+		}
+	} else if (menuOpen) {
+		stage = 'candidate';
+		rows = commandCandidateRows(menuState);
+	}
+
+	let closeRequested = commandMenu.closeRequested;
+	if (!popupOpen && !menuOpen && commandMenu.opened === true) {
+		// 选中后的关闭是成功终态；没选中就关说明候选全空/全失败，保留原因。
+		if (commandMenu.picked !== true && error.length === 0) error = 'menu-empty';
+		closeRequested = true;
+	}
+	if (closeRequested === true) {
+		rows = [];
+		stage = '';
+		selecting = false;
+	}
+
+	let changed = false;
+	const menuOpenNext = popupOpen || menuOpen;
+	if (commandMenu.ready !== (rows.length > 0)) { commandMenu.ready = rows.length > 0; changed = true; }
+	if (commandMenu.menuOpen !== menuOpenNext) { commandMenu.menuOpen = menuOpenNext; changed = true; }
+	if (commandMenu.stage !== stage) { commandMenu.stage = stage; changed = true; }
+	if (commandMenu.selecting !== selecting) { commandMenu.selecting = selecting; changed = true; }
+	if (commandMenu.closeRequested !== closeRequested) { commandMenu.closeRequested = closeRequested; changed = true; }
+	if (commandMenu.error !== error) { commandMenu.error = error; changed = true; }
+	if (commandMenu.confirmTitle !== confirmTitle) { commandMenu.confirmTitle = confirmTitle; changed = true; }
+	if (commandMenu.confirmDescription !== confirmDescription) {
+		commandMenu.confirmDescription = confirmDescription;
+		changed = true;
+	}
+	if (!sameCommandItems(commandMenu.items, rows)) { commandMenu.items = rows; changed = true; }
+	if (changed) notify();
+	return changed;
+}
+
+/** command-menu 快照：沿用 surface 形状，`menuItems` 字段与 native-menu 一致。 */
+function commandMenuSnapshot() {
+	return {
+		mode: MODE_COMMAND_MENU,
+		ready: commandMenu.ready === true,
+		sections: [],
+		selected: commandMenu.selected,
+		closeRequested: commandMenu.closeRequested === true,
+		sessionId: commandMenu.sessionId,
+		stage: commandMenu.stage,
+		menuOpen: commandMenu.menuOpen === true,
+		menuItems: commandMenu.items.map((row) => ({
+			id: row.id,
+			parentId: '',
+			label: row.label,
+			detail: row.detail,
+			disabled: row.disabled,
+			checked: row.checked,
+			separatorBefore: row.separatorBefore,
+			hasChildren: false,
+			iconKey: row.iconKey,
+			danger: row.danger
+		})),
+		confirming: commandMenu.stage === 'confirm',
+		confirmTitle: commandMenu.confirmTitle,
+		confirmDescription: commandMenu.confirmDescription,
+		error: commandMenu.error
+	};
+}
+
+/** 选中一个候选行：只接受当前菜单快照里 ready 的授权行，再走原版 `pick`。 */
+function selectCommandCandidate(controller, menuState, target) {
+	const row = commandCandidateRows(menuState).find((item) => item.id === target);
+	if (row === undefined || row.disabled === true) return false;
+	commandMenu.selected = target;
+	commandMenu.selecting = true;
+	commandMenu.picked = true;
+	notify();
+	try {
+		controller.pick(row.source, row.index);
+	} catch (error) {
+		commandMenu.selected = '';
+		commandMenu.picked = false;
+		commandMenu.selecting = false;
+		commandMenu.error = 'command-select-failed';
+		notify();
+		return false;
+	}
+	refreshCommandMenu(controller, activeCommandPopup);
+	return true;
+}
+
+/** 选中一个 popup 行：选项索引按 pinned `popup.ts` 的 filtered 顺序；确认门走原版方法。 */
+function selectCommandOption(popup, popupState, target) {
+	if (target === 'popup:retry') {
+		if (popupState.status !== 'failed') return false;
+		try { popup.retry(); } catch (error) { return false; }
+		refreshCommandMenu(activeCommandController, popup);
+		return true;
+	}
+
+	const confirming = isRecord(popupState.confirming) ? popupState.confirming : null;
+	if (confirming !== null) {
+		if (popupState.submitting === true) return false;
+		try {
+			if (target === 'gate:ack') popup.acknowledge(popupState.acknowledged !== true);
+			else if (target === 'gate:cancel') popup.cancelConfirmation();
+			else if (target === 'gate:confirm') {
+				if (popupState.acknowledged !== true) return false;
+				commandMenu.selecting = true;
+				notify();
+				void Promise.resolve(popup.confirm()).catch(() => {
+					refreshCommandMenu(activeCommandController, popup);
+				});
+			} else return false;
+		} catch (error) {
+			commandMenu.error = 'confirmation-failed';
+			commandMenu.selecting = false;
+			notify();
+			return false;
+		}
+		refreshCommandMenu(activeCommandController, popup);
+		return true;
+	}
+
+	if (popupState.status !== 'ready' || popupState.submitting === true) return false;
+	if (typeof popupState.search === 'string' && popupState.search.length > 0) return false;
+	if (!target.startsWith('opt:')) return false;
+	const index = Number(target.slice(4));
+	const ordered = orderCommandOptions(popupState.options);
+	if (!Number.isInteger(index) || index < 0 || index >= ordered.length) return false;
+
+	commandMenu.selected = target;
+	commandMenu.selecting = true;
+	notify();
+	try {
+		// 原版 select() 自己维护 submitting / confirming / error / close；
+		// 这里只观察状态，不 await 到 UI 结束，也不提前写 closeRequested。
+		void Promise.resolve(popup.select(index)).catch(() => {
+			refreshCommandMenu(activeCommandController, popup);
+		});
+	} catch (error) {
+		commandMenu.selecting = false;
+		commandMenu.error = 'option-select-failed';
+		notify();
+		return false;
+	}
+	refreshCommandMenu(activeCommandController, popup);
+	return true;
+}
+
+/** command-menu 桥：`select(id)` 只认当前快照里的授权行。 */
+function selectCommandRow(id) {
+	const target = typeof id === 'string' ? id : '';
+	if (target.length === 0 || commandMenu.closeRequested === true) return false;
+	if (commandMenu.selecting === true) return false;
+	const popup = activeCommandPopup;
+	const popupState = popup !== null ? storeSnapshot(popup.state) : null;
+	if (isRecord(popupState) && popupState.open === true) {
+		return selectCommandOption(popup, popupState, target);
+	}
+	const controller = activeCommandController;
+	const menuState = controller !== null ? storeSnapshot(controller.menu) : null;
+	if (!isRecord(menuState) || menuState.open !== true) return false;
+	return selectCommandCandidate(controller, menuState, target);
+}
+
+/** 命令菜单桥。 */
+function makeCommandMenuBridge() {
+	return {
+		snapshot: commandMenuSnapshot,
+		select(id) {
+			return selectCommandRow(id);
+		}
+	};
+}
+
+/**
+ * 浏览器伴随命令菜单（第七轮载体）：Workbench 保留原生会话与草稿，只在
+ * 这次页面被原生主动加载时投影一次菜单；没有全局轮询。
+ *
+ * 顺序：
+ *   1. 精确绑定 `__DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__` 的会话 scope
+ *      （既有 `__DSHM_OPEN_WORKSPACE_SESSION__` 只调一次）；拿不到就按节拍
+ *      有界重试，不换成活动会话。
+ *   2. `sessionOf(actx)` 取原版命令控制器、`popupFor(actx)` 取同一会话的
+ *      popupSelect 控制器；订阅两个快照 store，之后不再轮询。
+ *   3. 用 `toggleSource('command', hit)` 开候选；ready 前如实报 loading，
+ *      空表报 `menu-empty`，加载超时报 `menu-load-timeout`。
+ *   4. `select(id)` 只接受当前投影里的授权行：候选交 `pick(source,index)`，
+ *      选项交 `popup.select(filteredIndex)`，确认门交 acknowledge / cancel /
+ *      confirm。原版结果未落定（submitting）时保持打开。
+ */
+function applyCommandMenuMode(ctx) {
+	activeMode = MODE_COMMAND_MENU;
+	commandMenu.sessionId = readSessionId();
+	commandMenu.opened = false;
+	commandMenu.picked = false;
+	commandMenu.ready = false;
+	commandMenu.menuOpen = false;
+	commandMenu.stage = '';
+	commandMenu.selecting = false;
+	commandMenu.selected = '';
+	commandMenu.closeRequested = false;
+	commandMenu.items = [];
+	commandMenu.error = '';
+	commandMenu.confirmTitle = '';
+	commandMenu.confirmDescription = '';
+	activeCommandController = null;
+	activeCommandPopup = null;
+
+	installStyles();
+	const bridge = makeCommandMenuBridge();
+
+	ctx.effect(() => {
+		const root = typeof document !== 'undefined' && document !== null ? document.documentElement : null;
+		if (root !== null) root.setAttribute(MODE_ATTR, MODE_COMMAND_MENU);
+		globalThis[SURFACE_GLOBAL] = bridge;
+
+		let controller = null;
+		let popup = null;
+		let offMenu = () => {};
+		let offPopup = () => {};
+		let tickTimer = -1;
+		let loadTimer = -1;
+		let attemptsLeft = Math.ceil(BIND_TIMEOUT_MS / OVERLAY_TICK_MS);
+		let adopted = false;
+		let loadArmed = false;
+
+		const stopTick = () => {
+			if (tickTimer !== -1) { clearTimeout(tickTimer); tickTimer = -1; }
+		};
+		const stopLoad = () => {
+			if (loadTimer !== -1) { clearTimeout(loadTimer); loadTimer = -1; }
+		};
+		const fail = (code) => {
+			if (commandMenu.error === code) return;
+			commandMenu.error = code;
+			notify();
+		};
+
+		const refresh = () => { refreshCommandMenu(controller, popup); };
+
+		// 打开过一次之后的唯一超时：候选/选项一直 loading 时给原因并结束，不再轮询。
+		const armLoadTimeout = () => {
+			if (loadArmed || commandMenu.closeRequested === true) return;
+			loadArmed = true;
+			loadTimer = setTimeout(() => {
+				loadTimer = -1;
+				if (commandMenu.closeRequested === true || commandMenu.selecting === true) return;
+				if (commandMenu.menuOpen === true && commandMenu.ready !== true) {
+					commandMenu.error = 'menu-load-timeout';
+					commandMenu.closeRequested = true;
+					commandMenu.menuOpen = false;
+					commandMenu.stage = '';
+					commandMenu.items = [];
+					stopTick();
+					notify();
+				}
+			}, BIND_TIMEOUT_MS);
+		};
+
+		const bind = () => {
+			const actx = commandScopeOf(ctx, commandMenu.sessionId);
+			if (actx === null) return false;
+			const next = commandControllerOf(ctx, actx);
+			if (next === null) return false;
+			const nextPopup = commandPopupOf(ctx, actx);
+			controller = next;
+			popup = nextPopup;
+			activeCommandController = next;
+			activeCommandPopup = nextPopup;
+			try { offMenu = controller.menu.subscribe(refresh); } catch (error) { /* 没有 store */ }
+			try {
+				if (popup !== null) offPopup = popup.state.subscribe(refresh);
+			} catch (error) { /* 同上 */ }
+			refresh();
+			return true;
+		};
+
+		const tick = () => {
+			tickTimer = -1;
+			if (commandMenu.closeRequested === true) return;
+			if (commandMenu.sessionId.length === 0) {
+				fail('missing-session');
+				return;
+			}
+			if (controller === null) {
+				// 采纳失败不能记成已尝试：stock 首帧可能还没接受这个 id，必须在同一
+				// 有界窗口里重发；只有真正接受后才允许绑定，避免绑到一个未上屏的 scope。
+				if (!adopted) {
+					adopted = openSessionOnce(commandMenu.sessionId) === true;
+					if (!adopted) {
+						if (attemptsLeft <= 0) { fail('command-menu-unavailable'); return; }
+						attemptsLeft -= 1;
+						tickTimer = setTimeout(tick, OVERLAY_TICK_MS);
+						return;
+					}
+				}
+				if (!bind()) {
+					if (attemptsLeft <= 0) { fail('command-menu-unavailable'); return; }
+					attemptsLeft -= 1;
+					tickTimer = setTimeout(tick, OVERLAY_TICK_MS);
+					return;
+				}
+			}
+			if (commandMenu.opened !== true) {
+				let openedNow = false;
+				try {
+					controller.toggleSource(COMMAND_SOURCE, COMMAND_HIT);
+					openedNow = controller.menu.getSnapshot().open === true;
+				} catch (error) {
+					fail('command-menu-unavailable');
+				}
+				if (openedNow) commandMenu.opened = true;
+				refresh();
+				if (commandMenu.opened !== true) {
+					if (attemptsLeft <= 0) { fail('command-menu-unavailable'); return; }
+					attemptsLeft -= 1;
+					tickTimer = setTimeout(tick, OVERLAY_TICK_MS);
+					return;
+				}
+				armLoadTimeout();
+				return;
+			}
+			refresh();
+			if (commandMenu.menuOpen === true) armLoadTimeout();
+		};
+
+		attemptsLeft = Math.ceil(BIND_TIMEOUT_MS / OVERLAY_TICK_MS);
+		tick();
+
+		return () => {
+			stopTick();
+			stopLoad();
+			offMenu();
+			offPopup();
+			offMenu = () => {};
+			offPopup = () => {};
+			if (activeCommandController === controller) activeCommandController = null;
+			if (activeCommandPopup === popup) activeCommandPopup = null;
+			if (globalThis[SURFACE_GLOBAL] === bridge) delete globalThis[SURFACE_GLOBAL];
+			if (root !== null) root.removeAttribute(MODE_ATTR);
+			commandMenu.sessionId = '';
+			commandMenu.opened = false;
+			commandMenu.picked = false;
+			commandMenu.ready = false;
+			commandMenu.menuOpen = false;
+			commandMenu.stage = '';
+			commandMenu.selecting = false;
+			commandMenu.selected = '';
+			commandMenu.closeRequested = false;
+			commandMenu.items = [];
+			commandMenu.error = '';
+			commandMenu.confirmTitle = '';
+			commandMenu.confirmDescription = '';
+			removeStyles();
+		};
+	}, PKG + ': native command menu entry');
+}
+
 /**
  * 注入样式（只做一次；按包名登记，卸载时由 dsh-client-modules 精确摘除）。
  *
@@ -2099,7 +2798,14 @@ const CSS = [
 	'html[data-dshm-native-plugin-surface="native-menu"]{background:transparent!important}',
 	'html[data-dshm-native-plugin-surface="native-menu"] body{background:transparent!important}',
 	'html[data-dshm-native-plugin-surface="native-menu"] div:has(> [data-shell-bottom]){background:transparent!important;box-shadow:none!important}',
-	'html[data-dshm-native-plugin-surface="native-menu"] div:has(> [data-shell-bottom])>:not([data-shell-overlay]){display:none!important}'
+	'html[data-dshm-native-plugin-surface="native-menu"] div:has(> [data-shell-bottom])>:not([data-shell-overlay]){display:none!important}',
+	// ── command-menu：菜单由 ArkUI 画，页面只做原版效果的透明承载层 ───────────
+	// 与 native-menu 同一条纪律：不画 Web 菜单、不重画列表；原版 popup 只提供
+	// 状态（候选 / 选项 / 确认门），其 portal 仍可画在 body 上。
+	'html[data-dshm-native-plugin-surface="command-menu"]{background:transparent!important}',
+	'html[data-dshm-native-plugin-surface="command-menu"] body{background:transparent!important}',
+	'html[data-dshm-native-plugin-surface="command-menu"] div:has(> [data-shell-bottom]){background:transparent!important;box-shadow:none!important}',
+	'html[data-dshm-native-plugin-surface="command-menu"] div:has(> [data-shell-bottom])>:not([data-shell-overlay]){display:none!important}'
 ].join('');
 
 /** 注入样式标签；已有同 id 标签就跳过（热重载/重复求值都安全）。 */
@@ -2441,6 +3147,9 @@ function applyMainPanelMode(ctx) {
  *                       `ctx.contextMenus.open({kind:'sessionHeader', ...})` 让真实菜单上屏，
  *                       读 `__DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__`（可选读
  *                       `__DSHM_NATIVE_PLUGIN_SURFACE_POINT__ = {x,y}`）。
+ *   · `"native-menu"`    → ArkUI 菜单投影（不 open Web 菜单，只 resolve 后压平）；
+ *   · `"command-menu"`   → 浏览器伴随命令菜单（候选 + popupSelect 选项走原版控制器），
+ *                       读 `__DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__`。
  * 其它情况（含桌面网页）立即 return —— 零注册、零副作用。
  *
  * @param ctx - 客户端根上下文。
@@ -2469,6 +3178,10 @@ function apply(ctx) {
 	}
 	if (mode === MODE_NATIVE_MENU) {
 		applyNativeMenuMode(ctx);
+		return;
+	}
+	if (mode === MODE_COMMAND_MENU) {
+		applyCommandMenuMode(ctx);
 	}
 }
 
