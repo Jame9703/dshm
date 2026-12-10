@@ -23,6 +23,10 @@ import { getArray, getBoolean, getRecord, getString, parseJson } from 'connectio
  *     显式选中 `/file`、原版文件选择器绑定已被调用（先于原生系统选择器打开）时页面才置真，
  *     且会话必须等于注入值；原生只在本组件挂载周期内消费一次，随即交给宿主走原生附件管线，
  *     不向 ArkWeb 传任何文件数据。
+ *   · sidebar-more 额外读 `sidebarAction` / `sidebarPrompt` + `sessionId`：原版伴生侧挂载的是
+ *     **真原版侧栏「更多」弹出菜单**，只在用户选中 `browse-plugins` / `create-plugin` 时上报；
+ *     `create-plugin` 可附带原版本地化纯文本草稿（≤4096 字符），原生同样只消费一次，
+ *     不在这里伪造任何原生菜单行。
  *
  * 安全边界：本组件**不注册任何 JavaScript 代理**、不开放文件 / 数据库 / 定位能力；
  * 主帧只允许与启动地址同源，外源主帧导航一律拒绝（`onLoadIntercept` 返回 true 即取消）。
@@ -31,7 +35,7 @@ import { getArray, getBoolean, getRecord, getString, parseJson } from 'connectio
 /** 该分区在设置轨道上的 id（IndexContent 注册、SettingsPane 取文案 / 图标）。 */
 export const DESKTOP_NATIVE_PLUGIN_SECTION: string = 'settings.native-plugin-interfaces';
 
-/** 内嵌页的四种宿主形态：设置分区、右侧坞面板、主区插件面板与会话头部浮层。 */
+/** 内嵌页的显式宿主形态：设置分区、右侧坞面板、主区插件面板、会话头部与工作台浮层。 */
 export const DESKTOP_NATIVE_PLUGIN_MODE_SETTINGS: string = 'settings';
 export const DESKTOP_NATIVE_PLUGIN_MODE_RIGHT_DOCK: string = 'right-dock';
 /** 主区插件面板：插件独立注册的 WebUI 主面板，嵌在原生工作台的内容区。 */
@@ -66,6 +70,19 @@ export const DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU: string = 'native-menu';
  * 把命令面板退回无关的会话头部菜单。
  */
 export const DESKTOP_NATIVE_PLUGIN_MODE_COMMAND_MENU: string = 'command-menu';
+/**
+ * 侧栏「更多」浮层：原版伴生侧在侧栏行 / 工作区的「更多」上挂载**真原版弹出菜单**，
+ * 这里只承担一块同源透明 ArkWeb 与一次性动作交接。
+ *
+ * 与 `shell-overlay` 同一套外壳：整页透明、无原生标题 / 分区 chips，加载与失败是一块
+ * 有界可关闭卡片；会话归属沿用精确注入（可为空串，表示不绑定具体本地会话）。页面只允许
+ * 上报 `browse-plugins` / `create-plugin` 两个精确动作，原生不绘制任何“侧栏菜单”行。
+ */
+export const DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_MORE: string = 'sidebar-more';
+
+/** sidebar-more 允许的两个精确动作；其余字符串一律视为未知动作丢弃。 */
+export const DESKTOP_NATIVE_PLUGIN_SIDEBAR_ACTION_BROWSE: string = 'browse-plugins';
+export const DESKTOP_NATIVE_PLUGIN_SIDEBAR_ACTION_CREATE: string = 'create-plugin';
 
 const STATE_UNAVAILABLE: string = 'unavailable';
 const STATE_LOADING: string = 'loading';
@@ -78,6 +95,8 @@ const MAX_SECTIONS: number = 64;
 const MAX_MENU_ITEMS: number = 128;
 /** 分区按钮文案的字符上限：页面给的 label 只作为按钮文字，超长一律截断。 */
 const MAX_SECTION_LABEL_CHARS: number = 64;
+/** 侧栏「创建插件」草稿的字符上限：超长视为畸形动作，不交给宿主。 */
+const MAX_SIDEBAR_PROMPT_CHARS: number = 4096;
 /** 就绪文档的轮询周期：页面内点击与原生点击都会改 selected，需要跟手。 */
 const POLL_MS: number = 900;
 /** 文档已加载但桥一直不就绪的容忍上限：超时落到失败卡，给出重试。 */
@@ -126,18 +145,22 @@ export interface DesktopNativePluginSnapshot {
   error: string;
   /** 命令菜单里用户显式选中了原版 `/file` 且原版文件选择器绑定已调用（先于原生系统选择器打开）；仅 command-menu 消费。 */
   attachmentRequested: boolean;
-  /** 该附件请求锁定的会话；必须与注入的会话完全一致才生效。 */
-  attachmentSessionId: string;
+  /** 页面报告的会话归属；命令菜单的 `/file` 与侧栏「更多」动作都要求与注入值完全一致。 */
+  sessionId: string;
+  /** 侧栏「更多」的精确动作（`browse-plugins` / `create-plugin`）；空串表示没有有效请求。 */
+  sidebarAction: string;
+  /** 侧栏「更多」创建动作附带的原版本地化纯文本草稿；其它动作恒为空串。 */
+  sidebarPrompt: string;
 }
 
 export function emptyDesktopNativePluginSnapshot(): DesktopNativePluginSnapshot {
   return { ready: false, sections: [], selected: '', closeRequested: false,
     menuOpen: false, menuItems: [], overlayVisible: false, overlayInteractive: false, error: '',
-    attachmentRequested: false, attachmentSessionId: '' };
+    attachmentRequested: false, sessionId: '', sidebarAction: '', sidebarPrompt: '' };
 }
 
 /**
- * 宿主形态归一化：只放行五个显式取值，其余（含空串 / 未知值）一律按设置分区处理。
+ * 宿主形态归一化：只放行显式取值，其余（含空串 / 未知值）一律按设置分区处理。
  *
  * 【为什么不让未知值透传】模式字符串会在文档开始写进页面全局，页面据此切形态；
  * 透传任意字符串等于把"宿主长什么样"交给外部输入。
@@ -161,6 +184,9 @@ export function desktopNativePluginSurfaceMode(value: string): string {
   if (value === DESKTOP_NATIVE_PLUGIN_MODE_COMMAND_MENU) {
     return DESKTOP_NATIVE_PLUGIN_MODE_COMMAND_MENU;
   }
+  if (value === DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_MORE) {
+    return DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_MORE;
+  }
   return DESKTOP_NATIVE_PLUGIN_MODE_SETTINGS;
 }
 
@@ -182,6 +208,28 @@ export function safeDesktopNativePluginLabel(label: string, fallback: string): s
   }
   const trimmed: string = out.trim();
   return trimmed.length > 0 ? trimmed : fallback;
+}
+
+/**
+ * 原版侧栏「创建插件」草稿 → 纯文本。
+ *
+ * 保留页面给的原始本地化文本与换行 / 制表符，只去掉其它控制字符；不做 trim、不补文案，
+ * 长度上限由解析处判定（超限的请求整体作废，而不是悄悄截断成另一句草稿）。
+ */
+function sidebarPromptText(value: string): string {
+  let out: string = '';
+  for (let i = 0; i < value.length; i++) {
+    const code: number = value.charCodeAt(i);
+    if (code === 0x09 || code === 0x0a || code === 0x0d) {
+      out += value.charAt(i);
+      continue;
+    }
+    if (code < 0x20 || code === 0x7f) {
+      continue;
+    }
+    out += value.charAt(i);
+  }
+  return out;
 }
 
 /**
@@ -379,8 +427,31 @@ export function parseDesktopNativePluginSnapshot(text: string): DesktopNativePlu
   const overlayInteractive: boolean = getBoolean(root, 'overlayInteractive') ?? false;
   const error: string = getString(root, 'error') ?? '';
   const attachmentRequested: boolean = getBoolean(root, 'attachmentRequested') ?? false;
-  const rawAttachmentSession: string = getString(root, 'sessionId') ?? '';
-  const attachmentSessionId: string = menuTargetId(rawAttachmentSession, MAX_MENU_TARGET_ID_CHARS);
+  // 会话必须由页面显式给出字符串（sidebar-more 允许真实的空串）：脚本对缺失 / 非字符串写 null，
+  // 因此这里不带默认值，把"没报会话"与"报了空会话"区分开；超长值同样不再放行。
+  const rawSession = getString(root, 'sessionId');
+  const sessionValid: boolean = rawSession !== undefined && rawSession.length <= MAX_MENU_TARGET_ID_CHARS;
+  const sessionId: string = sessionValid && rawSession !== undefined ? rawSession : '';
+  const rawSidebarAction: string = getString(root, 'sidebarAction') ?? '';
+  let sidebarAction: string = '';
+  let sidebarPrompt: string = '';
+  if (sessionValid && rawSidebarAction === DESKTOP_NATIVE_PLUGIN_SIDEBAR_ACTION_BROWSE) {
+    // browse 不携带草稿：页面给的原始 sidebarPrompt 必须存在且恰好为空串。
+    const rawPrompt = getString(root, 'sidebarPrompt');
+    if (rawPrompt !== undefined && rawPrompt.length === 0) {
+      sidebarAction = DESKTOP_NATIVE_PLUGIN_SIDEBAR_ACTION_BROWSE;
+    }
+  } else if (sessionValid && rawSidebarAction === DESKTOP_NATIVE_PLUGIN_SIDEBAR_ACTION_CREATE) {
+    const rawPrompt = getString(root, 'sidebarPrompt');
+    // create 的草稿按**原始长度**限 4096（超长不截断），净化后还必须非空白。
+    if (rawPrompt !== undefined && rawPrompt.length <= MAX_SIDEBAR_PROMPT_CHARS) {
+      const draft: string = sidebarPromptText(rawPrompt);
+      if (draft.trim().length > 0) {
+        sidebarAction = DESKTOP_NATIVE_PLUGIN_SIDEBAR_ACTION_CREATE;
+        sidebarPrompt = draft;
+      }
+    }
+  }
   const rows: Object[] = getArray(root, 'sections') ?? [];
   const sections: DesktopNativePluginSection[] = [];
   for (let i = 0; i < rows.length && sections.length < MAX_SECTIONS; i++) {
@@ -425,7 +496,8 @@ export function parseDesktopNativePluginSnapshot(text: string): DesktopNativePlu
   return { ready: ready, sections: sections, selected: selected, closeRequested: closeRequested,
     menuOpen: menuOpen, menuItems: menuItems, overlayVisible: overlayVisible,
     overlayInteractive: overlayInteractive, error: error,
-    attachmentRequested: attachmentRequested, attachmentSessionId: attachmentSessionId };
+    attachmentRequested: attachmentRequested, sessionId: sessionId,
+    sidebarAction: sidebarAction, sidebarPrompt: sidebarPrompt };
 }
 
 @Component
@@ -451,6 +523,13 @@ export struct DesktopNativePluginSurface {
    * 参数是本组件注入并已校验一致的精确会话 id；不携带任何文件数据。
    */
   onPickOriginalAttachment: (sessionId: string) => void = (_sessionId: string): void => {};
+  /**
+   * 侧栏「更多」里的精确动作（仅 sidebar-more 调用）：
+   * `browse-plugins` 的 prompt 恒为空串；`create-plugin` 附带原版本地化纯文本草稿（≤4096）。
+   * sessionId 是页面上报且已与注入值逐字校验一致的会话（可为空串）；不携带任何其它页面数据。
+   */
+  onSidebarAction: (action: string, prompt: string, sessionId: string) => void =
+    (_action: string, _prompt: string, _sessionId: string): void => {};
   @Prop compact: boolean = false;
 
   @State private surfaceState: string = STATE_UNAVAILABLE;
@@ -489,12 +568,15 @@ export struct DesktopNativePluginSurface {
   private closedOnce: boolean = false;
   /** 原版 `/file` 交接在本组件挂载周期内只允许一次（含重启文档）。 */
   private attachmentRequestConsumed: boolean = false;
+  /** 侧栏「更多」动作在本组件挂载周期内只允许一次（含重启文档）。 */
+  private sidebarActionConsumed: boolean = false;
   private bridgeDeadline: number = 0;
 
   aboutToAppear(): void {
     this.alive = true;
     // 挂载周期 = 一次交接额度；文档重启（模式 / 会话变化）不重置。
     this.attachmentRequestConsumed = false;
+    this.sidebarActionConsumed = false;
     this.restart();
   }
 
@@ -564,12 +646,18 @@ export struct DesktopNativePluginSurface {
     this.loadSurface();
   }
 
-  /** 宿主形态是否属于"整页宿主"（右侧坞 / 主区插件面板 / 会话头部浮层 / 两个工作台浮层）：这类页面的首帧比设置分区慢。 */
+  /** 宿主形态是否属于"整页宿主"（右侧坞 / 主区插件面板 / 会话头部浮层 / 工作台浮层）：这类页面的首帧比设置分区慢。 */
   private pageHost(): boolean {
     const mode: string = desktopNativePluginSurfaceMode(this.mode);
     return mode === DESKTOP_NATIVE_PLUGIN_MODE_RIGHT_DOCK || mode === DESKTOP_NATIVE_PLUGIN_MODE_MAIN_PANEL ||
       mode === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_HEADER || mode === DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY ||
-      mode === DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU || mode === DESKTOP_NATIVE_PLUGIN_MODE_COMMAND_MENU;
+      mode === DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU || mode === DESKTOP_NATIVE_PLUGIN_MODE_COMMAND_MENU ||
+      mode === DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_MORE;
+  }
+
+  /** 侧栏「更多」浮层：原版弹出菜单由页面自己画，原生只垫透明底与加载 / 失败卡。 */
+  private sidebarMoreMode(): boolean {
+    return desktopNativePluginSurfaceMode(this.mode) === DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_MORE;
   }
 
   /** 工作台全局浮层：透明底、无原生标题 / 分区 chips，加载与失败走有界可关闭卡片。 */
@@ -587,9 +675,10 @@ export struct DesktopNativePluginSurface {
     return desktopNativePluginSurfaceMode(this.mode) === DESKTOP_NATIVE_PLUGIN_MODE_COMMAND_MENU;
   }
 
-  /** 三个工作台浮层共用"无原生标题、透明底、失败卡"的外壳。 */
+  /** 工作台浮层共用"无原生标题、透明底、失败卡"的外壳。 */
   private overlayMode(): boolean {
-    return this.shellOverlayMode() || this.nativeMenuMode() || this.commandMenuMode();
+    return this.shellOverlayMode() || this.nativeMenuMode() || this.commandMenuMode() ||
+      this.sidebarMoreMode();
   }
 
   private navigationTimeout(): number {
@@ -649,8 +738,10 @@ export struct DesktopNativePluginSurface {
 
   /**
    * 文档开始注入：
-   *   1) 模式写成字符串（settings / right-dock / main-panel / session-header / shell-overlay / native-menu）；
-   *   2) 会话归属形态（右侧坞、会话头部浮层、两个工作台浮层）额外写入**精确**会话 id，页面用它对上当前本地会话；
+   *   1) 模式写成字符串（settings / right-dock / main-panel / session-header / shell-overlay /
+   *      native-menu / command-menu / sidebar-more）；
+   *   2) 会话归属形态（右侧坞、会话头部浮层、各工作台浮层）额外写入**精确**会话 id，
+   *      sidebar-more 允许写入空串；页面用它对上当前本地会话；
    *   3) 两个工作台浮层再写入可信的 `__DSHM_NATIVE_PLUGIN_MENU_TARGET__ = { kind, value }`：
    *      侧栏会话 / 工作区行菜单在点击那一刻锁定目标，原生菜单与 shell-overlay 兜底读到同一份；
    *   4) 只对顶层文档生效，跨源文档 / 子帧不注入任何东西。
@@ -663,7 +754,8 @@ export struct DesktopNativePluginSurface {
       hostMode === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_HEADER ||
       hostMode === DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY ||
       hostMode === DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU ||
-      hostMode === DESKTOP_NATIVE_PLUGIN_MODE_COMMAND_MENU ?
+      hostMode === DESKTOP_NATIVE_PLUGIN_MODE_COMMAND_MENU ||
+      hostMode === DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_MORE ?
       `globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__ = ${session};` : '';
     const menuTarget: string = hostMode === DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY ||
       hostMode === DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU ?
@@ -683,7 +775,7 @@ export struct DesktopNativePluginSurface {
     const origin: string = JSON.stringify(this.origin);
     const empty: string = JSON.stringify({ ready: false, sections: [], selected: "", closeRequested: false,
       menuOpen: false, menuItems: [], overlayVisible: false, overlayInteractive: false, error: "",
-      attachmentRequested: false, sessionId: "" });
+      attachmentRequested: false, sessionId: "", sidebarAction: "", sidebarPrompt: "" });
     return `(function () {
       try {
         if (window.location.origin !== ${origin}) {
@@ -737,7 +829,9 @@ export struct DesktopNativePluginSurface {
           overlayInteractive: value.overlayInteractive === true,
           error: typeof value.error === "string" ? value.error : "",
           attachmentRequested: value.attachmentRequested === true,
-          sessionId: typeof value.sessionId === "string" ? value.sessionId : ""
+          sessionId: typeof value.sessionId === "string" ? value.sessionId : null,
+          sidebarAction: typeof value.sidebarAction === "string" ? value.sidebarAction : "",
+          sidebarPrompt: typeof value.sidebarPrompt === "string" ? value.sidebarPrompt : ""
         });
       } catch (err) {
         return ${JSON.stringify(empty)};
@@ -817,7 +911,8 @@ export struct DesktopNativePluginSurface {
 
   private consume(text: string): void {
     const snapshot: DesktopNativePluginSnapshot = parseDesktopNativePluginSnapshot(text);
-    // 原版 /file 交接要先于自动关闭消费：页面可能在同一个快照里同时给出请求与 closeRequested。
+    // 侧栏「更多」动作与原版 /file 交接都要先于自动关闭消费：页面可能在同一个快照里同时给出请求与 closeRequested。
+    this.consumeSidebarAction(snapshot);
     this.consumeAttachmentRequest(snapshot);
     // 浮层 / 菜单字段即使在 ready=false 时也要跟手：原版提示换成原生输入时 ready 可能仍是 false。
     this.applyOverlaySnapshot(snapshot);
@@ -891,6 +986,37 @@ export struct DesktopNativePluginSurface {
   }
 
   /**
+   * 侧栏「更多」的一次性动作交接：只认 sidebar-more、同源当前文档、与注入值完全一致的会话。
+   * 动作只接受 `browse-plugins` / `create-plugin`；create 的草稿必须在解析处已净化且 ≤4096。
+   * 观察到请求即标记已消费（挂载周期内不再重放），校验不过只丢弃、绝不回调。
+   */
+  private consumeSidebarAction(snapshot: DesktopNativePluginSnapshot): void {
+    if (this.sidebarActionConsumed || !this.sidebarMoreMode() || snapshot.sidebarAction.length === 0) {
+      return;
+    }
+    this.sidebarActionConsumed = true;
+    if (!this.alive || !this.readyDoc) {
+      return;
+    }
+    const session: string = snapshot.sessionId;
+    if (session !== this.sessionId) {
+      return;
+    }
+    if (this.origin.length === 0 || this.origin !== desktopNativePluginOrigin(this.launchUrl) ||
+      !this.acceptDocument(this.controller.getUrl())) {
+      return;
+    }
+    if (snapshot.sidebarAction === DESKTOP_NATIVE_PLUGIN_SIDEBAR_ACTION_BROWSE) {
+      this.onSidebarAction(DESKTOP_NATIVE_PLUGIN_SIDEBAR_ACTION_BROWSE, '', session);
+      return;
+    }
+    if (snapshot.sidebarAction === DESKTOP_NATIVE_PLUGIN_SIDEBAR_ACTION_CREATE &&
+      snapshot.sidebarPrompt.length <= MAX_SIDEBAR_PROMPT_CHARS) {
+      this.onSidebarAction(DESKTOP_NATIVE_PLUGIN_SIDEBAR_ACTION_CREATE, snapshot.sidebarPrompt, session);
+    }
+  }
+
+  /**
    * 原版 `/file` 的一次性交接：只认 command-menu、同源已就绪文档、与注入值完全一致的会话。
    * 一旦观察到请求即标记已消费（挂载周期内不再重放），校验不过只丢弃、绝不回调。
    */
@@ -902,7 +1028,7 @@ export struct DesktopNativePluginSurface {
     if (!this.alive || !this.readyDoc) {
       return;
     }
-    const session: string = snapshot.attachmentSessionId;
+    const session: string = snapshot.sessionId;
     if (this.sessionId.length === 0 || session.length === 0 || session !== this.sessionId) {
       return;
     }
@@ -1254,7 +1380,8 @@ export struct DesktopNativePluginSurface {
       return $r('app.string.desktop_native_plugin_commands_title');
     }
     if (mode === DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY ||
-      mode === DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU) {
+      mode === DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU ||
+      mode === DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_MORE) {
       return $r('app.string.desktop_native_plugin_shell_title');
     }
     return $r('app.string.desktop_native_plugin_surface_title');
@@ -1272,7 +1399,8 @@ export struct DesktopNativePluginSurface {
       return $r('app.string.desktop_native_plugin_commands_loading');
     }
     if (mode === DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY ||
-      mode === DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU) {
+      mode === DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU ||
+      mode === DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_MORE) {
       return $r('app.string.desktop_native_plugin_shell_loading');
     }
     return $r('app.string.desktop_native_plugin_surface_loading');
@@ -1290,7 +1418,8 @@ export struct DesktopNativePluginSurface {
       return $r('app.string.desktop_native_plugin_commands_unavailable');
     }
     if (mode === DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY ||
-      mode === DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU) {
+      mode === DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU ||
+      mode === DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_MORE) {
       return $r('app.string.desktop_native_plugin_shell_unavailable');
     }
     return $r('app.string.desktop_native_plugin_surface_unavailable');
@@ -1308,7 +1437,8 @@ export struct DesktopNativePluginSurface {
       return $r('app.string.desktop_native_plugin_commands_failed');
     }
     if (mode === DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY ||
-      mode === DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU) {
+      mode === DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU ||
+      mode === DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_MORE) {
       return $r('app.string.desktop_native_plugin_shell_failed');
     }
     return $r('app.string.desktop_native_plugin_surface_failed');

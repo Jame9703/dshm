@@ -49,6 +49,7 @@ import { patchAuthorityWriters } from './lib/authority-writers.mjs';
 import { writeStorageAuthorityCapability } from './lib/authority-capability.mjs';
 import { patchNativeWebPickers } from './lib/native-web-pickers.mjs';
 import { patchNativePluginFilePick } from './lib/native-plugin-file-pick.mjs';
+import { patchNativePluginSidebarMore } from './lib/native-plugin-sidebar-more.mjs';
 import { patchOpenInAppReveal } from './lib/open-in-app-reveal.mjs';
 import { prepareSpreadsheetPreview } from './lib/spreadsheet-preview.mjs';
 import { patchTerminalFont } from './lib/terminal-font.mjs';
@@ -6077,6 +6078,9 @@ patchSessionHeaderCollapsedPanel(STAGE);
 patchDefaultWorkspaceToast();
 patchNativeWebPickers(STAGE, log);
 patchNativePluginFilePick(STAGE, log);
+/* 原生插件面（mode `sidebar-more`）：侧栏「更多」菜单的稳定锚点（列表类名 + 原始按钮属性），
+   以及 entry-customization 里「浏览/创建插件」两个入口的前置接管。锚点不唯一即 die。 */
+patchNativePluginSidebarMore(STAGE, log);
 patchAccountContactDocument(STAGE);
 ensureRipgrepPlatformPackage();
 patchFsSearchFallback();

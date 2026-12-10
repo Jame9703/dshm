@@ -23,6 +23,7 @@
     { "name": "desktop_native_plugin_session_unavailable", "value": "当前没有可用的宿主地址，无法打开会话插件工具。" },
     { "name": "desktop_native_plugin_session_failed", "value": "会话插件工具加载失败，请重试。" },
     { "name": "desktop_native_plugin_shell_menu", "value": "原版插件操作" },
+    { "name": "desktop_native_plugin_sidebar_more", "value": "原版插件入口" },
     { "name": "desktop_native_plugin_shell_title", "value": "原版插件操作" },
     { "name": "desktop_native_plugin_shell_loading", "value": "正在打开原版插件操作…" },
     { "name": "desktop_native_plugin_shell_unavailable", "value": "当前没有可用的宿主地址，无法打开原版插件操作。" },

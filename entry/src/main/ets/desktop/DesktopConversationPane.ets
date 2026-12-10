@@ -2355,7 +2355,7 @@ export struct DesktopConversationPane {
     }, 0);
   }
 
-  private syncComposer(): void {
+  private syncComposer(force?: boolean): void {
     const snapshot = this.snapshot;
     if (snapshot !== undefined && snapshot.sessionId === this.sessionId && !snapshot.loading &&
       snapshot.commands === undefined && !snapshot.commandLoading && !snapshot.commandError &&
@@ -2363,12 +2363,22 @@ export struct DesktopConversationPane {
     const dark = this.appearance === 'dark' || (this.appearance === 'system' &&
       this.getUIContext().getHostContext()?.resourceManager.getConfigurationSync().colorMode === resourceManager.ColorMode.DARK);
     const sampleCaret = this.composerSession === this.sessionId && sameDesktopDraft(this.composerDraft, this.draft);
-    if (sampleCaret && this.composerDark === dark && this.composerTextSize === this.typography.textSize &&
+    if (!force && sampleCaret && this.composerDark === dark && this.composerTextSize === this.typography.textSize &&
       this.composerTextFamily === this.typography.textFamily) {
       this.composerDraft = this.draft;
       return;
     }
-    const caret = sampleCaret ? this.composerCaret() : this.draft.text.length;
+    // onReady 重挂原生 RichEditor 时缓存可能仍然命中：新挂上的编辑器是空的，读它的
+    // caret 只会得到 0/-1，所以强制回放时改用最后一次记录的选区（wire offset）作为落点；
+    // 普通增量同步仍按原逻辑读编辑器 caret。
+    let caret = this.draft.text.length;
+    if (sampleCaret) {
+      if (force) {
+        if (this.composerSelectionEnd >= 0) { caret = Math.min(this.draft.text.length, this.composerSelectionEnd); }
+      } else {
+        caret = this.composerCaret();
+      }
+    }
     if (this.composerSession !== this.sessionId) {
       this.resetComposerEnter();
       this.composerArgumentPreedit = false;
@@ -2436,7 +2446,10 @@ export struct DesktopConversationPane {
 
   private prepareComposer(): void {
     this.composerReady = true;
-    this.syncComposer();
+    // ArkUI 会在普通底栏与居中 hero 之间重新挂载 RichEditor，但 controller 里的
+    // session/draft 缓存不会失效；这里必须强制回放当前草稿，否则同草稿早退会让
+    // 新挂上的原生编辑器停在空内容（只剩 placeholder）。
+    this.syncComposer(true);
     this.composer.controller.onContentChanged({ onWillChange: (change: StyledStringChangeValue): boolean =>
       this.allowComposerChange(change), onDidChange: (): void => {
       if (this.composerSession !== this.sessionId) { return; }

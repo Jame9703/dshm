@@ -1441,6 +1441,224 @@ function checkInvalidMenuTarget(source) {
 }
 
 /*
+ * 浏览器伴随侧栏「更多」（mode `sidebar-more`）：
+ *   · 只在 pack 标记的真实 toggle 上点一次；ready 等真实 portal 菜单上屏；
+ *   · CSS 用 visibility 隐藏页面，只放行菜单 portal / 原版 modal / toast；
+ *   · pack 的同步入口只接受 browse-plugins（空 prompt）或 create-plugin
+ *     （非空白原始 prompt ≤4096），且必须见过真实菜单；一个挂载周期只接受一次；
+ *   · Esc / 外点 / modal 过渡都只观察 stock 行为：菜单消失给宽限，效果消退才关闭；
+ *   · 清理后移除所有定时器与 observer，钩子拒绝迟到调用。
+ */
+function checkSidebarMore(source) {
+  const make = (options = {}) => {
+    const timers = [];
+    let nextId = 1;
+    let clicks = 0;
+    let menuOpen = options.initialMenu === true;
+    let menuHidden = false;
+    let modal = false;
+    let toast = false;
+    let observer = null;
+    const trigger = {
+      getAttribute: (name) => name === 'aria-expanded' ? (menuOpen ? 'true' : 'false') : null,
+      click: () => {
+        clicks += 1;
+        if (options.opensOnClick !== false) {
+          menuOpen = true;
+          menuHidden = false;
+        }
+      },
+    };
+    const menu = {
+      getAttribute: (name) => name === 'aria-hidden' ? (menuHidden ? 'true' : 'false') : null,
+    };
+    const globals = {
+      __DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__:
+        options.sessionId === undefined ? 'fixture-session' : options.sessionId,
+      setTimeout: (run) => { const id = nextId++; timers.push({ id, run, done: false }); return id; },
+      clearTimeout: (id) => { for (const timer of timers) if (timer.id === id) timer.done = true; },
+    };
+    if (options.noObserver !== true) {
+      globals.MutationObserver = class {
+        constructor(run) { this.run = run; observer = this; }
+        observe() {}
+        disconnect() { observer = null; }
+      };
+    }
+    const state = boot(source, 'sidebar-more', {
+      globals,
+      querySelector: (selector) => {
+        if (selector === '[data-dshm-sidebar-more-trigger]') return trigger;
+        if (selector === '.dshm-sidebar-more-menu') return menuOpen ? menu : null;
+        if (selector === '[role="dialog"][aria-modal="true"]') return modal ? {} : null;
+        if (selector === '[role="alert"][style*="--dsh-toast-hold"]') return toast ? {} : null;
+        if (selector.startsWith('style[data-plugin-css=')) return null;
+        return null;
+      },
+      documentBody: {},
+    });
+    const runNext = () => {
+      const timer = timers.find((item) => !item.done);
+      if (timer === undefined) return false;
+      timer.done = true;
+      timer.run();
+      return true;
+    };
+    return {
+      api: state.api,
+      state,
+      hook: state.sandbox.__DSHM_NATIVE_PLUGIN_SIDEBAR_ACTION__,
+      clicks: () => clicks,
+      observer: () => observer,
+      timers,
+      runNext,
+      fire: () => { if (observer !== null) observer.run(); },
+      closeMenu: () => { menuOpen = false; },
+      hideMenu: () => { menuHidden = true; },
+      setModal: (value) => { modal = value === true; },
+      setToast: (value) => { toast = value === true; },
+    };
+  };
+
+  // 真实菜单没上屏：一次同步回调也不接受，启动预算用尽后停在明确原因上。
+  const closed = make({ opensOnClick: false });
+  let snapshot = closed.api.snapshot();
+  assert.equal(snapshot.mode, 'sidebar-more');
+  assert.equal(snapshot.ready, false);
+  assert.equal(snapshot.menuOpen, false);
+  assert.equal(snapshot.closeRequested, false);
+  assert.equal(snapshot.sidebarAction, '');
+  assert.equal(snapshot.sidebarPrompt, '');
+  assert.equal(snapshot.sessionId, 'fixture-session');
+  assert.equal(closed.hook('browse-plugins', ''), false, 'menu must be seen open before any action');
+  assert.equal(closed.hook('create-plugin', 'draft'), false);
+  assert.equal(closed.api.select('browse-plugins'), false);
+  assert.equal(closed.clicks(), 1, 'the real toggle must be clicked exactly once');
+  let spins = 0;
+  while (closed.runNext()) {
+    spins += 1;
+    if (spins > 200) break;
+  }
+  assert.equal(spins <= 120, true, 'startup budget must stay bounded');
+  snapshot = closed.api.snapshot();
+  assert.equal(snapshot.ready, false);
+  assert.equal(snapshot.error, 'sidebar-more-menu-timeout');
+  assert.equal(closed.clicks(), 1, 'timeout must not click the toggle again');
+  assert.equal(closed.runNext(), false, 'no timer may survive the timeout');
+
+  // 真实 portal 上屏：ready 锁真、只接受一次 browse-plugins（空 prompt）。
+  const browse = make();
+  assert.equal(browse.clicks(), 1);
+  snapshot = browse.api.snapshot();
+  assert.equal(snapshot.ready, true);
+  assert.equal(snapshot.menuOpen, true);
+  assert.equal(snapshot.closeRequested, false);
+  assert.equal(snapshot.sidebarAction, '');
+  assert.equal(snapshot.sidebarPrompt, '');
+  assert.equal(browse.timers.filter((timer) => !timer.done).length, 0, 'observer mode must not poll');
+  assert.equal(browse.hook('browse-plugins', ''), true);
+  snapshot = browse.api.snapshot();
+  assert.equal(snapshot.sidebarAction, 'browse-plugins');
+  assert.equal(snapshot.sidebarPrompt, '');
+  assert.equal(snapshot.sessionId, 'fixture-session');
+  assert.equal(browse.hook('browse-plugins', ''), false, 'replay must be rejected');
+  assert.equal(browse.hook('create-plugin', 'other'), false, 'one action per mount');
+
+  // create-plugin：非法草稿不消耗这次授权；原始本地化文本（含换行）原样上报。
+  const create = make();
+  assert.equal(create.hook('browse-plugins', 'x'), false, 'browse prompt must be empty');
+  assert.equal(create.hook('browse-plugins', undefined), false, 'prompt must be a string');
+  assert.equal(create.hook('create-plugin', ''), false);
+  assert.equal(create.hook('create-plugin', '  \t\n '), false, 'whitespace-only draft is not a prompt');
+  assert.equal(create.hook('create-plugin', 'a'.repeat(4097)), false, 'over 4096 must be rejected');
+  assert.equal(create.hook('other-action', 'x'), false, 'no arbitrary routing');
+  assert.equal(create.api.snapshot().sidebarAction, '', 'rejected attempts must not consume the action');
+  const draft = '  Make 插件\n第二行  ';
+  assert.equal(create.hook('create-plugin', draft), true);
+  snapshot = create.api.snapshot();
+  assert.equal(snapshot.sidebarAction, 'create-plugin');
+  assert.equal(snapshot.sidebarPrompt, draft, 'original prompt must be reported unchanged');
+
+  // 4096 正好是上限；空会话 id 合法。
+  const maxPrompt = make({ sessionId: '' });
+  assert.equal(maxPrompt.api.snapshot().sessionId, '');
+  assert.equal(maxPrompt.hook('create-plugin', 'a'.repeat(4096)), true);
+  assert.equal(maxPrompt.api.snapshot().sidebarPrompt.length, 4096);
+
+  // 菜单关闭与回调发生在同一 UI 帧：仍算"菜单活过"，允许原始同步回调。
+  const sameFrame = make();
+  assert.equal(sameFrame.api.snapshot().ready, true);
+  sameFrame.closeMenu();
+  assert.equal(sameFrame.hook('create-plugin', 'same frame'), true);
+  snapshot = sameFrame.api.snapshot();
+  assert.equal(snapshot.sidebarAction, 'create-plugin');
+  assert.equal(snapshot.sidebarPrompt, 'same frame');
+  assert.equal(snapshot.closeRequested, false, 'grace must stay open for the sync callback');
+  assert.equal(sameFrame.runNext(), true, 'grace timer must be pending');
+  assert.equal(sameFrame.api.snapshot().closeRequested, true);
+  assert.equal(sameFrame.hook('create-plugin', 'late'), false, 'closed surface must reject replay');
+
+  // aria-hidden 过渡 / Escape / 外点：真实菜单消失后按宽限收尾，不停留空浮层。
+  const dismiss = make();
+  dismiss.hideMenu();
+  dismiss.fire();
+  snapshot = dismiss.api.snapshot();
+  assert.equal(snapshot.ready, true, 'ready is a latch: the real menu did appear');
+  assert.equal(snapshot.menuOpen, false);
+  assert.equal(snapshot.closeRequested, false);
+  assert.equal(dismiss.runNext(), true, 'close grace must be pending');
+  assert.equal(dismiss.api.snapshot().closeRequested, true);
+  assert.equal(dismiss.api.snapshot().sidebarAction, '');
+  assert.equal(dismiss.observer(), null, 'observer must stop on close');
+  assert.equal(dismiss.runNext(), false, 'no timer may survive close');
+
+  // modal / toast 过渡：效果在屏就不收尾；modal 可交互，toast 只读。
+  const modalFlow = make();
+  modalFlow.closeMenu();
+  modalFlow.setModal(true);
+  modalFlow.fire();
+  snapshot = modalFlow.api.snapshot();
+  assert.equal(snapshot.overlayVisible, true);
+  assert.equal(snapshot.overlayInteractive, true);
+  assert.equal(snapshot.closeRequested, false);
+  assert.equal(modalFlow.runNext(), false, 'no grace while the modal is in screen');
+  modalFlow.setModal(false);
+  modalFlow.fire();
+  assert.equal(modalFlow.runNext(), true);
+  assert.equal(modalFlow.api.snapshot().closeRequested, true);
+
+  const toastFlow = make();
+  toastFlow.closeMenu();
+  toastFlow.setToast(true);
+  toastFlow.fire();
+  snapshot = toastFlow.api.snapshot();
+  assert.equal(snapshot.overlayVisible, true);
+  assert.equal(snapshot.overlayInteractive, false, 'toast is read-only');
+
+  // 无 MutationObserver 时的有界节拍兜底仍能看到菜单并在关闭后停止。
+  const fallback = make({ noObserver: true });
+  assert.equal(fallback.clicks(), 1);
+  assert.equal(fallback.api.snapshot().ready, true);
+  fallback.closeMenu();
+  assert.equal(fallback.runNext(), true, 'fallback watch tick must be scheduled');
+  assert.equal(fallback.api.snapshot().menuOpen, false);
+  assert.equal(fallback.runNext(), true, 'grace must be scheduled after the watch tick');
+  assert.equal(fallback.api.snapshot().closeRequested, true);
+  assert.equal(fallback.runNext(), false, 'fallback timers must stop on close');
+
+  // 卸载：钩子、observer、定时器都撤掉；已捕获的旧钩子也不能再放行。
+  const cleanup = make();
+  const hook = cleanup.hook;
+  assert.equal(hook('browse-plugins', ''), true);
+  for (const stop of cleanup.state.cleanups) stop();
+  assert.equal(cleanup.state.sandbox.__DSHM_NATIVE_PLUGIN_SIDEBAR_ACTION__, undefined);
+  assert.equal(hook('browse-plugins', ''), false, 'disposed hook must reject');
+  assert.equal(cleanup.clicks(), 1);
+  assert.equal(cleanup.observer(), null);
+  assert.equal(cleanup.runNext(), false);
+}
+
+/*
  * pack 补丁 fixture：只给 `.headerUtilities` owner 加会话范围属性，锚点唯一。
  * 连带证明 idempotent（第二次原样返回）与 fail loudly（锚点/符号缺失即抛）。
  */
@@ -1515,6 +1733,7 @@ checkCommandMenu(original);
 checkCommandMenuLateAdoption(original);
 checkCommandMenuDirectEffect(original);
 checkCommandMenuFilePick(original);
+checkSidebarMore(original);
 checkNativeMenuCapturedTargets(original);
 checkShellOverlayCapturedTargets(original);
 checkInvalidMenuTarget(original);
@@ -1659,4 +1878,4 @@ if (process.argv.includes('--self-test')) {
     assert.throws(() => check(source));
   });
 }
-console.log('Native plugin settings, right-dock, main panels, session header, shell overlay, native menu and command menu passed.');
+console.log('Native plugin settings, right-dock, main panels, session header, shell overlay, native menu, command menu and sidebar-more passed.');

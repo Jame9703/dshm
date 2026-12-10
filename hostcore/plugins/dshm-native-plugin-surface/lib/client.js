@@ -204,6 +204,33 @@ const MODE_NATIVE_MENU = 'native-menu';
  */
 const MODE_COMMAND_MENU = 'command-menu';
 
+/**
+ * 载体八：浏览器伴随侧栏「更多」菜单。原生侧只垫一块透明 ArkWeb，页面点开
+ * **原版 stock 侧栏 PanelMoreMenu**（pack 给按钮加 `data-dshm-sidebar-more-trigger`，
+ * 给真实 portal 菜单列表加 `.dshm-sidebar-more-menu`），不重画任何菜单；
+ * 用户选中原版「浏览插件 / 创建插件」时，pack 的同步回调把精确动作交给本页。
+ */
+const MODE_SIDEBAR_MORE = 'sidebar-more';
+
+/** pack 给原版侧栏「更多」按钮写的稳定属性（本插件只按它找真实 toggle）。 */
+const SIDEBAR_MORE_TRIGGER_SELECTOR = '[data-dshm-sidebar-more-trigger]';
+
+/** pack 给原版「更多」菜单 portal 列表元素写的类名（同一元素还有 `role=menu`）。 */
+const SIDEBAR_MORE_MENU_SELECTOR = '.dshm-sidebar-more-menu';
+
+/**
+ * pack 在原版侧栏「浏览插件 / 创建插件」的**真实入口回调**里同步调用的全局钩子。
+ * 只接受两个精确动作；返回 `true` 表示本页接下了这次一次性交接。
+ */
+const SIDEBAR_ACTION_GLOBAL = '__DSHM_NATIVE_PLUGIN_SIDEBAR_ACTION__';
+
+/** 原版侧栏「更多」允许的两个精确动作（与原生 `DesktopNativePluginSurface` 同字面量）。 */
+const SIDEBAR_ACTION_BROWSE = 'browse-plugins';
+const SIDEBAR_ACTION_CREATE = 'create-plugin';
+
+/** `create-plugin` 附带原版草稿的字符上限（按原始字符串长度，不截断）。 */
+const SIDEBAR_PROMPT_MAX = 4096;
+
 /** 命令候选的 source 名（ui-commands 注册的 '/' 源）。 */
 const COMMAND_SOURCE = 'command';
 
@@ -425,6 +452,28 @@ const commandMenu = {
 
 /** 选中之后启动"等原版可见效果"的调度器（effect 作用域内装配）。 */
 let scheduleMenuAfterSelect = null;
+
+/**
+ * 侧栏「更多」的状态。`seenOpen` 是**一次性动作的授权门**：只有真实菜单 portal
+ * 真的上屏过，pack 的同步回调才可能被接受；`accepted` 保证每个挂载周期只交接一次。
+ * `ready` 一旦见过真实菜单就锁真（原生据此退出 loading 卡），`menuOpen` 只报当前态。
+ */
+const sidebarMore = {
+	sessionId: '',
+	seenOpen: false,
+	ready: false,
+	menuOpen: false,
+	action: '',
+	prompt: '',
+	accepted: false,
+	closeRequested: false,
+	overlayVisible: false,
+	overlayInteractive: false,
+	error: ''
+};
+
+/** 侧栏「更多」effect 内的 DOM 对齐函数（快照现读 DOM，避免只靠异步定时器）。 */
+let refreshSidebarMore = null;
 
 /** 订阅者（React 正文 + 不需要其它消费者；原生走轮询/native 回调）。 */
 const listeners = new Set();
@@ -2601,6 +2650,351 @@ function makeCommandMenuBridge() {
 	};
 }
 
+/** 找 pack 标记的真实侧栏「更多」按钮；只有能 `click()` 的元素才算。 */
+function sidebarMoreTriggerNode() {
+	if (typeof document === 'undefined' || document === null) return null;
+	try {
+		const node = document.querySelector(SIDEBAR_MORE_TRIGGER_SELECTOR);
+		return node !== null && node !== undefined && typeof node.click === 'function' ? node : null;
+	} catch (error) {
+		return null;
+	}
+}
+
+/**
+ * 真实「更多」菜单 portal 是否在屏。pack 在退出过渡中会先给列表加
+ * `aria-hidden="true"`，此时不算打开（也就不会提前授权一次动作）。
+ */
+function sidebarMoreMenuPresent() {
+	if (typeof document === 'undefined' || document === null) return null;
+	try {
+		const node = document.querySelector(SIDEBAR_MORE_MENU_SELECTOR);
+		if (node === null || node === undefined) return null;
+		if (typeof node.getAttribute === 'function' && node.getAttribute('aria-hidden') === 'true') return null;
+		return node;
+	} catch (error) {
+		return null;
+	}
+}
+
+/**
+ * 只接受原版侧栏「更多」里的两个精确动作：
+ * · `browse-plugins`：草稿必须恰好为空串（该入口不携带 prompt）；
+ * · `create-plugin`：原始草稿必须非空白且 ≤4096（按原始长度判定，不 trim 后再报）。
+ * 其它 action / 非字符串一律拒绝，不做任意路由。
+ */
+function sidebarMoreActionValid(action, prompt) {
+	if (typeof action !== 'string' || typeof prompt !== 'string') return false;
+	if (action === SIDEBAR_ACTION_BROWSE) return prompt.length === 0;
+	if (action !== SIDEBAR_ACTION_CREATE) return false;
+	if (prompt.length === 0 || prompt.length > SIDEBAR_PROMPT_MAX) return false;
+	return prompt.trim().length > 0;
+}
+
+/** 侧栏「更多」快照：沿用 surface 形状，外加一次性动作与会话范围。 */
+function sidebarMoreSnapshot() {
+	// 原生只在面存活期间轮询；借同一次快照对齐一次真实 DOM，不额外排定时器。
+	if (refreshSidebarMore !== null && sidebarMore.seenOpen === true
+		&& sidebarMore.closeRequested !== true) {
+		refreshSidebarMore();
+	}
+	return {
+		mode: MODE_SIDEBAR_MORE,
+		ready: sidebarMore.ready === true,
+		sections: [],
+		selected: '',
+		closeRequested: sidebarMore.closeRequested === true,
+		sessionId: sidebarMore.sessionId,
+		sidebarAction: sidebarMore.action,
+		sidebarPrompt: sidebarMore.prompt,
+		menuOpen: sidebarMore.menuOpen === true,
+		overlayVisible: sidebarMore.overlayVisible === true,
+		overlayInteractive: sidebarMore.overlayInteractive === true,
+		error: sidebarMore.error
+	};
+}
+
+/** 侧栏「更多」桥：没有可选页，`select()` 恒 false（不做任意动作路由）。 */
+function makeSidebarMoreBridge() {
+	return {
+		snapshot: sidebarMoreSnapshot,
+		select() {
+			return false;
+		}
+	};
+}
+
+/**
+ * 浏览器伴随侧栏「更多」菜单（第八轮载体）。
+ *
+ * 纪律：
+ *   1. **不重画菜单**：pack 已在真实 stock `SidebarRoot` 的 PanelMoreMenu 按钮上写
+ *      `[data-dshm-sidebar-more-trigger]`、在真实 portal 列表上写 `.dshm-sidebar-more-menu`；
+ *      本页只在挂载时 `click()` 这一次真实 toggle（`aria-expanded` 已是 true 时不再点）。
+ *   2. **CSS 只隐藏可见性**：body / AppFrame 网格用 `visibility:hidden`（保留真实按钮的
+ *      布局与 portal 锚点），再把菜单 portal 及其后代、真实 modal/toast 恢复可见；
+ *      html/body 底色透明，原生 ArkUI 的沉浸材质才能透上来。
+ *   3. `ready` 要等真实菜单 portal 上屏；`seenOpen` 是随后动作回调的授权门。Esc / 外点 /
+ *      关闭动画全由 stock 菜单自己处理，本页只观察（MutationObserver + 无观察器时的
+ *      有界节拍），菜单消失后给短宽限，期间出现 modal/toast 就不收尾。
+ *   4. pack 的真实入口回调只通过 `globalThis.__DSHM_NATIVE_PLUGIN_SIDEBAR_ACTION__` 交接：
+ *      仅 `browse-plugins`（空 prompt）或 `create-plugin`（非空白原始 prompt ≤4096），
+ *      且必须已经见过真实菜单打开；同步返回 `true`，每个挂载周期只接受一次。
+ *      菜单关闭后同一 UI 帧里到达的同步回调仍算数（`accepted` 不看当前 `menuOpen`）。
+ *   5. 所有定时器、MutationObserver、全局钩子与根属性都在 effect 清理里撤掉。
+ *
+ * @param ctx - 客户端根上下文。
+ */
+function applySidebarMoreMode(ctx) {
+	activeMode = MODE_SIDEBAR_MORE;
+	sidebarMore.sessionId = readSessionId();
+	sidebarMore.seenOpen = false;
+	sidebarMore.ready = false;
+	sidebarMore.menuOpen = false;
+	sidebarMore.action = '';
+	sidebarMore.prompt = '';
+	sidebarMore.accepted = false;
+	sidebarMore.closeRequested = false;
+	sidebarMore.overlayVisible = false;
+	sidebarMore.overlayInteractive = false;
+	sidebarMore.error = '';
+	refreshSidebarMore = null;
+
+	installStyles();
+	const bridge = makeSidebarMoreBridge();
+
+	ctx.effect(() => {
+		const root = typeof document !== 'undefined' && document !== null ? document.documentElement : null;
+		if (root !== null) root.setAttribute(MODE_ATTR, MODE_SIDEBAR_MORE);
+		globalThis[SURFACE_GLOBAL] = bridge;
+
+		let stopped = false;
+		let tickTimer = -1;
+		let watchTimer = -1;
+		let graceTimer = -1;
+		let observer = null;
+		let watching = false;
+		let probingGrace = false;
+		let trigger = null;
+		let clicked = false;
+		let attemptsLeft = Math.ceil(BIND_TIMEOUT_MS / OVERLAY_TICK_MS);
+
+		const stopTick = () => {
+			if (tickTimer !== -1) { clearTimeout(tickTimer); tickTimer = -1; }
+		};
+		const stopWatchTimer = () => {
+			if (watchTimer !== -1) { clearTimeout(watchTimer); watchTimer = -1; }
+		};
+		const stopGrace = () => {
+			if (graceTimer !== -1) { clearTimeout(graceTimer); graceTimer = -1; }
+		};
+		const stopObserver = () => {
+			if (observer !== null) {
+				try { observer.disconnect(); } catch (error) { /* 已销毁 */ }
+				observer = null;
+			}
+			watching = false;
+		};
+		const setError = (code) => {
+			if (sidebarMore.error === code) return;
+			sidebarMore.error = code;
+			notify();
+		};
+
+		/**
+		 * pack 的真实入口回调。同步返回布尔值；不接受前先看"真实菜单见过打开"。
+		 * 关闭同一帧里到达也算（此时 `menuOpen` 可能已是 false，但 `seenOpen` 仍真）。
+		 */
+		const sidebarActionHook = (action, prompt) => {
+			if (stopped || sidebarMore.closeRequested === true) return false;
+			if (sidebarMore.seenOpen !== true || sidebarMore.accepted === true) return false;
+			if (!sidebarMoreActionValid(action, prompt)) return false;
+			sidebarMore.accepted = true;
+			sidebarMore.action = action;
+			sidebarMore.prompt = action === SIDEBAR_ACTION_CREATE ? prompt : '';
+			notify();
+			return true;
+		};
+		globalThis[SIDEBAR_ACTION_GLOBAL] = sidebarActionHook;
+
+		const finish = () => {
+			if (sidebarMore.closeRequested === true) return;
+			sidebarMore.closeRequested = true;
+			sidebarMore.menuOpen = false;
+			sidebarMore.overlayVisible = false;
+			sidebarMore.overlayInteractive = false;
+			stopTick();
+			stopWatchTimer();
+			stopGrace();
+			stopObserver();
+			notify();
+		};
+
+		// 菜单消失后的短宽限：退出动画、toast / modal 换面期间先不判死。
+		const armGrace = () => {
+			if (stopped || graceTimer !== -1 || sidebarMore.closeRequested === true) return;
+			graceTimer = setTimeout(() => {
+				graceTimer = -1;
+				if (stopped || sidebarMore.closeRequested === true) return;
+				probingGrace = true;
+				const live = reconcile();
+				probingGrace = false;
+				if (live) return;
+				finish();
+			}, CLOSE_GRACE_MS);
+		};
+
+		/**
+		 * 对齐一次真实菜单与它的原版效果。
+		 * @returns 真实菜单当前是否在屏。
+		 */
+		const reconcile = () => {
+			if (stopped) return false;
+			const node = sidebarMoreMenuPresent();
+			// 真实 portal 列表本身就是"菜单已打开"的证据；trigger 只在挂载时负责点开。
+			const live = node !== null;
+			let changed = false;
+			if (live) {
+				stopTick();
+				stopGrace();
+				if (sidebarMore.seenOpen !== true) {
+					sidebarMore.seenOpen = true;
+					sidebarMore.ready = true;
+					changed = true;
+				}
+				if (sidebarMore.menuOpen !== true) {
+					sidebarMore.menuOpen = true;
+					changed = true;
+				}
+				if (sidebarMore.error !== '') {
+					sidebarMore.error = '';
+					changed = true;
+				}
+				if (changed) notify();
+				return true;
+			}
+			if (sidebarMore.menuOpen !== false) {
+				sidebarMore.menuOpen = false;
+				changed = true;
+			}
+			if (sidebarMore.seenOpen === true && sidebarMore.closeRequested !== true) {
+				// 只有真实菜单出现过之后才读原版效果，避免把页面既有的 modal 误算进来。
+				const effect = readOriginalOverlay();
+				if (sidebarMore.overlayVisible !== effect.visible) {
+					sidebarMore.overlayVisible = effect.visible;
+					changed = true;
+				}
+				if (sidebarMore.overlayInteractive !== effect.modal) {
+					sidebarMore.overlayInteractive = effect.modal;
+					changed = true;
+				}
+				if (effect.visible) stopGrace();
+				else if (probingGrace !== true) armGrace();
+			}
+			if (changed) notify();
+			return false;
+		};
+		refreshSidebarMore = reconcile;
+
+		const watchTick = () => {
+			watchTimer = -1;
+			if (stopped || sidebarMore.closeRequested === true) return;
+			reconcile();
+			if (stopped !== true && sidebarMore.closeRequested !== true) {
+				watchTimer = setTimeout(watchTick, OVERLAY_TICK_MS);
+			}
+		};
+
+		// 上屏之后靠 body 子树上的属性 / childList 变化驱动；没有 MutationObserver 时
+		// 退回有界节拍（只观察菜单与 modal/toast 的稳定属性，不抓正文内容）。
+		const startWatch = () => {
+			if (watching || stopped) return;
+			watching = true;
+			let observed = false;
+			try {
+				if (typeof MutationObserver === 'function'
+					&& typeof document !== 'undefined' && document !== null) {
+					const target = document.body || document.documentElement;
+					if (target !== null && target !== undefined) {
+						observer = new MutationObserver(() => { reconcile(); });
+						observer.observe(target, {
+							childList: true,
+							subtree: true,
+							attributes: true,
+							attributeFilter: ['aria-expanded', 'aria-hidden', 'role', 'aria-modal', 'class', 'style']
+						});
+						observed = true;
+					}
+				}
+			} catch (error) {
+				observer = null;
+				observed = false;
+			}
+			if (!observed) watchTimer = setTimeout(watchTick, OVERLAY_TICK_MS);
+		};
+
+		const start = () => {
+			tickTimer = -1;
+			if (stopped || sidebarMore.closeRequested === true) return;
+			if (trigger === null) trigger = sidebarMoreTriggerNode();
+			if (trigger !== null && clicked !== true) {
+				clicked = true;
+				let expanded = false;
+				try {
+					expanded = typeof trigger.getAttribute === 'function'
+						&& trigger.getAttribute('aria-expanded') === 'true';
+				} catch (error) { expanded = false; }
+				// 已经打开时不再点（否则反而把真菜单关掉）；否则只点这一次真实 toggle。
+				if (!expanded) {
+					try {
+						trigger.click();
+					} catch (error) {
+						setError('sidebar-more-trigger-failed');
+						return;
+					}
+				}
+			}
+			if (reconcile()) {
+				startWatch();
+				return;
+			}
+			if (attemptsLeft <= 0) {
+				setError(trigger === null ? 'sidebar-more-trigger-missing' : 'sidebar-more-menu-timeout');
+				return;
+			}
+			attemptsLeft -= 1;
+			tickTimer = setTimeout(start, OVERLAY_TICK_MS);
+		};
+
+		start();
+		if (sidebarMore.seenOpen === true) startWatch();
+
+		return () => {
+			stopped = true;
+			stopTick();
+			stopWatchTimer();
+			stopGrace();
+			stopObserver();
+			if (refreshSidebarMore === reconcile) refreshSidebarMore = null;
+			if (globalThis[SIDEBAR_ACTION_GLOBAL] === sidebarActionHook) delete globalThis[SIDEBAR_ACTION_GLOBAL];
+			if (globalThis[SURFACE_GLOBAL] === bridge) delete globalThis[SURFACE_GLOBAL];
+			if (root !== null) root.removeAttribute(MODE_ATTR);
+			sidebarMore.sessionId = '';
+			sidebarMore.seenOpen = false;
+			sidebarMore.ready = false;
+			sidebarMore.menuOpen = false;
+			sidebarMore.action = '';
+			sidebarMore.prompt = '';
+			sidebarMore.accepted = false;
+			sidebarMore.closeRequested = false;
+			sidebarMore.overlayVisible = false;
+			sidebarMore.overlayInteractive = false;
+			sidebarMore.error = '';
+			removeStyles();
+		};
+	}, PKG + ': native sidebar-more entry');
+}
+
 /**
  * 浏览器伴随命令菜单（第七轮载体）：Workbench 保留原生会话与草稿，只在
  * 这次页面被原生主动加载时投影一次菜单；没有全局轮询。
@@ -2914,7 +3308,23 @@ const CSS = [
 	'html[data-dshm-native-plugin-surface="command-menu"]{background:transparent!important}',
 	'html[data-dshm-native-plugin-surface="command-menu"] body{background:transparent!important}',
 	'html[data-dshm-native-plugin-surface="command-menu"] div:has(> [data-shell-bottom]){background:transparent!important;box-shadow:none!important}',
-	'html[data-dshm-native-plugin-surface="command-menu"] div:has(> [data-shell-bottom])>:not([data-shell-overlay]){display:none!important}'
+	'html[data-dshm-native-plugin-surface="command-menu"] div:has(> [data-shell-bottom])>:not([data-shell-overlay]){display:none!important}',
+	// ── sidebar-more：只让原版侧栏「更多」portal 及其原版效果可见 ─────────────
+	// 用 visibility:hidden（不是 display:none）：真实 PanelMoreMenu 按钮的布局仍在，
+	// stock 菜单的锚点位置不变；页面其余正文 / AppFrame 网格只是不可见。
+	// html/body 透明 ⇒ ArkUI 原生沉浸材质能透上来；菜单按钮本身也不显示。
+	'html[data-dshm-native-plugin-surface="sidebar-more"]{background:transparent!important}',
+	'html[data-dshm-native-plugin-surface="sidebar-more"] body{background:transparent!important;visibility:hidden!important}',
+	'html[data-dshm-native-plugin-surface="sidebar-more"] div:has(> [data-shell-bottom]){background:transparent!important;box-shadow:none!important;visibility:hidden!important}',
+	'html[data-dshm-native-plugin-surface="sidebar-more"] [data-dshm-sidebar-more-trigger]{visibility:hidden!important}',
+	// 只放行真实菜单 portal 自身及后代（pack 写在真实 portal 列表元素上）。
+	'html[data-dshm-native-plugin-surface="sidebar-more"] .dshm-sidebar-more-menu,html[data-dshm-native-plugin-surface="sidebar-more"] .dshm-sidebar-more-menu *{visibility:visible!important}',
+	// stock `position-visibility:anchor-visible` 会把已透视的菜单整层排除在命中测试外，
+	// 这里只对菜单容器本身把该开关强制为 always，几何与透明不变。
+	'html[data-dshm-native-plugin-surface="sidebar-more"] .dshm-sidebar-more-menu{position-visibility:always!important}',
+	// 原版 modal / toast 都是 body 上的真实 portal：它们出现时仍必须是可交互的一层。
+	'html[data-dshm-native-plugin-surface="sidebar-more"] [role="dialog"][aria-modal="true"],html[data-dshm-native-plugin-surface="sidebar-more"] [role="dialog"][aria-modal="true"] *{visibility:visible!important}',
+	'html[data-dshm-native-plugin-surface="sidebar-more"] [role="alert"][style*="--dsh-toast-hold"],html[data-dshm-native-plugin-surface="sidebar-more"] [role="alert"][style*="--dsh-toast-hold"] *{visibility:visible!important}'
 ].join('');
 
 /** 注入样式标签；已有同 id 标签就跳过（热重载/重复求值都安全）。 */
@@ -3259,6 +3669,9 @@ function applyMainPanelMode(ctx) {
  *   · `"native-menu"`    → ArkUI 菜单投影（不 open Web 菜单，只 resolve 后压平）；
  *   · `"command-menu"`   → 浏览器伴随命令菜单（候选 + popupSelect 选项走原版控制器），
  *                       读 `__DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__`。
+ *   · `"sidebar-more"`   → 浏览器伴随侧栏「更多」菜单：点开 pack 标记的真实 stock
+ *                       PanelMoreMenu，隐藏其余页面，只上报 `browse-plugins` /
+ *                       `create-plugin`（后者带原版草稿）；会话可空。
  * 其它情况（含桌面网页）立即 return —— 零注册、零副作用。
  *
  * @param ctx - 客户端根上下文。
@@ -3291,6 +3704,10 @@ function apply(ctx) {
 	}
 	if (mode === MODE_COMMAND_MENU) {
 		applyCommandMenuMode(ctx);
+		return;
+	}
+	if (mode === MODE_SIDEBAR_MORE) {
+		applySidebarMoreMode(ctx);
 	}
 }
 

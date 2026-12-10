@@ -142,7 +142,8 @@ import type { DesktopDockChatTarget, DesktopDockFloat, DesktopDockLayout, Deskto
 import { readDesktopDock, readDesktopDockTerminals, saveDesktopDock } from '../desktop/DesktopRightDockPreference';
 import { DESKTOP_NATIVE_PLUGIN_MODE_COMMAND_MENU, DESKTOP_NATIVE_PLUGIN_MODE_MAIN_PANEL,
   DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU, DESKTOP_NATIVE_PLUGIN_MODE_RIGHT_DOCK,
-  DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY, DesktopNativePluginSurface,
+  DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY, DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_MORE,
+  DesktopNativePluginSurface,
   desktopNativePluginTarget } from '../desktop/DesktopNativePluginSurface';
 import { DesktopBrowserHistory } from '../desktop/DesktopBrowserHistory';
 import { copyDesktopReferenceImage, DesktopReferenceAction, openDesktopReferenceFile, saveDesktopReferenceFile } from '../desktop/DesktopReferenceActions';
@@ -2885,6 +2886,9 @@ struct DesktopWorkspace {
     if (this.pluginShellTargetKind === 'header' || this.pluginShellTargetKind === 'commands') {
       return this.pluginShellSession.length > 0 && this.pluginShellSession === this.sessionId;
     }
+    if (this.pluginShellTargetKind === 'sidebar-more') {
+      return this.pluginShellSession === this.sessionId;
+    }
     if (this.pluginShellTargetKind === 'session' || this.pluginShellTargetKind === 'workspace') {
       return this.pluginShellRowLive(this.pluginShellTargetWorkspace, this.pluginShellTargetId);
     }
@@ -2962,6 +2966,40 @@ struct DesktopWorkspace {
     if (target.length === 0) { return; }
     this.openPluginShellTarget(target, 'commands', session, false, '',
       DESKTOP_NATIVE_PLUGIN_MODE_COMMAND_MENU);
+  }
+
+  /** 侧栏 More 里的原版入口：不要求选中项，只要求当前会话可挂原版宿主。 */
+  private openOriginalSidebarMore(): void {
+    if (this.data === undefined || !this.pluginShellLaunchable()) {
+      return;
+    }
+    this.sidebarPanelMenuOpen = false;
+    this.openPluginShellTarget('{}', 'sidebar-more', this.sessionId, false, '',
+      DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_MORE);
+  }
+
+  /**
+   * 原版侧栏 More 里选中的动作：会话 / 宿主 / 模式 / kind 必须仍是打开浮层时那一份，
+   * 字段格式再复核一遍；先销毁宿主再走既有原生入口，避免两份界面同帧抢焦点。
+   */
+  private consumeOriginalSidebarAction(action: string, prompt: string, session: string): void {
+    if (this.pluginShellMode !== DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_MORE ||
+      this.pluginShellTargetKind !== 'sidebar-more' || this.pluginShellSession !== session ||
+      session !== this.sessionId || !this.pluginShellVisible() || !this.ready || !this.pageActive) {
+      return;
+    }
+    const text: string = prompt.trim();
+    if (action === 'browse-plugins') {
+      if (prompt.length !== 0) { return; }
+      this.closePluginShellOverlay();
+      this.openPlugins();
+      return;
+    }
+    if (action === 'create-plugin') {
+      if (text.length === 0 || prompt.length > 4096) { return; }
+      this.closePluginShellOverlay();
+      this.newSession(undefined, prompt, 'cordis');
+    }
   }
 
   /** 侧栏行菜单入口：选择项关闭菜单后，再用同一份已锁定的目标打开浮层。 */
@@ -9073,6 +9111,10 @@ struct DesktopWorkspace {
             .onChange((): void => { this.sidebarPanelMenuOpen = false; item.action(); })
         }, (item: MenuElement): string => this.accessibilityLabel(item.value))
       }
+      if (this.data !== undefined && this.pluginShellLaunchable()) {
+        MenuItem({ content: $r('app.string.desktop_native_plugin_sidebar_more') })
+          .onChange((): void => { this.openOriginalSidebarMore(); })
+      }
     }.width(Math.min(288, Math.max(1, this.workbenchWidth - 24)))
   }
 
@@ -11994,7 +12036,10 @@ struct DesktopWorkspace {
       sessionId: this.pluginShellSession, menuTarget: this.pluginShellTarget,
       onClose: (): void => { this.closePluginShellOverlay(); },
       onPickOriginalAttachment: (session: string): void => { this.pickOriginalAttachmentFromCommandMenu(session); },
-      onShowOriginalMenu: (): void => { this.showOriginalPluginMenu(); } })
+      onShowOriginalMenu: (): void => { this.showOriginalPluginMenu(); },
+      onSidebarAction: (action: string, prompt: string, session: string): void => {
+        this.consumeOriginalSidebarAction(action, prompt, session);
+      } })
       .width('100%').height('100%')
       // 容器自身不参与命中：等待期间原生工作台照常可点，就绪后由页面整页接管。
       .hitTestBehavior(HitTestMode.None)
