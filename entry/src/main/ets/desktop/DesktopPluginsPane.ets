@@ -94,15 +94,12 @@ const BUNDLE_DETAIL_BACK_ID: string = 'desktopPluginDetailBack';
 const BUNDLE_CARD_ID_PREFIX: string = 'desktopPluginBundleCard-';
 const DESKTOP_PLUGIN_SHOW_MORE_ID: string = 'desktopPluginShowMore';
 const DESKTOP_PLUGIN_MORE_BACK_ID: string = 'desktopPluginMoreBack';
-// b3-plugin-web.md 第 5、6 条：插件页两处「在 WebUI 打开」只有原生没有对等视图时才回退 WebUI。
-// item 的取值与 requestedLocationChanged() 的原生设置页白名单同源（DesktopPluginSettings 的四个基础能力分组）。
+// 插件页唯一的 WebUI 兼容出口。第三方包的配置页、市场 tab 与详情贡献都注册在原版 WebUI 的
+// slot 面板里，原生不按包名白名单猜测「有没有前端」：列表 / 更多 / 包详情三处同一条动作，
+// 位置一律由 webPluginLocation() 原样交给 onWeb（DOM 脚本已在用）。
+const DESKTOP_PLUGIN_WEB_ACTION_ID: string = 'desktopPluginOpenWeb';
+// 原生设置详情只承载这四个宿主基础能力分组；其余 item 位置一律交给 WebUI。
 const PLUGIN_SETTINGS_SCOPES: string[] = [SUBAGENT_SETTINGS, WEB_PLUGIN_SETTINGS, AGENT_LOOP_SETTINGS, SHELL_PLUGIN_SETTINGS];
-// b3-plugin-web.md §3.2：这 4 个插件自带前端半区（clientCode），原生没有执行插件前端的 JS UI 宿主；
-// 宿主 pluginManager/listBundles 的 BundleInfo 不暴露 client 标记，只能按包名判定并保留回退 WebUI。
-const CLIENT_HALF_BUNDLES: string[] = ['@deepseek-ai/dshm-boot-rescue', '@deepseek-ai/dshm-cloud-sync',
-  '@deepseek-ai/dshm-office-system-preview', '@deepseek-ai/dshm-read-aloud'];
-// 两处入口按 webPluginLocation() 的结果落到哪个已有视图：设置详情 / bundle 详情 / 组件详情，或仍回退 WebUI。
-type DesktopPluginOpenTarget = 'settings' | 'package' | 'row' | 'web';
 
 interface DesktopPluginRow {
   id: string;
@@ -587,46 +584,20 @@ export struct DesktopPluginsPane {
     return { kind: this.moreOpen ? 'more' : 'list', name: '', rowId: '' };
   }
 
-  // b3-plugin-web.md 第 5、6 条 + webPluginLocation()：item（原生设置页范围内的基础能力分组）、
-  // package（bundle 详情）、row（bundle 内的组件详情，当前只有 worktree）在原生已有对等视图；
-  // 其余位置（list / more / market）与自带前端半区的插件没有原生载体，继续走 WebUI。
-  private pluginOpenTarget(location: DesktopPluginLocation): DesktopPluginOpenTarget {
-    if (location.kind === 'item') {
-      return PLUGIN_SETTINGS_SCOPES.includes(location.name) ? 'settings' : 'web';
-    }
-    if (location.kind === 'package' || location.kind === 'row') {
-      return CLIENT_HALF_BUNDLES.includes(location.name) ? 'web' : location.kind;
-    }
-    return 'web';
-  }
-
-  // 按钮文案跟着分流结果走，避免停在原生已有视图上时仍写「在 WebUI 打开」。
-  private pluginOpenLabel(): Resource {
-    switch (this.pluginOpenTarget(this.webPluginLocation())) {
-      case 'settings': return $r('app.string.desktop_plugin_open_settings_label');
-      case 'package': return $r('app.string.desktop_plugin_maintenance_view');
-      case 'row': return $r('app.string.desktop_plugin_open_entry_label');
-      default: return $r('app.string.desktop_settings_open_web_label');
-    }
-  }
-
-  // 两处入口共用的分流：复用已有的设置详情 / bundle 详情 / bundle 组件详情导航，不新写页面。
-  private openPluginLocation(): void {
-    const location = this.webPluginLocation();
-    const target = this.pluginOpenTarget(location);
-    if (target === 'settings') {
-      this.openSettingsDetail(location.name);
-      return;
-    }
-    if (target === 'package') {
-      this.openBundle(location.name);
-      return;
-    }
-    if (target === 'row') {
-      this.openComponentSettings(location.rowId);
-      return;
-    }
-    this.onWeb(location);
+  /**
+   * 列表 / 更多 / 包详情共用的「在 WebUI 打开」。
+   * 位置由 webPluginLocation() 现算（list / more / market / package / row），原样交给 onWeb：
+   * 原版插件页的 slot 注册（配置页、市场 tab、详情贡献）都挂在那条 DOM 路由上，
+   * 任意未改动的第三方包都走同一个出口，原生不再按包名猜测有没有前端半区。
+   */
+  @Builder
+  private WebCompatibilityAction() {
+    Button($r('app.string.desktop_settings_open_web_label'), { buttonStyle: ButtonStyleMode.TEXTUAL })
+      .key(DESKTOP_PLUGIN_WEB_ACTION_ID)
+      .height(32).padding({ left: 10, right: 10 }).borderRadius(16)
+      .accessibilityText($r('app.string.desktop_settings_open_web_label'))
+      .enabled(!this.busy)
+      .onClick((): void => { this.onWeb(this.webPluginLocation()); })
   }
 
   private reportRoute(): void {
@@ -2754,6 +2725,7 @@ export struct DesktopPluginsPane {
           .fontWeight(FontWeight.Medium)
       }.width(this.paneWidth < PLUGIN_HEADER_STACK_WIDTH ? '100%' : 'auto')
         .flexGrow(this.paneWidth < PLUGIN_HEADER_STACK_WIDTH ? 0 : 1).flexShrink(0)
+      this.WebCompatibilityAction()
     }.width('100%')
   }
 
@@ -4361,6 +4333,7 @@ export struct DesktopPluginsPane {
         DesktopPluginAddMenu({ host: this.host, canAdd: !this.catalogBusy || this.catalogLoaded,
           onInstall: (): void => { this.openInstall(); }, onCreate: (): void => { this.onCreatePlugin(); } })
       }
+      this.WebCompatibilityAction()
     }
     .width('100%').constraintSize({ maxWidth: PLUGIN_CONTENT_MAX_WIDTH })
     .padding({ left: 0, right: this.pageInset(), top: 4, bottom: 4 })
@@ -4403,6 +4376,7 @@ export struct DesktopPluginsPane {
       Text(this.detailBarTitle()).fontSize(16).lineHeight(22).fontWeight(FontWeight.Medium)
         .fontColor($r('sys.color.font_primary')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         .layoutWeight(1)
+      this.WebCompatibilityAction()
     }
     .width('100%').constraintSize({ maxWidth: PLUGIN_CONTENT_MAX_WIDTH })
     // 条带本身不挂材质（用户要求只让返回按钮有光感），保持页面底色。

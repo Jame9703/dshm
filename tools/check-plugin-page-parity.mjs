@@ -416,6 +416,34 @@ function hostProblemFailures(hostProblem) {  const failures = [];
   return { failures, count };
 }
 
+function webRouteProblems(source) {
+  const problems = [];
+  const pane = normalize(source);
+  const webActionCalls = (pane.match(/this\.WebCompatibilityAction\(\)/g) ?? []).length;
+  if (webActionCalls !== 3) {
+    problems.push(`「在 WebUI 打开」应固定在列表 / 更多 / 包详情三处，实际 ${webActionCalls} 处`);
+  }
+  if (!pane.includes(`const DESKTOP_PLUGIN_WEB_ACTION_ID: string = 'desktopPluginOpenWeb';`)) {
+    problems.push('插件页缺少稳定的 WebUI 动作键 DESKTOP_PLUGIN_WEB_ACTION_ID');
+  }
+  const webBody = normalize(methodBody(source, 'private WebCompatibilityAction()'));
+  if (webBody.length === 0) {
+    problems.push('插件页找不到共用的 WebCompatibilityAction()');
+  } else if (!webBody.includes('this.onWeb(this.webPluginLocation())')) {
+    problems.push('WebUI 兼容动作没有把当前位置原样交给 onWeb（位置会在切换时丢失）');
+  }
+  if (!webBody.includes("$r('app.string.desktop_settings_open_web_label')")) {
+    problems.push('WebUI 兼容动作没有使用已有的 desktop_settings_open_web_label 资源');
+  }
+  for (const banned of ['CLIENT_HALF_BUNDLES', 'pluginOpenTarget', 'pluginOpenLabel', 'openPluginLocation']) {
+    if (pane.includes(banned)) {
+      problems.push(`插件页重新引入按包名/死分支分流：${banned}`);
+    }
+  }
+
+  return problems;
+}
+
 export function collectProblems(input) {
   const problems = [];
   const texts = input.texts;
@@ -462,6 +490,9 @@ export function collectProblems(input) {
   if (betaRender !== 2) {
     problems.push(`实验性标签渲染锚点应为 2 处（列表卡 + 详情头），实际 ${betaRender} 处`);
   }
+
+  const pane = normalize(texts.pane);
+  problems.push(...webRouteProblems(texts.pane));
 
   // ── D1：状态文案必须走已有资源，且插件文件没有中文字面量 ────────────────
   const mutateBody = normalize(methodBody(texts.pane, 'private async mutate('));
@@ -633,7 +664,6 @@ export function collectProblems(input) {
     }
   }
 
-  const pane = normalize(texts.pane);
   if (!pane.includes("@State private status: ResourceStr = '';") ||
     !pane.includes("@State private statusDetail: string = '';")) {
     problems.push('插件页 status 不是 ResourceStr + 独立 detail，无法按 UI 语言渲染');
@@ -713,7 +743,42 @@ export function collectProblems(input) {
   return problems;
 }
 
+const WEB_ROUTE_MUTATIONS = [
+  {
+    name: '插件页少一处 WebUI 兼容动作',
+    mutate: (value) => { value.texts.pane = value.texts.pane.replace(
+      'this.WebCompatibilityAction()', 'this.WebCompatibilityAction'); },
+  },
+  {
+    name: '插件页重新按包名白名单分流 WebUI',
+    mutate: (value) => { value.texts.pane +=
+      "\nconst CLIENT_HALF_BUNDLES: string[] = ['@deepseek-ai/dshm-read-aloud'];\n"; },
+  },
+  {
+    name: 'WebUI 兼容动作丢掉当前位置',
+    mutate: (value) => { value.texts.pane = value.texts.pane.replace(
+      'this.onWeb(this.webPluginLocation())', "this.onWeb({ kind: 'list', name: '', rowId: '' })"); },
+  },
+  {
+    name: 'WebUI 兼容动作换掉已有文案资源',
+    mutate: (value) => { value.texts.pane = value.texts.pane.replaceAll(
+      'desktop_settings_open_web_label', 'desktop_plugin_open_settings_label'); },
+  },
+];
+
 function main() {
+  if (process.argv.includes('--self-test-web-route')) {
+    const pane = readFileSync(join(ROOT, FILES.pane), 'utf8');
+    const failures = webRouteProblems(pane);
+    if (failures.length > 0) throw new Error(failures.join("\n"));
+    for (const arm of WEB_ROUTE_MUTATIONS) {
+      const mutant = { texts: { pane } };
+      arm.mutate(mutant);
+      if (webRouteProblems(mutant.texts.pane).length === 0) throw new Error(arm.name);
+    }
+    console.log("WebUI 插件路由通过，4 个变异体均判失败。");
+    return;
+  }
   const baseline = readAll();
   if (baseline === undefined) {
     console.log('SKIP / UNVERIFIED: 未找到 bundled core 的 plugin-manager.ts（先物化 dist/core 核心树）');
@@ -748,6 +813,7 @@ function main() {
         mutate: (value) => { value.texts.pane = value.texts.pane.replace(
           'beta: bundle && desktopPluginExperimental(id),', 'beta: desktopPluginExperimental(id),'); },
       },
+      ...WEB_ROUTE_MUTATIONS,
       {
         name: '等待状态退回 marketText（语言滞后）',
         mutate: (value) => { value.texts.pane = value.texts.pane.replace(
