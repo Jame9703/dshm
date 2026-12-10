@@ -70,7 +70,9 @@ function postJson({ baseUrl, token }, body, timeoutMs = 60000) {
         try { parsed = JSON.parse(text); } catch (e) { parsed = null; }
         if (response.statusCode < 200 || response.statusCode >= 300 || parsed === null || parsed.ok !== true) {
           const message = parsed && typeof parsed.error === 'string' ? parsed.error : `HTTP ${response.statusCode}`;
-          finish(rejectPromise, new Error(message));
+          const counts = Number.isInteger(parsed?.attempted) && Number.isInteger(parsed?.verified)
+            ? `已尝试滑动 ${parsed.attempted} 次，确认换页 ${parsed.verified} 次。无需自动重跑。\n` : '';
+          finish(rejectPromise, new Error(counts + message));
           return;
         }
         finish(resolvePromise, parsed);
@@ -110,8 +112,13 @@ function failText(error) {
   return { ok: false, text: '设备操控失败：' + (error instanceof Error ? error.message : String(error)) };
 }
 
-function formatNodes(result, offset, limit) {
-  const list = Array.isArray(result.nodes) ? result.nodes : [];
+function formatNodes(result, offset, limit, find = '') {
+  let list = Array.isArray(result.nodes) ? result.nodes : [];
+  if (find) {
+    const query = find.toLowerCase();
+    list = list.filter(node => [node.text, node.label, node.type, node.id]
+      .some(value => typeof value === 'string' && value.toLowerCase().includes(query)));
+  }
   const lines = [];
   let size = 0;
   for (let i = offset; i < Math.min(list.length, offset + limit); i++) {
@@ -133,7 +140,7 @@ function formatNodes(result, offset, limit) {
   const focus = [result.bundle ? `应用=${result.bundle}` : '', result.windowId ? `窗口=${result.windowId}` : '',
     result.page ? `页面=${result.page}` : ''].filter((s) => s.length > 0).join(' ');
   return `${focus ? focus + '\n' : ''}界面节点 ${list.length} 个；snapshotId=${result.snapshotId || ''} capturedAt=${result.capturedAt || 0}\n`
-    + lines.join('\n') + (next < list.length ? `\n后续节点：使用相同 snapshotId，offset=${next} 继续；界面变化后重新观察。` : '\n已列完。');
+    + lines.join('\n') + (next < list.length ? `\n后续节点：使用相同 snapshotId 和 find，offset=${next} 继续；界面变化后重新观察。` : '\n已列完。');
 }
 
 function apply(ctx) {
@@ -147,6 +154,22 @@ function apply(ctx) {
   }
 
   ctx.tools.register(defineTool({
+    name: 'device_browse_feed',
+    description: '一次完成鸿蒙抖音推荐流任务。打开抖音、确认推荐流、上滑换视频并逐次核对换页。适合用户明确要求打开抖音并浏览几条视频。遇到弹窗或页面变化会停下并汇报已尝试和已核对次数。',
+    parameters: {
+      bundle: { type: 'string', required: true, enum: ['com.ss.hm.ugc.aweme'], description: '鸿蒙抖音包名' },
+      count: { type: 'integer', required: true, description: '上滑换视频的次数，1–10' },
+    },
+    output,
+    async execute(args) {
+      try {
+        const result = await call('browse_feed', { bundle: args.bundle, count: args.count });
+        return okText(`推荐流已确认换页 ${result.verified} 次，发送手势 ${result.attempted} 次，设备工具耗时 ${result.elapsedMs} ms。`);
+      } catch (error) { return failText(error); }
+    },
+  }));
+
+  ctx.tools.register(defineTool({
     name: 'device_observe',
     description: '重新抓取当前设备界面，返回节点文本、类型、无障碍标签、坐标和快照编号。大界面用返回的 snapshotId 与 offset 翻页，快照有效期30秒；操作或界面变化后重新观察。坐标使用设备物理像素。',
     parameters: {
@@ -154,6 +177,7 @@ function apply(ctx) {
       allWindows: { type: 'boolean', description: '默认读取前台窗口。查看多窗口或系统覆盖层时传 true' },
       offset: { type: 'integer', description: '从第几个节点开始，默认0' },
       limit: { type: 'integer', description: '本页节点上限，默认60，最大100' },
+      find: { type: 'string', description: '按关键字筛选节点名称、无障碍标签、类型或 ID。翻页时沿用同一关键词。' },
     },
     output,
     async execute(args = {}) {
@@ -163,7 +187,7 @@ function apply(ctx) {
         const snapshotId = typeof args.snapshotId === 'string' ? args.snapshotId : '';
         if (offset > 0 && !snapshotId) return failText(new Error('翻页需要上一页的 snapshotId'));
         const result = await call('observe', { snapshotId, allWindows: args.allWindows === true });
-        return okText(formatNodes(result, offset, limit));
+        return okText(formatNodes(result, offset, limit, typeof args.find === 'string' ? args.find.trim() : ''));
       } catch (error) { return failText(error); }
     },
   }));

@@ -51,6 +51,8 @@ try {
   assert.equal(denied.error, '宿主会话凭据无效');
   const trusted = await request(tool, tool, { action:'unknown', port:32001 }, { 'x-dshm-ui-session':'unit-test-token' }, 502);
   assert.equal(trusted.error, 'unknown action');
+  const untrustedFeed = await request(tool, tool, { action:'browse_feed', port:32001 }, {}, 502);
+  assert.equal(untrustedFeed.error, '缺少宿主会话凭据');
   await request(state, state, { draftPort: 40001, publicPort: 9043 });
   await request(state, state, { draftPort: 0, publicPort: 99999 });
   registerDeviceControl(ctx, { home });

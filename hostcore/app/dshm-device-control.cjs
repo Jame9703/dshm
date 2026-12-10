@@ -29,6 +29,8 @@ const AUTH_FAIL = 5;
 const FRAME_HEADER_SIZE = 11;
 const VERSION = 'Ver: 3.0.0b';
 const DEFAULT_TIMEOUT_MS = 60000;
+const TOOL_AUTH_TIMEOUT_MS = 3500;
+const AUTH_REQUIRED = '设备连接失效，请在 DSHM「设备与连接」重新授权';
 
 function varint(value) {
   const out = [];
@@ -294,7 +296,7 @@ function connectAndAuth(port, options) {
       socket.write(makeFrame(channelId, HANDSHAKE_CMD, handshake));
     });
     timer = setTimeout(() => {
-      finish({ ok: false, stage, error: '认证超时：请确认已在手机上允许调试' });
+      finish({ ok: false, stage, error: opts.interactive === false ? AUTH_REQUIRED : '认证超时：请确认已在手机上允许调试' });
     }, timeoutMs);
 
     const sendHandshake = (authType, payload) => {
@@ -354,6 +356,10 @@ function connectAndAuth(port, options) {
             settled = true;
             resolve({ ok: true, stage: 'ok', connection });
           } else {
+            if (opts.interactive === false) {
+              finish({ ok: false, stage: 'waiting-user', error: AUTH_REQUIRED });
+              return;
+            }
             // DAEMON_UNAUTH：等待用户点“允许”，继续等 SIGNATURE。
             stage = 'waiting-user';
           }
@@ -365,7 +371,8 @@ function connectAndAuth(port, options) {
       }
     });
     socket.on('error', (error) => {
-      finish({ ok: false, stage, error: `连接失败：${error.code || error.message}` });
+      finish({ ok: false, stage, error: opts.interactive === false && !authed
+        ? AUTH_REQUIRED : `连接失败：${error.code || error.message}` });
     });
     socket.on('close', () => {
       if (authed) { connection.close(); return; }
@@ -438,7 +445,10 @@ function createUiSession(connect = connectAndAuth, idleMs = 120000) {
     if (result.ok) arm(slot);
     return result;
   }
-  return { close, acquire, async exec(port, cmd, opts) {
+  function connected(port) {
+    return active?.port === port && active.connection?.open === true;
+  }
+  return { close, acquire, connected, async exec(port, cmd, opts) {
     const result = await acquire(port, opts);
     if (!result.ok) return result;
     const slot = active;
@@ -527,6 +537,16 @@ async function focusedWindow(port, opts) {
   return { id: focus[1] };
 }
 
+async function dumpLayout(port, id, opts) {
+  const layoutPath = `/data/local/tmp/dshm_layout_${crypto.randomBytes(16).toString('hex')}.json`;
+  const scope = id === null ? '' : ' -w ' + id;
+  const cat = await runShell(port,
+    `uitest dumpLayout${scope} -p ${layoutPath} > /dev/null && toybox cat ${layoutPath}; toybox rm -f ${layoutPath}`, opts);
+  if (!cat.ok) return cat;
+  try { return { ok: true, root: JSON.parse(cat.output) }; }
+  catch { return { ok: false, error: '布局 JSON 解析失败' }; }
+}
+
 async function observe(port, options) {
   const opts = options || {};
   const now = Date.now();
@@ -539,26 +559,17 @@ async function observe(port, options) {
     return entry.result;
   }
   const snapshotId = crypto.randomBytes(16).toString('hex');
-  const layoutPath = `/data/local/tmp/dshm_layout_${snapshotId}.json`;
   let windowId = null;
   if (!opts.allWindows) {
     // WindowManager's dump must be captured directly; piping it through grep
     // on the tablet can silently return only the service header.
     windowId = (await focusedWindow(port, opts))?.id ?? null;
   }
-  const dump = async id => {
-    const scope = id === null ? '' : ' -w ' + id;
-    const cat = await runShell(port,
-      `uitest dumpLayout${scope} -p ${layoutPath} > /dev/null && toybox cat ${layoutPath}; toybox rm -f ${layoutPath}`, opts);
-    if (!cat.ok) return cat;
-    try { return { ok: true, root: JSON.parse(cat.output) }; }
-    catch { return { ok: false, error: '布局 JSON 解析失败' }; }
-  };
-  let cat = await dump(windowId);
+  let cat = await dumpLayout(port, windowId, opts);
   if (windowId !== null && (!cat.ok || !findLayoutAttribute(cat.root, 'bundleName')
       || findLayoutAttribute(cat.root, 'focused') === 'false')) {
     windowId = null;
-    cat = await dump(null);
+    cat = await dumpLayout(port, null, opts);
   }
   if (!cat.ok) return cat;
   const root = cat.root;
@@ -710,6 +721,90 @@ async function launch(port, bundleName, abilityName, options) {
     cache.set(key, ability);
   }
   return result;
+}
+
+const DOUYIN = 'com.ss.hm.ugc.aweme';
+
+function identifyDouyinFeed(root, windowId) {
+  const windows = Array.isArray(root) ? root : root.attributes?.bundleName ? [root] : root.children || [];
+  const win = windows.find(node => node.attributes?.hostWindowId === windowId && node.attributes.focused === 'true');
+  if (win?.attributes.bundleName !== DOUYIN) return { state: 'different-window' };
+  let area;
+  let dialog = false;
+  const videos = new Set();
+  function scan(node, inFeed = false) {
+    const a = node.attributes || {};
+    if (a.visible === 'false' || Number(a.opacity || 1) === 0) return;
+    if (/^(dialog|alertDialog)$/i.test(a.type)) dialog = true;
+    if (a.type === 'Swiper' && (a.id === 'homepage_hot_1')) {
+      inFeed = true;
+      area = parseBounds(a.bounds);
+    }
+    if (inFeed) {
+      const video = /^(\d+)o_feed_play(?:er_view)?$/.exec(a.id || '');
+      if (video) videos.add(video[1]);
+    }
+    for (const child of node.children || []) scan(child, inFeed);
+  }
+  scan(win);
+  if (dialog) return { state: 'blocked' };
+  if (!area || area.x2 <= area.x1 || area.y2 - area.y1 < 10 || videos.size !== 1) return { state: 'loading' };
+  return { state: 'feed', area, item: videos.values().next().value };
+}
+
+/** A guarded launch + swipe workflow with independently observed transitions. */
+async function browseFeed(port, params, options) {
+  const { bundle, count } = params;
+  if (bundle !== DOUYIN || !Number.isInteger(count) || count < 1 || count > 10) {
+    return { ok: false, error: '推荐流工具支持鸿蒙抖音，count 必须是 1–10 的整数', attempted: 0, verified: 0 };
+  }
+  const started = Date.now();
+  const opts = { ...options, commandTimeoutMs: 4500 };
+  const deadline = started + 42000;
+  let attempted = 0, verified = 0;
+  const result = (ok, error) => ({ ok, error, attempted, verified, elapsedMs: Date.now() - started });
+  const stopped = () => opts.cancelled?.() || Date.now() >= deadline;
+  if (stopped()) return result(false, '操作已中止');
+  const opened = await launch(port, bundle, undefined, opts);
+  if (!opened.ok) return { ...result(false, opened.error), stage: opened.stage };
+  let windowId;
+  async function waitForFeed(previous) {
+    for (let tryIndex = 0; tryIndex < 3 && !stopped(); tryIndex++) {
+      const focus = await focusedWindow(port, opts);
+      if (!focus?.id || (windowId && focus.id !== windowId)) return { error: '前台窗口已变化' };
+      const dump = await dumpLayout(port, focus.id, opts);
+      if (!dump.ok) return { error: dump.error };
+      const feed = identifyDouyinFeed(dump.root, focus.id);
+      if (feed.state === 'blocked') return { error: '目标页面有弹窗' };
+      if (feed.state === 'different-window') return { error: '抖音推荐流不在前台' };
+      if (feed.state === 'feed' && feed.item !== previous) {
+        windowId = focus.id;
+        return { ...feed, display: focus.display };
+      }
+      if (tryIndex < 2) await delay(180);
+    }
+    return { error: previous ? '未能确认视频已换页' : '未识别到抖音推荐流' };
+  }
+  let current = await waitForFeed();
+  if (current.error) return result(false, current.error);
+  while (verified < count) {
+    if (stopped()) return result(false, '操作已中止或达到时限');
+    const focus = await focusedWindow(port, opts);
+    if (stopped() || focus?.id !== windowId) return result(false, '操作已中止或前台窗口已变化');
+    const { area, display } = current;
+    if (focus.display !== display || !(focus.width > 0 && focus.height > 0) ||
+        area.x1 < focus.x || area.y1 < focus.y || area.x2 > focus.x + focus.width || area.y2 > focus.y + focus.height) {
+      return result(false, '窗口位置已变化');
+    }
+    const position = { x: area.x1, y: area.y1, width: area.x2 - area.x1, height: area.y2 - area.y1, display };
+    attempted++;
+    const gesture = await swipeOnce(port, { direction: 'up' }, opts, position);
+    if (!gesture.ok) return result(false, gesture.error);
+    current = await waitForFeed(current.item);
+    if (current.error) return result(false, current.error);
+    verified++;
+  }
+  return result(true);
 }
 
 function sendJson(response, status, body) {
@@ -936,7 +1031,6 @@ function registerDeviceControl(ctx, options) {
   const launchCache = new Map();
   const uiSession = createUiSession();
   let settings = { draftPort: 0, publicPort: 8798, autoReconnect: false };
-  let authenticatedPort = 0;
   let reconnecting = false;
   let authEpoch = 0;
   try {
@@ -1006,7 +1100,8 @@ function registerDeviceControl(ctx, options) {
         } else if (request.method !== 'GET') {
           sendJson(response, 405, { ok: false }); return;
         }
-        sendJson(response, 200, { ok: true, ...settings, port: savedPort(), authenticated: authenticatedPort > 0, reconnecting });
+        const port = savedPort();
+        sendJson(response, 200, { ok: true, ...settings, port, authenticated: uiSession.connected(port), reconnecting });
       },
     });
     ctx.webServer.register({
@@ -1042,7 +1137,6 @@ function registerDeviceControl(ctx, options) {
           const result = await uiSession.acquire(port, { keyDir, timeoutMs: DEFAULT_TIMEOUT_MS });
           if (result.ok) {
             rememberPort(port);
-            authenticatedPort = port;
             settings.draftPort = port;
             try { saveSettings(); } catch {}
           }
@@ -1171,7 +1265,8 @@ function registerDeviceControl(ctx, options) {
             }
           }
           const options = { keyDir, launchCache, uiSession: proof ? uiSession : undefined,
-            timeoutMs: DEFAULT_TIMEOUT_MS, commandTimeoutMs: 30000 };
+            interactive: false, timeoutMs: TOOL_AUTH_TIMEOUT_MS, commandTimeoutMs: 30000,
+            cancelled: () => response.destroyed === true };
           let result;
           switch (parsed.action) {
             case 'observe':
@@ -1193,6 +1288,9 @@ function registerDeviceControl(ctx, options) {
             case 'launch':
               result = await launch(port, parsed.bundle, parsed.ability, options);
               break;
+            case 'browse_feed':
+              result = proof ? await browseFeed(port, parsed, options) : { ok: false, error: '缺少宿主会话凭据' };
+              break;
             default:
               result = { ok: false, error: 'unknown action' };
           }
@@ -1207,8 +1305,8 @@ function registerDeviceControl(ctx, options) {
       reconnecting = true;
       const revision = authEpoch;
       const port = savedPort();
-      void authenticate(port, { keyDir, timeoutMs: 10000 }).then((result) => {
-        if (revision === authEpoch && settings.autoReconnect && result.ok) authenticatedPort = port;
+      void uiSession.acquire(port, { keyDir, interactive: false, timeoutMs: TOOL_AUTH_TIMEOUT_MS }).then((result) => {
+        if (result.ok && (revision !== authEpoch || !settings.autoReconnect)) result.connection.close();
       }).catch(() => {}).finally(() => { reconnecting = false; });
     }
     return { keyDir };
@@ -1220,7 +1318,7 @@ function registerDeviceControl(ctx, options) {
 
 module.exports = {
   registerDeviceControl, authenticate, runShell, createUiSession,
-  observe, tap, swipe, key, inputText, launch,
+  observe, tap, swipe, key, inputText, launch, browseFeed,
   /* 供门禁/宿主自检直接调用（2026-12-07 无线调试端口发现）。 */
   discoverDebugPort, probeHdcPort, scanAndIdentifyHdc,
 };

@@ -74,7 +74,10 @@ test('UI actions share one approved connection; failed inputs are never replayed
   try {
     await Promise.all([pool.acquire(11, {}), pool.exec(11, 'tap', {})]);
     assert.equal(opened.length, 1);
+    assert.equal(pool.connected(11), true);
+    assert.equal(pool.connected(22), false);
     assert.equal((await pool.exec(11, 'lost', {})).ok, false);
+    assert.equal(pool.connected(11), false);
     assert.deepEqual(writes, ['tap', 'lost']);
     await pool.exec(11, 'next', {});
     assert.equal(opened.length, 2);
@@ -112,6 +115,7 @@ test('Observation pages can reach nodes after 100 and preserve type and label wi
   assert.ok(text.includes('338.') && text.includes('已列完'));
   const button = format({ ...result, nodes:[{ type:'Button', text:'Open', bounds:'[11,21][30,32]', clickable:true }] }, 0, 1);
   assert.match(button, /tap=\(20,26\)/);
+  assert.match(format(result, 0, 2, 'LAST'), /LAST/);
   const long = format({ ...result, nodes: nodes.map((node) => ({ ...node, text: 'x'.repeat(500) })) }, 0, 100);
   assert.ok(long.length <= 12000 && long.includes('offset='));
 });
@@ -157,6 +161,40 @@ test('a feed batch reuses its observation and stops when foreground changes', as
   assert.equal(stopped.completed, 1);
   assert.equal(stopped.ok, false);
   assert.equal(gestures, 1);
+});
+
+test('browse_feed checks the target feed and only counts observed video changes', async () => {
+  const { browseFeed } = require('../hostcore/app/dshm-device-control.cjs');
+  const bundle = 'com.ss.hm.ugc.aweme';
+  let gestures = 0, launches = 0, hold = false, modal = false;
+  const options = { uiSession: { exec: async (_port, cmd) => {
+    if (cmd.startsWith('bm dump')) return {ok:true,output:'{"hapModuleInfos":[{"moduleType":1,"mainAbility":"MainAbility"}]}'};
+    if (cmd.startsWith('aa start')) { launches++; return {ok:true,output:'start ability successfully.\n__dshm_ui_status__0'}; }
+    if (cmd.startsWith('hidumper')) return {ok:true,output:'aweme 0 52 91 1 102 0 4 0 [ 0 0 1200 800 ]\nFocus window: 91'};
+    if (cmd.startsWith('uitest dumpLayout')) {
+      const video = { attributes: { id: (hold ? 20 : 20 + gestures) + (hold || gestures % 2 ? 'o_feed_player_view' : 'o_feed_play') } };
+      const feed = { attributes: { type:'Swiper',id:'homepage_hot_1',bounds:'[0,0][1200,800]' },children:[video] };
+      const dialog = { attributes: { type:'Dialog' } };
+      return {ok:true,output:JSON.stringify({ attributes:{ focused:'true',hostWindowId:'91',bundleName:bundle },
+        children:modal ? [feed,dialog] : [feed] })};
+    }
+    gestures++;
+    return {ok:true,output:'__dshm_ui_status__0'};
+  } } };
+  const success = await browseFeed(4, { bundle,count:3 }, options);
+  assert.equal(success.verified,3);
+  assert.equal(success.attempted,3);
+  assert.equal(launches,1);
+  hold = true;
+  const stalled = await browseFeed(4, { bundle,count:3 }, options);
+  assert.equal(stalled.ok,false);
+  assert.equal(stalled.verified,0);
+  assert.equal(stalled.attempted,1);
+  modal = true;
+  const blocked = await browseFeed(4, { bundle,count:3 }, options);
+  assert.equal(blocked.attempted,0);
+  assert.equal((await browseFeed(4, { bundle:'app.other',count:3 }, options)).ok,false);
+  assert.equal(gestures,4);
 });
 
 test('Panel close declares both the service and its client module dependency', () => {
