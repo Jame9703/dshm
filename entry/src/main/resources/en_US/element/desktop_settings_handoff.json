@@ -38,6 +38,9 @@
     { "name": "desktop_native_plugin_commands_loading", "value": "Reading original plugin commands…" },
     { "name": "desktop_native_plugin_commands_unavailable", "value": "No host address is available, so original plugin commands cannot open." },
     { "name": "desktop_native_plugin_commands_failed", "value": "Original plugin commands failed to load. Please retry." },
-    { "name": "desktop_native_plugin_commands_empty", "value": "The original client has not registered any commands yet." }
+    { "name": "desktop_native_plugin_commands_empty", "value": "The original client has not registered any commands yet." },
+    { "name": "desktop_native_plugin_assistant_actions_title", "value": "Original message actions" },
+    { "name": "desktop_native_plugin_assistant_actions_empty", "value": "This message has no original plugin actions." },
+    { "name": "desktop_native_plugin_assistant_actions_stale", "value": "These original actions are stale. Retry or close." }
   ]
 }

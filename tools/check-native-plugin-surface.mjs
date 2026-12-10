@@ -1723,6 +1723,108 @@ function checkConversationViews(source) {
 }
 
 /*
+ * 原生助手消息动作弹层（mode `assistant-actions`）：
+ *   · 只按精确注入会话 + `{messageId,turn,seq}` 目标打开一次真实会话；
+ *   · fake runtime 只承认唯一 `[data-dshm-native-assistant-actions]` 标记，
+ *     且其 messageId 与 `data-dshm-assistant-session-id` 必须逐字匹配目标；
+ *   · 标记缺失 / 多个 / 空 children / 错会话 / 错消息都不 ready；
+ *   · 原生状态回调按精确 (sessionId,messageId,error) 生效，stale / history-failed
+ *     原样区分上报，未知错误码与旁路目标一律拒绝。
+ */
+function checkAssistantActions(source) {
+  let markers = [];
+  const timers = [];
+  let opened = 0;
+  const marker = (messageId = 'reply', sessionId = 's', children = 2) => ({
+    getAttribute: (name) => name === 'data-dshm-native-assistant-actions'
+      ? messageId
+      : (name === 'data-dshm-assistant-session-id' ? sessionId : null),
+    children: { length: children },
+  });
+  const state = boot(source, 'assistant-actions', {
+    globals: {
+      __DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__: 's',
+      __DSHM_NATIVE_PLUGIN_ASSISTANT_TARGET__: { messageId: 'reply', turn: 4, seq: 20 },
+      __DSHM_OPEN_WORKSPACE_SESSION__: (id) => {
+        assert.equal(id, 's');
+        opened += 1;
+        return true;
+      },
+      setTimeout: (run) => { timers.push(run); return timers.length; },
+      clearTimeout: () => {},
+    },
+    querySelectorAll: (selector) => selector === '[data-dshm-native-assistant-actions]' ? markers : [],
+  });
+  const api = state.api;
+  const status = state.sandbox.__DSHM_NATIVE_ASSISTANT_ACTIONS_STATUS__;
+  assert.equal(typeof status, 'function', 'the native status hook must exist in its mode');
+  assert.equal(opened, 1, 'the exact target session must be opened exactly once');
+
+  // 目标精确：快照带出 messageId/turn/seq；标记没上屏就不 ready。
+  let snapshot = api.snapshot();
+  assert.equal(snapshot.mode, 'assistant-actions');
+  assert.equal(snapshot.sessionId, 's');
+  assert.equal(snapshot.messageId, 'reply');
+  assert.equal(snapshot.selected, 'reply');
+  assert.equal(snapshot.turn, 4);
+  assert.equal(snapshot.seq, 20);
+  assert.equal(snapshot.ready, false);
+  assert.equal(snapshot.children, 0);
+  assert.equal(snapshot.status, 'assistant-actions-missing');
+
+  // 标记在、但零孩子 ⇒ empty；不把"有容器"当成可交互。
+  markers = [marker('reply', 's', 0)];
+  snapshot = api.snapshot();
+  assert.equal(snapshot.ready, false);
+  assert.equal(snapshot.status, 'assistant-actions-empty');
+  assert.equal(snapshot.children, 0);
+
+  // 错会话 / 错消息 ⇒ target-mismatch（两侧必须同时逐字匹配）。
+  markers = [marker('reply', 'other', 2)];
+  assert.equal(api.snapshot().status, 'assistant-actions-target-mismatch');
+  assert.equal(api.snapshot().ready, false);
+  markers = [marker('other', 's', 2)];
+  assert.equal(api.snapshot().status, 'assistant-actions-target-mismatch');
+  assert.equal(api.snapshot().ready, false);
+
+  // 多个标记 ⇒ ambiguous，即使内容一模一样也不挑选。
+  markers = [marker(), marker()];
+  assert.equal(api.snapshot().status, 'assistant-actions-ambiguous');
+  assert.equal(api.snapshot().ready, false);
+
+  // 唯一精确标记 + 非空 children ⇒ 才 ready；children 数量原样透出。
+  markers = [marker('reply', 's', 3)];
+  snapshot = api.snapshot();
+  assert.equal(snapshot.ready, true);
+  assert.equal(snapshot.status, 'ready');
+  assert.equal(snapshot.children, 3);
+  assert.equal(snapshot.error, '');
+
+  // 原生状态回调只命中精确两者；错会话 / 错消息 / 未知错误码一律拒绝。
+  assert.equal(status('other', 'reply', ''), false);
+  assert.equal(status('s', 'other', ''), false);
+  assert.equal(status('other', 'other', ''), false);
+  assert.equal(status('s', 'reply', 'assistant-actions-bogus'), false);
+
+  // terminal error 在标记未上屏时原样区分上报（stale 与 history-failed 不合并）。
+  markers = [];
+  assert.equal(status('s', 'reply', 'assistant-actions-stale'), true);
+  snapshot = api.snapshot();
+  assert.equal(snapshot.ready, false);
+  assert.equal(snapshot.error, 'assistant-actions-stale');
+  assert.equal(status('s', 'reply', 'assistant-actions-history-failed'), true);
+  assert.equal(api.snapshot().error, 'assistant-actions-history-failed');
+  // 空串是清空：回到扫描结论，不残留上一个 terminal error。
+  assert.equal(status('s', 'reply', ''), true);
+  assert.equal(api.snapshot().error, 'assistant-actions-missing');
+
+  // 卸载：状态钩子撤掉；成功打开过就不该留下任何重试节拍。
+  for (const stop of state.cleanups) stop();
+  assert.equal(state.sandbox.__DSHM_NATIVE_ASSISTANT_ACTIONS_STATUS__, undefined);
+  assert.equal(timers.length, 0, 'a successful open must not schedule retries');
+}
+
+/*
  * pack 补丁 fixture：只给 `.headerUtilities` owner 加会话范围属性，锚点唯一。
  * 连带证明 idempotent（第二次原样返回）与 fail loudly（锚点/符号缺失即抛）。
  */
@@ -1799,6 +1901,7 @@ checkCommandMenuDirectEffect(original);
 checkCommandMenuFilePick(original);
 checkSidebarMore(original);
 checkConversationViews(original);
+checkAssistantActions(original);
 checkNativeMenuCapturedTargets(original);
 checkShellOverlayCapturedTargets(original);
 checkInvalidMenuTarget(original);
@@ -1949,4 +2052,4 @@ if (process.argv.includes('--self-test')) {
     assert.throws(() => check(source));
   });
 }
-console.log('Native plugin settings, right-dock, main panels, session header, shell overlay, native menu, command menu, sidebar-more and conversation views passed.');
+console.log('Native plugin settings, right-dock, main panels, session header, shell overlay, native menu, command menu, sidebar-more, conversation views and assistant actions passed.');

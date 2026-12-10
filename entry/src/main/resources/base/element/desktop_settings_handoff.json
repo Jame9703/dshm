@@ -38,6 +38,9 @@
     { "name": "desktop_native_plugin_commands_loading", "value": "正在读取原版插件命令…" },
     { "name": "desktop_native_plugin_commands_unavailable", "value": "当前没有可用的宿主地址，无法打开原版插件命令。" },
     { "name": "desktop_native_plugin_commands_failed", "value": "原版插件命令加载失败，请重试。" },
-    { "name": "desktop_native_plugin_commands_empty", "value": "原版客户端尚未注册可用命令。" }
+    { "name": "desktop_native_plugin_commands_empty", "value": "原版客户端尚未注册可用命令。" },
+    { "name": "desktop_native_plugin_assistant_actions_title", "value": "原版消息操作" },
+    { "name": "desktop_native_plugin_assistant_actions_empty", "value": "这条消息没有原版插件操作。" },
+    { "name": "desktop_native_plugin_assistant_actions_stale", "value": "原版操作已过期，请重试或关闭。" }
   ]
 }

@@ -57,26 +57,32 @@ export function settingsHandoffSource(source, enabled = true) {
 }
 
 /*
- * 原生嵌入的十种载体（settings 设置分区 / right-dock 右坞页签 / main-panel 原版 main 面板 /
+ * 原生嵌入的十一种载体（settings 设置分区 / right-dock 右坞页签 / main-panel 原版 main 面板 /
  * session-header 会话头弹窗 / shell-overlay ROOT 浮层 / native-menu ArkUI 菜单投影 /
  * command-menu 浏览器伴随命令菜单 / sidebar-more 侧栏行 More 菜单 / right-guide-more 右栏
- * guide More 菜单 / conversation-views 会话视图面）都不该在这块 WebView 里起 onboarding：
- * 它属于桌面工作区的首启引导，不是插件正文的一部分。模式字符串与
- * `hostcore/plugins/dshm-native-plugin-surface/lib/client.js` 的 MODE_* 一一对应。
+ * guide More 菜单 / conversation-views 会话视图面 / assistant-actions 助手动作面）都不该在
+ * 这块 WebView 里起 onboarding：它属于桌面工作区的首启引导，不是插件正文的一部分。模式
+ * 字符串与 `hostcore/plugins/dshm-native-plugin-surface/lib/client.js` 的 MODE_* 一一对应。
  */
 const onboardingHook = 'onboardingActive=useSessions(state=>{';
 const settingsOnlyGuard = '/* DSHM_EMBED_SKIP_ONBOARDING */if(globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__==="settings")return false;';
-// 当前迁移起点（v9，九种载体）：已打过的树按整段精确字节替换成 v10，不叠第二条 guard。
+// 上一轮（v10，十种载体）：已打过的树按整段精确字节替换成 v11，不叠第二条 guard。
+const embeddedModesV10 = '["settings","right-dock","main-panel","session-header","shell-overlay","native-menu","command-menu","sidebar-more","right-guide-more","conversation-views"]';
+// 更早一轮（v9，九种载体）：只用于把尚未含 conversation-views 的树一步迁到 v11。
 const embeddedModesV9 = '["settings","right-dock","main-panel","session-header","shell-overlay","native-menu","command-menu","sidebar-more","right-guide-more"]';
-// 上一轮（v8，八种载体）：只用于把更早的树一步迁到 v10。
+// 更早（v8，八种载体）：只用于把更早的树一步迁到 v11。
 const embeddedModesV8 = '["settings","right-dock","main-panel","session-header","shell-overlay","native-menu","command-menu","sidebar-more"]';
-const embeddedModes = '["settings","right-dock","main-panel","session-header","shell-overlay","native-menu","command-menu","sidebar-more","right-guide-more","conversation-views"]';
+const embeddedModes = '["settings","right-dock","main-panel","session-header","shell-overlay","native-menu","command-menu","sidebar-more","right-guide-more","conversation-views","assistant-actions"]';
 const onboardingGuard = '/* DSHM_EMBED_SKIP_ONBOARDING */if(' + embeddedModes + '.includes(globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__))return false;';
 
 export function settingsEmbedOnboardingSource(source) {
   const embedded = onboardingHook + onboardingGuard;
   if (source.includes(embedded)) return source;
-  // 已按上一轮（九种载体，含 right-guide-more）打过的树：整段替换成十模式版本。
+  // 已按上一轮（十种载体，含 conversation-views）打过的树：整段替换成十一种载体版本。
+  const withConversationViews = onboardingHook
+    + '/* DSHM_EMBED_SKIP_ONBOARDING */if(' + embeddedModesV10 + '.includes(globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__))return false;';
+  if (source.includes(withConversationViews)) return replaceOne(source, withConversationViews, embedded);
+  // 已按更早一轮（九种载体，含 right-guide-more）打过的树：整段替换成十一种载体版本。
   const withRightGuideMore = onboardingHook
     + '/* DSHM_EMBED_SKIP_ONBOARDING */if(' + embeddedModesV9 + '.includes(globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__))return false;';
   if (source.includes(withRightGuideMore)) return replaceOne(source, withRightGuideMore, embedded);

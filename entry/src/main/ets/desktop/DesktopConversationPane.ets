@@ -299,6 +299,10 @@ export struct DesktopConversationPane {
   onReplyRating: (sessionId: string, messageId: string, rating: DesktopRating) => Promise<DesktopRatingFailure> =
     (_sessionId: string, _messageId: string, _rating: DesktopRating): Promise<DesktopRatingFailure> =>
       Promise.resolve(DesktopRatingFailure.NONE);
+  /** 原版消息操作入口的可用性：由 Workspace 按宿主 / 会话态给出，面板再叠加自身归属判定。 */
+  @Prop assistantActionsAvailable: boolean = false;
+  onAssistantActions: (sessionId: string, messageId: string, turn: number, endSeq: number) => void =
+    (_sessionId: string, _messageId: string, _turn: number, _endSeq: number): void => {};
   onTerminal: () => void = () => {};
   onFiles: () => void = () => {};
   onRightDock: () => void = () => {};
@@ -3753,6 +3757,13 @@ export struct DesktopConversationPane {
           canFork: item.replyTail.lastContentSeq === item.replyTail.messageSeq, forking: this.forking,
           revealOnHover: this.hoverPointer && this.messageReveal.latestReplyId !== item.id,
           messageHovered: this.hoveredRow === item.id || this.touchedActionRow === item.id, locale: this.sessionLocale,
+          turn: item.replyTail.turn, endSeq: item.replyTail.endSeq,
+          assistantActionsAvailable: this.assistantActionsAvailable && !this.embedded &&
+            this.snapshot?.sessionId === this.sessionId && this.snapshot?.loading !== true,
+          onAssistantActions: (sessionId: string, messageId: string, turn: number, endSeq: number): void => {
+            if (this.snapshot?.sessionId !== sessionId) { return; }
+            this.onAssistantActions(sessionId, messageId, turn, endSeq);
+          },
           onFork: (): void => { this.onFork(this.sessionId, item.replyTail?.endSeq ?? -1); },
           choosing: this.choosingFeedback, onWarm: (): void => { this.onWarmFeedback(this.sessionId); },
           onRating: (messageId: string, rating: DesktopRating): Promise<DesktopRatingFailure> =>

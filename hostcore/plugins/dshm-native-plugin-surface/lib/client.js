@@ -4560,6 +4560,193 @@ function applyMainPanelMode(ctx) {
 	}, PKG + ': native main panel entry');
 }
 
+const MODE_ASSISTANT_ACTIONS = 'assistant-actions';
+const ASSISTANT_ACTIONS_TARGET_GLOBAL = '__DSHM_NATIVE_PLUGIN_ASSISTANT_TARGET__';
+const ASSISTANT_ACTIONS_STATUS_GLOBAL = '__DSHM_NATIVE_ASSISTANT_ACTIONS_STATUS__';
+const ASSISTANT_ACTIONS_ROOT_ATTR = 'data-dshm-native-assistant-actions';
+const ASSISTANT_ACTIONS_ROOT_SELECTOR = '[' + ASSISTANT_ACTIONS_ROOT_ATTR + ']';
+const ASSISTANT_ACTIONS_SESSION_ATTR = 'data-dshm-assistant-session-id';
+const ASSISTANT_ACTIONS_ERRORS = new Set([
+	'assistant-actions-target-invalid',
+	'assistant-actions-target-mismatch',
+	'assistant-actions-missing',
+	'assistant-actions-empty',
+	'assistant-actions-ambiguous',
+	'assistant-actions-session-not-ready',
+	'assistant-actions-stale',
+	'assistant-actions-history-failed'
+]);
+// 只保留必要 CSS：根定位 + 原版会话区（沿用 conversation-views 的同一组选择器）。
+const ASSISTANT_ACTIONS_CSS = [
+	// 原生宿主透明：整页 chrome 用 visibility 收起（不用 display:none，避免破坏 composer 的真实 slot dialog）。
+	'html[data-dshm-native-plugin-surface="assistant-actions"]{background:transparent!important}',
+	'html[data-dshm-native-plugin-surface="assistant-actions"] body{visibility:hidden!important;background:transparent!important}',
+	// 目标消息动作：有界居中卡片，透明宿主上只画这一块。
+	'html[data-dshm-native-plugin-surface="assistant-actions"] [data-dshm-native-assistant-actions]{position:fixed!important;inset:auto!important;left:50%!important;top:50%!important;transform:translate(-50%,-50%)!important;z-index:85!important;width:auto!important;height:auto!important;min-width:0!important;min-height:0!important;max-width:calc(100vw - 32px)!important;max-height:calc(100vh - 32px)!important;overflow:auto;box-sizing:border-box;padding:8px;border-radius:var(--dsw-radius-xl,16px);background:var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-base,#fff));color:var(--dsw-alias-label-primary,#1f2328);border:.5px solid var(--dsw-alias-border-l2,rgba(0,0,0,.1));box-shadow:0 8px 32px rgba(0,0,0,.18);visibility:visible!important}',
+	// stock overlay 层只在真的承载模态时放行，避免把同层无关 portal 一起点亮。
+	'html[data-dshm-native-plugin-surface="assistant-actions"] [data-shell-overlay]:has([role="dialog"]){visibility:visible!important;z-index:100!important}',
+	// 原版模态本体：保留可见与交互层级；父级 overlay 由上面的 :has 规则放行。
+	'html[data-dshm-native-plugin-surface="assistant-actions"] [role="dialog"][aria-modal="true"]{visibility:visible!important;z-index:100!important}'
+].join('');
+
+function readAssistantActionsAttrText(node, name) {
+	try {
+		const value = typeof node.getAttribute === 'function' ? node.getAttribute(name) : null;
+		return typeof value === 'string' ? value : '';
+	} catch (error) {
+		return '';
+	}
+}
+
+/**
+ * 精确目标：sessionId 只取原生注入的非空会话（不经 raw）；raw 只认
+ * `{messageId, turn, seq}`，turn / seq 直接按安全整数判定，不做类型转换。
+ */
+function readAssistantActionsTarget(raw, sessionId) {
+	if (!isRecord(raw)) return null;
+	if (typeof sessionId !== 'string' || sessionId.length === 0) return null;
+	const messageId = typeof raw.messageId === 'string' ? raw.messageId : '';
+	const turn = raw.turn;
+	const seq = raw.seq;
+	if (messageId.length === 0) return null;
+	if (!Number.isSafeInteger(turn) || turn < 0) return null;
+	if (!Number.isSafeInteger(seq) || seq < 0) return null;
+	return { sessionId, messageId, turn, seq };
+}
+
+/**
+ * 同步扫描唯一真实标记：标记属性本身就是 messageId，另读代理写入的
+ * `data-dshm-assistant-session-id` 做运行时会话精确校验；两者都必须完全匹配。
+ * 多个标记 / 跨目标一律拒绝；标记存在但零元素孩子归为 `assistant-actions-empty`。
+ */
+function scanAssistantActions(target) {
+	const fail = (status) => ({ status, children: 0 });
+	if (target === null || typeof document === 'undefined' || document === null) {
+		return fail('assistant-actions-missing');
+	}
+	let list = [];
+	try {
+		list = document.querySelectorAll(ASSISTANT_ACTIONS_ROOT_SELECTOR);
+	} catch (error) {
+		return fail('assistant-actions-missing');
+	}
+	if (list.length === 0) return fail('assistant-actions-missing');
+	if (list.length > 1) return fail('assistant-actions-ambiguous');
+	const marker = list[0];
+	const ownerMessage = readAssistantActionsAttrText(marker, ASSISTANT_ACTIONS_ROOT_ATTR);
+	const ownerSession = readAssistantActionsAttrText(marker, ASSISTANT_ACTIONS_SESSION_ATTR);
+	if (ownerMessage !== target.messageId || ownerSession !== target.sessionId) {
+		return fail('assistant-actions-target-mismatch');
+	}
+	const children = marker.children !== undefined && marker.children !== null ? marker.children.length : 0;
+	if (children <= 0) return { status: 'assistant-actions-empty', children: 0 };
+	return { status: 'ready', children };
+}
+
+function assistantActionsSnapshot(state) {
+	const scan = scanAssistantActions(state.target);
+	// scan 的 ready/empty/missing 只作为本次快照结论，不写回 state.error；
+	// 非 ready 时优先保留上游明确上报的 terminal error。
+	const error = scan.status === 'ready'
+		? ''
+		: (state.error.length > 0 ? state.error : scan.status);
+	const target = state.target;
+	return {
+		mode: MODE_ASSISTANT_ACTIONS,
+		ready: scan.status === 'ready',
+		sessionId: target !== null ? target.sessionId : '',
+		messageId: target !== null ? target.messageId : '',
+		selected: target !== null ? target.messageId : '',
+		turn: target !== null ? target.turn : -1,
+		seq: target !== null ? target.seq : -1,
+		children: scan.children,
+		status: scan.status,
+		error
+	};
+}
+
+/**
+ * assistant-actions 模式：只按精确目标打开一次会话，等待唯一真实标记上屏。
+ * @param ctx - 客户端根上下文。
+ */
+function applyAssistantActionsMode(ctx) {
+	activeMode = MODE_ASSISTANT_ACTIONS;
+	const target = readAssistantActionsTarget(
+		globalThis[ASSISTANT_ACTIONS_TARGET_GLOBAL],
+		readSessionId());
+	const state = { target, error: target !== null ? '' : 'assistant-actions-target-invalid' };
+	const bridge = {
+		mode: MODE_ASSISTANT_ACTIONS,
+		sessionId: target !== null ? target.sessionId : '',
+		selected: target !== null ? target.messageId : '',
+		snapshot() { return assistantActionsSnapshot(state); }
+	};
+
+	ctx.effect(() => {
+		const root = typeof document !== 'undefined' && document !== null ? document.documentElement : null;
+		if (root !== null) root.setAttribute(MODE_ATTR, MODE_ASSISTANT_ACTIONS);
+		globalThis[SURFACE_GLOBAL] = bridge;
+
+		let cssTag = null;
+		if (typeof document !== 'undefined' && document !== null && document.head) {
+			cssTag = document.createElement('style');
+			cssTag.dataset.plugin = PKG;
+			cssTag.dataset.pluginCss = CSS_TAG + '/assistant-actions';
+			cssTag.textContent = ASSISTANT_ACTIONS_CSS;
+			document.head.appendChild(cssTag);
+		}
+
+		let bindTimer = -1;
+		let opened = false;
+		const deadline = Date.now() + BIND_TIMEOUT_MS;
+		const stopBind = () => {
+			if (bindTimer !== -1) { clearTimeout(bindTimer); bindTimer = -1; }
+		};
+		// 成功打开后不再重复尝试；未成功则按 OVERLAY_TICK_MS 走到 BIND_TIMEOUT_MS。
+		const bind = () => {
+			bindTimer = -1;
+			if (opened || target === null) return;
+			opened = openSessionOnce(target.sessionId) === true;
+			if (opened) {
+				if (state.error === 'assistant-actions-session-not-ready') state.error = '';
+				return;
+			}
+			if (Date.now() >= deadline) {
+				state.error = 'assistant-actions-session-not-ready';
+				return;
+			}
+			bindTimer = setTimeout(bind, OVERLAY_TICK_MS);
+		};
+
+		// 真签名是 (sessionId, messageId, error)：只消费完全匹配目标的回报；
+		// 空串表示清空，stale / history-failed 等 terminal error 原样区分上报。
+		const statusHandler = (sessionId, messageId, error) => {
+			if (target === null) return false;
+			if (typeof sessionId !== 'string' || sessionId !== target.sessionId) return false;
+			if (typeof messageId !== 'string' || messageId !== target.messageId) return false;
+			const code = typeof error === 'string' ? error : '';
+			if (code.length > 0 && !ASSISTANT_ACTIONS_ERRORS.has(code)) return false;
+			state.error = code;
+			return true;
+		};
+		globalThis[ASSISTANT_ACTIONS_STATUS_GLOBAL] = statusHandler;
+
+		bind();
+		assistantActionsSnapshot(state);
+
+		return () => {
+			stopBind();
+			if (globalThis[ASSISTANT_ACTIONS_STATUS_GLOBAL] === statusHandler) {
+				delete globalThis[ASSISTANT_ACTIONS_STATUS_GLOBAL];
+			}
+			if (globalThis[SURFACE_GLOBAL] === bridge) delete globalThis[SURFACE_GLOBAL];
+			if (root !== null) root.removeAttribute(MODE_ATTR);
+			if (cssTag !== null && cssTag.parentNode) cssTag.parentNode.removeChild(cssTag);
+			state.error = '';
+		};
+	}, PKG + ': native assistant actions entry');
+}
+
 /**
  * 插件入口（浏览器半边）。
  *
@@ -4629,6 +4816,10 @@ function apply(ctx) {
 	}
 	if (mode === MODE_RIGHT_GUIDE_MORE) {
 		applyRightGuideMoreMode(ctx);
+		return;
+	}
+	if (mode === MODE_ASSISTANT_ACTIONS) {
+		applyAssistantActionsMode(ctx);
 		return;
 	}
 	if (mode === MODE_CONVERSATION_VIEWS) {

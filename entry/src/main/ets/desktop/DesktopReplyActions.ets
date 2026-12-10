@@ -16,6 +16,11 @@ export struct DesktopReplyActions {
   @Prop contentMaxWidth: number = 712;
   @Prop @Watch('observeMedia') messageId: string = '';
   @Prop @Watch('observeMedia') scopeId: string = '';
+  /** 这一行所属的轮次与尾闩结束序号：原版消息操作入口在点击时原样上报。 */
+  @Prop turn: number = -1;
+  @Prop endSeq: number = -1;
+  /** 该行是否提供原版消息操作入口（由面板按当前会话 / 宿主 / 完成态判定）。 */
+  @Prop assistantActionsAvailable: boolean = false;
   @Prop @Watch('updateMediaText') text: string = '';
   replyMedia?: DesktopReplyMedia;
   @Prop timestamp: number = 0;
@@ -33,6 +38,12 @@ export struct DesktopReplyActions {
   @Prop locale: string = 'en';
   onFork: () => void = (): void => {};
   onWarm: () => void = (): void => {};
+  /**
+   * 打开这一行对应的原版消息插件操作面。四个值都在点击时取自真实行，
+   * 上层再按当前快照复核一次归属，过期点击不会打开浮层。
+   */
+  onAssistantActions: (sessionId: string, messageId: string, turn: number, endSeq: number) => void =
+    (_sessionId: string, _messageId: string, _turn: number, _endSeq: number): void => {};
   onRating: (messageId: string, rating: DesktopRating) => Promise<DesktopRatingFailure> =
     (_messageId: string, _rating: DesktopRating): Promise<DesktopRatingFailure> => Promise.resolve(DesktopRatingFailure.NONE);
   @State private copied: boolean = false;
@@ -377,6 +388,21 @@ export struct DesktopReplyActions {
         .onBlur((): void => { this.noteFocus(false); })
         .onHover((hovered: boolean): void => { this.noteActionHover('share', hovered); })
         .onClick((): void => { this.shareReply(); })
+      if (this.assistantActionsAvailable && this.messageId !== '' && this.scopeId !== '' &&
+        this.turn >= 0 && this.endSeq >= 0) {
+        Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+          this.Icon($r('app.media.dsh_plugin_pinwheel_outline'), 'originalActions')
+        }.width(28).height(28).padding(0).borderRadius(8).focusOnTouch(false)
+          .key('desktopReplyOriginalActions-' + this.messageId)
+          .backgroundColor(this.actionBackground('originalActions'))
+          .accessibilityText($r('app.string.desktop_native_plugin_assistant_actions_title'))
+          .onFocus((): void => { this.noteFocus(true); })
+          .onBlur((): void => { this.noteFocus(false); })
+          .onHover((hovered: boolean): void => { this.noteActionHover('originalActions', hovered); })
+          .onClick((): void => {
+            this.onAssistantActions(this.scopeId, this.messageId, this.turn, this.endSeq);
+          })
+      }
       if (!this.compactUsage && this.turnUsage !== undefined) {
         DesktopChatUsageTurn({ usage: this.turnUsage, compact: this.compactUsage,
           ownerKey: this.scopeId + ':' + this.messageId, availableWidth: this.availableWidth,

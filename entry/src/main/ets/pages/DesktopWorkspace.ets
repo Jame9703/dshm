@@ -144,8 +144,9 @@ import { DESKTOP_NATIVE_PLUGIN_MODE_COMMAND_MENU, DESKTOP_NATIVE_PLUGIN_MODE_MAI
   DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU, DESKTOP_NATIVE_PLUGIN_MODE_RIGHT_DOCK,
   DESKTOP_NATIVE_PLUGIN_MODE_CONVERSATION_VIEWS,
   DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY, DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_MORE,
-  DESKTOP_NATIVE_PLUGIN_MODE_RIGHT_GUIDE_MORE, DesktopNativePluginSurface,
-  desktopNativePluginTarget } from '../desktop/DesktopNativePluginSurface';
+  DESKTOP_NATIVE_PLUGIN_MODE_RIGHT_GUIDE_MORE, DESKTOP_NATIVE_PLUGIN_MODE_ASSISTANT_ACTIONS,
+  DesktopNativePluginSurface, desktopNativePluginTarget,
+  desktopNativePluginAssistantTargetJson } from '../desktop/DesktopNativePluginSurface';
 import { DesktopBrowserHistory } from '../desktop/DesktopBrowserHistory';
 import { copyDesktopReferenceImage, DesktopReferenceAction, openDesktopReferenceFile, saveDesktopReferenceFile } from '../desktop/DesktopReferenceActions';
 import { DesktopReferenceSource } from '../desktop/DesktopReferenceActions';
@@ -2858,6 +2859,30 @@ struct DesktopWorkspace {
   }
 
   /**
+   * 助手气泡的「原版动作」入口可用性：与全局菜单同口径（真实会话 + 宿主在线），
+   * 种子页与已归档会话不暴露入口；会话切换后旧气泡随快照一起失效。
+   */
+  private workbenchAssistantActionsAvailable(): boolean {
+    const target = this.workbenchSessionId();
+    return target.length > 0 && !this.workbenchSeedOwns(target) && this.pluginShellAvailable(target);
+  }
+
+  /**
+   * 气泡的「原版助手动作」：点击时只复核一次会话仍是当前真实会话且快照不在加载中，
+   * 回复的 turn / endSeq 由面板在回调前用同一条 replyTail 确认（不做每轮渲染扫描）。
+   */
+  private openAssistantActions(session: string, messageId: string, turn: number, endSeq: number): void {
+    if (session.length === 0 || messageId.length === 0 || turn < 0 || endSeq < 0 ||
+      !this.pluginShellAvailable(session)) { return; }
+    const snapshot = this.workbenchSnapshot();
+    if (snapshot === undefined || snapshot.sessionId !== session || snapshot.loading) { return; }
+    const target: string = desktopNativePluginAssistantTargetJson(messageId, turn, endSeq);
+    if (target.length === 0) { return; }
+    this.openPluginShellTarget(target, 'assistant-actions', session, false, messageId,
+      DESKTOP_NATIVE_PLUGIN_MODE_ASSISTANT_ACTIONS);
+  }
+
+  /**
    * 全局菜单入口的可用性：当前主区会话必须**就是这个真实会话**（不是种子页 / 已归档），
    * 且宿主在线（`ready` + 可加载的启动地址）。与 `pluginLaunchUrl` 的口径一致。
    */
@@ -2894,6 +2919,10 @@ struct DesktopWorkspace {
     }
     if (this.pluginShellTargetKind === 'header' || this.pluginShellTargetKind === 'commands') {
       return this.pluginShellSession.length > 0 && this.pluginShellSession === this.sessionId;
+    }
+    if (this.pluginShellTargetKind === 'assistant-actions') {
+      return this.pluginShellMode === DESKTOP_NATIVE_PLUGIN_MODE_ASSISTANT_ACTIONS &&
+        this.pluginShellSession.length > 0 && this.pluginShellSession === this.sessionId;
     }
     if (this.pluginShellTargetKind === 'sidebar-more') {
       return this.pluginShellSession === this.sessionId;
@@ -10331,6 +10360,11 @@ struct DesktopWorkspace {
             snapshot: this.workbenchSnapshot(),
             sessionTitleActions: this.workbenchSessionTitleActions(),
             sessionOpenInApp: this.workbenchSessionOpenInApp(),
+            assistantActionsAvailable: this.workbenchAssistantActionsAvailable(),
+            onAssistantActions: (sessionId: string, messageId: string, turn: number,
+              endSeq: number): void => {
+              this.openAssistantActions(sessionId, messageId, turn, endSeq);
+            },
           onTimelineReceipt: (owner: string, tree: string, task: string): void => {
             this.requestTimeline(owner, tree, task);
           },

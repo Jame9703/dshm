@@ -69,6 +69,8 @@ MatePad Edge 的隔离 QA 包已用原版 Better Sidebar 0.33.0 展开底部面�
 
 2026-12-11 空视图恢复复核：在隔离浏览器中通过原版 Host 的 `pluginManager` 禁用唯一注册的统计视图，挂载目录随之清空，原版表格消失，已移除的目标不可再选择，重新启用后表格恢复。原版编码工具字段与夹具插件的启用状态均已复位，期间没有模型调用。ArkUI 侧在目录刷新期间清除过期选中并隐藏正文。会话归属与过期清理的检查由 VM 覆盖。MatePad Edge 上 Host 禁用与启用原版 inspector bundle 时，同一挂载视图内的入口和正文消失并恢复，随后恢复 QA 启用状态、返回原生会话，0 模型调用。证据见 `dist/acceptance/20261211-native-conversation-views/stock-empty-view-recovery.json` 与 `device-evidence.json`。
 
+2026-12-11 原版助手消息操作：原生为已完成助手回复提供原版注册的额外插件按钮，绑定真实 `conversation.chat.assistant-actions` 注册与真实 sessionId、messageId，只保留一块按需 ArkWeb 和一条原版 turn-tail。隔离浏览器用原版 `@deepseek-ai/dsh-client-ui-message-feedback` 的「有问题的回答」打开并取消对话框，未提交反馈。400 轮、20,000 个执行步骤的合成会话在首、中、末各只呈现一条操作，错误会话或错误消息不显示，全程无模型调用。早期消息沿原版分页加载，首、中、末实测 100、50、0 次请求。最终签名的 default 与 phone 构建通过；MatePad Edge 隔离 QA 真机通过，合成消息按钮打开原版有问题的回答、取消真实反馈对话框，移开的 ArkUI 关闭钮退出到同一条消息，未提交反馈、零模型。证据见 `dist/acceptance/20261211-native-assistant-actions/device-evidence.json` 与同目录的 `browser-history-candidate.json`。
+
 ### ArkTS 会话中的原版全局菜单（2026-12-10）
 
 会话标题的上下文菜单提供「原版插件操作」。它将当前会话交给 WebUI 的 `contextMenus` 服务，由原版 `shell.overlay` 显示注册的操作。透明浮层叠在原生工作台上，菜单关闭后释放嵌入视图。
