@@ -18,6 +18,7 @@ import { desktopAssistantReasoningText } from './DesktopConversation';
 import { desktopSessionMenuCopy, desktopSessionMenuExplicit, desktopSessionMenuLocale } from './DesktopSessionMenu';
 import type { DesktopSessionMenuCopy } from './DesktopSessionMenu';
 import { desktopConversationLabels, desktopConversationTemplate, desktopPermissionLabel, desktopPermissionPresetName } from './DesktopConversationLabels';
+import { desktopCommandFace } from './DesktopCommandLocale';
 import { desktopWorkspaceWriteUnavailable } from './DesktopSandboxCapacity';
 import type { DesktopConversationLabels } from './DesktopConversationLabels';
 import type { DesktopOpenInAppMenu, DesktopOpenInAppOption } from './DesktopOpenInApp';
@@ -2090,9 +2091,26 @@ export struct DesktopConversationPane {
       !snapshot.skillsLoading && !snapshot.skillError) { this.onLoadSkills(); }
   }
 
+  /**
+   * 搜索用的临时展示副本：只把六个内置命令的 label/description 换成当前会话语言，
+   * name/alias/kind/hint 仍是命令缓存原值，不回写缓存；其余命令原样返回。
+   */
+  private localizedCommandChoices(commands: DesktopCommand[]): DesktopCommand[] {
+    return commands.map((item: DesktopCommand): DesktopCommand => {
+      const face = desktopCommandFace(this.sessionLocale, item.kind);
+      if (face === undefined || (face.label === item.label && face.description === item.description)) {
+        return item;
+      }
+      const copy: DesktopCommand = { name: item.name, alias: item.alias, label: face.label,
+        description: face.description, kind: item.kind, hint: item.hint, attachments: item.attachments };
+      return copy;
+    });
+  }
+
   private paletteCommands(): DesktopCommand[] {
     const canPick = this.composerFilePickerAvailable();
-    return commandCandidates(this.snapshot?.commands ?? [], this.query, this.leading, this.commandSearchFactory)
+    const commands = this.localizedCommandChoices(this.snapshot?.commands ?? []);
+    return commandCandidates(commands, this.query, this.leading, this.commandSearchFactory)
       .filter((row: DesktopCommand): boolean => row.kind !== 'file' || canPick);
   }
 
@@ -2100,15 +2118,15 @@ export struct DesktopConversationPane {
     return JSON.stringify([option.provider, option.modelId]);
   }
 
-  /** 内置命令的面板文案走资源键；解析与搜索仍用命令表里的 alias/label。 */
+  /**
+   * 六个内置 Host 命令的面板文案与随包 WebUI 同源（8 个语言）；解析仍用命令缓存里的
+   * name/alias，搜索前由 localizedCommandChoices 按当前语言套一层临时展示副本；
+   * file/model 与自定义命令保留原有资源键或 Host 文案。
+   */
   private commandTitle(row: DesktopCommand): ResourceStr {
+    const face = desktopCommandFace(this.sessionLocale, row.kind);
+    if (face !== undefined) { return face.label; }
     switch (row.kind) {
-      case 'goal': return $r('app.string.desktop_command_goal_title');
-      case 'plan': return $r('app.string.desktop_command_plan_title');
-      case 'feedback': return $r('app.string.desktop_command_feedback_title');
-      case 'compact': return $r('app.string.desktop_command_compact_title');
-      case 'permission': return $r('app.string.desktop_command_permission_title');
-      case 'export': return $r('app.string.desktop_command_export_title');
       case 'file': return $r('app.string.desktop_command_file_title');
       case 'model': return $r('app.string.desktop_command_model_title');
       default: return row.label;
@@ -2116,13 +2134,9 @@ export struct DesktopConversationPane {
   }
 
   private commandDetail(row: DesktopCommand): ResourceStr {
+    const face = desktopCommandFace(this.sessionLocale, row.kind);
+    if (face !== undefined) { return face.description; }
     switch (row.kind) {
-      case 'goal': return $r('app.string.desktop_command_goal_detail');
-      case 'plan': return $r('app.string.desktop_command_plan_detail');
-      case 'feedback': return $r('app.string.desktop_command_feedback_detail');
-      case 'compact': return $r('app.string.desktop_command_compact_detail');
-      case 'permission': return $r('app.string.desktop_command_permission_detail');
-      case 'export': return $r('app.string.desktop_command_export_detail');
       case 'file': return $r('app.string.desktop_command_file_detail');
       case 'model': return $r('app.string.desktop_command_model_detail');
       default: return row.description;

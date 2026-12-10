@@ -390,7 +390,7 @@ export class DesktopWorkspaceData {
         if (event === EVENT_PLUGIN_MANAGER_CHANGED) { this.invalidateSkills(); }
         if (event === 'agent-preset/selected') {
           const session = getArray(frame, 'args')?.[0];
-          if (typeof session === 'string') { this.invalidateSkills(session); }
+          if (typeof session === 'string') { this.invalidateSessionCatalogs(session); }
         }
         if (event === EVENT_GOAL_ACTIVATION_CHANGED) {
           this.conversation.observeGoalActivation(frame);
@@ -461,6 +461,14 @@ export class DesktopWorkspaceData {
     this.conversation.invalidateSkills(sessionId);
     this.dockConversations?.forEach((binding: DesktopDockConversation): void =>
       binding.conversation.invalidateSkills(sessionId));
+  }
+
+  /** A preset switch composes that one session's commands and skills, never the global registry. */
+  private invalidateSessionCatalogs(sessionId: string): void {
+    this.invalidateSkills(sessionId);
+    this.conversation.invalidateCommands(sessionId);
+    this.dockConversations?.forEach((binding: DesktopDockConversation): void =>
+      binding.conversation.invalidateCommands(sessionId));
   }
 
   private remoteEventsEnded(): void {

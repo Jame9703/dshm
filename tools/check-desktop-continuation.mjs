@@ -21,6 +21,7 @@
 import { readFileSync, existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { analyzeCommandCatalogInvalidation } from './check-command-catalog-invalidation.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -29,6 +30,8 @@ const CODE = 'entry/src/main/ets/desktop/DesktopFileCodePreview.ets';
 const FILES = 'entry/src/main/ets/desktop/DesktopFilesPane.ets';
 const IMAGE = 'entry/src/main/ets/desktop/DesktopImageFilePreview.ets';
 const COT = 'entry/src/main/ets/desktop/DesktopCotTranslationSettings.ets';
+const CONVERSATION = 'entry/src/main/ets/desktop/DesktopConversation.ets';
+const WORKSPACE = 'entry/src/main/ets/desktop/DesktopWorkspaceData.ets';
 const REASONING = 'entry/src/main/ets/desktop/DesktopReasoningBody.ets';
 const REASONING_STRINGS = 'entry/src/main/resources/base/element/desktop_reasoning_translation.json';
 const REASONING_STRINGS_EN = 'entry/src/main/resources/en_US/element/desktop_reasoning_translation.json';
@@ -181,6 +184,12 @@ export function analyze(input) {
     problems.push(`${COT}: 仍写着"仅 WebUI 生效"——原生会渲染译文，这句是误导`);
   }
 
+  // ⑤ 预设切换只失效该会话的命令目录；全局 commands/change 才全量失效。
+  problems.push(...analyzeCommandCatalogInvalidation({
+    conversation: input.conversation,
+    workspace: input.workspace,
+  }));
+
   return problems;
 }
 
@@ -192,6 +201,8 @@ function collect() {
     files: read(FILES),
     image: read(IMAGE),
     cot: read(COT),
+    conversation: read(CONVERSATION),
+    workspace: read(WORKSPACE),
     reasoning: read(REASONING),
     reasoningBase: read(REASONING_STRINGS),
     reasoningEn: read(REASONING_STRINGS_EN),

@@ -71,6 +71,12 @@ MatePad Edge 的隔离 QA 包用合成会话验证了原版 Markdown 复制与 S
 
 本地验收记录位于 `dist/acceptance/20261210-native-sidebar-context`。
 
+### ArkUI 会话命令目录与命令面板（2026-12-11）
+
+WebUI 的权威服务在 `agent-preset/selected` 时只重置单个会话的命令目录。ArkUI 按同一口径刷新主会话与停靠会话各自的命令缓存，两者随预设切换保持一致，全局命令与 `commands/change` 仍走全局路径。
+
+MatePad Edge 的隔离合成空白会话在 Standard 预设下显示原版 `/goal`，切到 Minimal 后消失，恢复 Standard 后再出现，全程没有模型调用。随包六个内置命令的标题与说明对齐钉住的 WebUI 文案，覆盖八种语言共 48 个命令语言组合，命令面板搜索按实际显示的本地化标签匹配，原版 Host 命令名、别名与自定义命令行均保留。真机确认西语菜单显示 Objetivo，并恢复中文。富文本输入自动化没有可靠录入斜杠查询，已用实际候选匹配代码验证 obj 命中 Objetivo。本地证据见 `dist/acceptance/20261211-host-command-refresh`。
+
 ## 窗口三键
 
 右上角最大化/最小化/关闭由系统装饰绘制，配色必须跟随当前外观。EntryAbility 的配置更新回调在收到外观变化后重放窗口外观（窗口底色、状态栏与三键配色）；实时深↔浅切换后三键分别变白/深，浅色标题栏上可见（2026-12-08 真机）。

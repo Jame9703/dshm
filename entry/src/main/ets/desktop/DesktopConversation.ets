@@ -1137,11 +1137,13 @@ export class DesktopConversation {
     return task;
   }
 
-  invalidateCommands(): void {
-    if (this.commands === undefined && this.commandTask === undefined) { return; }
+  invalidateCommands(sessionId?: string): void {
+    if (sessionId !== undefined && sessionId !== this.sessionId) { return; }
+    if (this.commands === undefined && this.commandTask === undefined && this.commandError.length === 0) { return; }
     this.commandVersion++;
     this.commands = undefined;
     this.commandTask = undefined;
+    this.commandError = '';
     this.loadCommands(this.sessionId);
   }
 
