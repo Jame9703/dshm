@@ -878,9 +878,20 @@ export struct DesktopNativePluginSurface {
     return this.menuRowsVisible() || this.menuItems.length === 0;
   }
 
-  /** 命令投影只在就绪后露出原生行；原版确认弹层期间让出整页给页面。 */
+  /**
+   * 命令投影只在就绪后露出原生行；原版确认弹层期间让出整页给页面。
+   *
+   * 选中后原版菜单先关、原版提示 / 弹窗尚未上屏的这段空窗里 `menuOpen=false`
+   * 且没有任何行：此时不能再画那块只剩空态文案 + Close 的卡片，否则会闪一下
+   * 原生卡并把焦点抢给 Close；让位给即将接管的原版 modal / Cancel。
+   * 原版 `/model` 的"已就绪但全是禁用行"仍算打开（`menuOpen` 为真或仍有行），
+   * 卡片、Close 行与 Esc 行为都保留。
+   */
   private commandMenuVisible(): boolean {
-    return this.commandMenuMode() && this.surfaceState === STATE_READY && !this.overlayVisible;
+    if (!this.commandMenuMode() || this.surfaceState !== STATE_READY || this.overlayVisible) {
+      return false;
+    }
+    return this.menuOpen || this.menuItems.length > 0;
   }
 
   private choose(id: string): void {

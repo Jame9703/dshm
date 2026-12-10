@@ -972,6 +972,159 @@ function checkCommandMenuLateAdoption(source) {
 
 
 /*
+ * 命令菜单的"直接效果"（mode `command-menu`）：
+ *   · 候选 pick 直接产生原版 modal/toast（没有 popupSelect 承接）时，菜单关闭不能
+ *     立刻 closeRequested，必须先看 body 上的原版可见效果；
+ *   · 选中之前即使 body 上已有 modal，也不报 overlay（no false overlay before action）；
+ *   · modal 可交互、toast 只读；消退后才正常关闭；宽限内从未出现也正常关闭；
+ *   · 真实 popupSelect 承接过的选中保持原语义：popup 结算即立刻关闭，不读 body 锚点。
+ */
+function checkCommandMenuDirectEffect(source) {
+  const contributions = [
+    { name: 'model', label: 'Switch model' },
+    { name: 'feedback', label: 'Send feedback' },
+  ];
+
+  const makeFixture = (options = {}) => {
+    const clock = { now: options.now ?? 1000 };
+    const menuListeners = new Set();
+    const popupListeners = new Set();
+    const pickCalls = [];
+    const selectCalls = [];
+    let menuState = { open: false, hit: null, generation: 0, groups: [], highlight: null };
+    let popupState = {
+      open: false, command: null, status: 'pending', options: [], search: '',
+      searchLabels: null, active: 0, submitting: false, confirming: null, acknowledged: false, error: null,
+    };
+    const effects = { modal: options.modal === true, toast: false };
+    const fireMenu = () => { for (const run of Array.from(menuListeners)) run(); };
+    const firePopup = () => { for (const run of Array.from(popupListeners)) run(); };
+    const actx = { bail: () => { throw new Error('command-menu must not dispatch synthetic input'); } };
+    const controller = {
+      menu: {
+        getSnapshot: () => menuState,
+        subscribe: (run) => { menuListeners.add(run); return () => { menuListeners.delete(run); }; },
+      },
+      toggleSource: (name, hit) => {
+        assert.equal(name, 'command');
+        menuState = { open: true, hit, generation: 1, groups: [{ source: 'command', status: 'ready', items: contributions }], highlight: null };
+        fireMenu();
+      },
+      pick: (group, index) => {
+        pickCalls.push([group, index]);
+        menuState = { open: false, hit: null, generation: 1, groups: [], highlight: null };
+        if (index === 0) {
+          // 真 popupSelect：后续关闭必须按原语义立刻收尾。
+          popupState = { ...popupState, open: true, command: 'model', status: 'ready', options: [], search: '' };
+          firePopup();
+        }
+        fireMenu();
+      },
+    };
+    const popup = {
+      state: {
+        getSnapshot: () => popupState,
+        subscribe: (run) => { popupListeners.add(run); return () => { popupListeners.delete(run); }; },
+      },
+      retry() {},
+      acknowledge() {},
+      cancelConfirmation() {},
+      confirm() { return Promise.resolve(); },
+      select: (index) => {
+        selectCalls.push(index);
+        popupState = { ...popupState, open: false };
+        firePopup();
+      },
+    };
+    const state = boot(source, 'command-menu', {
+      globals: {
+        __DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__: 'fixture-session',
+        __DSHM_OPEN_WORKSPACE_SESSION__: () => true,
+        setTimeout: () => -1,
+        clearTimeout() {},
+        Date: { now: () => clock.now },
+      },
+      ctx: {
+        get: (name) => name === 'sessions' ? { scope: () => actx }
+          : name === 'inputTriggers' ? { sessionOf: () => controller }
+            : name === 'commandUi' ? { popupFor: () => popup } : undefined,
+      },
+      querySelector: (selector) => {
+        if (selector.startsWith('style[data-plugin-css=')) return null;
+        if (selector === '[role="dialog"][aria-modal="true"]') return effects.modal ? {} : null;
+        if (selector === '[role="alert"][style*="--dsh-toast-hold"]') return effects.toast ? {} : null;
+        return null;
+      },
+    });
+    const closePopup = () => {
+      popupState = { ...popupState, open: false, command: null, status: 'pending' };
+      firePopup();
+    };
+    return { state, effects, clock, pickCalls, selectCalls, closePopup };
+  };
+
+  // 候选 pick 直接上屏 modal：关闭后先保活，modal 可见时可交互，消退后才关闭。
+  const feedback = makeFixture({ modal: true });
+  let snapshot = feedback.state.api.snapshot();
+  assert.equal(snapshot.menuOpen, true);
+  assert.equal(snapshot.ready, true);
+  assert.equal(snapshot.overlayVisible, false, 'no overlay may be reported before any pick');
+  assert.equal(snapshot.overlayInteractive, false);
+  feedback.effects.modal = false;
+  assert.equal(feedback.state.api.select('cmd:command:1'), true);
+  assert.deepEqual(feedback.pickCalls, [['command', 1]]);
+  assert.deepEqual(feedback.selectCalls, [], 'a candidate pick must not select a popup option');
+  snapshot = feedback.state.api.snapshot();
+  assert.equal(snapshot.menuOpen, false);
+  assert.equal(snapshot.overlayVisible, false);
+  assert.equal(snapshot.closeRequested, false, 'a picked direct effect must keep the surface alive');
+  feedback.effects.modal = true;
+  snapshot = feedback.state.api.snapshot();
+  assert.equal(snapshot.overlayVisible, true);
+  assert.equal(snapshot.overlayInteractive, true, 'an original modal stays interactive');
+  assert.equal(snapshot.closeRequested, false);
+  feedback.effects.modal = false;
+  snapshot = feedback.state.api.snapshot();
+  assert.equal(snapshot.overlayVisible, false);
+  assert.equal(snapshot.closeRequested, true, 'a once-visible effect closes normally after it leaves');
+  assert.equal(feedback.state.api.select('cmd:command:0'), false);
+
+  // toast 只读 ⇒ 不占用原生输入，消退后关闭。
+  const toast = makeFixture();
+  assert.equal(toast.state.api.select('cmd:command:1'), true);
+  toast.effects.toast = true;
+  snapshot = toast.state.api.snapshot();
+  assert.equal(snapshot.overlayVisible, true);
+  assert.equal(snapshot.overlayInteractive, false, 'a toast stays passive');
+  assert.equal(snapshot.closeRequested, false);
+  toast.effects.toast = false;
+  snapshot = toast.state.api.snapshot();
+  assert.equal(snapshot.overlayVisible, false);
+  assert.equal(snapshot.closeRequested, true);
+
+  // 宽限内从未出现过效果：到点后按原语义关闭。
+  const expired = makeFixture();
+  assert.equal(expired.state.api.select('cmd:command:1'), true);
+  assert.equal(expired.state.api.snapshot().closeRequested, false);
+  expired.clock.now += 4000;
+  assert.equal(expired.state.api.snapshot().closeRequested, true);
+
+  // 真实 popupSelect 承接过：popup 结算立刻关闭，即使 body 上有 modal 也不当成效果。
+  const projected = makeFixture({ modal: true });
+  assert.equal(projected.state.api.select('cmd:command:0'), true);
+  snapshot = projected.state.api.snapshot();
+  assert.equal(snapshot.stage, 'options');
+  assert.equal(snapshot.menuOpen, true);
+  assert.equal(snapshot.overlayVisible, false, 'a projected popupSelect must not read body effects');
+  assert.equal(snapshot.closeRequested, false);
+  projected.closePopup();
+  snapshot = projected.state.api.snapshot();
+  assert.equal(snapshot.closeRequested, true, 'a settled popupSelect closes immediately');
+  assert.equal(snapshot.overlayVisible, false);
+  assert.equal(snapshot.overlayInteractive, false);
+}
+
+/*
  * 捕获目标（native-menu）：侧栏 `session` / `workspace` 行必须按原生写入的
  * `{kind,value}` 精确解析，不把活动会话换进来，也不调用嵌入接口。
  */
@@ -1258,6 +1411,7 @@ checkNativeMenu(original);
 checkNativeMenuErrors(original);
 checkCommandMenu(original);
 checkCommandMenuLateAdoption(original);
+checkCommandMenuDirectEffect(original);
 checkNativeMenuCapturedTargets(original);
 checkShellOverlayCapturedTargets(original);
 checkInvalidMenuTarget(original);
@@ -1332,8 +1486,8 @@ if (process.argv.includes('--self-test')) {
   assert.ok(commandOrder !== original, 'expected command option order mutation anchor was not found');
   assert.throws(() => checkCommandMenu(commandOrder));
   const commandClosesEarly = original.replace(
-    'if (!popupOpen && !menuOpen && commandMenu.opened === true) {',
-    'if (!menuOpen && commandMenu.opened === true) {');
+    'if (closeRequested !== true && !popupOpen && !menuOpen && commandMenu.opened === true) {',
+    'if (closeRequested !== true && !menuOpen && commandMenu.opened === true) {');
   assert.ok(commandClosesEarly !== original, 'expected command close mutation anchor was not found');
   assert.throws(() => checkCommandMenu(commandClosesEarly));
   const commandBypassesGate = original.replace(
@@ -1367,6 +1521,12 @@ if (process.argv.includes('--self-test')) {
     "row('gate:ack', label('confirmLabel'), false, popupState.acknowledged === true),");
   assert.ok(commandWrongGateLabel !== original, 'expected command gate label mutation anchor was not found');
   assert.throws(() => checkCommandMenu(commandWrongGateLabel));
+  // 授权 pick 不再开宽限 ⇒ 直接效果被当场判死，fixture 必须红。
+  const commandNoGrace = original.replace(
+    'commandMenu.effectUntil = Date.now() + MENU_SELECT_GRACE_MS;',
+    'commandMenu.effectUntil = 0;');
+  assert.ok(commandNoGrace !== original, 'expected command direct effect grace mutation anchor was not found');
+  assert.throws(() => checkCommandMenuDirectEffect(commandNoGrace));
   mutants.forEach((source) => {
     assert.ok(source !== original, 'expected mutation anchor was not found');
     assert.throws(() => check(source));

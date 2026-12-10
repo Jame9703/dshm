@@ -394,7 +394,14 @@ const commandMenu = {
 	items: [],
 	error: '',
 	confirmTitle: '',
-	confirmDescription: ''
+	confirmDescription: '',
+	// 选中之后原版可能异步上屏的可见效果（modal / toast）：宽限截止、是否见过一次、
+	// 是否曾有真实 popupSelect 承接过，以及当前在屏 / 可交互（由 snapshot 现读 DOM 对齐）。
+	effectUntil: 0,
+	effectSeen: false,
+	hadPopup: false,
+	overlayVisible: false,
+	overlayInteractive: false
 };
 
 /** 选中之后启动"等原版可见效果"的调度器（effect 作用域内装配）。 */
@@ -2328,6 +2335,8 @@ function refreshCommandMenu(controller, popup) {
 	let confirmTitle = '';
 	let confirmDescription = '';
 	if (menuOpen) commandMenu.opened = true;
+	// 原版 popupSelect 真的上屏过 ⇒ 它的关闭就是原版结算，立刻收尾，不再等 body 效果。
+	const hadPopup = commandMenu.hadPopup === true || popupOpen;
 
 	if (popupOpen) {
 		const confirming = isRecord(popupState.confirming) ? popupState.confirming : null;
@@ -2355,11 +2364,34 @@ function refreshCommandMenu(controller, popup) {
 		rows = commandCandidateRows(menuState);
 	}
 
+	// 只有"候选已选中、没有 popupSelect 承接过、且菜单确实已关"的这一刻才可能是原版
+	// 异步效果：modal（role=dialog[aria-modal]）可交互，toast（role=alert）只读。
+	// 选中之前一律不读锚点 ⇒ 不会把既有 modal 误报成本次效果。
+	let overlayVisible = false;
+	let overlayInteractive = false;
+	if (!popupOpen && !menuOpen && commandMenu.picked === true && hadPopup !== true) {
+		const effect = readOriginalOverlay();
+		overlayVisible = effect.visible;
+		overlayInteractive = effect.modal;
+		if (overlayVisible === true) commandMenu.effectSeen = true;
+	}
+
 	let closeRequested = commandMenu.closeRequested;
-	if (!popupOpen && !menuOpen && commandMenu.opened === true) {
-		// 选中后的关闭是成功终态；没选中就关说明候选全空/全失败，保留原因。
-		if (commandMenu.picked !== true && error.length === 0) error = 'menu-empty';
-		closeRequested = true;
+	if (closeRequested !== true && !popupOpen && !menuOpen && commandMenu.opened === true) {
+		if (commandMenu.picked === true && hadPopup !== true) {
+			// 效果在屏 ⇒ 本层活着；还没出现 ⇒ 宽限内继续等（原生只在本面存活期间轮询）；
+			// 见过一次后消退、或宽限用尽仍没出现 ⇒ 正常关闭。
+			if (overlayVisible === true
+				|| (commandMenu.effectSeen !== true && Date.now() < commandMenu.effectUntil)) {
+				closeRequested = false;
+			} else {
+				closeRequested = true;
+			}
+		} else {
+			// 选中后的关闭是成功终态；没选中就关说明候选全空/全失败，保留原因。
+			if (commandMenu.picked !== true && error.length === 0) error = 'menu-empty';
+			closeRequested = true;
+		}
 	}
 	if (closeRequested === true) {
 		rows = [];
@@ -2375,6 +2407,15 @@ function refreshCommandMenu(controller, popup) {
 	if (commandMenu.selecting !== selecting) { commandMenu.selecting = selecting; changed = true; }
 	if (commandMenu.closeRequested !== closeRequested) { commandMenu.closeRequested = closeRequested; changed = true; }
 	if (commandMenu.error !== error) { commandMenu.error = error; changed = true; }
+	if (commandMenu.hadPopup !== hadPopup) { commandMenu.hadPopup = hadPopup; changed = true; }
+	if (commandMenu.overlayVisible !== overlayVisible) {
+		commandMenu.overlayVisible = overlayVisible;
+		changed = true;
+	}
+	if (commandMenu.overlayInteractive !== overlayInteractive) {
+		commandMenu.overlayInteractive = overlayInteractive;
+		changed = true;
+	}
 	if (commandMenu.confirmTitle !== confirmTitle) { commandMenu.confirmTitle = confirmTitle; changed = true; }
 	if (commandMenu.confirmDescription !== confirmDescription) {
 		commandMenu.confirmDescription = confirmDescription;
@@ -2387,6 +2428,11 @@ function refreshCommandMenu(controller, popup) {
 
 /** command-menu 快照：沿用 surface 形状，`menuItems` 字段与 native-menu 一致。 */
 function commandMenuSnapshot() {
+	// 选中之后原版效果的可见性只能从 DOM 现读；原生只在本面存活期间轮询，
+	// 所以借同一次 snapshot 对齐，不另起定时器（原生停止轮询即自然停止）。
+	if (commandMenu.picked === true && commandMenu.closeRequested !== true) {
+		refreshCommandMenu(activeCommandController, activeCommandPopup);
+	}
 	return {
 		mode: MODE_COMMAND_MENU,
 		ready: commandMenu.ready === true,
@@ -2396,6 +2442,8 @@ function commandMenuSnapshot() {
 		sessionId: commandMenu.sessionId,
 		stage: commandMenu.stage,
 		menuOpen: commandMenu.menuOpen === true,
+		overlayVisible: commandMenu.overlayVisible === true,
+		overlayInteractive: commandMenu.overlayInteractive === true,
 		menuItems: commandMenu.items.map((row) => ({
 			id: row.id,
 			parentId: '',
@@ -2422,6 +2470,8 @@ function selectCommandCandidate(controller, menuState, target) {
 	commandMenu.selected = target;
 	commandMenu.selecting = true;
 	commandMenu.picked = true;
+	// 授权 pick 之前就开宽限：原版可能先关菜单、再过几帧才上屏 modal / toast。
+	commandMenu.effectUntil = Date.now() + MENU_SELECT_GRACE_MS;
 	notify();
 	try {
 		controller.pick(row.source, row.index);
@@ -2553,6 +2603,11 @@ function applyCommandMenuMode(ctx) {
 	commandMenu.error = '';
 	commandMenu.confirmTitle = '';
 	commandMenu.confirmDescription = '';
+	commandMenu.effectUntil = 0;
+	commandMenu.effectSeen = false;
+	commandMenu.hadPopup = false;
+	commandMenu.overlayVisible = false;
+	commandMenu.overlayInteractive = false;
 	activeCommandController = null;
 	activeCommandPopup = null;
 
@@ -2701,6 +2756,11 @@ function applyCommandMenuMode(ctx) {
 			commandMenu.error = '';
 			commandMenu.confirmTitle = '';
 			commandMenu.confirmDescription = '';
+			commandMenu.effectUntil = 0;
+			commandMenu.effectSeen = false;
+			commandMenu.hadPopup = false;
+			commandMenu.overlayVisible = false;
+			commandMenu.overlayInteractive = false;
 			removeStyles();
 		};
 	}, PKG + ': native command menu entry');
