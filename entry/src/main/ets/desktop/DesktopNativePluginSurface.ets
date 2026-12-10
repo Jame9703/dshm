@@ -102,6 +102,12 @@ export const DESKTOP_NATIVE_PLUGIN_MODE_RIGHT_GUIDE_MORE: string = 'right-guide-
  */
 export const DESKTOP_NATIVE_PLUGIN_MODE_ASSISTANT_ACTIONS: string = 'assistant-actions';
 /**
+ * 原版助手消息里的单张操作卡片：与 `assistant-actions` 共用同一套透明宿主、目标校验、
+ * 就绪 / 失败判定与交接；目标在 `{ messageId, turn, seq }` 之外再带一个已校验的 `cardId`，
+ * 文档开始额外写 `__DSHM_NATIVE_PLUGIN_ACTION_CARD_ID__`。注入的助手目标仍只保留三个字段。
+ */
+export const DESKTOP_NATIVE_PLUGIN_MODE_ACTION_CARD: string = 'action-card';
+/**
  * 原版新会话选项浮层：新会话 hero 页上的原版选项区，按需嵌在透明 ArkWeb 里。
  *
  * 与 `assistant-actions` 共用同一套透明宿主、有界状态卡、就绪后原生关闭钮（56vp 安全区）
@@ -253,6 +259,9 @@ export function desktopNativePluginSurfaceMode(value: string): string {
   }
   if (value === DESKTOP_NATIVE_PLUGIN_MODE_ASSISTANT_ACTIONS) {
     return DESKTOP_NATIVE_PLUGIN_MODE_ASSISTANT_ACTIONS;
+  }
+  if (value === DESKTOP_NATIVE_PLUGIN_MODE_ACTION_CARD) {
+    return DESKTOP_NATIVE_PLUGIN_MODE_ACTION_CARD;
   }
   if (value === DESKTOP_NATIVE_PLUGIN_MODE_HERO_OPTIONS) {
     return DESKTOP_NATIVE_PLUGIN_MODE_HERO_OPTIONS;
@@ -457,6 +466,8 @@ interface DesktopNativePluginAssistantTarget {
   messageId: string;
   turn: number;
   seq: number;
+  /** action-card 的单卡 id；assistant-actions 恒为空串（注入目标仍只写前三个字段）。 */
+  cardId: string;
 }
 
 /** 轮次 / 序号只接受非负安全整数：超出 JS 精确整数范围的值无法与页面逐字对上。 */
@@ -469,31 +480,51 @@ function assistantTargetText(target: DesktopNativePluginAssistantTarget): string
     target.turn.toString() + ',"seq":' + target.seq.toString() + '}';
 }
 
+/** action-card 的完整目标：在前三个字段之后追加已校验的 `cardId`。 */
+function assistantTargetCardText(target: DesktopNativePluginAssistantTarget): string {
+  return '{"messageId":' + JSON.stringify(target.messageId) + ',"turn":' +
+    target.turn.toString() + ',"seq":' + target.seq.toString() +
+    ',"cardId":' + JSON.stringify(target.cardId) + '}';
+}
+
 /**
  * 助手消息定位 → 可经既有 `menuTarget` 传给宿主的序列化目标。
  *
- * 形如 `{ messageId, turn, seq }`；字符串沿用菜单目标的净化与长度上限，
- * turn / seq 必须是**非负安全整数**。任何一项不合法都返回空串（调用方不打开浮层），
- * 绝不把未经验证的值拼进文档开始脚本。
+ * 形如 `{ messageId, turn, seq }`（action-card 额外带 `cardId`）；字符串沿用菜单目标的
+ * 净化与长度上限，turn / seq 必须是**非负安全整数**。任何一项不合法都返回空串
+ * （调用方不打开浮层），绝不把未经验证的值拼进文档开始脚本。
  */
 export function desktopNativePluginAssistantTargetJson(messageId: string, turn: number,
-  seq: number): string {
+  seq: number, cardId?: string): string {
   const id: string = menuTargetId(messageId, MAX_MENU_TARGET_ID_CHARS);
   if (id.length === 0 || !isAssistantTargetIndex(turn) || !isAssistantTargetIndex(seq)) {
     return '';
   }
-  const target: DesktopNativePluginAssistantTarget = { messageId: id, turn: turn, seq: seq };
-  return assistantTargetText(target);
+  if (cardId === undefined) {
+    const plain: DesktopNativePluginAssistantTarget = { messageId: id, turn: turn, seq: seq, cardId: '' };
+    return assistantTargetText(plain);
+  }
+  const card: string = menuTargetId(cardId, MAX_MENU_TARGET_ID_CHARS);
+  if (card.length === 0) {
+    return '';
+  }
+  const target: DesktopNativePluginAssistantTarget = { messageId: id, turn: turn, seq: seq, cardId: card };
+  return assistantTargetCardText(target);
 }
 
-/** 宿主收到的 `menuTarget` → 已校验目标；只放行三个精确字段，多余 / 缺失一律拒绝。 */
-function parseDesktopNativePluginAssistantTarget(raw: string): DesktopNativePluginAssistantTarget | undefined {
+/**
+ * 宿主收到的 `menuTarget` → 已校验目标。
+ * assistant-actions 只放行三个精确字段；action-card 只放行四个（含非空 `cardId`）。
+ * 多余 / 缺失一律拒绝。
+ */
+function parseDesktopNativePluginAssistantTarget(raw: string,
+  withCard: boolean = false): DesktopNativePluginAssistantTarget | undefined {
   const text: string = raw.trim();
   if (text.length === 0 || text.length > 2048) {
     return undefined;
   }
   const root: Object | undefined = parseJson(text);
-  if (root === undefined || Object.keys(root).length !== 3) {
+  if (root === undefined || Object.keys(root).length !== (withCard ? 4 : 3)) {
     return undefined;
   }
   const rawId = getString(root, 'messageId');
@@ -506,7 +537,20 @@ function parseDesktopNativePluginAssistantTarget(raw: string): DesktopNativePlug
   if (messageId.length === 0 || !isAssistantTargetIndex(turn) || !isAssistantTargetIndex(seq)) {
     return undefined;
   }
-  const target: DesktopNativePluginAssistantTarget = { messageId: messageId, turn: turn, seq: seq };
+  if (!withCard) {
+    const plain: DesktopNativePluginAssistantTarget = {
+      messageId: messageId, turn: turn, seq: seq, cardId: ''
+    };
+    return plain;
+  }
+  const rawCard = getString(root, 'cardId');
+  const cardId: string = rawCard === undefined ? '' : menuTargetId(rawCard, MAX_MENU_TARGET_ID_CHARS);
+  if (cardId.length === 0) {
+    return undefined;
+  }
+  const target: DesktopNativePluginAssistantTarget = {
+    messageId: messageId, turn: turn, seq: seq, cardId: cardId
+  };
   return target;
 }
 
@@ -690,6 +734,8 @@ export struct DesktopNativePluginSurface {
   /** 本次浮层锁定的助手消息（文档开始注入与快照比对都用这一份）。 */
   private assistantTargetId: string = '';
   private assistantTargetJson: string = '';
+  /** action-card 的已校验单卡 id；其它模式恒为空串。 */
+  private actionCardId: string = '';
   /** 选择被页面拒绝时的提示；加载失败另有整块失败卡。 */
   @State private notice: string = '';
   /** 原版菜单模型（native-menu 形态）：是否打开、扁平行、浮层可见 / 可交互。 */
@@ -773,6 +819,7 @@ export struct DesktopNativePluginSurface {
     this.optionsEmpty = false;
     this.assistantTargetId = '';
     this.assistantTargetJson = '';
+    this.actionCardId = '';
     this.bridgeDeadline = 0;
     this.sections = [];
     this.selected = '';
@@ -802,7 +849,7 @@ export struct DesktopNativePluginSurface {
     // 这不是"空态"：目标过界 / 畸形属于安全拒绝，落失败卡并保留重试与关闭。
     if (this.assistantActionsMode()) {
       const assistantTarget: DesktopNativePluginAssistantTarget | undefined =
-        parseDesktopNativePluginAssistantTarget(this.menuTarget);
+        parseDesktopNativePluginAssistantTarget(this.menuTarget, this.actionCardMode());
       if (this.sessionId.trim().length === 0 || assistantTarget === undefined) {
         this.origin = '';
         this.shellUrl = 'about:blank';
@@ -811,7 +858,9 @@ export struct DesktopNativePluginSurface {
         return;
       }
       this.assistantTargetId = assistantTarget.messageId;
+      // 注入给页面的助手目标仍只有三个字段；单卡 id 走独立全局。
       this.assistantTargetJson = assistantTargetText(assistantTarget);
+      this.actionCardId = assistantTarget.cardId;
     }
     // 会话级选项浮层 / 会话面板只信任**精确会话**：没有会话就不注入、不加载，落失败卡并可重试。
     if ((this.optionsOverlayMode() || this.sessionPanelMode()) && this.sessionId.trim().length === 0) {
@@ -847,9 +896,16 @@ export struct DesktopNativePluginSurface {
       this.sessionPanelMode();
   }
 
-  /** 原版助手消息插件面：透明整页浮层，正文只在目标与会话都精确对上时露出。 */
+  /** 原版助手消息插件面（含单卡）：透明整页浮层，正文只在目标与会话都精确对上时露出。 */
   private assistantActionsMode(): boolean {
-    return desktopNativePluginSurfaceMode(this.mode) === DESKTOP_NATIVE_PLUGIN_MODE_ASSISTANT_ACTIONS;
+    const mode: string = desktopNativePluginSurfaceMode(this.mode);
+    return mode === DESKTOP_NATIVE_PLUGIN_MODE_ASSISTANT_ACTIONS ||
+      mode === DESKTOP_NATIVE_PLUGIN_MODE_ACTION_CARD;
+  }
+
+  /** 原版助手消息里的单张操作卡片：与 assistant-actions 同壳，只多一个已校验卡 id。 */
+  private actionCardMode(): boolean {
+    return desktopNativePluginSurfaceMode(this.mode) === DESKTOP_NATIVE_PLUGIN_MODE_ACTION_CARD;
   }
 
   /** 原版新会话选项：透明整页浮层，正文只在精确会话对上时露出。 */
@@ -974,8 +1030,8 @@ export struct DesktopNativePluginSurface {
   /**
    * 文档开始注入：
    *   1) 模式写成字符串（settings / right-dock / main-panel / conversation-views / session-header /
-   *      shell-overlay / native-menu / command-menu / sidebar-more / assistant-actions / hero-options /
-   *      sidebar-session-details / session-panel / composer-dock）；
+   *      shell-overlay / native-menu / command-menu / sidebar-more / assistant-actions / action-card /
+   *      hero-options / sidebar-session-details / session-panel / composer-dock）；
    *   2) 会话归属形态（右侧坞、主区会话视图、会话头部浮层、各工作台浮层、侧栏 / 右侧「更多」、新会话选项、
    *      输入区扩展）额外写入**精确**会话 id，sidebar-more 允许写入空串；
    *      conversation-views / right-guide-more / hero-options / sidebar-session-details / session-panel /
@@ -999,6 +1055,7 @@ export struct DesktopNativePluginSurface {
       hostMode === DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_MORE ||
       hostMode === DESKTOP_NATIVE_PLUGIN_MODE_RIGHT_GUIDE_MORE ||
       hostMode === DESKTOP_NATIVE_PLUGIN_MODE_ASSISTANT_ACTIONS ||
+      hostMode === DESKTOP_NATIVE_PLUGIN_MODE_ACTION_CARD ||
       hostMode === DESKTOP_NATIVE_PLUGIN_MODE_HERO_OPTIONS ||
       hostMode === DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_SESSION_DETAILS ||
       hostMode === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_PANEL ||
@@ -1009,16 +1066,22 @@ export struct DesktopNativePluginSurface {
       desktopNativePluginMenuTargetJson(this.menuTarget) : '';
     const targetAssignment: string = menuTarget.length > 0 ?
       `globalThis.__DSHM_NATIVE_PLUGIN_MENU_TARGET__ = ${menuTarget};` : '';
-    // 助手消息操作面只写自己的目标对象；其它模式（含菜单）不会拿到这个全局。
-    const assistantTarget: string = hostMode === DESKTOP_NATIVE_PLUGIN_MODE_ASSISTANT_ACTIONS ?
+    // 助手消息操作面（含单卡）只写自己的目标对象；其它模式（含菜单）不会拿到这个全局。
+    const assistantTarget: string = hostMode === DESKTOP_NATIVE_PLUGIN_MODE_ASSISTANT_ACTIONS ||
+      hostMode === DESKTOP_NATIVE_PLUGIN_MODE_ACTION_CARD ?
       this.assistantTargetJson : '';
     const assistantTargetAssignment: string = assistantTarget.length > 0 ?
       `globalThis.__DSHM_NATIVE_PLUGIN_ASSISTANT_TARGET__ = ${assistantTarget};` : '';
+    // 单卡 id 单独注入，且只在 action-card 且已通过校验时出现。
+    const actionCardId: string = hostMode === DESKTOP_NATIVE_PLUGIN_MODE_ACTION_CARD &&
+      this.actionCardId.length > 0 ?
+      `globalThis.__DSHM_NATIVE_PLUGIN_ACTION_CARD_ID__ = ${JSON.stringify(this.actionCardId)};` : '';
     const script: string = `if (window === window.top) { try {
       globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__ = ${mode};
       ${sessionAssignment}
       ${targetAssignment}
       ${assistantTargetAssignment}
+      ${actionCardId}
     } catch (err) {} }`;
     const item: ScriptItem = { script: script, scriptRules: ['*'] };
     return [item];
@@ -1811,6 +1874,9 @@ export struct DesktopNativePluginSurface {
     }
     if (mode === DESKTOP_NATIVE_PLUGIN_MODE_ASSISTANT_ACTIONS) {
       return $r('app.string.desktop_native_plugin_assistant_actions_title');
+    }
+    if (this.actionCardMode()) {
+      return $r('app.string.desktop_native_plugin_shell_title');
     }
     if (mode === DESKTOP_NATIVE_PLUGIN_MODE_HERO_OPTIONS) {
       return $r('app.string.desktop_native_plugin_hero_options_title');

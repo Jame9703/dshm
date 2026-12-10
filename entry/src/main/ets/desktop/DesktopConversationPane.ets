@@ -308,6 +308,8 @@ export struct DesktopConversationPane {
   @Prop assistantActionsAvailable: boolean = false;
   onAssistantActions: (sessionId: string, messageId: string, turn: number, endSeq: number) => void =
     (_sessionId: string, _messageId: string, _turn: number, _endSeq: number): void => {};
+  onOriginalActionCard: (sessionId: string, messageId: string, turn: number, endSeq: number, cardId: string) => void =
+    (_sessionId: string, _messageId: string, _turn: number, _endSeq: number, _cardId: string): void => {};
   onTerminal: () => void = () => {};
   onFiles: () => void = () => {};
   onRightDock: () => void = () => {};
@@ -3825,9 +3827,31 @@ export struct DesktopConversationPane {
         }
         if (this.snapshot?.actionCards.has(item.replyTail.turn)) {
           ForEach(this.actionCardForTurn(item.replyTail.turn), (card: DesktopActionCard): void => {
-            DesktopActionCardPane({ host: this.host, sessionId: this.snapshot?.sessionId ?? '',
-              card: this.snapshot?.actionCards.get(item.replyTail?.turn ?? -1) ?? card,
-              onPlugin: this.onPluginDetails, onWeb: this.onWeb })
+            Column({ space: 8 }) {
+              DesktopActionCardPane({ host: this.host, sessionId: this.snapshot?.sessionId ?? '',
+                card: this.snapshot?.actionCards.get(item.replyTail?.turn ?? -1) ?? card,
+                onPlugin: this.onPluginDetails, onWeb: this.onWeb })
+              if (this.assistantActionsAvailable && !this.embedded) {
+                Button('原版卡片')
+                  .key('desktopReplyOriginalCard-' + card.id)
+                  .type(ButtonType.Normal)
+                  .fontSize(12)
+                  .height(24)
+                  .padding({ left: 8, right: 8 })
+                  .fontColor($r('sys.color.font_tertiary'))
+                  .backgroundColor(Color.Transparent)
+                  .border({ width: 0.5, color: $r('app.color.workspace_border') })
+                  .borderRadius(6)
+                  .onClick((): void => {
+                    const tail = item.replyTail;
+                    const session = this.snapshot?.sessionId ?? '';
+                    if (tail !== undefined && session.length > 0 && session === this.sessionId &&
+                      this.snapshot?.actionCards.get(tail.turn)?.id === card.id) {
+                      this.onOriginalActionCard(session, tail.messageId, tail.turn, tail.endSeq, card.id);
+                    }
+                  })
+              }
+            }.alignItems(HorizontalAlign.Start).width('100%')
           }, (card: DesktopActionCard): string => card.id)
         }
       }.width('100%').constraintSize({ maxWidth: this.transcriptContentWidth() })

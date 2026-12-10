@@ -1965,7 +1965,8 @@ export class DesktopConversation {
     let values: Record<string, Object> | undefined;
     for (const change of changes) {
       const key = getString(change, 'key');
-      if (key === undefined || (key !== 'todos' && key !== 'contextPressure' && key !== 'contextBreakdown' &&
+      if (key === undefined || (key !== 'todos' && key !== 'actionCards' && key !== 'contextPressure' &&
+          key !== 'contextBreakdown' &&
           (!this.observeWorkingDirectory || (key !== 'agentTeam' && key !== 'subagentCatalog')))) { continue; }
       const value = getField(change, 'val');
       if (value === undefined) { continue; }
@@ -1987,9 +1988,10 @@ export class DesktopConversation {
     }
     if (values === undefined) { return false; }
     const composerChanged = this.composerProjection.observe(values, sequence);
-    if (!this.observeWorkingDirectory) { return composerChanged; }
+    const cardsChanged = this.actionCards.observe(values, sequence);
+    if (!this.observeWorkingDirectory) { return cardsChanged || composerChanged; }
     const catalogChanged = this.readSubagents(values, sequence);
-    return this.team.observe(values, sequence) || catalogChanged || composerChanged;
+    return this.team.observe(values, sequence) || catalogChanged || cardsChanged || composerChanged;
   }
 
   private readProjection(projection: Object | undefined): void {

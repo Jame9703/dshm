@@ -176,20 +176,30 @@ const ERROR_BODY = 'function __dshmNativeAssistantActionsError(selection,history
   + 'return' + q('') + ';'
   + '}';
 
+const MODE_BODY = 'function __dshmNativeAssistantSurfaceMode(){'
+  + 'const mode=globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__;'
+  + 'return mode===' + q('assistant-actions') + '||mode===' + q('action-card') + '?mode:null}';
+
 const EMPTY_NAV_BODY = 'const __DSHM_NATIVE_ASSISTANT_EMPTY_NAV=[];';
-const HELPER_BLOCK = HELPER_MARKER + HELPER_BODY + STATUS_BODY + ERROR_BODY + EMPTY_NAV_BODY;
+const HELPER_BLOCK = HELPER_MARKER + MODE_BODY + HELPER_BODY + STATUS_BODY + ERROR_BODY + EMPTY_NAV_BODY;
+// 上一版（只有 assistant-actions、尚无 action-card）的 helper：标记之后直接是选择/状态/错误体。
+const HELPER_LEGACY_REST = HELPER_BODY + STATUS_BODY + ERROR_BODY + EMPTY_NAV_BODY;
+const HELPER_LEGACY = HELPER_MARKER + HELPER_LEGACY_REST;
+const SURFACE_MODE_GLOBAL = 'globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__';
+const VIEW_MODE_CHECK = 'if(__dshmNativeAssistantSurfaceMode()===null)return null;';
+const LEGACY_VIEW_MODE_CHECK = 'if(' + SURFACE_MODE_GLOBAL + '!==' + q('assistant-actions') + ')return null;';
 
 // 无条件 hook：模式门只在 selector / 回调内部；两个 effect 只依赖本组件已有变量。
 const VIEW_HOOK = VIEW_MARKER
   + 'const dshmSnapshot=useChat(snapshot=>{'
-  + 'if(globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__!==' + q('assistant-actions') + ')return null;'
+  + 'if(__dshmNativeAssistantSurfaceMode()===null)return null;'
   + 'const target=globalThis.__DSHM_NATIVE_PLUGIN_ASSISTANT_TARGET__;'
   + 'if(!target||typeof target!==' + q('object') + ')return null;'
   + 'if(typeof sessionId!==' + q('string') + '||sessionId.length===0'
   + '||sessionId!==globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__)return null;'
   + 'return snapshot});'
   + 'const dshmSession=useSession(s=>{'
-  + 'if(globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__!==' + q('assistant-actions') + ')return null;'
+  + 'if(__dshmNativeAssistantSurfaceMode()===null)return null;'
   + 'if(typeof sessionId!==' + q('string') + '||sessionId.length===0'
   + '||sessionId!==globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__)return null;'
   + 'return s});'
@@ -224,26 +234,49 @@ const VIEW_HOOK = VIEW_MARKER
   + 'try{Promise.resolve(loadThrough(dshmAssistant.target.seq)).then(null,fail)}catch(_dshm){fail()}'
   + '},[dshmAssistant,dshmSession,dshmSnapshot,loadThrough,sessionId]);';
 
-const ENTRIES_PATCHED = 'const order=useChat(s=>s.order);'
-  + `const groupedEntries=useConversation(snapshot=>snapshot.views.grouped(${q('chat')})?.entries);`
-  + VIEW_HOOK
-  + 'const entries=(0,react.useMemo)('
+// 上一版 VIEW_HOOK 的唯一差异：两处模式门直接读全局，只认 assistant-actions（无 action-card）。
+const LEGACY_VIEW_HOOK = VIEW_HOOK.replaceAll(VIEW_MODE_CHECK, LEGACY_VIEW_MODE_CHECK);
+
+const ENTRIES_TAIL = 'const entries=(0,react.useMemo)('
   + '()=>dshmAssistant!==null?dshmAssistant.entries:'
   + '(groupedEntries??order.map(key=>({kind:' + q('node') + ',key}))),'
   + '[groupedEntries,order,dshmAssistant]);';
+const ENTRIES_PATCHED = 'const order=useChat(s=>s.order);'
+  + `const groupedEntries=useConversation(snapshot=>snapshot.views.grouped(${q('chat')})?.entries);`
+  + VIEW_HOOK
+  + ENTRIES_TAIL;
 
 const NAV_PATCHED = NAV_MARKER
   + 'const turnNavigationItems=useChat(s=>dshmAssistant!==null?__DSHM_NATIVE_ASSISTANT_EMPTY_NAV:s.navigation.items());';
 
 // 单模式分支：先过会话门，再只输出原版已绑定的 assistantActions ReactNode 容器。
 const TAIL_HOOK = TAIL_MARKER
-  + 'if(globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__===' + q('assistant-actions')
-  + '&&typeof globalThis.__DSHM_NATIVE_PLUGIN_ASSISTANT_TARGET__===' + q('object')
+  + 'const dshmMode=__dshmNativeAssistantSurfaceMode();'
+  + 'const dshmTarget=globalThis.__DSHM_NATIVE_PLUGIN_ASSISTANT_TARGET__;'
+  + 'if(dshmMode===' + q('action-card')
+  + '&&dshmTarget!==null&&typeof dshmTarget===' + q('object')
   + '&&typeof sessionId===' + q('string') + '&&sessionId.length>0'
   + '&&sessionId===globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__'
   + '&&data.closing!==null&&data.closing!==void 0'
   + '&&data.closing.finalNode!==null&&data.closing.finalNode!==void 0'
-  + '&&data.closing.finalNode.messageId===globalThis.__DSHM_NATIVE_PLUGIN_ASSISTANT_TARGET__.messageId){'
+  + '&&data.closing.finalNode.messageId===dshmTarget.messageId'
+  + '&&data.turn===dshmTarget.turn'
+  + '&&data.seq===dshmTarget.seq){'
+  + 'const dshmCardId=globalThis.__DSHM_NATIVE_PLUGIN_ACTION_CARD_ID__;'
+  + 'if(typeof dshmCardId!==' + q('string') + '||dshmCardId.length===0)return null;'
+  + 'return (0,react_jsx_runtime.jsx)(' + q('section')
+  + ',{"data-dshm-native-action-card-turn":dshmCardId,'
+  + '"data-dshm-native-plugin-session":sessionId,'
+  + 'children:tail})'
+  + '}'
+  + 'if(dshmMode===' + q('action-card') + ')return null;'
+  + 'if(dshmMode===' + q('assistant-actions')
+  + '&&dshmTarget!==null&&typeof dshmTarget===' + q('object')
+  + '&&typeof sessionId===' + q('string') + '&&sessionId.length>0'
+  + '&&sessionId===globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__'
+  + '&&data.closing!==null&&data.closing!==void 0'
+  + '&&data.closing.finalNode!==null&&data.closing.finalNode!==void 0'
+  + '&&data.closing.finalNode.messageId===dshmTarget.messageId){'
   + 'const dshmId=data.closing.finalNode.messageId;'
   + 'return (0,react_jsx_runtime.jsx)(' + q('div')
   + ',{"data-dshm-native-assistant-actions":dshmId,'
@@ -251,6 +284,12 @@ const TAIL_HOOK = TAIL_MARKER
   + 'children:renderSlot(' + q('conversation.chat.assistant-actions')
   + ',{messageId:dshmId})})'
   + '}';
+
+// 上一版 tail 注入以「直接读全局模式」开头；没有 action-card 分支。
+const LEGACY_TAIL_PREFIXES = [
+  TAIL_MARKER + 'const dshmMode=' + SURFACE_MODE_GLOBAL + ';',
+  TAIL_MARKER + 'if(' + SURFACE_MODE_GLOBAL + '===' + q('assistant-actions'),
+];
 
 function countHits(source, anchor) {
   return source.split(anchor).length - 1;
@@ -281,22 +320,90 @@ function patchOnce(source, marker, anchor, replacement, label, owner) {
   return source.replace(anchor, () => replacement);
 }
 
+/**
+ * 已打过标记的暂存树：只做「精确旧片段 → 当前片段」整段替换。
+ * 当前片段在场即 no-op；旧片段必须唯一且在所属函数里；两者都不是一律 fail-loud。
+ */
+function upgradeExact(source, marker, current, legacy, label, owner) {
+  const hits = countHits(source, marker);
+  if (hits === 0) return null;
+  if (hits !== 1) {
+    throw new Error(`[pack-core] Native plugin assistant-actions ${label} marker changed: hits=${hits}, expected 1`);
+  }
+  const markerIndex = source.indexOf(marker);
+  if (owner && enclosingFunction(source, markerIndex) !== owner) {
+    throw new Error(`[pack-core] Native plugin assistant-actions ${label} marker is not inside ${owner}`);
+  }
+  const currentHits = countHits(source, current);
+  const legacyHits = countHits(source, legacy);
+  if (currentHits === 1 && legacyHits === 0) return source;
+  if (currentHits === 0 && legacyHits === 1) {
+    if (owner && enclosingFunction(source, source.indexOf(legacy)) !== owner) {
+      throw new Error(`[pack-core] Native plugin assistant-actions ${label} previous snippet is not inside ${owner}`);
+    }
+    return source.replace(legacy, () => current);
+  }
+  throw new Error(`[pack-core] Native plugin assistant-actions ${label} previous snippet changed (current=${currentHits}, legacy=${legacyHits})`);
+}
+
+function migrateViewHelper(source) {
+  const upgraded = upgradeExact(source, HELPER_MARKER, HELPER_BLOCK, HELPER_LEGACY, 'ChatView helper');
+  return upgraded ?? patchOnce(
+    source, HELPER_MARKER, CHATVIEW_ANCHOR, HELPER_BLOCK + CHATVIEW_ANCHOR, 'ChatView helper',
+  );
+}
+
+function migrateViewEntries(source) {
+  const upgraded = upgradeExact(
+    source, VIEW_MARKER, VIEW_HOOK, LEGACY_VIEW_HOOK, 'ChatView entries', 'ChatView',
+  );
+  return upgraded ?? patchOnce(
+    source, VIEW_MARKER, ENTRIES_HEAD, ENTRIES_PATCHED, 'ChatView entries', 'ChatView',
+  );
+}
+
+/**
+ * 上一版 tail 注入以直接读全局模式开头、只含 assistant-actions、没有 action-card；
+ * 精确旧文本未见，保留「标记 → closing 守卫」的紧凑区间校验。
+ */
+function migrateTailContainer(source) {
+  if (countHits(source, TAIL_MARKER) === 0) {
+    return patchOnce(
+      source, TAIL_MARKER, TURNTAIL_GUARD_ANCHOR, TAIL_HOOK + TURNTAIL_GUARD_ANCHOR,
+      'TurnTailNodeView container', 'TurnTailNodeView',
+    );
+  }
+  const markerHits = countHits(source, TAIL_MARKER);
+  if (markerHits !== 1) {
+    throw new Error(`[pack-core] Native plugin assistant-actions TurnTail marker changed: hits=${markerHits}, expected 1`);
+  }
+  const markerIndex = source.indexOf(TAIL_MARKER);
+  if (enclosingFunction(source, markerIndex) !== 'TurnTailNodeView') {
+    throw new Error('[pack-core] Native plugin assistant-actions TurnTail marker is not inside TurnTailNodeView');
+  }
+  const guardHits = countHits(source, TURNTAIL_GUARD_ANCHOR);
+  if (guardHits !== 1) {
+    throw new Error(`[pack-core] Native plugin assistant-actions TurnTail closing guard changed: hits=${guardHits}, expected 1`);
+  }
+  const guardIndex = source.indexOf(TURNTAIL_GUARD_ANCHOR);
+  if (guardIndex < markerIndex) {
+    throw new Error('[pack-core] Native plugin assistant-actions TurnTail closing guard precedes the marker');
+  }
+  const span = source.slice(markerIndex, guardIndex);
+  if (span === TAIL_HOOK) return source;
+  const legacy = LEGACY_TAIL_PREFIXES.some((prefix) => span.startsWith(prefix))
+    && countHits(span, 'action-card') === 0
+    && countHits(span, q('assistant-actions')) === 1
+    && countHits(span, '"data-dshm-native-assistant-actions"') === 1;
+  if (!legacy) {
+    throw new Error('[pack-core] Native plugin assistant-actions TurnTail previous snippet changed; refusing to replace');
+  }
+  return source.slice(0, markerIndex) + TAIL_HOOK + source.slice(guardIndex);
+}
+
 export function nativePluginAssistantActionsViewSource(source) {
-  const withHelper = patchOnce(
-    source,
-    HELPER_MARKER,
-    CHATVIEW_ANCHOR,
-    HELPER_BLOCK + CHATVIEW_ANCHOR,
-    'ChatView helper',
-  );
-  const withEntries = patchOnce(
-    withHelper,
-    VIEW_MARKER,
-    ENTRIES_HEAD,
-    ENTRIES_PATCHED,
-    'ChatView entries',
-    'ChatView',
-  );
+  const withHelper = migrateViewHelper(source);
+  const withEntries = migrateViewEntries(withHelper);
   const withNav = patchOnce(
     withEntries,
     NAV_MARKER,
@@ -316,14 +423,7 @@ export function nativePluginAssistantActionsViewSource(source) {
 }
 
 export function nativePluginAssistantActionsTailSource(source) {
-  const withContainer = patchOnce(
-    source,
-    TAIL_MARKER,
-    TURNTAIL_GUARD_ANCHOR,
-    TAIL_HOOK + TURNTAIL_GUARD_ANCHOR,
-    'TurnTailNodeView container',
-    'TurnTailNodeView',
-  );
+  const withContainer = migrateTailContainer(source);
   return patchOnce(
     withContainer,
     TAIL_SESSION_MARKER,
@@ -407,6 +507,31 @@ function selfTest() {
   assert.ok(viewOnce.includes('dshmAssistant!==null?__DSHM_NATIVE_ASSISTANT_EMPTY_NAV:s.navigation.items()'), 'mode must clear navigation');
   assert.ok(viewOnce.includes('[groupedEntries,order,dshmAssistant]'), 'entries deps must include the mode selection');
   assert.equal(nativePluginAssistantActionsViewSource(viewOnce), viewOnce, 'view patch must be idempotent');
+
+  // 上一版（helper 无 MODE_BODY、view hook 直接读全局）必须原位升级到当前片段。
+  const legacyViewOnce = viewOnce
+    .replace(HELPER_BLOCK, () => HELPER_LEGACY)
+    .replace(VIEW_HOOK, () => LEGACY_VIEW_HOOK);
+  assert.notEqual(legacyViewOnce, viewOnce, 'legacy view fixture must differ from the current tree');
+  assert.equal(nativePluginAssistantActionsViewSource(legacyViewOnce), viewOnce,
+    'previous helper + view hook must upgrade in place');
+  assert.throws(
+    () => nativePluginAssistantActionsViewSource(`${HELPER_MARKER}function OtherView(){${ENTRIES_HEAD}${NAV_ANCHOR}}`),
+    /previous snippet changed/, 'unknown helper layout must fail loud',
+  );
+  assert.throws(
+    () => nativePluginAssistantActionsViewSource(viewOnce.replace(VIEW_MODE_CHECK, 'if(false)return null;')),
+    /previous snippet changed/, 'unknown view hook must fail loud',
+  );
+  assert.throws(
+    () => nativePluginAssistantActionsViewSource(`${HELPER_BLOCK}function OtherView(){${LEGACY_VIEW_HOOK}}`),
+    /not inside ChatView/, 'previous view hook outside ChatView must fail loud',
+  );
+  assert.throws(
+    () => nativePluginAssistantActionsViewSource(`${viewOnce}${VIEW_HOOK}`),
+    /hits=2/, 'duplicate current view hook must fail loud',
+  );
+
   assert.throws(
     () => nativePluginAssistantActionsViewSource(viewFixture.replace('grouped(`chat`)', 'grouped(`other`)')),
     /hits=0/, 'changed entries anchor must fail loud',
@@ -423,7 +548,7 @@ function selfTest() {
   );
   assert.throws(
     () => nativePluginAssistantActionsViewSource(
-      `${HELPER_MARKER}function OtherView(){${ENTRIES_HEAD}${NAV_ANCHOR}}`,
+      `${HELPER_BLOCK}function OtherView(){${ENTRIES_HEAD}${NAV_ANCHOR}}`,
     ),
     /not inside ChatView/, 'entries anchor outside ChatView must fail loud',
   );
@@ -442,6 +567,27 @@ function selfTest() {
   assert.ok(tailOnce.includes(TURNTAIL_GUARD_ANCHOR), 'stock closing guard must stay byte-identical');
   assert.ok(tailOnce.indexOf(TAIL_MARKER) < tailOnce.indexOf(TURNTAIL_GUARD_ANCHOR), 'mode branch must run before the stock guard');
   assert.equal(nativePluginAssistantActionsTailSource(tailOnce), tailOnce, 'tail patch must be idempotent');
+
+  // 上一版 tail 只认 assistant-actions、直接读全局模式；仍须原位升级到当前 TAIL_HOOK。
+  const legacyTailHook = TAIL_MARKER + 'const dshmMode=' + SURFACE_MODE_GLOBAL + ';'
+    + 'if(dshmMode===' + q('assistant-actions')
+    + '&&sessionId===globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__){'
+    + 'return (0,react_jsx_runtime.jsx)(' + q('div')
+    + ',{"data-dshm-native-assistant-actions":dshmId,'
+    + '"data-dshm-assistant-session-id":sessionId,'
+    + 'children:renderSlot(' + q('conversation.chat.assistant-actions') + ',{messageId:dshmId})})'
+    + '}';
+  const legacyTailFixture = tailFixture.replace(
+    TURNTAIL_GUARD_ANCHOR, () => legacyTailHook + TURNTAIL_GUARD_ANCHOR,
+  );
+  assert.equal(nativePluginAssistantActionsTailSource(legacyTailFixture), tailOnce,
+    'previous assistant-actions-only tail must upgrade in place');
+  assert.throws(
+    () => nativePluginAssistantActionsTailSource(
+      tailFixture.replace(TURNTAIL_GUARD_ANCHOR, () => `${TAIL_MARKER}unknown${TURNTAIL_GUARD_ANCHOR}`),
+    ),
+    /previous snippet changed/, 'unknown tail injection must fail loud',
+  );
   assert.throws(
     () => nativePluginAssistantActionsTailSource(tailFixture.replace('if(closing===null)', 'if(closing!==null)')),
     /hits=0/, 'changed tail anchor must fail loud',
@@ -545,12 +691,13 @@ function selfTest() {
   const savedMode = globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__;
   const savedTarget = globalThis.__DSHM_NATIVE_PLUGIN_ASSISTANT_TARGET__;
   const savedSession = globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__;
+  const savedCard = globalThis.__DSHM_NATIVE_PLUGIN_ACTION_CARD_ID__;
   try {
     const calls = [];
     const jsx = (tag, props) => ({ tag, props });
     const renderSlot = (...args) => { calls.push(args); return 'stock-actions'; };
     const run = new Function('data', 'sessionId', 'renderSlot', 'react_jsx_runtime',
-      `return ()=>{${TAIL_HOOK}return 'fallthrough'};`);
+      `${MODE_BODY}return ()=>{${TAIL_HOOK}return 'fallthrough'};`);
 
     globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__ = 'assistant-actions';
     globalThis.__DSHM_NATIVE_PLUGIN_ASSISTANT_TARGET__ = target;
@@ -575,6 +722,30 @@ function selfTest() {
     assert.equal(run(node.data, undefined, renderSlot, { jsx })(), 'fallthrough', 'missing session must keep the stock subtree');
     globalThis.__DSHM_NATIVE_PLUGIN_ASSISTANT_TARGET__ = { messageId: 'other', turn: 3, seq: 9 };
     assert.equal(run(node.data, 'session-1', renderSlot, { jsx })(), 'fallthrough', 'other message must keep the stock subtree');
+
+    const runCard = new Function('data', 'sessionId', 'renderSlot', 'react_jsx_runtime',
+      `${MODE_BODY}return ()=>{const tail='stock-tail';${TAIL_HOOK}return 'fallthrough'};`);
+    globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__ = 'action-card';
+    globalThis.__DSHM_NATIVE_PLUGIN_ASSISTANT_TARGET__ = target;
+    globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__ = 'session-1';
+    globalThis.__DSHM_NATIVE_PLUGIN_ACTION_CARD_ID__ = 'card-1';
+    assert.deepEqual(runCard(node.data, 'session-1', renderSlot, { jsx })(), {
+      tag: 'section',
+      props: {
+        'data-dshm-native-action-card-turn': 'card-1',
+        'data-dshm-native-plugin-session': 'session-1',
+        children: 'stock-tail',
+      },
+    }, 'action-card mode must wrap the exact target tail');
+    assert.equal(runCard({ ...node.data, turn: 4 }, 'session-1', renderSlot, { jsx })(), null,
+      'action-card mode must reject another turn');
+    assert.equal(runCard({ ...node.data, seq: 8 }, 'session-1', renderSlot, { jsx })(), null,
+      'action-card mode must reject another seq');
+    assert.equal(runCard(node.data, 'session-2', renderSlot, { jsx })(), null,
+      'action-card mode must reject another session');
+    delete globalThis.__DSHM_NATIVE_PLUGIN_ACTION_CARD_ID__;
+    assert.equal(runCard(node.data, 'session-1', renderSlot, { jsx })(), null,
+      'action-card mode must refuse to render without a card id');
   } finally {
     if (savedMode === undefined) delete globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__;
     else globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__ = savedMode;
@@ -582,6 +753,8 @@ function selfTest() {
     else globalThis.__DSHM_NATIVE_PLUGIN_ASSISTANT_TARGET__ = savedTarget;
     if (savedSession === undefined) delete globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__;
     else globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__ = savedSession;
+    if (savedCard === undefined) delete globalThis.__DSHM_NATIVE_PLUGIN_ACTION_CARD_ID__;
+    else globalThis.__DSHM_NATIVE_PLUGIN_ACTION_CARD_ID__ = savedCard;
   }
 
   // ── ⑥ View 契约：会话门 + 常量空导航 ─────────────────────────────────────
@@ -618,7 +791,7 @@ function selfTest() {
         };
         const loadThrough = loader ?? ((seq) => { loads.push(seq); return Promise.resolve(); });
         const run = new Function('useChat', 'useSession', 'react', 'loadThrough', 'sessionId',
-          `${HELPER_BODY}${STATUS_BODY}${ERROR_BODY}${VIEW_HOOK}return null;`);
+          `${MODE_BODY}${HELPER_BODY}${STATUS_BODY}${ERROR_BODY}${VIEW_HOOK}return null;`);
         run((selector) => selector(snapshot), (selector) => selector(session),
           fakeReact, loadThrough, 'session-1');
         for (const effect of effects) effect();
@@ -692,12 +865,23 @@ function selfTest() {
       console.log('pinned assistant-actions: core tree absent (skipped)');
     } else {
       const source = readFileSync(pinned, 'utf8');
+      const legacy = source.includes(HELPER_LEGACY)
+        || source.includes(LEGACY_VIEW_HOOK)
+        || (source.includes(TAIL_MARKER) && !source.includes(TAIL_HOOK));
       const patched = nativePluginAssistantActionsSource(source);
+      if (legacy) {
+        assert.notEqual(patched, source, 'pinned old tree must be upgraded in place');
+        assert.ok(!patched.includes(HELPER_LEGACY), 'pinned previous helper must be gone');
+        assert.ok(!patched.includes(LEGACY_VIEW_HOOK), 'pinned previous view hook must be gone');
+      }
+      assert.ok(patched.includes(HELPER_BLOCK), 'pinned helper must be current');
+      assert.ok(patched.includes(VIEW_HOOK), 'pinned view hook must be current');
+      assert.ok(patched.includes(TAIL_HOOK), 'pinned tail must be current');
       for (const marker of [HELPER_MARKER, VIEW_MARKER, NAV_MARKER, TAIL_MARKER, TAIL_SESSION_MARKER]) {
         assert.equal(patched.split(marker).length - 1, 1, `pinned assistant-actions: ${marker} must appear once`);
       }
       assert.equal(nativePluginAssistantActionsSource(patched), patched, 'pinned transform must be idempotent');
-      console.log('pinned assistant-actions: anchors unique and transform idempotent');
+      console.log('pinned assistant-actions: anchors unique, old tree upgraded, transform idempotent');
     }
   }
 

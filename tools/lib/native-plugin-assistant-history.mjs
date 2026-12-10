@@ -80,6 +80,17 @@ const SESSION_ANCHOR = 'var Session=class{sessionId;remote;options;';
 const LOAD_ANCHOR = 'loadThrough(seq){this.consumeOlder();';
 const ACCEPT_ANCHOR = 'acceptEventChange(change){switch(change.type)';
 
+const HISTORY_CONFIG_ANCHOR = 'function __dshmNativeAssistantHistoryConfig(){';
+const HISTORY_LEGACY_MODE_GUARD =
+  "if(globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__!=='assistant-actions')return null;";
+const HISTORY_CURRENT_MODE_GUARD =
+  "if(globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__!=='assistant-actions'&&globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__!=='action-card')return null;";
+
+// 上一代补丁只认 `assistant-actions`。升级时只换这一行 guard，其余 helper 原样保留。
+const HISTORY_CONFIG_PREFIX = `${HISTORY_CONFIG_ANCHOR}\n  `;
+const HISTORY_CURRENT_CONFIG = HISTORY_CONFIG_PREFIX + HISTORY_CURRENT_MODE_GUARD;
+const HISTORY_LEGACY_CONFIG = HISTORY_CONFIG_PREFIX + HISTORY_LEGACY_MODE_GUARD;
+
 // 原方法改名后，wrapper 必须保持 `loadThrough` 这个对外方法名不变。
 const LOAD_WRAPPER = 'loadThrough(seq){'
   + 'const dshm=__dshmNativeAssistantHistoryPlan(this,seq);'
@@ -97,7 +108,7 @@ const HELPER_BODY = `${HELPER_MARKER}
 const __DSHM_NATIVE_ASSISTANT_HISTORY_INFLIGHT=new WeakMap();
 const __DSHM_NATIVE_ASSISTANT_HISTORY_PROTECTED=new WeakMap();
 function __dshmNativeAssistantHistoryConfig(){
-  if(globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__!=='assistant-actions')return null;
+  ${HISTORY_CURRENT_MODE_GUARD}
   const target=globalThis.__DSHM_NATIVE_PLUGIN_ASSISTANT_TARGET__;
   const sessionId=globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__;
   if(target===null||typeof target!=='object')return null;
@@ -278,6 +289,33 @@ function countHits(source, anchor) {
   return source.split(anchor).length - 1;
 }
 
+// 已打过补丁的产物：只接受「config 头 + 换行 + 两空格 + 当前 guard」这一行，
+// 或它的上一代 legacy guard。当前 guard 已是 legacy 的超集，不能直接子串计数。
+function migrateAssistantHistoryConfig(source) {
+  const currentHits = countHits(source, HISTORY_CURRENT_CONFIG);
+  if (currentHits === 1) return source;
+  if (currentHits > 1) {
+    throw new Error(
+      `[pack-core] Native plugin assistant history mode guard changed: current hits=${currentHits}, expected at most 1`,
+    );
+  }
+  const legacyHits = countHits(source, HISTORY_LEGACY_CONFIG);
+  if (legacyHits !== 1) {
+    throw new Error(
+      `[pack-core] Native plugin assistant history mode guard changed: current hits=0, legacy hits=${legacyHits}, expected legacy 1`,
+    );
+  }
+  const start = source.indexOf(HISTORY_LEGACY_CONFIG);
+  const end = start + HISTORY_LEGACY_CONFIG.length;
+  const next = source[end];
+  if (next !== '\n' && next !== '\r' && next !== undefined) {
+    throw new Error(
+      '[pack-core] Native plugin assistant history mode guard changed: legacy guard is not a whole line',
+    );
+  }
+  return source.slice(0, start) + HISTORY_CURRENT_CONFIG + source.slice(end);
+}
+
 function patchOnce(source, marker, anchor, replacement, label) {
   if (source.includes(marker)) return source;
   const hits = countHits(source, anchor);
@@ -290,8 +328,11 @@ function patchOnce(source, marker, anchor, replacement, label) {
 }
 
 export function nativePluginAssistantHistorySource(source) {
+  const upgraded = source.includes(HELPER_MARKER)
+    ? migrateAssistantHistoryConfig(source)
+    : source;
   const withHelper = patchOnce(
-    source,
+    upgraded,
     HELPER_MARKER,
     SESSION_ANCHOR,
     HELPER_BODY + SESSION_ANCHOR,
@@ -417,6 +458,28 @@ async function selfTest() {
   assert.ok(patched.indexOf(ACCEPT_GUARD) < patched.indexOf('switch(change.type)'),
     'the follow guard must run before the stock switch');
   assert.equal(nativePluginAssistantHistorySource(patched), patched, 'transform must be idempotent');
+
+  // ── ①b 上一代补丁升级：只把当前 guard 换回 legacy，再跑应逐字复原当前产物 ──
+  assert.equal(patched.split(HISTORY_CURRENT_CONFIG).length - 1, 1,
+    'a fresh patch must carry the current mode guard once');
+  const previousPatch = patched.replace(HISTORY_CURRENT_CONFIG, HISTORY_LEGACY_CONFIG);
+  assert.notEqual(previousPatch, patched,
+    'the synthetic previous patch must actually carry the legacy guard');
+  assert.equal(nativePluginAssistantHistorySource(previousPatch), patched,
+    'a previous patch with the legacy guard must upgrade to the current patch verbatim');
+  assert.throws(
+    () => nativePluginAssistantHistorySource(patched.replace(HISTORY_CURRENT_CONFIG, '')),
+    /Native plugin assistant history mode guard changed: current hits=0, legacy hits=0/,
+    'a helper without either mode guard must fail loud',
+  );
+  assert.throws(
+    () => nativePluginAssistantHistorySource(patched.replace(
+      HISTORY_CURRENT_CONFIG,
+      `function __dshmNativeAssistantHistoryConfigX(){\n  ${HISTORY_CURRENT_MODE_GUARD}`,
+    )),
+    /Native plugin assistant history mode guard changed: current hits=0, legacy hits=0/,
+    'a changed config header must fail loud',
+  );
 
   assert.throws(
     () => nativePluginAssistantHistorySource(`${SESSION_ANCHOR}${LOAD_ANCHOR}}`
@@ -710,7 +773,7 @@ async function selfTest() {
     }
   }
 
-  console.log('self-test: direct read + failure fallback (stale owner skips) + install throw + dedupe passed');
+  console.log('self-test: direct read + failure fallback (stale owner skips) + install throw + dedupe + legacy guard upgrade passed');
 }
 
 const invokedDirectly = process.argv[1] !== undefined

@@ -145,6 +145,7 @@ import { DESKTOP_NATIVE_PLUGIN_MODE_COMMAND_MENU, DESKTOP_NATIVE_PLUGIN_MODE_MAI
   DESKTOP_NATIVE_PLUGIN_MODE_CONVERSATION_VIEWS,
   DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY, DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_MORE,
   DESKTOP_NATIVE_PLUGIN_MODE_RIGHT_GUIDE_MORE, DESKTOP_NATIVE_PLUGIN_MODE_ASSISTANT_ACTIONS,
+  DESKTOP_NATIVE_PLUGIN_MODE_ACTION_CARD,
   DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_SESSION_DETAILS,
   DESKTOP_NATIVE_PLUGIN_MODE_HERO_OPTIONS,
   DesktopNativePluginSurface, desktopNativePluginTarget,
@@ -2886,13 +2887,19 @@ struct DesktopWorkspace {
    * 气泡的「原版助手动作」：点击时只复核一次会话仍是当前真实会话且快照不在加载中，
    * 回复的 turn / endSeq 由面板在回调前用同一条 replyTail 确认（不做每轮渲染扫描）。
    */
-  private openAssistantActions(session: string, messageId: string, turn: number, endSeq: number): void {
+  private openAssistantActions(session: string, messageId: string, turn: number, endSeq: number,
+    cardId?: string): void {
     if (session.length === 0 || messageId.length === 0 || turn < 0 || endSeq < 0 ||
       !this.pluginShellAvailable(session)) { return; }
     const snapshot = this.workbenchSnapshot();
     if (snapshot === undefined || snapshot.sessionId !== session || snapshot.loading) { return; }
-    const target: string = desktopNativePluginAssistantTargetJson(messageId, turn, endSeq);
+    const target: string = desktopNativePluginAssistantTargetJson(messageId, turn, endSeq, cardId);
     if (target.length === 0) { return; }
+    if (cardId !== undefined) {
+      this.openPluginShellTarget(target, 'action-card', session, false, cardId,
+        DESKTOP_NATIVE_PLUGIN_MODE_ACTION_CARD);
+      return;
+    }
     this.openPluginShellTarget(target, 'assistant-actions', session, false, messageId,
       DESKTOP_NATIVE_PLUGIN_MODE_ASSISTANT_ACTIONS);
   }
@@ -2937,6 +2944,10 @@ struct DesktopWorkspace {
     }
     if (this.pluginShellTargetKind === 'assistant-actions') {
       return this.pluginShellMode === DESKTOP_NATIVE_PLUGIN_MODE_ASSISTANT_ACTIONS &&
+        this.pluginShellSession.length > 0 && this.pluginShellSession === this.sessionId;
+    }
+    if (this.pluginShellTargetKind === 'action-card') {
+      return this.pluginShellMode === DESKTOP_NATIVE_PLUGIN_MODE_ACTION_CARD &&
         this.pluginShellSession.length > 0 && this.pluginShellSession === this.sessionId;
     }
     if (this.pluginShellTargetKind === 'hero-options') {
@@ -10396,6 +10407,10 @@ struct DesktopWorkspace {
             onAssistantActions: (sessionId: string, messageId: string, turn: number,
               endSeq: number): void => {
               this.openAssistantActions(sessionId, messageId, turn, endSeq);
+            },
+            onOriginalActionCard: (sessionId: string, messageId: string, turn: number,
+              endSeq: number, cardId: string): void => {
+              this.openAssistantActions(sessionId, messageId, turn, endSeq, cardId);
             },
           onTimelineReceipt: (owner: string, tree: string, task: string): void => {
             this.requestTimeline(owner, tree, task);

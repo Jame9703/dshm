@@ -57,12 +57,12 @@ export function settingsHandoffSource(source, enabled = true) {
 }
 
 /*
- * 原生嵌入的十五种载体（settings 设置分区 / right-dock 右坞页签 / main-panel 原版 main 面板 /
+ * 原生嵌入的十六种载体（settings 设置分区 / right-dock 右坞页签 / main-panel 原版 main 面板 /
  * session-header 会话头弹窗 / session-panel 会话面板面 / shell-overlay ROOT 浮层 /
  * native-menu ArkUI 菜单投影 / command-menu 浏览器伴随命令菜单 / sidebar-more 侧栏行 More
  * 菜单 / right-guide-more 右栏 guide More 菜单 / conversation-views 会话视图面 /
  * assistant-actions 助手动作面 / hero-options 空白会话 hero 选项面 /
- * sidebar-session-details 侧栏详情面 / composer-dock 输入框坞面）都不该在这块 WebView 里起 onboarding：它属于桌面工作区
+ * sidebar-session-details 侧栏详情面 / composer-dock 输入框坞面 / action-card 动作卡面）都不该在这块 WebView 里起 onboarding：它属于桌面工作区
  * 的首启引导，不是插件正文的一部分。模式字符串与
  * `hostcore/plugins/dshm-native-plugin-surface/lib/client.js` 的 MODE_* 一一对应。
  */
@@ -82,12 +82,18 @@ const embeddedModesV12 = '["settings","right-dock","main-panel","session-header"
 const embeddedModesV13 = '["settings","right-dock","main-panel","session-header","shell-overlay","native-menu","command-menu","sidebar-more","right-guide-more","conversation-views","assistant-actions","hero-options","sidebar-session-details"]';
 // 上一轮（v14，十四种载体，含 session-panel）：整段替换成十五种载体版本，不叠第二条 guard。
 const embeddedModesV14 = '["settings","right-dock","main-panel","session-header","session-panel","shell-overlay","native-menu","command-menu","sidebar-more","right-guide-more","conversation-views","assistant-actions","hero-options","sidebar-session-details"]';
-const embeddedModes = '["settings","right-dock","main-panel","session-header","session-panel","shell-overlay","native-menu","command-menu","sidebar-more","right-guide-more","conversation-views","assistant-actions","hero-options","sidebar-session-details","composer-dock"]';
+// 上一轮（v15，十五种载体，含 composer-dock）：整段替换成十六种载体版本，不叠第二条 guard。
+const embeddedModesV15 = '["settings","right-dock","main-panel","session-header","session-panel","shell-overlay","native-menu","command-menu","sidebar-more","right-guide-more","conversation-views","assistant-actions","hero-options","sidebar-session-details","composer-dock"]';
+const embeddedModes = '["settings","right-dock","main-panel","session-header","session-panel","shell-overlay","native-menu","command-menu","sidebar-more","right-guide-more","conversation-views","assistant-actions","hero-options","sidebar-session-details","composer-dock","action-card"]';
 const onboardingGuard = '/* DSHM_EMBED_SKIP_ONBOARDING */if(' + embeddedModes + '.includes(globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__))return false;';
 
 export function settingsEmbedOnboardingSource(source) {
   const embedded = onboardingHook + onboardingGuard;
   if (source.includes(embedded)) return source;
+  // 已按上一轮（十五种载体，含 composer-dock）打过的树：只整段替换 guard 列表，不叠第二条 guard。
+  const withComposerDock = onboardingHook
+    + '/* DSHM_EMBED_SKIP_ONBOARDING */if(' + embeddedModesV15 + '.includes(globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__))return false;';
+  if (source.includes(withComposerDock)) return replaceOne(source, withComposerDock, embedded);
   // 已按上一轮（十四种载体，含 session-panel）打过的树：只整段替换 guard 列表，不叠第二条 guard。
   const withSessionPanel = onboardingHook
     + '/* DSHM_EMBED_SKIP_ONBOARDING */if(' + embeddedModesV14 + '.includes(globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__))return false;';
