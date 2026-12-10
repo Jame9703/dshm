@@ -49,6 +49,12 @@ MatePad Edge 的隔离 QA 包通过原生插件管理安装了 `@dr-co/dsh-skill
 
 MatePad Edge 的隔离 QA 包已用原版 Better Sidebar 0.33.0 展开底部面板。原生会话和独立右侧坞保持打开。窄视图以实际展开状态标记右侧面板，折叠的右侧面板可以与原版底部面板共存。
 
+### ArkTS 会话中的原版全局菜单（2026-12-10）
+
+会话标题的上下文菜单提供「原版插件操作」。它将当前会话交给 WebUI 的 `contextMenus` 服务，由原版 `shell.overlay` 显示注册的操作。透明浮层叠在原生工作台上，菜单关闭后释放嵌入视图。
+
+MatePad Edge 的隔离 QA 包用合成会话验证了原版 Markdown 复制与 Session 日志下载条目的显示。按 Escape 后，浮层销毁，原生会话和独立右坞仍可见。浏览器测试另行验证了原版菜单自身的 Escape 关闭行为。
+
 整页 DOM 皮肤的装饰效果仍限于 WebUI 渲染区域。
 
 ## 窗口三键

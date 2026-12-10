@@ -48,6 +48,7 @@ function boot(source, mode, fixture = {}) {
     document: {
       documentElement: node,
       head: { appendChild() {} },
+      body: fixture.documentBody ?? null,
       querySelector: fixture.querySelector ?? (() => null),
       createElement: () => ({ dataset: {} }),
     },
@@ -224,6 +225,137 @@ function checkSessionHeaderMissing(source) {
 }
 
 /*
+ * ROOT 浮层（mode `shell-overlay`）：
+ *   · 只用 stock `ctx.contextMenus.open({kind:'sessionHeader', value:{sessionId}}, point)` 开菜单；
+ *   · `ready` 要"台账目标就是这条会话"且 `[data-context-menu][role="menu"]` 真的在屏；
+ *   · 上屏过一次后转终态 ⇒ 短宽限内回来就撤销，仍是终态才 `closeRequested`，随后不再排表；
+ *   · `snapshot()` 沿用 surface 形状（`sections=[]`、`selected=''`），`select()` 恒 false。
+ */
+function checkShellOverlay(source) {
+  const timers = [];
+  let nextId = 1;
+  let marker = false;
+  let target = { kind: 'sessionHeader', value: { sessionId: 'fixture-session' } };
+  const listeners = new Set();
+  const opened = [];
+  const menus = {
+    active: {
+      getSnapshot: () => target,
+      subscribe: (run) => {
+        listeners.add(run);
+        return () => { listeners.delete(run); };
+      },
+    },
+    registeredKinds: { getSnapshot: () => ['sessionHeader'] },
+    open: (t, point) => { opened.push({ target: t, point }); },
+    close: () => { opened.push({ closed: true }); },
+  };
+  const state = boot(source, 'shell-overlay', {
+    globals: {
+      __DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__: 'fixture-session',
+      innerWidth: 80,
+      innerHeight: 160,
+      __DSHM_OPEN_WORKSPACE_SESSION__: (id) => {
+        assert.equal(id, 'fixture-session');
+        return true;
+      },
+      setTimeout: (run) => { const id = nextId++; timers.push({ id, run, done: false }); return id; },
+      clearTimeout: (id) => { for (const timer of timers) if (timer.id === id) timer.done = true; },
+    },
+    ctx: { contextMenus: menus },
+    querySelector: (selector) => marker && selector === '[data-context-menu][role="menu"]' ? {} : null,
+    documentBody: {},
+  });
+  const runNext = () => {
+    const timer = timers.find((item) => !item.done);
+    if (timer === undefined) return false;
+    timer.done = true;
+    timer.run();
+    return true;
+  };
+  const fire = () => { for (const run of Array.from(listeners)) run(); };
+
+  assert.equal(state.panel, undefined);
+  let snapshot = state.api.snapshot();
+  assert.equal(snapshot.mode, 'shell-overlay');
+  assert.equal(snapshot.ready, false);
+  assert.equal(snapshot.sections.length, 0);
+  assert.equal(snapshot.selected, '');
+  // 只有 stock open，而且目标/开点都是显式给的。
+  assert.equal(opened.length, 1);
+  assert.equal(opened[0].target.kind, 'sessionHeader');
+  assert.equal(opened[0].target.value.sessionId, 'fixture-session');
+  assert.equal(opened[0].point.x, 40);
+  assert.equal(opened[0].point.y, 80);
+  assert.equal(state.api.select('sessionHeader'), false);
+
+  // 浏览器异步解析菜单内容时，复查只等待上屏，原版 open 只调用一次。
+  assert.equal(runNext(), true);
+  assert.equal(runNext(), true);
+  assert.equal(opened.length, 1);
+  assert.equal(state.api.snapshot().ready, false);
+  marker = true;
+  assert.equal(runNext(), true);
+  snapshot = state.api.snapshot();
+  assert.equal(snapshot.ready, true);
+  assert.equal(snapshot.sessionId, 'fixture-session');
+
+  // 终态 → 宽限内又上屏：不判结束（覆盖退出动画 / toast 换面）。
+  target = null;
+  marker = false;
+  fire();
+  assert.equal(state.api.snapshot().ready, false);
+  target = { kind: 'sessionHeader', value: { sessionId: 'fixture-session' } };
+  marker = true;
+  fire();
+  assert.equal(state.api.snapshot().ready, true);
+  assert.equal(state.api.snapshot().closeRequested, false);
+
+  // 再转终态并走完宽限：closeRequested 为真，之后不再排任何定时器。
+  target = null;
+  marker = false;
+  fire();
+  assert.equal(runNext(), true, 'grace timer must be pending');
+  assert.equal(state.api.snapshot().closeRequested, true);
+  assert.equal(runNext(), false, 'no polling after close');
+  assert.equal(listeners.size, 0, 'watch must be released after close');
+  assert.equal(opened.length, 1, 'the same document must only initiate one menu');
+}
+
+/** 缺会话 / 缺 provider：落明确原因，不空转、不抛。 */
+function checkShellOverlayErrors(source) {
+  const missing = boot(source, 'shell-overlay', {
+    ctx: {},
+    globals: {
+      setTimeout: () => { throw new Error('missing-session must not schedule a retry'); },
+      clearTimeout() {},
+    },
+  });
+  assert.equal(missing.api.snapshot().ready, false);
+  assert.equal(missing.api.snapshot().error, 'missing-session');
+
+  // provider 迟到：有界重试等到预算用尽，仍是明确原因、ready 保持 false。
+  const timers = [];
+  let nextId = 1;
+  const noProvider = boot(source, 'shell-overlay', {
+    globals: {
+      __DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__: 'fixture-session',
+      setTimeout: (run) => { const id = nextId++; timers.push({ id, run, done: false }); return id; },
+      clearTimeout: (id) => { for (const timer of timers) if (timer.id === id) timer.done = true; },
+    },
+  });
+  for (let spins = 0; spins < 64; spins += 1) {
+    const timer = timers.find((item) => !item.done);
+    if (timer === undefined) break;
+    timer.done = true;
+    timer.run();
+  }
+  assert.equal(noProvider.api.snapshot().ready, false);
+  assert.equal(noProvider.api.snapshot().error, 'context-menu-unavailable');
+  assert.equal(timers.length <= 21, true, 'retry budget must stay bounded');
+}
+
+/*
  * pack 补丁 fixture：只给 `.headerUtilities` owner 加会话范围属性，锚点唯一。
  * 连带证明 idempotent（第二次原样返回）与 fail loudly（锚点/符号缺失即抛）。
  */
@@ -277,7 +409,7 @@ function checkSessionHeaderPanelPatch() {
 const picker = 'const onboardingActive=useSessions(state=>{return true;}); onboardingActive';
 const adapted = settingsEmbedOnboardingSource(picker);
 assert.equal(settingsEmbedOnboardingSource(adapted), adapted);
-for (const mode of [undefined, 'settings', 'right-dock', 'main-panel', 'session-header']) {
+for (const mode of [undefined, 'settings', 'right-dock', 'main-panel', 'session-header', 'shell-overlay']) {
   const active = runInNewContext(adapted, {
     __DSHM_NATIVE_PLUGIN_SURFACE_MODE__: mode,
     useSessions: (use) => use({}),
@@ -290,6 +422,8 @@ checkDock(original);
 checkMainPanel(original);
 checkSessionHeader(original);
 checkSessionHeaderMissing(original);
+checkShellOverlay(original);
+checkShellOverlayErrors(original);
 checkSessionHeaderPatch();
 checkSessionHeaderPanelPatch();
 if (process.argv.includes('--self-test')) {
@@ -310,9 +444,19 @@ if (process.argv.includes('--self-test')) {
     'const present = true;');
   assert.ok(headerNoProbe !== original, 'expected session header probe mutation anchor was not found');
   assert.throws(() => checkSessionHeader(headerNoProbe));
+  // ROOT 浮层：ready 不再看真实菜单锚点 ⇒ fixture 必须红。
+  const overlayNoProbe = original.replace(
+    'const live = overlayMenuPresent() && overlayMenuActive(ctx);',
+    'const live = true;');
+  assert.ok(overlayNoProbe !== original, 'expected shell overlay probe mutation anchor was not found');
+  assert.throws(() => checkShellOverlay(overlayNoProbe));
+  // 没上屏过就判结束 ⇒ 宽限语义被破坏，fixture 必须红。
+  const overlayNoShown = original.replace('overlay.shown = true;', 'overlay.shown = overlay.shown;');
+  assert.ok(overlayNoShown !== original, 'expected shell overlay shown mutation anchor was not found');
+  assert.throws(() => checkShellOverlay(overlayNoShown));
   mutants.forEach((source) => {
     assert.ok(source !== original, 'expected mutation anchor was not found');
     assert.throws(() => check(source));
   });
 }
-console.log('Native plugin settings, right-dock, main panels and session header passed.');
+console.log('Native plugin settings, right-dock, main panels, session header and shell overlay passed.');

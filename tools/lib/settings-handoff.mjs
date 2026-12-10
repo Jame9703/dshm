@@ -57,14 +57,14 @@ export function settingsHandoffSource(source, enabled = true) {
 }
 
 /*
- * 原生嵌入的四种载体（settings 设置分区 / right-dock 右坞页签 / main-panel 原版 main 面板 /
- * session-header 会话头弹窗）都不该在这块 WebView 里起 onboarding：它属于桌面工作区的首启引导，
- * 不是插件正文的一部分。
+ * 原生嵌入的五种载体（settings 设置分区 / right-dock 右坞页签 / main-panel 原版 main 面板 /
+ * session-header 会话头弹窗 / shell-overlay ROOT 浮层）都不该在这块 WebView 里起 onboarding：
+ * 它属于桌面工作区的首启引导，不是插件正文的一部分。
  * 模式字符串与 `hostcore/plugins/dshm-native-plugin-surface/lib/client.js` 的 MODE_* 一一对应。
  */
 const onboardingHook = 'onboardingActive=useSessions(state=>{';
 const settingsOnlyGuard = '/* DSHM_EMBED_SKIP_ONBOARDING */if(globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__==="settings")return false;';
-const onboardingGuard = '/* DSHM_EMBED_SKIP_ONBOARDING */if(["settings","right-dock","main-panel","session-header"].includes(globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__))return false;';
+const onboardingGuard = '/* DSHM_EMBED_SKIP_ONBOARDING */if(["settings","right-dock","main-panel","session-header","shell-overlay"].includes(globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__))return false;';
 
 export function settingsEmbedOnboardingSource(source) {
   const embedded = onboardingHook + onboardingGuard;

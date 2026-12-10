@@ -141,7 +141,8 @@ import { desktopDockCloseFloat, desktopDockCloseTab, desktopDockFloat, desktopDo
 import type { DesktopDockChatTarget, DesktopDockFloat, DesktopDockLayout, DesktopDockPane, DesktopDockRect, DesktopDockTab } from '../desktop/DesktopRightDock';
 import { readDesktopDock, readDesktopDockTerminals, saveDesktopDock } from '../desktop/DesktopRightDockPreference';
 import { DESKTOP_NATIVE_PLUGIN_MODE_MAIN_PANEL, DESKTOP_NATIVE_PLUGIN_MODE_RIGHT_DOCK,
-  DesktopNativePluginSurface } from '../desktop/DesktopNativePluginSurface';
+  DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY, DesktopNativePluginSurface, desktopNativePluginTarget }
+  from '../desktop/DesktopNativePluginSurface';
 import { DesktopBrowserHistory } from '../desktop/DesktopBrowserHistory';
 import { copyDesktopReferenceImage, DesktopReferenceAction, openDesktopReferenceFile, saveDesktopReferenceFile } from '../desktop/DesktopReferenceActions';
 import { DesktopReferenceSource } from '../desktop/DesktopReferenceActions';
@@ -460,7 +461,7 @@ struct DesktopWorkspace {
   @StorageProp('dshHostBootError') @Watch('onDirectWorkspaceHostError') private hostError: string = '';
   @LocalStorageLink('dshDesktopWorkspaceActive') private active: boolean = false;
   @LocalStorageLink('dshDesktopWorkspaceId') private workspaceId: string = '';
-  @LocalStorageLink('dshDesktopSessionId') private sessionId: string = '';
+  @LocalStorageLink('dshDesktopSessionId') @Watch('onPluginShellSessionChanged') private sessionId: string = '';
   // 会话子窗（通知/多窗口打开）的启动目标：由 EntryAbility 写入本窗 LocalStorage，选中后清空。
   @LocalStorageProp('dshStartupMainWindow') private startupMainWindow: boolean = true;
   @LocalStorageLink('dshDesktopSelectionHost') private selectionHost: string = '';
@@ -665,7 +666,7 @@ struct DesktopWorkspace {
   @State @Watch('publishWindowTitle') private selectedTitle: ResourceStr = '';
   @State private selectedSessionDirectory: string = '';
   @State private referenceOffer: DesktopFileReferenceOffer | undefined = undefined;
-  @State private ready: boolean = false;
+  @State @Watch('onPluginShellHostReadyChanged') private ready: boolean = false;
   @State private error: string = '';
   @State private switching: boolean = false;
   // Nonreactive guard for the native draft-switch prompt; no rendering change while it is up.
@@ -698,6 +699,11 @@ struct DesktopWorkspace {
    */
   private settingsWebIntent: string = '';
   @State @Watch('onPanelChanged') private panel: string = 'session';
+  /**
+   * 原版插件**全局菜单**浮层的归属会话：非空即在工作台顶层挂载一份同源 ArkWeb 宿主，
+   * 空串 = 未打开（组件整棵销毁，WebView 不常驻）。切会话 / 换宿主 / 面板切换都会清零。
+   */
+  @State private pluginShellSession: string = '';
   @State private pluginName: string = '';
   @State private pluginLocation: DesktopPluginLocation = { kind: 'list', name: '', rowId: '' };
   private pluginTitle: string = '';
@@ -1212,6 +1218,7 @@ struct DesktopWorkspace {
   }
 
   onPageHide(): void {
+    this.closePluginShellOverlay();
     this.cancelWaitingDraftSend();
     // 碰一碰：页面隐藏不是 detach，文件留在接收器队列；回到前台再补发，不空转。
     this.knockReadyDestination = '';
@@ -1257,7 +1264,7 @@ struct DesktopWorkspace {
   }
 
   private onPanelChanged(): void {
-    if (this.panel !== 'session') { this.clearDirectWorkspaceBodyHandoff(); }
+    if (this.panel !== 'session') { this.closePluginShellOverlay(); this.clearDirectWorkspaceBodyHandoff(); }
     if (this.panel !== 'plugins') { this.rememberedPlugin = undefined; }
     if (this.panel !== 'schedule') { this.rememberedSchedule = undefined; }
     this.rememberLocalPage();
@@ -1379,6 +1386,8 @@ struct DesktopWorkspace {
   }
 
   private onHostChanged(): void {
+    // 换宿主 / 宿主失联：浮层宿主必须立刻销毁，不能把旧宿主的菜单留在新宿主上。
+    this.closePluginShellOverlay();
     if (!this.pageActive) {
       return;
     }
@@ -2813,7 +2822,46 @@ struct DesktopWorkspace {
 
   private workbenchSessionTitleActions(): MenuElement[] {
     const target = this.workbenchSessionId();
-    return target.length > 0 && !this.workbenchSeedOwns(target) ? this.sessionTitleActions(target) : [];
+    if (target.length === 0 || this.workbenchSeedOwns(target)) { return []; }
+    const actions: DesktopMenuEntry[] = this.sessionTitleActions(target);
+    // 只在**主区当前真实会话 + 宿主就绪**时补一项「原版插件操作」：它打开的是工作台级浮层，
+    // 归属会话在点击那一刻锁定（`pluginShellSession`），不随后续切换漂移。
+    if (actions.length > 0 && this.pluginShellAvailable(target)) {
+      actions.push({ value: $r('app.string.desktop_native_plugin_shell_menu'), separatorBefore: true,
+        icon: $r('app.media.dsh_plugin_pinwheel_outline'),
+        action: (): void => { this.openPluginShellOverlay(target); } });
+    }
+    return actions;
+  }
+
+  /**
+   * 全局菜单入口的可用性：当前主区会话必须**就是这个真实会话**（不是种子页 / 已归档），
+   * 且宿主在线（`ready` + 可加载的启动地址）。与 `pluginLaunchUrl` 的口径一致。
+   */
+  private pluginShellAvailable(id: string): boolean {
+    return id.length > 0 && id === this.sessionId && id === this.workbenchSessionId() &&
+      this.panel === 'session' && !this.settingsOpen && this.pageVisible && this.ready &&
+      !this.archivedIds.has(id) && desktopNativePluginTarget(this.hostUrl).length > 0;
+  }
+
+  private openPluginShellOverlay(id: string): void {
+    if (!this.pluginShellAvailable(id)) { return; }
+    this.pluginShellSession = id;
+  }
+
+  private closePluginShellOverlay(): void {
+    if (this.pluginShellSession.length === 0) { return; }
+    this.pluginShellSession = '';
+  }
+
+  /** 会话切换 = 浮层宿主整棵销毁（页面里的"全局菜单"属于旧会话，不能接着画在新会话上）。 */
+  private onPluginShellSessionChanged(): void {
+    this.closePluginShellOverlay();
+  }
+
+  /** 宿主失联（ready 掉线）同样销毁：浮层没有宿主就没有可画的内容。 */
+  private onPluginShellHostReadyChanged(): void {
+    if (!this.ready) { this.closePluginShellOverlay(); }
   }
 
   private workbenchSessionOpenInApp(): DesktopOpenInAppMenu | undefined {
@@ -11740,10 +11788,32 @@ struct DesktopWorkspace {
       .accessibilityLevel(this.accountOnboarding.visible ? 'no-hide-descendants' : 'auto')
   }
 
+  /**
+   * 原版插件**全局菜单**浮层：工作台顶层、铺满整个工作台视口，内部就是一份同源 ArkWeb 宿主。
+   *
+   * 【为什么放在顶层 Stack】浮层要盖住侧栏 / 顶栏 / 右坞这些原生骨架，但原生会话、菜单与
+   * 沉浸材质一律不动；只有页面就绪后，这一层才接管指针。
+   * 【为什么 `if` 包住】宿主带 WebView：关闭 / 切会话 / 页面隐藏即整棵销毁，不常驻。
+   */
+  @Builder
+  private PluginShellOverlay() {
+    DesktopNativePluginSurface({ launchUrl: this.hostUrl, mode: DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY,
+      sessionId: this.pluginShellSession,
+      onClose: (): void => { this.closePluginShellOverlay(); } })
+      .width('100%').height('100%')
+      // 容器自身不参与命中：等待期间原生工作台照常可点，就绪后由页面整页接管。
+      .hitTestBehavior(HitTestMode.None)
+  }
+
   build() {
     // The ability color mode drives the workspace and its native material surfaces.
     Stack() {
       this.WorkbenchContent()
+      if (this.pluginShellSession.length > 0 && this.pageVisible && !this.settingsOpen &&
+        this.panel === 'session' && this.pluginShellSession === this.sessionId && this.ready &&
+        desktopNativePluginTarget(this.hostUrl).length > 0) {
+        this.PluginShellOverlay()
+      }
       if (this.accountOnboarding.visible) {
         DesktopAccountOnboardingLayer({ view: this.accountOnboarding, contentWidth: this.workbenchWidth,
           controller: this.data?.onboarding, localePreference: this.data?.accountLanguagePreference() ?? 'system',
@@ -11779,6 +11849,12 @@ struct DesktopWorkspace {
       if (event.type === KeyType.Up) {
         this.sidebarContextKeys.delete(event.keyCode);
         observeDesktopApprovalKeyRelease(this.getUIContext(), event);
+      }
+      if (this.pluginShellSession.length > 0 && event.type === KeyType.Down &&
+        event.keyCode === KeyCode.KEYCODE_ESCAPE) {
+        this.closePluginShellOverlay();
+        event.stopPropagation();
+        return true;
       }
       if (this.sidebarRowContext !== undefined && event.type === KeyType.Down && event.keyCode === KeyCode.KEYCODE_ESCAPE) {
         const context = this.sidebarRowContext;

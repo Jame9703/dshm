@@ -21,6 +21,12 @@
     { "name": "desktop_native_plugin_session_title", "value": "Plugin tools" },
     { "name": "desktop_native_plugin_session_loading", "value": "Loading session plugin tools…" },
     { "name": "desktop_native_plugin_session_unavailable", "value": "No host address is available, so session plugin tools cannot open." },
-    { "name": "desktop_native_plugin_session_failed", "value": "Session plugin tools failed to load. Please retry." }
+    { "name": "desktop_native_plugin_session_failed", "value": "Session plugin tools failed to load. Please retry." },
+    { "name": "desktop_native_plugin_shell_menu", "value": "Original plugin actions" },
+    { "name": "desktop_native_plugin_shell_title", "value": "Original plugin actions" },
+    { "name": "desktop_native_plugin_shell_loading", "value": "Opening original plugin actions…" },
+    { "name": "desktop_native_plugin_shell_unavailable", "value": "No host address is available, so original plugin actions cannot open." },
+    { "name": "desktop_native_plugin_shell_failed", "value": "Original plugin actions failed to load. Please retry." },
+    { "name": "desktop_native_plugin_shell_close", "value": "Close" }
   ]
 }

@@ -36,6 +36,15 @@ export const DESKTOP_NATIVE_PLUGIN_MODE_MAIN_PANEL: string = 'main-panel';
  * 锚在会话正文之上、原生会话本身不动（见 DesktopConversationPane 的浮层）。
  */
 export const DESKTOP_NATIVE_PLUGIN_MODE_SESSION_HEADER: string = 'session-header';
+/**
+ * 工作台全局浮层：原生工作台之上、按需打开的**原版插件全局菜单**。
+ *
+ * 与 `session-header` 的区别：浮层盖住**整个工作台视口**（由 DesktopWorkspace 顶层 Stack 承担），
+ * 页面自己铺透明底，原生只垫一层与页面共面的 ArkWeb（`backgroundColor(Color.Transparent)`，
+ * 同 PetWeb 的既有做法），就绪态**不画**原生标题 / 分区 chips；加载与失败是一块有界、可关闭的卡片。
+ * 会话归属沿用 `session-header` 的注入（精确会话 id），页面据此判断"当前本地会话的全局菜单"。
+ */
+export const DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY: string = 'shell-overlay';
 
 const STATE_UNAVAILABLE: string = 'unavailable';
 const STATE_LOADING: string = 'loading';
@@ -84,6 +93,9 @@ export function desktopNativePluginSurfaceMode(value: string): string {
   }
   if (value === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_HEADER) {
     return DESKTOP_NATIVE_PLUGIN_MODE_SESSION_HEADER;
+  }
+  if (value === DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY) {
+    return DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY;
   }
   return DESKTOP_NATIVE_PLUGIN_MODE_SETTINGS;
 }
@@ -286,11 +298,16 @@ export struct DesktopNativePluginSurface {
     this.loadSurface();
   }
 
-  /** 宿主形态是否属于"整页宿主"（右侧坞 / 主区插件面板 / 会话头部浮层）：这类页面的首帧比设置分区慢。 */
+  /** 宿主形态是否属于"整页宿主"（右侧坞 / 主区插件面板 / 会话头部浮层 / 全局浮层）：这类页面的首帧比设置分区慢。 */
   private pageHost(): boolean {
     const mode: string = desktopNativePluginSurfaceMode(this.mode);
     return mode === DESKTOP_NATIVE_PLUGIN_MODE_RIGHT_DOCK || mode === DESKTOP_NATIVE_PLUGIN_MODE_MAIN_PANEL ||
-      mode === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_HEADER;
+      mode === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_HEADER || mode === DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY;
+  }
+
+  /** 工作台全局浮层：透明底、无原生标题 / 分区 chips，加载与失败走有界可关闭卡片。 */
+  private shellOverlayMode(): boolean {
+    return desktopNativePluginSurfaceMode(this.mode) === DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY;
   }
 
   private navigationTimeout(): number {
@@ -359,7 +376,8 @@ export struct DesktopNativePluginSurface {
     const session: string = JSON.stringify(this.sessionId);
     const hostMode: string = desktopNativePluginSurfaceMode(this.mode);
     const sessionAssignment: string = hostMode === DESKTOP_NATIVE_PLUGIN_MODE_RIGHT_DOCK ||
-      hostMode === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_HEADER ?
+      hostMode === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_HEADER ||
+      hostMode === DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY ?
       `globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__ = ${session};` : '';
     const script: string = `if (window === window.top) { try {
       globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__ = ${mode};
@@ -477,6 +495,14 @@ export struct DesktopNativePluginSurface {
 
   private consume(text: string): void {
     const snapshot: DesktopNativePluginSnapshot = parseDesktopNativePluginSnapshot(text);
+    // 全局菜单退出后会上报 ready=false 和 closeRequested=true。先释放浮层，恢复原生工作台的输入。
+    if (snapshot.closeRequested && (snapshot.ready || this.shellOverlayMode())) {
+      if (!this.closedOnce) {
+        this.closedOnce = true;
+        this.onClose();
+      }
+      return;
+    }
     if (!snapshot.ready) {
       return;
     }
@@ -490,10 +516,6 @@ export struct DesktopNativePluginSurface {
       this.selected = snapshot.selected;
       // 页面确认了新的选中 ⇒ 之前"被拒绝"的提示已过期。
       this.notice = '';
-    }
-    if (snapshot.closeRequested && !this.closedOnce) {
-      this.closedOnce = true;
-      this.onClose();
     }
   }
 
@@ -564,6 +586,9 @@ export struct DesktopNativePluginSurface {
     if (mode === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_HEADER) {
       return $r('app.string.desktop_native_plugin_session_title');
     }
+    if (mode === DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY) {
+      return $r('app.string.desktop_native_plugin_shell_title');
+    }
     return $r('app.string.desktop_native_plugin_surface_title');
   }
 
@@ -574,6 +599,9 @@ export struct DesktopNativePluginSurface {
     }
     if (mode === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_HEADER) {
       return $r('app.string.desktop_native_plugin_session_loading');
+    }
+    if (mode === DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY) {
+      return $r('app.string.desktop_native_plugin_shell_loading');
     }
     return $r('app.string.desktop_native_plugin_surface_loading');
   }
@@ -586,6 +614,9 @@ export struct DesktopNativePluginSurface {
     if (mode === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_HEADER) {
       return $r('app.string.desktop_native_plugin_session_unavailable');
     }
+    if (mode === DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY) {
+      return $r('app.string.desktop_native_plugin_shell_unavailable');
+    }
     return $r('app.string.desktop_native_plugin_surface_unavailable');
   }
 
@@ -597,6 +628,9 @@ export struct DesktopNativePluginSurface {
     if (mode === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_HEADER) {
       return $r('app.string.desktop_native_plugin_session_failed');
     }
+    if (mode === DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY) {
+      return $r('app.string.desktop_native_plugin_shell_failed');
+    }
     return $r('app.string.desktop_native_plugin_surface_failed');
   }
 
@@ -605,9 +639,57 @@ export struct DesktopNativePluginSurface {
       $r('app.string.desktop_native_plugin_main_empty') : $r('app.string.desktop_native_plugin_surface_empty');
   }
 
+  /**
+   * 全局浮层的加载 / 失败态：一块有界、可关闭的卡片，四周留空让原生工作台照常接收点击。
+   * 卡片外层的 100% 容器用 `HitTestMode.Transparent`（子节点照常响应，不阻塞下层兄弟）。
+   */
+  @Builder
+  private shellStateCard() {
+    if (this.surfaceState !== STATE_READY) {
+      Column() {
+        Column({ space: 10 }) {
+          if (this.surfaceState === STATE_LOADING) {
+            Progress({ value: 25, total: 100, type: ProgressType.Linear }).width(140)
+          }
+          Text(this.surfaceState === STATE_UNAVAILABLE ? this.unavailableRes() :
+            this.surfaceState === STATE_FAILED ? this.failedRes() : this.loadingRes())
+            .fontSize(13).fontColor($r('sys.color.font_secondary')).textAlign(TextAlign.Center)
+          if (this.surfaceState === STATE_UNAVAILABLE) {
+            Text($r('app.string.desktop_native_plugin_surface_origin'))
+              .fontSize(11).fontColor($r('sys.color.font_tertiary')).textAlign(TextAlign.Center)
+          }
+          Row({ space: 8 }) {
+            if (this.surfaceState === STATE_FAILED) {
+              Button($r('app.string.desktop_native_plugin_surface_retry'), { buttonStyle: ButtonStyleMode.NORMAL })
+                .key('desktopNativePluginShellRetry').height(32).fontSize(12).focusOnTouch(false)
+                .constraintSize({ minWidth: 64 }).padding({ left: 12, right: 12 }).borderRadius(8)
+                .backgroundColor(Color.Transparent).border({ width: 0.5, color: $r('app.color.workspace_border') })
+                .fontColor($r('sys.color.font_primary')).onClick((): void => { this.reload(); })
+            }
+            Button($r('app.string.desktop_native_plugin_shell_close'), { buttonStyle: ButtonStyleMode.NORMAL })
+              .key('desktopNativePluginShellClose').height(32).fontSize(12).focusOnTouch(false)
+              .constraintSize({ minWidth: 64 }).padding({ left: 12, right: 12 }).borderRadius(8)
+              .backgroundColor(Color.Transparent).border({ width: 0.5, color: $r('app.color.workspace_border') })
+              .fontColor($r('sys.color.font_primary')).onClick((): void => { this.onClose(); })
+          }
+        }
+        .width('86%').constraintSize({ minWidth: 220, maxWidth: 320 })
+        .padding({ left: 16, right: 16, top: 16, bottom: 16 }).borderRadius(16)
+        .backgroundColor($r('app.color.workspace_panel'))
+        .border({ width: 0.5, color: $r('app.color.workspace_border') })
+        .shadow({ radius: 20, offsetX: 0, offsetY: 3, color: '#17000000' })
+        .accessibilityDescription(this.headerRes())
+      }
+      .width('100%').height('100%').justifyContent(FlexAlign.Center).alignItems(HorizontalAlign.Center)
+      .hitTestBehavior(HitTestMode.Transparent)
+    }
+  }
+
   @Builder
   private statusOverlay() {
-    if (this.surfaceState === STATE_LOADING) {
+    if (this.shellOverlayMode()) {
+      this.shellStateCard()
+    } else if (this.surfaceState === STATE_LOADING) {
       Column({ space: 10 }) {
         Progress({ value: 25, total: 100, type: ProgressType.Linear }).width(160)
         Text(this.loadingRes())
@@ -689,86 +771,105 @@ export struct DesktopNativePluginSurface {
     .padding({ left: this.compact ? 16 : 20, right: this.compact ? 16 : 20, top: 12, bottom: 12 })
   }
 
+  /** 页面底色：全局浮层透明（露出原生工作台），其余形态沿用设置面板 / 主区画布底色。 */
+  private pageBackground(): ResourceColor {
+    if (this.shellOverlayMode()) {
+      return Color.Transparent;
+    }
+    return desktopNativePluginSurfaceMode(this.mode) === DESKTOP_NATIVE_PLUGIN_MODE_MAIN_PANEL ?
+      $r('app.color.workspace_canvas') : $r('app.color.desktop_settings_panel');
+  }
+
+  @Builder
+  private pageWeb() {
+    Web({ src: 'about:blank', controller: this.controller, incognitoMode: true })
+      .key('desktopNativePluginSurfacePage')
+      .darkMode(WebDarkMode.Auto)
+      .forceDarkAccess(false)
+      .accessibilityText(this.headerRes())
+      .width('100%').height('100%')
+      .backgroundColor(this.pageBackground())
+      .opacity(this.surfaceState === STATE_READY ? 1 : 0)
+      .hitTestBehavior(this.surfaceState === STATE_READY ? HitTestMode.Default : HitTestMode.None)
+      .accessibilityLevel(this.surfaceState === STATE_READY ? 'auto' : 'no-hide-descendants')
+      .javaScriptAccess(true)
+      .domStorageAccess(true)
+      .databaseAccess(false)
+      .fileAccess(false)
+      .geolocationAccess(false)
+      .mixedMode(MixedMode.None)
+      .allowWindowOpenMethod(false)
+      .multiWindowAccess(false)
+      .runJavaScriptOnDocumentStart(this.startScripts())
+      .onControllerAttached((): void => {
+        this.controllerAttached = true;
+        this.loadSurface();
+      })
+      .onPageBegin((event: OnPageBeginEvent): void => {
+        // 失败时会把 src 退回 about:blank；那次 begin 不能把失败卡改回"加载中"。
+        if (event.url === 'about:blank') {
+          return;
+        }
+        this.stop();
+        this.documentEpoch++;
+        this.busy = false;
+        this.readyDoc = false;
+        this.surfaceState = STATE_LOADING;
+      })
+      .onPageEnd((event: OnPageEndEvent): void => {
+        if (!this.alive || !this.acceptDocument(event.url)) {
+          return;
+        }
+        this.readyDoc = true;
+        this.bridgeDeadline = Date.now() + (this.pageHost() ?
+          this.navigationTimeout() : BRIDGE_TIMEOUT_MS);
+        this.startPolling();
+        this.poll().catch((): void => {});
+      })
+      .onErrorReceive((event: OnErrorReceiveEvent): void => {
+        if (this.alive && event.request.isMainFrame()) {
+          this.fail();
+        }
+      })
+      .onHttpErrorReceive((event: OnHttpErrorReceiveEvent): void => {
+        if (this.alive && event.request.isMainFrame() && event.response.getResponseCode() >= 400) {
+          this.fail();
+        }
+      })
+      .onRenderExited((_event: OnRenderExitedEvent): void => {
+        if (this.alive) {
+          this.fail();
+        }
+      })
+      .onLoadIntercept((event: OnLoadInterceptEvent): boolean => this.intercept(event))
+      .onPermissionRequest((event: OnPermissionRequestEvent): void => { event.request.deny(); })
+      .onShowFileSelector((event: OnShowFileSelectorEvent): boolean => {
+        event.result.handleFileList([]);
+        return true;
+      })
+      .onAlert((event: OnAlertEvent): boolean => { event.result.handleCancel(); return true; })
+      .onConfirm((event: OnConfirmEvent): boolean => { event.result.handleCancel(); return true; })
+      .onPrompt((event: OnPromptEvent): boolean => { event.result.handleCancel(); return true; })
+  }
+
   build() {
     Column({ space: 0 }) {
-      this.selectorRow()
-      Divider().color($r('sys.color.comp_divider'))
+      if (!this.shellOverlayMode()) {
+        this.selectorRow()
+        Divider().color($r('sys.color.comp_divider'))
+      }
       Stack({ alignContent: Alignment.TopStart }) {
         if (this.surfaceState !== STATE_UNAVAILABLE) {
-          Web({ src: 'about:blank', controller: this.controller, incognitoMode: true })
-            .key('desktopNativePluginSurfacePage')
-            .darkMode(WebDarkMode.Auto)
-            .forceDarkAccess(false)
-            .accessibilityText(this.headerRes())
-            .width('100%').height('100%')
-            .opacity(this.surfaceState === STATE_READY ? 1 : 0)
-            .hitTestBehavior(this.surfaceState === STATE_READY ? HitTestMode.Default : HitTestMode.None)
-            .accessibilityLevel(this.surfaceState === STATE_READY ? 'auto' : 'no-hide-descendants')
-            .javaScriptAccess(true)
-            .domStorageAccess(true)
-            .databaseAccess(false)
-            .fileAccess(false)
-            .geolocationAccess(false)
-            .mixedMode(MixedMode.None)
-            .allowWindowOpenMethod(false)
-            .multiWindowAccess(false)
-            .runJavaScriptOnDocumentStart(this.startScripts())
-            .onControllerAttached((): void => {
-              this.controllerAttached = true;
-              this.loadSurface();
-            })
-            .onPageBegin((event: OnPageBeginEvent): void => {
-              // 失败时会把 src 退回 about:blank；那次 begin 不能把失败卡改回"加载中"。
-              if (event.url === 'about:blank') {
-                return;
-              }
-              this.stop();
-              this.documentEpoch++;
-              this.busy = false;
-              this.readyDoc = false;
-              this.surfaceState = STATE_LOADING;
-            })
-            .onPageEnd((event: OnPageEndEvent): void => {
-              if (!this.alive || !this.acceptDocument(event.url)) {
-                return;
-              }
-              this.readyDoc = true;
-              this.bridgeDeadline = Date.now() + (this.pageHost() ?
-                this.navigationTimeout() : BRIDGE_TIMEOUT_MS);
-              this.startPolling();
-              this.poll().catch((): void => {});
-            })
-            .onErrorReceive((event: OnErrorReceiveEvent): void => {
-              if (this.alive && event.request.isMainFrame()) {
-                this.fail();
-              }
-            })
-            .onHttpErrorReceive((event: OnHttpErrorReceiveEvent): void => {
-              if (this.alive && event.request.isMainFrame() && event.response.getResponseCode() >= 400) {
-                this.fail();
-              }
-            })
-            .onRenderExited((_event: OnRenderExitedEvent): void => {
-              if (this.alive) {
-                this.fail();
-              }
-            })
-            .onLoadIntercept((event: OnLoadInterceptEvent): boolean => this.intercept(event))
-            .onPermissionRequest((event: OnPermissionRequestEvent): void => { event.request.deny(); })
-            .onShowFileSelector((event: OnShowFileSelectorEvent): boolean => {
-              event.result.handleFileList([]);
-              return true;
-            })
-            .onAlert((event: OnAlertEvent): boolean => { event.result.handleCancel(); return true; })
-            .onConfirm((event: OnConfirmEvent): boolean => { event.result.handleCancel(); return true; })
-            .onPrompt((event: OnPromptEvent): boolean => { event.result.handleCancel(); return true; })
+          this.pageWeb()
         }
         this.statusOverlay()
       }.width('100%').layoutWeight(1)
     }
     .width('100%').height('100%')
-    .backgroundColor(desktopNativePluginSurfaceMode(this.mode) === DESKTOP_NATIVE_PLUGIN_MODE_MAIN_PANEL ?
-      $r('app.color.workspace_canvas') : $r('app.color.desktop_settings_panel'))
+    .backgroundColor(this.pageBackground())
+    // 全局浮层：就绪前整块不拦点击（下层原生工作台照常可用），就绪后由页面接管这一层。
+    .hitTestBehavior(this.shellOverlayMode() && this.surfaceState !== STATE_READY ?
+      HitTestMode.Transparent : HitTestMode.Default)
     .onVisibleAreaChange([0.0, 1.0], (isVisible: boolean, ratio: number): void => {
       this.hostVisible = isVisible || ratio > 0;
       if (this.hostVisible) {

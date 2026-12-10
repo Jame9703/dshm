@@ -9,7 +9,7 @@ window.__ModuleLoader__.load({
 /**
  * DSHM 端侧的 **原生插件面** —— 浏览器半边（嵌在原生表面的 WebView 里）。
  *
- * ── 四个载体，同一套桥 ─────────────────────────────────────────────
+ * ── 五个载体，同一套桥 ─────────────────────────────────────────────
  * · `settings`（第一轮，原生设置页）：把官方 `settings.section` 分区搬进原生设置外壳。
  *   注册一个专用 `main` 面板并 `ctx.layout.selectPanel()`，WebView 整块只剩分区正文。
  * · `right-dock`（第二轮，原生右侧坞页签）：**不碰布局、不换页**，只让上游 `rightbar`
@@ -25,8 +25,13 @@ window.__ModuleLoader__.load({
  *   钉到顶部；其余会话 chrome 收起。该落点由 pack 补丁写入稳定属性
  *   `data-dshm-session-header-utilities=<sessionId>`（见 `tools/lib/settings-handoff.mjs`
  *   `patchSessionHeaderUtilities`），本插件只按这个属性判定"这条会话的头真的上屏了"。
+ * · `shell-overlay`（第五轮，原生 ROOT WebUI 浮层）：**不注册槽位、不改布局**，只调用
+ *   stock 上下文菜单 provider 的 `ctx.contextMenus.open({kind:'sessionHeader',
+ *   value:{sessionId}}, point)` 让真实菜单上屏；Web 正文按 CSS 收起、底色透明，
+ *   stock `[data-shell-overlay]` 层与 body 上的菜单 portal 原样保留。菜单本体、
+ *   Esc / 外点关闭全由 stock provider 负责，本插件只读"是否真的上屏"。
  *
- * 四模式都只在原生于 document start 写入 `globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__`
+ * 五模式都只在原生于 document start 写入 `globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__`
  * 时才生效；其它环境（桌面网页、普通壳）`apply()` 立即 return，零注册、零副作用。
  *
  * ── 核实的官方契约（本机 alpha.3，dist/core/work/dsh-core-0.2.3-alpha.3+dshm.28）────
@@ -67,6 +72,14 @@ window.__ModuleLoader__.load({
  * · 布局锚点（CSS 只认这些，不认哈希类名）：main 面板包装 `[data-global-panel]`
  *   （`AppFrame.tsx:57`，`activePanelId !== null` 时才出现），帧
  *   `div:has(> [data-shell-bottom])`。
+ * · 上下文菜单（`@deepseek-ai/dsh-client-ui-context-menu` `src/client/index.ts:106-137`）：
+ *   `ctx.contextMenus.open(target, point)` 直接 `show()`；`active` 是菜单目标的 snapshot
+ *   （`null` ⇒ 已关）；`register` 由各插件按 `target` kind 提供动作，`sessionHeader` 族由
+ *   ui-workspace 注册（`session.id`，order 200，value 只有 `{sessionId}`）。
+ *   菜单体注册在 `shell.overlay`（`MenuOverlay`，index.ts:174-185），`Menu` 本体 `portal`
+ *   到 `document.body`（`Menu.tsx:650`）；上屏锚点是 `[data-context-menu][role="menu"]`
+ *   （`Menu.tsx:589-591`，退出动画期间 role 已撤）。Esc / 外点关闭由 provider 自己的
+ *   document 监听完成（index.ts:152-173），调用方不需要也不应该再接管。
  *
  * ── 纪律 ──────────────────────────────────────────────────────────
  * · 不注册 `settings.section`、不改上游插件、不重画页签正文；`main-panel` 模式连
@@ -129,6 +142,22 @@ const MODE_MAIN_PANEL = 'main-panel';
 
 /** 载体四：原生会话头弹窗（只显示上游真实 `conversation.session.header.utilities`）。 */
 const MODE_SESSION_HEADER = 'session-header';
+
+/** 载体五：原生 ROOT WebUI 浮层（只让 stock `shell.overlay` + 门禁菜单上屏）。 */
+const MODE_SHELL_OVERLAY = 'shell-overlay';
+
+/** stock 上下文菜单里"会话头"目标族的 kind（value 只有 `{sessionId}`）。 */
+const OVERLAY_MENU_KIND = 'sessionHeader';
+
+/** stock 菜单真正上屏的 DOM 锚点（退出动画期间 `role` 已被撤掉）。 */
+const OVERLAY_MENU_SELECTOR = '[data-context-menu][role="menu"]';
+
+/** shell-overlay：打开重试节拍与次数（等 provider 注册 `sessionHeader` 目标族）。 */
+const OVERLAY_TICK_MS = 150;
+const OVERLAY_ATTEMPTS = 20;
+
+/** shell-overlay：从"上屏过"到判定"真的结束了"的宽限（退出动画 / toast 换面）。 */
+const CLOSE_GRACE_MS = 320;
 
 /**
  * 上游会话头工具条落点的稳定属性（编译产物里的 `.headerUtilities` owner）。
@@ -228,6 +257,19 @@ const header = {
 	sessionId: '',
 	opened: false,
 	ready: false,
+	error: ''
+};
+
+/**
+ * shell-overlay 的状态。`shown` 记录"这次确实上屏过一次"，只有它之后转终态才置
+ * `closeRequested`（避免还没打开就被判结束）；`closeRequested` 一旦为真就不再轮询。
+ */
+const overlay = {
+	sessionId: '',
+	opened: false,
+	shown: false,
+	ready: false,
+	closeRequested: false,
 	error: ''
 };
 
@@ -1055,6 +1097,307 @@ function applySessionHeaderMode(ctx) {
 }
 
 /**
+ * 取 stock 上下文菜单能力。**不写进 `inject`**：其它四个载体不需要它，声明成硬依赖会让
+ * 本插件在没有 context-menu 的构建里永远不 apply。缺失时按 `context-menu-unavailable` 报。
+ * @param ctx - 客户端根上下文。
+ * @returns `ContextMenus` 或 undefined。
+ */
+function contextMenusOf(ctx) {
+	try {
+		if (ctx !== null && ctx !== undefined && typeof ctx.get === 'function') {
+			const viaGet = ctx.get('contextMenus');
+			if (viaGet !== null && viaGet !== undefined) return viaGet;
+		}
+	} catch (error) { /* 服务尚未 provide：继续走属性访问 */ }
+	try {
+		return ctx !== null && ctx !== undefined ? ctx.contextMenus : undefined;
+	} catch (error) {
+		return undefined;
+	}
+}
+
+/** 已注册的 target kind 列表；台账不可读时返回 null（⇒ 不做这个前置判定）。 */
+function registeredKindsOf(menus) {
+	try {
+		const snapshot = menus !== null && menus !== undefined && menus.registeredKinds !== undefined
+			? menus.registeredKinds.getSnapshot()
+			: undefined;
+		return Array.isArray(snapshot) ? snapshot : null;
+	} catch (error) {
+		return null;
+	}
+}
+
+/** stock 菜单是否真的在屏（`[data-context-menu][role="menu"]`，不看哈希类名）。 */
+function overlayMenuPresent() {
+	if (typeof document === 'undefined' || document === null) return false;
+	try {
+		return document.querySelector(OVERLAY_MENU_SELECTOR) !== null;
+	} catch (error) {
+		return false;
+	}
+}
+
+/**
+ * stock 记的当前菜单目标是不是"这条会话的会话头"。
+ * 台账不可读（没有 `active`）时返回 true：此时只按 DOM 锚点判定，不因缺台账就永远 ready 不了。
+ * @param ctx - 客户端根上下文。
+ * @returns 目标匹配时为 true。
+ */
+function overlayMenuActive(ctx) {
+	const menus = contextMenusOf(ctx);
+	const active = menus !== null && menus !== undefined ? menus.active : undefined;
+	if (active === undefined || active === null || typeof active.getSnapshot !== 'function') return true;
+	let target;
+	try {
+		target = active.getSnapshot();
+	} catch (error) {
+		return true;
+	}
+	if (target === null || target === undefined || typeof target !== 'object') return false;
+	if (target.kind !== OVERLAY_MENU_KIND) return false;
+	const value = target.value;
+	return value !== null && value !== undefined && value.sessionId === overlay.sessionId;
+}
+
+/**
+ * 从工作台菜单打开时，将原版菜单放在嵌入视口的中央。
+ * @returns `{x, y}`。
+ */
+function readOverlayPoint() {
+	let x = 0;
+	let y = 0;
+	try {
+		const view = typeof window !== 'undefined' && window !== null ? window : null;
+		if (view !== null && typeof view.innerWidth === 'number') x = Math.round(view.innerWidth / 2);
+		if (view !== null && typeof view.innerHeight === 'number') y = Math.round(view.innerHeight / 2);
+	} catch (error) { /* 没有 window：退回 0,0 */ }
+	return { x, y };
+}
+
+/** shell-overlay 快照：沿用 surface 形状（`sections=[]`、`selected=''`，没有可选页）。 */
+function overlaySnapshot() {
+	return {
+		mode: MODE_SHELL_OVERLAY,
+		ready: overlay.ready === true,
+		sections: [],
+		selected: '',
+		closeRequested: overlay.closeRequested === true,
+		sessionId: overlay.sessionId,
+		error: overlay.error
+	};
+}
+
+/** shell-overlay 沿用插件表面的快照协议。 */
+function makeOverlayBridge() {
+	return {
+		snapshot: overlaySnapshot,
+		select() {
+			return false;
+		}
+	};
+}
+
+/**
+ * shell-overlay 模式（第五轮载体）：原生 ROOT WebUI 里的真实上下文菜单。
+ *
+ * 纪律同前四轮，且**不重画菜单**：
+ *   1. 只用 stock `ctx.contextMenus.open({kind:'sessionHeader', value:{sessionId}}, point)`
+ *      发起，不合成指针事件、不自己写弹层；
+ *   2. `ready` 只在"stock 台账的当前目标就是这条会话 + `[data-context-menu][role="menu"]`
+ *      真的在屏"时置真；provider 还没注册 `sessionHeader` 时按节拍有限重试；
+ *   3. 上屏过一次后转终态（目标清空 / 锚点消失）⇒ 等一个短宽限（退出动画 / toast 换面），
+ *      仍是终态才置 `closeRequested`，随后**立刻停掉所有定时器与监听**（关完不轮询）；
+ *   4. Esc、外点、滚轮等关闭语义全部留在 stock provider（它有 document 监听），这里不接管；
+ *   5. 先用 `__DSHM_OPEN_WORKSPACE_SESSION__` 绑定当前会话，再调用原版菜单服务。
+ *
+ * @param ctx - 客户端根上下文。
+ */
+function applyShellOverlayMode(ctx) {
+	activeMode = MODE_SHELL_OVERLAY;
+	overlay.sessionId = readSessionId();
+
+	installStyles();
+	const bridge = makeOverlayBridge();
+
+	ctx.effect(() => {
+		const root = typeof document !== 'undefined' && document !== null ? document.documentElement : null;
+		if (root !== null) root.setAttribute(MODE_ATTR, MODE_SHELL_OVERLAY);
+		globalThis[SURFACE_GLOBAL] = bridge;
+
+		let tickTimer = -1;
+		let graceTimer = -1;
+		let attemptsLeft = 0;
+		let menuRequested = false;
+		let offActive = () => {};
+		let observer = null;
+		let watching = false;
+		// 宽限回调自己也会 reconcile：置真时不得再排队，否则会自我续命（永远关不掉）。
+		let probingGrace = false;
+
+		const stopTick = () => {
+			if (tickTimer !== -1) { clearTimeout(tickTimer); tickTimer = -1; }
+		};
+		const stopGrace = () => {
+			if (graceTimer !== -1) { clearTimeout(graceTimer); graceTimer = -1; }
+		};
+		const setError = (code) => {
+			if (overlay.error === code) return;
+			overlay.error = code;
+			notify();
+		};
+
+		const stopWatch = () => {
+			try { offActive(); } catch (error) { /* 订阅方已销毁 */ }
+			offActive = () => {};
+			if (observer !== null) {
+				try { observer.disconnect(); } catch (error) { /* 同上 */ }
+				observer = null;
+			}
+			watching = false;
+		};
+
+		// 上屏之后不再轮询：靠 stock 的 `active` snapshot 与 body 上的 DOM 变更驱动。
+		const startWatch = () => {
+			if (watching) return;
+			watching = true;
+			try {
+				const menus = contextMenusOf(ctx);
+				const active = menus !== null && menus !== undefined ? menus.active : undefined;
+				if (active !== undefined && active !== null && typeof active.subscribe === 'function') {
+					offActive = active.subscribe(() => { reconcile(); });
+				}
+			} catch (error) { /* 没有台账：DOM 观察兜底 */ }
+			try {
+				if (typeof MutationObserver === 'function'
+					&& typeof document !== 'undefined' && document !== null && document.body) {
+					// 菜单是 `document.body` 的直接 portal 子节点（Menu.tsx:650）：
+					// 只看 body 的直接子层，避免会话流式渲染时 subtree 变更把这里打成热路径。
+					observer = new MutationObserver(() => { reconcile(); });
+					observer.observe(document.body, {
+						childList: true,
+						attributes: true,
+						attributeFilter: ['role', 'data-context-menu']
+					});
+				}
+			} catch (error) { /* 同上 */ }
+		};
+
+		// 终态宽限：退出动画/toast 换面期间先别判死；宽限内又上屏就撤掉。
+		const armGrace = () => {
+			if (graceTimer !== -1 || overlay.closeRequested === true) return;
+			graceTimer = setTimeout(() => {
+				graceTimer = -1;
+				if (overlay.closeRequested === true) return;
+				probingGrace = true;
+				const live = reconcile();
+				probingGrace = false;
+				if (live) return;
+				overlay.closeRequested = true;
+				stopTick();
+				stopWatch();
+				notify();
+			}, CLOSE_GRACE_MS);
+		};
+
+		/**
+		 * 对齐一次真实状态。上屏 ⇒ ready；转终态 ⇒ 起宽限。
+		 * @returns 当前是否上屏。
+		 */
+		const reconcile = () => {
+			const live = overlayMenuPresent() && overlayMenuActive(ctx);
+			let changed = false;
+			if (overlay.ready !== live) {
+				overlay.ready = live;
+				changed = true;
+			}
+			if (live) {
+				overlay.shown = true;
+				if (overlay.error !== '') { overlay.error = ''; changed = true; }
+				stopGrace();
+			} else if (overlay.shown === true && probingGrace !== true) {
+				armGrace();
+			}
+			if (changed) notify();
+			return live;
+		};
+
+		/**
+		 * 发起一次 stock 打开。
+		 * @returns `fatal`（不再重试）/ `retry`（provider 未就绪，按节拍再来）。
+		 */
+		const openAttempt = () => {
+			if (overlay.sessionId.length === 0) {
+				setError('missing-session');
+				return 'fatal';
+			}
+			const menus = contextMenusOf(ctx);
+			if (menus === undefined || menus === null || typeof menus.open !== 'function') {
+				// provider 可能还没上线（各模块并行加载）：按节拍等，不立刻判死。
+				setError('context-menu-unavailable');
+				return 'retry';
+			}
+			const kinds = registeredKindsOf(menus);
+			if (kinds !== null && kinds.indexOf(OVERLAY_MENU_KIND) < 0) {
+				setError('session-header-menu-unavailable');
+				return 'retry';
+			}
+			if (!overlay.opened) overlay.opened = openSessionOnce(overlay.sessionId);
+			if (!overlay.opened) return 'retry';
+			if (overlay.error !== '') { overlay.error = ''; notify(); }
+			try {
+				menus.open({ kind: OVERLAY_MENU_KIND, value: { sessionId: overlay.sessionId } }, readOverlayPoint(),
+					{ opener: 'dshm-native-shell-overlay' });
+				menuRequested = true;
+			} catch (error) {
+				setError('context-menu-open-failed');
+				return 'fatal';
+			}
+			return 'retry';
+		};
+
+		const tick = () => {
+			tickTimer = -1;
+			if (overlay.closeRequested === true) return;
+			if (reconcile()) { startWatch(); return; }
+			if (attemptsLeft <= 0) {
+				if (overlay.error === '') setError('menu-not-visible');
+				return;
+			}
+			attemptsLeft -= 1;
+			// 原版菜单可能要异步解析动作。请求发出后，只等待它上屏。
+			if (!menuRequested && openAttempt() === 'fatal') { attemptsLeft = 0; return; }
+			tickTimer = setTimeout(tick, OVERLAY_TICK_MS);
+		};
+
+		// 首帧：等 provider 注册完 `sessionHeader` 族再开，避免开出一个空菜单。
+		attemptsLeft = OVERLAY_ATTEMPTS;
+		tick();
+
+		return () => {
+			stopTick();
+			stopGrace();
+			stopWatch();
+			// stock provider 自己保持"同一目标就关闭"的开关状态：这里不代为关闭，
+			// 但退出时必须把它当前的菜单收掉，避免退出动画残留在下一面。
+			try {
+				const menus = contextMenusOf(ctx);
+				if (menus !== null && menus !== undefined && typeof menus.close === 'function') menus.close();
+			} catch (error) { /* provider 已卸载 */ }
+			if (globalThis[SURFACE_GLOBAL] === bridge) delete globalThis[SURFACE_GLOBAL];
+			if (root !== null) root.removeAttribute(MODE_ATTR);
+			overlay.sessionId = '';
+			overlay.opened = false;
+			overlay.shown = false;
+			overlay.ready = false;
+			overlay.closeRequested = false;
+			overlay.error = '';
+			removeStyles();
+		};
+	}, PKG + ': native shell overlay entry');
+}
+
+/**
  * 注入样式（只做一次；按包名登记，卸载时由 dsh-client-modules 精确摘除）。
  *
  * 【为什么这么写 CSS】
@@ -1080,6 +1423,11 @@ function applySessionHeaderMode(ctx) {
  * · 帧的 class 是 CSS modules 哈希名，不能硬编码；用结构定位：
  *   `div:has(> [data-shell-bottom])` 唯一命中 AppFrame 的帧
  *   （AppFrame.tsx:336 无条件渲染 `[data-shell-bottom]`）。
+ * · ROOT 浮层模式（shell-overlay）：**不画任何自己的节点**，只把帧内除
+ *   `[data-shell-overlay]` 以外的列/底栏/手柄收起，并把 html/body/帧底色清零 ——
+ *   原生外壳要透出来，页面不能自带不透明底。stock 菜单 portal 到 `document.body`
+ *   （Menu.tsx:650），不在这棵被收起的子树里，所以菜单、子菜单、toast 全是原版；
+ *   没有真实菜单时页面上没有任何本插件产生的空浮层（"no phantom"）。
  *
  * `:has()` 在 ArkWeb（Chromium 内核）可用；万一不支持也只是"少收几列"，
  * 因为固定层（z-index 80）已经盖住了它们。
@@ -1124,7 +1472,16 @@ const CSS = [
 	// （Better Sidebar 的实测宽度不被改写），层级高于本页、低于插件浮层。
 	'html[data-dshm-native-plugin-surface="session-header"] [data-sidebar-right-panel][data-sidebar-right-open]{position:fixed!important;top:44px!important;right:0!important;bottom:0!important;left:auto!important;height:auto!important;max-height:none!important;width:var(--dsh-sidebar-right-panel-width,100vw)!important;max-width:100vw!important;z-index:90!important;transform:none!important;visibility:visible!important;box-sizing:border-box}',
 	// 插件自己的浮层（原版诊断弹窗等）仍画在工具条之上：只抬在这一种模式里
-	'html[data-dshm-native-plugin-surface="session-header"] [data-shell-overlay]{z-index:100}'
+	'html[data-dshm-native-plugin-surface="session-header"] [data-shell-overlay]{z-index:100}',
+	// ── shell-overlay：只留 stock shell.overlay/portal，Web 底色透明 ───────────
+	// 原生 ROOT 外壳在自己的窗口里画玻璃底，WebView 必须是"只有菜单"的一层：
+	// html/body/帧底色清零，帧内除 `[data-shell-overlay]` 以外的列全部收起。
+	// 不碰 `[data-shell-overlay]` 本身（pointer-events:none 与子项 auto 保持 stock），
+	// 也不碰 body 上的菜单 portal（Menu.tsx 的 createPortal 目标是 document.body）。
+	'html[data-dshm-native-plugin-surface="shell-overlay"]{background:transparent!important}',
+	'html[data-dshm-native-plugin-surface="shell-overlay"] body{background:transparent!important}',
+	'html[data-dshm-native-plugin-surface="shell-overlay"] div:has(> [data-shell-bottom]){background:transparent!important;box-shadow:none!important}',
+	'html[data-dshm-native-plugin-surface="shell-overlay"] div:has(> [data-shell-bottom])>:not([data-shell-overlay]){display:none!important}'
 ].join('');
 
 /** 注入样式标签；已有同 id 标签就跳过（热重载/重复求值都安全）。 */
@@ -1462,6 +1819,10 @@ function applyMainPanelMode(ctx) {
  *                       另读 `__DSHM_NATIVE_PLUGIN_SURFACE_PANEL_ID__`（空 ⇒ 目录第一条）；
  *   · `"session-header"` → 原生会话头弹窗（不换页，只显示上游真实会话头工具条），
  *                       读 `__DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__`。
+ *   · `"shell-overlay"`  → 原生 ROOT WebUI 浮层（不注册槽位、不画自己的节点），只用 stock
+ *                       `ctx.contextMenus.open({kind:'sessionHeader', ...})` 让真实菜单上屏，
+ *                       读 `__DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__`（可选读
+ *                       `__DSHM_NATIVE_PLUGIN_SURFACE_POINT__ = {x,y}`）。
  * 其它情况（含桌面网页）立即 return —— 零注册、零副作用。
  *
  * @param ctx - 客户端根上下文。
@@ -1482,6 +1843,10 @@ function apply(ctx) {
 	}
 	if (mode === MODE_SESSION_HEADER) {
 		applySessionHeaderMode(ctx);
+		return;
+	}
+	if (mode === MODE_SHELL_OVERLAY) {
+		applyShellOverlayMode(ctx);
 	}
 }
 
