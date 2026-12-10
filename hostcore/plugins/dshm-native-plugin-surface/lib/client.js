@@ -5465,6 +5465,221 @@ function applyHeroOptionsMode(ctx) {
 	}, PKG + ': native hero options entry');
 }
 
+/**
+ * 载体十二：浏览器伴随 composer dock。沿用 hero-options 的“透明宿主 + 只放行真实
+ * 原版容器”纪律，只显示唯一 `data-dshm-native-composer-dock=<sessionId>` 标记里的
+ * 真实 composer 控件（内联编辑器 / 插件按钮等），不重画、不改草稿或正文。
+ *
+ * 额外顺手做同会话右坞热交接：原插件控件新开的右坞页签容器由本页打上
+ * `data-dshm-native-session-panel-dock`（复用 session-panel 既有的 node/key/tag
+ * 判定），再由本模式 CSS 露出；卸载时只摘本页戴的 tag。
+ */
+const MODE_COMPOSER_DOCK = 'composer-dock';
+const COMPOSER_DOCK_ATTR = 'data-dshm-native-composer-dock';
+const COMPOSER_DOCK_SCOPE =
+	'html[data-dshm-native-plugin-surface="' + MODE_COMPOSER_DOCK + '"]';
+
+// 直接复用 hero-options 的整套透明宿主 / portal 放行规则：先把 marker 换成新属性，
+// 再把 mode 换成 composer-dock（marker 里的 `hero-options` 子串已先替换掉），末尾
+// 补上“热交接右坞容器”的露出规则 —— 只在本页打过 tag 时生效。
+const COMPOSER_DOCK_CSS = HERO_OPTIONS_CSS
+	.split(HERO_OPTIONS_ATTR).join(COMPOSER_DOCK_ATTR)
+	.split(MODE_HERO_OPTIONS).join(MODE_COMPOSER_DOCK)
+	+ [
+		COMPOSER_DOCK_SCOPE + ' [' + SESSION_PANEL_DOCK_ATTR + ']{position:fixed!important;inset:0!important;z-index:90!important;width:100vw!important;max-width:100vw!important;height:100%!important;max-height:100%!important;margin:0!important;transform:none!important;visibility:visible!important;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;background:var(--dsw-alias-bg-base,#f5f6f8);color:var(--dsw-alias-label-primary,#1f2328);box-sizing:border-box}',
+		COMPOSER_DOCK_SCOPE + ' [' + SESSION_PANEL_DOCK_ATTR + ']>*{min-width:0}'
+	].join('');
+
+/**
+ * 扫描唯一真实 composer dock 标记：marker 全页唯一、属性值逐字等于注入会话、
+ * 容器内至少一项真正内容（复用 heroOptionsUsableContent），三者同时成立才 ready。
+ * 缺 / 多 / 错 / 空分别给出原因；每次现读真实 DOM，因此后续出现即可自行恢复。
+ * @param sessionId - 原生注入的目标会话。
+ * @returns `{status, children, error}`；`status` 仅用于内部对账。
+ */
+function scanComposerDock(sessionId) {
+	if (typeof sessionId !== 'string' || sessionId.length === 0) {
+		return { status: 'missing-session', children: 0, error: 'composer-dock-missing-session' };
+	}
+	if (typeof document === 'undefined' || document === null) {
+		return { status: 'missing', children: 0, error: 'composer-dock-missing' };
+	}
+	let list = [];
+	try {
+		list = document.querySelectorAll('[' + COMPOSER_DOCK_ATTR + ']');
+	} catch (error) {
+		return { status: 'missing', children: 0, error: 'composer-dock-missing' };
+	}
+	if (list.length === 0) return { status: 'missing', children: 0, error: 'composer-dock-missing' };
+	if (list.length > 1) return { status: 'ambiguous', children: 0, error: 'composer-dock-ambiguous' };
+	const marker = list[0];
+	if (readHeroOptionsAttr(marker, COMPOSER_DOCK_ATTR) !== sessionId) {
+		return { status: 'mismatch', children: 0, error: 'composer-dock-target-mismatch' };
+	}
+	const usable = heroOptionsUsableContent(marker);
+	if (usable <= 0) return { status: 'empty', children: 0, error: 'composer-dock-empty' };
+	return { status: 'ready', children: usable, error: '' };
+}
+
+/**
+ * 记录原版输入区首次就绪时的右坞页签，随后展示插件在同一会话打开的页签。
+ * @param state - 本次效果作用域内的 composer dock 状态。
+ */
+function handoffComposerDock(state, status) {
+	const scoped = status === 'ready' || status === 'empty';
+	const dock = scoped ? sessionPanelDockNode(state.sessionId) : null;
+	const key = sessionPanelDockKey(dock);
+	if (status === 'ready' && state.startDockKey === null) {
+		state.startDockKey = key;
+	}
+	const next = dock !== null && key.length > 0 && state.startDockKey !== null
+		&& key !== state.startDockKey ? dock : null;
+	if (state.dockNode !== null && state.dockNode !== next) {
+		try {
+			if (state.dockNode.getAttribute(SESSION_PANEL_DOCK_ATTR) !== null) {
+				state.dockNode.removeAttribute(SESSION_PANEL_DOCK_ATTR);
+			}
+		} catch (error) { /* 节点已随重挂移除 */ }
+	}
+	state.dockNode = next !== null && tagSessionPanelDock(next, key) ? next : null;
+	return state.dockNode !== null;
+}
+
+/** 伴生快照：`{sessionId, ready, error}`，每次现读真实 DOM 并同步右坞热交接。 */
+function composerDockSnapshot(state) {
+	const scan = scanComposerDock(state.sessionId);
+	const dockReady = handoffComposerDock(state, scan.status);
+	const ready = scan.status === 'ready' || dockReady;
+	return {
+		sessionId: state.sessionId,
+		ready,
+		error: ready ? '' : (state.error.length > 0 ? state.error : scan.error)
+	};
+}
+
+/**
+ * composer dock companion：同一块按需 WebView 只显示注入会话里唯一真实的
+ * composer dock 容器；不点任何控件、不输入文本、不改草稿与正文。
+ *
+ * 顺序沿用 hero-options：先按注入会话 `openSessionOnce` 一次（有界重试，成功即停），
+ * 再等唯一 marker 出现并带真实内容；就绪后停止打开重试，观察器保留到卸载，
+ * 因此 empty / missing 的页面在插件热启或延迟渲染后能自行转 ready。
+ * @param ctx - 客户端根上下文。
+ */
+function applyComposerDockMode(ctx) {
+	activeMode = MODE_COMPOSER_DOCK;
+	const sessionId = readSessionId();
+	const state = {
+		sessionId,
+		opened: false,
+		error: sessionId.length > 0 ? '' : 'composer-dock-missing-session',
+		startDockKey: null,
+		dockNode: null
+	};
+	const bridge = {
+		mode: MODE_COMPOSER_DOCK,
+		sessionId,
+		snapshot() { return composerDockSnapshot(state); }
+	};
+
+	ctx.effect(() => {
+		const root = typeof document !== 'undefined' && document !== null ? document.documentElement : null;
+		if (root !== null) root.setAttribute(MODE_ATTR, MODE_COMPOSER_DOCK);
+		globalThis[SURFACE_GLOBAL] = bridge;
+
+		let cssTag = null;
+		if (typeof document !== 'undefined' && document !== null && document.head) {
+			cssTag = document.createElement('style');
+			cssTag.dataset.plugin = PKG;
+			cssTag.dataset.pluginCss = CSS_TAG + '/composer-dock';
+			cssTag.textContent = COMPOSER_DOCK_CSS;
+			document.head.appendChild(cssTag);
+		}
+
+		let bindTimer = -1;
+		let observer = null;
+		let lastStatus = '';
+		const deadline = Date.now() + BIND_TIMEOUT_MS;
+
+		const publish = () => {
+			const scan = scanComposerDock(state.sessionId);
+			const dockReady = handoffComposerDock(state, scan.status);
+			const status = scan.status + ':' + (dockReady ? 'dock' : 'composer') + ':' + state.error;
+			if (status === lastStatus) return;
+			lastStatus = status;
+			notify();
+		};
+
+		const stopBind = () => {
+			if (bindTimer !== -1) { clearTimeout(bindTimer); bindTimer = -1; }
+		};
+
+		// 成功打开一次后不再重发；未成功则在 BIND_TIMEOUT_MS 内有界重试。
+		const bind = () => {
+			bindTimer = -1;
+			if (state.sessionId.length === 0) return;
+			if (!state.opened) {
+				state.opened = openSessionOnce(state.sessionId) === true;
+				if (state.opened && state.error === 'composer-dock-session-not-ready') state.error = '';
+			}
+			publish();
+			if (scanComposerDock(state.sessionId).status === 'ready') return;
+			if (Date.now() >= deadline) {
+				if (!state.opened && state.error === '') {
+					state.error = 'composer-dock-session-not-ready';
+					notify();
+				}
+				return;
+			}
+			bindTimer = setTimeout(bind, OVERLAY_TICK_MS);
+		};
+
+		try {
+			if (typeof MutationObserver === 'function'
+				&& typeof document !== 'undefined' && document !== null && document.body) {
+				// marker 写入 / 插件热启 / 右坞换页签都要重新对账；观察保留到模式卸载。
+				observer = new MutationObserver(() => { publish(); });
+				observer.observe(document.body, {
+					childList: true,
+					subtree: true,
+					attributes: true,
+					attributeFilter: [
+						COMPOSER_DOCK_ATTR,
+						SESSION_PANEL_DOCK_TAB_ATTR,
+						SESSION_PANEL_DOCK_OCCURRENCE_ATTR,
+						'aria-hidden'
+					]
+				});
+			}
+		} catch (error) { /* 没有观察器：退回 snapshot 轮询 */ }
+
+		bind();
+
+		return () => {
+			stopBind();
+			if (observer !== null) {
+				try { observer.disconnect(); } catch (error) { /* 已断开 */ }
+				observer = null;
+			}
+			if (globalThis[SURFACE_GLOBAL] === bridge) delete globalThis[SURFACE_GLOBAL];
+			if (root !== null) root.removeAttribute(MODE_ATTR);
+			if (cssTag !== null && cssTag.parentNode) cssTag.parentNode.removeChild(cssTag);
+			// 卸载只摘本页戴的 tag；原版节点自己的属性一个都不动。
+			try {
+				const dock = state.dockNode;
+				if (dock !== null && dock.getAttribute(SESSION_PANEL_DOCK_ATTR) !== null) {
+					dock.removeAttribute(SESSION_PANEL_DOCK_ATTR);
+				}
+			} catch (error) { /* 节点已随卸载移除 */ }
+			state.sessionId = '';
+			state.opened = false;
+			state.error = '';
+			state.startDockKey = '';
+			state.dockNode = null;
+		};
+	}, PKG + ': native composer dock entry');
+}
+
 const MODE_SIDEBAR_SESSION_DETAILS = 'sidebar-session-details';
 const SIDEBAR_SESSION_DETAILS_ATTR = 'data-dshm-native-sidebar-session-details';
 const SIDEBAR_SESSION_DETAILS_SCOPE =
@@ -5673,6 +5888,10 @@ function apply(ctx) {
 	}
 	if (mode === MODE_HERO_OPTIONS) {
 		applyHeroOptionsMode(ctx);
+		return;
+	}
+	if (mode === MODE_COMPOSER_DOCK) {
+		applyComposerDockMode(ctx);
 		return;
 	}
 	if (mode === MODE_SIDEBAR_SESSION_DETAILS) {

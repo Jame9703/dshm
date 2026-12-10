@@ -2033,6 +2033,124 @@ function checkSidebarSessionDetails(source) {
 }
 
 /*
+ * 输入区扩展面（mode `composer-dock`）：
+ *   · 只按精确注入会话打开一次原版会话（`__DSHM_OPEN_WORKSPACE_SESSION__`），
+ *     有界重试也只复用这一次，绝不重开；
+ *   · fake runtime 复用 hero-options 同一套真假 DOM：item 下恒有空 `[data-slot-item]`
+ *     包装，内容由 `querySelectorAll('*')` 现算，随宿主真实控件有/空动态切换；
+ *   · 只读唯一 `data-dshm-native-composer-dock=<sessionId>`，值必须逐字等于注入会话；
+ *     无 / 多 / 错值 / 空内容都不 ready，分别报 missing / ambiguous / target-mismatch / empty；
+ *   · 快照严格只有 `{sessionId, ready, error}`；热移除退回 missing，卸载摘 bridge、
+ *     断开观察器并清掉计时器。
+ */
+function checkComposerDock(source) {
+  let markers = [];
+  const timers = [];
+  let nextId = 1;
+  let opened = 0;
+  let observer = null;
+  const slotContent = [];
+  const slotItem = {
+    tagName: 'DIV',
+    textContent: '',
+    getAttribute: () => null,
+    querySelectorAll: (selector) => selector === '*' ? slotContent : [],
+  };
+  const contentButton = () => ({ tagName: 'BUTTON', textContent: '', getAttribute: () => null });
+  const marker = (sessionId = 's') => ({
+    getAttribute: (name) => name === 'data-dshm-native-composer-dock' ? sessionId : null,
+    querySelectorAll: (selector) => selector === '[data-slot-item]' ? [slotItem] : [],
+  });
+  const state = boot(source, 'composer-dock', {
+    globals: {
+      __DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__: 's',
+      __DSHM_OPEN_WORKSPACE_SESSION__: (id) => {
+        assert.equal(id, 's');
+        opened += 1;
+        return true;
+      },
+      setTimeout: (run) => { const id = nextId++; timers.push({ id, run, done: false }); return id; },
+      clearTimeout: (id) => { for (const timer of timers) if (timer.id === id) timer.done = true; },
+      MutationObserver: class {
+        constructor(run) { this.run = run; observer = this; }
+        observe() {}
+        disconnect() { observer = null; }
+      },
+    },
+    querySelectorAll: (selector) => selector === '[data-dshm-native-composer-dock]' ? markers : [],
+    documentBody: {},
+  });
+  const api = state.api;
+  const runNext = () => {
+    const timer = timers.find((item) => !item.done);
+    if (timer === undefined) return false;
+    timer.done = true;
+    timer.run();
+    return true;
+  };
+  const fire = () => { if (observer !== null) observer.run(); };
+
+  // 原版会话只 open 一次；标记还没上屏 ⇒ 不 ready，报 missing。
+  assert.equal(state.panel, undefined);
+  assert.equal(opened, 1, 'the exact target session must be opened exactly once');
+  let snapshot = api.snapshot();
+  assert.equal(snapshot.sessionId, 's');
+  assert.equal(snapshot.ready, false);
+  assert.equal(snapshot.error, 'composer-dock-missing');
+  assert.deepEqual(Object.keys(snapshot).sort(), ['error', 'ready', 'sessionId'],
+    'the snapshot must stay the strict read-only composer-dock shape');
+
+  // 有界重试复用同一次 open，不重开会话。
+  assert.equal(runNext(), true, 'a bounded retry must be pending while the marker is absent');
+  assert.equal(opened, 1, 'retries must never reopen the session');
+
+  // 属性值不是本会话 / 多个标记 ⇒ 不 ready，也不挑选、不展示。
+  markers = [marker('other')];
+  snapshot = api.snapshot();
+  assert.equal(snapshot.ready, false);
+  assert.equal(snapshot.error, 'composer-dock-target-mismatch');
+  markers = [marker('s'), marker('s')];
+  snapshot = api.snapshot();
+  assert.equal(snapshot.ready, false);
+  assert.equal(snapshot.error, 'composer-dock-ambiguous');
+
+  // 唯一精确标记但只有空 item 包装 ⇒ empty，不把容器当内容。
+  slotContent.length = 0;
+  markers = [marker('s')];
+  snapshot = api.snapshot();
+  assert.equal(snapshot.ready, false);
+  assert.equal(snapshot.error, 'composer-dock-empty');
+
+  // 同一节点真实控件出现 ⇒ 现读即 ready，不重挂、不再打开会话。
+  slotContent.push(contentButton());
+  fire();
+  snapshot = api.snapshot();
+  assert.equal(snapshot.ready, true);
+  assert.equal(snapshot.error, '');
+  assert.equal(snapshot.sessionId, 's');
+  assert.equal(opened, 1, 'content growth must never adopt the session again');
+
+  // 宿主控件又变空 ⇒ 立刻退回 empty；热移除标记 ⇒ 退回 missing，全程不重开。
+  slotContent.length = 0;
+  fire();
+  snapshot = api.snapshot();
+  assert.equal(snapshot.ready, false);
+  assert.equal(snapshot.error, 'composer-dock-empty');
+  markers = [];
+  fire();
+  snapshot = api.snapshot();
+  assert.equal(snapshot.ready, false);
+  assert.equal(snapshot.error, 'composer-dock-missing');
+  assert.equal(opened, 1, 'DOM growth/removal must never remount or reopen the session');
+
+  // 卸载：摘 bridge、断开观察器、清掉计时器。
+  for (const stop of state.cleanups) stop();
+  assert.equal(state.sandbox.__DSHM_NATIVE_PLUGIN_SURFACE__, undefined, 'the probe bridge must be removed on unload');
+  assert.equal(observer, null, 'the observer must disconnect on unload');
+  assert.equal(timers.filter((timer) => !timer.done).length, 0, 'no timer may survive unload');
+}
+
+/*
  * pack 补丁 fixture：只给 `.headerUtilities` owner 加会话范围属性，锚点唯一。
  * 连带证明 idempotent（第二次原样返回）与 fail loudly（锚点/符号缺失即抛）。
  */
@@ -2112,6 +2230,7 @@ checkConversationViews(original);
 checkAssistantActions(original);
 checkHeroOptions(original);
 checkSidebarSessionDetails(original);
+checkComposerDock(original);
 checkNativeMenuCapturedTargets(original);
 checkShellOverlayCapturedTargets(original);
 checkInvalidMenuTarget(original);

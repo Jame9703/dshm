@@ -32,7 +32,8 @@ import { MarkdownRenderer } from '../view/MarkdownRenderer';
 import { DesktopArtifactsPane } from './DesktopArtifactsPane';
 import { desktopFileTypeIcon } from './DesktopFileType';
 import { DesktopAgentPresetPicker } from './DesktopAgentPresetPicker';
-import { DESKTOP_NATIVE_PLUGIN_MODE_SESSION_HEADER, DESKTOP_NATIVE_PLUGIN_MODE_SESSION_PANEL,
+import { DESKTOP_NATIVE_PLUGIN_MODE_COMPOSER_DOCK, DESKTOP_NATIVE_PLUGIN_MODE_SESSION_HEADER,
+  DESKTOP_NATIVE_PLUGIN_MODE_SESSION_PANEL,
   DesktopNativePluginSurface, desktopNativePluginTarget } from './DesktopNativePluginSurface';
 import { desktopFileName, DesktopChangeTarget } from './DesktopArtifacts';
 import { DesktopReplyFileVocabulary } from './DesktopReplyFileMentions';
@@ -179,6 +180,8 @@ const STOP_MODIFIER_KEYS: number[] = [KeyCode.KEYCODE_SHIFT_LEFT, KeyCode.KEYCOD
   KeyCode.KEYCODE_CTRL_LEFT, KeyCode.KEYCODE_CTRL_RIGHT, KeyCode.KEYCODE_ALT_LEFT, KeyCode.KEYCODE_ALT_RIGHT];
 /** 斜杠面板里的「原版插件命令」入口；独立于命令缓存，选取后只打开投影浮层。 */
 const DESKTOP_ORIGINAL_COMMAND_ENTRY: string = 'desktop-original-plugin-commands';
+/** 输入框「+」斜杠面板里的「原版输入框停靠」入口；选取后同样只打开投影浮层，不替换任何输入字符。 */
+const DESKTOP_ORIGINAL_DOCK_ENTRY: string = 'desktop-original-composer-dock';
 
 interface DesktopQuestionReviewSelection {
   callId: string;
@@ -1346,15 +1349,18 @@ export struct DesktopConversationPane {
         onClose: (): void => { this.closePluginTools(); } })
     }
     .width(this.pluginToolsWidth()).height(this.pluginToolsHeight())
-    // 原版 SessionPanel 由 build() 后绘制，同层没有 zIndex 会盖住浮层；本模式抬到 2 让关闭钮可点。
-    .zIndex(this.pluginToolsMode === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_PANEL ? 2 : 0)
+    // 原版 SessionPanel 由 build() 后绘制，同层没有 zIndex 会盖住浮层；两个全页模式都抬到 2 让关闭钮可点。
+    .zIndex(this.pluginToolsMode === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_PANEL ||
+      this.pluginToolsMode === DESKTOP_NATIVE_PLUGIN_MODE_COMPOSER_DOCK ? 2 : 0)
     .borderRadius(16).clip(true)
     .backgroundColor(this.sessionPanelDark() ? '#232324' : '#FFFFFF')
     .border({ width: 0.5, color: $r('app.color.workspace_border') })
     .shadow({ radius: 20, offsetX: 0, offsetY: 3, color: '#17000000' })
     .accessibilityDescription(this.pluginToolsMode === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_PANEL
       ? $r('app.string.desktop_native_plugin_session_panel_title')
-      : $r('app.string.desktop_native_plugin_session_title'))
+      : this.pluginToolsMode === DESKTOP_NATIVE_PLUGIN_MODE_COMPOSER_DOCK
+        ? $r('app.string.desktop_native_plugin_composer_dock_title')
+        : $r('app.string.desktop_native_plugin_session_title'))
     .transition(TransitionEffect.OPACITY.combine(TransitionEffect.translate({ x: 8, y: 0 }))
       .animation({ duration: motionDuration(160, this.getUIContext().getHostContext()),
         curve: curves.cubicBezierCurve(0.4, 0, 0.2, 1) }))
@@ -2206,6 +2212,8 @@ export struct DesktopConversationPane {
       if (this.pluginCommandEntryAvailable()) {
         commands.push({ id: DESKTOP_ORIGINAL_COMMAND_ENTRY, title: $r('app.string.desktop_native_plugin_commands_entry'),
           detail: $r('app.string.desktop_native_plugin_commands_entry_detail'), token: '', section: 'command' });
+        commands.push({ id: DESKTOP_ORIGINAL_DOCK_ENTRY, title: $r('app.string.desktop_native_plugin_composer_dock_title'),
+          detail: '', token: '', section: 'command' });
       }
       if (this.commandLauncherDraft !== undefined) { return commands; }
       const skills = desktopSkillCandidates(this.snapshot?.skills ?? [], this.query)
@@ -2580,6 +2588,14 @@ export struct DesktopConversationPane {
         const owner: string = this.snapshot?.sessionId ?? '';
         this.closePalette();
         this.onOpenPluginCommandMenu(owner);
+        return;
+      }
+      if (id === DESKTOP_ORIGINAL_DOCK_ENTRY) {
+        if (!this.pluginCommandEntryAvailable()) { return; }
+        this.closePalette();
+        this.pluginToolsSession = this.sessionId;
+        this.pluginToolsMode = DESKTOP_NATIVE_PLUGIN_MODE_COMPOSER_DOCK;
+        this.pluginToolsOpen = true;
         return;
       }
       if (id.startsWith('skill:')) {
@@ -5418,8 +5434,9 @@ export struct DesktopConversationPane {
         Blank().key('desktopSessionPluginToolsOutside').width('100%').height('100%')
           // Block：浮层是"看完就收起"的一次性工具页，点空白只收起，不把这一下透给底下的会话。
           .backgroundColor(Color.Transparent).hitTestBehavior(HitTestMode.Block)
-          // 本模式的遮罩只压在原生环境面板之上、原版浮层之下；原 header 模式保持 0。
-          .zIndex(this.pluginToolsMode === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_PANEL ? 1 : 0)
+          // 两个全页模式的遮罩只压在原生环境面板之上、原版浮层之下；原 header 模式保持 0。
+          .zIndex(this.pluginToolsMode === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_PANEL ||
+            this.pluginToolsMode === DESKTOP_NATIVE_PLUGIN_MODE_COMPOSER_DOCK ? 1 : 0)
           .onTouch((event: TouchEvent): void => {
             if (event.type === TouchType.Down) { this.closePluginTools(); }
           })

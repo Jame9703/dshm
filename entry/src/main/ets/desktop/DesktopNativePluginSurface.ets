@@ -128,6 +128,15 @@ export const DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_SESSION_DETAILS: string = 'sideb
  * 绝不把别的会话的面板画出来，也不据此关闭本会话的小窗。
  */
 export const DESKTOP_NATIVE_PLUGIN_MODE_SESSION_PANEL: string = 'session-panel';
+/**
+ * 原版会话输入区扩展（composer dock）：会话输入框旁按需打开的原版输入区扩展页。
+ *
+ * 与 `hero-options` / `sidebar-session-details` 同 kind：同一份同源透明 ArkWeb、轮询、
+ * 精确会话闸门与就绪后的原生关闭钮（56vp 安全区）。快照是
+ * `{ sessionId, ready, error }`，只以 `composer-dock-empty` 表示"此会话暂无输入区扩展"；
+ * 会话与注入值不符时隐藏正文并等超时，绝不把别的会话的输入区扩展画出来。
+ */
+export const DESKTOP_NATIVE_PLUGIN_MODE_COMPOSER_DOCK: string = 'composer-dock';
 
 /** sidebar-more 允许的两个精确动作；其余字符串一律视为未知动作丢弃。 */
 export const DESKTOP_NATIVE_PLUGIN_SIDEBAR_ACTION_BROWSE: string = 'browse-plugins';
@@ -253,6 +262,9 @@ export function desktopNativePluginSurfaceMode(value: string): string {
   }
   if (value === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_PANEL) {
     return DESKTOP_NATIVE_PLUGIN_MODE_SESSION_PANEL;
+  }
+  if (value === DESKTOP_NATIVE_PLUGIN_MODE_COMPOSER_DOCK) {
+    return DESKTOP_NATIVE_PLUGIN_MODE_COMPOSER_DOCK;
   }
   return DESKTOP_NATIVE_PLUGIN_MODE_SETTINGS;
 }
@@ -850,9 +862,14 @@ export struct DesktopNativePluginSurface {
     return desktopNativePluginSurfaceMode(this.mode) === DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_SESSION_DETAILS;
   }
 
-  /** 会话级选项浮层（新会话选项 / 侧栏会话插件详情）：共用同一套外壳与正文闸门。 */
+  /** 原版会话输入区扩展：与 hero-options 同 kind 的会话级透明浮层。 */
+  private composerDockMode(): boolean {
+    return desktopNativePluginSurfaceMode(this.mode) === DESKTOP_NATIVE_PLUGIN_MODE_COMPOSER_DOCK;
+  }
+
+  /** 会话级选项浮层（新会话选项 / 侧栏会话插件详情 / 输入区扩展）：共用同一套外壳与正文闸门。 */
   private optionsOverlayMode(): boolean {
-    return this.heroOptionsMode() || this.sidebarSessionDetailsMode();
+    return this.heroOptionsMode() || this.sidebarSessionDetailsMode() || this.composerDockMode();
   }
 
   /** 原版会话面板：嵌入小窗里的当前会话面板，正文与关闭都只认同一个精确会话。 */
@@ -958,11 +975,11 @@ export struct DesktopNativePluginSurface {
    * 文档开始注入：
    *   1) 模式写成字符串（settings / right-dock / main-panel / conversation-views / session-header /
    *      shell-overlay / native-menu / command-menu / sidebar-more / assistant-actions / hero-options /
-   *      sidebar-session-details）；
-   *   2) 会话归属形态（右侧坞、主区会话视图、会话头部浮层、各工作台浮层、侧栏 / 右侧「更多」、新会话选项）
-   *      额外写入**精确**会话 id，sidebar-more 允许写入空串；
-   *      conversation-views / right-guide-more / hero-options / sidebar-session-details 要求非空（宿主保证），
-   *      页面用它对上当前本地会话；
+   *      sidebar-session-details / session-panel / composer-dock）；
+   *   2) 会话归属形态（右侧坞、主区会话视图、会话头部浮层、各工作台浮层、侧栏 / 右侧「更多」、新会话选项、
+   *      输入区扩展）额外写入**精确**会话 id，sidebar-more 允许写入空串；
+   *      conversation-views / right-guide-more / hero-options / sidebar-session-details / session-panel /
+   *      composer-dock 要求非空（宿主保证），页面用它对上当前本地会话；
    *   3) 两个工作台浮层再写入可信的 `__DSHM_NATIVE_PLUGIN_MENU_TARGET__ = { kind, value }`：
    *      侧栏会话 / 工作区行菜单在点击那一刻锁定目标，原生菜单与 shell-overlay 兜底读到同一份；
    *   4) 助手消息操作面额外写 `__DSHM_NATIVE_PLUGIN_ASSISTANT_TARGET__ = { messageId, turn, seq }`，
@@ -984,7 +1001,8 @@ export struct DesktopNativePluginSurface {
       hostMode === DESKTOP_NATIVE_PLUGIN_MODE_ASSISTANT_ACTIONS ||
       hostMode === DESKTOP_NATIVE_PLUGIN_MODE_HERO_OPTIONS ||
       hostMode === DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_SESSION_DETAILS ||
-      hostMode === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_PANEL ?
+      hostMode === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_PANEL ||
+      hostMode === DESKTOP_NATIVE_PLUGIN_MODE_COMPOSER_DOCK ?
       `globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__ = ${session};` : '';
     const menuTarget: string = hostMode === DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY ||
       hostMode === DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU ?
@@ -1298,11 +1316,11 @@ export struct DesktopNativePluginSurface {
   }
 
   /**
-   * 会话级选项浮层（原版新会话选项 / 侧栏会话插件详情）：只认**精确会话**，
+   * 会话级选项浮层（原版新会话选项 / 侧栏会话插件详情 / 输入区扩展）：只认**精确会话**，
    * 只有同一会话能决定 ready / empty。
    *
-   * · 对应模式的空态标记（`hero-options-empty` / `sidebar-session-details-empty`）且会话一致
-   *   ⇒ 显示原生空态（同一块小卡，只换文案）；
+   * · 对应模式的空态标记（`hero-options-empty` / `sidebar-session-details-empty` / `composer-dock-empty`）
+   *   且会话一致 ⇒ 显示原生空态（同一块小卡，只换文案）；
    * · `ready` 且会话一致 ⇒ 原版内容可见，ArkWeb 接管这一层；
    * · 会话不符 / 桥未挂上 / 未就绪 ⇒ 隐藏 ArkWeb，保持加载态交给超时。
    *
@@ -1311,7 +1329,7 @@ export struct DesktopNativePluginSurface {
   private applyOptionsOverlaySnapshot(snapshot: DesktopNativePluginSnapshot): void {
     const exactSession: boolean = this.sessionId.trim().length > 0 && snapshot.sessionId === this.sessionId;
     const emptyError: string = this.sidebarSessionDetailsMode() ?
-      'sidebar-session-details-empty' : 'hero-options-empty';
+      'sidebar-session-details-empty' : this.composerDockMode() ? 'composer-dock-empty' : 'hero-options-empty';
     if (exactSession && snapshot.error === emptyError) {
       this.optionsEmpty = true;
       this.bodyReady = false;
@@ -1803,6 +1821,9 @@ export struct DesktopNativePluginSurface {
     if (mode === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_PANEL) {
       return $r('app.string.desktop_native_plugin_session_panel_title');
     }
+    if (mode === DESKTOP_NATIVE_PLUGIN_MODE_COMPOSER_DOCK) {
+      return $r('app.string.desktop_native_plugin_composer_dock_title');
+    }
     if (mode === DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY ||
       mode === DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU || this.sidebarMoreMode()) {
       return $r('app.string.desktop_native_plugin_shell_title');
@@ -1825,7 +1846,8 @@ export struct DesktopNativePluginSurface {
     if (mode === DESKTOP_NATIVE_PLUGIN_MODE_ASSISTANT_ACTIONS ||
       mode === DESKTOP_NATIVE_PLUGIN_MODE_HERO_OPTIONS ||
       mode === DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_SESSION_DETAILS ||
-      mode === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_PANEL) {
+      mode === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_PANEL ||
+      mode === DESKTOP_NATIVE_PLUGIN_MODE_COMPOSER_DOCK) {
       return $r('app.string.desktop_native_plugin_shell_loading');
     }
     if (mode === DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY ||
@@ -1850,7 +1872,8 @@ export struct DesktopNativePluginSurface {
     if (mode === DESKTOP_NATIVE_PLUGIN_MODE_ASSISTANT_ACTIONS ||
       mode === DESKTOP_NATIVE_PLUGIN_MODE_HERO_OPTIONS ||
       mode === DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_SESSION_DETAILS ||
-      mode === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_PANEL) {
+      mode === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_PANEL ||
+      mode === DESKTOP_NATIVE_PLUGIN_MODE_COMPOSER_DOCK) {
       return $r('app.string.desktop_native_plugin_shell_unavailable');
     }
     if (mode === DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY ||
@@ -1879,7 +1902,8 @@ export struct DesktopNativePluginSurface {
     }
     if (mode === DESKTOP_NATIVE_PLUGIN_MODE_HERO_OPTIONS ||
       mode === DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_SESSION_DETAILS ||
-      mode === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_PANEL) {
+      mode === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_PANEL ||
+      mode === DESKTOP_NATIVE_PLUGIN_MODE_COMPOSER_DOCK) {
       return $r('app.string.desktop_native_plugin_shell_failed');
     }
     if (mode === DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY ||
@@ -1902,6 +1926,9 @@ export struct DesktopNativePluginSurface {
     }
     if (mode === DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_SESSION_DETAILS) {
       return $r('app.string.desktop_native_plugin_sidebar_session_details_empty');
+    }
+    if (mode === DESKTOP_NATIVE_PLUGIN_MODE_COMPOSER_DOCK) {
+      return $r('app.string.desktop_native_plugin_composer_dock_empty');
     }
     return mode === DESKTOP_NATIVE_PLUGIN_MODE_MAIN_PANEL ||
       mode === DESKTOP_NATIVE_PLUGIN_MODE_CONVERSATION_VIEWS ?
@@ -1997,6 +2024,7 @@ export struct DesktopNativePluginSurface {
         .key(this.heroOptionsMode() ? 'desktopNativePluginHeroOptionsClose' :
           this.sidebarSessionDetailsMode() ? 'desktopNativePluginSidebarSessionDetailsClose' :
           this.sessionPanelMode() ? 'desktopNativePluginSessionPanelClose' :
+          this.composerDockMode() ? 'desktopNativePluginComposerDockClose' :
           'desktopNativePluginAssistantClose')
         .height(32).fontSize(12).focusOnTouch(false)
         .constraintSize({ minWidth: 64 }).padding({ left: 12, right: 12 }).borderRadius(8)
