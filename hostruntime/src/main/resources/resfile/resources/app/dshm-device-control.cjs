@@ -752,6 +752,56 @@ function identifyDouyinFeed(root, windowId) {
   return { state: 'feed', area, item: videos.values().next().value };
 }
 
+function readNativeDouyinFeed(output, windowId) {
+  const lines = output.split(/\r?\n/);
+  const headingEnd = lines.findIndex(line => /^\s*\|-> /.test(line));
+  if (headingEnd < 0) return null;
+  const heading = lines.slice(0, headingEnd).map(line => line.trim());
+  if (!heading.includes('WinId: ' + windowId) ||
+      !heading.includes('bundleName:' + DOUYIN) || !heading.includes('IsVisible: true')) return null;
+  const videos = new Set();
+  const stack = [];
+  let area, seenFeed = false;
+  for (let i = headingEnd; i < lines.length; i++) {
+    const node = /^( *)\|-> ([\w]+) childSize:\d+\s*$/.exec(lines[i]);
+    if (!node || !/^\s*\| ID: \d+\s*$/.test(lines[i + 1] || '')) continue;
+    const key = /^\s*\| compid:\s*(\S*)\s*$/.exec(lines[i + 2] || '');
+    if (!key) continue;
+    const depth = node[1].length;
+    while (stack.length && stack.at(-1).depth >= depth) stack.pop();
+    const parent = stack.at(-1);
+    let bounds;
+    // The geometry block is consecutive on the supported ArkUI dump. Get
+    // it within this node so that another node cannot supply its bounds.
+    for (let j = i + 3; j < Math.min(i + 30, lines.length); j++) {
+      if (/^\s*\|-> /.test(lines[j])) break;
+      const top = /^\s*\| top: (-?\d+(?:\.\d+)?)\s*$/.exec(lines[j]);
+      if (!top) continue;
+      const left = /^\s*\| left: (-?\d+(?:\.\d+)?)\s*$/.exec(lines[j + 1] || '');
+      const width = /^\s*\| width: (\d+(?:\.\d+)?)\s*$/.exec(lines[j + 2] || '');
+      const height = /^\s*\| height: (\d+(?:\.\d+)?)\s*$/.exec(lines[j + 3] || '');
+      if (!left || !width || !height || !/^\s*\| visible: 1\s*$/.test(lines[j + 4] || '')) break;
+      const x = Number(left[1]), y = Number(top[1]);
+      bounds = { x1: Math.ceil(x), y1: Math.ceil(y), x2: Math.floor(x + Number(width[1])), y2: Math.floor(y + Number(height[1])) };
+      break;
+    }
+    const visible = Boolean(bounds && parent?.visible !== false);
+    const inFeed = parent?.inFeed || (node[2] === 'Swiper' && key[1] === 'homepage_hot_1');
+    stack.push({ depth, visible, inFeed });
+    if (!visible) continue;
+    if (/^(dialog|alertDialog)$/i.test(node[2])) return { state: 'blocked' };
+    if (inFeed && key[1] === 'homepage_hot_1') {
+      if (seenFeed) return null;
+      seenFeed = true;
+      area = bounds;
+    }
+    const video = inFeed && /^(\d+)o_feed_play(?:er_view)?$/.exec(key[1]);
+    if (video) videos.add(video[1]);
+  }
+  if (!area || area.x2 <= area.x1 || area.y2 - area.y1 < 10 || videos.size !== 1) return { state: 'loading' };
+  return { state: 'feed', area, item: videos.values().next().value };
+}
+
 /** A guarded launch + swipe workflow with independently observed transitions. */
 async function browseFeed(port, params, options) {
   const { bundle, count } = params;
@@ -768,6 +818,8 @@ async function browseFeed(port, params, options) {
   const opened = await launch(port, bundle, undefined, opts);
   if (!opened.ok) return { ...result(false, opened.error), stage: opened.stage };
   let windowId, display;
+  let nativeReads = 0, layoutReads = 0;
+  let nativeAvailable = true;
   async function waitForFeed(previous) {
     for (let tryIndex = 0; tryIndex < 3 && !stopped(); tryIndex++) {
       if (!windowId) {
@@ -776,15 +828,32 @@ async function browseFeed(port, params, options) {
         windowId = focus.id;
         display = focus.display;
       }
-      // A scoped layout carries the focus flag. Check that flag during
-      // readback and query WindowManager again immediately before input.
-      const dump = await dumpLayout(port, windowId, opts);
-      if (!dump.ok) return { error: dump.error };
-      const feed = identifyDouyinFeed(dump.root, windowId);
+      let feed;
+      if (nativeAvailable) {
+        const dump = await runShell(port, `hidumper -s WindowManagerService -a "-w ${windowId} -accessibility"`, opts);
+        nativeReads++;
+        if (dump.ok) feed = readNativeDouyinFeed(dump.output, windowId);
+        // Keep the regular layout path available for devices or app builds
+        // whose native dump lacks the exact video and geometry markers.
+        if (!feed) nativeAvailable = false;
+      }
+      if (!feed || (tryIndex === 2 && (feed.state === 'loading' || feed.item === previous))) {
+        const dump = await dumpLayout(port, windowId, opts);
+        layoutReads++;
+        if (!dump.ok) return { error: dump.error };
+        feed = identifyDouyinFeed(dump.root, windowId);
+      }
       if (feed.state === 'blocked') return { error: '目标页面有弹窗' };
       if (feed.state === 'different-window') return { error: '抖音推荐流不在前台' };
-      if (feed.state === 'feed' && feed.item !== previous) return feed;
-      if (tryIndex < 2) await delay(180);
+      if (feed.state === 'feed' && feed.item !== previous) {
+        if (nativeAvailable) {
+          const focus = await focusedWindow(port, opts);
+          if (focus?.id !== windowId) return { error: '抖音推荐流不在前台' };
+          return { ...feed, focus };
+        }
+        return feed;
+      }
+      if (tryIndex < 2) await delay(nativeAvailable ? 110 : 180);
     }
     return { error: previous ? '未能确认视频已换页' : '未识别到抖音推荐流' };
   }
@@ -792,7 +861,7 @@ async function browseFeed(port, params, options) {
   if (current.error) return result(false, current.error);
   while (verified < count) {
     if (stopped()) return result(false, '操作已中止或达到时限');
-    const focus = await focusedWindow(port, opts);
+    const focus = current.focus || await focusedWindow(port, opts);
     if (stopped() || focus?.id !== windowId) return result(false, '操作已中止或前台窗口已变化');
     const { area } = current;
     if (focus.display !== display || !(focus.width > 0 && focus.height > 0) ||
@@ -807,7 +876,7 @@ async function browseFeed(port, params, options) {
     if (current.error) return result(false, current.error);
     verified++;
   }
-  return result(true);
+  return { ...result(true), nativeReads, layoutReads };
 }
 
 function sendJson(response, status, body) {

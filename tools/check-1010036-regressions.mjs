@@ -172,6 +172,7 @@ test('browse_feed checks the target feed and only counts observed video changes'
   const options = { uiSession: { exec: async (_port, cmd) => {
     if (cmd.startsWith('bm dump')) return {ok:true,output:'{"hapModuleInfos":[{"moduleType":1,"mainAbility":"MainAbility"}]}'};
     if (cmd.startsWith('aa start')) { launches++; return {ok:true,output:'start ability successfully.\n__dshm_ui_status__0'}; }
+    if (cmd.includes('-accessibility"')) return {ok:true,output:'Unsupported native tree format'};
     if (cmd.startsWith('hidumper')) {
       focusReads++;
       const id = focusReads === switchFocusOnRead ? 92 : 91;
@@ -216,6 +217,45 @@ test('browse_feed checks the target feed and only counts observed video changes'
   const switchedBeforeInput = await browseFeed(4, { bundle,count:3 }, options);
   assert.equal(switchedBeforeInput.attempted,0);
   assert.match(switchedBeforeInput.error,/前台窗口已变化/);
+});
+
+test('native feed readback confirms the scoped item without a layout export', async () => {
+  const { browseFeed } = require('../hostcore/app/dshm-device-control.cjs');
+  const bundle = 'com.ss.hm.ugc.aweme';
+  let gestures = 0, layoutReads = 0, modal = false, transitioning = false;
+  function row(depth, type, id) {
+    const prefix = ' '.repeat(depth);
+    return [prefix + `|-> ${type} childSize:1`, ...['ID: 55', 'compid: ' + id, 'text: ',
+      'accessibilityText: ', 'top: 0', 'left: 0', 'width: 1200', 'height: 800', 'visible: 1']
+      .map(field => prefix + '  | ' + field)].join('\n');
+  }
+  const options = { uiSession: { exec: async (_port, cmd) => {
+    if (cmd.startsWith('bm dump')) return {ok:true,output:'{"hapModuleInfos":[{"moduleType":1,"mainAbility":"MainAbility"}]}'};
+    if (cmd.startsWith('aa start')) return {ok:true,output:'start ability successfully.\n__dshm_ui_status__0'};
+    if (cmd.includes('-accessibility"')) {
+      const overlap = transitioning ? [row(6,'__Common__',(19 + gestures) + 'o_feed_player_view')] : [];
+      transitioning = false;
+      return {ok:true,output:[
+        'WinId: 91', 'IsVisible: true', 'bundleName:' + bundle, row(2, 'root', ''),
+        row(4, 'Swiper', 'homepage_hot_1'), row(6, '__Common__', (20 + gestures) + 'o_feed_player_view'),
+        ...overlap, ...(modal ? [row(4,'Dialog','login')] : [])
+      ].join('\n')};
+    }
+    if (cmd.startsWith('hidumper')) return {ok:true,output:'aweme 0 52 91 1 102 0 4 0 [ 0 0 1200 800 ]\nFocus window: 91'};
+    if (cmd.startsWith('uitest dumpLayout')) {layoutReads++; return {ok:false,error:'unexpected layout dump'};}
+    gestures++;
+    transitioning = true;
+    return {ok:true,output:'__dshm_ui_status__0'};
+  } } };
+  const result = await browseFeed(4, { bundle,count:3 }, options);
+  assert.equal(result.ok,true);
+  assert.equal(result.verified,3);
+  assert.equal(result.nativeReads,7);
+  assert.equal(layoutReads,0);
+  modal = true;
+  const blocked = await browseFeed(4, { bundle,count:3 }, options);
+  assert.equal(blocked.attempted,0);
+  assert.match(blocked.error,/弹窗/);
 });
 
 test('Panel close declares both the service and its client module dependency', () => {
