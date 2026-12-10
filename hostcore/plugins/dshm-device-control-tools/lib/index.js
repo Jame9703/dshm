@@ -194,9 +194,12 @@ function apply(ctx) {
 
   ctx.tools.register(defineTool({
     name: 'device_tap',
-    description: '点击当前设备界面。目标来自刚读取的当前窗口且界面未变时，直接用该控件的 tap=(x,y)，省去重复抓树。需要实时定位时传 text。危险动作（删除/支付/转账/卸载/清空/退出登录）必须先向用户确认。',
+    description: '点击当前设备界面。已知点击后应出现的文字时，传 bundle、text 和 expect，一次完成定位和验证，按需用 role 区分同名控件。也可用坐标或单独传 text。危险动作（删除/支付/转账/卸载/清空/退出登录）必须先向用户确认。',
     parameters: {
       text: { type: 'string', description: '目标文本（模糊匹配，优先可点击节点）' },
+      bundle: { type: 'string', description: '使用 expect 时的目标应用包名' },
+      role: { type: 'string', description: '使用 expect 时可指定控件类型，例如 button' },
+      expect: { type: 'string', description: '点击后预期看到的精确文字，传入时 text 也必须精确匹配' },
       x: { type: 'integer', description: '物理像素 x（与 text 二选一）' },
       y: { type: 'integer', description: '物理像素 y（与 text 二选一）' },
     },
@@ -205,9 +208,14 @@ function apply(ctx) {
       try {
         const result = await call('tap', {
           text: typeof args.text === 'string' ? args.text : undefined,
+          bundle: args.bundle,
+          role: args.role,
+          expect: args.expect,
           x: Number.isInteger(args.x) ? args.x : undefined,
           y: Number.isInteger(args.y) ? args.y : undefined,
         });
+        if (result.observed) return okText(result.clicked
+          ? `已点击一次，确认看到「${result.observed}」。` : `当前已看到「${result.observed}」，无需点击。`);
         const hit = result.hit ? `（命中“${result.hit}” @ ${result.x},${result.y}）` : '';
         return okText(`已点击${hit}\n${String(result.output || '').trim()}`);
       } catch (error) { return failText(error); }

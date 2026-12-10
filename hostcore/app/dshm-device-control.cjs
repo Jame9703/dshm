@@ -586,6 +586,7 @@ async function observe(port, options) {
 /** 点击：优先按坐标；否则按文本模糊匹配可点击节点的中心。 */
 async function tap(port, target, options) {
   const opts = options || {};
+  if (target.expect !== undefined) return tapAndWait(port, target, opts);
   if (Number.isInteger(target.x) && Number.isInteger(target.y)) {
     return touch(port, target.x, target.y, opts);
   }
@@ -601,6 +602,74 @@ async function tap(port, target, options) {
   if (bounds === null) return { ok: false, error: '目标节点没有坐标' };
   const result = await touch(port, bounds.cx, bounds.cy, opts);
   return { ...result, hit: hit.text, x: bounds.cx, y: bounds.cy };
+}
+
+function scopedRoot(tree, windowId, bundle) {
+  const windows = Array.isArray(tree) ? tree : tree.attributes?.bundleName ? [tree] : tree.children || [];
+  return windows.find(node => node.attributes?.hostWindowId === windowId &&
+    node.attributes.focused === 'true' && node.attributes.bundleName === bundle);
+}
+
+function visibleControls(root) {
+  const nodes = [];
+  const dialogs = new Set();
+  function walk(node, web = false, dialog = undefined, enabled = true) {
+    const a = node.attributes || {};
+    web ||= a.type === 'rootWebArea';
+    if (!web && (a.visible === 'false' || Number(a.opacity || 1) === 0)) return;
+    const bounds = parseBounds(a.bounds);
+    if (a.visible !== 'false' && bounds && bounds.x2 > bounds.x1 && bounds.y2 > bounds.y1) {
+      if (/^(dialog|alertDialog)$/i.test(a.type)) {
+        dialogs.add(node);
+        dialog = node;
+      }
+      nodes.push({ a, bounds, dialog, enabled:enabled && a.enabled !== 'false' });
+    }
+    for (const child of node.children || []) walk(child, web, dialog, enabled && a.enabled !== 'false');
+  }
+  walk(root);
+  if (dialogs.size > 1) return null;
+  return dialogs.size ? nodes.filter(n => dialogs.has(n.dialog)) : nodes;
+}
+
+async function tapAndWait(port, { bundle, text, role, expect, x, y }, options) {
+  if (typeof bundle !== 'string' || !/^[A-Za-z][A-Za-z0-9_.]*$/.test(bundle) ||
+      typeof text !== 'string' || !text.trim() || typeof expect !== 'string' || !expect.trim() ||
+      x !== undefined || y !== undefined) {
+    return { ok: false, error: '点击并验证需给出包名、精确控件文本和预期出现的文本' };
+  }
+  const opts = { ...options, commandTimeoutMs: 4000 };
+  const window = await focusedWindow(port, opts);
+  if (!window || !(window.width > 0 && window.height > 0)) return { ok: false, error: '无法读取前台窗口范围' };
+  const read = async () => {
+    const dump = await dumpLayout(port, window.id, opts);
+    if (!dump.ok) return dump;
+    const root = scopedRoot(dump.root, window.id, bundle);
+    const nodes = root && visibleControls(root);
+    return nodes ? { ok: true, nodes } : { ok: false, error: '前台应用已变化或存在多个弹窗' };
+  };
+  const before = await read();
+  if (!before.ok) return before;
+  const named = (a, value) => [a.text, a.description, a.accessibilityText, a.hint].includes(value);
+  const targetVisible = nodes => nodes.some(({a}) => named(a, expect.trim()));
+  if (targetVisible(before.nodes)) return { ok: true, clicked: false, observed: expect.trim() };
+  const matches = before.nodes.filter(({a,enabled}) => enabled && a.clickable === 'true' &&
+    named(a, text.trim()) && (!role || role === a.type));
+  if (matches.length !== 1) return { ok: false, error: `找到 ${matches.length} 个可点击目标，请重新观察并指定控件类型` };
+  const { cx, cy } = matches[0].bounds;
+  const focus = await focusedWindow(port, opts);
+  if (opts.cancelled?.() || !focus || ['id','display','x','y','width','height'].some(key => focus[key] !== window[key]) ||
+      cx < window.x || cy < window.y || cx >= window.x + window.width || cy >= window.y + window.height) {
+    return { ok: false, error: '前台窗口或控件位置已变化，未点击' };
+  }
+  const clicked = await touch(port, cx, cy, opts);
+  if (!clicked.ok) return { ...clicked, error: `点击结果未确认。请观察后再决定下一步。 ${clicked.error}` };
+  for (let attempt = 0; attempt < 3 && !opts.cancelled?.(); attempt++) {
+    const after = await read();
+    if (!after.ok) return { ...after, error: `已发送点击。 ${after.error}` };
+    if (targetVisible(after.nodes)) return { ok: true, clicked: true, observed: expect.trim() };
+  }
+  return { ok: false, error: '已发送一次点击，未看到预期控件。请观察后再决定下一步' };
 }
 
 /** 滑动：方向式（up/down/left/right）或显式起止坐标。 */
@@ -726,9 +795,8 @@ async function launch(port, bundleName, abilityName, options) {
 const DOUYIN = 'com.ss.hm.ugc.aweme';
 
 function identifyDouyinFeed(root, windowId) {
-  const windows = Array.isArray(root) ? root : root.attributes?.bundleName ? [root] : root.children || [];
-  const win = windows.find(node => node.attributes?.hostWindowId === windowId && node.attributes.focused === 'true');
-  if (win?.attributes.bundleName !== DOUYIN) return { state: 'different-window' };
+  const win = scopedRoot(root, windowId, DOUYIN);
+  if (!win) return { state: 'different-window' };
   let area;
   let dialog = false;
   const videos = new Set();
@@ -822,6 +890,7 @@ async function browseFeed(port, params, options) {
   let nativeAvailable = true;
   async function waitForFeed(previous) {
     for (let tryIndex = 0; tryIndex < 3 && !stopped(); tryIndex++) {
+      const readStarted = Date.now();
       if (!windowId) {
         const focus = await focusedWindow(port, opts);
         if (!focus?.id) return { error: '无法读取前台窗口' };
@@ -853,7 +922,7 @@ async function browseFeed(port, params, options) {
         }
         return feed;
       }
-      if (tryIndex < 2) await delay(nativeAvailable ? 110 : 180);
+      if (tryIndex < 2) await delay(nativeAvailable ? Math.max(50, 170 - (Date.now() - readStarted)) : 180);
     }
     return { error: previous ? '未能确认视频已换页' : '未识别到抖音推荐流' };
   }

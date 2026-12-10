@@ -133,6 +133,44 @@ test('directional swipe uses the actual foreground window on a landscape display
   assert.match(gesture, /-T -m 1400 860 1400 540 160/);
 });
 
+test('verified tap checks its window, waits for an exact page marker and never replays input', async () => {
+  const { tap } = require('../hostcore/app/dshm-device-control.cjs');
+  let inputs = 0, focusReads = 0, modal = false, ready = false, switchFocus = false;
+  const bundle = 'app.settings';
+  const options = { uiSession: { exec: async (_port, cmd) => {
+    if (cmd.startsWith('hidumper')) {
+      focusReads++;
+      const id = switchFocus && focusReads % 2 === 0 ? 92 : 91;
+      return { ok:true, output:`settings 0 52 ${id} 1 102 0 4 0 [ 0 0 1200 800 ]\nFocus window: ${id}` };
+    }
+    if (cmd.startsWith('uitest dumpLayout')) {
+      const nodes = [{attributes:{type:'button', text:'Settings', clickable:'true', bounds:'[10,10][100,60]'}}];
+      if (ready && inputs) nodes.push({attributes:{type:'StaticText', text:'Palette', bounds:'[100,20][200,60]'}});
+      if (modal) nodes.push({attributes:{type:'dialog', description:'Other dialog', bounds:'[100,20][400,600]'}});
+      return { ok:true, output:JSON.stringify({ attributes:{ focused:'true',hostWindowId:'91',bundleName:bundle }, children:nodes }) };
+    }
+    inputs++;
+    return { ok:true, output:'__dshm_ui_status__0' };
+  } } };
+  const args = { bundle,text:'Settings',role:'button',expect:'Palette' };
+  ready = true;
+  assert.deepEqual(await tap(6, args, options), { ok:true, clicked:true, observed:'Palette' });
+  assert.deepEqual(await tap(6, args, options), { ok:true, clicked:false, observed:'Palette' });
+  assert.equal(inputs,1);
+  ready = false;
+  switchFocus = true;
+  focusReads = 0;
+  assert.match((await tap(6, args, options)).error,/未点击/);
+  assert.equal(inputs,1);
+  switchFocus = false;
+  modal = true;
+  assert.match((await tap(6, args, options)).error,/找到 0 个/);
+  assert.equal(inputs,1);
+  modal = false;
+  assert.match((await tap(6, args, options)).error,/已发送一次点击/);
+  assert.equal(inputs,2);
+});
+
 test('a feed batch reuses its observation and stops when foreground changes', async () => {
   const { observe, swipe } = require('../hostcore/app/dshm-device-control.cjs');
   let gestures = 0, dumps = 0, changeWindow = false;
