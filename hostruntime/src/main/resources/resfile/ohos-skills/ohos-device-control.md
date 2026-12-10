@@ -11,7 +11,8 @@ whenToUse: 用户要求操作本机 App，或任务需要读取本机 App 内的
 ## 选用最短的可验证路径
 
 - 抖音推荐流用 `device_browse_feed`，传 `bundle: "com.ss.hm.ugc.aweme"` 和 `count`（1–10）。未指定次数时用 3。成功后按回执用一句话回复次数。仅当用户以 `/ohos-device-control /device-receipt` 开头且任务只是浏览时，传 `finishWithReceipt: true`，已核实的次数直接显示在聊天里。
-- 用户以 `/ohos-device-control /device-background` 开头时，抖音必须已在非焦点小窗并停在推荐页。用 `device_browse_background` 传入已知小窗 `windowId` 和明确的 `count`。根据回执汇报核验次数和前台焦点状态。动作不支持或换页失败时停下，保留用户当前窗口。
+- 用户以 `/ohos-device-control /device-background` 开头时保持当前焦点。抖音已在非焦点小窗并停在推荐页时，用一次 `device_browse_background` 传 `windowId` 和 `count`，工具会等动作恢复并逐次验证。
+- 其他后台应用先查窗口编号和包名。用 `device_background_inspect` 搜索控件，再带 `nodeId` 检查它公开的动作，取得新 `snapshotId` 后调用 `device_background_action`。点击给出预期出现的文字。滚动可按预期文字或目标控件内容变化核对。页变、弹窗或动作未确认时先观察，按用户目标决定下一步。前台窗口变了就停手。
 - 已知点击后应该看到什么时，用一次 `device_tap` 同时传 `bundle`、精确的 `text`、预期出现的 `expect`，重名时加 `role`。例如点「鸿蒙特性设置」并确认「配色」。如果预期已出现，工具会报告当前状态。
 - 未知页面先用 `device_observe`。知道控件关键词时用 `find`，翻页时沿用 `snapshotId`、`find` 和返回的 `offset`。选择目标应用的前台窗口，遇到系统提示或弹层先核对当前状态。
 - 用户需要保持当前前台时，读取其他窗口可用 `device_observe` 的 `windowId` 和对应的 `bundle`。需要窗口编号时先用 `allWindows` 查看。指定窗口读数只用于观察。坐标点击和滑动需要目标窗口在前台，用户切走便停止该组动作。

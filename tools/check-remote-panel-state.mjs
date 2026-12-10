@@ -53,6 +53,10 @@ try {
   assert.equal(trusted.error, 'unknown action');
   const untrustedFeed = await request(tool, tool, { action:'browse_feed', port:32001 }, {}, 502);
   assert.equal(untrustedFeed.error, '缺少宿主会话凭据');
+  const missingSnapshot = await request(tool, tool, {
+    action:'act_background',port:32001,bundle:'app.notes',windowId:'91',nodeId:'44',accessibilityAction:'scrollForward',
+  }, { 'x-dshm-ui-session':'unit-test-token' }, 502);
+  assert.equal(missingSnapshot.error,'请重新读取指定控件的动作');
   await request(state, state, { draftPort: 40001, publicPort: 9043 });
   await request(state, state, { draftPort: 0, publicPort: 99999 });
   registerDeviceControl(ctx, { home });

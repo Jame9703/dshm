@@ -85,7 +85,7 @@ function postJson({ baseUrl, token }, body, signal, timeoutMs = 60000) {
 }
 
 async function call(action, params, signal) {
-  return postJson(await hostEndpoint(), { action, ...params }, signal);
+  return postJson(await hostEndpoint(), { ...params, action }, signal);
 }
 
 function clip(text) {
@@ -175,7 +175,8 @@ function apply(ctx) {
 
   ctx.tools.register(defineTool({
     name:'device_browse_background',
-    description:'在已打开的抖音非焦点小窗中，调用推荐流控件的无障碍向前滚动并逐次核对。只在用户以 /ohos-device-control /device-background 开头时使用。',
+    description:'在已打开的抖音非焦点小窗中，一次调用等待每次滚动动作恢复，连续向前滚动并逐次核对。只在用户以 /ohos-device-control /device-background 开头时使用。',
+    timeoutMs:56000,
     parameters:{
       windowId:{type:'string',required:true,description:'已准备好的抖音小窗窗口编号'},
       count:{type:'integer',required:true,description:'用户指定的换页次数，1–10'},
@@ -187,6 +188,44 @@ function apply(ctx) {
         const result = await call('browse_background', {windowId:args.windowId,count:args.count}, exec.signal);
         return okText(`后台抖音已逐次确认换页 ${result.verified} 次。前台窗口采样保持一致，未发送触摸、鼠标或键盘输入。`);
       } catch(error) { return failText(error); }
+    },
+  }));
+
+  ctx.tools.register(defineTool({
+    name:'device_background_inspect',
+    description:'检查任意已打开应用的指定后台窗口。省略 nodeId 可找控件，给出 nodeId 可查控件当前公开的动作和短期 snapshotId。只用于 /device-background 会话。',
+    parameters:{
+      bundle:{type:'string',required:true,description:'应用包名'},
+      windowId:{type:'string',required:true,description:'该应用的窗口编号'},
+      nodeId:{type:'string',description:'指定控件编号，省略时查候选列表'},
+      find:{type:'string',description:'控件名称、类别或标识关键词'},
+      limit:{type:'integer',description:'候选条数，默认 25'},
+    },
+    output,
+    async execute(args, exec){
+      if (!backgroundMode(exec)) return failText('请先明确启用 /device-background');
+      try { return okText(JSON.stringify(await call('inspect_background',args,exec.signal))); }
+      catch(error){return failText(error);}
+    },
+  }));
+
+  ctx.tools.register(defineTool({
+    name:'device_background_action',
+    description:'用最新后台控件快照执行一次公开的无障碍动作并验证结果。收到变化、弹窗或未确认结果时先重新观察。只用于 /device-background 会话。',
+    parameters:{
+      bundle:{type:'string',required:true,description:'应用包名'},
+      windowId:{type:'string',required:true,description:'该应用的非焦点窗口编号'},
+      nodeId:{type:'string',required:true,description:'指定控件编号'},
+      snapshotId:{type:'string',required:true,description:'检查该控件返回的最新快照'},
+      action:{type:'string',required:true,enum:['scrollForward','scrollBackward','click'],description:'选控件实际公开的动作'},
+      expectText:{type:'string',description:'预期出现的精确文字，点击时必填。滚动省略时比较控件内可见内容。'},
+    },
+    output,
+    async execute(args, exec){
+      if (!backgroundMode(exec)) return failText('请先明确启用 /device-background');
+      const { action, ...target } = args;
+      try { return okText(JSON.stringify(await call('act_background',{...target,accessibilityAction:action},exec.signal))); }
+      catch(error){return failText(error);}
     },
   }));
 

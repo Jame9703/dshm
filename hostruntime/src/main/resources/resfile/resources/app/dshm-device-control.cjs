@@ -997,44 +997,33 @@ async function browseBackground(port, { windowId, count }, options) {
   }
   const origin = (await focusedWindow(port, opts))?.id;
   if (!origin || origin === windowId) return result(false, '抖音需要保持在非焦点小窗');
-  const stopped = () => opts.cancelled?.() || Date.now() - started >= 35000;
+  const stopped = () => opts.cancelled?.() || Date.now() - started >= 49000;
   const stillInUse = async () => !stopped() && (await focusedWindow(port, opts))?.id === origin;
   const inspector = (args = '') => runShell(port, `hidumper -s WindowManagerService -a "-w ${windowId} -accessibility${args}"`, opts);
   const read = async () => {
     const dump = await inspector();
     return dump.ok ? readNativeDouyinFeed(dump.output, windowId) : null;
   };
-  const advertisedForward = async nodeId => {
-    const detail = await inspector(' ' + nodeId);
-    const lines = detail.ok ? detail.output.split(/\r?\n/).map(line => line.trim()) : [];
-    if (!lines.includes('WinId: ' + windowId) || !lines.includes('bundleName:' + DOUYIN) ||
-        !lines.some(line => /^\|\s*component type:\s*Swiper$/.test(line)) ||
-        !lines.some(line => /^\|\s*ID:\s*(\d+)$/.exec(line)?.[1] === nodeId) ||
-        !lines.some(line => /^\|\s*visible:\s*true$/.test(line))) return null;
-    const actions = lines.find(line => /^\|\s*support action:/.test(line));
-    return actions?.match(/(?:[:,])\s*ACCESSIBILITY_ACTION_SCROLL_FORWARD:\s*(\d{1,3})(?=,|$)/)?.[1] || null;
-  };
   let current = await read();
   while (verified < count) {
     if (current?.state !== 'feed' || !current.swiperId) return result(false, '后台抖音推荐流不可核验');
     const previous = current.item;
     let forward;
-    for (let check = 0; check < 4 && !stopped(); check++) {
+    const readyUntil = Date.now() + 12000;
+    while (Date.now() < readyUntil && !stopped()) {
       if (!await stillInUse()) return result(false, '当前焦点已变化或任务已停止');
       if (current?.state === 'blocked' || current?.state === 'different-window' ||
           (current?.state === 'feed' && current.item !== previous)) {
         return result(false, '等待滚动动作时页面已变化');
       }
       if (current?.state === 'feed' && current.swiperId) {
-        forward = await advertisedForward(current.swiperId);
+        forward = (await advertisedActions(inspector, windowId, DOUYIN, current.swiperId, 'Swiper'))?.scrollForward;
         if (forward) break;
       }
       // A video ID may be visible before the Swiper restores its actions.
       // Wait with read-only queries; never replay the previous scroll.
-      if (check < 3) {
-        await delay(150);
-        current = await read();
-      }
+      await delay(320);
+      if (!stopped() && Date.now() < readyUntil) current = await read();
     }
     if (!forward) return result(false, '推荐流当前未公开可调用的向前滚动动作');
     if (!await stillInUse()) return result(false, '当前焦点已变化或任务已停止');
@@ -1044,7 +1033,8 @@ async function browseBackground(port, { windowId, count }, options) {
       return result(false, action.error || '无障碍滚动未获确认');
     }
     let next;
-    for (let retry = 0; retry < 4 && !stopped(); retry++) {
+    const verifyUntil = Date.now() + 5200;
+    while (Date.now() < verifyUntil && !stopped()) {
       if (!await stillInUse()) return result(false, '滚动后发现当前焦点已变化');
       const observed = await read();
       if (observed?.state === 'blocked' || observed?.state === 'different-window') break;
@@ -1052,13 +1042,178 @@ async function browseBackground(port, { windowId, count }, options) {
         next = observed;
         break;
       }
-      if (retry < 3) await delay(130);
+      await delay(130);
     }
     if (!next || !await stillInUse()) return result(false, '未能在焦点保持时确认换到新视频');
     current = next;
     verified++;
   }
   return { ...result(true), unchangedFocus: true };
+}
+
+const backgroundActions = {
+  ACCESSIBILITY_ACTION_SCROLL_FORWARD: 'scrollForward',
+  ACCESSIBILITY_ACTION_SCROLL_BACKWARD: 'scrollBackward',
+  ACCESSIBILITY_ACTION_CLICK: 'click',
+};
+
+async function advertisedActions(inspector, windowId, bundle, nodeId, type) {
+  const detail = await inspector(' ' + nodeId);
+  const lines = detail.ok ? detail.output.split(/\r?\n/).map(line => line.trim()) : [];
+  const field = key => lines.find(line => line.startsWith('| ' + key + ':'))?.split(':').slice(1).join(':').trim();
+  if (!lines.includes('WinId: ' + windowId) || !lines.includes('bundleName:' + bundle) ||
+      field('component type') !== type || field('ID') !== nodeId || field('visible') !== 'true') return null;
+  const actions = {};
+  for (const match of (field('support action') || '').matchAll(/(?:^|,)\s*(ACCESSIBILITY_ACTION_[A-Z_]+):\s*(\d{1,3})(?=,|$)/g)) {
+    const name = backgroundActions[match[1]];
+    if (name) actions[name] = match[2];
+  }
+  return actions;
+}
+
+const backgroundSnapshots = new Map();
+function backgroundContext(port, { bundle, windowId }, options) {
+  if (typeof windowId !== 'string' || !/^\d{1,10}$/.test(windowId) ||
+      typeof bundle !== 'string' || !/^[A-Za-z][A-Za-z0-9_.]*$/.test(bundle)) return null;
+  const opts = { ...options, commandTimeoutMs: 3500 };
+  const inspector = (args = '') => runShell(port,
+    `hidumper -s WindowManagerService -a "-w ${windowId} -accessibility${args}"`, opts);
+  return { inspector, opts };
+}
+
+async function backgroundTree(inspector, bundle, windowId) {
+  const result = await inspector();
+  if (!result.ok) return null;
+  const lines = result.output.split(/\r?\n/);
+  const start = lines.findIndex(line => /^\s*\|-> /.test(line));
+  if (start < 0) return null;
+  const header = lines.slice(0, start).map(line => line.trim());
+  if (!header.includes('WinId: ' + windowId) || !header.includes('bundleName:' + bundle) ||
+      !header.includes('IsVisible: true')) return null;
+  const stack = [], nodes = [];
+  for (const line of lines.slice(start)) {
+    const header = /^( *)\|-> (\S+) childSize:\d+\s*$/.exec(line);
+    if (header) {
+      const depth = header[1].length;
+      while (stack.length && stack.at(-1).depth >= depth) stack.pop();
+      const node = { depth, type:header[2], parent:stack.at(-1) };
+      stack.push(node);
+      nodes.push(node);
+      continue;
+    }
+    const attr = /^\s*\| (ID|compid|text|accessibilityText|visible|clickable|scrollable|left|top|width|height):\s*(.*)$/.exec(line);
+    if (attr && stack.length) stack.at(-1)[attr[1]] = attr[2].trim();
+  }
+  return nodes.filter(node => node.visible === '1' && /^\d{1,19}$/.test(node.ID || '') && withinNativeViewport(node));
+}
+
+function nativeRect(node) {
+  const values = [node.left,node.top,node.width,node.height];
+  if (values.some(value=>typeof value !== 'string' || value === '')) return null;
+  const [x,y,w,h] = values.map(Number);
+  return [x,y,w,h].every(Number.isFinite) ? [x,y,x+w,y+h] : null;
+}
+
+function withinNativeViewport(node) {
+  const own = nativeRect(node);
+  if (!own) return true;
+  let [l,t,r,b] = own;
+  for (let parent=node.parent; parent; parent=parent.parent) {
+    if (parent.visible === '0') return false;
+    if (parent.parent && parent.scrollable !== '1') continue;
+    const bounds = nativeRect(parent);
+    if (!bounds) continue;
+    l=Math.max(l,bounds[0]); t=Math.max(t,bounds[1]);
+    r=Math.min(r,bounds[2]); b=Math.min(b,bounds[3]);
+  }
+  return r>l && b>t;
+}
+
+function nodeIdentity(node) {
+  return JSON.stringify([node.type, node.compid || '', node.parent?.compid || '', node.text || '', node.accessibilityText || '']);
+}
+
+async function inspectBackground(port, params, options) {
+  const { windowId, bundle, nodeId } = params;
+  const scope = backgroundContext(port, params, options);
+  if (!scope) return { ok:false, error:'需要后台窗口编号和应用包名' };
+  const nodes = await backgroundTree(scope.inspector, bundle, windowId);
+  if (!nodes) return { ok:false, error:'窗口未公开可读取的原生控件树' };
+  if (nodeId === undefined) {
+    const query = typeof params.find === 'string' ? params.find.toLowerCase() : '';
+    const matching = nodes.filter(n => query
+      ? [n.type,n.compid,n.text,n.accessibilityText].some(t => t?.toLowerCase().includes(query))
+      : n.scrollable === '1' || n.clickable === '1');
+    const key = typeof params.limit === 'number' && Number.isInteger(params.limit) ? params.limit : 25;
+    const limit = Math.max(1, Math.min(key, 50));
+    return { ok:true, matched:matching.length, nodes:matching.slice(0,limit).map(n=>({
+      nodeId:n.ID, type:n.type, key:n.compid, label:(n.text || n.accessibilityText || '').slice(0,130),
+    })) };
+  }
+  const matches = nodes.filter(node => node.ID === nodeId);
+  if (matches.length !== 1) return { ok:false, error:'控件不存在或不唯一' };
+  const node = matches[0];
+  const actions = await advertisedActions(scope.inspector,windowId,bundle,node.ID,node.type);
+  if (!actions) return { ok:false, error:'控件没有可验证的动作清单' };
+  const snapshotId = crypto.randomUUID();
+  if (backgroundSnapshots.size >= 32) backgroundSnapshots.delete(backgroundSnapshots.keys().next().value);
+  backgroundSnapshots.set(snapshotId,{port,bundle,windowId,nodeId,identity:nodeIdentity(node),at:Date.now()});
+  return {ok:true,snapshotId, actions:Object.keys(actions), nodeId, type:node.type};
+}
+
+async function actBackground(port, params, options) {
+  const { bundle, windowId, nodeId, snapshotId, action, expectText } = params;
+  const scope = backgroundContext(port, params, options);
+  const planned = backgroundSnapshots.get(snapshotId);
+  if (!scope || !planned || planned.port !== port || planned.bundle !== bundle || planned.windowId !== windowId ||
+      planned.nodeId !== nodeId || Date.now()-planned.at > 20000) return { ok:false,error:'请重新读取指定控件的动作' };
+  if (!Object.values(backgroundActions).includes(action) || (action === 'click' && !expectText) ||
+      (expectText !== undefined && (typeof expectText !== 'string' || !expectText.trim()))) {
+    return { ok:false,error:'请选择已公布的动作。点击需要指定预期出现的文字' };
+  }
+  const focus = (await focusedWindow(port,scope.opts))?.id;
+  if (!focus || focus === windowId) return { ok:false,error:'指定窗口须保持非焦点状态' };
+  const sameFocus = async () => !scope.opts.cancelled?.() && (await focusedWindow(port,scope.opts))?.id === focus;
+  const read = () => backgroundTree(scope.inspector,bundle,windowId);
+  const before = await read();
+  const matches = before?.filter(n=>n.ID===nodeId) || [];
+  if (matches.length !== 1 || nodeIdentity(matches[0]) !== planned.identity) return { ok:false,error:'控件已变化，请重新观察' };
+  const dialogs = before.filter(n=>/^(dialog|alertDialog)$/i.test(n.type));
+  if (dialogs.length) {
+    let owner = matches[0];
+    while (owner && owner !== dialogs[0]) owner = owner.parent;
+    if (dialogs.length !== 1 || !owner) return {ok:false,error:'目标控件被弹窗覆盖，请先观察弹窗'};
+  }
+  const present = nodes => nodes.some(n=>n.text===expectText || n.accessibilityText===expectText);
+  if (expectText && present(before)) return {ok:true,attempted:0,verified:0,observed:'预期文字已可见'};
+  function content(nodes) {
+    return JSON.stringify(nodes.filter(n=>{
+      for (let parent=n.parent; parent; parent=parent.parent) if (parent.ID===nodeId) return true;
+      return false;
+    }).filter(n=>n.text || n.accessibilityText || n.compid).map(nodeIdentity));
+  }
+  const oldContent = expectText ? '' : content(before);
+  if (!expectText && oldContent === '[]') return {ok:false,error:'该控件没有可比较内容。请指定预期出现的文字'};
+  const code = (await advertisedActions(scope.inspector,windowId,bundle,nodeId,matches[0].type))?.[action];
+  if (!code || !await sameFocus()) return {ok:false,error:'动作不可用或前台窗口已变化'};
+  if (Date.now() - planned.at > 20000 || !backgroundSnapshots.delete(snapshotId)) {
+    return { ok:false,error:'控件快照已用过或过期，请重新观察' };
+  }
+  const applied = await scope.inspector(' '+nodeId+' '+code);
+  const fail = error => ({ok:false,attempted:1,verified:0,error});
+  if (!applied.ok || /^(?:error\s*:|permission denied)/im.test(applied.output || '')) return fail('动作结果未确认，请先观察');
+  const until = Date.now()+4800;
+  while (Date.now()<until) {
+    if (!await sameFocus()) return fail('前台窗口已变化或任务停止');
+    const after = await read();
+    if (!after) return fail('目标窗口无法读取');
+    const currentContent = expectText ? '' : content(after);
+    if ((expectText ? present(after) : currentContent !== '[]' && oldContent !== currentContent) && await sameFocus()) {
+      return {ok:true,attempted:1,verified:1,observed:expectText ? '预期文字出现' : '目标控件内的可见内容已变化',unchangedFocus:true};
+    }
+    await delay(180);
+  }
+  return fail('后台动作已发出，未确认预期变化。请重新观察后处理');
 }
 
 function sendJson(response, status, body) {
@@ -1549,6 +1704,13 @@ function registerDeviceControl(ctx, options) {
             case 'browse_background':
               result = proof ? await browseBackground(port, parsed, options) : { ok:false, error:'缺少宿主会话凭据' };
               break;
+            case 'inspect_background':
+              result = proof ? await inspectBackground(port, parsed, options) : { ok:false,error:'缺少宿主会话凭据' };
+              break;
+            case 'act_background':
+              result = proof ? await actBackground(port, { ...parsed, action:parsed.accessibilityAction }, options)
+                : { ok:false,error:'缺少宿主会话凭据' };
+              break;
             default:
               result = { ok: false, error: 'unknown action' };
           }
@@ -1576,7 +1738,7 @@ function registerDeviceControl(ctx, options) {
 
 module.exports = {
   registerDeviceControl, authenticate, runShell, createUiSession,
-  observe, tap, swipe, key, inputText, launch, browseFeed, browseBackground,
+  observe, tap, swipe, key, inputText, launch, browseFeed, browseBackground, inspectBackground, actBackground,
   /* 供门禁/宿主自检直接调用（2026-12-07 无线调试端口发现）。 */
   discoverDebugPort, probeHdcPort, scanAndIdentifyHdc,
 };

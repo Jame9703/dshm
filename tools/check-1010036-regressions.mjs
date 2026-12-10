@@ -339,6 +339,7 @@ test('browse_feed concludes only a successful complete receipt that was requeste
   let preStep;
   let result = { verified:3, attempted:3, elapsedMs:100 };
   let ended = 0;
+  let dispatched;
   runInNewContext(code, {
     defineTool: tool => tool,
     process:{env:{DSHM_DEVICE_FORM:'tablet'}},
@@ -346,7 +347,7 @@ test('browse_feed concludes only a successful complete receipt that was requeste
       assert.equal(name,'agent/pre-step');
       preStep = listener;
     }},
-    call:async () => result,
+    call:async (action,params) => { dispatched={action,params};return result; },
   });
   const tool = tools.get('device_browse_feed');
   const args = {bundle:'com.ss.hm.ugc.aweme',count:3};
@@ -373,6 +374,12 @@ test('browse_feed concludes only a successful complete receipt that was requeste
     assert.equal((await tools.get(name).execute({},exec)).ok,false, name);
   }
   assert.equal((await tools.get('device_browse_background').execute({windowId:'91',count:3},exec)).ok,true);
+  assert.equal((await tools.get('device_background_action').execute({
+    bundle:'app.notes',windowId:'91',nodeId:'44',snapshotId:'fixture',action:'scrollForward',
+  },exec)).ok,true);
+  assert.equal(dispatched.action,'act_background');
+  assert.equal(dispatched.params.accessibilityAction,'scrollForward');
+  assert.equal(dispatched.params.action,undefined);
 });
 
 test('chat receipt displays only the successful device result in its own turn', () => {
@@ -418,7 +425,7 @@ test('reading a named background window does not query focus or inject input', a
 test('background feed dispatches only the published node action and requires each new video', async () => {
   const { browseBackground } = require('../hostcore/app/dshm-device-control.cjs');
   let actions = 0, supports = true, advances = true, stealsFocus = false;
-  let waitingForAction = false, transientReads = 0;
+  let waitingForAction = 0, transientReads = 0;
   const row = (depth,type,id,key) => {
     const pad = ' '.repeat(depth);
     return [pad+`|-> ${type} childSize:1`, ...[`ID: ${id}`,`compid: ${key}`,'top: 0','left: 0',
@@ -430,11 +437,10 @@ test('background feed dispatches only the published node action and requires eac
     if (cmd.endsWith('-a -a')) {
       return {ok:true,output:'Focus window: '+(stealsFocus&&actions?'91':'3')};
     }
-    if (cmd.endsWith('-accessibility 44 12"')){actions++;waitingForAction=true;return {ok:true,output:''};}
+      if (cmd.endsWith('-accessibility 44 12"')){actions++;waitingForAction=5;return {ok:true,output:''};}
     if (cmd.endsWith('-accessibility 44"')) {
       const available = supports && !waitingForAction;
-      if (waitingForAction) transientReads++;
-      waitingForAction=false;
+        if (waitingForAction) { transientReads++; waitingForAction--; }
       return {ok:true,output:header+'| ID: 44\n| component type: Swiper\n| visible: true\n| support action: '+
         (available?'ACCESSIBILITY_ACTION_SCROLL_FORWARD: 12':'ACCESSIBILITY_ACTION_FOCUS: 14')};
     }
@@ -443,7 +449,7 @@ test('background feed dispatches only the published node action and requires eac
       row(6,'__Common__','45',`${50+(advances?actions:0)}o_feed_play`)].join('\n')};
   }} };
   assert.equal((await browseBackground(1,{windowId:'91',count:3},options)).verified,3);
-  assert.equal(transientReads,2);
+  assert.equal(transientReads,10);
   actions=0;supports=false;
   assert.equal((await browseBackground(1,{windowId:'91',count:3},options)).attempted,0);
   supports=true;advances=false;
@@ -455,6 +461,52 @@ test('background feed dispatches only the published node action and requires eac
   assert.equal(switched.verified,0);
   assert.equal(actions,1);
   assert.match(switched.error,/焦点/);
+});
+
+test('generic background action requires a fresh node advertisement and verifies only its own scope', async () => {
+  const { inspectBackground, actBackground } = require('../hostcore/app/dshm-device-control.cjs');
+  const params = {bundle:'app.notes',windowId:'77',nodeId:'13'};
+  const header = 'WinId: 77\nIsVisible: true\nbundleName:app.notes\n';
+  let sent = 0, supported = true, modal = false;
+  const tree = () => header+[
+    '  |-> root childSize:1','    | ID: 1','    | visible: 1',
+    '    |-> List childSize:2','      | ID: 13','      | compid: notes-list','      | visible: 1',
+    '      | scrollable: 1','      | top: 0','      | left: 0','      | width: 400','      | height: 100',
+    '      |-> Text childSize:0','        | ID: 21','        | visible: 1','        | text: First note',
+    '        | top: '+(sent ? -100 : 0),'        | left: 0','        | width: 100','        | height: 50',
+    '      |-> Text childSize:0','        | ID: 22','        | visible: 1','        | text: Second note',
+    '        | top: '+(sent ? 0 : 100),'        | left: 0','        | width: 100','        | height: 50',
+    ...(modal ? ['    |-> Dialog childSize:0','      | ID: 99','      | visible: 1'] : []),
+  ].join('\n');
+  const options = {uiSession:{async exec(_port,cmd){
+    if (cmd.endsWith('-a -a')) return {ok:true,output:'Focus window: 8'};
+    if (cmd.endsWith('-accessibility"')) return {ok:true,output:tree()};
+    if (cmd.endsWith('-accessibility 13"')) return {ok:true,output:header+'| ID: 13\n| component type: List\n| visible: true\n| support action: '+
+      (supported?'ACCESSIBILITY_ACTION_SCROLL_FORWARD: 12':'ACCESSIBILITY_ACTION_FOCUS: 14')};
+    assert.match(cmd,/-w 77 -accessibility 13 12"$/);
+    sent++;return {ok:true,output:''};
+  }}};
+  const list=await inspectBackground(9,{...params,nodeId:undefined,find:'notes-list'},options);
+  assert.equal(list.nodes[0].nodeId,'13');
+  const inspect=()=>inspectBackground(9,params,options);
+  const act=(snapshotId, extra={})=>actBackground(9,{...params,snapshotId,action:'scrollForward',...extra},options);
+  let plan=await inspect();
+  assert.deepEqual(plan.actions,['scrollForward']);
+  assert.equal((await act(plan.snapshotId,{bundle:'app.other'})).ok,false);
+  assert.equal(sent,0);
+  modal=true;
+  assert.equal((await act(plan.snapshotId)).ok,false);
+  modal=false; supported=false;
+  assert.equal((await act(plan.snapshotId)).ok,false);
+  assert.equal(sent,0);
+  supported=true;
+  const results = await Promise.all([
+    act(plan.snapshotId,{expectText:'Second note'}),
+    act(plan.snapshotId,{expectText:'Second note'}),
+  ]);
+  assert.equal(results.filter(result => result.verified === 1).length,1);
+  assert.equal((await act(plan.snapshotId)).ok,false);
+  assert.equal(sent,1);
 });
 
 test('Panel close declares both the service and its client module dependency', () => {
