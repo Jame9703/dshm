@@ -22,12 +22,13 @@ description: 在鸿蒙 PC 或具备原生开发工具链的鸿蒙平板上完成
 
 - 在工程根按项目要求运行 `devecocli build --product <product> --build-mode debug`，让 CLI 调用 OHPM、Hvigor 和 SDK。保留原始构建结果，处理首个有因果关系的报错，核对模块、文件、行号和错误码。用项目要求的静态检查，再构建同一 product。记录本次生成的模块产物。
 - CLI 尚不可用时，检查 Studio 集成终端实际提供的 `ohpm`、`hvigorw`、SDK 和 `hdc`。这些已有工具可以先按项目约定验证本机构建。若 ArkTS 编译报 `EACCES`，且错误指向工程所在沙箱临时目录的上级，把可移植的测试工程移到已获授权的开发目录后重试。先核对来自工具链还是源码的错误，避免通过修改系统目录权限来构建。
-- 构建完成后核对 HAP/HSP 的包名、模块、版本、设备类型和签名状态。当前签名有效且匹配目标设备时直接用。缺少调试签名时，调用本机设备操作技能确认授权设备。使用 `devecocli auth status` 检查开发者登录，未登录时请用户本人通过 `devecocli auth login` 的授权页面登录，之后复查。
+- 构建完成后核对 HAP/HSP 的包名、模块、版本、设备类型和签名状态。日志若显示 `Will skip sign`，即使 `SignHap` 任务已结束也要继续处理签名。当前签名有效且匹配目标设备时直接用。缺少调试签名时，调用本机设备操作技能确认授权设备。使用 `devecocli auth status` 检查开发者登录，未登录时请用户本人通过 `devecocli auth login` 的授权页面登录，之后复查。
 - 用 `devecocli signature generate --product <product>` 为目标 product 配置调试签名。用户有签名约定时按约定操作，保留原签名配置及物料，核对生成的配置绑定了正确的 product、应用身份和设备。用同一 product 重新构建并验签，必要时使用 SDK 的 `hap-sign-tool verify-app`。签名或版本冲突时查看设备与包的实际身份，再选兼容签名和包；保留设备上已有数据。
+- CLI 暂不可用时，可用设备技能打开目标工程的 DevEco Studio「项目结构」，选择目标 product，再进入「签名配置 → 生成签名文件」。已有开发者登录时可复用，遇到登录或授权页面时由用户本人处理。配置后回到该工程的集成终端重新构建，并核对实际签名产物。
 
 ## 安装、调出和验证
 
-- 进入本步骤时才加载设备操作技能。在 DSHM 用 `skill` 加载 `ohos-device-control`，完成「设备与连接」和当前会话授权后使用 `device_launch`、`device_observe` 等。在 Codex 可用 `hdc-ui`。签名和部署仍由授权宿主终端执行，设备技能用于确认目标、调出应用、操作与验证。
+- 进入本步骤时才加载设备操作技能，签名阶段已加载的可以继续用。在 DSHM 用 `skill` 加载 `ohos-device-control`，完成「设备与连接」和当前会话授权后使用 `device_launch`、`device_observe` 等。在 Codex 可用 `hdc-ui`。在授权宿主终端执行部署，通过设备技能确认目标、调出应用、操作与验证。
 - 用 `devecocli device list` 或 `hdc list targets` 核对本机调试目标。取本机当前已授权的设备编号，多个目标时显式指定。使用本次已签名的模块产物，项目若有安装规约则按其顺序安装；例如 DSHM 先装 HSP，再装相应 HAP。按当前 CLI 帮助可用 `devecocli run --skip-build --product <product> --device <device>` 部署，或按项目规约用 `hdc -t <device> install -r <signed-module>`。安装回读需匹配包、模块和版本。
 - 用产物的包名与入口 Ability 调出应用，核对窗口和可见页面，再操作并验证用户要求的状态变化。报错用项目日志或针对该设备、应用的 `devecocli log` / `hilog`。以实测结果分别汇报构建、签名、安装、启动和功能验证。
 - **DevEco Studio 可能采用自绘界面。** 能定位窗口但找不到控件时，构建、签名和日志直接走 CLI。必须操作界面时，身份和焦点确认后用当前截图定位，每次操作后重新观察确认；窗口移动、缩放、弹窗或登录页出现时重新定位。输入密码、验证码和账号授权由用户本人完成。画面无法可靠识别或没有适用的视觉工具时，报告具体待人工处理的界面步骤。
