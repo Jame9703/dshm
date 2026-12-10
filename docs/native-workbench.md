@@ -73,6 +73,8 @@ MatePad Edge 的隔离 QA 包已用原版 Better Sidebar 0.33.0 展开底部面�
 
 2026-12-11 旧消息历史优化。助手消息操作所用的按需 ArkWeb 内，早期消息改由 Host 针对同一真实 session 的 throughSeq 有界 Turn 定点读取，不再整段铺满历史。残缺窗口与请求失败都退回 stock 分页，普通 WebUI 未挂载这块扩展。同一 400 轮、20,000 个执行步骤的合成样本在浏览器实测，首条请求 100→1 次、2.886→1.800 秒，中段 50→1 次、2.092→1.272 秒，末尾 0 次，原版反馈对话框仍可开关，全程零模型。default 和 phone 签名构建通过。MatePad Edge 隔离 QA 用短合成会话复验原版反馈打开与取消，以及关闭面板返回原消息。400 轮样本在浏览器验收。证据见 `dist/acceptance/20261211-native-assistant-history-window/comparison.json` 及同目录 `browser-incomplete-fallback.json`、`browser-error-fallback.json`、`device-evidence.json`。
 
+2026-12-11 原版新会话选项。在已有真实空白 session 上复用原版 `conversation.hero.options`，ArkUI 入口只挂一个同会话 ArkWeb。Forge 绑定设置的完整操作在 Windows 隔离临时 Git 仓库的浏览器中验收，Forge 0.2.3-alpha.3 的真实 stock Host 依次开启、更换基分支、打开并关闭命名框、撤回，普通 stock 客户端实时观察到真实请求、分支与撤回，始终无发送和模型调用。非 Git 工作区显示为空态。Windows QA 进程在临时 Git 仓库中执行 Git。default 与 phone 签名构建通过。MatePad Edge 隔离 QA 真机用真实新建空白会话打开原生入口，正常显示空态后关闭回新会话，已开始的合成会话无此入口。正式验收会话的 Forge 请求已撤回，测试使用合成数据。浏览器证据见 `dist/acceptance/20261211-native-hero-options/browser-candidate.json`、`browser-empty.json`，真机证据见同目录 `device-evidence.json`。
+
 ### ArkTS 会话中的原版全局菜单（2026-12-10）
 
 会话标题的上下文菜单提供「原版插件操作」。它将当前会话交给 WebUI 的 `contextMenus` 服务，由原版 `shell.overlay` 显示注册的操作。透明浮层叠在原生工作台上，菜单关闭后释放嵌入视图。

@@ -1825,6 +1825,121 @@ function checkAssistantActions(source) {
 }
 
 /*
+ * 原生 hero 选项面（mode `hero-options`）：
+ *   · 只按精确注入会话打开一次原版会话（`__DSHM_OPEN_WORKSPACE_SESSION__`），
+ *     有界重试也只复用这一次，绝不重开；
+ *   · fake runtime 用同一个 `document.querySelectorAll` 假表：`data-dshm-native-hero-options`
+ *     只在会话 `s` 上唯一可见，值必须逐字等于 `s`；
+ *   · 标记缺失 / 多个 / 值非本会话一律不 ready，分别报 missing / ambiguous / target-mismatch；
+ *   · 唯一精确标记但零子元素报 `hero-options-empty`；同一节点真实子元素从空变有就 ready，
+ *     再停用回空态又返回 `hero-options-empty`——全程不重挂、不再 open；
+ *   · 快照严格只有 `{sessionId, ready, error}`；卸载撤销 probe bridge、断开观察器、清计时器。
+ */
+function checkHeroOptions(source) {
+  let markers = [];
+  const timers = [];
+  let nextId = 1;
+  let opened = 0;
+  let observer = null;
+  // stock DOM：marker 下恒有一个空的 `[data-slot-item]` div 包装；item 的
+  // `querySelectorAll('*')` 随真实子元素动态变化，不按包装数量判内容。
+  const slotContent = [];
+  const slotItem = {
+    tagName: 'DIV',
+    textContent: '',
+    getAttribute: () => null,
+    querySelectorAll: (selector) => selector === '*' ? slotContent : [],
+  };
+  const contentButton = () => ({ tagName: 'BUTTON', textContent: '', getAttribute: () => null });
+  const marker = (sessionId = 's') => ({
+    getAttribute: (name) => name === 'data-dshm-native-hero-options' ? sessionId : null,
+    querySelectorAll: (selector) => selector === '[data-slot-item]' ? [slotItem] : [],
+  });
+  const state = boot(source, 'hero-options', {
+    globals: {
+      __DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__: 's',
+      __DSHM_OPEN_WORKSPACE_SESSION__: (id) => {
+        assert.equal(id, 's');
+        opened += 1;
+        return true;
+      },
+      setTimeout: (run) => { const id = nextId++; timers.push({ id, run, done: false }); return id; },
+      clearTimeout: (id) => { for (const timer of timers) if (timer.id === id) timer.done = true; },
+      MutationObserver: class {
+        constructor(run) { this.run = run; observer = this; }
+        observe() {}
+        disconnect() { observer = null; }
+      },
+    },
+    querySelectorAll: (selector) => selector === '[data-dshm-native-hero-options]' ? markers : [],
+    documentBody: {},
+  });
+  const api = state.api;
+  const runNext = () => {
+    const timer = timers.find((item) => !item.done);
+    if (timer === undefined) return false;
+    timer.done = true;
+    timer.run();
+    return true;
+  };
+  const fire = () => { if (observer !== null) observer.run(); };
+
+  // 原版会话只 open 一次；标记还没上屏 ⇒ 不 ready，报 missing。
+  assert.equal(opened, 1, 'the exact target session must be opened exactly once');
+  let snapshot = api.snapshot();
+  assert.equal(snapshot.sessionId, 's');
+  assert.equal(snapshot.ready, false);
+  assert.equal(snapshot.error, 'hero-options-missing');
+  assert.deepEqual(Object.keys(snapshot).sort(), ['error', 'ready', 'sessionId'],
+    'the snapshot must stay the strict read-only hero shape');
+
+  // 有界重试复用同一次 open，不重开会话。
+  assert.equal(runNext(), true, 'a bounded retry must be pending while the marker is absent');
+  assert.equal(opened, 1, 'retries must never reopen the session');
+
+  // 属性值不是本会话 ⇒ 不 ready。
+  markers = [marker('other')];
+  snapshot = api.snapshot();
+  assert.equal(snapshot.ready, false);
+  assert.equal(snapshot.error, 'hero-options-target-mismatch');
+
+  // 多个标记 ⇒ 不 ready，也不挑选。
+  markers = [marker('s'), marker('s')];
+  snapshot = api.snapshot();
+  assert.equal(snapshot.ready, false);
+  assert.equal(snapshot.error, 'hero-options-ambiguous');
+
+  // 唯一精确标记但 item 仍是空 div 包装 ⇒ hero-options-empty（保留挂载、继续观察）。
+  slotContent.length = 0;
+  markers = [marker('s')];
+  snapshot = api.snapshot();
+  assert.equal(snapshot.ready, false);
+  assert.equal(snapshot.error, 'hero-options-empty');
+
+  // 同一节点真实子元素从空变有（MutationObserver 通知）⇒ 不重挂就 ready。
+  slotContent.push(contentButton());
+  fire();
+  snapshot = api.snapshot();
+  assert.equal(snapshot.ready, true);
+  assert.equal(snapshot.error, '');
+  assert.equal(snapshot.sessionId, 's');
+
+  // 停用回到空态 ⇒ 又变回 hero-options-empty，依旧不重开、不重挂。
+  slotContent.length = 0;
+  fire();
+  snapshot = api.snapshot();
+  assert.equal(snapshot.ready, false);
+  assert.equal(snapshot.error, 'hero-options-empty');
+  assert.equal(opened, 1, 'DOM growth/shrink must never remount or reopen the session');
+
+  // 卸载：撤销 probe bridge、断开观察器、清掉计时器。
+  for (const stop of state.cleanups) stop();
+  assert.equal(state.sandbox.__DSHM_NATIVE_PLUGIN_SURFACE__, undefined, 'the probe bridge must be removed on unload');
+  assert.equal(observer, null, 'the observer must disconnect on unload');
+  assert.equal(timers.filter((timer) => !timer.done).length, 0, 'no timer may survive unload');
+}
+
+/*
  * pack 补丁 fixture：只给 `.headerUtilities` owner 加会话范围属性，锚点唯一。
  * 连带证明 idempotent（第二次原样返回）与 fail loudly（锚点/符号缺失即抛）。
  */
@@ -1902,6 +2017,7 @@ checkCommandMenuFilePick(original);
 checkSidebarMore(original);
 checkConversationViews(original);
 checkAssistantActions(original);
+checkHeroOptions(original);
 checkNativeMenuCapturedTargets(original);
 checkShellOverlayCapturedTargets(original);
 checkInvalidMenuTarget(original);

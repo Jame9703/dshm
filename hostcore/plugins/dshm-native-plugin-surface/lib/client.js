@@ -4747,6 +4747,253 @@ function applyAssistantActionsMode(ctx) {
 	}, PKG + ': native assistant actions entry');
 }
 
+const MODE_HERO_OPTIONS = 'hero-options';
+const HERO_OPTIONS_ATTR = 'data-dshm-native-hero-options';
+// hero 面沿用 assistant-actions 的 body visibility 方案：整页只隐藏可见性、不卸载，
+// 原版内联控件（Forge branch tool 等）与 body 直挂的 portal 对话框因此保留自己的
+// 绑定、焦点与主题 token；CSS 只放行 hero 容器本身与它交互出来的原版弹层。
+const HERO_OPTIONS_CSS = [
+	'html[data-dshm-native-plugin-surface="hero-options"]{background:transparent!important}',
+	'html[data-dshm-native-plugin-surface="hero-options"] body{visibility:hidden!important;background:transparent!important}',
+	'html[data-dshm-native-plugin-surface="hero-options"] [data-dshm-native-hero-options]{position:fixed!important;inset:auto!important;left:50%!important;top:50%!important;transform:translate(-50%,-50%)!important;z-index:85!important;width:auto!important;height:auto!important;min-width:0!important;min-height:0!important;max-width:calc(100vw - 32px)!important;max-height:calc(100vh - 32px)!important;overflow:auto;box-sizing:border-box;padding:8px;border-radius:var(--dsw-radius-xl,16px);background:var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-base,#fff));color:var(--dsw-alias-label-primary,#1f2328);border:.5px solid var(--dsw-alias-border-l2,rgba(0,0,0,.1));box-shadow:0 8px 32px rgba(0,0,0,.18);visibility:visible!important}',
+	// stock overlay 层只在真的承载模态/选择弹层时放行，避免把同层无关 portal 一起点亮。
+	'html[data-dshm-native-plugin-surface="hero-options"] [data-shell-overlay]:has([role="dialog"],[role="listbox"]){visibility:visible!important;z-index:100!important}',
+	// 原版 WorktreeNameDialog（role=dialog + aria-modal）与 branch 选择弹层（listbox）本体。
+	'html[data-dshm-native-plugin-surface="hero-options"] [role="dialog"][aria-modal="true"],html[data-dshm-native-plugin-surface="hero-options"] [role="listbox"]{visibility:visible!important;z-index:100!important}',
+	// 原版 WorktreeMenu 用 Menu(role=menu)，真实节点带 `data-forge-worktree-menu`（portal 直挂
+	// body）；单独放行这个菜单，以及它作为 role=menu 子树出现的形态。
+	'html[data-dshm-native-plugin-surface="hero-options"] [data-forge-worktree-menu],html[data-dshm-native-plugin-surface="hero-options"] [role="menu"]:has([data-forge-worktree-menu]){visibility:visible!important;z-index:100!important}'
+].join('');
+
+/** 读 marker 上的属性文本（缺节点/抛错都当空串）。 */
+function readHeroOptionsAttr(node, name) {
+	try {
+		const value = typeof node.getAttribute === 'function' ? node.getAttribute(name) : null;
+		return typeof value === 'string' ? value : '';
+	} catch (error) {
+		return '';
+	}
+}
+
+/** hero 里的“包装 / 非语义节点”：data-slot 与 data-slot-item 包装、hidden、style/script/template。 */
+function heroOptionsIgnoredElement(node) {
+	if (node === null || node === undefined) return true;
+	const tag = typeof node.tagName === 'string' ? node.tagName.toUpperCase() : '';
+	if (tag === 'STYLE' || tag === 'SCRIPT' || tag === 'TEMPLATE') return true;
+	try {
+		if (node.hidden === true) return true;
+		if (typeof node.getAttribute === 'function'
+			&& (node.getAttribute('hidden') !== null
+				|| node.getAttribute('data-slot') !== null
+				|| node.getAttribute('data-slot-item') !== null)) return true;
+	} catch (error) { /* 非元素节点 */ }
+	return false;
+}
+
+/** 节点是否已有真正可见语义内容：非空文本，或包装/隐藏节点之外的任何真实元素。 */
+function heroOptionsHasContent(node) {
+	if (node === null || node === undefined) return false;
+	const text = typeof node.textContent === 'string' ? node.textContent : '';
+	if (text.trim().length > 0) return true;
+	let elements = [];
+	try {
+		elements = typeof node.querySelectorAll === 'function'
+			? node.querySelectorAll('*')
+			: (node.children !== undefined && node.children !== null ? node.children : []);
+	} catch (error) {
+		elements = node.children !== undefined && node.children !== null ? node.children : [];
+	}
+	for (const element of elements) {
+		if (!heroOptionsIgnoredElement(element)) return true;
+	}
+	return false;
+}
+
+/**
+ * marker 内“可用内容”的项数：优先精确检查每个 `[data-slot-item]`。真实原版无内容时
+ * marker 仍保留 `div[data-slot] > div[data-slot-item]` 空包装（`children.length === 1`），
+ * 不能据此判 ready，必须看 item 里是否有真正可见语义子元素或非空文本。
+ * VM fake 若实现 selector 走同一分支；没有 selector 的老实现退回 `.children`，仍按同一套
+ * 内容判定，不把包装器算作内容。
+ * @param marker - 唯一的 hero marker。
+ * @returns 可用内容项数（0 ⇒ empty）。
+ */
+function heroOptionsUsableContent(marker) {
+	let items = null;
+	try {
+		items = typeof marker.querySelectorAll === 'function'
+			? marker.querySelectorAll('[data-slot-item]')
+			: null;
+	} catch (error) {
+		items = null;
+	}
+	if (items !== null && items.length > 0) {
+		let usable = 0;
+		for (const item of items) {
+			if (heroOptionsHasContent(item)) usable += 1;
+		}
+		return usable;
+	}
+	const children = marker.children !== undefined && marker.children !== null ? marker.children : [];
+	let usable = 0;
+	for (const child of children) {
+		if (heroOptionsHasContent(child)) usable += 1;
+	}
+	return usable;
+}
+
+/**
+ * 同步扫描 hero 容器：marker **全页唯一**、属性值**逐字等于**注入会话、容器内至少有
+ * 一项真正可见语义内容，三者同时成立才是 ready。真实原版无内容时 marker 仍保留
+ * `div[data-slot] > div[data-slot-item]` 空包装（不能按 `children.length` 判 ready），
+ * 所以逐项检查 `[data-slot-item]` 的内容；没有任何可用内容才 `hero-options-empty`
+ * （插件未启用/尚未热启），保留挂载、继续观察，后续内容出现即自行恢复。
+ * @param sessionId - 原生注入的目标会话。
+ * @returns `{status, children, error}`；`status` 仅用于内部对账。
+ */
+function scanHeroOptions(sessionId) {
+	if (typeof sessionId !== 'string' || sessionId.length === 0) {
+		return { status: 'missing-session', children: 0, error: 'hero-options-missing-session' };
+	}
+	if (typeof document === 'undefined' || document === null) {
+		return { status: 'missing', children: 0, error: 'hero-options-missing' };
+	}
+	let list = [];
+	try {
+		list = document.querySelectorAll('[' + HERO_OPTIONS_ATTR + ']');
+	} catch (error) {
+		return { status: 'missing', children: 0, error: 'hero-options-missing' };
+	}
+	if (list.length === 0) return { status: 'missing', children: 0, error: 'hero-options-missing' };
+	if (list.length > 1) return { status: 'ambiguous', children: 0, error: 'hero-options-ambiguous' };
+	const marker = list[0];
+	if (readHeroOptionsAttr(marker, HERO_OPTIONS_ATTR) !== sessionId) {
+		return { status: 'mismatch', children: 0, error: 'hero-options-target-mismatch' };
+	}
+	const usable = heroOptionsUsableContent(marker);
+	if (usable <= 0) return { status: 'empty', children: 0, error: 'hero-options-empty' };
+	return { status: 'ready', children: usable, error: '' };
+}
+
+/** 伴生快照：严格只有 `{sessionId, ready, error}` 三项（每次现读真实 DOM）。 */
+function heroOptionsSnapshot(state) {
+	const scan = scanHeroOptions(state.sessionId);
+	return {
+		sessionId: state.sessionId,
+		ready: scan.status === 'ready',
+		error: scan.status === 'ready' ? '' : (state.error.length > 0 ? state.error : scan.error)
+	};
+}
+
+/**
+ * hero-options 模式：复用同一个按需 WebView，只显示 stock `ConversationContent` 里
+ * 真实的 heroOptions 容器（属性由 `tools/lib/settings-handoff.mjs` 的
+ * `heroOptionsSource` 写在原版容器上，值 = 会话 id）。
+ *
+ * 顺序沿用 assistant-actions：先按注入会话 `openSessionOnce` 一次，再有界等待唯一
+ * marker；就绪后停止轮询，但 MutationObserver 一直保留到模式卸载，因此
+ * `hero-options-empty` 的页面在插件热启/延迟渲染后能自行转 ready。非匹配页
+ * （无 marker / 多个 marker / 别的会话）一律不展示，且不改任何原版工作区类。
+ * @param ctx - 客户端根上下文。
+ */
+function applyHeroOptionsMode(ctx) {
+	activeMode = MODE_HERO_OPTIONS;
+	const sessionId = readSessionId();
+	const state = {
+		sessionId,
+		opened: false,
+		error: sessionId.length > 0 ? '' : 'hero-options-missing-session'
+	};
+	const bridge = {
+		mode: MODE_HERO_OPTIONS,
+		sessionId,
+		snapshot() { return heroOptionsSnapshot(state); }
+	};
+
+	ctx.effect(() => {
+		const root = typeof document !== 'undefined' && document !== null ? document.documentElement : null;
+		if (root !== null) root.setAttribute(MODE_ATTR, MODE_HERO_OPTIONS);
+		globalThis[SURFACE_GLOBAL] = bridge;
+
+		let cssTag = null;
+		if (typeof document !== 'undefined' && document !== null && document.head) {
+			cssTag = document.createElement('style');
+			cssTag.dataset.plugin = PKG;
+			cssTag.dataset.pluginCss = CSS_TAG + '/hero-options';
+			cssTag.textContent = HERO_OPTIONS_CSS;
+			document.head.appendChild(cssTag);
+		}
+
+		let bindTimer = -1;
+		let observer = null;
+		let lastStatus = '';
+		const deadline = Date.now() + BIND_TIMEOUT_MS;
+
+		const publish = () => {
+			const scan = scanHeroOptions(state.sessionId);
+			const status = scan.status + ':' + (scan.children > 0 ? 'shown' : 'blank');
+			if (status === lastStatus) return;
+			lastStatus = status;
+			notify();
+		};
+
+		const stopBind = () => {
+			if (bindTimer !== -1) { clearTimeout(bindTimer); bindTimer = -1; }
+		};
+
+		const bind = () => {
+			bindTimer = -1;
+			if (state.sessionId.length === 0) return;
+			if (!state.opened) {
+				state.opened = openSessionOnce(state.sessionId) === true;
+				if (state.opened && state.error === 'hero-options-session-not-ready') state.error = '';
+			}
+			const scan = scanHeroOptions(state.sessionId);
+			publish();
+			if (scan.status === 'ready') return;
+			if (Date.now() >= deadline) {
+				if (!state.opened && state.error === '') {
+					state.error = 'hero-options-session-not-ready';
+					notify();
+				}
+				return;
+			}
+			bindTimer = setTimeout(bind, OVERLAY_TICK_MS);
+		};
+
+		try {
+			if (typeof MutationObserver === 'function'
+				&& typeof document !== 'undefined' && document !== null && document.body) {
+				// hero 仍在 Web 正文里：子层变化（插件热启）与 marker 写入都要重新对账；
+				// 观察保留到模式卸载，空态因此能在后续热启时自行恢复。
+				observer = new MutationObserver(() => { publish(); });
+				observer.observe(document.body, {
+					childList: true,
+					subtree: true,
+					attributes: true,
+					attributeFilter: [HERO_OPTIONS_ATTR]
+				});
+			}
+		} catch (error) { /* 没有观察器：退回有界轮询 */ }
+
+		bind();
+
+		return () => {
+			stopBind();
+			if (observer !== null) {
+				try { observer.disconnect(); } catch (error) { /* 已断开 */ }
+				observer = null;
+			}
+			if (globalThis[SURFACE_GLOBAL] === bridge) delete globalThis[SURFACE_GLOBAL];
+			if (root !== null) root.removeAttribute(MODE_ATTR);
+			if (cssTag !== null && cssTag.parentNode) cssTag.parentNode.removeChild(cssTag);
+			state.sessionId = '';
+			state.opened = false;
+			state.error = '';
+		};
+	}, PKG + ': native hero options entry');
+}
+
 /**
  * 插件入口（浏览器半边）。
  *
@@ -4820,6 +5067,10 @@ function apply(ctx) {
 	}
 	if (mode === MODE_ASSISTANT_ACTIONS) {
 		applyAssistantActionsMode(ctx);
+		return;
+	}
+	if (mode === MODE_HERO_OPTIONS) {
+		applyHeroOptionsMode(ctx);
 		return;
 	}
 	if (mode === MODE_CONVERSATION_VIEWS) {

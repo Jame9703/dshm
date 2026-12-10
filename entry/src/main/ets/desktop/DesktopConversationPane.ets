@@ -299,6 +299,8 @@ export struct DesktopConversationPane {
   onReplyRating: (sessionId: string, messageId: string, rating: DesktopRating) => Promise<DesktopRatingFailure> =
     (_sessionId: string, _messageId: string, _rating: DesktopRating): Promise<DesktopRatingFailure> =>
       Promise.resolve(DesktopRatingFailure.NONE);
+  @Prop heroOptionsAvailable: boolean = false;
+  onHeroOptions: (sessionId: string) => void = (_sessionId: string): void => {};
   /** 原版消息操作入口的可用性：由 Workspace 按宿主 / 会话态给出，面板再叠加自身归属判定。 */
   @Prop assistantActionsAvailable: boolean = false;
   onAssistantActions: (sessionId: string, messageId: string, turn: number, endSeq: number) => void =
@@ -3628,6 +3630,13 @@ export struct DesktopConversationPane {
             developerTools: this.developerTools })
             .constraintSize({ maxWidth: 180 })
         }.width('100%').justifyContent(FlexAlign.Center)
+      }
+      if (this.heroOptionsAvailable && this.snapshot?.sessionId === this.sessionId && this.sessionId.length > 0) {
+        Button($r('app.string.desktop_native_plugin_hero_options_title'), { buttonStyle: ButtonStyleMode.TEXTUAL })
+          .key('desktopHeroOriginalOptions')
+          .fontSize(12)
+          .height(30)
+          .onClick((): void => { this.onHeroOptions(this.sessionId); })
       }
       this.Composer(false)
     }
