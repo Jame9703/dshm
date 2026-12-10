@@ -368,6 +368,11 @@ test('browse_feed concludes only a successful complete receipt that was requeste
   preStep({agent:exec.agent,turn:3,messages:[message('/ohos-device-control /device-receipt','skill-invocation')]},next);
   await tool.execute({...args,finishWithReceipt:true},exec);
   assert.equal(ended,1);
+  preStep({agent:exec.agent,turn:4,messages:[message('/ohos-device-control /device-background 刷三条')]},next);
+  for (const name of ['device_browse_feed','device_swipe','device_tap','device_input','device_key','device_launch']) {
+    assert.equal((await tools.get(name).execute({},exec)).ok,false, name);
+  }
+  assert.equal((await tools.get('device_browse_background').execute({windowId:'91',count:3},exec)).ok,true);
 });
 
 test('chat receipt displays only the successful device result in its own turn', () => {
@@ -408,6 +413,48 @@ test('reading a named background window does not query focus or inject input', a
   assert.equal(calls.length,1);
   assert.match(calls[0],/^uitest dumpLayout -w 91 /);
   assert.equal((await observe(8,{...options,windowId:'91',bundle:'app.other'})).ok,false);
+});
+
+test('background feed dispatches only the published node action and requires each new video', async () => {
+  const { browseBackground } = require('../hostcore/app/dshm-device-control.cjs');
+  let actions = 0, supports = true, advances = true, stealsFocus = false;
+  let waitingForAction = false, transientReads = 0;
+  const row = (depth,type,id,key) => {
+    const pad = ' '.repeat(depth);
+    return [pad+`|-> ${type} childSize:1`, ...[`ID: ${id}`,`compid: ${key}`,'top: 0','left: 0',
+      'width: 500','height: 900','visible: 1'].map(v=>pad+'  | '+v)].join('\n');
+  };
+  const header = 'WinId: 91\nIsVisible: true\nbundleName:com.ss.hm.ugc.aweme\n';
+  const options = { uiSession:{async exec(_port,cmd){
+    assert.match(cmd,/^hidumper -s WindowManagerService -a /);
+    if (cmd.endsWith('-a -a')) {
+      return {ok:true,output:'Focus window: '+(stealsFocus&&actions?'91':'3')};
+    }
+    if (cmd.endsWith('-accessibility 44 12"')){actions++;waitingForAction=true;return {ok:true,output:''};}
+    if (cmd.endsWith('-accessibility 44"')) {
+      const available = supports && !waitingForAction;
+      if (waitingForAction) transientReads++;
+      waitingForAction=false;
+      return {ok:true,output:header+'| ID: 44\n| component type: Swiper\n| visible: true\n| support action: '+
+        (available?'ACCESSIBILITY_ACTION_SCROLL_FORWARD: 12':'ACCESSIBILITY_ACTION_FOCUS: 14')};
+    }
+    assert.ok(cmd.endsWith('-accessibility"'));
+    return {ok:true,output:header+[row(2,'root','0',''),row(4,'Swiper','44','homepage_hot_1'),
+      row(6,'__Common__','45',`${50+(advances?actions:0)}o_feed_play`)].join('\n')};
+  }} };
+  assert.equal((await browseBackground(1,{windowId:'91',count:3},options)).verified,3);
+  assert.equal(transientReads,2);
+  actions=0;supports=false;
+  assert.equal((await browseBackground(1,{windowId:'91',count:3},options)).attempted,0);
+  supports=true;advances=false;
+  const unchanged=await browseBackground(1,{windowId:'91',count:3},options);
+  assert.equal(unchanged.verified,0);
+  assert.equal(actions,1);
+  actions=0;advances=true;stealsFocus=true;
+  const switched=await browseBackground(1,{windowId:'91',count:3},options);
+  assert.equal(switched.verified,0);
+  assert.equal(actions,1);
+  assert.match(switched.error,/焦点/);
 });
 
 test('Panel close declares both the service and its client module dependency', () => {

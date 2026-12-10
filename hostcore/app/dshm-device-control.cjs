@@ -856,7 +856,7 @@ function readNativeDouyinFeed(output, windowId) {
   if (!heading.includes('bundleName:' + DOUYIN) || !heading.includes('IsVisible: true')) return { state:'different-window' };
   const videos = new Set();
   const stack = [];
-  let area, seenFeed = false;
+  let area, swiperId, seenFeed = false;
   for (let i = headingEnd; i < lines.length; i++) {
     const node = /^( *)\|-> ([\w]+) childSize:\d+\s*$/.exec(lines[i]);
     if (!node || !/^\s*\| ID: \d+\s*$/.test(lines[i + 1] || '')) continue;
@@ -889,12 +889,13 @@ function readNativeDouyinFeed(output, windowId) {
       if (seenFeed) return null;
       seenFeed = true;
       area = bounds;
+      swiperId = /^\s*\| ID: (\d+)\s*$/.exec(lines[i + 1])?.[1];
     }
     const video = inFeed && douyinVideoId(key[1]);
     if (video) videos.add(video);
   }
   if (!area || area.x2 <= area.x1 || area.y2 - area.y1 < 10 || videos.size !== 1) return { state: 'loading' };
-  return { state: 'feed', area, item: videos.values().next().value };
+  return { state: 'feed', area, swiperId, item: videos.values().next().value };
 }
 
 /** A guarded launch + swipe workflow with independently observed transitions. */
@@ -983,6 +984,81 @@ async function browseFeed(port, params, options) {
     verified++;
   }
   return { ...result(true), nativeReads, layoutReads };
+}
+
+/** Dispatch only the action advertised by the existing background window's feed node. */
+async function browseBackground(port, { windowId, count }, options) {
+  const started = Date.now();
+  const opts = { ...options, commandTimeoutMs: 3500 };
+  let attempted = 0, verified = 0;
+  const result = (ok, error) => ({ ok, error, attempted, verified, elapsedMs: Date.now() - started });
+  if (typeof windowId !== 'string' || !/^\d{1,10}$/.test(windowId) || !Number.isInteger(count) || count < 1 || count > 10) {
+    return result(false, '需要现有抖音小窗编号和 1–10 次滚动次数');
+  }
+  const origin = (await focusedWindow(port, opts))?.id;
+  if (!origin || origin === windowId) return result(false, '抖音需要保持在非焦点小窗');
+  const stopped = () => opts.cancelled?.() || Date.now() - started >= 35000;
+  const stillInUse = async () => !stopped() && (await focusedWindow(port, opts))?.id === origin;
+  const inspector = (args = '') => runShell(port, `hidumper -s WindowManagerService -a "-w ${windowId} -accessibility${args}"`, opts);
+  const read = async () => {
+    const dump = await inspector();
+    return dump.ok ? readNativeDouyinFeed(dump.output, windowId) : null;
+  };
+  const advertisedForward = async nodeId => {
+    const detail = await inspector(' ' + nodeId);
+    const lines = detail.ok ? detail.output.split(/\r?\n/).map(line => line.trim()) : [];
+    if (!lines.includes('WinId: ' + windowId) || !lines.includes('bundleName:' + DOUYIN) ||
+        !lines.some(line => /^\|\s*component type:\s*Swiper$/.test(line)) ||
+        !lines.some(line => /^\|\s*ID:\s*(\d+)$/.exec(line)?.[1] === nodeId) ||
+        !lines.some(line => /^\|\s*visible:\s*true$/.test(line))) return null;
+    const actions = lines.find(line => /^\|\s*support action:/.test(line));
+    return actions?.match(/(?:[:,])\s*ACCESSIBILITY_ACTION_SCROLL_FORWARD:\s*(\d{1,3})(?=,|$)/)?.[1] || null;
+  };
+  let current = await read();
+  while (verified < count) {
+    if (current?.state !== 'feed' || !current.swiperId) return result(false, '后台抖音推荐流不可核验');
+    const previous = current.item;
+    let forward;
+    for (let check = 0; check < 4 && !stopped(); check++) {
+      if (!await stillInUse()) return result(false, '当前焦点已变化或任务已停止');
+      if (current?.state === 'blocked' || current?.state === 'different-window' ||
+          (current?.state === 'feed' && current.item !== previous)) {
+        return result(false, '等待滚动动作时页面已变化');
+      }
+      if (current?.state === 'feed' && current.swiperId) {
+        forward = await advertisedForward(current.swiperId);
+        if (forward) break;
+      }
+      // A video ID may be visible before the Swiper restores its actions.
+      // Wait with read-only queries; never replay the previous scroll.
+      if (check < 3) {
+        await delay(150);
+        current = await read();
+      }
+    }
+    if (!forward) return result(false, '推荐流当前未公开可调用的向前滚动动作');
+    if (!await stillInUse()) return result(false, '当前焦点已变化或任务已停止');
+    attempted++;
+    const action = await inspector(' ' + current.swiperId + ' ' + forward);
+    if (!action.ok || /^(?:error\s*:|permission denied)/im.test(action.output || '')) {
+      return result(false, action.error || '无障碍滚动未获确认');
+    }
+    let next;
+    for (let retry = 0; retry < 4 && !stopped(); retry++) {
+      if (!await stillInUse()) return result(false, '滚动后发现当前焦点已变化');
+      const observed = await read();
+      if (observed?.state === 'blocked' || observed?.state === 'different-window') break;
+      if (observed?.state === 'feed' && observed.item !== previous) {
+        next = observed;
+        break;
+      }
+      if (retry < 3) await delay(130);
+    }
+    if (!next || !await stillInUse()) return result(false, '未能在焦点保持时确认换到新视频');
+    current = next;
+    verified++;
+  }
+  return { ...result(true), unchangedFocus: true };
 }
 
 function sendJson(response, status, body) {
@@ -1470,6 +1546,9 @@ function registerDeviceControl(ctx, options) {
             case 'browse_feed':
               result = proof ? await browseFeed(port, parsed, options) : { ok: false, error: '缺少宿主会话凭据' };
               break;
+            case 'browse_background':
+              result = proof ? await browseBackground(port, parsed, options) : { ok:false, error:'缺少宿主会话凭据' };
+              break;
             default:
               result = { ok: false, error: 'unknown action' };
           }
@@ -1497,7 +1576,7 @@ function registerDeviceControl(ctx, options) {
 
 module.exports = {
   registerDeviceControl, authenticate, runShell, createUiSession,
-  observe, tap, swipe, key, inputText, launch, browseFeed,
+  observe, tap, swipe, key, inputText, launch, browseFeed, browseBackground,
   /* 供门禁/宿主自检直接调用（2026-12-07 无线调试端口发现）。 */
   discoverDebugPort, probeHdcPort, scanAndIdentifyHdc,
 };

@@ -11,9 +11,10 @@ whenToUse: 用户要求操作本机 App，或任务需要读取本机 App 内的
 ## 选用最短的可验证路径
 
 - 抖音推荐流用 `device_browse_feed`，传 `bundle: "com.ss.hm.ugc.aweme"` 和 `count`（1–10）。未指定次数时用 3。成功后按回执用一句话回复次数。仅当用户以 `/ohos-device-control /device-receipt` 开头且任务只是浏览时，传 `finishWithReceipt: true`，已核实的次数直接显示在聊天里。
+- 用户以 `/ohos-device-control /device-background` 开头时，抖音必须已在非焦点小窗并停在推荐页。用 `device_browse_background` 传入已知小窗 `windowId` 和明确的 `count`。根据回执汇报核验次数和前台焦点状态。动作不支持或换页失败时停下，保留用户当前窗口。
 - 已知点击后应该看到什么时，用一次 `device_tap` 同时传 `bundle`、精确的 `text`、预期出现的 `expect`，重名时加 `role`。例如点「鸿蒙特性设置」并确认「配色」。如果预期已出现，工具会报告当前状态。
 - 未知页面先用 `device_observe`。知道控件关键词时用 `find`，翻页时沿用 `snapshotId`、`find` 和返回的 `offset`。选择目标应用的前台窗口，遇到系统提示或弹层先核对当前状态。
-- 用户需要保持当前前台时，读取其他窗口可用 `device_observe` 的 `windowId` 和对应的 `bundle`。需要窗口编号时先用 `allWindows` 查看。指定窗口读数只用于观察。点击和滑动需要目标窗口在前台，用户切走便停止该组动作。
+- 用户需要保持当前前台时，读取其他窗口可用 `device_observe` 的 `windowId` 和对应的 `bundle`。需要窗口编号时先用 `allWindows` 查看。指定窗口读数只用于观察。坐标点击和滑动需要目标窗口在前台，用户切走便停止该组动作。
 - 启动其他应用用 `device_launch`，提供包名，按任务需要观察页面是否就绪。通用滑动用 `device_swipe`，方向表示手指移动方向。已确认可连续滑动的页面可提供包名、次数（1–10）和最近的 `snapshotId`，最后核对页面。旧版抖音也可走这条路径。
 - 输入前确认目标输入框已聚焦，使用 `device_input`。返回或回桌面用 `device_key` 的 Back 或 Home。坐标使用当前屏幕的物理像素。窗口移动、界面变化或屏幕旋转后重新观察，避免操作状态栏、输入法和其他窗口。非可点文字可用可点击的父容器定位。
 

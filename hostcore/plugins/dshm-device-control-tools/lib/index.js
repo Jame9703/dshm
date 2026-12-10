@@ -162,10 +162,33 @@ function apply(ctx) {
       const first = users.at(-1)?.content.find(block => block.type === 'text')?.text || '';
       // Require a command gesture from the actual user, not a tool argument,
       // injected context, earlier turn or text read from an app.
-      receiptOptIn.set(agent, { turn, allowed:/^\/ohos-device-control[ \t]+\/device-receipt(?=\s|$)/.test(first) });
+      receiptOptIn.set(agent, {
+        turn,
+        allowed:/^\/ohos-device-control[ \t]+\/device-receipt(?=\s|$)/.test(first),
+        background:/^\/ohos-device-control[ \t]+\/device-background(?=\s|$)/.test(first),
+      });
     }
     return next();
   });
+  const backgroundMode = exec => receiptOptIn.get(exec?.agent)?.background === true;
+  const foregroundBlocked = () => failText('本轮只允许读取界面和对指定小窗执行无障碍滚动');
+
+  ctx.tools.register(defineTool({
+    name:'device_browse_background',
+    description:'在已打开的抖音非焦点小窗中，调用推荐流控件的无障碍向前滚动并逐次核对。只在用户以 /ohos-device-control /device-background 开头时使用。',
+    parameters:{
+      windowId:{type:'string',required:true,description:'已准备好的抖音小窗窗口编号'},
+      count:{type:'integer',required:true,description:'用户指定的换页次数，1–10'},
+    },
+    output,
+    async execute(args, exec){
+      if (!backgroundMode(exec)) return failText('后台试验需由用户明确启用 /device-background');
+      try {
+        const result = await call('browse_background', {windowId:args.windowId,count:args.count}, exec.signal);
+        return okText(`后台抖音已逐次确认换页 ${result.verified} 次。前台窗口采样保持一致，未发送触摸、鼠标或键盘输入。`);
+      } catch(error) { return failText(error); }
+    },
+  }));
 
   ctx.tools.register(defineTool({
     name: 'device_browse_feed',
@@ -181,6 +204,7 @@ function apply(ctx) {
       presentationMeta: (_args, value) => value.receipt ? { dshmDeviceReceipt: value.receipt } : null,
     },
     async execute(args, exec) {
+      if (backgroundMode(exec)) return foregroundBlocked();
       try {
         const result = await call('browse_feed', { bundle: args.bundle, count: args.count }, exec?.signal);
         const text = `推荐流已确认换页 ${result.verified} 次，发送手势 ${result.attempted} 次，设备工具耗时 ${result.elapsedMs} ms。`;
@@ -238,7 +262,8 @@ function apply(ctx) {
       y: { type: 'integer', description: '物理像素 y（与 text 二选一）' },
     },
     output,
-    async execute(args) {
+    async execute(args, exec) {
+      if (backgroundMode(exec)) return foregroundBlocked();
       try {
         const result = await call('tap', {
           text: typeof args.text === 'string' ? args.text : undefined,
@@ -270,7 +295,8 @@ function apply(ctx) {
       y2: { type: 'integer', description: '终点 y（显式坐标时必填）' },
     },
     output,
-    async execute(args) {
+    async execute(args, exec) {
+      if (backgroundMode(exec)) return foregroundBlocked();
       try {
         const result = await call('swipe', {
           direction: typeof args.direction === 'string' ? args.direction : undefined,
@@ -294,7 +320,8 @@ function apply(ctx) {
       name: { type: 'string', required: true, enum: ['Back', 'Home', 'Power'], description: '按键名' },
     },
     output,
-    async execute(args) {
+    async execute(args, exec) {
+      if (backgroundMode(exec)) return foregroundBlocked();
       try {
         const result = await call('key', { name: args.name });
         return okText(`已发送按键 ${args.name}\n${String(result.output || '').trim()}`);
@@ -309,7 +336,8 @@ function apply(ctx) {
       text: { type: 'string', required: true, description: '要输入的文本' },
     },
     output,
-    async execute(args) {
+    async execute(args, exec) {
+      if (backgroundMode(exec)) return foregroundBlocked();
       try {
         const result = await call('input', { text: args.text });
         return okText(`已输入文本\n${String(result.output || '').trim()}`);
@@ -325,7 +353,8 @@ function apply(ctx) {
       ability: { type: 'string', description: 'Ability 名，可选' },
     },
     output,
-    async execute(args) {
+    async execute(args, exec) {
+      if (backgroundMode(exec)) return foregroundBlocked();
       try {
         const result = await call('launch', { bundle: args.bundle, ability: args.ability });
         return okText(`系统已确认启动 ${args.bundle}\n${String(result.output || '').trim()}`);
