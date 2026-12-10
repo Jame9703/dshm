@@ -145,6 +145,7 @@ import { DESKTOP_NATIVE_PLUGIN_MODE_COMMAND_MENU, DESKTOP_NATIVE_PLUGIN_MODE_MAI
   DESKTOP_NATIVE_PLUGIN_MODE_CONVERSATION_VIEWS,
   DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY, DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_MORE,
   DESKTOP_NATIVE_PLUGIN_MODE_RIGHT_GUIDE_MORE, DESKTOP_NATIVE_PLUGIN_MODE_ASSISTANT_ACTIONS,
+  DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_SESSION_DETAILS,
   DESKTOP_NATIVE_PLUGIN_MODE_HERO_OPTIONS,
   DesktopNativePluginSurface, desktopNativePluginTarget,
   desktopNativePluginAssistantTargetJson } from '../desktop/DesktopNativePluginSurface';
@@ -2949,7 +2950,8 @@ struct DesktopWorkspace {
       return this.pluginShellMode === DESKTOP_NATIVE_PLUGIN_MODE_RIGHT_GUIDE_MORE &&
         this.pluginShellSession.length > 0 && this.pluginShellSession === this.sessionId;
     }
-    if (this.pluginShellTargetKind === 'session' || this.pluginShellTargetKind === 'workspace') {
+    if (this.pluginShellTargetKind === 'session' || this.pluginShellTargetKind === 'workspace' ||
+      this.pluginShellTargetKind === 'sidebar-session-details') {
       return this.pluginShellRowLive(this.pluginShellTargetWorkspace, this.pluginShellTargetId);
     }
     return false;
@@ -2964,7 +2966,8 @@ struct DesktopWorkspace {
       this.closePluginShellOverlay();
       return;
     }
-    if ((this.pluginShellTargetKind === 'session' || this.pluginShellTargetKind === 'workspace') &&
+    if ((this.pluginShellTargetKind === 'session' || this.pluginShellTargetKind === 'workspace' ||
+      this.pluginShellTargetKind === 'sidebar-session-details') &&
       !this.pluginShellRowLive(this.pluginShellTargetWorkspace, this.pluginShellTargetId)) {
       this.closePluginShellOverlay();
     }
@@ -5279,6 +5282,15 @@ struct DesktopWorkspace {
     const pluginItem = this.sidebarRowPluginItem(workspace, id);
     if (pluginItem !== undefined) {
       items.push(pluginItem);
+    }
+    if (!workspace && this.pluginShellLaunchable() && this.pluginShellRowLive(false, id)) {
+      items.push({ value: $r('app.string.desktop_native_plugin_sidebar_session_details_title'), action: (): void => {
+        if (this.sidebarRowContext?.serial !== context.serial || this.data !== context.owner ||
+          !this.pluginShellLaunchable() || !this.pluginShellRowLive(false, id)) { return; }
+        this.closeSidebarRowContext();
+        this.openPluginShellTarget('{}', 'sidebar-session-details', id, false, id,
+          DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_SESSION_DETAILS);
+      } });
     }
     const applications = workspace ? undefined : this.sessionOpenInAppMenu(id);
     if (applications !== undefined) {

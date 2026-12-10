@@ -109,6 +109,15 @@ export const DESKTOP_NATIVE_PLUGIN_MODE_ASSISTANT_ACTIONS: string = 'assistant-a
  * 给出同一会话，且只能以 `hero-options-empty` 表示"没有可用选项"。会话不符时隐藏 Web。
  */
 export const DESKTOP_NATIVE_PLUGIN_MODE_HERO_OPTIONS: string = 'hero-options';
+/**
+ * 侧栏会话插件详情：任意**尚存活**（非空白 / 未归档）侧栏行上的原版插件详情浮层。
+ *
+ * 与 `hero-options` 同 kind：同一份同源透明 ArkWeb、轮询、`bodyReady` 精确会话闸门、
+ * 原生空态 / 关闭钮（56vp 避开系统标题按钮）与失败卡；差别只在空态标记
+ * `sidebar-session-details-empty` 与文案。注入的会话由宿主（DesktopWorkspace）保证指向
+ * 一条尚存的侧栏行；这里不新开 RPC、不改草稿、不打开会话。
+ */
+export const DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_SESSION_DETAILS: string = 'sidebar-session-details';
 
 /** sidebar-more 允许的两个精确动作；其余字符串一律视为未知动作丢弃。 */
 export const DESKTOP_NATIVE_PLUGIN_SIDEBAR_ACTION_BROWSE: string = 'browse-plugins';
@@ -228,6 +237,9 @@ export function desktopNativePluginSurfaceMode(value: string): string {
   }
   if (value === DESKTOP_NATIVE_PLUGIN_MODE_HERO_OPTIONS) {
     return DESKTOP_NATIVE_PLUGIN_MODE_HERO_OPTIONS;
+  }
+  if (value === DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_SESSION_DETAILS) {
+    return DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_SESSION_DETAILS;
   }
   return DESKTOP_NATIVE_PLUGIN_MODE_SETTINGS;
 }
@@ -648,8 +660,8 @@ export struct DesktopNativePluginSurface {
   @State private assistantEmpty: boolean = false;
   /** 助手消息操作已过期 / 目标失配：失败卡必须同时给出重试与关闭。 */
   @State private assistantStale: boolean = false;
-  /** 原版新会话选项的可显示原生空态（页面针对精确会话报告 `hero-options-empty`）。 */
-  @State private heroOptionsEmpty: boolean = false;
+  /** 会话级选项浮层的可显示原生空态（页面针对精确会话报告 `hero-options-empty` / `sidebar-session-details-empty`）。 */
+  @State private optionsEmpty: boolean = false;
   /** 本次浮层锁定的助手消息（文档开始注入与快照比对都用这一份）。 */
   private assistantTargetId: string = '';
   private assistantTargetJson: string = '';
@@ -733,7 +745,7 @@ export struct DesktopNativePluginSurface {
     this.bodyReady = false;
     this.assistantEmpty = false;
     this.assistantStale = false;
-    this.heroOptionsEmpty = false;
+    this.optionsEmpty = false;
     this.assistantTargetId = '';
     this.assistantTargetJson = '';
     this.bridgeDeadline = 0;
@@ -776,8 +788,8 @@ export struct DesktopNativePluginSurface {
       this.assistantTargetId = assistantTarget.messageId;
       this.assistantTargetJson = assistantTargetText(assistantTarget);
     }
-    // 原版新会话选项只信任**精确会话**：没有会话就不注入、不加载，落失败卡并可重试。
-    if (this.heroOptionsMode() && this.sessionId.trim().length === 0) {
+    // 会话级选项浮层只信任**精确会话**：没有会话就不注入、不加载，落失败卡并可重试。
+    if (this.optionsOverlayMode() && this.sessionId.trim().length === 0) {
       this.origin = '';
       this.shellUrl = 'about:blank';
       this.controllerAttached = false;
@@ -806,7 +818,7 @@ export struct DesktopNativePluginSurface {
       mode === DESKTOP_NATIVE_PLUGIN_MODE_CONVERSATION_VIEWS ||
       mode === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_HEADER || mode === DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY ||
       mode === DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU || mode === DESKTOP_NATIVE_PLUGIN_MODE_COMMAND_MENU ||
-      this.assistantActionsMode() || this.heroOptionsMode() || this.sidebarMoreMode();
+      this.assistantActionsMode() || this.optionsOverlayMode() || this.sidebarMoreMode();
   }
 
   /** 原版助手消息插件面：透明整页浮层，正文只在目标与会话都精确对上时露出。 */
@@ -817,6 +829,16 @@ export struct DesktopNativePluginSurface {
   /** 原版新会话选项：透明整页浮层，正文只在精确会话对上时露出。 */
   private heroOptionsMode(): boolean {
     return desktopNativePluginSurfaceMode(this.mode) === DESKTOP_NATIVE_PLUGIN_MODE_HERO_OPTIONS;
+  }
+
+  /** 侧栏会话插件详情：与 hero-options 同 kind 的会话级透明浮层。 */
+  private sidebarSessionDetailsMode(): boolean {
+    return desktopNativePluginSurfaceMode(this.mode) === DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_SESSION_DETAILS;
+  }
+
+  /** 会话级选项浮层（新会话选项 / 侧栏会话插件详情）：共用同一套外壳与正文闸门。 */
+  private optionsOverlayMode(): boolean {
+    return this.heroOptionsMode() || this.sidebarSessionDetailsMode();
   }
 
   /** 会话视图：与主区插件面板同一套外壳，只承载当前会话的原版视图。 */
@@ -849,7 +871,7 @@ export struct DesktopNativePluginSurface {
   /** 工作台浮层共用"无原生标题、透明底、失败卡"的外壳。 */
   private overlayMode(): boolean {
     return this.shellOverlayMode() || this.nativeMenuMode() || this.commandMenuMode() ||
-      this.assistantActionsMode() || this.heroOptionsMode() || this.sidebarMoreMode();
+      this.assistantActionsMode() || this.optionsOverlayMode() || this.sidebarMoreMode();
   }
 
   private navigationTimeout(): number {
@@ -910,10 +932,12 @@ export struct DesktopNativePluginSurface {
   /**
    * 文档开始注入：
    *   1) 模式写成字符串（settings / right-dock / main-panel / conversation-views / session-header /
-   *      shell-overlay / native-menu / command-menu / sidebar-more / assistant-actions / hero-options）；
+   *      shell-overlay / native-menu / command-menu / sidebar-more / assistant-actions / hero-options /
+   *      sidebar-session-details）；
    *   2) 会话归属形态（右侧坞、主区会话视图、会话头部浮层、各工作台浮层、侧栏 / 右侧「更多」、新会话选项）
    *      额外写入**精确**会话 id，sidebar-more 允许写入空串；
-   *      conversation-views / right-guide-more / hero-options 要求非空（宿主保证），页面用它对上当前本地会话；
+   *      conversation-views / right-guide-more / hero-options / sidebar-session-details 要求非空（宿主保证），
+   *      页面用它对上当前本地会话；
    *   3) 两个工作台浮层再写入可信的 `__DSHM_NATIVE_PLUGIN_MENU_TARGET__ = { kind, value }`：
    *      侧栏会话 / 工作区行菜单在点击那一刻锁定目标，原生菜单与 shell-overlay 兜底读到同一份；
    *   4) 助手消息操作面额外写 `__DSHM_NATIVE_PLUGIN_ASSISTANT_TARGET__ = { messageId, turn, seq }`，
@@ -933,7 +957,8 @@ export struct DesktopNativePluginSurface {
       hostMode === DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_MORE ||
       hostMode === DESKTOP_NATIVE_PLUGIN_MODE_RIGHT_GUIDE_MORE ||
       hostMode === DESKTOP_NATIVE_PLUGIN_MODE_ASSISTANT_ACTIONS ||
-      hostMode === DESKTOP_NATIVE_PLUGIN_MODE_HERO_OPTIONS ?
+      hostMode === DESKTOP_NATIVE_PLUGIN_MODE_HERO_OPTIONS ||
+      hostMode === DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_SESSION_DETAILS ?
       `globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__ = ${session};` : '';
     const menuTarget: string = hostMode === DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY ||
       hostMode === DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU ?
@@ -1118,8 +1143,8 @@ export struct DesktopNativePluginSurface {
       this.applyAssistantActionsSnapshot(snapshot);
       return;
     }
-    if (this.heroOptionsMode()) {
-      this.applyHeroOptionsSnapshot(snapshot);
+    if (this.optionsOverlayMode()) {
+      this.applyOptionsOverlaySnapshot(snapshot);
       return;
     }
     if (!snapshot.ready) {
@@ -1240,28 +1265,32 @@ export struct DesktopNativePluginSurface {
   }
 
   /**
-   * 原版新会话选项：只认**精确会话**，只有同一会话能决定 ready / empty。
+   * 会话级选项浮层（原版新会话选项 / 侧栏会话插件详情）：只认**精确会话**，
+   * 只有同一会话能决定 ready / empty。
    *
-   * · `hero-options-empty` 且会话一致 ⇒ 显示原生空态（复用助手小卡，只换文案）；
-   * · `ready` 且会话一致 ⇒ 原版选项内容可见，ArkWeb 接管这一层；
+   * · 对应模式的空态标记（`hero-options-empty` / `sidebar-session-details-empty`）且会话一致
+   *   ⇒ 显示原生空态（同一块小卡，只换文案）；
+   * · `ready` 且会话一致 ⇒ 原版内容可见，ArkWeb 接管这一层；
    * · 会话不符 / 桥未挂上 / 未就绪 ⇒ 隐藏 ArkWeb，保持加载态交给超时。
    *
-   * 不允许别的会话用 ready 或空结论影响这一层，避免把旧会话的选项画成新会话的。
+   * 不允许别的会话用 ready 或空结论影响这一层，避免把旧会话的内容画成新会话的。
    */
-  private applyHeroOptionsSnapshot(snapshot: DesktopNativePluginSnapshot): void {
+  private applyOptionsOverlaySnapshot(snapshot: DesktopNativePluginSnapshot): void {
     const exactSession: boolean = this.sessionId.trim().length > 0 && snapshot.sessionId === this.sessionId;
-    if (exactSession && snapshot.error === 'hero-options-empty') {
-      this.heroOptionsEmpty = true;
+    const emptyError: string = this.sidebarSessionDetailsMode() ?
+      'sidebar-session-details-empty' : 'hero-options-empty';
+    if (exactSession && snapshot.error === emptyError) {
+      this.optionsEmpty = true;
       this.bodyReady = false;
       this.surfaceState = STATE_READY;
       return;
     }
     if (!snapshot.ready || !exactSession) {
       this.bodyReady = false;
-      this.heroOptionsEmpty = false;
+      this.optionsEmpty = false;
       return;
     }
-    this.heroOptionsEmpty = false;
+    this.optionsEmpty = false;
     this.bodyReady = true;
     this.surfaceState = STATE_READY;
   }
@@ -1710,6 +1739,9 @@ export struct DesktopNativePluginSurface {
     if (mode === DESKTOP_NATIVE_PLUGIN_MODE_HERO_OPTIONS) {
       return $r('app.string.desktop_native_plugin_hero_options_title');
     }
+    if (mode === DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_SESSION_DETAILS) {
+      return $r('app.string.desktop_native_plugin_sidebar_session_details_title');
+    }
     if (mode === DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY ||
       mode === DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU || this.sidebarMoreMode()) {
       return $r('app.string.desktop_native_plugin_shell_title');
@@ -1730,7 +1762,8 @@ export struct DesktopNativePluginSurface {
       return $r('app.string.desktop_native_plugin_commands_loading');
     }
     if (mode === DESKTOP_NATIVE_PLUGIN_MODE_ASSISTANT_ACTIONS ||
-      mode === DESKTOP_NATIVE_PLUGIN_MODE_HERO_OPTIONS) {
+      mode === DESKTOP_NATIVE_PLUGIN_MODE_HERO_OPTIONS ||
+      mode === DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_SESSION_DETAILS) {
       return $r('app.string.desktop_native_plugin_shell_loading');
     }
     if (mode === DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY ||
@@ -1753,7 +1786,8 @@ export struct DesktopNativePluginSurface {
       return $r('app.string.desktop_native_plugin_commands_unavailable');
     }
     if (mode === DESKTOP_NATIVE_PLUGIN_MODE_ASSISTANT_ACTIONS ||
-      mode === DESKTOP_NATIVE_PLUGIN_MODE_HERO_OPTIONS) {
+      mode === DESKTOP_NATIVE_PLUGIN_MODE_HERO_OPTIONS ||
+      mode === DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_SESSION_DETAILS) {
       return $r('app.string.desktop_native_plugin_shell_unavailable');
     }
     if (mode === DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY ||
@@ -1780,7 +1814,8 @@ export struct DesktopNativePluginSurface {
         $r('app.string.desktop_native_plugin_assistant_actions_stale') :
         $r('app.string.desktop_native_plugin_shell_failed');
     }
-    if (mode === DESKTOP_NATIVE_PLUGIN_MODE_HERO_OPTIONS) {
+    if (mode === DESKTOP_NATIVE_PLUGIN_MODE_HERO_OPTIONS ||
+      mode === DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_SESSION_DETAILS) {
       return $r('app.string.desktop_native_plugin_shell_failed');
     }
     if (mode === DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY ||
@@ -1800,6 +1835,9 @@ export struct DesktopNativePluginSurface {
     }
     if (mode === DESKTOP_NATIVE_PLUGIN_MODE_HERO_OPTIONS) {
       return $r('app.string.desktop_native_plugin_hero_options_empty');
+    }
+    if (mode === DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_SESSION_DETAILS) {
+      return $r('app.string.desktop_native_plugin_sidebar_session_details_empty');
     }
     return mode === DESKTOP_NATIVE_PLUGIN_MODE_MAIN_PANEL ||
       mode === DESKTOP_NATIVE_PLUGIN_MODE_CONVERSATION_VIEWS ?
@@ -1838,7 +1876,7 @@ export struct DesktopNativePluginSurface {
   private shellStateCard() {
     if (this.assistantActionsMode() && this.assistantEmpty) {
       this.assistantEmptyCard()
-    } else if (this.heroOptionsMode() && this.heroOptionsEmpty) {
+    } else if (this.optionsOverlayMode() && this.optionsEmpty) {
       this.assistantEmptyCard()
     } else if (this.surfaceState !== STATE_READY) {
       Column() {
@@ -1892,7 +1930,9 @@ export struct DesktopNativePluginSurface {
   private assistantCloseButton() {
     Stack({ alignContent: Alignment.TopEnd }) {
       Button($r('app.string.desktop_native_plugin_shell_close'), { buttonStyle: ButtonStyleMode.NORMAL })
-        .key(this.heroOptionsMode() ? 'desktopNativePluginHeroOptionsClose' : 'desktopNativePluginAssistantClose')
+        .key(this.heroOptionsMode() ? 'desktopNativePluginHeroOptionsClose' :
+          this.sidebarSessionDetailsMode() ? 'desktopNativePluginSidebarSessionDetailsClose' :
+          'desktopNativePluginAssistantClose')
         .height(32).fontSize(12).focusOnTouch(false)
         .constraintSize({ minWidth: 64 }).padding({ left: 12, right: 12 }).borderRadius(8)
         .backgroundColor($r('app.color.workspace_panel'))
@@ -1910,7 +1950,7 @@ export struct DesktopNativePluginSurface {
     if (this.overlayMode()) {
       this.shellStateCard()
       if ((this.assistantActionsMode() && !this.assistantEmpty ||
-        this.heroOptionsMode() && !this.heroOptionsEmpty) &&
+        this.optionsOverlayMode() && !this.optionsEmpty) &&
         this.surfaceState === STATE_READY) {
         this.assistantCloseButton()
       }
@@ -2029,7 +2069,7 @@ export struct DesktopNativePluginSurface {
       return this.overlayVisible ? 1 : 0;
     }
     // 助手消息操作面只在"这条消息的目标 + 会话"都对上时露出；否则等超时。
-    if (this.assistantActionsMode() || this.heroOptionsMode()) {
+    if (this.assistantActionsMode() || this.optionsOverlayMode()) {
       return this.bodyReady ? 1 : 0;
     }
     // 会话视图只看正文快照：禁用后页面回落到原版普通聊天，绝不能再露出这一层。
@@ -2044,7 +2084,7 @@ export struct DesktopNativePluginSurface {
     if (this.nativeMenuMode() || this.commandMenuMode()) {
       return this.overlayVisible && this.overlayInteractive ? HitTestMode.Default : HitTestMode.None;
     }
-    if (this.assistantActionsMode() || this.heroOptionsMode()) {
+    if (this.assistantActionsMode() || this.optionsOverlayMode()) {
       return this.bodyReady ? HitTestMode.Default : HitTestMode.None;
     }
     if (this.conversationViewsMode()) {
@@ -2057,7 +2097,7 @@ export struct DesktopNativePluginSurface {
     if (this.nativeMenuMode() || this.commandMenuMode()) {
       return this.overlayVisible;
     }
-    if (this.assistantActionsMode() || this.heroOptionsMode()) {
+    if (this.assistantActionsMode() || this.optionsOverlayMode()) {
       return this.bodyReady;
     }
     if (this.conversationViewsMode()) {
@@ -2076,7 +2116,7 @@ export struct DesktopNativePluginSurface {
     if (this.nativeMenuMode() || this.commandMenuMode()) {
       return this.overlayVisible && this.overlayInteractive;
     }
-    if (this.assistantActionsMode() || this.heroOptionsMode()) {
+    if (this.assistantActionsMode() || this.optionsOverlayMode()) {
       return this.bodyReady;
     }
     if (this.conversationViewsMode()) {

@@ -4994,6 +4994,125 @@ function applyHeroOptionsMode(ctx) {
 	}, PKG + ': native hero options entry');
 }
 
+const MODE_SIDEBAR_SESSION_DETAILS = 'sidebar-session-details';
+const SIDEBAR_SESSION_DETAILS_ATTR = 'data-dshm-native-sidebar-session-details';
+const SIDEBAR_SESSION_DETAILS_SCOPE =
+	'html[data-dshm-native-plugin-surface="' + MODE_SIDEBAR_SESSION_DETAILS + '"]';
+// 与 hero-options 同一条纪律：整页只隐藏可见性、不卸载，原版内联控件与 body 直挂的
+// portal 因此保留自己的绑定、焦点与主题 token；差别只在根标记换成侧栏详情 section
+// （`data-dshm-native-sidebar-session-details=<sessionId>`），CSS 只放行这块详情卡
+// 与它交互出来的真实弹层。
+const SIDEBAR_SESSION_DETAILS_CSS = [
+	// 原生宿主透明：整页可见性交给下面的目标卡与真实 portal。
+	SIDEBAR_SESSION_DETAILS_SCOPE + '{background:transparent!important}',
+	SIDEBAR_SESSION_DETAILS_SCOPE + ' body{visibility:hidden!important;background:transparent!important}',
+	// 目标卡：原版根 renderer 产出的唯一 section（属性值 = 会话 id），有界居中覆盖。
+	SIDEBAR_SESSION_DETAILS_SCOPE + ' [' + SIDEBAR_SESSION_DETAILS_ATTR + ']{position:fixed!important;inset:auto!important;left:50%!important;top:50%!important;transform:translate(-50%,-50%)!important;z-index:85!important;width:auto!important;height:auto!important;min-width:0!important;min-height:0!important;max-width:calc(100vw - 32px)!important;max-height:calc(100vh - 32px)!important;overflow:auto;box-sizing:border-box;padding:8px;border-radius:var(--dsw-radius-xl,16px);background:var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-base,#fff));color:var(--dsw-alias-label-primary,#1f2328);border:.5px solid var(--dsw-alias-border-l2,rgba(0,0,0,.1));box-shadow:0 8px 32px rgba(0,0,0,.18);visibility:visible!important}',
+	// 正常 Web 主区 / 输入区：这是未选中侧栏上下文，原生外壳已有自己的 chrome。
+	SIDEBAR_SESSION_DETAILS_SCOPE + ' [data-conversation-region],'
+		+ SIDEBAR_SESSION_DETAILS_SCOPE + ' [data-composer-seat],'
+		+ SIDEBAR_SESSION_DETAILS_SCOPE + ' [data-conversation-tabs],'
+		+ SIDEBAR_SESSION_DETAILS_SCOPE + ' [data-conversation-header-leading],'
+		+ SIDEBAR_SESSION_DETAILS_SCOPE + ' [data-rightbar-col]{visibility:hidden!important}',
+	// stock overlay 层只在真的承载原版弹层时放行，避免把同层无关 portal 一起点亮。
+	SIDEBAR_SESSION_DETAILS_SCOPE + ' [data-shell-overlay]:has([role="dialog"],[role="listbox"],[role="menu"]){visibility:visible!important;z-index:100!important}',
+	// 真实 portal：modal / 选择弹层 / 菜单 / toast，保持原版可交互与层级。
+	SIDEBAR_SESSION_DETAILS_SCOPE + ' [role="dialog"][aria-modal="true"],'
+		+ SIDEBAR_SESSION_DETAILS_SCOPE + ' [role="listbox"],'
+		+ SIDEBAR_SESSION_DETAILS_SCOPE + ' [role="menu"],'
+		+ SIDEBAR_SESSION_DETAILS_SCOPE + ' [data-menu-material],'
+		+ SIDEBAR_SESSION_DETAILS_SCOPE + ' [role="alert"][style*="--dsh-toast-hold"]{visibility:visible!important;z-index:100!important}'
+].join('');
+
+/**
+ * 同步扫描侧栏详情卡：marker **全页唯一**、属性值**逐字等于**注入会话、卡内至少有
+ * 一项真正可见语义内容，三者同时成立才是 ready。内容判定直接复用 heroOptions 的同一
+ * 套实现，因此空 `data-slot` / `data-slot-item` 包装不会被算成内容。
+ * 无 / 多 / 错 / 空都不 ready，`error` 给出对应原因。
+ * @param sessionId - 原生注入的精确会话 id。
+ * @returns `{ready, error}`。
+ */
+function scanSidebarSessionDetails(sessionId) {
+	if (typeof sessionId !== 'string' || sessionId.length === 0) {
+		return { ready: false, error: 'sidebar-session-details-missing-session' };
+	}
+	if (typeof document === 'undefined' || document === null) {
+		return { ready: false, error: 'sidebar-session-details-missing' };
+	}
+	let list = [];
+	try {
+		list = document.querySelectorAll('[' + SIDEBAR_SESSION_DETAILS_ATTR + ']');
+	} catch (error) {
+		return { ready: false, error: 'sidebar-session-details-missing' };
+	}
+	if (list.length === 0) return { ready: false, error: 'sidebar-session-details-missing' };
+	if (list.length > 1) return { ready: false, error: 'sidebar-session-details-ambiguous' };
+	const marker = list[0];
+	if (readHeroOptionsAttr(marker, SIDEBAR_SESSION_DETAILS_ATTR) !== sessionId) {
+		return { ready: false, error: 'sidebar-session-details-target-mismatch' };
+	}
+	if (heroOptionsUsableContent(marker) <= 0) {
+		return { ready: false, error: 'sidebar-session-details-empty' };
+	}
+	return { ready: true, error: '' };
+}
+
+/** 伴生快照：严格只有 `{sessionId, ready, error}` 三项（每次现读真实 DOM）。 */
+function sidebarSessionDetailsSnapshot(state) {
+	const scan = scanSidebarSessionDetails(state.sessionId);
+	return {
+		sessionId: state.sessionId,
+		ready: scan.ready,
+		error: scan.ready ? '' : scan.error
+	};
+}
+
+/**
+ * 侧栏详情 companion（第十一轮载体）：原生按需起一块 ArkWeb，原生侧栏未选中任何会话
+ * 时展示原版根 renderer 产出的**唯一**详情 section，不重画正文。
+ *
+ * 纪律：
+ *   1. **绝不调用** `openSessionOnce` 或任何打开会话接口 —— 这里本来就是未选中的侧栏
+ *      上下文，打开会话会改变用户当前的 WebUI 选择；
+ *   2. 只用同源桥（`__DSHM_NATIVE_PLUGIN_SURFACE__`）暴露 `{sessionId, ready, error}`
+ *      快照；ready 由 ArkUI 轮询现读 DOM 得到，因此不需要 MutationObserver、定时器或
+ *      任何额外全局；
+ *   3. 目标卡与真实 portal 的选择、主题、内容全部交给原版 DOM，CSS 只做透明宿主与
+ *      放行，正常 WebUI（无 mode）逐字节不变。
+ * @param ctx - 客户端根上下文。
+ */
+function applySidebarSessionDetailsMode(ctx) {
+	activeMode = MODE_SIDEBAR_SESSION_DETAILS;
+	const state = { sessionId: readSessionId() };
+	const bridge = {
+		mode: MODE_SIDEBAR_SESSION_DETAILS,
+		sessionId: state.sessionId,
+		snapshot() { return sidebarSessionDetailsSnapshot(state); }
+	};
+
+	ctx.effect(() => {
+		const root = typeof document !== 'undefined' && document !== null ? document.documentElement : null;
+		if (root !== null) root.setAttribute(MODE_ATTR, MODE_SIDEBAR_SESSION_DETAILS);
+		globalThis[SURFACE_GLOBAL] = bridge;
+
+		let cssTag = null;
+		if (typeof document !== 'undefined' && document !== null && document.head) {
+			cssTag = document.createElement('style');
+			cssTag.dataset.plugin = PKG;
+			cssTag.dataset.pluginCss = CSS_TAG + '/sidebar-session-details';
+			cssTag.textContent = SIDEBAR_SESSION_DETAILS_CSS;
+			document.head.appendChild(cssTag);
+		}
+
+		return () => {
+			if (globalThis[SURFACE_GLOBAL] === bridge) delete globalThis[SURFACE_GLOBAL];
+			if (root !== null) root.removeAttribute(MODE_ATTR);
+			if (cssTag !== null && cssTag.parentNode) cssTag.parentNode.removeChild(cssTag);
+			state.sessionId = '';
+		};
+	}, PKG + ': native sidebar session details entry');
+}
+
 /**
  * 插件入口（浏览器半边）。
  *
@@ -5023,6 +5142,10 @@ function applyHeroOptionsMode(ctx) {
  *                       插件会话视图（内置聊天排除），读
  *                       `__DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__`；视图事实由 pack 编译钩子
  *                       `__DSHM_NATIVE_CONVERSATION_VIEWS__` 实时登记。
+ *   · `"sidebar-session-details"` → 侧栏详情 companion（未选中会话的原始侧栏上下文）：
+ *                       读 `__DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__`，只读唯一
+ *                       `data-dshm-native-sidebar-session-details=<sessionId>` 钉住的
+ *                       原版 section；**不打开会话**，快照由 ArkUI 轮询。
  * 其它情况（含桌面网页）立即 return —— 零注册、零副作用。
  *
  * @param ctx - 客户端根上下文。
@@ -5071,6 +5194,10 @@ function apply(ctx) {
 	}
 	if (mode === MODE_HERO_OPTIONS) {
 		applyHeroOptionsMode(ctx);
+		return;
+	}
+	if (mode === MODE_SIDEBAR_SESSION_DETAILS) {
+		applySidebarSessionDetailsMode(ctx);
 		return;
 	}
 	if (mode === MODE_CONVERSATION_VIEWS) {

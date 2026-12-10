@@ -1940,6 +1940,99 @@ function checkHeroOptions(source) {
 }
 
 /*
+ * 侧栏详情卡（mode `sidebar-session-details`）：
+ *   · 只读唯一 `data-dshm-native-sidebar-session-details=<sessionId>`，绝不选择/打开会话
+ *     （`__DSHM_OPEN_WORKSPACE_SESSION__` 计数必须始终为 0），也不排定时器重试；
+ *   · fake runtime 复用 hero-options 同一套真假 DOM：item 下恒有空 `[data-slot-item]`
+ *     包装，内容由 `querySelectorAll('*')` 现算，随宿主真实子元素有/空动态切换；
+ *   · 无 / 多 / 错值 / 空内容都不 ready，分别报 missing / ambiguous / target-mismatch / empty；
+ *   · 快照严格只有 `{sessionId, ready, error}`；卸载摘 bridge、撤根标记。
+ */
+function checkSidebarSessionDetails(source) {
+  let markers = [];
+  let opened = 0;
+  const slotContent = [];
+  const slotItem = {
+    tagName: 'DIV',
+    textContent: '',
+    getAttribute: () => null,
+    querySelectorAll: (selector) => selector === '*' ? slotContent : [],
+  };
+  const contentButton = () => ({ tagName: 'BUTTON', textContent: '', getAttribute: () => null });
+  const marker = (sessionId = 's') => ({
+    getAttribute: (name) => name === 'data-dshm-native-sidebar-session-details' ? sessionId : null,
+    querySelectorAll: (selector) => selector === '[data-slot-item]' ? [slotItem] : [],
+  });
+  const state = boot(source, 'sidebar-session-details', {
+    globals: {
+      __DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__: 's',
+      __DSHM_OPEN_WORKSPACE_SESSION__: () => {
+        opened += 1;
+        return true;
+      },
+      setTimeout: () => { throw new Error('sidebar-session-details must not schedule a retry'); },
+      clearTimeout() {},
+    },
+    querySelectorAll: (selector) => selector === '[data-dshm-native-sidebar-session-details]' ? markers : [],
+    documentBody: {},
+  });
+  const api = state.api;
+
+  // 本模式从不选择目标会话，也从不需要观察器/定时器。
+  assert.equal(opened, 0, 'sidebar details must never adopt or open a session');
+  assert.equal(state.panel, undefined);
+  assert.equal(api.mode, 'sidebar-session-details', 'the bridge must declare the exact mode');
+
+  let snapshot = api.snapshot();
+  assert.equal(snapshot.sessionId, 's');
+  assert.equal(snapshot.ready, false);
+  assert.equal(snapshot.error, 'sidebar-session-details-missing');
+  assert.deepEqual(Object.keys(snapshot).sort(), ['error', 'ready', 'sessionId'],
+    'the snapshot must stay the strict read-only sidebar details shape');
+
+  // 属性值不是本会话 ⇒ 不 ready。
+  markers = [marker('other')];
+  snapshot = api.snapshot();
+  assert.equal(snapshot.ready, false);
+  assert.equal(snapshot.error, 'sidebar-session-details-target-mismatch');
+
+  // 多个标记 ⇒ 不 ready，也不挑选。
+  markers = [marker('s'), marker('s')];
+  snapshot = api.snapshot();
+  assert.equal(snapshot.ready, false);
+  assert.equal(snapshot.error, 'sidebar-session-details-ambiguous');
+
+  // 唯一精确标记但只有空 item 包装 ⇒ empty，不把容器当内容。
+  slotContent.length = 0;
+  markers = [marker('s')];
+  snapshot = api.snapshot();
+  assert.equal(snapshot.ready, false);
+  assert.equal(snapshot.error, 'sidebar-session-details-empty');
+
+  // 同一节点真实子元素出现 ⇒ 现读即 ready，不重挂、不再打开会话。
+  slotContent.push(contentButton());
+  snapshot = api.snapshot();
+  assert.equal(snapshot.ready, true);
+  assert.equal(snapshot.error, '');
+  assert.equal(snapshot.sessionId, 's');
+  assert.equal(opened, 0, 'content growth must never adopt a session');
+
+  // 宿主内容又变空 ⇒ 立刻退回 empty。
+  slotContent.length = 0;
+  snapshot = api.snapshot();
+  assert.equal(snapshot.ready, false);
+  assert.equal(snapshot.error, 'sidebar-session-details-empty');
+  assert.equal(opened, 0, 'content shrink must never adopt a session');
+
+  // 卸载：摘 bridge、撤根标记，且全程没有排过任何定时器。
+  for (const stop of state.cleanups) stop();
+  assert.equal(state.sandbox.__DSHM_NATIVE_PLUGIN_SURFACE__, undefined, 'the probe bridge must be removed on unload');
+  assert.equal(state.sandbox.document.documentElement.getAttribute('data-dshm-native-plugin-surface'), null,
+    'the root mode attribute must be removed on unload');
+  assert.equal(opened, 0);
+}
+
+/*
  * pack 补丁 fixture：只给 `.headerUtilities` owner 加会话范围属性，锚点唯一。
  * 连带证明 idempotent（第二次原样返回）与 fail loudly（锚点/符号缺失即抛）。
  */
@@ -2018,6 +2111,7 @@ checkSidebarMore(original);
 checkConversationViews(original);
 checkAssistantActions(original);
 checkHeroOptions(original);
+checkSidebarSessionDetails(original);
 checkNativeMenuCapturedTargets(original);
 checkShellOverlayCapturedTargets(original);
 checkInvalidMenuTarget(original);

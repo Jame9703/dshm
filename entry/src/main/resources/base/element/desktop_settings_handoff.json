@@ -43,6 +43,8 @@
     { "name": "desktop_native_plugin_assistant_actions_empty", "value": "这条消息没有原版插件操作。" },
     { "name": "desktop_native_plugin_assistant_actions_stale", "value": "原版操作已过期，请重试或关闭。" },
     { "name": "desktop_native_plugin_hero_options_title", "value": "原版新会话选项" },
-    { "name": "desktop_native_plugin_hero_options_empty", "value": "此会话暂无插件选项" }
+    { "name": "desktop_native_plugin_hero_options_empty", "value": "此会话暂无插件选项" },
+    { "name": "desktop_native_plugin_sidebar_session_details_title", "value": "原版会话插件详情" },
+    { "name": "desktop_native_plugin_sidebar_session_details_empty", "value": "此会话暂无插件详情" }
   ]
 }

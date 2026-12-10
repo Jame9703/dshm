@@ -53,6 +53,7 @@ import { patchNativePluginSidebarMore } from './lib/native-plugin-sidebar-more.m
 import { patchNativePluginRightGuideServices } from './lib/native-plugin-right-guide-services.mjs';
 import { patchNativePluginConversationViews } from './lib/native-plugin-conversation-views.mjs';
 import { patchNativePluginHeroOptions } from './lib/native-plugin-hero-options.mjs';
+import { patchNativePluginSidebarSessionDetails } from './lib/native-plugin-sidebar-session-details.mjs';
 import { patchNativePluginAssistantActions } from './lib/native-plugin-assistant-actions.mjs';
 import { patchNativePluginAssistantHistory } from './lib/native-plugin-assistant-history.mjs';
 import { patchOpenInAppReveal } from './lib/open-in-app-reveal.mjs';
@@ -6086,6 +6087,7 @@ patchNativePluginConversationViews(STAGE, log);
    正常模式 / 非 hero / 错会话均为 `void 0`。函数与锚点都必须唯一且锚点归属
    ConversationContent，否则 die。 */
 patchNativePluginHeroOptions(STAGE, log);
+patchNativePluginSidebarSessionDetails(STAGE, log);
 /* 原生助手消息操作面（mode `assistant-actions`）：ChatView 里挂无条件 useChat / useEffect
    （模式门只在 selector 与回调内部），目标 turn 只保留唯一 turn-tail 一条 flow entry 并清空
    nav；TurnTailNodeView 在该模式只输出原版已绑定的 assistant-actions 容器。锚点不唯一或不

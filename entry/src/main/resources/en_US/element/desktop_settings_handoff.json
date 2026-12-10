@@ -43,6 +43,8 @@
     { "name": "desktop_native_plugin_assistant_actions_empty", "value": "This message has no original plugin actions." },
     { "name": "desktop_native_plugin_assistant_actions_stale", "value": "These original actions are stale. Retry or close." },
     { "name": "desktop_native_plugin_hero_options_title", "value": "Original new session options" },
-    { "name": "desktop_native_plugin_hero_options_empty", "value": "No plugin options are available for this session" }
+    { "name": "desktop_native_plugin_hero_options_empty", "value": "No plugin options are available for this session" },
+    { "name": "desktop_native_plugin_sidebar_session_details_title", "value": "Original session plugin details" },
+    { "name": "desktop_native_plugin_sidebar_session_details_empty", "value": "No plugin details are available for this session" }
   ]
 }
