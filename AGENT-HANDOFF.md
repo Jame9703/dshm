@@ -225,6 +225,7 @@ node tools/check-permission-surface.mjs
 
 | 任务 | 技能 | 位置 |
 |---|---|---|
+| 用 Codex 查看鸿蒙真机界面、输入并核对结果 | `hdc-ui` | [技能说明](skills/hdc-ui/SKILL.md)，依赖 Node 和 HDC |
 | 任何 HarmonyOS 构建 / 运行 / 设备 / 文档 / 技能管理 | `deveco-cli` | `~/.local/share/deveco/skills/deveco-cli` |
 | 写 / 改 `.ets` 前（ArkTS 语法约束、组件、状态管理） | `arkts-grammar-standards` | `~/.local/share/deveco/skills/` |
 | ArkTS 编译报错 | `arkts-error-fixes` | 同上 |

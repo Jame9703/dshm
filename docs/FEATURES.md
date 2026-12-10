@@ -141,6 +141,7 @@
 | 核心容器 | 三端 | `tools/pack-core.mjs` | `--place-in-app`；resfile 只 1 份 | `check-resfile-core-zip`、`assert-resfile-sync` |
 | 发布产物一致性 | 三端 | `dist/release-test/`、`dist/beta/` | `.app` + `.sha256` + `SHA256SUMS.txt` 一致 | `check-bundled-core-rollback` |
 | 文档与引用 | 仓库 | `docs/`、`tools/check-doc-*.mjs` | 编号文档全收录；行号引用不漂移 | `check-doc-index`、`check-doc-refs` |
+| HDC 真机界面操作 | Codex 开发工具 | `skills/hdc-ui/` | 按前台控件定位，操作后可等待指定界面状态 | `node --test skills/hdc-ui/tests/layout.test.mjs`；连接设备按技能说明验证输入与返回 |
 | 死代码 / 接线 | 仓库 | `tools/check-dead-code.mjs`、`tools/check-feature-wiring.mjs` | 新能力必须被接线与登记 | `check-dead-code`、`check-feature-wiring` |
 | 功能对等矩阵 | 仓库 | `docs/parity-matrix.md` | 39 个官方能力面全覆盖，非 DONE 必须登记缺口 | `check-parity` |
 

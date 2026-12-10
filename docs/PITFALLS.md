@@ -294,6 +294,8 @@
 
 ## 5. 老坑速查（一句话）
 
+平板上 `uitest dumpLayout` 的 ArkWeb 可见按钮可能带零透明度，祖先也可能是零尺寸的虚拟节点。原生侧栏收起时同样报告零透明度。处理布局时根据网页子树区分这两种情况，见 [回归用例](../skills/hdc-ui/tests/layout.test.mjs)。
+
 | 坑 | 一句话处置 |
 |---|---|
 | 裸 `hdc uninstall` | 永不；只 `install -r` |
