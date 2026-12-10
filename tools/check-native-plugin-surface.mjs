@@ -379,10 +379,10 @@ function checkNativeMenu(source) {
   const views = [
     { id: 'p/rename', label: 'Rename' },
     { id: 'p/export', label: 'Export', separatorBefore: true, children: [
-      { id: 'p/export/pdf', label: 'PDF', icon: { key: 'file' } },
+      { id: 'p/export/pdf', label: 'PDF', icon: { key: 'file', src: 'https://example.invalid/file.svg' } },
       { id: 'p/export/zip', label: 'Zip', disabled: true },
     ] },
-    { id: 'p/archive', label: 'Archive', disabled: true, checked: true },
+    { id: 'p/archive', label: 'Archive', disabled: true, checked: true, danger: true },
   ];
   const resolution = {
     source: {
@@ -454,8 +454,11 @@ function checkNativeMenu(source) {
       ['p/export/zip', 'p/export', false], ['p/archive', '', false]]));
   assert.equal(snapshot.menuItems[1].separatorBefore, true);
   assert.equal(snapshot.menuItems[2].iconKey, 'file');
+  assert.equal(Object.prototype.hasOwnProperty.call(snapshot.menuItems[2], 'iconSrc'), false,
+    'projection must not leak an arbitrary icon URL');
   assert.equal(snapshot.menuItems[3].disabled, true);
   assert.equal(snapshot.menuItems[4].checked, true);
+  assert.equal(snapshot.menuItems[4].danger, true);
 
   // 子项、禁用项都不是可执行叶子。
   assert.equal(state.api.select('p/export'), false);
@@ -560,6 +563,220 @@ function checkNativeMenuErrors(source) {
 
 
 /*
+ * 捕获目标（native-menu）：侧栏 `session` / `workspace` 行必须按原生写入的
+ * `{kind,value}` 精确解析，不把活动会话换进来，也不调用嵌入接口。
+ */
+function checkNativeMenuCapturedTargets(source) {
+  const cases = [
+    {
+      raw: { kind: 'session', value: { sessionId: 'row-session', displayTitle: 'Row title' } },
+      id: 'row-session', sessionId: 'row-session',
+      views: [
+        { id: 's/rename', label: 'Rename' },
+        { id: 's/archive', label: 'Archive', danger: true, separatorBefore: true },
+      ],
+      action: 's/rename', danger: 's/archive',
+    },
+    {
+      raw: { kind: 'workspace', value: { workspaceId: 'row-workspace', path: '/tmp/row', displayTitle: 'Row workspace' } },
+      id: 'row-workspace', sessionId: '',
+      views: [
+        { id: 'w/rename', label: 'Rename' },
+        { id: 'w/delete', label: 'Delete', danger: true, separatorBefore: true },
+      ],
+      action: 'w/rename', danger: 'w/delete',
+    },
+  ];
+  for (const item of cases) {
+    const timers = [];
+    let nextId = 1;
+    let resolveCalls = 0;
+    let openCalls = 0;
+    let adoptCalls = 0;
+    let disposed = 0;
+    const selectCalls = [];
+    const resolution = {
+      source: {
+        getSnapshot: () => item.views,
+        subscribe: () => () => {},
+      },
+      ready: { then: (run) => { run(); } },
+      select: (id) => { selectCalls.push(id); },
+      dispose: () => { disposed += 1; },
+    };
+    const state = boot(source, 'native-menu', {
+      globals: {
+        __DSHM_NATIVE_PLUGIN_MENU_TARGET__: item.raw,
+        __DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__: 'active-session',
+        __DSHM_OPEN_WORKSPACE_SESSION__: () => { adoptCalls += 1; throw new Error('sidebar targets must not adopt'); },
+        setTimeout: (run) => { const id = nextId++; timers.push({ id, run, done: false }); return id; },
+        clearTimeout: (id) => { for (const timer of timers) if (timer.id === id) timer.done = true; },
+      },
+      ctx: {
+        contextMenus: {
+          active: { getSnapshot: () => null, subscribe: () => () => {} },
+          registeredKinds: { getSnapshot: () => ['sessionHeader', 'session', 'workspace'] },
+          open: () => { openCalls += 1; },
+          resolve: (target) => {
+            resolveCalls += 1;
+            assert.equal(target.kind, item.raw.kind);
+            for (const key of Object.keys(item.raw.value)) {
+              assert.equal(target.value[key], item.raw.value[key]);
+            }
+            assert.equal(Object.keys(target.value).length, Object.keys(item.raw.value).length);
+            return resolution;
+          },
+        },
+      },
+      documentBody: {},
+    });
+    let snapshot = state.api.snapshot();
+    assert.equal(snapshot.mode, 'native-menu');
+    assert.equal(snapshot.ready, true);
+    assert.equal(snapshot.targetKind, item.raw.kind);
+    assert.equal(snapshot.targetId, item.id);
+    assert.equal(snapshot.sessionId, item.sessionId);
+    assert.equal(resolveCalls, 1, 'one resolution for the captured target');
+    assert.equal(openCalls, 0, 'native projection must never open the Web menu');
+    assert.equal(adoptCalls, 0, 'a sidebar row target must not adopt a conversation');
+    assert.equal(snapshot.menuItems.find((row) => row.id === item.danger).danger, true);
+    assert.equal(state.api.select(item.action), true);
+    assert.deepEqual(selectCalls, [item.action]);
+    assert.equal(disposed, 1);
+    snapshot = state.api.snapshot();
+    assert.equal(snapshot.selected, item.action);
+    assert.equal(resolveCalls, 1, 'selection must not re-resolve or retarget');
+  }
+}
+
+/*
+ * 捕获目标（shell-overlay）：stock `open` 必须收到同一个 `{kind,value}`；
+ * `ready` 只认同 kind、同 id 的活动弹层（别的 kind/别的行都不能冒充）。
+ */
+function checkShellOverlayCapturedTargets(source) {
+  const cases = [
+    {
+      raw: { kind: 'session', value: { sessionId: 'row-session', displayTitle: 'Row title' } },
+      id: 'row-session', sessionId: 'row-session',
+      wrong: { kind: 'sessionHeader', value: { sessionId: 'row-session' } },
+    },
+    {
+      raw: { kind: 'workspace', value: { workspaceId: 'row-workspace', path: '/tmp/row', displayTitle: 'Row workspace' } },
+      id: 'row-workspace', sessionId: '',
+      wrong: { kind: 'session', value: { sessionId: 'row-workspace' } },
+    },
+  ];
+  for (const item of cases) {
+    const timers = [];
+    let nextId = 1;
+    let marker = false;
+    let activeTarget = null;
+    let adoptCalls = 0;
+    const opened = [];
+    const menus = {
+      active: { getSnapshot: () => activeTarget, subscribe: () => () => {} },
+      registeredKinds: { getSnapshot: () => ['sessionHeader', 'session', 'workspace'] },
+      open: (target) => { opened.push(target); activeTarget = target; },
+      close: () => {},
+    };
+    const state = boot(source, 'shell-overlay', {
+      globals: {
+        __DSHM_NATIVE_PLUGIN_MENU_TARGET__: item.raw,
+        __DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__: 'active-session',
+        __DSHM_OPEN_WORKSPACE_SESSION__: () => { adoptCalls += 1; throw new Error('sidebar targets must not adopt'); },
+        innerWidth: 80,
+        innerHeight: 160,
+        setTimeout: (run) => { const id = nextId++; timers.push({ id, run, done: false }); return id; },
+        clearTimeout: (id) => { for (const timer of timers) if (timer.id === id) timer.done = true; },
+      },
+      ctx: { contextMenus: menus },
+      querySelector: (selector) => marker && selector === '[data-context-menu][role="menu"]' ? {} : null,
+      documentBody: {},
+    });
+    const runNext = () => {
+      const timer = timers.find((row) => !row.done);
+      if (timer === undefined) return false;
+      timer.done = true;
+      timer.run();
+      return true;
+    };
+
+    assert.equal(opened.length, 1, 'shell overlay opens the captured target once');
+    assert.equal(opened[0].kind, item.raw.kind);
+    for (const key of Object.keys(item.raw.value)) {
+      assert.equal(opened[0].value[key], item.raw.value[key]);
+    }
+    assert.equal(Object.keys(opened[0].value).length, Object.keys(item.raw.value).length);
+    assert.equal(adoptCalls, 0, 'a sidebar row target must not adopt a conversation');
+    assert.equal(state.api.snapshot().targetKind, item.raw.kind);
+    assert.equal(state.api.snapshot().targetId, item.id);
+    assert.equal(state.api.snapshot().sessionId, item.sessionId);
+
+    // 同 id 但不同 kind 的活动弹层不能点亮 ready。
+    activeTarget = item.wrong;
+    marker = true;
+    assert.equal(runNext(), true);
+    assert.equal(state.api.snapshot().ready, false, 'the exact kind must match');
+    // 换成 exact captured target 才 ready。
+    activeTarget = item.raw;
+    assert.equal(runNext(), true);
+    const snapshot = state.api.snapshot();
+    assert.equal(snapshot.ready, true);
+    assert.equal(snapshot.error, '');
+    assert.equal(snapshot.sessionId, item.sessionId);
+  }
+}
+
+/*
+ * 显式非法目标：多字段、少字段、错类型、错 kind、null 都必须报
+ * `invalid-menu-target`，并证明没有回退到旧 SESSION_ID、没有解析/打开/嵌入。
+ */
+function checkInvalidMenuTarget(source) {
+  const invalid = [
+    null,
+    { kind: 'file', value: { sessionId: 'x', path: '/tmp' } },
+    { kind: 'session', value: { sessionId: 'x' } },
+    { kind: 'session', value: { sessionId: 'x', displayTitle: 3 } },
+    { kind: 'sessionHeader', value: { sessionId: 'x', extra: true } },
+    { kind: 'workspace', value: { workspaceId: 'w', path: '/tmp', displayTitle: 't', extra: 'nope' } },
+  ];
+  for (const mode of ['native-menu', 'shell-overlay']) {
+    for (const raw of invalid) {
+      let resolveCalls = 0;
+      let openCalls = 0;
+      let adoptCalls = 0;
+      const state = boot(source, mode, {
+        globals: {
+          __DSHM_NATIVE_PLUGIN_MENU_TARGET__: raw,
+          __DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__: 'legacy-session',
+          __DSHM_OPEN_WORKSPACE_SESSION__: () => { adoptCalls += 1; return true; },
+          setTimeout: () => { throw new Error('an invalid captured target must not schedule a retry'); },
+          clearTimeout() {},
+        },
+        ctx: {
+          contextMenus: {
+            active: { getSnapshot: () => null },
+            registeredKinds: { getSnapshot: () => ['sessionHeader', 'session', 'workspace'] },
+            open: () => { openCalls += 1; },
+            resolve: () => { resolveCalls += 1; throw new Error('invalid target must not resolve'); },
+          },
+        },
+        querySelector: () => null,
+      });
+      const snapshot = state.api.snapshot();
+      assert.equal(snapshot.ready, false);
+      assert.equal(snapshot.error, 'invalid-menu-target');
+      assert.equal(snapshot.targetKind, '');
+      assert.equal(snapshot.targetId, '');
+      assert.equal(snapshot.sessionId, '');
+      assert.equal(resolveCalls, 0, 'no resolve for an invalid target');
+      assert.equal(openCalls, 0, 'no Web popup for an invalid target');
+      assert.equal(adoptCalls, 0, 'no legacy session fallback for an invalid target');
+    }
+  }
+}
+
+/*
  * pack 补丁 fixture：只给 `.headerUtilities` owner 加会话范围属性，锚点唯一。
  * 连带证明 idempotent（第二次原样返回）与 fail loudly（锚点/符号缺失即抛）。
  */
@@ -630,6 +847,9 @@ checkShellOverlay(original);
 checkShellOverlayErrors(original);
 checkNativeMenu(original);
 checkNativeMenuErrors(original);
+checkNativeMenuCapturedTargets(original);
+checkShellOverlayCapturedTargets(original);
+checkInvalidMenuTarget(original);
 checkSessionHeaderPatch();
 checkSessionHeaderPanelPatch();
 if (process.argv.includes('--self-test')) {
@@ -662,8 +882,8 @@ if (process.argv.includes('--self-test')) {
   assert.throws(() => checkShellOverlay(overlayNoShown));
   // ArkUI 菜单投影：改成打开 Web 菜单、或不再等原版效果 ⇒ fixture 必须红。
   const menuOpens = original.replace(
-    'resolution = menus.resolve({ kind: OVERLAY_MENU_KIND, value: { sessionId: menu.sessionId } });',
-    'menus.open({ kind: OVERLAY_MENU_KIND, value: { sessionId: menu.sessionId } }, { x: 0, y: 0 }); resolution = undefined;');
+    'resolution = menus.resolve(target);',
+    'menus.open(target, { x: 0, y: 0 }); resolution = undefined;');
   assert.ok(menuOpens !== original, 'expected native menu resolve mutation anchor was not found');
   assert.throws(() => checkNativeMenu(menuOpens));
   const menuNoGrace = original.replace('if (menu.overlayShown === true) return;', 'if (menu.overlayShown === true) finish();');
@@ -674,6 +894,26 @@ if (process.argv.includes('--self-test')) {
     'if (row === undefined) return false;');
   assert.ok(menuNoLeafGuard !== original, 'expected native menu leaf guard mutation anchor was not found');
   assert.throws(() => checkNativeMenu(menuNoLeafGuard));
+  // 显式 null 被当成"没写目标" ⇒ 非法目标 fixture 必须红。
+  const nullFallsBack = original.replace('if (raw === undefined) {', 'if (raw === undefined || raw === null) {');
+  assert.ok(nullFallsBack !== original, 'expected menu target absence mutation anchor was not found');
+  assert.throws(() => checkInvalidMenuTarget(nullFallsBack));
+  // 活动弹层只比 id、不认 kind ⇒ 同 id 异 kind 的 fixture 必须红。
+  const popupIgnoresKind = original.replace(
+    'if (!isRecord(target) || target.kind !== expected.kind) return false;',
+    'if (!isRecord(target)) return false;');
+  assert.ok(popupIgnoresKind !== original, 'expected menu popup kind mutation anchor was not found');
+  assert.throws(() => checkShellOverlayCapturedTargets(popupIgnoresKind));
+  // 侧栏行也去嵌入会话 ⇒ 不导航的 fixture 必须红。
+  const sidebarAdopts = original.replace(
+    'if (target.kind === OVERLAY_MENU_KIND) {\n\t\t\t\tif (!menu.opened)',
+    'if (target !== null) {\n\t\t\t\tif (!menu.opened)');
+  assert.ok(sidebarAdopts !== original, 'expected native menu adoption mutation anchor was not found');
+  assert.throws(() => checkNativeMenuCapturedTargets(sidebarAdopts));
+  // danger 不再透出 ⇒ 投影 fixture 必须红。
+  const dangerDropped = original.replace('danger: view.danger === true,', 'danger: false,');
+  assert.ok(dangerDropped !== original, 'expected menu danger mutation anchor was not found');
+  assert.throws(() => checkNativeMenu(dangerDropped));
   mutants.forEach((source) => {
     assert.ok(source !== original, 'expected mutation anchor was not found');
     assert.throws(() => check(source));

@@ -706,6 +706,16 @@ struct DesktopWorkspace {
   @State private pluginShellSession: string = '';
   /** 全局插件浮层的宿主形态：默认原生菜单；点兜底控件后重挂成原版 React 菜单。 */
   @State private pluginShellMode: string = DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU;
+  /**
+   * 本次浮层锁定的原版菜单目标（`sessionHeader` / `session` / `workspace`）。
+   * 点击侧栏行菜单或工作台头部那一刻生成，之后不随行标题 / 路径 / 当前会话漂移。
+   */
+  @State private pluginShellTarget: string = '';
+  @State private pluginShellTargetKind: string = '';
+  private pluginShellTargetId: string = '';
+  private pluginShellTargetWorkspace: boolean = false;
+  private pluginShellSourceOwner?: DesktopWorkspaceData;
+  private pluginShellSourceHost: string = '';
   @State private pluginName: string = '';
   @State private pluginLocation: DesktopPluginLocation = { kind: 'list', name: '', rowId: '' };
   private pluginTitle: string = '';
@@ -884,7 +894,7 @@ struct DesktopWorkspace {
   private draftSendUserEdits: number = 0;
   private draftSendRestoreNoted: boolean = false;
 
-  @State private groups: DesktopWorkspaceGroup[] = [];
+  @State @Watch('onPluginShellRowsChanged') private groups: DesktopWorkspaceGroup[] = [];
   private sessionWindowSeed: string = '';
   private sessionWindowOpened: boolean = false;
   @State private workspaceApplicationIds: string[] = [];
@@ -892,7 +902,7 @@ struct DesktopWorkspace {
   private workspaceApplicationOwner?: DesktopWorkspaceData;
   private workspaceApplicationIconOwner?: DesktopWorkspaceData;
   @State private workspaceApplicationIcons: Map<string, string> = new Map<string, string>();
-  @State private sessionSummaries: SessionListItem[] = [];
+  @State @Watch('onPluginShellRowsChanged') private sessionSummaries: SessionListItem[] = [];
   private selectedSubagent?: DesktopSubagentEntry;
   private readonly subagentAddresses: Map<string, DesktopSubagentEntry> = new Map();
   private data?: DesktopWorkspaceData;
@@ -2846,20 +2856,148 @@ struct DesktopWorkspace {
       !this.archivedIds.has(id) && desktopNativePluginTarget(this.hostUrl).length > 0;
   }
 
-  private openPluginShellOverlay(id: string): void {
-    if (!this.pluginShellAvailable(id)) { return; }
-    this.pluginShellMode = DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU;
-    this.pluginShellSession = id;
+  /** 侧栏行菜单可打开原版菜单：不要求该会话 / 工作区是当前选中项。 */
+  private pluginShellLaunchable(): boolean {
+    return this.panel === 'session' && !this.settingsOpen && this.pageVisible && this.ready &&
+      desktopNativePluginTarget(this.hostUrl).length > 0;
   }
 
-  /** 原生菜单的兜底控件：同一会话、同一宿主地址重挂成 `shell-overlay`（原版 React 菜单）。 */
+  /** 行仍真实存在（排除空行、已归档、分组头 / 幽灵子代理）。 */
+  private pluginShellRowLive(workspace: boolean, id: string): boolean {
+    if (id.length === 0) {
+      return false;
+    }
+    if (workspace) {
+      return this.groups.some((row: DesktopWorkspaceGroup): boolean => row.id === id && row.path.length > 0);
+    }
+    const session = this.sessionSummaries.find((row: SessionListItem): boolean => row.id === id);
+    return session !== undefined && !session.blank && !this.archivedIds.has(id) &&
+      desktopSubagentFromSummary(session) === undefined;
+  }
+
+  /** 只有目标、来源与行都仍是点击时那一份，浮层才继续存在。 */
+  private pluginShellVisible(): boolean {
+    if (this.pluginShellTarget.length === 0 || this.pluginShellSourceOwner !== this.data ||
+      this.pluginShellSourceHost !== this.hostUrl || !this.pluginShellLaunchable()) {
+      return false;
+    }
+    if (this.pluginShellTargetKind === 'header') {
+      return this.pluginShellSession.length > 0 && this.pluginShellSession === this.sessionId;
+    }
+    if (this.pluginShellTargetKind === 'session' || this.pluginShellTargetKind === 'workspace') {
+      return this.pluginShellRowLive(this.pluginShellTargetWorkspace, this.pluginShellTargetId);
+    }
+    return false;
+  }
+
+  /** 侧栏行被移除 / 归档后，浮层不留着等它回来。 */
+  private onPluginShellRowsChanged(): void {
+    if (this.pluginShellTarget.length === 0) {
+      return;
+    }
+    if (this.pluginShellSourceOwner !== this.data || this.pluginShellSourceHost !== this.hostUrl) {
+      this.closePluginShellOverlay();
+      return;
+    }
+    if ((this.pluginShellTargetKind === 'session' || this.pluginShellTargetKind === 'workspace') &&
+      !this.pluginShellRowLive(this.pluginShellTargetWorkspace, this.pluginShellTargetId)) {
+      this.closePluginShellOverlay();
+    }
+  }
+
+  private pluginShellHeaderTarget(id: string): string {
+    return '{"kind":"sessionHeader","value":{"sessionId":' + JSON.stringify(id) + '}}';
+  }
+
+  /** 点击那一刻从真实行取标题与已登记路径，生成目标后不再读取行状态。 */
+  private sidebarRowPluginTarget(workspace: boolean, id: string): string {
+    if (workspace) {
+      const group = this.groups.find((row: DesktopWorkspaceGroup): boolean => row.id === id);
+      if (group === undefined || group.id.length === 0 || group.path.length === 0) {
+        return '';
+      }
+      return '{"kind":"workspace","value":{"workspaceId":' + JSON.stringify(group.id) +
+        ',"path":' + JSON.stringify(group.path) + ',"displayTitle":' +
+        JSON.stringify(this.accessibilityLabel(group.title)) + '}}';
+    }
+    const session = this.sessionSummaries.find((row: SessionListItem): boolean => row.id === id);
+    if (session === undefined || session.blank || this.archivedIds.has(id) ||
+      desktopSubagentFromSummary(session) !== undefined) {
+      return '';
+    }
+    return '{"kind":"session","value":{"sessionId":' + JSON.stringify(session.id) +
+      ',"displayTitle":' + JSON.stringify(this.accessibilityLabel(this.sessionLabel(session))) + '}}';
+  }
+
+  private openPluginShellTarget(target: string, kind: string, session: string,
+    workspace: boolean, id: string): void {
+    if (target.length === 0) {
+      return;
+    }
+    this.pluginShellSourceOwner = this.data;
+    this.pluginShellSourceHost = this.hostUrl;
+    this.pluginShellTargetKind = kind;
+    this.pluginShellTargetId = id;
+    this.pluginShellTargetWorkspace = workspace;
+    this.pluginShellSession = session;
+    this.pluginShellMode = DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU;
+    this.pluginShellTarget = target;
+  }
+
+  private openPluginShellOverlay(id: string): void {
+    if (!this.pluginShellAvailable(id)) { return; }
+    const target: string = this.pluginShellHeaderTarget(id);
+    if (target.length === 0) { return; }
+    this.openPluginShellTarget(target, 'header', id, false, '');
+  }
+
+  /** 侧栏行菜单入口：选择项关闭菜单后，再用同一份已锁定的目标打开浮层。 */
+  private openSidebarRowPluginMenu(workspace: boolean, id: string, serial: number,
+    owner: DesktopWorkspaceData | undefined): void {
+    if (this.sidebarRowContext?.serial !== serial || this.data === undefined || this.data !== owner ||
+      !this.pluginShellLaunchable() || !this.pluginShellRowLive(workspace, id)) {
+      return;
+    }
+    const target: string = this.sidebarRowPluginTarget(workspace, id);
+    if (target.length === 0) {
+      return;
+    }
+    this.closeSidebarRowContext();
+    this.openPluginShellTarget(target, workspace ? 'workspace' : 'session',
+      workspace ? '' : id, workspace, id);
+  }
+
+  /** 侧栏会话 / 工作区行菜单里的「原版插件操作」；不改变原生选中项。 */
+  private sidebarRowPluginItem(workspace: boolean, id: string): DesktopSidebarMenuItem | undefined {
+    const context = this.sidebarRowContext;
+    if (context === undefined || !this.pluginShellLaunchable() || !this.pluginShellRowLive(workspace, id)) {
+      return undefined;
+    }
+    const item: DesktopSidebarMenuItem = {
+      value: $r('app.string.desktop_native_plugin_shell_menu'),
+      icon: $r('app.media.dsh_plugin_pinwheel_outline'),
+      separatorBefore: true,
+      action: (): void => {
+        this.openSidebarRowPluginMenu(workspace, id, context.serial, context.owner);
+      }
+    };
+    return item;
+  }
+
+  /** 原生菜单的兜底控件：同一目标、同一宿主地址重挂成 `shell-overlay`（原版 React 菜单）。 */
   private showOriginalPluginMenu(): void {
-    if (this.pluginShellSession.length === 0) { return; }
+    if (this.pluginShellTarget.length === 0) { return; }
     this.pluginShellMode = DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY;
   }
 
   private closePluginShellOverlay(): void {
-    if (this.pluginShellSession.length === 0) { return; }
+    if (this.pluginShellTarget.length === 0) { return; }
+    this.pluginShellTarget = '';
+    this.pluginShellTargetKind = '';
+    this.pluginShellTargetId = '';
+    this.pluginShellTargetWorkspace = false;
+    this.pluginShellSourceOwner = undefined;
+    this.pluginShellSourceHost = '';
     this.pluginShellSession = '';
     this.pluginShellMode = DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU;
   }
@@ -4990,6 +5128,10 @@ struct DesktopWorkspace {
       danger: item.danger, dangerIcon: item.dangerIcon, separatorBefore: item.separatorBefore,
       action: (): void => this.chooseSidebarRowMenuItem(context, item)
     }));
+    const pluginItem = this.sidebarRowPluginItem(workspace, id);
+    if (pluginItem !== undefined) {
+      items.push(pluginItem);
+    }
     const applications = workspace ? undefined : this.sessionOpenInAppMenu(id);
     if (applications !== undefined) {
       items.push({ value: applications.label, enabled: applications.enabled, action: (): void => {},
@@ -11808,7 +11950,7 @@ struct DesktopWorkspace {
   @Builder
   private PluginShellOverlay() {
     DesktopNativePluginSurface({ launchUrl: this.hostUrl, mode: this.pluginShellMode,
-      sessionId: this.pluginShellSession,
+      sessionId: this.pluginShellSession, menuTarget: this.pluginShellTarget,
       onClose: (): void => { this.closePluginShellOverlay(); },
       onShowOriginalMenu: (): void => { this.showOriginalPluginMenu(); } })
       .width('100%').height('100%')
@@ -11820,9 +11962,7 @@ struct DesktopWorkspace {
     // The ability color mode drives the workspace and its native material surfaces.
     Stack() {
       this.WorkbenchContent()
-      if (this.pluginShellSession.length > 0 && this.pageVisible && !this.settingsOpen &&
-        this.panel === 'session' && this.pluginShellSession === this.sessionId && this.ready &&
-        desktopNativePluginTarget(this.hostUrl).length > 0) {
+      if (this.pluginShellVisible()) {
         this.PluginShellOverlay()
       }
       if (this.accountOnboarding.visible) {
@@ -11861,7 +12001,7 @@ struct DesktopWorkspace {
         this.sidebarContextKeys.delete(event.keyCode);
         observeDesktopApprovalKeyRelease(this.getUIContext(), event);
       }
-      if (this.pluginShellSession.length > 0 && event.type === KeyType.Down &&
+      if (this.pluginShellTarget.length > 0 && event.type === KeyType.Down &&
         event.keyCode === KeyCode.KEYCODE_ESCAPE) {
         this.closePluginShellOverlay();
         event.stopPropagation();

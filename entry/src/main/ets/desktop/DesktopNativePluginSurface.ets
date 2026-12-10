@@ -2,7 +2,7 @@
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { KeyCode } from '@kit.InputKit';
 import { url } from '@kit.ArkTS';
-import { getArray, getBoolean, getString, parseJson } from 'connection';
+import { getArray, getBoolean, getRecord, getString, parseJson } from 'connection';
 
 /**
  * 原生设置里的「原始插件接口」宿主（DesktopNativePluginSurface）。
@@ -88,6 +88,8 @@ export interface DesktopNativePluginMenuItem {
   label: string;
   disabled: boolean;
   checked: boolean;
+  /** 页面标记的危险动作：原生行沿用既有的危险色，不另造视觉。 */
+  danger: boolean;
   separatorBefore: boolean;
   hasChildren: boolean;
   iconKey: string;
@@ -199,6 +201,110 @@ export function desktopNativePluginOrigin(launchUrl: string): string {
   }
 }
 
+/** 菜单目标字段上限：目标来自原生行，仍按外部输入对待。 */
+const MAX_MENU_TARGET_ID_CHARS: number = 512;
+const MAX_MENU_TARGET_PATH_CHARS: number = 8192;
+const MAX_MENU_TARGET_TITLE_CHARS: number = 1024;
+
+function menuTargetId(value: string, max: number): string {
+  const trimmed: string = value.trim();
+  if (trimmed.length === 0 || trimmed.length > max) {
+    return '';
+  }
+  for (let i = 0; i < trimmed.length; i++) {
+    const code: number = trimmed.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) {
+      return '';
+    }
+  }
+  return trimmed;
+}
+
+function menuTargetPath(value: string): string {
+  if (value.length === 0 || value.length > MAX_MENU_TARGET_PATH_CHARS) {
+    return '';
+  }
+  for (let i = 0; i < value.length; i++) {
+    const code: number = value.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) {
+      return '';
+    }
+  }
+  return value;
+}
+
+function menuTargetTitle(value: string): string {
+  let out: string = '';
+  for (let i = 0; i < value.length && out.length < MAX_MENU_TARGET_TITLE_CHARS; i++) {
+    const code: number = value.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) {
+      continue;
+    }
+    out += value.charAt(i);
+  }
+  return out;
+}
+
+/**
+ * 原生菜单目标 → 可注入文档开始的信任 JSON。
+ *
+ * 只放行三种精确形状（多余 / 缺失字段一律拒绝）：
+ *   sessionHeader: { sessionId }
+ *   session:       { sessionId, displayTitle }
+ *   workspace:     { workspaceId, path, displayTitle }
+ * 页面拿到的 `__DSHM_NATIVE_PLUGIN_MENU_TARGET__` 始终是 `{ kind, value }`，
+ * 其中 value 由本函数按已知字段重建，绝不把原始文本直接拼进脚本。
+ */
+export function desktopNativePluginMenuTargetJson(raw: string): string {
+  const text: string = raw.trim();
+  if (text.length === 0 || text.length > 32768) {
+    return '';
+  }
+  const root: Object | undefined = parseJson(text);
+  if (root === undefined) {
+    return '';
+  }
+  const kind: string = getString(root, 'kind') ?? '';
+  const value: Object | undefined = getRecord(root, 'value');
+  if (value === undefined) {
+    return '';
+  }
+  const keys: string[] = Object.keys(value);
+  if (kind === 'sessionHeader') {
+    const rawId = getString(value, 'sessionId');
+    const sessionId: string = rawId === undefined ? '' : menuTargetId(rawId, MAX_MENU_TARGET_ID_CHARS);
+    if (keys.length !== 1 || sessionId.length === 0) {
+      return '';
+    }
+    return '{"kind":"sessionHeader","value":{"sessionId":' + JSON.stringify(sessionId) + '}}';
+  }
+  if (kind === 'session') {
+    const rawId = getString(value, 'sessionId');
+    const rawTitle = getString(value, 'displayTitle');
+    const sessionId: string = rawId === undefined ? '' : menuTargetId(rawId, MAX_MENU_TARGET_ID_CHARS);
+    if (keys.length !== 2 || sessionId.length === 0 || rawTitle === undefined) {
+      return '';
+    }
+    return '{"kind":"session","value":{"sessionId":' + JSON.stringify(sessionId) +
+      ',"displayTitle":' + JSON.stringify(menuTargetTitle(rawTitle)) + '}}';
+  }
+  if (kind === 'workspace') {
+    const rawId = getString(value, 'workspaceId');
+    const rawPath = getString(value, 'path');
+    const rawTitle = getString(value, 'displayTitle');
+    const workspaceId: string = rawId === undefined ? '' : menuTargetId(rawId, MAX_MENU_TARGET_ID_CHARS);
+    const path: string = rawPath === undefined ? '' : menuTargetPath(rawPath);
+    if (keys.length !== 3 || workspaceId.length === 0 || path.length === 0 || rawTitle === undefined) {
+      return '';
+    }
+    return '{"kind":"workspace","value":{"workspaceId":' + JSON.stringify(workspaceId) +
+      ',"path":' + JSON.stringify(path) + ',"displayTitle":' +
+      JSON.stringify(menuTargetTitle(rawTitle)) + '}}';
+  }
+  return '';
+}
+
+
 /** 两份分区清单是否相同（内容与顺序都一致）。 */
 export function sameDesktopNativePluginSections(left: DesktopNativePluginSection[],
   right: DesktopNativePluginSection[]): boolean {
@@ -223,7 +329,7 @@ export function sameDesktopNativePluginMenuItems(left: DesktopNativePluginMenuIt
     const a: DesktopNativePluginMenuItem = left[i];
     const b: DesktopNativePluginMenuItem = right[i];
     if (a.id !== b.id || a.parentId !== b.parentId || a.label !== b.label ||
-      a.disabled !== b.disabled || a.checked !== b.checked ||
+      a.disabled !== b.disabled || a.checked !== b.checked || a.danger !== b.danger ||
       a.separatorBefore !== b.separatorBefore || a.hasChildren !== b.hasChildren ||
       a.iconKey !== b.iconKey) {
       return false;
@@ -284,6 +390,7 @@ export function parseDesktopNativePluginSnapshot(text: string): DesktopNativePlu
       label: safeDesktopNativePluginLabel(getString(menuRows[i], 'label') ?? '', ''),
       disabled: getBoolean(menuRows[i], 'disabled') ?? false,
       checked: getBoolean(menuRows[i], 'checked') ?? false,
+      danger: getBoolean(menuRows[i], 'danger') ?? false,
       separatorBefore: getBoolean(menuRows[i], 'separatorBefore') ?? false,
       hasChildren: getBoolean(menuRows[i], 'hasChildren') ?? false,
       iconKey: safeDesktopNativePluginLabel(getString(menuRows[i], 'iconKey') ?? '', '')
@@ -303,6 +410,11 @@ export struct DesktopNativePluginSurface {
   @Prop @Watch('modeChanged') mode: string = DESKTOP_NATIVE_PLUGIN_MODE_SETTINGS;
   /** 右侧坞形态归属的原生会话；由宿主按**当前**会话传入，切会话即重载，不沿用旧值。 */
   @Prop @Watch('sessionChanged') sessionId: string = '';
+  /**
+   * 工作台上下文菜单目标（仅 `native-menu` / `shell-overlay` 注入）。
+   * 形如 `{"kind":"session","value":{...}}`，由宿主在点击那一刻锁定；每次变化重载文档。
+   */
+  @Prop @Watch('menuTargetChanged') menuTarget: string = '';
   /** 页面请求关闭（closeRequested）时调用；由宿主决定退回哪个分区。 */
   onClose: () => void = (): void => {};
   /** 原生菜单里的兜底控件：请求宿主退回 `shell-overlay`（原版 React 菜单）。 */
@@ -369,6 +481,10 @@ export struct DesktopNativePluginSurface {
   }
 
   private sessionChanged(): void {
+    this.restart();
+  }
+
+  private menuTargetChanged(): void {
     this.restart();
   }
 
@@ -494,7 +610,9 @@ export struct DesktopNativePluginSurface {
    * 文档开始注入：
    *   1) 模式写成字符串（settings / right-dock / main-panel / session-header / shell-overlay / native-menu）；
    *   2) 会话归属形态（右侧坞、会话头部浮层、两个工作台浮层）额外写入**精确**会话 id，页面用它对上当前本地会话；
-   *   3) 只对顶层文档生效，跨源文档 / 子帧不注入任何东西。
+   *   3) 两个工作台浮层再写入可信的 `__DSHM_NATIVE_PLUGIN_MENU_TARGET__ = { kind, value }`：
+   *      侧栏会话 / 工作区行菜单在点击那一刻锁定目标，原生菜单与 shell-overlay 兜底读到同一份；
+   *   4) 只对顶层文档生效，跨源文档 / 子帧不注入任何东西。
    */
   private startScripts(): Array<ScriptItem> {
     const mode: string = JSON.stringify(desktopNativePluginSurfaceMode(this.mode));
@@ -505,9 +623,15 @@ export struct DesktopNativePluginSurface {
       hostMode === DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY ||
       hostMode === DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU ?
       `globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__ = ${session};` : '';
+    const menuTarget: string = hostMode === DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY ||
+      hostMode === DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU ?
+      desktopNativePluginMenuTargetJson(this.menuTarget) : '';
+    const targetAssignment: string = menuTarget.length > 0 ?
+      `globalThis.__DSHM_NATIVE_PLUGIN_MENU_TARGET__ = ${menuTarget};` : '';
     const script: string = `if (window === window.top) { try {
       globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__ = ${mode};
       ${sessionAssignment}
+      ${targetAssignment}
     } catch (err) {} }`;
     const item: ScriptItem = { script: script, scriptRules: ['*'] };
     return [item];
@@ -552,6 +676,7 @@ export struct DesktopNativePluginSurface {
             label: typeof entry.label === "string" ? entry.label : "",
             disabled: entry.disabled === true,
             checked: entry.checked === true,
+            danger: entry.danger === true,
             separatorBefore: entry.separatorBefore === true,
             hasChildren: entry.hasChildren === true,
             iconKey: typeof entry.iconKey === "string" ? entry.iconKey : ""
@@ -1312,7 +1437,7 @@ export struct DesktopNativePluginSurface {
         Text(safeDesktopNativePluginLabel(item.label, item.id))
           .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
           .fontSize(13).lineHeight(20).fontWeight(400)
-          .fontColor($r('sys.color.font_primary'))
+          .fontColor(item.danger ? $r('app.color.workspace_status_error') : $r('sys.color.font_primary'))
         if (item.hasChildren) {
           Image($r('app.media.dsh_browser_chevron_right_outline')).width(14).height(14)
             .supportSvg2(true).draggable(false).accessibilityLevel('no')

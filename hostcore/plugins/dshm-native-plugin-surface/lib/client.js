@@ -26,13 +26,15 @@ window.__ModuleLoader__.load({
  *   `data-dshm-session-header-utilities=<sessionId>`（见 `tools/lib/settings-handoff.mjs`
  *   `patchSessionHeaderUtilities`），本插件只按这个属性判定"这条会话的头真的上屏了"。
  * · `shell-overlay`（第五轮，原生 ROOT WebUI 浮层）：**不注册槽位、不改布局**，只调用
- *   stock 上下文菜单 provider 的 `ctx.contextMenus.open({kind:'sessionHeader',
- *   value:{sessionId}}, point)` 让真实菜单上屏；Web 正文按 CSS 收起、底色透明，
- *   stock `[data-shell-overlay]` 层与 body 上的菜单 portal 原样保留。菜单本体、
- *   Esc / 外点关闭全由 stock provider 负责，本插件只读"是否真的上屏"。
+ *   stock 上下文菜单 provider 的 `ctx.contextMenus.open(<captured target>, point)` 让真实菜单
+ *   上屏；Web 正文按 CSS 收起、底色透明，stock `[data-shell-overlay]` 层与 body 上的菜单
+ *   portal 原样保留。菜单本体、Esc / 外点关闭全由 stock provider 负责，本插件只读"是否
+ *   真的上屏"。捕获目标来自 `__DSHM_NATIVE_PLUGIN_MENU_TARGET__`（`sessionHeader` /
+ *   `session` / `workspace`），缺省时才用旧 `__DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__`
+ *   构造 `sessionHeader`。
  * · `native-menu`（第六轮，ArkUI 原生菜单投影）：**不开 Web 菜单**，只用 stock
- *   `ctx.contextMenus.resolve({kind:'sessionHeader', value:{sessionId}})` 拿同一份
- *   `MenuActionView` 现算表，压平成 `menuItems` 交给原生绘制；选中一个启用叶子时
+ *   `ctx.contextMenus.resolve(<captured target>)` 拿同一份 `MenuActionView` 现算表，
+ *   压平成 `menuItems` 交给原生绘制；选中一个启用叶子时
  *   调**一次** `resolution.select(id)`（`void`，stock 内部自己 `dispose()`），随后本页
  *   留给原版异步效果（modal `role=dialog[aria-modal]` 可交互 / toast `role=alert` 只读），
  *   效果消退再走与 `shell-overlay` 相同的有界宽限，最后 `closeRequested`。
@@ -121,8 +123,27 @@ const jsx = React.createElement;
 /** 原生在 document start 写入模式的全局名（原生侧同一个字面量）。 */
 const MODE_GLOBAL = '__DSHM_NATIVE_PLUGIN_SURFACE_MODE__';
 
-/** 原生在 document start 写入目标会话 id 的全局名（仅右坞模式读）。 */
+/** 原生在 document start 写入目标会话 id 的全局名（右坞 / 会话头 / 旧版菜单回退读）。 */
 const SESSION_GLOBAL = '__DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__';
+
+/**
+ * 原生在 document start 写入的“被点对象”全局名（native-menu 与 shell-overlay 共用）。
+ * 形状必须是 `{kind,value}`；缺省时才回退到 `SESSION_GLOBAL` 的旧会话头语义。
+ */
+const MENU_TARGET_GLOBAL = '__DSHM_NATIVE_PLUGIN_MENU_TARGET__';
+
+/**
+ * 被点对象的严格白名单。字段名与 stock 契约完全一致：
+ * · `sessionHeader` —— ui-workspace 注册的会话头目标，值只有 `{sessionId}`；
+ * · `session`       —— 侧栏会话行，`{sessionId,displayTitle}`；
+ * · `workspace`     —— 侧栏工作区行，`{workspaceId,path,displayTitle}`。
+ * 任何其它 kind、缺字段、多字段或类型不符都按显式非法目标处理，不回退。
+ */
+const MENU_TARGET_FIELDS = {
+	sessionHeader: ['sessionId'],
+	session: ['sessionId', 'displayTitle'],
+	workspace: ['workspaceId', 'path', 'displayTitle']
+};
 
 /** 既有会话交接口（`dsh-client-ui-workspace` 的 ArkUI 补丁）。 */
 const OPEN_SESSION_GLOBAL = '__DSHM_OPEN_WORKSPACE_SESSION__';
@@ -294,6 +315,7 @@ const header = {
  * `closeRequested`（避免还没打开就被判结束）；`closeRequested` 一旦为真就不再轮询。
  */
 const overlay = {
+	target: null,
 	sessionId: '',
 	opened: false,
 	shown: false,
@@ -309,6 +331,7 @@ const overlay = {
  * `overlayVisible` / `overlayInteractive` 是选中之后原版效果（modal / toast）在屏与否。
  */
 const menu = {
+	target: null,
 	sessionId: '',
 	opened: false,
 	ready: false,
@@ -379,6 +402,117 @@ function readPanelId() {
 	} catch (error) {
 		return '';
 	}
+}
+
+/** 值是不是普通记录（数组/null 都不算）。 */
+function isRecord(value) {
+	return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+/** 记录是否有且仅有这些自有键（多一个、少一个都算形状不符）。 */
+function hasExactKeys(value, keys) {
+	if (!isRecord(value)) return false;
+	const actual = Object.keys(value);
+	if (actual.length !== keys.length) return false;
+	for (const key of keys) {
+		if (Object.prototype.hasOwnProperty.call(value, key) !== true) return false;
+	}
+	return true;
+}
+
+/**
+ * 严格解析原生写入的被点对象。只认三种 stock 目标族，并只复制白名单字段，
+ * 不把原生对象（可能带任意 icon/URL）原样带进菜单服务。
+ * @param raw - `globalThis.__DSHM_NATIVE_PLUGIN_MENU_TARGET__`。
+ * @returns `{target}` 或 `{error:'invalid-menu-target'}`。
+ */
+function parseMenuTarget(raw) {
+	if (!isRecord(raw) || !hasExactKeys(raw, ['kind', 'value'])) {
+		return { error: 'invalid-menu-target' };
+	}
+	const kind = raw.kind;
+	if (typeof kind !== 'string' || !Object.prototype.hasOwnProperty.call(MENU_TARGET_FIELDS, kind)) {
+		return { error: 'invalid-menu-target' };
+	}
+	const fields = MENU_TARGET_FIELDS[kind];
+	const value = raw.value;
+	if (!hasExactKeys(value, fields)) return { error: 'invalid-menu-target' };
+
+	if (kind === 'workspace') {
+		if (typeof value.workspaceId !== 'string' || value.workspaceId.length === 0
+			|| typeof value.path !== 'string'
+			|| typeof value.displayTitle !== 'string') {
+			return { error: 'invalid-menu-target' };
+		}
+		return {
+			target: {
+				kind,
+				value: {
+					workspaceId: value.workspaceId,
+					path: value.path,
+					displayTitle: value.displayTitle
+				}
+			}
+		};
+	}
+
+	if (typeof value.sessionId !== 'string' || value.sessionId.length === 0) {
+		return { error: 'invalid-menu-target' };
+	}
+	if (kind === 'session') {
+		if (typeof value.displayTitle !== 'string') return { error: 'invalid-menu-target' };
+		return { target: { kind, value: { sessionId: value.sessionId, displayTitle: value.displayTitle } } };
+	}
+	// sessionHeader 的 stock 值只有 sessionId（ui-workspace `session.id` 注册）。
+	return { target: { kind, value: { sessionId: value.sessionId } } };
+}
+
+/**
+ * 读取本次菜单要投影/打开的目标。
+ *
+ * · 新全局存在 ⇒ 必须严格合法；非法时返回 `invalid-menu-target`，**不会**回退到
+ *   `SESSION_GLOBAL`，也不会改点第一条/当前会话。
+ * · 新全局缺省 ⇒ 保持旧语义：用 `SESSION_GLOBAL` 当 `sessionHeader` 目标。
+ * @returns `{target, legacy, error}`；`target` 为 null 表示本次没有可操作目标。
+ */
+function readMenuTarget() {
+	let raw;
+	try {
+		raw = globalThis[MENU_TARGET_GLOBAL];
+	} catch (error) {
+		raw = undefined;
+	}
+	if (raw === undefined) {
+		const sessionId = readSessionId();
+		if (sessionId.length === 0) return { target: null, legacy: true, error: 'missing-session' };
+		return {
+			target: { kind: 'sessionHeader', value: { sessionId } },
+			legacy: true,
+			error: ''
+		};
+	}
+	const parsed = parseMenuTarget(raw);
+	if (parsed.target === undefined) return { target: null, legacy: false, error: parsed.error };
+	return { target: parsed.target, legacy: false, error: '' };
+}
+
+/** 目标的会话 id（仅 sessionHeader / session 族有；工作区行为空串）。 */
+function menuTargetSessionId(target) {
+	return target !== null && target !== undefined
+		&& (target.kind === 'sessionHeader' || target.kind === 'session')
+		? target.value.sessionId : '';
+}
+
+/** 目标的工作区 id（仅 workspace 族有）。 */
+function menuTargetWorkspaceId(target) {
+	return target !== null && target !== undefined && target.kind === 'workspace'
+		? target.value.workspaceId : '';
+}
+
+/** 目标的精确身份串（用于快照诊断；不参与菜单服务匹配）。 */
+function menuTargetId(target) {
+	if (target === null || target === undefined) return '';
+	return target.kind === 'workspace' ? target.value.workspaceId : target.value.sessionId;
 }
 
 /** 解析一个 list 槽位的 label（可能是 thunk：官方按 locale 重新求值）。 */
@@ -1195,23 +1329,27 @@ function overlayMenuPresent() {
 }
 
 /**
- * stock 记的当前菜单目标是不是"这条会话的会话头"。
+ * stock 记的当前菜单目标是不是本次捕获的那个对象。
  * 台账不可读（没有 `active`）时返回 true：此时只按 DOM 锚点判定，不因缺台账就永远 ready 不了。
  * @param ctx - 客户端根上下文。
  * @returns 目标匹配时为 true。
  */
 function overlayMenuActive(ctx) {
-	return menuPopupActive(ctx, overlay.sessionId);
+	return menuPopupActive(ctx, overlay.target);
 }
 
 /**
- * stock 记的当前菜单目标是不是"这条会话的会话头"（`sessionHeader` 族）。
+ * stock 记的当前菜单目标是否与本插件捕获的目标**同 kind、同 id**。
+ *
+ * 只比较身份，不比较展示字段（displayTitle/path 不参与），也不会用"当前会话"
+ * 或"第一条"替换捕获目标 —— 菜单服务里换目标等于换错对象。
  * 台账不可读时返回 true：此时只按 DOM 锚点判定。
  * @param ctx - 客户端根上下文。
- * @param sessionId - 目标会话 id。
+ * @param expected - 本次捕获的 `sessionHeader` / `session` / `workspace` 目标。
  * @returns 目标匹配时为 true。
  */
-function menuPopupActive(ctx, sessionId) {
+function menuPopupActive(ctx, expected) {
+	if (expected === null || expected === undefined) return false;
 	const menus = contextMenusOf(ctx);
 	const active = menus !== null && menus !== undefined ? menus.active : undefined;
 	if (active === undefined || active === null || typeof active.getSnapshot !== 'function') return true;
@@ -1221,10 +1359,11 @@ function menuPopupActive(ctx, sessionId) {
 	} catch (error) {
 		return true;
 	}
-	if (target === null || target === undefined || typeof target !== 'object') return false;
-	if (target.kind !== OVERLAY_MENU_KIND) return false;
+	if (!isRecord(target) || target.kind !== expected.kind) return false;
 	const value = target.value;
-	return value !== null && value !== undefined && value.sessionId === sessionId;
+	if (!isRecord(value)) return false;
+	if (expected.kind === 'workspace') return value.workspaceId === expected.value.workspaceId;
+	return value.sessionId === expected.value.sessionId;
 }
 
 /**
@@ -1251,6 +1390,8 @@ function overlaySnapshot() {
 		selected: '',
 		closeRequested: overlay.closeRequested === true,
 		sessionId: overlay.sessionId,
+		targetKind: overlay.target !== null ? overlay.target.kind : '',
+		targetId: menuTargetId(overlay.target),
 		error: overlay.error
 	};
 }
@@ -1276,13 +1417,17 @@ function makeOverlayBridge() {
  *   3. 上屏过一次后转终态（目标清空 / 锚点消失）⇒ 等一个短宽限（退出动画 / toast 换面），
  *      仍是终态才置 `closeRequested`，随后**立刻停掉所有定时器与监听**（关完不轮询）；
  *   4. Esc、外点、滚轮等关闭语义全部留在 stock provider（它有 document 监听），这里不接管；
- *   5. 先用 `__DSHM_OPEN_WORKSPACE_SESSION__` 绑定当前会话，再调用原版菜单服务。
+ *   5. 只有 `sessionHeader` 目标需要先用 `__DSHM_OPEN_WORKSPACE_SESSION__` 把会话嵌入
+ *      WebUI；侧栏 `session` / `workspace` 行直接用捕获对象解析，不导航当前 ArkUI。
  *
  * @param ctx - 客户端根上下文。
  */
 function applyShellOverlayMode(ctx) {
 	activeMode = MODE_SHELL_OVERLAY;
-	overlay.sessionId = readSessionId();
+	const captured = readMenuTarget();
+	overlay.target = captured.target;
+	overlay.sessionId = menuTargetSessionId(captured.target);
+	overlay.error = captured.error;
 
 	installStyles();
 	const bridge = makeOverlayBridge();
@@ -1394,8 +1539,9 @@ function applyShellOverlayMode(ctx) {
 		 * @returns `fatal`（不再重试）/ `retry`（provider 未就绪，按节拍再来）。
 		 */
 		const openAttempt = () => {
-			if (overlay.sessionId.length === 0) {
-				setError('missing-session');
+			const target = overlay.target;
+			if (target === null) {
+				setError(overlay.error.length > 0 ? overlay.error : 'invalid-menu-target');
 				return 'fatal';
 			}
 			const menus = contextMenusOf(ctx);
@@ -1405,16 +1551,19 @@ function applyShellOverlayMode(ctx) {
 				return 'retry';
 			}
 			const kinds = registeredKindsOf(menus);
-			if (kinds !== null && kinds.indexOf(OVERLAY_MENU_KIND) < 0) {
-				setError('session-header-menu-unavailable');
+			if (kinds !== null && kinds.indexOf(target.kind) < 0) {
+				setError(target.kind === OVERLAY_MENU_KIND ? 'session-header-menu-unavailable' : 'menu-unavailable');
 				return 'retry';
 			}
-			if (!overlay.opened) overlay.opened = openSessionOnce(overlay.sessionId);
-			if (!overlay.opened) return 'retry';
+			// 只有会话头需要把目标会话嵌进 WebUI；侧栏会话/工作区行直接解析捕获对象，
+			// 不导航当前 ArkUI，也不新建会话。
+			if (target.kind === OVERLAY_MENU_KIND) {
+				if (!overlay.opened) overlay.opened = openSessionOnce(target.value.sessionId);
+				if (!overlay.opened) return 'retry';
+			}
 			if (overlay.error !== '') { overlay.error = ''; notify(); }
 			try {
-				menus.open({ kind: OVERLAY_MENU_KIND, value: { sessionId: overlay.sessionId } }, readOverlayPoint(),
-					{ opener: 'dshm-native-shell-overlay' });
+				menus.open(target, readOverlayPoint(), { opener: 'dshm-native-shell-overlay' });
 				menuRequested = true;
 			} catch (error) {
 				setError('context-menu-open-failed');
@@ -1453,6 +1602,7 @@ function applyShellOverlayMode(ctx) {
 			} catch (error) { /* provider 已卸载 */ }
 			if (globalThis[SURFACE_GLOBAL] === bridge) delete globalThis[SURFACE_GLOBAL];
 			if (root !== null) root.removeAttribute(MODE_ATTR);
+			overlay.target = null;
 			overlay.sessionId = '';
 			overlay.opened = false;
 			overlay.shown = false;
@@ -1468,13 +1618,14 @@ function applyShellOverlayMode(ctx) {
  * `MenuActionView` 树 ⇒ 原生扁平表（顺序即渲染顺序；`parentId` 空串 = 根）。
  *
  * 字段只来自 stock 的 `MenuActionView` 契约（types.ts:71-83）：
- * `{id,label,disabled,icon?,separatorBefore?,children?}`。当前契约**没有** `checked` 字段
- * （核实的 alpha.3 里菜单项没有勾选态），这里按同一名字宽松读取 `action.checked === true`，
+ * `{id,label,disabled,icon?,danger?,separatorBefore?,children?}`。当前契约**没有** `checked`
+ * 字段（核实的 alpha.3 里菜单项没有勾选态），这里按同一名字宽松读取 `action.checked === true`，
  * 上游日后加这一字段即可直接透出，不必改原生。分隔线由 `separatorBefore` 表达，
- * 不把 stock 合成的 `id:separator` 伪项混进表里。
+ * 不把 stock 合成的 `id:separator` 伪项混进表里。图标只传 `icon.key`，**不传**
+ * `icon.src`（URL 由 stock 渲染器自己决定，原生不需要也不应该拿到任意 URL）。
  *
  * @param views - `resolution.source.getSnapshot()`。
- * @returns `[{id,parentId,label,disabled,checked,separatorBefore,hasChildren,iconKey}]`。
+ * @returns `[{id,parentId,label,disabled,checked,danger,separatorBefore,hasChildren,iconKey}]`。
  */
 function projectMenuItems(views) {
 	const rows = [];
@@ -1491,6 +1642,7 @@ function projectMenuItems(views) {
 				label: typeof view.label === 'string' ? view.label : '',
 				disabled: view.disabled === true,
 				checked: view.checked === true,
+				danger: view.danger === true,
 				separatorBefore: view.separatorBefore === true,
 				hasChildren: children.length > 0,
 				iconKey: icon !== null && icon !== undefined && typeof icon.key === 'string' ? icon.key : ''
@@ -1509,7 +1661,7 @@ function sameMenuItems(left, right) {
 		const a = left[index];
 		const b = right[index];
 		if (a.id !== b.id || a.parentId !== b.parentId || a.label !== b.label
-			|| a.disabled !== b.disabled || a.checked !== b.checked
+			|| a.disabled !== b.disabled || a.checked !== b.checked || a.danger !== b.danger
 			|| a.separatorBefore !== b.separatorBefore || a.hasChildren !== b.hasChildren
 			|| a.iconKey !== b.iconKey) return false;
 	}
@@ -1536,6 +1688,8 @@ function menuSnapshot() {
 		selected: menu.selected,
 		closeRequested: menu.closeRequested === true,
 		sessionId: menu.sessionId,
+		targetKind: menu.target !== null ? menu.target.kind : '',
+		targetId: menuTargetId(menu.target),
 		error: menu.error,
 		menuOpen: menu.menuOpen === true,
 		menuItems: menu.items.map((row) => ({
@@ -1544,6 +1698,7 @@ function menuSnapshot() {
 			label: row.label,
 			disabled: row.disabled,
 			checked: row.checked,
+			danger: row.danger,
 			separatorBefore: row.separatorBefore,
 			hasChildren: row.hasChildren,
 			iconKey: row.iconKey
@@ -1587,8 +1742,8 @@ function makeMenuBridge() {
  * 原生 ArkUI 菜单投影模式（第六轮载体）：**不打开 Web 菜单**，只解析同一份 stock 动作。
  *
  * 纪律：
- *   1. 只用 `ctx.contextMenus.resolve({kind:'sessionHeader', value:{sessionId}})`；
- *      **不** `open()`（否则 Web 菜单会和 ArkUI 菜单叠在一起）；
+ *   1. 只用 `ctx.contextMenus.resolve(<captured target>)`（`sessionHeader` / `session` /
+ *      `workspace`）；**不** `open()`（否则 Web 菜单会和 ArkUI 菜单叠在一起）；
  *   2. `resolution.ready` + `source.subscribe()` ⇒ 原生拿到的永远是 stock 现算的表；
  *      不抓 DOM 文本、不跨边界传回调函数；
  *   3. `resolution.select(id)` 只在原生选中一个"启用且无子项"的叶子时调用一次
@@ -1602,7 +1757,10 @@ function makeMenuBridge() {
  */
 function applyNativeMenuMode(ctx) {
 	activeMode = MODE_NATIVE_MENU;
-	menu.sessionId = readSessionId();
+	const captured = readMenuTarget();
+	menu.target = captured.target;
+	menu.sessionId = menuTargetSessionId(captured.target);
+	menu.error = captured.error;
 
 	installStyles();
 	const bridge = makeMenuBridge();
@@ -1699,7 +1857,7 @@ function applyNativeMenuMode(ctx) {
 		 */
 		const reconcile = () => {
 			const overlayNow = readOriginalOverlay();
-			const popup = menu.selecting && overlayMenuPresent() && menuPopupActive(ctx, menu.sessionId);
+			const popup = menu.selecting && overlayMenuPresent() && menuPopupActive(ctx, menu.target);
 			const visible = menu.selecting && (overlayNow.visible || popup);
 			const interactive = menu.selecting && (overlayNow.modal || popup);
 			let changed = false;
@@ -1759,8 +1917,9 @@ function applyNativeMenuMode(ctx) {
 		 * @returns `fatal`（不再重试）/ `retry`（provider 迟到，按节拍再来）/ `done`。
 		 */
 		const attemptResolve = () => {
-			if (menu.sessionId.length === 0) {
-				setError('missing-session');
+			const target = menu.target;
+			if (target === null) {
+				setError(menu.error.length > 0 ? menu.error : 'invalid-menu-target');
 				return 'fatal';
 			}
 			const menus = contextMenusOf(ctx);
@@ -1769,16 +1928,19 @@ function applyNativeMenuMode(ctx) {
 				return 'retry';
 			}
 			const kinds = registeredKindsOf(menus);
-			if (kinds !== null && kinds.indexOf(OVERLAY_MENU_KIND) < 0) {
-				setError('session-header-menu-unavailable');
+			if (kinds !== null && kinds.indexOf(target.kind) < 0) {
+				setError(target.kind === OVERLAY_MENU_KIND ? 'session-header-menu-unavailable' : 'menu-unavailable');
 				return 'retry';
 			}
-			// 与 shell-overlay 同一条前置：让目标会话在 WebUI 里上屏，动作才拿得到真实上下文。
-			if (!menu.opened) menu.opened = openSessionOnce(menu.sessionId);
-			if (!menu.opened) return 'retry';
+			// 只有会话头需要把目标会话嵌进 WebUI；侧栏会话/工作区行直接解析捕获对象，
+			// 不导航当前 ArkUI，也不新建会话。
+			if (target.kind === OVERLAY_MENU_KIND) {
+				if (!menu.opened) menu.opened = openSessionOnce(target.value.sessionId);
+				if (!menu.opened) return 'retry';
+			}
 			let resolution;
 			try {
-				resolution = menus.resolve({ kind: OVERLAY_MENU_KIND, value: { sessionId: menu.sessionId } });
+				resolution = menus.resolve(target);
 			} catch (error) {
 				setError('menu-resolve-failed');
 				return 'fatal';
@@ -1827,6 +1989,7 @@ function applyNativeMenuMode(ctx) {
 			}
 			if (globalThis[SURFACE_GLOBAL] === bridge) delete globalThis[SURFACE_GLOBAL];
 			if (root !== null) root.removeAttribute(MODE_ATTR);
+			menu.target = null;
 			menu.sessionId = '';
 			menu.opened = false;
 			menu.ready = false;
