@@ -29,6 +29,8 @@
 
 MatePad Edge 的隔离 QA 包已验证原版 Better Sidebar 0.33.0 的「侧边卡片」出现在原生设置内。宿主自己的预览版说明在嵌入视图中跳过，普通 WebUI 沿用引导。辅助功能树验证了原生设置容器和插件正文同时存在，并且启动授权参数未出现在其中。
 
+2026-12-11，普通浏览器用未经改动的 Better Sidebar 验证 `agentOpenTools` 经宿主进入原生 ArkTS 模型，并复位到精确默认值，真机未验证反向 UI 呈现。证据见 `dist/acceptance/20261211-tool-log-perf/plugin-setting-browser-model.json`。真机开关已恢复关闭，复位后仍显示「已覆盖」。证据见 `dist/acceptance/20261211-tool-log-perf/plugin-setting-device-observation.json`。
+
 ### ArkTS 右侧坞中的原版插件页签（2026-12-10）
 
 会话右侧坞的添加面板中提供「原始插件面板」。它在右侧坞内绑定当前会话，由原版右侧栏注册表选择实际生效的页签。
@@ -168,6 +170,8 @@ compact 用量胶囊原先把点击降级为提示，现改为可点击打开同
 MatePad Edge 的屏幕模式为 120 Hz。使用 [帧率分析工具](../tools/perf/measure-harmony-scroll-frames.mjs) 读取 RenderService 上屏栅栏完成事件，采样范围为会话正文内手指按下至松开。三次滚动的整段帧率为 113.53、115.19、114.09 FPS。帧间隔 P95 为 8.77–8.82 ms，三次各有一个达到 16.67 ms 的间隔。采样覆盖最近一页的滚动，未纳入向旧页加载及流式生成。
 
 2026-12-11：输入区历史提示词回看改为从会话末尾反向扫描，不再物化全部轮次。在 Node 中运行实际生产 ArkTS 代码，以 400 轮、20,000 个执行步骤、20,820 行的会话测得首条召回中位 354.98→0.59 微秒，上一条 341.56→2.24 微秒，下一条 358.23→3.45 微秒，中间项 353.70→176.43 微秒，最早项 335.97→339.04 微秒基本持平，72,762 个输出与基线一致。MatePad Edge 隔离合成会话验证按上键回填输入区、按下键恢复原空草稿，发送为零。基准见 `dist/acceptance/20261211-prompt-recall-benchmark.json`，真机见 `dist/acceptance/20261211-prompt-recall-device.json`。
+
+2026-12-11，工具步骤分组复用改为按需重建。以 400 轮、20,000 个执行步骤、40,400 条合成协议事件的会话为输入，在 Node 中直接运行实际的 `DesktopToolLog.groups`，20 页历史的尾部页中位 11.62→4.77 ms，分组重建总计 164.03→65.51 ms，实时变更中位 12.48→4.53 ms，108 组结果与旧实现一致，覆盖嵌套步骤、回填与 Cordis 替代状态。MatePad Edge 的隔离 startupqa 包在真机确认旧页滚动命中合成尾部与上一轮事件，可见事件序号由 61176 追溯到 60990 且无历史错误，全程零模型调用。以上均为模型侧耗时，不对整页绘制或逐帧表现作断言。证据见 `dist/acceptance/20261211-tool-log-perf/benchmark.json` 与同目录 `device-paging.json`。
 
 ## 切换与草稿（当前行为）
 

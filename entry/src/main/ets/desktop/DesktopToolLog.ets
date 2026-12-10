@@ -44,6 +44,8 @@ interface ToolEntry {
   skillRevision?: number;
   error: string;
   errorCode?: string;
+  // Completed ordinary leaf rebuilt by groups(); valid only until an accepted record touches this entry.
+  cachedCompletedLeaf?: DesktopProcessGroup;
 }
 
 export interface DesktopToolStep {
@@ -148,6 +150,9 @@ export class DesktopToolLog {
     if (!id || seq < 0) { return false; }
     const entry: ToolEntry = this.entries.get(id) ??
       { id: id, parentId: '', turn: 0, step: 0, start: -1, end: -1, error: '' };
+    // Any accepted record for this entry can change its reconstructed step, so drop the reusable
+    // leaf before mutating. Doing this even for stale duplicates only costs a rebuild.
+    entry.cachedCompletedLeaf = undefined;
     const name = getString(data, 'name') ?? '';
     // The approval detail follows the latest append-origin root lifecycle, independent of trace display summaries.
     if (!child) {
@@ -158,6 +163,11 @@ export class DesktopToolLog {
       }
     }
     const parentId = child ? getString(data, 'parentCallId') ?? '' : '';
+    // A child edge makes the referenced parent non-leaf, so its reusable group must also go.
+    if (parentId && parentId !== id) {
+      const parentEntry = this.entries.get(parentId);
+      if (parentEntry !== undefined) { parentEntry.cachedCompletedLeaf = undefined; }
+    }
     if (parentId && parentId !== id && parentId !== entry.parentId) {
       entry.parentId = parentId;
       this.cachedGroups = undefined;
@@ -290,11 +300,21 @@ export class DesktopToolLog {
     const latestRuns = new Map<string, number>();
     for (const root of rows) {
       if (root.parentId && this.entries.has(root.parentId)) { continue; }
+      const cached = root.cachedCompletedLeaf;
+      if (cached !== undefined && root.parentId === '' && root.result !== undefined &&
+        !children.has(root.id)) {
+        // Completed ordinary leaf: no pending or cordis contribution, so the group is order-safe.
+        seen.add(root.id);
+        groups.push(cached);
+        continue;
+      }
       const steps: DesktopToolStep[] = [];
       const stamps: string[] = [];
       this.attach(root, 0, root.turn, root.step, children, seen, steps, stamps);
       if (steps.length > 0) {
-        groups.push({ id: root.id, sequence: timestamp(root), turn: root.turn, version: stamps.join('|'), steps: steps });
+        const group: DesktopProcessGroup = { id: root.id, sequence: timestamp(root), turn: root.turn,
+          version: stamps.join('|'), steps: steps };
+        groups.push(group);
         for (const step of steps) {
           if (step.resultSequence < 0 && !step.interrupted) { this.pendingGroupTurns.add(root.turn); }
           if (step.cordis === undefined) { continue; }
@@ -303,6 +323,11 @@ export class DesktopToolLog {
             runCards.push(step.cordis);
             latestRuns.set(key, Math.max(latestRuns.get(key) ?? -1, step.resultSequence));
           }
+        }
+        // Only a completed ordinary leaf is stable: cordis cards are superseded globally at the end.
+        if (root.parentId === '' && root.result !== undefined && !children.has(root.id) &&
+          steps.length === 1 && steps[0].cordis === undefined) {
+          root.cachedCompletedLeaf = group;
         }
       }
     }
