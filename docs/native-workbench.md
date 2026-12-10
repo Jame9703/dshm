@@ -81,7 +81,7 @@ MatePad Edge 的隔离 QA 包已用原版 Better Sidebar 0.33.0 展开底部面�
 
 2026-12-11 原版输入区扩展。原生输入区加号的命令菜单新增按需 ArkWeb，复用真实 `conversation.input.dock`、同一会话的 Host 与原始上下文。真实原版 Goal 在已暂停的合成目标上测试编辑、取消与写回 Host，普通 WebUI 同步看到变化，草稿保留，目标恢复原值。该浏览器嵌入区的普通输入栏与消息列表 DOM 数均为 0，全程零模型。default 与 phone 签名构建通过。MatePad Edge 隔离真机打开原生加号菜单里的原版输入区扩展，显示空态并关闭回同一个空白会话，已有合成草稿逐字相同，使用前后文本与 SHA256 核对。证据见 `dist/acceptance/20261211-native-composer-dock/browser-candidate.json` 与同目录 `device-evidence.json`。
 
-2026-12-11 原版操作卡片。原生完成的回复在 Host 卡片旁显示「原版卡片」，按真实会话、回复轮次、结束序号和卡片 id 挂一块 ArkWeb，复用真实 turnTail 插槽、原版渲染器和 Host 动作，旧消息仍走有界读取。Windows Chromium QA 在合成会话里用页面创建卡片并点「暂不需要」，实际未创建页面，普通 WebUI 与嵌入区同时显示「已忽略」，草稿保留。未注册卡片走原版 fallback，错误卡片 id 不展示，全程 1 次卡片动作、0 次模型调用。真实 Host 的 actionCards 增量回放覆盖 ArkUI 投影帧回归，修复前投影漏接，修复后常规与子窗场景都进入 dismissed，旧帧与重复帧被忽略，尾部没有全量重载。MatePad Edge 用隔离 QA 客户端打开转发来的 Host 原版卡片并成功忽略。新调试签名服务超时，最终修复改用真实 Host 帧回放验收。修复后的最终 default 与 phone 都用正式本地调试签名构建通过，最终修复未上真机。证据见 `dist/acceptance/20261211-native-action-card/`，含 `browser-candidate.json` 与 `live-native-projection.json`。
+2026-12-11 原版操作卡片。原生完成的回复在 Host 卡片旁显示「原版卡片」，按真实会话、回复轮次、结束序号和卡片 id 挂一块 ArkWeb，复用真实 turnTail 插槽、原版渲染器和 Host 动作，旧消息仍走有界读取。Windows Chromium QA 在合成会话里用页面创建卡片并点「暂不需要」，实际未创建页面，普通 WebUI 与嵌入区同时显示「已忽略」，草稿保留。未注册卡片走原版 fallback，错误卡片 id 不展示，全程 1 次卡片动作、0 次模型调用。真实 Host 的 actionCards 增量回放覆盖 ArkUI 投影帧回归，修复前投影漏接，修复后常规与子窗场景都进入 dismissed，旧帧与重复帧被忽略，尾部没有全量重载。MatePad Edge 隔离 QA 覆盖安装 a61118d3 的同版 HAP 与 HSP，DevEco 恢复签名后打开本地合成回复的原版卡片，点「暂不需要」并关闭，ArkUI 显示「已忽略」，当前会话草稿保留。真实 Host 新增且仅新增一条 dismissed 决策，没有新增轮次或提示词。修复后的最终 default 与 phone 都用正式本地调试签名构建通过。证据见 `dist/acceptance/20261211-native-action-card/`，含 `browser-candidate.json`、`live-native-projection.json` 与新的 `device-a61118d3-ui.json`、`device-a61118d3-host.json`。
 
 ### ArkTS 会话中的原版全局菜单（2026-12-10）
 
