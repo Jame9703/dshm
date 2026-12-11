@@ -39,6 +39,7 @@ import lazy { DesktopHtmlPreview } from './DesktopHtmlPreview';
 import { DESKTOP_HTML_PACKAGE_BYTES, desktopIsHtmlFile, readDesktopHtmlFile } from './DesktopHtmlFile';
 import type { DesktopHtmlFile } from './DesktopHtmlFile';
 import type { DesktopDocumentViewState } from './DesktopDocumentZoomModel';
+import type { DesktopNativePluginMenuItem } from './DesktopNativePluginSurface';
 import { DesktopDirectoryOpenButton } from './DesktopDirectoryOpenButton';
 import { desktopFileContextDefaultLabel, desktopFileRevealError, desktopOpenInAppError, desktopOpenInAppTitle } from './DesktopOpenInApp';
 import { desktopWorkspaceMenuLabels } from './DesktopWorkspaceMenuLabels';
@@ -159,7 +160,14 @@ export struct DesktopFilesPane {
   onHide: () => void = (): void => {};
   onOpenFile?: (path: string, name: string) => void;
   onOpenFileIn?: (path: string, name: string, floating: boolean) => void;
-  onOriginalFileActions?: (session: string, path: string, root: string, isDir: boolean) => void;
+  /** 当前投递给原生菜单的原版文件动作行所属的菜单序号；与 fileMenu.serial 一致才渲染。 */
+  @Prop originalFileMenuSerial: number = -1;
+  /** 原版 file-actions 场景交回的行（扁平表，顺序即原版顺序）；空表表示还没就绪或已清空。 */
+  @Prop originalFileMenuRows: DesktopNativePluginMenuItem[] = [];
+  /** 原生菜单开场后按合法绝对路径异步启动原版场景；Web 慢不阻塞内置行。 */
+  onOriginalFileMenuOpen?: (serial: number, session: string, path: string, root: string, isDir: boolean) => void;
+  /** 菜单收尾时同步回调一次：actionId 非空表示选中了原版行，空串表示只收起场景。 */
+  onOriginalFileMenuClose?: (serial: number, actionId: string) => void;
   @Prop canReferenceWorkspaceFile: boolean = false;
   readDocumentView?: () => DesktopDocumentViewState | undefined;
   onDocumentView?: (view: DesktopDocumentViewState) => void;
@@ -220,7 +228,10 @@ export struct DesktopFilesPane {
   private fileMenuSerial: number = 0;
   private fileMenuRequestKey: string = '';
   private pendingFileAction?: PendingWorkspaceFileAction;
-  private pendingOriginalFileAction: boolean = false;
+  /** 已选中的原版动作 id；空串表示没有选中，菜单收尾时据此决定 close 回调是否带 id。 */
+  private pendingOriginalFileAction: string = '';
+  /** 已经真正启动过原版场景的菜单序号；-1 表示没有待收尾的场景。 */
+  private originalFileMenuStarted: number = -1;
   private fileMenuRead?: RpcCancellation;
   private fileAssociationUnsubscribe?: () => void;
   private readonly navigatorScroller: Scroller = new Scroller();
@@ -1358,6 +1369,11 @@ export struct DesktopFilesPane {
     const apps = desktop ? host?.cachedWorkspacePathApplications(authorized) : undefined;
     this.fileMenu = { target: target, session: session, root: root, host: host, serial: serial, authorized: authorized,
       desktop: desktop, apps: apps, copyPath: authorized || fallback, offset: offset };
+    // 权限校验与 fileMenu 落地之后再启动原版场景：内置行先可用，原版行随后由 @Prop 补进来。
+    const original = this.originalActionPath(this.fileMenu);
+    if (original.length > 0) {
+      this.startOriginalFileMenu(target, serial, session, root, host, original, target.directory);
+    }
     if (query !== undefined && host !== undefined) {
       this.fileAssociationUnsubscribe = host.observeWorkspacePathApplications(authorized, (): void => {
         if (!this.fileMenuCurrent(target, serial, session, root, host) || this.fileMenu?.serial !== serial) { return; }
@@ -1367,6 +1383,23 @@ export struct DesktopFilesPane {
           desktop: desktop, apps: next, copyPath: authorized || fallback, offset: offset };
       });
     }
+  }
+
+  /**
+   * 原版文件动作场景的异步开场。
+   *
+   * 只在这一份菜单仍然有效时调用宿主；Web 侧加载 / 桥接都发生在回调之后，
+   * 不 await、不占住这一次右键，内置行不用等原版就绪。
+   */
+  private startOriginalFileMenu(target: WorkspaceFileMenuTarget, serial: number, session: string,
+    root: string, host: DesktopHostActions | undefined, path: string, isDir: boolean): void {
+    const open = this.onOriginalFileMenuOpen;
+    if (open === undefined) { return; }
+    setTimeout((): void => {
+      if (!this.fileMenuCurrent(target, serial, session, root, host) || this.fileMenu?.serial !== serial) { return; }
+      this.originalFileMenuStarted = serial;
+      open(serial, session, path, root.replace(/\\/g, '/'), isDir);
+    }, 0);
   }
 
   private fileMenuMouse(event: MouseEvent, target: WorkspaceFileMenuTarget, height: number, rowFocusId?: string): void {
@@ -1416,7 +1449,10 @@ export struct DesktopFilesPane {
       onDisappear: (): void => { this.finishFileMenu(serial); } };
   }
 
-  private cancelFileMenu(): void {
+  private cancelFileMenu(originalActionId: string = ''): void {
+    // 先取走场景序号再清状态：close 回调同步且只发一次，重入的清理不会再发第二遍。
+    const originalSerial = this.originalFileMenuStarted;
+    this.originalFileMenuStarted = -1;
     this.fileMenuSerial++;
     this.fileMenuRequestKey = '';
     this.fileMenuRead?.cancel();
@@ -1424,25 +1460,37 @@ export struct DesktopFilesPane {
     this.fileAssociationUnsubscribe?.();
     this.fileAssociationUnsubscribe = undefined;
     this.pendingFileAction = undefined;
-    this.pendingOriginalFileAction = false;
+    this.pendingOriginalFileAction = '';
     this.fileMenu = undefined;
+    // 普通清理只回调空串（收起旧 serial 的场景）；带 id 的收口只来自 finishFileMenu。
+    if (originalSerial >= 0) { this.onOriginalFileMenuClose?.(originalSerial, originalActionId); }
   }
 
   private chooseFileAction(action: DesktopFileContextAction, serial: number, application: string): void {
-    if (this.fileMenu?.serial === serial) { this.pendingFileAction = { action: action, application: application }; }
+    if (this.fileMenu?.serial === serial) {
+      this.pendingOriginalFileAction = '';
+      this.pendingFileAction = { action: action, application: application };
+    }
+  }
+
+  private chooseOriginalFileAction(id: string, serial: number): void {
+    if (this.fileMenu?.serial !== serial || this.originalFileMenuSerial !== serial ||
+      !this.originalFileMenuRows.some((row: DesktopNativePluginMenuItem): boolean =>
+        row.id === id && !row.disabled && !row.hasChildren)) { return; }
+    this.pendingFileAction = undefined;
+    this.pendingOriginalFileAction = id;
   }
 
   private finishFileMenu(serial: number): void {
     const menu = this.fileMenu;
     if (menu === undefined || menu.serial !== serial) { return; }
+    // 先校验这一份菜单是否仍然有效，再同步收尾；失效时只按空串收起场景，不执行任何动作。
+    const current = this.fileMenuCurrent(menu.target, serial, menu.session, menu.root, menu.host);
     const action = this.pendingFileAction;
-    const original = this.pendingOriginalFileAction &&
-      this.fileMenuCurrent(menu.target, serial, menu.session, menu.root, menu.host) ?
-      this.originalActionPath(menu) : '';
-    this.cancelFileMenu();
-    if (original.length > 0) {
-      this.onOriginalFileActions?.(menu.session, original, menu.root.replace(/\\/g, '/'), menu.target.directory);
-    } else if (action !== undefined) { this.runFileAction(menu, action.action, action.application); }
+    const original = current ? this.pendingOriginalFileAction : '';
+    this.cancelFileMenu(original);
+    if (original.length > 0) { return; }
+    if (action !== undefined) { this.runFileAction(menu, action.action, action.application); }
   }
 
   private originalActionPath(menu: WorkspaceFileMenu | undefined): string {
@@ -1596,6 +1644,22 @@ export struct DesktopFilesPane {
       .onChange((_selected: boolean): void => { if (enabled) { this.chooseFileAction(action, serial, application); } })
   }
 
+  /** 原版行是否属于当前这一份菜单：序号对齐、行非空且目标路径仍通过绝对路径校验。 */
+  private originalFileMenuAttached(): boolean {
+    const menu = this.fileMenu;
+    return menu !== undefined && this.originalFileMenuSerial === menu.serial &&
+      this.originalFileMenuRows.length > 0 && this.originalActionPath(menu).length > 0;
+  }
+
+  @Builder
+  private OriginalFileMenuItem(row: DesktopNativePluginMenuItem, serial: number) {
+    // 原版行只做展示与选择，不复制插件侧的图标 / 层级 / 命令逻辑。
+    MenuItem({ content: row.label })
+      .key('desktopFileContext-original-' + row.id)
+      .enabled(!row.disabled && !row.hasChildren)
+      .onChange((_selected: boolean): void => { this.chooseOriginalFileAction(row.id, serial); })
+  }
+
   @Builder
   private FileContextMenu() {
     Menu() {
@@ -1616,11 +1680,12 @@ export struct DesktopFilesPane {
             this.fileMenu?.serial ?? -1, '')
         }
       }
-      if (this.onOriginalFileActions !== undefined && this.originalActionPath(this.fileMenu).length > 0) {
+      if (this.originalFileMenuAttached()) {
         MenuItemGroup() {
-          MenuItem({ content: $r('app.string.desktop_native_plugin_shell_title'),
-            startIcon: $r('app.media.dsh_plugin_pinwheel_outline') })
-            .key('desktopFileContext-original-actions').onClick((): void => { this.pendingOriginalFileAction = true; })
+          ForEach(this.originalFileMenuRows, (row: DesktopNativePluginMenuItem): void => {
+            this.OriginalFileMenuItem(row, this.originalFileMenuSerial)
+          }, (row: DesktopNativePluginMenuItem): string =>
+            this.originalFileMenuSerial + ':' + row.id + ':' + row.label + ':' + row.disabled)
         }
       }
     }.width(216)

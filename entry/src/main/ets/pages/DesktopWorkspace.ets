@@ -13,7 +13,7 @@ import type { DesktopFlatSessionRow } from '../desktop/DesktopFlatSessionsSource
 import { KnockShareReceiver } from '../system/KnockShareReceiver';
 import type { KnockFile } from '../system/KnockShareReceiver';
 import { desktopDockTabRevealDelta } from '../desktop/DesktopDockTabScroll';
-import { getArray, getRecord, getString, parseTarget, randomUuid } from 'connection';
+import { getArray, getBoolean, getRecord, getString, parseTarget, randomUuid } from 'connection';
 import type { RpcResult } from 'connection';
 import { FILE_UPLOAD_ENDPOINT, SESSION_CANCEL_ENDPOINT, SESSION_FORK_ENDPOINT, SESSION_PAGE_ENDPOINT, SESSION_PROMPT_ENDPOINT,
   SESSION_RENAME_ENDPOINT, SESSION_STATUS_MARK_ENDPOINT,
@@ -59,7 +59,8 @@ import { DesktopFeedbackDialog } from '../desktop/DesktopFeedbackDialog';
 import { DESKTOP_FEEDBACK_FADE_MS, DESKTOP_FEEDBACK_FAILURE_HOLD_MS, DESKTOP_FEEDBACK_HOLD_MS,
   DesktopSessionFeedbackToast } from '../desktop/DesktopSessionFeedbackToast';
 import type { DesktopSessionFeedbackNotice } from '../desktop/DesktopSessionFeedbackToast';
-import { desktopHostProblem } from '../desktop/DesktopHostActions';
+import { desktopHostItems, desktopHostProblem } from '../desktop/DesktopHostActions';
+import type { DesktopNativePluginMenuItem } from '../desktop/DesktopNativePluginSurface';
 import { DesktopWorkspaceSearchResults } from '../desktop/DesktopWorkspaceSearch';
 import { desktopWorkspaceSearchQuery } from '../desktop/DesktopWorkspaceSearchModel';
 import { desktopSessionMenuExplicit, desktopSessionMenuLocale } from '../desktop/DesktopSessionMenu';
@@ -726,6 +727,10 @@ struct DesktopWorkspace {
    */
   @State private pluginShellTarget: string = '';
   @State private pluginShellTargetKind: string = '';
+  @State private originalFileMenuOwner: string = '';
+  @State private originalFileMenuSerial: number = -1;
+  @State private originalFileMenuRows: DesktopNativePluginMenuItem[] = [];
+  @State private originalFileMenuAction: string = '';
   private pluginShellTargetId: string = '';
   private pluginShellTargetWorkspace: boolean = false;
   private pluginShellSourceOwner?: DesktopWorkspaceData;
@@ -2957,14 +2962,46 @@ struct DesktopWorkspace {
    * 原生文件面板的「原版文件动作」回调：与原版用户消息前段共用同一份插件壳，
    * 只在没有既有浮层、会话仍是当前真实会话且路径非空时打开 file-actions 浮层。
    */
-  private openOriginalFileActions(session: string, path: string, root: string,
+  private openOriginalFileActions(owner: string, serial: number, session: string, path: string, root: string,
     isDir: boolean): void {
     if (path.length === 0 || this.pluginShellTarget.length !== 0 ||
       !this.pluginShellAvailable(session)) { return; }
+    const data = this.data;
+    const origin = this.hostUrl;
+    if (data === undefined) { return; }
+    this.originalFileMenuOwner = owner;
+    this.originalFileMenuSerial = serial;
+    this.originalFileMenuRows = [];
+    this.originalFileMenuAction = '';
     const target: string = '{"path":' + JSON.stringify(path) + ',"root":' + JSON.stringify(root) +
       ',"isDir":' + JSON.stringify(isDir) + '}';
-    this.openPluginShellTarget(target, 'file-actions', session, false, path,
-      DESKTOP_NATIVE_PLUGIN_MODE_FILE_ACTIONS);
+    data.actions.call('pluginManager/listPlugins').then((result: RpcResult): void => {
+      if (this.originalFileMenuOwner !== owner || this.originalFileMenuSerial !== serial) { return; }
+      if (this.data !== data || this.hostUrl !== origin || this.pluginShellTarget.length !== 0 ||
+        !this.pluginShellAvailable(session) || !result.ok || !desktopHostItems(result).some((row: Object): boolean =>
+          getString(row, 'moduleName') === 'dsh-better-sidebar' && getBoolean(row, 'enabled') === true)) {
+        this.clearOriginalFileMenu();
+        return;
+      }
+      this.openPluginShellTarget(target, 'file-actions', session, false, path, DESKTOP_NATIVE_PLUGIN_MODE_FILE_ACTIONS);
+    }).catch((): void => {
+      if (this.originalFileMenuOwner === owner && this.originalFileMenuSerial === serial) { this.clearOriginalFileMenu(); }
+    });
+  }
+
+  private finishOriginalFileMenu(owner: string, serial: number, actionId: string): void {
+    if (this.originalFileMenuOwner !== owner || this.originalFileMenuSerial !== serial) { return; }
+    if (this.pluginShellTargetKind !== 'file-actions') { this.clearOriginalFileMenu(); return; }
+    if (actionId.length === 0) { this.closePluginShellOverlay(); return; }
+    if (this.originalFileMenuAction.length === 0) { this.originalFileMenuAction = actionId; }
+  }
+
+  private clearOriginalFileMenu(): void {
+    if (this.originalFileMenuOwner.length === 0) { return; }
+    this.originalFileMenuOwner = '';
+    this.originalFileMenuSerial = -1;
+    this.originalFileMenuRows = [];
+    this.originalFileMenuAction = '';
   }
 
   /**
@@ -3259,6 +3296,7 @@ struct DesktopWorkspace {
   }
 
   private closePluginShellOverlay(): void {
+    this.clearOriginalFileMenu();
     if (this.pluginShellTarget.length === 0) { return; }
     this.pluginShellTarget = '';
     this.pluginShellTargetKind = '';
@@ -11544,10 +11582,15 @@ struct DesktopWorkspace {
           onOpenFileIn: (path: string, name: string, floating: boolean): void => {
             this.openArtifactIn(index, tab, path, name, floating);
           },
-          onOriginalFileActions: (session: string, path: string, root: string, isDir: boolean): void => {
+          originalFileMenuSerial: this.originalFileMenuOwner === index + ':' + tab.id ? this.originalFileMenuSerial : -1,
+          originalFileMenuRows: this.originalFileMenuOwner === index + ':' + tab.id ? this.originalFileMenuRows : [],
+          onOriginalFileMenuOpen: (serial: number, session: string, path: string, root: string, isDir: boolean): void => {
             if (session === (tab.sourceSessionId ?? this.sessionId) && this.dockTabShown(index, tab.id)) {
-              this.openOriginalFileActions(session, path, root, isDir);
+              this.openOriginalFileActions(index + ':' + tab.id, serial, session, path, root, isDir);
             }
+          },
+          onOriginalFileMenuClose: (serial: number, actionId: string): void => {
+            this.finishOriginalFileMenu(index + ':' + tab.id, serial, actionId);
           },
           canReferenceWorkspaceFile: this.fileMenuCanReference(tab.sourceSessionId ?? this.sessionId),
           onReferenceWorkspaceFile: (path: string): void => {
@@ -12371,6 +12414,14 @@ struct DesktopWorkspace {
   private PluginShellOverlay() {
     DesktopNativePluginSurface({ launchUrl: this.hostUrl, mode: this.pluginShellMode,
       sessionId: this.pluginShellSession, menuTarget: this.pluginShellTarget,
+      fileMenuInline: this.pluginShellMode === DESKTOP_NATIVE_PLUGIN_MODE_FILE_ACTIONS,
+      fileMenuAction: this.originalFileMenuAction,
+      onFileMenuRows: (rows: DesktopNativePluginMenuItem[]): void => {
+        if (this.pluginShellTargetKind === 'file-actions' && this.originalFileMenuAction.length === 0) {
+          this.originalFileMenuRows = rows;
+        }
+      },
+      onFileMenuFailure: (message: string): void => { this.getUIContext().getPromptAction().showToast({ message: message }); },
       nativeShortcutRows: this.shortcutBindings,
       onClose: (): void => { this.closePluginShellOverlay(); },
       onPickOriginalAttachment: (session: string): void => { this.pickOriginalAttachmentFromCommandMenu(session); },
@@ -12431,6 +12482,7 @@ struct DesktopWorkspace {
         observeDesktopApprovalKeyRelease(this.getUIContext(), event);
       }
       if (this.pluginShellTarget.length > 0 && event.type === KeyType.Down &&
+        (this.pluginShellTargetKind !== 'file-actions' || this.originalFileMenuAction.length > 0) &&
         event.keyCode === KeyCode.KEYCODE_ESCAPE) {
         this.closePluginShellOverlay();
         event.stopPropagation();

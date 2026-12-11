@@ -47,7 +47,9 @@ MatePad Edge 上的原版 Better Sidebar 0.33.0 文件页签已列出并打开�
 
 MatePad Edge 用未经修改的 Better Sidebar 0.33.0 验证了这条路径。合成案例从原生文件列表打开后，按注册优先级显示自定义查看器及真实 Host 文件正文。另一个普通文本文件仍走原生预览。正式打包核心在浏览器验证了相同的自定义查看器及回退，400 轮、20,000 步的合成会话只挂载目标查看器，聊天消息行数为零。验收未调用模型。证据见 `dist/acceptance/20261211-original-file-viewer`。
 
-原生文件菜单的「原版插件操作」查询 Better Sidebar 的实际注册表。插件的筛选函数和操作都收到当前会话、工作区根目录、选中的绝对路径及目录标记。
+原生文件菜单直接列出 Better Sidebar 为当前目标注册的动作，和原生文件操作在同一份菜单里。插件查询在原生菜单打开后进行，按当前会话、工作区根目录、选中的绝对路径及目录标记筛选。选择插件动作后，原版通知或对话框继续由同一个临时 ArkWeb 处理。
+
+MatePad Edge 对照验收确认同一菜单同时包含原生「复制文件路径」与第三方动作。点击第三方动作后，原版通知按钮向同一 Host 写入合成标题，验收后恢复原值。所选文件上的目录专用动作保持隐藏，全程零模型调用。证据见 `dist/acceptance/20261211-native-inline-file-actions/`。
 
 MatePad Edge 从原生文件菜单打开并执行了插件动作，真实 Host 更新合成标题后同步回原生工作台。标题已恢复，文件面板保持打开。浏览器验证了目录筛选、拒绝重复执行和拒绝已注销动作。临时 ArkWeb 没有挂载聊天行，验收未调用模型。Windows 隔离测试中，合成会话的工作目录与 Host 返回的路径使用了不同的斜杠，原版文件树因此没有命中缓存。改用规范工作目录后，普通 WebUI 的文件菜单成功执行原版动作，合成标题已恢复。路径记录和复验见 `dist/acceptance/20261211-original-file-actions/browser-stock-key-trace.json` 和同目录的 `browser-stock-canonical-final.json`。证据见 `dist/acceptance/20261211-original-file-actions`。
 

@@ -898,6 +898,21 @@ export struct DesktopNativePluginSurface {
     (_action: string, _prompt: string, _sessionId: string): void => {};
   @Prop compact: boolean = false;
   /**
+   * file-actions 的原生行内模式：不画原生独立菜单浮层与加载 / 失败卡，整层透明且不参与命中，
+   * 只保留原版 Web 的 Toast / Modal 及其既有命中区域 / 生命周期。其它模式完全忽略本开关。
+   */
+  @Prop fileMenuInline: boolean = false;
+  /**
+   * file-actions 行内模式的父级一次性动作：必须与页面当前 rows 里的**可用叶子** id 精确匹配，
+   * 再经由同一 `choose` 回传页面；同一文档世代只消费一次。
+   */
+  @Prop @Watch('fileMenuActionChanged') fileMenuAction: string = '';
+  /** file-actions 行内模式：原版行模型的交接（尚未选择时，含清空）。 */
+  onFileMenuRows: (rows: DesktopNativePluginMenuItem[]) => void =
+    (_rows: DesktopNativePluginMenuItem[]): void => {};
+  /** file-actions 行内模式失败（陈旧 id / 选择被拒 / 抛错 / `file-action:*`）：调用后即关闭。 */
+  onFileMenuFailure: (message: string) => void = (_message: string): void => {};
+  /**
    * 通用设置原位内嵌（仅 general-extensions）：不画原生选择器 / 空态 / 加载态，透明底，
    * 高度跟随原版通用内容的自然高度；空 / 未就绪高度 0。其它模式完全忽略本开关。
    */
@@ -979,6 +994,10 @@ export struct DesktopNativePluginSurface {
   private sidebarActionConsumed: boolean = false;
   /** 命令菜单草稿写回在本组件挂载周期内只允许一次（含重启文档）。 */
   private commandDraftConsumed: boolean = false;
+  /** file-actions 行内模式：同一文档世代只应用一次父级动作。 */
+  private fileMenuActionConsumed: boolean = false;
+  /** 最近一次交接给父级的原版行（仅用于变化比较）。 */
+  private fileMenuRowsEmitted: DesktopNativePluginMenuItem[] = [];
   private bridgeDeadline: number = 0;
 
   aboutToAppear(): void {
@@ -1025,6 +1044,32 @@ export struct DesktopNativePluginSurface {
     this.restart();
   }
 
+  /**
+   * file-actions 行内模式的一次性动作：只匹配**当前 rows** 里未禁用、无子级（叶子）且 id
+   * 精确相等的行；同一文档世代只消费一次。陈旧 id / 未就绪 / 选择被拒 / 抛错都走同一
+   * `failFileMenuInline` 关闭路径，避免父级弹层隐式卡住。
+   */
+  private fileMenuActionChanged(): void {
+    if (!this.fileMenuInlineMode() || this.fileMenuActionConsumed) {
+      return;
+    }
+    const action: string = this.fileMenuAction.trim();
+    if (action.length === 0) {
+      return;
+    }
+    if (!this.alive || !this.readyDoc || this.surfaceState !== STATE_READY) {
+      this.failFileMenuInline(this.text($r('app.string.desktop_native_plugin_surface_select_failed')));
+      return;
+    }
+    if (!this.menuItems.some((item: DesktopNativePluginMenuItem): boolean =>
+      item.id === action && !item.disabled && !item.hasChildren)) {
+      this.failFileMenuInline(this.text($r('app.string.desktop_native_plugin_surface_select_failed')));
+      return;
+    }
+    this.fileMenuActionConsumed = true;
+    this.choose(action, (message: string): void => { this.failFileMenuInline(message); });
+  }
+
   private restart(): void {
     this.stop();
     this.documentEpoch++;
@@ -1045,6 +1090,8 @@ export struct DesktopNativePluginSurface {
     this.fileTargetJson = '';
     this.fileActionJson = '';
     this.actionCardId = '';
+    this.fileMenuActionConsumed = false;
+    this.fileMenuRowsEmitted = [];
     this.bridgeDeadline = 0;
     this.sections = [];
     this.selected = '';
@@ -1248,6 +1295,11 @@ export struct DesktopNativePluginSurface {
 
   private fileActionsMode(): boolean {
     return desktopNativePluginSurfaceMode(this.mode) === DESKTOP_NATIVE_PLUGIN_MODE_FILE_ACTIONS;
+  }
+
+  /** file-actions 的行内模式：只在 file-actions 生效，其它模式一律忽略 `fileMenuInline`。 */
+  private fileMenuInlineMode(): boolean {
+    return this.fileMenuInline && this.fileActionsMode();
   }
 
   /** 工作台浮层共用"无原生标题、透明底、失败卡"的外壳。 */
@@ -1646,12 +1698,23 @@ export struct DesktopNativePluginSurface {
       }
       if (snapshot.error.startsWith('file-action:')) {
         const failure: string = snapshot.error.slice('file-action:'.length);
-        this.notice = failure === 'file-action-failed' ?
+        const message: string = failure === 'file-action-failed' ?
           this.text($r('app.string.desktop_native_plugin_shell_failed')) : failure.slice(0, 240);
+        if (this.fileMenuInlineMode()) {
+          this.failFileMenuInline(message);
+          return;
+        }
+        this.notice = message;
       }
+      // 行内模式：同一份已校验（同会话 / 同路径）且 ready 的快照才把原版行交给父级；
+      // 只在尚未选择时交接，行变成空表也要发（父级据此收起弹层），相同内容不重复回调。
+      // 交接放在就绪态落定之后：父级可能在回调里同步回填 `fileMenuAction`，Watch 需要看到 READY。
       const wasCloseNeeded: boolean = this.commandCloseFocusNeeded();
       if (snapshot.ready) { this.surfaceState = STATE_READY; }
       if (!wasCloseNeeded && this.commandCloseFocusNeeded()) { this.scheduleMenuFocus(); }
+      if (this.fileMenuInlineMode() && snapshot.ready && !this.fileMenuActionConsumed) {
+        this.emitFileMenuRows(snapshot.menuItems);
+      }
       return;
     }
     if (this.fileViewerMode()) {
@@ -2050,6 +2113,33 @@ export struct DesktopNativePluginSurface {
   }
 
   /**
+   * file-actions 行内模式的行交接：引用或逐字段相同即不再回调（含空表，空表只在由
+   * 非空变空时发一次，让父级收起弹层）。页面行模型来自受验证的同源快照，顺序原样保留。
+   */
+  private emitFileMenuRows(rows: DesktopNativePluginMenuItem[]): void {
+    if (rows === this.fileMenuRowsEmitted ||
+      sameDesktopNativePluginMenuItems(this.fileMenuRowsEmitted, rows)) {
+      return;
+    }
+    this.fileMenuRowsEmitted = rows;
+    this.onFileMenuRows(rows);
+  }
+
+  /**
+   * file-actions 行内模式的失败出口：只通知父级并请求关闭（挂载周期内最多一次），
+   * 不画任何原生失败卡、不写 `notice`，避免在行内形态里抢走原版 Toast / Modal。
+   */
+  private failFileMenuInline(message: string): void {
+    if (!this.fileMenuInlineMode() || this.closedOnce) {
+      return;
+    }
+    this.closedOnce = true;
+    this.onFileMenuFailure(message.length > 0 ? message :
+      this.text($r('app.string.desktop_native_plugin_surface_select_failed')));
+    this.onClose();
+  }
+
+  /**
    * 右侧坞页签 id：**每一份受验证的同源快照**都同步一次（含 ready=false 的提示态），
    * 页面没有活跃页签时归为空串，按钮随之消失；其它宿主形态不消费这个字段。
    */
@@ -2148,8 +2238,12 @@ export struct DesktopNativePluginSurface {
     return this.menuOpen || this.menuItems.length > 0;
   }
 
-  private choose(id: string): void {
+  private choose(id: string, onFailure?: (message: string) => void): void {
+    const failedText: string = this.text($r('app.string.desktop_native_plugin_surface_select_failed'));
     if (!this.alive || !this.readyDoc || id.length === 0 || id === this.selected) {
+      if (onFailure !== undefined) {
+        onFailure(failedText);
+      }
       return;
     }
     const run: number = this.revision;
@@ -2159,7 +2253,10 @@ export struct DesktopNativePluginSurface {
         return;
       }
       if (result !== 'true') {
-        this.notice = this.text($r('app.string.desktop_native_plugin_surface_select_failed'));
+        this.notice = failedText;
+        if (onFailure !== undefined) {
+          onFailure(failedText);
+        }
       } else {
         this.notice = '';
         this.selected = id;
@@ -2168,7 +2265,10 @@ export struct DesktopNativePluginSurface {
       if (!this.current(run, epoch)) {
         return;
       }
-      this.notice = this.text($r('app.string.desktop_native_plugin_surface_select_failed'));
+      this.notice = failedText;
+      if (onFailure !== undefined) {
+        onFailure(failedText);
+      }
     });
   }
 
@@ -2206,7 +2306,7 @@ export struct DesktopNativePluginSurface {
     this.menuHover = '';
     this.originalFallbackOnce = false;
     this.surfaceState = STATE_FAILED;
-    if (this.fileViewerMode() && !this.closedOnce) {
+    if ((this.fileViewerMode() || this.fileMenuInlineMode()) && !this.closedOnce) {
       this.closedOnce = true;
       this.onClose();
     }
@@ -2362,6 +2462,10 @@ export struct DesktopNativePluginSurface {
 
   /** 打开菜单 / 换层后把焦点放到第一行可用的行；原版弹窗接管输入时不抢焦点。 */
   private scheduleMenuFocus(): void {
+    // 行内形态没有原生行 / Close，焦点必须留在原版 Web（Toast / Modal）一侧。
+    if (this.fileMenuInlineMode()) {
+      return;
+    }
     setTimeout((): void => {
       if (!this.alive || (this.overlayVisible && this.overlayInteractive) ||
         (!this.menuRowsVisible() && !this.commandMenuMode())) {
@@ -3041,6 +3145,8 @@ export struct DesktopNativePluginSurface {
         this.readyDoc = false;
         this.bodyReady = false;
         this.generalInlineHeight = 0;
+        this.fileMenuActionConsumed = false;
+        this.fileMenuRowsEmitted = [];
         this.surfaceState = STATE_LOADING;
       })
       .onPageEnd((event: OnPageEndEvent): void => {
@@ -3341,21 +3447,23 @@ export struct DesktopNativePluginSurface {
       }
       Stack({ alignContent: Alignment.TopStart }) {
         // 原生菜单行画在透明 ArkWeb 之下；页面只在上面的 Web 层里露出提示 / 弹窗。
-        if (this.nativeMenuMode() || this.commandMenuMode()) {
+        // file-actions 行内形态不画这块原生独立菜单浮层，只保留页面自己的 Toast / Modal。
+        if ((this.nativeMenuMode() || this.commandMenuMode()) && !this.fileMenuInlineMode()) {
           this.menuOverlay()
         }
         if (this.surfaceState !== STATE_UNAVAILABLE) {
           this.pageWeb()
         }
-        if (!this.fileViewerMode() && !this.inlineMode()) { this.statusOverlay() }
+        if (!this.fileViewerMode() && !this.inlineMode() && !this.fileMenuInlineMode()) { this.statusOverlay() }
       }
       .width('100%').layoutWeight(1)
-      .hitTestBehavior(this.toastOverlayOnly() ? HitTestMode.None : HitTestMode.Default)
+      .hitTestBehavior(this.fileMenuInlineMode() || this.toastOverlayOnly() ? HitTestMode.None : HitTestMode.Default)
     }
     .width('100%').height(this.inlineMode() ? this.inlineLayoutHeight() : '100%')
     .backgroundColor(this.pageBackground())
     // 被动提示的容器不参与命中，ArkWeb 仍能接收按钮区域内的点击。
-    .hitTestBehavior(this.toastOverlayOnly() ? HitTestMode.None :
+    // 行内形态整层透明、不参与命中，只由原版 Web 按既有 webHitTest / hot regions 接管。
+    .hitTestBehavior(this.fileMenuInlineMode() || this.toastOverlayOnly() ? HitTestMode.None :
       (this.overlayMode() && this.surfaceState !== STATE_READY ? HitTestMode.Transparent : HitTestMode.Default))
     .onVisibleAreaChange([0.0, 1.0], (isVisible: boolean, ratio: number): void => {
       this.hostVisible = isVisible || ratio > 0;
