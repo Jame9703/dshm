@@ -23,6 +23,21 @@
 
 插件继续使用原版 WebUI 的 React 和 DOM。原生工作台负责插件管理和跳转。
 
+### 第三方插件扩展覆盖矩阵（2026-12-11）
+
+按注册接口家族汇总已验收范围；具体步骤、版本及边界见下方对应小节与证据目录。
+
+| 扩展家族 | 当前覆盖与代表样本 | 状态 / 待验边界 | 证据 |
+|---|---|---|---|
+| 设置分区与配置字段 | `settings.section.view`、General 子项与 Host schema；Better Sidebar 0.33.0 原版设置写入/复位 | 代表性分区和字段已验；未声称覆盖所有自定义设置页、字段类型和持久化后端 | [`third-party-settings-sections`](../dist/acceptance/20261211-third-party-settings-sections/) · [`native-plugin-settings-refresh`](../dist/acceptance/20261211-native-plugin-settings-refresh/) |
+| 主区与侧栏导航页 | `sidebar.panellist` / `main`；`@dr-co/dsh-skills` 0.1.2 与 `dsh-skill-mcp-panel` 2.4.0 原版页面 | 两款原版分别在 ArkUI 显示；2.4.0 在同一真机 Host 对照普通 WebUI，导入、停用、冷启动恢复和读回通过 | [`original-skill-mcp-panel`](../dist/acceptance/20261211-original-skill-mcp-panel/) |
+| 右坞与会话视图 | `sidebar.right.pane.tab`、`conversation.view`、SessionPanel、会话标题栏工具；Better Sidebar 0.33.0、Stats 0.2.3-alpha.3、Forge | 代表性页签、会话视图和面板已验；并非每个页签控制器或多窗格动作都由一个样本覆盖 | [`native-dock-tab-menu`](../dist/acceptance/20261211-native-dock-tab-menu/) · [`native-conversation-views`](../dist/acceptance/20261211-native-conversation-views/) · [`native-session-panel`](../dist/acceptance/20261211-native-session-panel/) |
+| 侧栏菜单与会话详情 | `sidebar.panellist.actions`、`sidebar.workspaces.session.menu.item`、`contextMenu.content`；原版/结构化菜单、侧栏「更多」、按需会话详情 | 菜单和按需详情已验；native row 的常驻 leading/hover 扩展没有通用内联投影 | [`sidebar-inline-actions`](../dist/acceptance/20261211-sidebar-inline-actions/) · [`native-sidebar-session-details`](../dist/acceptance/20261211-native-sidebar-session-details/) · [`native-sidebar-more`](../dist/acceptance/20261211-native-sidebar-more/) |
+| 会话消息与新会话扩展 | assistant actions/card/render、`user-before`、`conversation.hero.options`；Message Feedback、Forge 与合成扩展 | 代表性消息目标、Host 回执、空态与失效目标已验；不替代其余消息槽逐一核验 | [`native-assistant-actions`](../dist/acceptance/20261211-native-assistant-actions/) · [`native-action-card`](../dist/acceptance/20261211-native-action-card/) · [`native-user-before`](../dist/acceptance/20261211-native-user-before/) · [`native-hero-options`](../dist/acceptance/20261211-native-hero-options/) |
+| 输入区、命令与文件交接 | `conversation.input.dock`、原版命令菜单与 `/file`、文件动作/查看器；Goal、Better Sidebar、Skill 面板 | dock、命令回填、系统文件交接及代表性动作/查看器已验；native composer 仍不自动承接全部 inline `conversation.input.*` 子槽 | [`native-composer-dock`](../dist/acceptance/20261211-native-composer-dock/) · [`native-command-menu`](../dist/acceptance/20261211-native-command-menu/) · [`original-file-viewer`](../dist/acceptance/20261211-original-file-viewer/) · [`native-inline-file-actions`](../dist/acceptance/20261211-native-inline-file-actions/) |
+| 皮肤、主题与 DOM/CSS | Maid Atelier 0.2.0-alpha.1 明确映射背景、标题装饰、侧栏角饰/挂饰、输入蕾丝，并通过同 Host 启停实时撤下/恢复 | 该皮肤素材与生命周期已验；任意 CSS/DOM 仍只作用于原版 ArkWeb 区域，蕾丝选项自身实时同步待验 | [`native-skin-lifecycle`](../dist/acceptance/20261211-native-skin-lifecycle/) · [`native-composer-skin`](../dist/acceptance/20261211-native-composer-skin/) |
+| Host-only 行为与独立窗口 | `dsh-skill-mcp-panel` 2.4.0 的 Host 导入/启停/重启已验；`dsh-pet` 0.4.13 原版 Windows 配置与管理器事件已测，MatePad Edge 原生设置保存了「仅桌面」 | `c8f70bf3` 注册了冷启动 native helper 路由；PetAbility 仍因启动参数组合失败而未出现，修复与独立窗口启停待验。任意第三方 `window.open` / 多窗口仍受通用 WebView 限制；省 token 与 Cordis 审批回流待测 | [`original-skill-mcp-panel`](../dist/acceptance/20261211-original-skill-mcp-panel/) · [`baseline-launch.json`](../dist/acceptance/20261211-original-pet-display/baseline-launch.json) · [`HANDOFF 待完成项`](HANDOFF.md) |
+
 ### ArkTS 设置中的原版插件页面（2026-12-10）
 
 在「设置」中选择「插件界面」，可以打开第三方插件实际生效的设置分区。分区名称与选择控件由 ArkTS 设置面板呈现，组件正文由同一 Host 的 `settings.section.view` 渲染。通用、模型、Agent 预设、插件管理、账号和远程连接等随包分区从各自的 ArkUI 入口打开。独立 WebUI 仍使用自己的设置目录。
