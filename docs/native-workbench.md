@@ -123,7 +123,7 @@ MatePad Edge 的隔离合成空白会话在 Standard 预设下显示原版 `/goa
 
 ### ArkUI 原版插件命令与模型空态（2026-12-11）
 
-原生命令面板提供「原版插件命令」。它按需把当前会话绑定到真实上游 `inputTriggers` 与 `commandUi` 的 `popupSelect`，ArkUI 呈现已注册的行、选项与确认语义，原生会话和草稿保持不变。
+原生命令面板提供「原版插件命令」，它按需把当前会话绑定到真实上游 `inputTriggers` 与 `commandUi` 的 `popupSelect`，ArkUI 呈现已注册的行、选项与确认语义，原生会话保持不变，只有选中会带回输入的动作才改写草稿。
 
 原版运行时的 `/model` 已确认对应实际的选择器空态。MatePad Edge 的隔离 QA 包渲染出「暂无可用模型」，外部点击关闭，没有选择或调用模型。空态下可通过原生关闭按钮退出，真机确认关闭后保留当前会话和草稿。
 
@@ -132,6 +132,8 @@ MatePad Edge 的隔离合成空白会话在 Standard 预设下显示原版 `/goa
 「原版插件命令」现在在同一临时伴随视图内保留原版命令的实际效果。真实原版弹窗可交互，被动提示仍使用原生输入，原版 `PopupSelect` 继续映射到 ArkUI 控件，效果完成后关闭临时伴随视图。
 
 隔离的原版浏览器验证中，`/feedback` 打开原版反馈对话框，由原版关闭控件退出，全程零提交，`/model` 仍投影原版空态。MatePad Edge 真机打开原版反馈表单，用原版关闭按钮退出后释放临时视图，保留原生会话和草稿。验收没有提交反馈。证据见 `dist/acceptance/20261211-native-command-feedback`。
+
+2026-12-11 本轮原版命令草稿在浏览器打包核心通过验收。原版 Host 的参数声明作为规范命令前缀交接，原版插件文本回填到原选择处，仅有前导的候选在行内被过滤，重复选择被拒绝，命令执行与模型调用均为零。范围检查确认同源同会话、打开后草稿未变、选中后保留相邻内容与光标，临时 ArkWeb 不读取实际原生草稿。签名 default 与 phone 构建均通过，证据见 `dist/acceptance/20261211-native-command-draft/browser-candidate.json`。 MatePad Edge 同版隔离 QA 确认原版命令前缀与插件文本依次写入同一份合成草稿，会话历史保持一致。真机证据见 `dist/acceptance/20261211-native-command-draft/device-candidate.json`。
 
 ### ArkUI 原版文件动作交接（2026-12-11）
 

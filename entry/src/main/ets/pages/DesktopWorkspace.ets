@@ -724,6 +724,9 @@ struct DesktopWorkspace {
   private pluginShellTargetWorkspace: boolean = false;
   private pluginShellSourceOwner?: DesktopWorkspaceData;
   private pluginShellSourceHost: string = '';
+  /** command-menu 浮层打开时锁定：输入区引导位，以及 pane 提供的原生草稿写回回调。 */
+  @State private pluginCommandLeading: boolean = true;
+  private pluginCommandDraftApply?: (kind: string, text: string, keepOpen: boolean) => boolean;
   @State private pluginName: string = '';
   @State private pluginLocation: DesktopPluginLocation = { kind: 'list', name: '', rowId: '' };
   private pluginTitle: string = '';
@@ -3057,13 +3060,17 @@ struct DesktopWorkspace {
   }
 
   /**
-   * 斜杠面板里的「原版插件命令」：锁定时会话就是主区当前真实会话，只挂一份按需宿主，
-   * 不改原生选中项、不写草稿；会话 / 宿主 / 面板变化沿用既有销毁路径。
+   * 斜杠面板里的「原版插件命令」：点击那一刻锁定真实会话、输入区引导位与 pane 的原生写回回调，
+   * 只挂一份按需宿主；已有浮层时不抢占，会话 / 宿主 / 面板变化沿用既有销毁路径。
+   * 浮层只负责把原版草稿交回 `pluginCommandDraftApply`，同一份草稿的时效判定由 pane 侧回调负责。
    */
-  private openPluginCommandMenu(session: string): void {
-    if (!this.pluginShellAvailable(session)) { return; }
+  private openPluginCommandMenu(session: string, leading: boolean,
+    apply: (kind: string, text: string, keepOpen: boolean) => boolean): void {
+    if (!this.pluginShellAvailable(session) || this.pluginShellTarget.length !== 0) { return; }
     const target: string = this.pluginShellHeaderTarget(session);
     if (target.length === 0) { return; }
+    this.pluginCommandLeading = leading;
+    this.pluginCommandDraftApply = apply;
     this.openPluginShellTarget(target, 'commands', session, false, '',
       DESKTOP_NATIVE_PLUGIN_MODE_COMMAND_MENU);
   }
@@ -3172,6 +3179,39 @@ struct DesktopWorkspace {
     }, 0);
   }
 
+  /**
+   * command-menu 浮层里的原版草稿写回：打开浮层时已锁定会话、来源宿主与 pane 的原生回调，
+   * 这里按当前真实状态复核一次（模式 / kind / 会话 / 来源 / 浮层必须仍是那一份）；
+   * 先销毁临时 Web 宿主，下一帧再调用原生回调。同一份草稿的判定由 pane 侧回调负责。
+   */
+  private consumeOriginalCommandDraft(session: string, kind: string, text: string,
+    keepOpen: boolean): void {
+    if (session.length === 0 || this.pluginShellMode !== DESKTOP_NATIVE_PLUGIN_MODE_COMMAND_MENU ||
+      this.pluginShellTargetKind !== 'commands' || this.pluginShellSession !== session ||
+      session !== this.sessionId || !this.pluginShellVisible()) {
+      return;
+    }
+    const owner = this.pluginShellSourceOwner;
+    const host: string = this.pluginShellSourceHost;
+    const apply = this.pluginCommandDraftApply;
+    if (owner === undefined || owner !== this.data || host.length === 0 || host !== this.hostUrl ||
+      apply === undefined || !this.ready || !this.pageVisible ||
+      this.panel !== 'session' || this.settingsOpen) {
+      return;
+    }
+    this.closePluginShellOverlay();
+    // 浮层宿主销毁与原生输入替换不能同帧抢焦点；闭包只保留 owner/host/session/apply，执行前再校验。
+    setTimeout((): void => {
+      if (this.pluginShellTarget.length !== 0 || !this.pageActive || !this.pageVisible ||
+        this.data !== owner || this.hostUrl !== host || this.sessionId !== session ||
+        this.panel !== 'session' || this.settingsOpen || !this.ready ||
+        this.archivedIds.has(session) || this.subagentAddresses.has(session)) {
+        return;
+      }
+      apply(kind, text, keepOpen);
+    }, 0);
+  }
+
   private closePluginShellOverlay(): void {
     if (this.pluginShellTarget.length === 0) { return; }
     this.pluginShellTarget = '';
@@ -3182,6 +3222,8 @@ struct DesktopWorkspace {
     this.pluginShellSourceHost = '';
     this.pluginShellSession = '';
     this.pluginShellMode = DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU;
+    this.pluginCommandLeading = true;
+    this.pluginCommandDraftApply = undefined;
   }
 
   /** 会话切换 = 浮层宿主整棵销毁（页面里的"全局菜单"属于旧会话，不能接着画在新会话上）。 */
@@ -10515,7 +10557,10 @@ struct DesktopWorkspace {
           localSessionHost: parseTarget(this.hostUrl)?.address.isLoopback === true,
           // 会话头部「插件工具」只在宿主**在线**时给地址：未就绪 / 出错时传空串，入口不出现。
           pluginLaunchUrl: this.ready ? this.hostUrl : '',
-          onOpenPluginCommandMenu: (session: string): void => { this.openPluginCommandMenu(session); },
+          onOpenPluginCommandMenu: (session: string, leading: boolean,
+            apply: (kind: string, text: string, keepOpen: boolean) => boolean): void => {
+            this.openPluginCommandMenu(session, leading, apply);
+          },
           draft: this.workbenchDraft(this.workbenchSessionId()),
           appearance: this.appearance, typography: this.typography, locale: this.sessionMenuLanguage,
           referenceOffer: this.referenceOffer,
@@ -12201,6 +12246,10 @@ struct DesktopWorkspace {
       nativeShortcutRows: this.shortcutBindings,
       onClose: (): void => { this.closePluginShellOverlay(); },
       onPickOriginalAttachment: (session: string): void => { this.pickOriginalAttachmentFromCommandMenu(session); },
+      commandLeading: this.pluginCommandLeading,
+      onOriginalCommandDraft: (session: string, kind: string, text: string, keepOpen: boolean): void => {
+        this.consumeOriginalCommandDraft(session, kind, text, keepOpen);
+      },
       onShowOriginalMenu: (): void => { this.showOriginalPluginMenu(); },
       onSidebarAction: (action: string, prompt: string, session: string): void => {
         this.consumeOriginalSidebarAction(action, prompt, session);

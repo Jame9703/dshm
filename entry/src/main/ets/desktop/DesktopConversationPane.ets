@@ -220,7 +220,10 @@ export struct DesktopConversationPane {
    */
   @Prop @Watch('pluginToolsChanged') pluginLaunchUrl: string = '';
   /** 打开原版客户端命令投影浮层；会话 id 在点击时锁定，原生草稿与会话都不切换。 */
-  onOpenPluginCommandMenu: (session: string) => void = (_session: string): void => {};
+  onOpenPluginCommandMenu: (session: string, leading: boolean,
+    applyInput: (kind: string, text: string, keepOpen: boolean) => boolean) => void =
+    (_session: string, _leading: boolean,
+      _applyInput: (kind: string, text: string, keepOpen: boolean) => boolean): void => {};
   @Prop @Watch('scheduleComposerSync') draft: DesktopComposerDraft = EMPTY_DESKTOP_DRAFT;
   @Prop @Watch('scheduleComposerSync') appearance: string = 'system';
   @Prop @Watch('scheduleComposerSync') typography: DesktopTypography = DEFAULT_DESKTOP_TYPOGRAPHY;
@@ -2591,8 +2594,24 @@ export struct DesktopConversationPane {
       if (id === DESKTOP_ORIGINAL_COMMAND_ENTRY) {
         if (!this.pluginCommandEntryAvailable()) { return; }
         const owner: string = this.snapshot?.sessionId ?? '';
+        const captured: DesktopComposerDraft = this.composerDraft;
         this.closePalette();
-        this.onOpenPluginCommandMenu(owner);
+        this.onOpenPluginCommandMenu(owner, token.leading, (kind: string, text: string, keepOpen: boolean): boolean => {
+          if (owner !== this.sessionId || this.composerSession !== owner || !this.composerReady || this.busy ||
+            !sameDesktopDraft(captured, this.composerDraft) || !sameDesktopDraft(captured, this.draft)) { return false; }
+          if (kind === 'claim' && token.leading) {
+            const label = '/' + text;
+            const chip: DesktopDraftReference | undefined = token.start === 0 ?
+              { start: 0, end: label.length, kind: 'command', label: label } : undefined;
+            this.replaceComposerRange(captured.text, token.start, token.end, label + ' ', true, false, chip);
+            return true;
+          }
+          if (kind === 'text') {
+            this.replaceComposerRange(captured.text, token.start, token.end, text, true, keepOpen);
+            return true;
+          }
+          return false;
+        });
         return;
       }
       if (id === DESKTOP_ORIGINAL_DOCK_ENTRY) {

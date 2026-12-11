@@ -1247,9 +1247,21 @@ function checkCommandMenuFilePick(source) {
     const listeners = new Set();
     const pickCalls = [];
     const hookCalls = [];
+    const draftHandlers = new Map();
+    const draftResults = [];
+    const draftDisposals = [];
     let menuState = { open: false, hit: null, generation: 0, groups: [], highlight: null };
     let state;
-    const actx = { bail: () => { throw new Error('command-menu must not dispatch synthetic input'); } };
+    const actx = {
+      bail: () => { throw new Error('command-menu must not dispatch synthetic input'); },
+      on: (eventName, handler) => {
+        draftHandlers.set(eventName, handler);
+        return () => {
+          if (draftHandlers.get(eventName) === handler) draftHandlers.delete(eventName);
+          draftDisposals.push(eventName);
+        };
+      },
+    };
     const controller = {
       menu: {
         getSnapshot: () => menuState,
@@ -1264,6 +1276,10 @@ function checkCommandMenuFilePick(source) {
         pickCalls.push([group, index]);
         menuState = { open: false, hit: null, generation: 1, groups: [], highlight: null };
         for (const run of Array.from(listeners)) run();
+        for (const request of behavior.drafts ?? []) {
+          const handler = draftHandlers.get(request.event);
+          draftResults.push(typeof handler === 'function' ? handler(request.payload) : 'missing');
+        }
         if (behavior.throwWithoutHook === true) throw new Error('original pick failed');
         const hook = state.sandbox[hookName];
         hookCalls.push(hook());
@@ -1284,7 +1300,7 @@ function checkCommandMenuFilePick(source) {
       },
       querySelector: () => null,
     });
-    return { state, pickCalls, hookCalls };
+    return { state, pickCalls, hookCalls, draftHandlers, draftResults, draftDisposals };
   };
 
   // 真实 /file 行：钩子恰放行一次，快照只报布尔 + 既有会话，第二次调用落下。
@@ -1320,6 +1336,42 @@ function checkCommandMenuFilePick(source) {
   scoped.state.cleanups[0]();
   assert.equal(scoped.state.sandbox[hookName], undefined, 'the hook must be removed with the command-menu scope');
   assert.equal(scoped.state.api.snapshot().attachmentRequested, false);
+
+  // 原版输入结果：pick 期间同 span 的 slash claim 只采纳一次，监听器随 pick 摘除。
+  const claim = makeFixture({
+    drafts: [{
+      event: 'slash/input-begin-command',
+      payload: { span: { start: 0, end: 0, draftRev: 0 }, claim: { name: 'model' } },
+    }],
+  });
+  assert.equal(claim.state.api.select('cmd:command:0'), true);
+  assert.deepEqual(claim.draftResults, [true], 'a matching claim must be captured exactly once');
+  assert.equal(claim.draftHandlers.size, 0, 'input listeners must be disposed after pick');
+  assert.equal(claim.draftDisposals.length, 2);
+  snapshot = claim.state.api.snapshot();
+  assert.equal(snapshot.commandDraftKind, 'claim');
+  assert.equal(snapshot.commandDraftText, 'model');
+  assert.equal(snapshot.commandDraftContinue, false);
+  assert.equal(snapshot.closeRequested, true);
+
+  // 不同 span、不同 claim 名一律忽略；随后同 span 的 text 原样保留 continue。
+  const drafts = makeFixture({
+    drafts: [
+      { event: 'slash/input-insert-text', payload: { span: { start: 0, end: 1, draftRev: 0 }, text: 'ignored' } },
+      { event: 'slash/input-begin-command', payload: { span: { start: 0, end: 0, draftRev: 0 }, claim: { name: 'file' } } },
+      { event: 'slash/input-insert-text', payload: { span: { start: 0, end: 0, draftRev: 0 }, text: '继续\n第二行', continue: true } },
+    ],
+  });
+  assert.equal(drafts.state.api.select('cmd:command:0'), true);
+  assert.deepEqual(drafts.draftResults, [undefined, undefined, true], 'mismatched span and claim must be ignored before one capture');
+  assert.equal(drafts.draftHandlers.size, 0, 'input listeners must be disposed after pick');
+  assert.deepEqual(owned(drafts.draftDisposals).sort(), ['slash/input-begin-command', 'slash/input-insert-text']);
+  snapshot = drafts.state.api.snapshot();
+  assert.equal(snapshot.commandDraftKind, 'text');
+  assert.equal(snapshot.commandDraftText, '继续\n第二行');
+  assert.equal(snapshot.commandDraftContinue, true);
+  assert.equal(snapshot.closeRequested, true);
+  assert.equal(snapshot.attachmentRequested, false);
 }
 
 /*

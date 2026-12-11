@@ -336,6 +336,41 @@ const COMMAND_HIT = {
 	span: { start: 0, end: 0, draftRev: 0 }
 };
 
+/**
+ * document-start 可选的命令位置开关（原生写入，本页只读）。原生没有把真实草稿
+ * 交进页面，命令必须由原生自己承接：显式 `false` 表示命令按 inline 触发，
+ * 其余（含缺省）沿用 leading。这里只读一个开关，不读也不传任何草稿正文。
+ */
+const COMMAND_LEADING_GLOBAL = '__DSHM_NATIVE_PLUGIN_COMMAND_LEADING__';
+
+/** 合成 hit：只按 document-start 开关切换位置，span 始终保持 `COMMAND_HIT.span`。 */
+function commandMenuHit() {
+	const leading = globalThis[COMMAND_LEADING_GLOBAL];
+	if (leading === false || leading === 'false') return { ...COMMAND_HIT, position: 'inline' };
+	return COMMAND_HIT;
+}
+
+/** 只认合成 hit 的精确 span：三个字段必须与原版 pick 传回的完全一致。 */
+function sameCommandHitSpan(span) {
+	return isRecord(span)
+		&& span.start === COMMAND_HIT.span.start
+		&& span.end === COMMAND_HIT.span.end
+		&& span.draftRev === COMMAND_HIT.span.draftRev;
+}
+
+/** claim.name 必须就是被选行名，且不含空白、斜杠或控制字符。 */
+function commandClaimNameValid(name, expected) {
+	return typeof name === 'string'
+		&& name.length > 0
+		&& name === expected
+		&& !/[\s/\u0000-\u001f\u007f-\u009f]/.test(name);
+}
+
+/** 草稿文本原样接受 Unicode / 多行；超过既有上限拒绝，绝不截断。 */
+function commandDraftTextValid(text) {
+	return typeof text === 'string' && text.length <= SIDEBAR_PROMPT_MAX;
+}
+
 /** 选中叶子后等原版异步可见效果（modal / toast）出现的宽限。 */
 const MENU_SELECT_GRACE_MS = 3500;
 
@@ -510,6 +545,15 @@ let activeCommandPopup = null;
 let filePickArmed = false;
 
 /**
+ * 命令草稿事件的一次性授权窗：只在 `selectCommandCandidate` 的同步原版
+ * `pick` 期间为真，且只对同一次被选中的行名生效。命中即自清，绝不跨调用。
+ * 这里只做交接，不读页面草稿，也不把草稿写回页面。
+ */
+let commandDraftArmed = false;
+let commandDraftRowName = '';
+let activeCommandDraftScope = null;
+
+/**
  * 浏览器伴随命令菜单的状态。`items` 是候选 / 选项 / 确认门的扁平投影，
  * `stage` 说明当前是哪一层；`opened` 只表示原版命令菜单真的开过一次，
  * `picked` 表示原生已选中一个授权行（用于区分"选完关闭"与"空列表自关"）。
@@ -536,6 +580,11 @@ const commandMenu = {
 	// `/file` 钩子确实在授权 pick 里被调用过一次（原生据此自行打开当前合格的选择器）。
 	// 只是布尔信号：不携带文件、路径或权限，也不从 WebUI 返回任何文件。
 	attachmentRequested: false,
+	// 原版命令草稿被同步截获后的交接结果：`claim` 用原版 token，`text` 原样保留；
+	// 空 kind 表示本轮没有截获。field 只作只读投影，原生消费后才允许关闭。
+	commandDraftKind: '',
+	commandDraftText: '',
+	commandDraftContinue: false,
 	overlayVisible: false,
 	overlayInteractive: false
 };
@@ -3293,6 +3342,9 @@ function commandMenuSnapshot() {
 		sessionId: commandMenu.sessionId,
 		// 只报"原版 /file 的授权 pick 里钩子被真正调用过一次"；不含文件、路径或权限。
 		attachmentRequested: commandMenu.attachmentRequested === true,
+		commandDraftKind: commandMenu.commandDraftKind,
+		commandDraftText: commandMenu.commandDraftText,
+		commandDraftContinue: commandMenu.commandDraftContinue,
 		stage: commandMenu.stage,
 		menuOpen: commandMenu.menuOpen === true,
 		overlayVisible: commandMenu.overlayVisible === true,
@@ -3316,6 +3368,66 @@ function commandMenuSnapshot() {
 	};
 }
 
+function installCommandDraftPickHooks(actx) {
+	const registeredDisposers = [];
+	const canSubscribe = Boolean(actx) && typeof actx.on === "function";
+
+	function subscribe(eventName, handler) {
+		if (!canSubscribe) return;
+		try {
+			const dispose = actx.on(eventName, handler, { prepend: true });
+			if (typeof dispose === "function") registeredDisposers.push(dispose);
+		} catch (error) {
+			// Each subscription fails independently; keep the other one intact.
+		}
+	}
+
+	function pickIsAllowed(request) {
+		if (!commandDraftArmed) return false;
+		if (!commandMenu || commandMenu.closeRequested) return false;
+		if (!request || !sameCommandHitSpan(request.span)) return false;
+		return true;
+	}
+
+	function handleClaim(request) {
+		if (!pickIsAllowed(request)) return undefined;
+
+		const name = request.claim?.name;
+		if (!commandClaimNameValid(name, commandDraftRowName)) return undefined;
+
+		commandDraftArmed = false;
+		commandMenu.commandDraftKind = "claim";
+		commandMenu.commandDraftText = name;
+		return true;
+	}
+
+	function handleText(request) {
+		if (!pickIsAllowed(request)) return undefined;
+		const text = request.text;
+		if (!commandDraftTextValid(text)) return undefined;
+
+		commandDraftArmed = false;
+		commandMenu.commandDraftKind = "text";
+		commandMenu.commandDraftText = text;
+		commandMenu.commandDraftContinue = request.continue === true;
+		return true;
+	}
+
+	subscribe("slash/input-begin-command", handleClaim);
+	subscribe("slash/input-insert-text", handleText);
+
+	return function cleanupCommandDraftPickHooks() {
+		while (registeredDisposers.length > 0) {
+			const dispose = registeredDisposers.pop();
+			try {
+				dispose();
+			} catch (error) {
+				// Cleanup must run every registered disposer regardless of failures.
+			}
+		}
+	};
+}
+
 /** 选中一个候选行：只接受当前菜单快照里 ready 的授权行，再走原版 `pick`。 */
 function selectCommandCandidate(controller, menuState, target) {
 	const row = commandCandidateRows(menuState).find((item) => item.id === target);
@@ -3330,18 +3442,31 @@ function selectCommandCandidate(controller, menuState, target) {
 	notify();
 	const filePick = row.name === 'file';
 	if (filePick) filePickArmed = true;
+	commandDraftArmed = !filePick;
+	commandDraftRowName = row.name;
+	const offDraft = installCommandDraftPickHooks(activeCommandDraftScope);
 	try {
 		controller.pick(row.source, row.index);
 	} catch (error) {
 		commandMenu.selected = '';
 		commandMenu.picked = false;
 		commandMenu.selecting = false;
+		commandMenu.commandDraftKind = '';
+		commandMenu.commandDraftText = '';
+		commandMenu.commandDraftContinue = false;
 		commandMenu.error = 'command-select-failed';
 		notify();
 		return false;
 	} finally {
 		// 授权只覆盖这次同步 pick：原版若异步才走到 input.click，钩子会自然落下。
 		if (filePick) filePickArmed = false;
+		commandDraftArmed = false;
+		commandDraftRowName = '';
+		offDraft();
+	}
+	if (commandMenu.commandDraftKind.length > 0) {
+		commandMenu.closeRequested = true;
+		notify();
 	}
 	refreshCommandMenu(controller, activeCommandPopup);
 	return true;
@@ -4599,6 +4724,12 @@ function applyCommandMenuMode(ctx) {
 	commandMenu.overlayInteractive = false;
 	activeCommandController = null;
 	activeCommandPopup = null;
+	activeCommandDraftScope = null;
+	commandDraftArmed = false;
+	commandDraftRowName = '';
+	commandMenu.commandDraftKind = '';
+	commandMenu.commandDraftText = '';
+	commandMenu.commandDraftContinue = false;
 	filePickArmed = false;
 
 	installStyles();
@@ -4676,6 +4807,7 @@ function applyCommandMenuMode(ctx) {
 			popup = nextPopup;
 			activeCommandController = next;
 			activeCommandPopup = nextPopup;
+			activeCommandDraftScope = actx;
 			try { offMenu = controller.menu.subscribe(refresh); } catch (error) { /* 没有 store */ }
 			try {
 				if (popup !== null) offPopup = popup.state.subscribe(refresh);
@@ -4713,7 +4845,7 @@ function applyCommandMenuMode(ctx) {
 			if (commandMenu.opened !== true) {
 				let openedNow = false;
 				try {
-					controller.toggleSource(COMMAND_SOURCE, COMMAND_HIT);
+					controller.toggleSource(COMMAND_SOURCE, commandMenuHit());
 					openedNow = controller.menu.getSnapshot().open === true;
 				} catch (error) {
 					fail('command-menu-unavailable');
@@ -4746,7 +4878,15 @@ function applyCommandMenuMode(ctx) {
 			// 钩子只活在本模式作用域里：退出即摘，别让别的页面看到残留授权入口。
 			if (globalThis[FILE_PICK_GLOBAL] === filePickHook) delete globalThis[FILE_PICK_GLOBAL];
 			filePickArmed = false;
-			if (activeCommandController === controller) activeCommandController = null;
+			if (activeCommandController === controller) {
+				activeCommandController = null;
+				activeCommandDraftScope = null;
+			}
+			commandDraftArmed = false;
+			commandDraftRowName = '';
+			commandMenu.commandDraftKind = '';
+			commandMenu.commandDraftText = '';
+			commandMenu.commandDraftContinue = false;
 			if (activeCommandPopup === popup) activeCommandPopup = null;
 			if (globalThis[SURFACE_GLOBAL] === bridge) delete globalThis[SURFACE_GLOBAL];
 			if (root !== null) root.removeAttribute(MODE_ATTR);

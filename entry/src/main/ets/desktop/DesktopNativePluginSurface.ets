@@ -25,6 +25,10 @@ import { DesktopShortcutRow, desktopShortcutLabels } from './DesktopShortcuts';
  *     显式选中 `/file`、原版文件选择器绑定已被调用（先于原生系统选择器打开）时页面才置真，
  *     且会话必须等于注入值；原生只在本组件挂载周期内消费一次，随即交给宿主走原生附件管线，
  *     不向 ArkWeb 传任何文件数据。
+ *   · 同一形态还读 `commandDraftKind` / `commandDraftText` / `commandDraftContinue`：原版要求把
+ *     纯文本草稿写回输入端时给出（claim 名精确、文本按原始长度 ≤4096、空串即删除选区），
+ *     原生同样只消费一次交回宿主；文档开始另写 `__DSHM_NATIVE_PLUGIN_COMMAND_LEADING__`
+ *     （boolean），表示输入区是否由原生承接。
  *   · sidebar-more 额外读 `sidebarAction` / `sidebarPrompt` + `sessionId`：原版伴生侧挂载的是
  *     **真原版侧栏「更多」弹出菜单**，只在用户选中 `browse-plugins` / `create-plugin` 时上报；
  *     `create-plugin` 可附带原版本地化纯文本草稿（≤4096 字符），原生同样只消费一次，
@@ -178,6 +182,8 @@ const MAX_MENU_ITEMS: number = 128;
 const MAX_SECTION_LABEL_CHARS: number = 64;
 /** 侧栏「创建插件」草稿的字符上限：超长视为畸形动作，不交给宿主。 */
 const MAX_SIDEBAR_PROMPT_CHARS: number = 4096;
+/** 命令菜单草稿 claim 名的字符上限：它只是"这次写回"的精确命名，超长即畸形请求。 */
+const MAX_COMMAND_DRAFT_KIND_CHARS: number = 64;
 /** 就绪文档的轮询周期：页面内点击与原生点击都会改 selected，需要跟手。 */
 const POLL_MS: number = 900;
 /** 文档已加载但桥一直不就绪的容忍上限：超时落到失败卡，给出重试。 */
@@ -230,7 +236,16 @@ export interface DesktopNativePluginSnapshot {
   error: string;
   /** 命令菜单里用户显式选中了原版 `/file` 且原版文件选择器绑定已调用（先于原生系统选择器打开）；仅 command-menu 消费。 */
   attachmentRequested: boolean;
-  /** 页面报告的会话归属；命令菜单的 `/file` 与侧栏「更多」动作都要求与注入值完全一致。 */
+  /**
+   * 命令菜单里原版要求把草稿写回输入端的一次性请求：`kind` 是页面给出的**精确 claim 名**
+   * （非空、无空白 / 斜杠 / 控制字符），空串表示没有草稿请求；`text` 是原版纯文本草稿
+   * （按原始长度 ≤4096，不做截断，允许空串表示删除选区）；`commandDraftContinue` 表示
+   * 原版是否要求输入继续。仅 command-menu 消费。
+   */
+  commandDraftKind: string;
+  commandDraftText: string;
+  commandDraftContinue: boolean;
+  /** 页面报告的会话归属；命令菜单的 `/file`、草稿写回与侧栏「更多」动作都要求与注入值完全一致。 */
   sessionId: string;
   /** 侧栏「更多」的精确动作（`browse-plugins` / `create-plugin`）；空串表示没有有效请求。 */
   sidebarAction: string;
@@ -247,7 +262,8 @@ export interface DesktopNativePluginSnapshot {
 export function emptyDesktopNativePluginSnapshot(): DesktopNativePluginSnapshot {
   return { ready: false, sections: [], selected: '', closeRequested: false,
     menuOpen: false, menuItems: [], overlayVisible: false, overlayInteractive: false, error: '',
-    attachmentRequested: false, sessionId: '', sidebarAction: '', sidebarPrompt: '',
+    attachmentRequested: false, commandDraftKind: '', commandDraftText: '', commandDraftContinue: false,
+    sessionId: '', sidebarAction: '', sidebarPrompt: '',
     dockTabMenuId: '' };
 }
 
@@ -352,6 +368,29 @@ function sidebarPromptText(value: string): string {
     out += value.charAt(i);
   }
   return out;
+}
+
+/**
+ * 命令菜单草稿的 claim 名 → 可用值。
+ *
+ * 只放行**精确 claim**：非空、不含空白 / 斜杠 / 控制字符、长度有界；其余一律归为空串
+ * （等于"没有草稿请求"）。不把可疑名字交给宿主去解释。
+ */
+function commandDraftClaim(value: string): string {
+  if (value.length === 0 || value.length > MAX_COMMAND_DRAFT_KIND_CHARS) {
+    return '';
+  }
+  for (let i = 0; i < value.length; i++) {
+    const code: number = value.charCodeAt(i);
+    if (code <= 0x20 || code === 0x7f) {
+      return '';
+    }
+    const ch: string = value.charAt(i);
+    if (ch === '/' || ch === '\\') {
+      return '';
+    }
+  }
+  return value;
 }
 
 /**
@@ -668,6 +707,30 @@ export function parseDesktopNativePluginSnapshot(text: string): DesktopNativePlu
       }
     }
   }
+  // 命令菜单的草稿写回请求：kind 只认**精确**的 `claim` / `text`，其它一律当作没有请求。
+  // - claim：text 是 claim 名，必须经 commandDraftClaim 净化后非空（无空白 / 斜杠 / 控制字符）；
+  //   这是同步动作，continue 恒为 false，不保留菜单。
+  // - text：text 是草稿本体，按**原始长度**限 4096（超长整条作废、绝不截断），空串合法
+  //   （表示删除选区），且不得含控制字符；continue 来自页面原值。
+  let commandDraftKind: string = '';
+  let commandDraftText: string = '';
+  let commandDraftContinue: boolean = false;
+  const rawCommandDraftKind: string = getString(root, 'commandDraftKind') ?? '';
+  if (rawCommandDraftKind === 'claim') {
+    const rawClaim: string = commandDraftClaim(getString(root, 'commandDraftText') ?? '');
+    if (rawClaim.length > 0) {
+      commandDraftKind = rawCommandDraftKind;
+      commandDraftText = rawClaim;
+    }
+  } else if (rawCommandDraftKind === 'text') {
+    const rawCommandDraftText = getString(root, 'commandDraftText');
+    if (rawCommandDraftText !== undefined && rawCommandDraftText.length <= MAX_SIDEBAR_PROMPT_CHARS &&
+      sidebarPromptText(rawCommandDraftText) === rawCommandDraftText) {
+      commandDraftKind = rawCommandDraftKind;
+      commandDraftText = rawCommandDraftText;
+      commandDraftContinue = getBoolean(root, 'commandDraftContinue') ?? false;
+    }
+  }
   // 页签菜单 id 是页面自己算出的"当前活跃页签"；按外部输入净化：缺失 / 空串 / 控制字符 /
   // 超长一律归为空串，原生按钮因此不出现，而不是拿一个可疑值去点原版菜单。
   const rawDockTabMenuId: string = getString(root, 'dockTabMenuId') ?? '';
@@ -718,8 +781,9 @@ export function parseDesktopNativePluginSnapshot(text: string): DesktopNativePlu
   return { ready: ready, sections: sections, selected: selected, closeRequested: closeRequested,
     menuOpen: menuOpen, menuItems: menuItems, overlayVisible: overlayVisible,
     overlayInteractive: overlayInteractive, error: error,
-    attachmentRequested: attachmentRequested, sessionId: sessionId,
-    sidebarAction: sidebarAction, sidebarPrompt: sidebarPrompt,
+    attachmentRequested: attachmentRequested, commandDraftKind: commandDraftKind,
+    commandDraftText: commandDraftText, commandDraftContinue: commandDraftContinue,
+    sessionId: sessionId, sidebarAction: sidebarAction, sidebarPrompt: sidebarPrompt,
     dockTabMenuId: dockTabMenuId };
 }
 
@@ -736,6 +800,12 @@ export struct DesktopNativePluginSurface {
    * 形如 `{"kind":"session","value":{...}}`，由宿主在点击那一刻锁定；每次变化重载文档。
    */
   @Prop @Watch('menuTargetChanged') menuTarget: string = '';
+  /**
+   * 命令菜单的输入区引导位（仅 command-menu）：document start 以 boolean 写成
+   * `globalThis.__DSHM_NATIVE_PLUGIN_COMMAND_LEADING__`，页面据此决定输入区是否由原生承接。
+   * 其余宿主形态不写这个全局；默认 true。
+   */
+  @Prop @Watch('commandLeadingChanged') commandLeading: boolean = true;
   /** 页面请求关闭（closeRequested）时调用；由宿主决定退回哪个分区。 */
   onClose: () => void = (): void => {};
   /** 原生菜单里的兜底控件：请求宿主退回 `shell-overlay`（原版 React 菜单）。 */
@@ -746,6 +816,14 @@ export struct DesktopNativePluginSurface {
    * 参数是本组件注入并已校验一致的精确会话 id；不携带任何文件数据。
    */
   onPickOriginalAttachment: (sessionId: string) => void = (_sessionId: string): void => {};
+  /**
+   * 命令菜单里原版要求把草稿写回输入端（仅 command-menu 调用）：
+   * `kind` 是页面给出的精确 claim 名，`text` 是已净化、按原始长度 ≤4096 的原版纯文本
+   * （空串 = 删除选区），`keepOpen` 表示原版是否要求保留菜单 / 输入继续。
+   * `sessionId` 已与注入值逐字校验一致；与 `/file` 一样在挂载周期内只消费一次，不重放。
+   */
+  onOriginalCommandDraft: (sessionId: string, kind: string, text: string, keepOpen: boolean) => void =
+    (_sessionId: string, _kind: string, _text: string, _keepOpen: boolean): void => {};
   /**
    * 侧栏 / 右侧「更多」里的精确动作（仅 sidebar-more / right-guide-more 调用）：
    * `browse-plugins` 的 prompt 恒为空串；`create-plugin` 附带原版本地化纯文本草稿（≤4096）。
@@ -819,6 +897,8 @@ export struct DesktopNativePluginSurface {
   private attachmentRequestConsumed: boolean = false;
   /** 侧栏「更多」动作在本组件挂载周期内只允许一次（含重启文档）。 */
   private sidebarActionConsumed: boolean = false;
+  /** 命令菜单草稿写回在本组件挂载周期内只允许一次（含重启文档）。 */
+  private commandDraftConsumed: boolean = false;
   private bridgeDeadline: number = 0;
 
   aboutToAppear(): void {
@@ -826,6 +906,7 @@ export struct DesktopNativePluginSurface {
     // 挂载周期 = 一次交接额度；文档重启（模式 / 会话变化）不重置。
     this.attachmentRequestConsumed = false;
     this.sidebarActionConsumed = false;
+    this.commandDraftConsumed = false;
     this.restart();
   }
 
@@ -852,6 +933,10 @@ export struct DesktopNativePluginSurface {
   }
 
   private menuTargetChanged(): void {
+    this.restart();
+  }
+
+  private commandLeadingChanged(): void {
     this.restart();
   }
 
@@ -1098,7 +1183,9 @@ export struct DesktopNativePluginSurface {
    *      侧栏会话 / 工作区行菜单在点击那一刻锁定目标，原生菜单与 shell-overlay 兜底读到同一份；
    *   4) 助手消息操作面额外写 `__DSHM_NATIVE_PLUGIN_ASSISTANT_TARGET__ = { messageId, turn, seq }`，
    *      与精确会话一起供页面确认"当前可见的是这条消息的原版操作"；其余模式不写这个全局。
-   *   5) 只对顶层文档生效，跨源文档 / 子帧不注入任何东西。
+   *   5) 命令菜单额外写 `__DSHM_NATIVE_PLUGIN_COMMAND_LEADING__`（boolean），表示输入区是否由原生承接；
+   *      其它模式不写这个全局。
+   *   6) 只对顶层文档生效，跨源文档 / 子帧不注入任何东西。
    */
   private startScripts(): Array<ScriptItem> {
     const mode: string = JSON.stringify(desktopNativePluginSurfaceMode(this.mode));
@@ -1136,12 +1223,16 @@ export struct DesktopNativePluginSurface {
     const actionCardId: string = hostMode === DESKTOP_NATIVE_PLUGIN_MODE_ACTION_CARD &&
       this.actionCardId.length > 0 ?
       `globalThis.__DSHM_NATIVE_PLUGIN_ACTION_CARD_ID__ = ${JSON.stringify(this.actionCardId)};` : '';
+    // 输入区引导位只属于命令菜单；其它模式既不写 true 也不写 false。
+    const commandLeading: string = hostMode === DESKTOP_NATIVE_PLUGIN_MODE_COMMAND_MENU ?
+      `globalThis.__DSHM_NATIVE_PLUGIN_COMMAND_LEADING__ = ${this.commandLeading ? 'true' : 'false'};` : '';
     const script: string = `if (window === window.top) { try {
       globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__ = ${mode};
       ${sessionAssignment}
       ${targetAssignment}
       ${assistantTargetAssignment}
       ${actionCardId}
+      ${commandLeading}
     } catch (err) {} }`;
     const item: ScriptItem = { script: script, scriptRules: ['*'] };
     return [item];
@@ -1151,7 +1242,8 @@ export struct DesktopNativePluginSurface {
     const origin: string = JSON.stringify(this.origin);
     const empty: string = JSON.stringify({ ready: false, sections: [], selected: "", closeRequested: false,
       menuOpen: false, menuItems: [], overlayVisible: false, overlayInteractive: false, error: "",
-      attachmentRequested: false, sessionId: "", sidebarAction: "", sidebarPrompt: "",
+      attachmentRequested: false, commandDraftKind: "", commandDraftText: "", commandDraftContinue: false,
+      sessionId: "", sidebarAction: "", sidebarPrompt: "",
       dockTabMenuId: "" });
     return `(function () {
       try {
@@ -1208,6 +1300,9 @@ export struct DesktopNativePluginSurface {
           overlayInteractive: value.overlayInteractive === true,
           error: typeof value.error === "string" ? value.error : "",
           attachmentRequested: value.attachmentRequested === true,
+          commandDraftKind: typeof value.commandDraftKind === "string" ? value.commandDraftKind : "",
+          commandDraftText: typeof value.commandDraftText === "string" ? value.commandDraftText : null,
+          commandDraftContinue: value.commandDraftContinue === true,
           sessionId: typeof value.sessionId === "string" ? value.sessionId : null,
           sidebarAction: typeof value.sidebarAction === "string" ? value.sidebarAction : "",
           sidebarPrompt: typeof value.sidebarPrompt === "string" ? value.sidebarPrompt : "",
@@ -1291,6 +1386,9 @@ export struct DesktopNativePluginSurface {
 
   private consume(text: string): void {
     const snapshot: DesktopNativePluginSnapshot = parseDesktopNativePluginSnapshot(text);
+    // 命令草稿写回要先于关窗与附件消费：页面可能在同一个快照里同时给出草稿与 closeRequested。
+    // 回调是同步 void 的，关窗 / 附件仍按既定逻辑照常处理。
+    this.consumeOriginalCommandDraft(snapshot);
     // 侧栏「更多」动作与原版 /file 交接都要先于自动关闭消费：页面可能在同一个快照里同时给出请求与 closeRequested。
     this.consumeSidebarAction(snapshot);
     this.consumeAttachmentRequest(snapshot);
@@ -1579,6 +1677,31 @@ export struct DesktopNativePluginSurface {
       snapshot.sidebarPrompt.length <= MAX_SIDEBAR_PROMPT_CHARS) {
       this.onSidebarAction(DESKTOP_NATIVE_PLUGIN_SIDEBAR_ACTION_CREATE, snapshot.sidebarPrompt, session);
     }
+  }
+
+  /**
+   * 命令菜单的草稿写回交接：只认 command-menu、同源已就绪文档、与注入值完全一致的会话。
+   * 闸门与 `/file` 同源（alive / readyDoc / 会话逐字相等 / origin 与当前文档都同源）；
+   * 观察到请求即标记已消费（挂载周期内不再重放），校验不过只丢弃、绝不回调。
+   */
+  private consumeOriginalCommandDraft(snapshot: DesktopNativePluginSnapshot): void {
+    if (this.commandDraftConsumed || !this.commandMenuMode() || snapshot.commandDraftKind.length === 0) {
+      return;
+    }
+    this.commandDraftConsumed = true;
+    if (!this.alive || !this.readyDoc) {
+      return;
+    }
+    const session: string = snapshot.sessionId;
+    if (this.sessionId.length === 0 || session.length === 0 || session !== this.sessionId) {
+      return;
+    }
+    if (this.origin.length === 0 || this.origin !== desktopNativePluginOrigin(this.launchUrl) ||
+      !this.acceptDocument(this.controller.getUrl())) {
+      return;
+    }
+    this.onOriginalCommandDraft(session, snapshot.commandDraftKind, snapshot.commandDraftText,
+      snapshot.commandDraftContinue);
   }
 
   /**
