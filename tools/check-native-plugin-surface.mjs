@@ -2421,7 +2421,10 @@ function checkSessionHeaderPanelPatch() {
 const picker = 'const onboardingActive=useSessions(state=>{return true;}); onboardingActive';
 const adapted = settingsEmbedOnboardingSource(picker);
 assert.equal(settingsEmbedOnboardingSource(adapted), adapted);
-for (const mode of [undefined, 'settings', 'right-dock', 'main-panel', 'session-header', 'shell-overlay', 'native-menu', 'command-menu']) {
+const withoutSkin = adapted.replace(',"workspace-skin"]', ']');
+assert.notEqual(withoutSkin, adapted);
+assert.equal(settingsEmbedOnboardingSource(withoutSkin), adapted);
+for (const mode of [undefined, 'settings', 'right-dock', 'main-panel', 'session-header', 'shell-overlay', 'native-menu', 'command-menu', 'workspace-skin']) {
   const active = runInNewContext(adapted, {
     __DSHM_NATIVE_PLUGIN_SURFACE_MODE__: mode,
     useSessions: (use) => use({}),

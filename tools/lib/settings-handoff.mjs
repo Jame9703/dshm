@@ -87,12 +87,19 @@ const embeddedModesV15 = '["settings","right-dock","main-panel","session-header"
 // 上一轮（v16，十六种载体，含 action-card）：整段替换成十七种载体版本，不叠第二条 guard。
 const embeddedModesV16 = '["settings","right-dock","main-panel","session-header","session-panel","shell-overlay","native-menu","command-menu","sidebar-more","right-guide-more","conversation-views","assistant-actions","hero-options","sidebar-session-details","composer-dock","action-card"]';
 const embeddedModesV17 = '["settings","right-dock","main-panel","session-header","session-panel","shell-overlay","native-menu","command-menu","sidebar-more","right-guide-more","conversation-views","assistant-actions","hero-options","sidebar-session-details","composer-dock","action-card","general-extensions"]';
-const embeddedModes = '["settings","right-dock","main-panel","session-header","session-panel","shell-overlay","native-menu","command-menu","sidebar-more","right-guide-more","conversation-views","assistant-actions","hero-options","sidebar-session-details","composer-dock","action-card","general-extensions","assistant-render"]';
+// 上一轮（v18，十八种载体，含 assistant-render）：整段替换成十九种载体版本，不叠第二条 guard。
+const embeddedModesV18 = '["settings","right-dock","main-panel","session-header","session-panel","shell-overlay","native-menu","command-menu","sidebar-more","right-guide-more","conversation-views","assistant-actions","hero-options","sidebar-session-details","composer-dock","action-card","general-extensions","assistant-render"]';
+// workspace-skin 是 ArkTS 专用的只读皮肤素材面，同样不该在嵌入 WebView 里起 onboarding。
+const embeddedModes = '["settings","right-dock","main-panel","session-header","session-panel","shell-overlay","native-menu","command-menu","sidebar-more","right-guide-more","conversation-views","assistant-actions","hero-options","sidebar-session-details","composer-dock","action-card","general-extensions","assistant-render","workspace-skin"]';
 const onboardingGuard = '/* DSHM_EMBED_SKIP_ONBOARDING */if(' + embeddedModes + '.includes(globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__))return false;';
 
 export function settingsEmbedOnboardingSource(source) {
   const embedded = onboardingHook + onboardingGuard;
   if (source.includes(embedded)) return source;
+  // 已按上一轮（十八种载体，含 assistant-render）打过的树：整段替换 guard 列表，不叠第二条 guard。
+  const withAssistantRender = onboardingHook
+    + '/* DSHM_EMBED_SKIP_ONBOARDING */if(' + embeddedModesV18 + '.includes(globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__))return false;';
+  if (source.includes(withAssistantRender)) return replaceOne(source, withAssistantRender, embedded);
   // 已按上一轮（十七种载体，含 general-extensions）打过的树：整段替换 guard 列表，不叠第二条 guard。
   const withPreviousGeneralExtensions = onboardingHook
     + '/* DSHM_EMBED_SKIP_ONBOARDING */if(' + embeddedModesV17 + '.includes(globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__))return false;';

@@ -1,0 +1,387 @@
+import { webview } from '@kit.ArkWeb';
+import { url } from '@kit.ArkTS';
+import { getBoolean, getString, parseJson } from 'connection';
+import { DesktopHostActions, desktopHostItems } from './DesktopHostActions';
+import { desktopNativePluginOrigin, desktopNativePluginTarget } from './DesktopNativePluginSurface';
+import { DESKTOP_WORKSPACE_SKIN_IMAGE_CHARS, DESKTOP_WORKSPACE_SKIN_READ,
+  desktopWorkspaceSkinStart } from './DesktopWorkspaceSkinScript';
+
+/**
+ * 原版 Maid Atelier 皮肤的原生绘制层。
+ *
+ * 原版皮肤的图形只存在于 WebUI 的插件运行时里。这里不改插件、不读文件路径，也不
+ * 常驻浏览器：确认 `@smalltailqwq/dsh-client-ui-skin-maid-atelier` 已启用后，临时挂一块
+ * 1vp、不可见、不可命中、从辅助树隐藏的同源 ArkWeb，用与其它原生插件面相同的
+ * `desktopNativePluginTarget/Origin` 在 document-start 注入原版皮肤脚本，等页面把
+ * `{ state, backdrop, trim }` 收口成数据 URI 后立刻销毁 ArkWeb，再由原生 Stack / Image
+ * 把背景与顶饰画出来。
+ *
+ * 安全边界：
+ *   · 只接受 `data:image/(png|webp|jpeg);base64,...`，每张图有独立长度上限，不读路径；
+ *   · 只加载与启动地址同源的主帧，外源主帧一律取消；
+ *   · 不注册任何 JavaScript 代理，不注入会话 ID，不新增接口权限；
+ *   · 整层 `HitTestMode.None` 且 `no-hide-descendants`，父 / 子都不接管原生输入与辅助树。
+ */
+
+const MAID_SKIN_PLUGIN: string = '@smalltailqwq/dsh-client-ui-skin-maid-atelier';
+const SKIN_IMAGE_DATA: RegExp = new RegExp('^data:image/(png|webp|jpeg);base64,[A-Za-z0-9+/]+={0,2}$');
+/** 从挂载隐藏 ArkWeb 到必须收口的容忍上限。 */
+const SKIN_TIMEOUT_MS: number = 9000;
+/** 页面收口字段的轮询周期。 */
+const SKIN_POLL_MS: number = 250;
+
+function skinImage(value: string): string {
+  return value.length <= DESKTOP_WORKSPACE_SKIN_IMAGE_CHARS && SKIN_IMAGE_DATA.test(value) ? value : '';
+}
+
+@Component
+export struct DesktopOriginalSkin {
+  @Prop @Watch('reload') launchUrl: string = '';
+  @Prop @Watch('reload') appearance: string = '';
+  host?: DesktopHostActions;
+
+  @State private backdrop: string = '';
+  @State private trim: string = '';
+  @State private webMounted: boolean = false;
+
+  private alive: boolean = false;
+  private generation: number = 0;
+  private origin: string = '';
+  private target: string = '';
+  private controller: webview.WebviewController = new webview.WebviewController();
+  private controllerAttached: boolean = false;
+  private documentEpoch: number = 0;
+  private readyDoc: boolean = false;
+  private busy: boolean = false;
+  private timer: number = -1;
+  private deadline: number = 0;
+
+  aboutToAppear(): void {
+    this.alive = true;
+    this.reload();
+  }
+
+  aboutToDisappear(): void {
+    this.alive = false;
+    this.generation += 1;
+    this.stop();
+    this.controllerAttached = false;
+    this.readyDoc = false;
+    this.busy = false;
+    this.webMounted = false;
+    this.backdrop = '';
+    this.trim = '';
+  }
+
+  /** 换宿主 / 换地址 / 换外观都从零开始：旧代次立刻作废，旧图先清掉。 */
+  private reload(): void {
+    this.stop();
+    this.generation += 1;
+    this.documentEpoch += 1;
+    this.controllerAttached = false;
+    this.readyDoc = false;
+    this.busy = false;
+    this.origin = '';
+    this.target = '';
+    this.deadline = 0;
+    this.webMounted = false;
+    this.backdrop = '';
+    this.trim = '';
+    const generation: number = this.generation;
+    const host: DesktopHostActions | undefined = this.host;
+    const launchUrl: string = this.launchUrl;
+    const appearance: string = this.appearance;
+    if (!this.alive || host === undefined || launchUrl.length === 0) {
+      return;
+    }
+    setTimeout((): void => {
+      this.probe(generation, host, launchUrl, appearance).catch((): void => {});
+    }, 0);
+  }
+
+  private current(generation: number, host: DesktopHostActions, launchUrl: string, appearance: string): boolean {
+    return this.alive && generation === this.generation && this.host === host &&
+      this.launchUrl === launchUrl && this.appearance === appearance;
+  }
+
+  /** 只认已启用、同代次的皮肤插件；插件不在就什么都不挂。 */
+  private async probe(generation: number, host: DesktopHostActions, launchUrl: string,
+    appearance: string): Promise<void> {
+    try {
+      const result = await host.call('pluginManager/listPlugins', {}, SKIN_TIMEOUT_MS);
+      if (!this.current(generation, host, launchUrl, appearance) || !result.ok) {
+        return;
+      }
+      const enabled: boolean = desktopHostItems(result).some((row: Object): boolean =>
+        getString(row, 'moduleName') === MAID_SKIN_PLUGIN && getBoolean(row, 'enabled') === true);
+      if (!enabled) {
+        return;
+      }
+      const target: string = desktopNativePluginTarget(launchUrl);
+      const origin: string = desktopNativePluginOrigin(launchUrl);
+      if (target.length === 0 || origin.length === 0) {
+        return;
+      }
+      this.origin = origin;
+      this.target = target;
+      this.controller = new webview.WebviewController();
+      this.deadline = Date.now() + SKIN_TIMEOUT_MS;
+      this.webMounted = true;
+      this.startTimer();
+    } catch (_) {
+      // 插件清单读不到时保留原生背景，不弹任何额外 UI。
+    }
+  }
+
+  private stop(): void {
+    if (this.timer >= 0) {
+      clearInterval(this.timer);
+      this.timer = -1;
+    }
+  }
+
+  private startTimer(): void {
+    this.stop();
+    this.timer = setInterval((): void => {
+      this.tick();
+    }, SKIN_POLL_MS);
+  }
+
+  private tick(): void {
+    if (!this.alive || !this.webMounted) {
+      this.stop();
+      return;
+    }
+    if (Date.now() >= this.deadline) {
+      this.discard();
+      return;
+    }
+    if (this.controllerAttached && this.readyDoc) {
+      this.poll().catch((): void => {});
+    }
+  }
+
+  private discard(): void {
+    this.stop();
+    this.webMounted = false;
+    this.controllerAttached = false;
+    this.readyDoc = false;
+    this.busy = false;
+    this.origin = '';
+    this.target = '';
+  }
+
+  private load(): void {
+    if (!this.alive || !this.controllerAttached || !this.webMounted || this.target.length === 0) {
+      return;
+    }
+    const generation: number = this.generation;
+    setTimeout((): void => {
+      if (!this.alive || generation !== this.generation || !this.controllerAttached || !this.webMounted) {
+        return;
+      }
+      try {
+        this.controller.loadUrl(this.target);
+      } catch (_) {
+        this.discard();
+      }
+    }, 50);
+  }
+
+  /** 单飞读数：同一时刻最多一次 runJavaScript 在飞，代次或文档一换就丢结果。 */
+  private async poll(): Promise<void> {
+    if (!this.alive || !this.controllerAttached || !this.readyDoc || this.busy || !this.webMounted) {
+      return;
+    }
+    const generation: number = this.generation;
+    const epoch: number = this.documentEpoch;
+    this.busy = true;
+    try {
+      if (!this.acceptDocument(this.controller.getUrl())) {
+        return;
+      }
+      const text: string = await this.controller.runJavaScript(DESKTOP_WORKSPACE_SKIN_READ);
+      if (!this.alive || generation !== this.generation || epoch !== this.documentEpoch) {
+        return;
+      }
+      this.consume(text);
+    } catch (_) {
+      // 页面还没收口时继续等下一拍，超时由 deadline 兜底。
+    } finally {
+      if (generation === this.generation && epoch === this.documentEpoch) {
+        this.busy = false;
+      }
+    }
+  }
+
+  private consume(text: string): void {
+    const parsed: Object | undefined = parseJson(text);
+    const value: Object | undefined = typeof parsed === 'string' ? parseJson(parsed) : parsed;
+    const state: string = getString(value, 'state') ?? '';
+    if (state === 'failed') {
+      this.discard();
+      return;
+    }
+    if (state !== 'ready') {
+      return;
+    }
+    const backdrop: string = skinImage(getString(value, 'backdrop') ?? '');
+    const trim: string = skinImage(getString(value, 'trim') ?? '');
+    if (backdrop.length === 0) {
+      this.discard();
+      return;
+    }
+    // 成功收图后不再保留浏览器：隐藏 ArkWeb 立即从树里移除。
+    this.stop();
+    this.webMounted = false;
+    this.controllerAttached = false;
+    this.readyDoc = false;
+    this.origin = '';
+    this.target = '';
+    this.backdrop = backdrop;
+    this.trim = trim;
+  }
+
+  /** 主文档只认同源，且不是空页 / srcdoc。 */
+  private acceptDocument(href: string): boolean {
+    if (this.origin.length === 0 || href.length === 0 || href === 'about:blank' || href === 'about:srcdoc') {
+      return false;
+    }
+    try {
+      return url.URL.parseURL(href).origin === this.origin;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /** 外源主帧一律取消；子帧保持页面自己的需要。 */
+  private intercept(event: OnLoadInterceptEvent): boolean {
+    const href: string = event.data.getRequestUrl();
+    if (href === 'about:blank' || href === 'about:srcdoc') {
+      return false;
+    }
+    if (!event.data.isMainFrame()) {
+      return false;
+    }
+    if (this.origin.length === 0) {
+      return true;
+    }
+    try {
+      return url.URL.parseURL(href).origin !== this.origin;
+    } catch (_) {
+      return true;
+    }
+  }
+
+  private startScripts(): Array<ScriptItem> {
+    if (this.origin.length === 0) {
+      return [];
+    }
+    try {
+      const script: string = desktopWorkspaceSkinStart(this.origin, this.appearance);
+      if (script.length === 0) {
+        return [];
+      }
+      const item: ScriptItem = { script: script, scriptRules: ['*'] };
+      return [item];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  /** 隐藏的 1vp 采集器：不可见、不可命中、从辅助树隐藏，也不参与布局。 */
+  @Builder
+  private probeWeb() {
+    Web({ src: 'about:blank', controller: this.controller, incognitoMode: true })
+      .width('100%')
+      .height(1)
+      .opacity(0)
+      .position({ x: 0, y: 0 })
+      .hitTestBehavior(HitTestMode.None)
+      .accessibilityLevel('no-hide-descendants')
+      .javaScriptAccess(true)
+      .domStorageAccess(true)
+      .databaseAccess(false)
+      .fileAccess(false)
+      .geolocationAccess(false)
+      .darkMode(WebDarkMode.Auto)
+      .forceDarkAccess(false)
+      .mixedMode(MixedMode.None)
+      .allowWindowOpenMethod(false)
+      .multiWindowAccess(false)
+      .runJavaScriptOnDocumentStart(this.startScripts())
+      .onControllerAttached((): void => {
+        this.controllerAttached = true;
+        this.load();
+      })
+      .onPageBegin((_event: OnPageBeginEvent): void => {
+        this.documentEpoch += 1;
+        this.readyDoc = false;
+        this.busy = false;
+        this.deadline = Date.now() + SKIN_TIMEOUT_MS;
+      })
+      .onPageEnd((event: OnPageEndEvent): void => {
+        if (!this.alive || !this.webMounted || !this.acceptDocument(event.url)) {
+          return;
+        }
+        this.readyDoc = true;
+        this.deadline = Date.now() + SKIN_TIMEOUT_MS;
+        this.poll().catch((): void => {});
+      })
+      .onErrorReceive((event: OnErrorReceiveEvent): void => {
+        if (this.alive && event.request.isMainFrame()) {
+          this.discard();
+        }
+      })
+      .onHttpErrorReceive((event: OnHttpErrorReceiveEvent): void => {
+        if (this.alive && event.request.isMainFrame() && event.response.getResponseCode() >= 400) {
+          this.discard();
+        }
+      })
+      .onRenderExited((_event: OnRenderExitedEvent): void => {
+        if (this.alive) {
+          this.discard();
+        }
+      })
+      .onLoadIntercept((event: OnLoadInterceptEvent): boolean => this.intercept(event))
+      .onPermissionRequest((event: OnPermissionRequestEvent): void => {
+        event.request.deny();
+      })
+  }
+
+  build() {
+    Stack({ alignContent: Alignment.Top }) {
+      if (this.backdrop.length > 0) {
+        // 原版背景铺满，降低不透明度保证上方原生文字仍然耐读。
+        Image(this.backdrop)
+          .width('100%')
+          .height('100%')
+          .objectFit(ImageFit.Cover)
+          .opacity(0.36)
+          .draggable(false)
+          .hitTestBehavior(HitTestMode.None)
+          .accessibilityLevel('no-hide-descendants')
+      }
+      if (this.trim.length > 0) {
+        // 复用插件的横向平铺方式，把装饰限定在原生会话标题区内。
+        Column()
+          .width('100%')
+          .height(36)
+          .backgroundImage(this.trim, ImageRepeat.X)
+          .backgroundImageSize({ height: 149 })
+          .backgroundImagePosition({ x: 0, y: -4 })
+          .clip(true)
+          .opacity(0.42)
+          .hitTestBehavior(HitTestMode.None)
+          .accessibilityLevel('no-hide-descendants')
+      }
+      if (this.webMounted) {
+        this.probeWeb()
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .hitTestBehavior(HitTestMode.None)
+    .accessibilityLevel('no-hide-descendants')
+  }
+}

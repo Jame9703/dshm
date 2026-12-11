@@ -43,6 +43,7 @@ import { DesktopFileSearchPreferenceBook } from '../desktop/DesktopFileSearchPre
 import type { DesktopDocumentViewState } from '../desktop/DesktopDocumentZoomModel';
 import lazy { DesktopChangesPane } from '../desktop/DesktopChangesPane';
 import { DesktopChangeLocation, DesktopChangeTarget } from '../desktop/DesktopArtifacts';
+import { DesktopOriginalSkin } from '../desktop/DesktopOriginalSkin';
 import { DesktopPlanPreviewPane } from '../desktop/DesktopPlanPreviewPane';
 import { desktopSubmittedPlanTitle } from '../desktop/DesktopPlan';
 import type { DesktopPlanDocument } from '../desktop/DesktopPlan';
@@ -12214,7 +12215,18 @@ struct DesktopWorkspace {
                 }
                 .layoutWeight(1).height('100%').justifyContent(FlexAlign.Center)
               } else {
-                this.SessionContent()
+                // 原版皮肤绘制在会话内容下方，保持原生会话的布局和命中范围。
+                Stack({ alignContent: Alignment.TopStart }) {
+                  if (this.pageVisible && this.ready && this.data !== undefined) {
+                    DesktopOriginalSkin({
+                      launchUrl: this.hostUrl,
+                      appearance: this.appearance,
+                      host: this.data.actions
+                    })
+                  }
+                  this.SessionContent()
+                }
+                .width('100%').height('100%').layoutWeight(1)
               }
             }
             .layoutWeight(1).height('100%').backgroundColor($r('app.color.workspace_canvas'))

@@ -1,0 +1,94 @@
+/** Read the active third-party skin in an isolated, same-origin document. */
+const MAX_SKIN_IMAGE_BYTES: number = 384 * 1024;
+export const DESKTOP_WORKSPACE_SKIN_IMAGE_CHARS: number = Math.ceil(MAX_SKIN_IMAGE_BYTES / 3) * 4 + 32;
+const FAILED: string = '{"state":"failed","backdrop":"","trim":""}';
+
+export function desktopWorkspaceSkinStart(origin: string, appearance: string): string {
+  return `(function () {
+    if (window.top !== window || location.origin !== ${JSON.stringify(origin)}) return;
+    globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__ = 'workspace-skin';
+    const appearance = ${JSON.stringify(appearance)};
+    const limit = ${MAX_SKIN_IMAGE_BYTES};
+    let result = { state: 'pending', backdrop: '', trim: '' };
+    let fetching = false;
+
+    function hideWorkbench() {
+      if (!document.documentElement) return false;
+      const style = document.createElement('style');
+      style.textContent = '#root,body::before,body::after{display:none!important}';
+      (document.head || document.documentElement).appendChild(style);
+      return true;
+    }
+    if (!hideWorkbench()) document.addEventListener('readystatechange', hideWorkbench, { once: true });
+
+    function asset(value) {
+      const match = /^url\\(["']?(.*?)["']?\\)$/.exec(value.trim());
+      if (!match) return null;
+      const base = new URL('skin-assets/maid-atelier/', document.baseURI);
+      const url = new URL(match[1], document.baseURI);
+      const name = url.pathname.slice(base.pathname.length);
+      if (base.origin !== location.origin || url.origin !== location.origin || url.username || url.password ||
+          url.search || url.hash || !url.pathname.startsWith(base.pathname) ||
+          !/^[0-9a-f]{64}\\.(webp|png|jpg)$/.test(name)) return null;
+      return url;
+    }
+
+    async function readImage(url) {
+      const response = await fetch(url, { credentials: 'same-origin', redirect: 'error' });
+      const mime = url.pathname.endsWith('.webp') ? 'image/webp' :
+        (url.pathname.endsWith('.png') ? 'image/png' : 'image/jpeg');
+      if (response.status !== 200 || response.headers.get('Content-Type')?.split(';')[0].trim() !== mime ||
+          Number(response.headers.get('Content-Length')) > limit || !response.body) throw Error('skin asset');
+      const reader = response.body.getReader();
+      const chunks = [];
+      let bytes = 0;
+      try {
+        for (;;) {
+          const part = await reader.read();
+          if (part.done) break;
+          bytes += part.value.byteLength;
+          if (bytes > limit) throw Error('skin asset size');
+          chunks.push(part.value);
+        }
+      } finally {
+        if (bytes > limit) await reader.cancel();
+        reader.releaseLock();
+      }
+      if (!bytes) throw Error('empty skin asset');
+      return new Promise((resolve, reject) => {
+        const file = new FileReader();
+        file.onload = () => resolve(file.result);
+        file.onerror = () => reject(file.error);
+        file.readAsDataURL(new Blob(chunks, { type: mime }));
+      });
+    }
+
+    function begin() {
+      const body = document.body;
+      if (!body?.hasAttribute('data-dsh-maid-atelier')) return;
+      if ((appearance === 'dark' || appearance === 'light') &&
+          body.hasAttribute('data-ds-dark-theme') !== (appearance === 'dark')) {
+        body.toggleAttribute('data-ds-dark-theme', appearance === 'dark');
+        return;
+      }
+      const style = getComputedStyle(body);
+      const backdrop = asset(style.getPropertyValue('--maid-palace-art'));
+      if (!backdrop) return;
+      const trim = asset(style.getPropertyValue('--maid-top-trim-art'));
+      fetching = true;
+      Promise.all([readImage(backdrop), trim ? readImage(trim).catch(() => '') : ''])
+        .then(([background, ornament]) => { result = { state: 'ready', backdrop: background, trim: ornament }; })
+        .catch(() => { result.state = 'failed'; });
+    }
+
+    Object.defineProperty(globalThis, '__DSHM_WORKSPACE_SKIN_READ__', { value: () => {
+      try {
+        if (!fetching && result.state === 'pending') begin();
+        return JSON.stringify(result);
+      } catch (_) { return '${FAILED}'; }
+    } });
+  })();`;
+}
+
+export const DESKTOP_WORKSPACE_SKIN_READ: string =
+  `(typeof globalThis.__DSHM_WORKSPACE_SKIN_READ__ === 'function' ? globalThis.__DSHM_WORKSPACE_SKIN_READ__() : '${FAILED}')`;
