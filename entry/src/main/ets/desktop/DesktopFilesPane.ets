@@ -31,6 +31,7 @@ import lazy { DesktopDelimitedPreview } from './DesktopDelimitedPreview';
 import { DesktopWorkbook, desktopWorkbookFormat, readDesktopWorkbook } from './DesktopWorkbookModel';
 import lazy { DesktopWorkbookPreview } from './DesktopWorkbookPreview';
 import { DesktopFileContextAction, DesktopFileContextItem, desktopFileContextCopyPath, desktopFileContextPathItems,
+  desktopOriginalFileActionPath,
   desktopFileContextTransferItems } from './DesktopFileContextModel';
 import lazy { DesktopPdfPreview } from './DesktopPdfPreview';
 import lazy { DesktopImageFilePreview } from './DesktopImageFilePreview';
@@ -158,6 +159,7 @@ export struct DesktopFilesPane {
   onHide: () => void = (): void => {};
   onOpenFile?: (path: string, name: string) => void;
   onOpenFileIn?: (path: string, name: string, floating: boolean) => void;
+  onOriginalFileActions?: (session: string, path: string, root: string, isDir: boolean) => void;
   @Prop canReferenceWorkspaceFile: boolean = false;
   readDocumentView?: () => DesktopDocumentViewState | undefined;
   onDocumentView?: (view: DesktopDocumentViewState) => void;
@@ -218,6 +220,7 @@ export struct DesktopFilesPane {
   private fileMenuSerial: number = 0;
   private fileMenuRequestKey: string = '';
   private pendingFileAction?: PendingWorkspaceFileAction;
+  private pendingOriginalFileAction: boolean = false;
   private fileMenuRead?: RpcCancellation;
   private fileAssociationUnsubscribe?: () => void;
   private readonly navigatorScroller: Scroller = new Scroller();
@@ -1421,6 +1424,7 @@ export struct DesktopFilesPane {
     this.fileAssociationUnsubscribe?.();
     this.fileAssociationUnsubscribe = undefined;
     this.pendingFileAction = undefined;
+    this.pendingOriginalFileAction = false;
     this.fileMenu = undefined;
   }
 
@@ -1432,8 +1436,17 @@ export struct DesktopFilesPane {
     const menu = this.fileMenu;
     if (menu === undefined || menu.serial !== serial) { return; }
     const action = this.pendingFileAction;
+    const original = this.pendingOriginalFileAction &&
+      this.fileMenuCurrent(menu.target, serial, menu.session, menu.root, menu.host) ?
+      this.originalActionPath(menu) : '';
     this.cancelFileMenu();
-    if (action !== undefined) { this.runFileAction(menu, action.action, action.application); }
+    if (original.length > 0) {
+      this.onOriginalFileActions?.(menu.session, original, menu.root.replace(/\\/g, '/'), menu.target.directory);
+    } else if (action !== undefined) { this.runFileAction(menu, action.action, action.application); }
+  }
+
+  private originalActionPath(menu: WorkspaceFileMenu | undefined): string {
+    return menu === undefined ? '' : desktopOriginalFileActionPath(menu.root, menu.copyPath || menu.target.path);
   }
 
   private async runFileAction(menu: WorkspaceFileMenu, action: DesktopFileContextAction, application: string): Promise<void> {
@@ -1601,6 +1614,13 @@ export struct DesktopFilesPane {
         MenuItemGroup() {
           this.FileContextItem(DesktopFileContextAction.ADD_TO_CHAT, this.canReferenceWorkspaceFile && !!this.fileMenu?.copyPath,
             this.fileMenu?.serial ?? -1, '')
+        }
+      }
+      if (this.onOriginalFileActions !== undefined && this.originalActionPath(this.fileMenu).length > 0) {
+        MenuItemGroup() {
+          MenuItem({ content: $r('app.string.desktop_native_plugin_shell_title'),
+            startIcon: $r('app.media.dsh_plugin_pinwheel_outline') })
+            .key('desktopFileContext-original-actions').onClick((): void => { this.pendingOriginalFileAction = true; })
         }
       }
     }.width(216)

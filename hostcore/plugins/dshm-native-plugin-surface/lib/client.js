@@ -5318,6 +5318,154 @@ function applySettingsMode(ctx, mode = MODE_SETTINGS) {
  *
  * @param ctx - 客户端根上下文。
  */
+const MODE_FILE_ACTIONS = 'file-actions';
+
+function readFileActionRow() {
+	const value = globalThis.__DSHM_NATIVE_PLUGIN_FILE_ACTION_TARGET__;
+	const sessionId = readSessionId();
+	const absolute = path => typeof path === 'string' && path.length <= 4096
+		&& /^(?:\/|[A-Za-z]:[\\/])/.test(path) && !/[\u0000-\u001f\u007f]/.test(path);
+	if (!isRecord(value) || sessionId.length === 0 || !absolute(value.path) || typeof value.isDir !== 'boolean'
+		|| (value.root !== '' && value.root !== undefined && !absolute(value.root))) return null;
+	return { path: value.path, root: value.root || undefined, sessionId, isDir: value.isDir };
+}
+
+function fileActionApplies(action, row) {
+	if (!action || typeof action.id !== 'string' || action.id.length === 0 || typeof action.run !== 'function'
+		|| (row.isDir && action.dirs !== true)) return false;
+	try {
+		return typeof action.when !== 'function' || action.when(row) === true;
+	} catch (error) {
+		return false;
+	}
+}
+
+function fileActionLabel(action) {
+	try {
+		const label = typeof action.label === 'function' ? action.label() : action.label;
+		return typeof label === 'string' && label.trim() ? label : action.id;
+	} catch (error) {
+		return action.id;
+	}
+}
+
+function applyFileActionsMode(ctx) {
+	activeMode = MODE_FILE_ACTIONS;
+	const row = readFileActionRow();
+	const prefix = 'html[' + MODE_ATTR + '="' + MODE_FILE_ACTIONS + '"]';
+	const css = prefix + ',' + prefix + ' body,' + prefix + ' div:has(> [data-shell-bottom])'
+		+ '{background:transparent!important;box-shadow:none!important}'
+		+ prefix + ' div:has(> [data-shell-bottom])>:not([data-shell-overlay]){display:none!important}';
+
+	ctx.effect(() => {
+		const root = document.documentElement;
+		root.setAttribute(MODE_ATTR, MODE_FILE_ACTIONS);
+		const style = document.createElement('style');
+		style.textContent = css;
+		document.head.appendChild(style);
+
+		let alive = true;
+		let opened = false;
+		let service;
+		let items = [];
+		let runningItem;
+		let phase = 'loading';
+		let failure = '';
+		let settledAt = 0;
+		let seenEffect = false;
+		const deadline = Date.now() + 10000;
+		const adopted = () => row !== null && ctx.sidebarRight?.mounted.getSnapshot() === row.sessionId
+			&& dockActions(ctx, row.sessionId) !== undefined;
+
+		const fill = () => {
+			items = service.getFileActions().filter(action => fileActionApplies(action, row))
+				.map(action => ({ id: action.id, label: fileActionLabel(action) }));
+		};
+
+		const bind = () => {
+			if (phase !== 'loading') return;
+			if (row === null || Date.now() >= deadline) {
+				phase = 'empty';
+				return;
+			}
+			if (!opened) opened = openSessionOnce(row.sessionId);
+			if (!opened || !adopted()) return;
+			service = ctx.get('betterSidebar');
+			if (typeof service?.getFileActions !== 'function') return;
+			fill();
+			phase = 'menu';
+		};
+
+		const fail = message => {
+			if (!alive) return;
+			const clean = typeof message === 'string' ? message.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 240) : '';
+			failure = clean || 'file-action-failed';
+		};
+
+		const settle = () => {
+			if (!alive) return;
+			settledAt = Date.now();
+			phase = failure ? 'failed' : 'settled';
+		};
+
+		const bridge = {
+			mode: MODE_FILE_ACTIONS,
+			snapshot() {
+				try { bind(); } catch (error) { phase = 'empty'; }
+				const selected = phase === 'running' || phase === 'settled' || phase === 'failed';
+				const effect = selected ? readOriginalOverlay() : { visible: false, modal: false };
+				if (effect.visible) seenEffect = true;
+				if (phase === 'settled' && !effect.visible
+					&& (seenEffect || Date.now() - settledAt >= MENU_SELECT_GRACE_MS)) phase = 'done';
+				if (phase !== 'loading' && opened && row !== null
+					&& ctx.sidebarRight?.mounted.getSnapshot() !== row.sessionId) phase = 'done';
+				return {
+					mode: MODE_FILE_ACTIONS,
+					ready: phase !== 'loading',
+					selected: row?.path ?? '',
+					sessionId: row?.sessionId ?? '',
+					menuOpen: phase === 'menu' || phase === 'empty' || phase === 'failed' || phase === 'running',
+					menuItems: phase === 'menu' ? items : (phase === 'running' ? [runningItem] : []),
+					overlayVisible: effect.visible,
+					overlayInteractive: effect.modal,
+					error: phase === 'failed' ? 'file-action:' + failure : '',
+					closeRequested: phase === 'done'
+				};
+			},
+			select(id) {
+				if (!alive || phase !== 'menu' || !adopted()) return false;
+				const item = items.find(entry => entry.id === id);
+				if (!item) return false;
+				const action = service.getFileActions().find(entry => entry.id === id);
+				if (!fileActionApplies(action, row)) {
+					fill();
+					return false;
+				}
+				runningItem = { ...item, disabled: true };
+				phase = 'running';
+				try {
+					Promise.resolve(action.run({ ...row, fail })).then(settle, error => {
+						fail(error?.message);
+						settle();
+					});
+				} catch (error) {
+					fail(error?.message);
+					settle();
+				}
+				return true;
+			}
+		};
+		globalThis[SURFACE_GLOBAL] = bridge;
+
+		return () => {
+			alive = false;
+			if (globalThis[SURFACE_GLOBAL] === bridge) delete globalThis[SURFACE_GLOBAL];
+			if (root.getAttribute(MODE_ATTR) === MODE_FILE_ACTIONS) root.removeAttribute(MODE_ATTR);
+			style.remove();
+		};
+	}, PKG + ': native original file action menu');
+}
+
 const MODE_FILE_VIEWER = 'file-viewer';
 const FILE_VIEWER_PANEL_ATTR = 'data-dshm-native-file-viewer-panel';
 const STOCK_BETTER_FILE_VIEWERS = new Set(['markdown', 'html', 'media', 'jsonl', 'code']);
@@ -6881,6 +7029,10 @@ function apply(ctx) {
 	const mode = readMode();
 	if (mode === MODE_SETTINGS || mode === MODE_GENERAL_EXTENSIONS) {
 		applySettingsMode(ctx, mode);
+		return;
+	}
+	if (mode === MODE_FILE_ACTIONS) {
+		applyFileActionsMode(ctx);
 		return;
 	}
 	if (mode === MODE_FILE_VIEWER) {

@@ -151,6 +151,7 @@ import { DESKTOP_NATIVE_PLUGIN_MODE_COMMAND_MENU, DESKTOP_NATIVE_PLUGIN_MODE_MAI
   DESKTOP_NATIVE_PLUGIN_MODE_USER_BEFORE,
   DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_SESSION_DETAILS,
   DESKTOP_NATIVE_PLUGIN_MODE_HERO_OPTIONS,
+  DESKTOP_NATIVE_PLUGIN_MODE_FILE_ACTIONS,
   DesktopNativePluginSurface, desktopNativePluginTarget,
   desktopNativePluginAssistantTargetJson } from '../desktop/DesktopNativePluginSurface';
 import { DesktopBrowserHistory } from '../desktop/DesktopBrowserHistory';
@@ -2950,6 +2951,20 @@ struct DesktopWorkspace {
   }
 
   /**
+   * 原生文件面板的「原版文件动作」回调：与原版用户消息前段共用同一份插件壳，
+   * 只在没有既有浮层、会话仍是当前真实会话且路径非空时打开 file-actions 浮层。
+   */
+  private openOriginalFileActions(session: string, path: string, root: string,
+    isDir: boolean): void {
+    if (path.length === 0 || this.pluginShellTarget.length !== 0 ||
+      !this.pluginShellAvailable(session)) { return; }
+    const target: string = '{"path":' + JSON.stringify(path) + ',"root":' + JSON.stringify(root) +
+      ',"isDir":' + JSON.stringify(isDir) + '}';
+    this.openPluginShellTarget(target, 'file-actions', session, false, path,
+      DESKTOP_NATIVE_PLUGIN_MODE_FILE_ACTIONS);
+  }
+
+  /**
    * 全局菜单入口的可用性：当前主区会话必须**就是这个真实会话**（不是种子页 / 已归档），
    * 且宿主在线（`ready` + 可加载的启动地址）。与 `pluginLaunchUrl` 的口径一致。
    */
@@ -2997,6 +3012,10 @@ struct DesktopWorkspace {
     }
     if (this.pluginShellTargetKind === 'user-before') {
       return this.pluginShellMode === DESKTOP_NATIVE_PLUGIN_MODE_USER_BEFORE &&
+        this.pluginShellSession.length > 0 && this.pluginShellSession === this.sessionId;
+    }
+    if (this.pluginShellTargetKind === 'file-actions') {
+      return this.pluginShellMode === DESKTOP_NATIVE_PLUGIN_MODE_FILE_ACTIONS &&
         this.pluginShellSession.length > 0 && this.pluginShellSession === this.sessionId;
     }
     if (this.pluginShellTargetKind === 'action-card') {
@@ -11475,6 +11494,11 @@ struct DesktopWorkspace {
           },
           onOpenFileIn: (path: string, name: string, floating: boolean): void => {
             this.openArtifactIn(index, tab, path, name, floating);
+          },
+          onOriginalFileActions: (session: string, path: string, root: string, isDir: boolean): void => {
+            if (session === (tab.sourceSessionId ?? this.sessionId) && this.dockTabShown(index, tab.id)) {
+              this.openOriginalFileActions(session, path, root, isDir);
+            }
           },
           canReferenceWorkspaceFile: this.fileMenuCanReference(tab.sourceSessionId ?? this.sessionId),
           onReferenceWorkspaceFile: (path: string): void => {

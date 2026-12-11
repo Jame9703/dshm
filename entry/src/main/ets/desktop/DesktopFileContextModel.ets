@@ -18,6 +18,18 @@ export function desktopFileContextCopyPath(root: string, path: string): string {
   return root.replace(new RegExp('/+$'), '') + '/' + path;
 }
 
+export function desktopOriginalFileActionPath(root: string, path: string): string {
+  const absolute = /^(?:\/|[A-Za-z]:\/)/;
+  const controls = /[\u0000-\u001f\u007f]/;
+  const file = path.replace(/\\/g, '/');
+  const base = root.replace(/\\/g, '/');
+  if (controls.test(file) || controls.test(base)) { return ''; }
+  if (absolute.test(file)) { return file; }
+  if (!absolute.test(base)) { return ''; }
+  if (file === '.') { return base; }
+  return desktopWorkspaceRelativePath(file) ? base.replace(/\/+$/, '') + '/' + file : '';
+}
+
 export function desktopFileContextPathItems(directory: boolean, canLocate: boolean,
   validFile: boolean, canCopyPath: boolean): DesktopFileContextItem[] {
   if (directory) {

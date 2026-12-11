@@ -49,6 +49,7 @@ export const DESKTOP_NATIVE_PLUGIN_SECTION: string = 'settings.native-plugin-int
 export const DESKTOP_NATIVE_PLUGIN_MODE_SETTINGS: string = 'settings';
 export const DESKTOP_NATIVE_PLUGIN_MODE_RIGHT_DOCK: string = 'right-dock';
 export const DESKTOP_NATIVE_PLUGIN_MODE_FILE_VIEWER: string = 'file-viewer';
+export const DESKTOP_NATIVE_PLUGIN_MODE_FILE_ACTIONS: string = 'file-actions';
 /** 主区插件面板：插件独立注册的 WebUI 主面板，嵌在原生工作台的内容区。 */
 export const DESKTOP_NATIVE_PLUGIN_MODE_MAIN_PANEL: string = 'main-panel';
 /**
@@ -283,6 +284,9 @@ export function emptyDesktopNativePluginSnapshot(): DesktopNativePluginSnapshot 
  * 透传任意字符串等于把"宿主长什么样"交给外部输入。
  */
 export function desktopNativePluginSurfaceMode(value: string): string {
+  if (value === DESKTOP_NATIVE_PLUGIN_MODE_FILE_ACTIONS) {
+    return DESKTOP_NATIVE_PLUGIN_MODE_FILE_ACTIONS;
+  }
   if (value === DESKTOP_NATIVE_PLUGIN_MODE_FILE_VIEWER) {
     return DESKTOP_NATIVE_PLUGIN_MODE_FILE_VIEWER;
   }
@@ -879,6 +883,7 @@ export struct DesktopNativePluginSurface {
   private assistantTargetJson: string = '';
   private fileTargetPath: string = '';
   private fileTargetJson: string = '';
+  private fileActionJson: string = '';
   /** action-card 的已校验单卡 id；其它模式恒为空串。 */
   private actionCardId: string = '';
   /** 选择被页面拒绝时的提示；加载失败另有整块失败卡。 */
@@ -977,6 +982,7 @@ export struct DesktopNativePluginSurface {
     this.assistantTargetJson = '';
     this.fileTargetPath = '';
     this.fileTargetJson = '';
+    this.fileActionJson = '';
     this.actionCardId = '';
     this.bridgeDeadline = 0;
     this.sections = [];
@@ -995,6 +1001,23 @@ export struct DesktopNativePluginSurface {
       this.origin = '';
       this.surfaceState = STATE_UNAVAILABLE;
       return;
+    }
+    if (this.fileActionsMode()) {
+      const file = parseJson(this.menuTarget);
+      const path: string = getString(file, 'path') ?? '';
+      const root: string = getString(file, 'root') ?? '';
+      const directory = getBoolean(file, 'isDir');
+      const absolute = /^(?:\/|[a-zA-Z]:[\\/])/;
+      const controls = /[\u0000-\u001f\u007f]/;
+      if (this.sessionId.trim().length === 0 || path.length > 4096 || !absolute.test(path) ||
+        controls.test(path) || root.length > 4096 || (root.length > 0 && (!absolute.test(root) || controls.test(root))) ||
+        directory === undefined) {
+        this.fail();
+        return;
+      }
+      const target: Record<string, Object> = { 'path': path, 'root': root, 'isDir': directory };
+      this.fileTargetPath = path;
+      this.fileActionJson = JSON.stringify(target);
     }
     if (this.fileViewerMode()) {
       const file = parseJson(this.menuTarget);
@@ -1143,7 +1166,11 @@ export struct DesktopNativePluginSurface {
 
   /** 原版斜杠命令投影：与原生菜单共用行渲染，但**不**带「显示原版菜单」兜底。 */
   private commandMenuMode(): boolean {
-    return desktopNativePluginSurfaceMode(this.mode) === DESKTOP_NATIVE_PLUGIN_MODE_COMMAND_MENU;
+    return desktopNativePluginSurfaceMode(this.mode) === DESKTOP_NATIVE_PLUGIN_MODE_COMMAND_MENU || this.fileActionsMode();
+  }
+
+  private fileActionsMode(): boolean {
+    return desktopNativePluginSurfaceMode(this.mode) === DESKTOP_NATIVE_PLUGIN_MODE_FILE_ACTIONS;
   }
 
   /** 工作台浮层共用"无原生标题、透明底、失败卡"的外壳。 */
@@ -1234,7 +1261,7 @@ export struct DesktopNativePluginSurface {
     const session: string = JSON.stringify(this.sessionId);
     const hostMode: string = desktopNativePluginSurfaceMode(this.mode);
     const sessionAssignment: string = hostMode === DESKTOP_NATIVE_PLUGIN_MODE_RIGHT_DOCK ||
-      hostMode === DESKTOP_NATIVE_PLUGIN_MODE_FILE_VIEWER ||
+      hostMode === DESKTOP_NATIVE_PLUGIN_MODE_FILE_VIEWER || hostMode === DESKTOP_NATIVE_PLUGIN_MODE_FILE_ACTIONS ||
       hostMode === DESKTOP_NATIVE_PLUGIN_MODE_CONVERSATION_VIEWS ||
       hostMode === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_HEADER ||
       hostMode === DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY ||
@@ -1273,6 +1300,8 @@ export struct DesktopNativePluginSurface {
       `globalThis.__DSHM_NATIVE_PLUGIN_COMMAND_LEADING__ = ${this.commandLeading ? 'true' : 'false'};` : '';
     const fileTarget: string = this.fileViewerMode() && this.fileTargetJson.length > 0 ?
       `globalThis.__DSHM_NATIVE_PLUGIN_FILE_TARGET__ = ${this.fileTargetJson};` : '';
+    const fileAction: string = this.fileActionsMode() && this.fileActionJson.length > 0 ?
+      `globalThis.__DSHM_NATIVE_PLUGIN_FILE_ACTION_TARGET__ = ${this.fileActionJson};` : '';
     const script: string = `if (window === window.top) { try {
       globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__ = ${mode};
       ${sessionAssignment}
@@ -1281,6 +1310,7 @@ export struct DesktopNativePluginSurface {
       ${actionCardId}
       ${commandLeading}
       ${fileTarget}
+      ${fileAction}
     } catch (err) {} }`;
     const item: ScriptItem = { script: script, scriptRules: ['*'] };
     return [item];
@@ -1289,6 +1319,7 @@ export struct DesktopNativePluginSurface {
   private snapshotScript(): string {
     const origin: string = JSON.stringify(this.origin);
     const requireFileViewer: string = this.fileViewerMode() ? 'true' : 'false';
+    const requireFileActions: string = this.fileActionsMode() ? 'true' : 'false';
     const empty: string = JSON.stringify({ ready: false, sections: [], selected: "", closeRequested: false,
       menuOpen: false, menuItems: [], overlayVisible: false, overlayInteractive: false, error: "",
       attachmentRequested: false, commandDraftKind: "", commandDraftText: "", commandDraftContinue: false,
@@ -1300,7 +1331,8 @@ export struct DesktopNativePluginSurface {
           return ${JSON.stringify(empty)};
         }
         var api = globalThis.__DSHM_NATIVE_PLUGIN_SURFACE__;
-        if (!api || typeof api.snapshot !== "function" || (${requireFileViewer} && api.mode !== "file-viewer")) {
+        if (!api || typeof api.snapshot !== "function" || (${requireFileViewer} && api.mode !== "file-viewer") ||
+            (${requireFileActions} && api.mode !== "file-actions")) {
           return ${JSON.stringify(empty)};
         }
         var value = api.snapshot();
@@ -1365,11 +1397,12 @@ export struct DesktopNativePluginSurface {
 
   private selectScript(id: string): string {
     const origin: string = JSON.stringify(this.origin);
+    const requireFileActions: string = this.fileActionsMode() ? 'true' : 'false';
     return `(function () {
       try {
         if (window.location.origin !== ${origin}) { return false; }
         var api = globalThis.__DSHM_NATIVE_PLUGIN_SURFACE__;
-        if (!api || typeof api.select !== "function") { return false; }
+        if (!api || typeof api.select !== "function" || (${requireFileActions} && api.mode !== "file-actions")) { return false; }
         return api.select(${JSON.stringify(id)}) === true;
       } catch (err) {
         return false;
@@ -1461,6 +1494,27 @@ export struct DesktopNativePluginSurface {
 
   private consume(text: string): void {
     const snapshot: DesktopNativePluginSnapshot = parseDesktopNativePluginSnapshot(text);
+    if (this.fileActionsMode()) {
+      if (this.fileTargetPath.length === 0 || snapshot.selected !== this.fileTargetPath ||
+        snapshot.sessionId !== this.sessionId) { return; }
+      this.applyOverlaySnapshot(snapshot);
+      if (snapshot.closeRequested) {
+        if (!this.closedOnce) {
+          this.closedOnce = true;
+          this.onClose();
+        }
+        return;
+      }
+      if (snapshot.error.startsWith('file-action:')) {
+        const failure: string = snapshot.error.slice('file-action:'.length);
+        this.notice = failure === 'file-action-failed' ?
+          this.text($r('app.string.desktop_native_plugin_shell_failed')) : failure.slice(0, 240);
+      }
+      const wasCloseNeeded: boolean = this.commandCloseFocusNeeded();
+      if (snapshot.ready) { this.surfaceState = STATE_READY; }
+      if (!wasCloseNeeded && this.commandCloseFocusNeeded()) { this.scheduleMenuFocus(); }
+      return;
+    }
     if (this.fileViewerMode()) {
       const exact: boolean = this.fileTargetPath.length > 0 && snapshot.selected === this.fileTargetPath &&
         snapshot.sessionId === this.sessionId;
@@ -2389,6 +2443,9 @@ export struct DesktopNativePluginSurface {
 
   private emptyRes(): Resource {
     const mode: string = desktopNativePluginSurfaceMode(this.mode);
+    if (mode === DESKTOP_NATIVE_PLUGIN_MODE_FILE_ACTIONS) {
+      return $r('app.string.desktop_native_plugin_file_actions_empty');
+    }
     if (mode === DESKTOP_NATIVE_PLUGIN_MODE_COMMAND_MENU) {
       return $r('app.string.desktop_native_plugin_commands_empty');
     }
@@ -2989,7 +3046,7 @@ export struct DesktopNativePluginSurface {
   @Builder
   private nativeMenuCard() {
     Column({ space: 2 }) {
-      if (this.menuRowsVisible()) {
+      if (this.menuRowsVisible() && (!this.fileActionsMode() || this.menuItems.length > 0)) {
         if (this.menuPath.length > 0) {
           this.nativeMenuBackRow()
           Divider().width('100%').strokeWidth(0.5).color($r('app.color.workspace_border'))
@@ -3013,7 +3070,7 @@ export struct DesktopNativePluginSurface {
         Divider().width('100%').strokeWidth(0.5).color($r('app.color.workspace_border'))
           .margin({ left: 8, right: 8, top: 3, bottom: 3 })
       } else if (this.commandMenuMode() && this.surfaceState === STATE_READY) {
-        Text(this.emptyRes()).width('100%').fontSize(12).lineHeight(18)
+        Text(this.fileActionsMode() && this.notice.length > 0 ? this.notice : this.emptyRes()).width('100%').fontSize(12).lineHeight(18)
           .fontColor($r('sys.color.font_tertiary')).padding({ left: 8, right: 8, top: 8, bottom: 8 })
       }
       if (this.commandMenuMode()) {
@@ -3029,7 +3086,7 @@ export struct DesktopNativePluginSurface {
     .border({ width: 0.5, color: $r('app.color.workspace_border') })
     .borderRadius(16)
     .shadow({ radius: 20, offsetX: 0, offsetY: 3, color: '#17000000' })
-    .accessibilityDescription(this.commandMenuMode() ?
+    .accessibilityDescription(this.commandMenuMode() && !this.fileActionsMode() ?
       $r('app.string.desktop_native_plugin_commands_title') : $r('app.string.desktop_native_plugin_shell_title'))
   }
 

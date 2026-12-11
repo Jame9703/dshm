@@ -26,6 +26,7 @@
     { "name": "desktop_native_plugin_shell_menu", "value": "原版插件操作" },
     { "name": "desktop_native_plugin_sidebar_more", "value": "原版插件入口" },
     { "name": "desktop_native_plugin_shell_title", "value": "原版插件操作" },
+    { "name": "desktop_native_plugin_file_actions_empty", "value": "此文件暂无适用的插件操作。" },
     { "name": "desktop_native_plugin_shell_loading", "value": "正在打开原版插件操作…" },
     { "name": "desktop_native_plugin_shell_unavailable", "value": "当前没有可用的宿主地址，无法打开原版插件操作。" },
     { "name": "desktop_native_plugin_shell_failed", "value": "原版插件操作加载失败，请重试。" },

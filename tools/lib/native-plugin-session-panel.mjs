@@ -66,10 +66,17 @@ const PREVIOUS_COMPONENT_SELECTOR = '(globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MO
   + '==="session-panel"?DshmNativeSessionPanelView:ChatView)';
 
 // 只扩展当前注册 selector 的条件链，stock ChatView 仍是最终 fallback。
-const COMPONENT_SELECTOR = '(globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__'
+const PREVIOUS_FILE_VIEWER_SELECTOR = '(globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__'
   + '==="session-panel"?DshmNativeSessionPanelView'
   + ':globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__==="file-viewer"'
   + '?DshmNativeFileViewerEmptyView:ChatView)';
+
+const COMPONENT_SELECTOR = PREVIOUS_FILE_VIEWER_SELECTOR.replace(
+  '?DshmNativeFileViewerEmptyView:',
+  '||globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__==="file-actions"?DshmNativeFileViewerEmptyView:',
+);
+const PREVIOUS_FILE_VIEWER_REGISTRATION = '},' + REGISTRATION_MARKER
+  + PREVIOUS_FILE_VIEWER_SELECTOR + ')});registerFenceLayers(ctx);';
 
 const PREVIOUS_REGISTRATION_PATCHED = '},' + REGISTRATION_MARKER
   + PREVIOUS_COMPONENT_SELECTOR + ')});registerFenceLayers(ctx);';
@@ -98,7 +105,9 @@ function patchOnce(source, marker, anchor, replacement, label) {
  */
 function migratePatched(source, marker, previous, current, label) {
   if (source.includes(current)) return source;
-  if (source.includes(previous)) return source.replace(previous, () => current);
+  for (const version of Array.isArray(previous) ? previous : [previous]) {
+    if (source.includes(version)) return source.replace(version, () => current);
+  }
   if (source.includes(marker)) {
     throw new Error('[pack-core] Native plugin session-panel ' + label
       + ' migration: marker present but body differs from both the previous and current'
@@ -134,7 +143,7 @@ export function nativePluginSessionPanelRegistrationSource(source) {
   const migrated = migratePatched(
     source,
     REGISTRATION_MARKER,
-    PREVIOUS_REGISTRATION_PATCHED,
+    [PREVIOUS_FILE_VIEWER_REGISTRATION, PREVIOUS_REGISTRATION_PATCHED],
     REGISTRATION_PATCHED,
     'conversation view registration',
   );
@@ -211,6 +220,9 @@ function selfTest() {
     'registration must not add any chat flow slot');
   assert.equal(nativePluginSessionPanelRegistrationSource(registrationOnly), registrationOnly,
     'registration patch must be idempotent');
+  assert.equal(nativePluginSessionPanelRegistrationSource(
+    registrationOnly.replace(REGISTRATION_PATCHED, PREVIOUS_FILE_VIEWER_REGISTRATION),
+  ), registrationOnly, 'file-viewer-only registration must upgrade');
   assert.throws(
     () => nativePluginSessionPanelRegistrationSource(viewFixture.replace(REGISTRATION_ANCHOR, '},ChatView)});other(ctx);')),
     /hits=0/, 'missing registration anchor must fail loud',
@@ -231,7 +243,7 @@ function selfTest() {
   );
 
   // ── ④ 小 VM：注册选择、精确会话、ChatAside 实参与空值 ─────────────────────
-  const selectComponent = new Function('DshmNativeSessionPanelView', 'ChatView',
+  const selectComponent = new Function('DshmNativeSessionPanelView', 'ChatView', 'DshmNativeFileViewerEmptyView',
     `return ${COMPONENT_SELECTOR};`);
   const makeComponent = (aside, jsx) => new Function('ChatAside', 'react_jsx_runtime',
     `${COMPONENT_BODY}return DshmNativeSessionPanelView;`)(aside, jsx);
@@ -244,12 +256,14 @@ function selfTest() {
 
     for (const [mode, expected] of [
       ['session-panel', 'dshm-view'],
+      ['file-viewer', null],
+      ['file-actions', null],
       ['settings', 'stock-view'],
       [undefined, 'stock-view'],
       ['assistant-actions', 'stock-view'],
     ]) {
       globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__ = mode;
-      assert.equal(selectComponent(dshmView, stockView)(), expected,
+      assert.equal(selectComponent(dshmView, stockView, () => null)(), expected,
         `registration must select ${expected === 'dshm-view' ? 'the panel' : 'stock ChatView'} under mode ${String(mode)}`);
     }
 
