@@ -188,6 +188,7 @@ const STATE_FAILED: string = 'failed';
 const MAX_SECTIONS: number = 64;
 /** 菜单行上限：菜单模型同样来自页面，超量一律截断而不是无限建行。 */
 const MAX_MENU_ITEMS: number = 128;
+const MAX_TOAST_ACTION_REGIONS: number = 8;
 /** 分区按钮文案的字符上限：页面给的 label 只作为按钮文字，超长一律截断。 */
 const MAX_SECTION_LABEL_CHARS: number = 64;
 /** 侧栏「创建插件」草稿的字符上限：超长视为畸形动作，不交给宿主。 */
@@ -228,6 +229,13 @@ export interface DesktopNativePluginMenuItem {
   iconKey: string;
 }
 
+interface DesktopNativeToastActionRegion {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 /** `snapshot()` 的归一化结果（字段缺失时一律按"未就绪"处理）。 */
 export interface DesktopNativePluginSnapshot {
   ready: boolean;
@@ -242,6 +250,7 @@ export interface DesktopNativePluginSnapshot {
   overlayVisible: boolean;
   /** 页面浮层是否要接管输入；非模态提示为 false，输入仍交给原生控件。 */
   overlayInteractive: boolean;
+  overlayActionRegions: DesktopNativeToastActionRegion[];
   /** 页面给出的失败原因（如 `menu-empty`）；空串表示没有额外原因。 */
   error: string;
   /** 命令菜单里用户显式选中了原版 `/file` 且原版文件选择器绑定已调用（先于原生系统选择器打开）；仅 command-menu 消费。 */
@@ -271,7 +280,7 @@ export interface DesktopNativePluginSnapshot {
 
 export function emptyDesktopNativePluginSnapshot(): DesktopNativePluginSnapshot {
   return { ready: false, sections: [], selected: '', closeRequested: false,
-    menuOpen: false, menuItems: [], overlayVisible: false, overlayInteractive: false, error: '',
+    menuOpen: false, menuItems: [], overlayVisible: false, overlayInteractive: false, overlayActionRegions: [], error: '',
     attachmentRequested: false, commandDraftKind: '', commandDraftText: '', commandDraftContinue: false,
     sessionId: '', sidebarAction: '', sidebarPrompt: '',
     dockTabMenuId: '' };
@@ -687,6 +696,28 @@ export function sameDesktopNativePluginMenuItems(left: DesktopNativePluginMenuIt
  * 页面可能返回一个对象、也可能被序列化成字符串（不同页面实现）；两种都按 JSON 读。
  * 形状不认识时返回"未就绪"，**绝不**抛异常——探针不能让设置页跟着崩。
  */
+function parseToastActionRegions(root: Object): DesktopNativeToastActionRegion[] {
+  const entries = getArray(root, 'overlayActionRegions') ?? [];
+  const regions: DesktopNativeToastActionRegion[] = [];
+  for (let i = 0; i < entries.length && i < MAX_TOAST_ACTION_REGIONS; i++) {
+    const region = entries[i];
+    const x: number = getNumber(region, 'x') ?? -1;
+    const y: number = getNumber(region, 'y') ?? -1;
+    const width: number = getNumber(region, 'width') ?? -1;
+    const height: number = getNumber(region, 'height') ?? -1;
+    if (x >= 0 && y >= 0 && width > 0 && height > 0 && x + width <= 1.000001 && y + height <= 1.000001) {
+      regions.push({ x: x, y: y, width: width, height: height });
+    }
+  }
+  return regions;
+}
+
+function sameToastActionRegions(left: DesktopNativeToastActionRegion[], right: DesktopNativeToastActionRegion[]): boolean {
+  return left.length === right.length && left.every((region: DesktopNativeToastActionRegion, i: number): boolean =>
+    region.x === right[i].x && region.y === right[i].y &&
+    region.width === right[i].width && region.height === right[i].height);
+}
+
 export function parseDesktopNativePluginSnapshot(text: string): DesktopNativePluginSnapshot {
   const parsed: Object | undefined = parseJson(text);
   const root: Object | undefined = typeof parsed === 'string' ? parseJson(parsed) : parsed;
@@ -799,7 +830,7 @@ export function parseDesktopNativePluginSnapshot(text: string): DesktopNativePlu
   }
   return { ready: ready, sections: sections, selected: selected, closeRequested: closeRequested,
     menuOpen: menuOpen, menuItems: menuItems, overlayVisible: overlayVisible,
-    overlayInteractive: overlayInteractive, error: error,
+    overlayInteractive: overlayInteractive, overlayActionRegions: parseToastActionRegions(root), error: error,
     attachmentRequested: attachmentRequested, commandDraftKind: commandDraftKind,
     commandDraftText: commandDraftText, commandDraftContinue: commandDraftContinue,
     sessionId: sessionId, sidebarAction: sidebarAction, sidebarPrompt: sidebarPrompt,
@@ -893,6 +924,7 @@ export struct DesktopNativePluginSurface {
   @State private menuItems: DesktopNativePluginMenuItem[] = [];
   @State private overlayVisible: boolean = false;
   @State private overlayInteractive: boolean = false;
+  @State private overlayActionRegions: DesktopNativeToastActionRegion[] = [];
   /** 原生菜单当前浏览的父级路径（空 = 顶层）；子菜单按 parentId 取。 */
   @State private menuPath: string[] = [];
   /** 原生菜单的焦点 / 悬停行，用于高亮与键盘导航。 */
@@ -993,6 +1025,7 @@ export struct DesktopNativePluginSurface {
     this.menuItems = [];
     this.overlayVisible = false;
     this.overlayInteractive = false;
+    this.overlayActionRegions = [];
     this.menuPath = [];
     this.menuFocus = '';
     this.menuHover = '';
@@ -1370,6 +1403,41 @@ export struct DesktopNativePluginSurface {
             iconKey: typeof entry.iconKey === "string" ? entry.iconKey : ""
           });
         }
+        const overlayActionRegions = (() => {
+          if (value.overlayVisible !== true || value.overlayInteractive === true ||
+            !['native-menu', 'command-menu', 'file-actions'].includes(value.mode)) return [];
+          const toastSelector = 'body > [role="alert"][style*="--dsh-toast-hold"]';
+          const visible = (el, checkPointer) => {
+            const s = getComputedStyle(el);
+            if (s.display === 'none' || s.visibility === 'hidden' || s.visibility === 'collapse') return false;
+            if (!(parseFloat(s.opacity) > 0)) return false;
+            if (checkPointer && s.pointerEvents === 'none') return false;
+            return true;
+          };
+          const vv = window.visualViewport;
+          const ox = vv ? vv.offsetLeft : 0;
+          const oy = vv ? vv.offsetTop : 0;
+          const vw = vv ? vv.width : window.innerWidth;
+          const vh = vv ? vv.height : window.innerHeight;
+          if (!(vw > 0) || !(vh > 0) || !Number.isFinite(vw) || !Number.isFinite(vh)) return [];
+          const out = [];
+          for (const btn of document.querySelectorAll(toastSelector + ' button')) {
+            if (out.length >= ${MAX_TOAST_ACTION_REGIONS}) break;
+            if (btn.getAttribute('aria-disabled') === 'true' || btn.disabled) continue;
+            const toast = btn.closest(toastSelector);
+            if (!toast || !visible(toast, false) || !visible(btn, true)) continue;
+            const r = btn.getBoundingClientRect();
+            const left = Math.max(r.left, ox);
+            const top = Math.max(r.top, oy);
+            const right = Math.min(r.right, ox + vw);
+            const bottom = Math.min(r.bottom, oy + vh);
+            const w = right - left;
+            const h = bottom - top;
+            if (!(w > 0) || !(h > 0) || !Number.isFinite(w) || !Number.isFinite(h)) continue;
+            out.push({ x: (left - ox) / vw, y: (top - oy) / vh, width: w / vw, height: h / vh });
+          }
+          return out;
+        })();
         return JSON.stringify({
           ready: value.ready === true,
           sections: sections,
@@ -1379,6 +1447,7 @@ export struct DesktopNativePluginSurface {
           menuItems: menuItems,
           overlayVisible: value.overlayVisible === true,
           overlayInteractive: value.overlayInteractive === true,
+          overlayActionRegions: overlayActionRegions,
           error: typeof value.error === "string" ? value.error : "",
           attachmentRequested: value.attachmentRequested === true,
           commandDraftKind: typeof value.commandDraftKind === "string" ? value.commandDraftKind : "",
@@ -1766,6 +1835,9 @@ export struct DesktopNativePluginSurface {
     if (this.overlayInteractive !== snapshot.overlayInteractive) {
       this.overlayInteractive = snapshot.overlayInteractive;
     }
+    if (!sameToastActionRegions(this.overlayActionRegions, snapshot.overlayActionRegions)) {
+      this.overlayActionRegions = snapshot.overlayActionRegions;
+    }
     // 页面投影可能出现得比"打开菜单"早（同步空表 / 先给模型后开弹层）：两边任一为真即算打开。
     const nowVisible: boolean = this.menuRowsVisible();
     if (nowVisible && !wasVisible) {
@@ -2016,6 +2088,7 @@ export struct DesktopNativePluginSurface {
     this.menuItems = [];
     this.overlayVisible = false;
     this.overlayInteractive = false;
+    this.overlayActionRegions = [];
     this.menuPath = [];
     this.menuFocus = '';
     this.menuHover = '';
@@ -2736,7 +2809,8 @@ export struct DesktopNativePluginSurface {
   private webHitTest(): HitTestMode {
     if (this.fileViewerMode()) { return this.bodyReady ? HitTestMode.Default : HitTestMode.None; }
     if (this.nativeMenuMode() || this.commandMenuMode()) {
-      return this.overlayVisible && this.overlayInteractive ? HitTestMode.Default : HitTestMode.None;
+      return this.overlayVisible && (this.overlayInteractive || this.toastHasActionRegions()) ?
+        HitTestMode.Default : HitTestMode.None;
     }
     if (this.assistantActionsMode() || this.optionsOverlayMode() || this.sessionPanelMode()) {
       return this.bodyReady ? HitTestMode.Default : HitTestMode.None;
@@ -2776,7 +2850,7 @@ export struct DesktopNativePluginSurface {
   private webFocusable(): boolean {
     if (this.fileViewerMode()) { return this.bodyReady; }
     if (this.nativeMenuMode() || this.commandMenuMode()) {
-      return this.overlayVisible && this.overlayInteractive;
+      return this.overlayVisible && (this.overlayInteractive || this.toastHasActionRegions());
     }
     if (this.assistantActionsMode() || this.optionsOverlayMode() || this.sessionPanelMode()) {
       return this.bodyReady;
@@ -2790,6 +2864,28 @@ export struct DesktopNativePluginSurface {
     return true;
   }
 
+  /** 被动提示态：原生提示可见且未接管输入，整层不应吞掉按钮矩形以外的点击。 */
+  private toastOverlayOnly(): boolean {
+    return (this.nativeMenuMode() || this.commandMenuMode()) && this.overlayVisible &&
+      !this.overlayInteractive;
+  }
+
+  private toastHasActionRegions(): boolean {
+    return this.toastOverlayOnly() && this.overlayActionRegions.length > 0;
+  }
+
+  private overlayResponseRegion(): Rectangle | Rectangle[] {
+    if (!this.toastHasActionRegions()) {
+      return { x: 0, y: 0, width: '100%', height: '100%' };
+    }
+    return this.overlayActionRegions.map((region: DesktopNativeToastActionRegion): Rectangle => ({
+      x: (region.x * 100).toString() + '%',
+      y: (region.y * 100).toString() + '%',
+      width: (region.width * 100).toString() + '%',
+      height: (region.height * 100).toString() + '%'
+    }));
+  }
+
   @Builder
   private pageWeb() {
     Web({ src: 'about:blank', controller: this.controller, incognitoMode: true })
@@ -2801,6 +2897,8 @@ export struct DesktopNativePluginSurface {
       .backgroundColor(this.pageBackground())
       .opacity(this.webOpacity())
       .hitTestBehavior(this.webHitTest())
+      .responseRegion(this.overlayResponseRegion())
+      .mouseResponseRegion(this.overlayResponseRegion())
       .focusable(this.webFocusable())
       .accessibilityLevel(this.webAccessible() ? 'auto' : 'no-hide-descendants')
       .javaScriptAccess(true)
@@ -3133,13 +3231,15 @@ export struct DesktopNativePluginSurface {
           this.pageWeb()
         }
         if (!this.fileViewerMode()) { this.statusOverlay() }
-      }.width('100%').layoutWeight(1)
+      }
+      .width('100%').layoutWeight(1)
+      .hitTestBehavior(this.toastOverlayOnly() ? HitTestMode.None : HitTestMode.Default)
     }
     .width('100%').height('100%')
     .backgroundColor(this.pageBackground())
-    // 浮层就绪前整块不拦点击（下层原生工作台照常可用），就绪后由页面 / 原生菜单接管这一层。
-    .hitTestBehavior(this.overlayMode() && this.surfaceState !== STATE_READY ?
-      HitTestMode.Transparent : HitTestMode.Default)
+    // 被动提示的容器不参与命中，ArkWeb 仍能接收按钮区域内的点击。
+    .hitTestBehavior(this.toastOverlayOnly() ? HitTestMode.None :
+      (this.overlayMode() && this.surfaceState !== STATE_READY ? HitTestMode.Transparent : HitTestMode.Default))
     .onVisibleAreaChange([0.0, 1.0], (isVisible: boolean, ratio: number): void => {
       this.hostVisible = isVisible || ratio > 0;
       if (this.hostVisible) {

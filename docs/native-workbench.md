@@ -51,6 +51,8 @@ MatePad Edge 从原生文件菜单打开并执行了插件动作，真实 Host �
 
 原版文件动作连续显示提示时，动作页使用现有的 320 毫秒关闭宽限。第二条提示出现后，页面会等这条提示消失再开始倒计时。浏览器在旧版复现了第一条提示消失后提前请求关闭的现象，并用重打的核心验证第二条提示可以显示。证据见 `dist/acceptance/20261211-file-action-effects/browser-baseline.json` 和同目录的 `browser-candidate.json`。 MatePad Edge 在同版隔离 QA 中显示第二条提示，提示消失后回到原生文件面板。真机记录见 `dist/acceptance/20261211-file-action-effects/device-candidate.json`。
 
+在原生文件菜单中触发的原版通知保留其操作按钮。MatePad Edge 隔离验收中，通知显示时仍可折叠原生侧栏，随后点击通知按钮可写入同一 Host 的合成会话标题。浏览器用实际同源快照核对按钮区域，覆盖禁用按钮、不可点击按钮和交互式弹窗。两项验收均无模型调用，证据见 `dist/acceptance/20261211-file-toast-action/`。
+
 ### ArkTS 右侧坞原版插件引导（2026-12-11）
 
 右侧坞新增「引导 → 更多工具 → 原版插件入口」，直接渲染原版引导；若启用了未经改动的 Better Sidebar 0.33.0 覆盖，则按原版覆盖显示。普通浏览器验证了默认引导、真实 Better Sidebar 菜单及其「调整顺序」对话框，也验证了「浏览」交接至原生已安装插件列表，以及本地化的右侧栏创建草稿。
