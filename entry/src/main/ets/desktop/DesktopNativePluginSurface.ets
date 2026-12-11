@@ -199,6 +199,10 @@ const MAX_COMMAND_DRAFT_KIND_CHARS: number = 64;
 const POLL_MS: number = 900;
 /** 文档已加载但桥一直不就绪的容忍上限：超时落到失败卡，给出重试。 */
 const BRIDGE_TIMEOUT_MS: number = 12000;
+/** generalInline 内容高度上限：测量值按严格整数、0..上限归一化，异常页面不能把设置轨道撑爆。 */
+const MAX_INLINE_CONTENT_HEIGHT: number = 20000;
+/** generalInline 探测期保留的最小有效视口（vp）：高度为 0 时 ArkWeb 无法保持 controller 存活。 */
+const INLINE_PROBE_HEIGHT: number = 1;
 
 /** 插件设置页的分区快照；`sections` 的顺序即页面给出的顺序。 */
 export interface DesktopNativePluginSection {
@@ -276,6 +280,12 @@ export interface DesktopNativePluginSnapshot {
    * 绝不拿别处的 tabId 顶替（原则见 `openDockTabMenu`）。
    */
   dockTabMenuId: string;
+  /**
+   * generalInline 测量的原版通用内容自然高度（CSS px ≈ vp）。
+   * 只在 general-extensions + generalInline + ready + 命中测量标记时非零；
+   * 其它模式 / 未就绪 / 空态恒为 0（严格整数，0..MAX_INLINE_CONTENT_HEIGHT）。
+   */
+  contentHeight: number;
 }
 
 export function emptyDesktopNativePluginSnapshot(): DesktopNativePluginSnapshot {
@@ -283,7 +293,7 @@ export function emptyDesktopNativePluginSnapshot(): DesktopNativePluginSnapshot 
     menuOpen: false, menuItems: [], overlayVisible: false, overlayInteractive: false, overlayActionRegions: [], error: '',
     attachmentRequested: false, commandDraftKind: '', commandDraftText: '', commandDraftContinue: false,
     sessionId: '', sidebarAction: '', sidebarPrompt: '',
-    dockTabMenuId: '' };
+    dockTabMenuId: '', contentHeight: 0 };
 }
 
 /**
@@ -785,6 +795,10 @@ export function parseDesktopNativePluginSnapshot(text: string): DesktopNativePlu
   // 超长一律归为空串，原生按钮因此不出现，而不是拿一个可疑值去点原版菜单。
   const rawDockTabMenuId: string = getString(root, 'dockTabMenuId') ?? '';
   const dockTabMenuId: string = menuTargetId(rawDockTabMenuId, MAX_MENU_TARGET_ID_CHARS);
+  // generalInline 的内容高度：只接受严格整数且落在 0..上限内；小数 / 负数 / 超界 / 缺失一律归 0。
+  const rawContentHeight = getNumber(root, 'contentHeight');
+  const contentHeight: number = rawContentHeight !== undefined && Number.isSafeInteger(rawContentHeight) &&
+    rawContentHeight >= 0 && rawContentHeight <= MAX_INLINE_CONTENT_HEIGHT ? rawContentHeight : 0;
   const rows: Object[] = getArray(root, 'sections') ?? [];
   const sections: DesktopNativePluginSection[] = [];
   for (let i = 0; i < rows.length && sections.length < MAX_SECTIONS; i++) {
@@ -834,7 +848,7 @@ export function parseDesktopNativePluginSnapshot(text: string): DesktopNativePlu
     attachmentRequested: attachmentRequested, commandDraftKind: commandDraftKind,
     commandDraftText: commandDraftText, commandDraftContinue: commandDraftContinue,
     sessionId: sessionId, sidebarAction: sidebarAction, sidebarPrompt: sidebarPrompt,
-    dockTabMenuId: dockTabMenuId };
+    dockTabMenuId: dockTabMenuId, contentHeight: contentHeight };
 }
 
 @Component
@@ -883,6 +897,11 @@ export struct DesktopNativePluginSurface {
   onSidebarAction: (action: string, prompt: string, sessionId: string) => void =
     (_action: string, _prompt: string, _sessionId: string): void => {};
   @Prop compact: boolean = false;
+  /**
+   * 通用设置原位内嵌（仅 general-extensions）：不画原生选择器 / 空态 / 加载态，透明底，
+   * 高度跟随原版通用内容的自然高度；空 / 未就绪高度 0。其它模式完全忽略本开关。
+   */
+  @Prop @Watch('generalInlineChanged') generalInline: boolean = false;
   @Prop nativeShortcutRows: DesktopShortcutRow[] = [];
 
   @State private surfaceState: string = STATE_UNAVAILABLE;
@@ -909,6 +928,11 @@ export struct DesktopNativePluginSurface {
   @State private optionsEmpty: boolean = false;
   /** 通用扩展页的原生空态（页面 ready 且报告 `general-extensions-empty`）。 */
   @State private generalExtensionsEmpty: boolean = false;
+  /**
+   * generalInline 的原版通用内容自然高度（vp，严格整数）。0 = 未就绪 / 空态 / 无测量标记：
+   * 外层与 ArkWeb 都收成 0，只有探测期给 1vp 让 controller 保持存活。
+   */
+  @State private generalInlineHeight: number = 0;
   /** 本次浮层锁定的助手消息（文档开始注入与快照比对都用这一份）。 */
   private assistantTargetId: string = '';
   private assistantTargetJson: string = '';
@@ -997,6 +1021,10 @@ export struct DesktopNativePluginSurface {
     this.restart();
   }
 
+  private generalInlineChanged(): void {
+    this.restart();
+  }
+
   private restart(): void {
     this.stop();
     this.documentEpoch++;
@@ -1010,6 +1038,7 @@ export struct DesktopNativePluginSurface {
     this.assistantStale = false;
     this.optionsEmpty = false;
     this.generalExtensionsEmpty = false;
+    this.generalInlineHeight = 0;
     this.assistantTargetId = '';
     this.assistantTargetJson = '';
     this.fileTargetPath = '';
@@ -1158,6 +1187,21 @@ export struct DesktopNativePluginSurface {
   /** 通用扩展设置页：沿用 settings 的同源 ArkWeb 与主区外壳，只换标题 / 返回与空态。 */
   private generalExtensionsMode(): boolean {
     return desktopNativePluginSurfaceMode(this.mode) === DESKTOP_NATIVE_PLUGIN_MODE_GENERAL_EXTENSIONS;
+  }
+
+  /** generalInline 只在通用扩展页生效；其它模式保持原外壳（选择器 / 空态 / 加载态）。 */
+  private inlineMode(): boolean {
+    return this.generalInline && this.generalExtensionsMode();
+  }
+
+  /** generalInline 只有正文高度已测出且外壳就绪时才可见 / 可命中 / 可聚焦；其余按 1vp 探测层处理。 */
+  private inlineInteractive(): boolean {
+    return this.inlineMode() && this.generalInlineHeight > 0 && this.surfaceState === STATE_READY;
+  }
+
+  /** inline 的外层与 ArkWeb 高度：有测量值用测量值；未就绪 / 空态保留 1vp 探测（不可见、不命中）。 */
+  private inlineLayoutHeight(): number {
+    return this.generalInlineHeight > 0 ? this.generalInlineHeight : INLINE_PROBE_HEIGHT;
   }
 
   /** 会话级选项浮层（新会话选项 / 侧栏会话插件详情 / 输入区扩展）：共用同一套外壳与正文闸门。 */
@@ -1353,11 +1397,13 @@ export struct DesktopNativePluginSurface {
     const origin: string = JSON.stringify(this.origin);
     const requireFileViewer: string = this.fileViewerMode() ? 'true' : 'false';
     const requireFileActions: string = this.fileActionsMode() ? 'true' : 'false';
+    // generalInline 才测量原版通用内容的自然高度；其它模式脚本逐字保持原样。
+    const measureInline: string = this.inlineMode() ? 'true' : 'false';
     const empty: string = JSON.stringify({ ready: false, sections: [], selected: "", closeRequested: false,
       menuOpen: false, menuItems: [], overlayVisible: false, overlayInteractive: false, error: "",
       attachmentRequested: false, commandDraftKind: "", commandDraftText: "", commandDraftContinue: false,
       sessionId: "", sidebarAction: "", sidebarPrompt: "",
-      dockTabMenuId: "" });
+      dockTabMenuId: "", contentHeight: 0 });
     return `(function () {
       try {
         if (window.location.origin !== ${origin}) {
@@ -1438,6 +1484,29 @@ export struct DesktopNativePluginSurface {
           }
           return out;
         })();
+        var contentHeight = 0;
+        if (${measureInline} && value.ready === true && value.error !== "general-extensions-empty") {
+          var generalMarker = document.querySelector('[data-dshm-native-general-content]');
+          if (generalMarker) {
+            // 原位模式隐藏 marker 自带的通用标题（只处理直接子 h2），再测量自然内容高度。
+            for (var titleNode = generalMarker.firstElementChild; titleNode; titleNode = titleNode.nextElementSibling) {
+              if (titleNode.tagName === "H2") { titleNode.style.display = "none"; }
+            }
+            var markerTop = generalMarker.getBoundingClientRect().top;
+            var naturalHeight = generalMarker.scrollHeight;
+            if (typeof naturalHeight !== "number" || !isFinite(naturalHeight)) { naturalHeight = 0; }
+            for (var partNode = generalMarker.firstElementChild; partNode; partNode = partNode.nextElementSibling) {
+              var partBottom = partNode.getBoundingClientRect().bottom;
+              if (isFinite(partBottom) && isFinite(markerTop) && partBottom > markerTop) {
+                naturalHeight = Math.max(naturalHeight, partBottom - markerTop);
+              }
+            }
+            naturalHeight = Math.floor(naturalHeight);
+            if (naturalHeight > 0) {
+              contentHeight = Math.min(naturalHeight, ${MAX_INLINE_CONTENT_HEIGHT});
+            }
+          }
+        }
         return JSON.stringify({
           ready: value.ready === true,
           sections: sections,
@@ -1456,7 +1525,8 @@ export struct DesktopNativePluginSurface {
           sessionId: typeof value.sessionId === "string" ? value.sessionId : null,
           sidebarAction: typeof value.sidebarAction === "string" ? value.sidebarAction : "",
           sidebarPrompt: typeof value.sidebarPrompt === "string" ? value.sidebarPrompt : "",
-          dockTabMenuId: typeof value.dockTabMenuId === "string" ? value.dockTabMenuId : ""
+          dockTabMenuId: typeof value.dockTabMenuId === "string" ? value.dockTabMenuId : "",
+          contentHeight: contentHeight
         });
       } catch (err) {
         return ${JSON.stringify(empty)};
@@ -1516,10 +1586,10 @@ export struct DesktopNativePluginSurface {
     }
   }
 
-  /** 只在挂载 + 可见 + 文档就绪时排表。 */
+  /** 只在挂载 + 可见 + 文档就绪时排表；generalInline 在原生设置未选中本页时也要测量高度。 */
   private startPolling(): void {
     this.stop();
-    if (!this.alive || !this.hostVisible || !this.readyDoc) {
+    if (!this.alive || (!this.hostVisible && !this.inlineMode()) || !this.readyDoc) {
       return;
     }
     this.timer = setInterval((): void => {
@@ -1532,7 +1602,7 @@ export struct DesktopNativePluginSurface {
    * 双世代在 await 前后各比一次；任何一条不成立都丢弃这次结果。
    */
   private async poll(): Promise<void> {
-    if (!this.alive || !this.hostVisible || !this.readyDoc || this.busy) {
+    if (!this.alive || (!this.hostVisible && !this.inlineMode()) || !this.readyDoc || this.busy) {
       return;
     }
     const run: number = this.revision;
@@ -1637,6 +1707,10 @@ export struct DesktopNativePluginSurface {
     // 通用扩展页只把 `general-extensions-empty` 当可显示结论：ready 时用简单本地化空文案，
     // 其余 ready 仍走通用就绪；未就绪继续隐藏，交给超时兜底。
     if (this.generalExtensionsMode()) {
+      if (this.inlineMode()) {
+        this.applyGeneralInlineSnapshot(snapshot);
+        return;
+      }
       this.generalExtensionsEmpty = snapshot.ready && snapshot.error === 'general-extensions-empty';
       if (this.generalExtensionsEmpty) {
         this.bodyReady = false;
@@ -1816,6 +1890,42 @@ export struct DesktopNativePluginSurface {
     }
     this.bodyReady = true;
     this.surfaceState = STATE_READY;
+  }
+
+  /**
+   * generalInline 快照：只有页面 ready 才把外壳置成就绪，未 ready 保持当前加载态。
+   *
+   * · ready 且 `general-extensions-empty` ⇒ 就绪但高度归 0，不画空态 / 加载态，也不可操作；
+   * · ready 且页面给出测量值 ⇒ 高 = 严格整数内容高度；0 表示没有测量标记，同样不占位；
+   * · 未 ready（含启动快照 / 桥未挂上）⇒ 高度归 0，surfaceState 不动，继续等下一拍或超时。
+   *
+   * 1vp 探测与不可见 / 不命中由 inlineLayoutHeight / inlineInteractive 统一判断；
+   * 失败时高度归 0，重进设置分区会重新挂载本组件。
+   */
+  private applyGeneralInlineSnapshot(snapshot: DesktopNativePluginSnapshot): void {
+    if (!snapshot.ready) {
+      this.generalExtensionsEmpty = false;
+      this.bodyReady = false;
+      if (this.generalInlineHeight !== 0) {
+        this.generalInlineHeight = 0;
+      }
+      return;
+    }
+    this.surfaceState = STATE_READY;
+    if (snapshot.error === 'general-extensions-empty') {
+      this.generalExtensionsEmpty = true;
+      this.bodyReady = false;
+      if (this.generalInlineHeight !== 0) {
+        this.generalInlineHeight = 0;
+      }
+      return;
+    }
+    this.generalExtensionsEmpty = false;
+    this.catalogReady = true;
+    this.bodyReady = true;
+    if (this.generalInlineHeight !== snapshot.contentHeight) {
+      this.generalInlineHeight = snapshot.contentHeight;
+    }
   }
 
   /** 原生菜单 / 原版浮层的状态同步：只在实际变化时写 @State，避免每 900ms 一次全树重绘。 */
@@ -2081,6 +2191,8 @@ export struct DesktopNativePluginSurface {
     this.bodyReady = false;
     this.assistantEmpty = false;
     this.bridgeDeadline = 0;
+    this.generalExtensionsEmpty = false;
+    this.generalInlineHeight = 0;
     this.sections = [];
     this.selected = '';
     this.dockTabMenuId = '';
@@ -2777,7 +2889,7 @@ export struct DesktopNativePluginSurface {
 
   /** 页面底色：全局浮层透明（露出原生工作台），其余形态沿用设置面板 / 主区画布底色。 */
   private pageBackground(): ResourceColor {
-    if (this.overlayMode()) {
+    if (this.overlayMode() || this.inlineMode()) {
       return Color.Transparent;
     }
     return desktopNativePluginSurfaceMode(this.mode) === DESKTOP_NATIVE_PLUGIN_MODE_MAIN_PANEL ||
@@ -2788,6 +2900,7 @@ export struct DesktopNativePluginSurface {
   /** 原生菜单形态下页面只承载原版提示 / 弹窗：可见性完全由 overlayVisible 决定（即使 ready=false）。 */
   private webOpacity(): number {
     if (this.fileViewerMode()) { return this.bodyReady ? 1 : 0; }
+    if (this.inlineMode()) { return this.inlineInteractive() ? 1 : 0; }
     if (this.nativeMenuMode() || this.commandMenuMode()) {
       return this.overlayVisible ? 1 : 0;
     }
@@ -2808,6 +2921,7 @@ export struct DesktopNativePluginSurface {
   /** 输入默认交给原生菜单行；只有原版浮层声明可交互时才由页面接管。 */
   private webHitTest(): HitTestMode {
     if (this.fileViewerMode()) { return this.bodyReady ? HitTestMode.Default : HitTestMode.None; }
+    if (this.inlineMode()) { return this.inlineInteractive() ? HitTestMode.Default : HitTestMode.None; }
     if (this.nativeMenuMode() || this.commandMenuMode()) {
       return this.overlayVisible && (this.overlayInteractive || this.toastHasActionRegions()) ?
         HitTestMode.Default : HitTestMode.None;
@@ -2826,6 +2940,7 @@ export struct DesktopNativePluginSurface {
 
   private webAccessible(): boolean {
     if (this.fileViewerMode()) { return this.bodyReady; }
+    if (this.inlineMode()) { return this.inlineInteractive(); }
     if (this.nativeMenuMode() || this.commandMenuMode()) {
       return this.overlayVisible;
     }
@@ -2849,6 +2964,7 @@ export struct DesktopNativePluginSurface {
    */
   private webFocusable(): boolean {
     if (this.fileViewerMode()) { return this.bodyReady; }
+    if (this.inlineMode()) { return this.inlineInteractive(); }
     if (this.nativeMenuMode() || this.commandMenuMode()) {
       return this.overlayVisible && (this.overlayInteractive || this.toastHasActionRegions());
     }
@@ -2924,6 +3040,7 @@ export struct DesktopNativePluginSurface {
         this.busy = false;
         this.readyDoc = false;
         this.bodyReady = false;
+        this.generalInlineHeight = 0;
         this.surfaceState = STATE_LOADING;
       })
       .onPageEnd((event: OnPageEndEvent): void => {
@@ -3218,7 +3335,7 @@ export struct DesktopNativePluginSurface {
 
   build() {
     Column({ space: 0 }) {
-      if (!this.overlayMode()) {
+      if (!this.overlayMode() && !this.inlineMode()) {
         this.selectorRow()
         Divider().color($r('sys.color.comp_divider'))
       }
@@ -3230,19 +3347,19 @@ export struct DesktopNativePluginSurface {
         if (this.surfaceState !== STATE_UNAVAILABLE) {
           this.pageWeb()
         }
-        if (!this.fileViewerMode()) { this.statusOverlay() }
+        if (!this.fileViewerMode() && !this.inlineMode()) { this.statusOverlay() }
       }
       .width('100%').layoutWeight(1)
       .hitTestBehavior(this.toastOverlayOnly() ? HitTestMode.None : HitTestMode.Default)
     }
-    .width('100%').height('100%')
+    .width('100%').height(this.inlineMode() ? this.inlineLayoutHeight() : '100%')
     .backgroundColor(this.pageBackground())
     // 被动提示的容器不参与命中，ArkWeb 仍能接收按钮区域内的点击。
     .hitTestBehavior(this.toastOverlayOnly() ? HitTestMode.None :
       (this.overlayMode() && this.surfaceState !== STATE_READY ? HitTestMode.Transparent : HitTestMode.Default))
     .onVisibleAreaChange([0.0, 1.0], (isVisible: boolean, ratio: number): void => {
       this.hostVisible = isVisible || ratio > 0;
-      if (this.hostVisible) {
+      if (this.hostVisible || this.inlineMode()) {
         this.startPolling();
         this.poll().catch((): void => {});
       } else {

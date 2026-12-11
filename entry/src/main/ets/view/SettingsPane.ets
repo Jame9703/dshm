@@ -145,14 +145,14 @@ export struct SettingsPane {
    * 从别处深链到某一分区、以及"返回"该回到哪一段，都要看它。视图自己存一份，
    * 等于让导航状态与显示内容两处各说一套。
    */
-  @Prop @Watch('onSettingsSectionChanged') section: string = 'settings.general';
-  @Prop @Watch('onGeneralExtensionsSourceChanged') desktopShortcuts: boolean = false;
+  @Prop section: string = 'settings.general';
+  @Prop desktopShortcuts: boolean = false;
   /**
    * 语言行实时目录来源（见 SettingsGeneral.localeSourceUrl）。
    * 空串 = 手机 / 设置其他分区 / 隐藏 ⇒ 语言行沿用随包八语。
    */
   @Prop localeSourceUrl: string = '';
-  @Prop @Watch('onGeneralExtensionsSourceChanged') desktopPluginSurfaceUrl: string = '';
+  @Prop desktopPluginSurfaceUrl: string = '';
   @Prop settingsCompact: boolean = false;
   desktopAccountHost?: DesktopHostActions;
   desktopRemoteFeedback?: DesktopRemoteFeedbackAccess;
@@ -183,13 +183,6 @@ export struct SettingsPane {
    * 默认 native，符合"有字段就优先原生"的取向。
    */
   @State private pluginInterfaceNative: boolean = true;
-  /**
-   * 「插件设置扩展」是否在「通用」分区内展开。
-   *
-   * 只是同一分区的内容区切换：展开时由同一块非嵌套 `layoutWeight(1)` 承载原版扩展页，
-   * 关闭 / 切分区 / 面板销毁即卸载；不要把新 WebView 恒驻，也不要塞进原生 Scroll。
-   */
-  @State private generalExtensionsOpen: boolean = false;
   /**
    * 「已为哪个分区对齐过导航轨道」。
    *
@@ -223,9 +216,6 @@ export struct SettingsPane {
               // 插件接口：有可原生投影的字段时默认原生；否则维持既有原版 Web UI。
               // 两个分支互斥（if/else），任何时刻只挂载一个。
               this.pluginInterfaceSection()
-            } else if (this.generalExtensionsActive()) {
-              // 通用分区内的按需扩展页：同样是非嵌套 layoutWeight(1)，不在原生 Scroll 里。
-              this.generalExtensionsSection()
             } else {
               this.options()
             }
@@ -262,9 +252,6 @@ export struct SettingsPane {
 
       Scroll(this.settingsBodyScroller) {
         Column({ space: Sp.L }) {
-          if (this.generalExtensionsAvailable()) {
-            this.generalExtensionsEntry()
-          }
           if (this.section === 'settings.about') {
             // 版本信息（2026-12-07 从侧栏底部账号菜单迁入）：复用 AboutPanel 的内容主体，
             // `embedded` 形态不画遮罩/标题栏/关闭按钮，颜色跟设置面板的深浅色走。
@@ -435,6 +422,16 @@ export struct SettingsPane {
                 this.onRevokeHost(id);
               }
             })
+          }
+          if (this.generalExtensionsAvailable()) {
+            // 通用分区的插件原位内嵌：紧跟在原生 General 行之后，由扩展页自己按内容定高
+            // （空 / 加载中高度为 0），父容器只给宽度，不设 height 或 layoutWeight。
+            DesktopNativePluginSurface({
+              launchUrl: this.desktopPluginSurfaceUrl,
+              mode: DESKTOP_NATIVE_PLUGIN_MODE_GENERAL_EXTENSIONS,
+              compact: this.settingsCompact,
+              generalInline: true
+            }).width('100%')
           }
         }
         .width('100%')
@@ -826,81 +823,12 @@ export struct SettingsPane {
     return this.pluginInterfaceNative && this.nativePluginFieldsAvailable();
   }
 
-  // ───────────── 通用 · 插件设置扩展（按需） ─────────────
-
-  /**
-   * 离开「通用」就收起扩展页：切分区后回来必须仍是原生 SettingsGeneral，
-   * 而不是悄悄回到上一次的 WebView（状态留在本组件里，组件本身不随分区销毁）。
-   */
-  private onSettingsSectionChanged(): void {
-    if (this.section !== 'settings.general') {
-      this.generalExtensionsOpen = false;
-    }
-  }
-
-  /** 原生桌面入口或启动链接失效时收起，避免留下一个不可用的扩展页。 */
-  private onGeneralExtensionsSourceChanged(): void {
-    if (!this.desktopShortcuts || desktopNativePluginTarget(this.desktopPluginSurfaceUrl).length === 0) {
-      this.generalExtensionsOpen = false;
-    }
-  }
+  // ───────────── 通用 · 插件设置扩展（原位内嵌） ─────────────
 
   /** 入口条件：原生桌面 + 通用分区 + 启动链接可解析（与扩展页同一套校验）。 */
   private generalExtensionsAvailable(): boolean {
     return this.desktopShortcuts && this.section === 'settings.general' &&
       desktopNativePluginTarget(this.desktopPluginSurfaceUrl).length > 0;
-  }
-
-  /** 真正展开的扩展页；条件失效时立即退回原生通用正文。 */
-  private generalExtensionsActive(): boolean {
-    return this.generalExtensionsOpen && this.generalExtensionsAvailable();
-  }
-
-  /**
-   * 通用页顶部的按需入口。
-   *
-   * 只有在原版插件确实提供了设置扩展时才有内容；入口本身不预加载页面，
-   * 点开后才在内容区挂载 `DesktopNativePluginSurface`。
-   */
-  @Builder
-  private generalExtensionsEntry() {
-    Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-      Row({ space: 12 }) {
-        Text($r('app.string.desktop_native_plugin_general_extensions'))
-          .fontSize(Fs.BODY).lineHeight(22).fontColor($r('sys.color.font_primary'))
-          .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-        Image($r('app.media.dsh_browser_chevron_right_outline'))
-          .width(16).height(16).supportSvg2(true).draggable(false).accessibilityLevel('no')
-      }.width('100%')
-    }
-    .key('desktopOpenGeneralExtensions')
-    .width('100%').constraintSize({ minHeight: 60 })
-    .padding({ top: 16, bottom: 16 })
-    .borderRadius(0).backgroundColor(Color.Transparent)
-    .borderWidth({ bottom: 0.5 }).borderColor($r('app.color.workspace_border'))
-    .accessibilityText($r('app.string.desktop_native_plugin_general_extensions'))
-    .onClick((): void => { this.generalExtensionsOpen = true; })
-  }
-
-  /**
-   * 通用分区被替换后的扩展正文。
-   *
-   * 与 `pluginInterfaceSection` 一样是内容区根部的 `Column + layoutWeight(1)`：
-   * 不把它塞进原生 `Scroll`，也不让 WebView 常驻——`if` 分支一收就整体卸载，
-   * 同一时刻最多一个 WebView。标题 / 返回由扩展页自己的外壳承担；返回只收起本页，
-   * 分区仍是同一个 `settings.general`。
-   */
-  @Builder
-  private generalExtensionsSection() {
-    Column() {
-      DesktopNativePluginSurface({
-        launchUrl: this.desktopPluginSurfaceUrl,
-        mode: DESKTOP_NATIVE_PLUGIN_MODE_GENERAL_EXTENSIONS,
-        compact: this.settingsCompact,
-        onClose: (): void => { this.generalExtensionsOpen = false; }
-      }).layoutWeight(1)
-    }
-    .width('100%').layoutWeight(1)
   }
 
   @Builder

@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
  * 原生「通用设置」扩展面（mode `general-extensions`）的最小构建垫片。
  *
  * 只改一份钉住的编译产物
- * `@deepseek-ai/dsh-client-ui-settings-general/lib/client.js`，两类窄锚点：
+ * `@deepseek-ai/dsh-client-ui-settings-general/lib/client.js`，三类窄锚点：
  *
  *   ① 唯一签名
  *      `function GeneralSection({renderSlot,useGroups,t}){const groups=useGroups(value=>value);`
@@ -18,7 +18,10 @@ import assert from 'node:assert/strict';
  *        · 普通模式使用模块级稳定 no-op 订阅与稳定 `getVersion=0`，不产生变化。
  *      模式门只在 `__dshmNativeGeneralBridge()` 内部，hook 调用本身不按模式分支。
  *
- *   ② 六个 stock group 函数，每个都是
+ *   ② GeneralSection 根 DIV 的 `className:GeneralSection_module_css_default.section,`
+ *      ——桥有效时加上 `data-dshm-native-general-content`，普通模式由 React 省略该属性。
+ *
+ *   ③ 六个 stock group 函数，每个都是
  *      `function X({renderSlot}){return renderSlot(<真实槽名>,{})}`
  *      ——扩展面激活时不再调用组件、也不新增槽位，只对 `bridge.itemIds(<真实槽名>)`
  *      返回的每个 id 调用原始 `renderSlot(<真实槽名>,{},{only:id})`；
@@ -61,7 +64,15 @@ const SECTION_PATCHED = 'function GeneralSection({renderSlot,useGroups,t}){' + S
   + 'const dshmGeneralStockGroups=useGroups(value=>value);'
   + 'const groups=__dshmNativeGeneralGroups(dshmGeneralStockGroups,dshmGeneralBridge);';
 
-// ── ② 六个 stock group：函数体形状固定，槽名从原文捕获 ─────────────────────
+// ── ② GeneralSection 根 DIV：唯一 className 锚点，只在桥有效时展开 data 标记 ──
+const CONTENT_ATTRIBUTE = 'data-dshm-native-general-content';
+const CONTENT_PROP = `"${CONTENT_ATTRIBUTE}":dshmGeneralBridge===null?void 0:"",`;
+
+// 结尾带逗号，避免把 `.sectionHeader` 之类的前缀误当成根节点。
+const CONTENT_ANCHOR = 'className:GeneralSection_module_css_default.section,';
+const CONTENT_PATCHED = CONTENT_ANCHOR + CONTENT_PROP;
+
+// ── ③ 六个 stock group：函数体形状固定，槽名从原文捕获 ─────────────────────
 const GROUP_NAMES = [
   'GeneralGroup',
   'DisplayGroup',
@@ -151,6 +162,15 @@ function patchSection(source) {
   return source.replace(SECTION_ANCHOR, () => SECTION_PATCHED);
 }
 
+function patchContent(source) {
+  if (source.includes(CONTENT_PATCHED)) return source;
+  const hits = countHits(source, CONTENT_ANCHOR);
+  if (hits !== 1) {
+    throw new Error(`[pack-core] Native plugin general extensions GeneralSection content anchor changed: hits=${hits}, expected 1`);
+  }
+  return source.replace(CONTENT_ANCHOR, () => CONTENT_PATCHED);
+}
+
 function patchGroup(source, name) {
   const marker = groupMarker(name);
   if (source.includes(marker)) return source;
@@ -178,7 +198,8 @@ function patchHelper(source) {
 export function nativePluginGeneralExtensionsSource(source) {
   const withHelper = patchHelper(source);
   const withSection = patchSection(withHelper);
-  return GROUP_NAMES.reduce((text, name) => patchGroup(text, name), withSection);
+  const withContent = patchContent(withSection);
+  return GROUP_NAMES.reduce((text, name) => patchGroup(text, name), withContent);
 }
 
 export function patchNativePluginGeneralExtensions(stage, log = () => {}) {
@@ -204,12 +225,15 @@ const FIXTURE_SLOTS = {
   UpdatesGroup: 'settings.general.updates',
 };
 const FIXTURE_MAP_END = '/* FIXTURE_SECTION_END */';
+const FIXTURE_SECTION = 'return (0,fixture_jsx.jsxs)(' + BT + 'div' + BT + ',{'
+  + 'className:GeneralSection_module_css_default.section,'
+  + 'children:groups.map(group=>({id:group.id,title:group.title}))})}';
 
 function makeFixture() {
   const groups = GROUP_NAMES.map((name) => (
     `function ${name}({renderSlot}){return renderSlot(${BT}${FIXTURE_SLOTS[name]}${BT},{})}`
   )).join('');
-  return `${SECTION_ANCHOR}return groups.map(group=>({id:group.id,title:group.title}))}`
+  return `${SECTION_ANCHOR}${FIXTURE_SECTION}`
     + FIXTURE_MAP_END
     + groups;
 }
@@ -249,8 +273,11 @@ function selfTest() {
     'the stock groups binding must be wrapped');
   assert.ok(patched.includes('const groups=__dshmNativeGeneralGroups(dshmGeneralStockGroups,dshmGeneralBridge);'),
     'the groups binding must be filtered in place');
-  assert.ok(patched.includes('return groups.map(group=>({id:group.id,title:group.title}))}'),
+  assert.ok(patched.includes('children:groups.map(group=>({id:group.id,title:group.title}))'),
     'the stock groups.map body must stay byte-identical');
+  assert.equal(patched.split(CONTENT_PROP).length - 1, 1, 'the root div data marker must be injected exactly once');
+  assert.ok(patched.includes(CONTENT_PATCHED + 'children:'),
+    'the root div must take the conditional data marker after the stock className');
   assert.ok(patched.includes('(0,react.useSyncExternalStore)(dshmGeneralStore.subscribe,'
     + 'dshmGeneralStore.getVersion,dshmGeneralStore.getVersion)'),
   'GeneralSection must subscribe through the stable store');
@@ -371,9 +398,13 @@ function selfTest() {
     const stockGroups = [{ id: 'a', title: 'A' }, { id: 'b', title: 'B' }, { id: 'c', title: 'C' }];
     const stockReact = { useSyncExternalStore: (subscribe, getSnapshot) => getSnapshot() };
     const useStockGroups = (selector) => selector(stockGroups);
-    const runNormal = new Function('react',
-      `${HELPER_BODY}${sectionSource}return GeneralSection;`)(stockReact);
-    assert.deepEqual(runNormal({ renderSlot: () => null, useGroups: useStockGroups }), stockGroups.map((group) => (
+    const runSection = new Function('react', 'fixture_jsx', 'GeneralSection_module_css_default',
+      `${HELPER_BODY}${sectionSource}return GeneralSection;`);
+    const jsx = { jsxs: (_tag, props) => props };
+    const css = { section: 'general' };
+    const stock = runSection(stockReact, jsx, css)({ renderSlot: () => null, useGroups: useStockGroups });
+    assert.equal(stock[CONTENT_ATTRIBUTE], undefined, 'normal mode must omit the content marker');
+    assert.deepEqual(stock.children, stockGroups.map((group) => (
       { id: group.id, title: group.title }
     )), 'normal mode must render the stock groups mapping');
 
@@ -389,9 +420,9 @@ function selfTest() {
       getVersion: () => 1,
       groupIds: () => ['b'],
     }));
-    const runActive = new Function('react',
-      `${HELPER_BODY}${sectionSource}return GeneralSection;`)(activeReact);
-    assert.deepEqual(runActive({ renderSlot: () => null, useGroups: useStockGroups }), [{ id: 'b', title: 'B' }],
+    const active = runSection(activeReact, jsx, css)({ renderSlot: () => null, useGroups: useStockGroups });
+    assert.equal(active[CONTENT_ATTRIBUTE], '', 'embedded mode must expose the content marker');
+    assert.deepEqual(active.children, [{ id: 'b', title: 'B' }],
       'active mode must render only the allowed groups');
     assert.equal(subscribed.length, 1, 'GeneralSection must use one external store subscription');
     assert.equal(subscribed[0][1](), 1, 'snapshot must read the bridge version');
