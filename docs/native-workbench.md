@@ -131,6 +131,10 @@ ArkUI 会话主区支持 Maid Atelier 原版的背景图和顶部装饰，展开
 
 原生输入卡也使用同一次读取的 Maid Atelier 原版蕾丝图。输入卡保留原生材质和输入控件，蕾丝限制在顶部并随卡片宽度平铺。浏览器对照原版输入卡的素材哈希，验证蕾丝资源缺失时背景和侧栏素材仍可用。MatePad Edge 在 400 轮合成会话中验证了滚动、打开右坞后输入卡缩窄、输入并清空临时草稿。对应截图和真机记录见 `dist/acceptance/20261211-native-composer-skin/`。
 
+同一 Host、外观不变时，收到 `plugin-manager/changed` 后会读取实际插件清单；只有 Maid Atelier 启用位变化时才清除原有图或重新采样。MatePad Edge 使用原版 Maid Atelier 0.2.0-alpha.1 和 400 轮、20,000 步合成会话，在另一窗口通过同一真实 Host 停用、启用时，已打开的子窗即时撤下并恢复会话背景、标题装饰、侧栏角饰、底部挂饰和输入蕾丝。子窗中的会话保持不变，没有发送消息；覆盖安装后的冷启动也恢复已启用皮肤。证据见 `dist/acceptance/20261211-native-skin-lifecycle/`，包括 `expanded-before.png`、`expanded-off.png`、`expanded-restored.png` 和 Host Toggle 回执。
+
+本轮只验证 Maid Atelier 启停引起的素材撤下与重采。蕾丝选项自身的实时同步仍待验证；任意站点 CSS 仍只影响原版 ArkWeb 渲染区域，没有映射到任意 ArkUI 原生区域。
+
 2026-12-11 混合菜单。ArkUI 当前目标若已有登记的原版 React 菜单扩展，原入口直接使用同一目标的原版菜单，结构化动作与自定义行同时可用，纯结构化菜单仍由 ArkUI 投影。隔离 Windows Chromium 用合成插件的真实 stock `sidebar.workspaces.session.menu.item` 扩展，旧版只投影结构化行，修复后打开原版混合菜单，自定义行经 Host 改写合成标题并在验收后恢复，未调用模型，未安装测试插件的普通会话和不相关工作区保持原生投影。证据见 `dist/acceptance/20261211-native-mixed-menu`。MatePad Edge 使用同版隔离 QA 包连接重新打包的测试 Host，从原会话行入口打开混合菜单，点击自定义行后原生侧栏同步显示更新的合成标题。标题已恢复，全程没有新增轮次。设备记录见同目录的 `device-candidate.json`。
 
 ### ArkUI 原生侧栏会话与工作区菜单（2026-12-10）

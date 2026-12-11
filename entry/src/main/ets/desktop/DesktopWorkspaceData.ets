@@ -115,6 +115,7 @@ function workspaceFromHost(raw: Object): DesktopWorkspaceRow | undefined {
 }
 
 export class DesktopWorkspaceData {
+  onPluginManagerChanged: () => void = (): void => {};
   private readonly questionDrafts?: DesktopQuestionDrafts;
   private readonly connection: Connection = new Connection();
   readonly conversation: DesktopConversation;
@@ -343,6 +344,7 @@ export class DesktopWorkspaceData {
         this.openWorkspaceStream();
         this.reading.connect();
         this.conversation.reconnect();
+        this.onPluginManagerChanged();
         this.conversation.invalidateCommands();
         this.invalidateSkills();
         this.conversation.feedback.resync();
@@ -387,7 +389,10 @@ export class DesktopWorkspaceData {
           this.conversation.invalidateCommands();
           this.dockConversations?.forEach((binding: DesktopDockConversation): void => binding.conversation.invalidateCommands());
         }
-        if (event === EVENT_PLUGIN_MANAGER_CHANGED) { this.invalidateSkills(); }
+        if (event === EVENT_PLUGIN_MANAGER_CHANGED) {
+          this.invalidateSkills();
+          this.onPluginManagerChanged();
+        }
         if (event === 'agent-preset/selected') {
           const session = getArray(frame, 'args')?.[0];
           if (typeof session === 'string') { this.invalidateSessionCatalogs(session); }

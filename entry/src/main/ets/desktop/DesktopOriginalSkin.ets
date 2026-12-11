@@ -1,6 +1,6 @@
 import { webview } from '@kit.ArkWeb';
 import { url } from '@kit.ArkTS';
-import { getBoolean, getString, parseJson } from 'connection';
+import { getBoolean, getString, parseJson, RpcCancellation } from 'connection';
 import { DesktopHostActions, desktopHostItems } from './DesktopHostActions';
 import { desktopNativePluginOrigin, desktopNativePluginTarget } from './DesktopNativePluginSurface';
 import { DESKTOP_WORKSPACE_SKIN_IMAGE_CHARS, DESKTOP_WORKSPACE_SKIN_READ,
@@ -45,6 +45,7 @@ function skinImage(value: string): string {
 export struct DesktopOriginalSkin {
   @Prop @Watch('reload') launchUrl: string = '';
   @Prop @Watch('reload') appearance: string = '';
+  @Prop @Watch('pluginManagerChanged') pluginManagerEpoch: number = 0;
   host?: DesktopHostActions;
   /** 背景收口成功时把同一代的实际侧栏顶饰与输入框花边交回宿主；默认空操作。 */
   onArtwork: (artwork: DesktopOriginalSkinArtwork) => void = (): void => {};
@@ -67,6 +68,8 @@ export struct DesktopOriginalSkin {
   private artworkSwag: string = '';
   private artworkCorner: string = '';
   private artworkComposerLace: string = '';
+  private pluginManagerRead?: RpcCancellation;
+  private knownEnabled?: boolean;
 
   aboutToAppear(): void {
     this.alive = true;
@@ -76,6 +79,9 @@ export struct DesktopOriginalSkin {
   aboutToDisappear(): void {
     this.alive = false;
     this.generation += 1;
+    this.pluginManagerRead?.cancel();
+    this.pluginManagerRead = undefined;
+    this.knownEnabled = undefined;
     this.stop();
     this.controllerAttached = false;
     this.readyDoc = false;
@@ -89,6 +95,9 @@ export struct DesktopOriginalSkin {
   /** 换宿主 / 换地址 / 换外观都从零开始：旧代次立刻作废，旧图先清掉。 */
   private reload(): void {
     this.stop();
+    this.pluginManagerRead?.cancel();
+    this.pluginManagerRead = undefined;
+    this.knownEnabled = undefined;
     this.generation += 1;
     this.documentEpoch += 1;
     this.controllerAttached = false;
@@ -108,9 +117,25 @@ export struct DesktopOriginalSkin {
     if (!this.alive || host === undefined || launchUrl.length === 0) {
       return;
     }
-    setTimeout((): void => {
-      this.probe(generation, host, launchUrl, appearance).catch((): void => {});
-    }, 0);
+    setTimeout((): void => { this.checkPlugin(generation, host, launchUrl, appearance); }, 0);
+  }
+
+  /** Host 重连或插件管理器事件都先比较真实启用位，重复事件不重采。 */
+  private pluginManagerChanged(): void {
+    const generation: number = this.generation;
+    const host: DesktopHostActions | undefined = this.host;
+    const launchUrl: string = this.launchUrl;
+    const appearance: string = this.appearance;
+    if (!this.alive || host === undefined || launchUrl.length === 0) { return; }
+    this.checkPlugin(generation, host, launchUrl, appearance);
+  }
+
+  private checkPlugin(generation: number, host: DesktopHostActions, launchUrl: string, appearance: string): void {
+    if (!this.current(generation, host, launchUrl, appearance)) { return; }
+    this.pluginManagerRead?.cancel();
+    const cancellation: RpcCancellation = new RpcCancellation();
+    this.pluginManagerRead = cancellation;
+    this.probe(generation, host, launchUrl, appearance, cancellation).catch((): void => {});
   }
 
   private current(generation: number, host: DesktopHostActions, launchUrl: string, appearance: string): boolean {
@@ -132,15 +157,31 @@ export struct DesktopOriginalSkin {
 
   /** 只认已启用、同代次的皮肤插件；插件不在就什么都不挂。 */
   private async probe(generation: number, host: DesktopHostActions, launchUrl: string,
-    appearance: string): Promise<void> {
+    appearance: string, cancellation: RpcCancellation): Promise<void> {
     try {
-      const result = await host.call('pluginManager/listPlugins', {}, SKIN_TIMEOUT_MS);
-      if (!this.current(generation, host, launchUrl, appearance) || !result.ok) {
+      const result = await host.call('pluginManager/listPlugins', {}, SKIN_TIMEOUT_MS, undefined, undefined, cancellation);
+      if (!this.current(generation, host, launchUrl, appearance) || cancellation.cancelled || !result.ok) {
         return;
       }
       const enabled: boolean = desktopHostItems(result).some((row: Object): boolean =>
         getString(row, 'moduleName') === MAID_SKIN_PLUGIN && getBoolean(row, 'enabled') === true);
+      const previousEnabled: boolean | undefined = this.knownEnabled;
+      const changed: boolean = previousEnabled !== undefined && previousEnabled !== enabled;
+      this.knownEnabled = enabled;
+      if (previousEnabled !== undefined && !changed) { return; }
       if (!enabled) {
+        this.stop();
+        this.generation += 1;
+        this.documentEpoch += 1;
+        this.webMounted = false;
+        this.controllerAttached = false;
+        this.readyDoc = false;
+        this.busy = false;
+        this.origin = '';
+        this.target = '';
+        this.backdrop = '';
+        this.trim = '';
+        this.emitArtwork('', '', '');
         return;
       }
       const target: string = desktopNativePluginTarget(launchUrl);
@@ -195,6 +236,41 @@ export struct DesktopOriginalSkin {
     this.busy = false;
     this.origin = '';
     this.target = '';
+  }
+
+  /** Callback lease: stale ArkWeb instances may finish after the active probe was replaced. */
+  private probeCurrent(controller: webview.WebviewController, generation: number): boolean {
+    return this.alive && this.webMounted && controller === this.controller && generation === this.generation;
+  }
+
+  private probeAttached(controller: webview.WebviewController, generation: number): void {
+    if (!this.probeCurrent(controller, generation)) { return; }
+    this.controllerAttached = true;
+    this.load();
+  }
+
+  private probePageBegin(controller: webview.WebviewController, generation: number): void {
+    if (!this.probeCurrent(controller, generation)) { return; }
+    this.documentEpoch += 1;
+    this.readyDoc = false;
+    this.busy = false;
+    this.deadline = Date.now() + SKIN_TIMEOUT_MS;
+  }
+
+  private probePageEnd(controller: webview.WebviewController, generation: number, event: OnPageEndEvent): void {
+    if (!this.probeCurrent(controller, generation) || !this.acceptDocument(event.url)) { return; }
+    this.readyDoc = true;
+    this.deadline = Date.now() + SKIN_TIMEOUT_MS;
+    this.poll().catch((): void => {});
+  }
+
+  private probeFailed(controller: webview.WebviewController, generation: number): void {
+    if (this.probeCurrent(controller, generation)) { this.discard(); }
+  }
+
+  private probeIntercept(controller: webview.WebviewController, generation: number,
+    event: OnLoadInterceptEvent): boolean {
+    return this.probeCurrent(controller, generation) ? this.intercept(event) : true;
   }
 
   private load(): void {
@@ -321,8 +397,8 @@ export struct DesktopOriginalSkin {
 
   /** 隐藏的 1vp 采集器：不可见、不可命中、从辅助树隐藏，也不参与布局。 */
   @Builder
-  private probeWeb() {
-    Web({ src: 'about:blank', controller: this.controller, incognitoMode: true })
+  private probeWeb(controller: webview.WebviewController, generation: number) {
+    Web({ src: 'about:blank', controller: controller, incognitoMode: true })
       .width('100%')
       .height(1)
       .opacity(0)
@@ -341,39 +417,26 @@ export struct DesktopOriginalSkin {
       .multiWindowAccess(false)
       .runJavaScriptOnDocumentStart(this.startScripts())
       .onControllerAttached((): void => {
-        this.controllerAttached = true;
-        this.load();
+        this.probeAttached(controller, generation);
       })
       .onPageBegin((_event: OnPageBeginEvent): void => {
-        this.documentEpoch += 1;
-        this.readyDoc = false;
-        this.busy = false;
-        this.deadline = Date.now() + SKIN_TIMEOUT_MS;
+        this.probePageBegin(controller, generation);
       })
       .onPageEnd((event: OnPageEndEvent): void => {
-        if (!this.alive || !this.webMounted || !this.acceptDocument(event.url)) {
-          return;
-        }
-        this.readyDoc = true;
-        this.deadline = Date.now() + SKIN_TIMEOUT_MS;
-        this.poll().catch((): void => {});
+        this.probePageEnd(controller, generation, event);
       })
       .onErrorReceive((event: OnErrorReceiveEvent): void => {
-        if (this.alive && event.request.isMainFrame()) {
-          this.discard();
-        }
+        if (event.request.isMainFrame()) { this.probeFailed(controller, generation); }
       })
       .onHttpErrorReceive((event: OnHttpErrorReceiveEvent): void => {
-        if (this.alive && event.request.isMainFrame() && event.response.getResponseCode() >= 400) {
-          this.discard();
+        if (event.request.isMainFrame() && event.response.getResponseCode() >= 400) {
+          this.probeFailed(controller, generation);
         }
       })
       .onRenderExited((_event: OnRenderExitedEvent): void => {
-        if (this.alive) {
-          this.discard();
-        }
+        this.probeFailed(controller, generation);
       })
-      .onLoadIntercept((event: OnLoadInterceptEvent): boolean => this.intercept(event))
+      .onLoadIntercept((event: OnLoadInterceptEvent): boolean => this.probeIntercept(controller, generation, event))
       .onPermissionRequest((event: OnPermissionRequestEvent): void => {
         event.request.deny();
       })
@@ -406,7 +469,7 @@ export struct DesktopOriginalSkin {
           .accessibilityLevel('no-hide-descendants')
       }
       if (this.webMounted) {
-        this.probeWeb()
+        this.probeWeb(this.controller, this.generation)
       }
     }
     .width('100%')

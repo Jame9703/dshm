@@ -898,6 +898,7 @@ struct DesktopWorkspace {
   private composerDraftHost: string = '';
   /** Draft callbacks keep the account generation that created them. */
   @State private draftFenceEpoch: number = 0;
+  @State private skinPluginManagerEpoch: number = 0;
   /*
    * Early-send lane (PLAN §3–§4). The draft itself stays in the draft store (host
    * scoped + session id) or, before the host lists that session, in `seedDrafts`.
@@ -1702,6 +1703,9 @@ struct DesktopWorkspace {
      },
     localDesktopQuestionDrafts(this.getUIContext().getHostContext()?.filesDir));
     const data = this.data;
+    data.onPluginManagerChanged = (): void => {
+      if (this.pageActive && this.data === data) { this.skinPluginManagerEpoch += 1; }
+    };
     // 与排程面板共用同一份目录；投影成「会话 id → 条数」，等值时不重建 Map。
     /* 目录实例与 data 同寿命：data.stop() 会释放它，这里不必另存退订句柄。 */
     const scheduleCatalog: DesktopScheduleCatalog = data.scheduleCatalog;
@@ -12582,6 +12586,7 @@ struct DesktopWorkspace {
                     DesktopOriginalSkin({
                       launchUrl: this.hostUrl,
                       appearance: this.appearance,
+                      pluginManagerEpoch: this.skinPluginManagerEpoch,
                       host: this.data.actions,
                       onArtwork: (artwork: DesktopOriginalSkinArtwork): void => {
                         if (this.originalSkinArtwork.swag !== artwork.swag ||
