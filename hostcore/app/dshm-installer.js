@@ -61,7 +61,7 @@ const zlib = require('node:zlib');
 const crypto = require('node:crypto');
 // 与启动期预检（composeUserRows/sanitizeDependencies）同判据的入口检查——
 // 两边判据不一致就是"装完即被拒拼/隔离"的配方（真机实证见 installSpecInner 落位校验注释）。
-const { userRowLoadable } = require('./dshm-user-rows.js');
+const { userRowLoadable, userRowDependencyLoadable } = require('./dshm-user-rows.js');
 // 出网镜像改写（**单份判据**在 fetch-shim.js）：本文件用 node:https 直连下载，
 // 走不到 fetch 垫片那处改写 ⇒ 下载点必须显式过这一跳（原因与实测数字见文件头注）。
 const { mirrorUrlFor } = require('./fetch-shim.js');
@@ -1641,7 +1641,10 @@ async function installSpecInner(spec, opts) {
       const haveVersion = readInstalledVersion(dest);
       const drifted = versionDrifted(resolved, haveVersion);
       const relink = expected !== undefined && job.depth === 0 && fs.lstatSync(dest).isSymbolicLink();
-      if (userRowLoadable(profileDir, resolved.name).length === 0 && !drifted && !relink) {
+      const existingLoadability = job.depth === 0
+        ? userRowLoadable(profileDir, resolved.name)
+        : userRowDependencyLoadable(profileDir, resolved.name);
+      if (existingLoadability.length === 0 && !drifted && !relink) {
         seen.add(resolved.name);
         /*
          * 顶层包可能已完整，但上次整单在后续依赖失败后回滚/残留，导致依赖缺失。
@@ -1791,7 +1794,10 @@ async function installSpecInner(spec, opts) {
     // 启用报异常"）。落位即校验，与启动期 userRowLoadable 同判据；不完整直接
     // 回滚删除并整体报失败——宁可不装，不留半残。tgz 字节数与解包文件数进 error
     // （.fail JSON 持久化），下次复现可直接定位是下载截断还是解包丢文件。
-    const loadableReason = userRowLoadable(profileDir, finalName);
+    // 顶层 Cordis 插件必须有根入口；传递依赖也可由 package exports 精确公开的子路径提供入口。
+    const loadableReason = job.depth === 0
+      ? userRowLoadable(profileDir, finalName)
+      : userRowDependencyLoadable(profileDir, finalName);
     if (loadableReason.length > 0) {
       fs.rmSync(finalDest, { recursive: true, force: true });
       fs.rmSync(tmp, { recursive: true, force: true });

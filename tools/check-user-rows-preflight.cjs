@@ -57,6 +57,7 @@ function makePkg(profileDir, name, pkgJson, files) {
   check('导出 composeUserRows', typeof mod.composeUserRows === 'function');
   check('导出 prefilterUserRows', typeof mod.prefilterUserRows === 'function');
   check('导出 userRowLoadable', typeof mod.userRowLoadable === 'function');
+  check('导出 userRowDependencyLoadable', typeof mod.userRowDependencyLoadable === 'function');
   check('导出 entryCandidates', typeof mod.entryCandidates === 'function');
   check('导出 writeBootFailMarker', typeof mod.writeBootFailMarker === 'function');
   check('导出 quarantineAfterBootFailure', typeof mod.quarantineAfterBootFailure === 'function');
@@ -102,6 +103,77 @@ function makePkg(profileDir, name, pkgJson, files) {
     check('未安装 → 报 package.json 不存在', r2.includes('package.json 不存在'), r2);
     const r3 = mod.userRowLoadable(profileDir, 'broken-json');
     check('坏 JSON → 报解析失败', r3.includes('解析失败'), r3);
+  }
+
+  // ── 3b. 依赖可由精确 exports 子路径加载，但顶层插件根入口仍严格 ──
+  {
+    const { profileDir } = makeProfileDir();
+    const sdkManifest = {
+      name: '@modelcontextprotocol/sdk', version: '1.32.2', type: 'module',
+      exports: {
+        '.': { types: './dist/esm/index.d.ts', import: './dist/esm/index.js', require: './dist/cjs/index.js' },
+        './client': { types: './dist/esm/client/index.d.ts', import: './dist/esm/client/index.js', require: './dist/cjs/client/index.js' },
+        './*': { types: './dist/esm/*.d.ts', import: './dist/esm/*', require: './dist/cjs/*' },
+      },
+    };
+    makePkg(profileDir, '@modelcontextprotocol/sdk', sdkManifest,
+      ['dist/esm/client/index.js', 'dist/cjs/client/index.js']);
+    const strict = mod.userRowLoadable(profileDir, '@modelcontextprotocol/sdk');
+    check('SDK 根 exports 缺 ESM/CJS index 时，顶层根入口仍判缺失',
+      strict.includes('入口文件缺失') && strict.includes('dist/esm/index.js') && strict.includes('dist/cjs/index.js'), strict);
+    check('SDK 根缺失但精确 ./client runtime targets 存在时，依赖检查通过',
+      mod.userRowDependencyLoadable(profileDir, '@modelcontextprotocol/sdk') === '');
+    const wildcardOnly = { ...sdkManifest, exports: { '.': sdkManifest.exports['.'], './*': sdkManifest.exports['./*'] } };
+    makePkg(profileDir, 'sdk-wildcard-only', wildcardOnly, ['dist/esm/client/index.js']);
+    check('exports 通配 target 不展开；只凭 wildcard 不替代精确文件验证',
+      mod.userRowDependencyLoadable(profileDir, 'sdk-wildcard-only').includes('入口文件缺失'));
+
+    const metadataOnly = {
+      name: 'metadata-only', exports: {
+        '.': sdkManifest.exports['.'], './package.json': './package.json',
+        './types': { types: './types.d.ts' },
+      },
+    };
+    makePkg(profileDir, 'metadata-only', metadataOnly, ['types.d.ts']);
+    check('./package.json 与 .d.ts 不能替代运行时子路径',
+      mod.userRowDependencyLoadable(profileDir, 'metadata-only').includes('入口文件缺失'));
+
+    const encodedSeparator = {
+      name: 'encoded-separator', exports: {
+        '.': sdkManifest.exports['.'], './client%2findex': { import: './dist/esm/client/index.js' },
+      },
+    };
+    makePkg(profileDir, 'encoded-separator', encodedSeparator, ['dist/esm/client/index.js']);
+    check('exports key 的编码路径分隔符 fail-closed',
+      mod.userRowDependencyLoadable(profileDir, 'encoded-separator').includes('入口文件缺失'));
+
+    const missing = {
+      ...sdkManifest,
+      exports: { '.': sdkManifest.exports['.'], './client': {
+        types: './dist/esm/client/index.d.ts', import: './dist/esm/client/missing.js', require: './dist/cjs/client/missing.js',
+      }, './*': sdkManifest.exports['./*'] },
+    };
+    makePkg(profileDir, 'sdk-exact-missing', missing, []);
+    check('根入口与精确公开子路径都缺失时仍判坏',
+      mod.userRowDependencyLoadable(profileDir, 'sdk-exact-missing').includes('入口文件缺失'));
+
+    const escaped = {
+      ...sdkManifest,
+      exports: { '.': sdkManifest.exports['.'], './client': { import: '../../../outside.js' } },
+    };
+    makePkg(profileDir, 'sdk-export-escape', escaped, []);
+    fs.writeFileSync(path.join(path.dirname(profileDir), 'outside.js'), '// must not count\n');
+    check('exports target 越界不被视为可加载子路径',
+      mod.userRowDependencyLoadable(profileDir, 'sdk-export-escape').includes('入口文件缺失'));
+
+    const encodedTarget = {
+      name: 'encoded-target', exports: {
+        '.': sdkManifest.exports['.'], './client': { import: './dist/%2e%2e/client.js' },
+      },
+    };
+    makePkg(profileDir, 'encoded-target', encodedTarget, ['dist/client.js']);
+    check('exports target 的编码路径控制符 fail-closed',
+      mod.userRowDependencyLoadable(profileDir, 'encoded-target').includes('入口文件缺失'));
   }
 
   // ── 4. prefilterUserRows：块解析（注释/disabled 续行/多包） ──
@@ -253,10 +325,16 @@ function makePkg(profileDir, name, pkgJson, files) {
     makePkg(profileDir, 'good-dep', { main: 'lib/a.js' }, ['lib/a.js']);
     makePkg(profileDir, 'half-dep', { main: 'lib/missing.js' }, []);
     makePkg(profileDir, 'peer-half', { main: 'lib/missing.js' }, []);
+    makePkg(profileDir, 'root-missing-with-subpath', {
+      name: 'root-missing-with-subpath', exports: {
+        '.': { import: './dist/esm/index.js', require: './dist/cjs/index.js' },
+        './client': { import: './dist/esm/client/index.js', require: './dist/cjs/client/index.js' },
+      },
+    }, ['dist/esm/client/index.js', 'dist/cjs/client/index.js']);
     const pkgPath = path.join(profileDir, 'package.json');
     fs.writeFileSync(pkgPath, JSON.stringify({
       name: 'ondevice',
-      dependencies: { 'good-dep': '^1.0.0', 'half-dep': '^2.0.0' },
+      dependencies: { 'good-dep': '^1.0.0', 'half-dep': '^2.0.0', 'root-missing-with-subpath': '^1.0.0' },
       peerDependencies: { 'peer-half': '^3.0.0' },
       dsh: { profile: { bundles: ['@deepseek-ai/dsh-base'] } },
     }, null, 2));
@@ -268,11 +346,14 @@ function makePkg(profileDir, name, pkgJson, files) {
     });
     const after = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
     check('坏 dependencies 行移除', after.dependencies['half-dep'] === undefined, JSON.stringify(after.dependencies));
+    check('direct loader dependency 根入口缺失仍移除（即使 exact 子路径可用）',
+      after.dependencies['root-missing-with-subpath'] === undefined, JSON.stringify(after.dependencies));
     check('好 dependencies 行保留', after.dependencies['good-dep'] === '^1.0.0', JSON.stringify(after.dependencies));
     check('坏 peerDependencies 行移除', after.peerDependencies['peer-half'] === undefined, JSON.stringify(after.peerDependencies));
     check('其他字段不动（bundles 保留）', after.dsh.profile.bundles[0] === '@deepseek-ai/dsh-base', JSON.stringify(after.dsh));
-    check('移除清单可读', out.removed.length === 2
-      && out.removed.some((r) => r.id === 'half-dep') && out.removed.some((r) => r.id === 'peer-half'),
+    check('移除清单可读', out.removed.length === 3
+      && out.removed.some((r) => r.id === 'half-dep') && out.removed.some((r) => r.id === 'peer-half')
+      && out.removed.some((r) => r.id === 'root-missing-with-subpath'),
       JSON.stringify(out.removed));
     check('diag 留取证', diags.some((d) => d.includes('half-dep') && d.includes('入口文件缺失')), JSON.stringify(diags));
   }
@@ -385,11 +466,37 @@ function makePkg(profileDir, name, pkgJson, files) {
     const { profileDir } = makeProfileDir();
     makePkg(profileDir, 'halfmarket', { main: 'lib/missing.js' }, []);
     makePkg(profileDir, 'goodmarket', { main: 'lib/a.js' }, ['lib/a.js']);
+    const sdk = {
+      name: '@modelcontextprotocol/sdk', version: '1.32.2', type: 'module',
+      exports: {
+        '.': { types: './dist/esm/index.d.ts', import: './dist/esm/index.js', require: './dist/cjs/index.js' },
+        './client': { types: './dist/esm/client/index.d.ts', import: './dist/esm/client/index.js', require: './dist/cjs/client/index.js' },
+        './*': { types: './dist/esm/*.d.ts', import: './dist/esm/*', require: './dist/cjs/*' },
+      },
+    };
+    makePkg(profileDir, '@modelcontextprotocol/sdk', sdk, ['dist/esm/client/index.js', 'dist/cjs/client/index.js']);
+    makePkg(profileDir, 'sdk-consumer', { main: 'index.js', dependencies: { '@modelcontextprotocol/sdk': '^1.32.2' } }, ['index.js']);
+    makePkg(profileDir, 'sdk-exact-missing', {
+      name: 'sdk-exact-missing', exports: {
+        '.': { import: './dist/esm/index.js', require: './dist/cjs/index.js' },
+        './client': { import: './dist/esm/client/missing.js', require: './dist/cjs/client/missing.js' },
+      },
+    }, []);
+    fs.writeFileSync(path.join(profileDir, 'package.json'), JSON.stringify({
+      name: 'ondevice', dependencies: { 'sdk-consumer': '1.0.0' }, dsh: { profile: { bundles: ['sdk-consumer'] } },
+    }, null, 2));
+    const directPreflight = mod.sanitizeDependencies(profileDir, { log: () => {}, diag: () => {} });
+    check('启动依赖预检只判 direct consumer 根，不删其传递 SDK',
+      directPreflight.removed.length === 0 && JSON.parse(fs.readFileSync(path.join(profileDir, 'package.json'), 'utf8')).dependencies['sdk-consumer'] === '1.0.0');
     const diags = [];
     const out = mod.quarantineBrokenPackages(profileDir, { log: () => {}, diag: (m) => diags.push(m) });
     const names = fs.readdirSync(path.join(profileDir, 'node_modules'));
     check('半残目录已改名', names.some((n) => n.startsWith('halfmarket.dshm-broken-')), JSON.stringify(names));
     check('好包目录不动', names.includes('goodmarket'), JSON.stringify(names));
+    check('精确 exports 子路径有效的传递 SDK 不被启动隔离',
+      fs.existsSync(path.join(profileDir, 'node_modules', '@modelcontextprotocol', 'sdk', 'package.json')), JSON.stringify(names));
+    check('根与精确 exports 都缺失的依赖仍被启动隔离',
+      names.some((n) => n.startsWith('sdk-exact-missing.dshm-broken-')), JSON.stringify(names));
     check('返回坏包名单', Array.isArray(out.quarantined) && out.quarantined.some((n) => n === 'halfmarket'), JSON.stringify(out));
     check('diag 留取证', diags.some((d) => d.includes('halfmarket')), JSON.stringify(diags));
     // 幂等：再跑一遍不叠加
@@ -407,6 +514,14 @@ function makePkg(profileDir, name, pkgJson, files) {
       }
       check('无 node_modules 不抛错', !threw);
     }
+  }
+
+  // 顶层安装事务仍按 Cordis 根入口严格校验，只有 job.depth>0 才走依赖子路径判据。
+  {
+    const installer = fs.readFileSync(path.join(__dirname, '..', 'hostcore', 'app', 'dshm-installer.js'), 'utf8');
+    check('installer 以 depth 区分根插件与传递依赖入口校验',
+      /job\.depth === 0\s*\?\s*userRowLoadable\(profileDir, finalName\)\s*:\s*userRowDependencyLoadable\(profileDir, finalName\)/.test(installer)
+        && /job\.depth === 0\s*\?\s*userRowLoadable\(profileDir, resolved\.name\)\s*:\s*userRowDependencyLoadable\(profileDir, resolved\.name\)/.test(installer));
   }
 
   // ── 13. quarantine 不应因普通启动失败而隔离 home patch ──

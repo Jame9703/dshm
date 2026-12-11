@@ -75,6 +75,8 @@ MatePad Edge 的隔离 QA 包通过原生插件管理安装了 `@dr-co/dsh-skill
 
 MatePad Edge 在修复前点击原版 Skills 0.1.2 的上传按钮没有选择器。修复后，系统选择器把选中的合成文件交还原版插件，原版 ZIP 下载可以保存，解包所得 `SKILL.md` 与隔离 Host 的字节一致。Skills 0.1.2 的发布包缺少 `FILENAME_HEADER`，真机与浏览器都在上传请求发出前显示拒绝。浏览器仅在验收页面临时补上该常量后，实际向隔离 Host 导入了一份合成技能。普通导出直接使用原版插件。所有验收均未调用模型。证据见 `dist/acceptance/20261211-skills-file-transfer`。
 
+未修改的 `dsh-skill-mcp-panel@2.4.0` 原版 tar 与 npm registry 的 `dist.integrity` 一致。Windows 隔离 stock Host（DSH 0.2.3-alpha.3）中，原版技能开关实际把合成 `SKILL.md` 改为 `SKILL.md.disabled`，再启用后恢复；Host 重启后原版入口和技能均恢复。MatePad Edge 上首次原生安装因传递依赖根入口误判而回滚；通用校验修复后的签名 default 覆盖安装成功。随后在原生「插件」页安装并启用，通过「插件面板」进入真正的 v2.4.0 `Skill / MCP` 页面；系统文件选择器导入合成 ZIP，原版界面回执「已添加 1 个技能」。对同一技能停用后，真实冷重启仍保持停用，重新启用回到开启态；切到同一 Host 的普通 WebUI，原版面板读取到同一技能仍为启用。全程未调用模型或连接 MCP。119 项用户行预检、57 项安装器检查通过；152 项完整基线仍有原有 23 项失败，状态无变化。证据见 `dist/acceptance/20261211-original-skill-mcp-panel`。
+
 ### ArkUI 侧栏「更多」中的原版插件入口（2026-12-11）
 
 ArkUI 侧栏的「更多」里新增「原版插件入口」，由它打开原版 WebUI 的侧栏入口菜单，并直接使用真实的 React 插槽 `sidebar.panellist.actions`。「浏览更多插件」交给原生已安装插件列表处理，「创建你的插件」则走既有原生新会话管线，附带原版本地化草稿，并且不发送。
@@ -131,7 +133,7 @@ ArkUI 会话主区支持 Maid Atelier 原版的背景图和顶部装饰，展开
 
 原生输入卡也使用同一次读取的 Maid Atelier 原版蕾丝图。输入卡保留原生材质和输入控件，蕾丝限制在顶部并随卡片宽度平铺。浏览器对照原版输入卡的素材哈希，验证蕾丝资源缺失时背景和侧栏素材仍可用。MatePad Edge 在 400 轮合成会话中验证了滚动、打开右坞后输入卡缩窄、输入并清空临时草稿。对应截图和真机记录见 `dist/acceptance/20261211-native-composer-skin/`。
 
-同一 Host、外观不变时，收到 `plugin-manager/changed` 后会读取实际插件清单；只有 Maid Atelier 启用位变化时才清除原有图或重新采样。MatePad Edge 使用原版 Maid Atelier 0.2.0-alpha.1 和 400 轮、20,000 步合成会话，在另一窗口通过同一真实 Host 停用、启用时，已打开的子窗即时撤下并恢复会话背景、标题装饰、侧栏角饰、底部挂饰和输入蕾丝。子窗中的会话保持不变，没有发送消息；覆盖安装后的冷启动也恢复已启用皮肤。证据见 `dist/acceptance/20261211-native-skin-lifecycle/`，包括 `expanded-before.png`、`expanded-off.png`、`expanded-restored.png` 和 Host Toggle 回执。
+首次挂载与 Host ready 时读取实际插件状态。同一 Host、外观不变时，收到 `plugin-manager/changed` 后重新读取实际插件清单；只有 Maid Atelier 启用位变化时才清除原有图或重新采样。MatePad Edge 使用原版 Maid Atelier 0.2.0-alpha.1 和 400 轮、20,000 步合成会话，在另一窗口通过同一真实 Host 停用、启用时，已打开的子窗即时撤下并恢复会话背景、标题装饰、侧栏角饰、底部挂饰和输入蕾丝。子窗中的会话保持不变，没有发送消息；覆盖安装后的冷启动也恢复已启用皮肤。证据见 `dist/acceptance/20261211-native-skin-lifecycle/`，包括 `expanded-before.png`、`expanded-off.png`、`expanded-restored.png` 和 Host Toggle 回执。
 
 本轮只验证 Maid Atelier 启停引起的素材撤下与重采。蕾丝选项自身的实时同步仍待验证；任意站点 CSS 仍只影响原版 ArkWeb 渲染区域，没有映射到任意 ArkUI 原生区域。
 

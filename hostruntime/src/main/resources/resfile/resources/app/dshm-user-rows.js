@@ -245,6 +245,64 @@ function entryCandidates(pkg) {
 }
 
 /**
+ * 检查一个包是否至少有一条可加载的、显式公开的运行时子路径。
+ * 只看 exports 中不含通配符的 `./subpath` 键；`types` 不算运行时入口，
+ * `./*` 不展开、不扫描包目录。exports target 必须是包内真实文件，且 realpath
+ * 也必须留在包内，防止用越界 target 或 symlink 伪造可加载状态。
+ */
+function hasLoadableExactExportSubpath(pkgDir, pkg) {
+  const exportsMap = pkg !== null && typeof pkg === 'object' && !Array.isArray(pkg) ? pkg.exports : undefined;
+  if (exportsMap === null || typeof exportsMap !== 'object' || Array.isArray(exportsMap)) return false;
+  const hasEncodedPathControl = (value) => /%(?:2e|2f|5c)/i.test(value);
+  const collectRuntimeTargets = (value, out) => {
+    if (typeof value === 'string') {
+      out.push(value);
+      return;
+    }
+    if (Array.isArray(value)) {
+      for (const item of value) collectRuntimeTargets(item, out);
+      return;
+    }
+    if (value === null || typeof value !== 'object') return;
+    // Node 的常用运行时条件；不把 types 或任意自定义条件当作当前可加载入口。
+    for (const condition of ['node', 'node-addons', 'import', 'require', 'default']) {
+      if (Object.prototype.hasOwnProperty.call(value, condition)) {
+        collectRuntimeTargets(value[condition], out);
+      }
+    }
+  };
+  for (const key of Object.keys(exportsMap)) {
+    if (key === '.' || key === './package.json' || !key.startsWith('./') || key.includes('*')
+      || key.includes('\\') || key.includes('\0') || hasEncodedPathControl(key)) continue;
+    const keyParts = key.slice(2).split('/');
+    if (keyParts.some((part) => part === '' || part === '.' || part === '..' || part.toLowerCase() === 'node_modules')) continue;
+    const targets = [];
+    collectRuntimeTargets(exportsMap[key], targets);
+    for (const target of targets) {
+      // Node package exports target 必须以 ./ 开始，且不能穿越包边界。
+      if (!target.startsWith('./') || target.includes('*') || target.includes('\\') || target.includes('\0')
+        || hasEncodedPathControl(target) || /\.d\.(?:ts|mts|cts)$/i.test(target)) continue;
+      const rel = target.slice(2);
+      const parts = rel.split('/');
+      if (parts.some((part) => part === '' || part === '.' || part === '..' || part.toLowerCase() === 'node_modules')) continue;
+      const abs = path.resolve(pkgDir, rel);
+      const fromRoot = path.relative(path.resolve(pkgDir), abs);
+      if (path.isAbsolute(fromRoot) || fromRoot === '..' || fromRoot.startsWith('..' + path.sep)) continue;
+      try {
+        if (!fs.statSync(abs).isFile()) continue;
+        const rootReal = fs.realpathSync(pkgDir);
+        const targetReal = fs.realpathSync(abs);
+        const realRel = path.relative(rootReal, targetReal);
+        if (!path.isAbsolute(realRel) && realRel !== '..' && !realRel.startsWith('..' + path.sep)) return true;
+      } catch (e) {
+        // 缺失入口 / 非常规文件系统项都不是可加载的公开子路径。
+      }
+    }
+  }
+  return false;
+}
+
+/**
  * 判定一个用户行指向的包当前是否可加载。
  * 返回 '' 表示可加载；否则返回人话原因（进 diag 取证日志）。
  *
@@ -257,7 +315,7 @@ function entryCandidates(pkg) {
  *      回退的包（ms、dshmarket 这类 main 不写扩展名的）也处于脆弱状态——任一候选
  *      缺失即被误判。真机证据：dsh-better-sidebar 整单被一个依赖的候选链拖垮回滚。
  */
-function userRowLoadable(profileDir, id) {
+function userRowLoadable(profileDir, id, allowDependencySubpath) {
   const pkgDir = path.join(profileDir, 'node_modules', id);
   const pkgPath = path.join(pkgDir, 'package.json');
   if (!fs.existsSync(pkgPath)) {
@@ -281,7 +339,15 @@ function userRowLoadable(profileDir, id) {
       return ''; // 任一候选可解析即通过（Node require 的回退语义）
     }
   }
+  if (allowDependencySubpath === true && hasLoadableExactExportSubpath(pkgDir, pkg)) {
+    return '';
+  }
   return `入口文件缺失：node_modules/${id}/${candidates[0]}（候选 ${candidates.join('、')}）`;
+}
+
+/** 传递依赖可由其公开子路径加载；顶层 Cordis 插件仍必须有可加载根入口。 */
+function userRowDependencyLoadable(profileDir, id) {
+  return userRowLoadable(profileDir, id, true);
 }
 
 function entryFileResolves(pkgDir, rel) {
@@ -1129,7 +1195,7 @@ function sanitizeDependencies(profileDir, io) {
  * 名单是 rows/dependencies/home patch 三处预检共用的磁盘事实来源。
  * 已隔离的目录（名字含 .dshm-broken-）跳过——幂等，不叠加改名。
  */
-function brokenPackageNames(profileDir, referencedText) {
+function brokenPackageNames(profileDir, referencedText, allowDependencySubpath) {
   const nmDir = path.join(profileDir, 'node_modules');
   const names = [];
   const visit = (dir, scope) => {
@@ -1151,7 +1217,9 @@ function brokenPackageNames(profileDir, referencedText) {
         visit(full, `${entry}/`);
         continue;
       }
-      if (fs.existsSync(path.join(full, 'package.json')) && userRowLoadable(profileDir, scope + entry).length > 0) {
+      const id = scope + entry;
+      const loadable = allowDependencySubpath === true ? userRowDependencyLoadable : userRowLoadable;
+      if (fs.existsSync(path.join(full, 'package.json')) && loadable(profileDir, id).length > 0) {
         names.push(scope + entry);
       }
     }
@@ -1235,7 +1303,9 @@ function quarantineBrokenPackages(profileDir, io) {
   const opts = io || {};
   const iLog = typeof opts.log === 'function' ? opts.log : () => {};
   const iDiag = typeof opts.diag === 'function' ? opts.diag : () => {};
-  const broken = brokenPackageNames(profileDir);
+  // node_modules 同时含顶层 Cordis 插件与传递依赖。依赖包可能只通过精确 exports 子路径
+  // 提供运行入口（SDK 等）；根入口缺失不应隔离该依赖。顶层插件的根入口仍由启动预检严格检查。
+  const broken = brokenPackageNames(profileDir, undefined, true);
   const done = [];
   for (const name of broken) {
     const dir = path.join(profileDir, 'node_modules', name);
@@ -1434,6 +1504,7 @@ module.exports = {
   entryCandidates,
   entryFileResolves,
   userRowLoadable,
+  userRowDependencyLoadable,
   prefilterUserRows,
   composeUserRows,
   sanitizeDependencies,
