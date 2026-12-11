@@ -1123,8 +1123,93 @@ function panelPresent(sessionId) {
 	}
 }
 
+function currentDockMenuTarget(ctx) {
+	if (
+		activeMode !== MODE_RIGHT_DOCK ||
+		dock.ready !== true ||
+		dock.bound !== true ||
+		!dock.sessionId
+	) {
+		return null;
+	}
+
+	try {
+		const right = ctx.sidebarRight;
+		if (!right) {
+			return null;
+		}
+
+		if (right.mounted.getSnapshot() !== dock.sessionId) {
+			return null;
+		}
+
+		if (right.isExpanded() !== true) {
+			return null;
+		}
+
+		const position = right.commandTarget(null);
+		const tab = right.active();
+
+		if (!position || position.host !== "dock") {
+			return null;
+		}
+
+		if (position.sessionId !== dock.sessionId) {
+			return null;
+		}
+
+		if (typeof position.paneId !== "string" || !position.paneId) {
+			return null;
+		}
+
+		if (!tab || typeof tab.id !== "string" || !tab.id) {
+			return null;
+		}
+
+		if (position.tabId !== tab.id) {
+			return null;
+		}
+
+		return { sessionId: dock.sessionId, tab, paneId: position.paneId };
+	} catch (_error) {
+		return null;
+	}
+}
+
+function openOriginalDockTabMenu(ctx, expectedSessionId, expectedTabId) {
+	const target = currentDockMenuTarget(ctx);
+	if (!target) {
+		return false;
+	}
+
+	if (target.sessionId !== expectedSessionId) {
+		return false;
+	}
+
+	if (target.tab.id !== expectedTabId) {
+		return false;
+	}
+
+	try {
+		const menus = contextMenusOf(ctx);
+		if (!menus || typeof menus.open !== "function") {
+			return false;
+		}
+
+		menus.open(
+			{ kind: "tab", value: target },
+			{ x: Math.max(0, (window.innerWidth || 0) - 16), y: 16 },
+			{ opener: "dshm-native-right-dock-menu" }
+		);
+
+		return true;
+	} catch (_error) {
+		return false;
+	}
+}
+
 /** 右坞快照：与设置模式同字段（`sections` = 页签目录），另加会话/绑定诊断字段。 */
-function dockSnapshot() {
+function dockSnapshot(ctx) {
 	return {
 		mode: MODE_RIGHT_DOCK,
 		ready: dock.ready === true,
@@ -1133,6 +1218,7 @@ function dockSnapshot() {
 		closeRequested: false,
 		sessionId: dock.sessionId,
 		bound: dock.bound === true,
+		dockTabMenuId: currentDockMenuTarget(ctx)?.tab.id ?? '',
 		error: dock.error
 	};
 }
@@ -1145,7 +1231,8 @@ function dockSnapshot() {
  */
 function makeDockBridge(ctx) {
 	return {
-		snapshot: dockSnapshot,
+		snapshot: () => dockSnapshot(ctx),
+		openTabMenu: (sessionId, tabId) => openOriginalDockTabMenu(ctx, sessionId, tabId),
 		select(id) {
 			const target = typeof id === 'string' ? id : '';
 			if (target.length === 0) return false;

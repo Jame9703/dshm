@@ -17,7 +17,8 @@ import { DesktopShortcutRow, desktopShortcutLabels } from './DesktopShortcuts';
  *   · 文档开始就把 `globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__` 写成 `"settings"`，
  *     页面据此切成"被原生设置的宿主"形态；
  *   · 页面暴露 `window.__DSHM_NATIVE_PLUGIN_SURFACE__`：
- *       snapshot(): { ready: boolean, sections: [{ id, label }], selected: string, closeRequested: boolean }
+ *       snapshot(): { ready: boolean, sections: [{ id, label }], selected: string, closeRequested: boolean,
+ *                     dockTabMenuId?: string }
  *       select(id: string): boolean
  *   · 原生侧只在**挂载且文档就绪**时轮询 `snapshot()`；`select()` 也只在同源文档上执行。
  *   · command-menu 额外读 `attachmentRequested` + `sessionId`：只有用户在**原版命令菜单**里
@@ -28,6 +29,9 @@ import { DesktopShortcutRow, desktopShortcutLabels } from './DesktopShortcuts';
  *     **真原版侧栏「更多」弹出菜单**，只在用户选中 `browse-plugins` / `create-plugin` 时上报；
  *     `create-plugin` 可附带原版本地化纯文本草稿（≤4096 字符），原生同样只消费一次，
  *     不在这里伪造任何原生菜单行。
+ *   · right-dock 额外读 `dockTabMenuId`：页面自己报告的**当前活跃 Web 页签** id；原生标题行
+ *     只在右坞 / 已就绪 / id 非空时显示「当前页签菜单」，点击经同源 `runJavaScript` 调页面
+ *     `openTabMenu(注入会话, 该页签 id)`，仍由原版 WebView 当前活跃页签承接，不新增任何桥。
  *
  * 安全边界：本组件**不注册任何 JavaScript 代理**、不开放文件 / 数据库 / 定位能力；
  * 主帧只允许与启动地址同源，外源主帧导航一律拒绝（`onLoadIntercept` 返回 true 即取消）。
@@ -220,12 +224,19 @@ export interface DesktopNativePluginSnapshot {
   sidebarAction: string;
   /** 侧栏「更多」创建动作附带的原版本地化纯文本草稿；其它动作恒为空串。 */
   sidebarPrompt: string;
+  /**
+   * 右侧坞页面当前**活跃 Web 页签**的真实 id（页面自己算出的同一份）。
+   * 空串表示页面没有活跃页签 / 未给出：原生据此隐藏「当前页签菜单」按钮，
+   * 绝不拿别处的 tabId 顶替（原则见 `openDockTabMenu`）。
+   */
+  dockTabMenuId: string;
 }
 
 export function emptyDesktopNativePluginSnapshot(): DesktopNativePluginSnapshot {
   return { ready: false, sections: [], selected: '', closeRequested: false,
     menuOpen: false, menuItems: [], overlayVisible: false, overlayInteractive: false, error: '',
-    attachmentRequested: false, sessionId: '', sidebarAction: '', sidebarPrompt: '' };
+    attachmentRequested: false, sessionId: '', sidebarAction: '', sidebarPrompt: '',
+    dockTabMenuId: '' };
 }
 
 /**
@@ -639,6 +650,10 @@ export function parseDesktopNativePluginSnapshot(text: string): DesktopNativePlu
       }
     }
   }
+  // 页签菜单 id 是页面自己算出的"当前活跃页签"；按外部输入净化：缺失 / 空串 / 控制字符 /
+  // 超长一律归为空串，原生按钮因此不出现，而不是拿一个可疑值去点原版菜单。
+  const rawDockTabMenuId: string = getString(root, 'dockTabMenuId') ?? '';
+  const dockTabMenuId: string = menuTargetId(rawDockTabMenuId, MAX_MENU_TARGET_ID_CHARS);
   const rows: Object[] = getArray(root, 'sections') ?? [];
   const sections: DesktopNativePluginSection[] = [];
   for (let i = 0; i < rows.length && sections.length < MAX_SECTIONS; i++) {
@@ -686,7 +701,8 @@ export function parseDesktopNativePluginSnapshot(text: string): DesktopNativePlu
     menuOpen: menuOpen, menuItems: menuItems, overlayVisible: overlayVisible,
     overlayInteractive: overlayInteractive, error: error,
     attachmentRequested: attachmentRequested, sessionId: sessionId,
-    sidebarAction: sidebarAction, sidebarPrompt: sidebarPrompt };
+    sidebarAction: sidebarAction, sidebarPrompt: sidebarPrompt,
+    dockTabMenuId: dockTabMenuId };
 }
 
 @Component
@@ -726,6 +742,11 @@ export struct DesktopNativePluginSurface {
   @State private surfaceState: string = STATE_UNAVAILABLE;
   @State private sections: DesktopNativePluginSection[] = [];
   @State private selected: string = '';
+  /**
+   * 右侧坞页面报告的**当前活跃 Web 页签** id；只在受验证的同源快照里同步，
+   * 重启 / 失败即清空，保证按钮显示的就是最近一次可信快照里的那一个页签。
+   */
+  @State private dockTabMenuId: string = '';
   /** 页面是否已经给出**可用**快照（ready=true）。未就绪时不显示"没有分区"的结论。 */
   @State private catalogReady: boolean = false;
   /**
@@ -832,6 +853,7 @@ export struct DesktopNativePluginSurface {
     this.bridgeDeadline = 0;
     this.sections = [];
     this.selected = '';
+    this.dockTabMenuId = '';
     this.notice = '';
     this.menuOpen = false;
     this.menuItems = [];
@@ -1100,7 +1122,8 @@ export struct DesktopNativePluginSurface {
     const origin: string = JSON.stringify(this.origin);
     const empty: string = JSON.stringify({ ready: false, sections: [], selected: "", closeRequested: false,
       menuOpen: false, menuItems: [], overlayVisible: false, overlayInteractive: false, error: "",
-      attachmentRequested: false, sessionId: "", sidebarAction: "", sidebarPrompt: "" });
+      attachmentRequested: false, sessionId: "", sidebarAction: "", sidebarPrompt: "",
+      dockTabMenuId: "" });
     return `(function () {
       try {
         if (window.location.origin !== ${origin}) {
@@ -1158,7 +1181,8 @@ export struct DesktopNativePluginSurface {
           attachmentRequested: value.attachmentRequested === true,
           sessionId: typeof value.sessionId === "string" ? value.sessionId : null,
           sidebarAction: typeof value.sidebarAction === "string" ? value.sidebarAction : "",
-          sidebarPrompt: typeof value.sidebarPrompt === "string" ? value.sidebarPrompt : ""
+          sidebarPrompt: typeof value.sidebarPrompt === "string" ? value.sidebarPrompt : "",
+          dockTabMenuId: typeof value.dockTabMenuId === "string" ? value.dockTabMenuId : ""
         });
       } catch (err) {
         return ${JSON.stringify(empty)};
@@ -1241,6 +1265,8 @@ export struct DesktopNativePluginSurface {
     // 侧栏「更多」动作与原版 /file 交接都要先于自动关闭消费：页面可能在同一个快照里同时给出请求与 closeRequested。
     this.consumeSidebarAction(snapshot);
     this.consumeAttachmentRequest(snapshot);
+    // 右侧坞的活跃页签 id 与提示 / 菜单一样要跟手：页面切页签时下一拍就换，不等 ready 变化。
+    this.applyDockTabMenuSnapshot(snapshot);
     // 浮层 / 菜单字段即使在 ready=false 时也要跟手：原版提示换成原生输入时 ready 可能仍是 false。
     this.applyOverlaySnapshot(snapshot);
     // 全局菜单退出后会上报 ready=false 和 closeRequested=true。先释放浮层，恢复原生工作台的输入。
@@ -1539,6 +1565,73 @@ export struct DesktopNativePluginSurface {
     this.onPickOriginalAttachment(session);
   }
 
+  /**
+   * 右侧坞页签 id：**每一份受验证的同源快照**都同步一次（含 ready=false 的提示态），
+   * 页面没有活跃页签时归为空串，按钮随之消失；其它宿主形态不消费这个字段。
+   */
+  private applyDockTabMenuSnapshot(snapshot: DesktopNativePluginSnapshot): void {
+    if (desktopNativePluginSurfaceMode(this.mode) !== DESKTOP_NATIVE_PLUGIN_MODE_RIGHT_DOCK) {
+      return;
+    }
+    const tabId: string = snapshot.ready && snapshot.sessionId === this.sessionId ? snapshot.dockTabMenuId : '';
+    if (this.dockTabMenuId !== tabId) {
+      this.dockTabMenuId = tabId;
+    }
+  }
+
+  /** 「当前页签菜单」是否出现：仅右侧坞、已就绪，且快照给过非空的活跃页签 id。 */
+  private dockTabMenuVisible(): boolean {
+    return desktopNativePluginSurfaceMode(this.mode) === DESKTOP_NATIVE_PLUGIN_MODE_RIGHT_DOCK &&
+      this.surfaceState === STATE_READY && this.dockTabMenuId.length > 0;
+  }
+
+  /**
+   * 页签菜单脚本：必须仍是同源**顶层**文档，且页面暴露了 `openTabMenu`。
+   * 会话与页签 id 都经 JSON.stringify 注入，不拼接任何原始文本。
+   */
+  private openTabMenuScript(tabId: string): string {
+    const origin: string = JSON.stringify(this.origin);
+    return `(function () {
+      try {
+        if (window !== window.top) { return false; }
+        if (window.location.origin !== ${origin}) { return false; }
+        var api = window.top.__DSHM_NATIVE_PLUGIN_SURFACE__;
+        if (!api || typeof api.openTabMenu !== "function") { return false; }
+        return api.openTabMenu(${JSON.stringify(this.sessionId)}, ${JSON.stringify(tabId)}) === true;
+      } catch (err) {
+        return false;
+      }
+    })()`;
+  }
+
+  /**
+   * 右侧坞标题行的「当前页签菜单」：把最近一次受验证快照里的活跃页签 id 交回原版页面，
+   * 由页面自己的 `openTabMenu` 打开原版菜单；这里只转发，不重算 id、不加代理。
+   */
+  private openDockTabMenu(): void {
+    if (!this.alive || !this.readyDoc || !this.dockTabMenuVisible() || this.dockTabMenuId.length === 0) {
+      return;
+    }
+    const tabId: string = this.dockTabMenuId;
+    const run: number = this.revision;
+    const epoch: number = this.documentEpoch;
+    this.controller.runJavaScript(this.openTabMenuScript(tabId)).then((result: string): void => {
+      if (!this.current(run, epoch)) {
+        return;
+      }
+      if (result === 'true') {
+        this.notice = '';
+      } else {
+        this.notice = this.text($r('app.string.desktop_native_plugin_surface_select_failed'));
+      }
+    }).catch((): void => {
+      if (!this.current(run, epoch)) {
+        return;
+      }
+      this.notice = this.text($r('app.string.desktop_native_plugin_surface_select_failed'));
+    });
+  }
+
   /** 原生行是否可见：页面投影有行且没有原版浮层盖住，或页面明确说菜单打开。 */
   private menuRowsVisible(): boolean {
     if (this.menuOpen) {
@@ -1616,6 +1709,7 @@ export struct DesktopNativePluginSurface {
     this.bridgeDeadline = 0;
     this.sections = [];
     this.selected = '';
+    this.dockTabMenuId = '';
     this.menuOpen = false;
     this.menuItems = [];
     this.overlayVisible = false;
@@ -2220,6 +2314,14 @@ export struct DesktopNativePluginSurface {
           .padding({ left: 8, right: 8 }).borderRadius(8)
           .focusOnTouch(false)
           .onClick((): void => { this.reload(); })
+        if (this.dockTabMenuVisible()) {
+          // 右坞专属：把快照里的活跃页签交回原版页面开菜单，样式与上方 reload 保持一致。
+          Button($r('app.string.desktop_native_plugin_dock_tab_menu'), { buttonStyle: ButtonStyleMode.TEXTUAL })
+            .key('desktopNativePluginDockTabMenu').height(32).fontSize(12)
+            .padding({ left: 8, right: 8 }).borderRadius(8)
+            .focusOnTouch(false)
+            .onClick((): void => { this.openDockTabMenu(); })
+        }
         if (this.showsBackButton()) {
           Button($r('app.string.desktop_native_plugin_main_close'), { buttonStyle: ButtonStyleMode.TEXTUAL })
             .key(this.backButtonId()).height(32).fontSize(12)

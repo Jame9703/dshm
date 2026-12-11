@@ -94,6 +94,9 @@ function checkDock(source) {
   let open = false;
   const timers = [];
   const tab = { id: 'third-party-files', kind: 'files', title: () => 'Original files' };
+  let mounted = 'fixture-session';
+  const record = { id: 'genuine-7', kind: 'files' };
+  const calls = [];
   const fixture = {
     globals: {
       __DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__: 'fixture-session',
@@ -108,6 +111,10 @@ function checkDock(source) {
     ctx: {
       sidebarRightTabs: { entries: () => [tab], get: kind => kind === 'files' ? tab : undefined },
       sidebarRight: {
+        mounted: { getSnapshot: () => mounted },
+        isExpanded: () => true,
+        active: () => record,
+        commandTarget: () => ({ sessionId: mounted, host: 'dock', paneId: 'pane-1', tabId: record.id }),
         actionsFor: id => attempts > 1 && id === 'fixture-session' ? { setExpanded() {} } : undefined,
         openTabIn: (id, kind) => {
           assert.equal(id, 'fixture-session');
@@ -115,6 +122,7 @@ function checkDock(source) {
           open = true;
         },
       },
+      contextMenus: { open: target => calls.push(target) },
     },
     querySelector: selector => open && selector.includes('data-sidebar-right-session="fixture-session"') ? {} : null,
   };
@@ -128,6 +136,15 @@ function checkDock(source) {
   assert.equal(snapshot.sections[0].label, 'Original files');
   assert.equal(snapshot.selected, 'files');
   assert.equal(state.api.select('unregistered'), false);
+  assert.equal(snapshot.dockTabMenuId, record.id);
+  assert.equal(state.api.openTabMenu('fixture-session','wrong'),false);
+  assert.equal(state.api.openTabMenu('fixture-session',record.id),true);
+  assert.equal(calls.length,1);
+  assert.equal(calls[0].kind,'tab');
+  assert.equal(calls[0].value.tab,record);
+  assert.equal(calls[0].value.paneId,'pane-1');
+  mounted='other';
+  assert.equal(state.api.openTabMenu('fixture-session',record.id),false);
 }
 
 function checkMainPanel(source) {

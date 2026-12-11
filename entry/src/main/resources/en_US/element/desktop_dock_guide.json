@@ -9,6 +9,7 @@
     { "name": "desktop_dock_guide_browser_hint", "value": "Browse web pages" },
     { "name": "desktop_dock_guide_timeline_hint", "value": "Task trees and timed reports" },
     { "name": "desktop_native_plugin_dock_title", "value": "Original plugin panels" },
+    { "name": "desktop_native_plugin_dock_tab_menu", "value": "Current tab menu" },
     { "name": "desktop_native_plugin_dock_hint", "value": "The plugin's own settings and panels, beside the current session" }
   ]
 }
