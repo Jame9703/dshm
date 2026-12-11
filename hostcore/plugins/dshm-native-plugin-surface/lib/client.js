@@ -224,6 +224,7 @@ const MODE_NATIVE_MENU = 'native-menu';
  * 的原版控制器，不抓 DOM、不合成 submit/text。
  */
 const MODE_COMMAND_MENU = 'command-menu';
+const MODE_INPUT_TRIGGER_MENU = 'input-trigger-menu';
 
 /**
  * 载体八：浏览器伴随侧栏「更多」菜单。原生侧只垫一块透明 ArkWeb，页面点开
@@ -552,6 +553,13 @@ let filePickArmed = false;
 let commandDraftArmed = false;
 let commandDraftRowName = '';
 let activeCommandDraftScope = null;
+let activeInputTriggerController = null;
+let activeInputTriggerScope = null;
+const inputTriggerMenu = {
+	sessionId: '', draft: '', caret: -1, revision: -1, rows: [],
+	insertText: '', insertRevision: -1, insertStart: -1, insertEnd: -1,
+	error: ''
+};
 
 /**
  * 浏览器伴随命令菜单的状态。`items` 是候选 / 选项 / 确认门的扁平投影，
@@ -3018,6 +3026,115 @@ function commandControllerOf(ctx, actx) {
 	}
 }
 
+/** Native composer input-trigger scope; this bridge never touches the Web composer store. */
+function applyInputTriggerTrack(text, caret, revision) {
+	if (activeInputTriggerController === null || !Number.isSafeInteger(revision) || revision < 0 ||
+		typeof text !== 'string' || text.length > 4096 || !Number.isSafeInteger(caret) ||
+		caret < 0 || caret > text.length || revision < inputTriggerMenu.revision) return false;
+	if (revision === inputTriggerMenu.revision && text === inputTriggerMenu.draft && caret === inputTriggerMenu.caret) return true;
+	inputTriggerMenu.draft = text;
+	inputTriggerMenu.caret = caret;
+	inputTriggerMenu.revision = revision;
+	inputTriggerMenu.insertText = '';
+	inputTriggerMenu.insertRevision = -1;
+	inputTriggerMenu.insertStart = -1;
+	inputTriggerMenu.insertEnd = -1;
+	inputTriggerMenu.error = '';
+	try {
+		activeInputTriggerController.track(text, caret, { tier: 'plain' }, revision);
+		return true;
+	} catch (error) {
+		inputTriggerMenu.error = 'trigger-track-failed';
+		return false;
+	}
+}
+
+function inputTriggerSnapshot() {
+	const controller = activeInputTriggerController;
+	const state = controller !== null ? storeSnapshot(controller.menu) : null;
+	const hit = isRecord(state) && isRecord(state.hit) ? state.hit : null;
+	const rows = state !== null && state.open === true && hit !== null && hit.trigger === '@'
+		? commandCandidateRows(state).map((row) => ({ ...row, id: 'input:' + row.source + ':' + String(row.index) }))
+		: [];
+	inputTriggerMenu.rows = rows;
+	return {
+		mode: MODE_INPUT_TRIGGER_MENU,
+		ready: controller !== null,
+		menuOpen: isRecord(state) && state.open === true && hit !== null && hit.trigger === '@',
+		menuItems: rows.map((row) => ({ id: row.id, label: row.label,
+			detail: row.source + (row.detail.length > 0 ? ' · ' + row.detail : ''),
+			disabled: row.disabled, separatorBefore: row.separatorBefore, iconKey: row.iconKey })),
+		sessionId: inputTriggerMenu.sessionId,
+		revision: inputTriggerMenu.revision,
+		insertText: inputTriggerMenu.insertText,
+		insertRevision: inputTriggerMenu.insertRevision,
+		insertStart: inputTriggerMenu.insertStart,
+		insertEnd: inputTriggerMenu.insertEnd,
+		error: inputTriggerMenu.error
+	};
+}
+
+function selectInputTriggerRow(id) {
+	if (typeof id !== 'string' || activeInputTriggerController === null ||
+		inputTriggerMenu.revision < 0 || inputTriggerMenu.insertRevision === inputTriggerMenu.revision) return false;
+	const row = inputTriggerMenu.rows.find((item) => item.id === id && item.disabled !== true);
+	const state = storeSnapshot(activeInputTriggerController.menu);
+	const hit = isRecord(state) && isRecord(state.hit) ? state.hit : null;
+	if (row === undefined || !isRecord(state) || state.open !== true || hit === null || hit.trigger !== '@' ||
+		hit.span?.draftRev !== inputTriggerMenu.revision) return false;
+	let accepted = false;
+	let unsupported = false;
+	let offText = () => {};
+	let offClaim = () => {};
+	let offReference = () => {};
+	const on = activeInputTriggerScope !== null && typeof activeInputTriggerScope.on === 'function'
+		? activeInputTriggerScope.on.bind(activeInputTriggerScope) : null;
+	if (on === null) return false;
+	const sameSpan = (request) => request !== null && request !== undefined && isRecord(request.span) &&
+		request.span.draftRev === inputTriggerMenu.revision && request.span.start === hit.span.start &&
+		request.span.end === hit.span.end;
+	try {
+		offText = on('slash/input-insert-text', (request) => {
+			if (!sameSpan(request) || typeof request.text !== 'string' || request.text.length > 4096) return undefined;
+			inputTriggerMenu.insertText = request.text;
+			inputTriggerMenu.insertRevision = inputTriggerMenu.revision;
+			inputTriggerMenu.insertStart = hit.span.start;
+			inputTriggerMenu.insertEnd = hit.span.end;
+			accepted = true;
+			return true;
+		}, { prepend: true });
+		offClaim = on('slash/input-begin-command', (request) => {
+			if (!sameSpan(request)) return undefined;
+			unsupported = true;
+			return true;
+		}, { prepend: true });
+		offReference = on('slash/input-insert-reference', (request) => {
+			if (!sameSpan(request)) return undefined;
+			unsupported = true;
+			return true;
+		}, { prepend: true });
+		activeInputTriggerController.pick(row.source, row.index);
+	} catch (error) {
+		inputTriggerMenu.error = 'trigger-pick-failed';
+		return false;
+	} finally {
+		for (const off of [offText, offClaim, offReference]) {
+			if (typeof off === 'function') { try { off(); } catch (error) { /* scoped disposer */ } }
+		}
+	}
+	if (!accepted) inputTriggerMenu.error = unsupported ? 'unsupported-outcome' : 'stale-trigger-span';
+	return accepted;
+}
+
+function makeInputTriggerBridge() {
+	return {
+		mode: MODE_INPUT_TRIGGER_MENU,
+		snapshot: inputTriggerSnapshot,
+		track: applyInputTriggerTrack,
+		select: selectInputTriggerRow
+	};
+}
+
 /** 原版每会话 popupSelect 控制器（与 `controller.pick` 打开的是同一实例）。 */
 function commandPopupOf(ctx, actx) {
 	const ui = clientService(ctx, 'commandUi');
@@ -4921,6 +5038,84 @@ function applyCommandMenuMode(ctx) {
 			removeStyles();
 		};
 	}, PKG + ': native command menu entry');
+}
+
+/** Structured input-trigger projection for the native composer; source callbacks remain stock-owned. */
+function applyInputTriggerMenuMode(ctx) {
+	activeMode = MODE_INPUT_TRIGGER_MENU;
+	inputTriggerMenu.sessionId = readSessionId();
+	inputTriggerMenu.draft = '';
+	inputTriggerMenu.caret = -1;
+	inputTriggerMenu.revision = -1;
+	inputTriggerMenu.rows = [];
+	inputTriggerMenu.insertText = '';
+	inputTriggerMenu.insertRevision = -1;
+	inputTriggerMenu.insertStart = -1;
+	inputTriggerMenu.insertEnd = -1;
+	inputTriggerMenu.error = '';
+	activeInputTriggerController = null;
+	activeInputTriggerScope = null;
+	const bridge = makeInputTriggerBridge();
+	ctx.effect(() => {
+		const root = typeof document !== 'undefined' && document !== null ? document.documentElement : null;
+		if (root !== null) root.setAttribute(MODE_ATTR, MODE_INPUT_TRIGGER_MENU);
+		globalThis[SURFACE_GLOBAL] = bridge;
+		let controller = null;
+		let scope = null;
+		let offMenu = () => {};
+		let timer = -1;
+		let attempts = Math.ceil(BIND_TIMEOUT_MS / OVERLAY_TICK_MS);
+		let adopted = false;
+		const fail = (code) => {
+			if (inputTriggerMenu.error === code) return;
+			inputTriggerMenu.error = code;
+			notify();
+		};
+		const tick = () => {
+			timer = -1;
+			if (controller !== null) return;
+			if (inputTriggerMenu.sessionId.length === 0) {
+				fail('missing-session');
+				return;
+			}
+			if (!adopted) {
+				adopted = openSessionOnce(inputTriggerMenu.sessionId) === true;
+				if (!adopted) {
+					if (attempts <= 0) { fail('input-trigger-session-not-ready'); return; }
+					attempts -= 1;
+					timer = setTimeout(tick, OVERLAY_TICK_MS);
+					return;
+				}
+			}
+			const candidateScope = commandScopeOf(ctx, inputTriggerMenu.sessionId);
+			const candidate = candidateScope !== null ? commandControllerOf(ctx, candidateScope) : null;
+			if (candidate !== null) {
+				scope = candidateScope;
+				controller = candidate;
+				inputTriggerMenu.error = '';
+				activeInputTriggerScope = scope;
+				activeInputTriggerController = controller;
+				try { offMenu = controller.menu.subscribe(() => { notify(); }); } catch (error) { /* optional store */ }
+				notify();
+			} else if (attempts > 0) {
+				attempts -= 1;
+				timer = setTimeout(tick, OVERLAY_TICK_MS);
+			} else {
+				fail('input-trigger-session-not-ready');
+			}
+		};
+		tick();
+		return () => {
+			if (timer !== -1) clearTimeout(timer);
+			try { offMenu(); } catch (error) { /* optional disposer */ }
+			if (activeInputTriggerController === controller) activeInputTriggerController = null;
+			if (activeInputTriggerScope === scope) activeInputTriggerScope = null;
+			if (globalThis[SURFACE_GLOBAL] === bridge) delete globalThis[SURFACE_GLOBAL];
+			if (root !== null) root.removeAttribute(MODE_ATTR);
+			inputTriggerMenu.rows = [];
+			inputTriggerMenu.insertText = '';
+		};
+	}, PKG + ': native input trigger projection');
 }
 
 /**
@@ -7054,6 +7249,10 @@ function apply(ctx) {
 	}
 	if (mode === MODE_COMMAND_MENU) {
 		applyCommandMenuMode(ctx);
+		return;
+	}
+	if (mode === MODE_INPUT_TRIGGER_MENU) {
+		applyInputTriggerMenuMode(ctx);
 		return;
 	}
 	if (mode === MODE_SIDEBAR_MORE) {

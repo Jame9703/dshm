@@ -91,6 +91,8 @@ export const DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU: string = 'native-menu';
  * 把命令面板退回无关的会话头部菜单。
  */
 export const DESKTOP_NATIVE_PLUGIN_MODE_COMMAND_MENU: string = 'command-menu';
+/** Generic structured input-trigger candidates from the stock session controller. */
+export const DESKTOP_NATIVE_PLUGIN_MODE_INPUT_TRIGGER: string = 'input-trigger-menu';
 /**
  * 侧栏「更多」浮层：原版伴生侧在侧栏行 / 工作区的「更多」上挂载**真原版弹出菜单**，
  * 这里只承担一块同源透明 ArkWeb 与一次性动作交接。
@@ -289,6 +291,10 @@ export interface DesktopNativePluginSnapshot {
    * 其它模式 / 未就绪 / 空态恒为 0（严格整数，0..MAX_INLINE_CONTENT_HEIGHT）。
    */
   contentHeight: number;
+  inputTriggerRevision: number;
+  inputTriggerInsertText: string;
+  inputTriggerInsertStart: number;
+  inputTriggerInsertEnd: number;
 }
 
 export function emptyDesktopNativePluginSnapshot(): DesktopNativePluginSnapshot {
@@ -296,7 +302,8 @@ export function emptyDesktopNativePluginSnapshot(): DesktopNativePluginSnapshot 
     menuOpen: false, menuItems: [], overlayVisible: false, overlayInteractive: false, overlayActionRegions: [], error: '',
     attachmentRequested: false, commandDraftKind: '', commandDraftText: '', commandDraftContinue: false,
     sessionId: '', sidebarAction: '', sidebarPrompt: '',
-    dockTabMenuId: '', contentHeight: 0 };
+    dockTabMenuId: '', contentHeight: 0, inputTriggerRevision: -1,
+    inputTriggerInsertText: '', inputTriggerInsertStart: -1, inputTriggerInsertEnd: -1 };
 }
 
 /**
@@ -332,6 +339,9 @@ export function desktopNativePluginSurfaceMode(value: string): string {
   }
   if (value === DESKTOP_NATIVE_PLUGIN_MODE_COMMAND_MENU) {
     return DESKTOP_NATIVE_PLUGIN_MODE_COMMAND_MENU;
+  }
+  if (value === DESKTOP_NATIVE_PLUGIN_MODE_INPUT_TRIGGER) {
+    return DESKTOP_NATIVE_PLUGIN_MODE_INPUT_TRIGGER;
   }
   if (value === DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_MORE) {
     return DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_MORE;
@@ -802,6 +812,16 @@ export function parseDesktopNativePluginSnapshot(text: string): DesktopNativePlu
   const rawContentHeight = getNumber(root, 'contentHeight');
   const contentHeight: number = rawContentHeight !== undefined && Number.isSafeInteger(rawContentHeight) &&
     rawContentHeight >= 0 && rawContentHeight <= MAX_INLINE_CONTENT_HEIGHT ? rawContentHeight : 0;
+  const rawInputTriggerRevision: number = getNumber(root, 'revision') ?? -1;
+  const inputTriggerRevision: number = Number.isSafeInteger(rawInputTriggerRevision) && rawInputTriggerRevision >= 0 ?
+    rawInputTriggerRevision : -1;
+  const inputTriggerInsertText: string = getString(root, 'insertText') ?? '';
+  const rawInputTriggerInsertStart: number = getNumber(root, 'insertStart') ?? -1;
+  const rawInputTriggerInsertEnd: number = getNumber(root, 'insertEnd') ?? -1;
+  const inputTriggerInsertStart: number = Number.isSafeInteger(rawInputTriggerInsertStart) &&
+    rawInputTriggerInsertStart >= 0 ? rawInputTriggerInsertStart : -1;
+  const inputTriggerInsertEnd: number = Number.isSafeInteger(rawInputTriggerInsertEnd) &&
+    rawInputTriggerInsertEnd >= inputTriggerInsertStart ? rawInputTriggerInsertEnd : -1;
   const rows: Object[] = getArray(root, 'sections') ?? [];
   const sections: DesktopNativePluginSection[] = [];
   for (let i = 0; i < rows.length && sections.length < MAX_SECTIONS; i++) {
@@ -851,7 +871,9 @@ export function parseDesktopNativePluginSnapshot(text: string): DesktopNativePlu
     attachmentRequested: attachmentRequested, commandDraftKind: commandDraftKind,
     commandDraftText: commandDraftText, commandDraftContinue: commandDraftContinue,
     sessionId: sessionId, sidebarAction: sidebarAction, sidebarPrompt: sidebarPrompt,
-    dockTabMenuId: dockTabMenuId, contentHeight: contentHeight };
+    dockTabMenuId: dockTabMenuId, contentHeight: contentHeight,
+    inputTriggerRevision: inputTriggerRevision, inputTriggerInsertText: inputTriggerInsertText,
+    inputTriggerInsertStart: inputTriggerInsertStart, inputTriggerInsertEnd: inputTriggerInsertEnd };
 }
 
 @Component
@@ -875,6 +897,11 @@ export struct DesktopNativePluginSurface {
    * 其余宿主形态不写这个全局；默认 true。
    */
   @Prop @Watch('commandLeadingChanged') commandLeading: boolean = true;
+  /** Native composer state supplied only by the per-session input-trigger projection. */
+  @Prop @Watch('inputTriggerChanged') inputTriggerDraft: string = '';
+  @Prop @Watch('inputTriggerChanged') inputTriggerCaret: number = -1;
+  @Prop @Watch('inputTriggerChanged') inputTriggerRevision: number = -1;
+  @Prop @Watch('inputTriggerChanged') inputTriggerPick: string = '';
   /**
    * 第三方菜单独占（仅 native-menu）：document start 以 boolean 写成
    * `globalThis.__DSHM_NATIVE_PLUGIN_THIRD_PARTY_MENU__`，仅当本形态且本开关为 true 时为 true，
@@ -901,6 +928,10 @@ export struct DesktopNativePluginSurface {
    */
   onOriginalCommandDraft: (sessionId: string, kind: string, text: string, keepOpen: boolean) => void =
     (_sessionId: string, _kind: string, _text: string, _keepOpen: boolean): void => {};
+  onInputTriggerRows: (sessionId: string, revision: number, rows: DesktopNativePluginMenuItem[]) => void =
+    (_sessionId: string, _revision: number, _rows: DesktopNativePluginMenuItem[]): void => {};
+  onInputTriggerInsert: (sessionId: string, revision: number, start: number, end: number, text: string) => void =
+    (_sessionId: string, _revision: number, _start: number, _end: number, _text: string): void => {};
   /**
    * 侧栏 / 右侧「更多」里的精确动作（仅 sidebar-more / right-guide-more 调用）：
    * `browse-plugins` 的 prompt 恒为空串；`create-plugin` 附带原版本地化纯文本草稿（≤4096）。
@@ -1008,6 +1039,12 @@ export struct DesktopNativePluginSurface {
   private sidebarActionConsumed: boolean = false;
   /** 命令菜单草稿写回在本组件挂载周期内只允许一次（含重启文档）。 */
   private commandDraftConsumed: boolean = false;
+  private inputTriggerTrackRevision: number = -1;
+  private inputTriggerUpdateBusy: boolean = false;
+  private inputTriggerPickSent: string = '';
+  private inputTriggerPickRevision: number = -1;
+  private inputTriggerInsertConsumed: number = -1;
+  private inputTriggerLastError: string = '';
   /** file-actions 行内模式：同一文档世代只应用一次父级动作。 */
   private inlineMenuActionConsumed: boolean = false;
   private inlineMenuLegacyConsumed: boolean = false;
@@ -1053,6 +1090,12 @@ export struct DesktopNativePluginSurface {
 
   private commandLeadingChanged(): void {
     this.restart();
+  }
+
+  private inputTriggerChanged(): void {
+    this.inputTriggerTrackRevision = -1;
+    this.inputTriggerLastError = '';
+    if (this.alive && this.readyDoc && this.inputTriggerMode()) { this.sendInputTriggerUpdate(); }
   }
 
   private thirdPartyMenuOnlyChanged(): void {
@@ -1199,7 +1242,8 @@ export struct DesktopNativePluginSurface {
       this.actionCardId = assistantTarget.cardId;
     }
     // 会话级选项浮层 / 会话面板只信任**精确会话**：没有会话就不注入、不加载，落失败卡并可重试。
-    if ((this.optionsOverlayMode() || this.sessionPanelMode()) && this.sessionId.trim().length === 0) {
+    if ((this.optionsOverlayMode() || this.sessionPanelMode() || this.inputTriggerMode()) &&
+      this.sessionId.trim().length === 0) {
       this.origin = '';
       this.shellUrl = 'about:blank';
       this.controllerAttached = false;
@@ -1229,6 +1273,7 @@ export struct DesktopNativePluginSurface {
       mode === DESKTOP_NATIVE_PLUGIN_MODE_CONVERSATION_VIEWS ||
       mode === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_HEADER || mode === DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY ||
       mode === DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU || mode === DESKTOP_NATIVE_PLUGIN_MODE_COMMAND_MENU ||
+      mode === DESKTOP_NATIVE_PLUGIN_MODE_INPUT_TRIGGER ||
       this.assistantActionsMode() || this.optionsOverlayMode() || this.sidebarMoreMode() ||
       this.sessionPanelMode();
   }
@@ -1324,6 +1369,10 @@ export struct DesktopNativePluginSurface {
     return desktopNativePluginSurfaceMode(this.mode) === DESKTOP_NATIVE_PLUGIN_MODE_COMMAND_MENU || this.fileActionsMode();
   }
 
+  private inputTriggerMode(): boolean {
+    return desktopNativePluginSurfaceMode(this.mode) === DESKTOP_NATIVE_PLUGIN_MODE_INPUT_TRIGGER;
+  }
+
   private fileActionsMode(): boolean {
     return desktopNativePluginSurfaceMode(this.mode) === DESKTOP_NATIVE_PLUGIN_MODE_FILE_ACTIONS;
   }
@@ -1336,6 +1385,7 @@ export struct DesktopNativePluginSurface {
   /** 工作台浮层共用"无原生标题、透明底、失败卡"的外壳。 */
   private overlayMode(): boolean {
     return this.shellOverlayMode() || this.nativeMenuMode() || this.commandMenuMode() ||
+      this.inputTriggerMode() ||
       this.assistantActionsMode() || this.optionsOverlayMode() || this.sidebarMoreMode() || this.fileViewerMode() ||
       this.sessionPanelMode();
   }
@@ -1427,6 +1477,7 @@ export struct DesktopNativePluginSurface {
       hostMode === DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY ||
       hostMode === DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU ||
       hostMode === DESKTOP_NATIVE_PLUGIN_MODE_COMMAND_MENU ||
+      hostMode === DESKTOP_NATIVE_PLUGIN_MODE_INPUT_TRIGGER ||
       hostMode === DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_MORE ||
       hostMode === DESKTOP_NATIVE_PLUGIN_MODE_RIGHT_GUIDE_MORE ||
       hostMode === DESKTOP_NATIVE_PLUGIN_MODE_ASSISTANT_ACTIONS ||
@@ -1509,7 +1560,7 @@ export struct DesktopNativePluginSurface {
       menuOpen: false, menuItems: [], overlayVisible: false, overlayInteractive: false, error: "",
       attachmentRequested: false, commandDraftKind: "", commandDraftText: "", commandDraftContinue: false,
       sessionId: "", sidebarAction: "", sidebarPrompt: "",
-      dockTabMenuId: "", contentHeight: 0 });
+      dockTabMenuId: "", contentHeight: 0, revision: -1, insertText: "", insertStart: -1, insertEnd: -1 });
     return `(function () {
       try {
         if (window.location.origin !== ${origin}) {
@@ -1517,6 +1568,7 @@ export struct DesktopNativePluginSurface {
         }
         var api = globalThis.__DSHM_NATIVE_PLUGIN_SURFACE__;
         if (!api || typeof api.snapshot !== "function" || (${requireFileViewer} && api.mode !== "file-viewer") ||
+            (${this.inputTriggerMode() ? 'true' : 'false'} && api.mode !== "input-trigger-menu") ||
             (${requireFileActions} && api.mode !== "file-actions")) {
           return ${JSON.stringify(empty)};
         }
@@ -1632,7 +1684,11 @@ export struct DesktopNativePluginSurface {
           sidebarAction: typeof value.sidebarAction === "string" ? value.sidebarAction : "",
           sidebarPrompt: typeof value.sidebarPrompt === "string" ? value.sidebarPrompt : "",
           dockTabMenuId: typeof value.dockTabMenuId === "string" ? value.dockTabMenuId : "",
-          contentHeight: contentHeight
+          contentHeight: contentHeight,
+          revision: Number.isSafeInteger(value.revision) ? value.revision : -1,
+          insertText: typeof value.insertText === "string" ? value.insertText : "",
+          insertStart: Number.isSafeInteger(value.insertStart) ? value.insertStart : -1,
+          insertEnd: Number.isSafeInteger(value.insertEnd) ? value.insertEnd : -1
         });
       } catch (err) {
         return ${JSON.stringify(empty)};
@@ -1647,12 +1703,39 @@ export struct DesktopNativePluginSurface {
       try {
         if (window.location.origin !== ${origin}) { return false; }
         var api = globalThis.__DSHM_NATIVE_PLUGIN_SURFACE__;
-        if (!api || typeof api.select !== "function" || (${requireFileActions} && api.mode !== "file-actions")) { return false; }
+        if (!api || typeof api.select !== "function" || (${requireFileActions} && api.mode !== "file-actions") ||
+            (${this.inputTriggerMode() ? 'true' : 'false'} && api.mode !== "input-trigger-menu")) { return false; }
         return api.select(${JSON.stringify(id)}) === true;
       } catch (err) {
         return false;
       }
     })()`;
+  }
+
+  private sendInputTriggerUpdate(): void {
+    if (!this.alive || !this.readyDoc || !this.inputTriggerMode() || !this.controllerAttached ||
+      this.inputTriggerUpdateBusy ||
+      this.sessionId.length === 0 || this.inputTriggerRevision < 0 || this.inputTriggerDraft.length > 4096 ||
+      this.inputTriggerCaret < 0 || this.inputTriggerCaret > this.inputTriggerDraft.length) { return; }
+    const revision: number = this.inputTriggerRevision;
+    const pick: string = this.inputTriggerPick;
+    const run: number = this.revision;
+    const epoch: number = this.documentEpoch;
+    this.inputTriggerUpdateBusy = true;
+    const script = `(function(){try{if(window.location.origin!==${JSON.stringify(this.origin)})return false;` +
+      `var api=globalThis.__DSHM_NATIVE_PLUGIN_SURFACE__;if(!api||api.mode!=="input-trigger-menu"||` +
+      `typeof api.track!=="function")return false;var ok=api.track(${JSON.stringify(this.inputTriggerDraft)},` +
+      `${this.inputTriggerCaret},${revision});if(!ok)return false;` +
+      (pick.length > 0 && (pick !== this.inputTriggerPickSent || revision !== this.inputTriggerPickRevision) ?
+        `if(typeof api.select!=="function"||!api.select(${JSON.stringify(pick)}))return false;` : '') +
+      `return true}catch(err){return false}})()`;
+    this.controller.runJavaScript(script).then((result: string): void => {
+      this.inputTriggerUpdateBusy = false;
+      if (!this.current(run, epoch) || revision !== this.inputTriggerRevision || result !== 'true') { return; }
+      this.inputTriggerTrackRevision = revision;
+      if (pick.length > 0) { this.inputTriggerPickSent = pick; this.inputTriggerPickRevision = revision; }
+      else { this.inputTriggerPickSent = ''; this.inputTriggerPickRevision = -1; }
+    }).catch((): void => { this.inputTriggerUpdateBusy = false; });
   }
 
   private current(run: number, epoch: number): boolean {
@@ -1739,6 +1822,10 @@ export struct DesktopNativePluginSurface {
 
   private consume(text: string): void {
     const snapshot: DesktopNativePluginSnapshot = parseDesktopNativePluginSnapshot(text);
+    if (this.inputTriggerMode()) {
+      this.consumeInputTrigger(snapshot);
+      return;
+    }
     if (this.nativeMenuMode() && this.inlineActionMenuMode() && snapshot.sessionId !== this.sessionId) {
       return;
     }
@@ -1891,6 +1978,37 @@ export struct DesktopNativePluginSurface {
     if (this.nativeMenuMode() && this.inlineActionMenuMode() && !this.inlineMenuActionConsumed) {
       this.emitInlineMenuRows(snapshot.menuItems);
     }
+  }
+
+  private consumeInputTrigger(snapshot: DesktopNativePluginSnapshot): void {
+    if (!this.alive || !this.readyDoc || snapshot.sessionId !== this.sessionId) { return; }
+    if (snapshot.error === 'missing-session' || snapshot.error === 'input-trigger-session-not-ready') {
+      if (this.inputTriggerLastError !== snapshot.error) {
+        this.inputTriggerLastError = snapshot.error;
+        hilog.error(0x0D5A, 'DshNativePlugin', 'input trigger session bind failed phase=%{public}s',
+          snapshot.error);
+      }
+      this.onInputTriggerRows(this.sessionId, snapshot.inputTriggerRevision, []);
+      return;
+    }
+    if (snapshot.ready) {
+      this.surfaceState = STATE_READY;
+    }
+    if (snapshot.ready && this.inputTriggerTrackRevision !== this.inputTriggerRevision) {
+      this.sendInputTriggerUpdate();
+    }
+    // Startup snapshots intentionally have revision -1 until the native draft is
+    // tracked by the bound controller. They may trigger that track above, but
+    // candidates and inserts remain exact-revision only.
+    if (!snapshot.ready || snapshot.inputTriggerRevision !== this.inputTriggerRevision) { return; }
+    this.inputTriggerLastError = '';
+    this.onInputTriggerRows(this.sessionId, snapshot.inputTriggerRevision,
+      snapshot.menuOpen ? snapshot.menuItems : []);
+    if (this.inputTriggerInsertConsumed === snapshot.inputTriggerRevision ||
+      snapshot.inputTriggerInsertStart < 0 || snapshot.inputTriggerInsertEnd < snapshot.inputTriggerInsertStart) { return; }
+    this.inputTriggerInsertConsumed = snapshot.inputTriggerRevision;
+    this.onInputTriggerInsert(this.sessionId, snapshot.inputTriggerRevision,
+      snapshot.inputTriggerInsertStart, snapshot.inputTriggerInsertEnd, snapshot.inputTriggerInsertText);
   }
 
   /**
@@ -3246,6 +3364,7 @@ export struct DesktopNativePluginSurface {
         this.bridgeDeadline = Date.now() + (this.pageHost() ?
           this.navigationTimeout() : BRIDGE_TIMEOUT_MS);
         this.installScopedDownloadDelegate();
+        if (this.inputTriggerMode()) { this.sendInputTriggerUpdate(); }
         this.startPolling();
         this.poll().catch((): void => {});
       })

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
 import { runInNewContext } from 'node:vm';
 import {
   settingsEmbedOnboardingSource,
@@ -9,6 +10,7 @@ import {
 
 const client = new URL('../hostcore/plugins/dshm-native-plugin-surface/lib/client.js', import.meta.url);
 const original = readFileSync(client, 'utf8');
+const nativeSurface = readFileSync(new URL('../entry/src/main/ets/desktop/DesktopNativePluginSurface.ets', import.meta.url), 'utf8');
 const addonId = 'original-qa-addon';
 
 function boot(source, mode, fixture = {}) {
@@ -2446,6 +2448,262 @@ function checkSessionHeaderPanelPatch() {
   }
 }
 
+function checkInputTriggerMenu(source) {
+  const listeners = new Map();
+  let promptCalls = 0;
+  let pickSpanOverride = false;
+  let menuState = { open: false, hit: null, generation: 0, groups: [] };
+  const actx = {
+    get: () => undefined,
+    on: (name, handler) => {
+      listeners.set(name, handler);
+      return () => { if (listeners.get(name) === handler) listeners.delete(name); };
+    },
+  };
+  const candidate = { name: 'README.md', label: 'README.md', description: 'Workspace file' };
+  const controller = {
+    menu: { getSnapshot: () => menuState, subscribe: () => () => {} },
+    track: (draft, caret, guard, revision) => {
+      assert.equal(guard.tier, 'plain');
+      menuState = { open: true, hit: { trigger: '@', query: 'read', position: 'inline',
+        span: { start: 6, end: 11, draftRev: revision } }, generation: revision,
+        groups: [{ source: 'file-mention', status: 'ready', items: [candidate] }] };
+    },
+    pick: (sourceName, index) => {
+      assert.equal(sourceName, 'file-mention');
+      assert.equal(index, 0);
+      const request = { text: '@README.md ', span: pickSpanOverride ?
+        { ...menuState.hit.span, start: menuState.hit.span.start + 1, end: menuState.hit.span.end + 1 } : menuState.hit.span };
+      const accepted = listeners.get('slash/input-insert-text')?.(request);
+      assert.equal(accepted, true);
+      menuState = { open: false, hit: null, generation: menuState.generation, groups: [] };
+    },
+  };
+  const sessions = { scope: (id) => id === 'trigger-session' ? actx : undefined };
+  const inputTriggers = { sessionOf: (scope) => { assert.equal(scope, actx); return controller; } };
+  const state = boot(source, 'input-trigger-menu', {
+    globals: {
+      __DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__: 'trigger-session',
+      __DSHM_OPEN_WORKSPACE_SESSION__: (id) => { assert.equal(id, 'trigger-session'); return true; },
+    },
+    ctx: { get: (name) => name === 'sessions' ? sessions : name === 'inputTriggers' ? inputTriggers : undefined },
+  });
+  assert.equal(state.api.mode, 'input-trigger-menu');
+  assert.equal(state.api.track('draft @read', 11, 7), true);
+  let snapshot = state.api.snapshot();
+  assert.equal(snapshot.menuOpen, true);
+  assert.equal(snapshot.menuItems[0].id, 'input:file-mention:0');
+  assert.equal(snapshot.menuItems[0].label, 'README.md');
+  assert.equal(state.api.track('stale @read', 11, 6), false, 'old native draft revisions must not replace current candidates');
+  menuState = { ...menuState, hit: { ...menuState.hit, span: { ...menuState.hit.span, draftRev: 6 } } };
+  assert.equal(state.api.select('input:file-mention:0'), false, 'a stale session/span cannot pick a candidate');
+  assert.equal(promptCalls, 0);
+  assert.equal(state.api.track('draft @read', 11, 8), true);
+  snapshot = state.api.snapshot();
+  assert.equal(snapshot.menuItems[0].id, 'input:file-mention:0');
+  assert.equal(state.api.select('missing'), false);
+  assert.equal(state.api.select('input:file-mention:0'), true);
+  snapshot = state.api.snapshot();
+  assert.equal(snapshot.menuOpen, false);
+  assert.equal(snapshot.insertText, '@README.md ');
+  assert.equal(snapshot.insertRevision, 8);
+  assert.equal(snapshot.insertStart, 6);
+  assert.equal(snapshot.insertEnd, 11);
+  assert.equal(promptCalls, 0, 'a provider pick must never dispatch a prompt/send');
+  assert.equal(state.api.track('draft @read', 11, 9), true);
+  snapshot = state.api.snapshot();
+  pickSpanOverride = true;
+  assert.equal(state.api.select('input:file-mention:0'), false, 'a mismatched pick span must be dropped');
+  snapshot = state.api.snapshot();
+  assert.equal(snapshot.insertRevision, -1);
+  assert.equal(promptCalls, 0);
+  state.cleanups.forEach((cleanup) => cleanup());
+}
+
+function checkInputTriggerLateAdoption(source) {
+  const timers = [];
+  let nextId = 1;
+  const adoptCalls = [];
+  const scopeCalls = [];
+  const sessionCalls = [];
+  const sessionId = 'fixture-session-A';
+  const actx = { get: () => undefined };
+  let menuState = { open: false, hit: null, generation: 0, groups: [] };
+  const controller = {
+    menu: { getSnapshot: () => menuState, subscribe: () => () => {} },
+    track: (draft, caret, guard, revision) => {
+      menuState = { open: true, hit: { trigger: '@', query: 'alpha', position: 'inline',
+        span: { start: 0, end: caret, draftRev: revision } }, generation: revision,
+        groups: [{ source: 'file', status: 'ready', items: [{ name: 'README-ALPHA.md', label: 'README-ALPHA.md' }] }] };
+    },
+    pick: () => {},
+  };
+  const sessions = { scope: (id) => {
+    scopeCalls.push(id);
+    return id === sessionId ? actx : undefined;
+  } };
+  const inputTriggers = { sessionOf: (scope) => {
+    sessionCalls.push(scope);
+    assert.equal(scope, actx);
+    return controller;
+  } };
+  const state = boot(source, 'input-trigger-menu', {
+    globals: {
+      __DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__: sessionId,
+      __DSHM_OPEN_WORKSPACE_SESSION__: (id) => {
+        adoptCalls.push(id);
+        return adoptCalls.length > 1 && id === sessionId;
+      },
+      setTimeout: (run) => { const id = nextId++; timers.push({ id, run, done: false }); return id; },
+      clearTimeout: (id) => { for (const timer of timers) if (timer.id === id) timer.done = true; },
+    },
+    ctx: { get: (name) => name === 'sessions' ? sessions : name === 'inputTriggers' ? inputTriggers : undefined },
+  });
+  const runNext = () => {
+    const timer = timers.find((item) => !item.done);
+    if (timer === undefined) return false;
+    timer.done = true;
+    timer.run();
+    return true;
+  };
+
+  assert.deepEqual(adoptCalls, [sessionId]);
+  assert.deepEqual(scopeCalls, [], 'a rejected adoption must not inspect or bind any session scope');
+  assert.deepEqual(sessionCalls, [], 'a rejected adoption must not resolve a trigger controller');
+  assert.equal(state.api.snapshot().ready, false);
+  assert.equal(runNext(), true);
+  assert.deepEqual(adoptCalls, [sessionId, sessionId]);
+  assert.deepEqual(scopeCalls, [sessionId]);
+  assert.deepEqual(sessionCalls, [actx]);
+  assert.equal(state.api.snapshot().ready, true);
+  assert.equal(state.api.track('@README-ALPHA', 13, 1), true);
+  assert.equal(state.api.snapshot().menuItems[0].id, 'input:file:0');
+  state.cleanups.forEach((cleanup) => cleanup());
+
+  const timeoutTimers = [];
+  const timeoutScopes = [];
+  const timedOut = boot(source, 'input-trigger-menu', {
+    globals: {
+      __DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__: sessionId,
+      __DSHM_OPEN_WORKSPACE_SESSION__: (id) => { assert.equal(id, sessionId); return false; },
+      setTimeout: (run) => { const id = timeoutTimers.length + 1; timeoutTimers.push({ id, run, done: false }); return id; },
+      clearTimeout: (id) => { for (const timer of timeoutTimers) if (timer.id === id) timer.done = true; },
+    },
+    ctx: { get: (name) => name === 'sessions' ? { scope: (id) => { timeoutScopes.push(id); return undefined; } }
+      : name === 'inputTriggers' ? inputTriggers : undefined },
+  });
+  let guard = 0;
+  while (runNextTimer(timeoutTimers) && guard < 110) guard++;
+  assert.ok(guard > 0);
+  assert.equal(timedOut.api.snapshot().ready, false);
+  assert.equal(timedOut.api.snapshot().error, 'input-trigger-session-not-ready');
+  assert.deepEqual(timeoutScopes, [], 'a session rejected by the Host must never bind');
+  timedOut.cleanups.forEach((cleanup) => cleanup());
+}
+
+function checkInputTriggerSurfaceStartup(source) {
+  const start = source.indexOf('  private consumeInputTrigger(');
+  const end = source.indexOf('\n  /**\n   * 会话视图正文快照', start);
+  assert.ok(start >= 0 && end > start, 'input-trigger snapshot consumer must stay extractable');
+  const method = source.slice(start, end);
+  const Surface = runInNewContext(stripTypeScriptTypes(`class TriggerSurface {\n${method}\n}\nTriggerSurface`, {
+    mode: 'strip',
+  }), {
+    STATE_READY: 'ready',
+    hilog: { error: (...values) => logs.push(values) },
+  });
+  const surface = new Surface();
+  const rows = [];
+  const inserts = [];
+  const logs = [];
+  let updates = 0;
+  let controllerBridgeReady = false;
+  surface.alive = true;
+  surface.readyDoc = true;
+  surface.sessionId = 'surface-session-A';
+  surface.inputTriggerRevision = 1;
+  surface.inputTriggerTrackRevision = -1;
+  surface.inputTriggerInsertConsumed = -1;
+  surface.inputTriggerLastError = '';
+  surface.sendInputTriggerUpdate = () => {
+    updates++;
+    if (controllerBridgeReady) { surface.inputTriggerTrackRevision = surface.inputTriggerRevision; }
+  };
+  surface.onInputTriggerRows = (_session, revision, items) => { rows.push({ revision, items }); };
+  surface.onInputTriggerInsert = (_session, revision, startOffset, endOffset, text) => {
+    inserts.push({ revision, startOffset, endOffset, text });
+  };
+
+  // The document-end send can race before the controller bridge appears and fail.
+  surface.sendInputTriggerUpdate();
+  assert.equal(updates, 1);
+  assert.equal(surface.inputTriggerTrackRevision, -1);
+  // ArkWeb may then report a ready controller with revision -1. The consumer
+  // must retry track for the native revision before requiring a revision match.
+  surface.consumeInputTrigger({ sessionId: 'surface-session-A', ready: false, error: '',
+    inputTriggerRevision: -1, menuOpen: false, menuItems: [], inputTriggerInsertStart: -1,
+    inputTriggerInsertEnd: -1, inputTriggerInsertText: '' });
+  assert.equal(updates, 1);
+  controllerBridgeReady = true;
+  surface.consumeInputTrigger({ sessionId: 'surface-session-A', ready: true, error: '',
+    inputTriggerRevision: -1, menuOpen: false, menuItems: [], inputTriggerInsertStart: -1,
+    inputTriggerInsertEnd: -1, inputTriggerInsertText: '' });
+  assert.equal(updates, 2, 'ready controller must receive a retry after the first early send missed it');
+  assert.equal(rows.length, 0, 'startup revision -1 must not publish stale candidates');
+
+  surface.consumeInputTrigger({ sessionId: 'surface-session-A', ready: true, error: '',
+    inputTriggerRevision: 1, menuOpen: true, menuItems: [{ id: 'input:file:0', label: 'README-ALPHA.md' }],
+    inputTriggerInsertStart: -1, inputTriggerInsertEnd: -1, inputTriggerInsertText: '' });
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].revision, 1);
+  assert.equal(rows[0].items[0].id, 'input:file:0');
+
+  // Delayed old-menu response must not re-publish rows or apply an insertion.
+  surface.consumeInputTrigger({ sessionId: 'surface-session-A', ready: true, error: '',
+    inputTriggerRevision: -1, menuOpen: true, menuItems: [{ id: 'stale', label: 'stale' }],
+    inputTriggerInsertStart: 0, inputTriggerInsertEnd: 1, inputTriggerInsertText: 'stale' });
+  assert.equal(rows.length, 1);
+  assert.equal(inserts.length, 0);
+
+  // A revision change re-tracks first; only the matching later snapshot can CAS-insert.
+  surface.inputTriggerRevision = 2;
+  surface.inputTriggerTrackRevision = 1;
+  surface.consumeInputTrigger({ sessionId: 'surface-session-A', ready: true, error: '',
+    inputTriggerRevision: 1, menuOpen: false, menuItems: [], inputTriggerInsertStart: 0,
+    inputTriggerInsertEnd: 1, inputTriggerInsertText: 'stale' });
+  assert.equal(updates, 3);
+  assert.equal(inserts.length, 0);
+  surface.consumeInputTrigger({ sessionId: 'surface-session-A', ready: true, error: '',
+    inputTriggerRevision: 2, menuOpen: false, menuItems: [], inputTriggerInsertStart: 6,
+    inputTriggerInsertEnd: 11, inputTriggerInsertText: '@README-ALPHA.md ' });
+  assert.equal(inserts.length, 1);
+  assert.deepEqual(inserts[0], { revision: 2, startOffset: 6, endOffset: 11, text: '@README-ALPHA.md ' });
+
+  // Session mismatch cannot trigger retry, row publication, or insert.
+  const beforeSessionMismatch = updates;
+  surface.consumeInputTrigger({ sessionId: 'surface-session-B', ready: true, error: '',
+    inputTriggerRevision: 2, menuOpen: true, menuItems: [{ id: 'wrong-session', label: 'wrong' }],
+    inputTriggerInsertStart: 0, inputTriggerInsertEnd: 1, inputTriggerInsertText: 'wrong' });
+  assert.equal(updates, beforeSessionMismatch);
+  assert.equal(rows.length, 2);
+  assert.equal(inserts.length, 1);
+
+  // Fixed bind error codes are observable before native revision exists, without logging sensitive data.
+  surface.consumeInputTrigger({ sessionId: 'surface-session-A', ready: false,
+    error: 'input-trigger-session-not-ready', inputTriggerRevision: -1, menuOpen: false, menuItems: [],
+    inputTriggerInsertStart: -1, inputTriggerInsertEnd: -1, inputTriggerInsertText: '' });
+  assert.equal(logs.length, 1);
+  assert.match(logs[0].join(' '), /input-trigger-session-not-ready/);
+}
+
+function runNextTimer(timers) {
+  const timer = timers.find((item) => !item.done);
+  if (timer === undefined) return false;
+  timer.done = true;
+  timer.run();
+  return true;
+}
+
 const picker = 'const onboardingActive=useSessions(state=>{return true;}); onboardingActive';
 const adapted = settingsEmbedOnboardingSource(picker);
 assert.equal(settingsEmbedOnboardingSource(adapted), adapted);
@@ -2486,6 +2744,9 @@ checkShellOverlayCapturedTargets(original);
 checkInvalidMenuTarget(original);
 checkSessionHeaderPatch();
 checkSessionHeaderPanelPatch();
+checkInputTriggerMenu(original);
+checkInputTriggerLateAdoption(original);
+checkInputTriggerSurfaceStartup(nativeSurface);
 if (process.argv.includes('--self-test')) {
   const mutants = [
     original.replace('if (mode === MODE_SETTINGS || mode === MODE_GENERAL_EXTENSIONS) {', 'if (true) {'),
@@ -2620,6 +2881,42 @@ if (process.argv.includes('--self-test')) {
     '\t\tattachmentRequested: false,');
   assert.ok(fileNoSignal !== original, 'expected /file snapshot mutation anchor was not found');
   assert.throws(() => checkCommandMenuFilePick(fileNoSignal));
+  const inputTriggerNoRevision = original.replace(
+    'revision < inputTriggerMenu.revision) return false;',
+    'false) return false;');
+  assert.ok(inputTriggerNoRevision !== original, 'expected input-trigger revision guard mutation anchor was not found');
+  assert.throws(() => checkInputTriggerMenu(inputTriggerNoRevision));
+  const inputTriggerAcceptsMismatchedSpan = original.replace(
+    'request.span.start === hit.span.start &&\n\t\trequest.span.end === hit.span.end;',
+    'true;');
+  assert.ok(inputTriggerAcceptsMismatchedSpan !== original, 'expected input-trigger span equality mutation anchor was not found');
+  assert.throws(() => checkInputTriggerMenu(inputTriggerAcceptsMismatchedSpan));
+  const inputTriggerSkipsAdoption = original.replace(
+    'adopted = openSessionOnce(inputTriggerMenu.sessionId) === true;',
+    'adopted = true;');
+  assert.ok(inputTriggerSkipsAdoption !== original, 'expected input-trigger adoption gate mutation anchor was not found');
+  assert.throws(() => checkInputTriggerLateAdoption(inputTriggerSkipsAdoption));
+  const inputTriggerWrongSession = original.replace(
+    'adopted = openSessionOnce(inputTriggerMenu.sessionId) === true;',
+    "adopted = openSessionOnce('other-session') === true;");
+  assert.ok(inputTriggerWrongSession !== original, 'expected input-trigger exact-session mutation anchor was not found');
+  assert.throws(() => checkInputTriggerLateAdoption(inputTriggerWrongSession));
+  const inputTriggerNoTimeoutError = original.replaceAll(
+    "fail('input-trigger-session-not-ready');",
+    'return;');
+  assert.ok(inputTriggerNoTimeoutError !== original, 'expected input-trigger timeout error mutation anchor was not found');
+  assert.throws(() => checkInputTriggerLateAdoption(inputTriggerNoTimeoutError));
+  const inputTriggerOldStartupOrder = nativeSurface.replace(
+    'if (!this.alive || !this.readyDoc || snapshot.sessionId !== this.sessionId) { return; }',
+    'if (!this.alive || !this.readyDoc || snapshot.sessionId !== this.sessionId ||\n' +
+      '      snapshot.inputTriggerRevision !== this.inputTriggerRevision) { return; }');
+  assert.ok(inputTriggerOldStartupOrder !== nativeSurface, 'expected input-trigger startup order mutation anchor was not found');
+  assert.throws(() => checkInputTriggerSurfaceStartup(inputTriggerOldStartupOrder));
+  const inputTriggerAppliesLateRows = nativeSurface.replace(
+    'if (!snapshot.ready || snapshot.inputTriggerRevision !== this.inputTriggerRevision) { return; }',
+    'if (!snapshot.ready) { return; }');
+  assert.ok(inputTriggerAppliesLateRows !== nativeSurface, 'expected input-trigger late revision guard mutation anchor was not found');
+  assert.throws(() => checkInputTriggerSurfaceStartup(inputTriggerAppliesLateRows));
   // 会话视图清理不再按登记身份归属 ⇒ 晚到的旧清理会清掉新登记，fixture 必须红。
   const staleCleanupClears = original.replace(
     'if (conversationViews.facts !== facts) return;',

@@ -58,6 +58,7 @@ export struct DesktopCommandPalette {
       case 'file': return $r('app.string.desktop_palette_section_file');
       case 'add': return $r('app.string.desktop_palette_section_add');
       case 'command': return $r('app.string.desktop_palette_section_command');
+      case 'provider': return $r('app.string.desktop_native_plugin_surface_title');
       default: return $r('app.string.desktop_skills_label');
     }
   }

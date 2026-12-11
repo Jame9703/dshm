@@ -32,9 +32,11 @@ import { MarkdownRenderer } from '../view/MarkdownRenderer';
 import { DesktopArtifactsPane } from './DesktopArtifactsPane';
 import { desktopFileTypeIcon } from './DesktopFileType';
 import { DesktopAgentPresetPicker } from './DesktopAgentPresetPicker';
-import { DESKTOP_NATIVE_PLUGIN_MODE_COMPOSER_DOCK, DESKTOP_NATIVE_PLUGIN_MODE_SESSION_HEADER,
+import { DESKTOP_NATIVE_PLUGIN_MODE_COMPOSER_DOCK, DESKTOP_NATIVE_PLUGIN_MODE_INPUT_TRIGGER,
+  DESKTOP_NATIVE_PLUGIN_MODE_SESSION_HEADER,
   DESKTOP_NATIVE_PLUGIN_MODE_SESSION_PANEL,
   DesktopNativePluginSurface, desktopNativePluginTarget } from './DesktopNativePluginSurface';
+import type { DesktopNativePluginMenuItem } from './DesktopNativePluginSurface';
 import { desktopFileName, DesktopChangeTarget } from './DesktopArtifacts';
 import { DesktopReplyFileVocabulary } from './DesktopReplyFileMentions';
 import { DesktopHostActions } from './DesktopHostActions';
@@ -217,8 +219,8 @@ export struct DesktopConversationPane {
   @Prop sessionTitleActions: MenuElement[] = [];
   @Prop sessionOpenInApp?: DesktopOpenInAppMenu;
   @Prop workspaceTitle: ResourceStr = '';
-  @Prop sessionDirectory: string = '';
-  @Prop workspaceDirectory: string = '';
+  @Prop @Watch('composerWorkspaceChanged') sessionDirectory: string = '';
+  @Prop @Watch('composerWorkspaceChanged') workspaceDirectory: string = '';
   @Prop localSessionHost: boolean = false;
   /**
    * 会话头部「插件工具」入口的宿主启动链接：**只有宿主在线**时由 DesktopWorkspace 传入，
@@ -518,6 +520,16 @@ export struct DesktopConversationPane {
   private referenceTimer: number = -1;
   private referenceVersion: number = 0;
   @State private referenceRows: DesktopReferenceChoice[] = [];
+  @State private inputTriggerRows: DesktopNativePluginMenuItem[] = [];
+  @State private inputTriggerRevision: number = 0;
+  @State private inputTriggerPick: string = '';
+  private inputTriggerCapture?: DesktopComposerDraft;
+  private inputTriggerCaptureSession: string = '';
+  private inputTriggerCaptureSessionDirectory: string = '';
+  private inputTriggerCaptureWorkspaceDirectory: string = '';
+  private inputTriggerCaptureLaunchUrl: string = '';
+  private inputTriggerCaptureCaret: number = -1;
+  private inputTriggerCaptureToken?: DesktopReferenceToken;
   @State private referenceTrail: DesktopReferenceCrumb[] = [];
   @State private referenceLoading: boolean = false;
   @State private referenceError: string = '';
@@ -1850,6 +1862,15 @@ export struct DesktopConversationPane {
     this.cancelSlashRefresh();
     this.palette = '';
     this.commandLauncherDraft = undefined;
+    this.inputTriggerRows = [];
+    this.inputTriggerPick = '';
+    this.inputTriggerCapture = undefined;
+    this.inputTriggerCaptureSession = '';
+    this.inputTriggerCaptureSessionDirectory = '';
+    this.inputTriggerCaptureWorkspaceDirectory = '';
+    this.inputTriggerCaptureLaunchUrl = '';
+    this.inputTriggerCaptureCaret = -1;
+    this.inputTriggerCaptureToken = undefined;
     this.slashToken = undefined;
     this.closeReferences();
     this.riskPreset = '';
@@ -1868,6 +1889,10 @@ export struct DesktopConversationPane {
 
   private onPermissionBusyChanged(): void {
     if (this.busy) { this.closePermissionChoices(); }
+  }
+
+  private composerWorkspaceChanged(): void {
+    if (this.palette === 'reference') { this.closePalette(); }
   }
 
   private requiresPermissionConsent(preset: string): boolean {
@@ -1981,9 +2006,51 @@ export struct DesktopConversationPane {
     this.slashToken = undefined;
     this.paletteDraft = text;
     this.palette = 'reference';
+    this.inputTriggerRevision++;
+    this.inputTriggerRows = [];
+    this.inputTriggerPick = '';
+    this.inputTriggerCapture = this.composerDraft;
+    this.inputTriggerCaptureSession = this.sessionId;
+    this.inputTriggerCaptureSessionDirectory = this.sessionDirectory;
+    this.inputTriggerCaptureWorkspaceDirectory = this.workspaceDirectory;
+    this.inputTriggerCaptureLaunchUrl = this.pluginLaunchUrl;
+    this.inputTriggerCaptureCaret = this.composerCaret();
+    this.inputTriggerCaptureToken = token;
     if (changed) {
       this.queryReferences(token);
     }
+  }
+
+  private inputTriggerRowsChanged(session: string, revision: number, rows: DesktopNativePluginMenuItem[]): void {
+    if (this.palette !== 'reference' || session !== this.sessionId || session !== this.inputTriggerCaptureSession ||
+      this.sessionDirectory !== this.inputTriggerCaptureSessionDirectory ||
+      this.workspaceDirectory !== this.inputTriggerCaptureWorkspaceDirectory ||
+      this.pluginLaunchUrl !== this.inputTriggerCaptureLaunchUrl ||
+      revision !== this.inputTriggerRevision || !sameDesktopDraft(this.inputTriggerCapture ?? EMPTY_DESKTOP_DRAFT,
+        this.composerDraft) || this.inputTriggerCaptureCaret !== this.composerCaret()) { return; }
+    if (rows.length === this.inputTriggerRows.length && rows.every((row: DesktopNativePluginMenuItem, index: number): boolean => {
+      const current: DesktopNativePluginMenuItem = this.inputTriggerRows[index];
+      return current.id === row.id && current.label === row.label && current.detail === row.detail &&
+        current.disabled === row.disabled;
+    })) { return; }
+    this.inputTriggerRows = rows;
+  }
+
+  private inputTriggerInsert(session: string, revision: number, start: number, end: number, text: string): void {
+    const captured = this.inputTriggerCapture;
+    const token = this.inputTriggerCaptureToken;
+    if (captured === undefined || token === undefined || this.palette !== 'reference' ||
+      session !== this.sessionId || session !== this.inputTriggerCaptureSession || revision !== this.inputTriggerRevision ||
+      this.sessionDirectory !== this.inputTriggerCaptureSessionDirectory ||
+      this.workspaceDirectory !== this.inputTriggerCaptureWorkspaceDirectory ||
+      this.pluginLaunchUrl !== this.inputTriggerCaptureLaunchUrl ||
+      start !== token.start || end !== token.end || this.inputTriggerCaptureCaret !== this.composerCaret() ||
+      !sameDesktopDraft(captured, this.composerDraft) || !sameDesktopDraft(captured, this.draft) || this.busy) { return; }
+    this.inputTriggerPick = '';
+    this.inputTriggerCapture = undefined;
+    this.inputTriggerRows = [];
+    this.closePalette();
+    this.replaceComposerRange(captured.text, start, end, text, true, false);
   }
 
   private queryReferences(token: DesktopReferenceToken): void {
@@ -2215,13 +2282,18 @@ export struct DesktopConversationPane {
 
   private paletteRows(): DesktopPaletteRow[] {
     if (this.palette === 'reference') {
-      return this.referenceRows.map((row: DesktopReferenceChoice): DesktopPaletteRow => ({
+      const nativeRows: DesktopPaletteRow[] = this.referenceRows.map((row: DesktopReferenceChoice): DesktopPaletteRow => ({
         id: row.id, title: row.label + (row.kind === 'directory' ? '/' : ''),
         detail: this.referenceTrail.length && row.kind !== 'session' ? '' : row.detail,
         section: row.kind === 'session' ? 'session' : 'file', token: '', drill: row.kind === 'directory',
         icon: row.kind === 'session' ? $r('app.media.dsh_reference_session') :
           row.kind === 'directory' ? $r('app.media.dsh_reference_folder') : $r('app.media.dsh_reference_file')
       }));
+      const providerRows: DesktopPaletteRow[] = this.inputTriggerRows.map((row: DesktopNativePluginMenuItem): DesktopPaletteRow => {
+        return { id: 'provider:' + row.id, title: row.label, detail: row.detail,
+          section: 'provider', token: '', icon: $r('app.media.dsh_plugin_pinwheel_outline') };
+      });
+      return [...nativeRows, ...providerRows];
     }
     if (this.palette === 'commands') {
       const commands = this.paletteCommands().map((row: DesktopCommand): DesktopPaletteRow => {
@@ -2581,7 +2653,19 @@ export struct DesktopConversationPane {
   }
 
   private async pickPalette(id: string): Promise<void> {
-    if (this.palette === 'reference') { this.pickReference(id); return; }
+    if (this.palette === 'reference') {
+      if (id.startsWith('provider:')) {
+        const providerId: string = id.slice('provider:'.length);
+        if (this.inputTriggerRows.some((row: DesktopNativePluginMenuItem): boolean => row.id === providerId &&
+          !row.disabled) && this.inputTriggerCapture !== undefined &&
+          sameDesktopDraft(this.inputTriggerCapture, this.composerDraft)) {
+          this.inputTriggerPick = providerId;
+        }
+        return;
+      }
+      this.pickReference(id);
+      return;
+    }
     if (this.footerPermissionOwner.length > 0) {
       const preset = this.riskPreset;
       if (id === 'confirm' && this.agreed &&
@@ -3072,7 +3156,8 @@ export struct DesktopConversationPane {
     const item = rows[this.highlight] ?? rows[0];
     if (!triggerTab || item === undefined) { return false; }
     if (this.palette === 'reference') {
-      if (!this.referenceLoading) { this.pickReference(item.id, item.drill === true); }
+      if (item.id.startsWith('provider:')) { this.pickPalette(item.id); }
+      else if (!this.referenceLoading) { this.pickReference(item.id, item.drill === true); }
     } else {
       const loading = item.id.startsWith('skill:') ? this.snapshot?.skillsLoading === true :
         this.snapshot?.commandLoading === true || (this.query.length > 0 && this.commandSearchLoading);
@@ -5444,6 +5529,21 @@ export struct DesktopConversationPane {
   @Builder
   private ConversationFooter() {
     Column() {
+      if (this.palette === 'reference' && this.referenceToken !== undefined && this.sessionId.length > 0 &&
+        this.pluginLaunchUrl.length > 0) {
+        DesktopNativePluginSurface({ launchUrl: this.pluginLaunchUrl,
+          mode: DESKTOP_NATIVE_PLUGIN_MODE_INPUT_TRIGGER, sessionId: this.sessionId,
+          inputTriggerDraft: this.paletteDraft, inputTriggerCaret: this.inputTriggerCaptureCaret,
+          inputTriggerRevision: this.inputTriggerRevision, inputTriggerPick: this.inputTriggerPick,
+          onInputTriggerRows: (session: string, revision: number, rows: DesktopNativePluginMenuItem[]): void => {
+            this.inputTriggerRowsChanged(session, revision, rows);
+          },
+          onInputTriggerInsert: (session: string, revision: number, start: number, end: number, text: string): void => {
+            this.inputTriggerInsert(session, revision, start, end, text);
+          } })
+          .width(0).height(0).opacity(0).hitTestBehavior(HitTestMode.None)
+          .accessibilityLevel('no-hide-descendants')
+      }
       if (!this.showTrajectory && this.snapshot?.historyRepair !== undefined) {
         Row() {
           Row({ space: 8 }) {
