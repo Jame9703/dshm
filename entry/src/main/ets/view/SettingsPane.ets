@@ -52,8 +52,7 @@ import type { DesktopGeneralHostAccess } from '../desktop/DesktopGeneralHostPref
 import type { DesktopModelProviderAccess } from '../desktop/DesktopModelProviderReadiness';
 import type { DesktopHostActions } from '../desktop/DesktopHostActions';
 import type { DesktopPresetDefaultSync } from '../desktop/DesktopPresetDefaults';
-import { DESKTOP_NATIVE_PLUGIN_MODE_GENERAL_EXTENSIONS, DESKTOP_NATIVE_PLUGIN_SECTION,
-  DesktopNativePluginSurface, desktopNativePluginTarget } from '../desktop/DesktopNativePluginSurface';
+import { DESKTOP_NATIVE_PLUGIN_SECTION, DesktopNativePluginSurface } from '../desktop/DesktopNativePluginSurface';
 import { SettingsPluginFields, desktopPluginFieldGroups } from './SettingsPluginFields';
 import type { DesktopPluginFieldGroup } from './SettingsPluginFields';
 
@@ -153,6 +152,7 @@ export struct SettingsPane {
    */
   @Prop localeSourceUrl: string = '';
   @Prop desktopPluginSurfaceUrl: string = '';
+  /** 插件扩展页的紧凑形态，与 `settingsCompact` 同源，原样透传给通用段。 */
   @Prop settingsCompact: boolean = false;
   desktopAccountHost?: DesktopHostActions;
   desktopRemoteFeedback?: DesktopRemoteFeedbackAccess;
@@ -329,6 +329,8 @@ export struct SettingsPane {
               groups: this.groups,
               desktopShortcuts: this.desktopShortcuts,
               localeSourceUrl: this.localeSourceUrl,
+              desktopPluginSurfaceUrl: this.desktopPluginSurfaceUrl,
+              desktopPluginSurfaceCompact: this.settingsCompact,
               sourceOwner: this.settingsSourceOwner(),
               localCoreVersion: this.localCoreVersion(),
               settingsHost: this.desktopGeneralHost,
@@ -422,16 +424,6 @@ export struct SettingsPane {
                 this.onRevokeHost(id);
               }
             })
-          }
-          if (this.generalExtensionsAvailable()) {
-            // 通用分区的插件原位内嵌：紧跟在原生 General 行之后，由扩展页自己按内容定高
-            // （空 / 加载中高度为 0），父容器只给宽度，不设 height 或 layoutWeight。
-            DesktopNativePluginSurface({
-              launchUrl: this.desktopPluginSurfaceUrl,
-              mode: DESKTOP_NATIVE_PLUGIN_MODE_GENERAL_EXTENSIONS,
-              compact: this.settingsCompact,
-              generalInline: true
-            }).width('100%')
           }
         }
         .width('100%')
@@ -824,12 +816,6 @@ export struct SettingsPane {
   }
 
   // ───────────── 通用 · 插件设置扩展（原位内嵌） ─────────────
-
-  /** 入口条件：原生桌面 + 通用分区 + 启动链接可解析（与扩展页同一套校验）。 */
-  private generalExtensionsAvailable(): boolean {
-    return this.desktopShortcuts && this.section === 'settings.general' &&
-      desktopNativePluginTarget(this.desktopPluginSurfaceUrl).length > 0;
-  }
 
   @Builder
   private pluginInterfaceSection() {

@@ -5088,6 +5088,7 @@ function removeStyles() {
  */
 
 const GENERAL_EXTENSIONS_GLOBAL = "__DSHM_NATIVE_GENERAL_EXTENSIONS__";
+const BUNDLED_WEB_MODULES = new Set(/* DSHM_BUNDLED_WEB_MODULES */ []);
 
 const STOCK_GROUP_SLOT = "settings.general.group";
 const STOCK_SETTINGS_MODULE = "@deepseek-ai/dsh-client-ui-settings-general";
@@ -5105,26 +5106,8 @@ const STOCK_ITEM_SLOTS = Object.freeze({
 const CHILD_SLOTS = Object.freeze(Object.values(STOCK_ITEM_SLOTS));
 const CHILD_SLOT_SET = new Set(CHILD_SLOTS);
 
-// 已镜像到原生插槽的精确 module/id 组合；只有这些组合会被排除。
-const MIRRORED_PAIRS = Object.freeze([
-  ["@deepseek-ai/dsh-client-locale", "language"],
-  ["@deepseek-ai/dsh-client-ui-theme", "appearance"],
-  ["@deepseek-ai/dsh-client-ui-theme", "font-size"],
-  ["@deepseek-ai/dsh-client-ui-permission-presets", "permission"],
-  ["@deepseek-ai/dsh-client-ui-shortcuts", "shortcuts"],
-  ["@deepseek-ai/dsh-client-ui-chat", "transcript-view"],
-  ["@deepseek-ai/dsh-client-ui-chat", "performance-usage"],
-  ["@deepseek-ai/dsh-client-ui-settings-general", "developer-tools"],
-  ["@deepseek-ai/dsh-client-ui-settings-general", "current-version"],
-  ["@deepseek-ai/dsh-client-ui-settings-general", "desktop-update-channel"],
-]);
-
-const MIRRORED_KEYS = new Set(
-  MIRRORED_PAIRS.map(([moduleId, itemId]) => `${moduleId}\u0000${itemId}`)
-);
-
-function isMirrored(moduleId, itemId) {
-  return MIRRORED_KEYS.has(`${moduleId}\u0000${itemId}`);
+function isExternalWebModule(moduleId) {
+  return typeof moduleId === "string" && moduleId.length > 0 && !BUNDLED_WEB_MODULES.has(moduleId);
 }
 
 function owns(object, key) {
@@ -5157,7 +5140,7 @@ function createGeneralExtensions(ctx) {
     for (const entry of liveEntries(ctx, slot)) {
       const id = entry.options.id;
       if (typeof id !== "string" || seen.has(id)) continue;
-      if (isMirrored(entry.module, id)) continue;
+      if (!isExternalWebModule(entry.module)) continue;
       seen.add(id);
       ids.push(id);
     }
@@ -5171,15 +5154,10 @@ function createGeneralExtensions(ctx) {
       const id = entry.options.id;
       if (typeof id !== "string" || seen.has(id)) continue;
 
-      // 库存分组只在仍有未镜像子项时显示；
-      // 插件自定义分组（包括同 id 的胜出替换）一律保留。
-      if (
-        entry.module === STOCK_SETTINGS_MODULE &&
-        owns(STOCK_ITEM_SLOTS, id) &&
-        itemIds(STOCK_ITEM_SLOTS[id]).length === 0
-      ) {
-        continue;
-      }
+      // 原版通用分组只作为第三方子项的容器。第三方胜出的分组使用它自己的内容。
+      if (entry.module === STOCK_SETTINGS_MODULE) {
+        if (!owns(STOCK_ITEM_SLOTS, id) || itemIds(STOCK_ITEM_SLOTS[id]).length === 0) continue;
+      } else if (!isExternalWebModule(entry.module)) continue;
 
       seen.add(id);
       ids.push(id);

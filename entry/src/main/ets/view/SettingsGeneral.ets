@@ -40,6 +40,8 @@ import type { DesktopGeneralHostDocuments, DesktopPermissionDefaultView } from '
 import type { DesktopGeneralHostAccess } from '../desktop/DesktopGeneralHostPreferences';
 import { readDesktopPluginDocument } from '../desktop/DesktopPluginSettingsModel';
 import type { DesktopPluginDocument } from '../desktop/DesktopPluginSettingsModel';
+import { DESKTOP_NATIVE_PLUGIN_MODE_GENERAL_EXTENSIONS, DesktopNativePluginSurface, desktopNativePluginTarget }
+  from '../desktop/DesktopNativePluginSurface';
 
 const RECOMMENDATIONS_KEY: string = DESKTOP_RECOMMENDATIONS_SETTINGS_NS + '.enabled';
 
@@ -81,6 +83,13 @@ export struct SettingsGeneral {
    * 空串 = 手机 / 设置其他分区 / 隐藏 ⇒ 语言行沿用随包八语（不拉 Web）。
    */
   @Prop localeSourceUrl: string = '';
+  /**
+   * 插件扩展页的启动链接：通用页末尾原位内嵌第三方按钮区。
+   * 空串 / 解析不出目标 ⇒ 不渲染这一段（与其他调用方同一套校验）。
+   */
+  @Prop desktopPluginSurfaceUrl: string = '';
+  /** 插件扩展页的紧凑形态（与设置面板的紧凑开关同源）。 */
+  @Prop desktopPluginSurfaceCompact: boolean = false;
   /**
    * Host / 账号来源令牌：只给链接打开方式的选择弹窗做 fail-closed 复核。
    * 来源变了（切 Host、换账号、Host 列表变化）旧菜单回调必须零写。
@@ -592,6 +601,16 @@ export struct SettingsGeneral {
               } })
           }
           if (this.desktopShortcuts && this.uploadDocument !== undefined) { this.UploadPreference() }
+          if (this.desktopShortcuts && desktopNativePluginTarget(this.desktopPluginSurfaceUrl).length > 0) {
+            // 插件扩展页的原位内嵌：紧跟在通用行之后、页脚（诊断 / 版本）之前，
+            // 由扩展页自己按内容定高（空 / 加载中高度为 0），父容器只给宽度。
+            DesktopNativePluginSurface({
+              launchUrl: this.desktopPluginSurfaceUrl,
+              mode: DESKTOP_NATIVE_PLUGIN_MODE_GENERAL_EXTENSIONS,
+              compact: this.desktopPluginSurfaceCompact,
+              generalInline: true
+            }).width('100%')
+          }
           this.diagnosticsEntry()
           if (this.desktopShortcuts && (this.appVersion || this.localCoreVersion)) { this.VersionReadouts() }
     }

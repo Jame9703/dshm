@@ -1636,6 +1636,16 @@ function embedDshmToolPackages() {
   const declarerText = readFileSync(declarerPath, 'utf8');
   const declarer = JSON.parse(declarerText);
   declarer.dependencies = declarer.dependencies ?? {};
+  const firstPartyDependencies = Object.keys(declarer.dependencies).filter((name) => name.startsWith('@deepseek-ai/dsh-'));
+  const surfaceClient = join(nm, 'dshm-native-plugin-surface', 'lib', 'client.js');
+  const surfaceSource = readFileSync(surfaceClient, 'utf8');
+  const modulesAnchor = '/* DSHM_BUNDLED_WEB_MODULES */ []';
+  if (!firstPartyDependencies.length || surfaceSource.split(modulesAnchor).length !== 2) {
+    die('Native plugin surface: expected first-party WebUI dependencies and exactly one bundled-module anchor');
+  }
+  const bundledWebModules = [...new Set([...firstPartyDependencies, ...added.map((pkg) => pkg.name)])].sort();
+  writeFileSync(surfaceClient, surfaceSource.replace(modulesAnchor, () => JSON.stringify(bundledWebModules)), 'utf8');
+  log(`[pack-core]   原生插件兼容层已登记 ${bundledWebModules.length} 个随包模块`);
   for (const key of Object.keys(declarer.dependencies)) {
     if (key.startsWith(DSHM_PLUGIN_NAME_PREFIX)) delete declarer.dependencies[key];
   }

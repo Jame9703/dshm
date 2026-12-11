@@ -93,22 +93,35 @@ function check(source) {
  * 通用设置扩展（mode `general-extensions`）：
  *   · 复用 settings 载体，但目录固定选中 `general`，sections 保持为空；
  *   · 全局 `__DSHM_NATIVE_GENERAL_EXTENSIONS__` 现读 `entriesOfSlot()`：库存 interaction
- *     组因仍有未镜像子项而保留，第三方 custom 组原样保留；
- *   · interaction 子项里 stock `shortcuts` 属已镜像组合被排除，只留第三方 `qa`；
+ *     组只为第三方子项保留，第三方 custom 组原样保留；
+ *   · 官方模块的设置项由 ArkUI 承接，第三方占用已有标识时仍按来源保留；
  *   · 卸载后全局桥、根属性与订阅一并撤掉。
  */
 function checkGeneralExtensions(source) {
   const groupSlot = 'settings.general.group';
   const interactionSlot = 'settings.general.group.interaction.item';
+  const settingsModule = '@deepseek-ai/dsh-client-ui-settings-general';
+  const conversationModule = '@deepseek-ai/dsh-client-ui-conversation';
+  const shortcutsModule = '@deepseek-ai/dsh-client-ui-shortcuts';
+  const moduleAnchor = '/* DSHM_BUNDLED_WEB_MODULES */ []';
+  assert.equal(source.split(moduleAnchor).length, 2, 'packaging must have exactly one bundled-module anchor');
+  const packed = source.replace(moduleAnchor, JSON.stringify([settingsModule, conversationModule, shortcutsModule]));
+  let thirdPartyEnabled = true;
   const slots = {
     entriesOfSlot: (name) => {
       if (name === groupSlot) return [
-        { module: '@deepseek-ai/dsh-client-ui-settings-general', options: { id: 'interaction' } },
-        { module: 'third-party-qa', options: { id: 'custom' } },
+        { module: settingsModule, options: { id: 'interaction' } },
+        { module: conversationModule, options: { id: 'official-group' } },
+        ...(thirdPartyEnabled ? [{ module: 'third-party-qa', options: { id: 'custom' } }] : []),
       ];
       if (name === interactionSlot) return [
-        { module: '@deepseek-ai/dsh-client-ui-shortcuts', options: { id: 'shortcuts' } },
-        { module: 'third-party-qa', options: { id: 'qa' } },
+        { module: shortcutsModule, options: { id: 'shortcuts' } },
+        { module: conversationModule, options: { id: 'busy-enter' } },
+        { options: { id: 'unknown-owner' } },
+        ...(thirdPartyEnabled ? [
+          { module: 'third-party-qa', options: { id: 'qa' } },
+          { module: 'third-party-qa', options: { id: 'font-size' } },
+        ] : []),
       ];
       return [];
     },
@@ -117,7 +130,7 @@ function checkGeneralExtensions(source) {
     inject: (_name, register) => register(),
     register: () => () => {},
   };
-  const state = boot(source, 'general-extensions', { ctx: { slots } });
+  const state = boot(packed, 'general-extensions', { ctx: { slots } });
   const snapshot = state.api.snapshot();
   assert.equal(snapshot.mode, 'general-extensions');
   assert.equal(snapshot.selected, 'general');
@@ -126,10 +139,11 @@ function checkGeneralExtensions(source) {
   const bridge = state.sandbox.__DSHM_NATIVE_GENERAL_EXTENSIONS__;
   assert.equal(typeof bridge, 'object', 'the general extensions bridge must exist in its mode');
   const groupIds = owned(bridge.groupIds());
-  assert.equal(groupIds.includes('interaction'), true, 'a stock group with live items must stay');
-  assert.equal(groupIds.includes('custom'), true, 'a third-party group must stay');
-  assert.deepEqual(owned(bridge.itemIds(interactionSlot)), ['qa'],
-    'mirrored stock items must be excluded, third-party items kept');
+  assert.deepEqual(groupIds, ['interaction', 'custom'], 'keep a stock group only as a container for third-party items');
+  assert.deepEqual(owned(bridge.itemIds(interactionSlot)), ['qa', 'font-size'],
+    'exclude all official items and items with no owner, keeping third-party ids');
+  thirdPartyEnabled = false;
+  assert.deepEqual(owned(bridge.groupIds()), [], 'stock-only settings are already carried by ArkUI');
 
   for (const stop of state.cleanups) stop();
   assert.equal(state.sandbox.__DSHM_NATIVE_GENERAL_EXTENSIONS__, undefined, 'the bridge must be removed on unload');
