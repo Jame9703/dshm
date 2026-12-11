@@ -3,6 +3,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { KeyCode } from '@kit.InputKit';
 import { url } from '@kit.ArkTS';
 import { getArray, getBoolean, getNumber, getRecord, getString, parseJson } from 'connection';
+import { installScopedWebDownloadDelegate } from 'platform';
 import { DesktopShortcutRow, desktopShortcutLabels } from './DesktopShortcuts';
 
 /**
@@ -892,6 +893,8 @@ export struct DesktopNativePluginSurface {
   private controllerAttached: boolean = false;
 
   private readonly controller: webview.WebviewController = new webview.WebviewController();
+  /** 本 Web 的下载委托：Scoped 安装后留引用，避免被回收。 */
+  private downloadDelegate: webview.WebDownloadDelegate | undefined = undefined;
   private alive: boolean = false;
   private hostVisible: boolean = true;
   /** 整轮重启（换宿主 / 换地址 / 重试）的世代号。 */
@@ -923,6 +926,7 @@ export struct DesktopNativePluginSurface {
   aboutToDisappear(): void {
     this.alive = false;
     this.controllerAttached = false;
+    this.downloadDelegate = undefined;
     this.stop();
     // 双世代同时作废：此刻可能还有一次 runJavaScript 在飞。
     this.documentEpoch++;
@@ -1343,6 +1347,32 @@ export struct DesktopNativePluginSurface {
 
   private current(run: number, epoch: number): boolean {
     return this.alive && run === this.revision && epoch === this.documentEpoch;
+  }
+
+  private canOpenFileSelector(): boolean {
+    if (!this.alive || !this.controllerAttached || !this.readyDoc || this.webHitTest() !== HitTestMode.Default) {
+      return false;
+    }
+    try {
+      return this.acceptDocument(this.controller.getUrl());
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /** 只给当前文档安装 Scoped 下载委托；上下文缺失时不动全局状态。 */
+  private installScopedDownloadDelegate(): void {
+    const context = this.getUIContext().getHostContext();
+    if (context === undefined) {
+      return;
+    }
+    const run: number = this.revision;
+    const epoch: number = this.documentEpoch;
+    const delegate: webview.WebDownloadDelegate | undefined = installScopedWebDownloadDelegate(
+      context, this.controller, (): boolean => this.controllerAttached && this.current(run, epoch));
+    if (delegate !== undefined) {
+      this.downloadDelegate = delegate;
+    }
   }
 
   private stop(): void {
@@ -2697,6 +2727,7 @@ export struct DesktopNativePluginSurface {
         this.readyDoc = true;
         this.bridgeDeadline = Date.now() + (this.pageHost() ?
           this.navigationTimeout() : BRIDGE_TIMEOUT_MS);
+        this.installScopedDownloadDelegate();
         this.startPolling();
         this.poll().catch((): void => {});
       })
@@ -2718,6 +2749,12 @@ export struct DesktopNativePluginSurface {
       .onLoadIntercept((event: OnLoadInterceptEvent): boolean => this.intercept(event))
       .onPermissionRequest((event: OnPermissionRequestEvent): void => { event.request.deny(); })
       .onShowFileSelector((event: OnShowFileSelectorEvent): boolean => {
+        const mode: FileSelectorMode = event.fileSelector.getMode();
+        if (this.canOpenFileSelector() && !event.fileSelector.isCapture() &&
+          (mode === FileSelectorMode.FileOpenMode || mode === FileSelectorMode.FileOpenMultipleMode)) {
+          // 交给 ArkWeb 的系统选择器处理类型过滤和用户确认。
+          return false;
+        }
         event.result.handleFileList([]);
         return true;
       })
