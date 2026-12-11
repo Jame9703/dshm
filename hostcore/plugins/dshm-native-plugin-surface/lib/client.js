@@ -5318,6 +5318,129 @@ function applySettingsMode(ctx, mode = MODE_SETTINGS) {
  *
  * @param ctx - 客户端根上下文。
  */
+const MODE_FILE_VIEWER = 'file-viewer';
+const FILE_VIEWER_PANEL_ATTR = 'data-dshm-native-file-viewer-panel';
+const STOCK_BETTER_FILE_VIEWERS = new Set(['markdown', 'html', 'media', 'jsonl', 'code']);
+
+function readFileViewerTarget() {
+	const value = globalThis.__DSHM_NATIVE_PLUGIN_FILE_TARGET__;
+	const sessionId = readSessionId();
+	if (!isRecord(value) || sessionId.length === 0 || typeof value.path !== 'string'
+		|| value.path.trim().length === 0 || value.path.length > 4096 || /[\u0000-\u001f\u007f]/.test(value.path)) {
+		return null;
+	}
+	return {
+		sessionId, path: value.path,
+		name: typeof value.name === 'string' && value.name.length <= 1024 ? value.name : '',
+		line: Number.isSafeInteger(value.line) && value.line > 0 ? value.line : 0
+	};
+}
+
+function fileViewerContentId(ctx, target) {
+	const header = ctx.get('sessions')?.list.getSnapshot().byId[target.sessionId];
+	const cwd = typeof header?.cwd === 'string' ? header.cwd.replaceAll('\\', '/').replace(/\/+$/, '') : '';
+	let path = target.path.replaceAll('\\', '/').replace(/^(?:\.\/)+/, '');
+	if (cwd.length > 0 && path.startsWith(cwd + '/')) path = path.slice(cwd.length + 1);
+	const encode = part => encodeURIComponent(part).replace(/%3A/gi, ':');
+	return 'dsh-resource://file/session/' + encode(target.sessionId) + '/' + path.split('/').map(encode).join('/');
+}
+
+function customBetterFileViewer(service, path) {
+	const matched = service.matchFileViewer(path);
+	if (matched && !STOCK_BETTER_FILE_VIEWERS.has(matched.id)) return true;
+	// Let the original EditorHost probe the real bytes for content-based viewers.
+	return service.getFileViewers().some(viewer => !STOCK_BETTER_FILE_VIEWERS.has(viewer.id)
+		&& typeof viewer.detect === 'function' && service.isViewerEnabled(viewer.id));
+}
+
+function applyFileViewerMode(ctx) {
+	activeMode = MODE_FILE_VIEWER;
+	const target = readFileViewerTarget();
+	const right = ctx.sidebarRight;
+	const scope = 'html[' + MODE_ATTR + '="' + MODE_FILE_VIEWER + '"]';
+	const seat = '[' + FILE_VIEWER_PANEL_ATTR + ']';
+	const css = scope + ' ' + seat + '{position:fixed!important;inset:0!important;z-index:80!important;'
+		+ 'width:100vw!important;max-width:100vw!important;height:100%!important;'
+		+ '--dsh-sidebar-right-panel-width:100vw!important;transform:none!important;visibility:visible!important;'
+		+ 'box-shadow:none!important;border-radius:0!important}'
+		+ scope + ':has(' + seat + ') div:has(> [data-shell-bottom])>'
+		+ ':not(:has(' + seat + ')):not(' + seat + '):not([data-shell-overlay]){display:none!important}';
+
+	ctx.effect(() => {
+		let sessionOpened = false;
+		let fileOpened = false;
+		let contentId = '';
+		let ownerPanel = null;
+		let error = target === null ? 'file-viewer-invalid-target' : '';
+		let alive = true;
+		const deadline = Date.now() + 12000;
+
+		const setPanel = panel => {
+			if (panel === ownerPanel) return;
+			if (ownerPanel !== null) ownerPanel.removeAttribute(FILE_VIEWER_PANEL_ATTR);
+			ownerPanel = panel;
+			if (ownerPanel !== null) ownerPanel.setAttribute(FILE_VIEWER_PANEL_ATTR, '');
+		};
+
+		const observe = () => {
+			if (target === null || error.length > 0 || !alive) return null;
+			if (!sessionOpened) sessionOpened = openSessionOnce(target.sessionId);
+			if (!sessionOpened || dockActions(ctx, target.sessionId) === undefined
+				|| right?.mounted.getSnapshot() !== target.sessionId) return null;
+			if (!fileOpened) {
+				const service = ctx.get('betterSidebar');
+				if (service === undefined || typeof service.matchFileViewer !== 'function'
+					|| typeof service.openFile !== 'function') return null;
+				if (!customBetterFileViewer(service, target.path) || !service.isTabEnabled('editor')) {
+					error = 'file-viewer-unavailable';
+					return null;
+				}
+				contentId = fileViewerContentId(ctx, target);
+				fileOpened = true;
+				service.openFile({ sessionId: target.sessionId }, target.path, target.name,
+					target.line > 0 ? { line: target.line } : undefined);
+			}
+			const active = right.active();
+			if (!active || active.contentId !== contentId) return null;
+			const panels = Array.from(document.querySelectorAll('[' + PANEL_ATTR + ']')).filter(
+				panel => panel.getAttribute(PANEL_SESSION_ATTR) === target.sessionId);
+			if (panels.length !== 1) return null;
+			const panel = panels[0];
+			const bodies = Array.from(panel.querySelectorAll('div[data-sidebar-right-tab]')).filter(
+				body => body.getAttribute('data-sidebar-right-tab') === active.id && body.getClientRects().length > 0);
+			return bodies.length === 1 ? panel : null;
+		};
+
+		const bridge = {
+			mode: MODE_FILE_VIEWER,
+			snapshot() {
+				let panel = null;
+				try { panel = observe(); } catch (failure) { error = 'file-viewer-unavailable'; }
+				setPanel(panel);
+				if (panel === null && error.length === 0 && Date.now() >= deadline) error = 'file-viewer-unavailable';
+				return {
+					mode: MODE_FILE_VIEWER, ready: panel !== null, error,
+					sessionId: target?.sessionId ?? '', selected: target?.path ?? ''
+				};
+			}
+		};
+
+		const root = document.documentElement;
+		root.setAttribute(MODE_ATTR, MODE_FILE_VIEWER);
+		const style = document.createElement('style');
+		style.textContent = css;
+		document.head.appendChild(style);
+		globalThis[SURFACE_GLOBAL] = bridge;
+		return () => {
+			alive = false;
+			setPanel(null);
+			if (globalThis[SURFACE_GLOBAL] === bridge) delete globalThis[SURFACE_GLOBAL];
+			if (root.getAttribute(MODE_ATTR) === MODE_FILE_VIEWER) root.removeAttribute(MODE_ATTR);
+			style.remove();
+		};
+	}, PKG + ': native original file viewer');
+}
+
 function applyRightDockMode(ctx) {
 	activeMode = MODE_RIGHT_DOCK;
 	dock.sessionId = readSessionId();
@@ -6758,6 +6881,10 @@ function apply(ctx) {
 	const mode = readMode();
 	if (mode === MODE_SETTINGS || mode === MODE_GENERAL_EXTENSIONS) {
 		applySettingsMode(ctx, mode);
+		return;
+	}
+	if (mode === MODE_FILE_VIEWER) {
+		applyFileViewerMode(ctx);
 		return;
 	}
 	if (mode === MODE_RIGHT_DOCK) {

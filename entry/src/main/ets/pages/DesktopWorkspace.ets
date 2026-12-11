@@ -140,6 +140,7 @@ import { desktopDockCloseFloat, desktopDockCloseTab, desktopDockFloat, desktopDo
   DesktopDockKind, emptyDesktopDock } from '../desktop/DesktopRightDock';
 import type { DesktopDockChatTarget, DesktopDockFloat, DesktopDockLayout, DesktopDockPane, DesktopDockRect, DesktopDockTab } from '../desktop/DesktopRightDock';
 import { readDesktopDock, readDesktopDockTerminals, saveDesktopDock } from '../desktop/DesktopRightDockPreference';
+import { DesktopOriginalFilePreview } from '../desktop/DesktopOriginalFilePreview';
 import { DESKTOP_NATIVE_PLUGIN_MODE_COMMAND_MENU, DESKTOP_NATIVE_PLUGIN_MODE_MAIN_PANEL,
   DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU, DESKTOP_NATIVE_PLUGIN_MODE_RIGHT_DOCK,
   DESKTOP_NATIVE_PLUGIN_MODE_CONVERSATION_VIEWS,
@@ -11449,39 +11450,48 @@ struct DesktopWorkspace {
         onWeb: (): void => { this.openWeb(false); },
         onLink: (href: string): void => this.openConversationLink(href) })
     } else if (tab.kind === DesktopDockKind.FILES || tab.kind === DesktopDockKind.PREVIEW) {
-      DesktopFilesPane({ host: this.data?.actions,
-        ability: this.getUIContext().getSharedLocalStorage()?.get<common.UIAbilityContext>('dshDesktopPreviewContext'),
-        sessionId: tab.sourceSessionId ?? this.sessionId, requested: this.dockStoredTab(index, tab.id)?.file,
-        previewOnly: tab.kind === DesktopDockKind.PREVIEW, focusScope: tab.id, viewportWidth: this.workbenchWidth,
-        bindPreviewRefresh: tab.kind === DesktopDockKind.PREVIEW ? this.dockPageRefreshBinding(tab.id) : undefined,
-        navigatorBook: this.fileNavigators, navigatorLink: this.fileNavigatorBinding(index, tab),
-        shown: this.dockTabShown(index, tab.id),
-        directoryOpenTarget: this.workspaceFilesOpenTarget(index, tab, this.workspaceOpenInAppChoice),
-        fileOpenOrigin: this.browserOrigin(), fileOpenLocale: this.sessionMenuLanguage,
-        codeFamily: this.typography.codeFamily,
-        interactiveHtml: this.codingTools.enabled,
-        preferenceBook: this.fileSearchPreferences(),
-        readDocumentView: tab.kind === DesktopDockKind.PREVIEW ? this.documentViewReader(tab.id) : undefined,
-        onDocumentView: tab.kind === DesktopDockKind.PREVIEW ? this.documentViewWriter(index, tab.id) : undefined,
-        onHide: (): void => this.closeDockTab(index, tab.id),
-        onOpenFile: (path: string, name: string): void => {
-          if (tab.kind === DesktopDockKind.PREVIEW) { this.replaceArtifact(index, tab, path, name); }
-          else {
-            this.focusDockPane(index);
-            this.showArtifact(path, name, tab.sourceSessionId ?? this.sessionId);
-          }
-        },
-        onOpenFileIn: (path: string, name: string, floating: boolean): void => {
-          this.openArtifactIn(index, tab, path, name, floating);
-        },
-        canReferenceWorkspaceFile: this.fileMenuCanReference(tab.sourceSessionId ?? this.sessionId),
-        onReferenceWorkspaceFile: (path: string): void => {
-          const session = tab.sourceSessionId ?? this.sessionId;
-          if (this.pageActive && this.dockTabShown(index, tab.id) && this.fileMenuCanReference(session) &&
-            desktopReferenceText(path, false, true)) {
-            this.referenceOffer = { sessionId: session, path: path };
-          }
-        } })
+      Stack({ alignContent: Alignment.TopStart }) {
+        DesktopFilesPane({ host: this.data?.actions,
+          ability: this.getUIContext().getSharedLocalStorage()?.get<common.UIAbilityContext>('dshDesktopPreviewContext'),
+          sessionId: tab.sourceSessionId ?? this.sessionId, requested: this.dockStoredTab(index, tab.id)?.file,
+          previewOnly: tab.kind === DesktopDockKind.PREVIEW, focusScope: tab.id, viewportWidth: this.workbenchWidth,
+          bindPreviewRefresh: tab.kind === DesktopDockKind.PREVIEW ? this.dockPageRefreshBinding(tab.id) : undefined,
+          navigatorBook: this.fileNavigators, navigatorLink: this.fileNavigatorBinding(index, tab),
+          shown: this.dockTabShown(index, tab.id),
+          directoryOpenTarget: this.workspaceFilesOpenTarget(index, tab, this.workspaceOpenInAppChoice),
+          fileOpenOrigin: this.browserOrigin(), fileOpenLocale: this.sessionMenuLanguage,
+          codeFamily: this.typography.codeFamily,
+          interactiveHtml: this.codingTools.enabled,
+          preferenceBook: this.fileSearchPreferences(),
+          readDocumentView: tab.kind === DesktopDockKind.PREVIEW ? this.documentViewReader(tab.id) : undefined,
+          onDocumentView: tab.kind === DesktopDockKind.PREVIEW ? this.documentViewWriter(index, tab.id) : undefined,
+          onHide: (): void => this.closeDockTab(index, tab.id),
+          onOpenFile: (path: string, name: string): void => {
+            if (tab.kind === DesktopDockKind.PREVIEW) { this.replaceArtifact(index, tab, path, name); }
+            else {
+              this.focusDockPane(index);
+              this.showArtifact(path, name, tab.sourceSessionId ?? this.sessionId);
+            }
+          },
+          onOpenFileIn: (path: string, name: string, floating: boolean): void => {
+            this.openArtifactIn(index, tab, path, name, floating);
+          },
+          canReferenceWorkspaceFile: this.fileMenuCanReference(tab.sourceSessionId ?? this.sessionId),
+          onReferenceWorkspaceFile: (path: string): void => {
+            const session = tab.sourceSessionId ?? this.sessionId;
+            if (this.pageActive && this.dockTabShown(index, tab.id) && this.fileMenuCanReference(session) &&
+              desktopReferenceText(path, false, true)) {
+              this.referenceOffer = { sessionId: session, path: path };
+            }
+          } })
+        if (tab.kind === DesktopDockKind.PREVIEW && this.dockTabShown(index, tab.id)) {
+          DesktopOriginalFilePreview({ host: this.data?.actions, launchUrl: this.hostUrl,
+            sessionId: tab.sourceSessionId ?? this.sessionId, shown: true,
+            path: this.dockStoredTab(index, tab.id)?.file?.path ?? '',
+            name: this.dockStoredTab(index, tab.id)?.file?.name ?? '',
+            line: this.dockStoredTab(index, tab.id)?.file?.line ?? 0 })
+        }
+      }.width('100%').height('100%')
     } else if (tab.kind === DesktopDockKind.TERMINAL) {
       DesktopTerminalPane({ host: this.data?.actions, sessionId: this.sessionId, appearance: this.appearance,
         shown: this.dockTabShown(index, tab.id),

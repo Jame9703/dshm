@@ -9,8 +9,10 @@ import assert from 'node:assert/strict';
  * 只改一份钉住的编译产物
  * `@deepseek-ai/dsh-client-ui-chat/lib/client.js`，两处窄锚点：
  *
- *   ① 在唯一的 `function ChatView(` 之前插入一枚模块级组件
- *      `DshmNativeSessionPanelView({sessionId,renderSlot})`：会话 id 不是非空字符串、
+ *   ① 在唯一的 `function ChatView(` 之前插入两枚模块级组件：
+ *      `DshmNativeFileViewerEmptyView()` 是稳定的零内容组件，永远返回 `null`；`file-viewer`
+ *      模式下临时 ArkWeb 打开文件时用它抑制 ChatView，不再渲染整段原生长历史。
+ *      `DshmNativeSessionPanelView({sessionId,renderSlot})` 在会话 id 不是非空字符串、
  *      或与 `globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__` 不是逐字相等时返回
  *      `null`；否则把**同一个** `renderSlot` 原样交给正版 `ChatAside`，由它继续渲染
  *      原有 SessionPanel 结构、权限、Probe 与所有 section slots。本垫片不创建
@@ -19,11 +21,15 @@ import assert from 'node:assert/strict';
  *   ② 注册 `conversation.view` 的 chat 项在 `},ChatView)});registerFenceLayers(ctx);`
  *      处以条件表达式选组件：只有
  *      `globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__==="session-panel"` 才选
- *      `DshmNativeSessionPanelView`，其它任何情况都直接返回 stock `ChatView`。
- *      模式门只存在于注册参数里，不进入视图组件，也不引用任何裸 `mode` 变量。
+ *      `DshmNativeSessionPanelView`，只有
+ *      `globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__==="file-viewer"` 才选零内容组件，
+ *      其它任何情况都直接返回 stock `ChatView`。模式门只存在于注册参数里，不进入
+ *      视图组件，也不引用任何裸 `mode` 变量。
  *
- * 每个锚点各一枚 MARKER；MARKER 在即视为已打（幂等，重跑安全）。锚点命中数不是 1
- * 立即 fail-loud，绝不猜。所有变换先在内存完成，任一步抛错都不会留下半补丁。
+ * 每个锚点各一枚 MARKER；MARKER 在且内容等于当前版即视为已打（幂等，重跑安全）。
+ * 已按旧版（仅 session-panel）打过补丁的产物按精确旧 selector / 旧组件体迁移；marker
+ * 在但内容既不是旧版也不是当前版时 fail-loud，绝不猜。锚点命中数不是 1 立即
+ * fail-loud。所有变换先在内存完成，任一步抛错都不会留下半补丁。
  *
  * 自检：`node tools/lib/native-plugin-session-panel.mjs --self-test`
  *       （只做内存变异与小 VM 执行，不写 dist）
@@ -31,6 +37,7 @@ import assert from 'node:assert/strict';
 
 const COMPONENT_MARKER = '/* DSHM_NATIVE_SESSION_PANEL_VIEW */';
 const REGISTRATION_MARKER = '/* DSHM_NATIVE_SESSION_PANEL_REGISTER */';
+const EMPTY_VIEW_MARKER = '/* DSHM_NATIVE_FILE_VIEWER_EMPTY_VIEW */';
 
 export const nativePluginSessionPanelFile =
   'node_modules/@deepseek-ai/dsh-client-ui-chat/lib/client.js';
@@ -38,20 +45,34 @@ export const nativePluginSessionPanelFile =
 // ── ① ChatView 定义：唯一签名，组件插在它前面，函数体逐字节不动 ────────────
 const CHATVIEW_ANCHOR = 'function ChatView(';
 
+const EMPTY_VIEW_BODY = 'function DshmNativeFileViewerEmptyView(){return null}';
+const EMPTY_VIEW_PATCHED = EMPTY_VIEW_MARKER + EMPTY_VIEW_BODY;
+
 const COMPONENT_BODY = 'function DshmNativeSessionPanelView({sessionId,renderSlot}){'
   + 'if(typeof sessionId!=="string"||!sessionId'
   + '||sessionId!==globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__)return null;'
   + 'return(0,react_jsx_runtime.jsx)(ChatAside,{renderSlot})'
   + '}';
 
-const COMPONENT_PATCHED = COMPONENT_MARKER + COMPONENT_BODY + CHATVIEW_ANCHOR;
+// 当前版组件区：零内容组件在前，会话面板组件仍紧贴 ChatView。旧版组件区只有后者。
+const COMPONENT_PATCHED = EMPTY_VIEW_PATCHED
+  + COMPONENT_MARKER + COMPONENT_BODY + CHATVIEW_ANCHOR;
+const PREVIOUS_COMPONENT_PATCHED = COMPONENT_MARKER + COMPONENT_BODY + CHATVIEW_ANCHOR;
 
-// ── ② conversation.view 注册参数：只在这一个实参位置做二选一 ──────────────
+// ── ② conversation.view 注册参数：只在这一个实参位置做条件选择 ────────────
 const REGISTRATION_ANCHOR = '},ChatView)});registerFenceLayers(ctx);';
 
-const COMPONENT_SELECTOR = '(globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__'
+const PREVIOUS_COMPONENT_SELECTOR = '(globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__'
   + '==="session-panel"?DshmNativeSessionPanelView:ChatView)';
 
+// 只扩展当前注册 selector 的条件链，stock ChatView 仍是最终 fallback。
+const COMPONENT_SELECTOR = '(globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__'
+  + '==="session-panel"?DshmNativeSessionPanelView'
+  + ':globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__==="file-viewer"'
+  + '?DshmNativeFileViewerEmptyView:ChatView)';
+
+const PREVIOUS_REGISTRATION_PATCHED = '},' + REGISTRATION_MARKER
+  + PREVIOUS_COMPONENT_SELECTOR + ')});registerFenceLayers(ctx);';
 const REGISTRATION_PATCHED = '},' + REGISTRATION_MARKER + COMPONENT_SELECTOR
   + ')});registerFenceLayers(ctx);';
 
@@ -68,17 +89,56 @@ function patchOnce(source, marker, anchor, replacement, label) {
   return source.replace(anchor, () => replacement);
 }
 
+/**
+ * 旧版（仅 session-panel）与当前版都是精确整段比较：
+ *   - 当前版整段在：原样返回，幂等；
+ *   - 旧版整段在：只替换旧 selector / 旧组件区为当前版；
+ *   - marker 在但两段都不匹配：明确报错，绝不按模糊匹配猜。
+ * 返回 null 表示从未打过补丁，由调用方走锚点首次插入。
+ */
+function migratePatched(source, marker, previous, current, label) {
+  if (source.includes(current)) return source;
+  if (source.includes(previous)) return source.replace(previous, () => current);
+  if (source.includes(marker)) {
+    throw new Error('[pack-core] Native plugin session-panel ' + label
+      + ' migration: marker present but body differs from both the previous and current'
+      + ' exact forms; refusing to guess');
+  }
+  return null;
+}
+
 export function nativePluginSessionPanelViewSource(source) {
+  const migrated = migratePatched(
+    source,
+    COMPONENT_MARKER,
+    PREVIOUS_COMPONENT_PATCHED,
+    COMPONENT_PATCHED,
+    'ChatView view component',
+  );
+  if (migrated !== null) return migrated;
+  if (source.includes(EMPTY_VIEW_MARKER)) {
+    throw new Error('[pack-core] Native plugin session-panel ChatView view component'
+      + ' migration: file-viewer empty marker present without the exact current component'
+      + ' block; refusing to guess');
+  }
   return patchOnce(
     source,
     COMPONENT_MARKER,
     CHATVIEW_ANCHOR,
     COMPONENT_PATCHED,
-    'ChatView view component',
+    'ChatView view components',
   );
 }
 
 export function nativePluginSessionPanelRegistrationSource(source) {
+  const migrated = migratePatched(
+    source,
+    REGISTRATION_MARKER,
+    PREVIOUS_REGISTRATION_PATCHED,
+    REGISTRATION_PATCHED,
+    'conversation view registration',
+  );
+  if (migrated !== null) return migrated;
   return patchOnce(
     source,
     REGISTRATION_MARKER,
@@ -102,7 +162,7 @@ export function patchNativePluginSessionPanel(stage, log = () => {}) {
   const patched = nativePluginSessionPanelSource(source);
   if (patched === source) return false;
   writeFileSync(file, patched, 'utf8');
-  log('[pack-core] Native plugin session-panel hook: exact-session ChatAside component');
+  log('[pack-core] Native plugin session-panel hook: file-viewer empty view + exact-session ChatAside component');
   return true;
 }
 
