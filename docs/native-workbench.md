@@ -47,7 +47,9 @@ MatePad Edge 用未经修改的 Better Sidebar 0.33.0 验证了这条路径。�
 
 原生文件菜单的「原版插件操作」查询 Better Sidebar 的实际注册表。插件的筛选函数和操作都收到当前会话、工作区根目录、选中的绝对路径及目录标记。
 
-MatePad Edge 从原生文件菜单打开并执行了插件动作，真实 Host 更新合成标题后同步回原生工作台。标题已恢复，文件面板保持打开。浏览器验证了目录筛选、拒绝重复执行和拒绝已注销动作。临时 ArkWeb 没有挂载聊天行，验收未调用模型。普通 WebUI 文件树在隔离环境超时，完整回归尚未验证。证据见 `dist/acceptance/20261211-original-file-actions`。
+MatePad Edge 从原生文件菜单打开并执行了插件动作，真实 Host 更新合成标题后同步回原生工作台。标题已恢复，文件面板保持打开。浏览器验证了目录筛选、拒绝重复执行和拒绝已注销动作。临时 ArkWeb 没有挂载聊天行，验收未调用模型。Windows 隔离测试中，合成会话的工作目录与 Host 返回的路径使用了不同的斜杠，原版文件树因此没有命中缓存。改用规范工作目录后，普通 WebUI 的文件菜单成功执行原版动作，合成标题已恢复。路径记录和复验见 `dist/acceptance/20261211-original-file-actions/browser-stock-key-trace.json` 和同目录的 `browser-stock-canonical-final.json`。证据见 `dist/acceptance/20261211-original-file-actions`。
+
+原版文件动作连续显示提示时，动作页使用现有的 320 毫秒关闭宽限。第二条提示出现后，页面会等这条提示消失再开始倒计时。浏览器在旧版复现了第一条提示消失后提前请求关闭的现象，并用重打的核心验证第二条提示可以显示。证据见 `dist/acceptance/20261211-file-action-effects/browser-baseline.json` 和同目录的 `browser-candidate.json`。 MatePad Edge 在同版隔离 QA 中显示第二条提示，提示消失后回到原生文件面板。真机记录见 `dist/acceptance/20261211-file-action-effects/device-candidate.json`。
 
 ### ArkTS 右侧坞原版插件引导（2026-12-11）
 

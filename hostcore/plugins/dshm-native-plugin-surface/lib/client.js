@@ -5373,6 +5373,7 @@ function applyFileActionsMode(ctx) {
 		let failure = '';
 		let settledAt = 0;
 		let seenEffect = false;
+		let effectGoneAt = 0;
 		const deadline = Date.now() + 10000;
 		const adopted = () => row !== null && ctx.sidebarRight?.mounted.getSnapshot() === row.sessionId
 			&& dockActions(ctx, row.sessionId) !== undefined;
@@ -5414,9 +5415,10 @@ function applyFileActionsMode(ctx) {
 				try { bind(); } catch (error) { phase = 'empty'; }
 				const selected = phase === 'running' || phase === 'settled' || phase === 'failed';
 				const effect = selected ? readOriginalOverlay() : { visible: false, modal: false };
-				if (effect.visible) seenEffect = true;
+				if (effect.visible) { seenEffect = true; effectGoneAt = 0; }
+				else if (seenEffect && effectGoneAt === 0) effectGoneAt = Date.now();
 				if (phase === 'settled' && !effect.visible
-					&& (seenEffect || Date.now() - settledAt >= MENU_SELECT_GRACE_MS)) phase = 'done';
+					&& (seenEffect ? Date.now() - effectGoneAt >= CLOSE_GRACE_MS : Date.now() - settledAt >= MENU_SELECT_GRACE_MS)) phase = 'done';
 				if (phase !== 'loading' && opened && row !== null
 					&& ctx.sidebarRight?.mounted.getSnapshot() !== row.sessionId) phase = 'done';
 				return {
