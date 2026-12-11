@@ -87,6 +87,7 @@ const RAIL_MARKER = '/* DSHM_NATIVE_ASSISTANT_ACTIONS_RAIL_HOOK */';
 const TAIL_MARKER = '/* DSHM_NATIVE_ASSISTANT_ACTIONS_TAIL_HOOK */';
 const TAIL_SESSION_MARKER = '/* DSHM_NATIVE_ASSISTANT_ACTIONS_TAIL_SESSION */';
 const FLOW_MARKER = '/* DSHM_NATIVE_ASSISTANT_ACTIONS_FLOW_TAG */';
+const USER_BEFORE_MARKER = '/* DSHM_NATIVE_USER_BEFORE */';
 
 export const nativePluginAssistantActionsFile =
   'node_modules/@deepseek-ai/dsh-client-ui-chat/lib/client.js';
@@ -126,7 +127,7 @@ const TURNTAIL_GUARD_ANCHOR = 'if(closing===null)return tail===null?null:';
 // ── 纯函数（模块级、无 React、无 DOM）──────────────────────────────────────
 // 当前选择器：第三种参数 `mode` 只由调用方传入；旧模式传 null/undefined 时逐字保持
 // 「唯一 tail → 单条 tail entry」的原行为。
-const SELECTION_BODY = 'function __dshmNativeAssistantSelection(snapshot,target,mode){'
+const SELECTION_BODY_V3 = 'function __dshmNativeAssistantSelection(snapshot,target,mode){'
   + 'const result={state:' + q('pending') + ',target,entries:[],needsOlder:false,'
   + 'firstSeq:void 0,lastSeq:void 0,valid:false,reason:' + q('') + '};'
   + 'if(!target||typeof target!==' + q('object') + ')return result;'
@@ -248,10 +249,27 @@ const ERROR_BODY_V2 = 'function __dshmNativeAssistantActionsError(selection,hist
   + 'return' + q('') + ';'
   + '}';
 
-const MODE_BODY = 'function __dshmNativeAssistantSurfaceMode(){'
+const MODE_BODY_V3 = 'function __dshmNativeAssistantSurfaceMode(){'
   + 'const mode=globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__;'
   + 'return mode===' + q('assistant-actions') + '||mode===' + q('action-card')
   + '||mode===' + q('assistant-render') + '?mode:null}';
+
+const MODE_BODY = MODE_BODY_V3.replace('?mode:null}', "||mode==='user-before'?mode:null}");
+
+const USER_SELECTION = `if(mode==='user-before'){
+  let userKey=null;
+  for(const key of keys){
+    const node=snapshot.nodes.get(key);
+    if(node?.kind!=='user'||node.data?.messageId!==target.messageId||node.data?.seq!==target.seq)continue;
+    if(userKey!==null)return{...result,state:'stale',reason:'user'};
+    userKey=key;
+  }
+  if(userKey!==null)return{...result,state:'ok',entries:[{kind:'node',key:userKey}]};
+}else{`;
+const SELECTION_BODY = SELECTION_BODY_V3
+  .replace('const tails=[];', () => USER_SELECTION + 'const tails=[];')
+  .replace('if(result.firstSeq!==void 0&&target.seq<result.firstSeq)',
+    '}if(result.firstSeq!==void 0&&target.seq<result.firstSeq)');
 
 // 上一代（V2）模式 helper：assistant-actions + action-card。
 const MODE_BODY_V2 = 'function __dshmNativeAssistantSurfaceMode(){'
@@ -260,6 +278,7 @@ const MODE_BODY_V2 = 'function __dshmNativeAssistantSurfaceMode(){'
 
 const EMPTY_NAV_BODY = 'const __DSHM_NATIVE_ASSISTANT_EMPTY_NAV=[];';
 const HELPER_BLOCK = HELPER_MARKER + MODE_BODY + SELECTION_BODY + STATUS_BODY + ERROR_BODY + EMPTY_NAV_BODY;
+const HELPER_V3 = HELPER_MARKER + MODE_BODY_V3 + SELECTION_BODY_V3 + STATUS_BODY + ERROR_BODY + EMPTY_NAV_BODY;
 // 已部署的上一代 helper（assistant-actions + action-card）与更老的 assistant-actions-only。
 const HELPER_V2 = HELPER_MARKER + MODE_BODY_V2 + SELECTION_BODY_V2
   + STATUS_BODY + ERROR_BODY_V2 + EMPTY_NAV_BODY;
@@ -385,6 +404,20 @@ const FLOW_VALUE = '(' + FLOW_CONDITION + '?' + FLOW_ATTRS + ':{})';
 const FLOW_SPREAD = '...' + FLOW_VALUE;
 const FLOW_TAG = FLOW_MARKER + FLOW_ANCHOR + FLOW_SPREAD + ',';
 
+const USER_BEFORE_ANCHOR = 'function UserMessageNodeView({node,renderFactorySlot,loadImage,renderSlotChain,t}){const data=node.data;';
+const USER_BEFORE_HOOK = USER_BEFORE_MARKER
+  + `function UserMessageNodeView({node,renderFactorySlot,loadImage,renderSlotChain,sessionId,t}){const data=node.data;
+if(__dshmNativeAssistantSurfaceMode()==='user-before'){
+  const target=globalThis.__DSHM_NATIVE_PLUGIN_ASSISTANT_TARGET__;
+  if(!target||node.kind!=='user'||data.messageId!==target.messageId||data.seq!==target.seq
+    ||sessionId!==globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__)return null;
+  return (0,react_jsx_runtime.jsx)('section',{
+    'data-dshm-native-user-before':data.messageId,
+    'data-dshm-native-plugin-session':sessionId,
+    children:renderSlotChain('conversation.chat.user.before',{source:data.source,kind:node.kind},{fallback:null})
+  });
+}`;
+
 // 上一版 tail 注入以「直接读全局模式」开头；没有 action-card 分支。
 const LEGACY_TAIL_PREFIXES = [
   TAIL_MARKER + 'const dshmMode=' + SURFACE_MODE_GLOBAL + ';',
@@ -471,7 +504,7 @@ function upgradeExact(source, marker, current, previous, label, owner) {
 
 function migrateViewHelper(source) {
   const upgraded = upgradeExact(
-    source, HELPER_MARKER, HELPER_BLOCK, [HELPER_V2, HELPER_V1], 'ChatView helper',
+    source, HELPER_MARKER, HELPER_BLOCK, [HELPER_V3, HELPER_V2, HELPER_V1], 'ChatView helper',
   );
   return upgraded ?? patchOnce(
     source, HELPER_MARKER, CHATVIEW_ANCHOR, HELPER_BLOCK + CHATVIEW_ANCHOR, 'ChatView helper',
@@ -567,8 +600,8 @@ export function nativePluginAssistantActionsTailSource(source) {
 }
 
 export function nativePluginAssistantActionsSource(source) {
-  // 先 View 后 Tail；两处都只做内存变换，任何一步失败都不会落盘。
-  return nativePluginAssistantActionsTailSource(nativePluginAssistantActionsViewSource(source));
+  const withTail = nativePluginAssistantActionsTailSource(nativePluginAssistantActionsViewSource(source));
+  return patchOnce(withTail, USER_BEFORE_MARKER, USER_BEFORE_ANCHOR, USER_BEFORE_HOOK, 'UserMessageNodeView');
 }
 
 export function patchNativePluginAssistantActions(stage, log = () => {}) {

@@ -124,6 +124,13 @@ export const DESKTOP_NATIVE_PLUGIN_MODE_ACTION_CARD: string = 'action-card';
  */
 export const DESKTOP_NATIVE_PLUGIN_MODE_ASSISTANT_RENDER: string = 'assistant-render';
 /**
+ * 用户消息插件扩展面：与 `assistant-render` 共用同一份透明宿主、精确目标
+ * （仍只有 `{ messageId, turn, seq }`）、就绪 / 失败判定与关闭路径；差别只在
+ * 标题与空态文案——这里表达的是“这条消息的插件扩展”，由原生悬停动作「插件扩展」打开。
+ * 目标与会话必须逐字一致才露出，错误统一落通用失败卡，不复用助手操作面的过期文案。
+ */
+export const DESKTOP_NATIVE_PLUGIN_MODE_USER_BEFORE: string = 'user-before';
+/**
  * 原版新会话选项浮层：新会话 hero 页上的原版选项区，按需嵌在透明 ArkWeb 里。
  *
  * 与 `assistant-actions` 共用同一套透明宿主、有界状态卡、就绪后原生关闭钮（56vp 安全区）
@@ -309,6 +316,9 @@ export function desktopNativePluginSurfaceMode(value: string): string {
   }
   if (value === DESKTOP_NATIVE_PLUGIN_MODE_ASSISTANT_RENDER) {
     return DESKTOP_NATIVE_PLUGIN_MODE_ASSISTANT_RENDER;
+  }
+  if (value === DESKTOP_NATIVE_PLUGIN_MODE_USER_BEFORE) {
+    return DESKTOP_NATIVE_PLUGIN_MODE_USER_BEFORE;
   }
   if (value === DESKTOP_NATIVE_PLUGIN_MODE_HERO_OPTIONS) {
     return DESKTOP_NATIVE_PLUGIN_MODE_HERO_OPTIONS;
@@ -1038,7 +1048,8 @@ export struct DesktopNativePluginSurface {
     const mode: string = desktopNativePluginSurfaceMode(this.mode);
     return mode === DESKTOP_NATIVE_PLUGIN_MODE_ASSISTANT_ACTIONS ||
       mode === DESKTOP_NATIVE_PLUGIN_MODE_ACTION_CARD ||
-      mode === DESKTOP_NATIVE_PLUGIN_MODE_ASSISTANT_RENDER;
+      mode === DESKTOP_NATIVE_PLUGIN_MODE_ASSISTANT_RENDER ||
+      mode === DESKTOP_NATIVE_PLUGIN_MODE_USER_BEFORE;
   }
 
   /** 原版助手消息里的单张操作卡片：与 assistant-actions 同壳，只多一个已校验卡 id。 */
@@ -1202,6 +1213,7 @@ export struct DesktopNativePluginSurface {
       hostMode === DESKTOP_NATIVE_PLUGIN_MODE_ASSISTANT_ACTIONS ||
       hostMode === DESKTOP_NATIVE_PLUGIN_MODE_ACTION_CARD ||
       hostMode === DESKTOP_NATIVE_PLUGIN_MODE_ASSISTANT_RENDER ||
+      hostMode === DESKTOP_NATIVE_PLUGIN_MODE_USER_BEFORE ||
       hostMode === DESKTOP_NATIVE_PLUGIN_MODE_HERO_OPTIONS ||
       hostMode === DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_SESSION_DETAILS ||
       hostMode === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_PANEL ||
@@ -1215,7 +1227,8 @@ export struct DesktopNativePluginSurface {
     // 助手消息操作面（含单卡）只写自己的目标对象；其它模式（含菜单）不会拿到这个全局。
     const assistantTarget: string = hostMode === DESKTOP_NATIVE_PLUGIN_MODE_ASSISTANT_ACTIONS ||
       hostMode === DESKTOP_NATIVE_PLUGIN_MODE_ACTION_CARD ||
-      hostMode === DESKTOP_NATIVE_PLUGIN_MODE_ASSISTANT_RENDER ?
+      hostMode === DESKTOP_NATIVE_PLUGIN_MODE_ASSISTANT_RENDER ||
+      hostMode === DESKTOP_NATIVE_PLUGIN_MODE_USER_BEFORE ?
       this.assistantTargetJson : '';
     const assistantTargetAssignment: string = assistantTarget.length > 0 ?
       `globalThis.__DSHM_NATIVE_PLUGIN_ASSISTANT_TARGET__ = ${assistantTarget};` : '';
@@ -2176,6 +2189,9 @@ export struct DesktopNativePluginSurface {
     if (mode === DESKTOP_NATIVE_PLUGIN_MODE_ASSISTANT_RENDER) {
       return $r('app.string.desktop_reply_original_render');
     }
+    if (mode === DESKTOP_NATIVE_PLUGIN_MODE_USER_BEFORE) {
+      return $r('app.string.desktop_native_plugin_user_before_title');
+    }
     if (mode === DESKTOP_NATIVE_PLUGIN_MODE_ASSISTANT_ACTIONS) {
       return $r('app.string.desktop_native_plugin_assistant_actions_title');
     }
@@ -2218,6 +2234,7 @@ export struct DesktopNativePluginSurface {
     }
     if (mode === DESKTOP_NATIVE_PLUGIN_MODE_ASSISTANT_ACTIONS ||
       mode === DESKTOP_NATIVE_PLUGIN_MODE_ASSISTANT_RENDER ||
+      mode === DESKTOP_NATIVE_PLUGIN_MODE_USER_BEFORE ||
       mode === DESKTOP_NATIVE_PLUGIN_MODE_HERO_OPTIONS ||
       mode === DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_SESSION_DETAILS ||
       mode === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_PANEL ||
@@ -2245,6 +2262,7 @@ export struct DesktopNativePluginSurface {
     }
     if (mode === DESKTOP_NATIVE_PLUGIN_MODE_ASSISTANT_ACTIONS ||
       mode === DESKTOP_NATIVE_PLUGIN_MODE_ASSISTANT_RENDER ||
+      mode === DESKTOP_NATIVE_PLUGIN_MODE_USER_BEFORE ||
       mode === DESKTOP_NATIVE_PLUGIN_MODE_HERO_OPTIONS ||
       mode === DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_SESSION_DETAILS ||
       mode === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_PANEL ||
@@ -2270,6 +2288,9 @@ export struct DesktopNativePluginSurface {
     if (mode === DESKTOP_NATIVE_PLUGIN_MODE_COMMAND_MENU) {
       return $r('app.string.desktop_native_plugin_commands_failed');
     }
+    if (mode === DESKTOP_NATIVE_PLUGIN_MODE_USER_BEFORE) {
+      return $r('app.string.desktop_native_plugin_shell_failed');
+    }
     if (mode === DESKTOP_NATIVE_PLUGIN_MODE_ASSISTANT_ACTIONS ||
       mode === DESKTOP_NATIVE_PLUGIN_MODE_ASSISTANT_RENDER) {
       return this.assistantStale ?
@@ -2293,6 +2314,9 @@ export struct DesktopNativePluginSurface {
     const mode: string = desktopNativePluginSurfaceMode(this.mode);
     if (mode === DESKTOP_NATIVE_PLUGIN_MODE_COMMAND_MENU) {
       return $r('app.string.desktop_native_plugin_commands_empty');
+    }
+    if (mode === DESKTOP_NATIVE_PLUGIN_MODE_USER_BEFORE) {
+      return $r('app.string.desktop_native_plugin_user_before_empty');
     }
     if (mode === DESKTOP_NATIVE_PLUGIN_MODE_ASSISTANT_ACTIONS ||
       mode === DESKTOP_NATIVE_PLUGIN_MODE_ASSISTANT_RENDER) {

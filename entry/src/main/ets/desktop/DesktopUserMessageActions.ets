@@ -18,6 +18,9 @@ export struct DesktopUserMessageActions {
   @Prop bodySize: number = 14;
   @Prop clockOnly: boolean = false;
   @Prop locale: string = 'en';
+  /** 原版「用户消息前」插件扩展入口：布尔值由面板按权威 user 消息 id 判定后传入。 */
+  @Prop showOriginalUserBefore: boolean = false;
+  onOriginalUserBefore: () => void = (): void => {};
 
   @State private copied: boolean = false;
   @State private actionHovered: boolean = false;
@@ -26,6 +29,8 @@ export struct DesktopUserMessageActions {
   @State private pressing: boolean = false;
   @State private tooltipVisible: boolean = false;
   @State private now: number = Date.now();
+  @State private extensionHovered: boolean = false;
+  @State private extensionFocused: boolean = false;
 
   private copyTimer: number = -1;
   private tooltipTimer: number = -1;
@@ -54,7 +59,7 @@ export struct DesktopUserMessageActions {
 
   private revealed(): boolean {
     return !this.revealOnHover || this.messageHovered || this.barHovered || this.actionHovered ||
-      this.actionFocused || this.pressing || this.copied;
+      this.actionFocused || this.extensionHovered || this.extensionFocused || this.pressing || this.copied;
   }
 
   /** Hover paint eases over 100ms so the action bar does not jump on pointer entry. */
@@ -116,6 +121,22 @@ export struct DesktopUserMessageActions {
           // WebUI 的时钟是 13/24、右内距 12（MessageIconActions.module.css:13-18）。
           .fontSize(this.bodySize - 1).lineHeight(24).fontColor($r('sys.color.font_tertiary'))
           .margin({ right: 12 }).maxLines(1)
+      }
+      if (this.showOriginalUserBefore) {
+        Button($r('app.string.desktop_native_plugin_user_before_title'))
+          .key('desktopUserPluginExtension-' + this.messageId)
+          .type(ButtonType.Normal)
+          .fontSize(12).height(24).padding({ left: 8, right: 8 })
+          .fontColor($r('sys.color.font_tertiary'))
+          .backgroundColor(this.extensionHovered ? $r('app.color.workspace_selection') : Color.Transparent)
+          .border({ width: 0.5, color: $r('app.color.workspace_border') })
+          .borderRadius(6)
+          .focusOnTouch(false)
+          .accessibilityText($r('app.string.desktop_native_plugin_user_before_title'))
+          .onHover((hovered: boolean): void => { this.extensionHovered = hovered; })
+          .onFocus((): void => { this.extensionFocused = true; })
+          .onBlur((): void => { this.extensionFocused = false; })
+          .onClick((): void => { this.onOriginalUserBefore(); })
       }
       Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
         Image(this.copied ? $r('app.media.dsh_dock_check') : $r('app.media.dsh_session_copy'))

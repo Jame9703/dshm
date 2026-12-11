@@ -147,6 +147,7 @@ import { DESKTOP_NATIVE_PLUGIN_MODE_COMMAND_MENU, DESKTOP_NATIVE_PLUGIN_MODE_MAI
   DESKTOP_NATIVE_PLUGIN_MODE_RIGHT_GUIDE_MORE, DESKTOP_NATIVE_PLUGIN_MODE_ASSISTANT_ACTIONS,
   DESKTOP_NATIVE_PLUGIN_MODE_ACTION_CARD,
   DESKTOP_NATIVE_PLUGIN_MODE_ASSISTANT_RENDER,
+  DESKTOP_NATIVE_PLUGIN_MODE_USER_BEFORE,
   DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_SESSION_DETAILS,
   DESKTOP_NATIVE_PLUGIN_MODE_HERO_OPTIONS,
   DesktopNativePluginSurface, desktopNativePluginTarget,
@@ -2930,6 +2931,24 @@ struct DesktopWorkspace {
   }
 
   /**
+   * 页面代理的「原版用户消息前段」回调：与助手渲染共用同一份插件壳与精确目标。
+   * 已有浮层目标时不抢占；每次都重新校验会话仍是当前真实会话、目标字段合法、
+   * 快照不在加载中且不是子会话，关闭后由浮层通用路径回到原生会话。
+   */
+  private openOriginalUserBefore(session: string, messageId: string, turn: number,
+    seq: number): void {
+    if (session.length === 0 || messageId.length === 0 || turn < 0 || seq < 0 ||
+      this.pluginShellTarget.length !== 0 || !this.pluginShellAvailable(session)) { return; }
+    const snapshot = this.workbenchSnapshot();
+    if (snapshot === undefined || snapshot.sessionId !== session || snapshot.loading ||
+      snapshot.subagent !== undefined) { return; }
+    const target: string = desktopNativePluginAssistantTargetJson(messageId, turn, seq);
+    if (target.length === 0) { return; }
+    this.openPluginShellTarget(target, 'user-before', session, false, messageId,
+      DESKTOP_NATIVE_PLUGIN_MODE_USER_BEFORE);
+  }
+
+  /**
    * 全局菜单入口的可用性：当前主区会话必须**就是这个真实会话**（不是种子页 / 已归档），
    * 且宿主在线（`ready` + 可加载的启动地址）。与 `pluginLaunchUrl` 的口径一致。
    */
@@ -2973,6 +2992,10 @@ struct DesktopWorkspace {
     }
     if (this.pluginShellTargetKind === 'assistant-render') {
       return this.pluginShellMode === DESKTOP_NATIVE_PLUGIN_MODE_ASSISTANT_RENDER &&
+        this.pluginShellSession.length > 0 && this.pluginShellSession === this.sessionId;
+    }
+    if (this.pluginShellTargetKind === 'user-before') {
+      return this.pluginShellMode === DESKTOP_NATIVE_PLUGIN_MODE_USER_BEFORE &&
         this.pluginShellSession.length > 0 && this.pluginShellSession === this.sessionId;
     }
     if (this.pluginShellTargetKind === 'action-card') {
@@ -10479,6 +10502,10 @@ struct DesktopWorkspace {
             onOriginalAssistantRender: (sessionId: string, messageId: string, turn: number,
               endSeq: number): void => {
               this.onOriginalAssistantRender(sessionId, messageId, turn, endSeq);
+            },
+            onOriginalUserBefore: (sessionId: string, messageId: string, turn: number,
+              seq: number): void => {
+              this.openOriginalUserBefore(sessionId, messageId, turn, seq);
             },
             onOriginalActionCard: (sessionId: string, messageId: string, turn: number,
               endSeq: number, cardId: string): void => {

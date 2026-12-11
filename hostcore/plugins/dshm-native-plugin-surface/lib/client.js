@@ -5571,6 +5571,15 @@ const ASSISTANT_RENDER_VISIBLE_ATTR = 'data-dshm-native-assistant-render-visible
 const ASSISTANT_RENDER_ROOT_SELECTOR = '[' + ASSISTANT_RENDER_ROOT_ATTR + ']';
 const ASSISTANT_RENDER_VISIBLE_SELECTOR = '[' + ASSISTANT_RENDER_VISIBLE_ATTR + ']';
 const ASSISTANT_RENDER_SEAT_SELECTOR = '[data-chat-flow-kind="assistant-step"]';
+// user-before：与助手消息面共用会话 / 目标 / 状态骨架；页面侧独立产出一个
+// `data-dshm-native-user-before=<messageId>` 标记，值必须逐字命中目标消息，并写共享
+// `data-dshm-native-plugin-session=<sessionId>`。内容只认该标记自身：元素子节点（图标 / 图片 / 控件）或非空文本都算内容。
+const MODE_USER_BEFORE = 'user-before';
+const USER_BEFORE_ROOT_ATTR = 'data-dshm-native-user-before';
+const USER_BEFORE_ROOT_SELECTOR = '[' + USER_BEFORE_ROOT_ATTR + ']';
+const USER_BEFORE_SESSION_ATTR = ACTION_CARD_SESSION_ATTR;
+const USER_BEFORE_VISIBLE_ATTR = 'data-dshm-native-user-before-visible';
+const USER_BEFORE_VISIBLE_SELECTOR = '[' + USER_BEFORE_VISIBLE_ATTR + ']';
 const ASSISTANT_ACTIONS_TARGET_GLOBAL = '__DSHM_NATIVE_PLUGIN_ASSISTANT_TARGET__';
 const ASSISTANT_ACTIONS_STATUS_GLOBAL = '__DSHM_NATIVE_ASSISTANT_ACTIONS_STATUS__';
 const ASSISTANT_ACTIONS_ROOT_ATTR = 'data-dshm-native-assistant-actions';
@@ -5621,6 +5630,19 @@ const ASSISTANT_RENDER_CSS = ASSISTANT_ACTIONS_CSS
 	.split(ASSISTANT_RENDER_MODE_PREFIX + ' [role="dialog"]')
 	.join(ASSISTANT_RENDER_MODE_PREFIX + ':has(' + ASSISTANT_RENDER_VISIBLE_SELECTOR + ') [role="dialog"]')
 	+ ASSISTANT_RENDER_MODE_PREFIX + ' ' + ASSISTANT_RENDER_VISIBLE_SELECTOR
+	+ '{width:min(900px,calc(100vw - 32px))!important;max-width:calc(100vw - 32px)!important;overflow:auto!important}';
+
+// user-before：与 assistant-render 同构派生，但只命中通过快照验证的专用可见属性；
+// CSS 不直接命中原始 user-before marker，错误 / 重复 / 空内容在判定前不会被点亮。
+const USER_BEFORE_MODE_PREFIX = 'html[data-dshm-native-plugin-surface="' + MODE_USER_BEFORE + '"]';
+const USER_BEFORE_CSS = ASSISTANT_ACTIONS_CSS
+	.split(ASSISTANT_ACTIONS_ROOT_ATTR).join(USER_BEFORE_VISIBLE_ATTR)
+	.split(MODE_ASSISTANT_ACTIONS).join(MODE_USER_BEFORE)
+	.split(USER_BEFORE_MODE_PREFIX + ' [data-shell-overlay]')
+	.join(USER_BEFORE_MODE_PREFIX + ':has(' + USER_BEFORE_VISIBLE_SELECTOR + ') [data-shell-overlay]')
+	.split(USER_BEFORE_MODE_PREFIX + ' [role="dialog"]')
+	.join(USER_BEFORE_MODE_PREFIX + ':has(' + USER_BEFORE_VISIBLE_SELECTOR + ') [role="dialog"]')
+	+ USER_BEFORE_MODE_PREFIX + ' ' + USER_BEFORE_VISIBLE_SELECTOR
 	+ '{width:min(900px,calc(100vw - 32px))!important;max-width:calc(100vw - 32px)!important;overflow:auto!important}';
 
 function readAssistantActionsAttrText(node, name) {
@@ -5816,12 +5838,76 @@ function syncAssistantRenderVisible(previous, next) {
 	return next;
 }
 
+/**
+ * user-before 精确扫描：唯一标记的两个属性必须逐字命中目标 messageId 与会话；
+ * 内容按直接子元素计数（无元素子节点时非空 textContent 记 1），零内容即 empty（复用既有空态卡），多标记 / 跨目标一律拒绝。
+ */
+function scanUserBefore(target) {
+	const fail = (status) => ({ status, children: 0, marker: null });
+	if (target === null || typeof document === 'undefined' || document === null) {
+		return fail('assistant-actions-missing');
+	}
+	let list = [];
+	try {
+		list = document.querySelectorAll(USER_BEFORE_ROOT_SELECTOR);
+	} catch (error) {
+		return fail('assistant-actions-missing');
+	}
+	if (list.length === 0) return fail('assistant-actions-missing');
+	if (list.length > 1) return fail('assistant-actions-ambiguous');
+	const marker = list[0];
+	if (readAssistantActionsAttrText(marker, USER_BEFORE_ROOT_ATTR) !== target.messageId
+		|| readAssistantActionsAttrText(marker, USER_BEFORE_SESSION_ATTR) !== target.sessionId) {
+		return fail('assistant-actions-target-mismatch');
+	}
+	let count = 0;
+	try {
+		if (typeof marker.childElementCount === 'number') {
+			count = marker.childElementCount;
+		} else if (marker.children !== null && typeof marker.children === 'object'
+			&& typeof marker.children.length === 'number') {
+			count = marker.children.length;
+		}
+	} catch (error) {
+		count = 0;
+	}
+	if (count <= 0) {
+		let text = '';
+		try {
+			text = typeof marker.textContent === 'string' ? marker.textContent : '';
+		} catch (error) {
+			text = '';
+		}
+		count = text.trim().length > 0 ? 1 : 0;
+	}
+	if (count <= 0) return { status: 'assistant-actions-empty', children: 0, marker: null };
+	return { status: 'ready', children: count, marker };
+}
+
+/**
+ * user-before 可见标记：与 assistant-render 相同，只与上次已验证的 marker 比较，
+ * 新旧不同才摘旧挂新；值取已验证 marker 上的 messageId，供 CSS 专用属性门使用。
+ */
+function syncUserBeforeVisible(previous, next) {
+	if (previous === next) return next;
+	if (previous !== null) {
+		try {
+			previous.removeAttribute(USER_BEFORE_VISIBLE_ATTR);
+		} catch (error) { /* 非元素节点 */ }
+	}
+	if (next === null) return null;
+	try {
+		next.setAttribute(USER_BEFORE_VISIBLE_ATTR, readAssistantActionsAttrText(next, USER_BEFORE_ROOT_ATTR));
+	} catch (error) { /* 非元素节点 */ }
+	return next;
+}
+
 function assistantActionsSnapshot(state) {
 	const scan = state.mode === MODE_ACTION_CARD
 		? scanActionCard(state.target)
 		: (state.mode === MODE_ASSISTANT_RENDER
 			? scanAssistantRender(state.target)
-			: scanAssistantActions(state.target));
+			: (state.mode === MODE_USER_BEFORE ? scanUserBefore(state.target) : scanAssistantActions(state.target)));
 	// scan 的 ready/empty/missing 只作为本次快照结论，不写回 state.error；
 	// 非 ready 时优先保留上游明确上报的 terminal error。
 	const error = scan.status === 'ready'
@@ -5843,15 +5929,18 @@ function assistantActionsSnapshot(state) {
 }
 
 /**
- * assistant-actions / action-card 模式：只按精确目标打开一次会话，等待唯一真实标记上屏。
- * action-card 复用同一套绑定、CSS 与状态 RPC，只把扫描与可见标记换成卡片版本。
+ * assistant-actions / action-card / assistant-render / user-before 模式：只按精确目标
+ * 打开一次会话，等待唯一真实标记上屏。后三者复用同一套绑定、CSS 与状态 RPC，
+ * 只把扫描、可见标记和页面载荷换成各自版本（user-before 认标记自身的元素子节点或非空文本）。
  * @param ctx - 客户端根上下文。
  * @param mode - 生效模式（默认 assistant-actions，避免老调用点改变行为）。
  */
 function applyAssistantActionsMode(ctx, mode = MODE_ASSISTANT_ACTIONS) {
 	const effective = mode === MODE_ACTION_CARD
 		? MODE_ACTION_CARD
-		: (mode === MODE_ASSISTANT_RENDER ? MODE_ASSISTANT_RENDER : MODE_ASSISTANT_ACTIONS);
+		: (mode === MODE_ASSISTANT_RENDER
+			? MODE_ASSISTANT_RENDER
+			: (mode === MODE_USER_BEFORE ? MODE_USER_BEFORE : MODE_ASSISTANT_ACTIONS));
 	activeMode = effective;
 	const sessionId = readSessionId();
 	const target = effective === MODE_ACTION_CARD
@@ -5881,7 +5970,9 @@ function applyAssistantActionsMode(ctx, mode = MODE_ASSISTANT_ACTIONS) {
 			cssTag.dataset.pluginCss = CSS_TAG + '/' + effective;
 			cssTag.textContent = effective === MODE_ACTION_CARD
 				? ACTION_CARD_CSS
-				: (effective === MODE_ASSISTANT_RENDER ? ASSISTANT_RENDER_CSS : ASSISTANT_ACTIONS_CSS);
+				: (effective === MODE_ASSISTANT_RENDER
+					? ASSISTANT_RENDER_CSS
+					: (effective === MODE_USER_BEFORE ? USER_BEFORE_CSS : ASSISTANT_ACTIONS_CSS));
 			document.head.appendChild(cssTag);
 		}
 
@@ -5970,6 +6061,32 @@ function applyAssistantActionsMode(ctx, mode = MODE_ASSISTANT_ACTIONS) {
 			}
 		}
 
+		// user-before：只认唯一精确标记自身的元素子节点 / 非空文本；内容增删 / 清空后重扫，
+		// 空内容立即释放专用可见属性，CSS 不会在验证前点亮原始 portal。
+		let userBeforeObserver = null;
+		let visibleUserBefore = null;
+		const syncUserBeforeMarker = () => {
+			const scan = scanUserBefore(state.target);
+			visibleUserBefore = syncUserBeforeVisible(visibleUserBefore, scan.status === 'ready' ? scan.marker : null);
+		};
+		if (effective === MODE_USER_BEFORE) {
+			syncUserBeforeMarker();
+			if (root !== null && typeof MutationObserver !== 'undefined') {
+				try {
+					userBeforeObserver = new MutationObserver(syncUserBeforeMarker);
+					userBeforeObserver.observe(root, {
+						childList: true,
+						subtree: true,
+						characterData: true,
+						attributes: true,
+						attributeFilter: [USER_BEFORE_ROOT_ATTR, USER_BEFORE_SESSION_ATTR]
+					});
+				} catch (error) {
+					userBeforeObserver = null;
+				}
+			}
+		}
+
 		bind();
 		assistantActionsSnapshot(state);
 
@@ -5977,8 +6094,10 @@ function applyAssistantActionsMode(ctx, mode = MODE_ASSISTANT_ACTIONS) {
 			stopBind();
 			if (cardObserver !== null) cardObserver.disconnect();
 			if (renderObserver !== null) renderObserver.disconnect();
+			if (userBeforeObserver !== null) userBeforeObserver.disconnect();
 			if (effective === MODE_ACTION_CARD) visibleCard = syncActionCardVisible(visibleCard, null);
 			if (effective === MODE_ASSISTANT_RENDER) visibleRender = syncAssistantRenderVisible(visibleRender, null);
+			if (effective === MODE_USER_BEFORE) visibleUserBefore = syncUserBeforeVisible(visibleUserBefore, null);
 			if (globalThis[ASSISTANT_ACTIONS_STATUS_GLOBAL] === statusHandler) {
 				delete globalThis[ASSISTANT_ACTIONS_STATUS_GLOBAL];
 			}
@@ -6664,6 +6783,10 @@ function apply(ctx) {
 	}
 	if (mode === MODE_ASSISTANT_RENDER) {
 		applyAssistantActionsMode(ctx, MODE_ASSISTANT_RENDER);
+		return;
+	}
+	if (mode === MODE_USER_BEFORE) {
+		applyAssistantActionsMode(ctx, MODE_USER_BEFORE);
 		return;
 	}
 	if (mode === MODE_HERO_OPTIONS) {

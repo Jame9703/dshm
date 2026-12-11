@@ -218,6 +218,7 @@ export interface DesktopTranscriptItem {
   interrupted?: boolean;
   userCopyText?: string;
   humanPrompt?: boolean;
+  originalUserMessageId?: string;
   notice?: DesktopTranscriptNotice;
   compaction?: DesktopCompactionRow;
   contextMessage?: DesktopContextMessage;
@@ -1567,6 +1568,7 @@ export class DesktopConversation {
             turn: eventTurn || loadedTurn || undefined, message: message, attachments: attachments, assistantBlocks: assistantBlocks,
             interrupted: interrupted,
             humanPrompt: humanPrompt,
+            originalUserMessageId: humanPrompt ? getString(data, 'id') : undefined,
             userCopyText: message.speaker === Speaker.USER ? desktopUserMessageCopyText(data) : undefined });
         }
       }

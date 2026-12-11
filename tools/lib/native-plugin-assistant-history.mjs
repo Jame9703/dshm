@@ -82,16 +82,20 @@ const ACCEPT_ANCHOR = 'acceptEventChange(change){switch(change.type)';
 
 const HISTORY_CONFIG_ANCHOR = 'function __dshmNativeAssistantHistoryConfig(){';
 const HISTORY_CURRENT_MODE_GUARD =
+  "if(globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__!=='assistant-actions'&&globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__!=='action-card'&&globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__!=='assistant-render'&&globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__!=='user-before')return null;";
+const HISTORY_ASSISTANT_RENDER_MODE_GUARD =
   "if(globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__!=='assistant-actions'&&globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__!=='action-card'&&globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__!=='assistant-render')return null;";
 const HISTORY_PREVIOUS_MODE_GUARD =
   "if(globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__!=='assistant-actions'&&globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__!=='action-card')return null;";
 const HISTORY_LEGACY_MODE_GUARD =
   "if(globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__!=='assistant-actions')return null;";
 
-// 已部署的两代 guard：上一代认 assistant-actions + action-card，更老只认 assistant-actions。
-// 升级时只换这一行 guard，其余 helper 原样保留。
+// 已部署的三代 guard：上一代认 assistant-actions + action-card + assistant-render，
+// 更早一代认 assistant-actions + action-card，最老只认 assistant-actions。
+// 升级时只换这一行 guard；helper 内部的 user-before 前缀由独立 marker 补齐。
 const HISTORY_CONFIG_PREFIX = `${HISTORY_CONFIG_ANCHOR}\n  `;
 const HISTORY_CURRENT_CONFIG = HISTORY_CONFIG_PREFIX + HISTORY_CURRENT_MODE_GUARD;
+const HISTORY_ASSISTANT_RENDER_CONFIG = HISTORY_CONFIG_PREFIX + HISTORY_ASSISTANT_RENDER_MODE_GUARD;
 const HISTORY_PREVIOUS_CONFIG = HISTORY_CONFIG_PREFIX + HISTORY_PREVIOUS_MODE_GUARD;
 const HISTORY_LEGACY_CONFIG = HISTORY_CONFIG_PREFIX + HISTORY_LEGACY_MODE_GUARD;
 
@@ -108,6 +112,40 @@ const ACCEPT_GUARD = 'if(__dshmNativeAssistantHistoryIgnore(this,change))return;
 const ACCEPT_REPLACEMENT = ACCEPT_MARKER + 'acceptEventChange(change){'
   + ACCEPT_GUARD + 'switch(change.type)';
 
+// `user-before` 的完整窗口校验独立于 assistant 校验：连续段里必须有一个
+// turn/start，且末条就是目标 user/message。marker 保证新旧补丁都只加一次。
+const USER_COMPLETE_MARKER = '/* DSHM_NATIVE_ASSISTANT_HISTORY_USER_COMPLETE */';
+const USER_BRANCH_MARKER = '/* DSHM_NATIVE_ASSISTANT_HISTORY_USER_BRANCH */';
+const COMPLETE_ANCHOR = 'function __dshmNativeAssistantHistoryComplete(records,plan){';
+const COMPLETE_SEQ_ANCHOR = 'if(previous!==plan.seq)return false;';
+
+const USER_COMPLETE_BODY = [
+  USER_COMPLETE_MARKER,
+  'function __dshmNativeAssistantHistoryUserComplete(records,plan){',
+  '  if(records.length===0)return false;',
+  '  const last=__dshmNativeAssistantHistoryEvent(records[records.length-1]);',
+  '  if(last===null||last.seq!==plan.seq)return false;',
+  "  if(last.type!=='user/message'||last.surfaceOp!=='append')return false;",
+  "  const lastData=last.data!==null&&typeof last.data==='object'?last.data:null;",
+  '  if(lastData===null||lastData.id!==plan.targetMessageId)return false;',
+  "  const source=lastData.source!==null&&typeof lastData.source==='object'?lastData.source:null;",
+  "  if(source===null||source.kind!=='user')return false;",
+  '  if(lastData.turn!==void 0&&lastData.turn!==plan.targetTurn)return false;',
+  '  let start=false;',
+  '  for(const record of records){',
+  '    const event=__dshmNativeAssistantHistoryEvent(record);',
+  '    if(event===null)return false;',
+  "    const data=event.data!==null&&typeof event.data==='object'?event.data:null;",
+  "    if(event.type==='turn/start'&&data!==null&&Number.isSafeInteger(data.turn)",
+  '      &&data.turn===plan.targetTurn)start=true;',
+  '  }',
+  '  return start;',
+  '}',
+  '',
+].join('\n');
+const USER_BRANCH = '\n  ' + USER_BRANCH_MARKER
+  + "if(globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__==='user-before')"
+  + 'return __dshmNativeAssistantHistoryUserComplete(records,plan);';
 const HELPER_BODY = `${HELPER_MARKER}
 const __DSHM_NATIVE_ASSISTANT_HISTORY_INFLIGHT=new WeakMap();
 const __DSHM_NATIVE_ASSISTANT_HISTORY_PROTECTED=new WeakMap();
@@ -186,7 +224,7 @@ function __dshmNativeAssistantHistoryPage(result){
   if(typeof value.hasMore!=='boolean')return null;
   return {records:value.records,hasMore:value.hasMore};
 }
-function __dshmNativeAssistantHistoryComplete(records,plan){
+${USER_COMPLETE_BODY}function __dshmNativeAssistantHistoryComplete(records,plan){
   if(records.length===0)return false;
   let previous=null;
   for(const record of records){
@@ -195,7 +233,7 @@ function __dshmNativeAssistantHistoryComplete(records,plan){
     if(previous!==null&&event.seq!==previous+1)return false;
     previous=event.seq;
   }
-  if(previous!==plan.seq)return false;
+  if(previous!==plan.seq)return false;${USER_BRANCH}
   let start=false,end=false,message=false;
   for(const record of records){
     const event=__dshmNativeAssistantHistoryEvent(record);
@@ -298,7 +336,11 @@ function countHits(source, anchor) {
 function migrateAssistantHistoryConfig(source) {
   const currentHits = countHits(source, HISTORY_CURRENT_CONFIG);
   if (currentHits === 1) {
-    for (const previous of [HISTORY_PREVIOUS_CONFIG, HISTORY_LEGACY_CONFIG]) {
+    for (const previous of [
+      HISTORY_ASSISTANT_RENDER_CONFIG,
+      HISTORY_PREVIOUS_CONFIG,
+      HISTORY_LEGACY_CONFIG,
+    ]) {
       if (countHits(source, previous) !== 0) {
         throw new Error(
           '[pack-core] Native plugin assistant history mode guard changed: current and previous both present',
@@ -313,6 +355,7 @@ function migrateAssistantHistoryConfig(source) {
     );
   }
   for (const [label, previous] of [
+    ['previous', HISTORY_ASSISTANT_RENDER_CONFIG],
     ['previous', HISTORY_PREVIOUS_CONFIG],
     ['legacy', HISTORY_LEGACY_CONFIG],
   ]) {
@@ -360,8 +403,12 @@ export function nativePluginAssistantHistorySource(source) {
     HELPER_BODY + SESSION_ANCHOR,
     'Session helper',
   );
+  const withUserCheck = patchOnce(withHelper, USER_COMPLETE_MARKER, COMPLETE_ANCHOR,
+    USER_COMPLETE_BODY + COMPLETE_ANCHOR, 'user-before complete helper');
+  const withUserBranch = patchOnce(withUserCheck, USER_BRANCH_MARKER, COMPLETE_SEQ_ANCHOR,
+    COMPLETE_SEQ_ANCHOR + USER_BRANCH, 'user-before complete branch');
   const withLoad = patchOnce(
-    withHelper,
+    withUserBranch,
     LOAD_MARKER,
     LOAD_ANCHOR,
     LOAD_REPLACEMENT,
@@ -503,6 +550,19 @@ async function selfTest() {
     'a changed config header must fail loud',
   );
 
+  // ── ①c 已装当前补丁升级：只补 user-before 前缀，逐字复原 ──────────────
+  const installedCurrent = patched
+    .replace(HISTORY_CURRENT_CONFIG, HISTORY_ASSISTANT_RENDER_CONFIG)
+    .replace(USER_COMPLETE_BODY, '')
+    .replace(USER_BRANCH, '');
+  assert.notEqual(installedCurrent, patched,
+    'the synthetic installed patch must drop the user-before prefix');
+  assert.equal(nativePluginAssistantHistorySource(installedCurrent), patched,
+    'an installed current patch must upgrade to the user-before helper verbatim');
+  assert.equal(nativePluginAssistantHistorySource(installedCurrent
+    .replace(HISTORY_ASSISTANT_RENDER_CONFIG, HISTORY_LEGACY_CONFIG)), patched,
+    'an installed legacy patch must also upgrade to the user-before helper verbatim');
+
   assert.throws(
     () => nativePluginAssistantHistorySource(`${SESSION_ANCHOR}${LOAD_ANCHOR}}`
       .replace(SESSION_ANCHOR, 'var Session=class{sessionId;remote;opts;')),
@@ -567,6 +627,111 @@ async function selfTest() {
     assert.equal(direct.installs[0].hasMore, false, 'the page hasMore flag must be forwarded');
     assert.equal(direct.installs[0].entries.length, 3, 'historyEntries must receive every record');
     assert.equal(direct.stocks.length, 0, 'a complete targeted read must not touch stock paging');
+
+    // ── ③b user-before：目标 user/message 通常没有 data.turn，校验独立 ──
+    const userTarget = { messageId: 'user-1', turn: 3, seq: 9 };
+    const userRecords = () => [
+      { event: { seq: 7, type: 'turn/start', data: { turn: 3 } } },
+      {
+        event: {
+          seq: 8, type: 'assistant/message', surfaceOp: 'append',
+          data: { turn: 3, message: { id: 'msg-1' } },
+        },
+      },
+      {
+        event: {
+          seq: 9, type: 'user/message', surfaceOp: 'append',
+          data: { id: 'user-1', source: { kind: 'user' } },
+        },
+      },
+    ];
+    setEnv('user-before', userTarget, 'session-1');
+    const userDirect = makeSession(() => pageFor(userRecords(), false));
+    assert.equal(await load.call(userDirect.session, 9), undefined,
+      'a complete user-before read must install silently');
+    assert.equal(userDirect.pageCalls.length, 1, 'user-before must issue exactly one targeted page');
+    assert.deepEqual(userDirect.pageCalls[0].request, {
+      address: { kind: 'session', sessionId: 'session-1' },
+      throughSeq: 9,
+      maxMessages: 64,
+      turnWindow: { minMessages: 1, minTurns: 1 },
+    }, 'user-before must use the verified page shape');
+    assert.equal(userDirect.installs.length, 1, 'user-before must install once');
+    assert.equal(userDirect.stocks.length, 0, 'user-before must not touch stock paging');
+
+    const userNoStart = makeSession(() => pageFor(
+      userRecords().filter((record) => record.event.type !== 'turn/start'), true,
+    ));
+    assert.equal(await load.call(userNoStart.session, 9), 'stock:9',
+      'user-before without a turn/start must fall back');
+    assert.equal(userNoStart.installs.length, 0,
+      'user-before without a turn/start must not install');
+
+    const userWrongSource = makeSession(() => pageFor(userRecords().map((record) => (
+      record.event.type === 'user/message'
+        ? {
+          event: {
+            ...record.event,
+            data: { ...record.event.data, source: { kind: 'assistant' } },
+          },
+        }
+        : record
+    )), true));
+    assert.equal(await load.call(userWrongSource.session, 9), 'stock:9',
+      'user-before with a non-user source must fall back');
+    assert.equal(userWrongSource.installs.length, 0, 'a non-user source must not install');
+
+    const userWrongId = makeSession(() => pageFor(userRecords().map((record) => (
+      record.event.type === 'user/message'
+        ? {
+          event: {
+            ...record.event,
+            data: { ...record.event.data, id: 'user-2' },
+          },
+        }
+        : record
+    )), true));
+    assert.equal(await load.call(userWrongId.session, 9), 'stock:9',
+      'user-before with a mismatched id must fall back');
+    assert.equal(userWrongId.installs.length, 0, 'a mismatched user id must not install');
+
+    const userWrongSurface = makeSession(() => pageFor(userRecords().map((record) => (
+      record.event.type === 'user/message'
+        ? { event: { ...record.event, surfaceOp: 'replace' } }
+        : record
+    )), true));
+    assert.equal(await load.call(userWrongSurface.session, 9), 'stock:9',
+      'user-before with a non-append user message must fall back');
+    assert.equal(userWrongSurface.installs.length, 0,
+      'a non-append user message must not install');
+
+
+    const userTurnMatch = makeSession(() => pageFor(userRecords().map((record) => (
+      record.event.type === 'user/message'
+        ? { event: { ...record.event, data: { ...record.event.data, turn: 3 } } }
+        : record
+    )), true));
+    assert.equal(await load.call(userTurnMatch.session, 9), undefined,
+      'user-before must accept a user turn that matches turn/start');
+    assert.equal(userTurnMatch.installs.length, 1, 'a matching user turn must install');
+
+    const userTurnMismatch = makeSession(() => pageFor(userRecords().map((record) => (
+      record.event.type === 'user/message'
+        ? { event: { ...record.event, data: { ...record.event.data, turn: 4 } } }
+        : record
+    )), true));
+    assert.equal(await load.call(userTurnMismatch.session, 9), 'stock:9',
+      'user-before with a user turn that misses turn/start must fall back');
+    assert.equal(userTurnMismatch.installs.length, 0,
+      'a mismatched user turn must not install');
+
+    setEnv('assistant-actions', { messageId: 'msg-1', seq: 9 }, 'session-1');
+    const assistantNoTurn = makeSession(() => pageFor(recordsFor(), true));
+    assert.equal(load.call(assistantNoTurn.session, 9), 'stock:9',
+      'assistant mode must still require target.turn');
+    assert.equal(assistantNoTurn.pageCalls.length, 0,
+      'assistant mode without target.turn must not page');
+    setEnv('assistant-actions', target, 'session-1');
 
     // ── ④ follow 保护：真实四种变更，且只在本 mode/目标/代/events 上 ──────
     for (const type of ['replace', 'prepend', 'append', 'assistant-stream']) {
@@ -795,7 +960,7 @@ async function selfTest() {
     }
   }
 
-  console.log('self-test: direct read + failure fallback (stale owner skips) + install throw + dedupe + legacy guard upgrade passed');
+  console.log('self-test: direct read + failure fallback (stale owner skips) + install throw + dedupe + user-before + legacy guard upgrade passed');
 }
 
 const invokedDirectly = process.argv[1] !== undefined

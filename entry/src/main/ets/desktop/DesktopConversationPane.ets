@@ -314,6 +314,9 @@ export struct DesktopConversationPane {
   /** 打开已完成回复的整段原版渲染；参数与 onAssistantActions 相同，由 Workspace 接线。 */
   onOriginalAssistantRender: (sessionId: string, messageId: string, turn: number, endSeq: number) => void =
     (_sessionId: string, _messageId: string, _turn: number, _endSeq: number): void => {};
+  /** 打开用户消息之前的原版插件扩展；messageId 必须是消息事件里的真实 id（不是合成行 id）。 */
+  onOriginalUserBefore: (sessionId: string, messageId: string, turn: number, seq: number) => void =
+    (_sessionId: string, _messageId: string, _turn: number, _seq: number): void => {};
   onOriginalActionCard: (sessionId: string, messageId: string, turn: number, endSeq: number, cardId: string) => void =
     (_sessionId: string, _messageId: string, _turn: number, _endSeq: number, _cardId: string): void => {};
   onTerminal: () => void = () => {};
@@ -3791,6 +3794,29 @@ export struct DesktopConversationPane {
   }
 
   /**
+   * 「用户消息前」原版插件扩展：只在真实会话、非嵌入、真实 human prompt、权威 user 消息 id、
+   * 合法 turn 且没有继承 / 待发标记时出现。判定只用事件 data.id，合成行 id 不参与。
+   */
+  private showsOriginalUserBefore(originalUser: DesktopTranscriptItem | undefined, pendingInbox: boolean): boolean {
+    if (originalUser === undefined || pendingInbox || originalUser.inheritedHistory === true) { return false; }
+    const id: string = originalUser.originalUserMessageId ?? '';
+    const turn: number = originalUser.turn ?? -1;
+    return this.pluginCommandEntryAvailable() && id.length > 0 && turn >= 0 &&
+      originalUser.humanPrompt === true;
+  }
+
+  /** 点击时复核源会话 / 权威 id / turn / seq，再交给 Workspace 用同一条消息 id 打开原版扩展。 */
+  private openOriginalUserBefore(originalUser: DesktopTranscriptItem | undefined, pendingInbox: boolean): void {
+    if (!this.showsOriginalUserBefore(originalUser, pendingInbox) || originalUser === undefined) { return; }
+    const session: string = this.snapshot?.sessionId ?? '';
+    const id: string = originalUser.originalUserMessageId ?? '';
+    const turn: number = originalUser.turn ?? -1;
+    const seq: number = originalUser.sequence;
+    if (session.length === 0 || session !== this.sessionId || id.length === 0 || turn < 0 || seq < 0) { return; }
+    this.onOriginalUserBefore(session, id, turn, seq);
+  }
+
+  /**
    * 纯检测正文里是否有 Markdown 围栏：只做一次线性扫描，不切分 / 重建整段消息。
    * 与 desktopHideActionCardFences 同规则跳过 action-card 围栏，避免仅有卡片的回复露出入口。
    */
@@ -3962,7 +3988,7 @@ export struct DesktopConversationPane {
     } else if (item.message !== undefined) {
       this.Message(item.message, item.attachments ?? [], item.referenceLabels ?? [],
         row.showReasoning, row.previewReasoning, item.userCopyText ?? '', item.interrupted === true, item.fileMentions,
-        item.assistantBlocks)
+        item.assistantBlocks, false, item)
     } else if (item.artifacts !== undefined) {
       DesktopArtifactsPane({ host: this.host, sessionId: this.snapshot?.sessionId ?? '',
         directory: this.snapshot?.workingDirectory ?? this.sessionDirectory,
@@ -4244,7 +4270,8 @@ export struct DesktopConversationPane {
   @Builder
   private Message(item: TrajectoryItem, attachments: DesktopMediaAttachment[], referenceLabels: string[],
     showReasoning: boolean, previewReasoning: boolean, userCopyText: string, interrupted: boolean,
-    fileMentions?: DesktopReplyFileVocabulary, assistantBlocks?: DesktopSettledAssistantBlock[], pendingInbox: boolean = false) {
+    fileMentions?: DesktopReplyFileVocabulary, assistantBlocks?: DesktopSettledAssistantBlock[], pendingInbox: boolean = false,
+    originalUser?: DesktopTranscriptItem) {
     // WebUI：assistant 块间距 16px（AssistantMarkdown.module.css:21 的 --dsh-assistant-block-gap）；
     // 用户行外层 .userRow 的 gap 是 6px（MessageItem.module.css:7）。
     Column({ space: item.speaker === Speaker.USER ? 6 : 16 }) {
@@ -4297,7 +4324,9 @@ export struct DesktopConversationPane {
         DesktopUserMessageActions({ messageId: item.id, timestamp: item.at, text: userCopyText,
           bodySize: this.typography.textSize, locale: this.sessionLocale,
           revealOnHover: this.hoverPointer && this.messageReveal.latestInputId !== item.id,
-          messageHovered: this.hoveredRow === item.id || this.touchedActionRow === item.id })
+          messageHovered: this.hoveredRow === item.id || this.touchedActionRow === item.id,
+          showOriginalUserBefore: this.showsOriginalUserBefore(originalUser, pendingInbox),
+          onOriginalUserBefore: (): void => this.openOriginalUserBefore(originalUser, pendingInbox) })
       } else {
         if (assistantBlocks !== undefined) {
           if (((this.assistantReasoningFlags.get(item.id) ?? 0) & 1) !== 0) {
