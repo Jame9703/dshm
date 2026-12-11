@@ -96,6 +96,15 @@ async function checkShell(label, abilitySource, petSource, contextModuleName) {
     });
     const inst = Object.create(Harness.prototype);
     inst.petStarted = false;
+    if (label === 'entry') {
+      inst.petManagerEnabled = true;
+      inst.petManagerRevision = 1;
+      inst.petManagerEpoch = 1;
+      inst.petStartPending = false;
+      inst.petStopPending = false;
+      inst.petChildSerial = 1000;
+      inst.schedulePetPoll = () => {};
+    }
     inst.context = {
       abilityInfo: { bundleName: 'com.dshm.dshclient', moduleName: contextModuleName },
       startAbility: (want, options) => { started.push({ want, options }); return Promise.resolve(); }
@@ -124,6 +133,12 @@ async function checkShell(label, abilitySource, petSource, contextModuleName) {
         label + ': isolated PetAbility receives the current Host URL privately');
       assert.equal(started[0].want.parameters.dshPetHostToken, 'pet-start-private-token',
         label + ': isolated PetAbility receives the current Host token privately');
+      assert.equal(started[0].want.parameters.dshPetManagerEpoch, 1,
+        label + ': isolated PetAbility receives its Host generation');
+      assert.equal(started[0].want.parameters.dshPetManagerRevision, 1,
+        label + ': isolated PetAbility receives the authoritative row revision');
+      assert.ok(started[0].want.parameters.dshPetManagerChildId > 0,
+        label + ': each child instance receives a unique identity for stale stop/ack filtering');
       assert.ok(!logLines.join(' ').includes('pet-start-private-token'),
         label + ': startup diagnostics must not print the handed-off token');
     } else {
@@ -131,7 +146,15 @@ async function checkShell(label, abilitySource, petSource, contextModuleName) {
         label + ': tablet startup visibility remains on its original baseline');
     }
     assert.equal(inst.petStarted, true);
+    if (label === 'entry') { inst.petStartPending = false; }
     inst.petStarted = false;
+    if (label === 'entry') {
+      inst.petManagerEnabled = false;
+      inst.petStopPending = false;
+      inst.startPetAbility();
+      assert.equal(started.length, 1, label + ': disabled loader row blocks PetAbility startup');
+      inst.petManagerEnabled = true;
+    }
     handheld = true;
     inst.startPetAbility();
     assert.equal(started.length, 1, label + ': handheld never starts the pet host');
@@ -368,11 +391,103 @@ async function checkShell(label, abilitySource, petSource, contextModuleName) {
   }
 }
 
+function checkPetManagerContract(abilitySource, petSource) {
+  assert.ok(abilitySource.includes("managerConnection.call('pluginManager/listPlugins', args)"),
+    'pet manager state must come from the Host loader list RPC');
+  assert.ok(abilitySource.includes("getString(row, 'moduleName') !== 'dsh-pet'") &&
+    abilitySource.includes("getBoolean(row, 'enabled')"),
+  'pet state must match the exact module row and enabled boolean');
+  assert.ok(abilitySource.includes("getString(frame, 'event') === EVENT_PLUGIN_MANAGER_CHANGED"),
+    'plugin manager events only invalidate and trigger the authoritative list read');
+  assert.ok(abilitySource.includes('this.petManagerReadSerial !== serial') &&
+    abilitySource.includes('this.petManagerConnection !== managerConnection') &&
+    abilitySource.includes('this.petManagerEpoch !== epoch'),
+  'stale Host bindings and list reads must not change lifecycle state');
+  assert.ok(classMethod(abilitySource, 'EntryAbility', 'startPetAbility').includes('this.petManagerEnabled !== true') &&
+    classMethod(abilitySource, 'EntryAbility', 'ensurePetAbilityStarted').includes('this.petManagerEnabled !== true') &&
+    classMethod(abilitySource, 'EntryAbility', 'ensurePetAbilityStarted').includes('this.petStopPending'),
+  'unknown/disabled manager state and pending native termination must gate starts');
+  assert.ok(abilitySource.includes('publisherBundleName: ownBundle') &&
+    abilitySource.includes('bundleName: this.context.abilityInfo.bundleName') &&
+    abilitySource.includes('data.bundleName !== undefined && data.bundleName.length > 0 && data.bundleName !== ownBundle') &&
+    abilitySource.includes("data: String(epoch) + ':' + String(revision) + ':' + String(childId)"),
+  'targeted subscriber accepts empty publisher metadata but rejects a different nonempty publisher');
+  assert.ok(abilitySource.includes('PET_MANAGER_ACK_EVENT') &&
+    abilitySource.includes('this.petStopPending = false') &&
+    abilitySource.includes('childId === this.petStopChildId') &&
+    abilitySource.includes('revision <= this.petStopRevision'),
+  're-enable must wait for the exact child termination acknowledgement, including natural exit');
+  const childSignal = classMethod(petSource, 'PetAbility', 'subscribePetManagerState');
+  assert.ok(childSignal.includes('publisherBundleName: ownBundle') &&
+    childSignal.includes('data.bundleName !== undefined && data.bundleName.length > 0 && data.bundleName !== ownBundle') &&
+    childSignal.includes('epoch !== this.managerEpoch') &&
+    childSignal.includes('childId !== this.managerChildId') &&
+    childSignal.includes('revision <= this.managerRevision') &&
+    childSignal.includes('this.context.terminateSelf()') &&
+    classMethod(petSource, 'PetAbility', 'onDestroy').includes('PET_MANAGER_ACK_EVENT') &&
+    classMethod(petSource, 'PetAbility', 'onDestroy').includes('this.managerChildId'),
+  'child must accept only a fresh same-bundle signal for its Host generation and terminate natively');
+}
+
+async function checkPetManagerBehavior(abilitySource) {
+  const Harness = harness([classMethod(abilitySource, 'EntryAbility', 'refreshPetManagerState')], {
+    desktopHostItems: result => Array.isArray(result.value) ? result.value : [],
+    getString: (row, key) => typeof row?.[key] === 'string' ? row[key] : undefined,
+    getBoolean: (row, key) => typeof row?.[key] === 'boolean' ? row[key] : undefined,
+    hilog, DOMAIN: 0, TAG: ''
+  });
+  let response = { ok: true, value: [{ moduleName: 'dsh-pet', enabled: true }] };
+  const connection = { call: () => Promise.resolve(response) };
+  const inst = Object.create(Harness.prototype);
+  const scheduled = [];
+  const stopped = [];
+  Object.assign(inst, {
+    petManagerConnection: connection, petManagerEpoch: 7, petManagerReadSerial: 0,
+    petManagerEnabled: undefined, petManagerRevision: 0, petStarted: false, petStartPending: false,
+    schedulePetPoll: delay => scheduled.push(delay),
+    requestPetAbilityStop: (epoch, revision) => stopped.push([epoch, revision])
+  });
+  inst.refreshPetManagerState(connection, 7);
+  await drain();
+  assert.equal(inst.petManagerEnabled, true, 'authoritative enabled loader row starts eligible');
+  assert.equal(inst.petManagerRevision, 1);
+  assert.deepEqual(scheduled, [0]);
+
+  response = { ok: true, value: [{ moduleName: 'dsh-pet', enabled: false }] };
+  inst.petStarted = true;
+  inst.refreshPetManagerState(connection, 7);
+  await drain();
+  assert.equal(inst.petManagerEnabled, false, 'authoritative disabled loader row stops the child');
+  assert.deepEqual(stopped, [[7, 2]], 'stop targets the same Host generation and fresh revision');
+
+  response = { ok: false };
+  const beforeRevision = inst.petManagerRevision;
+  inst.refreshPetManagerState(connection, 7);
+  await drain();
+  assert.equal(inst.petManagerEnabled, false, 'transient RPC errors retain the last known state');
+  assert.equal(inst.petManagerRevision, beforeRevision, 'transient errors do not advance state revision');
+
+  let resolveStale;
+  const pendingConnection = { call: () => new Promise(resolve => { resolveStale = resolve; }) };
+  inst.petManagerConnection = pendingConnection;
+  inst.petManagerEpoch = 8;
+  inst.refreshPetManagerState(pendingConnection, 8);
+  inst.petManagerConnection = connection;
+  resolveStale({ ok: true, value: [{ moduleName: 'dsh-pet', enabled: true }] });
+  await drain();
+  assert.equal(inst.petManagerEnabled, false, 'late Host query cannot revive a stale child');
+  assert.equal(inst.petManagerRevision, beforeRevision, 'late result cannot advance revision');
+}
+
 const sources = SHELLS.map(([label, abilityRel, petRel, moduleName]) =>
   [label, read(abilityRel), read(petRel), moduleName]);
 
 for (const [label, abilitySource, petSource, moduleName] of sources) {
   await checkShell(label, abilitySource, petSource, moduleName);
+  if (label === 'entry') {
+    checkPetManagerContract(abilitySource, petSource);
+    await checkPetManagerBehavior(abilitySource);
+  }
   const startupMode = label === 'entry' ? '小浮窗 STARTUP_SHOW' : '原 STARTUP_HIDE';
   console.log('PASS ' + label + ': ' + startupMode + '、宿主窗摆位后显示、Back/scene 销毁摘托盘与最小诊断');
 }
@@ -393,7 +508,7 @@ if (process.argv.includes('--self-test')) {
       s => s.replace('        processMode: contextConstant.ProcessMode.NEW_PROCESS_ATTACH_TO_PARENT,\n        startupVisibility:',
         '        startupVisibility:')],
     ['isolated PetAbility no longer receives its Host snapshot',
-      s => s.replace("        parameters: {\n          dshPetHostUrl: hostUrl,\n          dshPetHostToken: hostToken\n        }", '')],
+      s => s.replace('        parameters: {\n          dshPetHostUrl: hostUrl,\n          dshPetHostToken: hostToken,\n          dshPetManagerEpoch: this.petManagerEpoch,\n          dshPetManagerRevision: this.petManagerRevision,\n          dshPetManagerChildId: childId\n        }', '')],
     ['startAbility drops the startup options',
       s => s.replace('this.context.startAbility(want, options)', 'this.context.startAbility(want)')],
     ['Back skips the pre-destroy tray removal',
@@ -405,7 +520,12 @@ if (process.argv.includes('--self-test')) {
     ['scene destroy drops the last-window fallback',
       s => s.replace('if (remaining === 0 && !isHandheldForm()) {', 'if (remaining === 0) {')],
     ['scene destroy drops the lifecycle diag',
-      s => s.replace('    writeWindowCloseDiag(this.context.filesDir,\n      `scene destroy：kind=${this.launchParams.kind} remaining=${remaining}`);', '')]
+      s => s.replace('    writeWindowCloseDiag(this.context.filesDir,\n      `scene destroy：kind=${this.launchParams.kind} remaining=${remaining}`);', '')],
+    ['pet host can start without a confirmed enabled loader row',
+      s => {
+        const index = s.indexOf('private startPetAbility');
+        return s.slice(0, index) + s.slice(index).replace(' || this.petManagerEnabled !== true', '');
+      }]
   ];
   const petMutations = [
     ['Pet helper URL leaks the auth token',
@@ -432,6 +552,23 @@ if (process.argv.includes('--self-test')) {
     const mutated = mutate(entryPet);
     assert.notEqual(mutated, entryPet, 'mutation not applied: ' + label2);
     await assert.rejects(() => checkShell('entry', entryAbility, mutated, 'entry'),
+      'mutation must be rejected: ' + label2);
+    console.log('PASS mutation rejected: ' + label2);
+  }
+  const managerMutations = [
+    ['manager query accepts a stale read', s => s.replace('this.petManagerReadSerial !== serial || ', '')],
+    ['manager event directly decides state without exact row check', s => s.replace("getString(row, 'moduleName') !== 'dsh-pet'", "getString(row, 'moduleName') !== 'dsh-pet-other'")],
+    ['child trusts a different nonempty publisher bundle', s =>
+      s.replace('data.bundleName !== undefined && data.bundleName.length > 0 && data.bundleName !== ownBundle', 'false')],
+    ['child rejects SDK-empty publisher metadata', s =>
+      s.replace('data.bundleName !== undefined && data.bundleName.length > 0 && ', '')],
+    ['child navigates instead of terminating natively', s => s.replace('this.context.terminateSelf()', 'this.context.startAbility({})')]
+  ];
+  for (const [label2, mutate] of managerMutations) {
+    const mutatedAbility = mutate(entryAbility);
+    const mutatedPet = mutate(entryPet);
+    assert.ok(mutatedAbility !== entryAbility || mutatedPet !== entryPet, 'mutation not applied: ' + label2);
+    assert.throws(() => checkPetManagerContract(mutatedAbility, mutatedPet),
       'mutation must be rejected: ' + label2);
     console.log('PASS mutation rejected: ' + label2);
   }

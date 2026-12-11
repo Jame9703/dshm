@@ -1,14 +1,16 @@
 import { AbilityConstant, UIAbility, Want } from '@kit.AbilityKit';
 import { window, display } from '@kit.ArkUI';
-import { BusinessError } from '@kit.BasicServicesKit';
+import { BusinessError, commonEventManager } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { http } from '@kit.NetworkKit';
 import fs from '@ohos.file.fs';
-import { getString } from 'connection';
+import { getNumber, getString } from 'connection';
 import { PetWindowHolder } from '../pages/PetWindowHolder';
 
 const DOMAIN: number = 0xD004;
 const TAG: string = 'entry/pet';
+const PET_MANAGER_EVENT: string = 'com.dshm.dshclient.pet.manager';
+const PET_MANAGER_ACK_EVENT: string = 'com.dshm.dshclient.pet.manager.ack';
 
 /**
  * dsh-pet 桌面宿主 Ability（PC/2in1）。
@@ -28,18 +30,70 @@ export default class PetAbility extends UIAbility {
   private checkTimer: number = -1;
   private checkBusy: boolean = false;
   private petHttp: http.HttpRequest = http.createHttp();
+  private managerEpoch: number = 0;
+  private managerRevision: number = 0;
+  private managerChildId: number = 0;
+  private managerSubscriber: commonEventManager.CommonEventSubscriber | undefined = undefined;
 
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     const parameters: Record<string, Object> | undefined = want.parameters;
     const hostUrl: string | undefined = getString(parameters, 'dshPetHostUrl');
     const hostToken: string | undefined = getString(parameters, 'dshPetHostToken');
+    this.managerEpoch = getNumber(parameters, 'dshPetManagerEpoch') ?? 0;
+    this.managerRevision = getNumber(parameters, 'dshPetManagerRevision') ?? 0;
+    this.managerChildId = getNumber(parameters, 'dshPetManagerChildId') ?? 0;
     if (hostUrl !== undefined) {
       AppStorage.setOrCreate<string>('dshLastHostUrl', hostUrl);
     }
     if (hostToken !== undefined) {
       AppStorage.setOrCreate<string>('dshLastHostToken', hostToken);
     }
+    this.subscribePetManagerState();
     hilog.info(DOMAIN, TAG, 'PetAbility onCreate');
+  }
+
+  /** A same-bundle targeted event requests native Ability termination, never Web navigation. */
+  private subscribePetManagerState(): void {
+    try {
+      const ownBundle: string = this.context.abilityInfo.bundleName;
+      const subscriber: commonEventManager.CommonEventSubscriber = commonEventManager.createSubscriberSync({
+        events: [PET_MANAGER_EVENT],
+        publisherBundleName: ownBundle
+      });
+      this.managerSubscriber = subscriber;
+      commonEventManager.subscribe(subscriber, (err: BusinessError, data: commonEventManager.CommonEventData): void => {
+        if (err) {
+          hilog.warn(DOMAIN, TAG, 'dsh-pet manager subscribe callback failed code=%{public}d', err.code);
+          return;
+        }
+        if ((data.bundleName !== undefined && data.bundleName.length > 0 && data.bundleName !== ownBundle) ||
+          data.event !== PET_MANAGER_EVENT) {
+          hilog.warn(DOMAIN, TAG, 'dsh-pet manager event publisher scope mismatch');
+          return;
+        }
+        const payload: string = data.data ?? '';
+        const parts: string[] = payload.split(':');
+        if (parts.length !== 3) {
+          hilog.warn(DOMAIN, TAG, 'dsh-pet manager event payload invalid');
+          return;
+        }
+        const epoch: number = Number(parts[0]);
+        const revision: number = Number(parts[1]);
+        const childId: number = Number(parts[2]);
+        if (epoch !== this.managerEpoch || childId !== this.managerChildId ||
+          !Number.isSafeInteger(revision) || revision <= this.managerRevision) {
+          return;
+        }
+        hilog.info(DOMAIN, TAG, 'dsh-pet manager stop signal accepted');
+        this.managerRevision = revision;
+        this.context.terminateSelf().catch((terminateError: BusinessError): void => {
+          hilog.warn(DOMAIN, TAG, 'dsh-pet manager terminate failed code=%{public}d', terminateError.code);
+        });
+      });
+    } catch (_e) {
+      hilog.warn(DOMAIN, TAG, 'dsh-pet manager event subscription unavailable');
+      // The existing authenticated config check remains the fallback if CommonEvent is unavailable.
+    }
   }
 
   onWindowStageCreate(windowStage: window.WindowStage): void {
@@ -426,5 +480,19 @@ export default class PetAbility extends UIAbility {
   }
 
   onDestroy(): void {
+    if (this.managerEpoch > 0 && this.managerChildId > 0) {
+      const ownBundle: string = this.context.abilityInfo.bundleName;
+      commonEventManager.publish(PET_MANAGER_ACK_EVENT, {
+        bundleName: ownBundle,
+        data: String(this.managerEpoch) + ':' + String(this.managerRevision) + ':' + String(this.managerChildId)
+      }, (err: BusinessError): void => {
+        if (err) { hilog.warn(DOMAIN, TAG, 'dsh-pet manager ack publish failed code=%{public}d', err.code); }
+      });
+    }
+    const subscriber: commonEventManager.CommonEventSubscriber | undefined = this.managerSubscriber;
+    this.managerSubscriber = undefined;
+    if (subscriber !== undefined) {
+      commonEventManager.unsubscribe(subscriber, (_err: BusinessError): void => {});
+    }
   }
 }

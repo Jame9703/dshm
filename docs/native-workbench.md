@@ -36,7 +36,7 @@
 | 会话消息与新会话扩展 | assistant actions/card/render、`user-before`、`conversation.hero.options`；Message Feedback、Forge 与合成扩展 | 代表性消息目标、Host 回执、空态与失效目标已验；不替代其余消息槽逐一核验 | [`native-assistant-actions`](../dist/acceptance/20261211-native-assistant-actions/) · [`native-action-card`](../dist/acceptance/20261211-native-action-card/) · [`native-user-before`](../dist/acceptance/20261211-native-user-before/) · [`native-hero-options`](../dist/acceptance/20261211-native-hero-options/) |
 | 输入区、命令与文件交接 | `conversation.input.dock`、原版命令菜单与 `/file`、文件动作/查看器；Goal、Better Sidebar、Skill 面板 | dock、命令回填、系统文件交接及代表性动作/查看器已验；native composer 仍不自动承接全部 inline `conversation.input.*` 子槽 | [`native-composer-dock`](../dist/acceptance/20261211-native-composer-dock/) · [`native-command-menu`](../dist/acceptance/20261211-native-command-menu/) · [`original-file-viewer`](../dist/acceptance/20261211-original-file-viewer/) · [`native-inline-file-actions`](../dist/acceptance/20261211-native-inline-file-actions/) |
 | 皮肤、主题与 DOM/CSS | Maid Atelier 0.2.0-alpha.1 明确映射背景、标题装饰、侧栏角饰/挂饰、输入蕾丝，并通过同 Host 启停实时撤下/恢复 | 该皮肤素材与生命周期已验；任意 CSS/DOM 仍只作用于原版 ArkWeb 区域，蕾丝选项自身实时同步待验 | [`native-skin-lifecycle`](../dist/acceptance/20261211-native-skin-lifecycle/) · [`native-composer-skin`](../dist/acceptance/20261211-native-composer-skin/) |
-| Host-only 行为与独立窗口 | `dsh-skill-mcp-panel` 2.4.0 的 Host 导入/启停/重启已验；`dsh-pet` 0.4.13 原版配置在 MatePad Edge 同 Host 生成独立桌宠窗并显示角色像素 | ArkUI「仅桌面」冷启动可见，关显示后销窗且截图无角色，再开后新窗/像素恢复；原版管理器 bundle 启停仅 Windows stock 验证，设备管理器与已有桌宠窗联动和任意第三方 `window.open` 仍待验。透明不可触子窗当前回退到整窗命中，未宣称完全点击穿透、拖动或无闪；整段启动动画及首次启用后台调用量未测 | [`original-skill-mcp-panel`](../dist/acceptance/20261211-original-skill-mcp-panel/) · [`original-pet-display`](../dist/acceptance/20261211-original-pet-display/) · [`HANDOFF 待完成项`](HANDOFF.md) |
+| Host-only 行为与独立窗口 | `dsh-skill-mcp-panel` 2.4.0 的 Host 导入/启停/重启已验；`dsh-pet` 0.4.13 原版配置在 MatePad Edge 同 Host 生成独立桌宠窗并显示角色像素 | ArkUI「仅桌面」冷启动可见，关显示后销窗且截图无角色，再开后新窗/像素恢复；设备上原版插件管理器停用 bundle 后已开的桌宠窗也销毁，stock WebUI 同 Host 复验停用后无窗、Host Loader `enabled=false`。任意第三方 `window.open` 仍待验。透明不可触子窗当前回退到整窗命中，未宣称完全点击穿透、拖动或无闪；整段启动动画及首次启用后台调用量未测 | [`original-skill-mcp-panel`](../dist/acceptance/20261211-original-skill-mcp-panel/) · [`original-pet-display`](../dist/acceptance/20261211-original-pet-display/) · [`original-pet-bundle-lifecycle`](../dist/acceptance/20261211-original-pet-bundle-lifecycle/) · [`HANDOFF 待完成项`](HANDOFF.md) |
 | Host 工具结果压缩 | `tools/post-execute`；`dsh-token-saver-plugin` 1.1.0 | MatePad Edge 同一 Host 下以原版 bundle 启停：on 的出站工具结果 7,274 字符 / 请求体 62,017 字节并带裁剪 marker；off 为 52,472 字符 / 107,418 字节且无 marker。普通 stock WebUI 的 off 与 ArkUI off 工具结果 SHA-256 一致；精确 tokenizer token 数未测 | [`original-token-saver`](../dist/acceptance/20261211-original-token-saver/) |
 
 ### 原版 Host 工具结果省 token（2026-12-11）
@@ -51,9 +51,15 @@ Mock `usage` 使用占位值。验收记录实际出站字符数和请求体字�
 
 MatePad Edge 同一 Host 的 stock WebUI 在「仅浏览器」配置下显示原版 `dsh-pet@0.4.13` 角色。原生桌宠设置保存为「仅桌面」后冷启动，HAP-only 隔离 QA 显示真实角色像素；设置为「都不显示」后窗口消失且截图不见角色，再设为「仅桌面」后新窗口出现、角色像素恢复。原版包未修改：小浮窗先挂透明不可触的 stage 与同源 cookie-auth/helper 页面，helper ready 后再 attach；最终源码已移除临时诊断并保留此启动顺序。
 
-本轮验收切换的是显示配置，不是设备上的原版插件管理器启停；管理器 bundle 启停仅在 Windows stock Host 实测。透明 stage 的 hit area 有 201 项退回整窗命中，可能挡住后方按钮，因此不宣称完全点击穿透；也未验证拖动、系统逐帧无闪或整段启动动画。最终插件显示已复位为「都不显示」，隔离 fixture 与测试资源已清理。后续仍需验收设备管理器与已开桌宠窗的联动，以及任意 `window.open`。首次 enable 后台模型调用量未测。
+本轮验收切换的是显示配置，不是设备上的原版插件管理器启停；管理器 bundle 启停仅在 Windows stock Host 实测，设备端联动结果见下节。透明 stage 的 hit area 有 201 项退回整窗命中，可能挡住后方按钮，因此不宣称完全点击穿透；也未验证拖动、系统逐帧无闪或整段启动动画。最终插件显示已复位为「都不显示」，隔离 fixture 与测试资源已清理。任意 `window.open` 和首次 enable 后台模型调用量仍待验。
 
 证据见 `dist/acceptance/20261211-original-pet-display/`，包括 `device-stock-web-pet.png`、`final-pet-cold-start.png`、`final-pet-hidden.png`、`final-pet-restored.png`、`final-pet-cold-start-wms.txt`、`final-pet-drag.json` 与 `final-device-cleanup.json`。
+
+### 原版插件管理器停用桌宠（2026-12-11）
+
+MatePad Edge 同一 Host、保留原版 `dsh-pet@0.4.13` 的「仅桌面」配置。冷启动时插件已停用且五次 WMS 检查均无桌宠窗；从 ArkUI 插件管理器启用 bundle 后出现独立桌宠窗和原角色像素，再停用后 1.889 秒内 child 确认销毁且窗口消失。随包全窗 WebUI 在同一 QA 进程和 Host 中启用后再次出现窗口与角色像素；从原版运行条目停用后窗口消失，Host Loader 返回 `enabled=false`，详情显示「已停用」，端到端 5.271 秒。证据见 `dist/acceptance/20261211-original-pet-bundle-lifecycle/` 的 `c-cold-off.json`、`c-native-on.json`、`c-native-off.json`、`c-stock-on.json`、`c-stock-component-off.json`。
+
+本轮验证的是该原版桌宠通过同一 Host 的 bundle 生命周期启停并销毁既有 child。任意 `window.open`、拖动、升级和全程无闪仍待验；透明子窗的整窗命中回退仍存在。
 
 ### ArkTS 设置中的原版插件页面（2026-12-10）
 

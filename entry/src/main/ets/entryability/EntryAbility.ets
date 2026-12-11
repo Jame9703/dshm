@@ -39,6 +39,10 @@ import { commonEventManager } from '@kit.BasicServicesKit';
 import { appRecovery } from '@kit.AbilityKit';
 import { process } from '@kit.ArkTS';
 import { http, connection } from '@kit.NetworkKit';
+import { Connection as HostRpcConnection, getBoolean, getString } from 'connection';
+import type { EventSink } from 'connection';
+import { EVENT_PLUGIN_MANAGER_CHANGED, SURFACE } from 'dshcompat';
+import { desktopHostItems } from '../desktop/DesktopHostActions';
 import fs from '@ohos.file.fs';
 
 import BuildProfile from 'BuildProfile';
@@ -310,6 +314,9 @@ const KEY_HOST_URL: string = 'dshLastHostUrl';
 const KEY_CORE_INSTALLING: string = 'dshm.core.installing';
 const KEY_HOST_TOKEN: string = 'dshLastHostToken';
 const KEY_HOST_TOKEN_STATE: string = 'dshLastHostTokenState';
+const PET_MANAGER_EVENT: string = 'com.dshm.dshclient.pet.manager';
+const PET_MANAGER_ACK_EVENT: string = 'com.dshm.dshclient.pet.manager.ack';
+const PET_MANAGER_SETTLE_MS: number = 250;
 const KEY_HOST_AUTOCONNECT: string = 'dshHostAutoConnect';
 /**
  * Web 壳页（pages/WebApp）要加载的**完整**启动 URL（含 token）。
@@ -638,6 +645,22 @@ export default class EntryAbility extends UIAbility {
   private petQueryBusy: boolean = false;
   private petStartProbeBusy: boolean = false;
   private petHttp: http.HttpRequest = http.createHttp();
+  /** A lightweight, PC-only authenticated loader-state stream, independent of the visible workspace mode. */
+  private petManagerConnection: HostRpcConnection | undefined = undefined;
+  private petManagerTarget: string = '';
+  private petManagerEpoch: number = 0;
+  private petManagerReadSerial: number = 0;
+  private petManagerEnabled: boolean | undefined = undefined;
+  private petManagerRevision: number = 0;
+  private petStartPending: boolean = false;
+  private petManagerRetryAt: number = 0;
+  private petChildSerial: number = 0;
+  private petActiveChildId: number = 0;
+  private petStopPending: boolean = false;
+  private petStopEpoch: number = 0;
+  private petStopRevision: number = 0;
+  private petStopChildId: number = 0;
+  private petManagerAckSubscriber: commonEventManager.CommonEventSubscriber | undefined = undefined;
   private pendingAuthReturnWant: Want | undefined = undefined;
   /** 窗口记忆（preferences 句柄），onWindowStageCreate 时 attach */
   private memory: WindowMemory = new WindowMemory();
@@ -3012,6 +3035,7 @@ const dataDir: string = resolveHostDataDir(ctx.filesDir, !isHandheldForm());
       return;
     }
     this.petWatchActive = true;
+    this.setupPetManagerAckChannel();
     this.schedulePetPoll(0);
   }
 
@@ -3036,6 +3060,221 @@ const dataDir: string = resolveHostDataDir(ctx.filesDir, !isHandheldForm());
       clearTimeout(this.petWatchTimer);
       this.petWatchTimer = -1;
     }
+    const managerConnection: HostRpcConnection | undefined = this.petManagerConnection;
+    this.petManagerConnection = undefined;
+    if (managerConnection !== undefined) {
+      managerConnection.stop().catch((_e: Error): void => {});
+    }
+    const ackSubscriber: commonEventManager.CommonEventSubscriber | undefined = this.petManagerAckSubscriber;
+    this.petManagerAckSubscriber = undefined;
+    if (ackSubscriber !== undefined) {
+      commonEventManager.unsubscribe(ackSubscriber, (_err: BusinessError): void => {});
+    }
+  }
+
+  private setupPetManagerAckChannel(): void {
+    if (this.petManagerAckSubscriber !== undefined) {
+      return;
+    }
+    try {
+      const ownBundle: string = this.context.abilityInfo.bundleName;
+      const subscriber: commonEventManager.CommonEventSubscriber = commonEventManager.createSubscriberSync({
+        events: [PET_MANAGER_ACK_EVENT], publisherBundleName: ownBundle
+      });
+      this.petManagerAckSubscriber = subscriber;
+      commonEventManager.subscribe(subscriber, (err: BusinessError, data: commonEventManager.CommonEventData): void => {
+        if (err || (data.bundleName !== undefined && data.bundleName.length > 0 && data.bundleName !== ownBundle) ||
+          data.event !== PET_MANAGER_ACK_EVENT) { return; }
+        const parts: string[] = (data.data ?? '').split(':');
+        if (parts.length !== 3) { return; }
+        const epoch: number = Number(parts[0]);
+        const revision: number = Number(parts[1]);
+        const childId: number = Number(parts[2]);
+        if (this.petStopPending && epoch === this.petStopEpoch && revision <= this.petStopRevision &&
+          childId === this.petStopChildId) {
+          hilog.info(DOMAIN, TAG, 'dsh-pet native child stop ack received');
+          this.petStopPending = false;
+          this.petActiveChildId = 0;
+          if (this.petManagerEnabled === true) { this.schedulePetPoll(0); }
+          return;
+        }
+        // Also recover when the existing config watcher ended this exact child before the manager signal.
+        if (!this.petStopPending && epoch === this.petManagerEpoch && revision === this.petManagerRevision &&
+          childId === this.petActiveChildId) {
+          this.petActiveChildId = 0;
+          this.petStarted = false;
+          if (this.petManagerEnabled === true) { this.schedulePetPoll(0); }
+        }
+      });
+    } catch (_e) {
+      // No start can proceed while a child stop is outstanding; this is the safe fallback.
+    }
+  }
+
+  /** Keep one authenticated observer bound to the current Host, regardless of WebUI/native page state. */
+  private syncPetManagerConnection(): void {
+    if (!this.petWatchActive || isHandheldForm()) {
+      return;
+    }
+    const base: string = AppStorage.get<string>(KEY_HOST_URL) ?? '';
+    const tokenState: string = AppStorage.get<string>(KEY_HOST_TOKEN_STATE) ?? 'pending';
+    const token: string = tokenState === 'found' ? AppStorage.get<string>(KEY_HOST_TOKEN) ?? '' : '';
+    const target: string = base.length > 0 && token.length > 0 ? base + '\n' + token : '';
+    if (target === this.petManagerTarget) {
+      return;
+    }
+    if (target.length > 0 && Date.now() < this.petManagerRetryAt) {
+      return;
+    }
+
+    const previousEpoch: number = this.petManagerEpoch;
+    const previousConnection: HostRpcConnection | undefined = this.petManagerConnection;
+    this.petManagerConnection = undefined;
+    if (previousConnection !== undefined) {
+      previousConnection.stop().catch((_e: Error): void => {});
+    }
+    if (this.petStarted || this.petStartPending) {
+      this.requestPetAbilityStop(previousEpoch, this.petManagerRevision + 1);
+    }
+    this.petStarted = false;
+    this.petStartProbeBusy = false;
+    this.petManagerTarget = target;
+    this.petManagerEpoch++;
+    this.petManagerRevision = 0;
+    this.petManagerEnabled = undefined;
+    this.petManagerReadSerial++;
+    if (target.length === 0) {
+      return;
+    }
+
+    const epoch: number = this.petManagerEpoch;
+    const managerConnection: HostRpcConnection = new HostRpcConnection({ surface: SURFACE });
+    this.petManagerConnection = managerConnection;
+    if (managerConnection.configure(base) === undefined) {
+      this.petManagerConnection = undefined;
+      this.petManagerTarget = '';
+      this.petManagerRetryAt = Date.now() + PET_POLL_IDLE_MS;
+      this.schedulePetPoll(PET_POLL_IDLE_MS);
+      return;
+    }
+    managerConnection.authenticate(token).then((outcome): void => {
+      if (this.petManagerConnection !== managerConnection || this.petManagerEpoch !== epoch) {
+        return;
+      }
+      if (!outcome.ok) {
+        hilog.warn(DOMAIN, TAG, 'dsh-pet manager authentication unavailable status=%{public}d', outcome.status);
+        this.petManagerConnection = undefined;
+        this.petManagerTarget = '';
+        this.petManagerRetryAt = Date.now() + PET_POLL_IDLE_MS;
+        managerConnection.stop().catch((_e: Error): void => {});
+        this.schedulePetPoll(PET_POLL_IDLE_MS);
+        return;
+      }
+      const sink: EventSink = {
+        onReady: (): void => {
+          hilog.info(DOMAIN, TAG, 'dsh-pet manager event stream ready');
+          this.refreshPetManagerState(managerConnection, epoch);
+        },
+        onEvent: (frame: Object): void => {
+          if (getString(frame, 'type') === 'emit' && getString(frame, 'event') === EVENT_PLUGIN_MANAGER_CHANGED) {
+            hilog.info(DOMAIN, TAG, 'dsh-pet manager changed event received');
+            setTimeout((): void => {
+              this.refreshPetManagerState(managerConnection, epoch, true);
+            }, PET_MANAGER_SETTLE_MS);
+          }
+        },
+        onEnd: (_error?: string): void => {}
+      };
+      managerConnection.start(sink).catch((_e: Error): void => {});
+    }).catch((_e: Error): void => {
+      if (this.petManagerConnection !== managerConnection || this.petManagerEpoch !== epoch) {
+        return;
+      }
+      this.petManagerConnection = undefined;
+      this.petManagerTarget = '';
+      this.petManagerRetryAt = Date.now() + PET_POLL_IDLE_MS;
+      managerConnection.stop().catch((_stopError: Error): void => {});
+      this.schedulePetPoll(PET_POLL_IDLE_MS);
+    });
+  }
+
+  /** Re-read the exact loader row; transient and stale results never replace the last known state. */
+  private refreshPetManagerState(managerConnection: HostRpcConnection, epoch: number, verifyUnchanged: boolean = false): void {
+    if (this.petManagerConnection !== managerConnection || this.petManagerEpoch !== epoch) {
+      return;
+    }
+    const serial: number = ++this.petManagerReadSerial;
+    const args: Record<string, Object> = {};
+    managerConnection.call('pluginManager/listPlugins', args).then((result): void => {
+      if (this.petManagerConnection !== managerConnection || this.petManagerEpoch !== epoch ||
+        this.petManagerReadSerial !== serial || !result.ok || !Array.isArray(result.value)) {
+        if (this.petManagerConnection === managerConnection && this.petManagerEpoch === epoch &&
+          this.petManagerReadSerial === serial && !result.ok) {
+          hilog.warn(DOMAIN, TAG, 'dsh-pet manager list read failed');
+        }
+        return;
+      }
+      const rows = desktopHostItems(result);
+      let found: boolean = false;
+      let enabled: boolean = false;
+      for (const row of rows) {
+        if (getString(row, 'moduleName') !== 'dsh-pet') {
+          continue;
+        }
+        const rowEnabled: boolean | undefined = getBoolean(row, 'enabled');
+        if (rowEnabled === undefined) {
+          return;
+        }
+        found = true;
+        enabled = rowEnabled;
+        break;
+      }
+      const next: boolean = found && enabled;
+      hilog.info(DOMAIN, TAG, 'dsh-pet manager row found=%{public}s enabled=%{public}s prior=%{public}s',
+        String(found), String(enabled), String(this.petManagerEnabled));
+      if (this.petManagerEnabled === next) {
+        if (verifyUnchanged && this.petManagerConnection === managerConnection && this.petManagerEpoch === epoch) {
+          setTimeout((): void => { this.refreshPetManagerState(managerConnection, epoch); }, PET_MANAGER_SETTLE_MS);
+        }
+        return;
+      }
+      this.petManagerEnabled = next;
+      this.petManagerRevision++;
+      if (!next) {
+        if (this.petStarted || this.petStartPending) {
+          this.requestPetAbilityStop(epoch, this.petManagerRevision);
+        }
+      } else {
+        this.schedulePetPoll(0);
+      }
+    }).catch((_e: Error): void => {});
+  }
+
+  private publishPetManagerDisabled(epoch: number, revision: number, childId: number): void {
+    hilog.info(DOMAIN, TAG, 'dsh-pet manager stop signal publish epoch=%{public}d revision=%{public}d', epoch, revision);
+    commonEventManager.publish(PET_MANAGER_EVENT, {
+      bundleName: this.context.abilityInfo.bundleName,
+      data: String(epoch) + ':' + String(revision) + ':' + String(childId)
+    }, (err: BusinessError): void => {
+      if (err) { hilog.warn(DOMAIN, TAG, 'dsh-pet manager event publish failed code=%{public}d', err.code); }
+    });
+  }
+
+  private requestPetAbilityStop(epoch: number, revision: number): void {
+    this.petStarted = false;
+    if (this.petActiveChildId === 0) {
+      return;
+    }
+    this.petStopPending = true;
+    this.petStopEpoch = epoch;
+    this.petStopRevision = revision;
+    this.petStopChildId = this.petActiveChildId;
+    this.publishPetManagerDisabled(epoch, revision, this.petStopChildId);
+    setTimeout((): void => {
+      if (this.petStopPending && this.petStopEpoch === epoch && this.petStopRevision === revision) {
+        this.publishPetManagerDisabled(epoch, revision, this.petStopChildId);
+      }
+    }, 500);
   }
 
   /**
@@ -3070,6 +3309,7 @@ const dataDir: string = resolveHostDataDir(ctx.filesDir, !isHandheldForm());
   }
 
   private pollPetConfig(): void {
+    this.syncPetManagerConnection();
     if (this.petQueryBusy) {
       this.schedulePetPoll(PET_POLL_MS);
       return;
@@ -3082,9 +3322,9 @@ const dataDir: string = resolveHostDataDir(ctx.filesDir, !isHandheldForm());
     if (localConfig.length > 0) {
       const localHasDesktop: boolean =
         /"display"\s*:\s*"(desktop|both)"/.test(localConfig);
-      if (localHasDesktop && !this.petStarted) {
+      if (localHasDesktop && this.petManagerEnabled === true && !this.petStarted) {
         this.ensurePetAbilityStarted();
-      } else if (!localHasDesktop && this.petStarted) {
+      } else if ((!localHasDesktop || this.petManagerEnabled === false) && this.petStarted) {
         this.petStarted = false;
       }
       this.schedulePetPoll(PET_POLL_MS);
@@ -3115,9 +3355,9 @@ const dataDir: string = resolveHostDataDir(ctx.filesDir, !isHandheldForm());
       this.petPollFailures = answered ? 0 : this.petPollFailures + 1;
       const hasDesktop: boolean = answered
         && /"display"\s*:\s*"(desktop|both)"/.test(body);
-      if (hasDesktop && !this.petStarted) {
+      if (hasDesktop && this.petManagerEnabled === true && !this.petStarted) {
         this.ensurePetAbilityStarted();
-      } else if (!hasDesktop && this.petStarted) {
+      } else if ((!hasDesktop || this.petManagerEnabled === false) && this.petStarted) {
         // PetAbility 自己也会轮询并在无桌面宠物时退出；这里复位，便于用户再次开启。
         this.petStarted = false;
       }
@@ -3132,7 +3372,8 @@ const dataDir: string = resolveHostDataDir(ctx.filesDir, !isHandheldForm());
 
   /** 先等宿主注册透明 Helper 路由，再用当前 Host 地址启动隔离进程。 */
   private ensurePetAbilityStarted(): void {
-    if (this.petStarted || this.petStartProbeBusy || !this.petWatchActive || isHandheldForm()) {
+    if (this.petStarted || this.petStartPending || this.petStopPending || this.petStartProbeBusy ||
+      !this.petWatchActive || isHandheldForm() || this.petManagerEnabled !== true) {
       return;
     }
     const base: string = AppStorage.get<string>(KEY_HOST_URL) ?? '';
@@ -3154,7 +3395,7 @@ const dataDir: string = resolveHostDataDir(ctx.filesDir, !isHandheldForm());
       const currentTokenState: string = AppStorage.get<string>(KEY_HOST_TOKEN_STATE) ?? 'pending';
       const currentToken: string = currentTokenState === 'found'
         ? AppStorage.get<string>(KEY_HOST_TOKEN) ?? '' : '';
-      if (!this.petWatchActive || this.petStarted || resp.responseCode !== 200 ||
+      if (!this.petWatchActive || this.petStarted || this.petManagerEnabled !== true || resp.responseCode !== 200 ||
         currentBase !== base || currentTokenState !== tokenState || currentToken !== token) {
         return;
       }
@@ -3170,7 +3411,7 @@ const dataDir: string = resolveHostDataDir(ctx.filesDir, !isHandheldForm());
 
   /** 启动 dsh-pet 桌面宿主 Ability（仅 PC/2in1）。 */
   private startPetAbility(): void {
-    if (this.petStarted || isHandheldForm()) {
+    if (this.petStarted || this.petStartPending || this.petStopPending || isHandheldForm() || this.petManagerEnabled !== true) {
       return;
     }
     const hostUrl: string = AppStorage.get<string>(KEY_HOST_URL) ?? '';
@@ -3180,6 +3421,13 @@ const dataDir: string = resolveHostDataDir(ctx.filesDir, !isHandheldForm());
     }
     const hostToken: string = tokenState === 'found' ? AppStorage.get<string>(KEY_HOST_TOKEN) ?? '' : '';
     this.petStarted = true;
+    this.petStartPending = true;
+    if (this.petChildSerial === 0) { this.petChildSerial = Date.now() * 1000; }
+    this.petChildSerial++;
+    this.petActiveChildId = this.petChildSerial;
+    const childId: number = this.petActiveChildId;
+    const launchEpoch: number = this.petManagerEpoch;
+    const launchRevision: number = this.petManagerRevision;
     try {
       const want: Want = {
         bundleName: this.context.abilityInfo.bundleName,
@@ -3187,7 +3435,10 @@ const dataDir: string = resolveHostDataDir(ctx.filesDir, !isHandheldForm());
         moduleName: 'entry',
         parameters: {
           dshPetHostUrl: hostUrl,
-          dshPetHostToken: hostToken
+          dshPetHostToken: hostToken,
+          dshPetManagerEpoch: this.petManagerEpoch,
+          dshPetManagerRevision: this.petManagerRevision,
+          dshPetManagerChildId: childId
         }
       };
       /*
@@ -3208,12 +3459,34 @@ const dataDir: string = resolveHostDataDir(ctx.filesDir, !isHandheldForm());
       };
       this.context.startAbility(want, options).then((): void => {
         hilog.info(DOMAIN, TAG, 'dsh-pet 桌面宿主已启动');
+        this.petStartPending = false;
+        if (this.petManagerEpoch !== launchEpoch || this.petManagerEnabled !== true) {
+          const alreadyStopped: boolean = this.petStopEpoch === launchEpoch &&
+            this.petStopRevision > launchRevision && !this.petStopPending;
+          if (alreadyStopped) {
+            this.petStarted = false;
+          } else if (this.petStopPending) {
+            this.publishPetManagerDisabled(this.petStopEpoch, this.petStopRevision, this.petStopChildId);
+          } else {
+            const revision: number = this.petManagerEpoch === launchEpoch
+              ? Math.max(this.petManagerRevision, launchRevision + 1) : launchRevision + 1;
+            this.requestPetAbilityStop(launchEpoch, revision);
+          }
+          this.petStarted = false;
+        }
+        if (this.petManagerEnabled === true && !this.petStarted) {
+          this.schedulePetPoll(0);
+        }
       }).catch((e: BusinessError): void => {
+        this.petStartPending = false;
         this.petStarted = false;
+        if (this.petActiveChildId === childId) { this.petActiveChildId = 0; }
         hilog.warn(DOMAIN, TAG, 'dsh-pet Ability 启动失败 code=%{public}d', e.code);
       });
     } catch (e) {
+      this.petStartPending = false;
       this.petStarted = false;
+      if (this.petActiveChildId === childId) { this.petActiveChildId = 0; }
       hilog.warn(DOMAIN, TAG, 'dsh-pet Ability 同步启动异常');
     }
   }
