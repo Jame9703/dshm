@@ -64,6 +64,8 @@ import { DESKTOP_PROGRESSIVE_STARTUP, DESKTOP_WEB_LOADED, DESKTOP_WEB_NETWORK_LO
   TABLET_STARTUP_WEB_HANDOFF,
   StartupFrameCallback,
   buildDesktopWorkbenchPaintScript, desktopWorkbenchPaintPage } from '../common/DesktopStartup';
+import { desktopWorkspaceSkinOrigin, desktopWorkspaceSkinStorageSignalScript,
+  DESKTOP_WORKSPACE_SKIN_STORAGE_EVENT, DESKTOP_WORKSPACE_SKIN_STORAGE_SIGNAL_PREFIX } from '../desktop/DesktopWorkspaceSkinScript';
 import { DesktopStartupProgress } from '../common/DesktopStartupProgress';
 import { BRAND_SHIM_JS } from 'dshcompat';
 import { finishWebTouchFeedback, TOUCH_FEEDBACK_SHIM_JS, WEB_ACTION_MENU_SHIM_JS, WEB_PICKER_SHIM_JS } from 'dshcompat';
@@ -4983,6 +4985,9 @@ struct WebApp {
   private systemBarApplied: string = '';
 
   private controller: webview.WebviewController = new webview.WebviewController();
+  /** Per-document marker for value-free native-skin invalidations from this trusted WebApp page. */
+  private skinStorageSignalNonce: string = '';
+  private skinStorageSignalOrigin: string = '';
   /** `.onConsole` 实际被触发的次数（与落盘行数分开记，用于区分"回调没来"和"落盘失败"） */
   private consoleCbCount: number = 0;
   /** 目录选择桥：见类头注释。构造即建（无副作用），getter 惰性取宿主上下文 */
@@ -7319,6 +7324,51 @@ struct WebApp {
     return wrap(this.localizedShimScripts(this.pickerShimScripts).concat(handoff));
   }
 
+  /** Install a same-origin, value-free storage mutation signal on the active desktop WebUI document. */
+  private installDesktopSkinStorageSignal(pageUrl: string): void {
+    if (!this.desktopForced) { return; }
+    const origin: string = desktopWorkspaceSkinOrigin(this.launchUrl);
+    if (origin.length === 0 || desktopWorkspaceSkinOrigin(pageUrl) !== origin) { return; }
+    const nonce: string = String(this.desktopWebDocument);
+    const script: string = desktopWorkspaceSkinStorageSignalScript(origin, nonce);
+    if (script.length === 0) { return; }
+    this.skinStorageSignalNonce = nonce;
+    this.skinStorageSignalOrigin = origin;
+    this.controller.runJavaScript(script).then((): void => {
+      if (this.skinStorageSignalNonce !== nonce || this.skinStorageSignalOrigin !== origin) { return; }
+      try {
+        if (desktopWorkspaceSkinOrigin(this.controller.getUrl()) === origin) {
+          hilog.debug(DOMAIN, TAG, 'desktop skin page-end invalidation doc=%{public}d', this.desktopWebDocument);
+          emitter.emit(DESKTOP_WORKSPACE_SKIN_STORAGE_EVENT, { data: origin });
+        }
+      } catch (_) {}
+    }).catch((): void => {
+      if (this.skinStorageSignalNonce === nonce) {
+        this.skinStorageSignalNonce = '';
+        this.skinStorageSignalOrigin = '';
+      }
+    });
+  }
+
+  /** Console carries only the generated marker; native receives the authenticated page origin, never storage data. */
+  private relayDesktopSkinStorageSignal(message: string): boolean {
+    const nonce: string = this.skinStorageSignalNonce;
+    const origin: string = this.skinStorageSignalOrigin;
+    if (!this.desktopForced || nonce.length === 0 || origin.length === 0 ||
+      message !== DESKTOP_WORKSPACE_SKIN_STORAGE_SIGNAL_PREFIX + nonce ||
+      desktopWorkspaceSkinOrigin(this.launchUrl) !== origin) {
+      return false;
+    }
+    try {
+      if (desktopWorkspaceSkinOrigin(this.controller.getUrl()) !== origin) { return false; }
+    } catch (_) {
+      return false;
+    }
+    hilog.debug(DOMAIN, TAG, 'desktop skin storage write signal accepted doc=%{public}d', this.desktopWebDocument);
+    emitter.emit(DESKTOP_WORKSPACE_SKIN_STORAGE_EVENT, { data: origin });
+    return true;
+  }
+
   private isStartupBlankNavigation(url: string): boolean {
     return this.startupWebPrepared && (this.launchUrl.length === 0 || url === STARTUP_BLANK_URL);
   }
@@ -7526,6 +7576,8 @@ struct WebApp {
   }
 
   private onLaunchUrlChanged(): void {
+    this.skinStorageSignalNonce = '';
+    this.skinStorageSignalOrigin = '';
     this.closeWebActionMenu();
     this.desktopWebDocument++;
     this.startFloatingBallService();
@@ -9623,6 +9675,8 @@ struct WebApp {
             this.closeWebActionMenu();
             this.desktopWebPicker.close();
             this.desktopWebDocument++;
+            this.skinStorageSignalNonce = '';
+            this.skinStorageSignalOrigin = '';
             if (this.isStartupBlankNavigation(event.url)) {
               return;
             }
@@ -9707,6 +9761,7 @@ struct WebApp {
                 this.errorText);
               return;
             }
+            this.installDesktopSkinStorageSignal(event.url);
             if (this.startupWebPrepared && !this.everReady) {
               try {
                 this.controller.clearHistory();
@@ -9795,6 +9850,9 @@ struct WebApp {
               return false;
             }
             const msg: ConsoleMessage = event.message;
+            if (this.relayDesktopSkinStorageSignal(msg.getMessage())) {
+              return true;
+            }
             if (this.acceptDesktopWorkbenchPaint(msg.getMessage())) {
               return true;
             }

@@ -6,6 +6,10 @@ import { readFileSync } from 'node:fs';
 const skinPath = 'entry/src/main/ets/desktop/DesktopOriginalSkin.ets';
 const dataPath = 'entry/src/main/ets/desktop/DesktopWorkspaceData.ets';
 const workspacePath = 'entry/src/main/ets/pages/DesktopWorkspace.ets';
+const surfacePath = 'entry/src/main/ets/desktop/DesktopNativePluginSurface.ets';
+const settingsPath = 'entry/src/main/ets/view/SettingsPane.ets';
+const webAppPath = 'entry/src/main/ets/pages/WebApp.ets';
+const scriptPath = 'entry/src/main/ets/desktop/DesktopWorkspaceSkinScript.ets';
 const read = path => readFileSync(path, 'utf8');
 const turn = () => new Promise(resolve => setImmediate(resolve));
 
@@ -22,12 +26,90 @@ function executableSkin(source) {
   return code;
 }
 
+function executableStorageSignal(source) {
+  const start = source.indexOf('export function desktopWorkspaceSkinStorageSignalScript(');
+  const end = source.indexOf('\nexport function desktopWorkspaceSkinStart(', start);
+  assert(start >= 0 && end > start, 'shared storage signal function must remain extractable');
+  const code = source.slice(start, end).replace('export function desktopWorkspaceSkinStorageSignalScript',
+    'function desktopWorkspaceSkinStorageSignalScript') + '\ndesktopWorkspaceSkinStorageSignalScript';
+  return stripTypeScriptTypes(code, { mode: 'strip' });
+}
+
+function verifyStorageProfileBoundary(surface, settings, skin, webApp) {
+  assert.ok(surface.includes('shareOriginalWebStorage: boolean = false') &&
+    surface.includes('incognitoMode: !(this.shareOriginalWebStorage && this.mode === DESKTOP_NATIVE_PLUGIN_MODE_SETTINGS)'),
+  'only the explicit original settings mode can opt into the regular profile');
+  assert.equal((settings.match(/shareOriginalWebStorage:\s*true/g) ?? []).length, 1,
+    'only the trusted original-plugin settings surface opts in');
+  assert.ok(skin.includes("Web({ src: 'about:blank', controller: controller, incognitoMode: false })"),
+    'the bounded same-origin skin sampler reads the regular browser profile');
+  assert.ok(webApp.includes('this.installDesktopSkinStorageSignal(event.url)') &&
+    webApp.includes('emitter.emit(DESKTOP_WORKSPACE_SKIN_STORAGE_EVENT, { data: origin })'),
+  'the ordinary desktop WebUI sends same-origin invalidations to an active native skin');
+  const script = read(scriptPath);
+  assert.ok(script.includes('if (tracked && previous !== store.getItem(key)) signalChange();') &&
+    script.includes('if (existed) signalChange();') && script.includes('if (changed) signalChange();'),
+  'only actual localStorage mutations signal a recapture');
+  assert.ok(surface.includes('emitter.emit(DESKTOP_WORKSPACE_SKIN_STORAGE_EVENT, { data: this.origin })'),
+    'native settings reports only its already-bound Host origin');
+}
+
+function verifyStorageSignalBehavior(source) {
+  const runStorageSignal = runInNewContext(executableStorageSignal(source), {
+    DESKTOP_WORKSPACE_SKIN_STORAGE_SIGNAL_PREFIX: '__DSHM_DESKTOP_SKIN_STORAGE__:', JSON, Object, String
+  });
+  const values = new Map();
+  class StorageMock {
+    getItem(key) { return values.has(key) ? values.get(key) : null; }
+    setItem(key, value) { values.set(key, String(value)); }
+    removeItem(key) { values.delete(key); }
+    clear() { values.clear(); }
+    get length() { return values.size; }
+  }
+  const messages = [];
+  const localStorage = new StorageMock();
+  const page = { location: { origin: 'http://127.0.0.1:8787' }, localStorage: localStorage };
+  page.top = page;
+  const script = runStorageSignal(page.location.origin, 'epoch-5', false);
+  runInNewContext(script, {
+    window: page, location: page.location, Storage: StorageMock, Object, JSON, String,
+    console: { info: message => messages.push(message) }
+  });
+  assert.equal(localStorage.setItem('preferences', 'on'), undefined);
+  assert.equal(localStorage.getItem('preferences'), 'on');
+  assert.deepEqual(messages, ['__DSHM_DESKTOP_SKIN_STORAGE__:epoch-5'],
+    'an actual write emits immediately, with no key or value');
+  localStorage.setItem('preferences', 'on');
+  assert.equal(messages.length, 1, 'writing the existing value does not emit another invalidation');
+  localStorage.removeItem('missing');
+  assert.equal(messages.length, 1, 'removing a missing key is not a storage change');
+  localStorage.removeItem('preferences');
+  assert.equal(messages.length, 2, 'removing an existing key emits one invalidation');
+  localStorage.clear();
+  assert.equal(messages.length, 2, 'clearing empty storage is not a storage change');
+  localStorage.setItem('one', '1');
+  localStorage.clear();
+  assert.equal(messages.length, 4, 'clear invalidates only when storage actually changed');
+
+  const otherMessages = [];
+  const otherStorage = new StorageMock();
+  const otherPage = { location: { origin: 'http://other.example' }, localStorage: otherStorage };
+  otherPage.top = otherPage;
+  runInNewContext(runStorageSignal(page.location.origin, 'epoch-6', false), {
+    window: otherPage, location: otherPage.location, Storage: StorageMock, Object, JSON, String,
+    console: { info: value => otherMessages.push(value) }
+  });
+  otherStorage.setItem('key', 'value');
+  assert.equal(otherMessages.length, 0, 'a different origin receives no storage observer');
+}
+
 function makeSkin(source, calls = []) {
   class Cancellation { constructor() { this.cancelled = false; } cancel() { this.cancelled = true; } }
   class Controller { constructor() { this.id = Math.random(); } }
   class WebBuilder {
     constructor() { this.handlers = {}; }
     width() { return this; } height() { return this; } opacity() { return this; } position() { return this; }
+    incognitoMode(value) { this.incognito = value; return this; }
     hitTestBehavior() { return this; } accessibilityLevel() { return this; } javaScriptAccess() { return this; }
     domStorageAccess() { return this; } databaseAccess() { return this; } fileAccess() { return this; }
     geolocationAccess() { return this; } darkMode() { return this; } forceDarkAccess() { return this; }
@@ -40,6 +122,7 @@ function makeSkin(source, calls = []) {
     onHttpErrorReceive(callback) { this.handlers.httpError = callback; return this; }
     onRenderExited(callback) { this.handlers.renderExited = callback; return this; }
     onLoadIntercept(callback) { this.handlers.intercept = callback; return this; }
+    onConsole(callback) { this.handlers.console = callback; return this; }
     onPermissionRequest(callback) { this.handlers.permission = callback; return this; }
   }
   class Host {
@@ -53,13 +136,23 @@ function makeSkin(source, calls = []) {
     }
   }
   const webBuilders = [];
+  const emitterHandlers = new Map();
+  const emitter = {
+    on: (eventId, callback) => emitterHandlers.set(eventId, callback),
+    off: (eventId, callback) => { if (emitterHandlers.get(eventId) === callback) emitterHandlers.delete(eventId); }
+  };
   const Ctor = runInNewContext(executableSkin(source) + '\nDesktopOriginalSkin', {
     RpcCancellation: Cancellation,
     webview: { WebviewController: Controller },
     getBoolean: (row, key) => row?.[key], getString: (row, key) => row?.[key], parseJson: JSON.parse,
+    skinImage: value => typeof value === 'string' && value.startsWith('data:image/') ? value : '',
     desktopHostItems: result => result.items,
     desktopNativePluginTarget: value => value + '/plugin-runtime',
     desktopNativePluginOrigin: value => new URL(value).origin,
+    desktopWorkspaceSkinOrigin: value => new URL(value).origin,
+    DESKTOP_WORKSPACE_SKIN_STORAGE_EVENT: 'dshm.desktop.skin.storage.invalidated',
+    emitter,
+    SKIN_DIAG_DOMAIN: 0, SKIN_DIAG_TAG: '', hilog: { debug() {}, info() {}, warn() {} },
     MAID_SKIN_PLUGIN: '@smalltailqwq/dsh-client-ui-skin-maid-atelier',
     DESKTOP_WORKSPACE_SKIN_IMAGE_CHARS: 100,
     DESKTOP_WORKSPACE_SKIN_READ: 'read',
@@ -67,12 +160,13 @@ function makeSkin(source, calls = []) {
     SKIN_TIMEOUT_MS: 9000, SKIN_POLL_MS: 250,
     HitTestMode: { None: 'None' }, WebDarkMode: { Auto: 'Auto' }, MixedMode: { None: 'None' },
     Web: () => { const builder = new WebBuilder(); webBuilders.push(builder); return builder; },
-    setInterval: () => 4, clearInterval: () => {}, setTimeout: callback => { callback(); return 1; },
+    setInterval: () => 4, clearInterval: () => {}, clearTimeout: () => {},
+    setTimeout: callback => { callback(); return 1; },
     Date, console, url: { URL: { parseURL: value => new URL(value) } },
     Object, Array, Promise, RegExp, Math
   });
   const item = enabled => ({ moduleName: '@smalltailqwq/dsh-client-ui-skin-maid-atelier', enabled });
-  return { skin: new Ctor(), Host, item, Controller, Cancellation, webBuilders };
+  return { skin: new Ctor(), Host, item, Controller, Cancellation, webBuilders, emitterHandlers };
 }
 
 async function assertThrowsMutant(mutant, verifyMutant, label) {
@@ -120,6 +214,7 @@ async function verifyNoRecaptureAndEnableDisable(source) {
   const host = new Host([
     { ok: true, items: [item(true)] },
     { ok: true, items: [item(true)] },
+    { ok: true, items: [item(true)] },
     { ok: true, items: [item(false)] },
     { ok: true, items: [item(true)] }
   ]);
@@ -134,6 +229,13 @@ async function verifyNoRecaptureAndEnableDisable(source) {
   skin.pluginManagerChanged();
   await turn();
   assert.equal(skin.controller, firstController, 'unrelated plugin event must not remount ArkWeb');
+  skin.consume(JSON.stringify({ state: 'ready', backdrop: 'data:image/png;base64,AA==', trim: 'trim',
+    sidebarSwag: 'data:image/png;base64,AA==', sidebarCorner: 'data:image/png;base64,AA==',
+    composerLace: 'data:image/png;base64,AA==' }));
+  skin.pluginManagerChanged();
+  await turn();
+  assert.equal(skin.webMounted, false, 'unchanged manager state does not recapture after a finished sample');
+  assert.equal(skin.controller, firstController);
   skin.backdrop = 'data:image/png;base64,AA=='; skin.trim = 'trim';
   skin.artworkSwag = 'swag'; skin.artworkCorner = 'corner'; skin.artworkComposerLace = 'lace';
   skin.pluginManagerChanged();
@@ -158,14 +260,109 @@ async function verifyNoRecaptureAndEnableDisable(source) {
   assert.equal(skin.generation, newGeneration);
 }
 
+async function verifyStorageInvalidationCoalescesAndKeepsDirtyState(source) {
+  const { skin, Host, item, emitterHandlers } = makeSkin(source);
+  const host = new Host([
+    { ok: true, items: [item(true)] },
+    { ok: true, items: [item(true)] },
+    { ok: true, items: [item(true)] }
+  ]);
+  const artwork = [];
+  skin.onArtwork = value => artwork.push(value);
+  skin.host = host;
+  skin.launchUrl = 'https://skin.example/';
+  skin.appearance = 'dark';
+  skin.aboutToAppear();
+  await turn();
+  assert.equal(skin.webMounted, true, 'enabled skin mounts a bounded sampler');
+  assert.equal(skin.sampleStorageRevision, 0);
+  skin.controllerAttached = true;
+  skin.readyDoc = true;
+
+  const notify = emitterHandlers.get('dshm.desktop.skin.storage.invalidated');
+  assert.equal(typeof notify, 'function', 'active ArkUI skin listens to value-free invalidations');
+  notify({ data: 'https://skin.example' });
+  notify({ data: 'https://skin.example' });
+  assert.equal(skin.storageRevision, 2);
+  assert.equal(skin.webMounted, true, 'in-flight capture is not cancelled by a storage write');
+
+  skin.consume(JSON.stringify({ state: 'ready', backdrop: 'data:image/png;base64,AA==',
+    trim: '', sidebarSwag: '', sidebarCorner: '', composerLace: '' }));
+  await turn();
+  assert.equal(skin.webMounted, true, 'dirty revision gets one trailing bounded recapture');
+  assert.equal(skin.sampleStorageRevision, 2, 'trailing sample binds to the newest dirty revision');
+  skin.consume(JSON.stringify({ state: 'ready', backdrop: 'data:image/png;base64,AQ==',
+    trim: '', sidebarSwag: '', sidebarCorner: '', composerLace: '' }));
+  assert.equal(skin.storageDirty, false, 'successful current revision clears the dirty latch');
+  assert.equal(skin.webMounted, false, 'successful capture releases ArkWeb');
+  assert.equal(skin.backdrop, 'data:image/png;base64,AQ==');
+
+  notify({ data: 'https://other.example' });
+  assert.equal(skin.storageRevision, 2, 'another Host origin is ignored');
+  notify({ data: 'https://skin.example' });
+  await turn();
+  assert.equal(skin.webMounted, true, 'a later same-origin write starts one short sample');
+  assert.equal(host.requests.length, 3, 'coalesced bursts perform one current loader read each');
+}
+
+async function verifyDefaultThenStockReenable(source) {
+  const { skin, Host, item, emitterHandlers } = makeSkin(source);
+  const host = new Host([
+    { ok: true, items: [item(true)] },
+    { ok: true, items: [item(false)] },
+    { ok: true, items: [item(false)] },
+    { ok: true, items: [item(true)] }
+  ]);
+  skin.host = host;
+  skin.launchUrl = 'https://skin.example/';
+  skin.appearance = 'dark';
+  skin.aboutToAppear();
+  await turn();
+  assert.equal(skin.knownEnabled, true);
+  assert.equal(skin.webMounted, true);
+  skin.consume(JSON.stringify({ state: 'ready', backdrop: 'data:image/png;base64,AA==', trim: '',
+    sidebarSwag: 'data:image/png;base64,AA==', sidebarCorner: '', composerLace: 'data:image/png;base64,AA==' }));
+  assert.equal(skin.backdrop.length > 0, true);
+
+  skin.pluginManagerChanged();
+  await turn();
+  assert.equal(skin.knownEnabled, false, 'default selection is confirmed by the real disabled loader row');
+  assert.equal(skin.webMounted, false, 'disabled row creates no hidden sampler');
+  assert.equal(skin.backdrop, '', 'default state clears the old native art');
+
+  const notify = emitterHandlers.get('dshm.desktop.skin.storage.invalidated');
+  notify({ data: 'https://skin.example' });
+  await turn();
+  assert.equal(skin.knownEnabled, false, 'a reenable invalidation first rechecks the disabled Host row');
+  assert.equal(skin.storageDirty, false, 'confirmed still-disabled state consumes the dirty signal');
+  assert.equal(skin.webMounted, false, 'confirmed disabled state remains WebView-free');
+
+  notify({ data: 'https://other.example' });
+  assert.equal(host.requests.length, 3, 'foreign origin cannot recheck or mount another Host');
+  notify({ data: 'https://skin.example' });
+  await turn();
+  assert.equal(skin.knownEnabled, true, 'stock reenable is confirmed by the real enabled loader row');
+  assert.equal(skin.webMounted, true, 'confirmed reenable remounts the original same-origin sampler');
+  assert.equal(skin.storageDirty, true, 'the new sample retains the latest storage revision until captured');
+  assert.equal(host.requests.length, 4);
+}
+
 async function verify(source) {
   await verifyStaleTimeoutDoesNotCancelNewRequest(source);
   await verifyOutOfOrderRead(source);
   await verifyNoRecaptureAndEnableDisable(source);
+  await verifyStorageInvalidationCoalescesAndKeepsDirtyState(source);
+  await verifyDefaultThenStockReenable(source);
 }
 
 const source = read(skinPath);
 await verify(source);
+const surfaceSource = read(surfacePath);
+const settingsSource = read(settingsPath);
+const webAppSource = read(webAppPath);
+const storageScriptSource = read(scriptPath);
+verifyStorageProfileBoundary(surfaceSource, settingsSource, source, webAppSource);
+verifyStorageSignalBehavior(storageScriptSource);
 if (process.argv.includes('--self-test')) {
   await assertThrowsMutant(source.replace(
     'if (!this.current(generation, host, launchUrl, appearance)) { return; }', ''),
@@ -174,8 +371,31 @@ if (process.argv.includes('--self-test')) {
     'if (this.probeCurrent(controller, generation)) { this.discard(); }', 'this.discard();'),
   verifyNoRecaptureAndEnableDisable, 'late error callback discards current ArkWeb');
   await assertThrowsMutant(source.replace(
-    'if (previousEnabled !== undefined && !changed) { return; }', 'if (false) { return; }'),
+    'if (previousEnabled !== undefined && !changed && !this.storageDirty) { return; }',
+    'if (false) { return; }'),
   verifyNoRecaptureAndEnableDisable, 'unchanged plugin state remounts ArkWeb');
+  await assertThrowsMutant(source.replace(
+    'if (!this.alive || host === undefined || !originMatches)',
+    'if (!this.alive || this.knownEnabled !== true || host === undefined || !originMatches)'),
+  verifyDefaultThenStockReenable, 'storage invalidation cannot wake a known-disabled plugin');
+  await assertThrowsMutant(source.replace(
+    'if (!this.current(generation, host, launchUrl, appearance) ||\n        !this.storageDirty || this.webMounted)',
+    'if (!this.current(generation, host, launchUrl, appearance) || this.knownEnabled !== true ||\n        !this.storageDirty || this.webMounted)'),
+  verifyDefaultThenStockReenable, 'scheduled storage recheck cannot run while the loader is disabled');
+  await assert.rejects(async () => verifyStorageProfileBoundary(
+    surfaceSource.replace('this.shareOriginalWebStorage && this.mode === DESKTOP_NATIVE_PLUGIN_MODE_SETTINGS', 'true'),
+    settingsSource, source, webAppSource), undefined, 'non-settings surfaces must remain incognito');
+  await assert.rejects(async () => verifyStorageProfileBoundary(
+    surfaceSource, settingsSource.replace('shareOriginalWebStorage: true,', ''), source, webAppSource),
+  undefined, 'trusted settings opt-in must stay explicit');
+  await assert.rejects(async () => verifyStorageProfileBoundary(
+    surfaceSource, settingsSource, source.replace("incognitoMode: false", "incognitoMode: true"), webAppSource),
+  undefined, 'bounded skin sampler must share the regular browser storage profile');
+  const storageMutant = storageScriptSource.replace(
+    'previous !== store.getItem(key)', 'true');
+  assert.notEqual(storageMutant, storageScriptSource, 'storage mutation applied');
+  assert.throws(() => verifyStorageSignalBehavior(storageMutant),
+    'same-value writes must not trigger an invalidation loop');
   console.log('--self-test: all lifecycle mutants were rejected');
 }
 

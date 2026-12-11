@@ -1,10 +1,12 @@
 import { webview } from '@kit.ArkWeb';
+import { emitter } from '@kit.BasicServicesKit';
 import { url } from '@kit.ArkTS';
+import { hilog } from '@kit.PerformanceAnalysisKit';
 import { getBoolean, getString, parseJson, RpcCancellation } from 'connection';
 import { DesktopHostActions, desktopHostItems } from './DesktopHostActions';
 import { desktopNativePluginOrigin, desktopNativePluginTarget } from './DesktopNativePluginSurface';
 import { DESKTOP_WORKSPACE_SKIN_IMAGE_CHARS, DESKTOP_WORKSPACE_SKIN_READ,
-  desktopWorkspaceSkinStart } from './DesktopWorkspaceSkinScript';
+  DESKTOP_WORKSPACE_SKIN_STORAGE_EVENT, desktopWorkspaceSkinOrigin, desktopWorkspaceSkinStart } from './DesktopWorkspaceSkinScript';
 
 /**
  * 原版 Maid Atelier 皮肤的原生绘制层。
@@ -31,6 +33,8 @@ export interface DesktopOriginalSkinArtwork {
 }
 
 const MAID_SKIN_PLUGIN: string = '@smalltailqwq/dsh-client-ui-skin-maid-atelier';
+const SKIN_DIAG_DOMAIN: number = 0xD50F;
+const SKIN_DIAG_TAG: string = 'DshDesktopSkin';
 const SKIN_IMAGE_DATA: RegExp = new RegExp('^data:image/(png|webp|jpeg);base64,[A-Za-z0-9+/]+={0,2}$');
 /** 从挂载隐藏 ArkWeb 到必须收口的容忍上限。 */
 const SKIN_TIMEOUT_MS: number = 9000;
@@ -64,24 +68,48 @@ export struct DesktopOriginalSkin {
   private readyDoc: boolean = false;
   private busy: boolean = false;
   private timer: number = -1;
+  private storageRefreshTimer: number = -1;
+  private storageRevision: number = 0;
+  private sampleStorageRevision: number = 0;
+  private storageRetryRevision: number = -1;
+  private storageDirty: boolean = false;
   private deadline: number = 0;
   private artworkSwag: string = '';
   private artworkCorner: string = '';
   private artworkComposerLace: string = '';
   private pluginManagerRead?: RpcCancellation;
   private knownEnabled?: boolean;
+  private storageInvalidationCallback: ((data: emitter.GenericEventData<string>) => void) | undefined = undefined;
 
   aboutToAppear(): void {
     this.alive = true;
+    this.storageInvalidationCallback = (data: emitter.GenericEventData<string>): void => {
+      this.storageInvalidated(data.data ?? '');
+    };
+    emitter.on<string>(DESKTOP_WORKSPACE_SKIN_STORAGE_EVENT, this.storageInvalidationCallback);
     this.reload();
   }
 
   aboutToDisappear(): void {
     this.alive = false;
     this.generation += 1;
+    if (this.storageRefreshTimer >= 0) {
+      clearTimeout(this.storageRefreshTimer);
+      this.storageRefreshTimer = -1;
+    }
+    const storageCallback: ((data: emitter.GenericEventData<string>) => void) | undefined =
+      this.storageInvalidationCallback;
+    this.storageInvalidationCallback = undefined;
+    if (storageCallback !== undefined) {
+      emitter.off<string>(DESKTOP_WORKSPACE_SKIN_STORAGE_EVENT, storageCallback);
+    }
     this.pluginManagerRead?.cancel();
     this.pluginManagerRead = undefined;
     this.knownEnabled = undefined;
+    this.storageDirty = false;
+    this.storageRevision = 0;
+    this.sampleStorageRevision = 0;
+    this.storageRetryRevision = -1;
     this.stop();
     this.controllerAttached = false;
     this.readyDoc = false;
@@ -92,12 +120,65 @@ export struct DesktopOriginalSkin {
     this.emitArtwork('', '', '');
   }
 
+  /** Storage events carry only an origin invalidation; current page and Host state are re-read locally. */
+  private storageInvalidated(origin: string): void {
+    const generation: number = this.generation;
+    const host: DesktopHostActions | undefined = this.host;
+    const launchUrl: string = this.launchUrl;
+    const appearance: string = this.appearance;
+    const originMatches: boolean = origin.length > 0 && origin === desktopWorkspaceSkinOrigin(launchUrl);
+    if (!this.alive || host === undefined || !originMatches) {
+      hilog.debug(SKIN_DIAG_DOMAIN, SKIN_DIAG_TAG,
+        'storage invalidation rejected alive=%{public}s host=%{public}s originMatch=%{public}s',
+        String(this.alive), String(host !== undefined), String(originMatches));
+      return;
+    }
+    this.storageRevision++;
+    this.storageDirty = true;
+    hilog.debug(SKIN_DIAG_DOMAIN, SKIN_DIAG_TAG,
+      'storage invalidation accepted enabledKnown=%{public}s revision=%{public}d samplerMounted=%{public}s',
+      String(this.knownEnabled !== undefined), this.storageRevision, String(this.webMounted));
+    if (this.webMounted) { return; }
+    this.scheduleStorageRefresh(generation, host, launchUrl, appearance, 100);
+  }
+
+  private scheduleStorageRefresh(generation: number, host: DesktopHostActions, launchUrl: string,
+    appearance: string, delayMs: number): void {
+    if (this.storageRefreshTimer >= 0) { clearTimeout(this.storageRefreshTimer); }
+    this.storageRefreshTimer = setTimeout((): void => {
+      this.storageRefreshTimer = -1;
+      if (!this.current(generation, host, launchUrl, appearance) ||
+        !this.storageDirty || this.webMounted) { return; }
+      hilog.debug(SKIN_DIAG_DOMAIN, SKIN_DIAG_TAG, 'storage resample loader-check generation=%{public}d', generation);
+      this.checkPlugin(generation, host, launchUrl, appearance);
+    }, delayMs);
+  }
+
+  private scheduleDirtyRetry(): void {
+    const host: DesktopHostActions | undefined = this.host;
+    const launchUrl: string = this.launchUrl;
+    const appearance: string = this.appearance;
+    const generation: number = this.generation;
+    if (!this.alive || !this.storageDirty || this.knownEnabled !== true || host === undefined ||
+      this.storageRetryRevision === this.storageRevision) { return; }
+    this.storageRetryRevision = this.storageRevision;
+    this.scheduleStorageRefresh(generation, host, launchUrl, appearance, SKIN_POLL_MS);
+  }
+
   /** 换宿主 / 换地址 / 换外观都从零开始：旧代次立刻作废，旧图先清掉。 */
   private reload(): void {
     this.stop();
+    if (this.storageRefreshTimer >= 0) {
+      clearTimeout(this.storageRefreshTimer);
+      this.storageRefreshTimer = -1;
+    }
     this.pluginManagerRead?.cancel();
     this.pluginManagerRead = undefined;
     this.knownEnabled = undefined;
+    this.storageDirty = false;
+    this.storageRevision = 0;
+    this.sampleStorageRevision = 0;
+    this.storageRetryRevision = -1;
     this.generation += 1;
     this.documentEpoch += 1;
     this.controllerAttached = false;
@@ -168,7 +249,11 @@ export struct DesktopOriginalSkin {
       const previousEnabled: boolean | undefined = this.knownEnabled;
       const changed: boolean = previousEnabled !== undefined && previousEnabled !== enabled;
       this.knownEnabled = enabled;
-      if (previousEnabled !== undefined && !changed) { return; }
+      hilog.debug(SKIN_DIAG_DOMAIN, SKIN_DIAG_TAG,
+        'loader enabled=%{public}s prior=%{public}s changed=%{public}s dirty=%{public}s mounted=%{public}s',
+        String(enabled), String(previousEnabled === true), String(changed), String(this.storageDirty), String(this.webMounted));
+      if (previousEnabled !== undefined && !changed && this.webMounted) { return; }
+      if (previousEnabled !== undefined && !changed && !this.storageDirty) { return; }
       if (!enabled) {
         this.stop();
         this.generation += 1;
@@ -179,25 +264,34 @@ export struct DesktopOriginalSkin {
         this.busy = false;
         this.origin = '';
         this.target = '';
+        this.storageDirty = false;
+        this.storageRetryRevision = -1;
         this.backdrop = '';
         this.trim = '';
         this.emitArtwork('', '', '');
         return;
       }
-      const target: string = desktopNativePluginTarget(launchUrl);
-      const origin: string = desktopNativePluginOrigin(launchUrl);
-      if (target.length === 0 || origin.length === 0) {
-        return;
-      }
-      this.origin = origin;
-      this.target = target;
-      this.controller = new webview.WebviewController();
-      this.deadline = Date.now() + SKIN_TIMEOUT_MS;
-      this.webMounted = true;
-      this.startTimer();
+      this.mountProbe(generation, launchUrl);
     } catch (_) {
       // 插件清单读不到时保留原生背景，不弹任何额外 UI。
     }
+  }
+
+  private mountProbe(generation: number, launchUrl: string): void {
+    if (!this.alive || generation !== this.generation || this.knownEnabled !== true) { return; }
+    const target: string = desktopNativePluginTarget(launchUrl);
+    const origin: string = desktopNativePluginOrigin(launchUrl);
+    if (target.length === 0 || origin.length === 0) { return; }
+    this.origin = origin;
+    this.target = target;
+    this.controller = new webview.WebviewController();
+    this.deadline = Date.now() + SKIN_TIMEOUT_MS;
+    this.sampleStorageRevision = this.storageRevision;
+    this.webMounted = true;
+    hilog.debug(SKIN_DIAG_DOMAIN, SKIN_DIAG_TAG,
+      'sampler started generation=%{public}d dirty=%{public}s clearMissing=%{public}s',
+      generation, String(this.storageDirty), String(this.storageDirty));
+    this.startTimer();
   }
 
   private stop(): void {
@@ -220,6 +314,8 @@ export struct DesktopOriginalSkin {
       return;
     }
     if (Date.now() >= this.deadline) {
+      hilog.debug(SKIN_DIAG_DOMAIN, SKIN_DIAG_TAG,
+        'sampler deadline ready=%{public}s dirty=%{public}s', String(this.readyDoc), String(this.storageDirty));
       this.discard();
       return;
     }
@@ -236,6 +332,20 @@ export struct DesktopOriginalSkin {
     this.busy = false;
     this.origin = '';
     this.target = '';
+    this.scheduleDirtyRetry();
+  }
+
+  private retryStorageSample(): void {
+    const host: DesktopHostActions | undefined = this.host;
+    if (host === undefined || !this.storageDirty) { return; }
+    this.stop();
+    this.webMounted = false;
+    this.controllerAttached = false;
+    this.readyDoc = false;
+    this.busy = false;
+    this.origin = '';
+    this.target = '';
+    this.scheduleStorageRefresh(this.generation, host, this.launchUrl, this.appearance, 100);
   }
 
   /** Callback lease: stale ArkWeb instances may finish after the active probe was replaced. */
@@ -259,6 +369,7 @@ export struct DesktopOriginalSkin {
 
   private probePageEnd(controller: webview.WebviewController, generation: number, event: OnPageEndEvent): void {
     if (!this.probeCurrent(controller, generation) || !this.acceptDocument(event.url)) { return; }
+    hilog.debug(SKIN_DIAG_DOMAIN, SKIN_DIAG_TAG, 'sampler document ready generation=%{public}d', generation);
     this.readyDoc = true;
     this.deadline = Date.now() + SKIN_TIMEOUT_MS;
     this.poll().catch((): void => {});
@@ -324,6 +435,22 @@ export struct DesktopOriginalSkin {
       this.discard();
       return;
     }
+    if (state === 'none') {
+      hilog.debug(SKIN_DIAG_DOMAIN, SKIN_DIAG_TAG,
+        'sampler result none storageRevision=%{public}d sampleRevision=%{public}d',
+        this.storageRevision, this.sampleStorageRevision);
+      if (this.storageRevision !== this.sampleStorageRevision) {
+        this.storageDirty = true;
+        this.retryStorageSample();
+        return;
+      }
+      this.storageDirty = false;
+      this.storageRetryRevision = -1;
+      this.backdrop = '';
+      this.trim = '';
+      this.emitArtwork('', '', '');
+      return;
+    }
     if (state !== 'ready') {
       return;
     }
@@ -336,6 +463,11 @@ export struct DesktopOriginalSkin {
       this.discard();
       return;
     }
+    if (this.storageRevision !== this.sampleStorageRevision) {
+      this.storageDirty = true;
+      this.retryStorageSample();
+      return;
+    }
     // 成功收图后不再保留浏览器：隐藏 ArkWeb 立即从树里移除。
     this.stop();
     this.webMounted = false;
@@ -346,6 +478,11 @@ export struct DesktopOriginalSkin {
     this.backdrop = backdrop;
     this.trim = trim;
     this.emitArtwork(swag, corner, composerLace);
+    this.storageDirty = false;
+    this.storageRetryRevision = -1;
+    hilog.debug(SKIN_DIAG_DOMAIN, SKIN_DIAG_TAG,
+      'sampler result ready backdrop=%{public}s trim=%{public}s swag=%{public}s lace=%{public}s',
+      String(backdrop.length > 0), String(trim.length > 0), String(swag.length > 0), String(composerLace.length > 0));
   }
 
   /** 主文档只认同源，且不是空页 / srcdoc。 */
@@ -384,7 +521,7 @@ export struct DesktopOriginalSkin {
       return [];
     }
     try {
-      const script: string = desktopWorkspaceSkinStart(this.origin, this.appearance);
+    const script: string = desktopWorkspaceSkinStart(this.origin, this.appearance, this.storageDirty);
       if (script.length === 0) {
         return [];
       }
@@ -398,7 +535,7 @@ export struct DesktopOriginalSkin {
   /** 隐藏的 1vp 采集器：不可见、不可命中、从辅助树隐藏，也不参与布局。 */
   @Builder
   private probeWeb(controller: webview.WebviewController, generation: number) {
-    Web({ src: 'about:blank', controller: controller, incognitoMode: true })
+    Web({ src: 'about:blank', controller: controller, incognitoMode: false })
       .width('100%')
       .height(1)
       .opacity(0)

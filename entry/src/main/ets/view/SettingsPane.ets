@@ -883,6 +883,7 @@ export struct SettingsPane {
         }).layoutWeight(1)
       } else {
         DesktopNativePluginSurface({ launchUrl: this.desktopPluginSurfaceUrl, compact: this.settingsCompact,
+          shareOriginalWebStorage: true,
           onClose: (): void => { this.onSelectSection('settings.general'); } }).layoutWeight(1)
       }
     }

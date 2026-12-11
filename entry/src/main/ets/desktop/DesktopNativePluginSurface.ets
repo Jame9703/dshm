@@ -2,8 +2,11 @@
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { KeyCode } from '@kit.InputKit';
 import { url } from '@kit.ArkTS';
+import { emitter } from '@kit.BasicServicesKit';
 import { getArray, getBoolean, getNumber, getRecord, getString, parseJson } from 'connection';
 import { installScopedWebDownloadDelegate } from 'platform';
+import { desktopWorkspaceSkinStorageSignalScript, DESKTOP_WORKSPACE_SKIN_STORAGE_EVENT,
+  DESKTOP_WORKSPACE_SKIN_STORAGE_SIGNAL_PREFIX } from './DesktopWorkspaceSkinScript';
 import { DesktopShortcutRow, desktopShortcutLabels } from './DesktopShortcuts';
 
 /**
@@ -857,6 +860,8 @@ export struct DesktopNativePluginSurface {
   @Prop @Watch('launchChanged') launchUrl: string = '';
   /** 宿主形态：`settings`（设置分区）或 `right-dock`（右侧坞）。 */
   @Prop @Watch('modeChanged') mode: string = DESKTOP_NATIVE_PLUGIN_MODE_SETTINGS;
+  /** Only the explicit original-plugin settings surface opts into the regular WebUI storage profile. */
+  @Prop shareOriginalWebStorage: boolean = false;
   /** 右侧坞形态归属的原生会话；由宿主按**当前**会话传入，切会话即重载，不沿用旧值。 */
   @Prop @Watch('sessionChanged') sessionId: string = '';
   /**
@@ -1460,6 +1465,8 @@ export struct DesktopNativePluginSurface {
       `globalThis.__DSHM_NATIVE_PLUGIN_FILE_TARGET__ = ${this.fileTargetJson};` : '';
     const fileAction: string = this.fileActionsMode() && this.fileActionJson.length > 0 ?
       `globalThis.__DSHM_NATIVE_PLUGIN_FILE_ACTION_TARGET__ = ${this.fileActionJson};` : '';
+    const storageSignal: string = this.shareOriginalWebStorage && hostMode === DESKTOP_NATIVE_PLUGIN_MODE_SETTINGS
+      ? desktopWorkspaceSkinStorageSignalScript(this.origin, String(this.revision)) : '';
     const script: string = `if (window === window.top) { try {
       globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__ = ${mode};
       ${thirdPartyMenu}
@@ -1471,8 +1478,25 @@ export struct DesktopNativePluginSurface {
       ${fileTarget}
       ${fileAction}
     } catch (err) {} }`;
-    const item: ScriptItem = { script: script, scriptRules: ['*'] };
+    const item: ScriptItem = { script: script + '\n' + storageSignal, scriptRules: ['*'] };
     return [item];
+  }
+
+  /** Storage changes carry no key/value across ArkTS; the originating Host comes from this bound surface. */
+  private storageSignalConsole(event?: OnConsoleEvent): boolean {
+    if (event === undefined || !this.shareOriginalWebStorage ||
+      this.mode !== DESKTOP_NATIVE_PLUGIN_MODE_SETTINGS || this.origin.length === 0 ||
+      event.message.getMessage() !== DESKTOP_WORKSPACE_SKIN_STORAGE_SIGNAL_PREFIX + String(this.revision)) {
+      return false;
+    }
+    try {
+      if (!this.acceptDocument(this.controller.getUrl())) { return false; }
+    } catch (_) {
+      return false;
+    }
+    hilog.debug(0x0D5A, 'DshNativePlugin', 'skin storage write signal accepted revision=%{public}d', this.revision);
+    emitter.emit(DESKTOP_WORKSPACE_SKIN_STORAGE_EVENT, { data: this.origin });
+    return true;
   }
 
   private snapshotScript(): string {
@@ -3168,7 +3192,8 @@ export struct DesktopNativePluginSurface {
 
   @Builder
   private pageWeb() {
-    Web({ src: 'about:blank', controller: this.controller, incognitoMode: true })
+    Web({ src: 'about:blank', controller: this.controller,
+      incognitoMode: !(this.shareOriginalWebStorage && this.mode === DESKTOP_NATIVE_PLUGIN_MODE_SETTINGS) })
       .key('desktopNativePluginSurfacePage')
       .darkMode(WebDarkMode.Auto)
       .forceDarkAccess(false)
@@ -3213,6 +3238,10 @@ export struct DesktopNativePluginSurface {
         if (!this.alive || !this.acceptDocument(event.url)) {
           return;
         }
+        if (this.shareOriginalWebStorage && this.mode === DESKTOP_NATIVE_PLUGIN_MODE_SETTINGS) {
+          hilog.debug(0x0D5A, 'DshNativePlugin', 'skin storage page-end invalidation revision=%{public}d', this.revision);
+          emitter.emit(DESKTOP_WORKSPACE_SKIN_STORAGE_EVENT, { data: this.origin });
+        }
         this.readyDoc = true;
         this.bridgeDeadline = Date.now() + (this.pageHost() ?
           this.navigationTimeout() : BRIDGE_TIMEOUT_MS);
@@ -3236,6 +3265,7 @@ export struct DesktopNativePluginSurface {
         }
       })
       .onLoadIntercept((event: OnLoadInterceptEvent): boolean => this.intercept(event))
+      .onConsole((event?: OnConsoleEvent): boolean => this.storageSignalConsole(event))
       .onPermissionRequest((event: OnPermissionRequestEvent): void => { event.request.deny(); })
       .onShowFileSelector((event: OnShowFileSelectorEvent): boolean => {
         const mode: FileSelectorMode = event.fileSelector.getMode();
