@@ -175,6 +175,34 @@ function checkGeneralExtensions(source) {
     'the root mode attribute must be removed on unload');
 }
 
+function checkNativeMenuOwners(source) {
+  const bundled = '@deepseek-ai/dsh-client-ui-workspace';
+  const packed = source.replace('/* DSHM_BUNDLED_WEB_MODULES */ []', JSON.stringify([bundled]));
+  const owner = Symbol.for('dshm.menu-provider-module');
+  const views = [
+    { id: 'official', label: 'Official', [owner]: bundled },
+    { id: 'extension', label: 'Extension', [owner]: 'qa-third-party', children: [{ id: 'child', label: 'Child' }] },
+    { id: 'unknown', label: 'Unknown source' },
+  ];
+  const selections = [];
+  const state = boot(packed, 'native-menu', {
+    globals: { __DSHM_NATIVE_PLUGIN_THIRD_PARTY_MENU__: true,
+      __DSHM_NATIVE_PLUGIN_MENU_TARGET__: { kind: 'workspace',
+        value: { workspaceId: 'fixture', path: '/fixture', displayTitle: 'Fixture' } },
+      setTimeout: () => 1, clearTimeout: () => {} },
+    ctx: { contextMenus: { resolve: () => ({
+      source: { getSnapshot: () => views, subscribe: () => () => {} },
+      ready: Promise.resolve(), select: (id) => { selections.push(id); }, dispose: () => {},
+    }) } },
+    documentBody: {},
+  });
+  assert.deepEqual(owned(state.api.snapshot().menuItems.map((item) => item.id)), ['extension', 'child']);
+  assert.equal(state.api.select('official'), false);
+  assert.equal(state.api.select('unknown'), false);
+  assert.equal(state.api.select('child'), true);
+  assert.deepEqual(selections, ['child']);
+}
+
 function checkDock(source) {
   let attempts = 0;
   let open = false;
@@ -2441,6 +2469,7 @@ checkSessionHeaderMissing(original);
 checkShellOverlay(original);
 checkShellOverlayErrors(original);
 checkNativeMenu(original);
+checkNativeMenuOwners(original);
 checkNativeMenuErrors(original);
 checkCommandMenu(original);
 checkCommandMenuLateAdoption(original);

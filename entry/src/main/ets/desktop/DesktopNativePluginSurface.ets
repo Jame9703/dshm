@@ -870,6 +870,14 @@ export struct DesktopNativePluginSurface {
    * 其余宿主形态不写这个全局；默认 true。
    */
   @Prop @Watch('commandLeadingChanged') commandLeading: boolean = true;
+  /**
+   * 第三方菜单独占（仅 native-menu）：document start 以 boolean 写成
+   * `globalThis.__DSHM_NATIVE_PLUGIN_THIRD_PARTY_MENU__`，仅当本形态且本开关为 true 时为 true，
+   * 其余形态 / 取值恒为 false。置真时页面报告的 `menu-empty` 不再自动退回 `shell-overlay`，
+   * 保持原生菜单旧模式，空表按既有"已就绪但无行"的本地表现承接；真实的
+   * `menu-custom-content` 仍照旧回退。其它模式完全忽略本开关。
+   */
+  @Prop @Watch('thirdPartyMenuOnlyChanged') thirdPartyMenuOnly: boolean = false;
   /** 页面请求关闭（closeRequested）时调用；由宿主决定退回哪个分区。 */
   onClose: () => void = (): void => {};
   /** 原生菜单里的兜底控件：请求宿主退回 `shell-overlay`（原版 React 菜单）。 */
@@ -1037,6 +1045,10 @@ export struct DesktopNativePluginSurface {
   }
 
   private commandLeadingChanged(): void {
+    this.restart();
+  }
+
+  private thirdPartyMenuOnlyChanged(): void {
     this.restart();
   }
 
@@ -1424,6 +1436,9 @@ export struct DesktopNativePluginSurface {
     const actionCardId: string = hostMode === DESKTOP_NATIVE_PLUGIN_MODE_ACTION_CARD &&
       this.actionCardId.length > 0 ?
       `globalThis.__DSHM_NATIVE_PLUGIN_ACTION_CARD_ID__ = ${JSON.stringify(this.actionCardId)};` : '';
+    // 第三方菜单独占位只属于 native-menu：仅该形态且开关为真时写 true，其余一律 false。
+    const thirdPartyMenu: string = 'globalThis.__DSHM_NATIVE_PLUGIN_THIRD_PARTY_MENU__ = ' +
+      (hostMode === DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU && this.thirdPartyMenuOnly ? 'true' : 'false') + ';';
     // 输入区引导位只属于命令菜单；其它模式既不写 true 也不写 false。
     const commandLeading: string = hostMode === DESKTOP_NATIVE_PLUGIN_MODE_COMMAND_MENU ?
       `globalThis.__DSHM_NATIVE_PLUGIN_COMMAND_LEADING__ = ${this.commandLeading ? 'true' : 'false'};` : '';
@@ -1433,6 +1448,7 @@ export struct DesktopNativePluginSurface {
       `globalThis.__DSHM_NATIVE_PLUGIN_FILE_ACTION_TARGET__ = ${this.fileActionJson};` : '';
     const script: string = `if (window === window.top) { try {
       globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__ = ${mode};
+      ${thirdPartyMenu}
       ${sessionAssignment}
       ${targetAssignment}
       ${assistantTargetAssignment}
@@ -1782,6 +1798,19 @@ export struct DesktopNativePluginSurface {
       }
     }
     if (!snapshot.ready) {
+      // 第三方菜单独占：空表是第三方菜单的正常结论，**不**退回 `shell-overlay`；
+      // 保持原生菜单旧模式，按既有"已就绪但无行"的本地表现承接。
+      if (this.nativeMenuMode() && snapshot.error === 'menu-empty' && this.thirdPartyMenuOnly) {
+        this.catalogReady = true;
+        this.surfaceState = STATE_READY;
+        if (!sameDesktopNativePluginSections(this.sections, snapshot.sections)) {
+          this.sections = snapshot.sections;
+        }
+        if (this.selected !== snapshot.selected) {
+          this.selected = snapshot.selected;
+        }
+        return;
+      }
       // 原版表为空（无菜单可投影）或页面自带自定义内容：自动退回 `shell-overlay`，让原版 React 菜单照常可达。
       if (this.nativeMenuMode() && (snapshot.error === 'menu-empty' || snapshot.error === 'menu-custom-content')
         && !this.originalFallbackOnce) {
@@ -3390,14 +3419,14 @@ export struct DesktopNativePluginSurface {
         }
         Divider().width('100%').strokeWidth(0.5).color($r('app.color.workspace_border'))
           .margin({ left: 8, right: 8, top: 3, bottom: 3 })
-      } else if (this.commandMenuMode() && this.surfaceState === STATE_READY) {
+      } else if ((this.commandMenuMode() || this.thirdPartyMenuOnly) && this.surfaceState === STATE_READY) {
         Text(this.fileActionsMode() && this.notice.length > 0 ? this.notice : this.emptyRes()).width('100%').fontSize(12).lineHeight(18)
           .fontColor($r('sys.color.font_tertiary')).padding({ left: 8, right: 8, top: 8, bottom: 8 })
       }
-      if (this.commandMenuMode()) {
+      if (this.commandMenuMode() || (this.nativeMenuMode() && this.thirdPartyMenuOnly)) {
         this.commandMenuCloseRow()
       }
-      if (!this.commandMenuMode()) {
+      if (!this.commandMenuMode() && !this.thirdPartyMenuOnly) {
         this.nativeMenuFallbackRow()
       }
     }

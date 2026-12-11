@@ -12414,6 +12414,7 @@ struct DesktopWorkspace {
   private PluginShellOverlay() {
     DesktopNativePluginSurface({ launchUrl: this.hostUrl, mode: this.pluginShellMode,
       sessionId: this.pluginShellSession, menuTarget: this.pluginShellTarget,
+      thirdPartyMenuOnly: this.pluginShellTargetKind === 'session' || this.pluginShellTargetKind === 'workspace',
       fileMenuInline: this.pluginShellMode === DESKTOP_NATIVE_PLUGIN_MODE_FILE_ACTIONS,
       fileMenuAction: this.originalFileMenuAction,
       onFileMenuRows: (rows: DesktopNativePluginMenuItem[]): void => {

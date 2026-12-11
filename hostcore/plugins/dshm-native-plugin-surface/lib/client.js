@@ -2652,6 +2652,8 @@ function needsOriginalMenu(ctx, target) {
  */
 function applyNativeMenuMode(ctx) {
 	activeMode = MODE_NATIVE_MENU;
+	const thirdPartyOnly = globalThis.__DSHM_NATIVE_PLUGIN_THIRD_PARTY_MENU__ === true;
+	const owner = Symbol.for('dshm.menu-provider-module');
 	const captured = readMenuTarget();
 	menu.target = captured.target;
 	menu.sessionId = menuTargetSessionId(captured.target);
@@ -2824,7 +2826,11 @@ function applyNativeMenuMode(ctx) {
 			if (activeMenuResolution !== resolution) return;
 			if (fallbackForCustomContent()) return;
 			let rows = [];
-			try { rows = projectMenuItems(resolution.source.getSnapshot(), readShortcutCatalog(ctx)); } catch (error) { rows = []; }
+			try {
+				const actions = resolution.source.getSnapshot();
+				const selected = thirdPartyOnly ? actions.filter((view) => isExternalWebModule(view?.[owner])) : actions;
+				rows = projectMenuItems(selected, readShortcutCatalog(ctx));
+			} catch (error) { rows = []; }
 			const ready = rows.length > 0;
 			let changed = false;
 			if (!sameMenuItems(menu.items, rows)) { menu.items = rows; changed = true; }
