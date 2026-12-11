@@ -101,6 +101,8 @@ MatePad Edge 的隔离 QA 包用合成会话验证了原版 Markdown 复制与 S
 
 整页 DOM 皮肤的装饰效果仍限于 WebUI 渲染区域。
 
+2026-12-11 混合菜单。ArkUI 当前目标若已有登记的原版 React 菜单扩展，原入口直接使用同一目标的原版菜单，结构化动作与自定义行同时可用，纯结构化菜单仍由 ArkUI 投影。隔离 Windows Chromium 用合成插件的真实 stock `sidebar.workspaces.session.menu.item` 扩展，旧版只投影结构化行，修复后打开原版混合菜单，自定义行经 Host 改写合成标题并在验收后恢复，未调用模型，未安装测试插件的普通会话和不相关工作区保持原生投影。证据见 `dist/acceptance/20261211-native-mixed-menu`。MatePad Edge 使用同版隔离 QA 包连接重新打包的测试 Host，从原会话行入口打开混合菜单，点击自定义行后原生侧栏同步显示更新的合成标题。标题已恢复，全程没有新增轮次。设备记录见同目录的 `device-candidate.json`。
+
 ### ArkUI 原生侧栏会话与工作区菜单（2026-12-10）
 
 侧栏会话与工作区的「原版插件操作」使用 WebUI 原版注册的菜单。MatePad Edge 验证了工作区菜单的禁用状态、删除警示及原版重命名对话框，并取消重命名。打开未选中会话的菜单时，主区仍停留在当前会话。

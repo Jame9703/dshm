@@ -2243,7 +2243,8 @@ function applyShellOverlayMode(ctx) {
 				return 'retry';
 			}
 			const kinds = registeredKindsOf(menus);
-			if (kinds !== null && kinds.indexOf(target.kind) < 0) {
+			// 已证明自带原版内容的目标不依赖结构化 provider 注册：直接开，别被无关 provider 拖到重试耗尽。
+			if (kinds !== null && kinds.indexOf(target.kind) < 0 && !needsOriginalMenu(ctx, target)) {
 				setError(target.kind === OVERLAY_MENU_KIND ? 'session-header-menu-unavailable' : 'menu-unavailable');
 				return 'retry';
 			}
@@ -2478,6 +2479,18 @@ function makeMenuBridge() {
 }
 
 /**
+ * 目标已有原版 Web 菜单内容时，不接管为原生菜单（错误码 `menu-custom-content`）。
+ * @param ctx - 客户端根上下文。
+ * @param target - 捕获的菜单目标（可能为 null）。
+ */
+function needsOriginalMenu(ctx, target) {
+	if (target === null || target === undefined) return false;
+	if (target.kind === 'session' && liveEntries(ctx, 'sidebar.workspaces.session.menu.item').length > 0) return true;
+	return liveEntries(ctx, 'contextMenu.content').some((entry) => entry?.options?.key === target.kind
+		&& !(target.kind === 'session' && entry.module === '@deepseek-ai/dsh-client-ui-workspace'));
+}
+
+/**
  * 原生 ArkUI 菜单投影模式（第六轮载体）：**不打开 Web 菜单**，只解析同一份 stock 动作。
  *
  * 纪律：
@@ -2514,6 +2527,7 @@ function applyNativeMenuMode(ctx) {
 		let attemptsLeft = 0;
 		let offSource = () => {};
 		let offShortcuts = () => {};
+		let offCustomSlots = [];
 		let offActive = () => {};
 		let observer = null;
 		let watching = false;
@@ -2536,6 +2550,10 @@ function applyNativeMenuMode(ctx) {
 			offSource = () => {};
 			try { offShortcuts(); } catch (error) { /* 同上 */ }
 			offShortcuts = () => {};
+			for (const off of offCustomSlots) {
+				try { off(); } catch (error) { /* 同上 */ }
+			}
+			offCustomSlots = [];
 			try { offActive(); } catch (error) { /* 同上 */ }
 			offActive = () => {};
 			if (observer !== null) {
@@ -2544,6 +2562,32 @@ function applyNativeMenuMode(ctx) {
 			}
 			watching = false;
 		};
+
+		/**
+		 * 目标槽位出现真实原版内容 ⇒ 放弃原生投影（退回 shell-overlay）。
+		 * 选中后等 overlay 的宽限、已经收尾、或没有实际 legacy 条目时都不动。
+		 * @returns 是否已放弃投影。
+		 */
+		const fallbackForCustomContent = () => {
+			if (menu.error === 'menu-custom-content' && activeMenuResolution === null) return true;
+			if (menu.selecting === true || menu.closeRequested === true) return false;
+			if (!needsOriginalMenu(ctx, menu.target)) return false;
+			stopTick();
+			const resolution = activeMenuResolution;
+			activeMenuResolution = null;
+			if (resolution !== null) {
+				try { resolution.dispose(); } catch (error) { /* 已释放 */ }
+			}
+			menu.items = [];
+			menu.menuOpen = false;
+			menu.ready = false;
+			stopWatch();
+			setError('menu-custom-content');
+			return true;
+		};
+
+		/** 槽位登记/变更 ⇒ 复查是否已出现原版内容；槽位或退订不可调用时跳过。 */
+		const refresh = () => { fallbackForCustomContent(); };
 
 		// 原版 modal / toast 都是 body 上的 portal：只看锚点属性变化，不抓内容。
 		const startWatch = () => {
@@ -2569,6 +2613,22 @@ function applyNativeMenuMode(ctx) {
 					});
 				}
 			} catch (error) { /* 同上 */ }
+			// 目标槽位动态注册原版内容 ⇒ 立刻退回，不再等节拍耗尽。
+			if (typeof refresh === 'function') {
+				const slots = ctx !== null && ctx !== undefined ? ctx.slots : undefined;
+				if (slots !== null && slots !== undefined && typeof slots.subscribe === 'function') {
+					try {
+						const offCustom = slots.subscribe('contextMenu.content', refresh);
+						if (typeof offCustom === 'function') offCustomSlots.push(offCustom);
+					} catch (error) { /* 槽位未声明 */ }
+					if (menu.target !== null && menu.target.kind === 'session') {
+						try {
+							const offSession = slots.subscribe('sidebar.workspaces.session.menu.item', refresh);
+							if (typeof offSession === 'function') offCustomSlots.push(offSession);
+						} catch (error) { /* 同上 */ }
+					}
+				}
+			}
 		};
 
 		const finish = () => {
@@ -2619,6 +2679,7 @@ function applyNativeMenuMode(ctx) {
 		/** 把一次 `MenuResolution` 的现算结果投影到 `menu.items`。 */
 		const publish = (resolution) => {
 			if (activeMenuResolution !== resolution) return;
+			if (fallbackForCustomContent()) return;
 			let rows = [];
 			try { rows = projectMenuItems(resolution.source.getSnapshot(), readShortcutCatalog(ctx)); } catch (error) { rows = []; }
 			const ready = rows.length > 0;
@@ -2655,7 +2716,7 @@ function applyNativeMenuMode(ctx) {
 			try {
 				void Promise.resolve(resolution.ready)
 					.then(() => { publish(resolution); })
-					.catch(() => { setError('menu-resolve-failed'); });
+					.catch(() => { if (activeMenuResolution === resolution) setError('menu-resolve-failed'); });
 			} catch (error) { setError('menu-resolve-failed'); }
 			// 同步盘里可能已经有初始表；异步 provider 由 source 订阅补齐。
 			publish(resolution);
@@ -2669,6 +2730,10 @@ function applyNativeMenuMode(ctx) {
 			const target = menu.target;
 			if (target === null) {
 				setError(menu.error.length > 0 ? menu.error : 'invalid-menu-target');
+				return 'fatal';
+			}
+			if (needsOriginalMenu(ctx, target)) {
+				setError('menu-custom-content');
 				return 'fatal';
 			}
 			const menus = contextMenusOf(ctx);
@@ -2696,7 +2761,7 @@ function applyNativeMenuMode(ctx) {
 			}
 			activeMenuResolution = resolution;
 			attach(resolution);
-			startWatch();
+			if (activeMenuResolution === resolution) startWatch();
 			return 'done';
 		};
 

@@ -1280,6 +1280,12 @@ function checkNativeMenuCapturedTargets(source) {
       ],
       action: 'w/rename', danger: 'w/delete',
     },
+    {
+      raw: { kind: 'session', value: { sessionId: 'custom-session', displayTitle: 'Custom row' } },
+      id: 'custom-session', sessionId: 'custom-session',
+      views: [],
+      legacy: true,
+    },
   ];
   for (const item of cases) {
     const timers = [];
@@ -1307,6 +1313,12 @@ function checkNativeMenuCapturedTargets(source) {
         clearTimeout: (id) => { for (const timer of timers) if (timer.id === id) timer.done = true; },
       },
       ctx: {
+        slots: {
+          entriesOfSlot: (name) => (item.legacy === true && name === 'sidebar.workspaces.session.menu.item')
+            ? [{ options: { id: 'qa-custom' } }]
+            : [],
+          subscribe: () => () => {},
+        },
         contextMenus: {
           active: { getSnapshot: () => null, subscribe: () => () => {} },
           registeredKinds: { getSnapshot: () => ['sessionHeader', 'session', 'workspace'] },
@@ -1325,6 +1337,14 @@ function checkNativeMenuCapturedTargets(source) {
       documentBody: {},
     });
     let snapshot = state.api.snapshot();
+    if (item.legacy) {
+      assert.equal(snapshot.error, 'menu-custom-content');
+      assert.equal(snapshot.ready, false);
+      assert.equal(snapshot.menuOpen, false);
+      assert.equal(resolveCalls, 0);
+      assert.equal(openCalls, 0);
+      continue;
+    }
     assert.equal(snapshot.mode, 'native-menu');
     assert.equal(snapshot.ready, true);
     assert.equal(snapshot.targetKind, item.raw.kind);

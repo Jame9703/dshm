@@ -1273,8 +1273,9 @@ export struct DesktopNativePluginSurface {
       return;
     }
     if (!snapshot.ready) {
-      // 原版表为空（无菜单可投影）：自动退回 `shell-overlay`，让原版 React 菜单照常可达。
-      if (this.nativeMenuMode() && snapshot.error === 'menu-empty' && !this.originalFallbackOnce) {
+      // 原版表为空（无菜单可投影）或页面自带自定义内容：自动退回 `shell-overlay`，让原版 React 菜单照常可达。
+      if (this.nativeMenuMode() && (snapshot.error === 'menu-empty' || snapshot.error === 'menu-custom-content')
+        && !this.originalFallbackOnce) {
         this.originalFallbackOnce = true;
         this.onShowOriginalMenu();
       }
