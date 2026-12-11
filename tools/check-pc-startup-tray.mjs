@@ -10,10 +10,10 @@
  *      托盘图标（闭包绑着可能已死的主窗实例）成了点不动的死按钮残留。
  *
  * 【判据（entry 与 tablet 同款，行为用 VM 跑真实源码验证）】
- *   A1 startPetAbility 用 StartOptions.startupVisibility = STARTUP_HIDE 启动（宿主窗起即
- *      隐藏；moduleName 既有差异不在本闸：entry 钉 'entry'、tablet 钉 abilityInfo.moduleName）。
+ *   A1 entry 的 startPetAbility 用 NEW_PROCESS_ATTACH_TO_PARENT + STARTUP_SHOW，显式浮窗支持、
+ *      24px 初始尺寸与无动画启动；tablet 保留原有 STARTUP_HIDE。Want 只在内部交接 Host 快照。
  *   A2 PetAbility.setup() 在 sub.showWindow() 之前：host.moveWindowTo(宠物中心) →
- *      host.showWindow()（隐藏启动的宿主窗必须显式显示，且先摆位再显示，避免错位小框）。
+ *      host.showWindow()（entry 显示小浮窗后先摆位；tablet 继续显式显示隐藏启动的宿主窗）。
  *   B1 EntryAbility.onBackPressed PC 分支 return false 前调 removeTrayIfLastWindow('Back')；
  *      该方法只认台账最后一个窗口（windowCount() !== 1 早退），写 diag 后 StatusBarTray.remove
  *      （removeFromStatusBar 的 SDK 前置是「有前台窗口」，必须趁窗口还活着摘）。
@@ -69,14 +69,30 @@ const drain = () => new Promise(resolve => setImmediate(resolve));
 const hilog = { info() {}, warn() {}, error() {}, debug() {} };
 
 async function checkShell(label, abilitySource, petSource, contextModuleName) {
-  /* A1. startPetAbility：STARTUP_HIDE + 守卫 + 失败复位 */
+  /* A1. entry 小浮窗前台启动；tablet 仍沿用隐藏启动基线 */
   {
     const started = [];
+    const logLines = [];
     let handheld = false;
     const Harness = harness([classMethod(abilitySource, 'EntryAbility', 'startPetAbility')], {
       isHandheldForm: () => handheld,
-      contextConstant: { StartupVisibility: { STARTUP_HIDE: 'STARTUP_HIDE' } },
-      hilog, DOMAIN: 0, TAG: ''
+      AppStorage: {
+        get: key => ({
+          dshLastHostUrl: 'http://127.0.0.1:8787',
+          dshLastHostToken: 'pet-start-private-token',
+          dshLastHostTokenState: 'found'
+        })[key]
+      },
+      contextConstant: {
+        ProcessMode: { NEW_PROCESS_ATTACH_TO_PARENT: 'NEW_PROCESS_ATTACH_TO_PARENT' },
+        StartupVisibility: { STARTUP_HIDE: 'STARTUP_HIDE', STARTUP_SHOW: 'STARTUP_SHOW' }
+      },
+      bundleManager: { SupportWindowMode: { FLOATING: 2 } },
+      KEY_HOST_URL: 'dshLastHostUrl',
+      KEY_HOST_TOKEN: 'dshLastHostToken',
+      KEY_HOST_TOKEN_STATE: 'dshLastHostTokenState',
+      hilog: { info: (...args) => logLines.push(args.join(' ')),
+        warn: (...args) => logLines.push(args.join(' ')), error() {}, debug() {} }, DOMAIN: 0, TAG: ''
     });
     const inst = Object.create(Harness.prototype);
     inst.petStarted = false;
@@ -88,8 +104,32 @@ async function checkShell(label, abilitySource, petSource, contextModuleName) {
     assert.equal(started.length, 1, label + ': pet host launched once');
     assert.equal(started[0].want.abilityName, 'PetAbility');
     assert.equal(started[0].want.moduleName, contextModuleName, label + ': pet host targets its own module');
-    assert.equal(started[0].options?.startupVisibility, 'STARTUP_HIDE',
-      label + ': pet host window must start hidden (no second flash window)');
+    if (label === 'entry') {
+      assert.equal(started[0].options?.startupVisibility, 'STARTUP_SHOW',
+        label + ': pet host must enter a foreground scene before showing its window');
+      assert.equal(started[0].options?.processMode, 'NEW_PROCESS_ATTACH_TO_PARENT',
+        label + ': STARTUP_SHOW must pair with NEW_PROCESS_ATTACH_TO_PARENT');
+      assert.equal(started[0].options?.supportWindowModes.length, 1,
+        label + ': startup options select one supported window mode');
+      assert.equal(started[0].options?.supportWindowModes[0], 2,
+        label + ': the supported startup window mode is floating');
+      assert.equal(started[0].options?.windowWidth, 24, label + ': initial width is constrained');
+      assert.equal(started[0].options?.windowHeight, 24, label + ': initial height is constrained');
+      assert.equal(started[0].options?.minWindowWidth, 1, label + ': small minimum width is explicit');
+      assert.equal(started[0].options?.minWindowHeight, 1, label + ': small minimum height is explicit');
+      assert.equal(started[0].options?.withAnimation, false, label + ': startup animation is disabled');
+      assert.equal(started[0].options?.startWindowBackgroundColor, '#00000000',
+        label + ': startup background remains transparent');
+      assert.equal(started[0].want.parameters.dshPetHostUrl, 'http://127.0.0.1:8787',
+        label + ': isolated PetAbility receives the current Host URL privately');
+      assert.equal(started[0].want.parameters.dshPetHostToken, 'pet-start-private-token',
+        label + ': isolated PetAbility receives the current Host token privately');
+      assert.ok(!logLines.join(' ').includes('pet-start-private-token'),
+        label + ': startup diagnostics must not print the handed-off token');
+    } else {
+      assert.equal(started[0].options?.startupVisibility, 'STARTUP_HIDE',
+        label + ': tablet startup visibility remains on its original baseline');
+    }
     assert.equal(inst.petStarted, true);
     inst.petStarted = false;
     handheld = true;
@@ -191,10 +231,12 @@ async function checkShell(label, abilitySource, petSource, contextModuleName) {
     const Harness = harness([classMethod(abilitySource, 'EntryAbility', 'onWindowStageDestroy')], {
       isHandheldForm: () => handheld,
       WindowKind: { MAIN: 'main' },
+      desktopStartupMainStorage: undefined,
       windowCount: () => count,
       unregisterWindow: id => unregistered.push(id),
       writeWindowCloseDiag: (_dir, line) => diag.push(line),
       StatusBarTray: { remove: ctx => removed.push(ctx) },
+      revokeDesktopDirectWorkspaceLease() {},
       releaseFoldableOrientation() {},
       KnockShareReceiver: { release() {} },
       clearTimeout() {},
@@ -237,6 +279,7 @@ async function checkShell(label, abilitySource, petSource, contextModuleName) {
       resize: record('host.resize'),
       setWindowDecorVisible: record('host.setWindowDecorVisible'),
       setWindowTitleButtonVisible: record('host.setWindowTitleButtonVisible'),
+      setWindowBackgroundColor: record('host.setWindowBackgroundColor'),
       setWindowTopmost: record('host.setWindowTopmost'),
       setWindowFocusable: record('host.setWindowFocusable'),
       moveWindowTo: record('host.moveWindowTo'),
@@ -248,6 +291,7 @@ async function checkShell(label, abilitySource, petSource, contextModuleName) {
       setUIContent: record('sub.setUIContent'),
       setWindowBackgroundColor: record('sub.setWindowBackgroundColor'),
       setWindowFocusable: record('sub.setWindowFocusable'),
+      setWindowTouchable: record('sub.setWindowTouchable'),
       showWindow: record('sub.showWindow')
     };
     const holder = {};
@@ -258,7 +302,7 @@ async function checkShell(label, abilitySource, petSource, contextModuleName) {
       display: { getDefaultDisplaySync: () => ({ densityPixels: 2, width: 2560, height: 1600 }) },
       AppStorage: {
         get: key => key === 'dshLastHostUrl' ? 'http://127.0.0.1:8787/'
-          : (key === 'dshLastHostToken' ? 'tok' : undefined),
+          : (key === 'dshLastHostToken' ? 'pet-url-private-token' : undefined),
         setOrCreate: record('AppStorage.setOrCreate')
       },
       PetWindowHolder: holder,
@@ -266,18 +310,53 @@ async function checkShell(label, abilitySource, petSource, contextModuleName) {
       hilog, DOMAIN: 0, TAG: ''
     });
     const inst = Object.create(Harness.prototype);
+    const helperUrl = inst.buildUrl();
+    if (label === 'entry') {
+      assert.ok(!helperUrl.includes('pet-url-private-token') && !helperUrl.includes('token='),
+        label + ': renderer helper URL must not contain the startup token');
+    }
     Object.assign(inst, {
       hostWin: undefined, petSub: undefined, syncTimer: -1,
       context: { terminateSelf: () => Promise.resolve(), filesDir: '/data/f' },
-      syncHostUnderPet() {}, applyBorderMask() {}
+      syncHostUnderPet() {}, applyBorderMask() {},
+      waitForPetPageReady: () => {
+        calls.push(['helper.pageReady']);
+        sub.setWindowTouchable(true);
+        return Promise.resolve(true);
+      }
     });
-    await inst.setup({ createSubWindowWithOptions: () => Promise.resolve(sub) }, host);
+    await inst.setup({ createSubWindowWithOptions: () => Promise.resolve(sub) }, host, Date.now() + 30000);
     const order = calls.map(c => c[0]);
     const at = name => order.indexOf(name);
     assert.ok(at('host.moveWindowTo') >= 0 && at('host.showWindow') >= 0,
-      label + ': hidden host window is placed and shown');
+      label + ': host window is placed and shown');
+    if (label === 'entry') {
+      assert.ok(at('sub.setWindowTouchable') >= 0 &&
+        calls[at('sub.setWindowTouchable')][1] === false,
+        label + ': transparent subwindow starts non-touchable before the helper is ready');
+      assert.ok(at('sub.setUIContent') < at('sub.setWindowTouchable') &&
+        at('sub.setWindowTouchable') < at('sub.showWindow'),
+        label + ': helper mounts while touch is disabled before the transparent subwindow is shown');
+      const helperReadyAt = order.indexOf('helper.pageReady');
+      const touchEnableAt = order.lastIndexOf('sub.setWindowTouchable');
+      assert.ok(at('host.setWindowBackgroundColor') >= 0 &&
+        calls[at('host.setWindowBackgroundColor')][1] === '#00000000' &&
+        at('host.setWindowBackgroundColor') < at('host.showWindow'),
+        label + ': parent host starts with a transparent background');
+      assert.ok(at('sub.showWindow') < helperReadyAt && helperReadyAt < touchEnableAt &&
+        calls[touchEnableAt][1] === true,
+        label + ': transparent subwindow is visible without touch until the helper becomes ready');
+      const lifecycle = classMethod(petSource, 'PetAbility', 'waitAndSetup');
+      assert.ok(lifecycle.indexOf('await this.setup(stage, host, deadline);') <
+        lifecycle.indexOf('this.startPetCheck();'),
+      label + ': runtime config watcher starts only after helper/window setup completes');
+    }
     assert.ok(at('host.moveWindowTo') < at('host.showWindow'),
       label + ': host is moved to the pet center before it becomes visible');
+    if (label === 'entry') {
+      assert.ok(!petSource.includes('startSelf('),
+        label + ': unsupported API 26 startSelf is not used in the floating foreground path');
+    }
     assert.ok(at('host.showWindow') < at('sub.showWindow'),
       label + ': pet subwindow is shown only after the host is visible');
     const hostMove = calls.find(c => c[0] === 'host.moveWindowTo');
@@ -294,16 +373,28 @@ const sources = SHELLS.map(([label, abilityRel, petRel, moduleName]) =>
 
 for (const [label, abilitySource, petSource, moduleName] of sources) {
   await checkShell(label, abilitySource, petSource, moduleName);
-  console.log('PASS ' + label + ': STARTUP_HIDE 启动、宿主窗摆位后显示、Back/scene 销毁摘托盘与最小诊断');
+  const startupMode = label === 'entry' ? '小浮窗 STARTUP_SHOW' : '原 STARTUP_HIDE';
+  console.log('PASS ' + label + ': ' + startupMode + '、宿主窗摆位后显示、Back/scene 销毁摘托盘与最小诊断');
 }
 
 if (process.argv.includes('--self-test')) {
   const [, entryAbility, entryPet] = sources[0];
   const abilityMutations = [
-    ['STARTUP_HIDE weakened to STARTUP_SHOW',
-      s => s.replace('startupVisibility: contextConstant.StartupVisibility.STARTUP_HIDE',
-        'startupVisibility: contextConstant.StartupVisibility.STARTUP_SHOW')],
-    ['startAbility drops the hide options',
+    ['entry floating startup regressed to hidden',
+      s => s.replace('startupVisibility: contextConstant.StartupVisibility.STARTUP_SHOW',
+        'startupVisibility: contextConstant.StartupVisibility.STARTUP_HIDE')],
+    ['entry drops the floating-window support mode',
+      s => s.replace('supportWindowModes: [bundleManager.SupportWindowMode.FLOATING],\n', '')],
+    ['entry re-enables startup animation',
+      s => s.replace('withAnimation: false', 'withAnimation: true')],
+    ['entry loses its small startup dimensions',
+      s => s.replace('windowWidth: 24,\n        windowHeight: 24,', 'windowWidth: 620,\n        windowHeight: 620,')],
+    ['hidden startup mode is no longer paired with parent process mode',
+      s => s.replace('        processMode: contextConstant.ProcessMode.NEW_PROCESS_ATTACH_TO_PARENT,\n        startupVisibility:',
+        '        startupVisibility:')],
+    ['isolated PetAbility no longer receives its Host snapshot',
+      s => s.replace("        parameters: {\n          dshPetHostUrl: hostUrl,\n          dshPetHostToken: hostToken\n        }", '')],
+    ['startAbility drops the startup options',
       s => s.replace('this.context.startAbility(want, options)', 'this.context.startAbility(want)')],
     ['Back skips the pre-destroy tray removal',
       s => s.replace("        this.removeTrayIfLastWindow('Back');\n        return false;", '        return false;')],
@@ -317,6 +408,11 @@ if (process.argv.includes('--self-test')) {
       s => s.replace('    writeWindowCloseDiag(this.context.filesDir,\n      `scene destroy：kind=${this.launchParams.kind} remaining=${remaining}`);', '')]
   ];
   const petMutations = [
+    ['Pet helper URL leaks the auth token',
+      s => s.replace("const configUrl: string = origin + '/dsh-pet-7340/config';",
+        "const configUrl: string = origin + '/dsh-pet-7340/config?token=' + encodeURIComponent(AppStorage.get<string>('dshLastHostToken') ?? '');")],
+    ['PetAbility reintroduces unsupported startSelf',
+      s => s.replace('      await host.showWindow();', '      await this.context.startSelf();\n      await host.showWindow();')],
     ['pet host stays hidden forever',
       s => s.replace('      await host.showWindow();', '')],
     ['pet host shown before being placed',

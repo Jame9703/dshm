@@ -36,7 +36,7 @@
 | 会话消息与新会话扩展 | assistant actions/card/render、`user-before`、`conversation.hero.options`；Message Feedback、Forge 与合成扩展 | 代表性消息目标、Host 回执、空态与失效目标已验；不替代其余消息槽逐一核验 | [`native-assistant-actions`](../dist/acceptance/20261211-native-assistant-actions/) · [`native-action-card`](../dist/acceptance/20261211-native-action-card/) · [`native-user-before`](../dist/acceptance/20261211-native-user-before/) · [`native-hero-options`](../dist/acceptance/20261211-native-hero-options/) |
 | 输入区、命令与文件交接 | `conversation.input.dock`、原版命令菜单与 `/file`、文件动作/查看器；Goal、Better Sidebar、Skill 面板 | dock、命令回填、系统文件交接及代表性动作/查看器已验；native composer 仍不自动承接全部 inline `conversation.input.*` 子槽 | [`native-composer-dock`](../dist/acceptance/20261211-native-composer-dock/) · [`native-command-menu`](../dist/acceptance/20261211-native-command-menu/) · [`original-file-viewer`](../dist/acceptance/20261211-original-file-viewer/) · [`native-inline-file-actions`](../dist/acceptance/20261211-native-inline-file-actions/) |
 | 皮肤、主题与 DOM/CSS | Maid Atelier 0.2.0-alpha.1 明确映射背景、标题装饰、侧栏角饰/挂饰、输入蕾丝，并通过同 Host 启停实时撤下/恢复 | 该皮肤素材与生命周期已验；任意 CSS/DOM 仍只作用于原版 ArkWeb 区域，蕾丝选项自身实时同步待验 | [`native-skin-lifecycle`](../dist/acceptance/20261211-native-skin-lifecycle/) · [`native-composer-skin`](../dist/acceptance/20261211-native-composer-skin/) |
-| Host-only 行为与独立窗口 | `dsh-skill-mcp-panel` 2.4.0 的 Host 导入/启停/重启已验；`dsh-pet` 0.4.13 原版 Windows 配置与管理器事件已测，MatePad Edge 原生设置保存了「仅桌面」 | `c8f70bf3` 注册了冷启动 native helper 路由；PetAbility 仍因启动参数组合失败而未出现，修复与独立窗口启停待验。任意第三方 `window.open` / 多窗口仍受通用 WebView 限制；Cordis 审批回流待测 | [`original-skill-mcp-panel`](../dist/acceptance/20261211-original-skill-mcp-panel/) · [`baseline-launch.json`](../dist/acceptance/20261211-original-pet-display/baseline-launch.json) · [`HANDOFF 待完成项`](HANDOFF.md) |
+| Host-only 行为与独立窗口 | `dsh-skill-mcp-panel` 2.4.0 的 Host 导入/启停/重启已验；`dsh-pet` 0.4.13 原版配置在 MatePad Edge 同 Host 生成独立桌宠窗并显示角色像素 | ArkUI「仅桌面」冷启动可见，关显示后销窗且截图无角色，再开后新窗/像素恢复；原版管理器 bundle 启停仅 Windows stock 验证，设备管理器与已有桌宠窗联动和任意第三方 `window.open` 仍待验。透明不可触子窗当前回退到整窗命中，未宣称完全点击穿透、拖动或无闪；整段启动动画及首次启用后台调用量未测 | [`original-skill-mcp-panel`](../dist/acceptance/20261211-original-skill-mcp-panel/) · [`original-pet-display`](../dist/acceptance/20261211-original-pet-display/) · [`HANDOFF 待完成项`](HANDOFF.md) |
 | Host 工具结果压缩 | `tools/post-execute`；`dsh-token-saver-plugin` 1.1.0 | MatePad Edge 同一 Host 下以原版 bundle 启停：on 的出站工具结果 7,274 字符 / 请求体 62,017 字节并带裁剪 marker；off 为 52,472 字符 / 107,418 字节且无 marker。普通 stock WebUI 的 off 与 ArkUI off 工具结果 SHA-256 一致；精确 tokenizer token 数未测 | [`original-token-saver`](../dist/acceptance/20261211-original-token-saver/) |
 
 ### 原版 Host 工具结果省 token（2026-12-11）
@@ -46,6 +46,14 @@ MatePad Edge 隔离 QA 通过原生「插件」页安装并启用原版 `dsh-tok
 为避免改动既有 DeepSeek provider 或凭据，从原生「设置 → 模型 → 添加自定义模型 API → 自定义」新增隔离 route `token-saver-local`，协议为 OpenAI Chat Completions、model id `token-saver-mock`，使用 loopback SSE mock 和独立 dummy key `TOKEN_SAVER_LOCAL_API_KEY`。原有 `deepseek-official` provider 和 `DEEPSEEK_API_KEY` 未改。选择该模型后，对 86,800 字节的同一合成 fixture 与相同 `read` 提示进行 on/off 对照。ArkUI bundle on 的实际出站工具结果为 7,274 字符 / 请求体 62,017 字节并含裁剪 marker；off 为 52,472 字符 / 107,418 字节且无 marker。切换到同一 Host 的普通 stock WebUI 后再测 off，工具结果字符数为 52,472 且 SHA-256 与 ArkUI off 完全一致，请求体 107,417 字节，各条件均为 3 次本地 mock 请求。
 
 Mock `usage` 使用占位值。验收记录实际出站字符数和请求体字节数，精确 token 计数待测。MatePad Edge 本轮用原生 bundle 启停；Windows stock 对照另用原版 `config.enabled` 字段。全程只访问本地 mock。测试结束后已移除临时 Custom provider/dummy key 与合成 fixture，停止 mock 并清理 HDC reverse mapping。证据见 `dist/acceptance/20261211-original-token-saver/` 的 `device-native-summary.json`、`device-stock-off-summary.json`、`device-cleanup.json`、`custom-provider-isolation.json` 与 `package-metadata.json`。
+
+### ArkUI 原版桌宠配置与独立窗（2026-12-11）
+
+MatePad Edge 同一 Host 的 stock WebUI 在「仅浏览器」配置下显示原版 `dsh-pet@0.4.13` 角色。原生桌宠设置保存为「仅桌面」后冷启动，HAP-only 隔离 QA 显示真实角色像素；设置为「都不显示」后窗口消失且截图不见角色，再设为「仅桌面」后新窗口出现、角色像素恢复。原版包未修改：小浮窗先挂透明不可触的 stage 与同源 cookie-auth/helper 页面，helper ready 后再 attach；最终源码已移除临时诊断并保留此启动顺序。
+
+本轮验收切换的是显示配置，不是设备上的原版插件管理器启停；管理器 bundle 启停仅在 Windows stock Host 实测。透明 stage 的 hit area 有 201 项退回整窗命中，可能挡住后方按钮，因此不宣称完全点击穿透；也未验证拖动、系统逐帧无闪或整段启动动画。最终插件显示已复位为「都不显示」，隔离 fixture 与测试资源已清理。后续仍需验收设备管理器与已开桌宠窗的联动，以及任意 `window.open`。首次 enable 后台模型调用量未测。
+
+证据见 `dist/acceptance/20261211-original-pet-display/`，包括 `device-stock-web-pet.png`、`final-pet-cold-start.png`、`final-pet-hidden.png`、`final-pet-restored.png`、`final-pet-cold-start-wms.txt`、`final-pet-drag.json` 与 `final-device-cleanup.json`。
 
 ### ArkTS 设置中的原版插件页面（2026-12-10）
 

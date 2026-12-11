@@ -4,6 +4,7 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { http } from '@kit.NetworkKit';
 import fs from '@ohos.file.fs';
+import { getString } from 'connection';
 import { PetWindowHolder } from '../pages/PetWindowHolder';
 
 const DOMAIN: number = 0xD004;
@@ -29,6 +30,15 @@ export default class PetAbility extends UIAbility {
   private petHttp: http.HttpRequest = http.createHttp();
 
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
+    const parameters: Record<string, Object> | undefined = want.parameters;
+    const hostUrl: string | undefined = getString(parameters, 'dshPetHostUrl');
+    const hostToken: string | undefined = getString(parameters, 'dshPetHostToken');
+    if (hostUrl !== undefined) {
+      AppStorage.setOrCreate<string>('dshLastHostUrl', hostUrl);
+    }
+    if (hostToken !== undefined) {
+      AppStorage.setOrCreate<string>('dshLastHostToken', hostToken);
+    }
     hilog.info(DOMAIN, TAG, 'PetAbility onCreate');
   }
 
@@ -46,16 +56,14 @@ export default class PetAbility extends UIAbility {
     });
   }
 
-  /** dsh-pet 配置地址（带宿主 token）。 */
+  /** dsh-pet 配置接口：认证通过同源 Cookie，token 不进入页面 URL。 */
   private configUrl(): string {
     const base: string = AppStorage.get<string>('dshLastHostUrl') ?? '';
-    const token: string = AppStorage.get<string>('dshLastHostToken') ?? '';
     if (base.length === 0) {
       return '';
     }
     const origin: string = base.endsWith('/') ? base.substring(0, base.length - 1) : base;
-    return origin + '/dsh-pet-7340/config'
-      + (token.length > 0 ? '?token=' + encodeURIComponent(token) : '');
+    return origin + '/dsh-pet-7340/config';
   }
 
   /**
@@ -140,40 +148,49 @@ export default class PetAbility extends UIAbility {
     }
   }
 
-  /** 用宿主已发布的 URL/token 拼渲染页地址；拿不到就退出。 */
+  /** 用宿主已发布的同源地址拼无凭据渲染页 URL。 */
   private buildUrl(): string {
     const base: string = AppStorage.get<string>('dshLastHostUrl') ?? '';
-    const token: string = AppStorage.get<string>('dshLastHostToken') ?? '';
     if (base.length === 0) {
       return '';
     }
     const origin: string = base.endsWith('/') ? base.substring(0, base.length - 1) : base;
-    const sep: string = token.length > 0 ? '?' : '';
-    const tokenPart: string = token.length > 0 ? 'token=' + encodeURIComponent(token) : '';
-    const configUrl: string = origin + '/dsh-pet-7340/config' + sep + tokenPart;
+    const configUrl: string = origin + '/dsh-pet-7340/config';
     const d: display.Display = display.getDefaultDisplaySync();
     const scale: number = d.densityPixels > 0 ? d.densityPixels : 1;
-    return origin + '/dsh-pet-native/probe.html' + sep + tokenPart
-      + '&configUrl=' + encodeURIComponent(configUrl)
+    return origin + '/dsh-pet-native/probe.html?configUrl=' + encodeURIComponent(configUrl)
       + '&petIndex=0&scale=' + String(scale)
       + '&bridge=0&openTarget=web&isWindowClampedToWorkArea=1';
   }
 
   /** 宿主 URL/token 可能晚于窗口就绪发布：最多等 30s 再建窗，避免首启空跑。 */
   private async waitAndSetup(stage: window.WindowStage, host: window.Window): Promise<void> {
-    for (let i = 0; i < 60; i++) {
+    const deadline: number = Date.now() + 30000;
+    while (Date.now() < deadline) {
       if (this.buildUrl().length > 0) {
         if (!await this.hasDesktopPet()) {
           hilog.info(DOMAIN, TAG, '无 desktop/both 宠物，PetAbility 退出');
           this.context.terminateSelf().catch((_e: BusinessError): void => {});
           return;
         }
-        if (!await this.hasNativePage()) {
-          hilog.warn(DOMAIN, TAG, '/dsh-pet-native 不可用（插件路径未找到/路由未注册）');
-          this.context.terminateSelf().catch((_e: BusinessError): void => {});
+        if (Date.now() >= deadline) {
+          break;
+        }
+        const helperReady: boolean = await this.hasNativePage();
+        if (Date.now() >= deadline) {
+          break;
+        }
+        if (!helperReady) {
+          // Host 启动时 Helper 路由稍晚注册；隐藏状态下继续短暂等待。
+          await new Promise<void>((resolve: () => void): void => {
+            setTimeout(resolve, 500);
+          });
+          continue;
+        }
+        await this.setup(stage, host, deadline);
+        if (!PetWindowHolder.pageReady) {
           return;
         }
-        await this.setup(stage, host);
         this.startPetCheck();
         return;
       }
@@ -183,6 +200,22 @@ export default class PetAbility extends UIAbility {
     }
     hilog.warn(DOMAIN, TAG, '等待宿主 URL 超时，PetAbility 退出');
     this.context.terminateSelf().catch((_e: BusinessError): void => {});
+  }
+
+  /** Keep both windows hidden until the WebView completes same-origin auth and loads the helper. */
+  private async waitForPetPageReady(deadline: number): Promise<boolean> {
+    while (Date.now() < deadline) {
+      if (PetWindowHolder.pageReady) {
+        return true;
+      }
+      if (PetWindowHolder.pageFailed) {
+        return false;
+      }
+      await new Promise<void>((resolve: () => void): void => {
+        setTimeout(resolve, 50);
+      });
+    }
+    return false;
   }
 
   /** 运行期轮询：用户右键「不在桌面显示」后自动收起。 */
@@ -200,13 +233,15 @@ export default class PetAbility extends UIAbility {
     }, 2000);
   }
 
-  private async setup(stage: window.WindowStage, host: window.Window): Promise<void> {
+  private async setup(stage: window.WindowStage, host: window.Window, deadline: number): Promise<void> {
     const url: string = this.buildUrl();
     if (url.length === 0) {
       hilog.warn(DOMAIN, TAG, 'host url 未就绪，PetAbility 退出');
       this.context.terminateSelf().catch((_e: BusinessError): void => {});
       return;
     }
+    const base: string = AppStorage.get<string>('dshLastHostUrl') ?? '';
+    const origin: string = base.endsWith('/') ? base.substring(0, base.length - 1) : base;
     try {
       this.hostWin = host;
       const d: display.Display = display.getDefaultDisplaySync();
@@ -226,6 +261,11 @@ export default class PetAbility extends UIAbility {
       await host.resize(24, 24);
       host.setWindowDecorVisible(false);
       host.setWindowTitleButtonVisible(false, false, false);
+      try {
+        host.setWindowBackgroundColor('#00000000');
+      } catch (e) {
+        hilog.info(DOMAIN, TAG, 'host setWindowBackgroundColor skipped');
+      }
       await host.setWindowTopmost(true);
       /*
        * 【Alt+Tab 修复，2026-11-23】桌宠窗口 Focusable=true + PetAbility 独立 mission
@@ -245,6 +285,15 @@ export default class PetAbility extends UIAbility {
       PetWindowHolder.sub = sub;
       await sub.resize(petSize, petSize);
       await sub.moveWindowTo(petX, petY);
+      const token: string = AppStorage.get<string>('dshLastHostToken') ?? '';
+      const bootstrapUrl: string = token.length > 0
+        ? origin + '/?token=' + encodeURIComponent(token) : '';
+      PetWindowHolder.pageReady = false;
+      PetWindowHolder.pageFailed = false;
+      PetWindowHolder.origin = origin;
+      PetWindowHolder.bootstrapUrl = bootstrapUrl;
+      PetWindowHolder.recovering = false;
+      PetWindowHolder.helperRecoveryUsed = false;
       AppStorage.setOrCreate<string>('dshPetUrl', url);
       await sub.setUIContent('pages/PetWeb');
       try {
@@ -252,25 +301,24 @@ export default class PetAbility extends UIAbility {
       } catch (e) {
         hilog.info(DOMAIN, TAG, 'setWindowBackgroundColor skipped');
       }
-      /*
-       * 桌宠只负责显示与指针交互，不接受键盘焦点（Alt+Tab 报告 §3：焦点落进来后
-       * 按键被 ArkWeb 消费、切换器反而接不住）。点击/拖拽仍由 setWindowTouchable 负责。
-       */
       try {
         await sub.setWindowFocusable(false);
       } catch (e) {
         const err = e as BusinessError;
         hilog.warn(DOMAIN, TAG, 'sub setWindowFocusable(false) failed: %{public}d', err.code);
       }
-      /*
-       * 【2026-12-07 启动闪双窗修复】宿主主窗由 startPetAbility 以 STARTUP_HIDE 启动
-       * （起即隐藏，系统不再按默认尺寸先亮一个整窗）。到这里宿主已缩成 24×24、
-       * 子窗已就位：先把宿主摆到宠物中心再显示，最后才亮子窗 —— 三个动作的顺序
-       * 保证任何时刻都不会出现「错位的小框」或「第二个可见整窗」。
-       */
+      await sub.setWindowTouchable(false).catch((e: BusinessError): void => {
+        hilog.warn(DOMAIN, TAG, 'sub setWindowTouchable(false) failed: %{public}d', e.code);
+      });
       await host.moveWindowTo(petX + Math.round((petSize - 24) / 2), petY + Math.round((petSize - 24) / 2));
       await host.showWindow();
       await sub.showWindow();
+      hilog.info(DOMAIN, TAG, 'pet transparent subwindow shown while helper mounts');
+      if (!await this.waitForPetPageReady(deadline)) {
+        hilog.warn(DOMAIN, TAG, '桌宠隐藏页在启动期限内未就绪');
+        this.context.terminateSelf().catch((_e: BusinessError): void => {});
+        return;
+      }
       hilog.info(DOMAIN, TAG, 'pet subwindow ready: %{public}s', url.split('?')[0]);
       this.syncHostUnderPet();
       this.syncTimer = setInterval((): void => {
@@ -363,6 +411,12 @@ export default class PetAbility extends UIAbility {
     this.hostWin = undefined;
     this.petSub = undefined;
     PetWindowHolder.sub = undefined;
+    PetWindowHolder.pageReady = false;
+    PetWindowHolder.pageFailed = false;
+    PetWindowHolder.origin = '';
+    PetWindowHolder.bootstrapUrl = '';
+    PetWindowHolder.recovering = false;
+    PetWindowHolder.helperRecoveryUsed = false;
   }
 
   onForeground(): void {

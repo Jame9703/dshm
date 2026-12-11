@@ -3,15 +3,16 @@ import { window, display } from '@kit.ArkUI';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { common } from '@kit.AbilityKit';
+import { url } from '@kit.ArkTS';
 import { PetWindowHolder } from './PetWindowHolder';
 
 const DOMAIN: number = 0xD004;
 const TAG: string = 'entry/pet';
-
 /** 与 dsh-pet preload.js 同名的桥；回调由 runJavaScript 调 __DSHM_PET_DELIVER__。 */
 class PetBridge {
   controller: webview.WebviewController | undefined = undefined;
   private interactive: boolean = true;
+  private pageActive: boolean = false;
   private busy: boolean = false;
   private touchableState: boolean = true;
   private pulseTimer: number = -1;
@@ -43,6 +44,9 @@ class PetBridge {
 
   setBounds(x: number, y: number, w: number, h: number, boxX: number, boxY: number,
     size: number, bottomPad: number, vx: number, vy: number, marginL: number, marginT: number): void {
+    if (!this.pageActive) {
+      return;
+    }
     const sub: window.Window | undefined = PetWindowHolder.sub;
     if (sub === undefined) {
       return;
@@ -107,6 +111,9 @@ class PetBridge {
   }
 
   setInteractive(v: boolean): void {
+    if (!this.pageActive) {
+      return;
+    }
     this.interactive = v;
     // 窗口常态可触：窗口已由 shim 收紧到「宠物∪可见UI+20px」，透明区点击损失不可感知；
     // 换取 hover 稳定（不再依赖 300ms 脉冲碰运气，点按/拖动/右键即时生效）。
@@ -115,12 +122,18 @@ class PetBridge {
   }
 
   setInputBusy(v: boolean): void {
+    if (!this.pageActive) {
+      return;
+    }
     this.busy = v;
     this.stopPulse();
     this.applyTouchable(true);
   }
 
   setInputRegions(json: string): void {
+    if (!this.pageActive) {
+      return;
+    }
     // 插件侧上报的可触区域统一以「宠物本体包围盒」为准（setBounds 已带 boxX/boxY/size），
     // 这里只作为触发点，不信任 json 的坐标系（插件可能传屏幕坐标或 DOM 坐标）。
     this.applyTouchableAreas();
@@ -129,7 +142,16 @@ class PetBridge {
   requestKeyboardFocus(): void {
   }
 
+  setPageActive(v: boolean): void {
+    this.pageActive = v;
+    this.stopPulse();
+    this.applyTouchable(v, true);
+  }
+
   openDshSite(url: string): void {
+    if (!this.pageActive) {
+      return;
+    }
     try {
       const ctx = getContext() as common.UIAbilityContext;
       ctx.openLink(url, { appLinkingOnly: false }).catch((e: BusinessError): void => {
@@ -144,6 +166,9 @@ class PetBridge {
   }
 
   deliverDisplays(): void {
+    if (!this.pageActive) {
+      return;
+    }
     const c: webview.WebviewController | undefined = this.controller;
     if (c === undefined) {
       return;
@@ -258,45 +283,175 @@ class PetBridge {
 @Component
 struct PetWeb {
   @StorageProp('dshPetUrl') private url: string = '';
-  private controller: webview.WebviewController = new webview.WebviewController();
+  @State private helperMounted: boolean = false;
+  private bootstrapUrl: string = '';
+  private origin: string = '';
+  private authController: webview.WebviewController = new webview.WebviewController();
+  private helperController: webview.WebviewController = new webview.WebviewController();
   private bridge: PetBridge = new PetBridge();
+  private authAttached: boolean = false;
+  private authGeneration: number = 0;
+  private alive: boolean = false;
+  private helperAttached: boolean = false;
+  private helperLoaded: boolean = false;
+  private helperEpoch: number = 0;
+  private readyTimer: number = -1;
+  private readyDeadline: number = 0;
+  private readyBusy: boolean = false;
 
   aboutToAppear(): void {
-    this.bridge.controller = this.controller;
+    this.alive = true;
+    this.origin = PetWindowHolder.origin;
+    this.bootstrapUrl = PetWindowHolder.bootstrapUrl;
+    this.helperMounted = this.bootstrapUrl.length === 0;
+    this.bridge.controller = this.helperController;
+    this.bridge.setPageActive(false);
   }
 
+  aboutToDisappear(): void {
+    this.alive = false;
+    this.authGeneration++;
+    this.bridge.setPageActive(false);
+    this.stopReadyProbe();
+  }
+
+  private isCleanRoot(href: string): boolean {
+    if (this.origin.length === 0) { return false; }
+    try { const target: url.URL = url.URL.parseURL(href); return target.origin === url.URL.parseURL(this.origin).origin && target.pathname === '/' && target.search.length === 0; }
+    catch (e) { return false; }
+  }
+  private sameOrigin(href: string): boolean {
+    try { return url.URL.parseURL(href).origin === url.URL.parseURL(this.origin).origin; }
+    catch (e) { return false; }
+  }
+  private isHelperUrl(href: string): boolean {
+    if (this.origin.length === 0) { return false; }
+    try { const target: url.URL = url.URL.parseURL(href); return target.origin === url.URL.parseURL(this.origin).origin && target.pathname.startsWith('/dsh-pet-native/'); }
+    catch (e) { return false; }
+  }
+  private interceptAuth(event: OnLoadInterceptEvent): boolean {
+    const href: string = event.data.getRequestUrl();
+    if (href === 'about:blank' || href === 'about:srcdoc') { return false; }
+    if (!this.sameOrigin(href)) { return true; }
+    if (!event.data.isMainFrame()) { return false; }
+    return href !== this.bootstrapUrl && !this.isCleanRoot(href);
+  }
+  private interceptHelper(event: OnLoadInterceptEvent): boolean {
+    const href: string = event.data.getRequestUrl();
+    if (href === 'about:blank' || href === 'about:srcdoc') { return false; }
+    if (!this.sameOrigin(href)) { return true; }
+    if (!event.data.isMainFrame()) { return false; }
+    return !this.isHelperUrl(href);
+  }
+  private beginAuth(): void {
+    if (!this.alive || !this.authAttached || this.helperMounted || this.bootstrapUrl.length === 0) { return; }
+    const generation: number = this.authGeneration + 1;
+    this.authGeneration = generation;
+    setTimeout((): void => {
+      if (!this.alive || !this.authAttached || this.helperMounted || generation !== this.authGeneration) { return; }
+      try { this.authController.loadUrl(this.bootstrapUrl); }
+      catch (e) { PetWindowHolder.pageFailed = true; hilog.warn(DOMAIN, TAG, 'pet auth navigation failed'); }
+    }, 50);
+  }
+  private authPageEnd(href: string): void {
+    if (!this.alive || this.helperMounted || !this.authAttached || !this.isCleanRoot(href)) { return; }
+    this.authGeneration++;
+    this.bootstrapUrl = '';
+    PetWindowHolder.bootstrapUrl = '';
+    AppStorage.setOrCreate<string>('dshLastHostToken', '');
+    try { this.authController.clearHistory(); } catch (e) { /* no history is harmless */ }
+    this.authAttached = false;
+    this.helperMounted = true;
+  }
+  private helperPageBegin(): void {
+    this.helperEpoch++;
+    this.helperLoaded = false;
+    this.readyBusy = false;
+    this.stopReadyProbe();
+    PetWindowHolder.pageReady = false;
+  }
+  private helperPageEnd(href: string): void {
+    if (!this.alive || !this.isHelperUrl(href)) { return; }
+    this.helperLoaded = true;
+    this.readyDeadline = Date.now() + 8000;
+    this.checkHelperRoot();
+  }
+  private checkHelperRoot(): void {
+    if (!this.helperAttached || !this.helperLoaded || this.readyBusy) { return; }
+    const epoch: number = this.helperEpoch;
+    this.readyBusy = true;
+    const script: string = "(function(){return location.pathname.indexOf('/dsh-pet-native/')===0&&!!document.getElementById('root')&&!!document.querySelector('script[src$=\"renderer.js\"]')?'1':'0'})()";
+    this.helperController.runJavaScript(script).then((value: string): void => {
+      this.readyBusy = false;
+      if (epoch !== this.helperEpoch || !this.helperLoaded) { return; }
+      if ((value === '1' || value === '"1"')) {
+        PetWindowHolder.pageReady = true;
+        this.bridge.setPageActive(true);
+        this.bridge.deliverDisplays();
+        this.bridge.refreshTouchableAreas();
+        return;
+      }
+      if (Date.now() >= this.readyDeadline) { PetWindowHolder.pageFailed = true; hilog.warn(DOMAIN, TAG, 'pet helper root readiness timeout'); }
+      else { this.scheduleRootCheck(epoch); }
+    }).catch((_e: BusinessError): void => {
+      this.readyBusy = false;
+      if (epoch !== this.helperEpoch || !this.helperLoaded) { return; }
+      if (Date.now() >= this.readyDeadline) { PetWindowHolder.pageFailed = true; hilog.warn(DOMAIN, TAG, 'pet helper root readiness unavailable'); }
+      else { this.scheduleRootCheck(epoch); }
+    });
+  }
+  private scheduleRootCheck(epoch: number): void {
+    this.readyTimer = setTimeout((): void => { this.readyTimer = -1; if (epoch === this.helperEpoch) { this.checkHelperRoot(); } }, 250);
+  }
+  private stopReadyProbe(): void { if (this.readyTimer >= 0) { clearTimeout(this.readyTimer); this.readyTimer = -1; } }
+
+  @Builder
+  private authSurface() {
+    Column() {
+      Web({ src: 'about:blank', controller: this.authController, incognitoMode: false })
+        .javaScriptAccess(true).domStorageAccess(true).fileAccess(false).backgroundColor(Color.Transparent)
+        .opacity(0).hitTestBehavior(HitTestMode.None).focusable(false)
+        .onControllerAttached((): void => {
+          this.authAttached = true;
+          this.beginAuth();
+        })
+        .onPageEnd((event: OnPageEndEvent): void => { this.authPageEnd(event.url); })
+        .onLoadIntercept((event: OnLoadInterceptEvent): boolean => this.interceptAuth(event))
+        .onHttpErrorReceive((event: OnHttpErrorReceiveEvent): void => {
+          if (event.request.isMainFrame() && event.response.getResponseCode() >= 400) { PetWindowHolder.pageFailed = true; }
+        })
+        .width('100%').height('100%')
+    }
+    .width('100%').height('100%')
+  }
+  @Builder
+  private helperSurface() {
+    Stack() {
+      Web({ src: this.url, controller: this.helperController, incognitoMode: false })
+        .javaScriptAccess(true).domStorageAccess(true).fileAccess(false).backgroundColor(Color.Transparent)
+        .javaScriptProxy({ object: this.bridge, name: '__DSHM_PET_BRIDGE__',
+          methodList: ['setBounds', 'setInteractive', 'setInputBusy', 'setInputRegions', 'requestKeyboardFocus', 'openDshSite', 'focusDshHost'],
+          controller: this.helperController })
+        .onControllerAttached((): void => {
+          this.helperAttached = true;
+          if (this.helperLoaded) { this.checkHelperRoot(); }
+        })
+        .onPageBegin((_event: OnPageBeginEvent): void => { this.helperPageBegin(); })
+        .onPageEnd((event: OnPageEndEvent): void => { this.helperPageEnd(event.url); })
+        .onLoadIntercept((event: OnLoadInterceptEvent): boolean => this.interceptHelper(event))
+        .onErrorReceive((event: OnErrorReceiveEvent): void => { if (event.request.isMainFrame()) { this.helperPageBegin(); PetWindowHolder.pageFailed = true; } })
+        .onHttpErrorReceive((event: OnHttpErrorReceiveEvent): void => {
+          if (event.request.isMainFrame() && event.response.getResponseCode() >= 400) { this.helperPageBegin(); PetWindowHolder.pageFailed = true; }
+        })
+        .onRenderExited((_event: OnRenderExitedEvent): void => { this.helperPageBegin(); PetWindowHolder.pageFailed = true; })
+        .width('100%').height('100%')
+    }
+    .width('100%').height('100%')
+  }
   build() {
     Stack() {
-      Web({ src: this.url, controller: this.controller })
-        .javaScriptAccess(true)
-        .domStorageAccess(true)
-        .fileAccess(false)
-        .backgroundColor(Color.Transparent)
-        .javaScriptProxy({
-          object: this.bridge,
-          name: '__DSHM_PET_BRIDGE__',
-          methodList: ['setBounds', 'setInteractive', 'setInputBusy', 'setInputRegions',
-            'requestKeyboardFocus', 'openDshSite', 'focusDshHost'],
-          controller: this.controller
-        })
-        .onPageEnd((): void => {
-          this.bridge.deliverDisplays();
-          this.bridge.refreshTouchableAreas();
-        })
-        .onHttpErrorReceive((event: OnHttpErrorReceiveEvent): void => {
-          // 插件未安装 / 路由未注册：主文档 4xx 直接收起宿主，不留空白窗。
-          if (event.request.isMainFrame() && event.response.getResponseCode() >= 400) {
-            hilog.warn(DOMAIN, TAG, 'pet page http %{public}d，退出 PetAbility',
-              event.response.getResponseCode());
-            (getContext(this) as common.UIAbilityContext).terminateSelf()
-              .catch((_e: BusinessError): void => {});
-          }
-        })
-        .width('100%')
-        .height('100%')
+      if (this.helperMounted) { this.helperSurface() } else { this.authSurface() }
     }
-    .width('100%')
-    .height('100%')
-    .backgroundColor(Color.Transparent)
+    .width('100%').height('100%').backgroundColor(Color.Transparent)
   }
 }

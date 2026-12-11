@@ -6,4 +6,10 @@ export class PetWindowHolder {
   static boxX: number = -1;
   static boxY: number = -1;
   static boxSize: number = 0;
+  static pageReady: boolean = false;
+  static pageFailed: boolean = false;
+  static origin: string = '';
+  static bootstrapUrl: string = '';
+  static recovering: boolean = false;
+  static helperRecoveryUsed: boolean = false;
 }

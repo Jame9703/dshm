@@ -636,6 +636,7 @@ export default class EntryAbility extends UIAbility {
   /** 连续失败拍数（qP2-8：Host 未起时据此退避到 `PET_POLL_IDLE_MS`）。 */
   private petPollFailures: number = 0;
   private petQueryBusy: boolean = false;
+  private petStartProbeBusy: boolean = false;
   private petHttp: http.HttpRequest = http.createHttp();
   private pendingAuthReturnWant: Want | undefined = undefined;
   /** 窗口记忆（preferences 句柄），onWindowStageCreate 时 attach */
@@ -3082,10 +3083,11 @@ const dataDir: string = resolveHostDataDir(ctx.filesDir, !isHandheldForm());
       const localHasDesktop: boolean =
         /"display"\s*:\s*"(desktop|both)"/.test(localConfig);
       if (localHasDesktop && !this.petStarted) {
-        this.startPetAbility();
+        this.ensurePetAbilityStarted();
       } else if (!localHasDesktop && this.petStarted) {
         this.petStarted = false;
       }
+      this.schedulePetPoll(PET_POLL_MS);
       return;
     }
     const base: string = AppStorage.get<string>('dshLastHostUrl') ?? '';
@@ -3114,9 +3116,7 @@ const dataDir: string = resolveHostDataDir(ctx.filesDir, !isHandheldForm());
       const hasDesktop: boolean = answered
         && /"display"\s*:\s*"(desktop|both)"/.test(body);
       if (hasDesktop && !this.petStarted) {
-        // 注意：不要在这里先置 petStarted——startPetAbility 自带同一守卫，
-        // 先置 true 会让它直接 return，PetAbility 永远起不来。
-        this.startPetAbility();
+        this.ensurePetAbilityStarted();
       } else if (!hasDesktop && this.petStarted) {
         // PetAbility 自己也会轮询并在无桌面宠物时退出；这里复位，便于用户再次开启。
         this.petStarted = false;
@@ -3130,36 +3130,91 @@ const dataDir: string = resolveHostDataDir(ctx.filesDir, !isHandheldForm());
     });
   }
 
+  /** 先等宿主注册透明 Helper 路由，再用当前 Host 地址启动隔离进程。 */
+  private ensurePetAbilityStarted(): void {
+    if (this.petStarted || this.petStartProbeBusy || !this.petWatchActive || isHandheldForm()) {
+      return;
+    }
+    const base: string = AppStorage.get<string>(KEY_HOST_URL) ?? '';
+    const tokenState: string = AppStorage.get<string>(KEY_HOST_TOKEN_STATE) ?? 'pending';
+    if (base.length === 0 || (tokenState !== 'found' && tokenState !== 'absent')) {
+      return;
+    }
+    const token: string = tokenState === 'found' ? AppStorage.get<string>(KEY_HOST_TOKEN) ?? '' : '';
+    const origin: string = base.endsWith('/') ? base.substring(0, base.length - 1) : base;
+    this.petStartProbeBusy = true;
+    this.petHttp.request(origin + '/dsh-pet-native/probe.html', {
+      method: http.RequestMethod.GET,
+      connectTimeout: 1000,
+      readTimeout: 1000,
+      expectDataType: http.HttpDataType.STRING
+    }).then((resp: http.HttpResponse): void => {
+      this.petStartProbeBusy = false;
+      const currentBase: string = AppStorage.get<string>(KEY_HOST_URL) ?? '';
+      const currentTokenState: string = AppStorage.get<string>(KEY_HOST_TOKEN_STATE) ?? 'pending';
+      const currentToken: string = currentTokenState === 'found'
+        ? AppStorage.get<string>(KEY_HOST_TOKEN) ?? '' : '';
+      if (!this.petWatchActive || this.petStarted || resp.responseCode !== 200 ||
+        currentBase !== base || currentTokenState !== tokenState || currentToken !== token) {
+        return;
+      }
+      const currentConfig: string = this.localPetConfigText();
+      if (currentConfig.length > 0 && !/"display"\s*:\s*"(desktop|both)"/.test(currentConfig)) {
+        return;
+      }
+      this.startPetAbility();
+    }).catch((_e: BusinessError): void => {
+      this.petStartProbeBusy = false;
+    });
+  }
+
   /** 启动 dsh-pet 桌面宿主 Ability（仅 PC/2in1）。 */
   private startPetAbility(): void {
     if (this.petStarted || isHandheldForm()) {
       return;
     }
+    const hostUrl: string = AppStorage.get<string>(KEY_HOST_URL) ?? '';
+    const tokenState: string = AppStorage.get<string>(KEY_HOST_TOKEN_STATE) ?? 'pending';
+    if (hostUrl.length === 0 || (tokenState !== 'found' && tokenState !== 'absent')) {
+      return;
+    }
+    const hostToken: string = tokenState === 'found' ? AppStorage.get<string>(KEY_HOST_TOKEN) ?? '' : '';
     this.petStarted = true;
     try {
       const want: Want = {
         bundleName: this.context.abilityInfo.bundleName,
         abilityName: 'PetAbility',
-        moduleName: 'entry'
+        moduleName: 'entry',
+        parameters: {
+          dshPetHostUrl: hostUrl,
+          dshPetHostToken: hostToken
+        }
       };
       /*
-       * 【2026-12-07 启动闪双窗修复】裸 startAbility 会让 PetAbility 的宿主主窗按系统
-       * 默认尺寸先显示出来（直到 setup() 才缩成 24×24），启动期闪出第二个整窗。
-       * STARTUP_HIDE 让宿主窗起即隐藏，由 PetAbility.setup() 在缩窗、摆位完成后自行
-       * showWindow（与 StatusBarTray.hold 拉托盘后台 Ability 的既有写法同一模式）。
+       * STARTUP_SHOW 需要与 NEW_PROCESS_ATTACH_TO_PARENT 成对；API 26 的 startSelf() 在设备上
+       * 返回不支持，因此使用原生 StartOptions 的浮窗支持、24px 初始尺寸和关闭启动动画。
+       * Want 只在本应用内部把当前 Host 地址/token 交给 exported=false 的 PetAbility。
        */
       const options: StartOptions = {
-        startupVisibility: contextConstant.StartupVisibility.STARTUP_HIDE
+        processMode: contextConstant.ProcessMode.NEW_PROCESS_ATTACH_TO_PARENT,
+        startupVisibility: contextConstant.StartupVisibility.STARTUP_SHOW,
+        supportWindowModes: [bundleManager.SupportWindowMode.FLOATING],
+        windowWidth: 24,
+        windowHeight: 24,
+        minWindowWidth: 1,
+        minWindowHeight: 1,
+        withAnimation: false,
+        startWindowBackgroundColor: '#00000000'
       };
       this.context.startAbility(want, options).then((): void => {
         hilog.info(DOMAIN, TAG, 'dsh-pet 桌面宿主已启动');
       }).catch((e: BusinessError): void => {
         this.petStarted = false;
-        hilog.warn(DOMAIN, TAG, 'dsh-pet 桌面宿主启动失败：%{public}d %{public}s', e.code, e.message);
+        hilog.warn(DOMAIN, TAG, 'dsh-pet Ability 启动失败 code=%{public}d', e.code);
       });
     } catch (e) {
       this.petStarted = false;
-      hilog.warn(DOMAIN, TAG, 'dsh-pet 桌面宿主启动异常');
+      hilog.warn(DOMAIN, TAG, 'dsh-pet Ability 同步启动异常');
     }
   }
 
