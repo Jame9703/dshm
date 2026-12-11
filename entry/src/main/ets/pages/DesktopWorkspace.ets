@@ -44,7 +44,7 @@ import type { DesktopDocumentViewState } from '../desktop/DesktopDocumentZoomMod
 import lazy { DesktopChangesPane } from '../desktop/DesktopChangesPane';
 import { DesktopChangeLocation, DesktopChangeTarget } from '../desktop/DesktopArtifacts';
 import { DesktopOriginalSkin } from '../desktop/DesktopOriginalSkin';
-import type { DesktopSidebarSkinArtwork } from '../desktop/DesktopOriginalSkin';
+import type { DesktopOriginalSkinArtwork } from '../desktop/DesktopOriginalSkin';
 import { DesktopPlanPreviewPane } from '../desktop/DesktopPlanPreviewPane';
 import { desktopSubmittedPlanTitle } from '../desktop/DesktopPlan';
 import type { DesktopPlanDocument } from '../desktop/DesktopPlan';
@@ -572,7 +572,7 @@ struct DesktopWorkspace {
   private manualOrders: Map<string, string[]> = new Map<string, string[]>();
   private sidebarExpansionLoaded: boolean = false;
   @State private sidebarCollapsed: boolean = false;
-  @State private sidebarSkinArtwork: DesktopSidebarSkinArtwork = { swag: '', corner: '' };
+  @State private originalSkinArtwork: DesktopOriginalSkinArtwork = { swag: '', corner: '', composerLace: '' };
   /** 当前是否因为窗口太窄而被自动收起；窗口变宽时按用户上次的手动选择恢复。 */
   @State private sidebarAutoCollapsed: boolean = false;
   /** 用户拖出来的侧栏宽度；0 表示还没拖过，按窗口比例自适应。 */
@@ -10339,7 +10339,7 @@ struct DesktopWorkspace {
   private SidebarSkinCorner(x: number, y: number) {
     Column()
       .width(62).height(62)
-      .backgroundImage(this.sidebarSkinArtwork.corner)
+      .backgroundImage(this.originalSkinArtwork.corner)
       .backgroundImageSize({ width: 130, height: 130 })
       .backgroundImagePosition(Alignment.TopEnd)
       .clip(true).scale({ x: x, y: y })
@@ -10368,7 +10368,7 @@ struct DesktopWorkspace {
   @Builder
   private SidebarSkinSwag() {
     Stack({ alignContent: Alignment.TopStart }) {
-      Image(this.sidebarSkinArtwork.swag)
+      Image(this.originalSkinArtwork.swag)
         .width('105%').height('100%').objectFit(ImageFit.Fill).draggable(false)
         .hitTestBehavior(HitTestMode.None).accessibilityLevel('no-hide-descendants')
     }.width('100%').height(Math.max(54, Math.min(this.sidebarTrackWidth * 0.2575, 94)))
@@ -10378,7 +10378,7 @@ struct DesktopWorkspace {
   @Builder
   private Sidebar() {
     Stack({ alignContent: Alignment.BottomStart }) {
-      if (!this.sidebarCollapsed && !this.sidebarFading && this.sidebarSkinArtwork.corner.length > 0) {
+      if (!this.sidebarCollapsed && !this.sidebarFading && this.originalSkinArtwork.corner.length > 0) {
         this.SidebarSkinCorners()
       }
       this.SidebarContent()
@@ -10523,7 +10523,7 @@ struct DesktopWorkspace {
             }
           })
         }
-        if (!this.sidebarCollapsed && !this.sidebarFading && this.sidebarSkinArtwork.swag.length > 0) {
+        if (!this.sidebarCollapsed && !this.sidebarFading && this.originalSkinArtwork.swag.length > 0) {
           this.SidebarSkinSwag()
         }
         this.SidebarAccountMenu()
@@ -10548,6 +10548,7 @@ struct DesktopWorkspace {
       if (this.workbenchSessionId().length > 0) {
         Column() {
           DesktopConversationPane({
+            composerSkinLace: this.originalSkinArtwork.composerLace,
             settledLinkFocusOwner: this.pageActive && this.pageVisible && this.panel === 'session' &&
               !this.settingsOpen && !this.accountOnboarding.visible && this.quotaDialogToken < 0 ?
               this.workbenchSessionId() : '',
@@ -12269,10 +12270,11 @@ struct DesktopWorkspace {
                       launchUrl: this.hostUrl,
                       appearance: this.appearance,
                       host: this.data.actions,
-                      onSidebarArtwork: (artwork: DesktopSidebarSkinArtwork): void => {
-                        if (this.sidebarSkinArtwork.swag !== artwork.swag ||
-                          this.sidebarSkinArtwork.corner !== artwork.corner) {
-                          this.sidebarSkinArtwork = artwork;
+                      onArtwork: (artwork: DesktopOriginalSkinArtwork): void => {
+                        if (this.originalSkinArtwork.swag !== artwork.swag ||
+                          this.originalSkinArtwork.corner !== artwork.corner ||
+                          this.originalSkinArtwork.composerLace !== artwork.composerLace) {
+                          this.originalSkinArtwork = artwork;
                         }
                       }
                     })

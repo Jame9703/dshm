@@ -169,6 +169,12 @@ const COMPOSER_TOOLBAR_COMPACT_WIDTH: number = 560;
 const COMPOSER_TOOLBAR_BUTTON: number = 32;
 const COMPOSER_PERMISSION_COMPACT_WIDTH: number = 220;
 const COMPOSER_MAX_HEIGHT: number = 336;
+// 原版 Maid Atelier 输入卡蕾丝：三块 54×33 的贴图段（左右横向平铺、中间单图），
+// 原版左右各内缩 53；窄卡先收内缩，超出部分由 12 高的可视窗口裁掉。
+const COMPOSER_SKIN_LACE_SEGMENT: number = 54;
+const COMPOSER_SKIN_LACE_TILE_HEIGHT: number = 33;
+const COMPOSER_SKIN_LACE_INSET: number = 53;
+const COMPOSER_SKIN_LACE_VISIBLE: number = 12;
 // WebUI 的 --dsh-chat-content-width 默认 748px；正文列宽与它取齐。
 const EMBEDDED_CONTENT_MAX: number = 748;
 const EMBEDDED_DOCK_MAX: number = 688;
@@ -255,6 +261,8 @@ export struct DesktopConversationPane {
   @Prop composerUploadAllowed: boolean = false;
   /** The page can record one waiting intent even though the host cannot send yet. */
   @Prop composerIntentAllowed: boolean = false;
+  /** 原版 Maid Atelier 输入卡顶部的蕾丝贴图（data URI）；空串表示不渲染。 */
+  @Prop composerSkinLace: string = '';
   /**
    * Parent-owned copy for a send the user already made while the host was still
    * booting. It occupies the tail slot of the live reply, so real streamed output
@@ -4679,6 +4687,34 @@ export struct DesktopConversationPane {
   }
 
   @Builder
+  private ComposerSkinLace() {
+    if (this.composerSkinLace.length > 0) {
+      Row({ space: 16 }) {
+        Column().layoutWeight(1).height(COMPOSER_SKIN_LACE_VISIBLE)
+          .backgroundImage(this.composerSkinLace, ImageRepeat.X)
+          .backgroundImageSize({ width: COMPOSER_SKIN_LACE_SEGMENT, height: COMPOSER_SKIN_LACE_TILE_HEIGHT })
+          .backgroundImagePosition({ x: -4, y: 0 })
+          .hitTestBehavior(HitTestMode.None)
+        Column().width(COMPOSER_SKIN_LACE_SEGMENT).height(COMPOSER_SKIN_LACE_VISIBLE)
+          .backgroundImage(this.composerSkinLace)
+          .backgroundImageSize({ width: COMPOSER_SKIN_LACE_SEGMENT, height: COMPOSER_SKIN_LACE_TILE_HEIGHT })
+          .backgroundImagePosition(Alignment.Top)
+          .hitTestBehavior(HitTestMode.None)
+        Column().layoutWeight(1).height(COMPOSER_SKIN_LACE_VISIBLE)
+          .backgroundImage(this.composerSkinLace, ImageRepeat.X)
+          .backgroundImageSize({ width: COMPOSER_SKIN_LACE_SEGMENT, height: COMPOSER_SKIN_LACE_TILE_HEIGHT })
+          .backgroundImagePosition(Alignment.TopEnd)
+          .hitTestBehavior(HitTestMode.None)
+      }
+      .width('100%').height(COMPOSER_SKIN_LACE_VISIBLE)
+      .padding({ left: Math.min(COMPOSER_SKIN_LACE_INSET, this.composerContentWidth() / 8),
+        right: Math.min(COMPOSER_SKIN_LACE_INSET, this.composerContentWidth() / 8) })
+      .clip(true).opacity(0.38)
+      .hitTestBehavior(HitTestMode.None).accessibilityLevel('no-hide-descendants')
+    }
+  }
+
+  @Builder
   private Composer(inTabBar: boolean) {
     // WebUI 的输入卡（InputBar.module.css 的 .card）用 gap: 12px 分隔文本区与按钮行，
     // 卡片圆角取 --dsw-radius-panel（base.css 里是 28px）。原生此前是 6 与 20。
@@ -4901,6 +4937,7 @@ export struct DesktopConversationPane {
     .backgroundColor(inTabBar ? Color.Transparent : $r('app.color.workspace_panel'))
     .shadow({ radius: 14, offsetY: 4, color: $r('app.color.desktop_composer_shadow'), fill: false })
     .systemMaterial(inTabBar ? this.composerSystemMaterial : undefined)
+    .overlay(this.ComposerSkinLace(), { align: Alignment.Top })
     .clip(inTabBar)
     .allowDrop(DESKTOP_ATTACHMENT_DROP_TYPES)
     .onKeyEvent((event: KeyEvent): boolean => this.stopShortcutKey(event, 'composer'))

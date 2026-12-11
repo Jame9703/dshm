@@ -23,10 +23,11 @@ import { DESKTOP_WORKSPACE_SKIN_IMAGE_CHARS, DESKTOP_WORKSPACE_SKIN_READ,
  *   · 整层 `HitTestMode.None` 且 `no-hide-descendants`，父 / 子都不接管原生输入与辅助树。
  */
 
-/** 原版皮肤在同一份探针里顺带给出的侧栏顶饰图。 */
-export interface DesktopSidebarSkinArtwork {
+/** 原版皮肤在同一份探针里顺带给出的侧栏顶饰图与输入框花边。 */
+export interface DesktopOriginalSkinArtwork {
   swag: string;
   corner: string;
+  composerLace: string;
 }
 
 const MAID_SKIN_PLUGIN: string = '@smalltailqwq/dsh-client-ui-skin-maid-atelier';
@@ -45,8 +46,8 @@ export struct DesktopOriginalSkin {
   @Prop @Watch('reload') launchUrl: string = '';
   @Prop @Watch('reload') appearance: string = '';
   host?: DesktopHostActions;
-  /** 背景收口成功时把同一代的实际侧栏顶饰交回宿主；默认空操作。 */
-  onSidebarArtwork: (artwork: DesktopSidebarSkinArtwork) => void = (): void => {};
+  /** 背景收口成功时把同一代的实际侧栏顶饰与输入框花边交回宿主；默认空操作。 */
+  onArtwork: (artwork: DesktopOriginalSkinArtwork) => void = (): void => {};
 
   @State private backdrop: string = '';
   @State private trim: string = '';
@@ -65,6 +66,7 @@ export struct DesktopOriginalSkin {
   private deadline: number = 0;
   private artworkSwag: string = '';
   private artworkCorner: string = '';
+  private artworkComposerLace: string = '';
 
   aboutToAppear(): void {
     this.alive = true;
@@ -81,7 +83,7 @@ export struct DesktopOriginalSkin {
     this.webMounted = false;
     this.backdrop = '';
     this.trim = '';
-    this.emitArtwork('', '');
+    this.emitArtwork('', '', '');
   }
 
   /** 换宿主 / 换地址 / 换外观都从零开始：旧代次立刻作废，旧图先清掉。 */
@@ -98,7 +100,7 @@ export struct DesktopOriginalSkin {
     this.webMounted = false;
     this.backdrop = '';
     this.trim = '';
-    this.emitArtwork('', '');
+    this.emitArtwork('', '', '');
     const generation: number = this.generation;
     const host: DesktopHostActions | undefined = this.host;
     const launchUrl: string = this.launchUrl;
@@ -117,13 +119,15 @@ export struct DesktopOriginalSkin {
   }
 
   /** 只在实际值变化时回调，重复读数不触发宿主更新。 */
-  private emitArtwork(swag: string, corner: string): void {
-    if (swag === this.artworkSwag && corner === this.artworkCorner) {
+  private emitArtwork(swag: string, corner: string, composerLace: string): void {
+    if (swag === this.artworkSwag && corner === this.artworkCorner &&
+      composerLace === this.artworkComposerLace) {
       return;
     }
     this.artworkSwag = swag;
     this.artworkCorner = corner;
-    this.onSidebarArtwork({ swag: swag, corner: corner });
+    this.artworkComposerLace = composerLace;
+    this.onArtwork({ swag: swag, corner: corner, composerLace: composerLace });
   }
 
   /** 只认已启用、同代次的皮肤插件；插件不在就什么都不挂。 */
@@ -251,6 +255,7 @@ export struct DesktopOriginalSkin {
     const trim: string = skinImage(getString(value, 'trim') ?? '');
     const swag: string = skinImage(getString(value, 'sidebarSwag') ?? '');
     const corner: string = skinImage(getString(value, 'sidebarCorner') ?? '');
+    const composerLace: string = skinImage(getString(value, 'composerLace') ?? '');
     if (backdrop.length === 0) {
       this.discard();
       return;
@@ -264,7 +269,7 @@ export struct DesktopOriginalSkin {
     this.target = '';
     this.backdrop = backdrop;
     this.trim = trim;
-    this.emitArtwork(swag, corner);
+    this.emitArtwork(swag, corner, composerLace);
   }
 
   /** 主文档只认同源，且不是空页 / srcdoc。 */

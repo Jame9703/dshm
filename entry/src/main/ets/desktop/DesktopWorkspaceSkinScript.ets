@@ -2,7 +2,7 @@
 const MAX_SKIN_IMAGE_BYTES: number = 384 * 1024;
 export const DESKTOP_WORKSPACE_SKIN_IMAGE_CHARS: number = Math.ceil(MAX_SKIN_IMAGE_BYTES / 3) * 4 + 32;
 const FAILED: string =
-  '{"state":"failed","backdrop":"","trim":"","sidebarSwag":"","sidebarCorner":""}';
+  '{"state":"failed","backdrop":"","trim":"","sidebarSwag":"","sidebarCorner":"","composerLace":""}';
 
 export function desktopWorkspaceSkinStart(origin: string, appearance: string): string {
   return `(function () {
@@ -10,7 +10,7 @@ export function desktopWorkspaceSkinStart(origin: string, appearance: string): s
     globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__ = 'workspace-skin';
     const appearance = ${JSON.stringify(appearance)};
     const limit = ${MAX_SKIN_IMAGE_BYTES};
-    let result = { state: 'pending', backdrop: '', trim: '', sidebarSwag: '', sidebarCorner: '' };
+    let result = { state: 'pending', backdrop: '', trim: '', sidebarSwag: '', sidebarCorner: '', composerLace: '' };
     let fetching = false;
 
     function hideWorkbench() {
@@ -85,9 +85,10 @@ export function desktopWorkspaceSkinStart(origin: string, appearance: string): s
         readImage(backdrop),
         optional(style.getPropertyValue('--maid-top-trim-art')),
         laceOff ? '' : optional(style.getPropertyValue('--maid-sidebar-swag-art')),
-        optional(style.getPropertyValue('--maid-sidebar-corner-art'))
-      ]).then(([background, ornament, swag, corner]) => {
-        result = { state: 'ready', backdrop: background, trim: ornament, sidebarSwag: swag, sidebarCorner: corner };
+        optional(style.getPropertyValue('--maid-sidebar-corner-art')),
+        optional(style.getPropertyValue('--maid-composer-lace-art'))
+      ]).then(([background, ornament, swag, corner, lace]) => {
+        result = { state: 'ready', backdrop: background, trim: ornament, sidebarSwag: swag, sidebarCorner: corner, composerLace: lace };
       }).catch(() => { result.state = 'failed'; });
     }
 
