@@ -14,7 +14,9 @@ const addonId = 'original-qa-addon';
 function boot(source, mode, fixture = {}) {
   const attributes = new Map();
   const cleanups = [];
-  const rows = [{ options: { id: addonId, label: () => 'QA controls', order: 9 } }];
+  const rows = fixture.rows ?? [
+    { module: 'third-party-qa', options: { id: addonId, label: () => 'QA controls', order: 9 } },
+  ];
   const node = {
     setAttribute: (key, value) => attributes.set(key, value),
     removeAttribute: (key) => attributes.delete(key),
@@ -30,7 +32,8 @@ function boot(source, mode, fixture = {}) {
       if (typeof stop === 'function') cleanups.push(stop);
     },
     slots: {
-      entries: (name) => name === 'settings.section' ? rows : [],
+      entries: (name) => name === 'settings.section' ? fixture.rawRows ?? rows : [],
+      entriesOfSlot: (name) => name === 'settings.section' ? rows : [],
       subscribe: () => () => {},
       inject: (_name, register) => register(),
       register: (entry, body) => {
@@ -73,11 +76,29 @@ function check(source) {
     assert.equal(outside.panel, undefined);
     assert.equal(outside.api, undefined);
   }
-  const { api, panel, active } = boot(source, 'settings');
+  const officialModule = '@deepseek-ai/dsh-client-ui-settings-general';
+  const moduleAnchor = '/* DSHM_BUNDLED_WEB_MODULES */ []';
+  assert.equal(source.split(moduleAnchor).length, 2);
+  const packed = source.replace(moduleAnchor, JSON.stringify([officialModule]));
+  const row = (module, id, label, order) => ({ module, options: { id, label, order } });
+  const rows = [
+    row(officialModule, 'general', 'General', 0),
+    row(officialModule, 'models', 'Models', 1),
+    row(undefined, 'unknown-owner', 'Unknown', 2),
+    row('third-party-qa', 'account', 'External account', 11),
+    row('third-party-qa', addonId, () => 'QA controls', 9),
+  ];
+  const rawRows = [...rows, row('third-party-shadow', 'models', 'Shadowed Models', 0)];
+  const { api, panel, active } = boot(packed, 'settings', { rows, rawRows });
   assert.equal(active, panel.key);
   assert.equal(api.snapshot().ready, false);
   assert.equal(api.snapshot().sections[0].label, 'QA controls');
+  assert.deepEqual(owned(api.snapshot().sections.map((section) => section.id)), [addonId, 'account']);
+  assert.equal(api.select('general'), false);
+  assert.equal(api.select('models'), false);
+  assert.equal(api.select('unknown-owner'), false);
   assert.equal(api.select('unregistered'), false);
+  assert.equal(api.select('account'), true, 'a third-party registration can win an existing id');
   assert.equal(api.select(addonId), true);
   let factory;
   let caller;
@@ -87,6 +108,8 @@ function check(source) {
   assert.equal(api.snapshot().ready, true);
   caller.close();
   assert.equal(api.snapshot().closeRequested, true);
+  rows[4] = row(officialModule, addonId, 'Now bundled', 9);
+  assert.equal(api.select(addonId), false, 'selection must recheck ownership after the directory was shown');
 }
 
 /*

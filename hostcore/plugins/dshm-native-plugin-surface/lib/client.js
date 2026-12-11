@@ -816,14 +816,10 @@ function resolveLabel(entry) {
 }
 
 /**
- * 从槽位台账现读分区目录。
+ * 从槽位台账现读 ArkUI 插件设置页的分区目录。
  *
- * 与官方设置外壳的投影逐条对齐（ui-settings-general src/client/index.ts:208-224）：
- * 用 `entries()`（不是 `entriesOfSlot()`）、丢掉没有 id 的条目、按 `order` 升序
- * （JS `sort` 稳定 ⇒ 同 order 保持注册顺序）、label 现解析。
- *
- * 没有包名白名单：第三方插件的 `settings.section` 注册与内置分区完全同构，
- * `options.module` 不参与筛选。
+ * 采用 `entriesOfSlot` 的生效项，保留第三方分区的注册顺序、order 和当前标签。
+ * 随包分区由 ArkUI 设置页承接。无法读取生效项时返回空目录。
  *
  * @param ctx - 客户端根上下文。
  * @returns `[{id, label}]`（原生契约字段，不含 order）。
@@ -831,15 +827,20 @@ function resolveLabel(entry) {
 function readCatalog(ctx) {
 	let entries = [];
 	try {
-		entries = ctx.slots.entries(SECTION_SLOT) || [];
+		entries = ctx.slots.entriesOfSlot(SECTION_SLOT);
 	} catch (error) {
-		entries = [];
+		return [];
 	}
+	if (!Array.isArray(entries)) return [];
 	const rows = [];
+	const seen = new Set();
 	for (const entry of entries) {
 		const options = entry !== null && entry !== undefined ? entry.options : undefined;
 		const id = options !== undefined && typeof options.id === 'string' ? options.id : '';
-		if (id.length === 0) continue;
+		if (id.length === 0 || seen.has(id)) continue;
+		// 同 id 先锁定生效项，避免把被遮蔽的第三方分区带回。
+		seen.add(id);
+		if (!isExternalWebModule(entry.module)) continue;
 		const order = options !== undefined && typeof options.order === 'number' ? options.order : 0;
 		rows.push({ id, order, label: resolveLabel(entry) });
 	}
@@ -924,6 +925,8 @@ function makeBridge(ctx) {
 		select(id) {
 			const target = typeof id === 'string' ? id : '';
 			if (target.length === 0) return false;
+			// 插件可能在目录显示后卸载或让出同名分区。
+			syncCatalog(ctx);
 			if (!state.catalog.some((row) => row.id === target)) return false;
 			if (state.selected !== target) state.selected = target;
 			if (state.closeRequested === true) state.closeRequested = false;

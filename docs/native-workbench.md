@@ -25,9 +25,11 @@
 
 ### ArkTS 设置中的原版插件页面（2026-12-10）
 
-在「设置」中选择「插件界面」，然后选择插件注册的设置分区。分区名称与选择控件由 ArkTS 设置面板呈现。右侧嵌入同一宿主的原版运行时，使用官方的 `settings.section.view` 工厂渲染插件组件。
+在「设置」中选择「插件界面」，可以打开第三方插件实际生效的设置分区。分区名称与选择控件由 ArkTS 设置面板呈现，组件正文由同一 Host 的 `settings.section.view` 渲染。通用、模型、Agent 预设、插件管理、账号和远程连接等随包分区从各自的 ArkUI 入口打开。独立 WebUI 仍使用自己的设置目录。
 
 MatePad Edge 的隔离 QA 包已验证原版 Better Sidebar 0.33.0 的「侧边卡片」出现在原生设置内。宿主自己的预览版说明在嵌入视图中跳过，普通 WebUI 沿用引导。辅助功能树验证了原生设置容器和插件正文同时存在，并且启动授权参数未出现在其中。
+
+MatePad Edge 复核了原生模型设置和同一 Host 的 Better Sidebar 设置页之间的往返。隔离浏览器验证独立 WebUI 可打开官方模型分区，并用 Better Sidebar 0.33.0 的原版开关写入设置、恢复原值。两项验收均无模型调用。证据见 `dist/acceptance/20261211-third-party-settings-sections/`。
 
 2026-12-11，普通浏览器用未经改动的 Better Sidebar 验证 `agentOpenTools` 经宿主进入原生 ArkTS 模型，并复位到精确默认值。证据见 `dist/acceptance/20261211-tool-log-perf/plugin-setting-browser-model.json`。
 
