@@ -89,6 +89,55 @@ function check(source) {
   assert.equal(api.snapshot().closeRequested, true);
 }
 
+/*
+ * 通用设置扩展（mode `general-extensions`）：
+ *   · 复用 settings 载体，但目录固定选中 `general`，sections 保持为空；
+ *   · 全局 `__DSHM_NATIVE_GENERAL_EXTENSIONS__` 现读 `entriesOfSlot()`：库存 interaction
+ *     组因仍有未镜像子项而保留，第三方 custom 组原样保留；
+ *   · interaction 子项里 stock `shortcuts` 属已镜像组合被排除，只留第三方 `qa`；
+ *   · 卸载后全局桥、根属性与订阅一并撤掉。
+ */
+function checkGeneralExtensions(source) {
+  const groupSlot = 'settings.general.group';
+  const interactionSlot = 'settings.general.group.interaction.item';
+  const slots = {
+    entriesOfSlot: (name) => {
+      if (name === groupSlot) return [
+        { module: '@deepseek-ai/dsh-client-ui-settings-general', options: { id: 'interaction' } },
+        { module: 'third-party-qa', options: { id: 'custom' } },
+      ];
+      if (name === interactionSlot) return [
+        { module: '@deepseek-ai/dsh-client-ui-shortcuts', options: { id: 'shortcuts' } },
+        { module: 'third-party-qa', options: { id: 'qa' } },
+      ];
+      return [];
+    },
+    entries: () => [],
+    subscribe: () => () => {},
+    inject: (_name, register) => register(),
+    register: () => () => {},
+  };
+  const state = boot(source, 'general-extensions', { ctx: { slots } });
+  const snapshot = state.api.snapshot();
+  assert.equal(snapshot.mode, 'general-extensions');
+  assert.equal(snapshot.selected, 'general');
+  assert.equal(snapshot.sections.length, 0);
+
+  const bridge = state.sandbox.__DSHM_NATIVE_GENERAL_EXTENSIONS__;
+  assert.equal(typeof bridge, 'object', 'the general extensions bridge must exist in its mode');
+  const groupIds = owned(bridge.groupIds());
+  assert.equal(groupIds.includes('interaction'), true, 'a stock group with live items must stay');
+  assert.equal(groupIds.includes('custom'), true, 'a third-party group must stay');
+  assert.deepEqual(owned(bridge.itemIds(interactionSlot)), ['qa'],
+    'mirrored stock items must be excluded, third-party items kept');
+
+  for (const stop of state.cleanups) stop();
+  assert.equal(state.sandbox.__DSHM_NATIVE_GENERAL_EXTENSIONS__, undefined, 'the bridge must be removed on unload');
+  assert.equal(state.sandbox.__DSHM_NATIVE_PLUGIN_SURFACE__, undefined);
+  assert.equal(state.sandbox.document.documentElement.getAttribute('data-dshm-native-plugin-surface'), null,
+    'the root mode attribute must be removed on unload');
+}
+
 function checkDock(source) {
   let attempts = 0;
   let open = false;
@@ -2277,6 +2326,7 @@ for (const mode of [undefined, 'settings', 'right-dock', 'main-panel', 'session-
 }
 assert.throws(() => settingsEmbedOnboardingSource('changed upstream selector'));
 check(original);
+checkGeneralExtensions(original);
 checkDock(original);
 checkMainPanel(original);
 checkSessionHeader(original);
@@ -2302,7 +2352,7 @@ checkSessionHeaderPatch();
 checkSessionHeaderPanelPatch();
 if (process.argv.includes('--self-test')) {
   const mutants = [
-    original.replace('if (mode === MODE_SETTINGS) {', 'if (true) {'),
+    original.replace('if (mode === MODE_SETTINGS || mode === MODE_GENERAL_EXTENSIONS) {', 'if (true) {'),
     original.replace("const SECTION_VIEW_FACTORY = 'settings.section.view';",
       "const SECTION_VIEW_FACTORY = 'settings.invalid.view';"),
   ];

@@ -191,6 +191,7 @@ const SECTION_VIEW_FACTORY = 'settings.section.view';
 
 /** 载体一：原生设置页。 */
 const MODE_SETTINGS = 'settings';
+const MODE_GENERAL_EXTENSIONS = 'general-extensions';
 
 /** 载体二：原生右侧坞页签（只显示上游 `rightbar`）。 */
 const MODE_RIGHT_DOCK = 'right-dock';
@@ -811,6 +812,7 @@ function sameCatalog(left, right) {
  * @param ctx - 客户端根上下文。
  */
 function syncCatalog(ctx) {
+	if (activeMode === MODE_GENERAL_EXTENSIONS) return;
 	const next = readCatalog(ctx);
 	const catalogChanged = !sameCatalog(state.catalog, next);
 	if (catalogChanged) state.catalog = next;
@@ -850,8 +852,10 @@ function ensurePanel(ctx) {
  */
 function snapshot() {
 	return {
-		mode: MODE_SETTINGS,
+		mode: activeMode,
 		ready: state.ready === true,
+		error: state.ready && activeMode === MODE_GENERAL_EXTENSIONS
+			&& globalThis[GENERAL_EXTENSIONS_GLOBAL]?.groupIds().length === 0 ? 'general-extensions-empty' : '',
 		sections: state.catalog.map((row) => ({ id: row.id, label: row.label })),
 		selected: state.selected,
 		closeRequested: state.closeRequested === true
@@ -4938,12 +4942,170 @@ function removeStyles() {
 }
 
 /**
+ * 通用设置扩展的辅助逻辑。
+ * 只做筛选与订阅：不接线仓库、不执行渲染、不写任何全局变量。
+ * liveEntries(ctx, slot) 由已有的插槽运行时提供，返回该插槽胜出的注册项。
+ */
+
+const GENERAL_EXTENSIONS_GLOBAL = "__DSHM_NATIVE_GENERAL_EXTENSIONS__";
+
+const STOCK_GROUP_SLOT = "settings.general.group";
+const STOCK_SETTINGS_MODULE = "@deepseek-ai/dsh-client-ui-settings-general";
+
+// 库存分组 id 与子插槽的对应关系。
+const STOCK_ITEM_SLOTS = Object.freeze({
+  general: "settings.general.item",
+  display: "settings.general.group.display.item",
+  interaction: "settings.general.group.interaction.item",
+  notifications: "settings.general.group.notifications.item",
+  data: "settings.general.group.data.item",
+  updates: "settings.general.group.updates.item",
+});
+
+const CHILD_SLOTS = Object.freeze(Object.values(STOCK_ITEM_SLOTS));
+const CHILD_SLOT_SET = new Set(CHILD_SLOTS);
+
+// 已镜像到原生插槽的精确 module/id 组合；只有这些组合会被排除。
+const MIRRORED_PAIRS = Object.freeze([
+  ["@deepseek-ai/dsh-client-locale", "language"],
+  ["@deepseek-ai/dsh-client-ui-theme", "appearance"],
+  ["@deepseek-ai/dsh-client-ui-theme", "font-size"],
+  ["@deepseek-ai/dsh-client-ui-permission-presets", "permission"],
+  ["@deepseek-ai/dsh-client-ui-shortcuts", "shortcuts"],
+  ["@deepseek-ai/dsh-client-ui-chat", "transcript-view"],
+  ["@deepseek-ai/dsh-client-ui-chat", "performance-usage"],
+  ["@deepseek-ai/dsh-client-ui-settings-general", "developer-tools"],
+  ["@deepseek-ai/dsh-client-ui-settings-general", "current-version"],
+  ["@deepseek-ai/dsh-client-ui-settings-general", "desktop-update-channel"],
+]);
+
+const MIRRORED_KEYS = new Set(
+  MIRRORED_PAIRS.map(([moduleId, itemId]) => `${moduleId}\u0000${itemId}`)
+);
+
+function isMirrored(moduleId, itemId) {
+  return MIRRORED_KEYS.has(`${moduleId}\u0000${itemId}`);
+}
+
+function owns(object, key) {
+  return Object.prototype.hasOwnProperty.call(object, key);
+}
+
+function createGeneralExtensions(ctx) {
+  const listeners = new Set();
+  const disposers = [];
+  let version = 0;
+  let disposed = false;
+
+  function notify() {
+    if (disposed) return;
+    version += 1;
+    for (const listener of Array.from(listeners)) {
+      try {
+        listener();
+      } catch {
+        // 单个订阅者出错不影响其他订阅者
+      }
+    }
+  }
+
+  function itemIds(slot) {
+    if (!CHILD_SLOT_SET.has(slot)) return [];
+
+    const ids = [];
+    const seen = new Set();
+    for (const entry of liveEntries(ctx, slot)) {
+      const id = entry.options.id;
+      if (typeof id !== "string" || seen.has(id)) continue;
+      if (isMirrored(entry.module, id)) continue;
+      seen.add(id);
+      ids.push(id);
+    }
+    return ids;
+  }
+
+  function groupIds() {
+    const ids = [];
+    const seen = new Set();
+    for (const entry of liveEntries(ctx, STOCK_GROUP_SLOT)) {
+      const id = entry.options.id;
+      if (typeof id !== "string" || seen.has(id)) continue;
+
+      // 库存分组只在仍有未镜像子项时显示；
+      // 插件自定义分组（包括同 id 的胜出替换）一律保留。
+      if (
+        entry.module === STOCK_SETTINGS_MODULE &&
+        owns(STOCK_ITEM_SLOTS, id) &&
+        itemIds(STOCK_ITEM_SLOTS[id]).length === 0
+      ) {
+        continue;
+      }
+
+      seen.add(id);
+      ids.push(id);
+    }
+    return ids;
+  }
+
+  function subscribe(listener) {
+    if (disposed || typeof listener !== "function") return () => {};
+    listeners.add(listener);
+    return () => {
+      listeners.delete(listener);
+    };
+  }
+
+  function getVersion() {
+    return version;
+  }
+
+  function track(register, ...args) {
+    try {
+      const off = register(...args);
+      if (typeof off === "function") disposers.push(off);
+    } catch {
+      // 单个插槽订阅失败时继续尝试其余插槽
+    }
+  }
+
+  const slots = ctx && ctx.slots;
+  if (slots && typeof slots.subscribe === "function") {
+    const subscribeSlot = slots.subscribe.bind(slots);
+    track(subscribeSlot, STOCK_GROUP_SLOT, notify);
+    for (const slot of CHILD_SLOTS) track(subscribeSlot, slot, notify);
+  }
+
+  const locale = ctx && ctx.locale;
+  if (locale && typeof locale.subscribe === "function") {
+    track(locale.subscribe.bind(locale), notify);
+  }
+
+  function dispose() {
+    if (disposed) return;
+    disposed = true;
+    for (const off of disposers.splice(0)) {
+      try {
+        off();
+      } catch {
+        // 单个清理失败不影响其余清理
+      }
+    }
+    listeners.clear();
+  }
+
+  return {
+    api: { groupIds, itemIds, subscribe, getVersion },
+    dispose,
+  };
+}
+
+/**
  * 设置模式（第一轮载体）：专用 main 面板 + 官方 `settings.section.view`。
  * 行为与上一轮逐字节等价，唯一的改动是搬进独立函数。
  * @param ctx - 客户端根上下文。
  */
-function applySettingsMode(ctx) {
-	activeMode = MODE_SETTINGS;
+function applySettingsMode(ctx, mode = MODE_SETTINGS) {
+	activeMode = mode;
 
 	installStyles();
 	const bridge = makeBridge(ctx);
@@ -4952,9 +5114,15 @@ function applySettingsMode(ctx) {
 	// 插件卸载（ctx 销毁）时原样撤掉，不留全局残留。
 	ctx.effect(() => {
 		const root = typeof document !== 'undefined' && document !== null ? document.documentElement : null;
-		if (root !== null) root.setAttribute(MODE_ATTR, MODE_SETTINGS);
+		if (root !== null) root.setAttribute(MODE_ATTR, mode);
 		const previous = globalThis[SURFACE_GLOBAL];
 		globalThis[SURFACE_GLOBAL] = bridge;
+		const general = mode === MODE_GENERAL_EXTENSIONS ? createGeneralExtensions(ctx) : null;
+		if (general !== null) {
+			globalThis[GENERAL_EXTENSIONS_GLOBAL] = general.api;
+			state.selected = 'general';
+			state.catalog = [];
+		}
 		let offCatalog = () => {};
 		let offLocale = () => {};
 		try {
@@ -4972,6 +5140,10 @@ function applySettingsMode(ctx) {
 		return () => {
 			offCatalog();
 			offLocale();
+			if (general !== null) {
+				if (globalThis[GENERAL_EXTENSIONS_GLOBAL] === general.api) delete globalThis[GENERAL_EXTENSIONS_GLOBAL];
+				general.dispose();
+			}
 			if (globalThis[SURFACE_GLOBAL] === bridge) delete globalThis[SURFACE_GLOBAL];
 			if (root !== null) root.removeAttribute(MODE_ATTR);
 			// 卸载后不要把状态留给下一次：ready 必须重新由挂载置真
@@ -6189,8 +6361,8 @@ function applySidebarSessionDetailsMode(ctx) {
  */
 function apply(ctx) {
 	const mode = readMode();
-	if (mode === MODE_SETTINGS) {
-		applySettingsMode(ctx);
+	if (mode === MODE_SETTINGS || mode === MODE_GENERAL_EXTENSIONS) {
+		applySettingsMode(ctx, mode);
 		return;
 	}
 	if (mode === MODE_RIGHT_DOCK) {

@@ -148,6 +148,11 @@ export const DESKTOP_NATIVE_PLUGIN_MODE_SESSION_PANEL: string = 'session-panel';
  * 会话与注入值不符时隐藏正文并等超时，绝不把别的会话的输入区扩展画出来。
  */
 export const DESKTOP_NATIVE_PLUGIN_MODE_COMPOSER_DOCK: string = 'composer-dock';
+/**
+ * 通用扩展设置页：沿用 `settings` 的同源沙箱 ArkWeb 与主区外壳（标题 / 返回 / 失败重试），
+ * 但目录与侧栏重复文本不画，空目录只落到一句简单本地化空文案。
+ */
+export const DESKTOP_NATIVE_PLUGIN_MODE_GENERAL_EXTENSIONS: string = 'general-extensions';
 
 /** sidebar-more 允许的两个精确动作；其余字符串一律视为未知动作丢弃。 */
 export const DESKTOP_NATIVE_PLUGIN_SIDEBAR_ACTION_BROWSE: string = 'browse-plugins';
@@ -290,6 +295,9 @@ export function desktopNativePluginSurfaceMode(value: string): string {
   }
   if (value === DESKTOP_NATIVE_PLUGIN_MODE_COMPOSER_DOCK) {
     return DESKTOP_NATIVE_PLUGIN_MODE_COMPOSER_DOCK;
+  }
+  if (value === DESKTOP_NATIVE_PLUGIN_MODE_GENERAL_EXTENSIONS) {
+    return DESKTOP_NATIVE_PLUGIN_MODE_GENERAL_EXTENSIONS;
   }
   return DESKTOP_NATIVE_PLUGIN_MODE_SETTINGS;
 }
@@ -761,6 +769,8 @@ export struct DesktopNativePluginSurface {
   @State private assistantStale: boolean = false;
   /** 会话级选项浮层的可显示原生空态（页面针对精确会话报告 `hero-options-empty` / `sidebar-session-details-empty`）。 */
   @State private optionsEmpty: boolean = false;
+  /** 通用扩展页的原生空态（页面 ready 且报告 `general-extensions-empty`）。 */
+  @State private generalExtensionsEmpty: boolean = false;
   /** 本次浮层锁定的助手消息（文档开始注入与快照比对都用这一份）。 */
   private assistantTargetId: string = '';
   private assistantTargetJson: string = '';
@@ -847,6 +857,7 @@ export struct DesktopNativePluginSurface {
     this.assistantEmpty = false;
     this.assistantStale = false;
     this.optionsEmpty = false;
+    this.generalExtensionsEmpty = false;
     this.assistantTargetId = '';
     this.assistantTargetJson = '';
     this.actionCardId = '';
@@ -952,6 +963,11 @@ export struct DesktopNativePluginSurface {
   /** 原版会话输入区扩展：与 hero-options 同 kind 的会话级透明浮层。 */
   private composerDockMode(): boolean {
     return desktopNativePluginSurfaceMode(this.mode) === DESKTOP_NATIVE_PLUGIN_MODE_COMPOSER_DOCK;
+  }
+
+  /** 通用扩展设置页：沿用 settings 的同源 ArkWeb 与主区外壳，只换标题 / 返回与空态。 */
+  private generalExtensionsMode(): boolean {
+    return desktopNativePluginSurfaceMode(this.mode) === DESKTOP_NATIVE_PLUGIN_MODE_GENERAL_EXTENSIONS;
   }
 
   /** 会话级选项浮层（新会话选项 / 侧栏会话插件详情 / 输入区扩展）：共用同一套外壳与正文闸门。 */
@@ -1297,6 +1313,16 @@ export struct DesktopNativePluginSurface {
     if (this.sessionPanelMode()) {
       this.applySessionPanelSnapshot(snapshot);
       return;
+    }
+    // 通用扩展页只把 `general-extensions-empty` 当可显示结论：ready 时用简单本地化空文案，
+    // 其余 ready 仍走通用就绪；未就绪继续隐藏，交给超时兜底。
+    if (this.generalExtensionsMode()) {
+      this.generalExtensionsEmpty = snapshot.ready && snapshot.error === 'general-extensions-empty';
+      if (this.generalExtensionsEmpty) {
+        this.bodyReady = false;
+        this.surfaceState = STATE_READY;
+        return;
+      }
     }
     if (!snapshot.ready) {
       // 原版表为空（无菜单可投影）或页面自带自定义内容：自动退回 `shell-overlay`，让原版 React 菜单照常可达。
@@ -2029,6 +2055,9 @@ export struct DesktopNativePluginSurface {
     if (mode === DESKTOP_NATIVE_PLUGIN_MODE_COMPOSER_DOCK) {
       return $r('app.string.desktop_native_plugin_composer_dock_title');
     }
+    if (mode === DESKTOP_NATIVE_PLUGIN_MODE_GENERAL_EXTENSIONS) {
+      return $r('app.string.desktop_native_plugin_general_extensions');
+    }
     if (mode === DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY ||
       mode === DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU || this.sidebarMoreMode()) {
       return $r('app.string.desktop_native_plugin_shell_title');
@@ -2253,6 +2282,13 @@ export struct DesktopNativePluginSurface {
         this.surfaceState === STATE_READY) {
         this.assistantCloseButton()
       }
+    } else if (this.generalExtensionsMode() && this.generalExtensionsEmpty) {
+      Column() {
+        Text($r('app.string.desktop_native_plugin_general_extensions_empty'))
+          .fontSize(13).fontColor($r('sys.color.font_secondary')).textAlign(TextAlign.Center)
+          .padding({ left: 24, right: 24 })
+      }.width('100%').height('100%').justifyContent(FlexAlign.Center)
+      .hitTestBehavior(HitTestMode.None)
     } else if (this.surfaceState === STATE_LOADING) {
       Column({ space: 10 }) {
         Progress({ value: 25, total: 100, type: ProgressType.Linear }).width(160)
@@ -2288,11 +2324,15 @@ export struct DesktopNativePluginSurface {
     const mode: string = desktopNativePluginSurfaceMode(this.mode);
     return mode === DESKTOP_NATIVE_PLUGIN_MODE_MAIN_PANEL ||
       mode === DESKTOP_NATIVE_PLUGIN_MODE_CONVERSATION_VIEWS ||
-      mode === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_HEADER;
+      mode === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_HEADER ||
+      mode === DESKTOP_NATIVE_PLUGIN_MODE_GENERAL_EXTENSIONS;
   }
 
   private backButtonId(): string {
     const mode: string = desktopNativePluginSurfaceMode(this.mode);
+    if (mode === DESKTOP_NATIVE_PLUGIN_MODE_GENERAL_EXTENSIONS) {
+      return 'desktopGeneralExtensionsClose';
+    }
     if (mode === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_HEADER) {
       return 'desktopNativePluginSessionClose';
     }
@@ -2330,7 +2370,7 @@ export struct DesktopNativePluginSurface {
             .onClick((): void => { this.onClose(); })
         }
       }.width('100%').alignItems(VerticalAlign.Center)
-      if (this.sections.length > 0) {
+      if (this.sections.length > 0 && !this.generalExtensionsMode()) {
         Flex({ direction: FlexDirection.Row, wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start }) {
           ForEach(this.sections, (row: DesktopNativePluginSection): void => {
             Button(safeDesktopNativePluginLabel(row.label, row.id), { buttonStyle: ButtonStyleMode.NORMAL })
@@ -2347,7 +2387,8 @@ export struct DesktopNativePluginSurface {
           }, (row: DesktopNativePluginSection): string => row.id)
         }.width('100%')
       } else if (this.catalogReady &&
-        desktopNativePluginSurfaceMode(this.mode) !== DESKTOP_NATIVE_PLUGIN_MODE_SESSION_HEADER) {
+        desktopNativePluginSurfaceMode(this.mode) !== DESKTOP_NATIVE_PLUGIN_MODE_SESSION_HEADER &&
+        !this.generalExtensionsMode()) {
         // 会话工具页的可切换分区是可选项：页面 ready 而没有分区就只是"没有可切换项"，
         // 不能把一句"尚未提供分区"盖在原版工具页上（会话头部浮层因此不显示这行）。
         Text(this.emptyRes())
@@ -2383,6 +2424,9 @@ export struct DesktopNativePluginSurface {
     if (this.conversationViewsMode()) {
       return this.bodyReady ? 1 : 0;
     }
+    if (this.generalExtensionsMode() && this.generalExtensionsEmpty) {
+      return 0;
+    }
     return this.surfaceState === STATE_READY ? 1 : 0;
   }
 
@@ -2397,6 +2441,9 @@ export struct DesktopNativePluginSurface {
     if (this.conversationViewsMode()) {
       return this.bodyReady ? HitTestMode.Default : HitTestMode.None;
     }
+    if (this.generalExtensionsMode() && this.generalExtensionsEmpty) {
+      return HitTestMode.None;
+    }
     return this.surfaceState === STATE_READY ? HitTestMode.Default : HitTestMode.None;
   }
 
@@ -2409,6 +2456,9 @@ export struct DesktopNativePluginSurface {
     }
     if (this.conversationViewsMode()) {
       return this.bodyReady;
+    }
+    if (this.generalExtensionsMode() && this.generalExtensionsEmpty) {
+      return false;
     }
     return this.surfaceState === STATE_READY;
   }
@@ -2428,6 +2478,9 @@ export struct DesktopNativePluginSurface {
     }
     if (this.conversationViewsMode()) {
       return this.bodyReady;
+    }
+    if (this.generalExtensionsMode() && this.generalExtensionsEmpty) {
+      return false;
     }
     return true;
   }

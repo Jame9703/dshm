@@ -58,6 +58,7 @@ import { patchNativePluginSidebarSessionDetails } from './lib/native-plugin-side
 import { patchNativePluginAssistantActions } from './lib/native-plugin-assistant-actions.mjs';
 import { patchNativePluginAssistantHistory } from './lib/native-plugin-assistant-history.mjs';
 import { patchNativePluginSessionPanel } from './lib/native-plugin-session-panel.mjs';
+import { patchNativePluginGeneralExtensions } from './lib/native-plugin-general-extensions.mjs';
 import { patchOpenInAppReveal } from './lib/open-in-app-reveal.mjs';
 import { prepareSpreadsheetPreview } from './lib/spreadsheet-preview.mjs';
 import { patchTerminalFont } from './lib/terminal-font.mjs';
@@ -6349,6 +6350,10 @@ const authorityWriters = patchAuthorityWriters(STAGE, log);
 patchTerminalFont(STAGE);
 /* 设置页隐藏「打开配置文件」（2026-12-07）：鸿蒙没有可用的外部打开通道。 */
 patchSettingsNoDocumentAction(STAGE);
+/* 原生通用设置扩展面（mode `general-extensions`）：GeneralSection 保留 stock groups/标题/卡片，
+   只按 bridge.groupIds() 过滤；六个 group 只按 bridge.itemIds(slot) 逐 id 调用原始 renderSlot。
+   必须排在 settings-handoff 的整文件哈希复核与 no-doc 之后，否则会打乱上游哈希。 */
+patchNativePluginGeneralExtensions(STAGE, log);
 patchWebCancellation(STAGE);
 /*
  * 【报告 3 ③】构建期自签名**必须放在最后、pack() 之前**。
