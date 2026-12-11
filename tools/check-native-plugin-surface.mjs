@@ -384,13 +384,15 @@ function checkNativeMenu(source) {
   let observer = null;
   const listeners = new Set();
   const views = [
-    { id: 'p/rename', label: 'Rename' },
+    { id: 'p/rename', label: 'Rename', commandId: 'session.rename' },
     { id: 'p/export', label: 'Export', separatorBefore: true, children: [
       { id: 'p/export/pdf', label: 'PDF', icon: { key: 'file', src: 'https://example.invalid/file.svg' } },
       { id: 'p/export/zip', label: 'Zip', disabled: true },
     ] },
     { id: 'p/archive', label: 'Archive', disabled: true, checked: true, danger: true },
   ];
+  let shortcutRows = [{ id: 'session.rename', keys: ['Ctrl', 'Alt', 'G'] }];
+  const shortcutListeners = new Set();
   const resolution = {
     source: {
       getSnapshot: () => views,
@@ -416,6 +418,15 @@ function checkNativeMenu(source) {
       },
     },
     ctx: {
+      shortcuts: {
+        catalog: {
+          getSnapshot: () => shortcutRows,
+          subscribe: (run) => {
+            shortcutListeners.add(run);
+            return () => { shortcutListeners.delete(run); };
+          },
+        },
+      },
       contextMenus: {
         active: { getSnapshot: () => (menuPopup ? { kind: 'sessionHeader', value: { sessionId: 'fixture-session' } } : null) },
         registeredKinds: { getSnapshot: () => ['sessionHeader'] },
@@ -466,6 +477,22 @@ function checkNativeMenu(source) {
   assert.equal(snapshot.menuItems[3].disabled, true);
   assert.equal(snapshot.menuItems[4].checked, true);
   assert.equal(snapshot.menuItems[4].danger, true);
+  // stock commandId 原样交给原生：有命令的行带真实 id，没命令的行是空串。
+  assert.equal(snapshot.menuItems[0].commandId, 'session.rename');
+  assert.equal(snapshot.menuItems[1].commandId, '');
+  assert.equal(snapshot.menuItems[2].commandId, '');
+  assert.equal(snapshot.menuItems[0].shortcutLabel, 'Ctrl Alt G');
+  assert.equal(snapshot.menuItems[1].shortcutLabel, '');
+  assert.equal(shortcutListeners.size, 1, 'the open menu must subscribe to the shortcut catalog');
+
+  // 只靠 catalog 订阅刷新已开菜单：不重新 resolve、不重新打开。
+  shortcutRows = [{ id: 'session.rename', keys: ['Ctrl', 'G'] }];
+  for (const run of Array.from(shortcutListeners)) run();
+  snapshot = state.api.snapshot();
+  assert.equal(snapshot.menuItems[0].shortcutLabel, 'Ctrl G');
+  assert.equal(snapshot.menuItems[1].shortcutLabel, '');
+  assert.equal(snapshot.menuItems[0].commandId, 'session.rename', 'a keycap refresh must keep the stock commandId');
+  assert.equal(resolveCalls, 1, 'a shortcut update must not resolve the menu again');
 
   // 子项、禁用项都不是可执行叶子。
   assert.equal(state.api.select('p/export'), false);

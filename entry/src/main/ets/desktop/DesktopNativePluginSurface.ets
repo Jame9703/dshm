@@ -3,6 +3,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { KeyCode } from '@kit.InputKit';
 import { url } from '@kit.ArkTS';
 import { getArray, getBoolean, getNumber, getRecord, getString, parseJson } from 'connection';
+import { DesktopShortcutRow, desktopShortcutLabels } from './DesktopShortcuts';
 
 /**
  * 原生设置里的「原始插件接口」宿主（DesktopNativePluginSurface）。
@@ -180,6 +181,10 @@ export interface DesktopNativePluginMenuItem {
   id: string;
   parentId: string;
   label: string;
+  /** 页面可选的原版键帽提示（stock keys 由空格连接）；空串表示原版没有键提示。 */
+  shortcutLabel: string;
+  /** 页面给出的原生命令 id（如 `session.new`）；只用于按原生 binding 精确匹配显示，空串表示无对应命令。 */
+  commandId: string;
   /** 页面可选的行说明（如原版命令描述）；空串表示没有。 */
   detail: string;
   disabled: boolean;
@@ -578,7 +583,8 @@ export function sameDesktopNativePluginMenuItems(left: DesktopNativePluginMenuIt
   for (let i = 0; i < left.length; i++) {
     const a: DesktopNativePluginMenuItem = left[i];
     const b: DesktopNativePluginMenuItem = right[i];
-    if (a.id !== b.id || a.parentId !== b.parentId || a.label !== b.label || a.detail !== b.detail ||
+    if (a.id !== b.id || a.commandId !== b.commandId || a.parentId !== b.parentId || a.label !== b.label ||
+      a.shortcutLabel !== b.shortcutLabel || a.detail !== b.detail ||
       a.disabled !== b.disabled || a.checked !== b.checked || a.danger !== b.danger ||
       a.separatorBefore !== b.separatorBefore || a.hasChildren !== b.hasChildren ||
       a.iconKey !== b.iconKey) {
@@ -664,6 +670,8 @@ export function parseDesktopNativePluginSnapshot(text: string): DesktopNativePlu
       id: id,
       parentId: parentId,
       label: safeDesktopNativePluginLabel(getString(menuRows[i], 'label') ?? '', ''),
+      commandId: safeDesktopNativePluginLabel(getString(menuRows[i], 'commandId') ?? '', ''),
+      shortcutLabel: safeDesktopNativePluginLabel(getString(menuRows[i], 'shortcutLabel') ?? '', ''),
       detail: safeDesktopNativePluginLabel(getString(menuRows[i], 'detail') ?? '', ''),
       disabled: getBoolean(menuRows[i], 'disabled') ?? false,
       checked: getBoolean(menuRows[i], 'checked') ?? false,
@@ -713,6 +721,7 @@ export struct DesktopNativePluginSurface {
   onSidebarAction: (action: string, prompt: string, sessionId: string) => void =
     (_action: string, _prompt: string, _sessionId: string): void => {};
   @Prop compact: boolean = false;
+  @Prop nativeShortcutRows: DesktopShortcutRow[] = [];
 
   @State private surfaceState: string = STATE_UNAVAILABLE;
   @State private sections: DesktopNativePluginSection[] = [];
@@ -1125,6 +1134,8 @@ export struct DesktopNativePluginSurface {
             id: itemId,
             parentId: typeof entry.parentId === "string" ? entry.parentId : "",
             label: typeof entry.label === "string" ? entry.label : "",
+            commandId: typeof entry.commandId === "string" ? entry.commandId : "",
+            shortcutLabel: typeof entry.shortcutLabel === "string" ? entry.shortcutLabel : "",
             detail: typeof entry.detail === "string" ? entry.detail : "",
             disabled: entry.disabled === true,
             checked: entry.checked === true,
@@ -1621,6 +1632,39 @@ export struct DesktopNativePluginSurface {
 
   private menuRowId(id: string): string {
     return 'desktopNativePluginMenuRow-' + id;
+  }
+
+  /**
+   * 按 id 从当前 @State 菜单模型取回一行。
+   * ForEach 的行键只按 id 复用，行内 label / 快捷键因此通过 id 读回**实时**模型，
+   * 快照换新时能重绘而不换键、不丢键盘焦点。
+   */
+  private menuItemById(id: string): DesktopNativePluginMenuItem | undefined {
+    for (let i = 0; i < this.menuItems.length; i++) {
+      if (this.menuItems[i].id === id) {
+        return this.menuItems[i];
+      }
+    }
+    return undefined;
+  }
+
+  /** 行的实时 label（与快照解析同一套净化 / 截断边界）；id 已消失时退回调用方给的快照值。 */
+  private menuRowLabel(id: string, fallbackLabel: string): string {
+    const live: DesktopNativePluginMenuItem | undefined = this.menuItemById(id);
+    return safeDesktopNativePluginLabel(live !== undefined ? live.label : fallbackLabel, id);
+  }
+
+  /** 行的实时键帽提示；原版没有给出时为空串，调用方据此不渲染。 */
+  private menuShortcutLabel(id: string): string {
+    const live: DesktopNativePluginMenuItem | undefined = this.menuItemById(id);
+    if (live === undefined || !live.commandId) {
+      return live?.shortcutLabel ?? '';
+    }
+    const native = this.nativeShortcutRows.find((row: DesktopShortcutRow): boolean => row.id === live.commandId);
+    if (native === undefined) {
+      return live.shortcutLabel;
+    }
+    return native.occupiedBy ? '' : desktopShortcutLabels(native.binding).join(' + ');
   }
 
   /** 当前浏览层级的父 id；空串即顶层。 */
@@ -2393,7 +2437,7 @@ export struct DesktopNativePluginSurface {
         }
         if (item.detail.length > 0) {
           Column({ space: 0 }) {
-            Text(safeDesktopNativePluginLabel(item.label, item.id))
+            Text(this.menuRowLabel(item.id, item.label))
               .width('100%').maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
               .fontSize(13).lineHeight(20).fontWeight(400)
               .fontColor(item.danger ? $r('app.color.workspace_status_error') : $r('sys.color.font_primary'))
@@ -2402,10 +2446,19 @@ export struct DesktopNativePluginSurface {
               .fontSize(11).lineHeight(16).fontColor($r('sys.color.font_tertiary'))
           }.layoutWeight(1).alignItems(HorizontalAlign.Start)
         } else {
-          Text(safeDesktopNativePluginLabel(item.label, item.id))
+          Text(this.menuRowLabel(item.id, item.label))
             .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
             .fontSize(13).lineHeight(20).fontWeight(400)
             .fontColor(item.danger ? $r('app.color.workspace_status_error') : $r('sys.color.font_primary'))
+        }
+        if (this.menuShortcutLabel(item.id).length > 0) {
+          // 只展示原版已有的键帽提示，不新增任何快捷键绑定；小字号、次要色、单行省略。
+          Text(this.menuShortcutLabel(item.id))
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+            .constraintSize({ maxWidth: 96 })
+            .fontSize(11).lineHeight(16)
+            .fontColor($r('sys.color.font_tertiary'))
+            .key('desktopNativePluginMenuShortcut-' + item.id)
         }
         if (item.hasChildren) {
           Image($r('app.media.dsh_browser_chevron_right_outline')).width(14).height(14)
@@ -2423,7 +2476,7 @@ export struct DesktopNativePluginSurface {
     .enabled(!item.disabled)
     .focusable(!item.disabled)
     .opacity(item.disabled ? 0.45 : 1)
-    .accessibilityText(safeDesktopNativePluginLabel(item.label, item.id))
+    .accessibilityText(this.menuRowLabel(item.id, item.label))
     .accessibilityDescription(item.detail)
     .accessibilitySelected(item.checked)
     .onHover((hovered: boolean): void => {
@@ -2534,7 +2587,8 @@ export struct DesktopNativePluginSurface {
         Scroll() {
           Column({ space: 0 }) {
             ForEach(this.currentMenuItems(), (item: DesktopNativePluginMenuItem, index: number): void => {
-              this.nativeMenuRow(item, index)
+              // 行键仍只按 id：label / 快捷键在行内按 id 读回实时模型，换内容不换键、不丢焦点。
+              this.nativeMenuRow(this.menuItemById(item.id) ?? item, index)
             }, (item: DesktopNativePluginMenuItem): string => item.id)
           }.width('100%')
         }

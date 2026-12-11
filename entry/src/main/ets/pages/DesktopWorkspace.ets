@@ -12168,6 +12168,7 @@ struct DesktopWorkspace {
   private PluginShellOverlay() {
     DesktopNativePluginSurface({ launchUrl: this.hostUrl, mode: this.pluginShellMode,
       sessionId: this.pluginShellSession, menuTarget: this.pluginShellTarget,
+      nativeShortcutRows: this.shortcutBindings,
       onClose: (): void => { this.closePluginShellOverlay(); },
       onPickOriginalAttachment: (session: string): void => { this.pickOriginalAttachmentFromCommandMenu(session); },
       onShowOriginalMenu: (): void => { this.showOriginalPluginMenu(); },

@@ -93,6 +93,8 @@ MatePad Edge 的隔离 QA 包用合成会话验证了原版 Markdown 复制与 S
 
 「原版插件操作」读取 WebUI 上下文菜单注册表，使用 ArkUI 呈现菜单名称、顺序、禁用状态、勾选状态、分隔线和子菜单。选择菜单项后，由当前会话的原版动作处理。动作产生的原版弹窗或提示可以继续显示，菜单也可以打开原版界面。
 
+原版上下文菜单按真实 commandId 对齐有效快捷键。ArkUI 已有绑定的菜单项显示原生实际组合，未绑定与冲突的组合不显示，原生未定义的命令沿用 WebUI 目录提示。MatePad Edge 隔离同版 QA 在重命名、标为未读、分叉与归档四组见到实际原生组合，重命名经原版对话框打开并取消。Windows 原版 WebUI 同目标与嵌入投影的四组提示一致，0 次改名且 0 次模型调用。证据见 `dist/acceptance/20261211-native-menu-shortcuts/` 的 `browser-candidate.json` 与 `device-candidate.json`。
+
 「插件接口」根据已启用插件的 Loader 条目匹配宿主设置命名空间。原生设置行使用宿主公开的字段类型、选项和写入权限，并通过现有设置流程带修订号写回。插件自定义设置页面可以从「原版 Web UI」打开。
 
 使用合成会话验证了原版 Markdown 复制动作只执行一次，原版提示仍能显示。在 MatePad Edge 的隔离 QA 包中，修改并恢复了 Better Sidebar 0.33.0 的 `autoOpenSubagent`，两次均收到宿主写入回执。

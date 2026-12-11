@@ -2316,34 +2316,78 @@ function applyShellOverlayMode(ctx) {
  * 不把 stock 合成的 `id:separator` 伪项混进表里。图标只传 `icon.key`，**不传**
  * `icon.src`（URL 由 stock 渲染器自己决定，原生不需要也不应该拿到任意 URL）。
  *
+ * `commandId` 原样透出（stock 契约字段，缺省空串）：原生可拿它对齐 ArkUI 自己已有
+ * 键绑定的同 commandId 项（ArkWeb 被 stock shortcuts 识别成 web:linux、没有默认时，
+ * 原生仍能按这个字段命中自己的绑定）。这里**只读**，不改写任何绑定。
+ *
+ * `commandId` 精确命中 stock shortcuts catalog 的条目时，额外带 `shortcutLabel`：
+ * 只读 catalog 里已经绑好的展示键，剔除无效项后用普通空格连接，**不新增/改写任何键绑定**。
+ * catalog 缺席 ⇒ 所有行的 `shortcutLabel` 都是空串，原生照常画菜单、只是没有 keycap。
+ *
  * @param views - `resolution.source.getSnapshot()`。
- * @returns `[{id,parentId,label,disabled,checked,danger,separatorBefore,hasChildren,iconKey}]`。
+ * @param catalog - 可选，`ctx.shortcuts.catalog.getSnapshot()` 的条目数组。
+ * @returns `[{id,parentId,label,commandId,disabled,checked,danger,separatorBefore,hasChildren,iconKey,shortcutLabel}]`。
  */
-function projectMenuItems(views) {
+function shortcutKeysLabel(keys) {
+	if (typeof keys === 'string') return keys.trim();
+	if (!Array.isArray(keys)) return '';
+	const parts = [];
+	for (const key of keys) {
+		if (typeof key !== 'string') continue;
+		const text = key.trim();
+		if (text.length > 0) parts.push(text);
+	}
+	return parts.join(' ');
+}
+
+function projectMenuItems(views, catalog) {
+	const shortcuts = new Map();
+	for (const entry of Array.isArray(catalog) ? catalog : []) {
+		if (!isRecord(entry) || typeof entry.id !== 'string' || entry.id.length === 0) continue;
+		if (shortcuts.has(entry.id)) continue;
+		const label = shortcutKeysLabel(entry.keys);
+		if (label.length > 0) shortcuts.set(entry.id, label);
+	}
 	const rows = [];
 	const walk = (list, parentId) => {
 		for (const view of list) {
 			if (view === null || view === undefined) continue;
 			const id = typeof view.id === 'string' ? view.id : '';
 			if (id.length === 0) continue;
+			const commandId = typeof view.commandId === 'string' ? view.commandId : '';
 			const icon = view.icon;
 			const children = Array.isArray(view.children) ? view.children : [];
 			rows.push({
 				id,
 				parentId,
 				label: typeof view.label === 'string' ? view.label : '',
+				// stock 契约字段，缺省空串：原生据此对齐自己同 commandId 的原生键绑定。
+				commandId: commandId,
 				disabled: view.disabled === true,
 				checked: view.checked === true,
 				danger: view.danger === true,
 				separatorBefore: view.separatorBefore === true,
 				hasChildren: children.length > 0,
-				iconKey: icon !== null && icon !== undefined && typeof icon.key === 'string' ? icon.key : ''
+				iconKey: icon !== null && icon !== undefined && typeof icon.key === 'string' ? icon.key : '',
+				shortcutLabel: commandId.length > 0 ? (shortcuts.get(commandId) || '') : ''
 			});
 			if (children.length > 0) walk(children, id);
 		}
 	};
 	walk(Array.isArray(views) ? views : [], '');
 	return rows;
+}
+
+/**
+ * 取 stock shortcuts catalog 的当前条目；服务缺席、store 抛错或快照形状不符都返回空数组。
+ * 只给 native-menu 读取，不在入口声明依赖，因此其它模式不会被这个服务卡住。
+ */
+function readShortcutCatalog(ctx) {
+	const shortcuts = clientService(ctx, 'shortcuts');
+	const catalog = shortcuts !== null && shortcuts !== undefined ? shortcuts.catalog : undefined;
+	if (catalog === undefined || catalog === null || typeof catalog.getSnapshot !== 'function') return [];
+	const snapshot = storeSnapshot(catalog);
+	return Array.isArray(snapshot) ? snapshot : [];
 }
 
 /** 两张扁平表是否等价（避免流式重解析把原生打成热路径）。 */
@@ -2353,9 +2397,10 @@ function sameMenuItems(left, right) {
 		const a = left[index];
 		const b = right[index];
 		if (a.id !== b.id || a.parentId !== b.parentId || a.label !== b.label
+			|| a.commandId !== b.commandId
 			|| a.disabled !== b.disabled || a.checked !== b.checked || a.danger !== b.danger
 			|| a.separatorBefore !== b.separatorBefore || a.hasChildren !== b.hasChildren
-			|| a.iconKey !== b.iconKey) return false;
+			|| a.iconKey !== b.iconKey || a.shortcutLabel !== b.shortcutLabel) return false;
 	}
 	return true;
 }
@@ -2388,12 +2433,14 @@ function menuSnapshot() {
 			id: row.id,
 			parentId: row.parentId,
 			label: row.label,
+			commandId: row.commandId,
 			disabled: row.disabled,
 			checked: row.checked,
 			danger: row.danger,
 			separatorBefore: row.separatorBefore,
 			hasChildren: row.hasChildren,
-			iconKey: row.iconKey
+			iconKey: row.iconKey,
+			shortcutLabel: row.shortcutLabel
 		})),
 		overlayVisible: menu.overlayVisible === true,
 		overlayInteractive: menu.overlayInteractive === true
@@ -2466,6 +2513,7 @@ function applyNativeMenuMode(ctx) {
 		let graceTimer = -1;
 		let attemptsLeft = 0;
 		let offSource = () => {};
+		let offShortcuts = () => {};
 		let offActive = () => {};
 		let observer = null;
 		let watching = false;
@@ -2486,6 +2534,8 @@ function applyNativeMenuMode(ctx) {
 		const stopWatch = () => {
 			try { offSource(); } catch (error) { /* 订阅方已销毁 */ }
 			offSource = () => {};
+			try { offShortcuts(); } catch (error) { /* 同上 */ }
+			offShortcuts = () => {};
 			try { offActive(); } catch (error) { /* 同上 */ }
 			offActive = () => {};
 			if (observer !== null) {
@@ -2570,7 +2620,7 @@ function applyNativeMenuMode(ctx) {
 		const publish = (resolution) => {
 			if (activeMenuResolution !== resolution) return;
 			let rows = [];
-			try { rows = projectMenuItems(resolution.source.getSnapshot()); } catch (error) { rows = []; }
+			try { rows = projectMenuItems(resolution.source.getSnapshot(), readShortcutCatalog(ctx)); } catch (error) { rows = []; }
 			const ready = rows.length > 0;
 			let changed = false;
 			if (!sameMenuItems(menu.items, rows)) { menu.items = rows; changed = true; }
@@ -2595,6 +2645,13 @@ function applyNativeMenuMode(ctx) {
 				if (activeMenuResolution === resolution) offSource = off;
 				else off();
 			} catch (error) { /* 没有 source：ready 之后仍会投影一次 */ }
+			try {
+				const offCatalog = clientService(ctx, 'shortcuts')?.catalog?.subscribe?.(() => { publish(resolution); });
+				if (typeof offCatalog === 'function') {
+					if (activeMenuResolution === resolution) offShortcuts = offCatalog;
+					else offCatalog();
+				}
+			} catch (error) { /* 没有快捷键目录：菜单照旧投影 */ }
 			try {
 				void Promise.resolve(resolution.ready)
 					.then(() => { publish(resolution); })
