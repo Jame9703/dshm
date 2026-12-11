@@ -44,6 +44,7 @@ import type { DesktopDocumentViewState } from '../desktop/DesktopDocumentZoomMod
 import lazy { DesktopChangesPane } from '../desktop/DesktopChangesPane';
 import { DesktopChangeLocation, DesktopChangeTarget } from '../desktop/DesktopArtifacts';
 import { DesktopOriginalSkin } from '../desktop/DesktopOriginalSkin';
+import type { DesktopSidebarSkinArtwork } from '../desktop/DesktopOriginalSkin';
 import { DesktopPlanPreviewPane } from '../desktop/DesktopPlanPreviewPane';
 import { desktopSubmittedPlanTitle } from '../desktop/DesktopPlan';
 import type { DesktopPlanDocument } from '../desktop/DesktopPlan';
@@ -571,6 +572,7 @@ struct DesktopWorkspace {
   private manualOrders: Map<string, string[]> = new Map<string, string[]>();
   private sidebarExpansionLoaded: boolean = false;
   @State private sidebarCollapsed: boolean = false;
+  @State private sidebarSkinArtwork: DesktopSidebarSkinArtwork = { swag: '', corner: '' };
   /** 当前是否因为窗口太窄而被自动收起；窗口变宽时按用户上次的手动选择恢复。 */
   @State private sidebarAutoCollapsed: boolean = false;
   /** 用户拖出来的侧栏宽度；0 表示还没拖过，按窗口比例自适应。 */
@@ -10334,8 +10336,51 @@ struct DesktopWorkspace {
   }
 
   @Builder
+  private SidebarSkinCorner(x: number, y: number) {
+    Column()
+      .width(62).height(62)
+      .backgroundImage(this.sidebarSkinArtwork.corner)
+      .backgroundImageSize({ width: 130, height: 130 })
+      .backgroundImagePosition(Alignment.TopEnd)
+      .clip(true).scale({ x: x, y: y })
+      .hitTestBehavior(HitTestMode.None)
+      .accessibilityLevel('no-hide-descendants')
+  }
+
+  @Builder
+  private SidebarSkinCorners() {
+    Column() {
+      Row() {
+        this.SidebarSkinCorner(-1, 1)
+        Blank()
+        this.SidebarSkinCorner(1, 1)
+      }.width('100%')
+      Blank()
+      Row() {
+        this.SidebarSkinCorner(-1, -1)
+        Blank()
+        this.SidebarSkinCorner(1, -1)
+      }.width('100%')
+    }.width('100%').height('100%').padding(1).opacity(0.56)
+      .hitTestBehavior(HitTestMode.None).accessibilityLevel('no-hide-descendants')
+  }
+
+  @Builder
+  private SidebarSkinSwag() {
+    Stack({ alignContent: Alignment.TopStart }) {
+      Image(this.sidebarSkinArtwork.swag)
+        .width('105%').height('100%').objectFit(ImageFit.Fill).draggable(false)
+        .hitTestBehavior(HitTestMode.None).accessibilityLevel('no-hide-descendants')
+    }.width('100%').height(Math.max(54, Math.min(this.sidebarTrackWidth * 0.2575, 94)))
+      .clip(true).opacity(0.68).hitTestBehavior(HitTestMode.None).accessibilityLevel('no-hide-descendants')
+  }
+
+  @Builder
   private Sidebar() {
     Stack({ alignContent: Alignment.BottomStart }) {
+      if (!this.sidebarCollapsed && !this.sidebarFading && this.sidebarSkinArtwork.corner.length > 0) {
+        this.SidebarSkinCorners()
+      }
       this.SidebarContent()
       Text('').width(1).height(1).position({ x: 0, y: 0 })
         .id('desktopSidebarNativeMenuAnchor').accessibilityLevel('no').hitTestBehavior(HitTestMode.None)
@@ -10478,6 +10523,9 @@ struct DesktopWorkspace {
             }
           })
         }
+        if (!this.sidebarCollapsed && !this.sidebarFading && this.sidebarSkinArtwork.swag.length > 0) {
+          this.SidebarSkinSwag()
+        }
         this.SidebarAccountMenu()
       }
       .width('100%')
@@ -10490,7 +10538,6 @@ struct DesktopWorkspace {
     .width(this.sidebarContentLayoutWidth()).height('100%')
     .padding({ top: this.sidebarCollapsed ? 18 : 6, bottom: 6,
       left: this.sidebarCollapsed ? 10 : 8, right: this.sidebarCollapsed ? 10 : 8 })
-    .backgroundColor($r('app.color.workspace_sidebar'))
     // WebUI AppFrame.module.css:49-51 Windows 标题栏档 `sidebarCol{border-right:none}`：桌面外壳不画侧栏右边线，
     // 展开态的 1px 分隔由 SidebarResizeHandle 的 Divider 承担。
   }
@@ -12221,7 +12268,13 @@ struct DesktopWorkspace {
                     DesktopOriginalSkin({
                       launchUrl: this.hostUrl,
                       appearance: this.appearance,
-                      host: this.data.actions
+                      host: this.data.actions,
+                      onSidebarArtwork: (artwork: DesktopSidebarSkinArtwork): void => {
+                        if (this.sidebarSkinArtwork.swag !== artwork.swag ||
+                          this.sidebarSkinArtwork.corner !== artwork.corner) {
+                          this.sidebarSkinArtwork = artwork;
+                        }
+                      }
                     })
                   }
                   this.SessionContent()

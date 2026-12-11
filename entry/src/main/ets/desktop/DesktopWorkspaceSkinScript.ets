@@ -1,7 +1,8 @@
 /** Read the active third-party skin in an isolated, same-origin document. */
 const MAX_SKIN_IMAGE_BYTES: number = 384 * 1024;
 export const DESKTOP_WORKSPACE_SKIN_IMAGE_CHARS: number = Math.ceil(MAX_SKIN_IMAGE_BYTES / 3) * 4 + 32;
-const FAILED: string = '{"state":"failed","backdrop":"","trim":""}';
+const FAILED: string =
+  '{"state":"failed","backdrop":"","trim":"","sidebarSwag":"","sidebarCorner":""}';
 
 export function desktopWorkspaceSkinStart(origin: string, appearance: string): string {
   return `(function () {
@@ -9,7 +10,7 @@ export function desktopWorkspaceSkinStart(origin: string, appearance: string): s
     globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__ = 'workspace-skin';
     const appearance = ${JSON.stringify(appearance)};
     const limit = ${MAX_SKIN_IMAGE_BYTES};
-    let result = { state: 'pending', backdrop: '', trim: '' };
+    let result = { state: 'pending', backdrop: '', trim: '', sidebarSwag: '', sidebarCorner: '' };
     let fetching = false;
 
     function hideWorkbench() {
@@ -74,11 +75,20 @@ export function desktopWorkspaceSkinStart(origin: string, appearance: string): s
       const style = getComputedStyle(body);
       const backdrop = asset(style.getPropertyValue('--maid-palace-art'));
       if (!backdrop) return;
-      const trim = asset(style.getPropertyValue('--maid-top-trim-art'));
+      const laceOff = document.documentElement?.getAttribute('data-maid-sidebar-lace') === 'off';
+      const optional = (value) => {
+        const url = asset(value);
+        return url ? readImage(url).catch(() => '') : '';
+      };
       fetching = true;
-      Promise.all([readImage(backdrop), trim ? readImage(trim).catch(() => '') : ''])
-        .then(([background, ornament]) => { result = { state: 'ready', backdrop: background, trim: ornament }; })
-        .catch(() => { result.state = 'failed'; });
+      Promise.all([
+        readImage(backdrop),
+        optional(style.getPropertyValue('--maid-top-trim-art')),
+        laceOff ? '' : optional(style.getPropertyValue('--maid-sidebar-swag-art')),
+        optional(style.getPropertyValue('--maid-sidebar-corner-art'))
+      ]).then(([background, ornament, swag, corner]) => {
+        result = { state: 'ready', backdrop: background, trim: ornament, sidebarSwag: swag, sidebarCorner: corner };
+      }).catch(() => { result.state = 'failed'; });
     }
 
     Object.defineProperty(globalThis, '__DSHM_WORKSPACE_SKIN_READ__', { value: () => {
