@@ -5584,6 +5584,8 @@ const ASSISTANT_ACTIONS_TARGET_GLOBAL = '__DSHM_NATIVE_PLUGIN_ASSISTANT_TARGET__
 const ASSISTANT_ACTIONS_STATUS_GLOBAL = '__DSHM_NATIVE_ASSISTANT_ACTIONS_STATUS__';
 const ASSISTANT_ACTIONS_ROOT_ATTR = 'data-dshm-native-assistant-actions';
 const ASSISTANT_ACTIONS_ROOT_SELECTOR = '[' + ASSISTANT_ACTIONS_ROOT_ATTR + ']';
+const ASSISTANT_ACTIONS_TOAST_OWNER_ATTR = 'data-dshm-native-message-toast-owner';
+const ASSISTANT_ACTIONS_TOAST_OWNER_SELECTOR = '[' + ASSISTANT_ACTIONS_TOAST_OWNER_ATTR + ']';
 const ASSISTANT_ACTIONS_SESSION_ATTR = 'data-dshm-assistant-session-id';
 const ASSISTANT_ACTIONS_ERRORS = new Set([
 	'assistant-actions-target-invalid',
@@ -5605,7 +5607,8 @@ const ASSISTANT_ACTIONS_CSS = [
 	// stock overlay 层只在真的承载模态时放行，避免把同层无关 portal 一起点亮。
 	'html[data-dshm-native-plugin-surface="assistant-actions"] [data-shell-overlay]:has([role="dialog"]){visibility:visible!important;z-index:100!important}',
 	// 原版模态本体：保留可见与交互层级；父级 overlay 由上面的 :has 规则放行。
-	'html[data-dshm-native-plugin-surface="assistant-actions"] [role="dialog"][aria-modal="true"]{visibility:visible!important;z-index:100!important}'
+	'html[data-dshm-native-plugin-surface="assistant-actions"] [role="dialog"][aria-modal="true"]{visibility:visible!important;z-index:100!important}',
+	'html[data-dshm-native-plugin-surface="assistant-actions"]:has(' + ASSISTANT_ACTIONS_TOAST_OWNER_SELECTOR + ')>body>' + OVERLAY_TOAST_SELECTOR + '{visibility:visible}'
 ].join('');
 // action-card 只替换模式名与根定位属性：定位规则与透明宿主复用；模态 / overlay 放行
 // 还必须经 html:has([data-dshm-native-action-card-visible]) 门，精确卡片命中前零放行。
@@ -5720,7 +5723,7 @@ function scanAssistantActions(target) {
 	}
 	const children = marker.children !== undefined && marker.children !== null ? marker.children.length : 0;
 	if (children <= 0) return { status: 'assistant-actions-empty', children: 0 };
-	return { status: 'ready', children };
+	return { status: 'ready', children, marker };
 }
 
 /**
@@ -5902,12 +5905,30 @@ function syncUserBeforeVisible(previous, next) {
 	return next;
 }
 
+function syncAssistantActionsToastOwner(previous, next) {
+	if (previous === next) return next;
+	if (previous !== null) {
+		try {
+			if (typeof previous.removeAttribute === 'function') previous.removeAttribute(ASSISTANT_ACTIONS_TOAST_OWNER_ATTR);
+		} catch (error) { /* 非元素节点 */ }
+	}
+	if (next === null) return null;
+	try {
+		if (typeof next.setAttribute === 'function') next.setAttribute(ASSISTANT_ACTIONS_TOAST_OWNER_ATTR, '');
+	} catch (error) { /* 非元素节点 */ }
+	return next;
+}
+
 function assistantActionsSnapshot(state) {
 	const scan = state.mode === MODE_ACTION_CARD
 		? scanActionCard(state.target)
 		: (state.mode === MODE_ASSISTANT_RENDER
 			? scanAssistantRender(state.target)
 			: (state.mode === MODE_USER_BEFORE ? scanUserBefore(state.target) : scanAssistantActions(state.target)));
+	state.toastOwner = syncAssistantActionsToastOwner(
+		state.toastOwner,
+		scan.status === 'ready' && scan.marker !== undefined ? scan.marker : null
+	);
 	// scan 的 ready/empty/missing 只作为本次快照结论，不写回 state.error；
 	// 非 ready 时优先保留上游明确上报的 terminal error。
 	const error = scan.status === 'ready'
@@ -5949,6 +5970,7 @@ function applyAssistantActionsMode(ctx, mode = MODE_ASSISTANT_ACTIONS) {
 	const state = {
 		mode: effective,
 		target,
+		toastOwner: null,
 		error: target !== null ? '' : 'assistant-actions-target-invalid'
 	};
 	const bridge = {
@@ -6098,6 +6120,7 @@ function applyAssistantActionsMode(ctx, mode = MODE_ASSISTANT_ACTIONS) {
 			if (effective === MODE_ACTION_CARD) visibleCard = syncActionCardVisible(visibleCard, null);
 			if (effective === MODE_ASSISTANT_RENDER) visibleRender = syncAssistantRenderVisible(visibleRender, null);
 			if (effective === MODE_USER_BEFORE) visibleUserBefore = syncUserBeforeVisible(visibleUserBefore, null);
+			state.toastOwner = syncAssistantActionsToastOwner(state.toastOwner, null);
 			if (globalThis[ASSISTANT_ACTIONS_STATUS_GLOBAL] === statusHandler) {
 				delete globalThis[ASSISTANT_ACTIONS_STATUS_GLOBAL];
 			}

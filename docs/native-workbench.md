@@ -147,6 +147,8 @@ MatePad Edge 的隔离合成空白会话在 Standard 预设下显示原版 `/goa
 
 关闭面板或切换会话会释放 ArkWeb。插件没有为该消息渲染内容时，面板显示原生空态。 MatePad Edge 同版隔离 QA 验证从原生用户消息打开扩展，插件修改合成会话标题后回到同一条消息，标题已恢复，草稿保留。真机证据见 dist/acceptance/20261211-native-user-before/device-candidate.json。
 
+消息扩展面板会显示原版 Toast。合成插件在所选消息的原版扩展面内显示真实 Toast 门户，原版按钮写入宿主合成标题后复位，通知正文允许指针穿过，原版操作按钮仍可点击。无关提示保持隐藏，普通 WebUI 的通知通过回归，验收全程零模型调用。四种消息扩展模式共用显示规则。本轮浏览器使用用户消息扩展验证。证据见 `dist/acceptance/20261211-native-message-toast/browser-candidate.json` 与同目录 `browser-baseline.json`。 MatePad Edge 同版隔离 QA 验证原版通知可见，点击通知按钮能写回真实 Host。合成标题已恢复，关闭后回到原生消息，原生草稿保留。真机证据见 `dist/acceptance/20261211-native-message-toast/device-candidate.json`。
+
 ## 窗口三键
 
 右上角最大化/最小化/关闭由系统装饰绘制，配色必须跟随当前外观。EntryAbility 的配置更新回调在收到外观变化后重放窗口外观（窗口底色、状态栏与三键配色）；实时深↔浅切换后三键分别变白/深，浅色标题栏上可见（2026-12-08 真机）。

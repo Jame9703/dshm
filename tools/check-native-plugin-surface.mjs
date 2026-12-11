@@ -1900,12 +1900,19 @@ function checkAssistantActions(source) {
   let markers = [];
   const timers = [];
   let opened = 0;
-  const marker = (messageId = 'reply', sessionId = 's', children = 2) => ({
-    getAttribute: (name) => name === 'data-dshm-native-assistant-actions'
-      ? messageId
-      : (name === 'data-dshm-assistant-session-id' ? sessionId : null),
-    children: { length: children },
-  });
+  const toastOwner = 'data-dshm-native-message-toast-owner';
+  const marker = (messageId = 'reply', sessionId = 's', children = 2) => {
+    const attrs = new Map([
+      ['data-dshm-native-assistant-actions', messageId],
+      ['data-dshm-assistant-session-id', sessionId],
+    ]);
+    return {
+      getAttribute: (name) => attrs.get(name) ?? null,
+      setAttribute: (name, value) => attrs.set(name, value),
+      removeAttribute: (name) => attrs.delete(name),
+      children: { length: children },
+    };
+  };
   const state = boot(source, 'assistant-actions', {
     globals: {
       __DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__: 's',
@@ -1948,6 +1955,7 @@ function checkAssistantActions(source) {
   markers = [marker('reply', 'other', 2)];
   assert.equal(api.snapshot().status, 'assistant-actions-target-mismatch');
   assert.equal(api.snapshot().ready, false);
+  assert.equal(markers[0].getAttribute(toastOwner), null);
   markers = [marker('other', 's', 2)];
   assert.equal(api.snapshot().status, 'assistant-actions-target-mismatch');
   assert.equal(api.snapshot().ready, false);
@@ -1964,6 +1972,8 @@ function checkAssistantActions(source) {
   assert.equal(snapshot.status, 'ready');
   assert.equal(snapshot.children, 3);
   assert.equal(snapshot.error, '');
+  const verifiedToastOwner = markers[0];
+  assert.equal(verifiedToastOwner.getAttribute(toastOwner), '');
 
   // 原生状态回调只命中精确两者；错会话 / 错消息 / 未知错误码一律拒绝。
   assert.equal(status('other', 'reply', ''), false);
@@ -1977,6 +1987,7 @@ function checkAssistantActions(source) {
   snapshot = api.snapshot();
   assert.equal(snapshot.ready, false);
   assert.equal(snapshot.error, 'assistant-actions-stale');
+  assert.equal(verifiedToastOwner.getAttribute(toastOwner), null);
   assert.equal(status('s', 'reply', 'assistant-actions-history-failed'), true);
   assert.equal(api.snapshot().error, 'assistant-actions-history-failed');
   // 空串是清空：回到扫描结论，不残留上一个 terminal error。
@@ -1984,7 +1995,11 @@ function checkAssistantActions(source) {
   assert.equal(api.snapshot().error, 'assistant-actions-missing');
 
   // 卸载：状态钩子撤掉；成功打开过就不该留下任何重试节拍。
+  markers = [verifiedToastOwner];
+  assert.equal(api.snapshot().ready, true);
+  assert.equal(verifiedToastOwner.getAttribute(toastOwner), '');
   for (const stop of state.cleanups) stop();
+  assert.equal(verifiedToastOwner.getAttribute(toastOwner), null);
   assert.equal(state.sandbox.__DSHM_NATIVE_ASSISTANT_ACTIONS_STATUS__, undefined);
   assert.equal(timers.length, 0, 'a successful open must not schedule retries');
 }
