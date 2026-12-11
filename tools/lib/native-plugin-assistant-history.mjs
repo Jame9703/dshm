@@ -81,14 +81,18 @@ const LOAD_ANCHOR = 'loadThrough(seq){this.consumeOlder();';
 const ACCEPT_ANCHOR = 'acceptEventChange(change){switch(change.type)';
 
 const HISTORY_CONFIG_ANCHOR = 'function __dshmNativeAssistantHistoryConfig(){';
+const HISTORY_CURRENT_MODE_GUARD =
+  "if(globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__!=='assistant-actions'&&globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__!=='action-card'&&globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__!=='assistant-render')return null;";
+const HISTORY_PREVIOUS_MODE_GUARD =
+  "if(globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__!=='assistant-actions'&&globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__!=='action-card')return null;";
 const HISTORY_LEGACY_MODE_GUARD =
   "if(globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__!=='assistant-actions')return null;";
-const HISTORY_CURRENT_MODE_GUARD =
-  "if(globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__!=='assistant-actions'&&globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__!=='action-card')return null;";
 
-// 上一代补丁只认 `assistant-actions`。升级时只换这一行 guard，其余 helper 原样保留。
+// 已部署的两代 guard：上一代认 assistant-actions + action-card，更老只认 assistant-actions。
+// 升级时只换这一行 guard，其余 helper 原样保留。
 const HISTORY_CONFIG_PREFIX = `${HISTORY_CONFIG_ANCHOR}\n  `;
 const HISTORY_CURRENT_CONFIG = HISTORY_CONFIG_PREFIX + HISTORY_CURRENT_MODE_GUARD;
+const HISTORY_PREVIOUS_CONFIG = HISTORY_CONFIG_PREFIX + HISTORY_PREVIOUS_MODE_GUARD;
 const HISTORY_LEGACY_CONFIG = HISTORY_CONFIG_PREFIX + HISTORY_LEGACY_MODE_GUARD;
 
 // 原方法改名后，wrapper 必须保持 `loadThrough` 这个对外方法名不变。
@@ -290,30 +294,48 @@ function countHits(source, anchor) {
 }
 
 // 已打过补丁的产物：只接受「config 头 + 换行 + 两空格 + 当前 guard」这一行，
-// 或它的上一代 legacy guard。当前 guard 已是 legacy 的超集，不能直接子串计数。
+// 或它的两代旧 guard。当前 guard 已是旧 guard 的超集，不能直接子串计数。
 function migrateAssistantHistoryConfig(source) {
   const currentHits = countHits(source, HISTORY_CURRENT_CONFIG);
-  if (currentHits === 1) return source;
+  if (currentHits === 1) {
+    for (const previous of [HISTORY_PREVIOUS_CONFIG, HISTORY_LEGACY_CONFIG]) {
+      if (countHits(source, previous) !== 0) {
+        throw new Error(
+          '[pack-core] Native plugin assistant history mode guard changed: current and previous both present',
+        );
+      }
+    }
+    return source;
+  }
   if (currentHits > 1) {
     throw new Error(
       `[pack-core] Native plugin assistant history mode guard changed: current hits=${currentHits}, expected at most 1`,
     );
   }
-  const legacyHits = countHits(source, HISTORY_LEGACY_CONFIG);
-  if (legacyHits !== 1) {
-    throw new Error(
-      `[pack-core] Native plugin assistant history mode guard changed: current hits=0, legacy hits=${legacyHits}, expected legacy 1`,
-    );
+  for (const [label, previous] of [
+    ['previous', HISTORY_PREVIOUS_CONFIG],
+    ['legacy', HISTORY_LEGACY_CONFIG],
+  ]) {
+    const hits = countHits(source, previous);
+    if (hits > 1) {
+      throw new Error(
+        `[pack-core] Native plugin assistant history mode guard changed: ${label} hits=${hits}, expected at most 1`,
+      );
+    }
+    if (hits !== 1) continue;
+    const start = source.indexOf(previous);
+    const end = start + previous.length;
+    const next = source[end];
+    if (next !== '\n' && next !== '\r' && next !== undefined) {
+      throw new Error(
+        `[pack-core] Native plugin assistant history mode guard changed: ${label} guard is not a whole line`,
+      );
+    }
+    return source.slice(0, start) + HISTORY_CURRENT_CONFIG + source.slice(end);
   }
-  const start = source.indexOf(HISTORY_LEGACY_CONFIG);
-  const end = start + HISTORY_LEGACY_CONFIG.length;
-  const next = source[end];
-  if (next !== '\n' && next !== '\r' && next !== undefined) {
-    throw new Error(
-      '[pack-core] Native plugin assistant history mode guard changed: legacy guard is not a whole line',
-    );
-  }
-  return source.slice(0, start) + HISTORY_CURRENT_CONFIG + source.slice(end);
+  throw new Error(
+    '[pack-core] Native plugin assistant history mode guard changed: current hits=0, previous hits=0, legacy hits=0',
+  );
 }
 
 function patchOnce(source, marker, anchor, replacement, label) {
@@ -469,7 +491,7 @@ async function selfTest() {
     'a previous patch with the legacy guard must upgrade to the current patch verbatim');
   assert.throws(
     () => nativePluginAssistantHistorySource(patched.replace(HISTORY_CURRENT_CONFIG, '')),
-    /Native plugin assistant history mode guard changed: current hits=0, legacy hits=0/,
+    /Native plugin assistant history mode guard changed: current hits=0, previous hits=0, legacy hits=0/,
     'a helper without either mode guard must fail loud',
   );
   assert.throws(
@@ -477,7 +499,7 @@ async function selfTest() {
       HISTORY_CURRENT_CONFIG,
       `function __dshmNativeAssistantHistoryConfigX(){\n  ${HISTORY_CURRENT_MODE_GUARD}`,
     )),
-    /Native plugin assistant history mode guard changed: current hits=0, legacy hits=0/,
+    /Native plugin assistant history mode guard changed: current hits=0, previous hits=0, legacy hits=0/,
     'a changed config header must fail loud',
   );
 

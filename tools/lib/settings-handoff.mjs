@@ -86,12 +86,17 @@ const embeddedModesV14 = '["settings","right-dock","main-panel","session-header"
 const embeddedModesV15 = '["settings","right-dock","main-panel","session-header","session-panel","shell-overlay","native-menu","command-menu","sidebar-more","right-guide-more","conversation-views","assistant-actions","hero-options","sidebar-session-details","composer-dock"]';
 // 上一轮（v16，十六种载体，含 action-card）：整段替换成十七种载体版本，不叠第二条 guard。
 const embeddedModesV16 = '["settings","right-dock","main-panel","session-header","session-panel","shell-overlay","native-menu","command-menu","sidebar-more","right-guide-more","conversation-views","assistant-actions","hero-options","sidebar-session-details","composer-dock","action-card"]';
-const embeddedModes = '["settings","right-dock","main-panel","session-header","session-panel","shell-overlay","native-menu","command-menu","sidebar-more","right-guide-more","conversation-views","assistant-actions","hero-options","sidebar-session-details","composer-dock","action-card","general-extensions"]';
+const embeddedModesV17 = '["settings","right-dock","main-panel","session-header","session-panel","shell-overlay","native-menu","command-menu","sidebar-more","right-guide-more","conversation-views","assistant-actions","hero-options","sidebar-session-details","composer-dock","action-card","general-extensions"]';
+const embeddedModes = '["settings","right-dock","main-panel","session-header","session-panel","shell-overlay","native-menu","command-menu","sidebar-more","right-guide-more","conversation-views","assistant-actions","hero-options","sidebar-session-details","composer-dock","action-card","general-extensions","assistant-render"]';
 const onboardingGuard = '/* DSHM_EMBED_SKIP_ONBOARDING */if(' + embeddedModes + '.includes(globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__))return false;';
 
 export function settingsEmbedOnboardingSource(source) {
   const embedded = onboardingHook + onboardingGuard;
   if (source.includes(embedded)) return source;
+  // 已按上一轮（十七种载体，含 general-extensions）打过的树：整段替换 guard 列表，不叠第二条 guard。
+  const withPreviousGeneralExtensions = onboardingHook
+    + '/* DSHM_EMBED_SKIP_ONBOARDING */if(' + embeddedModesV17 + '.includes(globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__))return false;';
+  if (source.includes(withPreviousGeneralExtensions)) return replaceOne(source, withPreviousGeneralExtensions, embedded);
   // 已按上一轮（十六种载体，含 action-card）打过的树：只整段替换 guard 列表，不叠第二条 guard。
   const withActionCard = onboardingHook
     + '/* DSHM_EMBED_SKIP_ONBOARDING */if(' + embeddedModesV16 + '.includes(globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__))return false;';

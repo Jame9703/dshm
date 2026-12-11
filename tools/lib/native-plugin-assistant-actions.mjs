@@ -86,6 +86,7 @@ const NAV_MARKER = '/* DSHM_NATIVE_ASSISTANT_ACTIONS_NAV_HOOK */';
 const RAIL_MARKER = '/* DSHM_NATIVE_ASSISTANT_ACTIONS_RAIL_HOOK */';
 const TAIL_MARKER = '/* DSHM_NATIVE_ASSISTANT_ACTIONS_TAIL_HOOK */';
 const TAIL_SESSION_MARKER = '/* DSHM_NATIVE_ASSISTANT_ACTIONS_TAIL_SESSION */';
+const FLOW_MARKER = '/* DSHM_NATIVE_ASSISTANT_ACTIONS_FLOW_TAG */';
 
 export const nativePluginAssistantActionsFile =
   'node_modules/@deepseek-ai/dsh-client-ui-chat/lib/client.js';
@@ -123,7 +124,67 @@ const TURNTAIL_SESSION_PATCHED = TAIL_SESSION_MARKER
 const TURNTAIL_GUARD_ANCHOR = 'if(closing===null)return tail===null?null:';
 
 // ── 纯函数（模块级、无 React、无 DOM）──────────────────────────────────────
-const HELPER_BODY = 'function __dshmNativeAssistantSelection(snapshot,target){'
+// 当前选择器：第三种参数 `mode` 只由调用方传入；旧模式传 null/undefined 时逐字保持
+// 「唯一 tail → 单条 tail entry」的原行为。
+const SELECTION_BODY = 'function __dshmNativeAssistantSelection(snapshot,target,mode){'
+  + 'const result={state:' + q('pending') + ',target,entries:[],needsOlder:false,'
+  + 'firstSeq:void 0,lastSeq:void 0,valid:false,reason:' + q('') + '};'
+  + 'if(!target||typeof target!==' + q('object') + ')return result;'
+  + 'if(typeof target.messageId!==' + q('string') + '||target.messageId.length===0'
+  + '||typeof target.turn!==' + q('number') + '||target.turn<0||Math.floor(target.turn)!==target.turn'
+  + '||typeof target.seq!==' + q('number') + '||target.seq<0||Math.floor(target.seq)!==target.seq)return result;'
+  + 'if(!snapshot||!snapshot.locations||typeof snapshot.locations.getTurn!==' + q('function') + ')return result;'
+  + 'if(!snapshot.nodes||typeof snapshot.nodes.get!==' + q('function') + ')return result;'
+  + 'result.valid=true;'
+  + 'let keys;'
+  + 'try{keys=snapshot.locations.getTurn(target.turn)}catch(_dshm){return result}'
+  + 'const order=Array.isArray(snapshot.order)?snapshot.order:[];'
+  + 'const firstNode=order.length>0?snapshot.nodes.get(order[0]):void 0;'
+  + 'const lastNode=order.length>0?snapshot.nodes.get(order[order.length-1]):void 0;'
+  + 'if(firstNode&&typeof firstNode.anchorSeq===' + q('number') + ')result.firstSeq=firstNode.anchorSeq;'
+  + 'if(lastNode&&typeof lastNode.anchorSeq===' + q('number') + ')result.lastSeq=lastNode.anchorSeq;'
+  + 'if(!Array.isArray(keys))return result;'
+  + 'const tails=[];'
+  + 'for(const key of keys){const node=snapshot.nodes.get(key);'
+  + 'if(node&&node.kind===' + q('turn-tail') + ')tails.push([key,node])}'
+  + 'if(tails.length>1)return{...result,state:' + q('stale') + ',reason:' + q('tail') + '};'
+  + 'if(tails.length===1){'
+  + 'const tailKey=tails[0][0];const node=tails[0][1];const data=node.data??{};'
+  + 'const closing=data.closing??null;const finalNode=closing===null?void 0:closing.finalNode;'
+  + 'const nodeSeq=typeof data.seq===' + q('number') + '?data.seq:void 0;'
+  + 'const endSeq=finalNode&&typeof finalNode.seq===' + q('number') + '?finalNode.seq:void 0;'
+  + 'if(finalNode&&finalNode.messageId===target.messageId'
+  + '&&(nodeSeq===target.seq||endSeq===target.seq)){'
+  + 'if(mode===' + q('assistant-render') + '){'
+  + 'let assistantKey=null;let matches=0;'
+  + 'for(const key of keys){const candidate=snapshot.nodes.get(key);'
+  + 'if(!candidate||candidate.kind!==' + q('assistant-step') + ')continue;'
+  + 'const candidateData=candidate.data;'
+  + 'if(!candidateData||typeof candidateData!==' + q('object') + ')continue;'
+  + 'if(candidateData.status!==' + q('settled') + ')continue;'
+  + 'const final=candidateData.finalNode;'
+  + 'if(!final||typeof final!==' + q('object') + ')continue;'
+  + 'if(final.messageId!==target.messageId)continue;'
+  + 'if(endSeq===void 0||final.seq!==endSeq)continue;'
+  + 'assistantKey=key;matches++}'
+  + 'if(matches!==1)return{...result,state:' + q('stale') + ',reason:' + q('assistant') + '};'
+  + 'return{...result,state:' + q('ok') + ',entries:[{kind:' + q('node') + ',key:assistantKey,'
+  + 'groupPart:' + q('response') + '}],tailKey,assistantKey}'
+  + '}'
+  + 'return{...result,state:' + q('ok') + ',entries:[{kind:' + q('node') + ',key:tailKey}],tailKey}'
+  + '}'
+  + 'return{...result,state:' + q('stale') + ',reason:' + q('tail') + '};'
+  + '}'
+  + 'if(result.firstSeq!==void 0&&target.seq<result.firstSeq)'
+  + 'return{...result,state:' + q('pending') + ',needsOlder:true};'
+  + 'if(result.firstSeq!==void 0&&result.lastSeq!==void 0'
+  + '&&target.seq>=result.firstSeq&&target.seq<=result.lastSeq)'
+  + 'return{...result,state:' + q('stale') + ',reason:' + q('window') + '};'
+  + 'return result;'
+  + '}';
+
+// 上一代（V2）选择器：没有 assistant-render 分支，也没有第三参数。
+const SELECTION_BODY_V2 = 'function __dshmNativeAssistantSelection(snapshot,target){'
   + 'const result={state:' + q('pending') + ',target,entries:[],needsOlder:false,'
   + 'firstSeq:void 0,lastSeq:void 0,valid:false,reason:' + q('') + '};'
   + 'if(!target||typeof target!==' + q('object') + ')return result;'
@@ -170,6 +231,17 @@ const STATUS_BODY = 'function __dshmNativeAssistantActionsStatus(sessionId,messa
 const ERROR_BODY = 'function __dshmNativeAssistantActionsError(selection,history,confirmed){'
   + 'if(!selection||selection.valid!==true)return' + q('') + ';'
   + 'if(history&&history.failed===true)return' + q('assistant-actions-history-failed') + ';'
+  + 'if(selection.reason===' + q('tail') + '||selection.reason===' + q('assistant') + ')'
+  + 'return' + q('assistant-actions-stale') + ';'
+  + 'if(confirmed!==true)return' + q('') + ';'
+  + 'if(selection.state!==' + q('ok') + ')return' + q('assistant-actions-stale') + ';'
+  + 'return' + q('') + ';'
+  + '}';
+
+// 上一代（V2）错误映射：只有 tail 立即判 stale。
+const ERROR_BODY_V2 = 'function __dshmNativeAssistantActionsError(selection,history,confirmed){'
+  + 'if(!selection||selection.valid!==true)return' + q('') + ';'
+  + 'if(history&&history.failed===true)return' + q('assistant-actions-history-failed') + ';'
   + 'if(selection.reason===' + q('tail') + ')return' + q('assistant-actions-stale') + ';'
   + 'if(confirmed!==true)return' + q('') + ';'
   + 'if(selection.state!==' + q('ok') + ')return' + q('assistant-actions-stale') + ';'
@@ -178,19 +250,27 @@ const ERROR_BODY = 'function __dshmNativeAssistantActionsError(selection,history
 
 const MODE_BODY = 'function __dshmNativeAssistantSurfaceMode(){'
   + 'const mode=globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__;'
+  + 'return mode===' + q('assistant-actions') + '||mode===' + q('action-card')
+  + '||mode===' + q('assistant-render') + '?mode:null}';
+
+// 上一代（V2）模式 helper：assistant-actions + action-card。
+const MODE_BODY_V2 = 'function __dshmNativeAssistantSurfaceMode(){'
+  + 'const mode=globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__;'
   + 'return mode===' + q('assistant-actions') + '||mode===' + q('action-card') + '?mode:null}';
 
 const EMPTY_NAV_BODY = 'const __DSHM_NATIVE_ASSISTANT_EMPTY_NAV=[];';
-const HELPER_BLOCK = HELPER_MARKER + MODE_BODY + HELPER_BODY + STATUS_BODY + ERROR_BODY + EMPTY_NAV_BODY;
-// 上一版（只有 assistant-actions、尚无 action-card）的 helper：标记之后直接是选择/状态/错误体。
-const HELPER_LEGACY_REST = HELPER_BODY + STATUS_BODY + ERROR_BODY + EMPTY_NAV_BODY;
-const HELPER_LEGACY = HELPER_MARKER + HELPER_LEGACY_REST;
+const HELPER_BLOCK = HELPER_MARKER + MODE_BODY + SELECTION_BODY + STATUS_BODY + ERROR_BODY + EMPTY_NAV_BODY;
+// 已部署的上一代 helper（assistant-actions + action-card）与更老的 assistant-actions-only。
+const HELPER_V2 = HELPER_MARKER + MODE_BODY_V2 + SELECTION_BODY_V2
+  + STATUS_BODY + ERROR_BODY_V2 + EMPTY_NAV_BODY;
+const HELPER_V1 = HELPER_MARKER + SELECTION_BODY_V2 + STATUS_BODY + ERROR_BODY_V2 + EMPTY_NAV_BODY;
 const SURFACE_MODE_GLOBAL = 'globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__';
 const VIEW_MODE_CHECK = 'if(__dshmNativeAssistantSurfaceMode()===null)return null;';
 const LEGACY_VIEW_MODE_CHECK = 'if(' + SURFACE_MODE_GLOBAL + '!==' + q('assistant-actions') + ')return null;';
 
 // 无条件 hook：模式门只在 selector / 回调内部；两个 effect 只依赖本组件已有变量。
-const VIEW_HOOK = VIEW_MARKER
+// 上一代（V2）VIEW_HOOK：选择器只有两个参数，模式门走 helper。
+const VIEW_HOOK_V2 = VIEW_MARKER
   + 'const dshmSnapshot=useChat(snapshot=>{'
   + 'if(__dshmNativeAssistantSurfaceMode()===null)return null;'
   + 'const target=globalThis.__DSHM_NATIVE_PLUGIN_ASSISTANT_TARGET__;'
@@ -234,8 +314,14 @@ const VIEW_HOOK = VIEW_MARKER
   + 'try{Promise.resolve(loadThrough(dshmAssistant.target.seq)).then(null,fail)}catch(_dshm){fail()}'
   + '},[dshmAssistant,dshmSession,dshmSnapshot,loadThrough,sessionId]);';
 
-// 上一版 VIEW_HOOK 的唯一差异：两处模式门直接读全局，只认 assistant-actions（无 action-card）。
-const LEGACY_VIEW_HOOK = VIEW_HOOK.replaceAll(VIEW_MODE_CHECK, LEGACY_VIEW_MODE_CHECK);
+// 上一代（V1）VIEW_HOOK：两处模式门直接读全局，只认 assistant-actions（无 action-card）。
+const LEGACY_VIEW_HOOK = VIEW_HOOK_V2.replaceAll(VIEW_MODE_CHECK, LEGACY_VIEW_MODE_CHECK);
+
+// 当前 VIEW_HOOK：唯一差异是把表面模式显式传给选择器（assistant-render 才选 assistant-step）。
+const VIEW_HOOK = VIEW_HOOK_V2.replace(
+  'globalThis.__DSHM_NATIVE_PLUGIN_ASSISTANT_TARGET__),',
+  'globalThis.__DSHM_NATIVE_PLUGIN_ASSISTANT_TARGET__,__dshmNativeAssistantSurfaceMode()),',
+);
 
 const ENTRIES_TAIL = 'const entries=(0,react.useMemo)('
   + '()=>dshmAssistant!==null?dshmAssistant.entries:'
@@ -285,6 +371,20 @@ const TAIL_HOOK = TAIL_MARKER
   + ',{messageId:dshmId})})'
   + '}';
 
+// ── ④ ChatView 的 flow div：只加两个 data 属性，不换渲染器 ─────────────────
+// 锚点逐字钉在编译产物里唯一的 `"data-chat-flow":""` 属性上；紧随其后的
+// `"data-chat-motion"` 证明命中点是 ChatView 的 column div。属性仅在
+// assistant-render 且选择结果 ok（唯一 assistant-step）时展开，其它模式
+// 展开 `{}`，输出与 stock 完全一致。
+const FLOW_ANCHOR = 'className:ChatView_module_css_default.column,"data-chat-flow":' + q('') + ',';
+const FLOW_CONDITION = '__dshmNativeAssistantSurfaceMode()===' + q('assistant-render')
+  + '&&dshmAssistant!==null&&dshmAssistant.state===' + q('ok');
+const FLOW_ATTRS = '{"data-dshm-native-assistant-render":dshmAssistant.target.messageId,'
+  + '"data-dshm-assistant-session-id":sessionId}';
+const FLOW_VALUE = '(' + FLOW_CONDITION + '?' + FLOW_ATTRS + ':{})';
+const FLOW_SPREAD = '...' + FLOW_VALUE;
+const FLOW_TAG = FLOW_MARKER + FLOW_ANCHOR + FLOW_SPREAD + ',';
+
 // 上一版 tail 注入以「直接读全局模式」开头；没有 action-card 分支。
 const LEGACY_TAIL_PREFIXES = [
   TAIL_MARKER + 'const dshmMode=' + SURFACE_MODE_GLOBAL + ';',
@@ -322,9 +422,10 @@ function patchOnce(source, marker, anchor, replacement, label, owner) {
 
 /**
  * 已打过标记的暂存树：只做「精确旧片段 → 当前片段」整段替换。
- * 当前片段在场即 no-op；旧片段必须唯一且在所属函数里；两者都不是一律 fail-loud。
+ * 当前片段在场即 no-op；否则必须命中恰好一种已知旧片段（V2 / V1），
+ * 且在所属函数里；两者都不是、或旧片段重复，一律 fail-loud。
  */
-function upgradeExact(source, marker, current, legacy, label, owner) {
+function upgradeExact(source, marker, current, previous, label, owner) {
   const hits = countHits(source, marker);
   if (hits === 0) return null;
   if (hits !== 1) {
@@ -335,19 +436,43 @@ function upgradeExact(source, marker, current, legacy, label, owner) {
     throw new Error(`[pack-core] Native plugin assistant-actions ${label} marker is not inside ${owner}`);
   }
   const currentHits = countHits(source, current);
-  const legacyHits = countHits(source, legacy);
-  if (currentHits === 1 && legacyHits === 0) return source;
-  if (currentHits === 0 && legacyHits === 1) {
-    if (owner && enclosingFunction(source, source.indexOf(legacy)) !== owner) {
-      throw new Error(`[pack-core] Native plugin assistant-actions ${label} previous snippet is not inside ${owner}`);
-    }
-    return source.replace(legacy, () => current);
+  if (currentHits > 1) {
+    throw new Error(`[pack-core] Native plugin assistant-actions ${label} previous snippet changed: hits=${currentHits}, expected 1`);
   }
-  throw new Error(`[pack-core] Native plugin assistant-actions ${label} previous snippet changed (current=${currentHits}, legacy=${legacyHits})`);
+  if (currentHits === 1) {
+    for (const snippet of previous) {
+      if (countHits(source, snippet) !== 0) {
+        throw new Error(`[pack-core] Native plugin assistant-actions ${label} previous snippet changed: current and previous both present`);
+      }
+    }
+    return source;
+  }
+  let matched = null;
+  for (const snippet of previous) {
+    const snippetHits = countHits(source, snippet);
+    if (snippetHits > 1) {
+      throw new Error(`[pack-core] Native plugin assistant-actions ${label} previous snippet changed: hits=${snippetHits}, expected 1`);
+    }
+    if (snippetHits === 1) {
+      if (matched !== null) {
+        throw new Error(`[pack-core] Native plugin assistant-actions ${label} previous snippet changed: multiple previous snippets present`);
+      }
+      matched = snippet;
+    }
+  }
+  if (matched === null) {
+    throw new Error(`[pack-core] Native plugin assistant-actions ${label} previous snippet changed: hits=0, expected 1 of ${previous.length}`);
+  }
+  if (owner && enclosingFunction(source, source.indexOf(matched)) !== owner) {
+    throw new Error(`[pack-core] Native plugin assistant-actions ${label} previous snippet is not inside ${owner}`);
+  }
+  return source.replace(matched, () => current);
 }
 
 function migrateViewHelper(source) {
-  const upgraded = upgradeExact(source, HELPER_MARKER, HELPER_BLOCK, HELPER_LEGACY, 'ChatView helper');
+  const upgraded = upgradeExact(
+    source, HELPER_MARKER, HELPER_BLOCK, [HELPER_V2, HELPER_V1], 'ChatView helper',
+  );
   return upgraded ?? patchOnce(
     source, HELPER_MARKER, CHATVIEW_ANCHOR, HELPER_BLOCK + CHATVIEW_ANCHOR, 'ChatView helper',
   );
@@ -355,7 +480,7 @@ function migrateViewHelper(source) {
 
 function migrateViewEntries(source) {
   const upgraded = upgradeExact(
-    source, VIEW_MARKER, VIEW_HOOK, LEGACY_VIEW_HOOK, 'ChatView entries', 'ChatView',
+    source, VIEW_MARKER, VIEW_HOOK, [VIEW_HOOK_V2, LEGACY_VIEW_HOOK], 'ChatView entries', 'ChatView',
   );
   return upgraded ?? patchOnce(
     source, VIEW_MARKER, ENTRIES_HEAD, ENTRIES_PATCHED, 'ChatView entries', 'ChatView',
@@ -412,12 +537,20 @@ export function nativePluginAssistantActionsViewSource(source) {
     'ChatView navigation',
     'ChatView',
   );
-  return patchOnce(
+  const withRail = patchOnce(
     withNav,
     RAIL_MARKER,
     RAIL_ANCHOR,
     RAIL_PATCHED,
     'ChatView rail',
+    'ChatView',
+  );
+  return patchOnce(
+    withRail,
+    FLOW_MARKER,
+    FLOW_ANCHOR,
+    FLOW_TAG,
+    'ChatView flow',
     'ChatView',
   );
 }
@@ -452,7 +585,7 @@ export function patchNativePluginAssistantActions(stage, log = () => {}) {
 }
 
 // ── 离线夹具与自检 ─────────────────────────────────────────────────────────
-function makeSnapshot({ turn = 3, tails = [], firstSeq = 1, lastSeq = 10 } = {}) {
+function makeSnapshot({ turn = 3, tails = [], assistants = [], firstSeq = 1, lastSeq = 10 } = {}) {
   const order = [];
   const keys = [];
   const nodes = new Map();
@@ -467,6 +600,11 @@ function makeSnapshot({ turn = 3, tails = [], firstSeq = 1, lastSeq = 10 } = {})
     keys.push(key);
     nodes.set(key, tail);
   }
+  for (const [index, assistant] of assistants.entries()) {
+    const key = `assistant-${index}`;
+    keys.push(key);
+    nodes.set(key, assistant);
+  }
   return {
     order,
     nodes,
@@ -479,8 +617,16 @@ const tailNode = ({ messageId = 'msg-1', nodeSeq = 9, endSeq = 9, turn = 3 } = {
   data: { turn, seq: nodeSeq, closing: { finalNode: { messageId, seq: endSeq } } },
 });
 
+const assistantNode = ({
+  kind = 'assistant-step', messageId = 'msg-1', seq = 9, status = 'settled',
+} = {}) => ({
+  kind,
+  data: { status, finalNode: { messageId, seq } },
+});
+
 function selfTest() {
-  const viewFixture = `${CHATVIEW_ANCHOR}${ENTRIES_HEAD}${NAV_ANCHOR}${RAIL_ANCHOR}return null}`;
+  const viewFixture = `${CHATVIEW_ANCHOR}${ENTRIES_HEAD}${NAV_ANCHOR}${RAIL_ANCHOR}`
+    + FLOW_ANCHOR + '"data-chat-motion":void 0}';
   const tailFixture = `${TURNTAIL_SIGNATURE_ANCHOR}`
     + 'const data=node.data;const tail=null;const closing=null;'
     + `${TURNTAIL_GUARD_ANCHOR}null}`;
@@ -506,15 +652,30 @@ function selfTest() {
   assert.ok(viewOnce.includes('dshmAssistant!==null?dshmAssistant.entries:'), 'mode must swap in the single entry');
   assert.ok(viewOnce.includes('dshmAssistant!==null?__DSHM_NATIVE_ASSISTANT_EMPTY_NAV:s.navigation.items()'), 'mode must clear navigation');
   assert.ok(viewOnce.includes('[groupedEntries,order,dshmAssistant]'), 'entries deps must include the mode selection');
+  assert.ok(viewOnce.includes(FLOW_MARKER), 'flow tag marker must be present');
+  assert.equal(viewOnce.split(FLOW_MARKER).length - 1, 1, 'flow tag must be declared exactly once');
+  assert.ok(viewOnce.includes('"data-dshm-native-assistant-render":dshmAssistant.target.messageId'),
+    'flow tag must address the verified message id');
+  assert.ok(viewOnce.includes('"data-dshm-assistant-session-id":sessionId'),
+    'flow tag must carry the target session id');
+  assert.ok(viewOnce.includes(FLOW_ANCHOR), 'the stock data-chat-flow prop must stay byte-identical');
+  assert.ok(viewOnce.indexOf(FLOW_ANCHOR) < viewOnce.indexOf(FLOW_SPREAD),
+    'the stock flow prop must precede the added attributes');
   assert.equal(nativePluginAssistantActionsViewSource(viewOnce), viewOnce, 'view patch must be idempotent');
 
-  // 上一版（helper 无 MODE_BODY、view hook 直接读全局）必须原位升级到当前片段。
+  // 已部署的两代 helper/view hook 都必须原位升级到当前片段。
+  const previousViewOnce = viewOnce
+    .replace(HELPER_BLOCK, () => HELPER_V2)
+    .replace(VIEW_HOOK, () => VIEW_HOOK_V2);
+  assert.notEqual(previousViewOnce, viewOnce, 'V2 view fixture must differ from the current tree');
+  assert.equal(nativePluginAssistantActionsViewSource(previousViewOnce), viewOnce,
+    'V2 helper + view hook must upgrade in place');
   const legacyViewOnce = viewOnce
-    .replace(HELPER_BLOCK, () => HELPER_LEGACY)
+    .replace(HELPER_BLOCK, () => HELPER_V1)
     .replace(VIEW_HOOK, () => LEGACY_VIEW_HOOK);
-  assert.notEqual(legacyViewOnce, viewOnce, 'legacy view fixture must differ from the current tree');
+  assert.notEqual(legacyViewOnce, viewOnce, 'V1 view fixture must differ from the current tree');
   assert.equal(nativePluginAssistantActionsViewSource(legacyViewOnce), viewOnce,
-    'previous helper + view hook must upgrade in place');
+    'V1 helper + view hook must upgrade in place');
   assert.throws(
     () => nativePluginAssistantActionsViewSource(`${HELPER_MARKER}function OtherView(){${ENTRIES_HEAD}${NAV_ANCHOR}}`),
     /previous snippet changed/, 'unknown helper layout must fail loud',
@@ -612,7 +773,7 @@ function selfTest() {
   );
 
   // ── ③ 选择纯函数：唯一 tail、messageId / seq 精确、窗口边界 ───────────────
-  const runtime = new Function(`${HELPER_BODY}${STATUS_BODY}${ERROR_BODY}
+  const runtime = new Function(`${SELECTION_BODY}${STATUS_BODY}${ERROR_BODY}
     return { select: __dshmNativeAssistantSelection, status: __dshmNativeAssistantActionsStatus,
       error: __dshmNativeAssistantActionsError };`)();
   const target = { messageId: 'msg-1', turn: 3, seq: 9 };
@@ -650,11 +811,69 @@ function selfTest() {
   assert.equal(selected.valid, false, 'invalid target must not be marked valid');
   assert.deepEqual(selected.entries, [], 'invalid target must never yield entries');
 
+  // ── ③b assistant-render：已验证 tail 内只选唯一 settled assistant-step ─────
+  // 原 stock 响应 entry 不变：不传 mode 时仍只给 turn-tail。
+  selected = runtime.select(makeSnapshot({
+    tails: [tailNode()], assistants: [assistantNode()],
+  }), target);
+  assert.equal(selected.state, 'ok', 'stock mode must still resolve the unique tail');
+  assert.deepEqual(selected.entries, [{ kind: 'node', key: 'tail-0' }],
+    'the original stock response entry must stay the turn tail');
+
+  selected = runtime.select(makeSnapshot({
+    tails: [tailNode()], assistants: [assistantNode()],
+  }), target, 'assistant-render');
+  assert.equal(selected.state, 'ok', 'assistant-render must resolve the settled assistant-step');
+  assert.deepEqual(selected.entries, [{ kind: 'node', key: 'assistant-0', groupPart: 'response' }],
+    'assistant-render must yield one assistant entry with groupPart response');
+  assert.equal(selected.tailKey, 'tail-0', 'the closing tail must still be validated');
+  assert.equal(selected.assistantKey, 'assistant-0', 'the resolved assistant key must be reported');
+
+  selected = runtime.select(makeSnapshot({
+    tails: [tailNode()], assistants: [assistantNode({ messageId: 'msg-2' })],
+  }), target, 'assistant-render');
+  assert.equal(selected.state, 'stale', 'a wrong assistant message must be stale');
+  assert.equal(selected.reason, 'assistant', 'a wrong assistant message is an assistant miss');
+
+  selected = runtime.select(makeSnapshot({
+    tails: [tailNode()], assistants: [assistantNode({ seq: 8 })],
+  }), target, 'assistant-render');
+  assert.equal(selected.state, 'stale', 'an assistant seq that misses the closing seq must be stale');
+  assert.equal(selected.reason, 'assistant', 'a wrong assistant seq is an assistant miss');
+
+  selected = runtime.select(makeSnapshot({
+    tails: [tailNode()], assistants: [assistantNode({ status: 'streaming' })],
+  }), target, 'assistant-render');
+  assert.equal(selected.state, 'stale', 'a non-settled assistant-step must not be selected');
+
+  selected = runtime.select(makeSnapshot({
+    tails: [tailNode()], assistants: [assistantNode({ kind: 'turn-process' })],
+  }), target, 'assistant-render');
+  assert.equal(selected.state, 'stale', 'only assistant-step nodes may be selected');
+
+  selected = runtime.select(makeSnapshot({
+    tails: [tailNode()], assistants: [assistantNode(), assistantNode()],
+  }), target, 'assistant-render');
+  assert.equal(selected.state, 'stale', 'multiple matching assistant-steps must be stale');
+  assert.equal(selected.reason, 'assistant', 'ambiguity must be an assistant miss');
+
+  selected = runtime.select(makeSnapshot({
+    turn: 4, tails: [tailNode()], assistants: [assistantNode()],
+  }), target, 'assistant-render');
+  assert.equal(selected.state, 'stale', 'a wrong turn must not resolve an assistant');
+
+  selected = runtime.select(makeSnapshot({
+    tails: [tailNode({ messageId: 'msg-2' })], assistants: [assistantNode()],
+  }), target, 'assistant-render');
+  assert.equal(selected.state, 'stale', 'a mismatched tail must win before assistant selection');
+  assert.equal(selected.reason, 'tail', 'the stock tail validation must still come first');
+
   // ── ④ 错误映射：只在会话确认后判 stale；tail 不符与 history 失败各自优先 ────
   const okSel = { state: 'ok', valid: true, reason: '' };
   const pendingSel = { state: 'pending', valid: true, needsOlder: true, reason: '' };
   const windowSel = { state: 'stale', valid: true, needsOlder: false, reason: 'window' };
   const tailSel = { state: 'stale', valid: true, needsOlder: false, reason: 'tail' };
+  const assistantSel = { state: 'stale', valid: true, needsOlder: false, reason: 'assistant' };
 
   assert.equal(runtime.error(okSel, {}), '', 'ok must report no error');
   assert.equal(runtime.error(pendingSel, { started: true, failed: false }, false),
@@ -667,6 +886,8 @@ function selfTest() {
     'a confirmed window miss must be stale');
   assert.equal(runtime.error(tailSel, {}, false), 'assistant-actions-stale',
     'a mismatched turn tail is stale without any further paging');
+  assert.equal(runtime.error(assistantSel, {}, false), 'assistant-actions-stale',
+    'a missing or ambiguous assistant is stale without any further paging');
   assert.equal(runtime.error(okSel, { failed: true }, true),
     'assistant-actions-history-failed', 'history failure must win');
   assert.equal(runtime.error({ state: 'pending', valid: false }, { failed: true }, true),
@@ -685,6 +906,32 @@ function selfTest() {
   } finally {
     if (savedStatus === undefined) delete globalThis.__DSHM_NATIVE_ASSISTANT_ACTIONS_STATUS__;
     else globalThis.__DSHM_NATIVE_ASSISTANT_ACTIONS_STATUS__ = savedStatus;
+  }
+
+  // ── ④b flow div：只在 assistant-render + ok 时展开两个属性，其它输出 {} ────
+  const savedFlowMode = globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__;
+  try {
+    const flowValue = new Function('dshmAssistant', 'sessionId',
+      `${MODE_BODY}return ${FLOW_VALUE};`);
+
+    globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__ = 'assistant-render';
+    assert.deepEqual(flowValue({ state: 'ok', target: { messageId: 'msg-1' } }, 'session-1'), {
+      'data-dshm-native-assistant-render': 'msg-1',
+      'data-dshm-assistant-session-id': 'session-1',
+    }, 'assistant-render with one verified answer must tag the flow div');
+    assert.deepEqual(flowValue({ state: 'stale', target: { messageId: 'msg-1' } }, 'session-1'), {},
+      'assistant-render must not tag an unverified answer');
+    assert.deepEqual(flowValue(null, 'session-1'), {},
+      'assistant-render must not tag without a selection');
+    globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__ = 'assistant-actions';
+    assert.deepEqual(flowValue({ state: 'ok', target: { messageId: 'msg-1' } }, 'session-1'), {},
+      'old assistant-actions mode must never tag the flow div');
+    globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__ = 'settings';
+    assert.deepEqual(flowValue({ state: 'ok', target: { messageId: 'msg-1' } }, 'session-1'), {},
+      'ordinary ChatView must never tag the flow div');
+  } finally {
+    if (savedFlowMode === undefined) delete globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__;
+    else globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__ = savedFlowMode;
   }
 
   // ── ⑤ TurnTail 运行分支：只输出一个容器，session 与 slot 参数逐字精确 ──────
@@ -791,7 +1038,7 @@ function selfTest() {
         };
         const loadThrough = loader ?? ((seq) => { loads.push(seq); return Promise.resolve(); });
         const run = new Function('useChat', 'useSession', 'react', 'loadThrough', 'sessionId',
-          `${MODE_BODY}${HELPER_BODY}${STATUS_BODY}${ERROR_BODY}${VIEW_HOOK}return null;`);
+          `${MODE_BODY}${SELECTION_BODY}${STATUS_BODY}${ERROR_BODY}${VIEW_HOOK}return null;`);
         run((selector) => selector(snapshot), (selector) => selector(session),
           fakeReact, loadThrough, 'session-1');
         for (const effect of effects) effect();
@@ -865,19 +1112,24 @@ function selfTest() {
       console.log('pinned assistant-actions: core tree absent (skipped)');
     } else {
       const source = readFileSync(pinned, 'utf8');
-      const legacy = source.includes(HELPER_LEGACY)
+      const legacy = source.includes(HELPER_V2)
+        || source.includes(HELPER_V1)
+        || source.includes(VIEW_HOOK_V2)
         || source.includes(LEGACY_VIEW_HOOK)
         || (source.includes(TAIL_MARKER) && !source.includes(TAIL_HOOK));
       const patched = nativePluginAssistantActionsSource(source);
       if (legacy) {
         assert.notEqual(patched, source, 'pinned old tree must be upgraded in place');
-        assert.ok(!patched.includes(HELPER_LEGACY), 'pinned previous helper must be gone');
-        assert.ok(!patched.includes(LEGACY_VIEW_HOOK), 'pinned previous view hook must be gone');
+        assert.ok(!patched.includes(HELPER_V2), 'pinned V2 helper must be gone');
+        assert.ok(!patched.includes(HELPER_V1), 'pinned V1 helper must be gone');
+        assert.ok(!patched.includes(VIEW_HOOK_V2), 'pinned V2 view hook must be gone');
+        assert.ok(!patched.includes(LEGACY_VIEW_HOOK), 'pinned V1 view hook must be gone');
       }
       assert.ok(patched.includes(HELPER_BLOCK), 'pinned helper must be current');
       assert.ok(patched.includes(VIEW_HOOK), 'pinned view hook must be current');
       assert.ok(patched.includes(TAIL_HOOK), 'pinned tail must be current');
-      for (const marker of [HELPER_MARKER, VIEW_MARKER, NAV_MARKER, TAIL_MARKER, TAIL_SESSION_MARKER]) {
+      for (const marker of [HELPER_MARKER, VIEW_MARKER, NAV_MARKER, TAIL_MARKER,
+        TAIL_SESSION_MARKER, FLOW_MARKER]) {
         assert.equal(patched.split(marker).length - 1, 1, `pinned assistant-actions: ${marker} must appear once`);
       }
       assert.equal(nativePluginAssistantActionsSource(patched), patched, 'pinned transform must be idempotent');
@@ -885,7 +1137,7 @@ function selfTest() {
     }
   }
 
-  console.log('self-test: view selection + single entry + navigation + stock container + status protocol passed');
+  console.log('self-test: view selection + assistant-render single entry + flow tag + navigation + stock container + status protocol passed');
 }
 
 const invokedDirectly = process.argv[1] !== undefined

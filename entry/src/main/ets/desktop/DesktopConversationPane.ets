@@ -308,6 +308,9 @@ export struct DesktopConversationPane {
   @Prop assistantActionsAvailable: boolean = false;
   onAssistantActions: (sessionId: string, messageId: string, turn: number, endSeq: number) => void =
     (_sessionId: string, _messageId: string, _turn: number, _endSeq: number): void => {};
+  /** 打开已完成回复的整段原版渲染；参数与 onAssistantActions 相同，由 Workspace 接线。 */
+  onOriginalAssistantRender: (sessionId: string, messageId: string, turn: number, endSeq: number) => void =
+    (_sessionId: string, _messageId: string, _turn: number, _endSeq: number): void => {};
   onOriginalActionCard: (sessionId: string, messageId: string, turn: number, endSeq: number, cardId: string) => void =
     (_sessionId: string, _messageId: string, _turn: number, _endSeq: number, _cardId: string): void => {};
   onTerminal: () => void = () => {};
@@ -3756,6 +3759,49 @@ export struct DesktopConversationPane {
     return !this.embedded && item.replyTail !== undefined;
   }
 
+  /**
+   * 「原版回复」只在真实会话、非嵌入、已完成尾闩（turn / messageId / endSeq 稳定）且
+   * 回复正文里确有 Markdown 围栏时出现。与「原版卡片」同一套归属校验。
+   */
+  private showsOriginalAssistantRender(item: DesktopTranscriptItem): boolean {
+    const tail = item.replyTail;
+    return tail !== undefined && this.assistantActionsAvailable && !this.embedded &&
+      this.sessionId.length > 0 && tail.messageId.length > 0 && tail.turn >= 0 && tail.endSeq >= 0 &&
+      this.snapshot?.sessionId === this.sessionId && this.snapshot?.loading !== true &&
+      this.replyHasMarkdownFence(tail.text);
+  }
+
+  /**
+   * 纯检测正文里是否有 Markdown 围栏：只做一次线性扫描，不切分 / 重建整段消息。
+   * 与 desktopHideActionCardFences 同规则跳过 action-card 围栏，避免仅有卡片的回复露出入口。
+   */
+  private replyHasMarkdownFence(text: string): boolean {
+    if (text.indexOf('```') < 0 && text.indexOf('~~~') < 0) { return false; }
+    const fence = /^( {0,3})(`{3,}|~{3,})([^\n]*)$/gm;
+    let actionCardMarker: string = '';
+    let line = fence.exec(text);
+    while (line !== null) {
+      const marker: string = line[2];
+      const info: string = line[3];
+      if (actionCardMarker.length > 0) {
+        // 卡片围栏内部的所有行都跳过，只有同字符、等长或更长的空 info 闭围栏才结束跳过。
+        if (marker.charAt(0) === actionCardMarker.charAt(0) && marker.length >= actionCardMarker.length &&
+          info.trim() === '') {
+          actionCardMarker = '';
+        }
+      } else if (!(marker.charAt(0) === '`' && info.includes('`'))) {
+        // 合法的 action-card 开围栏只登记 marker，不计入 Markdown 围栏。
+        if (/^action-card(?:[^\w-]|$)/i.test(info.trimStart())) {
+          actionCardMarker = marker;
+        } else {
+          return true;
+        }
+      }
+      line = fence.exec(text);
+    }
+    return false;
+  }
+
   @Builder
   private TranscriptContent(item: DesktopTranscriptItem, row: DesktopTranscriptRow) {
     if (item.questionReply !== undefined) {
@@ -3817,6 +3863,27 @@ export struct DesktopConversationPane {
           choosing: this.choosingFeedback, onWarm: (): void => { this.onWarmFeedback(this.sessionId); },
           onRating: (messageId: string, rating: DesktopRating): Promise<DesktopRatingFailure> =>
             this.onReplyRating(this.sessionId, messageId, rating) })
+        if (this.showsOriginalAssistantRender(item)) {
+          Button($r('app.string.desktop_reply_original_render'))
+            .key('desktopOpenOriginalAssistantRender-' + (item.replyTail?.messageId ?? ''))
+            .type(ButtonType.Normal)
+            .fontSize(12)
+            .height(24)
+            .padding({ left: 8, right: 8 })
+            .fontColor($r('sys.color.font_tertiary'))
+            .backgroundColor(Color.Transparent)
+            .border({ width: 0.5, color: $r('app.color.workspace_border') })
+            .borderRadius(6)
+            .alignSelf(ItemAlign.Start)
+            .onClick((): void => {
+              const tail = item.replyTail;
+              const session = this.snapshot?.sessionId ?? '';
+              if (tail !== undefined && session.length > 0 && session === this.sessionId &&
+                this.showsOriginalAssistantRender(item)) {
+                this.onOriginalAssistantRender(session, tail.messageId, tail.turn, tail.endSeq);
+              }
+            })
+        }
         if (this.showAiDisclosure(item)) {
           Text($r('app.string.desktop_ai_disclosure'))
             .key('desktopAiDisclosure-' + (item.replyTail?.messageId ?? ''))

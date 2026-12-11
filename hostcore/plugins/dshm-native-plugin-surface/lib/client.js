@@ -5423,6 +5423,14 @@ const ACTION_CARD_VISIBLE_ATTR = 'data-dshm-native-action-card-visible';
 const ACTION_CARD_ROOT_SELECTOR = '[' + ACTION_CARD_ROOT_ATTR + ']';
 const ACTION_CARD_MARKER_SELECTOR = '[' + ACTION_CARD_MARKER_ATTR + ']';
 const ACTION_CARD_VISIBLE_SELECTOR = '[' + ACTION_CARD_VISIBLE_ATTR + ']';
+// assistant-render：共用 assistant-actions 的会话 / 目标 / 状态骨架，只把页面内容换成
+// 目标助手消息的整段原版渲染；marker 由 pack 侧包在唯一 stock assistant-step seat 外。
+const MODE_ASSISTANT_RENDER = 'assistant-render';
+const ASSISTANT_RENDER_ROOT_ATTR = 'data-dshm-native-assistant-render';
+const ASSISTANT_RENDER_VISIBLE_ATTR = 'data-dshm-native-assistant-render-visible';
+const ASSISTANT_RENDER_ROOT_SELECTOR = '[' + ASSISTANT_RENDER_ROOT_ATTR + ']';
+const ASSISTANT_RENDER_VISIBLE_SELECTOR = '[' + ASSISTANT_RENDER_VISIBLE_ATTR + ']';
+const ASSISTANT_RENDER_SEAT_SELECTOR = '[data-chat-flow-kind="assistant-step"]';
 const ASSISTANT_ACTIONS_TARGET_GLOBAL = '__DSHM_NATIVE_PLUGIN_ASSISTANT_TARGET__';
 const ASSISTANT_ACTIONS_STATUS_GLOBAL = '__DSHM_NATIVE_ASSISTANT_ACTIONS_STATUS__';
 const ASSISTANT_ACTIONS_ROOT_ATTR = 'data-dshm-native-assistant-actions';
@@ -5460,6 +5468,20 @@ const ACTION_CARD_CSS = ASSISTANT_ACTIONS_CSS
 	.join(ACTION_CARD_MODE_PREFIX + ':has(' + ACTION_CARD_VISIBLE_SELECTOR + ') [data-shell-overlay]')
 	.split(ACTION_CARD_MODE_PREFIX + ' [role="dialog"]')
 	.join(ACTION_CARD_MODE_PREFIX + ':has(' + ACTION_CARD_VISIBLE_SELECTOR + ') [role="dialog"]');
+// assistant-render：与 action-card 同构派生 —— **先**替换根属性、**再**替换模式名，
+// 避免 `data-dshm-native-assistant-actions` 里的 `assistant-actions` 子串被误改；
+// 定位与放行只命中“已通过快照验证”的专用可见属性，原始 marker 永不直接展示。
+// 目标宽度固定为 min(900px, calc(100vw - 32px))，纵向滚动交给容器。
+const ASSISTANT_RENDER_MODE_PREFIX = 'html[data-dshm-native-plugin-surface="' + MODE_ASSISTANT_RENDER + '"]';
+const ASSISTANT_RENDER_CSS = ASSISTANT_ACTIONS_CSS
+	.split(ASSISTANT_ACTIONS_ROOT_ATTR).join(ASSISTANT_RENDER_VISIBLE_ATTR)
+	.split(MODE_ASSISTANT_ACTIONS).join(MODE_ASSISTANT_RENDER)
+	.split(ASSISTANT_RENDER_MODE_PREFIX + ' [data-shell-overlay]')
+	.join(ASSISTANT_RENDER_MODE_PREFIX + ':has(' + ASSISTANT_RENDER_VISIBLE_SELECTOR + ') [data-shell-overlay]')
+	.split(ASSISTANT_RENDER_MODE_PREFIX + ' [role="dialog"]')
+	.join(ASSISTANT_RENDER_MODE_PREFIX + ':has(' + ASSISTANT_RENDER_VISIBLE_SELECTOR + ') [role="dialog"]')
+	+ ASSISTANT_RENDER_MODE_PREFIX + ' ' + ASSISTANT_RENDER_VISIBLE_SELECTOR
+	+ '{width:min(900px,calc(100vw - 32px))!important;max-width:calc(100vw - 32px)!important;overflow:auto!important}';
 
 function readAssistantActionsAttrText(node, name) {
 	try {
@@ -5579,6 +5601,46 @@ function scanActionCard(target) {
 }
 
 /**
+ * assistant-render 精确扫描：唯一 root 的两个属性必须逐字命中目标 messageId 与会话；
+ * root 内必须恰好有一个真实 stock assistant-step seat（marker 自身就是 seat 的实现也
+ * 接受，仍记为一个）。无 seat 归 empty、多 seat 归 ambiguous，复用既有守卫协议。
+ */
+function scanAssistantRender(target) {
+	const fail = (status) => ({ status, children: 0, marker: null });
+	if (target === null || typeof document === 'undefined' || document === null) {
+		return fail('assistant-actions-missing');
+	}
+	let list = [];
+	try {
+		list = document.querySelectorAll(ASSISTANT_RENDER_ROOT_SELECTOR);
+	} catch (error) {
+		return fail('assistant-actions-missing');
+	}
+	if (list.length === 0) return fail('assistant-actions-missing');
+	if (list.length > 1) return fail('assistant-actions-ambiguous');
+	const marker = list[0];
+	if (readAssistantActionsAttrText(marker, ASSISTANT_RENDER_ROOT_ATTR) !== target.messageId
+		|| readAssistantActionsAttrText(marker, ASSISTANT_ACTIONS_SESSION_ATTR) !== target.sessionId) {
+		return fail('assistant-actions-target-mismatch');
+	}
+	let seats = [];
+	try {
+		seats = marker.querySelectorAll(ASSISTANT_RENDER_SEAT_SELECTOR);
+	} catch (error) {
+		return fail('assistant-actions-missing');
+	}
+	let count = seats.length;
+	if (count === 0 && typeof marker.matches === 'function') {
+		try {
+			if (marker.matches(ASSISTANT_RENDER_SEAT_SELECTOR)) count = 1;
+		} catch (error) { /* 非元素节点：保持 descendant 计数 */ }
+	}
+	if (count === 0) return { status: 'assistant-actions-empty', children: 0, marker: null };
+	if (count > 1) return fail('assistant-actions-ambiguous');
+	return { status: 'ready', children: count, marker };
+}
+
+/**
  * 维护唯一可见标记：只与上一次已验证的卡片元素比较，新旧不同才摘旧挂新；
  * 不再每次全文档扫描可见标记。返回本次应持有标记的元素（null 表示无合法卡片）。
  */
@@ -5596,10 +5658,30 @@ function syncActionCardVisible(previous, next) {
 	return next;
 }
 
+/**
+ * assistant-render 可见标记：与 action-card 相同，只与上次已验证的 root 比较，
+ * 新旧不同才摘旧挂新；值取已验证 root 上的 messageId，供 CSS 专用属性门使用。
+ */
+function syncAssistantRenderVisible(previous, next) {
+	if (previous === next) return next;
+	if (previous !== null) {
+		try {
+			previous.removeAttribute(ASSISTANT_RENDER_VISIBLE_ATTR);
+		} catch (error) { /* 非元素节点 */ }
+	}
+	if (next === null) return null;
+	try {
+		next.setAttribute(ASSISTANT_RENDER_VISIBLE_ATTR, readAssistantActionsAttrText(next, ASSISTANT_RENDER_ROOT_ATTR));
+	} catch (error) { /* 非元素节点 */ }
+	return next;
+}
+
 function assistantActionsSnapshot(state) {
 	const scan = state.mode === MODE_ACTION_CARD
 		? scanActionCard(state.target)
-		: scanAssistantActions(state.target);
+		: (state.mode === MODE_ASSISTANT_RENDER
+			? scanAssistantRender(state.target)
+			: scanAssistantActions(state.target));
 	// scan 的 ready/empty/missing 只作为本次快照结论，不写回 state.error；
 	// 非 ready 时优先保留上游明确上报的 terminal error。
 	const error = scan.status === 'ready'
@@ -5627,7 +5709,9 @@ function assistantActionsSnapshot(state) {
  * @param mode - 生效模式（默认 assistant-actions，避免老调用点改变行为）。
  */
 function applyAssistantActionsMode(ctx, mode = MODE_ASSISTANT_ACTIONS) {
-	const effective = mode === MODE_ACTION_CARD ? MODE_ACTION_CARD : MODE_ASSISTANT_ACTIONS;
+	const effective = mode === MODE_ACTION_CARD
+		? MODE_ACTION_CARD
+		: (mode === MODE_ASSISTANT_RENDER ? MODE_ASSISTANT_RENDER : MODE_ASSISTANT_ACTIONS);
 	activeMode = effective;
 	const sessionId = readSessionId();
 	const target = effective === MODE_ACTION_CARD
@@ -5655,7 +5739,9 @@ function applyAssistantActionsMode(ctx, mode = MODE_ASSISTANT_ACTIONS) {
 			cssTag = document.createElement('style');
 			cssTag.dataset.plugin = PKG;
 			cssTag.dataset.pluginCss = CSS_TAG + '/' + effective;
-			cssTag.textContent = effective === MODE_ACTION_CARD ? ACTION_CARD_CSS : ASSISTANT_ACTIONS_CSS;
+			cssTag.textContent = effective === MODE_ACTION_CARD
+				? ACTION_CARD_CSS
+				: (effective === MODE_ASSISTANT_RENDER ? ASSISTANT_RENDER_CSS : ASSISTANT_ACTIONS_CSS);
 			document.head.appendChild(cssTag);
 		}
 
@@ -5719,13 +5805,40 @@ function applyAssistantActionsMode(ctx, mode = MODE_ASSISTANT_ACTIONS) {
 			}
 		}
 
+		// assistant-render：同一套“先验证、后可见”门；只在唯一精确 root 上挂专用可见属性，
+		// CSS 不直接命中原始 marker，因此错误 marker 在快照判定前绝不会被点亮。
+		let renderObserver = null;
+		let visibleRender = null;
+		const syncAssistantRenderMarker = () => {
+			const scan = scanAssistantRender(state.target);
+			visibleRender = syncAssistantRenderVisible(visibleRender, scan.status === 'ready' ? scan.marker : null);
+		};
+		if (effective === MODE_ASSISTANT_RENDER) {
+			syncAssistantRenderMarker();
+			if (root !== null && typeof MutationObserver !== 'undefined') {
+				try {
+					renderObserver = new MutationObserver(syncAssistantRenderMarker);
+					renderObserver.observe(root, {
+						childList: true,
+						subtree: true,
+						attributes: true,
+						attributeFilter: [ASSISTANT_RENDER_ROOT_ATTR, ASSISTANT_ACTIONS_SESSION_ATTR]
+					});
+				} catch (error) {
+					renderObserver = null;
+				}
+			}
+		}
+
 		bind();
 		assistantActionsSnapshot(state);
 
 		return () => {
 			stopBind();
 			if (cardObserver !== null) cardObserver.disconnect();
+			if (renderObserver !== null) renderObserver.disconnect();
 			if (effective === MODE_ACTION_CARD) visibleCard = syncActionCardVisible(visibleCard, null);
+			if (effective === MODE_ASSISTANT_RENDER) visibleRender = syncAssistantRenderVisible(visibleRender, null);
 			if (globalThis[ASSISTANT_ACTIONS_STATUS_GLOBAL] === statusHandler) {
 				delete globalThis[ASSISTANT_ACTIONS_STATUS_GLOBAL];
 			}
@@ -6407,6 +6520,10 @@ function apply(ctx) {
 	}
 	if (mode === MODE_ACTION_CARD) {
 		applyAssistantActionsMode(ctx, MODE_ACTION_CARD);
+		return;
+	}
+	if (mode === MODE_ASSISTANT_RENDER) {
+		applyAssistantActionsMode(ctx, MODE_ASSISTANT_RENDER);
 		return;
 	}
 	if (mode === MODE_HERO_OPTIONS) {

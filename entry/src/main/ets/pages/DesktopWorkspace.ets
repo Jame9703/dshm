@@ -146,6 +146,7 @@ import { DESKTOP_NATIVE_PLUGIN_MODE_COMMAND_MENU, DESKTOP_NATIVE_PLUGIN_MODE_MAI
   DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY, DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_MORE,
   DESKTOP_NATIVE_PLUGIN_MODE_RIGHT_GUIDE_MORE, DESKTOP_NATIVE_PLUGIN_MODE_ASSISTANT_ACTIONS,
   DESKTOP_NATIVE_PLUGIN_MODE_ACTION_CARD,
+  DESKTOP_NATIVE_PLUGIN_MODE_ASSISTANT_RENDER,
   DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_SESSION_DETAILS,
   DESKTOP_NATIVE_PLUGIN_MODE_HERO_OPTIONS,
   DesktopNativePluginSurface, desktopNativePluginTarget,
@@ -2886,13 +2887,24 @@ struct DesktopWorkspace {
   /**
    * 气泡的「原版助手动作」：点击时只复核一次会话仍是当前真实会话且快照不在加载中，
    * 回复的 turn / endSeq 由面板在回调前用同一条 replyTail 确认（不做每轮渲染扫描）。
+   *
+   * `renderReply` 为真时打开的是同一份助手消息插件面的**整段渲染**：目标仍只有
+   * `{ messageId, turn, seq }`（不要求 cardId），会话 / 宿主的校验与关闭路径完全共用，
+   * 只是页面画整条回复而非操作区，避免影响旧的 assistant-actions / action-card 接口。
    */
   private openAssistantActions(session: string, messageId: string, turn: number, endSeq: number,
-    cardId?: string): void {
+    cardId?: string, renderReply: boolean = false): void {
     if (session.length === 0 || messageId.length === 0 || turn < 0 || endSeq < 0 ||
       !this.pluginShellAvailable(session)) { return; }
     const snapshot = this.workbenchSnapshot();
     if (snapshot === undefined || snapshot.sessionId !== session || snapshot.loading) { return; }
+    if (renderReply) {
+      const renderTarget: string = desktopNativePluginAssistantTargetJson(messageId, turn, endSeq);
+      if (renderTarget.length === 0) { return; }
+      this.openPluginShellTarget(renderTarget, 'assistant-render', session, false, messageId,
+        DESKTOP_NATIVE_PLUGIN_MODE_ASSISTANT_RENDER);
+      return;
+    }
     const target: string = desktopNativePluginAssistantTargetJson(messageId, turn, endSeq, cardId);
     if (target.length === 0) { return; }
     if (cardId !== undefined) {
@@ -2902,6 +2914,16 @@ struct DesktopWorkspace {
     }
     this.openPluginShellTarget(target, 'assistant-actions', session, false, messageId,
       DESKTOP_NATIVE_PLUGIN_MODE_ASSISTANT_ACTIONS);
+  }
+
+  /**
+   * 页面代理的「原版整段渲染」回调：与操作面同一份插件壳、同一份精确目标，页面画整条回复。
+   * 每次触发都重新校验会话仍是当前真实会话、目标字段合法且快照不在加载中；不写草稿、
+   * 不改原生选中项，关闭后由浮层通用路径回到下面的原生会话。
+   */
+  onOriginalAssistantRender(session: string, messageId: string, turn: number, endSeq: number): void {
+    if (session !== this.sessionId) { return; }
+    this.openAssistantActions(session, messageId, turn, endSeq, undefined, true);
   }
 
   /**
@@ -2944,6 +2966,10 @@ struct DesktopWorkspace {
     }
     if (this.pluginShellTargetKind === 'assistant-actions') {
       return this.pluginShellMode === DESKTOP_NATIVE_PLUGIN_MODE_ASSISTANT_ACTIONS &&
+        this.pluginShellSession.length > 0 && this.pluginShellSession === this.sessionId;
+    }
+    if (this.pluginShellTargetKind === 'assistant-render') {
+      return this.pluginShellMode === DESKTOP_NATIVE_PLUGIN_MODE_ASSISTANT_RENDER &&
         this.pluginShellSession.length > 0 && this.pluginShellSession === this.sessionId;
     }
     if (this.pluginShellTargetKind === 'action-card') {
@@ -10407,6 +10433,10 @@ struct DesktopWorkspace {
             onAssistantActions: (sessionId: string, messageId: string, turn: number,
               endSeq: number): void => {
               this.openAssistantActions(sessionId, messageId, turn, endSeq);
+            },
+            onOriginalAssistantRender: (sessionId: string, messageId: string, turn: number,
+              endSeq: number): void => {
+              this.onOriginalAssistantRender(sessionId, messageId, turn, endSeq);
             },
             onOriginalActionCard: (sessionId: string, messageId: string, turn: number,
               endSeq: number, cardId: string): void => {
