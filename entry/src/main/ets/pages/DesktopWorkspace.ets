@@ -726,11 +726,18 @@ struct DesktopWorkspace {
    * 点击侧栏行菜单或工作台头部那一刻生成，之后不随行标题 / 路径 / 当前会话漂移。
    */
   @State private pluginShellTarget: string = '';
+  @State private pluginShellSerial: number = 0;
   @State private pluginShellTargetKind: string = '';
   @State private originalFileMenuOwner: string = '';
   @State private originalFileMenuSerial: number = -1;
   @State private originalFileMenuRows: DesktopNativePluginMenuItem[] = [];
   @State private originalFileMenuAction: string = '';
+  @State private sidebarInlineMenuRows: DesktopNativePluginMenuItem[] = [];
+  @State private sidebarInlineMenuBranch: string = '';
+  @State private sidebarInlineMenuSerial: number = -1;
+  @State private sidebarInlineLegacySerial: number = -1;
+  @State private sidebarInlineSelectedSerial: number = -1;
+  @State private sidebarInlineMenuAction: string = '';
   private pluginShellTargetId: string = '';
   private pluginShellTargetWorkspace: boolean = false;
   private pluginShellSourceOwner?: DesktopWorkspaceData;
@@ -1252,6 +1259,9 @@ struct DesktopWorkspace {
   }
 
   onPageHide(): void {
+    if (this.sidebarRowContext !== undefined && this.sidebarInlineMenuSerial === this.sidebarRowContext.serial) {
+      this.closeSidebarRowContext();
+    }
     this.closePluginShellOverlay();
     this.cancelWaitingDraftSend();
     // 碰一碰：页面隐藏不是 detach，文件留在接收器队列；回到前台再补发，不空转。
@@ -3092,6 +3102,7 @@ struct DesktopWorkspace {
     if ((this.pluginShellTargetKind === 'session' || this.pluginShellTargetKind === 'workspace' ||
       this.pluginShellTargetKind === 'sidebar-session-details') &&
       !this.pluginShellRowLive(this.pluginShellTargetWorkspace, this.pluginShellTargetId)) {
+      if (this.sidebarRowContext?.serial === this.sidebarInlineMenuSerial) { this.closeSidebarRowContext(); }
       this.closePluginShellOverlay();
     }
   }
@@ -3133,6 +3144,7 @@ struct DesktopWorkspace {
     this.pluginShellSession = session;
     this.pluginShellMode = mode;
     this.pluginShellTarget = target;
+    this.pluginShellSerial++;
   }
 
   private openPluginShellOverlay(id: string): void {
@@ -3196,26 +3208,84 @@ struct DesktopWorkspace {
     }
   }
 
-  /** 侧栏行菜单入口：选择项关闭菜单后，再用同一份已锁定的目标打开浮层。 */
-  private openSidebarRowPluginMenu(workspace: boolean, id: string, serial: number,
-    owner: DesktopWorkspaceData | undefined): void {
-    if (this.sidebarRowContext?.serial !== serial || this.data === undefined || this.data !== owner ||
-      !this.pluginShellLaunchable() || !this.pluginShellRowLive(workspace, id)) {
+  private sidebarInlineMenuRowsFor(serial: number): DesktopNativePluginMenuItem[] {
+    if (this.sidebarInlineMenuSerial !== serial || this.sidebarInlineLegacySerial === serial ||
+      this.sidebarRowContext?.serial !== serial) { return []; }
+    return this.sidebarInlineMenuRows.filter((item: DesktopNativePluginMenuItem): boolean =>
+      item.parentId === this.sidebarInlineMenuBranch);
+  }
+
+  private sidebarInlineMenuIcon(key: string): Resource | undefined {
+    switch (key) {
+      case 'workspace.copy':
+      case 'session-log-download.copy': return $r('app.media.dsh_session_copy');
+      case 'session-log-download.download': return $r('app.media.dsh_session_download');
+      case 'session-log-download.feedback': return $r('app.media.dsh_feedback_paper_plane_outline');
+      default: return undefined;
+    }
+  }
+
+  private chooseSidebarInlineMenuItem(serial: number, item: DesktopNativePluginMenuItem): void {
+    const context = this.sidebarRowContext;
+    if (context === undefined || context.serial !== serial || context.owner !== this.data ||
+      this.sidebarInlineMenuSerial !== serial || this.sidebarInlineLegacySerial === serial ||
+      !this.sidebarRowAvailable(context.workspace, context.id) || item.disabled) { return; }
+    if (item.hasChildren) {
+      this.sidebarInlineMenuBranch = item.id;
+      this.focusSidebarInlineBranch(serial, item.id, item.id);
       return;
     }
-    const target: string = this.sidebarRowPluginTarget(workspace, id);
-    if (target.length === 0) {
-      return;
-    }
+    // Keep the inline host alive while the selected plugin action presents its Toast/Modal.
+    this.sidebarInlineSelectedSerial = serial;
+    this.sidebarInlineMenuAction = item.id;
     this.closeSidebarRowContext();
-    this.openPluginShellTarget(target, workspace ? 'workspace' : 'session',
-      workspace ? '' : id, workspace, id);
+  }
+
+  private focusSidebarInlineBranch(serial: number, branch: string, parentId: string): void {
+    this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
+      if (this.sidebarRowContext?.serial !== serial || this.sidebarInlineMenuSerial !== serial ||
+        this.sidebarInlineMenuBranch !== branch) { return; }
+      const first = this.sidebarInlineMenuRows.find((item: DesktopNativePluginMenuItem): boolean =>
+        item.parentId === branch && !item.disabled);
+      if (first !== undefined) {
+        this.requestSidebarRowFocus('desktopSidebarInlineMenu-' + serial + '-' + first.id);
+      } else if (parentId.length > 0) {
+        this.requestSidebarRowFocus('desktopSidebarInlineMenu-' + serial + '-' + parentId);
+      }
+    }));
+  }
+
+  private sidebarInlineMenuKey(event: KeyEvent, serial: number, item: DesktopNativePluginMenuItem): boolean {
+    if (event.type !== KeyType.Down || event.metaKey === 1 ||
+      event.getModifierKeyState?.(['Ctrl']) === true || event.getModifierKeyState?.(['Alt']) === true ||
+      this.sidebarRowContext?.serial !== serial || this.sidebarInlineMenuSerial !== serial) { return false; }
+    if (event.keyCode === KeyCode.KEYCODE_ESCAPE || event.keyCode === KeyCode.KEYCODE_DPAD_LEFT) {
+      if (this.sidebarInlineMenuBranch.length > 0) {
+        const branch = this.sidebarInlineMenuBranch;
+        const parent = this.sidebarInlineMenuRows.find((item: DesktopNativePluginMenuItem): boolean =>
+          item.id === branch);
+        this.sidebarInlineMenuBranch = parent?.parentId ?? '';
+        this.focusSidebarInlineBranch(serial, this.sidebarInlineMenuBranch, branch);
+        this.requestSidebarRowFocus('desktopSidebarInlineMenu-' + serial + '-' + branch);
+        event.stopPropagation();
+        return true;
+      }
+    }
+    if ((event.keyCode === KeyCode.KEYCODE_DPAD_RIGHT || event.keyCode === KeyCode.KEYCODE_ENTER) &&
+      item.hasChildren && !item.disabled) {
+        this.sidebarInlineMenuBranch = item.id;
+        this.focusSidebarInlineBranch(serial, item.id, item.id);
+        event.stopPropagation();
+        return true;
+    }
+    return false;
   }
 
   /** 侧栏会话 / 工作区行菜单里的「原版插件操作」；不改变原生选中项。 */
   private sidebarRowPluginItem(workspace: boolean, id: string): DesktopSidebarMenuItem | undefined {
     const context = this.sidebarRowContext;
-    if (context === undefined || !this.pluginShellLaunchable() || !this.pluginShellRowLive(workspace, id)) {
+    if (context === undefined || this.sidebarInlineLegacySerial !== context.serial ||
+      !this.pluginShellLaunchable() || !this.pluginShellRowLive(workspace, id)) {
       return undefined;
     }
     const item: DesktopSidebarMenuItem = {
@@ -3223,7 +3293,7 @@ struct DesktopWorkspace {
       icon: $r('app.media.dsh_plugin_pinwheel_outline'),
       separatorBefore: true,
       action: (): void => {
-        this.openSidebarRowPluginMenu(workspace, id, context.serial, context.owner);
+        this.openSidebarRowLegacyMenu(workspace, id, context.serial, context.owner);
       }
     };
     return item;
@@ -3233,6 +3303,51 @@ struct DesktopWorkspace {
   private showOriginalPluginMenu(): void {
     if (this.pluginShellTarget.length === 0) { return; }
     this.pluginShellMode = DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY;
+  }
+
+  private showOriginalSidebarRowPluginMenu(serial: number, owner: DesktopWorkspaceData | undefined,
+    host: string, shellSerial: number): void {
+    const context = this.sidebarRowContext;
+    if (context === undefined || context.serial !== serial || context.owner !== owner || this.data !== owner ||
+      this.hostUrl !== host || this.pluginShellSerial !== shellSerial || this.sidebarInlineMenuSerial !== serial ||
+      (this.pluginShellTargetKind !== 'session' && this.pluginShellTargetKind !== 'workspace') ||
+      this.pluginShellTargetId !== context.id || this.pluginShellTargetWorkspace !== context.workspace) { return; }
+    this.sidebarInlineLegacySerial = serial;
+    this.sidebarInlineMenuRows = [];
+  }
+
+  private openSidebarRowLegacyMenu(workspace: boolean, id: string, serial: number,
+    owner: DesktopWorkspaceData | undefined): void {
+    const context = this.sidebarRowContext;
+    if (context === undefined || context.serial !== serial || context.id !== id || context.workspace !== workspace ||
+      context.owner !== owner || this.data !== owner || this.sidebarInlineLegacySerial !== serial ||
+      this.pluginShellSerial <= 0 || this.pluginShellTargetId !== id ||
+      this.pluginShellTargetWorkspace !== workspace || !this.pluginShellVisible()) { return; }
+    this.sidebarInlineSelectedSerial = serial;
+    this.closeSidebarRowContext();
+    this.sidebarInlineLegacySerial = -1;
+    this.pluginShellMode = DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY;
+  }
+
+  private closePluginShellOverlayOwned(shellSerial: number, target: string, kind: string,
+    owner: DesktopWorkspaceData | undefined, host: string): void {
+    if (this.pluginShellSerial !== shellSerial || this.pluginShellTarget !== target ||
+      this.pluginShellTargetKind !== kind || this.pluginShellSourceOwner !== owner ||
+      this.pluginShellSourceHost !== host) { return; }
+    const selectedSerial: number = this.sidebarInlineSelectedSerial;
+    const selectedSidebarLeaf: boolean = owner !== undefined && owner === this.data &&
+      (kind === 'session' || kind === 'workspace') &&
+      this.sidebarInlineMenuSerial >= 0 && selectedSerial === this.sidebarInlineMenuSerial &&
+      this.sidebarInlineMenuAction.length > 0 && this.pluginShellTargetKind === kind &&
+      this.pluginShellTargetWorkspace === (kind === 'workspace') && this.pluginShellTargetId.length > 0;
+    this.closePluginShellOverlay();
+    if (selectedSidebarLeaf) {
+      this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
+        if (owner === undefined || this.data !== owner || this.hostUrl !== host ||
+          this.pluginShellSerial !== shellSerial || this.pluginShellTarget.length !== 0) { return; }
+        owner.refreshSessions();
+      }));
+    }
   }
 
   /**
@@ -3298,6 +3413,13 @@ struct DesktopWorkspace {
   private closePluginShellOverlay(): void {
     this.clearOriginalFileMenu();
     if (this.pluginShellTarget.length === 0) { return; }
+    if (this.pluginShellTargetKind === 'session' || this.pluginShellTargetKind === 'workspace') {
+      this.sidebarInlineMenuRows = [];
+      this.sidebarInlineMenuBranch = '';
+      this.sidebarInlineMenuAction = '';
+      this.sidebarInlineMenuSerial = -1;
+      this.sidebarInlineSelectedSerial = -1;
+    }
     this.pluginShellTarget = '';
     this.pluginShellTargetKind = '';
     this.pluginShellTargetId = '';
@@ -3312,6 +3434,7 @@ struct DesktopWorkspace {
 
   /** 会话切换 = 浮层宿主整棵销毁（页面里的"全局菜单"属于旧会话，不能接着画在新会话上）。 */
   private onPluginShellSessionChanged(): void {
+    if (this.sidebarRowContext?.serial === this.sidebarInlineMenuSerial) { this.closeSidebarRowContext(); }
     this.closePluginShellOverlay();
     // 会话视图绑定的是旧会话：切会话即退回原生会话面板，不让新会话顶着旧会话的原版页面。
     if (this.panel === 'conversation-views') { this.panel = 'session'; }
@@ -3320,6 +3443,7 @@ struct DesktopWorkspace {
   /** 宿主失联（ready 掉线）同样销毁：浮层没有宿主就没有可画的内容。 */
   private onPluginShellHostReadyChanged(): void {
     if (!this.ready) {
+      if (this.sidebarRowContext?.serial === this.sidebarInlineMenuSerial) { this.closeSidebarRowContext(); }
       this.closePluginShellOverlay();
       // 宿主掉线后会话视图没有可加载的页面，同样退回原生会话面板。
       if (this.panel === 'conversation-views') { this.panel = 'session'; }
@@ -4903,6 +5027,36 @@ struct DesktopWorkspace {
   @Builder
   private SidebarRowMenuBody(workspace: boolean, id: string, serial: number) {
     Menu() {
+      if (this.sidebarInlineMenuSerial === serial && this.sidebarInlineMenuBranch.length > 0) {
+        MenuItem({ content: '‹  返回' }).id('desktopSidebarInlineMenuBack-' + serial)
+          .onKeyPreIme((event: KeyEvent): boolean => this.sidebarInlineMenuKey(event, serial,
+            { id: '', parentId: '', label: '', shortcutLabel: '', commandId: '', detail: '', disabled: true,
+              checked: false, danger: false, separatorBefore: false, hasChildren: false, iconKey: '' }))
+          .onChange((): void => {
+            const branch = this.sidebarInlineMenuBranch;
+            const parent = this.sidebarInlineMenuRows.find((item: DesktopNativePluginMenuItem): boolean => item.id === branch);
+            this.sidebarInlineMenuBranch = parent?.parentId ?? '';
+          })
+        ForEach(this.sidebarInlineMenuRowsFor(serial), (pluginItem: DesktopNativePluginMenuItem): void => {
+          DesktopMenuRow({
+            label: (pluginItem.checked ? '✓  ' : '') + pluginItem.label +
+              (pluginItem.detail.length > 0 ? ' · ' + pluginItem.detail : '') +
+              (pluginItem.shortcutLabel.length > 0 ? '    ' + pluginItem.shortcutLabel : ''),
+            icon: this.sidebarInlineMenuIcon(pluginItem.iconKey),
+            endIcon: pluginItem.hasChildren ? $r('app.media.dsh_browser_chevron_right_outline') : undefined,
+            rowEnabled: !pluginItem.disabled,
+            danger: pluginItem.danger,
+            separatorBefore: pluginItem.separatorBefore,
+            focusRing: this.sidebarMenuKeyboard || this.keyboardModality,
+            rowId: 'desktopSidebarInlineMenu-' + serial + '-' + pluginItem.id,
+            onChoose: (): void => { this.chooseSidebarInlineMenuItem(serial, pluginItem); },
+            onKeyRow: (event: KeyEvent): boolean => this.sidebarInlineMenuKey(event, serial, pluginItem)
+          })
+        }, (pluginItem: DesktopNativePluginMenuItem): string => pluginItem.id + ':' + pluginItem.parentId + ':' +
+          pluginItem.label + ':' + pluginItem.shortcutLabel + ':' + pluginItem.commandId + ':' + pluginItem.detail + ':' +
+          pluginItem.hasChildren + ':' + pluginItem.disabled + ':' + pluginItem.checked + ':' + pluginItem.danger + ':' +
+          pluginItem.separatorBefore + ':' + pluginItem.iconKey)
+      } else {
       ForEach(this.sidebarRowContextItems(workspace, id), (item: DesktopSidebarMenuItem, index: number): void => {
         // WebUI primitives Menu 行（Menu.module.css:205-220、:284-298、:348-360、:377-381）：
         // 34/6-8/13-20、图标 14、danger、separatorBefore 都由 DesktopMenuRow 统一。
@@ -4938,6 +5092,26 @@ struct DesktopWorkspace {
           }
         })
       }, (item: DesktopSidebarMenuItem, index: number): string => this.sidebarRowMenuItemId(index))
+      ForEach(this.sidebarInlineMenuRowsFor(serial), (pluginItem: DesktopNativePluginMenuItem): void => {
+        DesktopMenuRow({
+          label: (pluginItem.checked ? '✓  ' : '') + pluginItem.label +
+            (pluginItem.detail.length > 0 ? ' · ' + pluginItem.detail : '') +
+            (pluginItem.shortcutLabel.length > 0 ? '    ' + pluginItem.shortcutLabel : ''),
+          icon: this.sidebarInlineMenuIcon(pluginItem.iconKey),
+          endIcon: pluginItem.hasChildren ? $r('app.media.dsh_browser_chevron_right_outline') : undefined,
+          rowEnabled: !pluginItem.disabled,
+          danger: pluginItem.danger,
+          separatorBefore: pluginItem.separatorBefore,
+          focusRing: this.sidebarMenuKeyboard || this.keyboardModality,
+          rowId: 'desktopSidebarInlineMenu-' + serial + '-' + pluginItem.id,
+          onChoose: (): void => { this.chooseSidebarInlineMenuItem(serial, pluginItem); },
+          onKeyRow: (event: KeyEvent): boolean => this.sidebarInlineMenuKey(event, serial, pluginItem)
+        })
+      }, (pluginItem: DesktopNativePluginMenuItem): string => pluginItem.id + ':' + pluginItem.parentId + ':' +
+        pluginItem.label + ':' + pluginItem.shortcutLabel + ':' + pluginItem.commandId + ':' + pluginItem.detail + ':' +
+        pluginItem.hasChildren + ':' + pluginItem.disabled + ':' + pluginItem.checked + ':' + pluginItem.danger + ':' +
+        pluginItem.separatorBefore + ':' + pluginItem.iconKey)
+      }
     }
     .width(Math.min(240, Math.max(1, this.workbenchWidth - 24)))
     /*
@@ -5070,6 +5244,24 @@ struct DesktopWorkspace {
     const first = items.findIndex((item: MenuElement): boolean => item.enabled !== false);
     let last = items.length - 1;
     while (items[last].enabled === false) { last--; }
+    const inlineRows = this.sidebarInlineMenuRowsFor(serial);
+    const enabledInlineRows = inlineRows.filter((item: DesktopNativePluginMenuItem): boolean => !item.disabled);
+    const firstInline = enabledInlineRows.length > 0 ? enabledInlineRows[0] : undefined;
+    const lastInline = enabledInlineRows.length > 0 ? enabledInlineRows[enabledInlineRows.length - 1] : undefined;
+
+    // Inline plugin rows follow native actions in the same Menu; keep the existing native boundary
+    // guard from wrapping past them so Down/End and reverse wrap can reach every appended row.
+    if (key === KeyCode.KEYCODE_DPAD_DOWN && index === last && firstInline !== undefined) {
+      if (!this.requestSidebarRowFocus('desktopSidebarInlineMenu-' + serial + '-' + firstInline.id)) { return false; }
+      event.stopPropagation();
+      return true;
+    }
+    if ((key === KeyCode.KEYCODE_MOVE_END || (key === KeyCode.KEYCODE_DPAD_UP && index === first)) &&
+      lastInline !== undefined) {
+      if (!this.requestSidebarRowFocus('desktopSidebarInlineMenu-' + serial + '-' + lastInline.id)) { return false; }
+      event.stopPropagation();
+      return true;
+    }
 
     let target = index;
     if (key === KeyCode.KEYCODE_MOVE_HOME || (key === KeyCode.KEYCODE_DPAD_DOWN && index === last)) {
@@ -5109,7 +5301,54 @@ struct DesktopWorkspace {
     const x = isMore ? left + Number(target.width) - menuWidth : left + Number(local.x);
     const y = bottom + Number(local.y) - 1;
     if (!Number.isFinite(x) || !Number.isFinite(y)) { return undefined; }
-    return { x: Math.max(0, x), y: Math.max(0, y) };
+    const mayReceiveInlineRows: boolean = this.pluginShellTarget.length === 0 && this.pluginShellLaunchable() &&
+      this.sidebarRowPluginTarget(false, id).length > 0;
+    const nativeRows: DesktopMenuEntry[] = this.sidebarRowRawItems(false, id);
+    // The 1×1 sidebar anchor cannot ask ArkUI to flip a popup near the window edge.
+    // Reserve three typical third-party rows before the hidden host returns its first snapshot.
+    const reservedRows: number = nativeRows.length + 2 + (mayReceiveInlineRows ? 3 : 0);
+    const reservedHeight: number = 16 + reservedRows * 48 + nativeRows.filter((item: DesktopMenuEntry): boolean =>
+      item.separatorBefore === true).length * 6;
+    return this.clampSidebarSessionMenuOffset({ x: x, y: y }, reservedHeight);
+  }
+
+  private clampSidebarSessionMenuOffset(offset: Position, menuHeight: number): Position {
+    const origin = this.sidebarSessionMenuOrigin;
+    const originX: number = origin === undefined ? 0 : Number(origin.globalPosition.x);
+    const originY: number = origin === undefined ? 0 : Number(origin.globalPosition.y);
+    const menuWidth: number = Math.min(240, Math.max(1, this.workbenchWidth - 24));
+    const maxX: number = Math.max(8, this.workbenchWidth - originX - menuWidth - 8);
+    const maxY: number = Math.max(8, this.workbenchHeight - originY - menuHeight - 8);
+    const requestedX: number = Number(offset.x);
+    const requestedY: number = Number(offset.y);
+    return { x: Math.max(8, Math.min(maxX, requestedX)), y: Math.max(8, Math.min(maxY, requestedY)) };
+  }
+
+  private sidebarSessionMenuEstimatedHeight(id: string, serial: number): number {
+    const context = this.sidebarRowContext;
+    const branch: string = context?.serial === serial && this.sidebarInlineMenuSerial === serial ?
+      this.sidebarInlineMenuBranch : '';
+    const pluginRows: DesktopNativePluginMenuItem[] = this.sidebarInlineMenuRowsFor(serial);
+    let rowCount: number = 0;
+    let separatorCount: number = 0;
+    if (branch.length > 0) {
+      rowCount = 1 + pluginRows.length; // Back row plus the current nested page.
+    } else {
+      const baseItems: DesktopMenuEntry[] = this.sidebarRowRawItems(false, id);
+      const hasLiveSessionDetails: boolean = this.pluginShellLaunchable() && this.pluginShellRowLive(false, id);
+      const hasOpenInApp: boolean = this.sessionOpenInAppMenu(id) !== undefined;
+      const hasLegacyAction: boolean = this.sidebarInlineLegacySerial === serial;
+      rowCount = baseItems.length + pluginRows.length + (hasLiveSessionDetails ? 1 : 0) +
+        (hasOpenInApp ? 1 : 0) + (hasLegacyAction ? 1 : 0);
+      separatorCount = baseItems.filter((item: DesktopMenuEntry): boolean => item.separatorBefore === true).length +
+        pluginRows.filter((item: DesktopNativePluginMenuItem): boolean => item.separatorBefore).length;
+      if (pluginRows.length === 0 && this.sidebarInlineMenuSerial === serial &&
+        this.pluginShellTargetKind === (context?.workspace ? 'workspace' : 'session')) {
+        rowCount += 3; // Headroom while the hidden host is still loading its first directory.
+      }
+      if (hasLegacyAction) { separatorCount++; }
+    }
+    return 16 + rowCount * 48 + separatorCount * 6;
   }
 
   private sidebarRowMenuPopup(workspace: boolean, id: string, anchor: string,
@@ -5141,7 +5380,10 @@ struct DesktopWorkspace {
         }
       }
     };
-    if (open !== undefined && open.serial === serial && open.anchor === anchor) { options.offset = open.offset; }
+    if (open !== undefined && open.serial === serial && open.anchor === anchor) {
+      options.offset = workspace ? open.offset : this.clampSidebarSessionMenuOffset(open.offset,
+        this.sidebarSessionMenuEstimatedHeight(id, serial));
+    }
     return options;
   }
 
@@ -5228,6 +5470,14 @@ struct DesktopWorkspace {
   private finishSidebarRowDismiss(context: DesktopSidebarRowContext): void {
     if (this.sidebarRowContext?.serial !== context.serial) { return; }
     const close = this.sidebarRowClose;
+    if (this.sidebarInlineMenuSerial === context.serial && this.sidebarInlineSelectedSerial !== context.serial) {
+      this.closePluginShellOverlay();
+      this.sidebarInlineMenuRows = [];
+      this.sidebarInlineMenuBranch = '';
+      this.sidebarInlineMenuSerial = -1;
+      this.sidebarInlineLegacySerial = -1;
+      this.sidebarInlineMenuAction = '';
+    }
     this.detachSidebarRowContext();
     if (close !== undefined && close.revision === this.sidebarRowRestoreRevision &&
       close.serial === context.serial && close.owner === this.data &&
@@ -5310,6 +5560,13 @@ struct DesktopWorkspace {
     this.cancelSidebarRowRestore();
     this.detachSidebarRowContext();
     if (context !== undefined) {
+      if (this.sidebarInlineMenuSerial === context.serial && this.sidebarInlineSelectedSerial !== context.serial) {
+        this.closePluginShellOverlay();
+        this.sidebarInlineMenuRows = [];
+        this.sidebarInlineMenuBranch = '';
+        this.sidebarInlineMenuSerial = -1;
+        this.sidebarInlineLegacySerial = -1;
+      }
       // Programmatic/item close keeps the current keyboard mode, or drops it when hidden.
       this.releaseSidebarRowActivation(context.serial,
         this.pageActive && this.pageVisible && this.keyboardModality);
@@ -5344,6 +5601,19 @@ struct DesktopWorkspace {
     if (focus) { this.requestSidebarRowFocus(this.sidebarRowBodyId(workspace, id)); }
     this.sidebarRowContext = { workspace: workspace, id: id,
       serial: ++this.sidebarRowContextSerial, offset: menuOffset, anchor: target, owner: this.data };
+    if (this.pluginShellTarget.length === 0 && this.pluginShellLaunchable()) {
+      const pluginTarget: string = this.sidebarRowPluginTarget(workspace, id);
+      if (pluginTarget.length > 0) {
+        this.sidebarInlineMenuSerial = this.sidebarRowContext.serial;
+        this.sidebarInlineMenuRows = [];
+        this.sidebarInlineMenuBranch = '';
+        this.sidebarInlineLegacySerial = -1;
+        this.sidebarInlineSelectedSerial = -1;
+        this.sidebarInlineMenuAction = '';
+        this.openPluginShellTarget(pluginTarget, workspace ? 'workspace' : 'session', workspace ? '' : id,
+          workspace, id, DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU);
+      }
+    }
     if (workspace) { this.menuWorkspaceRow = id; } else { this.menuSessionRow = id; }
     return true;
   }
@@ -12411,20 +12681,33 @@ struct DesktopWorkspace {
    * 【为什么 `if` 包住】宿主带 WebView：关闭 / 切会话 / 页面隐藏即整棵销毁，不常驻。
    */
   @Builder
-  private PluginShellOverlay() {
+  private PluginShellOverlay(shellSerial: number, shellTarget: string, shellKind: string,
+    shellOwner: DesktopWorkspaceData | undefined, shellHost: string, inlineSerial: number) {
     DesktopNativePluginSurface({ launchUrl: this.hostUrl, mode: this.pluginShellMode,
       sessionId: this.pluginShellSession, menuTarget: this.pluginShellTarget,
       thirdPartyMenuOnly: this.pluginShellTargetKind === 'session' || this.pluginShellTargetKind === 'workspace',
-      fileMenuInline: this.pluginShellMode === DESKTOP_NATIVE_PLUGIN_MODE_FILE_ACTIONS,
-      fileMenuAction: this.originalFileMenuAction,
-      onFileMenuRows: (rows: DesktopNativePluginMenuItem[]): void => {
+      actionMenuInline: this.pluginShellMode === DESKTOP_NATIVE_PLUGIN_MODE_FILE_ACTIONS ||
+        (shellKind === 'session' || shellKind === 'workspace'),
+      inlineMenuAction: this.pluginShellMode === DESKTOP_NATIVE_PLUGIN_MODE_FILE_ACTIONS ?
+        this.originalFileMenuAction : this.sidebarInlineMenuAction,
+      onInlineMenuRows: (rows: DesktopNativePluginMenuItem[]): void => {
         if (this.pluginShellTargetKind === 'file-actions' && this.originalFileMenuAction.length === 0) {
           this.originalFileMenuRows = rows;
+        } else if ((shellKind === 'session' || shellKind === 'workspace') &&
+          this.pluginShellSerial === shellSerial && this.pluginShellTarget === shellTarget &&
+          this.sidebarInlineMenuSerial === inlineSerial && this.sidebarRowContext?.serial === inlineSerial &&
+          this.sidebarRowContext?.owner === shellOwner && this.data === shellOwner && this.hostUrl === shellHost) {
+          this.sidebarInlineMenuRows = rows;
         }
       },
-      onFileMenuFailure: (message: string): void => { this.getUIContext().getPromptAction().showToast({ message: message }); },
+      onInlineMenuFailure: (message: string): void => { this.getUIContext().getPromptAction().showToast({ message: message }); },
+      onInlineMenuLegacy: (): void => {
+        if (shellKind === 'session' || shellKind === 'workspace') {
+          this.showOriginalSidebarRowPluginMenu(inlineSerial, shellOwner, shellHost, shellSerial);
+        }
+      },
       nativeShortcutRows: this.shortcutBindings,
-      onClose: (): void => { this.closePluginShellOverlay(); },
+      onClose: (): void => { this.closePluginShellOverlayOwned(shellSerial, shellTarget, shellKind, shellOwner, shellHost); },
       onPickOriginalAttachment: (session: string): void => { this.pickOriginalAttachmentFromCommandMenu(session); },
       commandLeading: this.pluginCommandLeading,
       onOriginalCommandDraft: (session: string, kind: string, text: string, keepOpen: boolean): void => {
@@ -12444,7 +12727,8 @@ struct DesktopWorkspace {
     Stack() {
       this.WorkbenchContent()
       if (this.pluginShellVisible()) {
-        this.PluginShellOverlay()
+        this.PluginShellOverlay(this.pluginShellSerial, this.pluginShellTarget, this.pluginShellTargetKind,
+          this.pluginShellSourceOwner, this.pluginShellSourceHost, this.sidebarInlineMenuSerial)
       }
       if (this.accountOnboarding.visible) {
         DesktopAccountOnboardingLayer({ view: this.accountOnboarding, contentWidth: this.workbenchWidth,
@@ -12482,7 +12766,14 @@ struct DesktopWorkspace {
         this.sidebarContextKeys.delete(event.keyCode);
         observeDesktopApprovalKeyRelease(this.getUIContext(), event);
       }
-      if (this.pluginShellTarget.length > 0 && event.type === KeyType.Down &&
+      const inlineSidebarEscapePending = this.sidebarRowContext !== undefined &&
+        this.sidebarInlineMenuSerial === this.sidebarRowContext.serial &&
+        this.sidebarInlineSelectedSerial !== this.sidebarRowContext.serial &&
+        this.pluginShellTargetKind === (this.sidebarRowContext.workspace ? 'workspace' : 'session') &&
+        this.pluginShellTargetId === this.sidebarRowContext.id &&
+        this.pluginShellTargetWorkspace === this.sidebarRowContext.workspace &&
+        this.pluginShellMode !== DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY;
+      if (this.pluginShellTarget.length > 0 && !inlineSidebarEscapePending && event.type === KeyType.Down &&
         (this.pluginShellTargetKind !== 'file-actions' || this.originalFileMenuAction.length > 0) &&
         event.keyCode === KeyCode.KEYCODE_ESCAPE) {
         this.closePluginShellOverlay();

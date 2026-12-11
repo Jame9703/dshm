@@ -922,7 +922,7 @@ export class DesktopWorkspaceData {
     this.connection.stop();
   }
 
-  private refreshSessions(): Promise<void> {
+  refreshSessions(): Promise<void> {
     if (!this.active) { return Promise.resolve(); }
     return new Promise<void>((resolve: () => void): void => {
       this.sessionRefreshWaiters.push(resolve);
