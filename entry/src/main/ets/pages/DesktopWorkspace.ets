@@ -153,6 +153,7 @@ import { DESKTOP_NATIVE_PLUGIN_MODE_COMMAND_MENU, DESKTOP_NATIVE_PLUGIN_MODE_MAI
   DESKTOP_NATIVE_PLUGIN_MODE_ASSISTANT_RENDER,
   DESKTOP_NATIVE_PLUGIN_MODE_USER_BEFORE,
   DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_SESSION_DETAILS,
+  DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_SESSION_ROW,
   DESKTOP_NATIVE_PLUGIN_MODE_HERO_OPTIONS,
   DESKTOP_NATIVE_PLUGIN_MODE_FILE_ACTIONS,
   DesktopNativePluginSurface, desktopNativePluginTarget,
@@ -364,6 +365,13 @@ interface DesktopSidebarRowClose {
   revision: number;
   serial: number;
   owner: DesktopWorkspaceData | undefined;
+}
+
+/** 侧栏行内投影卡在顶层 Stack 里的落点与宽度（都是工作台本地坐标，vp）。 */
+interface DesktopSidebarRowProjectionRect {
+  x: number;
+  y: number;
+  width: number;
 }
 
 interface DesktopSessionFeedbackScope {
@@ -12849,10 +12857,68 @@ struct DesktopWorkspace {
       .hitTestBehavior(HitTestMode.None)
   }
 
+  /**
+   * 侧栏行内投影的目标行：悬停 / 键盘焦点 / 行菜单展开的那一条尚存会话行。
+   *
+   * 与 WebUI 的 `@media (hover:hover)` 同口径——指针真的落在行上、或真实键盘焦点在行内、
+   * 或该行菜单展开时才给扩展位；空行、已归档、子代理行不投影。工作台未就绪、设置页打开、
+   * 页面不可见或原版全局浮层正开着时整层不挂。
+   */
+  private rowProjectionTarget(): string {
+    if (!this.pluginShellLaunchable() || this.pluginShellVisible()) { return ''; }
+    const id: string = this.menuSessionRow.length > 0 ? this.menuSessionRow :
+      this.hoveredSessionRow.length > 0 ? this.hoveredSessionRow :
+      this.keyboardModality && this.focusedSessionRow.length > 0 ? this.focusedSessionRow : '';
+    if (id.length === 0 || !this.pluginShellRowLive(false, id) || this.sessionRowBounds.get(id) === undefined) {
+      return '';
+    }
+    return id;
+  }
+
+  /** 目标行在顶层 Stack 里的落点：贴在该行下沿，宽度收在侧栏内并留出左右 3vp 的绘制内缩。 */
+  private rowProjectionRect(id: string): DesktopSidebarRowProjectionRect {
+    const area: Area | undefined = this.sessionRowBounds.get(id);
+    const origin: Area | undefined = this.workbenchBounds;
+    if (area === undefined || origin === undefined) { return { x: 0, y: 0, width: 0 }; }
+    const width: number = Number(area.width);
+    const height: number = Number(area.height);
+    if (!(width > 0) || !(height > 0)) { return { x: 0, y: 0, width: 0 }; }
+    return {
+      x: Number(area.globalPosition.x) - Number(origin.globalPosition.x) + 3,
+      y: Number(area.globalPosition.y) - Number(origin.globalPosition.y) + height - 2,
+      width: Math.max(160, Math.min(320, width - 6))
+    };
+  }
+
+  /**
+   * 侧栏行内投影层：把某一条侧栏行上的原版内联扩展（leading / trailing / hover）画成
+   * 一张贴着该行的原生卡，内容由同源透明 ArkWeb 承接。
+   *
+   * 【为什么放在顶层 Stack】要盖在侧栏之上但不改侧栏布局；卡片按行几何绝对定位。
+   * 【为什么同一时刻只挂一份】行扩展的宿主是一条 ArkWeb，逐行各挂一份会把侧栏拖垮；
+   * 这里只跟"当前那一行"走，其它行仍由原生行自己绘制。
+   */
+  @Builder
+  private SidebarRowProjectionLayer() {
+    if (this.rowProjectionRect(this.rowProjectionTarget()).width > 0) {
+      this.SidebarRowProjection(this.rowProjectionTarget(), this.rowProjectionRect(this.rowProjectionTarget()))
+    }
+  }
+
+  @Builder
+  private SidebarRowProjection(target: string, rect: DesktopSidebarRowProjectionRect) {
+    DesktopNativePluginSurface({ launchUrl: this.hostUrl, mode: DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_SESSION_ROW,
+      sessionId: target, compact: true })
+      .width(rect.width)
+      .position({ x: rect.x, y: rect.y })
+  }
+
   build() {
     // The ability color mode drives the workspace and its native material surfaces.
     Stack() {
       this.WorkbenchContent()
+      // 侧栏行内投影：只跟当前悬停 / 聚焦 / 展开菜单的那一行，位置与高度都由原生给。
+      this.SidebarRowProjectionLayer()
       if (this.pluginShellVisible()) {
         this.PluginShellOverlay(this.pluginShellSerial, this.pluginShellTarget, this.pluginShellTargetKind,
           this.pluginShellSourceOwner, this.pluginShellSourceHost, this.sidebarInlineMenuSerial)

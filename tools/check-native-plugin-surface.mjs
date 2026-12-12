@@ -2286,8 +2286,121 @@ function checkSidebarSessionDetails(source) {
 }
 
 /*
- * 输入区扩展面（mode `composer-dock`）：
- *   · 只按精确注入会话打开一次原版会话（`__DSHM_OPEN_WORKSPACE_SESSION__`），
+ * 侧栏行内投影（mode `sidebar-session-row`）：
+ *   · 只读唯一 `data-dshm-native-sidebar-session-row=<sessionId>`，绝不选择 / 打开会话，
+ *     也不排定时器重试；
+ *   · 无 / 多 / 错值 / 空内容都不 ready，分别报 missing / ambiguous / target-mismatch / empty；
+ *   · 快照严格只有 `{sessionId, ready, error}`；卸载摘 bridge、撤根标记。
+ */
+function checkSidebarSessionRow(source) {
+  let markers = [];
+  let opened = 0;
+  const slotContent = [];
+  const slotItem = {
+    tagName: 'DIV',
+    textContent: '',
+    getAttribute: () => null,
+    querySelectorAll: (selector) => selector === '*' ? slotContent : [],
+  };
+  const contentButton = () => ({ tagName: 'BUTTON', textContent: '', getAttribute: () => null });
+  const marker = (sessionId = 's') => ({
+    getAttribute: (name) => name === 'data-dshm-native-sidebar-session-row' ? sessionId : null,
+    querySelectorAll: (selector) => selector === '[data-slot-item]' ? [slotItem] : [],
+  });
+  const state = boot(source, 'sidebar-session-row', {
+    globals: {
+      __DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__: 's',
+      __DSHM_OPEN_WORKSPACE_SESSION__: () => {
+        opened += 1;
+        return true;
+      },
+      setTimeout: () => { throw new Error('sidebar-session-row must not schedule a retry'); },
+      clearTimeout() {},
+    },
+    querySelectorAll: (selector) => selector === '[data-dshm-native-sidebar-session-row]' ? markers : [],
+    documentBody: {},
+  });
+  const api = state.api;
+
+  assert.equal(opened, 0, 'sidebar row projection must never adopt or open a session');
+  assert.equal(state.panel, undefined);
+  assert.equal(api.mode, 'sidebar-session-row', 'the bridge must declare the exact mode');
+
+  let snapshot = api.snapshot();
+  assert.equal(snapshot.sessionId, 's');
+  assert.equal(snapshot.ready, false);
+  assert.equal(snapshot.error, 'sidebar-session-row-missing');
+  assert.deepEqual(Object.keys(snapshot).sort(), ['error', 'ready', 'sessionId'],
+    'the snapshot must stay the strict read-only sidebar row shape');
+
+  markers = [marker('other')];
+  snapshot = api.snapshot();
+  assert.equal(snapshot.ready, false);
+  assert.equal(snapshot.error, 'sidebar-session-row-target-mismatch');
+
+  markers = [marker('s'), marker('s')];
+  snapshot = api.snapshot();
+  assert.equal(snapshot.ready, false);
+  assert.equal(snapshot.error, 'sidebar-session-row-ambiguous');
+
+  slotContent.length = 0;
+  markers = [marker('s')];
+  snapshot = api.snapshot();
+  assert.equal(snapshot.ready, false);
+  assert.equal(snapshot.error, 'sidebar-session-row-empty');
+
+  slotContent.push(contentButton());
+  snapshot = api.snapshot();
+  assert.equal(snapshot.ready, true);
+  assert.equal(snapshot.error, '');
+  assert.equal(snapshot.sessionId, 's');
+  assert.equal(opened, 0, 'row content growth must never adopt a session');
+
+  slotContent.length = 0;
+  snapshot = api.snapshot();
+  assert.equal(snapshot.ready, false);
+  assert.equal(snapshot.error, 'sidebar-session-row-empty');
+
+  for (const stop of state.cleanups) stop();
+  assert.equal(state.sandbox.__DSHM_NATIVE_PLUGIN_SURFACE__, undefined, 'the probe bridge must be removed on unload');
+  assert.equal(state.sandbox.document.documentElement.getAttribute('data-dshm-native-plugin-surface'), null,
+    'the root mode attribute must be removed on unload');
+  assert.equal(opened, 0);
+}
+
+/**
+ * 侧栏行内投影的 ArkUI 半边：模式白名单、精确会话闸门、只读宿主、按实测高度就绪、
+ * 并且这一形态永远不画加载 / 失败状态卡。
+ */
+function checkSidebarSessionRowSurface(source) {
+  assert.ok(source.includes("export const DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_SESSION_ROW: string = 'sidebar-session-row';"),
+    'the row projection mode must stay a named constant');
+  assert.ok(source.includes('  if (value === DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_SESSION_ROW) {\n' +
+    '    return DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_SESSION_ROW;\n  }'),
+    'the row projection mode must stay in the surface mode allowlist');
+  assert.ok(source.includes('this.rowProjectionMode()) && this.sessionId.trim().length === 0'),
+    'the row projection must refuse to load without an exact session');
+  assert.ok(source.includes('if (this.rowProjectionMode()) { return HitTestMode.None; }'),
+    'the row projection host must stay read-only (pointer keeps reaching the native row)');
+  assert.ok(source.includes('.hitTestBehavior(this.rowProjectionMode() ? HitTestMode.None'),
+    'the row projection container must not capture pointer events');
+  assert.ok(source.includes('!this.inlineActionMenuMode() && !this.rowProjectionMode()) { this.statusOverlay() }'),
+    'the row projection must never paint the loading / failure card');
+
+  const start = source.indexOf('    // 行内投影只认精确会话');
+  const end = source.indexOf('    // 命令草稿写回要先于关窗与附件消费', start);
+  assert.ok(start >= 0 && end > start, 'the row projection snapshot branch must stay extractable');
+  const block = source.slice(start, end);
+  assert.ok(block.includes('snapshot.sessionId === this.sessionId'),
+    'the row projection must only accept the injected session');
+  assert.ok(block.includes('snapshot.contentHeight'),
+    'the row projection must size itself from the page-measured height');
+  assert.ok(block.includes('this.bodyReady = next > 0;'),
+    'the row projection must stay hidden until the page reports a real height');
+}
+
+/*
+ * 输入区扩展面（mode `composer-dock`）： *   · 只按精确注入会话打开一次原版会话（`__DSHM_OPEN_WORKSPACE_SESSION__`），
  *     有界重试也只复用这一次，绝不重开；
  *   · fake runtime 复用 hero-options 同一套真假 DOM：item 下恒有空 `[data-slot-item]`
  *     包装，内容由 `querySelectorAll('*')` 现算，随宿主真实控件有/空动态切换；
@@ -2919,6 +3032,7 @@ function checkInputOverlaySnapshotScript(source) {
     ['  private inputOverlayMode(): boolean {', '\n  private fileActionsMode'],
     ['  private fileActionsMode(): boolean {', '\n  /** 行内动作菜单'],
     ['  private fileViewerMode(): boolean {', '\n  private navigationTimeout'],
+    ['  private rowProjectionMode(): boolean {', '\n  /** 原版会话输入区扩展'],
     ['  private snapshotScript(): string {', '\n  private selectScript'],
   ];
   const fragments = helperPairs.map(([startMarker, endMarker]) => {
@@ -3824,6 +3938,8 @@ checkConversationViews(original);
 checkAssistantActions(original);
 checkHeroOptions(original);
 checkSidebarSessionDetails(original);
+checkSidebarSessionRow(original);
+checkSidebarSessionRowSurface(nativeSurface);
 checkComposerDock(original);
 checkNativeMenuCapturedTargets(original);
 checkShellOverlayCapturedTargets(original);
@@ -4127,6 +4243,31 @@ if (process.argv.includes('--self-test')) {
   assert.ok(inputOverlayRecoveryUnlimited !== nativeSurface,
     'expected bounded input-overlay retry count guard mutation anchor was not found');
   assert.throws(() => checkInputOverlayTimeoutRecovery(inputOverlayRecoveryUnlimited));
+  // 侧栏行内投影：错值也认、或唯一性不再校验 ⇒ fixture 必须红。
+  const rowIgnoresTarget = original.replace(
+    "if (readHeroOptionsAttr(marker, SIDEBAR_SESSION_ROW_ATTR) !== sessionId) {",
+    "if (readHeroOptionsAttr(marker, SIDEBAR_SESSION_ROW_ATTR) === null) {");
+  assert.ok(rowIgnoresTarget !== original, 'expected row projection target mutation anchor was not found');
+  assert.throws(() => checkSidebarSessionRow(rowIgnoresTarget));
+  const rowIgnoresAmbiguity = original.replace(
+    "\tif (list.length > 1) return { ready: false, error: 'sidebar-session-row-ambiguous' };\n", '');
+  assert.ok(rowIgnoresAmbiguity !== original, 'expected row projection ambiguity mutation anchor was not found');
+  assert.throws(() => checkSidebarSessionRow(rowIgnoresAmbiguity));
+  // 行内投影宿主抢命中、或没量到高度也露出 ⇒ ArkUI 半边必须红。
+  const rowCapturesPointer = nativeSurface.replace(
+    'if (this.rowProjectionMode()) { return HitTestMode.None; }',
+    'if (this.rowProjectionMode()) { return HitTestMode.Default; }');
+  assert.ok(rowCapturesPointer !== nativeSurface, 'expected row projection hit-test mutation anchor was not found');
+  assert.throws(() => checkSidebarSessionRowSurface(rowCapturesPointer));
+  const rowReadyWithoutHeight = nativeSurface.replace(
+    'this.bodyReady = next > 0;', 'this.bodyReady = exact && snapshot.ready;');
+  assert.ok(rowReadyWithoutHeight !== nativeSurface, 'expected row projection height gate mutation anchor was not found');
+  assert.throws(() => checkSidebarSessionRowSurface(rowReadyWithoutHeight));
+  const rowStatusCard = nativeSurface.replace(
+    '!this.inlineActionMenuMode() && !this.rowProjectionMode()) { this.statusOverlay() }',
+    '!this.inlineActionMenuMode()) { this.statusOverlay() }');
+  assert.ok(rowStatusCard !== nativeSurface, 'expected row projection status card mutation anchor was not found');
+  assert.throws(() => checkSidebarSessionRowSurface(rowStatusCard));
   // 会话视图清理不再按登记身份归属 ⇒ 晚到的旧清理会清掉新登记，fixture 必须红。
   const staleCleanupClears = original.replace(
     'if (conversationViews.facts !== facts) return;',

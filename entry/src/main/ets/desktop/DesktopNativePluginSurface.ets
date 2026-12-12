@@ -158,6 +158,14 @@ export const DESKTOP_NATIVE_PLUGIN_MODE_HERO_OPTIONS: string = 'hero-options';
  */
 export const DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_SESSION_DETAILS: string = 'sidebar-session-details';
 /**
+ * 侧栏行内投影：某一条**尚存活**侧栏行上的原版内联扩展（leading / trailing / hover）。
+ *
+ * 与 `sidebar-session-details` 共用同源透明 ArkWeb 与精确会话闸门，差别只有两点：
+ * 宿主是一条 32vp 高的行内透明条（无标题、无关闭钮、无加载 / 失败卡），且**不参与命中**——
+ * 指针继续落在原生行上，投影只做只读呈现。注入会话由宿主保证指向一条尚存的侧栏行。
+ */
+export const DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_SESSION_ROW: string = 'sidebar-session-row';
+/**
  * 原版会话面板：宿主在**嵌入小窗**里挂载当前会话的原版面板页。
  *
  * 与 `hero-options` / `sidebar-session-details` 同 kind：同一份同源透明 ArkWeb、轮询、
@@ -212,6 +220,13 @@ const BRIDGE_TIMEOUT_MS: number = 12000;
 const MAX_INLINE_CONTENT_HEIGHT: number = 20000;
 /** generalInline 探测期保留的最小有效视口（vp）：高度为 0 时 ArkWeb 无法保持 controller 存活。 */
 const INLINE_PROBE_HEIGHT: number = 1;
+/**
+ * 行内投影卡的测量期探测高度（vp）。0 高会把页面布局压成一条缝，量出来的内容高度没有意义；
+ * 先给一块 48vp 的透明条，拿到页面实测值后再收成真实高度。
+ */
+const ROW_PROJECTION_PROBE_HEIGHT: number = 48;
+/** 行内投影卡的高度上限（vp）：第三方内容再高也不能盖住大半侧栏。 */
+const MAX_ROW_PROJECTION_HEIGHT: number = 420;
 
 /** 插件设置页的分区快照；`sections` 的顺序即页面给出的顺序。 */
 export interface DesktopNativePluginSection {
@@ -457,6 +472,9 @@ export function desktopNativePluginSurfaceMode(value: string): string {
   }
   if (value === DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_SESSION_DETAILS) {
     return DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_SESSION_DETAILS;
+  }
+  if (value === DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_SESSION_ROW) {
+    return DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_SESSION_ROW;
   }
   if (value === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_PANEL) {
     return DESKTOP_NATIVE_PLUGIN_MODE_SESSION_PANEL;
@@ -1107,6 +1125,11 @@ export struct DesktopNativePluginSurface {
    * 外层与 ArkWeb 都收成 0，只有探测期给 1vp 让 controller 保持存活。
    */
   @State private generalInlineHeight: number = 0;
+  /**
+   * 行内投影卡的自然高度（vp，严格整数）。0 = 未就绪 / 无内容：宿主只保留一块不可见的
+   * 测量条，不占位；页面给出实测高度后才按真实高度撑开投影卡。
+   */
+  @State private rowProjectionHeight: number = 0;
   /** 本次浮层锁定的助手消息（文档开始注入与快照比对都用这一份）。 */
   private assistantTargetId: string = '';
   private assistantTargetJson: string = '';
@@ -1481,6 +1504,8 @@ export struct DesktopNativePluginSurface {
     this.optionsEmpty = false;
     this.generalExtensionsEmpty = false;
     this.generalInlineHeight = 0;
+    // 行内投影同样整轮作废：换行 / 换会话时先收回上一行量到的高度，避免用旧高度撑新内容。
+    this.rowProjectionHeight = 0;
     this.assistantTargetId = '';
     this.assistantTargetJson = '';
     this.fileTargetPath = '';
@@ -1567,9 +1592,9 @@ export struct DesktopNativePluginSurface {
       this.assistantTargetJson = assistantTargetText(assistantTarget);
       this.actionCardId = assistantTarget.cardId;
     }
-    // 会话级选项浮层 / 会话面板只信任**精确会话**：没有会话就不注入、不加载，落失败卡并可重试。
-    if ((this.optionsOverlayMode() || this.sessionPanelMode() || this.inputTriggerMode()) &&
-      this.sessionId.trim().length === 0) {
+    // 会话级选项浮层 / 会话面板 / 行内投影只信任**精确会话**：没有会话就不注入、不加载，落失败卡并可重试。
+    if ((this.optionsOverlayMode() || this.sessionPanelMode() || this.inputTriggerMode() ||
+      this.rowProjectionMode()) && this.sessionId.trim().length === 0) {
       this.origin = '';
       this.shellUrl = 'about:blank';
       this.controllerAttached = false;
@@ -1626,6 +1651,11 @@ export struct DesktopNativePluginSurface {
   /** 侧栏会话插件详情：与 hero-options 同 kind 的会话级透明浮层。 */
   private sidebarSessionDetailsMode(): boolean {
     return desktopNativePluginSurfaceMode(this.mode) === DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_SESSION_DETAILS;
+  }
+
+  /** 侧栏行内投影：同 kind 的会话级透明宿主，但只是一条 32vp 高、只读、不拦命中的行内条。 */
+  private rowProjectionMode(): boolean {
+    return desktopNativePluginSurfaceMode(this.mode) === DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_SESSION_ROW;
   }
 
   /** 原版会话输入区扩展：与 hero-options 同 kind 的会话级透明浮层。 */
@@ -1717,7 +1747,7 @@ export struct DesktopNativePluginSurface {
     return this.shellOverlayMode() || this.nativeMenuMode() || this.commandMenuMode() ||
       this.inputTriggerMode() || this.inputOverlayMode() ||
       this.assistantActionsMode() || this.optionsOverlayMode() || this.sidebarMoreMode() || this.fileViewerMode() ||
-      this.sessionPanelMode();
+      this.sessionPanelMode() || this.rowProjectionMode();
   }
 
   private fileViewerMode(): boolean {
@@ -1873,7 +1903,7 @@ export struct DesktopNativePluginSurface {
    * 文档开始注入：
    *   1) 模式写成字符串（settings / right-dock / main-panel / conversation-views / session-header /
    *      shell-overlay / native-menu / command-menu / sidebar-more / assistant-actions / action-card /
-   *      hero-options / sidebar-session-details / session-panel / composer-dock）；
+   *      hero-options / sidebar-session-details / sidebar-session-row / session-panel / composer-dock）；
    *   2) 会话归属形态（右侧坞、主区会话视图、会话头部浮层、各工作台浮层、侧栏 / 右侧「更多」、新会话选项、
    *      输入区扩展）额外写入**精确**会话 id，sidebar-more 允许写入空串；
    *      conversation-views / right-guide-more / hero-options / sidebar-session-details / session-panel /
@@ -1906,6 +1936,7 @@ export struct DesktopNativePluginSurface {
       hostMode === DESKTOP_NATIVE_PLUGIN_MODE_USER_BEFORE ||
       hostMode === DESKTOP_NATIVE_PLUGIN_MODE_HERO_OPTIONS ||
       hostMode === DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_SESSION_DETAILS ||
+      hostMode === DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_SESSION_ROW ||
       hostMode === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_PANEL ||
       hostMode === DESKTOP_NATIVE_PLUGIN_MODE_COMPOSER_DOCK ||
       hostMode === DESKTOP_NATIVE_PLUGIN_MODE_INPUT_OVERLAY ?
@@ -1985,6 +2016,8 @@ export struct DesktopNativePluginSurface {
     const requireInputOverlay: string = this.inputOverlayMode() ? 'true' : 'false';
     // generalInline 才测量原版通用内容的自然高度；其它模式脚本逐字保持原样。
     const measureInline: string = this.inlineMode() ? 'true' : 'false';
+    // 行内投影卡同样要实测：页面给出骨架的自然高度，原生据此决定卡高。
+    const measureRow: string = this.rowProjectionMode() ? 'true' : 'false';
     const empty: string = JSON.stringify({ ready: false, sections: [], selected: "", closeRequested: false,
       menuOpen: false, menuItems: [], overlayVisible: false, overlayInteractive: false, error: "",
       attachmentRequested: false, commandDraftKind: "", commandDraftText: "", commandDraftContinue: false,
@@ -2092,6 +2125,16 @@ export struct DesktopNativePluginSurface {
             naturalHeight = Math.floor(naturalHeight);
             if (naturalHeight > 0) {
               contentHeight = Math.min(naturalHeight, ${MAX_INLINE_CONTENT_HEIGHT});
+            }
+          }
+        }
+        if (${measureRow} && value.ready === true) {
+          var rowMarker = document.querySelector('[data-dshm-native-sidebar-session-row]');
+          if (rowMarker) {
+            var rowRect = rowMarker.getBoundingClientRect();
+            var rowHeight = Math.ceil(rowRect.height);
+            if (isFinite(rowHeight) && rowHeight > 0) {
+              contentHeight = Math.min(rowHeight, ${MAX_INLINE_CONTENT_HEIGHT});
             }
           }
         }
@@ -2342,6 +2385,17 @@ export struct DesktopNativePluginSurface {
       }
       this.bodyReady = exact && snapshot.ready;
       this.surfaceState = this.bodyReady ? STATE_READY : STATE_LOADING;
+      return;
+    }
+    // 行内投影只认精确会话：会话不符 / 未就绪 / 既没量到高度 ⇒ 隐藏整条，不画卡片、不落失败态。
+    if (this.rowProjectionMode()) {
+      const exact: boolean = this.sessionId.trim().length > 0 && snapshot.sessionId === this.sessionId;
+      const measured: number = exact && snapshot.ready ? snapshot.contentHeight : 0;
+      const next: number = measured > 0 ?
+        (measured < MAX_ROW_PROJECTION_HEIGHT ? measured : MAX_ROW_PROJECTION_HEIGHT) : 0;
+      if (this.rowProjectionHeight !== next) { this.rowProjectionHeight = next; }
+      this.bodyReady = next > 0;
+      if (this.bodyReady) { this.surfaceState = STATE_READY; }
       return;
     }
     // 命令草稿写回要先于关窗与附件消费：页面可能在同一个快照里同时给出草稿与 closeRequested。
@@ -3683,6 +3737,7 @@ export struct DesktopNativePluginSurface {
   /** 原生菜单形态下页面只承载原版提示 / 弹窗：可见性完全由 overlayVisible 决定（即使 ready=false）。 */
   private webOpacity(): number {
     if (this.fileViewerMode()) { return this.bodyReady ? 1 : 0; }
+    if (this.rowProjectionMode()) { return this.bodyReady ? 1 : 0; }
     if (this.inlineMode()) { return this.inlineInteractive() ? 1 : 0; }
     if (this.nativeMenuMode() || this.commandMenuMode()) {
       return this.overlayVisible ? 1 : 0;
@@ -3704,6 +3759,8 @@ export struct DesktopNativePluginSurface {
   /** 输入默认交给原生菜单行；只有原版浮层声明可交互时才由页面接管。 */
   private webHitTest(): HitTestMode {
     if (this.fileViewerMode()) { return this.bodyReady ? HitTestMode.Default : HitTestMode.None; }
+    // 行内投影是只读呈现：整条宿主不参与命中，指针继续落在原生侧栏行上（否则悬停会自激）。
+    if (this.rowProjectionMode()) { return HitTestMode.None; }
     if (this.inlineMode()) { return this.inlineInteractive() ? HitTestMode.Default : HitTestMode.None; }
     if (this.nativeMenuMode() || this.commandMenuMode()) {
       return this.overlayVisible && (this.overlayInteractive || this.toastHasActionRegions()) ?
@@ -3726,6 +3783,7 @@ export struct DesktopNativePluginSurface {
 
   private webAccessible(): boolean {
     if (this.fileViewerMode()) { return this.bodyReady; }
+    if (this.rowProjectionMode()) { return this.bodyReady; }
     if (this.inlineMode()) { return this.inlineInteractive(); }
     if (this.nativeMenuMode() || this.commandMenuMode()) {
       return this.overlayVisible;
@@ -4164,17 +4222,24 @@ export struct DesktopNativePluginSurface {
           this.pageWeb()
         }
         if (!this.inputOverlayMode() && !this.fileViewerMode() && !this.inlineMode() &&
-          !this.inlineActionMenuMode()) { this.statusOverlay() }
+          !this.inlineActionMenuMode() && !this.rowProjectionMode()) { this.statusOverlay() }
       }
       .width('100%').layoutWeight(1)
-      .hitTestBehavior(this.inputOverlayMode() ? HitTestMode.Transparent :
+      .hitTestBehavior(this.rowProjectionMode() ? HitTestMode.None : this.inputOverlayMode() ? HitTestMode.Transparent :
         (this.inlineActionMenuMode() || this.toastOverlayOnly() ? HitTestMode.None : HitTestMode.Default))
     }
-    .width('100%').height(this.inlineMode() ? this.inlineLayoutHeight() : '100%')
-    .backgroundColor(this.pageBackground())
+    .width('100%').height(this.rowProjectionMode() ?
+      (this.rowProjectionHeight > 0 ? this.rowProjectionHeight : ROW_PROJECTION_PROBE_HEIGHT) :
+      this.inlineMode() ? this.inlineLayoutHeight() : '100%')
+    .backgroundColor(this.rowProjectionMode() ?
+      (this.bodyReady ? $r('app.color.workspace_panel') : Color.Transparent) : this.pageBackground())
+    .borderRadius(this.rowProjectionMode() ? 12 : 0)
+    .clip(this.rowProjectionMode())
+    .shadow({ radius: this.rowProjectionMode() && this.bodyReady ? 16 : 0, offsetX: 0,
+      offsetY: this.rowProjectionMode() && this.bodyReady ? 4 : 0, color: '#1A000000' })
     // 被动提示的容器不参与命中，ArkWeb 仍能接收按钮区域内的点击。
     // 行内形态整层透明、不参与命中，只由原版 Web 按既有 webHitTest / hot regions 接管。
-    .hitTestBehavior(this.inputOverlayMode() ? HitTestMode.Transparent :
+    .hitTestBehavior(this.rowProjectionMode() ? HitTestMode.None : this.inputOverlayMode() ? HitTestMode.Transparent :
       (this.inlineActionMenuMode() || this.toastOverlayOnly() ? HitTestMode.None :
         (this.overlayMode() && this.surfaceState !== STATE_READY ? HitTestMode.Transparent : HitTestMode.Default)))
     .onVisibleAreaChange([0.0, 1.0], (isVisible: boolean, ratio: number): void => {

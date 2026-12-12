@@ -7473,6 +7473,113 @@ function applySidebarSessionDetailsMode(ctx) {
 	}, PKG + ': native sidebar session details entry');
 }
 
+const MODE_SIDEBAR_SESSION_ROW = 'sidebar-session-row';
+const SIDEBAR_SESSION_ROW_ATTR = 'data-dshm-native-sidebar-session-row';
+const SIDEBAR_SESSION_ROW_SCOPE =
+	'html[data-dshm-native-plugin-surface="' + MODE_SIDEBAR_SESSION_ROW + '"]';
+// 与侧栏详情同一条纪律（只隐藏、不卸载、放行真实 portal），差别只在目标骨架：
+// 行内投影要的是**一条 32vp 高、贴左上角**的透明条，不是居中的详情卡。
+// 原生只按行几何给出一块 32vp 高的宿主，因此这里不做任何最小宽度 / 居中 / 阴影。
+const SIDEBAR_SESSION_ROW_CSS = [
+	SIDEBAR_SESSION_ROW_SCOPE + '{background:transparent!important}',
+	SIDEBAR_SESSION_ROW_SCOPE + ' body{visibility:hidden!important;background:transparent!important}',
+	SIDEBAR_SESSION_ROW_SCOPE + ' [' + SIDEBAR_SESSION_ROW_ATTR + ']{position:fixed!important;left:0!important;top:0!important;right:0!important;bottom:auto!important;margin:0!important;z-index:85!important;width:auto!important;height:auto!important;min-width:0!important;min-height:0!important;max-width:none!important;max-height:none!important;display:flex;flex-direction:column;align-items:flex-start;gap:4px;overflow:hidden;box-sizing:border-box;padding:6px 8px;background:transparent!important;border:0!important;box-shadow:none!important;visibility:visible!important}',
+	SIDEBAR_SESSION_ROW_SCOPE + ' [data-conversation-region],'
+		+ SIDEBAR_SESSION_ROW_SCOPE + ' [data-composer-seat],'
+		+ SIDEBAR_SESSION_ROW_SCOPE + ' [data-conversation-tabs],'
+		+ SIDEBAR_SESSION_ROW_SCOPE + ' [data-conversation-header-leading],'
+		+ SIDEBAR_SESSION_ROW_SCOPE + ' [data-rightbar-col]{visibility:hidden!important}',
+	SIDEBAR_SESSION_ROW_SCOPE + ' [data-shell-overlay]:has([role="dialog"],[role="listbox"],[role="menu"]){visibility:visible!important;z-index:100!important}',
+	SIDEBAR_SESSION_ROW_SCOPE + ' [role="dialog"][aria-modal="true"],'
+		+ SIDEBAR_SESSION_ROW_SCOPE + ' [role="listbox"],'
+		+ SIDEBAR_SESSION_ROW_SCOPE + ' [role="menu"],'
+		+ SIDEBAR_SESSION_ROW_SCOPE + ' [data-menu-material]{visibility:visible!important;z-index:100!important}'
+].join('');
+
+/**
+ * 同步扫描侧栏行内投影骨架：marker **全页唯一**、属性值**逐字等于**注入会话、骨架内
+ * 至少有一项真正可见语义内容，三者同时成立才是 ready。
+ * @param sessionId - 原生注入的精确会话 id。
+ * @returns `{ready, error}`。
+ */
+function scanSidebarSessionRow(sessionId) {
+	if (typeof sessionId !== 'string' || sessionId.length === 0) {
+		return { ready: false, error: 'sidebar-session-row-missing-session' };
+	}
+	if (typeof document === 'undefined' || document === null) {
+		return { ready: false, error: 'sidebar-session-row-missing' };
+	}
+	let list = [];
+	try {
+		list = document.querySelectorAll('[' + SIDEBAR_SESSION_ROW_ATTR + ']');
+	} catch (error) {
+		return { ready: false, error: 'sidebar-session-row-missing' };
+	}
+	if (list.length === 0) return { ready: false, error: 'sidebar-session-row-missing' };
+	if (list.length > 1) return { ready: false, error: 'sidebar-session-row-ambiguous' };
+	const marker = list[0];
+	if (readHeroOptionsAttr(marker, SIDEBAR_SESSION_ROW_ATTR) !== sessionId) {
+		return { ready: false, error: 'sidebar-session-row-target-mismatch' };
+	}
+	if (heroOptionsUsableContent(marker) <= 0) {
+		return { ready: false, error: 'sidebar-session-row-empty' };
+	}
+	return { ready: true, error: '' };
+}
+
+/** 行内投影快照：严格只有 `{sessionId, ready, error}` 三项（每次现读真实 DOM）。 */
+function sidebarSessionRowSnapshot(state) {
+	const scan = scanSidebarSessionRow(state.sessionId);
+	return {
+		sessionId: state.sessionId,
+		ready: scan.ready,
+		error: scan.ready ? '' : scan.error
+	};
+}
+
+/**
+ * 侧栏行内投影 companion：原生在**某一条侧栏行**上按需起一块 32vp 高的透明 ArkWeb，
+ * 把该会话原版 `sidebar.session.row.leading / trailing / hover` 三个内联扩展画在行内。
+ *
+ * 纪律与侧栏详情一致：
+ *   1. **绝不调用** `openSessionOnce` 或任何打开会话接口；
+ *   2. 只用同源桥暴露 `{sessionId, ready, error}`，ready 由 ArkUI 轮询现读 DOM；
+ *   3. 原生宿主只负责定位与尺寸，内容、主题、点击语义全部留在原版 DOM；
+ *   4. 无 mode 的正常 WebUI 逐字节不变。
+ * @param ctx - 客户端根上下文。
+ */
+function applySidebarSessionRowMode(ctx) {
+	activeMode = MODE_SIDEBAR_SESSION_ROW;
+	const state = { sessionId: readSessionId() };
+	const bridge = {
+		mode: MODE_SIDEBAR_SESSION_ROW,
+		sessionId: state.sessionId,
+		snapshot() { return sidebarSessionRowSnapshot(state); }
+	};
+
+	ctx.effect(() => {
+		const root = typeof document !== 'undefined' && document !== null ? document.documentElement : null;
+		if (root !== null) root.setAttribute(MODE_ATTR, MODE_SIDEBAR_SESSION_ROW);
+		globalThis[SURFACE_GLOBAL] = bridge;
+
+		let cssTag = null;
+		if (typeof document !== 'undefined' && document !== null && document.head) {
+			cssTag = document.createElement('style');
+			cssTag.dataset.plugin = PKG;
+			cssTag.dataset.pluginCss = CSS_TAG + '/sidebar-session-row';
+			cssTag.textContent = SIDEBAR_SESSION_ROW_CSS;
+			document.head.appendChild(cssTag);
+		}
+
+		return () => {
+			if (globalThis[SURFACE_GLOBAL] === bridge) delete globalThis[SURFACE_GLOBAL];
+			if (root !== null) root.removeAttribute(MODE_ATTR);
+			if (cssTag !== null && cssTag.parentNode) cssTag.parentNode.removeChild(cssTag);
+			state.sessionId = '';
+		};
+	}, PKG + ': native sidebar session row entry');
+}
+
 /**
  * 插件入口（浏览器半边）。
  *
@@ -7510,6 +7617,10 @@ function applySidebarSessionDetailsMode(ctx) {
  *                       读 `__DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__`，只读唯一
  *                       `data-dshm-native-sidebar-session-details=<sessionId>` 钉住的
  *                       原版 section；**不打开会话**，快照由 ArkUI 轮询。
+ *   · `"sidebar-session-row"` → 侧栏行内投影 companion：同一个精确会话，只读唯一
+ *                       `data-dshm-native-sidebar-session-row=<sessionId>` 钉住的行内骨架
+ *                       （`leading / trailing / hover` 三个内联扩展），宿主是一条
+ *                       32vp 高的透明行内条；**不打开会话**，快照由 ArkUI 轮询。
  * 其它情况（含桌面网页）立即 return —— 零注册、零副作用。
  *
  * @param ctx - 客户端根上下文。
@@ -7598,6 +7709,10 @@ function apply(ctx) {
 	}
 	if (mode === MODE_SIDEBAR_SESSION_DETAILS) {
 		applySidebarSessionDetailsMode(ctx);
+		return;
+	}
+	if (mode === MODE_SIDEBAR_SESSION_ROW) {
+		applySidebarSessionRowMode(ctx);
 		return;
 	}
 	if (mode === MODE_CONVERSATION_VIEWS) {

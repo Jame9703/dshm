@@ -7,11 +7,13 @@ import { pathToFileURL } from 'node:url';
 
 const WORKSPACE_CLIENT = 'node_modules/@deepseek-ai/dsh-client-ui-workspace/lib/client.js';
 const ANCHOR_FN = 'function WorkspaceBrowser(';
-const ANCHOR_REG = '},WorkspaceBrowser));';
+/** 原版注册尾巴：`mount(<config>,WorkspaceBrowser));`。补丁只改这一段，其余字节原样保留。 */
+const REG_SUFFIX = 'WorkspaceBrowser));';
 const HELPER_NAME = 'DshmNativeSidebarSessionDetails';
 const HELPER_DEF_ANCHOR = `function ${HELPER_NAME}(`;
-const HELPER = `function DshmNativeSidebarSessionDetails({useSessions,renderSlot}){const sessionId=globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__;const row=useSessions(s=>typeof sessionId==='string'&&Object.hasOwn(s.byId,sessionId)?s.byId[sessionId]:undefined);if(!row||row.blank||row.archived)return null;return(0,react_jsx_runtime.jsxs)('section',{'data-dshm-native-sidebar-session-details':sessionId,children:['leading','trailing','hover'].map(kind=>renderSlot('sidebar.session.row.'+kind,{sessionId}))})}`;
-const REG_MODE = `globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__==='sidebar-session-details'`;
+const HELPER = `function DshmNativeSidebarSessionDetails({useSessions,renderSlot}){const sessionId=globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__;const row=useSessions(s=>typeof sessionId==='string'&&Object.hasOwn(s.byId,sessionId)?s.byId[sessionId]:undefined);if(!row||row.blank||row.archived)return null;const kinds=['leading','trailing','hover'];if(globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__==='sidebar-session-row')return(0,react_jsx_runtime.jsx)('div',{'data-dshm-native-sidebar-session-row':sessionId,children:kinds.map(kind=>renderSlot('sidebar.session.row.'+kind,{sessionId}))});return(0,react_jsx_runtime.jsxs)('section',{'data-dshm-native-sidebar-session-details':sessionId,children:kinds.map(kind=>renderSlot('sidebar.session.row.'+kind,{sessionId}))})}`;
+const REG_MODE = `globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__==='sidebar-session-details'||`
+  + `globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__==='sidebar-session-row'`;
 const REG_PATCHED = `},${REG_MODE}?${HELPER_NAME}:WorkspaceBrowser));`;
 
 function count(haystack, needle) {
@@ -20,29 +22,43 @@ function count(haystack, needle) {
   return total;
 }
 
+/**
+ * 把 `WorkspaceBrowser` 的注册换成侧栏会话载体，并按需把 helper 升级到当前版本。
+ *
+ * 两种载体共用同一个 helper：mode 是 `sidebar-session-row` 时渲染**行内**骨架
+ * （`div[data-dshm-native-sidebar-session-row]`），否则仍是详情 section。
+ * 注册位只按"`mount(...,WorkspaceBrowser));` 这一段的尾巴"定位，所以旧核心里的
+ * 详情专用条件（只有 details 一个 mode）也能就地升级成两种 mode；helper 同理，
+ * 跨度 = 上一个 helper 到 `function WorkspaceBrowser(`，因此重打不会叠加第二份。
+ */
 function transformSource(source) {
   const fnCount = count(source, ANCHOR_FN);
-  const regOriginalCount = count(source, ANCHOR_REG);
-  const regPatchedCount = count(source, REG_PATCHED);
   const helperCount = count(source, HELPER_DEF_ANCHOR);
+  const regSuffixCount = count(source, REG_SUFFIX);
+  const fnAt = source.indexOf(ANCHOR_FN);
+  const helperAt = source.indexOf(HELPER_DEF_ANCHOR);
+  const regSuffixAt = source.indexOf(REG_SUFFIX);
 
-  if (fnCount === 1 && regOriginalCount === 0 && regPatchedCount === 1 && helperCount === 1) {
-    return source; // already fully patched, nothing to do
-  }
-
-  const fresh = fnCount === 1 && regOriginalCount === 1 && regPatchedCount === 0 && helperCount === 0;
-  if (!fresh) {
+  if (fnCount !== 1 || regSuffixCount !== 1 || helperCount > 1 ||
+    (helperCount === 1 && (helperAt < 0 || helperAt > fnAt))) {
     throw new Error(
       '[sidebar-session-details] refuse to patch: expected exactly one anchor pair, got ' +
-        JSON.stringify({ fnCount, regOriginalCount, regPatchedCount, helperCount })
+        JSON.stringify({ fnCount, regSuffixCount, helperCount })
     );
   }
 
-  const fnAt = source.indexOf(ANCHOR_FN);
-  let out = source.slice(0, fnAt) + HELPER + '\n' + source.slice(fnAt);
-  const regAt = out.indexOf(ANCHOR_REG);
-  out = out.slice(0, regAt) + REG_PATCHED + out.slice(regAt + ANCHOR_REG.length);
-  return out;
+  let out = source;
+  if (helperCount === 0) {
+    out = out.slice(0, fnAt) + HELPER + '\n' + out.slice(fnAt);
+  } else if (out.slice(helperAt, fnAt) !== HELPER + '\n') {
+    out = out.slice(0, helperAt) + HELPER + '\n' + out.slice(fnAt);
+  }
+  const at = out.indexOf(REG_SUFFIX);
+  const open = at < 0 ? -1 : out.lastIndexOf('},', at);
+  if (open < 0) {
+    throw new Error('[sidebar-session-details] refuse to patch: registration head not found');
+  }
+  return out.slice(0, open) + REG_PATCHED + out.slice(at + REG_SUFFIX.length);
 }
 
 function resolveTarget(stage) {
@@ -81,8 +97,21 @@ function runTransformSelfTest() {
   const once = transformSource(sample);
   check('transform: helper injected', once.includes(HELPER));
   check('transform: registration conditional', once.includes(REG_PATCHED));
-  check('transform: original anchor consumed', !once.includes(ANCHOR_REG));
+  check('transform: original anchor consumed', !once.includes('},WorkspaceBrowser));'));
   check('transform: idempotent', transformSource(once) === once);
+  check('transform: row variant shares the helper', once.split(HELPER_DEF_ANCHOR).length - 1 === 1 &&
+    HELPER.includes('data-dshm-native-sidebar-session-row'));
+
+  // 旧核心里的详情专用 helper / 单 mode 注册必须被就地升级，而不是再插一份新的。
+  const legacyHelper = 'function DshmNativeSidebarSessionDetails({useSessions,renderSlot}){return null}';
+  const legacyReg = `},globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__==='sidebar-session-details'?`
+    + `${HELPER_NAME}:WorkspaceBrowser));`;
+  const legacy = once.replace(HELPER, legacyHelper).replace(REG_PATCHED, legacyReg);
+  check('legacy mutants really differ', legacy !== once &&
+    legacy.includes(legacyHelper) && legacy.includes(legacyReg));
+  const upgraded = transformSource(legacy);
+  check('transform: legacy helper and registration upgraded in place', upgraded === once);
+  check('transform: upgrade keeps a single helper', upgraded.split(HELPER_DEF_ANCHOR).length - 1 === 1);
 
   const registration = (mode) => {
     let registered;
@@ -98,11 +127,13 @@ function runTransformSelfTest() {
     return registered;
   };
 
-  const targetPick = registration('sidebar-session-details');
-  check(
-    'registration: target mode selects the helper',
-    typeof targetPick === 'function' && targetPick.name === HELPER_NAME
-  );
+  for (const mode of ['sidebar-session-details', 'sidebar-session-row']) {
+    const pick = registration(mode);
+    check(
+      `registration: mode ${JSON.stringify(mode)} selects the helper`,
+      typeof pick === 'function' && pick.name === HELPER_NAME
+    );
+  }
   for (const mode of ['workspace', 'assistant-actions', '', undefined, null]) {
     const pick = registration(mode);
     check(
@@ -111,18 +142,24 @@ function runTransformSelfTest() {
     );
   }
 
-  let threw = false;
-  try {
-    transformSource(once.replace(REG_PATCHED, ANCHOR_REG));
-  } catch {
-    threw = true;
-  }
-  check('transform: half-patch rejected', threw);
+  const throws = (mutant) => {
+    try {
+      transformSource(mutant);
+      return false;
+    } catch {
+      return true;
+    }
+  };
+  check('transform: missing function anchor rejected', throws(once.replace(ANCHOR_FN, 'function Other(')));
+  check('transform: duplicate registration rejected',
+    throws(once + 'r=reg(mount({slot:"sidebar.workspaces"},WorkspaceBrowser));\n'));
+  check('transform: helper after anchor rejected',
+    throws('function WorkspaceBrowser(p){return p}\n' + HELPER + '\nr=reg(mount({slot:"sidebar.workspaces"},WorkspaceBrowser));\n'));
   return checks;
 }
 
 function runBehaviorSelfTest() {
-  const sandbox = { react_jsx_runtime: { jsxs: (type, props) => ({ type, props }) } };
+  const sandbox = { react_jsx_runtime: { jsxs: (type, props) => ({ type, props }), jsx: (type, props) => ({ type, props }) } };
   vm.createContext(sandbox);
   vm.runInContext(`${HELPER}\n;globalThis.__dshmFn = ${HELPER_NAME};`, sandbox);
 
@@ -144,6 +181,20 @@ function runBehaviorSelfTest() {
     'exact: renders three slots',
     calls.length === 3 && calls[0][0] === 'sidebar.session.row.leading' && calls[2][0] === 'sidebar.session.row.hover'
   );
+
+  // 行内投影：同一 helper 换成 div 骨架，三个 slot 与顺序逐项不变。
+  calls.length = 0;
+  sandbox.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__ = 'sidebar-session-row';
+  const inline = sandbox.__dshmFn({ useSessions, renderSlot });
+  check('row: renders inline div', inline && inline.type === 'div');
+  check('row: carries session id', inline && inline.props['data-dshm-native-sidebar-session-row'] === 'exact');
+  check(
+    'row: renders three slots',
+    calls.length === 3 && calls[0][0] === 'sidebar.session.row.leading' && calls[1][0] === 'sidebar.session.row.trailing' &&
+      calls[2][0] === 'sidebar.session.row.hover'
+  );
+  sandbox.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__ = 'sidebar-session-details';
+  check('row: flag off keeps the section', sandbox.__dshmFn({ useSessions, renderSlot }).type === 'section');
 
   byId.exact.blank = true;
   check('blank: returns null', sandbox.__dshmFn({ useSessions, renderSlot }) === null);
