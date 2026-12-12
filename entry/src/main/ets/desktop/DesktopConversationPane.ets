@@ -214,6 +214,16 @@ interface DesktopInputOverlayDismissRequest {
   y: number;
 }
 
+/**
+ * 右槽动作令牌：只是"签发那一刻"的凭据，不含正文。
+ * `sessionId` / `draftRev` 回传是给页面做一致性对照的，原生侧仍以自己存的副本为准。
+ */
+interface DesktopInputRightActionCapture {
+  serial: number;
+  sessionId: string;
+  draftRev: number;
+}
+
 @Component
 export struct DesktopConversationPane {
   private readonly stopSequence = new DesktopStopSequence();
@@ -307,6 +317,12 @@ export struct DesktopConversationPane {
   onLink?: (href: string) => void;
   onRemoveAttachment: (receiptId: string) => void = () => {};
   onSend: (alternateDelivery: boolean) => void = (_alternateDelivery: boolean): void => {};
+  /**
+   * 右侧插件控件请求发送（`conversation.input.right`）：文本已经过一次性令牌与状态校验，
+   * 这里只把「原样文本」交给宿主的冻结发送链，**不读也不改**原生草稿与附件。
+   * 返回 false 表示宿主没有发出（页面不得当作已发送）。
+   */
+  onInputRightSubmit: (text: string) => boolean = (_text: string): boolean => false;
   onQueueAction: (session: string, id: string, action: QueueActionBody) => Promise<string> =
     (_session: string, _id: string, _action: QueueActionBody): Promise<string> => Promise.resolve('');
   onSteerQueue: () => void = (): void => {};
@@ -420,6 +436,25 @@ export struct DesktopConversationPane {
   private inputOverlayCardY: number = 0;
   private inputOverlayCardWidth: number = 0;
   private inputOverlayCardHeight: number = 0;
+  /**
+   * `conversation.input.right` 的原生预留位：宽度由页面报告的右槽固有宽度决定（0 = 不预留），
+   * `inputRightAnchor` 是这块预留位在页面坐标里的矩形，推给页面让它把右槽内容摆进去。
+   */
+  @State private inputRightWidth: number = 0;
+  // 必须是 @State：只有父级重绘才会把 @Prop 同步给覆盖层组件，普通字段在首帧
+  // onAreaChange 之后改值不会触发重绘，锚点就永远送不到页面（对照 `inputOverlayAnchor`）。
+  @State private inputRightAnchor: string = '';
+  private inputRightNativeX: number = 0;
+  private inputRightNativeY: number = 0;
+  private inputRightNativeWidth: number = 0;
+  private inputRightNativeHeight: number = 0;
+  /** 右槽一次性动作令牌的签发状态：与输入覆盖层捕获同构，提交时必须逐项相等。 */
+  private inputRightCaptureJson: string = '';
+  private inputRightCaptureSession: string = '';
+  private inputRightCaptureHost?: DesktopHostActions;
+  private inputRightCaptureDraft: DesktopComposerDraft = EMPTY_DESKTOP_DRAFT;
+  private inputRightCaptureRevision: number = -1;
+  private inputRightCaptureSerial: number = 0;
   private readonly composerSystemMaterial = composerMaterial();
   private readonly composerBarModifier: CommonModifier = new CommonModifier();
   private readonly composerAddMaterial = composerButtonMaterial($r('app.color.composer_selector_fill'));
@@ -2553,9 +2588,11 @@ export struct DesktopConversationPane {
     if (snapshotSession !== this.inputOverlaySurfaceSession) {
       this.inputOverlaySurfaceSession = snapshotSession;
       this.inputOverlaySurfaceMounted = false;
+      this.resetInputRightPlaceholder();
     }
     if (snapshotSession.length === 0 || snapshotSession !== this.sessionId || this.pluginLaunchUrl.length === 0) {
       this.inputOverlaySurfaceMounted = false;
+      this.resetInputRightPlaceholder();
       return;
     }
     if (!this.inputOverlaySurfaceMounted && this.composerControlsVisible() && this.composerReady &&
@@ -2564,6 +2601,14 @@ export struct DesktopConversationPane {
       this.snapshot?.loading === false) {
       this.inputOverlaySurfaceMounted = true;
     }
+  }
+
+  /** 覆盖层不在时撤销右槽预留位：没有页面内容就不该在原生输入区留一块点不到的空白。 */
+  private resetInputRightPlaceholder(): void {
+    this.inputRightCaptureJson = '';
+    if (this.inputRightWidth === 0 && this.inputRightAnchor.length === 0) { return; }
+    this.inputRightWidth = 0;
+    this.inputRightAnchor = '';
   }
 
   private completeComposerHydrationIfApplied(): boolean {
@@ -2717,6 +2762,73 @@ export struct DesktopConversationPane {
     } catch (_) {
       return false;
     }
+  }
+
+  /**
+   * 右槽动作的共同前置：与输入覆盖层捕获同一批守卫。少任何一项都不签发、也不提交，
+   * 因为插件动作是"另一路"发送入口，它只能在原生输入区确实可用且草稿/附件都干净时介入，
+   * 否则会把用户正在编辑的内容或待发附件混进这次发送。
+   */
+  private inputRightActionAllowed(): boolean {
+    return this.inputOverlaySurfaceMounted && this.sessionId.length > 0 && this.composerControlsVisible() &&
+      this.composerReady && this.composerSession === this.sessionId && this.draftSessionId === this.sessionId &&
+      this.inputOverlayStateSessionReady && this.composerHydratingSession !== this.sessionId &&
+      this.snapshot?.sessionId === this.sessionId && this.snapshot?.loading === false && !this.busy &&
+      !this.promptSending() && !this.stopping && !this.composerArgumentPreedit &&
+      !this.composer.controller.getPreviewText()?.value && this.attachments.length === 0 &&
+      this.composerDraft.references.length === 0;
+  }
+
+  /**
+   * 右槽一次性动作令牌（`conversation.input.right`）。空串 = 拒绝，此时页面不得提交。
+   * 令牌绑定会话 / 草稿版本，提交时逐项回比；状态一变即作废，页面不能拿旧令牌重放。
+   */
+  inputRightCapture(): string {
+    this.inputRightCaptureJson = '';
+    if (!this.inputRightActionAllowed()) { return ''; }
+    const serial: number = ++this.inputRightCaptureSerial;
+    const capture: DesktopInputRightActionCapture = {
+      serial: serial,
+      sessionId: this.sessionId,
+      draftRev: this.inputOverlayNativeRevision
+    };
+    this.inputRightCaptureJson = JSON.stringify(capture);
+    this.inputRightCaptureSession = this.sessionId;
+    this.inputRightCaptureHost = this.host;
+    this.inputRightCaptureDraft = this.composerDraft;
+    this.inputRightCaptureRevision = this.inputOverlayNativeRevision;
+    return this.inputRightCaptureJson;
+  }
+
+  /**
+   * 消费右槽令牌并请求宿主走冻结发送链。令牌**先作废**（一次性），任何一项不成立都返回
+   * false 且什么都不发：失败绝不能顺带清空或改写原生草稿，也不能吞掉附件。
+   */
+  inputRightSubmit(snapshot: string, text: string): boolean {
+    const captured: string = this.inputRightCaptureJson;
+    this.inputRightCaptureJson = '';
+    if (captured.length === 0 || snapshot !== captured || text.length > 4096 || text.trim().length === 0) {
+      return false;
+    }
+    if (!this.inputRightActionAllowed() || this.sessionId !== this.inputRightCaptureSession ||
+      this.host !== this.inputRightCaptureHost || this.inputOverlayNativeRevision !== this.inputRightCaptureRevision ||
+      !sameDesktopDraft(this.inputRightCaptureDraft, this.composerDraft)) {
+      return false;
+    }
+    return this.onInputRightSubmit(text);
+  }
+
+  /** 预留位矩形：与输入卡锚点同一算法（减视口原点），无效时推空串让页面收回右槽内容。 */
+  private updateInputRightAnchor(): void {
+    const x: number = this.inputRightNativeX - this.inputOverlayViewportX;
+    const y: number = this.inputRightNativeY - this.inputOverlayViewportY;
+    if (this.inputRightWidth <= 0 || this.inputRightNativeWidth <= 0 || this.inputRightNativeHeight <= 0 ||
+      x < 0 || y < 0) {
+      this.inputRightAnchor = '';
+      return;
+    }
+    this.inputRightAnchor = JSON.stringify({ x: x, y: y, width: this.inputRightNativeWidth,
+      height: this.inputRightNativeHeight });
   }
 
   private insertVoice(text: string, insertion?: DesktopVoiceInsertion): boolean {
@@ -5247,6 +5359,19 @@ export struct DesktopConversationPane {
         // 这里把模型、语音、停止/发送收进一个右对齐的 trailing Flex，避免换行时被拆散。
         Flex({ wrap: this.composerControlWrap(), justifyContent: FlexAlign.End, alignItems: ItemAlign.Center,
           space: { main: LengthMetrics.vp(this.composerToolbarGap()), cross: LengthMetrics.vp(this.composerToolbarGap()) } }) {
+          // 右侧插件控件（`conversation.input.right`）的原生预留位，排在模型药丸之前，
+          // 也就是页面右槽内容的默认落点（原版在原生发送键左侧）。宽度为 0 时整块不出现，
+          // 输入区外观与没有该插槽时逐像素一致。
+          if (this.inputRightWidth > 0) {
+            Row().key('desktopComposerInputRight').width(this.inputRightWidth).height(28)
+              .onAreaChange((_previous: Area, area: Area): void => {
+                this.inputRightNativeX = Number(area.globalPosition.x);
+                this.inputRightNativeY = Number(area.globalPosition.y);
+                this.inputRightNativeWidth = Number(area.width);
+                this.inputRightNativeHeight = Number(area.height);
+                this.updateInputRightAnchor();
+              })
+          }
           Row() {
             DesktopModelPicker({ sessionId: this.snapshot?.sessionId ?? '', catalog: this.snapshot?.modelCatalog,
               selection: this.snapshot?.selection, loading: this.snapshot?.modelsLoading === true,
@@ -6039,9 +6164,20 @@ export struct DesktopConversationPane {
           mode: DESKTOP_NATIVE_PLUGIN_MODE_INPUT_OVERLAY, sessionId: this.sessionId,
           inputOverlayAnchor: this.inputOverlayAnchor,
           inputOverlayState: this.inputOverlayState,
+          inputOverlayRightAnchor: this.inputRightAnchor,
           inputOverlayDismissRequest: this.inputOverlayDismissRequest,
           onInputOverlayCapture: (): string => this.inputOverlayCapture(),
-          onInputOverlayInsert: (snapshot: string, text: string): boolean => this.inputOverlayInsert(snapshot, text) })
+          onInputOverlayInsert: (snapshot: string, text: string): boolean => this.inputOverlayInsert(snapshot, text),
+          // 右槽内容宽度 → 原生预留位宽度（+6vp 与相邻控件的间距）；0 即收回。
+          onInputOverlayRightSize: (width: number): void => {
+            const next: number = Math.max(0, Math.min(320, Math.ceil(width) + (width > 0 ? 6 : 0)));
+            if (next !== this.inputRightWidth) {
+              this.inputRightWidth = next;
+              this.updateInputRightAnchor();
+            }
+          },
+          onInputRightCapture: (): string => this.inputRightCapture(),
+          onInputRightSubmit: (snapshot: string, text: string): boolean => this.inputRightSubmit(snapshot, text) })
           .width('100%').height('100%').hitTestBehavior(HitTestMode.Transparent)
           .zIndex(2)
       }

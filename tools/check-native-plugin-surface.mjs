@@ -2713,8 +2713,9 @@ function checkInputOverlayProxyScope(source, proxySource = inputOverlayProxy) {
   const methodNamesMatch = proxySource.match(/export const INPUT_OVERLAY_PROXY_METHODS: string\[\] = \[([\s\S]*?)\];/);
   assert.ok(methodNamesMatch, 'input-overlay proxy allowlist must remain explicit');
   const methods = [...methodNamesMatch[1].matchAll(/'([^']+)'/g)].map((match) => match[1]);
-  assert.deepEqual(methods, ['captureInputOverlay', 'insertInputOverlayText'],
-    'only the capture and conditional text insertion methods belong on the proxy');
+  assert.deepEqual(methods, ['captureInputOverlay', 'insertInputOverlayText',
+    'captureInputRightAction', 'submitInputRightAction'],
+    'only the overlay capture / conditional insert and the one-shot right-slot action belong on the proxy');
 
   const ModeSurface = runInNewContext(stripTypeScriptTypes(`class InputOverlayModeSurface {\n${modeMethod}\n}\nInputOverlayModeSurface`, {
     mode: 'strip',
@@ -2831,6 +2832,83 @@ function checkInputOverlayProxyMethods(source) {
     assert.equal(surface.captureInputOverlayFromProxy(), '', `${label} must block capture`);
     assert.equal(calls.length, before, `${label} must not call the host capture callback`);
   }
+
+  /*
+   * 输入区右侧动作（`conversation.input.right`）：与浮层捕获同一套调用方 / 文档世代守卫，
+   * 令牌一次性；任何一处陈旧都不得把文本交给宿主的冻结发送链。
+   */
+  const rightToken = 'opaque-right-action-token';
+  const installRight = () => {
+    reset();
+    surface.inputOverlayRightCaptureToken = '';
+    surface.onInputRightCapture = () => { calls.push(['right-capture']); return rightToken; };
+    surface.onInputRightSubmit = (snapshot, text) => { calls.push(['right-submit', snapshot, text]); return true; };
+  };
+  const rightSubmits = () => calls.filter((call) => call[0] === 'right-submit').length;
+  installRight();
+  assert.equal(surface.captureInputRightActionFromProxy(), rightToken,
+    'the right-slot action token should be returned unchanged to the originating page');
+  assert.equal(surface.inputOverlayRightCaptureRevision, 7);
+  assert.equal(surface.inputOverlayRightCaptureEpoch, 3);
+  assert.equal(surface.submitInputRightActionFromProxy(rightToken, '继续'), true);
+  assert.deepEqual(calls.slice(-2), [['right-capture'], ['right-submit', rightToken, '继续']]);
+  assert.equal(surface.inputOverlayRightCaptureToken, '', 'a right-slot action token can be consumed only once');
+  assert.equal(surface.submitInputRightActionFromProxy(rightToken, '继续'), false, 'a replayed right token must fail');
+
+  installRight();
+  surface.captureInputRightActionFromProxy();
+  const submitBase = rightSubmits();
+  assert.equal(surface.submitInputRightActionFromProxy('different-token', '继续'), false,
+    'a substituted right token must fail');
+  assert.equal(rightSubmits(), submitBase);
+
+  installRight();
+  surface.captureInputRightActionFromProxy();
+  surface.revision++;
+  assert.equal(surface.submitInputRightActionFromProxy(rightToken, '继续'), false, 'a stale right revision must fail');
+
+  installRight();
+  surface.captureInputRightActionFromProxy();
+  surface.documentEpoch++;
+  assert.equal(surface.submitInputRightActionFromProxy(rightToken, '继续'), false, 'a stale right document must fail');
+
+  installRight();
+  surface.captureInputRightActionFromProxy();
+  surface.inputOverlayStateGeneration++;
+  assert.equal(surface.submitInputRightActionFromProxy(rightToken, '继续'), false,
+    'a superseded composer state must fail');
+
+  installRight();
+  surface.captureInputRightActionFromProxy();
+  const oversizeBase = rightSubmits();
+  assert.equal(surface.submitInputRightActionFromProxy(rightToken, 'x'.repeat(4097)), false,
+    'oversize right-slot text must never reach the host submit callback');
+  assert.equal(rightSubmits(), oversizeBase);
+
+  installRight();
+  surface.onInputRightSubmit = (_snapshot, _text) => false;
+  surface.captureInputRightActionFromProxy();
+  assert.equal(surface.submitInputRightActionFromProxy(rightToken, '继续'), false,
+    'a host refusal must be reported to the page instead of being swallowed');
+
+  for (const [label, configure] of blocked) {
+    installRight();
+    configure(surface);
+    const before = calls.length;
+    assert.equal(surface.captureInputRightActionFromProxy(), '', `${label} must block the right-slot action`);
+    assert.equal(calls.length, before, `${label} must not call the host right-slot capture callback`);
+  }
+
+  // 右槽宽度只上报变化值：父级据此预留 / 收回原生空位，同一读数重复上报会自激重排。
+  installRight();
+  const widths = [];
+  surface.inputOverlayRightWidth = 0;
+  surface.onInputOverlayRightSize = (width) => { widths.push(width); };
+  surface.publishInputOverlayRightWidth(0);
+  surface.publishInputOverlayRightWidth(120);
+  surface.publishInputOverlayRightWidth(120);
+  surface.publishInputOverlayRightWidth(0);
+  assert.deepEqual(widths, [120, 0], 'only real right-slot width changes may reach the native composer');
 }
 
 function checkInputOverlaySnapshotScript(source) {
@@ -2883,6 +2961,23 @@ function checkInputOverlaySnapshotScript(source) {
     'the generated snapshot script must pass through actual overlay controls');
   assert.deepEqual(JSON.parse(JSON.stringify(result.portals)), sourceSnapshot.portals,
     'the generated snapshot script must pass through actual portal rectangles');
+  /*
+   * 右槽尺寸必须由脚本显式透传：原生只读脚本产出的 JSON。
+   * 这条判据专门挡住“页面报了 right、脚本没带出去 ⇒ 原生永远读到 0 宽”的退化。
+   */
+  assert.deepEqual(JSON.parse(JSON.stringify(result.right)), { width: 0, height: 0, controls: [] },
+    'a page without a right slot must report a zero-sized right slot');
+  const rightSnapshot = {
+    ...sourceSnapshot,
+    right: { width: 121.5, height: 28,
+      controls: [{ id: 'right-dshCbSend', rect: { x: 400, y: 700, width: 46, height: 28 } }] },
+  };
+  const withRight = evaluate('input-overlay', rightSnapshot);
+  assert.deepEqual(JSON.parse(JSON.stringify(withRight.right)), rightSnapshot.right,
+    'the generated snapshot script must pass the measured right slot through unchanged');
+  const badRight = evaluate('input-overlay', { ...sourceSnapshot, right: { width: 'wide', height: null, controls: [] } });
+  assert.deepEqual(JSON.parse(JSON.stringify(badRight.right)), { width: 0, height: 0, controls: [] },
+    'a malformed right slot measurement must collapse to zero');
   const rejected = evaluate('settings', sourceSnapshot);
   assert.equal(rejected.ready, false, 'the real mode gate must reject a page that reports another mode');
 }
@@ -2913,6 +3008,12 @@ function checkConversationInputOverlay(source, draftSource = draftReferences) {
       'input-overlay capture'),
     fragment(source, '  inputOverlayInsert(snapshot: string, text: string): boolean {',
       '\n  private insertVoice(', 'input-overlay conditional insert'),
+    /*
+     * 输入区右侧插件控件（`conversation.input.right`）：令牌签发 / 消费与原生预留位锚点。
+     * 这段与 `inputOverlayInsert` 同批抽取，保证"提交不碰原生草稿"这条判据跑在真实源码上。
+     */
+    fragment(source, '  private inputRightActionAllowed(): boolean {', '\n  private insertVoice(',
+      'right-slot composer action guards'),
     fragment(source, '  private composerSelectionChanged(range: RichEditorRange): void {',
       '\n  private copyComposerSelection(', 'composer selection events'),
   ].join('\n');
@@ -2927,6 +3028,7 @@ function checkConversationInputOverlay(source, draftSource = draftReferences) {
   const host = {};
   const draft = { text: 'hello world', references: [] };
   const replacementCalls = [];
+  const rightSubmits = [];
   const controller = {
     selection: { start: 6, end: 11 },
     getSelection() { return this.selection; },
@@ -2970,6 +3072,16 @@ function checkConversationInputOverlay(source, draftSource = draftReferences) {
     pane.inputOverlaySelectionHost = host;
     pane.composer = { controller, read: () => pane.composerDraft };
     pane.promptSending = () => false;
+    pane.stopping = false;
+    pane.attachments = [];
+    // 右槽令牌：与浮层捕获同构地逐项复位，避免上一条用例的残留被当成"当前"。
+    pane.inputRightCaptureJson = '';
+    pane.inputRightCaptureSerial = 0;
+    pane.inputRightCaptureSession = '';
+    pane.inputRightCaptureHost = undefined;
+    pane.inputRightCaptureDraft = draft;
+    pane.inputRightCaptureRevision = -1;
+    pane.onInputRightSubmit = (text) => { rightSubmits.push(text); return true; };
     pane.replaceComposerRange = (original, start, end, text, refocus, keepOpen) => {
       replacementCalls.push({ original, start, end, text, refocus, keepOpen });
       return pane.replaceAccepted;
@@ -3078,6 +3190,107 @@ function checkConversationInputOverlay(source, draftSource = draftReferences) {
   pane.replaceAccepted = false;
   assert.equal(pane.inputOverlayInsert(failedReplaceCapture, 'insert'), false,
     'a composer replacement refusal must not be reported as a successful insert');
+
+  /*
+   * `conversation.input.right`：一次性令牌 + 与捕获同一批守卫。
+   * 三条硬判据：只提交插件给的那段文本、原生草稿逐字不动、失败绝不清草稿。
+   */
+  reset();
+  const rightCapture = pane.inputRightCapture();
+  assert.ok(rightCapture.length > 0, 'a clean composer must issue a right-slot action token');
+  const rightToken = JSON.parse(rightCapture);
+  assert.equal(rightToken.serial, 1);
+  assert.equal(rightToken.sessionId, 'session-A');
+  assert.equal(rightToken.draftRev, 12);
+  const rightBefore = rightSubmits.length;
+  const replaceBeforeRight = replacementCalls.length;
+  const draftBeforeRight = JSON.stringify(pane.composerDraft);
+  assert.equal(pane.inputRightSubmit(rightCapture, '继续'), true,
+    'the plugin text must reach the host submit callback once');
+  assert.deepEqual(rightSubmits.slice(rightBefore), ['继续']);
+  assert.equal(JSON.stringify(pane.composerDraft), draftBeforeRight,
+    'a right-slot submit must never rewrite the native draft');
+  assert.equal(replacementCalls.length, replaceBeforeRight,
+    'a right-slot submit must not touch composer replacement');
+  assert.equal(pane.inputRightSubmit(rightCapture, '继续'), false, 'a right-slot token is one-shot');
+  assert.equal(rightSubmits.length, rightBefore + 1, 'a replayed token must not submit twice');
+
+  const rightCaptureFor = (mutate) => {
+    reset();
+    const current = pane.inputRightCapture();
+    assert.ok(current.length > 0, 'fixture must issue a right-slot token before the mutation');
+    mutate();
+    return current;
+  };
+  const rightDenied = [
+    ['draft revision changed', () => { pane.inputOverlayNativeRevision++; }],
+    ['session changed', () => { pane.sessionId = 'session-B'; }],
+    ['composer session changed', () => { pane.composerSession = 'session-B'; }],
+    ['snapshot session changed', () => { pane.snapshot = { sessionId: 'session-B', loading: false }; }],
+    ['host window changed', () => { pane.host = {}; }],
+    ['draft changed', () => { pane.composerDraft = { text: 'other draft', references: [] }; }],
+    ['composer no longer ready', () => { pane.composerReady = false; }],
+    ['surface unmounted', () => { pane.inputOverlaySurfaceMounted = false; }],
+    ['composer controls hidden', () => { pane.composerControlsVisible = () => false; }],
+    ['busy session', () => { pane.busy = true; }],
+    ['sending prompt', () => { pane.promptSending = () => true; }],
+    ['stopping reply', () => { pane.stopping = true; }],
+    ['input preedit', () => { pane.composerArgumentPreedit = true; }],
+    ['IME preview', () => { controller.getPreviewText = () => ({ value: 'composition' }); }],
+    ['pending attachment', () => { pane.attachments = [{ receiptId: 'r1', name: 'a.txt', bytes: 1 }]; }],
+    ['quoted reference', () => { pane.composerDraft = { text: 'hello world', references: [{ start: 0, end: 5,
+      kind: 'quote', label: 'q' }] }; }],
+  ];
+  for (const [label, mutate] of rightDenied) {
+    const current = rightCaptureFor(mutate);
+    const before = rightSubmits.length;
+    assert.equal(pane.inputRightSubmit(current, '继续'), false,
+      `${label} must reject a right-slot submit`);
+    assert.equal(rightSubmits.length, before, `${label} must not reach the host submit callback`);
+  }
+  /*
+   * 拒发（连令牌都不给）与拒提交是两组不同的判据：
+   * 这里只列「输入区此刻不可用 / 草稿不干净」的项；草稿版本、宿主切换这类
+   * 只影响令牌有效性，令牌照发、提交时才失效（上一组已覆盖）。
+   */
+  const rightIssueDenied = [
+    ['composer not ready', () => { pane.composerReady = false; }],
+    ['surface unmounted', () => { pane.inputOverlaySurfaceMounted = false; }],
+    ['composer controls hidden', () => { pane.composerControlsVisible = () => false; }],
+    ['busy session', () => { pane.busy = true; }],
+    ['sending prompt', () => { pane.promptSending = () => true; }],
+    ['stopping reply', () => { pane.stopping = true; }],
+    ['input preedit', () => { pane.composerArgumentPreedit = true; }],
+    ['IME preview', () => { controller.getPreviewText = () => ({ value: 'composition' }); }],
+    ['pending attachment', () => { pane.attachments = [{ receiptId: 'r1', name: 'a.txt', bytes: 1 }]; }],
+    ['quoted reference', () => { pane.composerDraft = { text: 'hello world', references: [{ start: 0, end: 5,
+      kind: 'quote', label: 'q' }] }; }],
+    ['session changed', () => { pane.sessionId = 'session-B'; }],
+    ['composer session changed', () => { pane.composerSession = 'session-B'; }],
+    ['snapshot session changed', () => { pane.snapshot = { sessionId: 'session-B', loading: false }; }],
+    ['snapshot still loading', () => { pane.snapshot = { sessionId: 'session-A', loading: true }; }],
+  ];
+  for (const [label, mutate] of rightIssueDenied) {
+    reset();
+    mutate();
+    assert.equal(pane.inputRightCapture(), '', `${label} must prevent right-slot token issuance`);
+  }
+
+  reset();
+  const rightEmptyText = pane.inputRightCapture();
+  assert.equal(pane.inputRightSubmit(rightEmptyText, '   '), false, 'blank plugin text must not be submitted');
+  reset();
+  const rightOversize = pane.inputRightCapture();
+  assert.equal(pane.inputRightSubmit(rightOversize, 'x'.repeat(4097)), false,
+    'oversize plugin text must not be submitted');
+  assert.equal(rightSubmits.length, rightBefore + 1, 'only the accepted plugin text may reach the host');
+  reset();
+  const rightRefusedCapture = pane.inputRightCapture();
+  pane.onInputRightSubmit = () => false;
+  assert.equal(pane.inputRightSubmit(rightRefusedCapture, '继续'), false,
+    'a host refusal must be reported to the page, not reported as sent');
+  assert.equal(JSON.stringify(pane.composerDraft), draftBeforeRight,
+    'a refused right-slot submit must leave the native draft untouched');
 }
 
 function checkInputOverlaySurfaceMount(source) {
@@ -3516,6 +3729,49 @@ function checkHiddenInputOverlayLoadTimeout(source) {
   assert.equal(absent.pollingStarts(), 0);
 }
 
+function checkInputOverlayRightSnapshot(source) {
+  /*
+   * 右槽矩形与宽度都来自同一份页面快照：
+   *   · `right.controls` 必须并进命中表（否则原生 responseRegion 不含那段，点不到插件控件）；
+   *   · `right.width/height` 只认有限正数，异常页面不能把原生工具栏撑开。
+   */
+  const start = source.indexOf('function parseInputOverlayRegions(root: Object): DesktopNativeOverlayRect[] {');
+  const end = source.indexOf('/** `snapshot()` 的归一化结果', start);
+  assert.ok(start >= 0 && end > start, 'input-overlay right-slot parsing must stay extractable');
+  const parse = runInNewContext(stripTypeScriptTypes(
+    `${source.slice(start, end)}\n({ parseInputOverlayRegions, parseInputOverlayRightSize })`, { mode: 'strip' }), {
+    getArray: (holder, key) => (holder !== null && typeof holder === 'object' && Array.isArray(holder[key])
+      ? holder[key] : undefined),
+    getRecord: (holder, key) => {
+      const value = holder !== null && typeof holder === 'object' ? holder[key] : undefined;
+      return value !== null && typeof value === 'object' && !Array.isArray(value) ? value : undefined;
+    },
+    getNumber: (holder, key) => (holder !== null && typeof holder === 'object' &&
+      typeof holder[key] === 'number' ? holder[key] : undefined),
+    Number,
+  }, { timeout: 1000 });
+
+  const regions = parse.parseInputOverlayRegions({
+    controls: [{ id: 'overlay', rect: { x: 1, y: 2, width: 30, height: 10 } }],
+    portals: [{ id: 'portal', rect: { x: 5, y: 6, width: 40, height: 20 } }],
+    right: { width: 120, height: 28,
+      controls: [{ id: 'right-continue', rect: { x: 300, y: 400, width: 90, height: 28 } }] },
+  });
+  assert.equal(regions.length, 3, 'right-slot controls must join the native hit table');
+  assert.deepEqual(JSON.parse(JSON.stringify(regions[2])), { x: 300, y: 400, width: 90, height: 28 },
+    'the right-slot control rectangle must survive normalization unchanged');
+  assert.deepEqual(JSON.parse(JSON.stringify(parse.parseInputOverlayRegions({ right: { controls: [{ id: 'bad',
+    rect: { x: 0, y: 0, width: 0, height: 28 } }] } }))), [],
+    'a zero-width right-slot rectangle must never reach responseRegion');
+
+  assert.equal(parse.parseInputOverlayRightSize({ right: { width: 121.5, height: 28 } }, 'width'), 121.5);
+  assert.equal(parse.parseInputOverlayRightSize({ right: { width: 0, height: 28 } }, 'width'), 0);
+  assert.equal(parse.parseInputOverlayRightSize({ right: { width: 5000, height: 28 } }, 'width'), 0,
+    'an implausible right-slot width must collapse to zero instead of reserving toolbar space');
+  assert.equal(parse.parseInputOverlayRightSize({ right: { height: 28 } }, 'width'), 0);
+  assert.equal(parse.parseInputOverlayRightSize({}, 'width'), 0);
+}
+
 function nativeModeFunction(source) {
   const start = source.indexOf('export function desktopNativePluginSurfaceMode(value: string): string {');
   const end = source.indexOf('\n}\n', start);
@@ -3580,6 +3836,7 @@ checkInputTriggerSurfaceStartup(nativeSurface);
 checkInputOverlayProxyScope(nativeSurface);
 checkInputOverlayProxyMethods(nativeSurface);
 checkInputOverlaySnapshotScript(nativeSurface);
+checkInputOverlayRightSnapshot(nativeSurface);
 checkInputOverlaySurfaceMount(conversationPane);
 checkInputOverlayTimeoutRecovery(nativeSurface);
 checkConversationInputOverlay(conversationPane);
@@ -3817,6 +4074,30 @@ if (process.argv.includes('--self-test')) {
   assert.ok(paneInputOverlayAllowsStaleSelectionGeneration !== conversationPane,
     'expected stale selection generation mutation anchors were not found');
   assert.throws(() => checkConversationInputOverlay(paneInputOverlayAllowsStaleSelectionGeneration));
+  // 右槽：令牌可重放 / 忽略待发附件 / 失败谎报成功 ⇒ 必须红。
+  const paneInputRightReplayable = conversationPane.replace(
+    '    const captured: string = this.inputRightCaptureJson;\n    this.inputRightCaptureJson = \'\';',
+    '    const captured: string = this.inputRightCaptureJson;');
+  assert.ok(paneInputRightReplayable !== conversationPane, 'expected right-slot one-shot mutation anchor was not found');
+  assert.throws(() => checkConversationInputOverlay(paneInputRightReplayable));
+  const paneInputRightIgnoresAttachments = conversationPane.replace(
+    '      !this.composer.controller.getPreviewText()?.value && this.attachments.length === 0 &&\n' +
+      '      this.composerDraft.references.length === 0;',
+    '      !this.composer.controller.getPreviewText()?.value;');
+  assert.ok(paneInputRightIgnoresAttachments !== conversationPane,
+    'expected right-slot attachment guard mutation anchor was not found');
+  assert.throws(() => checkConversationInputOverlay(paneInputRightIgnoresAttachments));
+  const paneInputRightFalseSuccess = conversationPane.replace(
+    '    return this.onInputRightSubmit(text);',
+    '    this.onInputRightSubmit(text);\n    return true;');
+  assert.ok(paneInputRightFalseSuccess !== conversationPane,
+    'expected right-slot submit result mutation anchor was not found');
+  assert.throws(() => checkConversationInputOverlay(paneInputRightFalseSuccess));
+  const surfaceInputRightStaleRevision = nativeSurface.replace(
+    '      this.inputOverlayRightCaptureRevision !== this.revision ||', '      false ||');
+  assert.ok(surfaceInputRightStaleRevision !== nativeSurface,
+    'expected right-slot proxy revision guard mutation anchor was not found');
+  assert.throws(() => checkInputOverlayProxyMethods(surfaceInputRightStaleRevision));
   const inputOverlayMountShowsStaleSession = conversationPane.replace(
     'if (snapshotSession.length === 0 || snapshotSession !== this.sessionId || this.pluginLaunchUrl.length === 0) {',
     'if (snapshotSession.length === 0 || this.pluginLaunchUrl.length === 0) {');

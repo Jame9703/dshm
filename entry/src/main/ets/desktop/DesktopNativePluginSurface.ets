@@ -252,10 +252,15 @@ interface DesktopNativeToastActionRegion {
 class DesktopNativePluginInputOverlayBridge implements InputOverlayProxy {
   private captureHandler: (() => string) | undefined = undefined;
   private insertHandler: ((snapshot: string, text: string) => boolean) | undefined = undefined;
+  private captureRightHandler: (() => string) | undefined = undefined;
+  private submitRightHandler: ((snapshot: string, text: string) => boolean) | undefined = undefined;
 
-  bind(capture: () => string, insert: (snapshot: string, text: string) => boolean): void {
+  bind(capture: () => string, insert: (snapshot: string, text: string) => boolean,
+    captureRight: () => string, submitRight: (snapshot: string, text: string) => boolean): void {
     this.captureHandler = capture;
     this.insertHandler = insert;
+    this.captureRightHandler = captureRight;
+    this.submitRightHandler = submitRight;
   }
 
   captureInputOverlay(): string {
@@ -266,6 +271,16 @@ class DesktopNativePluginInputOverlayBridge implements InputOverlayProxy {
   insertInputOverlayText(snapshot: string, text: string): boolean {
     if (this.insertHandler === undefined) { return false; }
     return this.insertHandler(snapshot, text);
+  }
+
+  captureInputRightAction(): string {
+    if (this.captureRightHandler === undefined) { return ''; }
+    return this.captureRightHandler();
+  }
+
+  submitInputRightAction(snapshot: string, text: string): boolean {
+    if (this.submitRightHandler === undefined) { return false; }
+    return this.submitRightHandler(snapshot, text);
   }
 }
 
@@ -279,7 +294,11 @@ export interface DesktopNativeOverlayRect {
 function parseInputOverlayRegions(root: Object): DesktopNativeOverlayRect[] {
   const controls: Object[] = getArray(root, 'controls') ?? [];
   const portals: Object[] = getArray(root, 'portals') ?? [];
-  const rows: Object[] = controls.concat(portals);
+  // 右侧输入槽（`conversation.input.right`）的控件矩形必须并进同一份命中表：
+  // 只有列在这里的矩形才会进 `responseRegion`，否则原生输入区上那一段点不到页面控件。
+  const right: Object | undefined = getRecord(root, 'right');
+  const rightControls: Object[] = right === undefined ? [] : (getArray(right, 'controls') ?? []);
+  const rows: Object[] = controls.concat(portals, rightControls);
   const regions: DesktopNativeOverlayRect[] = [];
   for (let index = 0; index < rows.length && regions.length < 32; index++) {
     const rect: Object | undefined = getRecord(rows[index], 'rect');
@@ -296,6 +315,17 @@ function parseInputOverlayRegions(root: Object): DesktopNativeOverlayRect[] {
     regions.push({ x: x, y: y, width: width, height: height });
   }
   return regions;
+}
+
+/**
+ * 右侧输入槽内容的固有尺寸（CSS px ≈ vp）：只接受有限值 0..4096，缺失 / 非法一律 0。
+ * 0 表示页面没有右槽内容，原生不预留任何空间 —— 输入区外观与没有该插槽时逐像素一致。
+ */
+function parseInputOverlayRightSize(root: Object, key: string): number {
+  const right: Object | undefined = getRecord(root, 'right');
+  const value: number = getNumber(right, key) ?? 0;
+  if (!Number.isFinite(value) || value <= 0 || value > 4096) { return 0; }
+  return value;
 }
 
 /** `snapshot()` 的归一化结果（字段缺失时一律按"未就绪"处理）。 */
@@ -349,6 +379,9 @@ export interface DesktopNativePluginSnapshot {
   inputTriggerInsertStart: number;
   inputTriggerInsertEnd: number;
   inputOverlayRegions: DesktopNativeOverlayRect[];
+  /** 右侧输入槽内容的固有宽 / 高（0 = 页面没有右槽内容，原生不预留空间）。 */
+  inputOverlayRightWidth: number;
+  inputOverlayRightHeight: number;
 }
 
 export function emptyDesktopNativePluginSnapshot(): DesktopNativePluginSnapshot {
@@ -357,7 +390,8 @@ export function emptyDesktopNativePluginSnapshot(): DesktopNativePluginSnapshot 
     attachmentRequested: false, commandDraftKind: '', commandDraftText: '', commandDraftContinue: false,
     sessionId: '', sidebarAction: '', sidebarPrompt: '',
     dockTabMenuId: '', contentHeight: 0, inputTriggerRevision: -1,
-    inputTriggerInsertText: '', inputTriggerInsertStart: -1, inputTriggerInsertEnd: -1, inputOverlayRegions: [] };
+    inputTriggerInsertText: '', inputTriggerInsertStart: -1, inputTriggerInsertEnd: -1, inputOverlayRegions: [],
+    inputOverlayRightWidth: 0, inputOverlayRightHeight: 0 };
 }
 
 /**
@@ -931,7 +965,9 @@ export function parseDesktopNativePluginSnapshot(text: string): DesktopNativePlu
     dockTabMenuId: dockTabMenuId, contentHeight: contentHeight,
     inputTriggerRevision: inputTriggerRevision, inputTriggerInsertText: inputTriggerInsertText,
     inputTriggerInsertStart: inputTriggerInsertStart, inputTriggerInsertEnd: inputTriggerInsertEnd,
-    inputOverlayRegions: parseInputOverlayRegions(root) };
+    inputOverlayRegions: parseInputOverlayRegions(root),
+    inputOverlayRightWidth: parseInputOverlayRightSize(root, 'width'),
+    inputOverlayRightHeight: parseInputOverlayRightSize(root, 'height') };
 }
 
 @Component
@@ -961,6 +997,11 @@ export struct DesktopNativePluginSurface {
   @Prop @Watch('inputTriggerChanged') inputTriggerRevision: number = -1;
   @Prop @Watch('inputTriggerChanged') inputTriggerPick: string = '';
   @Prop @Watch('inputOverlayAnchorChanged') inputOverlayAnchor: string = '';
+  /**
+   * 右侧输入槽（`conversation.input.right`）的预留区矩形，与 `inputOverlayAnchor` 同构。
+   * 空串 = 原生没有预留位：页面据此把右槽内容收回（推 `null`），内容不落在工具栏外。
+   */
+  @Prop @Watch('inputOverlayRightAnchorChanged') inputOverlayRightAnchor: string = '';
   @Prop @Watch('inputOverlayStateChanged') inputOverlayState: string = '';
   @Prop @Watch('inputOverlayDismissRequestChanged') inputOverlayDismissRequest: string = '';
   /**
@@ -995,6 +1036,16 @@ export struct DesktopNativePluginSurface {
     (_sessionId: string, _revision: number, _start: number, _end: number, _text: string): void => {};
   onInputOverlayCapture: () => string = (): string => '';
   onInputOverlayInsert: (snapshot: string, text: string) => boolean = (_snapshot: string, _text: string): boolean => false;
+  /**
+   * 页面报告的右侧输入槽内容宽度（0 = 无内容）。父级据此在原生输入工具栏里预留 / 收回空间；
+   * 只在值真的变化时上报，避免每拍读数都触发一次原生布局。
+   */
+  onInputOverlayRightSize: (width: number) => void = (_width: number): void => {};
+  /** 右侧插件控件的一次性动作令牌；空串 = 拒绝（父级守卫不满足时不得提交）。 */
+  onInputRightCapture: () => string = (): string => '';
+  /** 消费令牌并走宿主既有冻结发送链；返回 false 表示未发送（页面不得重试同一次动作）。 */
+  onInputRightSubmit: (snapshot: string, text: string) => boolean =
+    (_snapshot: string, _text: string): boolean => false;
   /**
    * 侧栏 / 右侧「更多」里的精确动作（仅 sidebar-more / right-guide-more 调用）：
    * `browse-plugins` 的 prompt 恒为空串；`create-plugin` 附带原版本地化纯文本草稿（≤4096）。
@@ -1115,6 +1166,13 @@ export struct DesktopNativePluginSurface {
   private inputOverlayCaptureRevision: number = -1;
   private inputOverlayCaptureEpoch: number = -1;
   private inputOverlayCaptureStateGeneration: number = -1;
+  /** 右侧输入槽动作令牌与签发时状态：与覆盖层捕获同构，一次性、签发状态下才可提交。 */
+  private inputOverlayRightCaptureToken: string = '';
+  private inputOverlayRightCaptureRevision: number = -1;
+  private inputOverlayRightCaptureEpoch: number = -1;
+  private inputOverlayRightCaptureStateGeneration: number = -1;
+  /** 最近一次上报给父级的右槽宽度（只报变化值）。 */
+  private inputOverlayRightWidth: number = 0;
   private inputOverlayDismissHandledSerial: number = 0;
   private inputOverlayStateGeneration: number = 0;
   private inputOverlayStateAppliedGeneration: number = -1;
@@ -1137,7 +1195,9 @@ export struct DesktopNativePluginSurface {
   aboutToAppear(): void {
     this.alive = true;
     this.inputOverlayBridge.bind((): string => this.captureInputOverlayFromProxy(),
-      (snapshot: string, text: string): boolean => this.insertInputOverlayTextFromProxy(snapshot, text));
+      (snapshot: string, text: string): boolean => this.insertInputOverlayTextFromProxy(snapshot, text),
+      (): string => this.captureInputRightActionFromProxy(),
+      (snapshot: string, text: string): boolean => this.submitInputRightActionFromProxy(snapshot, text));
     // 挂载周期 = 一次交接额度；文档重启（模式 / 会话变化）不重置。
     this.attachmentRequestConsumed = false;
     this.sidebarActionConsumed = false;
@@ -1219,6 +1279,37 @@ export struct DesktopNativePluginSurface {
     return this.onInputOverlayInsert(snapshot, text);
   }
 
+  private captureInputRightActionFromProxy(): string {
+    if (!this.proxyInputOverlayCallerAllowed()) { return ''; }
+    const token: string = this.onInputRightCapture();
+    if (token.length === 0 || token.length > 8192) { return ''; }
+    this.inputOverlayRightCaptureToken = token;
+    this.inputOverlayRightCaptureRevision = this.revision;
+    this.inputOverlayRightCaptureEpoch = this.documentEpoch;
+    this.inputOverlayRightCaptureStateGeneration = this.inputOverlayStateGeneration;
+    return token;
+  }
+
+  private submitInputRightActionFromProxy(snapshot: string, text: string): boolean {
+    if (snapshot.length === 0 || snapshot !== this.inputOverlayRightCaptureToken || text.length > 4096 ||
+      this.inputOverlayRightCaptureRevision !== this.revision || this.inputOverlayRightCaptureEpoch !== this.documentEpoch ||
+      this.inputOverlayRightCaptureStateGeneration !== this.inputOverlayStateGeneration ||
+      !this.proxyInputOverlayCallerAllowed()) {
+      this.inputOverlayRightCaptureToken = '';
+      return false;
+    }
+    // 一次性：先作废再回调，回调失败也不会留下可重放的令牌。
+    this.inputOverlayRightCaptureToken = '';
+    return this.onInputRightSubmit(snapshot, text);
+  }
+
+  /** 只把变化过的右槽宽度交给父级；0 = 父级收回原生预留位。 */
+  private publishInputOverlayRightWidth(width: number): void {
+    if (width === this.inputOverlayRightWidth) { return; }
+    this.inputOverlayRightWidth = width;
+    this.onInputOverlayRightSize(width);
+  }
+
   private inputOverlayAnchorChanged(): void {
     if (!this.alive || !this.readyDoc || !this.inputOverlayMode() || this.inputOverlayAnchor.length === 0) { return; }
     const run: number = this.revision;
@@ -1231,11 +1322,43 @@ export struct DesktopNativePluginSurface {
     }).catch((): void => {});
   }
 
+  /**
+   * 右槽预留区：守卫与输入卡锚点完全一致（顶层文档 + 同源 + 精确 URL + 本形态 + 本会话），
+   * 只把矩形推给页面。空串 / 坏 JSON 推 `null`：页面据此收回右槽内容，
+   * 原生工具栏同时撤掉预留位，外观回到没有该插槽时的样子。
+   */
+  private inputOverlayRightAnchorChanged(): void {
+    if (!this.alive || !this.readyDoc || !this.inputOverlayMode()) { return; }
+    let documentUrl: string = '';
+    try { documentUrl = this.controller.getUrl(); } catch (_) { return; }
+    if (!this.acceptDocument(documentUrl)) { return; }
+    const rect: Object | undefined = parseJson(this.inputOverlayRightAnchor);
+    const x: number = getNumber(rect, 'x') ?? Number.NaN;
+    const y: number = getNumber(rect, 'y') ?? Number.NaN;
+    const width: number = getNumber(rect, 'width') ?? 0;
+    const height: number = getNumber(rect, 'height') ?? 0;
+    const valid: boolean = this.inputOverlayRightAnchor.length <= 8192 && Number.isFinite(x) && Number.isFinite(y) &&
+      Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0 &&
+      Math.abs(x) <= 16384 && Math.abs(y) <= 16384;
+    const payload: string = valid ? this.inputOverlayRightAnchor : 'null';
+    const run: number = this.revision;
+    const epoch: number = this.documentEpoch;
+    const script: string = `(function(){try{if(window!==window.top||window.location.origin!==${JSON.stringify(this.origin)}||` +
+      `window.location.href!==${JSON.stringify(documentUrl)})return false;` +
+      `var api=globalThis.__DSHM_NATIVE_PLUGIN_SURFACE__;return !!api&&api.mode==="input-overlay"&&` +
+      `api.sessionId===${JSON.stringify(this.sessionId)}&&` +
+      `typeof api.setInputRightAnchor==="function"&&api.setInputRightAnchor(${payload})}catch(err){return false}})()`;
+    this.controller.runJavaScript(script).then((_result: string): void => {
+      if (!this.current(run, epoch)) { return; }
+    }).catch((): void => {});
+  }
+
   private inputOverlayStateChanged(): void {
     if (!this.inputOverlayMode() || this.inputOverlayState.length === 0) { return; }
     this.inputOverlayStateGeneration++;
     this.inputOverlayStateRetryDeadline = this.readyDoc ? Date.now() + this.navigationTimeout() : 0;
     this.inputOverlayCaptureToken = '';
+    this.inputOverlayRightCaptureToken = '';
     this.sendInputOverlayStateIfNeeded();
   }
 
@@ -1380,6 +1503,9 @@ export struct DesktopNativePluginSurface {
     this.menuFocus = '';
     this.menuHover = '';
     this.originalFallbackOnce = false;
+    // 重启即整轮作废：右槽动作令牌不能跨文档重放，预留宽度归零，父级收回原生空位。
+    this.inputOverlayRightCaptureToken = '';
+    this.publishInputOverlayRightWidth(0);
     if (!this.alive) {
       this.origin = '';
       this.surfaceState = STATE_UNAVAILABLE;
@@ -1679,6 +1805,7 @@ export struct DesktopNativePluginSurface {
     this.bodyReady = false;
     this.inputOverlayRegions = [];
     this.inputOverlayCaptureToken = '';
+    this.inputOverlayRightCaptureToken = '';
     this.inputOverlayStateAppliedGeneration = -1;
     this.inputOverlayStateAppliedEpoch = -1;
     this.inputOverlayStateSending = false;
@@ -1972,6 +2099,21 @@ export struct DesktopNativePluginSurface {
           ready: value.ready === true,
           controls: Array.isArray(value.controls) ? value.controls.slice(0, 32) : [],
           portals: Array.isArray(value.portals) ? value.portals.slice(0, 32) : [],
+          /*
+           * 输入区右侧插件槽（conversation.input.right）的实测尺寸与控件矩形。
+           * 这一项必须由脚本显式透传：原生只读脚本产出的 JSON，页面自报的字段
+           * 不会自己出现 —— 漏掉它，原生永远只能读到 0 宽，右槽就永远不预留位。
+           */
+          right: (function () {
+            const right = value.right;
+            if (!right || typeof right !== "object") return { width: 0, height: 0, controls: [] };
+            const items = Array.isArray(right.controls) ? right.controls.slice(0, 16) : [];
+            return {
+              width: typeof right.width === "number" && isFinite(right.width) ? right.width : 0,
+              height: typeof right.height === "number" && isFinite(right.height) ? right.height : 0,
+              controls: items
+            };
+          })(),
           sections: sections,
           selected: typeof value.selected === "string" ? value.selected : "",
           closeRequested: value.closeRequested === true,
@@ -2147,8 +2289,13 @@ export struct DesktopNativePluginSurface {
       }
       this.bodyReady = exact;
       this.inputOverlayRegions = exact ? snapshot.inputOverlayRegions : [];
+      // 右槽宽度同一份快照里读：未就绪 / 会话不符时报 0，父级立刻收回原生预留位。
+      this.publishInputOverlayRightWidth(exact ? snapshot.inputOverlayRightWidth : 0);
       this.surfaceState = exact ? STATE_READY : STATE_LOADING;
-      if (!exact) { this.inputOverlayCaptureToken = ''; }
+      if (!exact) {
+        this.inputOverlayCaptureToken = '';
+        this.inputOverlayRightCaptureToken = '';
+      }
       return;
     }
     if (this.nativeMenuMode() && this.inlineActionMenuMode() && snapshot.sessionId !== this.sessionId) {
@@ -2835,6 +2982,9 @@ export struct DesktopNativePluginSurface {
     this.originalFallbackOnce = false;
     this.surfaceState = STATE_FAILED;
     this.cancelInputOverlayRecovery(true);
+    // 宿主已不可用：右槽令牌作废、预留位收回，原生输入区不留一块点不到的空白。
+    this.inputOverlayRightCaptureToken = '';
+    this.publishInputOverlayRightWidth(0);
     if ((this.fileViewerMode() || this.inlineActionMenuMode()) && !this.closedOnce) {
       this.closedOnce = true;
       this.onClose();
@@ -3707,6 +3857,7 @@ export struct DesktopNativePluginSurface {
         this.inputOverlayStateRetryDeadline = this.inputOverlayMode() ? this.bridgeDeadline : 0;
         this.installScopedDownloadDelegate();
         this.inputOverlayAnchorChanged();
+        this.inputOverlayRightAnchorChanged();
         this.sendInputOverlayStateIfNeeded();
         if (this.inputTriggerMode()) { this.sendInputTriggerUpdate(); }
         this.startPolling();

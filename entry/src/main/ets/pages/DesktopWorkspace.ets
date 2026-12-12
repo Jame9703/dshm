@@ -7427,6 +7427,39 @@ struct DesktopWorkspace {
     }
   }
 
+  /**
+   * `conversation.input.right` 的插件动作发送（右侧插件控件交给宿主的那段文本）。
+   *
+   * 为什么这样写：
+   * - 插件动作是**另一路**发送入口，绝不能借用或覆盖用户还没发出的草稿，也不能改写
+   *   "已登记但还没发出"的那次用户意图，所以只在协调器完全 Idle 时开工；有 pending
+   *   意图就当场拒绝（连 abort 都不做，用户意图原样保留）。
+   * - 一次动作只发一次：先绑好目标与能力，blockReason 非 None 时**不登记等待意图**
+   *   （插件动作没有"稍后自动重试"的语义），直接返回 false 让页面知道没发出去。
+   * - 真正派发仍然只有一处：`submitFrozenDraft(false)` 走既有冻结发送链，附件不参与、
+   *   审批流程不变。
+   */
+  private sendComposerPayload(text: string): boolean {
+    const target = this.workbenchSessionId();
+    if (target.length === 0) { return false; }
+    if (this.draftSend.phase() !== DesktopDraftSendPhase.Idle) { return false; }
+    const draft: DesktopComposerDraft = { text: text, references: [], recalledSequence: 0 };
+    this.draftSend.updateTarget(this.draftSendTarget(), this.draftSendCapability());
+    if (this.draftSend.blockReason() !== DesktopDraftSendBlock.None) {
+      this.refreshDraftSendView();
+      return false;
+    }
+    const decision = this.draftSend.trigger(draft, []);
+    this.refreshDraftSendView();
+    if (decision !== DesktopDraftSendDecision.Submit) {
+      this.draftSend.abort();
+      this.refreshDraftSendView();
+      return false;
+    }
+    this.submitFrozenDraft(false);
+    return true;
+  }
+
   private openSessionFeedback(sessionId: string, feedback: DesktopFeedback | undefined = this.data?.conversation.feedback,
     seat: string = ''): Promise<string> {
     return this.openFeedback({ sessionId: sessionId, messageId: '', version: '' }, feedback, seat);
@@ -11085,6 +11118,9 @@ struct DesktopWorkspace {
           onSendCancel: (): void => this.cancelDraftSend(),
           composerActionAllowed: this.mainComposerActionGuard(this.data, this.sessionId),
           onSend: (alternateDelivery: boolean): void => this.sendMessage(alternateDelivery),
+          // 右侧插件控件（`conversation.input.right`）的提交：只发插件给出的文本，
+          // 不读也不改原生草稿；返回 false 表示没有发出。
+          onInputRightSubmit: (text: string): boolean => this.sendComposerPayload(text),
           onQueueAction: (session: string, id: string, action: QueueActionBody): Promise<string> =>
             this.data?.conversation.updateQueue(session, id, action) ?? Promise.resolve('当前会话暂不可操作'),
           onSteerQueue: (): void => {
