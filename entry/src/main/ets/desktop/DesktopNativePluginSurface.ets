@@ -3812,6 +3812,11 @@ export struct DesktopNativePluginSurface {
       .responseRegion(this.overlayResponseRegion())
       .mouseResponseRegion(this.overlayResponseRegion())
       .focusable(this.webFocusable())
+      // 页面里的内联编辑器（`conversation.input.right` 的铅笔）必须由 ArkWeb 自己持有平台焦点：
+      // ArkUI 在点击之后才把焦点交给 ArkWeb，而 ArkWeb 拿到焦点会把 DOM 焦点退回 body，
+      // 插件随即把这次失焦当成“点了别处”提交并退出编辑。按下时就把焦点交给 ArkWeb，
+      // 页面里的 focus() 才不会被后到的焦点交接抹掉。
+      .focusOnTouch(this.inputOverlayMode())
       .accessibilityLevel(this.webAccessible() ? 'auto' : 'no-hide-descendants')
       .javaScriptAccess(true)
       .javaScriptProxy({ object: this.inputOverlayBridge, name: '__DSHM_NATIVE_PLUGIN_INPUT_OVERLAY__',

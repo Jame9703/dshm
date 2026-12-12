@@ -6868,6 +6868,11 @@ const INPUT_OVERLAY_ANCHOR_GLOBAL = '__DSHM_NATIVE_PLUGIN_INPUT_OVERLAY_ANCHOR__
 /** 右槽（conversation.input.right）容器；属性值就是会话 id，与浮层卡片同源。 */
 const INPUT_RIGHT_ATTR = 'data-dshm-native-input-right';
 const INPUT_RIGHT_CONTENT_ATTR = 'data-dshm-native-input-right-content';
+/** 右槽内联编辑器被“窗口失焦”误伤后要回焦点的重试间隔，以及坚持多久（覆盖宿主焦点交接与键盘弹出）。 */
+const INPUT_RIGHT_FOCUS_RETRY_MS = 50;
+const INPUT_RIGHT_FOCUS_RETRY_WINDOW_MS = 4000;
+/** 只有点右槽之后这么短时间内的失焦才算宿主焦点交接造成的，超过就当成用户真的离开了。 */
+const INPUT_RIGHT_BEND_WINDOW_MS = 300;
 /** 原生写入的右槽预留矩形（与浮层锚点同一 viewport CSS px 坐标系）。 */
 const INPUT_OVERLAY_ANCHOR_GLOBAL_RIGHT = '__DSHM_NATIVE_PLUGIN_INPUT_RIGHT_ANCHOR__';
 const INPUT_OVERLAY_SCOPE = 'html[data-dshm-native-plugin-surface="' + MODE_INPUT_OVERLAY + '"]';
@@ -7046,6 +7051,64 @@ function applyInputOverlayMode(ctx) {
 			document.head.appendChild(cssTag);
 		}
 
+		// 右槽里的内联编辑器（原版插件的铅笔 → 输入框）只靠 focus 活着：它一失焦就把内容提交回去。
+		// ArkWeb 拿到平台焦点时会把 DOM 焦点退回 body，而 ArkUI 恰好是在**点击之后**才把焦点交给
+		// ArkWeb，于是“点铅笔 → 输入框上屏 → 立刻被判成点了别处”必然发生。
+		// 只有“刚点过右槽、紧接着这一下失焦”才算宿主造成的假失焦：拦下它、并把焦点还给原控件。
+		// 点页面别处、点原生输入框都是用户真的要离开，照旧让插件提交。
+		let rightFocusTarget = null;
+		let rightFocusTimer = -1;
+		let rightFocusDeadline = 0;
+		let rightWindowBlurred = false;
+		let rightPointerAt = 0;
+		const stopRightFocusTimer = () => {
+			if (rightFocusTimer !== -1) { clearTimeout(rightFocusTimer); rightFocusTimer = -1; }
+		};
+		// 宿主侧的焦点交接会来回好几次（点击 → 平台焦点 → 键盘），所以按“直到焦点真的回来”重试，
+		// 而不是试一两次就放弃：编辑框已经上屏却没人持有焦点，是唯一不可接受的状态。
+		const restoreRightFocus = () => {
+			rightFocusTimer = -1;
+			const target = rightFocusTarget;
+			if (target === null) return;
+			if (target.isConnected !== true) { rightFocusTarget = null; return; }
+			if (document.activeElement === target) { rightFocusTarget = null; return; }
+			if (Date.now() > rightFocusDeadline) { rightFocusTarget = null; return; }
+			try {
+				target.focus({ preventScroll: true });
+			} catch (error) { /* 焦点回不去也不致命：内容仍停在上一次提交前的样子 */ }
+			rightFocusTimer = setTimeout(restoreRightFocus, INPUT_RIGHT_FOCUS_RETRY_MS);
+		};
+		const noteRightPointer = (event) => {
+			const target = event.target;
+			const inside = target !== null && typeof target === 'object' && typeof target.closest === 'function'
+				&& target.closest('[' + INPUT_RIGHT_ATTR + ']') !== null;
+			rightPointerAt = inside ? Date.now() : 0;
+		};
+		const keepRightFocus = (event) => {
+			if (!rightWindowBlurred) return;
+			if (Date.now() - rightPointerAt > INPUT_RIGHT_BEND_WINDOW_MS) return;
+			const target = event.target;
+			if (target === null || typeof target !== 'object' || typeof target.closest !== 'function') return;
+			if (target.closest('[' + INPUT_RIGHT_ATTR + ']') === null) return;
+			rightFocusTarget = target;
+			rightFocusDeadline = Date.now() + INPUT_RIGHT_FOCUS_RETRY_WINDOW_MS;
+			event.stopImmediatePropagation();
+			stopRightFocusTimer();
+			rightFocusTimer = setTimeout(restoreRightFocus, 0);
+		};
+		const noteRightWindowBlur = () => { rightWindowBlurred = true; };
+		const noteRightWindowFocus = () => {
+			rightWindowBlurred = false;
+			if (rightFocusTarget === null) return;
+			rightFocusDeadline = Date.now() + INPUT_RIGHT_FOCUS_RETRY_WINDOW_MS;
+			stopRightFocusTimer();
+			rightFocusTimer = setTimeout(restoreRightFocus, 0);
+		};
+		document.addEventListener('pointerdown', noteRightPointer, true);
+		document.addEventListener('focusout', keepRightFocus, true);
+		window.addEventListener('blur', noteRightWindowBlur, true);
+		window.addEventListener('focus', noteRightWindowFocus, true);
+
 		let bindTimer = -1;
 		let observer = null;
 		const deadline = Date.now() + BIND_TIMEOUT_MS;
@@ -7078,6 +7141,12 @@ function applyInputOverlayMode(ctx) {
 		bind();
 		return () => {
 			stopBind();
+			document.removeEventListener('pointerdown', noteRightPointer, true);
+			document.removeEventListener('focusout', keepRightFocus, true);
+			window.removeEventListener('blur', noteRightWindowBlur, true);
+			window.removeEventListener('focus', noteRightWindowFocus, true);
+			stopRightFocusTimer();
+			rightFocusTarget = null;
 			if (observer !== null) { try { observer.disconnect(); } catch (error) { /* already disconnected */ } }
 			if (globalThis[SURFACE_GLOBAL] === bridge) delete globalThis[SURFACE_GLOBAL];
 			if (globalThis[INPUT_OVERLAY_ANCHOR_GLOBAL] === state.anchor) delete globalThis[INPUT_OVERLAY_ANCHOR_GLOBAL];
