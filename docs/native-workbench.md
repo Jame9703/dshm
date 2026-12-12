@@ -64,8 +64,9 @@ Stock WebUI 基线保留两种插入判据：B 在光标处插入 `synthetic-alp
 - 修法两层：原生 Web 在 input-overlay 模式下 `focusOnTouch(true)`（按下就交出平台焦点，减少后到的焦点交接）；宿主插件（`dshm-native-plugin-surface`）加一层右槽焦点护栏——只拦“刚点过右槽（300ms 内）且页面已失焦”的 `focusout`，并把焦点还给原控件（50ms 重试、最多 4s）；点页面别处、点原生输入框、Esc 都照旧交给插件自己提交/取消。
 - 真机复跑（同一隔离 QA 应用与核心）逐项通过：点铅笔进内联编辑且文本选中、键入生效、Esc 取消回到药丸且值不变、点原生区失焦保存后药丸更新、等待落盘后重启仍保留新值；未参与开发的原版 `dsh-editable-send@1.0.1` 在同一右槽点铅笔同样进编辑并持有焦点（`act=dshCbInput`）。
 - 那 3 次提交是上一轮定位铅笔坐标时误点“发送”造成的，记录在证据里；同机隔离 QA 合成会话、provider 缺失即失败，没有外发。
+- 右槽提交语义补验（2026-12-12 第四轮）：内联编辑里按 Tab，插件自己的 `onBlur=commitEdit` 提交并回到药丸展示态、焦点按页面顺序移到同一右槽的下一颗药丸，原生输入框仍是占位符（无 Tab 字符或插件文本泄漏）；按 Enter 同样提交（药丸改为新值）。原因是焦点护栏只拦「刚点过右槽 300ms 内且页面已失焦」的 `focusout`，键盘引起的失焦不在护栏范围内，插件的提交语义原样保留。IME 组字期间的行为仍未取得真机读数（`uitest` 无法注入组合态），原生 `submit` 守卫里的 IME 判据不变。
 
-证据见 [`native-input-right`](../dist/acceptance/20261212-native-input-right/)，其中 `device-round-summary.json` 为第一轮真机读数，`right-slot-device-round2.json` 为第二轮（挂载与提交链）读数，`right-slot-device-round3.json` 为本轮铅笔焦点修复的结论、逐项读数与截图清单；临时页面探针已逐字还原，核心 `client.js` 与构建产物一致。
+证据见 [`native-input-right`](../dist/acceptance/20261212-native-input-right/)，其中 `device-round-summary.json` 为第一轮真机读数，`right-slot-device-round2.json` 为第二轮（挂载与提交链）读数，`right-slot-device-round3.json` 为本轮铅笔焦点修复的结论、逐项读数与截图清单，`tab-enter-round4.json` 为 Tab / Enter 提交补验；临时页面探针已逐字还原，核心 `client.js` 与构建产物一致。
 
 ### 原版输入历史 `@sunshaobei/dsh-input-history@3.0.4`（2026-12-12）
 
