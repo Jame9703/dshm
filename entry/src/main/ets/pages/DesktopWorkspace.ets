@@ -898,6 +898,16 @@ struct DesktopWorkspace {
   private composerDraftHost: string = '';
   /** Draft callbacks keep the account generation that created them. */
   @State private draftFenceEpoch: number = 0;
+  private composerWriterLeaseEpoch: number = 0;
+  private composerWriterSessionCleared: boolean = false;
+  private coldDraftPromotionLease: number = -1;
+  private coldDraftPromotionHost: string = '';
+  private coldDraftPromotionSelectionHost: string = '';
+  private coldDraftPromotionData?: DesktopWorkspaceData;
+  private coldDraftPromotionPending: boolean = false;
+  private coldDraftPromotionPendingLease: number = -1;
+  private coldDraftPromotionPendingHost: string = '';
+  private coldDraftPromotionPendingSelectionHost: string = '';
   @State private skinPluginManagerEpoch: number = 0;
   /*
    * Early-send lane (PLAN §3–§4). The draft itself stays in the draft store (host
@@ -1029,8 +1039,11 @@ struct DesktopWorkspace {
     this.active = true;
     // 本窗是会话子窗：先把目标 id 挪到启动种子，选中前不要让它冒充「当前已选会话」。
     if (!this.startupMainWindow && this.sessionId.length > 0) {
+      this.composerWriterLeaseEpoch++;
+      this.clearColdDraftPromotion();
       this.sessionWindowSeed = this.sessionId;
       this.sessionId = '';
+      this.composerWriterSessionCleared = true;
     }
     this.pageActive = true;
     this.pageVisible = true;
@@ -1444,6 +1457,7 @@ struct DesktopWorkspace {
     this.settingsWebSection = '';
     this.settingsWebIntent = '';
     const host = desktopWorkspaceSelectionHost(this.hostUrl);
+    const coldHostBinding: boolean = this.composerDraftHost.length === 0 && host.length > 0;
     this.clearDirectWorkspaceBodyHandoff();
     const directLease = getDesktopDirectWorkspaceLease(this.directWorkspaceTicket);
     if (directLease !== undefined && host && host !== directLease.origin) {
@@ -1457,6 +1471,16 @@ struct DesktopWorkspace {
     if (host && this.localResumeBootstrap?.origin !== host) { this.localResumeBootstrap = undefined; }
     if (this.composerDraftHost !== host) {
       const previousHost = this.composerDraftHost;
+      if (!previousHost && host) {
+        this.clearColdDraftPromotion();
+        this.coldDraftPromotionPending = true;
+        this.coldDraftPromotionPendingLease = this.composerWriterLeaseEpoch;
+        this.coldDraftPromotionPendingHost = host;
+        this.coldDraftPromotionPendingSelectionHost = host;
+      } else {
+        this.composerWriterLeaseEpoch++;
+        this.clearColdDraftPromotion();
+      }
       this.composerDraftStore?.flush();
       this.composerDraftHost = host;
       /*
@@ -1494,11 +1518,19 @@ struct DesktopWorkspace {
     this.sidebarRowClick = undefined;
     if (host && host !== this.selectionHost) {
       if (this.selectionHost) {
+        if (!coldHostBinding) {
+          this.composerWriterLeaseEpoch++;
+          this.clearColdDraftPromotion();
+        }
         this.nativeSelectionVersion++;
         this.sessionId = '';
+        this.composerWriterSessionCleared = true;
         this.workspaceId = '';
       }
       this.selectionHost = host;
+      if (coldHostBinding) {
+        this.coldDraftPromotionPendingSelectionHost = this.selectionHost;
+      }
       this.savedSessionId = undefined;
     }
     this.closeAccount();
@@ -1702,6 +1734,19 @@ struct DesktopWorkspace {
        this.showAccountSessionToast(owner, notice);
      },
     localDesktopQuestionDrafts(this.getUIContext().getHostContext()?.filesDir));
+    if (this.coldDraftPromotionPending && this.pageActive &&
+      this.coldDraftPromotionPendingLease === this.composerWriterLeaseEpoch &&
+      this.coldDraftPromotionPendingHost === this.composerDraftHost &&
+      this.coldDraftPromotionPendingSelectionHost === this.selectionHost) {
+      this.coldDraftPromotionLease = this.coldDraftPromotionPendingLease;
+      this.coldDraftPromotionHost = this.coldDraftPromotionPendingHost;
+      this.coldDraftPromotionSelectionHost = this.coldDraftPromotionPendingSelectionHost;
+      this.coldDraftPromotionData = this.data;
+      this.coldDraftPromotionPending = false;
+      this.coldDraftPromotionPendingLease = -1;
+      this.coldDraftPromotionPendingHost = '';
+      this.coldDraftPromotionPendingSelectionHost = '';
+    }
     const data = this.data;
     data.onPluginManagerChanged = (): void => {
       if (this.pageActive && this.data === data) { this.skinPluginManagerEpoch += 1; }
@@ -2458,6 +2503,37 @@ struct DesktopWorkspace {
     return this.readDraft(session);
   }
 
+  private clearColdDraftPromotion(): void {
+    this.coldDraftPromotionLease = -1;
+    this.coldDraftPromotionHost = '';
+    this.coldDraftPromotionSelectionHost = '';
+    this.coldDraftPromotionData = undefined;
+    this.coldDraftPromotionPending = false;
+    this.coldDraftPromotionPendingLease = -1;
+    this.coldDraftPromotionPendingHost = '';
+    this.coldDraftPromotionPendingSelectionHost = '';
+  }
+
+  private draftWriterLeaseAllowed(session: string, writerHost: string, writerEpoch: number,
+    writerLease: number, writerData: DesktopWorkspaceData | undefined, coldOwner: string): boolean {
+    if (!this.pageActive || !session || writerEpoch !== this.draftFenceEpoch ||
+      writerLease !== this.composerWriterLeaseEpoch) { return false; }
+    const activeSession: boolean = this.sessionId.length > 0 ? session === this.sessionId :
+      (!this.composerWriterSessionCleared && coldOwner.length > 0 && session === this.workbenchSessionId());
+    if (!activeSession) { return false; }
+    const currentHost: string = this.composerDraftHost;
+    if (writerHost === currentHost) {
+      if (currentHost.length === 0) { return coldOwner.length > 0; }
+      return writerData !== undefined && writerData === this.data;
+    }
+    return writerHost.length === 0 && currentHost.length > 0 &&
+      (writerData === undefined || writerData === this.data) &&
+      this.data !== undefined &&
+      this.coldDraftPromotionLease === writerLease &&
+      this.coldDraftPromotionHost === currentHost && this.coldDraftPromotionSelectionHost === this.selectionHost &&
+      this.coldDraftPromotionData === this.data;
+  }
+
   /**
    * The pane's write entry. It is captured per build, so a late callback may still
    * hold a closure created under an older host. Such a stale closure must not seed
@@ -2468,19 +2544,26 @@ struct DesktopWorkspace {
    * user already sees) may keep typing through the transition.
    */
   private workbenchDraftWriter(): (session: string, value: DesktopComposerDraft) => void {
-    const host = this.composerDraftHost;
-    const epoch = this.draftFenceEpoch;
-    const seed = host ? undefined : this.workbenchSeedModel();
+    let boundHost: string = this.composerDraftHost;
+    let boundData: DesktopWorkspaceData | undefined = this.data;
+    const coldOriginWriter: boolean = boundHost.length === 0;
+    const epoch: number = this.draftFenceEpoch;
+    const writerLease: number = this.composerWriterLeaseEpoch;
+    const seed = boundHost.length > 0 ? undefined : this.workbenchSeedModel();
     return (session: string, value: DesktopComposerDraft): void => {
-      if (!this.pageActive || !session || epoch !== this.draftFenceEpoch) { return; }
-      const currentHost = this.composerDraftHost;
       const coldOwner = seed !== undefined && seed.scope === this.startupLocalScope &&
         desktopWorkbenchSeedHasSession(seed, session) ? seed.origin : '';
-      if (host !== currentHost) {
-        const sameComposer = session === this.sessionId || session === this.workbenchSessionId();
-        if (host || !currentHost || currentHost !== coldOwner || !sameComposer) { return; }
+      if (!this.draftWriterLeaseAllowed(session, boundHost, epoch, writerLease, boundData, coldOwner)) {
+        return;
       }
-      if (!currentHost && !coldOwner) { return; }
+      const currentHost = this.composerDraftHost;
+      if (coldOriginWriter && boundHost.length === 0 && currentHost.length > 0) {
+        boundHost = currentHost;
+        boundData = this.data;
+      }
+      if (!currentHost && !coldOwner) {
+        return;
+      }
       this.draftSendUserEdits = this.draftSendUserEdits + 1;
       if (this.data !== undefined && this.sessionId === session) { this.draft = value; }
       if (currentHost && this.composerDraftHost === currentHost) {
@@ -6633,6 +6716,7 @@ struct DesktopWorkspace {
       this.timelineSharedViews.set(session.id, this.timelineSharedView);
     }
     this.sessionId = session.id;
+    this.composerWriterSessionCleared = false;
     this.selectedSubagent = subagent;
     if (subagent === undefined) { this.rememberSession(session.id); }
     else { this.rememberChildSession(group, subagent); }
@@ -6705,6 +6789,8 @@ struct DesktopWorkspace {
     // Bump first: resets below can synchronously fire an editor callback, and it
     // must already be latched to the new generation before that callback runs.
     this.draftFenceEpoch++;
+    this.composerWriterLeaseEpoch++;
+    this.clearColdDraftPromotion();
     this.draft = EMPTY_DESKTOP_DRAFT;
     this.seedDrafts = new Map<string, DesktopComposerDraft>();
     this.seedDraftOrigin = '';
@@ -6769,10 +6855,9 @@ struct DesktopWorkspace {
     const host = this.composerDraftHost;
     const epoch = this.draftFenceEpoch;
     return (session: string, value: DesktopComposerDraft): void => {
-      if (this.pageActive && data !== undefined && this.data === data && this.composerDraftHost === host &&
-        epoch === this.draftFenceEpoch && this.sessionId === session) {
-        this.storeDraft(session, value);
-      }
+      const accepted: boolean = this.pageActive && data !== undefined && this.data === data &&
+        this.composerDraftHost === host && epoch === this.draftFenceEpoch && this.sessionId === session;
+      if (accepted) { this.storeDraft(session, value); }
     };
   }
 
@@ -6783,6 +6868,7 @@ struct DesktopWorkspace {
   }
 
   private clearSession(forgetSaved: boolean = false): void {
+    this.composerWriterSessionCleared = true;
     // Closing the session drops the painted transcript and the pending send.
     this.seedRetained = undefined;
     this.draftSend.cancel();
@@ -10969,7 +11055,7 @@ struct DesktopWorkspace {
             apply: (kind: string, text: string, keepOpen: boolean) => boolean): void => {
             this.openPluginCommandMenu(session, leading, apply);
           },
-          draft: this.workbenchDraft(this.workbenchSessionId()),
+          draft: this.workbenchDraft(this.workbenchSessionId()), draftSessionId: this.workbenchSessionId(),
           appearance: this.appearance, typography: this.typography, locale: this.sessionMenuLanguage,
           referenceOffer: this.referenceOffer,
           attachments: this.attachments,

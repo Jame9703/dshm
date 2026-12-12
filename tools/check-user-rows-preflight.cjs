@@ -52,6 +52,47 @@ function makePkg(profileDir, name, pkgJson, files) {
   return dir;
 }
 
+function makeUserRowYamlFixtureParser() {
+  return {
+    parseDocument(text) {
+      if (/selectedPrompts:\s*\[/.test(text) && !/selectedPrompts:\s*\[[^\]]*\]/.test(text)) {
+        return { errors: [{ code: 'fixture-yaml-error' }], toJSON() { return null; } };
+      }
+      const idMatch = /^-\s+id:\s*(['"]?)([^\s'"]+)\1/m.exec(text);
+      const row = { id: idMatch ? idMatch[2] : '' };
+      const nameMatch = /^\s+name:\s*(['"]?)([^\s'"]+)\1/m.exec(text);
+      if (nameMatch) row.name = nameMatch[2];
+      const selected = /^\s+selectedPrompts:\s*\[([^\]]*)\]/m.exec(text);
+      const replacement = /^\s+replacementText:\s*("(?:[^"\\]|\\.)*")\s*$/m.exec(text);
+      const blob = /^\s+longBlob:\s*("(?:[^"\\]|\\.)*")\s*$/m.exec(text);
+      if (selected || replacement || blob) {
+        row.config = {};
+        if (selected) row.config.selectedPrompts = selected[1].split(',').map(value => value.trim()).filter(Boolean);
+        if (replacement) row.config.replacementText = JSON.parse(replacement[1]);
+        if (blob) row.config.longBlob = JSON.parse(blob[1]);
+      }
+      const disabled = /^\s+disabled:\s*(true|false)\s*$/m.exec(text);
+      if (disabled) row.disabled = disabled[1] === 'true';
+      return { errors: [], toJSON() { return [row]; } };
+    },
+    stringify(value) {
+      const row = Array.isArray(value) ? value[0] : value;
+      const config = row.config || {};
+      const hasRow = typeof row.id === 'string';
+      const lines = [];
+      if (hasRow) lines.push(`- id: ${JSON.stringify(row.id)}`);
+      if (typeof row.name === 'string') lines.push(`${hasRow ? '  ' : ''}name: ${JSON.stringify(row.name)}`);
+      if (Object.prototype.hasOwnProperty.call(row, 'config')) lines.push(`${hasRow ? '  ' : ''}config:`);
+      const indent = Object.prototype.hasOwnProperty.call(row, 'config') ? (hasRow ? '    ' : '  ') : '';
+      if (Array.isArray(config.selectedPrompts)) lines.push(`${indent}selectedPrompts: [${config.selectedPrompts.join(', ')}]`);
+      if (typeof config.replacementText === 'string') lines.push(`${indent}replacementText: ${JSON.stringify(config.replacementText)}`);
+      if (typeof config.longBlob === 'string') lines.push(`${indent}longBlob: ${JSON.stringify(config.longBlob)}`);
+      if (typeof row.disabled === 'boolean') lines.push(`${hasRow ? '  ' : ''}disabled: ${row.disabled}`);
+      return lines.join('\n') + '\n';
+    }
+  };
+}
+
 (() => {
   // ── 1. 常量与导出面 ──
   check('导出 composeUserRows', typeof mod.composeUserRows === 'function');
@@ -216,6 +257,141 @@ function makePkg(profileDir, name, pkgJson, files) {
     check('patch 含 BEGIN/END 标记', patch.includes(mod.USER_ROWS_BEGIN) && patch.includes(mod.USER_ROWS_END), patch);
     check('diag 留取证（预检跳行）', diags.some((d) => d.includes('pkg-b') && d.includes('预检')), JSON.stringify(diags));
     check('log 提示跳过数量', logs.some((l) => l.includes('1 行')), JSON.stringify(logs));
+  }
+
+  // ── 5b. 同 id 插件配置与启停账本合成：config 留存，disabled 以账本为准 ──
+  {
+    const packageId = '@homily/dsh-quick-launcher';
+    const special = '$& $1 $` $\' literal';
+    const blob = 'x'.repeat(24000);
+    const yaml = makeUserRowYamlFixtureParser();
+    const cases = [
+      {
+        name: '生成托管块',
+        previous: (rows) => `# seed\n${rows.USER_ROWS_BEGIN}\n- id: '${packageId}'\n  config:\n    selectedPrompts: [alpha.md, beta.md]\n    replacementText: ${JSON.stringify(special)}\n    longBlob: ${JSON.stringify(blob)}\n  disabled: true\n${rows.USER_ROWS_END}\n`,
+        disabled: false
+      },
+      {
+        name: '设置页 YAML 重写丢注释且存在旧重复行',
+        previous: () => `# seed\n- id: '${packageId}'\n  config:\n    selectedPrompts: [alpha.md, beta.md]\n    replacementText: ${JSON.stringify(special)}\n    longBlob: ${JSON.stringify(blob)}\n- id: '${packageId}'\n  disabled: true\n- id: unrelated-config\n  config:\n    enabled: true\n`,
+        disabled: false
+      },
+      {
+        name: 'disabled 账本覆盖旧启用状态',
+        previous: () => `# seed\n- id: '${packageId}'\n  config:\n    selectedPrompts: [alpha.md, beta.md]\n    replacementText: ${JSON.stringify(special)}\n    longBlob: ${JSON.stringify(blob)}\n  disabled: false\n`,
+        disabled: true
+      },
+      {
+        name: '坏 YAML 配置不阻断启动',
+        previous: () => `# seed\n- id: '${packageId}'\n  config:\n    selectedPrompts: [unterminated\n`,
+        disabled: false,
+        malformed: true
+      }
+    ];
+    for (const scenario of cases) {
+      const { profileDir } = makeProfileDir();
+      makePkg(profileDir, packageId, { main: 'client.js' }, ['client.js']);
+      const seed = '# seed\n- id: dsh-web-app\n';
+      const ledger = `- id: '${packageId}'\n  disabled: ${scenario.disabled}\n`;
+      fs.writeFileSync(path.join(profileDir, 'cordis.patch.yml'), seed);
+      fs.writeFileSync(path.join(profileDir, '.dshm-plugin-rows.yml'), ledger);
+      const logs = [];
+      mod.composeUserRows(profileDir, {
+        yaml,
+        prevPatchText: scenario.previous(mod),
+        log: message => logs.push(message),
+        diag: () => {}
+      });
+      const patch = fs.readFileSync(path.join(profileDir, 'cordis.patch.yml'), 'utf8');
+      const occurrences = patch.split(`- id: '${packageId}'`).length - 1;
+      const row = patch.slice(patch.indexOf(`- id: '${packageId}'`));
+      check(`${scenario.name}：同 id 只输出一条`, occurrences === 1, patch);
+      check(`${scenario.name}：账本 disabled 意图保留`, row.includes(`disabled: ${scenario.disabled}`), row);
+      if (scenario.malformed) {
+        check(`${scenario.name}：畸形 config 被跳过并留出诊断`, !row.includes('selectedPrompts:') && logs.some(message => message.includes('跳过无法解析')),
+          JSON.stringify({ row: row.slice(0, 180), logs }));
+      } else {
+        check(`${scenario.name}：Prompt 选择、特殊替换符与长配置保留`,
+          row.includes('selectedPrompts: [alpha.md, beta.md]')
+            && row.includes(JSON.stringify(special)) && row.includes(JSON.stringify(blob)),
+          row.slice(0, 350));
+      }
+      if (scenario.name.includes('注释')) {
+        check(`${scenario.name}：非托管外来配置仍被携带`, patch.includes('- id: unrelated-config'), patch);
+      }
+    }
+  }
+
+  // ── 5c. 托管块里的 bundle config（无 ledger 行）仅在包仍声明且可加载时保留 ──
+  {
+    const entryId = 'dsh-quick-launcher';
+    const moduleName = '@homily/dsh-quick-launcher';
+    const yaml = makeUserRowYamlFixtureParser();
+    const configRows = [
+      {
+        name: '真实非账本 bundle config', packageDeclared: true, packagePresent: true,
+        seed: '# seed\n- id: dsh-web-app\n', row: `- id: ${entryId}\n  name: "${moduleName}"\n  config:\n    selectedPrompts: [README-ALPHA.md]\n`
+      },
+      {
+        name: '显式禁用 bundle config 不被意外启用', packageDeclared: true, packagePresent: true,
+        seed: '# seed\n- id: dsh-web-app\n', row: `- id: ${entryId}\n  name: "${moduleName}"\n  config:\n    selectedPrompts: [README-ALPHA.md]\n  disabled: true\n`, expectedDisabled: true
+      },
+      {
+        name: '卸载后不恢复失效 bundle config', packageDeclared: false, packagePresent: false,
+        seed: '# seed\n- id: dsh-web-app\n', row: `- id: ${entryId}\n  name: "${moduleName}"\n  config:\n    selectedPrompts: [README-ALPHA.md]\n`
+      },
+      {
+        name: 'seed insert 的 id 不被 managed carry 覆盖', packageDeclared: true, packagePresent: true,
+        seed: `# seed\n- insert:\n    - id: ${entryId}\n`, row: `- id: ${entryId}\n  name: "${moduleName}"\n  config:\n    selectedPrompts: [README-ALPHA.md]\n`
+      }
+    ];
+    for (const scenario of configRows) {
+      const { profileDir } = makeProfileDir();
+      if (scenario.packagePresent) makePkg(profileDir, moduleName, { name: moduleName, main: 'client.js' }, ['client.js']);
+      const profilePackage = scenario.packageDeclared
+        ? { dependencies: {}, dsh: { profile: { bundles: [moduleName] } } }
+        : { dependencies: {}, dsh: { profile: { bundles: [] } } };
+      fs.writeFileSync(path.join(profileDir, 'package.json'), JSON.stringify(profilePackage));
+      fs.writeFileSync(path.join(profileDir, 'cordis.patch.yml'), scenario.seed);
+      fs.writeFileSync(path.join(profileDir, '.dshm-plugin-rows.yml'), '- id: dsh-pet\n  disabled: true\n');
+      const previous = `${scenario.seed}\n${mod.USER_ROWS_BEGIN}\n${scenario.row}${mod.USER_ROWS_END}\n`;
+      mod.composeUserRows(profileDir, { yaml, prevPatchText: previous, log: () => {}, diag: () => {} });
+      const patch = fs.readFileSync(path.join(profileDir, 'cordis.patch.yml'), 'utf8');
+      const carried = new RegExp(`^-\\s+id:\\s*["']?${entryId}["']?\\s*$`, 'm').test(patch);
+      if (scenario.expectedDisabled === true) {
+        check(`${scenario.name}：config 与 disabled 都保留`, carried && patch.includes('selectedPrompts: [README-ALPHA.md]') && patch.includes('disabled: true'), patch);
+      } else if (scenario.packageDeclared && scenario.packagePresent && !scenario.seed.includes(entryId)) {
+        check(`${scenario.name}：Prompt config 和 package name 作为一行 carry`, carried
+          && patch.includes(`name: "${moduleName}"`) && patch.includes('selectedPrompts: [README-ALPHA.md]'), patch);
+        check(`${scenario.name}：默认启用状态不被合成禁用`, !/^- id: dsh-quick-launcher\n(?:[^\n]*\n)*?  disabled: true/m.test(patch), patch);
+      } else {
+        check(`${scenario.name}：失效/seed config 未被额外 carry`, !carried, patch);
+      }
+    }
+  }
+
+  // Duplicate managed rows follow the loader's last-valid-config semantics, with the last explicit disabled flag.
+  {
+    const entryId = 'dsh-quick-launcher';
+    const moduleName = '@homily/dsh-quick-launcher';
+    const { profileDir } = makeProfileDir();
+    makePkg(profileDir, moduleName, { name: moduleName, main: 'client.js' }, ['client.js']);
+    fs.writeFileSync(path.join(profileDir, 'package.json'), JSON.stringify({
+      dsh: { profile: { bundles: [moduleName] } }
+    }));
+    fs.writeFileSync(path.join(profileDir, 'cordis.patch.yml'), '# seed\n- id: dsh-web-app\n');
+    fs.writeFileSync(path.join(profileDir, '.dshm-plugin-rows.yml'), '- id: dsh-pet\n  disabled: true\n');
+    const previous = `# seed\n${mod.USER_ROWS_BEGIN}\n`
+      + `- id: ${entryId}\n  name: "${moduleName}"\n  config:\n    selectedPrompts: [old.md]\n`
+      + `- id: ${entryId}\n  name: "${moduleName}"\n  config:\n    selectedPrompts: [new.md]\n  disabled: true\n${mod.USER_ROWS_END}\n`;
+    mod.composeUserRows(profileDir, { yaml: makeUserRowYamlFixtureParser(), prevPatchText: previous, log: () => {}, diag: () => {} });
+    const patch = fs.readFileSync(path.join(profileDir, 'cordis.patch.yml'), 'utf8');
+    const occurrenceCount = patch.split('\n').filter(line => /^-\s+id:\s*["']?dsh-quick-launcher["']?\s*$/.test(line)).length;
+    const rowStart = patch.search(/^-\s+id:\s*["']?dsh-quick-launcher["']?\s*$/m);
+    const qlRow = rowStart < 0 ? '' : patch.slice(rowStart).split(/\n(?=-\s)/)[0];
+    check('重复托管配置只保留最后一条有效 config', occurrenceCount === 1
+      && patch.includes('selectedPrompts: [new.md]') && !patch.includes('selectedPrompts: [old.md]'), patch);
+    check('重复托管配置保留最后显式 disabled', qlRow.includes('disabled: true'), qlRow);
   }
 
   {

@@ -282,7 +282,7 @@ export struct DesktopDockChatPane {
           sessionSummaries: this.summaries, interactions: this.interactions, busy: this.busy, stopping: this.stopping,
           forking: this.forking, replyForkAllowed: this.replyForkAllowed,
           referenceOffer: this.referenceOffer,
-          draft: this.draft, attachments: this.attachments, commandError: this.problem,
+          draft: this.draft, draftSessionId: this.target?.id ?? '', attachments: this.attachments, commandError: this.problem,
           menuOptions: desktopMenuOptions(Placement.BottomLeft),
           onOpenMain: (): void => { if (this.target !== undefined) { this.actions?.openMain(this.target, this.title); } },
           onSubagent: (child: DesktopSubagentEntry, parents: DesktopSubagentEntry[]): void => {

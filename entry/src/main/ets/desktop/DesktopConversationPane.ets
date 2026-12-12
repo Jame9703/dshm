@@ -33,7 +33,7 @@ import { DesktopArtifactsPane } from './DesktopArtifactsPane';
 import { desktopFileTypeIcon } from './DesktopFileType';
 import { DesktopAgentPresetPicker } from './DesktopAgentPresetPicker';
 import { DESKTOP_NATIVE_PLUGIN_MODE_COMPOSER_DOCK, DESKTOP_NATIVE_PLUGIN_MODE_INPUT_TRIGGER,
-  DESKTOP_NATIVE_PLUGIN_MODE_SESSION_HEADER,
+  DESKTOP_NATIVE_PLUGIN_MODE_INPUT_OVERLAY, DESKTOP_NATIVE_PLUGIN_MODE_SESSION_HEADER,
   DESKTOP_NATIVE_PLUGIN_MODE_SESSION_PANEL,
   DesktopNativePluginSurface, desktopNativePluginTarget } from './DesktopNativePluginSurface';
 import type { DesktopNativePluginMenuItem } from './DesktopNativePluginSurface';
@@ -197,6 +197,23 @@ interface DesktopQuestionReviewSelection {
   page: number;
 }
 
+interface DesktopInputOverlayCapture {
+  serial: number;
+  draftRev: number;
+  sessionId: string;
+  text: string;
+  start: number;
+  end: number;
+  selectionStart: number;
+  selectionEnd: number;
+}
+
+interface DesktopInputOverlayDismissRequest {
+  serial: number;
+  x: number;
+  y: number;
+}
+
 @Component
 export struct DesktopConversationPane {
   private readonly stopSequence = new DesktopStopSequence();
@@ -233,6 +250,7 @@ export struct DesktopConversationPane {
     (_session: string, _leading: boolean,
       _applyInput: (kind: string, text: string, keepOpen: boolean) => boolean): void => {};
   @Prop @Watch('scheduleComposerSync') draft: DesktopComposerDraft = EMPTY_DESKTOP_DRAFT;
+  @Prop @Watch('scheduleComposerSync') draftSessionId: string = '';
   @Prop @Watch('scheduleComposerSync') appearance: string = 'system';
   @Prop @Watch('scheduleComposerSync') typography: DesktopTypography = DEFAULT_DESKTOP_TYPOGRAPHY;
   @Prop @Watch('syncSessionMenuLocale') locale: string = 'system';
@@ -386,6 +404,22 @@ export struct DesktopConversationPane {
   @State private conversationFooterHeight: number = 0;
   @State private conversationFooterTop: number = -1;
   @State private composerDockTop: number = -1;
+  @State private inputOverlayAnchor: string = '';
+  @State private inputOverlayState: string = '';
+  private inputOverlayStateSessionReady: boolean = false;
+  @State private inputOverlaySurfaceMounted: boolean = false;
+  private inputOverlaySurfaceSession: string = '';
+  @State private inputOverlayDismissRequest: string = '';
+  private inputOverlayDismissSerial: number = 0;
+  private inputOverlayDismissLastX: number = -1;
+  private inputOverlayDismissLastY: number = -1;
+  private inputOverlayDismissLastAt: number = 0;
+  private inputOverlayViewportX: number = 0;
+  private inputOverlayViewportY: number = 0;
+  private inputOverlayCardX: number = 0;
+  private inputOverlayCardY: number = 0;
+  private inputOverlayCardWidth: number = 0;
+  private inputOverlayCardHeight: number = 0;
   private readonly composerSystemMaterial = composerMaterial();
   private readonly composerBarModifier: CommonModifier = new CommonModifier();
   private readonly composerAddMaterial = composerButtonMaterial($r('app.color.composer_selector_fill'));
@@ -508,6 +542,7 @@ export struct DesktopConversationPane {
   @State private startupToolbarHeight: number = 0;
   private startupHistory?: DesktopConversationSnapshot;
   private composerDraft: DesktopComposerDraft = EMPTY_DESKTOP_DRAFT;
+  private composerHydratingSession: string = '';
   private composerDark: boolean = false;
   private composerTextSize: number = 0;
   private composerTextFamily: string = '';
@@ -530,6 +565,25 @@ export struct DesktopConversationPane {
   private inputTriggerCaptureLaunchUrl: string = '';
   private inputTriggerCaptureCaret: number = -1;
   private inputTriggerCaptureToken?: DesktopReferenceToken;
+  private inputOverlayCaptureJson: string = '';
+  private inputOverlayCaptureDraft: DesktopComposerDraft = EMPTY_DESKTOP_DRAFT;
+  private inputOverlayCaptureSession: string = '';
+  private inputOverlayCaptureHost?: DesktopHostActions;
+  private inputOverlayCaptureStart: number = -1;
+  private inputOverlayCaptureEnd: number = -1;
+  private inputOverlayCaptureSelectionStart: number = -1;
+  private inputOverlayCaptureSelectionEnd: number = -1;
+  private inputOverlayCaptureRevision: number = -1;
+  private inputOverlayCaptureSerial: number = 0;
+  @State private inputOverlayNativeRevision: number = 0;
+  private composerFocused: boolean = false;
+  private inputOverlaySelectionGesture: boolean = false;
+  private inputOverlaySelectionStart: number = -1;
+  private inputOverlaySelectionEnd: number = -1;
+  private inputOverlaySelectionRevision: number = -1;
+  private inputOverlaySelectionDraft: DesktopComposerDraft = EMPTY_DESKTOP_DRAFT;
+  private inputOverlaySelectionSession: string = '';
+  private inputOverlaySelectionHost?: DesktopHostActions;
   @State private referenceTrail: DesktopReferenceCrumb[] = [];
   @State private referenceLoading: boolean = false;
   @State private referenceError: string = '';
@@ -668,6 +722,13 @@ export struct DesktopConversationPane {
     if (this.scheduleCatalog !== this.scheduleCatalogOwner) { this.bindScheduleCatalog(); }
     const id = this.snapshot?.sessionId ?? '';
     const sameSession = id === this.sessionId;
+    if (!sameSession) {
+      this.inputOverlayNativeRevision++;
+      this.inputOverlayCaptureJson = '';
+      this.inputOverlaySelectionStart = -1;
+      this.inputOverlaySelectionEnd = -1;
+      this.inputOverlaySelectionRevision = -1;
+    }
     // 换会话 / 会话关闭（快照消失）/ 重新打开中：插件工具浮层连同宿主一起收起，不跨会话残留。
     if (this.pluginToolsOpen && (!sameSession || id.length === 0 || this.snapshot?.loading === true)) {
       this.closePluginTools();
@@ -703,6 +764,8 @@ export struct DesktopConversationPane {
       this.teamSaving = false;
       this.teamProblem = '';
       this.sessionId = id;
+      this.inputOverlayStateSessionReady = false;
+      this.publishInputOverlayState();
       this.applyScheduleSessionTasks();
       this.outlineJumpGeneration++;
       this.outlineBusyTurn = -1;
@@ -736,6 +799,7 @@ export struct DesktopConversationPane {
       this.dismissedDraft = undefined;
       this.closePalette();
     }
+    this.updateInputOverlaySurfaceMount();
     const previousAttempt = this.liveAttemptId;
     const previousExpansion = this.expandedLiveReasoning;
     const attemptChanged = previousAttempt !== (live?.attemptId ?? '');
@@ -1107,6 +1171,7 @@ export struct DesktopConversationPane {
   }
 
   private pluginToolsChanged(): void {
+    this.updateInputOverlaySurfaceMount();
     if (this.pluginToolsOpen && !this.pluginToolsAvailable()) { this.closePluginTools(); }
   }
 
@@ -1888,6 +1953,8 @@ export struct DesktopConversationPane {
   }
 
   private onPermissionBusyChanged(): void {
+    this.inputOverlayNativeRevision++;
+    this.publishInputOverlayState();
     if (this.busy) { this.closePermissionChoices(); }
   }
 
@@ -2421,8 +2488,10 @@ export struct DesktopConversationPane {
   }
 
   private replaceComposerRange(original: string, start: number, end: number, replacement: string, refocus: boolean,
-    keepOpen: boolean = false, reference?: DesktopDraftReference): void {
-    if (!this.composerReady || this.composerSession !== this.sessionId || this.composerDraft.text !== original) { return; }
+    keepOpen: boolean = false, reference?: DesktopDraftReference): boolean {
+    if (!this.composerReady || this.composerSession !== this.sessionId || this.draftSessionId !== this.sessionId ||
+      this.snapshot?.sessionId !== this.sessionId || !this.inputOverlayStateSessionReady ||
+      this.composerHydratingSession === this.sessionId || this.composerDraft.text !== original) { return false; }
     const draft = replaceDesktopDraftRange(this.composerDraft, start, end, replacement, reference);
     this.dismissedDraft = keepOpen ? undefined : draft.text;
     this.renderComposer(draft);
@@ -2430,7 +2499,7 @@ export struct DesktopConversationPane {
     this.composerSelectionEnd = start + replacement.length;
     const caret = desktopDraftEditorOffset(draft, this.composerSelectionEnd);
     this.composer.controller.setCaretOffset(caret);
-    if (!refocus) { return; }
+    if (!refocus) { return true; }
     const session = this.sessionId;
     this.focusComposer();
     setTimeout((): void => {
@@ -2438,6 +2507,7 @@ export struct DesktopConversationPane {
         this.composer.controller.setCaretOffset(caret);
       }
     }, 0);
+    return true;
   }
 
   private composerFocusTarget(): string {
@@ -2449,7 +2519,8 @@ export struct DesktopConversationPane {
   }
 
   private composerInsertion(): DesktopVoiceInsertion | undefined {
-    if (!this.composerReady || this.composerSession !== this.sessionId) { return undefined; }
+    if (!this.composerReady || this.composerSession !== this.sessionId || this.draftSessionId !== this.sessionId ||
+      this.snapshot?.sessionId !== this.sessionId) { return undefined; }
     const range = this.composer.controller.getSelection();
     if (range?.start === undefined || range.end === undefined || range.start === range.end) {
       const caret = this.composerCaret();
@@ -2458,6 +2529,194 @@ export struct DesktopConversationPane {
     return { draft: this.composerDraft,
       start: desktopDraftWireOffset(this.composerDraft, Math.min(range.start, range.end)),
       end: desktopDraftWireOffset(this.composerDraft, Math.max(range.start, range.end)) };
+  }
+
+  private composerInsertionAtSelection(selectionStart: number, selectionEnd: number): DesktopVoiceInsertion | undefined {
+    if (!this.composerReady || this.composerSession !== this.sessionId || this.draftSessionId !== this.sessionId ||
+      this.snapshot?.sessionId !== this.sessionId || selectionStart < 0 || selectionEnd < 0) {
+      return undefined;
+    }
+    return { draft: this.composerDraft,
+      start: desktopDraftWireOffset(this.composerDraft, Math.min(selectionStart, selectionEnd)),
+      end: desktopDraftWireOffset(this.composerDraft, Math.max(selectionStart, selectionEnd)) };
+  }
+
+  private publishInputOverlayState(): void {
+    const exact: boolean = this.inputOverlayStateSessionReady && this.sessionId.length > 0 &&
+      this.snapshot?.sessionId === this.sessionId && this.composerSession === this.sessionId && this.composerReady;
+    this.inputOverlayState = JSON.stringify({ draft: exact ? this.composerDraft.text : '', busy: exact ?
+      (this.busy || this.promptSending()) : true, draftRev: this.inputOverlayNativeRevision, sessionId: this.sessionId });
+  }
+
+  private updateInputOverlaySurfaceMount(): void {
+    const snapshotSession: string = this.snapshot?.sessionId ?? '';
+    if (snapshotSession !== this.inputOverlaySurfaceSession) {
+      this.inputOverlaySurfaceSession = snapshotSession;
+      this.inputOverlaySurfaceMounted = false;
+    }
+    if (snapshotSession.length === 0 || snapshotSession !== this.sessionId || this.pluginLaunchUrl.length === 0) {
+      this.inputOverlaySurfaceMounted = false;
+      return;
+    }
+    if (!this.inputOverlaySurfaceMounted && this.composerControlsVisible() && this.composerReady &&
+      this.composerSession === snapshotSession && this.draftSessionId === snapshotSession &&
+      this.inputOverlayStateSessionReady && this.composerHydratingSession !== snapshotSession &&
+      this.snapshot?.loading === false) {
+      this.inputOverlaySurfaceMounted = true;
+    }
+  }
+
+  private completeComposerHydrationIfApplied(): boolean {
+    if (this.composerHydratingSession !== this.sessionId || this.composerSession !== this.sessionId ||
+      this.draftSessionId !== this.sessionId || this.snapshot?.sessionId !== this.sessionId || !this.composerReady ||
+      !sameDesktopDraft(this.composer.read(), this.composerDraft)) { return false; }
+    this.composerHydratingSession = '';
+    this.inputOverlayStateSessionReady = true;
+    this.publishInputOverlayState();
+    this.updateInputOverlaySurfaceMount();
+    return true;
+  }
+
+  private rememberInputOverlaySelection(start: number, end: number): void {
+    if (start < 0 || end < 0 || !this.composerReady || this.composerSession !== this.sessionId) { return; }
+    if (start !== this.inputOverlaySelectionStart || end !== this.inputOverlaySelectionEnd) {
+      this.inputOverlaySelectionStart = start;
+      this.inputOverlaySelectionEnd = end;
+      this.inputOverlayNativeRevision++;
+      this.publishInputOverlayState();
+      this.inputOverlayCaptureJson = '';
+    }
+    this.inputOverlaySelectionRevision = this.inputOverlayNativeRevision;
+    this.inputOverlaySelectionDraft = this.composerDraft;
+    this.inputOverlaySelectionSession = this.sessionId;
+    this.inputOverlaySelectionHost = this.host;
+  }
+
+  private composerFocusChanged(focused: boolean): void {
+    if (this.composerFocused === focused) { return; }
+    this.composerFocused = focused;
+    this.inputOverlaySelectionGesture = false;
+    if (!focused) { return; }
+    this.inputOverlayNativeRevision++;
+    this.publishInputOverlayState();
+    this.inputOverlayCaptureJson = '';
+    const selection = this.composer.controller.getSelection();
+    const start: number = selection?.start !== undefined && selection.start >= 0 ? selection.start :
+      this.composer.controller.getCaretOffset();
+    const end: number = selection?.end !== undefined && selection.end >= 0 ? selection.end : start;
+    this.rememberInputOverlaySelection(start, end);
+  }
+
+  private updateInputOverlayAnchor(): void {
+    const x: number = this.inputOverlayCardX - this.inputOverlayViewportX;
+    const y: number = this.inputOverlayCardY - this.inputOverlayViewportY;
+    if (this.inputOverlayCardWidth <= 0 || this.inputOverlayCardHeight <= 0 || x < 0 || y < 0) {
+      this.inputOverlayAnchor = '';
+      return;
+    }
+    this.inputOverlayAnchor = JSON.stringify({ x: x, y: y, width: this.inputOverlayCardWidth,
+      height: this.inputOverlayCardHeight });
+  }
+
+  private requestInputOverlayDismiss(windowX: number, windowY: number): void {
+    if (this.inputOverlayAnchor.length === 0 || this.pluginToolsOpen || this.sessionId.length === 0 ||
+      !Number.isFinite(windowX) || !Number.isFinite(windowY)) { return; }
+    const x: number = windowX - this.inputOverlayViewportX;
+    const y: number = windowY - this.inputOverlayViewportY;
+    const now: number = Date.now();
+    if (now - this.inputOverlayDismissLastAt < 350 && Math.abs(x - this.inputOverlayDismissLastX) <= 3 &&
+      Math.abs(y - this.inputOverlayDismissLastY) <= 3) { return; }
+    this.inputOverlayDismissLastX = x;
+    this.inputOverlayDismissLastY = y;
+    this.inputOverlayDismissLastAt = now;
+    const request: DesktopInputOverlayDismissRequest = { serial: ++this.inputOverlayDismissSerial, x: x, y: y };
+    this.inputOverlayDismissRequest = JSON.stringify(request);
+  }
+
+  /** One-shot native CAS token for the original conversation.input.overlay slot. */
+  inputOverlayCapture(): string {
+    this.inputOverlayCaptureJson = '';
+    const snapshot = this.snapshot;
+    if (!this.composerReady || this.composerSession !== this.sessionId || this.draftSessionId !== this.sessionId ||
+      !this.inputOverlayStateSessionReady || this.composerHydratingSession === this.sessionId ||
+      this.sessionId.length === 0 ||
+      snapshot?.sessionId !== this.sessionId || snapshot.loading !== false || this.busy || this.promptSending() ||
+      this.composerArgumentPreedit || !!this.composer.controller.getPreviewText()?.value) { return ''; }
+    let editorStart: number = this.inputOverlaySelectionStart;
+    let editorEnd: number = this.inputOverlaySelectionEnd;
+    if (this.composerFocused) {
+      const selection = this.composer.controller.getSelection();
+      editorStart = selection?.start !== undefined && selection.start >= 0 ? selection.start :
+        this.composer.controller.getCaretOffset();
+      editorEnd = selection?.end !== undefined && selection.end >= 0 ? selection.end : editorStart;
+      this.rememberInputOverlaySelection(editorStart, editorEnd);
+    } else if (this.inputOverlaySelectionRevision !== this.inputOverlayNativeRevision ||
+      this.inputOverlaySelectionSession !== this.sessionId || this.inputOverlaySelectionHost !== this.host ||
+      !sameDesktopDraft(this.inputOverlaySelectionDraft, this.composerDraft)) {
+      return '';
+    }
+    if (editorStart < 0 || editorEnd < 0) { return ''; }
+    const insertion = this.composerInsertionAtSelection(editorStart, editorEnd);
+    if (insertion === undefined || !sameDesktopDraft(insertion.draft, this.composerDraft)) { return ''; }
+    const serial: number = ++this.inputOverlayCaptureSerial;
+    const capture: DesktopInputOverlayCapture = {
+      serial: serial,
+      draftRev: this.inputOverlayNativeRevision,
+      sessionId: this.sessionId,
+      text: this.composerDraft.text,
+      start: insertion.start,
+      end: insertion.end,
+      selectionStart: editorStart,
+      selectionEnd: editorEnd
+    };
+    this.inputOverlayCaptureJson = JSON.stringify(capture);
+    this.inputOverlayCaptureDraft = this.composerDraft;
+    this.inputOverlayCaptureSession = this.sessionId;
+    this.inputOverlayCaptureHost = this.host;
+    this.inputOverlayCaptureStart = insertion.start;
+    this.inputOverlayCaptureEnd = insertion.end;
+    this.inputOverlayCaptureSelectionStart = editorStart;
+    this.inputOverlayCaptureSelectionEnd = editorEnd;
+    this.inputOverlayCaptureRevision = this.inputOverlayNativeRevision;
+    return this.inputOverlayCaptureJson;
+  }
+
+  /** Commits only against the exact still-current native draft and selection captured above. */
+  inputOverlayInsert(snapshot: string, text: string): boolean {
+    const captured: string = this.inputOverlayCaptureJson;
+    this.inputOverlayCaptureJson = '';
+    if (captured.length === 0 || snapshot !== captured || text.length > 4096 ||
+      !this.composerReady || this.composerSession !== this.sessionId || this.draftSessionId !== this.sessionId ||
+      !this.inputOverlayStateSessionReady || this.composerHydratingSession === this.sessionId ||
+      this.sessionId !== this.inputOverlayCaptureSession ||
+      this.host !== this.inputOverlayCaptureHost || this.snapshot?.sessionId !== this.sessionId ||
+      this.inputOverlayNativeRevision !== this.inputOverlayCaptureRevision ||
+      this.snapshot?.loading !== false || this.busy || this.promptSending() || this.composerArgumentPreedit ||
+      !!this.composer.controller.getPreviewText()?.value || !sameDesktopDraft(this.inputOverlayCaptureDraft, this.composerDraft)) {
+      return false;
+    }
+    const selection = this.composer.controller.getSelection();
+    const selectionStart: number = this.composerFocused ?
+      (selection?.start !== undefined && selection.start >= 0 ? selection.start : this.composer.controller.getCaretOffset()) :
+      this.inputOverlaySelectionStart;
+    const selectionEnd: number = this.composerFocused ?
+      (selection?.end !== undefined && selection.end >= 0 ? selection.end : selectionStart) :
+      this.inputOverlaySelectionEnd;
+    if (selectionStart !== this.inputOverlayCaptureSelectionStart || selectionEnd !== this.inputOverlayCaptureSelectionEnd) {
+      return false;
+    }
+    if (!this.composerFocused && (this.inputOverlaySelectionRevision !== this.inputOverlayCaptureRevision ||
+      this.inputOverlaySelectionSession !== this.sessionId || this.inputOverlaySelectionHost !== this.host ||
+      !sameDesktopDraft(this.inputOverlaySelectionDraft, this.composerDraft))) { return false; }
+    const current = this.composerInsertionAtSelection(selectionStart, selectionEnd);
+    if (current === undefined || !sameDesktopDraft(current.draft, this.inputOverlayCaptureDraft) ||
+      current.start !== this.inputOverlayCaptureStart || current.end !== this.inputOverlayCaptureEnd) { return false; }
+    try {
+      return this.replaceComposerRange(this.inputOverlayCaptureDraft.text, this.inputOverlayCaptureStart,
+        this.inputOverlayCaptureEnd, text, true, false);
+    } catch (_) {
+      return false;
+    }
   }
 
   private insertVoice(text: string, insertion?: DesktopVoiceInsertion): boolean {
@@ -2484,15 +2743,30 @@ export struct DesktopConversationPane {
 
   private syncComposer(force?: boolean): void {
     const snapshot = this.snapshot;
+    if (this.sessionId.length === 0 || this.draftSessionId !== this.sessionId || snapshot?.sessionId !== this.sessionId) {
+      this.inputOverlayStateSessionReady = false;
+      this.publishInputOverlayState();
+      return;
+    }
     if (snapshot !== undefined && snapshot.sessionId === this.sessionId && !snapshot.loading &&
       snapshot.commands === undefined && !snapshot.commandLoading && !snapshot.commandError &&
       desktopComposerArgumentToken(this.draft.text)) { this.onLoadCommands(); }
     const dark = this.appearance === 'dark' || (this.appearance === 'system' &&
       this.getUIContext().getHostContext()?.resourceManager.getConfigurationSync().colorMode === resourceManager.ColorMode.DARK);
+    if (this.composerSession !== this.sessionId) { this.composerHydratingSession = this.sessionId; }
     const sampleCaret = this.composerSession === this.sessionId && sameDesktopDraft(this.composerDraft, this.draft);
     if (!force && sampleCaret && this.composerDark === dark && this.composerTextSize === this.typography.textSize &&
       this.composerTextFamily === this.typography.textFamily) {
       this.composerDraft = this.draft;
+      if (sameDesktopDraft(this.composer.read(), this.draft)) {
+        this.composerHydratingSession = '';
+        this.inputOverlayStateSessionReady = true;
+        this.publishInputOverlayState();
+      } else {
+        this.composerHydratingSession = this.sessionId;
+        this.inputOverlayStateSessionReady = false;
+        this.publishInputOverlayState();
+      }
       return;
     }
     // onReady 重挂原生 RichEditor 时缓存可能仍然命中：新挂上的编辑器是空的，读它的
@@ -2517,12 +2791,22 @@ export struct DesktopConversationPane {
     this.composer.controller.setTypingStyle({ fontSize: this.composerTextSize, fontFamily: this.composerTextFamily });
     this.renderComposer(this.draft);
     this.composerSelectionEnd = caret;
-    this.composer.controller.setCaretOffset(desktopDraftEditorOffset(this.draft, caret));
+    const editorCaret: number = desktopDraftEditorOffset(this.draft, caret);
+    this.composer.controller.setCaretOffset(editorCaret);
+    this.rememberInputOverlaySelection(editorCaret, editorCaret);
+    const hydrated: boolean = this.composerHydratingSession === this.sessionId ?
+      this.completeComposerHydrationIfApplied() : sameDesktopDraft(this.composer.read(), this.draft);
+    this.inputOverlayStateSessionReady = hydrated && this.composerReady && this.snapshot?.sessionId === this.sessionId &&
+      this.composerSession === this.sessionId && this.draftSessionId === this.sessionId;
+    this.publishInputOverlayState();
+    this.updateInputOverlaySurfaceMount();
   }
 
   private renderComposer(draft: DesktopComposerDraft): void {
     this.selectComposerCommand();
     this.composerDraft = draft;
+    this.inputOverlayNativeRevision++;
+    this.publishInputOverlayState();
     if (this.composerQuoteMarkers.length > 0) { this.composerQuoteMarkers = []; }
     if (this.hoveredComposerQuote >= 0) { this.hoveredComposerQuote = -1; }
     const version = ++this.composerQuoteLayoutVersion;
@@ -2543,6 +2827,9 @@ export struct DesktopConversationPane {
   }
 
   private allowComposerChange(change: StyledStringChangeValue): boolean {
+    if (this.composerHydratingSession === this.composerSession) {
+      if (!this.completeComposerHydrationIfApplied()) { return false; }
+    }
     const range = this.composer.controller.getSelection();
     const direction = change.replacementString.length === 0 && range.start === range.end &&
       this.composerSession === this.sessionId && !this.composerComposing() ?
@@ -2579,17 +2866,32 @@ export struct DesktopConversationPane {
     this.syncComposer(true);
     this.composer.controller.onContentChanged({ onWillChange: (change: StyledStringChangeValue): boolean =>
       this.allowComposerChange(change), onDidChange: (): void => {
-      if (this.composerSession !== this.sessionId) { return; }
+      if (this.composerSession !== this.sessionId || this.draftSessionId !== this.sessionId ||
+        this.snapshot?.sessionId !== this.sessionId) { return; }
       this.syncComposerArgumentPreedit();
       const observed = this.composer.read();
       const draft = desktopNormalizeDraftCommand(observed);
+      if (this.composerHydratingSession === this.composerSession) {
+        if (sameDesktopDraft(this.composerDraft, draft)) { this.completeComposerHydrationIfApplied(); }
+        return;
+      }
       if (sameDesktopDraft(this.composerDraft, draft)) { return; }
       if (draft === observed) {
         this.composerDraft = draft;
+        this.inputOverlayNativeRevision++;
+        this.publishInputOverlayState();
+        this.inputOverlayCaptureJson = '';
+        const selection = this.composer.controller.getSelection();
+        const start: number = selection?.start !== undefined && selection.start >= 0 ? selection.start :
+          this.composer.controller.getCaretOffset();
+        const end: number = selection?.end !== undefined && selection.end >= 0 ? selection.end : start;
+        this.rememberInputOverlaySelection(start, end);
       } else {
         const caret = desktopDraftWireOffset(observed, this.composer.controller.getCaretOffset());
         this.renderComposer(draft);
-        this.composer.controller.setCaretOffset(desktopDraftEditorOffset(draft, caret));
+        const editorCaret: number = desktopDraftEditorOffset(draft, caret);
+        this.composer.controller.setCaretOffset(editorCaret);
+        this.rememberInputOverlaySelection(editorCaret, editorCaret);
       }
       this.scheduleComposerQuoteMarkers();
       this.composerSelectionEnd = this.composerCaret();
@@ -2602,11 +2904,20 @@ export struct DesktopConversationPane {
   }
 
   private composerSelectionChanged(range: RichEditorRange): void {
-    if (range.end === undefined || range.end < 0 || !this.composerReady || this.composerSession !== this.sessionId) { return; }
+    if (range.end === undefined || range.end < 0 || !this.composerReady || this.composerSession !== this.sessionId ||
+      this.draftSessionId !== this.sessionId || this.snapshot?.sessionId !== this.sessionId) { return; }
+    if (!this.composerFocused) { return; }
     if (this.composerCommandBackward !== undefined &&
       (range.start !== range.end || range.end !== (this.composerCommandBackward ? 1 : 0))) { this.selectComposerCommand(); }
     this.syncComposerArgumentPreedit();
     this.composerSelectionEnd = desktopDraftWireOffset(this.composerDraft, range.end);
+    const selectionStart: number = range.start ?? range.end;
+    if (selectionStart === range.end && this.inputOverlaySelectionStart >= 0 &&
+      this.inputOverlaySelectionStart !== this.inputOverlaySelectionEnd && !this.inputOverlaySelectionGesture) {
+      return;
+    }
+    this.inputOverlaySelectionGesture = false;
+    this.rememberInputOverlaySelection(selectionStart, range.end);
     if (this.palette === 'commands' && this.commandLauncherDraft !== undefined &&
       range.start !== undefined && range.start !== range.end) {
       const token = this.slashToken;
@@ -3060,6 +3371,7 @@ export struct DesktopConversationPane {
     const older = event.keyCode === KeyCode.KEYCODE_DPAD_UP;
     if (event.type !== KeyType.Down || (!older && event.keyCode !== KeyCode.KEYCODE_DPAD_DOWN) ||
       this.palette || this.busy || !this.composerReady || this.composerSession !== this.sessionId ||
+      this.draftSessionId !== this.sessionId ||
       this.snapshot?.sessionId !== this.sessionId || this.snapshot?.loading !== false ||
       event.metaKey === 1 || event.getModifierKeyState?.(['Ctrl']) === true ||
       event.getModifierKeyState?.(['Alt']) === true || event.getModifierKeyState?.(['Shift']) === true) { return false; }
@@ -4864,7 +5176,7 @@ export struct DesktopConversationPane {
         .onDragLeave((): void => { this.attachmentOver = false; })
         .onDrop((event: DragEvent): void => { this.dropAttachments(event); })
         .accessibilityDescription(this.composerReferenceDescription())
-        .onClick((): void => { this.selectComposerCommand(); })
+        .onClick((): void => { this.inputOverlaySelectionGesture = true; this.selectComposerCommand(); })
         .onReady((): void => this.prepareComposer())
         .onAreaChange((previous: Area, area: Area): void => {
           this.composerEditorWidth = Number(area.width);
@@ -4874,15 +5186,24 @@ export struct DesktopConversationPane {
             !this.showTrajectory && this.composerControlsVisible()) { this.scheduleTailFollow(); }
         })
         .onSelectionChange((range: RichEditorRange): void => this.composerSelectionChanged(range))
+        .onTouch((event: TouchEvent): void => {
+          if (event.type === TouchType.Down) { this.inputOverlaySelectionGesture = true; }
+        })
+        .onMouse((event: MouseEvent): void => {
+          if (event.action === MouseAction.Press) { this.inputOverlaySelectionGesture = true; }
+        })
         .onCopy((event: CopyEvent): void => this.copyComposerSelection(event, false))
         .onCut((event: CutEvent): void => this.copyComposerSelection(event, true))
         .onPaste((event?: PasteEvent): void => this.composerPasted(event))
         .onKeyPreIme((event: KeyEvent): boolean => this.composerKey(event))
         .onKeyEvent((event: KeyEvent): boolean => {
+          if (event.type === KeyType.Down && this.composerFocused) { this.inputOverlaySelectionGesture = true; }
           this.releaseComposerEnter(event);
           return this.stopShortcutKey(event, 'composer');
         })
+        .onFocus((): void => { this.composerFocusChanged(true); })
         .onBlur((): void => {
+          this.composerFocusChanged(false);
           this.stopSequence.reset();
           this.resetComposerEnter();
           this.composerArgumentPreedit = false;
@@ -5017,6 +5338,13 @@ export struct DesktopConversationPane {
     .padding({ top: 8 })
     .visibility(this.composerControlsVisible() ? Visibility.Visible : Visibility.None)
     .enabled(this.composerControlsVisible())
+    .onAreaChange((_previous: Area, area: Area): void => {
+      this.inputOverlayCardX = Number(area.globalPosition.x);
+      this.inputOverlayCardY = Number(area.globalPosition.y);
+      this.inputOverlayCardWidth = Number(area.width);
+      this.inputOverlayCardHeight = Number(area.height);
+      this.updateInputOverlayAnchor();
+    })
     .border({ width: 1, radius: 28,
       color: this.attachmentOver ? $r('sys.color.brand') : $r('app.color.workspace_border') })
     .backgroundColor(inTabBar ? Color.Transparent : $r('app.color.workspace_panel'))
@@ -5705,6 +6033,18 @@ export struct DesktopConversationPane {
   build() {
     Stack({ alignContent: Alignment.TopStart }) {
       this.ConversationContents()
+      if (this.inputOverlaySurfaceMounted && this.pluginLaunchUrl.length > 0 && this.sessionId.length > 0 &&
+        this.composerControlsVisible() && !this.pluginToolsOpen) {
+        DesktopNativePluginSurface({ launchUrl: this.pluginLaunchUrl,
+          mode: DESKTOP_NATIVE_PLUGIN_MODE_INPUT_OVERLAY, sessionId: this.sessionId,
+          inputOverlayAnchor: this.inputOverlayAnchor,
+          inputOverlayState: this.inputOverlayState,
+          inputOverlayDismissRequest: this.inputOverlayDismissRequest,
+          onInputOverlayCapture: (): string => this.inputOverlayCapture(),
+          onInputOverlayInsert: (snapshot: string, text: string): boolean => this.inputOverlayInsert(snapshot, text) })
+          .width('100%').height('100%').hitTestBehavior(HitTestMode.Transparent)
+          .zIndex(2)
+      }
       // 会话头部「插件工具」浮层：盖住正文但不动会话本身；点空白处或 Esc 收起，关闭即销毁宿主。
       if (this.pluginToolsOpen) {
         Blank().key('desktopSessionPluginToolsOutside').width('100%').height('100%')
@@ -5736,7 +6076,18 @@ export struct DesktopConversationPane {
       if (!this.embedded) {
         this.SessionPanel()
       }
-    }.width('100%').height('100%').onMouse((event: MouseEvent): void => { this.noteMessagePointer(event); })
+    }.width('100%').height('100%').onAreaChange((_previous: Area, area: Area): void => {
+      this.inputOverlayViewportX = Number(area.globalPosition.x);
+      this.inputOverlayViewportY = Number(area.globalPosition.y);
+      this.updateInputOverlayAnchor();
+    }).onTouch((event: TouchEvent): void => {
+      if (event.type !== TouchType.Down) { return; }
+      const point = event.changedTouches[0];
+      if (point !== undefined) { this.requestInputOverlayDismiss(point.windowX, point.windowY); }
+    }).onMouse((event: MouseEvent): void => {
+      this.noteMessagePointer(event);
+      if (event.action === MouseAction.Press) { this.requestInputOverlayDismiss(event.windowX, event.windowY); }
+    })
       .onKeyEvent((event: KeyEvent): boolean => {
       if (event.type === KeyType.Down) { this.stopSequence.disarm(); }
       else if (event.type === KeyType.Up && event.keyCode === KeyCode.KEYCODE_ESCAPE) { this.stopSequence.release(event.deviceId); }

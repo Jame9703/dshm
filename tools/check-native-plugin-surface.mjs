@@ -11,6 +11,12 @@ import {
 const client = new URL('../hostcore/plugins/dshm-native-plugin-surface/lib/client.js', import.meta.url);
 const original = readFileSync(client, 'utf8');
 const nativeSurface = readFileSync(new URL('../entry/src/main/ets/desktop/DesktopNativePluginSurface.ets', import.meta.url), 'utf8');
+const conversationPane = readFileSync(new URL('../entry/src/main/ets/desktop/DesktopConversationPane.ets', import.meta.url), 'utf8');
+const draftReferences = readFileSync(new URL('../entry/src/main/ets/desktop/DesktopDraftReferences.ets', import.meta.url), 'utf8');
+const inputOverlayProxy = readFileSync(new URL('../dshcompat/src/main/ets/InputOverlayProxy.ets', import.meta.url), 'utf8');
+const modeConstants = Object.fromEntries([...nativeSurface.matchAll(
+  /export const (DESKTOP_NATIVE_PLUGIN_MODE_[A-Z_]+): string = '([^']+)';/g,
+)].map((match) => [match[1], match[2]]));
 const addonId = 'original-qa-addon';
 
 function boot(source, mode, fixture = {}) {
@@ -2696,6 +2702,830 @@ function checkInputTriggerSurfaceStartup(source) {
   assert.match(logs[0].join(' '), /input-trigger-session-not-ready/);
 }
 
+function checkInputOverlayProxyScope(source, proxySource = inputOverlayProxy) {
+  const modeStart = source.indexOf('  private inputOverlayMode(): boolean {');
+  const modeEnd = source.indexOf('\n  private fileActionsMode(): boolean {', modeStart);
+  assert.ok(modeStart >= 0 && modeEnd > modeStart, 'input-overlay mode predicate must stay extractable');
+  const modeMethod = source.slice(modeStart, modeEnd);
+  const methodListMatch = source.match(/\.javaScriptProxy\(\{ object: this\.inputOverlayBridge,[\s\S]*?methodList: ([^,]+), controller: this\.controller \}\)/);
+  assert.ok(methodListMatch, 'input-overlay bridge must retain a scoped javaScriptProxy method list');
+  const methodListExpression = methodListMatch[1];
+  const methodNamesMatch = proxySource.match(/export const INPUT_OVERLAY_PROXY_METHODS: string\[\] = \[([\s\S]*?)\];/);
+  assert.ok(methodNamesMatch, 'input-overlay proxy allowlist must remain explicit');
+  const methods = [...methodNamesMatch[1].matchAll(/'([^']+)'/g)].map((match) => match[1]);
+  assert.deepEqual(methods, ['captureInputOverlay', 'insertInputOverlayText'],
+    'only the capture and conditional text insertion methods belong on the proxy');
+
+  const ModeSurface = runInNewContext(stripTypeScriptTypes(`class InputOverlayModeSurface {\n${modeMethod}\n}\nInputOverlayModeSurface`, {
+    mode: 'strip',
+  }), {
+    ...modeConstants,
+    desktopNativePluginSurfaceMode: nativeModeFunction(source),
+  });
+  for (const mode of ['input-overlay', 'settings', 'shell-overlay', 'native-menu', 'command-menu', 'another-surface']) {
+    const surface = new ModeSurface();
+    surface.mode = mode;
+    // Evaluate against a surface with the extracted production predicate.
+    const scoped = runInNewContext(`(function(){return ${methodListExpression}}).call(surface)`, {
+      INPUT_OVERLAY_PROXY_METHODS: methods,
+      surface,
+    }, { timeout: 1000 });
+    assert.equal(JSON.stringify(scoped), JSON.stringify(mode === 'input-overlay' ? methods : []),
+      `proxy methods must be exposed only in input-overlay mode (${mode})`);
+  }
+}
+
+function checkInputOverlayProxyMethods(source) {
+  const modeStart = source.indexOf('  private inputOverlayMode(): boolean {');
+  const modeEnd = source.indexOf('\n  private fileActionsMode(): boolean {', modeStart);
+  assert.ok(modeStart >= 0 && modeEnd > modeStart, 'input-overlay mode predicate must stay extractable');
+  const start = source.indexOf('  private proxyInputOverlayCallerAllowed(): boolean {');
+  const end = source.indexOf('\n  private inputOverlayAnchorChanged(): void {', start);
+  assert.ok(start >= 0 && end > start, 'input-overlay proxy guards and callbacks must stay extractable');
+  const methods = `${source.slice(modeStart, modeEnd)}\n${source.slice(start, end)}`;
+  const ProxySurface = runInNewContext(stripTypeScriptTypes(`class InputOverlayProxySurface {\n${methods}\n}\nInputOverlayProxySurface`, {
+    mode: 'strip',
+  }), {
+    ...modeConstants,
+    desktopNativePluginSurfaceMode: nativeModeFunction(source),
+    url: { URL: { parseURL: (value) => ({ origin: new URL(value).origin }) } },
+  });
+  const surface = new ProxySurface();
+  const sessionToken = 'opaque-session-draft-selection-token';
+  const calls = [];
+  const reset = () => {
+    surface.alive = true;
+    surface.controllerAttached = true;
+    surface.readyDoc = true;
+    surface.mode = 'input-overlay';
+    surface.bodyReady = true;
+    surface.origin = 'https://client.example';
+    surface.acceptDocument = (href) => {
+      try { return new URL(href).origin === surface.origin; } catch (_) { return false; }
+    };
+    surface.controller = {
+      getUrl: () => 'https://client.example/conversation',
+      getLastJavascriptProxyCallingFrameUrl: () => 'https://client.example/conversation',
+    };
+    surface.revision = 7;
+    surface.documentEpoch = 3;
+    surface.inputOverlayCaptureToken = '';
+    surface.inputOverlayCaptureRevision = -1;
+    surface.inputOverlayCaptureEpoch = -1;
+    surface.onInputOverlayCapture = () => { calls.push(['capture']); return sessionToken; };
+    surface.onInputOverlayInsert = (snapshot, text) => { calls.push(['insert', snapshot, text]); return true; };
+  };
+  reset();
+  assert.equal(surface.captureInputOverlayFromProxy(), sessionToken,
+    'the native draft snapshot should be returned unchanged to the originating page');
+  assert.equal(surface.inputOverlayCaptureRevision, 7);
+  assert.equal(surface.inputOverlayCaptureEpoch, 3);
+  assert.equal(surface.insertInputOverlayTextFromProxy(sessionToken, 'continued text'), true);
+  assert.deepEqual(calls, [['capture'], ['insert', sessionToken, 'continued text']]);
+  assert.equal(surface.inputOverlayCaptureToken, '', 'a capture can be consumed only once');
+  assert.equal(surface.insertInputOverlayTextFromProxy(sessionToken, 'replay'), false, 'replayed capture must fail');
+
+  reset();
+  surface.captureInputOverlayFromProxy();
+  surface.onInputOverlayInsert = (_snapshot, _text) => false; // The live composer rejects stale or composing IME state.
+  assert.equal(surface.insertInputOverlayTextFromProxy(sessionToken, 'during composition'), false,
+    'native proxy must preserve the live composer refusal during IME composition');
+
+  reset();
+  surface.captureInputOverlayFromProxy();
+  surface.revision++;
+  assert.equal(surface.insertInputOverlayTextFromProxy(sessionToken, 'stale revision'), false);
+  assert.equal(calls.filter((call) => call[0] === 'insert').length, 1, 'stale revision must not invoke the host insert callback');
+
+  reset();
+  surface.captureInputOverlayFromProxy();
+  surface.documentEpoch++;
+  assert.equal(surface.insertInputOverlayTextFromProxy(sessionToken, 'old document'), false);
+  assert.equal(calls.filter((call) => call[0] === 'insert').length, 1, 'stale document must not invoke the host insert callback');
+
+  reset();
+  surface.captureInputOverlayFromProxy();
+  assert.equal(surface.insertInputOverlayTextFromProxy('different-token', 'mismatch'), false);
+  assert.equal(calls.filter((call) => call[0] === 'insert').length, 1, 'mismatched token must not invoke the host insert callback');
+
+  reset();
+  surface.captureInputOverlayFromProxy();
+  assert.equal(surface.insertInputOverlayTextFromProxy(sessionToken, 'x'.repeat(4097)), false);
+  assert.equal(calls.filter((call) => call[0] === 'insert').length, 1, 'oversize text must not reach the host insert callback');
+
+  const blocked = [
+    ['dead host', (s) => { s.alive = false; }],
+    ['detached controller', (s) => { s.controllerAttached = false; }],
+    ['document not ready', (s) => { s.readyDoc = false; }],
+    ['wrong mode', (s) => { s.mode = 'settings'; }],
+    ['body not ready', (s) => { s.bodyReady = false; }],
+    ['foreign main frame', (s) => { s.controller.getUrl = () => 'https://foreign.example/'; }],
+    ['foreign calling frame', (s) => { s.controller.getLastJavascriptProxyCallingFrameUrl = () => 'https://foreign.example/frame'; }],
+    ['empty calling frame', (s) => { s.controller.getLastJavascriptProxyCallingFrameUrl = () => ''; }],
+    ['unparseable caller', (s) => { s.controller.getLastJavascriptProxyCallingFrameUrl = () => 'not a URL'; }],
+  ];
+  for (const [label, configure] of blocked) {
+    reset();
+    configure(surface);
+    const before = calls.length;
+    assert.equal(surface.captureInputOverlayFromProxy(), '', `${label} must block capture`);
+    assert.equal(calls.length, before, `${label} must not call the host capture callback`);
+  }
+}
+
+function checkInputOverlaySnapshotScript(source) {
+  const helperPairs = [
+    ['  private generalExtensionsMode(): boolean {', '\n  /** generalInline'],
+    ['  private inlineMode(): boolean {', '\n  private inlineInteractive'],
+    ['  private inputTriggerMode(): boolean {', '\n  private inputOverlayMode'],
+    ['  private inputOverlayMode(): boolean {', '\n  private fileActionsMode'],
+    ['  private fileActionsMode(): boolean {', '\n  /** 行内动作菜单'],
+    ['  private fileViewerMode(): boolean {', '\n  private navigationTimeout'],
+    ['  private snapshotScript(): string {', '\n  private selectScript'],
+  ];
+  const fragments = helperPairs.map(([startMarker, endMarker]) => {
+    const start = source.indexOf(startMarker);
+    const end = source.indexOf(endMarker, start);
+    assert.ok(start >= 0 && end > start, `input-overlay snapshot script dependency must stay extractable: ${startMarker}`);
+    return source.slice(start, end);
+  });
+  const numericConstants = Object.fromEntries([...source.matchAll(
+    /const (MAX_SECTIONS|MAX_MENU_ITEMS|MAX_TOAST_ACTION_REGIONS|MAX_INLINE_CONTENT_HEIGHT): number = (\d+);/g,
+  )].map((match) => [match[1], Number(match[2])]));
+  for (const name of ['MAX_SECTIONS', 'MAX_MENU_ITEMS', 'MAX_TOAST_ACTION_REGIONS', 'MAX_INLINE_CONTENT_HEIGHT']) {
+    assert.ok(Number.isSafeInteger(numericConstants[name]), `snapshot numeric bound ${name} must remain explicit`);
+  }
+  const SnapshotSurface = runInNewContext(stripTypeScriptTypes(
+    `class InputOverlaySnapshotSurface {\n${fragments.join('\n')}\n}\nInputOverlaySnapshotSurface`, { mode: 'strip' }), {
+      ...modeConstants,
+      ...numericConstants,
+      desktopNativePluginSurfaceMode: nativeModeFunction(source),
+    }, { timeout: 1000 });
+  const surface = new SnapshotSurface();
+  surface.mode = 'input-overlay';
+  surface.origin = 'https://client.example';
+  surface.generalInline = false;
+  const script = surface.snapshotScript();
+  const sourceSnapshot = {
+    mode: 'input-overlay',
+    ready: true,
+    sessionId: 'session-A',
+    controls: [{ id: 'submit', rect: { x: 12, y: 24, width: 80, height: 32 } }],
+    portals: [{ id: 'menu', rect: { x: 140, y: 80, width: 96, height: 112 } }],
+  };
+  const evaluate = (pageMode, payload) => JSON.parse(runInNewContext(script, {
+    window: { location: { origin: 'https://client.example' } },
+    globalThis: { __DSHM_NATIVE_PLUGIN_SURFACE__: { mode: pageMode, snapshot: () => payload } },
+    document: { querySelectorAll: () => [], querySelector: () => null },
+  }, { timeout: 1000 }));
+  const result = evaluate('input-overlay', sourceSnapshot);
+  assert.deepEqual(JSON.parse(JSON.stringify(result.controls)), sourceSnapshot.controls,
+    'the generated snapshot script must pass through actual overlay controls');
+  assert.deepEqual(JSON.parse(JSON.stringify(result.portals)), sourceSnapshot.portals,
+    'the generated snapshot script must pass through actual portal rectangles');
+  const rejected = evaluate('settings', sourceSnapshot);
+  assert.equal(rejected.ready, false, 'the real mode gate must reject a page that reports another mode');
+}
+
+function checkConversationInputOverlay(source, draftSource = draftReferences) {
+  const fragment = (text, startMarker, endMarker, label) => {
+    const start = text.indexOf(startMarker);
+    const end = text.indexOf(endMarker, start);
+    assert.ok(start >= 0 && end > start, `${label} must remain extractable from its production source`);
+    return text.slice(start, end);
+  };
+  const paneCode = [
+    fragment(source, '  private composerInsertion(): DesktopVoiceInsertion | undefined {',
+      '\n  private updateInputOverlayAnchor(): void {', 'composer insertion range'),
+    fragment(source, '  private composerInsertionAtSelection(selectionStart: number, selectionEnd: number): DesktopVoiceInsertion | undefined {',
+      '\n  private publishInputOverlayState(): void {', 'selection-specific composer insertion'),
+    fragment(source, '  private publishInputOverlayState(): void {',
+      '\n  private updateInputOverlaySurfaceMount(): void {', 'input-overlay state publisher'),
+    fragment(source, '  private updateInputOverlaySurfaceMount(): void {',
+      '\n  private completeComposerHydrationIfApplied(): boolean {', 'delayed input-overlay mount gate'),
+    fragment(source, '  private completeComposerHydrationIfApplied(): boolean {',
+      '\n  private rememberInputOverlaySelection(start: number, end: number): void {', 'composer hydration completion'),
+    fragment(source, '  private rememberInputOverlaySelection(start: number, end: number): void {',
+      '\n  private composerFocusChanged(focused: boolean): void {', 'native selection cache'),
+    fragment(source, '  private composerFocusChanged(focused: boolean): void {',
+      '\n  private updateInputOverlayAnchor(): void {', 'composer focus transitions'),
+    fragment(source, '  inputOverlayCapture(): string {', '\n  /** Commits only against the exact still-current native draft and selection captured above. */',
+      'input-overlay capture'),
+    fragment(source, '  inputOverlayInsert(snapshot: string, text: string): boolean {',
+      '\n  private insertVoice(', 'input-overlay conditional insert'),
+    fragment(source, '  private composerSelectionChanged(range: RichEditorRange): void {',
+      '\n  private copyComposerSelection(', 'composer selection events'),
+  ].join('\n');
+  const draftCode = [
+    fragment(draftSource, 'export function sameDesktopDraft(', '\nexport function desktopDraftWireOffset(', 'draft equality'),
+    fragment(draftSource, 'export function desktopDraftWireOffset(', '\nexport function desktopDraftEditorOffset(', 'wire offsets'),
+  ].join('\n').replaceAll('export function ', 'function ');
+  const Pane = runInNewContext(stripTypeScriptTypes(`${draftCode}\nclass InputOverlayPane {\n${paneCode}\n}\nInputOverlayPane`, {
+    mode: 'strip',
+  }), { Math, JSON });
+  const pane = new Pane();
+  const host = {};
+  const draft = { text: 'hello world', references: [] };
+  const replacementCalls = [];
+  const controller = {
+    selection: { start: 6, end: 11 },
+    getSelection() { return this.selection; },
+    getCaretOffset() { return 11; },
+    getPreviewText() { return undefined; },
+  };
+  const reset = () => {
+    pane.composerReady = true;
+    pane.composerSession = 'session-A';
+    pane.draftSessionId = 'session-A';
+    pane.sessionId = 'session-A';
+    pane.snapshot = { sessionId: 'session-A', loading: false, promptSending: false };
+    pane.busy = false;
+    pane.composerArgumentPreedit = false;
+    pane.composerDraft = draft;
+    pane.inputOverlayNativeRevision = 12;
+    pane.pluginLaunchUrl = 'https://client.example/plugins';
+    pane.inputOverlaySurfaceMounted = false;
+    pane.inputOverlaySurfaceSession = '';
+    pane.composerControlsVisible = () => true;
+    pane.inputOverlayCaptureSerial = 0;
+    pane.inputOverlayCaptureJson = '';
+    pane.inputOverlayCaptureDraft = draft;
+    pane.inputOverlayCaptureSession = '';
+    pane.inputOverlayCaptureHost = undefined;
+    pane.inputOverlayCaptureStart = -1;
+    pane.inputOverlayCaptureEnd = -1;
+    pane.inputOverlayCaptureSelectionStart = -1;
+    pane.inputOverlayCaptureSelectionEnd = -1;
+    pane.inputOverlayCaptureRevision = -1;
+    pane.inputOverlayStateSessionReady = false;
+    pane.composerHydratingSession = 'session-A';
+    pane.host = host;
+    pane.composerFocused = false;
+    pane.inputOverlaySelectionGesture = false;
+    pane.inputOverlaySelectionStart = 6;
+    pane.inputOverlaySelectionEnd = 11;
+    pane.inputOverlaySelectionRevision = 12;
+    pane.inputOverlaySelectionDraft = draft;
+    pane.inputOverlaySelectionSession = 'session-A';
+    pane.inputOverlaySelectionHost = host;
+    pane.composer = { controller, read: () => pane.composerDraft };
+    pane.promptSending = () => false;
+    pane.replaceComposerRange = (original, start, end, text, refocus, keepOpen) => {
+      replacementCalls.push({ original, start, end, text, refocus, keepOpen });
+      return pane.replaceAccepted;
+    };
+    pane.replaceAccepted = true;
+    controller.selection = { start: 6, end: 11 };
+    controller.getPreviewText = () => undefined;
+    assert.equal(pane.completeComposerHydrationIfApplied(), true,
+      'fixture must use the production completed-hydration gate before capture');
+    assert.equal(pane.inputOverlayStateSessionReady, true);
+    assert.equal(pane.inputOverlaySurfaceMounted, true,
+      'the current session must complete the actual deferred overlay mount before capture');
+  };
+  reset();
+  // The editor owns [6,11] before WebView focus. ArkWeb blur collapses its
+  // current selection, but the native caret cache must preserve that selection.
+  pane.composerFocused = true;
+  controller.selection = { start: 6, end: 11 };
+  pane.composerFocusChanged(false);
+  controller.selection = { start: 11, end: 11 };
+  pane.composerSelectionChanged({ start: 11, end: 11 });
+  const capture = pane.inputOverlayCapture();
+  const token = JSON.parse(capture);
+  assert.equal(token.serial, 1);
+  assert.equal(token.draftRev, 12);
+  assert.equal(token.sessionId, 'session-A');
+  assert.equal(token.text, 'hello world');
+  assert.equal(token.start, 6);
+  assert.equal(token.end, 11);
+  assert.equal(token.selectionStart, 6);
+  assert.equal(token.selectionEnd, 11);
+  assert.equal(token.start, 6, 'capture after blur must use the native pre-blur selection start');
+  assert.equal(token.end, 11, 'capture after blur must use the native pre-blur selection end');
+  assert.equal(pane.inputOverlayInsert(capture, '你好'), true);
+  assert.deepEqual(replacementCalls[0], {
+    original: 'hello world', start: 6, end: 11, text: '你好', refocus: true, keepOpen: false,
+  });
+  assert.equal(pane.inputOverlayInsert(capture, 'replay'), false, 'capture token is one-shot');
+  const mismatchCapture = pane.inputOverlayCapture();
+  assert.equal(pane.inputOverlayInsert(`${mismatchCapture} `, 'mismatch'), false,
+    'a capture from another call cannot be substituted');
+
+  const captureFor = (mutate) => {
+    reset();
+    const current = pane.inputOverlayCapture();
+    assert.ok(current.length > 0, 'fixture must capture a valid current composer snapshot');
+    mutate();
+    return current;
+  };
+  const denied = [
+    ['input preedit', () => { pane.composerArgumentPreedit = true; }],
+    ['IME preview', () => { controller.getPreviewText = () => ({ value: 'composition' }); }],
+    ['draft revision changed', () => { pane.inputOverlayNativeRevision++; }],
+    ['draft changed and returned to its prior value (ABA)', () => {
+      pane.composerDraft = { text: 'intermediate', references: [] };
+      pane.inputOverlayNativeRevision++;
+      pane.composerDraft = draft;
+    }],
+    ['session changed', () => { pane.sessionId = 'session-B'; }],
+    ['composer session changed', () => { pane.composerSession = 'session-B'; }],
+    ['snapshot session changed', () => { pane.snapshot = { sessionId: 'session-B', loading: false }; }],
+    ['host window changed', () => { pane.host = {}; }],
+    ['draft changed', () => { pane.composerDraft = { text: 'other draft', references: [] }; }],
+  ];
+  for (const [label, mutate] of denied) {
+    const current = captureFor(mutate);
+    const before = replacementCalls.length;
+    assert.equal(pane.inputOverlayInsert(current, 'insert'), false, `${label} must reject a stale capture`);
+    assert.equal(replacementCalls.length, before, `${label} must not call composer replacement`);
+  }
+
+  reset();
+  pane.composerArgumentPreedit = true;
+  assert.equal(pane.inputOverlayCapture(), '', 'IME argument preedit must prevent a capture');
+  reset();
+  controller.getPreviewText = () => ({ value: 'composition' });
+  assert.equal(pane.inputOverlayCapture(), '', 'active editor composition must prevent a capture');
+  controller.getPreviewText = () => undefined;
+
+  reset();
+  const staleSelectionCapture = pane.inputOverlayCapture();
+  controller.selection = { start: 1, end: 2 };
+  pane.composerFocusChanged(true);
+  pane.composerFocusChanged(false);
+  controller.selection = { start: 2, end: 2 };
+  pane.composerSelectionChanged({ start: 2, end: 2 });
+  const beforeStaleSelectionInsert = replacementCalls.length;
+  assert.equal(pane.inputOverlayInsert(staleSelectionCapture, 'stale selection'), false,
+    'a later native focus/selection change must invalidate the captured selection');
+  assert.equal(replacementCalls.length, beforeStaleSelectionInsert,
+    'later selection changes must never replace the current composer range');
+
+  reset();
+  const sameRangeStaleCapture = pane.inputOverlayCapture();
+  pane.composerFocusChanged(true);
+  pane.composerFocusChanged(false);
+  controller.selection = { start: 11, end: 11 };
+  pane.composerSelectionChanged({ start: 11, end: 11 });
+  const beforeSameRangeStaleInsert = replacementCalls.length;
+  assert.equal(pane.inputOverlayInsert(sameRangeStaleCapture, 'stale revision'), false,
+    'a later focus generation invalidates a token even if the range returns to the same offsets');
+  assert.equal(replacementCalls.length, beforeSameRangeStaleInsert);
+
+  reset();
+  const failedReplaceCapture = pane.inputOverlayCapture();
+  pane.replaceAccepted = false;
+  assert.equal(pane.inputOverlayInsert(failedReplaceCapture, 'insert'), false,
+    'a composer replacement refusal must not be reported as a successful insert');
+}
+
+function checkInputOverlaySurfaceMount(source) {
+  assert.match(source, /if \(this\.inputOverlaySurfaceMounted && this\.pluginLaunchUrl\.length > 0 &&\s*this\.sessionId\.length > 0 &&/,
+    'the native Web surface must render only after the mount latch and exact target are ready');
+  const start = source.indexOf('  private updateInputOverlaySurfaceMount(): void {');
+  const end = source.indexOf('\n  private completeComposerHydrationIfApplied(): boolean {', start);
+  assert.ok(start >= 0 && end > start, 'input-overlay mount gate must stay extractable');
+  const method = source.slice(start, end);
+  const Surface = runInNewContext(stripTypeScriptTypes(
+    `class InputOverlayMountSurface {\n${method}\n}\nInputOverlayMountSurface`, { mode: 'strip' }), {},
+    { timeout: 1000 });
+  const surface = new Surface();
+  let controlsVisible = true;
+  surface.composerControlsVisible = () => controlsVisible;
+  surface.pluginLaunchUrl = 'http://127.0.0.1:41231/plugins';
+  surface.inputOverlaySurfaceMounted = false;
+  surface.inputOverlaySurfaceSession = '';
+  surface.sessionId = 'session-A';
+  surface.draftSessionId = 'session-A';
+  surface.snapshot = { sessionId: 'session-A', loading: true, blank: false };
+  surface.composerReady = true;
+  surface.composerSession = 'session-A';
+  surface.inputOverlayStateSessionReady = true;
+  surface.composerHydratingSession = '';
+  let mountTransitions = 0;
+  const update = () => {
+    const before = surface.inputOverlaySurfaceMounted;
+    surface.updateInputOverlaySurfaceMount();
+    if (!before && surface.inputOverlaySurfaceMounted) mountTransitions++;
+  };
+
+  // A matching session is still not ready while the Host snapshot is loading.
+  update();
+  assert.equal(surface.inputOverlaySurfaceMounted, false);
+  assert.equal(surface.inputOverlaySurfaceSession, 'session-A');
+  surface.snapshot = { sessionId: 'session-A', loading: false, blank: false };
+  surface.inputOverlayStateSessionReady = false;
+  update();
+  assert.equal(surface.inputOverlaySurfaceMounted, false, 'owner draft hydration must precede the first mount');
+  surface.composerHydratingSession = 'session-A';
+  surface.inputOverlayStateSessionReady = true;
+  update();
+  assert.equal(surface.inputOverlaySurfaceMounted, false, 'a session still hydrating must stay hidden');
+  surface.composerHydratingSession = '';
+  controlsVisible = false;
+  update();
+  assert.equal(surface.inputOverlaySurfaceMounted, false, 'hidden composer controls must not mount the surface');
+  controlsVisible = true;
+  update();
+  assert.equal(surface.inputOverlaySurfaceMounted, true, 'the exact hydrated session mounts when controls are visible');
+  assert.equal(mountTransitions, 1);
+
+  // Same-session snapshot loading, draft edits, and busy changes do not flicker
+  // the mounted surface or re-open its one-shot session attachment.
+  surface.snapshot = { sessionId: 'session-A', loading: true, busy: true, blank: false };
+  surface.draft = { text: 'edited draft', references: [] };
+  update();
+  surface.snapshot = { sessionId: 'session-A', loading: false, busy: false, blank: false };
+  update();
+  update();
+  assert.equal(surface.inputOverlaySurfaceMounted, true);
+  assert.equal(mountTransitions, 1, 'same-session loading and edits must not trigger another mount');
+
+  // A stale A document cannot leak into B. The surface waits for B's snapshot
+  // and owner hydration, then accepts B even when it is a valid blank session.
+  surface.sessionId = 'session-B';
+  surface.draftSessionId = 'session-B';
+  surface.composerSession = 'session-A';
+  surface.snapshot = { sessionId: 'session-A', loading: false, blank: false };
+  update();
+  assert.equal(surface.inputOverlaySurfaceMounted, false, 'old-session body must be hidden after selection changes');
+  surface.composerSession = 'session-B';
+  surface.snapshot = { sessionId: 'session-B', loading: false, blank: true };
+  surface.inputOverlayStateSessionReady = false;
+  surface.composerHydratingSession = 'session-B';
+  update();
+  assert.equal(surface.inputOverlaySurfaceMounted, false);
+  surface.inputOverlayStateSessionReady = true;
+  surface.composerHydratingSession = '';
+  update();
+  assert.equal(surface.inputOverlaySurfaceMounted, true, 'a ready blank conversation session remains supported');
+  assert.equal(mountTransitions, 2);
+
+  // An empty session or lost plugin launch URL tears down the old surface.
+  surface.sessionId = '';
+  surface.draftSessionId = '';
+  surface.composerSession = '';
+  surface.snapshot = { sessionId: '', loading: false, blank: true };
+  update();
+  assert.equal(surface.inputOverlaySurfaceMounted, false, 'empty-session reset must unmount the surface');
+  surface.sessionId = 'session-C';
+  surface.draftSessionId = 'session-C';
+  surface.composerSession = 'session-C';
+  surface.snapshot = { sessionId: 'session-C', loading: false, blank: true };
+  surface.inputOverlayStateSessionReady = true;
+  update();
+  assert.equal(surface.inputOverlaySurfaceMounted, true);
+  surface.pluginLaunchUrl = '';
+  update();
+  assert.equal(surface.inputOverlaySurfaceMounted, false, 'plugin URL loss must unmount the old surface');
+
+  // A valid blank session cannot bypass the Host-ready gate.
+  surface.pluginLaunchUrl = 'http://127.0.0.1:41231/plugins';
+  surface.sessionId = 'session-D';
+  surface.draftSessionId = 'session-D';
+  surface.composerSession = 'session-D';
+  surface.snapshot = { sessionId: 'session-D', loading: true, blank: true };
+  surface.inputOverlayStateSessionReady = true;
+  surface.composerHydratingSession = '';
+  update();
+  assert.equal(surface.inputOverlaySurfaceMounted, false);
+}
+
+function checkInputOverlayTimeoutRecovery(source) {
+  const modeStart = source.indexOf('  private inputOverlayMode(): boolean {');
+  const modeEnd = source.indexOf('\n  private fileActionsMode(): boolean {', modeStart);
+  const retryStart = source.indexOf('  private refreshInputOverlayRecoveryScope(): void {');
+  const retryEnd = source.indexOf('\n  private loadSurface(): void {', retryStart);
+  assert.ok(modeStart >= 0 && modeEnd > modeStart && retryStart >= 0 && retryEnd > retryStart,
+    'input-overlay timeout recovery methods must remain extractable');
+  const fragments = `${source.slice(modeStart, modeEnd)}\n${source.slice(retryStart, retryEnd)}`;
+  const makeSurface = () => {
+    const timers = [];
+    const loads = [];
+    const operations = [];
+    let restarts = 0;
+    const Surface = runInNewContext(stripTypeScriptTypes(
+      `class InputOverlayRecoverySurface {\n${fragments}\n}\nInputOverlayRecoverySurface`, { mode: 'strip' }), {
+        ...modeConstants,
+        STATE_LOADING: 'loading',
+        desktopNativePluginSurfaceMode: nativeModeFunction(source),
+        desktopNativePluginOrigin: (value) => {
+          try { return new URL(value).origin; } catch (_) { return ''; }
+        },
+        parseJson: (value) => { try { return JSON.parse(value); } catch (_) { return undefined; } },
+        getString: (value, key) => typeof value?.[key] === 'string' ? value[key] : undefined,
+        setTimeout: (run, delay) => {
+          const id = timers.length + 1;
+          timers.push({ id, run, delay, cancelled: false, fired: false });
+          return id;
+        },
+        clearTimeout: (id) => { const timer = timers.find((item) => item.id === id); if (timer) timer.cancelled = true; },
+      }, { timeout: 1000 });
+    const surface = new Surface();
+    surface.mode = 'input-overlay';
+    surface.alive = true;
+    surface.controllerAttached = true;
+    surface.hostVisible = true;
+    surface.launchUrl = 'https://qa.example/plugins';
+    surface.origin = 'https://qa.example';
+    surface.sessionId = 'session-A';
+    surface.inputOverlayState = JSON.stringify({ sessionId: 'session-A' });
+    surface.inputOverlayRecoveryScope = '';
+    surface.inputOverlayRecoveryUsed = false;
+    surface.inputOverlayReadyOnce = false;
+    surface.inputOverlayRecoveryPending = false;
+    surface.inputOverlayRecoveryTimer = -1;
+    surface.revision = 8;
+    surface.documentEpoch = 5;
+    surface.busy = true;
+    surface.readyDoc = true;
+    surface.bodyReady = true;
+    surface.surfaceState = 'loading';
+    surface.bridgeDeadline = 1234;
+    surface.inputOverlayRegions = [{ x: 2, y: 3, width: 4, height: 5 }];
+    surface.inputOverlayCaptureToken = 'captured-draft-token';
+    surface.inputOverlayStateAppliedGeneration = 7;
+    surface.inputOverlayStateAppliedEpoch = 5;
+    surface.inputOverlayStateSending = true;
+    surface.stop = () => {};
+    surface.controller = { loadUrl: (url) => { loads.push(url); } };
+    surface.restart = () => {
+      assert.equal(surface.launchUrl, 'https://qa.example/plugins', 'retry must reload the same Host URL');
+      assert.equal(surface.sessionId, 'session-A', 'retry must stay bound to the same session');
+      restarts++;
+    };
+    surface.captureInputOverlay = () => { operations.push('capture'); return ''; };
+    surface.insertInputOverlayText = () => { operations.push('insert'); return false; };
+    const activeTimers = () => timers.filter((timer) => !timer.cancelled && !timer.fired);
+    const runTimer = () => {
+      const timer = activeTimers()[0];
+      if (timer === undefined) return false;
+      timer.fired = true;
+      timer.run();
+      return true;
+    };
+    return { surface, timers, loads, operations, activeTimers, runTimer, restarts: () => restarts };
+  };
+
+  const recovery = makeSurface();
+  const surface = recovery.surface;
+  const originalRevision = surface.revision;
+  const originalEpoch = surface.documentEpoch;
+  assert.equal(surface.recoverInputOverlayTimeout(), true,
+    'an input-overlay first-ready timeout should request one recovery');
+  assert.deepEqual(recovery.loads, ['about:blank'], 'first recovery unloads the timed-out document only');
+  assert.equal(surface.documentEpoch, originalEpoch + 1);
+  assert.equal(surface.revision, originalRevision + 1);
+  assert.equal(surface.bodyReady, false);
+  assert.equal(surface.inputOverlayRegions.length, 0);
+  assert.equal(surface.inputOverlayCaptureToken, '');
+  assert.equal(surface.inputOverlayStateAppliedGeneration, -1);
+  assert.equal(surface.inputOverlayStateAppliedEpoch, -1);
+  assert.equal(surface.inputOverlayStateSending, false);
+  assert.equal(surface.inputOverlayRecoveryPending, true);
+  assert.equal(surface.inputOverlayRecoveryUsed, false);
+  assert.equal(surface.inputOverlayRecoveryScope, JSON.stringify(['https://qa.example', 'session-A']));
+  assert.equal(recovery.activeTimers().length, 1);
+  assert.equal(recovery.activeTimers()[0].delay, 350, 'recovery must be bounded and delayed');
+  assert.equal(surface.recoverInputOverlayTimeout(), false, 'a pending first retry cannot schedule another');
+  assert.equal(recovery.loads.length, 1);
+  assert.equal(recovery.activeTimers().length, 1);
+
+  // Hidden native surfaces retain one pending retry but cancel its timer;
+  // visibility restores one delayed retry for the same scope.
+  surface.hostVisible = false;
+  surface.cancelInputOverlayRecovery(false);
+  assert.equal(surface.inputOverlayRecoveryPending, true);
+  assert.equal(recovery.activeTimers().length, 0);
+  surface.hostVisible = true;
+  surface.schedulePendingInputOverlayRecovery();
+  assert.equal(recovery.activeTimers().length, 1);
+  assert.equal(recovery.runTimer(), true);
+  assert.equal(recovery.restarts(), 1, 'the matching pending scope restarts exactly once');
+  assert.equal(surface.inputOverlayRecoveryPending, false);
+  assert.equal(surface.inputOverlayRecoveryUsed, true);
+  assert.equal(surface.recoverInputOverlayTimeout(), false, 'a second timeout in the same scope is not retried');
+  assert.equal(recovery.restarts(), 1);
+  assert.deepEqual(recovery.operations, [], 'recovery must not replay capture or insert user operations');
+
+  const blockedCases = [
+    ['wrong mode', (s) => { s.mode = 'settings'; }],
+    ['not alive', (s) => { s.alive = false; }],
+    ['controller detached', (s) => { s.controllerAttached = false; }],
+    ['hidden surface', (s) => { s.hostVisible = false; }],
+    ['empty session', (s) => { s.sessionId = ''; }],
+    ['untrusted origin', (s) => { s.origin = 'https://other.example'; }],
+    ['state session mismatch', (s) => { s.inputOverlayState = JSON.stringify({ sessionId: 'session-B' }); }],
+  ];
+  for (const [label, configure] of blockedCases) {
+    const blocked = makeSurface();
+    configure(blocked.surface);
+    assert.equal(blocked.surface.recoverInputOverlayTimeout(), false, `${label} must not recover`);
+    assert.equal(blocked.loads.length, 0);
+    assert.equal(blocked.activeTimers().length, 0);
+  }
+
+  const alreadyReady = makeSurface();
+  alreadyReady.surface.inputOverlayRecoveryScope = JSON.stringify(['https://qa.example', 'session-A']);
+  alreadyReady.surface.inputOverlayReadyOnce = true;
+  assert.equal(alreadyReady.surface.recoverInputOverlayTimeout(), false,
+    'post-ready timeouts must use the normal failure path, not recover');
+  assert.equal(alreadyReady.loads.length, 0);
+
+  const changedScope = makeSurface();
+  changedScope.surface.recoverInputOverlayTimeout();
+  changedScope.surface.sessionId = 'session-B';
+  assert.equal(changedScope.runTimer(), true);
+  assert.equal(changedScope.restarts(), 0, 'a pending retry must not cross into another session');
+  assert.equal(changedScope.surface.inputOverlayRecoveryPending, false);
+  assert.equal(changedScope.activeTimers().length, 0);
+}
+
+function checkHiddenInputOverlayLoadTimeout(source) {
+  const fragment = (startMarker, endMarker, label) => {
+    const start = source.indexOf(startMarker);
+    const end = source.indexOf(endMarker, start);
+    assert.ok(start >= 0 && end > start, `${label} must stay extractable from production ArkTS`);
+    return source.slice(start, end);
+  };
+  const modeMethod = fragment('  private inputOverlayMode(): boolean {',
+    '\n  private fileActionsMode(): boolean {', 'input-overlay mode predicate');
+  const documentMethod = fragment('  private acceptDocument(href: string): boolean {',
+    '\n  private intercept(event: OnLoadInterceptEvent): boolean {', 'current-document origin check');
+  const recoveryMethods = fragment('  private deferInputOverlayTimeoutWhileHidden(): boolean {',
+    '\n  private cancelInputOverlayRecovery(clearPending: boolean): void {', 'hidden timeout deferral') + '\n' +
+    fragment('  private cancelInputOverlayRecovery(clearPending: boolean): void {',
+      '\n  private schedulePendingInputOverlayRecovery(): void {', 'pending recovery cancellation') + '\n' +
+    fragment('  private resumeInputOverlayAfterVisibility(): boolean {',
+      '\n  private cancelInputOverlayRecovery(clearPending: boolean): void {', 'visibility recovery decision');
+  const recoverySchedule = fragment('  private schedulePendingInputOverlayRecovery(): void {',
+    '\n  private recoverInputOverlayTimeout(): boolean {', 'bounded recovery scheduling');
+  const recoveryAttempt = fragment('  private recoverInputOverlayTimeout(): boolean {',
+    '\n  private loadSurface(): void {', 'one-shot timeout recovery');
+  const loadSurface = fragment('  private loadSurface(): void {',
+    '\n  /** 主文档只认「与启动地址同源、且不是空页 / srcdoc」。 */', 'native load timeout callback');
+  const visibleStartMarker = '    .onVisibleAreaChange([0.0, 1.0], (isVisible: boolean, ratio: number): void => {';
+  const visibleStart = source.indexOf(visibleStartMarker);
+  const visibleBodyStart = source.indexOf('{', visibleStart) + 1;
+  const visibleBodyEnd = source.indexOf('\n    })', visibleBodyStart);
+  assert.ok(visibleStart >= 0 && visibleBodyEnd > visibleBodyStart,
+    'input-overlay visibility transition callback must stay extractable');
+  const visibleAreaBody = source.slice(visibleBodyStart, visibleBodyEnd);
+  const methods = `${modeMethod}\n${documentMethod}\n${recoveryMethods}\n${recoverySchedule}\n${recoveryAttempt}\n` +
+    `${loadSurface}\nprivate visibleAreaChanged(isVisible: boolean, ratio: number): void {${visibleAreaBody}\n}`;
+  const createSurface = () => {
+    const timers = [];
+    let now = 0;
+    const Surface = runInNewContext(stripTypeScriptTypes(
+      `class HiddenTimeoutSurface {\n${methods}\n}\nHiddenTimeoutSurface`, { mode: 'strip' }), {
+        ...modeConstants,
+        STATE_LOADING: 'loading',
+        STATE_UNAVAILABLE: 'unavailable',
+        desktopNativePluginSurfaceMode: nativeModeFunction(source),
+        desktopNativePluginOrigin: (value) => {
+          try { return new URL(value).origin; } catch (_) { return ''; }
+        },
+        parseJson: (value) => { try { return JSON.parse(value); } catch (_) { return undefined; } },
+        getString: (value, key) => typeof value?.[key] === 'string' ? value[key] : undefined,
+        setTimeout: (run, delay) => {
+          const id = timers.length + 1;
+          timers.push({ id, run, delay, at: now + delay, cancelled: false, fired: false });
+          return id;
+        },
+        clearTimeout: (id) => { const timer = timers.find((item) => item.id === id); if (timer) timer.cancelled = true; },
+      }, { timeout: 1000 });
+    const surface = new Surface();
+    surface.mode = 'input-overlay';
+    surface.alive = true;
+    surface.controllerAttached = true;
+    surface.hostVisible = true;
+    surface.launchUrl = 'https://qa.example/plugins';
+    surface.shellUrl = 'https://qa.example/plugins';
+    surface.origin = 'https://qa.example';
+    surface.sessionId = 'session-A';
+    surface.readyDoc = false;
+    surface.surfaceState = 'loading';
+    surface.revision = 4;
+    surface.documentEpoch = 2;
+    surface.bridgeDeadline = 5000;
+    surface.inputOverlayTimeoutWhileHidden = false;
+    surface.inputOverlayRecoveryScope = JSON.stringify(['https://qa.example', 'session-A']);
+    surface.inputOverlayRecoveryUsed = false;
+    surface.inputOverlayReadyOnce = false;
+    surface.inputOverlayRecoveryPending = false;
+    surface.inputOverlayRecoveryTimer = -1;
+    surface.inputOverlayRegions = [];
+    surface.inputOverlayCaptureToken = '';
+    surface.inlineMode = () => false;
+    let recoveryCalls = 0;
+    let failCalls = 0;
+    let pollCalls = 0;
+    let pollingStarts = 0;
+    let stops = 0;
+    let restartCalls = 0;
+    const loaded = [];
+    surface.navigationTimeout = () => 20000;
+    surface.pageHost = () => true;
+    surface.stop = () => { stops++; };
+    surface.fail = () => { failCalls++; surface.readyDoc = false; surface.surfaceState = 'failed'; };
+    surface.recoverInputOverlayTimeout = () => { recoveryCalls++; return true; };
+    surface.schedulePendingInputOverlayRecovery = () => {};
+    surface.startPolling = () => { pollingStarts++; };
+    surface.poll = () => { pollCalls++; return Promise.resolve(); };
+    surface.controller = {
+      currentUrl: 'about:blank',
+      getUrl() { return this.currentUrl; },
+      loadUrl(value) { loaded.push(value); this.currentUrl = value; },
+    };
+    surface.restart = () => { restartCalls++; };
+    const activeTimers = () => timers.filter((item) => !item.cancelled && !item.fired);
+    const fireDelay = (delay) => {
+      const timer = activeTimers().find((item) => item.delay === delay);
+      if (timer === undefined) return false;
+      now = timer.at;
+      timer.fired = true;
+      timer.run();
+      return true;
+    };
+    const scheduleSynthetic = (run, delay) => {
+      const id = timers.length + 1;
+      timers.push({ id, run, delay, at: now + delay, cancelled: false, fired: false });
+      return id;
+    };
+    const setNow = (value) => { now = value; };
+    return { surface, timers, loaded, activeTimers, fireDelay, scheduleSynthetic, setNow, now: () => now,
+      recoveryCalls: () => recoveryCalls, failCalls: () => failCalls, pollCalls: () => pollCalls,
+      pollingStarts: () => pollingStarts, stops: () => stops, restartCalls: () => restartCalls };
+  };
+
+  const hidden = createSurface();
+  const surface = hidden.surface;
+  const revision = surface.revision;
+  const epoch = surface.documentEpoch;
+  surface.hostVisible = false;
+  surface.visibleAreaChanged(false, 0);
+  hidden.scheduleSynthetic(() => {
+    // Simulate onPageEnd at 5s; the native surface remains hidden so no snapshot poll starts.
+    surface.readyDoc = true;
+    surface.bridgeDeadline = 25535;
+  }, 5000);
+  surface.loadSurface();
+  assert.equal(hidden.fireDelay(50), true, 'the original surface request loads once');
+  assert.deepEqual(hidden.loaded, ['https://qa.example/plugins']);
+  assert.equal(hidden.fireDelay(5000), true);
+  assert.equal(hidden.now(), 5000);
+  assert.equal(surface.readyDoc, true);
+  assert.equal(hidden.stops(), 1);
+  assert.equal(hidden.pollCalls(), 0, 'hidden input-overlay does not poll in the background');
+  assert.equal(hidden.fireDelay(20000), true);
+  assert.equal(hidden.now(), 20000);
+  assert.equal(surface.bridgeDeadline - hidden.now(), 5535,
+    'the 20s load timeout occurs while a 5.535s bridge deadline remains');
+  assert.equal(surface.inputOverlayTimeoutWhileHidden, true);
+  assert.equal(surface.readyDoc, true, 'hidden load timeout must preserve the already-loaded document');
+  assert.equal(surface.documentEpoch, epoch);
+  assert.equal(surface.revision, revision);
+  assert.equal(surface.surfaceState, 'loading');
+  assert.equal(hidden.failCalls(), 0, 'a hidden bridge timeout must not discard the loaded document');
+  assert.equal(hidden.recoveryCalls(), 0, 'an existing hidden document must not be redundantly remounted');
+  assert.equal(hidden.activeTimers().length, 0);
+
+  hidden.setNow(20265);
+  surface.visibleAreaChanged(true, 1);
+  assert.equal(surface.inputOverlayTimeoutWhileHidden, false);
+  assert.equal(surface.readyDoc, true);
+  assert.equal(hidden.recoveryCalls(), 0, 'visibility return should inspect the existing document first');
+  assert.equal(hidden.pollingStarts(), 1);
+  assert.equal(hidden.pollCalls(), 1, 'the existing readyDoc is polled immediately on visibility return');
+  assert.equal(hidden.failCalls(), 0);
+  assert.equal(hidden.restartCalls(), 0);
+
+  const absent = createSurface();
+  absent.surface.loadSurface();
+  assert.equal(absent.fireDelay(50), true);
+  absent.surface.visibleAreaChanged(false, 0);
+  absent.surface.readyDoc = false; // no onPageEnd arrived before timeout.
+  assert.equal(absent.fireDelay(20000), true);
+  assert.equal(absent.surface.inputOverlayTimeoutWhileHidden, true);
+  assert.equal(absent.failCalls(), 0, 'hidden no-document timeout is deferred until visibility returns');
+  absent.surface.visibleAreaChanged(true, 1);
+  assert.equal(absent.recoveryCalls(), 1, 'a missing document takes the bounded recovery path');
+  assert.equal(absent.failCalls(), 0);
+  assert.equal(absent.pollCalls(), 0, 'visibility return with no document does not start background polling');
+  assert.equal(absent.pollingStarts(), 0);
+}
+
+function nativeModeFunction(source) {
+  const start = source.indexOf('export function desktopNativePluginSurfaceMode(value: string): string {');
+  const end = source.indexOf('\n}\n', start);
+  assert.ok(start >= 0 && end > start, 'desktop surface mode normalization must stay extractable');
+  const implementation = source.slice(start, end + 2).replace('export function ', 'function ');
+  return runInNewContext(stripTypeScriptTypes(`${implementation}\ndesktopNativePluginSurfaceMode`, { mode: 'strip' }), {
+    ...modeConstants,
+  }, { timeout: 1000 });
+}
+
 function runNextTimer(timers) {
   const timer = timers.find((item) => !item.done);
   if (timer === undefined) return false;
@@ -2747,6 +3577,12 @@ checkSessionHeaderPanelPatch();
 checkInputTriggerMenu(original);
 checkInputTriggerLateAdoption(original);
 checkInputTriggerSurfaceStartup(nativeSurface);
+checkInputOverlayProxyScope(nativeSurface);
+checkInputOverlayProxyMethods(nativeSurface);
+checkInputOverlaySnapshotScript(nativeSurface);
+checkInputOverlaySurfaceMount(conversationPane);
+checkInputOverlayTimeoutRecovery(nativeSurface);
+checkConversationInputOverlay(conversationPane);
 if (process.argv.includes('--self-test')) {
   const mutants = [
     original.replace('if (mode === MODE_SETTINGS || mode === MODE_GENERAL_EXTENSIONS) {', 'if (true) {'),
@@ -2917,6 +3753,99 @@ if (process.argv.includes('--self-test')) {
     'if (!snapshot.ready) { return; }');
   assert.ok(inputTriggerAppliesLateRows !== nativeSurface, 'expected input-trigger late revision guard mutation anchor was not found');
   assert.throws(() => checkInputTriggerSurfaceStartup(inputTriggerAppliesLateRows));
+  const inputOverlayProxyUnscoped = nativeSurface.replace(
+    'methodList: this.inputOverlayMode() ? INPUT_OVERLAY_PROXY_METHODS : [], controller: this.controller',
+    'methodList: INPUT_OVERLAY_PROXY_METHODS, controller: this.controller');
+  assert.ok(inputOverlayProxyUnscoped !== nativeSurface, 'expected input-overlay proxy scope mutation anchor was not found');
+  assert.throws(() => checkInputOverlayProxyScope(inputOverlayProxyUnscoped));
+  const inputOverlayCaptureUnscoped = nativeSurface.replace(
+    'if (!this.proxyInputOverlayCallerAllowed()) { return \'\'; }',
+    'if (false) { return \'\'; }');
+  assert.ok(inputOverlayCaptureUnscoped !== nativeSurface, 'expected input-overlay caller guard mutation anchor was not found');
+  assert.throws(() => checkInputOverlayProxyMethods(inputOverlayCaptureUnscoped));
+  const inputOverlayNoRevision = nativeSurface.replace(
+    'this.inputOverlayCaptureRevision !== this.revision || this.inputOverlayCaptureEpoch !== this.documentEpoch ||',
+    'false || this.inputOverlayCaptureEpoch !== this.documentEpoch ||');
+  assert.ok(inputOverlayNoRevision !== nativeSurface, 'expected input-overlay revision guard mutation anchor was not found');
+  assert.throws(() => checkInputOverlayProxyMethods(inputOverlayNoRevision));
+  const inputOverlayModeNotAllowed = nativeSurface.replace(
+    '  if (value === DESKTOP_NATIVE_PLUGIN_MODE_INPUT_OVERLAY) {\n' +
+      '    return DESKTOP_NATIVE_PLUGIN_MODE_INPUT_OVERLAY;\n' +
+      '  }\n', '');
+  assert.ok(inputOverlayModeNotAllowed !== nativeSurface, 'expected input-overlay mode allowlist mutation anchor was not found');
+  assert.throws(() => checkInputOverlayProxyScope(inputOverlayModeNotAllowed));
+  const inputOverlayBroadProxyObject = nativeSurface.replace(
+    '.javaScriptProxy({ object: this.inputOverlayBridge, name:',
+    '.javaScriptProxy({ object: this, name:');
+  assert.ok(inputOverlayBroadProxyObject !== nativeSurface, 'expected narrow input-overlay proxy object mutation anchor was not found');
+  assert.throws(() => checkInputOverlayProxyScope(inputOverlayBroadProxyObject));
+  const inputOverlaySnapshotDropsControls = nativeSurface.replace(
+    'controls: Array.isArray(value.controls) ? value.controls.slice(0, 32) : [],', 'controls: [],');
+  assert.ok(inputOverlaySnapshotDropsControls !== nativeSurface, 'expected input-overlay controls passthrough mutation anchor was not found');
+  assert.throws(() => checkInputOverlaySnapshotScript(inputOverlaySnapshotDropsControls));
+  const inputOverlaySnapshotDropsPortals = nativeSurface.replace(
+    'portals: Array.isArray(value.portals) ? value.portals.slice(0, 32) : [],', 'portals: [],');
+  assert.ok(inputOverlaySnapshotDropsPortals !== nativeSurface, 'expected input-overlay portals passthrough mutation anchor was not found');
+  assert.throws(() => checkInputOverlaySnapshotScript(inputOverlaySnapshotDropsPortals));
+  const paneInputOverlayNoRevision = conversationPane.replace(
+    'this.inputOverlayNativeRevision !== this.inputOverlayCaptureRevision ||', 'false ||');
+  assert.ok(paneInputOverlayNoRevision !== conversationPane, 'expected composer revision guard mutation anchor was not found');
+  assert.throws(() => checkConversationInputOverlay(paneInputOverlayNoRevision));
+  const paneInputOverlayAcceptsPreedit = conversationPane.replace(
+    'this.composerArgumentPreedit || !!this.composer.controller.getPreviewText()?.value',
+    'false || !!this.composer.controller.getPreviewText()?.value');
+  assert.ok(paneInputOverlayAcceptsPreedit !== conversationPane, 'expected composer preedit guard mutation anchor was not found');
+  assert.throws(() => checkConversationInputOverlay(paneInputOverlayAcceptsPreedit));
+  const paneInputOverlayFalseSuccess = conversationPane.replace(
+    'return this.replaceComposerRange(this.inputOverlayCaptureDraft.text, this.inputOverlayCaptureStart,\n' +
+      '        this.inputOverlayCaptureEnd, text, true, false);',
+    'this.replaceComposerRange(this.inputOverlayCaptureDraft.text, this.inputOverlayCaptureStart,\n' +
+      '        this.inputOverlayCaptureEnd, text, true, false);\n      return true;');
+  assert.ok(paneInputOverlayFalseSuccess !== conversationPane, 'expected composer insert result mutation anchor was not found');
+  assert.throws(() => checkConversationInputOverlay(paneInputOverlayFalseSuccess));
+  const paneInputOverlayReadsLiveBlurredCaret = conversationPane.replace(
+    'let editorStart: number = this.inputOverlaySelectionStart;',
+    'let editorStart: number = this.composer.controller.getCaretOffset();');
+  assert.ok(paneInputOverlayReadsLiveBlurredCaret !== conversationPane,
+    'expected pre-blur selection source mutation anchor was not found');
+  assert.throws(() => checkConversationInputOverlay(paneInputOverlayReadsLiveBlurredCaret));
+  const paneInputOverlayAllowsStaleSelectionGeneration = conversationPane
+    .replace('this.inputOverlayNativeRevision !== this.inputOverlayCaptureRevision ||', 'false ||')
+    .replace('this.inputOverlaySelectionRevision !== this.inputOverlayCaptureRevision ||', 'false ||')
+    .replace("    this.inputOverlayCaptureJson = '';\n    const selection = this.composer.controller.getSelection();",
+      '    const selection = this.composer.controller.getSelection();');
+  assert.ok(paneInputOverlayAllowsStaleSelectionGeneration !== conversationPane,
+    'expected stale selection generation mutation anchors were not found');
+  assert.throws(() => checkConversationInputOverlay(paneInputOverlayAllowsStaleSelectionGeneration));
+  const inputOverlayMountShowsStaleSession = conversationPane.replace(
+    'if (snapshotSession.length === 0 || snapshotSession !== this.sessionId || this.pluginLaunchUrl.length === 0) {',
+    'if (snapshotSession.length === 0 || this.pluginLaunchUrl.length === 0) {');
+  assert.ok(inputOverlayMountShowsStaleSession !== conversationPane,
+    'expected input-overlay session ownership gate mutation anchor was not found');
+  assert.throws(() => checkInputOverlaySurfaceMount(inputOverlayMountShowsStaleSession));
+  const inputOverlayMountBeforeHostReady = conversationPane.replace(
+    'this.composerHydratingSession !== snapshotSession &&\n      this.snapshot?.loading === false)',
+    'this.composerHydratingSession !== snapshotSession &&\n      true)');
+  assert.ok(inputOverlayMountBeforeHostReady !== conversationPane,
+    'expected input-overlay loading readiness gate mutation anchor was not found');
+  assert.throws(() => checkInputOverlaySurfaceMount(inputOverlayMountBeforeHostReady));
+  const inputOverlayMountBeforeHydration = conversationPane.replace(
+    'this.composerHydratingSession !== snapshotSession &&', 'true &&');
+  assert.ok(inputOverlayMountBeforeHydration !== conversationPane,
+    'expected input-overlay hydration readiness gate mutation anchor was not found');
+  assert.throws(() => checkInputOverlaySurfaceMount(inputOverlayMountBeforeHydration));
+  const inputOverlayRecoveryAfterReady = nativeSurface.replace(
+    '!this.inputOverlayReadyOnce && !this.inputOverlayRecoveryUsed && !this.inputOverlayRecoveryPending &&',
+    'true && !this.inputOverlayRecoveryUsed && !this.inputOverlayRecoveryPending &&');
+  assert.ok(inputOverlayRecoveryAfterReady !== nativeSurface,
+    'expected post-ready input-overlay recovery guard mutation anchor was not found');
+  assert.throws(() => checkInputOverlayTimeoutRecovery(inputOverlayRecoveryAfterReady));
+  const inputOverlayRecoveryUnlimited = nativeSurface.replace(
+    '!this.inputOverlayReadyOnce && !this.inputOverlayRecoveryUsed && !this.inputOverlayRecoveryPending &&',
+    '!this.inputOverlayReadyOnce && true && !this.inputOverlayRecoveryPending &&');
+  assert.ok(inputOverlayRecoveryUnlimited !== nativeSurface,
+    'expected bounded input-overlay retry count guard mutation anchor was not found');
+  assert.throws(() => checkInputOverlayTimeoutRecovery(inputOverlayRecoveryUnlimited));
   // 会话视图清理不再按登记身份归属 ⇒ 晚到的旧清理会清掉新登记，fixture 必须红。
   const staleCleanupClears = original.replace(
     'if (conversationViews.facts !== facts) return;',

@@ -6859,6 +6859,177 @@ const COMPOSER_DOCK_CSS = HERO_OPTIONS_CSS
 		COMPOSER_DOCK_SCOPE + ' [' + SESSION_PANEL_DOCK_ATTR + ']>*{min-width:0}'
 	].join('');
 
+/** 原版 conversation.input.overlay：保留 React 入口，壳层只显示精确会话的浮层和其 portals。 */
+const MODE_INPUT_OVERLAY = 'input-overlay';
+const INPUT_OVERLAY_ATTR = 'data-dshm-native-input-overlay';
+const INPUT_OVERLAY_GLOBAL = '__DSHM_NATIVE_PLUGIN_INPUT_OVERLAY__';
+const INPUT_OVERLAY_CLIENT_GLOBAL = '__DSHM_NATIVE_PLUGIN_INPUT_OVERLAY_CLIENT__';
+const INPUT_OVERLAY_ANCHOR_GLOBAL = '__DSHM_NATIVE_PLUGIN_INPUT_OVERLAY_ANCHOR__';
+const INPUT_OVERLAY_SCOPE = 'html[data-dshm-native-plugin-surface="' + MODE_INPUT_OVERLAY + '"]';
+const INPUT_OVERLAY_CSS = [
+	INPUT_OVERLAY_SCOPE + '{background:transparent!important}',
+	INPUT_OVERLAY_SCOPE + ' body{visibility:hidden!important;background:transparent!important}',
+	INPUT_OVERLAY_SCOPE + ' body > #root{visibility:hidden!important;opacity:0!important;pointer-events:none!important}',
+	INPUT_OVERLAY_SCOPE + ' [' + INPUT_OVERLAY_ATTR + ']{visibility:visible!important;overflow:visible!important;z-index:90!important}',
+	INPUT_OVERLAY_SCOPE + ' [' + INPUT_OVERLAY_ATTR + '][data-composer-card]{background:none!important;border:0!important;box-shadow:none!important;outline:0!important;filter:none!important;backdrop-filter:none!important;mask:none!important;-webkit-mask:none!important;box-sizing:border-box!important;pointer-events:none!important}',
+	INPUT_OVERLAY_SCOPE + ' [' + INPUT_OVERLAY_ATTR + '][data-composer-card]::before,'
+		+ INPUT_OVERLAY_SCOPE + ' [' + INPUT_OVERLAY_ATTR + '][data-composer-card]::after{content:none!important;display:none!important;visibility:hidden!important;background:none!important;box-shadow:none!important;border:0!important}',
+	INPUT_OVERLAY_SCOPE + ' [data-dshm-native-input-overlay-portal]{visibility:visible!important;position:fixed!important;z-index:100!important;box-sizing:border-box!important;max-width:calc(100vw - 16px)!important;max-height:calc(100vh - 64px)!important;pointer-events:none!important}',
+	INPUT_OVERLAY_SCOPE + ' [data-dshm-native-input-overlay][data-composer-card]{pointer-events:none!important}',
+	INPUT_OVERLAY_SCOPE + ' [data-dshm-native-input-overlay-portal] button,'
+		+ INPUT_OVERLAY_SCOPE + ' [data-dshm-native-input-overlay-portal] a,'
+		+ INPUT_OVERLAY_SCOPE + ' [data-dshm-native-input-overlay-portal] input,'
+		+ INPUT_OVERLAY_SCOPE + ' [data-dshm-native-input-overlay-portal] select,'
+		+ INPUT_OVERLAY_SCOPE + ' [data-dshm-native-input-overlay-portal] textarea,'
+		+ INPUT_OVERLAY_SCOPE + ' [data-dshm-native-input-overlay-portal] [role="button"],'
+		+ INPUT_OVERLAY_SCOPE + ' [data-dshm-native-input-overlay-portal] [tabindex]:not([tabindex="-1"]),'
+		+ INPUT_OVERLAY_SCOPE + ' [data-dshm-native-input-overlay] button,'
+		+ INPUT_OVERLAY_SCOPE + ' [data-dshm-native-input-overlay] a,'
+		+ INPUT_OVERLAY_SCOPE + ' [data-dshm-native-input-overlay] input,'
+		+ INPUT_OVERLAY_SCOPE + ' [data-dshm-native-input-overlay] select,'
+		+ INPUT_OVERLAY_SCOPE + ' [data-dshm-native-input-overlay] textarea,'
+		+ INPUT_OVERLAY_SCOPE + ' [data-dshm-native-input-overlay] [role="button"],'
+		+ INPUT_OVERLAY_SCOPE + ' [data-dshm-native-input-overlay] [tabindex]:not([tabindex="-1"]){pointer-events:auto!important}'
+].join('');
+
+function inputOverlaySnapshot(state) {
+	const bridge = globalThis[INPUT_OVERLAY_CLIENT_GLOBAL];
+	if (bridge !== null && typeof bridge === 'object' && bridge.sessionId === state.sessionId
+		&& typeof bridge.snapshot === 'function') {
+		try {
+			const value = bridge.snapshot();
+			if (value !== null && typeof value === 'object' && value.sessionId === state.sessionId) return value;
+		} catch (error) { /* snapshot polls retry against the live DOM */ }
+	}
+	return {
+		sessionId: state.sessionId,
+		ready: false,
+		error: state.error.length > 0 ? state.error : 'input-overlay-missing',
+		rootRect: state.anchor,
+		controls: [],
+		portals: []
+	};
+}
+
+function applyInputOverlayMode(ctx) {
+	activeMode = MODE_INPUT_OVERLAY;
+	const sessionId = readSessionId();
+	const state = {
+		sessionId,
+		opened: false,
+		error: sessionId.length > 0 ? '' : 'input-overlay-missing-session',
+		anchor: null
+	};
+	const bridge = {
+		mode: MODE_INPUT_OVERLAY,
+		sessionId,
+		snapshot() { return inputOverlaySnapshot(state); },
+		dismissIfOutside(x, y) {
+			if (!Number.isFinite(x) || !Number.isFinite(y) || state.sessionId.length === 0) return false;
+			const snapshot = inputOverlaySnapshot(state);
+			if (snapshot.sessionId !== state.sessionId || !Array.isArray(snapshot.portals)
+				|| !Array.isArray(snapshot.controls)) return false;
+			const regions = snapshot.portals.concat(snapshot.controls);
+			for (let i = 0; i < regions.length; i++) {
+				const rect = regions[i].rect;
+				if (rect && x >= rect.x && x <= rect.x + rect.width && y >= rect.y && y <= rect.y + rect.height) return false;
+			}
+			if (typeof document === 'undefined' || document.body === null) return false;
+			document.body.dispatchEvent(new Event('pointerdown', { bubbles: true, cancelable: true }));
+			return true;
+		},
+		setInputState(value) {
+			if (value === null || typeof value !== 'object' || value.sessionId !== sessionId
+				|| typeof value.draft !== 'string' || typeof value.busy !== 'boolean'
+				|| !Number.isSafeInteger(value.draftRev)) return false;
+			globalThis.__DSHM_NATIVE_PLUGIN_INPUT_OVERLAY_STATE__ = {
+				sessionId: value.sessionId, draft: value.draft, busy: value.busy, draftRev: value.draftRev
+			};
+			if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+				window.dispatchEvent(new Event('dshm-native-input-overlay-state'));
+			}
+			return true;
+		},
+		setAnchor(value) {
+			if (!isRecord(value) || !Number.isFinite(value.x) || !Number.isFinite(value.y)
+				|| !Number.isFinite(value.width) || !Number.isFinite(value.height)
+				|| value.width <= 0 || value.height <= 0) return false;
+			state.anchor = { x: value.x, y: value.y, width: value.width, height: value.height };
+			globalThis[INPUT_OVERLAY_ANCHOR_GLOBAL] = state.anchor;
+			const child = globalThis[INPUT_OVERLAY_CLIENT_GLOBAL];
+			return child !== null && typeof child === 'object' && child.sessionId === sessionId
+				&& typeof child.setAnchor === 'function' ? child.setAnchor(state.anchor) === true : true;
+		},
+		captureInputOverlay() {
+			const api = globalThis[INPUT_OVERLAY_GLOBAL];
+			return api !== null && typeof api === 'object' && typeof api.captureInputOverlay === 'function'
+				? api.captureInputOverlay() : '';
+		},
+		insertInputOverlayText(captureJson, text) {
+			const api = globalThis[INPUT_OVERLAY_GLOBAL];
+			return api !== null && typeof api === 'object' && typeof api.insertInputOverlayText === 'function'
+				? api.insertInputOverlayText(captureJson, text) === true : false;
+		}
+	};
+
+	ctx.effect(() => {
+		const root = typeof document !== 'undefined' && document !== null ? document.documentElement : null;
+		if (root !== null) root.setAttribute(MODE_ATTR, MODE_INPUT_OVERLAY);
+		globalThis[SURFACE_GLOBAL] = bridge;
+		let cssTag = null;
+		if (typeof document !== 'undefined' && document !== null && document.head) {
+			cssTag = document.createElement('style');
+			cssTag.dataset.plugin = PKG;
+			cssTag.dataset.pluginCss = CSS_TAG + '/input-overlay';
+			cssTag.textContent = INPUT_OVERLAY_CSS;
+			document.head.appendChild(cssTag);
+		}
+
+		let bindTimer = -1;
+		let observer = null;
+		const deadline = Date.now() + BIND_TIMEOUT_MS;
+		const stopBind = () => { if (bindTimer !== -1) { clearTimeout(bindTimer); bindTimer = -1; } };
+		const publish = () => notify();
+		const bind = () => {
+			bindTimer = -1;
+			if (state.sessionId.length === 0) return;
+			if (!state.opened) {
+				state.opened = openSessionOnce(state.sessionId) === true;
+				if (state.opened) state.error = '';
+			}
+			publish();
+			if (inputOverlaySnapshot(state).ready || Date.now() >= deadline) {
+				if (!inputOverlaySnapshot(state).ready && !state.opened && state.error.length === 0) {
+					state.error = 'input-overlay-session-not-ready';
+					publish();
+				}
+				return;
+			}
+			bindTimer = setTimeout(bind, OVERLAY_TICK_MS);
+		};
+		try {
+			if (typeof MutationObserver === 'function' && document !== null && document.body) {
+				observer = new MutationObserver(publish);
+				observer.observe(document.body, { childList: true, subtree: true, attributes: true,
+					attributeFilter: [INPUT_OVERLAY_ATTR, 'aria-hidden', 'role'] });
+			}
+		} catch (error) { /* snapshot polling remains available */ }
+		bind();
+		return () => {
+			stopBind();
+			if (observer !== null) { try { observer.disconnect(); } catch (error) { /* already disconnected */ } }
+			if (globalThis[SURFACE_GLOBAL] === bridge) delete globalThis[SURFACE_GLOBAL];
+			if (globalThis[INPUT_OVERLAY_ANCHOR_GLOBAL] === state.anchor) delete globalThis[INPUT_OVERLAY_ANCHOR_GLOBAL];
+			if (root !== null) root.removeAttribute(MODE_ATTR);
+			if (cssTag !== null && cssTag.parentNode) cssTag.parentNode.removeChild(cssTag);
+			state.sessionId = '';
+			state.opened = false;
+			state.error = '';
+			state.anchor = null;
+		};
+	}, PKG + ': native input overlay entry');
+}
+
 /**
  * 扫描唯一真实 composer dock 标记：marker 全页唯一、属性值逐字等于注入会话、
  * 容器内至少一项真正内容（复用 heroOptionsUsableContent），三者同时成立才 ready。
@@ -7285,6 +7456,10 @@ function apply(ctx) {
 	}
 	if (mode === MODE_COMPOSER_DOCK) {
 		applyComposerDockMode(ctx);
+		return;
+	}
+	if (mode === MODE_INPUT_OVERLAY) {
+		applyInputOverlayMode(ctx);
 		return;
 	}
 	if (mode === MODE_SIDEBAR_SESSION_DETAILS) {

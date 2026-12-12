@@ -55,6 +55,8 @@ import { patchNativePluginRightGuideServices } from './lib/native-plugin-right-g
 import { patchNativePluginConversationViews } from './lib/native-plugin-conversation-views.mjs';
 import { patchNativePluginHeroOptions } from './lib/native-plugin-hero-options.mjs';
 import { patchNativePluginComposerDock } from './lib/native-plugin-composer-dock.mjs';
+import { patchNativePluginInputOverlay } from './lib/native-plugin-input-overlay.mjs';
+import { patchNativeInputOverlayWelcome } from './lib/native-input-overlay-welcome.mjs';
 import { patchNativePluginSidebarSessionDetails } from './lib/native-plugin-sidebar-session-details.mjs';
 import { patchNativePluginAssistantActions } from './lib/native-plugin-assistant-actions.mjs';
 import { patchNativePluginAssistantHistory } from './lib/native-plugin-assistant-history.mjs';
@@ -6108,6 +6110,13 @@ patchNativePluginHeroOptions(STAGE, log);
    `<section>`；注册实参只在 `composer-dock` 时换组件，其它情况回落原版。
    两处锚点都唯一，否则 die。 */
 patchNativePluginComposerDock(STAGE, log);
+/* 原版会话输入浮层（mode `input-overlay`）：只包住 stock conversation.input.overlay，
+   将该 InputBar 已绑定的 session/useInput/inputActions 作为 owner props 最后合并；不另建
+   uiSession provider。React 控件与 portal 保持原样，JS 只提供快照与一次性 CAS 插入桥。 */
+patchNativePluginInputOverlay(STAGE, log);
+/* The passive preview notice mounts an inert app root. Skip only that notice in the
+   isolated input-overlay WebView; the official DeepSeek onboarding remains registered. */
+patchNativeInputOverlayWelcome(STAGE, log);
 patchNativePluginSidebarSessionDetails(STAGE, log);
 /* 原生助手消息操作面（mode `assistant-actions`）：ChatView 里挂无条件 useChat / useEffect
    （模式门只在 selector 与回调内部），目标 turn 只保留唯一 turn-tail 一条 flow entry 并清空

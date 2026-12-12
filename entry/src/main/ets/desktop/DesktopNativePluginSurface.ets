@@ -4,6 +4,8 @@ import { KeyCode } from '@kit.InputKit';
 import { url } from '@kit.ArkTS';
 import { emitter } from '@kit.BasicServicesKit';
 import { getArray, getBoolean, getNumber, getRecord, getString, parseJson } from 'connection';
+import { INPUT_OVERLAY_PROXY_METHODS } from 'dshcompat';
+import type { InputOverlayProxy } from 'dshcompat';
 import { installScopedWebDownloadDelegate } from 'platform';
 import { desktopWorkspaceSkinStorageSignalScript, DESKTOP_WORKSPACE_SKIN_STORAGE_EVENT,
   DESKTOP_WORKSPACE_SKIN_STORAGE_SIGNAL_PREFIX } from './DesktopWorkspaceSkinScript';
@@ -174,6 +176,8 @@ export const DESKTOP_NATIVE_PLUGIN_MODE_SESSION_PANEL: string = 'session-panel';
  * 会话与注入值不符时隐藏正文并等超时，绝不把别的会话的输入区扩展画出来。
  */
 export const DESKTOP_NATIVE_PLUGIN_MODE_COMPOSER_DOCK: string = 'composer-dock';
+/** 原版 conversation.input.overlay 全窗透明承载。 */
+export const DESKTOP_NATIVE_PLUGIN_MODE_INPUT_OVERLAY: string = 'input-overlay';
 /**
  * 通用扩展设置页：沿用 `settings` 的同源沙箱 ArkWeb 与主区外壳（标题 / 返回 / 失败重试），
  * 但目录与侧栏重复文本不画，空目录只落到一句简单本地化空文案。
@@ -245,6 +249,55 @@ interface DesktopNativeToastActionRegion {
   height: number;
 }
 
+class DesktopNativePluginInputOverlayBridge implements InputOverlayProxy {
+  private captureHandler: (() => string) | undefined = undefined;
+  private insertHandler: ((snapshot: string, text: string) => boolean) | undefined = undefined;
+
+  bind(capture: () => string, insert: (snapshot: string, text: string) => boolean): void {
+    this.captureHandler = capture;
+    this.insertHandler = insert;
+  }
+
+  captureInputOverlay(): string {
+    if (this.captureHandler === undefined) { return ''; }
+    return this.captureHandler();
+  }
+
+  insertInputOverlayText(snapshot: string, text: string): boolean {
+    if (this.insertHandler === undefined) { return false; }
+    return this.insertHandler(snapshot, text);
+  }
+}
+
+export interface DesktopNativeOverlayRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+function parseInputOverlayRegions(root: Object): DesktopNativeOverlayRect[] {
+  const controls: Object[] = getArray(root, 'controls') ?? [];
+  const portals: Object[] = getArray(root, 'portals') ?? [];
+  const rows: Object[] = controls.concat(portals);
+  const regions: DesktopNativeOverlayRect[] = [];
+  for (let index = 0; index < rows.length && regions.length < 32; index++) {
+    const rect: Object | undefined = getRecord(rows[index], 'rect');
+    if (rect === undefined) { continue; }
+    const x: number | undefined = getNumber(rect, 'x');
+    const y: number | undefined = getNumber(rect, 'y');
+    const width: number | undefined = getNumber(rect, 'width');
+    const height: number | undefined = getNumber(rect, 'height');
+    if (x === undefined || y === undefined || width === undefined || height === undefined ||
+      !Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(width) || !Number.isFinite(height) ||
+      width <= 0 || height <= 0 || width > 4096 || height > 4096 || Math.abs(x) > 16384 || Math.abs(y) > 16384) {
+      continue;
+    }
+    regions.push({ x: x, y: y, width: width, height: height });
+  }
+  return regions;
+}
+
 /** `snapshot()` 的归一化结果（字段缺失时一律按"未就绪"处理）。 */
 export interface DesktopNativePluginSnapshot {
   ready: boolean;
@@ -295,6 +348,7 @@ export interface DesktopNativePluginSnapshot {
   inputTriggerInsertText: string;
   inputTriggerInsertStart: number;
   inputTriggerInsertEnd: number;
+  inputOverlayRegions: DesktopNativeOverlayRect[];
 }
 
 export function emptyDesktopNativePluginSnapshot(): DesktopNativePluginSnapshot {
@@ -303,7 +357,7 @@ export function emptyDesktopNativePluginSnapshot(): DesktopNativePluginSnapshot 
     attachmentRequested: false, commandDraftKind: '', commandDraftText: '', commandDraftContinue: false,
     sessionId: '', sidebarAction: '', sidebarPrompt: '',
     dockTabMenuId: '', contentHeight: 0, inputTriggerRevision: -1,
-    inputTriggerInsertText: '', inputTriggerInsertStart: -1, inputTriggerInsertEnd: -1 };
+    inputTriggerInsertText: '', inputTriggerInsertStart: -1, inputTriggerInsertEnd: -1, inputOverlayRegions: [] };
 }
 
 /**
@@ -342,6 +396,9 @@ export function desktopNativePluginSurfaceMode(value: string): string {
   }
   if (value === DESKTOP_NATIVE_PLUGIN_MODE_INPUT_TRIGGER) {
     return DESKTOP_NATIVE_PLUGIN_MODE_INPUT_TRIGGER;
+  }
+  if (value === DESKTOP_NATIVE_PLUGIN_MODE_INPUT_OVERLAY) {
+    return DESKTOP_NATIVE_PLUGIN_MODE_INPUT_OVERLAY;
   }
   if (value === DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_MORE) {
     return DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_MORE;
@@ -873,7 +930,8 @@ export function parseDesktopNativePluginSnapshot(text: string): DesktopNativePlu
     sessionId: sessionId, sidebarAction: sidebarAction, sidebarPrompt: sidebarPrompt,
     dockTabMenuId: dockTabMenuId, contentHeight: contentHeight,
     inputTriggerRevision: inputTriggerRevision, inputTriggerInsertText: inputTriggerInsertText,
-    inputTriggerInsertStart: inputTriggerInsertStart, inputTriggerInsertEnd: inputTriggerInsertEnd };
+    inputTriggerInsertStart: inputTriggerInsertStart, inputTriggerInsertEnd: inputTriggerInsertEnd,
+    inputOverlayRegions: parseInputOverlayRegions(root) };
 }
 
 @Component
@@ -902,6 +960,9 @@ export struct DesktopNativePluginSurface {
   @Prop @Watch('inputTriggerChanged') inputTriggerCaret: number = -1;
   @Prop @Watch('inputTriggerChanged') inputTriggerRevision: number = -1;
   @Prop @Watch('inputTriggerChanged') inputTriggerPick: string = '';
+  @Prop @Watch('inputOverlayAnchorChanged') inputOverlayAnchor: string = '';
+  @Prop @Watch('inputOverlayStateChanged') inputOverlayState: string = '';
+  @Prop @Watch('inputOverlayDismissRequestChanged') inputOverlayDismissRequest: string = '';
   /**
    * 第三方菜单独占（仅 native-menu）：document start 以 boolean 写成
    * `globalThis.__DSHM_NATIVE_PLUGIN_THIRD_PARTY_MENU__`，仅当本形态且本开关为 true 时为 true，
@@ -932,6 +993,8 @@ export struct DesktopNativePluginSurface {
     (_sessionId: string, _revision: number, _rows: DesktopNativePluginMenuItem[]): void => {};
   onInputTriggerInsert: (sessionId: string, revision: number, start: number, end: number, text: string) => void =
     (_sessionId: string, _revision: number, _start: number, _end: number, _text: string): void => {};
+  onInputOverlayCapture: () => string = (): string => '';
+  onInputOverlayInsert: (snapshot: string, text: string) => boolean = (_snapshot: string, _text: string): boolean => false;
   /**
    * 侧栏 / 右侧「更多」里的精确动作（仅 sidebar-more / right-guide-more 调用）：
    * `browse-plugins` 的 prompt 恒为空串；`create-plugin` 附带原版本地化纯文本草稿（≤4096）。
@@ -1009,6 +1072,7 @@ export struct DesktopNativePluginSurface {
   @State private overlayVisible: boolean = false;
   @State private overlayInteractive: boolean = false;
   @State private overlayActionRegions: DesktopNativeToastActionRegion[] = [];
+  @State private inputOverlayRegions: DesktopNativeOverlayRect[] = [];
   /** 原生菜单当前浏览的父级路径（空 = 顶层）；子菜单按 parentId 取。 */
   @State private menuPath: string[] = [];
   /** 原生菜单的焦点 / 悬停行，用于高亮与键盘导航。 */
@@ -1020,6 +1084,8 @@ export struct DesktopNativePluginSurface {
   private controllerAttached: boolean = false;
 
   private readonly controller: webview.WebviewController = new webview.WebviewController();
+  private readonly inputOverlayBridge: DesktopNativePluginInputOverlayBridge =
+    new DesktopNativePluginInputOverlayBridge();
   /** 本 Web 的下载委托：Scoped 安装后留引用，避免被回收。 */
   private downloadDelegate: webview.WebDownloadDelegate | undefined = undefined;
   private alive: boolean = false;
@@ -1045,6 +1111,22 @@ export struct DesktopNativePluginSurface {
   private inputTriggerPickRevision: number = -1;
   private inputTriggerInsertConsumed: number = -1;
   private inputTriggerLastError: string = '';
+  private inputOverlayCaptureToken: string = '';
+  private inputOverlayCaptureRevision: number = -1;
+  private inputOverlayCaptureEpoch: number = -1;
+  private inputOverlayCaptureStateGeneration: number = -1;
+  private inputOverlayDismissHandledSerial: number = 0;
+  private inputOverlayStateGeneration: number = 0;
+  private inputOverlayStateAppliedGeneration: number = -1;
+  private inputOverlayStateAppliedEpoch: number = -1;
+  private inputOverlayStateRetryDeadline: number = 0;
+  private inputOverlayStateSending: boolean = false;
+  private inputOverlayRecoveryScope: string = '';
+  private inputOverlayRecoveryUsed: boolean = false;
+  private inputOverlayReadyOnce: boolean = false;
+  private inputOverlayRecoveryPending: boolean = false;
+  private inputOverlayRecoveryTimer: number = -1;
+  private inputOverlayTimeoutWhileHidden: boolean = false;
   /** file-actions 行内模式：同一文档世代只应用一次父级动作。 */
   private inlineMenuActionConsumed: boolean = false;
   private inlineMenuLegacyConsumed: boolean = false;
@@ -1054,6 +1136,8 @@ export struct DesktopNativePluginSurface {
 
   aboutToAppear(): void {
     this.alive = true;
+    this.inputOverlayBridge.bind((): string => this.captureInputOverlayFromProxy(),
+      (snapshot: string, text: string): boolean => this.insertInputOverlayTextFromProxy(snapshot, text));
     // 挂载周期 = 一次交接额度；文档重启（模式 / 会话变化）不重置。
     this.attachmentRequestConsumed = false;
     this.sidebarActionConsumed = false;
@@ -1065,6 +1149,7 @@ export struct DesktopNativePluginSurface {
     this.alive = false;
     this.controllerAttached = false;
     this.downloadDelegate = undefined;
+    this.cancelInputOverlayRecovery(true);
     this.stop();
     // 双世代同时作废：此刻可能还有一次 runJavaScript 在飞。
     this.documentEpoch++;
@@ -1096,6 +1181,119 @@ export struct DesktopNativePluginSurface {
     this.inputTriggerTrackRevision = -1;
     this.inputTriggerLastError = '';
     if (this.alive && this.readyDoc && this.inputTriggerMode()) { this.sendInputTriggerUpdate(); }
+  }
+
+  private proxyInputOverlayCallerAllowed(): boolean {
+    const currentUrl: string = this.controller.getUrl();
+    if (!this.alive || !this.controllerAttached || !this.readyDoc || !this.inputOverlayMode() ||
+      !this.bodyReady || !this.acceptDocument(currentUrl)) { return false; }
+    try {
+      const caller: string = this.controller.getLastJavascriptProxyCallingFrameUrl();
+      if (caller.length === 0 || caller !== currentUrl || url.URL.parseURL(caller).origin !== this.origin) { return false; }
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  private captureInputOverlayFromProxy(): string {
+    if (!this.proxyInputOverlayCallerAllowed()) { return ''; }
+    const token: string = this.onInputOverlayCapture();
+    if (token.length === 0 || token.length > 8192) { return ''; }
+    this.inputOverlayCaptureToken = token;
+    this.inputOverlayCaptureRevision = this.revision;
+    this.inputOverlayCaptureEpoch = this.documentEpoch;
+    this.inputOverlayCaptureStateGeneration = this.inputOverlayStateGeneration;
+    return token;
+  }
+
+  private insertInputOverlayTextFromProxy(snapshot: string, text: string): boolean {
+    if (snapshot.length === 0 || snapshot !== this.inputOverlayCaptureToken || text.length > 4096 ||
+      this.inputOverlayCaptureRevision !== this.revision || this.inputOverlayCaptureEpoch !== this.documentEpoch ||
+      this.inputOverlayCaptureStateGeneration !== this.inputOverlayStateGeneration ||
+      !this.proxyInputOverlayCallerAllowed()) {
+      this.inputOverlayCaptureToken = '';
+      return false;
+    }
+    this.inputOverlayCaptureToken = '';
+    return this.onInputOverlayInsert(snapshot, text);
+  }
+
+  private inputOverlayAnchorChanged(): void {
+    if (!this.alive || !this.readyDoc || !this.inputOverlayMode() || this.inputOverlayAnchor.length === 0) { return; }
+    const run: number = this.revision;
+    const epoch: number = this.documentEpoch;
+    const script: string = `(function(){try{if(window!==window.top||window.location.origin!==${JSON.stringify(this.origin)})return false;` +
+      `var api=globalThis.__DSHM_NATIVE_PLUGIN_SURFACE__;return !!api&&api.mode==="input-overlay"&&` +
+      `typeof api.setAnchor==="function"&&api.setAnchor(${this.inputOverlayAnchor})}catch(err){return false}})()`;
+    this.controller.runJavaScript(script).then((_result: string): void => {
+      if (!this.current(run, epoch)) { return; }
+    }).catch((): void => {});
+  }
+
+  private inputOverlayStateChanged(): void {
+    if (!this.inputOverlayMode() || this.inputOverlayState.length === 0) { return; }
+    this.inputOverlayStateGeneration++;
+    this.inputOverlayStateRetryDeadline = this.readyDoc ? Date.now() + this.navigationTimeout() : 0;
+    this.inputOverlayCaptureToken = '';
+    this.sendInputOverlayStateIfNeeded();
+  }
+
+  private sendInputOverlayStateIfNeeded(): void {
+    if (!this.alive || !this.controllerAttached || !this.readyDoc || !this.inputOverlayMode() ||
+      this.inputOverlayState.length === 0 || this.inputOverlayStateSending ||
+      (this.inputOverlayStateRetryDeadline > 0 && Date.now() >= this.inputOverlayStateRetryDeadline &&
+        (this.inputOverlayStateAppliedGeneration !== this.inputOverlayStateGeneration ||
+          this.inputOverlayStateAppliedEpoch !== this.documentEpoch)) ||
+      (this.inputOverlayStateAppliedGeneration === this.inputOverlayStateGeneration &&
+        this.inputOverlayStateAppliedEpoch === this.documentEpoch)) { return; }
+    const state: Object | undefined = parseJson(this.inputOverlayState);
+    if (getString(state, 'sessionId') !== this.sessionId || this.sessionId.length === 0) { return; }
+    let documentUrl: string = '';
+    try { documentUrl = this.controller.getUrl(); } catch (_) { return; }
+    if (!this.acceptDocument(documentUrl)) { return; }
+    const run: number = this.revision;
+    const epoch: number = this.documentEpoch;
+    const generation: number = this.inputOverlayStateGeneration;
+    const exactUrl: string = JSON.stringify(documentUrl);
+    this.inputOverlayStateSending = true;
+    const script: string = `(function(){try{if(window!==window.top||window.location.origin!==${JSON.stringify(this.origin)}||` +
+      `window.location.href!==${exactUrl})return false;` +
+      `var api=globalThis.__DSHM_NATIVE_PLUGIN_SURFACE__;return !!api&&api.mode==="input-overlay"&&` +
+      `api.sessionId===${JSON.stringify(this.sessionId)}&&` +
+      `typeof api.setInputState==="function"&&api.setInputState(${this.inputOverlayState})}catch(err){return false}})()`;
+    this.controller.runJavaScript(script).then((_result: string): void => {
+      this.inputOverlayStateSending = false;
+      if (!this.current(run, epoch)) { return; }
+      if (generation === this.inputOverlayStateGeneration && _result === 'true') {
+        this.inputOverlayStateAppliedGeneration = generation;
+        this.inputOverlayStateAppliedEpoch = epoch;
+      }
+    }).catch((): void => {
+      this.inputOverlayStateSending = false;
+    });
+  }
+
+  private inputOverlayDismissRequestChanged(): void {
+    const request: Object | undefined = parseJson(this.inputOverlayDismissRequest);
+    const serial: number = getNumber(request, 'serial') ?? -1;
+    const x: number = getNumber(request, 'x') ?? -1;
+    const y: number = getNumber(request, 'y') ?? -1;
+    if (!this.alive || !this.readyDoc || !this.inputOverlayMode() || !this.bodyReady ||
+      !Number.isSafeInteger(serial) || serial <= this.inputOverlayDismissHandledSerial ||
+      !Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0 ||
+      !this.acceptDocument(this.controller.getUrl())) { return; }
+    this.inputOverlayDismissHandledSerial = serial;
+    const run: number = this.revision;
+    const epoch: number = this.documentEpoch;
+    const session: string = JSON.stringify(this.sessionId);
+    const script: string = `(function(){try{if(window!==window.top||window.location.origin!==${JSON.stringify(this.origin)})return false;` +
+      `var api=globalThis.__DSHM_NATIVE_PLUGIN_SURFACE__;return !!api&&api.mode==="input-overlay"&&` +
+      `api.sessionId===${session}&&typeof api.dismissIfOutside==="function"&&api.dismissIfOutside(${x},${y})===true` +
+      `}catch(err){return false}})()`;
+    this.controller.runJavaScript(script).then((_result: string): void => {
+      if (!this.current(run, epoch)) { return; }
+    }).catch((): void => {});
   }
 
   private thirdPartyMenuOnlyChanged(): void {
@@ -1145,6 +1343,8 @@ export struct DesktopNativePluginSurface {
   }
 
   private restart(): void {
+    this.refreshInputOverlayRecoveryScope();
+    this.cancelInputOverlayRecovery(false);
     this.stop();
     this.documentEpoch++;
     this.revision++;
@@ -1273,7 +1473,7 @@ export struct DesktopNativePluginSurface {
       mode === DESKTOP_NATIVE_PLUGIN_MODE_CONVERSATION_VIEWS ||
       mode === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_HEADER || mode === DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY ||
       mode === DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU || mode === DESKTOP_NATIVE_PLUGIN_MODE_COMMAND_MENU ||
-      mode === DESKTOP_NATIVE_PLUGIN_MODE_INPUT_TRIGGER ||
+      mode === DESKTOP_NATIVE_PLUGIN_MODE_INPUT_TRIGGER || this.inputOverlayMode() ||
       this.assistantActionsMode() || this.optionsOverlayMode() || this.sidebarMoreMode() ||
       this.sessionPanelMode();
   }
@@ -1373,6 +1573,10 @@ export struct DesktopNativePluginSurface {
     return desktopNativePluginSurfaceMode(this.mode) === DESKTOP_NATIVE_PLUGIN_MODE_INPUT_TRIGGER;
   }
 
+  private inputOverlayMode(): boolean {
+    return desktopNativePluginSurfaceMode(this.mode) === DESKTOP_NATIVE_PLUGIN_MODE_INPUT_OVERLAY;
+  }
+
   private fileActionsMode(): boolean {
     return desktopNativePluginSurfaceMode(this.mode) === DESKTOP_NATIVE_PLUGIN_MODE_FILE_ACTIONS;
   }
@@ -1385,7 +1589,7 @@ export struct DesktopNativePluginSurface {
   /** 工作台浮层共用"无原生标题、透明底、失败卡"的外壳。 */
   private overlayMode(): boolean {
     return this.shellOverlayMode() || this.nativeMenuMode() || this.commandMenuMode() ||
-      this.inputTriggerMode() ||
+      this.inputTriggerMode() || this.inputOverlayMode() ||
       this.assistantActionsMode() || this.optionsOverlayMode() || this.sidebarMoreMode() || this.fileViewerMode() ||
       this.sessionPanelMode();
   }
@@ -1396,6 +1600,93 @@ export struct DesktopNativePluginSurface {
 
   private navigationTimeout(): number {
     return this.pageHost() ? 20000 : 15000;
+  }
+
+  private refreshInputOverlayRecoveryScope(): void {
+    const origin: string = desktopNativePluginOrigin(this.launchUrl);
+    const scope: string = this.inputOverlayMode() && origin.length > 0 && this.sessionId.length > 0 ?
+      JSON.stringify([origin, this.sessionId]) : '';
+    if (scope === this.inputOverlayRecoveryScope) { return; }
+    this.cancelInputOverlayRecovery(true);
+    this.inputOverlayRecoveryScope = scope;
+    this.inputOverlayRecoveryUsed = false;
+    this.inputOverlayReadyOnce = false;
+    this.inputOverlayTimeoutWhileHidden = false;
+  }
+
+  private deferInputOverlayTimeoutWhileHidden(): boolean {
+    if (!this.inputOverlayMode() || this.hostVisible) { return false; }
+    this.inputOverlayTimeoutWhileHidden = true;
+    return true;
+  }
+
+  /** Return true only when a missing document was handled by bounded recovery/failure. */
+  private resumeInputOverlayAfterVisibility(): boolean {
+    if (!this.inputOverlayMode() || !this.inputOverlayTimeoutWhileHidden) { return false; }
+    let docAccepted: boolean = false;
+    try { docAccepted = this.acceptDocument(this.controller.getUrl()); } catch (_) {}
+    if (this.readyDoc && docAccepted) {
+      this.inputOverlayTimeoutWhileHidden = false;
+      return false;
+    }
+    this.inputOverlayTimeoutWhileHidden = false;
+    if (!this.recoverInputOverlayTimeout()) { this.fail(); }
+    return true;
+  }
+
+  private cancelInputOverlayRecovery(clearPending: boolean): void {
+    if (this.inputOverlayRecoveryTimer !== -1) {
+      clearTimeout(this.inputOverlayRecoveryTimer);
+      this.inputOverlayRecoveryTimer = -1;
+    }
+    if (clearPending) { this.inputOverlayRecoveryPending = false; }
+  }
+
+  private schedulePendingInputOverlayRecovery(): void {
+    if (!this.inputOverlayRecoveryPending || this.inputOverlayRecoveryTimer !== -1 || !this.alive ||
+      !this.hostVisible || this.controllerAttached === false || !this.inputOverlayMode() ||
+      this.inputOverlayReadyOnce || this.inputOverlayRecoveryUsed) { return; }
+    const scope: string = this.inputOverlayRecoveryScope;
+    if (scope.length === 0) { this.inputOverlayRecoveryPending = false; return; }
+    this.inputOverlayRecoveryTimer = setTimeout((): void => {
+      this.inputOverlayRecoveryTimer = -1;
+      this.refreshInputOverlayRecoveryScope();
+      if (!this.inputOverlayRecoveryPending || !this.alive || !this.controllerAttached || !this.hostVisible ||
+        !this.inputOverlayMode() || this.inputOverlayReadyOnce || this.inputOverlayRecoveryUsed ||
+        scope !== this.inputOverlayRecoveryScope || this.sessionId.length === 0 ||
+        desktopNativePluginOrigin(this.launchUrl).length === 0) { return; }
+      this.inputOverlayRecoveryPending = false;
+      this.inputOverlayRecoveryUsed = true;
+      this.restart();
+    }, 350);
+  }
+
+  private recoverInputOverlayTimeout(): boolean {
+    this.refreshInputOverlayRecoveryScope();
+    const state: Object | undefined = parseJson(this.inputOverlayState);
+    const stateSessionMatch: boolean = this.sessionId.length > 0 && getString(state, 'sessionId') === this.sessionId;
+    const validHost: boolean = this.origin.length > 0 && this.origin === desktopNativePluginOrigin(this.launchUrl);
+    const allowed: boolean = this.inputOverlayMode() && this.alive && this.controllerAttached && this.hostVisible &&
+      !this.inputOverlayReadyOnce && !this.inputOverlayRecoveryUsed && !this.inputOverlayRecoveryPending &&
+      this.sessionId.length > 0 && validHost && stateSessionMatch;
+    if (!allowed) { return false; }
+    this.inputOverlayRecoveryPending = true;
+    this.stop();
+    this.documentEpoch++;
+    this.revision++;
+    this.busy = false;
+    this.readyDoc = false;
+    this.bodyReady = false;
+    this.inputOverlayRegions = [];
+    this.inputOverlayCaptureToken = '';
+    this.inputOverlayStateAppliedGeneration = -1;
+    this.inputOverlayStateAppliedEpoch = -1;
+    this.inputOverlayStateSending = false;
+    this.bridgeDeadline = 0;
+    this.surfaceState = STATE_LOADING;
+    try { this.controller.loadUrl('about:blank'); } catch (_) {}
+    this.schedulePendingInputOverlayRecovery();
+    return true;
   }
 
   private loadSurface(): void {
@@ -1412,6 +1703,8 @@ export struct DesktopNativePluginSurface {
     }, 50);
     setTimeout((): void => {
       if (this.alive && revision === this.revision && this.surfaceState === STATE_LOADING) {
+        if (this.deferInputOverlayTimeoutWhileHidden()) { return; }
+        if (this.recoverInputOverlayTimeout()) { return; }
         hilog.warn(0x0D5A, 'DshNativePlugin', 'Embedded plugin settings did not become ready');
         this.fail();
       }
@@ -1487,7 +1780,8 @@ export struct DesktopNativePluginSurface {
       hostMode === DESKTOP_NATIVE_PLUGIN_MODE_HERO_OPTIONS ||
       hostMode === DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_SESSION_DETAILS ||
       hostMode === DESKTOP_NATIVE_PLUGIN_MODE_SESSION_PANEL ||
-      hostMode === DESKTOP_NATIVE_PLUGIN_MODE_COMPOSER_DOCK ?
+      hostMode === DESKTOP_NATIVE_PLUGIN_MODE_COMPOSER_DOCK ||
+      hostMode === DESKTOP_NATIVE_PLUGIN_MODE_INPUT_OVERLAY ?
       `globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__ = ${session};` : '';
     const menuTarget: string = hostMode === DESKTOP_NATIVE_PLUGIN_MODE_SHELL_OVERLAY ||
       hostMode === DESKTOP_NATIVE_PLUGIN_MODE_NATIVE_MENU ?
@@ -1512,6 +1806,11 @@ export struct DesktopNativePluginSurface {
     // 输入区引导位只属于命令菜单；其它模式既不写 true 也不写 false。
     const commandLeading: string = hostMode === DESKTOP_NATIVE_PLUGIN_MODE_COMMAND_MENU ?
       `globalThis.__DSHM_NATIVE_PLUGIN_COMMAND_LEADING__ = ${this.commandLeading ? 'true' : 'false'};` : '';
+    const overlayHostOrigin: string = JSON.stringify(this.origin);
+    const inputOverlayAnchor: string = hostMode === DESKTOP_NATIVE_PLUGIN_MODE_INPUT_OVERLAY && this.inputOverlayAnchor.length > 0 ?
+      `if(window.location.origin===${overlayHostOrigin})globalThis.__DSHM_NATIVE_PLUGIN_INPUT_OVERLAY_ANCHOR__ = ${this.inputOverlayAnchor};` : '';
+    const inputOverlayState: string = hostMode === DESKTOP_NATIVE_PLUGIN_MODE_INPUT_OVERLAY && this.inputOverlayState.length > 0 ?
+      `if(window.location.origin===${overlayHostOrigin})globalThis.__DSHM_NATIVE_PLUGIN_INPUT_OVERLAY_STATE__ = ${this.inputOverlayState};` : '';
     const fileTarget: string = this.fileViewerMode() && this.fileTargetJson.length > 0 ?
       `globalThis.__DSHM_NATIVE_PLUGIN_FILE_TARGET__ = ${this.fileTargetJson};` : '';
     const fileAction: string = this.fileActionsMode() && this.fileActionJson.length > 0 ?
@@ -1526,6 +1825,8 @@ export struct DesktopNativePluginSurface {
       ${assistantTargetAssignment}
       ${actionCardId}
       ${commandLeading}
+      ${inputOverlayAnchor}
+      ${inputOverlayState}
       ${fileTarget}
       ${fileAction}
     } catch (err) {} }`;
@@ -1554,6 +1855,7 @@ export struct DesktopNativePluginSurface {
     const origin: string = JSON.stringify(this.origin);
     const requireFileViewer: string = this.fileViewerMode() ? 'true' : 'false';
     const requireFileActions: string = this.fileActionsMode() ? 'true' : 'false';
+    const requireInputOverlay: string = this.inputOverlayMode() ? 'true' : 'false';
     // generalInline 才测量原版通用内容的自然高度；其它模式脚本逐字保持原样。
     const measureInline: string = this.inlineMode() ? 'true' : 'false';
     const empty: string = JSON.stringify({ ready: false, sections: [], selected: "", closeRequested: false,
@@ -1569,6 +1871,7 @@ export struct DesktopNativePluginSurface {
         var api = globalThis.__DSHM_NATIVE_PLUGIN_SURFACE__;
         if (!api || typeof api.snapshot !== "function" || (${requireFileViewer} && api.mode !== "file-viewer") ||
             (${this.inputTriggerMode() ? 'true' : 'false'} && api.mode !== "input-trigger-menu") ||
+            (${requireInputOverlay} && api.mode !== "input-overlay") ||
             (${requireFileActions} && api.mode !== "file-actions")) {
           return ${JSON.stringify(empty)};
         }
@@ -1667,6 +1970,8 @@ export struct DesktopNativePluginSurface {
         }
         return JSON.stringify({
           ready: value.ready === true,
+          controls: Array.isArray(value.controls) ? value.controls.slice(0, 32) : [],
+          portals: Array.isArray(value.portals) ? value.portals.slice(0, 32) : [],
           sections: sections,
           selected: typeof value.selected === "string" ? value.selected : "",
           closeRequested: value.closeRequested === true,
@@ -1807,12 +2112,16 @@ export struct DesktopNativePluginSurface {
       }
       this.consume(text);
       if (this.surfaceState === STATE_LOADING && Date.now() >= this.bridgeDeadline) {
+        if (this.deferInputOverlayTimeoutWhileHidden()) { return; }
+        if (this.recoverInputOverlayTimeout()) { return; }
         this.fail();
       }
     } catch (_) {
       // 探针失败不改页面状态：多半是 api 还没挂上，下一拍再读。
       // 但"一直读不到"要有上限：超过桥接期限就落到失败卡，给出重试入口。
       if (this.current(run, epoch) && this.surfaceState === STATE_LOADING && Date.now() >= this.bridgeDeadline) {
+        if (this.deferInputOverlayTimeoutWhileHidden()) { return; }
+        if (this.recoverInputOverlayTimeout()) { return; }
         this.fail();
       }
     } finally {
@@ -1824,6 +2133,22 @@ export struct DesktopNativePluginSurface {
     const snapshot: DesktopNativePluginSnapshot = parseDesktopNativePluginSnapshot(text);
     if (this.inputTriggerMode()) {
       this.consumeInputTrigger(snapshot);
+      return;
+    }
+    if (this.inputOverlayMode()) {
+      this.sendInputOverlayStateIfNeeded();
+      const snapshotSessionMatch: boolean = this.sessionId.length > 0 && snapshot.sessionId === this.sessionId;
+      const exact: boolean = snapshotSessionMatch && snapshot.ready &&
+        snapshot.error.length === 0;
+      if (exact) {
+        this.inputOverlayReadyOnce = true;
+        this.inputOverlayTimeoutWhileHidden = false;
+        this.cancelInputOverlayRecovery(true);
+      }
+      this.bodyReady = exact;
+      this.inputOverlayRegions = exact ? snapshot.inputOverlayRegions : [];
+      this.surfaceState = exact ? STATE_READY : STATE_LOADING;
+      if (!exact) { this.inputOverlayCaptureToken = ''; }
       return;
     }
     if (this.nativeMenuMode() && this.inlineActionMenuMode() && snapshot.sessionId !== this.sessionId) {
@@ -2482,6 +2807,7 @@ export struct DesktopNativePluginSurface {
   }
 
   private fail(): void {
+    this.inputOverlayTimeoutWhileHidden = false;
     this.stop();
     this.documentEpoch++;
     this.revision++;
@@ -2508,6 +2834,7 @@ export struct DesktopNativePluginSurface {
     this.menuHover = '';
     this.originalFallbackOnce = false;
     this.surfaceState = STATE_FAILED;
+    this.cancelInputOverlayRecovery(true);
     if ((this.fileViewerMode() || this.inlineActionMenuMode()) && !this.closedOnce) {
       this.closedOnce = true;
       this.onClose();
@@ -3211,7 +3538,7 @@ export struct DesktopNativePluginSurface {
       return this.overlayVisible ? 1 : 0;
     }
     // 助手消息操作面只在"这条消息的目标 + 会话"都对上时露出；否则等超时。
-    if (this.assistantActionsMode() || this.optionsOverlayMode() || this.sessionPanelMode()) {
+    if (this.inputOverlayMode() || this.assistantActionsMode() || this.optionsOverlayMode() || this.sessionPanelMode()) {
       return this.bodyReady ? 1 : 0;
     }
     // 会话视图只看正文快照：禁用后页面回落到原版普通聊天，绝不能再露出这一层。
@@ -3232,6 +3559,9 @@ export struct DesktopNativePluginSurface {
       return this.overlayVisible && (this.overlayInteractive || this.toastHasActionRegions()) ?
         HitTestMode.Default : HitTestMode.None;
     }
+    if (this.inputOverlayMode()) {
+      return this.bodyReady && this.inputOverlayRegions.length > 0 ? HitTestMode.Default : HitTestMode.None;
+    }
     if (this.assistantActionsMode() || this.optionsOverlayMode() || this.sessionPanelMode()) {
       return this.bodyReady ? HitTestMode.Default : HitTestMode.None;
     }
@@ -3250,7 +3580,7 @@ export struct DesktopNativePluginSurface {
     if (this.nativeMenuMode() || this.commandMenuMode()) {
       return this.overlayVisible;
     }
-    if (this.assistantActionsMode() || this.optionsOverlayMode() || this.sessionPanelMode()) {
+    if (this.inputOverlayMode() || this.assistantActionsMode() || this.optionsOverlayMode() || this.sessionPanelMode()) {
       return this.bodyReady;
     }
     if (this.conversationViewsMode()) {
@@ -3273,6 +3603,9 @@ export struct DesktopNativePluginSurface {
     if (this.inlineMode()) { return this.inlineInteractive(); }
     if (this.nativeMenuMode() || this.commandMenuMode()) {
       return this.overlayVisible && (this.overlayInteractive || this.toastHasActionRegions());
+    }
+    if (this.inputOverlayMode()) {
+      return this.bodyReady && this.inputOverlayRegions.length > 0;
     }
     if (this.assistantActionsMode() || this.optionsOverlayMode() || this.sessionPanelMode()) {
       return this.bodyReady;
@@ -3297,6 +3630,11 @@ export struct DesktopNativePluginSurface {
   }
 
   private overlayResponseRegion(): Rectangle | Rectangle[] {
+    if (this.inputOverlayMode()) {
+      return this.inputOverlayRegions.map((region: DesktopNativeOverlayRect): Rectangle => ({
+        x: region.x, y: region.y, width: region.width, height: region.height
+      }));
+    }
     if (!this.toastHasActionRegions()) {
       return { x: 0, y: 0, width: '100%', height: '100%' };
     }
@@ -3311,7 +3649,8 @@ export struct DesktopNativePluginSurface {
   @Builder
   private pageWeb() {
     Web({ src: 'about:blank', controller: this.controller,
-      incognitoMode: !(this.shareOriginalWebStorage && this.mode === DESKTOP_NATIVE_PLUGIN_MODE_SETTINGS) })
+      incognitoMode: !(this.inputOverlayMode() || (this.shareOriginalWebStorage &&
+        this.mode === DESKTOP_NATIVE_PLUGIN_MODE_SETTINGS)) })
       .key('desktopNativePluginSurfacePage')
       .darkMode(WebDarkMode.Auto)
       .forceDarkAccess(false)
@@ -3325,6 +3664,8 @@ export struct DesktopNativePluginSurface {
       .focusable(this.webFocusable())
       .accessibilityLevel(this.webAccessible() ? 'auto' : 'no-hide-descendants')
       .javaScriptAccess(true)
+      .javaScriptProxy({ object: this.inputOverlayBridge, name: '__DSHM_NATIVE_PLUGIN_INPUT_OVERLAY__',
+        methodList: this.inputOverlayMode() ? INPUT_OVERLAY_PROXY_METHODS : [], controller: this.controller })
       .domStorageAccess(true)
       .databaseAccess(false)
       .fileAccess(false)
@@ -3363,7 +3704,10 @@ export struct DesktopNativePluginSurface {
         this.readyDoc = true;
         this.bridgeDeadline = Date.now() + (this.pageHost() ?
           this.navigationTimeout() : BRIDGE_TIMEOUT_MS);
+        this.inputOverlayStateRetryDeadline = this.inputOverlayMode() ? this.bridgeDeadline : 0;
         this.installScopedDownloadDelegate();
+        this.inputOverlayAnchorChanged();
+        this.sendInputOverlayStateIfNeeded();
         if (this.inputTriggerMode()) { this.sendInputTriggerUpdate(); }
         this.startPolling();
         this.poll().catch((): void => {});
@@ -3663,23 +4007,29 @@ export struct DesktopNativePluginSurface {
         if (this.surfaceState !== STATE_UNAVAILABLE) {
           this.pageWeb()
         }
-        if (!this.fileViewerMode() && !this.inlineMode() && !this.inlineActionMenuMode()) { this.statusOverlay() }
+        if (!this.inputOverlayMode() && !this.fileViewerMode() && !this.inlineMode() &&
+          !this.inlineActionMenuMode()) { this.statusOverlay() }
       }
       .width('100%').layoutWeight(1)
-      .hitTestBehavior(this.inlineActionMenuMode() || this.toastOverlayOnly() ? HitTestMode.None : HitTestMode.Default)
+      .hitTestBehavior(this.inputOverlayMode() ? HitTestMode.Transparent :
+        (this.inlineActionMenuMode() || this.toastOverlayOnly() ? HitTestMode.None : HitTestMode.Default))
     }
     .width('100%').height(this.inlineMode() ? this.inlineLayoutHeight() : '100%')
     .backgroundColor(this.pageBackground())
     // 被动提示的容器不参与命中，ArkWeb 仍能接收按钮区域内的点击。
     // 行内形态整层透明、不参与命中，只由原版 Web 按既有 webHitTest / hot regions 接管。
-    .hitTestBehavior(this.inlineActionMenuMode() || this.toastOverlayOnly() ? HitTestMode.None :
-      (this.overlayMode() && this.surfaceState !== STATE_READY ? HitTestMode.Transparent : HitTestMode.Default))
+    .hitTestBehavior(this.inputOverlayMode() ? HitTestMode.Transparent :
+      (this.inlineActionMenuMode() || this.toastOverlayOnly() ? HitTestMode.None :
+        (this.overlayMode() && this.surfaceState !== STATE_READY ? HitTestMode.Transparent : HitTestMode.Default)))
     .onVisibleAreaChange([0.0, 1.0], (isVisible: boolean, ratio: number): void => {
       this.hostVisible = isVisible || ratio > 0;
       if (this.hostVisible || this.inlineMode()) {
+        if (this.hostVisible && this.resumeInputOverlayAfterVisibility()) { return; }
+        if (this.hostVisible) { this.schedulePendingInputOverlayRecovery(); }
         this.startPolling();
         this.poll().catch((): void => {});
       } else {
+        this.cancelInputOverlayRecovery(false);
         this.stop();
       }
     })

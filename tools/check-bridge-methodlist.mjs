@@ -32,6 +32,9 @@ const FILES = {
   entry: 'entry/src/main/ets/pages/WebApp.ets',
   phone: 'phone/src/main/ets/pages/WebApp.ets',
 };
+const INPUT_OVERLAY_CONTRACT = 'dshcompat/src/main/ets/InputOverlayProxy.ets';
+const INPUT_OVERLAY_SURFACE = 'entry/src/main/ets/desktop/DesktopNativePluginSurface.ets';
+const INPUT_OVERLAY_METHODS = ['captureInputOverlay', 'insertInputOverlayText'];
 
 function judge(src) {
   const problems = [];
@@ -95,9 +98,79 @@ function judge(src) {
   return problems;
 }
 
+/**
+ * The composer overlay is a desktop-only, deliberately tiny synchronous API.
+ * Keep the typed dshcompat contract, the entry JS proxy and its methodList in
+ * lockstep; the phone shell must never inherit these methods by accident.
+ */
+function judgeInputOverlay(surfaceSrc, contract, entrySrc, phoneSrc) {
+  const problems = [];
+  const interfaceMatch = contract.match(/export interface InputOverlayProxy\s*\{([\s\S]*?)\n\}/);
+  const exportedMethods = contract.match(/export const INPUT_OVERLAY_PROXY_METHODS: string\[\] = \[([\s\S]*?)\];/);
+  if (interfaceMatch === null || exportedMethods === null) {
+    return ['dshcompat 缺少显式 InputOverlayProxy 接口或方法白名单'];
+  }
+  const typed = Array.from(interfaceMatch[1].matchAll(/^\s*([a-zA-Z]+)\s*\(/gm), (m) => m[1]);
+  const allowlisted = Array.from(exportedMethods[1].matchAll(/'([a-zA-Z]+)'/g), (m) => m[1]);
+  if (typed.join(',') !== INPUT_OVERLAY_METHODS.join(',')) {
+    problems.push(`InputOverlayProxy 必须且只能声明 ${INPUT_OVERLAY_METHODS.join(', ')}`);
+  }
+  if (!/captureInputOverlay\s*\(\s*\)\s*:\s*string\s*;/.test(interfaceMatch[1]) ||
+      !/insertInputOverlayText\s*\(\s*snapshot:\s*string,\s*text:\s*string\s*\)\s*:\s*boolean\s*;/.test(interfaceMatch[1])) {
+    problems.push('InputOverlayProxy 的两项签名必须与 capture string / insert(snapshot, text): boolean 契约一致');
+  }
+  if (allowlisted.join(',') !== INPUT_OVERLAY_METHODS.join(',')) {
+    problems.push(`INPUT_OVERLAY_PROXY_METHODS 必须且只能登记 ${INPUT_OVERLAY_METHODS.join(', ')}`);
+  }
+  const bridgeField = /private readonly inputOverlayBridge:\s*DesktopNativePluginInputOverlayBridge\s*=\s*new DesktopNativePluginInputOverlayBridge\(\)/.test(surfaceSrc);
+  const bridgeClass = surfaceSrc.match(/class DesktopNativePluginInputOverlayBridge implements InputOverlayProxy\s*\{([\s\S]*?)\n\}/);
+  if (!bridgeField || bridgeClass === null) {
+    problems.push('DesktopNativePluginSurface 必须以 InputOverlayProxy 类型保存单独桥对象');
+  } else {
+    const bridgeBody = bridgeClass[1];
+    const methodsInSurface = Array.from(bridgeBody.matchAll(/^\s*(captureInputOverlay|insertInputOverlayText)\s*\(/gm), (m) => m[1]);
+    if (methodsInSurface.join(',') !== INPUT_OVERLAY_METHODS.join(',')) {
+      problems.push('overlay bridge 必须且只能暴露契约里的两个方法');
+    }
+    if (!/captureInputOverlay\(\)\s*:\s*string\s*\{/.test(bridgeBody)) {
+      problems.push('captureInputOverlay 签名必须为 (): string');
+    }
+    if (!/insertInputOverlayText\(snapshot:\s*string,\s*text:\s*string\)\s*:\s*boolean\s*\{/.test(bridgeBody)) {
+      problems.push('insertInputOverlayText 签名必须为 (snapshot: string, text: string): boolean');
+    }
+  }
+  const proxyBlocks = Array.from(surfaceSrc.matchAll(/\.javaScriptProxy\s*\(\s*\{([\s\S]*?)\}\s*\)/g), (m) => m[1]);
+  const proxyBlock = proxyBlocks.find((body) => /name:\s*'__DSHM_NATIVE_PLUGIN_INPUT_OVERLAY__'/.test(body));
+  if (proxyBlock === undefined) {
+    problems.push('overlay 必须单独注册为 __DSHM_NATIVE_PLUGIN_INPUT_OVERLAY__，methodList 只含契约两项');
+  } else {
+    const methodListMatch = proxyBlock.match(/methodList:\s*this\.inputOverlayMode\(\)\s*\?\s*INPUT_OVERLAY_PROXY_METHODS\s*:\s*\[\](?=\s*[,}])/);
+    const registered = methodListMatch === null ? [] : allowlisted;
+    if (registered.join(',') !== INPUT_OVERLAY_METHODS.join(',')) {
+      problems.push('overlay JSProxy methodList 必须且只能包含契约两项');
+    }
+  }
+  if (!/import\s*\{[^}]*INPUT_OVERLAY_PROXY_METHODS[^}]*\}\s*from\s*'dshcompat'/.test(surfaceSrc)) {
+    problems.push('DesktopNativePluginSurface 必须从 dshcompat 引入输入浮层方法白名单');
+  }
+  if (!/export const DESKTOP_NATIVE_PLUGIN_MODE_INPUT_OVERLAY:\s*string\s*=\s*'input-overlay'/.test(surfaceSrc) ||
+      !/private inputOverlayMode\(\): boolean\s*\{\s*return desktopNativePluginSurfaceMode\(this\.mode\) === DESKTOP_NATIVE_PLUGIN_MODE_INPUT_OVERLAY;/.test(surfaceSrc)) {
+    problems.push('overlay proxy 必须由 desktop native plugin 的 input-overlay 模式明确启用');
+  }
+  for (const [mod, src] of [['entry', entrySrc], ['phone', phoneSrc]]) {
+    for (const name of INPUT_OVERLAY_METHODS) {
+      const ml = src.match(/methodList:\s*\[([^\]]*)\]/);
+      if (ml && ml[1].includes(`'${name}'`)) problems.push(`[${mod}] 旧 __DSHM_BRIDGES__ 不得登记 ${name}`);
+    }
+  }
+  return problems;
+}
+
 const selfTest = process.argv.includes('--self-test');
 const srcs = {};
 const problems = [];
+const inputOverlayContract = readFileSync(join(ROOT, INPUT_OVERLAY_CONTRACT), 'utf8');
+const inputOverlaySurface = readFileSync(join(ROOT, INPUT_OVERLAY_SURFACE), 'utf8');
 /*
  * 【2026-11-16 追加：生成清单比对】methodList 与 bridges 是两份人工清单，
  * 漂移方向有两个（漏登记 / 多定义）。定义侧已由 gen-bridge-methods.mjs 生成清单，
@@ -118,6 +191,7 @@ for (const [mod, rel] of Object.entries(FILES)) {
     problems.push(`[${mod}] ${p}`);
   }
 }
+problems.push(...judgeInputOverlay(inputOverlaySurface, inputOverlayContract, srcs.entry, srcs.phone));
 
 if (!selfTest) {
   if (problems.length > 0) {
@@ -132,15 +206,27 @@ if (!selfTest) {
 /* 自检：删掉 entry 的 platformPcMode 必须判红 */
 let ok = true;
 console.log('--self-test：变异体必须判红 --');
-const baseline = judge(srcs.entry);
+const baseline = judge(srcs.entry).concat(
+  judgeInputOverlay(inputOverlaySurface, inputOverlayContract, srcs.entry, srcs.phone));
 console.log(`  基线：${baseline.length} 处问题（应为 0）`);
 if (baseline.length !== 0) { ok = false; }
 for (const [label, mutated] of [
-  ['删掉 methodList 的 platformPcMode', srcs.entry.replace("'platformForm', 'platformPcMode',", "'platformForm',")],
+  ['删掉 methodList 的 platformPcMode', srcs.entry.replace(/(methodList:\s*\[[^\]]*)'platformPcMode',/, '$1')],
   ['删掉桥探测退避（每拍硬打桥）', srcs.entry.replace(/bridgeMiss = Math\.min\(bridgeMiss \+ 1, 4\);\s*\n\s*bridgeRetryAt = now \+ Math\.pow\(2, bridgeMiss\) \* 500;/g, '')],
   ['删掉 phone 云同步桥定义但保留 methodList', srcs.phone.replace(/\s*,'cloudSyncState': \(\): string => this\.cloudSyncStateJson\(\)/, '').replace(/\s*,'cloudSyncAction': \(action: string\): string => this\.cloudSyncAction\(action\)/, '')],
 ]) {
   const judged = judge(mutated);
+  const red = judged.length > 0;
+  console.log(`  ${red ? '✅' : '❌'} ${label} ⇒ ${red ? `判红（${judged.length} 处）` : '未判红（门禁没牙）'}`);
+  if (!red) { ok = false; }
+}
+for (const [label, mutatedSurface, mutatedContract, mutatedEntry, mutatedPhone] of [
+  ['删掉 overlay proxy capture 方法', inputOverlaySurface.replace(/^\s*captureInputOverlay\(\): string \{[\s\S]*?^\s*\}\n/m, ''), inputOverlayContract, srcs.entry, srcs.phone],
+  ['改坏 overlay insert 参数类型', inputOverlaySurface.replace('insertInputOverlayText(snapshot: string, text: string): boolean {', 'insertInputOverlayText(snapshot: string, text: number): boolean {'), inputOverlayContract, srcs.entry, srcs.phone],
+  ['把新 API 并入旧 DSHM_BRIDGES methodList', inputOverlaySurface, inputOverlayContract, srcs.entry.replace(/methodList:\s*\[([^\]]*)\]/, (whole, list) => whole.replace(list, `${list}, 'captureInputOverlay'`)), srcs.phone],
+  ['向 dshcompat 加入泛化方法', inputOverlaySurface, inputOverlayContract.replace('  /** Capture', '  genericCall(name: string): string;\n  /** Capture'), srcs.entry, srcs.phone],
+]) {
+  const judged = judgeInputOverlay(mutatedSurface, mutatedContract, mutatedEntry, mutatedPhone);
   const red = judged.length > 0;
   console.log(`  ${red ? '✅' : '❌'} ${label} ⇒ ${red ? `判红（${judged.length} 处）` : '未判红（门禁没牙）'}`);
   if (!red) { ok = false; }
