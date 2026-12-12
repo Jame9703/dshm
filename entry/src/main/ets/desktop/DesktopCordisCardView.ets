@@ -239,7 +239,10 @@ export struct DesktopCordisCardView {
         this.Output()
       }
       if (this.webRequired) {
-        Button($r('app.string.desktop_cordis_open_web'), { buttonStyle: ButtonStyleMode.TEXTUAL })
+        // 客户端半包待激活 ⇒ 主区直接承载它自己的客户端页（原生面板），不必整窗跌回 WebUI；
+        // 需要人工审批那条仍写「在 WebUI 中打开」，审批语义只在原版页面里完整。
+        Button(this.reading === 'client' ? $r('app.string.desktop_cordis_open_panel') :
+          $r('app.string.desktop_cordis_open_web'), { buttonStyle: ButtonStyleMode.TEXTUAL })
           .key('desktopCordisCardOpenWeb-' + this.card?.id).height(30).fontSize(12)
           .onClick((): void => { this.openWeb(); })
       }

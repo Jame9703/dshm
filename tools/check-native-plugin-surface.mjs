@@ -2433,6 +2433,59 @@ function checkSidebarSessionRowSurface(source) {
 }
 
 /*
+ * cordis 自定义客户端页（主区 `main-panel` 定向）：
+ *   · 定向键是插件 id，页面侧按客户端半包的模块 id `dyn/<pluginId>` **精确匹配**——
+ *     runner 用 `moduleIdOf(id) => dyn/${id}` 载入，槽位条目的 `entry.module` 就是这个 id；
+ *   · 一个都没匹配到时报 `cordis-panel-pending`（可自愈的等待态），**绝不退成目录第一条**，
+ *     否则会把别的插件的面板当成它的客户端页；
+ *   · 原生侧只在 `main-panel` 形态注入这个键，等待期保持加载态并顺延桥接期限，不落失败卡。
+ */
+function checkCordisPanelTarget(source, nativeSource) {
+  assert.ok(source.includes("const CORDIS_PLUGIN_GLOBAL = '__DSHM_NATIVE_PLUGIN_SURFACE_CORDIS_PLUGIN__';"),
+    'the cordis target global must stay a named constant');
+  assert.ok(source.includes("const CORDIS_MODULE_PREFIX = 'dyn/';"),
+    'the cordis client-half module prefix must stay dyn/');
+  assert.ok(source.includes('cordis: \'\','),
+    'the main-panel state must carry the cordis target');
+  assert.ok(source.includes('const wantModule = panel.cordis.length > 0 ? CORDIS_MODULE_PREFIX + panel.cordis : \'\';'),
+    'the panel catalog must derive the wanted module from the cordis target');
+  assert.ok(source.includes('return rows.filter((row) => row.module === wantModule)'),
+    'the panel catalog must keep only the targeted plugin client half');
+  assert.ok(source.includes('\tif (panel.cordis.length > 0) {\n' +
+    '\t\t// cordis 定向：目录已被收窄成该插件客户端半包注册的那一条，选中它（没有就等）。'),
+    'the cordis selection must win over a stale native panel id');
+  const pendingAnchor = source.indexOf('} else if (panel.cordis.length > 0) {');
+  const notReadyAnchor = source.indexOf("} else if (panel.target.length > 0) {\n\t\tnext = 'panel-not-ready';");
+  assert.ok(pendingAnchor > 0 && notReadyAnchor > pendingAnchor,
+    'a missing cordis panel must report its own pending state before the generic not-ready ones');
+  assert.ok(source.includes("next = 'cordis-panel-pending';"),
+    'the cordis pending state must stay named');
+  assert.ok(source.includes('panel.cordis = readCordisPlugin();'),
+    'the main-panel mode must read the native cordis target at start');
+  assert.ok(source.includes("panel.cordis = '';"),
+    'the main-panel mode must clear the cordis target on dispose');
+
+  assert.ok(nativeSource.includes("@Prop @Watch('cordisChanged') cordisPlugin: string = '';"),
+    'the surface must watch the cordis target so a new plugin reloads the page');
+  assert.ok(nativeSource.includes('private cordisChanged(): void {\n    this.restart();\n  }'),
+    'switching the cordis target must restart the surface');
+  assert.ok(nativeSource.includes("hostMode === DESKTOP_NATIVE_PLUGIN_MODE_MAIN_PANEL &&\n" +
+    '      this.cordisPlugin.trim().length > 0 ?'),
+    'the cordis target may only be injected in the main-panel form');
+  assert.ok(nativeSource.includes('globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_CORDIS_PLUGIN__ = ${JSON.stringify(this.cordisPlugin)};'),
+    'the injected cordis target must be the exact plugin id');
+  assert.ok(nativeSource.includes("snapshot.error === 'cordis-panel-pending') {\n" +
+    '      if (!this.cordisPending) { this.cordisPending = true; }\n' +
+    '      this.bridgeDeadline = Date.now() + this.navigationTimeout();'),
+    'the pending cordis panel must keep loading and extend the bridge deadline');
+  assert.ok(nativeSource.includes('if (this.cordisPending) {\n' +
+    '      // 目标插件的客户端页还没挂上'),
+    'the pending state must own the loading copy');
+  assert.ok(nativeSource.includes('this.cordisPending = false;\n    this.bodyReady = false;'),
+    'a restart must drop the pending state');
+}
+
+/*
  * 输入区扩展面（mode `composer-dock`）：
  *   · 只按精确注入会话打开一次原版会话（`__DSHM_OPEN_WORKSPACE_SESSION__`），
  *     有界重试也只复用这一次，绝不重开；
@@ -3974,6 +4027,7 @@ checkHeroOptions(original);
 checkSidebarSessionDetails(original);
 checkSidebarSessionRow(original);
 checkSidebarSessionRowSurface(nativeSurface);
+checkCordisPanelTarget(original, nativeSurface);
 checkComposerDock(original);
 checkNativeMenuCapturedTargets(original);
 checkShellOverlayCapturedTargets(original);
@@ -4318,6 +4372,33 @@ if (process.argv.includes('--self-test')) {
     '    if (this.inputOverlayMode() || this.rowProjectionMode()) {\n      if (this.inputOverlayRegions.length === 0) {');
   assert.ok(rowReusesInputRegions !== nativeSurface, 'expected row projection region mutation anchor was not found');
   assert.throws(() => checkSidebarSessionRowSurface(rowReusesInputRegions));
+
+  // cordis 定向：退成"目录第一条"、或等待态被抹平、或原生不续期，都必须红。
+  const cordisFallsBack = original.replace(
+    'return rows.filter((row) => row.module === wantModule)',
+    'return rows');
+  assert.ok(cordisFallsBack !== original, 'expected cordis catalog filter mutation anchor was not found');
+  assert.throws(() => checkCordisPanelTarget(cordisFallsBack, nativeSurface));
+  const cordisNoPending = original.replace("\t} else if (panel.cordis.length > 0) {", '\t} else if (false) {');
+  assert.ok(cordisNoPending !== original, 'expected cordis pending mutation anchor was not found');
+  assert.throws(() => checkCordisPanelTarget(cordisNoPending, nativeSurface));
+  const cordisInjectedEverywhere = nativeSurface.replace(
+    "hostMode === DESKTOP_NATIVE_PLUGIN_MODE_MAIN_PANEL &&\n      this.cordisPlugin.trim().length > 0 ?",
+    "this.cordisPlugin.trim().length > 0 ?");
+  assert.ok(cordisInjectedEverywhere !== nativeSurface,
+    'expected cordis injection mutation anchor was not found');
+  assert.throws(() => checkCordisPanelTarget(original, cordisInjectedEverywhere));
+  const cordisNoDeadline = nativeSurface.replace(
+    '      this.bridgeDeadline = Date.now() + this.navigationTimeout();\n      return;',
+    '      return;');
+  assert.ok(cordisNoDeadline !== nativeSurface, 'expected cordis deadline mutation anchor was not found');
+  assert.throws(() => checkCordisPanelTarget(original, cordisNoDeadline));
+  const cordisNoTimestampReload = nativeSurface.replace(
+    'private cordisChanged(): void {\n    this.restart();\n  }',
+    'private cordisChanged(): void {\n    this.stop();\n  }');
+  assert.ok(cordisNoTimestampReload !== nativeSurface,
+    'expected cordis watch mutation anchor was not found');
+  assert.throws(() => checkCordisPanelTarget(original, cordisNoTimestampReload));
   // 投影卡回到 incognito ⇒ 公告每挂一次重弹，行骨架拿不到，必须红。
   const rowIncognito = nativeSurface.replace(
     'incognitoMode: !(this.inputOverlayMode() || this.rowProjectionMode() ||',

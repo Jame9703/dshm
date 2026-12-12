@@ -2347,6 +2347,10 @@
       "value": "Open in WebUI"
     },
     {
+      "name": "desktop_cordis_open_panel",
+      "value": "Open client page"
+    },
+    {
       "name": "desktop_cordis_approve_version",
       "value": "Allow this version only"
     },

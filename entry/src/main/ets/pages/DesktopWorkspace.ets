@@ -726,6 +726,14 @@ struct DesktopWorkspace {
   private settingsWebIntent: string = '';
   @State @Watch('onPanelChanged') private panel: string = 'session';
   /**
+   * 主区承载 **cordis 插件自定义客户端页**时的定向键（pluginId）。
+   *
+   * 非空 ⇒ 主区那份 `main-panel` 只认这个插件客户端半包（`dyn/<pluginId>`）注册的面板；
+   * 空串 ⇒ 保持原来的"插件面板目录第一条"行为。只在从 cordis 插件卡进入时写入，
+   * 面板切换 / 关闭 / 换会话都由既有 `onPanelChanged` 与关闭回调清空。
+   */
+  @State private cordisPanelPlugin: string = '';
+  /**
    * 原版插件**全局菜单**浮层的归属会话：非空即在工作台顶层挂载一份同源 ArkWeb 宿主，
    * 空串 = 未打开（组件整棵销毁，WebView 不常驻）。切会话 / 换宿主 / 面板切换都会清零。
    */
@@ -1345,6 +1353,9 @@ struct DesktopWorkspace {
 
   private onPanelChanged(): void {
     if (this.panel !== 'session') { this.closePluginShellOverlay(); this.clearDirectWorkspaceBodyHandoff(); }
+    // cordis 定向只属于"从插件卡打开的那一次"：离开主区面板即作废，
+    // 下次进插件面板仍回到原来的目录第一条。
+    if (this.panel !== 'plugin-panels') { this.cordisPanelPlugin = ''; }
     if (this.panel !== 'plugins') { this.rememberedPlugin = undefined; }
     if (this.panel !== 'schedule') { this.rememberedSchedule = undefined; }
     this.rememberLocalPage();
@@ -9524,6 +9535,22 @@ struct DesktopWorkspace {
   /** 从 WebUI 带回的滚动比例；喂给会话面板后由它消费并回调清成 -1。 */
   @State private webScrollRestoreRatio: number = -1;
 
+  /**
+   * cordis 插件卡上的「打开」入口。
+   *
+   * **客户端半包待激活**（无 `requestId`）：这个插件的自定义客户端页就是它 `dyn/<pluginId>`
+   * 半包注册的原版面板，主区那份 `main-panel` 能按 pluginId 定向承载，不必整窗跌回 WebUI。
+   * **需要人工审批**（带 `requestId`）：审批语义只在原版页面里完整，仍走 WebUI。
+   */
+  private openCordisPage(session: string, location: DesktopCordisWebLocation): void {
+    if (location.requestId.length === 0 && location.pluginId.length > 0) {
+      this.cordisPanelPlugin = location.pluginId;
+      this.panel = 'plugin-panels';
+      return;
+    }
+    this.openWeb(false, 'cordis', session, undefined, undefined, location);
+  }
+
   private async openWeb(leaveExperiment: boolean, action: string = '', session: string = this.sessionId,
     plugin?: DesktopPluginLocation, child?: DesktopSubagentEntry, cordis?: DesktopCordisWebLocation,
     settings?: string, schedule?: DesktopScheduleLocation): Promise<void> {
@@ -10982,7 +11009,7 @@ struct DesktopWorkspace {
               if (this.cordisRestore?.id === id) { this.cordisRestore = undefined; }
             },
             onWeb: (session: string, location: DesktopCordisWebLocation): void => {
-              this.openWeb(false, 'cordis', session, undefined, undefined, location);
+              this.openCordisPage(session, location);
             }
           })
         }
@@ -11193,7 +11220,7 @@ struct DesktopWorkspace {
           onEarlier: (): void => this.data?.conversation.loadEarlier(),
           onWeb: (): void => { this.openWeb(false); },
           onCordisWeb: (location: DesktopCordisWebLocation): void => {
-            this.openWeb(false, 'cordis', this.sessionId, undefined, undefined, location);
+            this.openCordisPage(this.sessionId, location);
           },
           copyingTranscript: this.copyingTranscript,
           exportingLog: this.activeLogExports.includes(this.sessionId),
@@ -11873,7 +11900,8 @@ struct DesktopWorkspace {
         this.openPlugins(name, title, description);
       },
       openWeb: (id: string, child?: DesktopSubagentEntry, cordis?: DesktopCordisWebLocation): void => {
-        this.openWeb(false, cordis === undefined ? '' : 'cordis', id, undefined, child, cordis);
+        if (cordis !== undefined) { this.openCordisPage(id, cordis); return; }
+        this.openWeb(false, '', id, undefined, child, cordis);
       },
       copy: (id: string): void => { this.copyTranscript(id); },
       exportLog: (id: string): Promise<string> => this.exportLog(id),
@@ -12717,6 +12745,7 @@ struct DesktopWorkspace {
                 // 主区承载插件独立注册的 WebUI 主面板：原生标题 / 顶部操作 / 载入态 + 同源沙箱页。
                 // 侧栏、顶栏与右坞仍由原生工作台承担（保持非会话面板的既有行为）。
                 DesktopNativePluginSurface({ launchUrl: this.hostUrl, mode: DESKTOP_NATIVE_PLUGIN_MODE_MAIN_PANEL,
+                  cordisPlugin: this.cordisPanelPlugin,
                   compact: this.workbenchWidth < 768,
                   onClose: (): void => { this.panel = 'session'; } })
               } else if (this.panel === 'conversation-views' && this.ready && this.data !== undefined &&

@@ -404,6 +404,17 @@ const HEADER_UTILITIES_ATTR = 'data-dshm-session-header-utilities';
 /** 原生在 document start 写入目标面板 id 的全局名（仅 main-panel 模式读）。 */
 const PANEL_GLOBAL = '__DSHM_NATIVE_PLUGIN_SURFACE_PANEL_ID__';
 
+/**
+ * 原生写入的 cordis 插件 id（仅 main-panel 模式读）。非空 ⇒ 本面只承载**这个 cordis 插件的
+ * 自定义客户端页**：它由 `dsh-cordis-client-runner` 以模块 id `dyn/<pluginId>` 载入
+ * （`moduleIdOf(id) => \`dyn/${id}\``，runner bundle 原文），所以按 `entry.module` 精确匹配，
+ * 绝不退到"目录第一条"——那会把别的插件的面板当成它自己的客户端页。
+ */
+const CORDIS_PLUGIN_GLOBAL = '__DSHM_NATIVE_PLUGIN_SURFACE_CORDIS_PLUGIN__';
+
+/** cordis 客户端半包的模块 id 前缀（与 runner 的 `moduleIdOf` 同一口径）。 */
+const CORDIS_MODULE_PREFIX = 'dyn/';
+
 /** keyed main 槽位名（ui-layout 声明，原生面板的落点）。 */
 const MAIN_SLOT = 'main';
 
@@ -470,10 +481,12 @@ const dock = {
  * 原版 main 面板面的状态。
  * `target` 是原生写死的目标 id（可为空 ⇒ 取目录第一条）；
  * `selected` 是**当前选中**的 id（已交给 `ctx.layout.selectPanel`）；
- * `catalog` 是"既有 main 注册、又有侧栏词条"的插件面板（`{id,label}`，栏序）。
+ * `catalog` 是"既有 main 注册、又有侧栏词条"的插件面板（`{id,label,module}`，栏序）；
+ * `cordis` 是原生写死的 cordis 插件 id（非空 ⇒ 目录只留它的客户端页）。
  */
 const panel = {
 	target: '',
+	cordis: '',
 	selected: '',
 	catalog: [],
 	ready: false,
@@ -690,6 +703,16 @@ function readSessionId() {
 function readPanelId() {
 	try {
 		const value = globalThis[PANEL_GLOBAL];
+		return typeof value === 'string' ? value : '';
+	} catch (error) {
+		return '';
+	}
+}
+
+/** 读原生写入的 cordis 插件 id（main-panel 模式；空串 ⇒ 不是 cordis 定向）。 */
+function readCordisPlugin() {
+	try {
+		const value = globalThis[CORDIS_PLUGIN_GLOBAL];
 		return typeof value === 'string' ? value : '';
 	} catch (error) {
 		return '';
@@ -1358,8 +1381,13 @@ function readMainKeys(ctx) {
  *      （ui-layout service.ts:15-16），所以 id === key。
  * 另按 `RESERVED_MAIN_KEYS` 丢掉伴生面与内置面（只按 key，不按 module）。
  *
+ * **cordis 定向**（`panel.cordis` 非空）时只留该插件客户端半包注册的那一条：client half
+ * 由 runner 以 `dyn/<pluginId>` 载入，槽位条目的 `entry.module` 就是这个模块 id，所以按
+ * module 精确匹配。没有匹配 ⇒ 空目录（由 `refreshPanel` 报 `cordis-panel-pending`），
+ * 绝不退成"目录第一条"，否则会把别的插件的面板当成它的客户端页。
+ *
  * @param ctx - 客户端根上下文。
- * @returns `[{id, label}]`，按侧栏 `order` 升序（同 order 保持注册顺序）。
+ * @returns `[{id, label, module}]`，按侧栏 `order` 升序（同 order 保持注册顺序）。
  */
 function readPanelCatalog(ctx) {
 	const mainKeys = readMainKeys(ctx);
@@ -1373,10 +1401,16 @@ function readPanelCatalog(ctx) {
 		seen.add(id);
 		const order = options !== undefined && typeof options.order === 'number' ? options.order : 0;
 		const label = resolveLabel(entry);
-		rows.push({ id, order, label: label.length > 0 ? label : id });
+		const moduleId = entry !== null && entry !== undefined && typeof entry.module === 'string' ? entry.module : '';
+		rows.push({ id, order, label: label.length > 0 ? label : id, module: moduleId });
 	}
 	rows.sort((left, right) => left.order - right.order);
-	return rows.map((row) => ({ id: row.id, label: row.label }));
+	const wantModule = panel.cordis.length > 0 ? CORDIS_MODULE_PREFIX + panel.cordis : '';
+	if (wantModule.length === 0) {
+		return rows.map((row) => ({ id: row.id, label: row.label, module: row.module }));
+	}
+	return rows.filter((row) => row.module === wantModule)
+		.map((row) => ({ id: row.id, label: row.label, module: row.module }));
 }
 
 /** 根布局当前选中的 main 面板 id（`panelInfo.activePanelId`，null ⇒ 会话正文）。 */
@@ -1463,6 +1497,10 @@ function refreshPanel(ctx, settleFailed) {
 	let next = '';
 	if (panel.selected.length > 0) {
 		if (!visible && settleFailed === true) next = 'panel-not-visible';
+	} else if (panel.cordis.length > 0) {
+		// cordis 定向但客户端半包还没注册面板：这是可自愈的等待态（槽位订阅会重扫），
+		// 与"宿主里没有任何插件面板"分开报告。
+		next = 'cordis-panel-pending';
 	} else if (panel.target.length > 0) {
 		next = 'panel-not-ready';
 	} else if (panel.catalog.length === 0) {
@@ -1495,7 +1533,11 @@ function syncPanel(ctx, schedule) {
 
 	const has = (id) => next.some((row) => row.id === id);
 	let want = panel.selected;
-	if (panel.target.length > 0) {
+	if (panel.cordis.length > 0) {
+		// cordis 定向：目录已被收窄成该插件客户端半包注册的那一条，选中它（没有就等）。
+		// 这一支要先于 `target`：原生可能同时带着一个旧的面板 id，绝不能让它把选择拖走。
+		want = next.length > 0 ? next[0].id : '';
+	} else if (panel.target.length > 0) {
 		want = has(panel.target) ? panel.target : '';
 	} else if (!has(want)) {
 		want = next.length > 0 ? next[0].id : '';
@@ -5912,6 +5954,7 @@ function applyRightDockMode(ctx) {
 function applyMainPanelMode(ctx) {
 	activeMode = MODE_MAIN_PANEL;
 	panel.target = readPanelId();
+	panel.cordis = readCordisPlugin();
 
 	installStyles();
 	const bridge = makePanelBridge(ctx);
@@ -5998,6 +6041,7 @@ function applyMainPanelMode(ctx) {
 			if (root !== null) root.removeAttribute(MODE_ATTR);
 			clearSurfacePanelAttr();
 			panel.target = '';
+			panel.cordis = '';
 			panel.selected = '';
 			panel.catalog = [];
 			panel.ready = false;

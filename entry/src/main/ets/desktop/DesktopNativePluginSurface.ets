@@ -1074,6 +1074,14 @@ export struct DesktopNativePluginSurface {
     (_action: string, _prompt: string, _sessionId: string): void => {};
   @Prop compact: boolean = false;
   /**
+   * 主区承载 **cordis 插件自定义客户端页**时的定向键（仅 `main-panel` 形态读）。
+   *
+   * 非空 ⇒ 页面只认这个插件客户端半包（模块 id `dyn/<pluginId>`）注册的 main 面板；
+   * 该半包还没载入时页面报 `cordis-panel-pending`，本组件保持加载态并续期，
+   * 等槽位订阅把它自己救回来。绝不退成"目录第一条"——那是别的插件的面板。
+   */
+  @Prop @Watch('cordisChanged') cordisPlugin: string = '';
+  /**
    * 行内投影卡的悬停回执：指针进了 / 离开了这张卡。宿主据此把目标行留一小段宽容期，
    * 否则指针从行挪到卡上会先丢行悬停、卡当场自己消失（点不到卡里的插件控件）。
    * 其它模式不回调。
@@ -1112,6 +1120,8 @@ export struct DesktopNativePluginSurface {
   @State private dockTabMenuId: string = '';
   /** 页面是否已经给出**可用**快照（ready=true）。未就绪时不显示"没有分区"的结论。 */
   @State private catalogReady: boolean = false;
+  /** 主区 cordis 定向：目标插件的客户端半包还没注册面板（页面自会重扫，等到即可）。 */
+  @State private cordisPending: boolean = false;
   /**
    * 会话视图正文是否真的可用：快照 ready=true **且**归属精确注入的会话。
    * Web 的透明度 / 可访问性 / 命中测试 / 键盘焦点都以它为准——伴生侧禁用后页面会露出
@@ -1257,6 +1267,11 @@ export struct DesktopNativePluginSurface {
   }
 
   private sessionChanged(): void {
+    this.restart();
+  }
+
+  /** 换 cordis 目标插件 = 换一页：整轮作废重载，别拿上一个插件的面板继续显示。 */
+  private cordisChanged(): void {
     this.restart();
   }
 
@@ -1506,6 +1521,7 @@ export struct DesktopNativePluginSurface {
     this.readyDoc = false;
     this.closedOnce = false;
     this.catalogReady = false;
+    this.cordisPending = false;
     this.bodyReady = false;
     this.assistantEmpty = false;
     this.assistantStale = false;
@@ -1957,6 +1973,11 @@ export struct DesktopNativePluginSurface {
       desktopNativePluginMenuTargetJson(this.menuTarget) : '';
     const targetAssignment: string = menuTarget.length > 0 ?
       `globalThis.__DSHM_NATIVE_PLUGIN_MENU_TARGET__ = ${menuTarget};` : '';
+    // 主区承载 cordis 自定义客户端页时的定向键：只在该形态且插件 id 非空时写入，
+    // 页面按客户端半包的模块 id（`dyn/<pluginId>`）精确匹配，不退化到目录第一条。
+    const cordisAssignment: string = hostMode === DESKTOP_NATIVE_PLUGIN_MODE_MAIN_PANEL &&
+      this.cordisPlugin.trim().length > 0 ?
+      `globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_CORDIS_PLUGIN__ = ${JSON.stringify(this.cordisPlugin)};` : '';
     // 助手消息操作面（含单卡）只写自己的目标对象；其它模式（含菜单）不会拿到这个全局。
     const assistantTarget: string = hostMode === DESKTOP_NATIVE_PLUGIN_MODE_ASSISTANT_ACTIONS ||
       hostMode === DESKTOP_NATIVE_PLUGIN_MODE_ACTION_CARD ||
@@ -1994,6 +2015,7 @@ export struct DesktopNativePluginSurface {
       ${assistantTargetAssignment}
       ${actionCardId}
       ${commandLeading}
+      ${cordisAssignment}
       ${inputOverlayAnchor}
       ${inputOverlayState}
       ${fileTarget}
@@ -2327,6 +2349,15 @@ export struct DesktopNativePluginSurface {
 
   private consume(text: string): void {
     const snapshot: DesktopNativePluginSnapshot = parseDesktopNativePluginSnapshot(text);
+    // 主区 cordis 定向：目标插件的客户端半包还没注册它的面板 ⇒ 页面报这一条。
+    // 页面已订阅 main / sidebar.panellist，半包载入后会自己重扫，所以这里只保持加载态、
+    // 顺延桥接期限，不落失败卡，也绝不改成"随便挑一个面板"。
+    if (desktopNativePluginSurfaceMode(this.mode) === DESKTOP_NATIVE_PLUGIN_MODE_MAIN_PANEL &&
+      this.cordisPlugin.trim().length > 0 && snapshot.error === 'cordis-panel-pending') {
+      if (!this.cordisPending) { this.cordisPending = true; }
+      this.bridgeDeadline = Date.now() + this.navigationTimeout();
+      return;
+    }
     if (this.inputTriggerMode()) {
       this.consumeInputTrigger(snapshot);
       return;
@@ -2505,6 +2536,7 @@ export struct DesktopNativePluginSurface {
     this.catalogReady = true;
     const closeFocusNeededBefore: boolean = this.commandCloseFocusNeeded();
     this.surfaceState = STATE_READY;
+    if (this.cordisPending) { this.cordisPending = false; }
     // 命令卡片在 ready 之前画不出来：首份 ready 快照才是卡片真正可交互的时刻。
     // 若此时没有任何可用行（如原版 /model 空态），把焦点交给原生 Close，物理 Esc 才有落点。
     if (!closeFocusNeededBefore && this.commandCloseFocusNeeded()) {
@@ -3393,6 +3425,10 @@ export struct DesktopNativePluginSurface {
 
   private loadingRes(): Resource {
     const mode: string = desktopNativePluginSurfaceMode(this.mode);
+    if (this.cordisPending) {
+      // 目标插件的客户端页还没挂上：给的是"等它自己注册"的口径，不是普通加载文案。
+      return $r('app.string.desktop_cordis_client_pending');
+    }
     if (mode === DESKTOP_NATIVE_PLUGIN_MODE_MAIN_PANEL ||
       mode === DESKTOP_NATIVE_PLUGIN_MODE_CONVERSATION_VIEWS) {
       return $r('app.string.desktop_native_plugin_main_loading');
