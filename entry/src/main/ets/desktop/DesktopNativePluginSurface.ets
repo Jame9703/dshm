@@ -1074,6 +1074,12 @@ export struct DesktopNativePluginSurface {
     (_action: string, _prompt: string, _sessionId: string): void => {};
   @Prop compact: boolean = false;
   /**
+   * 行内投影卡的悬停回执：指针进了 / 离开了这张卡。宿主据此把目标行留一小段宽容期，
+   * 否则指针从行挪到卡上会先丢行悬停、卡当场自己消失（点不到卡里的插件控件）。
+   * 其它模式不回调。
+   */
+  onRowProjectionHover: (hovered: boolean) => void = (_hovered: boolean): void => {};
+  /**
    * file-actions 的原生行内模式：不画原生独立菜单浮层与加载 / 失败卡，整层透明且不参与命中，
    * 只保留原版 Web 的 Toast / Modal 及其既有命中区域 / 生命周期。其它模式完全忽略本开关。
    */
@@ -1130,6 +1136,8 @@ export struct DesktopNativePluginSurface {
    * 测量条，不占位；页面给出实测高度后才按真实高度撑开投影卡。
    */
   @State private rowProjectionHeight: number = 0;
+  /** 行内投影最近一次的页面结论（只用于"结论变化才打一行日志"）。 */
+  private rowProjectionLastError: string = '';
   /** 本次浮层锁定的助手消息（文档开始注入与快照比对都用这一份）。 */
   private assistantTargetId: string = '';
   private assistantTargetJson: string = '';
@@ -1504,8 +1512,11 @@ export struct DesktopNativePluginSurface {
     this.optionsEmpty = false;
     this.generalExtensionsEmpty = false;
     this.generalInlineHeight = 0;
-    // 行内投影同样整轮作废：换行 / 换会话时先收回上一行量到的高度，避免用旧高度撑新内容。
+    // 行内投影同样整轮作废：换行 / 换会话时先收回上一行量到的高度与命中矩形，
+    // 避免用旧表把点击导到新内容上。
     this.rowProjectionHeight = 0;
+    this.rowProjectionLastError = '';
+    this.inputOverlayRegions = [];
     this.assistantTargetId = '';
     this.assistantTargetJson = '';
     this.fileTargetPath = '';
@@ -2395,6 +2406,13 @@ export struct DesktopNativePluginSurface {
         (measured < MAX_ROW_PROJECTION_HEIGHT ? measured : MAX_ROW_PROJECTION_HEIGHT) : 0;
       if (this.rowProjectionHeight !== next) { this.rowProjectionHeight = next; }
       this.bodyReady = next > 0;
+      // 这条链路过不去时 DOM 侧看不出差别（骨架缺失 / 骨架空都让 a11y 树只剩两个节点），
+      // 只在结论变化时打一行，留着以后定位 missing / empty / mismatch。
+      if (snapshot.error !== this.rowProjectionLastError) {
+        this.rowProjectionLastError = snapshot.error;
+        hilog.debug(0x0D5A, 'DshNativePlugin', 'row projection state=%{public}s err=%{public}s',
+          this.bodyReady ? 'ready' : 'idle', snapshot.error);
+      }
       if (this.bodyReady) { this.surfaceState = STATE_READY; }
       return;
     }
@@ -3758,9 +3776,9 @@ export struct DesktopNativePluginSurface {
 
   /** 输入默认交给原生菜单行；只有原版浮层声明可交互时才由页面接管。 */
   private webHitTest(): HitTestMode {
+    // 行内投影：卡片浮在侧栏右侧、不盖原生行，有内容时整张卡可交互，没内容时整层不接命中。
+    if (this.rowProjectionMode()) { return this.rowProjectionHitMode(); }
     if (this.fileViewerMode()) { return this.bodyReady ? HitTestMode.Default : HitTestMode.None; }
-    // 行内投影是只读呈现：整条宿主不参与命中，指针继续落在原生侧栏行上（否则悬停会自激）。
-    if (this.rowProjectionMode()) { return HitTestMode.None; }
     if (this.inlineMode()) { return this.inlineInteractive() ? HitTestMode.Default : HitTestMode.None; }
     if (this.nativeMenuMode() || this.commandMenuMode()) {
       return this.overlayVisible && (this.overlayInteractive || this.toastHasActionRegions()) ?
@@ -3808,6 +3826,8 @@ export struct DesktopNativePluginSurface {
    */
   private webFocusable(): boolean {
     if (this.fileViewerMode()) { return this.bodyReady; }
+    // 行内投影永远不抢键盘焦点：它挂在侧栏行上，焦点必须还能在原生行之间走。
+    if (this.rowProjectionMode()) { return false; }
     if (this.inlineMode()) { return this.inlineInteractive(); }
     if (this.nativeMenuMode() || this.commandMenuMode()) {
       return this.overlayVisible && (this.overlayInteractive || this.toastHasActionRegions());
@@ -3837,8 +3857,20 @@ export struct DesktopNativePluginSurface {
     return this.toastOverlayOnly() && this.overlayActionRegions.length > 0;
   }
 
+  /**
+   * 行内投影层的命中模式：卡片浮在侧栏右侧、不盖住原生行，所以有内容时整张卡可交互
+   * （插件控件能点），没内容时整层不接命中。
+   */
+  private rowProjectionHitMode(): HitTestMode {
+    return this.bodyReady ? HitTestMode.Default : HitTestMode.None;
+  }
+
   private overlayResponseRegion(): Rectangle | Rectangle[] {
     if (this.inputOverlayMode()) {
+      if (this.inputOverlayRegions.length === 0) {
+        // 空数组在 ArkUI 里语义不清；显式给一块零面积区域，等于整层不接命中。
+        return { x: 0, y: 0, width: 0, height: 0 };
+      }
       return this.inputOverlayRegions.map((region: DesktopNativeOverlayRect): Rectangle => ({
         x: region.x, y: region.y, width: region.width, height: region.height
       }));
@@ -3857,8 +3889,10 @@ export struct DesktopNativePluginSurface {
   @Builder
   private pageWeb() {
     Web({ src: 'about:blank', controller: this.controller,
-      incognitoMode: !(this.inputOverlayMode() || (this.shareOriginalWebStorage &&
-        this.mode === DESKTOP_NATIVE_PLUGIN_MODE_SETTINGS)) })
+      // 行内投影和输入浮层一样**共享**主工作台的存储：投影卡是同一件应用的第二个文档，
+      // 用 incognito 会丢掉「公告已读」等状态，每挂一次就再弹一次首启公告，行骨架因此拿不到。
+      incognitoMode: !(this.inputOverlayMode() || this.rowProjectionMode() ||
+        (this.shareOriginalWebStorage && this.mode === DESKTOP_NATIVE_PLUGIN_MODE_SETTINGS)) })
       .key('desktopNativePluginSurfacePage')
       .darkMode(WebDarkMode.Auto)
       .forceDarkAccess(false)
@@ -3869,6 +3903,10 @@ export struct DesktopNativePluginSurface {
       .hitTestBehavior(this.webHitTest())
       .responseRegion(this.overlayResponseRegion())
       .mouseResponseRegion(this.overlayResponseRegion())
+      // 行内投影只在失败态关掉交互，加载期必须放行：`enabled(false)` 会连带冻结这条 ArkWeb
+      // 的文档加载与脚本执行，卡就永远量不到内容（2026-12-12 真机：卡页恒 about:blank / 高度恒为探测值）。
+      // 未就绪时的可点性由 `hitTestBehavior` 与 `opacity` 控制，不靠禁用组件。
+      .enabled(this.rowProjectionMode() ? this.surfaceState !== STATE_FAILED : true)
       .focusable(this.webFocusable())
       // 页面里的内联编辑器（`conversation.input.right` 的铅笔）必须由 ArkWeb 自己持有平台焦点：
       // ArkUI 在点击之后才把焦点交给 ArkWeb，而 ArkWeb 拿到焦点会把 DOM 焦点退回 body，
@@ -4225,7 +4263,7 @@ export struct DesktopNativePluginSurface {
           !this.inlineActionMenuMode() && !this.rowProjectionMode()) { this.statusOverlay() }
       }
       .width('100%').layoutWeight(1)
-      .hitTestBehavior(this.rowProjectionMode() ? HitTestMode.None : this.inputOverlayMode() ? HitTestMode.Transparent :
+      .hitTestBehavior(this.rowProjectionMode() ? this.rowProjectionHitMode() : this.inputOverlayMode() ? HitTestMode.Transparent :
         (this.inlineActionMenuMode() || this.toastOverlayOnly() ? HitTestMode.None : HitTestMode.Default))
     }
     .width('100%').height(this.rowProjectionMode() ?
@@ -4238,10 +4276,14 @@ export struct DesktopNativePluginSurface {
     .shadow({ radius: this.rowProjectionMode() && this.bodyReady ? 16 : 0, offsetX: 0,
       offsetY: this.rowProjectionMode() && this.bodyReady ? 4 : 0, color: '#1A000000' })
     // 被动提示的容器不参与命中，ArkWeb 仍能接收按钮区域内的点击。
-    // 行内形态整层透明、不参与命中，只由原版 Web 按既有 webHitTest / hot regions 接管。
-    .hitTestBehavior(this.rowProjectionMode() ? HitTestMode.None : this.inputOverlayMode() ? HitTestMode.Transparent :
+    // 行内投影：卡浮在侧栏右侧，有内容时整张卡可交互；指针进出卡片都回报宿主，
+    // 用来把目标行留一小段宽容期（否则指针从行挪到卡上，卡会先自己收起）。
+    .hitTestBehavior(this.rowProjectionMode() ? this.rowProjectionHitMode() : this.inputOverlayMode() ? HitTestMode.Transparent :
       (this.inlineActionMenuMode() || this.toastOverlayOnly() ? HitTestMode.None :
         (this.overlayMode() && this.surfaceState !== STATE_READY ? HitTestMode.Transparent : HitTestMode.Default)))
+    .onHover((hovered: boolean): void => {
+      if (this.rowProjectionMode()) { this.onRowProjectionHover(hovered); }
+    })
     .onVisibleAreaChange([0.0, 1.0], (isVisible: boolean, ratio: number): void => {
       this.hostVisible = isVisible || ratio > 0;
       if (this.hostVisible || this.inlineMode()) {

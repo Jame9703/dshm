@@ -32,7 +32,7 @@
 | 设置分区与配置字段 | `settings.section.view`、General 子项与 Host schema；Better Sidebar 0.33.0 原版设置写入/复位 | 代表性分区和字段已验；未声称覆盖所有自定义设置页、字段类型和持久化后端 | [`third-party-settings-sections`](../dist/acceptance/20261211-third-party-settings-sections/) · [`native-plugin-settings-refresh`](../dist/acceptance/20261211-native-plugin-settings-refresh/) |
 | 主区与侧栏导航页 | `sidebar.panellist` / `main`；`@dr-co/dsh-skills` 0.1.2 与 `dsh-skill-mcp-panel` 2.4.0 原版页面 | 两款原版分别在 ArkUI 显示；2.4.0 在同一真机 Host 对照普通 WebUI，导入、停用、冷启动恢复和读回通过 | [`original-skill-mcp-panel`](../dist/acceptance/20261211-original-skill-mcp-panel/) |
 | 右坞与会话视图 | `sidebar.right.pane.tab`、`conversation.view`、SessionPanel、会话标题栏工具；Better Sidebar 0.33.0、Stats 0.2.3-alpha.3、Forge | 代表性页签、会话视图和面板已验；并非每个页签控制器或多窗格动作都由一个样本覆盖 | [`native-dock-tab-menu`](../dist/acceptance/20261211-native-dock-tab-menu/) · [`native-conversation-views`](../dist/acceptance/20261211-native-conversation-views/) · [`native-session-panel`](../dist/acceptance/20261211-native-session-panel/) |
-| 侧栏菜单与会话详情 | `sidebar.panellist.actions`、`sidebar.workspaces.session.menu.item`、`contextMenu.content`、`sidebar.session.row.leading/trailing/hover`；原版/结构化菜单、侧栏「更多」、按需会话详情、行内扩展投影 | 菜单、按需详情已验；native row 的扩展改为**单行内联投影**（悬停 / 键盘焦点 / 行菜单打开的那一行贴行下沿出卡，内容与高度都由原版页面给）；无 hover 时的常驻 leading 仍无投影 | [`sidebar-inline-actions`](../dist/acceptance/20261211-sidebar-inline-actions/) · [`native-sidebar-session-details`](../dist/acceptance/20261211-native-sidebar-session-details/) · [`native-sidebar-more`](../dist/acceptance/20261211-native-sidebar-more/) · [`native-sidebar-row`](../dist/acceptance/20261212-native-sidebar-row/) |
+| 侧栏菜单与会话详情 | `sidebar.panellist.actions`、`sidebar.workspaces.session.menu.item`、`contextMenu.content`、`sidebar.session.row.leading/trailing/hover`；原版/结构化菜单、侧栏「更多」、按需会话详情、行内扩展投影 | 菜单、按需详情已验；native row 的扩展为**单行侧挂卡**（悬停 / 键盘焦点 / 行菜单打开的那一行，在侧栏右缘之外、与行同高出一张卡，宽 200–320vp、高取页面实测且 ≤420vp，有内容时整卡可交互）；卡不出现是**正确判定**而非渲染缺陷（内置 18 个插件零注册行内三槽，QA 宿主 104 个已装客户端插件里只有 `@deepseek-ai/dsh-client-ui-schedule` 注册 leading / hover 且无 active 日程即返回 null，trailing 零注册），合成日程点亮即 0.9 秒翻 ready；真缺陷是 `.enabled(false)` 连带冻住卡页加载，已收口；无 hover 时的常驻 leading 仍无投影，卡内点击不改原生选中，插件行内内容本身没有可点控件 | [`sidebar-inline-actions`](../dist/acceptance/20261211-sidebar-inline-actions/) · [`native-sidebar-session-details`](../dist/acceptance/20261211-native-sidebar-session-details/) · [`native-sidebar-more`](../dist/acceptance/20261211-native-sidebar-more/) · [`native-sidebar-row`](../dist/acceptance/20261212-native-sidebar-row/) |
 | 会话消息与新会话扩展 | assistant actions/card/render、`user-before`、`conversation.hero.options`；Message Feedback、Forge 与合成扩展 | 代表性消息目标、Host 回执、空态与失效目标已验；不替代其余消息槽逐一核验 | [`native-assistant-actions`](../dist/acceptance/20261211-native-assistant-actions/) · [`native-action-card`](../dist/acceptance/20261211-native-action-card/) · [`native-user-before`](../dist/acceptance/20261211-native-user-before/) · [`native-hero-options`](../dist/acceptance/20261211-native-hero-options/) |
 | 输入区、命令与文件交接 | `conversation.input.dock`、`conversation.input.overlay`、`conversation.input.right`（原生右槽已挂载，见下节）、`inputTriggers` 结构化 `@` 候选、原版命令菜单与 `/file`、文件动作/查看器；Quick Launcher 0.3.0、Context Orb 0.1.1、File Mention 0.1.16 | Quick Launcher 原版文本插入、启停和重启恢复通过 MatePad Edge QA；两插件 8+9 个 npm 发布文件 SHA-256 与官方包一致。停用 Quick Launcher 后连续两次长会话冷启分别在 24.565/24.260 秒仅显示 Orb；启用后 24.813 秒两控件在位。Context Orb 估算约 717K 并保留尾部。原生 A/B 插入、回访、冷重开及 session history 校验通过。隐藏期间首次加载超时误销毁已修正，恢复按当前 Host/session 并在文档缺失时有界重试。File Mention A/B 回填、引用保留、bundle 停用和重启用已验。`conversation.input.right` 的通用挂载、一次性提交令牌与草稿保护已实现并通过门禁/签名构建。真机正向已补：重装 `dsh-continue-button@1.0.0` 后右槽药丸在原生工具栏上屏、预留矩形 `[2122,1856][2324,1909]`、提交经冻结链并在缺 provider 时立即失败（零模型调用、草稿不动）。铅笔内联编辑已修通：点铅笔进编辑并持有焦点，键入、Esc 取消、点原生区失焦保存、重启后 `localStorage` 持久四项均真机通过；未参与开发的原版 `dsh-editable-send@1.0.1` 在同一右槽也能进编辑并持有焦点。Input History 原包已验（无可见控件；原生提示历史承接按键行为，见下节），命令、附件及任意 React overlay 仍待验；插件自己的 localStorage/IndexedDB 历史不被原生发送喂到 | [`native-composer-dock`](../dist/acceptance/20261211-native-composer-dock/) · [`native-command-menu`](../dist/acceptance/20261211-native-command-menu/) · [`original-file-viewer`](../dist/acceptance/20261211-original-file-viewer/) · [`native-inline-file-actions`](../dist/acceptance/20261211-native-inline-file-actions/) · [`native-file-mention`](../dist/acceptance/20261211-native-file-mention/) · [`native-input-overlay`](../dist/acceptance/20261212-native-input-overlay/) · [`native-input-right`](../dist/acceptance/20261212-native-input-right/) · [`native-input-history`](../dist/acceptance/20261212-native-input-history/) |
 | 皮肤、主题与 DOM/CSS | Maid Atelier 0.2.0-alpha.1 + Skin Manager 0.2.0-alpha.1；当前映射的背景、标题装饰、侧栏角饰/挂饰、输入蕾丝与「侧栏花边」偏好 | 同 Host 原版设置开/关、全窗 WebUI 读回、冷重启持久及已有原生窗双向更新均已验；变更后短采样保留原版皮肤选择逻辑。结论限当前映射与这两个版本；任意 CSS/DOM 投影仍待验 | [`native-skin-lifecycle`](../dist/acceptance/20261211-native-skin-lifecycle/) · [`native-composer-skin`](../dist/acceptance/20261211-native-composer-skin/) · [`native-skin-preference`](../dist/acceptance/20261211-native-skin-preference/) |
@@ -41,23 +41,43 @@
 
 ### 原版侧栏行内扩展 `sidebar.session.row.leading/trailing/hover`（2026-12-12）
 
-原生侧栏行过去只在**按需详情**里承接这三个内联扩展：要用户先在行菜单里点「原版详情」，才有一块整页 ArkWeb 把三个槽画成居中卡。本轮补的是**行内投影**：哪一条行处于「悬停 / 真实键盘焦点 / 该行菜单展开」之一，就在它下沿贴一张原生卡，卡内是同一个精确会话的 `leading`、`trailing`、`hover` 三个槽。
+原生侧栏行过去只在**按需详情**里承接这三个内联扩展：要用户先在行菜单里点「原版详情」，才有一块整页 ArkWeb 把三个槽画成居中卡。本轮补的是**行内投影**：哪一条行处于「悬停 / 真实键盘焦点 / 该行菜单展开」之一，就在侧栏右缘之外、与它同高处挂一张原生卡，卡内是同一个精确会话的 `leading`、`trailing`、`hover` 三个槽。
 
-实现仍是同源透明 ArkWeb 与精确会话闸门，新增的是形态：
+形态与实现见 `DesktopWorkspace.ets` 的 `rowProjectionRect()` 与 `SidebarRowProjectionLayer()`：
 
-- **页面侧**：`sidebar-session-row` 模式只放行唯一 `data-dshm-native-sidebar-session-row=<sessionId>` 骨架，其余照旧只隐藏不卸载、真实弹层照常放行；骨架是一条透明列（无卡底、无阴影、无最小宽度），高度由原生按页面实测值给。
-- **打包补丁**：`WorkspaceBrowser` 的注册条件扩成「详情或行内」两种 mode，共用同一个 helper；helper 按 mode 选 `section`（详情）或 `div`（行内）。旧核心里的**详情专用** helper 与单 mode 注册会被就地升级（跨度 = 上一个 helper 到 `function WorkspaceBrowser(`），重打不会叠加第二份。
-- **原生侧**：新增 `DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_SESSION_ROW`。宿主是一条按行几何绝对定位的卡：x/y 取该行 `sessionRowBounds` 的全局矩形（贴下沿、左右 3vp 内缩），宽度收在 160–320vp；高度取页面实测的骨架自然高度（上限 420vp），实测为 0 就整条收成不占位的测量条。整层 `HitTestMode.None`，指针继续落在原生行上——否则悬停会自激成「卡盖住行 → 行失焦 → 卡消失」。这个形态**不画**加载卡 / 失败卡，也不接受 `closeRequested`。
+- **侧挂，不压行**：卡 `x` 取侧栏列表右缘再外移 6vp，`y` 与目标行同高；位置由 `sidebarListBounds` 右缘加目标行 `Area` 算出。宽 200–320vp（窗口越窄越收，放不下时整卡不出；本轮窗口实测 320vp = 608px）、高取页面实测骨架高度、上限 420vp。原版侧栏悬浮卡也在同一位置。
+- **页面侧**：`sidebar-session-row` 模式只放行唯一 `data-dshm-native-sidebar-session-row=<sessionId>` 骨架，其余照旧只隐藏不卸载、真实弹层照常放行。
+- **打包补丁**：`WorkspaceBrowser` 的注册条件扩成「详情或行内」两种 mode 并共用同一个 helper；旧核心的详情专用 helper 与单 mode 注册会就地升级，重打不叠加第二份。
+- **快照严格** `{sessionId, ready, error}`：内容与点击都在原版 DOM 里，原生不另建命中表；高度由原生注入脚本按骨架矩形现测，不由插件上报。
 
-真机（MateBook 14 2in1、`com.dshm.dshmstartupqa`、核心 `0.2.3-alpha.3+dshm.28`，2026-12-12）读数：
+上一轮遗留的一处宿主回归在本轮定位并绕开：
 
-- 行矩形 `[728,1325][1188,1386]`，投影 Web 落在 `[734,1383][1183,1507]`（61px 行高、124px 卡高，密度 1.906 px/vp ⇒ 页面实测 65vp），`opacity=1`；卡里显示的是**真实插件**的 hover 内容（原版卡片文本「预览版说明 / DeepSeek Harness 目前的…」），不是探针文本。
-- **ready 判据本轮得到一个明确边界**：先往骨架里直接追加裸 `span` 时整卡不出现——扫描只统计 `[data-slot-item]` 包装，空包装不算内容。把探针放进真正的 item 包装后才 ready。也就是说「插件没注册内容 ⇒ 不出卡」是判据本身决定的，不是挂载失败。
-- 收起触发条件后（正式形态只有悬停 / 键盘焦点 / 行菜单）再冷启，布局里只剩内容区那一块既有 ArkWeb，投影卡不挂载。
+- 卡宿主是一条 ArkWeb。实测即使设 `HitTestMode.None` + `enabled(false)`，**压在侧栏行上时仍会吃掉下面原生行的点击**：卡在行 2 下方时点 `y=1400` 命中不到行 3，点在卡片外 `y=1490` 才选中行 4（`layout-tap-16` / `17` / `18`）。改成侧挂后同一手势正常：卡在 `[1206,1326][1814,1417]` 时点 `(900,1400)` 选中行 3（`layout-float-02`）。
+- 另一处是 `@Builder` 的值参数只在首次挂载被捕获（同一份坑 `SidebarSectionRows` 里有注释），原来按 `rowProjectionRect(target)` 传参，换行后卡的目标会话与位置都冻结；改为每个属性直接读 `this` 状态。
 
-边界与未覆盖：`uitest` 没有 hover 注入，`uinput -M` 在本机报 `Mouse is invisible`，且会话行不在 Tab 焦点序里（焦点从工作区行直接跳进内容区 ArkWeb），所以**悬停路径本身没取到设备读数**；本轮真机正向用「临时把目标行改成当前会话」的构建放行，测完立刻还原并用正式构建重装（设备核心两个 `client.js` 已回到与本次 core zip 逐字一致）。无 hover 的触屏设备不会出卡，`leading` 的常驻呈现（逐行一份 ArkWeb）代价过高，未实现；卡内插件控件只读，点击与键盘交互留给后续。
+交互模型：
 
-证据见 [`native-sidebar-row`](../dist/acceptance/20261212-native-sidebar-row/)：`device-round.json` 为逐项读数与还原记录，`layout-session-02.json` / `layout-final-01.json` 为正负向布局快照，截图在 `screens/`（`crop-row-03.png` 为卡内文字裁切）。
+- 页面实测高度大于 0（`bodyReady`）才整卡可交互：`rowProjectionHitMode()` 返回 `bodyReady ? Default : None`，没内容时整层不接命中。
+- ArkWeb 自身的 `enabled` **不能**跟着 `bodyReady` 关。真机实测 `enabled(false)` 会连带冻住这条 Web 的文档加载——卡页恒 `about:blank`、高度恒停在 48vp 探测值、快照恒 `empty`。现在只在 `surfaceState === STATE_FAILED` 时禁用；加载期保持 enabled，未就绪时的不可见 / 不可点靠 `hitTestBehavior=None` + `opacity 0`。同一份代码改这一处后，卡页 0.9 秒内就翻 ready。
+- 卡里的 Web 永不抢键盘焦点（`webFocusable()` 对 row 模式返回 `false`），焦点仍能在原生行之间走。
+- 不画加载卡 / 失败卡，也不接受 `closeRequested`。
+- 卡自身 `onHover` 回报宿主，宿主用 320ms 宽容期（`ROW_PROJECTION_HOLD_MS` 配 `holdRowProjection` / `releaseRowProjectionSoon`）把目标行留住；否则指针从行挪到卡上时行先失焦，卡会在能点到之前自我收起。
+
+上一轮把 `sidebar-session-row-empty` 当渲染缺陷追，本轮按注册面收口：**它是正确判定**。内置 18 个插件都不注册 `sidebar.session.row.*`；QA 宿主 104 个已装客户端插件里，只有 `@deepseek-ai/dsh-client-ui-schedule` 注册 `sidebar.session.row.leading`（id `schedule-mark`）与 `sidebar.session.row.hover`（id `schedule-tasks`），且两者在 `!facts.hasActive` 时直接 `return null`；`sidebar.session.row.trailing` 在 104 个包里**零注册**。所以「没有 active 日程的会话」本来就没有行内内容，卡不出现是对的。
+
+ready 判据仍在 `heroOptionsUsableContent` / `scanSidebarSessionRow`（`hostcore/plugins/dshm-native-plugin-surface/lib/client.js`），按 `[data-slot-item]` 计数、空包装不算内容。这套口径落在行内槽上的含义是「零贡献者 ⇒ `sidebar-session-row-empty`」，对有贡献者（schedule）成立；上一轮写过「把探针放进真正的 item 包装后才 ready」，本轮仍无法稳定复现「裸文本算不算内容」，**裸文本是否被计入不作结论**。
+
+正向真机用合成数据完成（零模型调用）：`POST /api/schedule/create` 给目标会话建一条 active 日程（标题 `QA-ROW-MARK`、`after_seconds=172800`、`target.kind=session` 指向 QA 会话）后卡随即点亮——`row diag state=ready h=70`，卡 Web `opacity=1`、高 133px（=70vp×1.9）、`hitTestBehavior=Default`；换行后卡跟随且仍 ready；在卡内点击一次，前后都是同一行 selected（**卡内点击不改变侧栏选中行**）。删掉日程后 `schedule/catalog` 回 `[]`，`row diag` 回 `err=sidebar-session-row-empty`，卡退回 `opacity=0` / 91px（探测高）。该插件的行内贡献本身不可点（`onClick` 只做 `stopPropagation`），所以「卡内可交互」目前的证据只到「卡内点击不影响原生选中」。
+
+诊断口径：这条链路在 a11y 树里分不出「骨架缺失 / 骨架空 / 会话不符」——未就绪时 `accessibilityLevel('no-hide-descendants')` 会把子树藏掉，只剩 2 个节点。唯一可靠的口径是 `hilog.debug` 的 `row projection state=ready|idle err=…` 一行（只在结论变化时打）。悬停路径仍无法自动化（`uitest` 没有 hover 注入、会话行不在 Tab 焦点序），所以正向验证走「临时 QA 触发器 + 合成日程」；触发器已在本轮改动里删除。
+
+正式形态（触发器已删）重装后负向复验通过：冷启 35 秒、连续点三条侧栏行、以及重启进会话后各拍一次布局，内容区之外都不再出现第二块 Web 节点（6/6）；行点击三连每次 `selected` 唯一且跟着目标行切换；原生设置里的插件分区仍出真实正文、无失败卡，关闭后内容区 Web 恢复 `opacity=1` / `hitTest=Default`；同一时段 `row projection` 日志 0 行，说明没内容就没挂过卡。
+
+门禁：`tools/check-native-plugin-surface.mjs` 新增 `checkSidebarSessionRow`（页面侧）与 `checkSidebarSessionRowSurface`（ArkUI 半边），变异体覆盖「错值也认 / 忽略唯一性 / 没内容也接命中 / enabled 跟着 `bodyReady` 关（会冻住加载）/ 抢键盘焦点 / 没量到高度就露出 / 仍画状态卡 / 卡内命中区被换成输入浮层的零面积表 / 投影卡回到 incognito / 卡内不再隐藏对话框」，全部判红；`check-arkts-entry` 0 error。
+
+边界与未覆盖：真实悬停路径仍取不到设备读数——`uitest` 没有 hover 注入，`uinput -M` 在本机报 `Mouse is invisible`，会话行也不在 Tab 焦点序里（焦点从工作区行直接跳进内容区 ArkWeb）。无 hover 的触屏设备不会出卡，`leading` 的常驻呈现（逐行一份 ArkWeb）代价过高，未实现。卡内控件只验到「卡内点击不改变原生选中行」这一层：该插件的行内贡献没有可点控件，「插件控件被点击后的可见结果」仍未取到读数。
+
+证据见 [`native-sidebar-row`](../dist/acceptance/20261212-native-sidebar-row/)：`layout-tap-*.json` 为压在行上的点击读数，`layout-float-01..04.json` 为侧挂落点与同一点击的读数，截图在 `screens/`，`device-interactive-round.json` 由同步进行的另一轮写入。本轮收口的关键三份是 `device-round5.json`（合成日程点亮与清理回路，逐项读数在 `r5-00..05.json`）、`qa-plugin-slots.json`（104 个已装插件的槽位注册面）、`device-url-probe.json`（卡页 URL 与 hilog 探针）；`device-round4.json` 是 `.enabled` 解冻前后的对照，`device-final.json` 是正式形态的负向与无回归读数（布局在 `r6-00..15.json`）。
 
 ### 原版 Quick Launcher 输入浮层与 Context Orb（2026-12-12）
 

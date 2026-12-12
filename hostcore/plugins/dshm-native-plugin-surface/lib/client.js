@@ -7489,11 +7489,14 @@ const SIDEBAR_SESSION_ROW_CSS = [
 		+ SIDEBAR_SESSION_ROW_SCOPE + ' [data-conversation-tabs],'
 		+ SIDEBAR_SESSION_ROW_SCOPE + ' [data-conversation-header-leading],'
 		+ SIDEBAR_SESSION_ROW_SCOPE + ' [data-rightbar-col]{visibility:hidden!important}',
-	SIDEBAR_SESSION_ROW_SCOPE + ' [data-shell-overlay]:has([role="dialog"],[role="listbox"],[role="menu"]){visibility:visible!important;z-index:100!important}',
-	SIDEBAR_SESSION_ROW_SCOPE + ' [role="dialog"][aria-modal="true"],'
+	// 行内小卡不承载任何弹层：公告 / 菜单 / 对话框一律不进这条卡，
+	// 否则首启公告之类会把整张卡占满、行骨架反而拿不到（真机 2026-12-12 实测）。
+	SIDEBAR_SESSION_ROW_SCOPE + ' [role="dialog"],'
+		+ SIDEBAR_SESSION_ROW_SCOPE + ' [role="alertdialog"],'
 		+ SIDEBAR_SESSION_ROW_SCOPE + ' [role="listbox"],'
 		+ SIDEBAR_SESSION_ROW_SCOPE + ' [role="menu"],'
-		+ SIDEBAR_SESSION_ROW_SCOPE + ' [data-menu-material]{visibility:visible!important;z-index:100!important}'
+		+ SIDEBAR_SESSION_ROW_SCOPE + ' [data-menu-material],'
+		+ SIDEBAR_SESSION_ROW_SCOPE + ' [data-shell-overlay]{visibility:hidden!important}'
 ].join('');
 
 /**
@@ -7619,8 +7622,8 @@ function applySidebarSessionRowMode(ctx) {
  *                       原版 section；**不打开会话**，快照由 ArkUI 轮询。
  *   · `"sidebar-session-row"` → 侧栏行内投影 companion：同一个精确会话，只读唯一
  *                       `data-dshm-native-sidebar-session-row=<sessionId>` 钉住的行内骨架
- *                       （`leading / trailing / hover` 三个内联扩展），宿主是一条
- *                       32vp 高的透明行内条；**不打开会话**，快照由 ArkUI 轮询。
+ *                       （`leading / trailing / hover` 三个内联扩展），宿主是挂在侧栏右侧、
+ *                       与目标行同高的原版卡片；**不打开会话**，快照由 ArkUI 轮询。
  * 其它情况（含桌面网页）立即 return —— 零注册、零副作用。
  *
  * @param ctx - 客户端根上下文。

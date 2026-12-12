@@ -263,6 +263,9 @@ const SIDEBAR_RAIL_FRAME_MS: number = 16;
 const SIDEBAR_MIN_WIDTH: number = 264;
 const SIDEBAR_MAX_WIDTH: number = 420;
 const SIDEBAR_HANDLE_WIDTH: number = 7;
+// 侧栏行内投影的宽容期：指针在「行 ↔ 投影卡」之间移动时会先丢一侧的悬停，
+// 320ms 足够跨过中间那一行的高度，又短到不会让卡无故赖着不走。
+const ROW_PROJECTION_HOLD_MS: number = 320;
 // 窗口窄于 1024px 时侧栏自动收起（ui-layout 的 columns.ts SIDEBAR_AUTO_COLLAPSE）。
 const SIDEBAR_AUTO_COLLAPSE_WIDTH: number = 1024;
 // 右侧坞最窄 300px、最多占窗口 70%：ui-layout 的 columns.ts 里 RIGHTBAR_MIN / RIGHTBAR_MAX_RATIO。
@@ -774,6 +777,15 @@ struct DesktopWorkspace {
   @State private menuSessionRow: string = '';
   /** 会话行按下态：与工作区行一致，底色铺满整行（含右侧置顶 / 归档 / 更多）。 */
   @State private pressedSessionRow: string = '';
+  /**
+   * 侧栏行内投影的锚点行：最近一次悬停 / 键盘聚焦 / 菜单展开的那一行。
+   *
+   * 卡贴在行下沿、会盖住下一行，所以指针从行挪到卡上时行悬停先丢——这里留一段
+   * 宽容期（见 holdRowProjection / releaseRowProjectionSoon），卡自己的悬停回执也
+   * 参与续期，否则卡会在能点到之前把自己收掉。
+   */
+  @State private rowProjectionAnchor: string = '';
+  private rowProjectionHoldTimer: number = -1;
   @State private hoveredWorkspaceRow: string = '';
   @State private focusedWorkspaceRow: string = '';
   @State private menuWorkspaceRow: string = '';
@@ -793,6 +805,7 @@ struct DesktopWorkspace {
     if (!hover) {
       if (this.hoveredSessionRow) { this.hoveredSessionRow = ''; }
       if (this.hoveredWorkspaceRow) { this.hoveredWorkspaceRow = ''; }
+      this.releaseRowProjectionSoon();
     }
   };
   @State private sidebarRowContext?: DesktopSidebarRowContext = undefined;
@@ -1201,6 +1214,7 @@ struct DesktopWorkspace {
 
   aboutToDisappear(): void {
     this.cancelSidebarAnimation();
+    this.cancelRowProjectionHold();
     // 外观订阅与切色快照都属于本页面生命周期，销毁前必须收回，避免页面走掉后回调仍改状态。
     if (this.appearanceUnsubscribe !== undefined) {
       this.appearanceUnsubscribe();
@@ -5020,10 +5034,12 @@ struct DesktopWorkspace {
   private sessionRowHover(id: string, hovered: boolean): void {
     if (hovered) {
       this.hoveredSessionRow = id;
+      this.holdRowProjection(id);
       this.requestSessionRowAccess();
     } else if (this.hoveredSessionRow === id) {
       this.hoveredSessionRow = '';
       if (this.pressedSessionRow === id) { this.pressedSessionRow = ''; }
+      this.releaseRowProjectionSoon();
     }
   }
 
@@ -5043,12 +5059,16 @@ struct DesktopWorkspace {
         this.keyboardModality = true;
       }
       this.focusedSessionRow = id;
+      this.holdRowProjection(id);
       this.requestSessionRowAccess();
       return;
     }
     // Let focus move between the title, menu and quick buttons before removing the controls.
     this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
-      if (revision === this.sessionRowFocusRevision) { this.focusedSessionRow = ''; }
+      if (revision === this.sessionRowFocusRevision) {
+        this.focusedSessionRow = '';
+        this.releaseRowProjectionSoon();
+      }
     }));
   }
 
@@ -5488,6 +5508,7 @@ struct DesktopWorkspace {
     const anchor = this.sidebarRowMenuId(workspace, id);
     if (this.sidebarRowMenuShown(workspace, id, anchor)) {
       this.closeSidebarRowContext();
+      if (!workspace) { this.releaseRowProjectionSoon(); }
       return;
     }
     this.showSidebarRowContext(workspace, id, { x: 0, y: 0 }, false, anchor);
@@ -5666,6 +5687,7 @@ struct DesktopWorkspace {
       this.releaseSidebarRowActivation(context.serial,
         this.pageActive && this.pageVisible && this.keyboardModality);
       this.releaseSidebarRowReveal(context.workspace, context.id);
+      if (!context.workspace) { this.releaseRowProjectionSoon(); }
     }
   }
 
@@ -5692,6 +5714,8 @@ struct DesktopWorkspace {
     if (this.sidebarRowContext !== undefined) { this.closeSidebarRowContext(); }
     // Opening any popup supersedes a pending Back restore, including on the same anchor.
     this.cancelSidebarRowRestore();
+    // 行菜单展开也算「这一行正在用」，行内投影跟着这行走（关掉后由宽容期收回）。
+    if (!workspace) { this.holdRowProjection(id); }
     this.sidebarMenuKeyboard = this.keyboardModality;
     if (focus) { this.requestSidebarRowFocus(this.sidebarRowBodyId(workspace, id)); }
     this.sidebarRowContext = { workspace: workspace, id: id,
@@ -12863,54 +12887,107 @@ struct DesktopWorkspace {
    * 与 WebUI 的 `@media (hover:hover)` 同口径——指针真的落在行上、或真实键盘焦点在行内、
    * 或该行菜单展开时才给扩展位；空行、已归档、子代理行不投影。工作台未就绪、设置页打开、
    * 页面不可见或原版全局浮层正开着时整层不挂。
+   * 宽容期内的锚点行同样算目标：指针挪到卡上时行悬停已经丢了，但卡还得留着让人点。
    */
   private rowProjectionTarget(): string {
     if (!this.pluginShellLaunchable() || this.pluginShellVisible()) { return ''; }
-    const id: string = this.menuSessionRow.length > 0 ? this.menuSessionRow :
-      this.hoveredSessionRow.length > 0 ? this.hoveredSessionRow :
-      this.keyboardModality && this.focusedSessionRow.length > 0 ? this.focusedSessionRow : '';
+    const live: string = this.rowProjectionLiveRow();
+    const id: string = live.length > 0 ? live : this.rowProjectionAnchor;
     if (id.length === 0 || !this.pluginShellRowLive(false, id) || this.sessionRowBounds.get(id) === undefined) {
       return '';
     }
     return id;
   }
 
-  /** 目标行在顶层 Stack 里的落点：贴在该行下沿，宽度收在侧栏内并留出左右 3vp 的绘制内缩。 */
+  /** 真正处于悬停 / 键盘焦点 / 菜单展开的行（不含宽容期锚点）。 */
+  private rowProjectionLiveRow(): string {
+    return this.menuSessionRow.length > 0 ? this.menuSessionRow :
+      this.hoveredSessionRow.length > 0 ? this.hoveredSessionRow :
+      this.keyboardModality && this.focusedSessionRow.length > 0 ? this.focusedSessionRow : '';
+  }
+
+  /** 把行内投影钉在这一行上；同一次交互里重复调用不会重置宽容期。 */
+  private holdRowProjection(id: string): void {
+    if (id.length === 0) {
+      this.releaseRowProjectionSoon();
+      return;
+    }
+    this.cancelRowProjectionHold();
+    if (this.rowProjectionAnchor !== id) { this.rowProjectionAnchor = id; }
+  }
+
+  /**
+   * 宽容期：指针从行挪到卡、从卡挪回行都会先触发一次「离开」，320ms 内另一侧接手就继续留。
+   * 到点仍没有行处于悬停 / 焦点 / 菜单态才真正收起。
+   */
+  private releaseRowProjectionSoon(): void {
+    if (this.rowProjectionAnchor.length === 0) { return; }
+    this.cancelRowProjectionHold();
+    this.rowProjectionHoldTimer = setTimeout((): void => {
+      this.rowProjectionHoldTimer = -1;
+      if (this.rowProjectionLiveRow().length === 0) { this.rowProjectionAnchor = ''; }
+    }, ROW_PROJECTION_HOLD_MS);
+  }
+
+  private cancelRowProjectionHold(): void {
+    if (this.rowProjectionHoldTimer !== -1) {
+      clearTimeout(this.rowProjectionHoldTimer);
+      this.rowProjectionHoldTimer = -1;
+    }
+  }
+
+  /** 卡自身的悬停回执：进卡即续期，离卡重新开始宽容期。 */
+  private rowProjectionHover(hovered: boolean): void {
+    if (hovered) {
+      this.cancelRowProjectionHold();
+      return;
+    }
+    this.releaseRowProjectionSoon();
+  }
+
+  /**
+   * 目标行的投影卡落点：贴在侧栏右缘之外、与目标行同高（原版侧栏悬浮卡也是这个位置）。
+   *
+   * 【为什么不压在行上】卡片宿主是一条 ArkWeb，实测即使 `HitTestMode.None` + `enabled(false)`
+   * 也会吃掉下方原生行的点击（2026-12-12 真机：卡下的行点不中）。浮到侧栏右侧后，
+   * 侧栏本身始终可点，卡也就能做成可交互的。
+   */
   private rowProjectionRect(id: string): DesktopSidebarRowProjectionRect {
     const area: Area | undefined = this.sessionRowBounds.get(id);
     const origin: Area | undefined = this.workbenchBounds;
-    if (area === undefined || origin === undefined) { return { x: 0, y: 0, width: 0 }; }
-    const width: number = Number(area.width);
+    const list: Area | undefined = this.sidebarListBounds;
+    if (area === undefined || origin === undefined || list === undefined) { return { x: 0, y: 0, width: 0 }; }
     const height: number = Number(area.height);
-    if (!(width > 0) || !(height > 0)) { return { x: 0, y: 0, width: 0 }; }
+    const listRight: number = Number(list.globalPosition.x) + Number(list.width) - Number(origin.globalPosition.x);
+    if (!(height > 0) || !(listRight > 0) || listRight >= this.workbenchWidth - 80) { return { x: 0, y: 0, width: 0 }; }
+    const x: number = Math.round(listRight) + 6;
     return {
-      x: Number(area.globalPosition.x) - Number(origin.globalPosition.x) + 3,
-      y: Number(area.globalPosition.y) - Number(origin.globalPosition.y) + height - 2,
-      width: Math.max(160, Math.min(320, width - 6))
+      x: x,
+      y: Number(area.globalPosition.y) - Number(origin.globalPosition.y),
+      width: Math.max(200, Math.min(320, this.workbenchWidth - x - 16))
     };
   }
 
   /**
    * 侧栏行内投影层：把某一条侧栏行上的原版内联扩展（leading / trailing / hover）画成
-   * 一张贴着该行的原生卡，内容由同源透明 ArkWeb 承接。
+   * 一张挂在侧栏右侧、与目标行同高的原生卡，内容由同源透明 ArkWeb 承接。
    *
-   * 【为什么放在顶层 Stack】要盖在侧栏之上但不改侧栏布局；卡片按行几何绝对定位。
+   * 【为什么不传值参数】`@Builder` 的值参数只在首次挂载时被捕获（同一份坑见 SidebarSectionRows），
+   * 换行时光靠参数传不进去；这里每个属性都直接读 this 的状态，换行即重算。
+   * 【为什么放在顶层 Stack】要盖在内容区之上但不改侧栏布局；卡片按行几何绝对定位。
    * 【为什么同一时刻只挂一份】行扩展的宿主是一条 ArkWeb，逐行各挂一份会把侧栏拖垮；
    * 这里只跟"当前那一行"走，其它行仍由原生行自己绘制。
    */
   @Builder
   private SidebarRowProjectionLayer() {
     if (this.rowProjectionRect(this.rowProjectionTarget()).width > 0) {
-      this.SidebarRowProjection(this.rowProjectionTarget(), this.rowProjectionRect(this.rowProjectionTarget()))
+      DesktopNativePluginSurface({ launchUrl: this.hostUrl, mode: DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_SESSION_ROW,
+        sessionId: this.rowProjectionTarget(), compact: true,
+        onRowProjectionHover: (hovered: boolean): void => { this.rowProjectionHover(hovered); } })
+        .width(this.rowProjectionRect(this.rowProjectionTarget()).width)
+        .position({ x: this.rowProjectionRect(this.rowProjectionTarget()).x,
+          y: this.rowProjectionRect(this.rowProjectionTarget()).y })
     }
-  }
-
-  @Builder
-  private SidebarRowProjection(target: string, rect: DesktopSidebarRowProjectionRect) {
-    DesktopNativePluginSurface({ launchUrl: this.hostUrl, mode: DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_SESSION_ROW,
-      sessionId: target, compact: true })
-      .width(rect.width)
-      .position({ x: rect.x, y: rect.y })
   }
 
   build() {

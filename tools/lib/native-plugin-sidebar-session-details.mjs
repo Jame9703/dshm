@@ -11,7 +11,10 @@ const ANCHOR_FN = 'function WorkspaceBrowser(';
 const REG_SUFFIX = 'WorkspaceBrowser));';
 const HELPER_NAME = 'DshmNativeSidebarSessionDetails';
 const HELPER_DEF_ANCHOR = `function ${HELPER_NAME}(`;
-const HELPER = `function DshmNativeSidebarSessionDetails({useSessions,renderSlot}){const sessionId=globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__;const row=useSessions(s=>typeof sessionId==='string'&&Object.hasOwn(s.byId,sessionId)?s.byId[sessionId]:undefined);if(!row||row.blank||row.archived)return null;const kinds=['leading','trailing','hover'];if(globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__==='sidebar-session-row')return(0,react_jsx_runtime.jsx)('div',{'data-dshm-native-sidebar-session-row':sessionId,children:kinds.map(kind=>renderSlot('sidebar.session.row.'+kind,{sessionId}))});return(0,react_jsx_runtime.jsxs)('section',{'data-dshm-native-sidebar-session-details':sessionId,children:kinds.map(kind=>renderSlot('sidebar.session.row.'+kind,{sessionId}))})}`;
+// 行内投影（row）**不看**页面 store：投影页是同一件应用的第二个文档，会话台账可能还没同步；
+// 目标行是否尚存、是否 blank / archived 由原生宿主（DesktopWorkspace）保证。详情（section）
+// 仍然必须能查到这一行，否则会把已删除会话的详情画出来。
+const HELPER = `function DshmNativeSidebarSessionDetails({useSessions,renderSlot}){const sessionId=globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__;const row=useSessions(s=>typeof sessionId==='string'&&Object.hasOwn(s.byId,sessionId)?s.byId[sessionId]:undefined);const kinds=['leading','trailing','hover'];if(globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__==='sidebar-session-row'){if(typeof sessionId!=='string'||sessionId.length===0)return null;return(0,react_jsx_runtime.jsx)('div',{'data-dshm-native-sidebar-session-row':sessionId,children:kinds.map(kind=>renderSlot('sidebar.session.row.'+kind,{sessionId}))})}if(!row||row.blank||row.archived)return null;return(0,react_jsx_runtime.jsxs)('section',{'data-dshm-native-sidebar-session-details':sessionId,children:kinds.map(kind=>renderSlot('sidebar.session.row.'+kind,{sessionId}))})}`;
 const REG_MODE = `globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__==='sidebar-session-details'||`
   + `globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__==='sidebar-session-row'`;
 const REG_PATCHED = `},${REG_MODE}?${HELPER_NAME}:WorkspaceBrowser));`;
@@ -195,6 +198,17 @@ function runBehaviorSelfTest() {
   );
   sandbox.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__ = 'sidebar-session-details';
   check('row: flag off keeps the section', sandbox.__dshmFn({ useSessions, renderSlot }).type === 'section');
+
+  // 行内投影不看页面 store：投影页还没同步台账时也要出骨架（行是否尚存由原生保证）。
+  sandbox.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__ = 'sidebar-session-row';
+  sandbox.__DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__ = 'not-synced-yet';
+  const unsynced = sandbox.__dshmFn({ useSessions, renderSlot });
+  check('row: renders even when the page store lacks the session', unsynced && unsynced.type === 'div' &&
+    unsynced.props['data-dshm-native-sidebar-session-row'] === 'not-synced-yet');
+  sandbox.__DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__ = '';
+  check('row: no session id renders nothing', sandbox.__dshmFn({ useSessions, renderSlot }) === null);
+  sandbox.__DSHM_NATIVE_PLUGIN_SURFACE_SESSION_ID__ = 'exact';
+  sandbox.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__ = 'sidebar-session-details';
 
   byId.exact.blank = true;
   check('blank: returns null', sandbox.__dshmFn({ useSessions, renderSlot }) === null);

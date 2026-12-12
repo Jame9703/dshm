@@ -2290,7 +2290,8 @@ function checkSidebarSessionDetails(source) {
  *   · 只读唯一 `data-dshm-native-sidebar-session-row=<sessionId>`，绝不选择 / 打开会话，
  *     也不排定时器重试；
  *   · 无 / 多 / 错值 / 空内容都不 ready，分别报 missing / ambiguous / target-mismatch / empty；
- *   · 快照严格只有 `{sessionId, ready, error}`；卸载摘 bridge、撤根标记。
+ *   · 快照严格只有 `{sessionId, ready, error}`（内容与点击都在原版 DOM 里，原生不另建命中表）；
+ *   · 卸载摘 bridge、撤根标记。
  */
 function checkSidebarSessionRow(source) {
   let markers = [];
@@ -2305,6 +2306,7 @@ function checkSidebarSessionRow(source) {
   const contentButton = () => ({ tagName: 'BUTTON', textContent: '', getAttribute: () => null });
   const marker = (sessionId = 's') => ({
     getAttribute: (name) => name === 'data-dshm-native-sidebar-session-row' ? sessionId : null,
+    getBoundingClientRect: () => ({ left: 10, top: 20, right: 210, bottom: 60, width: 200, height: 40 }),
     querySelectorAll: (selector) => selector === '[data-slot-item]' ? [slotItem] : [],
   });
   const state = boot(source, 'sidebar-session-row', {
@@ -2325,6 +2327,15 @@ function checkSidebarSessionRow(source) {
   assert.equal(opened, 0, 'sidebar row projection must never adopt or open a session');
   assert.equal(state.panel, undefined);
   assert.equal(api.mode, 'sidebar-session-row', 'the bridge must declare the exact mode');
+  // 行内小卡不承载弹层：公告 / 菜单 / 对话框必须被隐藏，而不是像详情卡那样放行。
+  const rowCssStart = source.indexOf('const SIDEBAR_SESSION_ROW_CSS = [');
+  const rowCssEnd = source.indexOf("].join('');", rowCssStart);
+  assert.ok(rowCssStart >= 0 && rowCssEnd > rowCssStart, 'the row projection css block must stay extractable');
+  const rowCss = source.slice(rowCssStart, rowCssEnd);
+  assert.ok(rowCss.includes('SIDEBAR_SESSION_ROW_SCOPE + \' [role="dialog"],\''),
+    'the row card css must hide app dialogs instead of hosting them');
+  assert.equal(rowCss.includes('\' [role="dialog"][aria-modal="true"],\''), false,
+    'the row card css must not whitelist modals back into the card');
 
   let snapshot = api.snapshot();
   assert.equal(snapshot.sessionId, 's');
@@ -2369,8 +2380,8 @@ function checkSidebarSessionRow(source) {
 }
 
 /**
- * 侧栏行内投影的 ArkUI 半边：模式白名单、精确会话闸门、只读宿主、按实测高度就绪、
- * 并且这一形态永远不画加载 / 失败状态卡。
+ * 侧栏行内投影的 ArkUI 半边：模式白名单、精确会话闸门、按实测高度就绪、可交互但有内容才接命中、
+ * 不抢键盘焦点、永远不画加载 / 失败状态卡。
  */
 function checkSidebarSessionRowSurface(source) {
   assert.ok(source.includes("export const DESKTOP_NATIVE_PLUGIN_MODE_SIDEBAR_SESSION_ROW: string = 'sidebar-session-row';"),
@@ -2380,10 +2391,22 @@ function checkSidebarSessionRowSurface(source) {
     'the row projection mode must stay in the surface mode allowlist');
   assert.ok(source.includes('this.rowProjectionMode()) && this.sessionId.trim().length === 0'),
     'the row projection must refuse to load without an exact session');
-  assert.ok(source.includes('if (this.rowProjectionMode()) { return HitTestMode.None; }'),
-    'the row projection host must stay read-only (pointer keeps reaching the native row)');
-  assert.ok(source.includes('.hitTestBehavior(this.rowProjectionMode() ? HitTestMode.None'),
-    'the row projection container must not capture pointer events');
+  assert.ok(source.includes('private rowProjectionHitMode(): HitTestMode {\n' +
+    '    return this.bodyReady ? HitTestMode.Default : HitTestMode.None;\n  }'),
+    'the row projection may only take hits once the page reported real content');
+  assert.ok(source.includes('if (this.rowProjectionMode()) { return this.rowProjectionHitMode(); }'),
+    'the row projection web must route its hit mode through the content gate');
+  const projectedHits = source.split('.hitTestBehavior(this.rowProjectionMode() ? this.rowProjectionHitMode()').length - 1;
+  assert.equal(projectedHits, 2,
+    'the card container and its inner stack must route their hit mode through the content gate');
+  // 只在失败态禁用：`enabled(false)` 会把这条 ArkWeb 的文档加载一起冻住，卡永远量不到内容
+  // （2026-12-12 真机：按 bodyReady 禁用时卡页恒 about:blank、高度恒为探测值）。
+  assert.ok(source.includes('.enabled(this.rowProjectionMode() ? this.surfaceState !== STATE_FAILED : true)'),
+    'the row projection web must stay enabled while it loads, or the document never starts');
+  assert.ok(source.includes("if (this.rowProjectionMode()) { this.onRowProjectionHover(hovered); }"),
+    'the row projection must report its own hover so the host can hold the anchor');
+  assert.ok(source.includes('if (this.rowProjectionMode()) { return false; }'),
+    'the row projection must never take keyboard focus away from the native rows');
   assert.ok(source.includes('!this.inlineActionMenuMode() && !this.rowProjectionMode()) { this.statusOverlay() }'),
     'the row projection must never paint the loading / failure card');
 
@@ -2397,10 +2420,21 @@ function checkSidebarSessionRowSurface(source) {
     'the row projection must size itself from the page-measured height');
   assert.ok(block.includes('this.bodyReady = next > 0;'),
     'the row projection must stay hidden until the page reports a real height');
+
+  // 命中区不能沿用输入浮层的矩形表：那条分支在没有矩形时会给出零面积，卡内控件就永远点不到。
+  const regionStart = source.indexOf('  private overlayResponseRegion(): Rectangle | Rectangle[] {');
+  const regionEnd = source.indexOf('\n  @Builder', regionStart);
+  assert.ok(regionStart >= 0 && regionEnd > regionStart, 'overlayResponseRegion must stay extractable');
+  assert.equal(source.slice(regionStart, regionEnd).includes('rowProjectionMode'), false,
+    'the row projection must not narrow its hit area to the input-overlay rects');
+  // 页面必须共享主工作台存储：incognito 会丢掉「公告已读」，每挂一次就再弹一次首启公告。
+  assert.ok(source.includes('incognitoMode: !(this.inputOverlayMode() || this.rowProjectionMode() ||'),
+    'the row projection must share the workspace storage or first-run dialogs replay forever');
 }
 
 /*
- * 输入区扩展面（mode `composer-dock`）： *   · 只按精确注入会话打开一次原版会话（`__DSHM_OPEN_WORKSPACE_SESSION__`），
+ * 输入区扩展面（mode `composer-dock`）：
+ *   · 只按精确注入会话打开一次原版会话（`__DSHM_OPEN_WORKSPACE_SESSION__`），
  *     有界重试也只复用这一次，绝不重开；
  *   · fake runtime 复用 hero-options 同一套真假 DOM：item 下恒有空 `[data-slot-item]`
  *     包装，内容由 `querySelectorAll('*')` 现算，随宿主真实控件有/空动态切换；
@@ -4253,12 +4287,22 @@ if (process.argv.includes('--self-test')) {
     "\tif (list.length > 1) return { ready: false, error: 'sidebar-session-row-ambiguous' };\n", '');
   assert.ok(rowIgnoresAmbiguity !== original, 'expected row projection ambiguity mutation anchor was not found');
   assert.throws(() => checkSidebarSessionRow(rowIgnoresAmbiguity));
-  // 行内投影宿主抢命中、或没量到高度也露出 ⇒ ArkUI 半边必须红。
-  const rowCapturesPointer = nativeSurface.replace(
-    'if (this.rowProjectionMode()) { return HitTestMode.None; }',
-    'if (this.rowProjectionMode()) { return HitTestMode.Default; }');
-  assert.ok(rowCapturesPointer !== nativeSurface, 'expected row projection hit-test mutation anchor was not found');
-  assert.throws(() => checkSidebarSessionRowSurface(rowCapturesPointer));
+  // 行内投影宿主没内容也接命中、或没量到高度也露出 ⇒ ArkUI 半边必须红。
+  const rowAlwaysCaptures = nativeSurface.replace(
+    '    return this.bodyReady ? HitTestMode.Default : HitTestMode.None;\n  }\n\n  private overlayResponseRegion()',
+    '    return HitTestMode.Default;\n  }\n\n  private overlayResponseRegion()');
+  assert.ok(rowAlwaysCaptures !== nativeSurface, 'expected row projection hit-test mutation anchor was not found');
+  assert.throws(() => checkSidebarSessionRowSurface(rowAlwaysCaptures));
+  const rowEmptyCardBlocks = nativeSurface.replace(
+    '.enabled(this.rowProjectionMode() ? this.surfaceState !== STATE_FAILED : true)',
+    '.enabled(this.rowProjectionMode() ? this.bodyReady : true)');
+  assert.ok(rowEmptyCardBlocks !== nativeSurface, 'expected row projection enabled mutation anchor was not found');
+  assert.throws(() => checkSidebarSessionRowSurface(rowEmptyCardBlocks));
+  const rowStealsFocus = nativeSurface.replace(
+    'if (this.rowProjectionMode()) { return false; }',
+    'if (this.rowProjectionMode()) { return this.bodyReady; }');
+  assert.ok(rowStealsFocus !== nativeSurface, 'expected row projection focus mutation anchor was not found');
+  assert.throws(() => checkSidebarSessionRowSurface(rowStealsFocus));
   const rowReadyWithoutHeight = nativeSurface.replace(
     'this.bodyReady = next > 0;', 'this.bodyReady = exact && snapshot.ready;');
   assert.ok(rowReadyWithoutHeight !== nativeSurface, 'expected row projection height gate mutation anchor was not found');
@@ -4268,6 +4312,24 @@ if (process.argv.includes('--self-test')) {
     '!this.inlineActionMenuMode()) { this.statusOverlay() }');
   assert.ok(rowStatusCard !== nativeSurface, 'expected row projection status card mutation anchor was not found');
   assert.throws(() => checkSidebarSessionRowSurface(rowStatusCard));
+  // 卡内命中区被换成输入浮层的零面积表 ⇒ 卡内控件点不到，必须红。
+  const rowReusesInputRegions = nativeSurface.replace(
+    '    if (this.inputOverlayMode()) {\n      if (this.inputOverlayRegions.length === 0) {',
+    '    if (this.inputOverlayMode() || this.rowProjectionMode()) {\n      if (this.inputOverlayRegions.length === 0) {');
+  assert.ok(rowReusesInputRegions !== nativeSurface, 'expected row projection region mutation anchor was not found');
+  assert.throws(() => checkSidebarSessionRowSurface(rowReusesInputRegions));
+  // 投影卡回到 incognito ⇒ 公告每挂一次重弹，行骨架拿不到，必须红。
+  const rowIncognito = nativeSurface.replace(
+    'incognitoMode: !(this.inputOverlayMode() || this.rowProjectionMode() ||',
+    'incognitoMode: !(this.inputOverlayMode() ||');
+  assert.ok(rowIncognito !== nativeSurface, 'expected row projection incognito mutation anchor was not found');
+  assert.throws(() => checkSidebarSessionRowSurface(rowIncognito));
+  // 卡内不再隐藏对话框 ⇒ 公告会吃满整张卡，必须红。
+  const rowDialogVisible = original.replace(
+    'SIDEBAR_SESSION_ROW_SCOPE + \' [role="dialog"],\'',
+    'SIDEBAR_SESSION_ROW_SCOPE + \' [role="dialog"][data-card-dialog],\'');
+  assert.ok(rowDialogVisible !== original, 'expected row projection dialog mutation anchor was not found');
+  assert.throws(() => checkSidebarSessionRow(rowDialogVisible));
   // 会话视图清理不再按登记身份归属 ⇒ 晚到的旧清理会清掉新登记，fixture 必须红。
   const staleCleanupClears = original.replace(
     'if (conversationViews.facts !== facts) return;',
