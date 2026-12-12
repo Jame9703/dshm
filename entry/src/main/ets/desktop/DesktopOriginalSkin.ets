@@ -12,7 +12,7 @@ import { DESKTOP_WORKSPACE_SKIN_IMAGE_CHARS, DESKTOP_WORKSPACE_SKIN_READ,
  * 原版 Maid Atelier 皮肤的原生绘制层。
  *
  * 原版皮肤的图形只存在于 WebUI 的插件运行时里。这里不改插件、不读文件路径，也不
- * 常驻浏览器：确认 `@smalltailqwq/dsh-client-ui-skin-maid-atelier` 已启用后，临时挂一块
+ * 常驻浏览器：确认**任一款皮肤插件**（模块名带 `-skin-`）已启用后，临时挂一块
  * 1vp、不可见、不可命中、从辅助树隐藏的同源 ArkWeb，用与其它原生插件面相同的
  * `desktopNativePluginTarget/Origin` 在 document-start 注入原版皮肤脚本，等页面把
  * `{ state, backdrop, trim }` 收口成数据 URI 后立刻销毁 ArkWeb，再由原生 Stack / Image
@@ -32,7 +32,15 @@ export interface DesktopOriginalSkinArtwork {
   composerLace: string;
 }
 
-const MAID_SKIN_PLUGIN: string = '@smalltailqwq/dsh-client-ui-skin-maid-atelier';
+/**
+ * 皮肤插件识别段：只按模块名里的 `-skin-`，**不点名具体包**。
+ *
+ * 原生绘制只认**契约**——探针页读到的 `--maid-*` 图形变量；所以 maid、它的 fork、以及任何
+ * 沿用同一变量契约的皮肤包都走同一条路。只声明 CSS/DOM、不提供这些变量的皮肤（例如
+ * `@smalltailqwq/dsh-client-ui-skin-deep-whale-manager`）会让探针挂载、读不到图形、随即
+ * 自行卸载，原生区域保持原样（2026-12-12 真机：原生三点像素与该皮肤开关前后逐位相同）。
+ */
+const SKIN_PLUGIN_SEGMENT: string = '-skin-';
 const SKIN_DIAG_DOMAIN: number = 0xD50F;
 const SKIN_DIAG_TAG: string = 'DshDesktopSkin';
 const SKIN_IMAGE_DATA: RegExp = new RegExp('^data:image/(png|webp|jpeg);base64,[A-Za-z0-9+/]+={0,2}$');
@@ -43,6 +51,11 @@ const SKIN_POLL_MS: number = 250;
 
 function skinImage(value: string): string {
   return value.length <= DESKTOP_WORKSPACE_SKIN_IMAGE_CHARS && SKIN_IMAGE_DATA.test(value) ? value : '';
+}
+
+/** 是不是皮肤插件：只认模块名里的 `-skin-` 段，具体包由探针的图形契约决定画不画。 */
+function isSkinPlugin(moduleName: string): boolean {
+  return moduleName.includes(SKIN_PLUGIN_SEGMENT);
 }
 
 @Component
@@ -245,7 +258,7 @@ export struct DesktopOriginalSkin {
         return;
       }
       const enabled: boolean = desktopHostItems(result).some((row: Object): boolean =>
-        getString(row, 'moduleName') === MAID_SKIN_PLUGIN && getBoolean(row, 'enabled') === true);
+        isSkinPlugin(getString(row, 'moduleName') ?? '') && getBoolean(row, 'enabled') === true);
       const previousEnabled: boolean | undefined = this.knownEnabled;
       const changed: boolean = previousEnabled !== undefined && previousEnabled !== enabled;
       this.knownEnabled = enabled;

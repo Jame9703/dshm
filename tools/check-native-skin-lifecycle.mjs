@@ -26,6 +26,20 @@ function executableSkin(source) {
   return code;
 }
 
+/**
+ * 把「皮肤家族」的判据本身也从源码里取出来执行：这样"判据被改成恒真"的变异体
+ * 会真的进到被测逻辑里，而不是被测试侧的桩掩盖。
+ */
+function executableSkinPredicate(source) {
+  const constAt = source.indexOf('const SKIN_PLUGIN_SEGMENT');
+  const fnAt = source.indexOf('function isSkinPlugin(');
+  assert(constAt >= 0 && fnAt > constAt, 'the skin family predicate must stay extractable');
+  const constEnd = source.indexOf('\n', constAt) + 1;
+  const fnEnd = source.indexOf('\n}', fnAt) + 2;
+  const code = source.slice(constAt, constEnd) + source.slice(fnAt, fnEnd) + '\nisSkinPlugin';
+  return stripTypeScriptTypes(code, { mode: 'strip' });
+}
+
 function executableStorageSignal(source) {
   const start = source.indexOf('export function desktopWorkspaceSkinStorageSignalScript(');
   const end = source.indexOf('\nexport function desktopWorkspaceSkinStart(', start);
@@ -36,8 +50,10 @@ function executableStorageSignal(source) {
 }
 
 function verifyStorageProfileBoundary(surface, settings, skin, webApp) {
+  // 共享存储的三条路径各自显式：输入浮层、行内投影、以及**只有**原版设置面才带 `shareOriginalWebStorage`。
   assert.ok(surface.includes('shareOriginalWebStorage: boolean = false') &&
-    surface.includes('incognitoMode: !(this.shareOriginalWebStorage && this.mode === DESKTOP_NATIVE_PLUGIN_MODE_SETTINGS)'),
+    surface.includes('incognitoMode: !(this.inputOverlayMode() || this.rowProjectionMode() ||\n' +
+      '        (this.shareOriginalWebStorage && this.mode === DESKTOP_NATIVE_PLUGIN_MODE_SETTINGS))'),
   'only the explicit original settings mode can opt into the regular profile');
   assert.equal((settings.match(/shareOriginalWebStorage:\s*true/g) ?? []).length, 1,
     'only the trusted original-plugin settings surface opts in');
@@ -153,7 +169,7 @@ function makeSkin(source, calls = []) {
     DESKTOP_WORKSPACE_SKIN_STORAGE_EVENT: 'dshm.desktop.skin.storage.invalidated',
     emitter,
     SKIN_DIAG_DOMAIN: 0, SKIN_DIAG_TAG: '', hilog: { debug() {}, info() {}, warn() {} },
-    MAID_SKIN_PLUGIN: '@smalltailqwq/dsh-client-ui-skin-maid-atelier',
+    isSkinPlugin: runInNewContext(executableSkinPredicate(source), {}),
     DESKTOP_WORKSPACE_SKIN_IMAGE_CHARS: 100,
     DESKTOP_WORKSPACE_SKIN_READ: 'read',
     desktopWorkspaceSkinStart: () => 'start',
@@ -347,12 +363,44 @@ async function verifyDefaultThenStockReenable(source) {
   assert.equal(host.requests.length, 4);
 }
 
+/**
+ * 皮肤家族的识别不看具体包：任何模块名带 `-skin-` 的已启用插件都会让探针挂载，
+ * 画不画由探针读到的图形变量决定；非皮肤插件即使启用也不挂探针。
+ * 这条同时锁住"点名单一包"的退化（原生绘制只该认契约，不该认包名）。
+ */
+async function verifySkinFamilyGate(source) {
+  const fork = makeSkin(source);
+  fork.skin.alive = true;
+  fork.skin.launchUrl = 'https://skin.example/'; fork.skin.appearance = 'dark';
+  fork.skin.generation = 1;
+  const forkHost = new fork.Host([{ ok: true, items: [{ moduleName: '@someone/another-skin-fork', enabled: true }] }]);
+  fork.skin.host = forkHost;
+  fork.skin.checkPlugin(1, forkHost, fork.skin.launchUrl, fork.skin.appearance);
+  await turn();
+  assert.equal(fork.skin.webMounted, true, 'any enabled -skin- module must start the artwork probe');
+
+  const other = makeSkin(source);
+  other.skin.alive = true;
+  other.skin.launchUrl = 'https://skin.example/'; other.skin.appearance = 'dark';
+  other.skin.generation = 1;
+  const otherHost = new other.Host([{ ok: true, items: [
+    { moduleName: '@deepseek-ai/dsh-client-ui-schedule', enabled: true },
+    { moduleName: '@someone/another-skin-fork', enabled: false }
+  ] }]);
+  other.skin.host = otherHost;
+  other.skin.checkPlugin(1, otherHost, other.skin.launchUrl, other.skin.appearance);
+  await turn();
+  assert.equal(other.skin.webMounted, false,
+    'a disabled skin or a non-skin plugin must not start the probe');
+}
+
 async function verify(source) {
   await verifyStaleTimeoutDoesNotCancelNewRequest(source);
   await verifyOutOfOrderRead(source);
   await verifyNoRecaptureAndEnableDisable(source);
   await verifyStorageInvalidationCoalescesAndKeepsDirtyState(source);
   await verifyDefaultThenStockReenable(source);
+  await verifySkinFamilyGate(source);
 }
 
 const source = read(skinPath);
@@ -396,6 +444,13 @@ if (process.argv.includes('--self-test')) {
   assert.notEqual(storageMutant, storageScriptSource, 'storage mutation applied');
   assert.throws(() => verifyStorageSignalBehavior(storageMutant),
     'same-value writes must not trigger an invalidation loop');
+  await assertThrowsMutant(source.replace(
+    'isSkinPlugin(getString(row, \'moduleName\') ?? \'\') && getBoolean(row, \'enabled\') === true',
+    'getString(row, \'moduleName\').length > 0 && getBoolean(row, \'enabled\') === true'),
+  verifySkinFamilyGate, 'any enabled plugin mounts the skin probe');
+  await assertThrowsMutant(source.replace(
+    'return moduleName.includes(SKIN_PLUGIN_SEGMENT);', 'return true;'),
+  verifySkinFamilyGate, 'the skin family predicate ignores the module segment');
   console.log('--self-test: all lifecycle mutants were rejected');
 }
 
