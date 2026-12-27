@@ -129,7 +129,7 @@ async function verify(body,view,model) {
   assert.deepEqual(moves,[1,53],'切换主机后不执行过期定位');
   ctl.clearLocatedMessage();
   assert.equal(ctl.locatedEntryId,'');
-  assert.match(body,/Text\(name === 'turnTodos'[\s\S]*?this\.snap\.queued\[0\]\?\.text/,'浮层标签实时订阅队列');
+  assert.match(body,/Text\(name === 'backgroundJobs' \? jobCountLabel\(this\.snap\.jobs\) : name === 'turnTodos'[\s\S]*?this\.snap\.queued\[0\]\?\.text/,'浮层标签实时订阅队列');
   assert.match(body,/if \(this\.snap\.subagentReadOnly\) \{[\s\S]*?mobile_agent_back[\s\S]*?else \{\s+this\.ConversationComposer/);
 }
 await verify(shell,panels,activitySource);

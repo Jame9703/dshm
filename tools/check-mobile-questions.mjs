@@ -18,6 +18,13 @@ function checkView(page, component) {
   assert.match(pending, /this\.decidePending\(item, true\)/);
   assert.match(pending, /MobileQuestionCard\(\{/);
   assert.match(pending, /draft: questionDraftFor\(item\)/);
+  assert.match(pending, /waitVisible: this\.detailOpen && this\.appForegroundActive,/);
+  assert.match(pending, /watchWait:[\s\S]*?this\.hub\.watchQuestionWait\(item, update\)/);
+  assert.match(component, /@Prop @Watch\('onWaitVisibilityChanged'\) waitVisible/);
+  assert.match(component, /this\.waitState === 'counting' \|\| this\.waitState === 'focused'[\s\S]*?mobile_question_take_time[\s\S]*?this\.takeTime\(\)/);
+  assert.match(component, /this\.waitState === 'rejecting'[\s\S]*?mobile_question_auto_reject/);
+  assert.match(component, /TouchType\.Down[\s\S]*?this\.wait\?\.holdTimeout\(\)/);
+  assert.match(component, /\.enabled\(this\.waitState !== 'expired'\)/);
   assert.match(pending, /canCancel: item\.questionCanCancel === true,/);
   assert.match(pending, /return this\.hub\.answerQuestionGroup\(item, answers\)/);
   assert.match(pending, /cancelGroup:[^\n]+this\.hub\.cancelQuestionGroup\(item\)/);
@@ -41,6 +48,9 @@ function checkView(page, component) {
   assert.match(component, /this\.draft\.toggle\(choice\.id\)/);
   assert.match(content, /if \(this\.draft\.current\(\)\.allowFreeText\) \{\s+TextArea\(/);
   assert.match(content, /text: this\.draft\.custom,/);
+  assert.match(content, /\.onFocus\([^\n]*this\.wait\?\.focus\(true\)[\s\S]*?\.onBlur\([^\n]*this\.wait\?\.focus\(false\)/);
+  assert.match(content, /\.onChange\([\s\S]*?text !== this\.draft\.custom[\s\S]*?this\.takeTime\(\)/);
+  assert.match(component, /this\.takeTime\(\);\s*this\.draft\.toggle\(choice.id\)/);
   assert.match(content, /this\.draft\.edit\(text\)/);
   assert.match(content, /this\.draft\.index > 0[\s\S]*?this\.draft\.previous\(\)/);
   assert.match(content, /this\.draft\.current\(\)\.canSkip && !this\.draft\.current\(\)\.planReview[\s\S]*?this\.draft\.submit\(this\.sendAnswer, true\)/);
@@ -61,7 +71,7 @@ function compile(source) {
   assert.ok(start >= 0 && end > start);
   const model = source.slice(start, end).replace('@Observed', '').replaceAll('export ', '');
   // 运行正式的确认弹窗事件回调，不执行设备组件或连接 Host。
-  const methods = ['aboutToAppear', 'aboutToDisappear', 'confirmDiscard', 'choiceTitle'].map(name => {
+  const methods = ['aboutToAppear', 'aboutToDisappear', 'onWaitVisibilityChanged', 'takeTime', 'confirmDiscard', 'choiceTitle'].map(name => {
     const method = source.match(new RegExp('^  (?:private )?' + name + '\\([\\s\\S]*?^  \\}', 'm'));
     assert.ok(method, name);
     return method[0];
@@ -168,6 +178,31 @@ async function checkDraft(source) {
   const recommendedMulti = question('many', { choices: recommend, multiSelect: true });
   const group = draftFor(itemFor(recommendedSingle, recommendedMulti, free));
   const panel = Object.assign(new Panel(), { draft: group });
+  const watches = [];
+  panel.watchWait = update => {
+    const record = { disposed: 0, held: 0, update, dispose() { this.disposed++; }, takeTime() { this.held++; } };
+    watches.push(record);
+    return record;
+  };
+  panel.aboutToAppear();
+  assert.equal(watches.length, 0);
+  panel.waitVisible = true;
+  panel.onWaitVisibilityChanged();
+  watches[0].update('counting', 3);
+  assert.equal(panel.waitSeconds, 3);
+  panel.takeTime();
+  assert.equal(watches[0].held, 1);
+  panel.waitVisible = false;
+  panel.onWaitVisibilityChanged();
+  assert.equal(watches[0].disposed, 1);
+  watches[0].update('expired', 0);
+  assert.equal(panel.waitState, '');
+  panel.waitVisible = true;
+  panel.onWaitVisibilityChanged();
+  assert.equal(watches[1].held, 1, '只恢复当前草稿的慢慢回答选择');
+  panel.aboutToDisappear();
+  assert.equal(watches[1].disposed, 1);
+  panel.waitVisible = false;
   assert.equal(panel.choiceTitle(recommend[0]), 'first');
   assert.deepEqual(selected(group), [recommend[0].id], '单选仅首项推荐时初选');
   assert.deepEqual(selected(draftFor(itemFor(question('later', { choices: recommend.slice(1) })))), []);
@@ -284,6 +319,8 @@ async function checkDraft(source) {
 checkView(shell, card);
 await checkDraft(card);
 if (process.argv.includes('--self-test')) {
+  assert.throws(() => checkView(shell.replace('this.detailOpen && this.appForegroundActive,', 'true,'), card), assert.AssertionError);
+  await assert.rejects(checkDraft(card.replace('this.wait?.dispose();', '')), assert.AssertionError);
   assert.throws(() => checkView(shell.replace('this.PendingCard(row.pending)', ''), card), assert.AssertionError);
   const missing = shell.replace('this.decidePending(item, true);', '') + '\n  this.decidePending(item, true);';
   assert.throws(() => checkView(missing, card), assert.AssertionError, '其他位置的同名调用不能冒充审批按钮');

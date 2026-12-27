@@ -64,6 +64,7 @@ function checkLogic(page) {
   const timers = new Map();
   let serial = 0;
   const clock = {
+    localized: (_ctx, id) => id, getContext: () => ({}), $r: id => id,
     getRecord: (obj, key) => obj?.[key], getBoolean: (obj, key) => obj?.[key],
     TAB_SESSIONS: 'sessions', TAB_HOME: 'home', Curve: { FastOutSlowIn: 0 },
     setTimeout(fn) { timers.set(++serial, fn); return serial; },
@@ -103,6 +104,14 @@ function checkLogic(page) {
   assert.equal(groups.getData(2).rows.getData(0).id, 'c');
   assert.equal(state.activeSessionCountValue, 2);
   assert.equal(state.archivedSessionCountValue, 1);
+  state.snap.pinnedSessionIds = ['c', 'a'];
+  refresh();
+  assert.equal(groups.getData(0).label, 'app.string.mobile_session_pinned');
+  assert.deepEqual(Array.from(groups.getData(0).sessions, x => x.id), ['c','a'], '按主机顺序合并不同工作区的置顶项');
+  assert.equal(state.activeSessionCountValue, 2);
+  assert.equal(state.archivedSessionCountValue, 1);
+  state.snap.pinnedSessionIds = [];
+  refresh();
   const first = groups.getData(0);
   const key = state.sessionGroupLazyKey(first);
   const itemKey = state.sessionItemLazyKey(first.rows.getData(0), 0, 1);

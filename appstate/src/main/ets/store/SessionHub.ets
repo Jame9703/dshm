@@ -32,13 +32,15 @@
 import { util } from '@kit.ArkTS';
 import { Connection } from 'connection';
 import { WorkspaceFileBrowser, workspaceRoot } from './WorkspaceFiles';
-import { SessionJob } from '../model/Jobs';
+import type { JobOutput, SessionJob } from '../model/Jobs';
+import { BackgroundJobs } from './BackgroundJobs';
 import { emptyAccountOverview, projectAccountOverview } from '../model/Account';
 import type { AccountOverview } from '../model/Account';
 import { ConnectionState } from 'connection';
 import { MAX_ATTACHMENT_BYTES } from 'platform';
 import type { DiagnosticReport, EventSink, HostFacts, RemoteFailure, RpcResult, StreamSink } from 'connection';
 import { SessionActivity, sessionModelSelection } from '../model/SessionActivity';
+import type { SessionDownload } from 'connection';
 import type { ReplyUsage, TurnTodo } from '../model/SessionActivity';
 import { EVENTS_RESULT_ENDPOINT, getArray, getBoolean, getField, getNumber, getRecord, getString, parseJson, readPath } from 'connection';
 import {
@@ -100,6 +102,7 @@ import {
   SESSION_LIST_ENDPOINT,
   SESSION_SEARCH_ENDPOINT,
   SESSION_PROMPT_ENDPOINT,
+  SESSION_RENAME_ENDPOINT,
   SESSION_UPDATE_QUEUE_ENDPOINT,
   slotBinding,
   SURFACE,
@@ -110,6 +113,8 @@ import {
   WORKSPACE_DELETE_ENDPOINT,
   WORKSPACE_ARCHIVE_SESSION_ENDPOINT,
   WORKSPACE_UNARCHIVE_SESSION_ENDPOINT,
+  WORKSPACE_PIN_SESSION_ENDPOINT,
+  WORKSPACE_UNPIN_SESSION_ENDPOINT,
   SKILLS_LIST_ENDPOINT,
   GOALS_GET_ENDPOINT,
   GOALS_CREATE_ENDPOINT,
@@ -153,7 +158,9 @@ import {
   TrajectoryKind
 } from '../model/Trajectory';
 import type { MessageAttachment, PendingChoice, PendingItem, PendingQuestion, TrajectoryItem } from '../model/Trajectory';
+import type { ToolDiff } from '../model/ToolDiff';
 import { normalizedAnswers, pendingQuestions } from '../model/QuestionGroup';
+import { QuestionWait } from './QuestionWait';
 import {
   projectCredentials,
   projectSettingsEntries,
@@ -336,6 +343,11 @@ export interface NotifyHooks {
   onTurn: (input: NotifyInput) => void;
 }
 
+interface SessionTitleState {
+  seq: number;
+  title: string;
+}
+
 /** 中枢快照：UI 只读它，不直接碰连接 */
 export interface HubSnapshot {
   phase: HubPhase;
@@ -436,6 +448,11 @@ export interface HubSnapshot {
   workspaceRows: WorkspaceRow[];
   /** 注册表全局归档集合（E132）：常规列表按它过滤，归档视图按它列出 */
   archivedSessionIds: string[];
+  /** 最近置顶的在前，首次有效基线到达之前不可更改。 */
+  pinnedSessionIds: string[];
+  sessionPinReady: boolean;
+  /** 会话菜单打开时记录，提交时校验，避免同名会话跨主机操作。 */
+  sessionActionHost: number;
   /** 技能清单（E135）与其读取结论（结论非空时界面必须显示它，不能假装"没有技能"） */
   skills: SkillRow[];
   skillNote: string;
@@ -523,6 +540,10 @@ export interface HubSnapshot {
    * 界面据 `model/Jobs` 的规则决定：要不要出现控件、怎么排、时长怎么算（纯函数，有断言）。
    */
   jobs: SessionJob[];
+  jobsLoading: boolean;
+  jobsError: string;
+  jobOutput: JobOutput | undefined;
+  jobStoppingId: string;
 }
 
 /**
@@ -578,6 +599,9 @@ interface WaterfallDelivery {
   sessionId: string;
   sending: boolean;
   callId?: string;
+  timed?: boolean;
+  timeoutId?: string;
+  wait?: QuestionWait;
 }
 
 interface ContinuedAnswerArgs {
@@ -762,9 +786,17 @@ export class SessionHub {
       this.dropPressPrefetch();
     }
     this.hostRevision++;
+    this.backgroundJobs?.dispose();
+    this.backgroundJobs = undefined;
     if (this.cancelWorkspace !== undefined) { this.stopWorkspaceStream(); }
     this.workspaceRows = [];
     this.archivedIds = [];
+    this.pinnedIds = [];
+    this.sessionPinReady = false;
+    this.pinRevision = 0;
+    this.archiveRevision = 0;
+    this.sessionActionWriter = undefined;
+    this.confirmedTitles = new Map<string, SessionTitleState>();
     this.fileBrowser?.dispose();
     this.fileBrowser = undefined;
     this.models = [];
@@ -877,6 +909,12 @@ export class SessionHub {
   private workspaceRows: WorkspaceRow[] = [];
   /** 注册表全局的**归档集合**（`workspace/follow` 基线与 `workspace/archiveSession` 回复都给） */
   private archivedIds: string[] = [];
+  private pinnedIds: string[] = [];
+  private sessionPinReady: boolean = false;
+  private pinRevision: number = 0;
+  private archiveRevision: number = 0;
+  private sessionActionWriter: Object | undefined = undefined;
+  private confirmedTitles: Map<string, SessionTitleState> = new Map<string, SessionTitleState>();
   private cancelWorkspace: (() => void) | undefined = undefined;
   private workspaceEpoch: number = 0;
   /** 技能清单（E135：来自 `skills/list`；失败或形状未知时为空 + 一条诊断记录） */
@@ -931,6 +969,8 @@ export class SessionHub {
    * 按 id 做增量合并会引入"哪条被删了"的推断——而帧里根本没表达删除，只有新列表本身。
    */
   private jobs: SessionJob[] = [];
+  /** 仅在手机端消息页显式观察时启动。桌面和旧主机保留原有控制帧。 */
+  private backgroundJobs: BackgroundJobs | undefined = undefined;
   /** 通知发布钩子（由 `EntryAbility` 注入；未注入时一切照常，只是不发通知） */
   private notifyHooks?: NotifyHooks;
   /** 一元读回历史的兜底轮询计时器（-1 = 未启用） */
@@ -1143,6 +1183,7 @@ export class SessionHub {
       onEnd: (error?: string) => {
         if (eventHost !== this.hostRevision) { return; }
         this.eventsReady = false;
+        this.releaseQuestionWaits();
         if (error !== undefined && error.length > 0) {
           this.lastError = `事件流终止：${error}`;
           this.record(`events end ${error}`);
@@ -1197,6 +1238,9 @@ export class SessionHub {
       this.everLive = true;
       this.clearGrace();
       this.record('connection connected');
+      if (this.backgroundJobs !== undefined && this.unaryReady) {
+        this.watchBackgroundJobs(this.selectedSessionId, true);
+      }
       /**
        * 【必须在载体恢复后重新开流】这里曾经直接 `return`，于是**一次断线之后
        * `session/follow` 永远不会再被打开**：轨迹停在断开那一刻的内容上，
@@ -1253,6 +1297,8 @@ export class SessionHub {
 
   /** 断开并释放所有流（仅一个窗口会调用；其他窗口只订阅快照） */
   async disconnect(): Promise<void> {
+    this.backgroundJobs?.dispose();
+    this.backgroundJobs = undefined;
     this.fileBrowser?.dispose();
     this.fileBrowser = undefined;
     this.appliedSettingsReadId = ++this.settingsReadId;
@@ -1405,6 +1451,9 @@ export class SessionHub {
       agentPreset: this.activity.agentPreset,
       workspaceRows: this.workspaceRows,
       archivedSessionIds: this.archivedIds,
+      pinnedSessionIds: this.pinnedIds,
+      sessionPinReady: this.sessionPinReady,
+      sessionActionHost: this.hostRevision,
       skills: this.skillRows,
       skillNote: this.skillNote,
       presets: this.presetRows,
@@ -1440,7 +1489,11 @@ export class SessionHub {
       fileFocusPath: this.fileBrowser?.focus ?? '',
       attachments: this.attachmentList,
       queued: this.activity.queued,
-      jobs: this.jobs
+      jobs: this.backgroundJobs?.rows ?? this.jobs,
+      jobsLoading: this.backgroundJobs?.loading ?? false,
+      jobsError: this.backgroundJobs?.error ?? '',
+      jobOutput: this.backgroundJobs?.output,
+      jobStoppingId: this.backgroundJobs?.stoppingId ?? ''
     };
   }
 
@@ -1453,7 +1506,7 @@ export class SessionHub {
 
   /** 活动逻辑流数：控制流 + follow（`$events` 由连接层持有，单独看 eventsReady） */
   private activeStreamCount(): number {
-    let n: number = 0;
+    let n: number = this.backgroundJobs?.streamCount() ?? 0;
     if (this.eventsReady) {
       n++;
     }
@@ -1623,9 +1676,11 @@ export class SessionHub {
       this.noteUnknown(`waterfall:${WATERFALL_QUESTION}:invalid-group`);
       return;
     }
+    const wait = getRecord(request, 'wait');
     const delivery: WaterfallDelivery = {
       eventId: eventId, clientId: clientId, sessionId: agentId, hostRevision: this.hostRevision,
-      callId: getString(getRecord(request, 'wait'), 'callId'), sending: false
+      callId: getString(wait, 'callId'), timed: getBoolean(wait, 'timed') === true,
+      timeoutId: getString(getRecord(request, 'timeout'), 'id'), sending: false
     };
     const item = this.questionCard(delivery, questions, JSON.stringify(request));
     this.waterfallEventIds.set(eventId, item.id);
@@ -1767,6 +1822,39 @@ export class SessionHub {
     return this.submitQuestions(item, undefined, true);
   }
 
+  watchQuestionWait(item: PendingItem, update: (state: string, seconds: number) => void): QuestionWait | undefined {
+    const delivery = this.questionDeliveries.get(item);
+    if (delivery === undefined || delivery.sending || !delivery.eventId || !this.questionCurrent(item, delivery) ||
+      this.selectedSessionId !== delivery.sessionId) { return undefined; }
+    const callId = delivery.timed ? delivery.callId : undefined;
+    const timeoutId = delivery.timeoutId;
+    if ((!callId?.trim() && !timeoutId?.trim()) || (delivery.callId !== undefined && timeoutId !== undefined)) {
+      return undefined;
+    }
+    delivery.wait?.dispose();
+    const current = (): boolean => this.questionCurrent(item, delivery) && this.selectedSessionId === delivery.sessionId;
+    const wait = new QuestionWait(this.conn, delivery.sessionId, callId, timeoutId, current, update,
+      (): Promise<void> => this.expireQuestion(item, delivery));
+    delivery.wait = wait;
+    wait.start();
+    return wait;
+  }
+
+  private async expireQuestion(item: PendingItem, delivery: WaterfallDelivery): Promise<void> {
+    const current = (): boolean => this.questionCurrent(item, delivery);
+    if (!delivery.timed || !delivery.callId || delivery.sending || this.selectedSessionId !== delivery.sessionId ||
+      !current()) { return; }
+    const error: WireError = {
+      name: 'UserQuestionError', code: 'ASK_TIMED_OUT', message: 'ask_user_question timed out before the user answered'
+    };
+    delivery.sending = true;
+    try {
+      const ok = await this.sendEventResult(delivery.eventId, outcomeRejected(error), current);
+      if (ok && current()) { this.resolvePendingById(delivery.eventId, '已超时'); }
+    } catch (err) { /* 不重放。释放流后由 Host 撤回请求。 */ }
+    finally { delivery.sending = false; }
+  }
+
   private async submitQuestions(item: PendingItem, answers: AskUserQuestionAnswerItem[] | undefined,
     selectedOnly: boolean): Promise<boolean> {
     const delivery = this.questionDeliveries.get(item);
@@ -1779,9 +1867,7 @@ export class SessionHub {
       const answer = normalizedAnswers(item.questions, answers);
       return answer !== undefined && await this.answerContinued(item, delivery, answer);
     }
-    const current = (): boolean => this.eventsReady && this.hostRevision === delivery.hostRevision &&
-      this.conn.getHostFactsClientId() === delivery.clientId && item.sessionId === delivery.sessionId &&
-      this.waterfallEventIds.get(delivery.eventId) === item.id && this.pendingList.indexOf(item) >= 0;
+    const current = (): boolean => this.questionCurrent(item, delivery);
     if (!current()) { return false; }
     let outcome: Object;
     if (answers === undefined) {
@@ -1795,6 +1881,7 @@ export class SessionHub {
       if (value === undefined) { return false; }
       outcome = outcomeResult(value);
     }
+    delivery.wait?.takeTime();
     delivery.sending = true;
     try {
       const ok: boolean = await this.sendEventResult(delivery.eventId, outcome, current);
@@ -1805,6 +1892,22 @@ export class SessionHub {
       return false;
     } finally {
       delivery.sending = false;
+    }
+  }
+
+  private questionCurrent(item: PendingItem, delivery: WaterfallDelivery): boolean {
+    return this.eventsReady && this.hostRevision === delivery.hostRevision &&
+      this.conn.getHostFactsClientId() === delivery.clientId && item.sessionId === delivery.sessionId &&
+      this.waterfallEventIds.get(delivery.eventId) === item.id && this.pendingList.indexOf(item) >= 0;
+  }
+
+  private releaseQuestionWaits(): void {
+    for (const item of this.pendingList) {
+      const delivery = this.questionDeliveries.get(item);
+      if (delivery?.wait !== undefined) {
+        delivery.wait.dispose();
+        delivery.wait = undefined;
+      }
     }
   }
 
@@ -2824,6 +2927,7 @@ export class SessionHub {
       return;
     }
     const page = projectSessionList(result.value);
+    if (this.confirmedTitles?.size) { this.reconcileSessionTitles(page.items); }
     this.sessions = page.items;
     if (this.fileBrowser !== undefined && !this.fileBrowser.valid()) {
       this.fileBrowser.dispose();
@@ -3234,6 +3338,10 @@ export class SessionHub {
     this.followAwaitingSnapshot = true;
     this.selectedSessionId = sessionId;
     if (changed) {
+      // 正在编辑时本地倒计时已暂停，不能靠下一次 tick 或旧列表项销毁释放计时流。
+      if (this.waterfallEventIds?.size) { this.releaseQuestionWaits(); }
+      this.backgroundJobs?.dispose();
+      this.backgroundJobs = undefined;
       this.fileBrowser?.dispose();
       this.fileBrowser = undefined;
     }
@@ -4078,7 +4186,7 @@ export class SessionHub {
     const title: Object | undefined = typed[PROJECTION_TITLE];
     if (typeof title === 'string') {
       const text: string = title as string;
-      this.updateSessionTitle(this.selectedSessionId, text);
+      this.updateSessionTitle(this.selectedSessionId, text, getNumber(projections, 'asOfSeq') ?? -1);
     }
     /*
      * 【E124：权限组合本来就投影过来了】线协议文档（`Wire.ets` 的投影样例）里写着
@@ -4110,7 +4218,13 @@ export class SessionHub {
     this.notify();
   }
 
-  private updateSessionTitle(sessionId: string, title: string): void {
+  private updateSessionTitle(sessionId: string, title: string, seq: number): void {
+    const known = this.confirmedTitles.get(sessionId);
+    if (known !== undefined) {
+      if (seq < known.seq || (seq === known.seq && known.title !== title)) { return; }
+      known.seq = seq;
+      known.title = title;
+    }
     let changed: boolean = false;
     const next: SessionListItem[] = [];
     for (let i = 0; i < this.sessions.length; i++) {
@@ -4133,11 +4247,124 @@ export class SessionHub {
     }
   }
 
+  /** 只为手动更名涉及的会话记住已确认序号。其他列表字段继续由新投影更新。 */
+  private reconcileSessionTitles(items: SessionListItem[]): void {
+    for (const item of items) {
+      const known = this.confirmedTitles.get(item.id);
+      if (known === undefined) { continue; }
+      const projection = getRecord(item.raw, 'projections');
+      const seq = getNumber(projection, 'asOfSeq') ?? -1;
+      const title = getString(getRecord(projection, 'values'), PROJECTION_TITLE);
+      if (Number.isSafeInteger(seq) && seq > known.seq && title?.trim()) {
+        known.seq = seq;
+        known.title = title;
+      }
+      item.title = known.title;
+    }
+  }
+
+  /** 菜单可操作列表里的非当前行。只认打开菜单时的主机、会话和工作区，不切换当前详情。 */
+  private actionSession(item: SessionListItem, host: number): SessionListItem | undefined {
+    if (!this.unaryReady || host !== this.hostRevision || !item.id || item.origin || item.parentSessionId ||
+      this.archivedIds.includes(item.id) || (this.selectedSessionId === item.id && this.selectedSubagentParentId)) {
+      return undefined;
+    }
+    return this.sessions.find((row: SessionListItem): boolean => row.id === item.id && row.cwd === item.cwd &&
+      !row.origin && !row.parentSessionId);
+  }
+
+  /** 以 Host 返回的规范化标题和落盘序号为准。读取投影不能覆盖已确认的更新。 */
+  async renameSession(item: SessionListItem, title: string, host: number): Promise<ActionNotice> {
+    const target = this.actionSession(item, host);
+    if (target === undefined || target.title !== item.title || this.sessionActionWriter !== undefined) {
+      return notice('session.action-unavailable');
+    }
+    const text = title.trim();
+    if (!text) { return notice('session.title-invalid'); }
+    const request: Record<string, Object> = { 'sessionId': target.id, 'title': text };
+    const args = argsFor(SESSION_RENAME_ENDPOINT, request);
+    if (args === undefined) { return notice('session.action-unavailable'); }
+    let state = this.confirmedTitles.get(target.id);
+    if (state === undefined) {
+      state = { title: target.title, seq: getNumber(getRecord(target.raw, 'projections'), 'asOfSeq') ?? -1 };
+      this.confirmedTitles.set(target.id, state);
+    }
+    this.sessionActionWriter = args;
+    try {
+      const result = await this.conn.call(SESSION_RENAME_ENDPOINT, args, { allowAuthRetry: false });
+      if (this.sessionActionWriter !== args || this.actionSession(target, host) === undefined) {
+        return notice('session.action-unavailable');
+      }
+      const accepted = getString(result.value, 'title');
+      const seq = getNumber(result.value, 'seq');
+      if (!result.ok || !accepted || !accepted.trim() || seq === undefined || !Number.isSafeInteger(seq) || seq < 0) {
+        return notice('session.action-failed');
+      }
+      if (seq <= state.seq && accepted !== state.title) { return notice('session.action-unavailable'); }
+      this.updateSessionTitle(target.id, accepted, seq);
+      this.notify();
+      return noticeWith('session.renamed', 'title', accepted);
+    } catch (err) {
+      return notice('session.action-failed');
+    } finally {
+      if (this.sessionActionWriter === args) { this.sessionActionWriter = undefined; }
+    }
+  }
+
+  /** 空数组是合法完整快照，缺字段、重复或异常条目均不能当成空列表。 */
+  private registrySessionIds(value: Object | undefined, key: string): string[] | undefined {
+    if (value === undefined) { return undefined; }
+    const raw = getArray(value, key);
+    if (raw === undefined) { return undefined; }
+    const ids = getStringArray(value, key);
+    if (ids.length !== raw.length || ids.some((id: string): boolean => !id.trim()) ||
+      new Set<string>(ids).size !== ids.length) { return undefined; }
+    return ids;
+  }
+
+  async setSessionPinned(item: SessionListItem, pinned: boolean, host: number): Promise<ActionNotice> {
+    const target = this.actionSession(item, host);
+    if (target === undefined || target.title !== item.title || this.sessionActionWriter !== undefined ||
+      !this.sessionPinReady || this.pinnedIds.includes(item.id) === pinned) {
+      return notice('session.action-unavailable');
+    }
+    const endpoint = pinned ? WORKSPACE_PIN_SESSION_ENDPOINT : WORKSPACE_UNPIN_SESSION_ENDPOINT;
+    const request: Record<string, Object> = { 'sessionId': target.id };
+    const args = argsFor(endpoint, request);
+    if (args === undefined) { return notice('session.action-unavailable'); }
+    const revision = this.pinRevision;
+    this.sessionActionWriter = args;
+    try {
+      const result = await this.conn.call(endpoint, args, { allowAuthRetry: false });
+      if (this.sessionActionWriter !== args || !this.sessionPinReady || this.actionSession(target, host) === undefined) {
+        return notice('session.action-unavailable');
+      }
+      const ids = this.registrySessionIds(result.value, 'pinnedSessionIds');
+      if (!result.ok || ids === undefined || ids.includes(target.id) !== pinned) {
+        return notice('session.action-failed');
+      }
+      // .52 的写回和 follow 都是全量集合，回包没有版本。流先到时不能用迟到的写回覆盖它。
+      if (this.pinRevision === revision) {
+        this.pinnedIds = ids.filter((id: string): boolean => !this.archivedIds.includes(id));
+        this.pinRevision++;
+        this.notify();
+      } else if (this.pinnedIds.includes(target.id) !== pinned) {
+        return notice('session.action-unavailable');
+      }
+      return notice(pinned ? 'session.pinned' : 'session.unpinned');
+    } catch (err) {
+      return notice('session.action-failed');
+    } finally {
+      if (this.sessionActionWriter === args) { this.sessionActionWriter = undefined; }
+    }
+  }
+
   // ───────────────────────── 控制流（队列/作业/投影） ─────────────────────────
 
   /** 先断开旧回调，再取消旧流。取消的同步回调不能覆盖刚订阅的新流。 */
   private stopWorkspaceStream(): number {
     const epoch: number = ++this.workspaceEpoch;
+    this.sessionPinReady = false;
     const cancel: (() => void) | undefined = this.cancelWorkspace;
     this.cancelWorkspace = undefined;
     if (cancel !== undefined) {
@@ -4176,12 +4403,17 @@ export class SessionHub {
       },
       onError: (code: string, message: string) => {
         if (!current()) { return; }
+        this.sessionPinReady = false;
         this.record(`workspace follow error ${code}`);
         this.lastError = `工作区注册表流异常：${friendlyFailure(code, message)}`;
         this.notify();
       },
       onEnd: () => {
-        if (current()) { this.record('workspace follow end'); }
+        if (current()) {
+          this.sessionPinReady = false;
+          this.record('workspace follow end');
+          this.notify();
+        }
       }
     };
     const cancel: (() => void) | undefined = this.conn.openStream(WORKSPACE_FOLLOW_ENDPOINT, args, sink);
@@ -4201,13 +4433,19 @@ export class SessionHub {
   /** 处理注册表帧：基线整表替换，增量按 id upsert */
   private handleWorkspaceFrame(value: Object): void {
     const type: string = getString(value, 'type') ?? '';
-    if (type === 'baseline') {
+    if (type === 'baseline' || type === 'replace') {
       const baseline: Object | undefined = getRecord(value, 'value');
       if (baseline === undefined) {
         return;
       }
       this.workspaceRows = projectWorkspaceRows(baseline);
       this.archivedIds = getStringArray(baseline, 'archivedSessionIds');
+      this.archiveRevision++;
+      const pins = getField(baseline, 'pinnedSessionIds') === undefined ? undefined :
+        this.registrySessionIds(baseline, 'pinnedSessionIds');
+      this.sessionPinReady = pins !== undefined;
+      this.pinnedIds = pins?.filter((id: string): boolean => !this.archivedIds.includes(id)) ?? [];
+      this.pinRevision++;
       /*
        * E166：**把 id 打出来**，而不是只报个数。
        * 反馈②（归档会话仍出现在工作区）卡在"分组里那些行到底在不在归档集里"——
@@ -4217,6 +4455,22 @@ export class SessionHub {
       this.record(`workspace baseline items=${this.workspaceRows.length} archived=${this.archivedIds.length}`
         + ` ids=${this.archivedIds.map((v: string) => v.substring(0, 12)).join(',')}`);
       this.notify();
+      return;
+    }
+    if (type === 'pinned') {
+      const pins = this.registrySessionIds(value, 'pinnedSessionIds');
+      this.sessionPinReady = pins !== undefined;
+      if (pins !== undefined) { this.pinnedIds = pins.filter((id: string): boolean => !this.archivedIds.includes(id)); }
+      this.pinRevision++;
+      this.notify();
+      return;
+    }
+    if (type === 'archived') {
+      const archived = this.registrySessionIds(value, 'archivedSessionIds');
+      if (archived !== undefined) {
+        this.acceptArchiveSet(archived);
+        this.notify();
+      }
       return;
     }
     if (type === 'upsert') {
@@ -4288,6 +4542,17 @@ export class SessionHub {
     return notice('workspace.deleted');
   }
 
+  /** 上游归档会同时移除置顶。两类流帧可分开到达，不能出现一行同时归档和置顶。 */
+  private acceptArchiveSet(archived: string[]): void {
+    this.archivedIds = archived;
+    this.archiveRevision++;
+    const pins = this.pinnedIds.filter((id: string): boolean => !archived.includes(id));
+    if (pins.length !== this.pinnedIds.length) {
+      this.pinnedIds = pins;
+      this.pinRevision++;
+    }
+  }
+
   /**
    * 归档一个会话（E132）。请求 `{sessionId}`，回复**完整**归档集合。
    *
@@ -4308,6 +4573,7 @@ export class SessionHub {
       return noticeWith('contract.missing', 'endpoint', WORKSPACE_ARCHIVE_SESSION_ENDPOINT);
     }
     const host: number = this.hostRevision;
+    const archiveRevision = this.archiveRevision;
     const result: RpcResult = await this.conn.call(WORKSPACE_ARCHIVE_SESSION_ENDPOINT, args);
     if (host !== this.hostRevision) { return noticeWith('offline', 'action', 'session.archive'); }
     if (!result.ok) {
@@ -4317,10 +4583,10 @@ export class SessionHub {
       return noticeWith('archive.failed', 'reason',
         friendlyFailure(code, f === undefined ? '' : f.message));
     }
-    const value: Object | undefined = result.value;
-    if (value !== undefined) {
-      this.archivedIds = getStringArray(value, 'archivedSessionIds');
-    }
+    const archived = this.registrySessionIds(result.value, 'archivedSessionIds');
+    if (archived === undefined || !archived.includes(sessionId)) { return notice('archive.failed'); }
+    if (this.archiveRevision === archiveRevision) { this.acceptArchiveSet(archived); }
+    if (!this.archivedIds.includes(sessionId)) { return notice('archive.failed'); }
     this.record(`archive ok ${sessionId.substring(0, 12)}（归档集 ${this.archivedIds.length}）`);
     this.notify();
     return notice('session.archived');
@@ -4344,6 +4610,7 @@ export class SessionHub {
       return noticeWith('contract.missing', 'endpoint', WORKSPACE_UNARCHIVE_SESSION_ENDPOINT);
     }
     const host: number = this.hostRevision;
+    const archiveRevision = this.archiveRevision;
     const result: RpcResult = await this.conn.call(WORKSPACE_UNARCHIVE_SESSION_ENDPOINT, args);
     if (host !== this.hostRevision) { return noticeWith('offline', 'action', 'session.unarchive'); }
     if (!result.ok) {
@@ -4353,10 +4620,10 @@ export class SessionHub {
       return noticeWith('unarchive.failed', 'reason',
         friendlyFailure(code, f === undefined ? '' : f.message));
     }
-    const value: Object | undefined = result.value;
-    if (value !== undefined) {
-      this.archivedIds = getStringArray(value, 'archivedSessionIds');
-    }
+    const archived = this.registrySessionIds(result.value, 'archivedSessionIds');
+    if (archived === undefined || archived.includes(sessionId)) { return notice('unarchive.failed'); }
+    if (this.archiveRevision === archiveRevision) { this.acceptArchiveSet(archived); }
+    if (this.archivedIds.includes(sessionId)) { return notice('unarchive.failed'); }
     this.record(`unarchive ok ${sessionId.substring(0, 12)}（归档集 ${this.archivedIds.length}）`);
     this.notify();
     return notice('session.unarchived');
@@ -5958,6 +6225,7 @@ export class SessionHub {
   }
 
   private clearWaterfalls(): void {
+    this.releaseQuestionWaits();
     const previous = this.pendingList;
     this.pendingList = [];
     this.waterfallEventIds.clear();
@@ -6015,6 +6283,7 @@ export class SessionHub {
       }
     }
     this.pendingList = next;
+    if (removed?.kind === PendingKind.QUESTION) { this.questionDeliveries.get(removed)?.wait?.dispose(); }
     // 待决项处理完就撤回它的通知：留着会让用户在一个已经答复过的问题上继续点。
     const hooks: NotifyHooks | undefined = this.notifyHooks;
     if (removed !== undefined && hooks !== undefined) {
@@ -6241,6 +6510,51 @@ export class SessionHub {
     this.unknownTypes = next;
     this.record(`unknown ${kind}`);
     this.notify();
+  }
+
+  /** 消息页只订阅当前会话的整份任务列表，显式重试或重连时替换观察代次。 */
+  prepareSessionExport(session: string, host: number, format: string, visible: () => boolean): SessionDownload | undefined {
+    if (format !== 'markdown' && format !== 'zip') { return undefined; }
+    const owner = this.activity;
+    const current = (): boolean => this.unaryReady && this.hostRevision === host && this.activity === owner
+      && !!session && !this.selectedSubagentParentId && this.selectedSessionId === session && visible();
+    return current() ? this.conn.exportSession(session, format, current) : undefined;
+  }
+
+  watchBackgroundJobs(sessionId: string, force: boolean = false): void {
+    if (!this.unaryReady || !sessionId || sessionId !== this.selectedSessionId) { return; }
+    if (!force && this.backgroundJobs?.sessionId === sessionId) { return; }
+    this.backgroundJobs?.dispose();
+    const host: number = this.hostRevision;
+    const activity: SessionActivity = this.activity;
+    const watcher: BackgroundJobs = new BackgroundJobs(this.conn, sessionId,
+      (): boolean => this.unaryReady && host === this.hostRevision && activity === this.activity
+        && this.selectedSessionId === sessionId, (): void => this.notify());
+    this.backgroundJobs = watcher;
+    watcher.start();
+    if (this.backgroundJobs === watcher && watcher.loading) { this.notify(); }
+  }
+
+  unwatchBackgroundJobs(): void {
+    const watcher: BackgroundJobs | undefined = this.backgroundJobs;
+    if (!watcher) { return; }
+    this.backgroundJobs = undefined;
+    watcher.dispose();
+    this.notify();
+  }
+
+  openJobOutput(job: SessionJob): boolean {
+    return this.backgroundJobs?.openOutput(job) ?? false;
+  }
+
+  closeJobOutput(): void {
+    if (this.backgroundJobs?.output !== undefined) { this.backgroundJobs.closeOutput(); }
+  }
+
+  async stopBackgroundJob(job: SessionJob, confirmed: boolean): Promise<string> {
+    const watcher: BackgroundJobs | undefined = this.backgroundJobs;
+    if (!watcher || this.selectedSubagentMode === 'external') { return 'stale'; }
+    return await watcher.stop(job, confirmed);
   }
 
   /** 搜索词和命中片段仅在当前搜索面板内使用，不入快照、诊断或会话轨迹。 */
@@ -6760,6 +7074,10 @@ export function projectWireRecord(record: Object): TrajectoryItem | undefined {
     const attribution: string = getString(source, 'kind') ?? '';
     const sender: string = getString(source, 'senderSessionId') ?? '';
     const form: string = getString(source, 'form') ?? '';
+    if (attribution === 'tool-jobs' && form === 'notice') {
+      item.relayKind = 'tool-jobs';
+      item.progress = getString(source, 'summary') ?? '';
+    }
     if (sender && ((attribution === 'agent-message' && form === 'relay')
       || (attribution === 'subagent-settled' && form === 'notice'))) {
       item.relayKind = attribution;
@@ -7173,6 +7491,43 @@ function asText(value: Object | undefined): string {
   return JSON.stringify(value) ?? '';
 }
 
+/** .52 根工具结果的 meta.diffs 是相互独立的片段。整组验证，不保存其余不透明元数据。 */
+function projectToolDiffs(item: TrajectoryItem, meta: Object): void {
+  const parts = getArray(meta, 'diffs');
+  item.toolDiffStatus = 'invalid';
+  if (getBoolean(meta, 'truncated') === true) { item.toolDiffStatus = 'truncated'; return; }
+  if (getBoolean(meta, 'binary') === true || getBoolean(meta, 'isBinary') === true) {
+    item.toolDiffStatus = 'binary';
+    return;
+  }
+  if (parts === undefined) { return; }
+  const stopped = getBoolean(meta, 'stopped');
+  if (getField(meta, 'stopped') !== undefined && stopped === undefined) { return; }
+  if (parts.length === 0) { item.toolDiffStatus = stopped ? 'stopped' : 'empty'; return; }
+  // 历史分页时只保留有界字符串，展开卡片后再计算当前片段的行级差异。
+  if (parts.length > 24) { item.toolDiffStatus = 'large'; return; }
+  const diffs: ToolDiff[] = [];
+  let length: number = 0;
+  for (const part of parts) {
+    if (getBoolean(part, 'truncated') === true) { item.toolDiffStatus = 'truncated'; return; }
+    if (getBoolean(part, 'binary') === true || getBoolean(part, 'isBinary') === true) {
+      item.toolDiffStatus = 'binary';
+      return;
+    }
+    const path = getString(part, 'path');
+    const before: string | null | undefined = getField(part, 'oldText') === null ? null : getString(part, 'oldText');
+    const after = getString(part, 'newText');
+    if (!path || path.length > 1024 || !path.trim() || /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/.test(path) ||
+      before === undefined || after === undefined) { return; }
+    length += path.length + (before?.length ?? 0) + after.length;
+    if (length > 65536) { item.toolDiffStatus = 'large'; return; }
+    if (after.includes('\u0000') || before?.includes('\u0000')) { item.toolDiffStatus = 'binary'; return; }
+    diffs.push({ path: path, oldText: before, newText: after });
+  }
+  item.toolDiffs = diffs;
+  item.toolDiffStatus = stopped ? 'partial' : 'applied';
+}
+
 /** 工具类事件的槽位填充（名称 / 参数 / 输出 / 配对 id） */
 function applyToolSlots(item: TrajectoryItem, data: Object | undefined,
   shape: SessionEventShape): void {
@@ -7206,6 +7561,7 @@ function applyToolSlots(item: TrajectoryItem, data: Object | undefined,
     // 用字符串判空会把每个结果都当成「还没开始的调用」。
     item.toolState = resultFrame ? ToolState.SUCCESS : ToolState.RUNNING;
   }
+  if (getField(data, 'parentCallId') !== undefined) { item.toolDiffStatus = 'nested'; }
   if (!resultFrame) { return; }
   // .52 的 createToolResultMessage 把结果标志放在 message 上。普通 Error 没有
   // 顶层 error.info，只有旧格式才看内容块或错误标识。输出文本本身不能判定成败。
@@ -7214,13 +7570,27 @@ function applyToolSlots(item: TrajectoryItem, data: Object | undefined,
   const errorName: ResolvedSlot = resolveSlot(data, shape, ContentSlot.TOOL_ERROR_NAME);
   if (isError === true || (isError === undefined &&
     (boolSlot(data, shape, ContentSlot.TOOL_IS_ERROR) === true || errorCode.found || errorName.found))) {
-    item.toolState = ToolState.FAILED;
+    // 用户明确拒绝后命令没有执行；不能与运行时失败或审批通道不可用混淆。
+    item.toolState = errorCode.found && asText(errorCode.value) === 'SANDBOX_ESCALATION_REJECTED'
+      ? ToolState.REJECTED : ToolState.FAILED;
     const label: string = errorName.found ? asText(errorName.value) : asText(errorCode.value);
     if (label.length > 0 && item.toolOutput.indexOf(label) < 0) {
       item.toolOutput = item.toolOutput.length === 0 ? label : `${item.toolOutput}\n[${label}]`;
     }
     // D3 §4：失败默认展开
     item.expanded = true;
+  }
+  const meta = getRecord(data, 'meta');
+  if (item.toolDiffStatus === 'nested' || meta === undefined || getField(meta, 'diffs') === undefined) { return; }
+  const message = getRecord(data, 'message');
+  const source = getRecord(message, 'source');
+  if (item.toolState !== ToolState.SUCCESS || getRecord(data, 'error') !== undefined) {
+    item.toolDiffStatus = 'failed';
+  } else if (!item.callId || getString(source, 'callId') !== item.callId ||
+    (getField(message, 'isError') !== undefined && isError === undefined)) {
+    item.toolDiffStatus = 'invalid';
+  } else {
+    projectToolDiffs(item, meta);
   }
 }
 

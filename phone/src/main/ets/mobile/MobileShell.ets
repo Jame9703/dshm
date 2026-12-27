@@ -52,6 +52,8 @@ import {
   emptyAccountOverview,
   formatAccountBalance,
   formatBytes,
+  jobCountLabel,
+  liveJobCount,
   makeItem,
   parseSettingInput,
   piAiRoutePath,
@@ -98,6 +100,7 @@ import type {
   PiAiProviderView,
   PluginItem,
   QueuedItem,
+  QuestionWait,
   SessionJob,
   SettingChoice,
   SettingGroup,
@@ -177,6 +180,11 @@ import { resolveToolFileLink, resolveMobileFileLink } from './MobileFileLink';
 import type { MobileFileLink } from './MobileFileLink';
 import { MobileMessageSearch } from './MobileMessageSearch';
 import { MobileQueuePanel, MobileTodoPanel, todoSummary } from './MobileTurnPanels';
+import { MobileSessionActions } from './MobileSessionActions';
+import { MobileSessionExport } from './MobileSessionExport';
+import type { SessionDownload } from 'connection';
+import { MobileBackgroundJobs } from './MobileBackgroundJobs';
+import { MobileToolDiff, hasMobileToolDiff } from './MobileToolDiff';
 import { MobileQuestionCard, questionDraftFor } from './MobileQuestionCard';
 import { AboutPanel } from '../view/AboutPanel';
 
@@ -835,6 +843,15 @@ export struct MobileShell {
   private inlineParent: string = '';
   private inlineHost: string = '';
   @State private activeChildTitle: string = '';
+  private jobDetailMounted: boolean = false;
+  @State private actionItem: SessionListItem | undefined = undefined;
+  private actionHost: number = -1;
+  private actionTicket: number = 0;
+  private exportSessionId: string = '';
+  private exportTyped: boolean = false;
+  private exportZip: boolean = false;
+  private exportDraft: MobileTextDraft | undefined = undefined;
+  private exportDraftVersion: number = -1;
   private turnPanelOwner: string = '';
   private turnPanelGeneration: number = -1;
   @State private locatedEntryId: string = '';
@@ -1380,6 +1397,10 @@ export struct MobileShell {
   }
 
   aboutToDisappear(): void {
+    if (this.jobDetailMounted) {
+      this.jobDetailMounted = false;
+      this.hub.unwatchBackgroundJobs();
+    }
     this.clearLocatedMessage();
     this.cancelMobileScan();
     this.cancelSessionPressPrefetch();
@@ -1458,6 +1479,10 @@ export struct MobileShell {
     if (this.dictation !== undefined || this.dictationActive() || this.dictationPermissionBusy
       || this.dictationPermissionHome) {
       this.cancelDictation();
+      return;
+    }
+    if (this.sheet === 'backgroundJobs' && this.snap.jobOutput !== undefined) {
+      this.hub.closeJobOutput();
       return;
     }
     if (this.sheet === 'files' && this.snap.filePreview !== undefined) {
@@ -2792,7 +2817,16 @@ export struct MobileShell {
     }, 120);
   }
 
+  private syncBackgroundJobs(): void {
+    if (this.detailOpen && this.jobDetailMounted && this.active && this.appForegroundActive) {
+      this.hub.watchBackgroundJobs(this.snap.selectedSessionId);
+    } else {
+      this.hub.unwatchBackgroundJobs();
+    }
+  }
+
   private onActiveChanged(): void {
+    if (this.jobDetailMounted) { this.syncBackgroundJobs(); }
     if (!this.active) {
       this.releaseImeUnderlayHold();
       this.cancelSessionPressPrefetch();
@@ -2822,6 +2856,7 @@ export struct MobileShell {
 
   /** 回到前台：补上后台期间跳过的快照更新（不重新订阅/不重建连接）。 */
   private onForegroundActiveChanged(): void {
+    if (this.jobDetailMounted) { this.syncBackgroundJobs(); }
     if (!this.appForegroundActive) {
       this.releaseImeUnderlayHold();
       this.cancelSessionPressPrefetch();
@@ -2929,7 +2964,7 @@ export struct MobileShell {
     if (selectionChanged) {
       if (this.locatedEntryId) { this.clearLocatedMessage(); }
       if (this.sheet === 'sessionGoal' || this.sheet === 'files' || this.sheet === 'replyUsage' || this.sheet === 'replyFeedback'
-        || this.sheet === 'agentRoster' || this.sheet === 'turnQueue' || this.sheet === 'turnTodos') {
+        || this.sheet === 'agentRoster' || this.sheet === 'turnQueue' || this.sheet === 'backgroundJobs' || this.sheet === 'turnTodos') {
         this.closeSheet();
       }
       this.cachedEntries = [];
@@ -2949,6 +2984,13 @@ export struct MobileShell {
     }
     this.snapshotVersion++;
     this.snap = snapshot;
+    if (this.jobDetailMounted && (selectionChanged || previous?.connected !== snapshot.connected)) {
+      this.syncBackgroundJobs();
+    }
+    if ((this.sheet === 'sessionActions' || this.sheet === 'sessionExport') && (this.actionHost !== snapshot.sessionActionHost ||
+      (this.sheet === 'sessionExport' && this.exportSessionId !== snapshot.selectedSessionId))) {
+      this.closeSheet();
+    }
     if (this.sheet === 'turnTodos' && snapshot.todos.length === 0) {
       this.closeSheet();
     }
@@ -3531,7 +3573,8 @@ export struct MobileShell {
     const attachRevision: number = attachHub !== undefined ? attachHub.mobileAttachmentDraftRevision() : 0;
     const localKey: string = `${this.composerHost}|${selectedId}|${selectedRunning ? '1' : '0'}|${localStarted.join(',')}|${localDraftKey}|${attachRevision}`;
     const overrideKey: string = `${this.pendingArchivedIds.join(',')}|${this.pendingUnarchivedIds.join(',')}`;
-    const archivedKey: string = archivedIds.join('|');
+    const pinnedIds: string[] = this.snap.pinnedSessionIds ?? [];
+    const archivedKey: string = JSON.stringify([archivedIds, pinnedIds]);
     if (this.lastGroupsSessions === sessions && this.lastGroupsArchived === archivedIds
       && this.lastGroupsWorkspace === this.snap.workspaceRows
       && this.lastGroupsQuery === this.appliedSessionQuery
@@ -3547,6 +3590,9 @@ export struct MobileShell {
     this.lastGroupsOverride = overrideKey;
     this.lastGroupsArchivedKey = archivedKey;
     this.lastGroupsLocalKey = localKey;
+    const pinOrder: Map<string, number> = new Map<string, number>();
+    for (let i = 0; i < pinnedIds.length; i++) { pinOrder.set(pinnedIds[i], i); }
+    const pinned: SessionListItem[] = [];
     const activeGroups: SessionGroup[] = [];
     const archivedGroups: SessionGroup[] = [];
     const query: string = this.appliedSessionQuery;
@@ -3584,10 +3630,22 @@ export struct MobileShell {
       if (archived.has(item.id)) {
         this.findOrCreateGroup(archivedGroups, archiveIndex, item.cwd, '').sessions.push(item);
         archivedCount++;
+      } else if (pinOrder.has(item.id)) {
+        pinned.push(item);
+        activeCount++;
       } else {
         this.findOrCreateGroup(activeGroups, activeIndex, item.cwd, '').sessions.push(item);
         activeCount++;
       }
+    }
+    if (pinned.length > 0) {
+      pinned.sort((a: SessionListItem, b: SessionListItem): number => (pinOrder.get(a.id) ?? 0) - (pinOrder.get(b.id) ?? 0));
+      const top: SessionGroup = {
+        cwd: 'dshm:pinned',
+        label: localized(getContext(this), $r('app.string.mobile_session_pinned')),
+        sessions: pinned, rows: new RowListDataSource<SessionListItem>()
+      };
+      activeGroups.unshift(top);
     }
     const activeChanged: boolean = this.syncSessionGroupRows(activeGroups, this.sessionGroups);
     const archiveChanged: boolean = this.syncSessionGroupRows(archivedGroups, this.archivedGroups);
@@ -5607,6 +5665,14 @@ export struct MobileShell {
   }
 
   private resetSheetState(): void {
+    if (this.sheet === 'backgroundJobs') { this.hub.closeJobOutput(); }
+    this.actionItem = undefined;
+    this.actionHost = -1;
+    this.actionTicket++;
+    this.exportSessionId = '';
+    this.exportTyped = false;
+    this.exportZip = false;
+    this.exportDraft = undefined;
     this.usageDetail = undefined;
     this.feedbackTicket++;
     this.selectedFeedback = undefined;
@@ -5801,6 +5867,15 @@ export struct MobileShell {
     if (this.sheet === 'messageSearch') {
       return localized(getContext(this), $r('app.string.mobile_message_search_title'));
     }
+    if (this.sheet === 'sessionActions') {
+      return localized(getContext(this), $r('app.string.mobile_session_menu'));
+    }
+    if (this.sheet === 'sessionExport') {
+      return localized(getContext(this), $r('app.string.mobile_export_title'));
+    }
+    if (this.sheet === 'backgroundJobs') {
+      return localized(getContext(this), this.snap.jobOutput ? $r('app.string.mobile_jobs_output') : $r('app.string.mobile_jobs_title'));
+    }
     if (this.sheet === 'turnQueue') {
       return localized(getContext(this), $r('app.string.mobile_queue_title'));
     }
@@ -5934,6 +6009,15 @@ export struct MobileShell {
     }
     if (this.sheet === 'messageSearch') {
       return this.activeHostLabel();
+    }
+    if (this.sheet === 'sessionActions') {
+      return this.activeHostLabel() + ' · ' + sessionCwdLabel(this.actionItem?.cwd ?? '');
+    }
+    if (this.sheet === 'sessionExport') {
+      return this.activeHostLabel() + ' · ' + localized(getContext(this), $r('app.string.mobile_export_subtitle'));
+    }
+    if (this.sheet === 'backgroundJobs') {
+      return this.snap.jobs.length ? jobCountLabel(this.snap.jobs) : localized(getContext(this), $r('app.string.mobile_jobs_hint'));
     }
     if (this.sheet === 'turnQueue') {
       return localized(getContext(this), $r('app.string.mobile_queue_hint'));
@@ -6078,6 +6162,7 @@ export struct MobileShell {
 
   /** 浮层头部是否需要返回按钮：所有子页面统一把返回收到标题栏左侧。 */
   private sheetCanGoBack(): boolean {
+    if (this.sheet === 'backgroundJobs' && this.snap.jobOutput !== undefined) { return true; }
     if (this.sheet === 'files' && this.snap.filePreview !== undefined) {
       return true;
     }
@@ -6112,6 +6197,10 @@ export struct MobileShell {
   }
 
   private sheetGoBack(): void {
+    if (this.sheet === 'backgroundJobs' && this.snap.jobOutput !== undefined) {
+      this.hub.closeJobOutput();
+      return;
+    }
     if (this.sheet === 'files' && this.snap.filePreview !== undefined) {
       this.hub.closeFilePreview();
       return;
@@ -8018,6 +8107,9 @@ export struct MobileShell {
 
   /** /model 和 /file 来自客户端。手机也接受中文菜单名；权限和反馈只打开安全的本地入口。 */
   private localCommand(token: string, cmd?: CommandCandidate): string {
+    if (token === '/export' || token === '/导出' || cmd?.definitionId === '@deepseek-ai/dsh-session-log-export') {
+      return 'export';
+    }
     if (token === '/model' || token === '/模型') { return 'model'; }
     if (token === '/file' || token === '/文件') { return 'file'; }
     if (token === '/feedback' || token === '/反馈' ||
@@ -8033,7 +8125,8 @@ export struct MobileShell {
       { name: '/file', args: '', detail: localized(ctx, $r('app.string.mobile_local_command_file')) },
       { name: '/model', args: '', detail: localized(ctx, $r('app.string.mobile_local_command_model')) },
       { name: '/permission', args: '', detail: localized(ctx, $r('app.string.mobile_local_command_permission')) },
-      { name: '/feedback', args: '', detail: localized(ctx, $r('app.string.mobile_local_command_feedback')) }
+      { name: '/feedback', args: '', detail: localized(ctx, $r('app.string.mobile_local_command_feedback')) },
+      { name: '/export', args: '', detail: localized(ctx, $r('app.string.mobile_export_hint')) }
     ];
     if (this.snap.commandsFor === this.composerSession) {
       for (const cmd of this.snap.commands) {
@@ -8060,6 +8153,11 @@ export struct MobileShell {
     }
     if (local === 'model' && (snapshot.sessionModelSelectable === false || this.snap.sessionModelSelectable === false)) {
       this.notice = localized(getContext(this), $r('app.string.mobile_command_unavailable'));
+      return;
+    }
+    if (local === 'export') {
+      // 保存成功后再确认原输入；切换主机、用户取消或下载失败时保持草稿。
+      this.openSessionExport(true, typed.length > 0);
       return;
     }
     // 只消费本次输入的完整命令。菜单打开面板时保留已有正文、附件与未提交的命令。
@@ -8942,6 +9040,78 @@ export struct MobileShell {
     }, 2100);
   }
 
+  private openSessionExport(zip: boolean = false, typed: boolean = false): void {
+    if (!this.detailOpen || this.snap.subagentParentId || this.connectBusy || this.sending ||
+      !this.snap.selectedSessionId || this.snap.selectedSessionId !== this.hub.snapshot().selectedSessionId) {
+      return;
+    }
+    this.exportSessionId = this.snap.selectedSessionId;
+    this.actionHost = this.snap.sessionActionHost;
+    this.exportDraft = this.sessionInput;
+    this.exportDraftVersion = this.sessionInput.version;
+    this.exportTyped = typed;
+    this.exportZip = zip;
+    this.notice = '';
+    this.cancelComposerFocusRestore();
+    this.getUIContext().getFocusController().clearFocus();
+    this.showSheet('sessionExport');
+  }
+
+  private currentExport(session: string, host: number): boolean {
+    return this.sheet === 'sessionExport' && this.detailOpen && this.exportSessionId === session &&
+      this.actionHost === host && this.snap.selectedSessionId === session && this.composerSession === session &&
+      this.hub.terminalHostRevision() === host && this.composerHost === this.activeHostId &&
+      this.exportDraft === this.sessionInput && !this.snap.subagentParentId;
+  }
+
+  private savedExport(session: string, host: number): void {
+    if (!this.currentExport(session, host)) { return; }
+    if (this.exportTyped && this.exportDraft !== undefined && this.exportDraftVersion === this.sessionInput.version) {
+      this.chosenCommands.delete(this.sessionInput);
+      this.acknowledgeSessionInput(this.exportDraft, this.exportDraftVersion);
+    }
+    this.closeSheet();
+    this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_export_saved') });
+  }
+
+  private showSessionActions(item: SessionListItem | undefined): void {
+    if (!item || item.origin || item.parentSessionId || !item.id || this.connectBusy ||
+      this.snap.archivedSessionIds.includes(item.id) || !this.snap.connected) {
+      return;
+    }
+    this.cancelSessionPressPrefetch();
+    this.actionItem = item;
+    this.actionHost = this.snap.sessionActionHost;
+    this.actionTicket++;
+    this.notice = '';
+    this.showSheet('sessionActions');
+  }
+
+  private async performSessionAction(action: string, title: string): Promise<boolean> {
+    const item: SessionListItem | undefined = this.actionItem;
+    const ticket: number = this.actionTicket;
+    const host: number = this.actionHost;
+    if (!item || this.sheet !== 'sessionActions' || !this.active || this.hub.terminalHostRevision() !== host ||
+      this.composerHost !== this.activeHostId || (action !== 'rename' && action !== 'pin' && action !== 'unpin')) {
+      return false;
+    }
+    const result: ActionNotice = action === 'rename' ? await this.hub.renameSession(item, title, host)
+      : await this.hub.setSessionPinned(item, action === 'pin', host);
+    if (ticket !== this.actionTicket || this.sheet !== 'sessionActions' || this.actionHost !== host ||
+      this.hub.terminalHostRevision() !== host || this.actionItem?.id !== item.id) {
+      return false;
+    }
+    if (result.code !== 'session.renamed' && result.code !== 'session.pinned' && result.code !== 'session.unpinned') {
+      return false;
+    }
+    this.flushSnapshotNow();
+    this.closeSheet();
+    const notice: Resource = action === 'rename' ? $r('app.string.mobile_session_renamed')
+      : action === 'pin' ? $r('app.string.mobile_session_pin_ok') : $r('app.string.mobile_session_unpin_ok');
+    this.getUIContext().getPromptAction().showToast({ message: notice });
+    return true;
+  }
+
   private openMessageSearch(): void {
     if (this.connectBusy || this.activeHostId !== this.composerHost || this.sending || this.attachBusy) {
       return;
@@ -9671,8 +9841,11 @@ export struct MobileShell {
     })
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: PRESS_SCALE_ROW })
     .onTouch((event: TouchEvent): void => { this.onSessionRowTouch(item.id, event); })
+    .gesture(LongPressGesture({ duration: 510, repeat: false }).onAction((): void => {
+      if (!this.showArchived && !this.featureSheetVisible) { this.showSessionActions(item); }
+    }))
     .onClick(() => {
-      this.clickSessionRow(item);
+      if (!this.featureSheetVisible) { this.clickSessionRow(item); }
     })
   }
 
@@ -10849,7 +11022,7 @@ export struct MobileShell {
   @Builder
   SessionGroupHeader(group: SessionGroup) {
     Row({ space: 8 }) {
-      SymbolGlyph($r('sys.symbol.folder'))
+      SymbolGlyph(group.cwd === 'dshm:pinned' ? $r('sys.symbol.pin') : $r('sys.symbol.folder'))
         .fontSize(14)
         .fontColor([Light.ACCENT])
       Text(group.label)
@@ -11089,6 +11262,9 @@ export struct MobileShell {
         }
         MobileQuestionCard({
           draft: questionDraftFor(item),
+          waitVisible: this.detailOpen && this.appForegroundActive,
+          watchWait: (update: (state: string, seconds: number) => void): QuestionWait | undefined =>
+            this.hub.watchQuestionWait(item, update),
           canCancel: item.questionCanCancel === true,
           bodyFamily: this.chatTextFamily,
           codeFamily: this.chatCodeFamily,
@@ -11235,7 +11411,17 @@ export struct MobileShell {
           .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG) } })
           .onClick((): void => { this.locateToolFile(item); })
         }
-        Text(this.activityLabel(item, true))
+        if (hasMobileToolDiff(item)) {
+          MobileToolDiff({ item: item, codeFamily: this.chatCodeFamily, codeSize: this.toolTextFontSize() })
+          Button(this.isToolExpanded('raw:' + item.id) ? $r('app.string.mobile_jobs_hide_raw') : $r('app.string.mobile_jobs_show_raw'))
+            .height(38)
+            .fontSize(13)
+            .fontColor(Light.ACCENT)
+            .backgroundColor(Color.Transparent)
+            .onClick((): void => { this.toggleTool('raw:' + item.id); })
+        }
+        if (!hasMobileToolDiff(item) || this.isToolExpanded('raw:' + item.id)) {
+          Text(this.activityLabel(item, true))
           .fontSize(this.toolTextFontSize())
           .lineHeight(this.toolTextLineHeight())
           .fontFamily(this.chatCodeFamily)
@@ -11245,6 +11431,7 @@ export struct MobileShell {
           .padding(12)
           .borderRadius(12)
           .backgroundColor(Light.SURFACE_ALT)
+        }
       }
     }
     .width('100%')
@@ -11697,8 +11884,10 @@ export struct MobileShell {
   AgentRelay(entry: ConversationEntry) {
     Column({ space: 7 }) {
       Row({ space: 8 }) {
-        SymbolGlyph($r('sys.symbol.person')).fontSize(15).fontColor([Light.ACCENT])
-        Text(entry.item.relayKind === 'agent-message' ? $r('app.string.mobile_agent_task')
+        SymbolGlyph(entry.item.relayKind === 'tool-jobs' ? $r('sys.symbol.clock') : $r('sys.symbol.person'))
+          .fontSize(15).fontColor([Light.ACCENT])
+        Text(entry.item.relayKind === 'tool-jobs' ? $r('app.string.mobile_jobs_notice')
+          : entry.item.relayKind === 'agent-message' ? $r('app.string.mobile_agent_task')
           : entry.item.relayReason === 'completed' ? $r('app.string.mobile_agent_report') : $r('app.string.mobile_agent_update'))
           .fontSize(13)
           .fontWeight(FontWeight.Medium)
@@ -11710,7 +11899,8 @@ export struct MobileShell {
           .rotate({ angle: this.isToolExpanded(entry.id) ? 180 : 0 })
       }
       .width('100%')
-      Text(entry.body)
+      Text(entry.item.relayKind === 'tool-jobs' && entry.item.progress && !this.isToolExpanded(entry.id)
+        ? entry.item.progress : entry.body)
         .fontSize(14)
         .lineHeight(21)
         .fontColor(Light.TEXT)
@@ -11899,11 +12089,11 @@ export struct MobileShell {
       start = entries.length;
       while (start > 0) {
         start--;
-        if (entries[start].role === 'user') { break; }
+        if (entries[start].role === 'user' && !entries[start].item?.relayKind) { break; }
       }
     }
     for (let i = start + direction; i >= 0 && i < entries.length; i += direction) {
-      if (entries[i].role === 'user') {
+      if (entries[i].role === 'user' && !entries[i].item?.relayKind) {
         if (this.detailHasOverflow) {
           try {
             this.detailScroller.scrollToIndex(i, false, ScrollAlign.START);
@@ -11977,6 +12167,34 @@ export struct MobileShell {
         action: (): void => { this.openMessageSearch(); }
       }
     });
+    if (!this.snap.subagentParentId && this.selectedSession() !== undefined) {
+      if (!this.selectedSession()?.origin && !this.selectedSession()?.parentSessionId &&
+        !this.snap.archivedSessionIds.includes(this.snap.selectedSessionId)) {
+        items.push({
+          content: {
+            icon: new SymbolGlyphModifier($r('sys.symbol.square_and_pencil')).fontColor([Light.ICON]),
+            label: $r('app.string.mobile_session_menu'),
+            action: (): void => { this.showSessionActions(this.selectedSession()); }
+          }
+        });
+      }
+      items.push({
+        content: {
+          icon: new SymbolGlyphModifier($r('sys.symbol.share')).fontColor([Light.ICON]),
+          label: $r('app.string.mobile_export_title'),
+          action: (): void => { this.openSessionExport(); }
+        }
+      });
+    }
+    if (this.snap.jobs.length > 0 || this.snap.jobsError === 'failed') {
+      items.push({
+        content: {
+          icon: new SymbolGlyphModifier($r('sys.symbol.clock')).fontColor([Light.ICON]),
+          label: $r('app.string.mobile_jobs_title'),
+          action: (): void => { this.openTurnPanel('backgroundJobs'); }
+        }
+      });
+    }
     if (this.snap.historyHasMore) {
       items.push({
         content: {
@@ -12853,12 +13071,18 @@ export struct MobileShell {
       }
     })
     .systemTransition(NavigationSystemTransitionType.DEFAULT)
-    .onShown((): void => { this.onNeedLightChrome(); })
+    .onShown((): void => {
+      this.onNeedLightChrome();
+      this.jobDetailMounted = true;
+      this.syncBackgroundJobs();
+    })
     .onBackPressed((): boolean => {
       this.onShellBackTick();
       return true;
     })
     .onWillDisappear((): void => {
+      this.jobDetailMounted = false;
+      this.hub.unwatchBackgroundJobs();
       if (this.detailOpen && this.hdsStack.size() === 0) {
         this.closeDetail();
       }
@@ -12869,7 +13093,7 @@ export struct MobileShell {
   TurnChip(icon: Resource, tint: string, name: string) {
     Row({ space: 6 }) {
       SymbolGlyph(icon).fontSize(15).fontColor([tint])
-      Text(name === 'turnTodos'
+      Text(name === 'backgroundJobs' ? jobCountLabel(this.snap.jobs) : name === 'turnTodos'
         ? localized(getContext(this), $r('app.string.mobile_task_title')) + '  ' + todoSummary(this.snap.todos)
         : localized(getContext(this), $r('app.string.mobile_queue_title')) + '  ' + this.snap.queued.length
           + '  ' + (this.snap.queued[0]?.text ?? ''))
@@ -13068,13 +13292,16 @@ export struct MobileShell {
 
       // 状态条随输入框一起避让键盘。
       Column({ space: 8 }) {
-        if (this.notice.length > 0 || this.snap.queued.length > 0 || this.snap.todos.length > 0) {
+        if (this.notice.length > 0 || this.snap.queued.length > 0 || this.snap.todos.length > 0 || liveJobCount(this.snap.jobs) > 0) {
           Column({ space: 8 }) {
             if (this.notice.length > 0) {
               this.StatusHint()
             }
-            if (this.snap.todos.length > 0 || this.snap.queued.length > 0) {
+            if (this.snap.todos.length > 0 || this.snap.queued.length > 0 || liveJobCount(this.snap.jobs) > 0) {
               Row({ space: 8 }) {
+                if (liveJobCount(this.snap.jobs) > 0) {
+                  this.TurnChip($r('sys.symbol.clock'), Light.SUCCESS, 'backgroundJobs')
+                }
                 if (this.snap.todos.length > 0) {
                   this.TurnChip($r('sys.symbol.list_bullet'), Light.ACCENT, 'turnTodos')
                 }
@@ -21446,6 +21673,45 @@ export struct MobileShell {
             }
           }
         })
+      } else if (this.sheet === 'sessionActions' && this.actionItem !== undefined) {
+        MobileSessionActions({
+          item: this.actionItem,
+          pinned: this.snap.pinnedSessionIds.includes(this.actionItem.id),
+          pinReady: this.snap.sessionPinReady,
+          perform: (action: string, title: string): Promise<boolean> => this.performSessionAction(action, title)
+        })
+      } else if (this.sheet === 'sessionExport') {
+        MobileSessionExport({
+          title: this.snap.selectedTitle,
+          sessionId: this.exportSessionId,
+          host: this.actionHost,
+          initialZip: this.exportZip,
+          valid: (id: string, host: number): boolean => this.currentExport(id, host),
+          start: (id: string, host: number, format: string): SessionDownload | undefined =>
+            this.hub.prepareSessionExport(id, host, format, (): boolean => this.currentExport(id, host)),
+          onSaved: (id: string, host: number): void => { this.savedExport(id, host); }
+        })
+      } else if (this.sheet === 'backgroundJobs') {
+        MobileBackgroundJobs({
+          rows: this.snap.jobs, loading: this.snap.jobsLoading, error: this.snap.jobsError,
+          output: this.snap.jobOutput, stopping: this.snap.jobStoppingId,
+          active: this.appForegroundActive && this.detailOpen, codeFamily: this.chatCodeFamily,
+          onInspect: (job: SessionJob): boolean => {
+            return this.sheet === 'backgroundJobs' && this.messageSessionCurrent(this.turnPanelOwner, this.turnPanelGeneration)
+              && this.hub.openJobOutput(job);
+          },
+          onStopRequest: async (job: SessionJob): Promise<string> => {
+            if (this.sheet !== 'backgroundJobs' || !this.messageSessionCurrent(this.turnPanelOwner, this.turnPanelGeneration)) {
+              return 'stale';
+            }
+            return this.hub.stopBackgroundJob(job, true);
+          },
+          onRefresh: (): void => {
+            if (this.sheet === 'backgroundJobs' && this.messageSessionCurrent(this.turnPanelOwner, this.turnPanelGeneration)) {
+              this.hub.watchBackgroundJobs(this.snap.selectedSessionId, true);
+            }
+          }
+        })
       } else if (this.sheet === 'turnQueue') {
         MobileQueuePanel({
           items: this.snap.queued, running: this.snap.running,
@@ -21957,6 +22223,7 @@ export struct MobileShell {
           height: this.sheet === 'settings' && (this.settingsTab === 'theme' || this.settingsTab === 'style')
             ? 384
             : this.sheet === 'messageSearch' ? SheetSize.LARGE
+            : this.sheet === 'sessionActions' ? 372 : this.sheet === 'sessionExport' ? 530
             : this.sheet === 'agentRoster' ? Math.min(622, 208 + this.currentChildren().length * 94)
             : this.sheet === 'turnTodos' ? Math.min(620, 154 + this.snap.todos.length * 71)
             : this.sheet === 'replyUsage' ? ((this.usageDetail?.routes?.length ?? 0) > 1 ? 640 : 430)

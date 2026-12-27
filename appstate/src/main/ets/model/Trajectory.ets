@@ -7,6 +7,8 @@
  * 与 D3 §3.2 / §3.3 的界面规格一一对应。
  */
 
+import type { ToolDiff } from './ToolDiff';
+
 /** 角色 */
 export enum Speaker {
   USER = 'user',
@@ -89,6 +91,9 @@ export interface TrajectoryItem {
   callId: string;
   /** 工具参数摘要（仅 TOOL，单行） */
   toolArgs: string;
+  /** 仅保存工具回传且验证通过的改动片段。原始参数继续独立保留。 */
+  toolDiffs?: ToolDiff[];
+  toolDiffStatus?: string;
   /** 工具状态（仅 TOOL） */
   toolState: ToolState;
   /** 工具输出（仅 TOOL；大输出由 UI 截断，D3 §3.3） */
@@ -196,6 +201,13 @@ export function mergeTrajectoryItem(previous: TrajectoryItem, next: TrajectoryIt
     (previous.toolState === ToolState.SUCCESS || previous.toolState === ToolState.FAILED ||
       previous.toolState === ToolState.REJECTED);
   merged.toolState = next.toolState === ToolState.PENDING || lateCall ? previous.toolState : next.toolState;
+  const result = next.toolState === ToolState.PENDING || lateCall ? previous : next;
+  if (previous.toolDiffStatus === 'nested' || next.toolDiffStatus === 'nested') {
+    merged.toolDiffStatus = 'nested';
+  } else {
+    merged.toolDiffStatus = result.toolDiffStatus;
+    merged.toolDiffs = result.toolDiffs;
+  }
   merged.subagentName = next.subagentName.length > 0 ? next.subagentName : previous.subagentName;
   merged.fileName = next.fileName.length > 0 ? next.fileName : previous.fileName;
   merged.fileSize = next.fileSize > 0 ? next.fileSize : previous.fileSize;

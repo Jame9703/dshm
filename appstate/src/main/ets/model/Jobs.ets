@@ -49,6 +49,25 @@ export interface SessionJob {
   detail?: string;
   startedAt: number;
   finishedAt?: number;
+  /** 专用任务流的字段。旧控制帧没有可操作的任务身份。 */
+  owner?: string;
+  progress?: string;
+  exitCode?: number;
+  canStop?: boolean;
+  canObserve?: boolean;
+  jobScope?: number;
+}
+
+/** 仅在用户展开期间保留的一份输出尾部，不包含主机保留文件路径。 */
+export interface JobOutput {
+  jobId: string;
+  /** 仅完整、连续且逐字符相同的 stdout 和 stderr，视图可折叠，原文仍保留。 */
+  duplicateChannel?: boolean;
+  text: string;
+  loading: boolean;
+  done: boolean;
+  truncated: boolean;
+  error: string;
 }
 
 /** 状态点语义（与官方 `dotState` 一一对应；视图把它映射到颜色） */

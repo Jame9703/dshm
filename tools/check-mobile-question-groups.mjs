@@ -9,6 +9,7 @@ import { compileActivity, activitySource } from './lib/mobile-session-activity.m
 const read = file => readFileSync(new URL('../' + file, import.meta.url), 'utf8');
 const hub = read('appstate/src/main/ets/store/SessionHub.ets');
 const group = read('appstate/src/main/ets/model/QuestionGroup.ets');
+const wait = read('appstate/src/main/ets/store/QuestionWait.ets');
 const wire = read('appstate/src/main/ets/model/Wire.ets');
 const json = read('connection/src/main/ets/protocol/JsonValue.ets');
 const aliases = read('dshcompat/src/main/ets/Aliases.ets');
@@ -24,24 +25,49 @@ function extract(source, re) {
 const fn = (s, name) => extract(s, new RegExp('function ' + name + '\\([\\s\\S]*?^\\}', 'm'));
 const method = (s, name) => extract(s, new RegExp('^  (?:private )?(?:async )?' + name + '\\([\\s\\S]*?^  \\}', 'm'));
 
-function compile(service, helpers) {
+function timerClock() {
+  let now = 5000, serial = 0;
+  const timers = new Map();
+  return {
+    Date: { now: () => now },
+    setTimeout(fn, ms) { timers.set(++serial, { fn, at: now + ms }); return serial; },
+    clearTimeout(id) { timers.delete(id); },
+    size: () => timers.size,
+    advance(ms) {
+      now += ms;
+      for (const [id, t] of [...timers]) {
+        if (t.at <= now && timers.delete(id)) t.fn();
+      }
+    }
+  };
+}
+
+function compile(service, helpers, clock, waiting) {
   assert.match(service, /pending: this\.pendingCards\(\)/);
   assert.match(method(service, 'bindMobileHost'), /this\.clearWaterfalls\(\)/);
   assert.match(method(service, 'connect'), /onReady:[\s\S]*?this\.clearWaterfalls\(\)/);
   assert.match(contract, /#userQuestions\/answer',\s*ns: 'userQuestions',\s*method: 'answer',\s*shape: ArgsShape.NAMED,\s*params: \['agentId', 'callId', 'answer'\]/);
+  for (const [methodName, key, streamed] of [['attachWait','callId',true], ['watchTimeout','id',true], ['holdTimeout','id',false]]) {
+    const endpoint = contract.split('#userQuestions/' + methodName + "'")[1]?.split('}')[0] ?? '';
+    assert(endpoint.includes("params: ['agentId', '" + key + "']"));
+    assert(endpoint.includes('shape: ArgsShape.NAMED') && endpoint.includes('stream: ' + streamed));
+  }
   const code = [
-    json, extract(aliases, /^export const USER_QUESTIONS_ANSWER_ENDPOINT:.*;$/m),
+    json, ...aliases.match(/^export const USER_QUESTIONS_\w+_ENDPOINT:.*;$/gm),
+    waiting.slice(waiting.indexOf('interface WaitArgs')),
     extract(events, /^export const WATERFALL_QUESTION:.*;$/m), fn(compat, 'buildArgs'), fn(aliases, 'argsFor'),
     ...['projectAskUserQuestionRequest', 'readOptions', 'readIntent', 'readString', 'optionalString', 'optionalBoolean',
       'questionAnswerItem', 'questionAnswer', 'outcomeResult', 'outcomeRejected'].map(n => fn(wire, n)),
     helpers.replace(/^import .*;$/gm, ''), 'class Hub {',
     ...['handleForwardedEvent', 'handleWaterfall', 'addQuestionPending', 'questionCard', 'pendingCards',
       'answerQuestion', 'answerQuestionGroup', 'cancelQuestionGroup', 'submitQuestions', 'answerContinued',
+      'watchQuestionWait', 'questionCurrent', 'expireQuestion', 'releaseQuestionWaits',
       'sendEventResult', 'declineToHandle', 'clearWaterfalls', 'upsertPending', 'resolvePending', 'resolvePendingById',
       'removePending'].map(n => method(service, n)), '}', 'Hub'
   ].join('\n').replaceAll('export ', '');
   return runInNewContext(stripTypeScriptTypes(code), {
-    ArgsShape: { NAMED: 'named' }, endpointOf: name => name === 'userQuestions/answer' ? { shape: 'named' } : undefined,
+    ...clock, ArgsShape: { NAMED: 'named' }, endpointOf: name =>
+      /^userQuestions\/(answer|attachWait|watchTimeout|holdTimeout)$/.test(name) ? { shape: 'named' } : undefined,
     PendingKind: { QUESTION: 'question' }, RiskLevel: { NORMAL: 'normal' },
     RemoteEventFrameType: { WATERFALL: 'waterfall', CANCEL: 'cancel', READY: 'ready' },
     WATERFALL_APPROVAL: 'approval/request', EVENTS_RESULT_ENDPOINT: '$events/result',
@@ -77,7 +103,7 @@ const projected = (state = 'continued', questions = batch) => ({
 });
 
 function fixture(Hub, SessionActivity) {
-  const calls = [], notices = [], withdrawn = [], logs = [];
+  const calls = [], notices = [], withdrawn = [], logs = [], streams = [];
   const rpc = { client: 'stream-1', reply: success };
   const api = Object.assign(new Hub(), {
     hostRevision: 1, selectedSessionId: 's', selectedSubagentParentId: '', questionSerial: 0,
@@ -88,6 +114,11 @@ function fixture(Hub, SessionActivity) {
     notify() { this.pendingCards(); },
     conn: {
       getHostFactsClientId: () => rpc.client,
+      openStream(name, args, sink) {
+        const stream = { name, args: JSON.parse(JSON.stringify(args)), sink, closes: 0 };
+        streams.push(stream);
+        return () => { stream.closes++; };
+      },
       async call(name, args, options) {
         calls.push({ name, args, retry: options.allowAuthRetry });
         if (rpc.reply instanceof Error) throw rpc.reply;
@@ -104,13 +135,153 @@ function fixture(Hub, SessionActivity) {
     api.activity.update({ seq, key, value });
     api.notify();
   }
-  return { api, ask, calls, notices, withdrawn, logs, rpc, update };
+  return { api, ask, calls, notices, withdrawn, logs, rpc, update, streams };
 }
 
-async function verify(service = hub, helpers = group, activity = activitySource) {
-  const Hub = compile(service, helpers);
+async function verifyWait(make, clock) {
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  const timed = { wait: { timed: true, callId: 'timed' } };
+  const timeout = { timeout: { id: 'timeout-id' } };
+  const approve = [{ id: 'cua', question: 'Allow?', detail: 'scope', options: [{label:'Yes'}, {label:'No'}],
+    intent: { kind: 'approval', approve: 'Yes', reject: 'No' } }];
+  function open(extra = timed, questions = batch) {
+    const f = make(), states = [];
+    const item = f.ask(questions, extra);
+    const watch = () => f.api.watchQuestionWait(item, (state, seconds) => states.push([state, seconds]));
+    const controller = watch();
+    return { ...f, states, item, watch, controller, stream: f.streams[0] };
+  }
+  for (const extra of [{}, {timeout:3}, {wait:{callId:'no-limit'}}, {wait:{callId:'a',timed:1}},
+    {wait:{timed:true}}, {wait:{timed:true,callId:' '}}, {timeout:{id:55}}, {...timed,...timeout}]) {
+    const { streams, controller } = open(extra);
+    assert.equal(streams.length, 0, '无明确计时标识时不得附加或推算时限');
+    assert.equal(controller, undefined);
+  }
+  {
+    const {stream, controller, states, calls, api, item, update} = open();
+    assert.equal(stream.name, 'userQuestions/attachWait');
+    assert.deepEqual(stream.args, {agentId:'s',callId:'timed'});
+    assert.equal(states.length, 0);
+    stream.sink.onItem({remainingMs: 2500});
+    assert.deepEqual(states.at(-1), ['counting',3]);
+    clock.advance(1200);
+    controller.focus(true);
+    assert.deepEqual(states.at(-1), ['focused',2]);
+    clock.advance(25000);
+    assert.equal(calls.length, 0);
+    controller.focus(false);
+    clock.advance(1299);
+    assert.deepEqual(states.at(-1), ['counting',1]);
+    clock.advance(1);
+    assert.deepEqual(states.at(-1), ['expired',0]);
+    assert.equal(await api.answerQuestionGroup(item, replies()), false);
+    await flush();
+    assert.equal(calls.length, 1);
+    assert.deepEqual(JSON.parse(JSON.stringify(calls[0])), {name:'$events/result',retry:false,args:{
+      clientId:'stream-1',eventId:'event#1',outcome:{kind:'rejected',error:{name:'UserQuestionError',
+        code:'ASK_TIMED_OUT',message:'ask_user_question timed out before the user answered'}}}});
+    assert.equal(stream.closes, 1);
+    assert.equal(api.pendingCards().length, 0);
+    update(1,projected());
+    assert.equal(api.pendingCards()[0]?.questionContinued, true);
+    assert.equal(api.watchQuestionWait(api.pendingCards()[0], () => {}), undefined);
+  }
+  for (const early of [true, false]) {
+    const {stream, controller, states, calls, api, item} = open();
+    if (early) controller.takeTime();
+    stream.sink.onItem({remainingMs:100});
+    controller.takeTime();
+    controller.focus(false);
+    clock.advance(5000);
+    assert.deepEqual(states.at(-1), ['waiting',1]);
+    assert.equal(calls.length,0);
+    assert.equal(await api.answerQuestionGroup(item,replies()),true);
+    assert.equal(calls.length,1);
+    assert.equal(calls[0].args.outcome.kind,'result');
+    assert.equal(stream.closes,1);
+  }
+  for (const mode of ['release','replace','cancel','reconnect','owner','stream','selected','end','error','noFrame','leave']) {
+    const {stream, controller, watch, calls, api, rpc} = open();
+    if (mode !== 'noFrame') stream.sink.onItem({remainingMs:10});
+    if (mode === 'release') controller.dispose();
+    if (mode === 'replace') watch().dispose();
+    if (mode === 'cancel') api.handleForwardedEvent({type:'cancel',eventId:'event#1'});
+    if (mode === 'reconnect') api.clearWaterfalls();
+    if (mode === 'owner') api.hostRevision++;
+    if (mode === 'stream') rpc.client = 'other-client';
+    if (mode === 'selected') api.selectedSessionId = 'other';
+    if (mode === 'leave') {
+      controller.takeTime();
+      api.selectedSessionId = 'other';
+      api.releaseQuestionWaits();
+    }
+    if (mode === 'end') stream.sink.onEnd();
+    if (mode === 'error') stream.sink.onError('FAILED','test');
+    clock.advance(20000);
+    stream.sink.onItem({remainingMs:0});
+    await flush();
+    assert.equal(stream.closes,1,mode);
+    assert.equal(calls.length,0,mode);
+    assert.equal(clock.size(),0,mode);
+  }
+  for (const remainingMs of [undefined,-1,NaN,'0',1.5,2147483648]) {
+    const {stream,calls} = open();
+    stream.sink.onItem({remainingMs});
+    clock.advance(20000);
+    assert.equal(calls.length,0);
+    assert.equal(stream.closes,1);
+  }
+  {
+    const {stream,calls,rpc,api,item} = open();
+    rpc.reply = new Error('offline');
+    stream.sink.onItem({remainingMs:0});
+    await flush();
+    clock.advance(10000);
+    assert.equal(calls.length,1, '超时 RPC 失败禁止重放');
+    assert.equal(stream.closes,1);
+    assert.equal(api.pendingCards()[0],item, '未确认超时先保留原卡');
+  }
+  for (const held of ['frame','ack','failed','pending','stale']) {
+    const {stream,states,controller,calls,rpc,api} = open(timeout,approve);
+    assert.equal(stream.name,'userQuestions/watchTimeout');
+    assert.deepEqual(stream.args,{agentId:'s',id:'timeout-id'});
+    stream.sink.onItem({remainingMs:3500});
+    controller.takeTime();
+    controller.focus(true);
+    assert.deepEqual(states.at(-1),['rejecting',4]);
+    if (held === 'frame') {
+      stream.sink.onItem({held:true});
+      assert.equal(calls.length,0);
+    } else {
+      const reply = Promise.withResolvers();
+      rpc.reply = reply.promise;
+      const pending = controller.holdTimeout();
+      await controller.holdTimeout();
+      assert.equal(calls.length,1);
+      assert.deepEqual(JSON.parse(JSON.stringify(calls[0])),
+        {name:'userQuestions/holdTimeout',args:{agentId:'s',id:'timeout-id'},retry:false});
+      clock.advance(1100);
+      assert.deepEqual(states.at(-1),['rejecting',3]);
+      if (held === 'stale') api.clearWaterfalls();
+      reply.resolve({ok:true,value:held==='failed'?false:held==='pending'?undefined:true});
+      await pending;
+    }
+    clock.advance(5000);
+    assert.deepEqual(states.at(-1), held === 'frame' || held === 'ack' ? ['held',0] :
+      held === 'stale' ? ['rejecting',3] : ['expired',0]);
+    assert(!calls.some(c => c.name === '$events/result'), '审批超时不能模拟用户拒绝或批准');
+    controller.dispose();
+    assert.equal(stream.closes,1);
+    assert.equal(clock.size(),0);
+  }
+}
+
+async function verify(service = hub, helpers = group, activity = activitySource, waiting = wait) {
+  const clock = timerClock();
+  const Hub = compile(service, helpers, clock, waiting);
   const { SessionActivity } = compileActivity(activity);
   const make = () => fixture(Hub, SessionActivity);
+  await verifyWait(make, clock);
   {
     const { api, ask, notices, withdrawn, rpc, calls, logs } = make();
     const item = ask();
@@ -299,9 +470,13 @@ if (process.argv.includes('--self-test')) {
     [1, 'seen.has(label)', 'false'],
     [1, 'label : stripped', 'stripped : stripped'],
     [1, 'if (question.approveLabel)', 'if (false)'],
-    [2, "=== 'continued'", "=== 'open'"]
+    [2, "=== 'continued'", "=== 'open'"],
+    [3, 'if (this.args.callId) { this.timeOut(); }', ''],
+    [3, 'result.ok && result.value === true', 'result.ok'],
+    [3, 'this.close?.();', ''],
+    [3, 'this.deadline = Date.now() + this.pausedMs', 'this.deadline = Date.now()']
   ]) {
-    const args = [hub, group, activitySource];
+    const args = [hub, group, activitySource, wait];
     const start = index === 0 && before.includes('hostRevision') ? args[0].indexOf('  private async submitQuestions(') : 0;
     const at = args[index].indexOf(before, start);
     assert(at >= 0, '未命中变异 ' + before);
@@ -309,4 +484,4 @@ if (process.argv.includes('--self-test')) {
     await assert.rejects(verify(...args), assert.AssertionError, '未检出回归 ' + before);
   }
 }
-console.log('PASS 手机整组问答、计划审核、取消、补答、并发及失效隔离');
+console.log('PASS 手机整组问答、计时暂停与到期、审批时限、计划审核、取消、补答、并发及失效隔离');

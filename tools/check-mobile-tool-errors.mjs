@@ -54,6 +54,10 @@ function verify(service, model) {
   assert.equal(failed.id, call.id);
   assert.equal(failed.toolState, 'failed', '普通 Error 没有额外 error.name/code 也要判为失败');
   assert.equal(failed.expanded, true);
+  const refusal = result(output, { isError:true }, {error: {code: 'SANDBOX_ESCALATION_REJECTED',name:'SandboxEscalationError'}});
+  assert.equal(refusal.toolState, 'rejected');
+  assert.equal(mergeTrajectoryItem(refusal, start('bash')).toolState, 'rejected');
+  assert.equal(result(output,{isError:true},{error:{code:'SANDBOX_ESCALATION_UNAVAILABLE'}}).toolState,'failed');
   for (const merged of [mergeTrajectoryItem(call, failed), mergeTrajectoryItem(failed, call)]) {
     assert.equal(merged.toolName, 'doc_read');
     assert.equal(merged.toolOutput, errorText);
@@ -83,6 +87,7 @@ if (process.argv.includes('--self-test')) {
     ["getBoolean(getRecord(data, 'message'), 'isError')", 'undefined'],
     ['if (isError === true ||', "if (item.toolOutput.startsWith('Error:') ||"],
     ['boolSlot(data, shape, ContentSlot.TOOL_IS_ERROR) === true', 'false'],
+    ["asText(errorCode.value) === 'SANDBOX_ESCALATION_REJECTED'", "false"],
     ['errorCode.found || errorName.found', 'false']
   ]) {
     const mutant = hub.replace(from, to);

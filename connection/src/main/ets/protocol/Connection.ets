@@ -15,6 +15,8 @@ import {
 import { ProtocolSurface, FALLBACK_SURFACE } from './Surface';
 import { CookieJar } from './Cookies';
 import { HttpClient, HttpOutcome } from './HttpClient';
+import { startSessionDownload } from './SessionDownload';
+import type { SessionDownload } from './SessionDownload';
 import { AuthOutcome, AuthSession, isAuthFailureStatus } from './AuthSession';
 import { RemoteMux } from './RemoteMux';
 import { EventStream, EventStreamPhase } from './EventStream';
@@ -257,6 +259,14 @@ export class Connection {
   /** 是否已持有可用 cookie */
   hasSession(): boolean {
     return this.auth?.hasCookie() ?? false;
+  }
+
+  /** 只接受会话标识与固定导出格式。连接重配、断开或调用方作用域失效时丢弃结果。 */
+  exportSession(sessionId: string, format: string, current: () => boolean): SessionDownload {
+    const address: HostAddress | undefined = this.address;
+    const mux: RemoteMux | undefined = this.mux;
+    return startSessionDownload(address, this.jar, sessionId, format,
+      (): boolean => this.address === address && this.mux === mux && current());
   }
 
   /** 用 token 交换签名 cookie（配置必须已完成） */

@@ -1,0 +1,108 @@
+{
+  "string": [
+    {
+      "name": "mobile_jobs_title",
+      "value": "后台任务"
+    },
+    {
+      "name": "mobile_jobs_unavailable",
+      "value": "任务列表暂时不可用，请检查主机连接。"
+    },
+    {
+      "name": "mobile_jobs_empty",
+      "value": "当前会话没有后台任务"
+    },
+    {
+      "name": "mobile_jobs_unsupported",
+      "value": "当前主机不支持后台任务列表"
+    },
+    {
+      "name": "mobile_jobs_confirm",
+      "value": "停止这个后台任务？"
+    },
+    {
+      "name": "mobile_jobs_stop",
+      "value": "停止"
+    },
+    {
+      "name": "mobile_jobs_keep",
+      "value": "继续运行"
+    },
+    {
+      "name": "mobile_jobs_requested",
+      "value": "已请求停止，正在等待主机确认"
+    },
+    {
+      "name": "mobile_jobs_finished",
+      "value": "任务已结束"
+    },
+    {
+      "name": "mobile_jobs_denied",
+      "value": "当前连接没有停止权限"
+    },
+    {
+      "name": "mobile_jobs_stop_failed",
+      "value": "停止未确认，请查看任务状态。"
+    },
+    {
+      "name": "mobile_jobs_exit",
+      "value": "退出码 %d"
+    },
+    {
+      "name": "mobile_jobs_output",
+      "value": "任务输出"
+    },
+    {
+      "name": "mobile_jobs_copy",
+      "value": "复制输出"
+    },
+    {
+      "name": "mobile_jobs_no_output",
+      "value": "此任务没有输出"
+    },
+    {
+      "name": "mobile_jobs_wait",
+      "value": "正在等待输出…"
+    },
+    {
+      "name": "mobile_jobs_retry",
+      "value": "重试"
+    },
+    {
+      "name": "mobile_jobs_gap",
+      "value": "较早的输出已被丢弃"
+    },
+    {
+      "name": "mobile_jobs_stream_error",
+      "value": "输出流中断，显示已接收的内容。"
+    },
+    {
+      "name": "mobile_jobs_hint",
+      "value": "查看运行状态与保留的输出"
+    },
+    {
+      "name": "mobile_jobs_running",
+      "value": "后台运行中"
+    },
+    {
+      "name": "mobile_jobs_fold_streams",
+      "value": "两路输出相同，点按折叠"
+    },
+    {
+      "name": "mobile_jobs_expand_streams",
+      "value": "已折叠两路相同输出，点按查看原文"
+    },
+    {
+      "name": "mobile_jobs_notice",
+      "value": "后台任务通知"
+    },
+    {
+      "name": "mobile_jobs_hide_raw",
+      "value": "收起参数和输出"
+    },
+    {
+      "name": "mobile_jobs_show_raw",
+      "value": "查看参数和输出"
+    }
+  ]
+}

@@ -1,4 +1,4 @@
-import type { AskUserQuestionAnswerItem, PendingChoice, PendingItem, PendingQuestion } from 'appstate';
+import type { AskUserQuestionAnswerItem, PendingChoice, PendingItem, PendingQuestion, QuestionWait } from 'appstate';
 import { Light } from './MobileTheme';
 import { MarkdownView } from './MarkdownView';
 
@@ -37,6 +37,7 @@ export class MobileQuestionDraft {
   custom: string = '';
   skipped: boolean = false;
   minimized: boolean = false;
+  takingTime: boolean = false;
   submitting: boolean = false;
   failed: boolean = false;
   private saved: SavedQuestion[] = [];
@@ -170,6 +171,12 @@ export function questionDraftFor(item: PendingItem): MobileQuestionDraft {
 @Component
 export struct MobileQuestionCard {
   @State draft: MobileQuestionDraft = new MobileQuestionDraft();
+  @Prop @Watch('onWaitVisibilityChanged') waitVisible: boolean = false;
+  @State private waitState: string = '';
+  @State private waitSeconds: number = 0;
+  watchWait: (update: (state: string, seconds: number) => void) => QuestionWait | undefined =
+    (): QuestionWait | undefined => undefined;
+  private wait: QuestionWait | undefined = undefined;
   @Prop canCancel: boolean = false;
   @Prop bodySize: number = 15;
   @Prop codeSize: number = 13;
@@ -182,10 +189,33 @@ export struct MobileQuestionCard {
 
   aboutToAppear(): void {
     this.active = true;
+    this.onWaitVisibilityChanged();
   }
 
   aboutToDisappear(): void {
     this.active = false;
+    this.wait?.dispose();
+    this.wait = undefined;
+  }
+
+  private onWaitVisibilityChanged(): void {
+    this.wait?.dispose();
+    this.wait = undefined;
+    this.waitState = '';
+    this.waitSeconds = 0;
+    if (!this.active || !this.waitVisible) { return; }
+    this.wait = this.watchWait((state: string, seconds: number): void => {
+      if (!this.active || !this.waitVisible) { return; }
+      this.waitState = state;
+      this.waitSeconds = seconds;
+    });
+    if (this.draft.takingTime) { this.wait?.takeTime(); }
+  }
+
+  private takeTime(): void {
+    if (this.wait === undefined) { return; }
+    this.draft.takingTime = true;
+    this.wait.takeTime();
   }
 
   private confirmDiscard(): void {
@@ -266,7 +296,10 @@ export struct MobileQuestionCard {
     .accessibilitySelected(this.draft.selected.indexOf(choice.id) >= 0)
     .enabled(!this.draft.submitting)
     .stateStyles({ pressed: { .opacity(0.76) } })
-    .onClick((): void => { this.draft.toggle(choice.id); })
+    .onClick((): void => {
+      this.takeTime();
+      this.draft.toggle(choice.id);
+    })
   }
 
   @Builder
@@ -304,7 +337,12 @@ export struct MobileQuestionCard {
           .backgroundColor(Light.FIELD_BG)
           .borderRadius(14)
           .enabled(!this.draft.submitting)
-          .onChange((text: string): void => { this.draft.edit(text); })
+          .onFocus((): void => { this.wait?.focus(true); })
+          .onBlur((): void => { this.wait?.focus(false); })
+          .onChange((text: string): void => {
+            if (text !== this.draft.custom) { this.takeTime(); }
+            this.draft.edit(text);
+          })
       }
       if (this.draft.failed) {
         Text($r('app.string.mobile_question_failed'))
@@ -319,7 +357,7 @@ export struct MobileQuestionCard {
             .fontColor(Light.TEXT)
             .backgroundColor(Light.PRESS_BG)
             .enabled(!this.draft.submitting)
-            .onClick((): void => { this.draft.previous(); })
+            .onClick((): void => { this.takeTime(); this.draft.previous(); })
         }
         if (this.draft.current().canSkip && !this.draft.current().planReview) {
           Button($r('app.string.mobile_questions_skip'))
@@ -328,7 +366,7 @@ export struct MobileQuestionCard {
             .fontColor(Light.TEXT_SECONDARY)
             .backgroundColor(Color.Transparent)
             .enabled(!this.draft.submitting)
-            .onClick((): void => { this.draft.submit(this.sendAnswer, true); })
+            .onClick((): void => { this.takeTime(); this.draft.submit(this.sendAnswer, true); })
         }
         Button(this.draft.submitting ? $r('app.string.mobile_question_sending')
           : this.draft.index + 1 < this.draft.questions.length ? $r('app.string.mobile_questions_next')
@@ -341,9 +379,38 @@ export struct MobileQuestionCard {
           .backgroundColor(Light.ACCENT)
           .fontColor(Light.ON_ACCENT)
           .enabled(this.draft.canSubmit())
-          .onClick((): void => { this.draft.submit(this.sendAnswer); })
+          .onClick((): void => { this.takeTime(); this.draft.submit(this.sendAnswer); })
       }
       .width('100%')
+    }
+    .width('100%')
+  }
+
+  @Builder
+  WaitStatus() {
+    Row({ space: 8 }) {
+      if (this.waitState === 'counting' || this.waitState === 'focused') {
+        Text(this.waitState === 'focused' ? $r('app.string.mobile_question_paused', this.waitSeconds)
+          : $r('app.string.mobile_question_countdown', this.waitSeconds))
+          .fontSize(13)
+          .fontColor(Light.TEXT_SECONDARY)
+          .layoutWeight(1)
+        Button($r('app.string.mobile_question_take_time'))
+          .constraintSize({ minHeight: 44 })
+          .fontSize(14)
+          .fontColor(Light.ACCENT)
+          .backgroundColor(Light.PRESS_BG)
+          .onClick((): void => { this.takeTime(); })
+      } else if (this.waitState === 'rejecting') {
+        Text($r('app.string.mobile_question_auto_reject', this.waitSeconds))
+          .fontSize(13)
+          .fontColor(Light.WARNING)
+      } else {
+        Text(this.waitState === 'expired' ? $r('app.string.mobile_question_expiring')
+          : this.waitState === 'held' ? $r('app.string.mobile_question_held') : $r('app.string.mobile_question_waiting'))
+          .fontSize(13)
+          .fontColor(Light.TEXT_SECONDARY)
+      }
     }
     .width('100%')
   }
@@ -393,6 +460,9 @@ export struct MobileQuestionCard {
         }
       }
       .width('100%')
+      if (this.waitState) {
+        this.WaitStatus()
+      }
       Text(this.draft.current().planReview ? $r('app.string.mobile_plan_question') : this.draft.current().title)
         .fontSize(16)
         .lineHeight(23)
@@ -413,5 +483,10 @@ export struct MobileQuestionCard {
     }
     .width('100%')
     .alignItems(HorizontalAlign.Start)
+    .enabled(this.waitState !== 'expired')
+    .onTouch((event: TouchEvent): void => {
+      if (event.type === TouchType.Down) { this.wait?.holdTimeout(); }
+    })
+    .onFocus((): void => { this.wait?.holdTimeout(); })
   }
 }

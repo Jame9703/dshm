@@ -1,0 +1,128 @@
+{
+  "string": [
+    {
+      "name": "mobile_session_menu",
+      "value": "管理会话"
+    },
+    {
+      "name": "mobile_session_new_title",
+      "value": "输入新标题"
+    },
+    {
+      "name": "mobile_session_save",
+      "value": "保存标题"
+    },
+    {
+      "name": "mobile_session_back",
+      "value": "返回"
+    },
+    {
+      "name": "mobile_session_rename",
+      "value": "重命名"
+    },
+    {
+      "name": "mobile_session_pin",
+      "value": "置顶会话"
+    },
+    {
+      "name": "mobile_session_unpin",
+      "value": "取消置顶"
+    },
+    {
+      "name": "mobile_session_pinned",
+      "value": "置顶"
+    },
+    {
+      "name": "mobile_session_renamed",
+      "value": "标题已更新"
+    },
+    {
+      "name": "mobile_session_action_failed",
+      "value": "更改未确认，请检查连接或重新打开会话。"
+    },
+    {
+      "name": "mobile_export_title",
+      "value": "导出会话"
+    },
+    {
+      "name": "mobile_export_subtitle",
+      "value": "只导出当前会话"
+    },
+    {
+      "name": "mobile_export_hint",
+      "value": "选择 Markdown 或会话日志压缩包"
+    },
+    {
+      "name": "mobile_export_md",
+      "value": "Markdown 文档"
+    },
+    {
+      "name": "mobile_export_md_hint",
+      "value": "保存完整对话与工具记录，可能含主机上的源文件路径。"
+    },
+    {
+      "name": "mobile_export_zip",
+      "value": "ZIP 会话日志"
+    },
+    {
+      "name": "mobile_export_zip_hint",
+      "value": "包含当前会话原始记录和相关附件，不包含子会话。"
+    },
+    {
+      "name": "mobile_export_privacy",
+      "value": "文件可能含私人信息。请妥善选择保存位置。手机单次导出上限为 32 MiB。"
+    },
+    {
+      "name": "mobile_export_prepare",
+      "value": "准备文件"
+    },
+    {
+      "name": "mobile_export_save",
+      "value": "选择保存位置"
+    },
+    {
+      "name": "mobile_export_prepared",
+      "value": "文件已准备好 · %s"
+    },
+    {
+      "name": "mobile_export_saved",
+      "value": "会话已保存"
+    },
+    {
+      "name": "mobile_export_failure",
+      "value": "导出未完成，请检查当前会话是否已连接。"
+    },
+    {
+      "name": "mobile_export_denied",
+      "value": "当前连接没有导出权限。"
+    },
+    {
+      "name": "mobile_export_size",
+      "value": "导出超过 32 MiB，请尝试 Markdown 格式。"
+    },
+    {
+      "name": "mobile_export_unsupported",
+      "value": "当前主机不支持此导出或找不到会话。"
+    },
+    {
+      "name": "mobile_export_failed",
+      "value": "未能取得完整文件，请检查连接后重试。"
+    },
+    {
+      "name": "mobile_export_target_failed",
+      "value": "未选择保存位置，可重新选择。"
+    },
+    {
+      "name": "mobile_export_save_failed",
+      "value": "未能完整写入文件，请检查空间和保存位置。"
+    },
+    {
+      "name": "mobile_session_pin_ok",
+      "value": "会话已置顶"
+    },
+    {
+      "name": "mobile_session_unpin_ok",
+      "value": "已取消置顶"
+    }
+  ]
+}

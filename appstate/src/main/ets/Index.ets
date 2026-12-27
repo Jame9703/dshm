@@ -129,6 +129,7 @@ export type { WorkspaceRow } from './store/SessionHub';
 export type { AgentPresetRow } from './store/SessionHub';
 /** E253：消息反馈行（供界面按 messageId 取用） */
 export type { FeedbackCategory, FeedbackRow } from './store/SessionHub';
+export type { QuestionWait } from './store/QuestionWait';
 export { presetIsBundled } from './store/SessionHub';
 /** E135：技能清单行 */
 export type { SkillRow } from './store/SessionHub';
@@ -346,7 +347,7 @@ export {
   processSummary
 } from './model/Turns';
 export type { Turn } from './model/Turns';
-export type { SessionJob } from './model/Jobs';
+export type { JobOutput, SessionJob } from './model/Jobs';
 
 // ── HarmonyTheme（P1.5：Web 语义 → HarmonyOS 视觉的映射层） ──
 export {

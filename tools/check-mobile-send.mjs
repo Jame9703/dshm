@@ -132,6 +132,7 @@ function fixture(classes) {
     busySendSteers: () => false, chosenCommands: new WeakMap(), detailOpen: false,
     sheet: '', showSheet(name) { this.sheet = name; }, closeSheet() { this.sheet = ''; },
     openModelSheet(target) { this.sheet = 'model'; perform('modelSheet', target); },
+    openSessionExport(zip, typed) { this.sheet = 'export'; this.exportTyped = typed; this.exportZip = zip; },
     openPermissionSheet(target) { this.sheet = 'permission'; perform('permissionSheet', target); },
     async addAttachment() {
       if (!this.attachBusy && !this.sending && !this.connectBusy) { perform('filePicker', this.composerSession); }
@@ -152,7 +153,7 @@ async function verify(shellSource, hubSource) {
   const make = () => fixture(classes);
 
   assert.match(shellSource, /CommandSheetContent\(\)\s*\{\s*Scroll\(\)\s*\{\s*Column\(.*\)\s*\{\s*ForEach\(this\.localCommandItems\(\),/);
-  const localNames = ['/file', '/model', '/permission', '/feedback'];
+  const localNames = ['/file', '/model', '/permission', '/feedback', '/export'];
   const rpcFree = ({ log }) => assert.deepEqual(log.filter(call => ![
     'catalog', 'modelSheet', 'permissionSheet', 'filePicker'
   ].includes(call.name)), [], 'a local action cannot execute a command, write settings or submit a prompt');
@@ -194,6 +195,22 @@ async function verify(shellSource, hubSource) {
     if (action === 'filePicker') assert.equal(events(action).length, 2);
     else assert.equal(local.log.length, count);
     rpcFree(local);
+  }
+  for (const token of ['/export', '/导出']) {
+    const f = make();
+    f.ui.detailOpen = true;
+    f.ui.sessionInput.edit(token);
+    await f.ui.sendDraft();
+    assert.equal(f.ui.sheet, 'export');
+    assert.equal(f.ui.exportTyped, true);
+    assert.equal(f.ui.exportZip, true);
+    assert.equal(f.ui.sessionInput.text, token, '导出操作尚未保存时不得清空输入');
+    f.ui.sheet = '';
+    f.ui.sessionInput.edit(token + ' unwanted.txt');
+    await f.ui.sendDraft();
+    assert.equal(f.ui.sheet, '');
+    assert.equal(f.ui.sessionInput.text, token + ' unwanted.txt');
+    rpcFree(f);
   }
   for (const name of localNames) {
     const local = make();

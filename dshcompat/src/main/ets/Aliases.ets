@@ -66,6 +66,11 @@ export const FIELD_ALIASES: FieldAliasTable = {
 export const SESSION_LIST_ENDPOINT: string = 'session/list';
 /** 消息正文搜索（参数为 request，只返回会话标识与片段） */
 export const SESSION_SEARCH_ENDPOINT: string = 'session/search';
+/** 后台任务列表与输出为两条独立只读流，停止任务使用独立的一元请求。 */
+export const JOB_LIST_ENDPOINT: string = 'job/list';
+export const JOB_FOLLOW_ENDPOINT: string = 'job/follow';
+export const JOB_KILL_ENDPOINT: string = 'job/kill';
+export const REMOTE_ACCESS_FOLLOW_ENDPOINT: string = 'remoteAccess/follow';
 /** 会话创建 */
 export const SESSION_CREATE_ENDPOINT: string = 'session/create';
 /** 发送提示词 */
@@ -78,6 +83,9 @@ export const SESSION_RENAME_ENDPOINT: string = 'session/rename';
 export const SESSION_FORK_ENDPOINT: string = 'session/fork';
 /** .52 对已结束前台等待、仍可补答的整组问题提交一次答复。 */
 export const USER_QUESTIONS_ANSWER_ENDPOINT: string = 'userQuestions/answer';
+export const USER_QUESTIONS_ATTACH_WAIT_ENDPOINT: string = 'userQuestions/attachWait';
+export const USER_QUESTIONS_WATCH_TIMEOUT_ENDPOINT: string = 'userQuestions/watchTimeout';
+export const USER_QUESTIONS_HOLD_TIMEOUT_ENDPOINT: string = 'userQuestions/holdTimeout';
 /** 修改待发队列中的某一项（编辑 / 移除 / 转为插话） */
 export const SESSION_UPDATE_QUEUE_ENDPOINT: string = 'session/updateQueue';
 /**
@@ -186,6 +194,9 @@ export const WORKSPACE_ARCHIVE_SESSION_ENDPOINT: string = 'workspace/archiveSess
  * 取消归档一个会话（请求 {sessionId}，回复 {archivedSessionIds}——完整归档集合）。
  */
 export const WORKSPACE_UNARCHIVE_SESSION_ENDPOINT: string = 'workspace/unarchiveSession';
+/** 请求 { sessionId }，响应是注册表完整的置顶顺序，最近置顶的在前。 */
+export const WORKSPACE_PIN_SESSION_ENDPOINT: string = 'workspace/pinSession';
+export const WORKSPACE_UNPIN_SESSION_ENDPOINT: string = 'workspace/unpinSession';
 
 /**
  * 技能清单（E135）。请求 `{request:{scope?}}`（REQUEST 形态），回复为技能摘要列表。

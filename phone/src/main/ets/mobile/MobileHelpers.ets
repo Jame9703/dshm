@@ -454,6 +454,7 @@ function sameConversationItem(a: TrajectoryItem, b: TrajectoryItem): boolean {
     && a.toolName === b.toolName && a.toolState === b.toolState && a.subagentName === b.subagentName
     && a.fileName === b.fileName && a.fileSize === b.fileSize && a.title === b.title
     && a.progress === b.progress && a.percent === b.percent && a.body === b.body
+    && a.toolDiffs === b.toolDiffs && a.toolDiffStatus === b.toolDiffStatus
     && a.reasoning === b.reasoning && a.toolArgs === b.toolArgs && a.toolOutput === b.toolOutput);
 }
 

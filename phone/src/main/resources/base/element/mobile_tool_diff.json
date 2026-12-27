@@ -1,0 +1,76 @@
+{
+  "string": [
+    {
+      "name": "mobile_diff_preview",
+      "value": "拟修改内容"
+    },
+    {
+      "name": "mobile_diff_applied",
+      "value": "工具回报的改动"
+    },
+    {
+      "name": "mobile_diff_partial",
+      "value": "操作提前停止，仅显示已回报的改动"
+    },
+    {
+      "name": "mobile_diff_failed",
+      "value": "操作未成功，无法确认实际改动。"
+    },
+    {
+      "name": "mobile_diff_invalid",
+      "value": "未能核实改动片段，请查看工具输出。"
+    },
+    {
+      "name": "mobile_diff_truncated",
+      "value": "工具返回的改动不完整，无法生成对照。"
+    },
+    {
+      "name": "mobile_diff_binary",
+      "value": "二进制内容无法显示文本对照。"
+    },
+    {
+      "name": "mobile_diff_large",
+      "value": "改动过大，未生成行级对照。"
+    },
+    {
+      "name": "mobile_diff_empty",
+      "value": "工具未返回可对照的文本差异。"
+    },
+    {
+      "name": "mobile_diff_stopped",
+      "value": "操作提前停止，未返回可对照的改动。"
+    },
+    {
+      "name": "mobile_diff_before",
+      "value": "改前"
+    },
+    {
+      "name": "mobile_diff_after",
+      "value": "改后"
+    },
+    {
+      "name": "mobile_diff_lines",
+      "value": "行号从本片段起算"
+    },
+    {
+      "name": "mobile_diff_clipped",
+      "value": "过长的行已截短。"
+    },
+    {
+      "name": "mobile_diff_prev_hunk",
+      "value": "上一片段"
+    },
+    {
+      "name": "mobile_diff_next_hunk",
+      "value": "下一片段"
+    },
+    {
+      "name": "mobile_diff_prev_page",
+      "value": "上一页"
+    },
+    {
+      "name": "mobile_diff_next_page",
+      "value": "下一页"
+    }
+  ]
+}

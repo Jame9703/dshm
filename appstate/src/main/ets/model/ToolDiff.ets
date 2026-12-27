@@ -29,15 +29,10 @@
  *     的模糊判定，但**出不出 diff 卡**这里刻意用精确名——否则 `create_file` 之类名字相近、
  *     参数却不同的工具会被套上错误的对照。官方对不认识的名字也是直接返回 null。
  *
- * ## 半条边界（如实标注）
+ * ## 来源
  *
- * 官方有**两个来源**：运行中用参数推导（intended），结束后优先用工具结果 `meta.diffs`（applied）。
- * 本仓**只实现了 intended**——因为会话投影（`SessionHub.applyToolSlots`）目前只解析
- * `TOOL_NAME`/`TOOL_ARGS`/`TOOL_OUTPUT`/`CALL_ID` 四个槽位，**没有携带 `meta`**。
- * 因此"工具回报的真实落盘改动"（可能与意图不同，例如 replace_all 命中多处）**看不到**，
- * 已登记在 `docs/parity-matrix.md` 的 `tool` 行缺口里（需要先确认事件里 meta 的槽位名）。
- * 另一处小差异：官方对嵌套调用（`parentCallId !== undefined`）不出 diff 卡，而本仓
- * `TrajectoryItem` 没有父子调用关系字段（子代理是**独立的种类**），故无从区分——同样已登记。
+ * `intendedDiffOf` 只负责参数预览。手机端通过 SessionHub 的工具结果投影另外验证
+ * `meta.diffs`。多个片段可能来自同一文件，各自只有局部上下文，没有绝对行号。
  *
  * ## 为什么是纯函数
  *

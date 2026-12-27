@@ -93,6 +93,11 @@ function verify(source, trajectory) {
   assert.equal(assistant.reasoning, '思考');
   assert.equal(assistant.userAttachments, undefined);
   const projectAgent = (source, content) => projectWireRecord({type:'event',event:{type:'user/message',seq:43,data:{source,content}}});
+  const notice = projectAgent({kind:'tool-jobs', form:'notice', summary:'test done'},[text('full output')]);
+  assert.equal(notice.relayKind, 'tool-jobs');
+  assert.equal(notice.progress, 'test done');
+  assert.equal(notice.body,'full output');
+  assert.equal(projectAgent({kind:'user'},[text('background job example')]).relayKind,undefined);
   const relay = {kind:'agent-message',form:'relay',senderSessionId:'lead'};
   const envelope = [text('Agent lead sent a message: '),text('Test task'),text('Your final answer is delivered automatically if your parent is still online. Test text, the completion notice omits your final answer; include the result and relevant evidence in that message.')];
   assert.equal(projectAgent(relay,envelope).body,'Test task');

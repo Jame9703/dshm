@@ -10,6 +10,7 @@
 
 export { Connection, randomUuid, serializeCookies, deserializeCookies } from './protocol/Connection';
 export type { ConnectionOptions, CookiePersistence } from './protocol/Connection';
+export type { SessionDownload, SessionDownloadResult } from './protocol/SessionDownload';
 
 export { FALLBACK_SURFACE } from './protocol/Surface';
 export type { ProtocolSurface } from './protocol/Surface';
