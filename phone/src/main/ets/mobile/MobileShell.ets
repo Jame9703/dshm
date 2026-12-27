@@ -2974,12 +2974,13 @@ export struct MobileShell {
     if (active && this.chatViewMode === 'detailed' && this.showCodeWork) {
       return false;
     }
-    if (!active && (entry.body.length === 0 ||
+    if (!active && (entry.body.length === 0 || entry.parts[entry.parts.length - 1]?.kind !== 'text' ||
       (entry.id === this.latestAssistantId && this.chatDeferFold && this.showCodeWork))) {
       return false;
     }
     return !entry.tools.some((tool: TrajectoryItem) =>
-      tool.toolState === ToolState.FAILED || tool.toolState === ToolState.REJECTED);
+      tool.toolState === ToolState.FAILED || tool.toolState === ToolState.REJECTED ||
+      (!active && (tool.toolState === ToolState.PENDING || tool.toolState === ToolState.RUNNING)));
   }
 
   private turnIsFolded(entry: ConversationEntry): boolean {
@@ -3001,7 +3002,8 @@ export struct MobileShell {
   }
 
   private visibleReply(entry: ConversationEntry): string {
-    return this.chatFinalOnly && this.showCodeWork && !this.activeWork(entry) && this.turnIsFolded(entry) ? this.finalReply(entry) : entry.body;
+    return this.chatFinalOnly && this.showCodeWork && !this.activeWork(entry) && this.turnIsFolded(entry)
+      ? this.finalReply(entry) : entry.body;
   }
 
   private isReasoningExpanded(id: string): boolean {
@@ -7520,6 +7522,9 @@ export struct MobileShell {
     const groups: SettingGroup[] = this.generalGroups();
     for (let i = 0; i < groups.length; i++) {
       if (groups[i].title === this.generalPage) {
+        if (this.generalPage === 'ui-chat' && this.chatViewMode === 'verbose') {
+          return groups[i].items.filter((item: SettingItem) => item.key !== 'ui-chat.foldedReplies');
+        }
         return groups[i].items;
       }
     }
@@ -7626,10 +7631,21 @@ export struct MobileShell {
     }
   }
 
+  private agentPresetTitle(preset: AgentPresetRow): ResourceStr {
+    if (presetIsBundled(preset) && !preset.name) {
+      if (preset.id === 'standard') { return $r('app.string.agent_mode_standard'); }
+      if (preset.id === 'chat') { return $r('app.string.agent_mode_chat'); }
+      if (preset.id === 'minimal') { return $r('app.string.agent_mode_minimal'); }
+      if (preset.id === 'ptc') { return $r('app.string.agent_mode_ptc'); }
+      if (preset.id === 'cordis') { return $r('app.string.agent_mode_cordis'); }
+    }
+    return preset.name || preset.id;
+  }
+
   private canSetDefaultAgent(preset: AgentPresetRow): boolean {
     const item: SettingItem | undefined = this.findSettingItem('agent-preset-registry.selectedDefault');
     const coding: boolean = presetIsBundled(preset) && (preset.id === 'ptc' || preset.id === 'minimal');
-    return !preset.isDefault && preset.id.length > 0 && item !== undefined && item.hostWritable && !item.readOnly &&
+    return !preset.broken && !preset.isDefault && preset.id.length > 0 && item !== undefined && item.hostWritable && !item.readOnly &&
       (!coding || this.showCodeWork);
   }
 
@@ -7640,11 +7656,15 @@ export struct MobileShell {
     try {
       const result = await this.hub.writeSetting('agent-preset-registry.selectedDefault', preset.id);
       if (host !== this.activeHostId) { return; }
-      if (result.outcome === SettingsWriteOutcome.OK) {
+      if (result.outcome === SettingsWriteOutcome.OK || result.outcome === SettingsWriteOutcome.CONFLICT) {
         await this.hub.refreshAgentPresets();
       }
       if (host === this.activeHostId && this.settingsTab === 'presets') {
-        this.settingsNote = result.message;
+        const applied: boolean = this.hub.snapshot().presets.some((row: AgentPresetRow) =>
+          row.id === preset.id && row.isDefault);
+        this.settingsNote = result.outcome === SettingsWriteOutcome.OK
+          ? localized(getContext(this), applied ? $r('app.string.agent_default_ok') : $r('app.string.agent_default_check'))
+          : result.message;
       }
     } catch (err) {
       if (host === this.activeHostId && this.settingsTab === 'presets') {
@@ -10425,7 +10445,8 @@ export struct MobileShell {
           this.ConversationPartView(part)
         }, (part: ConversationPart) => part.id)
       }
-      if (entry.streaming && (entry.reasoning.length === 0 || entry.body.length > 0)) {
+      if ((entry.streaming && (entry.reasoning.length === 0 || entry.body.length > 0)) ||
+        (!entry.streaming && !this.showCodeWork && this.activeWork(entry) && this.turnIsFolded(entry))) {
         Row({ space: 7 }) {
           LoadingProgress()
             .width(15)
@@ -10446,7 +10467,7 @@ export struct MobileShell {
           .height(36)
           .backgroundColor(Color.Transparent)
           .accessibilityText($r('app.string.chat_copy_reply'))
-          .onClick(() => { copyMobileText(this.getUIContext(), this.visibleReply(entry)); })
+          .onClick(() => { copyMobileText(this.getUIContext(), this.finalReply(entry)); })
           Button({ type: ButtonType.Circle }) {
             SymbolGlyph(this.readingEntryId === entry.id ? $r('sys.symbol.speaker_wave_3') : $r('sys.symbol.speaker_wave_2'))
               .fontSize(17)
@@ -10524,6 +10545,14 @@ export struct MobileShell {
     const anchor: number = this.jumpAnchorId ? entries.findIndex((row: ConversationEntry) =>
       row.id === this.jumpAnchorId) : -1;
     let start: number = anchor >= 0 ? anchor : Math.min(entries.length, this.detailFirstVisible);
+    if (anchor < 0 && !this.detailAtBottom && this.detailHasOverflow) {
+      // 首个列表索引可能在顶部扩展区内，只在主动跳转时测量一次实际可见行。
+      try {
+        const y: number = this.conversationTopExtension() + 69;
+        const index: number = this.detailScroller.getItemIndex(24, y);
+        if (index >= 0) { start = Math.min(index, entries.length); }
+      } catch (err) { /* 列表重建时沿用最近一次滚动回报 */ }
+    }
     if (anchor < 0 && this.detailAtBottom) {
       // 一屏能放下多轮时，从最后一个提问开始，不能从屏幕最上面那一轮开始。
       start = entries.length;
@@ -10534,10 +10563,14 @@ export struct MobileShell {
     }
     for (let i = start + direction; i >= 0 && i < entries.length; i += direction) {
       if (entries[i].role === 'user') {
-        this.detailAtBottom = false;
-        this.detailScrollFrame = undefined;
+        if (this.detailHasOverflow) {
+          try {
+            this.detailScroller.scrollToIndex(i, false, ScrollAlign.START);
+          } catch (err) { return; }
+          this.detailAtBottom = false;
+          this.detailScrollFrame = undefined;
+        }
         this.jumpAnchorId = entries[i].id;
-        this.detailScroller.scrollToIndex(i, false, ScrollAlign.START);
         return;
       }
     }
@@ -15717,14 +15750,16 @@ export struct MobileShell {
                 .backgroundColor(Light.ACCENT_SOFT)
                 Column({ space: 2 }) {
                   Row({ space: 6 }) {
-                    Text(preset.name.length > 0 ? preset.name : preset.id)
+                    Text(this.agentPresetTitle(preset))
                       .fontSize(14)
                       .fontWeight(FontWeight.Medium)
                       .fontColor(Light.TEXT)
                       .maxLines(1)
                       .textOverflow({ overflow: TextOverflow.Ellipsis })
                       .layoutWeight(1)
-                    if (preset.isDefault) {
+                    if (preset.broken) {
+                      Text($r('app.string.agent_mode_broken')).fontSize(12).fontColor(Light.DANGER)
+                    } else if (preset.isDefault) {
                       Text('默认')
                         .fontSize(12)
                         .fontColor(Light.ACCENT)
@@ -15869,7 +15904,7 @@ export struct MobileShell {
             .backgroundColor(Light.SURFACE)
             .border({ width: 0.5, color: Light.BORDER })
             .alignItems(HorizontalAlign.Start)
-          }, (preset: AgentPresetRow) => `${preset.id}:${preset.isDefault}`)
+          }, (preset: AgentPresetRow) => `${preset.id}:${preset.isDefault}:${preset.broken}:${preset.trust}:${preset.name}:${preset.description}`)
         }
         Text('可复制任意预设创建自定义版本；随附预设不可删除。')
           .fontSize(12)

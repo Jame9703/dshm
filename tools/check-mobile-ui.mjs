@@ -260,7 +260,7 @@ function conversationChecks(page) {
       && fullDetail.includes('.copyOption(CopyOptions.LocalDevice)') && !fullDetail.includes('.maxLines('),
     '命令、工具与特殊事件使用一行摘要，各自按需展开完整详情'],
     [answer.includes('this.toggleReadAloud(entry)') && answer.includes('this.shareAssistantText(entry)') &&
-      answer.includes('copyMobileText(this.getUIContext(),this.visibleReply(entry))') &&
+      answer.includes('copyMobileText(this.getUIContext(),this.finalReply(entry))') &&
       ['chat_read', 'chat_read_stop', 'chat_share', 'chat_copy_reply'].every(id => answer.includes('app.string.' + id)),
     '精简消息卡保留朗读、停止和分享及读屏标签'],
     [title.includes('mainTitle:this.snap.selectedTitle') && title.includes('subTitle:this.composerHint()')
@@ -442,7 +442,7 @@ if (process.argv.includes('--self-test')) {
     ['  ConversationView() {', '  ConversationView() {\n    Column().backdropBlur(12)'],
     ["'#292929' : '#F0F3F9'", "'#0000FF' : '#0000FF'"],
     ['this.ConversationReasoning(entry)', ''],
-    ['copyMobileText(this.getUIContext(), this.visibleReply(entry))', ''],
+    ['copyMobileText(this.getUIContext(), this.finalReply(entry))', ''],
     ['if (this.isReasoningExpanded(entry.id))', 'if (true)'],
     ['Text(entry.reasoning)', 'Text(entry.reasoning).maxLines(200)'],
     ['this.ConversationPartView(entry.parts[0])', ''],

@@ -1,5 +1,13 @@
 {
   "string": [
+    { "name": "agent_default_ok", "value": "已设为新会话默认预设" },
+    { "name": "agent_default_check", "value": "已写入设置，请重新打开预设列表确认是否生效。" },
+    { "name": "agent_mode_standard", "value": "标准模式" },
+    { "name": "agent_mode_chat", "value": "聊天模式" },
+    { "name": "agent_mode_minimal", "value": "极简模式" },
+    { "name": "agent_mode_ptc", "value": "PTC 模式" },
+    { "name": "agent_mode_cordis", "value": "创造模式" },
+    { "name": "agent_mode_broken", "value": "不可用" },
     { "name": "chat_copy_reply", "value": "复制回复" },
     { "name": "chat_copy_code", "value": "复制代码" },
     { "name": "chat_copy_ok", "value": "已复制" },

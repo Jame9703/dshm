@@ -650,6 +650,10 @@ export class SessionHub {
       this.dropPressPrefetch();
     }
     this.hostRevision++;
+    this.presetRows = [];
+    this.presetNote = '';
+    this.settingsGroups = [];
+    this.namespaceStates = [];
     if (this.outboxList.length > 0) {
       this.parkedOutboxes.set(this.mobileHostId, this.outboxList);
     }
@@ -702,6 +706,9 @@ export class SessionHub {
    * 而不是为了「干净」再拉一次。
    */
   private settingsGroups: SettingGroup[] = [];
+  private settingsReadId: number = 0;
+  private appliedSettingsReadId: number = 0;
+  private presetReadId: number = 0;
   /**
    * 每个 Host 设置命名空间的写状态（**并发令牌 `revision` 的唯一副本**）。
    *
@@ -1146,6 +1153,8 @@ export class SessionHub {
 
   /** 断开并释放所有流（仅一个窗口会调用；其他窗口只订阅快照） */
   async disconnect(): Promise<void> {
+    this.appliedSettingsReadId = ++this.settingsReadId;
+    this.presetReadId++;
     this.dropPressPrefetch();
     this.cancelFollow();
     this.cancelControl();
@@ -1606,6 +1615,7 @@ export class SessionHub {
    * 「对应页面为空 + 可解释」，而不是让整个连接失败。
    */
   async loadStaticFacts(): Promise<void> {
+    const host: number = this.hostRevision;
     const empty: Record<string, Object> = {};
 
     const catalogArgs: Object | undefined = argsFor(MODEL_CATALOG_ENDPOINT, empty as Object);
@@ -1641,12 +1651,14 @@ export class SessionHub {
     // 第二跳 credentials/describe 拿状态。**任何一跳失败都只是让凭据页为空**，
     // 绝不因此把整个连接判为失败。
     const settingsArgs: Object | undefined = argsFor(SETTINGS_DESCRIBE_ENDPOINT, empty as Object);
-    if (settingsArgs !== undefined) {
+    if (settingsArgs !== undefined && host === this.hostRevision) {
+      const read: number = ++this.settingsReadId;
       const described: RpcResult = await this.conn.call(SETTINGS_DESCRIBE_ENDPOINT, settingsArgs);
+      if (host !== this.hostRevision) { return; }
       if (described.ok) {
         // 同一次回复同时喂设置页与凭据页：两者都来自 settings/describe，
         // 再拉一次只为了「一个函数做一件事」是浪费一次 RPC。
-        this.applySettingsDescribe(described.value);
+        this.applySettingsDescribe(described.value, read);
         const refs: CredentialRefInfo[] = this.credentialRefs;
         let itemCount: number = 0;
         for (let i = 0; i < this.settingsGroups.length; i++) {
@@ -1906,16 +1918,19 @@ export class SessionHub {
   }
 
   /** 重新拉一次 `settings/describe`（只刷新设置页与凭据，不做其它副作用） */
-  async refreshSettings(): Promise<void> {    const empty: Record<string, Object> = {};
+  async refreshSettings(): Promise<void> {
+    const host: number = this.hostRevision;
+    const read: number = ++this.settingsReadId;
+    const empty: Record<string, Object> = {};
     const args: Object | undefined = argsFor(SETTINGS_DESCRIBE_ENDPOINT, empty as Object);
     if (args === undefined) {
       return;
     }
     const described: RpcResult = await this.conn.call(SETTINGS_DESCRIBE_ENDPOINT, args);
-    if (!described.ok) {
+    if (!described.ok || host !== this.hostRevision || read < this.appliedSettingsReadId) {
       return;
     }
-    this.applySettingsDescribe(described.value);
+    this.applySettingsDescribe(described.value, read);
     this.notify();
   }
 
@@ -2216,7 +2231,11 @@ export class SessionHub {
   }
 
   /** 把一次 `settings/describe` 回复应用到设置页与凭据页 */
-  private applySettingsDescribe(value: Object | undefined): void {
+  private applySettingsDescribe(value: Object | undefined, read: number): void {
+    if (read < this.appliedSettingsReadId) { return; }
+    this.appliedSettingsReadId = read;
+    const ns: string = 'agent-preset-registry';
+    const previous: number = this.namespaceState(ns)?.revision ?? -1;
     const entries: SettingsGroupEntry[] = projectSettingsEntries(value);
     const groups: SettingGroup[] = [];
     const states: SettingsNamespaceState[] = [];
@@ -2226,6 +2245,11 @@ export class SessionHub {
     }
     this.settingsGroups = groups;
     this.namespaceStates = states;
+    // WebUI 写入后，settings/describe 是配置，真正生效的默认项由 agentPresets/list 给出。
+    // 只在读过名单且预设命名空间发生变化时更新，避免无关设置触发额外请求。
+    if (this.presetRows.length > 0 && previous !== (this.namespaceState(ns)?.revision ?? -1)) {
+      this.refreshAgentPresets().catch((_err: Object): void => {});
+    }
     // pi-ai 路由与协议候选单独投影（见 HubSnapshot.piAiProviders 的说明）
     this.applyPiAiDescribe(value);
     this.describeWritable = value === undefined ? false : getBoolean(value, 'writable') === true;
@@ -4053,6 +4077,9 @@ export class SessionHub {
     if (id.length === 0) {
       return notice('preset.delete.missing');
     }
+    if (this.presetRows.some((row: AgentPresetRow): boolean => row.id === id && presetIsBundled(row))) {
+      return noticeWith('preset.delete.failed', 'reason', '随附预设不可删除');
+    }
     const inner: Record<string, Object> = {};
     inner['id'] = id;
     const args: Object | undefined = argsFor(AGENT_PRESETS_DELETE_ENDPOINT, inner as Object);
@@ -4653,6 +4680,8 @@ export class SessionHub {
    * （端点形态在兼容表里，`argsFor` 会按它处理）。
    */
   async refreshAgentPresets(): Promise<void> {
+    const host: number = this.hostRevision;
+    const read: number = ++this.presetReadId;
     if (!this.unaryReady) {
       this.presetNote = '尚未连接 Host，预设名单未读取。';
       this.notify();
@@ -4666,6 +4695,7 @@ export class SessionHub {
       return;
     }
     const result: RpcResult = await this.conn.call(AGENT_PRESETS_LIST_ENDPOINT, args);
+    if (read !== this.presetReadId || host !== this.hostRevision) { return; }
     if (!result.ok) {
       const f = result.error;
       const code: string = f === undefined ? 'unknown' : f.code;
@@ -5886,15 +5916,16 @@ export interface SkillRow {
 /**
  * Agent 预设名单的一行（E159 真机确证）。
  *
- * 真机返回字段：`id` / `trust` / `isDefault` / `name` / `description`。
+ * 新版 Host 的随附预设可省略 name、trust，旧版继续沿用显式 trust。
  * 语义（用户纠正 + 官方文档）：预设 = **一个会话的 Agent 所运行的插件组装**（工具/提示词/能力）。
- * `trust === 'system'` 表示**随附预设**：只读展示，不提供复制/删除（官方如此）。
+ * `trust === 'system'` 表示**随附预设**：保护原件，禁止删除。
  */
 export interface AgentPresetRow {
   id: string;
   name: string;
   description: string;
   trust: string;
+  broken: boolean;
   isDefault: boolean;
 }
 
@@ -5922,11 +5953,16 @@ function presetsFromReply(value: Object): AgentPresetRow[] | undefined {
     if (id.length === 0) {
       continue;
     }
+    // 对齐官方 preset-registry/display：同名但自行提供 name 的自定义预设不是内置项。
+    const name: string | undefined = getString(one, 'name');
+    const shipped: boolean = name === undefined &&
+      (id === 'standard' || id === 'chat' || id === 'ptc' || id === 'minimal' || id === 'cordis');
     out.push({
       id: id,
-      name: getString(one, 'name') ?? '',
+      name: name ?? '',
       description: getString(one, 'description') ?? '',
-      trust: getString(one, 'trust') ?? '',
+      trust: getString(one, 'trust') ?? (shipped ? 'system' : ''),
+      broken: getString(one, 'broken') !== undefined,
       isDefault: getBoolean(one, 'isDefault') === true
     });
   }

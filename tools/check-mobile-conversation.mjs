@@ -12,6 +12,7 @@ const page = shellArg ? readFileSync(resolve(shellArg.slice('--shell='.length)),
 const models = read('MobileModels');
 const helpers = read('MobileHelpers');
 const settings = read('MobileSettingsCopy');
+const hubSource = readFileSync(new URL('../appstate/src/main/ets/store/SessionHub.ets', import.meta.url), 'utf8');
 
 function block(source, start, end) {
   const lo = source.indexOf(start);
@@ -49,7 +50,7 @@ function fixture(shell, data, helperSource = helpers) {
   let serial = 0;
   const { state, rows } = runInNewContext(stripTypeScriptTypes(source.join('\n')), {
     DataOperationType: { ADD: 'add', DELETE: 'delete', CHANGE: 'change', RELOAD: 'reload' },
-    FrameCallback: class {}, counts, TAB_ME: 'me', HubPhase: { LIVE: 'live' }, ScrollAlign: { END: 'end', START: 'start' }, ToolState: { FAILED: 'failed', REJECTED: 'rejected' },
+    FrameCallback: class {}, counts, TAB_ME: 'me', HubPhase: { LIVE: 'live' }, ScrollAlign: { END: 'end', START: 'start' }, ToolState: { PENDING: 'pending', RUNNING: 'running', FAILED: 'failed', REJECTED: 'rejected' },
     TrajectoryKind: { MESSAGE: 'message', TOOL: 'tool', REASONING: 'reasoning', ERROR: 'error' },
     Speaker: { USER: 'user' },
     setTimeout() { throw Error('贴底不能用固定延时'); }
@@ -104,7 +105,8 @@ async function verifyPresetWrite(shell) {
   const methods = [block(shell, '  private canSetDefaultAgent(', '\n  }'),
     block(shell, '  private async setDefaultAgent(', '\n  }')];
   const state = runInNewContext(stripTypeScriptTypes('new class {\n' + methods.join('\n') + '\n}'), {
-    SettingsWriteOutcome: { OK: 'ok' }, presetIsBundled: p => p.trust === 'system'
+    localized: (_, key) => key, getContext: () => ({}), $r: key => key,
+    SettingsWriteOutcome: { OK: 'ok', CONFLICT: 'conflict' }, presetIsBundled: p => p.trust === 'system'
   });
   const writes = [];
   Object.assign(state, {
@@ -115,6 +117,7 @@ async function verifyPresetWrite(shell) {
     },
     hub: {
       async writeSetting(key, value) { writes.push([key, value]); return {outcome: 'ok', message: 'saved'}; },
+      snapshot() { return {presets: [{id: 'minimal', isDefault: true}]}; },
       async refreshAgentPresets() { writes.push('refresh'); }
     }
   });
@@ -122,17 +125,75 @@ async function verifyPresetWrite(shell) {
   await state.setDefaultAgent(preset);
   assert.deepEqual(writes, [], '代码工作视图关闭时不提供编程专用预设');
   state.showCodeWork = true;
+  await state.setDefaultAgent({...preset, broken: true});
+  assert.equal(writes.length, 0, '损坏的预设不允许设为默认');
   await state.setDefaultAgent({...preset, isDefault: true});
   assert.equal(writes.length, 0, '当前默认值不重复写入');
   await state.setDefaultAgent(preset);
   assert.deepEqual(writes, [['agent-preset-registry.selectedDefault', 'minimal'], 'refresh']);
   assert.equal(state.settingBusy, false);
+  assert.equal(state.settingsNote, 'app.string.agent_default_ok');
+  state.hub.snapshot = () => ({presets: []});
+  await state.setDefaultAgent(preset);
+  assert.equal(state.settingsNote, 'app.string.agent_default_check');
+  state.hub.writeSetting = async () => ({outcome:'conflict', message:'conflict'});
+  await state.setDefaultAgent(preset);
+  assert.equal(state.settingsNote, 'conflict');
+  assert.equal(writes.length, 5, '冲突也刷新名单');
   state.findSettingItem = () => ({hostWritable: false, readOnly: true});
   await state.setDefaultAgent(preset);
-  assert.equal(writes.length, 2, 'Host 只读时不写入');
+  assert.equal(writes.length, 5, 'Host 只读时不写入');
+}
+
+async function verifyRosterRefresh() {
+  const calls = [];
+  const methods = ['private namespaceState', 'private applySettingsDescribe', 'async refreshAgentPresets',
+    'async refreshSettings'].map(name => block(hubSource, '  ' + name + '(', '\n  }'));
+  const source = [block(hubSource, 'function presetsFromReply(', '\n}'),
+    'new class {', ...methods, '}'].join('\n');
+  const get = (value, key) => value[key];
+  const hub = runInNewContext(stripTypeScriptTypes(source), {
+    getArray: get, getString: get, getBoolean: get, projectSettingsEntries: value => value.entries,
+    projectCredentialRefs: () => [], projectPermissionSettings: () => ({}), argsFor: () => ({}),
+    AGENT_PRESETS_LIST_ENDPOINT: 'presets', SETTINGS_DESCRIBE_ENDPOINT: 'settings'
+  });
+  const ns = 'agent-preset-registry';
+  const described = revision => ({entries: [{group: {title:ns}, state:{ns, revision}}]});
+  const roster = id => ({ok:true, value:{presets:[
+    {id:'standard', isDefault:id === 'standard'}, {id:'chat', isDefault:id === 'chat'},
+    {id:'ptc', name:'Custom'}, {id:'minimal', trust:'user'}, {id:'other',broken:'missing tool'}
+  ]}});
+  Object.assign(hub, {
+    unaryReady:true, hostRevision:1, presetReadId:0, settingsReadId:0, appliedSettingsReadId:0,
+    namespaceStates:[{ns, revision:1}], presetRows:[], notify(){}, record(){}, applyPiAiDescribe(){},
+    conn:{call:(endpoint)=>new Promise(resolve=>calls.push({endpoint, resolve}))}
+  });
+  const first = hub.refreshAgentPresets();
+  calls.shift().resolve(roster('standard')); await first;
+  assert.equal(hub.presetRows[0].trust,'system');
+  assert.equal(hub.presetRows[1].trust,'system');
+  assert.notEqual(hub.presetRows[2].trust,'system');
+  assert.equal(hub.presetRows[3].trust,'user');
+  assert.equal(hub.presetRows[4].broken,true);
+  const late = hub.refreshSettings();
+  const earlier = calls.shift();
+  const fresh = hub.refreshSettings();
+  calls.shift().resolve({ok:true,value:described(2)}); await fresh;
+  assert.equal(calls[0].endpoint,'presets','WebUI 设置更新应同步已展示的预设名单');
+  calls.shift().resolve(roster('chat')); await Promise.resolve();
+  earlier.resolve({ok:true,value:described(1)}); await late;
+  assert.equal(hub.presetRows[1].isDefault,true);
+  assert.equal(hub.namespaceStates[0].revision,2);
+  hub.applySettingsDescribe(described(2),3);
+  assert.equal(calls.length,0,'无关设置不得刷新名单');
+  const other = hub.refreshAgentPresets();
+  hub.hostRevision++;
+  calls.shift().resolve(roster('standard')); await other;
+  assert.equal(hub.presetRows[1].isDefault,true,'不应用旧 Host 的预设');
 }
 
 await verifyPresetWrite(page);
+await verifyRosterRefresh();
 
 async function run(shell, data) {
   const { state, rows, counts, tick, events, scrolls, listener, timers, offsets } = fixture(shell, data);
@@ -168,6 +229,8 @@ async function run(shell, data) {
   assert.equal(state.turnIsFolded(work), true);
   assert.equal(state.turnIsFolded({...work, errors: 'keep error'}), false);
   assert.equal(state.turnIsFolded({...work, tools: [{toolState: 'failed'}]}), false);
+  assert.equal(state.turnIsFolded({...work, tools: [{toolState: 'pending'}]}), false);
+  assert.equal(state.turnIsFolded({...work, parts:work.parts.slice(0, 2)}), false, '工具前的进度不是最终回复');
   state.chatViewMode = 'verbose';
   assert.equal(state.turnIsFolded(work), false);
   state.chatViewMode = 'detailed';
@@ -175,6 +238,12 @@ async function run(shell, data) {
   state.chatFinalOnly = false;
   state.detailAtBottom = true;
   state.detailFirstVisible = 193;
+  state.detailHasOverflow = false;
+  state.jumpChatTurn(-1);
+  assert.equal(state.detailAtBottom, true, '全部可见的短会话不应解除贴底');
+  assert.equal(scrolls.length, 0);
+  state.jumpAnchorId = '';
+  state.detailHasOverflow = true;
   state.jumpChatTurn(-1);
   assert.deepEqual(scrolls.splice(0), [[196, false, 'start']]);
   state.jumpAnchorId = '';
@@ -185,6 +254,7 @@ async function run(shell, data) {
   state.jumpChatTurn(1);
   assert.deepEqual(scrolls.splice(0), [[4, false, 'start'], [6, false, 'start']]);
   state.detailAtBottom = true;
+  state.detailHasOverflow = false;
   const cached = state.conversationEntries();
   const before = { ...counts };
   for (let i = 0; i < 10; i++) {
