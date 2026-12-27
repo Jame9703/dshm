@@ -6380,7 +6380,7 @@ export struct MobileShell {
   /** 标题色块底色：索引 0 灰底，中间档沿用蓝色，实际末档用蓝紫底色承载扫光。 */
   private effortTitleBadgeBaseColor(): string {
     if (this.isModelPickMaxEffort()) {
-      return isNativeDark() ? '#5143D8' : '#5B4BF0';
+      return isNativeDark() ? '#5143D8' : '#6758F2';
     }
     if (this.isModelPickMinEffort()) {
       return isNativeDark() ? '#343438' : '#E6E6E8';
