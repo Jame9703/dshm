@@ -1414,6 +1414,14 @@ export struct MobileShell {
   private onNativeDarkChanged(): void {
     setNativeDark(this.nativeDark);
     this.onNeedLightChrome();
+    if (this.sheet === 'model') {
+      // 新底栏宽度通常不变，清除旧测量值以便首次布局重新同步填充和旋钮。
+      this.stopEffortSnapMotion();
+      this.modelPickEffortPos = this.effortSelectedIndex();
+      this.effortSliderWidth = 0;
+      this.effortStarCanvasReady = false;
+      this.stopEffortStarTimer();
+    }
     this.tabsThemeDark = this.nativeDark;
   }
 
@@ -13246,9 +13254,10 @@ export struct MobileShell {
         .width('100%')
         .height(EFFORT_TRACK_HEIGHT)
         .borderRadius(EFFORT_TRACK_HEIGHT / 2)
-        .backgroundColor(this.materialSupported ? Color.Transparent : (isNativeDark() ? '#2B2E38' : '#E9EBF0'))
+        .backgroundColor(this.materialSupported ? Color.Transparent : (isNativeDark() ? '#2B2E38' : '#DEE5F0'))
         .systemMaterial(tintedMaterial('thin', false,
-          isNativeDark() ? '#66181A21' : '#99FFFFFF', false))
+          isNativeDark() ? '#66181A21' : '#7D9BACCA', false))
+        .border({ width: isNativeDark() ? 0 : 0.8, color: '#52677B9A' })
         .opacity(this.materialSupported && this.isModelPickMaxEffort() ? 0 : 1)
         .animation({ duration: 340, curve: Curve.EaseOut })
         .position({ x: 0, y: 14 })
@@ -13276,7 +13285,7 @@ export struct MobileShell {
           .height(EFFORT_TRACK_HEIGHT)
           .linearGradient({
             angle: 90,
-            colors: [['#2b4cc2', 0], ['#ac72ff', 0.55], ['#9273f8', 1]]
+            colors: [['#1E3FB2', 0], ['#6434DA', 0.55], ['#5128BE', 1]]
           })
           .attributeModifier(this.effortFillMaxUpdater)
           .hitTestBehavior(HitTestMode.None)
@@ -13296,7 +13305,7 @@ export struct MobileShell {
           .height(EFFORT_TRACK_HEIGHT)
           .borderRadius(EFFORT_TRACK_HEIGHT / 2)
           .systemMaterial(tintedMaterial('thin', false,
-            isNativeDark() ? '#286B41D4' : '#235839D4', false))
+            isNativeDark() ? '#286B41D4' : '#832F1698', false))
           .opacity(this.isModelPickMaxEffort() ? 1 : 0)
           .animation({ duration: 340, curve: Curve.EaseOut })
           .position({ x: 0, y: 14 })
@@ -13364,10 +13373,10 @@ export struct MobileShell {
         .width(EFFORT_THUMB_SIZE)
         .height(EFFORT_THUMB_SIZE)
         .borderRadius(EFFORT_THUMB_SIZE / 2)
-        .backgroundColor(this.materialSupported ? Color.Transparent : (isNativeDark() ? '#70E8ECF5' : '#85FFFFFF'))
-        .systemMaterial(tintedMaterial('thin', false, isNativeDark() ? '#7ACDE9FF' : '#8CFFFFFF', false))
+        .backgroundColor(this.materialSupported ? Color.Transparent : (isNativeDark() ? '#70E8ECF5' : '#D9F4F8FF'))
+        .systemMaterial(tintedMaterial('thin', false, isNativeDark() ? '#7ACDE9FF' : '#8CC5D6F1', false))
         .linearGradient({ angle: 105, colors: [['#16FFFFFF', 0], ['#58F5FAFF', 1]] })
-        .border({ width: 0.8, color: isNativeDark() ? '#B3FFFFFF' : '#CCFFFFFF' })
+        .border({ width: isNativeDark() ? 0.8 : 1.2, color: isNativeDark() ? '#B3FFFFFF' : '#A14B6489' })
         .position({ x: -EFFORT_THUMB_SIZE / 2, y: 10 })
         .attributeModifier(this.effortThumbUpdater)
         .hitTestBehavior(HitTestMode.Transparent)
@@ -13559,7 +13568,10 @@ export struct MobileShell {
       .width('100%')
       .alignItems(HorizontalAlign.Center)
 
-      this.EffortSliderHost()
+      // 切换外观时重建材质宿主，让轨道和旋钮的位移更新器重新绑定到当前节点。
+      ForEach(this.rootTabsThemes(), (dark: boolean) => {
+        this.EffortSliderHost()
+      }, (dark: boolean) => dark ? 'dark' : 'light')
     }
     .width('100%')
     .padding({ left: 14, right: 14, top: 14, bottom: 12 })

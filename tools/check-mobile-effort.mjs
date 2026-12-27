@@ -1180,6 +1180,33 @@ function verify(shellText, modelsText) {
     assert.ok(!track.includes('applyScale'), '填充不用缩放压缩圆角，改为整宽裁剪');
   });
 
+  check('主题切换后重建滑槽并按当前档位重新测量', () => {
+    const card = memberBlock(shellText, '  EffortSliderCard() {');
+    const theme = memberBlock(shellText, '  private onNativeDarkChanged(): void {');
+    assert.match(card, /ForEach\(this\.rootTabsThemes\(\)[\s\S]*?this\.EffortSliderHost\(\)/);
+    assert.ok(theme.includes('this.effortSliderWidth = 0;'));
+    assert.ok(theme.includes('this.modelPickEffortPos = this.effortSelectedIndex();'));
+  });
+
+  check('浅色空槽和旋钮有独立轮廓，最高档渐变比普通蓝更深', () => {
+    const track = memberBlock(shellText, '  EffortSliderTrack() {');
+    const materials = parseSystemMaterialCalls(track);
+    for (const layer of materials) {
+      assert.doesNotMatch(layer.args[2], /#[0-9A-F]{2}FFFFFF/i, '浅色玻璃白底上不能只叠白色');
+    }
+    const thumb = track.slice(track.indexOf('.width(EFFORT_THUMB_SIZE)'));
+    assert.match(thumb, /\.border\(.*'#[0-9a-f]{8}'/i);
+    const lightBorder = thumb.match(/\.border\(.*'#[0-9a-f]{2}([0-9a-f]{6})'/i);
+    assert.notEqual(lightBorder[1].toLowerCase(), 'ffffff');
+    const trackBase = track.slice(0, track.indexOf('.linearGradient('));
+    assert.ok(trackBase.includes('.border('), '空槽需独立描边');
+    const gradients = [...track.matchAll(/\.linearGradient\(\{[\s\S]*?colors: (.+)/g)];
+    const luma = hex => hex.match(/../g).reduce((sum, pair, i) =>
+      sum + parseInt(pair, 16) * [0.2126, 0.7152, 0.0722][i], 0);
+    const stops = gradient => [...gradient[1].matchAll(/#([0-9A-F]{6})'/ig)].map(m => luma(m[1]));
+    assert.ok(Math.max(...stops(gradients[1])) < Math.min(...stops(gradients[0])), '最高档最亮色标也应深于普通档');
+  });
+
   check('滑杆槽材质固定非交互，旋钮为透明非交互悬浮材质且保留兼容兜底', () => {
     const track = memberBlock(shellText, '  EffortSliderTrack() {');
     const host = memberBlock(shellText, '  EffortSliderHost() {');
@@ -1360,6 +1387,11 @@ const baseResult = verify(shellSource, modelsSource);
 if (process.argv.includes('--self-test')) {
   assert.equal(baseResult.problems.length, 0, '基线未通过自测前置：\n' + baseResult.problems.join('\n'));
   const mutants = [
+    ['主题切换沿用旧滑槽宽度', replaceBlockOccurrence('  private onNativeDarkChanged(): void {',
+      'this.effortSliderWidth = 0;', '', 0)],
+    ['浅色槽退回白色', replaceOnce("'#7D9BACCA'", "'#99FFFFFF'")],
+    ['浅色旋钮退回白色描边', replaceOnce("'#A14B6489'", "'#CCFFFFFF'")],
+    ['最高档渐变过浅', replaceOnce("'#6434DA'", "'#AC72FF'")],
     ['光带双闪', replaceOnce("['#ADFFF7DF', 0.46]", "['#00FFF7DF', 0.46]")],
     ['首次点按未走连续吸附', replaceOnce('if (!this.effortTapReady) {', 'if (false) {')],
     ['点按打断瞬移', replaceOnce('const position: number = this.effortTapPosition();', 'const position: number = this.modelPickEffortPos;')],
@@ -1430,8 +1462,8 @@ if (process.argv.includes('--self-test')) {
     ['旋钮退回不参与命中', replaceOnce('        .hitTestBehavior(HitTestMode.Transparent)', '        .hitTestBehavior(HitTestMode.None)')],
     ['旋钮材质改为交互', replaceBlockOccurrence('  EffortSliderTrack() {',
       "tintedMaterial('thin', false,", "tintedMaterial('thin', true,", 2)],
-    ['旋钮带暗影', replaceOnce("'#8CFFFFFF', false))", "'#8CFFFFFF', true))")],
-    ['旋钮重新挂触点光感', replaceOnce("'#8CFFFFFF', false))", "'#8CFFFFFF', false, topControlLightColor(this.nativeDark)))")],
+    ['旋钮带暗影', replaceOnce("'#8CC5D6F1', false))", "'#8CC5D6F1', true))")],
+    ['旋钮重新挂触点光感', replaceOnce("'#8CC5D6F1', false))", "'#8CC5D6F1', false, topControlLightColor(this.nativeDark)))")],
     ['档位点常驻', replaceOnce('.opacity(this.effortPressed ? 1 : 0)', '.opacity(1)')],
     ['取消手势不隐藏点', replaceBlockOccurrence('  EffortSliderTrack() {', 'TouchType.Cancel', 'TouchType.Move', 0)],
     ['星星未裁剪', replaceOnce('.attributeModifier(this.effortStarClipUpdater)', '')],
