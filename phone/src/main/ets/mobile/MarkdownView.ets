@@ -7,10 +7,12 @@
  * 文字流换行，不需要额外布局技巧。
  */
 
-import { MdBlock, MdBlockKind, MdSpan, parseMarkdown } from 'appstate';
-import { copyText, openExternalUrl } from 'platform';
+import { MdBlock, MdBlockKind, MdSpan, parseInline, parseMarkdown } from 'appstate';
+import { copyText, isOpenableUrl, openExternalUrl } from 'platform';
 import { UIContext } from '@kit.ArkUI';
 import { WebUiGlyph, WebUiIcon } from './WebUiIcon';
+import { repairMobileLinkTargets, resolveMobileFileLink } from './MobileFileLink';
+import type { MobileFileLink } from './MobileFileLink';
 
 export function copyMobileText(ui: UIContext, value: string): void {
   if (!value) { return; }
@@ -34,6 +36,9 @@ export struct MarkdownView {
   @Prop codeSize: number = 13;
   @Prop bodyFamily: string = '';
   @Prop codeFamily: string = 'monospace';
+  @Prop workspace: string = '';
+  @Prop streaming: boolean = false;
+  onFileLink: (target: MobileFileLink) => void = (_target: MobileFileLink): void => {};
 
   // ForEach 直接订阅 text，解析结果只属于当前视图，无需再把每个块交给状态代理。
   private parsedText: string = '';
@@ -46,6 +51,17 @@ export struct MarkdownView {
       return this.blocks;
     }
     const next: MdBlock[] = parseMarkdown(text);
+    if (text.includes('](')) {
+      for (const block of next) {
+        if (block.kind === MdBlockKind.CODE || block.kind === MdBlockKind.RULE) {
+          continue;
+        }
+        const repaired: string = repairMobileLinkTargets(block.text);
+        if (repaired !== block.text) {
+          block.spans = parseInline(repaired);
+        }
+      }
+    }
     // 首次挂载的块默认版本为 0。仅在已有正文发生变化时分配版本表。
     if (this.blocks.length > 0) {
       const versions: number[] = [];
@@ -161,7 +177,7 @@ export struct MarkdownView {
   richTextBlock(block: MdBlock, size: number, weight: FontWeight, color: string) {
     Text() {
       ForEach(block.spans, (sp: MdSpan) => {
-        if (sp.href.length > 0) {
+        if (sp.href.length > 0 && this.linkAvailable(sp.href)) {
           // 仅链接片段注册点击和手势命中，普通样式片段不挂空回调。
           Span(sp.text)
             .fontSize(sp.code ? this.inlineCodeSize(size) : size)
@@ -261,10 +277,21 @@ export struct MarkdownView {
     .border({ width: { left: 3 }, color: this.accentColor })
   }
 
+  private linkAvailable(href: string): boolean {
+    return isOpenableUrl(href) || (!this.streaming && resolveMobileFileLink(href, this.workspace) !== undefined);
+  }
+
   private openLink(href: string): void {
-    openExternalUrl(href).then((_ok: boolean): void => {
-    }).catch((_err: Object): void => {
-    });
+    if (isOpenableUrl(href)) {
+      openExternalUrl(href).catch((_err: Object): void => {});
+      return;
+    }
+    if (!this.streaming) {
+      const target: MobileFileLink | undefined = resolveMobileFileLink(href, this.workspace);
+      if (target !== undefined) {
+        this.onFileLink(target);
+      }
+    }
   }
 }
 

@@ -12,7 +12,10 @@ const source = read('phone/src/main/ets/mobile/MarkdownView.ets');
 const kinds = model.match(/export enum MdBlockKind \{([^}]+)\}/)[1];
 const MdBlockKind = Object.fromEntries([...kinds.matchAll(/(\w+) = '([^']+)'/g)].map(m => [m[1], m[2]]));
 const parser = model.slice(model.indexOf('function span(')).replaceAll('export ', '');
-const parseMarkdown = runInNewContext(stripTypeScriptTypes(parser) + '\nparseMarkdown', { MdBlockKind });
+const { parseMarkdown, parseInline } = runInNewContext(stripTypeScriptTypes(parser) +
+  '\n({ parseMarkdown, parseInline })', { MdBlockKind });
+const links = read('phone/src/main/ets/mobile/MobileFileLink.ets').replace(/^import .*;$/gm, '').replaceAll('export ', '');
+const repairMobileLinkTargets = runInNewContext(stripTypeScriptTypes(links) + '\nrepairMobileLinkTargets');
 
 function verify(view) {
   assert.match(view, /@Prop text: string/);
@@ -23,7 +26,7 @@ function verify(view) {
   const methods = view.slice(view.indexOf('  private parsedText:'), view.indexOf('  build()'));
   let parses = 0;
   const create = runInNewContext(stripTypeScriptTypes('() => new class {\n' + methods + '\n}'), {
-    parseMarkdown(text) { parses++; return parseMarkdown(text); }
+    parseMarkdown(text) { parses++; return parseMarkdown(text); }, MdBlockKind, parseInline, repairMobileLinkTargets
   });
   const state = create();
   Object.assign(state, { text: '普通段落\n\n普通段落', bodySize: 15, codeSize: 13,
@@ -102,7 +105,7 @@ function verify(view) {
   }
   const branches = rich.split(/}\s*else\s*{/);
   assert.equal(branches.length, 2, '富文本片段区分链接与普通样式');
-  assert.match(branches[0], /if \(sp\.href\.length > 0\)/);
+  assert.match(branches[0], /if \(sp\.href\.length > 0 && this\.linkAvailable\(sp\.href\)\)/);
   const linkedSpan = branches[0].slice(branches[0].indexOf('Span(sp.text)'));
   const styledSpan = branches[1].slice(branches[1].indexOf('Span(sp.text)'), branches[1].indexOf(', (sp: MdSpan'));
   assert.match(linkedSpan, /\.onClick\(\(\) => \{\s*this\.openLink\(sp\.href\);\s*\}\)/);

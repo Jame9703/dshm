@@ -1,0 +1,512 @@
+import { util } from '@kit.ArkTS';
+import { Connection, getArray, getBoolean, getNumber, getString } from 'connection';
+import type { RpcResult, StreamSink } from 'connection';
+import { argsFor, WORKSPACE_FILES_CHANGES_ENDPOINT, WORKSPACE_FILES_STAT_ENDPOINT } from 'dshcompat';
+import { NodeKind } from '../model/Workspace';
+import type { FileNode, FilePreview } from '../model/Workspace';
+import {
+  projectWorkspaceFailure, projectWorkspaceListing, projectWorkspaceText, workspaceListEndpoint,
+  workspaceListPayload, workspaceReadEndpoint, workspaceReadPayload,
+  WORKSPACE_ROOT_REQUEST_PATH
+} from '../model/Wire';
+import type { WorkspaceBytesWire, WorkspaceListingProjection } from '../model/Wire';
+
+const PAGE_LINES: number = 120;
+const CONTEXT_LINES: number = 8;
+const ATTACHMENT_PAGE_LINES: number = 1000;
+const FILE_CHANGED: string = '文件已变更或无法校验路径，请刷新后重新选择。';
+const BAD_LIST: string = '无法核对目录内容，请刷新后重试。';
+const BAD_LINK: string = '只能定位当前会话工作区内的普通文件。';
+const BAD_PAGE: string = '无法核对文件页内容，请刷新后重试。';
+
+interface WorkspaceTarget {
+  workspaceFileScopeId: string;
+  path: string;
+}
+
+interface WorkspaceFileIdentity {
+  version: string;
+  absolutePath: string;
+  bytes: number;
+}
+
+interface WorkspaceTextPage {
+  text: string;
+  lines: number;
+  eof: boolean;
+  trailingLF: boolean;
+}
+
+/** .52 按行 join 省略页尾 LF，兼容桥保留页尾 LF。通过实际行数区分末尾空行。 */
+function checkedTextPage(value: Object, offset: number, limit: number): WorkspaceTextPage {
+  const text: string | undefined = getString(value, 'text');
+  const lines: number = getNumber(value, 'lines') ?? -1;
+  const eof: boolean | undefined = getBoolean(value, 'eof');
+  if (text === undefined || getNumber(value, 'offset') !== offset || eof === undefined ||
+    !Number.isSafeInteger(lines) || lines < 0 || lines > limit ||
+    (lines === 0 && (!eof || text.length > 0))) { throw new Error(BAD_PAGE); }
+  if (text.indexOf('\u0000') >= 0) { throw new Error(workspaceError('workspace-file/not-text')); }
+  const count: number = text.split('\n').length;
+  const trailingLF: boolean = count === lines + 1 && text.endsWith('\n');
+  if (lines > 0 && !trailingLF && count !== lines) { throw new Error(BAD_PAGE); }
+  return { text: text, lines: lines, eof: eof, trailingLF: trailingLF };
+}
+
+// .52 的 read/stat 授权可能宽于工作区。这里只接受明确工作目录下的子路径；
+// 不将链接交给外部应用，也不对它重复解码、拼接 URL 或尝试其他工作区。
+function normalPath(path: string): string {
+  // POSIX 文件名可以含反斜杠。只在盘符路径中将其视为目录分隔符。
+  return /^[A-Za-z]:[\\/]/.test(path) ? path.replace(/\\/g, '/') : path;
+}
+
+function safeRelative(path: string): boolean {
+  if (!path || path.length > 4096 || path === '~' || path.startsWith('~/')
+    || /[\\:?*\u0000-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069]/.test(path)) {
+    return false;
+  }
+  for (const part of path.split('/')) {
+    if (!part || part === '.' || part === '..' || part.trim() !== part || part.endsWith('.')) { return false; }
+  }
+  return true;
+}
+
+export function workspaceRoot(path: string): string {
+  const root: string = normalPath(path).replace(/\/+$/, '');
+  // 未知根、盘符根、网络共享和非绝对路径均不参与链接定位。
+  const suffix: string = root.startsWith('/') ? root.substring(1) :
+    (/^[A-Za-z]:\//.test(root) ? root.substring(3) : '');
+  return safeRelative(suffix) ? root : '';
+}
+
+function relativeFile(input: string, root: string): string {
+  if (!root || !input || input.length > 4096 || /%[0-9a-f]{2}/i.test(input)) { return ''; }
+  let path: string = normalPath(input);
+  if (path.startsWith(root + '/')) {
+    path = path.substring(root.length + 1);
+  } else if (path.startsWith('./')) {
+    path = path.substring(2);
+  }
+  return safeRelative(path) ? path : '';
+}
+
+function findNode(nodes: FileNode[], path: string): FileNode | undefined {
+  for (const node of nodes) {
+    if (node.path === path) { return node; }
+    if (node.loaded && path.startsWith(node.path + '/')) {
+      return findNode(node.children, path);
+    }
+  }
+  return undefined;
+}
+
+/** 只替换变化目录及其祖先，其他兄弟节点可继续接收各自的在途列表。 */
+function setChildren(nodes: FileNode[], path: string, children: FileNode[] | undefined): FileNode[] {
+  const out: FileNode[] = nodes.slice();
+  for (let i = 0; i < nodes.length; i++) {
+    const node: FileNode = nodes[i];
+    if (node.path !== path && !path.startsWith(node.path + '/')) { continue; }
+    const nested: FileNode[] = node.path === path ? children ?? [] : setChildren(node.children, path, children);
+    out[i] = {
+      name: node.name, path: node.path, kind: node.kind, size: node.size, modifiedAt: node.modifiedAt,
+      loaded: node.path === path ? children !== undefined : node.loaded,
+      children: nested, deliverable: node.deliverable
+    };
+    break;
+  }
+  return out;
+}
+
+function workspaceError(code: string): string {
+  if (code === 'workspace-file/not-text') { return '该文件不是可预览的 UTF-8 文本。'; }
+  if (code === 'workspace-file/too-large' || code === 'WORKSPACE_TOO_LARGE') { return '文件内容超出主机读取上限。'; }
+  if (code === 'workspace-file/not-found') { return '文件不存在或已被移动。'; }
+  if (code === 'workspace-file/not-regular-file' || code === 'workspace-file/outside-workspace' ||
+    code === 'WORKSPACE_PATH_DENIED') { return BAD_LINK; }
+  return '主机未能读取工作区，请检查连接和文件权限。';
+}
+
+/** 一次浏览只属于一个主机和会话。模型链接只能定位，预览和附件需要另一次明确的用户操作。 */
+export class WorkspaceFileBrowser {
+  readonly scope: string;
+  readonly root: string;
+  nodes: FileNode[] = [];
+  truncated: boolean = false;
+  focus: string = '';
+  preview: FilePreview | undefined = undefined;
+  error: string = '';
+  private previewVersion: string = '';
+  private treeRead: number = 0;
+  private previewRead: number = 0;
+  private listing: boolean = false;
+  private locating: boolean = false;
+  private reading: boolean = false;
+  private attaching: boolean = false;
+  private branches: Map<string, number> = new Map<string, number>();
+  private branchSerial: number = 0;
+  private changed: boolean = false;
+  private disposed: boolean = false;
+  private cancelWatch: (() => void) | undefined = undefined;
+  private conn: Connection;
+  private current: () => boolean;
+  private notify: () => void;
+  private marks: () => string[];
+
+  constructor(conn: Connection, scope: string, root: string, current: () => boolean,
+    notify: () => void, marks: () => string[]) {
+    this.conn = conn;
+    this.scope = scope;
+    this.root = root;
+    this.current = current;
+    this.notify = notify;
+    this.marks = marks;
+  }
+
+  valid(): boolean {
+    return !this.disposed && this.current();
+  }
+
+  loading(): boolean {
+    return this.listing || this.reading || this.attaching || this.branches.size > 0;
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    this.cancelWatch?.();
+    this.cancelWatch = undefined;
+  }
+
+  private publish(): void {
+    if (!this.valid()) { return; }
+    this.notify();
+    if (this.changed && !this.loading()) {
+      this.changed = false;
+      this.refresh();
+    }
+  }
+
+  private openFilesStream(): void {
+    if (this.cancelWatch !== undefined) { return; }
+    const target: WorkspaceTarget = { workspaceFileScopeId: this.scope, path: WORKSPACE_ROOT_REQUEST_PATH };
+    const args: Object | undefined = argsFor(WORKSPACE_FILES_CHANGES_ENDPOINT, target);
+    if (args === undefined) { return; }
+    const sink: StreamSink = {
+      onItem: (frame: Object): void => {
+        // ready 只表示监听建立。收到变更只重列，不重订阅，也不自动读取预览。
+        if (!this.valid() || getString(frame, 'kind') !== 'change') { return; }
+        this.changed = true;
+        this.publish();
+      },
+      onError: (_code: string, _message: string): void => { this.cancelWatch = undefined; },
+      onEnd: (): void => { this.cancelWatch = undefined; }
+    };
+    this.cancelWatch = this.conn.openStream(WORKSPACE_FILES_CHANGES_ENDPOINT, args, sink);
+  }
+
+  private async request(endpoint: string, args: Object | undefined): Promise<Object> {
+    if (!this.valid() || args === undefined) { throw new Error(workspaceError('')); }
+    const result: RpcResult = await this.conn.call(endpoint, args);
+    if (!result.ok || result.value === undefined || result.value === null) {
+      throw new Error(workspaceError(result.error?.code ?? ''));
+    }
+    return result.value;
+  }
+
+  private async list(path: string): Promise<WorkspaceListingProjection> {
+    const target: string = path || WORKSPACE_ROOT_REQUEST_PATH;
+    const value: Object = await this.request(workspaceListEndpoint(), workspaceListPayload(this.scope, target));
+    const actual: string | undefined = getString(value, 'path');
+    // .52 返回根目录 ''，兼容桥保留请求中的 '.'。
+    if ((actual !== path && actual !== target) || getArray(value, 'entries') === undefined) {
+      throw new Error(BAD_LIST);
+    }
+    return projectWorkspaceListing(value, path, this.marks());
+  }
+
+  /** 手动及变更流刷新保留已展开的目录。新树构造完成再一次发布。 */
+  async refresh(): Promise<void> {
+    if (!this.valid()) { return; }
+    const serial: number = ++this.treeRead;
+    this.branches.clear();
+    this.listing = true;
+    this.locating = false;
+    this.error = '';
+    this.notify();
+    try {
+      this.openFilesStream();
+      const root: WorkspaceListingProjection = await this.list('');
+      const pending: FileNode[] = root.nodes.slice();
+      for (let i = 0; i < pending.length; i++) {
+        if (!this.valid() || serial !== this.treeRead) { return; }
+        const node: FileNode = pending[i];
+        if (node.kind !== NodeKind.DIRECTORY || !findNode(this.nodes, node.path)?.loaded) { continue; }
+        const child: WorkspaceListingProjection = await this.list(node.path);
+        node.children = child.nodes;
+        node.loaded = true;
+        root.truncated = root.truncated || child.truncated;
+        for (const item of child.nodes) { pending.push(item); }
+      }
+      if (!this.valid() || serial !== this.treeRead) { return; }
+      this.nodes = root.nodes;
+      this.truncated = root.truncated;
+      if (this.focus && !findNode(this.nodes, this.focus)) { this.focus = ''; }
+    } catch (err) {
+      if (this.valid() && serial === this.treeRead) {
+        this.error = err instanceof Error ? err.message : BAD_LIST;
+      }
+    } finally {
+      if (this.valid() && serial === this.treeRead) {
+        this.listing = false;
+        this.publish();
+      }
+    }
+  }
+
+  async toggle(path: string): Promise<void> {
+    if (!this.valid() || this.listing) { return; }
+    const node: FileNode | undefined = findNode(this.nodes, path);
+    if (node === undefined || node.kind !== NodeKind.DIRECTORY || !safeRelative(path)) { return; }
+    if (this.branches.delete(path)) { this.publish(); return; }
+    this.error = '';
+    if (node.loaded) {
+      this.nodes = setChildren(this.nodes, path, undefined);
+      this.publish();
+      return;
+    }
+    const serial: number = ++this.branchSerial;
+    this.branches.set(path, serial);
+    this.notify();
+    try {
+      const listing: WorkspaceListingProjection = await this.list(path);
+      if (!this.valid() || this.branches.get(path) !== serial || findNode(this.nodes, path) !== node) { return; }
+      this.nodes = setChildren(this.nodes, path, listing.nodes);
+      this.truncated = this.truncated || listing.truncated;
+    } catch (err) {
+      if (this.valid() && this.branches.get(path) === serial && findNode(this.nodes, path) === node) {
+        this.error = err instanceof Error ? err.message : BAD_LIST;
+      }
+    } finally {
+      if (this.valid() && this.branches.get(path) === serial) {
+        this.branches.delete(path);
+        this.publish();
+      }
+    }
+  }
+
+  private async stat(path: string): Promise<WorkspaceFileIdentity> {
+    if (!this.root || !safeRelative(path)) { throw new Error(BAD_LINK); }
+    const target: WorkspaceTarget = { workspaceFileScopeId: this.scope, path: path };
+    const value: Object = await this.request(WORKSPACE_FILES_STAT_ENDPOINT, argsFor(WORKSPACE_FILES_STAT_ENDPOINT, target));
+    const version: string = getString(value, 'version') ?? '';
+    const absolutePath: string = getString(value, 'absolutePath') ?? '';
+    // 只信任 Host 声明的已解析路径。路径改写、外指目录和缺失身份均拒绝。
+    // 两个 RPC 之间不具备文件系统原子性，读取后还要复核身份，不能把 stat 当授权令牌。
+    if (!version || normalPath(absolutePath) !== this.root + '/' + path) { throw new Error(BAD_LINK); }
+    return { version: version, absolutePath: absolutePath, bytes: getNumber(value, 'bytes') ?? -1 };
+  }
+
+  private checkIdentity(value: Object, expected: WorkspaceFileIdentity): void {
+    const bytes: number | undefined = getNumber(value, 'bytes');
+    if (getString(value, 'absolutePath') !== expected.absolutePath || getString(value, 'version') !== expected.version ||
+      (expected.bytes >= 0 && bytes !== undefined && bytes !== expected.bytes)) {
+      throw new Error(FILE_CHANGED);
+    }
+  }
+
+  async locate(input: string): Promise<boolean> {
+    if (!this.valid()) { return false; }
+    const path: string = relativeFile(input, this.root);
+    const serial: number = ++this.treeRead;
+    this.branches.clear();
+    this.previewRead++;
+    this.preview = undefined;
+    this.reading = false;
+    this.locating = true;
+    this.listing = true;
+    this.focus = '';
+    this.error = '';
+    this.notify();
+    try {
+      if (!path) { throw new Error(BAD_LINK); }
+      await this.stat(path);
+      if (!this.valid() || serial !== this.treeRead) { return false; }
+      this.openFilesStream();
+      const root: WorkspaceListingProjection = await this.list('');
+      let level: FileNode[] = root.nodes;
+      const parts: string[] = path.split('/');
+      for (let i = 0; i < parts.length; i++) {
+        if (!this.valid() || serial !== this.treeRead) { return false; }
+        const node: FileNode | undefined = level.find((candidate: FileNode): boolean => candidate.name === parts[i]);
+        const last: boolean = i === parts.length - 1;
+        if (node === undefined || node.kind !== (last ? NodeKind.FILE : NodeKind.DIRECTORY)) {
+          throw new Error(root.truncated ? '目录列表已截断，无法定位该文件。' : BAD_LINK);
+        }
+        if (!last) {
+          const child: WorkspaceListingProjection = await this.list(node.path);
+          node.loaded = true;
+          node.children = child.nodes;
+          root.truncated = root.truncated || child.truncated;
+          level = child.nodes;
+        }
+      }
+      this.nodes = root.nodes;
+      this.focus = path;
+      this.truncated = root.truncated;
+      return true;
+    } catch (err) {
+      if (this.valid() && serial === this.treeRead) {
+        this.error = err instanceof Error ? err.message : BAD_LINK;
+      }
+      return false;
+    } finally {
+      if (this.valid() && serial === this.treeRead) {
+        this.locating = false;
+        this.listing = false;
+        this.publish();
+      }
+    }
+  }
+
+  close(): void {
+    this.previewRead++;
+    this.reading = false;
+    this.preview = undefined;
+    this.previewVersion = '';
+    this.error = '';
+    if (this.locating) {
+      this.treeRead++;
+      this.locating = false;
+      this.listing = false;
+    }
+    this.publish();
+  }
+
+  private listed(path: string, name: string): boolean {
+    const node: FileNode | undefined = findNode(this.nodes, path);
+    return node !== undefined && node.kind === NodeKind.FILE && node.name === name;
+  }
+
+  /** 链接定位不会调用此方法。翻页只接受当前页明确给出的目标，换文件或版本后需重新选择。 */
+  async open(path: string, name: string, line: number, paging: boolean): Promise<void> {
+    if (!this.valid() || this.locating) { return; }
+    const serial: number = ++this.previewRead;
+    const current: FilePreview | undefined = this.preview;
+    this.error = '';
+    this.reading = true;
+    this.notify();
+    try {
+      if (!this.listed(path, name) || !Number.isSafeInteger(line) || line < 1 ||
+        line > Number.MAX_SAFE_INTEGER - PAGE_LINES) { throw new Error(BAD_LINK); }
+      let offset: number = Math.max(1, line - CONTEXT_LINES);
+      let limit: number = PAGE_LINES;
+      if (paging) {
+        if (current === undefined || current.path !== path || current.startLine === undefined ||
+          (current.nextLine !== line && current.previousLine !== line)) { throw new Error(BAD_PAGE); }
+        offset = line;
+        if (offset < current.startLine) { limit = current.startLine - offset; }
+      }
+      const expected: WorkspaceFileIdentity = await this.stat(path);
+      if (!this.valid() || serial !== this.previewRead) { return; }
+      if ((paging && expected.version !== this.previewVersion) || !this.listed(path, name)) {
+        throw new Error(FILE_CHANGED);
+      }
+      const value: Object = await this.request(workspaceReadEndpoint(), workspaceReadPayload(this.scope, path, limit, offset));
+      if (!this.valid() || serial !== this.previewRead) { return; }
+      this.checkIdentity(value, expected);
+      const preview: FilePreview = projectWorkspaceText(value, path, name, 0);
+      const page: WorkspaceTextPage = checkedTextPage(value, offset, limit);
+      const lines: number = page.lines;
+      const eof: boolean = page.eof;
+      if (page.trailingLF) {
+        preview.text = preview.text.substring(0, preview.text.length - 1);
+      }
+      if (line > 1 && line >= offset + lines) { throw new Error('指定行已超出文件范围。'); }
+      if (expected.bytes >= 0) { preview.size = expected.bytes; }
+      preview.startLine = offset;
+      if (offset > 1) { preview.previousLine = Math.max(1, offset - PAGE_LINES); }
+      if (!eof) { preview.nextLine = offset + lines; }
+      if (!paging && line > 1) { preview.focusLine = line; }
+      preview.truncated = !eof || offset > 1;
+      this.previewVersion = expected.version;
+      this.preview = preview;
+    } catch (err) {
+      if (this.valid() && serial === this.previewRead) {
+        const note: string = err instanceof Error ? err.message : BAD_PAGE;
+        this.error = note;
+        this.preview = projectWorkspaceFailure(path, name, note);
+      }
+    } finally {
+      if (this.valid() && serial === this.previewRead) {
+        this.reading = false;
+        this.publish();
+      }
+    }
+  }
+
+  /** 用户主动选择的文本原件。readBytes 的 multipart 二进制不能交给 JSON RPC 解析。 */
+  async attachment(path: string, name: string, maxBytes: number): Promise<WorkspaceBytesWire | undefined> {
+    if (!this.valid() || !this.listed(path, name) || this.attaching || this.reading) { return undefined; }
+    const serial: number = this.previewRead;
+    this.attaching = true;
+    this.notify();
+    try {
+      const expected: WorkspaceFileIdentity = await this.stat(path);
+      if (!this.valid() || serial !== this.previewRead || !Number.isSafeInteger(expected.bytes)
+        || expected.bytes <= 0 || expected.bytes > maxBytes ||
+        (this.preview?.path === path && this.previewVersion !== expected.version)) { return undefined; }
+      const bytes: Uint8Array = new Uint8Array(expected.bytes);
+      const encoder: util.TextEncoder = new util.TextEncoder();
+      let used: number = 0;
+      let offset: number = 1;
+      let limit: number = ATTACHMENT_PAGE_LINES;
+      while (true) {
+        if (!this.valid() || serial !== this.previewRead || !this.listed(path, name)) { return undefined; }
+        const args: Object | undefined = workspaceReadPayload(this.scope, path, limit, offset);
+        if (args === undefined) { return undefined; }
+        const response: RpcResult = await this.conn.call(workspaceReadEndpoint(), args);
+        if (!this.valid() || serial !== this.previewRead) { return undefined; }
+        if (!response.ok || response.value === undefined) {
+          const code: string = response.error?.code ?? '';
+          if (limit > 1 && (code === 'workspace-file/too-large' || code === 'gateway/bad-request')) {
+            limit = Math.max(1, Math.floor(limit / 2));
+            continue;
+          }
+          return undefined;
+        }
+        const value: Object = response.value;
+        this.checkIdentity(value, expected);
+        const page: WorkspaceTextPage = checkedTextPage(value, offset, limit);
+        // 旧桥用非致命 UTF-8 解码。出现替换字符时无法证明原始字节，拒绝代传。
+        if (page.lines === 0 || page.text.includes('\uFFFD')) { return undefined; }
+        const chunk: Uint8Array = encoder.encode(page.text);
+        if (used + chunk.length > bytes.length) { return undefined; }
+        bytes.set(chunk, used);
+        used += chunk.length;
+        if (page.eof) {
+          // .52 的 cutPage 只在行间放 LF。最后一行是否以 LF 结束由整文件字节数判定；
+          // 兼容桥自带分隔符，不再补。剥离 BOM 或其他长度不符的响应一律拒绝。
+          if (!page.trailingLF && getNumber(value, 'bytes') === expected.bytes && used + 1 === bytes.length) {
+            bytes[used++] = 10;
+          }
+          if (used !== bytes.length) { return undefined; }
+          break;
+        }
+        if (!page.trailingLF && used < bytes.length) { bytes[used++] = 10; }
+        if (used >= bytes.length) { return undefined; }
+        offset += page.lines;
+      }
+      const data: string = await new util.Base64Helper().encodeToString(bytes);
+      if (!this.valid() || serial !== this.previewRead) { return undefined; }
+      const finalStat: WorkspaceFileIdentity = await this.stat(path);
+      if (!this.valid() || serial !== this.previewRead || !this.listed(path, name) ||
+        finalStat.version !== expected.version || finalStat.bytes !== used || finalStat.absolutePath !== expected.absolutePath) {
+        return undefined;
+      }
+      return { absolutePath: expected.absolutePath, version: expected.version, bytes: used, offset: 0, data: data, eof: true };
+    } finally {
+      if (this.valid()) {
+        this.attaching = false;
+        this.publish();
+      }
+    }
+  }
+}

@@ -47,6 +47,8 @@ export interface MessageAttachment {
 /** 轨迹条目基类（用一个接口承载所有可选字段，避免 ArkTS 联合类型在 UI 中难用） */
 export interface TrajectoryItem {
   id: string;
+  /** 仅来自实际追加的助手消息，不能使用轨迹行的 ev- 序号提交反馈。 */
+  feedbackMessageId?: string;
   kind: TrajectoryKind;
   /** 稳定排序键（毫秒时间戳） */
   at: number;
@@ -168,6 +170,7 @@ export function mergeTrajectoryItem(previous: TrajectoryItem, next: TrajectoryIt
   // 与正文采用同一来源，防止新正文复用旧附件，也不能把仅附件消息当空正文丢掉。
   const source: TrajectoryItem = next.body.length > 0 || next.userAttachments !== undefined ? next : previous;
   merged.body = source.body;
+  merged.feedbackMessageId = source.feedbackMessageId;
   if (source.userAttachments !== undefined) {
     merged.userAttachments = source.userAttachments;
     merged.userText = source.userText;

@@ -1,0 +1,228 @@
+{
+  "string": [
+    {
+      "name": "mobile_files_at_line",
+      "value": "第 %d 行"
+    },
+    {
+      "name": "mobile_files_read",
+      "value": "预览"
+    },
+    {
+      "name": "mobile_files_result",
+      "value": "交付物"
+    },
+    {
+      "name": "mobile_files_filter",
+      "value": "筛选已展开的文件和目录"
+    },
+    {
+      "name": "mobile_files_refresh",
+      "value": "刷新"
+    },
+    {
+      "name": "mobile_files_truncated",
+      "value": "文件较多，仅显示部分条目。"
+    },
+    {
+      "name": "mobile_files_confirm",
+      "value": "已定位到 %s，点按高亮文件查看内容。"
+    },
+    {
+      "name": "mobile_files_no_match",
+      "value": "当前目录中没有匹配的项目"
+    },
+    {
+      "name": "mobile_files_empty",
+      "value": "此工作区暂时没有文件"
+    },
+    {
+      "name": "mobile_files_copy_path",
+      "value": "复制相对路径"
+    },
+    {
+      "name": "mobile_files_raw",
+      "value": "原文"
+    },
+    {
+      "name": "mobile_files_markdown",
+      "value": "排版"
+    },
+    {
+      "name": "mobile_files_copy_page",
+      "value": "复制本页"
+    },
+    {
+      "name": "mobile_files_blank",
+      "value": "文件内容为空"
+    },
+    {
+      "name": "mobile_files_previous",
+      "value": "上一页"
+    },
+    {
+      "name": "mobile_files_range",
+      "value": "第 %d 至 %d 行"
+    },
+    {
+      "name": "mobile_files_next",
+      "value": "下一页"
+    },
+    {
+      "name": "mobile_files_locate",
+      "value": "定位工作区文件"
+    },
+    {
+      "name": "mobile_files_attach",
+      "value": "添加到输入框"
+    },
+    {
+      "name": "mobile_files_attach_failure",
+      "value": "暂时无法添加文件，请刷新后重试"
+    },
+    {
+      "name": "mobile_usage_input",
+      "value": "未缓存输入"
+    },
+    {
+      "name": "mobile_usage_hit",
+      "value": "缓存读取"
+    },
+    {
+      "name": "mobile_usage_fill",
+      "value": "缓存写入"
+    },
+    {
+      "name": "mobile_usage_out",
+      "value": "输出"
+    },
+    {
+      "name": "mobile_usage_unknown",
+      "value": "其他用量"
+    },
+    {
+      "name": "mobile_usage_reason",
+      "value": "其中思考用量 %s"
+    },
+    {
+      "name": "mobile_usage_rate",
+      "value": "缓存命中 %s"
+    },
+    {
+      "name": "mobile_usage_models",
+      "value": "按模型查看"
+    },
+    {
+      "name": "mobile_usage_title",
+      "value": "本轮用量"
+    },
+    {
+      "name": "mobile_usage_desc",
+      "value": "包含本轮所有已记录的模型请求"
+    },
+    {
+      "name": "mobile_usage_action",
+      "value": "查看本轮用量"
+    },
+    {
+      "name": "mobile_older_open",
+      "value": "加载更早消息"
+    },
+    {
+      "name": "mobile_older_retry",
+      "value": "重试加载更早消息"
+    },
+    {
+      "name": "mobile_older_loading",
+      "value": "正在加载更早消息…"
+    },
+    {
+      "name": "mobile_older_failed",
+      "value": "加载失败，请在右上角菜单重试。"
+    },
+    {
+      "name": "mobile_retry_generation",
+      "value": "重新生成"
+    },
+    {
+      "name": "mobile_retry_unconfirmed",
+      "value": "未确认重试，请检查会话状态。"
+    },
+    {
+      "name": "mobile_feedback_confirm_remove",
+      "value": "撤回这条回复的评价？"
+    },
+    {
+      "name": "mobile_feedback_confirm",
+      "value": "提交这条回复的评价？"
+    },
+    {
+      "name": "mobile_feedback_notice",
+      "value": "反馈将记录在“%s”。提交或撤回时，主机可能会上报本次对话的历史内容。撤回不会删除已经上报的数据。"
+    },
+    {
+      "name": "mobile_feedback_cancel",
+      "value": "取消"
+    },
+    {
+      "name": "mobile_feedback_remove",
+      "value": "撤回评价"
+    },
+    {
+      "name": "mobile_feedback_submit",
+      "value": "确认提交"
+    },
+    {
+      "name": "mobile_feedback_good",
+      "value": "有帮助"
+    },
+    {
+      "name": "mobile_feedback_bad",
+      "value": "没帮助"
+    },
+    {
+      "name": "mobile_feedback_category",
+      "value": "选择原因（选填）"
+    },
+    {
+      "name": "mobile_feedback_note",
+      "value": "补充说明（选填）"
+    },
+    {
+      "name": "mobile_feedback_stale",
+      "value": "评价已变化，请重新打开后确认。"
+    },
+    {
+      "name": "mobile_feedback_overflow",
+      "value": "说明超过 8192 字节，请缩短后重试。"
+    },
+    {
+      "name": "mobile_feedback_failed",
+      "value": "反馈未确认，请检查连接后重试。"
+    },
+    {
+      "name": "mobile_feedback_review",
+      "value": "检查并提交"
+    },
+    {
+      "name": "mobile_feedback_title",
+      "value": "评价回复"
+    },
+    {
+      "name": "mobile_feedback_desc",
+      "value": "仅针对当前这条回复"
+    },
+    {
+      "name": "mobile_feedback_unavailable",
+      "value": "当前主机无法提供这条回复的评价。"
+    },
+    {
+      "name": "mobile_feedback_saved",
+      "value": "已提交评价"
+    },
+    {
+      "name": "mobile_feedback_withdrawn",
+      "value": "已撤回评价"
+    }
+  ]
+}

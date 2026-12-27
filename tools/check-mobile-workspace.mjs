@@ -1,0 +1,337 @@
+#!/usr/bin/env node
+/** 只使用合成的 Host 响应，不访问用户目录、设备或网络。 */
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
+import { runInNewContext } from 'node:vm';
+import { setImmediate as tick } from 'node:timers/promises';
+
+const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
+const hub = read('appstate/src/main/ets/store/SessionHub.ets');
+const browser = read('appstate/src/main/ets/store/WorkspaceFiles.ets');
+const files = read('appstate/src/main/ets/model/Workspace.ets');
+const wire = read('appstate/src/main/ets/model/Wire.ets');
+const json = read('connection/src/main/ets/protocol/JsonValue.ets');
+const aliases = read('dshcompat/src/main/ets/Aliases.ets');
+
+function take(source, name, method = false) {
+  const start = method ? '^  (?:private )?(?:async )?' : 'function ';
+  const part = source.match(new RegExp(start + name + '\\([\\s\\S]*?^' + (method ? '  ' : '') + '\\}', 'm'));
+  assert.ok(part, '找不到待测方法 ' + name);
+  return part[0];
+}
+
+function compile(impl) {
+  const code = [
+    ...aliases.match(/^export const WORKSPACE_FILES_\w+_ENDPOINT:.*$/gm),
+    wire.match(/^export const WORKSPACE_ROOT_REQUEST_PATH:.*$/m)[0], json,
+    ...['workspaceListPayload', 'workspaceListEndpoint', 'workspaceEntryName', 'projectWorkspaceListing',
+      'workspaceReadPayload', 'workspaceReadEndpoint', 'workspaceReadAllPayload', 'workspaceReadAllEndpoint',
+      'projectWorkspaceBytes', 'projectWorkspaceText', 'projectWorkspaceFailure', 'readNumber', 'readString',
+      'emptyFileNodes', 'containsPath'].map(name => take(wire, name)),
+    take(files, 'previewKindOf'), take(files, 'languageOf'),
+    impl.replace(/^import [^;]*;/gm, ''),
+    'class Hub {',
+    ...['fileRootFor', 'beginFileBrowser', 'openWorkspace', 'locateWorkspaceFile', 'refreshWorkspaceFiles',
+      'toggleDirectory', 'closeFilePreview', 'openFile', 'attachWorkspaceFile', 'bindMobileHost', 'deliverablePaths']
+      .map(name => take(hub, name, true)),
+    '}', 'Hub'
+  ].join('\n').replaceAll('export ', '');
+  return runInNewContext(stripTypeScriptTypes(code), {
+    argsFor: (_, value) => value, NodeKind: { DIRECTORY: 'directory', FILE: 'file' },
+    util: { TextEncoder, Base64Helper: class {
+      async encodeToString(bytes) { return Buffer.from(bytes).toString('base64'); }
+    } },
+    PreviewKind: { BINARY: 'binary', MARKDOWN: 'markdown', CODE: 'code', TEXT: 'text', IMAGE: 'image', TOO_LARGE: 'too_large' },
+    PREVIEW_LIMIT_BYTES: 512 * 1024, MAX_ATTACHMENT_BYTES: 1024 * 1024, SessionActivity: class {}
+  });
+}
+
+const ok = value => ({ ok: true, value });
+const failure = code => ({ ok: false, error: { code, message: '/private/not-shown' } });
+const entry = (name, type = 'file') => ({ name, type, size: 128 });
+const root = () => ok({ path: '', entries: [entry('a.txt'), entry('b.txt'), entry('src', 'directory'),
+  entry('link', 'symlink'), entry('..'), entry('a/b'), entry('other', 'other')], truncated: false });
+
+function fixture(Hub) {
+  const calls = [], watches = [], uploads = [], hooks = new Map();
+  const rows = Array.from({ length: 250 }, (_, i) => 'text-' + (i + 1));
+  const raw = { projections: { values: { workingDirectory: '/sandbox/project' } } };
+  const host = {
+    version: 'v1', root: '/sandbox/project', legacy: false,
+    openStream(name, args, sink) {
+      const watch = { name, args, sink, stopped: false };
+      watches.push(watch);
+      return () => { watch.stopped = true; };
+    },
+    async call(endpoint, args) {
+      const name = endpoint.split('/').pop();
+      calls.push({ name, ...JSON.parse(JSON.stringify(args)) });
+      const override = hooks.get(name);
+      if (override) return override(args);
+      const { path, range } = args;
+      const id = { absolutePath: host.root + '/' + path, version: host.version, bytes: 4800 };
+      if (name === 'list') {
+        if (path === '.') {
+          const reply = root();
+          if (host.legacy) reply.value.path = '.';
+          return reply;
+        }
+        return ok({ path, entries: [entry('index.ts')], truncated: false });
+      }
+      if (name === 'stat') return ok(id);
+      if (name === 'read') {
+        const start = range.offset - 1;
+        const chunk = rows.slice(start, start + range.limit);
+        const eof = start + chunk.length >= rows.length;
+        const text = chunk.join('\n') + (host.legacy && !eof ? '\n' : '');
+        return ok({ ...id, offset: range.offset, lines: chunk.length, text, eof });
+      }
+      throw new Error('unexpected ' + name);
+    }
+  };
+  const api = Object.assign(new Hub(), {
+    conn: host, mobileHostId: 'local', mobileAttachmentScoped: true, hostRevision: 1,
+    selectedSessionId: 's', unaryReady: true, sessions: [{ id: 's', cwd: '/old', raw }], trajectoryList: [],
+    outboxList: [], parkedOutboxes: new Map(), stopRunWatch() {}, notify() {},
+    attachLocalFile(name, data, bytes) { uploads.push({ name, data, bytes }); return { ok: true }; }
+  });
+  return { api, host, hooks, calls, raw, watches, uploads };
+}
+
+function textHost(Hub, input, legacy = false) {
+  const f = fixture(Hub);
+  const identity = { version: 'original', absolutePath: '/sandbox/project/a.txt', bytes: Buffer.byteLength(input) };
+  f.hooks.set('stat', () => ok({ ...identity }));
+  const lines = input.length ? input.split('\n') : [];
+  if (input.endsWith('\n')) lines.pop();
+  const read = args => {
+    const { offset, limit } = args.range;
+    const chunk = lines.slice(offset - 1, offset - 1 + limit);
+    const eof = offset - 1 + chunk.length >= lines.length;
+    const end = legacy && (!eof || input.endsWith('\n')) ? '\n' : '';
+    const value = { ...identity, text: chunk.join('\n') + end, offset, lines: chunk.length, eof };
+    if (legacy) delete value.bytes;
+    return ok(value);
+  };
+  f.hooks.set('read', read);
+  return { ...f, identity, read };
+}
+
+async function verifyAttachments(Hub) {
+  const mixed = '多行 🌍\r\n第一行\n\n'.repeat(601) + '保留末行空格  ';
+  for (const legacy of [false, true]) {
+    for (const input of [mixed, mixed + '\n', mixed + '\r\n\n', '\n', '\r\n', 'a\r', '\n'.repeat(2001)]) {
+      const { api, calls, uploads, identity } = textHost(Hub, input, legacy);
+      await api.openWorkspace('s');
+      assert.equal((await api.attachWorkspaceFile('a.txt', 'a.txt', identity.bytes)).ok, false, '手机仅允许从预览中附加');
+      await api.openFile('a.txt', 'a.txt');
+      const before = calls.length;
+      assert.ok((await api.attachWorkspaceFile('a.txt', 'a.txt', identity.bytes)).ok);
+      assert.deepEqual(uploads, [{ name: 'a.txt', data: Buffer.from(input).toString('base64'), bytes: identity.bytes }],
+        '附加必须保留 UTF-8 原件全部字节和行尾');
+      assert.equal(calls.at(-1).name, 'stat');
+      assert.ok(calls.slice(before).every(c => c.name === 'stat' || c.name === 'read'));
+      if (input === mixed) assert.ok(calls.slice(before).filter(c => c.name === 'read').length > 1);
+    }
+  }
+  for (const failureKind of ['empty', 'version', 'identity', 'bytes', 'nul', 'lossy', 'late', 'close', 'over', 'missing']) {
+    const f = textHost(Hub, failureKind === 'empty' ? '' : mixed);
+    await f.api.openWorkspace('s');
+    await f.api.openFile('a.txt', 'a.txt');
+    const original = f.api.fileBrowser.preview;
+    let reads = 0, stats = 0;
+    f.hooks.set('stat', () => {
+      const result = { ...f.identity };
+      if (failureKind === 'late' && ++stats === 2) result.version = 'changed';
+      if (failureKind === 'bytes') result.bytes += 3;
+      if (failureKind === 'over') result.bytes = 2 * 1024 * 1024;
+      return ok(result);
+    });
+    f.hooks.set('read', args => {
+      reads++;
+      const result = f.read(args);
+      if (failureKind === 'version') result.value.version = 'changed';
+      if (failureKind === 'identity') result.value.absolutePath = '/outside/a.txt';
+      if (failureKind === 'bytes') result.value.bytes += 3;
+      if (failureKind === 'nul') result.value.text = result.value.text.replace('多', '\u0000');
+      if (failureKind === 'lossy') result.value.text = result.value.text.replace('多', '\uFFFD');
+      if (failureKind === 'missing') result.value.offset++;
+      if (failureKind === 'close') f.api.closeFilePreview();
+      return result;
+    });
+    assert.equal((await f.api.attachWorkspaceFile('a.txt', 'a.txt', f.identity.bytes)).ok, false, failureKind);
+    assert.equal(f.uploads.length, 0);
+    if (failureKind === 'over') assert.equal(reads, 0);
+    if (failureKind !== 'close') assert.equal(f.api.fileBrowser.preview, original, '失败保留原预览');
+  }
+}
+
+async function verify(impl) {
+  const Hub = compile(impl);
+  const { api, calls, watches, host, hooks, uploads } = fixture(Hub);
+  await api.openWorkspace('s');
+  const tree = api.fileBrowser;
+  assert.equal(tree.root, '/sandbox/project');
+  assert.deepEqual(Array.from(tree.nodes, n => n.name), ['a.txt', 'b.txt', 'src']);
+  assert.deepEqual(calls, [{ name: 'list', workspaceFileScopeId: 's', path: '.' }]);
+  assert.equal(watches[0].name, 'workspaceFiles/changes');
+  assert.equal(watches[0].args.path, '.');
+  watches[0].sink.onItem({ kind: 'ready' });
+  assert.equal(calls.length, 1, 'ready 不重列也不重订阅');
+  await api.toggleDirectory('src');
+  assert.equal(tree.nodes[2].children[0].path, 'src/index.ts');
+  await api.toggleDirectory('src');
+  assert.equal(tree.nodes[2].children.length, 0);
+  assert.equal(tree.nodes[2].loaded, false);
+
+  // 本机和兼容桥的根目录与页尾略有差异，分页必须覆盖全部行且无重叠。
+  for (const legacy of [false, true]) {
+    host.legacy = legacy;
+    await api.refreshWorkspaceFiles();
+    await api.openFile('a.txt', 'a.txt');
+    const pages = [];
+    for (let i = 0; i < 4; i++) {
+      const page = tree.preview;
+      assert.equal(page.startLine, pages.length + 1);
+      pages.push(...page.text.split('\n'));
+      if (page.nextLine === undefined) break;
+      assert.ok(page.nextLine > page.startLine);
+      await api.openFile(page.path, page.name, page.nextLine, true);
+    }
+    assert.equal(pages.length, 250);
+    assert.ok(pages.every((line, i) => line === 'text-' + (i + 1)));
+    assert.equal(tree.preview.nextLine, undefined);
+    assert.equal(tree.preview.previousLine, 121);
+    await api.openFile('a.txt', 'a.txt', 101);
+    assert.equal(tree.preview.startLine, 93);
+    assert.equal(tree.preview.focusLine, 101);
+    await api.openFile('a.txt', 'a.txt', tree.preview.previousLine, true);
+    assert.equal(tree.preview.nextLine, 93, '带上下文的上一页不能越过起始行');
+  }
+  const page = tree.preview;
+  const readers = calls.filter(c => c.name === 'read').length;
+  watches[0].sink.onItem({ kind: 'change', change: { absent: true } });
+  await tick();
+  assert.equal(watches.length, 1);
+  assert.equal(tree.preview, page);
+  assert.equal(calls.filter(c => c.name === 'read').length, readers);
+  host.version = 'v2';
+  await api.openFile('a.txt', 'a.txt', page.nextLine, true);
+  assert.ok(tree.preview.note && !tree.preview.text, '翻页不得拼接不同版本');
+  await api.openFile('a.txt', 'a.txt', 500);
+  assert.ok(tree.preview.note && tree.preview.nextLine === undefined);
+
+  const deferred = Promise.withResolvers();
+  hooks.set('read', () => deferred.promise);
+  const late = api.openFile('a.txt', 'a.txt');
+  await tick();
+  hooks.delete('read');
+  await api.openFile('b.txt', 'b.txt');
+  deferred.resolve(failure('workspace-file/not-text'));
+  await late;
+  assert.equal(tree.preview.name, 'b.txt');
+  const stat = Promise.withResolvers();
+  hooks.set('stat', () => stat.promise);
+  const cancelled = api.openFile('a.txt', 'a.txt');
+  api.closeFilePreview();
+  const before = calls.length;
+  stat.resolve(ok({ absolutePath: '/sandbox/project/a.txt', version: 'v2' }));
+  await cancelled;
+  assert.equal(calls.length, before, '关闭后不再发出读取请求');
+  assert.equal(tree.preview, undefined);
+
+  const identity = { absolutePath: '/sandbox/project/a.txt', version: 'v2', offset: 1, text: 'a', lines: 1, eof: true };
+  hooks.delete('stat');
+  for (const change of [{ absolutePath: '/sandbox/sibling/a.txt' }, { version: 'stale' },
+    { offset: 0 }, { text: '', lines: 0, eof: false }, { text: 'a\u0000b' }]) {
+    hooks.set('read', () => ok({ ...identity, ...change }));
+    await api.openFile('a.txt', 'a.txt');
+    assert.ok(tree.preview.note && !tree.preview.text, '拒绝身份或内容不符的结果');
+    assert.equal(tree.preview.nextLine, undefined);
+  }
+  hooks.set('read', () => failure('workspace-file/not-text'));
+  await api.openFile('a.txt', 'a.txt');
+  assert.match(tree.preview.note, /UTF-8/);
+  assert.doesNotMatch(tree.preview.note, /private/);
+  hooks.clear();
+
+  const linkStart = calls.length;
+  assert.equal(await api.locateWorkspaceFile('/sandbox/project/src/index.ts', 's'), true);
+  assert.equal(api.fileBrowser.focus, 'src/index.ts');
+  assert.deepEqual(calls.slice(linkStart).map(call => call.name), ['stat', 'list', 'list']);
+  assert.ok(watches[0].stopped);
+  const count = calls.length;
+  watches[0].sink.onItem({ kind: 'change' });
+  for (const path of ['../a.txt', 'a/../b', '/sandbox/project-2/a.txt', '//server/share', 'file:///private',
+    'https://example.test/file', '%2e%2e/a', 'a%252fb', 'a\\b', '/etc/hosts', '~/a', 'a\u0000b']) {
+    assert.equal(await api.locateWorkspaceFile(path, 's'), false);
+  }
+  assert.equal(await api.locateWorkspaceFile('a.txt', 'other'), false);
+  assert.equal(calls.length, count, '不可信路径和过期监听均不得触发 RPC');
+  for (const absolutePath of ['/outside/root', '/sandbox/project\\a.txt', '/sandbox/project/other.txt']) {
+    hooks.set('stat', () => ok({ absolutePath, version: 'v' }));
+    const start = calls.length;
+    assert.equal(await api.locateWorkspaceFile('a.txt', 's'), false);
+    assert.deepEqual(calls.slice(start).map(c => c.name), ['stat']);
+  }
+  hooks.clear();
+  await api.openWorkspace('s');
+  const delayedList = Promise.withResolvers();
+  hooks.set('list', () => delayedList.promise);
+  const staleTree = api.refreshWorkspaceFiles();
+  hooks.delete('list');
+  await api.refreshWorkspaceFiles();
+  delayedList.resolve(failure('workspace-file/not-found'));
+  await staleTree;
+  assert.equal(api.fileBrowser.error, '');
+  assert.equal(api.fileBrowser.nodes.length, 3);
+
+  for (const change of ['host', 'session', 'cwd']) {
+    const f = fixture(Hub);
+    await f.api.openWorkspace('s');
+    const ready = Promise.withResolvers();
+    f.hooks.set('stat', () => ready.promise);
+    const task = f.api.openFile('a.txt', 'a.txt');
+    const attaching = f.api.attachWorkspaceFile('a.txt', 'a.txt', 128);
+    if (change === 'host') f.api.bindMobileHost('another');
+    if (change === 'session') f.api.selectedSessionId = 'different';
+    if (change === 'cwd') f.raw.projections.values.workingDirectory = '/changed';
+    ready.resolve(ok({ absolutePath: '/sandbox/project/a.txt', version: 'v', bytes: 128 }));
+    await Promise.all([task, attaching]);
+    assert.ok(!f.calls.some(call => call.name.startsWith('read')), '切换不得继续读取 ' + change);
+    assert.equal(f.uploads.length, 0);
+  }
+  assert.equal(uploads.length, 0);
+  const windows = fixture(Hub);
+  windows.raw.projections.values.workingDirectory = 'D:\\Test';
+  windows.host.root = 'D:\\Test';
+  assert.ok(await windows.api.locateWorkspaceFile('D:\\Test\\a.txt', 's'));
+  await windows.api.openFile('a.txt', 'a.txt');
+  assert.equal(windows.api.fileBrowser.preview.startLine, 1);
+  await verifyAttachments(Hub);
+}
+
+await verify(browser);
+if (process.argv.includes('--self-test')) {
+  for (const [source, replacement] of [
+    ["getString(frame, 'kind') !== 'change'", 'false'],
+    ['normalPath(absolutePath) !== this.root', 'false && normalPath(absolutePath) !== this.root'],
+    ['expected.version !== this.previewVersion', 'false'],
+    ['this.checkIdentity(value, expected);', ''],
+    ['offset + lines;', 'offset + lines + 1;'],
+    ['serial !== this.previewRead', 'false'],
+    ['serial === this.treeRead', 'true'],
+    ['children !== undefined : node.loaded', 'true : node.loaded'],
+    ['!this.disposed && this.current()', 'true'],
+    ['used + 1 === bytes.length', 'false'],
+    ['finalStat.version !== expected.version', 'false'],
+    ['expected.bytes > maxBytes', 'false'],
+    ["page.text.includes('\\uFFFD')", 'false']
+  ]) {
+    const changed = browser.replaceAll(source, replacement);
+    assert.notEqual(changed, browser, source);
+    await assert.rejects(verify(changed), assert.AssertionError, '未检出 ' + source);
+  }
+}
+console.log('PASS 手机目录与文本预览：定位、版本、分页、订阅、乱序隔离和 UTF-8 附件原件');

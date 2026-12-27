@@ -19,12 +19,12 @@ function compile(source) {
   assert.match(source, /historyLoading\?: boolean;/);
   assert.match(source, /historyLoading: this\.historyLoading,/);
   const methods = ['selectSession', 'selectSubagent', 'openFollowSession', 'cancelFollow', 'bindMobileHost',
-    'finishHistoryLoading', 'refreshTrajectoryByPage', 'handleFollowFrame', 'requestFollowResync',
+    'finishHistoryLoading', 'refreshTrajectoryByPage', 'acceptHistoryWindow', 'handleFollowFrame', 'requestFollowResync',
     'reopenSelectedFollow', 'prefetchSessionOnPress', 'cancelPressPrefetch', 'dropPressPrefetch',
     'clearPressPrefetchTimer', 'isPressPrefetchExpired', 'startPressPrefetch', 'finishPressPrefetch',
     'takePressPrefetch'].map(name => extract(source,
     new RegExp('^  (?:private )?(?:async )?' + name + '\\([\\s\\S]*?^  \\}', 'm')));
-  const helpers = ['projectHistory', 'historyWithPrefix', 'maxSeqOfRecords', 'appendOrMerge']
+  const helpers = ['projectHistory', 'historyWindowOf', 'historyWithPrefix', 'maxSeqOfRecords', 'appendOrMerge']
     .map(name => extract(source, new RegExp('^function ' + name + '\\([\\s\\S]*?^\\}', 'm')));
   helpers.push(extract(trajectory, /function indexOfItem\([\s\S]*?^\}/m));
   const constants = ['PAGE_FALLBACK_INTERVAL_MS', 'PAGE_MAX_MESSAGES', 'FOLLOW_MAX_MESSAGES',
@@ -41,7 +41,7 @@ function fixture(code, { cursor = 199, stream = true } = {}) {
     SessionActivity,
     setTimeout(fn, ms) { timers.set(++serial, { fn, ms }); return serial; },
     clearTimeout(id) { timers.delete(id); },
-    getArray: field, getRecord: field, getString: field, getNumber: field,
+    getArray: field, getRecord: field, getString: field, getNumber: field, getBoolean: field,
     SESSION_FOLLOW_ENDPOINT: 'follow', argsFor: (_, args) => args, EVENT_TURN_END: 'turn/end',
     followSubagentAddress: (parentSessionId, childSessionId, mode) =>
       ({ kind: 'subagent', parentSessionId, childSessionId, mode }),
@@ -157,7 +157,7 @@ async function verify(source) {
     pages[0].resolve(page([record(1, 'stale')]));
     await nextTurn();
     assert.equal(api.trajectoryList[0].body, 'fresh', 'earlier page won');
-    streams[0].sink.onItem(snapshot([{ items: [{ id: 'tool', name: 'call' }, { id: 'tool', result: 'ok' }] }]));
+    streams[0].sink.onItem(snapshot([{ ...record(1), items: [{ id: 'tool', name: 'call' }, { id: 'tool', result: 'ok' }] }]));
     assert.equal(api.trajectoryList.length, 1);
     assert.equal(api.trajectoryList[0].name + ':' + api.trajectoryList[0].result, 'call:ok');
   }

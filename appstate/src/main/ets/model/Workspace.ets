@@ -52,6 +52,11 @@ export enum PreviewKind {
 export interface FilePreview {
   path: string;
   name: string;
+  /** 以行计数的文本预览，行号从 1 开始，未提供的翻页目标不可跳转。 */
+  startLine?: number;
+  previousLine?: number;
+  nextLine?: number;
+  focusLine?: number;
   kind: PreviewKind;
   /** 文本内容（仅 TEXT / CODE / MARKDOWN） */
   text: string;

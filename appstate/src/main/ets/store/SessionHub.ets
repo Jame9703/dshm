@@ -29,7 +29,9 @@
  *   本文件不出现任何上游字面量。
  */
 
+import { util } from '@kit.ArkTS';
 import { Connection } from 'connection';
+import { WorkspaceFileBrowser, workspaceRoot } from './WorkspaceFiles';
 import { SessionJob } from '../model/Jobs';
 import { emptyAccountOverview, projectAccountOverview } from '../model/Account';
 import type { AccountOverview } from '../model/Account';
@@ -37,7 +39,8 @@ import { ConnectionState } from 'connection';
 import { MAX_ATTACHMENT_BYTES } from 'platform';
 import type { DiagnosticReport, EventSink, HostFacts, RemoteFailure, RpcResult, StreamSink } from 'connection';
 import { SessionActivity, sessionModelSelection } from '../model/SessionActivity';
-import { EVENTS_RESULT_ENDPOINT, getArray, getBoolean, getNumber, getRecord, getString, readPath } from 'connection';
+import type { ReplyUsage } from '../model/SessionActivity';
+import { EVENTS_RESULT_ENDPOINT, getArray, getBoolean, getField, getNumber, getRecord, getString, readPath } from 'connection';
 import {
   ACCOUNT_GET_STATE_ENDPOINT,
   ACCOUNT_GET_PROFILE_ENDPOINT,
@@ -104,7 +107,6 @@ import {
   WORKSPACE_ARCHIVE_SESSION_ENDPOINT,
   WORKSPACE_UNARCHIVE_SESSION_ENDPOINT,
   SKILLS_LIST_ENDPOINT,
-  WORKSPACE_FILES_CHANGES_ENDPOINT,
   GOALS_GET_ENDPOINT,
   GOALS_CREATE_ENDPOINT,
   GOALS_EDIT_ENDPOINT,
@@ -214,10 +216,6 @@ import {
   followSubagentAddress,
   sessionPageEndpoint,
   sessionPagePayload,
-  projectWorkspaceFailure,
-  projectWorkspaceListing,
-  projectWorkspaceText,
-  projectWorkspaceBytes,
   promptPayload,
   PromptMode,
   queueEditAction,
@@ -229,14 +227,7 @@ import {
   sessionReferencesEndpoint,
   sessionReferencesPayload,
   sessionUpdateQueuePayload,
-  textPart,
-  workspaceListEndpoint,
-  workspaceListPayload,
-  workspaceReadAllEndpoint,
-  workspaceReadAllPayload,
-  workspaceReadEndpoint,
-  workspaceReadPayload,
-  WORKSPACE_ROOT_REQUEST_PATH
+  textPart
 } from '../model/Wire';
 import type {
   CommandCandidate,
@@ -341,6 +332,14 @@ export interface HubSnapshot {
   trajectory: TrajectoryItem[];
   /** 新会话首批历史尚未返回。空快照表示已加载的空会话。 */
   historyLoading?: boolean;
+  /** 仅表示已装载窗口之前还有服务端历史，不包含首次加载和尾部刷新。 */
+  historyHasMore?: boolean;
+  olderLoading?: boolean;
+  olderFailed?: boolean;
+  /** 仅在当前会话允许手动继续生成时返回失败序号，-1 代表不可操作。 */
+  retryFailureSeq: number;
+  feedbackRevision: number;
+  feedbackRatings: Map<string, string>;
   selectedSessionId: string;
   selectedTitle: string;
   running: boolean;
@@ -399,6 +398,7 @@ export interface HubSnapshot {
   permissionSaving: boolean;
   /** 会话统计与 Token 用量（E125；字段缺失一律 0，表示"没有"而不是"未探测"） */
   replyTokens: Map<string, number>;
+  replyUsage: Map<string, ReplyUsage>;
   /** 主会话最后一条助手消息的轨迹 id → 对应的已完成轮次结束序号。 */
   replyForkSeq: Map<string, number>;
   statsTurns: number;
@@ -479,6 +479,9 @@ export interface HubSnapshot {
   fileTruncated: boolean;
   /** 当前预览的文件（未打开时为 undefined） */
   filePreview: FilePreview | undefined;
+  fileLoading: boolean;
+  fileError: string;
+  fileFocusPath: string;
   /**
    * 已上传、等待随下一条提示词发出的附件。
    *
@@ -538,6 +541,16 @@ const SETTINGS_REFRESH_THROTTLE_MS: number = 1200;
 const PAGE_FALLBACK_INTERVAL_MS: number = 3000;
 const PAGE_MAX_MESSAGES: number = 200;
 const FOLLOW_MAX_MESSAGES: number = 60;
+const OLDER_MAX_MESSAGES: number = 500;
+
+/** 仅持有原始日志边界。消息与工具合并后，UI 行号不再对应事件序号。 */
+interface HubHistoryWindow {
+  first: number;
+  last: number;
+  hasMore: boolean;
+  loading: boolean;
+  failed: boolean;
+}
 /**
  * 按下预读的节奏与边界：延迟发起避开滚动，单条在途/缓存，短期有效。
  * 预读只把一页 `session/page` 结果暂存在内存，不选择会话、不改轨迹与草稿。
@@ -708,6 +721,8 @@ export class SessionHub {
       this.dropPressPrefetch();
     }
     this.hostRevision++;
+    this.fileBrowser?.dispose();
+    this.fileBrowser = undefined;
     this.models = [];
     this.defaultSelection = undefined;
     this.presetRows = [];
@@ -738,6 +753,7 @@ export class SessionHub {
     this.stopRunWatch();
     this.followEpoch++;
     this.historyLoading = false;
+    this.historyWindow = undefined;
     this.selectedSessionId = '';
     this.selectedSubagentParentId = '';
     this.selectedSubagentMode = '';
@@ -845,21 +861,18 @@ export class SessionHub {
   private references: ReferenceCandidate[] = [];
   /** 引用候选对应的查询串（回包只对得上这个查询，用于丢弃过期回包） */
   private referencesFor: string = '';
-  /** 当前工作区文件树的**根层**节点（子层挂在各自的 `children` 上） */
-  private fileNodes: FileNode[] = [];
-  /** 根层是否被上游截断 */
-  private fileTruncated: boolean = false;
-  /** 文件树对应的会话（切会话后必须重列，否则看到的是别的会话的工作区） */
-  private fileTreeFor: string = '';
-  /** 文件变更流的取消句柄（E226：`workspaceFiles/changes`） */
-  private cancelFileChanges: (() => void) | undefined = undefined;
+  private fileBrowser: WorkspaceFileBrowser | undefined = undefined;
+  private readonly emptyFileTree: FileNode[] = [];
   /** 目标与计划的值由 SessionActivity 按会话及投影序号维护。 */
   private goalNote: string = '';
   /** 消息级反馈（E253：`messageFeedback/list`；按 messageId 查） */
   private feedbackRows: FeedbackRow[] = [];
   private feedbackFor: string = '';
-  /** 当前预览的文件（未打开时为 undefined） */
-  private filePreview: FilePreview | undefined = undefined;
+  private feedbackOwner: SessionActivity | undefined = undefined;
+  private feedbackWriter: SessionActivity | undefined = undefined;
+  private feedbackHost: number = -1;
+  private feedbackRevision: number = 0;
+  private feedbackRatings: Map<string, string> = new Map<string, string>();
   /** 待发附件（回执 + 展示信息；字节不留在端侧） */
   private attachmentList: PendingAttachment[] = [];
   /**
@@ -913,6 +926,7 @@ export class SessionHub {
   private historyLoading: boolean = false;
   private historyTimer: number = -1;
   private historyPageRequest: number = 0;
+  private historyWindow: HubHistoryWindow | undefined = undefined;
   /** 最近一次 sendPrompt 是否因离线进了待发队列（供 UI 决定是否清空草稿）。 */
   private promptQueuedOffline: boolean = false;
   private controlCancel: (() => void) | undefined;
@@ -1176,6 +1190,8 @@ export class SessionHub {
 
   /** 断开并释放所有流（仅一个窗口会调用；其他窗口只订阅快照） */
   async disconnect(): Promise<void> {
+    this.fileBrowser?.dispose();
+    this.fileBrowser = undefined;
     this.appliedSettingsReadId = ++this.settingsReadId;
     this.presetReadId++;
     this.dropPressPrefetch();
@@ -1195,6 +1211,9 @@ export class SessionHub {
   private cancelFollow(): void {
     // 先让旧流及其并发 page 失效，取消可能同步触发 onEnd。
     this.followEpoch++;
+    if (this.historyWindow !== undefined) {
+      this.historyWindow.loading = false;
+    }
     this.finishHistoryLoading();
     const cancel: (() => void) | undefined = this.followCancel;
     this.followCancel = undefined;
@@ -1257,6 +1276,7 @@ export class SessionHub {
   }
 
   snapshot(): HubSnapshot {
+    const feedbackRevision: number = this.currentFeedbackRevision();
     return {
       phase: this.phase,
       hostName: this.hostName,
@@ -1265,6 +1285,12 @@ export class SessionHub {
       pending: this.pendingList,
       trajectory: this.trajectoryList,
       historyLoading: this.historyLoading,
+      historyHasMore: this.historyWindow?.hasMore === true,
+      olderLoading: this.historyWindow?.loading === true,
+      olderFailed: this.historyWindow?.failed === true,
+      retryFailureSeq: this.retryableFailure(),
+      feedbackRevision: feedbackRevision,
+      feedbackRatings: feedbackRevision < 0 ? new Map<string, string>() : this.feedbackRatings,
       selectedSessionId: this.selectedSessionId,
       selectedTitle: this.titleOf(this.selectedSessionId),
       running: this.running,
@@ -1295,6 +1321,7 @@ export class SessionHub {
       permissionError: this.permissionError,
       permissionSaving: this.permissionSaving,
       replyTokens: this.activity.replyTokens,
+      replyUsage: this.activity.replyUsage,
       replyForkSeq: this.replyForks(),
       statsTurns: this.activity.statsTurns,
       statsSteps: this.activity.statsSteps,
@@ -1337,9 +1364,12 @@ export class SessionHub {
       planActive: this.activity.planActive,
       planPending: this.activity.planPending,
       references: this.references,
-      fileNodes: this.fileNodes,
-      fileTruncated: this.fileTruncated,
-      filePreview: this.filePreview,
+      fileNodes: this.fileBrowser?.nodes ?? this.emptyFileTree,
+      fileTruncated: this.fileBrowser?.truncated ?? false,
+      filePreview: this.fileBrowser?.preview,
+      fileLoading: this.fileBrowser?.loading() ?? false,
+      fileError: this.fileBrowser?.error ?? '',
+      fileFocusPath: this.fileBrowser?.focus ?? '',
       attachments: this.attachmentList,
       queued: this.activity.queued,
       jobs: this.jobs
@@ -2459,13 +2489,14 @@ export class SessionHub {
    */
   clearLocalCache(): void {
     this.historyPageRequest++;
+    this.historyWindow = undefined;
     this.finishHistoryLoading();
     this.traceLines = [];
     this.unknownTypes = [];
     this.trajectoryList = [];
     this.pendingList = [];
-    this.fileNodes = [];
-    this.filePreview = undefined;
+    this.fileBrowser?.dispose();
+    this.fileBrowser = undefined;
     this.record('已清理本机缓存');
     this.notify();
   }
@@ -2589,6 +2620,10 @@ export class SessionHub {
     }
     const page = projectSessionList(result.value);
     this.sessions = page.items;
+    if (this.fileBrowser !== undefined && !this.fileBrowser.valid()) {
+      this.fileBrowser.dispose();
+      this.fileBrowser = undefined;
+    }
     if (this.selectedSessionId.length > 0) {
       const current = this.sessions.find((row: SessionListItem) => row.id === this.selectedSessionId);
       if (current !== undefined) { this.activity.snapshot(getRecord(current.raw, 'projections')); }
@@ -2970,6 +3005,10 @@ export class SessionHub {
     this.followLastSeq = -1;
     this.followAwaitingSnapshot = true;
     this.selectedSessionId = sessionId;
+    if (changed) {
+      this.fileBrowser?.dispose();
+      this.fileBrowser = undefined;
+    }
     this.running = false;
     this.turnSettling = false;
     this.runAnchor = '';
@@ -2978,6 +3017,7 @@ export class SessionHub {
     this.stopRunWatch();
     if (changed) {
       this.followResyncs = 0;
+      this.historyWindow = undefined;
       this.trajectoryList = [];
       this.commands = [];
       this.commandsFor = '';
@@ -3120,7 +3160,7 @@ export class SessionHub {
     // 判据用「数据是否已经属于这个会话」而不是「是否换了会话」：
     // 若上一次拉取失败（例如选会话时恰好离线），`commandsFor` 仍是空串，
     // 那么重连时必须补拉——只看"换没换"会让命令目录永远空着。
-    if (changed || this.commandsFor !== sessionId || this.fileTreeFor !== sessionId) {
+    if (changed || this.commandsFor !== sessionId || this.fileBrowser?.scope !== sessionId) {
       // E253：反馈也是会话范围的，跟随同一处刷新（保持 E245 的"状态→触发→呈现"成环）
       this.refreshFeedback();
       this.refreshSessionScoped();
@@ -3167,7 +3207,10 @@ export class SessionHub {
     if (ready && cursor < 0) {
       this.record('page skip：取不到游标（projections.asOfSeq）');
     }
-    const payload: Object | undefined = cursor < 0 ? undefined : sessionPagePayload(sessionId, cursor, PAGE_MAX_MESSAGES);
+    const subagent: FollowSubagentAddress | undefined = this.selectedSubagentParentId.length > 0
+      ? followSubagentAddress(this.selectedSubagentParentId, sessionId, this.selectedSubagentMode) : undefined;
+    const payload: Object | undefined = cursor < 0 ? undefined
+      : sessionPagePayload(sessionId, cursor, PAGE_MAX_MESSAGES, undefined, subagent);
     if (payload === undefined) {
       this.dropPressPrefetch();
       if (this.historyLoading && this.followCancel === undefined) {
@@ -3179,7 +3222,8 @@ export class SessionHub {
     const epoch: number = this.followEpoch;
     const request: number = ++this.historyPageRequest;
     const baseline: TrajectoryItem[] = this.trajectoryList;
-    const adopted: HubPressPrefetchEntry | undefined = this.takePressPrefetch(sessionId, cursor);
+    const adopted: HubPressPrefetchEntry | undefined = subagent === undefined
+      ? this.takePressPrefetch(sessionId, cursor) : undefined;
     let result: RpcResult | undefined = undefined;
     if (adopted !== undefined && adopted.result !== undefined) {
       result = adopted.result;
@@ -3211,21 +3255,96 @@ export class SessionHub {
       return false;
     }
     const page: SessionPageValue = projectSessionPage(result.value);
-    this.activity.history(page.records, false);
-    const items: TrajectoryItem[] = projectHistory(page.records);
-    // 请求发出后流已推进，旧页只可补齐快照之前的历史，不能覆盖流里的最新正文。
-    if (baseline !== this.trajectoryList || cursor < this.followLastSeq) {
-      const extended: TrajectoryItem[] = historyWithPrefix(items, this.trajectoryList);
-      if (extended === this.trajectoryList) {
-        return false;
+    const advanced: boolean = baseline !== this.trajectoryList || cursor < this.followLastSeq;
+    if (!this.acceptHistoryWindow(page.records, page.hasMore, false, advanced)) {
+      if (wasLoading) { this.notify(); }
+      return false;
+    }
+    this.record(`page ok ${page.records.length} 条（cursor=${cursor}）`);
+    this.notify();
+    return this.trajectoryList.length > 0;
+  }
+
+  /** 新快照只替换覆盖到的区间，已向前翻过的页不能被 60 或 200 条的刷新窗口截掉。 */
+  private acceptHistoryWindow(records: Object[], more: boolean, follow: boolean, advanced: boolean): boolean {
+    const page: HubHistoryWindow | undefined = historyWindowOf(records, more);
+    if (page === undefined) { return false; }
+    const prior: HubHistoryWindow | undefined = this.historyWindow;
+    const overlap: boolean = prior !== undefined && page.first <= prior.last + 1 && page.last >= prior.first - 1;
+    if (prior !== undefined && page.last < prior.first - 1) { return false; }
+    const keepTail: boolean = prior !== undefined && (page.last < prior.last || (advanced && page.last === prior.last));
+    if (follow || !keepTail || (prior !== undefined && page.first < prior.first)) {
+      this.activity.history(records, follow);
+    }
+    if (keepTail && prior !== undefined && page.first >= prior.first) { return false; }
+    const items: TrajectoryItem[] = projectHistory(records);
+    if (overlap && prior !== undefined) {
+      if (keepTail) {
+        this.trajectoryList = historyWithPrefix(items, this.trajectoryList);
+      } else if (page.first > prior.first) {
+        this.trajectoryList = historyWithPrefix(this.trajectoryList, items);
+      } else {
+        this.trajectoryList = items;
       }
-      this.trajectoryList = extended;
+      if (page.first >= prior.first) {
+        prior.last = Math.max(prior.last, page.last);
+        if (page.first === prior.first) { prior.hasMore = page.hasMore; }
+        return true;
+      }
+      page.last = Math.max(page.last, prior.last);
     } else {
       this.trajectoryList = items;
     }
-    this.record(`page ok ${items.length} 条（cursor=${cursor}）`);
+    this.historyWindow = page;
+    return true;
+  }
+
+  /** 每次只读一页。独立于尾部轮询；首个事件变化、切会话、断线或清缓存都会使迟到结果失效。 */
+  async loadOlderHistory(): Promise<boolean> {
+    const window: HubHistoryWindow | undefined = this.historyWindow;
+    const sid: string = this.selectedSessionId;
+    if (!this.unaryReady || !sid || window === undefined || !window.hasMore || window.loading || window.first <= 0) {
+      return false;
+    }
+    const epoch: number = this.followEpoch;
+    const cut: number = window.last;
+    const before: number = window.first;
+    const address: FollowSubagentAddress | undefined = this.selectedSubagentParentId.length > 0
+      ? followSubagentAddress(this.selectedSubagentParentId, sid, this.selectedSubagentMode) : undefined;
+    const payload: Object | undefined = sessionPagePayload(sid, cut, OLDER_MAX_MESSAGES, before, address);
+    window.loading = true;
+    window.failed = false;
     this.notify();
-    return items.length > 0;
+    const current = (): boolean => epoch === this.followEpoch && sid === this.selectedSessionId &&
+      window === this.historyWindow && window.first === before;
+    try {
+      if (payload === undefined || !current()) { return false; }
+      const reply: RpcResult = await this.conn.call(sessionPageEndpoint(), payload);
+      if (!current() || !reply.ok) { return false; }
+      const page: SessionPageValue = projectSessionPage(reply.value);
+      const older: HubHistoryWindow | undefined = historyWindowOf(page.records, page.hasMore);
+      // .52 的 beforeSeq 是排他上界。拒绝空页、倒序、缺口和重复页，保留重试入口。
+      if (page.cursor !== cut || older === undefined || older.last !== before - 1 ||
+        page.hasMore !== (older.first > 0)) {
+        return false;
+      }
+      const prefix: TrajectoryItem[] = projectHistory(page.records);
+      const joined: TrajectoryItem[] = historyWithPrefix(prefix, this.trajectoryList);
+      this.activity.history(page.records, false);
+      older.last = window.last;
+      this.trajectoryList = joined;
+      this.historyWindow = older;
+      this.notify();
+      return true;
+    } catch (err) {
+      return false;
+    } finally {
+      if (current()) {
+        window.loading = false;
+        window.failed = true;
+        this.notify();
+      }
+    }
   }
 
   /** 取某个会话的日志游标（列表摘要的 `projections.asOfSeq`）；取不到返回 -1 */
@@ -3508,129 +3627,58 @@ export class SessionHub {
 
   // ─────────────────── 工作区文件（workspaceFiles/*） ───────────────────
 
-  /**
-   * 打开某个会话的工作区根目录（设置文件浏览的**作用域**）。
-   *
-   * 【为什么文件浏览的作用域必须显式设置，而不能「跟着当前会话」】
-   *   文件端点的作用域参数是 `workspaceFileScopeId`，而它**就是会话 id**（D2b §2.0）。
-   *   用户在「工作区」页选的是一个**目录**，此时并没有「当前会话」——
-   *   靠当前会话会让工作区页永远显示空目录（没有任何会话作用域），
-   *   而空目录看起来只是「这个目录是空的」，是个看不见的缺陷。
-   *   所以这里把作用域与会话选择**解耦**：会话是「在看哪个对话」，
-   *   作用域是「在浏览哪个目录」，两者可以不同。
-   */
-  /**
-   * 订阅**文件变更流**（E226：`workspaceFiles/changes`，契约 stream + `workspaceFileScopeId`）。
-   *
-   * 【为什么要它】文件视图此前只在"进入/切会话"时取一次（`openWorkspace`）——Agent 改了文件后
-   * 界面仍显示旧目录，用户会以为"没生效"。官方有这条通道，我们登记了常量却一直没接（§15.8 第 2 条）。
-   *
-   * 【取舍：不做增量补丁，收到任何变更帧就重列】目录几十到几百项、`list` 很轻，
-   * 重列比"猜增量语义"稳，也避免"补丁打错导致界面与磁盘不一致"；真机若发现过频再按帧节流。
-   * 【失败不静默】只记旁路日志（E164 后 hdc 可见），保留"重进刷新"退路——能力降级要说得出原因。
-   */
-  private openFilesStream(sessionId: string): void {
-    if (this.cancelFileChanges !== undefined) {
-      this.cancelFileChanges();
-      this.cancelFileChanges = undefined;
+  /** .52 优先使用会话 workingDirectory，其次是 header.cwd；不以全局或新会话目录代替。 */
+  private fileRootFor(scope: string): string {
+    const row: SessionListItem | undefined = this.sessions.find((item: SessionListItem): boolean => item.id === scope);
+    if (row === undefined) { return ''; }
+    const values: Object | undefined = getRecord(getRecord(row.raw, 'projections'), 'values');
+    return workspaceRoot(getString(values, 'workingDirectory') ?? row.cwd);
+  }
+
+  private beginFileBrowser(scope: string): WorkspaceFileBrowser | undefined {
+    // PC 的工作区页可独立选择浏览范围，手机只浏览当前会话。
+    if (this.mobileAttachmentScoped && scope !== this.selectedSessionId) { return undefined; }
+    this.fileBrowser?.dispose();
+    this.fileBrowser = undefined;
+    if (!this.unaryReady || !scope) {
+      this.notify();
+      return undefined;
     }
-    const inner: Record<string, Object> = {};
-    inner['workspaceFileScopeId'] = sessionId;
-    const args: Object | undefined = argsFor(WORKSPACE_FILES_CHANGES_ENDPOINT, inner as Object);
-    if (args === undefined) {
-      this.record('workspaceFiles/changes 不在兼容上表');
-      return;
-    }
-    const sink: StreamSink = {
-      onItem: (value: Object) => {
-        // 变更帧的具体形状不重要：**任何**变更都意味着"目录可能变了" ⇒ 重列
-        this.openWorkspace(sessionId).catch((e: Object) => {
-          this.record('workspaceFiles 变更后重列失败 ' + (e as Error).message);
-        });
-      },
-      onError: (code: string, message: string) => {
-        this.record('workspaceFiles/changes 失败 ' + code + ' ' + message);
-      },
-      onEnd: () => {
-        this.record('workspaceFiles/changes 结束');
-      }
-    };
-    this.cancelFileChanges = this.conn.openStream(WORKSPACE_FILES_CHANGES_ENDPOINT, args, sink);
-    this.record('files changes opened cancel='
-      + (this.cancelFileChanges === undefined ? 'none' : 'ok'));
+    const host: number = this.hostRevision;
+    const selection: string = this.selectedSessionId;
+    const root: string = this.fileRootFor(scope);
+    const current = (): boolean => this.unaryReady && host === this.hostRevision &&
+      selection === this.selectedSessionId && root === this.fileRootFor(scope);
+    const browser: WorkspaceFileBrowser = new WorkspaceFileBrowser(this.conn, scope, root, current,
+      (): void => { this.notify(); }, (): string[] => this.deliverablePaths());
+    this.fileBrowser = browser;
+    return browser;
   }
 
   async openWorkspace(sessionId: string): Promise<void> {
-    // E226：文件视图要随变更自动刷新 ⇒ 每次打开/重列时确保订阅存在
-    // （重列由订阅回调触发，回调里再调本函数会重订阅一次——不会自激：重订阅本身不产生变更帧）
-    if (sessionId.length > 0) {
-      this.openFilesStream(sessionId);
-    }
-    this.filePreview = undefined;
-    this.fileTruncated = false;
-    if (!this.unaryReady || sessionId.length === 0) {
-      this.fileNodes = [];
-      this.fileTreeFor = '';
-      this.notify();
-      return;
-    }
-    this.fileTreeFor = sessionId;
-    const listing: FileNode[] | undefined =
-      await this.listDirectory(WORKSPACE_ROOT_REQUEST_PATH, '', sessionId);
-    if (listing === undefined) {
-      this.fileNodes = [];
-      this.fileTreeFor = '';
-      this.notify();
-      return;
-    }
-    // 期间用户又换了一个工作区：这次回包作废（否则文件树会串到别的工作区）
-    if (this.fileTreeFor !== sessionId) {
-      return;
-    }
-    this.fileNodes = listing;
-    this.notify();
+    const browser: WorkspaceFileBrowser | undefined = this.beginFileBrowser(sessionId);
+    if (browser !== undefined) { await browser.refresh(); }
   }
 
-  /**
-   * 列出一层目录。
-   *
-   * `requestPath` 是**发给 Host 的路径**，`parentPath` 是**用来拼子节点路径的
-   * 工作区相对路径**。两者在根目录上**不相等**：请求必须用
-   * `WORKSPACE_ROOT_REQUEST_PATH`（空串会被 `gateway/bad-request: path is required`
-   * 拒绝），而子节点前缀必须是空串（回复词法里工作区根就是空串）。
-   * 合并成一个参数会让根目录要么列不出来、要么子节点路径变成 `./docs`。
-   *
-   * 返回 `undefined` 表示**调用失败**（与「目录为空」严格区分）：
-   * 把失败当成空目录会让用户以为目录里没有文件。
-   */
-  private async listDirectory(requestPath: string, parentPath: string,
-    scope: string): Promise<FileNode[] | undefined> {
-    const payload: Object | undefined = workspaceListPayload(scope, requestPath);
-    if (payload === undefined) {
-      this.record('workspaceFiles 端点不在兼容上表');
-      return undefined;
+  async refreshWorkspaceFiles(): Promise<void> {
+    const browser: WorkspaceFileBrowser | undefined = this.fileBrowser;
+    if (browser !== undefined && browser.valid()) {
+      await browser.refresh();
+    } else {
+      await this.openWorkspace(this.selectedSessionId);
     }
-    const result: RpcResult = await this.conn.call(workspaceListEndpoint(), payload);
-    if (!result.ok) {
-      const code: string = result.error === undefined ? 'unknown' : result.error.code;
-      const message: string = result.error === undefined ? '' : result.error.message;
-      // 把上游的 message 一起记下来：`gateway/bad-request` 的成因可能是
-      // 「path 必填」（根写成空串）或别的参数问题，而错误码本身不区分它们。
-      this.record(`ws list fail ${code} ${message}`);
-      return undefined;
-    }
-    const projection = projectWorkspaceListing(result.value, parentPath, this.deliverablePaths());
-    if (projection.truncated) {
-      this.fileTruncated = true;
-    }
-    return projection.nodes;
   }
 
-  /** 交付物相对路径（来自当前轨迹的 `deliverables/presented`），用于给文件树打标。 */
+  /** 文件链接只定位目录项，用户另行点击才发起文本读取。 */
+  async locateWorkspaceFile(path: string, sessionId: string): Promise<boolean> {
+    if (!sessionId || sessionId !== this.selectedSessionId) { return false; }
+    const browser: WorkspaceFileBrowser | undefined = this.beginFileBrowser(sessionId);
+    return browser !== undefined && await browser.locate(path);
+  }
+
   private deliverablePaths(): string[] {
     const out: string[] = [];
-    for (let i = 0; i < this.trajectoryList.length; i++) {
-      const item: TrajectoryItem = this.trajectoryList[i];
+    for (const item of this.trajectoryList) {
       if (item.kind === TrajectoryKind.DELIVERABLE && item.fileName.length > 0) {
         out.push(item.fileName);
       }
@@ -3638,74 +3686,16 @@ export class SessionHub {
     return out;
   }
 
-  /**
-   * 展开/折叠一个目录。
-   *
-   * **懒加载**：首次展开才发 `workspaceFiles/list`。上游没有「整棵树」端点
-   * （D2b §2.1：只有某一层的直接子项），预先递归会在大仓库上打出成百上千次 RPC。
-   */
   async toggleDirectory(path: string): Promise<void> {
-    const scope: string = this.fileTreeFor.length > 0 ? this.fileTreeFor : this.selectedSessionId;
-    if (scope.length === 0) {
-      return;
-    }
-    const node: FileNode | undefined = findNode(this.fileNodes, path);
-    if (node === undefined) {
-      return;
-    }
-    if (node.loaded) {
-      this.fileNodes = replaceNode(this.fileNodes, path, collapseNode(node));
-      this.notify();
-      return;
-    }
-    const children: FileNode[] | undefined = await this.listDirectory(path, path, scope);
-    if (children === undefined) {
-      this.lastError = `目录「${path}」列表获取失败（详见诊断页旁路日志）`;
-      this.notify();
-      return;
-    }
-    this.fileNodes = replaceNode(this.fileNodes, path, expandNode(node, children));
-    this.notify();
+    await this.fileBrowser?.toggle(path);
   }
 
-  /**
-   * 打开一个文件并取回文本。
-   *
-   * 失败时给出**上游的拒绝理由**（如 `workspace-file/not-text`），
-   * 而不是一个空白预览：静默空白会被读成「文件是空的」。
-   */
-  async openFile(path: string, name: string): Promise<void> {
-    const scope: string = this.fileTreeFor.length > 0 ? this.fileTreeFor : this.selectedSessionId;
-    if (!this.unaryReady || scope.length === 0) {
-      this.filePreview = undefined;
-      this.notify();
-      return;
-    }
-    const payload: Object | undefined = workspaceReadPayload(scope, path, 0);
-    if (payload === undefined) {
-      this.filePreview = projectWorkspaceFailure(path, name, '该 Host 不提供文件读取端点');
-      this.notify();
-      return;
-    }
-    const result: RpcResult = await this.conn.call(workspaceReadEndpoint(), payload);
-    if (!result.ok) {
-      const failure = result.error;
-      const code: string = failure === undefined ? 'unknown' : failure.code;
-      const message: string = failure === undefined ? '' : failure.message;
-      this.record(`ws read fail ${code}`);
-      this.filePreview = projectWorkspaceFailure(path, name, friendlyWorkspaceFailure(code, message));
-      this.notify();
-      return;
-    }
-    this.filePreview = projectWorkspaceText(result.value, path, name, 0);
-    this.record(`ws read ok ${path}`);
-    this.notify();
+  async openFile(path: string, name: string, line: number = 1, paging: boolean = false): Promise<void> {
+    await this.fileBrowser?.open(path, name, line, paging);
   }
 
-  /** 关闭当前预览。 */
   closeFilePreview(): void {
-    this.filePreview = undefined;
-    this.notify();
+    this.fileBrowser?.close();
   }
 
   /**
@@ -3744,11 +3734,9 @@ export class SessionHub {
       this.followAwaitingSnapshot = false;
       this.finishHistoryLoading();
       const records: Object[] | undefined = getArray(value, 'records');
-      this.activity.history(records, true);
-      const items: TrajectoryItem[] = projectHistory(records);
-      // 先到的 page 最多 200 条，后到的 follow 窗口仅 60 条，保留同序重叠前的历史。
-      this.trajectoryList = records !== undefined && records.length >= FOLLOW_MAX_MESSAGES
-        ? historyWithPrefix(this.trajectoryList, items) : items;
+      if (records !== undefined && records.length > 0) {
+        this.acceptHistoryWindow(records, getBoolean(value, 'hasMore') === true, true, false);
+      }
       this.applySessionProjections(value);
       this.followLastSeq = maxSeqOfRecords(records);
       this.followResyncs = 0;
@@ -3782,6 +3770,9 @@ export class SessionHub {
           return;
         }
         this.followLastSeq = frameSeq;
+        if (this.historyWindow !== undefined && frameSeq > this.historyWindow.last) {
+          this.historyWindow.last = frameSeq;
+        }
       }
       // E112：一条事件可能展开成多条（消息 + 夹带的工具调用）
       const projected: TrajectoryItem[] = projectWireRecords(value);
@@ -4640,173 +4631,149 @@ export class SessionHub {
     }
   }
 
-  /**
-   * 读取**消息反馈**（E253：`messageFeedback/list`，契约 `{sessionId}` → `{items}`）。
-   *
-   * 会话范围（同族规则：`sessionId` 必带）。形状按契约是 `{items:[…]}`；不中就把真实顶层键记账、不猜。
-   * 失败与空是两件事：**"没有反馈"是正常空态**，"读失败"要如实说原因。
-   */
-  async refreshFeedback(): Promise<void> {
-    const scope: string = this.selectedSessionId;
-    if (!this.unaryReady || scope.length === 0) {
-      this.feedbackRows = [];
-      this.feedbackFor = '';
-      this.notify();
-      return;
-    }
-    const inner: Record<string, Object> = {};
-    inner['sessionId'] = scope;
-    const args: Object | undefined = argsFor(MESSAGE_FEEDBACK_LIST_ENDPOINT, inner as Object);
-    if (args === undefined) {
-      this.record('messageFeedback/list 不在兼容上表');
-      return;
-    }
-    const result: RpcResult = await this.conn.call(MESSAGE_FEEDBACK_LIST_ENDPOINT, args);
-    if (!result.ok) {
-      const f = result.error;
-      this.record('messageFeedback/list fail ' + (f === undefined ? 'unknown' : f.code));
-      return;
-    }
-    // 回包可能晚于一次切会话：只接受仍对应当前会话的结果
-    if (this.selectedSessionId !== scope) {
-      return;
-    }
-    const rows: FeedbackRow[] | undefined = feedbackFromReply(result.value);
-    if (rows === undefined) {
-      const keys: string = result.value === undefined
-        ? '(空回复)' : Object.keys(result.value as Record<string, Object>).join(', ');
-      this.record('messageFeedback/list shape unknown keys=' + keys);
-      return;
-    }
+  private feedbackSession(): boolean {
+    return this.unaryReady && this.selectedSessionId.length > 0 && !this.selectedSubagentParentId &&
+      !this.archivedIds.includes(this.selectedSessionId) && this.sessions.some((row: SessionListItem): boolean =>
+        row.id === this.selectedSessionId && !row.origin && !row.parentSessionId);
+  }
+
+  private currentFeedbackRevision(): number {
+    return this.feedbackOwner === this.activity && this.feedbackHost === this.hostRevision &&
+      this.feedbackFor === this.selectedSessionId && this.feedbackSession() ? this.feedbackRevision : -1;
+  }
+
+  private setFeedbackRows(rows: FeedbackRow[]): void {
     this.feedbackRows = rows;
-    this.feedbackFor = scope;
-    this.record('messageFeedback/list ok ' + rows.length);
-    this.notify();
+    this.feedbackFor = this.selectedSessionId;
+    this.feedbackOwner = this.activity;
+    this.feedbackHost = this.hostRevision;
+    const ratings: Map<string, string> = new Map<string, string>();
+    for (const row of rows) { ratings.set(row.messageId, row.rating); }
+    this.feedbackRatings = ratings;
   }
 
-  /** 查某条消息的反馈（E253：界面按 messageId 取；没有则返回 undefined） */
-  feedbackOf(messageId: string): FeedbackRow | undefined {
-    for (let i = 0; i < this.feedbackRows.length; i++) {
-      if (this.feedbackRows[i].messageId === messageId) {
-        return this.feedbackRows[i];
+  /** 只读取投影。先使旧列表失效，不能把读取失败当成“当前没有标记”。 */
+  async refreshFeedback(): Promise<void> {
+    if (this.feedbackWriter === this.activity) { return; }
+    const owner = this.activity;
+    const host = this.hostRevision;
+    const scope = this.selectedSessionId;
+    const read = ++this.feedbackRevision;
+    this.feedbackOwner = undefined;
+    this.feedbackRows = [];
+    this.feedbackRatings = new Map<string, string>();
+    if (!this.feedbackSession()) { this.notify(); return; }
+    const request: Record<string, Object> = { 'sessionId': scope };
+    const args = argsFor(MESSAGE_FEEDBACK_LIST_ENDPOINT, request);
+    if (args === undefined) { this.notify(); return; }
+    try {
+      const result = await this.conn.call(MESSAGE_FEEDBACK_LIST_ENDPOINT, args, { allowAuthRetry: false });
+      if (host !== this.hostRevision || owner !== this.activity || scope !== this.selectedSessionId ||
+        read !== this.feedbackRevision) { return; }
+      if (result.ok && getBoolean(result.value, 'ok') === true) {
+        const rows = feedbackFromReply(getRecord(result.value, 'value'));
+        if (rows !== undefined) { this.setFeedbackRows(rows); }
       }
+    } catch (err) {
+      // 反馈正文及服务器错误信息都不写日志。
+    } finally {
+      if (owner === this.activity && read === this.feedbackRevision) { this.notify(); }
     }
-    return undefined;
   }
 
-  /**
-   * 写入/替换某条助手消息的反馈（E253：`messageFeedback/put`）。
-   *
-   * 契约：`{sessionId, messageId, rating, note?, category?}`——上游注释是
-   * *"Create or replace feedback for one assistant message"*，所以同一个 messageId 再写就是**替换**。
-   * `note` 为空串时**不带上该字段**（契约里它是可选，空白由上游记为"无"）。
-   */
-  /**
-   * 写入/替换某条助手消息的反馈。
-   *
-   * @param category 契约里的可选取值（`task-result` / `instruction-following` / `product-interaction` /
-   *   `service-stability` / `resource-cost` / `security-privacy-permission` / `other`）。
-   *   空串 = 未分类（缺省即不分类，与契约一致），此时**不发这个字段**而不是发空串——
-   *   空串不是合法取值，发出去只会换来 `arguments-invalid`。
-   */
+  feedbackOf(messageId: string): FeedbackRow | undefined {
+    if (this.currentFeedbackRevision() < 0) { return undefined; }
+    const row = this.feedbackRows.find((item: FeedbackRow): boolean => item.messageId === messageId);
+    if (row === undefined) { return undefined; }
+    return { messageId: row.messageId, rating: row.rating, note: row.note, category: row.category, version: row.version };
+  }
+
+  /** 手机仅接受确认时仍然指向弹窗原消息和原版本的操作，包括撤回。 */
+  async submitFeedback(sessionId: string, row: FeedbackRow, observedRevision: number,
+    confirmed: boolean, withdraw: boolean = false): Promise<ActionNotice> {
+    if (confirmed !== true) { return notice('feedback.cancelled'); }
+    return this.writeFeedback(sessionId, row, observedRevision, withdraw);
+  }
+
+  /** 兼容其它壳已确认的主动操作。不可把轨迹行号冒充消息 ID。 */
   async putFeedback(messageId: string, rating: string, note: string, category: string = ''): Promise<ActionNotice> {
-    if (!this.unaryReady) {
-      return noticeWith('offline', 'action', 'messageFeedback.put');
-    }
-    const scope: string = this.selectedSessionId;
-    if (scope.length === 0) {
-      return notice('feedback.needs-session');
-    }
-    if (messageId.length === 0 || rating.length === 0) {
-      return notice('feedback.incomplete');
-    }
-    const inner: Record<string, Object> = {};
-    inner['sessionId'] = scope;
-    inner['messageId'] = messageId;
-    inner['rating'] = rating;
-    if (note.length > 0) {
-      inner['note'] = note;
-    }
-    if (category.length > 0) {
-      inner['category'] = category;
-    }
-    /*
-     * `ifVersion` 是契约里的必填（乐观并发）——"值为观察到的版本，或 `null` 表示要求原本不存在"。
-     * E254 曾把它记成"编码待宿主确认"；**现已按上游源码核对确认**
-     * （`@deepseek-ai/dsh-message-feedback/lib/types/types.d.ts` 的 `MessageFeedbackPutRequest`）：
-     *   `readonly ifVersion: MessageFeedbackVersion | null`，
-     *   `MessageFeedbackVersion = Branded<'MessageFeedbackVersion'>`（即字符串）。
-     * 我们**能表达**的是"已有反馈 ⇒ 回传它的 version"；"要求原本不存在"（`null`）需要
-     * 空值编码，而 ArkTS 的 `Record<string, Object>` 表达不了 null ⇒ 仍按能表达的方式发：
-     * 新建时**不带**该字段（而不是发空串——空串不是合法 token，只会换来 `arguments-invalid`）。
-     */
-    const known: FeedbackRow | undefined = this.feedbackOf(messageId);
-    if (known !== undefined && known.version.length > 0) {
-      inner['ifVersion'] = known.version;
-    }
-    const args: Object | undefined = argsFor(MESSAGE_FEEDBACK_PUT_ENDPOINT, inner as Object);
-    if (args === undefined) {
-      return noticeWith('contract.missing', 'endpoint', MESSAGE_FEEDBACK_PUT_ENDPOINT);
-    }
-    const result: RpcResult = await this.conn.call(MESSAGE_FEEDBACK_PUT_ENDPOINT, args);
-    if (!result.ok) {
-      const f = result.error;
-      const code: string = f === undefined ? 'unknown' : f.code;
-      const why: string = friendlyFailure(code, f === undefined ? '' : f.message);
-      this.record('messageFeedback/put fail ' + code + ' ' + (f === undefined ? '' : f.message));
-      return noticeWith('feedback.failed', 'reason', why);
-    }
-    this.record('messageFeedback/put ok ' + messageId.substring(0, 12) + ' ' + rating);
-    await this.refreshFeedback();
-    return noticeWith('feedback.saved', 'rating', rating);
+    if (this.mobileAttachmentScoped || /^ev-\d+$/.test(messageId)) { return notice('feedback.incomplete'); }
+    const version = this.feedbackOf(messageId)?.version ?? '';
+    const row: FeedbackRow = { messageId: messageId, rating: rating, note: note, category: category, version: version };
+    return this.writeFeedback(this.selectedSessionId, row, this.currentFeedbackRevision(), false);
   }
 
-  /**
-   * 撤回某条消息的反馈（官方 `ui-message-feedback` 的 withdraw；§10 要求的闭环最后一步）。
-   *
-   * 【为什么必须带 ifVersion】按上游源码核对（同文件的 `MessageFeedbackDeleteRequest`）：
-   * `ifVersion: MessageFeedbackVersion`（**必填、不可为 null**），语义是"观察到该条目当时的版本"。
-   * 上游对该字段的注释还有一条关键信息：*"ignored when the item is already absent"* ⇒ **删除是幂等的**，
-   * 重复撤回安全（`MessageFeedbackDeleteValue.absent === true` 是稳定后置条件）。
-   *
-   * 我们**只撤回本地已读到 version 的那条**；没读到（或 version 为空）时如实返回原因，
-   * **不猜一个版本号去删**——猜错就是删掉别人/别的状态的记录。
-   */
   async clearFeedback(messageId: string): Promise<ActionNotice> {
-    if (!this.unaryReady) {
-      return noticeWith('offline', 'action', 'messageFeedback.delete');
+    if (this.mobileAttachmentScoped || /^ev-\d+$/.test(messageId)) { return notice('feedback.incomplete'); }
+    const row = this.feedbackOf(messageId);
+    if (row === undefined) { return notice('feedback.no-version'); }
+    return this.writeFeedback(this.selectedSessionId, row, this.currentFeedbackRevision(), true);
+  }
+
+  private async writeFeedback(scope: string, row: FeedbackRow, revision: number, withdraw: boolean): Promise<ActionNotice> {
+    const id = row.messageId;
+    const owner = this.activity;
+    const host = this.hostRevision;
+    if (!id || !scope || scope !== this.selectedSessionId || revision < 0 || this.feedbackWriter === owner ||
+      !this.trajectoryList.some((item: TrajectoryItem): boolean => item.feedbackMessageId === id &&
+        item.kind === TrajectoryKind.MESSAGE && item.speaker === Speaker.ASSISTANT && !item.internal && !item.streaming)) {
+      return notice('feedback.unavailable');
     }
-    const scope: string = this.selectedSessionId;
-    if (scope.length === 0) {
-      return notice('feedback.needs-session');
+    if (this.currentFeedbackRevision() !== revision || (this.feedbackOf(id)?.version ?? '') !== row.version) {
+      return notice('feedback.conflict');
     }
-    if (messageId.length === 0) {
-      return notice('feedback.incomplete');
+    if (withdraw && !row.version) { return notice('feedback.unavailable'); }
+    const request: FeedbackWriteRequest = { sessionId: scope, messageId: id, ifVersion: row.version || null };
+    if (!withdraw) {
+      if ((row.rating !== 'positive' && row.rating !== 'negative') || (row.category &&
+        !FEEDBACK_CATEGORIES.some((item: FeedbackCategory): boolean => item.id === row.category))) {
+        return notice('feedback.unavailable');
+      }
+      const note = row.note.trim();
+      if (note && new util.TextEncoder().encodeInto(note).length > 8192) {
+        return notice('feedback.note-too-large');
+      }
+      request.rating = row.rating;
+      if (row.category) { request.category = row.category; }
+      if (note) { request.note = note; }
     }
-    const known: FeedbackRow | undefined = this.feedbackOf(messageId);
-    if (known === undefined || known.version.length === 0) {
-      // 没有版本就无法 CAS：这是"读不到状态"，不是"宿主拒绝了"
-      return noticeWith('feedback.no-version', 'messageId', messageId.substring(0, 12));
+    const endpoint = withdraw ? MESSAGE_FEEDBACK_DELETE_ENDPOINT : MESSAGE_FEEDBACK_PUT_ENDPOINT;
+    const args = argsFor(endpoint, request);
+    if (args === undefined) { return notice('feedback.unavailable'); }
+    this.feedbackWriter = owner;
+    const write = ++this.feedbackRevision;
+    try {
+      const result = await this.conn.call(endpoint, args, { allowAuthRetry: false });
+      if (host !== this.hostRevision || owner !== this.activity || scope !== this.selectedSessionId ||
+        write !== this.currentFeedbackRevision()) { return notice('feedback.unavailable'); }
+      if (!result.ok) { return notice('feedback.failed'); }
+      const error = getRecord(result.value, 'error');
+      const ok = getBoolean(result.value, 'ok');
+      const conflict = ok === false && getString(error, 'code') === 'version-conflict';
+      if (!conflict && ok !== true) {
+        return notice(getString(error, 'code') === 'note-too-large' ? 'feedback.note-too-large' : 'feedback.failed');
+      }
+      const value = getRecord(result.value, 'value');
+      const remove = conflict ? getField(error, 'current') === null : withdraw;
+      const next = this.feedbackRows.filter((item: FeedbackRow): boolean => item.messageId !== id);
+      if (!remove) {
+        const saved = feedbackRow(conflict ? getRecord(error, 'current') : value);
+        if (saved === undefined || saved.messageId !== id || (!conflict && saved.rating !== request.rating)) {
+          return notice('feedback.failed');
+        }
+        next.push(saved);
+      } else if (!conflict && getBoolean(value, 'absent') !== true) {
+        return notice('feedback.failed');
+      }
+      this.setFeedbackRows(next);
+      if (conflict) { return notice('feedback.conflict'); }
+      return withdraw ? notice('feedback.withdrawn') : noticeWith('feedback.saved', 'rating', row.rating);
+    } catch (err) {
+      return notice('feedback.failed');
+    } finally {
+      if (this.feedbackWriter === owner) { this.feedbackWriter = undefined; }
+      if (owner === this.activity && host === this.hostRevision) { this.notify(); }
     }
-    const inner: Record<string, Object> = {};
-    inner['sessionId'] = scope;
-    inner['messageId'] = messageId;
-    inner['ifVersion'] = known.version;
-    const args: Object | undefined = argsFor(MESSAGE_FEEDBACK_DELETE_ENDPOINT, inner as Object);
-    if (args === undefined) {
-      return noticeWith('contract.missing', 'endpoint', MESSAGE_FEEDBACK_DELETE_ENDPOINT);
-    }
-    const result: RpcResult = await this.conn.call(MESSAGE_FEEDBACK_DELETE_ENDPOINT, args);
-    if (!result.ok) {
-      const f = result.error;
-      const code: string = f === undefined ? 'unknown' : f.code;
-      const why: string = friendlyFailure(code, f === undefined ? '' : f.message);
-      this.record('messageFeedback/delete fail ' + code + ' ' + (f === undefined ? '' : f.message));
-      return noticeWith('feedback.failed', 'reason', why);
-    }
-    this.record('messageFeedback/delete ok ' + messageId.substring(0, 12));
-    await this.refreshFeedback();
-    return notice('feedback.withdrawn');
   }
 
   /** 从"提供方目录"类端点取名字数组；形状不识别时返回空数组并记账（不猜） */
@@ -5199,49 +5166,26 @@ export class SessionHub {
     return { ok: true, name: uploaded.file.name, reason: '' };
   }
 
-  /**
-   * 把 Host 侧的工作区文件投喂成附件。
-   *
-   * 路径是「读整文件字节 → 上传拿回执」，而不是「把路径塞进提示词」：
-   * 上游的提示词里附件只有两种载体（内联 base64 图片 / 上传回执），
-   * **没有**「引用一个 Host 路径」这种形式。发一个路径字符串只会变成普通文本，
-   * 用户以为把文件给了 agent，实际只给了一个文件名。
-   *
-   * 用 `readAll` 而不是 `read`：后者只返回 UTF-8 文本（非文本直接拒绝），
-   * 拿不到可上传的字节；`readAll` 返回完整 base64。
-   */
+  /** 用户在当前工作区文件树上明确选择附件。浏览范围和会话不一致时不跨会话转发。 */
   async attachWorkspaceFile(path: string, name: string, bytes: number): Promise<AttachOutcome> {
-    const scope: string = this.fileTreeFor.length > 0 ? this.fileTreeFor : this.selectedSessionId;
-    if (scope.length === 0) {
-      return { ok: false, name: name, reason: '尚未确定文件浏览的作用域（请先选一个工作区）。' };
-    }
-    if (!this.unaryReady) {
-      return { ok: false, name: name, reason: '当前离线，无法读取与上传文件。' };
+    const browser: WorkspaceFileBrowser | undefined = this.fileBrowser;
+    if (browser === undefined || browser.scope !== this.selectedSessionId || !browser.valid() ||
+      (this.mobileAttachmentScoped && (browser.preview?.path !== path || browser.preview.note.length > 0))) {
+      return { ok: false, name: name, reason: '请先在当前会话的工作区选择文件。' };
     }
     if (bytes > MAX_ATTACHMENT_BYTES) {
-      return {
-        ok: false, name: name,
-        reason: `文件超过端侧附件上限（${bytes} 字节 > ${MAX_ATTACHMENT_BYTES} 字节），请改用更小的文件。`
-      };
+      return { ok: false, name: name, reason: '文件超过端侧附件上限，请改用更小的文件。' };
     }
-    const payload: Object | undefined = workspaceReadAllPayload(scope, path);
-    if (payload === undefined) {
-      return { ok: false, name: name, reason: '该 Host 不提供整文件读取端点（兼容面上表里没有它）。' };
+    try {
+      const content: WorkspaceBytesWire | undefined = await browser.attachment(path, name, MAX_ATTACHMENT_BYTES);
+      if (browser !== this.fileBrowser || !browser.valid() || content === undefined ||
+        (this.mobileAttachmentScoped && browser.preview?.path !== path)) {
+        return { ok: false, name: name, reason: '无法确认完整的 UTF-8 文本原件，请刷新后重试或选择本地文件。' };
+      }
+      return await this.attachLocalFile(name, content.data, content.bytes, '');
+    } catch (err) {
+      return { ok: false, name: name, reason: '主机无法读取该文件。' };
     }
-    const result: RpcResult = await this.conn.call(workspaceReadAllEndpoint(), payload);
-    if (!result.ok) {
-      const code: string = result.error === undefined ? 'unknown' : result.error.code;
-      this.record(`ws readAll fail ${code}`);
-      return { ok: false, name: name, reason: friendlyWorkspaceFailure(code, result.error === undefined ? '' : result.error.message) };
-    }
-    const content: WorkspaceBytesWire | undefined = projectWorkspaceBytes(result.value);
-    if (content === undefined) {
-      // 没有字节就不能上传。**不能**用一个空 base64 顶上：
-      // 那会产生一个 0 字节的附件，而用户以为文件已经带上。
-      this.record('ws readAll ok 但无 data');
-      return { ok: false, name: name, reason: 'Host 未返回文件内容（回复里没有 data）。' };
-    }
-    return await this.attachLocalFile(name, content.data, content.bytes, '');
   }
 
   /** 移除一个待发附件（只影响当前会话的本地列表；Host 侧的回执会自然过期） */
@@ -5437,6 +5381,60 @@ export class SessionHub {
 
   newPromptId(): string {
     return mintRequestId();
+  }
+
+  private retryableFailure(): number {
+    const sessionId = this.selectedSessionId;
+    const activity = this.activity;
+    if (activity.retryFailureSeq < 0 || activity.retryPending || !activity.retryInboxClear ||
+      !this.unaryReady || this.phase !== HubPhase.LIVE || !this.controlReady || this.historyLoading ||
+      !sessionId || this.selectedSubagentParentId.length > 0 || this.running || activity.queued.length > 0 ||
+      this.attachmentList.length > 0 || this.outboxList.length > 0 || this.archivedIds.includes(sessionId) ||
+      this.pendingList.some((item: PendingItem): boolean => !item.sessionId || item.sessionId === sessionId)) {
+      return -1;
+    }
+    const current = this.sessions.find((row: SessionListItem): boolean => row.id === sessionId);
+    return current !== undefined && !current.running && current.origin !== 'subagent' ? activity.retryFailureSeq : -1;
+  }
+
+  /** 仅响应用户对指定失败的点击。原生输入栏另行确认没有草稿、上传或正在提交的输入。 */
+  async retryGeneration(sessionId: string, failureSeq: number, inputClear: boolean): Promise<boolean> {
+    if (!inputClear || sessionId !== this.selectedSessionId || !Number.isSafeInteger(failureSeq) ||
+      failureSeq < 0 || this.retryableFailure() !== failureSeq) {
+      return false;
+    }
+    const owner = this.activity;
+    const host = this.hostRevision;
+    const epoch = this.followEpoch;
+    // 回执丢失后同一失败的再次点击复用请求 ID。空数组是 Host 的继续协议，禁止附带旧消息或附件。
+    if (!owner.retryRequestId) { owner.retryRequestId = this.newPromptId(); }
+    const empty: PromptContentPart[] = [];
+    const args = promptPayload(owner.retryRequestId, sessionId, PromptMode.QUEUE, empty, '');
+    if (args === undefined) { return false; }
+    owner.retryPending = true;
+    this.notify();
+    try {
+      const result = await this.conn.call(SESSION_PROMPT_ENDPOINT, args, { allowAuthRetry: false });
+      if (host !== this.hostRevision || epoch !== this.followEpoch || owner !== this.activity ||
+        sessionId !== this.selectedSessionId || !result.ok || !projectSessionPrompt(result.value).accepted) {
+        return false;
+      }
+      // 先到的 control 或 follow 可以已经开始甚至结束下一轮，不能被迟到回执重新置为运行中。
+      if (owner.retryFailureSeq === failureSeq) {
+        owner.retireRetry(failureSeq);
+        if (!this.running) {
+          this.captureRunStart('');
+          this.running = true;
+          this.startRunWatch();
+        }
+      }
+      return true;
+    } catch (err) {
+      return false;
+    } finally {
+      owner.retryPending = false;
+      if (this.activity === owner) { this.notify(); }
+    }
   }
 
   /** 首页重试沿用原会话和独立的附件清单，未送达时由首页保管，避免同时进离线队列。 */
@@ -6291,31 +6289,38 @@ export interface FeedbackRow {
   version: string;
 }
 
-/** 从 `messageFeedback/list` 的回复取反馈行（`{items:[…]}`；缺 id 的行跳过——id 是写入的键） */
+interface FeedbackWriteRequest {
+  sessionId: string;
+  messageId: string;
+  ifVersion: string | null;
+  rating?: string;
+  note?: string;
+  category?: string;
+}
+
+function feedbackRow(value: Object | undefined): FeedbackRow | undefined {
+  const messageId = getString(value, 'messageId');
+  const rating = getString(value, 'rating');
+  const version = getString(value, 'version');
+  if (!messageId || !version || (rating !== 'positive' && rating !== 'negative')) { return undefined; }
+  return {
+    messageId: messageId, rating: rating, version: version,
+    note: getString(value, 'note') ?? '', category: getString(value, 'category') ?? ''
+  };
+}
+
 function feedbackFromReply(value: Object | undefined): FeedbackRow[] | undefined {
-  if (value === undefined) {
-    return undefined;
+  const items = getArray(value, 'items');
+  if (items === undefined) { return undefined; }
+  const rows: FeedbackRow[] = [];
+  const seen: Set<string> = new Set<string>();
+  for (const item of items) {
+    const row = feedbackRow(item);
+    if (row === undefined || seen.has(row.messageId)) { return undefined; }
+    seen.add(row.messageId);
+    rows.push(row);
   }
-  const raw: Object[] | undefined = getArray(value, 'items');
-  if (raw === undefined) {
-    return undefined;
-  }
-  const out: FeedbackRow[] = [];
-  for (let i = 0; i < raw.length; i++) {
-    const one: Object = raw[i];
-    const messageId: string = getString(one, 'messageId') ?? '';
-    if (messageId.length === 0) {
-      continue;
-    }
-    out.push({
-      messageId: messageId,
-      rating: getString(one, 'rating') ?? '',
-      note: getString(one, 'note') ?? '',
-      category: getString(one, 'category') ?? '',
-      version: getString(one, 'version') ?? ''
-    });
-  }
-  return out;
+  return rows;
 }
 
 export function projectWireRecord(record: Object): TrajectoryItem | undefined {
@@ -6393,6 +6398,14 @@ export function projectWireRecord(record: Object): TrajectoryItem | undefined {
     }
   }
   const model: ResolvedSlot = resolveSlot(data, shape, ContentSlot.MODEL);
+  if (eventType === 'assistant/message' && getString(event, 'surfaceOp') === 'append' &&
+    !item.internal && !item.streaming && item.body.trim().length > 0) {
+    const message = getRecord(data, 'message');
+    const messageId = getString(message, 'id');
+    if (messageId && (getArray(message, 'content')?.length ?? 0) > 0) {
+      item.feedbackMessageId = messageId;
+    }
+  }
   if (model.found) {
     item.model = asText(model.value);
   }
@@ -6504,21 +6517,40 @@ function projectHistory(records: Object[] | undefined): TrajectoryItem[] {
   return items;
 }
 
-/** 两个窗口只有在旧尾与新头的 ID 逐条对齐时才能拼接。重叠部分一律采用实时内容。 */
+/** 记录窗口只接受按序完整的持久事件，不能由投影后的可见行数推导游标。 */
+function historyWindowOf(records: Object[], more: boolean): HubHistoryWindow | undefined {
+  if (records.length === 0) { return undefined; }
+  let first: number = -1;
+  for (let i: number = 0; i < records.length; i++) {
+    const record: Object = records[i];
+    if (getString(record, 'type') !== 'event') { return undefined; }
+    const event: Object | undefined = getRecord(record, 'event');
+    if (event === undefined) { return undefined; }
+    const seq: number = getNumber(event, 'seq') ?? -1;
+    if (i === 0) { first = seq; }
+    if (!Number.isSafeInteger(seq) || seq < 0 || seq !== first + i) { return undefined; }
+  }
+  return { first: first, last: first + records.length - 1, hasMore: more && first > 0, loading: false, failed: false };
+}
+
+/** 调用方已核验日志窗口相邻或重叠。跨页同一工具的调用/结果共享 ID，必须落在原调用位置。 */
 function historyWithPrefix(older: TrajectoryItem[], live: TrajectoryItem[]): TrajectoryItem[] {
-  if (live.length === 0 || older.length === 0) {
-    return live;
+  if (older.length === 0) { return live; }
+  if (live.length === 0) { return older; }
+  const output: TrajectoryItem[] = older.slice();
+  const positions: Map<string, number> = new Map<string, number>();
+  for (let i: number = 0; i < older.length; i++) {
+    positions.set(older[i].id, i);
   }
-  const start: number = indexOfItem(older, live[0].id);
-  if (start <= 0 || start + live.length < older.length) {
-    return live;
-  }
-  for (let i: number = start; i < older.length; i++) {
-    if (older[i].id !== live[i - start].id) {
-      return live;
+  for (const item of live) {
+    const at: number | undefined = positions.get(item.id);
+    if (at === undefined) {
+      output.push(item);
+    } else {
+      output[at] = item.callId ? mergeTrajectoryItem(output[at], item) : item;
     }
   }
-  return older.slice(0, start).concat(live);
+  return output;
 }
 
 function appendOrMerge(items: TrajectoryItem[], incoming: TrajectoryItem): void {
@@ -6530,94 +6562,6 @@ function appendOrMerge(items: TrajectoryItem[], incoming: TrajectoryItem): void 
   items[at] = mergeTrajectoryItem(items[at], incoming);
 }
 
-/**
- * 在文件树里找一个节点（深度优先）。
- *
- * 为什么按路径找而不是持有节点引用：ArkUI 的 `@State` 在更新时**复制数组**
- * （`this.fileNodes = next`），旧引用会指向被替换掉的旧树。
- * 按路径查找与「树被重建过几次」无关，因此不会拿到失效引用。
- */
-function findNode(nodes: FileNode[], path: string): FileNode | undefined {
-  for (let i = 0; i < nodes.length; i++) {
-    if (nodes[i].path === path) {
-      return nodes[i];
-    }
-    const hit: FileNode | undefined = findNode(nodes[i].children, path);
-    if (hit !== undefined) {
-      return hit;
-    }
-  }
-  return undefined;
-}
-
-/** 不可变替换：返回一棵把 `path` 处节点换成 `next` 的新树。 */
-function replaceNode(nodes: FileNode[], path: string, next: FileNode): FileNode[] {
-  const out: FileNode[] = [];
-  for (let i = 0; i < nodes.length; i++) {
-    const node: FileNode = nodes[i];
-    if (node.path === path) {
-      out.push(next);
-      continue;
-    }
-    if (node.children.length === 0) {
-      out.push(node);
-      continue;
-    }
-    out.push({
-      name: node.name, path: node.path, kind: node.kind, size: node.size,
-      modifiedAt: node.modifiedAt, loaded: node.loaded,
-      children: replaceNode(node.children, path, next), deliverable: node.deliverable
-    });
-  }
-  return out;
-}
-
-/** 展开：挂上子节点并标记已加载。 */
-function expandNode(node: FileNode, children: FileNode[]): FileNode {
-  return {
-    name: node.name, path: node.path, kind: node.kind, size: node.size,
-    modifiedAt: node.modifiedAt, loaded: true, children: children, deliverable: node.deliverable
-  };
-}
-
-/**
- * 折叠：**保留**已加载的子节点。
- *
- * 保留的理由：折叠只是视觉状态，丢弃子节点会让再次展开又打一次 RPC；
- * 而 `loaded` 已经表达了「拉过了」，清空它等于把一次成功的结果扔掉。
- */
-function collapseNode(node: FileNode): FileNode {
-  return {
-    name: node.name, path: node.path, kind: node.kind, size: node.size,
-    modifiedAt: node.modifiedAt, loaded: node.loaded, children: node.children,
-    deliverable: node.deliverable
-  };
-}
-
-/**
- * 文件读取失败的上游错误码 → 用户可读理由。
- *
- * 上游对不可预览的文件是**明确拒绝**（D2b §2.3），拒绝理由本身就是给用户的信息；
- * 但要翻译成「发生了什么 + 可以做什么」，而不是把错误码抛到界面上（D3 §4 文案纪律）。
- */
-function friendlyWorkspaceFailure(code: string, message: string): string {
-  if (code === 'workspace-file/not-text') {
-    return '二进制文件（非 UTF-8 文本），端侧不预览。可在 Host 侧用工具读取。';
-  }
-  if (code === 'workspace-file/too-large') {
-    return '文件超过 Host 的单页上限，端侧不预览。可在 Host 侧用工具分段读取。';
-  }
-  if (code === 'workspace-file/not-regular-file') {
-    return '不是一个普通文件（可能是目录或符号链接），无法预览。';
-  }
-  if (code === 'workspace-file/not-found') {
-    return '文件不存在或已被移动。';
-  }
-  if (code === 'workspace-file/outside-workspace') {
-    return '该路径在会话工作区之外，Host 拒绝访问。';
-  }
-  return message.length > 0 ? `读取失败：${message}（${code}）` : `读取失败：${code}`;
-}
 
 /** 形状表里一个槽位的解析结果 */
 interface ResolvedSlot {

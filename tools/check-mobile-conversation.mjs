@@ -22,7 +22,7 @@ function block(source, start, end) {
 }
 
 function fixture(shell, data, helperSource = helpers) {
-  const logic = ['applySnapshot', 'conversationEntries', 'pendingForSelected',
+  const logic = ['applySnapshot', 'selectedSession', 'conversationEntries', 'pendingForSelected',
     'usageSpeed', 'usageCacheRate', 'requestedPlanRevision', 'foldableTurn', 'activeWork', 'turnIsFolded', 'toggleTurnSteps', 'visibleReply', 'finalReply', 'jumpChatTurn',
     'rebuildConversationRows', 'findSettingItem', 'settingTextValue', 'syncChatTypography', 'onAppForeground',
     'imeLayoutOpen', 'syncRootKeyboardOpen', 'onComposerKeyboardChanged', 'scrollConversationToBottomNow', 'scrollConversationToBottom']

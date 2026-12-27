@@ -17,14 +17,14 @@ function extract(source, pattern) {
 }
 function compile(source) {
   assert.match(source, /pressPrefetch: HubPressPrefetchEntry \| undefined = undefined;/);
-  assert.match(source, /const adopted: HubPressPrefetchEntry \| undefined = this\.takePressPrefetch\(sessionId, cursor\);/);
+  assert.match(source, /const adopted: HubPressPrefetchEntry \| undefined = subagent === undefined\s*\? this\.takePressPrefetch\(sessionId, cursor\) : undefined;/);
   const methods = ['selectSession', 'selectSubagent', 'openFollowSession', 'cancelFollow', 'bindMobileHost',
-    'finishHistoryLoading', 'refreshTrajectoryByPage', 'handleFollowFrame', 'requestFollowResync',
+    'finishHistoryLoading', 'refreshTrajectoryByPage', 'acceptHistoryWindow', 'handleFollowFrame', 'requestFollowResync',
     'reopenSelectedFollow', 'prefetchSessionOnPress', 'cancelPressPrefetch', 'dropPressPrefetch',
     'clearPressPrefetchTimer', 'isPressPrefetchExpired', 'startPressPrefetch', 'finishPressPrefetch',
     'takePressPrefetch'].map(name => extract(source,
     new RegExp('^  (?:private )?(?:async )?' + name + '\\([\\s\\S]*?^  \\}', 'm')));
-  const helpers = ['projectHistory', 'historyWithPrefix', 'maxSeqOfRecords', 'appendOrMerge']
+  const helpers = ['projectHistory', 'historyWindowOf', 'historyWithPrefix', 'maxSeqOfRecords', 'appendOrMerge']
     .map(name => extract(source, new RegExp('^function ' + name + '\\([\\s\\S]*?^\\}', 'm')));
   helpers.push(extract(trajectory, /function indexOfItem\([\s\S]*?^\}/m));
   const constants = ['PAGE_FALLBACK_INTERVAL_MS', 'PAGE_MAX_MESSAGES', 'FOLLOW_MAX_MESSAGES',
@@ -50,7 +50,7 @@ function fixture(code, { cursors = { A: 199, B: 7 }, stream = true, start = 1000
       return id;
     },
     clearTimeout(id) { timers.delete(id); },
-    getArray: field, getRecord: field, getString: field, getNumber: field,
+    getArray: field, getRecord: field, getString: field, getNumber: field, getBoolean: field,
     SESSION_FOLLOW_ENDPOINT: 'follow', argsFor: (_, args) => args, EVENT_TURN_END: 'turn/end',
     followSubagentAddress: (parentSessionId, childSessionId, mode) =>
       ({ kind: 'subagent', parentSessionId, childSessionId, mode }),

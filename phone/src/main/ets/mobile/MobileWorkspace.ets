@@ -1,0 +1,466 @@
+/** 工作区浏览器仅在用户打开浮窗时挂载。使用独立数据源，避免流式回复触发目录更新。 */
+import { FrameCallback } from '@kit.ArkUI';
+import { formatBytes, NodeKind, PreviewKind } from 'appstate';
+import type { FileNode, FilePreview } from 'appstate';
+import { Light } from './MobileTheme';
+import { copyMobileText, MarkdownView } from './MarkdownView';
+import { RowListDataSource } from './MobileModels';
+import type { FileTreeRow } from './MobileModels';
+import { WebUiGlyph, WebUiIcon } from './WebUiIcon';
+
+function flattenVisible(nodes: FileNode[], depth: number, result: FileTreeRow[]): void {
+  for (let i = 0; i < nodes.length; i++) {
+    const node: FileNode = nodes[i];
+    result.push({ node: node, depth: depth });
+    if (node.kind === NodeKind.DIRECTORY && node.loaded && node.children.length > 0) {
+      flattenVisible(node.children, depth + 1, result);
+    }
+  }
+}
+
+function visibleFiles(rows: FileTreeRow[], query: string): FileTreeRow[] {
+  const key: string = query.trim().toLowerCase();
+  return key ? rows.filter((row: FileTreeRow): boolean => row.node.path.toLowerCase().includes(key)) : rows;
+}
+
+/** 行号来自服务器，保留空行和压入换行符以前的空格。 */
+function fileLines(text: string): string[] {
+  if (!text) {
+    return [];
+  }
+  const rows: string[] = text.split(/\r?\n/);
+  if (rows[rows.length - 1] === '') {
+    rows.pop();
+  }
+  return rows;
+}
+
+@Component
+export struct MobileWorkspaceBrowser {
+  @Prop @Watch('onListing') revision: number = 0;
+  @Prop @Watch('onFocusPath') focusPath: string = '';
+  @Prop focusLine: number = 0;
+  @Prop loading: boolean = false;
+  @Prop error: string = '';
+  @Prop truncated: boolean = false;
+  getRoots: () => FileNode[] = (): FileNode[] => [];
+  onChoose: (file: FileNode) => void = (_node: FileNode): void => {};
+  onRefresh: () => void = (): void => {};
+
+  @State private filter: string = '';
+  @State private shown: number = 0;
+  private controller: Scroller = new Scroller();
+  private rows: RowListDataSource<FileTreeRow> = new RowListDataSource<FileTreeRow>();
+  private all: FileTreeRow[] = [];
+  private focused: string = '';
+  private queryTimer: number = -1;
+
+  aboutToAppear(): void {
+    this.onListing();
+  }
+
+  aboutToDisappear(): void {
+    this.cancelSearch();
+  }
+
+  private cancelSearch(): void {
+    if (this.queryTimer >= 0) {
+      clearTimeout(this.queryTimer);
+      this.queryTimer = -1;
+    }
+  }
+
+  private onListing(): void {
+    this.all = [];
+    flattenVisible(this.getRoots(), 0, this.all);
+    this.applyFilter(false);
+  }
+
+  private onFocusPath(): void {
+    this.filter = '';
+    this.focused = '';
+    this.applyFilter(true);
+  }
+
+  private applyFilter(reset: boolean): void {
+    this.cancelSearch();
+    const items: FileTreeRow[] = visibleFiles(this.all, this.filter);
+    this.rows.setData(items);
+    this.shown = items.length;
+    if (items.length === 0) {
+      return;
+    }
+    if (this.focusPath && this.focused !== this.focusPath) {
+      const target: number = items.findIndex((row: FileTreeRow): boolean => row.node.path === this.focusPath);
+      if (target >= 0) {
+        this.focused = this.focusPath;
+        this.getUIContext().postFrameCallback(new FileFocusCallback((): void => {
+          if (this.rows.getData(target)?.node.path === this.focusPath) {
+            this.controller.scrollToIndex(target, false, ScrollAlign.CENTER);
+          }
+        }));
+        return;
+      }
+    }
+    if (reset) {
+      this.controller.scrollToIndex(0, false, ScrollAlign.START);
+    }
+  }
+
+  @Builder
+  FileRow(row: FileTreeRow) {
+    Row({ space: 10 }) {
+      if (row.node.kind === NodeKind.DIRECTORY) {
+        SymbolGlyph($r('sys.symbol.chevron_right'))
+          .fontSize(11)
+          .fontColor([Light.TEXT_TERTIARY])
+          .rotate({ angle: row.node.loaded ? 90 : 0 })
+          .animation({ duration: 160, curve: Curve.EaseOut })
+      } else {
+        Blank().width(11)
+      }
+      SymbolGlyph(row.node.kind === NodeKind.DIRECTORY ? $r('sys.symbol.folder') : $r('sys.symbol.doc_text'))
+        .fontSize(18)
+        .fontColor([row.node.kind === NodeKind.DIRECTORY || this.focusPath === row.node.path ? Light.ACCENT : Light.TEXT_SECONDARY])
+      Column({ space: 2 }) {
+        Text(row.node.name)
+          .fontSize(14)
+          .fontWeight(this.focusPath === row.node.path ? FontWeight.Medium : FontWeight.Regular)
+          .fontColor(this.focusPath === row.node.path ? Light.ACCENT : Light.TEXT)
+          .maxLines(2)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        if (this.filter && row.depth > 0) {
+          Text(row.node.path)
+            .fontSize(11)
+            .fontColor(Light.TEXT_TERTIARY)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start)
+      if (row.node.path === this.focusPath && row.node.kind === NodeKind.FILE) {
+        Text(this.focusLine > 0 ? $r('app.string.mobile_files_at_line', this.focusLine) : $r('app.string.mobile_files_read'))
+          .fontSize(12)
+          .fontColor(Light.ACCENT)
+      } else if (row.node.deliverable) {
+        Text($r('app.string.mobile_files_result'))
+          .fontSize(12)
+          .fontColor(Light.SUCCESS)
+      } else if (row.node.size > 0 && row.node.kind === NodeKind.FILE) {
+        Text(formatBytes(row.node.size))
+          .fontSize(11)
+          .fontColor(Light.TEXT_TERTIARY)
+      }
+    }
+    .width('100%')
+    .constraintSize({ minHeight: 46 })
+    .padding({ left: (this.filter ? 0 : Math.min(row.depth, 6) * 12) + 10, right: 12, top: 7, bottom: 7 })
+    .borderRadius(14)
+    .backgroundColor(this.focusPath === row.node.path ? Light.ACCENT_SOFT : Color.Transparent)
+    .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG) } })
+    .accessibilityGroup(true)
+    .onClick((): void => { this.onChoose(row.node); })
+  }
+
+  build() {
+    Column({ space: 9 }) {
+      Row({ space: 10 }) {
+        TextInput({ text: this.filter, placeholder: $r('app.string.mobile_files_filter') })
+          .height(42)
+          .layoutWeight(1)
+          .backgroundColor(Light.PRESS_BG)
+          .fontColor(Light.TEXT)
+          .placeholderColor(Light.TEXT_TERTIARY)
+          .fontSize(14)
+          .maxLength(160)
+          .onChange((text: string): void => {
+            this.filter = text;
+            this.cancelSearch();
+            this.queryTimer = setTimeout((): void => { this.applyFilter(true); }, 100);
+          })
+        Button($r('app.string.mobile_files_refresh'))
+          .height(42)
+          .fontSize(14)
+          .backgroundColor(Color.Transparent)
+          .fontColor(Light.ACCENT)
+          .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG) } })
+          .enabled(!this.loading)
+          .onClick((): void => { this.onRefresh(); })
+      }
+      .width('100%')
+      if (this.error || this.truncated) {
+        Text(this.error || $r('app.string.mobile_files_truncated'))
+          .width('100%')
+          .fontSize(13)
+          .fontColor(this.error ? Light.DANGER : Light.WARNING)
+      }
+      if (this.focusPath && !this.error) {
+        Text($r('app.string.mobile_files_confirm', this.focusPath))
+          .fontSize(13)
+          .lineHeight(19)
+          .fontColor(Light.TEXT_SECONDARY)
+          .width('100%')
+          .maxLines(3)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .copyOption(CopyOptions.LocalDevice)
+      }
+      if (this.loading) {
+        LoadingProgress().width(22).height(22).color(Light.ACCENT)
+      }
+      if (this.shown > 0) {
+        List({ space: 2, scroller: this.controller }) {
+          LazyForEach(this.rows, (row: FileTreeRow) => {
+            ListItem() {
+              this.FileRow(row)
+            }
+          }, (row: FileTreeRow): string => JSON.stringify([row.node.path, row.node.kind, row.node.loaded,
+            row.node.size, row.node.deliverable, this.filter.length > 0]))
+        }
+        .width('100%')
+        .layoutWeight(1)
+        .scrollBar(BarState.Auto)
+        .cachedCount(3)
+      } else if (!this.loading && !this.error) {
+        Text(this.filter ? $r('app.string.mobile_files_no_match') : $r('app.string.mobile_files_empty'))
+          .fontSize(14)
+          .fontColor(Light.TEXT_SECONDARY)
+          .layoutWeight(1)
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .padding({ left: 14, right: 14, bottom: 16 })
+  }
+}
+
+class FileFocusCallback extends FrameCallback {
+  private action: () => void;
+  constructor(action: () => void) {
+    super();
+    this.action = action;
+  }
+
+  onFrame(_frameTimeInNano: number): void {
+    this.action();
+  }
+}
+
+/** 文档和代码共用有界分页，只有完整 Markdown 页才允许切换为排版视图。 */
+@Component
+export struct MobileFileReader {
+  @Prop @Watch('onPage') page: FilePreview;
+  @Prop loading: boolean = false;
+  @Prop bodyFamily: string = '';
+  @Prop codeFamily: string = 'monospace';
+  onAttachFile: () => void = (): void => {};
+  @Prop attaching: boolean = false;
+  onPageRequest: (line: number) => void = (_line: number): void => {};
+  @State private markdown: boolean = false;
+  @State private lineCount: number = 0;
+  private rows: RowListDataSource<string> = new RowListDataSource<string>();
+  private controller: Scroller = new Scroller();
+  private live: boolean = false;
+
+  aboutToAppear(): void {
+    this.live = true;
+    this.onPage();
+  }
+
+  aboutToDisappear(): void {
+    this.live = false;
+  }
+
+  private canRender(): boolean {
+    return this.page.kind === PreviewKind.MARKDOWN && !this.page.truncated && (this.page.startLine ?? 1) === 1
+      && this.page.text.length > 0 && this.page.text.length <= 48000;
+  }
+
+  private lineNumber(index: number): number {
+    return index + (this.page.startLine ?? 1);
+  }
+
+  private onPage(): void {
+    const lines: string[] = fileLines(this.page.text);
+    this.rows.setData(lines);
+    this.lineCount = lines.length;
+    this.markdown = this.canRender() && (this.page.focusLine ?? 0) <= 1;
+    this.locateLine();
+  }
+
+  private locateLine(): void {
+    if (this.lineCount < 1 || this.markdown) {
+      return;
+    }
+    this.getUIContext().postFrameCallback(new FileFocusCallback((): void => {
+      if (!this.live || !this.lineCount || this.markdown) {
+        return;
+      }
+      const index: number = (this.page.focusLine ?? 1) - this.lineNumber(0);
+      this.controller.scrollToIndex(Math.min(this.lineCount - 1, Math.max(0, index - 3)), false, ScrollAlign.START);
+    }));
+  }
+
+  @Builder
+  ReaderLine(line: string, index: number) {
+    Row({ space: 9 }) {
+      Text(this.lineNumber(index).toString())
+        .fontFamily(this.codeFamily)
+        .fontSize(11)
+        .lineHeight(21)
+        .fontColor(this.lineNumber(index) === this.page.focusLine ? Light.ACCENT : Light.TEXT_TERTIARY)
+        .width(40)
+        .textAlign(TextAlign.End)
+      Text(line.length > 0 ? line : ' ')
+        .fontFamily(this.codeFamily)
+        .fontSize(13)
+        .lineHeight(21)
+        .fontColor(Light.TEXT)
+        .wordBreak(WordBreak.BREAK_ALL)
+        .layoutWeight(1)
+        .copyOption(CopyOptions.LocalDevice)
+    }
+    .width('100%')
+    .alignItems(VerticalAlign.Top)
+    .padding({ top: 3, bottom: 3, right: 8 })
+    .borderRadius(7)
+    .backgroundColor(this.lineNumber(index) === this.page.focusLine ? Light.ACCENT_SOFT : Color.Transparent)
+  }
+
+  @Builder
+  ReaderAction(label: Resource, action: () => void) {
+    Button(label)
+      .fontSize(13)
+      .height(40)
+      .padding({ left: 10, right: 10 })
+      .fontColor(Light.ACCENT)
+      .backgroundColor(Color.Transparent)
+      .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG) } })
+      .onClick(action)
+  }
+
+  build() {
+    Column({ space: 9 }) {
+      Row({ space: 3 }) {
+        Button({ type: ButtonType.Circle }) {
+          WebUiIcon({ glyph: WebUiGlyph.COPY, iconSize: 17, color: Light.TEXT_SECONDARY })
+        }
+        .width(40)
+        .height(40)
+        .backgroundColor(Color.Transparent)
+        .accessibilityText($r('app.string.mobile_files_copy_path'))
+        .onClick((): void => { copyMobileText(this.getUIContext(), this.page.path); })
+        Text(this.page.path)
+          .fontSize(12)
+          .lineHeight(17)
+          .fontColor(Light.TEXT_SECONDARY)
+          .maxLines(2)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1)
+          .copyOption(CopyOptions.LocalDevice)
+        if (this.canRender()) {
+          this.ReaderAction(this.markdown ? $r('app.string.mobile_files_raw') : $r('app.string.mobile_files_markdown'), (): void => {
+            this.markdown = !this.markdown;
+            this.locateLine();
+          })
+        }
+        if (this.page.text.length > 0) {
+          this.ReaderAction($r('app.string.mobile_files_copy_page'), (): void => {
+            copyMobileText(this.getUIContext(), this.page.text);
+          })
+        }
+      }
+      .width('100%')
+      if (this.page.note) {
+        Text(this.page.note)
+          .fontSize(13)
+          .fontColor(this.page.text ? Light.WARNING : Light.DANGER)
+          .width('100%')
+          .copyOption(CopyOptions.LocalDevice)
+      }
+      if (this.markdown) {
+        Scroll() {
+          MarkdownView({
+            text: this.page.text,
+            textColor: Light.TEXT,
+            secondaryColor: Light.TEXT_SECONDARY,
+            accentColor: Light.ACCENT,
+            codeBackground: Light.SURFACE_ALT,
+            dividerColor: Light.DIVIDER,
+            bodyFamily: this.bodyFamily,
+            codeFamily: this.codeFamily,
+            bodySize: 15,
+            codeSize: 13
+          })
+        }
+        .width('100%')
+        .layoutWeight(1)
+        .align(Alignment.TopStart)
+        .scrollBar(BarState.Auto)
+        .padding({ left: 8, right: 8, top: 4 })
+      } else if (this.lineCount > 0) {
+        List({ scroller: this.controller }) {
+          LazyForEach(this.rows, (line: string, index: number) => {
+            ListItem() {
+              this.ReaderLine(line, index)
+            }
+          }, (line: string, index: number): string => this.lineNumber(index).toString() + ':' + line)
+        }
+        .width('100%')
+        .layoutWeight(1)
+        .cachedCount(4)
+        .scrollBar(BarState.Auto)
+        .borderRadius(13)
+        .backgroundColor(Light.PRESS_BG)
+        .padding({ top: 6, bottom: 6 })
+      } else if (!this.page.note) {
+        Text($r('app.string.mobile_files_blank'))
+          .fontSize(14)
+          .fontColor(Light.TEXT_SECONDARY)
+          .layoutWeight(1)
+      } else {
+        Blank()
+      }
+      Row() {
+        if (this.page.previousLine !== undefined) {
+          this.ReaderAction($r('app.string.mobile_files_previous'), (): void => {
+            if (!this.loading && this.page.previousLine !== undefined) {
+              this.onPageRequest(this.page.previousLine);
+            }
+          })
+        }
+        Blank()
+        if (this.loading) {
+          LoadingProgress().width(20).height(20).color(Light.ACCENT)
+        } else if (this.lineCount > 0) {
+          Text($r('app.string.mobile_files_range', this.lineNumber(0), this.lineNumber(this.lineCount - 1)))
+            .fontSize(12)
+            .fontColor(Light.TEXT_SECONDARY)
+        }
+        Blank()
+        if (this.page.nextLine !== undefined) {
+          this.ReaderAction($r('app.string.mobile_files_next'), (): void => {
+            if (!this.loading && this.page.nextLine !== undefined) {
+              this.onPageRequest(this.page.nextLine);
+            }
+          })
+        }
+      }
+      .width('100%')
+      .height(40)
+      if (!this.page.note) {
+        Button($r('app.string.mobile_files_attach'))
+          .fontSize(15)
+          .height(44)
+          .width('100%')
+          .fontColor(Light.ACCENT)
+          .backgroundColor(Light.ACCENT_SOFT)
+          .enabled(!this.loading && !this.attaching)
+          .onClick((): void => { this.onAttachFile(); })
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .padding({ left: 14, right: 14, bottom: 12 })
+  }
+}

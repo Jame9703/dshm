@@ -707,12 +707,18 @@ export function sessionUpdateQueuePayload(sessionId: string, itemId: string,
  *     因此要读整段历史，必须拿到真实游标 ⇒ 用 `sessionCursorOf()` 从
  *     `session/list` 的 `projections.asOfSeq` 取（实测它就是那个上界：18 → 19 条）。
  */
+interface PageTurnWindow {
+  minMessages: number;
+  minTurns: number;
+}
+
 export interface SessionPageRequest {
-  address: SessionAddressWire;
+  address: SessionAddressWire | FollowSubagentAddress;
   /** 包含式日志切点；**必须是真实游标**，`-1` 读不到东西 */
   throughSeq: number;
   /** 向前分页游标（可选） */
   beforeSeq?: number;
+  turnWindow?: PageTurnWindow;
   /** 单页最大条数（可选，默认 50） */
   maxMessages?: number;
 }
@@ -729,9 +735,19 @@ export interface SessionAddressWire {
  * @param throughSeq 包含式上界；传 `sessionCursorOf()` 的结果即为"读到当前末尾"
  */
 export function sessionPagePayload(sessionId: string, throughSeq: number,
-  maxMessages: number): Object | undefined {
+  maxMessages: number, beforeSeq?: number, subagent?: FollowSubagentAddress): Object | undefined {
   const address: SessionAddressWire = { kind: 'session', sessionId: sessionId };
-  const request: SessionPageRequest = { address: address, throughSeq: throughSeq };
+  const request: SessionPageRequest = { address: subagent ?? address, throughSeq: throughSeq };
+  if (beforeSeq !== undefined) {
+    if (!Number.isSafeInteger(beforeSeq) || beforeSeq <= 0 || beforeSeq > throughSeq ||
+      !Number.isSafeInteger(throughSeq) || !Number.isSafeInteger(maxMessages) || maxMessages <= 0) {
+      return undefined;
+    }
+    request.beforeSeq = beforeSeq;
+    // .52 WebUI 优先在轮次起点停下；maxMessages 仍是超长单轮的硬上限。
+    const window: PageTurnWindow = { minMessages: Math.min(50, maxMessages), minTurns: 2 };
+    request.turnWindow = window;
+  }
   if (maxMessages > 0) {
     request.maxMessages = maxMessages;
   }
@@ -763,6 +779,7 @@ export function sessionCursorOf(summary: Object | undefined): number {
 
 /** `session/page` 的回复值：`{records, hasMore}`；`records` 与 `session/follow` 的**同形**。 */
 export interface SessionPageValue {
+  cursor?: number;
   records: Object[];
   hasMore: boolean;
 }
@@ -777,6 +794,7 @@ export interface SessionPageValue {
 export function projectSessionPage(value: Object | undefined): SessionPageValue {
   const records: Object[] | undefined = value === undefined ? undefined : getArray(value, 'records');
   return {
+    cursor: getNumber(value, 'cursor'),
     records: records === undefined ? emptyObjectList() : records,
     hasMore: value !== undefined && getField(value, 'hasMore') === true
   };
@@ -1781,9 +1799,10 @@ export interface WorkspaceListingWire {
   truncated: boolean;
 }
 
-/** 把 `entry.type` 收窄成枚举；未知取值 ⇒ `other`（**不能默认成 file**）。 */
-function entryKindOf(type: string): NodeKind {
-  return type === 'directory' ? NodeKind.DIRECTORY : NodeKind.FILE;
+/** 一层目录只能给出单个子项名。其他类型及路径注入不生成可点击节点。 */
+function workspaceEntryName(name: string): boolean {
+  return name.length > 0 && name !== '.' && name !== '..'
+    && !/[\\/:?*\u0000-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069]/.test(name);
 }
 
 /**
@@ -1816,14 +1835,15 @@ export function projectWorkspaceListing(value: Object | undefined, parentPath: s
   for (let i = 0; i < entries.length; i++) {
     const entry: Object | undefined = entries[i];
     const name: string = readString(entry, 'name');
-    if (name.length === 0) {
+    const type: string = readString(entry, 'type');
+    if (!workspaceEntryName(name) || (type !== 'directory' && type !== 'file')) {
       continue;
     }
     const childPath: string = parentPath.length === 0 ? name : `${parentPath}/${name}`;
     nodes.push({
       name: name,
       path: childPath,
-      kind: entryKindOf(readString(entry, 'type')),
+      kind: type === 'directory' ? NodeKind.DIRECTORY : NodeKind.FILE,
       size: readNumber(entry, 'size'),
       // 上游不提供 mtime（D2b §2.1 明列），因此**只能**是 0（未知），
       // 不能拿列表拉取时刻冒充文件修改时刻。
@@ -1849,8 +1869,11 @@ export interface WorkspaceListingProjection {
  * `range` 是**必填**的（可为 `{}`）；`offset` 是**行号（1-based）**不是字节偏移，
  * 默认 1；`limit` 是行数上限。这里的参数名必须按上表，不能按方法名猜。
  */
-export function workspaceReadPayload(sessionId: string, path: string, maxLines: number): Object | undefined {
+export function workspaceReadPayload(sessionId: string, path: string, maxLines: number,
+  startLine: number = 1): Object | undefined {
   const range: WorkspaceFileRange = {};
+  if (!Number.isSafeInteger(startLine) || startLine < 1) { return undefined; }
+  range.offset = startLine;
   if (maxLines > 0) {
     range.limit = maxLines;
   }

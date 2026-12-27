@@ -140,7 +140,8 @@ function conversationChecks(page) {
   const part = get('ConversationPartView');
   const reasoning = get('ConversationReasoning');
   const activity = get('InlineToolRow');
-  const fullDetail = activity.split('if(this.isToolExpanded(item.id)){')[1] ?? '';
+  const expandedTool = activity.split('if(this.isToolExpanded(item.id)){')[1] ?? '';
+  const fullDetail = expandedTool.slice(expandedTool.indexOf('Text(this.activityLabel(item,true))'));
   const selections = get('selectComposer');
   const homeBlock = get('HomeComposerBlock');
   const homeDictation = get('HomeDictationButton');
@@ -251,7 +252,7 @@ function conversationChecks(page) {
       && answer.includes('ForEach(entry.parts,(part:ConversationPart)=>{this.ConversationPartView(part)}')
       && part.includes("if(part.kind==='tool'){this.InlineToolRow(part.item)")
       && part.includes("if(part.kind==='error'){Text(part.text)") && part.includes('.fontColor(Light.DANGER)')
-      && part.includes('this.AnswerText(part.text)') && !part.includes('.maxLines(')
+      && part.includes('this.AnswerText(part.text,part.item.streaming,part.item.id)') && !part.includes('.maxLines(')
       && get('AnswerText').includes('MarkdownView({text:body,') && !get('AnswerText').includes('.maxLines('),
     '同轮正文、工具和错误按片段次序绘制，保留 Markdown 和完整错误提示'],
     [row.includes("if(entry.role==='item'){this.InlineToolRow(entry.item)")
@@ -260,7 +261,7 @@ function conversationChecks(page) {
       && activity.includes('Text(this.activityLabel(item,false))') && activity.includes('.maxLines(1)')
       && activity.includes('sys.symbol.chevron_right') && activity.includes('this.toggleTool(item.id)')
       && get('isToolExpanded').includes('this.expandedTools.indexOf(id)>=0') && selections.includes('this.expandedTools=[]')
-      && fullDetail.startsWith('Text(this.activityLabel(item,true))')
+      && expandedTool.includes('this.locateToolFile(item)') && fullDetail.startsWith('Text(this.activityLabel(item,true))')
       && fullDetail.includes('.copyOption(CopyOptions.LocalDevice)') && !fullDetail.includes('.maxLines('),
     '命令、工具与特殊事件使用一行摘要，各自按需展开完整详情'],
     [answer.includes('this.toggleReadAloud(entry)') && answer.includes('this.shareAssistantText(entry)') &&
@@ -461,7 +462,7 @@ if (process.argv.includes('--self-test')) {
     ['Text(entry.reasoning)', 'Text(entry.reasoning).maxLines(200)'],
     ['this.ConversationPartView(entry.parts[0])', ''],
     ['this.ConversationPartView(part)', ''],
-    ['this.AnswerText(part.text)', 'this.AnswerText(part.text.slice(0, 100))'],
+    ['this.AnswerText(part.text, part.item.streaming, part.item.id)', 'this.AnswerText(part.text.slice(0, 100), part.item.streaming, part.item.id)'],
     ['this.InlineToolRow(entry.item)', ''],
     ['this.InlineToolRow(part.item)', ''],
     ['if (this.isToolExpanded(item.id))', 'if (true)'],

@@ -1,0 +1,179 @@
+/** 回复反馈只在确认后写入，关闭/切换会话不回放请求。 */
+import { LengthMetrics } from '@kit.ArkUI';
+import { FEEDBACK_CATEGORIES } from 'appstate';
+import type { FeedbackCategory, FeedbackRow } from 'appstate';
+import { Light } from './MobileTheme';
+
+@Component
+export struct MobileFeedback {
+  @Prop original: FeedbackRow;
+  @Prop hostLabel: string = '';
+  @Prop canSubmit: boolean = false;
+  send: (row: FeedbackRow, withdraw: boolean) => Promise<string> =
+    (_row: FeedbackRow, _withdraw: boolean): Promise<string> => Promise.resolve('feedback.unavailable');
+
+  @State private rating: string = '';
+  @State private note: string = '';
+  @State private category: string = '';
+  @State private submitting: boolean = false;
+  @State private status: string = '';
+  private mounted: boolean = false;
+
+  aboutToAppear(): void {
+    this.mounted = true;
+    this.rating = this.original.rating;
+    this.note = this.original.note;
+    this.category = this.original.category;
+  }
+
+  aboutToDisappear(): void {
+    this.mounted = false;
+  }
+
+  private changed(): boolean {
+    return this.rating.length > 0 && (this.original.rating !== this.rating ||
+      this.note.trim() !== this.original.note || this.original.category !== this.category);
+  }
+
+  private confirmFeedback(withdraw: boolean): void {
+    if (!this.canSubmit || this.submitting || !this.mounted ||
+      (withdraw ? !this.original.version : !this.changed())) {
+      return;
+    }
+    const draft: FeedbackRow = {
+      messageId: this.original.messageId,
+      version: this.original.version,
+      rating: this.rating,
+      category: this.category,
+      note: this.note.trim()
+    };
+    this.getUIContext().showAlertDialog({
+      title: withdraw ? $r('app.string.mobile_feedback_confirm_remove') : $r('app.string.mobile_feedback_confirm'),
+      message: $r('app.string.mobile_feedback_notice', this.hostLabel),
+      primaryButton: { value: $r('app.string.mobile_feedback_cancel'), action: (): void => {} },
+      secondaryButton: {
+        value: withdraw ? $r('app.string.mobile_feedback_remove') : $r('app.string.mobile_feedback_submit'),
+        action: (): void => { this.submitConfirmed(draft, withdraw).catch((_err: Object) => {}); }
+      }
+    });
+  }
+
+  private async submitConfirmed(draft: FeedbackRow, withdraw: boolean): Promise<void> {
+    if (this.submitting || !this.mounted || !this.canSubmit || this.original.messageId !== draft.messageId ||
+      this.original.version !== draft.version || draft.rating !== this.rating || draft.note !== this.note.trim()
+      || draft.category !== this.category) {
+      return;
+    }
+    this.submitting = true;
+    try {
+      const code: string = await this.send(draft, withdraw);
+      if (this.mounted && code !== 'feedback.saved' && code !== 'feedback.withdrawn') {
+        this.status = code;
+      }
+    } catch (err) {
+      if (this.mounted) { this.status = 'feedback.failed'; }
+    } finally {
+      if (this.mounted) { this.submitting = false; }
+    }
+  }
+
+  @Builder
+  RatingChoice(value: string, label: Resource, icon: Resource) {
+    Row({ space: 8 }) {
+      SymbolGlyph(icon).fontSize(18).fontColor([this.rating === value ? Light.ACCENT : Light.TEXT_SECONDARY])
+      Text(label)
+        .fontSize(14)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.rating === value ? Light.ACCENT : Light.TEXT)
+    }
+    .layoutWeight(1)
+    .height(49)
+    .borderRadius(16)
+    .justifyContent(FlexAlign.Center)
+    .accessibilityGroup(true)
+    .accessibilitySelected(this.rating === value)
+    .backgroundColor(this.rating === value ? Light.ACCENT_SOFT : Light.PRESS_BG)
+    .stateStyles({ pressed: { .opacity(0.7) } })
+    .onClick((): void => { this.rating = value; })
+  }
+
+  build() {
+    Column({ space: 12 }) {
+      Scroll() {
+        Column({ space: 16 }) {
+          Row({ space: 10 }) {
+            this.RatingChoice('positive', $r('app.string.mobile_feedback_good'), $r('sys.symbol.hand_thumbsup'))
+            this.RatingChoice('negative', $r('app.string.mobile_feedback_bad'), $r('sys.symbol.hand_thumbsdown'))
+          }
+          .width('100%')
+          Text($r('app.string.mobile_feedback_category'))
+            .fontSize(13)
+            .fontColor(Light.TEXT_SECONDARY)
+          Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(7), cross: LengthMetrics.vp(8) } }) {
+            ForEach(FEEDBACK_CATEGORIES, (item: FeedbackCategory) => {
+              Button(item.label)
+                .backgroundColor(this.category === item.id ? Light.ACCENT_SOFT : Light.PRESS_BG)
+                .fontColor(this.category === item.id ? Light.ACCENT : Light.TEXT)
+                .fontSize(13)
+                .padding({ left: 13, right: 13 })
+                .height(37)
+                .accessibilitySelected(this.category === item.id)
+                .onClick((): void => { this.category = this.category === item.id ? '' : item.id; })
+            }, (item: FeedbackCategory) => item.id)
+          }
+          .width('100%')
+          TextArea({ text: this.note, placeholder: $r('app.string.mobile_feedback_note') })
+            .height(98)
+            .fontSize(15)
+            .fontColor(Light.TEXT)
+            .placeholderColor(Light.TEXT_TERTIARY)
+            .backgroundColor(Light.PRESS_BG)
+            .borderRadius(16)
+            .onChange((value: string): void => { this.note = value; })
+          Text($r('app.string.mobile_feedback_notice', this.hostLabel))
+            .fontSize(12)
+            .lineHeight(18)
+            .fontColor(Light.TEXT_SECONDARY)
+          if (!this.canSubmit || this.status) {
+            Text(!this.canSubmit || this.status === 'feedback.conflict' ? $r('app.string.mobile_feedback_stale')
+              : this.status === 'feedback.note-too-large' ? $r('app.string.mobile_feedback_overflow')
+              : $r('app.string.mobile_feedback_failed'))
+              .fontSize(13)
+              .lineHeight(19)
+              .fontColor(Light.DANGER)
+          }
+        }
+        .alignItems(HorizontalAlign.Start)
+        .width('100%')
+        .padding({ top: 8, bottom: 4 })
+        .enabled(!this.submitting)
+      }
+      .align(Alignment.TopStart)
+      .layoutWeight(1)
+      .width('100%')
+      Row({ space: 10 }) {
+        if (this.original.version) {
+          Button($r('app.string.mobile_feedback_remove'))
+            .height(46)
+            .fontSize(15)
+            .fontColor(Light.DANGER)
+            .backgroundColor(Light.DANGER_SOFT)
+            .onClick((): void => { this.confirmFeedback(true); })
+        }
+        Button($r('app.string.mobile_feedback_review'))
+          .layoutWeight(1)
+          .fontSize(15)
+          .height(46)
+          .fontColor(Light.ON_ACCENT)
+          .backgroundColor(Light.ACCENT)
+          .enabled(this.changed())
+          .onClick((): void => { this.confirmFeedback(false); })
+      }
+      .width('100%')
+      .enabled(this.canSubmit && !this.submitting)
+    }
+    .padding({ left: 17, right: 17, bottom: 18 })
+    .width('100%')
+    .layoutWeight(1)
+  }
+}
