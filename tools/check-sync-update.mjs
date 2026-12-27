@@ -160,8 +160,8 @@ function pluginOnlyProblems(settingsSrc, shellSrcs) {
   if (!settingsSrc.includes('if (!this.pluginOnly && this.restoreNote.length > 0)')) {
     out.push('插件恢复精简面板仍显示完整云备份恢复提示');
   }
-  if (!settingsSrc.includes('if (!this.pluginOnly) {\n              /* ── 同步范围')) {
-    out.push('插件恢复精简面板仍显示完整云备份同步范围');
+  if (!settingsSrc.includes('if (!this.pluginOnly && (!this.sheetMode || this.engineState.signedIn)) {\n              /* ── 同步范围')) {
+    out.push('插件恢复或未登录手机面板重复显示完整同步范围');
   }
   shellSrcs.forEach((x, i) => {
     const tag = SHELL_NAMES[i] ?? ('shell' + i);
@@ -253,7 +253,7 @@ if (process.argv.includes('--self-test')) {
     ['共享面板 pluginOnly 默认改成 true', () => pluginOnlyProblems(settings.replace('pluginOnly: boolean = false', 'pluginOnly: boolean = true'), shells)],
     ['手机云备份浮窗丢 pluginOnly 传参', () => pluginOnlyProblems(settings, replaceShell(2, '        pluginOnly: this.cloudSyncPluginOnly,\n', ''))],
     ['手机壳普通云备份入口未复位 pluginOnly', () => pluginOnlyProblems(settings, shells.map((x, i) => (i === 2 ? x.replaceAll('this.cloudSyncPluginOnly = false;', '') : x)))],
-    ['插件恢复精简面板泄露同步范围', () => pluginOnlyProblems(settings.replace('if (!this.pluginOnly) {\n              /* ── 同步范围', 'if (true) {\n              /* ── 同步范围'), shells)],
+    ['插件恢复精简面板泄露同步范围', () => pluginOnlyProblems(settings.replace('if (!this.pluginOnly && (!this.sheetMode || this.engineState.signedIn)) {\n              /* ── 同步范围', 'if (true) {\n              /* ── 同步范围'), shells)],
     ['phone 云备份浮窗退回自绘全屏', () => phoneSheetProblems(phone.replace('.bindSheet($$this.cloudSyncOpen, this.CloudSyncSheet(), this.cloudSyncSheetOptions())', ".id('dshm-cloud-sync-anchor')"))],
     ['phone 云备份浮窗缺系统材质', () => phoneSheetProblems(phone.replace('      showClose: false, dragBar: false,\n      systemMaterial: this.aboutSheetMaterial(),\n      onDisappear: (): void => { this.cloudSyncOpen = false; }',
       '      showClose: false, dragBar: false,\n      onDisappear: (): void => { this.cloudSyncOpen = false; }'))],

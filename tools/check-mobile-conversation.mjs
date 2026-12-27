@@ -478,6 +478,7 @@ function verifyFirstHistory(shell) {
   const ready = { ...loading, historyLoading: false };
   hub.snap = loading;
   Object.assign(state, { active: true, detailOpen: true, appForegroundActive: true,
+    stopEffortStarTimer() { this.starsStopped = true; }, syncEffortStarTimer() {},
     releaseImeUnderlayHold() {}, cancelSessionPressPrefetch() {}, cancelComposerFocusRestore() {}, cancelDictation() {}, dictationActive() {return false;}, snapshotFlushTimer: -1, snap: loading,
     hub: { snapshot() { return hub.snap; } },
     applySnapshot(snapshot) { this.snap = snapshot; } });
@@ -531,6 +532,7 @@ function verifyFirstHistory(shell) {
   assert.equal(state.historyFlushQueued, true);
   state.appForegroundActive = false;
   state.onForegroundActiveChanged();
+  assert.equal(state.starsStopped, true, '切入后台应停止思考强度星星绘制');
   assert.equal(timers.size, 0);
   assert.equal(state.pendingSnapshot, undefined);
   assert.equal(state.snapshotDirty, true);

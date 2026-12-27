@@ -410,7 +410,7 @@ if (process.argv.includes('--self-test')) {
     ['共享账号面板默认路径被改（sheetMode=true）', { ...sources, panel: sources.panel.replace('@Prop sheetMode: boolean = false;', '@Prop sheetMode: boolean = true;') }],
     ['共享账号面板非 sheet 遮罩丢失', { ...sources, panel: sources.panel.replace('#4D000000', '#00000000') }],
     ['共享账号面板非 sheet 返回按钮丢失', { ...sources, panel: sources.panel.replace("Button('‹ 返回')", "Button('返回')") }],
-    ['phone 我的页漏云备份卡片', { ...sources, mobileShell: sources.mobileShell.replace('            onTap: () => {\n              this.onOpenCloudSync();\n            }', '            onTap: () => {\n            }') }],
+    ['phone 我的页漏云备份卡片', { ...sources, mobileShell: sources.mobileShell.replace(/onTap: \(\) => \{\s*this\.onOpenCloudSync\(\);\s*\}/, 'onTap: () => {}') }],
     ['phone 云备份卡片文案硬编码', { ...sources, mobileShell: sources.mobileShell.replace("Text($r('app.string.mobile_account_cloud_sync'))", "Text('云同步与云备份')") }],
     ['独立云备份资源文案被改', { ...sources, accountCard: sources.accountCard.replace('云同步与云备份', '云备份') }],
     ['phone 未传 onOpenCloudSync 回调', { ...sources, phoneWeb: sources.phoneWeb.replace('          onOpenCloudSync: (): void => {\n            this.cloudSyncAutoLogin = false;\n            this.openCloudSyncPanel();\n          },\n', '') }],

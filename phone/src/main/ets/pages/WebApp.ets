@@ -9069,6 +9069,10 @@ struct WebApp {
     WithTheme({ colorMode: this.aboutSheetDark() ? ThemeColorMode.DARK : ThemeColorMode.LIGHT }) {
       CloudSyncSettings({
         sheetMode: true,
+        sheetLead: $r('app.string.cloud_sheet_lead'),
+        sheetScopeUpload: $r('app.string.cloud_sheet_scope_upload'),
+        sheetScopeLocal: $r('app.string.cloud_sheet_scope_local'),
+        sheetOwnership: $r('app.string.cloud_sheet_ownership'),
         sheetTitle: this.cloudSyncPluginOnly ? $r('app.string.mobile_sheet_plugins') : $r('app.string.mobile_account_cloud_sync'),
         sheetSubtitle: this.cloudSyncPluginOnly
           ? $r('app.string.mobile_sheet_plugins_subtitle') : $r('app.string.mobile_sheet_cloud_subtitle'),

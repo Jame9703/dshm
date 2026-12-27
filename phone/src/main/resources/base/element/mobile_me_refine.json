@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "mobile_me_account_signin_hint",
+      "value": "登录 DeepSeek 账号"
+    },
+    {
+      "name": "mobile_me_account_preparing",
+      "value": "准备中…"
+    },
+    {
+      "name": "mobile_me_account_waiting",
+      "value": "正在等待完成登录…"
+    }
+  ]
+}

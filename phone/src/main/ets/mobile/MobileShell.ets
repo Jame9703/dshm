@@ -706,6 +706,15 @@ export struct MobileShell {
   private effortStarFallbackTimer: number = -1;
   private effortStarSync: displaySync.DisplaySync | undefined = undefined;
   private effortStarFrameListener: ((info: displaySync.IntervalInfo) => void) | undefined = undefined;
+  /** 星尘静态几何缓存：半径、纵向比例、相位偏移与闪烁基角的正余弦，首次绘制构建后逐帧只读。 */
+  private effortStarRadii: number[] = [];
+  private effortStarYRatio: number[] = [];
+  private effortStarOffsets: number[] = [];
+  private effortStarTwinkleCos: number[] = [];
+  private effortStarTwinkleSin: number[] = [];
+  /** 随画布高度重算的星尘中心 Y 缓存，避免逐帧重复计算。 */
+  private effortStarCenterY: number[] = [];
+  private effortStarLayoutHeight: number = -1;
   private effortAutoSaveTimer: number = -1;
   /** 模型设置串行写入队列：自动保存与“设为默认”共用，避免并发写设置 revision 冲突。 */
   private saveChain: Promise<void> = Promise.resolve();
@@ -1280,7 +1289,7 @@ export struct MobileShell {
     }
     this.cancelDictation();
     this.stopReadAloud();
-    this.stopEffortStarTimer();
+    this.releaseEffortStarSync();
     try {
       this.readAloud.release();
     } catch (e) { /* 已释放 */ }
@@ -2629,11 +2638,13 @@ export struct MobileShell {
       }
       this.pendingNativeLaunch = undefined;
       this.stopReadAloud();
+      this.stopEffortStarTimer();
       return;
     }
     if (this.active) {
       // 隐藏/后台期间 listener 只置脏标记；重新显示时一次性补齐最新快照。
       this.flushSnapshotNow();
+      this.syncEffortStarTimer();
       if (this.launchUrl.length > 0) {
         this.hostClient.configure(this.launchUrl);
         this.loadHosts();
@@ -2661,6 +2672,7 @@ export struct MobileShell {
       this.historyFlushQueued = false;
       this.pendingSnapshot = undefined;
       this.snapshotDirty = true;
+      this.stopEffortStarTimer();
       return;
     }
     if (!this.active) {
@@ -2668,6 +2680,7 @@ export struct MobileShell {
     }
     this.flushSnapshotNow();
     this.scheduleComposerFocusRestore(COMPOSER_FOCUS_RESTORE_DELAY_MS);
+    this.syncEffortStarTimer();
   }
 
   /** 立即消费最新 Hub 快照（取消尚未触发的节流定时器）。 */
@@ -3626,7 +3639,7 @@ export struct MobileShell {
         action: `general:${group.title}`,
         first: i === 0,
         last: last,
-        gapAfter: last ? 16 : 0
+        gapAfter: last ? 22 : 0
       };
       rows.push(row);
       sig += `${row.key}|${row.title}|${row.iconKind}|${row.action}|${row.first ? '1' : '0'}|${row.last ? '1' : '0'}|${row.gapAfter};`;
@@ -5180,6 +5193,9 @@ export struct MobileShell {
       this.settingsTab = 'theme';
     }
     if (this.featureSheetVisible) {
+      if (name !== 'model') {
+        this.stopEffortStarTimer();
+      }
       this.sheet = name;
       if (name === 'model' || name === 'permission') {
         this.beginImeUnderlayHold();
@@ -6092,7 +6108,6 @@ export struct MobileShell {
     this.modelPickEffortPos = Math.max(0, efforts.indexOf(target));
     this.effortDragging = false;
     this.effortLabelScale = 1;
-    this.effortStarPhase = 0;
     this.resetEffortTitleState();
     this.scheduleEffortHintMorph();
     return true;
@@ -6231,6 +6246,13 @@ export struct MobileShell {
     return sync;
   }
 
+  /** 星尘是否应运行：组件可见、App 在前台、模型浮层停在强度页且处于最高档、画布已就绪。 */
+  private effortStarShouldRun(): boolean {
+    return this.active && this.appForegroundActive && this.featureSheetVisible
+      && this.sheet === 'model' && !this.modelPickShowList
+      && this.effortStarCanvasReady && this.isModelPickMaxEffort();
+  }
+
   private stopEffortStarTimer(): void {
     if (this.effortStarRunning && this.effortStarSync !== undefined) {
       try {
@@ -6245,13 +6267,28 @@ export struct MobileShell {
     this.effortStarLastTick = 0;
   }
 
+  /** 停止并解绑 VSync 监听，供组件销毁时回收原生资源；再次显示时按需重建。 */
+  private releaseEffortStarSync(): void {
+    this.stopEffortStarTimer();
+    const sync: displaySync.DisplaySync | undefined = this.effortStarSync;
+    const listener: ((info: displaySync.IntervalInfo) => void) | undefined = this.effortStarFrameListener;
+    if (sync !== undefined && listener !== undefined) {
+      try {
+        sync.off('frame', listener);
+      } catch (e) { /* 已解绑 */ }
+    }
+    this.effortStarSync = undefined;
+    this.effortStarFrameListener = undefined;
+    this.effortStarCanvasReady = false;
+  }
+
   private startEffortStarFallback(): void {
     if (this.effortStarFallbackTimer >= 0) {
       return;
     }
     this.effortStarFallbackTimer = setInterval((): void => {
-      if (!this.active || !this.appForegroundActive) {
-        this.effortStarLastTick = 0;
+      if (!this.effortStarShouldRun()) {
+        this.stopEffortStarTimer();
         return;
       }
       const now: number = Date.now();
@@ -6265,11 +6302,11 @@ export struct MobileShell {
 
   /** 优先跟随 VSync（DisplaySync）驱动星尘，避免 setInterval 与屏幕刷新错拍产生轻微卡顿。 */
   private syncEffortStarTimer(): void {
-    if (!this.isModelPickMaxEffort()) {
+    if (!this.effortStarShouldRun()) {
       this.stopEffortStarTimer();
       return;
     }
-    if (this.effortStarRunning) {
+    if (this.effortStarRunning || this.effortStarFallbackTimer >= 0) {
       return;
     }
     this.effortStarLastTick = 0;
@@ -6288,8 +6325,8 @@ export struct MobileShell {
     if (!this.effortStarRunning) {
       return;
     }
-    if (!this.active || !this.appForegroundActive) {
-      this.effortStarLastTick = 0;
+    if (!this.effortStarShouldRun()) {
+      this.stopEffortStarTimer();
       return;
     }
     const nowMs: number = info.timestamp / 1000000;
@@ -6300,7 +6337,59 @@ export struct MobileShell {
     this.drawEffortStars();
   }
 
-  /** 单块 Canvas 按 VSync 自绘星尘，预计算布局，逐帧只做坐标与透明度更新。 */
+  /** 一次性构建星尘几何缓存：半径、纵向比例、相位偏移与闪烁基角正余弦，避免逐帧重算与对象属性访问。 */
+  private ensureEffortStarCache(): void {
+    const count: number = EFFORT_STAR_SPECS.length;
+    if (this.effortStarRadii.length === count) {
+      return;
+    }
+    const radii: number[] = [];
+    const yRatios: number[] = [];
+    const offsets: number[] = [];
+    const twinkleCos: number[] = [];
+    const twinkleSin: number[] = [];
+    for (let i: number = 0; i < count; i++) {
+      const spec: EffortStarSpec = EFFORT_STAR_SPECS[i];
+      radii.push(spec.size / 2);
+      yRatios.push(spec.yRatio);
+      offsets.push(spec.offset);
+      const baseAngle: number = Math.PI * 2 * spec.twinkle;
+      twinkleCos.push(Math.cos(baseAngle));
+      twinkleSin.push(Math.sin(baseAngle));
+    }
+    this.effortStarRadii = radii;
+    this.effortStarYRatio = yRatios;
+    this.effortStarOffsets = offsets;
+    this.effortStarTwinkleCos = twinkleCos;
+    this.effortStarTwinkleSin = twinkleSin;
+    this.effortStarCenterY = [];
+    this.effortStarLayoutHeight = -1;
+  }
+
+  /** 仅在画布高度变化时重算各星纵向落点并缓存，逐帧直接读取。 */
+  private ensureEffortStarLayout(height: number): void {
+    this.ensureEffortStarCache();
+    const count: number = this.effortStarRadii.length;
+    if (count === 0) {
+      return;
+    }
+    if (this.effortStarLayoutHeight === height && this.effortStarCenterY.length === count) {
+      return;
+    }
+    const centerY: number[] = [];
+    for (let i: number = 0; i < count; i++) {
+      const radius: number = this.effortStarRadii[i];
+      let span: number = height - 2 * radius - 6;
+      if (span < 1) {
+        span = 1;
+      }
+      centerY.push(radius + 3 + this.effortStarYRatio[i] * span);
+    }
+    this.effortStarCenterY = centerY;
+    this.effortStarLayoutHeight = height;
+  }
+
+  /** 单块 Canvas 按 VSync 自绘星尘：静态几何与闪烁基角常驻缓存，逐帧仅做相位、坐标与透明度更新。 */
   private drawEffortStars(): void {
     if (!this.effortStarCanvasReady) {
       return;
@@ -6309,23 +6398,57 @@ export struct MobileShell {
     const height: number = this.effortStarCanvasHeight > 0 ? this.effortStarCanvasHeight : EFFORT_TRACK_HEIGHT;
     const ctx: CanvasRenderingContext2D = this.effortStarCtx;
     ctx.clearRect(0, 0, width, height);
-    if (!this.isModelPickMaxEffort() || width <= 0) {
+    // 帧回调已检查最高档，只有尺寸变化等非动画重绘需要再次判断。
+    if (width <= 0 || (!this.effortStarRunning && this.effortStarFallbackTimer < 0 && !this.isModelPickMaxEffort())) {
       return;
     }
+    this.ensureEffortStarLayout(height);
+    const radii: number[] = this.effortStarRadii;
+    const count: number = radii.length;
+    const centerY: number[] = this.effortStarCenterY;
+    if (count === 0 || centerY.length !== count) {
+      return;
+    }
+    const offsets: number[] = this.effortStarOffsets;
+    const twinkleCos: number[] = this.effortStarTwinkleCos;
+    const twinkleSin: number[] = this.effortStarTwinkleSin;
+    const phase: number = this.effortStarPhase;
+    const fullCircle: number = Math.PI * 2;
+    // sin(2π(2·phase + twinkle_i)) 用和角公式拆开：逐帧三角函数从每星 1 次降为全局 2 次。
+    const sweep: number = fullCircle * 2 * phase;
+    const sweepSin: number = Math.sin(sweep);
+    const sweepCos: number = Math.cos(sweep);
     ctx.fillStyle = '#FFFFFF';
-    for (let i: number = 0; i < EFFORT_STAR_SPECS.length; i++) {
-      const spec: EffortStarSpec = EFFORT_STAR_SPECS[i];
-      const progress: number = (this.effortStarPhase + spec.offset) % 1;
-      const radius: number = spec.size / 2;
-      const centerX: number = Math.max(radius, Math.min(width - radius, progress * width));
-      const centerY: number = radius + 3
-        + spec.yRatio * Math.max(1, height - 2 * radius - 6);
-      const edgeFade: number = Math.min(1, Math.min(progress / 0.1, (1 - progress) / 0.1));
-      const twinkle: number = 0.45 + 0.55
-        * (0.5 + 0.5 * Math.sin(2 * Math.PI * (this.effortStarPhase * 2 + spec.twinkle)));
-      ctx.globalAlpha = Math.max(0, Math.min(1, edgeFade * twinkle));
+    for (let i: number = 0; i < count; i++) {
+      let progress: number = phase + offsets[i];
+      if (progress >= 1) {
+        progress -= 1;
+      }
+      const radius: number = radii[i];
+      let centerX: number = progress * width;
+      const maxCenterX: number = width - radius;
+      if (centerX > maxCenterX) {
+        centerX = maxCenterX;
+      }
+      if (centerX < radius) {
+        centerX = radius;
+      }
+      let edgeFade: number = 1;
+      if (progress < 0.1) {
+        edgeFade = progress / 0.1;
+      } else if (progress > 0.9) {
+        edgeFade = (1 - progress) / 0.1;
+      }
+      const twinkleWave: number = sweepSin * twinkleCos[i] + sweepCos * twinkleSin[i];
+      let alpha: number = edgeFade * (0.45 + 0.55 * (0.5 + 0.5 * twinkleWave));
+      if (alpha < 0) {
+        alpha = 0;
+      } else if (alpha > 1) {
+        alpha = 1;
+      }
+      ctx.globalAlpha = alpha;
       ctx.beginPath();
-      ctx.arc(centerX, centerY, radius, 0, Math.PI * 2);
+      ctx.arc(centerX, centerY[i], radius, 0, fullCircle);
       ctx.fill();
     }
     ctx.globalAlpha = 1;
@@ -10752,7 +10875,7 @@ export struct MobileShell {
           backgroundStyle: {
             backgroundColor: this.nativeDark ? '#99080A10' : '#ADFFFFFF',
             maskExtraHeight: 0,
-            blurRadius: 44
+            blurRadius: 76
           }
         },
         systemMaterialEffect: {
@@ -11713,10 +11836,90 @@ export struct MobileShell {
     }
   }
 
+  /** 我的页行图标：统一 28 槽位、18 视觉尺寸与同色系，避免各入口图标大小与颜色漂移。 */
+  @Builder
+  MeRowIcon(iconKind: string) {
+    Stack({ alignContent: Alignment.Center }) {
+      if (iconKind === 'model') {
+        WebUiIcon({ glyph: WebUiGlyph.MODEL, iconSize: 18, color: Light.ICON, strokeWidth: 1.2 })
+      } else if (iconKind === 'session') {
+        WebUiIcon({
+          glyph: this.snap.selectedSessionId.length > 0 ? this.currentPermissionGlyph() : this.homePermissionGlyph(),
+          iconSize: 18,
+          color: Light.ICON,
+          strokeWidth: 1.2
+        })
+      } else if (iconKind === 'plugin') {
+        WebUiIcon({ glyph: WebUiGlyph.PLUGIN, iconSize: 18, color: Light.ICON, strokeWidth: 1.2 })
+      } else if (iconKind === 'theme') {
+        SymbolGlyph($r('sys.symbol.sun_max'))
+          .fontSize(18)
+          .fontColor([Light.ICON])
+      } else if (iconKind === 'appearance') {
+        SymbolGlyph($r('sys.symbol.picture'))
+          .fontSize(18)
+          .fontColor([Light.ICON])
+      } else if (iconKind === 'presets') {
+        SymbolGlyph($r('sys.symbol.person_2'))
+          .fontSize(18)
+          .fontColor([Light.ICON])
+      } else if (iconKind === 'skills') {
+        SymbolGlyph($r('sys.symbol.lightbulb'))
+          .fontSize(18)
+          .fontColor([Light.ICON])
+      } else if (iconKind === 'usage') {
+        SymbolGlyph($r('sys.symbol.doc_text'))
+          .fontSize(18)
+          .fontColor([Light.ICON])
+      } else if (iconKind === 'general:ui-theme') {
+        SymbolGlyph($r('sys.symbol.textformat'))
+          .fontSize(18)
+          .fontColor([Light.ICON])
+      } else if (iconKind === 'general:ui-conversation') {
+        SymbolGlyph($r('sys.symbol.message'))
+          .fontSize(18)
+          .fontColor([Light.ICON])
+      } else if (iconKind === 'general') {
+        WebUiIcon({ glyph: WebUiGlyph.SETTINGS, iconSize: 18, color: Light.ICON, strokeWidth: 1.2 })
+      } else if (iconKind === 'diagnostics') {
+        SymbolGlyph($r('sys.symbol.wrench_and_screwdriver'))
+          .fontSize(18)
+          .fontColor([Light.ICON])
+      } else if (iconKind === 'harmony') {
+        SymbolGlyph($r('sys.symbol.code'))
+          .fontSize(18)
+          .fontColor([Light.ICON])
+      } else if (iconKind === 'feedback') {
+        SymbolGlyph($r('sys.symbol.exclamationmark_circle'))
+          .fontSize(18)
+          .fontColor([Light.ICON])
+      } else if (iconKind === 'about') {
+        Image($r('app.media.logo_dark'))
+          .width(18)
+          .height(18)
+          .objectFit(ImageFit.Contain)
+      } else if (iconKind === 'pair') {
+        SymbolGlyph($r('sys.symbol.plus_circle'))
+          .fontSize(18)
+          .fontColor([Light.ICON])
+      } else if (iconKind === 'device') {
+        SymbolGlyph($r('sys.symbol.link'))
+          .fontSize(18)
+          .fontColor([Light.ICON])
+      } else {
+        SymbolGlyph($r('sys.symbol.list_bullet'))
+          .fontSize(18)
+          .fontColor([Light.ICON])
+      }
+    }
+    .width(28)
+    .height(28)
+  }
+
   @Builder
   MeFeatureRow(iconKind: string, title: string, action: string) {
     PressSurface({
-      radius: 16,
+      radius: 0,
       baseColor: '#00000000',
       weight: 0,
       onTap: () => {
@@ -11724,93 +11927,7 @@ export struct MobileShell {
       }
     }) {
       Row({ space: 12 }) {
-        Stack({ alignContent: Alignment.Center }) {
-          if (iconKind === 'model') {
-            WebUiIcon({ glyph: WebUiGlyph.MODEL, iconSize: 18, color: Light.ICON, strokeWidth: 1.2 })
-          } else if (iconKind === 'session') {
-            WebUiIcon({
-              glyph: this.snap.selectedSessionId.length > 0 ? this.currentPermissionGlyph() : this.homePermissionGlyph(),
-              iconSize: 18,
-              color: Light.ICON,
-              strokeWidth: 1.2
-            })
-          } else if (iconKind === 'plugin') {
-            WebUiIcon({ glyph: WebUiGlyph.PLUGIN, iconSize: 18, color: Light.ICON, strokeWidth: 1.2 })
-          } else if (iconKind === 'theme') {
-            SymbolGlyph($r('sys.symbol.sun_max'))
-              .fontSize(18)
-              .fontColor([Light.ICON])
-          } else if (iconKind === 'appearance') {
-            SymbolGlyph($r('sys.symbol.picture'))
-              .fontSize(18)
-              .fontColor([Light.ICON])
-          } else if (iconKind === 'presets') {
-            SymbolGlyph($r('sys.symbol.person_2'))
-              .fontSize(18)
-              .fontColor([Light.ICON])
-          } else if (iconKind === 'skills') {
-            SymbolGlyph($r('sys.symbol.lightbulb'))
-              .fontSize(18)
-              .fontColor([Light.ICON])
-          } else if (iconKind === 'credentials') {
-            SymbolGlyph($r('sys.symbol.key'))
-              .fontSize(18)
-              .fontColor([Light.ICON])
-          } else if (iconKind === 'usage') {
-            SymbolGlyph($r('sys.symbol.doc_text'))
-              .fontSize(18)
-              .fontColor([Light.ICON])
-          } else if (iconKind === 'general:ui-theme') {
-            SymbolGlyph($r('sys.symbol.textformat'))
-              .fontSize(18)
-              .fontColor([Light.ICON])
-          } else if (iconKind === 'general:locale') {
-            SymbolGlyph($r('sys.symbol.list_bullet'))
-              .fontSize(18)
-              .fontColor([Light.ICON])
-          } else if (iconKind === 'general:ui-conversation') {
-            SymbolGlyph($r('sys.symbol.message'))
-              .fontSize(18)
-              .fontColor([Light.ICON])
-          } else if (iconKind === 'general:ui-chat') {
-            SymbolGlyph($r('sys.symbol.doc_text'))
-              .fontSize(18)
-              .fontColor([Light.ICON])
-          } else if (iconKind === 'general') {
-            WebUiIcon({ glyph: WebUiGlyph.SETTINGS, iconSize: 18, color: Light.ICON, strokeWidth: 1.2 })
-          } else if (iconKind === 'diagnostics') {
-            SymbolGlyph($r('sys.symbol.wrench_and_screwdriver'))
-              .fontSize(18)
-              .fontColor([Light.ICON])
-          } else if (iconKind === 'harmony') {
-            SymbolGlyph($r('sys.symbol.code'))
-              .fontSize(18)
-              .fontColor([Light.ICON])
-          } else if (iconKind === 'feedback') {
-            SymbolGlyph($r('sys.symbol.exclamationmark_circle'))
-              .fontSize(18)
-              .fontColor([Light.ICON])
-          } else if (iconKind === 'about') {
-            Image($r('app.media.logo_dark'))
-              .width(20)
-              .height(20)
-              .objectFit(ImageFit.Contain)
-          } else if (iconKind === 'pair') {
-            SymbolGlyph($r('sys.symbol.plus_circle'))
-              .fontSize(18)
-              .fontColor([Light.ICON])
-          } else if (iconKind === 'device') {
-            SymbolGlyph($r('sys.symbol.link'))
-              .fontSize(18)
-              .fontColor([Light.ICON])
-          } else {
-            SymbolGlyph($r('sys.symbol.list_bullet'))
-              .fontSize(18)
-              .fontColor([Light.ICON])
-          }
-        }
-        .width(28)
-        .height(28)
+        this.MeRowIcon(iconKind)
         Text(title)
           .fontSize(15)
           .fontWeight(500)
@@ -11820,7 +11937,7 @@ export struct MobileShell {
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
         SymbolGlyph($r('sys.symbol.chevron_right'))
-          .fontSize(12)
+          .fontSize(13)
           .fontColor([Light.TEXT_TERTIARY])
       }
       .width('100%')
@@ -11830,21 +11947,31 @@ export struct MobileShell {
     }
   }
 
-  /** 我的页通用设置分组入口行：首尾行拼接为同一张卡片。 */
+  /** 我的页卡片内分隔线：左缘与行文案对齐，右侧保持统一内边距。 */
+  @Builder
+  MeCardDivider(inset: number) {
+    Divider()
+      .strokeWidth(0.5)
+      .color(Light.DIVIDER)
+      .margin({ left: inset, right: 16 })
+  }
+
+  /** 我的页通用设置分组入口行：首尾行拼接为同一张卡片，与系统浮窗分组卡一致。 */
   @Builder
   MeGeneralRowCard(row: MeRow) {
     Column() {
       this.MeFeatureRow(row.iconKind, row.title, row.action)
     }
     .width('100%')
-    .backgroundColor(Light.SURFACE)
-    .border({ width: 0.5, color: Light.BORDER })
+    .backgroundColor(Light.SURFACE_ELEVATED)
+    .border({ width: 0.8, color: Light.BORDER })
     .borderRadius({
       topLeft: row.first ? RADIUS_CARD : 0,
       topRight: row.first ? RADIUS_CARD : 0,
       bottomLeft: row.last ? RADIUS_CARD : 0,
       bottomRight: row.last ? RADIUS_CARD : 0
     })
+    .clip(true)
   }
 
   /** 当前生效的界面风格：原生壳可见时为鸿蒙原生，否则为官方 DSH。 */
@@ -12364,236 +12491,258 @@ export struct MobileShell {
     .clip(true)
   }
 
+  /** 我的页顶部玻璃身份卡：账号、云备份与当前主机收进同一张卡，保留系统沉浸光感。 */
+  @Builder
+  MeIdentityCard() {
+    Column() {
+      if (this.account.signedIn) {
+        PressSurface({
+          radius: 0,
+          baseColor: '#00000000',
+          weight: 0,
+          onTap: () => {
+            this.openAccountSheet();
+          }
+        }) {
+          Row({ space: 14 }) {
+            this.AccountAvatar(52)
+            Column({ space: 2 }) {
+              Text(this.accountDisplayName())
+                .fontSize(17)
+                .fontWeight(600)
+                .fontColor(Light.TEXT)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+              Text(this.accountSubtitle())
+                .fontSize(13)
+                .lineHeight(18)
+                .fontColor(Light.TEXT_SECONDARY)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+            }
+            .alignItems(HorizontalAlign.Start)
+            .layoutWeight(1)
+            SymbolGlyph($r('sys.symbol.chevron_right'))
+              .fontSize(13)
+              .fontColor([Light.TEXT_TERTIARY])
+          }
+          .width('100%')
+          .padding({ left: 16, right: 16, top: 16, bottom: 16 })
+          .alignItems(VerticalAlign.Center)
+          .opacity(this.accountEntered ? 1 : 0)
+          .translate({ y: this.accountEntered ? 0 : 6 })
+          .animation({ duration: 280, curve: Curve.EaseOut })
+        }
+      } else {
+        PressSurface({
+          radius: 0,
+          baseColor: '#00000000',
+          weight: 0,
+          onTap: () => {
+            if (this.accountSignInBusy) {
+              return;
+            }
+            if (this.accountLoginActive()) {
+              this.resumeAccountSignIn();
+            } else {
+              this.beginAccountSignIn();
+            }
+          }
+        }) {
+          Row({ space: 14 }) {
+            DefaultAccountAvatar(52)
+            Column({ space: 2 }) {
+              Text('账号管理')
+                .fontSize(17)
+                .fontWeight(600)
+                .fontColor(Light.TEXT)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+              Text(this.accountSignInHint())
+                .fontSize(13)
+                .lineHeight(18)
+                .fontColor(Light.TEXT_SECONDARY)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+            }
+            .alignItems(HorizontalAlign.Start)
+            .layoutWeight(1)
+            SymbolGlyph($r('sys.symbol.chevron_right'))
+              .fontSize(13)
+              .fontColor([Light.TEXT_TERTIARY])
+          }
+          .width('100%')
+          .padding({ left: 16, right: 16, top: 16, bottom: 16 })
+          .alignItems(VerticalAlign.Center)
+        }
+      }
+
+      this.MeCardDivider(16)
+
+      PressSurface({
+        radius: 0,
+        baseColor: '#00000000',
+        weight: 0,
+        onTap: () => {
+          this.onOpenCloudSync();
+        }
+      }) {
+        Row({ space: 12 }) {
+          Stack({ alignContent: Alignment.Center }) {
+            SymbolGlyph($r('sys.symbol.cloud'))
+              .fontSize(18)
+              .fontColor([Light.ACCENT])
+          }
+          .width(28)
+          .height(28)
+          Text($r('app.string.mobile_account_cloud_sync'))
+            .fontSize(15)
+            .fontWeight(500)
+            .letterSpacing(0.1)
+            .fontColor(Light.TEXT)
+            .layoutWeight(1)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+          SymbolGlyph($r('sys.symbol.chevron_right'))
+            .fontSize(13)
+            .fontColor([Light.TEXT_TERTIARY])
+        }
+        .width('100%')
+        .constraintSize({ minHeight: 52 })
+        .padding({ left: 16, right: 16 })
+        .alignItems(VerticalAlign.Center)
+      }
+
+      this.MeCardDivider(16)
+
+      Column() {
+        PressSurface({
+          radius: 0,
+          baseColor: '#00000000',
+          weight: 0,
+          onTap: () => {
+            this.openHostPicker();
+          }
+        }) {
+          Row({ space: 12 }) {
+            Stack({ alignContent: Alignment.Center }) {
+              Circle({ width: 8, height: 8 })
+                .fill(this.phaseColor())
+            }
+            .width(28)
+            .height(28)
+            Column({ space: 2 }) {
+              Text(this.activeHostLabel())
+                .fontSize(15)
+                .fontWeight(500)
+                .fontColor(Light.TEXT)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+              Row({ space: 6 }) {
+                Text(this.phaseLabel())
+                  .fontSize(12)
+                  .fontWeight(500)
+                  .fontColor(this.snap.phase === HubPhase.LIVE ? Light.SUCCESS : Light.WARNING)
+                  .maxLines(1)
+                if (this.snap.authority.length > 0) {
+                  Text(this.snap.authority)
+                    .fontSize(12)
+                    .fontColor(Light.TEXT_TERTIARY)
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .layoutWeight(1)
+                }
+              }
+              .width('100%')
+              .alignItems(VerticalAlign.Center)
+            }
+            .alignItems(HorizontalAlign.Start)
+            .layoutWeight(1)
+            SymbolGlyph($r('sys.symbol.chevron_right'))
+              .fontSize(13)
+              .fontColor([Light.TEXT_TERTIARY])
+          }
+          .width('100%')
+          .constraintSize({ minHeight: 52 })
+          .padding({ left: 16, right: 16, top: 10, bottom: 10 })
+          .alignItems(VerticalAlign.Center)
+        }
+
+        if (!this.hostPickerOpen && (this.hostsLoading || this.hostsError.length > 0)) {
+          Text(this.hostsLoading ? '正在读取主机…' : this.hostsError)
+            .fontSize(12)
+            .fontColor(this.hostsError.length > 0 ? Light.DANGER : Light.TEXT_TERTIARY)
+            .width('100%')
+            .padding({ left: 56, right: 16, bottom: 12 })
+            .maxLines(2)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
+
+        if (this.snap.lastError.length > 0) {
+          Text(this.snap.lastError)
+            .fontSize(12)
+            .lineHeight(18)
+            .fontColor(Light.DANGER)
+            .width('100%')
+            .padding({ left: 56, right: 16, bottom: 12 })
+            .maxLines(3)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start)
+    }
+    .width('100%')
+    .borderRadius(RADIUS_CARD)
+    .clip(true)
+    .linearGradient({
+      angle: 135,
+      colors: [[Light.BRAND_GRAD_1, 0], [Light.BRAND_GRAD_2, 1]]
+    })
+    .systemMaterial(tintedMaterial('thin', true, Light.GLASS_SHADE, false, topControlLightColor(this.nativeDark)))
+    .border({ width: 0.8, color: Light.BORDER })
+    .shadow({ radius: 18, color: Light.SHADOW_SOFT, offsetX: 0, offsetY: 6 })
+  }
+
+  /** 我的页账号状态副文案：统一收进独立资源，精简为短句。 */
+  private accountSignInHint(): Resource {
+    if (this.accountSignInBusy) {
+      return $r('app.string.mobile_me_account_preparing');
+    }
+    if (this.accountLoginActive()) {
+      return $r('app.string.mobile_me_account_waiting');
+    }
+    return $r('app.string.mobile_me_account_signin_hint');
+  }
+
   @Builder
   MeTab() {
     Stack({ alignContent: Alignment.TopStart }) {
       List({ scroller: this.meScroller }) {
         ListItem() {
           Column() {
-        // 账号管理放最上方，主机与连接信息统一收进同一张卡片；整块可点，右侧不再放独立按钮
-        Column() {
-          if (this.account.signedIn) {
-            PressSurface({
-              radius: RADIUS_CARD,
-              baseColor: '#00000000',
-              weight: 0,
-              onTap: () => {
-                this.openAccountSheet();
-              }
-            }) {
-              Row({ space: 14 }) {
-                this.AccountAvatar(52)
-                Column({ space: 3 }) {
-                  Text(this.accountDisplayName())
-                    .fontSize(17)
-                    .fontWeight(600)
-                    .fontColor(Light.TEXT)
-                    .maxLines(1)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  Text(this.accountSubtitle())
-                    .fontSize(13)
-                    .lineHeight(18)
-                    .fontColor(Light.TEXT_SECONDARY)
-                    .maxLines(1)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis })
-                }
-                .alignItems(HorizontalAlign.Start)
-                .layoutWeight(1)
-                SymbolGlyph($r('sys.symbol.chevron_right'))
-                  .fontSize(13)
-                  .fontColor([Light.TEXT_TERTIARY])
-              }
-              .width('100%')
-              .padding({ left: 16, right: 14, top: 18, bottom: 18 })
-              .alignItems(VerticalAlign.Center)
-              .opacity(this.accountEntered ? 1 : 0)
-              .translate({ y: this.accountEntered ? 0 : 6 })
-              .animation({ duration: 280, curve: Curve.EaseOut })
-            }
-          } else {
-            PressSurface({
-              radius: RADIUS_CARD,
-              baseColor: '#00000000',
-              weight: 0,
-              onTap: () => {
-                if (this.accountSignInBusy) {
-                  return;
-                }
-                if (this.accountLoginActive()) {
-                  this.resumeAccountSignIn();
-                } else {
-                  this.beginAccountSignIn();
-                }
-              }
-            }) {
-              Row({ space: 14 }) {
-                DefaultAccountAvatar(52)
-                Column({ space: 3 }) {
-                  Text('账号管理')
-                    .fontSize(17)
-                    .fontWeight(600)
-                    .fontColor(Light.TEXT)
-                  Text(this.accountSignInBusy ? '准备中…'
-                    : (this.accountLoginActive() ? '正在等待完成登录…' : '登录 DeepSeek 账号同步余额与用量'))
-                    .fontSize(13)
-                    .lineHeight(18)
-                    .fontColor(Light.TEXT_SECONDARY)
-                    .maxLines(1)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis })
-                }
-                .alignItems(HorizontalAlign.Start)
-                .layoutWeight(1)
-                SymbolGlyph($r('sys.symbol.chevron_right'))
-                  .fontSize(13)
-                  .fontColor([Light.TEXT_TERTIARY])
-              }
-              .width('100%')
-              .padding({ left: 16, right: 14, top: 18, bottom: 18 })
-              .alignItems(VerticalAlign.Center)
-            }
-          }
-
-          Divider()
-            .strokeWidth(0.5)
-            .color(Light.DIVIDER)
-            .margin({ left: 16, right: 16 })
-
-          PressSurface({
-            radius: 16,
-            baseColor: '#00000000',
-            weight: 0,
-            onTap: () => {
-              this.onOpenCloudSync();
-            }
-          }) {
-            Row({ space: 12 }) {
-              Stack({ alignContent: Alignment.Center }) {
-                SymbolGlyph($r('sys.symbol.cloud'))
-                  .fontSize(20)
-                  .fontColor([Light.ACCENT])
-              }
-              .width(28)
-              .height(28)
-              Text($r('app.string.mobile_account_cloud_sync'))
-                .fontSize(15)
-                .fontWeight(500)
-                .letterSpacing(0.1)
-                .fontColor(Light.TEXT)
-                .layoutWeight(1)
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-              SymbolGlyph($r('sys.symbol.chevron_right'))
-                .fontSize(12)
-                .fontColor([Light.TEXT_TERTIARY])
-            }
-            .width('100%')
-            .constraintSize({ minHeight: 52 })
-            .padding({ left: 16, right: 16 })
-            .alignItems(VerticalAlign.Center)
-          }
-
-          Divider()
-            .strokeWidth(0.5)
-            .color(Light.DIVIDER)
-            .margin({ left: 16, right: 16 })
-
-          Column({ space: 8 }) {
-            PressSurface({
-              radius: RADIUS_CARD,
-              baseColor: '#00000000',
-              weight: 0,
-              onTap: () => {
-                this.openHostPicker();
-              }
-            }) {
-              Row({ space: 7 }) {
-                Circle({ width: 7, height: 7 })
-                  .fill(this.phaseColor())
-                Text(this.activeHostLabel())
-                  .fontSize(14)
-                  .fontWeight(600)
-                  .fontColor(Light.TEXT)
-                  .maxLines(1)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  .constraintSize({ maxWidth: 110 })
-                Text(`· ${this.phaseLabel()}`)
-                  .fontSize(13)
-                  .fontWeight(500)
-                  .fontColor(this.snap.phase === HubPhase.LIVE ? Light.SUCCESS : Light.WARNING)
-                  .maxLines(1)
-                if (this.snap.authority.length > 0) {
-                  Text(`· ${this.snap.authority}`)
-                    .fontSize(13)
-                    .fontColor(Light.TEXT_TERTIARY)
-                    .maxLines(1)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis })
-                    .layoutWeight(1)
-                } else {
-                  Blank()
-                }
-                SymbolGlyph($r('sys.symbol.chevron_right'))
-                  .fontSize(13)
-                  .fontColor([Light.TEXT_TERTIARY])
-              }
-              .width('100%')
-              .padding({ left: 16, right: 14, top: 15, bottom: 15 })
-              .alignItems(VerticalAlign.Center)
-            }
-
-            if (!this.hostPickerOpen && (this.hostsLoading || this.hostsError.length > 0)) {
-              Text(this.hostsLoading ? '正在读取主机…' : this.hostsError)
-                .fontSize(12)
-                .fontColor(this.hostsError.length > 0 ? Light.DANGER : Light.TEXT_TERTIARY)
-                .width('100%')
-                .padding({ left: 16, right: 16 })
-                .maxLines(2)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-            }
-
-            if (this.snap.lastError.length > 0) {
-              Text(this.snap.lastError)
-                .fontSize(12)
-                .lineHeight(18)
-                .fontColor(Light.DANGER)
-                .width('100%')
-                .padding({ left: 16, right: 16 })
-                .maxLines(3)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-            }
+            this.MeIdentityCard()
           }
           .width('100%')
-          .padding({ top: 4, bottom: 8 })
-          .alignItems(HorizontalAlign.Start)
-        }
-        .width('100%')
-        .borderRadius(RADIUS_CARD)
-        .linearGradient({
-          angle: 135,
-          colors: [[Light.BRAND_GRAD_1, 0], [Light.BRAND_GRAD_2, 1]]
-        })
-        .systemMaterial(tintedMaterial('thin', true, Light.GLASS_SHADE, false, topControlLightColor(this.nativeDark)))
-        .border({ width: 0.5, color: Light.BORDER })
-        .shadow({ radius: 18, color: Light.SHADOW_SOFT, offsetX: 0, offsetY: 6 })
-          }
-          .width('100%')
-          .padding({ bottom: 16 })
+          .padding({ bottom: 22 })
         }
         ListItem() {
-          Column({ space: 16 }) {
-        SectionTitle('外观与个性化', '')
-        Column() {
-          this.MeFeatureRow('theme', '主题', 'theme')
-          Divider().strokeWidth(0.5).color(Light.DIVIDER).margin({ left: 56, right: 16 })
-          this.MeFeatureRow('appearance', '界面风格', 'style')
-        }
-        .width('100%')
-        .borderRadius(RADIUS_CARD)
-        .backgroundColor(Light.SURFACE)
-        .border({ width: 0.5, color: Light.BORDER })
-        .shadow({ radius: 18, color: Light.SHADOW_SOFT, offsetX: 0, offsetY: 6 })
+          Column({ space: 10 }) {
+            SectionTitle('外观与个性化', '')
+            Column() {
+              this.MeFeatureRow('theme', '主题', 'theme')
+              this.MeCardDivider(56)
+              this.MeFeatureRow('appearance', '界面风格', 'style')
+            }
+            .width('100%')
+            .borderRadius(RADIUS_CARD)
+            .clip(true)
+            .backgroundColor(Light.SURFACE_ELEVATED)
+            .border({ width: 0.8, color: Light.BORDER })
+            .shadow({ radius: 18, color: Light.SHADOW_SOFT, offsetX: 0, offsetY: 6 })
           }
           .width('100%')
-          .padding({ bottom: 16 })
+          .padding({ bottom: 22 })
         }
         if (this.meGeneralVisible) {
           ListItem() {
@@ -12601,7 +12750,7 @@ export struct MobileShell {
               SectionTitle('通用设置', '')
             }
             .width('100%')
-            .padding({ bottom: 16 })
+            .padding({ bottom: 10 })
           }
           LazyForEach(this.meGeneralSource, (row: MeRow) => {
             ListItem() {
@@ -12614,90 +12763,95 @@ export struct MobileShell {
           }, (row: MeRow) => row.key)
         }
         ListItem() {
-          Column({ space: 16 }) {
-        SectionTitle('模型与对话', '')
-        Column() {
-          this.MeFeatureRow('model', '模型设置', 'models')
-          Divider().strokeWidth(0.5).color(Light.DIVIDER).margin({ left: 56, right: 16 })
-          this.MeFeatureRow('presets', 'Agent 预设', 'presets')
-          Divider().strokeWidth(0.5).color(Light.DIVIDER).margin({ left: 56, right: 16 })
-          this.MeFeatureRow('session', '默认会话权限', 'permissions')
-        }
-        .width('100%')
-        .borderRadius(RADIUS_CARD)
-        .backgroundColor(Light.SURFACE)
-        .border({ width: 0.5, color: Light.BORDER })
-        .shadow({ radius: 18, color: Light.SHADOW_SOFT, offsetX: 0, offsetY: 6 })
+          Column({ space: 10 }) {
+            SectionTitle('模型与对话', '')
+            Column() {
+              this.MeFeatureRow('model', '模型设置', 'models')
+              this.MeCardDivider(56)
+              this.MeFeatureRow('presets', 'Agent 预设', 'presets')
+              this.MeCardDivider(56)
+              this.MeFeatureRow('session', '默认会话权限', 'permissions')
+            }
+            .width('100%')
+            .borderRadius(RADIUS_CARD)
+            .clip(true)
+            .backgroundColor(Light.SURFACE_ELEVATED)
+            .border({ width: 0.8, color: Light.BORDER })
+            .shadow({ radius: 18, color: Light.SHADOW_SOFT, offsetX: 0, offsetY: 6 })
           }
           .width('100%')
-          .padding({ bottom: 16 })
+          .padding({ bottom: 22 })
         }
         ListItem() {
-          Column({ space: 16 }) {
-        SectionTitle('扩展', '')
-        Column() {
-          this.MeFeatureRow('plugin', '插件', 'plugins')
-          Divider().strokeWidth(0.5).color(Light.DIVIDER).margin({ left: 56, right: 16 })
-          this.MeFeatureRow('skills', '技能', 'skills')
-        }
-        .width('100%')
-        .borderRadius(RADIUS_CARD)
-        .backgroundColor(Light.SURFACE)
-        .border({ width: 0.5, color: Light.BORDER })
-        .shadow({ radius: 18, color: Light.SHADOW_SOFT, offsetX: 0, offsetY: 6 })
+          Column({ space: 10 }) {
+            SectionTitle('扩展', '')
+            Column() {
+              this.MeFeatureRow('plugin', '插件', 'plugins')
+              this.MeCardDivider(56)
+              this.MeFeatureRow('skills', '技能', 'skills')
+            }
+            .width('100%')
+            .borderRadius(RADIUS_CARD)
+            .clip(true)
+            .backgroundColor(Light.SURFACE_ELEVATED)
+            .border({ width: 0.8, color: Light.BORDER })
+            .shadow({ radius: 18, color: Light.SHADOW_SOFT, offsetX: 0, offsetY: 6 })
           }
           .width('100%')
-          .padding({ bottom: 16 })
+          .padding({ bottom: 22 })
         }
         ListItem() {
-          Column({ space: 16 }) {
-        SectionTitle('系统与运行', '')
-        Column() {
-          this.MeFeatureRow('usage', '用量统计', 'usage')
-          Divider().strokeWidth(0.5).color(Light.DIVIDER).margin({ left: 56, right: 16 })
-          this.MeFeatureRow('diagnostics', '诊断与日志', 'diagnostics')
-        }
-        .width('100%')
-        .borderRadius(RADIUS_CARD)
-        .backgroundColor(Light.SURFACE)
-        .border({ width: 0.5, color: Light.BORDER })
-        .shadow({ radius: 18, color: Light.SHADOW_SOFT, offsetX: 0, offsetY: 6 })
+          Column({ space: 10 }) {
+            SectionTitle('系统与运行', '')
+            Column() {
+              this.MeFeatureRow('usage', '用量统计', 'usage')
+              this.MeCardDivider(56)
+              this.MeFeatureRow('diagnostics', '诊断与日志', 'diagnostics')
+            }
+            .width('100%')
+            .borderRadius(RADIUS_CARD)
+            .clip(true)
+            .backgroundColor(Light.SURFACE_ELEVATED)
+            .border({ width: 0.8, color: Light.BORDER })
+            .shadow({ radius: 18, color: Light.SHADOW_SOFT, offsetX: 0, offsetY: 6 })
           }
           .width('100%')
-          .padding({ bottom: 16 })
+          .padding({ bottom: 22 })
         }
         ListItem() {
-          Column({ space: 16 }) {
-        SectionTitle('连接与设备', '')
-        Column() {
-          this.MeFeatureRow('pair', '新增主机', 'pair')
-          Divider().strokeWidth(0.5).color(Light.DIVIDER).margin({ left: 56, right: 16 })
-          this.MeFeatureRow('device', '设备控制', 'device')
-          Divider().strokeWidth(0.5).color(Light.DIVIDER).margin({ left: 56, right: 16 })
-          this.MeFeatureRow('harmony', '鸿蒙特性', 'harmony')
-        }
-        .width('100%')
-        .borderRadius(RADIUS_CARD)
-        .backgroundColor(Light.SURFACE)
-        .border({ width: 0.5, color: Light.BORDER })
-        .shadow({ radius: 18, color: Light.SHADOW_SOFT, offsetX: 0, offsetY: 6 })
+          Column({ space: 10 }) {
+            SectionTitle('连接与设备', '')
+            Column() {
+              this.MeFeatureRow('pair', '新增主机', 'pair')
+              this.MeCardDivider(56)
+              this.MeFeatureRow('device', '设备控制', 'device')
+              this.MeCardDivider(56)
+              this.MeFeatureRow('harmony', '鸿蒙特性', 'harmony')
+            }
+            .width('100%')
+            .borderRadius(RADIUS_CARD)
+            .clip(true)
+            .backgroundColor(Light.SURFACE_ELEVATED)
+            .border({ width: 0.8, color: Light.BORDER })
+            .shadow({ radius: 18, color: Light.SHADOW_SOFT, offsetX: 0, offsetY: 6 })
           }
           .width('100%')
-          .padding({ bottom: 16 })
+          .padding({ bottom: 22 })
         }
         ListItem() {
-          Column({ space: 16 }) {
-        SectionTitle('关于', '')
-        Column() {
-          this.MeFeatureRow('feedback', '问题反馈', 'feedback')
-          Divider().strokeWidth(0.5).color(Light.DIVIDER).margin({ left: 56, right: 16 })
-          this.MeFeatureRow('about', '关于 DSHM', 'about')
-        }
-        .width('100%')
-        .borderRadius(RADIUS_CARD)
-        .backgroundColor(Light.SURFACE)
-        .border({ width: 0.5, color: Light.BORDER })
-        .shadow({ radius: 18, color: Light.SHADOW_SOFT, offsetX: 0, offsetY: 6 })
+          Column({ space: 10 }) {
+            SectionTitle('关于', '')
+            Column() {
+              this.MeFeatureRow('feedback', '问题反馈', 'feedback')
+              this.MeCardDivider(56)
+              this.MeFeatureRow('about', '关于 DSHM', 'about')
+            }
+            .width('100%')
+            .borderRadius(RADIUS_CARD)
+            .clip(true)
+            .backgroundColor(Light.SURFACE_ELEVATED)
+            .border({ width: 0.8, color: Light.BORDER })
+            .shadow({ radius: 18, color: Light.SHADOW_SOFT, offsetX: 0, offsetY: 6 })
           }
           .width('100%')
         }
@@ -12847,6 +13001,186 @@ export struct MobileShell {
     .borderRadius(22)
     .backgroundColor(this.materialSupported ? Color.Transparent : Light.CARD_STRONG)
     .clip(true)
+  }
+
+  /**
+   * 思考强度滑杆本体：轨道/填充/星尘仍沿用自绘逻辑；可交互轨道与最高档星轨使用系统沉浸材质，
+   * 同一时刻只显示一层轨道材质，滑块为独立小材质，避免多重模糊叠加。
+   */
+  @Builder
+  EffortSliderTrack() {
+    Stack({ alignContent: Alignment.Start }) {
+      Row()
+        .width('100%')
+        .height(EFFORT_TRACK_HEIGHT)
+        .borderRadius(EFFORT_TRACK_HEIGHT / 2)
+        .backgroundColor(this.materialSupported ? Color.Transparent : (isNativeDark() ? '#2B2E38' : '#E9EBF0'))
+        .systemMaterial(tintedMaterial('thin', true,
+          isNativeDark() ? '#66181A21' : '#99FFFFFF', false,
+          topControlLightColor(this.nativeDark)))
+        .opacity(this.materialSupported && this.isModelPickMaxEffort() ? 0 : 1)
+        .animation({ duration: 340, curve: Curve.EaseOut })
+        .position({ x: 0, y: 14 })
+      Row()
+        .width(this.effortFillWidth())
+        .height(EFFORT_TRACK_HEIGHT)
+        .borderRadius(EFFORT_TRACK_HEIGHT / 2)
+        .linearGradient({
+          angle: 90,
+          colors: [[isNativeDark() ? '#1F73E8' : '#0169cc', 0], ['#4C8DFF', 1]]
+        })
+        .position({ x: 0, y: 14 })
+        .hitTestBehavior(HitTestMode.None)
+      Row()
+        .width(this.effortFillWidth())
+        .height(EFFORT_TRACK_HEIGHT)
+        .borderRadius(EFFORT_TRACK_HEIGHT / 2)
+        .linearGradient({
+          angle: 90,
+          colors: [['#2b4cc2', 0], ['#ac72ff', 0.55], ['#9273f8', 1]]
+        })
+        .opacity(this.isModelPickMaxEffort() ? 1 : 0)
+        .animation({ duration: 340, curve: Curve.EaseOut })
+        .position({ x: 0, y: 14 })
+        .hitTestBehavior(HitTestMode.None)
+      if (this.materialSupported) {
+        // 最高档星尘底轨：Canvas 星尘仍画在最上层，材质只做底层紫色光感，不改粒子绘制。
+        Row()
+          .width('100%')
+          .height(EFFORT_TRACK_HEIGHT)
+          .borderRadius(EFFORT_TRACK_HEIGHT / 2)
+          .systemMaterial(tintedMaterial('thin', true,
+            isNativeDark() ? '#286B41D4' : '#235839D4', false,
+            topControlLightColor(this.nativeDark)))
+          .opacity(this.isModelPickMaxEffort() ? 1 : 0)
+          .animation({ duration: 340, curve: Curve.EaseOut })
+          .position({ x: 0, y: 14 })
+          .hitTestBehavior(this.isModelPickMaxEffort() ? HitTestMode.Default : HitTestMode.None)
+      }
+      ForEach(this.modelPickEfforts, (effort: string, index: number) => {
+        Row()
+          .width(5)
+          .height(5)
+          .borderRadius(2.5)
+          .backgroundColor(index <= Math.round(this.modelPickEffortPos)
+            ? '#CCFFFFFF' : (isNativeDark() ? '#80FFFFFF' : '#66000000'))
+          .opacity(this.isModelPickMaxEffort() ? 0 : 1)
+          .animation({ duration: 240, curve: Curve.EaseOut })
+          .position({ x: this.effortStopX(index), y: 25.5 })
+          .hitTestBehavior(HitTestMode.None)
+      }, (effort: string) => effort)
+      Canvas(this.effortStarCtx)
+        .width('100%')
+        .height(EFFORT_TRACK_HEIGHT)
+        .opacity(this.isModelPickMaxEffort() ? 1 : 0)
+        .animation({ duration: 340, curve: Curve.EaseOut })
+        .position({ x: 0, y: 14 })
+        .hitTestBehavior(HitTestMode.None)
+        .onReady(() => {
+          this.effortStarCanvasReady = true;
+          this.syncEffortStarTimer();
+        })
+        .onAreaChange((_oldArea: Area, newArea: Area) => {
+          const nextWidth: number = Number(newArea.width);
+          const nextHeight: number = Number(newArea.height);
+          if (Math.abs(nextWidth - this.effortStarCanvasWidth) <= 0.5
+            && Math.abs(nextHeight - this.effortStarCanvasHeight) <= 0.5) {
+            return;
+          }
+          if (Math.abs(nextHeight - this.effortStarCanvasHeight) > 0.5) {
+            this.effortStarLayoutHeight = -1;
+          }
+          this.effortStarCanvasWidth = nextWidth;
+          this.effortStarCanvasHeight = nextHeight;
+          // 运行中由下一拍 VSync 按新尺寸重绘，避免同一帧重复绘制。
+          if (this.effortStarRunning || this.effortStarFallbackTimer >= 0) {
+            return;
+          }
+          this.drawEffortStars();
+        })
+      Row()
+        .width(EFFORT_THUMB_SIZE)
+        .height(EFFORT_THUMB_SIZE)
+        .borderRadius(EFFORT_THUMB_SIZE / 2)
+        .backgroundColor(this.materialSupported ? Color.Transparent : '#FFFFFF')
+        .systemMaterial(tintedMaterial('thick', true, '#E6FFFFFF', false,
+          topControlLightColor(this.nativeDark)))
+        .border({ width: 0.5, color: isNativeDark() ? '#26FFFFFF' : '#14000000' })
+        .shadow({ radius: 10, color: '#2E000000', offsetX: 0, offsetY: 2 })
+        .scale({
+          x: this.effortDragging ? 1.12 : 1,
+          y: this.effortDragging ? 1.12 : 1
+        })
+        .animation({ duration: 140, curve: Curve.EaseOut })
+        .position({ x: this.effortThumbX(), y: 10 })
+        .hitTestBehavior(HitTestMode.None)
+    }
+    .width('100%')
+    .height(56)
+    .responseRegion([
+      { x: -22, y: 0, width: 22, height: 56 },
+      { x: 0, y: 0, width: '100%', height: 56 },
+      { x: '100%', y: 0, width: 22, height: 56 }
+    ])
+    .accessibilityText(`思考强度滑块，当前${effortDisplayName(this.modelPickEffort)}`)
+    .onAreaChange((_oldArea: Area, newArea: Area) => {
+      const nextWidth: number = Number(newArea.width);
+      if (nextWidth > 0 && Math.abs(nextWidth - this.effortSliderWidth) > 0.5) {
+        this.effortSliderWidth = nextWidth;
+      }
+    })
+    .gesture(
+      PanGesture({ fingers: 1, direction: PanDirection.Horizontal, distance: 1 })
+        .onActionStart((_event: GestureEvent): void => {
+          this.effortDragging = true;
+          this.effortPanStartPos = this.modelPickEffortPos;
+        })
+        .onActionUpdate((event: GestureEvent): void => {
+          this.onEffortSliderPanUpdate(event.offsetX);
+        })
+        .onActionEnd((_event: GestureEvent): void => {
+          this.effortDragging = false;
+          this.snapEffortSlider();
+        })
+        .onActionCancel((_event: GestureEvent): void => {
+          this.effortDragging = false;
+          this.snapEffortSlider();
+        })
+    )
+    .onClick((event: ClickEvent): void => {
+      this.onEffortTrackClick(event);
+    })
+  }
+
+  @Builder
+  EffortTrackSurface() {
+    Row() {
+      this.EffortSliderTrack()
+    }
+    .width('100%')
+    .height(56)
+    // 为端点处的滑块和拖动放大留足空间，避免底栏裁剪。
+    .padding({ left: 22, right: 22 })
+  }
+
+  /** 单页签透明 HdsTabs 底栏承载自绘滑杆，使滑杆/滑块材质在底栏区域获得系统原生光感。 */
+  @Builder
+  EffortSliderHost() {
+    HdsTabs() {
+      TabContent() {
+      }
+      .tabBar(this.EffortTrackSurface())
+    }
+    .width('100%')
+    .height(56)
+    .vertical(false)
+    .scrollable(false)
+    .barPosition(BarPosition.End)
+    .barHeight(56)
+    .barBackgroundColor(Color.Transparent)
+    .barBackgroundBlurStyle(BlurStyle.NONE)
+    .focusOnTouch(false)
+    .hitTestBehavior(HitTestMode.Transparent)
   }
 
   /** Codex 风格思考强度滑块：顶部档位标签 + 模型名，下方宽轨道；最高档淡入蓝紫渐变与流动星尘。 */
@@ -13047,119 +13381,12 @@ export struct MobileShell {
       .width('100%')
       .alignItems(HorizontalAlign.Center)
 
-      Column() {
-        Stack({ alignContent: Alignment.Start }) {
-          Row()
-            .width('100%')
-            .height(EFFORT_TRACK_HEIGHT)
-            .borderRadius(EFFORT_TRACK_HEIGHT / 2)
-            .backgroundColor(isNativeDark() ? '#2B2E38' : '#E9EBF0')
-            .position({ x: 0, y: 14 })
-            .hitTestBehavior(HitTestMode.None)
-          Row()
-            .width(this.effortFillWidth())
-            .height(EFFORT_TRACK_HEIGHT)
-            .borderRadius(EFFORT_TRACK_HEIGHT / 2)
-            .linearGradient({
-              angle: 90,
-              colors: [[isNativeDark() ? '#1F73E8' : '#0169cc', 0], ['#4C8DFF', 1]]
-            })
-            .position({ x: 0, y: 14 })
-            .hitTestBehavior(HitTestMode.None)
-          Row()
-            .width(this.effortFillWidth())
-            .height(EFFORT_TRACK_HEIGHT)
-            .borderRadius(EFFORT_TRACK_HEIGHT / 2)
-            .linearGradient({
-              angle: 90,
-              colors: [['#2b4cc2', 0], ['#ac72ff', 0.55], ['#9273f8', 1]]
-            })
-            .opacity(this.isModelPickMaxEffort() ? 1 : 0)
-            .animation({ duration: 340, curve: Curve.EaseOut })
-            .position({ x: 0, y: 14 })
-            .hitTestBehavior(HitTestMode.None)
-          ForEach(this.modelPickEfforts, (effort: string, index: number) => {
-            Row()
-              .width(5)
-              .height(5)
-              .borderRadius(2.5)
-              .backgroundColor(index <= Math.round(this.modelPickEffortPos)
-                ? '#CCFFFFFF' : (isNativeDark() ? '#80FFFFFF' : '#66000000'))
-              .opacity(this.isModelPickMaxEffort() ? 0 : 1)
-              .animation({ duration: 240, curve: Curve.EaseOut })
-              .position({ x: this.effortStopX(index), y: 25.5 })
-              .hitTestBehavior(HitTestMode.None)
-          }, (effort: string) => effort)
-          Canvas(this.effortStarCtx)
-            .width('100%')
-            .height(EFFORT_TRACK_HEIGHT)
-            .opacity(this.isModelPickMaxEffort() ? 1 : 0)
-            .animation({ duration: 340, curve: Curve.EaseOut })
-            .position({ x: 0, y: 14 })
-            .hitTestBehavior(HitTestMode.None)
-            .onReady(() => {
-              this.effortStarCanvasReady = true;
-              this.drawEffortStars();
-            })
-            .onAreaChange((_oldArea: Area, newArea: Area) => {
-              this.effortStarCanvasWidth = Number(newArea.width);
-              this.effortStarCanvasHeight = Number(newArea.height);
-              this.drawEffortStars();
-            })
-          Row()
-            .width(EFFORT_THUMB_SIZE)
-            .height(EFFORT_THUMB_SIZE)
-            .borderRadius(EFFORT_THUMB_SIZE / 2)
-            .backgroundColor('#FFFFFF')
-            .border({ width: 0.5, color: isNativeDark() ? '#26FFFFFF' : '#14000000' })
-            .shadow({ radius: 10, color: '#2E000000', offsetX: 0, offsetY: 2 })
-            .scale({
-              x: this.effortDragging ? 1.12 : 1,
-              y: this.effortDragging ? 1.12 : 1
-            })
-            .animation({ duration: 140, curve: Curve.EaseOut })
-            .position({ x: this.effortThumbX(), y: 10 })
-            .hitTestBehavior(HitTestMode.None)
-        }
-        .width('100%')
-        .height(56)
-        .accessibilityText(`思考强度滑块，当前${effortDisplayName(this.modelPickEffort)}`)
-        .onAreaChange((_oldArea: Area, newArea: Area) => {
-          const nextWidth: number = Number(newArea.width);
-          if (nextWidth > 0 && Math.abs(nextWidth - this.effortSliderWidth) > 0.5) {
-            this.effortSliderWidth = nextWidth;
-          }
-        })
-        .gesture(
-          PanGesture({ fingers: 1, direction: PanDirection.Horizontal, distance: 1 })
-            .onActionStart((_event: GestureEvent): void => {
-              this.effortDragging = true;
-              this.effortPanStartPos = this.modelPickEffortPos;
-            })
-            .onActionUpdate((event: GestureEvent): void => {
-              this.onEffortSliderPanUpdate(event.offsetX);
-            })
-            .onActionEnd((_event: GestureEvent): void => {
-              this.effortDragging = false;
-              this.snapEffortSlider();
-            })
-            .onActionCancel((_event: GestureEvent): void => {
-              this.effortDragging = false;
-              this.snapEffortSlider();
-            })
-        )
-        .onClick((event: ClickEvent): void => {
-          this.onEffortTrackClick(event);
-        })
-      }
-      .width('100%')
-      .padding({ left: 16, right: 16 })
+      this.EffortSliderHost()
     }
     .width('100%')
     .padding({ left: 14, right: 14, top: 14, bottom: 12 })
     .borderRadius(24)
     .backgroundColor(Light.SURFACE)
-    .systemMaterial(tintedMaterial('thin', true, isNativeDark() ? '#66000000' : '#E6FFFFFF', false))
     .border({ width: 0.5, color: Light.CARD_BORDER })
     .shadow({ radius: 24, color: Light.SHADOW_SOFT, offsetX: 0, offsetY: 10 })
     .onAppear(() => {
@@ -13189,42 +13416,68 @@ export struct MobileShell {
   }
 
   @Builder
-  ModelOptionRow(model: ModelOption, last: boolean) {
-    Column() {
-      Row({ space: 12 }) {
-        Text(model.modelName.length > 0 ? model.modelName : model.modelId)
-          .fontSize(16)
-          .fontWeight(600)
-          .fontColor(this.isModelRowSelected(model) ? Light.ACCENT : Light.TEXT)
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .layoutWeight(1)
+  ModelOptionRowTabBar(model: ModelOption) {
+    Row({ space: 12 }) {
+      Text(model.modelName.length > 0 ? model.modelName : model.modelId)
+        .fontSize(16)
+        .fontWeight(600)
+        .fontColor(this.isModelRowSelected(model) ? Light.ACCENT : Light.TEXT)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .layoutWeight(1)
 
-        if (this.isDefaultModelOption(model)) {
-          Text('默认')
-            .fontSize(12)
-            .fontWeight(600)
-            .fontColor(Light.ACCENT)
-            .padding({ left: 9, right: 9, top: 4, bottom: 4 })
-            .borderRadius(11)
-            .backgroundColor(isNativeDark() ? '#24365E' : '#E6EEFF')
-        }
+      if (this.isDefaultModelOption(model)) {
+        Text('默认')
+          .fontSize(12)
+          .fontWeight(600)
+          .fontColor(Light.ACCENT)
+          .padding({ left: 9, right: 9, top: 4, bottom: 4 })
+          .borderRadius(11)
+          .backgroundColor(isNativeDark() ? '#24365E' : '#E6EEFF')
       }
-      .width('100%')
-      .height(58)
-      .padding({ left: 18, right: 16 })
-      .linearGradient({
-        angle: 120,
-        colors: this.isModelRowSelected(model)
+    }
+    .width('100%')
+    .height('100%')
+    .padding({ left: 18, right: 16 })
+    .linearGradient({
+      angle: 120,
+      colors: this.materialSupported
+        ? [['#00000000', 0], ['#00000000', 1]]
+        : (this.isModelRowSelected(model)
           ? (isNativeDark()
             ? [['#1C2A45', 0], ['#25213D', 1]]
             : [['#EFF5FF', 0], ['#F5F1FF', 1]])
           : (isNativeDark()
             ? [['#181A21', 0], ['#181A21', 1]]
-            : [['#FFFFFF', 0], ['#FFFFFF', 1]])
-      })
-      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: PRESS_SCALE_ROW })
-      .onClick(() => { this.pickModel(model); })
+            : [['#FFFFFF', 0], ['#FFFFFF', 1]]))
+    })
+    .systemMaterial(tintedMaterial('thin', true,
+      this.isModelRowSelected(model)
+        ? (isNativeDark() ? '#801F2A48' : '#E6E8F0FF')
+        : (isNativeDark() ? '#66181A21' : '#CCFFFFFF'),
+      false, topControlLightColor(this.nativeDark)))
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: PRESS_SCALE_ROW })
+    .onClick(() => { this.pickModel(model); })
+  }
+
+  @Builder
+  ModelOptionRow(model: ModelOption, last: boolean) {
+    Column() {
+      HdsTabs() {
+        TabContent() {
+        }
+        .tabBar(this.ModelOptionRowTabBar(model))
+      }
+      .width('100%')
+      .height(58)
+      .vertical(false)
+      .scrollable(false)
+      .barPosition(BarPosition.End)
+      .barHeight(58)
+      .barBackgroundColor(Color.Transparent)
+      .barBackgroundBlurStyle(BlurStyle.NONE)
+      .focusOnTouch(false)
+      .hitTestBehavior(HitTestMode.Transparent)
 
       if (!last) {
         Divider()
@@ -14281,53 +14534,79 @@ export struct MobileShell {
     .layoutWeight(1)
   }
 
-@Builder
-  SettingsModelRow(model: ModelOption, last: boolean) {
-    Column() {
-      Row({ space: 12 }) {
-        Text(model.modelName.length > 0 ? model.modelName : model.modelId)
-          .fontSize(15)
-          .fontWeight(600)
-          .fontColor(this.isDefaultModelOption(model) ? Light.ACCENT : Light.TEXT)
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .layoutWeight(1)
+  @Builder
+  SettingsModelRowTabBar(model: ModelOption) {
+    Row({ space: 12 }) {
+      Text(model.modelName.length > 0 ? model.modelName : model.modelId)
+        .fontSize(15)
+        .fontWeight(600)
+        .fontColor(this.isDefaultModelOption(model) ? Light.ACCENT : Light.TEXT)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .layoutWeight(1)
 
-        if (this.isDefaultModelOption(model)) {
-          Text('默认')
-            .fontSize(12)
-            .fontWeight(600)
-            .fontColor(Light.ACCENT)
-            .padding({ left: 9, right: 9, top: 4, bottom: 4 })
-            .borderRadius(11)
-            .backgroundColor(isNativeDark() ? '#24365E' : '#E6EEFF')
-        }
-        if (model.efforts.length > 0) {
-          Text(`${model.efforts.length} 档`)
-            .fontSize(12)
-            .fontColor(Light.TEXT_TERTIARY)
-        }
-        SymbolGlyph($r('sys.symbol.chevron_right'))
+      if (this.isDefaultModelOption(model)) {
+        Text('默认')
           .fontSize(12)
-          .fontColor([Light.TEXT_TERTIARY])
+          .fontWeight(600)
+          .fontColor(Light.ACCENT)
+          .padding({ left: 9, right: 9, top: 4, bottom: 4 })
+          .borderRadius(11)
+          .backgroundColor(isNativeDark() ? '#24365E' : '#E6EEFF')
       }
-      .width('100%')
-      .height(56)
-      .padding({ left: 18, right: 16 })
-      .linearGradient({
-        angle: 120,
-        colors: this.isDefaultModelOption(model)
+      if (model.efforts.length > 0) {
+        Text(`${model.efforts.length} 档`)
+          .fontSize(12)
+          .fontColor(Light.TEXT_TERTIARY)
+      }
+      SymbolGlyph($r('sys.symbol.chevron_right'))
+        .fontSize(12)
+        .fontColor([Light.TEXT_TERTIARY])
+    }
+    .width('100%')
+    .height('100%')
+    .padding({ left: 18, right: 16 })
+    .linearGradient({
+      angle: 120,
+      colors: this.materialSupported
+        ? [['#00000000', 0], ['#00000000', 1]]
+        : (this.isDefaultModelOption(model)
           ? (isNativeDark()
             ? [['#1C2A45', 0], ['#25213D', 1]]
             : [['#EFF5FF', 0], ['#F5F1FF', 1]])
           : (isNativeDark()
             ? [['#181A21', 0], ['#181A21', 1]]
-            : [['#FFFFFF', 0], ['#FFFFFF', 1]])
-      })
-      .alignItems(VerticalAlign.Center)
-      .accessibilityText(`${model.modelName.length > 0 ? model.modelName : model.modelId}，${model.providerName.length > 0 ? model.providerName : model.provider}`)
-      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: PRESS_SCALE_ROW })
-      .onClick(() => { this.openModelSheet('default'); })
+            : [['#FFFFFF', 0], ['#FFFFFF', 1]]))
+    })
+    .alignItems(VerticalAlign.Center)
+    .accessibilityText(`${model.modelName.length > 0 ? model.modelName : model.modelId}，${model.providerName.length > 0 ? model.providerName : model.provider}`)
+    .systemMaterial(tintedMaterial('thin', true,
+      this.isDefaultModelOption(model)
+        ? (isNativeDark() ? '#801F2A48' : '#E6E8F0FF')
+        : (isNativeDark() ? '#66181A21' : '#CCFFFFFF'),
+      false, topControlLightColor(this.nativeDark)))
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: PRESS_SCALE_ROW })
+    .onClick(() => { this.openModelSheet('default'); })
+  }
+
+  @Builder
+  SettingsModelRow(model: ModelOption, last: boolean) {
+    Column() {
+      HdsTabs() {
+        TabContent() {
+        }
+        .tabBar(this.SettingsModelRowTabBar(model))
+      }
+      .width('100%')
+      .height(56)
+      .vertical(false)
+      .scrollable(false)
+      .barPosition(BarPosition.End)
+      .barHeight(56)
+      .barBackgroundColor(Color.Transparent)
+      .barBackgroundBlurStyle(BlurStyle.NONE)
+      .focusOnTouch(false)
+      .hitTestBehavior(HitTestMode.Transparent)
 
       if (!last) {
         Divider()
@@ -14339,41 +14618,63 @@ export struct MobileShell {
     .width('100%')
   }
 
-@Builder
+  @Builder
+  ModelsHomeRowTabBar(title: string, subtitle: string, action: string) {
+    Row({ space: 8 }) {
+      Column({ space: 3 }) {
+        Text(title)
+          .fontSize(16)
+          .fontWeight(600)
+          .fontColor(Light.TEXT)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        Text(subtitle)
+          .fontSize(12)
+          .fontColor(Light.TEXT_SECONDARY)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+      }
+      .alignItems(HorizontalAlign.Start)
+      .layoutWeight(1)
+      SymbolGlyph($r('sys.symbol.chevron_right'))
+        .fontSize(13)
+        .fontColor([Light.TEXT_TERTIARY])
+    }
+    .width('100%')
+    .height('100%')
+    .padding({ left: 18, right: 16 })
+    .alignItems(VerticalAlign.Center)
+    .systemMaterial(tintedMaterial('thin', true,
+      isNativeDark() ? '#66181A21' : '#CCFFFFFF', false,
+      topControlLightColor(this.nativeDark)))
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: PRESS_SCALE_ROW })
+    .onClick(() => {
+      if (action === 'default') {
+        this.openModelSheet('default');
+      } else {
+        this.openModelsPage(action);
+      }
+    })
+  }
+
+  @Builder
   ModelsHomeRow(title: string, subtitle: string, action: string, last: boolean) {
     Column() {
-      Row({ space: 8 }) {
-        Column({ space: 3 }) {
-          Text(title)
-            .fontSize(16)
-            .fontWeight(600)
-            .fontColor(Light.TEXT)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-          Text(subtitle)
-            .fontSize(12)
-            .fontColor(Light.TEXT_SECONDARY)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
+      HdsTabs() {
+        TabContent() {
         }
-        .alignItems(HorizontalAlign.Start)
-        .layoutWeight(1)
-        SymbolGlyph($r('sys.symbol.chevron_right'))
-          .fontSize(13)
-          .fontColor([Light.TEXT_TERTIARY])
+        .tabBar(this.ModelsHomeRowTabBar(title, subtitle, action))
       }
       .width('100%')
       .height(64)
-      .padding({ left: 18, right: 16 })
-      .alignItems(VerticalAlign.Center)
-      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: PRESS_SCALE_ROW })
-      .onClick(() => {
-        if (action === 'default') {
-          this.openModelSheet('default');
-        } else {
-          this.openModelsPage(action);
-        }
-      })
+      .vertical(false)
+      .scrollable(false)
+      .barPosition(BarPosition.End)
+      .barHeight(64)
+      .barBackgroundColor(Color.Transparent)
+      .barBackgroundBlurStyle(BlurStyle.NONE)
+      .focusOnTouch(false)
+      .hitTestBehavior(HitTestMode.Transparent)
 
       if (!last) {
         Divider()
@@ -14519,47 +14820,69 @@ export struct MobileShell {
     .scrollBar(BarState.Off)
   }
 
+  @Builder
+  ModelsProviderAddTabBar() {
+    Row({ space: 12 }) {
+      Stack({ alignContent: Alignment.Center }) {
+        SymbolGlyph($r('sys.symbol.plus'))
+          .fontSize(16)
+          .fontColor([Light.ACCENT])
+      }
+      .width(32)
+      .height(32)
+      .borderRadius(10)
+      .backgroundColor(Light.ACCENT_SOFT)
+
+      Column({ space: 2 }) {
+        Text('添加模型提供方')
+          .fontSize(15)
+          .fontWeight(600)
+          .fontColor(Light.TEXT)
+        Text('声明 pi-ai 目录之外的中转站或自部署服务')
+          .fontSize(12)
+          .fontColor(Light.TEXT_SECONDARY)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+      }
+      .alignItems(HorizontalAlign.Start)
+      .layoutWeight(1)
+
+      SymbolGlyph($r('sys.symbol.chevron_right'))
+        .fontSize(13)
+        .fontColor([Light.TEXT_TERTIARY])
+    }
+    .width('100%')
+    .height('100%')
+    .padding({ left: 16, right: 16 })
+    .alignItems(VerticalAlign.Center)
+    .systemMaterial(tintedMaterial('thin', true,
+      isNativeDark() ? '#66181A21' : '#CCFFFFFF', false,
+      topControlLightColor(this.nativeDark)))
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: PRESS_SCALE_ROW })
+    .onClick(() => { this.openAddModelSheet(); })
+  }
+
   /** 模型提供方子页：添加入口、自定义提供方明细与已注册列表。 */
   @Builder
   ModelsProvidersPage() {
     Scroll() {
       Column({ space: 12 }) {
         Column() {
-          Row({ space: 12 }) {
-            Stack({ alignContent: Alignment.Center }) {
-              SymbolGlyph($r('sys.symbol.plus'))
-                .fontSize(16)
-                .fontColor([Light.ACCENT])
+          HdsTabs() {
+            TabContent() {
             }
-            .width(32)
-            .height(32)
-            .borderRadius(10)
-            .backgroundColor(Light.ACCENT_SOFT)
-
-            Column({ space: 2 }) {
-              Text('添加模型提供方')
-                .fontSize(15)
-                .fontWeight(600)
-                .fontColor(Light.TEXT)
-              Text('声明 pi-ai 目录之外的中转站或自部署服务')
-                .fontSize(12)
-                .fontColor(Light.TEXT_SECONDARY)
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-            }
-            .alignItems(HorizontalAlign.Start)
-            .layoutWeight(1)
-
-            SymbolGlyph($r('sys.symbol.chevron_right'))
-              .fontSize(13)
-              .fontColor([Light.TEXT_TERTIARY])
+            .tabBar(this.ModelsProviderAddTabBar())
           }
           .width('100%')
           .height(64)
-          .padding({ left: 16, right: 16 })
-          .alignItems(VerticalAlign.Center)
-          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: PRESS_SCALE_ROW })
-          .onClick(() => { this.openAddModelSheet(); })
+          .vertical(false)
+          .scrollable(false)
+          .barPosition(BarPosition.End)
+          .barHeight(64)
+          .barBackgroundColor(Color.Transparent)
+          .barBackgroundBlurStyle(BlurStyle.NONE)
+          .focusOnTouch(false)
+          .hitTestBehavior(HitTestMode.Transparent)
         }
         .width('100%')
         .borderRadius(RADIUS_CARD)

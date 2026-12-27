@@ -224,6 +224,41 @@ struct SyncProgressCard {
 }
 
 /**
+ * 手机浮窗（sheetMode）未登录：同步范围的一行（状态徽标 + 可读正文）。
+ *
+ * 仅手机浮窗使用：原同步范围行是 12 号灰字 + 裸字符，暗色玻璃上偏小偏淡；
+ * 这里改为 14 号正文与带底色的圆形徽标，并用字重/颜色区分「会备份 / 仅本机」。
+ */
+@Component
+struct SheetScopeItem {
+  label: string = '';
+  included: boolean = true;
+
+  build() {
+    Row({ space: Sp.M }) {
+      Stack({ alignContent: Alignment.Center }) {
+        Text(this.included ? '✓' : '✕')
+          .fontSize(Fs.CAPTION)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.included ? $r('sys.color.confirm') : $r('sys.color.font_tertiary'))
+      }
+      .width(22)
+      .height(22)
+      .borderRadius(Radius.PILL)
+      .backgroundColor($r('sys.color.comp_background_tertiary'))
+
+      Text(this.label)
+        .fontSize(Fs.SECONDARY)
+        .fontWeight(this.included ? FontWeight.Medium : FontWeight.Regular)
+        .fontColor(this.included ? $r('sys.color.font_primary') : $r('sys.color.font_secondary'))
+        .layoutWeight(1)
+    }
+    .width('100%')
+    .alignItems(VerticalAlign.Center)
+  }
+}
+
+/**
  * 未登录时的账号引导区（docs/313 §4.1）。
  *
  * ── 三段结构 ──────────────────────────────────────────────────────────
@@ -240,97 +275,171 @@ struct AccountIntro {
   busy: boolean = false;
   /** sheetMode 下登录按钮固定在浮窗底部，滚动区只保留说明文案，避免出现第二个入口。 */
   showInlineButton: boolean = true;
+  /** 手机系统浮窗：标题栏已给出标题/副标题，这里改为一份精炼的同步范围说明。默认关闭，entry/tablet 原样。 */
+  sheetMode: boolean = false;
+  sheetLead: ResourceStr = '';
+  sheetScopeUpload: ResourceStr = '';
+  sheetScopeLocal: ResourceStr = '';
+  sheetOwnership: ResourceStr = '';
   onLogin: () => void = (): void => {};
 
-  build() {
-    Column({ space: Sp.XL }) {
-
-      /* ① 产品说明 */
-      Column({ space: Sp.S }) {
-        Row({ space: Sp.M }) {
-          /*
-           * 【2026-12-09 修：HAR 模块无资源目录】
-           * 这里原本是 `Image($r('app.media.layered_image'))`，但 platform 是 HAR 模块、
-           * 自己没有 `resources/`（该图片只在 entry 里），HAR 单独编译时必然
-           * `Unknown resource type 'media'` ⇒ 整个工程出不了包。
-           * 云同步设置页头部不需要图标即可读，删掉，避免再引入跨模块资源依赖。
-           */
-          Column({ space: Sp.XS }) {
-            Text('把数据备份到华为云空间')
-              .fontSize(Fs.TITLE_M)
-              .fontWeight(FontWeight.Medium)
-              .fontColor($r('sys.color.font_primary'))
-            Text('会话、附件、工作区与自建技能随华为账号流转')
-              .fontSize(Fs.CAPTION)
-              .fontColor($r('sys.color.font_secondary'))
-          }
-          .layoutWeight(1)
-          .alignItems(HorizontalAlign.Start)
-        }
+  /**
+   * 手机浮窗未登录：一句引导 + 一张统一的范围卡 + 归属说明。
+   *
+   * 标题栏（AccountSheetHeader）已有标题与副标题，这里不再重复大标题/副标题/长段说明；
+   * 范围按「会备份到云端 / 仅保存在本机」两组呈现，行高与字号按浮窗可读性收敛。
+   */
+  @Builder
+  private SheetAccountIntro() {
+    Column({ space: Sp.M }) {
+      Text(this.sheetLead)
+        .fontSize(Fs.SECONDARY)
+        .fontColor($r('sys.color.font_secondary'))
+        .lineHeight(Fs.SECONDARY * 1.5)
         .width('100%')
+        .padding({ left: Sp.XS, right: Sp.XS })
 
-        Text('登录华为账号后，可将本机数据备份到云端；换一台设备登录同一账号即可恢复并继续之前的工作。')
-          .fontSize(Fs.CAPTION)
-          .fontColor($r('sys.color.font_tertiary'))
-          .lineHeight(Fs.CAPTION * 1.6)
-          .width('100%')
-      }
-      .width('100%')
-      .alignItems(HorizontalAlign.Start)
-
-      /* ② 同步范围（正反两面都写清） */
       Column({ space: Sp.S }) {
-        Text('同步范围')
-          .fontSize(Fs.SECONDARY)
+        Text(this.sheetScopeUpload)
+          .fontSize(Fs.CAPTION)
+          .fontWeight(FontWeight.Medium)
           .fontColor($r('sys.color.font_secondary'))
           .width('100%')
-
-        SyncScopeLine({ text: '会话记录与附件', included: true })
-        SyncScopeLine({ text: '工作区元数据', included: true })
-        SyncScopeLine({ text: '自建技能', included: true })
-        SyncScopeLine({ text: '插件清单（只记安装地址）', included: true })
+        Column({ space: Sp.XS }) {
+          SheetScopeItem({ label: '会话记录与附件', included: true })
+          SheetScopeItem({ label: '工作区元数据', included: true })
+          SheetScopeItem({ label: '自建技能', included: true })
+          SheetScopeItem({ label: '插件清单（只记安装地址）', included: true })
+        }
+        .width('100%')
 
         Divider()
           .color($r('sys.color.comp_divider'))
           .margin({ top: Sp.XS, bottom: Sp.XS })
 
-        SyncScopeLine({ text: '核心运行库与缓存', included: false })
-        SyncScopeLine({ text: '账号凭据与授权码', included: false })
-        SyncScopeLine({ text: '本机绝对路径', included: false })
+        Text(this.sheetScopeLocal)
+          .fontSize(Fs.CAPTION)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('sys.color.font_secondary'))
+          .width('100%')
+        Column({ space: Sp.XS }) {
+          SheetScopeItem({ label: '核心运行库与缓存', included: false })
+          SheetScopeItem({ label: '账号凭据与授权码', included: false })
+          SheetScopeItem({ label: '本机绝对路径', included: false })
+        }
+        .width('100%')
       }
       .width('100%')
-      .padding(Sp.L)
+      .padding({ left: Sp.L, right: Sp.L, top: Sp.M, bottom: Sp.M })
       .backgroundColor($r('sys.color.background_secondary'))
       .borderRadius(Radius.L)
       .border({ width: 0.5, color: $r('sys.color.comp_divider') })
       .alignItems(HorizontalAlign.Start)
 
-      /* ③ 官方登录区：按钮动作由宿主承接，真正面板在页面层渲染 */
-      Column({ space: Sp.M }) {
-        if (this.showInlineButton) {
-          Button(this.busy ? '登录中…' : '登录华为账号')
-            .width('100%')
-            .height(Sz.TOUCH_MIN)
-            .enabled(!this.busy)
-            .onClick((): void => {
-              this.onLogin();
-            })
-        }
+      Text(this.sheetOwnership)
+        .fontSize(Fs.CAPTION)
+        .fontColor($r('sys.color.font_tertiary'))
+        .lineHeight(Fs.CAPTION * 1.5)
+        .width('100%')
+        .padding({ left: Sp.XS, right: Sp.XS })
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
+  }
 
-        /*
-         * 【文案为什么必须准确（docs/322 方案 C）】静默登录**没有**协议勾选这一步
-         * （`authentication` 静默授权由系统账号状态决定，不弹协议页）。若继续写
-         * "登录即表示同意……"，等于替用户确认了一件他没点过的事 ⇒ 改成陈述事实。
-         */
-        Text('登录仅用于确认同步归属；读取昵称或脱敏手机号/邮箱时会单独请求 profile 授权，可拒绝')
-          .fontSize(Fs.CAPTION_XS)
-          .fontColor($r('sys.color.font_tertiary'))
+  build() {
+    Column({ space: Sp.XL }) {
+      if (this.sheetMode) {
+        this.SheetAccountIntro()
+      } else {
+
+        /* ① 产品说明 */
+        Column({ space: Sp.S }) {
+          Row({ space: Sp.M }) {
+            /*
+             * 【2026-12-09 修：HAR 模块无资源目录】
+             * 这里原本是 `Image($r('app.media.layered_image'))`，但 platform 是 HAR 模块、
+             * 自己没有 `resources/`（该图片只在 entry 里），HAR 单独编译时必然
+             * `Unknown resource type 'media'` ⇒ 整个工程出不了包。
+             * 云同步设置页头部不需要图标即可读，删掉，避免再引入跨模块资源依赖。
+             */
+            Column({ space: Sp.XS }) {
+              Text('把数据备份到华为云空间')
+                .fontSize(Fs.TITLE_M)
+                .fontWeight(FontWeight.Medium)
+                .fontColor($r('sys.color.font_primary'))
+              Text('会话、附件、工作区与自建技能随华为账号流转')
+                .fontSize(Fs.CAPTION)
+                .fontColor($r('sys.color.font_secondary'))
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+          }
           .width('100%')
-          .textAlign(TextAlign.Center)
-      }
-      .width('100%')
 
-      Blank().height(Sp.XL)
+          Text('登录华为账号后，可将本机数据备份到云端；换一台设备登录同一账号即可恢复并继续之前的工作。')
+            .fontSize(Fs.CAPTION)
+            .fontColor($r('sys.color.font_tertiary'))
+            .lineHeight(Fs.CAPTION * 1.6)
+            .width('100%')
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Start)
+
+        /* ② 同步范围（正反两面都写清） */
+        Column({ space: Sp.S }) {
+          Text('同步范围')
+            .fontSize(Fs.SECONDARY)
+            .fontColor($r('sys.color.font_secondary'))
+            .width('100%')
+
+          SyncScopeLine({ text: '会话记录与附件', included: true })
+          SyncScopeLine({ text: '工作区元数据', included: true })
+          SyncScopeLine({ text: '自建技能', included: true })
+          SyncScopeLine({ text: '插件清单（只记安装地址）', included: true })
+
+          Divider()
+            .color($r('sys.color.comp_divider'))
+            .margin({ top: Sp.XS, bottom: Sp.XS })
+
+          SyncScopeLine({ text: '核心运行库与缓存', included: false })
+          SyncScopeLine({ text: '账号凭据与授权码', included: false })
+          SyncScopeLine({ text: '本机绝对路径', included: false })
+        }
+        .width('100%')
+        .padding(Sp.L)
+        .backgroundColor($r('sys.color.background_secondary'))
+        .borderRadius(Radius.L)
+        .border({ width: 0.5, color: $r('sys.color.comp_divider') })
+        .alignItems(HorizontalAlign.Start)
+
+        /* ③ 官方登录区：按钮动作由宿主承接，真正面板在页面层渲染 */
+        Column({ space: Sp.M }) {
+          if (this.showInlineButton) {
+            Button(this.busy ? '登录中…' : '登录华为账号')
+              .width('100%')
+              .height(Sz.TOUCH_MIN)
+              .enabled(!this.busy)
+              .onClick((): void => {
+                this.onLogin();
+              })
+          }
+
+          /*
+           * 【文案为什么必须准确（docs/322 方案 C）】静默登录**没有**协议勾选这一步
+           * （`authentication` 静默授权由系统账号状态决定，不弹协议页）。若继续写
+           * "登录即表示同意……"，等于替用户确认了一件他没点过的事 ⇒ 改成陈述事实。
+           */
+          Text('登录仅用于确认同步归属；读取昵称或脱敏手机号/邮箱时会单独请求 profile 授权，可拒绝')
+            .fontSize(Fs.CAPTION_XS)
+            .fontColor($r('sys.color.font_tertiary'))
+            .width('100%')
+            .textAlign(TextAlign.Center)
+        }
+        .width('100%')
+
+        Blank().height(Sp.XL)
+      }
     }
     .width('100%')
     .alignItems(HorizontalAlign.Start)
@@ -365,6 +474,10 @@ export struct CloudSyncSettings {
   /** 由宿主系统 Sheet 承载（手机端底部浮窗）：去掉自绘遮罩，标题/关闭/滚动对齐原生浮窗。默认关闭，entry/tablet 原样。 */
   @Prop sheetMode: boolean = false;
   @Prop sheetTitle: ResourceStr = '';
+  @Prop sheetLead: ResourceStr = '';
+  @Prop sheetScopeUpload: ResourceStr = '';
+  @Prop sheetScopeLocal: ResourceStr = '';
+  @Prop sheetOwnership: ResourceStr = '';
   @Prop sheetSubtitle: ResourceStr = '';
   @Prop sheetCloseLabel: ResourceStr = '';
   /** 底部半模态：自画拖拽指示条，并用 HdsTabs 承载沉浸光感关闭钮。 */
@@ -873,7 +986,18 @@ export struct CloudSyncSettings {
   /** 底部固定登录区：左右间距 + 底部安全区，随内容流布局避让键盘，内容区仍可滑动。 */
   @Builder
   private SheetLoginBar() {
-    Column() {
+    Column({ space: Sp.XS }) {
+      /*
+       * 授权/隐私告知跟随固定登录按钮常驻可见（不压进滚动区，避免被底栏遮住半行）；
+       * 文案保持如实：静默登录只确认同步归属，profile 授权单独请求且可拒绝。
+       */
+      Text('登录仅用于确认同步归属；读取昵称或脱敏手机号/邮箱时会单独请求 profile 授权，可拒绝')
+        .fontSize(Fs.CAPTION)
+        .lineHeight(Fs.CAPTION * 1.5)
+        .fontColor($r('sys.color.font_secondary'))
+        .textAlign(TextAlign.Center)
+        .width('100%')
+        .padding({ left: Sp.L, right: Sp.L })
       if (immersiveMaterialSupported()) {
         HdsTabs() {
           TabContent() {
@@ -894,6 +1018,7 @@ export struct CloudSyncSettings {
     }
     .width('100%')
     .padding({ bottom: 4 + this.bottomInset })
+    .alignItems(HorizontalAlign.Center)
   }
 
   build() {
@@ -988,6 +1113,11 @@ export struct CloudSyncSettings {
               AccountIntro({
                 busy: this.loginBusy,
                 showInlineButton: !this.sheetMode,
+                sheetMode: this.sheetMode,
+                sheetLead: this.sheetLead,
+                sheetScopeUpload: this.sheetScopeUpload,
+                sheetScopeLocal: this.sheetScopeLocal,
+                sheetOwnership: this.sheetOwnership,
                 onLogin: (): void => {
                   this.confirmSignIn();
                 }
@@ -1148,7 +1278,8 @@ export struct CloudSyncSettings {
               this.PluginRestoreGroup()
             }
 
-            if (!this.pluginOnly) {
+            // 手机未登录时，顶部的范围卡已展示包含项与排除项。
+            if (!this.pluginOnly && (!this.sheetMode || this.engineState.signedIn)) {
               /* ── 同步范围（正反两面写清）────────────────────────── */
               SettingGroup({ title: '同步范围' }) {
                 Column({ space: Sp.S }) {

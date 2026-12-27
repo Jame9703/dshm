@@ -1,0 +1,20 @@
+{
+  "string": [
+    {
+      "name": "cloud_sheet_lead",
+      "value": "换机后，登录同一华为账号即可恢复备份。"
+    },
+    {
+      "name": "cloud_sheet_scope_upload",
+      "value": "会备份到云端"
+    },
+    {
+      "name": "cloud_sheet_scope_local",
+      "value": "仅保存在本机"
+    },
+    {
+      "name": "cloud_sheet_ownership",
+      "value": "退出华为账号不会删除本机数据。"
+    }
+  ]
+}
