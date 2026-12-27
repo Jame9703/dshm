@@ -284,6 +284,11 @@ const PRESS_PREFETCH_LONG_MS: number = 480;
 const PRESS_PREFETCH_SLOP: number = 12;
 const PRESS_PREFETCH_RELEASE_IDLE_MS: number = 200;
 
+/** 浮层防触摸穿透：只拦截与开层手势同一落点的连续第二击，不同落点不等待。 */
+const SHEET_GUARD_RADIUS_VP: number = 48;
+const SHEET_GUARD_WINDOW_MS: number = 320;
+const SHEET_GUARD_PRESS_MAX_MS: number = 600;
+
 /** 输入区控件的焦点恢复：只给原本展开键盘的输入框留下一次性凭据，不轮询、不强制弹起已收起的键盘。 */
 const COMPOSER_INPUT_ID_HOME: string = 'mobileHomeComposerInput';
 const COMPOSER_INPUT_ID_CONVERSATION: string = 'mobileConversationComposerInput';
@@ -636,8 +641,16 @@ export struct MobileShell {
   @State private accountWebPresent: boolean = false;
   /** 功能 Sheet：'' | model | permission | commands | files */
   @State @Watch('onModelFlowSheetChanged') private sheet: string = '';
-  /** 最近一次真正展示功能浮层的时间戳，用于拦截弹出瞬间的遮罩误触 */
+  /** 最近一次真正展示功能浮层的时间戳：弹出瞬间防触摸穿透的时间边界（开层手势松开时刻） */
   private featureSheetShownAt: number = 0;
+  /** 开层手势按下的屏幕落点（vp）：只拦截同一落点附近的连续第二击，其它位置立即可操作 */
+  private sheetGuardX: number = -1;
+  private sheetGuardY: number = -1;
+  private sheetGuardArmed: boolean = false;
+  /** 页面根容器被动旁听到的最近一次按下位置与时刻，供开层时识别手势边界；不消费事件 */
+  private shellTouchX: number = -1;
+  private shellTouchY: number = -1;
+  private shellTouchDownAt: number = 0;
   @State private currentModelProvider: string = '';
   @State private currentModelId: string = '';
   @State private currentModelName: string = '';
@@ -1032,9 +1045,6 @@ export struct MobileShell {
   /** 任务页空闲轮询降频计数：每 3 个周期（约 6 秒）刷新一次，运行中仍每 2 秒刷新。 */
   private taskPollIdleTick: number = 0;
   @State private featureSheetVisible: boolean = false;
-  /** 刚弹出的一小段时间内锁住浮层内容，避免连续点击的第二下落到正在滑入的页面控件上 */
-  @State private sheetInputLocked: boolean = false;
-  private sheetInputTimer: number = -1;
   /** 仅在短视口分界变化时更新布局，键盘状态由 WebApp 提供。 */
   @State private shortHomeViewport: boolean = false;
   /** 首页输入卡顶部位置（vp）：绝对定位，显式动画过渡，避免随窗口 RESIZE 的原生布局动画抖动。 */
@@ -1050,9 +1060,9 @@ export struct MobileShell {
   private sheetMaterialBuilt: boolean = false;
   private sheetMaterialDark: boolean = false;
   private sheetMaterial: uiMaterial.ImmersiveMaterial | undefined = undefined;
-  /** 半模态是否处于收起动画中；此期间的新打开请求挂起，等收起结束再呈现。 */
+  /** 原生面板可以在前一张退场时打开，旧回调不能清理正在使用的状态。 */
   @State private sheetDismissing: boolean = false;
-  private pendingSheet: string = '';
+  private closingSheetCount: number = 0;
 
   aboutToAppear(): void {
     this.tabsThemeDark = this.nativeDark;
@@ -5065,23 +5075,63 @@ export struct MobileShell {
 
   // ───────────────────────── 会话内 DSH 原生能力 ─────────────────────────
 
-  private lockSheetInput(): void {
-    if (this.sheetInputTimer >= 0) {
-      clearTimeout(this.sheetInputTimer);
-    }
-    this.sheetInputLocked = true;
-    this.sheetInputTimer = setTimeout((): void => {
-      this.sheetInputTimer = -1;
-      this.sheetInputLocked = false;
-    }, 430);
+  /**
+   * 记录开层手势边界（按下时刻与屏幕落点）。仅当开层动作紧跟一次真实页面触摸时布防：
+   * 紧随其后的连续双击第二击若仍在保护窗口内且落在同一落点会被精准拦截；
+   * 其余位置与时机的点击不受整块面板锁定，新面板立即可操作。
+   */
+  private armSheetTouchGuard(): void {
+    const now: number = Date.now();
+    const pressAge: number = now - this.shellTouchDownAt;
+    const fresh: boolean = this.shellTouchDownAt > 0
+      && pressAge >= 0 && pressAge <= SHEET_GUARD_PRESS_MAX_MS
+      && this.shellTouchX >= 0 && this.shellTouchY >= 0;
+    this.featureSheetShownAt = now;
+    this.sheetGuardArmed = fresh;
+    this.sheetGuardX = fresh ? this.shellTouchX : -1;
+    this.sheetGuardY = fresh ? this.shellTouchY : -1;
   }
 
-  private clearSheetInputLock(): void {
-    if (this.sheetInputTimer >= 0) {
-      clearTimeout(this.sheetInputTimer);
-      this.sheetInputTimer = -1;
+  private clearSheetTouchGuard(): void {
+    this.sheetGuardArmed = false;
+    this.sheetGuardX = -1;
+    this.sheetGuardY = -1;
+    this.featureSheetShownAt = 0;
+  }
+
+  /** 判定一次按下是否属于刚开层手势的连续第二击（按下时刻窗口 + 落点距离）；判定后保护即失效。 */
+  private isSheetGuardTap(x: number, y: number, at: number): boolean {
+    if (!this.sheetGuardArmed) {
+      return false;
     }
-    this.sheetInputLocked = false;
+    this.sheetGuardArmed = false;
+    const elapsed: number = at - this.featureSheetShownAt;
+    if (elapsed < 0 || elapsed > SHEET_GUARD_WINDOW_MS) {
+      return false;
+    }
+    const dx: number = x - this.sheetGuardX;
+    const dy: number = y - this.sheetGuardY;
+    return dx * dx + dy * dy <= SHEET_GUARD_RADIUS_VP * SHEET_GUARD_RADIUS_VP;
+  }
+
+  /** 只观察触摸命中测试，不在列表滚动期间逐帧接收 Move。 */
+  private observeSheetTrigger(event: TouchEvent): HitTestMode {
+    const touch: TouchObject | undefined = event.changedTouches[0] ?? event.touches[0];
+    if (event.type === TouchType.Down && touch !== undefined) {
+      this.shellTouchX = touch.screenX;
+      this.shellTouchY = touch.screenY;
+      this.shellTouchDownAt = Date.now();
+    }
+    return HitTestMode.Default;
+  }
+
+  private judgeSheetTouch(event: TouchEvent): HitTestMode {
+    const touch: TouchObject | undefined = event.changedTouches[0] ?? event.touches[0];
+    if (event.type === TouchType.Down && touch !== undefined
+      && this.isSheetGuardTap(touch.screenX, touch.screenY, Date.now())) {
+      return HitTestMode.BLOCK_DESCENDANTS;
+    }
+    return HitTestMode.Default;
   }
 
   private showSheet(name: string): void {
@@ -5095,17 +5145,13 @@ export struct MobileShell {
       }
       return;
     }
-    if (this.sheetDismissing) {
-      // 上一个浮层仍在收起动画中：挂起请求，待 onDisappear 后再真正弹出
-      this.pendingSheet = name;
-      return;
-    }
+    // 不等待上一个面板的弹簧动画完全结束。
+    this.sheetDismissing = false;
     if (name === 'model' || name === 'permission') {
       this.beginImeUnderlayHold();
     }
     this.sheet = name;
-    this.featureSheetShownAt = Date.now();
-    this.lockSheetInput();
+    this.armSheetTouchGuard();
     this.featureSheetVisible = true;
   }
 
@@ -5114,38 +5160,44 @@ export struct MobileShell {
    *
    * 不挂 onWillDismiss：声明它后必须调用 action.dismiss()，系统会丢弃当前拖拽位移、
    * 从完全展开位置重新播放关闭动画，表现为浮窗先向上弹一下再向下关闭。
-   * 改用 onWillDisappear 只记录时序，让 bindSheet 沿用用户松手时的位移与速度自然下滑。
+   * onWillDisappear 统一处理手势、返回键及显式关闭。单向绑定避免旧面板退场结束时反写新面板可见性。
    */
   private onFeatureSheetWillDisappear(): void {
+    this.closingSheetCount++;
     this.sheetDismissing = true;
+    this.featureSheetVisible = false;
     this.clearComposerFocusTimer();
-    // 与面板退场并行唤起输入法。此刻尚未释放的焦点由退场完成回调再确认。
-    if (this.imeUnderlayHeight > 0 && !this.keyboardOpen && this.pendingSheet.length === 0) {
+    if (this.sheet.length > 0) {
+      this.resetSheetState();
+    }
+    if (this.imeUnderlayHeight > 0 && !this.keyboardOpen) {
       this.restoreComposerFocus(true);
     }
   }
 
-  /** 关闭动画结束回调：若收起期间有新请求，等原生彻底结束后再弹出新浮层。 */
   private onFeatureSheetDisappear(): void {
-    this.clearComposerFocusTimer();
-    this.sheetDismissing = false;
-    if (this.pendingSheet.length > 0) {
-      const next: string = this.pendingSheet;
-      this.pendingSheet = '';
-      this.sheet = next;
-      setTimeout((): void => {
-        if (this.sheet === 'model' || this.sheet === 'permission') {
-          this.beginImeUnderlayHold();
-        }
-        this.featureSheetShownAt = Date.now();
-        this.lockSheetInput();
-        this.featureSheetVisible = true;
-      }, 16);
+    this.closingSheetCount = Math.max(0, this.closingSheetCount - 1);
+    if (this.featureSheetVisible || !this.sheetDismissing) {
       return;
     }
-    if (!this.featureSheetVisible) {
-      this.resetSheetState();
+    if (this.closingSheetCount > 0) {
+      // 两轮退场重叠时，系统移除旧焦点域可能再次隐藏刚唤起的键盘。
+      // 仅在这种情况下等焦点域交接，再校验一次；不阻塞点击或打开新面板。
+      if (this.imeUnderlayHeight > 0) {
+        this.clearComposerFocusTimer();
+        const token: number = this.composerFocusToken;
+        this.composerFocusTimer = setTimeout((): void => {
+          this.composerFocusTimer = -1;
+          if (token === this.composerFocusToken && this.sheetDismissing && !this.featureSheetVisible
+            && this.imeUnderlayHeight > 0 && !this.keyboardOpen) {
+            this.restoreComposerFocus(true);
+          }
+        }, 48);
+      }
+      return;
     }
+    this.clearComposerFocusTimer();
+    this.sheetDismissing = false;
     this.restoreComposerFocus();
     this.onImeUnderlaySheetClosed();
   }
@@ -5162,7 +5214,7 @@ export struct MobileShell {
     this.goalRequest++;
     this.goalSession = '';
     this.sessionGoalBusy = false;
-    this.clearSheetInputLock();
+    this.clearSheetTouchGuard();
     this.closeAccountWeb();
     this.accountWebPresent = false;
     setAccountBrowserLogin(false);
@@ -18983,7 +19035,7 @@ export struct MobileShell {
     .height('100%')
     .padding({ bottom: 4 + this.bottomInset })
     .alignItems(HorizontalAlign.Center)
-    .hitTestBehavior(this.sheetInputLocked ? HitTestMode.BLOCK_DESCENDANTS : HitTestMode.Default)
+    .onTouchIntercept((event: TouchEvent): HitTestMode => this.judgeSheetTouch(event))
   }
 
   // ───────────────────────── 主机选择浮层 ─────────────────────────
@@ -19365,7 +19417,8 @@ export struct MobileShell {
       .height(this.imeUnderlayHeight > 0 ? this.imeUnderlayHeight : '100%')
       .backgroundColor(Color.Transparent)
 
-      // 功能浮层自带页面内蒙层（配合 enableOutsideInteractive: true 避免弹出瞬间被连续点击误关）
+      // 功能浮层自带页面内蒙层（配合 enableOutsideInteractive: true）：
+      // 仅当这一下恰好是开层手势落点处的连续第二击时忽略，其余点击蒙层立即可关闭。
       if (this.featureSheetVisible) {
         Row()
           .width('100%')
@@ -19373,7 +19426,9 @@ export struct MobileShell {
           .backgroundColor(isNativeDark() ? '#66000000' : '#33000000')
           .transition(TransitionEffect.OPACITY.animation({ duration: 200, curve: Curve.EaseOut }))
           .onClick((): void => {
-            if (Date.now() - this.featureSheetShownAt < 420) {
+            const x: number = this.shellTouchX;
+            const y: number = this.shellTouchY;
+            if (this.isSheetGuardTap(x, y, this.shellTouchDownAt)) {
               return;
             }
             this.closeSheet();
@@ -19408,7 +19463,7 @@ export struct MobileShell {
         .height(1)
         .position({ x: 0, y: 0 })
         .hitTestBehavior(HitTestMode.None)
-        .bindSheet($$this.featureSheetVisible, this.FeatureSheetLayer(), {
+        .bindSheet(this.featureSheetVisible, this.FeatureSheetLayer(), {
           preferType: SheetType.BOTTOM,
           // 模型与权限选择占满原键盘区域，文字编辑面板仍需避让输入法。
           keyboardAvoidMode: this.sheet === 'model' || this.sheet === 'permission'
@@ -19437,6 +19492,7 @@ export struct MobileShell {
     }
     .width('100%')
     .height('100%')
+    .onTouchIntercept((event: TouchEvent): HitTestMode => this.observeSheetTrigger(event))
       .onAreaChange((_oldArea: Area, newArea: Area) => {
         const next: number = Number(newArea.width);
         if (next > 0 && Math.abs(next - this.shellWidth) > 0.5) {

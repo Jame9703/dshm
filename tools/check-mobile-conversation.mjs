@@ -534,6 +534,7 @@ function verifyComposerHeight(shell) {
 function verifySheetKeyboard(source) {
   const methods = ['imeLayoutOpen', 'syncRootKeyboardOpen', 'beginImeUnderlayHold',
     'cancelImeUnderlayTimer', 'releaseImeUnderlayHold', 'onImeUnderlaySheetClosed',
+    'showSheet', 'closeSheet', 'armSheetTouchGuard', 'clearSheetTouchGuard', 'isSheetGuardTap',
     'onComposerKeyboardChanged', 'onFeatureSheetWillDisappear', 'onFeatureSheetDisappear',
     'composerFocusContextFor', 'armComposerFocusRestore', 'clearComposerFocusTimer',
     'clearComposerFocusArm', 'cancelComposerFocusRestore', 'composerFocusBlocked',
@@ -548,6 +549,7 @@ function verifySheetKeyboard(source) {
       COMPOSER_FOCUS_CONVERSATION: 'conversation', COMPOSER_INPUT_ID_HOME: 'homeEditor',
       COMPOSER_INPUT_ID_CONVERSATION: 'chatEditor', MOBILE_DICTATION_REQUESTING: 'requesting',
       IME_UNDERLAY_RESTORE_TIMEOUT_MS: 600,
+      SHEET_GUARD_WINDOW_MS: 320, SHEET_GUARD_PRESS_MAX_MS: 600, SHEET_GUARD_RADIUS_VP: 48,
       setTimeout(fn, ms) { timers.set(++serial, {fn, ms}); return serial; },
       clearTimeout(id) { timers.delete(id); }
     });
@@ -555,7 +557,7 @@ function verifySheetKeyboard(source) {
       active: true, appForegroundActive: true, composerHost: 'H', activeHostId: 'H',
       composerSession: 'A', snap: {selectedSessionId: 'A', attachments: []},
       hub: {snapshot: () => state.snap}, tab: home ? 'home' : 'sessions', detailOpen: !home,
-      pendingSheet: '', sheet: 'model', featureSheetVisible: true, sheetDismissing: false,
+      closingSheetCount: 0, sheet: 'model', featureSheetVisible: true, sheetDismissing: false,
       imeUnderlayHeight: 0, imeUnderlayTimer: -1, shellHeight: 512, keyboardOpen,
       composerFocusToken: 0, composerFocusTimer: -1, composerFocusTarget: '',
       sessionHasText: false, shortHomeViewport: false, bottomInset: 28,
@@ -589,7 +591,38 @@ function verifySheetKeyboard(source) {
     assert.equal(requests.length, 1);
     assert.equal(timers.size, 0);
   }
-  for (const change of [{pendingSheet: 'permission'}, {activeHostId: 'B'},
+  // 新面板必须直接打开。旧面板的系统退场回调不能清空新面板或抢回焦点。
+  for (const explicit of [true, false]) {
+    const {state, requests, timers} = make(false);
+    if (explicit) state.closeSheet();
+    state.onFeatureSheetWillDisappear();
+    assert.equal(state.featureSheetVisible, false);
+    state.permissionTarget = 'session';
+    state.showSheet('permission');
+    assert.equal(state.featureSheetVisible, true, '无需等待旧浮层退场回调');
+    assert.equal(state.sheet, 'permission');
+    const seen = requests.length;
+    state.onFeatureSheetDisappear();
+    assert.equal(state.sheet, 'permission', '迟到的退出回调不能清空新面板');
+    assert.equal(state.permissionTarget, 'session');
+    assert.equal(requests.length, seen, '旧面板不能抢回输入焦点');
+    assert.equal(timers.size, 0, '旧面板不能提前解除新面板的布局约束');
+  }
+  {
+    const {state} = make(true);
+    const arm = () => {
+      Object.assign(state, {shellTouchX: 40, shellTouchY: 160, shellTouchDownAt: Date.now()});
+      state.armSheetTouchGuard();
+    };
+    arm();
+    assert.equal(state.isSheetGuardTap(320, 90, state.featureSheetShownAt + 30), false, '不同位置首击立即可操作');
+    arm();
+    assert.equal(state.isSheetGuardTap(42, 161, state.featureSheetShownAt + 80), true, '同处连击不可穿透');
+    assert.equal(state.isSheetGuardTap(42, 161, state.featureSheetShownAt + 160), false, '只挡一次');
+    arm();
+    assert.equal(state.isSheetGuardTap(40, 160, state.featureSheetShownAt + 400), false);
+  }
+  for (const change of [{hostPickerOpen: true}, {activeHostId: 'B'},
       {composerSession: 'B'}, {appForegroundActive: false}, {systemPickerActive: true}]) {
     const {state, requests} = make(false);
     Object.assign(state, change);
@@ -597,6 +630,27 @@ function verifySheetKeyboard(source) {
     state.featureSheetVisible = false;
     state.onFeatureSheetDisappear();
     assert.equal(requests.length, 0, '上下文改变或其他浮层接管时不抢焦点');
+  }
+  {
+    // 连关两轮时，第一轮移除后只允许为同一编辑器补焦，新面板接管后旧任务必须失效。
+    const {state, requests, timers} = make(false);
+    state.closeSheet();
+    state.onFeatureSheetWillDisappear();
+    state.showSheet('permission');
+    state.closeSheet();
+    state.onFeatureSheetWillDisappear();
+    assert.equal(state.closingSheetCount, 2);
+    state.onFeatureSheetDisappear();
+    assert.equal(state.sheetDismissing, true);
+    assert.equal(state.imeUnderlayHeight, 512);
+    const seen = requests.length;
+    const retry = [...timers.values()][0];
+    state.showSheet('model');
+    retry.fn();
+    state.onFeatureSheetDisappear();
+    assert.equal(state.sheet, 'model');
+    assert.equal(state.closingSheetCount, 0);
+    assert.equal(requests.length, seen, '新的交互不能被旧面板抢焦');
   }
   const cold = make(true, false);
   cold.state.onFeatureSheetWillDisappear();
@@ -622,6 +676,8 @@ await run(page, models);
 verifyComplexRows(page, helpers);
 verifyOrderedParts(page, helpers);
 if (process.argv.includes('--self-test')) {
+  assert.throws(() => verifySheetKeyboard(page.replace('this.sheetGuardArmed = fresh;', 'this.sheetGuardArmed = false;')), /同处连击/);
+  assert.throws(() => verifySheetKeyboard(page.replace('this.featureSheetVisible || !this.sheetDismissing', 'false')), /旧面板不能提前解除新面板的布局约束/);
   assert.throws(() => verifySheetKeyboard(page.replace('this.restoreComposerFocus(true);', '')), /退场开始/);
   assert.throws(() => verifySheetKeyboard(page.replace('this.imeUnderlayHeight = this.shellHeight;', '')), /512/);
   for (const [from, to] of [

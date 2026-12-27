@@ -377,7 +377,7 @@ must(has(shell, '.tabBar(this.SessionsHeaderTabBar())') && has(shell, 'this.Sess
 const invalidMaterialUses = shell.split('\n').filter((line) => line.includes('.systemMaterial(this.')
   && !line.includes('modelDefaultDone') && !line.includes('permissionDone'));
 must(invalidMaterialUses.length === 0, '内容区普通组件不再误挂无效 systemMaterial（仅 Sheet 主按钮条件材质例外）');
-must(has(shell, '.bindSheet($$this.hostPickerOpen') && has(shell, '.bindSheet($$this.featureSheetVisible'), '主机选择与功能面板改为系统原生 bindSheet');
+must(has(shell, '.bindSheet($$this.hostPickerOpen') && has(shell, '.bindSheet(this.featureSheetVisible'), '主机选择与功能面板改为系统原生 bindSheet');
 must(has(shell, 'systemMaterial: this.sheetSystemMaterial()') && has(materialKit, 'export function adaptiveMaterial')
   && has(shell, 'this.sheetMaterialDark !== this.nativeDark') && has(shell, 'adaptiveMaterial(false, Light.GLASS_SHADE)')
   && has(theme, 'static get GLASS_SHADE(): string { return nativeDarkValue ?'), '原生抽屉浮层使用随明暗主题变化的系统自适应沉浸材质');
