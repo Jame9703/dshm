@@ -472,7 +472,10 @@ const phoneModule = parseProjectConfig(read('phone/src/main/module.json5')).modu
 must(phoneModule.metadata?.some(item => item.name === 'ohos.arkui.UIMaterial.state' && item.value === 'enable'),
   '手机模块开启应用级沉浸光感开关');
 const buildProfile = parseProjectConfig(read('build-profile.json5'));
-const phoneProduct = buildProfile.app.products.find(product => product.name === 'phone');
+/* 本仓正式 build-profile 使用单一 default product（三端共用该 targetSdkVersion）；
+   若本机/后继配置拆出 phone product 则优先核对该项。 */
+const phoneProduct = buildProfile.app.products.find(product => product.name === 'phone')
+  ?? buildProfile.app.products.find(product => product.name === 'default');
 must(phoneProduct?.targetSdkVersion === '26.0.0', 'phone 产品 targetSdkVersion 为 26.0.0（ArkUI 沉浸光感硬前提）');
 
 const web = read('phone/src/main/ets/pages/WebApp.ets');

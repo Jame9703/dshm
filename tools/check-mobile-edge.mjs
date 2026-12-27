@@ -179,7 +179,7 @@ export function judge(source) {
   // 1. 消息 List 本体、LazyForEach 与尾部输入浮层占位保持原样。
   const listHeader = '        List({ space: 14, scroller: this.detailScroller, initialIndex: this.conversationRowSource.totalCount() }) {';
   const listStart = view.indexOf(listHeader);
-  const listEnd = view.indexOf('\n      }\n\n      // 背后有高对比正文时只压低亮度', listStart);
+  const listEnd = view.indexOf('\n      }\n', listStart);
   if (listStart < 0 || listEnd < listStart) {
     problems.push('ConversationView 消息 List 结构被改写（必须保留 space:14、detailScroller 与 initialIndex 尾部定位）');
     return problems;
@@ -284,6 +284,14 @@ export function judge(source) {
     && view.includes('.hitTestBehavior(HitTestMode.None)'),
     '顶部原有 80vp 标题栏渐变遮罩必须保留且不得新增第二处渐变');
 
+  // 顶部与底部共用原生渐隐，检查明暗两套遮罩不能把系统材质的背景压成纯色。
+  const gradient = view.match(/\.height\(80\)\s*\.linearGradient\(\{([\s\S]*?)\}\)/)?.[1] ?? '';
+  const alpha = [...gradient.matchAll(/'#([0-9a-f]{2})[0-9a-f]{6}'/gi)].map(m => parseInt(m[1], 16));
+  require(alpha.length === 6 && alpha.every(a => a <= 0x40) && alpha[4] === 0 && alpha[5] === 0,
+    '顶部遮罩需要保留材质透光并渐变至透明');
+  require(destination.includes('blurEffectiveEndOffset: LengthMetrics.vp(56)'),
+    '沉浸模糊应使用完整的 56vp 过渡区间');
+
   // 5. 输入浮层滚动穿透、不透明底色与外层结构不变；不追加尾部蒙层。
   require((view.match(/\.hitTestBehavior\(HitTestMode\.Transparent\)/g) || []).length === 1
     && (view.match(/\.hitTestBehavior\(HitTestMode\.None\)/g) || []).length === 1,
@@ -353,6 +361,9 @@ function selfTest(shell) {
   const inHelper = (expression) => replaceOnce(shell,
     'return Math.max(28, this.conversationBarHeight() - COMPOSER_SHADOW_TOP_ROOM);', expression);
   const arms = [
+    ['恢复深色厚遮罩', () => inView(shell, '#31090B11', '#BF090B11')],
+    ['恢复浅色厚遮罩', () => inView(shell, '#31F6F8FF', '#CCF6F8FF')],
+    ['过早结束标题模糊', () => inDest(shell, 'LengthMetrics.vp(56)', 'LengthMetrics.vp(24)')],
     ['缺少消息 List fadingEdge', () => inView(shell, EXPECTED_FADE + '\n', '')],
     ['fadingEdge 被关闭', () => inView(shell, EXPECTED_FADE, EXPECTED_FADE.replace('fadingEdge(true', 'fadingEdge(false'))],
     ['省略 fadingEdgeLength', () => inView(shell, EXPECTED_FADE, '        .fadingEdge(true)')],

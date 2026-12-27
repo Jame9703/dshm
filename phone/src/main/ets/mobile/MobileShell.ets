@@ -502,12 +502,18 @@ export struct MobileShell {
   @Prop bottomInset: number = 0;
   /** 软键盘是否打开（由 WebApp 的 avoidAreaChange 同步）；打开时隐藏底部四页签 */
   @Prop @Watch('onComposerKeyboardChanged') keyboardOpen: boolean = false;
+  /** 华为账号中心浮层当前是否打开（由 WebApp 同步）；系统返回优先关闭它 */
+  @Prop huaweiAccountOpen: boolean = false;
   /** 切换到另一套界面风格（由 WebApp 落盘并切换可见性） */
   onSwitchStyle: (style: string) => void = (_style: string): void => {};
   /** 通知宿主重新断言状态栏外观（明亮/暗黑主题切换后同步系统栏） */
   onNeedLightChrome: () => void = (): void => {};
   /** 打开宿主原生云同步/云备份面板 */
   onOpenCloudSync: () => void = (): void => {};
+  /** 打开华为账号中心（应用级账号登录/退出） */
+  onOpenHuaweiAccount: () => void = (): void => {};
+  /** 请求 WebApp 关闭华为账号中心浮层 */
+  onCloseHuaweiAccount: () => void = (): void => {};
   /** 打开原生恢复页（Host 启动失败时仍可用的本地修复入口） */
   onOpenRecovery: () => void = (): void => {};
   /** 打开原生问题反馈面板（与关于DSHM 同一套 Sheet 形态） */
@@ -1304,6 +1310,10 @@ export struct MobileShell {
 
   private onShellBackTick(): void {
     if (!this.active) {
+      return;
+    }
+    if (this.huaweiAccountOpen) {
+      this.onCloseHuaweiAccount();
       return;
     }
     if (this.dictation !== undefined || this.dictationActive() || this.dictationPermissionBusy
@@ -10714,7 +10724,7 @@ export struct MobileShell {
           enableScrollEffect: true,
           scrollEffectType: ScrollEffectType.IMMERSIVE_GRADIENT_BLUR,
           blurEffectiveStartOffset: LengthMetrics.vp(0),
-          blurEffectiveEndOffset: LengthMetrics.vp(24)
+          blurEffectiveEndOffset: LengthMetrics.vp(56)
         },
         blurStrategy: BlurStrategy.ENABLE,
         thermoCtrl: true,
@@ -10856,15 +10866,15 @@ export struct MobileShell {
 
       }
 
-      // 背后有高对比正文时只压低亮度，不再叠加第二层实时模糊。
+      // 列表上沿已有系统渐隐，轻量底色只保证标题对比度，保留 HDS 材质采样的明暗变化。
       Column()
         .width('100%')
         .height(80)
         .linearGradient({
           angle: 180,
           colors: [
-            [this.nativeDark ? '#AA090B11' : '#C7F6F8FF', 0],
-            [this.nativeDark ? '#BF090B11' : '#CCF6F8FF', 0.63],
+            [this.nativeDark ? '#2C090B11' : '#2CF6F8FF', 0],
+            [this.nativeDark ? '#31090B11' : '#31F6F8FF', 0.63],
             [this.nativeDark ? '#00090B11' : '#00F6F8FF', 1]
           ]
         })
@@ -12444,6 +12454,49 @@ export struct MobileShell {
             .strokeWidth(0.5)
             .color(Light.DIVIDER)
             .margin({ left: 16, right: 16 })
+
+          Row({ space: 12 }) {
+            Column() {
+              SymbolGlyph($r('sys.symbol.person_fill'))
+                .fontSize(19)
+                .fontColor([Light.ACCENT])
+            }
+            .width(40)
+            .height(40)
+            .borderRadius(20)
+            .backgroundColor(Light.ACCENT_SOFT)
+            .justifyContent(FlexAlign.Center)
+            Column({ space: 2 }) {
+              Text('华为账号')
+                .fontSize(15)
+                .fontWeight(600)
+                .fontColor(Light.TEXT)
+              Text('登录、账号管理与云服务')
+                .fontSize(11)
+                .lineHeight(15)
+                .fontColor(Light.TEXT_SECONDARY)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+            }
+            .alignItems(HorizontalAlign.Start)
+            .layoutWeight(1)
+            Text('管理')
+              .fontSize(12)
+              .fontWeight(500)
+              .fontColor(Light.ACCENT)
+          }
+          .width('100%')
+          .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+          .alignItems(VerticalAlign.Center)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+          .onClick(() => {
+            this.onOpenHuaweiAccount();
+          })
+
+          Divider()
+            .strokeWidth(0.5)
+            .color(Light.DIVIDER)
+            .margin({ left: 14, right: 14 })
 
           Column({ space: 8 }) {
             PressSurface({

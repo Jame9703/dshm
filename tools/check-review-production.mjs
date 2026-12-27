@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, normalize } from 'node:path';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import { stripTypeScriptTypes } from 'node:module';
@@ -63,7 +63,7 @@ try {
   const uploadText = read('platform/src/main/ets/sync/UploadRunner.ets');
   async function cancelUpload(text, rejectHash) {
     const task = new Task();
-    let sinkAfter = 0, stageCount = 0, hashCount = 0, nativePushes = 0, enableCalls = 0;
+    let writes = 0, sinkAfter = 0, stageCount = 0, hashCount = 0, nativePushes = 0, enableCalls = 0;
     const run = ets(text, 'runUpload', {
       SyncTask: Task, fs: {
         accessSync: () => false, mkdirSync: () => {}, openSync: () => ({ fd: 1 }), writeSync: () => {}, closeSync: () => {},
@@ -87,7 +87,7 @@ try {
       },
       stageAsset: () => ({ ok: true, value: { path: '/owned/' + (++stageCount), size: '3' } }),
       discardUnregisteredAsset() {},
-      insertUnit: async () => ({ ok: true, error: '' }),
+      insertUnit: async () => { writes++; return { ok: true, error: '' }; },
       updateUnit: async () => ({ ok: true, error: '' }),
       deleteUnits: async () => ({ ok: true, value: 0 }),
       markSynced: async () => {},
@@ -100,6 +100,8 @@ try {
     ] };
     await assert.rejects(() => run({ cacheDir: '/tmp/none', distributedFilesDir: '/assets' }, plan,
       () => { if (!task.isCurrent()) sinkAfter++; }, task));
+    assert.equal(hashCount, 4, 'must reach cancellation on the final staged hash');
+    assert.equal(writes, 1, 'only the first unit may reach the database');
     assert.equal(enableCalls, 1);
     assert.equal(nativePushes, 0);
     assert.equal(sinkAfter, 0);
@@ -191,6 +193,7 @@ try {
     '({SYNC_CONTAINER,SYNC_DB_NAME,SYNC_TABLE_NAME,SYNC_CLOUD_OBJECT_TYPE,SYNC_COLUMNS,syncMigrationColumns,syncTableDdl,contractProblems,contractText})', {}, 'transform');
   const assetDeps = {
     fileUri: { getUriFromPath: p => require('node:url').pathToFileURL(p).href },
+    hilog: { info() {}, warn() {}, error() {} }, DOMAIN: 0xD5A1, TAG: 'test',
     fs: io, SyncTask: Task, relationalStore: { AssetStatus: {}, ConflictResolution: {} },
     ...contract,
     sha256OfFile: async p => require('node:crypto').createHash('sha256').update(fs.readFileSync(p)).digest('hex')
@@ -225,11 +228,11 @@ try {
   assert.equal(staged.ok, true);
   assert.deepEqual(fs.readFileSync(staged.value.path), binary);
   assert.equal(staged.value.size, String(binary.length));
-  assert.equal(require('node:url').fileURLToPath(staged.value.uri), staged.value.path);
+  assert.equal(require('node:url').fileURLToPath(staged.value.uri), normalize(staged.value.path));
   assets.discardUnregisteredAsset(staged.value);
-  const big = root + '/large'; fs.truncateSync(input, 513 * 1024 * 1024);
+  const big = root + '/large'; fs.truncateSync(input, 2049 * 1024 * 1024);
   const refused = assets.stageAsset(ctx, input, 'large'); assert.equal(refused.ok, false);
-  assert.match(refused.error, /512 MiB/);
+  assert.match(refused.error, /2 GiB/);
   assert(fs.existsSync(second.value.path));
   console.log('R8 actual store unregistered cleanup/registered retention/verified reuse/budget refusal PASS (4)');
   if (process.argv.includes('--self-test')) {
@@ -245,13 +248,15 @@ try {
     assert.match(badBudget(ctx, input, 'large').error, /MUTANT_REACHED_COPY/);
     const safeBudget = ets(storeText, 'stageAsset', { ...assetDeps,
       fs: { ...io, copyFileSync: () => { throw new Error('MUTANT_REACHED_COPY'); } } });
-    assert.match(safeBudget(ctx, input, 'large').error, /512 MiB/);
-    const badReuse = ets(storeText.replace('digest === sha && fs.statSync(asset.path).size === Number(asset.size)', 'true'), 'reusableAsset', assetDeps);
+    assert.match(safeBudget(ctx, input, 'large').error, /2 GiB/);
+    const unchecked = storeText.replace('if (digest !== sha) { return undefined; }', '');
+    assert.notEqual(unchecked, storeText, 'ledger digest guard not found');
+    const badReuse = ets(unchecked, 'reusableAsset', assetDeps);
+    // Same length as SAME so the digest check alone detects the changed bytes.
     fs.writeFileSync(second.value.path, 'EDIT');
-    const rows = { querySql: async () => ({ goToFirstRow: async () => true, getColumnIndex: p => p,
-      getString: () => registered.sha256, getAsset: () => registered.payload, close: async () => {} }) };
-    assert.equal(await assets.reusableAsset(rows, 'unit', registered.sha256, new Task()), undefined);
-    assert.notEqual(await badReuse(rows, 'unit', registered.sha256, new Task()), undefined);
+    const rows = { querySql: async sql => resultFor(rowFor(sql)) };
+    assert.equal(await assets.reusableAsset(rows, 'unit', syncRow.sha256, new Task()), undefined);
+    assert.notEqual(await badReuse(rows, 'unit', syncRow.sha256, new Task()), undefined);
     console.log('R8 removed-budget/unchecked-reuse mutation contrasts 2/2 PASS');
   }
 } finally { fs.rmSync(root, { recursive: true, force: true }); }
