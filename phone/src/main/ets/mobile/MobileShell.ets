@@ -716,6 +716,7 @@ export struct MobileShell {
   private effortDragging: boolean = false;
   @State private effortPressed: boolean = false;
   @State private effortLabelScale: number = 1;
+  @State private effortBadgeSweep: number = 1;
   /** 模型名/“使用额度消耗更快”标题的墨汁晕染过渡状态。 */
   @State private effortHintOpacity: number = 0;
   @State private effortHintScale: number = 1;
@@ -734,7 +735,6 @@ export struct MobileShell {
     new MobileEffortTranslateUpdater((): number => this.effortFillTranslateX());
   private effortSnapAnimator: AnimatorResult | undefined = undefined;
   private effortLastHapticAt: number | undefined = undefined;
-  private effortLastPulseAt: number | undefined = undefined;
   private effortHintTimer: number = -1;
   private effortRevealTimer: number = -1;
   private effortInkFadeTimer: number = -1;
@@ -6119,6 +6119,7 @@ export struct MobileShell {
     this.effortPressed = false;
     this.effortDragging = false;
     this.effortLabelScale = 1;
+    this.effortBadgeSweep = 1;
     this.effortStarPhase = 0;
     this.effortStarCanvasReady = false;
   }
@@ -6167,6 +6168,7 @@ export struct MobileShell {
     this.syncEffortMotionDirect();
     this.effortDragging = false;
     this.effortLabelScale = 1;
+    this.effortBadgeSweep = 1;
     this.resetEffortTitleState();
     this.scheduleEffortHintMorph();
     return true;
@@ -6384,9 +6386,30 @@ export struct MobileShell {
     return this.effortSelectedIndex() * 2 > this.effortSliderMax();
   }
 
-  private isModelPickOffEffort(): boolean {
-    const key: string = this.modelPickEffort.trim().toLowerCase();
-    return key === 'off' || key === 'none';
+  private isModelPickMinEffort(): boolean {
+    return this.modelPickEfforts.length > 0 && this.modelPickEffort === this.modelPickEfforts[0];
+  }
+
+  /** 标题色块底色：索引 0 灰底，中间档沿用蓝色，实际末档用蓝紫底色承载扫光。 */
+  private effortTitleBadgeBaseColor(): string {
+    if (this.isModelPickMaxEffort()) {
+      return isNativeDark() ? '#5143D8' : '#5B4BF0';
+    }
+    if (this.isModelPickMinEffort()) {
+      return isNativeDark() ? '#343438' : '#E6E6E8';
+    }
+    return isNativeDark() ? '#20304A' : '#E2EFFF';
+  }
+
+  /** 标题色块文字：最低档灰字，中间档沿用主题蓝，实际末档用高对比白字。 */
+  private effortTitleBadgeTextColor(): string {
+    if (this.isModelPickMaxEffort()) {
+      return '#FFFFFF';
+    }
+    if (this.isModelPickMinEffort()) {
+      return isNativeDark() ? '#C0C0C5' : '#55565B';
+    }
+    return Light.ACCENT;
   }
 
   /** 星尘是否应运行：组件可见、App 在前台、模型浮层停在强度页且档位超过中点、画布已就绪。 */
@@ -6581,15 +6604,21 @@ export struct MobileShell {
   }
 
   private pulseEffortLabel(): void {
-    const now: number = Date.now();
-    const last: number | undefined = this.effortLastPulseAt;
-    if (last !== undefined && now > last && now - last < 36) {
-      return;
-    }
-    this.effortLastPulseAt = now;
-    this.effortLabelScale = 0.88;
-    this.getUIContext().animateTo({ curve: curves.springMotion(0.28, 0.68) }, () => {
+    const peak: boolean = this.isModelPickMaxEffort();
+    const ui = this.getUIContext();
+    // 将扫光复位到裁剪区外，连续切档时直接接管上一次动画。
+    ui.animateTo({ duration: 0 }, () => {
+      this.effortLabelScale = peak ? 0.82 : 0.91;
+      this.effortBadgeSweep = -1;
+    });
+    ui.animateTo({ curve: curves.springMotion(peak ? 0.38 : 0.28, peak ? 0.54 : 0.72) }, () => {
       this.effortLabelScale = 1;
+    });
+    ui.animateTo({
+      duration: peak ? 680 : 330, curve: Curve.EaseInOut,
+      expectedFrameRateRange: EFFORT_STAR_FRAME_RATE_RANGE
+    }, () => {
+      this.effortBadgeSweep = 1;
     });
   }
 
@@ -13413,25 +13442,59 @@ export struct MobileShell {
     .hitTestBehavior(HitTestMode.Transparent)
   }
 
+  // 两侧星芒与扫光共用动画进度，离开最高档立即隐藏。
+  @Builder
+  EffortBadgeFlare(right: boolean) {
+    Shape() {
+      Path().commands('M8 0 C9 6 10 7 16 8 C10 9 9 10 8 16 C7 10 6 9 0 8 C6 7 7 6 8 0 Z')
+        .fill(right ? '#C9A4FF' : '#8CC6FF')
+        .strokeOpacity(0)
+    }
+    .width('16px')
+    .height('16px')
+    .scale({ x: vp2px(14) / 16, y: vp2px(14) / 16 })
+    .rotate({ angle: this.effortBadgeSweep * 38 })
+    .translate({ x: (right ? 1 : -1) * (22 + this.effortBadgeSweep * 14),
+      y: (right ? -1 : 1) * (6 + this.effortBadgeSweep * 5) })
+    .opacity(this.isModelPickMaxEffort() ? (1 - this.effortBadgeSweep) / 2 : 0)
+    .hitTestBehavior(HitTestMode.None)
+  }
+
+  // 扫光跟随标题的实际宽度，不参与色块测量。
+  @Builder
+  EffortTitleBadgeSweep() {
+    Row()
+      .width('100%')
+      .height('100%')
+      .linearGradient({
+        angle: 108,
+        colors: [['#00B06DFF', 0], ['#88BB8DFF', 0.24], ['#00FFFFFF', 0.43],
+          ['#00FFFFFF', 0.49], ['#99A8E8FF', 0.6], ['#C0FFFFFF', 0.66], ['#00FFFFFF', 0.88]]
+      })
+      .opacity(this.isModelPickMaxEffort() ? 0.6 : 0.3)
+      .translate({ x: this.effortBadgeSweep * 100 + '%' })
+      .hitTestBehavior(HitTestMode.None)
+  }
+
   /** Codex 风格思考强度滑块：顶部档位标签 + 模型名，下方宽轨道；最高档淡入蓝紫渐变与流动星尘。 */
   @Builder
   EffortSliderCard() {
     Column({ space: 10 }) {
       Column({ space: 3 }) {
-        Text(effortDisplayName(this.modelPickEffort))
-          .fontSize(18)
-          .fontWeight(600)
-          .fontColor(this.isModelPickMaxEffort()
-            ? '#b06dff'
-            : (this.isModelPickOffEffort() ? (isNativeDark() ? '#9AA3B2' : '#4B5563') : Light.ACCENT))
-          .padding({ left: 12, right: 12, top: 5, bottom: 5 })
-          .borderRadius(10)
-          .backgroundColor(this.isModelPickMaxEffort()
-            ? (isNativeDark() ? '#3A2358' : '#F1E8FF')
-            : (isNativeDark() ? '#20304A' : '#EEF1F6'))
-          .animation({ duration: 340, curve: Curve.EaseOut })
-          .scale({ x: this.effortLabelScale, y: this.effortLabelScale })
-          .animation({ duration: 120, curve: Curve.EaseOut })
+        Row() {
+          this.EffortBadgeFlare(false)
+          Text(effortDisplayName(this.modelPickEffort))
+            .fontSize(18)
+            .fontWeight(600)
+            .fontColor(this.effortTitleBadgeTextColor())
+            .padding({ left: 12, right: 12, top: 5, bottom: 5 })
+            .borderRadius(10)
+            .backgroundColor(this.effortTitleBadgeBaseColor())
+            .overlay(this.EffortTitleBadgeSweep())
+            .clip(true)
+          this.EffortBadgeFlare(true)
+        }
+        .scale({ x: this.effortLabelScale, y: this.effortLabelScale })
         Stack({ alignContent: Alignment.Center }) {
           // 墨汁晕染底层：墨心先浓、随后向两侧洇开成柔边云团，并甩出细小墨滴
           Column()

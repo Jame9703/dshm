@@ -33,7 +33,7 @@ const SHELL_METHODS = [
   'closeModelPickList', 'clearModelPickSubpage', 'openModelSheet', 'findModelOption', 'closeSheet',
   'showSheet', 'resetSheetState', 'onFeatureSheetWillDisappear', 'onActiveChanged', 'onForegroundActiveChanged',
   'effortSliderMax', 'effortSliderRatio', 'effortFillTranslateX',
-  'effortHasStars', 'isModelPickMaxEffort', 'isModelPickOffEffort', 'syncActiveModelFromPick'
+  'effortHasStars', 'isModelPickMaxEffort', 'isModelPickMinEffort', 'effortTitleBadgeBaseColor', 'effortTitleBadgeTextColor', 'syncActiveModelFromPick'
 ];
 const OPTIONAL_SHELL_METHODS = [
   'effortFillWidth', 'effortThumbX', 'effortStopX', 'effortThumbTranslateX', 'effortSelectedIndex',
@@ -253,6 +253,8 @@ function createFixture(options = {}) {
     setTimeout: clock.setTimeout, clearTimeout: clock.clearTimeout,
     setInterval: clock.setInterval, clearInterval: clock.clearInterval,
     vibrator: { HapticFeedback: { EFFECT_HARD: 7 }, startVibration: () => { run.haptics.push('preset'); return Promise.resolve(); } },
+    isNativeDark: () => options.dark === true, Light: { ACCENT: '#007AFF' },
+    Curve: { EaseInOut: 'ease-in-out' },
     curves: { springMotion: (response, damping) => ({ spring: [response, damping] }) },
     effortTimeHaptic: () => { run.haptics.push('time'); },
     setAccountBrowserLogin: () => {},
@@ -322,7 +324,7 @@ function createFixture(options = {}) {
     effortStarRadii: [], effortStarYRatio: [], effortStarOffsets: [], effortStarTwinkleCos: [],
     effortStarTwinkleSin: [], effortStarCenterY: [], effortStarLayoutHeight: -1,
     effortAutoSaveTimer: -1, effortSnapAnimator: undefined, lastSavedKey: '',
-    effortLastHapticAt: undefined, effortLastPulseAt: undefined,
+    effortLastHapticAt: undefined, effortBadgeSweep: 1,
     effortThumbUpdater: { applyX: (x) => { run.motion.thumbX.push(x); } },
     effortFillBlueUpdater: { applyX: (x) => { run.motion.fillBlue.push(x); } },
     effortStarClipUpdater: { applyX: (x) => { assert.equal(x, run.motion.fillMax.at(-1)); } },
@@ -484,6 +486,46 @@ function verify(shellText, modelsText) {
   ACTIVE_RUNTIME = runtime;
 
   // 1. 可见 / 退出 / 切换 / 上半区才跑
+  check('灰色最低档和流星最高档按模型顺序判定，允许省略 Off 和 Max', () => {
+    for (const efforts of [['low', 'medium', 'high'], ['minimal', 'high'], ['off', 'high', 'xhigh', 'ultra']]) {
+      const model = { ...MAX_MODEL_A, efforts, defaultEffort: efforts[0] };
+      const { fixture } = openFixture({ model });
+      const shell = fixture.shell;
+      for (const i of [...efforts.keys(), 0]) {
+        shell.updateEffortSelection(i, false);
+        assert.equal(shell.modelPickEffort, efforts[i]);
+        assert.equal(shell.isModelPickMinEffort(), i === 0);
+        assert.equal(shell.isModelPickMaxEffort(), i === efforts.length - 1);
+        assert.equal(shell.effortStarShouldRun(), i * 2 > efforts.length - 1);
+      }
+    }
+  });
+
+  check('首档中性灰，末档独立弹动和双光带，连续切换后复位', () => {
+    const card = memberBlock(shellText, '  EffortSliderCard() {');
+    assert.ok(card.includes('.overlay(this.EffortTitleBadgeSweep())'));
+    assert.equal((card.match(/this\.EffortBadgeFlare\(/g) ?? []).length, 2);
+    assert.ok(card.includes('.backgroundColor(this.effortTitleBadgeBaseColor())'));
+    const model = { ...MAX_MODEL_A, efforts: ['low', 'medium', 'high'], defaultEffort: 'high' };
+    for (const dark of [true, false]) {
+      const { fixture } = openFixture({ model, dark });
+      const { shell, run } = fixture;
+      shell.updateEffortSelection(0, false);
+      const gray = shell.effortTitleBadgeBaseColor();
+      assert.equal(gray, dark ? '#343438' : '#E6E6E8');
+      shell.updateEffortSelection(1, false);
+      const mid = shell.effortTitleBadgeBaseColor();
+      assert.notEqual(mid, gray);
+      const normal = run.animations.at(-1).duration;
+      shell.updateEffortSelection(2, false);
+      assert.ok(![gray, mid].includes(shell.effortTitleBadgeBaseColor()));
+      assert.equal(shell.effortTitleBadgeTextColor(), '#FFFFFF');
+      assert.ok(run.animations.at(-1).duration > normal);
+      assert.equal(shell.effortBadgeSweep, 1);
+      assert.equal(shell.effortLabelScale, 1);
+    }
+  });
+
   check('最高档可见时启动低频闪烁与原生流动，重复同步不叠启动，隐藏即停', () => {
     const fixture = createFixture({ model: MAX_MODEL_A });
     fixture.shell.openModelSheet('session');
@@ -1264,6 +1306,9 @@ const baseResult = verify(shellSource, modelsSource);
 if (process.argv.includes('--self-test')) {
   assert.equal(baseResult.problems.length, 0, '基线未通过自测前置：\n' + baseResult.problems.join('\n'));
   const mutants = [
+    ['首档只认 off', replaceOnce('this.modelPickEffort === this.modelPickEfforts[0]', "this.modelPickEffort === 'off'")],
+    ['色块漏掉扫光', replaceOnce('.overlay(this.EffortTitleBadgeSweep())', '')],
+    ['末档与普通档同节奏', replaceOnce('duration: peak ? 680 : 330', 'duration: 330')],
     ['退出后台仍运行', replaceOnce('this.active && this.appForegroundActive && this.featureSheetVisible',
       'this.active && this.featureSheetVisible')],
     ['中低档也运行', replaceOnce('&& this.effortStarCanvasReady && this.effortStarCanvasWidth > 0.5 && this.effortHasStars();',
@@ -1275,8 +1320,8 @@ if (process.argv.includes('--self-test')) {
     ['浮层切走不停帧', replaceOnce("      if (name !== 'model') {\n        this.stopEffortStarTimer();\n      }\n", '')],
     ['关闭不清模型草稿', replaceOnce('    this.stopEffortStarTimer();\n    this.clearEffortTitleTimers();\n    this.effortHintOpacity = 0;',
       '    this.clearEffortTitleTimers();\n    this.effortHintOpacity = 0;')],
-    ['换模型重置相位', replaceOnce('    this.effortLabelScale = 1;\n    this.resetEffortTitleState();\n    this.scheduleEffortHintMorph();',
-      '    this.effortLabelScale = 1;\n    this.effortStarPhase = 0;\n    this.resetEffortTitleState();\n    this.scheduleEffortHintMorph();')],
+    ['换模型重置相位', replaceOnce('    this.effortLabelScale = 1;\n    this.effortBadgeSweep = 1;\n    this.resetEffortTitleState();\n    this.scheduleEffortHintMorph();',
+      '    this.effortLabelScale = 1;\n    this.effortBadgeSweep = 1;\n    this.effortStarPhase = 0;\n    this.resetEffortTitleState();\n    this.scheduleEffortHintMorph();')],
     ['粒子数量少一颗', replaceOnce('    const count: number = radii.length;\n    const centerY: number[] = this.effortStarCenterY;',
       '    const count: number = Math.max(0, radii.length - 1);\n    const centerY: number[] = this.effortStarCenterY;')],
     ['轨迹速度翻倍', replaceOnce('this.effortStarPhase = (this.effortStarPhase + elapsed / EFFORT_STAR_CYCLE_MS) % 1;',
