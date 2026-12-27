@@ -10,12 +10,11 @@
  */
 
 import { common, ConfigurationConstant } from '@kit.AbilityKit';
-import { displaySync } from '@kit.ArkGraphics2D';
 import { webview } from '@kit.ArkWeb';
 import fs from '@ohos.file.fs';
 import { vibrator } from '@kit.SensorServiceKit';
 import { scanBarcode, scanCore } from '@kit.ScanKit';
-import { FrameCallback, LengthMetrics, SymbolGlyphModifier, uiMaterial, curves } from '@kit.ArkUI';
+import { AnimatorOptions, AnimatorResult, AttributeUpdater, FrameCallback, LengthMetrics, SymbolGlyphModifier, uiMaterial, curves } from '@kit.ArkUI';
 import {
   HdsNavigation,
   HdsNavigationTitleMode,
@@ -300,6 +299,11 @@ const COMPOSER_FOCUS_RESTORE_DELAY_MS: number = 72;
 /** 底部模型/权限浮层打开时临时锁住底层视口；关闭后等待输入法回弹，超时即恢复完整视口。 */
 const IME_UNDERLAY_RESTORE_TIMEOUT_MS: number = 600;
 
+/** 星尘流动优先请求 120Hz，由 RenderService 原生 translate 动画驱动。 */
+const EFFORT_STAR_FRAME_RATE_RANGE: ExpectedFrameRateRange = { expected: 120, min: 120, max: 120 };
+/** 星尘亮度闪烁的低频画布刷新间隔：仅更新透明度纹理，不驱动位移。 */
+const EFFORT_STAR_TWINKLE_INTERVAL_MS: number = 100;
+
 interface MobileSessionLaunch {
   action: string;
   sessionId: string;
@@ -353,6 +357,34 @@ class MobileHomeDraft extends MobileTextDraft {
   appliedGoal: string = '';
   appliedPlan: boolean = false;
   appliedPreset: string = '';
+}
+
+/** 拖动滑杆时直接更新 Row 的渲染变换，避免触发 MobileShell 整页重建与逐帧布局。 */
+class MobileEffortTranslateUpdater extends AttributeUpdater<RowAttribute> {
+  private readonly readX: () => number;
+  private currentX: number = 0;
+
+  constructor(readX: () => number) {
+    super();
+    this.readX = readX;
+  }
+
+  applyNormalAttribute(instance: RowAttribute): void {
+    const x: number = this.readX();
+    this.currentX = x;
+    instance.translate({ x: x, y: 0 });
+  }
+
+  applyX(x: number): void {
+    if (Math.abs(x - this.currentX) < 0.01) {
+      return;
+    }
+    const attr: RowAttribute | undefined = this.attribute;
+    if (attr !== undefined && attr !== null) {
+      this.currentX = x;
+      attr.translate({ x: x, y: 0 });
+    }
+  }
 }
 
 /** 按键只影响输入行。按钮材质与弹簧动画仅在可发送状态变化时更新。 */
@@ -678,10 +710,11 @@ export struct MobileShell {
   @State private modelPickName: string = '';
   @State private modelPickEfforts: string[] = [];
   @State private modelPickEffort: string = '';
-  /** 思考强度滑块连续位置（0..档位数-1），松手后弹簧吸附到整数档位。 */
-  @State private modelPickEffortPos: number = 0;
+  /** 思考强度滑块连续位置（0..档位数-1）；仅驱动渲染变换，不再作为 @State 触发整页重建。 */
+  private modelPickEffortPos: number = 0;
   @State private effortSliderWidth: number = 0;
-  @State private effortDragging: boolean = false;
+  private effortDragging: boolean = false;
+  @State private effortPressed: boolean = false;
   @State private effortLabelScale: number = 1;
   /** 模型名/“使用额度消耗更快”标题的墨汁晕染过渡状态。 */
   @State private effortHintOpacity: number = 0;
@@ -691,6 +724,17 @@ export struct MobileShell {
   @State private effortModelShift: number = 0;
   @State private effortInkOpacity: number = 0;
   @State private effortInkSpread: number = 0;
+  private effortThumbUpdater: MobileEffortTranslateUpdater =
+    new MobileEffortTranslateUpdater((): number => this.effortThumbTranslateX());
+  private effortStarClipUpdater: MobileEffortTranslateUpdater =
+    new MobileEffortTranslateUpdater((): number => this.effortFillTranslateX());
+  private effortFillBlueUpdater: MobileEffortTranslateUpdater =
+    new MobileEffortTranslateUpdater((): number => this.effortFillTranslateX());
+  private effortFillMaxUpdater: MobileEffortTranslateUpdater =
+    new MobileEffortTranslateUpdater((): number => this.effortFillTranslateX());
+  private effortSnapAnimator: AnimatorResult | undefined = undefined;
+  private effortLastHapticAt: number | undefined = undefined;
+  private effortLastPulseAt: number | undefined = undefined;
   private effortHintTimer: number = -1;
   private effortRevealTimer: number = -1;
   private effortInkFadeTimer: number = -1;
@@ -700,12 +744,10 @@ export struct MobileShell {
   private effortStarCanvasWidth: number = 0;
   private effortStarCanvasHeight: number = EFFORT_TRACK_HEIGHT;
   private effortStarCanvasReady: boolean = false;
+  @State private effortStarFlowOn: boolean = false;
   private effortStarPhase: number = 0;
   private effortStarLastTick: number = 0;
-  private effortStarRunning: boolean = false;
-  private effortStarFallbackTimer: number = -1;
-  private effortStarSync: displaySync.DisplaySync | undefined = undefined;
-  private effortStarFrameListener: ((info: displaySync.IntervalInfo) => void) | undefined = undefined;
+  private effortStarTwinkleTimer: number = -1;
   /** 星尘静态几何缓存：半径、纵向比例、相位偏移与闪烁基角的正余弦，首次绘制构建后逐帧只读。 */
   private effortStarRadii: number[] = [];
   private effortStarYRatio: number[] = [];
@@ -716,6 +758,8 @@ export struct MobileShell {
   private effortStarCenterY: number[] = [];
   private effortStarLayoutHeight: number = -1;
   private effortAutoSaveTimer: number = -1;
+  private pendingEffortSave: (() => void) | undefined = undefined;
+  private effortPanInitial: number = 0;
   /** 模型设置串行写入队列：自动保存与“设为默认”共用，避免并发写设置 revision 冲突。 */
   private saveChain: Promise<void> = Promise.resolve();
   private desiredKey: string = '';
@@ -1289,6 +1333,8 @@ export struct MobileShell {
     }
     this.cancelDictation();
     this.stopReadAloud();
+    this.cancelEffortAutoSave();
+    this.stopEffortSnapMotion();
     this.releaseEffortStarSync();
     try {
       this.readAloud.release();
@@ -6026,6 +6072,11 @@ export struct MobileShell {
 
   private openModelPickList(): void {
     this.clearEffortTitleTimers();
+    if (this.effortSnapAnimator !== undefined) {
+      this.stopEffortSnapMotion();
+    }
+    this.modelPickEffortPos = this.effortSelectedIndex();
+    this.syncEffortMotionDirect();
     this.stopEffortStarTimer();
     this.modelPickShowList = true;
   }
@@ -6037,7 +6088,10 @@ export struct MobileShell {
   }
 
   private clearModelPickSubpage(): void {
-    this.cancelEffortAutoSave();
+    this.flushEffortAutoSave();
+    if (this.effortSnapAnimator !== undefined) {
+      this.stopEffortSnapMotion();
+    }
     this.modelDefaultGen++;
     if (this.modelDefaultCloseTimer >= 0) {
       clearTimeout(this.modelDefaultCloseTimer);
@@ -6062,6 +6116,7 @@ export struct MobileShell {
     this.modelPickEffort = '';
     this.modelPickEffortPos = 0;
     this.effortSliderWidth = 0;
+    this.effortPressed = false;
     this.effortDragging = false;
     this.effortLabelScale = 1;
     this.effortStarPhase = 0;
@@ -6094,6 +6149,9 @@ export struct MobileShell {
       return false;
     }
     this.cancelEffortAutoSave();
+    if (this.effortSnapAnimator !== undefined) {
+      this.stopEffortSnapMotion();
+    }
     this.stopEffortStarTimer();
     this.modelPickProvider = model.provider;
     this.modelPickModel = model.modelId;
@@ -6106,6 +6164,7 @@ export struct MobileShell {
     }
     this.modelPickEffort = target;
     this.modelPickEffortPos = Math.max(0, efforts.indexOf(target));
+    this.syncEffortMotionDirect();
     this.effortDragging = false;
     this.effortLabelScale = 1;
     this.resetEffortTitleState();
@@ -6116,8 +6175,8 @@ export struct MobileShell {
   /** 打开模型浮层：首页直接展示当前模型的思考强度滑块，点当前模型才进入模型列表。 */
   private openModelSheet(target: string = 'session'): void {
     this.modelFromSettings = target === 'default' && this.sheet === 'modelsettings';
-    this.modelTarget = target;
     this.clearModelPickSubpage();
+    this.modelTarget = target;
     this.notice = '';
     let provider: string = this.currentModelProvider;
     let modelId: string = this.currentModelId;
@@ -6201,6 +6260,12 @@ export struct MobileShell {
     return width * this.effortSliderRatio();
   }
 
+  /** 填充层保持整宽，通过负向位移在固定胶囊剪裁内露出左侧进度，避免缩放压缩圆角。 */
+  private effortFillTranslateX(): number {
+    const width: number = Math.max(0, this.effortSliderWidth);
+    return this.effortFillWidth() - width;
+  }
+
   private effortThumbX(): number {
     const width: number = Math.max(0, this.effortSliderWidth);
     return width * this.effortSliderRatio() - EFFORT_THUMB_SIZE / 2;
@@ -6216,10 +6281,107 @@ export struct MobileShell {
     return Math.max(9, Math.min(width - 14, raw));
   }
 
+  private effortThumbTranslateX(): number {
+    return Math.max(0, this.effortSliderWidth) * this.effortSliderRatio();
+  }
+
+  private effortSelectedIndex(): number {
+    return Math.max(0, this.modelPickEfforts.indexOf(this.modelPickEffort));
+  }
+
+  /** 把连续位置直接映射到滑块 translate 与填充剪裁位移，仅走渲染合成，不触发布局。 */
+  private syncEffortMotionDirect(): void {
+    if (this.effortSliderWidth <= 0) {
+      return;
+    }
+    const max: number = this.effortSliderMax();
+    const width: number = Math.max(0, this.effortSliderWidth);
+    const ratio: number = max > 0 ? Math.max(0, Math.min(max, this.modelPickEffortPos)) / max : 0;
+    this.effortThumbUpdater.applyX(width * ratio);
+    const fillOffsetX: number = this.effortFillTranslateX();
+    this.effortFillBlueUpdater.applyX(fillOffsetX);
+    this.effortFillMaxUpdater.applyX(fillOffsetX);
+    this.effortStarClipUpdater.applyX(fillOffsetX);
+  }
+
+  private stopEffortSnapMotion(): void {
+    const animator: AnimatorResult | undefined = this.effortSnapAnimator;
+    if (animator !== undefined) {
+      this.effortSnapAnimator = undefined;
+      try {
+        animator.cancel();
+      } catch (e) { /* 动画已结束 */ }
+    }
+  }
+
+  /** 松手或点选后用轻量帧回调把位置连续缓动到整数档，只更新渲染变换，不重建整个界面。 */
+  private startEffortSnapMotion(fromPos: number, toPos: number): void {
+    this.stopEffortSnapMotion();
+    this.modelPickEffortPos = fromPos;
+    this.syncEffortMotionDirect();
+    const max: number = this.effortSliderMax();
+    const width: number = Math.max(0, this.effortSliderWidth);
+    const distance: number = Math.abs(toPos - fromPos);
+    if (max <= 0 || width <= 0 || distance < 0.001) {
+      this.modelPickEffortPos = toPos;
+      this.syncEffortMotionDirect();
+      return;
+    }
+    // 原生 Animator 按 vsync 推进帧，这里只用闭式缓出曲线写 translate，避免依赖 springMotion().interpolate。
+    const span: number = Math.min(1, distance / max);
+    const duration: number = Math.round(220 + 200 * span);
+    try {
+      const options: AnimatorOptions = {
+        duration: duration,
+        easing: 'linear',
+        delay: 0,
+        fill: 'forwards',
+        direction: 'normal',
+        iterations: 1,
+        begin: 0,
+        end: 1
+      };
+      const animator: AnimatorResult = this.getUIContext().createAnimator(options);
+      animator.onFrame = (progress: number): void => {
+        if (this.effortSnapAnimator !== animator) {
+          return;
+        }
+        const fraction: number = progress > 0 ? (progress < 1 ? progress : 1) : 0;
+        const remain: number = 1 - fraction;
+        const eased: number = 1 - remain * remain * remain;
+        this.modelPickEffortPos = Math.max(0, Math.min(max, fromPos + (toPos - fromPos) * eased));
+        this.syncEffortMotionDirect();
+      };
+      animator.onFinish = (): void => {
+        if (this.effortSnapAnimator !== animator) {
+          return;
+        }
+        this.effortSnapAnimator = undefined;
+        this.modelPickEffortPos = toPos;
+        this.syncEffortMotionDirect();
+      };
+      animator.onCancel = (): void => {
+        if (this.effortSnapAnimator === animator) {
+          this.effortSnapAnimator = undefined;
+        }
+      };
+      this.effortSnapAnimator = animator;
+      animator.play();
+    } catch (e) {
+      this.effortSnapAnimator = undefined;
+      this.modelPickEffortPos = toPos;
+      this.syncEffortMotionDirect();
+    }
+  }
+
   /** 当前是否处于该模型的最高思考档位（DeepSeek 为 max），用于触发 Codex 紫蓝星尘效果。 */
   private isModelPickMaxEffort(): boolean {
     const max: number = this.effortSliderMax();
     return max > 0 && this.modelPickEffort === this.modelPickEfforts[max];
+  }
+
+  private effortHasStars(): boolean {
+    return this.effortSelectedIndex() * 2 > this.effortSliderMax();
   }
 
   private isModelPickOffEffort(): boolean {
@@ -6227,114 +6389,65 @@ export struct MobileShell {
     return key === 'off' || key === 'none';
   }
 
-  private ensureEffortStarSync(): displaySync.DisplaySync {
-    if (this.effortStarSync === undefined) {
-      const created: displaySync.DisplaySync = displaySync.create();
-      try {
-        created.setExpectedFrameRateRange({ expected: 60, min: 30, max: 60 });
-      } catch (e) { /* 跟随应用当前帧率 */ }
-      this.effortStarSync = created;
-    }
-    const sync: displaySync.DisplaySync = this.effortStarSync;
-    if (this.effortStarFrameListener === undefined) {
-      const listener: (info: displaySync.IntervalInfo) => void = (info: displaySync.IntervalInfo): void => {
-        this.onEffortStarFrame(info);
-      };
-      this.effortStarFrameListener = listener;
-      sync.on('frame', listener);
-    }
-    return sync;
-  }
-
-  /** 星尘是否应运行：组件可见、App 在前台、模型浮层停在强度页且处于最高档、画布已就绪。 */
+  /** 星尘是否应运行：组件可见、App 在前台、模型浮层停在强度页且档位超过中点、画布已就绪。 */
   private effortStarShouldRun(): boolean {
     return this.active && this.appForegroundActive && this.featureSheetVisible
       && this.sheet === 'model' && !this.modelPickShowList
-      && this.effortStarCanvasReady && this.isModelPickMaxEffort();
+      && this.effortStarCanvasReady && this.effortStarCanvasWidth > 0.5 && this.effortHasStars();
   }
 
+  /** 立即停止星尘：外层 RenderService 位移回到静止位并清理低频闪烁定时器。 */
   private stopEffortStarTimer(): void {
-    if (this.effortStarRunning && this.effortStarSync !== undefined) {
-      try {
-        this.effortStarSync.stop();
-      } catch (e) { /* 已停止 */ }
-    }
-    this.effortStarRunning = false;
-    if (this.effortStarFallbackTimer >= 0) {
-      clearInterval(this.effortStarFallbackTimer);
-      this.effortStarFallbackTimer = -1;
+    if (this.effortStarTwinkleTimer >= 0) {
+      clearInterval(this.effortStarTwinkleTimer);
+      this.effortStarTwinkleTimer = -1;
     }
     this.effortStarLastTick = 0;
+    if (this.effortStarFlowOn) {
+      this.effortStarFlowOn = false;
+    }
   }
 
-  /** 停止并解绑 VSync 监听，供组件销毁时回收原生资源；再次显示时按需重建。 */
+  /** 组件销毁时回收星尘定时器与画布就绪标记；再次显示时按需重建。 */
   private releaseEffortStarSync(): void {
     this.stopEffortStarTimer();
-    const sync: displaySync.DisplaySync | undefined = this.effortStarSync;
-    const listener: ((info: displaySync.IntervalInfo) => void) | undefined = this.effortStarFrameListener;
-    if (sync !== undefined && listener !== undefined) {
-      try {
-        sync.off('frame', listener);
-      } catch (e) { /* 已解绑 */ }
-    }
-    this.effortStarSync = undefined;
-    this.effortStarFrameListener = undefined;
     this.effortStarCanvasReady = false;
   }
 
-  private startEffortStarFallback(): void {
-    if (this.effortStarFallbackTimer >= 0) {
+  /** 低频刷新星尘亮度纹理；位移由外层 translate 原生动画独立驱动。 */
+  private startEffortStarTwinkle(): void {
+    if (this.effortStarTwinkleTimer >= 0) {
       return;
     }
-    this.effortStarFallbackTimer = setInterval((): void => {
+    this.effortStarLastTick = Date.now();
+    this.effortStarTwinkleTimer = setInterval((): void => {
       if (!this.effortStarShouldRun()) {
         this.stopEffortStarTimer();
         return;
       }
       const now: number = Date.now();
-      const elapsed: number = this.effortStarLastTick > 0
-        ? Math.max(1, Math.min(60, now - this.effortStarLastTick)) : 16;
+      const elapsed: number = Math.max(1, Math.min(300, now - this.effortStarLastTick));
       this.effortStarLastTick = now;
       this.effortStarPhase = (this.effortStarPhase + elapsed / EFFORT_STAR_CYCLE_MS) % 1;
       this.drawEffortStars();
-    }, 16);
+    }, EFFORT_STAR_TWINKLE_INTERVAL_MS);
   }
 
-  /** 优先跟随 VSync（DisplaySync）驱动星尘，避免 setInterval 与屏幕刷新错拍产生轻微卡顿。 */
+  /** 可见且超过中点时启动原生循环流动；隐藏、失活或切档时立即停止。 */
   private syncEffortStarTimer(): void {
     if (!this.effortStarShouldRun()) {
       this.stopEffortStarTimer();
       return;
     }
-    if (this.effortStarRunning || this.effortStarFallbackTimer >= 0) {
+    if (this.effortStarFlowOn) {
+      if (this.effortStarTwinkleTimer < 0) {
+        this.startEffortStarTwinkle();
+      }
       return;
     }
-    this.effortStarLastTick = 0;
     this.drawEffortStars();
-    try {
-      const sync: displaySync.DisplaySync = this.ensureEffortStarSync();
-      sync.start();
-      this.effortStarRunning = true;
-    } catch (e) {
-      this.effortStarRunning = false;
-      this.startEffortStarFallback();
-    }
-  }
-
-  private onEffortStarFrame(info: displaySync.IntervalInfo): void {
-    if (!this.effortStarRunning) {
-      return;
-    }
-    if (!this.effortStarShouldRun()) {
-      this.stopEffortStarTimer();
-      return;
-    }
-    const nowMs: number = info.timestamp / 1000000;
-    const elapsed: number = this.effortStarLastTick > 0
-      ? Math.max(1, Math.min(50, nowMs - this.effortStarLastTick)) : 16.67;
-    this.effortStarLastTick = nowMs;
-    this.effortStarPhase = (this.effortStarPhase + elapsed / EFFORT_STAR_CYCLE_MS) % 1;
-    this.drawEffortStars();
+    this.effortStarFlowOn = true;
+    this.startEffortStarTwinkle();
   }
 
   /** 一次性构建星尘几何缓存：半径、纵向比例、相位偏移与闪烁基角正余弦，避免逐帧重算与对象属性访问。 */
@@ -6389,17 +6502,19 @@ export struct MobileShell {
     this.effortStarLayoutHeight = height;
   }
 
-  /** 单块 Canvas 按 VSync 自绘星尘：静态几何与闪烁基角常驻缓存，逐帧仅做相位、坐标与透明度更新。 */
+  /**
+   * 一次性绘制两倍宽循环星空纹理：一个 1500ms 周期内 20 颗星，X 方向复制相邻周期段；
+   * 之后仅由外层 RenderService translate 匀速平移，Canvas 只在低频闪烁更新时重绘亮度。
+   */
   private drawEffortStars(): void {
     if (!this.effortStarCanvasReady) {
       return;
     }
-    const width: number = this.effortStarCanvasWidth;
+    const textureWidth: number = this.effortStarCanvasWidth;
     const height: number = this.effortStarCanvasHeight > 0 ? this.effortStarCanvasHeight : EFFORT_TRACK_HEIGHT;
     const ctx: CanvasRenderingContext2D = this.effortStarCtx;
-    ctx.clearRect(0, 0, width, height);
-    // 帧回调已检查最高档，只有尺寸变化等非动画重绘需要再次判断。
-    if (width <= 0 || (!this.effortStarRunning && this.effortStarFallbackTimer < 0 && !this.isModelPickMaxEffort())) {
+    ctx.clearRect(0, 0, textureWidth, height);
+    if (textureWidth <= 0 || !this.effortHasStars()) {
       return;
     }
     this.ensureEffortStarLayout(height);
@@ -6413,49 +6528,45 @@ export struct MobileShell {
     const twinkleCos: number[] = this.effortStarTwinkleCos;
     const twinkleSin: number[] = this.effortStarTwinkleSin;
     const phase: number = this.effortStarPhase;
+    const period: number = textureWidth / 2;
     const fullCircle: number = Math.PI * 2;
-    // sin(2π(2·phase + twinkle_i)) 用和角公式拆开：逐帧三角函数从每星 1 次降为全局 2 次。
     const sweep: number = fullCircle * 2 * phase;
     const sweepSin: number = Math.sin(sweep);
     const sweepCos: number = Math.cos(sweep);
     ctx.fillStyle = '#FFFFFF';
     for (let i: number = 0; i < count; i++) {
-      let progress: number = phase + offsets[i];
-      if (progress >= 1) {
-        progress -= 1;
-      }
       const radius: number = radii[i];
-      let centerX: number = progress * width;
-      const maxCenterX: number = width - radius;
-      if (centerX > maxCenterX) {
-        centerX = maxCenterX;
-      }
-      if (centerX < radius) {
-        centerX = radius;
-      }
-      let edgeFade: number = 1;
-      if (progress < 0.1) {
-        edgeFade = progress / 0.1;
-      } else if (progress > 0.9) {
-        edgeFade = (1 - progress) / 0.1;
-      }
+      const baseX: number = offsets[i] * period;
       const twinkleWave: number = sweepSin * twinkleCos[i] + sweepCos * twinkleSin[i];
-      let alpha: number = edgeFade * (0.45 + 0.55 * (0.5 + 0.5 * twinkleWave));
+      let alpha: number = 0.45 + 0.55 * (0.5 + 0.5 * twinkleWave);
       if (alpha < 0) {
         alpha = 0;
       } else if (alpha > 1) {
         alpha = 1;
       }
       ctx.globalAlpha = alpha;
-      ctx.beginPath();
-      ctx.arc(centerX, centerY[i], radius, 0, fullCircle);
-      ctx.fill();
+      // 同一颗星在相邻周期各画一份，边界处由外层圆角 clip 自然裁切，循环平移无缝衔接。
+      for (let segment: number = 0; segment <= 2; segment++) {
+        const centerX: number = baseX + segment * period;
+        if (centerX - radius > textureWidth) {
+          continue;
+        }
+        ctx.beginPath();
+        ctx.arc(centerX, centerY[i], radius, 0, fullCircle);
+        ctx.fill();
+      }
     }
     ctx.globalAlpha = 1;
   }
 
   /** 思考强度档位切换触感：优先偏硬预置效果，退回较长短振，尽量明显。 */
   private effortHaptic(): void {
+    const now: number = Date.now();
+    const last: number | undefined = this.effortLastHapticAt;
+    if (last !== undefined && now > last && now - last < 48) {
+      return;
+    }
+    this.effortLastHapticAt = now;
     try {
       const effect: vibrator.VibratePreset = {
         type: 'preset',
@@ -6470,13 +6581,19 @@ export struct MobileShell {
   }
 
   private pulseEffortLabel(): void {
+    const now: number = Date.now();
+    const last: number | undefined = this.effortLastPulseAt;
+    if (last !== undefined && now > last && now - last < 36) {
+      return;
+    }
+    this.effortLastPulseAt = now;
     this.effortLabelScale = 0.88;
     this.getUIContext().animateTo({ curve: curves.springMotion(0.28, 0.68) }, () => {
       this.effortLabelScale = 1;
     });
   }
 
-  /** 更新当前档位；animateToStop=true 时位置带物理弹簧吸附到整数档位。 */
+  /** 更新当前档位；animateToStop=true 时只提交业务档位，渲染位置由 startEffortSnapMotion 连续吸附，避免松手首帧跳到终点。 */
   private updateEffortSelection(position: number, animateToStop: boolean): void {
     const max: number = this.effortSliderMax();
     if (max <= 0) {
@@ -6495,22 +6612,47 @@ export struct MobileShell {
       this.effortHaptic();
       this.onEffortTitleChanged(wasMax);
     }
-    if (animateToStop) {
-      this.getUIContext().animateTo({ curve: curves.springMotion(0.34, 0.84) }, () => {
-        this.modelPickEffortPos = snapped;
-      });
-    } else {
+    if (!animateToStop) {
       this.modelPickEffortPos = clampedPos;
     }
     if (changed) {
       this.pulseEffortLabel();
-      this.scheduleEffortAutoSave();
+      if (!this.effortDragging) {
+        this.scheduleEffortAutoSave();
+      }
     }
-    this.syncEffortStarTimer();
+    if (changed || animateToStop) {
+      this.syncEffortStarTimer();
+    }
   }
 
-  private snapEffortSlider(): void {
-    this.updateEffortSelection(this.modelPickEffortPos, true);
+  private beginEffortDrag(): void {
+    this.stopEffortSnapMotion();
+    // 在途的上一次选择只暂停计时，手势取消时仍按原来的会话和档位提交。
+    this.pauseEffortAutoSave();
+    this.effortPanInitial = this.effortSelectedIndex();
+    this.effortPanStartPos = this.modelPickEffortPos;
+    this.effortDragging = true;
+  }
+
+  private snapEffortSlider(cancelled: boolean = false): void {
+    if (!this.effortDragging) {
+      return;
+    }
+    const max: number = this.effortSliderMax();
+    const from: number = this.modelPickEffortPos;
+    const clampedFrom: number = Math.max(0, Math.min(max, from));
+    const releaseTarget: number = Math.max(0, Math.min(max, Math.round(clampedFrom)));
+    const restoreTarget: number = Math.max(0, Math.min(max, this.effortPanInitial));
+    const target: number = cancelled ? restoreTarget : releaseTarget;
+    this.updateEffortSelection(cancelled ? this.effortPanInitial : from, true);
+    this.effortDragging = false;
+    if (!cancelled && target !== this.effortPanInitial) {
+      this.scheduleEffortAutoSave();
+    } else if (this.pendingEffortSave !== undefined) {
+      this.flushEffortAutoSave();
+    }
+    this.startEffortSnapMotion(from, target);
   }
 
   private onEffortSliderPanUpdate(offsetX: number): void {
@@ -6529,11 +6671,28 @@ export struct MobileShell {
     if (max <= 0 || width <= 0) {
       return;
     }
+    const fromPos: number = this.modelPickEffortPos;
     const ratio: number = Math.max(0, Math.min(1, event.x / width));
-    this.updateEffortSelection(ratio * max, true);
+    const rawPos: number = ratio * max;
+    const targetPos: number = Math.max(0, Math.min(max, Math.round(rawPos)));
+    this.updateEffortSelection(rawPos, true);
+    this.startEffortSnapMotion(fromPos, targetPos);
   }
 
   private cancelEffortAutoSave(): void {
+    this.pauseEffortAutoSave();
+    this.pendingEffortSave = undefined;
+  }
+
+  private flushEffortAutoSave(): void {
+    const save = this.pendingEffortSave;
+    this.cancelEffortAutoSave();
+    if (save !== undefined) {
+      save();
+    }
+  }
+
+  private pauseEffortAutoSave(): void {
     if (this.effortAutoSaveTimer >= 0) {
       clearTimeout(this.effortAutoSaveTimer);
       this.effortAutoSaveTimer = -1;
@@ -6552,10 +6711,19 @@ export struct MobileShell {
     const effort: string = this.modelPickEffort;
     // 当前会话直接保存当前模型；默认模型浮层则直接写 Host 默认模型，成功后同步首页当前模型。
     const mode: string = this.modelTarget === 'session' ? 'session' : 'default';
-    this.effortAutoSaveTimer = setTimeout(() => {
-      this.effortAutoSaveTimer = -1;
-      this.enqueueModelPersist(provider, modelId, name, effort, mode).catch((_err: Object) => {});
-    }, 220);
+    const host: string = this.activeHostId;
+    const session: string = this.snap.selectedSessionId;
+    this.pendingEffortSave = (): void => {
+      if (this.activeHostId === host && (mode === 'default' || this.snap.selectedSessionId === session)) {
+        this.enqueueModelPersist(provider, modelId, name, effort, mode).catch((_err: Object) => {});
+      }
+    };
+    this.effortAutoSaveTimer = setTimeout((): void => { this.flushEffortAutoSave(); }, 220);
+  }
+
+  private modelSaveKey(provider: string, modelId: string, effort: string, mode: string): string {
+    const session: string = mode === 'default' ? '' : this.snap.selectedSessionId;
+    return JSON.stringify([this.activeHostId, session, mode, provider, modelId, effort]);
   }
 
   /**
@@ -6569,7 +6737,7 @@ export struct MobileShell {
     this.desiredName = name;
     this.desiredEffort = effort;
     this.desiredMode = mode;
-    this.desiredKey = `${mode}|${provider}|${modelId}|${effort}`;
+    this.desiredKey = this.modelSaveKey(provider, modelId, effort, mode);
     this.previewModelSelection(provider, modelId, name, effort, mode);
     if (mode === 'default' || mode === 'both') {
       this.cacheDefaultModel(provider, modelId, name, effort);
@@ -6582,6 +6750,10 @@ export struct MobileShell {
 
   private async drainDesiredModelSave(): Promise<void> {
     if (this.desiredKey.length === 0) {
+      return;
+    }
+    if (this.desiredKey !== this.modelSaveKey(this.desiredProvider, this.desiredModelId,
+      this.desiredEffort, this.desiredMode)) {
       return;
     }
     if (this.desiredKey === this.lastSavedKey) {
@@ -6601,6 +6773,9 @@ export struct MobileShell {
     }
     if (mode === 'session' || mode === 'both') {
       const note: ActionNotice = await this.hub.selectSessionModel(provider, modelId, effort);
+      if (this.modelSaveKey(provider, modelId, effort, mode) !== key) {
+        return;
+      }
       const err: string = actionError(note, ['model.selected']);
       if (err.length > 0) {
         if (this.desiredKey === key) {
@@ -6618,6 +6793,9 @@ export struct MobileShell {
     }
     if (mode === 'default' || mode === 'both') {
       const message: string = await this.hub.setDefaultModel(provider, modelId, effort);
+      if (this.modelSaveKey(provider, modelId, effort, mode) !== key) {
+        return;
+      }
       if (message.indexOf('默认模型已设为') !== 0) {
         if (this.desiredKey === key) {
           this.optimisticDefaultActive = false;
@@ -6652,17 +6830,37 @@ export struct MobileShell {
     }
     const displayName: string = name.length > 0 ? name : modelId;
     if (mode === 'default' || mode === 'both') {
-      this.optimisticDefaultProvider = provider;
-      this.optimisticDefaultModelId = modelId;
-      this.optimisticDefaultName = displayName;
-      this.optimisticDefaultEffort = effort;
-      this.optimisticDefaultActive = true;
+      if (this.optimisticDefaultProvider !== provider) {
+        this.optimisticDefaultProvider = provider;
+      }
+      if (this.optimisticDefaultModelId !== modelId) {
+        this.optimisticDefaultModelId = modelId;
+      }
+      if (this.optimisticDefaultName !== displayName) {
+        this.optimisticDefaultName = displayName;
+      }
+      if (this.optimisticDefaultEffort !== effort) {
+        this.optimisticDefaultEffort = effort;
+      }
+      if (!this.optimisticDefaultActive) {
+        this.optimisticDefaultActive = true;
+      }
     }
-    this.currentModelProvider = provider;
-    this.currentModelId = modelId;
-    this.currentModelName = displayName;
-    this.currentModelEffort = effort;
-    this.modelUserTouched = true;
+    if (this.currentModelProvider !== provider) {
+      this.currentModelProvider = provider;
+    }
+    if (this.currentModelId !== modelId) {
+      this.currentModelId = modelId;
+    }
+    if (this.currentModelName !== displayName) {
+      this.currentModelName = displayName;
+    }
+    if (this.currentModelEffort !== effort) {
+      this.currentModelEffort = effort;
+    }
+    if (!this.modelUserTouched) {
+      this.modelUserTouched = true;
+    }
   }
 
   private restoreLastGoodModel(): void {
@@ -6700,7 +6898,7 @@ export struct MobileShell {
   private async applyModelSelection(provider: string, modelId: string, name: string, effort: string): Promise<boolean> {
     this.cancelEffortAutoSave();
     const mode: string = this.modelTarget === 'default' ? 'default' : 'both';
-    const key: string = `${mode}|${provider}|${modelId}|${effort}`;
+    const key: string = this.modelSaveKey(provider, modelId, effort, mode);
     await this.enqueueModelPersist(provider, modelId, name, effort, mode);
     if (this.lastSavedKey === key) {
       this.currentModelProvider = provider;
@@ -13004,8 +13202,9 @@ export struct MobileShell {
   }
 
   /**
-   * 思考强度滑杆本体：轨道/填充/星尘仍沿用自绘逻辑；可交互轨道与最高档星轨使用系统沉浸材质，
-   * 同一时刻只显示一层轨道材质，滑块为独立小材质，避免多重模糊叠加。
+   * 思考强度滑杆本体：轨道/填充/星尘仍沿用自绘逻辑；槽内系统材质固定为非交互，
+   * 不跟手形变也不触发光斑，同一时刻只显示一层轨道材质；填充保持整宽并在固定胶囊剪裁内位移，
+   * 避免缩放压缩圆角；旋钮同样为非交互半透材质，关闭触点光斑，以清晰描边与柔和投影保持悬浮层次。
    */
   @Builder
   EffortSliderTrack() {
@@ -13015,105 +13214,130 @@ export struct MobileShell {
         .height(EFFORT_TRACK_HEIGHT)
         .borderRadius(EFFORT_TRACK_HEIGHT / 2)
         .backgroundColor(this.materialSupported ? Color.Transparent : (isNativeDark() ? '#2B2E38' : '#E9EBF0'))
-        .systemMaterial(tintedMaterial('thin', true,
-          isNativeDark() ? '#66181A21' : '#99FFFFFF', false,
-          topControlLightColor(this.nativeDark)))
+        .systemMaterial(tintedMaterial('thin', false,
+          isNativeDark() ? '#66181A21' : '#99FFFFFF', false))
         .opacity(this.materialSupported && this.isModelPickMaxEffort() ? 0 : 1)
         .animation({ duration: 340, curve: Curve.EaseOut })
         .position({ x: 0, y: 14 })
-      Row()
-        .width(this.effortFillWidth())
-        .height(EFFORT_TRACK_HEIGHT)
-        .borderRadius(EFFORT_TRACK_HEIGHT / 2)
-        .linearGradient({
-          angle: 90,
-          colors: [[isNativeDark() ? '#1F73E8' : '#0169cc', 0], ['#4C8DFF', 1]]
-        })
-        .position({ x: 0, y: 14 })
         .hitTestBehavior(HitTestMode.None)
-      Row()
-        .width(this.effortFillWidth())
-        .height(EFFORT_TRACK_HEIGHT)
-        .borderRadius(EFFORT_TRACK_HEIGHT / 2)
-        .linearGradient({
-          angle: 90,
-          colors: [['#2b4cc2', 0], ['#ac72ff', 0.55], ['#9273f8', 1]]
-        })
-        .opacity(this.isModelPickMaxEffort() ? 1 : 0)
-        .animation({ duration: 340, curve: Curve.EaseOut })
-        .position({ x: 0, y: 14 })
-        .hitTestBehavior(HitTestMode.None)
+      Row() {
+        Row()
+          .width('100%')
+          .height(EFFORT_TRACK_HEIGHT)
+          .linearGradient({
+            angle: 90,
+            colors: [[isNativeDark() ? '#1F73E8' : '#0169cc', 0], ['#4C8DFF', 1]]
+          })
+          .attributeModifier(this.effortFillBlueUpdater)
+          .hitTestBehavior(HitTestMode.None)
+      }
+      .width('100%')
+      .height(EFFORT_TRACK_HEIGHT)
+      .borderRadius(EFFORT_TRACK_HEIGHT / 2)
+      .clip(true)
+      .position({ x: 0, y: 14 })
+      .hitTestBehavior(HitTestMode.None)
+      Row() {
+        Row()
+          .width('100%')
+          .height(EFFORT_TRACK_HEIGHT)
+          .linearGradient({
+            angle: 90,
+            colors: [['#2b4cc2', 0], ['#ac72ff', 0.55], ['#9273f8', 1]]
+          })
+          .attributeModifier(this.effortFillMaxUpdater)
+          .hitTestBehavior(HitTestMode.None)
+      }
+      .width('100%')
+      .height(EFFORT_TRACK_HEIGHT)
+      .borderRadius(EFFORT_TRACK_HEIGHT / 2)
+      .clip(true)
+      .opacity(this.isModelPickMaxEffort() ? 1 : 0)
+      .animation({ duration: 340, curve: Curve.EaseOut })
+      .position({ x: 0, y: 14 })
+      .hitTestBehavior(HitTestMode.None)
       if (this.materialSupported) {
         // 最高档星尘底轨：Canvas 星尘仍画在最上层，材质只做底层紫色光感，不改粒子绘制。
         Row()
           .width('100%')
           .height(EFFORT_TRACK_HEIGHT)
           .borderRadius(EFFORT_TRACK_HEIGHT / 2)
-          .systemMaterial(tintedMaterial('thin', true,
-            isNativeDark() ? '#286B41D4' : '#235839D4', false,
-            topControlLightColor(this.nativeDark)))
+          .systemMaterial(tintedMaterial('thin', false,
+            isNativeDark() ? '#286B41D4' : '#235839D4', false))
           .opacity(this.isModelPickMaxEffort() ? 1 : 0)
           .animation({ duration: 340, curve: Curve.EaseOut })
           .position({ x: 0, y: 14 })
-          .hitTestBehavior(this.isModelPickMaxEffort() ? HitTestMode.Default : HitTestMode.None)
+          .hitTestBehavior(HitTestMode.None)
       }
+      Row() {
+        Row() {
+          Canvas(this.effortStarCtx)
+            .width('200%')
+            .height(EFFORT_TRACK_HEIGHT)
+            .translate({ x: this.effortStarFlowOn ? '0%' : '-50%' })
+            .animation({
+              duration: this.effortStarFlowOn ? EFFORT_STAR_CYCLE_MS : 0,
+              curve: Curve.Linear,
+              iterations: this.effortStarFlowOn ? -1 : 1,
+              expectedFrameRateRange: EFFORT_STAR_FRAME_RATE_RANGE
+            })
+            .onReady(() => {
+              this.effortStarCanvasReady = true;
+              this.drawEffortStars();
+              this.syncEffortStarTimer();
+            })
+            .onAreaChange((_oldArea: Area, newArea: Area) => {
+              const nextWidth: number = Number(newArea.width);
+              const nextHeight: number = Number(newArea.height);
+              if (Math.abs(nextWidth - this.effortStarCanvasWidth) <= 0.5
+                && Math.abs(nextHeight - this.effortStarCanvasHeight) <= 0.5) {
+                return;
+              }
+              if (Math.abs(nextHeight - this.effortStarCanvasHeight) > 0.5) {
+                this.effortStarLayoutHeight = -1;
+              }
+              this.effortStarCanvasWidth = nextWidth;
+              this.effortStarCanvasHeight = nextHeight;
+              this.drawEffortStars();
+              this.syncEffortStarTimer();
+            })
+        }
+        .width('100%')
+        .height(EFFORT_TRACK_HEIGHT)
+        .clip(true)
+        .attributeModifier(this.effortStarClipUpdater)
+      }
+      .width('100%')
+      .height(EFFORT_TRACK_HEIGHT)
+      .borderRadius(EFFORT_TRACK_HEIGHT / 2)
+      .clip(true)
+      .opacity(this.effortHasStars() ? 1 : 0)
+      .animation({ duration: 340, curve: Curve.EaseOut })
+      .position({ x: 0, y: 14 })
+      .hitTestBehavior(HitTestMode.None)
       ForEach(this.modelPickEfforts, (effort: string, index: number) => {
         Row()
           .width(5)
           .height(5)
           .borderRadius(2.5)
-          .backgroundColor(index <= Math.round(this.modelPickEffortPos)
+          .backgroundColor(index <= this.effortSelectedIndex()
             ? '#CCFFFFFF' : (isNativeDark() ? '#80FFFFFF' : '#66000000'))
-          .opacity(this.isModelPickMaxEffort() ? 0 : 1)
-          .animation({ duration: 240, curve: Curve.EaseOut })
+          .opacity(this.effortPressed ? 1 : 0)
+          .animation({ duration: this.effortPressed ? 0 : 100, curve: Curve.EaseOut })
           .position({ x: this.effortStopX(index), y: 25.5 })
           .hitTestBehavior(HitTestMode.None)
       }, (effort: string) => effort)
-      Canvas(this.effortStarCtx)
-        .width('100%')
-        .height(EFFORT_TRACK_HEIGHT)
-        .opacity(this.isModelPickMaxEffort() ? 1 : 0)
-        .animation({ duration: 340, curve: Curve.EaseOut })
-        .position({ x: 0, y: 14 })
-        .hitTestBehavior(HitTestMode.None)
-        .onReady(() => {
-          this.effortStarCanvasReady = true;
-          this.syncEffortStarTimer();
-        })
-        .onAreaChange((_oldArea: Area, newArea: Area) => {
-          const nextWidth: number = Number(newArea.width);
-          const nextHeight: number = Number(newArea.height);
-          if (Math.abs(nextWidth - this.effortStarCanvasWidth) <= 0.5
-            && Math.abs(nextHeight - this.effortStarCanvasHeight) <= 0.5) {
-            return;
-          }
-          if (Math.abs(nextHeight - this.effortStarCanvasHeight) > 0.5) {
-            this.effortStarLayoutHeight = -1;
-          }
-          this.effortStarCanvasWidth = nextWidth;
-          this.effortStarCanvasHeight = nextHeight;
-          // 运行中由下一拍 VSync 按新尺寸重绘，避免同一帧重复绘制。
-          if (this.effortStarRunning || this.effortStarFallbackTimer >= 0) {
-            return;
-          }
-          this.drawEffortStars();
-        })
       Row()
         .width(EFFORT_THUMB_SIZE)
         .height(EFFORT_THUMB_SIZE)
         .borderRadius(EFFORT_THUMB_SIZE / 2)
-        .backgroundColor(this.materialSupported ? Color.Transparent : '#FFFFFF')
-        .systemMaterial(tintedMaterial('thick', true, '#E6FFFFFF', false,
-          topControlLightColor(this.nativeDark)))
-        .border({ width: 0.5, color: isNativeDark() ? '#26FFFFFF' : '#14000000' })
-        .shadow({ radius: 10, color: '#2E000000', offsetX: 0, offsetY: 2 })
-        .scale({
-          x: this.effortDragging ? 1.12 : 1,
-          y: this.effortDragging ? 1.12 : 1
-        })
-        .animation({ duration: 140, curve: Curve.EaseOut })
-        .position({ x: this.effortThumbX(), y: 10 })
-        .hitTestBehavior(HitTestMode.None)
+        .backgroundColor(this.materialSupported ? Color.Transparent : (isNativeDark() ? '#70E8ECF5' : '#85FFFFFF'))
+        .systemMaterial(tintedMaterial('thin', false, isNativeDark() ? '#7ACDE9FF' : '#8CFFFFFF', false))
+        .linearGradient({ angle: 105, colors: [['#16FFFFFF', 0], ['#58F5FAFF', 1]] })
+        .border({ width: 0.8, color: isNativeDark() ? '#B3FFFFFF' : '#CCFFFFFF' })
+        .position({ x: -EFFORT_THUMB_SIZE / 2, y: 10 })
+        .attributeModifier(this.effortThumbUpdater)
+        .hitTestBehavior(HitTestMode.Transparent)
     }
     .width('100%')
     .height(56)
@@ -13127,24 +13351,30 @@ export struct MobileShell {
       const nextWidth: number = Number(newArea.width);
       if (nextWidth > 0 && Math.abs(nextWidth - this.effortSliderWidth) > 0.5) {
         this.effortSliderWidth = nextWidth;
+        this.syncEffortMotionDirect();
+      }
+    })
+    .onTouch((event: TouchEvent): void => {
+      if (event.type === TouchType.Down) {
+        this.effortPressed = true;
+      } else if (event.type === TouchType.Up || event.type === TouchType.Cancel) {
+        this.effortPressed = false;
       }
     })
     .gesture(
       PanGesture({ fingers: 1, direction: PanDirection.Horizontal, distance: 1 })
         .onActionStart((_event: GestureEvent): void => {
-          this.effortDragging = true;
-          this.effortPanStartPos = this.modelPickEffortPos;
+          this.beginEffortDrag();
         })
         .onActionUpdate((event: GestureEvent): void => {
           this.onEffortSliderPanUpdate(event.offsetX);
+          this.syncEffortMotionDirect();
         })
         .onActionEnd((_event: GestureEvent): void => {
-          this.effortDragging = false;
           this.snapEffortSlider();
         })
         .onActionCancel((_event: GestureEvent): void => {
-          this.effortDragging = false;
-          this.snapEffortSlider();
+          this.snapEffortSlider(true);
         })
     )
     .onClick((event: ClickEvent): void => {
@@ -13163,7 +13393,7 @@ export struct MobileShell {
     .padding({ left: 22, right: 22 })
   }
 
-  /** 单页签透明 HdsTabs 底栏承载自绘滑杆，使滑杆/滑块材质在底栏区域获得系统原生光感。 */
+  /** 单页签透明 HdsTabs 底栏承载自绘滑杆，使滑杆与旋钮材质在底栏区域获得系统原生悬浮质感。 */
   @Builder
   EffortSliderHost() {
     HdsTabs() {
@@ -13437,25 +13667,19 @@ export struct MobileShell {
       }
     }
     .width('100%')
-    .height('100%')
+    .height(58)
     .padding({ left: 18, right: 16 })
     .linearGradient({
       angle: 120,
-      colors: this.materialSupported
-        ? [['#00000000', 0], ['#00000000', 1]]
-        : (this.isModelRowSelected(model)
-          ? (isNativeDark()
-            ? [['#1C2A45', 0], ['#25213D', 1]]
-            : [['#EFF5FF', 0], ['#F5F1FF', 1]])
-          : (isNativeDark()
-            ? [['#181A21', 0], ['#181A21', 1]]
-            : [['#FFFFFF', 0], ['#FFFFFF', 1]]))
+      colors: this.isModelRowSelected(model)
+        ? (isNativeDark()
+          ? [['#1C2A45', 0], ['#25213D', 1]]
+          : [['#EFF5FF', 0], ['#F5F1FF', 1]])
+        : (isNativeDark()
+          ? [['#181A21', 0], ['#181A21', 1]]
+          : [['#FFFFFF', 0], ['#FFFFFF', 1]])
     })
-    .systemMaterial(tintedMaterial('thin', true,
-      this.isModelRowSelected(model)
-        ? (isNativeDark() ? '#801F2A48' : '#E6E8F0FF')
-        : (isNativeDark() ? '#66181A21' : '#CCFFFFFF'),
-      false, topControlLightColor(this.nativeDark)))
+    .accessibilityText(`${model.modelName.length > 0 ? model.modelName : model.modelId}，${model.providerName.length > 0 ? model.providerName : model.provider}`)
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: PRESS_SCALE_ROW })
     .onClick(() => { this.pickModel(model); })
   }
@@ -13463,21 +13687,7 @@ export struct MobileShell {
   @Builder
   ModelOptionRow(model: ModelOption, last: boolean) {
     Column() {
-      HdsTabs() {
-        TabContent() {
-        }
-        .tabBar(this.ModelOptionRowTabBar(model))
-      }
-      .width('100%')
-      .height(58)
-      .vertical(false)
-      .scrollable(false)
-      .barPosition(BarPosition.End)
-      .barHeight(58)
-      .barBackgroundColor(Color.Transparent)
-      .barBackgroundBlurStyle(BlurStyle.NONE)
-      .focusOnTouch(false)
-      .hitTestBehavior(HitTestMode.Transparent)
+      this.ModelOptionRowTabBar(model)
 
       if (!last) {
         Divider()
@@ -14564,27 +14774,20 @@ export struct MobileShell {
         .fontColor([Light.TEXT_TERTIARY])
     }
     .width('100%')
-    .height('100%')
+    .height(56)
     .padding({ left: 18, right: 16 })
     .linearGradient({
       angle: 120,
-      colors: this.materialSupported
-        ? [['#00000000', 0], ['#00000000', 1]]
-        : (this.isDefaultModelOption(model)
-          ? (isNativeDark()
-            ? [['#1C2A45', 0], ['#25213D', 1]]
-            : [['#EFF5FF', 0], ['#F5F1FF', 1]])
-          : (isNativeDark()
-            ? [['#181A21', 0], ['#181A21', 1]]
-            : [['#FFFFFF', 0], ['#FFFFFF', 1]]))
+      colors: this.isDefaultModelOption(model)
+        ? (isNativeDark()
+          ? [['#1C2A45', 0], ['#25213D', 1]]
+          : [['#EFF5FF', 0], ['#F5F1FF', 1]])
+        : (isNativeDark()
+          ? [['#181A21', 0], ['#181A21', 1]]
+          : [['#FFFFFF', 0], ['#FFFFFF', 1]])
     })
     .alignItems(VerticalAlign.Center)
     .accessibilityText(`${model.modelName.length > 0 ? model.modelName : model.modelId}，${model.providerName.length > 0 ? model.providerName : model.provider}`)
-    .systemMaterial(tintedMaterial('thin', true,
-      this.isDefaultModelOption(model)
-        ? (isNativeDark() ? '#801F2A48' : '#E6E8F0FF')
-        : (isNativeDark() ? '#66181A21' : '#CCFFFFFF'),
-      false, topControlLightColor(this.nativeDark)))
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: PRESS_SCALE_ROW })
     .onClick(() => { this.openModelSheet('default'); })
   }
@@ -14592,21 +14795,7 @@ export struct MobileShell {
   @Builder
   SettingsModelRow(model: ModelOption, last: boolean) {
     Column() {
-      HdsTabs() {
-        TabContent() {
-        }
-        .tabBar(this.SettingsModelRowTabBar(model))
-      }
-      .width('100%')
-      .height(56)
-      .vertical(false)
-      .scrollable(false)
-      .barPosition(BarPosition.End)
-      .barHeight(56)
-      .barBackgroundColor(Color.Transparent)
-      .barBackgroundBlurStyle(BlurStyle.NONE)
-      .focusOnTouch(false)
-      .hitTestBehavior(HitTestMode.Transparent)
+      this.SettingsModelRowTabBar(model)
 
       if (!last) {
         Divider()
