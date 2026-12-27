@@ -538,13 +538,18 @@ function verify(shellText, modelsText) {
 
   check('徽章掠光只有一个亮度峰值，光带两侧透明', () => {
     const sweep = memberBlock(shellText, '  EffortTitleBadgeSweep() {');
-    const alpha = Array.from(sweep.matchAll(/\['#([0-9a-f]{2})[0-9a-f]{6}',/ig), hit => parseInt(hit[1], 16));
-    assert.equal(alpha[0], 0);
-    assert.equal(alpha.at(-1), 0);
-    const peak = alpha.indexOf(Math.max(...alpha));
-    assert.ok(peak > 0 && peak < alpha.length - 1);
-    for (let i = 1; i < alpha.length; i++) {
-      assert.ok(i <= peak ? alpha[i] >= alpha[i - 1] : alpha[i] <= alpha[i - 1]);
+    const palettes = [...sweep.matchAll(/\[\[.*?\]\]/gs)].map(match => match[0]);
+    assert.equal(palettes.length, 2, '浅色普通档有单独的蓝紫掠光');
+    assert.match(sweep, /colors: isNativeDark\(\) \|\| this.isModelPickMaxEffort\(\)/);
+    for (const palette of palettes) {
+      const alpha = Array.from(palette.matchAll(/\['#([0-9a-f]{2})[0-9a-f]{6}',/ig), hit => parseInt(hit[1], 16));
+      assert.equal(alpha[0], 0);
+      assert.equal(alpha.at(-1), 0);
+      const peak = alpha.indexOf(Math.max(...alpha));
+      assert.ok(peak > 0 && peak < alpha.length - 1);
+      for (let i = 1; i < alpha.length; i++) {
+        assert.ok(i <= peak ? alpha[i] >= alpha[i - 1] : alpha[i] <= alpha[i - 1]);
+      }
     }
   });
 
@@ -1188,23 +1193,29 @@ function verify(shellText, modelsText) {
     assert.ok(theme.includes('this.modelPickEffortPos = this.effortSelectedIndex();'));
   });
 
-  check('浅色空槽和旋钮有独立轮廓，最高档渐变比普通蓝更深', () => {
+  check('浅色旋钮无描边，最高档保留深色原渐变，浅色略加深', () => {
     const track = memberBlock(shellText, '  EffortSliderTrack() {');
     const materials = parseSystemMaterialCalls(track);
     for (const layer of materials) {
       assert.doesNotMatch(layer.args[2], /#[0-9A-F]{2}FFFFFF/i, '浅色玻璃白底上不能只叠白色');
     }
     const thumb = track.slice(track.indexOf('.width(EFFORT_THUMB_SIZE)'));
-    assert.match(thumb, /\.border\(.*'#[0-9a-f]{8}'/i);
-    const lightBorder = thumb.match(/\.border\(.*'#[0-9a-f]{2}([0-9a-f]{6})'/i);
-    assert.notEqual(lightBorder[1].toLowerCase(), 'ffffff');
+    assert.match(thumb, /\.border\(\{ width: isNativeDark\(\) \? 0\.8 : 0,/);
     const trackBase = track.slice(0, track.indexOf('.linearGradient('));
     assert.ok(trackBase.includes('.border('), '空槽需独立描边');
-    const gradients = [...track.matchAll(/\.linearGradient\(\{[\s\S]*?colors: (.+)/g)];
-    const luma = hex => hex.match(/../g).reduce((sum, pair, i) =>
-      sum + parseInt(pair, 16) * [0.2126, 0.7152, 0.0722][i], 0);
-    const stops = gradient => [...gradient[1].matchAll(/#([0-9A-F]{6})'/ig)].map(m => luma(m[1]));
-    assert.ok(Math.max(...stops(gradients[1])) < Math.min(...stops(gradients[0])), '最高档最亮色标也应深于普通档');
+    const peak = track.slice(track.indexOf('.attributeModifier(this.effortFillBlueUpdater)'),
+      track.indexOf('.attributeModifier(this.effortFillMaxUpdater)'));
+    assert.match(peak, /colors: isNativeDark\(\)/);
+    const stops = [...peak.matchAll(/#([0-9a-f]{6})'/ig)].map(match => match[1].toLowerCase());
+    assert.deepEqual(stops.slice(0, 3), ['2b4cc2', 'ac72ff', '9273f8']);
+    assert.equal(stops.length, 6);
+    for (let i = 0; i < 3; i++) {
+      for (const offset of [0, 2, 4]) {
+        const channel = hex => parseInt(hex.slice(offset, offset + 2), 16);
+        const reduction = channel(stops[i]) - channel(stops[i + 3]);
+        assert.ok(reduction > 0 && reduction <= 16, '浅色仅小幅降低色标亮度');
+      }
+    }
   });
 
   check('滑杆槽材质固定非交互，旋钮为透明非交互悬浮材质且保留兼容兜底', () => {
@@ -1390,8 +1401,10 @@ if (process.argv.includes('--self-test')) {
     ['主题切换沿用旧滑槽宽度', replaceBlockOccurrence('  private onNativeDarkChanged(): void {',
       'this.effortSliderWidth = 0;', '', 0)],
     ['浅色槽退回白色', replaceOnce("'#7D9BACCA'", "'#99FFFFFF'")],
-    ['浅色旋钮退回白色描边', replaceOnce("'#A14B6489'", "'#CCFFFFFF'")],
-    ['最高档渐变过浅', replaceOnce("'#6434DA'", "'#AC72FF'")],
+    ['浅色旋钮重新描边', replaceOnce("width: isNativeDark() ? 0.8 : 0, color: '#B3FFFFFF'", "width: 1.2, color: '#B3FFFFFF'")],
+    ['最高档深色被替换', replaceOnce("'#ac72ff'", "'#6434DA'")],
+    ['浅色渐变过暗', replaceOnce("'#A367F7'", "'#6434DA'")],
+    ['浅色掠光双闪', replaceOnce("['#B967ACFF', 0.46]", "['#0067ACFF', 0.46]")],
     ['光带双闪', replaceOnce("['#ADFFF7DF', 0.46]", "['#00FFF7DF', 0.46]")],
     ['首次点按未走连续吸附', replaceOnce('if (!this.effortTapReady) {', 'if (false) {')],
     ['点按打断瞬移', replaceOnce('const position: number = this.effortTapPosition();', 'const position: number = this.modelPickEffortPos;')],

@@ -13285,7 +13285,9 @@ export struct MobileShell {
           .height(EFFORT_TRACK_HEIGHT)
           .linearGradient({
             angle: 90,
-            colors: [['#1E3FB2', 0], ['#6434DA', 0.55], ['#5128BE', 1]]
+            colors: isNativeDark()
+              ? [['#2b4cc2', 0], ['#ac72ff', 0.55], ['#9273f8', 1]]
+              : [['#2847B8', 0], ['#A367F7', 0.55], ['#8869F0', 1]]
           })
           .attributeModifier(this.effortFillMaxUpdater)
           .hitTestBehavior(HitTestMode.None)
@@ -13305,7 +13307,7 @@ export struct MobileShell {
           .height(EFFORT_TRACK_HEIGHT)
           .borderRadius(EFFORT_TRACK_HEIGHT / 2)
           .systemMaterial(tintedMaterial('thin', false,
-            isNativeDark() ? '#286B41D4' : '#832F1698', false))
+            isNativeDark() ? '#286B41D4' : '#385839D4', false))
           .opacity(this.isModelPickMaxEffort() ? 1 : 0)
           .animation({ duration: 340, curve: Curve.EaseOut })
           .position({ x: 0, y: 14 })
@@ -13376,7 +13378,7 @@ export struct MobileShell {
         .backgroundColor(this.materialSupported ? Color.Transparent : (isNativeDark() ? '#70E8ECF5' : '#D9F4F8FF'))
         .systemMaterial(tintedMaterial('thin', false, isNativeDark() ? '#7ACDE9FF' : '#8CC5D6F1', false))
         .linearGradient({ angle: 105, colors: [['#16FFFFFF', 0], ['#58F5FAFF', 1]] })
-        .border({ width: isNativeDark() ? 0.8 : 1.2, color: isNativeDark() ? '#B3FFFFFF' : '#A14B6489' })
+        .border({ width: isNativeDark() ? 0.8 : 0, color: '#B3FFFFFF' })
         .position({ x: -EFFORT_THUMB_SIZE / 2, y: 10 })
         .attributeModifier(this.effortThumbUpdater)
         .hitTestBehavior(HitTestMode.Transparent)
@@ -13498,10 +13500,13 @@ export struct MobileShell {
       .height('100%')
       .linearGradient({
         angle: 108,
-        colors: [['#00FFF3CE', 0], ['#32FFECC1', 0.27], ['#ADFFF7DF', 0.46],
-          ['#C4FFFFFF', 0.51], ['#65F4EEFF', 0.65], ['#00E5DDFF', 1]]
+        colors: isNativeDark() || this.isModelPickMaxEffort()
+          ? [['#00FFF3CE', 0], ['#32FFECC1', 0.27], ['#ADFFF7DF', 0.46],
+            ['#C4FFFFFF', 0.51], ['#65F4EEFF', 0.65], ['#00E5DDFF', 1]]
+          : [['#0074ACFF', 0], ['#245497FA', 0.33], ['#B967ACFF', 0.46],
+            ['#EC667BFF', 0.51], ['#55665CE6', 0.62], ['#00665CE6', 1]]
       })
-      .opacity(this.isModelPickMaxEffort() ? 0.50 : 0.28)
+      .opacity(this.isModelPickMaxEffort() ? 0.50 : (isNativeDark() ? 0.28 : 0.52))
       .translate({ x: this.effortBadgeSweep * 100 + '%' })
       .hitTestBehavior(HitTestMode.None)
   }
