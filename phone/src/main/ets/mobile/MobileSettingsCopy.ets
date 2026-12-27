@@ -10,11 +10,12 @@
 
 /** 该通用设置项是否在手机原生界面展示。 */
 export function generalSettingVisible(key: string): boolean {
-  if (key === 'ui-settings.enabled') {
+  if (key === 'agent-preset-registry.selectedDefault') {
     return false;
   }
   if (key.startsWith('ui-theme.')) {
-    return key === 'ui-theme.fontSize' || key === 'ui-theme.codeFontSize';
+    return key === 'ui-theme.fontSize' || key === 'ui-theme.codeFontSize' ||
+      key === 'ui-theme.textFontFamily' || key === 'ui-theme.codeFontFamily';
   }
   if (key.startsWith('locale.')) {
     return false;
@@ -23,7 +24,8 @@ export function generalSettingVisible(key: string): boolean {
     return key === 'ui-conversation.busyEnter';
   }
   if (key.startsWith('ui-chat.')) {
-    return false;
+    return key === 'ui-chat.transcriptView' || key === 'ui-chat.collapseTiming' ||
+      key === 'ui-chat.foldedReplies' || key === 'ui-chat.performanceUsage';
   }
   return !key.startsWith('agent-default-model.') && !key.startsWith('permission.')
     && !key.startsWith('ui-settings-account.') && !key.startsWith('ui-onboarding.');
@@ -46,15 +48,21 @@ export function generalGroupLabel(title: string): string {
   if (title === 'ui-conversation') {
     return '会话交互';
   }
+  if (title === 'ui-chat') {
+    return '对话显示';
+  }
   return title;
 }
 
 export function generalGroupSummary(title: string): string {
   if (title === 'ui-theme') {
-    return '会话内容与代码字号';
+    return '会话内容与代码的字体和字号';
   }
   if (title === 'ui-conversation') {
     return '繁忙时的发送行为';
+  }
+  if (title === 'ui-chat') {
+    return '工作步骤、回复与用量';
   }
   if (title === '其他已修改项') {
     return '用户改过的其它 Host 设置';
@@ -63,6 +71,27 @@ export function generalGroupSummary(title: string): string {
 }
 
 export function generalItemLabel(key: string, fallback: string): string {
+  if (key === 'ui-theme.textFontFamily') {
+    return '正文字体';
+  }
+  if (key === 'ui-theme.codeFontFamily') {
+    return '代码字体';
+  }
+  if (key === 'ui-chat.transcriptView') {
+    return '工作步骤展示';
+  }
+  if (key === 'ui-chat.collapseTiming') {
+    return '工作步骤收起时机';
+  }
+  if (key === 'ui-chat.foldedReplies') {
+    return '收起后显示的回复';
+  }
+  if (key === 'ui-chat.performanceUsage') {
+    return '性能与用量';
+  }
+  if (key === 'ui-settings.enabled') {
+    return '显示代码工作视图';
+  }
   if (key === 'ui-theme.fontSize') {
     return '字号大小';
   }
@@ -76,6 +105,27 @@ export function generalItemLabel(key: string, fallback: string): string {
 }
 
 export function generalItemHint(key: string, rawHint: string): string {
+  if (key === 'ui-theme.textFontFamily') {
+    return '输入手机已安装的字体名称，多个名称用英文逗号分隔。留空使用系统字体。';
+  }
+  if (key === 'ui-theme.codeFontFamily') {
+    return '用于代码和工具输出。用英文逗号分隔多个字体，留空使用等宽字体。';
+  }
+  if (key === 'ui-chat.transcriptView') {
+    return '设置工具调用和历史工作步骤的详细程度。';
+  }
+  if (key === 'ui-chat.collapseTiming') {
+    return '选择回答结束时或收到下一条消息后自动收起工作步骤。';
+  }
+  if (key === 'ui-chat.foldedReplies') {
+    return '工作步骤收起后，保留全部回复或仅保留最终回答。';
+  }
+  if (key === 'ui-chat.performanceUsage') {
+    return '选择用量统计页显示的详细程度。';
+  }
+  if (key === 'ui-settings.enabled') {
+    return '显示工具执行细节和编程专用 Agent 预设。此偏好与 WebUI 同步。';
+  }
   if (key === 'ui-theme.fontSize') {
     return '仅影响会话内容的字号';
   }
@@ -99,6 +149,24 @@ export function generalItemHint(key: string, rawHint: string): string {
 
 /** 选择项的显示文案（参照 WebUI zh 字典）；无译文时退回 fallback 或原值。 */
 export function generalChoiceText(key: string, value: string, fallback: string): string {
+  if (key === 'ui-chat.transcriptView') {
+    if (value === 'compact') { return '简洁'; }
+    if (value === 'standard') { return '标准'; }
+    if (value === 'verbose') { return '完全展开'; }
+    if (value === 'detailed' || value === 'normal' || value === 'expanded' || !value) { return '详细'; }
+  }
+  if (key === 'ui-chat.collapseTiming') {
+    if (value === 'completion') { return '回答结束后'; }
+    if (value === 'next-input') { return '下次有新消息时'; }
+  }
+  if (key === 'ui-chat.foldedReplies') {
+    if (value === 'all') { return '全部回复'; }
+    if (value === 'final') { return '仅最终回答'; }
+  }
+  if (key === 'ui-chat.performanceUsage') {
+    if (value === 'compact') { return '简洁'; }
+    if (value === 'detailed') { return '详细'; }
+  }
   if (key === 'ui-conversation.busyEnter') {
     if (value === 'queue') {
       return '排队发送';
@@ -161,4 +229,23 @@ export function conversationCodeFontSize(settingText: string): number {
 /** 繁忙时是否采用插话发送（ui-conversation.busyEnter = steer）。 */
 export function busyEnterSteers(settingText: string): boolean {
   return settingText === 'steer';
+}
+
+// WebUI 保存带引号的 CSS 字体列表，ArkUI 只接收字体名，不加载外部字体。
+export function nativeFontList(value: string, code: boolean): string {
+  const names: string[] = [];
+  for (const part of value.split(',')) {
+    const name: string = part.replace(/["'<>\\\x00-\x1f\x7f]/g, '').trim();
+    if (name.length > 0 && name.length <= 100 && !name.includes('(') && names.indexOf(name) < 0) {
+      names.push(name);
+    }
+  }
+  if (code && names.indexOf('monospace') < 0) {
+    names.push('monospace');
+  }
+  return names.join(',');
+}
+
+export function transcriptMode(value: string): string {
+  return value === 'compact' || value === 'standard' || value === 'verbose' ? value : 'detailed';
 }

@@ -1279,7 +1279,7 @@ function verify(shellText, modelsText) {
     assert.ok(settingsRow.includes('this.SettingsModelRowTabBar(model)'), '设置模型行直接渲染行内容');
     for (const [name, block] of [['ModelOptionRowTabBar', modelTab], ['SettingsModelRowTabBar', settingsTab]]) {
       assert.ok(block.includes('.linearGradient('), name + ' 保留普通行底色');
-      assert.ok(block.includes('.clickEffect('), name + ' 保留系统点按反馈');
+      assert.ok(block.includes('.stateStyles(') && !block.includes('.clickEffect('), name + ' 保留原位点按反馈');
     }
     assert.match(modelTab, /\.onClick\([\s\S]*?this\.pickModel\(model\)/, '模型行点击选择模型');
     assert.match(settingsTab, /\.onClick\([\s\S]*?this\.openModelSheet\('default'\)/, '设置模型行点击进入默认选择');
@@ -1302,12 +1302,18 @@ function verify(shellText, modelsText) {
     assert.match(homeRow, /\.barBackgroundBlurStyle\(\s*BlurStyle\.NONE\s*\)/);
     assert.match(homeRow, /\.barBackgroundColor\(\s*Color\.Transparent\s*\)/);
     assert.match(homeRow, /\.focusOnTouch\(\s*false\s*\)/);
+    for (const entry of [homeTab, providerTab]) {
+      assert.match(entry, /Stack\(\)\s*\{\s*Row\(\)[\s\S]*?\.systemMaterial\([\s\S]*?Row\(\{ space:[\s\S]*?\.onClick\(/,
+        '沉浸触点仅驱动底层，文字与箭头独立绘制');
+      assert.ok(entry.includes('.accessibilityText(') && (entry.match(/HitTestMode\.Transparent/g) ?? []).length === 2,
+        '前景不截获点击，底层保留无障碍说明');
+    }
     const homeCalls = parseSystemMaterialCalls(homeTab);
     assert.equal(homeCalls.length, 1, 'ModelsHomeRow 入口保留系统光感材质');
     assert.equal(homeCalls[0].style, 'thin', 'ModelsHomeRow 使用 thin 系统材质');
     assert.equal(homeCalls[0].interactive, true, 'ModelsHomeRow 保持可交互光感');
     assert.equal(homeCalls[0].lightEffect, true, 'ModelsHomeRow 保留触点光感');
-    assert.ok(homeTab.includes('.clickEffect('), 'ModelsHomeRow 保留点按反馈');
+    assert.ok(homeTab.includes('.stateStyles(') && !homeTab.includes('.clickEffect('), 'ModelsHomeRow 保留点按反馈');
     assert.ok(providersPage.includes('HdsTabs()') && providersPage.includes('.tabBar(this.ModelsProviderAddTabBar())'),
       '模型提供方添加入口继续由 HdsTabs 承载光感');
     const providerCalls = parseSystemMaterialCalls(providerTab);
@@ -1315,7 +1321,7 @@ function verify(shellText, modelsText) {
     assert.equal(providerCalls[0].style, 'thin', '模型提供方添加入口使用 thin 系统材质');
     assert.equal(providerCalls[0].interactive, true, '模型提供方添加入口保持可交互光感');
     assert.equal(providerCalls[0].lightEffect, true, '模型提供方添加入口保留触点光感');
-    assert.ok(providerTab.includes('.clickEffect('), '模型提供方添加入口保留点按反馈');
+    assert.ok(providerTab.includes('.stateStyles(') && !providerTab.includes('.clickEffect('), '模型提供方添加入口保留点按反馈');
   });
 
   return { passed, problems };
@@ -1485,12 +1491,14 @@ if (process.argv.includes('--self-test')) {
       { old: '      this.ModelOptionRowTabBar(model)',
         new: '      HdsTabs() {\n        TabContent() {\n        }\n        .tabBar(this.ModelOptionRowTabBar(model))\n      }' })],
     ['模型行重新挂光感', replaceBlock('  ModelOptionRowTabBar(model: ModelOption) {',
-      { old: '    .clickEffect(', new: "    .systemMaterial(tintedMaterial('thin', true, '#CCFFFFFF', false))\n    .clickEffect(" })],
+      { old: '    .stateStyles(', new: "    .systemMaterial(tintedMaterial('thin', true, '#CCFFFFFF', false))\n    .stateStyles(" })],
     ['设置模型行重新套 HdsTabs', replaceBlock('  SettingsModelRow(model: ModelOption, last: boolean) {',
       { old: '      this.SettingsModelRowTabBar(model)',
         new: '      HdsTabs() {\n        TabContent() {\n        }\n        .tabBar(this.SettingsModelRowTabBar(model))\n      }' })],
     ['设置模型行重新挂光感', replaceBlock('  SettingsModelRowTabBar(model: ModelOption) {',
-      { old: '    .clickEffect(', new: "    .systemMaterial(tintedMaterial('thin', true, '#CCFFFFFF', false))\n    .clickEffect(" })],
+      { old: '    .stateStyles(', new: "    .systemMaterial(tintedMaterial('thin', true, '#CCFFFFFF', false))\n    .stateStyles(" })],
+    ['模型设置前景拦截点击', replaceBlock('  ModelsHomeRowTabBar(title: string, subtitle: string, action: string) {',
+      { old: 'HitTestMode.Transparent', new: 'HitTestMode.Default' })],
     ['设置入口行丢 HdsTabs 光感', replaceBlock('  ModelsHomeRow(title: string, subtitle: string, action: string, last: boolean) {',
       { old: '      HdsTabs() {', new: '      Column() {' })],
     ['设置入口行丢触点光感', replaceBlock('  ModelsHomeRowTabBar(title: string, subtitle: string, action: string) {',

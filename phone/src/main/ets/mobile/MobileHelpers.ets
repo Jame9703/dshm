@@ -382,6 +382,9 @@ export function generalItemSummary(item: SettingItem): string {
     return item.boolValue ? '已开启' : '已关闭';
   }
   if (item.kind === SettingKind.CHOICE) {
+    if (item.key === 'ui-chat.transcriptView' && item.textValue.length === 0) {
+      return pureGeneralChoiceText(item.key, 'detailed', '');
+    }
     for (let i = 0; i < item.choices.length; i++) {
       const choice: SettingChoice = item.choices[i];
       if (choice.value === item.textValue) {

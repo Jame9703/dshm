@@ -22,6 +22,7 @@ function block(source, start, end) {
 
 function fixture(shell, data, helperSource = helpers) {
   const logic = ['applySnapshot', 'conversationEntries', 'pendingForSelected',
+    'foldableTurn', 'activeWork', 'turnIsFolded', 'toggleTurnSteps', 'visibleReply', 'finalReply', 'jumpChatTurn',
     'rebuildConversationRows', 'findSettingItem', 'settingTextValue', 'syncChatTypography', 'onAppForeground',
     'imeLayoutOpen', 'syncRootKeyboardOpen', 'onComposerKeyboardChanged', 'scrollConversationToBottomNow', 'scrollConversationToBottom']
     .map(name => block(shell, '  private ' + name + '(', '\n  }'));
@@ -34,7 +35,7 @@ function fixture(shell, data, helperSource = helpers) {
   }
   const util = ['newConversationEntry', 'joinConversationText', 'sameConversationItem', 'sameConversationEntry',
     'conversationEntryHasContent'].map(name => block(helperSource, 'function ' + name + '(', '\n}'));
-  for (const name of ['conversationBodyFontSize', 'conversationCodeFontSize']) {
+  for (const name of ['conversationBodyFontSize', 'conversationCodeFontSize', 'nativeFontList', 'transcriptMode']) {
     util.push(block(settings, 'function ' + name + '(', '\n}'));
   }
   const source = [...util, block(shell, 'class ConversationFrame extends FrameCallback', '\n}'), block(data, 'class ConversationRowDataSource ', '\n}'),
@@ -48,7 +49,7 @@ function fixture(shell, data, helperSource = helpers) {
   let serial = 0;
   const { state, rows } = runInNewContext(stripTypeScriptTypes(source.join('\n')), {
     DataOperationType: { ADD: 'add', DELETE: 'delete', CHANGE: 'change', RELOAD: 'reload' },
-    FrameCallback: class {}, counts, TAB_ME: 'me', HubPhase: { LIVE: 'live' }, ScrollAlign: { END: 'end' },
+    FrameCallback: class {}, counts, TAB_ME: 'me', HubPhase: { LIVE: 'live' }, ScrollAlign: { END: 'end', START: 'start' }, ToolState: { FAILED: 'failed', REJECTED: 'rejected' },
     TrajectoryKind: { MESSAGE: 'message', TOOL: 'tool', REASONING: 'reasoning', ERROR: 'error' },
     Speaker: { USER: 'user' },
     setTimeout() { throw Error('贴底不能用固定延时'); }
@@ -99,6 +100,40 @@ const message = i => ({
   toolName: '', toolArgs: '', toolOutput: '', toolState: 'pending', callId: ''
 });
 
+async function verifyPresetWrite(shell) {
+  const methods = [block(shell, '  private canSetDefaultAgent(', '\n  }'),
+    block(shell, '  private async setDefaultAgent(', '\n  }')];
+  const state = runInNewContext(stripTypeScriptTypes('new class {\n' + methods.join('\n') + '\n}'), {
+    SettingsWriteOutcome: { OK: 'ok' }, presetIsBundled: p => p.trust === 'system'
+  });
+  const writes = [];
+  Object.assign(state, {
+    activeHostId: 'qa', settingsTab: 'presets', showCodeWork: false, settingBusy: false,
+    findSettingItem(key) {
+      assert.equal(key, 'agent-preset-registry.selectedDefault');
+      return { hostWritable: true, readOnly: false };
+    },
+    hub: {
+      async writeSetting(key, value) { writes.push([key, value]); return {outcome: 'ok', message: 'saved'}; },
+      async refreshAgentPresets() { writes.push('refresh'); }
+    }
+  });
+  const preset = { id: 'minimal', isDefault: false, trust: 'system' };
+  await state.setDefaultAgent(preset);
+  assert.deepEqual(writes, [], '代码工作视图关闭时不提供编程专用预设');
+  state.showCodeWork = true;
+  await state.setDefaultAgent({...preset, isDefault: true});
+  assert.equal(writes.length, 0, '当前默认值不重复写入');
+  await state.setDefaultAgent(preset);
+  assert.deepEqual(writes, [['agent-preset-registry.selectedDefault', 'minimal'], 'refresh']);
+  assert.equal(state.settingBusy, false);
+  state.findSettingItem = () => ({hostWritable: false, readOnly: true});
+  await state.setDefaultAgent(preset);
+  assert.equal(writes.length, 2, 'Host 只读时不写入');
+}
+
+await verifyPresetWrite(page);
+
 async function run(shell, data) {
   const { state, rows, counts, tick, events, scrolls, listener, timers, offsets } = fixture(shell, data);
   const apply = patch => state.applySnapshot({ ...state.snap, ...patch });
@@ -119,6 +154,37 @@ async function run(shell, data) {
   assert.equal(state.snap.attachments[0].previewUri, 'file://keep');
   expectEvents();
 
+  const work = { id: 'test', tools: [{toolState: 'done'}], body: 'first\nlast', errors: '', streaming: false,
+    parts: [{kind: 'text', text: 'first'}, {kind: 'tool'}, {kind: 'text', text: 'last'}] };
+  state.latestAssistantId = 'test';
+  state.chatFinalOnly = true;
+  assert.equal(state.visibleReply(work), 'last');
+  state.toggleTurnSteps('test');
+  assert.equal(state.visibleReply(work), work.body);
+  state.toggleTurnSteps('test');
+  state.chatDeferFold = true;
+  assert.equal(state.turnIsFolded(work), false);
+  state.latestAssistantId = 'another';
+  assert.equal(state.turnIsFolded(work), true);
+  assert.equal(state.turnIsFolded({...work, errors: 'keep error'}), false);
+  assert.equal(state.turnIsFolded({...work, tools: [{toolState: 'failed'}]}), false);
+  state.chatViewMode = 'verbose';
+  assert.equal(state.turnIsFolded(work), false);
+  state.chatViewMode = 'detailed';
+  state.chatDeferFold = false;
+  state.chatFinalOnly = false;
+  state.detailAtBottom = true;
+  state.detailFirstVisible = 193;
+  state.jumpChatTurn(-1);
+  assert.deepEqual(scrolls.splice(0), [[196, false, 'start']]);
+  state.jumpAnchorId = '';
+  state.detailAtBottom = false;
+  state.detailFirstVisible = 5;
+  state.jumpChatTurn(-1);
+  state.detailFirstVisible = 3; // 标题下还露出上一行
+  state.jumpChatTurn(1);
+  assert.deepEqual(scrolls.splice(0), [[4, false, 'start'], [6, false, 'start']]);
+  state.detailAtBottom = true;
   const cached = state.conversationEntries();
   const before = { ...counts };
   for (let i = 0; i < 10; i++) {
@@ -767,6 +833,9 @@ if (process.argv.includes('--self-test')) {
   await assert.rejects(verifyNavigation(page.replace('    this.flushSnapshotNow();\n    if (this.snap.selectedSessionId === id)', '    if (this.snap.selectedSessionId === id)')), {code:'ERR_ASSERTION'});
   await assert.rejects(verifyNavigation(page.replace('this.hdsStack.size() === 0', 'true')), {code:'ERR_ASSERTION'});
   const mutations = [
+    [page, "this.expandedTurns.indexOf(entry.id) < 0", 'true'],
+    [page, 'entry.id === this.latestAssistantId && this.chatDeferFold', 'false'],
+    [page, "this.chatViewMode === 'verbose' && this.showCodeWork", 'false'],
     [page, 'if (this.detailScrollFrame !== frame) {', 'if (false) {'],
     [page, 'this.scrollConversationToBottom(true);', 'this.scrollConversationToBottom();'],
     [page, 'if (!force && this.detailStackFromEnd === true) {', 'if (false) {'],

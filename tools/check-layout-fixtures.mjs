@@ -2385,21 +2385,28 @@ console.log('\n## P0 页面框架：面板注册表 + 导航状态（页面 ≠ 
     conversationBodyFontSize, conversationCodeFontSize, busyEnterSteers
   } = MSC;
 
-  // 仅保留 ArkUI 原生可生效的三项
+  // 只显示有原生消费逻辑的设置，所有值仍来自 Host。
+  t.eq('可见：显示代码工作视图', generalSettingVisible('ui-settings.enabled'), true);
+  t.eq('预设用专用入口，不提供裸 ID 编辑', generalSettingVisible('agent-preset-registry.selectedDefault'), false);
+  t.eq('旧版展示偏好按详细呈现', MSC.transcriptMode('expanded'), 'detailed');
+  t.eq('原生字体列表清理引号与重复项', MSC.nativeFontList('"HarmonyOS Sans", serif, serif', false), 'HarmonyOS Sans,serif');
+  t.eq('代码字体保留等宽回退', MSC.nativeFontList('Fira Code', true), 'Fira Code,monospace');
+  t.eq('不加载远端字体', MSC.nativeFontList('url(example)', false), '');
+  t.eq('显示选项本地化', generalChoiceText('ui-chat.foldedReplies', 'final', ''), '仅最终回答');
   t.eq('可见：ui-theme.fontSize 保留', generalSettingVisible('ui-theme.fontSize'), true);
   t.eq('可见：ui-theme.codeFontSize 保留', generalSettingVisible('ui-theme.codeFontSize'), true);
   t.eq('可见：ui-conversation.busyEnter 保留', generalSettingVisible('ui-conversation.busyEnter'), true);
   t.eq('隐藏：ui-theme.preference（外观行另有入口）', generalSettingVisible('ui-theme.preference'), false);
   t.eq('隐藏：终端字号（仅 WebUI 侧栏终端）', generalSettingVisible('ui-theme.terminalFontSize'), false);
-  t.eq('隐藏：正文字体（CSS 字体栈）', generalSettingVisible('ui-theme.textFontFamily'), false);
-  t.eq('隐藏：代码字体（CSS 字体栈）', generalSettingVisible('ui-theme.codeFontFamily'), false);
+  t.eq('可见：正文字体', generalSettingVisible('ui-theme.textFontFamily'), true);
+  t.eq('可见：代码字体', generalSettingVisible('ui-theme.codeFontFamily'), true);
   t.eq('隐藏：终端字体（仅 WebUI 侧栏终端）', generalSettingVisible('ui-theme.terminalFontFamily'), false);
   t.eq('隐藏：区域偏好（仅 WebUI 界面语言）', generalSettingVisible('locale.preference'), false);
   t.eq('隐藏：并发上传文件数（WebUI 内部配置）', generalSettingVisible('ui-conversation.maxConcurrentFileUploads'), false);
-  t.eq('隐藏：对话显示密度（仅 WebUI 回合折叠）', generalSettingVisible('ui-chat.transcriptView'), false);
-  t.eq('隐藏：工作步骤收起时机', generalSettingVisible('ui-chat.collapseTiming'), false);
-  t.eq('隐藏：收起后显示的回复', generalSettingVisible('ui-chat.foldedReplies'), false);
-  t.eq('隐藏：性能与用量（仅 WebUI 统计条）', generalSettingVisible('ui-chat.performanceUsage'), false);
+  t.eq('可见：对话显示密度', generalSettingVisible('ui-chat.transcriptView'), true);
+  t.eq('可见：工作步骤收起时机', generalSettingVisible('ui-chat.collapseTiming'), true);
+  t.eq('可见：收起后显示的回复', generalSettingVisible('ui-chat.foldedReplies'), true);
+  t.eq('可见：性能与用量', generalSettingVisible('ui-chat.performanceUsage'), true);
   t.eq('隐藏：网页链接默认打开方式（无桌侧栏）', generalSettingVisible('ui-chat.linkOpening'), false);
   t.eq('隐藏：onboarding 内部状态', generalSettingVisible('ui-onboarding.welcomeNoticeVersion'), false);
   t.eq('隐藏：默认模型命名空间', generalSettingVisible('agent-default-model.model'), false);
@@ -2408,7 +2415,7 @@ console.log('\n## P0 页面框架：面板注册表 + 导航状态（页面 ≠ 
 
   // 分组标题与摘要
   t.eq('分组：ui-theme 中文标题', generalGroupLabel('ui-theme'), '字体与显示');
-  t.eq('分组：ui-theme 摘要不再提终端', generalGroupSummary('ui-theme'), '会话内容与代码字号');
+  t.eq('分组：ui-theme 摘要不再提终端', generalGroupSummary('ui-theme'), '会话内容与代码的字体和字号');
   t.eq('分组：ui-conversation 中文标题', generalGroupLabel('ui-conversation'), '会话交互');
   t.eq('分组：ui-conversation 摘要', generalGroupSummary('ui-conversation'), '繁忙时的发送行为');
   t.eq('分组：未知标题原样返回', generalGroupLabel('custom-ns'), 'custom-ns');

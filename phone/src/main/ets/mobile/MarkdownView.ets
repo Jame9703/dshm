@@ -8,7 +8,16 @@
  */
 
 import { MdBlock, MdBlockKind, MdSpan, parseMarkdown } from 'appstate';
-import { openExternalUrl } from 'platform';
+import { copyText, openExternalUrl } from 'platform';
+import { UIContext } from '@kit.ArkUI';
+import { WebUiGlyph, WebUiIcon } from './WebUiIcon';
+
+export function copyMobileText(ui: UIContext, value: string): void {
+  if (!value) { return; }
+  copyText(value).then((ok: boolean): void => {
+    ui.getPromptAction().showToast({ message: ok ? $r('app.string.chat_copy_ok') : $r('app.string.chat_copy_error') });
+  }).catch((_err: Object) => {});
+}
 
 @Component
 export struct MarkdownView {
@@ -23,6 +32,8 @@ export struct MarkdownView {
   @Prop bodySize: number = 15;
   /** 代码块字号（由 Host「代码字号」换算，默认 13） */
   @Prop codeSize: number = 13;
+  @Prop bodyFamily: string = '';
+  @Prop codeFamily: string = 'monospace';
 
   // ForEach 直接订阅 text，解析结果只属于当前视图，无需再把每个块交给状态代理。
   private parsedText: string = '';
@@ -133,6 +144,7 @@ export struct MarkdownView {
       // 使用已处理转义的片段；普通文字无需额外的 Span、ForEach 和点击回调。
       Text(block.spans[0].text)
         .fontSize(size)
+        .fontFamily(this.bodyFamily)
         .fontWeight(weight)
         .fontColor(color)
         .lineHeight(size * 1.55)
@@ -160,7 +172,7 @@ export struct MarkdownView {
               type: sp.strike ? TextDecorationType.LineThrough : TextDecorationType.Underline,
               color: this.accentColor
             })
-            .fontFamily(sp.code ? 'monospace' : '')
+            .fontFamily(sp.code ? this.codeFamily : this.bodyFamily)
             .onClick(() => {
               this.openLink(sp.href);
             })
@@ -174,7 +186,7 @@ export struct MarkdownView {
               type: sp.strike ? TextDecorationType.LineThrough : TextDecorationType.None,
               color: color
             })
-            .fontFamily(sp.code ? 'monospace' : '')
+            .fontFamily(sp.code ? this.codeFamily : this.bodyFamily)
         }
       }, (sp: MdSpan, index: number) => `${index}|${sp.text.length}|${sp.href.length}`)
     }
@@ -189,15 +201,28 @@ export struct MarkdownView {
   @Builder
   codeBlock(block: MdBlock) {
     Column({ space: 4 }) {
-      if (block.lang.length > 0) {
+      Row() {
         Text(block.lang)
-          .fontSize(10)
+          .fontSize(11)
           .fontColor(this.secondaryColor)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1)
+        Button({ type: ButtonType.Circle }) {
+          WebUiIcon({ glyph: WebUiGlyph.COPY, iconSize: 15, color: this.secondaryColor })
+        }
+        .width(32)
+        .height(32)
+        .backgroundColor(Color.Transparent)
+        .accessibilityText($r('app.string.chat_copy_code'))
+        .enabled(block.text.length > 0)
+        .onClick(() => { copyMobileText(this.getUIContext(), block.text); })
       }
+      .width('100%')
       Text(block.closed ? block.text : block.text + ' ▌')
         .fontSize(this.codeSize)
         .lineHeight(this.codeLineHeight())
-        .fontFamily('monospace')
+        .fontFamily(this.codeFamily)
         .fontColor(this.bodyColor())
         .width('100%')
         .textAlign(TextAlign.Start)

@@ -16,6 +16,8 @@ const parseMarkdown = runInNewContext(stripTypeScriptTypes(parser) + '\nparseMar
 
 function verify(view) {
   assert.match(view, /@Prop text: string/);
+  assert.ok(view.includes('copyMobileText(this.getUIContext(), block.text)'));
+  assert.ok(view.includes('.fontFamily(this.codeFamily)') && view.includes('.fontFamily(this.bodyFamily)'));
   assert.match(view, /ForEach\(this\.blocksFor\(this\.text\),/);
   assert.doesNotMatch(view, /@State\s+private blocks|@Watch\('onTextChanged'\)|aboutToAppear\(/);
   const methods = view.slice(view.indexOf('  private parsedText:'), view.indexOf('  build()'));
@@ -107,7 +109,7 @@ function verify(view) {
   assert.doesNotMatch(styledSpan, /\.onClick\(|openLink\(/, '普通样式片段不注册点击回调');
   for (const attr of ['.fontSize(sp.code ? this.inlineCodeSize(size) : size)',
     '.fontWeight(sp.bold ? FontWeight.Bold : weight)', '.fontStyle(sp.italic ? FontStyle.Italic : FontStyle.Normal)',
-    ".fontFamily(sp.code ? 'monospace' : '')"]) {
+    ".fontFamily(sp.code ? this.codeFamily : this.bodyFamily)"]) {
     assert.ok(linkedSpan.includes(attr), '链接片段保留 ' + attr);
     assert.ok(styledSpan.includes(attr), '普通样式片段保留 ' + attr);
   }
@@ -140,10 +142,10 @@ if (process.argv.includes('--self-test')) {
     ['this.blocksFor(this.text)', 'this.blocks'],
     ['.width(24)', '.width(24)\n      Column()'],
     ['.layoutWeight(block.kind === MdBlockKind.LIST_ITEM ? 1 : 0)', ''],
-    [".fontFamily(sp.code ? 'monospace' : '')\n            .onClick(() => {\n              this.openLink(sp.href);\n            })",
-      ".fontFamily(sp.code ? 'monospace' : '')"],
-    [".fontFamily(sp.code ? 'monospace' : '')\n        }\n      }, (sp: MdSpan",
-      ".fontFamily(sp.code ? 'monospace' : '')\n            .onClick(() => {})\n        }\n      }, (sp: MdSpan"]
+    [".fontFamily(sp.code ? this.codeFamily : this.bodyFamily)\n            .onClick(() => {\n              this.openLink(sp.href);\n            })",
+      ".fontFamily(sp.code ? this.codeFamily : this.bodyFamily)"],
+    [".fontFamily(sp.code ? this.codeFamily : this.bodyFamily)\n        }\n      }, (sp: MdSpan",
+      ".fontFamily(sp.code ? this.codeFamily : this.bodyFamily)\n            .onClick(() => {})\n        }\n      }, (sp: MdSpan"]
   ]) {
     const mutant = source.replace(from, to);
     assert.notEqual(mutant, source, '变异未生效 ' + from);

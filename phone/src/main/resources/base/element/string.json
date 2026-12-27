@@ -1,5 +1,16 @@
 {
   "string": [
+    { "name": "chat_copy_reply", "value": "复制回复" },
+    { "name": "chat_copy_code", "value": "复制代码" },
+    { "name": "chat_copy_ok", "value": "已复制" },
+    { "name": "chat_copy_error", "value": "复制失败，请重试" },
+    { "name": "chat_work_steps", "value": "工作步骤" },
+    { "name": "chat_default_agent", "value": "设为新会话默认" },
+    { "name": "chat_next_turn", "value": "下一轮" },
+    { "name": "chat_prev_turn", "value": "上一轮" },
+    { "name": "chat_turn_edge", "value": "已到当前加载内容的边界" },
+    { "name": "chat_usage_total", "value": "输入合计" },
+    { "name": "chat_preset_error", "value": "无法更新默认预设，请稍后重试" },
     {
       "name": "chat_goal_label",
       "value": "目标"

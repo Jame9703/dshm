@@ -234,7 +234,9 @@ function conversationChecks(page) {
       && row.includes('.copyOption(CopyOptions.LocalDevice)') && !row.includes('.maxLines(')
       && row.includes('this.AssistantTurnCard(entry)'),
     '用户消息使用明暗中性底色，保留完整正文、字号和复制'],
-    [answer.includes('if(entry.reasoning.length>0){this.ConversationReasoning(entry)}if(entry.parts.length===1)')
+    [answer.includes('if(entry.reasoning.length>0){this.ConversationReasoning(entry)}')
+      && answer.indexOf('this.ConversationReasoning(entry)') < answer.indexOf('this.WorkSteps(entry)')
+      && answer.includes('this.turnIsFolded(entry)')
       && reasoning.includes('this.toggleReasoning(entry.id)')
       && reasoning.includes('if(this.isReasoningExpanded(entry.id)){Text(entry.reasoning)')
       && reasoning.includes('.copyOption(CopyOptions.LocalDevice)') && !reasoning.includes('.maxLines(')
@@ -258,7 +260,8 @@ function conversationChecks(page) {
       && fullDetail.includes('.copyOption(CopyOptions.LocalDevice)') && !fullDetail.includes('.maxLines('),
     '命令、工具与特殊事件使用一行摘要，各自按需展开完整详情'],
     [answer.includes('this.toggleReadAloud(entry)') && answer.includes('this.shareAssistantText(entry)') &&
-      ['chat_read', 'chat_read_stop', 'chat_share'].every(id => answer.includes('app.string.' + id)),
+      answer.includes('copyMobileText(this.getUIContext(),this.visibleReply(entry))') &&
+      ['chat_read', 'chat_read_stop', 'chat_share', 'chat_copy_reply'].every(id => answer.includes('app.string.' + id)),
     '精简消息卡保留朗读、停止和分享及读屏标签'],
     [title.includes('mainTitle:this.snap.selectedTitle') && title.includes('subTitle:this.composerHint()')
       && title.includes('menu:{value:items') && title.includes('if(this.snap.running){items.push(')
@@ -368,9 +371,31 @@ function fixedMeRows(view, widgets) {
     && surface.includes('Light.PRESS_BG') && surface.includes('TouchType.Cancel')
     && surface.includes('TouchType.Move') && !surface.includes('.scale(');
 }
+function sheetRowsStable(view) {
+  return ['HostRow', 'SystemRadioRow', 'ModelsHomeRowTabBar', 'ModelsProviderAddTabBar', 'PermissionOptionRow',
+    'GeneralSettingRow', 'DiagnosticsHomeRow', 'PairingMethodRow', 'DeviceMethodRow', 'HarmonyMethodRow',
+    'NewSessionOptionRow', 'NewSessionModelRow', 'WorkspaceOptionRow', 'WorkspaceDefaultRow'].every(name => {
+    const start = view.indexOf('\n  ' + name + '(');
+    const row = view.slice(start, view.indexOf('\n  }', start));
+    return start >= 0 && row.includes('.stateStyles(') && !row.includes('PRESS_SCALE_ROW');
+  });
+}
+must(['refreshProviderCatalog', 'refreshSkills', 'refreshAgentPresets'].every(action => shell.includes('this.hub.' + action + '()')),
+  '模型提供方、技能和 Agent 预设读取对应目录');
+must(sheetRowsStable(shell), '浮窗列表和子页行只使用原位按压反馈');
+const meTab = shell.slice(shell.indexOf('  MeTab() {'), shell.indexOf('  private addMenuOptions('));
+must(['ui-theme', 'ui-conversation'].every(key => meTab.includes('general:' + key) && shell.includes("group.title !== '" + key + "'")),
+  '字体和会话设置按功能归组，避免与通用设置重复');
+must(shell.includes("permissionWebGlyph(this.permissionCurrentFor('default'))"), '默认会话权限图标只取默认值');
+const webIcon = read('phone/src/main/ets/mobile/WebUiIcon.ets');
+for (const icon of ['agent_preset', 'skill', 'gauge', 'light', 'layers', 'remote_connection', 'link', 'terminal', 'info', 'question', 'sliders_two']) {
+  const id = 'WebUiGlyph.' + icon.toUpperCase();
+  must(shell.includes('this.MeWebIcon(' + id + ')') && webIcon.includes('this.glyph === ' + id), 'WebUI 图标 ' + id);
+}
 must(fixedMeRows(shell, controls), '我的页按下只改变背景，滚动和取消手势可清除高亮');
 if (process.argv.includes('--self-test')) {
-  must(!fixedMeRows(shell.replace('highlightOnly: true', 'highlightOnly: false'), controls), '检出设置行恢复缩放');
+  must(!sheetRowsStable(shell.replaceAll('.stateStyles(', '.clickEffect(')), '检出浮窗行恢复缩放');
+  must(!fixedMeRows(shell.replaceAll('highlightOnly: true', 'highlightOnly: false'), controls), '检出设置行恢复缩放');
   must(!fixedMeRows(shell, controls.replace('this.highlightOnly ? null :', '')), '检出按压组件无条件缩放');
   must(!fixedMeRows(shell, controls.replaceAll('TouchType.Cancel', 'TouchType.Up')), '检出滑动取消丢失');
 }
@@ -417,6 +442,7 @@ if (process.argv.includes('--self-test')) {
     ['  ConversationView() {', '  ConversationView() {\n    Column().backdropBlur(12)'],
     ["'#292929' : '#F0F3F9'", "'#0000FF' : '#0000FF'"],
     ['this.ConversationReasoning(entry)', ''],
+    ['copyMobileText(this.getUIContext(), this.visibleReply(entry))', ''],
     ['if (this.isReasoningExpanded(entry.id))', 'if (true)'],
     ['Text(entry.reasoning)', 'Text(entry.reasoning).maxLines(200)'],
     ['this.ConversationPartView(entry.parts[0])', ''],
@@ -426,7 +452,7 @@ if (process.argv.includes('--self-test')) {
     ['this.InlineToolRow(part.item)', ''],
     ['if (this.isToolExpanded(item.id))', 'if (true)'],
     ['Text(this.activityLabel(item, true))', 'Text(this.activityLabel(item, true)).maxLines(200)'],
-    ['this.expandedTools = [];', ''],
+    ['    if (this.expandedTools.length > 0) {\n      this.expandedTools = [];', '    if (this.expandedTools.length > 0) {'],
     ['thermoCtrl: true', 'thermoCtrl: false'],
     ["this.pickHomeStaged('file')", "this.pickHomeStaged('photo')"],
     ["this.onComposerChip('camera')", ''],
@@ -505,7 +531,7 @@ must(has(shell, 'SettingsGeneralContent') && has(shell, 'SettingsPermissionsCont
 const header = shell.slice(shell.indexOf('  SessionsHeaderRow() {'), shell.indexOf('  SessionsHeaderTabBar() {'));
 must(has(shell, '.tabBar(this.SessionsHeaderTabBar())') && has(shell, 'this.SessionsHeaderRow()')
   && has(header, 'TextInput({ text: this.sessionQuery') && has(header, 'SessionAddButton({')
-  && has(shell, "Image($r('app.media.logo_dark'))"), '会话页独立承载搜索和新建控件');
+  && has(header, ".accessibilityText(this.sessionSearchOpen ? '关闭搜索' : '搜索会话')"), '会话页独立承载搜索和新建控件');
 const invalidMaterialUses = shell.split('\n').filter((line) => line.includes('.systemMaterial(this.')
   && !line.includes('modelDefaultDone') && !line.includes('permissionDone'));
 must(invalidMaterialUses.length === 0, '内容区普通组件不再误挂无效 systemMaterial（仅 Sheet 主按钮条件材质例外）');
@@ -532,9 +558,9 @@ const homeComposer = shell.slice(shell.indexOf('  HomeComposerBlock() {'), shell
 const addButton = controls.slice(controls.indexOf('export struct SessionAddButton'), controls.indexOf('export struct HomeSendButton'));
 must([homeComposer, addButton].every(source => has(source, "SymbolGlyph($r('sys.symbol.plus'))"))
   && has(shell, "from './MobileControls'") && has(addButton, ".accessibilityText('新建会话')")
-  && has(shell, "SymbolGlyph($r('sys.symbol.plus_circle'))") && has(shell, "MeFeatureRow('pair', '新增主机'"),
-  '首页附件和会话页新建按钮使用纯加号（新增主机入口保留带圈加号）');
-const webIcon = read('phone/src/main/ets/mobile/WebUiIcon.ets');
+  && has(shell, "this.MeWebIcon(WebUiGlyph.LINK)") && has(shell, "MeFeatureRow('pair', '新增主机'"),
+  '首页附件和会话页新建按钮使用纯加号，主机配对用 WebUI 链接图标');
+
 must(has(shell, "from './WebUiIcon'") && has(shell, 'WebUiGlyph.MODEL') && has(shell, 'WebUiGlyph.PLUGIN') && has(shell, 'WebUiGlyph.SETTINGS') && has(shell, 'permissionWebGlyph(') && has(shell, 'app.media.webui_plugin_row') && has(webIcon, 'plugin-pinwheel-outline') && has(webIcon, 'data-outline') && has(webIcon, 'settings-outline') && has(webIcon, 'PermissionIcon.tsx') && existsSync(join(ROOT, 'phone/src/main/resources/base/media/webui_plugin_row.svg')), '模型/会话模式/插件/设置使用 WebUI 原始自定义图标路径（非系统符号）');
 must(!has(shell, 'sys.symbol.AI_model') && !has(shell, 'sys.symbol.checkmark_shield') && !has(shell, 'sys.symbol.puzzle') && !has(shell, 'sys.symbol.gearshape'), '已移除对应的系统图标近似替代');
 must(has(shell, "from './MobileHelpers'") && has(shell, 'experimentalPluginModules()')

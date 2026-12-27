@@ -642,7 +642,9 @@ export struct AboutPanel {
           .borderRadius(20)
           .clip(true)
           .backgroundColor(Color.Transparent)
-          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+          .stateEffect(false)
+          .stateStyles({ pressed: { .opacity(0.65) } })
+          .animation({ duration: 120, curve: Curve.EaseOut })
           .onClick((): void => { this.switchPage(true); })
         }
         .width('100%')
