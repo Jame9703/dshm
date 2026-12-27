@@ -7,7 +7,8 @@
  * `authorizationCode` 或 `idToken`，也不申请 `profile` 之外的 scope。
  */
 import { common } from '@kit.AbilityKit';
-import { window } from '@kit.ArkUI';
+import { LengthMetrics, window } from '@kit.ArkUI';
+import { AccountSheetHeader } from './AccountSheetHeader';
 import { Fs, Radius, Sp, Sz } from '../ui/Tokens';
 import { silentSignIn, SilentSignInKind, fetchAccountDisplayName } from '../system/HuaweiCloud';
 import type { SilentSignInResult, AccountDisplayNameResult } from '../system/HuaweiCloud';
@@ -51,6 +52,19 @@ struct AccountLine {
 
 @Component
 export struct HuaweiAccountPanel {
+  /** 由宿主系统 Sheet 承载（手机端底部浮窗）：去掉自绘遮罩，标题/关闭/滚动对齐原生浮窗。默认关闭，entry/tablet 原样。 */
+  @Prop sheetMode: boolean = false;
+  @Prop sheetTitle: ResourceStr = '';
+  @Prop sheetSubtitle: ResourceStr = '';
+  @Prop sheetCloseLabel: ResourceStr = '';
+  /** 底部半模态：自画拖拽指示条，并用 HdsTabs 承载沉浸光感关闭钮。 */
+  @Prop dragHandle: boolean = false;
+  /** 系统沉浸材质不可用时的实底兜底。 */
+  @Prop solidSurface: boolean = false;
+  /** 当前 Sheet 实际显示深浅（由调用方按系统外观传入），材质与文字取同一侧。 */
+  @Prop themeDark: boolean = false;
+  /** 底部安全区高度（vp）：滚动内容底部避让手势区。 */
+  @Prop bottomInset: number = 0;
   onClose: () => void = (): void => {};
 
   @State private engineState: SyncEngineState = SyncEngine.initialState();
@@ -199,6 +213,20 @@ export struct HuaweiAccountPanel {
     return Math.min(600, h - 48);
   }
 
+  private panelConstraintSize(): ConstraintSizeOptions {
+    if (this.sheetMode) {
+      return { maxWidth: '100%', maxHeight: '100%' };
+    }
+    return { maxWidth: '92%', maxHeight: '92%' };
+  }
+
+  private panelBackground(): ResourceColor {
+    if (this.sheetMode) {
+      return this.solidSurface ? $r('sys.color.background_primary') : Color.Transparent;
+    }
+    return $r('sys.color.background_secondary');
+  }
+
   @Builder
   private avatarCircle() {
     Column() {
@@ -334,43 +362,53 @@ export struct HuaweiAccountPanel {
 
   build() {
     Stack() {
-      Column()
-        .width('100%')
-        .height('100%')
-        .backgroundColor('#4D000000') // token-exempt: 与官方设置面板遮罩同款
-        .onClick((): void => {
-          this.onClose();
-        })
+      if (!this.sheetMode) {
+        Column()
+          .width('100%')
+          .height('100%')
+          .backgroundColor('#4D000000') // token-exempt: 与官方设置面板遮罩同款
+          .onClick((): void => {
+            this.onClose();
+          });
+      }
 
       Column() {
-        Row({ space: Sp.S }) {
-          Button('‹ 返回')
-            .buttonStyle(ButtonStyleMode.TEXTUAL)
-            .fontSize(Fs.SECONDARY)
-            .onClick((): void => {
-              this.onClose();
-            })
-          Column({ space: 2 }) {
-            Text('华为账号')
-              .fontSize(Fs.TITLE_M)
-              .fontWeight(FontWeight.Medium)
-              .fontColor($r('sys.color.font_primary'))
-            Text('账号信息与云服务')
-              .fontSize(Fs.CAPTION_XS)
-              .fontColor($r('sys.color.font_tertiary'))
+        if (this.sheetMode) {
+          AccountSheetHeader({
+            heading: this.sheetTitle, subtitle: this.sheetSubtitle, closeLabel: this.sheetCloseLabel,
+            dragHandle: this.dragHandle, themeDark: this.themeDark, busy: this.loginBusy,
+            onClose: (): void => { this.onClose(); }
+          })
+        } else {
+          Row({ space: Sp.S }) {
+            Button('‹ 返回')
+              .buttonStyle(ButtonStyleMode.TEXTUAL)
+              .fontSize(Fs.SECONDARY)
+              .onClick((): void => {
+                this.onClose();
+              })
+            Column({ space: 2 }) {
+              Text('华为账号')
+                .fontSize(Fs.TITLE_M)
+                .fontWeight(FontWeight.Medium)
+                .fontColor($r('sys.color.font_primary'))
+              Text('账号信息与云服务')
+                .fontSize(Fs.CAPTION_XS)
+                .fontColor($r('sys.color.font_tertiary'))
+            }
+            .alignItems(HorizontalAlign.Start)
+            Blank()
+            if (this.loginBusy) {
+              LoadingProgress()
+                .width(Sz.POINTER_MIN)
+                .height(Sz.POINTER_MIN)
+                .color($r('sys.color.brand'))
+            }
           }
-          .alignItems(HorizontalAlign.Start)
-          Blank()
-          if (this.loginBusy) {
-            LoadingProgress()
-              .width(Sz.POINTER_MIN)
-              .height(Sz.POINTER_MIN)
-              .color($r('sys.color.brand'))
-          }
+          .width('100%')
+          .height(64)
+          .padding({ left: 10, right: 16, top: 16, bottom: 8 })
         }
-        .width('100%')
-        .height(64)
-        .padding({ left: 10, right: 16, top: 16, bottom: 8 })
 
         Scroll() {
           Column({ space: Sp.XL }) {
@@ -391,18 +429,25 @@ export struct HuaweiAccountPanel {
             Blank().height(Sp.XL)
           }
           .width('100%')
-          .padding({ left: 24, right: 24, top: 0, bottom: 24 })
+          .padding({
+            left: this.sheetMode ? Sp.L : Sp.XL,
+            right: this.sheetMode ? Sp.L : Sp.XL,
+            top: 0,
+            bottom: this.sheetMode ? Sp.XL + this.bottomInset : Sp.XL
+          })
         }
         .layoutWeight(1)
         .width('100%')
         .scrollBar(BarState.Off)
+        .fadingEdge(this.sheetMode, { fadingEdgeLength: LengthMetrics.vp(28) })
       }
-      .width(640)
-      .constraintSize({ maxWidth: '92%', maxHeight: '92%' })
-      .height(this.panelHeight())
-      .borderRadius($r('sys.float.corner_radius_level12'))
-      .clip(true)
-      .backgroundColor($r('sys.color.background_secondary'))
+      .width(this.sheetMode ? '100%' : 640)
+      .constraintSize(this.panelConstraintSize())
+      .height(this.sheetMode ? '100%' : this.panelHeight())
+      .borderRadius(this.sheetMode ? 0 : $r('sys.float.corner_radius_level12'))
+      .clip(!this.sheetMode)
+      .backgroundColor(this.panelBackground())
+      .padding({ bottom: this.sheetMode ? 4 : 0 })
     }
     .width('100%')
     .height('100%')

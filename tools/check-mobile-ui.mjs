@@ -17,6 +17,66 @@ const read = (rel) => readFileSync(join(ROOT, rel), 'utf8');
 const must = (cond, label) => { if (cond) passed.push(label); else problems.push(label); };
 const has = (text, needle) => text.includes(needle);
 
+function callArgs(compactText, callName) {
+  const results = [];
+  const prefix = callName + '(';
+  let cursor = 0;
+  while (cursor < compactText.length) {
+    const start = compactText.indexOf(prefix, cursor);
+    if (start < 0) break;
+    let depth = 0;
+    let end = start + prefix.length - 1;
+    for (; end < compactText.length; end++) {
+      const ch = compactText[end];
+      if (ch === '(') depth++;
+      else if (ch === ')') {
+        depth--;
+        if (depth === 0) break;
+      }
+    }
+    if (end >= compactText.length) break;
+    results.push(compactText.slice(start + prefix.length, end));
+    cursor = end + 1;
+  }
+  return results;
+}
+
+function hasTopExtensionLayout(view) {
+  const extensionValue = '${this.conversationTopExtension()}vp';
+  const height = view.match(/\.height\(`calc\(([^`]*)\)`\)/);
+  const heightOk = !!height && (height[1] === '100%+' + extensionValue || height[1] === extensionValue + '+100%');
+  const offset = view.match(/\.offset\(\{([^}]*)\}\)/);
+  const offsetParts = offset ? offset[1].split(',').filter(part => part.length > 0) : [];
+  const offsetOk = offsetParts.length === 2 && offsetParts.includes('x:0')
+    && offsetParts.includes('y:-this.conversationTopExtension()');
+  const starts = callArgs(view, '.contentStartOffset');
+  const startOk = starts.length === 1
+    && (starts[0] === '68+this.conversationTopExtension()' || starts[0] === 'this.conversationTopExtension()+68');
+  const fadeCalls = view.match(/\.fadingEdge\(/g) || [];
+  const fadeOk = fadeCalls.length === 1
+    && view.includes('.fadingEdge(true,{fadingEdgeLength:LengthMetrics.vp(this.conversationFadeLength())})');
+  return heightOk && offsetOk && startOk && fadeOk;
+}
+
+function hasClippedViewport(view) {
+  const clipCalls = view.match(/\.clip\([^)]*\)/g) || [];
+  if (clipCalls.length !== 1 || !view.includes('.clip(true)')) return false;
+  const clipAt = view.indexOf('.clip(true)');
+  const listEndAt = view.indexOf('.onScrollIndex(');
+  const overlayAt = view.indexOf('.hitTestBehavior(HitTestMode.Transparent)');
+  if (!(clipAt > listEndAt && listEndAt >= 0 && clipAt < overlayAt)) return false;
+  const closeAt = view.lastIndexOf('}', clipAt);
+  const chain = closeAt >= 0 ? view.slice(closeAt + 1, clipAt) : '';
+  return chain.includes(".width('100%')") && chain.includes(".height('100%')")
+    && !chain.includes('{') && !chain.includes('}');
+}
+
+function hasNoManualTopMask(view) {
+  return !/\.linearGradient\(|\.linearGradientBlur\(|\.radialGradient\(|\.overlay\(|\.mask\(|\.maskShape\(/.test(view)
+    && !view.includes('HitTestMode.None')
+    && (view.match(/\.hitTestBehavior\(HitTestMode\.Transparent\)/g) || []).length === 1;
+}
+
 const prefs = read('platform/src/main/ets/system/LocalPrefs.ets');
 must(has(prefs, "export enum UiStyle") && has(prefs, "HARMONY = 'harmony'") && has(prefs, "DSH = 'dsh'"), 'LocalPrefs 定义 UiStyle 两档');
 must(has(prefs, "export const KEY_UI_STYLE: string = 'dshMobileUiStyle'"), 'AppStorage 界面风格键单点定义');
@@ -93,6 +153,11 @@ function conversationChecks(page) {
   const sendEnd = sendStart >= 0 ? page.indexOf('\n}', sendStart) : -1;
   const sendButton = (sendStart >= 0 && sendEnd > sendStart ? page.slice(sendStart, sendEnd) : '')
     .replace(/^\s*\/\/[^\n]*|\/\*[\s\S]*?\*\//gm, '').replace(/\s+/g, '');
+  const contentOffsetCompensated = view.includes('.contentStartOffset(68+this.conversationTopExtension())')
+    || view.includes('.contentStartOffset(this.conversationTopExtension()+68)');
+  const topExtension = hasTopExtensionLayout(view);
+  const clippedViewport = hasClippedViewport(view);
+  const noManualTopMask = hasNoManualTopMask(view);
   return [
     [root.includes('HdsNavigation(this.hdsStack){') && root.includes('.mode(NavigationMode.Stack)')
       && root.includes('.navDestination(this.ConversationDestination)') && root.includes('.hideTitleBar(true,false)')
@@ -119,11 +184,17 @@ function conversationChecks(page) {
       && destination.includes('MaterialType.IMMERSIVE') && destination.includes('ScrollEffectType.IMMERSIVE_GRADIENT_BLUR')
       && destination.includes('maskExtraHeight:0') && destination.includes('BlurStrategy.ENABLE'),
     '详情使用 HDS 小标题、沉浸材质和无黑边的滚动渐变模糊'],
-    [view.includes('.contentStartOffset(68)') && !view.includes('this.detailGoalHeight')
+    [contentOffsetCompensated && !view.includes('this.detailGoalHeight')
       && destination.includes('thermoCtrl:true') && destination.includes('materialLevel:hdsMaterial.MaterialLevel.ADAPTIVE')
       && destination.split('systemMaterialEffect:').length === 2
       && !(view + destination + composer + surface).includes('.backdropBlur('),
     '消息滚到标题下方，顶部系统自适应材质只模糊一次'],
+    [topExtension,
+      '消息列表按顶部扩展量等长上移并负偏移，contentStartOffset 等量补偿，原生动态渐隐保持'],
+    [clippedViewport,
+      '消息列表外层内容容器以唯一 clip(true) 裁切顶部扩展区，位于列表之后与输入浮层之前'],
+    [noManualTopMask,
+      '顶部手动渐变遮罩已移除，不残留手工渐隐/蒙层或命中拦截，仅保留输入浮层滚动穿透'],
     [!view.includes('this.ConversationGoalBanner()') && /Column\(\)\{this\.ConversationGoalBanner\(\)Column\(\{[^}]*\}\)\{/.test(surface)
       && banner.includes('if(this.snap.planActive)') && banner.includes("this.onComposerChip('plan')")
       && banner.includes('Text(this.snap.goalText)') && banner.includes('this.showGoalText()')
@@ -291,7 +362,17 @@ if (process.argv.includes('--self-test')) {
     ['this.hdsStack.pop(true)', 'this.hdsStack.pop(false)'],
     ['.barHeight(this.rootKeyboardOpen', '.barHeight(this.keyboardOpen'],
     ['.bindToScrollable([this.detailScroller])', ''],
-    ['.contentStartOffset(68)', '.contentStartOffset(0)'],
+    ['.contentStartOffset(68 + this.conversationTopExtension())', '.contentStartOffset(0)'],
+    ['.contentStartOffset(68 + this.conversationTopExtension())', '.contentStartOffset(68)'],
+    ['.height(`calc(100% + ${this.conversationTopExtension()}vp)`)', ".height('100%')"],
+    ['.height(`calc(100% + ${this.conversationTopExtension()}vp)`)', '.height(`calc(100% + ${this.conversationFadeLength()}vp)`)'],
+    ['.offset({ x: 0, y: -this.conversationTopExtension() })', '.offset({ x: 0, y: this.conversationTopExtension() })'],
+    ['y: -this.conversationTopExtension()', 'y: -this.conversationTopExtension() * 2'],
+    ["      .width('100%')\n      .height('100%')\n      .clip(true)", "      .width('100%')\n      .height('100%')\n      .clip(false)"],
+    ["      }\n      .width('100%')\n      .height('100%')\n      .clip(true)", "      Column().width('100%').height(80).linearGradient({ angle: 180, colors: [[Color.Transparent, 0], [Color.White, 1]] }).hitTestBehavior(HitTestMode.None)\n      }\n      .width('100%')\n      .height('100%')\n      .clip(true)"],
+    ['.contentStartOffset(68 + this.conversationTopExtension())', '.contentStartOffset(68 + this.conversationTopExtension())\n        .overlay(Column().height(80))'],
+    ['.contentStartOffset(68 + this.conversationTopExtension())', '.contentStartOffset(68 + this.conversationTopExtension())\n        .hitTestBehavior(HitTestMode.None)'],
+    ['        .scrollBar(BarState.Auto)', '        .scrollBar(BarState.Auto)\n        .clip(true)'],
     ['this.ConversationGoalBanner()', ''],
     ['this.showGoalText()', ''],
     ['keyboardAvoidMode: KeyboardAvoidMode.DEFAULT', 'keyboardAvoidMode: KeyboardAvoidMode.NONE'],

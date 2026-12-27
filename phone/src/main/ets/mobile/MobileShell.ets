@@ -504,16 +504,18 @@ export struct MobileShell {
   @Prop @Watch('onComposerKeyboardChanged') keyboardOpen: boolean = false;
   /** 华为账号中心浮层当前是否打开（由 WebApp 同步）；系统返回优先关闭它 */
   @Prop huaweiAccountOpen: boolean = false;
+  /** 云同步浮层当前是否打开（由 WebApp 同步）；系统返回优先关闭它 */
+  @Prop cloudSyncOpen: boolean = false;
   /** 切换到另一套界面风格（由 WebApp 落盘并切换可见性） */
   onSwitchStyle: (style: string) => void = (_style: string): void => {};
   /** 通知宿主重新断言状态栏外观（明亮/暗黑主题切换后同步系统栏） */
   onNeedLightChrome: () => void = (): void => {};
   /** 打开宿主原生云同步/云备份面板 */
   onOpenCloudSync: () => void = (): void => {};
-  /** 打开华为账号中心（应用级账号登录/退出） */
-  onOpenHuaweiAccount: () => void = (): void => {};
   /** 请求 WebApp 关闭华为账号中心浮层 */
   onCloseHuaweiAccount: () => void = (): void => {};
+  /** 请求 WebApp 关闭云同步浮层 */
+  onCloseCloudSync: () => void = (): void => {};
   /** 打开原生恢复页（Host 启动失败时仍可用的本地修复入口） */
   onOpenRecovery: () => void = (): void => {};
   /** 打开原生问题反馈面板（与关于DSHM 同一套 Sheet 形态） */
@@ -1310,6 +1312,10 @@ export struct MobileShell {
 
   private onShellBackTick(): void {
     if (!this.active) {
+      return;
+    }
+    if (this.cloudSyncOpen) {
+      this.onCloseCloudSync();
       return;
     }
     if (this.huaweiAccountOpen) {
@@ -2966,11 +2972,18 @@ export struct MobileShell {
 
   /**
    * 消息列表底部渐隐长度：从列表底边向上延伸到浮动输入区（含目标条）上沿，与输入框自然衔接。
-   * 计入收起/展开高度、键盘避让与底部安全区；ArkUI fadingEdge 上下共用同一长度，
-   * 顶部由 HDS 沉浸标题栏与既有 80vp 遮罩覆盖，不额外叠加手工渐隐。
+   * 计入收起/展开高度、键盘避让与底部安全区；ArkUI fadingEdge 上下共用同一长度且无单侧开关，
+   * 因此向上扩展可用的最大渐隐长度并由外层裁切，再用 contentStartOffset 等量补偿，
+   * 让顶部渐隐落在裁切区外、只保留底部渐隐，顶部完全交给 HDS 沉浸标题材质。
    */
   private conversationFadeLength(): number {
     return Math.max(28, this.conversationBarHeight() - COMPOSER_SHADOW_TOP_ROOM);
+  }
+
+  /** 顶部扩展量在一次键盘过渡内保持不变，读历史时首行不会跟随输入框高度移动。 */
+  private conversationTopExtension(): number {
+    // 最大输入卡（正文和工具条 + 附件）+ 目标条 + 底部边距和安全区。
+    return 102 + 92 + 44 + 8 + this.bottomInset;
   }
 
   /** 输入浮层占位高度：扣除承载层顶部为阴影预留的透明区，保持列表末尾位置不变。 */
@@ -10739,7 +10752,7 @@ export struct MobileShell {
           backgroundStyle: {
             backgroundColor: this.nativeDark ? '#99080A10' : '#ADFFFFFF',
             maskExtraHeight: 0,
-            blurRadius: 24
+            blurRadius: 44
           }
         },
         systemMaterialEffect: {
@@ -10812,10 +10825,12 @@ export struct MobileShell {
           }
         }
         .width('100%')
-        .height('100%')
+        // 将原生顶部渐隐移出可见区域，并保持原有起点和滚动范围。
+        .height(`calc(100% + ${this.conversationTopExtension()}vp)`)
+        .offset({ x: 0, y: -this.conversationTopExtension() })
         // 顶部始终由原有 HDS 标题栏处理；目标与计划纳入底部浮层的实测高度。
         .padding({ left: 16, right: 16 })
-        .contentStartOffset(68)
+        .contentStartOffset(68 + this.conversationTopExtension())
         .cachedCount(4)
         .maintainVisibleContentPosition(true)
         .fadingEdge(true, { fadingEdgeLength: LengthMetrics.vp(this.conversationFadeLength()) })
@@ -10866,22 +10881,10 @@ export struct MobileShell {
 
       }
 
-      // 列表上沿已有系统渐隐，轻量底色只保证标题对比度，保留 HDS 材质采样的明暗变化。
-      Column()
-        .width('100%')
-        .height(80)
-        .linearGradient({
-          angle: 180,
-          colors: [
-            [this.nativeDark ? '#2C090B11' : '#2CF6F8FF', 0],
-            [this.nativeDark ? '#31090B11' : '#31F6F8FF', 0.63],
-            [this.nativeDark ? '#00090B11' : '#00F6F8FF', 1]
-          ]
-        })
-        .hitTestBehavior(HitTestMode.None)
       }
       .width('100%')
       .height('100%')
+      .clip(true)
 
       // 底部输入浮层：覆盖在列表上方，让消息内容延伸到输入卡下方
       Column() {
@@ -12371,7 +12374,7 @@ export struct MobileShell {
         Column() {
           if (this.account.signedIn) {
             PressSurface({
-              radius: 24,
+              radius: RADIUS_CARD,
               baseColor: '#00000000',
               weight: 0,
               onTap: () => {
@@ -12409,7 +12412,7 @@ export struct MobileShell {
             }
           } else {
             PressSurface({
-              radius: 24,
+              radius: RADIUS_CARD,
               baseColor: '#00000000',
               weight: 0,
               onTap: () => {
@@ -12455,52 +12458,48 @@ export struct MobileShell {
             .color(Light.DIVIDER)
             .margin({ left: 16, right: 16 })
 
-          Row({ space: 12 }) {
-            Column() {
-              SymbolGlyph($r('sys.symbol.person_fill'))
-                .fontSize(19)
-                .fontColor([Light.ACCENT])
+          PressSurface({
+            radius: 16,
+            baseColor: '#00000000',
+            weight: 0,
+            onTap: () => {
+              this.onOpenCloudSync();
             }
-            .width(40)
-            .height(40)
-            .borderRadius(20)
-            .backgroundColor(Light.ACCENT_SOFT)
-            .justifyContent(FlexAlign.Center)
-            Column({ space: 2 }) {
-              Text('华为账号')
+          }) {
+            Row({ space: 12 }) {
+              Stack({ alignContent: Alignment.Center }) {
+                SymbolGlyph($r('sys.symbol.cloud'))
+                  .fontSize(20)
+                  .fontColor([Light.ACCENT])
+              }
+              .width(28)
+              .height(28)
+              Text($r('app.string.mobile_account_cloud_sync'))
                 .fontSize(15)
-                .fontWeight(600)
+                .fontWeight(500)
+                .letterSpacing(0.1)
                 .fontColor(Light.TEXT)
-              Text('登录、账号管理与云服务')
-                .fontSize(11)
-                .lineHeight(15)
-                .fontColor(Light.TEXT_SECONDARY)
+                .layoutWeight(1)
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
+              SymbolGlyph($r('sys.symbol.chevron_right'))
+                .fontSize(12)
+                .fontColor([Light.TEXT_TERTIARY])
             }
-            .alignItems(HorizontalAlign.Start)
-            .layoutWeight(1)
-            Text('管理')
-              .fontSize(12)
-              .fontWeight(500)
-              .fontColor(Light.ACCENT)
+            .width('100%')
+            .constraintSize({ minHeight: 52 })
+            .padding({ left: 16, right: 16 })
+            .alignItems(VerticalAlign.Center)
           }
-          .width('100%')
-          .padding({ left: 14, right: 14, top: 12, bottom: 12 })
-          .alignItems(VerticalAlign.Center)
-          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
-          .onClick(() => {
-            this.onOpenHuaweiAccount();
-          })
 
           Divider()
             .strokeWidth(0.5)
             .color(Light.DIVIDER)
-            .margin({ left: 14, right: 14 })
+            .margin({ left: 16, right: 16 })
 
           Column({ space: 8 }) {
             PressSurface({
-              radius: 24,
+              radius: RADIUS_CARD,
               baseColor: '#00000000',
               weight: 0,
               onTap: () => {
@@ -12567,10 +12566,14 @@ export struct MobileShell {
           .alignItems(HorizontalAlign.Start)
         }
         .width('100%')
-        .borderRadius(24)
-        .backgroundColor(Light.SURFACE)
+        .borderRadius(RADIUS_CARD)
+        .linearGradient({
+          angle: 135,
+          colors: [[Light.BRAND_GRAD_1, 0], [Light.BRAND_GRAD_2, 1]]
+        })
+        .systemMaterial(tintedMaterial('thin', true, Light.GLASS_SHADE, false, topControlLightColor(this.nativeDark)))
         .border({ width: 0.5, color: Light.BORDER })
-        .shadow({ radius: 20, color: Light.SHADOW_SOFT, offsetX: 0, offsetY: 7 })
+        .shadow({ radius: 18, color: Light.SHADOW_SOFT, offsetX: 0, offsetY: 6 })
           }
           .width('100%')
           .padding({ bottom: 16 })

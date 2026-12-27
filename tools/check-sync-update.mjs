@@ -141,15 +141,80 @@ const shells = [
   read('tablet/src/main/ets/pages/WebApp.ets'),
   read('phone/src/main/ets/pages/WebApp.ets')
 ];
-check('PE7 从云端恢复插件只开精简插件面板（不重复整页云备份 UI）',
-  settings.includes('pluginOnly: boolean = false')
-  && settings.includes('if (this.pluginOnly)') && settings.includes('this.PluginRestoreGroup()')
-  && settings.includes('if (!this.pluginOnly && this.restoreNote.length > 0)')
-  && settings.includes("if (!this.pluginOnly) {\n              /* ── 同步范围")
-  && shells.every((x) => x.includes('cloudSyncPluginOnly: boolean = false')
-    && x.includes('this.cloudSyncPluginOnly = true;\n          this.cloudSyncOpen = true;')
-    && x.includes('pluginOnly: this.cloudSyncPluginOnly')
-    && x.includes('this.cloudSyncPluginOnly = false;')));
+const SHELL_NAMES = ['entry', 'tablet', 'phone'];
+
+function methodText(text, signature) {
+  const at = text.indexOf(signature);
+  if (at < 0) return '';
+  const end = text.indexOf('\n  }', at + signature.length);
+  return end > at ? text.slice(at, end + 4) : '';
+}
+
+/** 插件恢复精简面板（pluginOnly）口径：共享默认关闭，三壳恢复入口置真、普通云备份入口复位。 */
+function pluginOnlyProblems(settingsSrc, shellSrcs) {
+  const out = [];
+  if (!settingsSrc.includes('pluginOnly: boolean = false')) out.push('共享面板 pluginOnly 默认关闭被改（entry/tablet 默认可被插件恢复开关污染）');
+  if (!settingsSrc.includes('if (this.pluginOnly)') || !settingsSrc.includes('this.PluginRestoreGroup()')) {
+    out.push('插件恢复精简分组被删');
+  }
+  if (!settingsSrc.includes('if (!this.pluginOnly && this.restoreNote.length > 0)')) {
+    out.push('插件恢复精简面板仍显示完整云备份恢复提示');
+  }
+  if (!settingsSrc.includes('if (!this.pluginOnly) {\n              /* ── 同步范围')) {
+    out.push('插件恢复精简面板仍显示完整云备份同步范围');
+  }
+  shellSrcs.forEach((x, i) => {
+    const tag = SHELL_NAMES[i] ?? ('shell' + i);
+    if (!x.includes('cloudSyncPluginOnly: boolean = false')) out.push(`[${tag}] 缺 cloudSyncPluginOnly 默认关闭状态`);
+    if (!x.includes('this.cloudSyncPluginOnly = true;\n          this.cloudSyncOpen = true;')) {
+      out.push(`[${tag}] 从云端恢复插件未打开精简插件面板`);
+    }
+    if (!x.includes('pluginOnly: this.cloudSyncPluginOnly')) out.push(`[${tag}] 云备份入口未传 pluginOnly`);
+    if (!x.includes('this.cloudSyncPluginOnly = false;')) out.push(`[${tag}] 普通云备份入口未复位 pluginOnly`);
+  });
+  return out;
+}
+
+/** 手机云备份系统浮窗：bindSheet 系统材质 + 退场收口 + 插件恢复/自动登录/独立资源标题参数保留。 */
+function phoneSheetProblems(phoneWeb) {
+  const out = [];
+  if (!phoneWeb.includes('.bindSheet($$this.cloudSyncOpen, this.CloudSyncSheet(), this.cloudSyncSheetOptions())')) {
+    out.push('phone 云备份未走系统沉浸浮窗（缺 bindSheet 锚点）');
+  }
+  if (phoneWeb.includes('if (this.cloudSyncOpen) {\n        Column() {\n          CloudSyncSettings({')) {
+    out.push('phone 云备份仍保留自绘全屏遮罩');
+  }
+  const options = methodText(phoneWeb, '  private cloudSyncSheetOptions(): SheetOptions {');
+  if (options.length === 0) {
+    out.push('phone 缺 cloudSyncSheetOptions');
+  } else {
+    if (!options.includes('systemMaterial: this.aboutSheetMaterial()')) out.push('phone 云备份浮窗未绑定系统沉浸材质');
+    if (!options.includes('showClose: false, dragBar: false')) out.push('phone 云备份浮窗未隐藏系统关闭/拖拽条');
+    if (!options.includes('onDisappear: (): void => { this.cloudSyncOpen = false; }')) out.push('phone 云备份浮窗退场未收口状态');
+    if (!options.includes('SheetType.CENTER : SheetType.BOTTOM')) out.push('phone 云备份浮窗未适配底部/居中系统转场');
+  }
+  const builder = methodText(phoneWeb, '  CloudSyncSheet() {');
+  if (builder.length === 0) {
+    out.push('phone 缺 CloudSyncSheet 构建器');
+  } else {
+    for (const needle of ['sheetMode: true', 'dragHandle: this.aboutSheetIsBottom()',
+      'solidSurface: this.aboutSheetMaterial() === undefined', 'themeDark: this.aboutSheetDark()',
+      'bottomInset: this.aboutSheetIsBottom() ? this.bottomInsetVp : 0',
+      'autoLogin: this.cloudSyncAutoLogin', 'pluginOnly: this.cloudSyncPluginOnly',
+      'onClose: (): void => { this.cloudSyncOpen = false; }',
+      "$r('app.string.mobile_sheet_plugins')", "$r('app.string.mobile_account_cloud_sync')",
+      "$r('app.string.mobile_sheet_plugins_subtitle')", "$r('app.string.mobile_sheet_cloud_subtitle')",
+      "$r('app.string.chat_close')"]) {
+      if (!builder.includes(needle)) out.push('phone CloudSyncSheet 未传 ' + needle);
+    }
+  }
+  return out;
+}
+
+const pluginOnlyIssues = pluginOnlyProblems(settings, shells);
+check('PE7 从云端恢复插件只开精简插件面板（不重复整页云备份 UI）', pluginOnlyIssues.length === 0, pluginOnlyIssues.join('；'));
+const phoneSheetIssues = phoneSheetProblems(shells[2]);
+check('PE8 手机云备份改系统沉浸浮窗并保留插件恢复/自动登录参数', phoneSheetIssues.length === 0, phoneSheetIssues.join('；'));
 
 // ── 对账行为 ────────────────────────────────────────────────────────
 const mod = loadReconcile();
@@ -180,5 +245,37 @@ console.log(`  ok    ${passed} 条判据通过`);
 if (failures.length > 0) {
   console.error(`\n❌ 同步 v2 对账不合格（${failures.length} 条）`);
   process.exit(1);
+}
+if (process.argv.includes('--self-test')) {
+  const phone = shells[2];
+  const replaceShell = (index, from, to) => shells.map((x, i) => (i === index ? x.replace(from, to) : x));
+  const arms = [
+    ['共享面板 pluginOnly 默认改成 true', () => pluginOnlyProblems(settings.replace('pluginOnly: boolean = false', 'pluginOnly: boolean = true'), shells)],
+    ['手机云备份浮窗丢 pluginOnly 传参', () => pluginOnlyProblems(settings, replaceShell(2, '        pluginOnly: this.cloudSyncPluginOnly,\n', ''))],
+    ['手机壳普通云备份入口未复位 pluginOnly', () => pluginOnlyProblems(settings, shells.map((x, i) => (i === 2 ? x.replaceAll('this.cloudSyncPluginOnly = false;', '') : x)))],
+    ['插件恢复精简面板泄露同步范围', () => pluginOnlyProblems(settings.replace('if (!this.pluginOnly) {\n              /* ── 同步范围', 'if (true) {\n              /* ── 同步范围'), shells)],
+    ['phone 云备份浮窗退回自绘全屏', () => phoneSheetProblems(phone.replace('.bindSheet($$this.cloudSyncOpen, this.CloudSyncSheet(), this.cloudSyncSheetOptions())', ".id('dshm-cloud-sync-anchor')"))],
+    ['phone 云备份浮窗缺系统材质', () => phoneSheetProblems(phone.replace('      showClose: false, dragBar: false,\n      systemMaterial: this.aboutSheetMaterial(),\n      onDisappear: (): void => { this.cloudSyncOpen = false; }',
+      '      showClose: false, dragBar: false,\n      onDisappear: (): void => { this.cloudSyncOpen = false; }'))],
+    ['phone 云备份浮窗退场未收口状态', () => phoneSheetProblems(phone.replace('onDisappear: (): void => { this.cloudSyncOpen = false; }', 'onDisappear: (): void => {}'))],
+    ['phone 云备份浮窗丢插件恢复参数', () => phoneSheetProblems(phone.replace('        pluginOnly: this.cloudSyncPluginOnly,\n', ''))],
+    ['phone 云备份浮窗丢自动登录参数', () => phoneSheetProblems(phone.replace('        autoLogin: this.cloudSyncAutoLogin,\n', ''))],
+    ['phone 云备份浮窗丢标题资源', () => phoneSheetProblems(phone.replace("        sheetTitle: this.cloudSyncPluginOnly ? $r('app.string.mobile_sheet_plugins') : $r('app.string.mobile_account_cloud_sync'),\n", ''))],
+  ];
+  let leaked = 0;
+  for (const [label, mutate] of arms) {
+    const hits = mutate();
+    if (hits.length === 0) {
+      leaked += 1;
+      console.log(`  ❌ ${label} ⇒ 漏检`);
+    } else {
+      console.log(`  ✅ ${label} ⇒ 判红（${hits.length} 处）`);
+    }
+  }
+  if (leaked > 0) {
+    console.error(`\n❌ 同步更新门禁自检失败（${leaked} 个变异体漏检）`);
+    process.exit(3);
+  }
+  console.log(`\nSyncUpdate --self-test：OK（${arms.length} 个变异体全判红）`);
 }
 console.log('✅ 通过：UPDATE 模式、按设备归属删除、单次推送与对账表全部成立。');

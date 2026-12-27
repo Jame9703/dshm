@@ -8070,12 +8070,25 @@ struct WebApp {
       this.closeHuaweiAccountPanelForBack();
       return;
     }
+    if (this.cloudSyncOpen) {
+      this.closeCloudSyncPanelForBack();
+      return;
+    }
     this.consumeWebBack();
   }
 
   /** 系统返回优先关闭华为账号面板；短暂占住返回锁，避免同一次返回继续消费网页层。 */
   private closeHuaweiAccountPanelForBack(): void {
     this.huaweiAccountOpen = false;
+    this.backInFlight = true;
+    setTimeout((): void => {
+      this.backInFlight = false;
+    }, 0);
+  }
+
+  /** 系统返回优先关闭云同步/云备份浮窗；同样短暂占住返回锁，关闭事件只消费一次。 */
+  private closeCloudSyncPanelForBack(): void {
+    this.cloudSyncOpen = false;
     this.backInFlight = true;
     setTimeout((): void => {
       this.backInFlight = false;
@@ -9003,6 +9016,74 @@ struct WebApp {
     }
   }
 
+  /** 华为账号 / 云同步与云备份 Sheet：系统沉浸光感底部浮窗（关闭/下滑/返回都由 onDisappear 收口）。 */
+  private huaweiAccountSheetOptions(): SheetOptions {
+    const wide: boolean = this.windowWidthVp >= SHEET_CENTER_MIN_WINDOW_VP;
+    const opts: SheetOptions = {
+      preferType: wide ? SheetType.CENTER : SheetType.BOTTOM,
+      height: 560,
+      showClose: false, dragBar: false,
+      systemMaterial: this.aboutSheetMaterial(),
+      onDisappear: (): void => { this.huaweiAccountOpen = false; }
+    };
+    if (wide) {
+      opts.width = 360;
+    }
+    return opts;
+  }
+
+  private cloudSyncSheetOptions(): SheetOptions {
+    const wide: boolean = this.windowWidthVp >= SHEET_CENTER_MIN_WINDOW_VP;
+    const opts: SheetOptions = {
+      preferType: wide ? SheetType.CENTER : SheetType.BOTTOM,
+      height: wide ? 620 : 600,
+      showClose: false, dragBar: false,
+      systemMaterial: this.aboutSheetMaterial(),
+      onDisappear: (): void => { this.cloudSyncOpen = false; }
+    };
+    if (wide) {
+      opts.width = 360;
+    }
+    return opts;
+  }
+
+  @Builder
+  HuaweiAccountSheet() {
+    WithTheme({ colorMode: this.aboutSheetDark() ? ThemeColorMode.DARK : ThemeColorMode.LIGHT }) {
+      HuaweiAccountPanel({
+        sheetMode: true,
+        sheetTitle: $r('app.string.mobile_sheet_account'),
+        sheetSubtitle: $r('app.string.mobile_sheet_account_subtitle'),
+        sheetCloseLabel: $r('app.string.chat_close'),
+        dragHandle: this.aboutSheetIsBottom(),
+        solidSurface: this.aboutSheetMaterial() === undefined,
+        themeDark: this.aboutSheetDark(),
+        bottomInset: this.aboutSheetIsBottom() ? this.bottomInsetVp : 0,
+        onClose: (): void => { this.huaweiAccountOpen = false; }
+      })
+    }
+  }
+
+  @Builder
+  CloudSyncSheet() {
+    WithTheme({ colorMode: this.aboutSheetDark() ? ThemeColorMode.DARK : ThemeColorMode.LIGHT }) {
+      CloudSyncSettings({
+        sheetMode: true,
+        sheetTitle: this.cloudSyncPluginOnly ? $r('app.string.mobile_sheet_plugins') : $r('app.string.mobile_account_cloud_sync'),
+        sheetSubtitle: this.cloudSyncPluginOnly
+          ? $r('app.string.mobile_sheet_plugins_subtitle') : $r('app.string.mobile_sheet_cloud_subtitle'),
+        sheetCloseLabel: $r('app.string.chat_close'),
+        dragHandle: this.aboutSheetIsBottom(),
+        solidSurface: this.aboutSheetMaterial() === undefined,
+        themeDark: this.aboutSheetDark(),
+        bottomInset: this.aboutSheetIsBottom() ? this.bottomInsetVp : 0,
+        autoLogin: this.cloudSyncAutoLogin,
+        pluginOnly: this.cloudSyncPluginOnly,
+        onClose: (): void => { this.cloudSyncOpen = false; }
+      })
+    }
+  }
+
   build() {
     Column() {
       Stack() {
@@ -9490,6 +9571,23 @@ struct WebApp {
         .id('dshm-recovery-anchor')
         .bindSheet($$this.recoveryOpen, this.ProjectRecoverySheet(), this.recoverySheetOptions())
 
+      /* 华为账号 / 云同步与云备份：系统沉浸光感底部浮窗（「我的」与 Web 桥共用，不再叠自绘遮罩）。 */
+      Column()
+        .width(1)
+        .height(1)
+        .position({ x: 0, y: 0 })
+        .hitTestBehavior(HitTestMode.None)
+        .id('dshm-huawei-account-anchor')
+        .bindSheet($$this.huaweiAccountOpen, this.HuaweiAccountSheet(), this.huaweiAccountSheetOptions())
+
+      Column()
+        .width(1)
+        .height(1)
+        .position({ x: 0, y: 0 })
+        .hitTestBehavior(HitTestMode.None)
+        .id('dshm-cloud-sync-anchor')
+        .bindSheet($$this.cloudSyncOpen, this.CloudSyncSheet(), this.cloudSyncSheetOptions())
+
       /* 应用内 ArkWeb 浏览器面（2026-12-16）：挂在根 Stack 最后，空闲时不可见且不拦截触点。 */
       BrowserSurfaceHost()
 
@@ -9507,19 +9605,18 @@ struct WebApp {
           bottomInset: this.bottomInsetVp,
           keyboardOpen: this.shellKeyboardOpen,
           huaweiAccountOpen: this.huaweiAccountOpen,
+          cloudSyncOpen: this.cloudSyncOpen,
           onSwitchStyle: (style: string): void => { this.applyUiStyle(style); },
           onNeedLightChrome: (): void => { this.applyNativeLightChrome(); },
           onOpenCloudSync: (): void => {
-            this.cloudSyncPluginOnly = false;
-            this.cloudSyncOpen = true;
             this.cloudSyncAutoLogin = false;
-          },
-          onOpenHuaweiAccount: (): void => {
-            this.attachSyncRoot();
-            this.huaweiAccountOpen = true;
+            this.openCloudSyncPanel();
           },
           onCloseHuaweiAccount: (): void => {
             this.huaweiAccountOpen = false;
+          },
+          onCloseCloudSync: (): void => {
+            this.cloudSyncOpen = false;
           },
           onOpenRecovery: (): void => {
             this.prepareRecoveryController();
@@ -9537,37 +9634,7 @@ struct WebApp {
       .hitTestBehavior(this.uiStyle === 'harmony' ? HitTestMode.Default : HitTestMode.None)
       .zIndex(50)
 
-      /* 云同步设置页（生产界面）：放在原生壳之上，原生/Web 两种界面都能打开 */
-      if (this.cloudSyncOpen) {
-        Column() {
-          CloudSyncSettings({
-            autoLogin: this.cloudSyncAutoLogin,
-            pluginOnly: this.cloudSyncPluginOnly,
-            onClose: (): void => {
-              this.cloudSyncOpen = false;
-              this.cloudSyncAutoLogin = false;
-              this.cloudSyncPluginOnly = false;
-            }
-          })
-        }
-        .width('100%')
-        .height('100%')
-        .zIndex(60)
-      }
-
-      /* 华为账号中心：放在原生壳与云同步面板之上，登录态与云同步共用。 */
-      if (this.huaweiAccountOpen) {
-        Column() {
-          HuaweiAccountPanel({
-            onClose: (): void => {
-              this.huaweiAccountOpen = false;
-            }
-          })
-        }
-        .width('100%')
-        .height('100%')
-        .zIndex(70)
-      }
+      /* 华为账号、云同步与云备份改走上方系统 Sheet 锚点：不再叠加自绘全屏遮罩。 */
 
       /* 问题反馈（2026-12-23）：DSH 账号菜单「问题反馈」→ 系统 Sheet（与关于DSHM 一致） */
       /* 原生恢复页（2026-12-23）：仅强制恢复模式（Host 未启动）使用全屏覆盖；常规入口走系统 Sheet */

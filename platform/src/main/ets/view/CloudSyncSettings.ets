@@ -33,7 +33,7 @@
  * 令牌已随本文件一起搬到 platform 的 `ui/Tokens.ets`（唯一来源，appstate 侧只是再导出）。
  */
 import { Fs, Radius, Sp, Sz } from '../ui/Tokens';
-import { controlMaterial, toggleSystemMaterial } from '../ui/ImmersiveMaterialKit';
+import { actionButtonMaterial, controlMaterial, immersiveMaterialSupported, toggleSystemMaterial } from '../ui/ImmersiveMaterialKit';
 import { silentSignIn, SilentSignInKind, fetchAccountDisplayName } from '../system/HuaweiCloud';
 import type { SilentSignInResult, AccountDisplayNameResult } from '../system/HuaweiCloud';
 /* 云同步中枢与类型都在 platform 内部（同目录/上级目录的相对导入） */
@@ -43,8 +43,10 @@ import { KindStat } from '../sync/SyncStore';
 import { PluginSpec } from '../sync/PluginManifest';
 import { PluginDiff, PluginRestoreReport } from '../sync/PluginRestore';
 import { common } from '@kit.AbilityKit';
-import { window } from '@kit.ArkUI';
+import { LengthMetrics, window } from '@kit.ArkUI';
+import { AccountSheetHeader } from './AccountSheetHeader';
 import { BusinessError } from '@kit.BasicServicesKit';
+import { HdsTabs } from '@kit.UIDesignKit';
 
 /**
  * 一组设置块的标题 + 卡片容器（与系统设置页同一构造）。
@@ -236,6 +238,8 @@ struct SyncProgressCard {
 @Component
 struct AccountIntro {
   busy: boolean = false;
+  /** sheetMode 下登录按钮固定在浮窗底部，滚动区只保留说明文案，避免出现第二个入口。 */
+  showInlineButton: boolean = true;
   onLogin: () => void = (): void => {};
 
   build() {
@@ -303,13 +307,15 @@ struct AccountIntro {
 
       /* ③ 官方登录区：按钮动作由宿主承接，真正面板在页面层渲染 */
       Column({ space: Sp.M }) {
-        Button(this.busy ? '登录中…' : '登录华为账号')
-          .width('100%')
-          .height(Sz.TOUCH_MIN)
-          .enabled(!this.busy)
-          .onClick((): void => {
-            this.onLogin();
-          })
+        if (this.showInlineButton) {
+          Button(this.busy ? '登录中…' : '登录华为账号')
+            .width('100%')
+            .height(Sz.TOUCH_MIN)
+            .enabled(!this.busy)
+            .onClick((): void => {
+              this.onLogin();
+            })
+        }
 
         /*
          * 【文案为什么必须准确（docs/322 方案 C）】静默登录**没有**协议勾选这一步
@@ -356,6 +362,19 @@ struct SyncScopeLine {
 
 @Component
 export struct CloudSyncSettings {
+  /** 由宿主系统 Sheet 承载（手机端底部浮窗）：去掉自绘遮罩，标题/关闭/滚动对齐原生浮窗。默认关闭，entry/tablet 原样。 */
+  @Prop sheetMode: boolean = false;
+  @Prop sheetTitle: ResourceStr = '';
+  @Prop sheetSubtitle: ResourceStr = '';
+  @Prop sheetCloseLabel: ResourceStr = '';
+  /** 底部半模态：自画拖拽指示条，并用 HdsTabs 承载沉浸光感关闭钮。 */
+  @Prop dragHandle: boolean = false;
+  /** 系统沉浸材质不可用时的实底兜底。 */
+  @Prop solidSurface: boolean = false;
+  /** 当前 Sheet 实际显示深浅（由调用方按系统外观传入），材质与文字取同一侧。 */
+  @Prop themeDark: boolean = false;
+  /** 底部安全区高度（vp）：滚动内容底部避让手势区。 */
+  @Prop bottomInset: number = 0;
   /** 关闭（返回）回调：由宿主页面传入。 */
   onClose: () => void = (): void => {};
 
@@ -791,47 +810,143 @@ export struct CloudSyncSettings {
     }
   }
 
-  build() {
-    Stack() {
-      /* 与官方设置面板同款：居中面板浮在遮罩上，关闭即回到原页面。 */
-      Column()
-        .width('100%')
-        .height('100%')
-        .backgroundColor('#4D000000') // token-exempt: 与官方设置面板遮罩同款
-        .onClick((): void => {
-          this.goBack();
-        })
+  /** 手机浮窗未登录时才显示底部固定登录按钮（含仅插件恢复）。 */
+  private sheetLoginBarVisible(): boolean {
+    return this.sheetMode && !this.engineState.signedIn;
+  }
 
-      Column() {
-        /* 顶栏：返回 + 标题 */
-        Row({ space: Sp.S }) {
-          Button('‹ 返回')
-            .buttonStyle(ButtonStyleMode.TEXTUAL)
-            .fontSize(Fs.SECONDARY)
-            .onClick((): void => {
-              this.goBack();
-            })
-          Column({ space: 2 }) {
-            Text(this.pluginOnly ? '插件恢复' : '云备份')
-              .fontSize(Fs.TITLE_M)
-              .fontWeight(FontWeight.Medium)
-              .fontColor($r('sys.color.font_primary'))
-            Text(this.pluginOnly ? '从云端插件清单逐项恢复' : '华为账号与云同步')
-              .fontSize(Fs.CAPTION_XS)
-              .fontColor($r('sys.color.font_tertiary'))
-          }
-          .alignItems(HorizontalAlign.Start)
-          Blank()
-          if (this.busy) {
+  /** 底部登录按钮的沉浸光感着色：与手机原生其他浮窗同一套系统强调蓝。 */
+  private accentTint(): string {
+    // token-exempt: 沉浸光感材料着色，对齐 FeedbackView 底部主操作
+    return this.themeDark ? '#B8317AF7' : '#B80A59F7';
+  }
+
+  /** 材质不可用时的强调色实底兜底。 */
+  private accentSolid(): string {
+    // token-exempt: 沉浸材质不可用时的实底兜底，对齐 FeedbackView 底部主操作
+    return this.themeDark ? '#317AF7' : '#0A59F7';
+  }
+
+  /** 底部固定登录按钮：沉浸光感材质由 HdsTabs 页签底栏承载；登录忙时禁用防重复触发。 */
+  @Builder
+  private SheetLoginTabBar() {
+    Column() {
+      Button() {
+        Row({ space: 8 }) {
+          if (this.loginBusy) {
             LoadingProgress()
-              .width(Sz.POINTER_MIN)
-              .height(Sz.POINTER_MIN)
-              .color($r('sys.color.brand'))
+              .width(18)
+              .height(18)
+              .color(Color.White)
           }
+          Text(this.loginBusy ? '登录中…' : '登录华为账号')
+            .fontSize(15)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(Color.White)
+        }
+        .height('100%')
+        .alignItems(VerticalAlign.Center)
+        .justifyContent(FlexAlign.Center)
+      }
+      .width('100%')
+      .height(50)
+      .padding(0)
+      .borderRadius(25)
+      .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : this.accentSolid())
+      .systemMaterial(actionButtonMaterial(this.accentTint()))
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+      .enabled(!this.loginBusy)
+      .opacity(this.loginBusy ? 0.65 : 1)
+      .onClick((): void => {
+        if (!this.loginBusy) {
+          this.confirmSignIn();
+        }
+      })
+    }
+    .width('100%')
+    .height(72)
+    .padding({ left: 16, right: 16, top: 8, bottom: 6 })
+    .alignItems(HorizontalAlign.Center)
+    .justifyContent(FlexAlign.Center)
+  }
+
+  /** 底部固定登录区：左右间距 + 底部安全区，随内容流布局避让键盘，内容区仍可滑动。 */
+  @Builder
+  private SheetLoginBar() {
+    Column() {
+      if (immersiveMaterialSupported()) {
+        HdsTabs() {
+          TabContent() {
+          }
+          .tabBar(this.SheetLoginTabBar())
         }
         .width('100%')
-        .height(64)
-        .padding({ left: 10, right: 16, top: 16, bottom: 8 })
+        .height(72)
+        .vertical(false)
+        .scrollable(false)
+        .barPosition(BarPosition.End)
+        .barHeight(72)
+        .barBackgroundColor(Color.Transparent)
+        .barBackgroundBlurStyle(BlurStyle.NONE)
+      } else {
+        this.SheetLoginTabBar()
+      }
+    }
+    .width('100%')
+    .padding({ bottom: 4 + this.bottomInset })
+  }
+
+  build() {
+    Stack() {
+      if (!this.sheetMode) {
+        /* 与官方设置面板同款：居中面板浮在遮罩上，关闭即回到原页面。 */
+        Column()
+          .width('100%')
+          .height('100%')
+          .backgroundColor('#4D000000') // token-exempt: 与官方设置面板遮罩同款
+          .onClick((): void => {
+            this.goBack();
+          });
+      }
+
+      Column() {
+        if (this.sheetMode) {
+          AccountSheetHeader({
+            heading: this.sheetTitle, subtitle: this.sheetSubtitle, closeLabel: this.sheetCloseLabel,
+            dragHandle: this.dragHandle, themeDark: this.themeDark, busy: this.busy,
+            onClose: (): void => { this.onClose(); }
+          })
+        } else {
+          /* 顶栏：返回 + 标题 */
+          Row({ space: Sp.S }) {
+            Button('‹ 返回')
+              .buttonStyle(ButtonStyleMode.TEXTUAL)
+              .fontSize(Fs.SECONDARY)
+              .onClick((): void => {
+                this.goBack();
+              })
+            Column({ space: 2 }) {
+              Text(this.pluginOnly ? '插件恢复' : '云备份')
+                .fontSize(Fs.TITLE_M)
+                .fontWeight(FontWeight.Medium)
+                .fontColor($r('sys.color.font_primary'))
+              Text(this.pluginOnly ? '从云端插件清单逐项恢复' : '华为账号与云同步')
+                .fontSize(Fs.CAPTION_XS)
+                .fontColor($r('sys.color.font_tertiary'))
+            }
+            .alignItems(HorizontalAlign.Start)
+            Blank()
+            if (this.busy) {
+              LoadingProgress()
+                .width(Sz.POINTER_MIN)
+                .height(Sz.POINTER_MIN)
+                .color($r('sys.color.brand'))
+            }
+          }
+          .width('100%')
+          .height(64)
+          .padding({ left: 10, right: 16, top: 16, bottom: 8 })
+        }
 
         Scroll() {
           Column({ space: Sp.XL }) {
@@ -872,6 +987,7 @@ export struct CloudSyncSettings {
             } else if (!this.engineState.signedIn) {
               AccountIntro({
                 busy: this.loginBusy,
+                showInlineButton: !this.sheetMode,
                 onLogin: (): void => {
                   this.confirmSignIn();
                 }
@@ -1061,18 +1177,28 @@ export struct CloudSyncSettings {
             Blank().height(Sp.XL)
           }
           .width('100%')
-          .padding({ left: 24, right: 24, top: 0, bottom: 24 })
+          .padding({
+            left: this.sheetMode ? Sp.L : Sp.XL,
+            right: this.sheetMode ? Sp.L : Sp.XL,
+            top: 0,
+            bottom: this.sheetLoginBarVisible() ? Sp.S : (this.sheetMode ? Sp.XL + this.bottomInset : Sp.XL)
+          })
         }
         .layoutWeight(1)
         .width('100%')
         .scrollBar(BarState.Off)
+        .fadingEdge(this.sheetMode, { fadingEdgeLength: LengthMetrics.vp(28) })
+        if (this.sheetLoginBarVisible()) {
+          this.SheetLoginBar()
+        }
       }
-      .width(800)
-      .constraintSize({ maxWidth: '92%', maxHeight: '92%' })
-      .height(this.panelHeight())
-      .borderRadius($r('sys.float.corner_radius_level12'))
-      .clip(true)
-      .backgroundColor($r('sys.color.background_secondary'))
+      .width(this.sheetMode ? '100%' : 800)
+      .constraintSize(this.panelConstraintSize())
+      .height(this.sheetMode ? '100%' : this.panelHeight())
+      .borderRadius(this.sheetMode ? 0 : $r('sys.float.corner_radius_level12'))
+      .clip(!this.sheetMode)
+      .backgroundColor(this.panelBackground())
+      .padding({ bottom: this.sheetMode ? 4 : 0 })
     }
     .width('100%')
     .height('100%')
@@ -1090,6 +1216,20 @@ export struct CloudSyncSettings {
       return 800;
     }
     return Math.min(800, H - 48);
+  }
+
+  private panelConstraintSize(): ConstraintSizeOptions {
+    if (this.sheetMode) {
+      return { maxWidth: '100%', maxHeight: '100%' };
+    }
+    return { maxWidth: '92%', maxHeight: '92%' };
+  }
+
+  private panelBackground(): ResourceColor {
+    if (this.sheetMode) {
+      return this.solidSurface ? $r('sys.color.background_primary') : Color.Transparent;
+    }
+    return $r('sys.color.background_secondary');
   }
 
   /** 待同步会话的展示文案。 */

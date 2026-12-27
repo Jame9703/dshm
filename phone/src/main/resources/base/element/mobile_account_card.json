@@ -1,0 +1,28 @@
+{
+  "string": [
+    {
+      "name": "mobile_account_cloud_sync",
+      "value": "云同步与云备份"
+    },
+    {
+      "name": "mobile_sheet_account",
+      "value": "华为账号"
+    },
+    {
+      "name": "mobile_sheet_account_subtitle",
+      "value": "账号信息与云服务"
+    },
+    {
+      "name": "mobile_sheet_cloud_subtitle",
+      "value": "管理华为云空间中的备份"
+    },
+    {
+      "name": "mobile_sheet_plugins",
+      "value": "插件恢复"
+    },
+    {
+      "name": "mobile_sheet_plugins_subtitle",
+      "value": "从云端插件清单逐项恢复"
+    }
+  ]
+}

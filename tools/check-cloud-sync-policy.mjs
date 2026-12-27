@@ -51,8 +51,9 @@ const PANEL = 'platform/src/main/ets/view/CloudSyncSettings.ets';
 const STORE = 'platform/src/main/ets/sync/SyncStore.ets';
 const CONTRACT = 'platform/src/main/ets/sync/SyncContract.ets';
 const REMOTE_PANEL = 'hostcore/plugins/dshm-remote-pc-entry/lib/client.js';
+const HEADER = 'platform/src/main/ets/view/AccountSheetHeader.ets';
 const UI_FILES = [PANEL, REMOTE_PANEL];
-const ALL = [...SHELLS, IMPORT, ENGINE, STATE, ACCOUNT, STORE, CONTRACT, ...UI_FILES];
+const ALL = [...SHELLS, IMPORT, ENGINE, STATE, ACCOUNT, STORE, CONTRACT, ...UI_FILES, HEADER];
 
 function judgeShell(rel, src) {
   const out = [];
@@ -84,6 +85,117 @@ function judgeShell(rel, src) {
   if (!/SyncEngine\.adoptAccountLabel\s*\(/.test(src)) {
     out.push(`[${tag}] 未把账号展示名回填 SyncEngine`);
   }
+  return out;
+}
+
+function methodText(text, signature) {
+  const at = text.indexOf(signature);
+  if (at < 0) return '';
+  const end = text.indexOf('\n  }', at + signature.length);
+  return end > at ? text.slice(at, end + 4) : '';
+}
+
+function judgeSheetHeader(src) {
+  const out = [];
+  if (!/export\s+struct\s+AccountSheetHeader/.test(src)) out.push('[AccountSheetHeader] 共享系统浮窗标题组件未导出');
+  if (!src.includes('@Prop dragHandle: boolean = false;') || !src.includes('@Prop themeDark: boolean = false;')) {
+    out.push('[AccountSheetHeader] 共享默认拖拽条/深浅参数被改');
+  }
+  const tab = methodText(src, '  private SheetCloseTabBar() {');
+  if (tab.length === 0) {
+    out.push('[AccountSheetHeader] 缺 SheetCloseTabBar（系统材质关闭钮）');
+  } else {
+    if (!tab.includes("tintedMaterial('thick', true")) out.push('[AccountSheetHeader] 关闭钮未绑定系统沉浸材质');
+    if (!tab.includes('immersiveMaterialSupported()')) out.push('[AccountSheetHeader] 关闭钮缺系统材质不可用实底兜底');
+    if (!tab.includes('this.onClose();')) out.push('[AccountSheetHeader] 关闭钮丢失关闭回调');
+    if (!tab.includes('this.closeLabel')) out.push('[AccountSheetHeader] 关闭钮未用独立资源无障碍文案');
+  }
+  if (!src.includes('HdsTabs()') || !src.includes('.tabBar(this.SheetCloseTabBar())')) {
+    out.push('[AccountSheetHeader] 关闭钮未由 HdsTabs 承载原生材质底栏');
+  }
+  return out;
+}
+
+/** 共享 CloudSyncSettings 默认路径（entry/tablet 自绘面板、登录确认框、插件恢复开关）不得被手机浮窗改造破坏。 */
+function judgePanelSheet(src) {
+  const out = [];
+  for (const prop of ['sheetMode', 'dragHandle', 'solidSurface', 'themeDark']) {
+    if (!src.includes(`@Prop ${prop}: boolean = false;`)) {
+      out.push(`[CloudSyncSettings] 共享默认路径被改：${prop} 默认值必须保持 false`);
+    }
+  }
+  if (!src.includes('@Prop bottomInset: number = 0;')) out.push('[CloudSyncSettings] 共享默认路径被改：bottomInset 默认值必须保持 0');
+  for (const prop of ['sheetTitle', 'sheetSubtitle', 'sheetCloseLabel']) {
+    if (!src.includes(`@Prop ${prop}: ResourceStr = '';`)) {
+      out.push(`[CloudSyncSettings] 共享默认路径被改：${prop} 默认值必须为空`);
+    }
+  }
+  if (!src.includes('if (!this.sheetMode) {')) out.push('[CloudSyncSettings] 非 sheet 默认路径丢失（entry/tablet 自绘面板被误删）');
+  if (!src.includes('#4D000000')) out.push('[CloudSyncSettings] 非 sheet 默认遮罩丢失');
+  if (!src.includes("Button('‹ 返回')")) out.push('[CloudSyncSettings] 非 sheet 默认返回按钮丢失');
+  if (!src.includes("import { AccountSheetHeader } from './AccountSheetHeader';")) {
+    out.push('[CloudSyncSettings] 未引入共享 AccountSheetHeader');
+  }
+  const hdrAt = src.indexOf('AccountSheetHeader({');
+  const before = hdrAt < 0 ? '' : src.slice(Math.max(0, hdrAt - 200), hdrAt);
+  const seg = hdrAt < 0 ? '' : src.slice(hdrAt, hdrAt + 700);
+  if (hdrAt < 0 || !before.includes('if (this.sheetMode) {')) {
+    out.push('[CloudSyncSettings] sheetMode 未改用共享 AccountSheetHeader（系统材质标题栏）');
+  } else {
+    for (const needle of ['heading: this.sheetTitle', 'subtitle: this.sheetSubtitle',
+      'closeLabel: this.sheetCloseLabel', 'dragHandle: this.dragHandle', 'themeDark: this.themeDark',
+      'onClose: (): void => { this.onClose(); }']) {
+      if (!seg.includes(needle)) out.push('[CloudSyncSettings] 未向 AccountSheetHeader 传 ' + needle);
+    }
+  }
+  const login = methodText(src, '  private SheetLoginTabBar() {');
+  if (!src.includes('return this.sheetMode && !this.engineState.signedIn;')
+      || !src.includes('showInlineButton: !this.sheetMode') || !src.includes('if (this.showInlineButton) {')
+      || !/\.fadingEdge\(this\.sheetMode[^\n]*\s+if \(this\.sheetLoginBarVisible\(\)\) \{\s+this\.SheetLoginBar\(\)/.test(src)) {
+    out.push('[CloudSyncSettings] 手机未登录时应仅显示一个固定在滚动区外的登录按钮');
+  }
+  if (!login.includes('actionButtonMaterial(') || !login.includes('.enabled(!this.loginBusy)')
+      || !login.includes('this.confirmSignIn();') || !src.includes('.tabBar(this.SheetLoginTabBar())')) {
+    out.push('[CloudSyncSettings] 登录按钮必须使用沉浸材质、防重复按压并保留确认流程');
+  }
+  if (!src.includes('.fadingEdge(this.sheetMode')) out.push('[CloudSyncSettings] sheet 模式缺滚动渐隐');
+  return out;
+}
+
+/** 手机云同步/云备份走系统沉浸浮窗：bindSheet 锚点 + 系统材质 + 退场收口 + 插件恢复/自动登录参数保留。 */
+function judgePhoneCloudSheet(src) {
+  const out = [];
+  if (!src.includes('.bindSheet($$this.cloudSyncOpen, this.CloudSyncSheet(), this.cloudSyncSheetOptions())')) {
+    out.push('[phone] 云同步/云备份未走系统沉浸浮窗（缺 bindSheet 锚点）');
+  }
+  if (src.includes('if (this.cloudSyncOpen) {\n        Column() {\n          CloudSyncSettings({')) {
+    out.push('[phone] 云同步/云备份仍保留自绘全屏遮罩');
+  }
+  const options = methodText(src, '  private cloudSyncSheetOptions(): SheetOptions {');
+  if (options.length === 0) {
+    out.push('[phone] 缺 cloudSyncSheetOptions（系统浮窗配置）');
+  } else {
+    if (!options.includes('systemMaterial: this.aboutSheetMaterial()')) out.push('[phone] 云备份 Sheet 未绑定系统沉浸材质');
+    if (!options.includes('showClose: false, dragBar: false')) out.push('[phone] 云备份 Sheet 未隐藏系统关闭/拖拽条');
+    if (!options.includes('onDisappear: (): void => { this.cloudSyncOpen = false; }')) out.push('[phone] 云备份 Sheet 退场未收口状态');
+    if (!options.includes('SheetType.CENTER : SheetType.BOTTOM')) out.push('[phone] 云备份 Sheet 未适配底部/居中系统转场');
+  }
+  const builder = methodText(src, '  CloudSyncSheet() {');
+  if (builder.length === 0) {
+    out.push('[phone] 缺 CloudSyncSheet 构建器');
+  } else {
+    for (const needle of ['sheetMode: true', 'dragHandle: this.aboutSheetIsBottom()',
+      'solidSurface: this.aboutSheetMaterial() === undefined', 'themeDark: this.aboutSheetDark()',
+      'bottomInset: this.aboutSheetIsBottom() ? this.bottomInsetVp : 0',
+      'autoLogin: this.cloudSyncAutoLogin', 'pluginOnly: this.cloudSyncPluginOnly',
+      'onClose: (): void => { this.cloudSyncOpen = false; }',
+      "$r('app.string.mobile_sheet_plugins')", "$r('app.string.mobile_account_cloud_sync')",
+      "$r('app.string.mobile_sheet_plugins_subtitle')", "$r('app.string.mobile_sheet_cloud_subtitle')",
+      "$r('app.string.chat_close')"]) {
+      if (!builder.includes(needle)) out.push('[phone] CloudSyncSheet 未传 ' + needle);
+    }
+  }
+  if (!src.includes('@State cloudSyncOpen: boolean = false;')) out.push('[phone] 缺 cloudSyncOpen 状态');
   return out;
 }
 
@@ -122,14 +234,21 @@ function judgeState(src) {
 function judgePanelLogin(src) {
   const out = [];
   const at = src.indexOf('private confirmSignIn(): void {');
-  const body = at < 0 ? '' : src.slice(at, at + 1400);
+  const end = at < 0 ? -1 : src.indexOf('\n  }', at);
+  const body = at < 0 || end < 0 ? '' : src.slice(at, end + 4);
   if (at < 0 || !/showAlertDialog\s*\(/.test(body) || !/value: '取消'/.test(body)
     || !/value: '登录'/.test(body) || !/系统会打开华为账号登录\/授权页面/.test(body)
     || !/返回本应用/.test(body)) {
     out.push('[CloudSyncSettings] 原生登录入口缺少交互式告知与可取消确认框');
   }
+  if (!/this\.signIn\(\);/.test(body)) {
+    out.push('[CloudSyncSettings] 登录确认框点「登录」后未真正发起登录');
+  }
   if (!/onLogin:\s*\(\): void => \{\s*this\.confirmSignIn\(\);/.test(src)) {
     out.push('[CloudSyncSettings] 原生登录按钮绕过确认框');
+  }
+  if (/onClick\(\(\): void => \{\s*this\.signIn\(\);/.test(src)) {
+    out.push('[CloudSyncSettings] 登录按钮直接调用 signIn（绕过确认框）');
   }
   if (!/result\.kind !== SilentSignInKind\.CANCELED/.test(src)) {
     out.push('[CloudSyncSettings] 原生面板没有静默处理用户取消');
@@ -250,8 +369,20 @@ function judgeContract(src) {
 }
 
 function judgeFile(rel, src) {
-  if (SHELLS.includes(rel)) return judgeShell(rel, src);
-  if (rel === PANEL) return [...judgePanelLogin(src), ...judgeUi(rel, src)];
+  if (SHELLS.includes(rel)) {
+    const out = judgeShell(rel, src);
+    const tag = rel.split('/')[0];
+    if (tag === 'phone') {
+      out.push(...judgePhoneCloudSheet(src));
+    } else if (tag === 'entry') {
+      if (!src.includes('      if (this.cloudSyncOpen) {\n        CloudSyncSettings({')) {
+        out.push('[entry] 共享非手机自绘云备份路径被改动');
+      }
+    }
+    return out;
+  }
+  if (rel === PANEL) return [...judgePanelLogin(src), ...judgeUi(rel, src), ...judgePanelSheet(src)];
+  if (rel === HEADER) return judgeSheetHeader(src);
   if (rel === IMPORT) return judgeImport(src);
   if (rel === ENGINE) return judgeEngine(src);
   if (rel === STATE) return judgeState(src);
@@ -339,6 +470,41 @@ const arms = [
       () => 'return `${c.name} ${c.type} NOT NULL${c.primaryKey ? \' PRIMARY KEY\' : \'\'}`;')],
   ['SyncContract 云侧数据类型名带下划线', CONTRACT,
     (s) => s.replace("SYNC_CLOUD_OBJECT_TYPE: string = 'syncdshm'", "SYNC_CLOUD_OBJECT_TYPE: string = 'dshm_sync_units'")],
+  ['共享云同步面板默认路径被改（sheetMode=true）', PANEL,
+    (s) => s.replace('@Prop sheetMode: boolean = false;', '@Prop sheetMode: boolean = true;')],
+  ['共享云同步面板默认标题参数被改', PANEL,
+    (s) => s.replace("@Prop sheetTitle: ResourceStr = '';", "@Prop sheetTitle: ResourceStr = '云备份';")],
+  ['共享云同步面板非 sheet 遮罩丢失', PANEL,
+    (s) => s.replace('if (!this.sheetMode) {', 'if (false) {')],
+  ['共享云同步面板非 sheet 返回按钮丢失', PANEL,
+    (s) => s.replace("Button('‹ 返回')", "Button('返回')")],
+  ['共享云同步面板未接系统标题组件', PANEL,
+    (s) => s.replace('AccountSheetHeader({', 'Column({')],
+  ['共享系统浮窗标题关闭钮丢系统材质', HEADER,
+    (s) => s.replace("tintedMaterial('thick', true", "tintedMaterial('thin', false")],
+  ['共享系统浮窗标题关闭钮脱离 HdsTabs', HEADER,
+    (s) => s.replace('.tabBar(this.SheetCloseTabBar())', '')],
+  ['phone 云备份浮窗退回自绘全屏', SHELLS[1],
+    (s) => s.replace('.bindSheet($$this.cloudSyncOpen, this.CloudSyncSheet(), this.cloudSyncSheetOptions())', ".id('dshm-cloud-sync-anchor')")],
+  ['phone 云备份浮窗缺系统材质', SHELLS[1],
+    (s) => s.replace('      showClose: false, dragBar: false,\n      systemMaterial: this.aboutSheetMaterial(),\n      onDisappear: (): void => { this.cloudSyncOpen = false; }',
+      '      showClose: false, dragBar: false,\n      onDisappear: (): void => { this.cloudSyncOpen = false; }')],
+  ['phone 云备份浮窗退场未收口状态', SHELLS[1],
+    (s) => s.replace('onDisappear: (): void => { this.cloudSyncOpen = false; }', 'onDisappear: (): void => {}')],
+  ['phone 云备份浮窗丢插件恢复参数', SHELLS[1],
+    (s) => s.replace('        pluginOnly: this.cloudSyncPluginOnly,\n', '')],
+  ['phone 云备份浮窗丢自动登录参数', SHELLS[1],
+    (s) => s.replace('        autoLogin: this.cloudSyncAutoLogin,\n', '')],
+  ['phone 云备份浮窗丢标题资源', SHELLS[1],
+    (s) => s.replace("        sheetTitle: this.cloudSyncPluginOnly ? $r('app.string.mobile_sheet_plugins') : $r('app.string.mobile_account_cloud_sync'),\n", '')],
+  ['手机云备份重复登录按钮', PANEL, s => s.replace('showInlineButton: !this.sheetMode', 'showInlineButton: true')],
+  ['手机云备份丢失底部材质', PANEL, s => s.replace('actionButtonMaterial(this.accentTint())', 'undefined')],
+  ['手机云备份登录按钮绕过确认', PANEL, s => s.replace('if (!this.loginBusy) {\n          this.confirmSignIn();', 'if (!this.loginBusy) {\n          this.signIn();')],
+  ['云同步登录确认框点登录后未发起登录', PANEL,
+    (s) => s.replace('          this.signIn();\n        }\n      }\n    });', '        }\n      }\n    });')],
+  ['云同步登录按钮绕过确认框', PANEL,
+    (s) => s.replace('                onLogin: (): void => {\n                  this.confirmSignIn();\n                }',
+      '                onLogin: (): void => {\n                  this.signIn();\n                }')],
 ];
 for (const [label, rel, mutate] of arms) {
   const mutated = mutate(texts[rel]);
