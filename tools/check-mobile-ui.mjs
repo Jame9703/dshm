@@ -354,6 +354,27 @@ function conversationChecks(page) {
     '消息允许仅附件无文字发送，听写、上传与发送中禁用']
   ];
 }
+function fixedMeRows(view, widgets) {
+  const surface = widgets.match(/export struct PressSurface \{[\s\S]*?\n\}/)?.[0] ?? '';
+  const rows = ['MeFeatureRow', 'MeIdentityCard'].map(name => {
+    const start = view.indexOf('  ' + name + '(');
+    return view.slice(start, view.indexOf('\n  }', start));
+  });
+  return rows.every(row => {
+    const instances = [...row.matchAll(/PressSurface\(\{([\s\S]*?)onTap:/g)];
+    return instances.length > 0 && instances.every(match => /highlightOnly:\s*true/.test(match[1]));
+  }) && surface.includes('highlightOnly: boolean = false')
+    && /\.clickEffect\(this\.highlightOnly\s*\?\s*null\s*:/.test(surface)
+    && surface.includes('Light.PRESS_BG') && surface.includes('TouchType.Cancel')
+    && surface.includes('TouchType.Move') && !surface.includes('.scale(');
+}
+must(fixedMeRows(shell, controls), '我的页按下只改变背景，滚动和取消手势可清除高亮');
+if (process.argv.includes('--self-test')) {
+  must(!fixedMeRows(shell.replace('highlightOnly: true', 'highlightOnly: false'), controls), '检出设置行恢复缩放');
+  must(!fixedMeRows(shell, controls.replace('this.highlightOnly ? null :', '')), '检出按压组件无条件缩放');
+  must(!fixedMeRows(shell, controls.replaceAll('TouchType.Cancel', 'TouchType.Up')), '检出滑动取消丢失');
+}
+
 for (const [condition, message] of conversationChecks(shell)) must(condition, message);
 if (process.argv.includes('--self-test')) {
   const regressions = [

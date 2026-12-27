@@ -3695,7 +3695,7 @@ export struct MobileShell {
         action: `general:${group.title}`,
         first: i === 0,
         last: last,
-        gapAfter: last ? 22 : 0
+        gapAfter: last ? 18 : 0
       };
       rows.push(row);
       sig += `${row.key}|${row.title}|${row.iconKind}|${row.action}|${row.first ? '1' : '0'}|${row.last ? '1' : '0'}|${row.gapAfter};`;
@@ -12158,9 +12158,7 @@ export struct MobileShell {
   @Builder
   MeFeatureRow(iconKind: string, title: string, action: string) {
     PressSurface({
-      radius: 0,
-      baseColor: '#00000000',
-      weight: 0,
+      highlightOnly: true,
       onTap: () => {
         this.onMeFeature(action);
       }
@@ -12200,10 +12198,12 @@ export struct MobileShell {
   MeGeneralRowCard(row: MeRow) {
     Column() {
       this.MeFeatureRow(row.iconKind, row.title, row.action)
+      if (!row.last) {
+        this.MeCardDivider(56)
+      }
     }
     .width('100%')
     .backgroundColor(Light.SURFACE_ELEVATED)
-    .border({ width: 0.8, color: Light.BORDER })
     .borderRadius({
       topLeft: row.first ? RADIUS_CARD : 0,
       topRight: row.first ? RADIUS_CARD : 0,
@@ -12736,9 +12736,7 @@ export struct MobileShell {
     Column() {
       if (this.account.signedIn) {
         PressSurface({
-          radius: 0,
-          baseColor: '#00000000',
-          weight: 0,
+          highlightOnly: true,
           onTap: () => {
             this.openAccountSheet();
           }
@@ -12774,9 +12772,7 @@ export struct MobileShell {
         }
       } else {
         PressSurface({
-          radius: 0,
-          baseColor: '#00000000',
-          weight: 0,
+          highlightOnly: true,
           onTap: () => {
             if (this.accountSignInBusy) {
               return;
@@ -12816,12 +12812,10 @@ export struct MobileShell {
         }
       }
 
-      this.MeCardDivider(16)
+      this.MeCardDivider(56)
 
       PressSurface({
-        radius: 0,
-        baseColor: '#00000000',
-        weight: 0,
+        highlightOnly: true,
         onTap: () => {
           this.onOpenCloudSync();
         }
@@ -12852,13 +12846,11 @@ export struct MobileShell {
         .alignItems(VerticalAlign.Center)
       }
 
-      this.MeCardDivider(16)
+      this.MeCardDivider(56)
 
       Column() {
         PressSurface({
-          radius: 0,
-          baseColor: '#00000000',
-          weight: 0,
+          highlightOnly: true,
           onTap: () => {
             this.openHostPicker();
           }
@@ -12938,9 +12930,9 @@ export struct MobileShell {
       angle: 135,
       colors: [[Light.BRAND_GRAD_1, 0], [Light.BRAND_GRAD_2, 1]]
     })
-    .systemMaterial(tintedMaterial('thin', true, Light.GLASS_SHADE, false, topControlLightColor(this.nativeDark)))
+    .systemMaterial(tintedMaterial('thin', false, Light.GLASS_SHADE, false))
     .border({ width: 0.8, color: Light.BORDER })
-    .shadow({ radius: 18, color: Light.SHADOW_SOFT, offsetX: 0, offsetY: 6 })
+    .shadow({ radius: 12, color: Light.SHADOW_SOFT, offsetX: 0, offsetY: 3 })
   }
 
   /** 我的页账号状态副文案：统一收进独立资源，精简为短句。 */
@@ -12963,10 +12955,10 @@ export struct MobileShell {
             this.MeIdentityCard()
           }
           .width('100%')
-          .padding({ bottom: 22 })
+          .padding({ bottom: 18 })
         }
         ListItem() {
-          Column({ space: 10 }) {
+          Column({ space: 8 }) {
             SectionTitle('外观与个性化', '')
             Column() {
               this.MeFeatureRow('theme', '主题', 'theme')
@@ -12977,11 +12969,9 @@ export struct MobileShell {
             .borderRadius(RADIUS_CARD)
             .clip(true)
             .backgroundColor(Light.SURFACE_ELEVATED)
-            .border({ width: 0.8, color: Light.BORDER })
-            .shadow({ radius: 18, color: Light.SHADOW_SOFT, offsetX: 0, offsetY: 6 })
           }
           .width('100%')
-          .padding({ bottom: 22 })
+          .padding({ bottom: 18 })
         }
         if (this.meGeneralVisible) {
           ListItem() {
@@ -12989,7 +12979,7 @@ export struct MobileShell {
               SectionTitle('通用设置', '')
             }
             .width('100%')
-            .padding({ bottom: 10 })
+            .padding({ bottom: 8 })
           }
           LazyForEach(this.meGeneralSource, (row: MeRow) => {
             ListItem() {
@@ -13002,7 +12992,7 @@ export struct MobileShell {
           }, (row: MeRow) => row.key)
         }
         ListItem() {
-          Column({ space: 10 }) {
+          Column({ space: 8 }) {
             SectionTitle('模型与对话', '')
             Column() {
               this.MeFeatureRow('model', '模型设置', 'models')
@@ -13015,14 +13005,12 @@ export struct MobileShell {
             .borderRadius(RADIUS_CARD)
             .clip(true)
             .backgroundColor(Light.SURFACE_ELEVATED)
-            .border({ width: 0.8, color: Light.BORDER })
-            .shadow({ radius: 18, color: Light.SHADOW_SOFT, offsetX: 0, offsetY: 6 })
           }
           .width('100%')
-          .padding({ bottom: 22 })
+          .padding({ bottom: 18 })
         }
         ListItem() {
-          Column({ space: 10 }) {
+          Column({ space: 8 }) {
             SectionTitle('扩展', '')
             Column() {
               this.MeFeatureRow('plugin', '插件', 'plugins')
@@ -13033,14 +13021,12 @@ export struct MobileShell {
             .borderRadius(RADIUS_CARD)
             .clip(true)
             .backgroundColor(Light.SURFACE_ELEVATED)
-            .border({ width: 0.8, color: Light.BORDER })
-            .shadow({ radius: 18, color: Light.SHADOW_SOFT, offsetX: 0, offsetY: 6 })
           }
           .width('100%')
-          .padding({ bottom: 22 })
+          .padding({ bottom: 18 })
         }
         ListItem() {
-          Column({ space: 10 }) {
+          Column({ space: 8 }) {
             SectionTitle('系统与运行', '')
             Column() {
               this.MeFeatureRow('usage', '用量统计', 'usage')
@@ -13051,14 +13037,12 @@ export struct MobileShell {
             .borderRadius(RADIUS_CARD)
             .clip(true)
             .backgroundColor(Light.SURFACE_ELEVATED)
-            .border({ width: 0.8, color: Light.BORDER })
-            .shadow({ radius: 18, color: Light.SHADOW_SOFT, offsetX: 0, offsetY: 6 })
           }
           .width('100%')
-          .padding({ bottom: 22 })
+          .padding({ bottom: 18 })
         }
         ListItem() {
-          Column({ space: 10 }) {
+          Column({ space: 8 }) {
             SectionTitle('连接与设备', '')
             Column() {
               this.MeFeatureRow('pair', '新增主机', 'pair')
@@ -13071,14 +13055,12 @@ export struct MobileShell {
             .borderRadius(RADIUS_CARD)
             .clip(true)
             .backgroundColor(Light.SURFACE_ELEVATED)
-            .border({ width: 0.8, color: Light.BORDER })
-            .shadow({ radius: 18, color: Light.SHADOW_SOFT, offsetX: 0, offsetY: 6 })
           }
           .width('100%')
-          .padding({ bottom: 22 })
+          .padding({ bottom: 18 })
         }
         ListItem() {
-          Column({ space: 10 }) {
+          Column({ space: 8 }) {
             SectionTitle('关于', '')
             Column() {
               this.MeFeatureRow('feedback', '问题反馈', 'feedback')
@@ -13089,8 +13071,6 @@ export struct MobileShell {
             .borderRadius(RADIUS_CARD)
             .clip(true)
             .backgroundColor(Light.SURFACE_ELEVATED)
-            .border({ width: 0.8, color: Light.BORDER })
-            .shadow({ radius: 18, color: Light.SHADOW_SOFT, offsetX: 0, offsetY: 6 })
           }
           .width('100%')
         }

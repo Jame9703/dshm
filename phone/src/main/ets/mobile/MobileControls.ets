@@ -95,9 +95,11 @@ export struct PressSurface {
   @Prop radius: number = 0;
   @Prop baseColor: string = '#00000000';
   @Prop weight: number = 0;
+  @Prop highlightOnly: boolean = false;
   onTap: () => void = () => {};
   onPress: (pressed: boolean) => void = (_pressed: boolean): void => {};
   @State private pressed: boolean = false;
+  private pressStartY: number = 0;
   @BuilderParam content: () => void = this.emptyContent;
 
   @Builder
@@ -113,16 +115,19 @@ export struct PressSurface {
     .alignItems(VerticalAlign.Center)
     .borderRadius(this.radius)
     .backgroundColor(this.pressed ? Light.PRESS_BG : this.baseColor)
-    .animation({ duration: 140, curve: Curve.EaseOut })
-    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: PRESS_SCALE_ROW })
+    .animation({ duration: this.highlightOnly ? (this.pressed ? 70 : 180) : 140, curve: Curve.EaseOut })
+    .clickEffect(this.highlightOnly ? null : { level: ClickEffectLevel.LIGHT, scale: PRESS_SCALE_ROW })
     .onClick(() => {
       this.onTap();
     })
     .onTouch((event: TouchEvent) => {
       if (event.type === TouchType.Down) {
+        this.pressStartY = event.touches[0]?.screenY ?? 0;
         this.pressed = true;
         this.onPress(true);
-      } else if (event.type === TouchType.Up || event.type === TouchType.Cancel) {
+      } else if (this.pressed && (event.type === TouchType.Up || event.type === TouchType.Cancel ||
+        (this.highlightOnly && event.type === TouchType.Move && event.touches.length > 0 &&
+          Math.abs(event.touches[0].screenY - this.pressStartY) > 8))) {
         this.pressed = false;
         this.onPress(false);
       }
